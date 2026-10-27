@@ -102,7 +102,9 @@ struct place_out {
 /*
  * One job, over vm (attached, its place's disk and the point its own):
  * MOUNT; a password change pending in the record, its header written as
- * h1 then h0, each read back; then the copy or the scrub; DONE.  A
+ * h1 then h0, each read back, else h0 and h1 read back and held to
+ * the record (one bad written again from the other; both, the job
+ * fails); then the copy or the scrub; DONE.  A
  * make's (F11): the disk's one file system mounted at its root, then
  * place_make.  The result in *o; returns o->code.  The VM is the
  * caller's to reap or kill after.
@@ -112,8 +114,9 @@ int	place_run(struct backup_vm *vm, const struct place_job *j,
 
 /*
  * A place's header, on a place vm has mounted: put as h1 then h0, each
- * read back (BACKUP_OK; a reply's code; -1 no answer; BACKUP_IO one did
- * not read back); opened, h0 or h1, the higher generation pass opens
+ * read back off the place, nothing cached (BACKUP_OK; a reply's code; -1
+ * no answer; BACKUP_IO one did not read back, or the READ failed);
+ * opened, h0 or h1, the higher generation pass opens
  * (1 into p; 0 none there; -1 there, not opened; -2 no answer).
  */
 int	place_hdr_put(struct backup_vm *vm,

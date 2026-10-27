@@ -179,8 +179,12 @@ drip(int fd, const void *p, size_t len)
 	}
 }
 
+/* The scripted agent's place's header, h0 and h1 both: rec0's. */
+static uint8_t	hdr0[KEYS_PLACE_HDR_LEN];
+
 /*
- * The agent: MOUNT answered (every probe flag, a UUID), LIST one copy
+ * The agent: MOUNT answered (every probe flag, a UUID), a READ of h0 or
+ * h1 the header hdr0, LIST one copy
  * (C1 and its manifest; none with AG_EMPTY; dripped with AG_DRIP), GET
  * as get says, COPY endless with AG_ENDLESS, DONE answered and the end;
  * any other command answered BAD, or OK with AG_ENDLESS (the copy's way
@@ -226,6 +230,16 @@ agent(int fd, int get, int how, int log)
 					_exit(0);
 				(void)sleep(1);
 			}
+		case BACKUP_READ:
+			if (strcmp((char *)pl, "h0") == 0 ||
+			    strcmp((char *)pl, "h1") == 0) {
+				(void)reply(fd, BACKUP_OK, 0, sizeof(hdr0),
+				    hdr0, sizeof(hdr0));
+				break;
+			}
+			(void)reply(fd, how & AG_ENDLESS ? BACKUP_OK :
+			    BACKUP_BAD, 0, 0, NULL, 0);
+			break;
 		case BACKUP_GET:
 			if (get == GET_HANG)
 				(void)pause();
@@ -247,9 +261,14 @@ agent(int fd, int get, int how, int log)
  * command as swm-backup's main.c takes it, the lock taken and the place
  * swept at MOUNT.  A fault answers a command of its type, and name when
  * not "", with its code instead (once, when once); FAULT_FLIP leaves a
- * COPY written and its manifest's .part changed after, a dropped write.
+ * COPY written and its manifest's .part changed after, a dropped write;
+ * FAULT_DROP answers a PUT OK and writes nothing, and FAULT_CACHE a GET
+ * with the dropped PUT's bytes: a write the disk lost, its page cache
+ * answering for it.
  */
 #define FAULT_FLIP	1000
+#define FAULT_DROP	1001
+#define FAULT_CACHE	1002
 #define FAULTS_MAX	4
 struct fault {
 	uint16_t	 type;
@@ -380,9 +399,11 @@ pagent_cmd(int fd, int dfd, int src, int *lock, uint16_t type, uint8_t *pl,
 static void
 pagent(int fd, int dfd, int src, struct fault *f, int log)
 {
+	static uint8_t		 cache[4096];
 	struct backup_hdr	 h;
 	struct fault		*hit;
 	uint8_t			*pl, *buf;
+	size_t			 clen = 0;
 	uint16_t		 t;
 	int			 lock = -1, flip;
 
@@ -404,6 +425,18 @@ pagent(int fd, int dfd, int src, struct fault *f, int log)
 		    h.len))) != NULL) {
 			if (hit->once)
 				hit->type = 0;
+			if (hit->code == FAULT_DROP &&
+			    h.len - BACKUP_NAME_MAX <= sizeof(cache)) {
+				clen = h.len - BACKUP_NAME_MAX;
+				memcpy(cache, pl + BACKUP_NAME_MAX, clen);
+				(void)reply(fd, BACKUP_OK, 0, 0, NULL, 0);
+				continue;
+			}
+			if (hit->code == FAULT_CACHE) {
+				(void)reply(fd, BACKUP_OK, 0, clen, cache,
+				    clen);
+				continue;
+			}
 			if (hit->code != FAULT_FLIP) {
 				(void)reply(fd, hit->code, 0, 0, NULL, 0);
 				continue;
@@ -628,6 +661,19 @@ file_put(int dfd, const char *name, const void *p, size_t len)
 	if ((fd = openat(dfd, name, O_WRONLY | O_CREAT | O_EXCL, 0600)) < 0)
 		return (-1);
 	rv = write(fd, p, len) == (ssize_t)len ? 0 : -1;
+	(void)close(fd);
+	return (rv);
+}
+
+/* len bytes of p written into name in dfd at off. */
+static int
+write_at(int dfd, const char *name, const void *p, size_t len, off_t off)
+{
+	int	fd, rv;
+
+	if ((fd = openat(dfd, name, O_WRONLY)) < 0)
+		return (-1);
+	rv = pwrite(fd, p, len, off) == (ssize_t)len ? 0 : -1;
 	(void)close(fd);
 	return (rv);
 }
@@ -908,6 +954,102 @@ base_rows(void)
 	    "base: the copy after, whole");
 }
 
+/* h0 and h1 on the place are want's bytes. */
+static int
+hdrs_are(const uint8_t *want)
+{
+	uint8_t	h[KEYS_PLACE_HDR_LEN + 1];
+
+	return (file_get(pdfd, "h0", h, sizeof(h)) == KEYS_PLACE_HDR_LEN &&
+	    memcmp(h, want, KEYS_PLACE_HDR_LEN) == 0 &&
+	    file_get(pdfd, "h1", h, sizeof(h)) == KEYS_PLACE_HDR_LEN &&
+	    memcmp(h, want, KEYS_PLACE_HDR_LEN) == 0);
+}
+
+/*
+ * The place's headers at each job's mount (hdr_check): one gone, one
+ * rotted, one another place's: written again from the other; both
+ * gone: the job fails, nothing copied.  A password change's (rewrap):
+ * h1 then h0, each read back off the place: a write the disk lost while
+ * its cache answers is found, not called done.
+ */
+static void
+hdr_rows(void)
+{
+	static uint8_t		other[KEYS_PLACE_HDR_LEN], nhdr[sizeof(phdr)];
+	struct keys_place	op, np;
+	struct rig		r;
+	uint8_t			b;
+	int			rc, k = 30;
+
+	rig_init(&r, PLACE_JOB_COPY, -1);
+	rc = unlinkat(pdfd, "h0", 0) == 0 ? pjob(&r, PLACE_JOB_COPY, k++) :
+	    -100;
+	check(rc == PLACE_COPIED && hdrs_are(phdr) && strstr(r.o.why,
+	    "header h0 written again") != NULL, "hdr: h0 gone: written "
+	    "again from h1, the copy made, the log says so");
+
+	b = phdr[sizeof(phdr) - 30] ^ 1;
+	rig_init(&r, PLACE_JOB_SCRUB, -1);
+	rc = write_at(pdfd, "h1", &b, 1, sizeof(phdr) - 30) == 0 ?
+	    pjob(&r, PLACE_JOB_SCRUB, k++) : -100;
+	check(rc == PLACE_SCRUBBED && hdrs_are(phdr) && strstr(r.o.why,
+	    "header h1 written again") != NULL, "hdr: a byte of h1's sealed "
+	    "part rotted: the scrub writes it again from h0");
+
+	memset(op.home, 0, sizeof(op.home));
+	rig_init(&r, PLACE_JOB_COPY, -1);
+	rc = keys_place_new(&op, op.home, "home") == 0 &&
+	    keys_place_header(&op, "pw", other, sizeof(other)) ==
+	    sizeof(other) && file_put(pdfd, "h0", other, sizeof(other)) == 0 ?
+	    pjob(&r, PLACE_JOB_COPY, k++) : -100;
+	check(rc == PLACE_COPIED && hdrs_are(phdr), "hdr: h0 another "
+	    "place's, under the same password: not this record's, written "
+	    "again from h1");
+
+	rig_init(&r, PLACE_JOB_COPY, -1);
+	rc = unlinkat(pdfd, "h0", 0) == 0 && unlinkat(pdfd, "h1", 0) == 0 ?
+	    pjob(&r, PLACE_JOB_COPY, k++) : -100;
+	check(rc == PLACE_FAILED && strstr(r.o.why, "h0 and h1") != NULL &&
+	    !sent_has(r.sent, r.nsent, BACKUP_COPY) &&
+	    !sent_has(r.sent, r.nsent, BACKUP_PUT), "hdr: both gone: the job "
+	    "fails, F6's why says no copy restores, nothing copied");
+	(void)file_put(pdfd, "h0", phdr, sizeof(phdr));
+	(void)file_put(pdfd, "h1", phdr, sizeof(phdr));
+
+	/* A password change pending: the new master, the new header. */
+	np = prec.place;
+	if (keys_place_rekey(&np) != 0 ||
+	    keys_place_header(&np, "pw2", nhdr, sizeof(nhdr)) !=
+	    sizeof(nhdr)) {
+		check(0, "hdr: a password change's header");
+		return;
+	}
+	memcpy(prec.old, prec.place.master, sizeof(prec.old));
+	prec.place = np;
+	memcpy(prec.hdr, nhdr, sizeof(nhdr));
+	prec.flags |= KEYS_PLACE_PENDING;
+	rig_init(&r, PLACE_JOB_COPY, -1);
+	r.f[0] = (struct fault){ BACKUP_PUT, "h1", FAULT_DROP, 0 };
+	r.f[1] = (struct fault){ BACKUP_GET, "h1", FAULT_CACHE, 0 };
+	rc = pjob(&r, PLACE_JOB_COPY, k++);
+	check(rc == PLACE_FAILED && r.o.rewrapped == 0 &&
+	    (prec.flags & KEYS_PLACE_PENDING) && hdrs_are(phdr) &&
+	    !sent_has(r.sent, r.nsent, BACKUP_COPY), "hdr: the new h1 lost "
+	    "on the disk, its cache answering: found by the read-back, the "
+	    "change still pending, nothing copied");
+	rig_init(&r, PLACE_JOB_COPY, -1);
+	rc = pjob(&r, PLACE_JOB_COPY, k++);
+	check(rc == PLACE_COPIED && r.o.rewrapped == np.gen &&
+	    !(prec.flags & KEYS_PLACE_PENDING) && hdrs_are(nhdr),
+	    "hdr: the change done, h1 and h0 the new header");
+	memcpy(phdr, nhdr, sizeof(phdr));
+	rig_init(&r, PLACE_JOB_SCRUB, -1);
+	rc = pjob(&r, PLACE_JOB_SCRUB, k++);
+	check(rc == PLACE_SCRUBBED && strstr(r.o.why, "written again") ==
+	    NULL, "hdr: the next job's check: both the record's");
+}
+
 static void
 place_rows(void)
 {
@@ -938,6 +1080,7 @@ place_rows(void)
 
 	code_rows();
 	base_rows();
+	hdr_rows();
 }
 
 /* The scratch directory gone, every file in it and in place/. */
@@ -974,14 +1117,20 @@ main(void)
 	(void)snprintf(rec0.anchor.hour, sizeof(rec0.anchor.hour),
 	    "20261025T08Z");
 	rec0.anchor.seq = 1;
+	if (keys_place_header(&rec0.place, "pw", hdr0, sizeof(hdr0)) !=
+	    sizeof(hdr0)) {
+		check(0, "the scripted agent's header");
+		return (1);
+	}
 
 	rig_init(&r, PLACE_JOB_SCRUB, -1);
 	r.get = GET_HANG;
 	rc = run_job(&r);
 	printf("    the job: %s, %zu commands\n", rc >= 0 ? place_code_name(rc) :
 	    "the rig", r.nsent);
-	check(rc == PLACE_UNREACHABLE, "list-hang: the scrub's manifest "
-	    "never answered: unreachable, not a scrub nor a damage");
+	check(rc == PLACE_UNREACHABLE && sent_has(r.sent, r.nsent,
+	    BACKUP_GET), "list-hang: the scrub's manifest never answered: "
+	    "unreachable, not a scrub nor a damage");
 
 	if ((pfd = mkstemp(pt)) < 0 || ftruncate(pfd, 1 << 20) != 0 ||
 	    pwrite(pfd, "x", 1, 4096) != 1) {
@@ -995,8 +1144,9 @@ main(void)
 	printf("    the job: %s, %zu commands%s\n", rc >= 0 ?
 	    place_code_name(rc) : "the rig", r.nsent, sent_has(r.sent, r.nsent,
 	    BACKUP_COPY) ? ", a COPY among them" : "");
-	check(rc == PLACE_UNREACHABLE && !sent_has(r.sent, r.nsent,
-	    BACKUP_COPY), "list-io: a listed copy's manifest not read: "
+	check(rc == PLACE_UNREACHABLE && sent_has(r.sent, r.nsent,
+	    BACKUP_GET) && !sent_has(r.sent, r.nsent, BACKUP_COPY),
+	    "list-io: a listed copy's manifest not read: "
 	    "unreachable, no COPY on a list it could not read");
 
 	/* Old code ran these on forever: the alarm fails the test then. */

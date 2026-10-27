@@ -100,6 +100,7 @@ struct work {
 	uint64_t		 chunk;
 	uint8_t			*buf;		/* BACKUP_READ_MAX */
 	const char		*stage;		/* the command a reply is for */
+	const char		*hdr_fixed;	/* a header written again */
 };
 
 static const char *const	code_names[PLACE_CODES] = {
@@ -752,25 +753,112 @@ rewrap(struct work *w)
 	return (PLACE_COPIED);
 }
 
+/*
+ * name's bytes read back off the place, nothing cached (READ: O_DIRECT,
+ * whole 4 KiB blocks, a 4Kn disk's, one past the end so a longer file
+ * shows), against want's len bytes: 0 the same; 1 not, or no such file;
+ * CHUNKS_NONE or CHUNKS_ERROR, no verdict.  buf holds what one READ
+ * asks, BACKUP_READ_MAX at most.
+ */
+#define READ_BLOCK	4096
+#define HDR_READ	((KEYS_PLACE_HDR_LEN / READ_BLOCK + 1) * READ_BLOCK)
+static int
+read_back(struct backup_vm *vm, const char *name, const uint8_t *want,
+    size_t len, uint8_t *buf)
+{
+	uint64_t	off = 0, left;
+	uint32_t	n, got;
+	int		rc;
+
+	for (;;) {
+		left = len - off;
+		n = left >= BACKUP_READ_MAX ? BACKUP_READ_MAX :
+		    (uint32_t)((left / READ_BLOCK + 1) * READ_BLOCK);
+		if ((rc = backup_vm_read(vm, name, off, n, buf, &got)) == -1)
+			return (CHUNKS_NONE);
+		if (rc == BACKUP_ENOENT)
+			return (1);
+		if (rc != BACKUP_OK)
+			return (CHUNKS_ERROR);
+		if (got > left || memcmp(buf, want + off, got) != 0)
+			return (1);
+		off += got;
+		if (got < n)
+			return (off == len ? 0 : 1);
+	}
+}
+
+/* A header put as name and read back off the place: BACKUP_*, or -1. */
+static int
+hdr_write(struct backup_vm *vm, const char *name,
+    const uint8_t hdr[KEYS_PLACE_HDR_LEN])
+{
+	uint8_t	back[HDR_READ];
+	int	rc;
+
+	if ((rc = backup_vm_put(vm, name, hdr, KEYS_PLACE_HDR_LEN)) !=
+	    BACKUP_OK)
+		return (rc);
+	if ((rc = read_back(vm, name, hdr, KEYS_PLACE_HDR_LEN, back)) ==
+	    CHUNKS_NONE)
+		return (-1);
+	return (rc == 0 ? BACKUP_OK : BACKUP_IO);
+}
+
 int
 place_hdr_put(struct backup_vm *vm, const uint8_t hdr[KEYS_PLACE_HDR_LEN])
 {
-	static const char *const	hn[2] = { "h1", "h0" };
-	uint8_t				back[KEYS_PLACE_HDR_LEN];
-	size_t				len;
-	int				i, rc;
+	int	rc;
 
-	for (i = 0; i < 2; i++) {
-		if ((rc = backup_vm_put(vm, hn[i], hdr, KEYS_PLACE_HDR_LEN)) !=
-		    BACKUP_OK)
-			return (rc);
-		if ((rc = backup_vm_get(vm, hn[i], back, sizeof(back),
-		    &len)) != BACKUP_OK)
-			return (rc);
-		if (len != sizeof(back) || memcmp(back, hdr, len) != 0)
-			return (BACKUP_IO);
+	if ((rc = hdr_write(vm, "h1", hdr)) != BACKUP_OK)
+		return (rc);
+	return (hdr_write(vm, "h0", hdr));
+}
+
+/*
+ * The place's headers, read back off the place at each job (the VM's
+ * READ, O_DIRECT: the medium, not a cache), each held to the record's
+ * place master and generation (keys_place_verify): the copies on the
+ * place restore only through one.  One gone or not the record's is
+ * written again from the other, read back; neither, and the job fails:
+ * nothing on the place can be restored, and F6 says so.
+ */
+static int
+hdr_check(struct work *w)
+{
+	static const char *const	hn[2] = { "h0", "h1" };
+	uint8_t				h[2][KEYS_PLACE_HDR_LEN];
+	uint32_t			got;
+	int				ok[2], k, rc;
+
+	for (k = 0; k < 2; k++) {
+		w->stage = "READ";
+		if ((rc = backup_vm_read(w->vm, hn[k], 0, HDR_READ, w->buf,
+		    &got)) == -1)
+			return (end(w, PLACE_UNREACHABLE, NULL));
+		if (rc != BACKUP_OK && rc != BACKUP_ENOENT)
+			return (end(w, PLACE_UNREACHABLE, CHUNKS_ERROR_WHY));
+		ok[k] = rc == BACKUP_OK && got == KEYS_PLACE_HDR_LEN &&
+		    keys_place_verify(w->buf, got, &w->j->rec.place) == 0;
+		if (ok[k])
+			memcpy(h[k], w->buf, KEYS_PLACE_HDR_LEN);
 	}
-	return (BACKUP_OK);
+	if (ok[0] && ok[1])
+		return (PLACE_COPIED);
+	if (!ok[0] && !ok[1])
+		return (end(w, PLACE_FAILED, "its headers h0 and h1 gone or "
+		    "not this world's: no copy on it can be restored"));
+	k = ok[0] ? 1 : 0;
+	w->stage = "PUT";
+	if ((rc = hdr_write(w->vm, hn[k], h[1 - k])) != BACKUP_OK) {
+		explicit_bzero(h, sizeof(h));
+		return (end(w, rc == BACKUP_IO ? PLACE_FAILED : code_of(rc),
+		    rc == BACKUP_IO ? "a header written again did not read "
+		    "back" : NULL));
+	}
+	explicit_bzero(h, sizeof(h));
+	w->hdr_fixed = hn[k];
+	return (PLACE_COPIED);
 }
 
 int
@@ -1098,9 +1186,14 @@ place_run(struct backup_vm *vm, const struct place_job *j,
 	else if (j->mode == PLACE_JOB_MAKE)
 		rc = make(w);
 	else if ((rc = mount_place(w)) == PLACE_COPIED &&
-	    (!(j->rec.flags & KEYS_PLACE_PENDING) ||
-	    (rc = rewrap(w)) == PLACE_COPIED))
+	    (rc = (j->rec.flags & KEYS_PLACE_PENDING) ? rewrap(w) :
+	    hdr_check(w)) == PLACE_COPIED)
 		rc = j->mode == PLACE_JOB_SCRUB ? scrub(w) : copy(w);
+	if (w->hdr_fixed != NULL) {
+		(void)strlcat(o->why, "; header ", sizeof(o->why));
+		(void)strlcat(o->why, w->hdr_fixed, sizeof(o->why));
+		(void)strlcat(o->why, " written again", sizeof(o->why));
+	}
 	/* The VM syncs, unmounts and powers off; a copy is already whole. */
 	if (rc != PLACE_UNREACHABLE && rc != PLACE_LATE)
 		(void)backup_vm_done(vm);
