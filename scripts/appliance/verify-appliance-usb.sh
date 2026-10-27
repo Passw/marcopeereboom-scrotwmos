@@ -428,21 +428,18 @@ points_why() {
 	fi
 }
 
-# <bootlog dir>: the point the monitor took as the home mapped, read back
-# (read-boot-log.sh): one at least; the newest opens under the home key
-# and mounts read-only, its log not replayed; it is the home -- its root
-# the session's, 0700 -- before the session wrote its probes, so the
-# home's mnt.probe is not in it.  Why not, or nothing.
+# <bootlog dir>: the point the monitor took as the home mounted, read
+# back (read-boot-log.sh): one at least; the newest opens under the home
+# key and mounts read-only, its log not replayed; it is the home -- its
+# root the session's, 0700.  The point waits for the mount,
+# and the session may write its first probes before it is taken, so this
+# boot's mnt.probe may be in it or not.  Why not, or nothing.
 point_open_why() {
 	if [ ! -s "$1/points.list" ]; then
 		echo "no point of the home in the store"
 	elif [ ! -s "$1/point.ls" ] ||
 	    ! grep -Eq '^500001 500001 700 \.$' "$1/point.ls"; then
 		echo "the newest point does not open as the home"
-	elif ! grep -q ' \./mnt\.probe$' "$1/home.ls"; then
-		echo "no mnt.probe in the home to tell the point by"
-	elif grep -q ' \./mnt\.probe$' "$1/point.ls"; then
-		echo "the point holds this boot's mnt.probe: not taken at the map"
 	fi
 }
 
@@ -928,7 +925,7 @@ boot_world() {
 			magick "$_s" "${_s%.ppm}.png" 2>/dev/null
 		done
 	fi
-	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, $_net, the firmware served, ${_swp:-swap on}, lock denied then granted, IOMMU strict, swmdata from the boot disk${OTHER_DISK:+, another install's left}${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network, ab's container and two VMs share /share by name, chmod and chgrp as Unix over both, vm3 not in it has no route, a point of the home taken and read back, the home before the probes, the end drawn, F9 shows a held second GPU by doc/gpu.md's row}"
+	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, $_net, the firmware served, ${_swp:-swap on}, lock denied then granted, IOMMU strict, swmdata from the boot disk${OTHER_DISK:+, another install's left}${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network, ab's container and two VMs share /share by name, chmod and chgrp as Unix over both, vm3 not in it has no route, a point of the home taken as it mounts and read back, the end drawn, F9 shows a held second GPU by doc/gpu.md's row}"
 }
 
 esp_small || { echo "verify-appliance-usb: cannot copy the ESP keys" >&2; exit 1; }
