@@ -51,6 +51,13 @@
  *                           the same on a 3D path, its socket to
  *                           vmm-gfx on fd: the fake vmm-gfx runs this
  *                           with the other end (test_vm_gpu.sh).
+ *   vm_wire_test -s -G nctx -R fd -S node -K screen-blob
+ *                           the same on the screen VM's image, its
+ *                           vmm-gfx the real one with its frame and
+ *                           import channels (vgfx_fake -g -s), spoken
+ *                           to as dom0 speaks to the screen
+ *                           (screen_d0.c): an import of node's GPU
+ *                           drawn, its frames read back.
  *   vm_wire_test -s -H      the same, holding after the handshake —
  *                           "WIRE HOLDING", the VMM alive and served
  *                           — until an empty line on stdin lets it go:
@@ -126,6 +133,12 @@ static void d0_frame(void) { }
 static void d0_tick(const uint8_t *win, size_t winlen, uint64_t w,
     uint64_t h, uint64_t stride) { }
 static int d0_line(const char *line) { return (0); }
+#endif
+#ifdef SCREEN_D0
+#include "screen_d0.h"
+#else
+/* The screen's dom0 is screen_d0's (screen_d0.c); this build has none. */
+static int screen_d0(struct bus_conn *conn, const char *node) { return (1); }
 #endif
 
 #define EOF_WAIT_MS	10000	/* a dead VMM's socket closes at once */
@@ -527,7 +540,7 @@ vfio_group_open(const char *addr)
 static int
 run_session(int kill9, int hold, int window, const char *kpath,
     const char *ipath, const char *gpu, int gfx, const char *vfio,
-    const char *disk, const char *daemon)
+    const char *disk, const char *daemon, const char *screen)
 {
 	static char			 vmm[PATH_MAX];
 	const struct session_driver	*d = &session_driver_none;
@@ -538,7 +551,7 @@ run_session(int kill9, int hold, int window, const char *kpath,
 	struct timespec			 t0, t1;
 	long long			 ms;
 	pid_t				 pid;
-	int				 fbfd;
+	int				 fbfd, src = 0;
 
 	find_vmm(vmm, sizeof(vmm));
 	memset(&cfg, 0, sizeof(cfg));
@@ -595,6 +608,8 @@ run_session(int kill9, int hold, int window, const char *kpath,
 	fbfd = speak(&conn, daemon != NULL);
 	if (hold)
 		hold_session(&conn, fbfd);
+	if (screen != NULL && (src = screen_d0(&conn, screen)) != 0)
+		printf("WIRE SCREEN FAILED\n");
 	if (fbfd >= 0)
 		(void)close(fbfd);
 
@@ -651,7 +666,7 @@ run_session(int kill9, int hold, int window, const char *kpath,
 		errx(1, "no EOF after destroy");
 	printf("WIRE EOF-OK\n");
 	(void)close(cfg.bus_fd);
-	return (0);
+	return (src);
 }
 
 /*
@@ -991,6 +1006,7 @@ main(int argc, char **argv)
 {
 	const char	*kpath = NULL, *ipath = NULL, *gpu = NULL;
 	const char	*vfio = NULL, *disk = NULL, *daemon = NULL;
+	const char	*screen = NULL;
 	char		*end;
 	long		 n;
 	int		 ch, spawn = 0, kill9 = 0, hold = 0, window = 0;
@@ -1011,7 +1027,7 @@ main(int argc, char **argv)
 		return (run_bench(argv[2]));
 	if (argc > 2 && strcmp(argv[1], "-P") == 0)
 		return (run_pixels(argv + 2));
-	while ((ch = getopt(argc, argv, "C:D:G:HI:K:R:V:Wks")) != -1) {
+	while ((ch = getopt(argc, argv, "C:D:G:HI:K:R:S:V:Wks")) != -1) {
 		switch (ch) {
 		case 'C':
 			daemon = optarg;
@@ -1043,6 +1059,9 @@ main(int argc, char **argv)
 				    optarg);
 			gfx = (int)n;
 			break;
+		case 'S':
+			screen = optarg;
+			break;
 		case 'W':
 			window = 1;
 			break;
@@ -1065,12 +1084,14 @@ main(int argc, char **argv)
 		errx(1, "-I needs -K: an initramfs rides on a kernel");
 	if ((gpu == NULL) != (gfx == 0) || (gpu != NULL && window))
 		errx(1, "-G and -R go together, and not with -W");
+	if (screen != NULL && (gpu == NULL || kpath == NULL || hold || kill9))
+		errx(1, "-S needs -G, -R and -K, and no -H or -k");
 	if (daemon != NULL && (kpath != NULL || gpu != NULL || window ||
 	    vfio != NULL || disk != NULL))
 		errx(1, "-C is no VM: no -K, -G, -W, -V or -D");
 	if (spawn && argc == 0)
 		return (run_session(kill9, hold, window, kpath, ipath, gpu,
-		    gfx, vfio, disk, daemon));
+		    gfx, vfio, disk, daemon, screen));
 	if (!spawn && !kill9 && !hold && kpath == NULL && argc == 1)
 		return (run_socket(argv[0]));
 	errx(1, "usage: vm_wire_test <socket> | "

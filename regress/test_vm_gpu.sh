@@ -157,6 +157,14 @@
 #      fake: swm-screen, PID 1, answers dom0 on minor 9, opens its render
 #      node, finds no host, says so, and powers the VM off within 30 s.
 #      It needs the screen blob (make kernel, x86_64).
+#  15. The screen VM on the real vmm-gfx, the screen's (-F, -I), the
+#      host's GPU: dom0's part played (vm_wire_test -S, screen_d0.c), a
+#      buffer of the host's i915, one color, imported and drawn over a
+#      linear output three times, each frame exported and read: every
+#      frame the import's color, and vmm-gfx refused no resource of the
+#      guest's (the import's handle kept in the guest's context: closed,
+#      its resource left the context, and every draw of it was refused).
+#      It needs what 7 needs and the screen blob.
 #
 # Needs /dev/kvm, cpio, vgfx_fake and the guest-std blob (make kernel); 3
 # needs qemu-system-x86_64 and skips its 4 asserts without it; 7, 8, 11,
@@ -167,7 +175,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=138
+PLAN=142
 
 VMM="$ROOT/build/vmm/swm-vmm"
 WIRE="$ROOT/build/regress/vm_wire_test"
@@ -919,5 +927,40 @@ else
 	    "power off at ${S:-none} s"
 fi
 has "$L" " bad 0" "the screen VM: nothing that broke the fake's protocol"
+
+# The screen VM on the real vmm-gfx and the host's GPU (15): its jail as
+# 7's, its frame and import channels on 4 and 5 (vgfx_fake -s).
+L="$WORK/screen-hw.log"
+if [ -z "$GFX" ] || [ -z "$NODE" ] || [ -z "$SBLOB" ] ||
+    ! unshare -Urm true 2> /dev/null; then
+	skip_note "no vmm-gfx, render node, user namespace or screen blob" 4
+else
+	: > "$WORK/snode"
+	cat > "$WORK/sgfx.sh" <<-EOF
+		set -e
+		mount --make-rprivate /
+		mount --bind "$NODE" "$WORK/snode"
+		mount -t tmpfs none /dev/dri
+		: > "$NODE"
+		mount --bind "$WORK/snode" "$NODE"
+		mount -t tmpfs -o ro none /proc
+		exec "$GFX" -G nctx -R 3 -F 4 -I 5 -n screen-gfx
+	EOF
+	timeout 180 "$VGFX" -g "unshare -Urm sh $WORK/sgfx.sh" -s -R 9 \
+	    "$WIRE" -s -G nctx -R 9 -S "$NODE" \
+	    -K "$ROOT/build/kernel/$SBLOB" < /dev/null > "$L" 2>&1
+	tr -d '\r' < "$L" > "$L.t" && mv "$L.t" "$L"
+	has "$L" "WIRE SCREEN imported " \
+	    "the screen VM, real: dom0's buffer imported into its vmm-gfx"
+	has "$L" "WIRE SCREEN 3 of 3 frames the import's color" \
+	    "the screen VM, real: every frame drawn with the import"
+	if grep -q "invalid res_id" "$L"; then
+		fail "the screen VM, real: vmm-gfx refused no resource" \
+		    "$(grep -m 1 'invalid res_id' "$L")"
+	else
+		pass "the screen VM, real: vmm-gfx refused no resource"
+	fi
+	has "$L" "VGFX GFX EXIT 0" "the screen VM, real: vmm-gfx ends 0"
+fi
 
 tally_done

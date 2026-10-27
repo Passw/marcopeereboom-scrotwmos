@@ -1494,10 +1494,17 @@ $(B)/vgfx_fake_static: vgfx_fake.c vgfx_fake.h ../vmm/vgpu_wire.h ../vmm/virtio_
 
 # Host end of the wire: connects to qemu's chardev, or launches
 # swm-vmm as a session through the none driver.
-$(B)/vm_wire_test: vm_wire_test.c $(LIBBUS) $(LIBSESSION) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ vm_wire_test.c \
+# With the screen's dom0 (-S, screen_d0.c): dom0's own import and frame
+# channel ends (wl_import.c, wl_fchan.c), and a buffer of the host's GPU.
+$(B)/vm_wire_test: vm_wire_test.c screen_d0.c screen_d0.h \
+    ../bin/swm-wl/wl_import.c ../bin/swm-wl/wl_fchan.c $(LIBBUS) \
+    $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -DSCREEN_D0 -I.. $$(pkg-config --cflags gbm libdrm) \
+		$(LDFLAGS) -o $@ vm_wire_test.c screen_d0.c \
+		../bin/swm-wl/wl_import.c ../bin/swm-wl/wl_fchan.c \
 		-L$(BUILDDIR)/lib/libsession -lsession \
-		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
+		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT) \
+		$$(pkg-config --libs gbm libdrm)
 
 # GBM: the test plays a dom0 that gives its buffers (dmabuf_given).
 $(B)/test_e2e: test_e2e.c $(LIBBUS) $(LIBCOMPAT) $(BUILDDIR)/bin/scrotwmd/scrotwmd $(B)/wl_test_client $(B)/egl_release.so | $(B)

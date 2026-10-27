@@ -322,19 +322,36 @@ scr_res(struct wlr_buffer *wb)
 }
 
 /*
+ * Each import's GEM handle on this file, by its source's id: open while
+ * the source lives.  Closing the last handle of an object in a file
+ * detaches its resource from the file's context, and the host's native
+ * context frees an import's object then and can never make it again
+ * (virglrenderer's i915_renderer_attach_resource): so the renderer's own
+ * import of the dma-buf must find this handle, not make a new one.
+ */
+static struct {
+	uint32_t	id, handle, res;
+} scr_imp[SCR_SRC_MAX];
+
+/*
  * An import's dma-buf in this VM (doc/design-gfx-all-vm.md, decision 5):
  * a blob of blob id id | 1 << 31, size its size, neither MAPPABLE nor
  * SHAREABLE, on this file's context, which the screen's vmm-gfx fills
- * from its table of imports, once; its GEM object exported here and its
- * handle closed, so the import's dma-buf is the one owner.  The dma-buf,
- * or -1.
+ * from its table of imports, once; its GEM object exported here, its
+ * handle kept in scr_imp until its source goes (scr_import_end).  The
+ * dma-buf, or -1.
  */
 static int
 scr_import(const struct bus_src_add *sa)
 {
 	struct drm_virtgpu_resource_create_blob	cb;
+	size_t					i;
 	int					fd = -1;
 
+	for (i = 0; i < SCR_SRC_MAX && scr_imp[i].id != 0; i++)
+		;
+	if (i == SCR_SRC_MAX)
+		return (-1);
 	memset(&cb, 0, sizeof(cb));
 	cb.blob_mem = VIRTGPU_BLOB_MEM_HOST3D;
 	cb.size = sa->size;
@@ -343,10 +360,37 @@ scr_import(const struct bus_src_add *sa)
 	    &cb) != 0)
 		return (-1);
 	if (drmPrimeHandleToFD(SCREEN_NODE, cb.bo_handle, DRM_CLOEXEC,
-	    &fd) != 0)
-		fd = -1;
-	(void)drmCloseBufferHandle(SCREEN_NODE, cb.bo_handle);
+	    &fd) != 0) {
+		(void)drmCloseBufferHandle(SCREEN_NODE, cb.bo_handle);
+		return (-1);
+	}
+	scr_imp[i].id = (uint32_t)sa->id;
+	scr_imp[i].handle = cb.bo_handle;
+	scr_imp[i].res = cb.res_handle;
 	return (fd);
+}
+
+/*
+ * Source id gone, its texture first: the renderer's release closed the
+ * import's handle if it imported it; else it is still this import's, the
+ * same resource behind it, and closed here.
+ */
+static void
+scr_import_end(uint32_t id)
+{
+	struct drm_virtgpu_resource_info	ri;
+	size_t					i;
+
+	for (i = 0; i < SCR_SRC_MAX && scr_imp[i].id != id; i++)
+		;
+	if (id == 0 || i == SCR_SRC_MAX)
+		return;
+	memset(&ri, 0, sizeof(ri));
+	ri.bo_handle = scr_imp[i].handle;
+	if (drmIoctl(SCREEN_NODE, DRM_IOCTL_VIRTGPU_RESOURCE_INFO, &ri) == 0 &&
+	    ri.res_handle == scr_imp[i].res)
+		(void)drmCloseBufferHandle(SCREEN_NODE, scr_imp[i].handle);
+	memset(&scr_imp[i], 0, sizeof(scr_imp[i]));
 }
 
 /*
@@ -357,6 +401,7 @@ static const char *
 scr_src(const struct bus_src_add *sa, int fd)
 {
 	struct bus_src_add	d;
+	const char		*why;
 
 	if (sa->kind != BUS_SRC_IMPORT)
 		return (scr_src_add(&scr, sa, fd));
@@ -371,7 +416,9 @@ scr_src(const struct bus_src_add *sa, int fd)
 	d = *sa;
 	d.kind = BUS_SRC_DMABUF;
 	d.size = 0;
-	return (scr_src_add(&scr, &d, fd));
+	if ((why = scr_src_add(&scr, &d, fd)) != NULL)
+		scr_import_end((uint32_t)sa->id);
+	return (why);
 }
 
 /*
@@ -591,6 +638,8 @@ scr_msg(struct bus_msg *m, int fd)
 		break;
 	case BUS_MSG_SRC_DROP:
 		why = scr_src_drop(&scr, &m->u.src_drop);
+		if (why == NULL)
+			scr_import_end((uint32_t)m->u.src_drop.id);
 		break;
 	case BUS_MSG_SCENE_ITEMS:
 		if ((o = scr_out(m->u.scene_items.output)) == NULL)

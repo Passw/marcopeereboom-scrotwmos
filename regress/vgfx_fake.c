@@ -57,7 +57,11 @@
  *
  *	VGFX GFX EXIT n
  *
- * its exit status, then cmd's as this one's own.
+ * its exit status, then cmd's as this one's own.  With -s as well it is
+ * the screen's: a frame channel and an import channel, each a pair of
+ * the kind the monitor makes (mon_gfx.c), vmm-gfx's ends on fds 4 and 5
+ * of gfxcmd (its -F and -I), dom0's on fds SCREEN_D0_FRAME and
+ * SCREEN_D0_IMPORT of cmd (vm_wire_test -S).
  *
  * With -G and no cmd it is shaped as vmm-gfx is run, and serves the VMM
  * on fd itself (as_vmm_gfx): the gfx VM's test /vmm-gfx.
@@ -498,9 +502,45 @@ vgfx_serve(int fd, struct vgfx_stats *st, const int *stop, int verbose,
 
 #ifdef VGFX_FAKE_MAIN
 #define SETUP_MS	10000	/* the VMM's HELLO, at most */
-#define USAGE		"usage: vgfx_fake [-x n] [-c capset] [-g gfxcmd] " \
+#define USAGE		"usage: vgfx_fake [-x n] [-c capset] [-g gfxcmd [-s]] " \
 			    "-R fd cmd ... | -G path -R fd [-S] -n name"
 #define GFX_FD		3	/* the real vmm-gfx's -R, under -g */
+#define GFX_FRAME_FD	4	/* its -F, under -g -s */
+#define GFX_IMPORT_FD	5	/* its -I, under -g -s */
+#define D0_FRAME_FD	10	/* screen_d0.h SCREEN_D0_FRAME */
+#define D0_IMPORT_FD	11	/* screen_d0.h SCREEN_D0_IMPORT */
+
+/*
+ * A pair of the monitor's kind (net_rights_pair): SOCK_SEQPACKET, end
+ * no_rights refusing descriptors; each end above every fd the children
+ * are given, so no dup2 onto one of those lands on another end.  0, or
+ * -1.
+ */
+static int
+rights_pair(int no_rights, int sv[2])
+{
+	int	off = 0, i, t;
+
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
+		return (-1);
+	for (i = 0; i < 2; i++) {
+		if ((t = fcntl(sv[i], F_DUPFD_CLOEXEC, D0_IMPORT_FD + 1)) < 0)
+			return (-1);
+		(void)close(sv[i]);
+		sv[i] = t;
+	}
+	return (setsockopt(sv[no_rights], SOL_SOCKET, SO_PASSRIGHTS, &off,
+	    sizeof(off)));
+}
+
+/* fd onto want for an exec, its close-on-exec off: 0, or -1. */
+static int
+fd_onto(int fd, int want)
+{
+	if (fd == want)
+		return (fcntl(fd, F_SETFD, 0));
+	return (dup2(fd, want) == want ? 0 : -1);
+}
 
 /*
  * Shaped as vmm-gfx is run (doc/design-gfx-vm.md, decision 29): -G
@@ -589,10 +629,11 @@ main(int argc, char **argv)
 	ssize_t			n;
 	int			ch, sv[2], rfd = -1, ws, gws, off = 0;
 	int			capset = VGPU_CAPSET_DRM, end_submit = 0;
-	int			slot = 0;
+	int			slot = 0, screen = 0;
+	int			fp[2] = { -1, -1 }, ip[2] = { -1, -1 };
 	const char		*gfx = NULL, *path = NULL, *name = NULL;
 
-	while ((ch = getopt(argc, argv, "+c:G:g:n:R:Sx:")) != -1) {
+	while ((ch = getopt(argc, argv, "+c:G:g:n:R:Ssx:")) != -1) {
 		switch (ch) {
 		case 'G':
 			path = optarg;
@@ -612,6 +653,9 @@ main(int argc, char **argv)
 		case 'S':
 			slot = 1;
 			break;
+		case 's':
+			screen = 1;
+			break;
 		case 'x':
 			end_submit = num(optarg, 1, INT_MAX);
 			break;
@@ -622,8 +666,15 @@ main(int argc, char **argv)
 	if (path != NULL)
 		return (as_vmm_gfx(path, rfd, name, argc - optind, slot, vcap,
 		    sizeof(vcap), cap, sizeof(cap)));
-	if (rfd < 3 || rfd == GFX_FD || optind >= argc)
+	if (rfd < 3 || rfd == GFX_FD || optind >= argc ||
+	    (screen && (gfx == NULL || rfd == GFX_FRAME_FD ||
+	    rfd == GFX_IMPORT_FD || rfd == D0_FRAME_FD ||
+	    rfd == D0_IMPORT_FD)))
 		errx(2, USAGE);
+	/* The screen's channels: frame, dom0's end 0 takes descriptors;
+	 * import, vmm-gfx's end 1 alone does (mon_gfx.c). */
+	if (screen && (rights_pair(1, fp) != 0 || rights_pair(0, ip) != 0))
+		err(1, "the screen's channels");
 	if (vgfx_pair(sv) != 0)
 		err(1, "socketpair");
 	if (sv[1] == rfd) {
@@ -649,7 +700,9 @@ main(int argc, char **argv)
 		if ((gpid = fork()) == -1)
 			err(1, "fork");
 		if (gpid == 0) {
-			if (dup2(sv[1], GFX_FD) == -1 || close(rfd) != 0)
+			if (dup2(sv[1], GFX_FD) == -1 || close(rfd) != 0 ||
+			    (screen && (fd_onto(fp[1], GFX_FRAME_FD) != 0 ||
+			    fd_onto(ip[1], GFX_IMPORT_FD) != 0)))
 				_exit(126);
 			execl("/bin/sh", "sh", "-c", gfx, (char *)NULL);
 			_exit(127);
@@ -662,10 +715,19 @@ main(int argc, char **argv)
 	if ((pid = fork()) == -1)
 		err(1, "fork");
 	if (pid == 0) {
+		if (screen && (fd_onto(fp[0], D0_FRAME_FD) != 0 ||
+		    fd_onto(ip[0], D0_IMPORT_FD) != 0))
+			_exit(126);
 		execvp(argv[optind], argv + optind);
 		_exit(127);
 	}
 	(void)close(rfd);
+	if (screen) {
+		(void)close(fp[0]);
+		(void)close(fp[1]);
+		(void)close(ip[0]);
+		(void)close(ip[1]);
+	}
 	if (gfx != NULL) {
 		(void)close(sv[1]);
 		if (waitpid(pid, &ws, 0) != pid ||
