@@ -1461,9 +1461,8 @@ monitor_points_take(struct monitor_session *ms, time_t hour, int take)
 static void
 monitor_points_device(void)
 {
-	if (monitor_point.dm[0] != '\0' &&
-	    (dmcrypt_resume(monitor_point.dm) != 0 ||
-	    dmcrypt_suspended(monitor_point.dm) == 1)) {
+	if (monitor_point.dm[0] != '\0' && !tm_resumed(monitor_point.dm,
+	    dmcrypt_resume, dmcrypt_suspended)) {
 		warnx("monitor: points: the home did not resume: trying again");
 		(void)strlcpy(monitor_point.unresumed, monitor_point.dm,
 		    sizeof(monitor_point.unresumed));
@@ -1489,7 +1488,8 @@ monitor_points_stop(void)
 		monitor_point.dm[0] = '\0';
 	}
 	if (monitor_point.unresumed[0] != '\0' &&
-	    dmcrypt_resume(monitor_point.unresumed) != 0)
+	    !tm_resumed(monitor_point.unresumed, dmcrypt_resume,
+	    dmcrypt_suspended))
 		warnx("monitor: points: the home did not resume");
 	monitor_point.unresumed[0] = '\0';
 	monitor_points_more[0] = '\0';
@@ -1646,8 +1646,8 @@ monitor_points_tick(void)
 
 	/* A home left suspended: resumed before anything else, no point. */
 	if (monitor_point.unresumed[0] != '\0') {
-		if (dmcrypt_resume(monitor_point.unresumed) == 0 &&
-		    dmcrypt_suspended(monitor_point.unresumed) != 1) {
+		if (tm_resumed(monitor_point.unresumed, dmcrypt_resume,
+		    dmcrypt_suspended)) {
 			warnx("monitor: points: the home resumed");
 			monitor_point.unresumed[0] = '\0';
 		}
@@ -1712,15 +1712,8 @@ monitor_points_tick(void)
 		return;
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 		ms = &msessions[i];
-		if (!ms->have_dc_home || ms->pt_hour == hour)
-			continue;
-		/*
-		 * Mapped is not mounted: a home the session has
-		 * not mounted has no live log to freeze, and after a crash
-		 * its image holds a log no one replayed.  Its point waits for
-		 * the mount, tried each pass.
-		 */
-		if (dmcrypt_mounted(ms->dc_home.node) != 1)
+		if (!tm_point_due(ms->have_dc_home, ms->pt_hour, hour,
+		    dmcrypt_mounted, ms->dc_home.node))
 			continue;
 		ms->pt_hour = hour;
 		monitor_points_take(ms, hour, monitor_points_on());

@@ -464,6 +464,60 @@ merge_tests(void)
 	    "merge: killed, unclean kept, a retry");
 }
 
+/* Fakes for the point's gate and the resume after it. */
+static int	fake_mounted_rc, fake_resume_rc, fake_suspended_rc, nmounted;
+
+static int
+fake_mounted(const char *node)
+{
+	(void)node;
+	nmounted++;
+	return (fake_mounted_rc);
+}
+
+static int
+fake_resume(const char *dm)
+{
+	(void)dm;
+	return (fake_resume_rc);
+}
+
+static int
+fake_suspended(const char *dm)
+{
+	(void)dm;
+	return (fake_suspended_rc);
+}
+
+/* No point until the home mounts; a resumed point is seen as resumed. */
+static void
+point_gate_tests(void)
+{
+	const time_t	hour = 1792900800;
+
+	fake_mounted_rc = 0;
+	check(!tm_point_due(1, hour - 3600, hour, fake_mounted, "n"),
+	    "point due: mapped, not mounted: no point (the log not replayed)");
+	fake_mounted_rc = 1;
+	check(tm_point_due(1, hour - 3600, hour, fake_mounted, "n"),
+	    "point due: mapped and mounted, not tried this hour: a point");
+	nmounted = 0;
+	check(!tm_point_due(1, hour, hour, fake_mounted, "n") &&
+	    !tm_point_due(0, hour - 3600, hour, fake_mounted, "n") &&
+	    nmounted == 0, "point due: tried this hour, or not mapped: none, "
+	    "the node not opened");
+	fake_resume_rc = -1;
+	fake_suspended_rc = 1;
+	check(!tm_resumed("dm", fake_resume, fake_suspended),
+	    "resumed: the resume failed: still suspended, kept");
+	fake_resume_rc = 0;
+	check(!tm_resumed("dm", fake_resume, fake_suspended),
+	    "resumed: the resume said 0, the device still suspended: kept");
+	fake_suspended_rc = 0;
+	check(tm_resumed("dm", fake_resume, fake_suspended),
+	    "resumed: the resume and the device agree: done");
+}
+
 /* A running job's tick: the VMM never outlives its child for long. */
 static void
 tick_tests(void)
@@ -735,6 +789,7 @@ main(void)
 	clock_tests();
 	copy_new_tests();
 	tick_tests();
+	point_gate_tests();
 	uevent_tests();
 	drop_tests();
 	anchor_tests();

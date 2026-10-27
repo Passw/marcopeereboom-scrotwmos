@@ -94,6 +94,24 @@ void	tm_clock(time_t now, int synced, int known, time_t newest,
 uint32_t	tm_place_mark(struct keys_place_rec *r);
 void		tm_place_unmark(struct keys_place_rec *r, uint32_t was);
 /*
+ * A home's point is due this hour: mapped, not tried this hour (tried,
+ * the hour of its last try), and mounted (mounted(node) 1, dmcrypt's;
+ * asked last, it opens the node): a home the session has not mounted
+ * has no live log to freeze, and after a crash its image holds a log no
+ * one replayed.  Its point waits for the mount.
+ */
+int	tm_point_due(int mapped, time_t tried, time_t hour,
+	    int (*mounted)(const char *), const char *node);
+/*
+ * The home's device dm resumed after a point child: resume(dm), then
+ * suspended(dm) (dmcrypt's) asked, a 0 from the resume not trusted
+ * alone.  1 resumed and seen so; 0 still suspended: the caller keeps the
+ * name and tries each pass, no point before.
+ */
+int	tm_resumed(const char *dm, int (*resume)(const char *),
+	    int (*suspended)(const char *));
+
+/*
  * Points off by dom0.conf (points_on 0) and F11's switch not set (tm the
  * record's KEYS_PLACE_TM): every point goes, once (dropped), and never
  * while a copy runs (copying), which holds a point and moves the anchor.

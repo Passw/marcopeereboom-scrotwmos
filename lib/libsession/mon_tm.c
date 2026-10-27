@@ -91,6 +91,20 @@ tm_points_plan(const struct points_found *f, long n, time_t hour,
 }
 
 int
+tm_point_due(int mapped, time_t tried, time_t hour,
+    int (*mounted)(const char *), const char *node)
+{
+	return (mapped && tried != hour && mounted(node) == 1);
+}
+
+int
+tm_resumed(const char *dm, int (*resume)(const char *),
+    int (*suspended)(const char *))
+{
+	return (resume(dm) == 0 && suspended(dm) != 1);
+}
+
+int
 tm_points_drop_now(int points_on, uint32_t tm, int dropped, int copying)
 {
 	return (!points_on && !(tm & KEYS_PLACE_TM_SET) && !dropped &&
