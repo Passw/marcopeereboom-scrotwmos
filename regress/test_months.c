@@ -185,6 +185,15 @@ static int		 nviol, nviolall;
 static int		 n_points, n_copies, n_whole, n_checked, n_scrubs;
 static int		 n_damaged, n_behind, n_full, n_lowstore, n_killed;
 static int		 n_anchor;	/* the anchor's drops (Q8) */
+/* By cause: the store low, points off, no copy for 14 days. */
+static int		 n_anchor_low, n_anchor_off, n_anchor_age;
+/*
+ * A copy cut short (killed, or failed after it wrote): the next delta
+ * must read its base back first.  Known from the job's end here, never
+ * from the record under test.  n_checked_due: the deltas that had to.
+ */
+static int		 cut_due, n_checked_due;
+static int		 n_full_due;	/* copy jobs, the place full */
 
 static void
 check(int ok, const char *what)
@@ -497,6 +506,7 @@ point(int k, long long t, long long now, int cut)
 	struct statvfs			sv;
 	char				h[16], part[POINTS_NAME_LEN + 8];
 	long				n;
+	long long			kk;
 	pid_t				pid;
 	int				plan, st, code = -1;
 
@@ -550,12 +560,15 @@ point(int k, long long t, long long now, int cut)
 		(void)snprintf(part, sizeof(part), "%s.part", j.name);
 		(void)unlinkat(sfd, part, 0);
 	}
-	if (code == POINTS_TAKEN) {
-		hrs[k].taken = 1;
-		if (hash_at(sfd, j.name, hrs[k].ph) != 0)
+	/* By the point's hour, as copy_hour and points_end look it up. */
+	kk = (t - T0) / 3600;
+	if (code == POINTS_TAKEN && kk >= 0 && kk < HOURS_MAX) {
+		hrs[kk].taken = 1;
+		if (hash_at(sfd, j.name, hrs[kk].ph) != 0)
 			say("%s: the point taken does not read", h);
 		n_points++;
-	}
+	} else if (code == POINTS_TAKEN)
+		say("%s: a point past the run's hours", h);
 	return (code);
 }
 
@@ -1055,6 +1068,10 @@ copy_hour(int k, long long now, int kill_ms, int cut_ms,
 	if ((kill_ms > 0 || cut_ms > 0) && !job_killed)
 		say("%s: the %s came after the copy ended: no fault mid-write",
 		    fh, kill_ms > 0 ? "pull" : "power cut");
+	if (job_killed || m->retry)
+		cut_due = 1;
+	if (k >= 50 * 24 + 10 && k < 50 * 24 + 20)
+		n_full_due++;
 	if (cut_ms > 0)
 		return (0);
 	if (o->code == PLACE_COPIED) {
@@ -1065,10 +1082,13 @@ copy_hour(int k, long long now, int kill_ms, int cut_ms,
 			hrs[kk].copied = 1;
 			hrs[kk].now = now;
 		}
-		if (!o->whole && o->checked != (was != 0))
-			say("%s: the base read back first %s, the last job %s",
-			    fh, o->checked ? "yes" : "no", was ? "cut short" :
-			    "clean");
+		if (!o->whole)
+			n_checked_due += cut_due;
+		if (!o->whole && o->checked != cut_due)
+			say("%s: the base read back first %s, the last copy %s",
+			    fh, o->checked ? "yes" : "no", cut_due ?
+			    "cut short" : "clean");
+		cut_due = 0;
 		if (o->whole != whole_due && o->bad[0] == '\0')
 			say("%s: the copy %s, %s", fh, o->whole ? "whole" :
 			    "a delta", whole_due ? "a whole one due" :
@@ -1093,8 +1113,7 @@ copy_hour(int k, long long now, int kill_ms, int cut_ms,
 	    o->code != PLACE_EXISTS)
 		say("d25: the clock behind, the copy %s",
 		    place_code_name(o->code));
-	if (k > 50 * 24 + 10 && k < 50 * 24 + 20 && o->code != PLACE_FULL &&
-	    o->code != PLACE_EXISTS)
+	if (k >= 50 * 24 + 10 && k < 50 * 24 + 20 && o->code != PLACE_FULL)
 		say("d50: the place full, the copy %s",
 		    place_code_name(o->code));
 	if (k >= 70 * 24 + 9 && (rec.flags & KEYS_PLACE_PENDING) &&
@@ -1121,6 +1140,9 @@ scrubbed(const char *h, long long now, const struct place_out *o)
 		n_damaged++;
 		whole_due = 1;
 	}
+	/* A clean scrub of the base clears the cut's mark (o->clean). */
+	if (o->code == PLACE_SCRUBBED)
+		cut_due = 0;
 }
 
 /*
@@ -1161,6 +1183,9 @@ anchor_look(int k, long long now)
 		if (unlinkat(sfd, anchor, 0) != 0)
 			say("%s: the anchor not dropped", h);
 		n_anchor++;
+		n_anchor_low += low;
+		n_anchor_off += off;
+		n_anchor_age += gone && copied != 0;
 		whole_due = 1;
 		return;
 	}
@@ -1711,24 +1736,27 @@ main(int argc, char **argv)
 	    "behind and a full place writing nothing");
 	/* Each damage is found by the scrub a day after it, at the latest. */
 	if (days > 16)
-		check(n_damaged >= 1, "the spoiled copy found by the scrub, the "
-		    "next copy whole");
-	if (days > 48)
-		check(n_damaged >= 2, "the rotted block found by the scrub");
+		check(n_damaged == (days > 48 ? 2 : 1), "the spoiled copy (and "
+		    "the rotted block) found by the scrub, once each");
+	check(n_checked == n_checked_due && (days <= 10 ||
+	    n_checked_due >= 2), "a base read back first exactly after each "
+	    "copy cut short (d3's pull, d10's power cut), never else");
 	/* None while the place is out, d30 06Z to d45 12Z. */
 	nout = days > 45 ? 15 : days > 30 ? days - 30 : 0;
 	check(n_scrubs >= days - 2 - nout && n_scrubs <= days + 4,
 	    "a scrub a day the place is in");
 	if (days > 61)
-		check(n_anchor >= 3, "the anchor dropped: the store low, "
-		    "points off, 14 days with no copy");
+		check(n_anchor_low == 1 && n_anchor_off == 1 &&
+		    n_anchor_age == 1, "the anchor dropped once for each "
+		    "cause: the store low, points off, 14 days with no copy");
 	/* The faults fired: a store low and a place full that never were
 	 * test nothing. */
 	if (days > 56)
-		check(n_lowstore >= 5, "d55: the store under 5% free, no point "
+		check(n_lowstore == 6, "d55: the store under 5% free, no point "
 		    "those hours");
 	if (days > 51)
-		check(n_full >= 1, "d50: the place full, the copy refused");
+		check(n_full == n_full_due && n_full_due >= 1, "d50: the place "
+		    "full, every copy refused, none else");
 
 	nviol = nviolall = 0;
 	printf("  the end: the store\n");
