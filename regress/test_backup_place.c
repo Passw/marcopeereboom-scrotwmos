@@ -381,6 +381,46 @@ test_stat_errors(void)
 }
 
 /*
+ * The place's directory below the mount: made only with make, a leading
+ * "/" the mount's root, never through "..", never through a link.
+ */
+static void
+test_open(void)
+{
+	struct stat	st, sm;
+	int		fd;
+
+	check((fd = place_open(dfd, "pa/pb", 0)) < 0 && errno == ENOENT &&
+	    !there("pa"), "open: a path not there, not made");
+	check((fd = place_open(dfd, "pa/pb", 1)) >= 0 && fstat(fd, &st) == 0 &&
+	    S_ISDIR(st.st_mode) && (st.st_mode & 07777) == 0700 &&
+	    there("pa/pb"), "open: made, each part, mode 0700");
+	if (fd >= 0)
+		(void)close(fd);
+	check((fd = place_open(dfd, "/pa//pb/", 0)) >= 0 && fstat(fd,
+	    &sm) == 0 && sm.st_ino == st.st_ino, "open: a leading \"/\" the "
+	    "mount's root, slashes doubled");
+	if (fd >= 0)
+		(void)close(fd);
+	check((fd = place_open(dfd, "/", 0)) >= 0 && fstat(fd, &sm) == 0 &&
+	    fstat(dfd, &st) == 0 && sm.st_ino == st.st_ino &&
+	    (close(fd), (fd = place_open(dfd, "", 0)) >= 0),
+	    "open: \"/\" and \"\" the mount itself");
+	if (fd >= 0)
+		(void)close(fd);
+	check(place_open(dfd, "..", 1) < 0 && place_open(dfd, "pa/../pa",
+	    0) < 0 && place_open(dfd, "pa/../px", 1) < 0 && !there("px"),
+	    "open: \"..\" refused, made or not");
+	(void)symlinkat("pa", dfd, "pl");
+	check(place_open(dfd, "pl/pb", 0) < 0 && place_open(dfd, "pl/pc",
+	    1) < 0 && !there("pa/pc") && place_open(dfd, "pl", 1) < 0,
+	    "open: a link refused, nothing made through it");
+	(void)unlinkat(dfd, "pl", 0);
+	(void)unlinkat(dfd, "pa/pb", AT_REMOVEDIR);
+	(void)unlinkat(dfd, "pa", AT_REMOVEDIR);
+}
+
+/*
  * A FIFO where a file of the place is read (h0, a base, a copy read
  * back): IO at once, never an open that waits for a writer.  The alarm
  * fails the test on a hang.
@@ -591,6 +631,7 @@ main(int argc, char **argv)
 	test_small();
 	test_stat_errors();
 	test_fifo();
+	test_open();
 	test_copies();
 	for (i = 0; i < sizeof(names) / sizeof(names[0]); i++)
 		(void)unlinkat(dfd, names[i], 0);

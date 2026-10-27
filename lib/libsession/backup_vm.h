@@ -110,7 +110,8 @@ int	backup_vm_mount_net(struct backup_vm *vm, unsigned kind,
  * The same with MOUNT's flags: BACKUP_MOUNT_RO reads the place only (no
  * probe, lock or sweep, the file system read-only; r's flags 0), so a
  * full, capped or read-only place lists and restores, and PUT, UNLINK,
- * COPY and PUBLISH answer BAD.
+ * COPY and PUBLISH answer BAD; BACKUP_MOUNT_MAKE (place init's) makes
+ * the path's directories that are not there.
  */
 int	backup_vm_mount_usb_flags(struct backup_vm *vm, unsigned flags,
 	    const char *uuid, const char *path, struct backup_reply *r,

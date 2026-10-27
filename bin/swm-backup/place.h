@@ -30,6 +30,13 @@
 
 #include "vmm/backup_wire.h"
 
+/*
+ * The place's directory: path below mnt, a leading "/" mnt itself, each
+ * part reached with no link followed and no other mount crossed, ".."
+ * refused; with make (place init's), each part not there made first,
+ * mode 0700.  Its fd, or -1 with errno.
+ */
+int	place_open(int mnt, const char *path, int make);
 /* The probe: BACKUP_P_* for what the place's filesystem does. */
 unsigned int	place_probe(int dfd);
 /*

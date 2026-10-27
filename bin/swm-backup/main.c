@@ -34,7 +34,6 @@
 #include <sys/mount.h>
 #include <sys/reboot.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
 
 #include <dirent.h>
 #include <err.h>
@@ -46,8 +45,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-
-#include <linux/openat2.h>
 
 #include "lib/libbus/bus_port.h"
 
@@ -149,21 +146,15 @@ fs_ident(const char *dev, const char **type, char uuid[UUID_TEXT])
 	return (-1);
 }
 
-/* The place's directory below the mount, no symlink, no other mount. */
+/* The place's directory below the mount (place_open), made with make. */
 static unsigned
-place_dir(const char *path, int *dfd)
+place_dir(const char *path, int make, int *dfd)
 {
-	struct open_how	how;
-	int		mnt;
+	int	mnt;
 
 	if ((mnt = open(PLACE_MNT, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
 		return (BACKUP_IO);
-	memset(&how, 0, sizeof(how));
-	how.flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
-	how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
-	    RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV;
-	*dfd = (int)syscall(SYS_openat2, mnt, path[0] != '\0' ? path : ".",
-	    &how, sizeof(how));
+	*dfd = place_open(mnt, path, make);
 	(void)close(mnt);
 	return (*dfd >= 0 ? BACKUP_OK : BACKUP_ABSENT);
 }
@@ -267,7 +258,8 @@ agent_mount(const struct backup_mount *m, char uuid[BACKUP_UUID_TEXT],
 	code = m->kind == BACKUP_USB ? mount_usb(m, mf, uuid) :
 	    mount_net(m, mf);
 	if (code == BACKUP_OK)
-		code = place_dir(m->path, dfd);
+		code = place_dir(m->path, (m->flags & BACKUP_MOUNT_MAKE) != 0,
+		    dfd);
 	return (code);
 }
 

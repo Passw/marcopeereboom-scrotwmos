@@ -34,7 +34,8 @@
  * The commands: MOUNT the place (and run the probe, take the lock file,
  * sweep the .part files and the orphans; with BACKUP_MOUNT_RO none of
  * these, the file system mounted read-only, and no command that writes
- * taken: rescue's list and open), GET or PUT a small file, LIST
+ * taken: rescue's list and open; with BACKUP_MOUNT_MAKE the path's
+ * directories made first: place init's), GET or PUT a small file, LIST
  * the place, UNLINK names, COPY a point from the read-only disk into a
  * copy and its manifest as .part files, READ a range of a file back
  * (nothing cached), PUBLISH a copy COPY wrote, DONE (sync, unmount,
@@ -63,6 +64,7 @@
 #define BACKUP_UUID_TEXT	40	/* MOUNT's reply: the UUID, NUL-padded */
 #define BACKUP_READ_DIRECT	0x1	/* O_DIRECT where the place has it */
 #define BACKUP_MOUNT_RO		0x1	/* MOUNT's flags: read the place only */
+#define BACKUP_MOUNT_MAKE	0x2	/* place init's: path made, not there */
 
 /* dom0's. */
 #define BACKUP_MOUNT		1
@@ -116,14 +118,14 @@ struct backup_hdr {
 /*
  * MOUNT's payload.  usb: the filesystem's UUID as text on the place disk
  * ("" the one file system the disk holds; none, or two, refused), path
- * below its root.  nfs: addr the export, "<IP>:/<export>" (an address,
+ * below its root (a leading "/" that root; no "..", no link).  nfs: addr the export, "<IP>:/<export>" (an address,
  * not a name: the agent has no resolver), NFS 4.2.  smb: addr the share,
  * "//<IP>/<share>", user and pass its account's, SMB 3.1.1.  Either way
  * path below the target's root, the VM's network the one it was given.
  */
 struct backup_mount {
 	uint32_t	kind;
-	uint32_t	flags;		/* BACKUP_MOUNT_RO, else 0 */
+	uint32_t	flags;		/* one BACKUP_MOUNT_*, or 0 */
 	char		uuid[40];
 	char		path[256];
 	char		addr[256];

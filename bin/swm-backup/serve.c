@@ -154,12 +154,16 @@ reply(unsigned code, unsigned flags, uint64_t a, uint64_t b,
 	return (0);
 }
 
-/* MOUNT's fields NUL-ended, its kind one the agent knows: 1 when so. */
+/*
+ * MOUNT's fields NUL-ended, its kind one the agent knows, at most one
+ * flag: 1 when so.
+ */
 static int
 mount_ok(const struct backup_mount *m)
 {
 	return ((m->kind == BACKUP_USB || m->kind == BACKUP_NFS ||
-	    m->kind == BACKUP_SMB) && (m->flags & ~BACKUP_MOUNT_RO) == 0 &&
+	    m->kind == BACKUP_SMB) && (m->flags == 0 ||
+	    m->flags == BACKUP_MOUNT_RO || m->flags == BACKUP_MOUNT_MAKE) &&
 	    memchr(m->uuid, '\0', sizeof(m->uuid)) != NULL &&
 	    memchr(m->path, '\0', sizeof(m->path)) != NULL &&
 	    memchr(m->addr, '\0', sizeof(m->addr)) != NULL &&

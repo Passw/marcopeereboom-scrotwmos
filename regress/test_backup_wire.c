@@ -89,8 +89,8 @@ agent_mount(const struct backup_mount *m, char uuid[BACKUP_UUID_TEXT],
 	}
 	*net = m->kind != BACKUP_USB;
 	(void)snprintf(uuid, BACKUP_UUID_TEXT, "%s", UUID);
-	*dfd = openat(root_fd, m->path[0] != '\0' ? m->path : ".",
-	    O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	*dfd = place_open(root_fd, m->path, (m->flags & BACKUP_MOUNT_MAKE) !=
+	    0);
 	return (*dfd >= 0 ? BACKUP_OK : BACKUP_ABSENT);
 }
 
@@ -549,6 +549,42 @@ test_mount_ro(void)
 	(void)unlinkat(root_fd, "ro", AT_REMOVEDIR);
 }
 
+/*
+ * place init's MOUNT: the path made, a leading "/" the root; any other
+ * MOUNT makes nothing; read-only and make at once refused.
+ */
+static void
+test_mount_make(void)
+{
+	struct backup_mount	m;
+	pid_t			pid;
+	int			fd;
+
+	fd = agent(&pid);
+	mount_set(&m, BACKUP_USB, "absent");
+	check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_ABSENT &&
+	    !exists("absent"), "make: a copy's MOUNT of a path not there: "
+	    "ABSENT, nothing made");
+	m.flags = BACKUP_MOUNT_RO;
+	check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_ABSENT &&
+	    !exists("absent"), "make: a read-only MOUNT of it: ABSENT, "
+	    "nothing made");
+	m.flags = BACKUP_MOUNT_RO | BACKUP_MOUNT_MAKE;
+	check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_BAD &&
+	    !exists("absent"), "make: read-only and make at once: BAD");
+	mount_set(&m, BACKUP_USB, "/made/backups");
+	m.flags = BACKUP_MOUNT_MAKE;
+	check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_OK &&
+	    exists("made/backups/lock"), "make: place init's MOUNT of "
+	    "/made/backups: made below the root, mounted");
+	(void)cmd(fd, BACKUP_DONE, NULL, 0);
+	agent_end(fd, pid);
+	(void)mounted_flags();
+	(void)unlinkat(root_fd, "made/backups/lock", 0);
+	(void)unlinkat(root_fd, "made/backups", AT_REMOVEDIR);
+	(void)unlinkat(root_fd, "made", AT_REMOVEDIR);
+}
+
 /* An NFS or SMB MOUNT as the agent hands it to mount(2). */
 static void
 test_net(void)
@@ -790,6 +826,7 @@ main(int argc, char **argv)
 	test_commands();
 	test_mount_failed();
 	test_mount_ro();
+	test_mount_make();
 	test_net();
 	test_progress();
 	test_dom0_mount_ro();

@@ -30,6 +30,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,6 +38,7 @@
 
 #include <linux/falloc.h>	/* FALLOC_FL_PUNCH_HOLE */
 #include <linux/fs.h>		/* FICLONE, RENAME_NOREPLACE */
+#include <linux/openat2.h>	/* RESOLVE_* */
 
 #include "place.h"
 
@@ -94,6 +96,48 @@ write_all(int fd, const void *buf, size_t len, off_t off)
 		off += n;
 	}
 	return (0);
+}
+
+int
+place_open(int mnt, const char *path, int make)
+{
+	struct open_how	 how;
+	char		 c[NAME_MAX + 1];
+	const char	*p = path, *e;
+	size_t		 n;
+	int		 fd, next;
+
+	memset(&how, 0, sizeof(how));
+	how.flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
+	how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
+	    RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV;
+	if ((fd = fcntl(mnt, F_DUPFD_CLOEXEC, 0)) < 0)
+		return (-1);
+	for (;;) {
+		while (*p == '/')
+			p++;
+		if (*p == '\0')
+			return (fd);
+		e = strchrnul(p, '/');
+		if ((n = (size_t)(e - p)) >= sizeof(c) ||
+		    (n == 2 && p[0] == '.' && p[1] == '.')) {
+			(void)close(fd);
+			errno = EINVAL;
+			return (-1);
+		}
+		memcpy(c, p, n);
+		c[n] = '\0';
+		/* A link there is EEXIST here, and refused by the open. */
+		if (make && mkdirat(fd, c, 0700) != 0 && errno != EEXIST) {
+			(void)close(fd);
+			return (-1);
+		}
+		next = (int)syscall(SYS_openat2, fd, c, &how, sizeof(how));
+		(void)close(fd);
+		if ((fd = next) < 0)
+			return (-1);
+		p = e;
+	}
 }
 
 unsigned int

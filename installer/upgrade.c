@@ -4796,7 +4796,8 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 		warnx("place init: %s is the boot disk: refused", in->at->dev);
 		goto out;
 	}
-	if (place_vm(&vm, in->tree, in->at, 0, "", uuid, &dfd) != 0)
+	if (place_vm(&vm, in->tree, in->at, BACKUP_MOUNT_MAKE, "", uuid,
+	    &dfd) != 0)
 		goto out;
 	/* A place with this home's header already: adopted, never written. */
 	if ((h = place_make(&vm, in->pass, hk.pt, label, &p, why,
