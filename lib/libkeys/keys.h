@@ -253,6 +253,11 @@ int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
  *                   reads.
  *   KEYS_BLOB_GPU_NOTE the note beside it: which guest was last given
  *                   that GPU, until a probe after it matches the record.
+ *   KEYS_BLOB_KERNELS not a blob: the name of the world's kernel store,
+ *                   one image per master in the image store on swmdata,
+ *                   under keys_data_key(master, that name): the VM
+ *                   kernels the world's VMs boot, their signed index
+ *                   with them (doc/open-questions.html, open-vm-kernels).
  * Distinct labels make the names of one world unlinkable on the ESP.
  */
 #define KEYS_BLOB_NAME_LEN	16	/* hex chars (first 8 digest bytes) */
@@ -265,6 +270,7 @@ int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
 #define KEYS_BLOB_SWAP		6
 #define KEYS_BLOB_GPU		7
 #define KEYS_BLOB_GPU_NOTE	8
+#define KEYS_BLOB_KERNELS	9
 #define KEYS_DISK_KEY_LEN	64	/* raw aes-256-xts volume key */
 #define KEYS_HOME_KEY_LEN	64	/* raw aes-256-xts volume key */
 #define KEYS_SHARE_KEY_LEN	64	/* raw aes-256-xts volume key */
@@ -282,8 +288,9 @@ _Static_assert(KEYS_HOME_KEY_LEN == KEYS_DISK_KEY_LEN,
  * KEYS_BLOB_GPU_NOTE ("0000:01:00.0 10de:28b8 1458:4108": its address,
  * its ids and its subsystem's), no longer than KEYS_WORLD_USER_MAX; it
  * is framed by its length in the hash, as a username is.  It must be NULL
- * for KEYS_BLOB_DISK, KEYS_BLOB_HOME, KEYS_BLOB_SHARE, KEYS_BLOB_SWAP and
- * KEYS_BLOB_FIRMWARE (whose "master" is keys_firmware_master's).
+ * for KEYS_BLOB_DISK, KEYS_BLOB_HOME, KEYS_BLOB_SHARE, KEYS_BLOB_SWAP,
+ * KEYS_BLOB_KERNELS and KEYS_BLOB_FIRMWARE (whose "master" is
+ * keys_firmware_master's).
  * 0 on success; -1 on a bad kind or user, with out set to "".
  */
 int	keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,

@@ -45,6 +45,16 @@ endif
 ifdef RELEASE_PK_NOTREL
 KEY_CFLAGS += -DAPPLIANCE_RELEASE_PK_NOT_RELEASE
 endif
+# The kernel key the VM kernels' index is signed with (kernels.c): the
+# tree's, as the launcher pins it; regress builds swmtool-test with its
+# TEST kernel key (regress/signify).  Its body, pkalg and keynum too.
+KERNEL_PUB ?= ../kernel/keys/kernel.pub
+KERNEL_PK := $(call signify_pk,$(KERNEL_PUB),0)
+ifeq ($(KERNEL_PK),)
+$(error $(KERNEL_PUB): not a signify public key)
+endif
+KEY_CFLAGS += -DAPPLIANCE_KERNEL_PK='$(KERNEL_PK)'
+RELEASE_STAMP += $(KERNEL_PK)
 
 # Absolute, as the top Makefile passes it: a dependency file (-MMD)
 # names its target as make names it, run from here or from the top.
@@ -68,12 +78,24 @@ PROGDIR = $(patsubst %/,%,$(dir $(PROG)))
 # where libc has closefrom) rather than linking the libcompat archive, as
 # are dom0_fstab.c, session_caps.c and dmcrypt.c rather than the
 # libsession archive.
-SRCS = swmtool.c install.c answer.c plan.c plan_gen.c disk.c execute.c provision.c appliance.c fill.c firmware.c upgrade.c release.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c ../lib/libcompat/closefrom.c ../lib/libcompat/timingsafe.c ../lib/libsession/dmcrypt.c ../lib/libsession/dom0_fstab.c ../lib/libsession/session_caps.c ../lib/libsession/gpu.c ../lib/libsession/gpu_scrub.c ../lib/libsession/sysfs.c
+SRCS = swmtool.c install.c answer.c plan.c plan_gen.c disk.c execute.c provision.c appliance.c fill.c kernels.c firmware.c upgrade.c release.c ../lib/libdigest/sha256.c ../lib/libsignify/verify.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c ../lib/libcompat/closefrom.c ../lib/libcompat/timingsafe.c ../lib/libsession/dmcrypt.c ../lib/libsession/dom0_fstab.c ../lib/libsession/session_caps.c ../lib/libsession/gpu.c ../lib/libsession/gpu_scrub.c ../lib/libsession/sysfs.c
 
 # libkeys: the keys.wrap / keys_data_key hierarchy provision.c derives the
 # world master and image volume keys from.  Its own Makefile builds the
 # archive into the shared BUILDDIR.
 KEYSLIB = $(BUILDDIR)/lib/libkeys/libkeys.a
+
+# kernels.c: the index checked by libsignify's verifier, compiled in as
+# source over the vendored ed25519 and sha512 (upstream's warnings off,
+# -DVERIFYONLY: no signing code), as swm-vmm builds it; signify_read is
+# libkeys' (its sigfile.o).  zstd unpacks the blobs: libzstd linked
+# static, so swmtool runs wherever it is copied.
+SIGDIR = ../lib/libsignify
+SIGVENDOR = crypto_api fe25519 sc25519 mod_ge25519 mod_ed25519 sha512
+SIG_OBJS = $(addprefix $(OBJDIR)/sig_, $(addsuffix .o, $(SIGVENDOR)))
+SIGVCFLAGS = -I.. -I$(SIGDIR) -include $(SIGDIR)/compat.h \
+    -DSHA512_SMALL -DVERIFYONLY -ffunction-sections -fdata-sections -g -w
+LDLIBS += -Wl,-Bstatic -lzstd -Wl,-Bdynamic
 
 # crypt(3) for `swmtool plan`'s byol password hash: libcrypt on glibc, in
 # libc on musl (empty there).  swmtool is host/installer tooling (glibc).
@@ -88,9 +110,10 @@ all: $(PROG)
 OBJDIR = $(B)/obj
 COMMON_SRCS = $(filter-out appliance.c,$(SRCS))
 COMMON_OBJS = $(addprefix $(OBJDIR)/,$(notdir $(COMMON_SRCS:.c=.o))) \
-	$(OBJDIR)/fwmap.o
+	$(OBJDIR)/fwmap.o $(SIG_OBJS)
 APP_OBJ = $(PROG).appliance.o
-vpath %.c ../lib/libswm ../lib/libcompat ../lib/libsession
+vpath %.c ../lib/libswm ../lib/libcompat ../lib/libsession ../lib/libdigest \
+	../lib/libsignify
 
 $(OBJDIR)/%.o: %.c Makefile | $(OBJDIR)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
@@ -98,6 +121,8 @@ $(APP_OBJ): appliance.c $(PROG).release Makefile | $(PROGDIR)
 	$(CC) $(CFLAGS) $(KEY_CFLAGS) -MMD -MP -c -o $@ appliance.c
 $(PROG): $(COMMON_OBJS) $(APP_OBJ) $(KEYSLIB) | $(PROGDIR)
 	$(CC) $(CFLAGS) -o $@ $(COMMON_OBJS) $(APP_OBJ) $(KEYSLIB) $(LDLIBS)
+$(OBJDIR)/sig_%.o: $(SIGDIR)/%.c Makefile | $(OBJDIR)
+	$(CC) $(SIGVCFLAGS) -c -o $@ $<
 -include $(wildcard $(OBJDIR)/*.d $(PROG).appliance.d)
 
 $(OBJDIR):

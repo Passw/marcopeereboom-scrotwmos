@@ -26,12 +26,13 @@ INSTALLER_PK = $(TEST_INSTALLER_PK)
 endif
 # The key in the signify public key file $(1), as a C initializer: the
 # base64 line decoded, pkalg "Ed", the keynum, then the key's 32 bytes;
-# empty if the file is not one.
+# from byte $(2) (0: the whole body, pkalg and keynum too), the key
+# alone when none is given; empty if the file is not one.
 signify_pk = $(shell f='$(1)'; [ -f "$$f" ] && sed -n 2p "$$f" | \
     base64 -d 2>/dev/null | od -An -v -tx1 | \
     awk '{ for (i = 1; i <= NF; i++) b[n++] = $$i } END { \
     if (n != 42 || b[0] != "45" || b[1] != "64") exit 1; s = "{"; \
-    for (i = 10; i < 42; i++) s = s "0x" b[i] (i < 41 ? "," : ""); \
+    for (i = $(or $(2),10); i < 42; i++) s = s "0x" b[i] (i < 41 ? "," : ""); \
     print s "}" }')
 ifneq ($(filter-out test,$(RELEASE_KEY)),)
 # Absolute: each sub-make reads it from its own directory.

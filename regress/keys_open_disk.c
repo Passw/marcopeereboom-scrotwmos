@@ -28,6 +28,10 @@
  * dom0.conf: the names of the images the slot opens, random since
  * they are made, so a verifier learns them here.
  *
+ * With -k it writes the key of the world's kernel store, keys_data_key of
+ * the name its master gives it (KEYS_BLOB_KERNELS), and that name, a
+ * line: the host can then open the store in swmdata's image store.
+ *
  * With -s it opens the world's sealed share blob in swmdata's image store
  * (<imagesdir>, swmdata mounted), the monitor's way (monitor_keys_share),
  * and writes the share image's key and its name: the host can then open
@@ -35,6 +39,8 @@
  *
  * usage: SWM_WPASS=... keys_open_disk <espdir> <username> <out.key> [home.key]
  *        SWM_WPASS=... keys_open_disk -c <espdir> <username> <out.conf>
+ *        SWM_WPASS=... keys_open_disk -k <espdir> <username> <out.key>
+ *            <out.name>
  *        SWM_WPASS=... keys_open_disk -s <espdir> <username> <imagesdir>
  *            <out.key> <out.label>
  */
@@ -166,6 +172,30 @@ out:
 	return (rc);
 }
 
+/*
+ * -k: the world's kernel store, named and keyed by master as the
+ * provisioner makes it: its key to keyout, its name, a line, to nameout.
+ * 0, or 1.
+ */
+static int
+kernels_out(const uint8_t master[KEYS_MASTER_LEN], const char *keyout,
+    const char *nameout)
+{
+	uint8_t	key[KEYS_DATA_KEY_LEN];
+	char	name[KEYS_BLOB_NAME_LEN + 2];
+	int	rc;
+
+	if (keys_blob_name(master, KEYS_BLOB_KERNELS, NULL, name) != 0 ||
+	    keys_data_key(master, name, key) != 0) {
+		warnx("kernel store name or key");
+		return (1);
+	}
+	(void)strlcat(name, "\n", sizeof(name));
+	rc = put(keyout, key, sizeof(key)) || put(nameout, name, strlen(name));
+	explicit_bzero(key, sizeof(key));
+	return (rc);
+}
+
 static void __attribute__((noreturn))
 usage(void)
 {
@@ -173,6 +203,8 @@ usage(void)
 	    "<out.key> [home.key]\n"
 	    "       SWM_WPASS=... keys_open_disk -c <espdir> <username> "
 	    "<out.conf>" "\n"
+	    "       SWM_WPASS=... keys_open_disk -k <espdir> <username> "
+	    "<out.key> <out.name>\n"
 	    "       SWM_WPASS=... keys_open_disk -s <espdir> <username> "
 	    "<imagesdir> <out.key> <out.label>");
 }
@@ -189,12 +221,15 @@ main(int argc, char *argv[])
 	char			*pass;
 	size_t			 klen;
 	ssize_t			 n;
-	int			 fd, rc = 1, conf = 0, share = 0, ch;
+	int			 fd, rc = 1, conf = 0, share = 0, kern = 0, ch;
 
-	while ((ch = getopt(argc, argv, "cs")) != -1)
+	while ((ch = getopt(argc, argv, "cks")) != -1)
 		switch (ch) {
 		case 'c':
 			conf = 1;
+			break;
+		case 'k':
+			kern = 1;
 			break;
 		case 's':
 			share = 1;
@@ -204,9 +239,10 @@ main(int argc, char *argv[])
 		}
 	argc -= optind;
 	argv += optind;
-	if (conf && share)
+	if (conf + share + kern > 1)
 		usage();
-	if (share ? argc != 5 : argc != 3 && (conf || argc != 4))
+	if (share ? argc != 5 : kern ? argc != 4 :
+	    argc != 3 && (conf || argc != 4))
 		usage();
 	if ((pass = getenv("SWM_WPASS")) == NULL || pass[0] == '\0')
 		errx(2, "SWM_WPASS must be set");
@@ -225,6 +261,10 @@ main(int argc, char *argv[])
 	}
 	if (share) {
 		rc = share_out(master, argv[2], argv[3], argv[4]);
+		goto out;
+	}
+	if (kern) {
+		rc = kernels_out(master, argv[2], argv[3]);
 		goto out;
 	}
 	if (keys_blob_name(master, KEYS_BLOB_DISK, NULL, name) != 0) {

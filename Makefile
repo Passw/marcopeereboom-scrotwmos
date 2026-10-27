@@ -954,12 +954,13 @@ musl_chroot = $(call root_chroot,$(MUSLROOT),$(1),$(MUSL_TBD))
 # chroot into.  No eudev-libudev-devel: libudev is libudev-zero, built
 # static into the prefix, and without the host's libudev.pc libinput and
 # wlroots fail loud when it is missing instead of linking the dynamic one.
+# libzstd-devel: the libzstd.a swmtool links static (installer/Makefile).
 # Made again when the list changes (its stamp holds it); remove MUSLROOT,
 # as root, to start from nothing.
 MUSL_PKGS = base-files base-devel bash bison coreutils curl dash diffutils \
 	expat-devel findutils grep gzip hwids libffi-devel meson ninja patch \
 	pkgconf python3 python3-Mako python3-packaging python3-yaml sed tar \
-	wayland-protocols which xz
+	wayland-protocols which xz libzstd-devel
 # Mesa's build tools, mesa_clc and vtn_bindgen2 (mk/agent.mk): LLVM and
 # what turns OpenCL C into SPIR-V; and glslang, which turns the GLSL of
 # the Vulkan runtime anv links into SPIR-V.  None of it is linked into
@@ -2014,12 +2015,19 @@ PKG_STAMP = $(PKGREPO)/scrotwmos.stamp
 PKG_STAGE = $(BUILDDIR)/pkg-stage
 PKG_COUNT := $(shell git rev-list --count HEAD 2>/dev/null)
 PKGVER = scrotwmos-0.$(PKG_COUNT)_1
-PKG_BLOBS = $(addprefix $(BUILDDIR)/kernel/,$(shell awk \
-	'($$1 == "guest-std" || $$1 == "netvm" || $$1 == "scrub" || \
-	$$1 == "nctx-mesa" || $$1 == "nctx-mesa-manifest" || \
-	$$1 == "gpu-fw" || $$1 == "screen" || $$1 == "gfxvm") && \
-	!s[$$1]++ { print $$4 }' \
-	$(BUILDDIR)/kernel/index 2>/dev/null))
+# The VM kernels and archives, each a line of the kernel index: what the
+# package carries, and the release's kernels/ ($(REL)/kernels).  VM_LINES
+# prints the first line of each, as the launcher takes it.
+VM_FLAVORS = guest-std netvm scrub screen gfxvm nctx-mesa nctx-mesa-manifest \
+	gpu-fw
+VM_KDONE = $(call KDONE,guest-std) $(call KDONE,netvm) $(call KDONE,scrub) \
+	$(call KDONE,screen) $(call KDONE,gfxvm) $(KOUT)/.indexed-nctx-mesa \
+	$(KOUT)/.indexed-gpu-fw
+VM_LINES = awk -v f='$(VM_FLAVORS)' 'BEGIN { n = split(f, a, " "); \
+	for (i = 1; i <= n; i++) w[a[i]] = 1 } ($$1 in w) && !s[$$1]++' \
+	$(KOUT)/index
+PKG_BLOBS = $(addprefix $(BUILDDIR)/kernel/,$(shell $(VM_LINES) \
+	2>/dev/null | cut -d' ' -f4))
 PKG_KT = $(PKG_STAGE)/usr/local
 # The bar font: terminus-font's .xbps, downloaded once (into a private
 # root, so xbps writes its metadata there and uses only the musl repos
@@ -2045,10 +2053,7 @@ $(FONT_XBPS): $(FONT_DIR)/mirror
 PKG_DESC = scrotwmos dom0 (fully-static swm-wl, swm-vmm and vmm-gfx, \
 	self-contained)
 
-$(PKG_STAMP): $(MUSL_WL) $(MUSL_VMM) $(MUSL_GFX) $(call KDONE,guest-std) \
-    $(call KDONE,netvm) $(call KDONE,scrub) $(call KDONE,screen) \
-    $(call KDONE,gfxvm) $(KOUT)/.indexed-nctx-mesa \
-    $(KOUT)/.indexed-gpu-fw \
+$(PKG_STAMP): $(MUSL_WL) $(MUSL_VMM) $(MUSL_GFX) $(VM_KDONE) \
     $(FONT_XBPS) scripts/kernel-verify.sh kernel/keys/kernel.pub \
     scripts/appliance/dom0.conf scripts/appliance/dom0-payload.sh
 	@case '$(PKG_COUNT)' in '' | *[!0-9]*) echo "pkg: no commit count" \
@@ -2073,8 +2078,7 @@ $(PKG_STAMP): $(MUSL_WL) $(MUSL_VMM) $(MUSL_GFX) $(call KDONE,guest-std) \
 		install -D -m 0644 $(BUILDDIR)/kernel/$$f \
 		    $(PKG_KT)/build/kernel/$$f || exit 1; \
 	done
-	for f in guest-std netvm scrub screen gfxvm nctx-mesa \
-	    nctx-mesa-manifest gpu-fw; do \
+	for f in $(VM_FLAVORS); do \
 		sh $(PKG_KT)/scripts/kernel-verify.sh $$f \
 		    $(PKG_KT)/build/kernel >/dev/null || { echo "pkg: the" \
 		    "packed $$f tree does not verify" >&2; exit 1; }; \
@@ -2170,7 +2174,7 @@ media: $(CLC_SAME) .WAIT all vmm swmtool kernel
 RELEASE_OUT ?= $(BUILDDIR)/release
 REL = $(RELEASE_OUT)
 RELEASE_FILES = $(REL)/swmstub.efi $(REL)/keymap $(REL)/dom0.signed \
-	$(REL)/byol/.made $(REL)/repo/x86_64-repodata
+	$(REL)/byol/.made $(REL)/repo/x86_64-repodata $(REL)/kernels/index.sig
 MEDIA_DIR = $(BUILDDIR)/media
 LIVE = $(MEDIA_DIR)/live
 MEDIA_OUT ?= $(BUILDDIR)/install-media.img
@@ -2259,6 +2263,7 @@ $(LIVE)/.staged: $(LIVE)/.base $(MEDIA_DIR)/swmtool $(MEDIA_DIR)/media-key \
 	cp -R $(REL)/byol $(LIVE)/opt/scrotwmos/release/byol
 	rm -f $(LIVE)/opt/scrotwmos/release/byol/.made
 	cp -R $(REL)/repo $(LIVE)/opt/scrotwmos/release/repo
+	cp -R $(REL)/kernels $(LIVE)/opt/scrotwmos/release/kernels
 	install -m 0755 scripts/appliance/media-init $(LIVE)/init
 	install -m 0755 scripts/appliance/media-power \
 	    $(LIVE)/opt/scrotwmos/bin/poweroff
@@ -2339,6 +2344,10 @@ media-stamps:
 #   repo/         the worlds' own xbps repo: scrotwmd, every root's agent,
 #                 and swmtool, rescue's, built with RELEASE_KEY, so updates
 #                 are xbps (mk-world-repo.sh)
+#   kernels/      the VM kernels, each blob <sha256>.zst, the index naming
+#                 each by its digest, index.sig by the kernel key: each
+#                 world's kernel store is laid from it (swmtool fill
+#                 kernels)
 #
 # RELEASE_KEY=test signs with the TEST key (mkkeys -r).  A real release
 # names its key directory (lib/libkeys/release.mk) and RELEASE_SEC, the
@@ -2395,7 +2404,7 @@ endif
 release-files: $(RELEASE_FILES)
 	@for f in swmstub.efi dom0.signed keymap \
 	    byol/scripts/kernel-verify.sh byol/build/bin/swm-wl/swm-wl \
-	    repo/x86_64-repodata; do \
+	    repo/x86_64-repodata kernels/index kernels/index.sig; do \
 	    [ -s $(REL)/$$f ] || \
 	    { echo "release: $$f is missing" >&2; exit 1; }; done
 
@@ -2426,6 +2435,42 @@ BYOL_INPUTS = scripts/appliance/mk-byol-tree.sh scripts/kernel-verify.sh \
 $(REL)/byol/.made: $(BYOL_INPUTS)
 	BUILDDIR=$(BUILDDIR) sh scripts/appliance/mk-byol-tree.sh $(REL)/byol
 	touch $@
+# The VM kernels a world's kernel store is laid from (swmtool fill kernels,
+# installer/kernels.c): each flavor's blob, the first line of its name in
+# the kernel index, zstd-compressed as <sha256>.zst; an index of those
+# lines, each naming its blob by its digest, as the store holds it; its
+# signature, by the kernel key as the build's index is.  Made beside and
+# checked before it replaces the one there: each blob unpacked again and
+# every flavor verified from the index as the launcher will
+# (kernel-verify.sh).  index.sig is made last.
+$(REL)/kernels/index.sig: $(VM_KDONE) scripts/kernel-verify.sh
+	@mkdir -p $(REL)
+	rm -rf $(REL)/kernels.new $(REL)/kernels.check
+	mkdir -p $(REL)/kernels.new $(REL)/kernels.check
+	$(VM_LINES) > $(REL)/kernels.new/lines
+	@[ $$(wc -l < $(REL)/kernels.new/lines) -eq $(words $(VM_FLAVORS)) ] || \
+	    { echo "release: not every one of $(VM_FLAVORS) in" \
+	    "$(KOUT)/index" >&2; exit 1; }
+	while read -r f v s n; do \
+		printf '%s %s %s %s\n' $$f $$v $$s $$s >> \
+		    $(REL)/kernels.new/index; \
+		[ -f $(REL)/kernels.new/$$s.zst ] || zstd -q \
+		    $(KOUT)/$$n -o $(REL)/kernels.new/$$s.zst || exit 1; \
+		zstd -dqf $(REL)/kernels.new/$$s.zst \
+		    -o $(REL)/kernels.check/$$s || exit 1; \
+	done < $(REL)/kernels.new/lines
+	rm $(REL)/kernels.new/lines
+	signify -S -s $(SCROTWMOS_KEYDIR)/kernel.sec \
+	    -m $(REL)/kernels.new/index -x $(REL)/kernels.new/index.sig
+	cp $(REL)/kernels.new/index $(REL)/kernels.new/index.sig \
+	    $(REL)/kernels.check/
+	for f in $(VM_FLAVORS); do \
+		sh scripts/kernel-verify.sh $$f $(REL)/kernels.check \
+		    >/dev/null || { echo "release: the kernels' $$f does not" \
+		    "verify" >&2; exit 1; }; \
+	done
+	rm -rf $(REL)/kernels.check $(REL)/kernels
+	mv $(REL)/kernels.new $(REL)/kernels
 # The worlds' repo: the agent and the release's swmtool, versioned by the
 # commit count and SWM_PKG_REV.
 $(REL)/.repo: release-stamps

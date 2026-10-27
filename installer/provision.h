@@ -40,7 +40,9 @@
  * config keys_config_build refuses, more than PROVISION_IMAGES_MAX images
  * or images with no swmdata, an image of no world or a home its world
  * lacks, a share of a world that does not share, a sharing world without
- * one share image of its own, an image label the monitor
+ * one share image of its own, images and a world without one kernel
+ * store of its own (a store with a label, a home or a share, or with no
+ * fill), an image label the monitor
  * would not key by (session_image_label_valid) or with a '/', two images
  * with one label, an image size under PROVISION_IMAGE_MIN_BYTES or not
  * whole PROVISION_SECTOR_BYTES sectors, a fill with no command or more
@@ -59,7 +61,9 @@
  * there and LUKS2-format it the way the daemonless dom0 opens it
  * (aes-xts-plain64, 512-bit key, data at 32768 512-byte sectors,
  * 4096-byte sector, xfs inside) under its key: keys_data_key(master,
- * label) for a root, the world's home key for a home, a random key for
+ * label) for a root and keys_data_key(master, its name) for a world's
+ * kernel store (KEYS_BLOB_KERNELS), the world's home key for a home, a
+ * random key for
  * a share, sealed with its label under its own world's master alone as
  * a KEYS_BLOB_SHARE blob in the store (every other world's blob there
  * says "none", or its own share, one size); mount it, run its fill on
@@ -137,6 +141,12 @@ struct prov_image {
 	 * in it, owners and modes too.  NULL: an empty xfs.
 	 */
 	const char *const	*fill;
+	/*
+	 * Its world's kernel store: no label (NULL), named
+	 * keys_blob_name(master, KEYS_BLOB_KERNELS, NULL) once provision has
+	 * made the master, and keyed keys_data_key(master, that name).
+	 */
+	int			 kernels;
 };
 struct prov_install {
 	const uint8_t		*release_pk;	/* KEYS_SIGN_PK_LEN */

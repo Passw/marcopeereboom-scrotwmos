@@ -45,19 +45,30 @@ int
 signify_verify(const char *pubpath, const char *sigpath,
     const uint8_t *msg, size_t msglen, char *err, size_t errlen)
 {
-	unsigned long long outlen;
-	uint8_t		 pub[PUBLEN], sig[SIGLEN];
-	uint8_t		*sm, *out;
-	size_t		 smlen;
-	int		 pn, sn, rv = -1;
+	uint8_t	pub[PUBLEN];
+	int	pn;
 
 	pn = signify_read(pubpath, pub, sizeof(pub), err, errlen);
 	if (pn < 0)
 		return (-1);
+	return (signify_verify_key(pub, (size_t)pn, sigpath, msg, msglen, err,
+	    errlen));
+}
+
+int
+signify_verify_key(const uint8_t *pub, size_t publen, const char *sigpath,
+    const uint8_t *msg, size_t msglen, char *err, size_t errlen)
+{
+	unsigned long long outlen;
+	uint8_t		 sig[SIGLEN];
+	uint8_t		*sm, *out;
+	size_t		 smlen;
+	int		 sn, rv = -1;
+
 	sn = signify_read(sigpath, sig, sizeof(sig), err, errlen);
 	if (sn < 0)
 		return (-1);
-	if (pn != PUBLEN || sn != SIGLEN) {
+	if (publen != PUBLEN || sn != SIGLEN) {
 		snprintf(err, errlen, "pubkey or signature is the wrong size");
 		return (-1);
 	}

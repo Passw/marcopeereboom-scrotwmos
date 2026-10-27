@@ -143,6 +143,8 @@ struct prov_keys {
 	char			sblob[2 * PROV_WORLDS_MAX]
 				    [KEYS_BLOB_NAME_LEN + 1];
 	size_t			nsblob;
+	/* Each world's kernel store's name, from its master. */
+	char			kname[PROV_WORLDS_MAX][KEYS_BLOB_NAME_LEN + 1];
 	int			espfd;
 	int			swmfd;
 	int			storefd;
@@ -549,6 +551,19 @@ provision_stamp_tree(int dirfd, const struct timespec ts[2])
 }
 
 /*
+ * Image i's name in the store: its label, or its world's kernel store's
+ * name, made with the master.
+ */
+static const char *
+image_name(const struct prov_keys *k, const struct prov_install *in,
+    size_t i)
+{
+	if (in->images[i].kernels)
+		return (k->kname[in->images[i].world]);
+	return (in->images[i].label);
+}
+
+/*
  * Every image and share blob in the store, and the store, given the
  * install's one time, access and modify: each was made and filled in
  * turn, and their times would say which is whose to any world that opens
@@ -565,7 +580,7 @@ store_stamp(const struct prov_keys *k, const struct prov_install *in)
 
 	ts[0] = ts[1] = in->stamp;
 	for (i = 0; i < in->nimage; i++)
-		if (utimensat(storefd, in->images[i].label, ts,
+		if (utimensat(storefd, image_name(k, in, i), ts,
 		    AT_SYMLINK_NOFOLLOW) != 0) {
 			warn("stamp image %zu", i);
 			return (-1);
@@ -1090,8 +1105,15 @@ image_ok(const struct prov_install *in, size_t i)
 		    i);
 		return (0);
 	}
-	if (!session_image_label_valid(im->label) ||
-	    strchr(im->label, '/') != NULL) {
+	/* A kernel store: provision names it, and fills it. */
+	if (im->kernels && (im->label != NULL || im->home || im->share ||
+	    im->fill == NULL)) {
+		warnx("provision: image %zu: a kernel store has no label, is "
+		    "no home or share, and has a fill", i);
+		return (0);
+	}
+	if (!im->kernels && (!session_image_label_valid(im->label) ||
+	    strchr(im->label, '/') != NULL)) {
 		warnx("provision: image %zu: its label is 1-%d bytes, no '/', "
 		    "not \".\" or \"..\"", i, SESSION_IMAGE_LABEL_MAX);
 		return (0);
@@ -1116,7 +1138,8 @@ image_ok(const struct prov_install *in, size_t i)
 		}
 	}
 	for (j = 0; j < i; j++)
-		if (strcmp(in->images[j].label, im->label) == 0) {
+		if (!im->kernels && !in->images[j].kernels &&
+		    strcmp(in->images[j].label, im->label) == 0) {
 			warnx("provision: images %zu and %zu have one label",
 			    j, i);
 			return (0);
@@ -1190,6 +1213,16 @@ install_ok(const struct prov_install *in, uint8_t *pt)
 		if (n != (in->worlds[w].share != 0)) {
 			warnx("provision: world %zu: a share is one image of "
 			    "its own world", w);
+			return (0);
+		}
+	}
+	/* With images, each world one kernel store, its own. */
+	for (w = 0; w < in->nworld; w++) {
+		for (j = 0, n = 0; j < in->nimage; j++)
+			n += in->images[j].kernels && in->images[j].world == w;
+		if (n != (in->nimage > 0)) {
+			warnx("provision: world %zu: a kernel store is one "
+			    "image of its own world", w);
 			return (0);
 		}
 	}
@@ -1309,7 +1342,7 @@ adding_write(struct prov_keys *k, const struct prov_install *in)
 			return (-1);
 	}
 	for (i = 0; i < in->nimage; i++)
-		if (adding_line(buf, &n, "store", in->images[i].label) != 0)
+		if (adding_line(buf, &n, "store", image_name(k, in, i)) != 0)
 			return (-1);
 	/* Whole or not at all: a temporary, synced, renamed, the store too. */
 	if (provision_replace_at(in->storefd, PROVISION_ADDING,
@@ -1503,31 +1536,33 @@ swap_blobs(struct prov_keys *k, const struct prov_install *in)
 
 /*
  * One image, idx: made under the store, formatted under its key -- a
- * root's derived from its label, a home's the world's home key, a share's
- * the one share_blobs made and sealed for its world -- and,
- * with a fill, mounted and filled, then closed.  cryptsetup takes it by a
- * path bound to the open store, /proc/<pid>/fd/<storefd>/<label>: whatever
- * becomes of the store's name, it reaches the directory this call made
- * and opened.  Its mapping and mount are k's (imgmap, imgmnt); on failure
- * keys_done closes them.  It mounts nosuid and nodev, not noexec: a fill
- * may chroot into the root it lays.  0, or -1.
+ * root's derived from its label, a kernel store's from its name, a
+ * home's the world's home key, a share's the one share_blobs made and
+ * sealed for its world -- and, with a fill, mounted and filled, then
+ * closed.  cryptsetup takes it by a path bound to the open store,
+ * /proc/<pid>/fd/<storefd>/<label>: whatever becomes of the store's
+ * name, it reaches the directory this call made and opened.  Its
+ * mapping and mount are k's (imgmap, imgmnt); on failure keys_done
+ * closes them.  It mounts nosuid and nodev, not noexec: a fill may
+ * chroot into the root it lays.  0, or -1.
  */
 static int
 make_image(struct prov_keys *k, const struct prov_install *in, size_t idx)
 {
 	const struct prov_image	*im = &in->images[idx];
+	const char		*label = image_name(k, in, idx);
 	char			 name[PROVISION_MAPNAME_MAX];
 	char			 mapper[sizeof("/dev/mapper/") +
 				    PROVISION_MAPNAME_MAX];
 	char			*path;
 	int			 rc = -1;
 
-	if (alloc_image(k->storefd, im->label, im->bytes != 0 ? im->bytes :
+	if (alloc_image(k->storefd, label, im->bytes != 0 ? im->bytes :
 	    PROVISION_IMAGE_DEFAULT_BYTES) != 0)
 		goto fail;
 	k->nimg++;
 	if (asprintf(&path, "/proc/%ld/fd/%d/%s", (long)getpid(), k->storefd,
-	    im->label) < 0) {
+	    label) < 0) {
 		warn("asprintf");
 		goto fail;
 	}
@@ -1538,8 +1573,7 @@ make_image(struct prov_keys *k, const struct prov_install *in, size_t idx)
 		memcpy(k->vkey, k->share[im->world], sizeof(k->vkey));
 	else if (im->home)
 		memcpy(k->vkey, k->home[im->world], sizeof(k->vkey));
-	else if (keys_data_key(k->master[im->world], im->label,
-	    k->vkey) != 0) {
+	else if (keys_data_key(k->master[im->world], label, k->vkey) != 0) {
 		warnx("keys_data_key");
 		goto out;
 	}
@@ -1566,7 +1600,7 @@ provision_share(int storefd, const char *label, uint64_t bytes,
     uint8_t pt[KEYS_SHARE_BLOB_LEN], const char *const *fill)
 {
 	struct prov_image	 im = { 0, label, 0, 1, bytes /
-	    PROVISION_SECTOR_BYTES * PROVISION_SECTOR_BYTES, fill };
+	    PROVISION_SECTOR_BYTES * PROVISION_SECTOR_BYTES, fill, 0 };
 	struct prov_install	 in = { .images = &im, .nimage = 1 };
 	struct prov_keys	*k;
 	int			 rc;
@@ -1590,7 +1624,7 @@ provision_image_make(int storefd, const uint8_t master[KEYS_MASTER_LEN],
     const char *const *fill)
 {
 	struct prov_image	 im = { 0, label, home != NULL, 0, bytes /
-	    PROVISION_SECTOR_BYTES * PROVISION_SECTOR_BYTES, fill };
+	    PROVISION_SECTOR_BYTES * PROVISION_SECTOR_BYTES, fill, 0 };
 	struct prov_install	 in = { .images = &im, .nimage = 1 };
 	struct prov_keys	*k;
 	int			 rc;
@@ -1814,6 +1848,11 @@ provision(const struct prov_install *in)
 			warnx("keys_gen_master");
 			goto out;
 		}
+		if (keys_blob_name(k->master[w], KEYS_BLOB_KERNELS, NULL,
+		    k->kname[w]) != 0) {
+			warnx("provision: keys_blob_name");
+			goto out;
+		}
 		if (wo->home && keys_random(k->home[w],
 		    sizeof(k->home[w])) != 0) {
 			warnx("keys_random (home key)");
@@ -1981,7 +2020,7 @@ out:
 	if (k != NULL && rc != 0 && in->wrap != NULL && !renamed) {
 		(void)provision_image_close(k->imgmnt, k->imgmap, 1);
 		for (i = 0; i < k->nimg; i++)
-			(void)unlinkat(in->storefd, in->images[i].label, 0);
+			(void)unlinkat(in->storefd, image_name(k, in, i), 0);
 		for (i = 0; i < k->nsblob; i++)
 			(void)unlinkat(in->storefd, k->sblob[i], 0);
 	}

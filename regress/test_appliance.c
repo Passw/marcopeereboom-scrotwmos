@@ -239,6 +239,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "kernels_fixture.h"
+
 static int	tests_run, tests_passed, tests_skipped;
 
 #define TEST(name)	do { printf("  %-62s ", name); tests_run++; } while (0)
@@ -252,6 +254,8 @@ static int	tests_run, tests_passed, tests_skipped;
  * rescue's root and home, the decoy's root.
  */
 #define BASE_IMAGES	5
+/* And a kernel store a world, after them (no label: named by its master). */
+#define BASE_STORES	3
 /* The loop disk: room for the ESP, swap and swmdata's five thin images. */
 #define DISK_BYTES	(8ULL << 30)
 /* The whole run, root half included, well inside this. */
@@ -374,7 +378,8 @@ at(const char *name, char *out, size_t cap)
 #define REL_DATE	1790000000ULL
 
 /*
- * A release directory at dir/<name>: a stub, an agent, the keymap, and a
+ * A release directory at dir/<name>: a stub, an agent, the VM kernels
+ * (kernels_fixture), the keymap, and a
  * payload signed with the TEST release key -- the key this test and
  * swmtool-test are built with -- by mkkeys -r, the one test signer, its
  * header saying version and date, env (a shell prefix: a forged
@@ -398,6 +403,10 @@ release_of(const char *name, int sigflip, unsigned int version,
 	(void)snprintf(p, sizeof(p), "%s/%s/x86_64-repodata", d,
 	    APPLIANCE_REPO_NAME);
 	puts_to(p, "the test repo\n", 0644);
+	/* The VM kernels, signed with the TEST kernel key. */
+	(void)snprintf(p, sizeof(p), "%s/%s", d, APPLIANCE_KERNELS_NAME);
+	if (kernels_fixture(p, 2, 4096, 'k', NULL) != 0)
+		errx(1, "kernels_fixture");
 	(void)snprintf(p, sizeof(p), "%s/%s", d, APPLIANCE_KEYMAP);
 	puts_to(p, "us\n", 0644);
 	for (i = 0; i < sizeof(raw); i++)
@@ -777,8 +786,10 @@ labels_of(const char *d)
 		fputs(said, stderr);
 		return (1);
 	}
+	/* Each named anew: a kernel store is named by its master. */
 	for (i = 0; i < b.app.in.nimage; i++)
-		printf("%s\n", b.app.image[i].label);
+		if (!b.app.image[i].kernels)
+			printf("%s\n", b.app.image[i].label);
 	unbuild(&b);
 	return (fflush(stdout) != 0);
 }
@@ -1114,29 +1125,32 @@ secrets_none(const char *s)
 
 /*
  * fill_root_files on dir/<root>, its home and rescue flags, the release's
- * worlds' repo the one rescue copies (one not there when norepo); stderr
- * caught.
+ * worlds' repo and VM kernels the ones rescue copies (one not there when
+ * norepo, nokern); stderr caught.
  */
 struct files {
 	const char	*root;
 	int		 home;
 	int		 rescue;
 	int		 norepo;	/* the worlds' repo not there */
+	int		 nokern;	/* the VM kernels not there */
 };
 
 static int
 files_in(void *arg)
 {
 	struct files	*f = arg;
-	char		 r[512], own[512];
+	char		 r[512], own[512], kern[512];
 	int		 fd, rc;
 
 	at(f->root, r, sizeof(r));
 	at(f->norepo ? "rel/none" : "rel/" APPLIANCE_REPO_NAME, own,
 	    sizeof(own));
+	at(f->nokern ? "rel/none" : "rel/" APPLIANCE_KERNELS_NAME, kern,
+	    sizeof(kern));
 	if ((fd = open(r, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
 		return (-1);
-	rc = fill_root_files(fd, r, own, "ab", f->home, f->rescue);
+	rc = fill_root_files(fd, r, own, kern, "ab", f->home, f->rescue);
 	(void)close(fd);
 	return (rc);
 }
@@ -1192,6 +1206,113 @@ absent(const char *rel)
 
 	at(rel, p, sizeof(p));
 	return (lstat(p, &sb) != 0 && errno == ENOENT);
+}
+
+/* dir/<name>, in a ring of four: a call may name several. */
+static const char *
+dir_of(const char *name)
+{
+	static char	ring[4][600];
+	static size_t	next;
+	char		*p = ring[next++ % 4];
+
+	at(name, p, sizeof(ring[0]));
+	return (p);
+}
+
+/* kernels_lay of dir/<src> into dir/<mnt>, its stderr caught. */
+struct lay_args {
+	const char	*src, *mnt;
+};
+
+static int
+lay_in(void *arg)
+{
+	struct lay_args	*l = arg;
+	const uint8_t	*pub;
+	char		 s[600], m[600];
+	size_t		 len;
+
+	at(l->src, s, sizeof(s));
+	at(l->mnt, m, sizeof(m));
+	if ((pub = appliance_kernel_key(&len)) == NULL)
+		return (-1);
+	return (kernels_lay(s, m, pub, len));
+}
+
+static int
+lay(const char *src, const char *mnt, char *buf, size_t cap)
+{
+	struct lay_args	l = { src, mnt };
+
+	return (caught(lay_in, &l, buf, cap));
+}
+
+/* The entries in the directory path, or -1. */
+static ssize_t
+entries_of(const char *path)
+{
+	struct dirent	*de;
+	DIR		*d;
+	ssize_t		 n = 0;
+
+	if ((d = opendir(path)) == NULL)
+		return (-1);
+	while ((de = readdir(d)) != NULL)
+		n += strcmp(de->d_name, ".") != 0 &&
+		    strcmp(de->d_name, "..") != 0;
+	(void)closedir(d);
+	return (n);
+}
+
+/* The inode of dir/<mnt>/KERNELS_DIR/<sha>, or 0 when it is not there. */
+static ino_t
+ino_of(const char *mnt, const char *sha)
+{
+	struct stat	sb;
+	char		p[700];
+
+	(void)snprintf(p, sizeof(p), "%s/%s/" KERNELS_DIR "/%s", dir, mnt, sha);
+	return (lstat(p, &sb) == 0 ? sb.st_ino : 0);
+}
+
+/*
+ * dir/<mnt>/KERNELS_DIR is the store dir/<rel> names: its index and
+ * index.sig byte for byte, each of the n blobs its digest, and nothing
+ * else.
+ */
+static int
+store_is(const char *mnt, const char *rel, char (*sha)[SHA256_HEX],
+    size_t n)
+{
+	static const char *const	 f[] = { "index", "index.sig" };
+	uint8_t				*a, *b;
+	char				 p[700], q[700], hex[SHA256_HEX];
+	size_t				 al, bl, i;
+	int				 ok = 1;
+
+	for (i = 0; ok && i < 2; i++) {
+		(void)snprintf(p, sizeof(p), "%s/%s/" KERNELS_DIR "/%s", dir,
+		    mnt, f[i]);
+		(void)snprintf(q, sizeof(q), "%s/%s/%s", dir, rel, f[i]);
+		a = slurp(p, &al);
+		b = slurp(q, &bl);
+		ok = a != NULL && b != NULL && al == bl &&
+		    memcmp(a, b, al) == 0;
+		free(a);
+		free(b);
+	}
+	for (i = 0; ok && i < n; i++) {
+		(void)snprintf(p, sizeof(p), "%s/%s/" KERNELS_DIR "/%s", dir,
+		    mnt, sha[i]);
+		if ((a = slurp(p, &al)) == NULL)
+			return (0);
+		sha256_hex(a, al, hex);
+		free(a);
+		ok = strcmp(hex, sha[i]) == 0;
+	}
+	(void)snprintf(p, sizeof(p), "%s/%s/" KERNELS_DIR, dir, mnt);
+	return (ok && entries_of(p) == (ssize_t)n + 2);
 }
 
 /*
@@ -4002,7 +4123,8 @@ store_blobs_of(const char *store, size_t namelen, off_t size)
 
 /*
  * The share blobs in store (names of KEYS_BLOB_NAME_LEN): how many, all
- * regular files of one size; -1 if not.
+ * regular files of one size; -1 if not.  A kernel store, an image of a
+ * name that long, is no blob.
  */
 static int
 store_blobs(const char *store)
@@ -4020,8 +4142,11 @@ store_blobs(const char *store)
 		if (strlen(de->d_name) != KEYS_BLOB_NAME_LEN)
 			continue;
 		(void)snprintf(p, sizeof(p), "%s/%s", store, de->d_name);
-		if (lstat(p, &sb) != 0 || !S_ISREG(sb.st_mode) ||
-		    (size != -1 && sb.st_size != size))
+		if (lstat(p, &sb) != 0 || !S_ISREG(sb.st_mode))
+			n = -1;
+		else if ((uint64_t)sb.st_size >= PROVISION_IMAGE_MIN_BYTES)
+			continue;
+		else if (size != -1 && sb.st_size != size)
 			n = -1;
 		else {
 			size = sb.st_size;
@@ -5164,7 +5289,8 @@ gpu_rec_plant(const char *smnt, const uint8_t master[KEYS_MASTER_LEN],
  * added -- both slots open, each with its config and root, one home --
  * the install's worlds still open; a credential that opens a world
  * already refused; the world that opened not removed; w2 removed, its
- * slots and images gone, and its held GPUs' records in swmdata.
+ * slots and images gone, its kernel store laid at the add and gone, and
+ * its held GPUs' records in swmdata.
  */
 static void
 world_legs(char *espdev, const char *efi, const char *store)
@@ -5174,8 +5300,10 @@ world_legs(char *espdev, const char *efi, const char *store)
 	char			 pf[600], nf[600], c[2][4096], lab[4][64];
 	char			 sd[600], g[3][KEYS_BLOB_NAME_LEN + 1];
 	uint8_t			 m0[KEYS_MASTER_LEN], *was = NULL, *is = NULL;
-	uint8_t			 m2[KEYS_MASTER_LEN];
+	uint8_t			 m2[KEYS_MASTER_LEN], kk[KEYS_DATA_KEY_LEN];
 	char			 sname[KEYS_BLOB_NAME_LEN + 1];
+	char			 kname[KEYS_BLOB_NAME_LEN + 1] = "", kmnt[600];
+	struct dmcrypt		 kdc;
 	size_t			 wlen = 0, ilen = 0;
 	char			 p[700], *wv[9];
 	uint8_t			 b[KEYS_CONFIG_BOOT_LEN];
@@ -5437,6 +5565,18 @@ world_legs(char *espdev, const char *efi, const char *store)
 		ok = ok && gpu_rec_plant(sd, m2, KEYS_BLOB_GPU, g[0]) == 0 &&
 		    gpu_rec_plant(sd, m2, KEYS_BLOB_GPU_NOTE, g[1]) == 0 &&
 		    gpu_rec_plant(sd, m0, KEYS_BLOB_GPU, g[2]) == 0;
+		/* Its kernel store, laid at the add: named and keyed by m2. */
+		ok = ok && keys_blob_name(m2, KEYS_BLOB_KERNELS, NULL,
+		    kname) == 0 && keys_data_key(m2, kname, kk) == 0;
+		(void)snprintf(p, sizeof(p), "%s/%s", store, kname);
+		if (ok && (ok = dom0_mount(p, kk, "kern", &kdc, kmnt,
+		    sizeof(kmnt)) == 0)) {
+			(void)snprintf(p, sizeof(p), "%s/" KERNELS_DIR "/index",
+			    kmnt);
+			ok = lstat(p, &sb) == 0 && S_ISREG(sb.st_mode);
+			dom0_umount(kmnt, &kdc);
+		}
+		explicit_bzero(kk, sizeof(kk));
 		explicit_bzero(m2, sizeof(m2));
 		explicit_bzero(m0, sizeof(m0));
 		(void)setenv("SWM_SWMDATA", sd, 1);
@@ -5455,6 +5595,9 @@ world_legs(char *espdev, const char *efi, const char *store)
 	(void)snprintf(p, sizeof(p), "%s/%s", store, lab[3]);
 	ok = ok && lstat(p, &sb) == 0;
 	(void)unsetenv("SWM_SWMDATA");
+	/* Its kernel store goes with it. */
+	(void)snprintf(p, sizeof(p), "%s/%s", store, kname);
+	ok = ok && lstat(p, &sb) != 0 && errno == ENOENT;
 	for (s = 0; s < 3; s++) {
 		(void)snprintf(p, sizeof(p), "%s/gpu/%s", sd, g[s]);
 		ok = ok && (s < 2 ? lstat(p, &sb) != 0 && errno == ENOENT :
@@ -6351,13 +6494,13 @@ main(int argc, char **argv)
 	/* ---- the answer made into the lay-down ---- */
 	b.answer = "a.conf";
 	(void)caught(build, &b, buf, sizeof(buf));
-	TEST("three worlds: four slots, five images, each with its fill");
+	TEST("three worlds: four slots, five images and three stores, filled");
 	{
 		static const int		home[BASE_IMAGES] = {
 		    0, 1, 0, 1, 0 };
 
 		ok = b.app.nslot == 4 && b.app.in.nworld == 3 &&
-		    b.app.in.nimage == BASE_IMAGES &&
+		    b.app.in.nimage == BASE_IMAGES + BASE_STORES &&
 		    b.app.world[0].nslot == 2 &&
 		    b.app.world[0].home && b.app.world[1].home &&
 		    !b.app.world[2].home;
@@ -6383,24 +6526,40 @@ main(int argc, char **argv)
 		 * home image to mount.
 		 */
 		at("rel/" APPLIANCE_REPO_NAME, p, sizeof(p));
+		at("rel/" APPLIANCE_KERNELS_NAME, q, sizeof(q));
 		ok = ok && strcmp(b.app.image[0].fill[3], REPO) == 0 &&
 		    strcmp(b.app.image[0].fill[4], p) == 0 &&
-		    strcmp(b.app.image[0].fill[5], "ab") == 0 &&
-		    strcmp(b.app.image[0].fill[6], "shell,firefox") == 0 &&
-		    strcmp(b.app.image[0].fill[7], "htop,mpv") == 0 &&
-		    strcmp(b.app.image[0].fill[8], "home") == 0 &&
-		    b.app.image[0].fill[9] == NULL &&
-		    strcmp(b.app.image[4].fill[5], "orchid") == 0 &&
-		    strcmp(b.app.image[4].fill[7], "") == 0 &&
-		    strcmp(b.app.image[4].fill[8], "nohome") == 0 &&
+		    strcmp(b.app.image[0].fill[5], q) == 0 &&
+		    strcmp(b.app.image[0].fill[6], "ab") == 0 &&
+		    strcmp(b.app.image[0].fill[7], "shell,firefox") == 0 &&
+		    strcmp(b.app.image[0].fill[8], "htop,mpv") == 0 &&
+		    strcmp(b.app.image[0].fill[9], "home") == 0 &&
+		    b.app.image[0].fill[10] == NULL &&
+		    strcmp(b.app.image[4].fill[6], "orchid") == 0 &&
+		    strcmp(b.app.image[4].fill[8], "") == 0 &&
+		    strcmp(b.app.image[4].fill[9], "nohome") == 0 &&
 		    strcmp(b.app.image[1].fill[3], "500001") == 0 &&
 		    b.app.image[1].fill[4] == NULL &&
 		    strcmp(b.app.in.swmdata, FAKE_DISK "p3") == 0 &&
 		    strcmp(b.app.layout.swap, FAKE_DISK "p2") == 0 &&
 		    strcmp(b.app.layout.esp, FAKE_DISK "p1") == 0 &&
 		    b.app.diskfd == -1;
-		/* Thin: no image has a size before the lay-down. */
+		/*
+		 * Then each world's kernel store, in world order: no label,
+		 * no home or share, filled from the release's kernels.
+		 */
+		for (i = BASE_IMAGES; ok && i < BASE_IMAGES + BASE_STORES; i++)
+			ok = b.app.image[i].kernels &&
+			    b.app.image[i].world == i - BASE_IMAGES &&
+			    b.app.image[i].label == NULL &&
+			    !b.app.image[i].home && !b.app.image[i].share &&
+			    strcmp(b.app.image[i].fill[2], "kernels") == 0 &&
+			    strcmp(b.app.image[i].fill[3], q) == 0 &&
+			    b.app.image[i].fill[4] == NULL;
 		for (i = 0; ok && i < BASE_IMAGES; i++)
+			ok = !b.app.image[i].kernels;
+		/* Thin: no image has a size before the lay-down. */
+		for (i = 0; ok && i < BASE_IMAGES + BASE_STORES; i++)
 			ok = b.app.image[i].bytes == 0;
 	}
 	if (ok)
@@ -6613,18 +6772,19 @@ main(int argc, char **argv)
 		    EXTRA_DEFAULT VMS "world_session_packages[vm2] = shell\n"
 		    "world_session_apps[vm2] = mpv\n");
 		ok = caught(build, &nb, buf, sizeof(buf)) == 0 &&
-		    nb.app.in.nimage == BASE_IMAGES + 2 && nb.app.nslot == 4;
+		    nb.app.in.nimage == BASE_IMAGES + 2 + BASE_STORES &&
+		    nb.app.nslot == 4;
 		for (k = 0; ok && k < 4; k++)
 			ok = nb.app.image[k].world == 0 &&
 			    nb.app.image[k].home == (k == 3) &&
 			    label_is_new(nb.app.image[k].label);
 		for (k = 1; ok && k < 3; k++)
-			ok = strcmp(nb.app.image[k].fill[5], k == 1 ? "vm1" :
-			    "vm2") == 0 && strcmp(nb.app.image[k].fill[6],
+			ok = strcmp(nb.app.image[k].fill[6], k == 1 ? "vm1" :
+			    "vm2") == 0 && strcmp(nb.app.image[k].fill[7],
 			    k == 1 ? "shell,firefox" : "shell") == 0 &&
-			    strcmp(nb.app.image[k].fill[7], k == 1 ? "htop,mpv" :
-			    "mpv") == 0 &&
-			    strcmp(nb.app.image[k].fill[8], "nohome") == 0;
+			    strcmp(nb.app.image[k].fill[8], k == 1 ?
+			    "htop,mpv" : "mpv") == 0 &&
+			    strcmp(nb.app.image[k].fill[9], "nohome") == 0;
 		for (s = 0; ok && s < 2; s++) {
 			conf = nb.app.conf[s];
 			ok = ok && conf_label(conf, "session_image", "ab",
@@ -6726,11 +6886,12 @@ main(int argc, char **argv)
 		    "world_session_kind[box] = container\n");
 		ok = caught(build, &nb, buf, sizeof(buf)) == 0;
 		for (k = 0; ok && k < nb.app.in.nimage; k++) {
-			if (nb.app.image[k].world != 0)
+			if (nb.app.image[k].world != 0 ||
+			    nb.app.image[k].kernels)
 				continue;
 			roots += !nb.app.image[k].home &&
-			    strcmp(nb.app.image[k].fill[5], "box") == 0 &&
-			    strcmp(nb.app.image[k].fill[8], "home") == 0;
+			    strcmp(nb.app.image[k].fill[6], "box") == 0 &&
+			    strcmp(nb.app.image[k].fill[9], "home") == 0;
 			homes += nb.app.image[k].home &&
 			    strcmp(nb.app.image[k].fill[3], "500002") == 0;
 		}
@@ -6885,7 +7046,7 @@ main(int argc, char **argv)
 		s.ram_bytes = 4 * GIB;
 		answer_at("s.conf", "us", FAKE_DISK, "UTC", REPO, SHARE_EXTRA);
 		ok = caught(build, &s, buf, sizeof(buf)) == 0 &&
-		    s.app.in.nimage == BASE_IMAGES + 4 && s.app.nslot == 6;
+		    s.app.in.nimage == BASE_IMAGES + 4 + 4 && s.app.nslot == 6;
 		for (i = 0; ok && i < s.app.in.nimage; i++) {
 			im = &s.app.image[i];
 			if (!im->share)
@@ -7626,8 +7787,11 @@ main(int argc, char **argv)
 			if (nw == 4)
 				ok = caught(build, &b, buf, sizeof(buf)) == 0 &&
 				    b.app.nslot == KEYS_MAX_SLOTS &&
-				    /* Root and home: no session in a share. */
-				    b.app.in.nimage == 8;
+				    /*
+				     * Root and home: no session in a share;
+				     * and a kernel store a world.
+				     */
+				    b.app.in.nimage == 8 + 4;
 			else
 				ok = ok && caught(build, &b, buf,
 				    sizeof(buf)) != 0 &&
@@ -7797,6 +7961,21 @@ main(int argc, char **argv)
 		    absent("fr2/" APPLIANCE_REPO_DIR "/." APPLIANCE_REPO_NAME
 		    ".new");
 		/*
+		 * The VM kernels, copied beside it the same way, for the
+		 * worlds rescue makes: the index byte for byte.
+		 */
+		at("fr2/" APPLIANCE_REPO_DIR "/" APPLIANCE_KERNELS_NAME
+		    "/index", p, sizeof(p));
+		at("rel/" APPLIANCE_KERNELS_NAME "/index", q, sizeof(q));
+		got = slurp(p, &glen);
+		want = slurp(q, &wlen);
+		ok = ok && got != NULL && want != NULL && glen == wlen &&
+		    memcmp(got, want, glen) == 0 &&
+		    absent("fr2/" APPLIANCE_REPO_DIR "/." APPLIANCE_KERNELS_NAME
+		    ".new");
+		free(got);
+		free(want);
+		/*
 		 * Its motd says how to add, open and close; the bashrc.d
 		 * snippet, run here with the motd's path its own, prints it.
 		 */
@@ -7831,11 +8010,144 @@ main(int argc, char **argv)
 	fl.rescue = 1;
 	fl.norepo = 1;
 	if (caught(files_in, &fl, buf, sizeof(buf)) != 0 &&
-	    strstr(buf, "the worlds' repo") != NULL)
+	    strstr(buf, "repo, beside rescue's swmtool: not copied") != NULL)
 		PASS();
 	else
 		FAILM("taken");
 	fl.norepo = 0;
+
+	TEST("rescue with no VM kernels to copy: refused");
+	fl.nokern = 1;
+	if (caught(files_in, &fl, buf, sizeof(buf)) != 0 &&
+	    strstr(buf, "kernels, beside rescue's swmtool: not copied") !=
+	    NULL)
+		PASS();
+	else
+		FAILM("taken");
+	fl.nokern = 0;
+
+	/* ---- a world's kernel store laid (kernels_lay) ---- */
+	TEST("kernels: laid whole from the release; a leftover .new cleared");
+	{
+		char	ks[3][SHA256_HEX], kn[3][SHA256_HEX], cmd[2048];
+		ino_t	ino[3];
+		pid_t	pid;
+		int	st;
+
+		ok = kernels_fixture(dir_of("kl"), 3, 65536, 'a', ks) == 0 &&
+		    kernels_fixture(dir_of("kn"), 3, 65536, 'b', kn) == 0;
+		/* A run cut off before: its kernel.new, half made. */
+		at("km/" KERNELS_DIR ".new", p, sizeof(p));
+		ok = ok && mkdirs(p, 0755) == 0;
+		at("km/" KERNELS_DIR ".new/half.partial", p, sizeof(p));
+		if (ok)
+			puts_to(p, "half\n", 0644);
+		ok = ok && lay("kl", "km", buf, sizeof(buf)) == 0 &&
+		    store_is("km", "kl", ks, 3) &&
+		    absent("km/" KERNELS_DIR ".new");
+		if (ok)
+			PASS();
+		else
+			FAILM(buf);
+
+		/*
+		 * Again from a release of its index alone: every blob kept,
+		 * the same file linked, none unpacked (no .zst to unpack).
+		 */
+		TEST("kernels: again, each blob kept, linked, not unpacked");
+		for (i = 0; ok && i < 3; i++)
+			ok = (ino[i] = ino_of("km", ks[i])) != 0;
+		(void)snprintf(cmd, sizeof(cmd), "rm -rf '%s' && mkdir '%s' && "
+		    "cp '%s/index' '%s/index.sig' '%s'", dir_of("ki"),
+		    dir_of("ki"), dir_of("kl"), dir_of("kl"), dir_of("ki"));
+		ok = ok && system(cmd) == 0 &&
+		    lay("ki", "km", buf, sizeof(buf)) == 0 &&
+		    store_is("km", "kl", ks, 3);
+		for (i = 0; ok && i < 3; i++)
+			ok = ino_of("km", ks[i]) == ino[i];
+		if (ok)
+			PASS();
+		else
+			FAILM(buf);
+
+		/* A new release: two blobs shared, one new, one gone. */
+		TEST("kernels: a new release, the shared kept, the old gone");
+		ok = lay("kn", "km", buf, sizeof(buf)) == 0 &&
+		    store_is("km", "kn", kn, 3) &&
+		    ino_of("km", kn[0]) == ino[1] &&
+		    ino_of("km", kn[1]) == ino[2] && ino_of("km", ks[0]) == 0;
+		if (ok)
+			PASS();
+		else
+			FAILM(buf);
+
+		/*
+		 * Each refused, the store as it was (kl's again) and no .new:
+		 * an index its signature does not hold, a blob that is not a
+		 * zstd frame, a blob that unpacks to bytes not its name.
+		 */
+		TEST("kernels: refused, the store kept: sig, frame, digest");
+		ok = lay("kl", "km", buf, sizeof(buf)) == 0 &&
+		    store_is("km", "kl", ks, 3);
+		(void)snprintf(cmd, sizeof(cmd), "rm -rf '%s' && cp -R '%s' "
+		    "'%s' && echo 'kf9 1 x x' >> '%s/index'", dir_of("kb1"),
+		    dir_of("kn"), dir_of("kb1"), dir_of("kb1"));
+		ok = ok && system(cmd) == 0 &&
+		    lay("kb1", "km", buf, sizeof(buf)) != 0 &&
+		    strstr(buf, "signature does not verify") != NULL &&
+		    store_is("km", "kl", ks, 3) &&
+		    absent("km/" KERNELS_DIR ".new");
+		(void)snprintf(cmd, sizeof(cmd), "rm -rf '%s' && cp -R '%s' "
+		    "'%s' && echo garbage > '%s/%s.zst'", dir_of("kb2"),
+		    dir_of("kn"), dir_of("kb2"), dir_of("kb2"), kn[2]);
+		ok = ok && system(cmd) == 0 &&
+		    lay("kb2", "km", buf, sizeof(buf)) != 0 &&
+		    strstr(buf, "not a zstd frame") != NULL &&
+		    store_is("km", "kl", ks, 3) &&
+		    absent("km/" KERNELS_DIR ".new");
+		(void)snprintf(cmd, sizeof(cmd), "rm -rf '%s' && cp -R '%s' "
+		    "'%s' && cp '%s/%s.zst' '%s/%s.zst'", dir_of("kb3"),
+		    dir_of("kn"), dir_of("kb3"), dir_of("kl"), ks[0],
+		    dir_of("kb3"), kn[2]);
+		ok = ok && system(cmd) == 0 &&
+		    lay("kb3", "km", buf, sizeof(buf)) != 0 &&
+		    strstr(buf, "does not unpack to the digest") != NULL &&
+		    store_is("km", "kl", ks, 3) &&
+		    absent("km/" KERNELS_DIR ".new");
+		if (ok)
+			PASS();
+		else
+			FAILM(buf);
+
+		/* No room: refused before a blob is written, no store. */
+		TEST("kernels: too little room, refused first; no store made");
+		at("ksmall", p, sizeof(p));
+		ok = kernels_fixture(dir_of("kbig"), 2, 1 << 20, 'a', NULL) ==
+		    0 && mkdir(p, 0755) == 0;
+		if (geteuid() != 0)
+			SKIPM("needs root (a small tmpfs)");
+		else {
+			if (ok && (pid = fork()) == 0) {
+				if (unshare(CLONE_NEWNS) != 0 ||
+				    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE,
+				    NULL) != 0 || mount("tmpfs", p, "tmpfs", 0,
+				    "size=512k") != 0)
+					_exit(2);
+				_exit(lay("kbig", "ksmall", buf,
+				    sizeof(buf)) != 0 &&
+				    strstr(buf, "KiB free") != NULL &&
+				    absent("ksmall/" KERNELS_DIR) &&
+				    absent("ksmall/" KERNELS_DIR ".new") ?
+				    0 : 1);
+			}
+			ok = ok && pid > 0 && waitpid(pid, &st, 0) == pid &&
+			    WIFEXITED(st) && WEXITSTATUS(st) == 0;
+			if (ok)
+				PASS();
+			else
+				FAILM("taken, or a store was left");
+		}
+	}
 
 	TEST("the locale files: a link, a FIFO, over the cap -- refused");
 	ok = 1;
@@ -8699,7 +9011,7 @@ main(int argc, char **argv)
 		    logged("dry", "3. Checking the new partitions") &&
 		    logged("dry", "4. Formatting the boot partition") &&
 		    logged("dry", "5. Creating the boot loader and 3 "
-		    "worlds in 5 disk images") &&
+		    "worlds in 8 disk images") &&
 		    log_secret_free("dry"))
 			PASS();
 		else
@@ -8716,7 +9028,7 @@ main(int argc, char **argv)
 		b.answer = "loc.conf";
 		ok = caught(build, &b, buf, sizeof(buf)) == 0;
 		if (ok) {
-			char	*fv[12], fmnt[600], tool[600];
+			char	*fv[13], fmnt[600], tool[600];
 			char	 w_bad_apps[] = "htop;id";
 			size_t	 k;
 
@@ -8725,17 +9037,17 @@ main(int argc, char **argv)
 			at("fillmnt", fmnt, sizeof(fmnt));
 			(void)mkdir(fmnt, 0755);
 			fv[0] = tool;
-			for (k = 1; b.app.fill[0][k] != NULL && k < 11; k++)
+			for (k = 1; b.app.fill[0][k] != NULL && k < 12; k++)
 				fv[k] = b.app.fill[0][k];
 			fv[k++] = fmnt;
 			fv[k] = NULL;
-			ok = k == 10 && run_log("fillr", NULL, NULL, fv) == 1 &&
+			ok = k == 11 && run_log("fillr", NULL, NULL, fv) == 1 &&
 			    !logged_quiet("fillr", "usage");
 			/* Its own packages not xbps names: a misuse. */
-			fv[7] = w_bad_apps;
+			fv[8] = w_bad_apps;
 			ok = ok && run_log("fillr3", NULL, NULL, fv) == 2 &&
 			    logged("fillr3", "its own packages");
-			fv[7] = b.app.fill[0][7];
+			fv[8] = b.app.fill[0][8];
 			/* One word short: a misuse. */
 			fv[k - 2] = fmnt;
 			fv[k - 1] = NULL;
@@ -9131,6 +9443,8 @@ main(int argc, char **argv)
 	 */
 	at("rel/" APPLIANCE_REPO_NAME, p, sizeof(p));
 	(void)setenv("SWM_OWN_REPO", p, 1);
+	at("rel/" APPLIANCE_KERNELS_NAME, p, sizeof(p));
+	(void)setenv("SWM_KERNELS", p, 1);
 	if (geteuid() != 0) {
 		TEST("swmtool install lays the worlds down on a loop disk");
 		SKIPM("needs root (loop, cryptsetup, dm-crypt, mounts)");
@@ -9177,14 +9491,15 @@ main(int argc, char **argv)
 		(void)snprintf(buf, sizeof(buf), "#!/bin/sh\n"
 		    "echo fill-said-this; echo fill-warned-this >&2\n"
 		    "case $2 in\n"
-		    "root) mkdir -p \"$9/var/db/xbps/keys\" &&\n"
-		    "    echo \"$4\" > \"$9/own\" &&\n"
-		    "    echo \"$5 $6 $7 $8\" > \"$9/mark\" &&\n"
-		    "    chmod 0755 \"$9\" ;;\n"
-		    "jail) mkdir -p \"$9/var/db/xbps/keys\" &&\n"
-		    "    echo \"$5 $6 $7 $8 jail\" > \"$9/mark\" &&\n"
-		    "    chmod 0755 \"$9\" ;;\n"
-		    "home|share) exec '%s' fill \"$2\" \"$3\" \"$4\" ;;\n"
+		    "root) mkdir -p \"${10}/var/db/xbps/keys\" &&\n"
+		    "    echo \"$4\" > \"${10}/own\" &&\n"
+		    "    echo \"$6 $7 $8 $9\" > \"${10}/mark\" &&\n"
+		    "    chmod 0755 \"${10}\" ;;\n"
+		    "jail) mkdir -p \"${10}/var/db/xbps/keys\" &&\n"
+		    "    echo \"$6 $7 $8 $9 jail\" > \"${10}/mark\" &&\n"
+		    "    chmod 0755 \"${10}\" ;;\n"
+		    "home|share|kernels) exec '%s' fill \"$2\" \"$3\" "
+		    "\"$4\" ;;\n"
 		    "*) exit 2 ;;\n"
 		    "esac\n", swmtool);
 		puts_to(fill, buf, 0755);
@@ -9359,7 +9674,7 @@ main(int argc, char **argv)
 		    !logged_quiet("l5", "fill-warned-this") &&
 		    logged("l5", "[4/5] Formatting the boot partition and "
 		    "512 MiB of swap, filled") &&
-		    logged("l5", "filling image 1 of 5");
+		    logged("l5", "filling image 1 of 8");
 		if (ok)
 			PASS();
 		else
@@ -9629,6 +9944,60 @@ main(int argc, char **argv)
 			PASS();
 		else
 			FAILM("a swap key missing, not one, or the decoy's");
+
+		/*
+		 * Each world's kernel store: named by its master
+		 * (KEYS_BLOB_KERNELS), keyed by keys_data_key of that name,
+		 * thin, the install's one time, and the release's kernels
+		 * laid whole in it: the index byte for byte, its two blobs,
+		 * no .new.
+		 */
+		TEST("each world's kernel store: its name and key, the kernels");
+		{
+			char	nm[KEYS_BLOB_NAME_LEN + 1], st[300], km[600];
+			char	ix[600];
+			uint8_t	*want;
+			size_t	 wlen;
+
+			(void)snprintf(st, sizeof(st), "%s/images", smnt);
+			(void)snprintf(ix, sizeof(ix), "%s/rel/%s/index", dir,
+			    APPLIANCE_KERNELS_NAME);
+			want = slurp(ix, &wlen);
+			for (k = 0, ok = swm_up && named && want != NULL;
+			    ok && k < 3; k++) {
+				ok = keys_blob_name(master[k],
+				    KEYS_BLOB_KERNELS, NULL, nm) == 0 &&
+				    snprintf(img, sizeof(img), "%s/%s", st,
+				    nm) > 0 && stat(img, &sb) == 0 &&
+				    (uint64_t)sb.st_size == bytes &&
+				    sb.st_mtim.tv_sec == esp_t.tv_sec &&
+				    sb.st_mtim.tv_nsec == esp_t.tv_nsec &&
+				    keys_data_key(master[k], nm, key) == 0 &&
+				    dom0_mount(img, key, "kern", &dci, home,
+				    sizeof(home)) == 0;
+				if (!ok)
+					break;
+				(void)snprintf(km, sizeof(km), "%s/"
+				    KERNELS_DIR "/index", home);
+				got = slurp(km, &glen);
+				ok = got != NULL && glen == wlen &&
+				    memcmp(got, want, wlen) == 0;
+				free(got);
+				(void)snprintf(km, sizeof(km), "%s/"
+				    KERNELS_DIR ".new", home);
+				ok = ok && access(km, F_OK) != 0;
+				(void)snprintf(km, sizeof(km), "%s/"
+				    KERNELS_DIR, home);
+				ok = ok && entries_of(km) == 4;
+				dom0_umount(home, &dci);
+			}
+			free(want);
+		}
+		if (ok)
+			PASS();
+		else
+			FAILM("a store missing, misnamed, keyed wrong, or "
+			    "not laid");
 
 		TEST("each home: its world's key, the session's, 0700, skel");
 		ok = swm_up && named;

@@ -466,19 +466,29 @@ $(B)/test_monitor_keys: test_monitor_keys.c $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT
 # The install-time world provisioning, opened the dom0 way: links the
 # installer's provision.c (and execute.c, its run_cmd) with libkeys +
 # libsession (dmcrypt).
-$(B)/test_provision: test_provision.c ../installer/provision.c ../installer/execute.c ../installer/install.h ../installer/provision.h ../lib/libkeys/keys.h ../lib/libsession/session.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_provision.c ../installer/provision.c ../installer/execute.c -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
+$(B)/test_provision: test_provision.c ../installer/provision.c ../installer/execute.c ../installer/install.h ../installer/provision.h ../lib/libkeys/keys.h ../lib/libsession/session.h kernels_fixture.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B) swmtool-test
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -DSWMTOOL_TEST='"$(abspath $(B))/swmtool-test"' $(LDFLAGS) -o $@ test_provision.c ../installer/provision.c ../installer/execute.c -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 
 # The appliance lay-down: appliance.c over provision, the answer parser, the
 # plan and the disk gates, built with the TEST release key (as the swmtool
 # its root half runs is: swmtool-test, below); the release directory it
 # makes is signed with that key by mkkeys -r.
 include ../lib/libkeys/release.mk
-APPLIANCE_KEY = -DAPPLIANCE_RELEASE_PK='$(TEST_RELEASE_PK)'
+# The TEST kernel key (regress/signify): swmtool-test's and these tests',
+# which lay the kernels kernels_fixture.h makes and signs with it.
+TEST_KERNEL_PUB = $(CURDIR)/signify/test-kernel.pub
+APPLIANCE_KEY = -DAPPLIANCE_RELEASE_PK='$(TEST_RELEASE_PK)' \
+	-DAPPLIANCE_KERNEL_PK='$(call signify_pk,$(TEST_KERNEL_PUB),0)'
+# kernels.c's verifier and zstd, as swmtool links them: the vendored
+# signify objects swmtool-test built, libzstd static.
+APPLIANCE_SIG = ../lib/libsignify/verify.c \
+	$(addprefix $(BUILDDIR)/installer/obj/sig_, crypto_api.o fe25519.o \
+	sc25519.o mod_ge25519.o mod_ed25519.o sha512.o) \
+	-Wl,-Bstatic -lzstd -Wl,-Bdynamic
 APPLIANCE_TEST_KEY = $(APPLIANCE_KEY) -DAPPLIANCE_RELEASE_PK_IS_TEST
-APPLIANCE_SRCS = ../installer/appliance.c ../installer/fill.c ../installer/upgrade.c ../installer/provision.c ../installer/execute.c ../installer/answer.c ../installer/plan.c ../installer/plan_gen.c ../installer/disk.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c
-$(B)/test_appliance: test_appliance.c $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/provision.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B) $(B)/mkkeys $(B)/conf_check $(B)/xbps_standin swmtool-test swmtool-nokey
-	$(CC) $(CFLAGS) $(APPLIANCE_TEST_KEY) -DREGRESS_DIR=\"$(CURDIR)\" -D_GNU_SOURCE $(LDFLAGS) -o $@ test_appliance.c $(APPLIANCE_SRCS) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
+APPLIANCE_SRCS = ../installer/appliance.c ../installer/fill.c ../installer/kernels.c ../installer/upgrade.c ../installer/provision.c ../installer/execute.c ../installer/answer.c ../installer/plan.c ../installer/plan_gen.c ../installer/disk.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c
+$(B)/test_appliance: test_appliance.c $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/provision.h kernels_fixture.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B) $(B)/mkkeys $(B)/conf_check $(B)/xbps_standin swmtool-test swmtool-nokey
+	$(CC) $(CFLAGS) $(APPLIANCE_TEST_KEY) -DREGRESS_DIR=\"$(CURDIR)\" -D_GNU_SOURCE $(LDFLAGS) -o $@ test_appliance.c $(APPLIANCE_SRCS) $(APPLIANCE_SIG) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
 
 $(B)/test_firmware: test_firmware.c ../installer/firmware.c ../installer/execute.c ../installer/firmware.h ../installer/install.h $(LIBKEYS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_firmware.c ../installer/firmware.c ../installer/execute.c $(LIBKEYS) $(COMPAT)
@@ -491,8 +501,8 @@ $(B)/xbps_standin: xbps_standin.c | $(B)
 # The same file built with the TEST key's value and without its flag, as a
 # release swmtool is: the slot configs a release lays down (no verifier
 # probes, and they still parse), and no leg past them.
-$(B)/test_appliance_release: test_appliance.c $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/provision.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B) $(B)/mkkeys $(B)/conf_check
-	$(CC) $(CFLAGS) $(APPLIANCE_KEY) -DREGRESS_DIR=\"$(CURDIR)\" -D_GNU_SOURCE $(LDFLAGS) -o $@ test_appliance.c $(APPLIANCE_SRCS) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
+$(B)/test_appliance_release: test_appliance.c $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/provision.h kernels_fixture.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B) $(B)/mkkeys $(B)/conf_check swmtool-test
+	$(CC) $(CFLAGS) $(APPLIANCE_KEY) -DREGRESS_DIR=\"$(CURDIR)\" -D_GNU_SOURCE $(LDFLAGS) -o $@ test_appliance.c $(APPLIANCE_SRCS) $(APPLIANCE_SIG) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
 
 # Helpers for the dom0 DHCP wire test (test_net_dhcp_wire, root): the
 # monitor side built in (SWM_DOM0_DHCP), and a scripted server.
@@ -2776,7 +2786,7 @@ check-musl-vmm:
 # the installer's own build, its binary named apart, so it is never the one
 # a release ships.
 swmtool-test: $(LIBKEYS)
-	cd ../installer && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR)) RELEASE_KEY=test PROG=$(abspath $(B))/swmtool-test
+	cd ../installer && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR)) RELEASE_KEY=test KERNEL_PUB=$(TEST_KERNEL_PUB) PROG=$(abspath $(B))/swmtool-test
 
 # swmtool built with no release key, which must lay no appliance down: its
 # own name, so the test never depends on how the tree's swmtool was built.

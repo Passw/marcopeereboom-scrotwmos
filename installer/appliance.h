@@ -50,6 +50,24 @@
 #define APPLIANCE_REPO_NAME	"repo"
 #define APPLIANCE_REPO		"../release/" APPLIANCE_REPO_NAME
 #define APPLIANCE_REPO_DIR	"usr/local/release"
+/*
+ * The release's VM kernels (make release, $(REL)/kernels): each blob
+ * zstd-compressed as <sha256>.zst, the index naming each by its digest,
+ * its signature.  Beside the worlds' repo, and in rescue's root a copy
+ * at the same place, for the worlds rescue makes.
+ */
+#define APPLIANCE_KERNELS_NAME	"kernels"
+#define APPLIANCE_KERNELS	"../release/" APPLIANCE_KERNELS_NAME
+/*
+ * A world's kernel store, the image keys_blob_name(master,
+ * KEYS_BLOB_KERNELS) names: the kernels at KERNELS_DIR in it, each
+ * <sha256>, with the index and index.sig, as the launcher reads a blob
+ * directory (lib/libsession/kernel_blob.c).  A blob is at most
+ * KERNELS_BLOB_MAX unpacked: past gpu-fw's GPU_FW_MAX (113228949,
+ * scripts/kernel-verify.sh), the largest, with room.
+ */
+#define KERNELS_DIR		"kernel"
+#define KERNELS_BLOB_MAX	(256ULL << 20)
 
 /* The session uid every world's session runs as (session_uid). */
 #define APPLIANCE_SESSION_UID	500001
@@ -81,6 +99,7 @@ struct appliance_media {
 	char		*stub;		/* its path */
 	size_t		 stubsize;
 	char		*repo;		/* the worlds' repo: its path */
+	char		*kernels;	/* the VM kernels: its path */
 	uint8_t		*image;		/* [sig || header || image] */
 	size_t		 imagelen;
 	char		*keymap;
@@ -121,14 +140,17 @@ struct appliance {
 
 /*
  * Read the release directory dir into m: the stub (a path, checked to be
- * a regular file) and the worlds' repo (a path, its index there), the
- * signed image and the keymap (one layout name).  The key the image is
- * checked against is built in (RELEASE_KEY); a swmtool built with none
- * refuses here.  0, or -1 with the reason on stderr.
+ * a regular file), the worlds' repo and the VM kernels (paths, each
+ * one's index there), the signed image and the keymap (one layout
+ * name).  The key the image is checked against is built in
+ * (RELEASE_KEY); a swmtool built with none refuses here.  0, or -1 with
+ * the reason on stderr.
  */
 int	appliance_media(const char *dir, struct appliance_media *m);
 /* Is dir a local xbps repo, its x86_64 index there?  0, or -1. */
 int	repo_is(const char *dir);
+/* Is dir a release's VM kernels, its index there?  0, or -1. */
+int	kernels_is(const char *dir);
 
 /*
  * The release key built in (RELEASE_KEY): the key the stub trusts, which
@@ -173,10 +195,11 @@ int	appliance_layout(const struct install_answer *ans,
 	    const struct appliance_target *t, struct appliance *a);
 
 /*
- * appliance_compute's worlds alone: from ans and a->media (the boot image
- * and the worlds' repo), each slot's config and user, each world, and the
- * images, each root filled by "fill <how> ..." (root at install, jail in
- * rescue), into a->in.  No disk, ESP or swmdata.  0, or -1 said.
+ * appliance_compute's worlds alone: from ans and a->media (the boot image,
+ * the worlds' repo and the VM kernels), each slot's config and user, each
+ * world, and the images, each root filled by "fill <how> ..." (root at
+ * install, jail in rescue), each world's kernel store by "fill kernels",
+ * into a->in.  No disk, ESP or swmdata.  0, or -1 said.
  */
 int	appliance_worlds(const struct install_answer *ans, const char *fill,
 	    const char *how, struct appliance *a);
@@ -343,18 +366,59 @@ int	cmd_release(int argc, char **argv);
  * language's locale enabled in libc-locales, one made the default, the
  * desktop's fonts and foot, the resolver file, the root 0755, .old_root,
  * the home's mount point when home, swmdata and efi when rescue, and
- * when rescue own, the worlds' repo, copied beside its swmtool
- * (fill_repo_copy; the root mounted at mnt).  The agent and rescue's
+ * when rescue own, the worlds' repo, and kernels, the release's VM
+ * kernels, copied beside its swmtool (fill_repo_copy; the root mounted
+ * at mnt).  The agent and rescue's
  * swmtool came as packages.  0, or -1 with the reason on stderr.
  */
 int	fill_root_files(int rootfd, const char *mnt, const char *own,
-	    const char *session, int home, int rescue);
+	    const char *kernels, const char *session, int home, int rescue);
 /*
- * own, the worlds' repo, copied into the root rootfd (mounted at mnt) at
- * APPLIANCE_REPO_DIR/APPLIANCE_REPO_NAME, beside the place of its
+ * len bytes of buf as name in the directory dirfd, mode: never through a
+ * link or into a FIFO, a regular file made or emptied first.  0, or -1
+ * said.
+ */
+int	fill_file_at(int dirfd, const char *name, const void *buf, size_t len,
+	    mode_t mode);
+/*
+ * The directory from, the worlds' repo or the VM kernels, copied into
+ * the root rootfd (mounted at mnt) at APPLIANCE_REPO_DIR/name
+ * (APPLIANCE_REPO_NAME, APPLIANCE_KERNELS_NAME), beside the place of its
  * swmtool, replacing one there whole or not at all.  0, or -1 said.
  */
-int	fill_repo_copy(int rootfd, const char *mnt, const char *own);
+int	fill_repo_copy(int rootfd, const char *mnt, const char *from,
+	    const char *name);
+/*
+ * The flat directory path replaced whole: next (a leftover of a run cut
+ * off removed first) made 0755 and built by make(next, arg), then
+ * swapped for path in one step (RENAME_EXCHANGE; none there: renamed),
+ * the old one removed, the parent synced.  A failure leaves path as it
+ * was and no next.  0, or -1 said.
+ */
+int	fill_dir_replace(const char *path, const char *next,
+	    int (*make)(const char *, void *), void *arg);
+/*
+ * The kernel store at mnt/KERNELS_DIR laid from src, a release's VM
+ * kernels (APPLIANCE_KERNELS_NAME): its index verified under pub (publen
+ * bytes, a signify public key's body) before anything is written; each
+ * blob the index names kept from the store there when its bytes hash to
+ * its name, else unpacked from src's <sha256>.zst (one zstd frame, its
+ * size within KERNELS_BLOB_MAX, the room checked first) as
+ * <sha256>.partial, hashed as written, synced and renamed; the index and
+ * its signature last; synced, every blob read back against its digest,
+ * then swapped in whole (fill_dir_replace).  0, or -1 said, the store as
+ * it was.  fill_kernels: swmtool fill kernels, under the kernel key
+ * built in.
+ */
+int	kernels_lay(const char *src, const char *mnt, const uint8_t *pub,
+	    size_t publen);
+int	fill_kernels(const char *src, const char *mnt);
+/*
+ * The kernel key built in (KERNEL_PUB, the tree's kernel/keys/kernel.pub):
+ * the signify public key's body, its length in *len.  NULL, said, when
+ * none is.
+ */
+const uint8_t	*appliance_kernel_key(size_t *len);
 /*
  * What C lays in a byol root, rootfd mounted at mnt (swmtool fill byol):
  * the tree under /usr/lib/scrotwmos, root's, swm-wl and scrotwmctl on

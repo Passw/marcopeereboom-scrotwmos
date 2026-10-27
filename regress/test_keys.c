@@ -1338,6 +1338,11 @@ test_ab_slots(void)
 	    strcmp(db, "8705679f16a981bb") == 0 && strcmp(db, nb) != 0 &&
 	    keys_blob_name(master, KEYS_BLOB_SWAP, "marco", db) == -1 &&
 	    db[0] == '\0', "ab: swap name KAT (no user), not the share's");
+	/* sha512sum of 32 x 0x11 then "swm-kernel-blob-name", first 8. */
+	check(keys_blob_name(master, KEYS_BLOB_KERNELS, NULL, db) == 0 &&
+	    strcmp(db, "ce39b20d079e5087") == 0 && strcmp(db, nb) != 0 &&
+	    keys_blob_name(master, KEYS_BLOB_KERNELS, "marco", db) == -1 &&
+	    db[0] == '\0', "ab: kernel store name KAT (no user)");
 	{
 		uint8_t	sk[KEYS_SHARE_KEY_LEN];
 		uint8_t	env[KEYS_SHARE_KEY_LEN + KEYS_BLOB_OVERHEAD], *pt;

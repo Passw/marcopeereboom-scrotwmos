@@ -103,6 +103,22 @@ static const uint8_t	*const installer_pk = installer_key;
 #else
 static const uint8_t	*const installer_pk = NULL;
 #endif
+/*
+ * The kernel key: what the release's VM kernel index is signed with, the
+ * body of a signify public key (pkalg, keynum, key), built in from the
+ * tree's kernel/keys/kernel.pub as the launcher pins that file.
+ */
+#define APPLIANCE_KERNEL_PK_LEN	(10 + KEYS_SIGN_PK_LEN)
+#ifdef APPLIANCE_KERNEL_PK
+_Static_assert(sizeof((const uint8_t[])APPLIANCE_KERNEL_PK) ==
+    APPLIANCE_KERNEL_PK_LEN,
+    "APPLIANCE_KERNEL_PK is not a signify key's body");
+static const uint8_t	kernel_key[APPLIANCE_KERNEL_PK_LEN] =
+    APPLIANCE_KERNEL_PK;
+static const uint8_t	*const kernel_pk = kernel_key;
+#else
+static const uint8_t	*const kernel_pk = NULL;
+#endif
 
 /* The keymap file: one layout name and a newline, no more. */
 #define APPLIANCE_KEYMAP_MAX	64
@@ -171,6 +187,16 @@ appliance_not_release(void)
 	return (release_notrel);
 }
 
+const uint8_t *
+appliance_kernel_key(size_t *len)
+{
+	if (kernel_pk == NULL)
+		warnx("this swmtool was built with no kernel key (KERNEL_PUB): "
+		    "it lays no kernels");
+	*len = APPLIANCE_KERNEL_PK_LEN;
+	return (kernel_pk);
+}
+
 /* Is dir a local xbps repo, its x86_64 index a regular file?  0, or -1. */
 int
 repo_is(const char *dir)
@@ -180,6 +206,19 @@ repo_is(const char *dir)
 
 	if ((size_t)snprintf(p, sizeof(p), "%s/x86_64-repodata", dir) >=
 	    sizeof(p) || lstat(p, &sb) != 0 || !S_ISREG(sb.st_mode))
+		return (-1);
+	return (0);
+}
+
+/* Is dir a release's VM kernels, its index a regular file?  0, or -1. */
+int
+kernels_is(const char *dir)
+{
+	struct stat	sb;
+	char		p[PATH_MAX];
+
+	if ((size_t)snprintf(p, sizeof(p), "%s/index", dir) >= sizeof(p) ||
+	    lstat(p, &sb) != 0 || !S_ISREG(sb.st_mode))
 		return (-1);
 	return (0);
 }
@@ -199,6 +238,7 @@ appliance_media(const char *dir, struct appliance_media *m)
 		    "the nightly's): for testing, not for a real machine");
 	if ((m->stub = media_path(dir, APPLIANCE_STUB)) == NULL ||
 	    (m->repo = media_path(dir, APPLIANCE_REPO_NAME)) == NULL ||
+	    (m->kernels = media_path(dir, APPLIANCE_KERNELS_NAME)) == NULL ||
 	    (impath = media_path(dir, APPLIANCE_IMAGE)) == NULL)
 		goto out;
 	if (lstat(m->stub, &sb) != 0 || !S_ISREG(sb.st_mode) ||
@@ -214,6 +254,11 @@ appliance_media(const char *dir, struct appliance_media *m)
 		    m->repo);
 		goto out;
 	}
+	if (kernels_is(m->kernels) != 0) {
+		warnx("%s: the VM kernels are not there (make release)",
+		    m->kernels);
+		goto out;
+	}
 	/* The image, signed: the stub's blob cap bounds what is read. */
 	if ((m->image = provision_read(AT_FDCWD, impath, impath,
 	    KEYS_IMAGE_PREFIX_LEN + 1, KEYS_BOOT_BLOB_MAX - KEYS_BLOB_OVERHEAD,
@@ -227,6 +272,7 @@ out:
 	if (rc != 0) {
 		free(m->stub);
 		free(m->repo);
+		free(m->kernels);
 		free(m->image);
 		memset(m, 0, sizeof(*m));
 	}
@@ -477,15 +523,18 @@ argv_of(size_t n, ...)
 }
 
 /*
- * Add image n: its label, world, kind and fill.  Its size is swmdata's,
- * set at the lay-down (thin: it grows only as it is written).
+ * Add image n: its label, world, kind and fill.  A kernel store has no
+ * label: provision names it by its world's master.  Its size is
+ * swmdata's, set at the lay-down (thin: it grows only as it is written).
  */
 static int
-add_image(struct appliance *a, size_t w, char *label, int home, char **fill)
+add_image(struct appliance *a, size_t w, char *label, int home, int kernels,
+    char **fill)
 {
 	size_t	n = a->in.nimage;
 
-	if (label == NULL || fill == NULL || n == PROVISION_IMAGES_MAX) {
+	if ((label == NULL && !kernels) || fill == NULL ||
+	    n == PROVISION_IMAGES_MAX) {
 		if (n == PROVISION_IMAGES_MAX)
 			warnx("more than %d images", PROVISION_IMAGES_MAX);
 		free(label);
@@ -503,6 +552,7 @@ add_image(struct appliance *a, size_t w, char *label, int home, char **fill)
 	a->image[n].world = w;
 	a->image[n].label = label;
 	a->image[n].home = home;
+	a->image[n].kernels = kernels;
 	a->image[n].fill = (const char *const *)fill;
 	a->in.nimage++;
 	return (0);
@@ -669,8 +719,9 @@ appliance_worlds(const struct install_answer *ans, const char *fill,
 		for (k = 0; k <= ans->nvm; k++) {
 			if ((k == 0 || strcmp(ans->vm[k - 1].world,
 			    aw->name) == 0) && add_image(a, w,
-			    label_new(), 0, argv_of(9, fill, "fill",
-			    how, ans->repo, a->media.repo, k > 0 ?
+			    label_new(), 0, 0, argv_of(10, fill, "fill",
+			    how, ans->repo, a->media.repo, a->media.kernels,
+			    k > 0 ?
 			    ans->vm[k - 1].name : aw->name,
 			    k > 0 ? ans->vm[k - 1].packages : aw->packages,
 			    k > 0 ? ans->vm[k - 1].apps : aw->apps,
@@ -723,7 +774,7 @@ appliance_worlds(const struct install_answer *ans, const char *fill,
 			s->config.len[KEYS_CONFIG_HOST] = strlen(a->host[n]);
 		}
 		/* The world's home, from /etc/skel, the session uid's. */
-		if (container && add_image(a, w, home, 1,
+		if (container && add_image(a, w, home, 1, 0,
 		    argv_of(4, fill, "fill", "home", uidstr)) != 0)
 			return (-1);
 		/* Each container session's home of its own, its uid's. */
@@ -732,7 +783,7 @@ appliance_worlds(const struct install_answer *ans, const char *fill,
 				continue;
 			(void)snprintf(suid, sizeof(suid), "%d",
 			    APPLIANCE_SESSION_UID + (int)si + 1);
-			if (add_image(a, w, shome[si], 1, argv_of(4, fill,
+			if (add_image(a, w, shome[si], 1, 0, argv_of(4, fill,
 			    "fill", "home", suid)) != 0)
 				return (-1);
 		}
@@ -740,12 +791,20 @@ appliance_worlds(const struct install_answer *ans, const char *fill,
 		if (pw->share) {
 			(void)snprintf(gidstr, sizeof(gidstr), "%d",
 			    APPLIANCE_SHARE_GID);
-			if (add_image(a, w, label_new(), 0, argv_of(4, fill,
+			if (add_image(a, w, label_new(), 0, 0, argv_of(4, fill,
 			    "fill", "share", gidstr)) != 0)
 				return (-1);
 			a->image[a->in.nimage - 1].share = 1;
 		}
 	}
+	/*
+	 * Each world's kernel store, the release's VM kernels laid in it:
+	 * after every world's own images.
+	 */
+	for (w = 0; w < ans->nworld; w++)
+		if (add_image(a, w, NULL, 0, 1, argv_of(4, fill, "fill",
+		    "kernels", a->media.kernels)) != 0)
+			return (-1);
 	a->in.worlds = a->world;
 	a->in.nworld = ans->nworld;
 	a->in.images = a->image;
@@ -1274,6 +1333,7 @@ appliance_free(struct appliance *a)
 	free(a->layout.swmdata);
 	free(a->media.stub);
 	free(a->media.repo);
+	free(a->media.kernels);
 	free(a->media.image);
 	free(a->media.keymap);
 	free(a->fw);

@@ -35,5 +35,12 @@
  */
 int	signify_verify(const char *pubpath, const char *sigpath,
 	    const uint8_t *msg, size_t msglen, char *err, size_t errlen);
+/*
+ * The same, the pubkey given as its decoded body (publen bytes: pkalg,
+ * keynum, key), as a program that has its key built in holds it.
+ */
+int	signify_verify_key(const uint8_t *pub, size_t publen,
+	    const char *sigpath, const uint8_t *msg, size_t msglen, char *err,
+	    size_t errlen);
 
 #endif /* SIGNIFY_VERIFY_H */

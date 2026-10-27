@@ -1,0 +1,536 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * A world's kernel store laid (doc/open-questions.html, open-vm-kernels):
+ * the release's VM kernels, each blob zstd-compressed as <sha256>.zst
+ * beside the signed index that names it by its digest, unpacked into
+ * the store's KERNELS_DIR as <sha256>, the index and its signature last.
+ * The directory is built whole beside the one there and swapped for it
+ * in one step (fill_dir_replace): a run cut off leaves the old store
+ * whole.  Nothing is written before the index's signature checks under
+ * the kernel key swmtool is built with.
+ */
+
+#include "installer/appliance.h"
+#include "lib/libdigest/sha256.h"
+#include "lib/libsignify/verify.h"
+
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+
+#include <err.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <zstd.h>
+
+/* An index is a few lines: past this it is not one (the launcher's cap). */
+#define KERNELS_INDEX_MAX	65536
+/* A signify signature file: a comment line and a base64 line. */
+#define KERNELS_SIG_MAX		4096
+/* Lines of an index: a line per flavor, and room. */
+#define KERNELS_ENTRIES_MAX	64
+/* A zstd frame's header at most (ZSTD_FRAMEHEADERSIZE_MAX, not public). */
+#define KERNELS_ZHEAD_MAX	18
+
+struct kernels_ent {
+	char		sha[SHA256_HEX];
+	uint64_t	size;		/* unpacked; 0 when kept */
+	int		keep;		/* in the old store, its digest good */
+};
+
+struct kernels_lay {
+	const char		*src;
+	const char		*old;
+	const uint8_t		*pub;
+	size_t			 publen;
+	uint8_t			*index, *sig;
+	size_t			 ilen, slen;
+	struct kernels_ent	 ent[KERNELS_ENTRIES_MAX];
+	size_t			 nent;
+};
+
+/*
+ * name under dirfd, opened never through a link and never blocking, a
+ * regular file of at most max bytes.  Its fd, or -1 (errno kept for a
+ * file not there), unsaid: a blob the old store lacks is no error, and
+ * the caller names what it was looking for.
+ */
+static int
+blob_open(int dirfd, const char *name, uint64_t max)
+{
+	struct stat	sb;
+	int		fd;
+
+	if ((fd = openat(dirfd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
+	    O_NOCTTY | O_CLOEXEC)) < 0)
+		return (-1);
+	if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode) ||
+	    (uint64_t)sb.st_size > max) {
+		(void)close(fd);
+		errno = EINVAL;
+		return (-1);
+	}
+	return (fd);
+}
+
+/* Whether fd's bytes, from the disk and not the cache, hash to sha. */
+static int
+blob_good(int fd, const char *sha)
+{
+	struct sha256_ctx	 c;
+	uint8_t			 buf[65536], dg[SHA256_LEN];
+	char			 hex[SHA256_HEX];
+	ssize_t			 r;
+	off_t			 off = 0;
+
+	(void)posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+	sha256_init(&c);
+	while ((r = pread(fd, buf, sizeof(buf), off)) != 0) {
+		if (r < 0) {
+			if (errno == EINTR)
+				continue;
+			return (0);
+		}
+		sha256_update(&c, buf, (size_t)r);
+		off += r;
+	}
+	sha256_final(&c, dg);
+	sha256_tohex(dg, hex);
+	return (strcmp(hex, sha) == 0);
+}
+
+/*
+ * The verified index's lines: "<flavor> <version> <sha256> <sha256>",
+ * each blob named by its digest, 64 lowercase hex.  0, or -1 said.
+ */
+static int
+index_parse(struct kernels_lay *l)
+{
+	char	f[64], v[64], h[128], b[128];
+	char	*line, *nl;
+	size_t	i;
+
+	if (strlen((char *)l->index) != l->ilen) {
+		warnx("kernels: the index holds a NUL");
+		return (-1);
+	}
+	for (line = (char *)l->index; *line != '\0'; line = nl) {
+		if ((nl = strchr(line, '\n')) == NULL) {
+			warnx("kernels: the index's last line has no newline");
+			return (-1);
+		}
+		*nl = '\0';
+		if (sscanf(line, "%63s %63s %127s %127s", f, v, h, b) != 4 ||
+		    strlen(h) != SHA256_HEX - 1 ||
+		    strspn(h, "0123456789abcdef") != SHA256_HEX - 1 ||
+		    strcmp(h, b) != 0) {
+			*nl = '\n';
+			warnx("kernels: an index line is not a flavor, its "
+			    "version and its blob by its digest");
+			return (-1);
+		}
+		*nl++ = '\n';
+		/* Two flavors of one blob: one file. */
+		for (i = 0; i < l->nent; i++)
+			if (strcmp(l->ent[i].sha, h) == 0)
+				break;
+		if (i < l->nent)
+			continue;
+		if (l->nent == KERNELS_ENTRIES_MAX) {
+			warnx("kernels: more than %d blobs",
+			    KERNELS_ENTRIES_MAX);
+			return (-1);
+		}
+		memcpy(l->ent[l->nent++].sha, h, SHA256_HEX);
+	}
+	if (l->nent == 0) {
+		warnx("kernels: the index names no blob");
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * Each blob kept from the old store (its bytes hash to its name) or
+ * unpacked from the release: the size its zstd frame says it unpacks to,
+ * within KERNELS_BLOB_MAX.  The sum of those against the room in next.
+ * 0, or -1 said.
+ */
+static int
+plan_blobs(struct kernels_lay *l, int srcfd, int oldfd, int newfd)
+{
+	struct statvfs		 sv;
+	unsigned long long	 n;
+	uint64_t		 need;
+	uint8_t			 head[KERNELS_ZHEAD_MAX];
+	char			 zst[SHA256_HEX + 4];
+	ssize_t			 r;
+	size_t			 i;
+	int			 fd;
+
+	need = l->ilen + l->slen;
+	for (i = 0; i < l->nent; i++) {
+		struct kernels_ent	*e = &l->ent[i];
+
+		if (oldfd >= 0 && (fd = blob_open(oldfd, e->sha,
+		    KERNELS_BLOB_MAX)) >= 0) {
+			e->keep = blob_good(fd, e->sha);
+			(void)close(fd);
+			if (e->keep)
+				continue;
+		}
+		(void)snprintf(zst, sizeof(zst), "%s.zst", e->sha);
+		if ((fd = blob_open(srcfd, zst, KERNELS_BLOB_MAX)) < 0) {
+			warn("kernels: %s", zst);
+			return (-1);
+		}
+		r = pread(fd, head, sizeof(head), 0);
+		(void)close(fd);
+		n = r > 0 ? ZSTD_getFrameContentSize(head, (size_t)r) :
+		    ZSTD_CONTENTSIZE_ERROR;
+		if (n == ZSTD_CONTENTSIZE_ERROR ||
+		    n == ZSTD_CONTENTSIZE_UNKNOWN || n == 0 ||
+		    n > KERNELS_BLOB_MAX) {
+			warnx("kernels: %s: not a zstd frame of 1 to %llu "
+			    "bytes that says its size", zst,
+			    (unsigned long long)KERNELS_BLOB_MAX);
+			return (-1);
+		}
+		e->size = n;
+		need += n;
+	}
+	if (fstatvfs(newfd, &sv) != 0) {
+		warn("kernels: statvfs");
+		return (-1);
+	}
+	if ((uint64_t)sv.f_bavail * sv.f_frsize < need) {
+		warnx("kernels: the store has %llu KiB free, the kernels need "
+		    "%llu", (unsigned long long)sv.f_bavail * sv.f_frsize >> 10,
+		    (unsigned long long)need >> 10);
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * The one zstd frame on zfd unpacked to fd, never past size bytes and
+ * exactly size of them, hashed as written into hex.  what names the
+ * frame.  0, or -1 said.
+ */
+static int
+unzstd(int zfd, int fd, uint64_t size, char hex[SHA256_HEX],
+    const char *what)
+{
+	struct sha256_ctx	 c;
+	ZSTD_DStream		*ds;
+	ZSTD_inBuffer		 in;
+	ZSTD_outBuffer		 out;
+	uint8_t			*ibuf, *obuf, dg[SHA256_LEN];
+	uint64_t		 got = 0;
+	size_t			 isz, osz, z = 1;
+	ssize_t			 r;
+	int			 rc = -1;
+
+	isz = ZSTD_DStreamInSize();
+	osz = ZSTD_DStreamOutSize();
+	ibuf = malloc(isz);
+	obuf = malloc(osz);
+	if ((ds = ZSTD_createDStream()) == NULL || ibuf == NULL ||
+	    obuf == NULL) {
+		warnx("kernels: no memory to unpack %s", what);
+		goto out;
+	}
+	sha256_init(&c);
+	while ((r = read(zfd, ibuf, isz)) != 0) {
+		if (r < 0 && errno == EINTR)
+			continue;
+		if (r < 0) {
+			warn("kernels: %s", what);
+			goto out;
+		}
+		in.src = ibuf;
+		in.size = (size_t)r;
+		in.pos = 0;
+		/* Until the input is used and none is held back. */
+		do {
+			if (z == 0) {
+				warnx("kernels: %s: bytes past its frame",
+				    what);
+				goto out;
+			}
+			out.dst = obuf;
+			out.size = osz;
+			out.pos = 0;
+			z = ZSTD_decompressStream(ds, &out, &in);
+			if (ZSTD_isError(z)) {
+				warnx("kernels: %s: %s", what,
+				    ZSTD_getErrorName(z));
+				goto out;
+			}
+			if (out.pos > size - got) {
+				warnx("kernels: %s: unpacks past its %llu "
+				    "bytes", what, (unsigned long long)size);
+				goto out;
+			}
+			if (provision_write_all(fd, obuf, out.pos) != 0) {
+				warn("kernels: %s", what);
+				goto out;
+			}
+			sha256_update(&c, obuf, out.pos);
+			got += out.pos;
+		} while (in.pos < in.size || (z != 0 && out.pos == out.size));
+	}
+	if (z != 0 || got != size) {
+		warnx("kernels: %s: cut short", what);
+		goto out;
+	}
+	sha256_final(&c, dg);
+	sha256_tohex(dg, hex);
+	rc = 0;
+out:
+	ZSTD_freeDStream(ds);
+	free(ibuf);
+	free(obuf);
+	return (rc);
+}
+
+/*
+ * e unpacked from srcfd's <sha>.zst into newfd's <sha>.partial (unzstd),
+ * held to its name, synced, renamed.  0, or -1 said, no .partial left.
+ */
+static int
+unpack(const struct kernels_ent *e, int srcfd, int newfd)
+{
+	char	zst[SHA256_HEX + 4], part[SHA256_HEX + 8], hex[SHA256_HEX];
+	int	zfd, fd, rc = -1;
+
+	(void)snprintf(zst, sizeof(zst), "%s.zst", e->sha);
+	(void)snprintf(part, sizeof(part), "%s.partial", e->sha);
+	if ((zfd = blob_open(srcfd, zst, KERNELS_BLOB_MAX)) < 0) {
+		warn("kernels: %s", zst);
+		return (-1);
+	}
+	if ((fd = openat(newfd, part, O_WRONLY | O_CREAT | O_EXCL |
+	    O_NOFOLLOW | O_CLOEXEC, 0644)) < 0) {
+		warn("kernels: %s", part);
+		(void)close(zfd);
+		return (-1);
+	}
+	if (unzstd(zfd, fd, e->size, hex, zst) != 0)
+		goto out;
+	if (strcmp(hex, e->sha) != 0) {
+		warnx("kernels: %s: does not unpack to the digest the index "
+		    "names", zst);
+		goto out;
+	}
+	if (fsync(fd) != 0) {
+		warn("kernels: %s", part);
+		goto out;
+	}
+	rc = 0;
+out:
+	if (close(fd) != 0 && rc == 0) {
+		warn("kernels: %s", part);
+		rc = -1;
+	}
+	(void)close(zfd);
+	if (rc == 0 && renameat(newfd, part, newfd, e->sha) != 0) {
+		warn("kernels: %s", e->sha);
+		rc = -1;
+	}
+	if (rc != 0)
+		(void)unlinkat(newfd, part, 0);
+	return (rc);
+}
+
+/*
+ * Each blob into newfd: linked from the old store when kept, else
+ * unpacked.  0, or -1 said.
+ */
+static int
+lay_blobs(const struct kernels_lay *l, int srcfd, int oldfd, int newfd)
+{
+	size_t	i;
+
+	for (i = 0; i < l->nent; i++) {
+		if (!l->ent[i].keep) {
+			if (unpack(&l->ent[i], srcfd, newfd) != 0)
+				return (-1);
+		} else if (linkat(oldfd, l->ent[i].sha, newfd, l->ent[i].sha,
+		    0) != 0) {
+			warn("kernels: %s", l->ent[i].sha);
+			return (-1);
+		}
+	}
+	return (0);
+}
+
+/*
+ * What newfd holds, read back past the cache after the syncfs: each blob
+ * its digest, and the signature laid holding for the index laid.  next
+ * is newfd's path.  0, or -1 said.
+ */
+static int
+read_back(const struct kernels_lay *l, const char *next, int newfd)
+{
+	char	sig[PATH_MAX], why[256];
+	size_t	i;
+	int	fd, good;
+
+	for (i = 0; i < l->nent; i++) {
+		if ((fd = blob_open(newfd, l->ent[i].sha,
+		    KERNELS_BLOB_MAX)) < 0)
+			good = 0;
+		else {
+			good = blob_good(fd, l->ent[i].sha);
+			(void)close(fd);
+		}
+		if (!good) {
+			warnx("kernels: %s read back is not its digest",
+			    l->ent[i].sha);
+			return (-1);
+		}
+	}
+	if (snprintf(sig, sizeof(sig), "%s/index.sig", next) >=
+	    (int)sizeof(sig)) {
+		warnx("kernels: %s: too long", next);
+		return (-1);
+	}
+	if (signify_verify_key(l->pub, l->publen, sig, l->index, l->ilen, why,
+	    sizeof(why)) != 0) {
+		warnx("kernels: the index laid: %s", why);
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * fill_dir_replace's make: next, the new store, built whole -- each blob
+ * kept or unpacked, the index and its signature last, the filesystem
+ * synced, all of it read back.  0, or -1 said.
+ */
+static int
+lay_make(const char *next, void *arg)
+{
+	struct kernels_lay	*l = arg;
+	int			 srcfd, oldfd = -1, newfd = -1, rc = -1;
+
+	if ((srcfd = open(l->src, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) {
+		warn("kernels: %s", l->src);
+		return (-1);
+	}
+	if ((newfd = open(next, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0) {
+		warn("kernels: %s", next);
+		goto out;
+	}
+	if ((oldfd = open(l->old, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0 && errno != ENOENT) {
+		warn("kernels: %s", l->old);
+		goto out;
+	}
+	if (plan_blobs(l, srcfd, oldfd, newfd) != 0 ||
+	    lay_blobs(l, srcfd, oldfd, newfd) != 0)
+		goto out;
+	/* The index and its signature last; the syncfs syncs them. */
+	if (fill_file_at(newfd, "index.sig", l->sig, l->slen, 0644) != 0 ||
+	    fill_file_at(newfd, "index", l->index, l->ilen, 0644) != 0)
+		goto out;
+	if (syncfs(newfd) != 0) {
+		warn("kernels: syncfs");
+		goto out;
+	}
+	rc = read_back(l, next, newfd);
+out:
+	if (oldfd >= 0)
+		(void)close(oldfd);
+	if (newfd >= 0)
+		(void)close(newfd);
+	(void)close(srcfd);
+	return (rc);
+}
+
+int
+kernels_lay(const char *src, const char *mnt, const uint8_t *pub,
+    size_t publen)
+{
+	struct kernels_lay	 l;
+	char			 path[PATH_MAX], next[PATH_MAX];
+	char			 sig[PATH_MAX], why[256];
+	int			 srcfd, rc = -1;
+
+	memset(&l, 0, sizeof(l));
+	if (pub == NULL)
+		return (-1);
+	if (snprintf(path, sizeof(path), "%s/" KERNELS_DIR, mnt) >=
+	    (int)sizeof(path) || snprintf(next, sizeof(next), "%s/"
+	    KERNELS_DIR ".new", mnt) >= (int)sizeof(next) ||
+	    snprintf(sig, sizeof(sig), "%s/index.sig", src) >=
+	    (int)sizeof(sig)) {
+		warnx("kernels: %s or %s: too long", src, mnt);
+		return (-1);
+	}
+	l.src = src;
+	l.old = path;
+	l.pub = pub;
+	l.publen = publen;
+	/* The index and its signature read once; these bytes are laid. */
+	if ((srcfd = open(src, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) {
+		warn("kernels: %s", src);
+		return (-1);
+	}
+	l.index = provision_read(srcfd, "index", "kernels: the index", 1,
+	    KERNELS_INDEX_MAX, &l.ilen);
+	l.sig = provision_read(srcfd, "index.sig", "kernels: its signature",
+	    1, KERNELS_SIG_MAX, &l.slen);
+	(void)close(srcfd);
+	if (l.index == NULL || l.sig == NULL)
+		goto out;
+	if (signify_verify_key(pub, publen, sig, l.index, l.ilen, why,
+	    sizeof(why)) != 0) {
+		warnx("kernels: the index: %s", why);
+		goto out;
+	}
+	if (index_parse(&l) != 0)
+		goto out;
+	rc = fill_dir_replace(path, next, lay_make, &l);
+out:
+	free(l.index);
+	free(l.sig);
+	return (rc);
+}
+
+int
+fill_kernels(const char *src, const char *mnt)
+{
+	const uint8_t	*pub;
+	size_t		 publen;
+
+	if (src[0] != '/' || mnt[0] != '/') {
+		warnx("fill kernels: the kernels and a mount by absolute path");
+		return (2);
+	}
+	if ((pub = appliance_kernel_key(&publen)) == NULL)
+		return (1);
+	return (kernels_lay(src, mnt, pub, publen) != 0);
+}

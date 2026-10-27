@@ -80,6 +80,7 @@
 #include "installer/provision.h"
 #include "lib/libsession/dmcrypt.h"
 #include "lib/libsession/session.h"
+#include "kernels_fixture.h"
 
 #include <sys/ioctl.h>
 #include <sys/mount.h>
@@ -192,6 +193,12 @@ static const char *const argvfill[PROVISION_FILL_ARGS_MAX + 1] = {
 /* Plants a keys.wrap in the ESP it is given as $0 (its [3]). */
 static const char *wrapfill[] = { "sh", "-c", "touch \"$0\"/keys.wrap",
     NULL, NULL };
+/*
+ * A world's kernel store: swmtool-test, built with the TEST kernel key,
+ * lays the kernels at its [3] (kernels_fixture).
+ */
+static const char *kernfill[] = { SWMTOOL_TEST, "fill", "kernels", NULL,
+    NULL };
 
 
 /* The xfs superblock: magic at 0, sb_sectsize (be16) at 102. */
@@ -985,6 +992,7 @@ main(void)
 	int			 ok, nesp, fd, swm_mounted = 0;
 	struct dmcrypt		 dcs, dci;
 	char			 smnt[512], imnt[512], store[600];
+	char			 kdir[600], kbad[600], ksha[2][SHA256_HEX];
 
 	/*
 	 * The report unbuffered: a child the test forks, or provision_out
@@ -1229,6 +1237,8 @@ main(void)
 	REFUSE("images with no swmdata are refused", "in a swmdata");
 	TEST("a swmdata not a device or file, by an absolute path, is refused");
 	{
+		/* No image: swmdata alone (an image needs its stores). */
+		in.nimage = 0;
 		/* Relative, missing, a directory, a character device. */
 		static const char *const bads[] = { "swmdata.img",
 		    "/nonexistent-swmdata", "/tmp", "/dev/null" };
@@ -1264,6 +1274,7 @@ main(void)
 			FAILM("a bad swmdata was taken");
 	}
 	in.swmdata = swm;
+	in.nimage = 1;
 	im[0].world = NWORLD;
 	REFUSE("an image of no world is refused", "image 0: no such world");
 	im[0].world = 1;
@@ -1285,6 +1296,35 @@ main(void)
 	    "world 0: a share is one image of its own world");
 	w[0].share = w[1].share = 0;
 	im[0].share = 0;
+	/*
+	 * A kernel store: provision names it (no label), it is no home or
+	 * share, and it is filled; with images, each world has one, its own.
+	 */
+	{
+		struct prov_image	keep = im[0];
+
+		im[0].kernels = 1;
+		REFUSE("a kernel store with a label is refused",
+		    "image 0: a kernel store has no label");
+		im[0].label = NULL;
+		im[0].fill = NULL;
+		REFUSE("a kernel store with no fill is refused",
+		    "image 0: a kernel store has no label");
+		im[0].fill = markfill;
+		im[0].world = 0;
+		im[0].home = 1;
+		REFUSE("a kernel store that is a home is refused",
+		    "image 0: a kernel store has no label");
+		im[0].home = 0;
+		REFUSE("images and a world with no kernel store are refused",
+		    "world 1: a kernel store is one image of its own world");
+		im[1] = im[0];
+		in.nimage = 2;
+		REFUSE("a world with two kernel stores is refused",
+		    "world 0: a kernel store is one image of its own world");
+		in.nimage = 1;
+		im[0] = keep;
+	}
 	{
 		static const char *const badl[] = { "", ".", "..", "../x",
 		    "a/../b", "a b", "a\nb" };
@@ -1681,8 +1721,19 @@ main(void)
 	im[3].world = 2; im[3].label = "rescue.home"; im[3].home = 1;
 	im[3].bytes = PROVISION_IMAGE_MIN_BYTES;
 	im[4].world = 0; im[4].label = longl; im[4].fill = argvfill;
-	/* The image the failure legs add, as image 5. */
-	im[5].world = 1; im[5].label = "extra"; im[5].bytes = IMG_BYTES;
+	/* Each world's kernel store, after them, from the fixture kernels. */
+	(void)snprintf(kdir, sizeof(kdir), "%s/kernels", dir);
+	kernfill[3] = kdir;
+	for (i = 5; i < 8; i++) {
+		im[i].world = i - 5;
+		im[i].kernels = 1;
+		im[i].bytes = IMG_BYTES;
+		im[i].fill = kernfill;
+	}
+	if (kernels_fixture(kdir, 2, 65536, 'a', ksha) != 0)
+		goto cleanup;
+	/* The image the failure legs add, as image 8. */
+	im[8].world = 1; im[8].label = "extra"; im[8].bytes = IMG_BYTES;
 	stick(w);
 	if (truncate(swm, SWMDATA_BYTES) != 0) {
 		perror("truncate swmdata");
@@ -1690,7 +1741,7 @@ main(void)
 	}
 	in = install_of(esp, w, NWORLD);
 	in.images = im;
-	in.nimage = 5;
+	in.nimage = 8;
 	in.swmdata = swm;
 
 	/*
@@ -1723,7 +1774,7 @@ main(void)
 			PASS();
 		else
 			FAILM("a key or a mount point was left on a disk /tmp");
-		in.nimage = 5;
+		in.nimage = 8;
 	}
 
 	/* ---- each failure: blobs removed, nothing mapped or mounted ---- */
@@ -1777,25 +1828,70 @@ main(void)
 		FAILM("closed a mapping not its own, or refused for another "
 		    "reason");
 
-	in.nimage = 6;
-	im[5].fill = falsefill;
+	in.nimage = 9;
+	im[8].fill = falsefill;
 	ROOTFAIL("a fill that fails is refused, naming its image",
-	    "fill (image 5) failed|image 5 not made");
-	im[5].fill = mountfill;
+	    "fill (image 8) failed|image 8 not made");
+	/*
+	 * A kernel store from a release that does not hold -- an index its
+	 * signature does not hold, a blob not a zstd frame, a blob that
+	 * unpacks to bytes not its name, blobs past the image's room -- is
+	 * refused by its fill, before the extra image, and nothing stays.
+	 */
+	{
+		static const char *const	kl[][2] = {
+		    { "a kernel store, its index not signed so: refused",
+		      "signature does not verify|fill (image 5) failed" },
+		    { "a kernel store, a blob not a zstd frame: refused",
+		      "not a zstd frame|fill (image 5) failed" },
+		    { "a kernel store, a blob not its digest: refused",
+		      "does not unpack to the digest|fill (image 5) failed" },
+		};
+		char	cmd[2048];
+		size_t	l;
+
+		(void)snprintf(kbad, sizeof(kbad), "%s/kbad", dir);
+		kernfill[3] = kbad;
+		for (l = 0; l < sizeof(kl) / sizeof(kl[0]); l++) {
+			n = (size_t)snprintf(cmd, sizeof(cmd), "rm -rf '%s' && "
+			    "cp -R '%s' '%s' && ", kbad, kdir, kbad);
+			if (l == 0)
+				(void)snprintf(cmd + n, sizeof(cmd) - n,
+				    "echo 'kf9 1 x x' >> '%s/index'", kbad);
+			else if (l == 1)
+				(void)snprintf(cmd + n, sizeof(cmd) - n,
+				    "echo garbage > '%s/%s.zst'", kbad,
+				    ksha[1]);
+			else
+				(void)snprintf(cmd + n, sizeof(cmd) - n,
+				    "cp '%s/%s.zst' '%s/%s.zst'", kbad, ksha[0],
+				    kbad, ksha[1]);
+			if (system(cmd) != 0)
+				err(1, "%s", cmd);
+			ROOTFAIL(kl[l][0], kl[l][1]);
+		}
+		/* Two blobs of 200 MiB: past a 320 MiB image's room. */
+		if (kernels_fixture(kbad, 2, 200 << 20, 'z', NULL) != 0)
+			err(1, "kernels_fixture");
+		ROOTFAIL("a kernel store past its image's room: refused first",
+		    "KiB free|fill (image 5) failed");
+		kernfill[3] = kdir;
+	}
+	im[8].fill = mountfill;
 	ROOTFAIL("a fill that leaves a mount in its image is refused",
-	    "umount|image 5 not made|!fill (image 5) failed");
+	    "umount|image 8 not made|!fill (image 8) failed");
 	/* The unmount fails (no such path); the mapping closes anyway. */
-	im[5].fill = rmmntfill;
+	im[8].fill = rmmntfill;
 	ROOTFAIL("a fill that removes its own mount: its mapping still closed",
-	    "umount|image 5 not made");
+	    "umount|image 8 not made");
 	/* Every image filled, then the one time cannot be set on image 0. */
 	unstampfill[3] = im[0].label;
-	im[5].fill = unstampfill;
+	im[8].fill = unstampfill;
 	ROOTFAIL("an image whose time cannot be set is refused, by its number",
 	    "stamp image 0|!not made");
 
 	TEST("a fill that unmounts its own image is taken, nothing left");
-	im[5].fill = umountfill;
+	im[8].fill = umountfill;
 	in.esp = fresh_esp(p, sizeof(p));
 	if (in.esp != NULL && reprovision(&in) == 0 && keys_gone() &&
 	    nothing_left())
@@ -1812,13 +1908,13 @@ main(void)
 	 */
 	TEST("a fill that leaves a process: deferred, gone once it is");
 	(void)snprintf(q, sizeof(q), "%s/linger.fifo", dir);
-	(void)snprintf(name, sizeof(name), "swmimg-%ld-5", (long)getpid());
+	(void)snprintf(name, sizeof(name), "swmimg-%ld-8", (long)getpid());
 	lingerfill[3] = q;
-	im[5].fill = lingerfill;
+	im[8].fill = lingerfill;
 	in.esp = fresh_esp(p, sizeof(p));
 	ok = mkfifo(q, 0600) == 0 && prctl(PR_SET_CHILD_SUBREAPER, 1) == 0 &&
 	    in.esp != NULL && refused_again(&in, p, 0,
-	    "umount|image 5 not made") && keys_gone() &&
+	    "umount|image 8 not made") && keys_gone() &&
 	    dm_count(name, 1) == 1;
 	if ((fd = open(q, O_WRONLY | O_NONBLOCK | O_CLOEXEC)) >= 0) {
 		(void)write(fd, "go\n", 3);
@@ -1860,7 +1956,7 @@ main(void)
 		pid_t	pid;
 		int	st;
 
-		in.nimage = 5;
+		in.nimage = 8;
 		for (l = 0; l < sizeof(legs) / sizeof(legs[0]); l++) {
 			if ((in.esp = fresh_esp(p, sizeof(p))) == NULL)
 				ok = 0;
@@ -1873,7 +1969,7 @@ main(void)
 			    !WIFEXITED(st) || WEXITSTATUS(st) != 0)
 				ok = 0;
 		}
-		in.nimage = 6;
+		in.nimage = 9;
 	}
 	if (ok)
 		PASS();
@@ -1890,7 +1986,7 @@ main(void)
 		pid_t	pid = -1;
 		int	st;
 
-		im[5].fill = quitfill;
+		im[8].fill = quitfill;
 		in.esp = fresh_esp(p, sizeof(p));
 		if (in.esp != NULL && (pid = fork()) == 0) {
 			struct rlimit	rl = { 0, 0 };
@@ -1917,13 +2013,13 @@ main(void)
 	TEST("a failure at the commit removes the blobs, keeps what was there");
 	in.esp = fresh_esp(p, sizeof(p));
 	wrapfill[3] = p;
-	im[5].fill = wrapfill;
+	im[8].fill = wrapfill;
 	if (in.esp != NULL && refused_again(&in, p, 1, "create keys.wrap") &&
 	    keys_gone() && nothing_left())
 		PASS();
 	else
 		FAILM("a blob stayed, or something is still open");
-	in.nimage = 5;
+	in.nimage = 8;
 #undef ROOTFAIL
 
 	/* ---- swmdata as the installer hands it: a block device ---- */
@@ -1966,11 +2062,13 @@ main(void)
 		char	got[2048], want[2048];
 
 		filling_of(got, sizeof(got));
-		(void)snprintf(want, sizeof(want), "filling image 1 of 5\n"
+		(void)snprintf(want, sizeof(want), "filling image 1 of 8\n"
 		    FILL_RAN "mark\n"
-		    "filling image 2 of 5\n" FILL_RAN "flags\n"
-		    "filling image 3 of 5\n" FILL_RAN "home\n"
-		    "filling image 5 of 5\n" FILL_RAN "argv\n");
+		    "filling image 2 of 8\n" FILL_RAN "flags\n"
+		    "filling image 3 of 8\n" FILL_RAN "home\n"
+		    "filling image 5 of 8\n" FILL_RAN "argv\n"
+		    "filling image 6 of 8\nfilling image 7 of 8\n"
+		    "filling image 8 of 8\n");
 		if (strcmp(got, want) == 0)
 			PASS();
 		else {
@@ -2039,7 +2137,7 @@ main(void)
 		goto cleanup;
 
 	/* Before anything reads them: a read under relatime moves atime. */
-	TEST("the five images and the store carry the install's one time");
+	TEST("the eight images and the store carry the install's one time");
 	ok = 1;
 	{
 		struct stat	st;
@@ -2057,14 +2155,27 @@ main(void)
 		    st.st_mtim.tv_nsec == 0 && st.st_atim.tv_sec == TEST_STAMP &&
 		    st.st_atim.tv_nsec == 0;
 	}
+	/* The kernel stores, by the names their masters give them. */
+	for (i = 0; ok && i < NWORLD; i++) {
+		struct stat	st;
+		char		kn[KEYS_BLOB_NAME_LEN + 1];
+
+		ok = keys_blob_name(master[i == 0 ? 0 : i + 1],
+		    KEYS_BLOB_KERNELS, NULL, kn) == 0;
+		(void)snprintf(p, sizeof(p), "%s/%s", store, kn);
+		ok = ok && stat(p, &st) == 0 &&
+		    st.st_mtim.tv_sec == TEST_STAMP &&
+		    st.st_mtim.tv_nsec == 0 &&
+		    st.st_atim.tv_sec == TEST_STAMP && st.st_atim.tv_nsec == 0;
+	}
 	if (ok)
 		PASS();
 	else
 		FAILM("an image's time is not the install's");
 
 	/* And a share blob a world (none here), the same shape. */
-	TEST("the store: five images, a blob a world, each 0600, no label");
-	ok = count_all(store) == 5 + NWORLD && all_mode(store, 0600);
+	TEST("the store: eight images, a blob a world, each 0600, no label");
+	ok = count_all(store) == 8 + NWORLD && all_mode(store, 0600);
 	for (i = 0; ok && i < 5; i++) {
 		(void)snprintf(p, sizeof(p), "%s/%s", store, im[i].label);
 		if ((fd = open(p, O_RDONLY | O_CLOEXEC)) < 0)
@@ -2099,6 +2210,60 @@ main(void)
 		PASS();
 	else
 		FAILM("a root did not open to the 4096-sector xfs");
+
+	/*
+	 * Each world's kernel store: at the name its master gives it, opened
+	 * by keys_data_key of that name, the fixture's kernels laid whole --
+	 * the index and its signature byte for byte, each blob its digest,
+	 * nothing else, no kernel.new.
+	 */
+	TEST("each kernel store: its master's name and key, laid whole");
+	ok = 1;
+	for (i = 0; ok && i < NWORLD; i++) {
+		char	kn[KEYS_BLOB_NAME_LEN + 1], hex[SHA256_HEX];
+		uint8_t	*a, *b;
+		size_t	 al, bl;
+
+		j = i == 0 ? 0 : i + 1;
+		ok = keys_blob_name(master[j], KEYS_BLOB_KERNELS, NULL,
+		    kn) == 0 && keys_data_key(master[j], kn, vkey) == 0;
+		(void)snprintf(p, sizeof(p), "%s/%s", store, kn);
+		if (!ok || dom0_mount(p, vkey, "kern", &dci, imnt,
+		    sizeof(imnt)) != 0) {
+			ok = 0;
+			break;
+		}
+		(void)snprintf(p, sizeof(p), "%s/kernel", imnt);
+		ok = count_all(p) == 4 && count_all(imnt) == 1;
+		for (n = 0; ok && n < 2; n++) {
+			(void)snprintf(p, sizeof(p), "%s/kernel/%s", imnt,
+			    n == 0 ? "index" : "index.sig");
+			(void)snprintf(q, sizeof(q), "%s/%s", kdir,
+			    n == 0 ? "index" : "index.sig");
+			a = slurp(p, &al);
+			b = slurp(q, &bl);
+			ok = a != NULL && b != NULL && al == bl &&
+			    memcmp(a, b, al) == 0;
+			free(a);
+			free(b);
+		}
+		for (n = 0; ok && n < 2; n++) {
+			(void)snprintf(p, sizeof(p), "%s/kernel/%s", imnt,
+			    ksha[n]);
+			if ((a = slurp(p, &al)) == NULL) {
+				ok = 0;
+				break;
+			}
+			sha256_hex(a, al, hex);
+			free(a);
+			ok = strcmp(hex, ksha[n]) == 0;
+		}
+		dom0_umount(imnt, &dci);
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM("a kernel store is missing, keyed wrong, or not whole");
 
 	TEST("each home opens with its home blob's key");
 	(void)snprintf(p, sizeof(p), "%s/ab.home", store);

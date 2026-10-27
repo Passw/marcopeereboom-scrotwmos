@@ -31,6 +31,10 @@
 #        sealed config names (keys_open_disk -c), its name random --
 #        read-only with the home key, and list the home into
 #        <outdir>/home.ls: what the session wrote there.
+#   env: READ_KERNELS=1  also open the world's kernel store -- the image
+#        its master names (keys_open_disk -k) -- read-only with its key,
+#        and copy its kernel/index to <outdir>/kernels.index and its
+#        listing to <outdir>/kernels.ls.
 #   env: BUILDDIR  where regress/keys_open_disk is (default <repo>/build)
 set -eu
 umask 077
@@ -49,12 +53,19 @@ case ${READ_HOME:-} in
 ""|1) ;;
 *)	echo "read-boot-log: READ_HOME is 1 or unset" >&2
 	exit 1 ;; esac
+case ${READ_KERNELS:-} in
+""|1) ;;
+*)	echo "read-boot-log: READ_KERNELS is 1 or unset" >&2
+	exit 1 ;; esac
 
 W=$(mktemp -d /var/tmp/swm-bootlog.XXXXXX)
 MAP="swm-bootlog-$$"
 HMAP="swm-bootlog-home-$$"
+KMAP="swm-bootlog-kern-$$"
 LOOP=""
 cleanup() {
+	umount "$W/kern" 2>/dev/null || true
+	cryptsetup close "$KMAP" 2>/dev/null || true
 	umount "$W/home" 2>/dev/null || true
 	cryptsetup close "$HMAP" 2>/dev/null || true
 	umount "$W/swm" 2>/dev/null || true
@@ -62,11 +73,12 @@ cleanup() {
 	umount "$W/esp" 2>/dev/null || true
 	[ -n "$LOOP" ] && losetup -d "$LOOP" 2>/dev/null || true
 	command -v shred >/dev/null 2>&1 &&
-	    shred -u "$W/disk.key" "$W/home.key" 2>/dev/null || true
+	    shred -u "$W/disk.key" "$W/home.key" "$W/kern.key" \
+	    2>/dev/null || true
 	rm -rf "$W"
 }
 trap cleanup EXIT INT TERM HUP
-mkdir -p "$W/esp" "$W/swm" "$W/home"
+mkdir -p "$W/esp" "$W/swm" "$W/home" "$W/kern"
 
 # swmdata by its GPT name, not its number: partition 2 on the stick, 3 on a
 # disk the installer laid down with swap.  The ESP is partition 1 on both.
@@ -162,4 +174,23 @@ if [ -n "${READ_HOME:-}" ]; then
 	    "$OUTDIR/web.probe" "$OUTDIR/share.probe" "$OUTDIR/cg.probe" \
 	    2>/dev/null || true
 	echo "read-boot-log: the home ($HOME_IMG) listed in $OUTDIR/home.ls"
+fi
+if [ -n "${READ_KERNELS:-}" ]; then
+	_k=$(cat "$W/kern.name")
+	case $_k in
+	*[!0-9a-f]* | "") echo "read-boot-log: no kernel store name" >&2
+		exit 1 ;;
+	esac
+	cryptsetup open --readonly --type luks2 --volume-key-file \
+	    "$W/kern.key" "$W/swm/images/$_k" "$KMAP"
+	shred -u "$W/kern.key" 2>/dev/null || rm -f "$W/kern.key"
+	mount -o ro,norecovery,nouuid,nosymfollow,nodev,nosuid,noexec \
+	    "/dev/mapper/$KMAP" "$W/kern"
+	cp "$W/kern/kernel/index" "$OUTDIR/kernels.index"
+	(cd "$W/kern" && find . -printf '%U %G %m %s %p\n' | sort) > \
+	    "$OUTDIR/kernels.ls"
+	chown "${SUDO_USER:-root}" "$OUTDIR/kernels.index" \
+	    "$OUTDIR/kernels.ls" 2>/dev/null || true
+	chmod 0644 "$OUTDIR/kernels.index" "$OUTDIR/kernels.ls"
+	echo "read-boot-log: the kernel store ($_k) in $OUTDIR/kernels.index"
 fi

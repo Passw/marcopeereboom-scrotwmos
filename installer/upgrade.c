@@ -956,24 +956,28 @@ store_on(const char *esp)
 }
 
 /*
- * The worlds' repo (APPLIANCE_REPO): beside this swmtool, the stick's or
- * a build box's release's, or the copy in rescue's root; SWM_OWN_REPO on a
- * loop device, a test's.  Its index must be there.  *p holds the path for
- * the caller to free.  The path, or NULL said.
+ * The worlds' repo (APPLIANCE_REPO), or with kernels the release's VM
+ * kernels (APPLIANCE_KERNELS): beside this swmtool, the stick's or a
+ * build box's release's, or the copy in rescue's root; SWM_OWN_REPO or
+ * SWM_KERNELS on a loop device, a test's.  Its index must be there.  *p
+ * holds the path for the caller to free.  The path, or NULL said.
  */
 static const char *
-own_repo(const char *esp, char **p)
+own_repo(const char *esp, int kernels, char **p)
 {
 	const char	*own;
 
-	if ((*p = exe_near(APPLIANCE_REPO)) == NULL) {
+	if ((*p = exe_near(kernels ? APPLIANCE_KERNELS : APPLIANCE_REPO)) ==
+	    NULL) {
 		warn("exe_near");
 		return (NULL);
 	}
-	own = hook(esp, "SWM_OWN_REPO", *p, "the worlds' repo is");
-	if (repo_is(own) != 0) {
-		warnx("%s: no worlds' repo beside swmtool (its packages: the "
-		    "agent, rescue's swmtool)", own);
+	own = hook(esp, kernels ? "SWM_KERNELS" : "SWM_OWN_REPO", *p, kernels ?
+	    "the VM kernels are" : "the worlds' repo is");
+	if ((kernels ? kernels_is(own) : repo_is(own)) != 0) {
+		warnx("%s: %s", own, kernels ? "no VM kernels beside swmtool "
+		    "(make release)" : "no worlds' repo beside swmtool (its "
+		    "packages: the agent, rescue's swmtool)");
 		return (NULL);
 	}
 	return (own);
@@ -1190,7 +1194,7 @@ cmd_upgrade(int argc, char **argv)
 		goto out;
 	}
 	/* update's roots: the worlds' repo and the repo, before a password. */
-	if (roots && (ownr = own_repo(esp, &ownp)) == NULL)
+	if (roots && (ownr = own_repo(esp, 0, &ownp)) == NULL)
 		goto out;
 	if (roots && repo == NULL && passfile == NULL) {
 		if ((asked = repo_ask()) == NULL)
@@ -1828,6 +1832,7 @@ out:
 #define SESSION_MAX	(1 + INSTALL_SESSIONS_MAX)
 struct sess_in {
 	const char	*user[UPGRADE_SLOTS], *store, *fill, *repo, *own;
+	const char	*kernels;		/* the VM kernels (rescue's) */
 	char		*pass[UPGRADE_SLOTS];	/* wiped at their last use */
 	int		 nslot;			/* the world's: 1 or 2 */
 	int		 mode;			/* list, dump, or 0: change */
@@ -2143,7 +2148,7 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 	const struct world_menu		*m;
 	struct upgrade_blob		 hb;
 	struct statvfs			 sv;
-	const char			*fill[10];
+	const char			*fill[11];
 	char				*nm = NULL, *iso = NULL, *ws = NULL;
 	char				*pk = NULL, *ap = NULL, *out, *l, *sh;
 	const char			*def;
@@ -2242,11 +2247,12 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 			fill[2] = "jail";
 			fill[3] = in->repo;
 			fill[4] = in->own;
-			fill[5] = nm;
-			fill[6] = pk;
-			fill[7] = ap;
-			fill[8] = vm ? "nohome" : "home";
-			fill[9] = NULL;
+			fill[5] = in->kernels;
+			fill[6] = nm;
+			fill[7] = pk;
+			fill[8] = ap;
+			fill[9] = vm ? "nohome" : "home";
+			fill[10] = NULL;
 		} else {
 			fill[2] = "home";
 			fill[3] = uid;
@@ -2554,7 +2560,7 @@ cmd_session(int argc, char **argv)
 	char		*pass[UPGRADE_SLOTS] = { NULL, NULL };
 	const char	*passfile = NULL, *esp = NULL, *efi;
 	char		*self = NULL;
-	char		*ownp = NULL;
+	char		*ownp = NULL, *kernp = NULL;
 	size_t		 ulen[UPGRADE_SLOTS], plen[UPGRADE_SLOTS];
 	int		 i, s, rc = 1;
 
@@ -2591,10 +2597,11 @@ cmd_session(int argc, char **argv)
 	in.store = hook(esp, "SWM_STORE", SESSION_IMAGE_ROOT, "the store is");
 	/*
 	 * A new session's images, filled by this swmtool's fill jail from
-	 * the worlds' repo; list and dump fill nothing.
+	 * the worlds' repo and the VM kernels; list and dump fill nothing.
 	 */
 	if ((self = exe_near(NULL)) == NULL || (in.mode == 0 &&
-	    (in.own = own_repo(esp, &ownp)) == NULL))
+	    ((in.own = own_repo(esp, 0, &ownp)) == NULL ||
+	    (in.kernels = own_repo(esp, 1, &kernp)) == NULL)))
 		goto out;
 	in.fill = hook(esp, "SWM_FILL", self, "the images are filled by");
 	/* One credential for a one-slot world (the decoy, rescue). */
@@ -2616,6 +2623,7 @@ out:
 	}
 	free(self);
 	free(ownp);
+	free(kernp);
 	return (rc);
 }
 
@@ -2627,6 +2635,7 @@ out:
  */
 struct world_in {
 	const char	*store, *fill, *repo, *own, *efi, *newfile;
+	const char	*kernels;		/* the VM kernels (rescue's) */
 	const char	*swmdata;		/* its gpu: the held GPUs' records */
 	char		*user, *pass;		/* the opener's, wiped */
 	struct timespec	 stamp;
@@ -2696,7 +2705,8 @@ world_add(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 	rc = -1;
 	parsed = 1;
 	if ((a = calloc(1, sizeof(*a))) == NULL ||
-	    (a->media.repo = strdup(in->own)) == NULL) {
+	    (a->media.repo = strdup(in->own)) == NULL ||
+	    (a->media.kernels = strdup(in->kernels)) == NULL) {
 		warn("world");
 		goto out;
 	}
@@ -2855,19 +2865,19 @@ gpu_recs_del(const char *swmdata, const uint8_t master[KEYS_MASTER_LEN])
 /*
  * A world removed by its slots' credentials (from in->newfile or asked),
  * never the opener's: its slots out of keys.wrap first, the commit (*wrote
- * set); then its blobs on the ESP, each image its configs name, and its
- * held GPUs' records and notes in swmdata (gpu_recs_del).  Its
- * share, the image and the blob naming it, stays (share data
- * is never deleted) -- and is opened by nothing: its key, sealed under
- * the world's master, goes with the world's slots.  0, 1 refused (said),
- * or -1.
+ * set); then its blobs on the ESP, each image its configs name, its
+ * kernel store, and its held GPUs' records and notes in swmdata
+ * (gpu_recs_del).  Its share, the image and the blob naming it, stays
+ * (share data is never deleted) -- and is opened by nothing:
+ * its key, sealed under the world's master, goes with the world's slots.
+ * 0, 1 refused (said), or -1.
  */
 static int
 world_del(struct world_in *in, int espfd, int sfd, struct world_keys *k,
     int *wrote)
 {
 	static const int	 kind[] = { KEYS_BLOB_BOOT, KEYS_BLOB_CONFIG,
-	    KEYS_BLOB_DISK, KEYS_BLOB_HOME, KEYS_BLOB_SWAP };
+	    KEYS_BLOB_DISK, KEYS_BLOB_HOME, KEYS_BLOB_SWAP, KEYS_BLOB_KERNELS };
 	struct upgrade_blob	 cfg;
 	struct keys_config	 c;
 	char			*user[UPGRADE_SLOTS] = { NULL, NULL };
@@ -2973,7 +2983,8 @@ world_del(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 		for (s = 0; s < (j < 2 ? n : 1); s++)
 			if (keys_blob_name(k->master[1], kind[j], j < 2 ?
 			    user[s] : NULL, name) != 0 ||
-			    unlink_said(kind[j] == KEYS_BLOB_SWAP ? sfd : espfd,
+			    unlink_said(kind[j] == KEYS_BLOB_SWAP ||
+			    kind[j] == KEYS_BLOB_KERNELS ? sfd : espfd,
 			    name, "a blob of the world") != 0)
 				rc = -1;
 	for (j = 0; j < nlab; j++)
@@ -3086,7 +3097,7 @@ cmd_world(int argc, char **argv)
 	char		*pass[UPGRADE_SLOTS] = { NULL, NULL };
 	const char	*passfile = NULL, *esp = NULL, *v;
 	char		*self = NULL;
-	char		*ownp = NULL;
+	char		*ownp = NULL, *kernp = NULL;
 	size_t		 ulen[UPGRADE_SLOTS] = { 0, 0 };
 	size_t		 plen[UPGRADE_SLOTS] = { 0, 0 };
 	int		 i, rc = 1;
@@ -3121,8 +3132,8 @@ cmd_world(int argc, char **argv)
 	in.store = hook(esp, "SWM_STORE", SESSION_IMAGE_ROOT, "the store is");
 	in.swmdata = hook(esp, "SWM_SWMDATA", SESSION_SWMDATA_ROOT,
 	    "swmdata mounts at");
-	if ((self = exe_near(NULL)) == NULL || (in.own = own_repo(esp,
-	    &ownp)) == NULL)
+	if ((self = exe_near(NULL)) == NULL || (in.own = own_repo(esp, 0,
+	    &ownp)) == NULL || (in.kernels = own_repo(esp, 1, &kernp)) == NULL)
 		goto out;
 	in.fill = hook(esp, "SWM_FILL", self, "the images are filled by");
 	/* A test's crash before keys.wrap, a world added cut off. */
@@ -3145,6 +3156,7 @@ out:
 	}
 	free(self);
 	free(ownp);
+	free(kernp);
 	return (rc);
 }
 
@@ -4069,7 +4081,7 @@ add_repo_refresh(struct add_in *in, const char *mnt)
 		warn("%s", mnt);
 		return (-1);
 	}
-	rc = fill_repo_copy(fd, mnt, in->own);
+	rc = fill_repo_copy(fd, mnt, in->own, APPLIANCE_REPO_NAME);
 	(void)close(fd);
 	if (rc == 0)
 		printf("swmtool: rescue repo: current\n");
@@ -4278,7 +4290,7 @@ cmd_add(int argc, char **argv)
 	if (sh)
 		return (share_run(argv + i, passfile, esp, efi, in.store));
 	/* add's and update's: the worlds' repo, bound into the jail. */
-	if (!in.open && !in.unlock && (in.own = own_repo(esp, &ownp)) ==
+	if (!in.open && !in.unlock && (in.own = own_repo(esp, 0, &ownp)) ==
 	    NULL) {
 		free(ownp);
 		return (1);
