@@ -28,5 +28,8 @@
  */
 int	signify_read(const char *path, uint8_t *out, size_t outmax,
 	    char *err, size_t errlen);
+/* The same, from fd, a regular file the caller opened; name is its name. */
+int	signify_read_fd(int fd, const char *name, uint8_t *out,
+	    size_t outmax, char *err, size_t errlen);
 
 #endif /* SIGNIFY_FILE_H */

@@ -83,19 +83,14 @@ out:
 
 /*
  * A regular file only: a FIFO or a device would block or never end.  The
- * open does not wait for a FIFO's writer.  raw, which holds the whole
- * file -- a secret key, maybe -- is wiped.
+ * open does not wait for a FIFO's writer.
  */
 int
 signify_read(const char *path, uint8_t *out, size_t outmax,
     char *err, size_t errlen)
 {
 	struct stat	sb;
-	char		raw[RAW_MAX];
-	char		*nl, *body, *end;
-	ssize_t		n;
-	size_t		got = 0;
-	int		fd, r = -1;
+	int		fd, r;
 
 	fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
 	if (fd < 0) {
@@ -107,30 +102,47 @@ signify_read(const char *path, uint8_t *out, size_t outmax,
 		(void)close(fd);
 		return (-1);
 	}
+	r = signify_read_fd(fd, path, out, outmax, err, errlen);
+	(void)close(fd);
+	return (r);
+}
+
+/*
+ * Read from offset 0, whatever the fd's own offset.  raw, which holds the
+ * whole file -- a secret key, maybe -- is wiped.
+ */
+int
+signify_read_fd(int fd, const char *name, uint8_t *out, size_t outmax,
+    char *err, size_t errlen)
+{
+	char		raw[RAW_MAX];
+	char		*nl, *body, *end;
+	ssize_t		n;
+	size_t		got = 0;
+	int		r = -1;
+
 	while (got < sizeof(raw) - 1) {
-		n = read(fd, raw + got, sizeof(raw) - 1 - got);
+		n = pread(fd, raw + got, sizeof(raw) - 1 - got, (off_t)got);
 		if (n < 0 && errno == EINTR)
 			continue;
 		if (n < 0) {
-			snprintf(err, errlen, "%s: read error", path);
-			(void)close(fd);
+			snprintf(err, errlen, "%s: read error", name);
 			goto out;
 		}
 		if (n == 0)
 			break;
 		got += (size_t)n;
 	}
-	(void)close(fd);
 	if (got == 0 || got >= sizeof(raw) - 1) {
 		snprintf(err, errlen, "%s: empty or too large for a signify file",
-		    path);
+		    name);
 		goto out;
 	}
 	raw[got] = '\0';
 
 	nl = memchr(raw, '\n', got);
 	if (nl == NULL) {
-		snprintf(err, errlen, "%s: no base64 line", path);
+		snprintf(err, errlen, "%s: no base64 line", name);
 		goto out;
 	}
 	body = nl + 1;
@@ -139,7 +151,7 @@ signify_read(const char *path, uint8_t *out, size_t outmax,
 		end = raw + got;
 	r = b64_decode(body, (size_t)(end - body), out, outmax);
 	if (r < 0)
-		snprintf(err, errlen, "%s: malformed base64", path);
+		snprintf(err, errlen, "%s: malformed base64", name);
 out:
 	explicit_bzero(raw, sizeof(raw));
 	return (r);

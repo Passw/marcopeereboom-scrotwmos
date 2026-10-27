@@ -676,7 +676,7 @@ test_nctx_open(void)
 	    "nctx: a sparse overlay past the bound");
 	(void)close(fd);
 	ASSERT(session_nctx_open(tree, &cfg, line, sizeof(line)) == 0 &&
-	    strstr(line, "past NCTX_MESA_MAX") != NULL && cfg.initrd_fd == 0,
+	    strstr(line, "more than") != NULL && cfg.initrd_fd == 0,
 	    "nctx: an overlay past NCTX_MESA_MAX: none, said");
 
 	(void)snprintf(cmd, sizeof(cmd), "rm -rf %s", tree);
@@ -797,7 +797,7 @@ test_gpufw_open(void)
 	    "gpufw: a sparse firmware past the bound");
 	(void)close(fd);
 	ASSERT(session_gpufw_open(tree, &cfg, line, sizeof(line)) == 0 &&
-	    strstr(line, "past GPU_FW_MAX") != NULL && cfg.initrd_fd == 0,
+	    strstr(line, "more than") != NULL && cfg.initrd_fd == 0,
 	    "gpufw: a firmware past GPU_FW_MAX: none, said");
 	ASSERT(open_fds() == before, "gpufw: nothing left open");
 
@@ -904,8 +904,12 @@ test_blob(void)
 	char			index[PATH_MAX], sig[PATH_MAX], pub[PATH_MAX];
 	char			daemon[PATH_MAX], canary[PATH_MAX + 16];
 	char			blob[SESSION_PATH_MAX], hash[SHA256_HEX];
-	char			realhash[SHA256_HEX];
+	char			realhash[SHA256_HEX], line[512];
+	char			f[64], v[64], h[128], b[256];
+	char			bpath[PATH_MAX], other[PATH_MAX];
 	char			errbuf[256], c;
+	FILE			*fp;
+	off_t			size;
 	int			before, fd;
 
 	tests_run++;
@@ -986,15 +990,87 @@ test_blob(void)
 	    (int)sizeof(src) || copy_file(src, sig) != 0)
 		FAIL("blob: copy signature");
 
+	/*
+	 * The blob guest-std's line names, in the fake tree: any bytes do,
+	 * as the resolver opens it and the loader holds it to the digest.
+	 */
+	b[0] = '\0';
+	if ((fp = fopen(index, "r")) == NULL)
+		FAIL("blob: read the index");
+	while (fgets(line, sizeof(line), fp) != NULL)
+		if (sscanf(line, "%63s %63s %127s %255s", f, v, h, b) == 4 &&
+		    strcmp(f, "guest-std") == 0)
+			break;
+	(void)fclose(fp);
+	if (b[0] == '\0' ||
+	    snprintf(bpath, sizeof(bpath), "%s/%s", kdir, b) >=
+	    (int)sizeof(bpath) ||
+	    snprintf(other, sizeof(other), "%s/other", dir) >=
+	    (int)sizeof(other) ||
+	    write_file(bpath, "a blob\n", 0644) != 0 ||
+	    write_file(other, "a blob\n", 0644) != 0)
+		FAIL("blob: the fake tree's blob");
+
 	/* Resolve, direct: the entry parsed from the verified index. */
 	errbuf[0] = '\0';
-	ASSERT(kernel_blob_resolve(dir, NULL, "guest-std", blob, sizeof(blob),
-	    hash, sizeof(hash), errbuf, sizeof(errbuf)) == 0, errbuf);
-	ASSERT(strncmp(blob, kdir, strlen(kdir)) == 0,
-	    "blob: the resolved path is under the blob dir");
+	before = open_fds();
+	fd = kernel_blob_resolve(dir, NULL, "guest-std", SESSION_VM_FILE_MAX,
+	    blob, sizeof(blob), hash, sizeof(hash), &size, errbuf,
+	    sizeof(errbuf));
+	ASSERT(fd > 2, errbuf);
+	ASSERT(strcmp(blob, bpath) == 0 && size == 7,
+	    "blob: the index's blob, opened under the blob dir");
 	ASSERT(strlen(hash) == SHA256_HEX - 1 &&
 	    strspn(hash, "0123456789abcdef") == SHA256_HEX - 1,
 	    "blob: the digest is 64 hex from the verified index");
+	ASSERT((fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0 &&
+	    (fcntl(fd, F_GETFL) & O_NONBLOCK) == 0,
+	    "blob: close-on-exec, and plain once checked");
+	(void)close(fd);
+	ASSERT(open_fds() == before, "blob: the resolve leaves only the blob");
+
+	/*
+	 * The blob directory is hostile: what is not a regular file within
+	 * its bound, reached with no link, is refused before it is read.
+	 */
+#define BLOB_REFUSED(max, want, name) do {				\
+	ASSERT(kernel_blob_resolve(dir, NULL, "guest-std", (max), blob,	\
+	    sizeof(blob), hash, sizeof(hash), &size, errbuf,		\
+	    sizeof(errbuf)) == -1 && strstr(errbuf, (want)) != NULL &&	\
+	    open_fds() == before, name);				\
+} while (0)
+	if (unlink(bpath) != 0 || symlink(other, bpath) != 0)
+		FAIL("blob: the blob as a symlink");
+	BLOB_REFUSED(SESSION_VM_FILE_MAX, "symbolic links",
+	    "blob: a blob that is a symlink is refused");
+	if (unlink(bpath) != 0 || mkfifo(bpath, 0644) != 0)
+		FAIL("blob: the blob as a fifo");
+	alarm(10);	/* a fifo with no writer must not be waited on */
+	BLOB_REFUSED(SESSION_VM_FILE_MAX, "not a regular file",
+	    "blob: a blob that is a fifo is refused at once, not waited on");
+	alarm(0);
+	if (unlink(bpath) != 0 || mkdir(bpath, 0755) != 0)
+		FAIL("blob: the blob as a directory");
+	BLOB_REFUSED(SESSION_VM_FILE_MAX, "not a regular file",
+	    "blob: a blob that is a directory is refused");
+	if (rmdir(bpath) != 0 || write_file(bpath, "a blob\n", 0644) != 0)
+		FAIL("blob: the blob back");
+	BLOB_REFUSED(6, "7 bytes, more than 6",
+	    "blob: a blob past the caller's bound is refused before it is read");
+	if (rename(index, other) != 0 || symlink(other, index) != 0)
+		FAIL("blob: the index as a symlink");
+	BLOB_REFUSED(SESSION_VM_FILE_MAX, "symbolic links",
+	    "blob: an index that is a symlink is refused");
+	if (unlink(index) != 0 || rename(other, index) != 0 ||
+	    (fd = open(index, O_WRONLY)) < 0 || ftruncate(fd, 1 << 20) != 0)
+		FAIL("blob: an index past its bound");
+	(void)close(fd);
+	BLOB_REFUSED(SESSION_VM_FILE_MAX, "more than",
+	    "blob: an index past its bound is refused before it is read");
+#undef BLOB_REFUSED
+	if (snprintf(src, sizeof(src), "%s/build/kernel/index", rroot) >=
+	    (int)sizeof(src) || copy_file(src, index) != 0)
+		FAIL("blob: restore index");
 
 	/* A tampered index no longer matches the signature: refused. */
 	fd = open(index, O_RDWR);
@@ -1003,24 +1079,26 @@ test_blob(void)
 	c ^= 0x40;
 	ASSERT(pwrite(fd, &c, 1, 0) == 1, "blob: flip an index byte");
 	(void)close(fd);
-	ASSERT(kernel_blob_resolve(dir, NULL, "guest-std", blob, sizeof(blob),
-	    hash, sizeof(hash), errbuf, sizeof(errbuf)) == -1 &&
-	    strstr(errbuf, "refusing to boot") != NULL,
+	ASSERT(kernel_blob_resolve(dir, NULL, "guest-std", SESSION_VM_FILE_MAX,
+	    blob, sizeof(blob), hash, sizeof(hash), &size, errbuf,
+	    sizeof(errbuf)) == -1 && strstr(errbuf, "refusing to boot") != NULL,
 	    "blob: a tampered index fails the signature, refusing to boot");
 	if (snprintf(src, sizeof(src), "%s/build/kernel/index", rroot) >=
 	    (int)sizeof(src) || copy_file(src, index) != 0)
 		FAIL("blob: restore index");
 
 	/* A flavor the verified index does not carry is refused. */
-	ASSERT(kernel_blob_resolve(dir, NULL, "no-such", blob, sizeof(blob),
-	    hash, sizeof(hash), errbuf, sizeof(errbuf)) == -1 &&
+	ASSERT(kernel_blob_resolve(dir, NULL, "no-such", SESSION_VM_FILE_MAX,
+	    blob, sizeof(blob), hash, sizeof(hash), &size, errbuf,
+	    sizeof(errbuf)) == -1 &&
 	    strstr(errbuf, "not in the verified index") != NULL,
 	    "blob: an unlisted flavor is refused");
 
 	/* A missing index is refused with the reason, not a crash. */
 	ASSERT(kernel_blob_resolve(dir, "/nonexistent/kernel", "guest-std",
-	    blob, sizeof(blob), hash, sizeof(hash), errbuf,
-	    sizeof(errbuf)) == -1 && strstr(errbuf, "No such file") != NULL,
+	    SESSION_VM_FILE_MAX, blob, sizeof(blob), hash, sizeof(hash), &size,
+	    errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "No such file") != NULL,
 	    "blob: a missing index is refused with the reason");
 
 	/*
@@ -1037,8 +1115,11 @@ test_blob(void)
 	 * operator-owned marker, as under check-root), the redirect cannot
 	 * occur either way -- note and move on.
 	 */
-	ASSERT(kernel_blob_resolve(rroot, NULL, "guest-std", blob, sizeof(blob),
-	    realhash, sizeof(realhash), errbuf, sizeof(errbuf)) == 0, errbuf);
+	fd = kernel_blob_resolve(rroot, NULL, "guest-std", SESSION_VM_FILE_MAX,
+	    blob, sizeof(blob), realhash, sizeof(realhash), &size, errbuf,
+	    sizeof(errbuf));
+	ASSERT(fd > 2, errbuf);
+	(void)close(fd);
 	if (write_file(script, "#!/bin/sh\ntouch \"$0.CANARY\"\nexit 0\n",
 	    0755) != 0)
 		FAIL("blob: write canary verifier");
@@ -1115,8 +1196,12 @@ test_blob(void)
 	 * the real tree's, where it carries the scrub flavor.  A blob that
 	 * does not hold is check-scrub's "digest" leg.
 	 */
-	if (kernel_blob_resolve(rroot, NULL, "scrub", blob, sizeof(blob),
-	    realhash, sizeof(realhash), errbuf, sizeof(errbuf)) == 0 &&
+	fd = kernel_blob_resolve(rroot, NULL, "scrub", SESSION_VM_FILE_MAX,
+	    blob, sizeof(blob), realhash, sizeof(realhash), &size, errbuf,
+	    sizeof(errbuf));
+	if (fd >= 0)
+		(void)close(fd);
+	if (fd >= 0 &&
 	    session_scrub_config(&cfg, "/usr/bin/swm-vmm", 0, 0, "0000:01:00.0",
 	    errbuf, sizeof(errbuf)) == 0) {
 		before = open_fds();
@@ -1137,6 +1222,7 @@ test_blob(void)
 	unlink(index);
 	unlink(sig);
 	unlink(pub);
+	unlink(bpath);
 	snprintf(kdir, sizeof(kdir), "%s/build/kernel", dir);
 	rmdir(kdir);
 	snprintf(vdir, sizeof(vdir), "%s/build/vmm", dir);

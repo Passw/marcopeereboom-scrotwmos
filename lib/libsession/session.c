@@ -2038,71 +2038,22 @@ session_config_validate(const struct session_config *cfg,
 
 
 /*
- * One of the files: a regular file, opened with the flags given, and
- * when hash is not NULL read through — pread, so the offset stays at
- * zero for the VMM — and digested.  The path is the compositor's
- * word and the launcher may be root, so the open never waits (a fifo
- * with no writer would park the monitor for good, and a compromised
- * compositor can name one) and what is hashed is bounded both before
- * the read (the fstat) and during it (the loop), since the file can
- * grow after the stat.  *len is the bytes read, or the size of a
- * file not hashed.  Returns the descriptor, or -1 with errbuf filled.
+ * A file the launcher holds open, read through by pread, so the offset
+ * stays at zero for the VMM, and digested into hash.  The fstat's bound
+ * is a snapshot and the file can grow after it, so the read is held to
+ * max too: the single-threaded root monitor must not be made to hash
+ * without end.  When want is not NULL the digest must be it.  *len is
+ * the bytes read.  0, or -1 with errbuf filled; fd stays the caller's.
  */
 static int
-vm_file_open(const char *what, const char *path, int flags, char *hash,
-    off_t *len, char *errbuf, size_t errlen)
+vm_file_hash(int fd, const char *what, const char *path, off_t max,
+    const char *want, char *hash, off_t *len, char *errbuf, size_t errlen)
 {
 	struct sha256_ctx	 c;
-	struct stat		 st;
 	uint8_t			 buf[16384], d[SHA256_LEN];
 	ssize_t			 n;
-	int			 fd, fl;
 
-	fd = open(path, flags | O_CLOEXEC | O_NOCTTY | O_NONBLOCK);
-	if (fd < 0) {
-		snprintf(errbuf, errlen, "%s %s: %s", what, path,
-		    strerror(errno));
-		return (-1);
-	}
-	/* Stdio closed would make a guest file fd 0: never an option. */
-	if (fd < 3) {
-		snprintf(errbuf, errlen, "%s %s: stdio is not open", what,
-		    path);
-		(void)close(fd);
-		return (-1);
-	}
-	if (fstat(fd, &st) != 0) {
-		snprintf(errbuf, errlen, "%s %s: fstat: %s", what, path,
-		    strerror(errno));
-		(void)close(fd);
-		return (-1);
-	}
-	if (!S_ISREG(st.st_mode)) {
-		snprintf(errbuf, errlen, "%s %s: not a regular file", what,
-		    path);
-		(void)close(fd);
-		return (-1);
-	}
-	if (hash != NULL && st.st_size > (off_t)SESSION_VM_FILE_MAX) {
-		snprintf(errbuf, errlen, "%s %s: %lld bytes, more than %llu",
-		    what, path, (long long)st.st_size,
-		    (unsigned long long)SESSION_VM_FILE_MAX);
-		(void)close(fd);
-		return (-1);
-	}
-	/* A regular file: the descriptor the VMM gets is a plain one. */
-	fl = fcntl(fd, F_GETFL);
-	if (fl == -1 || fcntl(fd, F_SETFL, fl & ~O_NONBLOCK) != 0) {
-		snprintf(errbuf, errlen, "%s %s: fcntl: %s", what, path,
-		    strerror(errno));
-		(void)close(fd);
-		return (-1);
-	}
 	*len = 0;
-	if (hash == NULL) {
-		*len = st.st_size;
-		return (fd);
-	}
 	sha256_init(&c);
 	for (;;) {
 		n = pread(fd, buf, sizeof(buf), *len);
@@ -2111,29 +2062,59 @@ vm_file_open(const char *what, const char *path, int flags, char *hash,
 		if (n < 0) {
 			snprintf(errbuf, errlen, "%s %s: read: %s", what, path,
 			    strerror(errno));
-			(void)close(fd);
 			return (-1);
 		}
 		if (n == 0)
 			break;
 		sha256_update(&c, buf, (size_t)n);
 		*len += n;
-		/*
-		 * The fstat cap is a snapshot; a compositor can name a
-		 * file it grows after the stat, so the read is bounded
-		 * too — the single-threaded root monitor must not be made
-		 * to hash without end.
-		 */
-		if (*len > (off_t)SESSION_VM_FILE_MAX) {
+		if (*len > max) {
 			snprintf(errbuf, errlen,
-			    "%s %s: grew past %llu bytes while reading", what,
-			    path, (unsigned long long)SESSION_VM_FILE_MAX);
-			(void)close(fd);
+			    "%s %s: grew past %lld bytes while reading", what,
+			    path, (long long)max);
 			return (-1);
 		}
 	}
 	sha256_final(&c, d);
 	sha256_tohex(d, hash);
+	if (want != NULL && strcmp(hash, want) != 0) {
+		snprintf(errbuf, errlen, "%s %s: not the digest the signed "
+		    "index names", what, path);
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * One of the compositor's files: a regular file, opened with the flags
+ * given, and when hash is not NULL read through and digested.  The path
+ * is the compositor's word and the launcher may be root, so the open
+ * never waits (a fifo with no writer would park the monitor for good,
+ * and a compromised compositor can name one) and what is hashed is held
+ * to SESSION_VM_FILE_MAX before the read and during it.  *len is the
+ * bytes read, or the size of a file not hashed.  Returns the
+ * descriptor, or -1 with errbuf filled.
+ */
+static int
+vm_file_open(const char *what, const char *path, int flags, char *hash,
+    off_t *len, char *errbuf, size_t errlen)
+{
+	struct stat	st;
+	char		name[SESSION_PATH_MAX + 16];
+	off_t		max;
+	int		fd;
+
+	max = hash != NULL ? (off_t)SESSION_VM_FILE_MAX : BLOB_ANY_SIZE;
+	(void)snprintf(name, sizeof(name), "%s %s", what, path);
+	fd = open(path, flags | O_CLOEXEC | O_NOCTTY | O_NONBLOCK);
+	if (blob_fdcheck(fd, name, max, &st, errbuf, errlen) < 0)
+		return (-1);
+	*len = st.st_size;
+	if (hash != NULL && vm_file_hash(fd, what, path, max, NULL, hash, len,
+	    errbuf, errlen) != 0) {
+		(void)close(fd);
+		return (-1);
+	}
 	return (fd);
 }
 
@@ -2304,15 +2285,16 @@ static int
 session_blob_open(struct session_config *cfg, const char *name,
     const char *flavor, char *errbuf, size_t errlen)
 {
-	struct stat	 st;
 	char		 root[SESSION_PATH_MAX], blob[SESSION_PATH_MAX];
+	off_t		 n;
 	int		 fd;
 
 	if (session_launcher_tree(root, sizeof(root), NULL, errbuf,
 	    errlen) != 0)
 		return (-1);
-	if (kernel_blob_resolve(root, NULL, flavor, blob, sizeof(blob),
-	    cfg->kernel_hash, sizeof(cfg->kernel_hash), errbuf, errlen) != 0)
+	if ((fd = kernel_blob_resolve(root, NULL, flavor,
+	    (off_t)SESSION_VM_FILE_MAX, blob, sizeof(blob), cfg->kernel_hash,
+	    sizeof(cfg->kernel_hash), &n, errbuf, errlen)) < 0)
 		return (-1);
 	/*
 	 * The scrub's blob held to the index's digest here too, before the
@@ -2322,14 +2304,9 @@ session_blob_open(struct session_config *cfg, const char *name,
 	 */
 	if (cfg->scrub) {
 		char	got[SESSION_HASH_MAX];
-		off_t	n;
 
-		if ((fd = vm_file_open("kernel", blob, O_RDONLY, got, &n,
-		    errbuf, errlen)) < 0)
-			return (-1);
-		if (strcmp(got, cfg->kernel_hash) != 0) {
-			snprintf(errbuf, errlen, "kernel %s: not the digest the "
-			    "signed index names", blob);
+		if (vm_file_hash(fd, "kernel", blob, (off_t)SESSION_VM_FILE_MAX,
+		    cfg->kernel_hash, got, &n, errbuf, errlen) != 0) {
 			(void)close(fd);
 			return (-1);
 		}
@@ -2339,25 +2316,9 @@ session_blob_open(struct session_config *cfg, const char *name,
 		    cfg->kernel_hash);
 		return (0);
 	}
-	fd = open(blob, O_RDONLY | O_CLOEXEC | O_NOCTTY);
-	if (fd < 0) {
-		snprintf(errbuf, errlen, "kernel %s: %s", blob, strerror(errno));
-		return (-1);
-	}
-	/* Stdio closed would make the blob fd 0: never an option. */
-	if (fd < 3) {
-		snprintf(errbuf, errlen, "kernel %s: stdio is not open", blob);
-		(void)close(fd);
-		return (-1);
-	}
-	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
-		snprintf(errbuf, errlen, "kernel %s: not a regular file", blob);
-		(void)close(fd);
-		return (-1);
-	}
 	cfg->kernel_fd = fd;
 	warnx("session %s: kernel %s %lld bytes sha256=%s (signed blob)",
-	    name, blob, (long long)st.st_size, cfg->kernel_hash);
+	    name, blob, (long long)n, cfg->kernel_hash);
 	return (0);
 }
 
@@ -2370,38 +2331,22 @@ session_blob_open(struct session_config *cfg, const char *name,
  */
 static int
 vm_archive_open(const char *root, struct session_config *cfg,
-    const char *flavor, unsigned long long max, const char *maxname,
-    const char *what, char *line, size_t len)
+    const char *flavor, unsigned long long max, const char *what,
+    char *line, size_t len)
 {
-	struct stat	 st;
 	char		 blob[SESSION_PATH_MAX], want[SESSION_HASH_MAX];
 	char		 why[256];
 	off_t		 n;
 	int		 fd;
 
-	if (kernel_blob_resolve(root, NULL, flavor, blob, sizeof(blob),
-	    want, sizeof(want), why, sizeof(why)) != 0) {
+	if ((fd = kernel_blob_resolve(root, NULL, flavor, (off_t)max, blob,
+	    sizeof(blob), want, sizeof(want), &n, why, sizeof(why))) < 0) {
 		(void)snprintf(line, len, "%s: %s", what, why);
 		return (0);
 	}
-	/* Its size first: a file past the bound is not read at all. */
-	if (stat(blob, &st) == 0 && st.st_size > (off_t)max) {
-		(void)snprintf(line, len, "%s: %s: %lld bytes, past %s", what,
-		    blob, (long long)st.st_size, maxname);
-		return (0);
-	}
-	if ((fd = vm_file_open(flavor, blob, O_RDONLY, cfg->initrd_hash,
-	    &n, why, sizeof(why))) < 0) {
+	if (vm_file_hash(fd, flavor, blob, (off_t)max, want, cfg->initrd_hash,
+	    &n, why, sizeof(why)) != 0) {
 		(void)snprintf(line, len, "%s: %s", what, why);
-		return (0);
-	}
-	if (n > (off_t)max || strcmp(cfg->initrd_hash, want) != 0) {
-		if (n > (off_t)max)
-			(void)snprintf(line, len, "%s: %s: past %s", what, blob,
-			    maxname);
-		else
-			(void)snprintf(line, len, "%s: %s: not the digest the "
-			    "signed index names", what, blob);
 		(void)close(fd);
 		cfg->initrd_hash[0] = '\0';
 		return (0);
@@ -2433,7 +2378,7 @@ session_nctx_open(const char *root, struct session_config *cfg, char *line,
 	if (!vm_archive_may(cfg) || cfg->vfio_group > 0)
 		return (0);
 	return (vm_archive_open(root, cfg, "nctx-mesa", NCTX_MESA_MAX,
-	    "NCTX_MESA_MAX", "mesa: no native context", line, len));
+	    "mesa: no native context", line, len));
 }
 
 int
@@ -2444,7 +2389,7 @@ session_gpufw_open(const char *root, struct session_config *cfg, char *line,
 	if (!vm_archive_may(cfg) || cfg->vfio_group <= 0)
 		return (0);
 	return (vm_archive_open(root, cfg, "gpu-fw", GPU_FW_MAX,
-	    "GPU_FW_MAX", "gpu: no firmware", line, len));
+	    "gpu: no firmware", line, len));
 }
 
 int

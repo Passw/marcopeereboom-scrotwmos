@@ -393,7 +393,7 @@ lay_blobs(const struct kernels_lay *l, int srcfd, int oldfd, int newfd)
 static int
 read_back(const struct kernels_lay *l, const char *next, int newfd)
 {
-	char	sig[PATH_MAX], why[256];
+	char	why[256];
 	size_t	i;
 	int	fd, good;
 
@@ -411,13 +411,14 @@ read_back(const struct kernels_lay *l, const char *next, int newfd)
 			return (-1);
 		}
 	}
-	if (snprintf(sig, sizeof(sig), "%s/index.sig", next) >=
-	    (int)sizeof(sig)) {
-		warnx("kernels: %s: too long", next);
+	if ((fd = blob_open(newfd, "index.sig", KERNELS_SIG_MAX)) < 0) {
+		warn("kernels: %s/index.sig", next);
 		return (-1);
 	}
-	if (signify_verify_key(l->pub, l->publen, sig, l->index, l->ilen, why,
-	    sizeof(why)) != 0) {
+	good = signify_verify_key(l->pub, l->publen, fd, "index.sig",
+	    l->index, l->ilen, why, sizeof(why)) == 0;
+	(void)close(fd);
+	if (!good) {
 		warnx("kernels: the index laid: %s", why);
 		return (-1);
 	}
@@ -476,17 +477,15 @@ kernels_lay(const char *src, const char *mnt, const uint8_t *pub,
 {
 	struct kernels_lay	 l;
 	char			 path[PATH_MAX], next[PATH_MAX];
-	char			 sig[PATH_MAX], why[256];
-	int			 srcfd, rc = -1;
+	char			 why[256];
+	int			 srcfd, sigfd, good, rc = -1;
 
 	memset(&l, 0, sizeof(l));
 	if (pub == NULL)
 		return (-1);
 	if (snprintf(path, sizeof(path), "%s/" KERNELS_DIR, mnt) >=
 	    (int)sizeof(path) || snprintf(next, sizeof(next), "%s/"
-	    KERNELS_DIR ".new", mnt) >= (int)sizeof(next) ||
-	    snprintf(sig, sizeof(sig), "%s/index.sig", src) >=
-	    (int)sizeof(sig)) {
+	    KERNELS_DIR ".new", mnt) >= (int)sizeof(next)) {
 		warnx("kernels: %s or %s: too long", src, mnt);
 		return (-1);
 	}
@@ -503,11 +502,17 @@ kernels_lay(const char *src, const char *mnt, const uint8_t *pub,
 	    KERNELS_INDEX_MAX, &l.ilen);
 	l.sig = provision_read(srcfd, "index.sig", "kernels: its signature",
 	    1, KERNELS_SIG_MAX, &l.slen);
+	sigfd = blob_open(srcfd, "index.sig", KERNELS_SIG_MAX);
 	(void)close(srcfd);
-	if (l.index == NULL || l.sig == NULL)
+	if (l.index == NULL || l.sig == NULL || sigfd < 0) {
+		if (sigfd >= 0)
+			(void)close(sigfd);
 		goto out;
-	if (signify_verify_key(pub, publen, sig, l.index, l.ilen, why,
-	    sizeof(why)) != 0) {
+	}
+	good = signify_verify_key(pub, publen, sigfd, "index.sig", l.index,
+	    l.ilen, why, sizeof(why)) == 0;
+	(void)close(sigfd);
+	if (!good) {
 		warnx("kernels: the index: %s", why);
 		goto out;
 	}

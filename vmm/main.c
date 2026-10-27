@@ -1115,23 +1115,22 @@ main(int argc, char **argv)
 	/*
 	 * Standalone, the VMM resolves the blob by name: found under the
 	 * repo, whose path is resolved only here, or -d; verified; then
-	 * opened once for the loader, which takes only descriptors and
-	 * holds the bytes against the index's digest.  Launched by the
-	 * monitor a VM never reaches this -- the launcher opens the blob
-	 * and hands it in with -k/-K, because a VMM flipped to the
-	 * session uid cannot reach the tree.
+	 * opened once, no larger than the guest's RAM, for the loader,
+	 * which takes only descriptors and holds the bytes against the
+	 * index's digest.  Launched by the monitor a VM never reaches this
+	 * -- the launcher opens the blob and hands it in with -k/-K,
+	 * because a VMM flipped to the session uid cannot reach the tree.
 	 */
 	expect = kexp;
 	if (kernel < 0) {
 		char	eb[256];
+		off_t	n;
 
 		repo_root(root, sizeof(root));
-		if (kernel_blob_resolve(root, dopt, flavor, blob, sizeof(blob),
-		    hash, sizeof(hash), eb, sizeof(eb)) != 0)
-			errx(VMM_EXIT_FAILURE, "%s", eb);
-		kernel = open(blob, O_RDONLY | O_CLOEXEC);
+		kernel = kernel_blob_resolve(root, dopt, flavor, (off_t)ram,
+		    blob, sizeof(blob), hash, sizeof(hash), &n, eb, sizeof(eb));
 		if (kernel < 0)
-			err(VMM_EXIT_FAILURE, "open %s", blob);
+			errx(VMM_EXIT_FAILURE, "%s", eb);
 		expect = hash;
 	}
 	if (vm_create(&vm, ram, kvm, ncpu, g3d || ny > 0) != 0)

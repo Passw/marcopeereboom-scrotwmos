@@ -88,6 +88,7 @@ main(int argc, char **argv)
 	const char	*root;
 	uint8_t		*idx;
 	size_t		 idxlen;
+	int		 sfd;
 
 	fprintf(stderr, "--- test_signify ---\n");
 	root = argc > 1 ? argv[1] : ".";
@@ -98,34 +99,39 @@ main(int argc, char **argv)
 	idx = slurp(idxpath, &idxlen);
 	if (idx == NULL || idxlen == 0)
 		errx(2, "no signed index at %s (build: make kernel)", idxpath);
+	if ((sfd = open(sig, O_RDONLY | O_CLOEXEC)) < 0)
+		errx(2, "cannot open %s", sig);
 
 	/* positive: the real key, signature and index verify. */
-	CHECK(signify_verify(pub, sig, idx, idxlen, err, sizeof(err)) == 0,
+	CHECK(signify_verify(pub, sfd, sig, idx, idxlen, err, sizeof(err)) == 0,
 	    "the real signed index verifies in process");
 
 	/* negative: one flipped index byte is refused. */
 	idx[idxlen / 2] ^= 0x40;
-	CHECK(signify_verify(pub, sig, idx, idxlen, err, sizeof(err)) != 0,
+	CHECK(signify_verify(pub, sfd, sig, idx, idxlen, err, sizeof(err)) != 0,
 	    "a flipped index byte is refused");
 	idx[idxlen / 2] ^= 0x40;			/* restore */
 
 	/* negative: a shorter message under the same signature is refused. */
-	CHECK(signify_verify(pub, sig, idx, idxlen - 1, err, sizeof(err)) != 0,
+	CHECK(signify_verify(pub, sfd, sig, idx, idxlen - 1, err,
+	    sizeof(err)) != 0,
 	    "a truncated index is refused");
 
 	/* negative: a file that is not a signify pubkey (the index stands in)
 	 * is refused at the parse/size check, not misread as a key.  A
 	 * valid-but-wrong key would be caught by the keynum check and then the
 	 * Ed25519 gate; exercising that branch would need a second keypair. */
-	CHECK(signify_verify(idxpath, sig, idx, idxlen, err, sizeof(err)) != 0,
+	CHECK(signify_verify(idxpath, sfd, sig, idx, idxlen, err,
+	    sizeof(err)) != 0,
 	    "a pubkey file that is not one is refused");
 
-	/* negative: missing key and missing signature files are refused. */
-	CHECK(signify_verify("/nonexistent/kernel.pub", sig, idx, idxlen,
+	/* negative: a missing key file and an unreadable signature. */
+	CHECK(signify_verify("/nonexistent/kernel.pub", sfd, sig, idx, idxlen,
 	    err, sizeof(err)) != 0, "a missing pubkey file is refused");
-	CHECK(signify_verify(pub, "/nonexistent/index.sig", idx, idxlen,
-	    err, sizeof(err)) != 0, "a missing signature file is refused");
+	CHECK(signify_verify(pub, -1, sig, idx, idxlen, err, sizeof(err)) != 0,
+	    "a signature that cannot be read is refused");
 
+	(void)close(sfd);
 	free(idx);
 	fprintf(stderr, "--- test_signify: %d tests, %d failed ---\n",
 	    tests, failures);

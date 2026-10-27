@@ -14,15 +14,23 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 
+#define _GNU_SOURCE	/* O_PATH */
+
 /*
  * The signed guest blob: resolution and signature verification, shared
  * by the VMM (run standalone, resolving from its own tree) and the
  * launcher (which opens the blob and hands the VMM the descriptor, so a
- * VMM flipped to the session uid never has to reach the tree).  See
- * kernel_blob.h for the contract.
+ * VMM flipped to the session uid never has to reach the tree); and the
+ * open of a file from media nobody vouches for, which the blob directory
+ * is and the monitor's image store too.  See kernel_blob.h for the
+ * contract.
  */
 
 #include <sys/types.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+
+#include <linux/openat2.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -41,23 +49,83 @@
  * over exactly these bytes, handed to it in memory, and the entry is
  * then parsed from the same bytes, so what was verified is what is
  * parsed, whatever happens to the file afterwards.  An index is a few
- * lines; a file larger than INDEX_MAX is not one.
+ * lines; a file larger than INDEX_MAX is not one, and a signature is
+ * smaller still (its reader bounds it again).
  */
 #define INDEX_MAX	65536
 
-static ssize_t
-read_index(const char *path, char *buf, size_t len, char *errbuf,
-    size_t errlen)
+int
+blob_fdcheck(int fd, const char *name, off_t max, struct stat *st,
+    char *errbuf, size_t errlen)
 {
-	ssize_t	n;
-	size_t	got;
-	int	fd;
+	int	fl;
 
-	fd = open(path, O_RDONLY | O_CLOEXEC);
 	if (fd < 0) {
-		snprintf(errbuf, errlen, "open %s: %s", path, strerror(errno));
+		snprintf(errbuf, errlen, "%s: %s", name, strerror(errno));
 		return (-1);
 	}
+	/* Stdio closed would make it fd 0: never an option. */
+	if (fd < 3) {
+		snprintf(errbuf, errlen, "%s: stdio is not open", name);
+		goto bad;
+	}
+	if (fstat(fd, st) != 0) {
+		snprintf(errbuf, errlen, "%s: fstat: %s", name,
+		    strerror(errno));
+		goto bad;
+	}
+	if (!S_ISREG(st->st_mode)) {
+		snprintf(errbuf, errlen, "%s: not a regular file", name);
+		goto bad;
+	}
+	if (st->st_size > max) {
+		snprintf(errbuf, errlen, "%s: %lld bytes, more than %lld",
+		    name, (long long)st->st_size, (long long)max);
+		goto bad;
+	}
+	fl = fcntl(fd, F_GETFL);
+	if (fl == -1 || fcntl(fd, F_SETFL, fl & ~O_NONBLOCK) != 0) {
+		snprintf(errbuf, errlen, "%s: fcntl: %s", name,
+		    strerror(errno));
+		goto bad;
+	}
+	return (fd);
+bad:
+	(void)close(fd);
+	return (-1);
+}
+
+int
+blob_openat(int dirfd, const char *rel, const char *name, int flags,
+    off_t max, struct stat *st, char *errbuf, size_t errlen)
+{
+	struct open_how	how;
+	int		fd;
+
+	memset(&how, 0, sizeof(how));
+	how.flags = (uint64_t)(flags | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
+	how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
+	    RESOLVE_NO_MAGICLINKS;
+	fd = (int)syscall(SYS_openat2, dirfd, rel, &how, sizeof(how));
+	return (blob_fdcheck(fd, name, max, st, errbuf, errlen));
+}
+
+static ssize_t
+read_index(int dfd, const char *dir, char *buf, size_t len, char *errbuf,
+    size_t errlen)
+{
+	struct stat	st;
+	char		path[PATH_MAX];
+	ssize_t		n;
+	size_t		got;
+	int		fd;
+
+	(void)snprintf(path, sizeof(path), "%s/index", dir);
+	fd = blob_openat(dfd, "index", path, O_RDONLY, (off_t)len - 1, &st,
+	    errbuf, errlen);
+	if (fd < 0)
+		return (-1);
+	/* The file can grow after the fstat: the read is bounded too. */
 	for (got = 0; got < len - 1; got += (size_t)n) {
 		n = read(fd, buf + got, len - 1 - got);
 		if (n < 0) {
@@ -90,13 +158,16 @@ read_index(const char *path, char *buf, size_t len, char *errbuf,
  * directory.  The pubkey is trusted transitively: the launcher reaches
  * this only for a tree session_launcher_tree_root vouched for (root
  * owned, its marker not writable by others), so keys/ inside it inherits
- * that trust -- do not move keys/ to a less protected directory.
+ * that trust -- do not move keys/ to a less protected directory.  The
+ * signature is the blob directory's, opened beneath it as the index is.
  */
 static int
-verify_blob(const char *root, const char *flavor, const char *dir,
+verify_blob(const char *root, const char *flavor, int dfd, const char *dir,
     const char *index, size_t len, char *errbuf, size_t errlen)
 {
-	char	pub[PATH_MAX], sig[PATH_MAX], why[256];
+	struct stat	st;
+	char		pub[PATH_MAX], sig[PATH_MAX], why[256];
+	int		fd, rv;
 
 	if (snprintf(pub, sizeof(pub), "%s/kernel/keys/kernel.pub", root) >=
 	    (int)sizeof(pub) ||
@@ -104,8 +175,14 @@ verify_blob(const char *root, const char *flavor, const char *dir,
 		snprintf(errbuf, errlen, "blob key or signature path too long");
 		return (-1);
 	}
-	if (signify_verify(pub, sig, (const uint8_t *)index, len,
-	    why, sizeof(why)) != 0) {
+	fd = blob_openat(dfd, "index.sig", sig, O_RDONLY, INDEX_MAX, &st,
+	    errbuf, errlen);
+	if (fd < 0)
+		return (-1);
+	rv = signify_verify(pub, fd, sig, (const uint8_t *)index, len, why,
+	    sizeof(why));
+	(void)close(fd);
+	if (rv != 0) {
 		snprintf(errbuf, errlen, "%s: %s, refusing to boot", flavor, why);
 		return (-1);
 	}
@@ -120,8 +197,8 @@ verify_blob(const char *root, const char *flavor, const char *dir,
  * flavor -- two different failures the caller reports apart.
  */
 static int
-index_blob(const char *index, const char *dir, const char *flavor,
-    char *blob, size_t len, char *hash, size_t hlen)
+index_blob(const char *index, const char *flavor, char *blob, size_t len,
+    char *hash, size_t hlen)
 {
 	char		 f[64], v[64], h[128], b[256];
 	const char	*line, *nl;
@@ -137,7 +214,7 @@ index_blob(const char *index, const char *dir, const char *flavor,
 		    strspn(h, "0123456789abcdef") != SHA256_HEX - 1 ||
 		    strchr(b, '/') != NULL)
 			return (-1);
-		if (snprintf(blob, len, "%s/%s", dir, b) >= (int)len ||
+		if (snprintf(blob, len, "%s", b) >= (int)len ||
 		    snprintf(hash, hlen, "%s", h) >= (int)hlen)
 			return (-1);
 		return (0);
@@ -147,12 +224,14 @@ index_blob(const char *index, const char *dir, const char *flavor,
 
 int
 kernel_blob_resolve(const char *root, const char *dopt, const char *flavor,
-    char *blob, size_t blen, char *hash, size_t hlen, char *errbuf,
-    size_t errlen)
+    off_t max, char *blob, size_t blen, char *hash, size_t hlen,
+    off_t *size, char *errbuf, size_t errlen)
 {
 	static char	index[INDEX_MAX];
-	char		dir[PATH_MAX], path[PATH_MAX];
+	struct stat	st;
+	char		dir[PATH_MAX], name[256];
 	ssize_t		n;
+	int		dfd, fd;
 
 	if (dopt != NULL) {
 		if (snprintf(dir, sizeof(dir), "%s", dopt) >=
@@ -167,26 +246,35 @@ kernel_blob_resolve(const char *root, const char *dopt, const char *flavor,
 			return (-1);
 		}
 	}
-	if (snprintf(path, sizeof(path), "%s/index", dir) >=
-	    (int)sizeof(path)) {
-		snprintf(errbuf, errlen, "blobdir path too long");
+	dfd = open(dir, O_PATH | O_DIRECTORY | O_CLOEXEC);
+	if (dfd < 0) {
+		snprintf(errbuf, errlen, "%s: %s", dir, strerror(errno));
 		return (-1);
 	}
-	n = read_index(path, index, sizeof(index), errbuf, errlen);
-	if (n < 0)
-		return (-1);
-	if (verify_blob(root, flavor, dir, index, (size_t)n, errbuf,
-	    errlen) != 0)
-		return (-1);
-	switch (index_blob(index, dir, flavor, blob, blen, hash, hlen)) {
+	fd = -1;
+	n = read_index(dfd, dir, index, sizeof(index), errbuf, errlen);
+	if (n < 0 || verify_blob(root, flavor, dfd, dir, index, (size_t)n,
+	    errbuf, errlen) != 0)
+		goto out;
+	switch (index_blob(index, flavor, name, sizeof(name), hash, hlen)) {
 	case 0:
-		return (0);
+		break;
 	case -1:
 		snprintf(errbuf, errlen, "%s: its entry in the verified index "
 		    "is malformed", flavor);
-		return (-1);
+		goto out;
 	default:
 		snprintf(errbuf, errlen, "%s: not in the verified index", flavor);
-		return (-1);
+		goto out;
 	}
+	if (snprintf(blob, blen, "%s/%s", dir, name) >= (int)blen) {
+		snprintf(errbuf, errlen, "%s: blob path too long", flavor);
+		goto out;
+	}
+	fd = blob_openat(dfd, name, blob, O_RDONLY, max, &st, errbuf, errlen);
+	if (fd >= 0)
+		*size = st.st_size;
+out:
+	(void)close(dfd);
+	return (fd);
 }

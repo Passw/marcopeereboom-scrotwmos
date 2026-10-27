@@ -36,6 +36,7 @@
 #include "lib/libsession/alert.h"
 #include "lib/libsession/dmcrypt.h"
 #include "lib/libsession/dom0_fstab.h"
+#include "lib/libsession/kernel_blob.h"
 #include "lib/libsession/gpu.h"
 #include "lib/libsession/mon_async.h"
 #include "lib/libsession/mon_gfx.h"
@@ -99,7 +100,6 @@
 #include <linux/fs.h>		/* BLKGETSIZE64: the swap's size */
 #include <linux/if_tun.h>
 #include <linux/netlink.h>
-#include <linux/openat2.h>
 #endif
 
 /* Maximum timeout for DESTROY requests (30 seconds). */
@@ -3417,7 +3417,6 @@ monitor_node_dir(char *errbuf, size_t errlen)
 static int
 monitor_open_image_fd(const char *image, char *errbuf, size_t errlen)
 {
-	struct open_how	how;
 	struct stat	st;
 	const char	*rel;
 	size_t		 rootlen;
@@ -3444,35 +3443,11 @@ monitor_open_image_fd(const char *image, char *errbuf, size_t errlen)
 		    SESSION_IMAGE_ROOT, strerror(errno));
 		return (-1);
 	}
-	memset(&how, 0, sizeof(how));
-	how.flags = (uint64_t)(O_RDWR | O_CLOEXEC | O_NOCTTY);
-	how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS;
-	fd = (int)syscall(SYS_openat2, dirfd, rel, &how, sizeof(how));
+	fd = blob_openat(dirfd, rel, image, O_RDWR, BLOB_ANY_SIZE, &st,
+	    errbuf, errlen);
 	(void)close(dirfd);
-	if (fd < 0) {
-		(void)snprintf(errbuf, errlen, "image %s: open: %s", image,
-		    strerror(errno));
+	if (fd < 0)
 		return (-1);
-	}
-	/* Stdio closed would make the image fd 0: never an option. */
-	if (fd < 3) {
-		(void)snprintf(errbuf, errlen, "image %s: stdio is not open",
-		    image);
-		(void)close(fd);
-		return (-1);
-	}
-	if (fstat(fd, &st) != 0) {
-		(void)snprintf(errbuf, errlen, "image %s: fstat: %s", image,
-		    strerror(errno));
-		(void)close(fd);
-		return (-1);
-	}
-	if (!S_ISREG(st.st_mode)) {
-		(void)snprintf(errbuf, errlen, "image %s: not a regular file",
-		    image);
-		(void)close(fd);
-		return (-1);
-	}
 	if (st.st_uid != 0) {
 		(void)snprintf(errbuf, errlen, "image %s: not root-owned", image);
 		(void)close(fd);

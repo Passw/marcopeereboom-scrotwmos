@@ -42,7 +42,7 @@ _Static_assert(SIGLEN == PUBHDR + crypto_sign_ed25519_BYTES,
     "signature layout does not match the vendored crypto");
 
 int
-signify_verify(const char *pubpath, const char *sigpath,
+signify_verify(const char *pubpath, int sigfd, const char *signame,
     const uint8_t *msg, size_t msglen, char *err, size_t errlen)
 {
 	uint8_t	pub[PUBLEN];
@@ -51,13 +51,14 @@ signify_verify(const char *pubpath, const char *sigpath,
 	pn = signify_read(pubpath, pub, sizeof(pub), err, errlen);
 	if (pn < 0)
 		return (-1);
-	return (signify_verify_key(pub, (size_t)pn, sigpath, msg, msglen, err,
-	    errlen));
+	return (signify_verify_key(pub, (size_t)pn, sigfd, signame, msg, msglen,
+	    err, errlen));
 }
 
 int
-signify_verify_key(const uint8_t *pub, size_t publen, const char *sigpath,
-    const uint8_t *msg, size_t msglen, char *err, size_t errlen)
+signify_verify_key(const uint8_t *pub, size_t publen, int sigfd,
+    const char *signame, const uint8_t *msg, size_t msglen, char *err,
+    size_t errlen)
 {
 	unsigned long long outlen;
 	uint8_t		 sig[SIGLEN];
@@ -65,7 +66,7 @@ signify_verify_key(const uint8_t *pub, size_t publen, const char *sigpath,
 	size_t		 smlen;
 	int		 sn, rv = -1;
 
-	sn = signify_read(sigpath, sig, sizeof(sig), err, errlen);
+	sn = signify_read_fd(sigfd, signame, sig, sizeof(sig), err, errlen);
 	if (sn < 0)
 		return (-1);
 	if (publen != PUBLEN || sn != SIGLEN) {
