@@ -1046,8 +1046,12 @@ static struct {
 	char		newest[16];	/* F6: the record's newest copy's hour */
 	uint64_t	by_ms;		/* the job's end (tm_place_by) */
 	int		late;		/* killed past by_ms */
-	/* A copy's: its point and the anchor, by name, for the move after. */
-	char		point[POINTS_NAME_LEN + 1];
+	/*
+	 * A copy's: the point file it read, held for the anchor's move after
+	 * (a name could be another file by then; -1 none), and the anchor's
+	 * name.
+	 */
+	int		point_fd;
 	char		anchor[POINTS_NAME_LEN + 1];
 	int		moving;		/* child: the anchor's, o its copy's */
 	struct place_out o;
@@ -1061,7 +1065,7 @@ static struct {
 	int		reach;
 	int		nonet;
 } monitor_place = { .child = -1, .vmm = -1, .ch = -1, .r = { .poke = 1 },
-    .port = -1 };
+    .point_fd = -1, .port = -1 };
 
 /*
  * The re-wrap child (doc/design-timemachine-place.md, "A password
@@ -2098,9 +2102,6 @@ monitor_place_start(int mode)
 		goto out;
 	afd = openat(sfd, monitor_place.anchor, O_RDONLY | O_NOFOLLOW |
 	    O_CLOEXEC);
-	monitor_place.point[0] = '\0';
-	if (mode == PLACE_JOB_COPY)
-		memcpy(monitor_place.point, f[nw].name, POINTS_NAME_LEN + 1);
 	j.mode = mode;
 	j.point_fd = pfd;
 	j.anchor_fd = afd;
@@ -2124,6 +2125,11 @@ monitor_place_start(int mode)
 	    monitor_place_rec_put, monitor_place_go, &bc)) == -1)
 		warnx("monitor: place: the record is not written");
 	rc = r == 0 ? 0 : -1;
+	/* The point the copy reads is the one the anchor moves to. */
+	if (rc == 0 && pfd >= 0) {
+		monitor_place.point_fd = pfd;
+		pfd = -1;
+	}
 	goto out;
 absent:
 	if (!monitor_place.have_last)
@@ -2145,10 +2151,11 @@ out:
 }
 
 /*
- * The anchor child: the copy's point, by its name, cloned over
- * the anchor in the store (place_anchor_move), its fields from a, written
- * to 3.  Its fds at 3 (the answer), 4 (the store) and 5 (the point); no
- * bus, nothing of the VM's: the copy child that spoke to it is gone.
+ * The anchor child: the point file the copy read (pfd), cloned
+ * over the anchor in the store (place_anchor_move), its fields from a,
+ * written to 3.  Its fds at 3 (the answer), 4 (the store) and 5 (the
+ * point); no bus, nothing of the VM's: the copy child that spoke to it is
+ * gone.
  */
 static pid_t
 monitor_anchor_fork(int ch, int sfd, int pfd,
@@ -2175,23 +2182,36 @@ monitor_anchor_fork(int ch, int sfd, int pfd,
 	_exit(writen(3, &na, sizeof(na)) == 0 ? 0 : 1);
 }
 
+/* The copy's point file closed: its job's end. */
+static void
+monitor_place_point_close(void)
+{
+	if (monitor_place.point_fd >= 0)
+		(void)close(monitor_place.point_fd);
+	monitor_place.point_fd = -1;
+}
+
 /*
  * A copy's published (monitor_place.o): its anchor moved next, in the
- * anchor child, the job's slot its until it is reaped.  0, or -1: no
- * child, the anchor not moved.
+ * anchor child, to the point file the copy read, the job's slot its
+ * until it is reaped.  0, or -1: no child, the anchor not moved.
  */
 static int
 monitor_place_move(void)
 {
-	int	sfd, pfd = -1, cv[2] = { -1, -1 }, rc = -1;
+	int	sfd, pfd, cv[2] = { -1, -1 }, rc = -1;
 	pid_t	pid;
 
-	if ((sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
-	    O_NOFOLLOW | O_CLOEXEC)) < 0)
+	pfd = monitor_place.point_fd;
+	monitor_place.point_fd = -1;
+	if (pfd < 0 || (sfd = open(SESSION_IMAGE_ROOT, O_RDONLY |
+	    O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
+		if (pfd >= 0)
+			(void)close(pfd);
 		return (-1);
-	if ((pfd = openat(sfd, monitor_place.point, O_RDONLY | O_NOFOLLOW |
-	    O_CLOEXEC)) < 0 || socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC,
-	    0, cv) != 0 || fcntl(cv[0], F_SETFL, O_NONBLOCK) != 0)
+	}
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, cv) != 0 ||
+	    fcntl(cv[0], F_SETFL, O_NONBLOCK) != 0)
 		goto out;
 	if ((pid = monitor_anchor_fork(cv[1], sfd, pfd,
 	    &monitor_place.o.anchor)) < 0) {
@@ -2261,6 +2281,9 @@ monitor_place_finish(void)
 	monitor_out_close(&monitor_place_out);
 	(void)session_cleanup(BACKUP_NAME);
 	monitor_place.child = -1;
+	if (!(o.code == PLACE_COPIED && monitor_place.mode == PLACE_JOB_COPY &&
+	    !monitor_place.killed))
+		monitor_place_point_close();	/* no anchor to move */
 	if (monitor_place.mode == PLACE_JOB_MAKE) {
 		monitor_place.running = 0;
 		monitor_place_made(&o);
@@ -5360,6 +5383,7 @@ kill_all_sessions(void)
 		monitor_out_close(&monitor_place_out);
 		(void)session_cleanup(BACKUP_NAME);
 	}
+	monitor_place_point_close();
 	/* A point: before the sessions, so each home closes resumed. */
 	monitor_points_stop();
 
