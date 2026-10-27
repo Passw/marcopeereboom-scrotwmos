@@ -1459,6 +1459,48 @@ monitor_points_take(struct monitor_session *ms, time_t hour, int take)
 	monitor_points_start((int)(ms - msessions), j->dm, j->name);
 }
 
+/*
+ * The child reaped: its home's device resumed, and seen so (else kept,
+ * and tried each pass after); a home its session released meanwhile
+ * closed.
+ */
+static void
+monitor_points_device(void)
+{
+	if (monitor_point.dm[0] != '\0' &&
+	    (dmcrypt_resume(monitor_point.dm) != 0 ||
+	    dmcrypt_suspended(monitor_point.dm) == 1)) {
+		warnx("monitor: points: the home did not resume: trying again");
+		(void)strlcpy(monitor_point.unresumed, monitor_point.dm,
+		    sizeof(monitor_point.unresumed));
+	}
+	if (monitor_point.have_held) {
+		(void)dmcrypt_close(&monitor_point.held);
+		monitor_point.have_held = 0;
+	}
+}
+
+/*
+ * The monitor's end: a point child killed and reaped, its home resumed
+ * and what it held closed, before the sessions go (no tick runs after;
+ * a .part is the next boot's sweep).
+ */
+static void
+monitor_points_stop(void)
+{
+	if (monitor_point.pid != -1) {
+		(void)session_kill(monitor_point.pid, 0, 5000, NULL);
+		monitor_point.pid = -1;
+		monitor_points_device();
+		monitor_point.dm[0] = '\0';
+	}
+	if (monitor_point.unresumed[0] != '\0' &&
+	    dmcrypt_resume(monitor_point.unresumed) != 0)
+		warnx("monitor: points: the home did not resume");
+	monitor_point.unresumed[0] = '\0';
+	monitor_points_more[0] = '\0';
+}
+
 /* The child reaped: the device resumed, what it held closed, said. */
 static void
 monitor_points_finish(void)
@@ -1472,18 +1514,7 @@ monitor_points_finish(void)
 	char				 why[sizeof(monitor_points_more)];
 	int				 code = -1, fd;
 
-	/* Resumed, and seen so: else kept, and tried each pass after. */
-	if (monitor_point.dm[0] != '\0' &&
-	    (dmcrypt_resume(monitor_point.dm) != 0 ||
-	    dmcrypt_suspended(monitor_point.dm) == 1)) {
-		warnx("monitor: points: the home did not resume: trying again");
-		(void)strlcpy(monitor_point.unresumed, monitor_point.dm,
-		    sizeof(monitor_point.unresumed));
-	}
-	if (monitor_point.have_held) {
-		(void)dmcrypt_close(&monitor_point.held);
-		monitor_point.have_held = 0;
-	}
+	monitor_points_device();
 	if (monitor_point.name[0] != '\0' && (fd = open(SESSION_IMAGE_ROOT,
 	    O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) >= 0) {
 		(void)snprintf(part, sizeof(part), "%s.part",
@@ -5316,18 +5347,21 @@ kill_all_sessions(void)
 	/* A re-wrap: killed, reaped; the record stays as it was. */
 	if (monitor_rewrap.pid != -1) {
 		(void)session_kill(monitor_rewrap.pid, 0, 5000, NULL);
+		(void)close(monitor_rewrap.ch);
+		monitor_rewrap.ch = -1;
 		monitor_rewrap.pid = -1;
 	}
 	/* A copy, its child and VM: killed, reaped here, the place unclean. */
-	if (monitor_place.child != -1) {
+	if (monitor_place.child != -1 || monitor_place.vmm != -1) {
 		monitor_place_kill("the monitor ends");
 		(void)session_kill(monitor_place.child, 0, 5000, NULL);
-		if (monitor_place.vmm > 0)
-			(void)session_kill(monitor_place.vmm, 0, 5000, NULL);
+		(void)session_kill(monitor_place.vmm, 0, 5000, NULL);
 		monitor_place.child = monitor_place.vmm = -1;
 		monitor_out_close(&monitor_place_out);
 		(void)session_cleanup(BACKUP_NAME);
 	}
+	/* A point: before the sessions, so each home closes resumed. */
+	monitor_points_stop();
 
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 		/* Each vmm-gfx with its VMM, reaped here: none is judged. */
