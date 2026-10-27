@@ -132,16 +132,15 @@ dmcrypt_name(struct dmcrypt *dc, const char *prefix)
 	return (0);
 }
 
-/* Attach an already-open image fd to a free loop device (single fd -- the
- * caller opened and validated it, so there is no path to re-resolve).  Fills
- * *nr and *fd; the caller keeps ownership of ifd.  ro: the loop read-only.
+/*
  * Another process may take the free loop between GET_FREE and CONFIGURE
- * (EBUSY): the next free one, DMCRYPT_LOOP_TRIES in all. */
+ * (EBUSY): the next free one, DMCRYPT_LOOP_TRIES in all.
+ */
 #define DMCRYPT_LOOP_TRIES	8
 static int	loop_attach_once(int, int, int *, int *);
 
-static int
-loop_attach(int ifd, int ro, int *nr_out, int *fd_out)
+int
+dmcrypt_loop_attach(int ifd, int ro, int *nr_out, int *fd_out)
 {
 	int	i, rc = -1;
 
@@ -151,7 +150,7 @@ loop_attach(int ifd, int ro, int *nr_out, int *fd_out)
 	return (rc == 0 ? 0 : -1);
 }
 
-/* loop_attach's one try: 0, -1, or 1 the loop taken under it (EBUSY). */
+/* One try: 0, -1, or 1 the loop taken under it (EBUSY). */
 static int
 loop_attach_once(int ifd, int ro, int *nr_out, int *fd_out)
 {
@@ -444,8 +443,8 @@ dmcrypt_open(int ifd, const uint8_t *key, size_t keylen,
 	 * validated fd and hold it (dc->img_fd) for the mapping's whole life:
 	 * a second dmcrypt_open of the same backing inode fails here rather
 	 * than standing up a second loop+crypt over the same bytes.  The fd is
-	 * also the loop's backing; we keep it open past loop_attach so the
-	 * flock lives -- the loop's own ref is separate.
+	 * also the loop's backing; we keep it open past dmcrypt_loop_attach
+	 * so the flock lives -- the loop's own ref is separate.
 	 */
 	/* An fd opened read-only maps read-only: the loop and the table. */
 	if ((fl = fcntl(ifd, F_GETFL)) < 0) {
@@ -473,7 +472,8 @@ dmcrypt_open(int ifd, const uint8_t *key, size_t keylen,
 		(void)snprintf(loopdev, sizeof(loopdev), "%u:%u",
 		    major(blkdev), minor(blkdev));
 	} else {
-		if (loop_attach(ifd, ro, &dc->loop_nr, &dc->loop_fd) != 0) {
+		if (dmcrypt_loop_attach(ifd, ro, &dc->loop_nr,
+		    &dc->loop_fd) != 0) {
 			(void)close(ifd);
 			return (-1);
 		}

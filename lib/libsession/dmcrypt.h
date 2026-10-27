@@ -121,6 +121,14 @@ int	dmcrypt_reap(const char *prefix);
 int	dmcrypt_suspend(const char *name);
 int	dmcrypt_resume(const char *name);
 /*
+ * Attach the open file `ifd` to a free loop device, read-only if `ro`, with
+ * LO_FLAGS_AUTOCLEAR: the loop goes at its last close.  The caller keeps
+ * ifd.  A loop another process takes between LOOP_CTL_GET_FREE and
+ * LOOP_CONFIGURE (EBUSY) is passed for the next free one.  Fills *nr
+ * (/dev/loop<nr>) and *fd, the loop's O_RDWR descriptor.  0, or -1 said.
+ */
+int	dmcrypt_loop_attach(int ifd, int ro, int *nr, int *fd);
+/*
  * The mapping's node carries a mounted XFS (in any mount namespace, by
  * /sys/fs/xfs/<disk>; the node is not opened): 1; not: 0; -1.
  */

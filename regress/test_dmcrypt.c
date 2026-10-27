@@ -188,35 +188,19 @@ read_head(const char *path, unsigned char *buf)
 
 /*
  * Attach path to a free loop device ourselves, standing in for a real disk
- * partition: dmcrypt must then map this block device directly.  Returns the
- * open O_RDWR loop fd (the caller detaches it) and its path in dev, or -1.
+ * partition: dmcrypt must then map this block device directly.  The loop is
+ * dmcrypt's own attach, its EBUSY pass with it.  Returns the open O_RDWR
+ * loop fd (the caller detaches it) and its path in dev, or -1.
  */
 static int
 test_loop_attach(const char *path, char *dev, size_t devlen)
 {
-	struct loop_config	lc;
-	int			cfd, nr, lfd, ffd;
+	int	ffd, nr, lfd = -1;
 
-	if ((cfd = open("/dev/loop-control", O_RDWR | O_CLOEXEC)) < 0)
+	if ((ffd = open(path, O_RDWR | O_CLOEXEC)) < 0)
 		return (-1);
-	nr = ioctl(cfd, LOOP_CTL_GET_FREE);
-	(void)close(cfd);
-	if (nr < 0)
-		return (-1);
-	(void)snprintf(dev, devlen, "/dev/loop%d", nr);
-	if ((lfd = open(dev, O_RDWR | O_CLOEXEC)) < 0)
-		return (-1);
-	if ((ffd = open(path, O_RDWR | O_CLOEXEC)) < 0) {
-		(void)close(lfd);
-		return (-1);
-	}
-	memset(&lc, 0, sizeof(lc));
-	lc.fd = (unsigned int)ffd;
-	if (ioctl(lfd, LOOP_CONFIGURE, &lc) != 0) {
-		(void)close(ffd);
-		(void)close(lfd);
-		return (-1);
-	}
+	if (dmcrypt_loop_attach(ffd, 0, &nr, &lfd) == 0)
+		(void)snprintf(dev, devlen, "/dev/loop%d", nr);
 	(void)close(ffd);
 	return (lfd);
 }
@@ -487,8 +471,12 @@ main(void)
 
 		(void)snprintf(node2, sizeof(node2), "/dev/dmcrypt-test2-%d",
 		    (int)getpid());
+		/* The test's own loop, taken under it once: the next. */
+		busy_loops = 1;
 		lfd = test_loop_attach(img2, bdev, sizeof(bdev));
-		bfd = lfd >= 0 ? open(bdev, O_RDWR | O_CLOEXEC) : -1;
+		bfd = lfd >= 0 && busy_loops == 0 ? open(bdev, O_RDWR |
+		    O_CLOEXEC) : -1;
+		busy_loops = 0;
 		if (bfd >= 0 && dmcrypt_open(bfd, key_b, sizeof(key_b), 0, node,
 		    NULL, &dc) == 0) {
 			ok = dc.loop_nr == -1 && dc.loop_fd == -1 &&
