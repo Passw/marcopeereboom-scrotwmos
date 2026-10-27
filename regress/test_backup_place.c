@@ -39,6 +39,8 @@
 #include <linux/falloc.h>	/* FALLOC_FL_PUNCH_HOLE */
 #include <linux/fs.h>		/* FICLONE */
 
+#include <dirent.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <libgen.h>
@@ -106,6 +108,26 @@ fstatat(int at, const char *path, struct stat *st, int flags)
 		return (-1);
 	}
 	return ((int)syscall(SYS_newfstatat, at, path, st, flags));
+}
+
+/*
+ * A listing the place cuts short, while readdir_fail: readdir answers
+ * that many entries, then fails EIO.
+ */
+static int	readdir_fail;
+
+struct dirent *
+readdir(DIR *d)
+{
+	static struct dirent	*(*real)(DIR *);
+
+	if (readdir_fail > 0 && --readdir_fail == 0) {
+		errno = EIO;
+		return (NULL);
+	}
+	if (real == NULL)
+		*(void **)&real = dlsym(RTLD_NEXT, "readdir");
+	return (real(d));
 }
 
 #define BLK	4096
@@ -316,7 +338,8 @@ touch(const char *name)
 
 /*
  * A half of a copy whose stat fails EIO: neither half swept, the listing
- * failed; an orphan, its other half ENOENT, still swept.
+ * failed; an orphan, its other half ENOENT, still swept.  A readdir
+ * that fails part way: the listing failed.
  */
 static void
 test_stat_errors(void)
@@ -344,6 +367,13 @@ test_stat_errors(void)
 	check(place_copies(dfd, lst, sizeof(lst), &ll) == BACKUP_OK &&
 	    ll == BACKUP_COPY_NAME + 1 && strcmp(lst, C8) == 0,
 	    "copies: answered, the copy listed");
+	readdir_fail = 2;
+	check(place_copies(dfd, lst, sizeof(lst), &ll) == BACKUP_IO,
+	    "copies: readdir failed mid-listing, IO, not a shorter list");
+	readdir_fail = 2;
+	check(place_list(dfd, lst, sizeof(lst), &ll) == BACKUP_IO,
+	    "list: readdir failed mid-listing, IO, not a shorter list");
+	readdir_fail = 0;
 	(void)unlinkat(dfd, C8, 0);
 	(void)unlinkat(dfd, C8 ".m", 0);
 }

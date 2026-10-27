@@ -177,6 +177,33 @@ there(int dfd, const char *name)
 	return (errno == ENOENT ? 0 : -1);
 }
 
+/* The place's directory for a listing, or NULL. */
+static DIR *
+dir_open(int dfd)
+{
+	DIR	*d;
+	int	 fd;
+
+	if ((fd = openat(dfd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
+		return (NULL);
+	if ((d = fdopendir(fd)) == NULL)
+		(void)close(fd);
+	return (d);
+}
+
+/*
+ * d's next entry into *de: 1, 0 at its end, -1 when readdir failed (a
+ * listing cut short, never taken for the whole).
+ */
+static int
+dir_next(DIR *d, struct dirent **de)
+{
+	errno = 0;
+	if ((*de = readdir(d)) != NULL)
+		return (1);
+	return (errno == 0 ? 0 : -1);
+}
+
 /* name as a copy's data (base) or manifest (base and ".m"); else -1. */
 static int
 copy_of(const char *name, char base[BACKUP_COPY_NAME + 1], int *man)
@@ -231,15 +258,11 @@ place_sweep(int dfd)
 	DIR		*d;
 	char		 base[BACKUP_COPY_NAME + 1], other[BACKUP_NAME_MAX];
 	size_t		 n;
-	int		 fd, man;
+	int		 man;
 
-	if ((fd = openat(dfd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
+	if ((d = dir_open(dfd)) == NULL)
 		return;
-	if ((d = fdopendir(fd)) == NULL) {
-		(void)close(fd);
-		return;
-	}
-	while ((de = readdir(d)) != NULL) {
+	while (dir_next(d, &de) == 1) {
 		n = strlen(de->d_name);
 		if (de->d_name[0] == '.')
 			continue;
@@ -266,27 +289,23 @@ place_copies(int dfd, char *buf, size_t max, size_t *len)
 	struct dirent	*de;
 	DIR		*d;
 	char		 base[BACKUP_COPY_NAME + 1], m[BACKUP_COPY_NAME + 3];
-	int		 fd, man, t, rv = BACKUP_OK;
+	int		 man, h, t, rv = BACKUP_OK;
 
 	*len = 0;
-	if ((fd = openat(dfd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
+	if ((d = dir_open(dfd)) == NULL)
 		return (BACKUP_IO);
-	if ((d = fdopendir(fd)) == NULL) {
-		(void)close(fd);
-		return (BACKUP_IO);
-	}
-	while ((de = readdir(d)) != NULL) {
+	while ((t = dir_next(d, &de)) == 1) {
 		if (copy_of(de->d_name, base, &man) != 0 || man)
 			continue;
 		(void)snprintf(m, sizeof(m), "%s.m", base);
 		/* A half the place did not answer for: no listing at all. */
-		if ((t = there(dfd, de->d_name)) == 1)
-			t = there(dfd, m);
-		if (t < 0) {
+		if ((h = there(dfd, de->d_name)) == 1)
+			h = there(dfd, m);
+		if (h < 0) {
 			rv = BACKUP_IO;
 			break;
 		}
-		if (t == 0)
+		if (h == 0)
 			continue;
 		if (*len + sizeof(base) > max) {
 			rv = BACKUP_IO;
@@ -295,6 +314,8 @@ place_copies(int dfd, char *buf, size_t max, size_t *len)
 		memcpy(buf + *len, base, sizeof(base));
 		*len += sizeof(base);
 	}
+	if (t < 0)
+		rv = BACKUP_IO;
 	(void)closedir(d);
 	return (rv);
 }
@@ -384,16 +405,12 @@ place_list(int dfd, char *buf, size_t max, size_t *len)
 	struct dirent	*de;
 	DIR		*d;
 	size_t		 n;
-	int		 fd, rv = BACKUP_OK;
+	int		 t, rv = BACKUP_OK;
 
 	*len = 0;
-	if ((fd = openat(dfd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
+	if ((d = dir_open(dfd)) == NULL)
 		return (BACKUP_IO);
-	if ((d = fdopendir(fd)) == NULL) {
-		(void)close(fd);
-		return (BACKUP_IO);
-	}
-	while ((de = readdir(d)) != NULL) {
+	while ((t = dir_next(d, &de)) == 1) {
 		n = strlen(de->d_name) + 1;
 		if (n > BACKUP_NAME_MAX || !backup_name_ok(de->d_name))
 			continue;
@@ -404,6 +421,8 @@ place_list(int dfd, char *buf, size_t max, size_t *len)
 		memcpy(buf + *len, de->d_name, n);
 		*len += n;
 	}
+	if (t < 0)
+		rv = BACKUP_IO;
 	(void)closedir(d);
 	return (rv);
 }
