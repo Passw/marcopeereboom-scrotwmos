@@ -24,7 +24,9 @@
  * killed in its suspend, the home resumed after by name; at the end no
  * mapping, mount or loop left.  Root, mkfs.xfs
  * and the dm-crypt target, or SKIP (FAIL_ON_SKIP=1 in check-root).  The
- * mounts are under this binary's directory, never /tmp.
+ * mounts are under this binary's directory, never /tmp.  As root it runs
+ * under e2e_watch: past WATCHDOG_S it is killed, its device-mapper
+ * resumed and removed, its mounts and loops swept.
  */
 
 #include "lib/libsession/dmcrypt.h"
@@ -48,15 +50,17 @@
 #include <string.h>
 #include <unistd.h>
 
-static int	tests, failures, skipped;
+#include "e2e.h"
+#include "tally.h"
+
+#define WATCHDOG_S	600
+/* The asserts after the rig: what a skip of the rig stands for. */
+#define RIG_ASSERTS	18
 
 static void
 check(int ok, const char *what)
 {
-	tests++;
-	if (!ok)
-		failures++;
-	printf("  %s: %s\n", ok ? "PASS" : "FAIL", what);
+	(void)tally_check(ok, "%s", what);
 }
 
 static char	dir[PATH_MAX], store[2 * PATH_MAX], home[2 * PATH_MAX];
@@ -207,26 +211,23 @@ write_within(int ms)
 	return (0);
 }
 
-int
-main(int argc, char **argv)
+static int
+suite(int argc, char **argv)
 {
 	static struct points_job	j;
 	struct dmcrypt			dc;
 	char				ldev[64], self[3 * PATH_MAX];
 	const char			*mk[8];
-	const char			*strict;
 	pid_t				pid;
 	int				lfd = -1, sfd = -1, fd, st, rc;
 	int				lnr = -1, hloop = -1, store_on = 0;
 
 	(void)argc;
 	printf("a home's point, for real:\n");
+	tally_unplanned();
 	if (geteuid() != 0 || access("/dev/mapper/control", F_OK) != 0 ||
-	    run((const char *[]){ "mkfs.xfs", "-V", NULL }) != 0) {
-		printf("  SKIP: needs root, device-mapper and mkfs.xfs\n");
-		skipped++;
-		goto done;
-	}
+	    run((const char *[]){ "mkfs.xfs", "-V", NULL }) != 0)
+		tally_skip("needs root, device-mapper and mkfs.xfs");
 	memset(key, 0xc3, sizeof(key));
 	(void)snprintf(self, sizeof(self), "%s", argv[0]);
 	(void)snprintf(dir, sizeof(dir), "%s/points-root.XXXXXX",
@@ -235,6 +236,7 @@ main(int argc, char **argv)
 		perror("mkdtemp");
 		return (1);
 	}
+	e2e_state_rig(dir);
 	(void)snprintf(simg, sizeof(simg), "%s/store.img", dir);
 	(void)snprintf(store, sizeof(store), "%s/store", dir);
 	(void)snprintf(home, sizeof(home), "%s/home", dir);
@@ -253,8 +255,8 @@ main(int argc, char **argv)
 	if (run(mk) != 0 || (lfd = loop_on(simg, ldev, sizeof(ldev))) < 0 ||
 	    sscanf(ldev, "/dev/loop%d", &lnr) != 1 ||
 	    mount(ldev, store, "xfs", 0, NULL) != 0) {
-		printf("  SKIP: no XFS with reflink on a loop here\n");
-		skipped++;
+		tally_skip_note(RIG_ASSERTS, "no XFS with reflink on a loop "
+		    "here");
 		goto clean;
 	}
 	store_on = 1;
@@ -265,8 +267,7 @@ main(int argc, char **argv)
 		goto clean;
 	}
 	if (dmcrypt_open(fd, key, sizeof(key), 0, hnode, NULL, &dc) != 0) {
-		printf("  SKIP: no dm-crypt target\n");
-		skipped++;
+		tally_skip_note(RIG_ASSERTS, "no dm-crypt target");
 		goto clean;
 	}
 	mk[3] = "-m"; mk[4] = "reflink=1"; mk[5] = hnode;
@@ -383,11 +384,11 @@ clean:
 	(void)rmdir(dir);
 	(void)unlink(hnode);
 	(void)unlink(pnode);
-done:
-	printf("--- %d/%d passed, %d skipped ---\n", tests - failures, tests,
-	    skipped);
-	if (failures > 0)
-		return (1);
-	strict = getenv("FAIL_ON_SKIP");
-	return (skipped > 0 && strict != NULL && strcmp(strict, "1") == 0);
+	return (tally_done());
+}
+
+int
+main(int argc, char **argv)
+{
+	return (e2e_watch("test_points_root", WATCHDOG_S, suite, argc, argv));
 }

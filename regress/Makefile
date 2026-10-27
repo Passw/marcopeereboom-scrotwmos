@@ -383,14 +383,14 @@ $(B)/test_mon_tm: test_mon_tm.c ../lib/libsession/mon_tm.c ../lib/libsession/mon
 	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_mon_tm.c \
 		../lib/libsession/mon_tm.c ../lib/libsession/mon_points.c ../lib/libsession/dmcrypt.c $(COMPAT)
 
-$(B)/test_mon_points: test_mon_points.c ../lib/libsession/mon_points.c ../lib/libsession/mon_points.h ../lib/libsession/dmcrypt.c $(LIBCOMPAT) | $(B)
+$(B)/test_mon_points: test_mon_points.c ../lib/libsession/mon_points.c ../lib/libsession/mon_points.h ../lib/libsession/dmcrypt.c $(RO)/tally.o $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_mon_points.c \
-		../lib/libsession/mon_points.c ../lib/libsession/dmcrypt.c $(COMPAT)
+		../lib/libsession/mon_points.c ../lib/libsession/dmcrypt.c $(RO)/tally.o $(COMPAT)
 
 # The backup VM's place work, on the host (bin/swm-backup/place.c).
-$(B)/test_backup_place: test_backup_place.c ../bin/swm-backup/place.c ../bin/swm-backup/place.h ../vmm/backup_wire.h ../lib/libsession/mon_points.c ../lib/libsession/mon_points.h ../lib/libsession/dmcrypt.c $(LIBCOMPAT) | $(B)
+$(B)/test_backup_place: test_backup_place.c ../bin/swm-backup/place.c ../bin/swm-backup/place.h ../vmm/backup_wire.h ../lib/libsession/mon_points.c ../lib/libsession/mon_points.h ../lib/libsession/dmcrypt.c $(RO)/tally.o $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_backup_place.c \
-		../bin/swm-backup/place.c ../lib/libsession/mon_points.c ../lib/libsession/dmcrypt.c $(COMPAT)
+		../bin/swm-backup/place.c ../lib/libsession/mon_points.c ../lib/libsession/dmcrypt.c $(RO)/tally.o $(COMPAT)
 
 # The backup VM's wire parsed at both ends, on the host: the agent's
 # command loop (bin/swm-backup/serve.c) and dom0's (backup_vm.c).
@@ -400,14 +400,14 @@ $(B)/test_backup_wire: test_backup_wire.c ../bin/swm-backup/serve.c ../bin/swm-b
 		-L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 
 # The backup VM booted (make check-backup-vm): dom0's end of its bus.
-$(B)/test_backup_vm: test_backup_vm.c ../vmm/backup_wire.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
+$(B)/test_backup_vm: test_backup_vm.c ../vmm/backup_wire.h $(RO)/e2e.o $(RO)/tally.o $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_backup_vm.c \
-		-L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
+		$(RO)/e2e.o $(RO)/tally.o -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 
 # swmtool place list and open on the backup VM (make check-backup-vm).
-$(B)/test_place_tool: test_place_tool.c netplace.c netplace.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
+$(B)/test_place_tool: test_place_tool.c netplace.c netplace.h $(RO)/e2e.o $(RO)/tally.o $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_place_tool.c \
-		netplace.c -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) \
+		netplace.c $(RO)/e2e.o $(RO)/tally.o -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) \
 		$(COMPAT)
 
 # The copy child against an agent of the test's own (make test).
@@ -417,15 +417,15 @@ $(B)/test_mon_place_wire: test_mon_place_wire.c ../bin/swm-backup/place.c ../bin
 		-L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 
 # The Time Machine over months on a clock of its own (make check-months).
-$(B)/test_months: test_months.c ../lib/libdigest/sha256.c $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
+$(B)/test_months: test_months.c ../lib/libdigest/sha256.c $(RO)/e2e.o $(RO)/tally.o $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_months.c \
-		../lib/libdigest/sha256.c -L$(BUILDDIR)/lib/libsession -lsession \
+		../lib/libdigest/sha256.c $(RO)/e2e.o $(RO)/tally.o -L$(BUILDDIR)/lib/libsession -lsession \
 		$(LIBKEYS) $(COMPAT)
 
 # The copy child's work on the backup VM (make check-backup-vm).
-$(B)/test_mon_place: test_mon_place.c netplace.c netplace.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
+$(B)/test_mon_place: test_mon_place.c netplace.c netplace.h $(RO)/e2e.o $(RO)/tally.o $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_mon_place.c \
-		netplace.c -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) \
+		netplace.c $(RO)/e2e.o $(RO)/tally.o -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) \
 		$(COMPAT)
 
 $(B)/test_mon_gfx: test_mon_gfx.c ../lib/libsession/mon_gfx.c ../lib/libsession/mon_gfx.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
@@ -453,8 +453,8 @@ $(B)/test_dmcrypt: test_dmcrypt.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_dmcrypt.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
 # libsession (mon_points): a home's point on a loop XFS (root).
-$(B)/test_points_root: test_points_root.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_points_root.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+$(B)/test_points_root: test_points_root.c $(RO)/e2e.o $(RO)/tally.o $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_points_root.c $(RO)/e2e.o $(RO)/tally.o -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
 # LUKS2 interop probe: opens a cryptsetup-formatted image the dom0 way (ioctl-
 # only, at the pinned offset with the volume key).  Driven by, and only useful
@@ -1665,6 +1665,7 @@ $(X86_OKS): $(OK)/%: $(B)/% | $(OK)
 	@touch $@
 SUITES = test_tally \
 	test_e2elib \
+	test_tm_skips \
 	test_dom0_payload \
 	test_conf_man \
 	test_libswm \
@@ -1783,6 +1784,14 @@ OKS = $(addprefix $(OK)/,$(SUITES)) $(X86_OKS) $(OK)/cover $(OK)/fuzz-check
 $(OK)/test_tally: test_tally.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo "=== Running test_tally ==="
 	@sh test_tally.sh
+	@echo ""
+	@touch $@
+
+# The Time Machine suites' skips, the tally's: run as this user, and on
+# a tmpfs where there is no reflink.
+$(OK)/test_tm_skips: test_tm_skips.sh tally.sh $(B)/test_mon_place $(B)/test_backup_vm $(B)/test_place_tool $(B)/test_points_root $(B)/test_months $(B)/test_backup_place | $(OK)
+	@echo "=== Running test_tm_skips ==="
+	@sh test_tm_skips.sh $(B)
 	@echo ""
 	@touch $@
 
@@ -2947,6 +2956,10 @@ check-root: $(SESSION_TESTS) $(B)/test_gfxvm_jail $(B)/jail_probe $(B)/test_e2el
 	@echo ""
 	@echo "=== Running a home's point as root (a loop XFS with reflink) ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_points_root
+	@echo ""
+	@echo "=== Running a home's local points and a place's work, every clone (the build tree's reflink) ==="
+	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_mon_points
+	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_backup_place
 	@echo ""
 	@echo "=== Running net nat tests as root (the live rule) ==="
 	@sudo -n $(B)/test_net_nat

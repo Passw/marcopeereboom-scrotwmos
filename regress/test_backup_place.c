@@ -51,6 +51,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "tally.h"
+
 /* Copies' names: BACKUP_COPY_NAME hex digits, as keys_copy_name's. */
 #define C1	"c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
 #define C2	"c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
@@ -59,17 +61,12 @@
 #define C8	"c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8"
 #define C9	"c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9"
 
-static int	skipped;
 static int	no_part(void);
-static int	tests, failures;
 
 static void
 check(int ok, const char *what)
 {
-	tests++;
-	if (!ok)
-		failures++;
-	printf("  %s: %s\n", ok ? "PASS" : "FAIL", what);
+	(void)tally_check(ok, "%s", what);
 }
 
 /*
@@ -436,8 +433,7 @@ test_fifo(void)
 	int			src;
 
 	if (mkfifoat(dfd, "h0", 0600) != 0 || mkfifoat(dfd, C7, 0600) != 0) {
-		perror("mkfifoat");
-		failures++;
+		tally_fail("fifo: mkfifoat: %s", strerror(errno));
 		return;
 	}
 	(void)alarm(10);
@@ -506,8 +502,7 @@ test_copies(void)
 	check((p & BACKUP_P_NEED) == BACKUP_P_NEED && !there("probe.part"),
 	    "probe: holes, a punch, SEEK_DATA and a link, nothing left");
 	if ((p & BACKUP_P_CLONE) == 0) {
-		printf("  SKIP: copies: no reflink here\n");
-		skipped++;
+		tally_skip_note(25, "copies: no reflink here");
 		return;
 	}
 
@@ -620,6 +615,7 @@ main(int argc, char **argv)
 
 	(void)argc;
 	printf("a backup place's work:\n");
+	tally_unplanned();
 	(void)snprintf(b, sizeof(b), "%s", argv[0]);
 	(void)snprintf(d, sizeof(d), "%s/backup-place.XXXXXX", dirname(b));
 	if (mkdtemp(d) == NULL || (dfd = open(d, O_RDONLY | O_DIRECTORY)) <
@@ -638,9 +634,6 @@ main(int argc, char **argv)
 	(void)close(dfd);
 	if (rmdir(d) != 0)
 		perror(d);
-	printf("--- %d/%d passed ---\n", tests - failures, tests);
-	/* FAIL_ON_SKIP (check-root, check-backup-vm): a skip is a failure. */
-	if (skipped > 0 && getenv("FAIL_ON_SKIP") != NULL)
-		return (1);
-	return (failures > 0);
+	/* FAIL_ON_SKIP=1 (check-root): a skip is a failure. */
+	return (tally_done());
 }

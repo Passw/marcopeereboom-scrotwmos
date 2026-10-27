@@ -21,6 +21,7 @@
 #include "tally.h"
 
 static int	plan = -1;
+static int	unplanned;
 static int	passed;
 static int	failed;
 static int	skipped;
@@ -53,6 +54,14 @@ tally_plan(int n)
 	unsetenv("SWM_STARTED");
 	unsetenv("SWM_RESTART");
 	unsetenv("LD_PRELOAD");
+}
+
+/* No plan yet: the counts and the skip rule, nothing reconciled. */
+void
+tally_unplanned(void)
+{
+	tally_plan(-1);
+	unplanned = 1;
 }
 
 void
@@ -140,15 +149,26 @@ tally_skip(const char *fmt, ...)
 	exit(0);
 }
 
+/* The asserts failed so far. */
+int
+tally_failed(void)
+{
+	return (failed);
+}
+
 /* The exit status of the suite. */
 int
 tally_done(void)
 {
 	int	ran = passed + failed + skipped;
 
-	printf("\n--- %d/%d passed, %d failed, %d skipped ---\n",
-	    passed, plan, failed, skipped);
-	if (ran != plan) {
+	if (unplanned)
+		printf("\n--- %d/%d passed, %d failed, %d skipped (no plan "
+		    "set) ---\n", passed, ran, failed, skipped);
+	else
+		printf("\n--- %d/%d passed, %d failed, %d skipped ---\n",
+		    passed, plan, failed, skipped);
+	if (!unplanned && ran != plan) {
 		printf("FAIL: the plan is %d asserts and %d were reached\n",
 		    plan, ran);
 		fflush(stdout);

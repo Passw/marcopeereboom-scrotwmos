@@ -37,6 +37,7 @@
 #include <linux/ethtool.h>
 #include <linux/if_link.h>
 #include <linux/inet_diag.h>	/* INET_DIAG_NOCOOKIE */
+#include <linux/dm-ioctl.h>
 #include <linux/loop.h>
 #include <linux/neighbour.h>
 #include <linux/netlink.h>
@@ -58,6 +59,7 @@
 #include <fcntl.h>
 #include <ftw.h>
 #include <grp.h>
+#include <limits.h>
 #include <poll.h>
 #include <pwd.h>
 #include <regex.h>
@@ -2008,6 +2010,21 @@ e2e_state(const char *fmt, ...)
 }
 
 /*
+ * A scratch directory's mounts and loops, by its absolute path: what
+ * mountinfo and a loop's backing_file say.
+ */
+void
+e2e_state_rig(const char *dir)
+{
+	char	abs[PATH_MAX];
+
+	if (realpath(dir, abs) == NULL)
+		abort();
+	e2e_state("mounts %s", abs);
+	e2e_state("loops %s", abs);
+}
+
+/*
  * A directory root's alone, 0700, made if it is not there: the lock and
  * the state file live in one, where no run's uid can write a line the
  * sweep would act on as root.  0, or -1.
@@ -2079,7 +2096,73 @@ mounts_under(const char *dir, int act)
 	return (n);
 }
 
-/* The loop devices backed by a file under dir: cleared when act. */
+/*
+ * A device-mapper device by its sysfs name (dm-N): resumed (DM_THAW) or
+ * removed, deferred to its last close (DM_DROP).  A suspended device
+ * holds every process that touches it in D state, past any KILL: the
+ * sweep thaws before it signals.
+ */
+#define DM_THAW	3	/* not loops_under's 0 or 1 */
+#define DM_DROP	4
+
+static void
+dm_act(const char *blk, int act)
+{
+	struct dm_ioctl	 di;
+	char		 path[512], name[DM_NAME_LEN];
+	int		 fd, len;
+
+	(void)snprintf(path, sizeof(path), "/sys/block/%s/dm/name", blk);
+	if ((fd = open(path, O_RDONLY | O_CLOEXEC)) == -1)
+		return;
+	len = (int)read(fd, name, sizeof(name) - 1);
+	(void)close(fd);
+	if (len <= 0)
+		return;
+	name[len] = '\0';
+	name[strcspn(name, "\n")] = '\0';
+	if ((fd = open("/dev/mapper/control", O_RDWR | O_CLOEXEC)) == -1)
+		return;
+	memset(&di, 0, sizeof(di));
+	di.version[0] = DM_VERSION_MAJOR;
+	di.version[1] = DM_VERSION_MINOR;
+	di.version[2] = DM_VERSION_PATCHLEVEL;
+	di.data_size = sizeof(di);
+	di.data_start = sizeof(di);
+	(void)strlcpy(di.name, name, sizeof(di.name));
+	if (act == DM_THAW) {
+		(void)ioctl(fd, DM_DEV_SUSPEND, &di);	/* no flag: resume */
+	} else {
+		di.flags = DM_DEFERRED_REMOVE;
+		(void)ioctl(fd, DM_DEV_REMOVE, &di);
+	}
+	(void)close(fd);
+}
+
+/* What device-mapper stacks on blk, the top first, acted on. */
+static void
+holders_act(const char *blk, int act, int depth)
+{
+	struct dirent	*d;
+	DIR		*dp;
+	char		 path[512];
+
+	(void)snprintf(path, sizeof(path), "/sys/block/%s/holders", blk);
+	if (depth > 8 || (dp = opendir(path)) == NULL)
+		return;
+	while ((d = readdir(dp)) != NULL) {
+		if (strncmp(d->d_name, "dm-", 3) != 0)
+			continue;
+		holders_act(d->d_name, act, depth + 1);
+		dm_act(d->d_name, act);
+	}
+	(void)closedir(dp);
+}
+
+/*
+ * The loop devices backed by a file under dir: cleared when act, what
+ * device-mapper put on them removed first; with DM_THAW only resumed.
+ */
 static int
 loops_under(const char *dir, int act)
 {
@@ -2107,6 +2190,14 @@ loops_under(const char *dir, int act)
 			continue;
 		n++;
 		(void)snprintf(dev, sizeof(dev), "/dev/%s", d->d_name);
+		if (act == DM_THAW) {
+			holders_act(d->d_name, DM_THAW, 0);
+			continue;
+		}
+		if (act) {
+			holders_act(d->d_name, DM_THAW, 0);
+			holders_act(d->d_name, DM_DROP, 0);
+		}
 		if (act && (fd = open(dev, O_RDONLY | O_CLOEXEC)) != -1) {
 			(void)ioctl(fd, LOOP_CLR_FD, 0);
 			(void)close(fd);
@@ -2164,9 +2255,15 @@ state_line(const char *line, int act)
 		return (!act && mounts_under(arg, 0) != 0);
 	}
 	if (strcmp(what, "loops") == 0) {
-		if (act)
+		if (act) {
 			(void)loops_under(arg, 1);
-		return (!act && loops_under(arg, 0) != 0);
+			return (0);
+		}
+		/* A deferred remove ends at the last close: udev's probe. */
+		until = e2e_ms() + 10000;
+		while (loops_under(arg, 0) != 0 && e2e_ms() < until)
+			e2e_sleep(100);
+		return (loops_under(arg, 0) != 0);
 	}
 	if (strcmp(what, "uid") == 0)
 		return (!act && e2e_uid_procs((uid_t)strtoul(arg, NULL, 10),
@@ -2207,6 +2304,26 @@ state_sweep(int act)
 		free(lines[i]);
 	free(lines);
 	return (left);
+}
+
+/*
+ * Every device-mapper device the state's loops carry, resumed: before
+ * the run is signalled, or what a suspended device holds in D state
+ * never dies.
+ */
+static void
+state_thaw(void)
+{
+	FILE	*f;
+	char	 buf[1200], what[16], arg[1024];
+
+	if ((f = fopen(state_path, "re")) == NULL)
+		return;
+	while (fgets(buf, sizeof(buf), f) != NULL)
+		if (sscanf(buf, "%15s %1023[^\n]", what, arg) == 2 &&
+		    (strcmp(what, "dir") == 0 || strcmp(what, "loops") == 0))
+			(void)loops_under(arg, DM_THAW);
+	(void)fclose(f);
 }
 
 #define E2E_DESC_MAX	1024
@@ -2362,6 +2479,7 @@ supervise_wait(pid_t child, sigset_t *set, int out, int deadline_s)
 		if (killed == 0 && e2e_ms() >= deadline) {
 			sup_say("FAIL: the run passed its %d s deadline\n",
 			    deadline_s);
+			state_thaw();
 			(void)kill(child, SIGTERM);
 			killed = e2e_ms();
 		} else if (killed != 0 && e2e_ms() >= killed + grace)
@@ -2498,6 +2616,7 @@ e2e_supervise(const char *lock, const char *state, const char *how,
 			break;
 	}
 	(void)close(p[0]);
+	state_thaw();
 	left = sweep_judge(state, supervise_end(grace_ms));
 	(void)close(lfd);
 	if (out != NULL)
@@ -2509,6 +2628,53 @@ e2e_supervise(const char *lock, const char *state, const char *how,
 	sup_say("FAIL: the run ended on signal %d\n",
 	    WIFSIGNALED(st) ? WTERMSIG(st) : 0);
 	return (1);
+}
+
+/*
+ * A root suite's watchdog: main of a suite run under e2e_supervise, its
+ * lock and state in E2E_WATCH_DIR by its name, "-s" its sweep alone.
+ * Not root, there is nothing to watch: fn runs bare, and says SKIP.
+ */
+struct watch {
+	int	(*fn)(int, char **);
+	int	  argc;
+	char	**argv;
+};
+
+static int
+watch_run(void *arg)
+{
+	struct watch	*w = arg;
+
+	/* A suite polls no stop flag: the TERM the supervisor passes ends it. */
+	(void)signal(SIGINT, SIG_DFL);
+	(void)signal(SIGTERM, SIG_DFL);
+	(void)signal(SIGHUP, SIG_DFL);
+	setvbuf(stdout, NULL, _IOLBF, 0);
+	return (w->fn(w->argc, w->argv));
+}
+
+int
+e2e_watch(const char *name, int deadline_s, int (*fn)(int, char **),
+    int argc, char **argv)
+{
+	struct watch	w = { fn, argc, argv };
+	char		lock[512], state[512], how[1024];
+
+	if (geteuid() != 0)
+		return (fn(argc, argv));
+	if (e2e_private_dir(E2E_WATCH_DIR) != 0) {
+		printf("FAIL: %s: %s\n", E2E_WATCH_DIR, strerror(errno));
+		return (1);
+	}
+	(void)snprintf(lock, sizeof(lock), "%s/%s.lock", E2E_WATCH_DIR, name);
+	(void)snprintf(state, sizeof(state), "%s/%s.state", E2E_WATCH_DIR,
+	    name);
+	if (argc == 2 && strcmp(argv[1], "-s") == 0)
+		return (e2e_sweep(lock, state));
+	(void)snprintf(how, sizeof(how), "sudo %s -s", argv[0]);
+	return (e2e_supervise(lock, state, how, NULL, watch_run, &w, 10000,
+	    deadline_s));
 }
 
 /*

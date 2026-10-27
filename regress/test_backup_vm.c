@@ -42,7 +42,9 @@
  *
  * Root (the rot and ioerr legs mount the place and put it under
  * device-mapper), KVM and mkfs.xfs, or SKIP.  In a scratch directory
- * beside this binary; every mount there.
+ * beside this binary; every mount there.  As root it runs under
+ * e2e_watch: past WATCHDOG_S it is killed, its device-mapper resumed and
+ * removed, its mounts and loops swept; "-s" sweeps a run left so.
  *
  * usage: test_backup_vm tree (its swm-vmm and signed backup blob)
  */
@@ -53,6 +55,8 @@
 
 #include "lib/libsession/backup_vm.h"
 #include "lib/libsession/mon_points.h"
+#include "regress/e2e.h"
+#include "regress/tally.h"
 
 #include <sys/ioctl.h>
 #include <sys/mount.h>
@@ -75,16 +79,13 @@
 #include <string.h>
 #include <unistd.h>
 
-static int	tests, failures, skipped;
+/* Past it the supervisor kills the run and sweeps its rig (e2e.h). */
+#define WATCHDOG_S	1800
 
 static void
 check(int ok, const char *what)
 {
-	tests++;
-	if (!ok)
-		failures++;
-	printf("  %s: %s\n", ok ? "PASS" : "FAIL", what);
-	fflush(stdout);
+	(void)tally_check(ok, "%s", what);
 }
 
 #define MIB		(1024 * 1024)
@@ -702,14 +703,14 @@ leg_garbled(void)
 	check(done(), "garbled: DONE, the VM off");
 }
 
-int
-main(int argc, char **argv)
+static int
+suite(int argc, char **argv)
 {
 	char		 self[PATH_MAX];
-	const char	*strict;
 	int		 fd;
 
 	printf("the backup VM, for real:\n");
+	tally_unplanned();
 	(void)signal(SIGPIPE, SIG_IGN);	/* a VM gone is a failed check */
 	if (argc != 2) {
 		fprintf(stderr, "usage: test_backup_vm tree\n");
@@ -718,12 +719,8 @@ main(int argc, char **argv)
 	tree = argv[1];
 	if (geteuid() != 0 || access("/dev/kvm", R_OK | W_OK) != 0 ||
 	    run((const char *[]){ "mkfs.xfs", "-V", NULL }) != 0 ||
-	    access("/dev/mapper/control", F_OK) != 0) {
-		printf("  SKIP: needs root, /dev/kvm, device-mapper and "
-		    "mkfs.xfs\n");
-		skipped++;
-		goto done;
-	}
+	    access("/dev/mapper/control", F_OK) != 0)
+		tally_skip("needs root, /dev/kvm, device-mapper and mkfs.xfs");
 	if ((buf = malloc(BACKUP_PAYLOAD_MAX)) == NULL)
 		return (1);
 	(void)snprintf(self, sizeof(self), "%s", argv[0]);
@@ -732,6 +729,7 @@ main(int argc, char **argv)
 		perror("mkdtemp");
 		return (1);
 	}
+	e2e_state_rig(dir);
 	(void)snprintf(place, sizeof(place), "%s/place.img", dir);
 	(void)snprintf(small, sizeof(small), "%s/small.img", dir);
 	(void)snprintf(garbled, sizeof(garbled), "%s/garbled.img", dir);
@@ -760,10 +758,10 @@ main(int argc, char **argv)
 	leg_ioerr();
 	leg_full();
 	leg_garbled();
-	if (failures > 0)
+	if (tally_failed() > 0)
 		printf("  (the VMs' log: %s)\n", vmlog);
 clean:
-	if (failures == 0) {
+	if (tally_failed() == 0) {
 		(void)unlink(place);
 		(void)unlink(small);
 		(void)unlink(garbled);
@@ -774,11 +772,11 @@ clean:
 		(void)rmdir(mnt);
 		(void)rmdir(dir);
 	}
-done:
-	printf("--- %d/%d passed, %d skipped ---\n", tests - failures, tests,
-	    skipped);
-	if (failures > 0)
-		return (1);
-	strict = getenv("FAIL_ON_SKIP");
-	return (skipped > 0 && strict != NULL && strcmp(strict, "1") == 0);
+	return (tally_done());
+}
+
+int
+main(int argc, char **argv)
+{
+	return (e2e_watch("test_backup_vm", WATCHDOG_S, suite, argc, argv));
 }

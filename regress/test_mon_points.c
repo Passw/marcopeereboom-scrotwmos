@@ -45,16 +45,12 @@
 #include <string.h>
 #include <unistd.h>
 
-static int	skipped;
-static int	tests, failures;
+#include "tally.h"
 
 static void
 check(int ok, const char *what)
 {
-	tests++;
-	if (!ok)
-		failures++;
-	printf("  %s: %s\n", ok ? "PASS" : "FAIL", what);
+	(void)tally_check(ok, "%s", what);
 }
 
 #define HOUR	3600
@@ -432,8 +428,7 @@ test_ranges(const char *self)
 
 	c = openat(dfd, "clone", O_CREAT | O_RDWR, 0600);
 	if (c < 0 || ioctl(c, FICLONE, f) != 0) {
-		printf("  SKIP: ranges of a clone: no reflink here\n");
-		skipped++;
+		tally_skip_note(6, "ranges of a clone: no reflink here");
 		goto out;
 	}
 	check(ranges(f, c, &r) == 0 && r.n == 0,
@@ -472,6 +467,7 @@ main(int argc, char **argv)
 {
 	(void)argc;
 	printf("a home's local points:\n");
+	tally_unplanned();
 	test_hour();
 	test_room();
 	test_keep();
@@ -479,9 +475,6 @@ main(int argc, char **argv)
 	test_find_pages(argv[0]);
 	test_oldest(argv[0]);
 	test_ranges(argv[0]);
-	printf("--- %d/%d passed ---\n", tests - failures, tests);
-	/* FAIL_ON_SKIP (check-root, check-backup-vm): a skip is a failure. */
-	if (skipped > 0 && getenv("FAIL_ON_SKIP") != NULL)
-		return (1);
-	return (failures > 0);
+	/* FAIL_ON_SKIP=1 (check-root): a skip is a failure. */
+	return (tally_done());
 }

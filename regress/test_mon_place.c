@@ -75,7 +75,9 @@
  *              nothing published, the newest copy whole after
  *
  * Root (the loop mounts that rot a copy), KVM, mkfs.xfs and mkfs.ext4,
- * reflink where this binary is, or SKIP.
+ * reflink where this binary is, or SKIP.  As root it runs under
+ * e2e_watch: past WATCHDOG_S it is killed, its device-mapper resumed and
+ * removed, its mounts and loops swept; "-s" sweeps a run left so.
  *
  * usage: test_mon_place tree (its swm-vmm and signed backup blob)
  *   env: MON_PLACE_ONLY=lying, full, ahead, bighome, unwritten,
@@ -90,7 +92,9 @@
 #include "lib/libsession/mon_place.h"
 #include "lib/libsession/mon_points.h"
 #include "lib/libsession/mon_tm.h"
+#include "regress/e2e.h"
 #include "regress/netplace.h"
+#include "regress/tally.h"
 
 #include <sys/ioctl.h>
 #include <sys/mount.h>
@@ -120,8 +124,9 @@
 #define BIGPLACE_SIZE	(4096LL * MIB)
 #define LABEL		"home-marco"
 #define T0		1792900800	/* 2026-10-25T08Z, a whole hour */
+/* Past it the supervisor kills the run and sweeps its rig (e2e.h). */
+#define WATCHDOG_S	3600
 
-static int		 tests, failures, skipped;
 static const char	*tree;
 static char		 dir[PATH_MAX], place[2 * PATH_MAX], home[2 * PATH_MAX];
 static char		 vmlog[2 * PATH_MAX], mnt[2 * PATH_MAX];
@@ -137,11 +142,7 @@ static uint8_t		*rbuf, *pbuf;
 static void
 check(int ok, const char *what)
 {
-	tests++;
-	if (!ok)
-		failures++;
-	printf("  %s: %s\n", ok ? "PASS" : "FAIL", what);
-	fflush(stdout);
+	(void)tally_check(ok, "%s", what);
 }
 
 static int
@@ -1324,8 +1325,7 @@ leg_lying_disk(void)
 		}
 	}
 	if (!have_dm) {
-		printf("  SKIP: lying: no dm-flakey target here\n");
-		skipped++;
+		tally_skip_note(1, "lying: no dm-flakey target here");
 	} else
 		check(rc == PLACE_DAMAGED && strstr(o.why, "did not read back") !=
 		    NULL, "lying: a disk that drops writes and acknowledges "
@@ -1390,8 +1390,7 @@ leg_silent(void)
 		}
 	}
 	if (!have_dm) {
-		printf("  SKIP: silent: no dm-delay flush delay here\n");
-		skipped++;
+		tally_skip_note(1, "silent: no dm-delay flush delay here");
 	} else
 		check(rc == PLACE_COPIED, "silent: flushes of 4 s, a limit of "
 		    "2.5 s: the PROGRESS beat through the fsync and the "
@@ -1572,14 +1571,15 @@ out:
 	rec = saved;
 }
 
-int
-main(int argc, char **argv)
+static int
+suite(int argc, char **argv)
 {
 	char		 self[PATH_MAX];
-	const char	*strict;
+	const char	*strict, *whole = NULL;
 	int		 fd, k;
 
 	printf("the copy child's work, for real:\n");
+	tally_unplanned();
 	(void)signal(SIGPIPE, SIG_IGN);
 	if (argc != 2) {
 		fprintf(stderr, "usage: test_mon_place tree\n");
@@ -1591,11 +1591,9 @@ main(int argc, char **argv)
 	if (geteuid() != 0 || access("/dev/kvm", R_OK | W_OK) != 0 ||
 	    run((const char *[]){ "mkfs.xfs", "-V", NULL }) != 0 ||
 	    run((const char *[]){ "mkfs.ext4", "-V", NULL }) != 0 ||
-	    mkdtemp(dir) == NULL) {
-		printf("  SKIP: needs root, /dev/kvm, mkfs.xfs and mkfs.ext4\n");
-		skipped++;
-		goto done;
-	}
+	    mkdtemp(dir) == NULL)
+		tally_skip("needs root, /dev/kvm, mkfs.xfs and mkfs.ext4");
+	e2e_state_rig(dir);
 	(void)snprintf(place, sizeof(place), "%s/place.img", dir);
 	(void)snprintf(bigplace, sizeof(bigplace), "%s/bigplace.img", dir);
 	(void)snprintf(extplace, sizeof(extplace), "%s/ext4.img", dir);
@@ -1619,8 +1617,7 @@ main(int argc, char **argv)
 	    ftruncate(fd, BIG_SIZE) != 0 || close(fd) != 0 ||
 	    fill(big, 0, BIG_SIZE, 'g') == -1 ||
 	    (k = point_of(home, -99)) < 0) {
-		printf("  SKIP: no reflink where this binary is\n");
-		skipped++;
+		whole = "no reflink where this binary is";
 		goto clean;
 	}
 	(void)close(k);
@@ -1668,9 +1665,8 @@ main(int argc, char **argv)
 	legs_copies();
 	/* The network targets: the server VM made once (netplace-vm). */
 	if ((k = netplace_up(&np, dir, tree)) > 0) {
-		printf("  SKIP: no NFS and Samba server VM (make -C regress "
-		    "netplace-vm)\n");
-		skipped++;
+		tally_skip_note(8, "no NFS and Samba server VM (make -C "
+		    "regress netplace-vm)");
 	} else if (k < 0)
 		check(0, "net: the test's network and its server up");
 	else {
@@ -1689,22 +1685,24 @@ main(int argc, char **argv)
 	leg_ahead();
 	leg_big_home();
 	leg_unwritten();
-	if (failures > 0)
+	if (tally_failed() > 0)
 		printf("  (the VMs' log: %s)\n", vmlog);
 clean:
-	if (failures == 0) {
+	if (tally_failed() == 0) {
 		char	cmd[3 * PATH_MAX];
 
 		(void)snprintf(cmd, sizeof(cmd), "%s", dir);
 		(void)run((const char *[]){ "rm", "-rf", "--one-file-system",
 		    cmd, NULL });
 	}
-done:
 	explicit_bzero(&rec, sizeof(rec));
-	printf("--- %d/%d passed, %d skipped ---\n", tests - failures, tests,
-	    skipped);
-	if (failures > 0)
-		return (1);
-	strict = getenv("FAIL_ON_SKIP");
-	return (skipped > 0 && strict != NULL && strcmp(strict, "1") == 0);
+	if (whole != NULL)
+		tally_skip("%s", whole);
+	return (tally_done());
+}
+
+int
+main(int argc, char **argv)
+{
+	return (e2e_watch("test_mon_place", WATCHDOG_S, suite, argc, argv));
 }

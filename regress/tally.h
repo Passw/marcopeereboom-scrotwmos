@@ -22,11 +22,16 @@
  * a full run makes, and it never moves: a run that reaches fewer has
  * skipped work it never announced, one that reaches more has a stale
  * plan, and either fails.  A skip says how many asserts it stands for.
+ *
+ * tally_unplanned instead of tally_plan: a suite whose plan is not yet
+ * set.  Its counts and FAIL_ON_SKIP are the tally's; tally_done
+ * reconciles no plan, and says so.
  */
 
 #include <stdarg.h>
 
 void	tally_plan(int);
+void	tally_unplanned(void);
 void	tally_pass(const char *, ...)
 	    __attribute__((format(printf, 1, 2)));
 void	tally_fail(const char *, ...)
@@ -39,6 +44,7 @@ void	tally_skip_note(int, const char *, ...)
 	    __attribute__((format(printf, 2, 3)));
 void	tally_skip(const char *, ...)
 	    __attribute__((noreturn, format(printf, 1, 2)));
+int	tally_failed(void);
 int	tally_done(void);
 
 #endif /* REGRESS_TALLY_H */

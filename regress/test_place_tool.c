@@ -48,7 +48,9 @@
  * wrong password refused.
  *
  * Root, KVM, device-mapper and mkfs.xfs, or SKIP.  In a scratch directory
- * beside this binary.
+ * beside this binary.  As root it runs under e2e_watch: past WATCHDOG_S
+ * it is killed, its device-mapper resumed and removed, its mounts and
+ * loops swept; "-s" sweeps a run left so.
  *
  * usage: test_place_tool tree (its swm-vmm and backup blob; swmtool-test
  * beside this binary)
@@ -65,7 +67,9 @@
 #include "lib/libsession/mon_tm.h"	/* TM_PLACE_BASE_MS */
 #include "lib/libsession/session.h"	/* SESSION_TREE_ROOT */
 #include "lib/libsession/session_uid.h"	/* BACKUP_UID */
+#include "regress/e2e.h"
 #include "regress/netplace.h"
+#include "regress/tally.h"
 
 #include <sys/ioctl.h>
 #include <sys/mount.h>
@@ -90,16 +94,13 @@
 #include <time.h>
 #include <unistd.h>
 
-static int	tests, failures, skipped;
+/* Past it the supervisor kills the run and sweeps its rig (e2e.h). */
+#define WATCHDOG_S	1800
 
 static void
 check(int ok, const char *what)
 {
-	tests++;
-	if (!ok)
-		failures++;
-	printf("  %s: %s\n", ok ? "PASS" : "FAIL", what);
-	fflush(stdout);
+	(void)tally_check(ok, "%s", what);
 }
 
 #define MIB		(1024 * 1024)
@@ -864,8 +865,8 @@ legs_net(int kind)
 	return (bad);
 }
 
-int
-main(int argc, char **argv)
+static int
+suite(int argc, char **argv)
 {
 	static const char *const	what[] = {
 		"list: the copy's hour, from the place and the password alone",
@@ -902,6 +903,7 @@ main(int argc, char **argv)
 	if (strcmp(basename(argv[0]), "swm-vmm") == 0)
 		return (fake_vmm());
 	printf("swmtool place list and open, for real:\n");
+	tally_unplanned();
 	if (argc != 2) {
 		fprintf(stderr, "usage: test_place_tool tree\n");
 		return (1);
@@ -909,12 +911,8 @@ main(int argc, char **argv)
 	tree = argv[1];
 	if (geteuid() != 0 || access("/dev/kvm", R_OK | W_OK) != 0 ||
 	    access("/dev/mapper/control", F_OK) != 0 ||
-	    run((const char *[]){ "mkfs.xfs", "-V", NULL }, NULL) != 0) {
-		printf("  SKIP: needs root, /dev/kvm, device-mapper and "
-		    "mkfs.xfs\n");
-		skipped++;
-		goto done;
-	}
+	    run((const char *[]){ "mkfs.xfs", "-V", NULL }, NULL) != 0)
+		tally_skip("needs root, /dev/kvm, device-mapper and mkfs.xfs");
 	(void)snprintf(self, sizeof(self), "%s", argv[0]);
 	bin = dirname(self);
 	/* swmtool built with the TEST key, beside this test: its --tree. */
@@ -924,6 +922,7 @@ main(int argc, char **argv)
 		perror("mkdtemp");
 		return (1);
 	}
+	e2e_state_rig(dir);
 	(void)snprintf(place, sizeof(place), "%s/place.img", dir);
 	(void)snprintf(home, sizeof(home), "%s/home.img", dir);
 	(void)snprintf(store, sizeof(store), "%s/store", dir);
@@ -948,7 +947,7 @@ main(int argc, char **argv)
 	}
 	check(copy_home(KEYS_PLACE_USB) == 0, "rig: the home copied to the place, its "
 	    "header, its manifest");
-	if (failures > 0)
+	if (tally_failed() > 0)
 		goto clean;
 	check(jailed, "the VMM: BACKUP_UID, no group, no new privileges");
 	check(make_two() == 0, "rig: a disk of two file systems, the place's "
@@ -962,8 +961,7 @@ main(int argc, char **argv)
 	slow = 0;
 	if ((strict = getenv("PLACE_TOOL_SLOW")) != NULL &&
 	    strcmp(strict, "0") == 0) {
-		printf("  SKIP: slow: PLACE_TOOL_SLOW=0\n");
-		skipped++;
+		tally_skip_note(1, "slow: PLACE_TOOL_SLOW=0");
 	} else if ((n = readlink("/proc/self/exe", exe, sizeof(exe) - 1)) <=
 	    0 || (exe[n] = '\0', slow = slow_start(exe, &t0)) < 0) {
 		check(0, "slow: the fake tree, its VM beating forever");
@@ -979,9 +977,8 @@ main(int argc, char **argv)
 	    "--ip outside 100.64/10 refused; a comma in the password said");
 	/* The network targets: the server VM made once (netplace-vm). */
 	if ((k = netplace_up(&np, dir, tree)) > 0) {
-		printf("  SKIP: no NFS and Samba server VM (make -C regress "
-		    "netplace-vm)\n");
-		skipped++;
+		tally_skip_note(9, "no NFS and Samba server VM (make -C "
+		    "regress netplace-vm)");
 	} else if (k < 0)
 		check(0, "net: the test's network and its server up");
 	for (kind = KEYS_PLACE_NFS; k == 0 && kind <= KEYS_PLACE_SMB;
@@ -992,7 +989,7 @@ main(int argc, char **argv)
 		(void)snprintf(w, sizeof(w), "%s: rig: the home copied to the "
 		    "target, its header, its manifest", t);
 		check(copy_home(kind) == 0, w);
-		if (failures > 0)
+		if (tally_failed() > 0)
 			break;
 		if ((pid = fork()) == 0)
 			_exit(legs_net(kind));
@@ -1008,11 +1005,11 @@ main(int argc, char **argv)
 	if (slow > 0)
 		check(slow_end(slow, t0) == 0, "slow: a VM that beats forever: "
 		    "place list ends at its job's end, said");
-	if (failures > 0)
+	if (tally_failed() > 0)
 		printf("  (swmtool's last output: %s; the VMs' log: %s)\n", out,
 		    vmlog);
 clean:
-	if (failures == 0) {
+	if (tally_failed() == 0) {
 		(void)unlink(place);
 		(void)unlink(two);
 		(void)unlink(home);
@@ -1031,11 +1028,11 @@ clean:
 		fake_rm();
 		(void)rmdir(dir);
 	}
-done:
-	printf("--- %d/%d passed, %d skipped ---\n", tests - failures, tests,
-	    skipped);
-	if (failures > 0)
-		return (1);
-	strict = getenv("FAIL_ON_SKIP");
-	return (skipped > 0 && strict != NULL && strcmp(strict, "1") == 0);
+	return (tally_done());
+}
+
+int
+main(int argc, char **argv)
+{
+	return (e2e_watch("test_place_tool", WATCHDOG_S, suite, argc, argv));
 }

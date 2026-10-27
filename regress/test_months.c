@@ -73,7 +73,10 @@
  *
  * TM_DAYS (92), TM_STEP_S (0: an hour as fast as it runs; else the least
  * wall-clock seconds a simulated hour takes) and TM_SEED (1) in the
- * environment.  Root, KVM, device-mapper and mkfs.xfs, or SKIP.
+ * environment.  Root, KVM, device-mapper and mkfs.xfs, or SKIP.  As root
+ * it runs under e2e_watch: past WATCHDOG_S it is killed, its
+ * device-mapper resumed and removed, its mounts and loops swept; "-s"
+ * sweeps a run left so.
  *
  * usage: test_months tree (its swm-vmm, backup blob and swmtool)
  */
@@ -89,6 +92,8 @@
 #include "lib/libsession/mon_place.h"
 #include "lib/libsession/mon_points.h"
 #include "lib/libsession/mon_tm.h"
+#include "regress/e2e.h"
+#include "regress/tally.h"
 
 #include <sys/ioctl.h>
 #include <sys/mount.h>
@@ -114,6 +119,12 @@
 #include <time.h>
 #include <unistd.h>
 
+/*
+ * Past it the supervisor kills the run and sweeps its rig (e2e.h): the
+ * 92 days, unpaced, take some six hours (3.5 minutes a simulated day,
+ * measured on a Core Ultra 7 165H); a paced run (TM_STEP_S) its steps more.
+ */
+#define WATCHDOG_S	(24 * 3600)
 #define MIB		(1024 * 1024)
 #define HOME_SIZE	(320LL * MIB)
 #define STORE_SIZE	(8LL << 30)
@@ -131,7 +142,6 @@
 #define HOME_DATA_MAX	(160LL * MIB)
 #define VIOL_MAX	64
 
-static int		 tests, failures, skipped;
 static const char	*tree;
 static char		 dir[PATH_MAX], simg[2 * PATH_MAX], store[2 * PATH_MAX];
 static char		 homemnt[2 * PATH_MAX], place[2 * PATH_MAX];
@@ -198,11 +208,7 @@ static int		 n_full_due;	/* copy jobs, the place full */
 static void
 check(int ok, const char *what)
 {
-	tests++;
-	if (!ok)
-		failures++;
-	printf("  %s: %s\n", ok ? "PASS" : "FAIL", what);
-	fflush(stdout);
+	(void)tally_check(ok, "%s", what);
 }
 
 /* A step's broken rule: kept for its leg's check, the first few said. */
@@ -1593,8 +1599,8 @@ points_end(long long now)
 		}
 }
 
-int
-main(int argc, char **argv)
+static int
+suite(int argc, char **argv)
 {
 	char		 self[3 * PATH_MAX], sdev[64];
 	struct place_out o;
@@ -1604,6 +1610,7 @@ main(int argc, char **argv)
 	pid_t		 pid;
 
 	printf("the Time Machine over months, for real:\n");
+	tally_unplanned();
 	if (argc != 2) {
 		fprintf(stderr, "usage: test_months tree\n");
 		return (2);
@@ -1623,18 +1630,15 @@ main(int argc, char **argv)
 	}
 	if (geteuid() != 0 || access("/dev/kvm", R_OK | W_OK) != 0 ||
 	    access("/dev/mapper/control", F_OK) != 0 ||
-	    run((const char *[]){ "mkfs.xfs", "-V", NULL }, NULL) != 0) {
-		printf("  SKIP: needs root, /dev/kvm, device-mapper and "
-		    "mkfs.xfs\n");
-		skipped++;
-		goto done;
-	}
+	    run((const char *[]){ "mkfs.xfs", "-V", NULL }, NULL) != 0)
+		tally_skip("needs root, /dev/kvm, device-mapper and mkfs.xfs");
 	(void)snprintf(self, sizeof(self), "%s", argv[0]);
 	(void)snprintf(dir, sizeof(dir), "%s/months.XXXXXX", dirname(self));
 	if (mkdtemp(dir) == NULL) {
 		perror("mkdtemp");
 		return (1);
 	}
+	e2e_state_rig(dir);
 	(void)snprintf(simg, sizeof(simg), "%s/store.img", dir);
 	(void)snprintf(store, sizeof(store), "%s/store", dir);
 	(void)snprintf(homemnt, sizeof(homemnt), "%s/home", dir);
@@ -1794,15 +1798,16 @@ clean:
 	if (store_on)
 		(void)umount(store);
 	loop_off(slfd);
-	if (failures == 0)
+	if (tally_failed() == 0)
 		(void)run((const char *[]){ "rm", "-rf", "--one-file-system",
 		    dir, NULL }, NULL);
 	else
 		printf("  (the scratch kept: %s)\n", dir);
-done:
-	printf("\n%d tests, %d passed, %d failed, %d skipped\n", tests,
-	    tests - failures, failures, skipped);
-	if (skipped > 0 && getenv("FAIL_ON_SKIP") != NULL)
-		return (1);
-	return (failures > 0 ? 1 : 0);
+	return (tally_done());
+}
+
+int
+main(int argc, char **argv)
+{
+	return (e2e_watch("test_months", WATCHDOG_S, suite, argc, argv));
 }

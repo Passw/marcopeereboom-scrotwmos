@@ -52,6 +52,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,7 +64,7 @@
 #include "vmsw_re.h"
 #include "vmm/vmm.h"
 
-#define ROOT_ROWS	20
+#define ROOT_ROWS	21
 #define NOBODY		65534
 
 static char	self[4096];
@@ -114,6 +115,15 @@ probe_suite(int n)
 		tally_plan(2);
 		tally_check(1, "yes");
 		tally_check(0, "no");
+		break;
+	case 8:				/* no plan yet, a skip */
+		tally_unplanned();
+		tally_pass("a");
+		tally_skip_note(1, "b");
+		break;
+	case 9:				/* no plan yet, a failure */
+		tally_unplanned();
+		tally_fail("a");
 		break;
 	}
 	return (tally_done());
@@ -196,6 +206,14 @@ test_tally(void)
 	tally_check(probe(7, NULL, out, sizeof(out)) == 1 &&
 	    strstr(out, "  PASS: yes\n  FAIL: no\n") != NULL,
 	    "tally: tally_check counts each way");
+	tally_check(probe(8, NULL, out, sizeof(out)) == 0 &&
+	    strstr(out, "1/2 passed, 0 failed, 1 skipped (no plan set)") !=
+	    NULL && probe(8, "", out, sizeof(out)) == 0 &&
+	    probe(8, "1", out, sizeof(out)) == 1 &&
+	    strstr(out, "FAIL_ON_SKIP: 1 asserts did not run") != NULL &&
+	    probe(9, NULL, out, sizeof(out)) == 1,
+	    "tally: no plan yet: the counts said, a failure fails, a skip "
+	    "fails only under FAIL_ON_SKIP=1");
 }
 
 static int
@@ -1204,6 +1222,123 @@ root_netns_child(int ns2)
 	tally_check(pid > 0 && rv, "spawn: a child in the netns given");
 }
 
+/* The device-mapper device a thaw row holds, suspended. */
+static char	thaw_dm[64];
+
+/*
+ * A write to the suspended device, in D state until it is resumed;
+ * then deaf to TERM, so only the KILL ends it.
+ */
+static int
+thaw_run(void *arg)
+{
+	char	path[128];
+	void	*b;
+	int	fd;
+
+	e2e_state_rig(arg);
+	(void)signal(SIGTERM, SIG_IGN);
+	(void)snprintf(path, sizeof(path), "/dev/mapper/%s", thaw_dm);
+	if ((fd = open(path, O_WRONLY | O_DIRECT | O_CLOEXEC)) == -1 ||
+	    posix_memalign(&b, 4096, 4096) != 0)
+		return (2);
+	memset(b, 'x', 4096);
+	(void)!pwrite(fd, b, 4096, 0);
+	for (;;)
+		(void)pause();
+	/* NOTREACHED */
+	return (3);
+}
+
+/* A shell line run, its output away: its exit status. */
+static int
+sh(const char *fmt, ...)
+{
+	char	cmd[1200];
+	va_list	ap;
+	int	st;
+
+	va_start(ap, fmt);
+	(void)vsnprintf(cmd, sizeof(cmd), fmt, ap);
+	va_end(ap);
+	st = system(cmd);
+	return (WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+}
+
+/*
+ * A run in D state on a device-mapper device it suspended: past the
+ * deadline the supervisor resumes it before the KILL, then removes it
+ * and the loop under it.  Without the thaw the KILL never lands; the
+ * guard resumes it at 30 s so the row fails rather than hangs.
+ */
+static void
+root_thaw(void)
+{
+	struct sup	 s;
+	char		 dir[300], img[400], lock[400], state[400], out[8192];
+	char		 loopdev[64];
+	FILE		*f;
+	long long	 t;
+	pid_t		 guard;
+	int		 rv, fd, gone;
+
+	(void)snprintf(dir, sizeof(dir), "%s/thaw", tmp);
+	(void)snprintf(img, sizeof(img), "%s/img", dir);
+	(void)snprintf(lock, sizeof(lock), "%s/thaw.lock", tmp);
+	(void)snprintf(state, sizeof(state), "%s/thaw.state", tmp);
+	(void)snprintf(thaw_dm, sizeof(thaw_dm), "e2e-thaw-%d", (int)getpid());
+	loopdev[0] = '\0';
+	if (mkdir(dir, 0700) != 0 || (fd = open(img, O_CREAT | O_RDWR |
+	    O_CLOEXEC, 0600)) == -1 || ftruncate(fd, 4 << 20) != 0 ||
+	    close(fd) != 0 || (f = popen((snprintf(out, sizeof(out),
+	    "losetup -f --show %s", img), out), "r")) == NULL) {
+		tally_fail("thaw: the rig");
+		return;
+	}
+	if (fgets(loopdev, sizeof(loopdev), f) != NULL)
+		loopdev[strcspn(loopdev, "\n")] = '\0';
+	(void)pclose(f);
+	if (loopdev[0] == '\0' || sh("echo '0 8192 linear %s 0' | dmsetup "
+	    "create %s", loopdev, thaw_dm) != 0 ||
+	    sh("dmsetup suspend %s", thaw_dm) != 0) {
+		tally_fail("thaw: the rig's device-mapper device");
+		goto out;
+	}
+	fflush(stdout);
+	if ((guard = fork()) == 0) {
+		(void)sleep(30);
+		_exit(sh("dmsetup resume %s", thaw_dm));
+	}
+	memset(&s, 0, sizeof(s));
+	s.lock = lock;
+	s.state = state;
+	s.deadline = 2;
+	s.fn = thaw_run;
+	s.arg = dir;
+	t = e2e_ms();
+	rv = supervised(&s, out, sizeof(out));
+	t = e2e_ms() - t;
+	(void)kill(guard, SIGKILL);
+	(void)waitpid(guard, NULL, 0);
+	gone = access((snprintf(img, sizeof(img), "/dev/mapper/%s", thaw_dm),
+	    img), F_OK) != 0;
+	if (!tally_check(rv == 1 && t < 25000 && gone &&
+	    strstr(out, "passed its 2 s deadline") != NULL &&
+	    strstr(out, "sweep: clean") != NULL && strstr(out, "LEFT") == NULL,
+	    "supervise: a run held in D state by a suspended device-mapper "
+	    "device: resumed, KILLed, the device and its loop swept"))
+		tally_detail("rv %d, %lld ms, device gone %d: %s", rv, t, gone,
+		    out);
+out:
+	(void)sh("dmsetup resume %s 2>/dev/null; dmsetup remove %s "
+	    "2>/dev/null", thaw_dm, thaw_dm);
+	if (loopdev[0] != '\0')
+		(void)sh("losetup -d %s 2>/dev/null", loopdev);
+	(void)snprintf(img, sizeof(img), "%s/img", dir);
+	(void)unlink(img);
+	(void)rmdir(dir);
+}
+
 static void
 test_root(void)
 {
@@ -1214,6 +1349,7 @@ test_root(void)
 	root_drop();
 	root_dumpable();
 	root_pdeath();
+	root_thaw();
 	(void)snprintf(priv, sizeof(priv), "%s/priv", tmp);
 	rv = e2e_private_dir(priv) == 0 && e2e_private_dir(priv) == 0;
 	(void)chmod(priv, 0755);
@@ -1251,7 +1387,7 @@ main(int argc, char *argv[])
 	(void)snprintf(tmp, sizeof(tmp), "/tmp/e2elib.XXXXXX");
 	if (mkdtemp(tmp) == NULL)
 		return (1);
-	tally_plan(9 + 8 + 3 + 12 + 3 + 7 + ROOT_ROWS);
+	tally_plan(10 + 8 + 3 + 12 + 3 + 7 + ROOT_ROWS);
 	printf("=== e2e library tests ===\n");
 	test_tally();
 	test_log();

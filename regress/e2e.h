@@ -276,5 +276,16 @@ int	e2e_private_dir(const char *);
  * names is made.
  */
 void	e2e_state(const char *, ...) __attribute__((format(printf, 1, 2)));
+/* "mounts DIR" and "loops DIR" for a scratch directory, made absolute. */
+void	e2e_state_rig(const char *);
+/*
+ * A root suite's main under the supervisor, past deadline_s killed and
+ * what its state names swept: e2e_watch(name, deadline_s, suite, argc,
+ * argv).  Its lock and state in E2E_WATCH_DIR as name.lock and
+ * name.state; argv[1] "-s" sweeps a run left alone.  Not root, suite
+ * runs bare.  Its exit status.
+ */
+#define E2E_WATCH_DIR	"/run/scrotwmos-regress"
+int	e2e_watch(const char *, int, int (*)(int, char **), int, char **);
 
 #endif /* REGRESS_E2E_H */
