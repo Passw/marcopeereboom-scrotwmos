@@ -134,6 +134,13 @@ int	place_make(struct backup_vm *vm, const char *pass,
 	    const uint8_t home[KEYS_HOME_KEY_LEN], const char *label,
 	    struct keys_place *p, char *why, size_t whylen);
 
+/*
+ * A place_out as the monitor reads it off the copy child, which faces
+ * the VM: its code one of PLACE_*, else PLACE_FAILED; each string ended
+ * inside its field.
+ */
+void	place_out_take(struct place_out *o);
+
 /* A code's words for the log and F6: "copied", "full", ... */
 const char	*place_code_name(int code);
 /* What a refused probe's flags (BACKUP_P_*) lack, as words: "holes"... */

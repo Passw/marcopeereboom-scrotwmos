@@ -24,6 +24,8 @@
  *   cage       an openat after place_cage: the child dies of SIGSYS;
  *              a stat of a path too, AT_EMPTY_PATH given; a statx of
  *              an fd, its path NULL, allowed
+ *   out        a result as a hostile child sends it, every byte set:
+ *              taken, its code failed, each string ended in its field
  *
  *   list-hang  the scrub: the record's copy listed, its manifest's GET
  *              never answered: the job unreachable, never a scrub of
@@ -1152,6 +1154,35 @@ place_teardown(void)
 	(void)system(cmd);
 }
 
+/*
+ * A place_out as a hostile copy child could send it: every byte set, a
+ * code past the last.  Taken, each string ends inside its field.
+ */
+static void
+out_take_test(void)
+{
+	struct place_out	o;
+
+	memset(&o, 'A', sizeof(o));
+	place_out_take(&o);
+	check(o.code == PLACE_FAILED && strnlen(o.why, sizeof(o.why)) <
+	    sizeof(o.why) && strnlen(o.last, sizeof(o.last)) < sizeof(o.last) &&
+	    strnlen(o.bad, sizeof(o.bad)) < sizeof(o.bad) &&
+	    strnlen(o.uuid, sizeof(o.uuid)) < sizeof(o.uuid) &&
+	    strnlen(o.anchor.copy, sizeof(o.anchor.copy)) <
+	    sizeof(o.anchor.copy) && strnlen(o.anchor.hour,
+	    sizeof(o.anchor.hour)) < sizeof(o.anchor.hour) &&
+	    strnlen(o.made.label, sizeof(o.made.label)) <
+	    sizeof(o.made.label), "out: a child's result, every byte set: "
+	    "its code failed, each string ended in its field");
+	o.code = -1;
+	place_out_take(&o);
+	check(o.code == PLACE_FAILED, "out: a code below the first: failed");
+	o.code = PLACE_LATE;
+	place_out_take(&o);
+	check(o.code == PLACE_LATE, "out: a code of its own kept");
+}
+
 int
 main(void)
 {
@@ -1164,6 +1195,7 @@ main(void)
 	printf("the copy child against an agent of the test's own:\n");
 	(void)signal(SIGPIPE, SIG_IGN);
 	cage_test();
+	out_take_test();
 
 	/* The scripted agent's record: its newest copy is C1. */
 	memset(hk, 0x42, sizeof(hk));

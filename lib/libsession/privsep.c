@@ -2182,7 +2182,9 @@ monitor_place_finish(void)
 	got = read(monitor_place.ch, &o, sizeof(o));
 	(void)close(monitor_place.ch);
 	monitor_place.ch = -1;
-	if (got != (ssize_t)sizeof(o)) {
+	if (got == (ssize_t)sizeof(o))
+		place_out_take(&o);
+	else {
 		memset(&o, 0, sizeof(o));
 		o.code = monitor_place.late ? PLACE_LATE :
 		    monitor_place.killed ? PLACE_UNREACHABLE : PLACE_FAILED;

@@ -118,6 +118,20 @@ place_code_name(int code)
 	return (code >= 0 && code < PLACE_CODES ? code_names[code] : "?");
 }
 
+void
+place_out_take(struct place_out *o)
+{
+	if (o->code < 0 || o->code >= PLACE_CODES)
+		o->code = PLACE_FAILED;
+	o->why[sizeof(o->why) - 1] = '\0';
+	o->last[sizeof(o->last) - 1] = '\0';
+	o->bad[sizeof(o->bad) - 1] = '\0';
+	o->uuid[sizeof(o->uuid) - 1] = '\0';
+	o->anchor.copy[sizeof(o->anchor.copy) - 1] = '\0';
+	o->anchor.hour[sizeof(o->anchor.hour) - 1] = '\0';
+	o->made.label[sizeof(o->made.label) - 1] = '\0';
+}
+
 const char *
 place_probe_lack(uint32_t flags)
 {
