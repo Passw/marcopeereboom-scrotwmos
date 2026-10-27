@@ -47,6 +47,7 @@
 #include <linux/rtnetlink.h>
 #include <net/if.h>
 
+#include <err.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -631,7 +632,8 @@ crash_run(void *arg)
 	/* Its trap set: its first sleep runs. */
 	for (i = 0; i < 500 && e2e_children(y, kids, 4) <= 0; i++)
 		e2e_sleep(10);
-	(void)kill(y, SIGSTOP);
+	if (y > 0)
+		(void)kill(y, SIGSTOP);
 	(void)snprintf(path, sizeof(path), "%s.pid", dir);
 	if ((fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC,
 	    0600)) != -1) {
@@ -937,7 +939,9 @@ root_holders(void)
 	(void)fstat(p[0], &st);
 	hp[0] = getpid();
 	rv = e2e_held_by(st.st_ino, hp, 1);
-	if ((pid = fork()) == 0) {
+	if ((pid = fork()) == -1)
+		err(1, "fork");
+	if (pid == 0) {
 		(void)pause();
 		_exit(0);
 	}

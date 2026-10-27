@@ -52,6 +52,7 @@
 
 #include <sys/stat.h>
 
+#include <err.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
@@ -265,7 +266,8 @@ test_book(void)
 	/* A take is an end that resets nothing. */
 	mon_screen_init(&s);
 	s.rs.fails = 3;
-	gfx = fork();
+	if ((gfx = fork()) == -1)
+		err(1, "fork");
 	if (gfx == 0) {
 		for (;;)
 			(void)pause();
@@ -282,13 +284,16 @@ test_book(void)
 
 	/* Its vmm-gfx's end is the screen's. */
 	mon_screen_init(&s);
-	if ((gfx = fork()) == 0) {
+	if ((gfx = fork()) == -1)
+		err(1, "fork");
+	if (gfx == 0) {
 		for (;;)
 			(void)pause();
 	}
 	s.gfx.pid = gfx;
 	mon_screen_started(&s, getpid() + 1000000, now);
-	s.pid = fork();
+	if ((s.pid = fork()) == -1)
+		err(1, "fork");
 	if (s.pid == 0) {
 		for (;;)
 			(void)pause();
