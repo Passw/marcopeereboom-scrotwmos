@@ -43,6 +43,7 @@
 
 #include "lib/libsession/backup_vm.h"
 #include "lib/libsession/kernel_blob.h"
+#include "lib/libsession/session.h"	/* SESSION_VM_FILE_MAX */
 #include "lib/libsession/session_uid.h"	/* BACKUP_UID */
 #include "lib/libcompat/closefrom.h"
 #include "lib/libdigest/sha256.h"
@@ -333,6 +334,7 @@ backup_vm_start_tree_net(struct backup_vm *vm, const char *root,
 	char				 vmm[PATH_MAX], blob[PATH_MAX];
 	char				 hash[SHA256_HEX];
 	size_t				 k;
+	off_t				 size;
 	int				 kfd, rv;
 
 	for (k = 0; k < sizeof(cand) / sizeof(cand[0]); k++)
@@ -343,13 +345,11 @@ backup_vm_start_tree_net(struct backup_vm *vm, const char *root,
 		(void)snprintf(err, errlen, "no swm-vmm in %s", root);
 		return (-1);
 	}
-	if (kernel_blob_resolve(root, NULL, "backup", blob, sizeof(blob),
-	    hash, sizeof(hash), err, errlen) != 0)
+	/* Opened as the launcher opens a VM's, the tree as hostile media. */
+	if ((kfd = kernel_blob_resolve(root, NULL, "backup",
+	    (off_t)SESSION_VM_FILE_MAX, blob, sizeof(blob), hash, sizeof(hash),
+	    &size, err, errlen)) < 0)
 		return (-1);
-	if ((kfd = open(blob, O_RDONLY | O_CLOEXEC | O_NOCTTY)) < 0) {
-		(void)snprintf(err, errlen, "%s: %s", blob, strerror(errno));
-		return (-1);
-	}
 	rv = start(vm, vmm, kfd, hash, place_fd, point_fd, log, net_fd, netip);
 	(void)close(kfd);
 	if (rv != 0)
