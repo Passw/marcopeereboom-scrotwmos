@@ -204,6 +204,21 @@ int	tm_place_net(uint32_t kind, int switch_path, int reach);
 #define TM_PLACE_LATE_ALERT	3
 uint64_t	tm_place_by(uint64_t now_ms, uint64_t alloc);
 /*
+ * A running job at now_ms (CLOCK_MONOTONIC): its child and VM both
+ * reaped, TM_TICK_END (the merge); past by_ms + TM_PLACE_GRACE_MS and
+ * not killed yet, TM_TICK_LATE (kill both); the child ended at done_ms
+ * and its VMM up TM_PLACE_DOWN_MS on (a DONE's power-off is quicker),
+ * TM_TICK_VMM: kill the VMM, which holds the place's disk O_EXCL and its
+ * switch port; else TM_TICK_WAIT.
+ */
+#define TM_PLACE_DOWN_MS	10000
+#define TM_TICK_WAIT		0
+#define TM_TICK_END		1
+#define TM_TICK_LATE		2
+#define TM_TICK_VMM		3
+int	tm_place_tick(uint64_t now_ms, uint64_t by_ms, int killed,
+	    int child_done, uint64_t done_ms, int vmm_up);
+/*
  * A copy job for the newest point, of hour (points_hour's text), against
  * the record r: 1 when r's last copy is of another hour or a header
  * waits for the place (KEYS_PLACE_PENDING); 0, nothing new: no job, no

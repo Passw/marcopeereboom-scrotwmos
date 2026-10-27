@@ -464,6 +464,27 @@ merge_tests(void)
 	    "merge: killed, unclean kept, a retry");
 }
 
+/* A running job's tick: the VMM never outlives its child for long. */
+static void
+tick_tests(void)
+{
+	const uint64_t	by = 600000, done = 100000;
+
+	check(tm_place_tick(done, by, 0, 1, done, 0) == TM_TICK_END,
+	    "tick: the child and its VM reaped: the merge");
+	check(tm_place_tick(done + 1000, by, 0, 1, done, 1) == TM_TICK_WAIT,
+	    "tick: the child ended, its VM powering off: a wait");
+	check(tm_place_tick(done + TM_PLACE_DOWN_MS, by, 0, 1, done, 1) ==
+	    TM_TICK_VMM, "tick: the child ended (unreachable, late), its VM "
+	    "up past the power-off: the VMM killed, long before by_ms");
+	check(tm_place_tick(by + TM_PLACE_GRACE_MS, by, 0, 0, 0, 1) ==
+	    TM_TICK_LATE && tm_place_tick(by + TM_PLACE_GRACE_MS - 1, by, 0,
+	    0, 0, 1) == TM_TICK_WAIT, "tick: past by_ms and its grace: the "
+	    "job killed late, not before");
+	check(tm_place_tick(by + TM_PLACE_GRACE_MS, by, 1, 0, 0, 1) ==
+	    TM_TICK_WAIT, "tick: killed already: the reap awaited");
+}
+
 /* A copy job only with something new (no VM for "already there"). */
 static void
 copy_new_tests(void)
@@ -713,6 +734,7 @@ main(void)
 	plan_tests();
 	clock_tests();
 	copy_new_tests();
+	tick_tests();
 	uevent_tests();
 	drop_tests();
 	anchor_tests();

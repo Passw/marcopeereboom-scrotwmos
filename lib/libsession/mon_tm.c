@@ -222,6 +222,19 @@ tm_place_by(uint64_t now_ms, uint64_t alloc)
 }
 
 int
+tm_place_tick(uint64_t now_ms, uint64_t by_ms, int killed, int child_done,
+    uint64_t done_ms, int vmm_up)
+{
+	if (child_done && !vmm_up)
+		return (TM_TICK_END);
+	if (!killed && now_ms >= by_ms + TM_PLACE_GRACE_MS)
+		return (TM_TICK_LATE);
+	if (child_done && now_ms >= done_ms + TM_PLACE_DOWN_MS)
+		return (TM_TICK_VMM);
+	return (TM_TICK_WAIT);
+}
+
+int
 tm_copy_new(const struct keys_place_rec *r, const char *hour)
 {
 	return ((r->flags & KEYS_PLACE_PENDING) != 0 ||

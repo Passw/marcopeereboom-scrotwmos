@@ -1031,6 +1031,7 @@ static struct {
 	pid_t		vmm;		/* -1: none, or reaped */
 	int		ch;		/* the child's answer */
 	int		child_done;
+	uint64_t	done_ms;	/* the child's reap, its VM's grace */
 	int		status;
 	int		killed;
 	int		mode;		/* PLACE_JOB_COPY, _SCRUB */
@@ -1059,9 +1060,8 @@ static struct {
 	int		held;
 	int		reach;
 	int		nonet;
-} monitor_place = { -1, -1, -1, 0, 0, 0, 0, 0, 0, { 1, 0, 0, 0, { 0 },
-    0, 0, 0 }, { 0 }, 0, 0, 0, 0, { 0 }, 0, 0, { 0 }, { 0 }, 0, { 0 }, -1, 0,
-    0, 0 };
+} monitor_place = { .child = -1, .vmm = -1, .ch = -1, .r = { .poke = 1 },
+    .port = -1 };
 
 /*
  * The re-wrap child (doc/design-timemachine-place.md, "A password
@@ -1839,15 +1839,20 @@ monitor_place_fork(struct place_job *j, int ch, int bus)
 	_exit(o.code);
 }
 
-/* Every point and the anchor kept; the place's job killed, its VM too. */
+/*
+ * Every point and the anchor kept; the place's job killed, its VM too,
+ * or the VM alone when its child never started.
+ */
 static void
 monitor_place_kill(const char *why)
 {
-	if (monitor_place.child == -1 || monitor_place.killed)
+	if (monitor_place.killed || (monitor_place.child == -1 &&
+	    monitor_place.vmm == -1))
 		return;
 	warnx("monitor: place: %s: the copy killed", why);
-	(void)kill(monitor_place.child, SIGKILL);
-	if (monitor_place.vmm > 0)
+	if (monitor_place.child != -1)
+		(void)kill(monitor_place.child, SIGKILL);
+	if (monitor_place.vmm != -1)
 		(void)kill(monitor_place.vmm, SIGKILL);
 	monitor_place.killed = 1;
 }
@@ -1897,6 +1902,7 @@ monitor_place_launch(struct place_job *j, int dfd, int reach)
 	}
 	monitor_out_take(&monitor_place_out, &monitor_out_main, "place");
 	monitor_place.vmm = pid;
+	monitor_place.killed = 0;
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, cv) != 0 ||
 	    fcntl(cv[0], F_SETFL, O_NONBLOCK) != 0) {
 		monitor_place_kill("no answer for its child");
@@ -1907,8 +1913,7 @@ monitor_place_launch(struct place_job *j, int dfd, int reach)
 	(void)close(cfg.bus_fd);	/* the child's now */
 	if (pid < 0) {
 		warn("monitor: place: fork");
-		(void)kill(monitor_place.vmm, SIGKILL);
-		monitor_place.killed = 1;
+		monitor_place_kill("no child for it");
 		goto out;
 	}
 	monitor_place.child = pid;
@@ -2422,20 +2427,27 @@ monitor_place_tick(void)
 	if (monitor_rewrap.pid != -1 && monitor_rewrap.done)
 		monitor_rewrap_finish();
 	if (monitor_place.child != -1) {
-		if (monitor_place.child_done && monitor_place.vmm == -1)
+		switch (tm_place_tick((uint64_t)monitor_now_ms(),
+		    monitor_place.by_ms, monitor_place.killed,
+		    monitor_place.child_done, monitor_place.done_ms,
+		    monitor_place.vmm != -1)) {
+		case TM_TICK_END:
 			monitor_place_finish();
-		else if (!monitor_place.killed && monitor_place.by_ms != 0 &&
-		    (uint64_t)monitor_now_ms() >= monitor_place.by_ms +
-		    TM_PLACE_GRACE_MS) {
+			break;
+		case TM_TICK_LATE:
 			monitor_place.late = 1;
 			monitor_place_kill("past its time");
+			break;
+		case TM_TICK_VMM:
+			(void)kill(monitor_place.vmm, SIGKILL);
+			break;
 		}
 		return;
 	}
 	/* Points off: no copy, but a header the place still needs. */
 	monitor_place.r.off = !monitor_points_on() && !monitor_place.pending;
 	if (monitor_quit || !monitor_store_timed || monitor_point.pid != -1 ||
-	    (mode = tm_round_next(&monitor_place.r,
+	    monitor_place.vmm != -1 || (mode = tm_round_next(&monitor_place.r,
 	    (uint64_t)monitor_now_ms())) < 0)
 		return;
 	if ((r = monitor_place_start(mode)) == 1 || r == 2)
@@ -5145,11 +5157,17 @@ reap_sessions(void)
 		if (pid == monitor_place.child) {
 			monitor_place.status = status;
 			monitor_place.child_done = 1;
+			monitor_place.done_ms = (uint64_t)monitor_now_ms();
 			continue;
 		}
 		if (pid == monitor_place.vmm) {
 			monitor_place.vmm = -1;
 			monitor_place_port_release();
+			/* A VM whose child never ran: its end is here. */
+			if (monitor_place.child == -1) {
+				monitor_out_close(&monitor_place_out);
+				(void)session_cleanup(BACKUP_NAME);
+			}
 			continue;
 		}
 		if (pid == monitor_rewrap.pid) {
