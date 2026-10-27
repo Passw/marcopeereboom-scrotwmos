@@ -179,6 +179,28 @@ mount_ok(const struct backup_mount *m)
 	    memchr(m->pass, '\0', sizeof(m->pass)) != NULL);
 }
 
+/*
+ * Nothing of the place kept, after a MOUNT that failed: no command after
+ * it reaches a place whose lock this agent does not hold.
+ */
+static void
+place_drop(void)
+{
+	if (place_fd >= 0)
+		(void)close(place_fd);
+	if (lock_fd >= 0)
+		(void)close(lock_fd);
+	if (src_fd >= 0)
+		(void)close(src_fd);
+	place_fd = lock_fd = src_fd = -1;
+	free(known);
+	known = NULL;
+	nknown = known_max = 0;
+	probe = 0;
+	netpub = 0;
+	agent_unmount();
+}
+
 static void
 do_mount(const void *pl, uint32_t len)
 {
@@ -217,6 +239,8 @@ do_mount(const void *pl, uint32_t len)
 		code = place_room(place_fd, &free, &size);
 	(void)reply(code, probe, free, size, uuid, code == BACKUP_OK ?
 	    sizeof(uuid) : 0);
+	if (code != BACKUP_OK)
+		place_drop();
 }
 
 /* 1 when name was there at MOUNT or published since. */

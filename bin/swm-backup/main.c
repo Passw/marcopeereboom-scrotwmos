@@ -267,6 +267,12 @@ agent_mount(const struct backup_mount *m, char uuid[BACKUP_UUID_TEXT],
 	return (code);
 }
 
+void
+agent_unmount(void)
+{
+	(void)umount2(PLACE_MNT, 0);
+}
+
 /*
  * The point, when the VM has one: a copy's source.  The disks probed
  * before /init ran, so one look: none is a VM for init, list, restore or

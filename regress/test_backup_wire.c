@@ -77,6 +77,12 @@ agent_mount(const struct backup_mount *m, char uuid[BACKUP_UUID_TEXT],
 	return (*dfd >= 0 ? BACKUP_OK : BACKUP_ABSENT);
 }
 
+/* Nothing mounted here to undo. */
+void
+agent_unmount(void)
+{
+}
+
 /* No point: a VM for list, restore or the scrub. */
 unsigned
 agent_point(int *src)
@@ -368,6 +374,39 @@ test_commands(void)
 	(void)unlinkat(root_fd, "lock", 0);
 }
 
+/*
+ * A MOUNT that fails after the place's directory opened (another writer
+ * holds the lock): the place let go, nothing served on it, a MOUNT
+ * again taken.
+ */
+static void
+test_mount_failed(void)
+{
+	struct backup_mount	m;
+	char			name[BACKUP_NAME_MAX];
+	pid_t			pid;
+	int			fd, held;
+
+	/* After the fork: the child inherits no fd of the lock. */
+	fd = agent(&pid);
+	held = place_lock(root_fd);
+	mount_set(&m, BACKUP_USB, "");
+	memset(name, 0, sizeof(name));
+	(void)snprintf(name, sizeof(name), "h0");
+	check(held >= 0 && cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) ==
+	    BACKUP_LOCKED, "guest: a MOUNT whose lock another holds: LOCKED");
+	check(cmd(fd, BACKUP_GET, name, sizeof(name)) == BACKUP_BAD &&
+	    cmd(fd, BACKUP_LIST, NULL, 0) == BACKUP_BAD,
+	    "guest: after it, GET and LIST: BAD, the place let go");
+	if (held >= 0)
+		(void)close(held);
+	check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_OK,
+	    "guest: the lock free, a MOUNT again: mounted");
+	(void)cmd(fd, BACKUP_DONE, NULL, 0);
+	agent_end(fd, pid);
+	(void)unlinkat(root_fd, "lock", 0);
+}
+
 /* An NFS or SMB MOUNT as the agent hands it to mount(2). */
 static void
 test_net(void)
@@ -443,6 +482,7 @@ main(int argc, char **argv)
 	}
 	test_headers();
 	test_commands();
+	test_mount_failed();
 	test_net();
 	(void)close(root_fd);
 	if (rmdir(d) != 0)

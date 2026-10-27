@@ -40,6 +40,8 @@ unsigned	agent_mount(const struct backup_mount *m,
 		    char uuid[BACKUP_UUID_TEXT], int *dfd, int *net);
 /* main.c's: the point's disk open into *src, -1 when the VM has none. */
 unsigned	agent_point(int *src);
+/* main.c's: the place unmounted, after a MOUNT that failed. */
+void		agent_unmount(void);
 
 /*
  * An NFS or SMB target of m as mount(2) takes it: its source, type and
