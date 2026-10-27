@@ -606,7 +606,7 @@ test_relay(void)
 	ready(&r, &c);
 	in = rec(MON_SYNC_DEL, 3, 1, 0);
 	(void)net_relay_from_mon(&r, &in, &b);
-	m = dropped(33);
+	m = dropped(NET_SWITCH_PORTS + 1);
 	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1 && r.dels == 1,
 	    "relay: a DROPPED past the ports, a DEL waiting: close");
 	m = dropped(1);
