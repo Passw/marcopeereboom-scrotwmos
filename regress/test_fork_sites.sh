@@ -57,6 +57,7 @@ lib/libsession/session.c|session_launch|1|child_exec|close_all_but|
 lib/libsession/privsep.c|privsep_init|1|-|-|the compositor: holds the seat's files by design
 lib/libsession/privsep.c|monitor_points_fork|1|monitor_points_fork|closefrom|
 lib/libsession/privsep.c|monitor_place_fork|1|monitor_place_fork|closefrom|
+lib/libsession/privsep.c|monitor_anchor_fork|1|monitor_anchor_fork|closefrom|
 lib/libsession/privsep.c|monitor_rewrap_fork|1|monitor_rewrap_fork|closefrom|
 lib/libsession/backup_vm.c|start|1|start|closefrom|"
 
