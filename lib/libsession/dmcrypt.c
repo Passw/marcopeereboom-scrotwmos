@@ -42,6 +42,7 @@
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>		/* PATH_MAX */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -608,19 +609,36 @@ dmcrypt_resume(const char *name)
 	return (dmcrypt_suspend_flags(name, 0));
 }
 
+#define DMCRYPT_XFS_SYS	"/sys/fs/xfs/"
+
 int
 dmcrypt_mounted(const char *node)
 {
-	int	fd;
+	struct stat	st;
+	char		sys[DMCRYPT_DEVPATH_MAX], link[PATH_MAX];
+	char		fs[sizeof(DMCRYPT_XFS_SYS) + PATH_MAX];
+	const char	*disk;
+	ssize_t		n;
 
-	if (node[0] == '\0')
+	if (node[0] == '\0' || stat(node, &st) != 0 || !S_ISBLK(st.st_mode))
 		return (-1);
-	/* A mounted file system holds its device exclusively: EBUSY. */
-	if ((fd = open(node, O_RDONLY | O_EXCL | O_CLOEXEC)) >= 0) {
-		(void)close(fd);
-		return (0);
-	}
-	return (errno == EBUSY ? 1 : -1);
+	/*
+	 * Nothing is opened: an O_EXCL open of the node, held even for a
+	 * moment, fails the session's mount of it EBUSY.  XFS names each
+	 * superblock it has in sysfs, /sys/fs/xfs/<disk>, from the mount's
+	 * start to its last umount, in any mount namespace.
+	 */
+	(void)snprintf(sys, sizeof(sys), "/sys/dev/block/%u:%u",
+	    major(st.st_rdev), minor(st.st_rdev));
+	if ((n = readlink(sys, link, sizeof(link) - 1)) <= 0)
+		return (-1);
+	link[n] = '\0';
+	if ((disk = strrchr(link, '/')) == NULL)
+		return (-1);
+	(void)snprintf(fs, sizeof(fs), DMCRYPT_XFS_SYS "%s", disk + 1);
+	if (access(fs, F_OK) == 0)
+		return (1);
+	return (errno == ENOENT ? 0 : -1);
 }
 
 int

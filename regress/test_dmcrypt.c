@@ -28,7 +28,9 @@
  *   (7) an O_RDONLY fd maps read-only: it reads, it is not written,
  *   (8) a suspend holds a write until the resume, and a resume of a device
  *       not suspended is 0 (a home's point, doc/design-timemachine.md);
- *       dmcrypt_suspended says which it is.
+ *       dmcrypt_suspended says which it is,
+ *   (9) the monitor's mounted probe, run without pause, never fails the
+ *       session's mount of the home, and says mounted, then not.
  * All of it needs root + the kernel dm-crypt target, so `make check` (no root)
  * SKIPs; `make check-root` runs it for real under FAIL_ON_SKIP=1.  No cryptsetup
  * anywhere -- same ioctl path the dom0 uses.
@@ -38,6 +40,7 @@
 
 #include <sys/file.h>		/* flock */
 #include <sys/ioctl.h>
+#include <sys/mount.h>
 #include <sys/syscall.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>	/* major, minor */
@@ -89,9 +92,11 @@ ioctl(int fd, unsigned long req, ...)
 #define IMG_SECTORS	8192			/* 4 MiB scratch image */
 #define IMG_BYTES	((size_t)IMG_SECTORS * 512)
 #define PAT_LEN		4096
+#define XFS_IMG_BYTES	(512LL << 20)		/* sparse, mkfs.xfs's floor */
+#define MOUNT_ROUNDS	200
 
 static char	dir[] = "/tmp/dmcrypt-test.XXXXXX";
-static char	img[128], img2[128], node[128];
+static char	img[128], img2[128], img3[128], node[128];
 
 /*
  * dmcrypt_open now takes an already-open, caller-validated O_RDWR fd (the
@@ -214,6 +219,86 @@ test_loop_attach(const char *path, char *dev, size_t devlen)
 	}
 	(void)close(ffd);
 	return (lfd);
+}
+
+static int
+mkfs_xfs(const char *dev)
+{
+	pid_t	pid;
+	int	st, nul;
+
+	if ((pid = fork()) == 0) {
+		if ((nul = open("/dev/null", O_WRONLY)) >= 0) {
+			(void)dup2(nul, 1);
+			(void)dup2(nul, 2);
+		}
+		execlp("mkfs.xfs", "mkfs.xfs", "-q", "-f", dev, (char *)NULL);
+		_exit(127);
+	}
+	if (pid < 0 || waitpid(pid, &st, 0) != pid)
+		return (-1);
+	return (WIFEXITED(st) && WEXITSTATUS(st) == 0 ? 0 : -1);
+}
+
+/*
+ * The session mounts its home while the monitor's tick probes it
+ * (dmcrypt_mounted): a child probes without pause through
+ * MOUNT_ROUNDS mounts and umounts, and each mount goes in at once.
+ * 1 passed, 0 failed, -1 no mkfs.xfs or no XFS here.
+ */
+static int
+mount_under_probe(void)
+{
+	struct dmcrypt	dc;
+	char		mnt[] = "/var/tmp/dmcrypt-mnt.XXXXXX";
+	pid_t		pid = -1;
+	int		fd, i, ok = 0, st;
+
+	(void)snprintf(img3, sizeof(img3), "%s/img3", dir);
+	if ((fd = open(img3, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC,
+	    0600)) < 0)
+		return (0);
+	if (ftruncate(fd, XFS_IMG_BYTES) != 0 || mkdtemp(mnt) == NULL) {
+		(void)close(fd);
+		(void)unlink(img3);
+		return (0);
+	}
+	(void)close(fd);
+	if (dmcrypt_open(open_img_fd(img3), key_a, sizeof(key_a), 0, node,
+	    NULL, &dc) != 0)
+		goto out;
+	if (mkfs_xfs(node) != 0) {
+		ok = -1;
+		goto close;
+	}
+	ok = dmcrypt_mounted(node) == 0;
+	if (ok && (pid = fork()) == 0)
+		for (;;)
+			(void)dmcrypt_mounted(node);
+	for (i = 0; ok && pid > 0 && i < MOUNT_ROUNDS; i++) {
+		if (mount(node, mnt, "xfs", 0, NULL) != 0) {
+			ok = i == 0 && errno == ENODEV ? -1 : 0;
+			if (ok == 0)
+				printf("(round %d: %s) ", i, strerror(errno));
+			break;
+		}
+		ok = dmcrypt_mounted(node) == 1;
+		if (umount(mnt) != 0)
+			ok = 0;
+	}
+	if (pid > 0) {
+		(void)kill(pid, SIGKILL);
+		(void)waitpid(pid, &st, 0);
+	}
+	if (ok == 1)
+		ok = dmcrypt_mounted(node) == 0 && dmcrypt_mounted("") == -1;
+close:
+	(void)umount(mnt);
+	(void)dmcrypt_close(&dc);
+out:
+	(void)rmdir(mnt);
+	(void)unlink(img3);
+	return (ok);
 }
 
 static int
@@ -585,6 +670,18 @@ main(void)
 			FAILM("a write passed the suspend, or not the resume");
 	} else
 		FAILM("open for the suspend test failed");
+
+	TEST("the mounted probe never fails the home's mount");
+	switch (mount_under_probe()) {
+	case 1:
+		PASS();
+		break;
+	case -1:
+		SKIPM("no mkfs.xfs or no XFS on this kernel");
+		break;
+	default:
+		FAILM("a mount failed under the probe, or the probe lied");
+	}
 
 	TEST("a suspend or resume of no mapping is refused");
 	if (dmcrypt_suspend("") == -1 && dmcrypt_resume("") == -1 &&

@@ -4828,10 +4828,6 @@ fail:
 	return (-1);
 }
 
-/* A frozen home's mount, tried again: the point's 60 s bound and 5 s. */
-#define SESSION_HOME_FROZEN_MS		65000
-#define SESSION_HOME_FROZEN_STEP_MS	100
-
 /*
  * Mount the world's home (cfg->home_node) on /home/<name> in the staged
  * root, read-write, nosuid, nodev.  The mount point is resolved beneath the
@@ -4847,7 +4843,7 @@ static int
 mount_home(const struct session_config *cfg, const char *staging)
 {
 	char		hdir[SESSION_PATH_MAX], proc[64];
-	int		rfd, hfd, rv = -1, i;
+	int		rfd, hfd, rv;
 
 	if (cfg->home_node[0] == '\0' ||
 	    session_home_path(cfg, hdir, sizeof(hdir)) != 0)
@@ -4861,24 +4857,12 @@ mount_home(const struct session_config *cfg, const char *staging)
 		return (-1);
 	(void)snprintf(proc, sizeof(proc), "/proc/self/fd/%d", hfd);
 	/*
-	 * A point of the home (doc/design-timemachine.md) suspends its device
-	 * with lockfs, which on a device not yet mounted freezes the block
-	 * device, and the kernel refuses a frozen one's mount (EBUSY) where a
-	 * write would wait.  So the mount waits the point out as a write
-	 * does: tried again each SESSION_HOME_FROZEN_STEP_MS, at most the
-	 * point's own bound and a little.
+	 * No point of the home freezes it before this mount: the monitor
+	 * takes one only of a home mounted (dmcrypt_mounted), and its probe
+	 * holds no open of the device (doc/design-timemachine.md).
 	 */
-	for (i = 0; i < SESSION_HOME_FROZEN_MS / SESSION_HOME_FROZEN_STEP_MS;
-	    i++) {
-		if (mount(cfg->home_node, proc, "xfs", MS_NODEV | MS_NOSUID,
-		    "nouuid") == 0) {
-			rv = 0;
-			break;
-		}
-		if (errno != EBUSY)
-			break;
-		(void)poll(NULL, 0, SESSION_HOME_FROZEN_STEP_MS);
-	}
+	rv = mount(cfg->home_node, proc, "xfs", MS_NODEV | MS_NOSUID,
+	    "nouuid");
 	(void)close(hfd);
 	return (rv);
 }

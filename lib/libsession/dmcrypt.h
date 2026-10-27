@@ -121,8 +121,8 @@ int	dmcrypt_reap(const char *prefix);
 int	dmcrypt_suspend(const char *name);
 int	dmcrypt_resume(const char *name);
 /*
- * The mapping's node held by a mounted file system (in any mount
- * namespace: the mount holds the device exclusively): 1; not: 0; -1.
+ * The mapping's node carries a mounted XFS (in any mount namespace, by
+ * /sys/fs/xfs/<disk>; the node is not opened): 1; not: 0; -1.
  */
 int	dmcrypt_mounted(const char *node);
 /* The mapping still suspended: 1; resumed: 0; no such mapping: -1. */
