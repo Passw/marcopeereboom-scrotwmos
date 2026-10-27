@@ -1047,7 +1047,7 @@ void	keys_manifest_run(const uint8_t *runs, uint32_t i, uint64_t *off,
  */
 struct keys_chunk_walk {
 	const void	*runs;
-	int		 host;		/* runs host-order uint64s: the build's */
+	int		 host;		/* host-order uint64s: the build's */
 	uint32_t	 nruns, shift, i;
 	uint64_t	 c, b, k, last;
 };

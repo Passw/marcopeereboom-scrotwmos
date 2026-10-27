@@ -422,7 +422,8 @@ main(void)
 	fprintf(stderr, "--- test_seccomp ---\n");
 
 	r = run(probe_rules, buf, sizeof(buf));
-	CHECK(strlen(r) == 7, "the filtered child ran every probe and reported");
+	CHECK(strlen(r) == 7,
+	    "the filtered child ran every probe and reported");
 	CHECK(strlen(r) == 7 && r[0] == '1',
 	    "an argument rule lets ioctl through for the request it names");
 	CHECK(strlen(r) == 7 && r[1] == '1',

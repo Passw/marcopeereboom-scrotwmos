@@ -89,7 +89,7 @@ struct work {
 	uint64_t		*runs;		/* off, len pairs */
 	size_t			 nruns, runcap;
 	int			 coarse;	/* the runs at chunk grain */
-	uint8_t			*chunks;	/* the new hashes, one a chunk */
+	uint8_t			*chunks;	/* the new hashes, dense */
 	uint8_t			*touched;	/* a chunk the copy rewrote */
 	/* The new manifest: its plaintext, parsed back, and sealed. */
 	uint8_t			*pt, *sealed;
@@ -550,32 +550,57 @@ range_add(void *arg, uint64_t off, uint64_t len, int data)
 }
 
 /*
- * The runs widened to whole chunks, those that meet merged: the chunks
- * they touch the same, holes inside a chunk read as the zeros they are.
- * Runs a chunk's hole apart number half the chunks at most.
+ * A data run, d to e, kept; once coarse, widened to whole chunks and
+ * merged into the run before when they meet.  0, or -1.
+ */
+static int
+run_push(struct work *w, uint64_t d, uint64_t e)
+{
+	uint64_t	*n, *last;
+
+	if (w->coarse) {
+		d &= ~(w->chunk - 1);
+		e = (e + w->chunk - 1) & ~(w->chunk - 1);
+		if (e > w->size)
+			e = w->size;
+	}
+	if (w->coarse && w->nruns > 0) {
+		last = w->runs + 2 * (w->nruns - 1);
+		if (d <= last[0] + last[1]) {
+			if (e > last[0] + last[1])
+				last[1] = e - last[0];
+			return (0);
+		}
+	}
+	if (w->nruns == w->runcap) {
+		if ((n = reallocarray(w->runs, w->runcap ? w->runcap * 2 :
+		    1024, 2 * sizeof(*n))) == NULL)
+			return (-1);
+		w->runs = n;
+		w->runcap = w->runcap ? w->runcap * 2 : 1024;
+	}
+	w->runs[2 * w->nruns] = d;
+	w->runs[2 * w->nruns + 1] = e - d;
+	w->nruns++;
+	return (0);
+}
+
+/*
+ * The runs at chunk grain from here on, those kept so far too (in place:
+ * a run never moves past where it was): the same chunks touched, a hole
+ * inside a chunk read as the zeros it is.  Runs a chunk's hole apart
+ * number half the chunks at most.
  */
 static void
 runs_coarsen(struct work *w)
 {
-	uint64_t	d, e;
-	size_t		i, n = 0;
+	size_t	i, n = w->nruns;
 
-	for (i = 0; i < w->nruns; i++) {
-		d = w->runs[2 * i] & ~(w->chunk - 1);
-		e = (w->runs[2 * i] + w->runs[2 * i + 1] + w->chunk - 1) &
-		    ~(w->chunk - 1);
-		if (e > w->size)
-			e = w->size;
-		if (n > 0 && d <= w->runs[2 * (n - 1)] + w->runs[2 * n - 1]) {
-			w->runs[2 * n - 1] = e - w->runs[2 * (n - 1)];
-			continue;
-		}
-		w->runs[2 * n] = d;
-		w->runs[2 * n + 1] = e - d;
-		n++;
-	}
-	w->nruns = n;
 	w->coarse = 1;
+	w->nruns = 0;
+	for (i = 0; i < n; i++)
+		(void)run_push(w, w->runs[2 * i], w->runs[2 * i] +
+		    w->runs[2 * i + 1]);
 }
 
 /*
@@ -587,7 +612,6 @@ static int
 data_runs(struct work *w)
 {
 	off_t		d, h = 0;
-	uint64_t	*n;
 	size_t		cap = runs_cap(w);
 	int		fd = w->j->point_fd;
 
@@ -601,21 +625,10 @@ data_runs(struct work *w)
 		}
 		if ((h = lseek(fd, d, SEEK_HOLE)) < 0)
 			return (-1);
-		if (w->nruns == cap && !w->coarse)
+		if (!w->coarse && w->nruns == cap)
 			runs_coarsen(w);
-		if (w->nruns == w->runcap) {
-			if ((n = reallocarray(w->runs, w->runcap ? w->runcap *
-			    2 : 1024, 2 * sizeof(*n))) == NULL)
-				return (-1);
-			w->runs = n;
-			w->runcap = w->runcap ? w->runcap * 2 : 1024;
-		}
-		w->runs[2 * w->nruns] = (uint64_t)d;
-		w->runs[2 * w->nruns + 1] = (uint64_t)(h - d);
-		w->nruns++;
-		if (w->coarse)
-			runs_coarsen(w);
-		if (w->nruns > cap)
+		if (run_push(w, (uint64_t)d, (uint64_t)h) != 0 ||
+		    w->nruns > cap)
 			return (-1);
 	}
 	return (0);
