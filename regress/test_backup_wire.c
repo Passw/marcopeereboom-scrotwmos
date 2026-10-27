@@ -52,6 +52,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #define C1	"c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
@@ -694,6 +695,7 @@ fake(struct backup_vm *vm)
 {
 	static char		pl[4096];
 	struct backup_hdr	h;
+	struct timespec		ts;
 	pid_t			pid;
 	int			sv[2];
 
@@ -709,9 +711,13 @@ fake(struct backup_vm *vm)
 		_exit(0);
 	}
 	(void)close(sv[1]);
-	if (backup_vm_attach(vm, sv[0]) != 0)
+	if (backup_vm_attach(vm, sv[0]) != 0 ||
+	    clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
 		return (-1);
 	vm->ms = WAIT_MS;
+	/* The job's end, as the monitor gives one: none is refused. */
+	vm->by_ms = (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec /
+	    1000000 + 10 * WAIT_MS;
 	return (pid);
 }
 
@@ -1036,10 +1042,48 @@ tree_file(const char *rel, const char *text, mode_t mode)
 	return (close(fd) == 0 && ok ? 0 : -1);
 }
 
+/* This test's binary into the tree at rel, executable. */
+static int
+self_copy(const char *rel)
+{
+	char	p[2 * PATH_MAX], buf[65536];
+	ssize_t	n;
+	int	in, out, ok = 1;
+
+	(void)snprintf(p, sizeof(p), "%s/%s", tree, rel);
+	if ((in = open("/proc/self/exe", O_RDONLY | O_CLOEXEC)) < 0)
+		return (-1);
+	if ((out = open(p, O_CREAT | O_TRUNC | O_WRONLY | O_CLOEXEC,
+	    0700)) < 0) {
+		(void)close(in);
+		return (-1);
+	}
+	while (ok && (n = read(in, buf, sizeof(buf))) > 0)
+		ok = write(out, buf, (size_t)n) == n;
+	ok = ok && n == 0;
+	(void)close(in);
+	return (close(out) == 0 && ok ? 0 : -1);
+}
+
+/* Run as the tree's swm-vmm: where its stdin goes, to its bus (fd 7). */
+static int
+fake_vmm(void)
+{
+	char	p[PATH_MAX];
+	ssize_t	n;
+
+	if ((n = readlink("/proc/self/fd/0", p, sizeof(p) - 1)) < 0)
+		return (1);
+	p[n++] = '\n';
+	return (write(7, p, (size_t)n) == n ? 0 : 1);
+}
+
 /*
  * A tree backup_vm_start_tree takes: a signed index naming a backup blob
  * (any bytes: this swm-vmm boots nothing), the key that signed it, and
- * bin/swm-vmm a script writing where its stdin goes to its bus (fd 7).
+ * bin/swm-vmm this test's own binary, which, run as swm-vmm (fake_vmm),
+ * writes where its stdin goes to its bus (fd 7): start() runs swm-vmm by
+ * its fd, close-on-exec, which a script's interpreter could not open.
  * 0, or -1 (no signify here: SKIP).
  */
 static int
@@ -1069,8 +1113,7 @@ tree_make(const char *scratch)
 		    (char *)"-s", sec, (char *)"-m", idx, (char *)"-x", sig,
 		    NULL };
 
-		if (tree_file("bin/swm-vmm", "#!/bin/sh\n"
-		    "readlink /proc/self/fd/0 >&7\n", 0700) != 0 ||
+		if (self_copy("bin/swm-vmm") != 0 ||
 		    tree_file("build/kernel/blob", "not a kernel", 0600) != 0 ||
 		    tree_file("build/kernel/index", "backup 1 "
 		    "0000000000000000000000000000000000000000000000000000000000000000"
@@ -1167,6 +1210,9 @@ main(int argc, char **argv)
 	char	d[PATH_MAX], b[PATH_MAX];
 
 	(void)argc;
+	(void)snprintf(b, sizeof(b), "%s", argv[0]);
+	if (strcmp(basename(b), "swm-vmm") == 0)
+		return (fake_vmm());
 	(void)signal(SIGPIPE, SIG_IGN);
 	printf("the backup wire's parsers:\n");
 	(void)snprintf(b, sizeof(b), "%s", argv[0]);

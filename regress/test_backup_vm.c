@@ -77,10 +77,24 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 /* Past it the supervisor kills the run and sweeps its rig (e2e.h). */
 #define WATCHDOG_S	1800
+
+/* The job's end, as the monitor gives one (backup_vm refuses none). */
+#define VM_JOB_MS	(10ULL * 60 * 1000)
+
+static void
+vm_end(struct backup_vm *vm)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	vm->by_ms = (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec /
+	    1000000 + VM_JOB_MS;
+}
 
 static void
 check(int ok, const char *what)
@@ -291,6 +305,8 @@ boot(const char *pdisk, const char *pt)
 	rv = backup_vm_start_tree(&vm, tree, pfd, rfd, lfd, err, sizeof(err));
 	if (rv != 0)
 		printf("    %s\n", err);
+	else
+		vm_end(&vm);
 	/* The lease is the open file's: ours go, the VM's hold it. */
 	(void)close(pfd);
 	(void)close(rfd);

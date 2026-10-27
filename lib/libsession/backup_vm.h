@@ -39,15 +39,16 @@
 
 /*
  * ms holds each message whole, out or back (a PROGRESS is one, so each
- * restarts it); by_ms, when not 0, is the job's end on CLOCK_MONOTONIC:
- * past it every call fails, and late says so.
+ * restarts it); by_ms is the job's end on CLOCK_MONOTONIC:
+ * past it every call fails, and late says so; a job with none (0) is
+ * refused before a word to the VM.
  */
 struct backup_vm {
 	pid_t	pid;		/* -1 when not ours to reap */
 	int	bus;		/* dom0's end */
 	int	ms;		/* a message's limit */
 	char	*buf;		/* a reply's payload, BACKUP_PAYLOAD_MAX */
-	uint64_t by_ms;		/* the job's end, 0 none */
+	uint64_t by_ms;		/* the job's end; 0 refused */
 	int	late;		/* by_ms passed */
 	uint32_t beats;		/* PROGRESS heard: test_mon_place's suspend leg */
 };

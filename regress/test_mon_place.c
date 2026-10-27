@@ -264,6 +264,17 @@ rec_for(struct keys_place_rec *r, const char *img)
 	return (0);
 }
 
+/* A VM's job given an end, as the monitor's (backup_vm refuses none). */
+static void
+vm_end(struct backup_vm *vm)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	vm->by_ms = (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec /
+	    1000000 + TM_PLACE_BASE_MS;
+}
+
 /*
  * A network target's VM (img NULL): its NIC a tap on the test's bridge,
  * tap1 or tap (netplace.h); a USB place's: img its disk.  0, -1.
@@ -295,6 +306,8 @@ vm_up(struct backup_vm *vm, const char *img, int pfd, const char *tap)
 	(void)close(lfd);
 	if (rc != 0)
 		printf("    %s\n", err);
+	else
+		vm_end(vm);
 	return (rc);
 }
 
@@ -749,6 +762,8 @@ hdr_opens(const char *img, const char *name, const char *pass, uint64_t gen)
 		return (0);
 	ok = backup_vm_start_tree(&vm, tree, dfd, -1, lfd, err,
 	    sizeof(err)) == 0;
+	if (ok)
+		vm_end(&vm);
 	(void)close(dfd);
 	(void)close(lfd);
 	ok = ok && backup_vm_mount_usb(&vm, uuid, "", &r, got) == BACKUP_OK &&
@@ -777,6 +792,8 @@ hdr_put(const char *img, const char *name, const uint8_t *h)
 		return (0);
 	ok = backup_vm_start_tree(&vm, tree, dfd, -1, lfd, err,
 	    sizeof(err)) == 0;
+	if (ok)
+		vm_end(&vm);
 	(void)close(dfd);
 	(void)close(lfd);
 	ok = ok && backup_vm_mount_usb(&vm, uuid, "", &r, got) == BACKUP_OK &&
