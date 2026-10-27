@@ -19,8 +19,7 @@
  * (doc/design-timemachine-place.md, "The backup VM"): devtmpfs and sysfs
  * mounted, the bus opened, dom0's commands (vmm/backup_wire.h) served
  * one at a time, the power off at DONE or when the bus is gone.  The bus
- * is the lowest-numbered virtio console port, as swm-scrub finds its own
- * (bin/swm-scrub/main.c, port_open).
+ * is the lowest-numbered virtio console port (lib/libbus/bus_port.h).
  *
  * The disks are swm-vmm's: the place's (-b) read-write, a USB disk; the
  * point (-r) read-only, told apart by sysfs's ro.  A USB place is the
@@ -54,9 +53,10 @@
 #include <arpa/inet.h>
 #include <linux/openat2.h>
 
+#include "lib/libbus/bus_port.h"
+
 #include "place.h"
 
-#define PORT_TRIES	50
 #define PACE_MS		100
 #define DISK_TRIES	50
 #define PLACE_MNT	"/place"
@@ -71,42 +71,6 @@ static int	netpub;		/* NFS and SMB: no RENAME_NOREPLACE there */
 /* The copies at MOUNT, and those published since: any other is a writer's. */
 static char	*known;
 static size_t	 nknown, known_max;
-
-static int
-port_open(void)
-{
-	char		 buf[4096], path[300];
-	struct dirent64	*e;
-	unsigned int	 dev, port, bdev, bport;
-	char		 tail;
-	ssize_t		 n, i;
-	int		 d, t, fd = -1;
-
-	for (t = 0; fd < 0 && t < PORT_TRIES; t++) {
-		if (t > 0)
-			(void)poll(NULL, 0, PACE_MS);
-		if ((d = open("/dev", O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
-			continue;
-		path[0] = '\0';
-		bdev = bport = UINT_MAX;
-		while ((n = getdents64(d, buf, sizeof(buf))) > 0)
-			for (i = 0; i < n; i += e->d_reclen) {
-				e = (struct dirent64 *)(void *)(buf + i);
-				if (sscanf(e->d_name, "vport%up%u%c", &dev,
-				    &port, &tail) == 2 && (dev < bdev ||
-				    (dev == bdev && port < bport)) &&
-				    snprintf(path, sizeof(path), "/dev/%s",
-				    e->d_name) < (int)sizeof(path)) {
-					bdev = dev;
-					bport = port;
-				}
-			}
-		(void)close(d);
-		if (path[0] != '\0')
-			fd = open(path, O_RDWR | O_CLOEXEC);
-	}
-	return (fd);
-}
 
 static int
 read_full(int fd, void *buf, size_t len)
@@ -801,7 +765,8 @@ main(void)
 	    mount("sysfs", "/sys", "sysfs", MS_NOSUID | MS_NODEV | MS_NOEXEC,
 	    NULL) != 0)
 		warn("sysfs");
-	else if ((port_fd = port_open()) >= 0) {
+	else if ((port_fd = bus_port_open("/dev", BUS_PORT_TRIES,
+	    BUS_PORT_PACE_MS)) >= 0) {
 		place_tick = progress;
 		serve();
 		(void)fsync(port_fd);
