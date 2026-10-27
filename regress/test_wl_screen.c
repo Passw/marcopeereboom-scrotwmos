@@ -185,6 +185,7 @@ static struct wlr_drm_format_set fo_formats;
 static uint64_t			 fo_refuse[2] = { DRM_FORMAT_MOD_INVALID,
     DRM_FORMAT_MOD_INVALID };	/* modifiers its test fails */
 static int			 fo_tests, fo_commits, fo_waited;
+static int			 fo_bare;	/* commits with no buffer */
 static struct wlr_buffer	*fo_committed, *fo_shown;
 
 static int
@@ -214,8 +215,10 @@ fo_commit(struct wlr_output *o, const struct wlr_output_state *st)
 	(void)o;
 	if (fo_refused(st))
 		return (false);
-	if (!(st->committed & WLR_OUTPUT_STATE_BUFFER) || st->buffer == NULL)
+	if (!(st->committed & WLR_OUTPUT_STATE_BUFFER) || st->buffer == NULL) {
+		fo_bare++;
 		return (true);
+	}
 	fo_commits++;
 	/* The wait: a point of dom0's own, signaled before the commit. */
 	if (st->wait_timeline != NULL &&
@@ -939,6 +942,22 @@ test_frames(void)
 	check(has(t, n, BUS_MSG_BUF_RELEASE) == 1 &&
 	    last.u.buf_release.serial[0] == s1,
 	    "the buffer the flip left is released");
+
+	/*
+	 * The cursor moved, no new frame: the output committed with no
+	 * buffer, its plane moved, the frame kept; idle, nothing at all.
+	 */
+	fo_bare = 0;
+	screen_flip(&fo, false);
+	check(fo_bare == 0 && fo_commits == 2,
+	    "no new frame, nothing wanted: no commit");
+	wlr_output_update_needs_frame(&fo);
+	screen_flip(&fo, false);
+	check(fo_bare == 1 && fo_commits == 2 &&
+	    buf_ino(fo_committed) == fd_ino(k2) && screen_shows(&fo),
+	    "the cursor moved, no new frame: a commit with no buffer, "
+	    "the screen's frame kept on");
+	fo_flip();	/* that commit's flip, as DRM sends one */
 
 	/* dom0's frame up: no SCENE; down: the last frame again. */
 	dom0_up = 1;

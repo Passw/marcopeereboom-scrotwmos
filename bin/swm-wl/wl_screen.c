@@ -832,6 +832,19 @@ failed:
  * frames not ended, dom0's frame not up there, no flip pending.  again:
  * the scene drew the output since, so the shown one goes again.
  */
+/* The output committed with nothing new on it: its cursor plane, moved. */
+static void
+out_commit_bare(struct screen_out *so)
+{
+	struct wlr_output_state	st;
+
+	wlr_output_state_init(&st);
+	if (!wlr_output_commit_state(so->o, &st))
+		warnx("screen: output %s: a commit of the cursor alone "
+		    "failed", so->o->name);
+	wlr_output_state_finish(&st);
+}
+
 static void
 out_flip(struct screen_out *so, int again)
 {
@@ -852,8 +865,17 @@ out_flip(struct screen_out *so, int again)
 	}
 	/* The given buffer stays on till the screen's next frame. */
 	fb = so->latched != NULL ? so->latched : again ? so->shown : NULL;
-	if (fb == NULL)
+	/*
+	 * No new frame, but the output wants one: the cursor moved, and
+	 * its plane moves only at a commit.  One with no buffer keeps the
+	 * screen's frame on and moves it; else the pointer would move
+	 * only when the screen drew.
+	 */
+	if (fb == NULL) {
+		if (so->o->needs_frame)
+			out_commit_bare(so);
 		return;
+	}
 	if (out_commit(so, &fb->d.base, 0) != 0) {
 		/* Not shown, not tried again: the last flip stays. */
 		if (so->latched == fb)
