@@ -16,33 +16,57 @@
 
 /*
  * test_panel_gate -- the keyboard an asked act takes (bin/swm-wl/wl_gate.h;
- * doc/design-timemachine.md, "Turning points on and off"): F2's end and
- * F11's points and place act only on a real keyboard's key, on a panel a
- * real keyboard opened and drew.  Every other row of the table acts on
- * nothing.
+ * doc/design-timemachine.md, "Turning points on and off", decision 14):
+ * F2's end and F11's "on" act only on a real keyboard's key, F11's off,
+ * Delete and place only on a kept keyboard's, on a panel a real keyboard
+ * opened and drew.  Every other row of the table acts on nothing.
  */
 
 #include "bin/swm-wl/wl_gate.h"
 #include "regress/tally.h"
 
+#define NACTS	5
+
 int
 main(void)
 {
-	static const char *const	what[] = {
-		"a program's key, a program's panel, not drawn",
-		"a program's key, a program's panel, drawn",
-		"a program's key, a real keyboard's panel, not drawn",
-		"a program's key, a real keyboard's panel, drawn",
-		"a real key, a program's panel, not drawn",
-		"a real key, a program's panel, drawn",
-		"a real key, a real keyboard's panel, not drawn",
-		"a real key, a real keyboard's panel, drawn",
+	static const struct {
+		const char	*name;
+		int		 mode;	/* HELPER_TM_*; 0 F2's end */
+		bool		 kept;	/* it takes a kept keyboard */
+	} act[NACTS] = {
+		{ "F2's end of a session", 0, false },
+		{ "F11's points on", HELPER_TM_ON, false },
+		{ "F11's points off", HELPER_TM_OFF, true },
+		{ "F11's Delete", HELPER_TM_DELETE, true },
+		{ "F11's place made", HELPER_TM_PLACE, true },
 	};
-	int				i;
+	static const char *const	keyname[] = { "a program's key",
+					    "a keyboard plugged in after boot's key",
+					    "a kept keyboard's key" };
+	static const enum key_trust	keys[] = { KEY_PROGRAM, KEY_REAL,
+					    KEY_KEPT };
+	enum key_trust			need;
+	bool				opened, drawn, want;
+	int				a, k, i;
 
-	tally_plan(8);
-	for (i = 0; i < 8; i++)
-		tally_check(panel_may_act(i & 4, i & 2, i & 1) == (i == 7),
-		    "%s: %s", what[i], i == 7 ? "acts" : "acts on nothing");
+	tally_plan(NACTS * 3 * 4);
+	for (a = 0; a < NACTS; a++) {
+		need = act[a].mode == 0 ? KEY_REAL :
+		    f11_act_needs((uint32_t)act[a].mode);
+		for (k = 0; k < 3; k++)
+			for (i = 0; i < 4; i++) {
+				opened = (i & 2) != 0;
+				drawn = (i & 1) != 0;
+				want = opened && drawn && (keys[k] == KEY_KEPT ||
+				    (keys[k] == KEY_REAL && !act[a].kept));
+				tally_check(panel_may_act(keys[k], need, opened,
+				    drawn) == want, "%s, %s, %s panel, %s: %s",
+				    act[a].name, keyname[k], opened ?
+				    "a real keyboard's" : "a program's", drawn ?
+				    "drawn" : "not drawn", want ? "acts" :
+				    "acts on nothing");
+			}
+	}
 	return (tally_done());
 }

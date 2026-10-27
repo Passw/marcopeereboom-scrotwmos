@@ -20,6 +20,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "lib/libswm/swm_internal.h"
+#include "bin/swm-wl/wl_gate.h"
 
 #include <getopt.h>
 #include <signal.h>
@@ -229,6 +230,7 @@ struct wl_keyboard {
 	struct wl_listener	key;
 	struct wl_listener	destroy;
 	uint8_t			pressed[KEY_BITSET_SIZE];	/* this one's */
+	enum key_trust		trust;		/* taken as it was added */
 };
 
 /* --- Cast macros --------------------------------------------------------- */
@@ -416,7 +418,7 @@ bool	dom0_owns_input(void);
  * (never closes it: Esc does), panel_key has every key press while one is
  * open, and panel_refresh follows the lock and the layout.  An open panel
  * is the dom0's input (dom0_owns_input).  real: a real keyboard, not a
- * program's virtual one.
+ * program's virtual one; key: the trust of the keyboard that pressed it.
  */
 void	panel_setup(struct wlr_scene_tree *);
 void	panel_cleanup(void);
@@ -424,7 +426,7 @@ bool	panel_shown(void);
 bool	panel_on(struct wlr_output *);
 void	panel_toggle(int n, bool real);
 void	panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
-	    bool real);
+	    enum key_trust key);
 void	panel_refresh(void);
 
 /*

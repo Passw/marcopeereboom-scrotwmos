@@ -5521,7 +5521,7 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 	 */
 	if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED &&
 	    mods == (SWM_MOD_CONTROL | SWM_MOD_1 | SWM_MOD_SHIFT) &&
-	    wlr_input_device_get_virtual_keyboard(&kb->base) == NULL) {
+	    wlkb->trust != KEY_PROGRAM) {
 		const xkb_keysym_t	*base;
 
 		if (xkb_keymap_key_get_syms_by_level(kb->keymap,
@@ -5570,9 +5570,7 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 		 */
 		if (bp != NULL && bp->action == FN_PANEL_N) {
 			key_set_pressed(wlkb, event->keycode, true);
-			panel_toggle(bp->num,
-			    wlr_input_device_get_virtual_keyboard(&kb->base) ==
-			    NULL);
+			panel_toggle(bp->num, wlkb->trust != KEY_PROGRAM);
 			return;
 		}
 		/*
@@ -5618,9 +5616,7 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 				n = 0;	/* non-printable / oversized */
 			panel_key(xkb_state_key_get_one_sym(kb->xkb_state,
 			    event->keycode + EVDEV_XKB_OFFSET), utf8,
-			    (size_t)n,
-			    wlr_input_device_get_virtual_keyboard(&kb->base) ==
-			    NULL);
+			    (size_t)n, wlkb->trust);
 			explicit_bzero(utf8, sizeof(utf8));
 		}
 		key_set_pressed(wlkb, event->keycode, true);
@@ -5666,7 +5662,7 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 	if (guru_has_keyboard()) {
 		/* A real keyboard only: no client's virtual one. */
 		if (!key_is_pressed(wlkb, event->keycode) &&
-		    wlr_input_device_get_virtual_keyboard(&kb->base) == NULL)
+		    wlkb->trust != KEY_PROGRAM)
 			guru_key(xkb_state_key_get_one_sym(kb->xkb_state,
 			    event->keycode + EVDEV_XKB_OFFSET));
 		key_set_pressed(wlkb, event->keycode, true);
@@ -6387,7 +6383,7 @@ seat_request_cursor_handler(struct wl_listener *listener, void *data)
 /* --- Input device events ------------------------------------------------- */
 
 static void
-new_keyboard(struct wlr_input_device *device)
+new_keyboard(struct wlr_input_device *device, enum key_trust trust)
 {
 	struct wl_keyboard	*wlkb;
 	struct wlr_keyboard	*kb;
@@ -6401,6 +6397,7 @@ new_keyboard(struct wlr_input_device *device)
 
 	kb = wlr_keyboard_from_input_device(device);
 	wlkb->wlr_keyboard = kb;
+	wlkb->trust = trust;
 
 	/* Set up the XKB keymap.  Prefer a precompiled keymap: the dom0 UKI
 	 * ships only the layout chosen at install, compiled once into
@@ -6653,7 +6650,7 @@ new_input_handler(struct wl_listener *listener, void *data)
 #endif
 	struct wlr_input_device	*device = data;
 	const char		*sys = NULL;
-	bool			 refused;
+	bool			 kept, refused;
 
 	(void)listener;
 
@@ -6673,16 +6670,20 @@ new_input_handler(struct wl_listener *listener, void *data)
 	 * Appliance: the monitor says.  In the boot, its
 	 * debounce, every device is taken and stamped, for a wake; after it,
 	 * a device that appears is the BadUSB vector unless its stamp is kept
-	 * (#open-wake-1): one taken at boot, back after a wake.  Refused, it
-	 * is not wired to the seat or cursor, so its events reach nothing --
-	 * unless the operator opted back in with allow_hotplug.  Only the
-	 * PID-1 appliance; a normal session is unaffected.
+	 * by dom0: one taken at boot, back after a wake, or accepted in
+	 * F7.  Refused, it is not wired to the seat or cursor, so its events
+	 * reach nothing -- unless the operator opted back in with
+	 * allow_hotplug, which lets it in but does not keep it: a keyboard
+	 * not kept cannot do F11's acts that lose history or write a disk
+	 * (wl_gate.h).  Only the PID-1 appliance; a normal session is
+	 * unaffected, and keeps no keyboard.
 	 */
 #ifdef SWM_DOM0
-	refused = swm_is_pid1 && !allow_hotplug && (sys == NULL ||
-	    privsep_device(sys, HELPER_DEVICE_CHECK, 0) != 0);
+	kept = swm_is_pid1 && sys != NULL &&
+	    privsep_device(sys, HELPER_DEVICE_CHECK, 0) == 0;
+	refused = swm_is_pid1 && !allow_hotplug && !kept;
 #else
-	refused = false;
+	kept = refused = false;
 #endif
 	input_rec_add(device, sys, refused);
 	if (refused) {
@@ -6693,7 +6694,7 @@ new_input_handler(struct wl_listener *listener, void *data)
 
 	switch (device->type) {
 	case WLR_INPUT_DEVICE_KEYBOARD:
-		new_keyboard(device);
+		new_keyboard(device, kept ? KEY_KEPT : KEY_REAL);
 		break;
 	case WLR_INPUT_DEVICE_POINTER:
 		wlr_cursor_attach_input_device(cursor, device);
@@ -6736,7 +6737,7 @@ new_virtual_keyboard_handler(struct wl_listener *listener, void *data)
 	struct wlr_virtual_keyboard_v1	*vkb = data;
 
 	(void)listener;
-	new_keyboard(&vkb->keyboard.base);
+	new_keyboard(&vkb->keyboard.base, KEY_PROGRAM);
 }
 
 /* The virtual pointers are the manager's own list: pointer_is_virtual. */

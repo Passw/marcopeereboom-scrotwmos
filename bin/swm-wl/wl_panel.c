@@ -4130,29 +4130,50 @@ f11_line(char *raw, size_t len, int idx)
 }
 
 /*
+ * Whether F11 refuses key to ask or do mode (f11_act_needs).  A keyboard
+ * refused only for not being kept is told why on the first line.
+ */
+static bool
+f11_refuses(uint32_t mode, enum key_trust key)
+{
+	if (panel_may_act(key, f11_act_needs(mode), panel_real, panel_drawn))
+		return (false);
+	if (key != KEY_PROGRAM && panel_may_act(KEY_KEPT, f11_act_needs(mode),
+	    panel_real, panel_drawn)) {
+		(void)snprintf(f11_msg, sizeof(f11_msg), "This keyboard "
+		    "cannot do that: it was not there at boot or accepted in "
+		    "F7");
+		warnx("panel 11: %s", f11_msg);
+	} else
+		warnx("panel 11: a client's keyboard cannot ask");
+	return (true);
+}
+
+/*
  * A key on F11: Up and Down move through the points; Enter asks to turn
  * them on or off, Delete to delete them; y acts, any other key keeps
- * them.  Asking and acting take a real keyboard on an F11 a real
- * keyboard opened and drew, as F2's.
+ * them.  Asking and acting take, on an F11 a real keyboard opened and
+ * drew, as F2's, a real keyboard for "on" and a kept one for the rest.
  */
 static void
-f11_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len, bool real)
+f11_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
+    enum key_trust key)
 {
 	char		err[HELPER_ERR_MAX + 1];
 	uint32_t	mode;
 
-	if (panel_real && !real) {
+	if (panel_real && key == KEY_PROGRAM) {
 		warnx("panel 11: a client's keyboard cannot use F11");
 		return;
 	}
-	/* The password for a place: a real keyboard's, never shown. */
+	/* The password for a place: a kept keyboard's, never shown. */
 	if (f11_ask == HELPER_TM_PLACE) {
-		if (!real) {
+		if (f11_refuses(HELPER_TM_PLACE, key)) {
 			f11_pass_clear();
 			f11_ask = 0;
 		} else if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) {
 			f11_ask = 0;
-			if (!panel_drawn || f11_plen == 0) {
+			if (f11_plen == 0) {
 				f11_pass_clear();
 				panel_draw();
 				return;
@@ -4191,8 +4212,7 @@ f11_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len, bool real)
 	if (f11_ask != 0) {
 		mode = f11_ask;
 		f11_ask = 0;
-		if (sym != XKB_KEY_y || !panel_may_act(real, panel_real,
-		    panel_drawn)) {
+		if (sym != XKB_KEY_y || f11_refuses(mode, key)) {
 			warnx("panel 11: kept as it is");
 			panel_draw();
 			return;
@@ -4228,9 +4248,8 @@ f11_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len, bool real)
 			f11_dsel++;
 		else if ((sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) &&
 		    f11_dsel < (int)f11.ndisks) {
-			if (!panel_may_act(real, panel_real, panel_drawn)) {
-				warnx("panel 11: a client's keyboard cannot "
-				    "ask");
+			if (f11_refuses(HELPER_TM_PLACE, key)) {
+				panel_draw();
 				return;
 			}
 			f11_dev = f11.disks[f11_dsel].dev;
@@ -4255,17 +4274,19 @@ f11_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len, bool real)
 	case XKB_KEY_KP_Enter:
 	case XKB_KEY_Delete:
 	case XKB_KEY_KP_Delete:
-		if (!panel_may_act(real, panel_real, panel_drawn)) {
-			warnx("panel 11: a client's keyboard cannot ask");
-			return;
-		}
 		if (sym == XKB_KEY_Delete || sym == XKB_KEY_KP_Delete) {
 			if (f11.npoints == 0)
 				return;
-			f11_ask = HELPER_TM_DELETE;
-			f11_count = f11.npoints;
+			mode = HELPER_TM_DELETE;
 		} else
-			f11_ask = f11.on ? HELPER_TM_OFF : HELPER_TM_ON;
+			mode = f11.on ? HELPER_TM_OFF : HELPER_TM_ON;
+		if (f11_refuses(mode, key)) {
+			panel_draw();
+			return;
+		}
+		f11_ask = mode;
+		if (mode == HELPER_TM_DELETE)
+			f11_count = f11.npoints;
 		warnx("panel 11: asking");
 		break;
 	default:
@@ -4810,10 +4831,10 @@ f2_arm(bool on)
  * key a person presses for "done".
  */
 static void
-f2_key(xkb_keysym_t sym, bool real)
+f2_key(xkb_keysym_t sym, enum key_trust key)
 {
 	/* On an F2 a real keyboard opened, no client moves the selection. */
-	if (panel_real && !real) {
+	if (panel_real && key == KEY_PROGRAM) {
 		warnx("panel 2: a client's keyboard cannot move the "
 		    "selection");
 		return;
@@ -4824,8 +4845,8 @@ f2_key(xkb_keysym_t sym, bool real)
 	 * a drawn F2 a real keyboard opened.
 	 */
 	if (f2_ask[0] != '\0') {
-		if (sym == XKB_KEY_y && panel_may_act(real, panel_real,
-		    panel_drawn)) {
+		if (sym == XKB_KEY_y && panel_may_act(key, KEY_REAL,
+		    panel_real, panel_drawn)) {
 			warnx("panel 2: ending session %s", f2_ask);
 			(void)session_bus_end(f2_ask);
 			f2_ask[0] = '\0';
@@ -4869,7 +4890,7 @@ f2_key(xkb_keysym_t sym, bool real)
 		break;
 	case XKB_KEY_Delete:
 	case XKB_KEY_KP_Delete:
-		if (!real || !panel_real) {
+		if (key == KEY_PROGRAM || !panel_real) {
 			warnx("panel 2: a client's keyboard cannot end a "
 			    "session");
 			return;
@@ -5323,8 +5344,11 @@ panel_toggle(int n, bool real)
  * nobody could read.
  */
 void
-panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len, bool real)
+panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
+    enum key_trust key)
 {
+	bool	real = key != KEY_PROGRAM;
+
 	if (sym == XKB_KEY_Escape) {
 		if (panel_real && !real) {
 			warnx("panel %d: a client's Esc cannot close a panel a "
@@ -5371,7 +5395,7 @@ panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len, bool real)
 		return;
 	}
 	if (panel_open == 2) {
-		f2_key(sym, real);
+		f2_key(sym, key);
 		return;
 	}
 	if (panel_open == 6) {
@@ -5395,7 +5419,7 @@ panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len, bool real)
 		return;
 	}
 	if (panel_open == 11) {
-		f11_key(sym, utf8, utf8_len, real);
+		f11_key(sym, utf8, utf8_len, key);
 		return;
 	}
 	if (panel_open == 10)
