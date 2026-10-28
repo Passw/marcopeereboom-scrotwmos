@@ -15,7 +15,7 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 
-# The Time Machine suites' skips are the tally's (regress/tally.h), from
+# Time travel suites' skips are the tally's (regress/tally.h), from
 # outside: each root suite, run as this user, skips whole -- it passes,
 # FAIL_ON_SKIP=1 fails it, FAIL_ON_SKIP= (empty) does not; a suite whose
 # clones need reflink, run where there is none (a tmpfs copy), counts
@@ -30,7 +30,7 @@ ROOTS="test_mon_place test_backup_vm test_place_tool test_points_root
 PLAN=14
 . "$T"
 
-echo "=== the Time Machine suites' skips ==="
+echo "=== time travel suites' skips ==="
 [ "$(id -u)" = 0 ] && skip "as root the root suites run, not skip"
 
 # run <suite path> <FAIL_ON_SKIP: unset, or its value> [args]: OUT, RC.

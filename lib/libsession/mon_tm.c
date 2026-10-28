@@ -14,7 +14,7 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 
-/* mon_tm -- the Time Machine's decisions (mon_tm.h). */
+/* mon_tm -- time travel's decisions (mon_tm.h). */
 
 #include "lib/libsession/mon_tm.h"
 #include "lib/libsession/session.h"	/* SESSION_REACH_* */

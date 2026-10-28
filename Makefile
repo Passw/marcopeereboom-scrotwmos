@@ -634,7 +634,7 @@ check-backup-vm: libcompat libsession libkeys vmm swm-backup swmtool
 	$(MAKE) $(call KDONE,backup)
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-backup-vm
 
-# The Time Machine over 92 simulated days (regress/test_months.c): some
+# Time travel over 92 simulated days (regress/test_months.c): some
 # six hours unpaced, so not in check-all; a test box's nightly, named in
 # doc/testing.md.
 check-months: libcompat libsession libkeys vmm swm-backup swmtool

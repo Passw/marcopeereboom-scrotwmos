@@ -15,7 +15,7 @@
  */
 
 /*
- * wl_f11.h -- F11, the Time Machine's panel (doc/design-timemachine.md,
+ * wl_f11.h -- F11, the time travel panel (doc/design-timemachine.md,
  * "The screen"): its state, its lines and its keys, with no compositor in
  * them.  wl_panel.c draws the lines, asks the monitor and gates the keys.
  */

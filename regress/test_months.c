@@ -15,7 +15,7 @@
  */
 
 /*
- * test_months -- the Time Machine over months, end to end, on a clock of
+ * test_months -- time travel over months, end to end, on a clock of
  * its own (make check-months; doc/design-timemachine.md,
  * doc/design-timemachine-place.md).  A step is an hour: a home is worked
  * in (files made, changed, renamed and removed by a seeded generator, an
@@ -1610,7 +1610,7 @@ suite(int argc, char **argv)
 	int		 days = 92, step_s = 0, k, fd, st, bads, nout;
 	pid_t		 pid;
 
-	printf("the Time Machine over months, for real:\n");
+	printf("time travel over months, for real:\n");
 	tally_unplanned();
 	if (argc != 2) {
 		fprintf(stderr, "usage: test_months tree\n");

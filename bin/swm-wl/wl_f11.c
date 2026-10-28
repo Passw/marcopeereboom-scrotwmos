@@ -15,7 +15,7 @@
  */
 
 /*
- * wl_f11.c -- F11, the Time Machine's panel (doc/design-timemachine.md,
+ * wl_f11.c -- F11, the time travel panel (doc/design-timemachine.md,
  * "The screen").  The body's lines keep their rows in every state: line
  * 1 where the user is, 3 to 5 the fields, 7 the answer, 9 the list's
  * header, the list from F11_LIST; a question is a box over the list's

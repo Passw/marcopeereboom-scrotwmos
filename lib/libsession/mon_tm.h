@@ -18,7 +18,7 @@
 #define _MON_TM_H_
 
 /*
- * mon_tm -- the Time Machine's decisions, the monitor's (privsep.c) and
+ * mon_tm -- time travel's decisions, the monitor's (privsep.c) and
  * its long test's (regress/test_months.c), so the test runs the code the
  * box runs: which point an hour takes and which points go; how a place
  * job marks the record before it starts; how its result merges into the

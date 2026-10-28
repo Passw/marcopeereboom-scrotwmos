@@ -24,7 +24,7 @@
  * take the user's panel away and leave its own fake showing.  Under the
  * lock only F10 opens, above the lock, and the lock keeps its seat.
  * Built: F1 help, F2 top, F3 log, F4 alerts, F5 network, F6 disks, F7
- * devices, F8 machine, F9 iommu, F10 power, F11 the Time Machine
+ * devices, F8 machine, F9 iommu, F10 power, F11 time travel
  * (wl_f11.c), F12 settings.  And one with no Fn key: MOD+Shift+W, the
  * iconified windows.
  * Its words are ours but the world's, the sessions', the disks' and the
@@ -3751,7 +3751,7 @@ f1_key(xkb_keysym_t sym, bool real)
 }
 
 /*
- * F11 the Time Machine (bin/swm-wl/wl_f11.c): asked on open and each
+ * F11 time travel (bin/swm-wl/wl_f11.c): asked on open and each
  * second, as F6.  Asking and acting take, on an F11 a real keyboard opened
  * and drew, as F2's, a real keyboard for "on" and a kept one for the
  * rest (f11_act_needs).

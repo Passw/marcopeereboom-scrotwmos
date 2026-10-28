@@ -15,7 +15,7 @@
  */
 
 /*
- * test_mon_tm -- the Time Machine's decisions (lib/libsession/mon_tm.c),
+ * test_mon_tm -- time travel's decisions (lib/libsession/mon_tm.c),
  * the monitor's own: the place's round (which job next, on which disk,
  * what a job's end leaves), the record's mark and merge, the scrub's day,
  * the hour's points plan.  No I/O, no root.
@@ -796,7 +796,7 @@ sweep_tests(void)
 int
 main(void)
 {
-	printf("the Time Machine's decisions:\n");
+	printf("time travel's decisions:\n");
 	round_tests();
 	begin_tests();
 	merge_tests();

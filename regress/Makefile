@@ -416,7 +416,7 @@ $(B)/test_mon_place_wire: test_mon_place_wire.c ../bin/swm-backup/place.c ../bin
 		../bin/swm-backup/place.c \
 		-L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 
-# The Time Machine over months on a clock of its own (make check-months).
+# Time travel over months on a clock of its own (make check-months).
 $(B)/test_months: test_months.c ../lib/libdigest/sha256.c $(RO)/e2e.o $(RO)/tally.o $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_months.c \
 		../lib/libdigest/sha256.c $(RO)/e2e.o $(RO)/tally.o -L$(BUILDDIR)/lib/libsession -lsession \
@@ -1793,7 +1793,7 @@ $(OK)/test_tally: test_tally.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo ""
 	@touch $@
 
-# The Time Machine suites' skips, the tally's: run as this user, and on
+# Time travel suites' skips, the tally's: run as this user, and on
 # a tmpfs where there is no reflink.
 $(OK)/test_tm_skips: test_tm_skips.sh tally.sh $(B)/test_mon_place $(B)/test_backup_vm $(B)/test_place_tool $(B)/test_points_root $(B)/test_months $(B)/test_backup_place | $(OK)
 	@echo "=== Running test_tm_skips ==="
