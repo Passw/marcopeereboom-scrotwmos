@@ -3429,7 +3429,7 @@ add_kernels_on(struct add_in *in, const uint8_t *master)
 	}
 	if ((in->kr.fd = openat(in->sfd, label, O_RDWR | O_NOFOLLOW |
 	    O_CLOEXEC)) < 0 && errno == ENOENT) {
-		printf("update: the world's kernel store, made\n");
+		phase(1, "swmtool: create kernel store");
 		if (fstatvfs(in->sfd, &sv) != 0 || provision_image_make(in->sfd,
 		    master, NULL, label, (uint64_t)sv.f_blocks * sv.f_frsize,
 		    NULL) != 0)
@@ -4493,7 +4493,7 @@ add_roots(struct add_in *in, const char *esp, const char *efi)
 	rc = upgrade_mounted(esp, efi, add_on, in) != 0;
 	/* update's VM kernels before its packages: each stands alone. */
 	if (rc == 0 && in->update) {
-		printf("swmtool: the VM kernels\n");
+		phase(1, "swmtool: updating VM kernels");
 		rc = fill_kernels(in->kernels, in->kr.mnt, in->kr.fd) != 0;
 	}
 	for (n = 0; rc == 0 && n < in->nr; n++) {

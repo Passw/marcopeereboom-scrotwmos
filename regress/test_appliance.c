@@ -3875,7 +3875,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	puts_to(pf, "marco banana12\n", 0600);
 	rc = run_log("lu0", NULL, NULL, av);
 	ok = rc == 0 &&
-	    logged("lu0", "swmtool: the VM kernels\n") &&
+	    logged("lu0", "swmtool: updating VM kernels\n") &&
 	    logged("lu0", "swmtool: package update complete\n") &&
 	    !logged_quiet("lu0", "xbps: done") &&
 	    no_mappers() && store_one_time(store) && dev_hash(espdev) == h0 &&
