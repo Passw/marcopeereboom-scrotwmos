@@ -18,7 +18,7 @@
  * libtt -- time travel (doc/design-libtt.md): a home's points, their
  * copies to its backup place.  The host links it and gives it what only
  * the host has (struct tt_host); it calls nothing of the host's but
- * those.  One host per process.
+ * those.  Its state is the caller's struct tt.
  */
 
 #ifndef LIBTT_TT_H
@@ -85,19 +85,26 @@ struct tt_dev {
 
 #define TT_HOMES	32	/* MONITOR_MAX_SESSIONS */
 
-void	tt_init(const struct tt_host *, int points);
-int	tt_home_add(const struct tt_dev *);
-int	tt_home_gone(int slot);
+/*
+ * libtt's state: every home and the box's one job slot; the caller's.
+ * NULL is time travel off (tt_new had no memory): each call does nothing.
+ */
+struct tt;
 
-void	tt_tick(void);
-int	tt_reaped(pid_t, int status);
-void	tt_uevent(const char *buf, size_t len);
-void	tt_unlock(const char *pass);
-void	tt_stop(void);
+struct tt	*tt_new(const struct tt_host *, int points);
+void		 tt_free(struct tt *);
+int		 tt_home_add(struct tt *, const struct tt_dev *);
+int		 tt_home_gone(struct tt *, int slot);
 
-void	tt_place_status(struct helper_disk_place *);
-void	tt_status(struct helper_tm_status *);
-int	tt_set(uint32_t mode, uint32_t count, uint64_t dev, char *pass,
-	    const char **why);
+void		 tt_tick(struct tt *);
+int		 tt_reaped(struct tt *, pid_t, int status);
+void		 tt_uevent(struct tt *, const char *buf, size_t len);
+void		 tt_unlock(struct tt *, const char *pass);
+void		 tt_stop(struct tt *);
+
+void		 tt_place_status(struct tt *, struct helper_disk_place *);
+void		 tt_status(struct tt *, struct helper_tm_status *);
+int		 tt_set(struct tt *, uint32_t mode, uint32_t count, uint64_t dev,
+		    char *pass, const char **why);
 
 #endif /* LIBTT_TT_H */

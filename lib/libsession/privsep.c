@@ -1216,6 +1216,8 @@ tth_vm_reaped(void *arg, int child)
 		tth_vm_end(arg);
 }
 
+static struct tt	*monitor_tt;	/* NULL: time travel off */
+
 /* A session's home, mapped: libtt's to take points of from the next hour. */
 static void
 monitor_tt_home(const struct monitor_session *ms)
@@ -1228,7 +1230,7 @@ monitor_tt_home(const struct monitor_session *ms)
 	d.session = ms->name;
 	d.dc = &ms->dc_home;
 	d.reach = ms->reach;
-	if (tt_home_add(&d) != 0)
+	if (tt_home_add(monitor_tt, &d) != 0)
 		warnx("monitor: points: session %s: its home not taken",
 		    ms->name);
 }
@@ -1341,7 +1343,7 @@ monitor_session_release(struct monitor_session *ms)
 	 * closes the home after the child's reap and the resume, never while
 	 * suspended (tt_home_gone).
 	 */
-	if (ms->have_dc_home && tt_home_gone((int)(ms - msessions)))
+	if (ms->have_dc_home && tt_home_gone(monitor_tt, (int)(ms - msessions)))
 		ms->have_dc_home = 0;
 	if (ms->have_dc_home) {
 		(void)dmcrypt_close(&ms->dc_home);
@@ -3435,7 +3437,7 @@ handle_tm_status(int ctl_fd)
 	static struct helper_tm_status	 out;
 	struct helper_resp		 resp;
 
-	tt_status(&out);
+	tt_status(monitor_tt, &out);
 	memset(&resp, 0, sizeof(resp));
 	resp.magic = HELPER_MAGIC_RESP;
 	resp.pid = -1;
@@ -3475,7 +3477,7 @@ handle_tm_set(int ctl_fd)
 		why = "a request F11 does not make";
 		warnx("monitor: points: F11 refused: %s", why);
 	} else
-		(void)tt_set(b.mode, b.count, b.dev, b.pass, &why);
+		(void)tt_set(monitor_tt, b.mode, b.count, b.dev, b.pass, &why);
 	explicit_bzero(b.pass, sizeof(b.pass));	/* held the password */
 	if (why != NULL) {
 		send_error(ctl_fd, why);
@@ -3572,7 +3574,7 @@ handle_disk_status(int ctl_fd)
 		}
 		out.nimg += s->nimg;
 	}
-	tt_place_status(&out.place);
+	tt_place_status(monitor_tt, &out.place);
 	memset(&resp, 0, sizeof(resp));
 	resp.magic = HELPER_MAGIC_RESP;
 	resp.pid = -1;
@@ -3677,7 +3679,7 @@ reap_sessions(void)
 			monitor_take.pid = -1;	/* its answer's end says */
 			continue;
 		}
-		if (tt_reaped(pid, status))	/* its tick finishes it */
+		if (tt_reaped(monitor_tt, pid, status))	/* its tick finishes it */
 			continue;
 		/* The hand-off's take, probe or hold child. */
 		if (mon_scrub_reaped(&monitor_scrub, pid, status))
@@ -3818,7 +3820,7 @@ kill_all_sessions(void)
 	/* The hand-off's child: killed, no hold after. */
 	mon_scrub_stop(&monitor_scrub);
 	/* Time travel's children: killed, reaped; the records as they were. */
-	tt_stop();
+	tt_stop(monitor_tt);
 
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 		/* Each vmm-gfx with its VMM, reaped here: none is judged. */
@@ -5800,7 +5802,7 @@ handle_screen_verify(int ctl_fd)
 	match = screen_check(body.pass, &throttled, &noverif);
 	/* A new password: the place's header re-wrapped under it. */
 	if (match)
-		tt_unlock(body.pass);
+		tt_unlock(monitor_tt, body.pass);
 	explicit_bzero(&body, sizeof(body));	/* held the password */
 
 	/* The auth outcome only, as sshd logs one: never the attempt. */
@@ -5960,7 +5962,7 @@ uevent_relay_pump(void)
 			    monitor_bat_polled + MONITOR_BAT_EVENT_MS :
 			    monitor_bat_next;
 		/* A disk come or gone: the backup place's (privsep.c). */
-		tt_uevent(buf, (size_t)n);
+		tt_uevent(monitor_tt, buf, (size_t)n);
 		/* A started boot: a USB device's add holds it open. */
 		if (monitor_boot_until != 0 &&
 		    monitor_boot_until != MONITOR_BOOT_WAIT &&
@@ -7891,7 +7893,8 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	/* The hand-off, on the box's held GPUs. */
 	mon_scrub_init(&monitor_scrub, &monitor_scrub_ops, "/sys", "/dev");
 	mon_log_init(&monitor_place_out);
-	tt_init(&monitor_tt_host, privsep_points);
+	if ((monitor_tt = tt_new(&monitor_tt_host, privsep_points)) == NULL)
+		warn("monitor: time travel off");
 	monitor_uplink_open();
 	net_carrier_line_init(&monitor_carrier);
 	monitor_stdout_sock = monitor_saved_stdout >= 0 &&
@@ -7963,7 +7966,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		 */
 		monitor_hang_pass();
 		reap_sessions();
-		tt_tick();		/* a home's points, their copies */
+		tt_tick(monitor_tt);		/* a home's points, their copies */
 		/*
 		 * The alerts: an ALERT_LOST while any are lost (mon_async.h);
 		 * the async end is never polled.
