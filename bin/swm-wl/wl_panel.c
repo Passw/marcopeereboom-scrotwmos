@@ -88,6 +88,9 @@ static struct wl_listener	 panel_output_destroy;
 static int			 panel_open = PANEL_NONE;
 static bool			 panel_real;	/* a real keyboard opened it */
 static bool			 panel_drawn;	/* its words are on the glass */
+#ifdef SWM_DOM0
+static uint64_t			 eye_t0;	/* the end's start, 0: not yet */
+#endif
 /*
  * The body's lines, rows 5 to the grid's g.rows - 3 (PANEL_EDGE rows are
  * not the body's), as panel_draw last drew them: the panels that scroll
@@ -4759,10 +4762,17 @@ panel_shown(void)
 	return (panel_open != PANEL_NONE);
 }
 
-/* A panel is open, drawn over o. */
+/*
+ * A panel is open, drawn over o; or the end is, over every output: the
+ * scene draws it then, never the screen.
+ */
 bool
 panel_on(struct wlr_output *o)
 {
+#ifdef SWM_DOM0
+	if (eye_t0 != 0)
+		return (true);
+#endif
 	return (panel_open != PANEL_NONE && panel_output == o);
 }
 
@@ -5080,7 +5090,7 @@ panel_close(void)
 static struct wl_event_source	*eye_timer;
 static struct wlr_scene_buffer	*eye_sb[EYE_OUTS];
 static int			 eye_n;
-static uint64_t			 eye_t0, eye_flash;	/* 0: not yet */
+static uint64_t			 eye_flash;	/* 0: not yet */
 
 static uint32_t
 eye_c8(float v)
