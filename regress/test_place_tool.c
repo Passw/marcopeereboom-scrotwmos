@@ -448,13 +448,12 @@ make_two(void)
 }
 
 /*
- * One byte of the copy, in its data, changed on the place: the place
- * mounted here, the copy the one file of 32 hex digits in backups.
+ * sh's cmd on the place, mounted here, its backups directory "$0"/backups.
  */
 static int
-spoil(void)
+place_sh(const char *cmd)
 {
-	char	pm[3 * PATH_MAX], cmd[8 * PATH_MAX];
+	char	pm[3 * PATH_MAX];
 	int	ok;
 
 	(void)snprintf(pm, sizeof(pm), "%s/pm", dir);
@@ -462,14 +461,41 @@ spoil(void)
 	    run((const char *[]){ "mount", "-o", "loop", place, pm, NULL },
 	    NULL) != 0)
 		return (-1);
-	(void)snprintf(cmd, sizeof(cmd), "f=$(ls %s/backups | grep -E "
-	    "'^[0-9a-f]{32}$') && printf X | dd of=%s/backups/$f bs=1 "
-	    "seek=%lld conv=notrunc status=none", pm, pm,
-	    (long long)(DMCRYPT_LUKS2_OFFSET_SECTORS * 512LL + 4096));
-	ok = run((const char *[]){ "sh", "-c", cmd, NULL }, NULL) == 0;
+	ok = run((const char *[]){ "sh", "-c", cmd, pm, NULL }, NULL) == 0;
 	ok = run((const char *[]){ "umount", pm, NULL }, NULL) == 0 && ok;
 	(void)rmdir(pm);
 	return (ok ? 0 : -1);
+}
+
+/*
+ * One byte of the copy, in its data, changed on the place: the copy the
+ * one file of 32 hex digits in backups.
+ */
+static int
+spoil(void)
+{
+	char	cmd[PATH_MAX];
+
+	(void)snprintf(cmd, sizeof(cmd), "b=\"$0\"/backups && f=$(ls \"$b\" "
+	    "| grep -E '^[0-9a-f]{32}$') && printf X | dd of=\"$b/$f\" bs=1 "
+	    "seek=%lld conv=notrunc status=none",
+	    (long long)(DMCRYPT_LUKS2_OFFSET_SECTORS * 512LL + 4096));
+	return (place_sh(cmd));
+}
+
+/*
+ * Beside the copy, as a read-only place keeps them with no sweep: an
+ * orphan's data (ORPHAN, no manifest), and a copy whose manifest does not
+ * open (JUNK).
+ */
+#define ORPHAN		"0123456789abcdef0123456789abcdef"
+#define JUNK		"fedcba9876543210fedcba9876543210"
+static int
+orphans(void)
+{
+	return (place_sh("b=\"$0\"/backups && printf data > \"$b\"/" ORPHAN
+	    " && printf data > \"$b\"/" JUNK " && printf junk > \"$b\"/" JUNK
+	    ".m"));
 }
 
 /*
@@ -785,6 +811,12 @@ legs(void)
 		(void)umount(small);
 		(void)rmdir(small);
 	}
+	/* An orphan is no copy: never listed; a junk manifest, damaged. */
+	if (orphans() != 0 || run((const char *[]){ swmtool, "place", "list",
+	    PLACE_T, "--passwords", pf, place, "backups", "marco", NULL },
+	    out) != 0 || !logged(out, HOUR) || logged(out, ORPHAN) ||
+	    !logged(out, JUNK "  damaged"))
+		bad |= 1 << 0;
 	return (bad);
 }
 
@@ -884,7 +916,9 @@ static int
 suite(int argc, char **argv)
 {
 	static const char *const	what[] = {
-		"list: the copy's hour, from the place and the password alone",
+		"list: the copy's hour, from the place and the password alone; "
+		"an orphan's data never listed, a manifest that does not open "
+		"damaged",
 		"open: restored, checked, the home's file at /mnt/marco/place, "
 		"read-only, its file in the store unlinked",
 		"close: unmounted, unmapped, the restored copy gone",

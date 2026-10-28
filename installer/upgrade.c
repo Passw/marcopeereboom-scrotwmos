@@ -4925,7 +4925,8 @@ struct place_copy {
 
 /*
  * name's manifest from the place, opened under p's manifest key: its
- * plaintext into *pt (in the caller's buffer man), m parsed.  0, -1.
+ * plaintext into *pt (in the caller's buffer man), m parsed.  0; 1 the
+ * place has no manifest of name (an orphan's data, or no copy); -1.
  */
 static int
 place_manifest(struct backup_vm *vm, const struct keys_place *p,
@@ -4935,9 +4936,12 @@ place_manifest(struct backup_vm *vm, const struct keys_place *p,
 {
 	char	mn[BACKUP_NAME_MAX];
 	size_t	len;
+	int	rc;
 
 	(void)snprintf(mn, sizeof(mn), "%s.m", name);
-	if (backup_vm_get(vm, mn, man, max, &len) != BACKUP_OK ||
+	if ((rc = backup_vm_get(vm, mn, man, max, &len)) == BACKUP_ENOENT)
+		return (1);
+	if (rc != BACKUP_OK ||
 	    keys_blob_open(p->manifest, name, man, len, pt, ptlen) != 0 ||
 	    keys_manifest_parse(*pt, *ptlen, m, runs, chunks) != 0)
 		return (-1);
@@ -4955,7 +4959,8 @@ place_seq_cmp(const void *a, const void *b)
 /*
  * swmtool place list: the place's copies, newest first by sequence: the
  * hour (place open's word), the local time, the size; one whose manifest
- * does not open, "damaged".  0, or 1 said.
+ * does not open, "damaged".  A data file with no manifest is an orphan,
+ * no copy, and never listed: read-only, no sweep took it.  0, or 1 said.
  */
 static int
 place_list(const char *tree, const struct place_at *at, const char *pass)
@@ -4970,7 +4975,7 @@ place_list(const char *tree, const struct place_at *at, const char *pass)
 	char			 uuid[BACKUP_UUID_TEXT], loc[64], *names = NULL;
 	size_t			 len, i, n = 0, nn, ptlen;
 	time_t			 t;
-	int			 dfd = -1, rc = 1;
+	int			 dfd = -1, h, rc = 1;
 
 	memset(&vm, 0, sizeof(vm));
 	vm.pid = vm.bus = -1;
@@ -4990,8 +4995,10 @@ place_list(const char *tree, const struct place_at *at, const char *pass)
 		if (!backup_copy_name_ok(names + i))
 			continue;
 		(void)snprintf(c[n].name, sizeof(c[n].name), "%s", names + i);
-		if (place_manifest(&vm, &p, c[n].name, man, BACKUP_PAYLOAD_MAX,
-		    &m, &pt, &ptlen, &runs, &chunks) != 0)
+		if ((h = place_manifest(&vm, &p, c[n].name, man,
+		    BACKUP_PAYLOAD_MAX, &m, &pt, &ptlen, &runs, &chunks)) > 0)
+			continue;
+		if (h < 0)
 			c[n].damaged = 1;
 		else {
 			(void)snprintf(c[n].hour, sizeof(c[n].hour), "%s",
