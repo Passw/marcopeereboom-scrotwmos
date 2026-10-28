@@ -542,7 +542,11 @@ fill_kernels(const char *src, const char *mnt, int host)
 	return (kernels_lay(src, mnt, host, pub, publen) != 0);
 }
 
-/* url/name fetched by curl (argv, no shell) to dir/name, at most max. */
+/*
+ * url/name fetched by curl (argv, no shell) to dir/name, at most max;
+ * a redirect followed (a GitHub release download is one): what comes is
+ * checked against the signed index all the same.
+ */
 static int
 fetch_one(const char *url, const char *name, const char *dir, uint64_t max)
 {
@@ -555,7 +559,7 @@ fetch_one(const char *url, const char *name, const char *dir, uint64_t max)
 	}
 	(void)snprintf(m, sizeof(m), "%llu", (unsigned long long)max);
 	{
-		const char *const	av[] = { "curl", "-fsS",
+		const char *const	av[] = { "curl", "-fsSL",
 		    "--max-filesize", m, "-o", p, u, NULL };
 
 		return (run_tool("fetch the VM kernels", av, NULL));

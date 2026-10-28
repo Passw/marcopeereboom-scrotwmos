@@ -118,7 +118,8 @@
  *     a good one (by path or URL, fetched to a temp file removed after)
  *     checked, then root, then the credentials, --force too; not
  *     dumpable while a fetch stalls, before anything is read; the rescue
- *     set carries curl; a URL that does not answer refused;
+ *     set carries curl; a URL that redirects followed; a URL that does
+ *     not answer refused;
  *   - swmtool add: a usage; a repo, or a package word off the answer's
  *     rule (an option, a comma list, empty), refused before root; then a
  *     passwords line of another username, or two lines.
@@ -2290,22 +2291,23 @@ up_blob_name(const char *esp, int kind, size_t k, char *out)
 
 /*
  * A one-shot http server on 127.0.0.1: its port into *port; the child
- * answers one request with dir/<file>, 200, and exits.  Its pid, or -1.
+ * answers one request with dir/<file>, 200, or with a 302 to loc when
+ * loc is not NULL (file is not read), and exits.  Its pid, or -1.
  */
 static pid_t
-serve_once(const char *file, int *port)
+serve_once(const char *file, const char *loc, int *port)
 {
 	struct sockaddr_in	sin;
 	socklen_t		sl = sizeof(sin);
-	char			p[600], req[4096], hdr[128];
-	uint8_t			*body;
-	size_t			blen, got = 0;
+	char			p[600], req[4096], hdr[256];
+	uint8_t			*body = NULL;
+	size_t			blen = 0, got = 0;
 	ssize_t			r;
 	pid_t			pid;
 	int			s, c, one = 1;
 
 	at(file, p, sizeof(p));
-	if ((body = slurp(p, &blen)) == NULL)
+	if (loc == NULL && (body = slurp(p, &blen)) == NULL)
 		return (-1);
 	memset(&sin, 0, sizeof(sin));
 	sin.sin_family = AF_INET;
@@ -2335,10 +2337,14 @@ serve_once(const char *file, int *port)
 		if (strstr(req, "\r\n\r\n") != NULL)
 			break;
 	}
-	(void)snprintf(hdr, sizeof(hdr), "HTTP/1.0 200 OK\r\n"
-	    "Content-Length: %zu\r\n\r\n", blen);
+	if (loc != NULL)
+		(void)snprintf(hdr, sizeof(hdr), "HTTP/1.0 302 Found\r\n"
+		    "Location: %s\r\nContent-Length: 0\r\n\r\n", loc);
+	else
+		(void)snprintf(hdr, sizeof(hdr), "HTTP/1.0 200 OK\r\n"
+		    "Content-Length: %zu\r\n\r\n", blen);
 	if (write(c, hdr, strlen(hdr)) != (ssize_t)strlen(hdr) ||
-	    write(c, body, blen) != (ssize_t)blen)
+	    (blen > 0 && write(c, body, blen) != (ssize_t)blen))
 		_exit(1);
 	(void)close(c);
 	_exit(0);
@@ -2365,24 +2371,37 @@ served(pid_t pid)
 
 /*
  * swmtool update-boot's words uv, their release (uv[6]) the URL of dir/<rel>'s
- * image, served once: its output in dir/<log>.  1 if it exited 1 and the
- * server was asked.
+ * image, served once: its output in dir/<log>.  With hop, the URL asked
+ * is a second server's that redirects to it (as a GitHub release
+ * download does).  1 if it exited 1 and each server was asked.
  */
 static int
-fetched(const char *rel, const char *log, char *uv[])
+fetched(const char *rel, const char *log, char *uv[], int hop)
 {
-	char	f[600], url[128];
-	pid_t	srv;
-	int	port, rc;
+	char	f[600], url[128], to[128];
+	pid_t	srv, fwd = -1;
+	int	port, rc, ok;
 
 	(void)snprintf(f, sizeof(f), "%s/%s", rel, APPLIANCE_IMAGE);
-	if ((srv = serve_once(f, &port)) < 0)
+	if ((srv = serve_once(f, NULL, &port)) < 0)
 		return (0);
 	(void)snprintf(url, sizeof(url), "http://127.0.0.1:%d/%s", port,
 	    APPLIANCE_IMAGE);
+	if (hop) {
+		(void)snprintf(to, sizeof(to), "%s", url);
+		if ((fwd = serve_once(f, to, &port)) < 0) {
+			(void)served(srv);
+			return (0);
+		}
+		(void)snprintf(url, sizeof(url), "http://127.0.0.1:%d/dl/%s",
+		    port, APPLIANCE_IMAGE);
+	}
 	uv[6] = url;
 	rc = run_log(log, NULL, NULL, uv);
-	return (served(srv) && rc == 1);
+	/* Each server reaped, asked or not. */
+	ok = fwd < 0 || served(fwd);
+	ok = served(srv) && ok;
+	return (ok && rc == 1);
 }
 
 /*
@@ -9649,17 +9668,31 @@ main(int argc, char **argv)
 			left = fetched_left();
 			if (system("command -v curl >/dev/null 2>&1") != 0)
 				SKIPM("no curl");
-			else if (fetched("r6bad", "ul2", uv) &&
+			else if (fetched("r6bad", "ul2", uv, 0) &&
 			    logged("ul2", "the release: the boot image is not "
 			    "signed by the release key") &&
 			    !logged_quiet("ul2", "--passwords") &&
-			    fetched("r6", "ul3", uv) &&
+			    fetched("r6", "ul3", uv, 0) &&
 			    !logged_quiet("ul3", "the release:") &&
 			    logged("ul3", geteuid() != 0 ? "must run as root" :
 			    "--passwords") && fetched_left() == left)
 				PASS();
 			else
 				FAILM("not fetched, or not removed");
+
+			/* A GitHub release download answers with a 302. */
+			TEST("swmtool update-boot: "
+			    "a release URL that redirects, followed");
+			if (system("command -v curl >/dev/null 2>&1") != 0)
+				SKIPM("no curl");
+			else if (fetched("r6", "ul5", uv, 1) &&
+			    !logged_quiet("ul5", "the release:") &&
+			    !logged_quiet("ul5", "fetch the release failed") &&
+			    logged("ul5", geteuid() != 0 ? "must run as root" :
+			    "--passwords") && fetched_left() == left)
+				PASS();
+			else
+				FAILM("the redirect not followed, or not removed");
 
 			/* Port 1 on the loopback: nothing listens. */
 			TEST("swmtool update-boot: "

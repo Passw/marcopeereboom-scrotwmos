@@ -839,8 +839,9 @@ creds(const char *file, int lo, int hi, char *user[UPGRADE_SLOTS],
 
 /*
  * The release: a path, or an http(s) URL fetched by curl (argv, no shell)
- * to a private temp file, read and removed.  Read whole, within the
- * stub's cap.  NULL, said.
+ * to a private temp file, a redirect followed (a GitHub release download
+ * is one), read and removed; its signature is checked all the same.  Read
+ * whole, within the stub's cap.  NULL, said.
  */
 static uint8_t *
 release_read(const char *rel, size_t *len)
@@ -862,7 +863,7 @@ release_read(const char *rel, size_t *len)
 	(void)snprintf(max, sizeof(max), "%lu",
 	    (unsigned long)(KEYS_BOOT_BLOB_MAX - KEYS_BLOB_OVERHEAD));
 	{
-		const char *const	av[] = { "curl", "-fsS",
+		const char *const	av[] = { "curl", "-fsSL",
 		    "--max-filesize", max, "-o", tmp, rel, NULL };
 
 		img = run_tool("fetch the release", av, NULL) != 0 ? NULL :
