@@ -357,3 +357,39 @@ swm_apply_unfocus(struct swm_workspace *ws, struct swm_win *win)
 
 	return (count);
 }
+
+/*
+ * The iconified windows uniconify offers on region r, each to fn, in
+ * uniconify_order: by workspace, r's own then the free ones; or by
+ * when they were iconified, earliest or latest first, r's and free.
+ */
+void
+win_iconified_each(struct swm_region *r,
+    void (*fn)(struct swm_win *, void *), void *arg)
+{
+	extern int		 uniconify_order;
+	struct swm_screen	*s = r->s;
+	struct swm_win		*w;
+
+	switch (uniconify_order) {
+	case SWM_ORDER_WORKSPACE:
+		TAILQ_FOREACH(w, &r->ws->winlist, entry)
+			if (HIDDEN(w))
+				fn(w, arg);
+		TAILQ_FOREACH(w, &s->r->ws->winlist, entry)
+			if (HIDDEN(w) && w->ws != r->ws)
+				fn(w, arg);
+		break;
+	case SWM_ORDER_EARLIEST:
+		TAILQ_FOREACH_REVERSE(w, &s->iconified, swm_win_list,
+		    iconify_entry)
+			if (win_free(w) || w->ws == r->ws)
+				fn(w, arg);
+		break;
+	case SWM_ORDER_LATEST:
+		TAILQ_FOREACH(w, &s->iconified, iconify_entry)
+			if (win_free(w) || w->ws == r->ws)
+				fn(w, arg);
+		break;
+	}
+}

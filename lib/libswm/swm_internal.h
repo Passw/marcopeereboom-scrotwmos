@@ -785,6 +785,8 @@ bool	win_related(struct swm_win *, struct swm_win *);
 bool	win_mapped_ws(struct swm_win *);
 int	win_border(struct swm_win *);
 bool	win_prioritized(struct swm_win *);
+void	win_iconified_each(struct swm_region *,
+	    void (*)(struct swm_win *, void *), void *);
 bool	ws_focused(struct swm_workspace *);
 bool	ws_maponfocus(struct swm_workspace *);
 bool	ws_maxstack(struct swm_workspace *);

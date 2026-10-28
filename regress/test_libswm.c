@@ -3224,6 +3224,86 @@ TEST(focus_on_map_other_region)
 	ASSERT(win_focus_on_map(&a));
 }
 
+/* win_iconified_each's collector: the handles, in the order given. */
+static void
+iconified_put(struct swm_win *w, void *arg)
+{
+	unsigned long	*h = arg;
+
+	while (*h != 0)
+		h++;
+	*h = w->handle;
+}
+
+TEST(iconified_each_filter_and_order)
+{
+	extern int		 uniconify_order;
+	struct swm_screen	 s;
+	struct swm_region	 root, r;
+	struct swm_workspace	 ws0, ws1, ws2;
+	struct swm_win		 w[5];
+	unsigned long		 h[8], e[8];
+	int			 i, n;
+
+	memset(&s, 0, sizeof(s));
+	memset(&root, 0, sizeof(root));
+	memset(&r, 0, sizeof(r));
+	memset(&ws0, 0, sizeof(ws0));
+	memset(&ws1, 0, sizeof(ws1));
+	memset(&ws2, 0, sizeof(ws2));
+	memset(w, 0, sizeof(w));
+	TAILQ_INIT(&ws0.winlist);
+	TAILQ_INIT(&ws1.winlist);
+	TAILQ_INIT(&ws2.winlist);
+	TAILQ_INIT(&s.iconified);
+
+	/* ws0 the free windows' (the root region's), ws1 shown, ws2 not. */
+	root.s = r.s = &s;
+	root.ws = &ws0;
+	r.ws = &ws1;
+	ws1.r = &r;
+	s.r = &root;
+	s.r_focus = &r;
+
+	/*
+	 * 1 on ws1, 2 on ws2, 3 free, 5 on ws1, all iconified in that
+	 * order; 4 on ws1 is not.
+	 */
+	for (i = 0; i < 5; i++) {
+		w[i].s = &s;
+		w[i].handle = (unsigned long)i + 1;
+		w[i].ws = i == 1 ? &ws2 : i == 2 ? &ws0 : &ws1;
+		TAILQ_INSERT_TAIL(&w[i].ws->winlist, &w[i], entry);
+		if (i == 3)
+			continue;
+		w[i].ewmh_flags |= SWM_F_HIDDEN;
+		TAILQ_INSERT_TAIL(&s.iconified, &w[i], iconify_entry);
+	}
+
+	/* By workspace: ws1's in its order, then the free one. */
+	uniconify_order = SWM_ORDER_WORKSPACE;
+	memset(h, 0, sizeof(h));
+	win_iconified_each(&r, iconified_put, h);
+	ASSERT(h[0] == 1 && h[1] == 5 && h[2] == 3 && h[3] == 0);
+
+	/* By when: ws1's and the free one, never ws2's nor a shown one. */
+	uniconify_order = SWM_ORDER_EARLIEST;
+	memset(e, 0, sizeof(e));
+	win_iconified_each(&r, iconified_put, e);
+	for (n = 0; e[n] != 0; n++)
+		ASSERT(e[n] == 1 || e[n] == 3 || e[n] == 5);
+	ASSERT(n == 3);
+
+	/* Earliest and latest: one order, each the other's reverse. */
+	uniconify_order = SWM_ORDER_LATEST;
+	memset(h, 0, sizeof(h));
+	win_iconified_each(&r, iconified_put, h);
+	for (i = 0; i < n; i++)
+		ASSERT(h[i] == e[n - 1 - i]);
+	ASSERT(h[n] == 0);
+	uniconify_order = SWM_ORDER_WORKSPACE;
+}
+
 /* --- Main ----------------------------------------------------------------- */
 
 int
@@ -3468,6 +3548,9 @@ main(void)
 	printf("\nwin_focus_on_map quirks:\n");
 	run_focus_on_map_quirks();
 	run_focus_on_map_other_region();
+
+	printf("\nwin_iconified_each:\n");
+	run_iconified_each_filter_and_order();
 
 	printf("\n==================\n");
 	printf("Results: %d passed, %d failed, %d total\n",

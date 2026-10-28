@@ -25,7 +25,7 @@
  * lock only F10 opens, above the lock, and the lock keeps its seat.
  * Built: F1 help, F2 top, F3 log, F4 alerts, F5 network, F6 disks, F7
  * devices, F8 machine, F9 iommu, F10 power, F11 the Time Machine; F12
- * reserved.
+ * reserved.  And one with no Fn key: MOD+Shift+W, the iconified windows.
  * Its words are ours but the world's, the sessions', the disks' and the
  * links' names, the cpu's model and the log's lines, which are escaped.
  */
@@ -4302,6 +4302,166 @@ f11_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 	panel_draw();
 }
 
+/*
+ * The iconified windows (MOD+Shift+W, doc/design-uniconify-list.md), a
+ * panel with no Fn key: the dom0 runs no search program
+ * (DOM0_RUNS_NOTHING).  Its rows are uniconify's (win_iconified_each),
+ * each the window's session, by the dom0's name for it, then the
+ * window's title, the session's words.  The selection is the window's
+ * handle, never its place: a window that goes or comes moves the rows,
+ * and a real Enter must land on the one chosen.  No handle is 0.
+ */
+#define PANEL_UNICONIFY	13
+#define UN_MAX		256
+
+struct un_rows {
+	struct swm_win	*w[UN_MAX];
+	int		 n;
+};
+
+static unsigned long	un_sel;		/* the window's handle; 0: none */
+
+static void
+un_add(struct swm_win *w, void *arg)
+{
+	struct un_rows	*u = arg;
+
+	if (u->n < UN_MAX)
+		u->w[u->n++] = w;
+}
+
+/* The rows now, on the focused region: how many. */
+static int
+un_list(struct un_rows *u)
+{
+	struct swm_region	*r = wscr.base.r_focus;
+
+	u->n = 0;
+	if (r != NULL && r->ws != NULL)
+		win_iconified_each(r, un_add, u);
+	return (u->n);
+}
+
+/* The selected window's row; -1 when it is not in the list. */
+static int
+un_at(const struct un_rows *u)
+{
+	int	i;
+
+	for (i = 0; i < u->n; i++)
+		if (u->w[i]->handle == un_sel)
+			return (i);
+	return (-1);
+}
+
+/* The first row selected; none, 0. */
+static void
+un_first(void)
+{
+	struct un_rows	u;
+
+	un_sel = un_list(&u) > 0 ? u.w[0]->handle : 0;
+}
+
+/* The first row drawn: the selection stays in the body. */
+static int
+un_top(const struct un_rows *u)
+{
+	int	at = un_at(u);
+
+	return (at >= panel_body ? at - panel_body + 1 : 0);
+}
+
+static void
+un_line(char *raw, size_t len, int idx)
+{
+	struct un_rows	 u;
+	struct swm_win	*w;
+	struct wl_win	*ww;
+	int		 i;
+
+	if (idx == 0) {
+		(void)snprintf(raw, len, "Up/Down selects    Enter restores "
+		    "it    Esc closes");
+		return;
+	}
+	if (un_list(&u) == 0) {
+		if (idx == 1)
+			(void)snprintf(raw, len, "  No window is iconified.");
+		return;
+	}
+	if ((i = un_top(&u) + idx - 1) >= u.n)
+		return;
+	w = u.w[i];
+	ww = WL_WIN(w);
+	(void)snprintf(raw, len, "%c %-16.16s %s", w->handle == un_sel ?
+	    '>' : ' ', wl_win_is_bus(ww) && ww->bus_session != NULL ?
+	    bus_session_name(ww->bus_session) : "dom0",
+	    w->win_name != NULL ? w->win_name : "(untitled)");
+}
+
+static void
+un_key(xkb_keysym_t sym, bool real)
+{
+	struct un_rows	 u;
+	struct swm_win	*w;
+	int		 n, at;
+
+	/* On a list a real keyboard opened, no client moves or acts. */
+	if (panel_real && !real) {
+		warnx("panel %d: a client's keyboard does nothing here",
+		    PANEL_UNICONIFY);
+		return;
+	}
+	n = un_list(&u);
+	at = un_at(&u);
+	switch (sym) {
+	case XKB_KEY_Up:
+		if (n > 0)
+			un_sel = u.w[at > 0 ? at - 1 : 0]->handle;
+		panel_draw();
+		return;
+	case XKB_KEY_Down:
+		if (n > 0)
+			un_sel = u.w[at == -1 ? 0 : at < n - 1 ? at + 1 :
+			    n - 1]->handle;
+		panel_draw();
+		return;
+	case XKB_KEY_Return:
+	case XKB_KEY_KP_Enter:
+		break;
+	default:
+		return;
+	}
+	if (!panel_drawn) {
+		warnx("panel %d: not drawn; nothing done", PANEL_UNICONIFY);
+		return;
+	}
+	/* The list changed under the selection (a window went). */
+	if (at == -1) {
+		warnx("panel %d: the list changed; nothing done",
+		    PANEL_UNICONIFY);
+		un_first();
+		panel_draw();
+		return;
+	}
+	w = u.w[at];
+	warnx("panel %d: window %lu restored", PANEL_UNICONIFY, w->handle);
+	panel_close();
+	uniconify_win(w);
+}
+
+/* MOD+Shift+W: the list opens, when a window is iconified. */
+void
+panel_uniconify(bool real)
+{
+	struct un_rows	u;
+
+	if (un_list(&u) == 0)
+		return;
+	panel_toggle(PANEL_UNICONIFY, real);
+}
+
 /* Line idx of panel n into raw; "" for none. */
 static void
 panel_words(char *raw, size_t len, int n, int idx)
@@ -4346,6 +4506,9 @@ panel_words(char *raw, size_t len, int n, int idx)
 		break;
 	case 9:
 		f9_line(raw, len, idx);
+		break;
+	case PANEL_UNICONIFY:
+		un_line(raw, len, idx);
 		break;
 	default:
 		break;
@@ -4669,9 +4832,13 @@ panel_draw(void)
 		return;
 
 	/* The title bar, inverse: the panel on the left; right, the rest. */
-	(void)snprintf(left, sizeof(left), " scrotwmos   MOD+F%d %s",
-	    panel_open, panel_open >= 1 && panel_open <= 10 ?
-	    panel_name[panel_open] : "");
+	if (panel_open == PANEL_UNICONIFY)
+		(void)snprintf(left, sizeof(left), " scrotwmos   MOD+Shift+W "
+		    "iconified");
+	else
+		(void)snprintf(left, sizeof(left), " scrotwmos   MOD+F%d %s",
+		    panel_open, panel_open >= 1 && panel_open <= 10 ?
+		    panel_name[panel_open] : "");
 	host[0] = '\0';
 	if (gethostname(host, sizeof(host)) != 0)
 		host[0] = '\0';
@@ -4721,7 +4888,8 @@ panel_draw(void)
 	 */
 	panel_body = g.rows - PANEL_EDGE;	/* g.rows >= 8 here */
 	panel_width = g.cols - 6;
-	nl = panel_open == 1 || panel_open == 9 ? 1 + panel_body :
+	nl = panel_open == 1 || panel_open == 9 ||
+	    panel_open == PANEL_UNICONIFY ? 1 + panel_body :
 	    panel_open == 3 ? F3_LINES :
 	    panel_open == 4 ? F4_LINES :
 	    panel_open == 2 && f2_open[0] != '\0' ? F2_DLINES :
@@ -4731,7 +4899,7 @@ panel_draw(void)
 	step = panel_open == 1 || panel_open == 3 || panel_open == 4 ||
 	    (panel_open == 2 && f2_open[0] != '\0') ||
 	    panel_open == 6 || panel_open == 7 || panel_open == 9 ||
-	    panel_open == 11 ? 1 : 2;
+	    panel_open == 11 || panel_open == PANEL_UNICONIFY ? 1 : 2;
 	skip = panel_open == 3 && f3_ok ? (int)(f3.n - f3_shown()) : 0;
 	for (i = 0; i < nl - skip; i++) {
 		panel_words(raw, sizeof(raw), panel_open, i == 0 ? 0 : i + skip);
@@ -4753,6 +4921,14 @@ panel_draw(void)
 		    f9_top + f9_rows() < f9_len());
 	else if (panel_open == 1 && f1_sel != F1_ABOUT)
 		panel_more(&g, f1_top > 0, f1_top + f1_rows() < f1_text_len());
+	else if (panel_open == PANEL_UNICONIFY) {
+		struct un_rows	u;
+		int		top;
+
+		(void)un_list(&u);
+		top = un_top(&u);
+		panel_more(&g, top > 0, top + panel_body < u.n);
+	}
 	panel_graphs(&g, green, dim);
 }
 
@@ -5247,6 +5423,9 @@ panel_toggle(int n, bool real)
 		/* And F10's: a client's selection never meets a real Enter. */
 		if (n == 10 && real && !panel_real)
 			f10_sel = session_locked() ? F10_SLEEP : F10_LOCK;
+		/* And the list's: a client's selection, the same. */
+		if (n == PANEL_UNICONIFY && real && !panel_real)
+			un_first();
 		panel_real = panel_real || real;
 		panel_draw();
 		return;
@@ -5261,7 +5440,7 @@ panel_toggle(int n, bool real)
 		warnx("panel %d: not under the lock", n);
 		return;
 	}
-	if (n < 1 || n > 11) {
+	if ((n < 1 || n > 11) && n != PANEL_UNICONIFY) {
 		warnx("panel %d: reserved", n);
 		return;
 	}
@@ -5304,6 +5483,9 @@ panel_toggle(int n, bool real)
 		break;
 	case 10:
 		f10_sel = session_locked() ? F10_SLEEP : F10_LOCK;
+		break;
+	case PANEL_UNICONIFY:
+		un_first();
 		break;
 	case 4:
 		f4_sel = 0;
@@ -5434,6 +5616,8 @@ panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 	}
 	if (panel_open == 10)
 		f10_key(sym, real);
+	if (panel_open == PANEL_UNICONIFY)
+		un_key(sym, real);
 }
 
 /*

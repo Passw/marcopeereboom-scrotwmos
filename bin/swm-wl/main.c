@@ -3231,10 +3231,17 @@ uniconify_win(struct swm_win *w)
  * list (title.handle) to the search program and uniconifies the
  * selection via search_do_uniconify().
  */
+/* One line to the search program: title.handle. */
+static void
+uniconify_put(struct swm_win *w, void *arg)
+{
+	fprintf(arg, "%s.%lu\n", w->win_name ? w->win_name : "(untitled)",
+	    w->handle);
+}
+
 static void
 action_uniconify(void)
 {
-	extern int		 uniconify_order;
 	struct swm_screen	*s = &wscr.base;
 	struct swm_region	*r;
 	struct swm_win		*w;
@@ -3266,38 +3273,7 @@ action_uniconify(void)
 		return;
 	}
 
-	switch (uniconify_order) {
-	case SWM_ORDER_WORKSPACE:
-		/* Current workspace first. */
-		TAILQ_FOREACH(w, &r->ws->winlist, entry)
-			if (HIDDEN(w))
-				fprintf(f, "%s.%lu\n",
-				    w->win_name ? w->win_name : "(untitled)",
-				    w->handle);
-		/* Then free wins, which live on the root workspace. */
-		TAILQ_FOREACH(w, &s->r->ws->winlist, entry)
-			if (HIDDEN(w) && w->ws != r->ws)
-				fprintf(f, "%s.%lu\n",
-				    w->win_name ? w->win_name : "(untitled)",
-				    w->handle);
-		break;
-	case SWM_ORDER_EARLIEST:
-		TAILQ_FOREACH_REVERSE(w, &s->iconified, swm_win_list,
-		    iconify_entry)
-			if (win_free(w) || w->ws == r->ws)
-				fprintf(f, "%s.%lu\n",
-				    w->win_name ? w->win_name : "(untitled)",
-				    w->handle);
-		break;
-	case SWM_ORDER_LATEST:
-		TAILQ_FOREACH(w, &s->iconified, iconify_entry)
-			if (win_free(w) || w->ws == r->ws)
-				fprintf(f, "%s.%lu\n",
-				    w->win_name ? w->win_name : "(untitled)",
-				    w->handle);
-		break;
-	}
-
+	win_iconified_each(r, uniconify_put, f);
 	fclose(f);
 }
 
@@ -5555,11 +5531,17 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 	    event->state == WL_KEYBOARD_KEY_STATE_PRESSED &&
 	    !key_is_pressed(wlkb, event->keycode)) {
 		struct swm_binding	*bp;
+		const xkb_keysym_t	*base;
+		xkb_keysym_t		 sym = syms[0];
 
-		bp = binding_lookup(mods, KEYBIND, (uint32_t)syms[0]);
+		/* The base keysym, as the dispatch below: MOD+Shift+w, not W. */
+		if (xkb_keymap_key_get_syms_by_level(kb->keymap,
+		    event->keycode + EVDEV_XKB_OFFSET, 0, 0, &base) == 1)
+			sym = xkb_keysym_to_lower(base[0]);
+		bp = binding_lookup(mods, KEYBIND, (uint32_t)sym);
 		if (bp == NULL)
 			bp = binding_lookup(SWM_MOD_ANY, KEYBIND,
-			    (uint32_t)syms[0]);
+			    (uint32_t)sym);
 		if (bp != NULL && bp->action == FN_POWEROFF) {
 			key_set_pressed(wlkb, event->keycode, true);
 			/* The press that woke it ("Ignore it 5 s after"). */
@@ -5577,6 +5559,12 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 		if (bp != NULL && bp->action == FN_PANEL_N) {
 			key_set_pressed(wlkb, event->keycode, true);
 			panel_toggle(bp->num, wlkb->trust != KEY_PROGRAM);
+			return;
+		}
+		/* Uniconify's list, a panel: the dom0 runs no dmenu. */
+		if (bp != NULL && bp->action == FN_UNICONIFY) {
+			key_set_pressed(wlkb, event->keycode, true);
+			panel_uniconify(wlkb->trust != KEY_PROGRAM);
 			return;
 		}
 		/*

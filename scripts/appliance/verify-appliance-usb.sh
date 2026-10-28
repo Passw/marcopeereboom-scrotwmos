@@ -693,9 +693,9 @@ boot_world() {
 	_f8="$OUTDIR/$_u-f8.ppm"; _f7="$OUTDIR/$_u-f7.ppm"
 	_f1="$OUTDIR/$_u-f1.ppm"
 	_f9="$OUTDIR/$_u-f9.ppm"
-	_icon="$OUTDIR/$_u-iconify.ppm"
+	_icon="$OUTDIR/$_u-iconify.ppm"; _unic="$OUTDIR/$_u-uniconify.ppm"
 	rm -f "$_desk" "$_lock" "$_deny" "$_shot" "$_endshot" "$_f8" "$_f7" \
-	    "$_f1" "$_f9" "$_icon"
+	    "$_f1" "$_f9" "$_icon" "$_unic"
 	cp "$OVMF_VARS" "$W/vars.fd"
 	echo "verify-appliance-usb[$_u]: booting"
 	eval "SWM_TEST_PASS=\$$_pv"
@@ -747,6 +747,8 @@ boot_world() {
 	    ${_pd:+--wait} ${_pd:+2} \
 	    ${_pd:+--key} ${_pd:+"meta_l w"} ${_pd:+--wait} ${_pd:+2} \
 	    ${_pd:+--keyshot} ${_pd:+"$_icon"} \
+	    ${_pd:+--key} ${_pd:+"meta_l shift w"} ${_pd:+--keyshot} ${_pd:+"$_unic"} \
+	    ${_pd:+--key} ${_pd:+"ret"} ${_pd:+--wait} ${_pd:+2} \
 	    --key "meta_l shift ret" --key "meta_l shift g" --keyshot "$_desk" \
 	    --key "meta_l shift delete" --keyshot "$_lock" \
 	    --type-env SWM_TEST_WRONG --keyshot "$_deny" \
@@ -778,6 +780,13 @@ boot_world() {
 	    head -1)"
 	[ -n "$_why" ] || [ -z "$_pd" ] || _why=$(end_why "$_endshot")
 	[ -n "$_why" ] || [ -z "$_pd" ] || _why=$(iconify_why "$_icon")
+	# Uniconify's list (doc/design-uniconify-list.md): a terminal
+	# iconified, MOD+Shift+W, Enter: the list opened and restored it.
+	[ -n "$_why" ] || [ -z "$_pd" ] || [ -s "$_unic" ] ||
+	    _why="no shot of uniconify's list"
+	[ -n "$_why" ] || [ -z "$_pd" ] ||
+	    tr -d '\r' < "$_log" | grep -aqE 'panel 13: window [0-9]+ restored' ||
+	    _why="uniconify's list did not restore the window"
 	[ -n "$_why" ] || [ -z "$_pd" ] ||
 	    _why=$(panel_why "$_log" "$OUTDIR/$_u")
 	[ -n "$_why" ] || [ -z "$_pd" ] ||
@@ -951,7 +960,7 @@ boot_world() {
 	fi
 	if command -v magick >/dev/null 2>&1; then
 		for _s in "$_desk" "$_lock" "$_deny" "$_shot" "$_endshot" \
-		    "$_icon"; do
+		    "$_icon" "$_unic"; do
 			[ -e "$_s" ] || continue
 			magick "$_s" "${_s%.ppm}.png" 2>/dev/null
 		done
