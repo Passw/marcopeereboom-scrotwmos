@@ -1646,6 +1646,104 @@ test_tm_set_refused(void)
 }
 
 /*
+ * SETTINGS against a fake monitor: SET sends the settings whole, GET
+ * sends zeros; the record's after it comes back.  An answer the helper
+ * refuses, each alone: a setting out of range, another mode, the zero
+ * word set; and a refusal, its words.  Each -1, *s as it was.
+ */
+static void
+test_settings(void)
+{
+	static const struct {
+		uint32_t	 mode, reply_mode, status;
+		uint16_t	 zero;
+		uint8_t		 speed;		/* the answer's */
+		const char	*why;		/* NULL: done */
+	} rows[] = {
+		{ HELPER_SETTINGS_SET, HELPER_SETTINGS_SET, 0, 0, 3, NULL },
+		{ HELPER_SETTINGS_GET, HELPER_SETTINGS_GET, 0, 0, 4, NULL },
+		{ HELPER_SETTINGS_GET, HELPER_SETTINGS_GET, 0, 0,
+		    KEYS_SET_SPEED_MAX + 1, "a bad answer from the monitor" },
+		{ HELPER_SETTINGS_SET, HELPER_SETTINGS_GET, 0, 0, 3,
+		    "a bad answer from the monitor" },
+		{ HELPER_SETTINGS_GET, HELPER_SETTINGS_GET, 0, 1, 3,
+		    "a bad answer from the monitor" },
+		{ HELPER_SETTINGS_SET, HELPER_SETTINGS_SET, 1, 0, 0,
+		    "the record does not open" },
+	};
+	struct helper_settings	b;
+	struct helper_resp	resp;
+	struct helper_cmd	cmd;
+	struct keys_settings	s, sent;
+	char			err[HELPER_ERR_MAX + 1];
+	pid_t			pid;
+	size_t			i;
+	int			sv[2], status, rv;
+
+	memset(&sent, 0, sizeof(sent));
+	sent.speed = 3;
+	sent.natural = KEYS_SET_ON;
+	sent.delay = 250;
+	sent.cursor = 32;
+	for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+			ASSERT(0, "socketpair");
+		if ((pid = fork()) == 0) {
+			(void)close(sv[0]);
+			if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+			    cmd.op != HELPER_OP_SETTINGS ||
+			    fake_readn(sv[1], &b, sizeof(b)) != 0 ||
+			    b.mode != rows[i].mode || b.zero != 0)
+				_exit(1);
+			memset(&s, 0, sizeof(s));
+			if (memcmp(&b.s, b.mode == HELPER_SETTINGS_SET ?
+			    &sent : &s, sizeof(s)) != 0)
+				_exit(1);
+			memset(&resp, 0, sizeof(resp));
+			resp.magic = HELPER_MAGIC_RESP;
+			resp.pid = -1;
+			resp.status = rows[i].status;
+			resp.errlen = rows[i].status ?
+			    (uint32_t)strlen(rows[i].why) : 0;
+			b.mode = rows[i].reply_mode;
+			b.zero = rows[i].zero;
+			b.s = sent;
+			b.s.speed = rows[i].speed;
+			if (write(sv[1], &resp, sizeof(resp)) !=
+			    (ssize_t)sizeof(resp) || (rows[i].status ?
+			    write(sv[1], rows[i].why, resp.errlen) !=
+			    (ssize_t)resp.errlen : write(sv[1], &b,
+			    sizeof(b)) != (ssize_t)sizeof(b)))
+				_exit(1);
+			_exit(0);
+		}
+		(void)close(sv[1]);
+		privsep_monitor_fd = sv[0];
+		s = sent;
+		rv = privsep_settings(rows[i].mode, &s, err, sizeof(err));
+		privsep_monitor_fd = -1;
+		(void)close(sv[0]);
+		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+			;
+		ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+		    "the SETTINGS request on the wire was malformed");
+		if (rows[i].why == NULL)
+			ASSERT(rv == 0 && s.speed == rows[i].speed &&
+			    s.cursor == 32, "SETTINGS: the record's back");
+		else {
+			ASSERT(rv == -1 && memcmp(&s, &sent, sizeof(s)) == 0,
+			    "SETTINGS: a bad answer or a refusal, -1, "
+			    "nothing taken");
+			ASSERT_STR(err, rows[i].why, "SETTINGS: the reason");
+		}
+	}
+	privsep_monitor_fd = -1;
+	ASSERT(privsep_settings(HELPER_SETTINGS_GET, &s, err, sizeof(err)) ==
+	    -1, "SETTINGS: no monitor, -1");
+	PASS("test_settings");
+}
+
+/*
  * SLEEP against a fake monitor: the request is the bare command; a wake
  * is 0; a refusal is -1 with its words, read whole, so a second request
  * on the same stream finds its own answer; an errlen past the bound is
@@ -2199,6 +2297,7 @@ main(void)
 	test_disk_status();
 	test_tm();
 	test_tm_set_refused();
+	test_settings();
 	test_battery();
 	test_fans();
 	test_fan_status();

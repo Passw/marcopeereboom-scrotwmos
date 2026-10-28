@@ -357,12 +357,14 @@ void	dom0_lock_key(void);
  * the session that has the keyboard beside it, in the cursor plane's one
  * buffer (doc/design-gfx-all-vm.md, decision 8); a client's surface set
  * instead, untagged; the largest output scale loaded; the tag again if
- * that session changed, and the plane checked on another output.
+ * that session changed, and the plane checked on another output; the
+ * theme at another size, px, F12's, loaded at every output's scale.
  */
 void	cursor_shape(const char *);
 void	cursor_client(void);
 void	cursor_scale(float);
 void	cursor_tag_refresh(void);
+void	cursor_size(int px);
 
 /* dom0's frame on every output in one commit (main.c); 1 when done. */
 int	output_commit_all(const char *);
@@ -452,8 +454,20 @@ struct input_rec {
 	bool			 refused;
 	bool			 gone;
 	struct wl_listener	 destroy;	/* live while !gone */
+	struct wlr_input_device	*dev;		/* NULL once gone */
 };
 const struct input_rec	*input_recs(int *);
+
+/*
+ * F12's settings (doc/design-settings.md), the world's (main.c): read
+ * from the monitor before the devices come; settings_now the values in
+ * force, each field not set its default; settings_set writes s to the
+ * world's record through the monitor, then sets it on every device, 0;
+ * or -1, the monitor's reason in err, nothing changed.
+ */
+struct keys_settings;
+void	settings_now(struct keys_settings *s);
+int	settings_set(const struct keys_settings *s, char *err, size_t len);
 
 /* What F9 says: the compositor's name, version and build (main.c). */
 #ifndef SWM_NAME

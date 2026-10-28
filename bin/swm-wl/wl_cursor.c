@@ -288,3 +288,32 @@ cursor_tag_refresh(void)
 	draw();
 	plane_check();
 }
+
+/*
+ * The theme at px (F12): a manager at the new size, loaded at every
+ * output's scale as each output's commit loads it, and our shape drawn
+ * from it before the old one goes, as the cursor holds the manager it
+ * last drew from; a client's surface stays its own, holding none.
+ */
+void
+cursor_size(int px)
+{
+	struct wlr_xcursor_manager	*m, *old = cursor_mgr;
+	struct wlr_output_layout_output	*lo;
+
+	if (old == NULL || (uint32_t)px == old->size)
+		return;
+	if ((m = wlr_xcursor_manager_create(NULL, (uint32_t)px)) == NULL) {
+		warnx("cursor: no theme at that size");
+		return;
+	}
+	(void)wlr_xcursor_manager_load(m, 1);
+	wl_list_for_each(lo, &output_layout->outputs, link)
+		(void)wlr_xcursor_manager_load(m, lo->output->scale);
+	cursor_mgr = m;
+	if (ours) {
+		draw();
+		plane_check();
+	}
+	wlr_xcursor_manager_destroy(old);
+}

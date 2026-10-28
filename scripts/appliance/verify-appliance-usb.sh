@@ -587,6 +587,28 @@ iconify_why() {
 	    echo "an iconified window is still drawn by its session"
 }
 
+# Two shots of F12 the same below its title bar (the clock's): the
+# bytes from a tenth of the height down, the header "P6", "W H", "255".
+f12_same() {
+	_wh=$(sed -n 2p "$1")
+	[ "$_wh" = "$(sed -n 2p "$2")" ] || return 1
+	_o=$(( 3 + ${#_wh} + 1 + 4 + ${_wh#* } / 10 * ${_wh% *} * 3 ))
+	cmp -s -i "$_o:$_o" "$1" "$2"
+}
+
+# F12 (doc/design-settings.md): natural scrolling changed on the first
+# slot's boot, drawn, saved once, and no value in the log.
+f12_why() {
+	[ -s "$2" ] && [ -s "$3" ] || { echo "no shots of F12"; return; }
+	! f12_same "$2" "$3" || { echo "F12's change was not drawn"; return; }
+	tr -d '\r' < "$1" > "$W/f12.log"
+	[ "$(grep -ac 'monitor: settings saved$' "$W/f12.log")" = 1 ] ||
+	    { echo "F12's change not saved once"; return; }
+	! grep -aE 'monitor: settings' "$W/f12.log" |
+	    grep -avq 'monitor: settings saved$' ||
+	    echo "the monitor said more of the settings than saved"
+}
+
 # The panels' shots (MOD+F8, MOD+F7, F1's About): each taken, and the
 # monitor's firmware answer whole.
 panel_why() {
@@ -694,8 +716,13 @@ boot_world() {
 	_f1="$OUTDIR/$_u-f1.ppm"
 	_f9="$OUTDIR/$_u-f9.ppm"
 	_icon="$OUTDIR/$_u-iconify.ppm"; _unic="$OUTDIR/$_u-uniconify.ppm"
+	# F12: the first slot's before and after its change; the world's
+	# other slot (ab's B), after the first's power off, its own.
+	_f12a="$OUTDIR/$_u-f12a.ppm"; _f12b="$OUTDIR/$_u-f12b.ppm"
+	_f12c=
+	[ "$_ss" != ab ] || [ -n "$_pd" ] || _f12c="$OUTDIR/$_u-f12.ppm"
 	rm -f "$_desk" "$_lock" "$_deny" "$_shot" "$_endshot" "$_f8" "$_f7" \
-	    "$_f1" "$_f9" "$_icon" "$_unic"
+	    "$_f1" "$_f9" "$_icon" "$_unic" "$_f12a" "$_f12b" ${_f12c:+"$_f12c"}
 	cp "$OVMF_VARS" "$W/vars.fd"
 	echo "verify-appliance-usb[$_u]: booting"
 	eval "SWM_TEST_PASS=\$$_pv"
@@ -741,6 +768,13 @@ boot_world() {
 	    ${_pd:+--key} ${_pd:+"down"} ${_pd:+--key} ${_pd:+"down"} \
 	    ${_pd:+--key} ${_pd:+"down"} ${_pd:+--keyshot} ${_pd:+"$_f1"} \
 	    ${_pd:+--key} ${_pd:+"esc"} \
+	    ${_pd:+--key} ${_pd:+"meta_l f12"} ${_pd:+--key} ${_pd:+"down"} \
+	    ${_pd:+--key} ${_pd:+"down"} ${_pd:+--keyshot} ${_pd:+"$_f12a"} \
+	    ${_pd:+--key} ${_pd:+"right"} ${_pd:+--keyshot} ${_pd:+"$_f12b"} \
+	    ${_pd:+--key} ${_pd:+"esc"} \
+	    ${_f12c:+--key} ${_f12c:+"meta_l f12"} ${_f12c:+--key} ${_f12c:+"down"} \
+	    ${_f12c:+--key} ${_f12c:+"down"} ${_f12c:+--keyshot} ${_f12c:+"$_f12c"} \
+	    ${_f12c:+--key} ${_f12c:+"esc"} \
 	    ${_pd:+--key} ${_pd:+"meta_l shift ret"} ${_pd:+--wait} ${_pd:+3} \
 	    ${_pd:+--key} ${_pd:+"meta_l shift ret"} ${_pd:+--wait} ${_pd:+3} \
 	    ${_pd:+--type-env} ${_pd:+SWM_TEST_SEQ} ${_pd:+--key} ${_pd:+"ret"} \
@@ -780,6 +814,15 @@ boot_world() {
 	    head -1)"
 	[ -n "$_why" ] || [ -z "$_pd" ] || _why=$(end_why "$_endshot")
 	[ -n "$_why" ] || [ -z "$_pd" ] || _why=$(iconify_why "$_icon")
+	[ -n "$_why" ] || [ -z "$_pd" ] ||
+	    _why=$(f12_why "$_log" "$_f12a" "$_f12b")
+	# The world's settings came back on its other slot, after the power
+	# off: its F12 as the first slot's after the change.
+	[ -n "$_why" ] || [ -z "$_f12c" ] || [ -s "$_f12c" ] ||
+	    _why="no shot of F12 on the second slot"
+	[ -n "$_why" ] || [ -z "$_f12c" ] ||
+	    f12_same "$_f12c" "$OUTDIR/${SLOTS%%:*}-f12b.ppm" ||
+	    _why="F12's setting did not come back after the power off"
 	# Uniconify's list (doc/design-uniconify-list.md): a terminal
 	# iconified, MOD+Shift+W, Enter: the list opened and restored it.
 	[ -n "$_why" ] || [ -z "$_pd" ] || [ -s "$_unic" ] ||
@@ -960,12 +1003,12 @@ boot_world() {
 	fi
 	if command -v magick >/dev/null 2>&1; then
 		for _s in "$_desk" "$_lock" "$_deny" "$_shot" "$_endshot" \
-		    "$_icon" "$_unic"; do
+		    "$_icon" "$_unic" "$_f12a" "$_f12b" $_f12c; do
 			[ -e "$_s" ] || continue
 			magick "$_s" "${_s%.ppm}.png" 2>/dev/null
 		done
 	fi
-	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, $_net, the firmware served, ${_swp:-swap on}, lock denied then granted, IOMMU strict, swmdata from the boot disk${OTHER_DISK:+, another install's left}${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network, ab's container and two VMs share /share by name, chmod and chgrp as Unix over both, vm3 not in it has no route, a point of the home taken as it mounts and read back, the end drawn, F9 shows a held second GPU by doc/gpu.md's row}"
+	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, $_net, the firmware served, ${_swp:-swap on}, lock denied then granted, IOMMU strict, swmdata from the boot disk${OTHER_DISK:+, another install's left}${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network, ab's container and two VMs share /share by name, chmod and chgrp as Unix over both, vm3 not in it has no route, a point of the home taken as it mounts and read back, the end drawn, F9 shows a held second GPU by doc/gpu.md's row, F12's change saved, no value logged}${_f12c:+, F12's setting back after the first slot's power off}"
 }
 
 esp_small || { echo "verify-appliance-usb: cannot copy the ESP keys" >&2; exit 1; }

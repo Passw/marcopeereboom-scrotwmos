@@ -24,8 +24,8 @@
  * take the user's panel away and leave its own fake showing.  Under the
  * lock only F10 opens, above the lock, and the lock keeps its seat.
  * Built: F1 help, F2 top, F3 log, F4 alerts, F5 network, F6 disks, F7
- * devices, F8 machine, F9 iommu, F10 power, F11 the Time Machine; F12
- * reserved.  And one with no Fn key: MOD+Shift+W, the iconified windows.
+ * devices, F8 machine, F9 iommu, F10 power, F11 the Time Machine, F12
+ * settings.  And one with no Fn key: MOD+Shift+W, the iconified windows.
  * Its words are ours but the world's, the sessions', the disks' and the
  * links' names, the cpu's model and the log's lines, which are escaped.
  */
@@ -76,9 +76,9 @@
 #define PANEL_DIM	0xff1f9f3fU	/* the tabs not open, the hints */
 
 /* The tabs and the title bar: each panel's name. */
-static const char	*panel_name[11] = {
+static const char	*panel_name[13] = {
 	"", "help", "top", "log", "alerts", "network", "disks", "usb",
-	"machine", "iommu", "power"
+	"machine", "iommu", "power", "", "settings"
 };
 
 static struct wlr_scene_tree	*panel_tree;	/* above the lock */
@@ -4462,6 +4462,192 @@ panel_uniconify(bool real)
 	panel_toggle(PANEL_UNICONIFY, real);
 }
 
+/*
+ * F12 settings (doc/design-settings.md): the world's pointer and
+ * keyboard, a row each, as in force now (settings_now).  Up and Down
+ * select; Left and Right change the row selected, written to the world's
+ * record at once and set on every device.  A change takes a
+ * real keyboard's key on an F12 a real keyboard opened and drew
+ * itself; a program's keys do nothing.
+ */
+#define F12_SPEED	0
+#define F12_PROFILE	1
+#define F12_NATURAL	2
+#define F12_TAP		3
+#define F12_LEFT	4
+#define F12_CURSOR	5
+#define F12_DELAY	6
+#define F12_RATE	7
+#define F12_ROWS	8
+#define F12_LINES	(1 + F12_ROWS + 2)
+#define F12_DELAY_STEP	50	/* ms */
+#define F12_RATE_STEP	5	/* keys a second */
+
+static const uint16_t	f12_cursors[] = { 16, 24, 32, 48 };
+static int		f12_sel;
+static char		f12_msg[HELPER_ERR_MAX + 32];
+
+static const char *
+f12_on(uint8_t v)
+{
+	return (v == KEYS_SET_ON ? "on" : "off");
+}
+
+static void
+f12_line(char *raw, size_t len, int idx)
+{
+	struct keys_settings	s;
+	char			v[64];
+	int			row = idx - 1;
+
+	if (idx == 0) {
+		(void)snprintf(raw, len, "Up/Down selects    Left/Right changes "
+		    "it, saved at once    Esc closes");
+		return;
+	}
+	if (idx == F12_ROWS + 2) {
+		(void)snprintf(raw, len, "  %s", f12_msg[0] != '\0' ? f12_msg :
+		    "These are this world's; each world keeps its own.");
+		return;
+	}
+	if (row < 0 || row >= F12_ROWS)
+		return;
+	settings_now(&s);
+	switch (row) {
+	case F12_SPEED:
+		(void)snprintf(v, sizeof(v), "%+.1f   (-1.0 slow, 1.0 fast)",
+		    (s.speed - 11) / 10.0);
+		break;
+	case F12_PROFILE:
+		(void)snprintf(v, sizeof(v), "%s", s.profile == KEYS_SET_FLAT ?
+		    "flat" : "adaptive");
+		break;
+	case F12_NATURAL:
+		(void)snprintf(v, sizeof(v), "%s", f12_on(s.natural));
+		break;
+	case F12_TAP:
+		(void)snprintf(v, sizeof(v), "%s", f12_on(s.tap));
+		break;
+	case F12_LEFT:
+		(void)snprintf(v, sizeof(v), "%s", f12_on(s.left));
+		break;
+	case F12_CURSOR:
+		(void)snprintf(v, sizeof(v), "%u px", s.cursor);
+		break;
+	case F12_DELAY:
+		(void)snprintf(v, sizeof(v), "%u ms before a held key repeats",
+		    s.delay);
+		break;
+	default:
+		(void)snprintf(v, sizeof(v), "%u keys a second", s.rate);
+		break;
+	}
+	(void)snprintf(raw, len, "%c %-22s %s", row == f12_sel ? '>' : ' ',
+	    row == F12_SPEED ? "pointer speed" : row == F12_PROFILE ?
+	    "pointer acceleration" : row == F12_NATURAL ?
+	    "natural scrolling" : row == F12_TAP ? "tap to click" :
+	    row == F12_LEFT ? "left-handed" : row == F12_CURSOR ?
+	    "cursor size" : row == F12_DELAY ? "key repeat delay" :
+	    "key repeat rate", v);
+}
+
+/* The row's value one step on, dir -1 or 1, in its range. */
+static void
+f12_step(struct keys_settings *s, int row, int dir)
+{
+	size_t	i, n = sizeof(f12_cursors) / sizeof(f12_cursors[0]);
+	int	v;
+
+	switch (row) {
+	case F12_SPEED:
+		v = s->speed + dir;
+		s->speed = (uint8_t)(v < 1 ? 1 : v > KEYS_SET_SPEED_MAX ?
+		    KEYS_SET_SPEED_MAX : v);
+		break;
+	case F12_PROFILE:
+		s->profile = s->profile == KEYS_SET_FLAT ? KEYS_SET_ADAPTIVE :
+		    KEYS_SET_FLAT;
+		break;
+	case F12_NATURAL:
+		s->natural = s->natural == KEYS_SET_ON ? KEYS_SET_OFF :
+		    KEYS_SET_ON;
+		break;
+	case F12_TAP:
+		s->tap = s->tap == KEYS_SET_ON ? KEYS_SET_OFF : KEYS_SET_ON;
+		break;
+	case F12_LEFT:
+		s->left = s->left == KEYS_SET_ON ? KEYS_SET_OFF : KEYS_SET_ON;
+		break;
+	case F12_CURSOR:
+		/* The first size at or past it; down, the one before. */
+		for (i = 0; i < n - 1 && f12_cursors[i] < s->cursor; i++)
+			;
+		if (dir < 0)
+			i = i > 0 ? i - 1 : 0;
+		else if (f12_cursors[i] == s->cursor && i < n - 1)
+			i++;
+		s->cursor = f12_cursors[i];
+		break;
+	case F12_DELAY:
+		v = s->delay + dir * F12_DELAY_STEP;
+		s->delay = (uint16_t)(v < KEYS_SET_DELAY_MIN ?
+		    KEYS_SET_DELAY_MIN : v > KEYS_SET_DELAY_MAX ?
+		    KEYS_SET_DELAY_MAX : v);
+		break;
+	default:
+		v = s->rate + dir * F12_RATE_STEP;
+		s->rate = (uint8_t)(v < F12_RATE_STEP ? F12_RATE_STEP :
+		    v > KEYS_SET_RATE_MAX ? KEYS_SET_RATE_MAX : v);
+		break;
+	}
+}
+
+static void
+f12_key(xkb_keysym_t sym, enum key_trust key)
+{
+	struct keys_settings	s;
+	char			err[HELPER_ERR_MAX + 1];
+	int			dir;
+
+	if (panel_real && key == KEY_PROGRAM) {
+		warnx("panel 12: a client's keyboard cannot use F12");
+		return;
+	}
+	switch (sym) {
+	case XKB_KEY_Up:
+		if (f12_sel > 0)
+			f12_sel--;
+		panel_draw();
+		return;
+	case XKB_KEY_Down:
+		if (f12_sel < F12_ROWS - 1)
+			f12_sel++;
+		panel_draw();
+		return;
+	case XKB_KEY_Left:
+		dir = -1;
+		break;
+	case XKB_KEY_Right:
+		dir = 1;
+		break;
+	default:
+		return;
+	}
+	if (!panel_may_act(key, KEY_REAL, panel_real, panel_drawn)) {
+		warnx("panel 12: a client's keyboard cannot change a setting");
+		return;
+	}
+	/* Saved, the row shows its new value; not, it says why. */
+	settings_now(&s);
+	f12_step(&s, f12_sel, dir);
+	f12_msg[0] = '\0';
+	if (settings_set(&s, err, sizeof(err)) != 0) {
+		(void)snprintf(f12_msg, sizeof(f12_msg), "Not saved: %s", err);
+		warnx("panel 12: %s", f12_msg);
+	}
+	panel_draw();
+}
+
 /* Line idx of panel n into raw; "" for none. */
 static void
 panel_words(char *raw, size_t len, int n, int idx)
@@ -4503,6 +4689,9 @@ panel_words(char *raw, size_t len, int n, int idx)
 		break;
 	case 11:
 		f11_line(raw, len, idx);
+		break;
+	case 12:
+		f12_line(raw, len, idx);
 		break;
 	case 9:
 		f9_line(raw, len, idx);
@@ -4895,7 +5084,8 @@ panel_draw(void)
 	    panel_open == 2 && f2_open[0] != '\0' ? F2_DLINES :
 	    panel_open == 6 ? (f6_open[0] != '\0' ? F6_DLINES : F6_LINES) :
 	    panel_open == 7 ? F7_LINES : panel_open == 8 ? F8_LINES :
-	    panel_open == 11 ? F11_LINES : PANEL_LINES;
+	    panel_open == 11 ? F11_LINES :
+	    panel_open == 12 ? F12_LINES : PANEL_LINES;
 	step = panel_open == 1 || panel_open == 3 || panel_open == 4 ||
 	    (panel_open == 2 && f2_open[0] != '\0') ||
 	    panel_open == 6 || panel_open == 7 || panel_open == 9 ||
@@ -5420,6 +5610,9 @@ panel_toggle(int n, bool real)
 			f11_ask = 0;
 			f11_pass_clear();
 		}
+		/* And F12's: a client's row never meets a real Left or Right. */
+		if (n == 12 && real && !panel_real)
+			f12_sel = 0;
 		/* And F10's: a client's selection never meets a real Enter. */
 		if (n == 10 && real && !panel_real)
 			f10_sel = session_locked() ? F10_SLEEP : F10_LOCK;
@@ -5440,7 +5633,7 @@ panel_toggle(int n, bool real)
 		warnx("panel %d: not under the lock", n);
 		return;
 	}
-	if ((n < 1 || n > 11) && n != PANEL_UNICONIFY) {
+	if ((n < 1 || n > 12) && n != PANEL_UNICONIFY) {
 		warnx("panel %d: reserved", n);
 		return;
 	}
@@ -5510,6 +5703,10 @@ panel_toggle(int n, bool real)
 		f11_msg[0] = '\0';
 		f11_pass_clear();
 		f11_sample();
+		break;
+	case 12:
+		f12_sel = 0;
+		f12_msg[0] = '\0';
 		break;
 	default:
 		break;
@@ -5612,6 +5809,10 @@ panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 	}
 	if (panel_open == 11) {
 		f11_key(sym, utf8, utf8_len, key);
+		return;
+	}
+	if (panel_open == 12) {
+		f12_key(sym, key);
 		return;
 	}
 	if (panel_open == 10)

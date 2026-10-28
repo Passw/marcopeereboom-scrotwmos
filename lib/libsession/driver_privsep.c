@@ -975,6 +975,65 @@ privsep_tm_place(uint64_t dev, const char *pass, char *err, size_t errlen)
 }
 
 /*
+ * SETTINGS (helper.h): mode HELPER_SETTINGS_GET or _SET; SET sends *s.
+ * 0 with *s the record's after it, checked; or -1 with the monitor's
+ * reason (or why it could not be asked) in err, *s as it was.
+ */
+int
+privsep_settings(uint32_t mode, struct keys_settings *s, char *err,
+    size_t errlen)
+{
+	struct helper_cmd	cmd;
+	struct helper_resp	resp;
+	struct helper_settings	b;
+	char			msg[HELPER_ERR_MAX + 1];
+	int			fd;
+
+	(void)snprintf(err, errlen, "no monitor to ask");
+	if (privsep_monitor_fd < 0)
+		return (-1);
+	memset(&cmd, 0, sizeof(cmd));
+	cmd.magic = HELPER_MAGIC_REQ;
+	cmd.version = HELPER_VERSION;
+	cmd.op = HELPER_OP_SETTINGS;
+	memset(&b, 0, sizeof(b));
+	b.mode = mode;
+	if (mode == HELPER_SETTINGS_SET)
+		b.s = *s;
+	(void)snprintf(err, errlen, "the monitor did not answer");
+	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0 ||
+	    writen(privsep_monitor_fd, &b, sizeof(b)) != 0 ||
+	    recv_resp(privsep_monitor_fd, &resp, &fd, NULL) != 0)
+		return (-1);
+	if (fd >= 0)
+		(void)close(fd);
+	if (resp.magic != HELPER_MAGIC_RESP || resp.errlen > HELPER_ERR_MAX) {
+		(void)snprintf(err, errlen, "a bad answer from the monitor");
+		return (-1);
+	}
+	if (resp.status == 0 && resp.errlen == 0) {
+		if (readn(privsep_monitor_fd, &b, sizeof(b)) != 0 ||
+		    b.mode != mode || b.zero != 0 || !keys_settings_ok(&b.s)) {
+			(void)snprintf(err, errlen,
+			    "a bad answer from the monitor");
+			return (-1);
+		}
+		*s = b.s;
+		return (0);
+	}
+	msg[0] = '\0';
+	if (resp.errlen > 0 &&
+	    readn(privsep_monitor_fd, msg, resp.errlen) != 0) {
+		(void)snprintf(err, errlen, "the monitor did not answer");
+		return (-1);
+	}
+	msg[resp.errlen] = '\0';
+	(void)snprintf(err, errlen, "%s", msg[0] != '\0' ? msg :
+	    "the monitor refused");
+	return (-1);
+}
+
+/*
  * DEVICE: name (a sysname, a
  * port, or ""), its mode and ACCEPT's id, sent.  The reply carries no fd
  * and no error, just the status: 0 for done, -1 for no or no answer.

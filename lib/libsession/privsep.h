@@ -299,6 +299,13 @@ int	privsep_tm_set(uint32_t mode, uint32_t count, char *err,
 int	privsep_tm_place(uint64_t dev, const char *pass, char *err,
 	    size_t errlen);
 /*
+ * SETTINGS: F12's, HELPER_SETTINGS_GET or _SET (*s sent).  0 with *s the
+ * record's, or -1 with the monitor's reason in err.
+ */
+struct keys_settings;
+int	privsep_settings(uint32_t mode, struct keys_settings *s, char *err,
+	    size_t errlen);
+/*
  * SLEEP: the machine to sleep; returns on the wake.  0, or -1 with the
  * monitor's reason (or why it could not be asked) in err.
  */

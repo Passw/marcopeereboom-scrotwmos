@@ -344,9 +344,65 @@ anchor_parse(const uint8_t *in, struct keys_place_anchor *a)
  *     btime s64  btime_ns u32  zero u32
  *     hdr[KEYS_PLACE_HDR_LEN]: the current header, zeros in a record
  *     made before it was kept
- * All zeros: none.  None with F11's switch set: version, kind 0, the TM
- * flags, the rest zeros.
+ *     the settings, KEYS_SETTINGS_LEN: speed, profile, natural, tap,
+ *     left, rate u8  delay u16  cursor u16, then zeros
+ * All zeros: none.  None with F11's switch or a setting set: version,
+ * kind 0, the TM flags, the settings, the rest zeros.
  */
+#define SET_OFF		(KEYS_PLACE_REC_LEN - KEYS_SETTINGS_LEN)
+#define SET_USED	10
+
+int
+keys_settings_ok(const struct keys_settings *s)
+{
+	return (s->speed <= KEYS_SET_SPEED_MAX &&
+	    s->profile <= KEYS_SET_ADAPTIVE && s->natural <= KEYS_SET_ON &&
+	    s->tap <= KEYS_SET_ON && s->left <= KEYS_SET_ON &&
+	    s->rate <= KEYS_SET_RATE_MAX && (s->delay == 0 ||
+	    (s->delay >= KEYS_SET_DELAY_MIN &&
+	    s->delay <= KEYS_SET_DELAY_MAX)) && (s->cursor == 0 ||
+	    (s->cursor >= KEYS_SET_CURSOR_MIN &&
+	    s->cursor <= KEYS_SET_CURSOR_MAX)));
+}
+
+/* The settings into their block, zeroed first; 1 when one is set. */
+static int
+settings_build(const struct keys_settings *s, uint8_t *p)
+{
+	static const uint8_t	zero[SET_USED];
+
+	memset(p, 0, KEYS_SETTINGS_LEN);
+	p[0] = s->speed;
+	p[1] = s->profile;
+	p[2] = s->natural;
+	p[3] = s->tap;
+	p[4] = s->left;
+	p[5] = s->rate;
+	p[6] = (uint8_t)s->delay;
+	p[7] = (uint8_t)(s->delay >> 8);
+	p[8] = (uint8_t)s->cursor;
+	p[9] = (uint8_t)(s->cursor >> 8);
+	return (memcmp(p, zero, sizeof(zero)) != 0);
+}
+
+static int
+settings_parse(const uint8_t *p, struct keys_settings *s)
+{
+	static const uint8_t	zero[KEYS_SETTINGS_LEN - SET_USED];
+
+	s->speed = p[0];
+	s->profile = p[1];
+	s->natural = p[2];
+	s->tap = p[3];
+	s->left = p[4];
+	s->rate = p[5];
+	s->delay = (uint16_t)(p[6] | p[7] << 8);
+	s->cursor = (uint16_t)(p[8] | p[9] << 8);
+	if (memcmp(p + SET_USED, zero, sizeof(zero)) != 0 ||
+	    !keys_settings_ok(s))
+		return (-1);
+	return (0);
+}
 
 /* The TM flags as a record holds them: TM_ON only with TM_SET. */
 static int
@@ -361,20 +417,22 @@ keys_place_rec_build(const struct keys_place_rec *r, uint8_t *out)
 	size_t	n = 0;
 
 	memset(out, 0, KEYS_PLACE_REC_LEN);
-	if ((r->flags & ~KEYS_PLACE_FLAGS) != 0 || !tm_ok(r->flags))
+	if ((r->flags & ~KEYS_PLACE_FLAGS) != 0 || !tm_ok(r->flags) ||
+	    !keys_settings_ok(&r->settings))
 		return (-1);
 	if (r->kind == KEYS_PLACE_NONE) {
 		if ((r->flags & ~KEYS_PLACE_TM) != 0)
 			return (-1);
-		if (r->flags != 0) {
-			le32(out, KEYS_PLACE_VERSION);
+		if (settings_build(&r->settings, out + SET_OFF) ||
+		    r->flags != 0) {
+			le32(out, KEYS_PLACE_REC_VERSION);
 			le32(out + 8, r->flags);
 		}
 		return (0);
 	}
 	if (r->kind > KEYS_PLACE_SMB)
 		return (-1);
-	le32(out, KEYS_PLACE_VERSION);
+	le32(out, KEYS_PLACE_REC_VERSION);
 	le32(out + 4, r->kind);
 	le32(out + 8, r->flags);
 	n = 16;
@@ -412,6 +470,7 @@ keys_place_rec_build(const struct keys_place_rec *r, uint8_t *out)
 	}
 	n += KEYS_PLACE_ANCHOR_LEN;
 	memcpy(out + n, r->hdr, KEYS_PLACE_HDR_LEN);
+	(void)settings_build(&r->settings, out + SET_OFF);
 	return (0);
 }
 
@@ -424,14 +483,17 @@ keys_place_rec_parse(const uint8_t *in, struct keys_place_rec *r)
 	memset(r, 0, sizeof(*r));
 	if (memcmp(in, zero, sizeof(zero)) == 0)
 		return (0);		/* none */
-	if (get32(in) != KEYS_PLACE_VERSION || (r->kind = get32(in + 4)) >
+	if (get32(in) != KEYS_PLACE_REC_VERSION || (r->kind = get32(in + 4)) >
 	    KEYS_PLACE_SMB || ((r->flags = get32(in + 8)) &
 	    ~KEYS_PLACE_FLAGS) != 0 || !tm_ok(r->flags) || get32(in + 12) != 0)
 		goto bad;
-	/* None, F11's switch set: its TM flags and nothing else. */
+	if (settings_parse(in + SET_OFF, &r->settings) != 0)
+		goto bad;
+	/* None, F11's switch or a setting set: those and nothing else. */
 	if (r->kind == KEYS_PLACE_NONE) {
-		if ((r->flags & ~KEYS_PLACE_TM) != 0 || r->flags == 0 ||
-		    memcmp(in + 16, zero, sizeof(zero) - 16) != 0)
+		if ((r->flags & ~KEYS_PLACE_TM) != 0 ||
+		    memcmp(in + 16, zero, SET_OFF - 16) != 0 || (r->flags == 0 &&
+		    memcmp(in + SET_OFF, zero, KEYS_SETTINGS_LEN) == 0))
 			goto bad;
 		return (0);
 	}

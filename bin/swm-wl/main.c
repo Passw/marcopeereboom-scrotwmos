@@ -6420,6 +6420,8 @@ seat_request_cursor_handler(struct wl_listener *listener, void *data)
 
 /* --- Input device events ------------------------------------------------- */
 
+static void	settings_device(struct wlr_input_device *);
+
 static void
 new_keyboard(struct wlr_input_device *device, enum key_trust trust)
 {
@@ -6471,7 +6473,7 @@ new_keyboard(struct wlr_input_device *device, enum key_trust trust)
 	xkb_keymap_unref(keymap);
 	xkb_context_unref(xkb_ctx);
 
-	wlr_keyboard_set_repeat_info(kb, KB_REPEAT_RATE, KB_REPEAT_DELAY);
+	settings_device(device);
 
 	/* Wire up listeners. */
 	wlkb->modifiers.notify = keyboard_handle_modifiers;
@@ -6546,6 +6548,7 @@ input_rec_gone(struct wl_listener *listener, void *data)
 
 	(void)data;
 	r->gone = true;
+	r->dev = NULL;
 	wl_list_remove(&r->destroy.link);
 }
 
@@ -6585,8 +6588,116 @@ input_rec_add(struct wlr_input_device *device, const char *sys, bool refused)
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	r->at_ms = (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
 	r->refused = refused;
+	r->dev = device;
 	r->destroy.notify = input_rec_gone;
 	wl_signal_add(&device->events.destroy, &r->destroy);
+}
+
+/*
+ * F12's settings (doc/design-settings.md): the world's, read from the
+ * monitor once before the cursor and the devices come (settings_load),
+ * then F12's (settings_set).  A field 0 is not set: the dom0's default,
+ * and a pointer's switch libinput's own.
+ */
+static struct keys_settings	settings;
+
+/* A device as the settings say: a keyboard's repeat, a pointer's feel. */
+static void
+settings_device(struct wlr_input_device *device)
+{
+	struct libinput_device	*ldev;
+
+	if (device->type == WLR_INPUT_DEVICE_KEYBOARD) {
+		wlr_keyboard_set_repeat_info(
+		    wlr_keyboard_from_input_device(device), settings.rate != 0 ?
+		    settings.rate : KB_REPEAT_RATE, settings.delay != 0 ?
+		    settings.delay : KB_REPEAT_DELAY);
+		return;
+	}
+	if (device->type != WLR_INPUT_DEVICE_POINTER ||
+	    !wlr_input_device_is_libinput(device) ||
+	    (ldev = wlr_libinput_get_device_handle(device)) == NULL)
+		return;
+	(void)libinput_device_config_accel_set_profile(ldev,
+	    settings.profile == KEYS_SET_FLAT ?
+	    LIBINPUT_CONFIG_ACCEL_PROFILE_FLAT :
+	    LIBINPUT_CONFIG_ACCEL_PROFILE_ADAPTIVE);
+	(void)libinput_device_config_accel_set_speed(ldev, settings.speed != 0 ?
+	    (settings.speed - 11) / 10.0 : DEFAULT_ACCEL_SPEED);
+	if (settings.natural != 0 &&
+	    libinput_device_config_scroll_has_natural_scroll(ldev))
+		(void)libinput_device_config_scroll_set_natural_scroll_enabled(
+		    ldev, settings.natural == KEYS_SET_ON);
+	if (settings.tap != 0 &&
+	    libinput_device_config_tap_get_finger_count(ldev) > 0)
+		(void)libinput_device_config_tap_set_enabled(ldev,
+		    settings.tap == KEYS_SET_ON ? LIBINPUT_CONFIG_TAP_ENABLED :
+		    LIBINPUT_CONFIG_TAP_DISABLED);
+	if (settings.left != 0 &&
+	    libinput_device_config_left_handed_is_available(ldev))
+		(void)libinput_device_config_left_handed_set(ldev,
+		    settings.left == KEYS_SET_ON);
+}
+
+/* The cursor's size: F12's, else the config's, else the default. */
+static int
+settings_cursor(void)
+{
+	return (settings.cursor != 0 ? settings.cursor :
+	    wayland_cursor_size > 0 ? wayland_cursor_size :
+	    DEFAULT_CURSOR_SIZE);
+}
+
+/* The world's, before the cursor and the devices; none: the defaults. */
+static void
+settings_load(void)
+{
+	char	err[HELPER_ERR_MAX + 1];
+
+	if (privsep_settings(HELPER_SETTINGS_GET, &settings, err,
+	    sizeof(err)) != 0) {
+		memset(&settings, 0, sizeof(settings));
+		warnx("settings: %s; the defaults", err);
+	}
+}
+
+void
+settings_now(struct keys_settings *s)
+{
+	*s = settings;
+	if (s->speed == 0)
+		s->speed = (uint8_t)lround(DEFAULT_ACCEL_SPEED * 10 + 11);
+	if (s->profile == 0)
+		s->profile = KEYS_SET_ADAPTIVE;
+	if (s->natural == 0)
+		s->natural = KEYS_SET_OFF;
+	if (s->tap == 0)
+		s->tap = KEYS_SET_OFF;
+	if (s->left == 0)
+		s->left = KEYS_SET_OFF;
+	if (s->rate == 0)
+		s->rate = KB_REPEAT_RATE;
+	if (s->delay == 0)
+		s->delay = KB_REPEAT_DELAY;
+	if (s->cursor == 0)
+		s->cursor = (uint16_t)settings_cursor();
+}
+
+int
+settings_set(const struct keys_settings *s, char *err, size_t len)
+{
+	struct keys_settings	w = *s;
+	int			i;
+
+	if (privsep_settings(HELPER_SETTINGS_SET, &w, err, len) != 0)
+		return (-1);
+	settings = w;
+	for (i = 0; i < input_nrec; i++)
+		if (!input_rec[i].gone && !input_rec[i].refused &&
+		    input_rec[i].dev != NULL)
+			settings_device(input_rec[i].dev);
+	cursor_size(settings_cursor());
+	return (0);
 }
 
 #ifdef SWM_DOM0
@@ -6736,19 +6847,7 @@ new_input_handler(struct wl_listener *listener, void *data)
 		break;
 	case WLR_INPUT_DEVICE_POINTER:
 		wlr_cursor_attach_input_device(cursor, device);
-
-		/* Configure pointer via libinput if available. */
-		if (wlr_input_device_is_libinput(device)) {
-			struct libinput_device	*ldev;
-
-			ldev = wlr_libinput_get_device_handle(device);
-			if (ldev != NULL) {
-				libinput_device_config_accel_set_profile(ldev,
-				    LIBINPUT_CONFIG_ACCEL_PROFILE_ADAPTIVE);
-				libinput_device_config_accel_set_speed(ldev,
-				    DEFAULT_ACCEL_SPEED);
-			}
-		}
+		settings_device(device);
 		break;
 #ifdef SWM_DOM0
 	case WLR_INPUT_DEVICE_SWITCH:
@@ -10770,14 +10869,15 @@ main(int argc, char **argv)
 		}
 	}
 
+	/* F12's settings, the world's, before the cursor and the devices. */
+	settings_load();
+
 	/* Cursor. */
 	cursor = wlr_cursor_create();
 	if (cursor == NULL)
 		errx(1, "wlr_cursor_create failed");
 	wlr_cursor_attach_output_layout(cursor, output_layout);
-	cursor_mgr = wlr_xcursor_manager_create(NULL,
-	    (wayland_cursor_size > 0) ? wayland_cursor_size
-	    : DEFAULT_CURSOR_SIZE);
+	cursor_mgr = wlr_xcursor_manager_create(NULL, settings_cursor());
 	if (cursor_mgr == NULL)
 		errx(1, "wlr_xcursor_manager_create failed");
 	wlr_xcursor_manager_load(cursor_mgr, 1);

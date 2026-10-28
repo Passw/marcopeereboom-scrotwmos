@@ -930,16 +930,44 @@ int	keys_place_hdr_none(const uint8_t h[KEYS_PLACE_HDR_LEN]);
  * KEYS_PLACE_TM_SET: F11 set the points' switch (doc/design-timemachine.md,
  * "F11"), on with KEYS_PLACE_TM_ON; neither, dom0.conf's `points' decides;
  * TM_ON alone is no record.  A world with no place keeps them too: kind
- * NONE, the version and the flags, the rest zeros.  The anchor
+ * NONE, the version and the flags, the rest zeros but the settings.
+ * The settings (doc/design-settings.md): F12's, the world's, the last
+ * KEYS_SETTINGS_LEN bytes, a place or none; each field 0 for not set
+ * (the dom0's default), the block's unused bytes zeros.  The anchor
  * (doc/design-timemachine-place.md, D21): the copy the home's anchor was
  * last copied as, its hour and sequence, the SHA-512 of its sealed
  * manifest as the place holds it, and the anchor's inode, birth time and
  * size in the store; copy "" before the first.  Scrubbed: the wall
  * clock's seconds at the newest copy's last scrub, 0 before the first,
  * so the scrub runs once a day across boots.  KEYS_PLACE_REC_LEN
- * bytes, all zeros for none with no switch set.  Parse: 0 (kind NONE
- * for none, its TM flags kept), or -1 with r zeroed.
+ * bytes, all zeros for none with no switch and no setting set.  Parse: 0
+ * (kind NONE for none, its TM flags and settings kept), or -1 with r
+ * zeroed.  KEYS_PLACE_REC_VERSION 2: the settings; a version 1 record
+ * (shorter) does not read.
  */
+#define KEYS_PLACE_REC_VERSION	2
+#define KEYS_SETTINGS_LEN	512	/* every later setting's room too */
+#define KEYS_SET_OFF		1
+#define KEYS_SET_ON		2
+#define KEYS_SET_FLAT		1	/* the pointer's profile */
+#define KEYS_SET_ADAPTIVE	2
+#define KEYS_SET_SPEED_MAX	21	/* speed (n - 11) / 10: -1.0 to 1.0 */
+#define KEYS_SET_RATE_MAX	100	/* keys a second */
+#define KEYS_SET_DELAY_MIN	100	/* ms */
+#define KEYS_SET_DELAY_MAX	2000
+#define KEYS_SET_CURSOR_MIN	16	/* px */
+#define KEYS_SET_CURSOR_MAX	48	/* the cursor plane's 64 px, its tag */
+struct keys_settings {
+	uint8_t		speed;		/* 1 to KEYS_SET_SPEED_MAX */
+	uint8_t		profile;	/* KEYS_SET_FLAT, _ADAPTIVE */
+	uint8_t		natural;	/* KEYS_SET_OFF, _ON: scrolling */
+	uint8_t		tap;		/* tap to click */
+	uint8_t		left;		/* left-handed */
+	uint8_t		rate;		/* 1 to KEYS_SET_RATE_MAX */
+	uint16_t	delay;		/* KEYS_SET_DELAY_MIN to _MAX */
+	uint16_t	cursor;		/* KEYS_SET_CURSOR_MIN to _MAX */
+};
+int	keys_settings_ok(const struct keys_settings *s);
 #define KEYS_PLACE_NONE		0
 #define KEYS_PLACE_USB		1
 #define KEYS_PLACE_NFS		2
@@ -962,7 +990,7 @@ int	keys_place_hdr_none(const uint8_t h[KEYS_PLACE_HDR_LEN]);
 				    4 * KEYS_PLACE_KEY_LEN + 8 + \
 				    KEYS_SCREEN_HASH_LEN + 8 + \
 				    KEYS_PLACE_ANCHOR_LEN + \
-				    KEYS_PLACE_HDR_LEN)
+				    KEYS_PLACE_HDR_LEN + KEYS_SETTINGS_LEN)
 struct keys_place_anchor {
 	char		copy[KEYS_COPY_NAME_LEN + 1];	/* "": none yet */
 	char		hour[16];
@@ -985,6 +1013,7 @@ struct keys_place_rec {
 	int64_t			scrubbed;	/* s, 0: none yet */
 	struct keys_place_anchor anchor;
 	uint8_t			hdr[KEYS_PLACE_HDR_LEN];	/* current */
+	struct keys_settings	settings;
 };
 int	keys_place_rec_build(const struct keys_place_rec *r, uint8_t *out);
 int	keys_place_rec_parse(const uint8_t *in, struct keys_place_rec *r);

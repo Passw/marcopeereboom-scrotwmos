@@ -50,7 +50,8 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		38	/* v38: TM_STATUS's anchor_bytes;
+#define HELPER_VERSION		39	/* v39: SETTINGS, F12's;
+					 * v38: TM_STATUS's anchor_bytes;
 					 * v37: TM_STATUS and TM_SET, F11's;
 					 * v36: GPU_STATUS's middle path the
 					 * gfx VM's, no Venus in dom0;
@@ -106,6 +107,7 @@
 #define HELPER_OP_GPU_APPROVE	13	/* a held GPU's ROM approved in F9 */
 #define HELPER_OP_TM_STATUS	14	/* F11: the points and the place */
 #define HELPER_OP_TM_SET	15	/* F11: points on, off, deleted */
+#define HELPER_OP_SETTINGS	16	/* F12: the world's settings */
 
 /* Maximum total size of the string table (64 KiB). */
 #define HELPER_STR_MAX		(64 * 1024)
@@ -489,6 +491,24 @@ struct helper_tm_set {
 };
 _Static_assert(sizeof(struct helper_tm_set) == 24 + HELPER_TM_PASS,
     "helper_tm_set is packed");
+
+/*
+ * SETTINGS (doc/design-settings.md): F12's, the world's, in its place
+ * record.  GET reads them; SET writes s, checked whole (keys_settings_ok,
+ * zero zero), its rename the commit, before the answer.  The reply a
+ * status then a helper_settings, mode the request's and s the record's
+ * after it; refused, an error string ("the record does not open", "a
+ * request F12 does not make").  The monitor logs no value.
+ */
+#define HELPER_SETTINGS_GET	1
+#define HELPER_SETTINGS_SET	2
+struct helper_settings {
+	uint32_t		mode;	/* HELPER_SETTINGS_* */
+	uint16_t		zero;
+	struct keys_settings	s;
+};
+_Static_assert(sizeof(struct helper_settings) == 16,
+    "helper_settings is packed");
 
 struct helper_device {
 	uint32_t	mode;		/* HELPER_DEVICE_* */

@@ -29,12 +29,16 @@
 #include "lib/libkeys/keys.h"
 
 #include <signal.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
 #define WATCHDOG_S	60
+/* The record's current header: before the settings, its last block. */
+#define REC_HDR		(KEYS_PLACE_REC_LEN - KEYS_SETTINGS_LEN - \
+			    KEYS_PLACE_HDR_LEN)
 
 static int	tests, failures;
 
@@ -231,14 +235,12 @@ test_record(void)
 	memcpy(r.hdr, other, sizeof(r.hdr));
 	r.flags = KEYS_PLACE_PENDING;
 	(void)keys_place_rec_build(&r, buf);
-	memset(buf + KEYS_PLACE_REC_LEN - KEYS_PLACE_HDR_LEN, 0,
-	    KEYS_PLACE_HDR_LEN);
+	memset(buf + REC_HDR, 0, KEYS_PLACE_HDR_LEN);
 	check(keys_place_rec_parse(buf, &s) == -1,
 	    "record: pending, its header gone, refused");
 	r.flags = 0;
 	(void)keys_place_rec_build(&r, buf);
-	memset(buf + KEYS_PLACE_REC_LEN - KEYS_PLACE_HDR_LEN, 0,
-	    KEYS_PLACE_HDR_LEN);
+	memset(buf + REC_HDR, 0, KEYS_PLACE_HDR_LEN);
 	check(keys_place_rec_parse(buf, &s) == 0 &&
 	    keys_place_hdr_none(s.hdr), "record: made before it kept the "
 	    "header (none, not pending): read, its header none");
@@ -284,7 +286,7 @@ test_record(void)
 	    "record: a scrub before the epoch, refused");
 	r.scrubbed = 0;
 	(void)keys_place_rec_build(&r, buf);
-	buf[KEYS_PLACE_REC_LEN - KEYS_PLACE_HDR_LEN -
+	buf[REC_HDR -
 	    KEYS_PLACE_ANCHOR_LEN - 1] = 0x80;
 	check(keys_place_rec_parse(buf, &s) == -1,
 	    "record: a scrub time with its sign bit set, refused");
@@ -313,7 +315,7 @@ test_record(void)
 	    "record: an anchor of sequence 0, refused");
 	r.anchor.seq = 7;
 	(void)keys_place_rec_build(&r, buf);
-	buf[KEYS_PLACE_REC_LEN - KEYS_PLACE_HDR_LEN - 1] = 1;
+	buf[REC_HDR - 1] = 1;
 	check(keys_place_rec_parse(buf, &s) == -1,
 	    "record: the anchor's zero word not zero, refused");
 	memset(&r.anchor, 0, sizeof(r.anchor));
@@ -547,6 +549,103 @@ test_names(void)
 	    e) == -1, "names: the record's blob, one per master, its own");
 }
 
+/* F12's settings (doc/design-settings.md): the record's last block. */
+static void
+test_settings(void)
+{
+	static uint8_t		buf[KEYS_PLACE_REC_LEN];
+	static const struct {
+		size_t		 off;	/* in struct keys_settings */
+		size_t		 len;
+		unsigned	 bad;
+		const char	*what;
+	} bad[] = {
+		{ offsetof(struct keys_settings, speed), 1, 22, "speed 22" },
+		{ offsetof(struct keys_settings, profile), 1, 3, "profile 3" },
+		{ offsetof(struct keys_settings, natural), 1, 3, "natural 3" },
+		{ offsetof(struct keys_settings, tap), 1, 3, "tap 3" },
+		{ offsetof(struct keys_settings, left), 1, 3, "left 3" },
+		{ offsetof(struct keys_settings, rate), 1, 101, "rate 101" },
+		{ offsetof(struct keys_settings, delay), 2, 99, "delay 99" },
+		{ offsetof(struct keys_settings, delay), 2, 2001,
+		    "delay 2001" },
+		{ offsetof(struct keys_settings, cursor), 2, 15, "cursor 15" },
+		{ offsetof(struct keys_settings, cursor), 2, 49, "cursor 49" },
+	};
+	struct keys_place_rec	r, s;
+	struct keys_settings	set;
+	uint16_t		v16;
+	uint8_t			v8;
+	char			what[96];
+	size_t			i;
+
+	memset(&set, 0, sizeof(set));
+	set.speed = 1;
+	set.profile = KEYS_SET_FLAT;
+	set.natural = KEYS_SET_ON;
+	set.tap = KEYS_SET_OFF;
+	set.left = KEYS_SET_ON;
+	set.rate = KEYS_SET_RATE_MAX;
+	set.delay = KEYS_SET_DELAY_MAX;
+	set.cursor = KEYS_SET_CURSOR_MIN;
+	memset(&r, 0, sizeof(r));
+	r.settings = set;
+	check(keys_place_rec_build(&r, buf) == 0 &&
+	    !is_zero(buf, sizeof(buf)) && keys_place_rec_parse(buf, &s) == 0 &&
+	    s.kind == KEYS_PLACE_NONE && s.flags == 0 &&
+	    memcmp(&s.settings, &set, sizeof(set)) == 0,
+	    "settings: none, a setting set, back as it was");
+	r.flags = KEYS_PLACE_TM_SET;
+	check(keys_place_rec_build(&r, buf) == 0 &&
+	    keys_place_rec_parse(buf, &s) == 0 && s.flags == r.flags &&
+	    memcmp(&s.settings, &set, sizeof(set)) == 0,
+	    "settings: none, the switch and a setting set, both back");
+	r.flags = 0;
+	(void)keys_place_rec_build(&r, buf);
+	buf[100] = 1;
+	check(keys_place_rec_parse(buf, &s) == -1,
+	    "settings: none, a byte before the settings not zero, refused");
+	(void)keys_place_rec_build(&r, buf);
+	buf[KEYS_PLACE_REC_LEN - 1] = 1;
+	check(keys_place_rec_parse(buf, &s) == -1 && s.settings.speed == 0,
+	    "settings: the block's last byte not zero, refused, nothing out");
+	(void)keys_place_rec_build(&r, buf);
+	buf[0] = 1;
+	check(keys_place_rec_parse(buf, &s) == -1,
+	    "settings: a version 1 record, refused");
+	(void)keys_place_rec_build(&r, buf);
+	buf[KEYS_PLACE_REC_LEN - KEYS_SETTINGS_LEN] = KEYS_SET_SPEED_MAX + 1;
+	check(keys_place_rec_parse(buf, &s) == -1,
+	    "settings: a speed past the most in the record, refused");
+	for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		r.settings = set;
+		v8 = (uint8_t)bad[i].bad;
+		v16 = (uint16_t)bad[i].bad;
+		memcpy((uint8_t *)&r.settings + bad[i].off, bad[i].len == 1 ?
+		    (void *)&v8 : (void *)&v16, bad[i].len);
+		(void)snprintf(what, sizeof(what), "settings: %s, refused",
+		    bad[i].what);
+		check(keys_settings_ok(&r.settings) == 0 &&
+		    keys_place_rec_build(&r, buf) == -1, what);
+	}
+	r.settings = set;
+	r.kind = KEYS_PLACE_USB;
+	(void)snprintf(r.addr, sizeof(r.addr), "usb:1234/backups");
+	(void)keys_place_new(&r.place, home, "home-marco");
+	(void)keys_place_header(&r.place, "pw", r.hdr, sizeof(r.hdr));
+	check(keys_place_rec_build(&r, buf) == 0 &&
+	    keys_place_rec_parse(buf, &s) == 0 && s.kind == KEYS_PLACE_USB &&
+	    memcmp(&s.settings, &set, sizeof(set)) == 0 &&
+	    memcmp(s.hdr, r.hdr, sizeof(r.hdr)) == 0,
+	    "settings: a place's, its header and settings both back");
+	memset(&r.settings, 0, sizeof(r.settings));
+	check(keys_place_rec_build(&r, buf) == 0 &&
+	    is_zero(buf + KEYS_PLACE_REC_LEN - KEYS_SETTINGS_LEN,
+	    KEYS_SETTINGS_LEN), "settings: none set, the block zeros");
+	explicit_bzero(&r, sizeof(r));
+	explicit_bzero(&s, sizeof(s));
+}
+
 int
 main(void)
 {
@@ -555,6 +654,7 @@ main(void)
 	printf("a backup place's keys:\n");
 	test_header();
 	test_record();
+	test_settings();
 	test_manifest();
 	test_walk();
 	test_names();

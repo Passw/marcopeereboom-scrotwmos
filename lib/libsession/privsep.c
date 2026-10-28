@@ -5164,6 +5164,58 @@ handle_tm_set(int ctl_fd)
 }
 
 /*
+ * SETTINGS: F12's, read from the world's record, or set in it whole
+ * (helper.h): a SET's body checked first, the record's other fields kept,
+ * its rename the commit before the answer.  The log says what, never a
+ * value.
+ */
+static int
+handle_settings(int ctl_fd)
+{
+	struct keys_place_rec	 r;
+	struct helper_settings	 b;
+	struct helper_resp	 resp;
+	const char		*why = NULL;
+	int			 sfd = -1;
+
+	if (readn(ctl_fd, &b, sizeof(b)) != 0)
+		return (-1);	/* the stream is dead */
+	memset(&r, 0, sizeof(r));
+	if ((b.mode != HELPER_SETTINGS_GET && b.mode != HELPER_SETTINGS_SET) ||
+	    b.zero != 0 || (b.mode == HELPER_SETTINGS_GET ? memcmp(&b.s,
+	    &r.settings, sizeof(b.s)) != 0 : !keys_settings_ok(&b.s)))
+		why = "a request F12 does not make";
+	else if ((sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0 || monitor_keys_place(sfd, &r) < 0)
+		why = "the record does not open";
+	else if (b.mode == HELPER_SETTINGS_SET) {
+		r.settings = b.s;
+		if (monitor_keys_place_write(sfd, &r) != 0)
+			why = "the settings are not written";
+		else {
+			monitor_store_time_put();
+			warnx("monitor: settings saved");
+		}
+	}
+	b.s = r.settings;
+	explicit_bzero(&r, sizeof(r));	/* held the place's keys */
+	if (sfd >= 0)
+		(void)close(sfd);
+	if (why != NULL) {
+		warnx("monitor: settings: F12 refused: %s", why);
+		send_error(ctl_fd, why);
+		return (0);
+	}
+	memset(&resp, 0, sizeof(resp));
+	resp.magic = HELPER_MAGIC_RESP;
+	resp.pid = -1;
+	if (send_resp(ctl_fd, &resp, -1, -1) != 0 ||
+	    writen(ctl_fd, &b, sizeof(b)) != 0)
+		return (-1);
+	return (0);
+}
+
+/*
  * DISK_STATUS: each session the monitor runs, its kind and its images,
  * the root (a VM's disk) then the home, each its dm device and its du,
  * for the F6 panel.  No body; the reply is a status and the record.
@@ -10020,6 +10072,10 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 				break;
 			case HELPER_OP_TM_STATUS:
 				if (handle_tm_status(ctl_fd) != 0)
+					goto fatal;
+				break;
+			case HELPER_OP_SETTINGS:
+				if (handle_settings(ctl_fd) != 0)
 					goto fatal;
 				break;
 			case HELPER_OP_TM_SET:
