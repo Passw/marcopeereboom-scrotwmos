@@ -2257,7 +2257,9 @@ io_peer(struct vgpu_dev *vg, struct vm *vm, short revents)
 			continue;
 		if (n == -1 && (errno == EAGAIN || errno == EWOULDBLOCK))
 			break;
-		gfx_end(vg, vm, n == 0 ? "hung up" : "a read failed");
+		/* A peer gone with our messages unread resets the socket. */
+		gfx_end(vg, vm, n == 0 || errno == ECONNRESET ? "hung up" :
+		    "a read failed");
 	}
 }
 

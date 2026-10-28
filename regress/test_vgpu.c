@@ -1039,6 +1039,7 @@ test_broken(void)
 	static const uint32_t	all[] = { 1, 2, 3 }, two[] = { 1, 3 };
 	struct vgw_reply	r;
 	struct vgw_fence	f;
+	struct pollfd		pfd;
 	uint8_t			junk[64];
 	uint64_t		seq;
 	uint32_t		i;
@@ -1178,6 +1179,23 @@ test_broken(void)
 	CHECK(t && log_has("vmm-gfx broke protocol: a send failed") == 1,
 	    "vmm-gfx takes no more (EPIPE): the device ends, every held chain "
 	    "ERR_UNSPEC, said once");
+	(void)fclose(log_f);
+
+	/* vmm-gfx gone with the VMM's SUBMIT unread: ECONNRESET, a hang-up. */
+	(void)arm();
+	log_on();
+	submit_post(4, SLOT_CMD(4), 1, 64, 1, 0, 0);
+	notify();
+	pfd.fd = gfx;
+	pfd.events = POLLIN;
+	t = poll(&pfd, 1, 1000) == 1;
+	(void)close(gfx);
+	gfx = -1;
+	t = t && ended(all, 3);
+	log_off();
+	CHECK(t && log_has("vmm-gfx broke protocol: hung up") == 1,
+	    "vmm-gfx hangs up with the VMM's messages unread: the device "
+	    "ends, said a hang-up, not a failed read");
 	(void)fclose(log_f);
 }
 
