@@ -31,8 +31,11 @@
  * vmm-gfx first (wl_import.c), by an id given once in that screen's
  * life, and named by SRC_ADD once held: a session's dma-buf as it is, a
  * buffer of pixels (the bar, a session in copy mode) copied by the CPU
- * into a dumb buffer of dom0's, which it only writes.  An item whose
- * source is not held yet is left out of the SCENE.  Every send is
+ * into a dumb buffer of dom0's, which it only writes.  While an item's
+ * IMPORT is out, no SCENE goes for its output: the screen keeps its
+ * last frame, never one without the item, and the reply frames it; an
+ * item whose IMPORT was refused is left out.  An IMPORT unanswered in
+ * SCREEN_IMPORT_MS ends the screen, as an EXPORT does.  Every send is
  * queued (bus_conn_queue): dom0 never waits on the screen.
  *
  * What the screen draws is shown as a session's frames are (decision
@@ -195,7 +198,7 @@ static struct {
 	int			 fd[3];	/* bus, frame, import; -1 */
 	struct bus_conn		 conn;
 	struct wl_event_source	*source;
-	struct wl_event_source	*isource;
+	struct wl_event_source	*isource, *itimer;
 	struct imp		 imp;
 	int			 pro;	/* the VMM's prologue taken */
 	int			 up;	/* the handshake done */
@@ -220,6 +223,9 @@ static struct {
 
 /* An epoch's first frame comes within this, or the screen ended there. */
 #define SCREEN_FIRST_MS		1000
+
+/* vmm-gfx answers an IMPORT within this, or the screen has ended. */
+#define SCREEN_IMPORT_MS	1000
 
 static int	screen_owner;	/* the addons' owner */
 
@@ -409,6 +415,8 @@ src_new(const struct bus_src_add *sa, int buf, int px)
 	s->sa.size = (uint64_t)lseek(buf, 0, SEEK_END);
 	s->state = SRC_OUT;
 	wl_list_insert(&screen.srcs, &s->link);
+	if (screen.imp.n == 1 && screen.itimer != NULL)
+		wl_event_source_timer_update(screen.itimer, SCREEN_IMPORT_MS);
 	return (s);
 }
 
@@ -542,7 +550,8 @@ screen_damage(struct wlr_scene_buffer *sb, const pixman_region32_t *d)
 /*
  * scene_items' source of a buffer node: its id, once held; the damage
  * since the last SCENE, in the buffer.  A buffer of pixels is copied
- * into its source here, its damage only, the whole when it is new.
+ * into its source here, its damage only, the whole when it is new.  A
+ * source whose IMPORT is out sets *arg: no SCENE goes.
  */
 static uint32_t
 node_src(struct wlr_scene_buffer *sb, pixman_region32_t *damage, void *arg)
@@ -556,7 +565,6 @@ node_src(struct wlr_scene_buffer *sb, pixman_region32_t *damage, void *arg)
 	size_t			 stride;
 	int			 whole;
 
-	(void)arg;
 	if ((n = node_get(sb, 1)) == NULL)
 		return (0);
 	whole = n->whole || (n->last != b &&
@@ -593,6 +601,8 @@ node_src(struct wlr_scene_buffer *sb, pixman_region32_t *damage, void *arg)
 	n->whole = 0;
 	pixman_region32_clear(&n->damage);
 	if (s == NULL || s->state != SRC_HELD) {
+		if (s != NULL && s->state == SRC_OUT)
+			*(int *)arg = 1;
 		pixman_region32_clear(damage);
 		return (0);
 	}
@@ -1279,17 +1289,28 @@ screen_frame(struct wlr_output *o)
 	static const void		*who[BUS_SCENE_ITEMS_MAX];
 	struct bus_buf_rect		 d[BUS_SCENE_DAMAGE];
 	struct screen_out		*so;
+	struct screen_node		*sn;
 	pixman_region32_t		 sd;
 	size_t				 n;
-	int				 over, nd;
+	int				 over, nd, out = 0;
 
 	/* None while dom0's frame is up there (I6), nor once it ended. */
 	if (!screen.up || dom0_frame_up(o) || (so = out_get(o)) == NULL ||
 	    so->inflight || so->ended)
 		return;
 	pixman_region32_init(&sd);
-	n = scene_items(desktop_tree, &so->v, node_src, NULL, it, who,
+	n = scene_items(desktop_tree, &so->v, node_src, &out, it, who,
 	    BUS_SCENE_ITEMS_MAX, &over, &sd);
+	/*
+	 * An item's IMPORT out: the screen keeps its last frame.  The walk
+	 * took the nodes' damage; the SCENE at the reply draws them whole.
+	 */
+	if (out) {
+		pixman_region32_fini(&sd);
+		wl_list_for_each(sn, &screen.nodes, link)
+			sn->whole = 1;
+		return;
+	}
 	if (over && !so->over_said++)
 		warnx("screen: output %s: more than %d items; the topmost "
 		    "left out", o->name, BUS_SCENE_ITEMS_MAX);
@@ -1575,6 +1596,9 @@ screen_close(const char *why)
 	if (screen.ftimer != NULL)
 		wl_event_source_remove(screen.ftimer);
 	screen.ftimer = NULL;
+	if (screen.itimer != NULL)
+		wl_event_source_remove(screen.itimer);
+	screen.itimer = NULL;
 	if (screen.rel_idle != NULL)
 		wl_event_source_remove(screen.rel_idle);
 	screen.rel_idle = NULL;
@@ -1670,6 +1694,15 @@ import_replied(uint32_t id, uint32_t code)
 	}
 }
 
+/* An IMPORT unanswered: the screen's end, as an EXPORT's is. */
+static int
+import_timeout(void *data)
+{
+	(void)data;
+	screen_close("its vmm-gfx did not answer an IMPORT");
+	return (0);
+}
+
 static int
 import_readable(int fd, uint32_t mask, void *data)
 {
@@ -1682,6 +1715,10 @@ import_readable(int fd, uint32_t mask, void *data)
 	(void)data;
 	while ((rv = imp_reply(&screen.imp, &id, &code, &why)) == IMP_REPLY)
 		import_replied(id, code);
+	/* The oldest out answered: the next has its time from now. */
+	if (screen.itimer != NULL)
+		wl_event_source_timer_update(screen.itimer,
+		    screen.imp.n > 0 ? SCREEN_IMPORT_MS : 0);
 	if (rv == IMP_ENDED)
 		screen_close("its import channel ended");
 	else if (rv == IMP_BROKE)
@@ -1793,7 +1830,10 @@ screen_end(uint64_t gen, uint64_t tag, int fd)
 	    WL_EVENT_READABLE, frame_readable, NULL);
 	screen.ftimer = wl_event_loop_add_timer(
 	    wl_display_get_event_loop(wl_dpy), frame_timeout, NULL);
+	screen.itimer = wl_event_loop_add_timer(
+	    wl_display_get_event_loop(wl_dpy), import_timeout, NULL);
 	if (screen.source == NULL || screen.isource == NULL ||
-	    screen.fsource == NULL || screen.ftimer == NULL)
+	    screen.fsource == NULL || screen.ftimer == NULL ||
+	    screen.itimer == NULL)
 		screen_close("its bus could not be watched");
 }

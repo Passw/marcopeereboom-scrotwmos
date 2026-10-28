@@ -52,7 +52,9 @@
  * frame
  * that fails fbuf_check, a BUF_FRAME with no SCENE in flight and a
  * reply to no IMPORT each close the link; a BUF_FRAME of no buffer held
- * is dropped; a new start's ids start over.  A buffer of pixels is
+ * is dropped; a new start's ids start over.  A window's new buffer: no
+ * SCENE without it while its IMPORT is out, then one with it whole; an
+ * IMPORT unanswered in a second ends the screen.  A buffer of pixels is
  * copied into a dumb buffer of dom0's: on the host's i915 card only
  * with -c, which opens it.
  */
@@ -835,8 +837,9 @@ test_sources(int card)
 	frame();
 	n = scr_drain(t, 64, &last);
 	check(n == 2 && last.u.scene.items == 2 && last.u.scene.n == 1 &&
-	    last.u.scene.damage[0].x == 100 && last.u.scene.damage[0].w == 64,
-	    "then in the SCENE, its box the damage");
+	    last.u.scene.damage[0].x == 100 && last.u.scene.damage[0].w == 65,
+	    "then in the SCENE, its buffer's damage whole: its box and a "
+	    "pixel");
 	check(told_calls == 1 && told_n == 1 && strcmp(told_name, "work") == 0,
 	    "the monitor told the session whose source the SCENE holds");
 	settle();
@@ -1322,6 +1325,92 @@ test_ends(void)
 	wlr_scene_node_destroy(&sb->node);
 }
 
+/*
+ * A window that swaps to a buffer not imported yet: the screen keeps its
+ * last frame, never one without the window (a flash, each new
+ * buffer's first frame), and the reply's SCENE draws it whole.
+ */
+static void
+test_hold(void)
+{
+	struct wlr_scene_rect	*r;
+	struct wlr_scene_buffer	*sb;
+	struct dbuf		*db;
+	struct bus_msg		 m, last;
+	uint64_t		 t[64], seq, iseq;
+	uint32_t		 id, iid, type;
+	int			 i, n, nfd;
+	float			 red[4] = { 1, 0, 0, 1 };
+
+	check(link_up(6) == 0, "a new start");
+	r = wlr_scene_rect_create(desktop_tree, 50, 40, red);
+	frame();
+	(void)scr_drain(t, 64, NULL);
+	if ((held = scr_add(DRM_FORMAT_MOD_LINEAR, NULL)) == 0 ||
+	    (db = dbuf_new(64, 48)) == NULL) {
+		printf("  SKIP: no i915 render node or udmabuf: the hold\n");
+		wlr_scene_node_destroy(&r->node);
+		return;
+	}
+	settle();
+	sb = wlr_scene_buffer_create(desktop_tree, &db->base);
+	wlr_buffer_drop(&db->base);
+	wlr_scene_node_set_position(&sb->node, 100, 60);
+	frame();
+	type = imp_recv(&id, &seq, &nfd, NULL);
+	imp_answer(seq, id, VGF_OK);
+	(void)scr_drain(t, 64, NULL);
+	frame();
+	n = scr_drain(t, 64, &last);
+	check(type == VGF_IMPORT && has(t, n, BUS_MSG_SCENE) == 1 &&
+	    last.u.scene.items == 2, "a window held: in the SCENE");
+	settle();
+
+	/* The window swaps to a new buffer, as a browser's swapchain does. */
+	db = dbuf_new(64, 48);
+	wlr_scene_buffer_set_buffer(sb, &db->base);
+	wlr_buffer_drop(&db->base);
+	frame();
+	iid = 0;
+	iseq = 0;
+	for (i = 0; i < 8 && (type = imp_recv(&id, &seq, &nfd, NULL)) != 0;
+	    i++)
+		if (type == VGF_IMPORT) {
+			iid = id;
+			iseq = seq;
+		}
+	n = scr_drain(t, 64, NULL);
+	check(iid == 2 && has(t, n, BUS_MSG_SCENE) == 0,
+	    "its new buffer's IMPORT out: no SCENE without the window");
+	imp_answer(iseq, iid, VGF_OK);
+	n = scr_drain(t, 64, &last);
+	check(has(t, n, BUS_MSG_SRC_ADD) == 1, "held: SRC_ADD");
+	frame();
+	n = scr_drain(t, 64, &last);
+	check(has(t, n, BUS_MSG_SCENE) == 1 && last.u.scene.items == 2 &&
+	    last.u.scene.n == 1 && last.u.scene.damage[0].x == 100 &&
+	    last.u.scene.damage[0].w == 65,
+	    "then the SCENE with it, its buffer's damage whole");
+	settle();
+
+	/* Another, never answered: the screen ends, the scene draws. */
+	db = dbuf_new(64, 48);
+	wlr_scene_buffer_set_buffer(sb, &db->base);
+	wlr_buffer_drop(&db->base);
+	frame();
+	for (i = 0; i < 8 && imp_recv(&id, &seq, &nfd, NULL) != 0; i++)
+		;
+	(void)scr_drain(t, 64, NULL);
+	for (i = 0; i < 40; i++)
+		pump();
+	for (i = 0; i < 64 && bus_conn_recv_nb(&scr, &m) == 1; i++)
+		;
+	check(bus_conn_recv_nb(&scr, &m) == -1,
+	    "an IMPORT unanswered in a second ends the screen");
+	wlr_scene_node_destroy(&sb->node);
+	wlr_scene_node_destroy(&r->node);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1379,6 +1468,7 @@ main(int argc, char **argv)
 	test_modeset();
 	test_direct();
 	test_ends();
+	test_hold();
 	screen_close(NULL);
 	printf("\n--- %d/%d passed, %d failed ---\n", tests - failures, tests,
 	    failures);
