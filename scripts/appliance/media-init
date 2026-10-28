@@ -258,6 +258,12 @@ PROOF=
 if [ "$KEY" = test ] && { [ -r "$FW/swmplan/raw" ] ||
     [ -r "$FW/swmupdate/raw" ]; }; then
 	PROOF=1
+	# The network probe asks the proof's repo (its MIRROR), not the
+	# public mirror: a box behind a local mirror reaches only that.
+	_r=$(sed -n 's/^repo *= *//p' "$FW/swmplan/raw" 2>/dev/null)
+	[ -n "$_r" ] ||
+	    _r=$(sed -n 's/^repo //p' "$FW/swmupdate/raw" 2>/dev/null)
+	[ -z "$_r" ] || MIRROR=$_r
 fi
 chvt 1 2>/dev/null
 # Said before the page is drawn: a screen shot taken while the serial
