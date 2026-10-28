@@ -29,6 +29,7 @@
  */
 
 #include "installer/install.h"
+#include "lib/libsession/dom0_fstab.h"	/* dom0_label_of */
 
 #include <sys/file.h>
 #include <sys/ioctl.h>
@@ -183,24 +184,84 @@ read_str(const char *dir, const char *leaf, char *out, size_t cap)
 }
 
 /*
- * On a USB bus: the sysfs entry of a real disk is a link into the device
- * tree, and a USB disk's path runs through a "usbN" bus.  The kernel's
- * removable flag alone misses the USB SSDs and disks that report 0.
+ * The bus a disk is on, from its sysfs entry: a link into the device tree,
+ * through "usbN" on a USB bus (first: a USB enclosure holds any disk), an
+ * NVMe controller, an MMC host, an ATA port or a virtio device; "" when
+ * none of these.  The kernel's removable flag alone misses the USB SSDs
+ * and disks that report 0.
  */
-static int
-on_usb(const char *devdir)
+static void
+bus_of(const char *devdir, char *bus, size_t cap)
 {
+	static const char *const tr[][2] = {
+		{ "/usb", "usb" }, { "/nvme", "nvme" }, { "/mmc", "mmc" },
+		{ "/ata", "sata" }, { "/virtio", "virtio" },
+	};
 	char	 link[PATH_MAX];
 	ssize_t	 n;
+	size_t	 i;
 
+	bus[0] = '\0';
 	if ((n = readlink(devdir, link, sizeof(link) - 1)) < 0)
-		return (0);
+		return;
 	link[n] = '\0';
-	return (strstr(link, "/usb") != NULL);
+	for (i = 0; i < sizeof(tr) / sizeof(tr[0]); i++)
+		if (strstr(link, tr[i][0]) != NULL) {
+			(void)snprintf(bus, cap, "%s", tr[i][1]);
+			return;
+		}
+}
+
+/*
+ * What a disk's partitions say it is, into b: the install media (a FAT32
+ * partition labelled as make install-media labels it), a scrotwmos install
+ * (a GPT partition named swmdata, as the installer names it) and its ESP
+ * (the FAT32 partition labelled as the installer labels it).  A label is
+ * read from devroot's node; with devroot NULL, from none.
+ */
+static void
+parts_of(const char *devdir, const char *devroot, struct blockdev *b)
+{
+	DIR		*d;
+	struct dirent	*e;
+	size_t		 nlen = strlen(b->name);
+
+	if ((d = opendir(devdir)) == NULL)
+		return;
+	while ((e = readdir(d)) != NULL) {
+		char	 p[PATH_MAX], ev[PATH_MAX], fn[DOM0_LABEL_MAX], *s;
+		FILE	*f;
+
+		if (strncmp(e->d_name, b->name, nlen) != 0 ||
+		    e->d_name[nlen] == '\0')
+			continue;
+		if (snprintf(p, sizeof(p), "%s/%s/uevent", devdir,
+		    e->d_name) < (int)sizeof(p) && (f = fopen(p, "r")) != NULL) {
+			while (fgets(ev, sizeof(ev), f) != NULL) {
+				ev[strcspn(ev, "\n")] = '\0';
+				if ((s = strchr(ev, '=')) != NULL &&
+				    strncmp(ev, "PARTNAME=", 9) == 0 &&
+				    strcmp(s + 1, INSTALL_LABEL_SWMDATA) == 0)
+					b->install = 1;
+			}
+			(void)fclose(f);
+		}
+		if (devroot == NULL || snprintf(p, sizeof(p), "%s/%s",
+		    devroot, e->d_name) >= (int)sizeof(p) ||
+		    dom0_label_of(p, DOM0_LABEL_VFAT, fn) != 0)
+			continue;
+		if (strcmp(fn, INSTALL_LABEL_MEDIA) == 0)
+			b->media = 1;
+		else if (strcmp(fn, INSTALL_LABEL_ESP) == 0 &&
+		    b->esp[0] == '\0' && strlen(e->d_name) < sizeof(b->esp))
+			memcpy(b->esp, e->d_name, strlen(e->d_name) + 1);
+	}
+	(void)closedir(d);
 }
 
 int
-block_scan(const char *sysroot, struct blockdev *out, size_t max)
+block_scan(const char *sysroot, const char *devroot, struct blockdev *out,
+    size_t max)
 {
 	DIR		*d;
 	struct dirent	*e;
@@ -245,24 +306,29 @@ block_scan(const char *sysroot, struct blockdev *out, size_t max)
 		b->size = size;
 		b->is_nvme = strncmp(e->d_name, "nvme", 4) == 0;
 		b->has_parts = has_partitions(devdir, e->d_name, NULL);
+		parts_of(devdir, devroot, b);
 		read_str(devdir, "device/model", b->model, sizeof(b->model));
 		read_str(devdir, "device/type", type, sizeof(type));
+		bus_of(devdir, b->bus, sizeof(b->bus));
+		if (b->bus[0] == '\0' && b->is_nvme)
+			(void)snprintf(b->bus, sizeof(b->bus), "nvme");
 		/* An SD card in a native slot reports removable 0 too. */
 		b->removable = read_ull(devdir, "removable") == 1 ||
-		    on_usb(devdir) || strcmp(type, "SD") == 0;
+		    strcmp(b->bus, "usb") == 0 || strcmp(type, "SD") == 0;
 	}
 	(void)closedir(d);
 	return (n);
 }
 
 /*
- * A disk a rule may land on: never a removable one (a rule must not land
- * on the install stick), and an NVMe one when the rule asks for that.
+ * A disk a rule may land on: never a removable one nor the install media
+ * (a rule must not land on the stick this runs from), and an NVMe one
+ * when the rule asks for that.
  */
 static int
 eligible(const struct blockdev *b, int nvme_only)
 {
-	return (!b->removable && (!nvme_only || b->is_nvme));
+	return (!b->removable && !b->media && (!nvme_only || b->is_nvme));
 }
 
 /*
@@ -587,16 +653,18 @@ disk_resolve(const char *rule, int force, const char *sysroot,
 {
 	struct blockdev	 devs[INSTALL_DISKS_MAX];
 	struct blockdev	*pick = NULL;
-	const char	*name;
+	const char	*name, *devroot = NULL;
 	char		 path[80];
 	int		 n, i, found;
 
-	if (sysroot == NULL)
+	if (sysroot == NULL) {
 		sysroot = "/sys/block";
+		devroot = "/dev";	/* a fixture has no nodes */
+	}
 	if (mounts == NULL)
 		mounts = "/proc/mounts";
 
-	if ((n = block_scan(sysroot, devs, INSTALL_DISKS_MAX)) < 0)
+	if ((n = block_scan(sysroot, devroot, devs, INSTALL_DISKS_MAX)) < 0)
 		return (NULL);
 
 	/*
@@ -615,6 +683,11 @@ disk_resolve(const char *rule, int force, const char *sysroot,
 			warnx("%s is not a whole disk this machine has (name "
 			    "the disk, e.g. /dev/sdb: not a partition, an "
 			    "alias or a mapper path)", rule);
+			return (NULL);
+		}
+		if (i < n && devs[i].media) {
+			warnx("%s: the install media, the stick this runs "
+			    "from: never a target", rule);
 			return (NULL);
 		}
 		if (disk_take(rule, name, force, sysroot, mounts) != 0)

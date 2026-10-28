@@ -236,8 +236,8 @@ $(B)/test_plan: test_plan.c ../installer/plan.c ../installer/answer.c ../lib/lib
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_plan.c ../installer/plan.c ../installer/answer.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c
 
 # Disk selection against a fixture /sys/block.  Links disk.c alone.
-$(B)/test_disk: test_disk.c ../installer/disk.c ../installer/install.h | $(B)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_disk.c ../installer/disk.c
+$(B)/test_disk: test_disk.c ../installer/disk.c ../installer/install.h $(LIBSESSION) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_disk.c ../installer/disk.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 
 # The plan executor's mechanics (write, exec, stop-on-fail, stdin), no
 # disk.  Links execute.c (and plan.c for plan_free).

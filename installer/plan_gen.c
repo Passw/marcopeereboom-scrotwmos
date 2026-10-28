@@ -139,33 +139,40 @@ ask_choice(const char *prompt, const char *const *choices, const char *def)
 /* The disk step: always show every disk, default the biggest blank one,
  * require a pick.  Returns a /dev path. */
 static char *
-ask_disk(const char *sysroot)
+ask_disk(const char *sysroot, const char *devroot)
 {
 	struct blockdev	 devs[INSTALL_DISKS_MAX];
 	int		 n, i, big = -1;
 	char		*path;
 
-	n = block_scan(sysroot, devs, sizeof(devs) / sizeof(devs[0]));
+	n = block_scan(sysroot, devroot, devs, sizeof(devs) / sizeof(devs[0]));
 	if (n <= 0)
 		errx(1, "no block devices found under %s", sysroot);
 
-	printf("\nDisks:\n");
+	/*
+	 * Each disk by its bus, its model and what is on it: names move
+	 * between boots, these do not, and they tell the stick this runs
+	 * from and an install from the target disk.
+	 */
+	printf("\nDisks (name, size, bus, model, what is on it):\n");
 	for (i = 0; i < n; i++) {
 		double	gib = (double)devs[i].size / (1024.0 * 1024.0 * 1024.0);
 
-		/* The model tells the install stick from the target disk. */
-		printf("  %-12s %8.1f GiB%s%s%s%s%s\n", devs[i].name, gib,
-		    devs[i].is_nvme ? "  nvme" : "",
+		printf("  %-8s %7.1f GiB  %-6s %-24s%s%s\n", devs[i].name, gib,
+		    devs[i].bus[0] != '\0' ? devs[i].bus : "-",
+		    devs[i].model[0] != '\0' ? devs[i].model : "-",
 		    devs[i].removable ? "  removable" : "",
-		    devs[i].has_parts ? "  [has data]" : "",
-		    devs[i].model[0] != '\0' ? "  " : "", devs[i].model);
+		    devs[i].media ? "  THIS STICK: the install media, "
+		    "not a target" : devs[i].install ? "  scrotwmos install "
+		    "[has data]" : devs[i].has_parts ? "  [has data]" :
+		    "  blank");
 		/*
 		 * The default must never preselect a disk that already holds
 		 * data -- one Enter would target it for a wipe.  Default to the
 		 * largest BLANK fixed disk only; if every disk has data, offer
 		 * no default and make the operator type the name to be wiped.
-		 * A removable disk (a USB stick, perhaps the one this runs
-		 * from) is listed, and taken only when typed by name.
+		 * A removable disk (a USB stick) is listed, and taken only
+		 * when typed by name; the stick this runs from never.
 		 */
 		if (!devs[i].has_parts && !devs[i].removable &&
 		    (big < 0 || devs[i].size > devs[big].size))
@@ -174,6 +181,7 @@ ask_disk(const char *sysroot)
 	for (;;) {
 		char	*pick = ask("\nSelect a disk that will be wiped",
 		    big >= 0 ? devs[big].name : NULL);
+		char	*name;
 
 		if (pick == NULL)
 			errx(1, "aborted");
@@ -181,14 +189,22 @@ ask_disk(const char *sysroot)
 			free(pick);
 			continue;
 		}
+		/* sdb or /dev/sdb: the same disk. */
+		name = strncmp(pick, "/dev/", 5) == 0 ? pick + 5 : pick;
 		for (i = 0; i < n; i++)
-			if (strcmp(pick, devs[i].name) == 0) {
-				if (asprintf(&path, "/dev/%s", pick) < 0)
-					err(1, "asprintf");
-				free(pick);
-				return (path);
-			}
-		warnx("'%s' is not one of the listed disks", pick);
+			if (strcmp(name, devs[i].name) == 0)
+				break;
+		if (i == n)
+			warnx("'%s' is not one of the listed disks", pick);
+		else if (devs[i].media)
+			warnx("%s: the install media, the stick this runs "
+			    "from: never a target", devs[i].name);
+		else {
+			if (asprintf(&path, "/dev/%s", devs[i].name) < 0)
+				err(1, "asprintf");
+			free(pick);
+			return (path);
+		}
 		free(pick);
 	}
 }
@@ -1016,6 +1032,7 @@ cmd_plan(int argc, char **argv)
 	const char	*const bases[] = { "dom0", "byol", NULL };
 	const char	*const yesno[] = { "no", "yes", NULL };
 	const char	*out = NULL, *sysroot = "/sys/block", *release = NULL;
+	const char	*devroot = NULL;
 	const char	*mark = WIZARD_MEDIA_MARK, *fetch = "xbps-fetch";
 	const char	*query = "xbps-query";
 	char		*base, *kbd, *disk, *tz, *host, *pk, *plan = NULL;
@@ -1030,6 +1047,8 @@ cmd_plan(int argc, char **argv)
 			out = argv[++ai];
 		else if (strcmp(argv[ai], "-S") == 0 && ai + 1 < argc)
 			sysroot = argv[++ai];	/* a fixture, for the tests */
+		else if (strcmp(argv[ai], "-D") == 0 && ai + 1 < argc)
+			devroot = argv[++ai];	/* its nodes, the tests' */
 		else if (strcmp(argv[ai], "-R") == 0 && ai + 1 < argc)
 			release = argv[++ai];	/* the media's, for the tests */
 		else if (strcmp(argv[ai], "-M") == 0 && ai + 1 < argc)
@@ -1040,11 +1059,15 @@ cmd_plan(int argc, char **argv)
 			query = argv[++ai];	/* the packages' query, tests' */
 		else {
 			fprintf(stderr, "usage: swmtool plan [-o <file>] "
-			    "[-S <sysfs block dir>] [-R <release dir>] "
-			    "[-M <media mark>] [-F <fetch>] [-Q <query>]\n");
+			    "[-S <sysfs block dir>] [-D <dev dir>] "
+			    "[-R <release dir>] [-M <media mark>] "
+			    "[-F <fetch>] [-Q <query>]\n");
 			return (2);
 		}
 	}
+	/* The labels from /dev with /sys/block; a fixture's from -D alone. */
+	if (devroot == NULL && strcmp(sysroot, "/sys/block") == 0)
+		devroot = "/dev";
 
 	/* The plan is built in memory; nothing is written until it parses. */
 	if ((f = open_memstream(&plan, &plen)) == NULL)
@@ -1080,7 +1103,7 @@ cmd_plan(int argc, char **argv)
 	} else
 		kbd = ask_valid("Keyboard layout", "us", "keyboard", 0,
 		    "an xkb layout, e.g. us or de");
-	disk = ask_disk(sysroot);
+	disk = ask_disk(sysroot, devroot);
 	if (!dom0) {			/* byol: a real login account */
 		user = ask_valid("Login user", "swm", "user", 0,
 		    "a lowercase name, [a-z][a-z0-9_-], not root or nobody");

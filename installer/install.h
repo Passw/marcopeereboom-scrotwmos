@@ -273,6 +273,8 @@ struct plan {
 #define INSTALL_LABEL_ROOT	"void-root"
 /* The appliance's data partition's GPT name; provision labels its LUKS2. */
 #define INSTALL_LABEL_SWMDATA	"swmdata"
+/* The install media's one partition (make install-media). */
+#define INSTALL_LABEL_MEDIA	"SWMINSTALL"
 
 /*
  * Build the ordered plan for a byol answer onto a blank disk (a /dev
@@ -403,25 +405,33 @@ struct blockdev {
 	/* removable, or on a USB bus: listed, never a rule's pick */
 	int			removable;
 	char			model[48];	/* sysfs device/model, or "" */
+	char			bus[8];		/* "usb", "sata", "nvme", ... */
+	int			install;	/* a partition named swmdata */
+	int			media;		/* the install media: never a pick */
+	char			esp[64];	/* its partition labelled ESP, or "" */
 };
 
 /*
  * Scan sysroot (a /sys/block-shaped tree) into out, up to max entries,
  * skipping virtual devices and empty slots, and flagging removable ones --
  * the kernel's removable flag, or a USB bus (a rule never picks one; the
- * operator can name one).  Returns the count, or -1.
+ * operator can name one).  Each partition's FAT32 label is read from
+ * its node under devroot (NULL: none read): the install media and an
+ * install's ESP.  Returns the count, or -1.
  * sysroot is a parameter so a fixture can stand in for /sys/block.
  */
-int	block_scan(const char *sysroot, struct blockdev *out, size_t max);
+int	block_scan(const char *sysroot, const char *devroot,
+	    struct blockdev *out, size_t max);
 
 /*
  * Resolve rule to a /dev path.  rule is a /dev path -- one of the scanned
  * whole disks, or a loop device; never an alias, a partition or a mapper
  * path -- or one of "largest", "largest-nvme", "only", which never pick a
  * removable disk.  A disk in use (mounted, or another device built on it)
- * is always refused; one with partitions unless force is set.  sysroot and
- * mounts default to /sys/block and /proc/mounts when NULL (parameters for
- * the tests).
+ * is always refused, and the install media always; one with partitions
+ * unless force is set.  sysroot and mounts default to /sys/block and
+ * /proc/mounts when NULL (parameters for the tests); a fixture's labels
+ * are not read.
  * Returns a malloc'd /dev path, or NULL with a reason on stderr.
  */
 char	*disk_resolve(const char *rule, int force, const char *sysroot,

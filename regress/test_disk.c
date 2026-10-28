@@ -79,6 +79,44 @@ put(const char *path, const char *text)
 		err(1, "write %s", path);
 }
 
+/*
+ * A partition at sysroot-relative dir (its sysfs entry, its uevent naming
+ * its GPT name, or none), and with label, its node under dev: a FAT32
+ * boot sector labelled so, as mkfs.vfat -F 32 -n writes it.
+ */
+static void
+mkpart(const char *dir, const char *gptname, const char *dev,
+    const char *label)
+{
+	unsigned char	 sb[512];
+	char		 p[600];
+	FILE		*f;
+
+	if (mkdir(dir, 0755) != 0)
+		err(1, "mkdir %s", dir);
+	(void)snprintf(p, sizeof(p), "%s/uevent", dir);
+	if (gptname != NULL) {
+		char	ev[200];
+
+		(void)snprintf(ev, sizeof(ev), "MAJOR=8\nPARTN=1\n"
+		    "PARTNAME=%s\n", gptname);
+		put(p, ev);
+	} else
+		put(p, "MAJOR=8\nPARTN=1\n");
+	if (label == NULL)
+		return;
+	memset(sb, 0, sizeof(sb));
+	memcpy(sb + 82, "FAT32   ", 8);
+	memset(sb + 71, ' ', 11);
+	memcpy(sb + 71, label, strlen(label));
+	sb[510] = 0x55;
+	sb[511] = 0xaa;
+	if ((f = fopen(dev, "w")) == NULL)
+		err(1, "fopen %s", dev);
+	if (fwrite(sb, sizeof(sb), 1, f) != 1 || fclose(f) != 0)
+		err(1, "write %s", dev);
+}
+
 /* Create sysroot/<name>/{size,removable} and any partition child dirs. */
 static void
 mkdev(const char *name, const char *sectors, const char *removable,
@@ -324,7 +362,7 @@ main(void)
 	/* --- block_scan lists the removable, flagged, and not the virtual --- */
 	{
 		struct blockdev	devs[16];
-		int		n = block_scan(sysroot, devs, 16);
+		int		n = block_scan(sysroot, NULL, devs, 16);
 		int		saw_nvme = 0, saw_sda = 0, saw_usb = 0, saw_bad = 0;
 		int		i;
 
@@ -519,7 +557,7 @@ main(void)
 	/* --- a fresh fixture: USB by bus, the model, 'only' on its own --- */
 	{
 		char	 fx[] = "/tmp/fxblk.XXXXXX";
-		char	 em[80], p[256], q[512], cmd[400], *save;
+		char	 em[80], dv[80], p[256], q[512], cmd[400], *save;
 		struct blockdev	 devs[8];
 		int	 n, i, usb = -1, sata = -1;
 
@@ -563,7 +601,7 @@ main(void)
 		if (symlink("devices/pci0/ata1/sdv", q) != 0)
 			err(1, "symlink");
 
-		n = block_scan(fx, devs, 8);
+		n = block_scan(fx, NULL, devs, 8);
 		for (i = 0; i < n; i++) {
 			if (strcmp(devs[i].name, "sdu") == 0)
 				usb = i;
@@ -595,7 +633,7 @@ main(void)
 		put(q, "SD\n");
 		(void)snprintf(q, sizeof(q), "%s/model", p);
 		put(q, "SD\x1b[2Jcard\n");	/* an escape, from the device */
-		n = block_scan(fx, devs, 8);
+		n = block_scan(fx, NULL, devs, 8);
 		for (i = 0, usb = -1; i < n; i++)
 			if (strcmp(devs[i].name, "mmcblk0") == 0)
 				usb = i;
@@ -603,19 +641,64 @@ main(void)
 		    "an SD card (device/type SD) is removable");
 		check(usb >= 0 && strcmp(devs[usb].model, "SD?[2Jcard") == 0,
 		    "a model's control bytes are shown as '?'");
-		check(block_scan(fx, devs, 1) == 1,
+		check(block_scan(fx, NULL, devs, 1) == 1,
 		    "a scan stops at its cap (and says so)");
 
 		/* An eMMC's boot area: a disk in /sys/block, read-only. */
 		mkdev("mmcblk1boot0", "8192", "0", NULL);
 		(void)snprintf(q, sizeof(q), "%s/mmcblk1boot0/ro", fx);
 		put(q, "1\n");
-		n = block_scan(fx, devs, 8);
+		n = block_scan(fx, NULL, devs, 8);
 		for (i = 0, usb = -1; i < n; i++)
 			if (strcmp(devs[i].name, "mmcblk1boot0") == 0)
 				usb = i;
 		check(n > 0 && usb < 0,
 		    "a read-only device (an eMMC boot area) is no disk");
+
+		/*
+		 * What is on a disk, for the disk step: sdv an install (its
+		 * ESP labelled ESP, a partition named swmdata), sdu the
+		 * install media (labelled SWMINSTALL), each label read from
+		 * the node under the fixture's dev.
+		 */
+		(void)snprintf(dv, sizeof(dv), "%s/dev", fx);
+		if (mkdir(dv, 0755) != 0)
+			err(1, "mkdir %s", dv);
+		(void)snprintf(p, sizeof(p), "%s/devices/pci0/ata1/sdv/sdv1",
+		    fx);
+		(void)snprintf(q, sizeof(q), "%s/dev/sdv1", fx);
+		mkpart(p, "EFI System", q, "ESP");
+		(void)snprintf(p, sizeof(p), "%s/devices/pci0/ata1/sdv/sdv2",
+		    fx);
+		mkpart(p, "swmdata", NULL, NULL);
+		(void)snprintf(p, sizeof(p),
+		    "%s/devices/pci0/usb2/2-1/sdu/sdu1", fx);
+		(void)snprintf(q, sizeof(q), "%s/dev/sdu1", fx);
+		mkpart(p, NULL, q, "SWMINSTALL");
+		n = block_scan(fx, dv, devs, 8);
+		for (i = 0, usb = -1, sata = -1; i < n; i++) {
+			if (strcmp(devs[i].name, "sdu") == 0)
+				usb = i;
+			if (strcmp(devs[i].name, "sdv") == 0)
+				sata = i;
+		}
+		check(usb >= 0 && sata >= 0 &&
+		    strcmp(devs[usb].bus, "usb") == 0 &&
+		    strcmp(devs[sata].bus, "sata") == 0,
+		    "a disk's bus, from its link: usb, sata");
+		check(usb >= 0 && devs[usb].media && !devs[usb].install &&
+		    sata >= 0 && !devs[sata].media,
+		    "the install media: a partition labelled SWMINSTALL");
+		check(sata >= 0 && devs[sata].install &&
+		    strcmp(devs[sata].esp, "sdv1") == 0 && usb >= 0 &&
+		    devs[usb].esp[0] == '\0',
+		    "an install: a partition named swmdata, its ESP by label");
+		n = block_scan(fx, NULL, devs, 8);
+		for (i = 0, usb = -1; i < n; i++)
+			if (strcmp(devs[i].name, "sdu") == 0)
+				usb = i;
+		check(usb >= 0 && !devs[usb].media,
+		    "no dev directory: no label read");
 
 		(void)snprintf(sysroot, sizeof(sysroot), "%s", save);
 		free(save);

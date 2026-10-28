@@ -185,6 +185,43 @@ boot_disk(const char *who, const char *boot, char *out)
 	return (0);
 }
 
+/* A device's label, its superblock read.  See dom0_fstab.h. */
+int
+dom0_label_of(const char *dev, int kind, char fn[DOM0_LABEL_MAX])
+{
+	uint8_t		sb[512];
+	int		fd;
+
+	fn[0] = '\0';
+	if ((fd = open(dev, O_RDONLY | O_CLOEXEC)) < 0)
+		return (-1);
+	if (read(fd, sb, sizeof(sb)) != (ssize_t)sizeof(sb)) {
+		(void)close(fd);
+		return (-1);
+	}
+	(void)close(fd);
+	if (kind == DOM0_LABEL_XFS && memcmp(sb, "XFSB", 4) == 0) {
+		memcpy(fn, sb + XFS_LABEL_OFF, XFS_LABEL_LEN);
+		fn[XFS_LABEL_LEN] = '\0';
+	} else if (kind == DOM0_LABEL_LUKS2 &&
+	    memcmp(sb, "LUKS\xba\xbe", 6) == 0 &&
+	    sb[LUKS_VERSION_OFF] == 0 &&
+	    sb[LUKS_VERSION_OFF + 1] == LUKS_VERSION_2) {
+		memcpy(fn, sb + LUKS_LABEL_OFF, LUKS_LABEL_LEN);
+		fn[LUKS_LABEL_LEN] = '\0';
+	} else if (kind == DOM0_LABEL_VFAT &&
+	    memcmp(sb + FAT32_TYPE_OFF, "FAT32   ", 8) == 0 &&
+	    sb[FAT_SIG_OFF] == 0x55 && sb[FAT_SIG_OFF + 1] == 0xaa) {
+		size_t	n = FAT32_LABEL_LEN;
+
+		while (n > 0 && sb[FAT32_LABEL_OFF + n - 1] == ' ')
+			n--;
+		memcpy(fn, sb + FAT32_LABEL_OFF, n);
+		fn[n] = '\0';
+	}
+	return (0);
+}
+
 /*
  * Resolve a label to a block device by reading the superblock label
  * directly -- the appliance has no udev / no /dev/disk/by-label, and on real
@@ -208,41 +245,13 @@ dom0_label_dev(const char *who, const char *label, int kind,
 		return (-1);
 	others[0] = '\0';
 	while ((e = readdir(d)) != NULL) {
-		char		dev[DEV_PATH_MAX];
-		uint8_t		sb[512];
-		char		fn[LUKS_LABEL_LEN + 1];
-		int		fd;
+		char		dev[DEV_PATH_MAX], fn[DOM0_LABEL_MAX];
 
 		if (e->d_name[0] == '.')
 			continue;
 		(void)snprintf(dev, sizeof(dev), "/dev/%s", e->d_name);
-		if ((fd = open(dev, O_RDONLY | O_CLOEXEC)) < 0)
+		if (dom0_label_of(dev, kind, fn) != 0)
 			continue;
-		if (read(fd, sb, sizeof(sb)) != (ssize_t)sizeof(sb)) {
-			(void)close(fd);
-			continue;
-		}
-		(void)close(fd);
-		fn[0] = '\0';
-		if (kind == DOM0_LABEL_XFS && memcmp(sb, "XFSB", 4) == 0) {
-			memcpy(fn, sb + XFS_LABEL_OFF, XFS_LABEL_LEN);
-			fn[XFS_LABEL_LEN] = '\0';
-		} else if (kind == DOM0_LABEL_LUKS2 &&
-		    memcmp(sb, "LUKS\xba\xbe", 6) == 0 &&
-		    sb[LUKS_VERSION_OFF] == 0 &&
-		    sb[LUKS_VERSION_OFF + 1] == LUKS_VERSION_2) {
-			memcpy(fn, sb + LUKS_LABEL_OFF, LUKS_LABEL_LEN);
-			fn[LUKS_LABEL_LEN] = '\0';
-		} else if (kind == DOM0_LABEL_VFAT &&
-		    memcmp(sb + FAT32_TYPE_OFF, "FAT32   ", 8) == 0 &&
-		    sb[FAT_SIG_OFF] == 0x55 && sb[FAT_SIG_OFF + 1] == 0xaa) {
-			size_t	n = FAT32_LABEL_LEN;
-
-			while (n > 0 && sb[FAT32_LABEL_OFF + n - 1] == ' ')
-				n--;
-			memcpy(fn, sb + FAT32_LABEL_OFF, n);
-			fn[n] = '\0';
-		}
 		if (fn[0] == '\0' || strcmp(fn, label) != 0)
 			continue;
 		/* The boot disk known, another disk's is not this machine's. */

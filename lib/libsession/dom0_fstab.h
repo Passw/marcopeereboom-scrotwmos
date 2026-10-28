@@ -103,8 +103,15 @@ int	dom0_fstab_resolve(const struct dom0_fstab_ent *e, const char *boot,
 #define DOM0_LABEL_XFS		0
 #define DOM0_LABEL_LUKS2	1
 #define DOM0_LABEL_VFAT		2
+#define DOM0_LABEL_MAX		49	/* LUKS2: 48 bytes and a NUL */
 int	dom0_label_dev(const char *who, const char *label, int kind,
 	    const char *boot, int last, char *out, size_t outlen);
+
+/*
+ * The label of kind on the device at dev, its superblock read, into fn;
+ * "" when it carries none of kind.  0, or -1 (not read).
+ */
+int	dom0_label_of(const char *dev, int kind, char fn[DOM0_LABEL_MAX]);
 
 /* Make e->mnt (two levels) and mount src there with e's flags.  0, or -1. */
 int	dom0_fstab_mount_one(const struct dom0_fstab_ent *e, const char *src);

@@ -895,21 +895,43 @@ esp_is_loop(const char *dev)
 }
 
 /*
- * The ESP: esp, --esp, or else the one partition labelled as the
- * installer labels it, into dev.  NULL, said.
+ * The ESP: esp, --esp (sdc1 is /dev/sdc1), or else the one partition
+ * labelled as the installer labels it, into dev.  A name that is not
+ * there is refused here, before a question or a password; with none or
+ * more labelled, each disk that holds one is named by its size, its bus
+ * and its model, as the installer's disk step names it.  NULL, said.
  */
 static const char *
 esp_of(const char *esp, char dev[UPGRADE_DEV_MAX])
 {
-	if (esp != NULL)
+	struct blockdev	 devs[INSTALL_DISKS_MAX];
+	struct stat	 sb;
+	int		 n, i;
+
+	if (esp != NULL) {
+		if (strchr(esp, '/') == NULL && snprintf(dev, UPGRADE_DEV_MAX,
+		    "/dev/%s", esp) < UPGRADE_DEV_MAX)
+			esp = dev;
+		if (stat(esp, &sb) != 0) {
+			warnx("--esp %s: no such partition", esp);
+			return (NULL);
+		}
 		return (esp);
-	if (dom0_label_dev("update-boot", INSTALL_LABEL_ESP, DOM0_LABEL_VFAT,
-	    NULL, 0, dev, UPGRADE_DEV_MAX) != 0) {
-		warnx("no one partition labelled %s: name it (--esp)",
-		    INSTALL_LABEL_ESP);
-		return (NULL);
 	}
-	return (dev);
+	if (dom0_label_dev("update-boot", INSTALL_LABEL_ESP, DOM0_LABEL_VFAT,
+	    NULL, 0, dev, UPGRADE_DEV_MAX) == 0)
+		return (dev);
+	warnx("no one partition labelled %s: name it (--esp):",
+	    INSTALL_LABEL_ESP);
+	n = block_scan("/sys/block", "/dev", devs, INSTALL_DISKS_MAX);
+	for (i = 0; i < n; i++)
+		if (devs[i].esp[0] != '\0')
+			fprintf(stderr, "  %-10s on %-8s %7.1f GiB  %-6s %s\n",
+			    devs[i].esp, devs[i].name, (double)devs[i].size /
+			    (1024.0 * 1024.0 * 1024.0), devs[i].bus[0] != '\0' ?
+			    devs[i].bus : "-", devs[i].model[0] != '\0' ?
+			    devs[i].model : "-");
+	return (NULL);
 }
 
 /*

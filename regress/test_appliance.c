@@ -3406,7 +3406,7 @@ open_run(const char *log, const char *espdev, const char *pf,
 }
 
 /* The swmtool open and close legs, by bit; each set is a leg that failed. */
-#define OPEN_LEGS	10
+#define OPEN_LEGS	11
 static const char *const	open_leg[OPEN_LEGS] = {
 	"swmtool open: read-only, the root's mark, the home; no write",
 	"swmtool open refused: open twice; add refused while open",
@@ -3419,6 +3419,7 @@ static const char *const	open_leg[OPEN_LEGS] = {
 	"swmtool points, open --point: the hour's point, read-only, closed",
 	"swmtool place: none; made on a disk, shown; again refused; adopted; "
 	"open beside an open",
+	"swmtool open --esp: a name alone is under /dev; one not there refused",
 };
 
 /*
@@ -3774,6 +3775,16 @@ open_legs(const char *espdev, const char *smnt, const char *store,
 	    access("/mnt/f2/.root", F_OK) == 0 || count_maps() != maps ||
 	    stat(store, &sb) != 0)
 		bad |= 1 << 7;
+	/* --esp loop0p1 is /dev/loop0p1; a name that is no device, refused. */
+	if (strncmp(espdev, "/dev/", 5) != 0 ||
+	    open_run("lo13", espdev + 5, pf, "open", users[3], passes[3],
+	    0) != 0 || stat("/mnt/decoy/root/mark", &sb) != 0 ||
+	    open_run("lo14", espdev, pf, "close", users[3], "", 0) != 0 ||
+	    open_run("lo15", "nosuchesp9", pf, "open", users[3], passes[3],
+	    0) != 1 || !logged("lo15",
+	    "--esp /dev/nosuchesp9: no such partition") ||
+	    stat("/mnt/decoy", &sb) == 0 || count_maps() != maps)
+		bad |= 1 << 10;
 	if (point_legs(espdev, store, pf, master, home, maps) != 0)
 		bad |= 1 << 8;
 	if ((rc = place_legs(espdev, pf, master, store)) == 1)
