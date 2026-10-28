@@ -1,0 +1,364 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * test_f11_screen -- F11's screen (bin/swm-wl/wl_f11.c;
+ * doc/design-timemachine.md, "The screen"), drawn in every state:
+ *
+ *   width    every line fits the body, F11_WIDTH columns
+ *   words    no name of the code's on the screen: store, anchor,
+ *            reflink, record, world, the install's default
+ *   rows     the fields and the list's header keep their lines in every
+ *            state: Points 3, Space 4, Backup 5, the header 9
+ *   keys     every key the keys line names does something; a key it
+ *            does not name does nothing (Enter and Delete on the points,
+ *            p with a place, d with no point)
+ *   cursor   o asks and the box names it; d asks with the count, y then
+ *            deletes that count; any other key keeps them
+ *   back     Esc goes back a level: from a question, from the disks;
+ *            on the top level it closes
+ *   gate     a refused keyboard asks nothing and acts on nothing
+ *   list     the position at the header's end, the list scrolled to the
+ *            cursor, Home and End
+ *   pass     the password box: one * a character, Backspace, Enter makes
+ */
+
+#include "bin/swm-wl/wl_f11.h"
+#include "lib/libsession/mon_points.h"
+#include "regress/tally.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define NOW	((time_t)1793188800)	/* 2026-10-28 12:00 UTC */
+#define RAW	256			/* PANEL_RAW */
+
+static struct f11	f;
+static bool		allow = true;
+
+static bool
+gate(struct f11 *g, uint32_t mode, void *arg)
+{
+	(void)g;
+	(void)mode;
+	(void)arg;
+	return (allow);
+}
+
+static enum f11_do
+press(xkb_keysym_t sym)
+{
+	return (f11_press(&f, sym, NULL, 0, gate, NULL));
+}
+
+static enum f11_do
+type(const char *c)
+{
+	return (f11_press(&f, XKB_KEY_NoSymbol, c, strlen(c), gate, NULL));
+}
+
+static void
+line(int idx, char *raw, size_t len)
+{
+	f11_line(&f, NOW, idx, raw, len);
+}
+
+/* The world: on, n points an hour apart, a USB place or none, disks. */
+static void
+world(bool on, uint32_t n, bool place, uint32_t ndisks)
+{
+	uint32_t	i;
+
+	memset(&f, 0, sizeof(f));
+	f.ok = true;
+	f.st.home = 1;
+	f.st.on = on;
+	f.st.room = POINTS_ROOM_OK;
+	f.st.store_size = 200ULL << 30;
+	f.st.store_free = 41ULL << 30;
+	f.st.home_bytes = 18ULL << 30;
+	f.st.anchor_bytes = 2ULL << 30;
+	f.st.nfree = 3;
+	f.st.frees[0] = 42ULL << 30;
+	f.st.frees[2] = 41ULL << 30;
+	f.st.keep_week = 32;
+	f.st.last = POINTS_TAKEN + 1;
+	f.st.npoints = n;
+	for (i = 0; i < n; i++)
+		f.st.hours[i] = NOW - 3600 - (int64_t)i * 3600;
+	if (place) {
+		f.st.place.kind = KEYS_PLACE_USB;
+		f.st.place.state = HELPER_PLACE_DONE;
+		(void)snprintf(f.st.place.last, sizeof(f.st.place.last),
+		    "20261028T10Z");
+		f.st.place.free = 120ULL << 30;
+	}
+	f.st.ndisks = ndisks;
+	for (i = 0; i < ndisks; i++) {
+		f.st.disks[i].dev = 0x810 + i;
+		f.st.disks[i].bytes = 500ULL << 30;
+		(void)snprintf(f.st.disks[i].name, sizeof(f.st.disks[i].name),
+		    "sd%c1", 'b' + i);
+	}
+	f11_reset(&f);
+	f11_sampled(&f);
+}
+
+static const char *const	banned[] = { "store", "anchor", "reflink",
+				    "record", "world", "install's default",
+				    "src", "thinned", NULL };
+
+/* The whole screen's checks, in state name: false and why on a miss. */
+static bool
+screen(const char *name, char *why, size_t len)
+{
+	char	raw[RAW];
+	int	i, b;
+
+	for (i = 0; i < F11_LINES; i++) {
+		line(i, raw, sizeof(raw));
+		if (strlen(raw) > F11_WIDTH) {
+			(void)snprintf(why, len, "%s: line %d is %zu wide: %s",
+			    name, i, strlen(raw), raw);
+			return (false);
+		}
+		for (b = 0; banned[b] != NULL; b++)
+			if (strstr(raw, banned[b]) != NULL) {
+				(void)snprintf(why, len, "%s: line %d says "
+				    "\"%s\": %s", name, i, banned[b], raw);
+				return (false);
+			}
+	}
+	line(3, raw, sizeof(raw));
+	if (strncmp(raw, "  Points    ", 12) != 0)
+		return (snprintf(why, len, "%s: line 3: %s", name, raw), false);
+	line(4, raw, sizeof(raw));
+	if (strncmp(raw, "  Space     ", 12) != 0)
+		return (snprintf(why, len, "%s: line 4: %s", name, raw), false);
+	line(5, raw, sizeof(raw));
+	if (strncmp(raw, "  Backup    ", 12) != 0)
+		return (snprintf(why, len, "%s: line 5: %s", name, raw), false);
+	line(9, raw, sizeof(raw));
+	if (strncmp(raw, f.level == F11_PLACE ? "  USB disk" : "  When", 6) !=
+	    0)
+		return (snprintf(why, len, "%s: line 9: %s", name, raw), false);
+	return (true);
+}
+
+static bool
+keys_say(const char *s)
+{
+	char	raw[RAW];
+
+	line(0, raw, sizeof(raw));
+	return (strstr(raw, s) != NULL);
+}
+
+static bool
+any_line(const char *s)
+{
+	char	raw[RAW];
+	int	i;
+
+	for (i = 1; i < F11_LINES; i++) {
+		line(i, raw, sizeof(raw));
+		if (strstr(raw, s) != NULL)
+			return (true);
+	}
+	return (false);
+}
+
+int
+main(void)
+{
+	char		why[512], raw[RAW];
+	bool		ok;
+	enum f11_do	d;
+
+	/* So the clock's words are the same on every box. */
+	(void)setenv("TZ", "UTC", 1);
+	tzset();
+	tally_plan(9);
+
+	/* width, words, rows: every state drawn. */
+	why[0] = '\0';
+	world(true, 40, true, 0);
+	ok = screen("on, 40 points, a place", why, sizeof(why));
+	world(false, 40, true, 0);
+	ok = ok && screen("off, 40 kept", why, sizeof(why));
+	world(true, 0, false, 2);
+	ok = ok && screen("on, none yet, no place", why, sizeof(why));
+	world(false, 0, false, 0);
+	ok = ok && screen("off, none", why, sizeof(why));
+	world(true, 40, true, 0);
+	f.st.room = POINTS_ROOM_LOW;
+	f.st.place.flags = HELPER_PLACE_F_NOREFLINK;
+	f.st.last = POINTS_NOREFLINK + 1;
+	ok = ok && screen("low, no shared blocks", why, sizeof(why));
+	f.st.room = POINTS_ROOM_FULL;
+	ok = ok && screen("full", why, sizeof(why));
+	line(4, raw, sizeof(raw));
+	ok = ok && strstr(raw, "home 18.0 GiB") != NULL;
+	world(false, 40, true, 0);
+	(void)press(XKB_KEY_o);
+	ok = ok && screen("asking on", why, sizeof(why));
+	world(true, 40, true, 0);
+	(void)press(XKB_KEY_o);
+	ok = ok && screen("asking off", why, sizeof(why));
+	world(true, 40, true, 0);
+	(void)press(XKB_KEY_d);
+	ok = ok && screen("asking delete", why, sizeof(why));
+	world(true, 3, false, 2);
+	(void)press(XKB_KEY_p);
+	ok = ok && screen("the disks", why, sizeof(why));
+	(void)press(XKB_KEY_Return);
+	(void)type("x");
+	ok = ok && screen("the password", why, sizeof(why));
+	world(true, 3, false, 0);
+	(void)press(XKB_KEY_p);
+	ok = ok && screen("no disk", why, sizeof(why));
+	world(true, 3, false, 0);
+	f.st.make = HELPER_TM_MAKE_REFUSED;
+	(void)snprintf(f.st.make_why, sizeof(f.st.make_why), "this is the "
+	    "boot disk");
+	ok = ok && screen("not made", why, sizeof(why));
+	tally_check(ok, "width, words, rows: every line fits %d columns, no "
+	    "name of the code's, the fields and the header on their lines in "
+	    "every state%s%s", F11_WIDTH, ok ? "" : ": ", why);
+
+	/* keys: what the keys line names works, what it does not, does not. */
+	world(true, 40, true, 0);
+	ok = keys_say("Up/Down select") && keys_say("o turn off") &&
+	    keys_say("d delete every point") && !keys_say("p make") &&
+	    keys_say("Esc close");
+	ok = ok && press(XKB_KEY_Down) == F11_DRAW && f.sel == 1;
+	ok = ok && press(XKB_KEY_Return) == F11_NONE &&
+	    press(XKB_KEY_Delete) == F11_NONE && press(XKB_KEY_p) == F11_NONE &&
+	    f.ask == 0 && f.level == F11_TOP;
+	world(true, 0, false, 1);
+	ok = ok && keys_say("o turn off") && !keys_say("d delete") &&
+	    !keys_say("Up/Down") && keys_say("p make a backup place") &&
+	    press(XKB_KEY_d) == F11_NONE && press(XKB_KEY_Down) == F11_NONE;
+	world(false, 0, false, 0);
+	ok = ok && keys_say("o turn on");
+	tally_check(ok, "keys: the keys line names only what works; Enter, "
+	    "Delete and p on the points do nothing, d with no point nothing");
+
+	/* cursor: o asks and names it; d asks the count, y deletes that. */
+	world(true, 40, true, 0);
+	ok = press(XKB_KEY_o) == F11_DRAW && f.ask == HELPER_TM_OFF &&
+	    any_line("Turn points off?") && keys_say("y yes");
+	ok = ok && press(XKB_KEY_n) == F11_DRAW && f.ask == 0 &&
+	    !any_line("Turn points off?");
+	ok = ok && press(XKB_KEY_d) == F11_DRAW && f.ask == HELPER_TM_DELETE &&
+	    f.count == 40 && any_line("Delete every point: 40 points?");
+	ok = ok && press(XKB_KEY_y) == F11_SET && f.ask == HELPER_TM_DELETE;
+	f11_answer(&f, HELPER_TM_DELETE, 0, "");
+	ok = ok && f.ask == 0 && any_line("The 40 points are being deleted");
+	world(false, 0, false, 0);
+	ok = ok && press(XKB_KEY_o) == F11_DRAW && f.ask == HELPER_TM_ON &&
+	    any_line("Turn points on?") && any_line("Worst case: about 32 x");
+	tally_check(ok, "cursor: o asks in a box, any other key keeps it; d "
+	    "asks with the count, y does it, the answer names the count");
+
+	/* back: Esc a level at a time. */
+	world(true, 3, false, 2);
+	(void)press(XKB_KEY_o);
+	ok = f11_back(&f) && f.ask == 0;
+	(void)press(XKB_KEY_p);
+	ok = ok && f.level == F11_PLACE && keys_say("Esc back");
+	line(1, raw, sizeof(raw));
+	ok = ok && strstr(raw, "> make a backup place") != NULL;
+	(void)press(XKB_KEY_Return);
+	ok = ok && f.ask == HELPER_TM_PLACE && f11_back(&f) && f.ask == 0 &&
+	    f.level == F11_PLACE;
+	ok = ok && f11_back(&f) && f.level == F11_TOP && !f11_back(&f);
+	tally_check(ok, "back: Esc leaves a question, then the disks, and only "
+	    "on the top level closes");
+
+	/* gate: a refused keyboard asks nothing, acts on nothing. */
+	world(true, 40, true, 0);
+	allow = false;
+	ok = press(XKB_KEY_o) == F11_DRAW && f.ask == 0;
+	allow = true;
+	(void)press(XKB_KEY_d);
+	allow = false;
+	ok = ok && press(XKB_KEY_y) == F11_DRAW && f.ask == 0;
+	allow = true;
+	tally_check(ok, "gate: a refused keyboard's o asks nothing, its y "
+	    "deletes nothing");
+
+	/* list: position, scroll, Home and End. */
+	world(true, 40, true, 0);
+	line(9, raw, sizeof(raw));
+	ok = strstr(raw, "1-19 of 40") != NULL;
+	ok = ok && press(XKB_KEY_End) == F11_DRAW && f.sel == 39 &&
+	    f.top == 40 - F11_ROWS;
+	line(9, raw, sizeof(raw));
+	ok = ok && strstr(raw, "22-40 of 40") != NULL;
+	line(F11_LIST + F11_ROWS - 1, raw, sizeof(raw));
+	ok = ok && raw[0] == '>';
+	ok = ok && press(XKB_KEY_Home) == F11_DRAW && f.sel == 0 && f.top == 0;
+	line(F11_LIST, raw, sizeof(raw));
+	ok = ok && raw[0] == '>' && strstr(raw, "20261028T11Z") != NULL &&
+	    strstr(raw, "1 h ago") != NULL;
+	ok = ok && press(XKB_KEY_Next) == F11_DRAW && f.sel == F11_ROWS;
+	tally_check(ok, "list: the position at the header's end, End and Home "
+	    "move the cursor and the list with it, a row names its hour%s%s",
+	    ok ? "" : ": ", ok ? "" : raw);
+
+	/* the empty list says what fills it. */
+	world(true, 0, false, 0);
+	ok = any_line("No points yet: the first is taken at the next hour.");
+	world(false, 0, false, 0);
+	ok = ok && any_line("Points are off: o turns them on.");
+	f.ok = false;
+	ok = ok && any_line("Cannot read the points.") && keys_say("Esc close");
+	tally_check(ok, "empty: an empty list and a silent monitor each say "
+	    "what to do next");
+
+	/* pass: one * a character, Backspace, Enter makes it. */
+	world(true, 3, false, 2);
+	(void)press(XKB_KEY_p);
+	(void)press(XKB_KEY_Down);
+	(void)press(XKB_KEY_Return);
+	ok = f.ask == HELPER_TM_PLACE && f.dev == 0x811 &&
+	    any_line("Make sdc1 the backup place.");
+	(void)type("p");
+	(void)type("\xc3\xa9");
+	(void)type("w");
+	ok = ok && any_line("Password: ***_") && f.plen == 4;
+	(void)f11_press(&f, XKB_KEY_BackSpace, NULL, 0, gate, NULL);
+	ok = ok && any_line("Password: **_") && f.plen == 3;
+	d = press(XKB_KEY_Return);
+	ok = ok && d == F11_MAKE && strcmp(f.pass, "p\xc3\xa9") == 0;
+	f11_answer(&f, HELPER_TM_PLACE, 1, "the password is wrong");
+	ok = ok && f.plen == 0 && f.pass[0] == '\0' &&
+	    any_line("Refused: the password is wrong");
+	tally_check(ok, "pass: the box shows a * for each character, Backspace "
+	    "takes one, Enter makes the place, the answer wipes it");
+
+	/* The place made: the disks are done, back to the points. */
+	world(true, 3, false, 2);
+	(void)press(XKB_KEY_p);
+	f.st.place.kind = KEYS_PLACE_USB;
+	f.st.place.state = HELPER_PLACE_DONE;
+	f11_sampled(&f);
+	tally_check(f.level == F11_TOP && !keys_say("p make"), "made: once "
+	    "the place is there, F11 is back on the points and p is gone");
+	return (tally_done());
+}

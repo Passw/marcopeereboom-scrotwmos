@@ -1,0 +1,83 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * wl_f11.h -- F11, the Time Machine's panel (doc/design-timemachine.md,
+ * "The screen"): its state, its lines and its keys, with no compositor in
+ * them.  wl_panel.c draws the lines, asks the monitor and gates the keys.
+ */
+
+#ifndef SWM_WL_F11_H
+#define SWM_WL_F11_H
+
+#include "lib/libsession/helper.h"	/* helper_tm_status, HELPER_TM_* */
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <time.h>
+
+#include <xkbcommon/xkbcommon.h>	/* xkb_keysym_t, XKB_KEY_* */
+
+#define F11_LINES	29	/* the body's, line 0 the keys */
+#define F11_ROWS	19	/* the list's rows, from F11_LIST */
+#define F11_LIST	10
+#define F11_WIDTH	106	/* PANEL_COLS less the frame */
+
+#define F11_TOP		0
+#define F11_PLACE	1	/* the USB disks, to make one the place */
+
+struct f11 {
+	struct helper_tm_status	 st;
+	bool			 ok;	/* st is the monitor's answer */
+	int			 level;	/* F11_TOP, F11_PLACE */
+	int			 sel, top;
+	uint32_t		 ask;	/* HELPER_TM_*, 0 none */
+	uint32_t		 count;	/* DELETE's, as asked */
+	uint64_t		 dev;	/* PLACE's, as asked */
+	char			 msg[HELPER_ERR_MAX + 32];
+	char			 pass[KEYS_SCREEN_PASS_MAX + 1];
+	size_t			 plen, pchars;
+};
+
+/* What a key leaves wl_panel.c to do. */
+enum f11_do {
+	F11_NONE,	/* nothing: the key is not F11's now */
+	F11_DRAW,
+	F11_SET,	/* privsep_tm_set(ask, count), then f11_answer */
+	F11_MAKE	/* privsep_tm_place(dev, pass), then f11_answer */
+};
+
+/* Whether the keyboard may ask or do mode; on no, it may set f->msg. */
+typedef bool	f11_gate(struct f11 *, uint32_t mode, void *arg);
+
+void		f11_reset(struct f11 *);
+void		f11_pass_clear(struct f11 *);
+void		f11_sampled(struct f11 *);
+void		f11_line(const struct f11 *, time_t now, int idx, char *raw,
+		    size_t len);
+enum f11_do	f11_press(struct f11 *, xkb_keysym_t sym, const char *utf8,
+		    size_t utf8_len, f11_gate *may, void *arg);
+bool		f11_back(struct f11 *);
+void		f11_answer(struct f11 *, uint32_t mode, int rc,
+		    const char *err);
+
+/* F6's words too: MiB as GiB ("-" for none), the backup place's state. */
+const char	*panel_gib(char *buf, size_t len, long long mib);
+void		 panel_place(char *raw, size_t len,
+		    const struct helper_disk_place *p, time_t now);
+
+#endif /* SWM_WL_F11_H */

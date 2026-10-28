@@ -52,7 +52,7 @@ LIBCOMPAT = $(BUILDDIR)/lib/libcompat/libcompat.a
 LIBKEYS = $(BUILDDIR)/lib/libkeys/libkeys.a
 COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
-TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_gate \
+TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_gate $(B)/test_f11_screen \
 	$(B)/test_alert $(B)/test_mon_hang $(B)/test_mon_scrub \
 	$(B)/test_gpu_rom \
 	$(B)/test_frame_copy \
@@ -834,6 +834,11 @@ $(B)/test_vmm_brk: $(BRK_SRCS) $(VMM_BRK) ../vmm/brk_malloc.h ../vmm/fuse_srv.h 
 # The keyboard F2's and F11's asked acts take (bin/swm-wl/wl_gate.h).
 $(B)/test_panel_gate: test_panel_gate.c ../bin/swm-wl/wl_gate.h $(RO)/tally.o | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_panel_gate.c $(RO)/tally.o
+
+# F11's screen in every state (doc/design-timemachine.md, "The screen").
+$(B)/test_f11_screen: test_f11_screen.c ../bin/swm-wl/wl_f11.c ../bin/swm-wl/wl_f11.h $(RO)/tally.o $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -I.. $(LDFLAGS) -o $@ test_f11_screen.c ../bin/swm-wl/wl_f11.c \
+		$(RO)/tally.o -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 
 $(B)/test_vmm_serial: test_vmm_serial.c ../vmm/serial.c ../vmm/vmm.h $(RO)/tally.o | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vmm_serial.c ../vmm/serial.c $(RO)/tally.o
@@ -1732,6 +1737,7 @@ SUITES = test_tally \
 	test_mon_log \
 	test_mon_points \
 	test_panel_gate \
+	test_f11_screen \
 	test_mon_tm \
 	test_mon_place_wire \
 	test_backup_place \
@@ -2206,6 +2212,11 @@ $(OK)/test_mon_place_wire: $(B)/test_mon_place_wire | $(OK)
 $(OK)/test_mon_tm: $(B)/test_mon_tm | $(OK)
 	@echo "=== Running test_mon_tm ==="
 	@$(B)/test_mon_tm
+	@touch $@
+
+$(OK)/test_f11_screen: $(B)/test_f11_screen | $(OK)
+	@echo "=== Running test_f11_screen ==="
+	@$(B)/test_f11_screen
 	@touch $@
 
 $(OK)/test_panel_gate: $(B)/test_panel_gate | $(OK)

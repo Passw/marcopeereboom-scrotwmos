@@ -51,14 +51,14 @@
  *             reads back
  *   decoy     boot 9, the decoy world, the place in: no backup VM, and
  *             the place's bytes the same after as before
- *   f11 off   after the read back, boot 10: F11 (MOD+F11), Enter, y:
+ *   f11 off   after the read back, boot 10: F11 (MOD+F11), o, y:
  *             points off, set in F11; boot 11: still off, read from the
- *             record, no point taken; F11's Delete, y: every point goes
- *   f11 on    boot 11 again: F11's Enter, y: on; boot 12: on from the
+ *             record, no point taken; F11's d, y: every point goes
+ *   f11 on    boot 11 again: F11's o, y: on; boot 12: on from the
  *             record, a point taken, and its copy whole, the anchor gone
  *             with the points
  *   f11 place boot 13, rescue, a blank XFS disk in, no place in its
- *             record: F11's Tab, the disk, Enter, the password: the place
+ *             record: F11's p, the disk, Enter, the password: the place
  *             made, the hour's point copied to it whole, and read back
  *             off it with rescue's password alone
  *   f7        allow_hotplug dropped from the first world's sealed config
@@ -1398,12 +1398,12 @@ main(int argc, char *argv[])
 	tally_check(why[0] == '\0', "decoy: booted with the place in, no "
 	    "backup VM, the place's bytes the same%s%s",
 	    why[0] != '\0' ? ": " : "", why);
-	/* f11 off: F11 turns points off; a boot keeps it; Delete. */
+	/* f11 off: F11 turns points off; a boot keeps it; d. */
 	/* After the boot's point and copy: TM_SET is refused while one runs. */
 	boot(10, WORLD, pass1, "session ab: launched", 0, (const char *[]){
 	    "--until", "session vm3: launched", "--until",
 	    "monitor: place: copied", "--key", "meta_l f11",
-	    "--wait", "3", "--key", "ret", "--wait", "2", "--key", "y",
+	    "--wait", "3", "--key", "o", "--wait", "2", "--key", "y",
 	    "--until", "monitor: points: off, set in F11", "--key", "esc",
 	    "--wait", "2", "--powerdown", NULL }, (const char *[]){
 	    "panel 11: open", "panel 11: asking",
@@ -1411,9 +1411,9 @@ main(int argc, char *argv[])
 	    "F11 refused", "the copy child died", NULL });
 	boot(11, WORLD, pass1, "session ab: launched", 0, (const char *[]){
 	    "--until", "session vm3: launched", "--wait", "10", "--key",
-	    "meta_l f11", "--wait", "3", "--key", "delete", "--wait", "2",
+	    "meta_l f11", "--wait", "3", "--key", "d", "--wait", "2",
 	    "--key", "y", "--until", "deleted in F11: every point goes",
-	    "--until", "monitor: points: points thinned", "--key", "ret",
+	    "--until", "monitor: points: points thinned", "--key", "o",
 	    "--wait", "2", "--key", "y",
 	    "--until", "monitor: points: on, set in F11", "--key", "esc",
 	    "--wait", "2", "--powerdown", NULL }, (const char *[]){
@@ -1434,7 +1434,7 @@ main(int argc, char *argv[])
 	if (why[0] == '\0')
 		(void)snprintf(why, sizeof(why), "%s", boot_why(11));
 	tally_check(why[0] == '\0', "f11 off: F11 turned points off, a boot "
-	    "kept it from the record and took none, F11's Delete took every "
+	    "kept it from the record and took none, F11's d took every "
 	    "point%s%s", why[0] != '\0' ? ": " : "", why);
 	(void)snprintf(why, sizeof(why), "%s", boot_why(12));
 	tally_check(why[0] == '\0', "f11 on: F11 turned points on, the next "
@@ -1447,7 +1447,7 @@ main(int argc, char *argv[])
 		bplace = place2;
 		boot(13, RESCUE, pass4, "session rescue: launched", 0,
 		    (const char *[]){ "--wait", "10", "--key", "meta_l f11",
-		    "--wait", "3", "--key", "tab", "--wait", "2", "--key",
+		    "--wait", "3", "--key", "p", "--wait", "2", "--key",
 		    "ret", "--wait", "2", "--type-env", "SWM_TEST_PASS",
 		    "--until", "monitor: place: F11: the place is made",
 		    "--until",
