@@ -383,8 +383,8 @@ f11_header(const struct f11 *f, char *raw, size_t len)
 		(void)snprintf(raw, len, "  %-12s %-12s%*s", "USB disk", "Size",
 		    F11_WIDTH - 27, pos);
 	else
-		(void)snprintf(raw, len, "  %-20s %-16s %-14s%*s", "When", "Ago",
-		    "Name", F11_WIDTH - 55, pos);
+		(void)snprintf(raw, len, "  %-20s %-16s%*s", "When", "Ago",
+		    F11_WIDTH - 40, pos);
 }
 
 /* Row k of the list. */
@@ -393,7 +393,7 @@ f11_row(const struct f11 *f, time_t now, int k, char *raw, size_t len)
 {
 	const struct helper_tm_status	*s = &f->st;
 	struct tm			 tm;
-	char				 a[48], c[32], h[POINTS_HOUR_LEN + 1];
+	char				 a[48], c[32];
 	char				*p;
 	time_t				 t;
 
@@ -425,10 +425,7 @@ f11_row(const struct f11 *f, time_t now, int k, char *raw, size_t len)
 		memmove(a, p + 1, strlen(p + 1) + 1);
 		a[strcspn(a, ")")] = '\0';
 	}
-	h[0] = '\0';
-	(void)points_hour(t, h);
-	(void)snprintf(raw, len, "%c %-20s %-16s %s", k == f->sel ? '>' : ' ',
-	    c, a, h);
+	(void)snprintf(raw, len, "%c %-20s %s", k == f->sel ? '>' : ' ', c, a);
 }
 
 void

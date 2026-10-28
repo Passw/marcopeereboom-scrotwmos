@@ -314,8 +314,8 @@ main(void)
 	ok = ok && raw[0] == '>';
 	ok = ok && press(XKB_KEY_Home) == F11_DRAW && f.sel == 0 && f.top == 0;
 	line(F11_LIST, raw, sizeof(raw));
-	ok = ok && raw[0] == '>' && strstr(raw, "20261028T11Z") != NULL &&
-	    strstr(raw, "1 h ago") != NULL;
+	ok = ok && raw[0] == '>' && strstr(raw, "Wed 28 Oct 11:00") != NULL &&
+	    strstr(raw, "1 h ago") != NULL && strchr(raw, 'Z') == NULL;
 	ok = ok && press(XKB_KEY_Next) == F11_DRAW && f.sel == F11_ROWS;
 	tally_check(ok, "list: the position at the header's end, End and Home "
 	    "move the cursor and the list with it, a row names its hour%s%s",
