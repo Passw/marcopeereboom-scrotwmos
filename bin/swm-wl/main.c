@@ -3173,6 +3173,9 @@ action_iconify(void)
 	if (ww->scene_tree == NULL)
 		return;
 	wlr_scene_node_set_enabled(&ww->scene_tree->node, false);
+	/* Tell scrotwmd to exclude this surface from the frame. */
+	if (wl_win_is_bus(ww))
+		send_surface_configure(ww->bus_session, ww);
 	TAILQ_INSERT_TAIL(&s->iconified, w, iconify_entry);
 
 	if (ww->ftl_handle != NULL)
@@ -3216,6 +3219,9 @@ uniconify_win(struct swm_win *w)
 		    ww->ftl_handle, false);
 
 	do_stack();
+	/* And scrotwmd to draw it again, a free window too. */
+	if (wl_win_is_bus(ww))
+		send_surface_configure(ww->bus_session, ww);
 	focus_view(ww);
 }
 

@@ -571,6 +571,22 @@ end_why() {
 	    echo "the end's shot has no eye at its centre"
 }
 
+# Iconify in a container: two terminals at the right, the lower one full
+# of seq's numbers, then iconified.  The upper one grows over its place,
+# its prompt alone: the upper right holds text (foot's, white), the
+# lower right none, unless the session's frame still draws the
+# iconified one.
+iconify_why() {
+	[ -s "$1" ] || { echo "no shot of the iconify"; return; }
+	set -- "$1" $(sed -n 2p "$1")
+	"$PPM" -c ffffff "$1" $(( $2 / 2 + 4 )) 16 $(( $2 - 16 )) \
+	    $(( $3 / 8 )) 0.01 >/dev/null ||
+	    { echo "the iconify's shot has no terminal prompt"; return; }
+	! "$PPM" -c ffffff "$1" $(( $2 / 2 + 4 )) $(( $3 * 3 / 4 )) \
+	    $(( $2 - 16 )) $(( $3 - 16 )) 0.01 >/dev/null ||
+	    echo "an iconified window is still drawn by its session"
+}
+
 # The panels' shots (MOD+F8, MOD+F7, F1's About): each taken, and the
 # monitor's firmware answer whole.
 panel_why() {
@@ -677,14 +693,16 @@ boot_world() {
 	_f8="$OUTDIR/$_u-f8.ppm"; _f7="$OUTDIR/$_u-f7.ppm"
 	_f1="$OUTDIR/$_u-f1.ppm"
 	_f9="$OUTDIR/$_u-f9.ppm"
+	_icon="$OUTDIR/$_u-iconify.ppm"
 	rm -f "$_desk" "$_lock" "$_deny" "$_shot" "$_endshot" "$_f8" "$_f7" \
-	    "$_f1" "$_f9"
+	    "$_f1" "$_f9" "$_icon"
 	cp "$OVMF_VARS" "$W/vars.fd"
 	echo "verify-appliance-usb[$_u]: booting"
 	eval "SWM_TEST_PASS=\$$_pv"
 	# This boot's start: a boot log or a probe older is another boot's.
 	_t0=$(date +%s)
 	SWM_TEST_PASS="$SWM_TEST_PASS" SWM_TEST_WRONG="wrong${SWM_TEST_PASS}x" \
+	    SWM_TEST_SEQ="seq 9999" \
 	    timeout 600 "$DRIVER" --img "$IMG" --$DISK_BUS-disk --net \
 	    --ovmf "$OVMF" --vars "$W/vars.fd" $KVM --viommu --mem 6144 \
 	    ${OTHER_DISK:+--disk} ${OTHER_DISK:+"$OTHER_DISK"} \
@@ -723,6 +741,12 @@ boot_world() {
 	    ${_pd:+--key} ${_pd:+"down"} ${_pd:+--key} ${_pd:+"down"} \
 	    ${_pd:+--key} ${_pd:+"down"} ${_pd:+--keyshot} ${_pd:+"$_f1"} \
 	    ${_pd:+--key} ${_pd:+"esc"} \
+	    ${_pd:+--key} ${_pd:+"meta_l shift ret"} ${_pd:+--wait} ${_pd:+3} \
+	    ${_pd:+--key} ${_pd:+"meta_l shift ret"} ${_pd:+--wait} ${_pd:+3} \
+	    ${_pd:+--type-env} ${_pd:+SWM_TEST_SEQ} ${_pd:+--key} ${_pd:+"ret"} \
+	    ${_pd:+--wait} ${_pd:+2} \
+	    ${_pd:+--key} ${_pd:+"meta_l w"} ${_pd:+--wait} ${_pd:+2} \
+	    ${_pd:+--keyshot} ${_pd:+"$_icon"} \
 	    --key "meta_l shift ret" --key "meta_l shift g" --keyshot "$_desk" \
 	    --key "meta_l shift delete" --keyshot "$_lock" \
 	    --type-env SWM_TEST_WRONG --keyshot "$_deny" \
@@ -753,6 +777,7 @@ boot_world() {
 	    grep -aE 'init: alert #.*raised$' | grep -av '#08030008\.' |
 	    head -1)"
 	[ -n "$_why" ] || [ -z "$_pd" ] || _why=$(end_why "$_endshot")
+	[ -n "$_why" ] || [ -z "$_pd" ] || _why=$(iconify_why "$_icon")
 	[ -n "$_why" ] || [ -z "$_pd" ] ||
 	    _why=$(panel_why "$_log" "$OUTDIR/$_u")
 	[ -n "$_why" ] || [ -z "$_pd" ] ||
@@ -925,7 +950,8 @@ boot_world() {
 		return
 	fi
 	if command -v magick >/dev/null 2>&1; then
-		for _s in "$_desk" "$_lock" "$_deny" "$_shot" "$_endshot"; do
+		for _s in "$_desk" "$_lock" "$_deny" "$_shot" "$_endshot" \
+		    "$_icon"; do
 			[ -e "$_s" ] || continue
 			magick "$_s" "${_s%.ppm}.png" 2>/dev/null
 		done
