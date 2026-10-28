@@ -3491,7 +3491,6 @@ point_legs(const char *espdev, const char *store, const char *pf,
 {
 	struct stat	sb;
 	char		h[POINTS_HOUR_LEN + 1], pn[KEYS_POINT_NAME_LEN + 1];
-	char		want[64];
 	off_t		left;
 	ssize_t		n;
 	int		in = -1, out = -1, fd, ok;
