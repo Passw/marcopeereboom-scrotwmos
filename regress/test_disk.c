@@ -700,6 +700,35 @@ main(void)
 		check(usb >= 0 && !devs[usb].media,
 		    "no dev directory: no label read");
 
+		/* A second stick from the same image: neither is the media. */
+		(void)snprintf(p, sizeof(p), "%s/devices/pci0/usb2/2-2/sdt",
+		    fx);
+		(void)snprintf(cmd, sizeof(cmd), "mkdir -p '%s'", p);
+		if (system(cmd) != 0)
+			errx(1, "%s", cmd);
+		(void)snprintf(q, sizeof(q), "%s/size", p);
+		put(q, "60000000");
+		(void)snprintf(q, sizeof(q), "%s/removable", p);
+		put(q, "1");
+		(void)snprintf(q, sizeof(q), "%s/sdt", fx);
+		if (symlink("devices/pci0/usb2/2-2/sdt", q) != 0)
+			err(1, "symlink");
+		(void)snprintf(p, sizeof(p),
+		    "%s/devices/pci0/usb2/2-2/sdt/sdt1", fx);
+		(void)snprintf(q, sizeof(q), "%s/dev/sdt1", fx);
+		mkpart(p, NULL, q, "SWMINSTALL");
+		n = block_scan(fx, dv, devs, 8);
+		for (i = 0, usb = -1, sata = -1; i < n; i++) {
+			if (strcmp(devs[i].name, "sdu") == 0)
+				usb = i;
+			if (strcmp(devs[i].name, "sdt") == 0)
+				sata = i;
+		}
+		check(usb >= 0 && sata >= 0 && !devs[usb].media &&
+		    !devs[sata].media && devs[usb].removable &&
+		    devs[sata].removable,
+		    "two sticks labelled SWMINSTALL: neither is the media");
+
 		(void)snprintf(sysroot, sizeof(sysroot), "%s", save);
 		free(save);
 		(void)snprintf(cmd, sizeof(cmd), "rm -rf '%s'", fx);

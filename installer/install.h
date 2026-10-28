@@ -417,7 +417,8 @@ struct blockdev {
  * the kernel's removable flag, or a USB bus (a rule never picks one; the
  * operator can name one).  Each partition's FAT32 label is read from
  * its node under devroot (NULL: none read): the install media and an
- * install's ESP.  Returns the count, or -1.
+ * install's ESP.  Two disks or more labelled as the media: none is the
+ * media.  Returns the count, or -1.
  * sysroot is a parameter so a fixture can stand in for /sys/block.
  */
 int	block_scan(const char *sysroot, const char *devroot,

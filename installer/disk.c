@@ -265,7 +265,7 @@ block_scan(const char *sysroot, const char *devroot, struct blockdev *out,
 {
 	DIR		*d;
 	struct dirent	*e;
-	int		 n = 0;
+	int		 n = 0, i, media = 0;
 
 	if ((d = opendir(sysroot)) == NULL) {
 		warn("open %s", sysroot);
@@ -315,8 +315,19 @@ block_scan(const char *sysroot, const char *devroot, struct blockdev *out,
 		/* An SD card in a native slot reports removable 0 too. */
 		b->removable = read_ull(devdir, "removable") == 1 ||
 		    strcmp(b->bus, "usb") == 0 || strcmp(type, "SD") == 0;
+		media += b->media;
 	}
 	(void)closedir(d);
+	/*
+	 * The label names the stick this runs from only when one disk
+	 * carries it: sticks written from one image are alike byte for
+	 * byte, and nothing reads the stick after boot (the installer runs
+	 * from memory), so none of them is the media.  Being removable, a
+	 * rule never picks one; the operator names it.
+	 */
+	if (media > 1)
+		for (i = 0; i < n; i++)
+			out[i].media = 0;
 	return (n);
 }
 
