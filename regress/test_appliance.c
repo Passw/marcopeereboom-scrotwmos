@@ -3457,12 +3457,12 @@ point_run(const char *log, const char *espdev, const char *pf,
 /*
  * A point of marco's home, as the monitor takes one: the image copied
  * into the store under this hour's name; then a file into the home, so
- * the point holds the home before it.  swmtool points lists the hour;
- * open --point mounts the point read-only at /mnt/marco/point without
- * the file, the home with it, and a write to the point is refused; close
- * takes it down with the rest.  An hour with no point opens nothing and
- * says so; a word not an hour is refused.  The point removed after.  0,
- * or -1.
+ * the point holds the home before it.  swmtool points lists it as 1,
+ * its time local and no UTC hour; open --point 1 mounts the point
+ * read-only at /mnt/marco/point without the file, the home with it, and
+ * a write to the point is refused; close takes it down with the rest.  A
+ * number past the list opens nothing and says so; a word, or an hour,
+ * not a number is refused.  The point removed after.  0, or -1.
  */
 /* A file's bytes summed (FNV-1a): the same bytes, the same sum. */
 static int
@@ -3516,11 +3516,10 @@ point_legs(const char *espdev, const char *store, const char *pf,
 	    1) == 0 && (fd = open("/mnt/marco/home/after-point", O_WRONLY |
 	    O_CREAT | O_CLOEXEC, 0644)) >= 0 && close(fd) == 0 &&
 	    open_run("lp1", espdev, pf, "close", users[0], "", 0) == 0;
-	(void)snprintf(want, sizeof(want), "%s  ", h);
 	ok = ok && point_run("lp2", espdev, pf, NULL, users[0], passes[0],
-	    0) == 0 &&
-	    logged("lp2", want) && logged("lp2", "the newest is 0 h old");
-	ok = ok && point_run("lp3", espdev, pf, h, users[0], passes[0],
+	    0) == 0 && logged("lp2", "   1  ") && logged("lp2", "(0 h ago)") &&
+	    !logged("lp2", h);
+	ok = ok && point_run("lp3", espdev, pf, "1", users[0], passes[0],
 	    0) == 0 &&
 	    logged("lp3", "its point of") &&
 	    stat("/mnt/marco/point", &sb) == 0 &&
@@ -3530,12 +3529,13 @@ point_legs(const char *espdev, const char *store, const char *pf,
 	    0644) < 0 && errno == EROFS &&
 	    open_run("lp4", espdev, pf, "close", users[0], "", 0) == 0 &&
 	    stat("/mnt/marco", &sb) != 0 && count_maps() == maps;
-	ok = ok && point_run("lp5", espdev, pf, "20000101T00Z", users[0],
-	    passes[0], 0) == 1 && logged("lp5", "no point at 20000101T00Z") &&
+	ok = ok && point_run("lp5", espdev, pf, "2", users[0], passes[0],
+	    0) == 1 && logged("lp5", "no point 2: swmtool points lists 1") &&
 	    stat("/mnt/marco", &sb) != 0 && count_maps() == maps;
-	ok = ok && point_run("lp6", espdev, pf, "today", users[0],
-	    passes[0], 0) == 2 &&
-	    logged("lp6", "not an hour");
+	ok = ok && point_run("lp6", espdev, pf, "today", users[0], passes[0],
+	    0) == 2 && logged("lp6", "not a number") && point_run("lp7",
+	    espdev, pf, h, users[0], passes[0], 0) == 2 &&
+	    logged("lp7", "not a number");
 	/*
 	 * A point whose log was never replayed: a file written
 	 * in the home, the file system shut down hard (the file in its log
@@ -3572,7 +3572,7 @@ point_legs(const char *espdev, const char *store, const char *pf,
 				ok = close(out) == 0 && ok;
 		}
 		ok = ok && file_sum(in, pn, &s0) == 0 &&
-		    point_run("lpd3", espdev, pf, h, users[0], passes[0],
+		    point_run("lpd3", espdev, pf, "1", users[0], passes[0],
 		    0) == 0 &&
 		    stat("/mnt/marco/point/in-the-log", &sb) == 0 &&
 		    open_run("lpd4", espdev, pf, "close", users[0], "", 0) ==

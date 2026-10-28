@@ -3347,7 +3347,8 @@ struct add_in {
 	int		 place;		/* swmtool place: 'i'nit, 's'how */
 	const char	*esp, *tree;	/* place init's */
 	const struct place_at *at;	/* place init's: the place */
-	const char	*pt;		/* open --point's hour */
+	long		 ptn;		/* open --point's: swmtool points' row, 0 none */
+	char		 pt[64];	/* its hour as the list says it, local */
 	char		 ptname[POINTS_NAME_LEN + 1];	/* its point */
 	int		 update;	/* swmtool update: every package */
 	int		 unlock;	/* swmtool unlock: swmdata */
@@ -3445,52 +3446,101 @@ add_kernels_on(struct add_in *in, const uint8_t *master)
 }
 
 /*
- * swmtool points: the world's home's points, newest first, each its hour
- * in UTC (open --point's word) and in local time; the newest's age.  From
- * the store's one time on: no point is older.  0, or -1 said.
+ * The world's home's points into f, newest first: their count, or -1
+ * said.  From the store's one time on: no point is older.
  */
-static int
-add_points(struct add_in *in, const uint8_t *master)
+static long
+add_points_find(struct add_in *in, const uint8_t *master,
+    struct points_found *f, const char *what)
 {
-	static struct points_found	 f[POINTS_MAX];
-	struct timespec			 one;
-	struct tm			 tm;
-	char				 h[POINTS_HOUR_LEN + 1], loc[64];
-	time_t				 now = time(NULL);
-	long				 n, i;
-	int				 sfd;
+	struct timespec	 one;
+	long		 n;
+	int		 sfd;
 
 	if (in->home[0] == '\0') {
-		warnx("points: the world has no home, so no points");
+		warnx("%s: the world has no home, so no points", what);
 		return (-1);
 	}
 	if ((sfd = open(in->store, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
 	    O_CLOEXEC)) < 0 || points_oldest(sfd, &one) != 0) {
-		warn("points: the store");
+		warn("%s: the store", what);
 		if (sfd >= 0)
 			(void)close(sfd);
 		return (-1);
 	}
 	n = points_find(sfd, add_point_name, master, in->home +
-	    sizeof(SESSION_IMAGE_ROOT), one.tv_sec, points_top(now), f,
+	    sizeof(SESSION_IMAGE_ROOT), one.tv_sec, points_top(time(NULL)), f,
 	    POINTS_MAX);
 	(void)close(sfd);
-	if (n < 0) {
-		warnx("points: the points' names");
+	if (n < 0)
+		warnx("%s: the points' names", what);
+	return (n);
+}
+
+/* A point's hour in local time, as swmtool points and open say it. */
+static int
+add_point_when(time_t hour, char *buf, size_t len)
+{
+	struct tm	tm;
+
+	return (localtime_r(&hour, &tm) == NULL || strftime(buf, len,
+	    "%a %Y-%m-%d %H:%M %Z", &tm) == 0 ? -1 : 0);
+}
+
+/*
+ * swmtool points: the world's home's points, newest first, numbered as
+ * open --point takes them, each in local time and its age.  0, or -1.
+ */
+static int
+add_points(struct add_in *in, const uint8_t *master)
+{
+	static struct points_found	 f[POINTS_MAX];
+	char				 loc[64];
+	time_t				 now = time(NULL);
+	long				 n, i, age;
+
+	if ((n = add_points_find(in, master, f, "points")) < 0)
 		return (-1);
-	}
 	if (n == 0)
 		printf("no points\n");
 	for (i = 0; i < n; i++) {
-		if (points_hour(f[i].hour, h) != 0 || localtime_r(&f[i].hour,
-		    &tm) == NULL || strftime(loc, sizeof(loc),
-		    "%Y-%m-%d %H:%M %Z", &tm) == 0)
+		if (add_point_when(f[i].hour, loc, sizeof(loc)) != 0)
 			return (-1);
-		printf("%s  %s\n", h, loc);
+		age = now > f[i].hour ? (long)(now - f[i].hour) / 3600 : 0;
+		if (age < 48)
+			printf("%4ld  %s  (%ld h ago)\n", i + 1, loc, age);
+		else
+			printf("%4ld  %s  (%ld days ago)\n", i + 1, loc,
+			    age / 24);
 	}
-	if (n > 0 && now >= f[0].hour)
-		printf("the newest is %lld h old\n",
-		    (long long)(now - f[0].hour) / 3600);
+	return (0);
+}
+
+/*
+ * open --point's row: its hour from the list, its name, its words in
+ * in->pt.  0, or -1 said.
+ */
+static int
+add_point_at(struct add_in *in, const uint8_t *master)
+{
+	static struct points_found	 f[POINTS_MAX];
+	char				 h[POINTS_HOUR_LEN + 1];
+	long				 n;
+
+	if ((n = add_points_find(in, master, f, "open")) < 0)
+		return (-1);
+	if (in->ptn > n) {
+		warnx("open: no point %ld: swmtool points lists %ld", in->ptn,
+		    n);
+		return (-1);
+	}
+	if (points_hour(f[in->ptn - 1].hour, h) != 0 ||
+	    add_point_when(f[in->ptn - 1].hour, in->pt, sizeof(in->pt)) != 0 ||
+	    keys_point_name(master, in->home + sizeof(SESSION_IMAGE_ROOT), h,
+	    in->ptname) != 0) {
+		warnx("open: point %ld's name", in->ptn);
+		return (-1);
+	}
 	return (0);
 }
 
@@ -3585,12 +3635,8 @@ add_on(int espfd, void *arg)
 	}
 	/* open's keys: the root's from the master, the home's sealed. */
 	if (in->open) {
-		if (in->pt != NULL && (in->home[0] == '\0' ||
-		    keys_point_name(master, in->home +
-		    sizeof(SESSION_IMAGE_ROOT), in->pt, in->ptname) != 0)) {
-			warnx("open: the world has no home, so no points");
+		if (in->ptn != 0 && add_point_at(in, master) != 0)
 			goto out;
-		}
 		if (keys_data_key(master, label, in->keys) != 0 ||
 		    (in->home[0] != '\0' && (blob_open(espfd, master,
 		    KEYS_BLOB_HOME, NULL, UPGRADE_SLOTS, KEYS_HOME_KEY_LEN +
@@ -4043,8 +4089,8 @@ add_open(struct add_in *in, const char *esp, const char *efi,
 		fd = pt ? point_clone(in->sfd, img) : openat(in->sfd, img,
 		    O_RDWR | O_NOFOLLOW | O_CLOEXEC);
 		if (pt && fd < 0 && errno == ENOENT) {
-			warnx("open: no point at %s: swmtool points lists them",
-			    in->pt);
+			warnx("open: no point %ld, of %s: swmtool points lists "
+			    "them", in->ptn, in->pt);
 			rc = 1;
 		} else if (mkdir(d, 0755) != 0 || fd < 0 ||
 		    dmcrypt_open(fd, in->keys + (k ? KEYS_DATA_KEY_LEN : 0),
@@ -4065,8 +4111,8 @@ add_open(struct add_in *in, const char *esp, const char *efi,
 		(void)add_close(top);
 	else if (rc == 0)
 		printf("the world is open, read-%s, at %s%s%s\n", in->rw ?
-		    "write" : "only", top, in->pt != NULL ? "; its point of " :
-		    "", in->pt != NULL ? in->pt : "");
+		    "write" : "only", top, in->ptn != 0 ? "; its point of " :
+		    "", in->pt);
 	return (rc);
 }
 
@@ -5500,7 +5546,7 @@ cmd_add(int argc, char **argv)
 {
 	struct add_in	 in;
 	struct prov_sig	 sig;
-	time_t		 t;
+	char		*end;
 	char		 dev[UPGRADE_DEV_MAX], *p;
 	char		 top[PATH_MAX], *ownp = NULL, *asked = NULL;
 	char		*kernp = NULL, ktmp[sizeof(UPGRADE_FETCH_TEMPLATE)] = "";
@@ -5522,14 +5568,15 @@ cmd_add(int argc, char **argv)
 		argc--;
 		argv++;
 	}
-	/* open --point's hour, as swmtool points says it: a point read-only. */
+	/* open --point's row of swmtool points, 1 the newest: read-only. */
 	if (in.open && argc > 3 && strcmp(argv[1], "--point") == 0) {
-		if (points_hour_parse(argv[2], &t) != 0) {
-			warnx("open: --point %s: not an hour as swmtool points "
-			    "says one", argv[2]);
+		in.ptn = strtol(argv[2], &end, 10);
+		if (argv[2][0] < '1' || argv[2][0] > '9' || *end != '\0' ||
+		    in.ptn > POINTS_MAX) {
+			warnx("open: --point %s: not a number swmtool points "
+			    "gives", argv[2]);
 			return (2);
 		}
-		in.pt = argv[2];
 		argc -= 2;
 		argv += 2;
 	}
@@ -5567,7 +5614,7 @@ cmd_add(int argc, char **argv)
 		    "       swmtool update-root [--passwords <file>] "
 		    "[--esp <dev>] [--repo <url>] [--kernels <dir|url>] "
 		    "<user>\n"
-		    "       swmtool open [--rw] [--point <hour>] "
+		    "       swmtool open [--rw] [--point <n>] "
 		    "[--passwords <file>]\n"
 		    "                    [--esp <dev>] <user>\n"
 		    "       swmtool close <user>\n"

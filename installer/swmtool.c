@@ -754,7 +754,7 @@ usage(void)
 	    "       swmtool update-root [--passwords <file>] [--esp <dev>]\n"
 	    "                           [--repo <url>] [--kernels <dir|url>]\n"
 	    "                           <user>\n"
-	    "       swmtool open [--rw] [--point <hour>] "
+	    "       swmtool open [--rw] [--point <n>] "
 	    "[--passwords <file>]\n"
 	    "                    [--esp <dev>] <user>\n"
 	    "       swmtool close <user>\n"
