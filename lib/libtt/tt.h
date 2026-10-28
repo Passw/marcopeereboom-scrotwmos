@@ -1,0 +1,103 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * libtt -- time travel (doc/design-libtt.md): a home's points, their
+ * copies to its backup place.  The host links it and gives it what only
+ * the host has (struct tt_host); it calls nothing of the host's but
+ * those.  One host per process.
+ */
+
+#ifndef LIBTT_TT_H
+#define LIBTT_TT_H
+
+#include "lib/libkeys/keys.h"		/* keys_place_rec */
+#include "lib/libsession/dmcrypt.h"	/* struct dmcrypt */
+#include "lib/libsession/helper.h"	/* helper_tm_status, helper_disk_place */
+
+#include <sys/types.h>
+
+#include <stddef.h>
+#include <stdint.h>
+#include <time.h>
+
+struct tt_host {
+	void			*arg;
+	uint64_t		(*now_ms)(void *);
+	int			(*clock_synced)(void *);
+	int			(*quitting)(void *);
+	/* The store's one time: 0 and *t once taken; the stamp put back. */
+	int			(*store_one)(void *, time_t *t);
+	void			(*store_put)(void *);
+	/* The world's keys (monitor_keys.h). */
+	int			(*keys_ready)(void *);
+	int			(*point_name)(void *, const char *label,
+				    const char *hour, char *out);
+	int			(*anchor_name)(void *, const char *label,
+				    char *out);
+	int			(*record)(void *, int sfd,
+				    struct keys_place_rec *);
+	int			(*record_put)(void *, int sfd,
+				    const struct keys_place_rec *);
+	int			(*record_reseal)(void *, int sfd);
+	struct keys_place_rec	*(*record_scratch)(void *);
+	int			(*home_key)(void *, uint8_t *, size_t);
+	int			(*screen_hash)(void *, uint8_t *, size_t);
+	int			(*screen_check)(void *, const char *pass,
+				    int *throttled);
+	/* Pinned session i's home label, mapped or not: "" none, NULL past. */
+	const char		*(*label)(void *, size_t i);
+	/*
+	 * The backup VM: its network for a place of kind (TM_NET_*), *busy
+	 * while its last port is held, *wait while the path is not ready;
+	 * started on dfd and pfd, its bus in *bus (a pid, or -1 said); its
+	 * end: reaped (child the copy child's still there), or the job's.
+	 */
+	int			(*vm_net)(void *, uint32_t kind, int reach,
+				    int *busy, int *wait);
+	pid_t			(*vm_start)(void *, int dfd, int pfd, int reach,
+				    int *bus);
+	void			(*vm_reaped)(void *, int child);
+	void			(*vm_end)(void *);
+};
+
+/* A home the host mapped: its slot, session, label and device. */
+struct tt_dev {
+	int			 slot;	/* 0 to TT_HOMES - 1, the host's */
+	const char		*session;
+	const char		*label;
+	const struct dmcrypt	*dc;
+	int			 reach;	/* the session's, a network place's */
+};
+
+#define TT_HOMES	32	/* MONITOR_MAX_SESSIONS */
+
+void	tt_init(const struct tt_host *, int points);
+int	tt_home_add(const struct tt_dev *);
+int	tt_home_gone(int slot);
+
+void	tt_tick(void);
+int	tt_reaped(pid_t, int status);
+void	tt_uevent(const char *buf, size_t len);
+void	tt_unlock(const char *pass);
+void	tt_stop(void);
+
+void	tt_place_status(struct helper_disk_place *);
+void	tt_status(struct helper_tm_status *);
+int	tt_set(uint32_t mode, uint32_t count, uint64_t dev, char *pass,
+	    const char **why);
+
+#endif /* LIBTT_TT_H */

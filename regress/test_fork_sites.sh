@@ -26,9 +26,9 @@
 # file and function (a line number drifts), how many that function has,
 # and the function whose sweep the child runs, with the call it sweeps
 # with; "-" with the reason where the child sweeps nothing.  A new fork in
-# bin/swm-wl or lib/libsession fails here until it is in the table, a
-# fork gone fails it too, and a sweep the table names must be in its
-# function.
+# bin/swm-wl, lib/libsession or lib/libtt fails here until it is in the
+# table, a fork gone fails it too, and a sweep the table names must be in
+# its function.
 #
 # usage: test_fork_sites.sh
 
@@ -55,16 +55,17 @@ lib/libsession/session.c|reaper_exec|1|-|-|the session's program, forked by its 
 lib/libsession/session.c|child_setup|1|child_setup|close_all_but|
 lib/libsession/session.c|session_launch|1|child_exec|close_all_but|
 lib/libsession/privsep.c|privsep_init|1|-|-|the compositor: holds the seat's files by design
-lib/libsession/privsep.c|monitor_points_fork|1|monitor_points_fork|closefrom|
-lib/libsession/privsep.c|monitor_place_fork|1|monitor_place_fork|closefrom|
-lib/libsession/privsep.c|monitor_anchor_fork|1|monitor_anchor_fork|closefrom|
-lib/libsession/privsep.c|monitor_rewrap_fork|1|monitor_rewrap_fork|closefrom|
-lib/libsession/privsep.c|monitor_place_keys_fork|1|monitor_place_keys_fork|closefrom|
+lib/libtt/tt.c|monitor_points_fork|1|monitor_points_fork|closefrom|
+lib/libtt/tt.c|monitor_place_fork|1|monitor_place_fork|closefrom|
+lib/libtt/tt.c|monitor_anchor_fork|1|monitor_anchor_fork|closefrom|
+lib/libtt/tt.c|monitor_rewrap_fork|1|monitor_rewrap_fork|closefrom|
+lib/libtt/tt.c|monitor_place_keys_fork|1|monitor_place_keys_fork|closefrom|
 lib/libsession/backup_vm.c|start|1|start|closefrom|"
 
 # Each code line's fork, as file|function: comments are not code.
 sites() {
-	for _f in "$ROOT"/bin/swm-wl/*.c "$ROOT"/lib/libsession/*.c; do
+	for _f in "$ROOT"/bin/swm-wl/*.c "$ROOT"/lib/libsession/*.c \
+	    "$ROOT"/lib/libtt/*.c; do
 		awk -v F="${_f#"$ROOT"/}" '
 		/^[a-z_][a-z0-9_]*\(/ { fn = $0; sub(/\(.*/, "", fn) }
 		/^[ \t]*\/?\*/ { next }
