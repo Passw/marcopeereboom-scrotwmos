@@ -383,10 +383,13 @@ copy_home(int kind)
 	c.size = HOME_SIZE;
 	c.nranges = (uint32_t)ru.n;
 	c.manlen = (uint32_t)slen;
-	st = kind == KEYS_PLACE_USB ? backup_vm_mount_usb(&vm, "", "backups",
-	    &r, uuid) : backup_vm_mount_net(&vm, kind == KEYS_PLACE_NFS ?
-	    BACKUP_NFS : BACKUP_SMB, kind == KEYS_PLACE_NFS ? NETPLACE_NFS + 4 :
-	    NETPLACE_SMB + 4, NETPLACE_SMB_USER, NETPLACE_SMB_PASS, &r);
+	/* marco's session's directory, as place init makes it. */
+	st = kind == KEYS_PLACE_USB ? backup_vm_mount_usb_flags(&vm,
+	    BACKUP_MOUNT_MAKE, "", "backups/marco", &r, uuid) :
+	    backup_vm_mount_net_flags(&vm, BACKUP_MOUNT_MAKE, kind ==
+	    KEYS_PLACE_NFS ? BACKUP_NFS : BACKUP_SMB, kind == KEYS_PLACE_NFS ?
+	    NETPLACE_NFS + 4 : NETPLACE_SMB + 4, "marco", NETPLACE_SMB_USER,
+	    NETPLACE_SMB_PASS, &r);
 	/* Its VMM running now: the identity it runs as. */
 	jailed = st == BACKUP_OK && vmm_jailed(vm.pid);
 	if (st == BACKUP_OK && kind == KEYS_PLACE_USB)
@@ -448,7 +451,8 @@ make_two(void)
 }
 
 /*
- * sh's cmd on the place, mounted here, its backups directory "$0"/backups.
+ * sh's cmd on the place, mounted here: marco's session's directory is
+ * "$0"/backups/marco.
  */
 static int
 place_sh(const char *cmd)
@@ -469,16 +473,16 @@ place_sh(const char *cmd)
 
 /*
  * One byte of the copy, in its data, changed on the place: the copy the
- * one file of 32 hex digits in backups.
+ * one file of 32 hex digits in backups/marco.
  */
 static int
 spoil(void)
 {
 	char	cmd[PATH_MAX];
 
-	(void)snprintf(cmd, sizeof(cmd), "b=\"$0\"/backups && f=$(ls \"$b\" "
-	    "| grep -E '^[0-9a-f]{32}$') && printf X | dd of=\"$b/$f\" bs=1 "
-	    "seek=%lld conv=notrunc status=none",
+	(void)snprintf(cmd, sizeof(cmd), "b=\"$0\"/backups/marco && "
+	    "f=$(ls \"$b\" | grep -E '^[0-9a-f]{32}$') && printf X | "
+	    "dd of=\"$b/$f\" bs=1 seek=%lld conv=notrunc status=none",
 	    (long long)(DMCRYPT_LUKS2_OFFSET_SECTORS * 512LL + 4096));
 	return (place_sh(cmd));
 }
@@ -493,8 +497,9 @@ spoil(void)
 static int
 orphans(void)
 {
-	return (place_sh("b=\"$0\"/backups && printf data > \"$b\"/" ORPHAN
-	    " && printf data > \"$b\"/" JUNK " && printf junk > \"$b\"/" JUNK
+	return (place_sh("b=\"$0\"/backups/marco && printf data > "
+	    "\"$b\"/" ORPHAN " && printf data > \"$b\"/" JUNK
+	    " && printf junk > \"$b\"/" JUNK
 	    ".m"));
 }
 

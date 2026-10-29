@@ -518,6 +518,48 @@ test_data_key(void)
  * answer as the data key is; its own per directory and per world, and
  * never a data key of the same name.
  */
+/*
+ * A session's directory in the store's tt/: keyed by the world's master,
+ * so the decoy, which sees the store's names, learns no session; one name
+ * per world and session; hex only.
+ */
+static void
+test_tt_dir(void)
+{
+	static const char	kat[] = "2c1da81c552fb16d0d7886451d7ad95f";
+	uint8_t			m1[KEYS_MASTER_LEN], m2[KEYS_MASTER_LEN];
+	char			a[KEYS_TT_DIR_LEN + 1], b[KEYS_TT_DIR_LEN + 1];
+	char			longid[KEYS_DATA_ID_MAX + 2];
+	uint8_t			tm[KEYS_MASTER_LEN];
+	size_t			i;
+	int			hex = 1;
+
+	memset(m1, 0x11, sizeof(m1));
+	memset(m2, 0x22, sizeof(m2));
+	check(keys_tt_dir(m1, "marco", a) == 0 && strcmp(a, kat) == 0,
+	    "tt_dir: matches the known-answer vector");
+	for (i = 0; a[i] != '\0'; i++)
+		hex = hex && strchr("0123456789abcdef", a[i]) != NULL;
+	check(strlen(a) == KEYS_TT_DIR_LEN && hex && strstr(a, "marco") ==
+	    NULL, "tt_dir: KEYS_TT_DIR_LEN hex, the session not in it");
+	check(keys_tt_dir(m1, "marco", b) == 0 && strcmp(a, b) == 0,
+	    "tt_dir: one session, one name, every time");
+	check(keys_tt_dir(m1, "marcob", b) == 0 && strcmp(a, b) != 0,
+	    "tt_dir: another session's differs");
+	check(keys_tt_dir(m2, "marco", b) == 0 && strcmp(a, b) != 0,
+	    "tt_dir: one session name in another world differs");
+	check(keys_tt_master(m1, "marco", tm) == 0 &&
+	    memcmp(a, tm, sizeof(tm) < sizeof(a) ? sizeof(tm) : sizeof(a)) != 0,
+	    "tt_dir: not the tt master of the same name");
+	memset(longid, 'x', KEYS_DATA_ID_MAX + 1);
+	longid[KEYS_DATA_ID_MAX + 1] = '\0';
+	check(keys_tt_dir(m1, "", a) == -1 && a[0] == '\0' &&
+	    keys_tt_dir(m1, NULL, a) == -1 && a[0] == '\0' &&
+	    keys_tt_dir(m1, longid, a) == -1 && a[0] == '\0' &&
+	    keys_tt_dir(m1, "a/b", a) == -1 && a[0] == '\0',
+	    "tt_dir: an empty, NULL, over-long or '/' name refused, out \"\"");
+}
+
 static void
 test_tt_master(void)
 {
@@ -2068,6 +2110,7 @@ main(void)
 	test_image_version();
 	test_data_key();
 	test_tt_master();
+	test_tt_dir();
 	/* M7 Design A: screen-unlock hash + stub->dom0 handoff codec */
 	test_screen_hash();
 	test_handoff();

@@ -92,6 +92,7 @@ _Static_assert(sizeof(blob_name_label) <= NAME_LABEL_MAX &&
 static const char blob_key_label[] = "swmstub-blob-key";
 static const char data_key_label[] = "swm-data-key";
 static const char tt_master_label[] = "swm-tt-master";
+static const char tt_dir_label[] = "swm-tt-dir";
 #define KEYS_DERIVE_LABEL_MAX	16	/* the longest label above, NUL out */
 static const char screen_salt_label[] = "swm-screen-salt";
 
@@ -432,7 +433,8 @@ keys_blob_key(const uint8_t master[KEYS_MASTER_LEN], const char *filename,
 
 /*
  * SHA-512(master || label || le64(idlen) || id), the first outlen bytes:
- * keys_data_key's and keys_tt_master's, each under its own label.
+ * keys_data_key's, keys_tt_master's and keys_tt_dir's, each under its own
+ * label.
  */
 static int
 keys_derive(const uint8_t master[KEYS_MASTER_LEN], const char *label,
@@ -497,6 +499,27 @@ keys_tt_master(const uint8_t master[KEYS_MASTER_LEN], const char *dir,
 {
 	return (keys_derive(master, tt_master_label, sizeof(tt_master_label) -
 	    1, dir, out, KEYS_MASTER_LEN));
+}
+
+int
+keys_tt_dir(const uint8_t master[KEYS_MASTER_LEN], const char *session,
+    char out[KEYS_TT_DIR_LEN + 1])
+{
+	uint8_t	dg[KEYS_TT_DIR_LEN / 2];
+	size_t	i;
+	int	rv;
+
+	out[0] = '\0';
+	/* The stub links this file: its libc has no strchr. */
+	for (i = 0; session != NULL && session[i] != '\0'; i++)
+		if (session[i] == '/')
+			return (-1);
+	rv = keys_derive(master, tt_dir_label, sizeof(tt_dir_label) - 1,
+	    session, dg, sizeof(dg));
+	if (rv == 0)
+		name_hex(dg, KEYS_TT_DIR_LEN, out);
+	explicit_bzero(dg, sizeof(dg));		/* derived from the master */
+	return (rv);
 }
 
 int

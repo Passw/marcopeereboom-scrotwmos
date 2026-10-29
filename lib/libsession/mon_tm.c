@@ -348,20 +348,12 @@ tm_round_end(struct tm_round *r, int mode, const struct place_out *o,
 	}
 }
 
-/* <anchor>.new: a point's name, KEYS_POINT_NAME_LEN hex, and .new. */
+/* The anchor's move's new file, a cut left: POINTS_ANCHOR ".new". */
 static int
 anchor_new(const char *n, size_t len)
 {
-	size_t	i;
-
-	if (len != KEYS_POINT_NAME_LEN + 4 ||
-	    strcmp(n + KEYS_POINT_NAME_LEN, ".new") != 0)
-		return (0);
-	for (i = 0; i < KEYS_POINT_NAME_LEN; i++)
-		if (!((n[i] >= '0' && n[i] <= '9') ||
-		    (n[i] >= 'a' && n[i] <= 'f')))
-			return (0);
-	return (1);
+	return (len == sizeof(POINTS_ANCHOR ".new") - 1 &&
+	    strcmp(n, POINTS_ANCHOR ".new") == 0);
 }
 
 int

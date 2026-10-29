@@ -29,6 +29,7 @@
  */
 
 #include "lib/libsession/dom0_fstab.h"
+#include "lib/libsession/mon_points.h"	/* POINTS_STORE_DIR */
 #include "lib/libsession/session.h"	/* SESSION_SWMDATA_ROOT */
 #include "lib/libsession/sysfs.h"
 
@@ -38,6 +39,7 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <err.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <stdint.h>
@@ -421,6 +423,49 @@ dom0_boot_part(char *out, size_t outlen)
 }
 
 /*
+ * fd's regular files given ts, then each directory in it, depth levels
+ * down, then fd itself; a link never followed.  0, or -1 when any was
+ * not stamped.
+ */
+static int
+store_stamp_dir(int fd, const struct timespec ts[2], int depth)
+{
+	struct stat	 st;
+	struct dirent	*de;
+	DIR		*d;
+	int		 dup, sub, rv = 0;
+
+	if ((dup = fcntl(fd, F_DUPFD_CLOEXEC, 3)) < 0)
+		return (-1);
+	if ((d = fdopendir(dup)) == NULL) {
+		(void)close(dup);
+		return (-1);
+	}
+	while ((de = readdir(d)) != NULL) {
+		if (strcmp(de->d_name, ".") == 0 ||
+		    strcmp(de->d_name, "..") == 0 ||
+		    fstatat(fd, de->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0)
+			continue;
+		if (S_ISREG(st.st_mode)) {
+			if (utimensat(fd, de->d_name, ts,
+			    AT_SYMLINK_NOFOLLOW) != 0)
+				rv = -1;
+		} else if (S_ISDIR(st.st_mode) && depth > 0) {
+			if ((sub = openat(fd, de->d_name, O_RDONLY |
+			    O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0 ||
+			    store_stamp_dir(sub, ts, depth - 1) != 0)
+				rv = -1;
+			if (sub >= 0)
+				(void)close(sub);
+		}
+	}
+	(void)closedir(d);
+	if (futimens(fd, ts) != 0)
+		rv = -1;
+	return (rv);
+}
+
+/*
  * The image store's one time (session.h): here, with the disks it lives
  * on, so swmtool, which links this file of libsession alone, gives an
  * update's store the time the monitor gives it back.
@@ -475,6 +520,17 @@ session_store_stamp(int dirfd)
 			rv = -1;
 	}
 	(void)closedir(d);
+	/*
+	 * Time travel's directory, each session's in it and its points:
+	 * the one time too, so none says when a world was last used.
+	 */
+	if ((fd = openat(dirfd, POINTS_STORE_DIR, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) >= 0) {
+		if (store_stamp_dir(fd, ts, 1) != 0)
+			rv = -1;
+		(void)close(fd);
+	} else if (errno != ENOENT)
+		rv = -1;
 	/* And the store's own access time: the one time is both. */
 	if (futimens(dirfd, ts) != 0)
 		rv = -1;

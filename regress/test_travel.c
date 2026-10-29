@@ -127,6 +127,7 @@
 #define CMD_S		600	/* a host tool's: a restore reads the copy */
 #define PLACE_SIZE	(4LL * 1024 * 1024 * 1024)
 #define WORLD		"marco"
+#define SESSION		"ab"	/* marco's own session: its place's directory */
 #define DECOY		"decoy"
 #define RESCUE		"rescue"
 
@@ -616,8 +617,8 @@ place_read_nfs(const char *h, char **text)
 	(void)snprintf(tl, sizeof(tl), "/mnt/%s/place/travel.log", WORLD);
 	rc = cmd((const char *[]){ swmtool, "place", "open", "--tree", tree,
 	    "--vmlog", vl, "--passwords", pwf, "--store", st, "--tap",
-	    NETPLACE_TAP2, "--ip", NETPLACE_IP2, h, NFS_ADDR, NFS_PATH, WORLD,
-	    NULL }, NULL, out, CMD_S);
+	    NETPLACE_TAP2, "--ip", NETPLACE_IP2, "--session", SESSION, h,
+	    NFS_ADDR, NFS_PATH, WORLD, NULL }, NULL, out, CMD_S);
 	if (rc == 0) {
 		if ((*text = slurp(tl)) == NULL)
 			*text = strdup("none\n");
@@ -678,7 +679,8 @@ travel_of(const char *image, const char *map)
 
 /*
  * The disk read back: the world's home (its config names it), its
- * points (keys_open_disk -p), each's travel.log and the home's.  0, -1.
+ * session's points (keys_open_disk -p), each's travel.log and the
+ * home's.  0, -1.
  */
 static int
 read_back(void)
@@ -728,7 +730,7 @@ read_back(void)
 	free(c);
 	(void)unlink(conf);
 	if (hm[0] == '\0' || cmd((const char *[]){ keys_open, "-p", esp,
-	    WORLD, imgs, hm, NULL }, (const char *[]){ penv, NULL }, list,
+	    WORLD, imgs, dflt, NULL }, (const char *[]){ penv, NULL }, list,
 	    CMD_S) != 0 || (c = slurp(list)) == NULL)
 		goto out;
 	for (l = c; l != NULL && *l != '\0' && npts < (int)(sizeof(pts) /
@@ -736,7 +738,8 @@ read_back(void)
 		e = strchr(l, '\n');
 		if (e != NULL)
 			*e = '\0';
-		if (strlen(l) != 12 + 1 + 32 || l[12] != ' ')
+		/* "<hour> tt/<dir>/<hour>": the point in its session's. */
+		if (strlen(l) != 12 + 1 + 2 + 1 + 32 + 1 + 12 || l[12] != ' ')
 			continue;
 		(void)snprintf(pts[npts].hour, sizeof(pts[npts].hour), "%.12s",
 		    l);
@@ -768,14 +771,15 @@ point_text(const char *h)
 }
 
 /*
- * Hour h's copy off the place image at path, user's, with the password
- * alone (pw, swmtool place open, at /mnt/USER/place, then close): its
+ * Hour h's copy off the place image at path, user's session sess's (its
+ * directory beneath path), with the password alone (pw, swmtool place
+ * open, at /mnt/USER/place, then close): its
  * travel.log into *text ("none": none).  0 read, 1 no copy of h ("no
  * copy of"), -1 failed.
  */
 static int
 place_read_at(const char *image, const char *path, const char *user,
-    const char *pw, const char *h, char **text)
+    const char *sess, const char *pw, const char *h, char **text)
 {
 	char	pl[64], out[PATH_MAX + 32], st[PATH_MAX + 32];
 	char	vl[PATH_MAX + 64], tl[PATH_MAX];
@@ -789,8 +793,8 @@ place_read_at(const char *image, const char *path, const char *user,
 	if (attach(image, 0, pl, sizeof(pl)) != 0)
 		return (-1);
 	rc = cmd((const char *[]){ swmtool, "place", "open", "--tree", tree,
-	    "--vmlog", vl, "--passwords", pw, "--store", st, h, pl, path, user,
-	    NULL }, NULL, out, CMD_S);
+	    "--vmlog", vl, "--passwords", pw, "--store", st, "--session",
+	    sess, h, pl, path, user, NULL }, NULL, out, CMD_S);
 	if (rc == 0) {
 		if ((*text = slurp(tl)) == NULL)
 			*text = strdup("none\n");
@@ -807,7 +811,8 @@ place_read_at(const char *image, const char *path, const char *user,
 static int
 place_read(const char *h, char **text)
 {
-	return (place_read_at(place, "backups", WORLD, pwf, h, text));
+	return (place_read_at(place, "backups", WORLD, SESSION, pwf, h,
+	    text));
 }
 
 /*
@@ -1464,8 +1469,8 @@ main(int argc, char *argv[])
 	if (why[0] == '\0') {
 		char	*c = NULL;
 
-		if ((k = place_read_at(place2, "", RESCUE, pwf4, hours[13],
-		    &c)) != 0)
+		if ((k = place_read_at(place2, "", RESCUE, RESCUE, pwf4,
+		    hours[13], &c)) != 0)
 			(void)snprintf(why, sizeof(why), "%s", k > 0 ?
 			    "no copy of the hour at the made place" :
 			    "the made place does not read back");

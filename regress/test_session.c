@@ -1990,7 +1990,8 @@ test_caps_keep(void)
  * given the store's modify time, access and modify, and the store its own
  * access time the same; a link is not followed (its target keeps its
  * times), a directory in it is not touched, and an fd not a directory is
- * refused.
+ * refused.  Time travel's tt/, a session's directory in it and its point
+ * take the one time too.
  */
 static void
 test_store_stamp(void)
@@ -2019,6 +2020,17 @@ test_store_stamp(void)
 	(void)snprintf(p, sizeof(p), "%s/d", dir);
 	(void)mkdir(p, 0700);
 	(void)utimensat(AT_FDCWD, p, moved, 0);
+	(void)snprintf(p, sizeof(p), "%s/tt", dir);
+	(void)mkdir(p, 0700);
+	(void)snprintf(p, sizeof(p), "%s/tt/s", dir);
+	(void)mkdir(p, 0700);
+	(void)snprintf(p, sizeof(p), "%s/tt/s/20261028T11Z", dir);
+	(void)close(open(p, O_WRONLY | O_CREAT, 0600));
+	(void)utimensat(AT_FDCWD, p, moved, 0);
+	(void)snprintf(p, sizeof(p), "%s/tt/s", dir);
+	(void)utimensat(AT_FDCWD, p, moved, 0);
+	(void)snprintf(p, sizeof(p), "%s/tt", dir);
+	(void)utimensat(AT_FDCWD, p, moved, 0);
 	/* Last, as the installer does: the store's own time. */
 	(void)utimensat(AT_FDCWD, dir, anchor, 0);
 	dfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -2037,6 +2049,12 @@ test_store_stamp(void)
 	    AT(ss, anchor[0]) &&
 	    so.st_mtim.tv_sec == moved[1].tv_sec &&
 	    sd.st_mtim.tv_sec == moved[1].tv_sec;
+	(void)snprintf(p, sizeof(p), "%s/tt", dir);
+	ok = ok && stat(p, &sa) == 0 && AT(sa, anchor[0]);
+	(void)snprintf(p, sizeof(p), "%s/tt/s", dir);
+	ok = ok && stat(p, &sa) == 0 && AT(sa, anchor[0]);
+	(void)snprintf(p, sizeof(p), "%s/tt/s/20261028T11Z", dir);
+	ok = ok && stat(p, &sa) == 0 && AT(sa, anchor[0]);
 #undef AT
 	/*
 	 * A rescue write (place open's .part renamed in, place init's
@@ -2071,10 +2089,17 @@ test_store_stamp(void)
 	(void)unlink(p);
 	(void)snprintf(p, sizeof(p), "%s/d", dir);
 	(void)rmdir(p);
+	(void)snprintf(p, sizeof(p), "%s/tt/s/20261028T11Z", dir);
+	(void)unlink(p);
+	(void)snprintf(p, sizeof(p), "%s/tt/s", dir);
+	(void)rmdir(p);
+	(void)snprintf(p, sizeof(p), "%s/tt", dir);
+	(void)rmdir(p);
 	(void)rmdir(dir);
 	(void)unlink(out);
 	ASSERT(ok, "store_stamp: a file off the store's time, a link "
-	    "followed, a directory touched, or a non-directory taken");
+	    "followed, a directory touched, tt/ or a point in it off the "
+	    "store's time, or a non-directory taken");
 	PASS();
 }
 

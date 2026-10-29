@@ -40,10 +40,11 @@
  * and writes the share image's key and its name: the host can then open
  * the share to put a test's files in it.
  *
- * With -p it finds the points of the home image <label> in <imagesdir>
- * (doc/design-timemachine.md), the monitor's way (points_find, from the
- * store's one time): a line each, newest first, its hour and its name,
- * so a verifier can open one with the home key.
+ * With -p it lists the points of the session <session> in <imagesdir>
+ * (doc/design-libtt.md), as swmtool points does: its directory
+ * tt/<keys_tt_dir>, points_list there.  A line each, newest first, its
+ * hour and its path beneath <imagesdir>, so a verifier can open one with
+ * the home key.
  *
  * usage: SWM_WPASS=... keys_open_disk <espdir> <username> <out.key> [home.key]
  *        SWM_WPASS=... keys_open_disk -c <espdir> <username> <out.conf>
@@ -53,10 +54,11 @@
  *        SWM_WPASS=... keys_open_disk -s <espdir> <username> <imagesdir>
  *            <out.key> <out.label>
  *        SWM_WPASS=... keys_open_disk -p <espdir> <username> <imagesdir>
- *            <label>
+ *            <session>
  */
 
 #include <err.h>
+#include <limits.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -276,35 +278,33 @@ kernels_out(const uint8_t master[KEYS_MASTER_LEN], const char *keyout,
 	return (rc);
 }
 
-static int
-point_name(const void *master, const char *label, const char *hour,
-    char out[POINTS_NAME_LEN + 1])
-{
-	return (keys_point_name(master, label, hour, out));
-}
-
-/* -p: the points of the home label in images under master.  0, or 1. */
+/* -p: the points of session in images under master.  0, or 1. */
 static int
 points_out(const uint8_t master[KEYS_MASTER_LEN], const char *images,
-    const char *label)
+    const char *session)
 {
 	static struct points_found	 f[POINTS_MAX];
-	struct timespec			 one;
 	char				 h[POINTS_HOUR_LEN + 1];
+	char				 d[POINTS_DIR_MAX + 1], p[PATH_MAX];
 	long				 n, i;
-	int				 sfd;
+	int				 dfd;
 
-	if ((sfd = open(images, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0 ||
-	    points_oldest(sfd, &one) != 0 || (n = points_find(sfd,
-	    point_name, master, label, one.tv_sec, points_top(time(NULL)),
-	    f, POINTS_MAX)) < 0) {
-		warnx("%s: its points not found", images);
+	if (keys_tt_dir(master, session, d) != 0 || snprintf(p, sizeof(p),
+	    "%s/%s/%s", images, POINTS_STORE_DIR, d) >= (int)sizeof(p) ||
+	    (dfd = open(p, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) {
+		warnx("%s: no directory of session %s", images, session);
 		return (1);
 	}
-	(void)close(sfd);
+	n = points_list(dfd, points_top(time(NULL)), f, POINTS_MAX);
+	(void)close(dfd);
+	if (n < 0) {
+		warnx("%s: its points not listed", p);
+		return (1);
+	}
 	for (i = 0; i < n; i++)
 		if (points_hour(f[i].hour, h) == 0)
-			printf("%s %s\n", h, f[i].name);
+			printf("%s %s/%s/%s\n", h, POINTS_STORE_DIR, d,
+			    f[i].name);
 	return (0);
 }
 
@@ -322,7 +322,7 @@ usage(void)
 	    "       SWM_WPASS=... keys_open_disk -s <espdir> <username> "
 	    "<imagesdir> <out.key> <out.label>\n"
 	    "       SWM_WPASS=... keys_open_disk -p <espdir> <username> "
-	    "<imagesdir> <label>");
+	    "<imagesdir> <session>");
 }
 
 int

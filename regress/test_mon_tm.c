@@ -758,14 +758,12 @@ plan_tests(void)
 static void
 sweep_tests(void)
 {
-	static const char *const	gone[] = { "0123456789abcdef0123456789"
-					    "abcdef.part", "x.part",
+	static const char *const	gone[] = { "20261023T14Z.part", "x.part",
+					    POINTS_ANCHOR ".new" };
+	static const char *const	kept[] = { "20261023T14Z",
+					    POINTS_ANCHOR, "record", "notes.new",
 					    "0123456789abcdef0123456789abcdef"
-					    ".new" };
-	static const char *const	kept[] = { "0123456789abcdef0123456789"
-					    "abcdef", "notes.new",
-					    "0123456789ABCDEF0123456789ABCDEF"
-					    ".new", "0123.new" };
+					    ".new", "anchor.new.x" };
 	char				d[] = "/var/tmp/test_mon_tm.XXXXXX";
 	size_t				i;
 	int				dfd, ok = 1, n;
@@ -782,13 +780,14 @@ sweep_tests(void)
 	n = tm_parts_sweep(dfd);
 	for (i = 0; i < sizeof(gone) / sizeof(gone[0]); i++)
 		ok = ok && faccessat(dfd, gone[i], F_OK, 0) != 0;
-	check(ok && n == 3, "sweep: the .part points and <anchor>.new gone");
+	check(ok && n == 3, "sweep: the .part points and anchor.new gone");
 	ok = 1;
 	for (i = 0; i < sizeof(kept) / sizeof(kept[0]); i++) {
 		ok = ok && faccessat(dfd, kept[i], F_OK, 0) == 0;
 		(void)unlinkat(dfd, kept[i], 0);
 	}
-	check(ok, "sweep: a point, and a .new not an anchor's, kept");
+	check(ok, "sweep: a point, the anchor, the record, and a .new not "
+	    "the anchor's (a flat one's too), kept");
 	(void)close(dfd);
 	(void)rmdir(d);
 }

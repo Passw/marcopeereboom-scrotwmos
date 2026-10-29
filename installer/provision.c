@@ -139,8 +139,8 @@ struct prov_keys {
 	size_t			nblob;
 	/* The swap key, A/B's and rescue's one (swap_blobs). */
 	uint8_t			swap[KEYS_SWAP_KEY_LEN];
-	/* The store's blobs, each world's share, swap and place. */
-	char			sblob[3 * PROV_WORLDS_MAX]
+	/* The store's blobs, each world's share and swap. */
+	char			sblob[2 * PROV_WORLDS_MAX]
 				    [KEYS_BLOB_NAME_LEN + 1];
 	size_t			nsblob;
 	/* Each world's kernel store's name, from its master. */
@@ -1337,8 +1337,6 @@ adding_write(struct prov_keys *k, const struct prov_install *in)
 		    keys_blob_name(k->master[w], KEYS_BLOB_HOME, NULL,
 		    name) != 0 || adding_line(buf, &n, "esp", name) != 0 ||
 		    keys_blob_name(k->master[w], KEYS_BLOB_SHARE, NULL,
-		    name) != 0 || adding_line(buf, &n, "store", name) != 0 ||
-		    keys_blob_name(k->master[w], KEYS_BLOB_PLACE, NULL,
 		    name) != 0 || adding_line(buf, &n, "store", name) != 0)
 			return (-1);
 		if (wo->swap && (keys_blob_name(k->master[w], KEYS_BLOB_SWAP,
@@ -1487,35 +1485,6 @@ share_blobs(struct prov_keys *k, const struct prov_install *in)
 		if ((env = provision_seal(k->master[w], KEYS_BLOB_SHARE, NULL,
 		    in->worlds[w].share ? k->share[w] : none,
 		    KEYS_SHARE_BLOB_LEN, k->sblob[k->nsblob], &envlen)) == NULL)
-			return (-1);
-		rc = write_new_at(k->storefd, k->sblob[k->nsblob], env,
-		    envlen);
-		free(env);
-		if (rc != 0)
-			return (-1);
-		k->nsblob++;
-	}
-	return (0);
-}
-
-/*
- * A place record for each world, the decoy too, all zeros: "none"
- * (doc/design-timemachine-place.md, "The place record").  Every world has
- * one blob of one size, so its presence names no world; swmtool place
- * init writes a world's in place, at its size.  0, or -1.
- */
-static int
-place_blobs(struct prov_keys *k, const struct prov_install *in)
-{
-	static const uint8_t	 none[KEYS_PLACE_REC_LEN];
-	uint8_t			*env;
-	size_t			 w, envlen;
-	int			 rc;
-
-	for (w = 0; w < in->nworld; w++) {
-		if ((env = provision_seal(k->master[w], KEYS_BLOB_PLACE, NULL,
-		    none, sizeof(none), k->sblob[k->nsblob], &envlen)) ==
-		    NULL)
 			return (-1);
 		rc = write_new_at(k->storefd, k->sblob[k->nsblob], env,
 		    envlen);
@@ -1992,7 +1961,7 @@ provision(const struct prov_install *in)
 	}
 	if ((k->swmfd >= 0 && swmdata_make(k) != 0) ||
 	    (k->storefd >= 0 && (share_blobs(k, in) != 0 ||
-	    swap_blobs(k, in) != 0 || place_blobs(k, in) != 0)))
+	    swap_blobs(k, in) != 0)))
 		goto out;
 	worlds_done(k, in, 0);
 

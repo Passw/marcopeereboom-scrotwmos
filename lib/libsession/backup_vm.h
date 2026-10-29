@@ -107,14 +107,15 @@ int	backup_vm_mount_net(struct backup_vm *vm, unsigned kind,
  * probe, lock or sweep, the file system read-only; r's flags 0), so a
  * full, capped or read-only place lists and restores, and PUT, UNLINK,
  * COPY and PUBLISH answer BAD; BACKUP_MOUNT_MAKE (place init's) makes
- * the path's directories that are not there.
+ * the path's directories that are not there.  A network place's path is
+ * beneath its address, as a disk's is beneath its file system.
  */
 int	backup_vm_mount_usb_flags(struct backup_vm *vm, unsigned flags,
 	    const char *uuid, const char *path, struct backup_reply *r,
 	    char *uuid_out);
 int	backup_vm_mount_net_flags(struct backup_vm *vm, unsigned flags,
-	    unsigned kind, const char *addr, const char *user,
-	    const char *pass, struct backup_reply *r);
+	    unsigned kind, const char *addr, const char *path,
+	    const char *user, const char *pass, struct backup_reply *r);
 /* GET name into out, at most max bytes, *len its length. */
 int	backup_vm_get(struct backup_vm *vm, const char *name, void *out,
 	    size_t max, size_t *len);

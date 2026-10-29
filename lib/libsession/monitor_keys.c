@@ -27,7 +27,9 @@
 #include "lib/libsession/monitor_keys.h"
 
 #include "lib/libkeys/keys.h"
+#include "lib/libsession/beneath.h"
 #include "lib/libsession/gpu_rom.h"
+#include "lib/libsession/mon_place.h"
 #include "lib/libsession/session.h"	/* SESSION_IMAGE_LABEL_MAX */
 #include "lib/libsession/world_mark.h"
 
@@ -290,6 +292,15 @@ monitor_keys_point_name(const char *label, const char *hour, char *out)
 }
 
 int
+monitor_keys_tt_dir(const char *session, char *out)
+{
+	out[0] = '\0';
+	if (!monitor_keys_have())
+		return (-1);
+	return (keys_tt_dir(ms->master, session, out));
+}
+
+int
 monitor_keys_take_disk_key(uint8_t *out, size_t outlen)
 {
 	if (ms == NULL || !ms->disk_present || out == NULL ||
@@ -431,73 +442,60 @@ monitor_keys_kernels(char *name, uint8_t *key, size_t keylen)
 int
 monitor_keys_place(int storefd, struct keys_place_rec *r)
 {
-	uint8_t	 blob[KEYS_BLOB_OVERHEAD + KEYS_PLACE_REC_LEN + 1], *pt;
-	char	 name[KEYS_BLOB_NAME_LEN + 1];
-	size_t	 ptlen;
-	ssize_t	 n;
-	int	 fd, rv = -1;
+	char	name[KEYS_BLOB_NAME_LEN + 1];
 
 	memset(r, 0, sizeof(*r));
 	if (!monitor_keys_have())
 		return (1);
 	if (keys_blob_name(ms->master, KEYS_BLOB_PLACE, NULL, name) != 0)
 		return (-1);
-	/* O_NONBLOCK: a FIFO planted at the name cannot stall the open. */
-	if ((fd = openat(storefd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
-	    O_CLOEXEC)) < 0)
-		return (errno == ENOENT ? 1 : -1);
-	n = read(fd, blob, sizeof(blob));
-	(void)close(fd);
-	if (n == (ssize_t)(KEYS_BLOB_OVERHEAD + KEYS_PLACE_REC_LEN) &&
-	    keys_blob_open(ms->master, name, blob, (size_t)n, &pt, &ptlen) ==
-	    0 && ptlen == KEYS_PLACE_REC_LEN &&
-	    keys_place_rec_parse(pt, r) == 0)
-		rv = r->kind == KEYS_PLACE_NONE ? 1 : 0;
-	explicit_bzero(blob, sizeof(blob));	/* held the place's keys */
-	if (rv < 0)
-		explicit_bzero(r, sizeof(*r));
+	return (place_rec_load(storefd, name, ms->master, r));
+}
+
+int
+monitor_keys_place_move(int storefd, int dirfd, const char *dir)
+{
+	uint8_t	m[KEYS_MASTER_LEN];
+	char	name[KEYS_BLOB_NAME_LEN + 1];
+	int	rc;
+
+	if (!monitor_keys_have())
+		return (1);
+	if (keys_blob_name(ms->master, KEYS_BLOB_PLACE, NULL, name) != 0 ||
+	    keys_tt_master(ms->master, dir, m) != 0)
+		return (-1);
+	rc = place_rec_move(storefd, name, ms->master, dirfd, m);
+	explicit_bzero(m, sizeof(m));
+	return (rc);
+}
+
+int
+monitor_keys_rec(int dirfd, const char *dir, struct keys_place_rec *r)
+{
+	uint8_t	m[KEYS_MASTER_LEN];
+	int	rv;
+
+	memset(r, 0, sizeof(*r));
+	if (!monitor_keys_have())
+		return (1);
+	if (keys_tt_master(ms->master, dir, m) != 0)
+		return (-1);
+	rv = place_rec_load(dirfd, PLACE_REC, m, r);
+	explicit_bzero(m, sizeof(m));
 	return (rv);
 }
 
 int
-monitor_keys_place_write(int storefd, const struct keys_place_rec *r)
+monitor_keys_rec_write(int dirfd, const char *dir,
+    const struct keys_place_rec *r)
 {
-	uint8_t	 pt[KEYS_PLACE_REC_LEN];
-	uint8_t	 env[KEYS_BLOB_OVERHEAD + KEYS_PLACE_REC_LEN];
-	char	 name[KEYS_BLOB_NAME_LEN + 1];
-	char	 tmp[KEYS_BLOB_NAME_LEN + sizeof(".new")];
-	size_t	 len = 0;
-	int	 fd = -1, rv = -1;
+	uint8_t	m[KEYS_MASTER_LEN];
+	int	rv;
 
-	if (!monitor_keys_have() ||
-	    keys_blob_name(ms->master, KEYS_BLOB_PLACE, NULL, name) != 0)
+	if (!monitor_keys_have() || keys_tt_master(ms->master, dir, m) != 0)
 		return (-1);
-	(void)snprintf(tmp, sizeof(tmp), "%s.new", name);
-	if (keys_place_rec_build(r, pt) == 0)
-		len = keys_blob_seal(ms->master, name, pt, sizeof(pt), env,
-		    sizeof(env));
-	explicit_bzero(pt, sizeof(pt));
-	if (len != sizeof(env))
-		goto out;
-	(void)unlinkat(storefd, tmp, 0);
-	if ((fd = openat(storefd, tmp, O_WRONLY | O_CREAT | O_EXCL |
-	    O_NOFOLLOW | O_CLOEXEC, 0600)) < 0 ||
-	    write(fd, env, len) != (ssize_t)len || fsync(fd) != 0)
-		goto out;
-	if (close(fd) != 0) {
-		fd = -1;
-		goto out;
-	}
-	fd = -1;
-	if (renameat(storefd, tmp, storefd, name) != 0 || fsync(storefd) != 0)
-		goto out;
-	rv = 0;
-out:
-	if (fd >= 0)
-		(void)close(fd);
-	if (rv != 0)
-		(void)unlinkat(storefd, tmp, 0);
-	explicit_bzero(env, sizeof(env));
+	rv = place_rec_store(dirfd, PLACE_REC, m, r);
+	explicit_bzero(m, sizeof(m));
 	return (rv);
 }
 
@@ -512,20 +510,18 @@ monitor_keys_screen_hash(uint8_t *out, size_t outlen)
 }
 
 int
-monitor_keys_place_reseal(int storefd)
+monitor_keys_rec_reseal(int dirfd, const char *dir)
 {
 	struct keys_place_rec	r;
-	char			name[KEYS_BLOB_NAME_LEN + 1];
 	int			rc;
 
-	if (!monitor_keys_have() ||
-	    keys_blob_name(ms->master, KEYS_BLOB_PLACE, NULL, name) != 0 ||
-	    faccessat(storefd, name, F_OK, AT_SYMLINK_NOFOLLOW) != 0)
+	if (!monitor_keys_have() || faccessat(dirfd, PLACE_REC, F_OK,
+	    AT_SYMLINK_NOFOLLOW) != 0)
 		return (1);
 	/* "none" (1) is resealed as none, F11's switch with it. */
-	if ((rc = monitor_keys_place(storefd, &r)) < 0)
+	if ((rc = monitor_keys_rec(dirfd, dir, &r)) < 0)
 		return (-1);
-	rc = monitor_keys_place_write(storefd, &r);
+	rc = monitor_keys_rec_write(dirfd, dir, &r);
 	explicit_bzero(&r, sizeof(r));
 	return (rc);
 }

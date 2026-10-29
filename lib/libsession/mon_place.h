@@ -35,6 +35,7 @@
 
 #include "lib/libkeys/keys.h"
 #include "lib/libsession/backup_vm.h"
+#include "lib/libsession/session.h"	/* SESSION_NAME_MAX */
 
 /* What a job came to: the child's exit code, and the result's code. */
 #define PLACE_COPIED		0	/* a copy published, the anchor moved */
@@ -76,9 +77,11 @@ struct place_job {
 	uint64_t		by_ms;	/* the job's end, CLOCK_MONOTONIC; 0 */
 	/*
 	 * A make's: the key child's socket (place_make_child), which holds
-	 * the password and the home key this child never sees.
+	 * the password and the home key this child never sees; and the
+	 * session's directory on the disk (place_sess_path), made.
 	 */
 	int			keys_fd;
+	char			path[SESSION_NAME_MAX];
 };
 
 struct place_out {
@@ -228,5 +231,37 @@ int	place_anchor_move(int store_fd, const char *anchor, int point_fd,
  * failed, the record left unclean and the next copy whole.
  */
 void	place_anchor_end(struct place_out *o, int moved);
+
+/*
+ * A place record (keys.h, KEYS_PLACE_REC_LEN) in the file name beneath
+ * dirfd, sealed under master with name bound: a session's, name
+ * PLACE_REC under keys_tt_master (doc/design-libtt.md), or the flat
+ * store's one, its blob name under the world's.  The load: 0 with r's
+ * kind not KEYS_PLACE_NONE, 1 for "none" or no file, -1 for one that
+ * does not open; r zeroed but for a none's flags.  The store: a new
+ * file, fsynced, renamed over name, dirfd fsynced; 0, or -1.
+ */
+#define PLACE_REC	"record"
+int	place_rec_load(int dirfd, const char *name, const uint8_t *master,
+	    struct keys_place_rec *r);
+int	place_rec_store(int dirfd, const char *name, const uint8_t *master,
+	    const struct keys_place_rec *r);
+/*
+ * The flat store's one record, name in storefd under master, moved into
+ * a session's directory dirfd as PLACE_REC under tt_master: written,
+ * then unlinked and the store fsynced; written and not yet unlinked (a
+ * cut), unlinked.  0 moved; 1 none to move; -1.
+ */
+int	place_rec_move(int storefd, const char *name, const uint8_t *master,
+	    int dirfd, const uint8_t *tt_master);
+/*
+ * A session's directory on a place (doc/design-libtt.md): the session's
+ * name beneath path ("ab" under "", "backups/ab" under "backups/"), into
+ * out, in plain words a person reads in a crisis.  F11's make and
+ * swmtool place init make it; the record's address names it.  0, or -1
+ * on a name session_name_valid refuses or no room.
+ */
+int	place_sess_path(const char *path, const char *sess, char *out,
+	    size_t len);
 
 #endif /* _MON_PLACE_H_ */

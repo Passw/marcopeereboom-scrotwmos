@@ -1060,33 +1060,61 @@ tth_keys_ready(void *arg)
 }
 
 static int
-tth_point_name(void *arg, const char *label, const char *hour, char *out)
+tth_record(void *arg, int dfd, const char *dir, struct keys_place_rec *r)
+{
+	return (monitor_keys_rec(dfd, dir, r));
+}
+
+static int
+tth_record_put(void *arg, int dfd, const char *dir,
+    const struct keys_place_rec *r)
+{
+	return (monitor_keys_rec_write(dfd, dir, r));
+}
+
+static int
+tth_record_reseal(void *arg, int dfd, const char *dir)
+{
+	return (monitor_keys_rec_reseal(dfd, dir));
+}
+
+/* A flat point's name, under the held master: points_move's. */
+static int
+tth_flat_name(const void *arg, const char *label, const char *hour,
+    char out[POINTS_NAME_LEN + 1])
 {
 	return (monitor_keys_point_name(label, hour, out));
 }
 
+/*
+ * The flat store of parts 1 and 2 into a home's new directory: its
+ * points and anchor (points_move), then the world's one record.
+ */
 static int
-tth_anchor_name(void *arg, const char *label, char *out)
+tth_adopt(void *arg, int dfd, const char *dir, const char *label)
 {
-	return (monitor_keys_anchor_name(label, out));
-}
+	struct points_found	f[POINTS_MAX];
+	struct timespec		one;
+	char			an[POINTS_NAME_LEN + 1];
+	int			sfd, rc = 0;
+	long			n;
 
-static int
-tth_record(void *arg, int sfd, struct keys_place_rec *r)
-{
-	return (monitor_keys_place(sfd, r));
-}
-
-static int
-tth_record_put(void *arg, int sfd, const struct keys_place_rec *r)
-{
-	return (monitor_keys_place_write(sfd, r));
-}
-
-static int
-tth_record_reseal(void *arg, int sfd)
-{
-	return (monitor_keys_place_reseal(sfd));
+	if ((sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0)
+		return (-1);
+	if (points_oldest(sfd, &one) != 0 ||
+	    monitor_keys_anchor_name(label, an) != 0 ||
+	    (n = points_move(sfd, dfd, tth_flat_name, NULL, label, an,
+	    one.tv_sec, f, POINTS_MAX)) < 0)
+		rc = -1;
+	else if (n > 0)
+		warnx("monitor: points: %ld moved into the session's "
+		    "directory", n);
+	if (monitor_keys_place_move(sfd, dfd, dir) < 0)
+		rc = -1;
+	(void)close(sfd);
+	monitor_store_time_put();
+	return (rc);
 }
 
 static struct keys_place_rec *
@@ -1129,13 +1157,20 @@ monitor_home_label(const char *name)
 	return (NULL);
 }
 
+static int
+tth_dir(void *arg, const char *session, char *out)
+{
+	return (monitor_keys_tt_dir(session, out));
+}
+
 static const char *
-tth_label(void *arg, size_t i)
+tth_label(void *arg, size_t i, const char **session)
 {
 	const char	*l;
 
 	if (i >= privsep_pins.n)
 		return (NULL);
+	*session = privsep_pins.pin[i].name;
 	return ((l = monitor_home_label(privsep_pins.pin[i].name)) != NULL ?
 	    l : "");
 }
@@ -1242,16 +1277,16 @@ static const struct tt_host	monitor_tt_host = {
 	.store_one = tth_store_one,
 	.store_put = tth_store_put,
 	.keys_ready = tth_keys_ready,
-	.point_name = tth_point_name,
-	.anchor_name = tth_anchor_name,
 	.record = tth_record,
 	.record_put = tth_record_put,
 	.record_reseal = tth_record_reseal,
 	.record_scratch = tth_record_scratch,
+	.adopt = tth_adopt,
 	.home_key = tth_home_key,
 	.screen_hash = tth_screen_hash,
 	.screen_check = tth_screen_check,
 	.label = tth_label,
+	.dir = tth_dir,
 	.vm_net = tth_vm_net,
 	.vm_start = tth_vm_start,
 	.vm_reaped = tth_vm_reaped,

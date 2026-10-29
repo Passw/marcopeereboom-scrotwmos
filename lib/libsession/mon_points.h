@@ -27,6 +27,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <time.h>
+#include "lib/libkeys/keys.h"	/* KEYS_TT_DIR_LEN */
 
 /* "YYYYMMDDTHHZ": a point's hour, UTC, in its name and on swmtool's line. */
 #define POINTS_HOUR_LEN		12
@@ -70,23 +71,55 @@ enum points_room	points_room(uint64_t avail, uint64_t total);
 size_t	points_keep(const time_t *t, size_t n, time_t now, int *keep);
 
 /*
- * The points of one home in the store: each hour from `from` to `to`
- * named by name(arg, ...) (keys_point_name under the world's master: the
- * monitor's own, which keeps the master in the monitor; swmtool's, arg
- * the master it opened) and looked up, the ones there into found[],
- * newest first, at most max.  How many, or -1 when name() refused one.
+ * A session's directory in the store's tt/ (doc/design-libtt.md) holds
+ * its points, each named by its hour (points_hour), its anchor and its
+ * record.  The flat store of parts 1 and 2 named each point by
+ * keys_point_name under the world's master, 32 hex: points_find finds
+ * those, for their move into the directory alone.
  */
-#define POINTS_NAME_LEN		32	/* keys_point_name's: an image's */
+#define POINTS_NAME_LEN		32	/* an hour, or a flat point's name */
+#define POINTS_ANCHOR		"anchor"
+/*
+ * The store's directory of the sessions' directories, each named
+ * keys_tt_dir(master, session): hex, as every name in the store is.
+ */
+#define POINTS_STORE_DIR	"tt"
+#define POINTS_DIR_MAX		KEYS_TT_DIR_LEN
 #define POINTS_MAX		512
 struct points_found {
 	time_t	hour;
 	char	name[POINTS_NAME_LEN + 1];
 };
+/*
+ * The flat points of one home: each hour from `from` to `to` named by
+ * name(arg, ...) and looked up, the ones there into found[], newest
+ * first, at most max.  How many, or -1 when name() refused one.
+ */
 typedef int	(*points_name_fn)(const void *arg, const char *label,
 		    const char *hour, char out[POINTS_NAME_LEN + 1]);
 long	points_find(int store_fd, points_name_fn name, const void *arg,
 	    const char *label, time_t from, time_t to,
 	    struct points_found *found, size_t max);
+/*
+ * The points in a session's directory dir_fd: each regular file
+ * named by its hour as points_hour writes it, at or before to, into
+ * found[], newest first, the newest max of them.  A name not an hour, a
+ * .part, a link or a directory is not a point.  How many, or -1.
+ */
+long	points_list(int dir_fd, time_t to, struct points_found *found,
+	    size_t max);
+/*
+ * A home's flat points moved from the store into its session's directory
+ * dir_fd (doc/design-libtt.md, "The old flat points"): each found from
+ * `from` on renamed to its hour, never over a file there; then the flat
+ * anchor, when anchor names it, to POINTS_ANCHOR, and its .new removed.
+ * A rename is atomic, so a power cut part way leaves each point in one
+ * place or the other; the next call moves the rest.  found holds max, a
+ * page.  How many moved, or -1.
+ */
+long	points_move(int store_fd, int dir_fd, points_name_fn name,
+	    const void *arg, const char *label, const char *anchor,
+	    time_t from, struct points_found *found, size_t max);
 /* Every lister's to at now: past any point POINTS_AHEAD ahead named. */
 time_t	points_top(time_t now);
 

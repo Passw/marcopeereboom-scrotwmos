@@ -60,6 +60,7 @@
 #include "lib/libbus/bus_msg.h"	/* BUS_NET_BLOCK: the VM's address */
 #include "lib/libcompat/timingsafe.h"
 #include "lib/libsession/backup_vm.h"	/* swmtool place's backup VM */
+#include "lib/libsession/beneath.h"
 #include "lib/libsession/dmcrypt.h"	/* dmcrypt_open: open's mappings */
 #include "lib/libsession/dom0_fstab.h"	/* dom0_label_dev */
 #include "lib/libsession/gpu_rom.h"	/* GPU_ROM_NOTE_LEN */
@@ -2959,18 +2960,62 @@ add_point_name(const void *master, const char *label, const char *hour,
 }
 
 /*
- * The points of the home label under master (doc/design-timemachine.md),
- * removed: each hour's name made from the store's one time on, as the
- * monitor makes it, and unlinked; then its anchor and <anchor>.new.  0,
+ * A session's directory in the store's tt/ removed: every file in it (its
+ * points, anchor and record, and what a cut left), then it.  None: 0.  0,
  * or -1 said.
  */
 static int
-world_points_del(int sfd, const uint8_t *master, const char *label)
+world_tt_del(int sfd, const char *dir)
+{
+	struct dirent	*de;
+	DIR		*d;
+	int		 tfd, dfd, rc = 0;
+
+	if ((tfd = openat_beneath(sfd, POINTS_STORE_DIR, O_RDONLY |
+	    O_DIRECTORY, 0, 0)) < 0)
+		return (errno == ENOENT ? 0 : -1);
+	if ((dfd = openat_beneath(tfd, dir, O_RDONLY | O_DIRECTORY, 0,
+	    0)) < 0) {
+		rc = errno == ENOENT ? 0 : -1;
+		(void)close(tfd);
+		return (rc);
+	}
+	if ((d = fdopendir(dfd)) == NULL) {
+		(void)close(dfd);
+		(void)close(tfd);
+		return (-1);
+	}
+	while ((de = readdir(d)) != NULL)
+		if (strcmp(de->d_name, ".") != 0 &&
+		    strcmp(de->d_name, "..") != 0 &&
+		    unlink_said(dirfd(d), de->d_name, "a point of the world") !=
+		    0)
+			rc = -1;
+	(void)closedir(d);
+	if (unlinkat(tfd, dir, AT_REMOVEDIR) != 0) {
+		warn("world: its points' directory stays");
+		rc = -1;
+	}
+	(void)close(tfd);
+	return (rc);
+}
+
+/*
+ * The points of session sess's home label under master
+ * (doc/design-libtt.md), removed: its session's directory, and what the
+ * flat store of parts 1 and 2 still holds of it (each hour's name made
+ * from the store's one time on, as the monitor made it; its anchor and
+ * <anchor>.new).  0, or -1 said.
+ */
+static int
+world_points_del(int sfd, const uint8_t *master, const char *sess,
+    const char *label)
 {
 	static struct points_found	 f[POINTS_MAX];
 	struct timespec			 one;
 	char				 an[KEYS_POINT_NAME_LEN + 1];
 	char				 an_new[KEYS_POINT_NAME_LEN + 8];
+	char				 dir[POINTS_DIR_MAX + 1];
 	time_t				 to = points_top(time(NULL));
 	long				 n, i;
 	int				 rc = 0;
@@ -2999,6 +3044,9 @@ world_points_del(int sfd, const uint8_t *master, const char *label)
 	    (int)sizeof(an_new) || unlink_said(sfd, an, "the world's anchor") !=
 	    0 || unlink_said(sfd, an_new, "the world's anchor") != 0)
 		rc = -1;
+	if (keys_tt_dir(master, sess, dir) != 0 ||
+	    world_tt_del(sfd, dir) != 0)
+		rc = -1;
 	return (rc);
 }
 
@@ -3024,8 +3072,10 @@ world_del(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 	char			*user[UPGRADE_SLOTS] = { NULL, NULL };
 	char			*pass[UPGRADE_SLOTS] = { NULL, NULL };
 	char			 lab[4 * SESSION_MAX][SESSION_IMAGE_LABEL_MAX + 1];
+	char			 sess[4 * SESSION_MAX][SESSION_NAME_MAX];
 	char			 name[KEYS_BLOB_NAME_LEN + 1], img[PATH_MAX];
 	char			*conf = NULL, *l, *b;
+	const char		*sel;
 	const char		*v;
 	size_t			 ulen[UPGRADE_SLOTS] = { 0, 0 };
 	size_t			 plen[UPGRADE_SLOTS] = { 0, 0 }, nlab = 0, vl, j;
@@ -3093,6 +3143,10 @@ world_del(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 				if ((b = strrchr(img, '/')) != NULL &&
 				    session_image_label_valid(b + 1)) {
 					home[nlab] = l[8] == 'h';
+					sel = l + (home[nlab] ? 13 : 14);
+					(void)snprintf(sess[nlab],
+					    sizeof(sess[0]), "%.*s", (int)strcspn(
+					    sel, "]"), sel);
 					(void)strlcpy(lab[nlab++], b + 1,
 					    sizeof(lab[0]));
 				}
@@ -3135,7 +3189,7 @@ world_del(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 	for (j = 0; j < nlab; j++)
 		if (unlink_said(sfd, lab[j], "an image of the world") != 0 ||
 		    (home[j] && world_points_del(sfd, k->master[1],
-		    lab[j]) != 0))
+		    sess[j], lab[j]) != 0))
 			rc = -1;
 	if (gpu_recs_del(in->swmdata, k->master[1]) != 0)
 		rc = -1;
@@ -3349,7 +3403,8 @@ struct add_in {
 	const struct place_at *at;	/* place init's: the place */
 	long		 ptn;		/* open --point's: swmtool points' row, 0 none */
 	char		 pt[64];	/* its hour as the list says it, local */
-	char		 ptname[POINTS_NAME_LEN + 1];	/* its point */
+	char		 ttdir[POINTS_DIR_MAX + 1];	/* the home's */
+	char		 ptname[PATH_MAX];	/* its point, in the store */
 	int		 update;	/* swmtool update: every package */
 	int		 unlock;	/* swmtool unlock: swmdata */
 	char		 fstab[KEYS_CONFIG_FSTAB_MAX + 1];	/* unlock's */
@@ -3446,34 +3501,73 @@ add_kernels_on(struct add_in *in, const uint8_t *master)
 }
 
 /*
- * The world's home's points into f, newest first: their count, or -1
- * said.  From the store's one time on: no point is older.
+ * The world's home's session directory in the store (doc/design-libtt.md),
+ * made when it is not there, its name into in->ttdir; the flat store of
+ * parts 1 and 2 moved into it first, as the monitor moves it at the
+ * home's add.  Its fd, or -1 said.
  */
-static long
-add_points_find(struct add_in *in, const uint8_t *master,
-    struct points_found *f, const char *what)
+static int
+add_tt_dir(struct add_in *in, const uint8_t *master, const char *what)
 {
-	struct timespec	 one;
-	long		 n;
-	int		 sfd;
+	static struct points_found	 f[POINTS_MAX];
+	struct timespec			 one;
+	uint8_t				 m[KEYS_MASTER_LEN];
+	char				 an[KEYS_POINT_NAME_LEN + 1];
+	char				 name[KEYS_BLOB_NAME_LEN + 1];
+	const char			*label;
+	int				 sfd, tfd = -1, dfd = -1;
 
 	if (in->home[0] == '\0') {
 		warnx("%s: the world has no home, so no points", what);
 		return (-1);
 	}
-	if ((sfd = open(in->store, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
-	    O_CLOEXEC)) < 0 || points_oldest(sfd, &one) != 0) {
-		warn("%s: the store", what);
-		if (sfd >= 0)
-			(void)close(sfd);
+	label = in->home + sizeof(SESSION_IMAGE_ROOT);
+	if (keys_tt_dir(master, in->sess != NULL ? in->sess : in->world,
+	    in->ttdir) != 0) {
+		warnx("%s: the session's name makes no directory", what);
 		return (-1);
 	}
-	n = points_find(sfd, add_point_name, master, in->home +
-	    sizeof(SESSION_IMAGE_ROOT), one.tv_sec, points_top(time(NULL)), f,
-	    POINTS_MAX);
-	(void)close(sfd);
+	if ((sfd = open(in->store, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0 || points_oldest(sfd, &one) != 0 ||
+	    (mkdirat(sfd, POINTS_STORE_DIR, 0700) != 0 && errno != EEXIST) ||
+	    (tfd = openat_beneath(sfd, POINTS_STORE_DIR, O_RDONLY |
+	    O_DIRECTORY, 0, 0)) < 0 || (mkdirat(tfd, in->ttdir, 0700) != 0 &&
+	    errno != EEXIST) || (dfd = openat_beneath(tfd, in->ttdir,
+	    O_RDONLY | O_DIRECTORY, 0, 0)) < 0) {
+		warn("%s: the store", what);
+		goto out;
+	}
+	if (keys_anchor_name(master, label, an) != 0 ||
+	    points_move(sfd, dfd, add_point_name, master, label, an,
+	    one.tv_sec, f, POINTS_MAX) < 0 ||
+	    keys_blob_name(master, KEYS_BLOB_PLACE, NULL, name) != 0 ||
+	    keys_tt_master(master, in->ttdir, m) != 0 ||
+	    place_rec_move(sfd, name, master, dfd, m) < 0 ||
+	    session_store_stamp(sfd) != 0)
+		warnx("%s: the flat points not all moved", what);
+	explicit_bzero(m, sizeof(m));
+out:
+	if (tfd >= 0)
+		(void)close(tfd);
+	if (sfd >= 0)
+		(void)close(sfd);
+	return (dfd);
+}
+
+/* The world's home's points into f, newest first: their count, or -1 said. */
+static long
+add_points_find(struct add_in *in, const uint8_t *master,
+    struct points_found *f, const char *what)
+{
+	long	n;
+	int	dfd;
+
+	if ((dfd = add_tt_dir(in, master, what)) < 0)
+		return (-1);
+	n = points_list(dfd, points_top(time(NULL)), f, POINTS_MAX);
+	(void)close(dfd);
 	if (n < 0)
-		warnx("%s: the points' names", what);
+		warn("%s: the points", what);
 	return (n);
 }
 
@@ -3536,8 +3630,8 @@ add_point_at(struct add_in *in, const uint8_t *master)
 	}
 	if (points_hour(f[in->ptn - 1].hour, h) != 0 ||
 	    add_point_when(f[in->ptn - 1].hour, in->pt, sizeof(in->pt)) != 0 ||
-	    keys_point_name(master, in->home + sizeof(SESSION_IMAGE_ROOT), h,
-	    in->ptname) != 0) {
+	    snprintf(in->ptname, sizeof(in->ptname), "%s/%s/%s",
+	    POINTS_STORE_DIR, in->ttdir, h) >= (int)sizeof(in->ptname)) {
 		warnx("open: point %ld's name", in->ptn);
 		return (-1);
 	}
@@ -4023,15 +4117,15 @@ add_close(const char *top)
 static int
 point_clone(int sfd, const char *point)
 {
-	char	c[KEYS_POINT_NAME_LEN + 16];
+	char	c[PATH_MAX];
 	int	src, fd;
 
 	if (snprintf(c, sizeof(c), "%s.open.part", point) >= (int)sizeof(c) ||
-	    (src = openat(sfd, point, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0)
+	    (src = openat_beneath(sfd, point, O_RDONLY, 0, 0)) < 0)
 		return (-1);
 	(void)unlinkat(sfd, c, 0);
-	if ((fd = openat(sfd, c, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW |
-	    O_CLOEXEC, 0600)) >= 0 && ioctl(fd, FICLONE, src) != 0) {
+	if ((fd = openat_beneath(sfd, c, O_RDWR | O_CREAT | O_EXCL, 0600,
+	    0)) >= 0 && ioctl(fd, FICLONE, src) != 0) {
 		(void)close(fd);
 		fd = -1;
 	}
@@ -4622,30 +4716,24 @@ update_roots(const char *esp, const char *efi, const char *own,
  * dom0 parses nothing of it.
  */
 /*
- * The world's place record from the store sfd under master into r: 1 one
- * there, 0 none (no blob, or all zeros), -1 said.
+ * The world's home's session's place record (doc/design-libtt.md) from
+ * its directory tfd, named in->ttdir, under master into r: 1 one there,
+ * 0 none, -1 said.
  */
 static int
-place_rec_read(int sfd, const uint8_t *master, struct keys_place_rec *r)
+place_rec_read(struct add_in *in, int tfd, const uint8_t *master,
+    struct keys_place_rec *r)
 {
-	struct upgrade_blob	b;
-	int			rc;
+	uint8_t	m[KEYS_MASTER_LEN];
+	int	rc = -1;
 
-	memset(&b, 0, sizeof(b));
 	memset(r, 0, sizeof(*r));
-	if (keys_blob_name(master, KEYS_BLOB_PLACE, NULL, b.name) != 0)
-		return (-1);
-	if (faccessat(sfd, b.name, F_OK, AT_SYMLINK_NOFOLLOW) != 0 &&
-	    errno == ENOENT)
-		return (0);
-	rc = blob_open(sfd, master, KEYS_BLOB_PLACE, NULL, UPGRADE_SLOTS,
-	    KEYS_PLACE_REC_LEN + KEYS_BLOB_OVERHEAD, &b) != 0 ||
-	    b.ptlen != KEYS_PLACE_REC_LEN || keys_place_rec_parse(b.pt, r) !=
-	    0 ? -1 : r->kind != KEYS_PLACE_NONE;
-	blob_free(&b);
+	if (keys_tt_master(master, in->ttdir, m) == 0)
+		rc = place_rec_load(tfd, PLACE_REC, m, r);
+	explicit_bzero(m, sizeof(m));
 	if (rc < 0)
-		warnx("place: the world's record does not open");
-	return (rc);
+		warnx("place: the session's record does not open");
+	return (rc < 0 ? -1 : rc == 0);
 }
 
 /* 1 when dev is the disk that holds the partition esp. */
@@ -4789,8 +4877,8 @@ place_vm(struct backup_vm *vm, const char *tree, const struct place_at *at,
 	else
 		rc = backup_vm_mount_net_flags(vm, flags, at->kind ==
 		    KEYS_PLACE_NFS ? BACKUP_NFS : BACKUP_SMB, at->addr + 4,
-		    at->user != NULL ? at->user : "", at->pass != NULL ?
-		    at->pass : "", &r);
+		    at->path != NULL ? at->path : "", at->user != NULL ?
+		    at->user : "", at->pass != NULL ? at->pass : "", &r);
 	if (rc == BACKUP_OK) {
 		if ((flags & BACKUP_MOUNT_RO) == 0 &&
 		    (r.flags & BACKUP_P_CLONE) == 0)
@@ -4808,7 +4896,8 @@ place_vm(struct backup_vm *vm, const char *tree, const struct place_at *at,
 		    "names one)%s%s", at->dev, *at->path != '\0' ?
 		    ", or no directory " : "", at->path);
 	else if (rc == BACKUP_ABSENT)
-		warnx("place: %s: not there, or no such directory", at->addr);
+		warnx("place: %s: not there, or no directory %s", at->addr,
+		    at->path != NULL ? at->path : "");
 	else if (rc < 0)
 		warnx("place: the backup VM %s its mount", vm->late ?
 		    "took too long for" : "gave no answer to");
@@ -4875,12 +4964,15 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 	struct keys_place	 p;
 	struct backup_vm	 vm;
 	struct upgrade_blob	 hk;
-	static uint8_t		 buf[KEYS_PLACE_REC_LEN];
 	uint8_t			 hdr[KEYS_PLACE_HDR_LEN];
 	char			 uuid[BACKUP_UUID_TEXT], why[160];
+	char			 sp[KEYS_PLACE_ADDR_MAX];
+	struct place_at		 at;
+	size_t			 al;
 	const char		*label;
 	uint32_t		 tm;
-	int			 sfd, dfd = -1, h, rc = -1, adopted = 0;
+	uint8_t			 m[KEYS_MASTER_LEN];
+	int			 sfd, tfd, dfd = -1, h, rc = -1, adopted = 0;
 
 	memset(&hk, 0, sizeof(hk));
 	memset(&vm, 0, sizeof(vm));
@@ -4891,7 +4983,11 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 		warn("place: the store");
 		return (-1);
 	}
-	h = place_rec_read(sfd, master, &rec);
+	if ((tfd = add_tt_dir(in, master, "place")) < 0) {
+		(void)close(sfd);
+		return (-1);
+	}
+	h = place_rec_read(in, tfd, master, &rec);
 	if (in->place == 's') {
 		if (h >= 0)
 			printf("%s\n", h > 0 ? rec.addr : "no place");
@@ -4900,7 +4996,7 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 	}
 	if (h != 0) {
 		if (h > 0)
-			warnx("place init: the world has a place: %s",
+			warnx("place init: the session has a place: %s",
 			    rec.addr);
 		goto out;
 	}
@@ -4920,8 +5016,21 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 		warnx("place init: %s is the boot disk: refused", in->at->dev);
 		goto out;
 	}
-	if (place_vm(&vm, in->tree, in->at, BACKUP_MOUNT_MAKE, uuid, &dfd) !=
-	    0)
+	/*
+	 * The session's own directory beneath the path, in plain words: a
+	 * disk's beneath its path, a network place's beneath its address
+	 * (the path in it already, there before the mount).
+	 */
+	at = *in->at;
+	if (place_sess_path(at.kind == KEYS_PLACE_USB && at.path != NULL ?
+	    at.path : "", in->sess != NULL ? in->sess : in->world, sp,
+	    sizeof(sp)) != 0) {
+		warnx("place init: the path and the session's name are too "
+		    "long");
+		goto out;
+	}
+	at.path = sp;
+	if (place_vm(&vm, in->tree, &at, BACKUP_MOUNT_MAKE, uuid, &dfd) != 0)
 		goto out;
 	/* A place with this home's header already: adopted, never written. */
 	if ((h = place_make(&vm, in->pass, hk.pt, label, &p, hdr, why,
@@ -4941,14 +5050,18 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 		(void)strlcpy(rec.user, in->at->user, sizeof(rec.user));
 	if (in->at->pass != NULL)
 		(void)strlcpy(rec.pass, in->at->pass, sizeof(rec.pass));
+	/* Its address the session's directory: the next mount goes there. */
+	for (al = strlen(in->at->addr); al > 0 && in->at->addr[al - 1] == '/';
+	    al--)
+		;
 	if ((rec.kind == KEYS_PLACE_USB ? snprintf(rec.addr, sizeof(rec.addr),
-	    "usb:%s/%s", uuid, in->at->path) : snprintf(rec.addr,
-	    sizeof(rec.addr), "%s", in->at->addr)) >= (int)sizeof(rec.addr) ||
+	    "usb:%s/%s", uuid, sp) : snprintf(rec.addr, sizeof(rec.addr),
+	    "%.*s/%s", (int)al, in->at->addr, sp)) >= (int)sizeof(rec.addr) ||
 	    keys_screen_hash(master, in->pass, rec.screen) != 0 ||
-	    keys_place_rec_build(&rec, buf) != 0 || blob_write(sfd, master,
-	    KEYS_BLOB_PLACE, NULL, buf, sizeof(buf)) != 0 ||
+	    keys_tt_master(master, in->ttdir, m) != 0 ||
+	    place_rec_store(tfd, PLACE_REC, m, &rec) != 0 ||
 	    session_store_stamp(sfd) != 0) {
-		warnx("place init: the world's record of it is not written");
+		warnx("place init: the session's record of it is not written");
 		goto vm;
 	}
 	rc = 0;
@@ -4961,8 +5074,9 @@ out:
 	explicit_bzero(&rec, sizeof(rec));
 	explicit_bzero(&p, sizeof(p));
 	explicit_bzero(hdr, sizeof(hdr));
-	explicit_bzero(buf, sizeof(buf));
+	explicit_bzero(m, sizeof(m));
 	blob_free(&hk);
+	(void)close(tfd);
 	(void)close(sfd);
 	return (rc);
 }
@@ -5185,7 +5299,7 @@ place_open(const char *tree, const struct place_at *at, const char *hour,
 	size_t			 ptlen;
 	uint32_t		 i;
 	int			 dfd = -1, sfd = -1, fd = -1, made = 0, rc = 1;
-	int			 placed = 0, mapped;
+	int			 placed = 0, mapped, h;
 
 	memset(&vm, 0, sizeof(vm));
 	vm.pid = vm.bus = -1;
@@ -5205,8 +5319,9 @@ place_open(const char *tree, const struct place_at *at, const char *hour,
 	placed = 1;
 	if (place_vm(&vm, tree, at, BACKUP_MOUNT_RO, uuid, &dfd) != 0)
 		goto out;
-	if (place_hdr_opened(&vm, pass, &p) <= 0 ||
-	    keys_copy_name(p.names, hour, name) != 0 ||
+	if ((h = place_hdr_opened(&vm, pass, &p)) == 0)
+		warnx("place open: no place there: no header");
+	if (h <= 0 || keys_copy_name(p.names, hour, name) != 0 ||
 	    (man = malloc(BACKUP_PAYLOAD_MAX)) == NULL)
 		goto out;
 	if (place_manifest(&vm, &p, name, man, BACKUP_PAYLOAD_MAX, &m, &pt,
@@ -5388,11 +5503,12 @@ usage_place(void)
 	    "[--esp <dev>] [<at>] <user> <place> <path>\n"
 	    "       swmtool place show [--passwords <file>] [--esp <dev>] "
 	    "<user>\n"
-	    "       swmtool place list [--passwords <file>] [<at>] <place> "
-	    "<path> <user>\n"
-	    "       swmtool place open [--passwords <file>] [--store <dir>] "
-	    "[<at>] <hour> <place>\n"
+	    "       swmtool place list [--passwords <file>] [--session <name>] "
+	    "[<at>] <place>\n"
 	    "                          <path> <user>\n"
+	    "       swmtool place open [--passwords <file>] [--store <dir>] "
+	    "[--session <name>]\n"
+	    "                          [<at>] <hour> <place> <path> <user>\n"
 	    "  <place>: a disk, nfs:<IP>:/<export> or "
 	    "smb://<account>@<IP>/<share>\n"
 	    "  <at>: a disk's: [--uuid <uuid>]; a network place's: --tap <tap> "
@@ -5403,9 +5519,13 @@ usage_place(void)
 /*
  * swmtool place init [--passwords F] [--esp DEV] [AT] USER PLACE PATH
  * swmtool place show [--passwords F] [--esp DEV] USER
- * swmtool place list [--passwords F] [AT] PLACE PATH USER
- * swmtool place open [--passwords F] [--store DIR] [AT] HOUR PLACE PATH USER
+ * swmtool place list [--passwords F] [--session S] [AT] PLACE PATH USER
+ * swmtool place open [--passwords F] [--store DIR] [--session S] [AT] HOUR
+ *     PLACE PATH USER
  *
+ * A session's copies are in its own directory beneath PATH, PATH/S in
+ * plain words: init's S the world's own session (its config's); list's
+ * and open's --session's, or none given USER's.
  * AT: a disk's --uuid U, its file system (none: the disk's one); a
  * network's --tap T --ip V, the user's tap and the VM's ip= on it, and an
  * SMB share's account password from --account F (its line "account
@@ -5418,8 +5538,10 @@ cmd_place(int argc, char **argv)
 	struct add_in	 in;
 	struct place_at	 at;
 	char		 dev[UPGRADE_DEV_MAX], top[PATH_MAX], *user, *pass;
+	char		 sp[KEYS_PLACE_ADDR_MAX];
 	const char	*passfile = NULL, *esp = NULL, *store = NULL, *efi;
 	const char	*verb, *tap = NULL, *ip = NULL, *acct = NULL;
+	const char	*sess = NULL;
 	const char	*tree = SESSION_TREE_ROOT, *vmlog = NULL, *uuid = NULL;
 	size_t		 ulen = 0, plen = 0;
 	time_t		 t;
@@ -5447,6 +5569,8 @@ cmd_place(int argc, char **argv)
 			acct = argv[++i];
 		else if (strcmp(argv[i], "--uuid") == 0)
 			uuid = argv[++i];
+		else if (strcmp(argv[i], "--session") == 0)
+			sess = argv[++i];
 		else if (strcmp(argv[i], "--tree") == 0 && test)
 			tree = argv[++i];
 		else if (strcmp(argv[i], "--vmlog") == 0 && test)
@@ -5459,6 +5583,8 @@ cmd_place(int argc, char **argv)
 	if (n == 0 || i + n != argc || (store != NULL &&
 	    strcmp(verb, "open") != 0) || (esp != NULL &&
 	    (strcmp(verb, "list") == 0 || strcmp(verb, "open") == 0)) ||
+	    (sess != NULL && strcmp(verb, "list") != 0 &&
+	    strcmp(verb, "open") != 0) ||
 	    (strcmp(verb, "show") == 0 && (tap != NULL || ip != NULL ||
 	    acct != NULL || uuid != NULL))) {
 		usage_place();
@@ -5510,6 +5636,17 @@ cmd_place(int argc, char **argv)
 		cred_free(user, ulen);
 		goto out;
 	}
+	/* list's and open's: the session's directory beneath the path. */
+	if ((strcmp(verb, "list") == 0 || strcmp(verb, "open") == 0) &&
+	    place_sess_path(at.kind == KEYS_PLACE_USB && at.path != NULL ?
+	    at.path : "", sess != NULL ? sess : user, sp, sizeof(sp)) != 0) {
+		warnx("place: %s: not a session's name, or the path too long",
+		    sess != NULL ? sess : user);
+		cred_free(user, ulen);
+		cred_free(pass, plen);
+		goto out;
+	} else if (strcmp(verb, "list") == 0 || strcmp(verb, "open") == 0)
+		at.path = sp;
 	if (strcmp(verb, "list") == 0)
 		rc = place_list(tree, &at, pass);
 	else if (strcmp(verb, "open") == 0) {

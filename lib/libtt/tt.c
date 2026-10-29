@@ -26,6 +26,7 @@
 
 #include "lib/libtt/tt.h"
 #include "lib/libsession/backup_vm.h"
+#include "lib/libsession/beneath.h"
 #include "lib/libsession/dmcrypt.h"
 #include "lib/libsession/helper.h"
 #include "lib/libsession/mon_place.h"
@@ -57,12 +58,20 @@
 
 /*
  * The homes the host mapped, by its slot: each one's session, label,
- * device, and its points' hour and newest.
+ * device, its directory in the store's tt/ (its name and its fd: every
+ * file of the home's is opened beneath it), and its points' hour and
+ * newest.
  */
+#define TT_DIR_MAX	POINTS_DIR_MAX
+_Static_assert(POINTS_DIR_MAX <= KEYS_DATA_ID_MAX &&
+    POINTS_DIR_MAX == KEYS_TT_DIR_LEN,
+    "a directory's name is keys_tt_dir's, and keys its record");
 struct tt_home {
 	int		active;
 	char		session[SESSION_NAME_MAX];
 	char		label[SESSION_PATH_MAX];
+	char		dir[TT_DIR_MAX + 1];
+	int		dfd;		/* -1: none */
 	struct dmcrypt	dc;
 	int		reach;
 	time_t		pt_hour;
@@ -104,7 +113,10 @@ struct tt_place {
 	 * name.
 	 */
 	int		point_fd;
-	char		anchor[POINTS_NAME_LEN + 1];
+	/* The job's home's directory, a dup, and its name: its until it ends. */
+	int		dfd;
+	char		dir[TT_DIR_MAX + 1];
+	char		path[SESSION_NAME_MAX];	/* a make's, on the disk */
 	int		moving;		/* child: the anchor's, o its copy's */
 	struct place_out o;
 	int		nonet;		/* F6: no network for the backup VM */
@@ -136,6 +148,8 @@ struct tt_rewrap {
 	int		ch;
 	int		done;
 	uint64_t	from;		/* the gen it rekeyed */
+	int		dfd;		/* its home's directory, a dup; -1 */
+	char		dir[TT_DIR_MAX + 1];
 };
 static void	monitor_place_kill(struct tt *t, const char *why);
 
@@ -161,9 +175,8 @@ struct tt_point {
 	struct dmcrypt	held;		/* released during the point */
 	int		have_held;
 	char		unresumed[128];	/* a home a resume left suspended */
+	int		dfd;		/* its home's directory, a dup; -1 */
 };
-_Static_assert(POINTS_NAME_LEN == KEYS_POINT_NAME_LEN,
-    "a point's name is keys_point_name's");
 
 /*
  * F11's switch (doc/design-timemachine.md, "F11"): the record's TM flags,
@@ -201,12 +214,13 @@ struct tt {
 	int			points_dropped;
 	int			points_thin_said; /* "thinning waits", once */
 	/*
-	 * A drop's why while more points wait than one child's list holds
-	 * (POINTS_MAX): monitor_points_finish drops the rest.  "" none.
+	 * A drop's why while more points may wait than one child's list
+	 * holds (another session's, or past POINTS_MAX): monitor_points_finish
+	 * drops the rest.  "" none.
 	 */
 	char			points_more[96];
-	/* A drop's list's first name: the same again, its unlinks failed. */
-	char			points_first[POINTS_NAME_LEN + 1];
+	/* A drop's list's dir/first: the same again, its unlinks failed. */
+	char			points_first[TT_DIR_MAX + POINTS_NAME_LEN + 2];
 	time_t			anchor_hour;	/* the anchor's last look */
 	struct tt_switch	tm;
 };
@@ -260,35 +274,67 @@ tt_keys_ready(const struct tt *t)
 	return (t->host.keys_ready(t->host.arg));
 }
 
+/* The record of the session directory dir, open as sfd. */
 static int
-tt_point_name(const struct tt *t, const char *label, const char *hour,
-    char *out)
+tt_record(const struct tt *t, const char *dir, int sfd,
+    struct keys_place_rec *r)
 {
-	return (t->host.point_name(t->host.arg, label, hour, out));
+	return (t->host.record(t->host.arg, sfd, dir, r));
 }
 
 static int
-tt_anchor_name(const struct tt *t, const char *label, char *out)
+tt_record_put(const struct tt *t, const char *dir, int sfd,
+    const struct keys_place_rec *r)
 {
-	return (t->host.anchor_name(t->host.arg, label, out));
+	return (t->host.record_put(t->host.arg, sfd, dir, r));
 }
 
 static int
-tt_record(const struct tt *t, int sfd, struct keys_place_rec *r)
+tt_record_reseal(const struct tt *t, const char *dir, int sfd)
 {
-	return (t->host.record(t->host.arg, sfd, r));
+	return (t->host.record_reseal(t->host.arg, sfd, dir));
 }
 
+/* A dup of a directory's fd, the caller's to close; -1. */
 static int
-tt_record_put(const struct tt *t, int sfd, const struct keys_place_rec *r)
+tt_fd_dup(int fd)
 {
-	return (t->host.record_put(t->host.arg, sfd, r));
+	return (fd < 0 ? -1 : fcntl(fd, F_DUPFD_CLOEXEC, 3));
 }
 
+/* A dup of h's directory's fd. */
 static int
-tt_record_reseal(const struct tt *t, int sfd)
+tt_home_fd(const struct tt_home *h)
 {
-	return (t->host.record_reseal(t->host.arg, sfd));
+	return (tt_fd_dup(h->dfd));
+}
+
+/*
+ * The session directory dir in the store's tt/, made first when create
+ * says so, opened beneath the store (no link, no ..): its fd, or -1.
+ */
+static int
+tt_dir_open(const char *dir, int create)
+{
+	int	sfd, tfd = -1, dfd = -1;
+
+	if ((sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0)
+		return (-1);
+	if (create && mkdirat(sfd, POINTS_STORE_DIR, 0700) != 0 &&
+	    errno != EEXIST)
+		goto out;
+	if ((tfd = openat_beneath(sfd, POINTS_STORE_DIR, O_RDONLY | O_DIRECTORY,
+	    0, 0)) < 0)
+		goto out;
+	if (create && mkdirat(tfd, dir, 0700) != 0 && errno != EEXIST)
+		goto out;
+	dfd = openat_beneath(tfd, dir, O_RDONLY | O_DIRECTORY, 0, 0);
+out:
+	if (tfd >= 0)
+		(void)close(tfd);
+	(void)close(sfd);
+	return (dfd);
 }
 
 static struct keys_place_rec *
@@ -328,16 +374,6 @@ writen(int fd, const void *buf, size_t n)
 	return (0);
 }
 
-static int
-monitor_points_name(const void *arg, const char *label, const char *hour,
-    char out[POINTS_NAME_LEN + 1])
-{
-	const struct tt	*t = arg;
-
-	return (tt_point_name(t, label, hour, out));
-}
-
-
 /* The store's free bytes, one reading an hour, the last HELPER_TM_FREES. */
 static void
 monitor_tm_free(struct tt *t, uint64_t free)
@@ -368,27 +404,21 @@ static void	monitor_place_made(struct tt *t, struct place_out *o);
 
 /*
  * The booted home's points into t->tm, newest first: at the first
- * pass and after each point child, never each ask (points_find makes the
- * name of every hour back to the store's one time).
+ * pass and after each point child, never each ask.
  */
 static void
 monitor_tm_list(struct tt *t)
 {
 	struct points_found	*f = t->point_found;
+	struct tt_home		*h;
 	const char		*label;
 	long			 n, i;
-	int			 sfd;
 
 	t->tm.npoints = -1;
-	if (monitor_place_home(t, &label) == NULL)
+	if ((h = monitor_place_home(t, &label)) == NULL)
 		return;
 	t->tm.homed = 1;
-	if ((sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
-	    O_NOFOLLOW | O_CLOEXEC)) < 0)
-		return;
-	n = points_find(sfd, monitor_points_name, t, label,
-	    tt_store_one(t), points_top(time(NULL)), f, POINTS_MAX);
-	(void)close(sfd);
+	n = points_list(h->dfd, points_top(time(NULL)), f, POINTS_MAX);
 	for (i = 0; i < n; i++)
 		t->tm.hours[i] = f[i].hour;
 	t->tm.npoints = n;
@@ -398,15 +428,18 @@ monitor_tm_list(struct tt *t)
 static void
 monitor_tm_read(struct tt *t)
 {
-	struct keys_place_rec	r;
-	int			sfd, rc;
+	struct keys_place_rec	 r;
+	struct tt_home		*h;
+	const char		*label;
+	int			 sfd, rc;
 
+	/* The switch is the home's: read once one is mapped. */
+	if ((h = monitor_place_home(t, &label)) == NULL ||
+	    (sfd = tt_home_fd(h)) < 0)
+		return;
 	t->tm.read = 1;
 	t->tm.tm = 0;
-	if ((sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
-	    O_NOFOLLOW | O_CLOEXEC)) < 0)
-		return;
-	if ((rc = tt_record(t, sfd, &r)) < 0)
+	if ((rc = tt_record(t, h->dir, sfd, &r)) < 0)
 		warnx("monitor: points: the record does not open: dom0.conf "
 		    "decides");
 	else
@@ -456,14 +489,15 @@ monitor_points_start(struct tt *t, int slot, const char *dm, const char *name)
 {
 	int	pid = monitor_points_fork(t);
 
-	(void)close(t->point_job.store_fd);
 	if (t->point_job.dev_fd >= 0)
 		(void)close(t->point_job.dev_fd);
 	t->point_job.dev_fd = -1;
 	if (pid < 0) {
 		warn("monitor: points: fork");
+		(void)close(t->point_job.store_fd);
 		return;
 	}
+	t->point.dfd = t->point_job.store_fd;	/* its .part, after */
 	t->point.pid = (pid_t)pid;
 	t->point.reaped = t->point.killed = 0;
 	t->point.by_ms = tt_now_ms(t) + MONITOR_POINT_MS;
@@ -488,57 +522,71 @@ monitor_clock(struct tt *t, const struct tt_home *ms, time_t copied,
 }
 
 /*
- * Every point of the world's homes deleted, in point children, a list
- * of POINTS_MAX each; again, the rest after a full one: a list whose
- * first name is the last one's means its unlinks failed, and it stops.
+ * Session i's directory, when it has one, as j's store: its anchor and
+ * its points into j's list, at most POINTS_MAX.  0 nothing to drop or
+ * no directory, 1 a list, -1 past the last session.
+ */
+static int
+monitor_points_drop_dir(struct tt *t, size_t i, struct points_job *j,
+    char *dir)
+{
+	const char	*l, *session;
+	long		 n, k;
+	int		 dfd;
+
+	if ((l = t->host.label(t->host.arg, i, &session)) == NULL)
+		return (-1);
+	if (l[0] == '\0' || t->host.dir(t->host.arg, session, dir) != 0 ||
+	    (dfd = tt_dir_open(dir, 0)) < 0)
+		return (0);
+	/* No point or copy runs: what a killed one left goes first. */
+	(void)tm_parts_sweep(dfd);
+	j->nthin = 0;
+	/* The anchor goes with the points: the next copy whole. */
+	if (faccessat(dfd, POINTS_ANCHOR, F_OK, AT_SYMLINK_NOFOLLOW) == 0)
+		(void)strlcpy(j->thin[j->nthin++], POINTS_ANCHOR,
+		    sizeof(j->thin[0]));
+	if ((n = points_list(dfd, points_top(time(NULL)), t->point_found,
+	    POINTS_MAX - j->nthin)) > 0)
+		for (k = 0; k < n; k++)
+			memcpy(j->thin[j->nthin++], t->point_found[k].name,
+			    POINTS_NAME_LEN + 1);
+	if (j->nthin == 0) {
+		(void)close(dfd);
+		return (0);
+	}
+	j->store_fd = dfd;
+	return (1);
+}
+
+/*
+ * Every point of the world's sessions deleted, in point children, a list
+ * of POINTS_MAX of one session's each; again, the rest after each list:
+ * a list whose first name is the last one's means its unlinks failed,
+ * and it stops.
  */
 static void
 monitor_points_drop(struct tt *t, const char *why, int again)
 {
 	struct points_job	*j = &t->point_job;
-	size_t			 i, k;
-	long			 n;
-	time_t			 now = time(NULL);
-	int			 sfd;
+	char			 dir[TT_DIR_MAX + 1];
+	char			 first[sizeof(t->points_first)];
+	size_t			 i;
+	int			 r = 0;
 
-	if ((sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
-	    O_NOFOLLOW | O_CLOEXEC)) < 0)
-		return;
-	/* No point or copy runs: what a killed one left goes first. */
-	(void)tm_parts_sweep(sfd);
 	memset(j, 0, sizeof(*j));
-	j->img_fd = j->dev_fd = -1;
-	j->store_fd = sfd;
-	for (i = 0; j->nthin < POINTS_MAX; i++) {
-		const char	*l = t->host.label(t->host.arg, i);
-
-		if (l == NULL)
-			break;
-		if (l[0] == '\0')
-			continue;
-		/* The anchor goes with the points: the next copy whole. */
-		if (j->nthin < POINTS_MAX &&
-		    tt_anchor_name(t, l, j->thin[j->nthin]) == 0 &&
-		    faccessat(sfd, j->thin[j->nthin], F_OK,
-		    AT_SYMLINK_NOFOLLOW) == 0)
-			j->nthin++;
-		if ((n = points_find(sfd, monitor_points_name,
-		    t, l, tt_store_one(t), points_top(now),
-		    t->point_found, POINTS_MAX - j->nthin)) <= 0)
-			continue;
-		for (k = 0; k < (size_t)n; k++)
-			memcpy(j->thin[j->nthin++], t->point_found[k].name,
-			    POINTS_NAME_LEN + 1);
-	}
-	if (j->nthin == 0 || (again &&
-	    strcmp(j->thin[0], t->points_first) == 0)) {
-		(void)close(sfd);
+	j->img_fd = j->dev_fd = j->store_fd = -1;
+	for (i = 0; (r = monitor_points_drop_dir(t, i, j, dir)) == 0; i++)
+		;
+	if (r < 0)
+		return;			/* none left */
+	(void)snprintf(first, sizeof(first), "%s/%s", dir, j->thin[0]);
+	if (again && strcmp(first, t->points_first) == 0) {
+		(void)close(j->store_fd);
 		return;
 	}
-	memcpy(t->points_first, j->thin[0], sizeof(t->points_first));
-	if (j->nthin == POINTS_MAX)
-		(void)strlcpy(t->points_more, why,
-		    sizeof(t->points_more));
+	(void)strlcpy(t->points_first, first, sizeof(t->points_first));
+	(void)strlcpy(t->points_more, why, sizeof(t->points_more));
 	if (!again)
 		warnx("monitor: points: %s: every point goes", why);
 	monitor_points_start(t, -1, "", "");
@@ -585,20 +633,15 @@ monitor_points_take(struct tt *t, struct tt_home *ms, time_t hour, int take)
 	struct tm_clock		 ck;
 	char			 h[POINTS_HOUR_LEN + 1];
 	int			 sfd, plan;
-	const char		*label;
 	long			 n;
 
-	if ((label = ms->label)[0] == '\0')
-		return;
 	if (statvfs(SESSION_IMAGE_ROOT, &sv) != 0)
 		return;
-	if ((sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
-	    O_NOFOLLOW | O_CLOEXEC)) < 0)
+	if ((sfd = tt_home_fd(ms)) < 0)
 		return;
-	if ((n = points_find(sfd, monitor_points_name, t, label,
-	    tt_store_one(t), points_top(time(NULL)), f,
+	if ((n = points_list(sfd, points_top(time(NULL)), f,
 	    POINTS_MAX)) < 0 || points_hour(hour, h) != 0) {
-		warnx("monitor: points: the points' names");
+		warnx("monitor: points: the points not listed");
 		(void)close(sfd);
 		return;
 	}
@@ -630,12 +673,7 @@ monitor_points_take(struct tt *t, struct tt_home *ms, time_t hour, int take)
 	/* Its file system synced before the compare (mon_points.h). */
 	j->dev_fd = open(ms->dc.node, O_RDONLY | O_CLOEXEC);
 	(void)strlcpy(j->dm, ms->dc.name, sizeof(j->dm));
-	if (monitor_points_name(t, label, h, j->name) != 0) {
-		if (j->dev_fd >= 0)
-			(void)close(j->dev_fd);
-		(void)close(sfd);
-		return;
-	}
+	(void)strlcpy(j->name, h, sizeof(j->name));
 	monitor_points_start(t, (int)(ms - t->homes), j->dm, j->name);
 }
 
@@ -672,6 +710,8 @@ monitor_points_stop(struct tt *t)
 		t->point.pid = -1;
 		monitor_points_device(t);
 		t->point.dm[0] = '\0';
+		(void)close(t->point.dfd);
+		t->point.dfd = -1;
 	}
 	if (t->point.unresumed[0] != '\0' &&
 	    !tm_resumed(t->point.unresumed, dmcrypt_resume,
@@ -695,13 +735,13 @@ monitor_points_finish(struct tt *t)
 	int				 code = -1, fd;
 
 	monitor_points_device(t);
-	if (t->point.name[0] != '\0' && (fd = open(SESSION_IMAGE_ROOT,
-	    O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) >= 0) {
+	if (t->point.name[0] != '\0') {
 		(void)snprintf(part, sizeof(part), "%s.part",
 		    t->point.name);
-		(void)unlinkat(fd, part, 0);
-		(void)close(fd);
+		(void)unlinkat(t->point.dfd, part, 0);
 	}
+	(void)close(t->point.dfd);
+	t->point.dfd = -1;
 	if (WIFEXITED(t->point.status))
 		code = WEXITSTATUS(t->point.status);
 	if (code == POINTS_NOREFLINK)
@@ -715,13 +755,13 @@ monitor_points_finish(struct tt *t)
 		warnx("monitor: points: %s", what[code]);
 	tt_store_put(t);
 	/*
-	 * Every world's place record sealed again at each point, the
-	 * decoy's none too; a new point, its copy to the place.
+	 * The point's home's record sealed again at each point; a new
+	 * point, its copy to the place.
 	 */
-	if (t->place.child == -1 &&
-	    (fd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
-	    O_NOFOLLOW | O_CLOEXEC)) >= 0) {
-		if (tt_record_reseal(t, fd) < 0)
+	if (t->place.child == -1 && t->point.slot >= 0 &&
+	    t->homes[t->point.slot].active &&
+	    (fd = tt_home_fd(&t->homes[t->point.slot])) >= 0) {
+		if (tt_record_reseal(t, t->homes[t->point.slot].dir, fd) < 0)
 			warnx("monitor: place: the record is not sealed again");
 		(void)close(fd);
 		tt_store_put(t);
@@ -743,13 +783,13 @@ monitor_points_finish(struct tt *t)
 
 /* The anchor kept: what it alone holds, F11's. */
 static void
-monitor_anchor_kept(struct tt *t, int sfd, const char *a)
+monitor_anchor_kept(struct tt *t, int sfd)
 {
 	int64_t	own;
 	int	afd;
 
 	t->tm.anchor_bytes = 0;
-	if ((afd = openat(sfd, a, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0)
+	if ((afd = openat_beneath(sfd, POINTS_ANCHOR, O_RDONLY, 0, 0)) < 0)
 		return;
 	if ((own = points_unshared(afd)) > 0)
 		t->tm.anchor_bytes = (uint64_t)own;
@@ -772,22 +812,19 @@ monitor_anchor_check(struct tt *t, time_t hour)
 	struct statvfs		 sv;
 	struct tm_clock		 ck;
 	const char		*label, *why = NULL;
-	char			 a[POINTS_NAME_LEN + 1];
 	time_t			 copied = 0;
 	int			 sfd, rc;
 
 	if ((ms = monitor_place_home(t, &label)) == NULL ||
-	    tt_anchor_name(t, label, a) != 0 ||
 	    statvfs(SESSION_IMAGE_ROOT, &sv) != 0 ||
-	    (sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
-	    O_NOFOLLOW | O_CLOEXEC)) < 0) {
+	    (sfd = tt_home_fd(ms)) < 0) {
 		t->tm.anchor_bytes = 0;
 		t->anchor_hour = hour;
 		return (0);
 	}
 	/* A record that does not open: nothing known, the anchor kept. */
-	if (faccessat(sfd, a, F_OK, AT_SYMLINK_NOFOLLOW) == 0 &&
-	    (rc = tt_record(t, sfd, &r)) >= 0) {
+	if (faccessat(sfd, POINTS_ANCHOR, F_OK, AT_SYMLINK_NOFOLLOW) == 0 &&
+	    (rc = tt_record(t, ms->dir, sfd, &r)) >= 0) {
 		if (rc == 0 && r.anchor.copy[0] != '\0' &&
 		    points_hour_parse(r.anchor.hour, &copied) != 0)
 			copied = 0;
@@ -797,7 +834,7 @@ monitor_anchor_check(struct tt *t, time_t hour)
 		    sv.f_bavail, sv.f_blocks), ck.thin, time(NULL), copied);
 	}
 	if (why == NULL) {
-		monitor_anchor_kept(t, sfd, a);
+		monitor_anchor_kept(t, sfd);
 		(void)close(sfd);
 		t->anchor_hour = hour;
 		return (0);
@@ -813,7 +850,7 @@ monitor_anchor_check(struct tt *t, time_t hour)
 	memset(j, 0, sizeof(*j));
 	j->img_fd = j->dev_fd = -1;
 	j->store_fd = sfd;
-	memcpy(j->thin[0], a, sizeof(a));
+	(void)strlcpy(j->thin[0], POINTS_ANCHOR, sizeof(j->thin[0]));
 	j->nthin = 1;
 	t->anchor_hour = hour;
 	monitor_points_start(t, -1, "", "");
@@ -1154,7 +1191,7 @@ monitor_place_rec_put(void *arg, const struct keys_place_rec *r)
 	const struct monitor_place_go	*bc = arg;
 	int				 rc;
 
-	rc = tt_record_put(bc->t, bc->sfd, r);
+	rc = tt_record_put(bc->t, bc->t->place.dir, bc->sfd, r);
 	tt_store_put(bc->t);
 	return (rc);
 }
@@ -1202,7 +1239,7 @@ monitor_place_record(struct tt *t, int sfd, struct keys_place_rec *rec)
 {
 	int	r;
 
-	if ((r = tt_record(t, sfd, rec)) != 0) {
+	if ((r = tt_record(t, t->place.dir, sfd, rec)) != 0) {
 		if (r < 0)
 			warnx("monitor: place: the record does not open");
 		return (-1);
@@ -1245,19 +1282,19 @@ monitor_place_net(struct tt *t, const struct tt_home *ms, uint32_t kind,
 
 /* A copy's point: the newest, when the place has not got it; -1 none. */
 static int
-monitor_place_point(struct tt *t, int sfd, const char *label,
-    const struct keys_place_rec *rec, char hour[16])
+monitor_place_point(struct tt *t, int sfd, const struct keys_place_rec *rec,
+    char hour[16])
 {
 	struct points_found	*f = t->point_found;
 	long			 np, nw;
 
-	if ((np = points_find(sfd, monitor_points_name, t, label,
-	    tt_store_one(t), points_top(time(NULL)), f, POINTS_MAX)) <= 0 ||
+	if ((np = points_list(sfd, points_top(time(NULL)), f,
+	    POINTS_MAX)) <= 0 ||
 	    (nw = tm_points_newest(f, np, time(NULL),
 	    tt_clock_synced(t))) < 0 ||
 	    points_hour(f[nw].hour, hour) != 0 || !tm_copy_new(rec, hour))
 		return (-1);
-	return (openat(sfd, f[nw].name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
+	return (openat_beneath(sfd, f[nw].name, O_RDONLY, 0, 0));
 }
 
 /* A USB place's disk, the round's pick, opened; -1 none to try, said. */
@@ -1328,25 +1365,22 @@ monitor_place_start(struct tt *t, int mode)
 	if ((ms = monitor_place_home(t, &label)) == NULL ||
 	    (rec = tt_record_scratch(t)) == NULL)
 		return (-1);
-	if ((sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
-	    O_NOFOLLOW | O_CLOEXEC)) < 0)
+	if ((sfd = tt_home_fd(ms)) < 0)
 		return (-1);
+	(void)strlcpy(t->place.dir, ms->dir, sizeof(t->place.dir));
 	if (monitor_place_record(t, sfd, rec) != 0)
 		goto out;			/* none: no VM, ever */
 	if ((rc = monitor_place_net(t, ms, rec->kind, &net)) != 0)
 		goto out;
 	rc = -1;
-	if (mode == PLACE_JOB_COPY && (j.point_fd = monitor_place_point(t,
-	    sfd, label, rec, j.hour)) < 0)
+	if (mode == PLACE_JOB_COPY &&
+	    (j.point_fd = monitor_place_point(t, sfd, rec, j.hour)) < 0)
 		goto out;		/* nothing new to copy: no VM */
 	if (net == TM_NET_NONE && (dfd = monitor_place_disk(t, mode)) < 0)
 		goto out;		/* no disk to try: the round ends */
 	if (net == TM_NET_SWITCH)
 		t->place.disk = 0;	/* a network place has none */
-	if (tt_anchor_name(t, label, t->place.anchor) != 0)
-		goto out;
-	j.anchor_fd = openat(sfd, t->place.anchor, O_RDONLY | O_NOFOLLOW |
-	    O_CLOEXEC);
+	j.anchor_fd = openat_beneath(sfd, POINTS_ANCHOR, O_RDONLY, 0, 0);
 	j.mode = mode;
 	monitor_place_job(t, ms, rec, &j);
 	bc.t = t;
@@ -1359,6 +1393,11 @@ monitor_place_start(struct tt *t, int mode)
 	if (rc == 0 && j.point_fd >= 0) {
 		t->place.point_fd = j.point_fd;
 		j.point_fd = -1;
+	}
+	/* The home's, its merge's and anchor's, also if its session goes. */
+	if (rc == 0) {
+		t->place.dfd = sfd;
+		sfd = -1;
 	}
 out:
 	if (dfd >= 0)
@@ -1401,7 +1440,7 @@ monitor_anchor_fork(struct tt *t, int ch, int sfd, int pfd,
 		if (dup3(h[i], 3 + i, O_CLOEXEC) != 3 + i)
 			_exit(1);
 	closefrom(6);
-	if (place_anchor_move(4, t->place.anchor, 5, &na) != 0)
+	if (place_anchor_move(4, POINTS_ANCHOR, 5, &na) != 0)
 		_exit(1);
 	_exit(writen(3, &na, sizeof(na)) == 0 ? 0 : 1);
 }
@@ -1428,8 +1467,7 @@ monitor_place_move(struct tt *t)
 
 	pfd = t->place.point_fd;
 	t->place.point_fd = -1;
-	if (pfd < 0 || (sfd = open(SESSION_IMAGE_ROOT, O_RDONLY |
-	    O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
+	if (pfd < 0 || (sfd = tt_fd_dup(t->place.dfd)) < 0) {
 		if (pfd >= 0)
 			(void)close(pfd);
 		return (-1);
@@ -1517,18 +1555,20 @@ monitor_place_merge(struct tt *t, const struct place_out *o)
 	    "time)" : "", t->place.mode == PLACE_JOB_SCRUB &&
 	    o->why[0] != '\0' ? ": " : "", t->place.mode ==
 	    PLACE_JOB_SCRUB ? o->why : "");
-	if ((sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
-	    O_NOFOLLOW | O_CLOEXEC)) < 0)
+	/* The job's home's, also when its session went: the job ends. */
+	sfd = t->place.dfd;
+	t->place.dfd = -1;
+	if (sfd < 0)
 		return;
 	/* The record as it is now: a password change may have moved it. */
-	have = tt_record(t, sfd, &r) == 0;
+	have = tt_record(t, t->place.dir, sfd, &r) == 0;
 	if (!have)
 		memset(&r, 0, sizeof(r));	/* the merge's verdicts alone */
 	tm_place_merge(&r, o, t->place.mode, t->place.was,
 	    t->place.killed, (int64_t)time(NULL), &m);
 	if (have) {
 		t->place.pending = (r.flags & KEYS_PLACE_PENDING) != 0;
-		if (tt_record_put(t, sfd, &r) != 0)
+		if (tt_record_put(t, t->place.dir, sfd, &r) != 0)
 			warnx("monitor: place: the record is not written");
 		tt_store_put(t);
 	}
@@ -1630,11 +1670,10 @@ monitor_place_rewrap(struct tt *t, const char *pass)
 	if (t->rewrap.pid != -1 ||
 	    (ms = monitor_place_home(t, &label)) == NULL ||
 	    tt_screen_hash(t, sh, sizeof(sh)) != 0 ||
-	    (sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
-	    O_NOFOLLOW | O_CLOEXEC)) < 0)
+	    (sfd = tt_home_fd(ms)) < 0)
 		return;
 	memset(&p, 0, sizeof(p));
-	if (tt_record(t, sfd, &r) != 0 ||
+	if (tt_record(t, ms->dir, sfd, &r) != 0 ||
 	    (timingsafe_bcmp(r.screen, sh, sizeof(sh)) == 0 &&
 	    !keys_place_hdr_none(r.hdr)))
 		goto out;		/* none, or kept under this one */
@@ -1655,6 +1694,9 @@ monitor_place_rewrap(struct tt *t, const char *pass)
 	t->rewrap.ch = cv[0];
 	t->rewrap.done = 0;
 	t->rewrap.from = r.place.gen;
+	t->rewrap.dfd = sfd;		/* its finish's, its home's */
+	(void)strlcpy(t->rewrap.dir, ms->dir, sizeof(t->rewrap.dir));
+	sfd = -1;
 	cv[0] = -1;
 out:
 	if (cv[0] >= 0)
@@ -1664,7 +1706,8 @@ out:
 	explicit_bzero(&p, sizeof(p));
 	explicit_bzero(&r, sizeof(r));
 	explicit_bzero(sh, sizeof(sh));
-	(void)close(sfd);
+	if (sfd >= 0)
+		(void)close(sfd);
 }
 
 /*
@@ -1685,17 +1728,15 @@ monitor_rewrap_finish(struct tt *t)
 	(void)close(t->rewrap.ch);
 	t->rewrap.ch = -1;
 	t->rewrap.pid = -1;
+	sfd = t->rewrap.dfd;
+	t->rewrap.dfd = -1;
 	if (got != (ssize_t)sizeof(o)) {
 		warnx("monitor: place: the re-wrap child died");
 		explicit_bzero(&o, sizeof(o));
+		(void)close(sfd);
 		return;
 	}
-	if ((sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
-	    O_NOFOLLOW | O_CLOEXEC)) < 0) {
-		explicit_bzero(&o, sizeof(o));
-		return;
-	}
-	if (tt_record(t, sfd, &r) == 0 &&
+	if (tt_record(t, t->rewrap.dir, sfd, &r) == 0 &&
 	    r.place.gen == t->rewrap.from && o.gen == r.place.gen + 1 &&
 	    tt_screen_hash(t, r.screen, sizeof(r.screen)) == 0) {
 		if (!(r.flags & KEYS_PLACE_PENDING))
@@ -1704,7 +1745,7 @@ monitor_rewrap_finish(struct tt *t)
 		r.place.gen = o.gen;
 		memcpy(r.hdr, o.hdr, sizeof(r.hdr));
 		r.flags |= KEYS_PLACE_PENDING;
-		if (tt_record_put(t, sfd, &r) != 0)
+		if (tt_record_put(t, t->rewrap.dir, sfd, &r) != 0)
 			warnx("monitor: place: the record is not written");
 		else {
 			t->place.pending = 1;
@@ -1911,15 +1952,17 @@ tt_status(struct tt *t, struct helper_tm_status *o)
 static int
 monitor_tm_write(struct tt *t, uint32_t tm)
 {
-	struct keys_place_rec	r;
-	int			sfd, rc = -1;
+	struct keys_place_rec	 r;
+	struct tt_home		*h;
+	const char		*label;
+	int			 sfd, rc = -1;
 
-	if ((sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
-	    O_NOFOLLOW | O_CLOEXEC)) < 0)
+	if ((h = monitor_place_home(t, &label)) == NULL ||
+	    (sfd = tt_home_fd(h)) < 0)
 		return (-1);
-	if (tt_record(t, sfd, &r) >= 0) {
+	if (tt_record(t, h->dir, sfd, &r) >= 0) {
 		r.flags = (r.flags & ~KEYS_PLACE_TM) | tm;
-		rc = tt_record_put(t, sfd, &r);
+		rc = tt_record_put(t, h->dir, sfd, &r);
 		tt_store_put(t);
 	}
 	explicit_bzero(&r, sizeof(r));
@@ -2039,13 +2082,14 @@ static int
 monitor_place_make(struct tt *t, dev_t dev, char *pass, const char **why)
 {
 	struct place_job	 j;
+	struct tt_home		*h;
 	const char		*label;
 	int			 dfd, kfd, rc;
 
 	memset(&j, 0, sizeof(j));
 	j.point_fd = j.anchor_fd = j.keys_fd = -1;
 	*why = "the backup VM did not start";
-	if (monitor_place_home(t, &label) == NULL) {
+	if ((h = monitor_place_home(t, &label)) == NULL) {
 		*why = "this world has no home image";
 		return (-1);
 	}
@@ -2057,10 +2101,20 @@ monitor_place_make(struct tt *t, dev_t dev, char *pass, const char **why)
 	}
 	j.mode = PLACE_JOB_MAKE;
 	j.keys_fd = kfd;
+	if (place_sess_path("", h->session, j.path, sizeof(j.path)) != 0) {
+		*why = "the session's name makes no directory";
+		(void)close(kfd);
+		(void)close(dfd);
+		return (-1);
+	}
 	j.now = time(NULL);
 	j.by_ms = tt_now_ms(t) + TM_PLACE_MAKE_MS;
 	if ((rc = monitor_place_launch(t, &j, dfd, 0)) == 0) {
 		*why = NULL;
+		/* The made record's: its home's, until the make ends. */
+		(void)strlcpy(t->place.dir, h->dir, sizeof(t->place.dir));
+		(void)strlcpy(t->place.path, j.path, sizeof(t->place.path));
+		t->place.dfd = tt_home_fd(h);
 		t->place.disk = dev;
 		t->tm.make = HELPER_TM_MAKE_RUNNING;
 		t->tm.make_why[0] = '\0';
@@ -2121,11 +2175,10 @@ monitor_place_made(struct tt *t, struct place_out *o)
 		    sizeof(t->tm.make_why), "the key child's verdict is "
 		    "not the make's");
 	else if ((o->code == PLACE_MADE || o->code == PLACE_ADOPTED) &&
-	    (sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
-	    O_NOFOLLOW | O_CLOEXEC)) >= 0) {
-		if (tt_record(t, sfd, &r) != 1)
+	    (sfd = tt_fd_dup(t->place.dfd)) >= 0) {
+		if (tt_record(t, t->place.dir, sfd, &r) != 1)
 			(void)snprintf(t->tm.make_why,
-			    sizeof(t->tm.make_why), "the world has a "
+			    sizeof(t->tm.make_why), "this session has a "
 			    "place already");
 		else {
 			tm = r.flags & KEYS_PLACE_TM;
@@ -2134,21 +2187,24 @@ monitor_place_made(struct tt *t, struct place_out *o)
 			r.flags = tm;
 			r.place = m.place;
 			memcpy(r.hdr, m.hdr, sizeof(r.hdr));
-			ok = snprintf(r.addr, sizeof(r.addr), "usb:%s/",
-			    o->uuid) < (int)sizeof(r.addr) &&
+			ok = snprintf(r.addr, sizeof(r.addr), "usb:%s/%s",
+			    o->uuid, t->place.path) < (int)sizeof(r.addr) &&
 			    tt_screen_hash(t, r.screen,
 			    sizeof(r.screen)) == 0 &&
-			    tt_record_put(t, sfd, &r) == 0;
+			    tt_record_put(t, t->place.dir, sfd, &r) == 0;
 			tt_store_put(t);
 			if (!ok)
 				(void)snprintf(t->tm.make_why,
-				    sizeof(t->tm.make_why), "the world's "
+				    sizeof(t->tm.make_why), "the session's "
 				    "record of it is not written");
 		}
 		explicit_bzero(&r, sizeof(r));
 		(void)close(sfd);
 	}
 	explicit_bzero(&m, sizeof(m));
+	if (t->place.dfd >= 0)		/* the make's end */
+		(void)close(t->place.dfd);
+	t->place.dfd = -1;
 	if (ok) {
 		t->tm.make = HELPER_TM_MAKE_DONE;
 		(void)snprintf(t->tm.make_why,
@@ -2164,19 +2220,20 @@ monitor_place_made(struct tt *t, struct place_out *o)
 }
 
 /*
- * F11's new place on dev: the world has none yet, the password is the
- * screen's, and the make started.  NULL it runs, or why not.
+ * F11's new place on dev: the session has none yet, the password is
+ * the screen's, and the make started.  NULL it runs, or why not.
  */
 static const char *
 monitor_tm_place(struct tt *t, dev_t dev, char *pass)
 {
 	struct keys_place_rec	 r;
-	const char		*why = NULL;
-	int			 sfd, throttled;
+	struct tt_home		*h;
+	const char		*why = NULL, *label;
+	int			 sfd = -1, throttled;
 
-	if ((sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
-	    O_NOFOLLOW | O_CLOEXEC)) < 0 || tt_record(t, sfd, &r) != 1)
-		why = "the world has a place already";
+	if ((h = monitor_place_home(t, &label)) == NULL ||
+	    (sfd = tt_home_fd(h)) < 0 || tt_record(t, h->dir, sfd, &r) != 1)
+		why = "this session has a place already";
 	explicit_bzero(&r, sizeof(r));
 	if (sfd >= 0)
 		(void)close(sfd);
@@ -2252,6 +2309,7 @@ struct tt *
 tt_new(const struct tt_host *host, int points)
 {
 	struct tt	*t;
+	size_t		 i;
 
 	if ((t = calloc(1, sizeof(*t))) == NULL)
 		return (NULL);
@@ -2260,17 +2318,28 @@ tt_new(const struct tt_host *host, int points)
 	t->place.child = t->place.vmm = t->place.ch = -1;
 	t->place.r.poke = 1;
 	t->place.point_fd = t->place.keys = t->place.keys_ch = -1;
-	t->rewrap.pid = t->rewrap.ch = -1;
+	t->place.dfd = -1;
+	t->rewrap.pid = t->rewrap.ch = t->rewrap.dfd = -1;
 	t->point.pid = t->point.slot = -1;
 	t->point.held.img_fd = t->point.held.loop_fd = -1;
 	t->point.held.loop_nr = -1;
 	t->tm.npoints = -1;
+	t->point.dfd = -1;
+	for (i = 0; i < TT_HOMES; i++)
+		t->homes[i].dfd = -1;
 	return (t);
 }
 
 void
 tt_free(struct tt *t)
 {
+	size_t	i;
+
+	if (t == NULL)
+		return;
+	for (i = 0; i < TT_HOMES; i++)
+		if (t->homes[i].dfd >= 0)
+			(void)close(t->homes[i].dfd);
 	free(t);
 }
 
@@ -2283,11 +2352,20 @@ tt_home_add(struct tt *t, const struct tt_dev *d)
 	if (t == NULL || d->slot < 0 || d->slot >= TT_HOMES)
 		return (-1);
 	h = &t->homes[d->slot];
+	if (h->dfd >= 0)
+		(void)close(h->dfd);
 	memset(h, 0, sizeof(*h));
+	h->dfd = -1;
 	if (strlcpy(h->session, d->session, sizeof(h->session)) >=
 	    sizeof(h->session) || strlcpy(h->label, d->label,
-	    sizeof(h->label)) >= sizeof(h->label))
+	    sizeof(h->label)) >= sizeof(h->label) ||
+	    t->host.dir(t->host.arg, h->session, h->dir) != 0 ||
+	    (h->dfd = tt_dir_open(h->dir, 1)) < 0)
 		return (-1);
+	if (t->host.adopt(t->host.arg, h->dfd, h->dir, h->label) != 0)
+		warnx("monitor: points: a home's old points not all moved");
+	/* Its directory made, its old points moved: the one time back. */
+	tt_store_put(t);
 	h->dc = *d->dc;
 	h->reach = d->reach;
 	h->active = 1;
@@ -2310,6 +2388,8 @@ tt_home_gone(struct tt *t, int slot)
 		return (0);
 	h = &t->homes[slot];
 	h->active = 0;
+	(void)close(h->dfd);	/* its point child has its own */
+	h->dfd = -1;
 	if (t->point.pid == -1 || t->point.slot != slot)
 		return (0);
 	t->point.held = h->dc;
@@ -2414,4 +2494,9 @@ tt_stop(struct tt *t)
 	}
 	monitor_place_point_close(t);
 	monitor_points_stop(t);
+	if (t->rewrap.dfd >= 0)
+		(void)close(t->rewrap.dfd);
+	if (t->place.dfd >= 0)
+		(void)close(t->place.dfd);
+	t->rewrap.dfd = t->place.dfd = -1;
 }

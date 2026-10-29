@@ -305,6 +305,195 @@ test_find(const char *self)
 	(void)rmdir(d);
 }
 
+/* A scratch points directory beside self, open as *fd; 0, or -1 said. */
+static int
+list_dir(const char *self, const char *what, char *d, size_t dlen, int *fd)
+{
+	char	b[PATH_MAX];
+
+	(void)snprintf(b, sizeof(b), "%s", self);
+	(void)snprintf(d, dlen, "%s/points-%s.XXXXXX", dirname(b), what);
+	if (mkdtemp(d) == NULL || (*fd = open(d, O_RDONLY | O_DIRECTORY)) <
+	    0) {
+		check(0, "list: a scratch points directory");
+		return (-1);
+	}
+	return (0);
+}
+
+static void
+list_touch(int fd, const char *name)
+{
+	int	f;
+
+	if ((f = openat(fd, name, O_CREAT | O_WRONLY | O_CLOEXEC, 0600)) >= 0)
+		(void)close(f);
+}
+
+/*
+ * A session's points directory: the hour names alone, newest first, at
+ * most max (the newest), to for a page; not a .part, a link, a
+ * directory, a name not an hour, nor an hour that is not one.
+ */
+static void
+test_list(const char *self)
+{
+	struct points_found	f[8];
+	char			d[PATH_MAX];
+	int			fd;
+
+	if (list_dir(self, "list", d, sizeof(d), &fd) != 0)
+		return;
+	/* Out of order on purpose: the list sorts. */
+	list_touch(fd, "20261023T11Z");
+	list_touch(fd, "20261023T14Z");
+	list_touch(fd, "20261023T12Z");
+	list_touch(fd, "20261023T13Z.part");
+	list_touch(fd, "20261032T00Z");		/* no such day */
+	list_touch(fd, "anchor");
+	(void)mkdirat(fd, "20261023T10Z", 0700);
+	(void)symlinkat("20261023T14Z", fd, "20261023T09Z");
+	check(points_list(fd, points_top(NOW), f, 8) == 3 &&
+	    f[0].hour == NOW && f[1].hour == NOW - 2 * HOUR &&
+	    f[2].hour == NOW - 3 * HOUR &&
+	    strcmp(f[0].name, "20261023T14Z") == 0 &&
+	    strcmp(f[2].name, "20261023T11Z") == 0,
+	    "list: the hours alone, newest first; no .part, day 32, other "
+	    "name, directory or link");
+	check(points_list(fd, points_top(NOW), f, 2) == 2 &&
+	    f[0].hour == NOW && f[1].hour == NOW - 2 * HOUR,
+	    "list: at most max, the newest of them");
+	check(points_list(fd, NOW - HOUR, f, 8) == 2 &&
+	    f[0].hour == NOW - 2 * HOUR, "list: to, a page's end");
+	check(points_list(fd, points_top(NOW), f, 0) == -1,
+	    "list: no room, -1");
+	(void)unlinkat(fd, "20261023T11Z", 0);
+	(void)unlinkat(fd, "20261023T14Z", 0);
+	(void)unlinkat(fd, "20261023T12Z", 0);
+	(void)unlinkat(fd, "20261023T13Z.part", 0);
+	(void)unlinkat(fd, "20261032T00Z", 0);
+	(void)unlinkat(fd, "anchor", 0);
+	(void)unlinkat(fd, "20261023T10Z", AT_REMOVEDIR);
+	(void)unlinkat(fd, "20261023T09Z", 0);
+	(void)close(fd);
+	(void)rmdir(d);
+}
+
+/*
+ * More points than one list holds (POINTS_MAX + 88), in readdir's order:
+ * paged as the deleters page, older each page, every one found once.
+ */
+static void
+test_list_pages(const char *self)
+{
+	static struct points_found	f[POINTS_MAX];
+	char				d[PATH_MAX];
+	char				h[POINTS_HOUR_LEN + 1];
+	time_t				to = points_top(NOW);
+	long				n, total = 0, i;
+	int				fd, pages = 0, ok = 1;
+
+	if (list_dir(self, "list-pages", d, sizeof(d), &fd) != 0)
+		return;
+	for (i = 0; i < FIND_MANY; i++) {
+		(void)points_hour(NOW - (time_t)((i * 7) % FIND_MANY) * HOUR,
+		    h);
+		list_touch(fd, h);
+	}
+	do {
+		n = points_list(fd, to, f, POINTS_MAX);
+		ok = ok && n >= 0 && (n == 0 || f[0].hour == NOW - total *
+		    HOUR);
+		if (n > 0) {
+			total += n;
+			to = f[n - 1].hour - HOUR;
+		}
+		pages++;
+	} while (n == POINTS_MAX && pages < 4);
+	check(ok && total == FIND_MANY && pages == 2, "list: past "
+	    "POINTS_MAX, two pages list every point once, newest first");
+	for (i = 0; i < FIND_MANY; i++) {
+		(void)points_hour(NOW - (time_t)i * HOUR, h);
+		(void)unlinkat(fd, h, 0);
+	}
+	(void)close(fd);
+	(void)rmdir(d);
+}
+
+/*
+ * The flat store's points moved into a session's directory: each to its
+ * hour, the anchor to POINTS_ANCHOR and its .new removed, another home's
+ * left; a point already there never replaced; a second move (a power cut
+ * part way, then the next boot) moves the rest, the moved ones once.
+ */
+static void
+test_move(const char *self)
+{
+	struct points_found	f[8];
+	char			d[PATH_MAX], t[PATH_MAX + 4];
+	int			sfd, tfd, fd;
+	ssize_t			n;
+	char			b[8];
+
+	if (list_dir(self, "move", d, sizeof(d), &sfd) != 0)
+		return;
+	(void)snprintf(t, sizeof(t), "%s/tt", d);
+	if (mkdir(t, 0700) != 0 || (tfd = open(t, O_RDONLY |
+	    O_DIRECTORY)) < 0) {
+		check(0, "move: a scratch session directory");
+		return;
+	}
+	list_touch(sfd, "h-20261023T14Z");
+	list_touch(sfd, "h-20261023T11Z");
+	list_touch(sfd, "o-20261023T13Z");	/* another home's */
+	list_touch(sfd, "h-anchor");
+	list_touch(sfd, "h-anchor.new");
+	/* The hour 12's there already (a point since): never replaced. */
+	list_touch(sfd, "h-20261023T12Z");
+	if ((fd = openat(tfd, "20261023T12Z", O_CREAT | O_WRONLY, 0600)) >= 0) {
+		(void)write(fd, "new", 3);
+		(void)close(fd);
+	}
+	check(points_move(sfd, tfd, fake_name, NULL, "h", "h-anchor",
+	    NOW - 5 * HOUR, f, 2) == 2 &&
+	    faccessat(tfd, "20261023T14Z", F_OK, 0) == 0 &&
+	    faccessat(tfd, "20261023T11Z", F_OK, 0) == 0 &&
+	    faccessat(sfd, "h-20261023T14Z", F_OK, 0) != 0 &&
+	    faccessat(sfd, "h-20261023T11Z", F_OK, 0) != 0 &&
+	    faccessat(tfd, POINTS_ANCHOR, F_OK, 0) == 0 &&
+	    faccessat(sfd, "h-anchor", F_OK, 0) != 0 &&
+	    faccessat(sfd, "h-anchor.new", F_OK, 0) != 0 &&
+	    faccessat(sfd, "o-20261023T13Z", F_OK, 0) == 0,
+	    "move: each point to its hour, a page at a time, the anchor to "
+	    "anchor, its .new gone, another home's left");
+	n = -1;
+	if ((fd = openat(tfd, "20261023T12Z", O_RDONLY)) >= 0) {
+		n = read(fd, b, sizeof(b));
+		(void)close(fd);
+	}
+	check(n == 3 && faccessat(sfd, "h-20261023T12Z", F_OK, 0) == 0,
+	    "move: a point there already is not replaced, the flat one kept");
+	/* The next boot's: what is left of this home's moves, nothing twice. */
+	(void)unlinkat(sfd, "h-20261023T12Z", 0);
+	list_touch(sfd, "h-20261023T10Z");
+	check(points_move(sfd, tfd, fake_name, NULL, "h", "h-anchor",
+	    NOW - 5 * HOUR, f, 8) == 1 &&
+	    points_list(tfd, points_top(NOW), f, 8) == 4,
+	    "move: again, the rest alone");
+	check(points_move(sfd, tfd, fake_name, NULL, "bad", NULL,
+	    NOW - HOUR, f, 8) == -1, "move: a name refused, -1");
+	(void)unlinkat(sfd, "o-20261023T13Z", 0);
+	(void)unlinkat(tfd, "20261023T14Z", 0);
+	(void)unlinkat(tfd, "20261023T12Z", 0);
+	(void)unlinkat(tfd, "20261023T11Z", 0);
+	(void)unlinkat(tfd, "20261023T10Z", 0);
+	(void)unlinkat(tfd, POINTS_ANCHOR, 0);
+	(void)close(tfd);
+	(void)rmdir(t);
+	(void)close(sfd);
+	(void)rmdir(d);
+}
+
 /* The oldest modify time of the store and its files; a .part not one. */
 static void
 test_oldest(const char *self)
@@ -473,6 +662,9 @@ main(int argc, char **argv)
 	test_keep();
 	test_find(argv[0]);
 	test_find_pages(argv[0]);
+	test_list(argv[0]);
+	test_list_pages(argv[0]);
+	test_move(argv[0]);
 	test_oldest(argv[0]);
 	test_ranges(argv[0]);
 	/* FAIL_ON_SKIP=1 (check-root): a skip is a failure. */

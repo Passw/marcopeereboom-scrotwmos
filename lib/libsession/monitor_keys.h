@@ -92,12 +92,19 @@ int	monitor_keys_take_disk_key(uint8_t *out, size_t outlen);
  */
 int	monitor_keys_home_key(uint8_t *out, size_t outlen);
 /*
- * A home's point name (keys_point_name) under the held master, into out
- * (KEYS_POINT_NAME_LEN hex and a NUL): the master never leaves.  0, or -1
- * with no master held or the label and hour refused.
+ * A flat point's name of the store of parts 1 and 2 (keys_point_name)
+ * under the held master, for its move into its session's directory:
+ * into out (KEYS_POINT_NAME_LEN hex and a NUL); the master never leaves.
+ * 0, or -1 with no master held or the label and hour refused.
  */
 int	monitor_keys_point_name(const char *label, const char *hour,
 	    char *out);
+/*
+ * Session's directory name in the store's tt/ (keys_tt_dir) under the
+ * held master, into out (KEYS_TT_DIR_LEN hex and a NUL).  0, or -1 with
+ * no master held or the name refused.
+ */
+int	monitor_keys_tt_dir(const char *session, char *out);
 
 struct gpu_rom_id;
 struct gpu_rom_rec;
@@ -154,28 +161,40 @@ int	monitor_keys_kernels(char *name, uint8_t *key, size_t keylen);
 
 struct keys_place_rec;
 /*
- * The world's backup place record (KEYS_BLOB_PLACE; doc/design-timemachine-
- * place.md, "The place record"), named by the held master, in the image
- * store open as storefd, into *r.  0 with r's kind not KEYS_PLACE_NONE; 1
- * for "none", no blob, or no master held (no world), r's flags then F11's
- * switch (KEYS_PLACE_TM_*) a none record keeps, r zeroed but for them; -1
- * for a blob that does not open or is not KEYS_PLACE_REC_LEN, r zeroed.
- * Caller wipes r.
+ * A session's record (doc/design-libtt.md): PLACE_REC in its
+ * directory dirfd, named dir in the store's tt/, sealed under its own
+ * master (keys_tt_master), into *r.  0 with r's kind not
+ * KEYS_PLACE_NONE; 1 for "none", no file, or no master held (no world),
+ * r's flags then F11's switch (KEYS_PLACE_TM_*) a none record keeps, r
+ * zeroed but for them; -1 for one that does not open or is not
+ * KEYS_PLACE_REC_LEN, r zeroed.  Caller wipes r.
+ */
+int	monitor_keys_rec(int dirfd, const char *dir, struct keys_place_rec *r);
+/*
+ * r sealed so into the session's directory: a new file, fsynced, renamed
+ * over the record, the directory fsynced.  0, or -1.
+ */
+int	monitor_keys_rec_write(int dirfd, const char *dir,
+	    const struct keys_place_rec *r);
+/*
+ * The session's record sealed again as it is, a new salt: at each point,
+ * so its bytes change each hour whether its fields do or not.  0; 1 when
+ * there is none to seal (no file, no master); -1.
+ */
+int	monitor_keys_rec_reseal(int dirfd, const char *dir);
+/*
+ * The world's one place record (KEYS_BLOB_PLACE), named by
+ * the held master, in the image store open as storefd: read for the move
+ * into each session's directory alone.  monitor_keys_rec's 0, 1 and -1.
  */
 int	monitor_keys_place(int storefd, struct keys_place_rec *r);
 /*
- * r sealed under the held master into the store: a new file, fsynced,
- * renamed over the record, the store fsynced; its one size.  The caller
- * gives the store its one time back.  0, or -1.
+ * That one record moved into the session directory dirfd, named dir: a
+ * session's record written from it, then it unlinked from the store and
+ * the store fsynced.  Written and not yet unlinked (a cut), it is
+ * unlinked.  0 moved; 1 none to move (no file, no master); -1.
  */
-int	monitor_keys_place_write(int storefd, const struct keys_place_rec *r);
-/*
- * The world's record sealed again as it is, a new salt: every world's
- * at each point, the decoy's "none" too, so the store shows no world's
- * record changing and another's not.  0; 1 when there is none to
- * seal (no blob, no master); -1.
- */
-int	monitor_keys_place_reseal(int storefd);
+int	monitor_keys_place_move(int storefd, int dirfd, const char *dir);
 /*
  * A place record's room on the held secrets' page, wiped in a forked
  * child as they are: a job's copy child, forked while the record (its
@@ -183,7 +202,7 @@ int	monitor_keys_place_reseal(int storefd);
  * held.  The caller wipes it after.
  */
 struct keys_place_rec	*monitor_keys_place_scratch(void);
-/* The anchor's name in the store for the home of label (keys_anchor_name). */
+/* The flat anchor's name in the store for label's home, for its move. */
 int	monitor_keys_anchor_name(const char *label, char *out);
 
 /* The held screen hash into out (KEYS_SCREEN_HASH_LEN).  0, or -1. */

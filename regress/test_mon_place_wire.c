@@ -1380,6 +1380,118 @@ out_take_test(void)
 	check(o.code == PLACE_LATE, "out: a code of its own kept");
 }
 
+/*
+ * A session's directory on a place: its name in plain words beneath the
+ * path, one slash between; a name no session has, or no room, refused.
+ */
+static void
+sess_path_test(void)
+{
+	char	o[32];
+
+	check(place_sess_path("", "ab", o, sizeof(o)) == 0 &&
+	    strcmp(o, "ab") == 0, "sess path: the place's root, the session");
+	check(place_sess_path("backups", "ab", o, sizeof(o)) == 0 &&
+	    strcmp(o, "backups/ab") == 0 &&
+	    place_sess_path("backups//", "ab", o, sizeof(o)) == 0 &&
+	    strcmp(o, "backups/ab") == 0,
+	    "sess path: beneath the path, one slash between");
+	check(place_sess_path("", "a/b", o, sizeof(o)) == -1 &&
+	    place_sess_path("", "..", o, sizeof(o)) == -1 &&
+	    place_sess_path("", "", o, sizeof(o)) == -1,
+	    "sess path: a name no session has refused");
+	check(place_sess_path("0123456789abcdef0123456789", "ab", o, 30) ==
+	    0 && place_sess_path("0123456789abcdef0123456789", "ab", o, 29) ==
+	    -1, "sess path: room for it and its NUL, not one less");
+}
+
+/*
+ * A session's record (doc/design-libtt.md): stored in its directory
+ * under its own master and loaded back; copied into another session's
+ * directory, or loaded under another world's master, it does not open;
+ * the flat store's one record moved in, the old one gone; moved before
+ * a cut that left the old one, the old one goes and the session's stays
+ * as it was.
+ */
+static void
+rec_test(void)
+{
+	struct keys_place_rec	r, got;
+	uint8_t			m[KEYS_MASTER_LEN], ma[KEYS_MASTER_LEN];
+	uint8_t			mb[KEYS_MASTER_LEN], mo[KEYS_MASTER_LEN];
+	uint8_t			hk[KEYS_HOME_KEY_LEN];
+	char			d[] = "/var/tmp/test_mon_place_rec.XXXXXX";
+	char			p[PATH_MAX], name[KEYS_BLOB_NAME_LEN + 1];
+	int			sfd = -1, afd = -1, bfd = -1, ok;
+
+	memset(m, 0x11, sizeof(m));
+	memset(mo, 0x22, sizeof(mo));
+	memset(hk, 0x42, sizeof(hk));
+	memset(&r, 0, sizeof(r));
+	r.kind = KEYS_PLACE_USB;
+	(void)snprintf(r.addr, sizeof(r.addr), "usb:abcd/");
+	ok = keys_place_new(&r.place, hk, "home") == 0 && mkdtemp(d) != NULL && (sfd = open(d, O_RDONLY | O_DIRECTORY)) >=
+	    0 && mkdirat(sfd, "a.1", 0700) == 0 &&
+	    mkdirat(sfd, "b.2", 0700) == 0 &&
+	    (afd = openat(sfd, "a.1", O_RDONLY | O_DIRECTORY)) >= 0 &&
+	    (bfd = openat(sfd, "b.2", O_RDONLY | O_DIRECTORY)) >= 0 &&
+	    keys_tt_master(m, "a.1", ma) == 0 &&
+	    keys_tt_master(m, "b.2", mb) == 0 &&
+	    keys_blob_name(m, KEYS_BLOB_PLACE, NULL, name) == 0;
+	if (!ok) {
+		check(0, "rec: a scratch store");
+		return;
+	}
+	check(place_rec_load(afd, PLACE_REC, ma, &got) == 1,
+	    "rec: none there, 1");
+	check(place_rec_store(afd, PLACE_REC, ma, &r) == 0 &&
+	    place_rec_load(afd, PLACE_REC, ma, &got) == 0 &&
+	    strcmp(got.addr, r.addr) == 0 &&
+	    faccessat(afd, PLACE_REC ".new", F_OK, 0) != 0,
+	    "rec: stored in the session's directory and loaded back");
+	(void)snprintf(p, sizeof(p), "%s/a.1/" PLACE_REC, d);
+	ok = linkat(afd, PLACE_REC, bfd, PLACE_REC, 0) == 0;
+	check(ok && place_rec_load(bfd, PLACE_REC, mb, &got) == -1 &&
+	    got.kind == KEYS_PLACE_NONE,
+	    "rec: copied into another session's directory, it does not open");
+	(void)unlinkat(bfd, PLACE_REC, 0);
+	check(keys_tt_master(mo, "a.1", mb) == 0 &&
+	    place_rec_load(afd, PLACE_REC, mb, &got) == -1,
+	    "rec: under another world's master, it does not open");
+	(void)symlinkat(p, bfd, PLACE_REC);
+	check(place_rec_load(bfd, PLACE_REC, ma, &got) == -1,
+	    "rec: a link planted in the directory is not followed");
+	(void)unlinkat(bfd, PLACE_REC, 0);
+	/* The flat store's one record, moved into b. */
+	(void)keys_tt_master(m, "b.2", mb);
+	ok = place_rec_store(sfd, name, m, &r) == 0;
+	check(ok && place_rec_move(sfd, name, m, bfd, mb) == 0 &&
+	    faccessat(sfd, name, F_OK, 0) != 0 &&
+	    place_rec_load(bfd, PLACE_REC, mb, &got) == 0 &&
+	    strcmp(got.addr, r.addr) == 0, "rec: the flat record moved in, "
+	    "the old one gone");
+	check(place_rec_move(sfd, name, m, bfd, mb) == 1,
+	    "rec: none left to move, 1");
+	/* A cut after the write: the old one goes, b's stays b's. */
+	(void)snprintf(r.addr, sizeof(r.addr), "usb:ffff/");
+	ok = place_rec_store(sfd, name, m, &r) == 0;
+	check(ok && place_rec_move(sfd, name, m, bfd, mb) == 0 &&
+	    faccessat(sfd, name, F_OK, 0) != 0 &&
+	    place_rec_load(bfd, PLACE_REC, mb, &got) == 0 &&
+	    strcmp(got.addr, "usb:abcd/") == 0,
+	    "rec: moved before a cut: the old one goes, the session's kept");
+	explicit_bzero(&got, sizeof(got));
+	explicit_bzero(&r, sizeof(r));
+	(void)unlinkat(afd, PLACE_REC, 0);
+	(void)unlinkat(bfd, PLACE_REC, 0);
+	(void)close(afd);
+	(void)close(bfd);
+	(void)unlinkat(sfd, "a.1", AT_REMOVEDIR);
+	(void)unlinkat(sfd, "b.2", AT_REMOVEDIR);
+	(void)close(sfd);
+	(void)rmdir(d);
+}
+
 int
 main(void)
 {
@@ -1393,6 +1505,8 @@ main(void)
 	(void)signal(SIGPIPE, SIG_IGN);
 	cage_test();
 	out_take_test();
+	rec_test();
+	sess_path_test();
 
 	/* The scripted agent's record: its newest copy is C1. */
 	memset(hk, 0x42, sizeof(hk));

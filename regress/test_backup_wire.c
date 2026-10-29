@@ -1000,12 +1000,14 @@ test_dom0_mount_ro(void)
 	ans_reply(BACKUP_OK, 0);
 	pid = fake(&vm);
 	rc = backup_vm_mount_net_flags(&vm, BACKUP_MOUNT_RO, BACKUP_NFS,
-	    "10.0.0.1:/x", "", "", &r);
+	    "10.0.0.1:/x", "backups/ab", "", "", &r);
 	fake_end(&vm, pid);
 	nans = 0;
 	check(rc == BACKUP_OK && seen(&m, sizeof(m)) == sizeof(m) &&
-	    m.kind == BACKUP_NFS && m.flags == BACKUP_MOUNT_RO,
-	    "dom0: a read-only NFS MOUNT: BACKUP_MOUNT_RO on the wire");
+	    m.kind == BACKUP_NFS && m.flags == BACKUP_MOUNT_RO &&
+	    strcmp(m.path, "backups/ab") == 0,
+	    "dom0: a read-only NFS MOUNT: BACKUP_MOUNT_RO and its path on the "
+	    "wire");
 }
 
 static char	tree[PATH_MAX];

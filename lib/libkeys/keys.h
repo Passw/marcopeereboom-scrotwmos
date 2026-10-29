@@ -258,11 +258,11 @@ int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
  *                   under keys_data_key(master, that name): the VM
  *                   kernels the world's VMs boot, their signed index
  *                   with them (doc/open-questions.html, open-vm-kernels).
- *   KEYS_BLOB_PLACE  a world's backup place, one per master, every
- *                   world's, as the share's: KEYS_PLACE_REC_LEN bytes
- *                   (keys_place_rec_build), all zeros for none (the decoy
- *                   always), in the store (doc/design-timemachine-place.md,
- *                   "The place record").
+ *   KEYS_BLOB_PLACE  the flat store's one place record of a world (parts
+ *                   1 and 2): KEYS_PLACE_REC_LEN bytes (keys_place_rec_build)
+ *                   in the store, read only to move it into a session's
+ *                   directory (doc/design-libtt.md); a session's record is
+ *                   sealed under keys_tt_master.
  * Distinct labels make the names of one world unlinkable on the ESP.
  */
 #define KEYS_BLOB_NAME_LEN	16	/* hex chars (first 8 digest bytes) */
@@ -381,6 +381,19 @@ int	keys_data_key(const uint8_t master[KEYS_MASTER_LEN], const char *id,
  */
 int	keys_tt_master(const uint8_t master[KEYS_MASTER_LEN], const char *dir,
 	    uint8_t out[KEYS_MASTER_LEN]);
+
+/*
+ * A session's directory name in the store's tt/ (doc/design-libtt.md):
+ * KEYS_TT_DIR_LEN hex chars plus a NUL, from the world's master and the
+ * session's name, under a label of its own.  Every world holds the disk
+ * key, the decoy too, and sees the store's names: this one names no
+ * session and no world to anyone without the master, and no two worlds
+ * share it.  0, or -1 on an empty, NULL or over-long name, or one with a
+ * '/', with out set to "".
+ */
+#define KEYS_TT_DIR_LEN		32	/* hex: the first 16 digest bytes */
+int	keys_tt_dir(const uint8_t master[KEYS_MASTER_LEN],
+	    const char *session, char out[KEYS_TT_DIR_LEN + 1]);
 
 /*
  * Screen-unlock verifier (M7 Design A).  keys_screen_hash computes a 32-byte

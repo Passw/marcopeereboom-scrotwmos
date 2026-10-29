@@ -131,6 +131,7 @@
 #define STORE_SIZE	(8LL << 30)
 #define PLACE_SIZE	(6LL << 30)
 #define LABEL		"home-marco"
+#define SESS		"marco"	/* the home's session: its directory's name */
 #define USER		"marco"
 #define PASS1		"pw one"
 #define PASS2		"pw two"
@@ -152,9 +153,9 @@ static char		 oldpwf[2 * PATH_MAX], rstore[2 * PATH_MAX];
 static char		 out[2 * PATH_MAX];
 static uint8_t		 master[KEYS_MASTER_LEN];
 static uint8_t		 homekey[KEYS_HOME_KEY_LEN];
-static char		 anchor[KEYS_POINT_NAME_LEN + 1];
 static struct dmcrypt	 dc;
-static int		 sfd = -1, home_on, store_on, slfd = -1;
+static int		 sfd = -1, tfd = -1, home_on, store_on, slfd = -1;
+static char		 tdir[POINTS_DIR_MAX + 1];	/* the session's directory */
 static uint64_t		 rng;
 
 /* The record as the store holds it, and the monitor's place state. */
@@ -381,21 +382,11 @@ hash_at(int dfd, const char *name, uint8_t outh[SHA256_LEN])
 	return (rc);
 }
 
-/* The points' names: keys_point_name under this run's master. */
-static int
-pname(const void *arg, const char *label, const char *hour,
-    char o[POINTS_NAME_LEN + 1])
-{
-	(void)arg;
-	return (keys_point_name(master, label, hour, o));
-}
-
-/* The home's points in the store, newest first, as the monitor finds. */
+/* The home's points in its session's directory, newest first. */
 static long
 points_now(long long now, struct points_found *f)
 {
-	return (points_find(sfd, pname, NULL, LABEL, T0 - 3600,
-	    points_top((time_t)now), f, POINTS_MAX));
+	return (points_list(tfd, points_top((time_t)now), f, POINTS_MAX));
 }
 
 /*
@@ -522,7 +513,7 @@ point(int k, long long t, long long now, int cut)
 		return (-1);
 	memset(&j, 0, sizeof(j));
 	j.img_fd = j.dev_fd = -1;
-	j.store_fd = sfd;
+	j.store_fd = tfd;
 	/* The clock's gate, the monitor's (mon_tm). */
 	if (!boot_known) {
 		boot_newest = n > 0 ? f[0].hour : 0;
@@ -546,8 +537,7 @@ point(int k, long long t, long long now, int cut)
 		j.img_fd = dc.img_fd;
 		j.dev_fd = open(dc.node, O_RDONLY | O_CLOEXEC);
 		(void)snprintf(j.dm, sizeof(j.dm), "%s", dc.name);
-		if (pname(NULL, LABEL, h, j.name) != 0)
-			return (-1);
+		(void)snprintf(j.name, sizeof(j.name), "%s", h);
 	}
 	if ((pid = fork()) == 0)
 		_exit(points_run(&j));
@@ -565,13 +555,13 @@ point(int k, long long t, long long now, int cut)
 		(void)dmcrypt_resume(j.dm);
 	if (j.name[0] != '\0') {
 		(void)snprintf(part, sizeof(part), "%s.part", j.name);
-		(void)unlinkat(sfd, part, 0);
+		(void)unlinkat(tfd, part, 0);
 	}
 	/* By the point's hour, as copy_hour and points_end look it up. */
 	kk = (t - T0) / 3600;
 	if (code == POINTS_TAKEN && kk >= 0 && kk < HOURS_MAX) {
 		hrs[kk].taken = 1;
-		if (hash_at(sfd, j.name, hrs[kk].ph) != 0)
+		if (hash_at(tfd, j.name, hrs[kk].ph) != 0)
 			say("%s: the point taken does not read", h);
 		n_points++;
 	} else if (code == POINTS_TAKEN)
@@ -651,7 +641,7 @@ job(int mode, int pfd, const char *h, long long now, int kill_ms,
 	j.point_fd = pfd;
 	if (h != NULL)
 		memcpy(j.hour, h, sizeof(j.hour));
-	afd = openat(sfd, anchor, O_RDONLY | O_CLOEXEC);
+	afd = openat(tfd, POINTS_ANCHOR, O_RDONLY | O_CLOEXEC);
 	j.anchor_fd = afd;
 	j.now = (time_t)now;
 	{
@@ -719,7 +709,7 @@ job(int mode, int pfd, const char *h, long long now, int kill_ms,
 		return (0);	/* the power cut: the record as marked */
 	/* The anchor child's move, then the record (D21). */
 	if (o->code == PLACE_COPIED && mode == PLACE_JOB_COPY && !killed)
-		place_anchor_end(o, place_anchor_move(sfd, anchor, pfd,
+		place_anchor_end(o, place_anchor_move(tfd, POINTS_ANCHOR, pfd,
 		    &o->anchor) == 0);
 	tm_place_merge(&rec, o, mode, was, killed, now, m);
 	return (0);
@@ -929,7 +919,7 @@ boot(void)
 	memset(&rd, 0, sizeof(rd));
 	rd.poke = 1;
 	boot_known = 0;		/* the boot finds its newest anew */
-	(void)tm_parts_sweep(sfd);
+	(void)tm_parts_sweep(tfd);
 }
 
 /* The tree under dfd into c: each name, type and size, a file's bytes. */
@@ -1059,7 +1049,7 @@ copy_hour(int k, long long now, int kill_ms, int cut_ms,
 	hour_of(f[nw].hour, fh);
 	/* Nothing new (the record's last copy is of it): no job. */
 	if (!tm_copy_new(&rec, fh) ||
-	    (pfd = openat(sfd, f[nw].name, O_RDONLY | O_CLOEXEC)) < 0)
+	    (pfd = openat(tfd, f[nw].name, O_RDONLY | O_CLOEXEC)) < 0)
 		return (-1);
 	kk = ((long long)f[nw].hour - T0) / 3600;
 	if (kk >= 0 && kk < HOURS_MAX && hrs[kk].njobs < JOBS_MAX &&
@@ -1170,7 +1160,7 @@ anchor_look(int k, long long now)
 	int		 have, low, off, gone, late;
 
 	hour_of(T0 + (long long)k * 3600, h);
-	have = faccessat(sfd, anchor, F_OK, AT_SYMLINK_NOFOLLOW) == 0;
+	have = faccessat(tfd, POINTS_ANCHOR, F_OK, AT_SYMLINK_NOFOLLOW) == 0;
 	if (have && fstatvfs(sfd, &sv) == 0) {
 		if (rec.anchor.copy[0] != '\0' &&
 		    points_hour_parse(rec.anchor.hour, &copied) != 0)
@@ -1187,7 +1177,7 @@ anchor_look(int k, long long now)
 	if (why != NULL) {
 		if (!low && !off && !gone && copied != 0)
 			say("%s: the anchor dropped with no cause: %s", h, why);
-		if (unlinkat(sfd, anchor, 0) != 0)
+		if (unlinkat(tfd, POINTS_ANCHOR, 0) != 0)
 			say("%s: the anchor not dropped", h);
 		n_anchor++;
 		n_anchor_low += low;
@@ -1480,7 +1470,7 @@ last_line(const char *name, int recover, char *lastl, size_t len)
 		int	src;
 
 		(void)unlinkat(sfd, "scratch.img", 0);
-		if ((src = openat(sfd, name, O_RDONLY | O_CLOEXEC)) < 0)
+		if ((src = openat(tfd, name, O_RDONLY | O_CLOEXEC)) < 0)
 			return (-1);
 		fd = openat(sfd, "scratch.img", O_RDWR | O_CREAT | O_EXCL |
 		    O_CLOEXEC, 0600);
@@ -1490,7 +1480,7 @@ last_line(const char *name, int recover, char *lastl, size_t len)
 		}
 		(void)close(src);
 	} else
-		fd = openat(sfd, name, O_RDONLY | O_CLOEXEC);
+		fd = openat(tfd, name, O_RDONLY | O_CLOEXEC);
 	if (fd < 0 || dmcrypt_open(fd, homekey, sizeof(homekey),
 	    DMCRYPT_LUKS2_OFFSET_SECTORS, pnode, NULL, &pc) != 0) {
 		if (fd >= 0)
@@ -1545,7 +1535,7 @@ points_end(long long now)
 			say("%s: a point the run did not take", h);
 			continue;
 		}
-		if (hash_at(sfd, f[i].name, got) != 0 ||
+		if (hash_at(tfd, f[i].name, got) != 0 ||
 		    memcmp(got, hrs[kk].ph, SHA256_LEN) != 0) {
 			say("%s: the point's bytes CHANGED since taken", h);
 			continue;
@@ -1668,9 +1658,13 @@ suite(int argc, char **argv)
 	}
 	store_on = 1;
 	sfd = open(store, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-	if (keys_anchor_name(master, LABEL, anchor) != 0 || sfd < 0 ||
-	    (fd = openat(sfd, "home", O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC,
-	    0600)) < 0 || ftruncate(fd, HOME_SIZE) != 0 ||
+	if (sfd < 0 || keys_tt_dir(master, SESS, tdir) != 0 ||
+	    mkdirat(sfd, POINTS_STORE_DIR, 0700) != 0 ||
+	    (fd = openat(sfd, POINTS_STORE_DIR, O_RDONLY | O_DIRECTORY |
+	    O_CLOEXEC)) < 0 || mkdirat(fd, tdir, 0700) != 0 ||
+	    (tfd = openat(fd, tdir, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0 ||
+	    close(fd) != 0 || (fd = openat(sfd, "home", O_RDWR | O_CREAT |
+	    O_EXCL | O_CLOEXEC, 0600)) < 0 || ftruncate(fd, HOME_SIZE) != 0 ||
 	    pwrite(fd, "LUKS\xba\xbe", 6, 0) != 6 || fsync(fd) != 0 ||
 	    dmcrypt_open(fd, homekey, sizeof(homekey),
 	    DMCRYPT_LUKS2_OFFSET_SECTORS, node, NULL, &dc) != 0) {
@@ -1815,6 +1809,8 @@ clean:
 	if (dc.name[0] != '\0')
 		(void)dmcrypt_close(&dc);
 	(void)unlink(node);
+	if (tfd >= 0)
+		(void)close(tfd);
 	if (sfd >= 0)
 		(void)close(sfd);
 	if (store_on)

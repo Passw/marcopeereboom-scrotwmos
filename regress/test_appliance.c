@@ -3455,9 +3455,11 @@ point_run(const char *log, const char *espdev, const char *pf,
 }
 
 /*
- * A point of marco's home, as the monitor takes one: the image copied
- * into the store under this hour's name; then a file into the home, so
- * the point holds the home before it.  swmtool points lists it as 1,
+ * A point of marco's home, as parts 1 and 2 took one: the image copied
+ * into the store under this hour's flat name; then a file into the home,
+ * so the point holds the home before it.  swmtool points moves it into
+ * its session's directory first (doc/design-libtt.md), the flat name
+ * gone, its hour's there, and lists it as 1,
  * its time local and no UTC hour; open --point 1 mounts the point
  * read-only at /mnt/marco/point without the file, the home with it, and
  * a write to the point is refused; close takes it down with the rest.  A
@@ -3485,12 +3487,30 @@ file_sum(int dfd, const char *name, uint64_t *sum)
 	return (n < 0 ? -1 : 0);
 }
 
+/*
+ * Session ab's directory in the store's tt/, as swmtool makes it
+ * (keys_tt_dir under the world's master), into out as tt/<it>/<h>: hex,
+ * no session's name in the store.  0, or -1.
+ */
+static int
+point_path(const uint8_t master[KEYS_MASTER_LEN], const char *h, char *out,
+    size_t len)
+{
+	char	d[KEYS_TT_DIR_LEN + 1];
+
+	if (keys_tt_dir(master, "ab", d) != 0 || snprintf(out, len,
+	    "%s/%s/%s", POINTS_STORE_DIR, d, h) >= (int)len)
+		return (-1);
+	return (0);
+}
+
 static int
 point_legs(const char *espdev, const char *store, const char *pf,
     const uint8_t master[KEYS_MASTER_LEN], const char *home, int maps)
 {
 	struct stat	sb;
 	char		h[POINTS_HOUR_LEN + 1], pn[KEYS_POINT_NAME_LEN + 1];
+	char		pp[PATH_MAX] = "";
 	off_t		left;
 	ssize_t		n;
 	int		in = -1, out = -1, fd, ok;
@@ -3515,9 +3535,12 @@ point_legs(const char *espdev, const char *store, const char *pf,
 	    1) == 0 && (fd = open("/mnt/marco/home/after-point", O_WRONLY |
 	    O_CREAT | O_CLOEXEC, 0644)) >= 0 && close(fd) == 0 &&
 	    open_run("lp1", espdev, pf, "close", users[0], "", 0) == 0;
+	/* A flat point of parts 1 and 2: moved into its session's directory. */
 	ok = ok && point_run("lp2", espdev, pf, NULL, users[0], passes[0],
 	    0) == 0 && logged("lp2", "   1  ") && logged("lp2", "(0 h ago)") &&
-	    !logged("lp2", h);
+	    !logged("lp2", h) && faccessat(in, pn, F_OK, 0) != 0 &&
+	    point_path(master, h, pp, sizeof(pp)) == 0 &&
+	    faccessat(in, pp, F_OK, 0) == 0;
 	ok = ok && point_run("lp3", espdev, pf, "1", users[0], passes[0],
 	    0) == 0 &&
 	    logged("lp3", "its point of") &&
@@ -3545,7 +3568,7 @@ point_legs(const char *espdev, const char *store, const char *pf,
 	if (ok && in >= 0) {
 		uint64_t	s0 = 0, s1 = 0;
 
-		(void)unlinkat(in, pn, 0);
+		(void)unlinkat(in, pp, 0);
 		ok = open_run("lpd0", espdev, pf, "open", users[0], passes[0],
 		    1) == 0 && (fd = open("/mnt/marco/home/in-the-log",
 		    O_WRONLY | O_CREAT | O_CLOEXEC, 0644)) >= 0 &&
@@ -3558,7 +3581,7 @@ point_legs(const char *espdev, const char *store, const char *pf,
 		    open_run("lpd2", espdev, pf, "close", users[0], "", 0) == 0;
 		if (ok) {
 			fd = openat(in, home, O_RDONLY | O_CLOEXEC);
-			out = openat(in, pn, O_WRONLY | O_CREAT | O_EXCL |
+			out = openat(in, pp, O_WRONLY | O_CREAT | O_EXCL |
 			    O_CLOEXEC, 0600);
 			ok = fd >= 0 && out >= 0 && fstat(fd, &sb) == 0;
 			for (left = ok ? sb.st_size : 0; ok && left > 0;
@@ -3570,19 +3593,21 @@ point_legs(const char *espdev, const char *store, const char *pf,
 			if (out >= 0)
 				ok = close(out) == 0 && ok;
 		}
-		ok = ok && file_sum(in, pn, &s0) == 0 &&
+		ok = ok && file_sum(in, pp, &s0) == 0 &&
 		    point_run("lpd3", espdev, pf, "1", users[0], passes[0],
 		    0) == 0 &&
 		    stat("/mnt/marco/point/in-the-log", &sb) == 0 &&
 		    open_run("lpd4", espdev, pf, "close", users[0], "", 0) ==
 		    0 && store_one_time(store) &&
-		    file_sum(in, pn, &s1) == 0 && s0 == s1 &&
+		    file_sum(in, pp, &s1) == 0 && s0 == s1 &&
 		    count_maps() == maps;
 		if (!ok)
 			printf("    a point's log replayed on a clone: no\n");
 	}
 	if (in >= 0) {
 		(void)unlinkat(in, pn, 0);
+		if (pp[0] != '\0')
+			(void)unlinkat(in, pp, 0);
 		(void)close(in);
 	}
 	return (ok ? 0 : -1);
@@ -3591,25 +3616,24 @@ point_legs(const char *espdev, const char *store, const char *pf,
 /*
  * swmtool place init and show (doc/design-timemachine-place.md), the
  * backup VM booted from this tree (--tree) on an XFS image standing
- * for a USB disk, a backups directory on it: the world has none, the
- * installer's; init makes it there and show says where; init again is
- * refused, the world has one; with the world's record gone (a
+ * for a USB disk, a backups directory on it: the session has none;
+ * init makes it there and show says where; init again is refused, the
+ * session has one; with its record gone from the session's directory (a
  * reinstall), init adopts the place's header, its copies kept; place
  * open beside an open of the world reaches the place, the open kept.  The
  * place is a file, so not the boot disk.  No /dev/kvm: said, passed
  * over.  0, or -1.
  */
 static int
-place_legs(const char *espdev, const char *pf,
-    const uint8_t master[KEYS_MASTER_LEN], const char *store)
+place_legs(const char *espdev, const char *pf, const char *store,
+    const uint8_t master[KEYS_MASTER_LEN])
 {
-	char	img[600], proto[600], vlog[600], rec[1200];
-	char	name[KEYS_BLOB_NAME_LEN + 1];
+	char	img[600], proto[600], vlog[600], rec[PATH_MAX];
 	char	*mk[] = { (char *)"/usr/bin/env", (char *)"mkfs.xfs",
 	    (char *)"-q", (char *)"-m", (char *)"reflink=1", (char *)"-p",
 	    proto, img, NULL };
 	char	*av[16];
-	int	fd, ok;
+	int	fd, sfd = -1, ok;
 
 	if (access("/dev/kvm", R_OK | W_OK) != 0)
 		return (1);
@@ -3653,21 +3677,29 @@ place_legs(const char *espdev, const char *pf,
 	av[2] = (char *)"init";
 	av[12] = img;
 	ok = ok && run_log("lp13", NULL, NULL, av) == 1 &&
-	    logged("lp13", "the world has a place");
+	    logged("lp13", "the session has a place");
 	/* A reinstall: the record gone, the place's header there. */
-	(void)snprintf(rec, sizeof(rec), "%s/", store);
-	ok = ok && keys_blob_name(master, KEYS_BLOB_PLACE, NULL, name) == 0 &&
-	    unlink(strcat(rec, name)) == 0 &&
+	ok = ok && (sfd = open(store, O_RDONLY | O_DIRECTORY |
+	    O_CLOEXEC)) >= 0 && point_path(master, "record", rec,
+	    sizeof(rec)) == 0 && unlinkat(sfd, rec, 0) == 0 &&
 	    run_log("lp14", NULL, NULL, av) == 0 &&
 	    logged("lp14", "adopted, its copies kept");
 	/*
 	 * place open beside an open of the world (rescue's dead-box story):
 	 * past /mnt/marco to the place, which has no copy yet, the world's
-	 * open kept; close takes it all.
+	 * open kept; close takes it all.  The session's directory is
+	 * backups/ab, --session's; with none, backups/marco, the world's
+	 * name's, is not there, and that is said.
 	 */
 	{
 		struct stat	 sb;
 		char		*ao[] = { swmtool, (char *)"place",
+		    (char *)"open", (char *)"--tree", (char *)REGRESS_DIR "/..",
+		    (char *)"--vmlog", vlog, w_passwords, (char *)pf,
+		    (char *)"--store", (char *)store, (char *)"--session",
+		    (char *)"ab", (char *)"20261025T09Z", img,
+		    (char *)"backups", (char *)users[0], NULL };
+		char		*an[] = { swmtool, (char *)"place",
 		    (char *)"open", (char *)"--tree", (char *)REGRESS_DIR "/..",
 		    (char *)"--vmlog", vlog, w_passwords, (char *)pf,
 		    (char *)"--store", (char *)store, (char *)"20261025T09Z",
@@ -3677,6 +3709,8 @@ place_legs(const char *espdev, const char *pf,
 		    passes[0], 0) == 0 &&
 		    run_log("lp16", NULL, NULL, ao) == 1 &&
 		    logged("lp16", "no copy of 20261025T09Z") &&
+		    run_log("lp18", NULL, NULL, an) == 1 &&
+		    logged("lp18", "no directory backups/marco") &&
 		    stat("/mnt/marco/root/mark", &sb) == 0 &&
 		    stat("/mnt/marco/place", &sb) != 0 &&
 		    open_run("lp17", espdev, pf, "close", users[0], "",
@@ -3684,6 +3718,8 @@ place_legs(const char *espdev, const char *pf,
 	}
 	(void)unlink(img);
 	(void)unlink(proto);
+	if (sfd >= 0)
+		(void)close(sfd);
 	return (ok ? 0 : -1);
 }
 
@@ -3800,7 +3836,7 @@ open_legs(const char *espdev, const char *smnt, const char *store,
 		bad |= 1 << 10;
 	if (point_legs(espdev, store, pf, master, home, maps) != 0)
 		bad |= 1 << 8;
-	if ((rc = place_legs(espdev, pf, master, store)) == 1)
+	if ((rc = place_legs(espdev, pf, store, master)) == 1)
 		open_skip |= 1 << 9;
 	else if (rc != 0)
 		bad |= 1 << 9;
@@ -4469,9 +4505,10 @@ store_blobs_of(const char *store, size_t namelen, off_t size)
 
 /*
  * The share blobs in store (names of KEYS_BLOB_NAME_LEN, a share blob's
- * size sealed): how many; -1 if the store does not open.  Beside them
- * each world's place record, one size too (store_places); a kernel
- * store, an image of a name that long, is neither size.
+ * size sealed): how many; -1 if the store does not open.  No world's
+ * place record beside them (store_places): a session's is in its
+ * directory, made when it has a place; a kernel store, an image of a
+ * name that long, is neither size.
  */
 static int
 store_blobs(const char *store)
@@ -4502,7 +4539,7 @@ store_kernels(const char *store, uint8_t m[6][KEYS_MASTER_LEN])
 	return (n);
 }
 
-/* The place records in store, one a world, all of one size: how many. */
+/* The flat place records in store (one a world): how many. */
 static int
 store_places(const char *store)
 {
@@ -4516,7 +4553,8 @@ store_places(const char *store)
  * share keys only in a sharing world; the store holds one share blob a
  * world, one size, each opening under its master: work's to its own
  * key and label, ab's to another, rescue's and the decoy's to none;
- * beside them one place record a world, one size, and no other blob;
+ * beside them no place record (a session's is in its directory) and no
+ * other blob;
  * ab's does not open under rescue's master; the blobs
  * keep the images' one modify time (reading them moves their access
  * time); the share image opens with the key, its top root's, the share
@@ -4610,8 +4648,8 @@ share_legs(void)
 		    SESSION_IMAGE_LABEL_MAX) == 2 * APPLIANCE_LABEL_BYTES &&
 		    memcmp(pt[4], none, sizeof(none)) == 0 &&
 		    memcmp(pt[5], none, sizeof(none)) == 0 &&
-		    store_blobs(p) == 4 && store_places(p) == 4 &&
-		    store_blobs_of(p, KEYS_BLOB_NAME_LEN, -1) == 8 +
+		    store_blobs(p) == 4 && store_places(p) == 0 &&
+		    store_blobs_of(p, KEYS_BLOB_NAME_LEN, -1) == 4 +
 		    store_kernels(p, m);
 		/* ab's blob, read by rescue's master: it does not open. */
 		ok = ok && keys_blob_name(m[2], KEYS_BLOB_SHARE, NULL, name) ==
@@ -5654,6 +5692,8 @@ world_legs(char *espdev, const char *efi, const char *store)
 	static const char	 add[] = "add\nab\nw2\nw2a\nw2b\ncontainer\n"
 	    "\n\n\n\n\nyes\nyes\n\n";
 	char			 pf[600], nf[600], c[2][4096], lab[4][64];
+	char			 td[POINTS_DIR_MAX + 1], tdp[PATH_MAX];
+	char			 tf[PATH_MAX + 16];
 	char			 sd[600], g[3][KEYS_BLOB_NAME_LEN + 1];
 	char			 an[KEYS_POINT_NAME_LEN + 1], anp[2][700];
 	uint8_t			 m0[KEYS_MASTER_LEN], *was = NULL, *is = NULL;
@@ -5942,6 +5982,19 @@ world_legs(char *espdev, const char *efi, const char *store)
 		for (s = 0; ok && s < 2; s++)
 			ok = (fd = open(anp[s], O_WRONLY | O_CREAT | O_EXCL |
 			    O_CLOEXEC, 0600)) >= 0 && close(fd) == 0;
+		/* Its session's directory, a point and a record in it. */
+		ok = ok && keys_tt_dir(m2, "w2", td) == 0;
+		(void)snprintf(tdp, sizeof(tdp), "%s/" POINTS_STORE_DIR, store);
+		(void)mkdir(tdp, 0700);
+		(void)snprintf(tdp, sizeof(tdp), "%s/" POINTS_STORE_DIR "/%s",
+		    store, td);
+		ok = ok && mkdir(tdp, 0700) == 0;
+		for (s = 0; ok && s < 2; s++) {
+			(void)snprintf(tf, sizeof(tf), "%s/%s", tdp, s == 0 ?
+			    "20261028T10Z" : "record");
+			ok = (fd = open(tf, O_WRONLY | O_CREAT | O_EXCL |
+			    O_CLOEXEC, 0600)) >= 0 && close(fd) == 0;
+		}
 		explicit_bzero(m2, sizeof(m2));
 		explicit_bzero(m0, sizeof(m0));
 		(void)setenv("SWM_SWMDATA", sd, 1);
@@ -5959,6 +6012,8 @@ world_legs(char *espdev, const char *efi, const char *store)
 	/* Its home's anchor and a half-moved one go with it. */
 	for (s = 0; ok && s < 2; s++)
 		ok = lstat(anp[s], &sb) != 0 && errno == ENOENT;
+	/* Its session's directory, and what was in it. */
+	ok = ok && lstat(tdp, &sb) != 0 && errno == ENOENT;
 	/* Its share stays: share data is never deleted. */
 	(void)snprintf(p, sizeof(p), "%s/%s", store, lab[3]);
 	ok = ok && lstat(p, &sb) == 0;

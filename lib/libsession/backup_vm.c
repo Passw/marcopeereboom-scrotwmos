@@ -453,13 +453,14 @@ int
 backup_vm_mount_net(struct backup_vm *vm, unsigned kind, const char *addr,
     const char *user, const char *pass, struct backup_reply *r)
 {
-	return (backup_vm_mount_net_flags(vm, 0, kind, addr, user, pass, r));
+	return (backup_vm_mount_net_flags(vm, 0, kind, addr, "", user, pass,
+	    r));
 }
 
 int
 backup_vm_mount_net_flags(struct backup_vm *vm, unsigned flags,
-    unsigned kind, const char *addr, const char *user, const char *pass,
-    struct backup_reply *r)
+    unsigned kind, const char *addr, const char *path, const char *user,
+    const char *pass, struct backup_reply *r)
 {
 	struct backup_mount	m;
 	size_t			extra;
@@ -470,8 +471,9 @@ backup_vm_mount_net_flags(struct backup_vm *vm, unsigned flags,
 	m.flags = flags;
 	if ((kind != BACKUP_NFS && kind != BACKUP_SMB) ||
 	    snprintf(m.addr, sizeof(m.addr), "%s", addr) >=
-	    (int)sizeof(m.addr) || snprintf(m.user, sizeof(m.user), "%s",
-	    user != NULL ? user : "") >= (int)sizeof(m.user) ||
+	    (int)sizeof(m.addr) || snprintf(m.path, sizeof(m.path), "%s",
+	    path) >= (int)sizeof(m.path) || snprintf(m.user, sizeof(m.user),
+	    "%s", user != NULL ? user : "") >= (int)sizeof(m.user) ||
 	    snprintf(m.pass, sizeof(m.pass), "%s", pass != NULL ? pass : "") >=
 	    (int)sizeof(m.pass)) {
 		explicit_bzero(&m, sizeof(m));

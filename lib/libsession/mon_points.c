@@ -186,6 +186,80 @@ points_find(int store_fd, points_name_fn name, const void *arg,
 	return ((long)n);
 }
 
+long
+points_list(int dir_fd, time_t to, struct points_found *found, size_t max)
+{
+	struct dirent	*de;
+	struct stat	 st;
+	DIR		*d;
+	time_t		 t;
+	size_t		 n = 0, k;
+	int		 dfd;
+
+	if (max == 0 || (dfd = fcntl(dir_fd, F_DUPFD_CLOEXEC, 3)) < 0)
+		return (-1);
+	if ((d = fdopendir(dfd)) == NULL) {
+		(void)close(dfd);
+		return (-1);
+	}
+	/* The dup shares the offset: an earlier scan left it at the end. */
+	rewinddir(d);
+	while ((de = readdir(d)) != NULL) {
+		if (points_hour_parse(de->d_name, &t) != 0 || t > to ||
+		    (n == max && t <= found[n - 1].hour) ||
+		    fstatat(dir_fd, de->d_name, &st, AT_SYMLINK_NOFOLLOW) !=
+		    0 || !S_ISREG(st.st_mode))
+			continue;
+		/* Newest first: in after the newer ones, the oldest out. */
+		for (k = n < max ? n++ : max - 1; k > 0 &&
+		    found[k - 1].hour < t; k--)
+			found[k] = found[k - 1];
+		found[k].hour = t;
+		(void)strlcpy(found[k].name, de->d_name,
+		    sizeof(found[k].name));
+	}
+	(void)closedir(d);
+	return ((long)n);
+}
+
+long
+points_move(int store_fd, int dir_fd, points_name_fn name, const void *arg,
+    const char *label, const char *anchor, time_t from,
+    struct points_found *found, size_t max)
+{
+	char	h[POINTS_HOUR_LEN + 1], an[POINTS_NAME_LEN + sizeof(".new")];
+	time_t	to = points_top(time(NULL));
+	long	n, i, moved = 0;
+
+	do {
+		if ((n = points_find(store_fd, name, arg, label, from, to,
+		    found, max)) < 0)
+			return (-1);
+		for (i = 0; i < n; i++) {
+			if (points_hour(found[i].hour, h) != 0)
+				return (-1);
+			/* One rename: in the store or in the directory. */
+			if (syscall(SYS_renameat2, store_fd, found[i].name,
+			    dir_fd, h, RENAME_NOREPLACE) == 0)
+				moved++;
+			else
+				warn("points: a flat point not moved");
+		}
+		if (n > 0)
+			to = found[n - 1].hour - 3600;
+	} while (n == (long)max);
+	if (anchor != NULL) {
+		if (syscall(SYS_renameat2, store_fd, anchor, dir_fd,
+		    POINTS_ANCHOR, RENAME_NOREPLACE) != 0 && errno != ENOENT)
+			warn("points: the flat anchor not moved");
+		(void)snprintf(an, sizeof(an), "%s.new", anchor);
+		(void)unlinkat(store_fd, an, 0);
+	}
+	if (fsync(dir_fd) != 0 || fsync(store_fd) != 0)
+		return (-1);
+	return (moved);
+}
+
 time_t
 points_top(time_t now)
 {

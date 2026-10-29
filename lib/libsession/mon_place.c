@@ -50,6 +50,7 @@
 #include <unistd.h>
 
 #include "lib/libcompat/timingsafe.h"
+#include "lib/libsession/beneath.h"
 #include "lib/libsession/mon_place.h"
 #include "lib/libsession/mon_points.h"
 #include "lib/libsession/seccomp.h"
@@ -1120,8 +1121,8 @@ make(struct work *w)
 	int				rc;
 
 	w->stage = "MOUNT";
-	if ((rc = backup_vm_mount_usb(w->vm, "", "", &r, w->o->uuid)) ==
-	    BACKUP_REFUSED) {
+	if ((rc = backup_vm_mount_usb_flags(w->vm, BACKUP_MOUNT_MAKE, "",
+	    w->j->path, &r, w->o->uuid)) == BACKUP_REFUSED) {
 		(void)snprintf(w->o->why, sizeof(w->o->why), "its file system "
 		    "keeps no %s: use XFS, btrfs or ext4",
 		    place_probe_lack(r.flags));
@@ -1416,4 +1417,104 @@ place_run(struct backup_vm *vm, const struct place_job *j,
 	free(w->bdense);
 	free(w);
 	return (o->code);
+}
+
+int
+place_rec_load(int dirfd, const char *name, const uint8_t *master,
+    struct keys_place_rec *r)
+{
+	uint8_t	 blob[KEYS_BLOB_OVERHEAD + KEYS_PLACE_REC_LEN + 1], *pt;
+	size_t	 ptlen;
+	ssize_t	 n;
+	int	 fd, rv = -1;
+
+	memset(r, 0, sizeof(*r));
+	/* O_NONBLOCK: a FIFO planted at the name cannot stall the open. */
+	if ((fd = openat_beneath(dirfd, name, O_RDONLY | O_NONBLOCK, 0,
+	    0)) < 0)
+		return (errno == ENOENT ? 1 : -1);
+	n = read(fd, blob, sizeof(blob));
+	(void)close(fd);
+	if (n == (ssize_t)(KEYS_BLOB_OVERHEAD + KEYS_PLACE_REC_LEN) &&
+	    keys_blob_open(master, name, blob, (size_t)n, &pt, &ptlen) ==
+	    0 && ptlen == KEYS_PLACE_REC_LEN &&
+	    keys_place_rec_parse(pt, r) == 0)
+		rv = r->kind == KEYS_PLACE_NONE ? 1 : 0;
+	explicit_bzero(blob, sizeof(blob));	/* held the place's keys */
+	if (rv < 0)
+		explicit_bzero(r, sizeof(*r));
+	return (rv);
+}
+
+int
+place_rec_store(int dirfd, const char *name, const uint8_t *master,
+    const struct keys_place_rec *r)
+{
+	uint8_t	 pt[KEYS_PLACE_REC_LEN];
+	uint8_t	 env[KEYS_BLOB_OVERHEAD + KEYS_PLACE_REC_LEN];
+	char	 tmp[KEYS_BLOB_NAME_LEN + sizeof(".new")];
+	size_t	 len = 0;
+	int	 fd = -1, rv = -1;
+
+	if (snprintf(tmp, sizeof(tmp), "%s.new", name) >= (int)sizeof(tmp))
+		return (-1);
+	if (keys_place_rec_build(r, pt) == 0)
+		len = keys_blob_seal(master, name, pt, sizeof(pt), env,
+		    sizeof(env));
+	explicit_bzero(pt, sizeof(pt));
+	if (len != sizeof(env))
+		goto out;
+	(void)unlinkat(dirfd, tmp, 0);
+	if ((fd = openat_beneath(dirfd, tmp, O_WRONLY | O_CREAT | O_EXCL,
+	    0600, 0)) < 0 || write(fd, env, len) != (ssize_t)len ||
+	    fsync(fd) != 0)
+		goto out;
+	if (close(fd) != 0) {
+		fd = -1;
+		goto out;
+	}
+	fd = -1;
+	if (renameat(dirfd, tmp, dirfd, name) != 0 || fsync(dirfd) != 0)
+		goto out;
+	rv = 0;
+out:
+	if (fd >= 0)
+		(void)close(fd);
+	if (rv != 0)
+		(void)unlinkat(dirfd, tmp, 0);
+	explicit_bzero(env, sizeof(env));
+	return (rv);
+}
+
+int
+place_rec_move(int storefd, const char *name, const uint8_t *master,
+    int dirfd, const uint8_t *tt_master)
+{
+	struct keys_place_rec	r;
+	int			rc;
+
+	if (faccessat(storefd, name, F_OK, AT_SYMLINK_NOFOLLOW) != 0)
+		return (1);
+	/* Written before a cut that left the old one: it goes now. */
+	if (faccessat(dirfd, PLACE_REC, F_OK, AT_SYMLINK_NOFOLLOW) == 0)
+		rc = 0;
+	else if ((rc = place_rec_load(storefd, name, master, &r)) >= 0)
+		rc = place_rec_store(dirfd, PLACE_REC, tt_master, &r);
+	explicit_bzero(&r, sizeof(r));
+	if (rc != 0 || unlinkat(storefd, name, 0) != 0 || fsync(storefd) != 0)
+		return (-1);
+	return (0);
+}
+
+int
+place_sess_path(const char *path, const char *sess, char *out, size_t len)
+{
+	size_t	n = strlen(path);
+
+	while (n > 0 && path[n - 1] == '/')
+		n--;
+	if (!session_name_valid(sess) || snprintf(out, len, "%.*s%s%s",
+	    (int)n, path, n > 0 ? "/" : "", sess) >= (int)len)
+		return (-1);
+	return (0);
 }

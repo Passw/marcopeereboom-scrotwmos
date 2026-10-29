@@ -174,12 +174,12 @@ fi
 if [ -n "${READ_HOME:-}" ]; then
 	cryptsetup open --readonly --type luks2 --volume-key-file "$W/home.key" \
 	    "$W/swm/images/$HOME_IMG" "$HMAP"
-	# The home's points, the monitor's (doc/design-timemachine.md): a
-	# line each, newest first, "<hour> <name>"; each opened under the
+	# The session's points, in its directory tt/<hex> (doc/design-libtt.md):
+	# a line each, newest first, "<hour> <path>"; each opened under the
 	# home key as the home is, read-only, its log not replayed: the
 	# newest listed (point.ls), and each one's travel.log, the time
 	# travel leg's file, kept as travel.<hour> ("none" when it has none).
-	"$TOOL" -p "$W/esp" "$USER_" "$W/swm/images" "$HOME_IMG" \
+	"$TOOL" -p "$W/esp" "$USER_" "$W/swm/images" "$_s" \
 	    > "$OUTDIR/points.list"
 	_first=1
 	while read -r _hour _pt; do

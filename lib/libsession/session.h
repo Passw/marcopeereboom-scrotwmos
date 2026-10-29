@@ -361,8 +361,10 @@ session_store_path_valid(const char *store, const char *path)
  * is the oldest modify time of the store and its files (a .part passed
  * by), as points_oldest reads it at boot: a write just now, an update's
  * or a rescue's, moved the store's own to now, and the points before it
- * would leave every lister.  Regular files alone, never through a link.
- * 0, or -1 when any was not stamped.
+ * would leave every lister.  Regular files, and time travel's directory
+ * (POINTS_STORE_DIR), each session's directory in it and their files;
+ * no other directory, never through a link.  0, or -1 when any was not
+ * stamped.
  */
 int	session_store_stamp(int dirfd);
 /*

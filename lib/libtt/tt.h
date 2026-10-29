@@ -42,24 +42,40 @@ struct tt_host {
 	/* The store's one time: 0 and *t once taken; the stamp put back. */
 	int			(*store_one)(void *, time_t *t);
 	void			(*store_put)(void *);
-	/* The world's keys (monitor_keys.h). */
+	/*
+	 * The world's keys (monitor_keys.h); a record is a session's, dfd
+	 * its directory, dir its name in the store's tt/.
+	 */
 	int			(*keys_ready)(void *);
-	int			(*point_name)(void *, const char *label,
-				    const char *hour, char *out);
-	int			(*anchor_name)(void *, const char *label,
-				    char *out);
-	int			(*record)(void *, int sfd,
+	int			(*record)(void *, int dfd, const char *dir,
 				    struct keys_place_rec *);
-	int			(*record_put)(void *, int sfd,
+	int			(*record_put)(void *, int dfd, const char *dir,
 				    const struct keys_place_rec *);
-	int			(*record_reseal)(void *, int sfd);
+	int			(*record_reseal)(void *, int dfd,
+				    const char *dir);
 	struct keys_place_rec	*(*record_scratch)(void *);
+	/*
+	 * Session's directory name in the store's tt/ (keys_tt_dir, under
+	 * the world's master: libtt never holds it), into out
+	 * (KEYS_TT_DIR_LEN hex and a NUL).  0, or -1.
+	 */
+	int			(*dir)(void *, const char *session, char *out);
+	/*
+	 * What the host's store held of label's home before it had a
+	 * directory, moved into dfd, named dir: at its add, before libtt
+	 * reads it.  0, or -1 (libtt goes on: what moved is there).
+	 */
+	int			(*adopt)(void *, int dfd, const char *dir,
+				    const char *label);
 	int			(*home_key)(void *, uint8_t *, size_t);
 	int			(*screen_hash)(void *, uint8_t *, size_t);
 	int			(*screen_check)(void *, const char *pass,
 				    int *throttled);
-	/* Pinned session i's home label, mapped or not: "" none, NULL past. */
-	const char		*(*label)(void *, size_t i);
+	/*
+	 * Pinned session i's home label, mapped or not, its name in
+	 * *session: "" none, NULL past the last.
+	 */
+	const char		*(*label)(void *, size_t i, const char **session);
 	/*
 	 * The backup VM: its network for a place of kind (TM_NET_*), *busy
 	 * while its last port is held, *wait while the path is not ready;

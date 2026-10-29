@@ -294,10 +294,10 @@ void	tm_round_end(struct tm_round *r, int mode, const struct place_out *o,
 int	tm_uevent(const char *buf, size_t n, dev_t place);
 
 /*
- * What a power cut or a killed job left in the store, unlinked: a
- * point's .part, and <anchor>.new (a whole home's clone the anchor's move
- * had not renamed).  How many.
+ * What a power cut or a killed job left in a session's directory,
+ * unlinked: a point's .part, and POINTS_ANCHOR ".new" (a whole home's
+ * clone the anchor's move had not renamed).  How many.
  */
-int	tm_parts_sweep(int store_fd);
+int	tm_parts_sweep(int dir_fd);
 
 #endif /* _MON_TM_H_ */
