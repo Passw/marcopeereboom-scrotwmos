@@ -372,6 +372,17 @@ int	keys_data_key(const uint8_t master[KEYS_MASTER_LEN], const char *id,
 	    uint8_t key_out[KEYS_DATA_KEY_LEN]);
 
 /*
+ * A session's time travel master (doc/design-libtt.md): its record is
+ * sealed under it, so a record moved into another session's directory,
+ * or another world's, does not open.  dir is the session's directory
+ * name in the store's tt/, non-empty, at most KEYS_DATA_ID_MAX; the
+ * label is its own, so it never aliases a data key of the same name.
+ * 0, or -1.
+ */
+int	keys_tt_master(const uint8_t master[KEYS_MASTER_LEN], const char *dir,
+	    uint8_t out[KEYS_MASTER_LEN]);
+
+/*
  * Screen-unlock verifier (M7 Design A).  keys_screen_hash computes a 32-byte
  * SALTED BCRYPT password hash the compositor stores so its lock screen can
  * check a re-typed password WITHOUT keys.wrap and WITHOUT an ESP mount.  The

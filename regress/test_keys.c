@@ -514,6 +514,45 @@ test_data_key(void)
 }
 
 /*
+ * keys_tt_master: a session's time travel master, pinned by a known
+ * answer as the data key is; its own per directory and per world, and
+ * never a data key of the same name.
+ */
+static void
+test_tt_master(void)
+{
+	static const uint8_t	kat[KEYS_MASTER_LEN] = {
+		    0x8d,0x94,0x18,0x85,0x4c,0x38,0xa5,0xce,
+		    0x2b,0x88,0x7f,0xb7,0xaf,0xca,0x69,0x3c,
+		    0x15,0xa9,0x7b,0x6c,0x4c,0x25,0x4d,0xd2,
+		    0xfa,0x8d,0x98,0xbd,0x56,0x16,0x2b,0x03
+	};
+	static const char	dir[] = "marco.0123456789abcdef0123456789abcdef";
+	uint8_t			m1[KEYS_MASTER_LEN], m2[KEYS_MASTER_LEN];
+	uint8_t			a[KEYS_MASTER_LEN], b[KEYS_MASTER_LEN];
+	uint8_t			dk[KEYS_DATA_KEY_LEN];
+	char			longid[KEYS_DATA_ID_MAX + 2];
+
+	memset(m1, 0x11, sizeof(m1));
+	memset(m2, 0x22, sizeof(m2));
+	check(keys_tt_master(m1, dir, a) == 0 && eq(a, kat, sizeof(a)),
+	    "tt_master: matches the known-answer vector");
+	check(keys_tt_master(m1, "marco.0123456789abcdef0123456789abcdee",
+	    b) == 0 && !eq(a, b, sizeof(a)),
+	    "tt_master: another session's directory differs");
+	check(keys_tt_master(m2, dir, b) == 0 && !eq(a, b, sizeof(a)),
+	    "tt_master: another world's master differs");
+	check(keys_data_key(m1, dir, dk) == 0 && !eq(a, dk, sizeof(a)),
+	    "tt_master: not the data key of the same name");
+	memset(longid, 'x', KEYS_DATA_ID_MAX + 1);
+	longid[KEYS_DATA_ID_MAX + 1] = '\0';
+	check(keys_tt_master(m1, "", a) == -1 &&
+	    keys_tt_master(m1, NULL, a) == -1 &&
+	    keys_tt_master(m1, longid, a) == -1,
+	    "tt_master: an empty, NULL or over-long directory refused");
+}
+
+/*
  * keys_screen_hash / keys_screen_verify (M7 Design A screen unlock): the hash
  * must accept the right password, reject a wrong one, differ per-master and
  * per-password, and never alias the data_key (domain separation).
@@ -2028,6 +2067,7 @@ main(void)
 	test_signify();
 	test_image_version();
 	test_data_key();
+	test_tt_master();
 	/* M7 Design A: screen-unlock hash + stub->dom0 handoff codec */
 	test_screen_hash();
 	test_handoff();

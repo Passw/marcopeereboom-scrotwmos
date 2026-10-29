@@ -91,6 +91,8 @@ _Static_assert(sizeof(blob_name_label) <= NAME_LABEL_MAX &&
     "every name label fits keys_blob_name's buffer");
 static const char blob_key_label[] = "swmstub-blob-key";
 static const char data_key_label[] = "swm-data-key";
+static const char tt_master_label[] = "swm-tt-master";
+#define KEYS_DERIVE_LABEL_MAX	16	/* the longest label above, NUL out */
 static const char screen_salt_label[] = "swm-screen-salt";
 
 #define KEYS_CRED_MAX	1024	/* username + NUL + password, bounded */
@@ -428,26 +430,30 @@ keys_blob_key(const uint8_t master[KEYS_MASTER_LEN], const char *filename,
 	return (0);
 }
 
-int
-keys_data_key(const uint8_t master[KEYS_MASTER_LEN], const char *id,
-    uint8_t key_out[KEYS_DATA_KEY_LEN])
+/*
+ * SHA-512(master || label || le64(idlen) || id), the first outlen bytes:
+ * keys_data_key's and keys_tt_master's, each under its own label.
+ */
+static int
+keys_derive(const uint8_t master[KEYS_MASTER_LEN], const char *label,
+    size_t llen, const char *id, uint8_t *key_out, size_t outlen)
 {
-	uint8_t	buf[KEYS_MASTER_LEN + sizeof(data_key_label) + 8 +
+	uint8_t	buf[KEYS_MASTER_LEN + KEYS_DERIVE_LABEL_MAX + 8 +
 		    KEYS_DATA_ID_MAX];
 	uint8_t	dg[KEYS_HASH_LEN];
-	size_t	llen = sizeof(data_key_label) - 1;
 	size_t	idlen;
 	size_t	n = 0;
 
 	/*
-	 * key = SHA-512(master || label || le64(idlen) || id) -- the FULL 64-byte
-	 * digest, so it is strong enough as a raw aes-256-xts key (plain dm-crypt)
-	 * or a LUKS key-file (see keys.h).  Mirrors keys_blob_key's framing (the
-	 * le64 length pins the boundary so no two ids can share an input) but has
-	 * no salt: this key is stable for the image's life and is high-entropy key
-	 * material, not a password.  The label differs from blob_name/blob_key so
-	 * the three master-derived values never alias.  A NULL/empty id is a caller
-	 * bug (a session with no name) and refused, not turned into a valid key.
+	 * key = SHA-512(master || label || le64(idlen) || id).  A data key is
+	 * the FULL 64-byte digest, so it is strong enough as a raw aes-256-xts
+	 * key (plain dm-crypt) or a LUKS key-file (see keys.h).  Mirrors
+	 * keys_blob_key's framing (the le64 length pins the boundary so no two
+	 * ids can share an input) but has no salt: this key is stable for the
+	 * image's life and is high-entropy key material, not a password.  The
+	 * labels differ from blob_name/blob_key's and from each other, so no
+	 * two master-derived values alias.  A NULL/empty id is a caller bug (a
+	 * session with no name) and refused, not turned into a valid key.
 	 */
 	if (id == NULL)
 		return (-1);
@@ -459,21 +465,38 @@ keys_data_key(const uint8_t master[KEYS_MASTER_LEN], const char *id,
 	 * change to KEYS_DATA_ID_MAX vs the buffer cannot silently overrun.
 	 */
 	if (idlen == 0 || idlen > KEYS_DATA_ID_MAX ||
+	    llen > KEYS_DERIVE_LABEL_MAX || outlen > sizeof(dg) ||
 	    KEYS_MASTER_LEN + llen + 8 + idlen > sizeof(buf))
 		return (-1);
 	memcpy(buf + n, master, KEYS_MASTER_LEN);
 	n += KEYS_MASTER_LEN;
-	memcpy(buf + n, data_key_label, llen);
+	memcpy(buf + n, label, llen);
 	n += llen;
 	store_le64(buf + n, (uint64_t)idlen);
 	n += 8;
 	memcpy(buf + n, id, idlen);
 	n += idlen;
 	secret_hash(dg, buf, n);
-	memcpy(key_out, dg, KEYS_DATA_KEY_LEN);
+	memcpy(key_out, dg, outlen);
 	explicit_bzero(buf, sizeof(buf));	/* held the master */
 	explicit_bzero(dg, sizeof(dg));		/* held the derived key */
 	return (0);
+}
+
+int
+keys_data_key(const uint8_t master[KEYS_MASTER_LEN], const char *id,
+    uint8_t key_out[KEYS_DATA_KEY_LEN])
+{
+	return (keys_derive(master, data_key_label, sizeof(data_key_label) - 1,
+	    id, key_out, KEYS_DATA_KEY_LEN));
+}
+
+int
+keys_tt_master(const uint8_t master[KEYS_MASTER_LEN], const char *dir,
+    uint8_t out[KEYS_MASTER_LEN])
+{
+	return (keys_derive(master, tt_master_label, sizeof(tt_master_label) -
+	    1, dir, out, KEYS_MASTER_LEN));
 }
 
 int
