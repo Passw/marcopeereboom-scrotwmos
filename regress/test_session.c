@@ -3841,6 +3841,20 @@ test_template(void)
 	    strstr(errbuf, "unsupported") != NULL,
 	    "template: an unsupported class value is refused");
 
+	/* session_gpu: a VM's ask for the held GPU; nothing else's. */
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_CONTAINER;
+	cfg.gpu_use = SESSION_GPU_GRAPHICS;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "session_gpu is only for a vm") != NULL,
+	    "session_gpu: refused on a container");
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_VM;
+	cfg.gpu_use = SESSION_GPU_GRAPHICS + 1;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "unsupported session_gpu") != NULL,
+	    "session_gpu: a value past graphics (compute) refused");
+
 	default_config(&cfg);
 	cfg.kind = SESSION_KIND_VM;
 	cfg.resume = 1;			/* resume, but no template class */
@@ -3864,8 +3878,11 @@ test_template(void)
 	cfg.sclass = SESSION_CLASS_TEMPLATE;
 	cfg.disk_path = path;
 	cfg.resume = 0;
+	cfg.gpu_use = SESSION_GPU_GRAPHICS;
 	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == 0,
-	    "template: a vm with an image validates");
+	    "template: a vm with an image validates, session_gpu graphics "
+	    "too");
+	cfg.gpu_use = SESSION_GPU_NONE;
 
 	/* The lock reopens disk_fd, so open the image as the VMM would. */
 	ASSERT((cfg.disk_fd = open(path, O_RDWR | O_CLOEXEC)) >= 0,

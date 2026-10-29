@@ -6602,7 +6602,8 @@ monitor_vm_gpu_kills(void)
 
 /*
  * A VM's GPU device: the tree asked for its path and the path its VMM is
- * given (-G), into cfg.  No VM config carries a held GPU's name.  Its
+ * given (-G), into cfg.  A held GPU goes only to a VM whose session_gpu
+ * asks for it (SESSION_GPU_GRAPHICS), never to the next VM to start.  Its
  * image has native-context Mesa when the tree's signed index says so
  * and the monitor holds the overlay to it (session_nctx_open): only a VM
  * on the tree's guest-std, never one on a kernel of its own; else, with
@@ -6633,7 +6634,9 @@ monitor_vm_gpu(struct session_config *cfg, char *line, size_t len,
 	*gfxvm = 0;
 	*fallback = "none";
 	why[0] = '\0';
-	monitor_vm_whole(cfg, &pick, given);
+	*given = -1;
+	if (cfg->gpu_use == SESSION_GPU_GRAPHICS)
+		monitor_vm_whole(cfg, &pick, given);
 	if (cfg->kernel_path == NULL) {
 		if (session_launcher_tree(root, sizeof(root), NULL, line,
 		    len) != 0)

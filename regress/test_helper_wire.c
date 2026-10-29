@@ -204,6 +204,7 @@ test_full_config(void)
 	in.kind = SESSION_KIND_VM;
 	in.sclass = SESSION_CLASS_TEMPLATE;
 	in.resume = 1;
+	in.gpu_use = SESSION_GPU_GRAPHICS;
 	in.vm_ram = 3ULL << 30;
 	in.vm_vcpus = 6;
 
@@ -253,6 +254,7 @@ test_full_config(void)
 	ASSERT(out.kind == SESSION_KIND_VM, "kind");
 	ASSERT(out.sclass == SESSION_CLASS_TEMPLATE, "sclass");
 	ASSERT(out.resume == 1, "resume");
+	ASSERT(out.gpu_use == SESSION_GPU_GRAPHICS, "gpu_use");
 	ASSERT(out.vm_ram == (3ULL << 30), "vm_ram");
 	ASSERT(out.vm_vcpus == 6, "vm_vcpus");
 

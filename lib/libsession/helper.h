@@ -151,6 +151,7 @@ struct helper_req {
 	uint32_t	kind;		/* SESSION_KIND_* */
 	uint32_t	sclass;		/* SESSION_CLASS_* */
 	uint32_t	resume;		/* clear a crash-dirty template */
+	uint32_t	gpu_use;	/* SESSION_GPU_* */
 	uint64_t	vm_ram;		/* guest RAM bytes; 0 = VMM default */
 	uint32_t	vm_vcpus;	/* guest vcpus; 0 = session_vm_vcpus */
 	uint32_t	mount_flags[SESSION_MOUNTS_MAX];

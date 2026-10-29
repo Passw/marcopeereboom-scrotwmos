@@ -1633,8 +1633,8 @@ test_f9(void)
 	h->first = 0;
 	h->hand = GPU_HAND_READY;
 	gpu_hand_status_line(h, b, sizeof(b));
-	check(strcmp(b, "ready") == 0 && gpu_status_check(&st) == 0,
-	    "\"ready\"");
+	check(strcmp(b, "ready for a VM with session_gpu = graphics") == 0 &&
+	    gpu_status_check(&st) == 0, "\"ready\": for a VM that asks");
 	h->hand = GPU_HAND_IN_USE;
 	(void)strlcpy(h->user, "work", sizeof(h->user));
 	gpu_hand_status_line(h, b, sizeof(b));

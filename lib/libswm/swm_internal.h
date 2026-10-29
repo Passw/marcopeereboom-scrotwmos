@@ -345,6 +345,13 @@ struct swm_color {
 #define SWM_SESSION_CLASS_NONE		0
 #define SWM_SESSION_CLASS_TEMPLATE	1
 
+/*
+ * What a VM takes a held GPU for, session_gpu (match SESSION_GPU_* in
+ * session.h): none, or its desktop drawn on it.  Compute is refused.
+ */
+#define SWM_SESSION_GPU_NONE		0
+#define SWM_SESSION_GPU_GRAPHICS	1
+
 /* What a session reaches, session_net (match SESSION_REACH_* in session.h). */
 #define SWM_SESSION_NET_NONE		1
 #define SWM_SESSION_NET_GUEST		2
@@ -400,6 +407,7 @@ struct swm_session {
 	int			 share;		/* bind the shared dir at /share */
 	int			 sclass;	/* SWM_SESSION_CLASS_* */
 	int			 resume;	/* clear a crash-dirty template */
+	int			 gpu;		/* SWM_SESSION_GPU_* */
 	char			*rootfs;
 	char			*image;		/* encrypted session image */
 	char			*home;		/* the world's home image */
@@ -454,6 +462,7 @@ enum {
 	SWM_S_SESSION_SHARE,
 	SWM_S_SESSION_CLASS,
 	SWM_S_SESSION_RESUME,
+	SWM_S_SESSION_GPU,
 	SWM_S_SESSION_RAM,
 	SWM_S_SESSION_VCPUS
 };

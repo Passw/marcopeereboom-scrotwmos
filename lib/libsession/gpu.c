@@ -1685,7 +1685,8 @@ hand_words(const struct hand_w *h, char *buf, size_t len)
 {
 	switch (h->hand) {
 	case GPU_HAND_READY:
-		(void)strlcpy(buf, "ready", len);
+		(void)strlcpy(buf, "ready for a VM with session_gpu = graphics",
+		    len);
 		return;
 	case GPU_HAND_IN_USE:
 		(void)snprintf(buf, len, "in use by %s", h->user);

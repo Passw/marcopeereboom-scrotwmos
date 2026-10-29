@@ -1880,6 +1880,7 @@ struct config_option configopt[] = {
 	{ "session_default",			setconfsessiondefault,	0 },
 	{ "session_disk",			setconfsession,		SWM_S_SESSION_DISK },
 	{ "session_env",			setconfsession,		SWM_S_SESSION_ENV },
+	{ "session_gpu",			setconfsession,		SWM_S_SESSION_GPU },
 	{ "session_image",			setconfsession,		SWM_S_SESSION_IMAGE },
 	{ "session_home",			setconfsession,		SWM_S_SESSION_HOME },
 	{ "session_initrd",			setconfsession,		SWM_S_SESSION_INITRD },

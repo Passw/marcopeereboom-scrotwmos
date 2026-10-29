@@ -3425,6 +3425,8 @@ session_bus_launch(struct swm_session *ss)
 	else
 		bs->cfg.sclass = SESSION_CLASS_NONE;
 	bs->cfg.resume = ss->resume;
+	bs->cfg.gpu_use = ss->gpu == SWM_SESSION_GPU_GRAPHICS ?
+	    SESSION_GPU_GRAPHICS : SESSION_GPU_NONE;
 	/*
 	 * Translate the reach explicitly.  SWM_SESSION_NET_* and
 	 * SESSION_REACH_* agree numerically today, but so did the mount
@@ -3885,6 +3887,12 @@ session_bus_launch_configured(void)
 			if (ss->vm_ram != 0 && ss->isolation != SWM_SESSION_VM)
 				warnx("session %s: session_ram has no effect on "
 				    "a non-vm session", ss->name);
+			if (ss->gpu != SWM_SESSION_GPU_NONE &&
+			    ss->isolation != SWM_SESSION_VM) {
+				warnx("session %s: session_gpu has no effect "
+				    "on a non-vm session", ss->name);
+				ss->gpu = SWM_SESSION_GPU_NONE;
+			}
 			if (ss->vm_vcpus != 0 &&
 			    ss->isolation != SWM_SESSION_VM) {
 				warnx("session %s: session_vcpus has no effect "

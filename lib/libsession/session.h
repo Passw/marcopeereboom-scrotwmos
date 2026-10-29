@@ -189,6 +189,10 @@ session_reach_net(int reach)
 #define SESSION_CLASS_NONE	0
 #define SESSION_CLASS_TEMPLATE	1
 
+/* What a VM takes a held GPU for (session_gpu): none, or its desktop. */
+#define SESSION_GPU_NONE	0
+#define SESSION_GPU_GRAPHICS	1
+
 /* Mount flags.  0 is invalid (catches uninitialized). */
 #define SESSION_MOUNT_RW	1
 #define SESSION_MOUNT_RO	2
@@ -655,6 +659,7 @@ struct session_config {
 	int			 kind;		/* SESSION_KIND_* */
 	int			 sclass;	/* SESSION_CLASS_* */
 	int			 resume;	/* clear a crash-dirty template */
+	int			 gpu_use;	/* SESSION_GPU_* */
 	/*
 	 * A rescue world's session (privsep.h privsep_rescue).  NOT a wire
 	 * field: the monitor sets it, never the compositor.  The launcher
