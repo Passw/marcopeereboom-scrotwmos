@@ -5448,6 +5448,52 @@ wlr_mods_to_swm(uint32_t wlr_mods)
 	return (m);
 }
 
+/*
+ * A password's character, as US:
+ * the stub reads the world's password through the firmware, which keys
+ * it as US, so the lock and F11 read it so too, whatever layout the
+ * desktop has.  The image's US keymap (keymap-us.xkb), loaded once, under
+ * the keyboard's real modifiers (Shift, Lock, Mod1..Mod5: the eight every
+ * keymap numbers alike), group 0.  With no such file (a host build), the
+ * keyboard's own keymap.
+ */
+static int
+password_utf8(struct wlr_keyboard *kb, uint32_t keycode, char *buf,
+    size_t len)
+{
+	static struct xkb_state	*us;
+	static bool		 tried;
+	struct xkb_context	*xc;
+	struct xkb_keymap	*km = NULL;
+	FILE			*kf;
+
+	if (!tried) {
+		tried = true;
+		if ((kf = fopen("/etc/scrotwmos/keymap-us.xkb", "r")) != NULL &&
+		    (xc = xkb_context_new(XKB_CONTEXT_NO_FLAGS)) != NULL) {
+			km = xkb_keymap_new_from_file(xc, kf,
+			    XKB_KEYMAP_FORMAT_TEXT_V1,
+			    XKB_KEYMAP_COMPILE_NO_FLAGS);
+			xkb_context_unref(xc);
+		}
+		if (kf != NULL)
+			(void)fclose(kf);
+		if (km != NULL) {
+			us = xkb_state_new(km);
+			xkb_keymap_unref(km);
+		}
+		if (kf != NULL && us == NULL)
+			warnx("keymap-us.xkb failed to load: passwords as typed");
+	}
+	if (us == NULL)
+		return (xkb_state_key_get_utf8(kb->xkb_state, keycode, buf,
+		    len));
+	xkb_state_update_mask(us, kb->modifiers.depressed & 0xff,
+	    kb->modifiers.latched & 0xff, kb->modifiers.locked & 0xff,
+	    0, 0, 0);
+	return (xkb_state_key_get_utf8(us, keycode, buf, len));
+}
+
 static void
 keyboard_handle_key(struct wl_listener *listener, void *data)
 {
@@ -5603,9 +5649,8 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 			int	n;
 
 			/* F11's password: the composed text, as the lock's. */
-			n = xkb_state_key_get_utf8(kb->xkb_state,
-			    event->keycode + EVDEV_XKB_OFFSET, utf8,
-			    sizeof(utf8));
+			n = password_utf8(kb, event->keycode +
+			    EVDEV_XKB_OFFSET, utf8, sizeof(utf8));
 			if (n < 0 || (size_t)n >= sizeof(utf8))
 				n = 0;	/* non-printable / oversized */
 			panel_key(xkb_state_key_get_one_sym(kb->xkb_state,
@@ -5635,9 +5680,8 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 				key_set_pressed(wlkb, event->keycode, true);
 				sym = xkb_state_key_get_one_sym(kb->xkb_state,
 				    event->keycode + EVDEV_XKB_OFFSET);
-				n = xkb_state_key_get_utf8(kb->xkb_state,
-				    event->keycode + EVDEV_XKB_OFFSET,
-				    utf8, sizeof(utf8));
+				n = password_utf8(kb, event->keycode +
+				    EVDEV_XKB_OFFSET, utf8, sizeof(utf8));
 				if (n < 0 || (size_t)n >= sizeof(utf8))
 					n = 0;	/* non-printable / oversized */
 				dom0_lock_handle_key(sym, utf8, (size_t)n);

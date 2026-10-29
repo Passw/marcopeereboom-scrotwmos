@@ -2137,6 +2137,7 @@ $(KOUT)/dom0root.done: $(PKG_STAMP) $(KOUT)/mkkeymap $(KOUT)/keymap-layout \
 	install -d $$r/etc/scrotwmos && \
 	$(KOUT)/mkkeymap $$(cat $(KOUT)/keymap-layout) > \
 	    $$r/etc/scrotwmos/keymap.xkb && \
+	$(KOUT)/mkkeymap us > $$r/etc/scrotwmos/keymap-us.xkb && \
 	install -m 0644 /dev/null $$r/etc/resolv.conf && \
 	printf 'root:x:0:0:root:/root:/bin/false\n_swm:x:989:989:scrotwm compositor:/home/_swm:/bin/false\n' > $$r/etc/passwd && \
 	printf 'root:x:0:\n_swm:x:989:\nkvm:x:990:\n_gpu:x:988:_swm\n' > $$r/etc/group && \
