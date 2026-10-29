@@ -5990,7 +5990,7 @@ session_one_slot(char *espdev, const char *efi)
  * ESP espdev mounted by the command at efi, the store store): vm1
  * removed, vm2's network nat, ab's network (host, off the menu beside the
  * switch, asked again), language and process limit -- in both
- * slots, every other line kept, the boot fields as they were, vm1's
+ * slots, vm2's held GPU too; every other line kept, the boot fields as they were, vm1's
  * images gone and vm2's kept; nothing asked to change, nothing written.
  */
 static void
@@ -6025,8 +6025,8 @@ session_change(char *espdev, const char *efi, const char *store,
 		    b0[s]) == 0;
 	rc = session_run("lss0", "done\n", sv);
 	ok = ok && rc == 0 && logged("lss0", "nothing changed");
-	rc = session_run("lss", "vm1\nyes\nvm2\nno\nguest\nab\nhost\n"
-	    "none\nen_US.UTF-8\n16384\ndone\n", sv);
+	rc = session_run("lss", "vm1\nyes\nvm2\nno\nguest\ngraphics\nab\n"
+	    "host\nnone\nen_US.UTF-8\n16384\ndone\n", sv);
 	ok = ok && rc == 0 && logged("lss", "session: written") &&
 	    logged("lss", "please answer one of: guest/lan/full/none");
 	for (s = 0; ok && s < 2; s++) {
@@ -6040,7 +6040,9 @@ session_change(char *espdev, const char *efi, const char *store,
 		    NULL && strstr(c1[s], "session_env[ab]\t= TERM=foot\n") !=
 		    NULL && strstr(c1[s], "session_pids_max[ab]\t= 16384\n") !=
 		    NULL && strstr(c1[s], "session_image[vm2]") != NULL &&
-		    strstr(c1[s], "workspace_session[10]\t= vm2\n") != NULL;
+		    strstr(c1[s], "workspace_session[10]\t= vm2\n") != NULL &&
+		    strstr(c1[s], "session_gpu[vm2]\t= graphics\n") != NULL &&
+		    strstr(c1[s], "session_gpu[ab]") == NULL;
 		(void)snprintf(p, sizeof(p), "%s/%s", store, lab[s][0]);
 		ok = ok && lstat(p, &sb) != 0 && errno == ENOENT;
 		(void)snprintf(p, sizeof(p), "%s/%s", store, lab[s][1]);
@@ -6610,22 +6612,6 @@ main(int argc, char **argv)
 	b.disk = FAKE_DISK;
 	b.disk_bytes = 64 * GIB;
 	b.ram_bytes = 4 * GIB;
-
-	/* A key no release reads goes with its lines, and nothing else. */
-	TEST("a retired key's lines are dropped from a slot's config");
-	{
-		char	*c;
-
-		c = upgrade_conf_retire(strdup("modkey\t\t= Mod4\n"
-		    "session_gpu[ab]\t= 0\nsession_gpus[ab]\t= 1\n"
-		    "session_gpu\t= 1\nsession_net[ab]\t= guest"));
-		if (c != NULL && strcmp(c, "modkey\t\t= Mod4\n"
-		    "session_gpus[ab]\t= 1\nsession_net[ab]\t= guest") == 0)
-			PASS();
-		else
-			FAILM(c != NULL ? c : "no memory");
-		free(c);
-	}
 
 	/* ---- the release directory ---- */
 	TEST("the release directory is read");

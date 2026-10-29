@@ -2047,46 +2047,6 @@ conf_edit(char *conf, const char *key, const char *sel, const char *pre,
 	return (out);
 }
 
-/*
- * Keys a release no longer reads, with their lines: a slot's config
- * that still has one fails to load, so every command that writes a
- * config drops them.  session_gpu: every container has the display GPU.
- */
-static const char *const conf_retired[] = { "session_gpu" };
-
-char *
-upgrade_conf_retire(char *conf)
-{
-	char	*out = NULL, *l, *nl;
-	size_t	 olen = 0, i, k;
-	FILE	*f;
-	int	 drop;
-
-	if ((f = open_memstream(&out, &olen)) == NULL) {
-		free(conf);
-		return (NULL);
-	}
-	for (l = conf; *l != '\0'; l = nl) {
-		nl = l + strcspn(l, "\n");
-		if (*nl == '\n')
-			nl++;
-		for (i = drop = 0; !drop && i < sizeof(conf_retired) /
-		    sizeof(conf_retired[0]); i++) {
-			k = strlen(conf_retired[i]);
-			drop = strncmp(l, conf_retired[i], k) == 0 &&
-			    strchr("[ \t=", l[k]) != NULL;
-		}
-		if (!drop)
-			fwrite(l, 1, (size_t)(nl - l), f);
-	}
-	free(conf);
-	if (fclose(f) != 0) {
-		free(out);
-		return (NULL);
-	}
-	return (out);
-}
-
 /* key[sel]'s value whose start is pre, past pre, into buf; def if none. */
 static const char *
 conf_get(const char *conf, const char *key, const char *sel, const char *pre,
@@ -2131,7 +2091,9 @@ static const char *const	sess_key[][3] = {
 	{ "world_pids_max", "session_pids_max", "" },
 };
 
-/* Session s's fields asked, and set in both slots' conf.  -1 on memory. */
+static const char *const	held_gpu[] = { "none", "graphics", NULL };
+
+/* Session s's fields asked, a VM's held GPU too, set in both slots' conf. */
 static int
 sess_ask(char *conf[UPGRADE_SLOTS], const char *s, int vm)
 {
@@ -2161,6 +2123,21 @@ sess_ask(char *conf[UPGRADE_SLOTS], const char *s, int vm)
 			}
 		free(v);
 	}
+	if (!vm)
+		return (0);
+	cur = conf_get(conf[UPGRADE_A], "session_gpu", s, "", "none", buf,
+	    sizeof(buf));
+	printf("graphics: the box's held GPU, given whole to this VM for its "
+	    "desktop, one VM a boot; none: never.\n");
+	if ((v = ask_choice("Held GPU", held_gpu, cur)) == NULL)
+		return (-1);
+	for (t = 0; t < UPGRADE_SLOTS; t++)
+		if (conf[t] != NULL && (conf[t] = conf_edit(conf[t],
+		    "session_gpu", s, "", v)) == NULL) {
+			free(v);
+			return (-1);
+		}
+	free(v);
 	return (0);
 }
 
@@ -2493,11 +2470,9 @@ session_on(int espfd, void *arg)
 	    cfg, c) != 0)
 		goto out;
 	/* A one-slot world's slot B is none: its conf NULL, skipped. */
-	/* Retired keys dropped: a change, written even if nothing else is. */
 	for (s = 0; s < in->nslot; s++)
 		if ((conf[s] = strndup((const char *)c[s].f[KEYS_CONFIG_CONF],
-		    c[s].len[KEYS_CONFIG_CONF])) == NULL ||
-		    (conf[s] = upgrade_conf_retire(conf[s])) == NULL)
+		    c[s].len[KEYS_CONFIG_CONF])) == NULL)
 			goto out;
 	/* As many credentials as the world has slots: no half changed. */
 	if ((y = strstr(conf[UPGRADE_A], "# world_slots\t\t= ")) == NULL ?

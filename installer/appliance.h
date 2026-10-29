@@ -318,8 +318,6 @@ struct upgrade_passwd_in {
 	struct timespec	 stamp;		/* provision_now's: whole, even */
 };
 int	upgrade_passwd(int espfd, const struct upgrade_passwd_in *in);
-/* conf less the lines of keys no release reads (freed; NULL: no memory). */
-char	*upgrade_conf_retire(char *conf);
 /* `swmtool passwd ...': a world password changed, run in rescue. */
 int	cmd_passwd(int argc, char **argv);
 /* swmtool firmware: the machine's firmware scanned, or a world refreshed. */
