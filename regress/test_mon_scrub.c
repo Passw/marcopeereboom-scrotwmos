@@ -1565,6 +1565,24 @@ test_pick(void)
 	box.g[0].boot_fails = 1U << GPU_GATE_HELD;
 	check(mon_scrub_pick(&box) == -1, "failed for the boot: never "
 	    "taken");
+
+	/* Who a reset may hold: GPU_STATUS reads no config of them. */
+	box_of(&box, fn, 3);
+	mon_scrub_init(&s, &fk_ops, sysr, devr);
+	box.g[0].hand = GPU_HAND_HELD;
+	box.g[1].hand = GPU_HAND_CHECK;
+	box.g[2].hand = GPU_HAND_READY;
+	check(mon_scrub_resetting(&s, &box) == 0, "no child, no guest: "
+	    "none a reset may hold");
+	s.child = 77;
+	s.o = &box.g[1];
+	box.g[2].hand = GPU_HAND_IN_USE;
+	check(mon_scrub_resetting(&s, &box) == 0x6, "the child's GPU, and "
+	    "one a guest has");
+	s.child = -1;
+	box.g[2].hand = GPU_HAND_ENDED;
+	check(mon_scrub_resetting(&s, &box) == 0x4, "its child reaped: not "
+	    "held; one a guest just left: held");
 	(void)nftw(root, rm_one, 16, FTW_DEPTH | FTW_PHYS);
 	root[0] = '\0';
 }
@@ -1709,6 +1727,20 @@ test_f9(void)
 	    NULL && strcmp(gpu_approve_words(99), "not approved: no answer") ==
 	    0, "F9 asks only for a GPU held for its ROM (none after a guest); "
 	    "each answer in words");
+	check(gpu_approve_wait(&st, b, sizeof(b)) == -1 && b[0] == '\0',
+	    "none waits: no approve line");
+	h->hand = GPU_HAND_HELD;
+	h->hand_why = GPU_HELD_NO_RECORD;
+	check(gpu_approve_wait(&st, b, sizeof(b)) == 0 && strcmp(b,
+	    "0000:01:00.0 waits: its ROM is not recorded.  Enter, then y, "
+	    "approves it") == 0, "one waits: F9's line says which, why, and "
+	    "the keys");
+	h->hand_why = GPU_HELD_ROM_CHANGED;
+	check(gpu_approve_wait(&st, b, sizeof(b)) == 0 &&
+	    strstr(b, "its ROM changed.") != NULL, "a changed ROM: said");
+	h->hand_why = GPU_HELD_ROM_CHANGED_VM;
+	check(gpu_approve_wait(&st, b, sizeof(b)) == -1,
+	    "changed after a guest: power off first, no approve line");
 	memset(h->user, 0, sizeof(h->user));
 	h->hand = 0;
 	h->hand_why = h->hand_check = 0;

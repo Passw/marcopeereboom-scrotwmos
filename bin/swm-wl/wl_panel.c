@@ -2925,6 +2925,14 @@ f9_gpu_sample(void)
 		f9_gpu_add("  %-8s none (no display GPU)", "gpus");
 	else
 		f9_gpu_add("  %-8s %s", "gpus", w);
+	/* The approval asked, its answer, or a GPU that waits for one. */
+	if (ok && f9_ask[0] != '\0')
+		f9_gpu_add("  %-8s %s: approve its ROM as it reads now?  y "
+		    "approves, any other key does not", "approve", f9_ask);
+	else if (f9_answer[0] != '\0')
+		f9_gpu_add("  %-8s %s", "approve", f9_answer);
+	else if (ok && gpu_approve_wait(sp, w, sizeof(w)) >= 0)
+		f9_gpu_add("  %-8s %s", "approve", w);
 	for (i = 0; ok && i < sp->n; i++)
 		if (sp->g[i].where == GPU_DISPLAY)
 			f9_gpu_preempt(sp->g[i].addr);
@@ -2939,12 +2947,6 @@ f9_gpu_sample(void)
 	    gpu_hang_line(&sp->hangs, k, hw, sizeof(hw)); k++)
 		(void)snprintf(f9g[f9g_n++], F9_GPU_COLS, "  %-8s %s",
 		    k == 0 ? "hangs" : "", hw);
-	/* The approval asked, or its answer. */
-	if (ok && f9_ask[0] != '\0')
-		f9_gpu_add("  %-8s %s: approve its ROM as it reads now?  y "
-		    "approves, any other key does not", "approve", f9_ask);
-	else if (f9_answer[0] != '\0')
-		f9_gpu_add("  %-8s %s", "approve", f9_answer);
 	if (said != f9g_n) {
 		warnx("panel 9: gpu part %d lines", f9g_n);
 		said = f9g_n;
@@ -3281,8 +3283,8 @@ f9_line(char *raw, size_t len, int idx)
 static bool
 f9_approve_key(xkb_keysym_t sym, bool real)
 {
-	uint32_t	i;
-	int		rc;
+	char		w[96];
+	int		i, rc;
 
 	if (f9_ask[0] != '\0') {
 		if (sym == XKB_KEY_y && real && panel_real && panel_drawn) {
@@ -3305,9 +3307,7 @@ f9_approve_key(xkb_keysym_t sym, bool real)
 		return (true);
 	}
 	f9_answer[0] = '\0';
-	for (i = 0; i < f9_gs.n && !gpu_approvable(&f9_gs.g[i]); i++)
-		;
-	if (i == f9_gs.n)
+	if ((i = gpu_approve_wait(&f9_gs, w, sizeof(w))) < 0)
 		(void)strlcpy(f9_answer, "no GPU waits to be approved",
 		    sizeof(f9_answer));
 	else

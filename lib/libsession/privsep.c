@@ -4703,7 +4703,8 @@ handle_gpu_status(int ctl_fd)
 	struct helper_resp		resp;
 
 	gpu_status_pack(&gpu_box, &s);
-	gpu_status_ats("/sys", &s);
+	gpu_status_ats("/sys", &gpu_box, mon_scrub_resetting(&monitor_scrub,
+	    &gpu_box), &s);
 	/* This boot's hangs, and the shared paths' state, the trip first. */
 	s.hangs = monitor_hang_book;
 	if (monitor_hang_trip.tripped)

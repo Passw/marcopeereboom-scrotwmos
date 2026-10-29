@@ -288,9 +288,12 @@ void	gpu_status_pack(const struct gpu_box *box,
  * Each GPU's own ATS in s, read from its config space under sysroot
  * (/sys) at the request: the capability, and whether the kernel
  * enabled it.  The monitor's, as root: past 64 bytes, config space is
- * root's.
+ * root's.  GPU g with bit g of keep set may be in a reset, which holds
+ * a config read till the device is ready (seconds): it is not read, and
+ * its last reading in box stays.
  */
-void	gpu_status_ats(const char *sysroot, struct helper_gpu_status *s);
+void	gpu_status_ats(const char *sysroot, struct gpu_box *box,
+	    uint32_t keep, struct helper_gpu_status *s);
 /*
  * Whether s, as read off the wire, is a reply the compositor takes:
  * every code in range, every row in the table and in its path's slot,
@@ -321,6 +324,13 @@ void	gpu_hand_status_line(const struct helper_gpu *h, char *buf,
  * changed ROM, or a record that does not open.  1 or 0.
  */
 int	gpu_approvable(const struct helper_gpu *h);
+/*
+ * The first GPU in s that waits to be approved, and F9's line of it in
+ * buf: its address, why it waits, and the keys.  Its index, or -1 and
+ * buf "".
+ */
+int	gpu_approve_wait(const struct helper_gpu_status *s, char *buf,
+	    size_t len);
 /* GPU_APPROVE's answer (helper.h HELPER_APPROVE_*) in F9's words. */
 const char	*gpu_approve_words(uint32_t code);
 
@@ -406,6 +416,7 @@ struct gpu_one {
 	uint8_t			 alone;		/* the probe: alone on its bus */
 	uint32_t		 end_alert;	/* raised after the hold */
 	char			 user[GPU_ROM_SESSION];	/* given to, last */
+	uint8_t			 ats;	/* GPU_CFG_*, GPU_STATUS's */
 };
 
 /* The box's GPUs. */

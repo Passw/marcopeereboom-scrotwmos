@@ -16,11 +16,15 @@
 
 /*
  * test_gpu_cfg: the gate's config-space reader (gpu_cfg_bridge) on fake
- * config files, and check 8's command line word.  Built with UBSan
- * trapping, so a read past the reader's buffer stops the test.
+ * config files, and check 8's command line word; GPU_STATUS's ATS, a GPU
+ * a reset may hold not read.  Built with UBSan trapping, so a read past
+ * the reader's buffer stops the test.
  */
 
 #include "lib/libsession/gpu.h"
+#include "lib/libsession/helper.h"
+
+#include <sys/stat.h>
 
 #include <fcntl.h>
 #include <stdint.h>
@@ -245,6 +249,62 @@ cmdline_legs(void)
 	check(gpu_cmdline_noats(NULL) == 0, "no command line");
 }
 
+/*
+ * GPU_STATUS's ATS (gpu_status_ats) under a fake sysroot: read at each
+ * request; a GPU a reset may hold not read at all, its last reading
+ * kept (a read of a GPU in its reset can hold swm-wl for seconds).
+ */
+static void
+status_legs(void)
+{
+	static struct gpu_box		box;
+	static struct helper_gpu_status	s;
+	static const char		*sub[] = { "bus", "bus/pci",
+					    "bus/pci/devices",
+					    "bus/pci/devices/0000:01:00.0" };
+	char				path[128];
+	size_t				i;
+	int				fd;
+
+	for (i = 0; i < sizeof(sub) / sizeof(sub[0]); i++) {
+		(void)snprintf(path, sizeof(path), "%s/%s", dir, sub[i]);
+		(void)mkdir(path, 0700);
+	}
+	(void)snprintf(path, sizeof(path), "%s/%s/config", dir, sub[3]);
+	cfg_new(0);
+	put32(0x100, 0x000f | 1U << 16);
+	put16(0x106, 0x8000);
+	if ((fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600)) < 0 ||
+	    write(fd, cfg, sizeof(cfg)) != (ssize_t)sizeof(cfg) ||
+	    close(fd) != 0)
+		check(0, "the fake config written");
+	box.ng = 1;
+	box.g[0].ats = GPU_CFG_BAD;
+	s.n = 1;
+	(void)strlcpy(s.g[0].addr, "0000:01:00.0", sizeof(s.g[0].addr));
+	gpu_status_ats(dir, &box, 0, &s);
+	check(s.g[0].ats == (HELPER_ATS_CAP | HELPER_ATS_ON),
+	    "GPU_STATUS: ATS read, capable and on");
+	cfg_new(0);
+	if ((fd = open(path, O_WRONLY | O_TRUNC)) < 0 ||
+	    write(fd, cfg, sizeof(cfg)) != (ssize_t)sizeof(cfg) ||
+	    close(fd) != 0)
+		check(0, "the fake config written again, no ATS");
+	preads = 0;
+	s.g[0].ats = 0;
+	gpu_status_ats(dir, &box, 1u << 0, &s);
+	check(preads == 0 && s.g[0].ats == (HELPER_ATS_CAP | HELPER_ATS_ON),
+	    "a GPU a reset may hold: its config not read, its last ATS");
+	gpu_status_ats(dir, &box, 0, &s);
+	check(preads > 0 && s.g[0].ats == 0,
+	    "out of the reset: read again, its ATS as it is now");
+	(void)unlink(path);
+	for (i = sizeof(sub) / sizeof(sub[0]); i > 0; i--) {
+		(void)snprintf(path, sizeof(path), "%s/%s", dir, sub[i - 1]);
+		(void)rmdir(path);
+	}
+}
+
 int
 main(void)
 {
@@ -259,6 +319,7 @@ main(void)
 	printf("the gate's config reader and check 8's word:\n");
 	reader_legs();
 	cmdline_legs();
+	status_legs();
 	(void)snprintf(path, sizeof(path), "%s/config", dir);
 	(void)unlink(path);
 	(void)snprintf(path, sizeof(path), "%s/cmdline", dir);

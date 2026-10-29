@@ -160,6 +160,14 @@ int	mon_scrub_cycles(const struct gpu_box *, size_t g);
 int	mon_scrub_pick(const struct gpu_box *);
 
 /*
+ * The box's GPUs a reset may hold, bit g each: the one a take, probe or
+ * hold child works on, and each a guest has or just left (its VMM's
+ * close resets it).  A config read of one waits for the reset's end.
+ */
+uint32_t	mon_scrub_resetting(const struct mon_scrub *,
+		    const struct gpu_box *);
+
+/*
  * GPU g's hand-off from the box: its card's functions as held, its
  * group, its reset.  0, or -1 (too many functions, no
  * group).

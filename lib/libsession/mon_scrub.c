@@ -1236,6 +1236,20 @@ mon_scrub_reaped(struct mon_scrub *s, pid_t pid, int status)
 	return (0);
 }
 
+uint32_t
+mon_scrub_resetting(const struct mon_scrub *s, const struct gpu_box *box)
+{
+	uint32_t	m = 0;
+	size_t		g;
+
+	for (g = 0; g < box->ng && g < 32; g++)
+		if ((s->child != -1 && s->o == &box->g[g]) ||
+		    box->g[g].hand == GPU_HAND_IN_USE ||
+		    box->g[g].hand == GPU_HAND_ENDED)
+			m |= 1u << g;
+	return (m);
+}
+
 int
 mon_scrub_ch(const struct mon_scrub *s)
 {

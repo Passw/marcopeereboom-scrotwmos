@@ -502,6 +502,7 @@ gpu_box_keep(const char *sysroot, struct gpu_box *box, size_t i)
 	g->fi = i;
 	g->first = GPU_GATE_NOT_RUN;
 	g->ready[0] = g->ready[1] = -1;
+	g->ats = GPU_CFG_BAD;
 	if (snprintf(dir, sizeof(dir), "%s/bus/pci/devices/%s", sysroot,
 	    box->fn[i].addr) < (int)sizeof(dir) &&
 	    sys_line(dir, "removable", v, sizeof(v)) == 0 &&
@@ -1591,16 +1592,20 @@ gpu_status_pack(const struct gpu_box *box, struct helper_gpu_status *s)
 }
 
 void
-gpu_status_ats(const char *sysroot, struct helper_gpu_status *s)
+gpu_status_ats(const char *sysroot, struct gpu_box *box, uint32_t keep,
+    struct helper_gpu_status *s)
 {
 	char		path[PATH_MAX];
 	uint32_t	i;
 	uint8_t		c;
 
-	for (i = 0; i < s->n && i < HELPER_GPUS; i++) {
-		if (snprintf(path, sizeof(path), "%s/bus/pci/devices/%s/config",
-		    sysroot, s->g[i].addr) >= (int)sizeof(path) ||
-		    ((c = gpu_cfg_bridge(path, NULL)) & GPU_CFG_BAD)) {
+	for (i = 0; i < s->n && i < HELPER_GPUS && i < box->ng; i++) {
+		if (!(keep & (1u << i)))
+			box->g[i].ats = snprintf(path, sizeof(path),
+			    "%s/bus/pci/devices/%s/config", sysroot,
+			    s->g[i].addr) >= (int)sizeof(path) ? GPU_CFG_BAD :
+			    gpu_cfg_bridge(path, NULL);
+		if ((c = box->g[i].ats) & GPU_CFG_BAD) {
 			s->g[i].ats = HELPER_ATS_UNREAD;
 			continue;
 		}
@@ -1724,6 +1729,27 @@ gpu_approvable(const struct helper_gpu *h)
 	    (h->hand_why == GPU_HELD_NO_RECORD ||
 	    h->hand_why == GPU_HELD_ROM_CHANGED ||
 	    h->hand_why == GPU_HELD_RECORD_BAD));
+}
+
+int
+gpu_approve_wait(const struct helper_gpu_status *s, char *buf, size_t len)
+{
+	static const char *const	why[] = {
+		[GPU_HELD_NO_RECORD] = "its ROM is not recorded",
+		[GPU_HELD_ROM_CHANGED] = "its ROM changed",
+		[GPU_HELD_RECORD_BAD] = "its record does not open",
+	};
+	uint32_t	i;
+
+	buf[0] = '\0';
+	for (i = 0; i < s->n && i < HELPER_GPUS; i++)
+		if (gpu_approvable(&s->g[i])) {
+			(void)snprintf(buf, len, "%s waits: %s.  Enter, then "
+			    "y, approves it", s->g[i].addr,
+			    why[s->g[i].hand_why]);
+			return ((int)i);
+		}
+	return (-1);
 }
 
 const char *
