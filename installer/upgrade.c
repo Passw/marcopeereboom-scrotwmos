@@ -3903,7 +3903,7 @@ close_part(const char *top, int k)
 	struct stat	 sb, ds, ts;
 	char		 d[PATH_MAX], s[PATH_MAX];
 	ssize_t		 n = -1;
-	int		 fd;
+	int		 fd, here, seen;
 
 	memset(&dc, 0, sizeof(dc));
 	dc.img_fd = dc.loop_fd = -1;
@@ -3913,12 +3913,20 @@ close_part(const char *top, int k)
 		(void)rmdir(d);
 		return (0);
 	}
-	/* Open's own: a block node, mounted here or not at all. */
+	/*
+	 * Open's own: a block node, mounted here or not at all.  A file
+	 * system shut down (an I/O error, a crash's) answers stat with EIO,
+	 * and only a mount there does: mounted here, so unmounted.
+	 */
 	(void)snprintf(s, sizeof(s), "/sys/dev/block/%u:%u/dm/name",
 	    major(sb.st_rdev), minor(sb.st_rdev));
-	if (S_ISBLK(sb.st_mode) && stat(top, &ts) == 0 && stat(d, &ds) == 0 &&
-	    (ds.st_dev == sb.st_rdev || ds.st_dev == ts.st_dev) &&
-	    (fd = open(s, O_RDONLY | O_CLOEXEC)) >= 0) {
+	if ((seen = stat(d, &ds) == 0))
+		here = ds.st_dev == sb.st_rdev;
+	else
+		here = errno == EIO;
+	if (S_ISBLK(sb.st_mode) && stat(top, &ts) == 0 && (here || (seen &&
+	    ds.st_dev == ts.st_dev)) && (fd = open(s, O_RDONLY |
+	    O_CLOEXEC)) >= 0) {
 		n = read(fd, dc.name, sizeof(dc.name) - 1);
 		(void)close(fd);
 	}
@@ -3929,7 +3937,7 @@ close_part(const char *top, int k)
 		(void)unlink(dc.node);
 		return (1);
 	}
-	if ((ds.st_dev == sb.st_rdev && umount2(d, UMOUNT_NOFOLLOW) != 0) ||
+	if ((here && umount2(d, UMOUNT_NOFOLLOW) != 0) ||
 	    dmcrypt_close(&dc) != 0 || rmdir(d) != 0) {
 		warn("close: the %s: in use", add_part[k]);
 		return (1);
