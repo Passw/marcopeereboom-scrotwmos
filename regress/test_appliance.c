@@ -3423,16 +3423,20 @@ static const char *const	open_leg[OPEN_LEGS] = {
 };
 
 /*
- * swmtool open --point at hour h (NULL: none) of user, its output to
- * dir/<log>; its exit status.
+ * swmtool open --point at hour h (NULL: swmtool points) of user, its
+ * credential (user, pass) written to pf first, as open_run's; its output
+ * to dir/<log>; its exit status.
  */
 static int
 point_run(const char *log, const char *espdev, const char *pf,
-    const char *h, const char *user, int rw)
+    const char *h, const char *user, const char *pass, int rw)
 {
-	char	*av[12];
+	char	 line[128], *av[12];
 	int	 n = 0;
 
+	/* Its own credential, as open_run's: a close before wrote none. */
+	(void)snprintf(line, sizeof(line), "%s %s\n", user, pass);
+	puts_to(pf, line, 0600);
 	av[n++] = swmtool;
 	av[n++] = h != NULL ? w_open : w_points;
 	if (rw)
@@ -3513,9 +3517,11 @@ point_legs(const char *espdev, const char *store, const char *pf,
 	    O_CREAT | O_CLOEXEC, 0644)) >= 0 && close(fd) == 0 &&
 	    open_run("lp1", espdev, pf, "close", users[0], "", 0) == 0;
 	(void)snprintf(want, sizeof(want), "%s  ", h);
-	ok = ok && point_run("lp2", espdev, pf, NULL, users[0], 0) == 0 &&
+	ok = ok && point_run("lp2", espdev, pf, NULL, users[0], passes[0],
+	    0) == 0 &&
 	    logged("lp2", want) && logged("lp2", "the newest is 0 h old");
-	ok = ok && point_run("lp3", espdev, pf, h, users[0], 0) == 0 &&
+	ok = ok && point_run("lp3", espdev, pf, h, users[0], passes[0],
+	    0) == 0 &&
 	    logged("lp3", "its point of") &&
 	    stat("/mnt/marco/point", &sb) == 0 &&
 	    stat("/mnt/marco/home/after-point", &sb) == 0 &&
@@ -3525,9 +3531,10 @@ point_legs(const char *espdev, const char *store, const char *pf,
 	    open_run("lp4", espdev, pf, "close", users[0], "", 0) == 0 &&
 	    stat("/mnt/marco", &sb) != 0 && count_maps() == maps;
 	ok = ok && point_run("lp5", espdev, pf, "20000101T00Z", users[0],
-	    0) == 1 && logged("lp5", "no point at 20000101T00Z") &&
+	    passes[0], 0) == 1 && logged("lp5", "no point at 20000101T00Z") &&
 	    stat("/mnt/marco", &sb) != 0 && count_maps() == maps;
-	ok = ok && point_run("lp6", espdev, pf, "today", users[0], 0) == 2 &&
+	ok = ok && point_run("lp6", espdev, pf, "today", users[0],
+	    passes[0], 0) == 2 &&
 	    logged("lp6", "not an hour");
 	/*
 	 * A point whose log was never replayed: a file written
@@ -3545,7 +3552,8 @@ point_legs(const char *espdev, const char *store, const char *pf,
 		    O_WRONLY | O_CREAT | O_CLOEXEC, 0644)) >= 0 &&
 		    write(fd, "log", 3) == 3 && fsync(fd) == 0 &&
 		    close(fd) == 0 &&
-		    run_log("lpd1", NULL, NULL, (char *[]){ (char *)"xfs_io",
+		    run_log("lpd1", NULL, NULL, (char *[]){
+		    (char *)"/usr/bin/env", (char *)"xfs_io",
 		    (char *)"-x", (char *)"-c", (char *)"shutdown -f",
 		    (char *)"/mnt/marco/home", NULL }) == 0 &&
 		    open_run("lpd2", espdev, pf, "close", users[0], "", 0) == 0;
@@ -3564,10 +3572,12 @@ point_legs(const char *espdev, const char *store, const char *pf,
 				ok = close(out) == 0 && ok;
 		}
 		ok = ok && file_sum(in, pn, &s0) == 0 &&
-		    point_run("lpd3", espdev, pf, h, users[0], 0) == 0 &&
+		    point_run("lpd3", espdev, pf, h, users[0], passes[0],
+		    0) == 0 &&
 		    stat("/mnt/marco/point/in-the-log", &sb) == 0 &&
 		    open_run("lpd4", espdev, pf, "close", users[0], "", 0) ==
-		    0 && file_sum(in, pn, &s1) == 0 && s0 == s1 &&
+		    0 && store_one_time(store) &&
+		    file_sum(in, pn, &s1) == 0 && s0 == s1 &&
 		    count_maps() == maps;
 		if (!ok)
 			printf("    a point's log replayed on a clone: no\n");
@@ -3576,7 +3586,7 @@ point_legs(const char *espdev, const char *store, const char *pf,
 		(void)unlinkat(in, pn, 0);
 		(void)close(in);
 	}
-	return (ok && store_one_time(store) ? 0 : -1);
+	return (ok ? 0 : -1);
 }
 
 /*
@@ -3596,13 +3606,17 @@ place_legs(const char *espdev, const char *pf,
 {
 	char	img[600], proto[600], vlog[600], rec[1200];
 	char	name[KEYS_BLOB_NAME_LEN + 1];
-	char	*mk[] = { (char *)"mkfs.xfs", (char *)"-q", (char *)"-m",
-	    (char *)"reflink=1", (char *)"-p", proto, img, NULL };
+	char	*mk[] = { (char *)"/usr/bin/env", (char *)"mkfs.xfs",
+	    (char *)"-q", (char *)"-m", (char *)"reflink=1", (char *)"-p",
+	    proto, img, NULL };
 	char	*av[16];
 	int	fd, ok;
 
 	if (access("/dev/kvm", R_OK | W_OK) != 0)
 		return (1);
+	/* marco's credential: a close before wrote none. */
+	(void)snprintf(img, sizeof(img), "%s %s\n", users[0], passes[0]);
+	puts_to(pf, img, 0600);
 	at("place.img", img, sizeof(img));
 	at("place.proto", proto, sizeof(proto));
 	at("place.vm", vlog, sizeof(vlog));
@@ -4467,6 +4481,28 @@ store_blobs(const char *store)
 	    KEYS_SHARE_BLOB_LEN + KEYS_BLOB_OVERHEAD));
 }
 
+/*
+ * The worlds' kernel stores in store (keys_blob_name(master,
+ * KEYS_BLOB_KERNELS), as a world's image), m share_legs' six masters,
+ * a world's A and B one: how many are there.  A release with VM kernels
+ * lays one a world; one without, none.
+ */
+static int
+store_kernels(const char *store, uint8_t m[6][KEYS_MASTER_LEN])
+{
+	static const int	w[4] = { 0, 2, 4, 5 };
+	struct stat		sb;
+	char			nm[KEYS_BLOB_NAME_LEN + 1], p[700];
+	int			i, n = 0;
+
+	for (i = 0; i < 4; i++)
+		if (keys_blob_name(m[w[i]], KEYS_BLOB_KERNELS, NULL, nm) == 0 &&
+		    snprintf(p, sizeof(p), "%s/%s", store, nm) > 0 &&
+		    lstat(p, &sb) == 0 && S_ISREG(sb.st_mode))
+			n++;
+	return (n);
+}
+
 /* The place records in store, one a world, all of one size: how many. */
 static int
 store_places(const char *store)
@@ -4576,7 +4612,8 @@ share_legs(void)
 		    memcmp(pt[4], none, sizeof(none)) == 0 &&
 		    memcmp(pt[5], none, sizeof(none)) == 0 &&
 		    store_blobs(p) == 4 && store_places(p) == 4 &&
-		    store_blobs_of(p, KEYS_BLOB_NAME_LEN, -1) == 8;
+		    store_blobs_of(p, KEYS_BLOB_NAME_LEN, -1) == 8 +
+		    store_kernels(p, m);
 		/* ab's blob, read by rescue's master: it does not open. */
 		ok = ok && keys_blob_name(m[2], KEYS_BLOB_SHARE, NULL, name) ==
 		    0 && snprintf(p, sizeof(p), "%s/images/%s", smnt,
