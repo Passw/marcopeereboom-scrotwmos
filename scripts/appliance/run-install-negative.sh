@@ -27,10 +27,12 @@
 #   no-disk     a plan naming a disk the machine does not have
 #               (/dev/nvme1n1): swmtool refuses it;
 # but for one leg, whose target must be written and not boot:
-#   no-repo     a plan whose repo does not answer (the host's discard
-#               port, https://10.0.2.2:9; http is refused up front):
-#               the network and the mirror media-init asks pass, and
-#               the fill fails after the disk was partitioned.  swmtool
+#   no-repo     a plan whose repo has its index and no package: a
+#               server of the leg's own (qemu's guestfwd, a shell per
+#               connection) answers 10.0.2.100's x86_64-repodata with
+#               MIRROR's and anything else 404, so the network and the
+#               mirror media-init asks (the plan's) pass,
+#               and the fill fails after the disk was partitioned.  swmtool
 #               install exits 1, and the ESP has no \EFI\BOOT\BOOTX64.EFI
 #               (the stub is written last).
 # The legs take qemu's user network but no-network's: the installer asks
@@ -41,11 +43,14 @@
 #
 # usage: sh scripts/appliance/run-install-negative.sh [outdir]
 #   env: MEDIA  the media image (default build/install-media.img)
+#        MIRROR the repo no-repo's index is fetched from (default the
+#               plan's, repo-fastly)
 
 set -eu
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 BUILD="${BUILDDIR:-$REPO/build}"
 MEDIA="${MEDIA:-$BUILD/install-media.img}"
+MIRROR="${MIRROR:-https://repo-fastly.voidlinux.org/current}"
 OUTDIR="${1:-$BUILD/install-negative}"
 DISK_GB=8
 OVMF=${OVMF:-/usr/share/qemu/edk2-x86_64-code.fd}
@@ -87,8 +92,24 @@ world[rescue] = rescue
 world_users[rescue] = rescue
 EOF
 sed 's|^disk = .*|disk = /dev/nvme1n1|' "$W/plan" > "$W/plan.nodisk"
-sed 's|^repo = .*|repo = https://10.0.2.2:9/current|' "$W/plan" \
+sed 's|^repo = .*|repo = http://10.0.2.100/current|' "$W/plan" \
     > "$W/plan.norepo"
+# no-repo's server: the index alone, read whole, and 404 for the rest.
+curl -sf -o "$W/x86_64-repodata" "$MIRROR/x86_64-repodata" ||
+    die "no index from $MIRROR"
+cat > "$W/serve" <<EOF
+read -r _m _p _v
+while read -r _h; do
+	[ -n "\$(printf %s "\$_h" | tr -d '\\r')" ] || break
+done
+case \$_p in
+*/x86_64-repodata)
+	printf 'HTTP/1.0 200 OK\\r\\nContent-Length: %s\\r\\n\\r\\n' \\
+	    "\$(stat -c %s "$W/x86_64-repodata")"
+	cat "$W/x86_64-repodata" ;;
+*)	printf 'HTTP/1.0 404 Not Found\\r\\nContent-Length: 0\\r\\n\\r\\n' ;;
+esac
+EOF
 ( umask 077; printf 'marco %s\nmarcob %s\ndecoy %s\nrescue %s\n' \
     banana12 cherry12 decoy123 rescue12 > "$W/pw" )
 
@@ -214,8 +235,9 @@ verdict no-disk \
     "/dev/nvme1n1 is not a whole disk this machine has" \
     "swm-install: INSTALL FAILED: swmtool install exited 3"
 
-echo "run-install-negative[no-repo]: booting (its repo does not answer)"
-boot_leg no-repo "user,id=n0" "$W/plan.norepo" "$W/pw" written
+echo "run-install-negative[no-repo]: booting (its repo has its index alone)"
+boot_leg no-repo "user,id=n0,guestfwd=tcp:10.0.2.100:80-cmd:sh $W/serve" \
+    "$W/plan.norepo" "$W/pw" written
 if [ -z "$_why" ]; then
 	_esp=$(esp_loader "$W/target.img") || _esp=
 	case $_esp in
