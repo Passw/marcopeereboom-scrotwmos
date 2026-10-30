@@ -306,6 +306,12 @@ int	privsep_tm_place(const char *session, uint64_t dev, const char *pass,
 int	privsep_tm_point(const char *session, uint32_t mode, time_t hour,
 	    char *err, size_t errlen);
 /*
+ * TM_SET's LOOK: path's versions in every one of session's points.  0
+ * the child started, its end in TM_STATUS; or -1 with the reason in err.
+ */
+int	privsep_tm_look(const char *session, const char *path, char *err,
+	    size_t errlen);
+/*
  * TM_LIST: a page of path beneath session's open point from row off,
  * into *rows, checked.  0, or -1 with the reason in err.
  */

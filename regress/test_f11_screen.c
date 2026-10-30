@@ -44,6 +44,11 @@
  *            directory, Backspace up, each a new page; Esc to the
  *            points, the point still open; a page past the first asked
  *            for as the cursor reaches it
+ *   versions v on a browse row looks for its versions, "looking" as it
+ *            goes; then each version a row, what came of it said, the
+ *            Timeline; Left and Right one older or newer, that point
+ *            opened; Enter that point's browse at the path's directory;
+ *            Esc the browse in the point now open
  *   session  line 1 names the focused workspace's session; a workspace
  *            with none says so, and nothing else is drawn
  */
@@ -135,6 +140,30 @@ static const char *const	banned[] = { "store", "anchor", "reflink",
 				    "record", "world", "install's default",
 				    "src", "thinned", NULL };
 
+/* Every line's width and words, in state name: false and why on a miss. */
+static bool
+screen_v(const char *name, char *why, size_t len)
+{
+	char	raw[RAW];
+	int	i, b;
+
+	for (i = 0; i < F11_LINES; i++) {
+		line(i, raw, sizeof(raw));
+		if (strlen(raw) > F11_WIDTH) {
+			(void)snprintf(why, len, "%s: line %d is %zu wide: %s",
+			    name, i, strlen(raw), raw);
+			return (false);
+		}
+		for (b = 0; banned[b] != NULL; b++)
+			if (strstr(raw, banned[b]) != NULL) {
+				(void)snprintf(why, len, "%s: line %d says "
+				    "\"%s\": %s", name, i, banned[b], raw);
+				return (false);
+			}
+	}
+	return (true);
+}
+
 /* The whole screen's checks, in state name: false and why on a miss. */
 static bool
 screen(const char *name, char *why, size_t len)
@@ -206,7 +235,7 @@ main(void)
 	/* So the clock's words are the same on every box. */
 	(void)setenv("TZ", "UTC", 1);
 	tzset();
-	tally_plan(12);
+	tally_plan(13);
 
 	/* width, words, rows: every state drawn. */
 	why[0] = '\0';
@@ -480,6 +509,61 @@ main(void)
 	tally_check(ok, "browse: the open's top directory once done, its "
 	    "rows and line 1; Enter in, Backspace up, a page past the first "
 	    "asked for; Esc to the points; an open refused, back, said%s%s",
+	    ok ? "" : ": ", why);
+
+	/* versions: v, the look, the movie. */
+	world(true, 40, true, 0);
+	ok = press(XKB_KEY_Return) == F11_POINT;
+	f11_answer(&f, HELPER_TM_OPEN, 0, "");
+	f.st.open_hour = f.hour;
+	f.st.open = HELPER_TM_OPEN_DONE;
+	memset(&f.rows, 0, sizeof(f.rows));
+	f.rows.count = f.rows.n = 2;
+	(void)snprintf(f.rows.row[0].name, sizeof(f.rows.row[0].name), "Docs");
+	f.rows.row[0].kind = HELPER_TM_KIND_DIR;
+	(void)snprintf(f.rows.row[1].name, sizeof(f.rows.row[1].name),
+	    "plan.txt");
+	f.rows.row[1].kind = HELPER_TM_KIND_FILE;
+	f11_listed(&f, 0, "");
+	ok = ok && keys_say("v versions") && press(XKB_KEY_Down) == F11_DRAW &&
+	    press(XKB_KEY_v) == F11_LOOK && strcmp(f.look_path, "plan.txt") == 0;
+	f11_answer(&f, HELPER_TM_LOOK, 0, "");
+	f.st.look = HELPER_TM_OPEN_RUNNING;
+	f.st.look_done = 12;
+	f.st.look_of = 40;
+	ok = ok && f.level == F11_VERSIONS && any_line("looking: 12 of 40");
+	f.st.look = HELPER_TM_OPEN_DONE;
+	f.st.look_done = 40;
+	f.st.nversions = 3;
+	for (i = 0; i < 3; i++) {
+		f.st.versions[i].hour = f.st.hours[i * 4];
+		f.st.versions[i].kind = HELPER_TM_KIND_FILE;
+		f.st.versions[i].size = 4198;
+		f.st.versions[i].what = HELPER_TM_WHAT_CHANGED;
+	}
+	f.st.versions[2].what = HELPER_TM_WHAT_ADDED;
+	f.st.open_hour = f.st.versions[0].hour;
+	f11_sampled(&f);
+	ok = ok && screen_v("versions", why, sizeof(why)) &&
+	    any_line("versions of plan.txt") && any_line("Version   1 of 3") &&
+	    any_line("/points/open/plan.txt") && any_line("[*]") &&
+	    any_line("added") && keys_say("Left older");
+	ok = ok && press(XKB_KEY_Right) == F11_NONE &&
+	    f.sel == 0;
+	ok = ok && press(XKB_KEY_Left) == F11_POINT && f.ask == HELPER_TM_OPEN &&
+	    f.hour == (time_t)f.st.versions[1].hour && f.sel == 1;
+	f11_answer(&f, HELPER_TM_OPEN, 0, "");
+	ok = ok && f.level == F11_VERSIONS && any_line("Version   2 of 3");
+	f.st.open_hour = f.st.versions[1].hour;
+	ok = ok && press(XKB_KEY_Return) == F11_PAGE &&
+	    f.level == F11_BROWSE && f.path[0] == '\0';
+	f11_answer(&f, HELPER_TM_LOOK, 0, "");
+	f11_sampled(&f);
+	ok = ok && f.level == F11_VERSIONS && f11_back(&f) &&
+	    f.level == F11_BROWSE && f.hour == (time_t)f.st.open_hour;
+	tally_check(ok, "versions: v looks, \"looking\" as it goes; each "
+	    "version a row, its what, the Timeline; Left opens the one older, "
+	    "Enter browses the point open, Esc to the browse%s%s",
 	    ok ? "" : ": ", why);
 
 	/* session: line 1 names it; none, said, and nothing else. */

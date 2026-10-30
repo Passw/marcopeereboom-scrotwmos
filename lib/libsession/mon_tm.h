@@ -28,10 +28,12 @@
 
 #include <sys/types.h>
 
+#include <limits.h>
 #include <stdint.h>
 #include <time.h>
 
 #include "lib/libkeys/keys.h"
+#include "lib/libsession/helper.h"		/* helper_tm_version */
 #include "lib/libsession/mon_place.h"
 #include "lib/libsession/mon_points.h"
 
@@ -299,5 +301,61 @@ int	tm_uevent(const char *buf, size_t n, dev_t place);
  * clone the anchor's move had not renamed).  How many.
  */
 int	tm_parts_sweep(int dir_fd);
+
+/*
+ * A path's versions (doc/design-timemachine.md, "A file's versions"):
+ * the look child records each of a home's points, newest first, and the
+ * monitor makes the versions of them.  A file's version is its size and
+ * its modify and change times (ns): every write moves the change time
+ * and no call sets it, so equal times are the same bytes and no file is
+ * read.  A directory's is a digest of its rows; its names added, gone
+ * and changed come from two points' rows side by side.
+ */
+struct tm_look_row {
+	char		name[NAME_MAX + 1];
+	uint32_t	kind;		/* HELPER_TM_KIND_* */
+	uint64_t	size;
+	int64_t		mtime, ctime;	/* ns */
+};
+struct tm_look_rec {
+	uint32_t	idx;		/* the point's, newest 0 */
+	uint32_t	kind;		/* HELPER_TM_KIND_*, 0 not there */
+	uint64_t	size;
+	int64_t		mtime, ctime;	/* ns */
+	uint8_t		digest[KEYS_CHUNK_HASH_LEN];	/* a directory's */
+	/* A directory's names: the point before this one's against it. */
+	uint32_t	added, gone, changed;
+	uint32_t	code;		/* 0; 1 the point did not open */
+};
+struct tm_look {
+	uint32_t			done, of;
+	time_t				hours[POINTS_MAX];	/* looked at */
+	struct tm_look_rec		last;
+	uint32_t			n;
+	struct helper_tm_version	v[POINTS_MAX];
+};
+/* Rows by name, for qsort. */
+int	tm_look_row_cmp(const void *a, const void *b);
+/*
+ * rec's directory digest of its rows b (nb, by name), and, with a the
+ * newer point's rows (NULL: none), the names a added, lost and changed
+ * against b.
+ */
+void	tm_look_dir(const struct tm_look_row *a, size_t na,
+	    const struct tm_look_row *b, size_t nb, struct tm_look_rec *rec);
+/* Two points' records one version of the path: 1, else 0. */
+int	tm_look_same(const struct tm_look_rec *a, const struct tm_look_rec *b);
+/*
+ * A point's record into lk: one not the same as the last point's is a
+ * new version, and says what the version before it was against it
+ * (added, gone, changed, a directory's names).  A point that did not
+ * open is passed over.
+ */
+void	tm_look_take(struct tm_look *lk, const struct tm_look_rec *rec);
+/*
+ * The look's end: a path not in the oldest points has no version there,
+ * and the oldest version there in the oldest point says so.
+ */
+void	tm_look_end(struct tm_look *lk);
 
 #endif /* _MON_TM_H_ */

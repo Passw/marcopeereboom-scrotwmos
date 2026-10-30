@@ -136,7 +136,7 @@ void		 tt_status(struct tt *, const char *session,
 int		 tt_list(struct tt *, const char *session, const char *path,
 		    uint32_t off, struct helper_tm_rows *, const char **why);
 int		 tt_set(struct tt *, const char *session, uint32_t mode,
-		    uint32_t count, uint64_t dev, time_t hour, char *pass,
-		    const char **why);
+		    uint32_t count, uint64_t dev, time_t hour, const char *path,
+		    char *pass, const char **why);
 
 #endif /* LIBTT_TT_H */

@@ -792,6 +792,123 @@ sweep_tests(void)
 	(void)rmdir(d);
 }
 
+/* A record of point idx: kind k, a file's size and times t, or a digest. */
+static struct tm_look_rec
+look_rec(uint32_t idx, uint32_t k, int64_t t, uint8_t dg)
+{
+	struct tm_look_rec	r;
+
+	memset(&r, 0, sizeof(r));
+	r.idx = idx;
+	r.kind = k;
+	r.size = k == HELPER_TM_KIND_FILE ? (uint64_t)t : 0;
+	r.mtime = r.ctime = t;
+	memset(r.digest, dg, sizeof(r.digest));
+	return (r);
+}
+
+/*
+ * A path's versions (tm_look_*): only the points where it changed, each
+ * saying what it was against the one before; a gone span its own
+ * version; a path not in the oldest points has none there, and the one
+ * in the oldest point says so; a point that did not open passed over; a
+ * directory's names added, gone and changed, and its digest moved by a
+ * row's change time alone.
+ */
+static void
+look_tests(void)
+{
+	static struct tm_look	lk;
+	struct tm_look_rec	r;
+	struct tm_look_row	a[3], b[3];
+	uint32_t		i;
+	/* Points 0..7, newest first: the file's state at each. */
+	static const struct {
+		uint32_t	kind;
+		int64_t		t;
+		uint32_t	code;
+	} pts[] = {
+		{ HELPER_TM_KIND_FILE, 30, 0 },	/* 0: v0, changed */
+		{ HELPER_TM_KIND_FILE, 20, 0 },	/* 1: v1, added */
+		{ HELPER_TM_KIND_FILE, 20, 1 },	/* 2: did not open */
+		{ 0, 0, 0 },			/* 3: v2, gone */
+		{ HELPER_TM_KIND_FILE, 10, 0 },	/* 4: v3, added */
+		{ HELPER_TM_KIND_FILE, 10, 0 },	/* 5: v3 still */
+		{ 0, 0, 0 },			/* 6: not there */
+		{ 0, 0, 0 },			/* 7: not there */
+	};
+
+	memset(&lk, 0, sizeof(lk));
+	lk.of = 8;
+	for (i = 0; i < 8; i++)
+		lk.hours[i] = (time_t)(1000 - i);
+	for (i = 0; i < 8; i++) {
+		r = look_rec(i, pts[i].kind, pts[i].t, 0);
+		r.code = pts[i].code;
+		tm_look_take(&lk, &r);
+	}
+	tm_look_end(&lk);
+	check(lk.done == 8 && lk.n == 4 && lk.v[0].hour == 1000 &&
+	    lk.v[1].hour == 999 && lk.v[2].hour == 997 &&
+	    lk.v[3].hour == 996, "look: a version only where the file "
+	    "changed, a point not opened passed over, the same points one");
+	check(lk.v[0].what == HELPER_TM_WHAT_CHANGED &&
+	    lk.v[1].what == HELPER_TM_WHAT_ADDED &&
+	    lk.v[2].kind == 0 && lk.v[2].what == HELPER_TM_WHAT_GONE &&
+	    lk.v[3].what == HELPER_TM_WHAT_ADDED && lk.v[1].size == 20,
+	    "look: changed, added after a gone span, the gone span, added "
+	    "after the oldest points that had none, each said");
+	memset(&lk, 0, sizeof(lk));
+	lk.of = 2;
+	r = look_rec(0, HELPER_TM_KIND_FILE, 5, 0);
+	tm_look_take(&lk, &r);
+	r = look_rec(1, HELPER_TM_KIND_FILE, 5, 0);
+	tm_look_take(&lk, &r);
+	tm_look_end(&lk);
+	check(lk.n == 1 && lk.v[0].what == HELPER_TM_WHAT_OLDEST,
+	    "look: one version, in the oldest point, says so");
+	memset(&lk, 0, sizeof(lk));
+	lk.of = 2;
+	r = look_rec(0, 0, 0, 0);
+	tm_look_take(&lk, &r);
+	r = look_rec(1, 0, 0, 0);
+	tm_look_take(&lk, &r);
+	tm_look_end(&lk);
+	check(lk.n == 0, "look: a path in no point has no version");
+
+	/* A directory: its names, and its digest. */
+	memset(a, 0, sizeof(a));
+	memset(b, 0, sizeof(b));
+	(void)snprintf(a[0].name, sizeof(a[0].name), "keep");
+	(void)snprintf(a[1].name, sizeof(a[1].name), "new");
+	(void)snprintf(a[2].name, sizeof(a[2].name), "x");
+	(void)snprintf(b[0].name, sizeof(b[0].name), "keep");
+	(void)snprintf(b[1].name, sizeof(b[1].name), "old");
+	(void)snprintf(b[2].name, sizeof(b[2].name), "x");
+	a[2].ctime = 2;
+	qsort(a, 3, sizeof(a[0]), tm_look_row_cmp);
+	qsort(b, 3, sizeof(b[0]), tm_look_row_cmp);
+	r = look_rec(1, HELPER_TM_KIND_DIR, 0, 0);
+	tm_look_dir(a, 3, b, 3, &r);
+	check(r.added == 1 && r.gone == 1 && r.changed == 1,
+	    "look: a directory's names added, gone and changed against the "
+	    "point before");
+	{
+		struct tm_look_rec	r2 = r;
+
+		tm_look_dir(NULL, 0, a, 3, &r2);
+		check(!tm_look_same(&r, &r2) && r2.added == 1,
+		    "look: a directory's digest moves with its rows");
+		b[2].ctime = 2;
+		(void)snprintf(b[1].name, sizeof(b[1].name), "new");
+		qsort(b, 3, sizeof(b[0]), tm_look_row_cmp);
+		r = look_rec(1, HELPER_TM_KIND_DIR, 0, 0);
+		tm_look_dir(NULL, 0, b, 3, &r);
+		check(tm_look_same(&r, &r2), "look: the same rows, the same "
+		    "digest, one version");
+	}
+}
+
 int
 main(void)
 {
@@ -810,6 +927,7 @@ main(void)
 	by_tests();
 	net_tests();
 	sweep_tests();
+	look_tests();
 	printf("--- %d/%d passed ---\n", tests - failures, tests);
 	return (failures > 0 ? 1 : 0);
 }

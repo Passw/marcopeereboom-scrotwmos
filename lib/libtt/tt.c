@@ -107,6 +107,12 @@ struct tt_opened {
 	char		why[96];
 };
 
+/* A home's look for a path's versions: its state, its words, its versions. */
+struct tt_look {
+	uint32_t	state;		/* HELPER_TM_OPEN_* */
+	char		why[96];
+	struct tm_look	m;
+};
 /*
  * The homes the host mapped, by its slot: each one's session, label,
  * device, its directory in the store's tt/ (its name and its fd: every
@@ -131,6 +137,7 @@ struct tt_home {
 	struct tt_switch	tm;
 	struct tt_home_place	place;
 	struct tt_opened	open;
+	struct tt_look		look;
 };
 
 /*
@@ -252,9 +259,10 @@ struct tt_opener {
 	int		reaped;
 	int		killed;
 	uint64_t	by_ms;
-	uint32_t	mode;		/* HELPER_TM_OPEN, _CLOSE */
+	uint32_t	mode;		/* HELPER_TM_OPEN, _CLOSE, _LOOK */
 	time_t		hour;
 };
+#define MONITOR_LOOK_MS		60000	/* a point's, in a look */
 struct tt_open_out {
 	int		code;		/* 0 done */
 	char		name[128];	/* mapped: "" none */
@@ -2131,6 +2139,13 @@ tt_status(struct tt *t, const char *session, struct helper_tm_status *o)
 		o->open_hour = (int64_t)ms->open.hour;
 		o->open = ms->open.state;
 		(void)strlcpy(o->open_why, ms->open.why, sizeof(o->open_why));
+		o->look = ms->look.state;
+		o->look_done = ms->look.m.done;
+		o->look_of = ms->look.m.of;
+		(void)strlcpy(o->look_why, ms->look.why, sizeof(o->look_why));
+		o->nversions = ms->look.m.n;
+		memcpy(o->versions, ms->look.m.v, ms->look.m.n *
+		    sizeof(o->versions[0]));
 	}
 }
 
@@ -2356,22 +2371,6 @@ monitor_open_finish(struct tt *t)
 	    sizeof(h->open.why));
 }
 
-/* The open child's turn: reaped, finished; past its time, killed.  1 runs. */
-static int
-monitor_open_tick(struct tt *t)
-{
-	struct tt_opener	*op = &t->opener;
-
-	if (op->pid == -1)
-		return (0);
-	if (op->reaped)
-		monitor_open_finish(t);
-	else if (!op->killed && tt_now_ms(t) >= op->by_ms) {
-		(void)kill(op->pid, SIGKILL);
-		op->killed = 1;
-	}
-	return (op->pid != -1);
-}
 
 /*
  * A path beneath /points/open as F11 sends one: relative, no empty
@@ -2576,6 +2575,275 @@ tt_list(struct tt *t, const char *session, const char *path, uint32_t off,
 		return (-1);
 	}
 	return (0);
+}
+
+static uint32_t
+tt_kind(mode_t m)
+{
+	return (S_ISDIR(m) ? HELPER_TM_KIND_DIR : S_ISREG(m) ?
+	    HELPER_TM_KIND_FILE : S_ISLNK(m) ? HELPER_TM_KIND_LINK :
+	    HELPER_TM_KIND_OTHER);
+}
+
+static int64_t
+tt_ns(const struct timespec *ts)
+{
+	return ((int64_t)ts->tv_sec * 1000000000 + ts->tv_nsec);
+}
+
+/*
+ * The directory dfd's rows by name (lstat: a link is a link), a list the
+ * caller frees, its count in *n; dfd is closed.  NULL on no memory.
+ */
+static struct tm_look_row *
+tt_look_rows(int dfd, size_t *n)
+{
+	struct tm_look_row	*r = NULL, *nr;
+	struct dirent		*de;
+	struct stat		 st;
+	size_t			 cap = 0, k = 0;
+	DIR			*d;
+
+	*n = 0;
+	if ((d = fdopendir(dfd)) == NULL) {
+		(void)close(dfd);
+		return (NULL);
+	}
+	while ((de = readdir(d)) != NULL) {
+		if (strcmp(de->d_name, ".") == 0 ||
+		    strcmp(de->d_name, "..") == 0 ||
+		    fstatat(dirfd(d), de->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0)
+			continue;
+		if (k == cap) {
+			cap = cap != 0 ? cap * 2 : 64;
+			if ((nr = reallocarray(r, cap, sizeof(*r))) == NULL) {
+				free(r);
+				(void)closedir(d);
+				return (NULL);
+			}
+			r = nr;
+		}
+		memset(&r[k], 0, sizeof(r[k]));
+		(void)strlcpy(r[k].name, de->d_name, sizeof(r[k].name));
+		r[k].kind = tt_kind(st.st_mode);
+		r[k].size = (uint64_t)st.st_size;
+		r[k].mtime = tt_ns(&st.st_mtim);
+		r[k].ctime = tt_ns(&st.st_ctim);
+		k++;
+	}
+	(void)closedir(d);
+	if (k > 0)
+		qsort(r, k, sizeof(*r), tm_look_row_cmp);
+	*n = k;
+	return (r != NULL ? r : calloc(1, sizeof(*r)));
+}
+
+#define LOOK_FD_CH	3
+#define LOOK_FD_DIR	4
+/*
+ * The look child: its answer at 3 (SOCK_SEQPACKET: a record a point),
+ * its home's directory at 4, nothing else of the monitor's.  For each of
+ * the n points, newest first: its clone (points_clone) mapped under key
+ * at node and mounted detached in this child alone, nothing in the
+ * session; path beneath it (openat_beneath) stat'd, a directory's rows
+ * read; the mount and the mapping gone before the next point, so it
+ * holds one at a time.  A file's version is its size and its modify and
+ * change times: every write moves the change time and no call sets it,
+ * so no file is read.
+ */
+static pid_t
+monitor_look_fork(int ch, int dfd, const char *path, uint8_t *key,
+    const char *node, char (*names)[POINTS_HOUR_LEN + 1], uint32_t n)
+{
+	struct tm_look_rec	 rec;
+	struct tm_look_row	*prev = NULL, *rows;
+	struct dmcrypt		 dc;
+	struct stat		 st;
+	size_t			 np = 0, nr;
+	uint32_t		 i;
+	int			 src[2] = { ch, dfd }, h[2], k, fd, mfd, pfd;
+	pid_t			 pid;
+
+	if ((pid = fork()) != 0)
+		return (pid);
+	for (k = 0; k < 2; k++)
+		if ((h[k] = fcntl(src[k], F_DUPFD_CLOEXEC, 10)) < 0)
+			_exit(1);
+	for (k = 0; k < 2; k++)
+		if (dup3(h[k], LOOK_FD_CH + k, O_CLOEXEC) != LOOK_FD_CH + k)
+			_exit(1);
+	closefrom(LOOK_FD_DIR + 1);
+	for (i = 0; i < n; i++) {
+		memset(&rec, 0, sizeof(rec));
+		rec.idx = i;
+		rec.code = 1;
+		if ((fd = points_clone(LOOK_FD_DIR, names[i])) >= 0 &&
+		    dmcrypt_open(fd, key, KEYS_HOME_KEY_LEN,
+		    DMCRYPT_LUKS2_OFFSET_SECTORS, node, DMCRYPT_POINT_PREFIX,
+		    &dc) == 0) {
+			if ((mfd = tt_open_mount(dc.node)) >= 0) {
+				rec.code = 0;
+				pfd = openat_beneath(mfd, path, O_PATH |
+				    O_NOFOLLOW, 0, 0);
+				rows = NULL;
+				nr = 0;
+				if (pfd >= 0 && fstat(pfd, &st) == 0) {
+					rec.kind = tt_kind(st.st_mode);
+					rec.size = (uint64_t)st.st_size;
+					rec.mtime = tt_ns(&st.st_mtim);
+					rec.ctime = tt_ns(&st.st_ctim);
+					if (rec.kind == HELPER_TM_KIND_DIR &&
+					    (fd = openat(pfd, ".", O_RDONLY |
+					    O_DIRECTORY | O_CLOEXEC)) >= 0 &&
+					    (rows = tt_look_rows(fd, &nr)) !=
+					    NULL)
+						tm_look_dir(prev, np, rows, nr,
+						    &rec);
+				}
+				if (pfd >= 0)
+					(void)close(pfd);
+				(void)close(mfd);
+				free(prev);
+				prev = rows;
+				np = nr;
+			}
+			(void)dmcrypt_close(&dc);
+		}
+		if (send(LOOK_FD_CH, &rec, sizeof(rec), 0) !=
+		    (ssize_t)sizeof(rec))
+			_exit(1);
+	}
+	explicit_bzero(key, KEYS_HOME_KEY_LEN);
+	free(prev);
+	_exit(0);
+}
+
+/*
+ * F11's look for path's versions in every one of h's points: checked,
+ * then its child started with the home key (wiped here after the fork)
+ * and h's directory.  NULL it runs, or why not.
+ */
+static const char *
+monitor_look_start(struct tt *t, struct tt_home *h, const char *path)
+{
+	static char		 names[POINTS_MAX][POINTS_HOUR_LEN + 1];
+	struct tt_opener	*op = &t->opener;
+	struct tt_look		*lk = &h->look;
+	uint8_t			 key[KEYS_HOME_KEY_LEN];
+	char			 node[sizeof(h->dc.node)];
+	const char		*why = NULL;
+	int			 dfd = -1, cv[2] = { -1, -1 };
+	uint32_t		 i, n;
+	pid_t			 pid;
+
+	if (path[0] == '\0' || !tt_path_ok(path))
+		return ("not a path F11 asks for");
+	monitor_tm_list(t, h);
+	if (h->tm.npoints <= 0)
+		return ("no points to look in");
+	n = (uint32_t)h->tm.npoints;
+	for (i = 0; i < n; i++)
+		if (points_hour(h->tm.hours[i], names[i]) != 0)
+			return ("a point's hour makes no name");
+	if (snprintf(node, sizeof(node), "%s.look", h->dc.node) >=
+	    (int)sizeof(node))
+		return ("the point's node does not fit");
+	if (tt_home_key(t, key, sizeof(key)) != 0)
+		why = "the home's key is not held";
+	else if ((dfd = tt_home_fd(h)) < 0 ||
+	    socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, cv) != 0 ||
+	    fcntl(cv[0], F_SETFL, O_NONBLOCK) != 0 ||
+	    (pid = monitor_look_fork(cv[1], dfd, path, key, node, names,
+	    n)) < 0)
+		why = "no child for it";
+	explicit_bzero(key, sizeof(key));
+	if (why == NULL) {
+		tt_owner_set(t, &op->owner, h);
+		op->pid = pid;
+		op->ch = cv[0];
+		cv[0] = -1;
+		op->reaped = op->killed = 0;
+		op->by_ms = tt_now_ms(t) + MONITOR_LOOK_MS;
+		op->mode = HELPER_TM_LOOK;
+		op->hour = 0;
+		memset(lk, 0, sizeof(*lk));
+		lk->state = HELPER_TM_OPEN_RUNNING;
+		lk->m.of = n;
+		for (i = 0; i < n; i++)
+			lk->m.hours[i] = h->tm.hours[i];
+	}
+	if (cv[0] >= 0)
+		(void)close(cv[0]);
+	if (cv[1] >= 0)
+		(void)close(cv[1]);
+	if (dfd >= 0)
+		(void)close(dfd);
+	return (why);
+}
+
+/* The look child's records so far, into its home's look while it is its. */
+static void
+monitor_look_read(struct tt *t, struct tt_home *h)
+{
+	struct tm_look_rec	rec;
+
+	while (recv(t->opener.ch, &rec, sizeof(rec), MSG_DONTWAIT) ==
+	    (ssize_t)sizeof(rec)) {
+		t->opener.by_ms = tt_now_ms(t) + MONITOR_LOOK_MS;
+		if (h != NULL)
+			tm_look_take(&h->look.m, &rec);
+	}
+}
+
+/* The look child reaped: its last records, and its end said. */
+static void
+monitor_look_finish(struct tt *t)
+{
+	struct tt_opener	*op = &t->opener;
+	struct tt_home		*h = tt_owner_home(t, &op->owner);
+
+	monitor_look_read(t, h);
+	(void)close(op->ch);
+	op->ch = -1;
+	op->pid = -1;
+	if (h == NULL)
+		return;
+	if (h->look.m.done == h->look.m.of) {
+		tm_look_end(&h->look.m);
+		h->look.state = HELPER_TM_OPEN_DONE;
+		warnx("monitor: points: a look done: %u version%s",
+		    h->look.m.n, h->look.m.n == 1 ? "" : "s");
+	} else {
+		h->look.state = HELPER_TM_OPEN_REFUSED;
+		(void)strlcpy(h->look.why, op->killed ? "a point took too "
+		    "long: killed" : "the look's child died",
+		    sizeof(h->look.why));
+		warnx("monitor: points: the look: %s", h->look.why);
+	}
+}
+
+/*
+ * The open child's turn: a look's records read as they come; reaped,
+ * finished; past its time, killed.  1 while it runs.
+ */
+static int
+monitor_open_tick(struct tt *t)
+{
+	struct tt_opener	*op = &t->opener;
+
+	if (op->pid == -1)
+		return (0);
+	if (op->mode == HELPER_TM_LOOK && !op->reaped)
+		monitor_look_read(t, tt_owner_home(t, &op->owner));
+	if (op->reaped && op->mode == HELPER_TM_LOOK)
+		monitor_look_finish(t);
+	else if (op->reaped)
+		monitor_open_finish(t);
+	else if (!op->killed && tt_now_ms(t) >= op->by_ms) {
+		(void)kill(op->pid, SIGKILL);
+		op->killed = 1;
+	}
+	return (op->pid != -1);
 }
 
 /* h's record's switch set to tm (KEYS_PLACE_TM_*), sealed.  0, -1. */
@@ -2883,7 +3151,7 @@ monitor_tm_place(struct tt *t, struct tt_home *h, dev_t dev, char *pass)
  */
 int
 tt_set(struct tt *t, const char *session, uint32_t mode, uint32_t count,
-    uint64_t dev, time_t hour, char *pass, const char **why)
+    uint64_t dev, time_t hour, const char *path, char *pass, const char **why)
 {
 	struct tt_home	*h = NULL;
 	char		 msg[96];
@@ -2908,6 +3176,8 @@ tt_set(struct tt *t, const char *session, uint32_t mode, uint32_t count,
 		*why = monitor_tm_place(t, h, (dev_t)dev, pass);
 	else if (mode == HELPER_TM_OPEN || mode == HELPER_TM_CLOSE)
 		*why = monitor_open_start(t, h, mode, hour);
+	else if (mode == HELPER_TM_LOOK)
+		*why = monitor_look_start(t, h, path);
 	explicit_bzero(pass, strlen(pass));
 	if (*why == NULL && (mode == HELPER_TM_ON || mode == HELPER_TM_OFF) &&
 	    monitor_tm_write(t, h, KEYS_PLACE_TM_SET | (mode == HELPER_TM_ON ?

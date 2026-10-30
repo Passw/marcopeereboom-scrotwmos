@@ -25,7 +25,8 @@
  * its child runs every other request waits; a home gone while its child
  * runs, its slot taken by another session, hands the new one nothing of
  * the job's; an open of a point not there, a close of none, and an open
- * with no session's namespace each refused, said.  No root.
+ * with no session's namespace each refused, said; a page's or a look's
+ * bad path, a look with no point or no key, refused.  No root.
  */
 
 #include "lib/libtt/tt.h"
@@ -368,7 +369,7 @@ main(void)
 	    "a session with no home: no place");
 
 	/* The switch: b's record alone. */
-	check(tt_set(t, "b", HELPER_TM_OFF, 0, 0, 0, pass, &why) == 0,
+	check(tt_set(t, "b", HELPER_TM_OFF, 0, 0, 0, "", pass, &why) == 0,
 	    "b's points off");
 	tt_status(t, "b", &s);
 	check(s.on == 0 && s.src == HELPER_TM_SRC_F11, "b: off, set in F11");
@@ -378,21 +379,21 @@ main(void)
 	check(dir_count("b", PLACE_REC) == 1 && dir_count("a", PLACE_REC) ==
 	    0 && dir_count("c", PLACE_REC) == 0,
 	    "the switch written to b's record alone");
-	check(tt_set(t, "zz", HELPER_TM_ON, 0, 0, 0, pass, &why) == -1 &&
+	check(tt_set(t, "zz", HELPER_TM_ON, 0, 0, 0, "", pass, &why) == -1 &&
 	    strcmp(why, "this session has no home image: no points") == 0,
 	    "a session with no home: refused");
 
 	/* An open: refused before any child, each why said. */
-	check(tt_set(t, "a", HELPER_TM_OPEN, 0, 0, 1, pass, &why) == -1 &&
+	check(tt_set(t, "a", HELPER_TM_OPEN, 0, 0, 1, "", pass, &why) == -1 &&
 	    strcmp(why, "that point is not there any more") == 0,
 	    "an open of an hour with no point: refused");
-	check(tt_set(t, "a", HELPER_TM_CLOSE, 0, 0, 0, pass, &why) == -1 &&
+	check(tt_set(t, "a", HELPER_TM_CLOSE, 0, 0, 0, "", pass, &why) == -1 &&
 	    strcmp(why, "no point is open") == 0,
 	    "a close with none open: refused");
 	tt_status(t, "a", &s);
-	check(tt_set(t, "a", HELPER_TM_OPEN, 0, 0, (time_t)s.hours[0], pass,
-	    &why) == -1 && strcmp(why, "the session's namespace does not "
-	    "open") == 0 && s.open_hour == 0 && s.open == HELPER_TM_OPEN_NONE,
+	check(tt_set(t, "a", HELPER_TM_OPEN, 0, 0, (time_t)s.hours[0], "",
+	    pass, &why) == -1 && strcmp(why, "the session's namespace does "
+	    "not open") == 0 && s.open_hour == 0 && s.open == HELPER_TM_OPEN_NONE,
 	    "an open with no session's namespace: refused, none open");
 
 	/* A page: a path refused by its parts, then none open. */
@@ -415,13 +416,29 @@ main(void)
 		    0, "a page of a session with no home: refused");
 	}
 
+	/* A look: a path refused, none of c's points, no key held. */
+	check(tt_set(t, "a", HELPER_TM_LOOK, 0, 0, 0, "", pass, &why) == -1 &&
+	    strcmp(why, "not a path F11 asks for") == 0 &&
+	    tt_set(t, "a", HELPER_TM_LOOK, 0, 0, 0, "x/../y", pass, &why) ==
+	    -1 && strcmp(why, "not a path F11 asks for") == 0,
+	    "a look with no path, or a .. in it: refused");
+	check(tt_set(t, "c", HELPER_TM_LOOK, 0, 0, 0, "plan.txt", pass,
+	    &why) == -1 && strcmp(why, "no points to look in") == 0,
+	    "a look in a home with no points: refused");
+	check(tt_set(t, "a", HELPER_TM_LOOK, 0, 0, 0, "plan.txt", pass,
+	    &why) == -1 && strcmp(why, "the home's key is not held") == 0,
+	    "a look with no home key held: refused, no child");
+	tt_status(t, "a", &s);
+	check(s.look == HELPER_TM_OPEN_NONE && s.nversions == 0,
+	    "no look: none said, no versions");
+
 	/* A delete: a's points alone, every other request waits on it. */
-	check(tt_set(t, "a", HELPER_TM_DELETE, 2, 0, 0, pass, &why) == -1 &&
+	check(tt_set(t, "a", HELPER_TM_DELETE, 2, 0, 0, "", pass, &why) == -1 &&
 	    strcmp(why, "the points changed: look again") == 0,
 	    "a's delete with another count: refused");
-	check(tt_set(t, "a", HELPER_TM_DELETE, 3, 0, 0, pass, &why) == 0,
+	check(tt_set(t, "a", HELPER_TM_DELETE, 3, 0, 0, "", pass, &why) == 0,
 	    "a's 3 points deleted");
-	check(tt_set(t, "c", HELPER_TM_ON, 0, 0, 0, pass, &why) == -1 &&
+	check(tt_set(t, "c", HELPER_TM_ON, 0, 0, 0, "", pass, &why) == -1 &&
 	    strncmp(why, "busy", 4) == 0, "c waits while a's child runs");
 	check(child_end(t) == 0, "a's child reaped, its end taken");
 	tt_status(t, "a", &s);
@@ -435,7 +452,7 @@ main(void)
 	 * b's delete; b goes while its child runs and d takes its slot:
 	 * the job ends in b's directory, d is handed nothing of it.
 	 */
-	check(tt_set(t, "b", HELPER_TM_DELETE, 1, 0, 0, pass, &why) == 0,
+	check(tt_set(t, "b", HELPER_TM_DELETE, 1, 0, 0, "", pass, &why) == 0,
 	    "b's point deleted");
 	check(tt_home_gone(t, 1) == 0 && home_add(t, 1, "d") == 0,
 	    "b gone mid-job, d in its slot");

@@ -3868,6 +3868,14 @@ f11_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 	case F11_PAGE:
 		f11_page();
 		break;
+	case F11_LOOK:
+		panel_draw();
+		rc = privsep_tm_look(f11.session, f11.look_path, err,
+		    sizeof(err));
+		f11_answer(&f11, HELPER_TM_LOOK, rc, err);
+		warnx("panel 11: %s", rc != 0 ? f11.msg : "a look asked");
+		f11_sample();
+		break;
 	case F11_POINT:
 		panel_draw();
 		rc = privsep_tm_point(f11.session, f11.ask, f11.hour, err,

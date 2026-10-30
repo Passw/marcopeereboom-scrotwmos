@@ -151,6 +151,9 @@ f11_nrows(const struct f11 *f)
 {
 	if (f->level == F11_BROWSE)
 		return (f->rows_state == F11_ROWS_OK ? (int)f->rows.count : 0);
+	if (f->level == F11_VERSIONS)
+		return (f->st.look == HELPER_TM_OPEN_DONE ?
+		    (int)f->st.nversions : 0);
 	return (f->level == F11_PLACE ? (int)f->st.ndisks :
 	    (int)f->st.npoints);
 }
@@ -219,11 +222,16 @@ f11_keys(const struct f11 *f, char *raw, size_t len)
 		(void)snprintf(raw, len, "y yes    any other key no");
 	else if (!f11_live(f))
 		(void)snprintf(raw, len, "Esc close");
+	else if (f->level == F11_VERSIONS)
+		(void)snprintf(raw, len, "%sEsc back", f11_nrows(f) > 0 ?
+		    "Left older    Right newer    Up/Down select    Enter open "
+		    "this version    " : "");
 	else if (f->level == F11_BROWSE)
-		(void)snprintf(raw, len, "%s%s%sc close the point    Esc back",
+		(void)snprintf(raw, len, "%s%s%s%sc close the point    Esc back",
 		    f11_nrows(f) > 0 ? "Up/Down select    " : "",
 		    f11_brow_dir(f) ? "Enter open directory    " : "",
-		    f->path[0] != '\0' ? "Backspace up    " : "");
+		    f->path[0] != '\0' ? "Backspace up    " : "",
+		    f11_brow(f, f->sel) != NULL ? "v versions    " : "");
 	else if (f->level == F11_PLACE)
 		(void)snprintf(raw, len, "%sEsc back", s->ndisks > 0 ?
 		    "Up/Down select    Enter make this disk the backup place    " :
@@ -247,7 +255,10 @@ f11_title(const struct f11 *f, char *raw, size_t len)
 	c[0] = '\0';
 	if (f->level == F11_BROWSE && localtime_r(&t, &tm) != NULL)
 		(void)strftime(c, sizeof(c), "%a %d %b %H:%M", &tm);
-	if (f->level == F11_BROWSE)
+	if (f->level == F11_VERSIONS)
+		(void)snprintf(raw, len, "Session %s > versions of %s",
+		    f->session, f->look_path);
+	else if (f->level == F11_BROWSE)
 		(void)snprintf(raw, len, "Session %s > %s > %s%s", f->session, c,
 		    f->path, f->path[0] != '\0' ? "/" : "");
 	else
@@ -456,7 +467,10 @@ f11_header(const struct f11 *f, char *raw, size_t len)
 	if (n > F11_ROWS)
 		(void)snprintf(pos, sizeof(pos), "%d-%d of %d", f->top + 1,
 		    f->top + F11_ROWS < n ? f->top + F11_ROWS : n, n);
-	if (f->level == F11_BROWSE)
+	if (f->level == F11_VERSIONS)
+		(void)snprintf(raw, len, "  %-20s %-14s %10s  %-30s%*s", "When",
+		    "Ago", "Size", "What", F11_WIDTH - 80, pos);
+	else if (f->level == F11_BROWSE)
 		(void)snprintf(raw, len, "  %-34s %-10s %10s  %-18s%*s", "Name",
 		    "Kind", "Size", "Modified", F11_WIDTH - 78, pos);
 	else if (f->level == F11_PLACE)
@@ -528,6 +542,123 @@ f11_brow_line(const struct f11 *f, int k, char *raw, size_t len)
 	    sz, m);
 }
 
+/* A version's What: from the one before it. */
+static void
+f11_what(const struct helper_tm_version *v, char *buf, size_t len)
+{
+	if (v->what == HELPER_TM_WHAT_ADDED)
+		(void)snprintf(buf, len, "added");
+	else if (v->what == HELPER_TM_WHAT_GONE)
+		(void)snprintf(buf, len, "gone");
+	else if (v->what == HELPER_TM_WHAT_OLDEST)
+		(void)snprintf(buf, len, "in the oldest point");
+	else if (v->kind == HELPER_TM_KIND_DIR && (v->added | v->gone |
+	    v->changed) != 0)
+		(void)snprintf(buf, len, "+%u, %u gone, %u changed", v->added,
+		    v->gone, v->changed);
+	else
+		(void)snprintf(buf, len, "changed");
+}
+
+/* Row k of the versions: when, how long ago, its size and what. */
+static void
+f11_version_line(const struct f11 *f, time_t now, int k, char *raw,
+    size_t len)
+{
+	const struct helper_tm_status	*s = &f->st;
+	const struct helper_tm_version	*v;
+	struct tm			 tm;
+	char				 c[32], a[48], sz[32], w[48], *p;
+	time_t				 t;
+
+	if (k == f->top && s->look == HELPER_TM_OPEN_RUNNING) {
+		(void)snprintf(raw, len, "  looking: %u of %u points",
+		    s->look_done, s->look_of);
+		return;
+	}
+	if (k == f->top && s->look == HELPER_TM_OPEN_REFUSED) {
+		(void)snprintf(raw, len, "  Not looked: %s", s->look_why);
+		return;
+	}
+	if (k == 0 && s->look == HELPER_TM_OPEN_DONE && s->nversions == 0) {
+		(void)snprintf(raw, len, "  It is in no point.");
+		return;
+	}
+	if (s->look != HELPER_TM_OPEN_DONE || k >= (int)s->nversions)
+		return;
+	v = &s->versions[k];
+	t = (time_t)v->hour;
+	c[0] = sz[0] = '\0';
+	if (localtime_r(&t, &tm) != NULL)
+		(void)strftime(c, sizeof(c), "%a %d %b %H:%M", &tm);
+	(void)f11_when(a, sizeof(a), t, now);
+	if ((p = strchr(a, '(')) != NULL) {
+		memmove(a, p + 1, strlen(p + 1) + 1);
+		a[strcspn(a, ")")] = '\0';
+	}
+	if (v->kind == HELPER_TM_KIND_FILE)
+		(void)f11_bytes(sz, sizeof(sz), v->size);
+	f11_what(v, w, sizeof(w));
+	(void)snprintf(raw, len, "%c %-20s %-14s %10s  %s%s", k == f->sel ?
+	    '>' : ' ', c, a, sz, w, v->hour == s->open_hour ? "    open" : "");
+}
+
+/*
+ * The Timeline: each version on one line from the oldest point to the
+ * newest, [*] the one the cursor is on.
+ */
+static void
+f11_timeline(const struct f11 *f, char *raw, size_t len)
+{
+	const struct helper_tm_status	*s = &f->st;
+	char				 l[64];
+	int64_t				 lo, hi;
+	uint32_t			 i;
+	int				 w = (int)sizeof(l) - 1, x, sx = -1;
+
+	if (s->npoints == 0 || f11_nrows(f) == 0)
+		return;
+	hi = s->hours[0];
+	lo = s->hours[s->npoints - 1];
+	memset(l, '-', (size_t)w);
+	l[w] = '\0';
+	for (i = 0; i < s->nversions; i++) {
+		x = hi > lo ? (int)((s->versions[i].hour - lo) * (w - 3) /
+		    (hi - lo)) + 1 : w / 2;
+		l[x] = '*';
+		if ((int)i == f->sel)
+			sx = x;
+	}
+	if (sx >= 1) {
+		l[sx - 1] = '[';
+		l[sx + 1] = ']';
+	}
+	(void)snprintf(raw, len, "  Timeline  oldest |%s| newest", l);
+}
+
+/* Lines 3 to 5 of the versions: the one under the cursor, its path. */
+static void
+f11_version_head(const struct f11 *f, time_t now, int idx, char *raw,
+    size_t len)
+{
+	const struct helper_tm_status	*s = &f->st;
+	char				 a[48];
+
+	if (f11_nrows(f) == 0)
+		return;
+	if (idx == 3)
+		(void)snprintf(raw, len, "  Version   %d of %d    %s", f->sel +
+		    1, f11_nrows(f), f11_when(a, sizeof(a),
+		    (time_t)s->versions[f->sel].hour, now));
+	else if (idx == 4 && s->open_hour == s->versions[f->sel].hour)
+		(void)snprintf(raw, len, "  Open      %s/%s", SESSION_POINTS_OPEN,
+		    f->look_path);
+	else if (idx == 4)
+		(void)snprintf(raw, len, "  Open      working...");
+	else if (idx == 5)
+		f11_timeline(f, raw, len);
+}
+
 /* Row k of the list. */
 static void
 f11_row(const struct f11 *f, time_t now, int k, char *raw, size_t len)
@@ -540,6 +671,10 @@ f11_row(const struct f11 *f, time_t now, int k, char *raw, size_t len)
 
 	if (f->level == F11_BROWSE) {
 		f11_brow_line(f, k, raw, len);
+		return;
+	}
+	if (f->level == F11_VERSIONS) {
+		f11_version_line(f, now, k, raw, len);
 		return;
 	}
 	if (f->level == F11_PLACE) {
@@ -605,6 +740,13 @@ f11_line(const struct f11 *f, time_t now, int idx, char *raw, size_t len)
 		if (idx == 3)
 			(void)snprintf(raw, len, "  No points here: this session "
 			    "has no home image.");
+		return;
+	}
+	if (f->level == F11_VERSIONS && idx >= 3 && idx <= 7) {
+		if (idx == 7 && f->msg[0] != '\0')
+			(void)snprintf(raw, len, "  %s", f->msg);
+		else
+			f11_version_head(f, now, idx, raw, len);
 		return;
 	}
 	switch (idx) {
@@ -680,6 +822,19 @@ f11_move(struct f11 *f, int d)
 	return (F11_DRAW);
 }
 
+/* The looked path's directory, the browse list's path. */
+static void
+f11_look_dir(struct f11 *f)
+{
+	char	*sl;
+
+	(void)strlcpy(f->path, f->look_path, sizeof(f->path));
+	if ((sl = strrchr(f->path, '/')) != NULL)
+		*sl = '\0';
+	else
+		f->path[0] = '\0';
+}
+
 /* The browse list at path anew: its first page asked for. */
 static enum f11_do
 f11_browse(struct f11 *f)
@@ -687,6 +842,41 @@ f11_browse(struct f11 *f)
 	f->sel = f->top = f->rows_off = 0;
 	f->rows_state = F11_ROWS_NEED;
 	return (F11_PAGE);
+}
+
+/*
+ * A key on the versions: Left and Right one older or newer, the point
+ * of that version opened, so /points/open/<path> is the version under
+ * the cursor; Enter that version's point opened and browsed, its path's
+ * directory.
+ */
+static enum f11_do
+f11_version_key(struct f11 *f, xkb_keysym_t sym, f11_gate *may, void *arg)
+{
+	int	n = f11_nrows(f), sel = f->sel;
+
+	if (sym == XKB_KEY_Left && sel + 1 < n)
+		sel++;
+	else if (sym == XKB_KEY_Right && sel > 0)
+		sel--;
+	else if (sym != XKB_KEY_Return && sym != XKB_KEY_KP_Enter)
+		return (F11_NONE);
+	if (n == 0 || !may(f, HELPER_TM_OPEN, arg))
+		return (F11_DRAW);
+	(void)f11_move(f, sel - f->sel);
+	f->open_to = sym == XKB_KEY_Left || sym == XKB_KEY_Right ?
+	    F11_VERSIONS : F11_BROWSE;
+	f->hour = (time_t)f->st.versions[f->sel].hour;
+	/* That point open already: no open, the browse at once. */
+	if (f->st.open_hour == (int64_t)f->hour) {
+		if (f->open_to == F11_VERSIONS)
+			return (F11_DRAW);
+		f->level = F11_BROWSE;
+		f11_look_dir(f);
+		return (f11_browse(f));
+	}
+	f->ask = HELPER_TM_OPEN;
+	return (F11_POINT);
 }
 
 /* A key of the place's password. */
@@ -813,6 +1003,16 @@ f11_press(struct f11 *f, xkb_keysym_t sym, const char *utf8,
 		    f->path) = '\0';
 		return (f11_browse(f));
 	}
+	if (f->level == F11_BROWSE && sym == XKB_KEY_v &&
+	    f11_brow(f, f->sel) != NULL) {
+		if ((size_t)snprintf(f->look_path, sizeof(f->look_path), "%s%s%s",
+		    f->path, f->path[0] != '\0' ? "/" : "",
+		    f11_brow(f, f->sel)->name) >= sizeof(f->look_path))
+			return (F11_NONE);
+		return (F11_LOOK);
+	}
+	if (f->level == F11_VERSIONS)
+		return (f11_version_key(f, sym, may, arg));
 	if (f->level == F11_BROWSE && sym != XKB_KEY_c)
 		return (F11_NONE);
 	/* A point opened at once, no question: it loses nothing. */
@@ -856,6 +1056,14 @@ f11_back(struct f11 *f)
 		f->sel = f->top = 0;
 		return (true);
 	}
+	/* The versions: the browse, in the point now open, its directory. */
+	if (f->level == F11_VERSIONS) {
+		f->level = F11_BROWSE;
+		f->hour = (time_t)f->st.open_hour;
+		f11_look_dir(f);
+		(void)f11_browse(f);
+		return (true);
+	}
 	return (false);
 }
 
@@ -878,11 +1086,22 @@ f11_answer(struct f11 *f, uint32_t mode, int rc, const char *err)
 		    "deleted", f->count);
 	else
 		f->msg[0] = '\0';	/* the make's or the open's state says it */
-	/* An open asked: down to its top directory; a close: the points. */
-	if (rc == 0 && mode == HELPER_TM_OPEN) {
+	/*
+	 * An open asked: down to its top directory, or from the versions
+	 * the looked path's, or the versions kept (Left, Right); a look: its
+	 * versions; a close: the points.
+	 */
+	if (rc == 0 && mode == HELPER_TM_OPEN && !(f->level == F11_VERSIONS &&
+	    f->open_to == F11_VERSIONS)) {
+		if (f->level == F11_VERSIONS)
+			f11_look_dir(f);
+		else
+			f->path[0] = '\0';
 		f->level = F11_BROWSE;
-		f->path[0] = '\0';
 		(void)f11_browse(f);
+	} else if (rc == 0 && mode == HELPER_TM_LOOK) {
+		f->level = F11_VERSIONS;
+		f->sel = f->top = 0;
 	} else if (rc == 0 && mode == HELPER_TM_CLOSE) {
 		f->level = F11_TOP;
 		f->sel = f->top = 0;

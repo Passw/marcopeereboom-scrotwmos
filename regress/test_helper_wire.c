@@ -1431,7 +1431,7 @@ test_tm(void)
 	pid_t				pid;
 	int				sv[2], i, status, rv;
 
-	for (i = 0; i < 8; i++) {
+	for (i = 0; i < 12; i++) {
 		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
 			ASSERT(0, "socketpair");
 		if ((pid = fork()) == 0) {
@@ -1462,6 +1462,13 @@ test_tm(void)
 			sent.open_hour = 1792900800;
 			sent.open = HELPER_TM_OPEN_DONE;
 			memset(sent.open_why, 'w', sizeof(sent.open_why));
+			sent.look = HELPER_TM_OPEN_DONE;
+			sent.look_done = sent.look_of = 40;
+			sent.nversions = 2;
+			sent.versions[0].kind = HELPER_TM_KIND_FILE;
+			sent.versions[0].what = HELPER_TM_WHAT_CHANGED;
+			sent.versions[1].what = HELPER_TM_WHAT_OLDEST;
+			memset(sent.look_why, 'l', sizeof(sent.look_why));
 			switch (i) {
 			case 1:
 				sent.nfree = HELPER_TM_FREES + 1;
@@ -1483,6 +1490,18 @@ test_tm(void)
 				break;
 			case 7:
 				sent.open = HELPER_TM_OPEN_REFUSED + 1;
+				break;
+			case 8:
+				sent.nversions = HELPER_TM_POINTS + 1;
+				break;
+			case 9:
+				sent.versions[1].what = HELPER_TM_WHAT_OLDEST + 1;
+				break;
+			case 10:
+				sent.versions[0].kind = HELPER_TM_KIND_OTHER + 1;
+				break;
+			case 11:
+				sent.look_done = sent.look_of + 1;
 				break;
 			default:
 				break;
@@ -1509,6 +1528,8 @@ test_tm(void)
 			    s.anchor_bytes == 5ULL << 30 &&
 			    s.open_hour == 1792900800 &&
 			    s.open == HELPER_TM_OPEN_DONE &&
+			    s.nversions == 2 && s.look_of == 40 &&
+			    strlen(s.look_why) == sizeof(s.look_why) - 1 &&
 			    strlen(s.open_why) == sizeof(s.open_why) - 1 &&
 			    strlen(s.place.last) == sizeof(s.place.last) - 1 &&
 			    strlen(s.disks[0].name) ==
@@ -1628,6 +1649,39 @@ test_tm(void)
 		ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0 && rv == 0,
 		    "TM_SET OPEN: its hour; CLOSE: none, zeros");
 	}
+	/* LOOK: its path, zeros after it. */
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		ASSERT(0, "socketpair");
+	if ((pid = fork()) == 0) {
+		size_t	k;
+
+		(void)close(sv[0]);
+		if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+		    cmd.op != HELPER_OP_TM_SET ||
+		    fake_readn(sv[1], &b, sizeof(b)) != 0 ||
+		    !tm_named(b.session, "marco") || b.mode != HELPER_TM_LOOK ||
+		    strcmp(b.path, "Documents/plan.txt") != 0 || b.hour != 0 ||
+		    b.count != 0 || b.dev != 0 || b.passlen != 0)
+			_exit(1);
+		for (k = strlen(b.path); k < sizeof(b.path); k++)
+			if (b.path[k] != '\0')
+				_exit(1);
+		memset(&resp, 0, sizeof(resp));
+		resp.magic = HELPER_MAGIC_RESP;
+		resp.pid = -1;
+		if (write(sv[1], &resp, sizeof(resp)) != (ssize_t)sizeof(resp))
+			_exit(1);
+		_exit(0);
+	}
+	(void)close(sv[1]);
+	privsep_monitor_fd = sv[0];
+	rv = privsep_tm_look("marco", "Documents/plan.txt", err, sizeof(err));
+	privsep_monitor_fd = -1;
+	(void)close(sv[0]);
+	while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+		;
+	ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0 && rv == 0,
+	    "TM_SET LOOK: its path, zeros after it");
 	/* A session's name past the field: refused, nothing sent. */
 	memset(lng, 'a', sizeof(lng) - 1);
 	lng[sizeof(lng) - 1] = '\0';

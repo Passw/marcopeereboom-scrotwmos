@@ -55,7 +55,8 @@
 					 * the session; DISK_STATUS a place
 					 * for each session; TM_SET opens and
 					 * closes a point in its session;
-					 * TM_LIST, a page of it;
+					 * TM_LIST, a page of it; TM_SET's
+					 * LOOK, a path's versions;
 					 * v39: SETTINGS, F12's;
 					 * v38: TM_STATUS's anchor_bytes;
 					 * v37: TM_STATUS and TM_SET, F11's;
@@ -436,7 +437,12 @@ _Static_assert(sizeof(struct helper_screen_scene) ==
  * base, mon_points.h points_unshared), as the hour's look last found
  * them, 0 none.  Then the point open in the session at /points/open:
  * its hour (0 none), an open or a close under way or refused, with its
- * words.
+ * words.  Then a look for a path's versions (TM_SET's LOOK): its state,
+ * the points looked at of how many, its words when refused, and when
+ * done the versions, newest first: each point where the path changed,
+ * its hour, its kind there (HELPER_TM_KIND_*, 0 not there), its size,
+ * what came of it from the version before it (HELPER_TM_WHAT_*), and
+ * for a directory the names added, gone and changed in it.
  */
 #define HELPER_TM_SRC_CONF	0	/* dom0.conf's points line */
 #define HELPER_TM_SRC_F11	1	/* set in F11 */
@@ -451,6 +457,18 @@ _Static_assert(sizeof(struct helper_screen_scene) ==
 #define HELPER_TM_OPEN_RUNNING	1	/* an open or a close */
 #define HELPER_TM_OPEN_DONE	2
 #define HELPER_TM_OPEN_REFUSED	3
+#define HELPER_TM_WHAT_CHANGED	1
+#define HELPER_TM_WHAT_ADDED	2	/* not in the point before it */
+#define HELPER_TM_WHAT_GONE	3	/* not in this point */
+#define HELPER_TM_WHAT_OLDEST	4	/* there in the oldest point */
+struct helper_tm_version {
+	int64_t		hour;
+	uint64_t	size;
+	uint32_t	kind;		/* HELPER_TM_KIND_*, 0 not there */
+	uint32_t	what;		/* HELPER_TM_WHAT_* */
+	uint32_t	added, gone, changed;	/* a directory's names */
+	uint32_t	pad;
+};
 struct helper_tm_disk {
 	uint64_t	dev;
 	uint64_t	bytes;
@@ -483,18 +501,28 @@ struct helper_tm_status {
 	uint32_t			open;	/* HELPER_TM_OPEN_* */
 	uint32_t			pad;
 	char				open_why[96];
+	uint32_t			look;	/* HELPER_TM_OPEN_* */
+	uint32_t			look_done, look_of;
+	uint32_t			nversions; /* <= HELPER_TM_POINTS */
+	char				look_why[96];
+	struct helper_tm_version	versions[HELPER_TM_POINTS];
 };
+_Static_assert(sizeof(struct helper_tm_version) == 40,
+    "helper_tm_version is packed");
 _Static_assert(sizeof(struct helper_tm_status) ==
     48 + 8 * HELPER_TM_FREES + 40 + 8 + 8 * HELPER_TM_POINTS + 8 + 160 +
-    32 * HELPER_TM_DISKS + 8 + 16 + 96, "helper_tm_status is packed");
+    32 * HELPER_TM_DISKS + 8 + 16 + 96 + 16 + 96 +
+    40 * HELPER_TM_POINTS, "helper_tm_status is packed");
 
 /*
  * TM_SET, for session (as TM_STATUS's): its points on, off, every one
  * deleted (count the points the question showed: the delete only while
  * that is still the count), a USB disk made its place (dev its device
  * number, pass the world's password, passlen its length, every byte
- * after it zero), its point of hour opened at /points/open in it, or the
- * one open there closed.  Every field
+ * after it zero), its point of hour opened at /points/open in it, the
+ * one open there closed, or a look for path's versions (relative,
+ * beneath the point as TM_LIST's; NUL-terminated, every byte after it
+ * zero), its end in TM_STATUS.  Every field
  * the mode does not use zero.  The reply a status, an error string the
  * reason when refused ("busy", the count moved, the password wrong); a
  * place's job then runs, its end in TM_STATUS.  Both sides wipe pass.
@@ -505,6 +533,7 @@ _Static_assert(sizeof(struct helper_tm_status) ==
 #define HELPER_TM_PLACE		4
 #define HELPER_TM_OPEN		5	/* hour's point at /points/open */
 #define HELPER_TM_CLOSE		6
+#define HELPER_TM_LOOK		7	/* path's versions, every point */
 /* The password's field: its NUL, whole words. */
 #define HELPER_TM_PASS		(KEYS_SCREEN_PASS_MAX + 8)
 struct helper_tm_set {
@@ -513,12 +542,13 @@ struct helper_tm_set {
 	uint32_t	count;		/* DELETE's */
 	uint64_t	dev;		/* PLACE's */
 	int64_t		hour;		/* OPEN's: a point's, UTC */
+	char		path[PATH_MAX];	/* LOOK's */
 	uint32_t	passlen;	/* PLACE's, 1 to KEYS_SCREEN_PASS_MAX */
 	uint32_t	zero;
 	char		pass[HELPER_TM_PASS];
 };
 _Static_assert(sizeof(struct helper_tm_set) == SESSION_NAME_MAX + 32 +
-    HELPER_TM_PASS,
+    PATH_MAX + HELPER_TM_PASS,
     "helper_tm_set is packed");
 
 /*

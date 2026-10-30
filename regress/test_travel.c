@@ -59,7 +59,8 @@
  *             with the points
  *   f11 open  boot 12 again: F11's Enter opens its point in the
  *             session at /points/open and lists its top directory (no
- *             page refused), MOD+Shift+F5 copies its
+ *             page refused), v looks for its first row's versions (the
+ *             one point: one version), MOD+Shift+F5 copies its
  *             travel.log into the home, c closes it: the copy is the
  *             home's travel.log before that boot's press
  *   f11 place boot 13, rescue, a blank XFS disk in, no place in its
@@ -1482,7 +1483,9 @@ main(int argc, char *argv[])
 	    "--wait", "5", "--until", "monitor: place: copied",
 	    "--key", "meta_l f11", "--wait", "3", "--key", "ret",
 	    "--until", "monitor: points: a point opened in its session",
-	    "--wait", "3", "--key", "esc", "--wait", "1", "--key", "esc",
+	    "--wait", "3", "--key", "v", "--until",
+	    "monitor: points: a look done", "--wait", "2", "--key", "esc",
+	    "--wait", "1", "--key", "esc", "--wait", "1", "--key", "esc",
 	    "--wait", "2", "--key", "meta_l shift f5",
 	    "--wait", "5", "--key", "meta_l f11", "--wait", "3", "--key", "c",
 	    "--until", "monitor: points: the point closed", "--key", "esc",
@@ -1491,10 +1494,12 @@ main(int argc, char *argv[])
 	    "monitor: points: a point taken",
 	    "monitor: place: copied, whole",
 	    "monitor: points: a point opened in its session",
+	    "monitor: points: a look done: 1 version",
 	    "monitor: points: the point closed", NULL }, (const char *[]){
 	    "the copy child died", "a scrub is due",
 	    "its base read back whole first", "F11 refused",
-	    "panel 11: the point's directory", NULL });
+	    "panel 11: the point's directory", "monitor: points: the look:",
+	    NULL });
 	(void)snprintf(why, sizeof(why), "%s", boot_why(10));
 	if (why[0] == '\0')
 		(void)snprintf(why, sizeof(why), "%s", boot_why(11));

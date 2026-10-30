@@ -3304,15 +3304,16 @@ handle_tm_list(int ctl_fd)
 /*
  * TM_SET: the body checked whole (its session as TM_STATUS's, every
  * field the mode does not use zero, a password's bytes past its length
- * zero, none NUL within it), then libtt's (tt_set).
+ * zero, none NUL within it, a look's path NUL-terminated and zeros after
+ * it), then libtt's (tt_set), which checks the path's parts.
  */
 static int
 handle_tm_set(int ctl_fd)
 {
-	struct helper_tm_set	 b;
-	const char		*why = NULL;
-	size_t			 i;
-	int			 zeros = 1;
+	static struct helper_tm_set	 b;
+	const char			*why = NULL, *e;
+	size_t				 i;
+	int				 zeros = 1;
 
 	if (readn(ctl_fd, &b, sizeof(b)) != 0) {
 		explicit_bzero(&b, sizeof(b));
@@ -3321,8 +3322,19 @@ handle_tm_set(int ctl_fd)
 	for (i = b.mode == HELPER_TM_PLACE && b.passlen < sizeof(b.pass) ?
 	    b.passlen : 0; i < sizeof(b.pass); i++)
 		zeros = zeros && b.pass[i] == '\0';
+	/* LOOK's path, NUL-terminated; every other mode's all zeros. */
+	e = b.mode == HELPER_TM_LOOK ? memchr(b.path, '\0', sizeof(b.path)) :
+	    b.path;
+	if (b.mode == HELPER_TM_LOOK && e == b.path)
+		e = NULL;	/* a look names a path */
+	if (e == NULL)
+		zeros = 0;
+	else if (b.mode == HELPER_TM_LOOK)
+		e++;
+	for (; e != NULL && e < b.path + sizeof(b.path); e++)
+		zeros = zeros && *e == '\0';
 	if (!tm_session_ok(b.session) ||
-	    b.mode < HELPER_TM_ON || b.mode > HELPER_TM_CLOSE ||
+	    b.mode < HELPER_TM_ON || b.mode > HELPER_TM_LOOK ||
 	    b.zero != 0 || !zeros ||
 	    (b.mode != HELPER_TM_OPEN && b.hour != 0) ||
 	    (b.mode == HELPER_TM_OPEN && b.hour <= 0) ||
@@ -3334,7 +3346,7 @@ handle_tm_set(int ctl_fd)
 		warnx("monitor: points: F11 refused: %s", why);
 	} else
 		(void)tt_set(monitor_tt, b.session, b.mode, b.count, b.dev,
-		    (time_t)b.hour, b.pass, &why);
+		    (time_t)b.hour, b.path, b.pass, &why);
 	explicit_bzero(b.pass, sizeof(b.pass));	/* held the password */
 	if (why != NULL) {
 		send_error(ctl_fd, why);

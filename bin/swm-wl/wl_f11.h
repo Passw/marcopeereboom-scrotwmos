@@ -40,6 +40,7 @@
 #define F11_TOP		0
 #define F11_PLACE	1	/* the USB disks, to make one the place */
 #define F11_BROWSE	2	/* the open point's directories */
+#define F11_VERSIONS	3	/* a path's versions, the movie */
 
 #define F11_ROWS_NEED	0	/* the page is to be asked for */
 #define F11_ROWS_OK	1
@@ -64,6 +65,9 @@ struct f11 {
 	int			 rows_state;	/* F11_ROWS_* */
 	int			 rows_off;	/* the page's first row */
 	char			 rows_why[HELPER_ERR_MAX + 1];
+	/* F11_VERSIONS's: the path looked for; where an open goes next. */
+	char			 look_path[PATH_MAX];
+	int			 open_to;	/* F11_BROWSE, F11_VERSIONS */
 };
 
 /* What a key leaves wl_panel.c to do. */
@@ -73,7 +77,8 @@ enum f11_do {
 	F11_SET,	/* privsep_tm_set(session, ask, count), f11_answer */
 	F11_MAKE,	/* privsep_tm_place(session, dev, pass), f11_answer */
 	F11_POINT,	/* privsep_tm_point(session, ask, hour), f11_answer */
-	F11_PAGE	/* privsep_tm_list(session, path, top), f11_listed */
+	F11_PAGE,	/* privsep_tm_list(session, path, top), f11_listed */
+	F11_LOOK	/* privsep_tm_look(session, look_path), f11_answer */
 };
 
 /* Whether the keyboard may ask or do mode; on no, it may set f->msg. */

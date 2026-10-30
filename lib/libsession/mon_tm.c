@@ -25,6 +25,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -413,4 +414,116 @@ tm_parts_sweep(int store_fd)
 	}
 	(void)closedir(d);
 	return (n);
+}
+
+int
+tm_look_row_cmp(const void *a, const void *b)
+{
+	return (strcmp(((const struct tm_look_row *)a)->name,
+	    ((const struct tm_look_row *)b)->name));
+}
+
+/*
+ * A directory's digest, its rows in name order chained (keys_chunk_hash
+ * of the digest so far and each row), and, with the newer point's rows
+ * a, the names a added, lost and changed against b, this point's.
+ */
+void
+tm_look_dir(const struct tm_look_row *a, size_t na,
+    const struct tm_look_row *b, size_t nb, struct tm_look_rec *rec)
+{
+	uint8_t	buf[KEYS_CHUNK_HASH_LEN + sizeof(*b)];
+	size_t	i = 0, j = 0;
+	int	c;
+
+	memset(rec->digest, 0, sizeof(rec->digest));
+	for (j = 0; j < nb; j++) {
+		memcpy(buf, rec->digest, KEYS_CHUNK_HASH_LEN);
+		memcpy(buf + KEYS_CHUNK_HASH_LEN, &b[j], sizeof(b[j]));
+		keys_chunk_hash(buf, sizeof(buf), rec->digest);
+	}
+	if (a == NULL)
+		return;
+	for (i = j = 0; i < na || j < nb; ) {
+		c = i == na ? 1 : j == nb ? -1 : strcmp(a[i].name, b[j].name);
+		if (c < 0) {
+			rec->added++;
+			i++;
+		} else if (c > 0) {
+			rec->gone++;
+			j++;
+		} else {
+			if (a[i].kind != b[j].kind || a[i].size != b[j].size ||
+			    a[i].mtime != b[j].mtime || a[i].ctime != b[j].ctime)
+				rec->changed++;
+			i++;
+			j++;
+		}
+	}
+}
+
+/* Two points' records the same version of the path. */
+int
+tm_look_same(const struct tm_look_rec *a, const struct tm_look_rec *b)
+{
+	if (a->kind != b->kind)
+		return (0);
+	if (a->kind == 0)
+		return (1);
+	if (a->kind == HELPER_TM_KIND_DIR)
+		return (memcmp(a->digest, b->digest, sizeof(a->digest)) == 0);
+	return (a->size == b->size && a->mtime == b->mtime &&
+	    a->ctime == b->ctime);
+}
+
+/*
+ * A point's record into lk's versions: one not the same as the last
+ * point's is a version, and says what the last version was against it
+ * (added, gone, changed, a directory's names).  A point that did not
+ * open is passed over.
+ */
+void
+tm_look_take(struct tm_look *lk, const struct tm_look_rec *rec)
+{
+	struct helper_tm_version	*v;
+
+	lk->done++;
+	if (rec->code != 0 || rec->idx >= lk->of)
+		return;
+	if (lk->n > 0 && tm_look_same(&lk->last, rec)) {
+		lk->last = *rec;
+		return;
+	}
+	if (lk->n > 0) {
+		v = &lk->v[lk->n - 1];
+		v->what = rec->kind == 0 ? HELPER_TM_WHAT_ADDED : v->kind == 0 ?
+		    HELPER_TM_WHAT_GONE : HELPER_TM_WHAT_CHANGED;
+		if (v->kind == HELPER_TM_KIND_DIR &&
+		    rec->kind == HELPER_TM_KIND_DIR) {
+			v->added = rec->added;
+			v->gone = rec->gone;
+			v->changed = rec->changed;
+		}
+	}
+	lk->last = *rec;
+	if (lk->n == POINTS_MAX)
+		return;
+	v = &lk->v[lk->n++];
+	memset(v, 0, sizeof(*v));
+	v->hour = (int64_t)lk->hours[rec->idx];
+	v->kind = rec->kind;
+	v->size = rec->size;
+}
+
+/*
+ * The look's end: a path not in the oldest points has no version there;
+ * the oldest version, there in the oldest point, says so.
+ */
+void
+tm_look_end(struct tm_look *lk)
+{
+	if (lk->n > 0 && lk->v[lk->n - 1].kind == 0)
+		lk->n--;
+	if (lk->n > 0 && lk->v[lk->n - 1].what == 0)
+		lk->v[lk->n - 1].what = HELPER_TM_WHAT_OLDEST;
 }

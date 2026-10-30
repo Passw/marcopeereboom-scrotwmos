@@ -708,7 +708,9 @@ privsep_tm_status(const char *session, struct helper_tm_status *s)
 	if (s->nfree > HELPER_TM_FREES || s->npoints > HELPER_TM_POINTS ||
 	    s->src > HELPER_TM_SRC_F11 || s->place.state >
 	    HELPER_PLACE_ABSENT || s->make > HELPER_TM_MAKE_REFUSED ||
-	    s->ndisks > HELPER_TM_DISKS || s->open > HELPER_TM_OPEN_REFUSED) {
+	    s->ndisks > HELPER_TM_DISKS || s->open > HELPER_TM_OPEN_REFUSED ||
+	    s->look > HELPER_TM_OPEN_REFUSED ||
+	    s->nversions > HELPER_TM_POINTS || s->look_done > s->look_of) {
 		warnx("driver-privsep: bad TM_STATUS response");
 		memset(s, 0, sizeof(*s));
 		return (-1);
@@ -716,6 +718,15 @@ privsep_tm_status(const char *session, struct helper_tm_status *s)
 	s->place.last[sizeof(s->place.last) - 1] = '\0';
 	s->make_why[sizeof(s->make_why) - 1] = '\0';
 	s->open_why[sizeof(s->open_why) - 1] = '\0';
+	s->look_why[sizeof(s->look_why) - 1] = '\0';
+	for (i = 0; i < s->nversions; i++)
+		if (s->versions[i].kind > HELPER_TM_KIND_OTHER ||
+		    s->versions[i].what < HELPER_TM_WHAT_CHANGED ||
+		    s->versions[i].what > HELPER_TM_WHAT_OLDEST) {
+			warnx("driver-privsep: bad TM_STATUS response");
+			memset(s, 0, sizeof(*s));
+			return (-1);
+		}
 	for (i = 0; i < s->ndisks; i++)
 		s->disks[i].name[sizeof(s->disks[i].name) - 1] = '\0';
 	return (0);
@@ -808,6 +819,26 @@ privsep_tm_point(const char *session, uint32_t mode, time_t hour, char *err,
 	}
 	b.mode = mode;
 	b.hour = mode == HELPER_TM_OPEN ? (int64_t)hour : 0;
+	return (tm_send(&b, err, errlen));
+}
+
+/*
+ * TM_SET's LOOK of path's versions in session's points: 0 the child
+ * started (its end in TM_STATUS), or -1 with the reason in err.
+ */
+int
+privsep_tm_look(const char *session, const char *path, char *err,
+    size_t errlen)
+{
+	static struct helper_tm_set	b;
+
+	memset(&b, 0, sizeof(b));
+	if (tm_session(b.session, session) != 0 ||
+	    strlcpy(b.path, path, sizeof(b.path)) >= sizeof(b.path)) {
+		(void)snprintf(err, errlen, "the name or the path is too long");
+		return (-1);
+	}
+	b.mode = HELPER_TM_LOOK;
 	return (tm_send(&b, err, errlen));
 }
 
