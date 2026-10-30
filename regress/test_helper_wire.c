@@ -1651,6 +1651,107 @@ test_tm(void)
 }
 
 /*
+ * TM_LIST against a fake monitor: the body (the session, off, the path,
+ * zeros after each); a good page whole, its names cut; a page past its
+ * bound, more rows than the count, a kind out of range: refused,
+ * zeroed; a refusal, its words.  A path past the field: not sent.
+ */
+static void
+test_tm_list(void)
+{
+	static struct helper_tm_rows	r, sent;
+	static struct helper_tm_list	b;
+	static char			lng[PATH_MAX + 1];
+	struct helper_resp		resp;
+	struct helper_cmd		cmd;
+	char				err[HELPER_ERR_MAX + 1];
+	static const char		why[] = "no point is open";
+	pid_t				pid;
+	size_t				k;
+	int				sv[2], i, status, rv, z;
+
+	for (i = 0; i < 5; i++) {
+		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+			ASSERT(0, "socketpair");
+		if ((pid = fork()) == 0) {
+			(void)close(sv[0]);
+			if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+			    cmd.op != HELPER_OP_TM_LIST ||
+			    cmd.version != HELPER_VERSION ||
+			    fake_readn(sv[1], &b, sizeof(b)) != 0 ||
+			    !tm_named(b.session, "marco") || b.off != 32 ||
+			    b.zero != 0 || strcmp(b.path, "Documents/old") != 0)
+				_exit(1);
+			for (k = strlen(b.path); k < sizeof(b.path); k++)
+				if (b.path[k] != '\0')
+					_exit(1);
+			memset(&resp, 0, sizeof(resp));
+			resp.magic = HELPER_MAGIC_RESP;
+			resp.pid = -1;
+			memset(&sent, 0, sizeof(sent));
+			sent.count = 40;
+			sent.n = 8;
+			sent.row[0].kind = HELPER_TM_KIND_DIR;
+			memset(sent.row[0].name, 'n', sizeof(sent.row[0].name));
+			for (k = 1; k < 8; k++)
+				sent.row[k].kind = HELPER_TM_KIND_FILE;
+			sent.row[7].size = 4198;
+			if (i == 1)
+				sent.n = HELPER_TM_ROWS + 1;
+			if (i == 2)
+				sent.count = 7;
+			if (i == 3)
+				sent.row[2].kind = HELPER_TM_KIND_OTHER + 1;
+			if (i == 4) {
+				resp.status = 1;
+				resp.errlen = (uint32_t)strlen(why);
+			}
+			if (write(sv[1], &resp, sizeof(resp)) !=
+			    (ssize_t)sizeof(resp) || (i == 4 ? write(sv[1], why,
+			    strlen(why)) != (ssize_t)strlen(why) :
+			    write(sv[1], &sent, sizeof(sent)) !=
+			    (ssize_t)sizeof(sent)))
+				_exit(1);
+			_exit(0);
+		}
+		(void)close(sv[1]);
+		privsep_monitor_fd = sv[0];
+		rv = privsep_tm_list("marco", "Documents/old", 32, &r, err,
+		    sizeof(err));
+		privsep_monitor_fd = -1;
+		(void)close(sv[0]);
+		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+			;
+		ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+		    "the TM_LIST request on the wire was malformed");
+		if (i == 0)
+			ASSERT(rv == 0 && r.count == 40 && r.n == 8 &&
+			    r.row[7].size == 4198 && strlen(r.row[0].name) ==
+			    sizeof(r.row[0].name) - 1, "TM_LIST: the page whole, "
+			    "a name cut");
+		else if (i < 4)
+			ASSERT(rv == -1 && r.n == 0 && r.count == 0,
+			    "TM_LIST: a page past its bound or its count, a kind "
+			    "out of range: refused, zeroed");
+		else {
+			ASSERT(rv == -1 && r.n == 0, "TM_LIST: refused");
+			ASSERT_STR(err, why, "TM_LIST: the monitor's reason");
+		}
+	}
+	memset(lng, 'a', sizeof(lng) - 1);
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		ASSERT(0, "socketpair");
+	privsep_monitor_fd = sv[0];
+	rv = privsep_tm_list("marco", lng, 0, &r, err, sizeof(err));
+	z = recv(sv[1], &cmd, sizeof(cmd), MSG_DONTWAIT) <= 0;
+	privsep_monitor_fd = -1;
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+	ASSERT(rv == -1 && z, "TM_LIST: a path past the field, not sent");
+	PASS("test_tm_list");
+}
+
+/*
  * TM_SET's answers the helper refuses, each alone, against a fake
  * monitor: a bad magic; a reason longer than HELPER_ERR_MAX; a refusal
  * with no reason; a reason cut short; no answer.  Each is -1, said.  A
@@ -2391,6 +2492,7 @@ main(void)
 	test_disk_status();
 	test_tm();
 	test_tm_set_refused();
+	test_tm_list();
 	test_settings();
 	test_battery();
 	test_fans();

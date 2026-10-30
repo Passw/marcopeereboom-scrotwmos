@@ -133,6 +133,8 @@ void		 tt_place_status(struct tt *, const char *session,
 		    struct helper_disk_place *);
 void		 tt_status(struct tt *, const char *session,
 		    struct helper_tm_status *);
+int		 tt_list(struct tt *, const char *session, const char *path,
+		    uint32_t off, struct helper_tm_rows *, const char **why);
 int		 tt_set(struct tt *, const char *session, uint32_t mode,
 		    uint32_t count, uint64_t dev, time_t hour, char *pass,
 		    const char **why);

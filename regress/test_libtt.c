@@ -395,6 +395,26 @@ main(void)
 	    "open") == 0 && s.open_hour == 0 && s.open == HELPER_TM_OPEN_NONE,
 	    "an open with no session's namespace: refused, none open");
 
+	/* A page: a path refused by its parts, then none open. */
+	{
+		static struct helper_tm_rows	r;
+		static const char *const	bad[] = { "/etc", "a/../b", "..",
+						    ".", "a//b", "a/", NULL };
+		int				i, ok = 1;
+
+		for (i = 0; bad[i] != NULL; i++)
+			ok = ok && tt_list(t, "a", bad[i], 0, &r, &why) == -1 &&
+			    strcmp(why, "not a path F11 asks for") == 0;
+		check(ok, "a page: an absolute path, a .. or . part, an "
+		    "empty part, a trailing /: each refused");
+		check(tt_list(t, "a", "Documents/x", 0, &r, &why) == -1 &&
+		    strcmp(why, "no point is open") == 0 && r.n == 0,
+		    "a page with no point open: refused, nothing");
+		check(tt_list(t, "zz", "", 0, &r, &why) == -1 &&
+		    strcmp(why, "this session has no home image: no points") ==
+		    0, "a page of a session with no home: refused");
+	}
+
 	/* A delete: a's points alone, every other request waits on it. */
 	check(tt_set(t, "a", HELPER_TM_DELETE, 2, 0, 0, pass, &why) == -1 &&
 	    strcmp(why, "the points changed: look again") == 0,

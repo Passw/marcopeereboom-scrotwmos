@@ -38,6 +38,12 @@
  *            only with one open, closes it; its row says open, the
  *            Open field its time and /points/open, or why it was not
  *            opened; a refused keyboard opens nothing
+ *   browse   the open asked, its top directory once it is done: line 1
+ *            the session, the point's time and the path; directories
+ *            first, a name, kind, size and time a row; Enter goes into a
+ *            directory, Backspace up, each a new page; Esc to the
+ *            points, the point still open; a page past the first asked
+ *            for as the cursor reaches it
  *   session  line 1 names the focused workspace's session; a workspace
  *            with none says so, and nothing else is drawn
  */
@@ -160,8 +166,8 @@ screen(const char *name, char *why, size_t len)
 	if (strncmp(raw, "  Backup    ", 12) != 0)
 		return (snprintf(why, len, "%s: line 5: %s", name, raw), false);
 	line(9, raw, sizeof(raw));
-	if (strncmp(raw, f.level == F11_PLACE ? "  USB disk" : "  When", 6) !=
-	    0)
+	if (strncmp(raw, f.level == F11_PLACE ? "  USB disk" : f.level ==
+	    F11_BROWSE ? "  Name" : "  When", 6) != 0)
 		return (snprintf(why, len, "%s: line 9: %s", name, raw), false);
 	return (true);
 }
@@ -195,11 +201,12 @@ main(void)
 	char		why[512], raw[RAW];
 	bool		ok;
 	enum f11_do	d;
+	int		i;
 
 	/* So the clock's words are the same on every box. */
 	(void)setenv("TZ", "UTC", 1);
 	tzset();
-	tally_plan(11);
+	tally_plan(12);
 
 	/* width, words, rows: every state drawn. */
 	why[0] = '\0';
@@ -380,6 +387,7 @@ main(void)
 	f11_answer(&f, HELPER_TM_OPEN, 0, "");
 	f.st.open_hour = f.st.hours[1];
 	f.st.open = HELPER_TM_OPEN_DONE;
+	ok = ok && f.level == F11_BROWSE && f11_back(&f) && f.level == F11_TOP;
 	line(F11_LIST + 1, raw, sizeof(raw));
 	ok = ok && strstr(raw, "open") != NULL;
 	line(F11_LIST, raw, sizeof(raw));
@@ -404,6 +412,74 @@ main(void)
 	tally_check(ok, "point: Enter opens the point under the cursor, no "
 	    "question; c, only with one open, closes it; its row and the Open "
 	    "field say so; a refused keyboard opens nothing%s%s",
+	    ok ? "" : ": ", why);
+
+	/* browse: the open's top directory, in and up, a page at a time. */
+	world(true, 40, true, 0);
+	ok = press(XKB_KEY_Return) == F11_POINT;
+	f11_answer(&f, HELPER_TM_OPEN, 0, "");
+	ok = ok && f.level == F11_BROWSE && f.path[0] == '\0' &&
+	    !f11_wants_list(&f);
+	f.st.open_hour = f.hour;
+	f.st.open = HELPER_TM_OPEN_DONE;
+	f11_sampled(&f);
+	ok = ok && f.level == F11_BROWSE && f11_wants_list(&f);
+	line(F11_LIST, raw, sizeof(raw));
+	ok = ok && strstr(raw, "working") != NULL;
+	memset(&f.rows, 0, sizeof(f.rows));
+	f.rows.count = 40;
+	f.rows.n = HELPER_TM_ROWS;
+	for (i = 0; i < HELPER_TM_ROWS; i++) {
+		(void)snprintf(f.rows.row[i].name, sizeof(f.rows.row[i].name),
+		    i < 2 ? "dir%d" : "file%02d.txt", i);
+		f.rows.row[i].kind = i < 2 ? HELPER_TM_KIND_DIR :
+		    HELPER_TM_KIND_FILE;
+		f.rows.row[i].size = 4198;
+		f.rows.row[i].mtime = NOW - 86400;
+	}
+	f11_listed(&f, 0, "");
+	ok = ok && !f11_wants_list(&f) && screen("browse", why, sizeof(why));
+	line(1, raw, sizeof(raw));
+	ok = ok && strncmp(raw, "Session marco > Wed 28 Oct 11:00 > ", 35) == 0;
+	line(F11_LIST, raw, sizeof(raw));
+	ok = ok && strstr(raw, "dir0/") != NULL &&
+	    strstr(raw, "directory") != NULL;
+	line(F11_LIST + 2, raw, sizeof(raw));
+	ok = ok && strstr(raw, "file02.txt") != NULL &&
+	    strstr(raw, "4.0 KiB") != NULL && strstr(raw, "Tue 27 Oct") != NULL;
+	ok = ok && keys_say("Enter open directory") && !keys_say("Backspace");
+	ok = ok && press(XKB_KEY_Return) == F11_PAGE &&
+	    strcmp(f.path, "dir0") == 0 && f.sel == 0 && f11_wants_list(&f);
+	f11_listed(&f, 0, "");
+	line(1, raw, sizeof(raw));
+	ok = ok && strstr(raw, "> dir0/") != NULL && keys_say("Backspace up");
+	ok = ok && press(XKB_KEY_Return) == F11_PAGE &&
+	    strcmp(f.path, "dir0/dir0") == 0;
+	f11_listed(&f, 0, "");
+	ok = ok && press(XKB_KEY_BackSpace) == F11_PAGE &&
+	    strcmp(f.path, "dir0") == 0;
+	f11_listed(&f, 0, "");
+	ok = ok && press(XKB_KEY_BackSpace) == F11_PAGE && f.path[0] == '\0';
+	f11_listed(&f, 0, "");
+	/* Past the page: the next one asked for. */
+	ok = ok && press(XKB_KEY_End) == F11_PAGE && f.sel == 39 &&
+	    f.top == 39 - F11_ROWS + 1;
+	f11_listed(&f, 0, "");
+	ok = ok && f.rows_off == f.top && press(XKB_KEY_d) == F11_NONE &&
+	    press(XKB_KEY_o) == F11_NONE;
+	f11_listed(&f, -1, "no such directory in the point");
+	line(F11_LIST, raw, sizeof(raw));
+	ok = ok && strstr(raw, "no such directory in the point") != NULL;
+	ok = ok && f11_back(&f) && f.level == F11_TOP;
+	f11_answer(&f, HELPER_TM_OPEN, 0, "");
+	f.st.open = HELPER_TM_OPEN_REFUSED;
+	(void)snprintf(f.st.open_why, sizeof(f.st.open_why), "the point "
+	    "does not map");
+	f11_sampled(&f);
+	ok = ok && f.level == F11_TOP && strstr(f.msg, "does not map") != NULL;
+	tally_check(ok, "browse: the open's top directory once done, its "
+	    "rows and line 1; Enter in, Backspace up, a page past the first "
+	    "asked for; Esc to the points; an open refused, back, said%s%s",
 	    ok ? "" : ": ", why);
 
 	/* session: line 1 names it; none, said, and nothing else. */

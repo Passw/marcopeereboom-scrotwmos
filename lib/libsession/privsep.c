@@ -3270,6 +3270,38 @@ handle_tm_status(int ctl_fd)
 }
 
 /*
+ * TM_LIST: the body checked whole (its session as TM_STATUS's, zero
+ * zero, the path NUL-terminated, every byte after it zero), then
+ * libtt's page of the open point (tt_list), which checks the path's
+ * parts.
+ */
+static int
+handle_tm_list(int ctl_fd)
+{
+	static struct helper_tm_list	 b;
+	static struct helper_tm_rows	 out;
+	const char			*why = NULL, *e;
+
+	if (readn(ctl_fd, &b, sizeof(b)) != 0)
+		return (-1);	/* the stream is dead */
+	if (!tm_session_ok(b.session) || b.zero != 0 ||
+	    (e = memchr(b.path, '\0', sizeof(b.path))) == NULL)
+		why = "a request F11 does not make";
+	else
+		while (why == NULL && ++e < b.path + sizeof(b.path))
+			if (*e != '\0')
+				why = "a request F11 does not make";
+	if (why == NULL && tt_list(monitor_tt, b.session, b.path, b.off, &out,
+	    &why) != 0 && why == NULL)
+		why = "the point's directory did not answer";
+	if (why != NULL) {
+		send_error(ctl_fd, why);
+		return (0);
+	}
+	return (send_record(ctl_fd, &out, sizeof(out)));
+}
+
+/*
  * TM_SET: the body checked whole (its session as TM_STATUS's, every
  * field the mode does not use zero, a password's bytes past its length
  * zero, none NUL within it), then libtt's (tt_set).
@@ -8084,6 +8116,10 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 				break;
 			case HELPER_OP_TM_SET:
 				if (handle_tm_set(ctl_fd) != 0)
+					goto fatal;
+				break;
+			case HELPER_OP_TM_LIST:
+				if (handle_tm_list(ctl_fd) != 0)
 					goto fatal;
 				break;
 			case HELPER_OP_SLEEP:

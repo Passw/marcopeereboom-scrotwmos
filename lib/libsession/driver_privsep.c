@@ -721,6 +721,48 @@ privsep_tm_status(const char *session, struct helper_tm_status *s)
 	return (0);
 }
 
+/*
+ * TM_LIST: a page of path beneath session's open point from row off,
+ * into *r.  0, or -1 with *r zeroed and the reason in err (no monitor, a
+ * path or name too long, a refusal, a page past its bound, a row's kind
+ * out of range); each name made NUL-terminated.
+ */
+int
+privsep_tm_list(const char *session, const char *path, uint32_t off,
+    struct helper_tm_rows *r, char *err, size_t errlen)
+{
+	static struct helper_tm_list	 b;
+	uint32_t			 i;
+
+	memset(r, 0, sizeof(*r));
+	memset(&b, 0, sizeof(b));
+	if (tm_session(b.session, session) != 0 ||
+	    strlcpy(b.path, path, sizeof(b.path)) >= sizeof(b.path)) {
+		(void)snprintf(err, errlen, "the name or the path is too long");
+		return (-1);
+	}
+	b.off = off;
+	if (privsep_call(HELPER_OP_TM_LIST, &b, sizeof(b), r, sizeof(*r), err,
+	    errlen) != 0)
+		return (-1);
+	if (r->n > HELPER_TM_ROWS || r->n > r->count) {
+		memset(r, 0, sizeof(*r));
+		(void)snprintf(err, errlen, "a bad answer from the monitor");
+		return (-1);
+	}
+	for (i = 0; i < r->n; i++) {
+		if (r->row[i].kind < HELPER_TM_KIND_FILE ||
+		    r->row[i].kind > HELPER_TM_KIND_OTHER) {
+			memset(r, 0, sizeof(*r));
+			(void)snprintf(err, errlen, "a bad answer from the "
+			    "monitor");
+			return (-1);
+		}
+		r->row[i].name[sizeof(r->row[i].name) - 1] = '\0';
+	}
+	return (0);
+}
+
 /* TM_SET's body b sent and answered: 0 done, or -1 the reason in err. */
 static int
 tm_send(const struct helper_tm_set *b, char *err, size_t errlen)

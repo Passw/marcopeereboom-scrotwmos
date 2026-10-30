@@ -306,6 +306,13 @@ int	privsep_tm_place(const char *session, uint64_t dev, const char *pass,
 int	privsep_tm_point(const char *session, uint32_t mode, time_t hour,
 	    char *err, size_t errlen);
 /*
+ * TM_LIST: a page of path beneath session's open point from row off,
+ * into *rows, checked.  0, or -1 with the reason in err.
+ */
+struct helper_tm_rows;
+int	privsep_tm_list(const char *session, const char *path, uint32_t off,
+	    struct helper_tm_rows *rows, char *err, size_t errlen);
+/*
  * SETTINGS: F12's, HELPER_SETTINGS_GET or _SET (*s sent).  0 with *s the
  * record's, or -1 with the monitor's reason in err.
  */

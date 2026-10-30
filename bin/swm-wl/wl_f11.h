@@ -39,6 +39,11 @@
 
 #define F11_TOP		0
 #define F11_PLACE	1	/* the USB disks, to make one the place */
+#define F11_BROWSE	2	/* the open point's directories */
+
+#define F11_ROWS_NEED	0	/* the page is to be asked for */
+#define F11_ROWS_OK	1
+#define F11_ROWS_BAD	2
 
 struct f11 {
 	char			 session[SESSION_NAME_MAX];	/* "" none */
@@ -53,6 +58,12 @@ struct f11 {
 	char			 msg[HELPER_ERR_MAX + 32];
 	char			 pass[KEYS_SCREEN_PASS_MAX + 1];
 	size_t			 plen, pchars;
+	/* F11_BROWSE's: the path beneath /points/open, its page from top. */
+	char			 path[PATH_MAX];
+	struct helper_tm_rows	 rows;
+	int			 rows_state;	/* F11_ROWS_* */
+	int			 rows_off;	/* the page's first row */
+	char			 rows_why[HELPER_ERR_MAX + 1];
 };
 
 /* What a key leaves wl_panel.c to do. */
@@ -61,7 +72,8 @@ enum f11_do {
 	F11_DRAW,
 	F11_SET,	/* privsep_tm_set(session, ask, count), f11_answer */
 	F11_MAKE,	/* privsep_tm_place(session, dev, pass), f11_answer */
-	F11_POINT	/* privsep_tm_point(session, ask, hour), f11_answer */
+	F11_POINT,	/* privsep_tm_point(session, ask, hour), f11_answer */
+	F11_PAGE	/* privsep_tm_list(session, path, top), f11_listed */
 };
 
 /* Whether the keyboard may ask or do mode; on no, it may set f->msg. */
@@ -77,6 +89,8 @@ enum f11_do	f11_press(struct f11 *, xkb_keysym_t sym, const char *utf8,
 bool		f11_back(struct f11 *);
 void		f11_answer(struct f11 *, uint32_t mode, int rc,
 		    const char *err);
+bool		f11_wants_list(const struct f11 *);
+void		f11_listed(struct f11 *, int rc, const char *err);
 
 /* F6's words too: MiB as GiB ("-" for none), the backup place's state. */
 const char	*panel_gib(char *buf, size_t len, long long mib);

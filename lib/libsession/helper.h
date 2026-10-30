@@ -43,6 +43,7 @@
 #include "lib/libsession/session.h"
 #include "lib/libkeys/keys.h"		/* KEYS_SCREEN_PASS_MAX */
 
+#include <limits.h>			/* NAME_MAX, PATH_MAX */
 #include <stddef.h>
 #include <stdint.h>
 
@@ -54,6 +55,7 @@
 					 * the session; DISK_STATUS a place
 					 * for each session; TM_SET opens and
 					 * closes a point in its session;
+					 * TM_LIST, a page of it;
 					 * v39: SETTINGS, F12's;
 					 * v38: TM_STATUS's anchor_bytes;
 					 * v37: TM_STATUS and TM_SET, F11's;
@@ -112,6 +114,7 @@
 #define HELPER_OP_TM_STATUS	14	/* F11: the points and the place */
 #define HELPER_OP_TM_SET	15	/* F11: points on, off, deleted */
 #define HELPER_OP_SETTINGS	16	/* F12: the world's settings */
+#define HELPER_OP_TM_LIST	17	/* F11: a page of the open point */
 
 /* Maximum total size of the string table (64 KiB). */
 #define HELPER_STR_MAX		(64 * 1024)
@@ -517,6 +520,47 @@ struct helper_tm_set {
 _Static_assert(sizeof(struct helper_tm_set) == SESSION_NAME_MAX + 32 +
     HELPER_TM_PASS,
     "helper_tm_set is packed");
+
+/*
+ * TM_LIST (doc/design-timemachine.md, "Browsing it"): a page of the
+ * directory path beneath /points/open in session's namespace, the point
+ * F11 opened there.  The body: the session as TM_STATUS's, the page's
+ * first row, and the path, relative, NUL-terminated, every byte after
+ * it zero, no empty part, no "." or ".."; "" the point's top.  The
+ * reply a status, then count (the directory's rows) and n rows from
+ * off, directories first, each by name: its kind, size and modify time,
+ * the name NUL-terminated.  Refused, an error string: none open, no
+ * such directory.
+ */
+#define HELPER_TM_ROWS		32
+#define HELPER_TM_KIND_FILE	1
+#define HELPER_TM_KIND_DIR	2
+#define HELPER_TM_KIND_LINK	3
+#define HELPER_TM_KIND_OTHER	4
+struct helper_tm_list {
+	char		session[SESSION_NAME_MAX];
+	uint32_t	off;
+	uint32_t	zero;
+	char		path[PATH_MAX];
+};
+struct helper_tm_row {
+	char		name[NAME_MAX + 1];
+	uint32_t	kind;		/* HELPER_TM_KIND_* */
+	uint32_t	pad;
+	uint64_t	size;
+	int64_t		mtime;
+};
+struct helper_tm_rows {
+	uint32_t		count;
+	uint32_t		n;	/* <= HELPER_TM_ROWS */
+	struct helper_tm_row	row[HELPER_TM_ROWS];
+};
+_Static_assert(sizeof(struct helper_tm_list) == SESSION_NAME_MAX + 8 +
+    PATH_MAX, "helper_tm_list is packed");
+_Static_assert(sizeof(struct helper_tm_row) == NAME_MAX + 1 + 24,
+    "helper_tm_row is packed");
+_Static_assert(sizeof(struct helper_tm_rows) == 8 + HELPER_TM_ROWS *
+    sizeof(struct helper_tm_row), "helper_tm_rows is packed");
 
 /*
  * SETTINGS (doc/design-settings.md): F12's, the world's, in its place

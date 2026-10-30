@@ -50,6 +50,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdint.h>
@@ -2370,6 +2371,211 @@ monitor_open_tick(struct tt *t)
 		op->killed = 1;
 	}
 	return (op->pid != -1);
+}
+
+/*
+ * A path beneath /points/open as F11 sends one: relative, no empty
+ * part, no "." or "..", shorter than PATH_MAX; "" the top.  1 when so.
+ */
+static int
+tt_path_ok(const char *p)
+{
+	const char	*e;
+	size_t		 n;
+
+	if (strlen(p) >= PATH_MAX || p[0] == '/')
+		return (0);
+	for (; *p != '\0'; p = *e != '\0' ? e + 1 : e) {
+		e = p + strcspn(p, "/");
+		n = (size_t)(e - p);
+		if (n == 0 || (n == 1 && p[0] == '.') ||
+		    (n == 2 && p[0] == '.' && p[1] == '.') ||
+		    (*e == '/' && e[1] == '\0'))
+			return (0);
+	}
+	return (1);
+}
+
+/* Directories first, then by name. */
+static int
+tt_row_cmp(const void *a, const void *b)
+{
+	const struct helper_tm_row	*x = a, *y = b;
+	int				 dx, dy;
+
+	dx = x->kind == HELPER_TM_KIND_DIR;
+	dy = y->kind == HELPER_TM_KIND_DIR;
+	if (dx != dy)
+		return (dy - dx);
+	return (strcmp(x->name, y->name));
+}
+
+/*
+ * The directory dfd's rows, sorted, into a list the caller frees: each
+ * name's kind, size and modify time, by lstat (a link is a link).  Its
+ * count in *n.  NULL on no memory or a read that fails.
+ */
+static struct helper_tm_row *
+tt_rows_read(int dfd, uint32_t *n)
+{
+	struct helper_tm_row	*r = NULL, *nr;
+	struct dirent		*de;
+	struct stat		 st;
+	size_t			 cap = 0, k = 0;
+	DIR			*d;
+
+	if ((d = fdopendir(dfd)) == NULL)
+		return (NULL);
+	while ((de = readdir(d)) != NULL) {
+		if (strcmp(de->d_name, ".") == 0 ||
+		    strcmp(de->d_name, "..") == 0 ||
+		    fstatat(dirfd(d), de->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0)
+			continue;
+		if (k == cap) {
+			cap = cap != 0 ? cap * 2 : 64;
+			if (cap > UINT32_MAX || (nr = reallocarray(r, cap,
+			    sizeof(*r))) == NULL)
+				goto bad;
+			r = nr;
+		}
+		memset(&r[k], 0, sizeof(r[k]));
+		(void)strlcpy(r[k].name, de->d_name, sizeof(r[k].name));
+		r[k].kind = S_ISDIR(st.st_mode) ? HELPER_TM_KIND_DIR :
+		    S_ISREG(st.st_mode) ? HELPER_TM_KIND_FILE :
+		    S_ISLNK(st.st_mode) ? HELPER_TM_KIND_LINK :
+		    HELPER_TM_KIND_OTHER;
+		r[k].size = (uint64_t)st.st_size;
+		r[k].mtime = (int64_t)st.st_mtime;
+		k++;
+	}
+	(void)closedir(d);
+	if (k > 0)
+		qsort(r, k, sizeof(*r), tt_row_cmp);
+	*n = (uint32_t)k;
+	return (r != NULL ? r : calloc(1, sizeof(*r)));
+bad:
+	free(r);
+	(void)closedir(d);
+	return (NULL);
+}
+
+#define LIST_MS		3000	/* a page's child, waited for at most */
+#define LIST_FD_CH	3
+#define LIST_FD_NS	4
+/*
+ * The list child: its answer at 3, the session's namespace at 4, nothing
+ * else of the monitor's.  In the session, path beneath /points/open
+ * (openat_beneath: no link, no ..) read whole and sorted, the page from
+ * off written: a code (0, or 1 and a why), then the rows.
+ */
+static pid_t
+monitor_list_fork(int ch, int nsfd, const char *path, uint32_t off)
+{
+	struct helper_tm_rows	 o;
+	struct helper_tm_row	*r;
+	char			 why[96];
+	uint32_t		 n = 0, i;
+	int			 src[2] = { ch, nsfd }, h[2], k, top, dfd, code = 1;
+	pid_t			 pid;
+
+	if ((pid = fork()) != 0)
+		return (pid);
+	for (k = 0; k < 2; k++)
+		if ((h[k] = fcntl(src[k], F_DUPFD_CLOEXEC, 10)) < 0)
+			_exit(1);
+	for (k = 0; k < 2; k++)
+		if (dup3(h[k], LIST_FD_CH + k, O_CLOEXEC) != LIST_FD_CH + k)
+			_exit(1);
+	closefrom(LIST_FD_NS + 1);
+	memset(&o, 0, sizeof(o));
+	(void)strlcpy(why, "no such directory in the point", sizeof(why));
+	if (setns(LIST_FD_NS, CLONE_NEWNS) != 0 || chdir("/") != 0 ||
+	    (top = open(SESSION_POINTS_OPEN, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0)
+		(void)strlcpy(why, "the session's point does not open",
+		    sizeof(why));
+	else if ((dfd = path[0] == '\0' ? top : openat_beneath(top, path,
+	    O_RDONLY | O_DIRECTORY, 0, 0)) < 0)
+		;
+	else if ((r = tt_rows_read(dfd, &n)) == NULL)
+		(void)strlcpy(why, "the directory does not read",
+		    sizeof(why));
+	else {
+		o.count = n;
+		for (i = off; i < n && o.n < HELPER_TM_ROWS; i++)
+			o.row[o.n++] = r[i];
+		code = 0;
+	}
+	(void)writen(LIST_FD_CH, &code, sizeof(code));
+	(void)writen(LIST_FD_CH, code == 0 ? (void *)&o : (void *)why,
+	    code == 0 ? sizeof(o) : sizeof(why));
+	_exit(0);
+}
+
+/*
+ * TM_LIST: a page of path beneath session's open point, from row off,
+ * into *o, read by the list child within LIST_MS, then the child killed
+ * and reaped here.  0, or -1 with *why.
+ */
+int
+tt_list(struct tt *t, const char *session, const char *path, uint32_t off,
+    struct helper_tm_rows *o, const char **why)
+{
+	static char		 w[96];
+	struct tt_home		*h;
+	struct pollfd		 pfd;
+	int			 nsfd, cv[2] = { -1, -1 }, code = -1, st;
+	pid_t			 pid = -1;
+
+	memset(o, 0, sizeof(*o));
+	*why = NULL;
+	if (t == NULL || (h = tt_home_find(t, session)) == NULL)
+		*why = "this session has no home image: no points";
+	else if (!tt_path_ok(path))
+		*why = "not a path F11 asks for";
+	else if (h->open.hour == 0)
+		*why = "no point is open";
+	if (*why != NULL)
+		return (-1);
+	if ((nsfd = t->host.session_ns(t->host.arg, h->session)) < 0) {
+		*why = "the session's namespace does not open";
+		return (-1);
+	}
+	*why = "the point's directory did not answer";
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, cv) == 0 &&
+	    (pid = monitor_list_fork(cv[1], nsfd, path, off)) > 0) {
+		(void)close(cv[1]);
+		cv[1] = -1;
+		pfd.fd = cv[0];
+		pfd.events = POLLIN;
+		/* The answer whole once the child closes its end. */
+		if (poll(&pfd, 1, LIST_MS) == 1 &&
+		    recv(cv[0], &code, sizeof(code), MSG_WAITALL) ==
+		    (ssize_t)sizeof(code)) {
+			if (code == 0 && recv(cv[0], o, sizeof(*o),
+			    MSG_WAITALL) == (ssize_t)sizeof(*o) &&
+			    o->n <= HELPER_TM_ROWS)
+				*why = NULL;
+			else if (code != 0 && recv(cv[0], w, sizeof(w),
+			    MSG_WAITALL) == (ssize_t)sizeof(w)) {
+				w[sizeof(w) - 1] = '\0';
+				*why = w;
+			}
+		}
+		(void)kill(pid, SIGKILL);
+		while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
+			;
+	}
+	if (cv[0] >= 0)
+		(void)close(cv[0]);
+	if (cv[1] >= 0)
+		(void)close(cv[1]);
+	(void)close(nsfd);
+	if (*why != NULL) {
+		memset(o, 0, sizeof(*o));
+		return (-1);
+	}
+	return (0);
 }
 
 /* h's record's switch set to tm (KEYS_PLACE_TM_*), sealed.  0, -1. */

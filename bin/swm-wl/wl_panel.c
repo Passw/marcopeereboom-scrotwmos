@@ -3787,13 +3787,33 @@ f1_key(xkb_keysym_t sym, bool real)
 static struct f11	f11;
 static bool		f11_pinned;
 
-/* F11's session's state; none asked for a workspace with no session. */
+/* The browse page F11 wants, from the monitor. */
+static void
+f11_page(void)
+{
+	char	err[HELPER_ERR_MAX + 1];
+	int	rc;
+
+	err[0] = '\0';
+	rc = privsep_tm_list(f11.session, f11.path, (uint32_t)f11.top,
+	    &f11.rows, err, sizeof(err));
+	f11_listed(&f11, rc, err);
+	if (rc != 0)
+		warnx("panel 11: the point's directory: %s", err);
+}
+
+/*
+ * F11's session's state, none asked for a workspace with no session;
+ * then the browse page, once the open asked for is done.
+ */
 static void
 f11_sample(void)
 {
 	f11.ok = f11.session[0] != '\0' &&
 	    privsep_tm_status(f11.session, &f11.st) == 0;
 	f11_sampled(&f11);
+	if (f11_wants_list(&f11))
+		f11_page();
 }
 
 /* f11_gate: arg the key's trust.  A keyboard not kept is told why. */
@@ -3844,6 +3864,9 @@ f11_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 		f11_answer(&f11, asked, rc, err);
 		warnx("panel 11: %s", f11.msg);
 		f11_sample();
+		break;
+	case F11_PAGE:
+		f11_page();
 		break;
 	case F11_POINT:
 		panel_draw();
