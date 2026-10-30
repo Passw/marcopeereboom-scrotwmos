@@ -628,6 +628,27 @@ send_error(int ctl_fd, const char *msg)
 	(void)writen(ctl_fd, msg, len);
 }
 
+/* A reply of status alone, no pid, no descriptor.  0 sent, -1 not. */
+static int
+send_status(int ctl_fd, uint32_t status)
+{
+	struct helper_resp	resp;
+
+	memset(&resp, 0, sizeof(resp));
+	resp.magic = HELPER_MAGIC_RESP;
+	resp.status = status;
+	resp.pid = -1;
+	return (send_resp(ctl_fd, &resp, -1, -1));
+}
+
+/* A reply of 0 with a record after it.  0 sent, -1 the stream is dead. */
+static int
+send_record(int ctl_fd, const void *rec, size_t len)
+{
+	return (send_status(ctl_fd, 0) != 0 ||
+	    writen(ctl_fd, rec, len) != 0 ? -1 : 0);
+}
+
 /*
  * CREATE's answer for a session launched as pid: cfg's bus_fd, and after
  * it a VM's frame channel, the compositor's end (mon_gfx_launch).  The
@@ -1808,7 +1829,6 @@ handle_log_tail(int ctl_fd)
 {
 	static struct helper_log_tail	 out;
 	struct helper_log_req		 req;
-	struct helper_resp		 resp;
 
 	if (readn(ctl_fd, &req, sizeof(req)) != 0 ||
 	    req.boot >= HELPER_LOG_BOOTS) {
@@ -1817,13 +1837,7 @@ handle_log_tail(int ctl_fd)
 	}
 	req.match[sizeof(req.match) - 1] = '\0';
 	monitor_log_tail(monitor_kmsg_each, MONITOR_BOOT_LOG_DIR, &req, &out);
-	memset(&resp, 0, sizeof(resp));
-	resp.magic = HELPER_MAGIC_RESP;
-	resp.pid = -1;
-	if (send_resp(ctl_fd, &resp, -1, -1) != 0 ||
-	    writen(ctl_fd, &out, sizeof(out)) != 0)
-		return (-1);	/* the stream is dead */
-	return (0);
+	return (send_record(ctl_fd, &out, sizeof(out)));
 }
 
 _Static_assert(HELPER_NET_NAME == IFNAMSIZ, "an interface's name");
@@ -1838,7 +1852,6 @@ static int
 handle_net_status(int ctl_fd)
 {
 	struct helper_net_status	 out;
-	struct helper_resp		 resp;
 	uint64_t			 now;
 	int				 i, live = 0;
 
@@ -1897,13 +1910,7 @@ handle_net_status(int ctl_fd)
 			    out.ndns * sizeof(out.dns[0]));
 		}
 	}
-	memset(&resp, 0, sizeof(resp));
-	resp.magic = HELPER_MAGIC_RESP;
-	resp.pid = -1;
-	if (send_resp(ctl_fd, &resp, -1, -1) != 0 ||
-	    writen(ctl_fd, &out, sizeof(out)) != 0)
-		return (-1);	/* the stream is dead */
-	return (0);
+	return (send_record(ctl_fd, &out, sizeof(out)));
 }
 /*
  * The kernel's uevents, heard by uevent_relay_pump on the loop's socket,
@@ -2291,7 +2298,6 @@ static int
 handle_screen_scene(int ctl_fd)
 {
 	struct helper_screen_scene	*body;
-	struct helper_resp		 resp;
 	uint64_t			 in = 0;
 	uint32_t			 k;
 	int				 i, rv = -1;
@@ -2310,11 +2316,7 @@ handle_screen_scene(int ctl_fd)
 				in |= 1ULL << i;
 	}
 	monitor_screen_in_scene = in;
-	memset(&resp, 0, sizeof(resp));
-	resp.magic = HELPER_MAGIC_RESP;
-	resp.status = body->n <= HELPER_SCENE_NAMES ? 0 : 1;
-	resp.pid = -1;
-	rv = send_resp(ctl_fd, &resp, -1, -1) != 0 ? -1 : 0;
+	rv = send_status(ctl_fd, body->n <= HELPER_SCENE_NAMES ? 0 : 1);
 out:
 	free(body);
 	return (rv);
@@ -2326,7 +2328,6 @@ handle_device(int ctl_fd)
 	static const char	*what[] = { "a bad mode", "take", "check",
 				    "shut", "scan", "accept", "end", "remove" };
 	struct helper_device	body;
-	struct helper_resp	resp;
 	long long		now;
 	int			no = 1, gated, plain;
 
@@ -2369,11 +2370,7 @@ handle_device(int ctl_fd)
 	warnx("monitor: device %s: %s: %s", body.name,
 	    body.mode <= HELPER_DEVICE_REMOVE ? what[body.mode] : what[0],
 	    no ? "no" : "yes");
-	memset(&resp, 0, sizeof(resp));
-	resp.magic = HELPER_MAGIC_RESP;
-	resp.status = no ? 1 : 0;
-	resp.pid = -1;
-	return (send_resp(ctl_fd, &resp, -1, -1) != 0 ? -1 : 0);
+	return (send_status(ctl_fd, no ? 1 : 0));
 }
 
 /*
@@ -2390,7 +2387,6 @@ handle_device(int ctl_fd)
 static int
 handle_sleep(int ctl_fd)
 {
-	struct helper_resp	 resp;
 	char			 err[HELPER_ERR_MAX];
 	int			 fd;
 
@@ -2420,10 +2416,7 @@ handle_sleep(int ctl_fd)
 		warnx("monitor: the stamped devices back for %d s",
 		    MONITOR_WAKE_MS / 1000);
 	}
-	memset(&resp, 0, sizeof(resp));
-	resp.magic = HELPER_MAGIC_RESP;
-	resp.pid = -1;
-	return (send_resp(ctl_fd, &resp, -1, -1) != 0 ? -1 : 0);
+	return (send_status(ctl_fd, 0));
 }
 
 _Static_assert(HELPER_DISK_SESSIONS == MONITOR_MAX_SESSIONS,
@@ -2875,16 +2868,9 @@ monitor_fans(const char *sysroot, long long now, struct helper_fan_status *out)
 static int
 handle_fan_status(int ctl_fd)
 {
-	struct helper_resp	resp;
 
-	memset(&resp, 0, sizeof(resp));
-	resp.magic = HELPER_MAGIC_RESP;
-	resp.pid = -1;
-	if (send_resp(ctl_fd, &resp, -1, -1) != 0 ||
-	    writen(ctl_fd, &monitor_fan_status,
-	    sizeof(monitor_fan_status)) != 0)
-		return (-1);	/* the stream is dead */
-	return (0);
+	return (send_record(ctl_fd, &monitor_fan_status,
+	    sizeof(monitor_fan_status)));
 }
 
 /*
@@ -3225,18 +3211,11 @@ monitor_firmware(const char *sysroot, const char *procroot,
 static int
 handle_fw_status(int ctl_fd)
 {
-	struct helper_resp	resp;
 
 	(void)monitor_firmware("/sys", "/proc", monitor_kmsg_each,
 	    monitor_now_ms(), &monitor_fw_kept, &monitor_fw_status);
-	memset(&resp, 0, sizeof(resp));
-	resp.magic = HELPER_MAGIC_RESP;
-	resp.pid = -1;
-	if (send_resp(ctl_fd, &resp, -1, -1) != 0 ||
-	    writen(ctl_fd, &monitor_fw_status,
-	    sizeof(monitor_fw_status)) != 0)
-		return (-1);	/* the stream is dead */
-	return (0);
+	return (send_record(ctl_fd, &monitor_fw_status,
+	    sizeof(monitor_fw_status)));
 }
 
 /*
@@ -3249,7 +3228,6 @@ static int
 handle_gpu_status(int ctl_fd)
 {
 	struct helper_gpu_status	s;
-	struct helper_resp		resp;
 
 	gpu_status_pack(&gpu_box, &s);
 	gpu_status_ats("/sys", &gpu_box, mon_scrub_resetting(&monitor_scrub,
@@ -3263,13 +3241,7 @@ handle_gpu_status(int ctl_fd)
 		s.hangs.shared = HELPER_SHARED_BOX;
 	else
 		s.hangs.shared = HELPER_SHARED_ON;
-	memset(&resp, 0, sizeof(resp));
-	resp.magic = HELPER_MAGIC_RESP;
-	resp.pid = -1;
-	if (send_resp(ctl_fd, &resp, -1, -1) != 0 ||
-	    writen(ctl_fd, &s, sizeof(s)) != 0)
-		return (-1);	/* the stream is dead */
-	return (0);
+	return (send_record(ctl_fd, &s, sizeof(s)));
 }
 
 /*
@@ -3280,16 +3252,9 @@ static int
 handle_tm_status(int ctl_fd)
 {
 	static struct helper_tm_status	 out;
-	struct helper_resp		 resp;
 
 	tt_status(monitor_tt, &out);
-	memset(&resp, 0, sizeof(resp));
-	resp.magic = HELPER_MAGIC_RESP;
-	resp.pid = -1;
-	if (send_resp(ctl_fd, &resp, -1, -1) != 0 ||
-	    writen(ctl_fd, &out, sizeof(out)) != 0)
-		return (-1);	/* the stream is dead */
-	return (0);
+	return (send_record(ctl_fd, &out, sizeof(out)));
 }
 
 /*
@@ -3301,7 +3266,6 @@ static int
 handle_tm_set(int ctl_fd)
 {
 	struct helper_tm_set	 b;
-	struct helper_resp	 resp;
 	const char		*why = NULL;
 	size_t			 i;
 	int			 zeros = 1;
@@ -3328,10 +3292,7 @@ handle_tm_set(int ctl_fd)
 		send_error(ctl_fd, why);
 		return (0);
 	}
-	memset(&resp, 0, sizeof(resp));
-	resp.magic = HELPER_MAGIC_RESP;
-	resp.pid = -1;
-	return (send_resp(ctl_fd, &resp, -1, -1) != 0 ? -1 : 0);
+	return (send_status(ctl_fd, 0));
 }
 
 /*
@@ -3345,7 +3306,6 @@ handle_settings(int ctl_fd)
 {
 	struct keys_place_rec	 r;
 	struct helper_settings	 b;
-	struct helper_resp	 resp;
 	const char		*why = NULL;
 	int			 sfd = -1;
 
@@ -3378,13 +3338,7 @@ handle_settings(int ctl_fd)
 		send_error(ctl_fd, why);
 		return (0);
 	}
-	memset(&resp, 0, sizeof(resp));
-	resp.magic = HELPER_MAGIC_RESP;
-	resp.pid = -1;
-	if (send_resp(ctl_fd, &resp, -1, -1) != 0 ||
-	    writen(ctl_fd, &b, sizeof(b)) != 0)
-		return (-1);
-	return (0);
+	return (send_record(ctl_fd, &b, sizeof(b)));
 }
 
 /*
@@ -3397,7 +3351,6 @@ handle_disk_status(int ctl_fd)
 {
 	static struct helper_disk_status	 out;
 	struct helper_disk_session		*s;
-	struct helper_resp			 resp;
 	int					 i;
 
 	memset(&out, 0, sizeof(out));
@@ -3421,13 +3374,7 @@ handle_disk_status(int ctl_fd)
 		out.nimg += s->nimg;
 	}
 	tt_place_status(monitor_tt, &out.place);
-	memset(&resp, 0, sizeof(resp));
-	resp.magic = HELPER_MAGIC_RESP;
-	resp.pid = -1;
-	if (send_resp(ctl_fd, &resp, -1, -1) != 0 ||
-	    writen(ctl_fd, &out, sizeof(out)) != 0)
-		return (-1);	/* the stream is dead */
-	return (0);
+	return (send_record(ctl_fd, &out, sizeof(out)));
 }
 
 void
@@ -4555,23 +4502,18 @@ static int
 handle_gpu_approve(int ctl_fd)
 {
 	struct helper_gpu_approve	body;
-	struct helper_resp		resp;
+	uint32_t			status;
 
 	if (readn(ctl_fd, &body, sizeof(body)) != 0) {
 		warnx("monitor: failed to read GPU_APPROVE body");
 		return (-1);	/* stream dead */
 	}
 	body.addr[sizeof(body.addr) - 1] = '\0';
-	memset(&resp, 0, sizeof(resp));
-	resp.magic = HELPER_MAGIC_RESP;
-	resp.pid = -1;
-	resp.status = gpu_addr_ok(body.addr) ? mon_scrub_approve(
-	    &monitor_scrub, &gpu_box, body.addr, (uint64_t)time(NULL)) :
-	    HELPER_APPROVE_NONE;
-	if (resp.status != HELPER_APPROVE_OK)
-		warnx("gpu: %s: %s", body.addr,
-		    gpu_approve_words((uint32_t)resp.status));
-	return (send_resp(ctl_fd, &resp, -1, -1) != 0 ? -1 : 0);
+	status = gpu_addr_ok(body.addr) ? mon_scrub_approve(&monitor_scrub,
+	    &gpu_box, body.addr, (uint64_t)time(NULL)) : HELPER_APPROVE_NONE;
+	if (status != HELPER_APPROVE_OK)
+		warnx("gpu: %s: %s", body.addr, gpu_approve_words(status));
+	return (send_status(ctl_fd, status));
 }
 
 /* A VM's functions on -F: the launch reads them, after the give. */
@@ -5403,7 +5345,6 @@ static int
 handle_destroy(int ctl_fd)
 {
 	struct helper_destroy	 dreq;
-	struct helper_resp	 resp;
 	struct monitor_session	*ms;
 	char			 errbuf[128];
 	int			 i, timeout, st;
@@ -5444,12 +5385,7 @@ handle_destroy(int ctl_fd)
 		 * Session not found — might have already been reaped
 		 * by SIGCHLD.  Not an error, just acknowledge.
 		 */
-		memset(&resp, 0, sizeof(resp));
-		resp.magic = HELPER_MAGIC_RESP;
-		resp.status = 0;
-		resp.pid = -1;
-		resp.errlen = 0;
-		(void)send_resp(ctl_fd, &resp, -1, -1);
+		(void)send_status(ctl_fd, 0);
 		return (0);
 	}
 
@@ -5500,14 +5436,7 @@ handle_destroy(int ctl_fd)
 	    st != -1 && WIFEXITED(st) && WEXITSTATUS(st) == 0);
 
 answer:
-	/* Send success. */
-	memset(&resp, 0, sizeof(resp));
-	resp.magic = HELPER_MAGIC_RESP;
-	resp.status = 0;
-	resp.pid = -1;
-	resp.errlen = 0;
-
-	(void)send_resp(ctl_fd, &resp, -1, -1);
+	(void)send_status(ctl_fd, 0);
 	return (0);
 }
 
@@ -5581,7 +5510,6 @@ static int
 handle_screen_verify(int ctl_fd)
 {
 	struct helper_screen_verify	body;
-	struct helper_resp		resp;
 	int				match, throttled, noverif;
 
 	if (readn(ctl_fd, &body, sizeof(body)) != 0) {
@@ -5603,12 +5531,7 @@ handle_screen_verify(int ctl_fd)
 	    throttled ? " (throttled)" :
 	    noverif ? " (no screen verifier)" : "");
 
-	memset(&resp, 0, sizeof(resp));
-	resp.magic = HELPER_MAGIC_RESP;
-	resp.status = match ? 0 : 1;
-	resp.pid = -1;
-	resp.errlen = 0;
-	(void)send_resp(ctl_fd, &resp, -1, -1);
+	(void)send_status(ctl_fd, match ? 0 : 1);
 	return (0);
 }
 
