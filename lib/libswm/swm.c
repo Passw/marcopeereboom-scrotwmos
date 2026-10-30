@@ -147,6 +147,7 @@ bool		cycle_visible = false;
 bool		verbose_layout = false;
 
 uint16_t	mod_key = SWM_MOD_DEFAULT;
+uint32_t	cancel_key = 0xff1b;	/* Escape, as X and xkb number it */
 
 /* --- Wayland-specific config globals ------------------------------------- */
 

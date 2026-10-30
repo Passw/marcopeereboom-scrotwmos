@@ -151,54 +151,6 @@ swm_started(void)
 }
 
 int
-setautorun(uint8_t asop, const char *selector, const char *value,
-    int flags, char **emsg)
-{
-	(void)asop;
-	(void)selector;
-	(void)value;
-	(void)flags;
-	(void)emsg;
-	return (0);
-}
-
-int
-setlayout(uint8_t asop, const char *selector, const char *value,
-    int flags, char **emsg)
-{
-	(void)asop;
-	(void)selector;
-	(void)value;
-	(void)flags;
-	(void)emsg;
-	return (0);
-}
-
-int
-setkeymapping(uint8_t asop, const char *selector, const char *value,
-    int flags, char **emsg)
-{
-	(void)asop;
-	(void)selector;
-	(void)value;
-	(void)flags;
-	(void)emsg;
-	return (0);
-}
-
-int
-setconfcancelkey(uint8_t asop, const char *selector, const char *value,
-    int flags, char **emsg)
-{
-	(void)asop;
-	(void)selector;
-	(void)value;
-	(void)flags;
-	(void)emsg;
-	return (0);
-}
-
-int
 setconfsession(uint8_t asop, const char *selector, const char *value,
     int flags, char **emsg)
 {

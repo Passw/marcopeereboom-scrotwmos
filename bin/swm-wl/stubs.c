@@ -15,13 +15,8 @@
  */
 
 /*
- * Backend config handlers for the Wayland backend.
- *
- * These implement the extern symbols that libswm's configopt[] dispatch
- * table references.  Some are fully functional (keysym resolution,
- * cancel key, autorun, layout, keymapping), others are parse-and-store
- * stubs that will be completed when their dependent subsystems exist
- * (color, region).
+ * The Wayland backend's half of the configuration: keysym names, the
+ * spawn (autorun's included), regions, sessions.
  */
 
 #include "wl.h"
@@ -33,113 +28,6 @@
 #include <fcntl.h>
 #include <paths.h>
 #include <xkbcommon/xkbcommon.h>
-
-extern int			workspace_limit;
-extern struct swm_layout	layouts[];
-
-/* --- Cancel key ---------------------------------------------------------- */
-
-uint32_t		cancel_key = 0xff1b;	/* XKB_KEY_Escape */
-uint32_t		cancel_keycode = 0;
-
-/*
- * Deferred autorun queue: commands are queued during config load (before
- * WAYLAND_DISPLAY is set) and executed later via run_deferred_autoruns().
- */
-struct autorun_cmd {
-	TAILQ_ENTRY(autorun_cmd)	entry;
-	char				*cmdline;
-	int				 ws;
-};
-TAILQ_HEAD(autorun_list, autorun_cmd);
-
-static struct autorun_list	autorun_queue =
-				    TAILQ_HEAD_INITIALIZER(autorun_queue);
-
-/* --- setconfcancelkey ---------------------------------------------------- */
-
-int
-setconfcancelkey(uint8_t asop, const char *selector, const char *value,
-    int flags, char **emsg)
-{
-	uint32_t	ks;
-	char		*name, *cp;
-
-	(void)selector;
-	(void)flags;
-
-	if (asopcheck(asop, SWM_ASOP_BASIC, emsg))
-		return (1);
-
-	if ((cp = name = strdup(value)) == NULL)
-		err(1, "setconfcancelkey: strdup");
-
-	cp += strcspn(cp, SWM_CONF_WHITESPACE);
-	*cp = '\0';
-
-	if ((ks = get_string_keysym(name)) == SWM_NO_SYMBOL) {
-		ALLOCSTR(emsg, "invalid key");
-		free(name);
-		return (1);
-	}
-	free(name);
-
-	cancel_key = ks;
-	DNPRINTF(SWM_D_KEY, "cancel_key = %u\n", cancel_key);
-
-	return (0);
-}
-
-/* --- setautorun ---------------------------------------------------------- */
-
-int
-setautorun(uint8_t asop, const char *selector, const char *value,
-    int flags, char **emsg)
-{
-	struct autorun_cmd	*cmd;
-	int			 ws_id, n;
-	char			*str;
-
-	(void)selector;
-	(void)flags;
-
-	if (swm_started())
-		return (0);
-
-	if (asopcheck(asop, SWM_ASOP_BASIC, emsg))
-		return (1);
-
-	n = 0;
-	if (sscanf(value, "ws[%d]:%n", &ws_id, &n) != 1 || n == 0 ||
-	    value[n] == '\0') {
-		ALLOCSTR(emsg, "invalid syntax: %s", value);
-		return (1);
-	}
-	value += n;
-	if (ws_id > 0)
-		ws_id--;
-	if (ws_id < -1 || ws_id >= workspace_limit) {
-		ALLOCSTR(emsg, "invalid workspace: %d", ws_id + 1);
-		return (1);
-	}
-
-	if ((str = expand_tilde(value)) == NULL)
-		err(1, "setautorun: expand_tilde");
-
-	/*
-	 * Queue the command for deferred execution.  During config load,
-	 * WAYLAND_DISPLAY is not yet set; forking now would produce
-	 * children that cannot connect to the compositor.
-	 */
-	cmd = calloc(1, sizeof(*cmd));
-	if (cmd == NULL)
-		err(1, "setautorun: calloc");
-	cmd->cmdline = str;
-	cmd->ws = ws_id;
-	TAILQ_INSERT_TAIL(&autorun_queue, cmd, entry);
-
-	return (0);
-}
 
 /*
  * Live spawn process groups, for shutdown cleanup only.  Every
@@ -270,228 +158,42 @@ spawn(int ws_idx, char **argv, unsigned int flags, const char *token)
 }
 
 /*
- * run_deferred_autoruns: execute queued autorun commands.  Must be called
- * after XWayland is ready so children can connect to the X server.
- * Mirrors spectrwm setautorun() fork+spawn path exactly.
+ * An autorun's command (autorun_run), once a child can reach the display:
+ * after XWayland is up, so an X client in it finds its server.
  */
 void
-run_deferred_autoruns(void)
+autorun_spawn(int ws, char **argv)
 {
-	struct autorun_cmd	*cmd, *nxt;
-	pid_t			 pid;
-	unsigned int		 sf;
-	char			*ap, *sp;
-	char			**argv;
-	char			 tokbuf[128];
-	int			 argc;
+	unsigned int	sf;
+	pid_t		pid;
+	char		tokbuf[128];
 
-	for (cmd = TAILQ_FIRST(&autorun_queue); cmd != NULL; cmd = nxt) {
-		nxt = TAILQ_NEXT(cmd, entry);
-		TAILQ_REMOVE(&autorun_queue, cmd, entry);
 #ifdef SWM_DOM0
-		if (swm_is_pid1) {
-			warnx("autorun: " DOM0_RUNS_NOTHING);
-			guru_raise(ALERT_SPAWN_DOM0, ALERT_OBJ_NONE, NULL, 1);
-			guru_refresh();
-			free(cmd->cmdline);
-			free(cmd);
-			continue;
-		}
+	if (swm_is_pid1) {
+		warnx("autorun: " DOM0_RUNS_NOTHING);
+		guru_raise(ALERT_SPAWN_DOM0, ALERT_OBJ_NONE, NULL, 1);
+		guru_refresh();
+		return;
+	}
 #endif
+	sf = spawn_flags | SWM_SPAWN_CLOSE_FD;
+	if (!(sf & SWM_SPAWN_NOSPAWNWS))
+		sf |= SWM_SPAWN_WS;
 
-		sp = cmd->cmdline;
-		argv = NULL;
-		argc = 0;
+	/* Token minted in the parent; child exports it. */
+	tokbuf[0] = '\0';
+	if (ws >= 0)
+		(void)spawn_ws_token(ws, tokbuf, sizeof(tokbuf));
 
-		while ((ap = strsep(&sp, " \t")) != NULL) {
-			if (*ap == '\0')
-				continue;
-			argc++;
-			if ((argv = realloc(argv, argc *
-			    sizeof(char *))) == NULL)
-				err(1, "setautorun: realloc");
-			argv[argc - 1] = ap;
-		}
-
-		if (argc == 0) {
-			free(argv);
-			free(cmd->cmdline);
-			free(cmd);
-			continue;
-		}
-
-		if ((argv = realloc(argv, (argc + 1) *
-		    sizeof(char *))) == NULL)
-			err(1, "setautorun: realloc");
-		argv[argc] = NULL;
-
-		sf = spawn_flags | SWM_SPAWN_CLOSE_FD;
-		if (!(sf & SWM_SPAWN_NOSPAWNWS))
-			sf |= SWM_SPAWN_WS;
-
-		/* Token minted in the parent; child exports it. */
-		tokbuf[0] = '\0';
-		if (cmd->ws >= 0)
-			(void)spawn_ws_token(cmd->ws, tokbuf,
-			    sizeof(tokbuf));
-
-		if ((pid = fork()) == 0) {
-			spawn(cmd->ws, argv, sf, tokbuf);
-			/* NOTREACHED */
-			_exit(1);
-		}
-		free(argv);
-
-		if (pid < 0)
-			warn("autorun: fork");
-		else
-			spawn_pid_register(pid);
-
-		free(cmd->cmdline);
-		free(cmd);
+	if ((pid = fork()) == 0) {
+		spawn(ws, argv, sf, tokbuf);
+		/* NOTREACHED */
+		_exit(1);
 	}
-}
-
-/* --- setlayout ----------------------------------------------------------- */
-
-int
-setlayout(uint8_t asop, const char *selector, const char *value,
-    int flags, char **emsg)
-{
-	struct swm_workspace	*ws;
-	int			ws_id, x, mg, ma, si, ar, n;
-	int			st = SWM_V_STACK;
-	bool			c = false, f = false;
-
-	(void)selector;
-	(void)flags;
-
-	if (swm_started())
-		return (0);
-
-	if (asopcheck(asop, SWM_ASOP_BASIC, emsg))
-		return (1);
-
-	n = 0;
-	if (sscanf(value, "ws[%d]:%d:%d:%d:%d:%n",
-	    &ws_id, &mg, &ma, &si, &ar, &n) != 5 || n == 0 ||
-	    value[n] == '\0') {
-		ALLOCSTR(emsg, "invalid syntax: %s", value);
-		return (1);
-	}
-	value += n;
-	ws_id--;
-	if (ws_id < 0 || ws_id >= workspace_limit) {
-		ALLOCSTR(emsg, "invalid workspace: %d", ws_id + 1);
-		return (1);
-	}
-
-	if (strcasecmp(value, "vertical") == 0)
-		st = SWM_V_STACK;
-	else if (strcasecmp(value, "vertical_flip") == 0) {
-		st = SWM_V_STACK;
-		f = true;
-	} else if (strcasecmp(value, "vertical_center") == 0) {
-		st = SWM_V_STACK;
-		c = true;
-	} else if (strcasecmp(value, "vertical_center_flip") == 0) {
-		st = SWM_V_STACK;
-		c = true;
-		f = true;
-	} else if (strcasecmp(value, "horizontal") == 0)
-		st = SWM_H_STACK;
-	else if (strcasecmp(value, "horizontal_flip") == 0) {
-		st = SWM_H_STACK;
-		f = true;
-	} else if (strcasecmp(value, "horizontal_center") == 0) {
-		st = SWM_H_STACK;
-		c = true;
-	} else if (strcasecmp(value, "horizontal_center_flip") == 0) {
-		st = SWM_H_STACK;
-		c = true;
-		f = true;
-	} else if (strcasecmp(value, "max") == 0 ||
-	    strcasecmp(value, "fullscreen") == 0)
-		st = SWM_MAX_STACK;
-	else if (strcasecmp(value, "floating") == 0)
-		st = SWM_FLOATING_STACK;
-	else {
-		ALLOCSTR(emsg, "invalid layout: %s", value);
-		return (1);
-	}
-
-	/* Wayland backend: single screen via ctx. */
-	ws = get_workspace(ctx->screens[0], ws_id);
-	if (ws == NULL)
-		return (0);
-
-	ws->cur_layout = &layouts[st];
-	ws->always_raise = (ar != 0);
-
-	if (ws->cur_layout->l_config == NULL ||
-	    st == SWM_MAX_STACK)
-		return (0);
-
-	ws->cur_layout->l_config(ws, SWM_ARG_ID_STACKINIT);
-
-	/* master grow */
-	for (x = 0; x < abs(mg); x++) {
-		ws->cur_layout->l_config(ws, mg >= 0 ?
-		    SWM_ARG_ID_MASTERGROW : SWM_ARG_ID_MASTERSHRINK);
-	}
-	/* master add */
-	for (x = 0; x < abs(ma); x++) {
-		ws->cur_layout->l_config(ws, ma >= 0 ?
-		    SWM_ARG_ID_MASTERADD : SWM_ARG_ID_MASTERDEL);
-	}
-	/* stack inc */
-	for (x = 0; x < abs(si); x++) {
-		ws->cur_layout->l_config(ws, si >= 0 ?
-		    SWM_ARG_ID_STACKINC : SWM_ARG_ID_STACKDEC);
-	}
-	/* Apply flip */
-	if (f)
-		ws->cur_layout->l_config(ws, SWM_ARG_ID_FLIPLAYOUT);
-	/* Apply center */
-	if (c)
-		ws->cur_layout->l_config(ws, SWM_ARG_ID_CENTERLAYOUT);
-
-	return (0);
-}
-
-/* --- setkeymapping ------------------------------------------------------- */
-
-int
-setkeymapping(uint8_t asop, const char *selector, const char *value,
-    int flags, char **emsg)
-{
-	char	*keymapping_file;
-
-	(void)selector;
-	(void)flags;
-
-	DNPRINTF(SWM_D_KEY, "enter\n");
-
-	if (asopcheck(asop, SWM_ASOP_BASIC, emsg))
-		return (1);
-
-	if ((keymapping_file = expand_tilde(value)) == NULL)
-		err(1, "setkeymapping: expand_tilde");
-
-	clear_keybindings();
-	/* load new key bindings; if it fails, revert to default bindings */
-	if (conf_load(keymapping_file)) {
-		ALLOCSTR(emsg, "failed to load '%s'", keymapping_file);
-		free(keymapping_file);
-		clear_keybindings();
-		setup_keybindings();
-		return (1);
-	}
-
-	free(keymapping_file);
-
-	DNPRINTF(SWM_D_KEY, "leave\n");
-	return (0);
+	if (pid < 0)
+		warn("autorun: fork");
+	else
+		spawn_pid_register(pid);
 }
 
 /* --- Session config ------------------------------------------------------ */

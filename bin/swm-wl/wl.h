@@ -508,8 +508,7 @@ void	bar_cleanup(void);
 
 /* --- stubs.c ------------------------------------------------------------- */
 
-extern uint32_t	cancel_key;
-void		run_deferred_autoruns(void);
+void		autorun_spawn(int, char **);
 void		spawn_export_display(void);
 void		spawn_pid_register(pid_t);
 void		spawn_pid_reaped(pid_t);

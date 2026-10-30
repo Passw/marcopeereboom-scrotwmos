@@ -687,6 +687,7 @@ main(int argc, char *argv[])
 		warnx("the configuration did not parse; restarting on the "
 		    "defaults and what parsed before the bad line");
 	}
+	autorun_run(autorun_spawn);
 
 	setup_marks();
 	setup_fonts();

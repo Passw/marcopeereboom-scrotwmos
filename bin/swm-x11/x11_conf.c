@@ -41,8 +41,7 @@
 #include <ctype.h>
 #include <limits.h>
 
-/* Backend cancel key globals. */
-uint32_t		cancel_key = 0xff1b;	/* XK_Escape */
+/* cancel_key's keycode on this server (update_keycodes). */
 uint32_t		cancel_keycode = 0;
 
 /* --- Colors -------------------------------------------------------------- */
@@ -198,66 +197,17 @@ swm_started(void)
 }
 
 /*
- * setautorun: handle autorun config option.
- *
- * Forks and spawns a command on a specified workspace.
+ * An autorun's command, spectrwm's way: spawn() with the spawn_flags in
+ * force, the workspace and pid stamped unless they say nospawnws.
  */
-int
-setautorun(uint8_t asop, const char *selector, const char *value,
-    int flags, char **emsg)
+void
+autorun_spawn(int ws_id, char **argv)
 {
-	struct pid_e		*p;
-	union swm_arg		a;
-	int			ws_id, argc = 0, n;
-	unsigned int		sf;
-	pid_t			pid;
-	char			*ap, *sp, *str;
-	char			**argv = NULL;
+	struct pid_e	*p;
+	union swm_arg	a;
+	unsigned int	sf;
+	pid_t		pid;
 
-	(void)selector;
-	(void)flags;
-
-	if (swm_started() || getenv("SWM_RESTART"))
-		return (0);
-
-	if (asopcheck(asop, SWM_ASOP_BASIC, emsg))
-		return (1);
-
-	n = 0;
-	if (sscanf(value, "ws[%d]:%n", &ws_id, &n) != 1 || n == 0 ||
-	    value[n] == '\0') {
-		ALLOCSTR(emsg, "invalid syntax: %s", value);
-		return (1);
-	}
-	value += n;
-	if (ws_id > 0)
-		ws_id--;
-	if (ws_id < -1 || ws_id >= workspace_limit) {
-		ALLOCSTR(emsg, "invalid workspace: %d", ws_id + 1);
-		return (1);
-	}
-
-	if ((sp = str = expand_tilde(value)) == NULL)
-		err(1, "setautorun: expand_tilde");
-
-	while ((ap = strsep(&sp, " \t")) != NULL) {
-		if (*ap == '\0')
-			continue;
-		DNPRINTF(SWM_D_SPAWN, "arg [%s]\n", ap);
-		argc++;
-		if ((argv = realloc(argv, argc * sizeof(char *))) == NULL)
-			err(1, "setautorun: realloc");
-		argv[argc - 1] = ap;
-	}
-
-	if ((argv = realloc(argv, (argc + 1) * sizeof(char *))) == NULL)
-		err(1, "setautorun: realloc");
-	argv[argc] = NULL;
-
-	/*
-	 * spectrwm's: spawn() with the spawn_flags in force at this line,
-	 * the workspace and pid stamped unless they say nospawnws.
-	 */
 	sf = spawn_flags | SWM_SPAWN_CLOSE_FD;
 	if (!(sf & SWM_SPAWN_NOSPAWNWS))
 		sf |= SWM_SPAWN_WS | SWM_SPAWN_PID;
@@ -269,207 +219,19 @@ setautorun(uint8_t asop, const char *selector, const char *value,
 		/* NOTREACHED */
 		_exit(1);
 	}
-	if (pid < 0)
+	if (pid < 0) {
 		warn("autorun: fork");
-	free(argv);
-	free(str);
-
-	if (pid > 0 && (sf & SWM_SPAWN_PID)) {
-		/* parent */
+		return;
+	}
+	if (sf & SWM_SPAWN_PID) {
 		if ((p = find_pid(pid)) == NULL) {
 			if ((p = calloc(1, sizeof(*p))) == NULL)
-				return (1);
+				err(1, "autorun: calloc");
 			TAILQ_INSERT_TAIL(&pidlist, p, entry);
 		}
 		p->pid = pid;
 		p->ws = ws_id;
 	}
-
-	return (0);
-}
-
-/*
- * setlayout: handle layout config option.
- *
- * Format: ws[N]:mg:ma:si:ar:layout_name
- */
-int
-setlayout(uint8_t asop, const char *selector, const char *value,
-    int flags, char **emsg)
-{
-	struct swm_workspace	*ws;
-	int			ws_id, i, x, mg, ma, si, ar, n;
-	int			st = SWM_V_STACK;
-	bool			c = false, f = false;
-
-	(void)selector;
-	(void)flags;
-
-	if (swm_started())
-		return (0);
-
-	if (asopcheck(asop, SWM_ASOP_BASIC, emsg))
-		return (1);
-
-	n = 0;
-	if (sscanf(value, "ws[%d]:%d:%d:%d:%d:%n",
-	    &ws_id, &mg, &ma, &si, &ar, &n) != 5 || n == 0 ||
-	    value[n] == '\0') {
-		ALLOCSTR(emsg, "invalid syntax: %s", value);
-		return (1);
-	}
-	value += n;
-	ws_id--;
-	if (ws_id < 0 || ws_id >= workspace_limit) {
-		ALLOCSTR(emsg, "invalid workspace: %d", ws_id + 1);
-		return (1);
-	}
-
-	if (strcasecmp(value, "vertical") == 0)
-		st = SWM_V_STACK;
-	else if (strcasecmp(value, "vertical_flip") == 0) {
-		st = SWM_V_STACK;
-		f = true;
-	} else if (strcasecmp(value, "vertical_center") == 0) {
-		st = SWM_V_STACK;
-		c = true;
-	} else if (strcasecmp(value, "vertical_center_flip") == 0) {
-		st = SWM_V_STACK;
-		c = true;
-		f = true;
-	} else if (strcasecmp(value, "horizontal") == 0)
-		st = SWM_H_STACK;
-	else if (strcasecmp(value, "horizontal_flip") == 0) {
-		st = SWM_H_STACK;
-		f = true;
-	} else if (strcasecmp(value, "horizontal_center") == 0) {
-		st = SWM_H_STACK;
-		c = true;
-	} else if (strcasecmp(value, "horizontal_center_flip") == 0) {
-		st = SWM_H_STACK;
-		c = true;
-		f = true;
-	} else if (strcasecmp(value, "max") == 0 ||
-	    strcasecmp(value, "fullscreen") == 0)
-		st = SWM_MAX_STACK;
-	else if (strcasecmp(value, "floating") == 0)
-		st = SWM_FLOATING_STACK;
-	else {
-		ALLOCSTR(emsg, "invalid layout: %s", value);
-		return (1);
-	}
-
-	for (i = 0; i < num_screens; i++) {
-		ws = get_workspace(&screens[i].base, ws_id);
-		if (ws == NULL)
-			continue;
-
-		ws->cur_layout = &layouts[st];
-		ws->always_raise = (ar != 0);
-
-		if (ws->cur_layout->l_config == NULL ||
-		    st == SWM_MAX_STACK)
-			continue;
-
-		ws->cur_layout->l_config(ws, SWM_ARG_ID_STACKINIT);
-
-		/* master grow */
-		for (x = 0; x < abs(mg); x++) {
-			ws->cur_layout->l_config(ws, mg >= 0 ?
-			    SWM_ARG_ID_MASTERGROW : SWM_ARG_ID_MASTERSHRINK);
-		}
-		/* master add */
-		for (x = 0; x < abs(ma); x++) {
-			ws->cur_layout->l_config(ws, ma >= 0 ?
-			    SWM_ARG_ID_MASTERADD : SWM_ARG_ID_MASTERDEL);
-		}
-		/* stack inc */
-		for (x = 0; x < abs(si); x++) {
-			ws->cur_layout->l_config(ws, si >= 0 ?
-			    SWM_ARG_ID_STACKINC : SWM_ARG_ID_STACKDEC);
-		}
-		/* Apply flip */
-		if (f)
-			ws->cur_layout->l_config(ws, SWM_ARG_ID_FLIPLAYOUT);
-		/* Apply center */
-		if (c)
-			ws->cur_layout->l_config(ws, SWM_ARG_ID_CENTERLAYOUT);
-	}
-
-	return (0);
-}
-
-/*
- * setkeymapping: handle keyboard_mapping config option.
- *
- * Loads a file that contains only "bind" directives.
- */
-int
-setkeymapping(uint8_t asop, const char *selector, const char *value,
-    int flags, char **emsg)
-{
-	char	*keymapping_file;
-
-	(void)selector;
-	(void)flags;
-
-	DNPRINTF(SWM_D_KEY, "enter\n");
-
-	if (asopcheck(asop, SWM_ASOP_BASIC, emsg))
-		return (1);
-
-	if ((keymapping_file = expand_tilde(value)) == NULL)
-		err(1, "setkeymapping: expand_tilde");
-
-	clear_keybindings();
-	/* load new key bindings; if it fails, revert to default bindings */
-	if (conf_load(keymapping_file)) {
-		ALLOCSTR(emsg, "failed to load '%s'", keymapping_file);
-		free(keymapping_file);
-		clear_keybindings();
-		setup_keybindings();
-		return (1);
-	}
-
-	free(keymapping_file);
-
-	DNPRINTF(SWM_D_KEY, "leave\n");
-	return (0);
-}
-
-/*
- * setconfcancelkey: handle cancel_key config option.
- */
-int
-setconfcancelkey(uint8_t asop, const char *selector, const char *value,
-    int flags, char **emsg)
-{
-	uint32_t	ks;
-	char		*name, *cp;
-
-	(void)selector;
-	(void)flags;
-
-	if (asopcheck(asop, SWM_ASOP_BASIC, emsg))
-		return (1);
-
-	if ((cp = name = strdup(value)) == NULL)
-		err(1, "setconfcancelkey: strdup");
-
-	cp += strcspn(cp, SWM_CONF_WHITESPACE);
-	*cp = '\0';
-
-	if ((ks = get_string_keysym(name)) == SWM_NO_SYMBOL) {
-		ALLOCSTR(emsg, "invalid key");
-		free(name);
-		return (1);
-	}
-	free(name);
-
-	cancel_key = ks;
-	DNPRINTF(SWM_D_KEY, "cancel_key = %u\n", cancel_key);
-
-	return (0);
 }
 
 /* --- get_string_keysym --------------------------------------------------- */

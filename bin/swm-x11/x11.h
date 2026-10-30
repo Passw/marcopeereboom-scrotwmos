@@ -366,7 +366,6 @@ extern struct pid_list		pidlist;
 extern struct search_winlist	search_wl;
 extern struct swm_region	*search_r;
 
-extern uint32_t			cancel_key;
 extern uint32_t			cancel_keycode;
 
 extern char			**start_argv;
@@ -635,11 +634,7 @@ int		 x11_color_pixel(struct swm_screen *, struct swm_color *);
 
 /* Backend config handlers (resolve libswm extern refs) */
 int		 setconfregion(uint8_t, const char *, const char *, int, char **);
-int		 setautorun(uint8_t, const char *, const char *, int, char **);
-int		 setlayout(uint8_t, const char *, const char *, int, char **);
-int		 setkeymapping(uint8_t, const char *, const char *, int, char **);
-int		 setconfcancelkey(uint8_t, const char *, const char *, int,
-		     char **);
+void		 autorun_spawn(int, char **);
 
 /* --- Utility macros ------------------------------------------------------ */
 

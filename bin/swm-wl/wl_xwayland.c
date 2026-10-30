@@ -203,7 +203,7 @@ xwayland_ready_handler(struct wl_listener *listener, void *data)
 	warnx("XWayland ready on %s", xwayland->display_name);
 
 	/* XWayland is accepting connections; run queued autorun commands. */
-	run_deferred_autoruns();
+	autorun_run(autorun_spawn);
 }
 
 /* --- Forward declarations for handlers registered below ------------------ */

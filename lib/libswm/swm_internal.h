@@ -998,16 +998,15 @@ int		setconfcolorlist(uint8_t, const char *, const char *, int,
 		    char **);
 int		setconfregion(uint8_t, const char *, const char *, int,
 		    char **);
-int		setautorun(uint8_t, const char *, const char *, int,
-		    char **);
-int		setlayout(uint8_t, const char *, const char *, int,
-		    char **);
-int		setkeymapping(uint8_t, const char *, const char *, int,
-		    char **);
-int		setconfcancelkey(uint8_t, const char *, const char *, int,
-		    char **);
 int		setconfsession(uint8_t, const char *, const char *, int,
 		    char **);
+/* The key that ends a search, a grab: cancel_key's keysym. */
+extern uint32_t	cancel_key;
+/*
+ * The autorun lines, each to spawn(ws, argv), once the backend can
+ * spawn: swm-x11 right after the parse, swm-wl once its display is up.
+ */
+void		autorun_run(void (*)(int, char **));
 /*
  * Has this process applied its configuration before?  Then a parse is a
  * reload or a restart, and the keys that act once (autorun, layout,

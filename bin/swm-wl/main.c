@@ -11068,7 +11068,7 @@ main(int argc, char **argv)
 	 * none -- the queue runs now, or it never runs.
 	 */
 	if (xwayland == NULL)
-		run_deferred_autoruns();
+		autorun_run(autorun_spawn);
 
 	/* Launch configured bus sessions (after config + backend start). */
 	session_bus_launch_configured();
