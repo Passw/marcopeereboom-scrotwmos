@@ -252,9 +252,33 @@ scene(struct bus_conn *c, uint64_t seq, const struct bus_scene_item *it,
 	send_type(c, &m, BUS_MSG_SCENE, sizeof(m.u.scene), -1);
 }
 
+/* A driver that refuses mmap of a dma-buf (vmwgfx): the read through gbm. */
+static uint32_t
+pixel_gbm(struct gbm_device *dev, int fd, uint64_t stride, int x, int y)
+{
+	struct gbm_import_fd_data	 d = { fd, W, H, (uint32_t)stride,
+					    GBM_FORMAT_XRGB8888 };
+	struct gbm_bo			*bo;
+	const char			*p;
+	void				*md = NULL;
+	uint32_t			 st, v = 0xdeadbeef;
+
+	if ((bo = gbm_bo_import(dev, GBM_BO_IMPORT_FD, &d,
+	    GBM_BO_USE_RENDERING)) == NULL)
+		return (v);
+	if ((p = gbm_bo_map(bo, 0, 0, W, H, GBM_BO_TRANSFER_READ, &st,
+	    &md)) != NULL) {
+		v = ((const uint32_t *)(const void *)(p + y * st))[x] &
+		    0xffffff;
+		gbm_bo_unmap(bo, md);
+	}
+	gbm_bo_destroy(bo);
+	return (v);
+}
+
 /* The pixel at (x, y) of a LINEAR frame, its GPU work done first. */
 static uint32_t
-pixel(int fd, uint64_t stride, int x, int y)
+pixel(struct gbm_device *dev, int fd, uint64_t stride, int x, int y)
 {
 	struct dma_buf_sync	 s;
 	struct pollfd		 pfd;
@@ -266,7 +290,7 @@ pixel(int fd, uint64_t stride, int x, int y)
 	pfd.events = POLLIN;
 	(void)poll(&pfd, 1, 5000);
 	if ((p = mmap(NULL, len, PROT_READ, MAP_SHARED, fd, 0)) == MAP_FAILED)
-		return (0xdeadbeef);
+		return (pixel_gbm(dev, fd, stride, x, y));
 	s.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ;
 	(void)ioctl(fd, DMA_BUF_IOCTL_SYNC, &s);
 	v = ((const uint32_t *)(const void *)(p + (size_t)y * stride))[x];
@@ -312,10 +336,10 @@ drawn(struct gbm_device *dev)
 	check(recv_in(&c, &m, &fd2, 5000) == 0 &&
 	    m.hdr.type == BUS_MSG_BUF_FRAME && m.u.buf_frame.serial == 1 &&
 	    m.u.buf_frame.n == 0, "then BUF_FRAME of serial 1, whole");
-	check(ok && pixel(fd, stride, 1, 1) == 0xff0000 &&
-	    pixel(fd, stride, 10, 10) == 0x00ff00 &&
-	    pixel(fd, stride, 40, 10) == 0x0000ff &&
-	    pixel(fd, stride, 60, 30) == 0xff0000, "its pixels: the "
+	check(ok && pixel(dev, fd, stride, 1, 1) == 0xff0000 &&
+	    pixel(dev, fd, stride, 10, 10) == 0x00ff00 &&
+	    pixel(dev, fd, stride, 40, 10) == 0x0000ff &&
+	    pixel(dev, fd, stride, 60, 30) == 0xff0000, "its pixels: the "
 	    "rectangle, the shared-memory source, the dma-buf source");
 	scene(&c, 2, it, 3, &d);
 	ok = recv_in(&c, &m, &fd2, 5000) == 0 &&

@@ -41,7 +41,7 @@ PLAN=3
 TABLE="bin/swm-wl/main.c|bar_extra_setup|1|bar_extra_setup|closefrom|
 bin/swm-wl/main.c|action_spawn_custom|1|action_spawn_custom|closefrom|
 bin/swm-wl/main.c|search_start|1|search_start|closefrom|
-bin/swm-wl/stubs.c|run_deferred_autoruns|1|-|-|close-on-exec only; dom0 as PID 1 runs no autorun
+bin/swm-wl/stubs.c|autorun_spawn|1|-|-|close-on-exec only; dom0 as PID 1 runs no autorun
 lib/libsession/driver_none.c|none_create|1|-|-|the session daemon on the host, close-on-exec only
 lib/libsession/dbus.c|session_dbus_system_start|1|session_dbus_system_start|closefrom|
 lib/libsession/net_uplink.c|net_uplink_open_start|1|uplink_child|closefrom|

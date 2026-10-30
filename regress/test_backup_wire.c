@@ -1168,6 +1168,11 @@ test_dom0_start(const char *scratch)
 		tree_rm();
 		return;
 	}
+	if (access("/dev/kvm", R_OK | W_OK) != 0) {
+		printf("  SKIP: start: no /dev/kvm\n");
+		tree_rm();
+		return;
+	}
 	memset(said, 0, sizeof(said));
 	if (pipe(pp) != 0 || (saved = dup(0)) < 0 || dup2(pp[0], 0) < 0) {
 		check(0, "start: a pipe as this test's stdin");
