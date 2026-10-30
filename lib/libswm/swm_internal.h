@@ -573,7 +573,7 @@ struct swm_region {
 	struct swm_workspace	*ws;		/* current workspace */
 	struct swm_workspace	*ws_prior;	/* prior workspace */
 	struct swm_screen	*s;
-	bool			has_bar;	/* backend manages the bar obj */
+	bool			has_bar;	/* the bar, shown, takes bar_height of it */
 };
 
 /* --- Screen -------------------------------------------------------------- */

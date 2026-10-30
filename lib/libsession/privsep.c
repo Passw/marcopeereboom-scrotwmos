@@ -4185,37 +4185,26 @@ monitor_disks_open(int sync_fd)
 }
 
 /*
- * Open and map one encrypted image under the image store at node, into dc.
- * A short bounded retry: a just-torn-down mapping of the same image can
- * briefly still hold the one-writer flock (the loop's fput of the backing
- * file can be deferred past dmcrypt_close), so a fast "destroy world X;
- * recreate world X" would otherwise fail spuriously on flock.  A handful
- * of short waits covers that window; a genuinely bad image just fails
- * after them.  Returns 0, or -1 with errbuf filled and dc unused.
+ * Open and map one encrypted image under the image store at node, into
+ * dc.  Returns 0, or -1 with errbuf filled and dc unused.
  */
 static int
 monitor_image_map(const char *path, const uint8_t *key, size_t keylen,
     const char *node, struct dmcrypt *dc, const char *what, char *errbuf,
     size_t errlen)
 {
-	struct timespec	ts = { 0, 40000000 };	/* 40 ms */
-	int		ifd, tries;
+	int	ifd;
 
-	for (tries = 0; ; tries++) {
-		ifd = monitor_open_image_fd(path, errbuf, errlen);
-		if (ifd < 0)
-			return (-1);	/* confinement/stat error: no retry */
-		/* dmcrypt_open owns ifd (closes it on failure too). */
-		if (dmcrypt_open(ifd, key, keylen, DMCRYPT_LUKS2_OFFSET_SECTORS,
-		    node, NULL, dc) == 0)
-			return (0);
-		if (tries >= 4) {
-			(void)snprintf(errbuf, errlen,
-			    "%s: cannot open the dm-crypt mapping", what);
-			return (-1);
-		}
-		(void)nanosleep(&ts, NULL);
+	if ((ifd = monitor_open_image_fd(path, errbuf, errlen)) < 0)
+		return (-1);
+	/* dmcrypt_open owns ifd (closes it on failure too). */
+	if (dmcrypt_open(ifd, key, keylen, DMCRYPT_LUKS2_OFFSET_SECTORS, node,
+	    NULL, dc) != 0) {
+		(void)snprintf(errbuf, errlen,
+		    "%s: cannot open the dm-crypt mapping", what);
+		return (-1);
 	}
+	return (0);
 }
 
 /*

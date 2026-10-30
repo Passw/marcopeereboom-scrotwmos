@@ -184,30 +184,20 @@ ask_passphrase(void)
 /*
  * The LUKS passphrase is never in the answer file (a fleet artifact must
  * carry no secret): it comes out of band, from --passphrase-file (first
- * line) or the SWM_LUKS_PASSPHRASE environment.  Caller wipes and frees.
+ * line) or the SWM_LUKS_PASSPHRASE environment.  The environment is
+ * cleared of it either way, the instant a copy is taken: every child
+ * forked later -- root-run, network-fetched package scripts among them
+ * -- would otherwise inherit the disk key.  Caller wipes and frees.
  */
 static char *
 read_passphrase(const char *file)
 {
-	char	*p;
-	size_t	 n;
+	const char	*e = getenv("SWM_LUKS_PASSPHRASE");
+	char		*p = file == NULL && e != NULL ? strdup(e) : NULL;
+	size_t		 n;
 
-	if (file == NULL) {
-		const char	*e = getenv("SWM_LUKS_PASSPHRASE");
-
-		if (e == NULL)
-			return (NULL);
-		p = strdup(e);
-		/*
-		 * Remove it from our environment the instant we have a copy:
-		 * every child we later fork -- including root-run, network-
-		 * fetched package scripts -- would otherwise inherit the disk
-		 * key in its environment.
-		 */
-		(void)unsetenv("SWM_LUKS_PASSPHRASE");
-		if (p == NULL)
-			return (NULL);
-	} else {
+	(void)unsetenv("SWM_LUKS_PASSPHRASE");
+	if (file != NULL) {
 		char	*line = NULL;
 		size_t	 cap = 0;
 		ssize_t	 r;
@@ -224,7 +214,8 @@ read_passphrase(const char *file)
 			return (NULL);
 		}
 		p = line;
-	}
+	} else if (p == NULL)
+		return (NULL);
 	/*
 	 * One canonical form for both sources: strip trailing CR/LF (so a
 	 * CRLF file does not bake a stray byte into the keyslot that makes an
@@ -483,7 +474,6 @@ cmd_install(int argc, char **argv)
 			err(1, "strdup");
 	} else if (encrypt) {
 		passphrase = read_passphrase(passfile);
-		(void)unsetenv("SWM_LUKS_PASSPHRASE");	/* even on the file path */
 		/* None handed in: asked at the terminal (the media's). */
 		if (passphrase == NULL && passfile == NULL && !batch &&
 		    isatty(STDIN_FILENO)) {

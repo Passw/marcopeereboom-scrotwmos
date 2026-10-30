@@ -1094,9 +1094,6 @@ action_switch_ws(int ws_idx)
 	if (ws == NULL || r == NULL)
 		return;
 
-	/* Browser CSS handles bar space; don't double-count. */
-	ws->bar_enabled = false;
-
 	old_ws = r->ws;
 	if (old_ws == ws)
 		return;
@@ -1595,9 +1592,6 @@ action_mvws(int ws_idx)
 	ws = get_workspace(s, ws_idx);
 	if (ws == NULL || old_ws == ws)
 		return;
-
-	/* Browser CSS handles bar space; don't double-count. */
-	ws->bar_enabled = false;
 
 	/* Find next window to focus on old workspace. */
 	nfw = get_focus_other(w);
@@ -2335,7 +2329,7 @@ setup_screen(void)
 	HEIGHT(r) = screen_h;
 	r->g_usable = r->g;
 	r->s = s;
-	r->has_bar = false;	/* browser CSS handles bar space */
+	r->has_bar = false;	/* the browser's CSS keeps the bar outside it */
 
 	TAILQ_INSERT_TAIL(&s->rl, r, entry);
 
@@ -2510,22 +2504,6 @@ main(int argc, char **argv)
 
 	/* Set up screen and region. */
 	setup_screen();
-
-	/*
-	 * Disable per-workspace bar reservation for all workspaces.
-	 * The browser CSS already positions the terminal container below
-	 * the status bar, so swm_stack() must not subtract bar_height
-	 * again.  Must happen after setup_screen() which reinitializes
-	 * the workspace tree.
-	 */
-	{
-		struct swm_workspace	*ws;
-		int			 i;
-		for (i = 0; i < workspace_limit; i++) {
-			ws = get_workspace(&wscr.base, i);
-			ws->bar_enabled = false;
-		}
-	}
 
 	/* Determine www directory (same dir as binary). */
 	strlcpy(wwwpath, argv[0], sizeof(wwwpath));

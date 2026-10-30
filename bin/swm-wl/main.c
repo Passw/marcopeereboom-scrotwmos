@@ -7822,7 +7822,7 @@ new_output_handler(struct wl_listener *listener, void *data)
 
 	r->g_usable = r->g;
 	r->s = s;
-	r->has_bar = false;
+	r->has_bar = true;
 
 	/* Assign the next workspace to this region. */
 	{
@@ -7904,7 +7904,7 @@ new_output_handler(struct wl_listener *listener, void *data)
 		HEIGHT(r2) = specs[i].h;
 		r2->g_usable = r2->g;
 		r2->s = s;
-		r2->has_bar = false;
+		r2->has_bar = true;
 		r2->ws = xws;
 		xws->r = r2;
 		xws->cur_layout = &layouts[SWM_V_STACK];

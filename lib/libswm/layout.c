@@ -1122,7 +1122,7 @@ swm_stack(struct swm_region *r)
 	g.y += region_padding;
 	g.w = USUB(g.w, 2 * region_padding);
 	g.h = USUB(g.h, 2 * region_padding);
-	if (bar_enabled && r->ws->bar_enabled) {
+	if (r->has_bar && bar_enabled && r->ws->bar_enabled) {
 		if (!bar_at_bottom)
 			g.y += bar_height;
 		g.h -= bar_height;

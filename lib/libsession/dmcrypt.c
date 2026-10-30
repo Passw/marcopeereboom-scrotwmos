@@ -390,14 +390,16 @@ image_probe(int ifd, uint64_t data_offset, dev_t *blkdev)
 }
 
 /*
- * The one-writer lock.  A block device is also locked by udev, shared
- * and for as long as it handles an event on it (the kernel sends one on
- * every close of a device written through, and on each map): udev's
- * block device locking convention, where udev backs off from an
- * exclusive holder and an exclusive taker rides out udev's hold.  So a
- * block device that is busy is retried for a bounded time.  A real
+ * The one-writer lock, taken for a bounded time: a block device is also
+ * locked by udev, shared and for as long as it handles an event on it
+ * (the kernel sends one on every close of a device written through, and
+ * on each map), and udev's convention is that it backs off from an
+ * exclusive holder and an exclusive taker rides out its hold; and a
+ * file's lock from a mapping just closed lingers while the loop's
+ * deferred fput of the backing file runs (dmcrypt_close), so a world
+ * destroyed and made again at once finds it held a moment.  A real
  * second mapping holds its lock for the mapping's life and still fails
- * after it; a file is never locked by udev and fails at once.
+ * after the wait.
  */
 #define DMCRYPT_LOCK_TRIES	100		/* 10ms each: one second */
 
@@ -405,14 +407,12 @@ static int
 image_lock(int fd)
 {
 	const struct timespec	 step = { 0, 10 * 1000 * 1000 };
-	struct stat		 st;
 	int			 i;
 
 	for (i = 0; ; i++) {
 		if (flock(fd, LOCK_EX | LOCK_NB) == 0)
 			return (0);
-		if (errno != EWOULDBLOCK || i + 1 >= DMCRYPT_LOCK_TRIES ||
-		    fstat(fd, &st) != 0 || !S_ISBLK(st.st_mode))
+		if (errno != EWOULDBLOCK || i + 1 >= DMCRYPT_LOCK_TRIES)
 			return (-1);
 		(void)nanosleep(&step, NULL);
 	}
@@ -568,8 +568,7 @@ dmcrypt_close(struct dmcrypt *dc)
 	 * fully released until BOTH that ref (LOOP_CLR_FD, above) and img_fd are
 	 * closed -- and the loop's fput can be deferred, so the flock may linger
 	 * a moment past this close.  Order is right (loop first, then img_fd);
-	 * the caller must tolerate a brief EWOULDBLOCK when remapping the same
-	 * backing inode immediately (monitor_image_setup retries).
+	 * image_lock rides the moment out for the next mapping of the inode.
 	 */
 	if (dc->img_fd >= 0) {
 		(void)close(dc->img_fd);
