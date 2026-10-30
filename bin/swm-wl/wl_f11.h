@@ -49,6 +49,7 @@ struct f11 {
 	uint32_t		 ask;	/* HELPER_TM_*, 0 none */
 	uint32_t		 count;	/* DELETE's, as asked */
 	uint64_t		 dev;	/* PLACE's, as asked */
+	time_t			 hour;	/* OPEN's, as asked */
 	char			 msg[HELPER_ERR_MAX + 32];
 	char			 pass[KEYS_SCREEN_PASS_MAX + 1];
 	size_t			 plen, pchars;
@@ -59,7 +60,8 @@ enum f11_do {
 	F11_NONE,	/* nothing: the key is not F11's now */
 	F11_DRAW,
 	F11_SET,	/* privsep_tm_set(session, ask, count), f11_answer */
-	F11_MAKE	/* privsep_tm_place(session, dev, pass), f11_answer */
+	F11_MAKE,	/* privsep_tm_place(session, dev, pass), f11_answer */
+	F11_POINT	/* privsep_tm_point(session, ask, hour), f11_answer */
 };
 
 /* Whether the keyboard may ask or do mode; on no, it may set f->msg. */

@@ -77,6 +77,11 @@ struct tt_host {
 	int			(*screen_check)(void *, const char *pass,
 				    int *throttled);
 	/*
+	 * Session's mount namespace, opened (setns CLONE_NEWNS): where a
+	 * point opens, at /points/open.  An fd the caller closes, or -1.
+	 */
+	int			(*session_ns)(void *, const char *session);
+	/*
 	 * Pinned session i's home label, mapped or not, its name in
 	 * *session: "" none, NULL past the last.
 	 */
@@ -129,6 +134,7 @@ void		 tt_place_status(struct tt *, const char *session,
 void		 tt_status(struct tt *, const char *session,
 		    struct helper_tm_status *);
 int		 tt_set(struct tt *, const char *session, uint32_t mode,
-		    uint32_t count, uint64_t dev, char *pass, const char **why);
+		    uint32_t count, uint64_t dev, time_t hour, char *pass,
+		    const char **why);
 
 #endif /* LIBTT_TT_H */

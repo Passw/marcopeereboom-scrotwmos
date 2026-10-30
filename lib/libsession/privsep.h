@@ -299,6 +299,13 @@ int	privsep_tm_set(const char *session, uint32_t mode, uint32_t count,
 int	privsep_tm_place(const char *session, uint64_t dev, const char *pass,
 	    char *err, size_t errlen);
 /*
+ * TM_SET's OPEN, session's point of hour at /points/open in it, or its
+ * CLOSE (hour 0).  0 the child started, its end in TM_STATUS; or -1 with
+ * the reason in err.
+ */
+int	privsep_tm_point(const char *session, uint32_t mode, time_t hour,
+	    char *err, size_t errlen);
+/*
  * SETTINGS: F12's, HELPER_SETTINGS_GET or _SET (*s sent).  0 with *s the
  * record's, or -1 with the monitor's reason in err.
  */

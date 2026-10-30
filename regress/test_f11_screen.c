@@ -34,6 +34,10 @@
  *   list     the position at the header's end, the list scrolled to the
  *            cursor, Home and End
  *   pass     the password box: one * a character, Backspace, Enter makes
+ *   point    Enter opens the point under the cursor, no question; c,
+ *            only with one open, closes it; its row says open, the
+ *            Open field its time and /points/open, or why it was not
+ *            opened; a refused keyboard opens nothing
  *   session  line 1 names the focused workspace's session; a workspace
  *            with none says so, and nothing else is drawn
  */
@@ -195,7 +199,7 @@ main(void)
 	/* So the clock's words are the same on every box. */
 	(void)setenv("TZ", "UTC", 1);
 	tzset();
-	tally_plan(10);
+	tally_plan(11);
 
 	/* width, words, rows: every state drawn. */
 	why[0] = '\0';
@@ -249,17 +253,19 @@ main(void)
 	    keys_say("d delete every point") && !keys_say("p make") &&
 	    keys_say("Esc close");
 	ok = ok && press(XKB_KEY_Down) == F11_DRAW && f.sel == 1;
-	ok = ok && press(XKB_KEY_Return) == F11_NONE &&
-	    press(XKB_KEY_Delete) == F11_NONE && press(XKB_KEY_p) == F11_NONE &&
-	    f.ask == 0 && f.level == F11_TOP;
+	ok = ok && press(XKB_KEY_Delete) == F11_NONE &&
+	    press(XKB_KEY_p) == F11_NONE && f.ask == 0 && f.level == F11_TOP;
 	world(true, 0, false, 1);
 	ok = ok && keys_say("o turn off") && !keys_say("d delete") &&
-	    !keys_say("Up/Down") && keys_say("p make a backup place") &&
-	    press(XKB_KEY_d) == F11_NONE && press(XKB_KEY_Down) == F11_NONE;
+	    !keys_say("Up/Down") && !keys_say("Enter open") &&
+	    keys_say("p make a backup place") &&
+	    press(XKB_KEY_d) == F11_NONE && press(XKB_KEY_Down) == F11_NONE &&
+	    press(XKB_KEY_Return) == F11_NONE;
 	world(false, 0, false, 0);
 	ok = ok && keys_say("o turn on");
-	tally_check(ok, "keys: the keys line names only what works; Enter, "
-	    "Delete and p on the points do nothing, d with no point nothing");
+	tally_check(ok, "keys: the keys line names only what works; Delete "
+	    "and p on the points do nothing, d and Enter with no point "
+	    "nothing");
 
 	/* cursor: o asks and names it; d asks the count, y deletes that. */
 	world(true, 40, true, 0);
@@ -363,6 +369,42 @@ main(void)
 	f11_sampled(&f);
 	tally_check(f.level == F11_TOP && !keys_say("p make"), "made: once "
 	    "the place is there, F11 is back on the points and p is gone");
+
+	/* point: Enter opens, c closes, the row and the field say so. */
+	world(true, 40, true, 0);
+	ok = keys_say("Enter open") && !keys_say("c close the point") &&
+	    press(XKB_KEY_c) == F11_NONE;
+	ok = ok && press(XKB_KEY_Down) == F11_DRAW &&
+	    press(XKB_KEY_Return) == F11_POINT && f.ask == HELPER_TM_OPEN &&
+	    f.hour == (time_t)f.st.hours[1];
+	f11_answer(&f, HELPER_TM_OPEN, 0, "");
+	f.st.open_hour = f.st.hours[1];
+	f.st.open = HELPER_TM_OPEN_DONE;
+	line(F11_LIST + 1, raw, sizeof(raw));
+	ok = ok && strstr(raw, "open") != NULL;
+	line(F11_LIST, raw, sizeof(raw));
+	ok = ok && strstr(raw, "open") == NULL;
+	line(6, raw, sizeof(raw));
+	ok = ok && strstr(raw, "/points/open") != NULL &&
+	    strstr(raw, "c closes it") != NULL;
+	ok = ok && screen("a point open", why, sizeof(why)) &&
+	    keys_say("c close the point") && press(XKB_KEY_c) == F11_POINT &&
+	    f.ask == HELPER_TM_CLOSE && f.hour == 0;
+	f11_answer(&f, HELPER_TM_CLOSE, 0, "");
+	f.st.open = HELPER_TM_OPEN_REFUSED;
+	(void)snprintf(f.st.open_why, sizeof(f.st.open_why), "the point "
+	    "does not map");
+	line(6, raw, sizeof(raw));
+	ok = ok && strstr(raw, "not done: the point does not map") != NULL &&
+	    screen("an open refused", why, sizeof(why));
+	world(true, 40, true, 0);
+	allow = false;
+	ok = ok && press(XKB_KEY_Return) == F11_DRAW && f.ask == 0;
+	allow = true;
+	tally_check(ok, "point: Enter opens the point under the cursor, no "
+	    "question; c, only with one open, closes it; its row and the Open "
+	    "field say so; a refused keyboard opens nothing%s%s",
+	    ok ? "" : ": ", why);
 
 	/* session: line 1 names it; none, said, and nothing else. */
 	world(true, 3, true, 0);

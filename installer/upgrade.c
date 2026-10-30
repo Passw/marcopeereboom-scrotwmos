@@ -4110,35 +4110,10 @@ add_close(const char *top)
 }
 
 /*
- * A point's clone in the store sfd, for its log's replay: <point>.open.part
- * (a .part, so a boot's sweep takes one a crash left), a reflink of it,
- * open read-write, then unlinked, the fd its last name.  The fd, or -1.
- */
-static int
-point_clone(int sfd, const char *point)
-{
-	char	c[PATH_MAX];
-	int	src, fd;
-
-	if (snprintf(c, sizeof(c), "%s.open.part", point) >= (int)sizeof(c) ||
-	    (src = openat_beneath(sfd, point, O_RDONLY, 0, 0)) < 0)
-		return (-1);
-	(void)unlinkat(sfd, c, 0);
-	if ((fd = openat_beneath(sfd, c, O_RDWR | O_CREAT | O_EXCL, 0600,
-	    0)) >= 0 && ioctl(fd, FICLONE, src) != 0) {
-		(void)close(fd);
-		fd = -1;
-	}
-	(void)close(src);
-	(void)unlinkat(sfd, c, 0);
-	return (fd);
-}
-
-/*
  * swmtool open: in's world at top/{root,home}, read-only unless in->rw,
  * in rescue's namespace; mapped by dmcrypt_open, the loop holds the flock
  * while the mapping lives.  --point's at top/point under the home's key,
- * always read-only, its log replayed on a clone of it (point_clone), the
+ * always read-only, its log replayed on a clone of it (points_clone), the
  * point itself never written, beside the home's UUID.  top/.store names
  * the store.  0, or 1 said.
  */
@@ -4180,7 +4155,7 @@ add_open(struct add_in *in, const char *esp, const char *efi,
 		 * clone unlinked once open, so the mapping holds the last of
 		 * it and nothing stays after a crash.
 		 */
-		fd = pt ? point_clone(in->sfd, img) : openat(in->sfd, img,
+		fd = pt ? points_clone(in->sfd, img) : openat(in->sfd, img,
 		    O_RDWR | O_NOFOLLOW | O_CLOEXEC);
 		if (pt && fd < 0 && errno == ENOENT) {
 			warnx("open: no point %ld, of %s: swmtool points lists "
@@ -5343,7 +5318,7 @@ place_open(const char *tree, const struct place_at *at, const char *hour,
 	/* The restore's end, from the bytes it reads. */
 	place_by(&vm, need);
 	/*
-	 * Into <name>.open.part, as point_clone's clone: a .part, so a boot's
+	 * Into <name>.open.part, as points_clone's clone: a .part, so a boot's
 	 * sweep takes what a crash left; unlinked once mapped below, so the
 	 * mapping holds the last of it and nothing outlives the open.
 	 */

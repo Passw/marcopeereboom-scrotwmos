@@ -1431,7 +1431,7 @@ test_tm(void)
 	pid_t				pid;
 	int				sv[2], i, status, rv;
 
-	for (i = 0; i < 7; i++) {
+	for (i = 0; i < 8; i++) {
 		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
 			ASSERT(0, "socketpair");
 		if ((pid = fork()) == 0) {
@@ -1459,6 +1459,9 @@ test_tm(void)
 			sent.ndisks = 1;
 			memset(sent.disks[0].name, 'd', sizeof(sent.disks[0].name));
 			sent.anchor_bytes = 5ULL << 30;
+			sent.open_hour = 1792900800;
+			sent.open = HELPER_TM_OPEN_DONE;
+			memset(sent.open_why, 'w', sizeof(sent.open_why));
 			switch (i) {
 			case 1:
 				sent.nfree = HELPER_TM_FREES + 1;
@@ -1477,6 +1480,9 @@ test_tm(void)
 				break;
 			case 6:
 				sent.make = HELPER_TM_MAKE_REFUSED + 1;
+				break;
+			case 7:
+				sent.open = HELPER_TM_OPEN_REFUSED + 1;
 				break;
 			default:
 				break;
@@ -1501,6 +1507,9 @@ test_tm(void)
 			ASSERT(rv == 0 && s.on == 1 && s.frees[1] == 7 &&
 			    s.npoints == 3 && s.hours[2] == 1792900800 &&
 			    s.anchor_bytes == 5ULL << 30 &&
+			    s.open_hour == 1792900800 &&
+			    s.open == HELPER_TM_OPEN_DONE &&
+			    strlen(s.open_why) == sizeof(s.open_why) - 1 &&
 			    strlen(s.place.last) == sizeof(s.place.last) - 1 &&
 			    strlen(s.disks[0].name) ==
 			    sizeof(s.disks[0].name) - 1,
@@ -1586,6 +1595,39 @@ test_tm(void)
 	    "TM_SET PLACE: the disk and the password, zeros after it");
 	ASSERT(privsep_tm_place("marco", 0x810, "", err, sizeof(err)) == -1,
 	    "TM_SET PLACE: no password, not sent");
+	/* OPEN: its hour; CLOSE: none. */
+	for (i = 0; i < 2; i++) {
+		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+			ASSERT(0, "socketpair");
+		if ((pid = fork()) == 0) {
+			(void)close(sv[0]);
+			if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+			    cmd.op != HELPER_OP_TM_SET ||
+			    fake_readn(sv[1], &b, sizeof(b)) != 0 ||
+			    !tm_named(b.session, "marco") ||
+			    b.mode != (i ? HELPER_TM_CLOSE : HELPER_TM_OPEN) ||
+			    b.hour != (i ? 0 : 1792900800) || b.count != 0 ||
+			    b.dev != 0 || b.passlen != 0 || b.zero != 0)
+				_exit(1);
+			memset(&resp, 0, sizeof(resp));
+			resp.magic = HELPER_MAGIC_RESP;
+			resp.pid = -1;
+			if (write(sv[1], &resp, sizeof(resp)) !=
+			    (ssize_t)sizeof(resp))
+				_exit(1);
+			_exit(0);
+		}
+		(void)close(sv[1]);
+		privsep_monitor_fd = sv[0];
+		rv = privsep_tm_point("marco", i ? HELPER_TM_CLOSE :
+		    HELPER_TM_OPEN, 1792900800, err, sizeof(err));
+		privsep_monitor_fd = -1;
+		(void)close(sv[0]);
+		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+			;
+		ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0 && rv == 0,
+		    "TM_SET OPEN: its hour; CLOSE: none, zeros");
+	}
 	/* A session's name past the field: refused, nothing sent. */
 	memset(lng, 'a', sizeof(lng) - 1);
 	lng[sizeof(lng) - 1] = '\0';

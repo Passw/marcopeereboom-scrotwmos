@@ -278,6 +278,14 @@ session_name_valid(const char *name)
  */
 #define SESSION_SHARE_ROOT	"/share"
 /*
+ * Inside a container world's root image with a home: a tmpfs of root's
+ * the launcher mounts, read-only, its open/ where the monitor moves a
+ * point F11 opened (doc/design-timemachine.md, "F11: a point opened in
+ * its session"), so the user never types a time.
+ */
+#define SESSION_POINTS_ROOT	"/points"
+#define SESSION_POINTS_OPEN	SESSION_POINTS_ROOT "/open"
+/*
  * Inside a world's root image: the agent (bus mode's daemon, which the
  * installer's fill puts there), and the resolver file a container binds
  * read-only from the dom0's (the dom0's DHCP client writes it).  A rescue

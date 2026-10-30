@@ -58,6 +58,7 @@ lib/libsession/privsep.c|privsep_init|1|-|-|the compositor: holds the seat's fil
 lib/libtt/tt.c|monitor_points_fork|1|monitor_points_fork|closefrom|
 lib/libtt/tt.c|monitor_place_fork|1|monitor_place_fork|closefrom|
 lib/libtt/tt.c|monitor_anchor_fork|1|monitor_anchor_fork|closefrom|
+lib/libtt/tt.c|monitor_open_fork|1|monitor_open_fork|closefrom|
 lib/libtt/tt.c|monitor_rewrap_fork|1|monitor_rewrap_fork|closefrom|
 lib/libtt/tt.c|monitor_place_keys_fork|1|monitor_place_keys_fork|closefrom|
 lib/libsession/backup_vm.c|start|1|start|closefrom|"

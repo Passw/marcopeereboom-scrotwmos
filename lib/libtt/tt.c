@@ -35,9 +35,11 @@
 #include "lib/libsession/session.h"
 #include "lib/libkeys/keys.h"
 #include "lib/libcompat/closefrom.h"
+#include "lib/libcompat/mount_api.h"
 #include "lib/libcompat/strl.h"
 #include "lib/libcompat/timingsafe.h"
 
+#include <sys/mount.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -48,6 +50,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -91,6 +94,19 @@ struct tt_home_place {
 };
 
 /*
+ * A home's point open in its session (doc/design-timemachine.md, "F11: a
+ * point opened in its session"): its hour, its mapping's name and node,
+ * the monitor's to remove (dmcrypt_close, deferred: a shell still in it
+ * keeps it until it leaves), and what its last open or close said.
+ */
+struct tt_opened {
+	time_t		hour;		/* 0: none */
+	struct dmcrypt	dc;		/* its name and node alone */
+	uint32_t	state;		/* HELPER_TM_OPEN_* */
+	char		why[96];
+};
+
+/*
  * The homes the host mapped, by its slot: each one's session, label,
  * device, its directory in the store's tt/ (its name and its fd: every
  * file of the home's is opened beneath it), its points' hour and newest,
@@ -113,6 +129,7 @@ struct tt_home {
 	int			pt_newest_known;
 	struct tt_switch	tm;
 	struct tt_home_place	place;
+	struct tt_opened	open;
 };
 
 /*
@@ -221,6 +238,29 @@ struct tt_point {
 	int		dfd;		/* its home's directory, a dup; -1 */
 };
 
+/*
+ * The box's one open or close child (monitor_open_start), its owner's:
+ * the point mapped and mounted, moved into the session's namespace, or
+ * the one there unmounted.  Its answer, the mapping's name and node.
+ */
+#define MONITOR_OPEN_MS		60000
+struct tt_opener {
+	struct tt_owner	owner;
+	pid_t		pid;		/* -1: none */
+	int		ch;
+	int		reaped;
+	int		killed;
+	uint64_t	by_ms;
+	uint32_t	mode;		/* HELPER_TM_OPEN, _CLOSE */
+	time_t		hour;
+};
+struct tt_open_out {
+	int		code;		/* 0 done */
+	char		name[128];	/* mapped: "" none */
+	char		node[1024];
+	char		why[96];
+};
+
 /* The store's free bytes, F11's: one reading an hour. */
 struct tt_frees {
 	uint64_t	frees[HELPER_TM_FREES];	/* an hour apart */
@@ -240,6 +280,7 @@ struct tt {
 	size_t			place_next;	/* the next home a round tries */
 	struct tt_rewrap	rewrap[TT_HOMES];
 	struct tt_point		point;
+	struct tt_opener	opener;
 	struct points_job	point_job;
 	struct points_found	point_found[POINTS_MAX];
 	uint64_t		point_room_ms;
@@ -1055,7 +1096,7 @@ monitor_points_tick(struct tt *t)
 
 	if (monitor_points_child(t, now))
 		return;
-	if (!tt_store_timed(t) || tt_quitting(t))
+	if (!tt_store_timed(t) || tt_quitting(t) || t->opener.pid != -1)
 		return;
 	if (monitor_points_room(t, now))
 		return;
@@ -1900,7 +1941,7 @@ monitor_place_tick(struct tt *t)
 		return;
 	}
 	if (tt_quitting(t) || !tt_store_timed(t) || t->point.pid != -1 ||
-	    t->place.vmm != -1)
+	    t->place.vmm != -1 || t->opener.pid != -1)
 		return;
 	for (k = 0; k < TT_HOMES; k++) {
 		i = (t->place_next + k) % TT_HOMES;
@@ -2086,7 +2127,249 @@ tt_status(struct tt *t, const char *session, struct helper_tm_status *o)
 		/* No place: the disks F11 offers. */
 		if (ms->place.kind == 0)
 			monitor_tm_disks(ms, o);
+		o->open_hour = (int64_t)ms->open.hour;
+		o->open = ms->open.state;
+		(void)strlcpy(o->open_why, ms->open.why, sizeof(o->open_why));
 	}
+}
+
+/* A mapping known by its name and node alone, for dmcrypt_close. */
+static void
+tt_dc_named(struct dmcrypt *dc, const char *name, const char *node)
+{
+	memset(dc, 0, sizeof(*dc));
+	dc->img_fd = dc->loop_fd = dc->loop_nr = -1;
+	(void)strlcpy(dc->name, name, sizeof(dc->name));
+	(void)strlcpy(dc->node, node, sizeof(dc->node));
+}
+
+/* h's open point's mapping removed, deferred: none open after. */
+static void
+tt_open_drop(struct tt_home *h)
+{
+	if (h->open.hour != 0)
+		(void)dmcrypt_close(&h->open.dc);
+	h->open.hour = 0;
+}
+
+/* The point on node mounted detached: read-only, nosuid, nodev.  -1. */
+static int
+tt_open_mount(const char *node)
+{
+	int	fsfd, mfd = -1;
+
+	if ((fsfd = fsopen("xfs", FSOPEN_CLOEXEC)) == -1)
+		return (-1);
+	/* Its log replayed in the clone's blocks, never the point's. */
+	if (fsconfig(fsfd, FSCONFIG_SET_STRING, "source", node, 0) == 0 &&
+	    fsconfig(fsfd, FSCONFIG_SET_FLAG, "ro", NULL, 0) == 0 &&
+	    fsconfig(fsfd, FSCONFIG_SET_FLAG, "nouuid", NULL, 0) == 0 &&
+	    fsconfig(fsfd, FSCONFIG_CMD_CREATE, NULL, NULL, 0) == 0)
+		mfd = fsmount(fsfd, FSMOUNT_CLOEXEC, MOUNT_ATTR_RDONLY |
+		    MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV);
+	(void)close(fsfd);
+	return (mfd);
+}
+
+/*
+ * Into the session's mount namespace nsfd: the point open there
+ * unmounted (detached: a shell in it keeps it until it leaves), then mfd
+ * moved onto /points/open (-1: none).  0, or -1.
+ */
+static int
+tt_open_move(int nsfd, int mfd)
+{
+	if (setns(nsfd, CLONE_NEWNS) != 0 || chdir("/") != 0)
+		return (-1);
+	(void)umount2(SESSION_POINTS_OPEN, MNT_DETACH | UMOUNT_NOFOLLOW);
+	return (mfd < 0 ? 0 : move_mount(mfd, "", AT_FDCWD,
+	    SESSION_POINTS_OPEN, MOVE_MOUNT_F_EMPTY_PATH));
+}
+
+#define OPEN_FD_CH	3
+#define OPEN_FD_DIR	4
+#define OPEN_FD_NS	5
+/*
+ * The open child: its answer at 3, its home's directory at 4, the
+ * session's namespace at 5, nothing else of the monitor's.  name's
+ * clone (points_clone) mapped under key at node, mounted, moved into the
+ * session; a mapping made is named in the answer, done or not, so the
+ * monitor removes one that went no further.  name "": a close.
+ */
+static pid_t
+monitor_open_fork(int ch, int dfd, int nsfd, const char *name,
+    uint8_t *key, const char *node)
+{
+	struct tt_open_out	o;
+	struct dmcrypt		dc;
+	int			src[3] = { ch, dfd, nsfd }, h[3], i, fd, mfd;
+	pid_t			pid;
+
+	if ((pid = fork()) != 0)
+		return (pid);
+	for (i = 0; i < 3; i++)
+		if ((h[i] = fcntl(src[i], F_DUPFD_CLOEXEC, 10)) < 0)
+			_exit(1);
+	for (i = 0; i < 3; i++)
+		if (dup3(h[i], OPEN_FD_CH + i, O_CLOEXEC) != OPEN_FD_CH + i)
+			_exit(1);
+	closefrom(OPEN_FD_NS + 1);
+	memset(&o, 0, sizeof(o));
+	o.code = 1;
+	if (name[0] == '\0') {
+		if (tt_open_move(OPEN_FD_NS, -1) == 0)
+			o.code = 0;
+		else
+			(void)strlcpy(o.why, "the session's namespace does "
+			    "not take the close", sizeof(o.why));
+	} else if ((fd = points_clone(OPEN_FD_DIR, name)) < 0)
+		(void)strlcpy(o.why, errno == ENOENT ? "that point is not "
+		    "there any more" : "the point does not clone",
+		    sizeof(o.why));
+	else if (dmcrypt_open(fd, key, KEYS_HOME_KEY_LEN,
+	    DMCRYPT_LUKS2_OFFSET_SECTORS, node, DMCRYPT_POINT_PREFIX, &dc) != 0)
+		(void)strlcpy(o.why, "the point does not map", sizeof(o.why));
+	else {
+		(void)strlcpy(o.name, dc.name, sizeof(o.name));
+		(void)strlcpy(o.node, dc.node, sizeof(o.node));
+		if ((mfd = tt_open_mount(dc.node)) < 0)
+			(void)strlcpy(o.why, "the point does not mount",
+			    sizeof(o.why));
+		else if (tt_open_move(OPEN_FD_NS, mfd) != 0)
+			(void)strlcpy(o.why, "the session has no "
+			    SESSION_POINTS_OPEN, sizeof(o.why));
+		else
+			o.code = 0;
+	}
+	explicit_bzero(key, KEYS_HOME_KEY_LEN);
+	(void)writen(OPEN_FD_CH, &o, sizeof(o));
+	_exit(0);
+}
+
+/*
+ * F11's open of h's point of hour in its session, or its close (mode
+ * HELPER_TM_CLOSE): checked, then its child started with the home key
+ * (wiped here after the fork), h's directory and the session's mount
+ * namespace.  NULL it runs, or why not.
+ */
+static const char *
+monitor_open_start(struct tt *t, struct tt_home *h, uint32_t mode,
+    time_t hour)
+{
+	struct tt_opener	*op = &t->opener;
+	uint8_t			 key[KEYS_HOME_KEY_LEN];
+	char			 name[POINTS_HOUR_LEN + 1], node[sizeof(h->dc.node)];
+	const char		*why = NULL;
+	int			 dfd = -1, nsfd = -1, cv[2] = { -1, -1 };
+	pid_t			 pid;
+
+	memset(key, 0, sizeof(key));
+	name[0] = '\0';
+	if (mode == HELPER_TM_CLOSE && h->open.hour == 0)
+		return ("no point is open");
+	if (mode == HELPER_TM_OPEN && (points_hour(hour, name) != 0 ||
+	    faccessat(h->dfd, name, F_OK, AT_SYMLINK_NOFOLLOW) != 0))
+		return ("that point is not there any more");
+	if (mode == HELPER_TM_OPEN && hour == h->open.hour)
+		return ("that point is open already");
+	if (snprintf(node, sizeof(node), "%s.%s", h->dc.node, name) >=
+	    (int)sizeof(node))
+		return ("the point's node does not fit");
+	if ((nsfd = t->host.session_ns(t->host.arg, h->session)) < 0)
+		return ("the session's namespace does not open");
+	if (mode == HELPER_TM_OPEN && tt_home_key(t, key, sizeof(key)) != 0)
+		why = "the home's key is not held";
+	else if ((dfd = tt_home_fd(h)) < 0 ||
+	    socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, cv) != 0 ||
+	    fcntl(cv[0], F_SETFL, O_NONBLOCK) != 0 ||
+	    (pid = monitor_open_fork(cv[1], dfd, nsfd, name, key, node)) < 0)
+		why = "no child for it";
+	explicit_bzero(key, sizeof(key));
+	if (why == NULL) {
+		tt_owner_set(t, &op->owner, h);
+		op->pid = pid;
+		op->ch = cv[0];
+		cv[0] = -1;
+		op->reaped = op->killed = 0;
+		op->by_ms = tt_now_ms(t) + MONITOR_OPEN_MS;
+		op->mode = mode;
+		op->hour = hour;
+		h->open.state = HELPER_TM_OPEN_RUNNING;
+		h->open.why[0] = '\0';
+	}
+	if (cv[0] >= 0)
+		(void)close(cv[0]);
+	if (cv[1] >= 0)
+		(void)close(cv[1]);
+	if (dfd >= 0)
+		(void)close(dfd);
+	(void)close(nsfd);
+	return (why);
+}
+
+/*
+ * The open child reaped: its answer taken.  A mapping it made goes when
+ * the open failed or its home went meanwhile; an open done replaces the
+ * home's open point (the old one's mapping removed), a close done drops
+ * it.  Said, no hour named, and the home's words for TM_STATUS.
+ */
+static void
+monitor_open_finish(struct tt *t)
+{
+	struct tt_opener	*op = &t->opener;
+	struct tt_open_out	 o;
+	struct tt_home		*h = tt_owner_home(t, &op->owner);
+	struct dmcrypt		 dc;
+
+	if (read(op->ch, &o, sizeof(o)) != (ssize_t)sizeof(o)) {
+		memset(&o, 0, sizeof(o));
+		o.code = 1;
+		(void)strlcpy(o.why, op->killed ? "it took too long: killed" :
+		    "the open child died", sizeof(o.why));
+	}
+	(void)close(op->ch);
+	op->ch = -1;
+	op->pid = -1;
+	o.name[sizeof(o.name) - 1] = o.node[sizeof(o.node) - 1] = '\0';
+	o.why[sizeof(o.why) - 1] = '\0';
+	if (o.name[0] != '\0' && (o.code != 0 || h == NULL)) {
+		tt_dc_named(&dc, o.name, o.node);
+		(void)dmcrypt_close(&dc);
+	}
+	warnx("monitor: points: %s", o.code != 0 ? o.why :
+	    op->mode == HELPER_TM_OPEN ? "a point opened in its session" :
+	    "the point closed");
+	if (h == NULL)
+		return;
+	if (o.code == 0) {
+		tt_open_drop(h);
+		if (op->mode == HELPER_TM_OPEN) {
+			h->open.hour = op->hour;
+			tt_dc_named(&h->open.dc, o.name, o.node);
+		}
+	}
+	h->open.state = o.code == 0 ? HELPER_TM_OPEN_DONE :
+	    HELPER_TM_OPEN_REFUSED;
+	(void)strlcpy(h->open.why, o.code != 0 ? o.why : op->mode ==
+	    HELPER_TM_OPEN ? "open at " SESSION_POINTS_OPEN : "closed",
+	    sizeof(h->open.why));
+}
+
+/* The open child's turn: reaped, finished; past its time, killed.  1 runs. */
+static int
+monitor_open_tick(struct tt *t)
+{
+	struct tt_opener	*op = &t->opener;
+
+	if (op->pid == -1)
+		return (0);
+	if (op->reaped)
+		monitor_open_finish(t);
+	else if (!op->killed && tt_now_ms(t) >= op->by_ms) {
+		(void)kill(op->pid, SIGKILL);
+		op->killed = 1;
+	}
+	return (op->pid != -1);
 }
 
 /* h's record's switch set to tm (KEYS_PLACE_TM_*), sealed.  0, -1. */
@@ -2382,8 +2665,9 @@ monitor_tm_place(struct tt *t, struct tt_home *h, dev_t dev, char *pass)
 }
 
 /*
- * TM_SET for session: its points on, off, every one deleted, or a USB
- * disk made its place, the body checked whole by the host first; then
+ * TM_SET for session: its points on, off, every one deleted, a USB disk
+ * made its place, or its point of hour opened in it or closed, the body
+ * checked whole by the host first; then
  * each checked: its home, no point child, copy or re-wrap of its
  * running, a delete's count still the count; a place's: none yet, the
  * password the screen hash's under the lock screen's backoff, the disk
@@ -2393,7 +2677,7 @@ monitor_tm_place(struct tt *t, struct tt_home *h, dev_t dev, char *pass)
  */
 int
 tt_set(struct tt *t, const char *session, uint32_t mode, uint32_t count,
-    uint64_t dev, char *pass, const char **why)
+    uint64_t dev, time_t hour, char *pass, const char **why)
 {
 	struct tt_home	*h = NULL;
 	char		 msg[96];
@@ -2404,7 +2688,8 @@ tt_set(struct tt *t, const char *session, uint32_t mode, uint32_t count,
 	else if ((h = tt_home_find(t, session)) == NULL)
 		*why = "this session has no home image: no points";
 	else if (t->point.pid != -1 || t->place.child != -1 ||
-	    t->rewrap[h - t->homes].pid != -1 || !h->tm.read)
+	    t->opener.pid != -1 || t->rewrap[h - t->homes].pid != -1 ||
+	    !h->tm.read)
 		*why = "busy: a point or a copy is running; try again in a "
 		    "minute";
 	else if (mode == HELPER_TM_DELETE) {
@@ -2415,6 +2700,8 @@ tt_set(struct tt *t, const char *session, uint32_t mode, uint32_t count,
 			*why = "the points changed: look again";
 	} else if (mode == HELPER_TM_PLACE)
 		*why = monitor_tm_place(t, h, (dev_t)dev, pass);
+	else if (mode == HELPER_TM_OPEN || mode == HELPER_TM_CLOSE)
+		*why = monitor_open_start(t, h, mode, hour);
 	explicit_bzero(pass, strlen(pass));
 	if (*why == NULL && (mode == HELPER_TM_ON || mode == HELPER_TM_OFF) &&
 	    monitor_tm_write(t, h, KEYS_PLACE_TM_SET | (mode == HELPER_TM_ON ?
@@ -2428,7 +2715,7 @@ tt_set(struct tt *t, const char *session, uint32_t mode, uint32_t count,
 		(void)snprintf(msg, sizeof(msg), "points: %u deleted in F11",
 		    count);
 		monitor_points_drop(t, h, msg, 0);
-	} else if (mode != HELPER_TM_PLACE) {
+	} else if (mode == HELPER_TM_ON || mode == HELPER_TM_OFF) {
 		h->tm.tm = KEYS_PLACE_TM_SET | (mode == HELPER_TM_ON ?
 		    KEYS_PLACE_TM_ON : 0);
 		if (mode == HELPER_TM_ON)
@@ -2459,6 +2746,8 @@ tt_new(const struct tt_host *host, int points)
 	t->point.held.loop_nr = -1;
 	t->point.dfd = -1;
 	tt_owner_set(t, &t->point.owner, NULL);
+	t->opener.pid = t->opener.ch = -1;
+	tt_owner_set(t, &t->opener.owner, NULL);
 	for (i = 0; i < TT_HOMES; i++) {
 		t->homes[i].dfd = -1;
 		t->rewrap[i].pid = t->rewrap[i].ch = t->rewrap[i].dfd = -1;
@@ -2527,6 +2816,7 @@ tt_home_gone(struct tt *t, int slot)
 		return (0);
 	h = &t->homes[slot];
 	h->active = 0;
+	tt_open_drop(h);	/* its namespace goes with it: the mount too */
 	(void)close(h->dfd);	/* its point child has its own */
 	h->dfd = -1;
 	if (t->point.pid == -1 || t->point.slot != slot)
@@ -2546,6 +2836,7 @@ tt_tick(struct tt *t)
 {
 	if (t == NULL)
 		return;
+	(void)monitor_open_tick(t);	/* a point opened in its session */
 	monitor_points_tick(t);	/* a home's points */
 	monitor_place_tick(t);	/* their copies to its place */
 }
@@ -2561,6 +2852,10 @@ tt_reaped(struct tt *t, pid_t pid, int status)
 	if (pid == t->point.pid) {
 		t->point.status = status;
 		t->point.reaped = 1;
+		return (1);
+	}
+	if (pid == t->opener.pid) {
+		t->opener.reaped = 1;
 		return (1);
 	}
 	/* The copy child and its VM: the tick merges the result. */
@@ -2645,6 +2940,13 @@ tt_stop(struct tt *t)
 	}
 	monitor_place_point_close(t);
 	monitor_points_stop(t);
+	if (t->opener.pid != -1) {
+		(void)session_kill(t->opener.pid, 0, 5000, NULL);
+		(void)close(t->opener.ch);
+		t->opener.pid = t->opener.ch = -1;
+	}
+	for (i = 0; i < TT_HOMES; i++)
+		tt_open_drop(&t->homes[i]);
 	if (t->place.dfd >= 0)
 		(void)close(t->place.dfd);
 	t->place.dfd = -1;

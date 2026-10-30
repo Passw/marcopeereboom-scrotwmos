@@ -108,6 +108,8 @@ int	dmcrypt_open(int ifd, const uint8_t *key, size_t keylen,
  * mapping named so removed, deferred, said.  0, or -1 said.
  */
 #define DMCRYPT_OPEN_PREFIX	"swo-"
+/* A point F11 opened in its session (lib/libtt): the monitor's to remove. */
+#define DMCRYPT_POINT_PREFIX	"swp-"
 int	dmcrypt_reap(const char *prefix);
 
 /*

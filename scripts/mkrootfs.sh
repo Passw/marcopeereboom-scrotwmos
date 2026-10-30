@@ -761,7 +761,8 @@ echo "mkrootfs: installing workstation apps"
 # --- mount points ----------------------------------------------------------
 #
 # The launcher makes nothing in a root: pivot_root's .old_root, the fixed
-# names it mounts over, the share's mount point, the two a session
+# names it mounts over, the share's and a home's points' mount points
+# (/points, doc/design-timemachine.md), the two a session
 # config binds (the daemon at /opt/scrotwmd, a home at /home/work), and
 # /lib/firmware, which PID 1 of a VM with a whole GPU binds the signed
 # firmware over (doc/design-vfio-copyout.md): a root with no firmware
@@ -769,7 +770,7 @@ echo "mkrootfs: installing workstation apps"
 #
 echo "mkrootfs: making the mount points"
 for _d in .old_root proc sys run dev etc share opt/scrotwmd home/work \
-    lib/firmware; do
+    points lib/firmware; do
 	[ -d "$TARGET/$_d" ] || install -d -m 0755 "$TARGET/$_d"
 done
 [ -d "$TARGET/tmp" ] || install -d -m 1777 "$TARGET/tmp"

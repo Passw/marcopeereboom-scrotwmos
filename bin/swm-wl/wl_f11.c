@@ -191,10 +191,29 @@ f11_keys(const struct f11 *f, char *raw, size_t len)
 		    "Up/Down select    Enter make this disk the backup place    " :
 		    "");
 	else
-		(void)snprintf(raw, len, "%so turn %s    %s%sEsc close",
-		    s->npoints > 0 ? "Up/Down select    " : "", s->on ? "off" :
-		    "on", s->npoints > 0 ? "d delete every point    " : "",
-		    s->place.kind == 0 ? "p make a backup place    " : "");
+		(void)snprintf(raw, len, "%s%so turn %s    %s%sEsc close",
+		    s->npoints > 0 ? "Up/Down select    Enter open    " : "",
+		    s->open_hour != 0 ? "c close the point    " : "", s->on ?
+		    "off" : "on", s->npoints > 0 ? "d delete every point    " :
+		    "", s->place.kind == 0 ? "p make a backup place    " : "");
+}
+
+/* The Open field: the point open in the session, or its open's end. */
+static void
+f11_open(const struct f11 *f, time_t now, char *raw, size_t len)
+{
+	const struct helper_tm_status	*s = &f->st;
+	char				 a[48];
+
+	if (s->open == HELPER_TM_OPEN_RUNNING)
+		(void)snprintf(raw, len, "  Open      working...");
+	else if (s->open == HELPER_TM_OPEN_REFUSED)
+		(void)snprintf(raw, len, "  Open      not done: %s",
+		    s->open_why);
+	else if (s->open_hour != 0)
+		(void)snprintf(raw, len, "  Open      %s at %s    c closes it",
+		    f11_when(a, sizeof(a), (time_t)s->open_hour, now),
+		    SESSION_POINTS_OPEN);
 }
 
 /* The last point child's end, as the Points field says it. */
@@ -425,7 +444,8 @@ f11_row(const struct f11 *f, time_t now, int k, char *raw, size_t len)
 		memmove(a, p + 1, strlen(p + 1) + 1);
 		a[strcspn(a, ")")] = '\0';
 	}
-	(void)snprintf(raw, len, "%c %-20s %s", k == f->sel ? '>' : ' ', c, a);
+	(void)snprintf(raw, len, "%c %-20s %-16s %s", k == f->sel ? '>' : ' ',
+	    c, a, s->hours[k] == s->open_hour ? "open" : "");
 }
 
 void
@@ -478,6 +498,9 @@ f11_line(const struct f11 *f, time_t now, int idx, char *raw, size_t len)
 			panel_place(a, sizeof(a), &s->place, now);
 			(void)snprintf(raw, len, "  Backup    %s", a);
 		}
+		return;
+	case 6:
+		f11_open(f, now, raw, len);
 		return;
 	case 7:
 		if (s->make == HELPER_TM_MAKE_RUNNING)
@@ -632,6 +655,19 @@ f11_press(struct f11 *f, xkb_keysym_t sym, const char *utf8,
 			return (f11_ask(f, HELPER_TM_PLACE, may, arg));
 		return (F11_NONE);
 	}
+	/* A point opened at once, no question: it loses nothing. */
+	if ((sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter ||
+	    (sym == XKB_KEY_c && s->open_hour != 0)) &&
+	    (sym == XKB_KEY_c || f->sel < (int)s->npoints)) {
+		f->ask = sym == XKB_KEY_c ? HELPER_TM_CLOSE : HELPER_TM_OPEN;
+		if (!may(f, f->ask, arg)) {
+			f->ask = 0;
+			return (F11_DRAW);
+		}
+		f->hour = f->ask == HELPER_TM_OPEN ? (time_t)s->hours[f->sel] :
+		    0;
+		return (F11_POINT);
+	}
 	if (sym == XKB_KEY_o)
 		return (f11_ask(f, s->on ? HELPER_TM_OFF : HELPER_TM_ON, may,
 		    arg));
@@ -681,5 +717,5 @@ f11_answer(struct f11 *f, uint32_t mode, int rc, const char *err)
 		(void)snprintf(f->msg, sizeof(f->msg), "The %u points are being "
 		    "deleted", f->count);
 	else
-		f->msg[0] = '\0';	/* the make's state says the rest */
+		f->msg[0] = '\0';	/* the make's or the open's state says it */
 }

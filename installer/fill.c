@@ -474,8 +474,9 @@ root_desktop(int rootfd)
  * mount points a read-only root cannot make at run time -- pivot_root's
  * .old_root, the share's (SESSION_SHARE_ROOT: a session in its world's
  * share, now or after swmtool share join, binds it there), and, for a
- * world with a home image, the home's (a VM world's home is its guest's
- * own, made by it), and a rescue root's swmdata and dom0's tree
+ * world with a home image, the home's and its points' (SESSION_POINTS_
+ * ROOT: the launcher mounts them; a VM world's home is its guest's own,
+ * made by it), and a rescue root's swmdata and dom0's tree
  * (SESSION_TREE_ROOT; the launcher binds both) and efi (its tools mount
  * it); a rescue root's copy
  * of own, the worlds' repo, beside its swmtool (APPLIANCE_REPO), for the
@@ -545,7 +546,8 @@ root_session(int rootfd, const char *mnt, const char *own,
 	(void)snprintf(rel, sizeof(rel), "home/%s", session);
 	if (dirs_in(rootfd, ".old_root") != 0 ||
 	    dirs_in(rootfd, SESSION_SHARE_ROOT + 1) != 0 ||
-	    (home && dirs_in(rootfd, rel) != 0) ||
+	    (home && (dirs_in(rootfd, rel) != 0 ||
+	    dirs_in(rootfd, SESSION_POINTS_ROOT + 1) != 0)) ||
 	    (rescue && (dirs_in(rootfd, "swmdata") != 0 ||
 	    dirs_in(rootfd, "efi") != 0 || dirs_in(rootfd, "mnt") != 0 ||
 	    dirs_in(rootfd, SESSION_TREE_ROOT + 1) != 0)))

@@ -943,6 +943,27 @@ tth_screen_hash(void *arg, uint8_t *out, size_t len)
 	return (monitor_keys_screen_hash(out, len));
 }
 
+/*
+ * Session's mount namespace, by its first process: the monitor's own
+ * child, not reaped while the session is active, so its pid is its own.
+ */
+static int
+tth_session_ns(void *arg, const char *session)
+{
+	char	p[64];
+	int	i;
+
+	for (i = 0; i < MONITOR_MAX_SESSIONS; i++)
+		if (msessions[i].active && msessions[i].kind ==
+		    SESSION_KIND_CONTAINER &&
+		    strcmp(msessions[i].name, session) == 0) {
+			(void)snprintf(p, sizeof(p), "/proc/%d/ns/mnt",
+			    (int)msessions[i].child_pid);
+			return (open(p, O_RDONLY | O_CLOEXEC));
+		}
+	return (-1);
+}
+
 static int
 tth_screen_check(void *arg, const char *pass, int *throttled)
 {
@@ -1094,6 +1115,7 @@ static const struct tt_host	monitor_tt_host = {
 	.home_key = tth_home_key,
 	.screen_hash = tth_screen_hash,
 	.screen_check = tth_screen_check,
+	.session_ns = tth_session_ns,
 	.label = tth_label,
 	.dir = tth_dir,
 	.vm_net = tth_vm_net,
@@ -3268,8 +3290,10 @@ handle_tm_set(int ctl_fd)
 	    b.passlen : 0; i < sizeof(b.pass); i++)
 		zeros = zeros && b.pass[i] == '\0';
 	if (!tm_session_ok(b.session) ||
-	    b.mode < HELPER_TM_ON || b.mode > HELPER_TM_PLACE ||
+	    b.mode < HELPER_TM_ON || b.mode > HELPER_TM_CLOSE ||
 	    b.zero != 0 || !zeros ||
+	    (b.mode != HELPER_TM_OPEN && b.hour != 0) ||
+	    (b.mode == HELPER_TM_OPEN && b.hour <= 0) ||
 	    (b.mode != HELPER_TM_DELETE && b.count != 0) ||
 	    (b.mode != HELPER_TM_PLACE && (b.dev != 0 || b.passlen != 0)) ||
 	    (b.mode == HELPER_TM_PLACE && (b.passlen == 0 || b.passlen >
@@ -3278,7 +3302,7 @@ handle_tm_set(int ctl_fd)
 		warnx("monitor: points: F11 refused: %s", why);
 	} else
 		(void)tt_set(monitor_tt, b.session, b.mode, b.count, b.dev,
-		    b.pass, &why);
+		    (time_t)b.hour, b.pass, &why);
 	explicit_bzero(b.pass, sizeof(b.pass));	/* held the password */
 	if (why != NULL) {
 		send_error(ctl_fd, why);

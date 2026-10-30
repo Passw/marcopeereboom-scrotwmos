@@ -3845,6 +3845,14 @@ f11_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 		warnx("panel 11: %s", f11.msg);
 		f11_sample();
 		break;
+	case F11_POINT:
+		panel_draw();
+		rc = privsep_tm_point(f11.session, f11.ask, f11.hour, err,
+		    sizeof(err));
+		f11_answer(&f11, asked != 0 ? asked : f11.ask, rc, err);
+		warnx("panel 11: %s", rc != 0 ? f11.msg : "a point asked");
+		f11_sample();
+		break;
 	case F11_MAKE:
 		panel_draw();
 		rc = privsep_tm_place(f11.session, f11.dev, f11.pass, err,

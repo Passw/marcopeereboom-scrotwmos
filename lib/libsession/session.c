@@ -4692,6 +4692,52 @@ container_resolver(const struct session_config *cfg)
 }
 
 /*
+ * A home's /points (SESSION_POINTS_ROOT): a tmpfs made detached, root's
+ * 0755, nosuid, nodev, noexec, a few KiB, its open/ made in it, then
+ * read-only and moved onto the root's /points.  The session's user reads
+ * it and writes nothing in it; the monitor alone moves a point onto
+ * open/.  A root made before /points was: none, said, 0.  0, or -1.
+ */
+static int
+mount_points(void)
+{
+	struct mount_attr	attr;
+	int			fsfd, mfd = -1, dfd = -1, rv = -1;
+
+	if ((dfd = mount_dst_open(SESSION_POINTS_ROOT, 1)) == -1) {
+		if (errno != ENOENT)
+			return (-1);
+		warnx("points: the root has no " SESSION_POINTS_ROOT ": no "
+		    "point opens in this session");
+		return (0);
+	}
+	if ((fsfd = fsopen("tmpfs", FSOPEN_CLOEXEC)) == -1)
+		goto out;
+	if (fsconfig(fsfd, FSCONFIG_SET_STRING, "mode", "0755", 0) != 0 ||
+	    fsconfig(fsfd, FSCONFIG_SET_STRING, "size", "16k", 0) != 0 ||
+	    fsconfig(fsfd, FSCONFIG_SET_STRING, "nr_inodes", "8", 0) != 0 ||
+	    fsconfig(fsfd, FSCONFIG_CMD_CREATE, NULL, NULL, 0) != 0 ||
+	    (mfd = fsmount(fsfd, FSMOUNT_CLOEXEC, MOUNT_ATTR_NOSUID |
+	    MOUNT_ATTR_NODEV | MOUNT_ATTR_NOEXEC)) == -1) {
+		(void)close(fsfd);
+		goto out;
+	}
+	(void)close(fsfd);
+	memset(&attr, 0, sizeof(attr));
+	attr.attr_set = MOUNT_ATTR_RDONLY;
+	if (mkdirat(mfd, SESSION_POINTS_OPEN + sizeof(SESSION_POINTS_ROOT),
+	    0755) == 0 && mount_setattr(mfd, "", AT_EMPTY_PATH, &attr,
+	    sizeof(attr)) == 0 && move_mount(mfd, "", dfd, "",
+	    MOVE_MOUNT_F_EMPTY_PATH | MOVE_MOUNT_T_EMPTY_PATH) == 0)
+		rv = 0;
+out:
+	if (mfd != -1)
+		(void)close(mfd);
+	(void)close(dfd);
+	return (rv);
+}
+
+/*
  * Post-pivot mount setup: /proc, /sys, /tmp, /run, the runtime dir,
  * /dev, GPU; the user mounts and the share cloned from the old root; the
  * old root detached; the passwd record and the bus; the clones placed;
@@ -4885,6 +4931,12 @@ setup_rootfs_inner(const struct session_config *cfg)
 		(void)close(dfd);
 		(void)close(sfd);
 		sfd = -1;
+	}
+	/* A home's points: where F11 opens one. */
+	if (cfg->kind == SESSION_KIND_CONTAINER && cfg->home != NULL &&
+	    mount_points() != 0) {
+		warn("points: " SESSION_POINTS_ROOT);
+		goto fail;
 	}
 
 	/*

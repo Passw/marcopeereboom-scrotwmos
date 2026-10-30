@@ -25,6 +25,7 @@
 #endif
 
 #include "lib/libsession/mon_points.h"
+#include "lib/libsession/beneath.h"
 #include "lib/libsession/dmcrypt.h"
 
 #include <sys/ioctl.h>
@@ -35,6 +36,7 @@
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -313,6 +315,26 @@ struct points_map {
 	uint32_t		 i;		/* the next extent in fm */
 	int			 last, synced;
 };
+
+int
+points_clone(int sfd, const char *point)
+{
+	char	c[PATH_MAX];
+	int	src, fd;
+
+	if (snprintf(c, sizeof(c), "%s.open.part", point) >= (int)sizeof(c) ||
+	    (src = openat_beneath(sfd, point, O_RDONLY, 0, 0)) < 0)
+		return (-1);
+	(void)unlinkat(sfd, c, 0);
+	if ((fd = openat_beneath(sfd, c, O_RDWR | O_CREAT | O_EXCL, 0600,
+	    0)) >= 0 && ioctl(fd, FICLONE, src) != 0) {
+		(void)close(fd);
+		fd = -1;
+	}
+	(void)close(src);
+	(void)unlinkat(sfd, c, 0);
+	return (fd);
+}
 
 int64_t
 points_unshared(int fd)

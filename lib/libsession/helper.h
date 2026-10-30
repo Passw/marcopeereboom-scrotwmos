@@ -52,7 +52,8 @@
 
 #define HELPER_VERSION		40	/* v40: TM_STATUS and TM_SET name
 					 * the session; DISK_STATUS a place
-					 * for each session;
+					 * for each session; TM_SET opens and
+					 * closes a point in its session;
 					 * v39: SETTINGS, F12's;
 					 * v38: TM_STATUS's anchor_bytes;
 					 * v37: TM_STATUS and TM_SET, F11's;
@@ -430,7 +431,9 @@ _Static_assert(sizeof(struct helper_screen_scene) ==
  * its device number, size and name, which F11 offers when there is no
  * place; and the bytes only the anchor holds (the place's next copy's
  * base, mon_points.h points_unshared), as the hour's look last found
- * them, 0 none.
+ * them, 0 none.  Then the point open in the session at /points/open:
+ * its hour (0 none), an open or a close under way or refused, with its
+ * words.
  */
 #define HELPER_TM_SRC_CONF	0	/* dom0.conf's points line */
 #define HELPER_TM_SRC_F11	1	/* set in F11 */
@@ -441,6 +444,10 @@ _Static_assert(sizeof(struct helper_screen_scene) ==
 #define HELPER_TM_MAKE_RUNNING	1
 #define HELPER_TM_MAKE_DONE	2
 #define HELPER_TM_MAKE_REFUSED	3
+#define HELPER_TM_OPEN_NONE	0
+#define HELPER_TM_OPEN_RUNNING	1	/* an open or a close */
+#define HELPER_TM_OPEN_DONE	2
+#define HELPER_TM_OPEN_REFUSED	3
 struct helper_tm_disk {
 	uint64_t	dev;
 	uint64_t	bytes;
@@ -469,17 +476,22 @@ struct helper_tm_status {
 	char				make_why[160];
 	struct helper_tm_disk		disks[HELPER_TM_DISKS];
 	uint64_t			anchor_bytes;
+	int64_t				open_hour;	/* 0 none */
+	uint32_t			open;	/* HELPER_TM_OPEN_* */
+	uint32_t			pad;
+	char				open_why[96];
 };
 _Static_assert(sizeof(struct helper_tm_status) ==
     48 + 8 * HELPER_TM_FREES + 40 + 8 + 8 * HELPER_TM_POINTS + 8 + 160 +
-    32 * HELPER_TM_DISKS + 8, "helper_tm_status is packed");
+    32 * HELPER_TM_DISKS + 8 + 16 + 96, "helper_tm_status is packed");
 
 /*
  * TM_SET, for session (as TM_STATUS's): its points on, off, every one
  * deleted (count the points the question showed: the delete only while
- * that is still the count), or a USB disk made its place (dev its device
+ * that is still the count), a USB disk made its place (dev its device
  * number, pass the world's password, passlen its length, every byte
- * after it zero).  Every field
+ * after it zero), its point of hour opened at /points/open in it, or the
+ * one open there closed.  Every field
  * the mode does not use zero.  The reply a status, an error string the
  * reason when refused ("busy", the count moved, the password wrong); a
  * place's job then runs, its end in TM_STATUS.  Both sides wipe pass.
@@ -488,6 +500,8 @@ _Static_assert(sizeof(struct helper_tm_status) ==
 #define HELPER_TM_OFF		2
 #define HELPER_TM_DELETE	3
 #define HELPER_TM_PLACE		4
+#define HELPER_TM_OPEN		5	/* hour's point at /points/open */
+#define HELPER_TM_CLOSE		6
 /* The password's field: its NUL, whole words. */
 #define HELPER_TM_PASS		(KEYS_SCREEN_PASS_MAX + 8)
 struct helper_tm_set {
@@ -495,11 +509,12 @@ struct helper_tm_set {
 	uint32_t	mode;		/* HELPER_TM_* */
 	uint32_t	count;		/* DELETE's */
 	uint64_t	dev;		/* PLACE's */
+	int64_t		hour;		/* OPEN's: a point's, UTC */
 	uint32_t	passlen;	/* PLACE's, 1 to KEYS_SCREEN_PASS_MAX */
 	uint32_t	zero;
 	char		pass[HELPER_TM_PASS];
 };
-_Static_assert(sizeof(struct helper_tm_set) == SESSION_NAME_MAX + 24 +
+_Static_assert(sizeof(struct helper_tm_set) == SESSION_NAME_MAX + 32 +
     HELPER_TM_PASS,
     "helper_tm_set is packed");
 

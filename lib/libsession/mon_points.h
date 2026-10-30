@@ -132,6 +132,16 @@ time_t	points_top(time_t now);
 int	points_oldest(int store_fd, struct timespec *ts);
 
 /*
+ * A point's clone in the store directory sfd, for a read-only mount
+ * that replays its log there and never in the point:
+ * <point>.open.part (a .part, so a boot's sweep takes one a crash left),
+ * a reflink of it, open read-write, then unlinked, the fd its last name.
+ * Rescue's open --point and F11's open take it.  The fd, or -1 (ENOENT:
+ * no such point).
+ */
+int	points_clone(int sfd, const char *point);
+
+/*
  * The bytes of fd's extents no other file shares (FIEMAP_EXTENT_SHARED
  * not set): what deleting it would free, as F11 says of the anchor.  -1
  * on an error.

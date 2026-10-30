@@ -57,6 +57,10 @@
  *   f11 on    boot 11 again: F11's o, y: on; boot 12: on from the
  *             record, a point taken, and its copy whole, the anchor gone
  *             with the points
+ *   f11 open  boot 12 again: F11's Enter opens its point in the
+ *             session at /points/open, MOD+Shift+F5 copies its
+ *             travel.log into the home, c closes it: the copy is the
+ *             home's travel.log before that boot's press
  *   f11 place boot 13, rescue, a blank XFS disk in, no place in its
  *             record: F11's p, the disk, Enter, the password: the place
  *             made, the hour's point copied to it whole, and read back
@@ -121,7 +125,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define PLAN		11
+#define PLAN		12
 #define BOOTS		20
 #define BOOT_S		900	/* a boot's deadline: qemu_console's own is 300 */
 #define CMD_S		600	/* a host tool's: a restore reads the copy */
@@ -159,6 +163,7 @@ struct point {
 static struct point	 pts[64];
 static int		 npts;
 static char		*home_text;
+static char		 home_img[PATH_MAX + 128];	/* the world's home */
 
 static void
 say(struct boot *b, const char *fmt, ...)
@@ -650,9 +655,9 @@ place_blank(const char *path)
 	return (0);
 }
 
-/* A point's or the home's travel.log, the image under the home key. */
+/* A point's or the home's file name, the image under the home key. */
 static char *
-travel_of(const char *image, const char *map)
+file_of(const char *image, const char *map, const char *name)
 {
 	char	hkey[PATH_MAX + 32], pt[PATH_MAX + 32], f[PATH_MAX + 64];
 	char	dm[128], *t;
@@ -667,7 +672,7 @@ travel_of(const char *image, const char *map)
 	t = NULL;
 	if (mount(dm, pt, "xfs", MS_RDONLY | MS_NODEV | MS_NOSUID |
 	    MS_NOEXEC | MS_NOSYMFOLLOW, "norecovery,nouuid") == 0) {
-		(void)snprintf(f, sizeof(f), "%s/travel.log", pt);
+		(void)snprintf(f, sizeof(f), "%s/%s", pt, name);
 		if ((t = slurp(f)) == NULL)
 			t = strdup("none\n");
 		(void)umount(pt);
@@ -675,6 +680,49 @@ travel_of(const char *image, const char *map)
 	(void)cmd((const char *[]){ "cryptsetup", "close", map, NULL }, NULL,
 	    NULL, CMD_S);
 	return (t);
+}
+
+static char *
+travel_of(const char *image, const char *map)
+{
+	return (file_of(image, map, "travel.log"));
+}
+
+/*
+ * The home's opened.probe and travel.log, the disk opened read-only for
+ * them: the point F11 opened held the home's travel.log as it was before
+ * boot 12's press, its last line.  NULL, or why not.
+ */
+static const char *
+opened_why(void)
+{
+	static char	 why[160];
+	struct disk	 d;
+	char		 out[PATH_MAX + 32], *p, *h;
+	size_t		 n, k;
+
+	(void)snprintf(out, sizeof(out), "%s/opened.out", outdir);
+	if (home_img[0] == '\0' || disk_open(&d, 0, 1, out) != 0)
+		return ("the disk does not open");
+	p = file_of(home_img, "swm-travel-home", "opened.probe");
+	h = travel_of(home_img, "swm-travel-home");
+	disk_close(&d);
+	why[0] = '\0';
+	/* The home's last line is boot 12's hour: what came before it. */
+	n = h != NULL ? strlen(h) : 0;
+	k = n >= 13 ? n - 13 : 0;
+	if (p == NULL || h == NULL || strcmp(p, "none\n") == 0)
+		(void)snprintf(why, sizeof(why), "no opened.probe in the home");
+	else if (n < 13 || strncmp(h + k, hours[12], 12) != 0 ||
+	    (k > 0 && h[k - 1] != '\n'))
+		(void)snprintf(why, sizeof(why), "the home's last hour is not "
+		    "boot 12's");
+	else if (strlen(p) != k || strncmp(p, h, k) != 0)
+		(void)snprintf(why, sizeof(why), "the opened point's "
+		    "travel.log is not the home's before the press: %.80s", p);
+	free(p);
+	free(h);
+	return (why[0] != '\0' ? why : NULL);
 }
 
 /*
@@ -750,6 +798,7 @@ read_back(void)
 	}
 	free(c);
 	(void)snprintf(im, sizeof(im), "%s/%s", imgs, hm);
+	(void)snprintf(home_img, sizeof(home_img), "%s", im);
 	if ((home_text = travel_of(im, "swm-travel-home")) != NULL)
 		rc = 0;
 out:
@@ -1426,15 +1475,23 @@ main(int argc, char *argv[])
 	    "deleted in F11: every point goes",
 	    "monitor: points: on, set in F11", NULL }, (const char *[]){
 	    "monitor: points: a point taken", "F11 refused", NULL });
+	/* f11 open: the hour's point opened in the session, read, closed. */
 	boot(12, WORLD, pass1, "session ab: launched", 0, (const char *[]){
 	    "--until", "session vm3: launched", "--key", "meta_l shift f6",
-	    "--wait", "5", "--until", "monitor: place: copied", "--powerdown",
-	    NULL }, (const char *[]){
+	    "--wait", "5", "--until", "monitor: place: copied",
+	    "--key", "meta_l f11", "--wait", "3", "--key", "ret",
+	    "--until", "monitor: points: a point opened in its session",
+	    "--key", "esc", "--wait", "2", "--key", "meta_l shift f5",
+	    "--wait", "5", "--key", "meta_l f11", "--wait", "3", "--key", "c",
+	    "--until", "monitor: points: the point closed", "--key", "esc",
+	    "--wait", "2", "--powerdown", NULL }, (const char *[]){
 	    "monitor: points: on, set in F11",
 	    "monitor: points: a point taken",
-	    "monitor: place: copied, whole", NULL }, (const char *[]){
+	    "monitor: place: copied, whole",
+	    "monitor: points: a point opened in its session",
+	    "monitor: points: the point closed", NULL }, (const char *[]){
 	    "the copy child died", "a scrub is due",
-	    "its base read back whole first", NULL });
+	    "its base read back whole first", "F11 refused", NULL });
 	(void)snprintf(why, sizeof(why), "%s", boot_why(10));
 	if (why[0] == '\0')
 		(void)snprintf(why, sizeof(why), "%s", boot_why(11));
@@ -1445,6 +1502,14 @@ main(int argc, char *argv[])
 	tally_check(why[0] == '\0', "f11 on: F11 turned points on, the next "
 	    "boot took a point and copied it whole, the anchor gone with the "
 	    "points%s%s", why[0] != '\0' ? ": " : "", why);
+	{
+		const char	*ow = why[0] == '\0' ? opened_why() : why;
+
+		tally_check(ow == NULL, "f11 open: F11's Enter opened the "
+		    "hour's point at /points/open in the session, it read as "
+		    "the home before the press, c closed it%s%s", ow != NULL ?
+		    ": " : "", ow != NULL ? ow : "");
+	}
 	/* f11 place: rescue's F11 makes a blank disk its place. */
 	if (place_blank(place2) != 0)
 		say(&boots[13], "the blank place's file system");
