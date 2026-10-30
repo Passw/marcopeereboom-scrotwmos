@@ -575,7 +575,8 @@ struct session_config {
 	int			 kvm_fd;	/* /dev/kvm, handed over (-M) */
 	/*
 	 * The GPU device's path (-G), the monitor's; NULL: none, the
-	 * no-GPU path (session_bus_argv); "": no device.
+	 * no-GPU path, for a user's VM, no device for the monitor's own
+	 * (session_bus_argv); "": no device.
 	 */
 	const char		*vm_gpu;
 	/*
