@@ -295,13 +295,57 @@ opt_bit(uint8_t code)
 	}
 }
 
+/*
+ * An option's list of addresses, olen bytes at v: the first max into a,
+ * *n how many.  -1: malformed.
+ */
+static int
+addrs_decode(const uint8_t *v, size_t olen, uint32_t *a, size_t max,
+    uint32_t *n)
+{
+	size_t	k;
+
+	if (olen == 0 || olen % 4 != 0)
+		return (-1);
+	for (k = 0; k < olen / 4 && k < max; k++)
+		memcpy(&a[k], v + 4 * k, 4);
+	*n = (uint32_t)k;
+	return (0);
+}
+
+static int	addr_unicast(uint32_t);
+
+/* Whether a's n addresses are unicast and the rest of its max zero. */
+static int
+addrs_valid(const uint32_t *a, uint32_t n, size_t max)
+{
+	size_t	i;
+
+	if (n > max)
+		return (0);
+	for (i = 0; i < max; i++)
+		if (i < n ? !addr_unicast(ntohl(a[i])) : a[i] != 0)
+			return (0);
+	return (1);
+}
+
+/* The unicast ones of from's n addresses into to, *nto how many. */
+static void
+addrs_keep(const uint32_t *from, uint32_t n, size_t max, uint32_t *to,
+    uint32_t *nto)
+{
+	uint32_t	i;
+
+	for (i = 0; i < n && i < max; i++)
+		if (addr_unicast(ntohl(from[i])))
+			to[(*nto)++] = from[i];
+}
+
 /* Decode one option the reply is read for.  -1: a malformed value. */
 static int
 opt_decode(uint8_t code, const uint8_t *v, size_t olen,
     struct net_dhcp_reply *rp)
 {
-	size_t	n;
-
 	switch (code) {
 	case OPT_TYPE:
 		if (olen != 1)
@@ -314,19 +358,11 @@ opt_decode(uint8_t code, const uint8_t *v, size_t olen,
 		memcpy(&rp->router, v, 4);
 		return (0);
 	case OPT_DNS:
-		if (olen == 0 || olen % 4 != 0)
-			return (-1);
-		for (n = 0; n < olen / 4 && n < NET_DHCP_DNS_MAX; n++)
-			memcpy(&rp->dns[n], v + 4 * n, 4);
-		rp->ndns = (uint32_t)n;
-		return (0);
+		return (addrs_decode(v, olen, rp->dns, NET_DHCP_DNS_MAX,
+		    &rp->ndns));
 	case OPT_NTP:
-		if (olen == 0 || olen % 4 != 0)
-			return (-1);
-		for (n = 0; n < olen / 4 && n < NET_DHCP_NTP_MAX; n++)
-			memcpy(&rp->ntp[n], v + 4 * n, 4);
-		rp->nntp = (uint32_t)n;
-		return (0);
+		return (addrs_decode(v, olen, rp->ntp, NET_DHCP_NTP_MAX,
+		    &rp->nntp));
 	}
 	if (olen != 4)
 		return (-1);
@@ -474,7 +510,7 @@ mask_bits(uint32_t m)
 int
 net_dhcp_lease_valid(const struct net_dhcp_lease *l)
 {
-	uint32_t	a, m, r, inv, i, both;
+	uint32_t	a, m, r, inv, both;
 
 	if (l->magic != NET_DHCP_MAGIC || l->op != NET_DHCP_OP_BOUND)
 		return (0);
@@ -500,21 +536,8 @@ net_dhcp_lease_valid(const struct net_dhcp_lease *l)
 	if (r != 0 && (!addr_unicast(r) || (r & m) != (a & m) || r == a ||
 	    (r & inv) == 0 || (r & inv) == inv))
 		return (0);
-	if (l->ndns > NET_DHCP_DNS_MAX)
-		return (0);
-	for (i = 0; i < NET_DHCP_DNS_MAX; i++) {
-		if (i < l->ndns ? !addr_unicast(ntohl(l->dns[i])) :
-		    l->dns[i] != 0)
-			return (0);
-	}
-	if (l->nntp > NET_DHCP_NTP_MAX)
-		return (0);
-	for (i = 0; i < NET_DHCP_NTP_MAX; i++) {
-		if (i < l->nntp ? !addr_unicast(ntohl(l->ntp[i])) :
-		    l->ntp[i] != 0)
-			return (0);
-	}
-	return (1);
+	return (addrs_valid(l->dns, l->ndns, NET_DHCP_DNS_MAX) &&
+	    addrs_valid(l->ntp, l->nntp, NET_DHCP_NTP_MAX));
 }
 
 int
@@ -654,7 +677,7 @@ static void
 engine_bind(struct engine *e, const struct net_dhcp_reply *rp, long long now)
 {
 	struct net_dhcp_lease	l;
-	uint32_t		lease, t1, t2, i;
+	uint32_t		lease, t1, t2;
 
 	if (rp->mask == 0)
 		return;		/* no mask, no subnet: not a usable lease */
@@ -666,12 +689,8 @@ engine_bind(struct engine *e, const struct net_dhcp_reply *rp, long long now)
 	l.addr = rp->yiaddr;
 	l.mask = rp->mask;
 	l.router = rp->router;
-	for (i = 0; i < rp->ndns && i < NET_DHCP_DNS_MAX; i++)
-		if (addr_unicast(ntohl(rp->dns[i])))
-			l.dns[l.ndns++] = rp->dns[i];
-	for (i = 0; i < rp->nntp && i < NET_DHCP_NTP_MAX; i++)
-		if (addr_unicast(ntohl(rp->ntp[i])))
-			l.ntp[l.nntp++] = rp->ntp[i];
+	addrs_keep(rp->dns, rp->ndns, NET_DHCP_DNS_MAX, l.dns, &l.ndns);
+	addrs_keep(rp->ntp, rp->nntp, NET_DHCP_NTP_MAX, l.ntp, &l.nntp);
 	engine_tell(e, &l);
 
 	e->addr = rp->yiaddr;
