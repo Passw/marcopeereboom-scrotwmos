@@ -859,6 +859,43 @@ session_host_rootfs_ok(void)
 #endif
 }
 
+int
+session_readn(int fd, void *buf, size_t n, const volatile sig_atomic_t *quit)
+{
+	uint8_t	*p = buf;
+	ssize_t	 r;
+
+	while (n > 0) {
+		r = read(fd, p, n);
+		if (r == -1 && errno == EINTR && (quit == NULL || !*quit))
+			continue;
+		if (r <= 0)
+			return (-1);
+		p += r;
+		n -= (size_t)r;
+	}
+	return (0);
+}
+
+int
+session_writen(int fd, const void *buf, size_t n,
+    const volatile sig_atomic_t *quit)
+{
+	const uint8_t	*p = buf;
+	ssize_t		 w;
+
+	while (n > 0) {
+		w = write(fd, p, n);
+		if (w == -1 && errno == EINTR && (quit == NULL || !*quit))
+			continue;
+		if (w <= 0)
+			return (-1);
+		p += w;
+		n -= (size_t)w;
+	}
+	return (0);
+}
+
 /*
  * Validate mount entries in a session config.
  */
@@ -886,8 +923,8 @@ validate_mounts(const struct session_config *cfg, char *errbuf, size_t errlen)
 		    !session_path_parts_ok(cfg->mounts[i].src + 1)) {
 			if (errbuf != NULL)
 				snprintf(errbuf, errlen,
-				    "mount[%d] src has an empty, \".\" or \"..\" "
-				    "part: %s", i, cfg->mounts[i].src);
+				    "mount[%d] src has an empty, \".\" or "
+				    "\"..\" part: %s", i, cfg->mounts[i].src);
 			return (-1);
 		}
 		if (cfg->mounts[i].dst == NULL ||
@@ -1535,13 +1572,15 @@ session_config_validate(const struct session_config *cfg,
 		if (image && strcmp(cfg->home, cfg->image) == 0) {
 			if (errbuf != NULL)
 				snprintf(errbuf, errlen,
-				    "home is an image of its own, not the root's");
+				    "home is an image of its own, not the "
+				    "root's");
 			return (-1);
 		}
 		if (cfg->kind != SESSION_KIND_CONTAINER || !image) {
 			if (errbuf != NULL)
 				snprintf(errbuf, errlen,
-				    "home is for a container rooted on an image");
+				    "home is for a container rooted on an "
+				    "image");
 			return (-1);
 		}
 	}
@@ -1578,7 +1617,8 @@ session_config_validate(const struct session_config *cfg,
 		if (cfg->kind != SESSION_KIND_VM &&
 		    cfg->kind != SESSION_KIND_GFX &&
 		    !(strcmp(cfg->rootfs, "/") == 0 ?
-		    cfg->kind == SESSION_KIND_DAEMON || session_host_rootfs_ok() :
+		    cfg->kind == SESSION_KIND_DAEMON ||
+		    session_host_rootfs_ok() :
 		    session_store_path_valid(SESSION_ROOTS_ROOT, cfg->rootfs))) {
 			if (errbuf != NULL)
 				snprintf(errbuf, errlen, "session_rootfs "

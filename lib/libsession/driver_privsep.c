@@ -77,53 +77,6 @@ alloc_entry(void)
 	return (NULL);
 }
 
-/* ------------------------------------------------------------------ */
-/* I/O helpers (compositor side)                                      */
-/* ------------------------------------------------------------------ */
-
-/* Write exactly n bytes. */
-static int
-writen(int fd, const void *buf, size_t n)
-{
-	const uint8_t	*p;
-	ssize_t		 nw;
-
-	p = buf;
-	while (n > 0) {
-		nw = write(fd, p, n);
-		if (nw < 0) {
-			if (errno == EINTR)
-				continue;
-			return (-1);
-		}
-		p += nw;
-		n -= (size_t)nw;
-	}
-	return (0);
-}
-
-/* Read exactly n bytes. */
-static int
-readn(int fd, void *buf, size_t n)
-{
-	uint8_t	*p;
-	ssize_t	 nr;
-
-	p = buf;
-	while (n > 0) {
-		nr = read(fd, p, n);
-		if (nr < 0) {
-			if (errno == EINTR)
-				continue;
-			return (-1);
-		}
-		if (nr == 0)
-			return (-1);
-		p += nr;
-		n -= (size_t)nr;
-	}
-	return (0);
-}
 
 /*
  * Receive a helper_resp, optionally with SCM_RIGHTS fds: the bus's
@@ -232,8 +185,9 @@ privsep_call(uint32_t op, const void *body, size_t blen, void *reply,
 	cmd.magic = HELPER_MAGIC_REQ;
 	cmd.version = HELPER_VERSION;
 	cmd.op = op;
-	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0 ||
-	    (blen > 0 && writen(privsep_monitor_fd, body, blen) != 0) ||
+	if (session_writen(privsep_monitor_fd, &cmd, sizeof(cmd), NULL) != 0 ||
+	    (blen > 0 &&
+	    session_writen(privsep_monitor_fd, body, blen, NULL) != 0) ||
 	    recv_resp(privsep_monitor_fd, &resp, &fd, NULL) != 0) {
 		(void)snprintf(err, errlen, "the monitor did not answer");
 		return (-1);
@@ -242,9 +196,9 @@ privsep_call(uint32_t op, const void *body, size_t blen, void *reply,
 		(void)close(fd);
 	if (resp.magic != HELPER_MAGIC_RESP || resp.errlen > HELPER_ERR_MAX ||
 	    (resp.errlen > 0 &&
-	    readn(privsep_monitor_fd, msg, resp.errlen) != 0) ||
+	    session_readn(privsep_monitor_fd, msg, resp.errlen, NULL) != 0) ||
 	    (resp.status == 0 && resp.errlen == 0 && rlen > 0 &&
-	    readn(privsep_monitor_fd, reply, rlen) != 0)) {
+	    session_readn(privsep_monitor_fd, reply, rlen, NULL) != 0)) {
 		(void)snprintf(err, errlen, "a bad answer from the monitor");
 		return (-1);
 	}
@@ -311,10 +265,11 @@ privsep_create(struct session_config *cfg)
 	cmd.version = HELPER_VERSION;
 	cmd.op = HELPER_OP_CREATE;
 
-	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0 ||
-	    writen(privsep_monitor_fd, &hdr, sizeof(hdr)) != 0 ||
+	if (session_writen(privsep_monitor_fd, &cmd, sizeof(cmd), NULL) != 0 ||
+	    session_writen(privsep_monitor_fd, &hdr, sizeof(hdr), NULL) != 0 ||
 	    (strtab_len > 0 &&
-	     writen(privsep_monitor_fd, strtab, strtab_len) != 0)) {
+	    session_writen(privsep_monitor_fd, strtab, strtab_len,
+	    NULL) != 0)) {
 		warnx("driver-privsep: failed to send create request");
 		free(strtab);
 		return (-1);
@@ -363,7 +318,8 @@ privsep_create(struct session_config *cfg)
 		}
 		errbuf[0] = '\0';
 		if (resp.errlen > 0)
-			(void)readn(privsep_monitor_fd, errbuf, resp.errlen);
+			(void)session_readn(privsep_monitor_fd, errbuf,
+			    resp.errlen, NULL);
 		errbuf[resp.errlen] = '\0';
 		warnx("driver-privsep: monitor error: %s", errbuf);
 		return (-1);
@@ -476,8 +432,9 @@ privsep_screen_verify(const char *pass)
 		return (-1);
 	}
 
-	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0 ||
-	    writen(privsep_monitor_fd, &body, sizeof(body)) != 0) {
+	if (session_writen(privsep_monitor_fd, &cmd, sizeof(cmd), NULL) != 0 ||
+	    session_writen(privsep_monitor_fd, &body, sizeof(body),
+	    NULL) != 0) {
 		explicit_bzero(&body, sizeof(body));
 		warnx("driver-privsep: failed to send screen-verify request");
 		return (-1);

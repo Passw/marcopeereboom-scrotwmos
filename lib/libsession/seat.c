@@ -27,6 +27,7 @@
 #define _GNU_SOURCE		/* struct ucred, SO_PEERCRED */
 
 #include "lib/libsession/seat.h"
+#include "lib/libsession/session.h"	/* session_readn, session_writen */
 #include "lib/libsession/seat_proto.h"
 
 #include <sys/ioctl.h>
@@ -261,48 +262,6 @@ seat_server_reset(void)
 	}
 }
 
-/* Read exactly n bytes or fail; a short read here is a dead client. */
-static int
-seat_readn(int fd, void *buf, size_t n)
-{
-	uint8_t	*p = buf;
-	ssize_t	 r;
-
-	while (n > 0) {
-		r = read(fd, p, n);
-		if (r == -1 && errno == EINTR)
-			continue;
-		/*
-		 * EAGAIN here is the receive timeout expiring, not a
-		 * non-blocking socket: it means the client announced
-		 * more than it sent.  Treat it as the hangup it is.
-		 */
-		if (r <= 0)
-			return (-1);
-		p += r;
-		n -= (size_t)r;
-	}
-	return (0);
-}
-
-static int
-seat_writen(int fd, const void *buf, size_t n)
-{
-	const uint8_t	*p = buf;
-	ssize_t		 w;
-
-	while (n > 0) {
-		w = write(fd, p, n);
-		if (w == -1 && errno == EINTR)
-			continue;
-		if (w <= 0)
-			return (-1);
-		p += w;
-		n -= (size_t)w;
-	}
-	return (0);
-}
-
 /* A bare header with no body: PONG, SEAT_CLOSED, ENABLE_SEAT. */
 static int
 seat_send_bare(int fd, uint16_t opcode)
@@ -311,7 +270,7 @@ seat_send_bare(int fd, uint16_t opcode)
 
 	hdr.opcode = opcode;
 	hdr.size = 0;
-	return (seat_writen(fd, &hdr, sizeof(hdr)));
+	return (session_writen(fd, &hdr, sizeof(hdr), NULL));
 }
 
 static int
@@ -323,9 +282,9 @@ seat_send_error(int fd, int code)
 	hdr.opcode = SEAT_SERVER_ERROR;
 	hdr.size = sizeof(body);
 	body.error_code = code;
-	if (seat_writen(fd, &hdr, sizeof(hdr)) != 0)
+	if (session_writen(fd, &hdr, sizeof(hdr), NULL) != 0)
 		return (-1);
-	return (seat_writen(fd, &body, sizeof(body)));
+	return (session_writen(fd, &body, sizeof(body), NULL));
 }
 
 /*
@@ -394,9 +353,9 @@ seat_send_opened(int fd)
 	hdr.opcode = SEAT_SERVER_SEAT_OPENED;
 	hdr.size = (uint16_t)(sizeof(body) + sizeof(name));
 
-	if (seat_writen(fd, &hdr, sizeof(hdr)) != 0 ||
-	    seat_writen(fd, &body, sizeof(body)) != 0 ||
-	    seat_writen(fd, name, sizeof(name)) != 0)
+	if (session_writen(fd, &hdr, sizeof(hdr), NULL) != 0 ||
+	    session_writen(fd, &body, sizeof(body), NULL) != 0 ||
+	    session_writen(fd, name, sizeof(name), NULL) != 0)
 		return (-1);
 	return (0);
 }
@@ -410,12 +369,12 @@ seat_handle_open_device(int fd, uint16_t size)
 
 	if (size < sizeof(req) || size - sizeof(req) > sizeof(path))
 		return (-1);
-	if (seat_readn(fd, &req, sizeof(req)) != 0)
+	if (session_readn(fd, &req, sizeof(req), NULL) != 0)
 		return (-1);
 	if (req.path_len != size - sizeof(req) ||
 	    req.path_len == 0 || req.path_len > sizeof(path))
 		return (-1);
-	if (seat_readn(fd, path, req.path_len) != 0)
+	if (session_readn(fd, path, req.path_len, NULL) != 0)
 		return (-1);
 
 	/* The client declares a length; we insist on the terminator. */
@@ -444,7 +403,8 @@ seat_handle_close_device(int fd, uint16_t size)
 {
 	struct seat_proto_close_device	req;
 
-	if (size != sizeof(req) || seat_readn(fd, &req, sizeof(req)) != 0)
+	if (size != sizeof(req) ||
+	    session_readn(fd, &req, sizeof(req), NULL) != 0)
 		return (-1);
 	if (seat_device_del(req.device_id) != 0)
 		return (seat_send_error(fd, ENOENT));
@@ -460,7 +420,7 @@ seat_drain(int fd, uint16_t size)
 
 	while (size > 0) {
 		n = size > sizeof(buf) ? sizeof(buf) : size;
-		if (seat_readn(fd, buf, n) != 0)
+		if (session_readn(fd, buf, n, NULL) != 0)
 			return (-1);
 		size -= (uint16_t)n;
 	}
@@ -569,7 +529,7 @@ seat_server_dispatch(int client_fd)
 {
 	struct seat_proto_header	hdr;
 
-	if (seat_readn(client_fd, &hdr, sizeof(hdr)) != 0)
+	if (session_readn(client_fd, &hdr, sizeof(hdr), NULL) != 0)
 		return (-1);
 
 	switch (hdr.opcode) {
@@ -605,7 +565,7 @@ seat_server_dispatch(int client_fd)
 		struct seat_proto_switch_session	req;
 
 		if (hdr.size != sizeof(req) ||
-		    seat_readn(client_fd, &req, sizeof(req)) != 0)
+		    session_readn(client_fd, &req, sizeof(req), NULL) != 0)
 			return (-1);
 		/*
 		 * Without a VT there is nothing to switch to, and

@@ -54,7 +54,8 @@ session_id_range_check(const char *what, const char *kind, unsigned long id,
 {
 	if (id < floor) {
 		if (errbuf != NULL)
-			snprintf(errbuf, errlen, "%s %lu is below the floor %lu",
+			snprintf(errbuf, errlen,
+			    "%s %lu is below the floor %lu",
 			    what, id, floor);
 		return (-1);
 	}

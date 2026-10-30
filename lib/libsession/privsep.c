@@ -494,63 +494,20 @@ monitor_vt_acqhandler(int sig)
 static volatile sig_atomic_t	monitor_quit;
 
 /*
- * Read exactly n bytes.  Returns 0 on success, -1 on error/short.
- * A SIGTERM/SIGINT-interrupted read fails instead of retrying so a
- * compositor wedged mid-message cannot park the monitor past its
- * shutdown deadline — the caller's error path kills all sessions.
+ * The monitor's reads and writes end on its quit: a compositor wedged
+ * mid-message, or a full socketpair, cannot park it past its shutdown
+ * deadline -- the caller's error path kills every session.
  */
 static int
 readn(int fd, void *buf, size_t n)
 {
-	uint8_t	*p;
-	ssize_t	 nr;
-
-	p = buf;
-	while (n > 0) {
-		nr = read(fd, p, n);
-		if (nr < 0) {
-			if (errno == EINTR) {
-				if (monitor_quit)
-					return (-1);
-				continue;
-			}
-			return (-1);
-		}
-		if (nr == 0)
-			return (-1);	/* EOF */
-		p += nr;
-		n -= (size_t)nr;
-	}
-	return (0);
+	return (session_readn(fd, buf, n, &monitor_quit));
 }
 
-/*
- * Write exactly n bytes.  Returns 0 on success, -1 on error.
- * Fails on a quit-interrupted write for the same reason readn()
- * does — a full socketpair must not park the monitor past its
- * shutdown deadline.
- */
 static int
 writen(int fd, const void *buf, size_t n)
 {
-	const uint8_t	*p;
-	ssize_t		 nw;
-
-	p = buf;
-	while (n > 0) {
-		nw = write(fd, p, n);
-		if (nw < 0) {
-			if (errno == EINTR) {
-				if (monitor_quit)
-					return (-1);
-				continue;
-			}
-			return (-1);
-		}
-		p += nw;
-		n -= (size_t)nw;
-	}
-	return (0);
+	return (session_writen(fd, buf, n, &monitor_quit));
 }
 
 /*
