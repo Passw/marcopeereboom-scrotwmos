@@ -420,30 +420,10 @@ int
 net_trunk_config(struct session_config *cfg, const char *daemon,
     char *errbuf, size_t errlen)
 {
-	const char	*real;
-
-	/*
-	 * The uid is the monitor's own for the trunk: a passwd or group
-	 * entry on it would give some other process the trunk's identity.
-	 */
-	if ((real = session_id_real(NET_TRUNK_UID)) != NULL) {
-		(void)snprintf(errbuf, errlen, "the trunk's uid %u is a real "
-		    "%s", (unsigned)NET_TRUNK_UID, real);
+	if (session_monitor_vm_config(cfg, NET_TRUNK_NAME, daemon, NET_TRUNK_UID,
+	    "the trunk", NET_TRUNK_RAM, NET_TRUNK_VMM_MEM, errbuf, errlen) != 0)
 		return (-1);
-	}
-	memset(cfg, 0, sizeof(*cfg));
-	cfg->name = NET_TRUNK_NAME;
-	cfg->rootfs = "/";		/* a VM never pivots */
-	cfg->daemon_path = daemon;
-	cfg->kind = SESSION_KIND_VM;
 	cfg->net = SESSION_NET_TRUNK;
-	cfg->seccomp = SESSION_SECCOMP_BASIC;
-	cfg->session_uid = NET_TRUNK_UID;
-	cfg->run_uid = NET_TRUNK_UID;
-	cfg->run_gid = NET_TRUNK_UID;
-	cfg->vm_ram = NET_TRUNK_RAM;
-	cfg->cg_mem_max = NET_TRUNK_RAM + NET_TRUNK_VMM_MEM;
-	cfg->bus_fd = -1;
 	return (0);
 }
 

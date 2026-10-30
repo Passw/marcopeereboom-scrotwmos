@@ -116,14 +116,8 @@ int	mon_gfxvm_slot_config(struct session_config *cfg, int slot,
 const char	*mon_gfxvm_slot_name(int slot);
 
 /*
- * A slot's memory.max with a client of guest RAM ram (0 the default):
- * its RAM and VGPU_HV_SIZE, as vmm-gfx's.  0, or -1 on overflow.
- */
-int	mon_gfxvm_slot_mem(uint64_t ram, uint64_t *bytes);
-
-/*
  * Slot slot's vmm-gfx's memory.max, bytes: a client's at its ADD
- * (mon_gfxvm_slot_mem), GFXVM_SLOT_IDLE once its DEL is taken.  0 or -1.
+ * (mon_gfx_mem), GFXVM_SLOT_IDLE once its DEL is taken.  0 or -1.
  */
 int	mon_gfxvm_slot_max(int slot, uint64_t bytes);
 

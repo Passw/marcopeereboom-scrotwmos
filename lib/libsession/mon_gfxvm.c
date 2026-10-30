@@ -111,42 +111,17 @@ mon_gfxvm_due_ms(const struct mon_gfxvm *v, int allowed, uint64_t now)
 	return (session_restart_due_ms(&v->rs, now));
 }
 
-/* A uid the monitor keeps: no user or group may have it. */
-static int
-uid_own(uid_t uid, const char *who, char *errbuf, size_t errlen)
-{
-	const char	*real;
-
-	if ((real = session_id_real(uid)) == NULL)
-		return (0);
-	(void)snprintf(errbuf, errlen, "%s's uid %u is a real %s", who,
-	    (unsigned)uid, real);
-	return (-1);
-}
-
 int
 mon_gfxvm_config(struct session_config *cfg, const char *daemon, int ctl,
     int y[GFXVM_SLOTS][3], char *errbuf, size_t errlen)
 {
 	int	i, k;
 
-	if (uid_own(GFXVM_VMM_UID, "the gfx VM", errbuf, errlen) != 0)
+	if (session_monitor_vm_config(cfg, GFXVM_NAME, daemon, GFXVM_VMM_UID,
+	    "the gfx VM", GFXVM_RAM, GFXVM_VMM_MEM, errbuf, errlen) != 0)
 		return (-1);
-	memset(cfg, 0, sizeof(*cfg));
-	cfg->name = GFXVM_NAME;
-	cfg->rootfs = "/";		/* a VM never pivots */
-	cfg->daemon_path = daemon;
-	cfg->kind = SESSION_KIND_VM;
-	cfg->net = SESSION_NET_NONE;
-	cfg->seccomp = SESSION_SECCOMP_BASIC;
-	cfg->session_uid = GFXVM_VMM_UID;
-	cfg->run_uid = GFXVM_VMM_UID;
-	cfg->run_gid = GFXVM_VMM_UID;
-	cfg->vm_ram = GFXVM_RAM;
 	cfg->vm_vcpus = GFXVM_VCPUS;
-	cfg->cg_mem_max = GFXVM_RAM + GFXVM_VMM_MEM;
 	cfg->cg_cpu_max = GFXVM_CPU_MAX;
-	cfg->bus_fd = -1;		/* none: session_launch makes none */
 	cfg->gfxvm = 1;
 	cfg->gfxvm_ctl = ctl;
 	for (i = 0; y != NULL && i < GFXVM_SLOTS; i++)
@@ -171,40 +146,14 @@ mon_gfxvm_slot_config(struct session_config *cfg, int slot,
 		(void)snprintf(errbuf, errlen, "no gfx VM slot %d", slot);
 		return (-1);
 	}
-	if (uid_own(GFXVM_GFX_UID(slot), "a gfx VM slot's vmm-gfx", errbuf,
-	    errlen) != 0)
+	if (mon_gfx_fill(cfg, slot_names[slot - 1], GFXVM_GFX_UID(slot),
+	    "a gfx VM slot's vmm-gfx", gpu, fd, ffd, errbuf, errlen) != 0)
 		return (-1);
-	memset(cfg, 0, sizeof(*cfg));
-	cfg->name = slot_names[slot - 1];
-	cfg->rootfs = "/";		/* never pivots to it */
-	cfg->daemon_path = gpu->daemon;
-	cfg->kind = SESSION_KIND_GFX;
-	cfg->net = SESSION_NET_NONE;
-	cfg->seccomp = SESSION_SECCOMP_BASIC;
-	cfg->session_uid = GFXVM_GFX_UID(slot);
-	cfg->run_uid = GFXVM_GFX_UID(slot);
-	cfg->run_gid = GFXVM_GFX_UID(slot);
-	cfg->gpu = 1;			/* the render node's group */
 	cfg->vm_gpu = "nctx";
-	cfg->gfx_fd = fd;
-	cfg->gfx_frame = ffd;
-	cfg->gfx_node = gpu->node;
-	cfg->gfx_minor = gpu->minor;
-	cfg->gfx_sys = gpu->sys;
 	cfg->cg_mem_max = GFXVM_SLOT_IDLE;
-	cfg->cg_pids_max = GFX_PIDS_MAX;
 	cfg->cg_cpu_max = GFXVM_CPU_MAX;
-	cfg->bus_fd = -1;
 	cfg->gfxvm = 1;
 	return (session_config_validate(cfg, errbuf, errlen));
-}
-
-int
-mon_gfxvm_slot_mem(uint64_t ram, uint64_t *bytes)
-{
-	if (ram == 0)
-		ram = SESSION_VM_RAM_DEFAULT;
-	return (__builtin_add_overflow(ram, VGPU_HV_SIZE, bytes) ? -1 : 0);
 }
 
 int

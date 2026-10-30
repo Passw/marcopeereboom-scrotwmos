@@ -89,6 +89,23 @@ int	mon_gfx_config(struct session_config *cfg,
 	    size_t errlen);
 
 /*
+ * A vmm-gfx's memory.max for a guest of RAM ram (0 the default): the
+ * RAM and VGPU_HV_SIZE.  0, or -1 on overflow.
+ */
+int	mon_gfx_mem(uint64_t ram, uint64_t *bytes);
+
+/*
+ * What every vmm-gfx's config has, into cfg: SESSION_KIND_GFX named
+ * name, uid its uid (session_uid_own, who for the refusal), the render
+ * node and sysfs of gpu, the socket end fd and frame channel end ffd,
+ * pids.max GFX_PIDS_MAX.  0, or -1 with why in errbuf.  The caller adds
+ * its -G path, memory.max and CPU, and validates.
+ */
+int	mon_gfx_fill(struct session_config *cfg, const char *name, uid_t uid,
+	    const char *who, const struct mon_gfx_gpu *gpu, int fd, int ffd,
+	    char *errbuf, size_t errlen);
+
+/*
  * Launch VM vm through launch, as session_launch does, and its vmm-gfx
  * first when vm->vm_gpu is a 3D path (nctx, venus): the socket pair
  * (end 0 the VMM's, taking descriptors; end 1 vmm-gfx's, taking none),

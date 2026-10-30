@@ -114,28 +114,12 @@ int
 mon_screen_config(struct session_config *cfg, const char *daemon,
     char *errbuf, size_t errlen)
 {
-	const char	*real;
-
-	if ((real = session_id_real(SCREEN_UID)) != NULL) {
-		(void)snprintf(errbuf, errlen, "the screen VM's uid %u is a "
-		    "real %s", (unsigned)SCREEN_UID, real);
+	if (session_monitor_vm_config(cfg, SCREEN_NAME, daemon, SCREEN_UID,
+	    "the screen VM", SCREEN_VM_RAM, SCREEN_VMM_MEM, errbuf,
+	    errlen) != 0)
 		return (-1);
-	}
-	memset(cfg, 0, sizeof(*cfg));
-	cfg->name = SCREEN_NAME;
-	cfg->rootfs = "/";		/* a VM never pivots */
-	cfg->daemon_path = daemon;
-	cfg->kind = SESSION_KIND_VM;
-	cfg->net = SESSION_NET_NONE;
-	cfg->seccomp = SESSION_SECCOMP_BASIC;
-	cfg->session_uid = SCREEN_UID;
-	cfg->run_uid = SCREEN_UID;
-	cfg->run_gid = SCREEN_UID;
-	cfg->vm_ram = SCREEN_VM_RAM;
 	cfg->vm_vcpus = SCREEN_VM_VCPUS;
-	cfg->cg_mem_max = SCREEN_VM_RAM + SCREEN_VMM_MEM;
 	cfg->vm_gpu = "nctx";
-	cfg->bus_fd = -1;		/* the launch makes it */
 	cfg->screen = 1;
 	return (session_config_validate(cfg, errbuf, errlen));
 }

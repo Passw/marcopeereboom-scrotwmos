@@ -373,10 +373,10 @@ test_config(void)
 	    "config: a slot's name and uid without the role: refused");
 
 	/* The bounds. */
-	CHECK(mon_gfxvm_slot_mem(3ULL << 30, &m) == 0 && m == (3ULL << 30) +
-	    VGPU_HV_SIZE && mon_gfxvm_slot_mem(0, &m) == 0 &&
+	CHECK(mon_gfx_mem(3ULL << 30, &m) == 0 && m == (3ULL << 30) +
+	    VGPU_HV_SIZE && mon_gfx_mem(0, &m) == 0 &&
 	    m == SESSION_VM_RAM_DEFAULT + VGPU_HV_SIZE &&
-	    mon_gfxvm_slot_mem(UINT64_MAX, &m) == -1,
+	    mon_gfx_mem(UINT64_MAX, &m) == -1,
 	    "bounds: a slot's memory.max its client's RAM and the region; "
 	    "an overflow refused");
 	CHECK(mon_gfxvm_parent_max() == GFXVM_RAM + GFXVM_VMM_MEM +

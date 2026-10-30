@@ -1115,6 +1115,41 @@ session_id_real(uid_t id)
 }
 
 int
+session_uid_own(uid_t uid, const char *who, char *errbuf, size_t errlen)
+{
+	const char	*real;
+
+	if ((real = session_id_real(uid)) == NULL)
+		return (0);
+	(void)snprintf(errbuf, errlen, "%s's uid %u is a real %s", who,
+	    (unsigned)uid, real);
+	return (-1);
+}
+
+int
+session_monitor_vm_config(struct session_config *cfg, const char *name,
+    const char *daemon, uid_t uid, const char *who, uint64_t ram,
+    uint64_t vmm_mem, char *errbuf, size_t errlen)
+{
+	if (session_uid_own(uid, who, errbuf, errlen) != 0)
+		return (-1);
+	memset(cfg, 0, sizeof(*cfg));
+	cfg->name = name;
+	cfg->rootfs = "/";		/* a VM never pivots */
+	cfg->daemon_path = daemon;
+	cfg->kind = SESSION_KIND_VM;
+	cfg->net = SESSION_NET_NONE;
+	cfg->seccomp = SESSION_SECCOMP_BASIC;
+	cfg->session_uid = uid;
+	cfg->run_uid = uid;
+	cfg->run_gid = uid;
+	cfg->vm_ram = ram;
+	cfg->cg_mem_max = ram + vmm_mem;
+	cfg->bus_fd = -1;		/* the launch makes it, or none */
+	return (0);
+}
+
+int
 session_uid_ok(uid_t uid, int kind, const uid_t *taken, size_t ntaken,
     char *errbuf, size_t errlen)
 {
@@ -2484,29 +2519,12 @@ int
 session_backup_config(struct session_config *cfg, const char *daemon,
     int place, int point, int reach, char *errbuf, size_t errlen)
 {
-	const char	*real;
-
-	if ((real = session_id_real(BACKUP_UID)) != NULL) {
-		(void)snprintf(errbuf, errlen, "the backup VM's uid %u is a "
-		    "real %s", (unsigned)BACKUP_UID, real);
+	if (session_monitor_vm_config(cfg, BACKUP_NAME, daemon, BACKUP_UID,
+	    "the backup VM", BACKUP_RAM, BACKUP_VMM_MEM, errbuf, errlen) != 0)
 		return (-1);
-	}
-	memset(cfg, 0, sizeof(*cfg));
-	cfg->name = BACKUP_NAME;
-	cfg->rootfs = "/";		/* a VM never pivots */
-	cfg->daemon_path = daemon;
-	cfg->kind = SESSION_KIND_VM;
-	cfg->net = SESSION_NET_NONE;
-	cfg->seccomp = SESSION_SECCOMP_BASIC;
-	cfg->session_uid = BACKUP_UID;
-	cfg->run_uid = BACKUP_UID;
-	cfg->run_gid = BACKUP_UID;
-	cfg->vm_ram = BACKUP_RAM;
 	cfg->vm_vcpus = 1;
-	cfg->cg_mem_max = BACKUP_RAM + BACKUP_VMM_MEM;
 	cfg->cg_cpu_weight = BACKUP_CPU_WEIGHT;
 	cfg->cg_io_idle = 1;
-	cfg->bus_fd = -1;		/* the launch makes it, rights off */
 	cfg->backup = 1;
 	cfg->backup_place = place > 0 ? place : 0;
 	cfg->backup_point = point > 0 ? point : 0;

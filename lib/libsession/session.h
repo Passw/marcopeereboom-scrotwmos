@@ -975,6 +975,24 @@ int	session_tree_file_ok(const char *path, uid_t owner, mode_t want,
 
 /* Whether id names a real user or group here: "user", "group" or NULL. */
 const char	*session_id_real(uid_t id);
+/*
+ * uid, one the monitor keeps for who (its VM, a vmm-gfx), names no real
+ * user or group, which would give some other process that identity:
+ * 0, or -1 with why in errbuf.
+ */
+int	session_uid_own(uid_t uid, const char *who, char *errbuf,
+	    size_t errlen);
+/*
+ * The config of a VM the monitor runs as its own -- the net, gfx,
+ * screen and backup VMs --: name, the signed image daemon, the uid of
+ * the monitor's it runs as (session_uid_own, who for its refusal), ram
+ * with vmm_mem over it for its cgroup; no network, no bus.  0, or -1
+ * with why in errbuf.  The caller adds what its VM has besides, and
+ * validates.
+ */
+int	session_monitor_vm_config(struct session_config *cfg, const char *name,
+	    const char *daemon, uid_t uid, const char *who, uint64_t ram,
+	    uint64_t vmm_mem, char *errbuf, size_t errlen);
 
 /*
  * One more end in a row: *fails grows (to SESSION_BACKOFF_FAILS_MAX, so

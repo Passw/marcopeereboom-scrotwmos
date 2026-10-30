@@ -4906,7 +4906,7 @@ monitor_gfxvm_client(struct monitor_session *ms, struct session_config *cfg,
 		why = "its port";
 	else if (pipe2(ep, O_CLOEXEC) != 0)
 		why = "its end pipe";
-	else if (mon_gfxvm_slot_mem(cfg->vm_ram, &max) != 0 ||
+	else if (mon_gfx_mem(cfg->vm_ram, &max) != 0 ||
 	    mon_gfxvm_slot_max(slot, max) != 0)
 		why = "its slot's memory.max";
 	else if (mon_gfxvm_add(&monitor_gfxvm, slot, idx, sv[0], fp[1],

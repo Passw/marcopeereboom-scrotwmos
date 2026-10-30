@@ -68,7 +68,6 @@ mon_gfx_config(struct session_config *cfg, const struct session_config *vm,
     int slot, const struct mon_gfx_gpu *gpu, int fd, int ffd, char *errbuf,
     size_t errlen)
 {
-	const char	*real;
 	uint64_t	 ram;
 	uid_t		 uid;
 
@@ -82,29 +81,48 @@ mon_gfx_config(struct session_config *cfg, const struct session_config *vm,
 	} else
 		uid = SESSION_GFX_UID(slot);
 	/*
-	 * The uid is the monitor's own for this slot's vmm-gfx: a passwd or
-	 * group entry on it would give some other process its identity.
-	 */
-	if ((real = session_id_real(uid)) != NULL) {
-		(void)snprintf(errbuf, errlen, "vmm-gfx's uid %u is a real %s",
-		    (unsigned)uid, real);
-		return (-1);
-	}
-	/*
 	 * Its memory: the VM's guest RAM and the virtual GPU's host-visible
 	 * region, the most host GPU memory the guest maps at once (decision
 	 * 6, reopened by the measure).  A sum past 64 bits is no bound.
 	 */
-	ram = vm->vm_ram != 0 ? vm->vm_ram : SESSION_VM_RAM_DEFAULT;
-	if (__builtin_add_overflow(ram, VGPU_HV_SIZE, &ram)) {
+	if (mon_gfx_mem(vm->vm_ram, &ram) != 0) {
 		(void)snprintf(errbuf, errlen, "guest RAM %llu and the GPU's "
 		    "region overflow memory.max",
 		    (unsigned long long)vm->vm_ram);
 		return (-1);
 	}
-	memset(cfg, 0, sizeof(*cfg));
 	/* Its cgroup: scrotwm-gfx/<name>. */
-	cfg->name = vm->screen ? SCREEN_GFX_NAME : vm->name;
+	if (mon_gfx_fill(cfg, vm->screen ? SCREEN_GFX_NAME : vm->name, uid,
+	    "vmm-gfx", gpu, fd, ffd, errbuf, errlen) != 0)
+		return (-1);
+	cfg->vm_gpu = vm->vm_gpu;
+	/* Its CPU the VM's own. */
+	cfg->cg_mem_max = ram;
+	cfg->cg_cpu_max = vm->cg_cpu_max;
+	cfg->cg_cpu_weight = vm->cg_cpu_weight;
+	/* The screen's: its import channel's end (mon_gfx_launch). */
+	cfg->screen = vm->screen;
+	cfg->gfx_import = vm->screen ? vm->gfx_import : 0;
+	return (session_config_validate(cfg, errbuf, errlen));
+}
+
+int
+mon_gfx_mem(uint64_t ram, uint64_t *bytes)
+{
+	if (ram == 0)
+		ram = SESSION_VM_RAM_DEFAULT;
+	return (__builtin_add_overflow(ram, VGPU_HV_SIZE, bytes) ? -1 : 0);
+}
+
+int
+mon_gfx_fill(struct session_config *cfg, const char *name, uid_t uid,
+    const char *who, const struct mon_gfx_gpu *gpu, int fd, int ffd,
+    char *errbuf, size_t errlen)
+{
+	if (session_uid_own(uid, who, errbuf, errlen) != 0)
+		return (-1);
+	memset(cfg, 0, sizeof(*cfg));
+	cfg->name = name;
 	cfg->rootfs = "/";		/* never pivots to it */
 	cfg->daemon_path = gpu->daemon;
 	cfg->kind = SESSION_KIND_GFX;
@@ -114,22 +132,15 @@ mon_gfx_config(struct session_config *cfg, const struct session_config *vm,
 	cfg->run_uid = uid;
 	cfg->run_gid = uid;
 	cfg->gpu = 1;			/* the render node's group */
-	cfg->vm_gpu = vm->vm_gpu;
 	cfg->gfx_fd = fd;
 	cfg->gfx_frame = ffd;
 	cfg->gfx_node = gpu->node;
 	cfg->gfx_minor = gpu->minor;
 	cfg->gfx_sys = gpu->sys;
-	/* Its tasks four times the measure's peak; its CPU the VM's own. */
-	cfg->cg_mem_max = ram;
+	/* Its tasks four times the measure's peak. */
 	cfg->cg_pids_max = GFX_PIDS_MAX;
-	cfg->cg_cpu_max = vm->cg_cpu_max;
-	cfg->cg_cpu_weight = vm->cg_cpu_weight;
 	cfg->bus_fd = -1;
-	/* The screen's: its import channel's end (mon_gfx_launch). */
-	cfg->screen = vm->screen;
-	cfg->gfx_import = vm->screen ? vm->gfx_import : 0;
-	return (session_config_validate(cfg, errbuf, errlen));
+	return (0);
 }
 
 int
