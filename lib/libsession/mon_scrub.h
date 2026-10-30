@@ -120,7 +120,6 @@ struct mon_scrub {
 	char			 fns[MON_SCRUB_FNS * MON_SCRUB_ADDR];
 	pid_t			 child;		/* take, probe or hold, or -1 */
 	int			 ch;		/* its answer's end, or -1 */
-	int			 retried;	/* the hold's second try */
 	uint64_t		 by;		/* ms: the next deadline */
 	int			 left;		/* not held after the hold */
 	int			 reset_bad;

@@ -54,15 +54,6 @@ struct hand_ans {
 /* A child's answer end, past stdio; every descriptor above it closed. */
 #define HAND_FD		3
 
-static uint64_t
-real_now(void)
-{
-	struct timespec	ts;
-
-	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
-}
-
 /* One sysfs file under sysroot written whole: 0, or -1. */
 static int
 real_write(const char *sysroot, const char *rel, const char *val)
@@ -78,13 +69,11 @@ real_write(const char *sysroot, const char *rel, const char *val)
 static uint64_t
 now_ms(const struct mon_scrub *s)
 {
-	return (s->ops->now != NULL ? s->ops->now() : real_now());
+	return (s->ops->now != NULL ? s->ops->now() : session_now_ms());
 }
 
 static void	say(const struct mon_scrub *, const char *, ...)
 		    __attribute__((__format__(__printf__, 2, 3)));
-static void	text_add(char *, size_t, const char *, ...)
-		    __attribute__((__format__(__printf__, 3, 4)));
 
 /* A "gpu:" line about the hand-off of the job's GPU. */
 static void
@@ -103,23 +92,6 @@ say(const struct mon_scrub *s, const char *fmt, ...)
 		s->ops->say(line);
 }
 
-/* fmt appended to text, "; " between, cut at its end. */
-static void
-text_add(char *text, size_t len, const char *fmt, ...)
-{
-	va_list	ap;
-	size_t	n = strlen(text);
-
-	if (n != 0 && n + 2 < len) {
-		(void)strlcpy(text + n, "; ", len - n);
-		n += 2;
-	}
-	va_start(ap, fmt);
-	if (n < len)
-		(void)vsnprintf(text + n, len - n, fmt, ap);
-	va_end(ap);
-}
-
 /* ------------------------------------------------------------------ */
 /* The children: every sysfs write of the hand-off, as root           */
 /* ------------------------------------------------------------------ */
@@ -135,7 +107,7 @@ hand_write(const struct mon_scrub *s, char *text, const char *rel,
 	rc = s->ops->write != NULL ? s->ops->write(s->sysroot, rel, val) :
 	    real_write(s->sysroot, rel, val);
 	saved = errno;
-	text_add(text, MON_SCRUB_TEXT, "%s %s %s %llu ms", rel,
+	mon_text_add(text, MON_SCRUB_TEXT, "%s %s %s %llu ms", rel,
 	    rc == 0 ? "<-" : "REFUSED", val,
 	    (unsigned long long)(now_ms(s) - t0));
 	errno = saved;
@@ -175,7 +147,7 @@ take_child(const struct mon_scrub *s, int ch)
 		(void)snprintf(rel, sizeof(rel),
 		    "bus/pci/devices/%s/reset_method", s->job.fn[i]);
 		if (word == NULL) {
-			text_add(a.text, sizeof(a.text), "%s: no flr", rel);
+			mon_text_add(a.text, sizeof(a.text), "%s: no flr", rel);
 			goto out;
 		}
 		if (hand_write(s, a.text, rel, word) != 0)
@@ -199,20 +171,20 @@ take_child(const struct mon_scrub *s, int ch)
 			goto out;
 		gpu_driver(s->sysroot, s->job.fn[i], drv, sizeof(drv));
 		if (strcmp(drv, "vfio-pci") != 0) {
-			text_add(a.text, sizeof(a.text), "%s: on '%s', not "
+			mon_text_add(a.text, sizeof(a.text), "%s: on '%s', not "
 			    "vfio-pci", s->job.fn[i], drv);
 			goto out;
 		}
 	}
 	(void)snprintf(rel, sizeof(rel), "%s/vfio/vfio", s->dev);
 	if ((fds[0] = open(rel, O_RDWR | O_CLOEXEC | O_NOCTTY)) == -1) {
-		text_add(a.text, sizeof(a.text), "%s: %s", rel,
+		mon_text_add(a.text, sizeof(a.text), "%s: %s", rel,
 		    strerror(errno));
 		goto out;
 	}
 	(void)snprintf(rel, sizeof(rel), "%s/vfio/%d", s->dev, s->job.group);
 	if ((fds[1] = open(rel, O_RDWR | O_CLOEXEC | O_NOCTTY)) == -1) {
-		text_add(a.text, sizeof(a.text), "%s: %s", rel,
+		mon_text_add(a.text, sizeof(a.text), "%s: %s", rel,
 		    strerror(errno));
 		goto out;
 	}
@@ -248,7 +220,8 @@ hold_reset(const struct mon_scrub *s, char *text)
 	if (s->job.flr && (!s->job.alone || s->job.bridge[0] == '\0'))
 		return (rc);
 	if (s->job.bridge[0] == '\0') {
-		text_add(text, MON_SCRUB_TEXT, "no reset: no FLR, no bridge");
+		mon_text_add(text, MON_SCRUB_TEXT,
+		    "no reset: no FLR, no bridge");
 		return (-1);
 	}
 	(void)snprintf(rel, sizeof(rel), "bus/pci/devices/%s/reset_subordinate",
@@ -287,7 +260,7 @@ hold_errs(const struct mon_scrub *s, char *text, const char *addr)
 	if (snprintf(path, sizeof(path), "%s/bus/pci/devices/%s/config",
 	    s->sysroot, addr) >= (int)sizeof(path) ||
 	    (fd = open(path, O_RDWR | O_CLOEXEC | O_NOCTTY)) == -1) {
-		text_add(text, MON_SCRUB_TEXT, "%s: errors not read", addr);
+		mon_text_add(text, MON_SCRUB_TEXT, "%s: errors not read", addr);
 		return;
 	}
 	p = 0;
@@ -298,7 +271,7 @@ hold_errs(const struct mon_scrub *s, char *text, const char *addr)
 			if (cfg[p] == 0x10)
 				break;
 	if (p < 0x40 || p > 0xff - 0x0b || cfg[p] != 0x10) {
-		text_add(text, MON_SCRUB_TEXT, "%s: no PCI Express "
+		mon_text_add(text, MON_SCRUB_TEXT, "%s: no PCI Express "
 		    "capability", addr);
 		(void)close(fd);
 		return;
@@ -307,9 +280,9 @@ hold_errs(const struct mon_scrub *s, char *text, const char *addr)
 	b[0] = (uint8_t)e;
 	b[1] = 0;
 	if (e == 0)
-		text_add(text, MON_SCRUB_TEXT, "%s errors 0", addr);
+		mon_text_add(text, MON_SCRUB_TEXT, "%s errors 0", addr);
 	else
-		text_add(text, MON_SCRUB_TEXT, "%s errors %#x %s", addr, e,
+		mon_text_add(text, MON_SCRUB_TEXT, "%s errors %#x %s", addr, e,
 		    pwrite(fd, b, sizeof(b), p + 0x0a) == (ssize_t)sizeof(b) ?
 		    "cleared" : "NOT cleared");
 	(void)close(fd);
@@ -350,7 +323,7 @@ hold_fns(const struct mon_scrub *s, char *text)
 			(void)hand_write(s, text, rel, s->job.fn[i]);
 		}
 		if (!hand_held(s, s->job.fn[i])) {
-			text_add(text, MON_SCRUB_TEXT, "%s: not held",
+			mon_text_add(text, MON_SCRUB_TEXT, "%s: not held",
 			    s->job.fn[i]);
 			bad++;
 		}
@@ -376,7 +349,7 @@ hold_child(const struct mon_scrub *s, int ch)
 	fd = s->ops->open != NULL ? s->ops->open(rel, O_RDWR | O_CLOEXEC) :
 	    open(rel, O_RDWR | O_CLOEXEC | O_NOCTTY);
 	if (fd == -1 && errno == EBUSY) {
-		text_add(a.text, sizeof(a.text), "%s: busy: a descriptor "
+		mon_text_add(a.text, sizeof(a.text), "%s: busy: a descriptor "
 		    "lives", rel);
 		a.code |= HAND_BUSY;
 		(void)net_rec_send(ch, &a, sizeof(a), -1);
@@ -389,7 +362,7 @@ hold_child(const struct mon_scrub *s, int ch)
 	hold_errs(s, a.text, s->job.fn[0]);
 	hold_errs(s, a.text, s->job.root);
 	if (hold_fns(s, a.text) != 0) {
-		text_add(a.text, sizeof(a.text), "again");
+		mon_text_add(a.text, sizeof(a.text), "again");
 		if (hold_reset(s, a.text) != 0)
 			a.code |= HAND_RESET;
 		if (hold_fns(s, a.text) != 0)
@@ -619,6 +592,16 @@ hand_alert(struct mon_scrub *s, uint32_t code)
 		s->ops->alert(code, s->g);
 }
 
+/* The card fails check GPU_GATE_HELD, for the boot: it stays held. */
+static void
+gate_held(struct gpu_one *o)
+{
+	o->boot_fails |= 1U << GPU_GATE_HELD;
+	o->fails |= 1U << GPU_GATE_HELD;
+	if (o->first == 0 || o->first > GPU_GATE_HELD)
+		o->first = GPU_GATE_HELD;
+}
+
 /*
  * The cycle's end with a reason the hand-off found (s->held), after the
  * hold: held for the boot, its alert once; "left on vfio-pci" first.
@@ -632,10 +615,7 @@ held_end(struct mon_scrub *s)
 	o->hand = GPU_HAND_HELD;
 	if (s->left) {
 		o->hand_why = GPU_HELD_LEFT;
-		o->boot_fails |= 1U << GPU_GATE_HELD;
-		o->fails |= 1U << GPU_GATE_HELD;
-		if (o->first == 0 || o->first > GPU_GATE_HELD)
-			o->first = GPU_GATE_HELD;
+		gate_held(o);
 		hand_alert(s, ALERT_GPU_LEFT);
 	} else {
 		o->hand_why = (uint8_t)s->held;
@@ -682,13 +662,8 @@ hold_done(struct mon_scrub *s)
 
 	/* A descriptor lives: no reset ran, the card stays on vfio-pci. */
 	if (s->busy) {
-		o->boot_fails |= 1U << GPU_GATE_HELD;
-		o->fails |= 1U << GPU_GATE_HELD;
-		if (o->first == 0 || o->first > GPU_GATE_HELD)
-			o->first = GPU_GATE_HELD;
-		s->held = GPU_HELD_FD_LIVES;
-		s->held_check = 0;
-		s->held_alert = ALERT_GPU_FD_LIVES;
+		gate_held(o);
+		held_for(s, GPU_HELD_FD_LIVES, 0, ALERT_GPU_FD_LIVES);
 		held_end(s);
 		return;
 	}
@@ -733,6 +708,16 @@ run_reset(struct mon_scrub *s, const struct mon_scrub_job *job,
 	o->hand = GPU_HAND_TAKING;
 }
 
+/* The job of GPU o's first function alone, when its card gives none. */
+static void
+job_alone(const struct gpu_box *box, const struct gpu_one *o,
+    struct mon_scrub_job *job)
+{
+	memset(job, 0, sizeof(*job));
+	(void)strlcpy(job->fn[0], box->fn[o->fi].addr, sizeof(job->fn[0]));
+	job->group = box->fn[o->fi].group;
+}
+
 /*
  * The hold after a guest's end (doc/design-gpu-handoff.md, "When the VMM
  * ends"): no take, no probe; the hold child, then held for the boot,
@@ -744,12 +729,8 @@ hold_after(struct mon_scrub *s, struct gpu_box *box, size_t g)
 	struct mon_scrub_job	 job;
 	struct gpu_one		*o = &box->g[g];
 
-	if (mon_scrub_job_of(box, g, &job) != 0) {
-		memset(&job, 0, sizeof(job));
-		(void)strlcpy(job.fn[0], box->fn[o->fi].addr,
-		    sizeof(job.fn[0]));
-		job.group = box->fn[o->fi].group;
-	}
+	if (mon_scrub_job_of(box, g, &job) != 0)
+		job_alone(box, o, &job);
 	run_reset(s, &job, o, g);
 	s->after = 1;
 	s->held = o->hand_why;
@@ -833,12 +814,19 @@ wedged(struct mon_scrub *s)
 	vfio_close(s);
 	o->hand = GPU_HAND_HELD;
 	o->hand_why = GPU_HELD_WEDGED;
-	o->boot_fails |= 1U << GPU_GATE_HELD;
-	o->fails |= 1U << GPU_GATE_HELD;
-	if (o->first == 0 || o->first > GPU_GATE_HELD)
-		o->first = GPU_GATE_HELD;
+	gate_held(o);
 	hand_alert(s, ALERT_GPU_WEDGED);
 	s->phase = MON_SCRUB_IDLE;
+}
+
+/* The child's answer not in by ms: killed, its channel closed, said. */
+static void
+no_answer(struct mon_scrub *s, const char *what, int ms)
+{
+	hand_kill(s, s->child);
+	(void)close(s->ch);
+	s->ch = -1;
+	say(s, "the %s child gave no answer in %d ms; killed", what, ms);
 }
 
 /* The GPU's subsystem ids, for its record's identity. */
@@ -1004,8 +992,8 @@ mon_scrub_step(struct mon_scrub *s, int ch)
 	case MON_SCRUB_TAKE:
 		if (ch && s->ch >= 0) {
 			if (hand_recv(s, &a, fds, 2) == 0 && a.code == 0) {
-				text_add(s->text, sizeof(s->text), "take: %s",
-				    a.text);
+				mon_text_add(s->text, sizeof(s->text),
+				    "take: %s", a.text);
 				say(s, "taken: %s", a.text);
 				s->vfio[0] = fds[0];
 				s->vfio[1] = fds[1];
@@ -1016,19 +1004,17 @@ mon_scrub_step(struct mon_scrub *s, int ch)
 					reap_wait(s, MON_SCRUB_TAKEN_REAP, now);
 				break;
 			}
-			text_add(s->text, sizeof(s->text), "take: %s", a.text);
+			mon_text_add(s->text, sizeof(s->text),
+			    "take: %s", a.text);
 			say(s, "not taken: %s", a.text);
 			held_for(s, GPU_HELD_HANDOFF, 0,
 			    ALERT_GPU_HANDOFF_FAILED);
 		} else if (now >= s->by) {
-			hand_kill(s, s->child);
-			(void)close(s->ch);
-			s->ch = -1;
+			no_answer(s, "take", HAND_MS);
 			held_for(s, GPU_HELD_HANDOFF, 0,
 			    ALERT_GPU_HANDOFF_FAILED);
-			text_add(s->text, sizeof(s->text), "take: no answer");
-			say(s, "the take child gave no answer in %d ms; killed",
-			    HAND_MS);
+			mon_text_add(s->text, sizeof(s->text),
+			    "take: no answer");
 		} else
 			break;
 		/* Not taken: the hold, once the take child is gone. */
@@ -1046,14 +1032,10 @@ mon_scrub_step(struct mon_scrub *s, int ch)
 				reap_wait(s, MON_SCRUB_PROBE_REAP, now);
 		} else if (now >= s->by) {
 			/* Its descriptors closed, then its reap, the hold. */
-			hand_kill(s, s->child);
-			(void)close(s->ch);
-			s->ch = -1;
+			no_answer(s, "probe", HAND_MS);
 			vfio_close(s);
 			held_for(s, GPU_HELD_HANDOFF, 0,
 			    ALERT_GPU_HANDOFF_FAILED);
-			say(s, "the probe child gave no answer in %d ms; "
-			    "killed", HAND_MS);
 			if (s->child == -1)
 				hold_start(s);
 			else
@@ -1074,18 +1056,16 @@ mon_scrub_step(struct mon_scrub *s, int ch)
 				s->reset_bad = 1;
 			if (a.code & HAND_BUSY)
 				s->busy = 1;
-			text_add(s->text, sizeof(s->text), "hold: %s", a.text);
+			mon_text_add(s->text, sizeof(s->text),
+			    "hold: %s", a.text);
 			say(s, "held again: %s", a.text);
 		} else if (now >= s->by) {
-			hand_kill(s, s->child);
-			(void)close(s->ch);
-			s->ch = -1;
+			no_answer(s, "hold", HAND_HOLD_MS);
 			/* The reset not known to have run; the read-back says
 			 * whether the card is held. */
 			s->reset_bad = 1;
-			text_add(s->text, sizeof(s->text), "hold: no answer");
-			say(s, "the hold child gave no answer in %d ms; killed",
-			    HAND_HOLD_MS);
+			mon_text_add(s->text, sizeof(s->text),
+			    "hold: no answer");
 		} else
 			break;
 		if (s->child == -1)
@@ -1122,12 +1102,8 @@ mon_scrub_tick(struct mon_scrub *s, struct gpu_box *box, int ch)
 		/* The gate and the topology again, before every take. */
 		gpu_gate(s->sysroot, box, (size_t)g, GPU_EXPECT_STUB);
 		if (o->fails != 0) {
-			memset(&job, 0, sizeof(job));
-			(void)strlcpy(job.fn[0], box->fn[o->fi].addr,
-			    sizeof(job.fn[0]));
-			s->job = job;
-			s->o = o;
-			s->g = (size_t)g;
+			job_alone(box, o, &job);
+			run_reset(s, &job, o, (size_t)g);
 			o->hand = GPU_HAND_HELD;
 			o->hand_why = o->why7 == GPU_WHY7_TOPOLOGY ?
 			    GPU_HELD_TOPOLOGY : GPU_HELD_GATE;
@@ -1141,9 +1117,7 @@ mon_scrub_tick(struct mon_scrub *s, struct gpu_box *box, int ch)
 			return (mon_scrub_step(s, ch));
 		}
 		if (mon_scrub_job_of(box, (size_t)g, &job) != 0) {
-			memset(&job, 0, sizeof(job));
-			(void)strlcpy(job.fn[0], box->fn[o->fi].addr,
-			    sizeof(job.fn[0]));
+			job_alone(box, o, &job);
 			run_reset(s, &job, o, (size_t)g);
 			say(s, "its card has no group, or past %d functions",
 			    MON_SCRUB_FNS);

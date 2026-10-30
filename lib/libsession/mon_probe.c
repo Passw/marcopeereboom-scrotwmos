@@ -18,6 +18,7 @@
 
 #include "lib/libsession/mon_probe.h"
 #include "lib/libsession/gpu.h"
+#include "lib/libsession/session.h"	/* session_now_ms */
 #include "lib/libsession/sysfs.h"
 #include "lib/libdigest/sha256.h"
 
@@ -51,32 +52,40 @@ real_ioctl(int fd, unsigned long req, void *arg)
 	return (ioctl(fd, req, arg));
 }
 
-static uint64_t
-mono_ms(void)
+void
+mon_text_addv(char *text, size_t len, const char *fmt, va_list ap)
 {
-	struct timespec	ts;
+	size_t	n = strlen(text);
 
-	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
+	if (n != 0 && n + 2 < len) {
+		(void)strlcpy(text + n, "; ", len - n);
+		n += 2;
+	}
+	if (n < len)
+		(void)vsnprintf(text + n, len - n, fmt, ap);
+}
+
+void
+mon_text_add(char *text, size_t len, const char *fmt, ...)
+{
+	va_list	ap;
+
+	va_start(ap, fmt);
+	mon_text_addv(text, len, fmt, ap);
+	va_end(ap);
 }
 
 static void	note(struct mon_probe_ans *, const char *, ...)
 		    __attribute__((__format__(__printf__, 2, 3)));
 
-/* fmt appended to the answer's text, "; " between, cut at its end. */
+/* fmt appended to the answer's text. */
 static void
 note(struct mon_probe_ans *a, const char *fmt, ...)
 {
 	va_list	ap;
-	size_t	n = strlen(a->text);
 
-	if (n != 0 && n + 2 < sizeof(a->text)) {
-		(void)strlcpy(a->text + n, "; ", sizeof(a->text) - n);
-		n += 2;
-	}
 	va_start(ap, fmt);
-	if (n < sizeof(a->text))
-		(void)vsnprintf(a->text + n, sizeof(a->text) - n, fmt, ap);
+	mon_text_addv(a->text, sizeof(a->text), fmt, ap);
 	va_end(ap);
 }
 
@@ -298,7 +307,7 @@ mon_probe_run(const char *sysroot, const char (*fn)[MON_PROBE_ADDR],
 	a->code = MON_PROBE_FAIL;
 	if (nfn == 0 || nfn > MON_PROBE_FNS)
 		return;
-	t0 = mono_ms();
+	t0 = session_now_ms();
 	/* 3: the members. */
 	if (!members_ok(sysroot, fn, nfn, group, a))
 		a->refused |= 1U << GPU_GATE_GROUP;
@@ -331,7 +340,8 @@ mon_probe_run(const char *sysroot, const char (*fn)[MON_PROBE_ADDR],
 		a->refused |= 1U << GPU_GATE_IRQ;
 	} else
 		a->proven |= 1U << GPU_GATE_IRQ;
-	note(a, "attached in %llu ms", (unsigned long long)(mono_ms() - t0));
+	note(a, "attached in %llu ms",
+	    (unsigned long long)(session_now_ms() - t0));
 	/* 5: each function's device; with FLR, its reset flag. */
 	for (i = 0; i < nfn; i++) {
 		if ((dev[nd] = ops.ioctl(grp, VFIO_GROUP_GET_DEVICE_FD,
@@ -367,7 +377,8 @@ mon_probe_run(const char *sysroot, const char (*fn)[MON_PROBE_ADDR],
 	/* 8 and 9: the ROM. */
 	rom_read(sysroot, &ops, dev[0], fn[0], a);
 	a->code = MON_PROBE_DONE;
-	note(a, "probed in %llu ms", (unsigned long long)(mono_ms() - t0));
+	note(a, "probed in %llu ms",
+	    (unsigned long long)(session_now_ms() - t0));
 out:
 	/* 10: the detach; the devices' close resets each function. */
 	for (i = 0; i < nd; i++)

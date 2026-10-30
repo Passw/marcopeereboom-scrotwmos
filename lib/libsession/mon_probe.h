@@ -31,6 +31,7 @@
 
 #include <sys/types.h>
 
+#include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -84,5 +85,13 @@ struct mon_vfio_ops {
 void	mon_probe_run(const char *sysroot, const char (*fn)[MON_PROBE_ADDR],
 	    size_t nfn, int group, int flr, int container, int grp,
 	    const struct mon_vfio_ops *ops, struct mon_probe_ans *a);
+
+/*
+ * fmt appended to text (len bytes), "; " between, cut at its end: the
+ * probe's answer, the scrub's record of its writes.
+ */
+void	mon_text_add(char *text, size_t len, const char *fmt, ...)
+	    __attribute__((__format__(__printf__, 3, 4)));
+void	mon_text_addv(char *text, size_t len, const char *fmt, va_list ap);
 
 #endif /* _SESSION_MON_PROBE_H_ */
