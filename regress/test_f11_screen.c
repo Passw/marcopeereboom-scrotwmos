@@ -34,6 +34,8 @@
  *   list     the position at the header's end, the list scrolled to the
  *            cursor, Home and End
  *   pass     the password box: one * a character, Backspace, Enter makes
+ *   session  line 1 names the focused workspace's session; a workspace
+ *            with none says so, and nothing else is drawn
  */
 
 #include "bin/swm-wl/wl_f11.h"
@@ -77,13 +79,14 @@ line(int idx, char *raw, size_t len)
 	f11_line(&f, NOW, idx, raw, len);
 }
 
-/* The world: on, n points an hour apart, a USB place or none, disks. */
+/* Session marco: on, n points an hour apart, a USB place or none, disks. */
 static void
 world(bool on, uint32_t n, bool place, uint32_t ndisks)
 {
 	uint32_t	i;
 
 	memset(&f, 0, sizeof(f));
+	(void)snprintf(f.session, sizeof(f.session), "marco");
 	f.ok = true;
 	f.st.home = 1;
 	f.st.on = on;
@@ -192,7 +195,7 @@ main(void)
 	/* So the clock's words are the same on every box. */
 	(void)setenv("TZ", "UTC", 1);
 	tzset();
-	tally_plan(9);
+	tally_plan(10);
 
 	/* width, words, rows: every state drawn. */
 	why[0] = '\0';
@@ -360,5 +363,21 @@ main(void)
 	f11_sampled(&f);
 	tally_check(f.level == F11_TOP && !keys_say("p make"), "made: once "
 	    "the place is there, F11 is back on the points and p is gone");
+
+	/* session: line 1 names it; none, said, and nothing else. */
+	world(true, 3, true, 0);
+	line(1, raw, sizeof(raw));
+	ok = strcmp(raw, "Session marco") == 0;
+	f.session[0] = '\0';
+	line(1, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "Session -") == 0;
+	line(3, raw, sizeof(raw));
+	ok = ok && strstr(raw, "No session on this workspace") != NULL;
+	line(4, raw, sizeof(raw));
+	ok = ok && raw[0] == '\0';
+	line(5, raw, sizeof(raw));
+	ok = ok && raw[0] == '\0';
+	tally_check(ok, "session: line 1 names the session; a workspace with "
+	    "none says so, and nothing else is drawn");
 	return (tally_done());
 }

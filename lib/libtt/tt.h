@@ -39,6 +39,11 @@ struct tt_host {
 	uint64_t		(*now_ms)(void *);
 	int			(*clock_synced)(void *);
 	int			(*quitting)(void *);
+	/*
+	 * The store, its sessions' directories in its tt/: opened, an fd
+	 * the caller closes, or -1 (not mounted).  libtt names no path.
+	 */
+	int			(*store_open)(void *);
 	/* The store's one time: 0 and *t once taken; the stamp put back. */
 	int			(*store_one)(void *, time_t *t);
 	void			(*store_put)(void *);
@@ -118,9 +123,12 @@ void		 tt_uevent(struct tt *, const char *buf, size_t len);
 void		 tt_unlock(struct tt *, const char *pass);
 void		 tt_stop(struct tt *);
 
-void		 tt_place_status(struct tt *, struct helper_disk_place *);
-void		 tt_status(struct tt *, struct helper_tm_status *);
-int		 tt_set(struct tt *, uint32_t mode, uint32_t count, uint64_t dev,
-		    char *pass, const char **why);
+/* The clients' requests, each for one session's home. */
+void		 tt_place_status(struct tt *, const char *session,
+		    struct helper_disk_place *);
+void		 tt_status(struct tt *, const char *session,
+		    struct helper_tm_status *);
+int		 tt_set(struct tt *, const char *session, uint32_t mode,
+		    uint32_t count, uint64_t dev, char *pass, const char **why);
 
 #endif /* LIBTT_TT_H */

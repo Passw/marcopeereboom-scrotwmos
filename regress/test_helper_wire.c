@@ -1278,9 +1278,10 @@ test_net_status(void)
 
 /*
  * DISK_STATUS against a fake monitor: the request is the bare command,
- * and a good reply arrives whole; a hostile one's names with no NUL are
- * cut; an n or an nimg past its bound, a kind of 0 or past its last, or
- * the counts apart, is refused, all zeroed.
+ * and a good reply arrives whole, each session's place with it; a
+ * hostile one's names and hours with no NUL are cut; an n or an nimg
+ * past its bound, a kind of 0 or past its last, the counts apart, or a
+ * place's state past its last, is refused, all zeroed.
  */
 static void
 test_disk_status(void)
@@ -1291,7 +1292,7 @@ test_disk_status(void)
 	pid_t					pid;
 	int					sv[2], i, status, rv;
 
-	for (i = 0; i < 7; i++) {
+	for (i = 0; i < 8; i++) {
 		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
 			ASSERT(0, "socketpair");
 		if ((pid = fork()) == 0) {
@@ -1318,6 +1319,9 @@ test_disk_status(void)
 			sent.s[1].kind = HELPER_DISK_VM;
 			sent.s[1].nimg = 1;
 			sent.s[1].img[0].dev = 0xfd02;
+			sent.s[0].place.state = HELPER_PLACE_ABSENT;
+			memset(sent.s[0].place.last, '9',
+			    sizeof(sent.s[0].place.last));
 			switch (i) {
 			case 1:
 				memset(sent.s[1].name, 'x', SESSION_NAME_MAX);
@@ -1337,6 +1341,9 @@ test_disk_status(void)
 				break;
 			case 6:
 				sent.nimg = 4;
+				break;
+			case 7:
+				sent.s[1].place.state = HELPER_PLACE_ABSENT + 1;
 				break;
 			default:
 				break;
@@ -1363,8 +1370,13 @@ test_disk_status(void)
 			    s.s[0].img[1].dev == 0xfd01 &&
 			    s.s[0].img[0].bytes == 5ULL << 30 &&
 			    s.s[0].img[1].bytes == HELPER_DISK_UNREAD &&
-			    s.s[1].kind == HELPER_DISK_VM,
-			    "the reply arrives whole");
+			    s.s[1].kind == HELPER_DISK_VM &&
+			    s.s[0].place.state == HELPER_PLACE_ABSENT &&
+			    strlen(s.s[0].place.last) ==
+			    sizeof(s.s[0].place.last) - 1 &&
+			    s.s[1].place.state == HELPER_PLACE_NONE,
+			    "the reply arrives whole, each session's place, "
+			    "its hour cut");
 			ASSERT_STR(s.s[1].name, "vm1", "a session's name");
 		} else if (i == 1) {
 			ASSERT(rv == 0, "a reply with a long name is taken");
@@ -1382,20 +1394,38 @@ test_disk_status(void)
 	PASS("test_disk_status");
 }
 
+/* A request's session field: name, then zeros to its end. */
+static int
+tm_named(const char f[SESSION_NAME_MAX], const char *name)
+{
+	size_t	i, n = strlen(name);
+
+	if (memcmp(f, name, n) != 0)
+		return (0);
+	for (i = n; i < SESSION_NAME_MAX; i++)
+		if (f[i] != '\0')
+			return (0);
+	return (1);
+}
+
 /*
- * TM_STATUS against a fake monitor: the bare command, a good reply
- * whole; a count of readings or points past its bound, a source or a
- * place state out of range: refused, zeroed.  TM_SET: the body sent as
- * given, its zeros zero; done, or refused with the monitor's reason.
+ * TM_STATUS against a fake monitor: the command and the session asked
+ * for, its zeros zero; a good reply whole; a count of readings or points
+ * past its bound, a source or a place state out of range: refused,
+ * zeroed.  TM_SET: the body sent as given, its session and zeros; done,
+ * or refused with the monitor's reason.  A session's name past the
+ * field: refused, nothing sent.
  */
 static void
 test_tm(void)
 {
 	static struct helper_tm_status	s, sent;
 	struct helper_tm_set		b;
+	struct helper_tm_ask		ask;
 	struct helper_resp		resp;
 	struct helper_cmd		cmd;
 	char				err[HELPER_ERR_MAX + 1];
+	char				lng[SESSION_NAME_MAX + 1];
 	static const char		why[] = "busy: a point or a copy is "
 					    "running; try again in a minute";
 	pid_t				pid;
@@ -1409,7 +1439,9 @@ test_tm(void)
 			if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
 			    cmd.magic != HELPER_MAGIC_REQ ||
 			    cmd.version != HELPER_VERSION ||
-			    cmd.op != HELPER_OP_TM_STATUS)
+			    cmd.op != HELPER_OP_TM_STATUS ||
+			    fake_readn(sv[1], &ask, sizeof(ask)) != 0 ||
+			    !tm_named(ask.session, "marco"))
 				_exit(1);
 			memset(&resp, 0, sizeof(resp));
 			resp.magic = HELPER_MAGIC_RESP;
@@ -1458,7 +1490,7 @@ test_tm(void)
 		}
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
-		rv = privsep_tm_status(&s);
+		rv = privsep_tm_status("marco", &s);
 		privsep_monitor_fd = -1;
 		(void)close(sv[0]);
 		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
@@ -1486,6 +1518,7 @@ test_tm(void)
 			if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
 			    cmd.op != HELPER_OP_TM_SET ||
 			    fake_readn(sv[1], &b, sizeof(b)) != 0 ||
+			    !tm_named(b.session, "marco") ||
 			    b.mode != HELPER_TM_DELETE || b.count != 31 ||
 			    b.zero != 0 || b.dev != 0 || b.passlen != 0)
 				_exit(1);
@@ -1502,7 +1535,8 @@ test_tm(void)
 		}
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
-		rv = privsep_tm_set(HELPER_TM_DELETE, 31, err, sizeof(err));
+		rv = privsep_tm_set("marco", HELPER_TM_DELETE, 31, err,
+		    sizeof(err));
 		privsep_monitor_fd = -1;
 		(void)close(sv[0]);
 		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
@@ -1526,6 +1560,7 @@ test_tm(void)
 		if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
 		    cmd.op != HELPER_OP_TM_SET ||
 		    fake_readn(sv[1], &b, sizeof(b)) != 0 ||
+		    !tm_named(b.session, "marco") ||
 		    b.mode != HELPER_TM_PLACE || b.count != 0 ||
 		    b.dev != 0x810 || b.passlen != 6 ||
 		    memcmp(b.pass, "hunter", 6) != 0 || b.zero != 0)
@@ -1542,18 +1577,34 @@ test_tm(void)
 	}
 	(void)close(sv[1]);
 	privsep_monitor_fd = sv[0];
-	rv = privsep_tm_place(0x810, "hunter", err, sizeof(err));
+	rv = privsep_tm_place("marco", 0x810, "hunter", err, sizeof(err));
 	privsep_monitor_fd = -1;
 	(void)close(sv[0]);
 	while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
 		;
 	ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0 && rv == 0,
 	    "TM_SET PLACE: the disk and the password, zeros after it");
-	ASSERT(privsep_tm_place(0x810, "", err, sizeof(err)) == -1,
+	ASSERT(privsep_tm_place("marco", 0x810, "", err, sizeof(err)) == -1,
 	    "TM_SET PLACE: no password, not sent");
+	/* A session's name past the field: refused, nothing sent. */
+	memset(lng, 'a', sizeof(lng) - 1);
+	lng[sizeof(lng) - 1] = '\0';
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		ASSERT(0, "socketpair");
+	privsep_monitor_fd = sv[0];
+	rv = privsep_tm_status(lng, &s);
+	ASSERT(rv == -1 && privsep_tm_set(lng, HELPER_TM_ON, 0, err,
+	    sizeof(err)) == -1 && privsep_tm_place(lng, 0x810, "hunter", err,
+	    sizeof(err)) == -1 && recv(sv[1], &cmd, sizeof(cmd),
+	    MSG_DONTWAIT) <= 0, "TM_*: a session's name too long, not sent");
+	ASSERT_STR(err, "the session's name is too long",
+	    "TM_SET: the long name's refusal said");
+	(void)close(sv[0]);
+	(void)close(sv[1]);
 	privsep_monitor_fd = -1;
-	ASSERT(privsep_tm_status(&s) == -1 && privsep_tm_set(HELPER_TM_ON,
-	    0, err, sizeof(err)) == -1, "no monitor: -1 and nothing");
+	ASSERT(privsep_tm_status("marco", &s) == -1 && privsep_tm_set("marco",
+	    HELPER_TM_ON, 0, err, sizeof(err)) == -1,
+	    "no monitor: -1 and nothing");
 	PASS("test_tm");
 }
 
@@ -1617,7 +1668,8 @@ test_tm_set_refused(void)
 		}
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
-		rv = privsep_tm_set(HELPER_TM_OFF, 0, err, sizeof(err));
+		rv = privsep_tm_set("marco", HELPER_TM_OFF, 0, err,
+		    sizeof(err));
 		privsep_monitor_fd = -1;
 		(void)close(sv[0]);
 		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
@@ -1633,7 +1685,7 @@ test_tm_set_refused(void)
 	memset(pass, 'p', sizeof(pass) - 1);
 	pass[sizeof(pass) - 1] = '\0';
 	privsep_monitor_fd = sv[0];
-	rv = privsep_tm_place(0x810, pass, err, sizeof(err));
+	rv = privsep_tm_place("marco", 0x810, pass, err, sizeof(err));
 	privsep_monitor_fd = -1;
 	(void)close(sv[0]);
 	n = recv(sv[1], &cmd, sizeof(cmd), MSG_DONTWAIT);

@@ -831,6 +831,14 @@ tth_quitting(void *arg)
 	return (monitor_quit);
 }
 
+/* The image store on swmdata, opened: libtt's every session's tt/. */
+static int
+tth_store_open(void *arg)
+{
+	return (open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC));
+}
+
 static int
 tth_store_one(void *arg, time_t *t)
 {
@@ -1074,6 +1082,7 @@ static const struct tt_host	monitor_tt_host = {
 	.now_ms = tth_now_ms,
 	.clock_synced = tth_clock_synced,
 	.quitting = tth_quitting,
+	.store_open = tth_store_open,
 	.store_one = tth_store_one,
 	.store_put = tth_store_put,
 	.keys_ready = tth_keys_ready,
@@ -3202,22 +3211,46 @@ handle_gpu_status(int ctl_fd)
 }
 
 /*
- * TM_STATUS (doc/design-timemachine.md, "F11"): libtt's status.  No
- * body.
+ * A request's session field (helper.h, TM_STATUS): NUL-terminated, every
+ * byte after it zero, a name session_name_valid takes.
+ */
+static int
+tm_session_ok(const char s[SESSION_NAME_MAX])
+{
+	const char	*e;
+
+	if ((e = memchr(s, '\0', SESSION_NAME_MAX)) == NULL)
+		return (0);
+	while (++e < s + SESSION_NAME_MAX)
+		if (*e != '\0')
+			return (0);
+	return (session_name_valid(s));
+}
+
+/*
+ * TM_STATUS (doc/design-timemachine.md, "F11"): the session asked for,
+ * checked, and libtt's status of its home.
  */
 static int
 handle_tm_status(int ctl_fd)
 {
 	static struct helper_tm_status	 out;
+	struct helper_tm_ask		 ask;
 
-	tt_status(monitor_tt, &out);
+	if (readn(ctl_fd, &ask, sizeof(ask)) != 0)
+		return (-1);	/* the stream is dead */
+	if (!tm_session_ok(ask.session)) {
+		send_error(ctl_fd, "a request F11 does not make");
+		return (0);
+	}
+	tt_status(monitor_tt, ask.session, &out);
 	return (send_record(ctl_fd, &out, sizeof(out)));
 }
 
 /*
- * TM_SET: the body checked whole (every field the mode does not use zero,
- * a password's bytes past its length zero, none NUL within it), then
- * libtt's (tt_set).
+ * TM_SET: the body checked whole (its session as TM_STATUS's, every
+ * field the mode does not use zero, a password's bytes past its length
+ * zero, none NUL within it), then libtt's (tt_set).
  */
 static int
 handle_tm_set(int ctl_fd)
@@ -3234,7 +3267,8 @@ handle_tm_set(int ctl_fd)
 	for (i = b.mode == HELPER_TM_PLACE && b.passlen < sizeof(b.pass) ?
 	    b.passlen : 0; i < sizeof(b.pass); i++)
 		zeros = zeros && b.pass[i] == '\0';
-	if (b.mode < HELPER_TM_ON || b.mode > HELPER_TM_PLACE ||
+	if (!tm_session_ok(b.session) ||
+	    b.mode < HELPER_TM_ON || b.mode > HELPER_TM_PLACE ||
 	    b.zero != 0 || !zeros ||
 	    (b.mode != HELPER_TM_DELETE && b.count != 0) ||
 	    (b.mode != HELPER_TM_PLACE && (b.dev != 0 || b.passlen != 0)) ||
@@ -3243,7 +3277,8 @@ handle_tm_set(int ctl_fd)
 		why = "a request F11 does not make";
 		warnx("monitor: points: F11 refused: %s", why);
 	} else
-		(void)tt_set(monitor_tt, b.mode, b.count, b.dev, b.pass, &why);
+		(void)tt_set(monitor_tt, b.session, b.mode, b.count, b.dev,
+		    b.pass, &why);
 	explicit_bzero(b.pass, sizeof(b.pass));	/* held the password */
 	if (why != NULL) {
 		send_error(ctl_fd, why);
@@ -3329,8 +3364,8 @@ handle_disk_status(int ctl_fd)
 				    &s->img[s->nimg++]);
 		}
 		out.nimg += s->nimg;
+		tt_place_status(monitor_tt, s->name, &s->place);
 	}
-	tt_place_status(monitor_tt, &out.place);
 	return (send_record(ctl_fd, &out, sizeof(out)));
 }
 

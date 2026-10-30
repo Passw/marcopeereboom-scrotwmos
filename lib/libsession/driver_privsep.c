@@ -561,10 +561,12 @@ privsep_disk_status(struct helper_disk_status *s)
 	for (i = 0; i < s->n; i++) {
 		if (s->s[i].kind < HELPER_DISK_DAEMON ||
 		    s->s[i].kind > HELPER_DISK_CONTAINER ||
-		    s->s[i].nimg > HELPER_DISK_IMAGES)
+		    s->s[i].nimg > HELPER_DISK_IMAGES ||
+		    s->s[i].place.state > HELPER_PLACE_ABSENT)
 			goto bad;
 		nimg += s->s[i].nimg;
 		s->s[i].name[SESSION_NAME_MAX - 1] = '\0';
+		s->s[i].place.last[sizeof(s->s[i].place.last) - 1] = '\0';
 	}
 	if (nimg != s->nimg)
 		goto bad;
@@ -674,19 +676,32 @@ privsep_sleep(char *err, size_t errlen)
 	    errlen) == 0 ? 0 : -1);
 }
 
+/* session into a request's field, zero past it; -1 when it does not fit. */
+static int
+tm_session(char out[SESSION_NAME_MAX], const char *session)
+{
+	memset(out, 0, SESSION_NAME_MAX);
+	return (strlcpy(out, session, SESSION_NAME_MAX) < SESSION_NAME_MAX ?
+	    0 : -1);
+}
+
 /*
- * F11's state: TM_STATUS, into *s.  0, or -1 with *s zeroed (no monitor,
- * a broken reply, a count past its bound, a place state out of range).
+ * F11's state of session's home: TM_STATUS, into *s.  0, or -1 with *s
+ * zeroed (no monitor, a name too long, a broken reply, a count past its
+ * bound, a place state out of range).
  */
 int
-privsep_tm_status(struct helper_tm_status *s)
+privsep_tm_status(const char *session, struct helper_tm_status *s)
 {
-	uint32_t	i;
-	char		err[HELPER_ERR_MAX + 1];
+	struct helper_tm_ask	ask;
+	uint32_t		i;
+	char			err[HELPER_ERR_MAX + 1];
 
 	memset(s, 0, sizeof(*s));
-	if (privsep_call(HELPER_OP_TM_STATUS, NULL, 0, s, sizeof(*s), err,
-	    sizeof(err)) != 0) {
+	if (tm_session(ask.session, session) != 0)
+		return (-1);
+	if (privsep_call(HELPER_OP_TM_STATUS, &ask, sizeof(ask), s, sizeof(*s),
+	    err, sizeof(err)) != 0) {
 		warnx("driver-privsep: TM_STATUS: %s", err);
 		return (-1);
 	}
@@ -714,27 +729,33 @@ tm_send(const struct helper_tm_set *b, char *err, size_t errlen)
 }
 
 /*
- * TM_SET: mode a HELPER_TM_*, count DELETE's.  0 done, or -1 with the
- * monitor's reason (or why it could not be asked) in err.
+ * TM_SET for session: mode a HELPER_TM_*, count DELETE's.  0 done, or -1
+ * with the monitor's reason (or why it could not be asked) in err.
  */
 int
-privsep_tm_set(uint32_t mode, uint32_t count, char *err, size_t errlen)
+privsep_tm_set(const char *session, uint32_t mode, uint32_t count, char *err,
+    size_t errlen)
 {
 	struct helper_tm_set	b;
 
 	memset(&b, 0, sizeof(b));
+	if (tm_session(b.session, session) != 0) {
+		(void)snprintf(err, errlen, "the session's name is too long");
+		return (-1);
+	}
 	b.mode = mode;
 	b.count = count;
 	return (tm_send(&b, err, errlen));
 }
 
 /*
- * TM_SET's PLACE: the USB disk dev made the place, under the world's
- * password pass, wiped here once sent.  0 the job started (its end in
- * TM_STATUS), or -1 with the reason in err.
+ * TM_SET's PLACE: the USB disk dev made session's place, under the
+ * world's password pass, wiped here once sent.  0 the job started (its
+ * end in TM_STATUS), or -1 with the reason in err.
  */
 int
-privsep_tm_place(uint64_t dev, const char *pass, char *err, size_t errlen)
+privsep_tm_place(const char *session, uint64_t dev, const char *pass,
+    char *err, size_t errlen)
 {
 	struct helper_tm_set	b;
 	size_t			len = strlen(pass);
@@ -745,6 +766,10 @@ privsep_tm_place(uint64_t dev, const char *pass, char *err, size_t errlen)
 		return (-1);
 	}
 	memset(&b, 0, sizeof(b));
+	if (tm_session(b.session, session) != 0) {
+		(void)snprintf(err, errlen, "the session's name is too long");
+		return (-1);
+	}
 	b.mode = HELPER_TM_PLACE;
 	b.dev = dev;
 	b.passlen = (uint32_t)len;

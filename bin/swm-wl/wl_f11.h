@@ -41,6 +41,7 @@
 #define F11_PLACE	1	/* the USB disks, to make one the place */
 
 struct f11 {
+	char			 session[SESSION_NAME_MAX];	/* "" none */
 	struct helper_tm_status	 st;
 	bool			 ok;	/* st is the monitor's answer */
 	int			 level;	/* F11_TOP, F11_PLACE */
@@ -57,8 +58,8 @@ struct f11 {
 enum f11_do {
 	F11_NONE,	/* nothing: the key is not F11's now */
 	F11_DRAW,
-	F11_SET,	/* privsep_tm_set(ask, count), then f11_answer */
-	F11_MAKE	/* privsep_tm_place(dev, pass), then f11_answer */
+	F11_SET,	/* privsep_tm_set(session, ask, count), f11_answer */
+	F11_MAKE	/* privsep_tm_place(session, dev, pass), f11_answer */
 };
 
 /* Whether the keyboard may ask or do mode; on no, it may set f->msg. */

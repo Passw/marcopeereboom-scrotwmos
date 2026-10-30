@@ -1016,6 +1016,39 @@ f6_rate(char *buf, size_t len, int kib)
 }
 
 /*
+ * The focused workspace's session's name into out, "" when it has none:
+ * the session F11 and F6's place line are about.
+ */
+static void
+panel_session(char *out, size_t len)
+{
+	struct swm_session	*ss;
+
+	ss = ws_spawn_session(wscr.base.r_focus != NULL ?
+	    wscr.base.r_focus->ws : NULL);
+	(void)strlcpy(out, ss != NULL ? ss->name : "", len);
+}
+
+/* F6's last line: the focused workspace's session's backup place. */
+static void
+f6_place(char *raw, size_t len)
+{
+	char		pl[160], name[SESSION_NAME_MAX];
+	uint32_t	i;
+
+	panel_session(name, sizeof(name));
+	for (i = 0; i < f6ds.n; i++)
+		if (strcmp(f6ds.s[i].name, name) == 0) {
+			panel_place(pl, sizeof(pl), &f6ds.s[i].place,
+			    time(NULL));
+			(void)snprintf(raw, len, "  place of %s: %s", name, pl);
+			return;
+		}
+	(void)snprintf(raw, len, "  place of %s: none", name[0] != '\0' ?
+	    name : "this workspace");
+}
+
+/*
  * Line idx of F6's list into raw, one row apart: the disks from line 2,
  * the mounts from line 10, the sessions' images from line 17.
  */
@@ -1025,7 +1058,7 @@ f6_line(char *raw, size_t len, int idx)
 	const struct f6_row	*r;
 	const struct f6_mount	*m;
 	const struct f6_img	*im;
-	char			 a[32], b[32], c[32], pl[160];
+	char			 a[32], b[32], c[32];
 	int			 more;
 
 	if (idx == 0)
@@ -1082,10 +1115,7 @@ f6_line(char *raw, size_t len, int idx)
 	} else if (idx == 17 + F6_IMAGES && f6i_more > 0)
 		(void)snprintf(raw, len, "  and %d more", f6i_more);
 	else if (idx == 18 + F6_IMAGES && f6i_ok)
-	{
-		panel_place(pl, sizeof(pl), &f6ds.place, time(NULL));
-		(void)snprintf(raw, len, "  place: %s", pl);
-	}
+		f6_place(raw, len);
 }
 
 /*
@@ -3757,10 +3787,12 @@ f1_key(xkb_keysym_t sym, bool real)
 static struct f11	f11;
 static bool		f11_pinned;
 
+/* F11's session's state; none asked for a workspace with no session. */
 static void
 f11_sample(void)
 {
-	f11.ok = privsep_tm_status(&f11.st) == 0;
+	f11.ok = f11.session[0] != '\0' &&
+	    privsep_tm_status(f11.session, &f11.st) == 0;
 	f11_sampled(&f11);
 }
 
@@ -3807,15 +3839,16 @@ f11_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 		break;
 	case F11_SET:
 		panel_draw();
-		rc = privsep_tm_set(f11.ask, f11.ask == HELPER_TM_DELETE ?
-		    f11.count : 0, err, sizeof(err));
+		rc = privsep_tm_set(f11.session, f11.ask, f11.ask ==
+		    HELPER_TM_DELETE ? f11.count : 0, err, sizeof(err));
 		f11_answer(&f11, asked, rc, err);
 		warnx("panel 11: %s", f11.msg);
 		f11_sample();
 		break;
 	case F11_MAKE:
 		panel_draw();
-		rc = privsep_tm_place(f11.dev, f11.pass, err, sizeof(err));
+		rc = privsep_tm_place(f11.session, f11.dev, f11.pass, err,
+		    sizeof(err));
 		f11_answer(&f11, HELPER_TM_PLACE, rc, err);
 		warnx("panel 11: %s", f11.msg[0] != '\0' ? f11.msg :
 		    "a place asked");
@@ -5237,6 +5270,7 @@ panel_toggle(int n, bool real)
 			f11_pinned = true;
 		}
 		f11_reset(&f11);
+		panel_session(f11.session, sizeof(f11.session));
 		f11_sample();
 		break;
 	case 12:

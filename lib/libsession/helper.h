@@ -50,7 +50,10 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		39	/* v39: SETTINGS, F12's;
+#define HELPER_VERSION		40	/* v40: TM_STATUS and TM_SET name
+					 * the session; DISK_STATUS a place
+					 * for each session;
+					 * v39: SETTINGS, F12's;
 					 * v38: TM_STATUS's anchor_bytes;
 					 * v37: TM_STATUS and TM_SET, F11's;
 					 * v36: GPU_STATUS's middle path the
@@ -307,8 +310,8 @@ _Static_assert(sizeof(struct helper_net_status) ==
  * then this, zeroed and filled: each session the monitor runs, its kind
  * and its images -- the root, or a VM's disk, first, then the home --
  * each its dm device and what its backing file takes on swmdata, its du
- * for each.  Only this world's: the monitor runs
- * no other's.  Every kind is non-zero; the compositor refuses any other
+ * ("Do du for containers and vms"), and its backup place.  Only this
+ * world's: the monitor runs no other's.  Every kind is non-zero; the compositor refuses any other
  * value, an n or an nimg past its bound or the two counts apart, and
  * makes each name NUL-terminated.
  */
@@ -325,20 +328,14 @@ struct helper_disk_image {
 	uint64_t	dev;		/* the dm device, makedev() */
 	uint64_t	bytes;		/* its backing file's blocks, x 512 */
 };
-struct helper_disk_session {
-	char			 name[SESSION_NAME_MAX];
-	uint32_t		 kind;		/* HELPER_DISK_* */
-	uint32_t		 nimg;		/* <= HELPER_DISK_IMAGES */
-	struct helper_disk_image img[HELPER_DISK_IMAGES];
-};
 /*
- * The world's backup place (doc/design-timemachine-place.md, "What the
- * world sees"): none, a world whose record says none; absent, a record
- * whose place no job reached this boot, with the newest copy's hour the
- * record keeps from any boot before; then running, or the last job's code
- * (mon_place.h PLACE_*), the newest copy's hour, the place's free bytes,
- * and whether it cannot reflink (daily whole copies).  kind is the
- * record's KEYS_PLACE_*, 0 none.
+ * A session's backup place (doc/design-timemachine-place.md, "What the
+ * world sees"): none, a session whose record says none, or with no home;
+ * absent, a record whose place no job reached this boot, with the newest
+ * copy's hour the record keeps from any boot before; then running, or
+ * the last job's code (mon_place.h PLACE_*), the newest copy's hour, the
+ * place's free bytes, and whether it cannot reflink (daily whole
+ * copies).  kind is the record's KEYS_PLACE_*, 0 none.
  */
 #define HELPER_PLACE_NONE	0
 #define HELPER_PLACE_DONE	1
@@ -356,19 +353,25 @@ struct helper_disk_place {
 	char		last[16];	/* "YYYYMMDDTHHZ", "" none */
 	uint64_t	free;		/* bytes */
 };
+struct helper_disk_session {
+	char			 name[SESSION_NAME_MAX];
+	uint32_t		 kind;		/* HELPER_DISK_* */
+	uint32_t		 nimg;		/* <= HELPER_DISK_IMAGES */
+	struct helper_disk_image img[HELPER_DISK_IMAGES];
+	struct helper_disk_place place;
+};
 struct helper_disk_status {
 	uint32_t			n;	/* <= HELPER_DISK_SESSIONS */
 	uint32_t			nimg;	/* the sessions' together */
 	struct helper_disk_session	s[HELPER_DISK_SESSIONS];
-	struct helper_disk_place	place;
 };
-_Static_assert(sizeof(struct helper_disk_session) ==
-    SESSION_NAME_MAX + 8 + 16 * HELPER_DISK_IMAGES,
-    "helper_disk_session is packed");
 _Static_assert(sizeof(struct helper_disk_place) == 40,
     "helper_disk_place is packed");
+_Static_assert(sizeof(struct helper_disk_session) ==
+    SESSION_NAME_MAX + 8 + 16 * HELPER_DISK_IMAGES + 40,
+    "helper_disk_session is packed");
 _Static_assert(sizeof(struct helper_disk_status) ==
-    8 + HELPER_DISK_SESSIONS * sizeof(struct helper_disk_session) + 40,
+    8 + HELPER_DISK_SESSIONS * sizeof(struct helper_disk_session),
     "helper_disk_status is packed");
 
 /*
@@ -412,9 +415,11 @@ _Static_assert(sizeof(struct helper_screen_scene) ==
     "helper_screen_scene is packed");
 
 /*
- * TM_STATUS (doc/design-timemachine.md, "F11"): no body; the reply a
- * status, then this.  home 0: the booted world has no home image, and
- * nothing else is filled.  on and its source, the store's size and free
+ * TM_STATUS (doc/design-timemachine.md, "F11"): the body a session's
+ * name (helper_tm_ask: NUL-terminated, every byte after it zero, a name
+ * session_name_valid takes), the reply a status, then this, of that
+ * session's home.  home 0: the session has no home image, and nothing
+ * else is filled.  on and its source, the store's size and free
  * bytes and its room (mon_points.h POINTS_ROOM_*), the bytes the home
  * image takes, the free bytes read an hour apart (nfree of them, oldest
  * first, since this boot), the last point child's result (POINTS_* + 1;
@@ -440,6 +445,9 @@ struct helper_tm_disk {
 	uint64_t	dev;
 	uint64_t	bytes;
 	char		name[16];	/* sd*, NUL-terminated */
+};
+struct helper_tm_ask {
+	char	session[SESSION_NAME_MAX];
 };
 struct helper_tm_status {
 	uint32_t			home;
@@ -467,10 +475,11 @@ _Static_assert(sizeof(struct helper_tm_status) ==
     32 * HELPER_TM_DISKS + 8, "helper_tm_status is packed");
 
 /*
- * TM_SET: points on, off, every point deleted (count the points the
- * question showed: the delete only while that is still the count), or a
- * USB disk made the place (dev its device number, pass the world's
- * password, passlen its length, every byte after it zero).  Every field
+ * TM_SET, for session (as TM_STATUS's): its points on, off, every one
+ * deleted (count the points the question showed: the delete only while
+ * that is still the count), or a USB disk made its place (dev its device
+ * number, pass the world's password, passlen its length, every byte
+ * after it zero).  Every field
  * the mode does not use zero.  The reply a status, an error string the
  * reason when refused ("busy", the count moved, the password wrong); a
  * place's job then runs, its end in TM_STATUS.  Both sides wipe pass.
@@ -482,6 +491,7 @@ _Static_assert(sizeof(struct helper_tm_status) ==
 /* The password's field: its NUL, whole words. */
 #define HELPER_TM_PASS		(KEYS_SCREEN_PASS_MAX + 8)
 struct helper_tm_set {
+	char		session[SESSION_NAME_MAX];
 	uint32_t	mode;		/* HELPER_TM_* */
 	uint32_t	count;		/* DELETE's */
 	uint64_t	dev;		/* PLACE's */
@@ -489,7 +499,8 @@ struct helper_tm_set {
 	uint32_t	zero;
 	char		pass[HELPER_TM_PASS];
 };
-_Static_assert(sizeof(struct helper_tm_set) == 24 + HELPER_TM_PASS,
+_Static_assert(sizeof(struct helper_tm_set) == SESSION_NAME_MAX + 24 +
+    HELPER_TM_PASS,
     "helper_tm_set is packed");
 
 /*

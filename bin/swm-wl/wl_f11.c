@@ -440,8 +440,15 @@ f11_line(const struct f11 *f, time_t now, int idx, char *raw, size_t len)
 		return;
 	}
 	if (idx == 1) {
-		(void)snprintf(raw, len, "Your home%s", f->level == F11_PLACE ?
+		(void)snprintf(raw, len, "Session %s%s", f->session[0] != '\0' ?
+		    f->session : "-", f->level == F11_PLACE ?
 		    " > make a backup place" : "");
+		return;
+	}
+	if (f->session[0] == '\0') {
+		if (idx == 3)
+			(void)snprintf(raw, len, "  No session on this "
+			    "workspace: no points.");
 		return;
 	}
 	if (!f->ok) {
