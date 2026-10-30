@@ -77,7 +77,6 @@ color_argb(const struct swm_color *c)
 static float
 bar_get_scale(void)
 {
-	extern float	wayland_scale;
 
 	return ((wayland_scale > 0) ? wayland_scale : 1.0f);
 }
@@ -686,9 +685,6 @@ try_load_font(const char *pattern, int pixel_size)
 static void
 bar_font_init(void)
 {
-	extern char	*bar_fonts;
-	extern int	bar_height;
-	extern int	bar_border_width;
 	const char	*font_list;
 	char		*copy, *sp, *tok;
 	int		 pixel_size, conf_pixel_size, font_h;
@@ -839,7 +835,6 @@ bar_font_init(void)
 	 * bar_height is in logical pixels for the layout engine.
 	 */
 	if (bar_height <= 0) {
-		extern int	bar_padding_vertical;
 
 		font_h = (int)(ft_face->size->metrics.height >> 6);
 		if (font_h < 1)
@@ -893,9 +888,6 @@ bar_font_cleanup(void)
 static void
 bar_reposition(struct wl_bar *b)
 {
-	extern bool	bar_at_bottom;
-	extern int	bar_height;
-	extern int	bar_border_width;
 	struct swm_region	*r;
 	int			 y, bw, w, h;
 
@@ -1196,7 +1188,6 @@ bar_gc(void)
 void
 bar_font_setup(void)
 {
-	extern int	bar_height;
 
 	bar_font_init();
 
@@ -1212,10 +1203,6 @@ bar_font_setup(void)
 static void
 bar_update_one(struct wl_bar *b)
 {
-	extern bool		bar_enabled;
-	extern bool		maximize_hide_bar;
-	extern int		bar_height;
-	extern int		bar_border_width;
 	struct swm_region	*r;
 	struct swm_win		*focus;
 	struct bar_pixbuf	*pb;
@@ -1425,7 +1412,6 @@ bar_unblank(void)
 void
 bar_toggle(void)
 {
-	extern bool	bar_enabled;
 
 	bar_enabled = !bar_enabled;
 	bar_update();
@@ -1443,7 +1429,6 @@ bar_toggle(void)
 void
 bar_toggle_ws(void)
 {
-	extern bool		bar_enabled;
 	struct swm_region	*r;
 
 	r = wscr.base.r_focus;

@@ -69,8 +69,6 @@
 
 /* --- Externs from libswm ------------------------------------------------- */
 
-extern int		workspace_limit;
-extern bool		warp_pointer;
 
 /*
  * --- Pending externs -------------------------------------------------

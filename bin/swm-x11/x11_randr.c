@@ -61,11 +61,8 @@
  */
 
 /* libswm/swm.c config globals. */
-extern int		 workspace_limit;
-extern bool		 workspace_autorotate;
 
 /* libswm/layout.c: layouts[] table (see workspace.c for the same pattern). */
-extern struct swm_layout layouts[];
 
 /* Cursor table, as main.c's cursors_load() sets it up. */
 enum {

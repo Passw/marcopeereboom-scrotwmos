@@ -60,15 +60,6 @@
  * context is threaded through; see the transitional-extern pattern note
  * in x11_stacking.c's update_region_mapping()) ----------------------------- */
 
-extern int		border_width;
-extern int		workspace_limit;
-extern bool		max_layout_maximize;
-extern int		boundary_width;
-extern int		spawn_position;
-extern unsigned int	focus_mode;
-extern int		maximized_unfocus;
-extern int		fullscreen_unfocus;
-extern bool		click_to_raise;
 
 /* --- Forward declarations: functions not yet in x11.h -------------------- */
 

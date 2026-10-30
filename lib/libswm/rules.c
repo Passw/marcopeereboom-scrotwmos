@@ -474,7 +474,6 @@ setup_quirks(void)
 int
 win_match_quirks(struct swm_win *win)
 {
-	extern int		workspace_limit;
 	struct swm_quirk	*qp;
 	const char		*class, *instance, *name;
 	int			force_ws = -2;

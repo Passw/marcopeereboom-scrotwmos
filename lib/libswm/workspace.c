@@ -76,8 +76,6 @@ workspace_insert(struct swm_screen *s, int id)
 
 	/* layouts[] and stack_mark_maxlen are globals;
 	 * will become ctx->layouts[] and ctx->cfg.stack_mark_maxlen */
-	extern struct swm_layout	layouts[];
-	extern size_t			stack_mark_maxlen;
 	int				i;
 
 	if ((ws = calloc(1, sizeof(struct swm_workspace))) == NULL)

@@ -87,7 +87,6 @@ struct ctrl_pss {
 
 /* --- Globals ------------------------------------------------------------- */
 
-extern struct swm_ctx		*ctx;
 extern struct web_screen	wscr;
 extern struct lws		*ctrl_wsi;
 extern struct lws_vhost		*ws_vhost;

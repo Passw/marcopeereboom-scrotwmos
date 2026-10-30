@@ -71,7 +71,6 @@
  * Defined in libswm/swm.c as a plain global (like spectrwm.c's), but not
  * yet declared in any shared header.
  */
-extern int		workspace_limit;
 
 /*
  * Used throughout spectrwm.c's action code, not just here; belongs in

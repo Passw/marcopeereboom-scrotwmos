@@ -375,48 +375,11 @@ extern bool			conf_file_user;
 /* Config globals — kept as globals in the backend (matching spectrwm)
  * rather than routed through ctx->cfg on every access.  Defined in main.c,
  * set by libswm's conf_load(). */
-extern bool			bar_enabled;
-extern int			bar_height;
-extern bool			bar_at_bottom;
-extern int			bar_border_width;
-extern int			border_width;
-extern char			*bar_format;
-extern char			*bar_fonts;
-extern char			*bar_fontname_pua;
-extern char			bar_ext[];
 extern bool			bar_extra;
-extern char			*bar_argv[];
-extern char			*clock_format;
-extern int			workspace_limit;
 
-extern char			*focus_mark_none;
-extern char			*focus_mark_normal;
-extern char			*focus_mark_floating;
-extern char			*focus_mark_free;
-extern char			*focus_mark_maximized;
 
-extern char			*workspace_mark_current;
-extern char			*workspace_mark_current_suffix;
-extern char			*workspace_mark_urgent;
-extern char			*workspace_mark_urgent_suffix;
-extern char			*workspace_mark_active;
-extern char			*workspace_mark_active_suffix;
-extern char			*workspace_mark_empty;
-extern char			*workspace_mark_empty_suffix;
 
-extern char			*stack_mark_floating;
-extern char			*stack_mark_max;
-extern char			*stack_mark_vertical;
-extern char			*stack_mark_vertical_flip;
-extern char			*stack_mark_vertical_center;
-extern char			*stack_mark_vertical_center_flip;
-extern char			*stack_mark_horizontal;
-extern char			*stack_mark_horizontal_flip;
-extern char			*stack_mark_horizontal_center;
-extern char			*stack_mark_horizontal_center_flip;
 
-extern struct swm_layout	layouts[];
-extern struct swm_layout	*layout_order[];
 
 extern bool			debug_enabled;
 extern int			search_resp_action;
@@ -425,7 +388,6 @@ extern int			select_list_pipe[2];
 extern int			select_resp_pipe[2];
 extern bool			bar_font_legacy;
 extern XFontSetExtents		*bar_fs_extents;
-extern struct swm_ctx		*ctx;
 
 /* --- Backend function prototypes ----------------------------------------- */
 

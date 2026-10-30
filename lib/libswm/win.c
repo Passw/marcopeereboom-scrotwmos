@@ -98,7 +98,6 @@ win_related(struct swm_win *w1, struct swm_win *w2)
 void
 win_insert(struct swm_win *win)
 {
-	extern int		spawn_position;
 	struct swm_screen	*s = win->s;
 	struct swm_workspace	*ws = win->ws;
 	struct swm_win		*w;
@@ -252,8 +251,6 @@ win_below(struct swm_win *win)
 	 * They will become ctx->cfg.* once the config context is passed.
 	 * For now, this function references extern globals to compile.
 	 */
-	extern int	fullscreen_unfocus;
-	extern int	maximized_unfocus;
 
 	return (BELOW(win) || (((win_free(win) && !win_focused(win)) ||
 	    !win_related(get_ws_focus(win->ws), win) || (ws_focused(win->ws) &&
@@ -266,7 +263,6 @@ int
 win_border(struct swm_win *win)
 {
 	/* border_width is a config global; will become ctx->cfg.* */
-	extern int	border_width;
 
 	return (win->bordered ? border_width : 0);
 }
@@ -275,7 +271,6 @@ bool
 ws_maxstack(struct swm_workspace *ws)
 {
 	/* layouts[] is a context member; will become ctx->layouts[] */
-	extern struct swm_layout	layouts[];
 
 	return (ws->cur_layout == &layouts[SWM_MAX_STACK]);
 }
@@ -283,7 +278,6 @@ ws_maxstack(struct swm_workspace *ws)
 bool
 ws_maxstack_prior(struct swm_workspace *ws)
 {
-	extern struct swm_layout	layouts[];
 
 	return (ws->prev_layout == &layouts[SWM_MAX_STACK]);
 }
@@ -333,8 +327,6 @@ int
 swm_apply_unfocus(struct swm_workspace *ws, struct swm_win *win,
     void (*apply)(struct swm_win *, uint32_t))
 {
-	extern int	fullscreen_unfocus;
-	extern int	maximized_unfocus;
 	struct swm_win	*w;
 	uint32_t	newf;
 	int		count = 0;
@@ -422,7 +414,6 @@ void
 win_iconified_each(struct swm_region *r,
     void (*fn)(struct swm_win *, void *), void *arg)
 {
-	extern int		 uniconify_order;
 	struct swm_screen	*s = r->s;
 	struct swm_win		*w;
 

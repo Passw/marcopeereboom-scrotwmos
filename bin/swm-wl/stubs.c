@@ -321,7 +321,6 @@ int
 setconfsession(uint8_t asop, const char *selector, const char *value,
     int flags, char **emsg)
 {
-	extern struct swm_ctx	*ctx;
 	struct swm_session	*ss;
 	struct swm_color	 color;
 	int			 i;

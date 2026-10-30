@@ -37,37 +37,6 @@
 #include <strings.h>	/* strlcat, strlcpy */
 
 /* these are config/runtime globals; will become ctx->cfg.* */
-extern bool		bar_action_expand;
-extern char		*bar_format;
-extern char		bar_ext[];
-extern char		bar_vertext[];
-extern int		bar_justify;
-extern int		bar_padding_horizontal;
-extern bool		stack_enabled;
-extern bool		iconic_enabled;
-extern bool		clock_enabled;
-extern char		*clock_format;
-extern bool		urgent_enabled;
-extern bool		urgent_collapse;
-extern bool		window_class_enabled;
-extern bool		window_instance_enabled;
-extern bool		window_name_enabled;
-extern int		workspace_limit;
-extern int		bar_workspace_limit;
-extern uint32_t		workspace_indicator;
-extern char		*focus_mark_none;
-extern char		*focus_mark_normal;
-extern char		*focus_mark_floating;
-extern char		*focus_mark_free;
-extern char		*focus_mark_maximized;
-extern char		*workspace_mark_current;
-extern char		*workspace_mark_current_suffix;
-extern char		*workspace_mark_urgent;
-extern char		*workspace_mark_urgent_suffix;
-extern char		*workspace_mark_active;
-extern char		*workspace_mark_active_suffix;
-extern char		*workspace_mark_empty;
-extern char		*workspace_mark_empty_suffix;
 
 /* --- Version toggle ------------------------------------------------------ */
 

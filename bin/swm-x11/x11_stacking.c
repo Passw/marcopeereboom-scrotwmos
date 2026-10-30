@@ -451,9 +451,6 @@ update_region_mapping(struct swm_region *r)
 	 * to compile, matching libswm/win.c's win_below() and
 	 * libswm/layout.c.  See known gap #5 in this file's header comment.
 	 */
-	extern bool	maximize_hide_bar;
-	extern bool	maximize_hide_other;
-	extern bool	fullscreen_hide_other;
 
 	if (r == NULL || r->ws == NULL)
 		return;

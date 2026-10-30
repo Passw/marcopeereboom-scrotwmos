@@ -422,16 +422,6 @@ plain_stacker(struct swm_workspace *ws)
 	 * stack_mark_* are config globals; will become ctx->cfg.*
 	 * For now use extern declarations.
 	 */
-	extern char	*stack_mark_vertical;
-	extern char	*stack_mark_vertical_flip;
-	extern char	*stack_mark_vertical_center;
-	extern char	*stack_mark_vertical_center_flip;
-	extern char	*stack_mark_horizontal;
-	extern char	*stack_mark_horizontal_flip;
-	extern char	*stack_mark_horizontal_center;
-	extern char	*stack_mark_horizontal_center_flip;
-	extern char	*stack_mark_max;
-	extern char	*stack_mark_floating;
 
 	if (ws->cur_layout->l_stack == vertical_stack)
 		strlcpy(ws->stacker, ws->l_state.vertical_center ?
@@ -473,15 +463,6 @@ update_floater(struct swm_win *win)
 	bool			bordered, fs;
 
 	/* globals — will become ctx->cfg.* */
-	extern bool	maximize_hide_bar;
-	extern bool	bar_enabled;
-	extern bool	bar_at_bottom;
-	extern int	bar_height;
-	extern int	border_width;
-	extern bool	disable_border;
-	extern bool	disable_border_always;
-	extern double	dialog_ratio;
-	extern int	boundary_width;
 
 	if (win == NULL)
 		return;
@@ -603,11 +584,9 @@ stack_column(struct swm_geometry *g, struct swm_win *fwin, int count, bool rot)
 	int			missing, htot, sh_remain;
 
 	/* border_width is a config global */
-	extern int	border_width;
 
 	int	min_height = 1 + 2 * border_width;
 	/* tile_gap is a config global */
-	extern int	tile_gap;
 
 	if (fwin == NULL || count <= 0)
 		return (NULL);
@@ -691,17 +670,6 @@ stack_master(struct swm_workspace *ws, struct swm_geometry *g, bool rot)
 	bool			bordered, flip, center, center_autostack;
 
 	/* config globals */
-	extern int	region_padding;
-	extern bool	disable_padding;
-	extern bool	disable_padding_always;
-	extern bool	bar_enabled;
-	extern bool	disable_border;
-	extern bool	disable_border_always;
-	extern int	border_width;
-	extern int	tile_gap;
-	extern bool	center_noautostack;
-	extern bool	center_adaptive;
-	extern bool	center_nowrap;
 
 	DNPRINTF(SWM_D_STACK, "ws:%d g:(%d,%d)+%d+%d rot:%s\n", ws->idx, g->x,
 	    g->y, g->w, g->h, YESNO(rot));
@@ -911,7 +879,6 @@ config_master(struct swm_workspace *ws, int rot, int id)
 	bool		*center, *flip, *center_autostack;
 
 	/* config global */
-	extern bool	center_noautostack;
 
 	DNPRINTF(SWM_D_STACK, "ws: %d rot: %d id: %d\n", ws->idx, rot, id);
 
@@ -1059,7 +1026,6 @@ max_config(struct swm_workspace *ws, int id)
 	struct swm_win	*w;
 
 	/* config global */
-	extern bool	max_layout_maximize;
 
 	DNPRINTF(SWM_D_STACK, "workspace: %d\n", ws->idx);
 
@@ -1088,13 +1054,6 @@ max_stack(struct swm_workspace *ws, struct swm_geometry *g)
 	bool			bordered;
 
 	/* config globals */
-	extern bool	disable_padding;
-	extern bool	disable_padding_always;
-	extern bool	bar_enabled;
-	extern int	region_padding;
-	extern bool	disable_border;
-	extern bool	disable_border_always;
-	extern int	border_width;
 
 	DNPRINTF(SWM_D_STACK, "workspace: %d\n", ws->idx);
 
@@ -1156,23 +1115,14 @@ struct swm_layout	layouts[SWM_STACK_COUNT] = {
 /* --- Stack entry point --------------------------------------------------- */
 
 void
-swm_stack(struct swm_ctx *ctx, struct swm_region *r)
+swm_stack(struct swm_region *r)
 {
 	struct swm_geometry	g;
-
-	/* config globals — will become ctx->cfg.* */
-	extern int	region_padding;
-	extern bool	bar_enabled;
-	extern bool	bar_at_bottom;
-	extern int	bar_height;
-	extern int	font_adjusted;
 
 	if (r == NULL)
 		return;
 
 	DNPRINTF(SWM_D_STACK, "begin\n");
-
-	(void)ctx; /* will use ctx->cfg.* once globals are replaced */
 
 	/* Adjust stack area for region bar and padding. */
 	g = r->g_usable;

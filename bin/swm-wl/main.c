@@ -495,7 +495,6 @@ bar_extra_drain(void)
 static int
 bar_extra_read(int fd, uint32_t mask, void *data)
 {
-	extern char	bar_ext[];
 	char		*p;
 	ssize_t		n;
 
@@ -545,7 +544,6 @@ bar_extra_read(int fd, uint32_t mask, void *data)
 static void
 bar_extra_stop(void)
 {
-	extern char	bar_ext[];
 
 	if (bar_extra_pid > 0)
 		kill(bar_extra_pid, SIGTERM);
@@ -556,7 +554,6 @@ bar_extra_stop(void)
 static void
 bar_extra_setup(void)
 {
-	extern char	*bar_argv[];
 	sigset_t	 set;
 	int		 devnull, pfd[2];
 	pid_t		 pid;
@@ -756,7 +753,6 @@ border_create(struct wl_win *ww)
 void
 border_update(struct wl_win *ww, bool focused)
 {
-	extern int		 border_width;
 	struct swm_win		*w = &ww->w;
 	float			 color[4];
 	int			 bw, i;
@@ -1549,7 +1545,7 @@ do_stack(void)
 		if (r->ws == NULL)
 			continue;
 
-		swm_stack(ctx, r);
+		swm_stack(r);
 
 		TAILQ_FOREACH(w, &r->ws->winlist, entry) {
 			struct wl_win	*ww = WL_WIN(w);
@@ -1617,7 +1613,7 @@ do_stack(void)
 	 */
 	if (s->r != NULL && s->r->ws != NULL &&
 	    !TAILQ_EMPTY(&s->r->ws->winlist)) {
-		swm_stack(ctx, s->r);
+		swm_stack(s->r);
 		TAILQ_FOREACH(w, &s->r->ws->winlist, entry) {
 			struct wl_win	*ww = WL_WIN(w);
 
@@ -2135,7 +2131,6 @@ action_swap_prev(void)
 static void
 switch_layout(struct swm_workspace *ws, struct swm_layout *new_layout)
 {
-	extern bool		max_layout_maximize;
 	struct swm_win		*w;
 
 	if (new_layout == NULL || new_layout == ws->cur_layout)
@@ -2175,8 +2170,6 @@ switch_layout(struct swm_workspace *ws, struct swm_layout *new_layout)
 static void
 action_cycle_layout(void)
 {
-	extern struct swm_layout	*layout_order[];
-	extern int			 layout_order_count;
 	struct swm_screen		*s = &wscr.base;
 	struct swm_workspace		*ws;
 	struct swm_layout		*new_layout = NULL;
@@ -2202,7 +2195,6 @@ action_cycle_layout(void)
 static void
 action_layout_vertical(void)
 {
-	extern struct swm_layout	layouts[];
 	struct swm_screen		*s = &wscr.base;
 
 	if (s->r_focus == NULL || s->r_focus->ws == NULL)
@@ -2213,7 +2205,6 @@ action_layout_vertical(void)
 static void
 action_layout_horizontal(void)
 {
-	extern struct swm_layout	layouts[];
 	struct swm_screen		*s = &wscr.base;
 
 	if (s->r_focus == NULL || s->r_focus->ws == NULL)
@@ -2250,7 +2241,6 @@ action_master_del(void)
 static void
 action_layout_max(void)
 {
-	extern struct swm_layout	layouts[];
 	struct swm_screen		*s = &wscr.base;
 
 	if (s->r_focus == NULL || s->r_focus->ws == NULL)
@@ -2261,7 +2251,6 @@ action_layout_max(void)
 static void
 action_layout_floating(void)
 {
-	extern struct swm_layout	layouts[];
 	struct swm_screen		*s = &wscr.base;
 
 	if (s->r_focus == NULL || s->r_focus->ws == NULL)
@@ -2415,8 +2404,6 @@ action_kill_win(void)
 static void
 action_move_step(int dx, int dy)
 {
-	extern int		move_step;
-	extern int		boundary_width;
 	struct swm_screen	*s = &wscr.base;
 	struct swm_win		*w;
 	struct wl_win		*ww;
@@ -2449,8 +2436,6 @@ action_move_step(int dx, int dy)
 static void
 action_resize_step(int dw, int dh)
 {
-	extern int		resize_step;
-	extern int		boundary_width;
 	struct swm_screen	*s = &wscr.base;
 	struct swm_win		*w;
 	struct wl_win		*ww;
@@ -2547,7 +2532,6 @@ action_reboot(void)
 static void
 action_ws(int idx)
 {
-	extern bool		 workspace_clamp;
 	struct swm_screen	*s = &wscr.base;
 	struct swm_workspace	*ws, *old_ws;
 	struct swm_region	*other_r;
@@ -2768,9 +2752,6 @@ action_mvws(int idx)
 static void
 cyclews(int id)
 {
-	extern int		workspace_limit;
-	extern bool		cycle_empty;
-	extern bool		cycle_visible;
 	struct swm_screen	*s = &wscr.base;
 	struct swm_workspace	*nws;
 	int			cur, i;
@@ -2875,7 +2856,6 @@ action_ws_prev_move(void)
 static void
 action_ws_empty(void)
 {
-	extern int		workspace_limit;
 	struct swm_screen	*s = &wscr.base;
 	struct swm_workspace	*ws;
 	int			i;
@@ -2895,7 +2875,6 @@ action_ws_empty(void)
 static void
 action_ws_empty_move(void)
 {
-	extern int		workspace_limit;
 	struct swm_screen	*s = &wscr.base;
 	struct swm_workspace	*ws;
 	int			i;
@@ -3342,7 +3321,6 @@ action_below_toggle(void)
 static void
 action_center_layout(void)
 {
-	extern bool		 center_autobalance;
 	struct swm_screen	*s = &wscr.base;
 	struct swm_workspace	*ws;
 
@@ -3369,7 +3347,6 @@ action_stack_reset(void)
 static void
 action_focus_urgent(void)
 {
-	extern int		 workspace_limit;
 	struct swm_screen	*s = &wscr.base;
 	struct swm_workspace	*ws, *cws;
 	struct swm_win		*head, *winfocus = NULL;
@@ -3650,7 +3627,6 @@ wmenu_color(struct swm_screen *s, int c)
 static int
 spawn_expand(struct spawn_prog *prog, char ***ret_args)
 {
-	extern bool		 bar_at_bottom;
 	struct swm_screen	*s = &wscr.base;
 	struct swm_region	*r;
 	int			 i, c;
@@ -4671,7 +4647,6 @@ action_search_win(void)
 static void
 action_search_workspace(void)
 {
-	extern int		 workspace_limit;
 	struct swm_screen	*s = &wscr.base;
 	struct swm_workspace	*ws;
 	int			 stdin_pipe[2], stdout_pipe[2];
@@ -4730,7 +4705,6 @@ action_focus_pointer(void)
 static bool
 dispatch_binding(struct swm_binding *bp)
 {
-	extern int	workspace_limit;
 
 	switch (bp->action) {
 	case FN_FOCUS_NEXT:		action_focus_next(); break;
@@ -6795,7 +6769,6 @@ static void
 new_input_handler(struct wl_listener *listener, void *data)
 {
 #ifdef SWM_DOM0
-	extern bool		 allow_hotplug;
 #endif
 	struct wlr_input_device	*device = data;
 	const char		*sys = NULL;
@@ -7732,8 +7705,6 @@ new_output_handler(struct wl_listener *listener, void *data)
 	struct wlr_box			 box;
 	int				 w, h, i, nspecs, my_seq;
 	float				 oscale;
-	extern struct swm_layout	 layouts[];
-	extern int			 workspace_limit;
 
 	my_seq = output_seq++;
 
@@ -8348,7 +8319,6 @@ xdg_toplevel_map(struct wl_listener *listener, void *data)
 	 * veto the placement.
 	 */
 	{
-		extern int	workspace_limit;
 
 		if (ww->spawn_ws >= 0 && ww->spawn_ws < workspace_limit &&
 		    !(ww->w.quirks &
@@ -9112,7 +9082,6 @@ xdg_activation_request_activate_handler(struct wl_listener *listener,
     void *data)
 {
 	struct wlr_xdg_activation_v1_request_activate_event *ev = data;
-	extern int		 workspace_limit;
 	struct swm_screen	*s = &wscr.base;
 	struct swm_win		*w;
 	struct wl_win		*ww = NULL;
@@ -9279,7 +9248,6 @@ static struct swm_screen	*screen_list[1];
 static void
 setup_screen(void)
 {
-	extern struct swm_layout	 layouts[];
 	struct swm_screen		*s = &wscr.base;
 	struct wl_region		*wr;
 
@@ -9427,7 +9395,6 @@ load_config(FILE *primary)
 	 * appliance ships without its panels.
 	 */
 	{
-		extern uint16_t		 mod_key;
 		static const uint32_t	 fk[12] = { SWM_XK_F1, SWM_XK_F2,
 		    SWM_XK_F3, SWM_XK_F4, SWM_XK_F5, SWM_XK_F6, SWM_XK_F7,
 		    SWM_XK_F8, SWM_XK_F9, SWM_XK_F10, SWM_XK_F11,
@@ -11003,7 +10970,6 @@ main(int argc, char **argv)
 	warnx("Welcome to " SWM_NAME " Wayland backend V" SWM_VERSION);
 	warnx("Running on Wayland display %s", socket);
 	{
-		extern uint16_t	mod_key;
 		warnx("modkey: 0x%04x (%s)", mod_key,
 		    mod_key == SWM_MOD_1 ? "Alt" :
 		    mod_key == SWM_MOD_CONTROL ? "Control" :

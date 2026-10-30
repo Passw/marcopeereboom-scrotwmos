@@ -1465,7 +1465,6 @@ f7_class(unsigned int cls)
 static void
 f7_line(char *raw, size_t len, int idx)
 {
-	extern bool		 allow_hotplug;
 	static const char	*kind[] = { "", "keyboard", "pointer", "touch",
 				    "tablet", "pad", "switch" };
 	const struct f7_in	*in;
@@ -3597,7 +3596,6 @@ f1_build(void)
 	};
 	struct swm_binding	*bp, *bs[F1_KEYS];
 	struct swm_workspace	*cur, *ws;
-	extern int		 workspace_limit;
 	char			 chord[40], line[PANEL_RAW - 48], what[48];
 	size_t			 i;
 	int			 n = 0, k, num, start, other = -1;

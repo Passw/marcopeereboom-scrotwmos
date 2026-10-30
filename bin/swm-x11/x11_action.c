@@ -66,40 +66,12 @@
 
 /* ---- Config globals (not yet migrated to swm_config) ------------------- */
 
-extern bool		bar_enabled;
-extern int		bar_height;
-extern bool		bar_at_bottom;
-extern char		bar_vertext[];
 extern const char	*buildstr;
-extern char		*bar_fonts;
-extern int		region_padding;
 
-extern bool		warp_focus;
-extern bool		warp_pointer;
-extern bool		workspace_clamp;
-extern int		workspace_limit;
-extern bool		workspace_autorotate;
-extern bool		cycle_visible;
-extern bool		cycle_empty;
 
-extern bool		click_to_raise;
-extern unsigned int	focus_mode;
-extern int		focus_close;
-extern bool		focus_close_wrap;
-extern int		focus_default;
-extern int		uniconify_order;
 
-extern int		fullscreen_unfocus;
-extern int		maximized_unfocus;
-extern bool		max_layout_maximize;
-extern bool		center_autobalance;
 
-extern int		boundary_width;
-extern int		snap_range;
-extern int		move_step;
-extern int		resize_step;
 
-extern int		spawn_position;
 
 /* ---- Globals from the X11 backend -------------------------------------- */
 
@@ -108,12 +80,8 @@ extern int		search_resp_action;
 extern pid_t		searchpid;
 extern int		select_list_pipe[2];
 extern int		select_resp_pipe[2];
-extern bool		font_adjusted;
 
 /* Layout table and order. */
-extern struct swm_layout	layouts[];
-extern struct swm_layout	*layout_order[];
-extern int			layout_order_count;
 
 /* ---- Forward declarations ----------------------------------------------- */
 
@@ -331,10 +299,9 @@ get_pointer_win(struct swm_screen *s)
 void
 stack(struct swm_region *r)
 {
-	extern struct swm_ctx *ctx;
 	struct swm_win	*w;
 
-	swm_stack(ctx, r);
+	swm_stack(r);
 
 	/* swm_stack computed geometry into win->g; apply it to each window.
 	 * libswm defers update_window/adjust_font to the backend. */

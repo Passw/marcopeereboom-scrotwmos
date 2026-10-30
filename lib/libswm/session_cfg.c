@@ -41,8 +41,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-extern struct swm_ctx	*ctx;
-extern int		 workspace_limit;
 
 /* --- session lookup / create -------------------------------------------- */
 

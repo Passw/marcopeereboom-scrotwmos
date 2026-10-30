@@ -241,7 +241,6 @@ bool		bar_font_legacy = false;
 XFontSetExtents	*bar_fs_extents = NULL;
 
 /* Defined in libswm/swm.c, needed by fontset_init/xft_init. */
-extern int	bar_padding_vertical;
 int		select_resp_pipe[2];
 char		*startup_exception = NULL;
 
@@ -1369,8 +1368,6 @@ reparentnotify(xcb_reparent_notify_event_t *e)
 static void
 adjust_font(struct swm_win *win)
 {
-	extern int	term_width;
-	extern int	font_adjusted;
 
 	if (!(win->quirks & SWM_Q_XTERM_FONTADJ) ||
 	    ABOVE(win) || win_notile(win))
@@ -1397,7 +1394,6 @@ adjust_font(struct swm_win *win)
 static void
 configurenotify(xcb_configure_notify_event_t *e)
 {
-	extern int		font_adjusted;
 	struct swm_win		*win;
 
 	DNPRINTF(SWM_D_EVENT, "win %#x, event win: %#x, (x,y) WxH: (%d,%d) "

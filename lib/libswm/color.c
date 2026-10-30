@@ -47,7 +47,6 @@
 #include <string.h>
 #include <strings.h>
 
-extern struct swm_ctx	*ctx;
 
 /* --- Parsing ------------------------------------------------------------- */
 

@@ -94,39 +94,8 @@ static int	tests_failed = 0;
 
 /* --- Extern declarations for config globals (defined in libswm/swm.c) ----- */
 
-extern bool		allow_hotplug;
-extern int		dom0_net;
-extern int		border_width;
-extern int		region_padding;
-extern int		tile_gap;
-extern bool		disable_border;
-extern bool		disable_padding;
-extern bool		bar_enabled;
-extern int		bar_height;
-extern bool		bar_at_bottom;
-extern int		workspace_limit;
-extern unsigned int	focus_mode;
-extern int		focus_close;
-extern bool		focus_close_wrap;
-extern int		focus_default;
-extern int		spawn_position;
-extern bool		click_to_raise;
-extern int		move_step;
-extern int		resize_step;
 
-extern char		*focus_mark_none;
-extern char		*focus_mark_normal;
-extern char		*focus_mark_floating;
-extern char		*focus_mark_free;
-extern char		*focus_mark_maximized;
-extern char		*stack_mark_floating;
-extern char		*stack_mark_max;
-extern char		*stack_mark_vertical;
-extern char		*stack_mark_horizontal;
 
-extern char		*bar_argv[];
-extern struct swm_layout *layout_order[];
-extern int		 layout_order_count;
 
 /* --- Test scaffolding ----------------------------------------------------- */
 
@@ -134,7 +103,6 @@ extern int		 layout_order_count;
  * Many win predicates dereference ws->cur_layout, ws->s->r, etc.
  * Set up a minimal environment that won't segfault.
  */
-extern struct swm_layout	layouts[];
 
 static struct swm_screen	test_screen;
 static struct swm_region	test_region;
@@ -441,7 +409,6 @@ TEST(conf_clipboard)
 {
 	struct swm_ctx	*c = swm_init(NULL, NULL, NULL);
 
-	extern int	wayland_clipboard_sync;
 
 	/* The two selections one by default; a line keeps them apart. */
 	ASSERT_EQ(wayland_clipboard_sync, 1);
@@ -496,7 +463,6 @@ TEST(conf_stops_at_the_first_bad_line)
 {
 	struct swm_ctx	*c = swm_init(NULL, NULL, NULL);
 
-	extern int	border_width;
 
 	/*
 	 * What "stops" means, observed rather than asserted about a
@@ -801,7 +767,6 @@ TEST(conf_early_takes_the_longest_net_ntp)
  * a key that names one are both exercised.  The backend op counts what
  * libswm asks it to publish.
  */
-extern struct swm_ctx	*ctx;	/* regress/stubs.c, the backend's */
 
 static struct swm_screen	 two_screen[2];
 static struct swm_screen	*two_screens[2];
@@ -2549,7 +2514,6 @@ layer_cb(struct swm_win *w)
  */
 TEST(set_ws_focus_layers)
 {
-	extern struct swm_ctx	*ctx;
 	struct swm_backend_ops	 ops = { .update_win_layer = layer_cb };
 	struct swm_backend_ops	 noop = { .update_win_layer = NULL };
 	struct swm_ctx		 tctx, *saved = ctx;
@@ -3052,7 +3016,6 @@ TEST(swm_frame_clip_geometry)
 
 TEST(setconfsessiondefault_null_ctx_succeeds)
 {
-	extern struct swm_ctx	*ctx;
 	struct swm_ctx		*saved_ctx;
 	char			*emsg = NULL;
 	int			 rv;
@@ -3129,7 +3092,6 @@ TEST(setconfwssession_missing_value)
 
 TEST(setconfwssession_null_ctx_succeeds)
 {
-	extern struct swm_ctx	*ctx;
 	struct swm_ctx		*saved_ctx;
 	char			*emsg = NULL;
 	int			 rv;
@@ -3237,7 +3199,6 @@ iconified_put(struct swm_win *w, void *arg)
 
 TEST(iconified_each_filter_and_order)
 {
-	extern int		 uniconify_order;
 	struct swm_screen	 s;
 	struct swm_region	 root, r;
 	struct swm_workspace	 ws0, ws1, ws2;

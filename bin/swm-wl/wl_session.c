@@ -591,7 +591,6 @@ handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 	 */
 	ws = NULL;
 	{
-		extern int		 workspace_limit;
 		struct swm_region	*pr;
 		struct swm_workspace	*cand;
 		uint64_t		 hint;
@@ -2889,7 +2888,6 @@ ws_runs_session(struct swm_workspace *ws, struct bus_session *bs)
 static struct swm_workspace *
 ws_running_session(struct swm_screen *s, struct bus_session *bs)
 {
-	extern int		 workspace_limit;
 	struct swm_region	*pr;
 	struct swm_workspace	*cand, *first = NULL;
 	int			 wi;
@@ -3448,8 +3446,6 @@ session_bus_launch(struct swm_session *ss)
 	 * and the sharers' group are globals, not per-session.
 	 */
 	{
-		extern char	*share_dir;
-		extern gid_t	 share_gid;
 
 		bs->cfg.share = ss->share &&
 		    (ss->isolation == SWM_SESSION_CONTAINER ||
@@ -3734,7 +3730,6 @@ bus_session_pid_reaped(pid_t pid, int status)
 void
 session_bus_check_uids(void)
 {
-	extern struct swm_ctx	*ctx;
 	struct swm_session	*ss, *os;
 	int			 i, j;
 
@@ -3787,7 +3782,6 @@ session_bus_check_uids(void)
 void
 session_bus_check_spawnable(void)
 {
-	extern struct swm_ctx	*ctx;
 	int			 i;
 
 	if (ctx == NULL)
@@ -3804,7 +3798,6 @@ session_bus_check_spawnable(void)
 void
 session_bus_launch_configured(void)
 {
-	extern struct swm_ctx	*ctx;
 	struct swm_session	*ss;
 	int			 i;
 

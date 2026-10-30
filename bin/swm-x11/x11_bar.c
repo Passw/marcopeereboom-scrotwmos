@@ -70,7 +70,6 @@
 extern XFontSet		 bar_fs;
 extern int			 num_xftfonts;
 extern int			 font_pua_index;
-extern int			 bar_justify;
 extern char			*startup_exception;
 
 /* Bar external script state. */

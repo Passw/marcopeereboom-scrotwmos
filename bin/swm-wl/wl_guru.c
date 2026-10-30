@@ -42,7 +42,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-extern bool	guru_grab;	/* lib/libswm/swm.c: the band grabs the seat */
 
 #define GURU_BLINK_MS	500
 #define GURU_BORDER	6

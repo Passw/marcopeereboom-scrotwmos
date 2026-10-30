@@ -130,7 +130,7 @@ do_stack(void)
 	struct web_win	*ww;
 	int		 cols, rows;
 
-	swm_stack(ctx, wscr.base.r_focus);
+	swm_stack(wscr.base.r_focus);
 
 	/* Resize PTYs to match computed geometry. */
 	TAILQ_FOREACH(w, &wscr.base.r_focus->ws->winlist, entry) {
@@ -292,10 +292,6 @@ send_show(int id)
 static void
 send_config(void)
 {
-	extern int	border_width;
-	extern int	tile_gap;
-	extern bool	bar_enabled;
-	extern int	bar_border_width;
 
 	char	buf[1024];
 	int	n;
@@ -350,7 +346,6 @@ send_bar(void)
 	char	buf[SWM_BAR_MAX * 2 + 128];
 	int	n, ws_idx;
 
-	extern bool	bar_enabled;
 
 	if (wscr.base.r_focus == NULL || ctrl_wsi == NULL)
 		return;
@@ -734,76 +729,7 @@ json_kv(char **pp, int *remp, const char *key, const char *val)
 static void
 handle_config_dump(void)
 {
-	extern int	border_width;
-	extern int	tile_gap;
-	extern bool	bar_enabled;
-	extern bool	bar_at_bottom;
-	extern int	bar_border_width;
-	extern int	bar_justify;
-	extern int	bar_padding_horizontal;
-	extern int	bar_padding_vertical;
-	extern int	bar_workspace_limit;
-	extern char	*bar_format;
-	extern bool	disable_border;
-	extern bool	disable_border_always;
-	extern bool	disable_padding;
-	extern bool	disable_padding_always;
-	extern int	region_padding;
-	extern bool	maximize_hide_bar;
-	extern bool	maximize_hide_other;
-	extern bool	max_layout_maximize;
-	extern bool	fullscreen_hide_other;
-	extern int	fullscreen_unfocus;
-	extern int	maximized_unfocus;
-	extern bool	clock_enabled;
-	extern char	*clock_format;
-	extern bool	stack_enabled;
-	extern bool	iconic_enabled;
-	extern bool	urgent_enabled;
-	extern bool	urgent_collapse;
-	extern bool	window_class_enabled;
-	extern bool	window_instance_enabled;
-	extern bool	window_name_enabled;
-	extern int	workspace_limit;
-	extern bool	workspace_autorotate;
-	extern bool	workspace_clamp;
-	extern uint32_t	workspace_indicator;
-	extern bool	cycle_empty;
-	extern bool	cycle_visible;
-	extern int	focus_close;
-	extern bool	focus_close_wrap;
-	extern int	focus_default;
-	extern int	spawn_position;
-	extern int	uniconify_order;
-	extern double	dialog_ratio;
-	extern bool	center_adaptive;
-	extern bool	center_autobalance;
-	extern bool	center_noautostack;
-	extern bool	center_nowrap;
 	/* Mark strings. */
-	extern char	*focus_mark_none;
-	extern char	*focus_mark_normal;
-	extern char	*focus_mark_floating;
-	extern char	*focus_mark_free;
-	extern char	*focus_mark_maximized;
-	extern char	*workspace_mark_current;
-	extern char	*workspace_mark_current_suffix;
-	extern char	*workspace_mark_urgent;
-	extern char	*workspace_mark_urgent_suffix;
-	extern char	*workspace_mark_active;
-	extern char	*workspace_mark_active_suffix;
-	extern char	*workspace_mark_empty;
-	extern char	*workspace_mark_empty_suffix;
-	extern char	*stack_mark_vertical;
-	extern char	*stack_mark_vertical_flip;
-	extern char	*stack_mark_vertical_center;
-	extern char	*stack_mark_vertical_center_flip;
-	extern char	*stack_mark_horizontal;
-	extern char	*stack_mark_horizontal_flip;
-	extern char	*stack_mark_horizontal_center;
-	extern char	*stack_mark_horizontal_center_flip;
-	extern char	*stack_mark_max;
-	extern char	*stack_mark_floating;
 
 	char	buf[8192];
 	char	esc[256];
@@ -1023,76 +949,6 @@ set_str(const char *key, const char *value, char **var, size_t maxlen)
 static void
 handle_config_set(const char *key, const char *value)
 {
-	extern int	border_width;
-	extern int	tile_gap;
-	extern bool	bar_enabled;
-	extern bool	bar_at_bottom;
-	extern int	bar_border_width;
-	extern int	bar_height;
-	extern int	bar_justify;
-	extern int	bar_padding_horizontal;
-	extern int	bar_padding_vertical;
-	extern int	bar_workspace_limit;
-	extern char	*bar_format;
-	extern bool	disable_border;
-	extern bool	disable_border_always;
-	extern bool	disable_padding;
-	extern bool	disable_padding_always;
-	extern int	region_padding;
-	extern bool	maximize_hide_bar;
-	extern bool	maximize_hide_other;
-	extern bool	max_layout_maximize;
-	extern bool	fullscreen_hide_other;
-	extern int	fullscreen_unfocus;
-	extern int	maximized_unfocus;
-	extern bool	clock_enabled;
-	extern char	*clock_format;
-	extern bool	stack_enabled;
-	extern bool	iconic_enabled;
-	extern bool	urgent_enabled;
-	extern bool	urgent_collapse;
-	extern bool	window_class_enabled;
-	extern bool	window_instance_enabled;
-	extern bool	window_name_enabled;
-	extern int	workspace_limit;
-	extern bool	workspace_autorotate;
-	extern bool	workspace_clamp;
-	extern uint32_t	workspace_indicator;
-	extern bool	cycle_empty;
-	extern bool	cycle_visible;
-	extern int	focus_close;
-	extern bool	focus_close_wrap;
-	extern int	focus_default;
-	extern int	spawn_position;
-	extern int	uniconify_order;
-	extern double	dialog_ratio;
-	extern bool	center_adaptive;
-	extern bool	center_autobalance;
-	extern bool	center_noautostack;
-	extern bool	center_nowrap;
-	extern char	*focus_mark_none;
-	extern char	*focus_mark_normal;
-	extern char	*focus_mark_floating;
-	extern char	*focus_mark_free;
-	extern char	*focus_mark_maximized;
-	extern char	*workspace_mark_current;
-	extern char	*workspace_mark_current_suffix;
-	extern char	*workspace_mark_urgent;
-	extern char	*workspace_mark_urgent_suffix;
-	extern char	*workspace_mark_active;
-	extern char	*workspace_mark_active_suffix;
-	extern char	*workspace_mark_empty;
-	extern char	*workspace_mark_empty_suffix;
-	extern char	*stack_mark_vertical;
-	extern char	*stack_mark_vertical_flip;
-	extern char	*stack_mark_vertical_center;
-	extern char	*stack_mark_vertical_center_flip;
-	extern char	*stack_mark_horizontal;
-	extern char	*stack_mark_horizontal_flip;
-	extern char	*stack_mark_horizontal_center;
-	extern char	*stack_mark_horizontal_center_flip;
-	extern char	*stack_mark_max;
-	extern char	*stack_mark_floating;
 
 	int	needs_layout = 0;
 	int	needs_bar = 0;
@@ -1420,53 +1276,6 @@ handle_config_set(const char *key, const char *value)
 static void
 handle_config_reset(void)
 {
-	extern int	border_width;
-	extern int	tile_gap;
-	extern bool	bar_enabled;
-	extern bool	bar_at_bottom;
-	extern int	bar_border_width;
-	extern int	bar_height;
-	extern int	bar_justify;
-	extern int	bar_padding_horizontal;
-	extern int	bar_padding_vertical;
-	extern int	bar_workspace_limit;
-	extern char	*bar_format;
-	extern bool	disable_border;
-	extern bool	disable_border_always;
-	extern bool	disable_padding;
-	extern bool	disable_padding_always;
-	extern int	region_padding;
-	extern bool	maximize_hide_bar;
-	extern bool	maximize_hide_other;
-	extern bool	max_layout_maximize;
-	extern bool	fullscreen_hide_other;
-	extern int	fullscreen_unfocus;
-	extern int	maximized_unfocus;
-	extern bool	clock_enabled;
-	extern char	*clock_format;
-	extern bool	stack_enabled;
-	extern bool	iconic_enabled;
-	extern bool	urgent_enabled;
-	extern bool	urgent_collapse;
-	extern bool	window_class_enabled;
-	extern bool	window_instance_enabled;
-	extern bool	window_name_enabled;
-	extern int	workspace_limit;
-	extern bool	workspace_autorotate;
-	extern bool	workspace_clamp;
-	extern uint32_t	workspace_indicator;
-	extern bool	cycle_empty;
-	extern bool	cycle_visible;
-	extern int	focus_close;
-	extern bool	focus_close_wrap;
-	extern int	focus_default;
-	extern int	spawn_position;
-	extern int	uniconify_order;
-	extern double	dialog_ratio;
-	extern bool	center_adaptive;
-	extern bool	center_autobalance;
-	extern bool	center_noautostack;
-	extern bool	center_nowrap;
 
 	/* Spectrwm defaults. */
 	border_width = 1;
@@ -1537,29 +1346,6 @@ handle_config_reset(void)
 
 	/* Reset mark strings to match main() init / setup_marks. */
 	{
-	extern char	*focus_mark_none;
-	extern char	*focus_mark_normal;
-	extern char	*focus_mark_floating;
-	extern char	*focus_mark_free;
-	extern char	*focus_mark_maximized;
-	extern char	*workspace_mark_current;
-	extern char	*workspace_mark_current_suffix;
-	extern char	*workspace_mark_urgent;
-	extern char	*workspace_mark_urgent_suffix;
-	extern char	*workspace_mark_active;
-	extern char	*workspace_mark_active_suffix;
-	extern char	*workspace_mark_empty;
-	extern char	*workspace_mark_empty_suffix;
-	extern char	*stack_mark_vertical;
-	extern char	*stack_mark_vertical_flip;
-	extern char	*stack_mark_vertical_center;
-	extern char	*stack_mark_vertical_center_flip;
-	extern char	*stack_mark_horizontal;
-	extern char	*stack_mark_horizontal_flip;
-	extern char	*stack_mark_horizontal_center;
-	extern char	*stack_mark_horizontal_center_flip;
-	extern char	*stack_mark_max;
-	extern char	*stack_mark_floating;
 
 #define RESETMARK(var, val) do {			\
 	free(var);					\
@@ -1795,8 +1581,6 @@ action_focus_prev(void)
 static void
 action_cycle_layout(void)
 {
-	extern struct swm_layout	*layout_order[];
-	extern int			 layout_order_count;
 	struct swm_workspace		*ws;
 	int				 i;
 
@@ -1924,7 +1708,6 @@ action_master_del(void)
 static void
 action_layout_vertical(void)
 {
-	extern struct swm_layout	layouts[];
 	struct swm_workspace		*ws = wscr.base.r_focus->ws;
 
 	if (ws == NULL)
@@ -1937,7 +1720,6 @@ action_layout_vertical(void)
 static void
 action_layout_horizontal(void)
 {
-	extern struct swm_layout	layouts[];
 	struct swm_workspace		*ws = wscr.base.r_focus->ws;
 
 	if (ws == NULL)
@@ -2053,8 +1835,6 @@ action_ws_next(void)
 	struct swm_workspace	*nws;
 	int			 idx, start;
 
-	extern int	workspace_limit;
-	extern bool	cycle_empty;
 
 	if (r == NULL || r->ws == NULL)
 		return;
@@ -2085,8 +1865,6 @@ action_ws_prev(void)
 	struct swm_workspace	*nws;
 	int			 idx, start;
 
-	extern int	workspace_limit;
-	extern bool	cycle_empty;
 
 	if (r == NULL || r->ws == NULL)
 		return;
@@ -2351,7 +2129,6 @@ action_uniconify_win(int id)
 static void
 handle_control_msg(const char *msg, size_t len)
 {
-	extern int	workspace_limit;
 
 	/* Simple JSON parsing — messages are small and well-structured. */
 	char		 action[64];
@@ -2422,7 +2199,6 @@ handle_control_msg(const char *msg, size_t len)
 			if (*ep == '\0' && v >= 0)
 				action_uniconify_win((int)v);
 		} else if (strcmp(action, "bar_toggle") == 0) {
-			extern bool	bar_enabled;
 			bar_enabled = !bar_enabled;
 			send_config();
 			layout_dirty = 1;
@@ -2888,7 +2664,6 @@ setup_screen(void)
 	r->ws = get_workspace(s, 0);
 	r->ws->r = r;
 	{
-		extern struct swm_layout	layouts[];
 		r->ws->cur_layout = &layouts[SWM_V_STACK];
 	}
 
@@ -2912,7 +2687,6 @@ setup_screen(void)
 	s->r->ws = get_workspace(s, -1);
 	s->r->ws->r = s->r;
 	{
-		extern struct swm_layout	layouts[];
 		s->r->ws->cur_layout = &layouts[SWM_FLOATING_STACK];
 	}
 
@@ -2995,7 +2769,6 @@ main(int argc, char **argv)
 	 * - Mod+F: float_toggle (spectrwm: search_win)
 	 */
 	{
-		extern uint16_t	 mod_key;
 
 		setbinding(mod_key, KEYBIND, SWM_XK_q, 0,
 		    FN_WIND_DEL, 0, NULL);
@@ -3016,16 +2789,6 @@ main(int argc, char **argv)
 	 *   +N:+I +S <+D> {+M} clock +C:+T +F +64W +A +V
 	 */
 	{
-		extern bool	bar_enabled;
-		extern int	bar_height;
-		extern int	bar_border_width;
-		extern bool	stack_enabled;
-		extern bool	clock_enabled;
-		extern char	*clock_format;
-		extern bool	window_class_enabled;
-		extern bool	window_instance_enabled;
-		extern bool	window_name_enabled;
-		extern int	workspace_limit;
 
 		bar_enabled = true;
 		bar_border_width = 1;
@@ -3049,29 +2812,6 @@ main(int argc, char **argv)
 
 	/* Set default mark strings (matches spectrwm load_defaults). */
 	{
-		extern char	*stack_mark_vertical;
-		extern char	*stack_mark_vertical_flip;
-		extern char	*stack_mark_vertical_center;
-		extern char	*stack_mark_vertical_center_flip;
-		extern char	*stack_mark_horizontal;
-		extern char	*stack_mark_horizontal_flip;
-		extern char	*stack_mark_horizontal_center;
-		extern char	*stack_mark_horizontal_center_flip;
-		extern char	*stack_mark_max;
-		extern char	*stack_mark_floating;
-		extern char	*focus_mark_none;
-		extern char	*focus_mark_normal;
-		extern char	*focus_mark_floating;
-		extern char	*focus_mark_free;
-		extern char	*focus_mark_maximized;
-		extern char	*workspace_mark_current;
-		extern char	*workspace_mark_current_suffix;
-		extern char	*workspace_mark_urgent;
-		extern char	*workspace_mark_urgent_suffix;
-		extern char	*workspace_mark_active;
-		extern char	*workspace_mark_active_suffix;
-		extern char	*workspace_mark_empty;
-		extern char	*workspace_mark_empty_suffix;
 
 #define SETMARK(var, val) do {					\
 	if ((var) == NULL && ((var) = strdup(val)) == NULL)	\
@@ -3161,7 +2901,6 @@ main(int argc, char **argv)
 	 * the workspace tree.
 	 */
 	{
-		extern int	workspace_limit;
 		struct swm_workspace	*ws;
 		int			 i;
 		for (i = 0; i < workspace_limit; i++) {

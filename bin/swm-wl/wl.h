@@ -241,7 +241,6 @@ struct wl_keyboard {
 
 /* --- Globals ------------------------------------------------------------- */
 
-extern struct swm_ctx		*ctx;
 extern struct wl_screen		 wscr;
 
 extern struct wl_display	*wl_dpy;

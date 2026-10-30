@@ -222,7 +222,7 @@ int			 layout_order_count = 0;
  * Matches spectrwm's load_defaults().
  */
 void
-setup_defaults(struct swm_ctx *ctx)
+setup_defaults(struct swm_ctx *c)
 {
 	int	i;
 
@@ -237,10 +237,10 @@ setup_defaults(struct swm_ctx *ctx)
 	 * swm_init() there are none yet, and each backend gives a screen
 	 * its defaults as it makes it ---
 	 */
-	if (ctx != NULL)
-		for (i = 0; i < ctx->num_screens; i++) {
-			clear_colors(ctx->screens[i]);
-			setup_colors(ctx->screens[i]);
+	if (c != NULL)
+		for (i = 0; i < c->num_screens; i++) {
+			clear_colors(c->screens[i]);
+			setup_colors(c->screens[i]);
 		}
 
 	/* --- wayland_setenv's lines: a reload takes the file's anew --- */
@@ -386,20 +386,20 @@ struct swm_ctx *
 swm_init(struct swm_backend_ops *ops, void *backend_ctx,
     const char *config_path)
 {
-	struct swm_ctx	*ctx;
+	struct swm_ctx	*c;
 
 	(void)config_path;	/* reserved — conf_load() is in the backend */
 
-	if ((ctx = calloc(1, sizeof(struct swm_ctx))) == NULL)
+	if ((c = calloc(1, sizeof(struct swm_ctx))) == NULL)
 		err(1, "swm_init: calloc");
 
-	ctx->ops = ops;
-	ctx->backend_ctx = backend_ctx;
+	c->ops = ops;
+	c->backend_ctx = backend_ctx;
 
 	time_started = time(NULL);
 
 	/* Set all config globals to compiled-in defaults. */
-	setup_defaults(ctx);
+	setup_defaults(c);
 
 	/* Install default key and button bindings. */
 	setup_keybindings();
@@ -408,7 +408,7 @@ swm_init(struct swm_backend_ops *ops, void *backend_ctx,
 	/* Install default quirks. */
 	setup_quirks();
 
-	return (ctx);
+	return (c);
 }
 
 /*
@@ -419,7 +419,7 @@ swm_init(struct swm_backend_ops *ops, void *backend_ctx,
  * (windows, screens, regions) before calling this.
  */
 void
-swm_shutdown(struct swm_ctx *ctx)
+swm_shutdown(struct swm_ctx *c)
 {
 	struct swm_binding	*bp, *bpnext;
 
@@ -472,7 +472,7 @@ swm_shutdown(struct swm_ctx *ctx)
 	free(stack_mark_horizontal_center);	stack_mark_horizontal_center = NULL;
 	free(stack_mark_horizontal_center_flip); stack_mark_horizontal_center_flip = NULL;
 
-	free(ctx);
+	free(c);
 }
 
 /*
@@ -483,7 +483,7 @@ swm_shutdown(struct swm_ctx *ctx)
  * quirks.  The backend calls this before re-loading the config file.
  */
 int
-swm_reload_config(struct swm_ctx *ctx, const char *config_path)
+swm_reload_config(struct swm_ctx *c, const char *config_path)
 {
 	struct swm_binding	*bp, *bpnext;
 	int			 i;
@@ -495,9 +495,9 @@ swm_reload_config(struct swm_ctx *ctx, const char *config_path)
 	 * them), but repeatable keys must not accumulate across
 	 * re-parses.  Topology changes need a restart.
 	 */
-	if (ctx != NULL)
-		for (i = 0; i < ctx->num_screens; i++)
-			session_cfg_reload_reset(ctx->screens[i]);
+	if (c != NULL)
+		for (i = 0; i < c->num_screens; i++)
+			session_cfg_reload_reset(c->screens[i]);
 
 	/* Clear existing bindings. */
 	RB_FOREACH_SAFE(bp, swm_binding_tree, &bindings, bpnext) {
@@ -511,7 +511,7 @@ swm_reload_config(struct swm_ctx *ctx, const char *config_path)
 	clear_spawns();
 
 	/* Reset all config globals to compiled-in defaults. */
-	setup_defaults(ctx);
+	setup_defaults(c);
 
 	/* Re-install default bindings and quirks. */
 	setup_keybindings();

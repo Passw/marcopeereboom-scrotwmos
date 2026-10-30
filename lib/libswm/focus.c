@@ -34,7 +34,6 @@
 
 #include "lib/libswm/swm_internal.h"
 
-extern struct swm_ctx	*ctx;	/* the backend's: its ops */
 
 /* --- Focus queries ------------------------------------------------------- */
 
@@ -140,9 +139,6 @@ get_focus_other(struct swm_win *win)
 	struct swm_workspace	*ws = NULL;
 
 	/* these are config globals; will become ctx->cfg.* */
-	extern int		focus_close;
-	extern bool		focus_close_wrap;
-	extern int		focus_default;
 
 	if (!(win && win->ws))
 		goto done;
