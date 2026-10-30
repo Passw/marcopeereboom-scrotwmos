@@ -19,6 +19,8 @@
 
 #include <sys/types.h>
 
+#include <stdio.h>
+
 /*
  * The identity configured for a session -- a vm's guest runs as it
  * now; a container's run_uid flip lands with the share.  It is set in
@@ -39,6 +41,31 @@
  * regress/test_ping_range.sh holds the two together.
  */
 #define SESSION_UID_FLOOR	500000U
+
+/*
+ * An id a session is given -- its uid, its sharers' gid -- is at or
+ * above floor and below the no-id, (uid_t)-1.  0; -1 with errbuf, when
+ * there is one, naming what the id is ("session_uid", "share_gid") and
+ * the kind it is not ("user", "group").
+ */
+static inline int
+session_id_range_check(const char *what, const char *kind, unsigned long id,
+    unsigned long floor, char *errbuf, size_t errlen)
+{
+	if (id < floor) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen, "%s %lu is below the floor %lu",
+			    what, id, floor);
+		return (-1);
+	}
+	if (id >= (uid_t)-1) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen, "%s %lu is the no-%s id", what,
+			    id, kind);
+		return (-1);
+	}
+	return (0);
+}
 
 /*
  * The uid the net VM's VMM runs as: one the monitor keeps for the trunk,

@@ -64,8 +64,8 @@ session_peers_ok(const char *list)
 		if (!session_user_ok(name) || c[1] < '0' || c[1] > '9')
 			return (0);
 		u = strtoul(c + 1, &e, 10);
-		if (u < SESSION_UID_FLOOR || u >= (uid_t)-1 ||
-		    (*e != ',' && *e != '\0'))
+		if (session_id_range_check("", "", u, SESSION_UID_FLOOR, NULL,
+		    0) != 0 || (*e != ',' && *e != '\0'))
 			return (0);
 		if (*e == '\0')
 			return (1);

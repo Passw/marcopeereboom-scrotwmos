@@ -1093,19 +1093,9 @@ session_uid_ok(uid_t uid, int kind, const uid_t *taken, size_t ntaken,
 	}
 	if (uid == 0)			/* a plain daemon may run without one */
 		return (0);
-	if (uid < SESSION_UID_FLOOR) {
-		if (errbuf != NULL)
-			snprintf(errbuf, errlen,
-			    "session_uid %u is below the floor %u",
-			    (unsigned)uid, SESSION_UID_FLOOR);
+	if (session_id_range_check("session_uid", "user", uid,
+	    SESSION_UID_FLOOR, errbuf, errlen) != 0)
 		return (-1);
-	}
-	if (uid >= (uid_t)-1) {
-		if (errbuf != NULL)
-			snprintf(errbuf, errlen,
-			    "session_uid %u is the no-user id", (unsigned)uid);
-		return (-1);
-	}
 	/*
 	 * run_gid is set to this number too, so it must not name a real
 	 * group either -- a uid that clears passwd can still collide with
@@ -1728,7 +1718,8 @@ session_config_validate(const struct session_config *cfg,
 	 * container or a vm -- needs one, and any value given must clear
 	 * the floor and stay below (uid_t)-1.  The monitor re-checks it
 	 * authoritatively (unique, not in passwd) in session_uid_ok.  The
-	 * trunk's and a vmm-gfx's are below it, each checked as its own.
+	 * trunk's and a vmm-gfx's are below the floor, each checked as its
+	 * own, so for them the floor is 1.
 	 */
 	if ((cfg->kind == SESSION_KIND_VM ||
 	    cfg->kind == SESSION_KIND_CONTAINER) &&
@@ -1739,21 +1730,10 @@ session_config_validate(const struct session_config *cfg,
 			    "above %u", SESSION_UID_FLOOR);
 		return (-1);
 	}
-	if (cfg->session_uid != 0 && cfg->session_uid < SESSION_UID_FLOOR &&
-	    cfg->kind != SESSION_KIND_GFX && !monitor_vm(cfg)) {
-		if (errbuf != NULL)
-			snprintf(errbuf, errlen,
-			    "session_uid %u is below the floor %u",
-			    (unsigned)cfg->session_uid, SESSION_UID_FLOOR);
+	if (cfg->session_uid != 0 && session_id_range_check("session_uid",
+	    "user", cfg->session_uid, cfg->kind == SESSION_KIND_GFX ||
+	    monitor_vm(cfg) ? 1 : SESSION_UID_FLOOR, errbuf, errlen) != 0)
 		return (-1);
-	}
-	if (cfg->session_uid >= (uid_t)-1) {
-		if (errbuf != NULL)
-			snprintf(errbuf, errlen,
-			    "session_uid %u is the no-user id",
-			    (unsigned)cfg->session_uid);
-		return (-1);
-	}
 
 	/*
 	 * The share is opt-in.  When on, it names one directory to bind at
@@ -1787,20 +1767,9 @@ session_config_validate(const struct session_config *cfg,
 				    SESSION_PATH_MAX);
 			return (-1);
 		}
-		if (cfg->share_gid < SESSION_UID_FLOOR) {
-			if (errbuf != NULL)
-				snprintf(errbuf, errlen,
-				    "share_gid %u is below the floor %u",
-				    (unsigned)cfg->share_gid, SESSION_UID_FLOOR);
+		if (session_id_range_check("share_gid", "group", cfg->share_gid,
+		    SESSION_UID_FLOOR, errbuf, errlen) != 0)
 			return (-1);
-		}
-		if (cfg->share_gid >= (gid_t)-1) {
-			if (errbuf != NULL)
-				snprintf(errbuf, errlen,
-				    "share_gid %u is the no-group id",
-				    (unsigned)cfg->share_gid);
-			return (-1);
-		}
 		/*
 		 * The sharers' group must be a bare number that names no
 		 * real host group -- the same gate session_uid_ok puts on
