@@ -776,6 +776,23 @@ drop_caps(void)
 }
 
 /*
+ * A child becomes uid:gid, with these groups and keep's capabilities
+ * (session_caps_become), or ends: SESSION_EXIT_CAPS or _SETID says
+ * which step refused.
+ */
+static void
+become(uid_t uid, gid_t gid, const gid_t *groups, size_t ngroups,
+    uint64_t keep)
+{
+	switch (session_caps_become(uid, gid, groups, ngroups, keep)) {
+	case -1:
+		_exit(SESSION_EXIT_CAPS);
+	case -2:
+		_exit(SESSION_EXIT_SETID);
+	}
+}
+
+/*
  * Seccomp-BPF syscall filtering.
  *
  * Three filters for three process roles:
@@ -4277,19 +4294,10 @@ reaper_exec(const struct session_config *cfg, const sigset_t *oldmask)
 	 * and the signal is set after the identity change, which would
 	 * clear it.  Before seccomp, which forbids prctl.
 	 */
-	if (cfg->run_uid != 0) {
-		if (session_caps_drop_phase1(0) != 0)
-			_exit(SESSION_EXIT_CAPS);
-		if (setgroups(0, NULL) != 0 ||
-		    setgid(cfg->run_gid) != 0 ||
-		    setuid(cfg->run_uid) != 0)
-			_exit(SESSION_EXIT_SETID);
-		if (session_caps_drop_phase2(0) != 0)
-			_exit(SESSION_EXIT_CAPS);
-	} else {
-		if (drop_caps() != 0)
-			_exit(SESSION_EXIT_CAPS);
-	}
+	if (cfg->run_uid != 0)
+		become(cfg->run_uid, cfg->run_gid, NULL, 0, 0);
+	else if (drop_caps() != 0)
+		_exit(SESSION_EXIT_CAPS);
 	/* No getppid() recheck: PID-ns getppid() reads 0 — see the
 	 * first arm in child_setup(). */
 	if (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0)
@@ -5439,33 +5447,7 @@ child_exec(const struct session_config *cfg, pid_t launcher, int exefd)
 			_exit(SESSION_EXIT_RLIMIT);
 	}
 
-	/*
-	 * Drop capabilities and optionally change identity.
-	 *
-	 * Two-phase when run_uid is set: drop bounding set first
-	 * (requires CAP_SETPCAP), then clear supplementary groups
-	 * and setgid/setuid (requires CAP_SETGID/CAP_SETUID),
-	 * then zero remaining capability sets.
-	 *
-	 * After setuid from root to non-root, the kernel auto-clears
-	 * the effective and permitted sets but NOT the inheritable
-	 * set.  The explicit capset in phase 2 zeroes all three.
-	 */
 	if (cfg->run_uid != 0) {
-		/*
-		 * The screen's vmm-gfx keeps CAP_SYS_NICE, for its context's
-		 * priority, and no other (design decision
-		 * 11): through the setuid by PR_SET_KEEPCAPS, through its exec
-		 * by the ambient set.  Its seccomp list refuses every other
-		 * use of it.
-		 */
-		uint64_t	ckeep = cfg->screen &&
-				    cfg->kind == SESSION_KIND_GFX ?
-				    1ULL << CAP_SYS_NICE : 0;
-
-		if (session_caps_drop_phase1(ckeep) != 0 || (ckeep != 0 &&
-		    prctl(PR_SET_KEEPCAPS, 1, 0, 0, 0) != 0))
-			_exit(SESSION_EXIT_CAPS);
 		/*
 		 * A sharing session keeps the sharers' group, so the setgid
 		 * share dir and umask 002 (below) make its files
@@ -5473,23 +5455,20 @@ child_exec(const struct session_config *cfg, pid_t launcher, int exefd)
 		 * keeps its render node's group (_gpu), so it can open the
 		 * node, and so does a vmm-gfx, its root's one node.  Nothing
 		 * else: a VM is handed /dev/kvm open (-M), so it needs no
-		 * kvm group.
+		 * kvm group.  The screen's vmm-gfx keeps CAP_SYS_NICE, for
+		 * its context's priority, and no other capability
+		 * (doc/design-gfx-all-vm.md, decision 11); its seccomp list
+		 * refuses every other use of it.
 		 */
 		gid_t	sg[2];
-		int	ng = 0;
+		size_t	ng = 0;
 
 		if (cfg->share && cfg->share_gid != 0)
 			sg[ng++] = cfg->share_gid;
 		if (cfg->gpu && !cfg->rescue && (sg[ng] = gpu_node_gid()) != 0)
 			ng++;
-		if (setgroups((size_t)ng, ng > 0 ? sg : NULL) != 0)
-			_exit(SESSION_EXIT_SETID);
-		if (setgid(cfg->run_gid) != 0 ||
-		    setuid(cfg->run_uid) != 0)
-			_exit(SESSION_EXIT_SETID);
-		if ((ckeep != 0 ? session_caps_ambient(ckeep) :
-		    session_caps_drop_phase2(0)) != 0)
-			_exit(SESSION_EXIT_CAPS);
+		become(cfg->run_uid, cfg->run_gid, sg, ng, cfg->screen &&
+		    cfg->kind == SESSION_KIND_GFX ? 1ULL << CAP_SYS_NICE : 0);
 	} else if (!cfg->rescue) {
 		/* A rescue session keeps every capability: its power. */
 		if (drop_caps() != 0)
@@ -5745,19 +5724,10 @@ child_setup(const struct session_config *cfg, int sync_fd, int root)
 		close_all_but(NULL, 0);
 		if (chdir("/") != 0)
 			_exit(SESSION_EXIT_CHDIR);
-		if (cfg->run_uid != 0) {
-			if (session_caps_drop_phase1(0) != 0)
-				_exit(SESSION_EXIT_CAPS);
-			if (setgroups(0, NULL) != 0 ||
-			    setgid(cfg->run_gid) != 0 ||
-			    setuid(cfg->run_uid) != 0)
-				_exit(SESSION_EXIT_SETID);
-			if (session_caps_drop_phase2(0) != 0)
-				_exit(SESSION_EXIT_CAPS);
-		} else {
-			if (drop_caps() != 0)
-				_exit(SESSION_EXIT_CAPS);
-		}
+		if (cfg->run_uid != 0)
+			become(cfg->run_uid, cfg->run_gid, NULL, 0, 0);
+		else if (drop_caps() != 0)
+			_exit(SESSION_EXIT_CAPS);
 		/*
 		 * The launcher dying must cascade: the relay dies with
 		 * the compositor or monitor, the reaper dies with the

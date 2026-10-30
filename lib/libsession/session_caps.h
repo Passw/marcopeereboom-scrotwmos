@@ -68,4 +68,15 @@ int	session_caps_drop_phase2(uint64_t keep);
  */
 int	session_caps_ambient(uint64_t keep);
 
+/*
+ * The process becomes uid:gid with these supplementary groups and no
+ * capability but keep's, which it holds through the setuid and into
+ * its exec (session_caps_ambient): the bounding set first, which takes
+ * CAP_SETPCAP, then the identity, which takes CAP_SETUID and
+ * CAP_SETGID, then the sets.  0; -1 for a capability step that failed,
+ * -2 for the identity's, errno set.
+ */
+int	session_caps_become(uid_t uid, gid_t gid, const gid_t *groups,
+	    size_t ngroups, uint64_t keep);
+
 #endif

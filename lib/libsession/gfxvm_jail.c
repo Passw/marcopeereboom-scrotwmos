@@ -230,10 +230,7 @@ jail_child(int slot, int exe, char *const argv[], int minor)
 	r.rlim_cur = r.rlim_max = 0;
 	if (setrlimit(RLIMIT_CORE, &r) != 0)
 		_exit(GFXVM_JAIL_EXIT_ID);
-	if (session_caps_drop_phase1(0) != 0 || setgroups(0, NULL) != 0 ||
-	    setgid(uid) != 0 || setuid(uid) != 0 ||
-	    session_caps_drop_phase2(0) != 0 ||
-	    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 ||
+	if (session_caps_become(uid, uid, NULL, 0, 0) != 0 ||
 	    prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0)
 		_exit(GFXVM_JAIL_EXIT_ID);
 	/*

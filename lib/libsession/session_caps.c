@@ -17,6 +17,7 @@
 #include <sys/syscall.h>
 
 #include <errno.h>
+#include <grp.h>
 #include <linux/capability.h>
 #include <string.h>
 #include <sys/prctl.h>
@@ -87,4 +88,18 @@ session_caps_ambient(uint64_t keep)
 		    PR_CAP_AMBIENT_RAISE, (unsigned long)cap, 0, 0) != 0)
 			return (-1);
 	return (0);
+}
+
+int
+session_caps_become(uid_t uid, gid_t gid, const gid_t *groups,
+    size_t ngroups, uint64_t keep)
+{
+	if (session_caps_drop_phase1(keep) != 0 ||
+	    (keep != 0 && prctl(PR_SET_KEEPCAPS, 1, 0, 0, 0) != 0))
+		return (-1);
+	if (setgroups(ngroups, groups) != 0 || setgid(gid) != 0 ||
+	    setuid(uid) != 0)
+		return (-2);
+	return ((keep != 0 ? session_caps_ambient(keep) :
+	    session_caps_drop_phase2(0)) != 0 ? -1 : 0);
 }
