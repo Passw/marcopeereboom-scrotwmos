@@ -1072,10 +1072,19 @@ tth_record_put(void *arg, int dfd, const char *dir,
 	return (monitor_keys_rec_write(dfd, dir, r));
 }
 
+/* The session's record sealed again, and the world's, its settings. */
 static int
 tth_record_reseal(void *arg, int dfd, const char *dir)
 {
-	return (monitor_keys_rec_reseal(dfd, dir));
+	int	sfd, rc;
+
+	rc = monitor_keys_rec_reseal(dfd, dir);
+	if ((sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0 || monitor_keys_place_reseal(sfd) < 0)
+		rc = -1;
+	if (sfd >= 0)
+		(void)close(sfd);
+	return (rc);
 }
 
 /* A flat point's name, under the held master: points_move's. */
@@ -1088,7 +1097,7 @@ tth_flat_name(const void *arg, const char *label, const char *hour,
 
 /*
  * The flat store of parts 1 and 2 into a home's new directory: its
- * points and anchor (points_move), then the world's one record.
+ * points and anchor (points_move), then the world's record's place.
  */
 static int
 tth_adopt(void *arg, int dfd, const char *dir, const char *label)

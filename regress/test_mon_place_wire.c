@@ -1409,9 +1409,10 @@ sess_path_test(void)
  * A session's record (doc/design-libtt.md): stored in its directory
  * under its own master and loaded back; copied into another session's
  * directory, or loaded under another world's master, it does not open;
- * the flat store's one record moved in, the old one gone; moved before
- * a cut that left the old one, the old one goes and the session's stays
- * as it was.
+ * the world's record of parts 1 and 2 moved in, its settings (F12) kept
+ * in it alone and not moved; the settings alone are not moved again;
+ * moved before a cut that left the old one, the session's stays as it
+ * was and the world's keeps its settings alone.
  */
 static void
 rec_test(void)
@@ -1462,28 +1463,36 @@ rec_test(void)
 	check(place_rec_load(bfd, PLACE_REC, ma, &got) == -1,
 	    "rec: a link planted in the directory is not followed");
 	(void)unlinkat(bfd, PLACE_REC, 0);
-	/* The flat store's one record, moved into b. */
+	/* The world's record, a setting set, moved into b. */
 	(void)keys_tt_master(m, "b.2", mb);
+	r.settings.natural = KEYS_SET_ON;
 	ok = place_rec_store(sfd, name, m, &r) == 0;
 	check(ok && place_rec_move(sfd, name, m, bfd, mb) == 0 &&
-	    faccessat(sfd, name, F_OK, 0) != 0 &&
 	    place_rec_load(bfd, PLACE_REC, mb, &got) == 0 &&
-	    strcmp(got.addr, r.addr) == 0, "rec: the flat record moved in, "
-	    "the old one gone");
-	check(place_rec_move(sfd, name, m, bfd, mb) == 1,
-	    "rec: none left to move, 1");
-	/* A cut after the write: the old one goes, b's stays b's. */
+	    strcmp(got.addr, r.addr) == 0 && got.settings.natural == 0,
+	    "rec: the world's place moved in, not its settings");
+	check(place_rec_load(sfd, name, m, &got) == 1 &&
+	    got.addr[0] == '\0' && got.settings.natural == KEYS_SET_ON,
+	    "rec: the world's record kept, its settings alone");
+	check(place_rec_move(sfd, name, m, bfd, mb) == 1 &&
+	    place_rec_load(sfd, name, m, &got) == 1 &&
+	    got.settings.natural == KEYS_SET_ON,
+	    "rec: the settings alone not moved again, 1");
+	/* A cut after the write: b's stays b's, the world's its settings. */
 	(void)snprintf(r.addr, sizeof(r.addr), "usb:ffff/");
 	ok = place_rec_store(sfd, name, m, &r) == 0;
 	check(ok && place_rec_move(sfd, name, m, bfd, mb) == 0 &&
-	    faccessat(sfd, name, F_OK, 0) != 0 &&
 	    place_rec_load(bfd, PLACE_REC, mb, &got) == 0 &&
-	    strcmp(got.addr, "usb:abcd/") == 0,
-	    "rec: moved before a cut: the old one goes, the session's kept");
+	    strcmp(got.addr, "usb:abcd/") == 0 &&
+	    place_rec_load(sfd, name, m, &got) == 1 &&
+	    got.addr[0] == '\0' && got.settings.natural == KEYS_SET_ON,
+	    "rec: moved before a cut: the session's kept, the world's its "
+	    "settings");
 	explicit_bzero(&got, sizeof(got));
 	explicit_bzero(&r, sizeof(r));
 	(void)unlinkat(afd, PLACE_REC, 0);
 	(void)unlinkat(bfd, PLACE_REC, 0);
+	(void)unlinkat(sfd, name, 0);
 	(void)close(afd);
 	(void)close(bfd);
 	(void)unlinkat(sfd, "a.1", AT_REMOVEDIR);

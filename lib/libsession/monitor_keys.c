@@ -453,6 +453,36 @@ monitor_keys_place(int storefd, struct keys_place_rec *r)
 }
 
 int
+monitor_keys_place_write(int storefd, const struct keys_place_rec *r)
+{
+	char	name[KEYS_BLOB_NAME_LEN + 1];
+
+	if (!monitor_keys_have() ||
+	    keys_blob_name(ms->master, KEYS_BLOB_PLACE, NULL, name) != 0)
+		return (-1);
+	return (place_rec_store(storefd, name, ms->master, r));
+}
+
+int
+monitor_keys_place_reseal(int storefd)
+{
+	struct keys_place_rec	r;
+	char			name[KEYS_BLOB_NAME_LEN + 1];
+	int			rc;
+
+	if (!monitor_keys_have() ||
+	    keys_blob_name(ms->master, KEYS_BLOB_PLACE, NULL, name) != 0 ||
+	    faccessat(storefd, name, F_OK, AT_SYMLINK_NOFOLLOW) != 0)
+		return (1);
+	/* "none" (1) is resealed as none, its settings with it. */
+	if ((rc = monitor_keys_place(storefd, &r)) < 0)
+		return (-1);
+	rc = monitor_keys_place_write(storefd, &r);
+	explicit_bzero(&r, sizeof(r));
+	return (rc);
+}
+
+int
 monitor_keys_place_move(int storefd, int dirfd, const char *dir)
 {
 	uint8_t	m[KEYS_MASTER_LEN];

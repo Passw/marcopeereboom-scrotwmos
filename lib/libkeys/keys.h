@@ -258,11 +258,12 @@ int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
  *                   under keys_data_key(master, that name): the VM
  *                   kernels the world's VMs boot, their signed index
  *                   with them (doc/open-questions.html, open-vm-kernels).
- *   KEYS_BLOB_PLACE  the flat store's one place record of a world (parts
- *                   1 and 2): KEYS_PLACE_REC_LEN bytes (keys_place_rec_build)
- *                   in the store, read only to move it into a session's
- *                   directory (doc/design-libtt.md); a session's record is
- *                   sealed under keys_tt_master.
+ *   KEYS_BLOB_PLACE  the world's record: KEYS_PLACE_REC_LEN bytes
+ *                   (keys_place_rec_build) in the store, one a world,
+ *                   written at install: its settings (F12), and of parts
+ *                   1 and 2 its place, moved into a session's directory
+ *                   (doc/design-libtt.md); a session's record is sealed
+ *                   under keys_tt_master.
  * Distinct labels make the names of one world unlinkable on the ESP.
  */
 #define KEYS_BLOB_NAME_LEN	16	/* hex chars (first 8 digest bytes) */

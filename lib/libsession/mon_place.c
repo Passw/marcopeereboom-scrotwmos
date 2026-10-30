@@ -1490,20 +1490,26 @@ int
 place_rec_move(int storefd, const char *name, const uint8_t *master,
     int dirfd, const uint8_t *tt_master)
 {
-	struct keys_place_rec	r;
-	int			rc;
+	static const struct keys_place_rec	zero;
+	struct keys_place_rec			r, s;
+	int					rc;
 
 	if (faccessat(storefd, name, F_OK, AT_SYMLINK_NOFOLLOW) != 0)
 		return (1);
-	/* Written before a cut that left the old one: it goes now. */
-	if (faccessat(dirfd, PLACE_REC, F_OK, AT_SYMLINK_NOFOLLOW) == 0)
-		rc = 0;
-	else if ((rc = place_rec_load(storefd, name, master, &r)) >= 0)
-		rc = place_rec_store(dirfd, PLACE_REC, tt_master, &r);
-	explicit_bzero(&r, sizeof(r));
-	if (rc != 0 || unlinkat(storefd, name, 0) != 0 || fsync(storefd) != 0)
+	if (place_rec_load(storefd, name, master, &r) < 0)
 		return (-1);
-	return (0);
+	memset(&s, 0, sizeof(s));
+	s.settings = r.settings;
+	memset(&r.settings, 0, sizeof(r.settings));
+	if (memcmp(&r, &zero, sizeof(r)) == 0)
+		rc = 1;		/* the settings alone: moved before */
+	/* Written before a cut that left the old one: it is kept. */
+	else if (faccessat(dirfd, PLACE_REC, F_OK, AT_SYMLINK_NOFOLLOW) ==
+	    0 || (rc = place_rec_store(dirfd, PLACE_REC, tt_master, &r)) == 0)
+		rc = place_rec_store(storefd, name, master, &s);
+	explicit_bzero(&r, sizeof(r));
+	explicit_bzero(&s, sizeof(s));
+	return (rc);
 }
 
 int

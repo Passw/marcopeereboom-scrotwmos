@@ -183,16 +183,28 @@ int	monitor_keys_rec_write(int dirfd, const char *dir,
  */
 int	monitor_keys_rec_reseal(int dirfd, const char *dir);
 /*
- * The world's one place record (KEYS_BLOB_PLACE), named by
- * the held master, in the image store open as storefd: read for the move
- * into each session's directory alone.  monitor_keys_rec's 0, 1 and -1.
+ * The world's record (KEYS_BLOB_PLACE), named by the held master, in the
+ * image store open as storefd: its settings (F12), and of parts 1 and 2
+ * the place and F11's switch, for the move into a session's directory.
+ * monitor_keys_rec's 0, 1 and -1.
  */
 int	monitor_keys_place(int storefd, struct keys_place_rec *r);
 /*
- * That one record moved into the session directory dirfd, named dir: a
- * session's record written from it, then it unlinked from the store and
- * the store fsynced.  Written and not yet unlinked (a cut), it is
- * unlinked.  0 moved; 1 none to move (no file, no master); -1.
+ * r sealed into the world's record: a new file, fsynced, renamed over
+ * it, the store fsynced; its one size.  The caller gives the store its
+ * one time back.  0, or -1.
+ */
+int	monitor_keys_place_write(int storefd, const struct keys_place_rec *r);
+/*
+ * The world's record sealed again as it is, a new salt: at each point,
+ * so the store shows no world's settings changing and another's not
+ * (D21).  0; 1 when there is none to seal (no file, no master); -1.
+ */
+int	monitor_keys_place_reseal(int storefd);
+/*
+ * Its place and F11's switch moved into the session directory dirfd,
+ * named dir (place_rec_move), its settings kept.  0 moved; 1 none to
+ * move (no file, no master, the settings alone); -1.
  */
 int	monitor_keys_place_move(int storefd, int dirfd, const char *dir);
 /*

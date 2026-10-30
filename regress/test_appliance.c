@@ -4505,10 +4505,9 @@ store_blobs_of(const char *store, size_t namelen, off_t size)
 
 /*
  * The share blobs in store (names of KEYS_BLOB_NAME_LEN, a share blob's
- * size sealed): how many; -1 if the store does not open.  No world's
- * place record beside them (store_places): a session's is in its
- * directory, made when it has a place; a kernel store, an image of a
- * name that long, is neither size.
+ * size sealed): how many; -1 if the store does not open.  Beside them
+ * each world's record, one size too (store_places); a kernel store, an
+ * image of a name that long, is neither size.
  */
 static int
 store_blobs(const char *store)
@@ -4539,7 +4538,7 @@ store_kernels(const char *store, uint8_t m[6][KEYS_MASTER_LEN])
 	return (n);
 }
 
-/* The flat place records in store (one a world): how many. */
+/* The worlds' records in store, one a world, all of one size: how many. */
 static int
 store_places(const char *store)
 {
@@ -4553,8 +4552,7 @@ store_places(const char *store)
  * share keys only in a sharing world; the store holds one share blob a
  * world, one size, each opening under its master: work's to its own
  * key and label, ab's to another, rescue's and the decoy's to none;
- * beside them no place record (a session's is in its directory) and no
- * other blob;
+ * beside them one world's record a world, one size, and no other blob;
  * ab's does not open under rescue's master; the blobs
  * keep the images' one modify time (reading them moves their access
  * time); the share image opens with the key, its top root's, the share
@@ -4648,8 +4646,8 @@ share_legs(void)
 		    SESSION_IMAGE_LABEL_MAX) == 2 * APPLIANCE_LABEL_BYTES &&
 		    memcmp(pt[4], none, sizeof(none)) == 0 &&
 		    memcmp(pt[5], none, sizeof(none)) == 0 &&
-		    store_blobs(p) == 4 && store_places(p) == 0 &&
-		    store_blobs_of(p, KEYS_BLOB_NAME_LEN, -1) == 4 +
+		    store_blobs(p) == 4 && store_places(p) == 4 &&
+		    store_blobs_of(p, KEYS_BLOB_NAME_LEN, -1) == 8 +
 		    store_kernels(p, m);
 		/* ab's blob, read by rescue's master: it does not open. */
 		ok = ok && keys_blob_name(m[2], KEYS_BLOB_SHARE, NULL, name) ==
