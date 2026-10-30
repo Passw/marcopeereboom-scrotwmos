@@ -1435,10 +1435,11 @@ place_rec_load(int dirfd, const char *name, const uint8_t *master,
 		return (errno == ENOENT ? 1 : -1);
 	n = read(fd, blob, sizeof(blob));
 	(void)close(fd);
-	if (n == (ssize_t)(KEYS_BLOB_OVERHEAD + KEYS_PLACE_REC_LEN) &&
+	/* A version 1 record, the shorter, reads with the default settings. */
+	if ((n == (ssize_t)(KEYS_BLOB_OVERHEAD + KEYS_PLACE_REC_LEN) ||
+	    n == (ssize_t)(KEYS_BLOB_OVERHEAD + KEYS_PLACE_REC_V1_LEN)) &&
 	    keys_blob_open(master, name, blob, (size_t)n, &pt, &ptlen) ==
-	    0 && ptlen == KEYS_PLACE_REC_LEN &&
-	    keys_place_rec_parse(pt, r) == 0)
+	    0 && keys_place_rec_parse(pt, ptlen, r) == 0)
 		rv = r->kind == KEYS_PLACE_NONE ? 1 : 0;
 	explicit_bzero(blob, sizeof(blob));	/* held the place's keys */
 	if (rv < 0)
@@ -1450,13 +1451,16 @@ int
 place_rec_store(int dirfd, const char *name, const uint8_t *master,
     const struct keys_place_rec *r)
 {
+	struct keys_place_rec	 old;
 	uint8_t	 pt[KEYS_PLACE_REC_LEN];
 	uint8_t	 env[KEYS_BLOB_OVERHEAD + KEYS_PLACE_REC_LEN];
 	char	 tmp[KEYS_BLOB_NAME_LEN + sizeof(".new")];
+	char	 bad[KEYS_BLOB_NAME_LEN + sizeof(".bad")];
 	size_t	 len = 0;
 	int	 fd = -1, rv = -1;
 
-	if (snprintf(tmp, sizeof(tmp), "%s.new", name) >= (int)sizeof(tmp))
+	if (snprintf(tmp, sizeof(tmp), "%s.new", name) >= (int)sizeof(tmp) ||
+	    snprintf(bad, sizeof(bad), "%s.bad", name) >= (int)sizeof(bad))
 		return (-1);
 	if (keys_place_rec_build(r, pt) == 0)
 		len = keys_blob_seal(master, name, pt, sizeof(pt), env,
@@ -1474,6 +1478,11 @@ place_rec_store(int dirfd, const char *name, const uint8_t *master,
 		goto out;
 	}
 	fd = -1;
+	/* One there that does not open is kept aside, the last as name.bad. */
+	if (place_rec_load(dirfd, name, master, &old) < 0 &&
+	    faccessat(dirfd, name, F_OK, AT_SYMLINK_NOFOLLOW) == 0 &&
+	    renameat(dirfd, name, dirfd, bad) != 0)
+		goto out;
 	if (renameat(dirfd, tmp, dirfd, name) != 0 || fsync(dirfd) != 0)
 		goto out;
 	rv = 0;
@@ -1483,6 +1492,7 @@ out:
 	if (rv != 0)
 		(void)unlinkat(dirfd, tmp, 0);
 	explicit_bzero(env, sizeof(env));
+	explicit_bzero(&old, sizeof(old));
 	return (rv);
 }
 

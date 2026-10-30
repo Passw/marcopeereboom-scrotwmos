@@ -475,25 +475,30 @@ keys_place_rec_build(const struct keys_place_rec *r, uint8_t *out)
 }
 
 int
-keys_place_rec_parse(const uint8_t *in, struct keys_place_rec *r)
+keys_place_rec_parse(const uint8_t *in, size_t len, struct keys_place_rec *r)
 {
 	static const uint8_t	zero[KEYS_PLACE_REC_LEN];
 	size_t			n;
+	int			v2 = len == KEYS_PLACE_REC_LEN;
 
 	memset(r, 0, sizeof(*r));
-	if (memcmp(in, zero, sizeof(zero)) == 0)
+	if (!v2 && len != KEYS_PLACE_REC_V1_LEN)
+		return (-1);
+	if (memcmp(in, zero, len) == 0)
 		return (0);		/* none */
-	if (get32(in) != KEYS_PLACE_REC_VERSION || (r->kind = get32(in + 4)) >
-	    KEYS_PLACE_SMB || ((r->flags = get32(in + 8)) &
-	    ~KEYS_PLACE_FLAGS) != 0 || !tm_ok(r->flags) || get32(in + 12) != 0)
+	if (get32(in) != (v2 ? KEYS_PLACE_REC_VERSION : 1) ||
+	    (r->kind = get32(in + 4)) > KEYS_PLACE_SMB ||
+	    ((r->flags = get32(in + 8)) & ~KEYS_PLACE_FLAGS) != 0 ||
+	    !tm_ok(r->flags) || get32(in + 12) != 0)
 		goto bad;
-	if (settings_parse(in + SET_OFF, &r->settings) != 0)
-		goto bad;
+	/* Settings that do not read are the defaults, the rest kept. */
+	if (v2 && settings_parse(in + SET_OFF, &r->settings) != 0)
+		memset(&r->settings, 0, sizeof(r->settings));
 	/* None, F11's switch or a setting set: those and nothing else. */
 	if (r->kind == KEYS_PLACE_NONE) {
 		if ((r->flags & ~KEYS_PLACE_TM) != 0 ||
 		    memcmp(in + 16, zero, SET_OFF - 16) != 0 || (r->flags == 0 &&
-		    memcmp(in + SET_OFF, zero, KEYS_SETTINGS_LEN) == 0))
+		    (!v2 || memcmp(in + SET_OFF, zero, KEYS_SETTINGS_LEN) == 0)))
 			goto bad;
 		return (0);
 	}

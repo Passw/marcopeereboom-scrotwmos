@@ -170,11 +170,13 @@ test_record(void)
 
 	memset(&r, 0, sizeof(r));
 	check(keys_place_rec_build(&r, buf) == 0 &&
-	    is_zero(buf, sizeof(buf)) && keys_place_rec_parse(buf, &s) == 0 &&
+	    is_zero(buf, sizeof(buf)) &&
+	    keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
 	    s.kind == KEYS_PLACE_NONE, "record: none, all zeros");
 	r.flags = KEYS_PLACE_TM_SET | KEYS_PLACE_TM_ON;
 	check(keys_place_rec_build(&r, buf) == 0 &&
-	    !is_zero(buf, sizeof(buf)) && keys_place_rec_parse(buf, &s) == 0 &&
+	    !is_zero(buf, sizeof(buf)) &&
+	    keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
 	    s.kind == KEYS_PLACE_NONE && s.flags == r.flags,
 	    "record: none, the switch set on, back as it was");
 	r.flags = KEYS_PLACE_TM_ON;
@@ -186,11 +188,11 @@ test_record(void)
 	r.flags = KEYS_PLACE_TM_SET;
 	(void)keys_place_rec_build(&r, buf);
 	buf[100] = 1;
-	check(keys_place_rec_parse(buf, &s) == -1 && s.flags == 0,
+	check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1 && s.flags == 0,
 	    "record: none, a byte past its flags not zero, refused");
 	memset(buf, 0, sizeof(buf));
 	buf[0] = 1;
-	check(keys_place_rec_parse(buf, &s) == -1,
+	check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1,
 	    "record: none, a version and no flag, refused");
 	r.flags = 0;
 	r.kind = KEYS_PLACE_SMB;
@@ -203,7 +205,8 @@ test_record(void)
 	memset(r.old, 4, sizeof(r.old));
 	(void)keys_place_header(&r.place, "pw", r.hdr, sizeof(r.hdr));
 	check(keys_place_rec_build(&r, buf) == 0 &&
-	    keys_place_rec_parse(buf, &s) == 0 && s.kind == r.kind &&
+	    keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
+	    s.kind == r.kind &&
 	    strcmp(s.addr, r.addr) == 0 && strcmp(s.pass, r.pass) == 0 &&
 	    memcmp(s.place.master, r.place.master, KEYS_PLACE_KEY_LEN) == 0 &&
 	    memcmp(s.place.names, r.place.names, KEYS_PLACE_KEY_LEN) == 0 &&
@@ -220,7 +223,7 @@ test_record(void)
 	r.flags = 0;
 	memcpy(r.hdr, other, sizeof(r.hdr));
 	check(keys_place_rec_build(&r, buf) == 0 &&
-	    keys_place_rec_parse(buf, &s) == 0 && s.flags == 0 &&
+	    keys_place_rec_parse(buf, sizeof(buf), &s) == 0 && s.flags == 0 &&
 	    memcmp(s.hdr, r.hdr, sizeof(r.hdr)) == 0,
 	    "record: no change pending, the current header kept, back as it "
 	    "was");
@@ -236,12 +239,12 @@ test_record(void)
 	r.flags = KEYS_PLACE_PENDING;
 	(void)keys_place_rec_build(&r, buf);
 	memset(buf + REC_HDR, 0, KEYS_PLACE_HDR_LEN);
-	check(keys_place_rec_parse(buf, &s) == -1,
+	check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1,
 	    "record: pending, its header gone, refused");
 	r.flags = 0;
 	(void)keys_place_rec_build(&r, buf);
 	memset(buf + REC_HDR, 0, KEYS_PLACE_HDR_LEN);
-	check(keys_place_rec_parse(buf, &s) == 0 &&
+	check(keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
 	    keys_place_hdr_none(s.hdr), "record: made before it kept the "
 	    "header (none, not pending): read, its header none");
 	memset(r.hdr, 0, sizeof(r.hdr));
@@ -253,33 +256,35 @@ test_record(void)
 	    "record: the switch on but not set, refused");
 	r.flags = KEYS_PLACE_TM_SET;
 	check(keys_place_rec_build(&r, buf) == 0 &&
-	    keys_place_rec_parse(buf, &s) == 0 &&
+	    keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
 	    s.flags == KEYS_PLACE_TM_SET && s.kind == KEYS_PLACE_SMB,
 	    "record: a place with the switch set off, back as it was");
 	r.flags = 0;
 	(void)keys_place_rec_build(&r, buf);
 	buf[4] = 9;
-	check(keys_place_rec_parse(buf, &s) == -1 && s.kind == 0,
+	check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1 && s.kind == 0,
 	    "record: a kind not one, refused, nothing out");
 	(void)keys_place_rec_build(&r, buf);
 	buf[12] = 1;
-	check(keys_place_rec_parse(buf, &s) == -1 && s.kind == 0,
+	check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1 && s.kind == 0,
 	    "record: its zero word not zero, refused");
 	/* The address at 16, the flags and the zero word before it intact. */
 	(void)keys_place_rec_build(&r, buf);
 	memset(buf + 16, 'a', KEYS_PLACE_ADDR_MAX);
-	check(keys_place_rec_parse(buf, &s) == -1 && s.kind == 0,
+	check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1 && s.kind == 0,
 	    "record: an address with no NUL, refused");
 	memset(r.addr, 'a', sizeof(r.addr) - 1);
 	r.addr[sizeof(r.addr) - 1] = '\0';
 	check(keys_place_rec_build(&r, buf) == 0 &&
-	    keys_place_rec_parse(buf, &s) == 0 && strcmp(s.addr, r.addr) == 0,
+	    keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
+	    strcmp(s.addr, r.addr) == 0,
 	    "record: the longest address, back whole");
 
 	/* The last scrub's time: kept, and never before the epoch. */
 	r.scrubbed = 1792900000;
 	check(keys_place_rec_build(&r, buf) == 0 &&
-	    keys_place_rec_parse(buf, &s) == 0 && s.scrubbed == r.scrubbed,
+	    keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
+	    s.scrubbed == r.scrubbed,
 	    "record: the last scrub's time, back as it was");
 	r.scrubbed = -1;
 	check(keys_place_rec_build(&r, buf) == -1,
@@ -288,7 +293,7 @@ test_record(void)
 	(void)keys_place_rec_build(&r, buf);
 	buf[REC_HDR -
 	    KEYS_PLACE_ANCHOR_LEN - 1] = 0x80;
-	check(keys_place_rec_parse(buf, &s) == -1,
+	check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1,
 	    "record: a scrub time with its sign bit set, refused");
 
 	/* The anchor's fields (D21). */
@@ -303,7 +308,7 @@ test_record(void)
 	r.anchor.btime = 1792900000;
 	r.anchor.btime_ns = 999999999;
 	check(keys_place_rec_build(&r, buf) == 0 &&
-	    keys_place_rec_parse(buf, &s) == 0 &&
+	    keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
 	    memcmp(&s.anchor, &r.anchor, sizeof(r.anchor)) == 0,
 	    "record: the anchor's fields, back as they were");
 	r.anchor.copy[3] = 'G';
@@ -316,11 +321,12 @@ test_record(void)
 	r.anchor.seq = 7;
 	(void)keys_place_rec_build(&r, buf);
 	buf[REC_HDR - 1] = 1;
-	check(keys_place_rec_parse(buf, &s) == -1,
+	check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1,
 	    "record: the anchor's zero word not zero, refused");
 	memset(&r.anchor, 0, sizeof(r.anchor));
 	check(keys_place_rec_build(&r, buf) == 0 &&
-	    keys_place_rec_parse(buf, &s) == 0 && s.anchor.copy[0] == '\0',
+	    keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
+	    s.anchor.copy[0] == '\0',
 	    "record: no anchor yet, back none");
 	explicit_bzero(&r, sizeof(r));
 	explicit_bzero(&s, sizeof(s));
@@ -591,32 +597,40 @@ test_settings(void)
 	memset(&r, 0, sizeof(r));
 	r.settings = set;
 	check(keys_place_rec_build(&r, buf) == 0 &&
-	    !is_zero(buf, sizeof(buf)) && keys_place_rec_parse(buf, &s) == 0 &&
+	    !is_zero(buf, sizeof(buf)) &&
+	    keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
 	    s.kind == KEYS_PLACE_NONE && s.flags == 0 &&
 	    memcmp(&s.settings, &set, sizeof(set)) == 0,
 	    "settings: none, a setting set, back as it was");
 	r.flags = KEYS_PLACE_TM_SET;
 	check(keys_place_rec_build(&r, buf) == 0 &&
-	    keys_place_rec_parse(buf, &s) == 0 && s.flags == r.flags &&
+	    keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
+	    s.flags == r.flags &&
 	    memcmp(&s.settings, &set, sizeof(set)) == 0,
 	    "settings: none, the switch and a setting set, both back");
 	r.flags = 0;
 	(void)keys_place_rec_build(&r, buf);
 	buf[100] = 1;
-	check(keys_place_rec_parse(buf, &s) == -1,
+	check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1,
 	    "settings: none, a byte before the settings not zero, refused");
 	(void)keys_place_rec_build(&r, buf);
 	buf[KEYS_PLACE_REC_LEN - 1] = 1;
-	check(keys_place_rec_parse(buf, &s) == -1 && s.settings.speed == 0,
-	    "settings: the block's last byte not zero, refused, nothing out");
+	check(keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
+	    s.kind == KEYS_PLACE_NONE && is_zero(&s.settings,
+	    sizeof(s.settings)), "settings: the block's last byte not zero, "
+	    "none read, its settings the defaults");
 	(void)keys_place_rec_build(&r, buf);
 	buf[0] = 1;
-	check(keys_place_rec_parse(buf, &s) == -1,
-	    "settings: a version 1 record, refused");
+	check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1,
+	    "settings: version 1 at version 2's length, refused");
+	r.flags = KEYS_PLACE_TM_SET;
 	(void)keys_place_rec_build(&r, buf);
 	buf[KEYS_PLACE_REC_LEN - KEYS_SETTINGS_LEN] = KEYS_SET_SPEED_MAX + 1;
-	check(keys_place_rec_parse(buf, &s) == -1,
-	    "settings: a speed past the most in the record, refused");
+	check(keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
+	    s.flags == KEYS_PLACE_TM_SET && is_zero(&s.settings,
+	    sizeof(s.settings)), "settings: a speed past the most, the "
+	    "settings the defaults, the switch kept");
+	r.flags = 0;
 	for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
 		r.settings = set;
 		v8 = (uint8_t)bad[i].bad;
@@ -634,10 +648,41 @@ test_settings(void)
 	(void)keys_place_new(&r.place, home, "home-marco");
 	(void)keys_place_header(&r.place, "pw", r.hdr, sizeof(r.hdr));
 	check(keys_place_rec_build(&r, buf) == 0 &&
-	    keys_place_rec_parse(buf, &s) == 0 && s.kind == KEYS_PLACE_USB &&
+	    keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
+	    s.kind == KEYS_PLACE_USB &&
 	    memcmp(&s.settings, &set, sizeof(set)) == 0 &&
 	    memcmp(s.hdr, r.hdr, sizeof(r.hdr)) == 0,
 	    "settings: a place's, its header and settings both back");
+	buf[KEYS_PLACE_REC_LEN - KEYS_SETTINGS_LEN + 7] = 0xff;	/* the delay */
+	check(keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
+	    s.kind == KEYS_PLACE_USB && is_zero(&s.settings,
+	    sizeof(s.settings)) && memcmp(s.hdr, r.hdr, sizeof(r.hdr)) == 0,
+	    "settings: a place's that do not read, the defaults, the place "
+	    "kept");
+	(void)keys_place_rec_build(&r, buf);
+	buf[0] = 1;
+	check(keys_place_rec_parse(buf, KEYS_PLACE_REC_V1_LEN, &s) == 0 &&
+	    s.kind == KEYS_PLACE_USB && is_zero(&s.settings,
+	    sizeof(s.settings)) && memcmp(s.hdr, r.hdr, sizeof(r.hdr)) == 0,
+	    "settings: a version 1 place, read with the defaults");
+	buf[0] = KEYS_PLACE_REC_VERSION;
+	check(keys_place_rec_parse(buf, KEYS_PLACE_REC_V1_LEN, &s) == -1,
+	    "settings: version 2 at version 1's length, refused");
+	check(keys_place_rec_parse(buf, KEYS_PLACE_REC_V1_LEN + 1, &s) == -1,
+	    "settings: a record of neither length, refused");
+	memset(buf, 0, sizeof(buf));
+	buf[0] = 1;
+	buf[8] = KEYS_PLACE_TM_SET;
+	check(keys_place_rec_parse(buf, KEYS_PLACE_REC_V1_LEN, &s) == 0 &&
+	    s.kind == KEYS_PLACE_NONE && s.flags == KEYS_PLACE_TM_SET,
+	    "settings: a version 1 none, the switch set, read");
+	buf[8] = 0;
+	check(keys_place_rec_parse(buf, KEYS_PLACE_REC_V1_LEN, &s) == -1,
+	    "settings: a version 1 none, a version and no flag, refused");
+	buf[0] = 0;
+	check(keys_place_rec_parse(buf, KEYS_PLACE_REC_V1_LEN, &s) == 0 &&
+	    s.kind == KEYS_PLACE_NONE, "settings: a version 1 none, all "
+	    "zeros, read");
 	memset(&r.settings, 0, sizeof(r.settings));
 	check(keys_place_rec_build(&r, buf) == 0 &&
 	    is_zero(buf + KEYS_PLACE_REC_LEN - KEYS_SETTINGS_LEN,

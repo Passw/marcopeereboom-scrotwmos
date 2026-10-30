@@ -1412,7 +1412,9 @@ sess_path_test(void)
  * the world's record of parts 1 and 2 moved in, its settings (F12) kept
  * in it alone and not moved; the settings alone are not moved again;
  * moved before a cut that left the old one, the session's stays as it
- * was and the world's keeps its settings alone.
+ * was and the world's keeps its settings alone; a version 1 record
+ * read with the default settings; one that does not open kept aside
+ * by the store as .bad, one that opens not.
  */
 static void
 rec_test(void)
@@ -1423,7 +1425,10 @@ rec_test(void)
 	uint8_t			hk[KEYS_HOME_KEY_LEN];
 	char			d[] = "/var/tmp/test_mon_place_rec.XXXXXX";
 	char			p[PATH_MAX], name[KEYS_BLOB_NAME_LEN + 1];
-	int			sfd = -1, afd = -1, bfd = -1, ok;
+	static uint8_t		pt[KEYS_PLACE_REC_LEN];
+	uint8_t			env[KEYS_BLOB_OVERHEAD + KEYS_PLACE_REC_LEN];
+	size_t			n;
+	int			sfd = -1, afd = -1, bfd = -1, fd = -1, ok;
 
 	memset(m, 0x11, sizeof(m));
 	memset(mo, 0x22, sizeof(mo));
@@ -1488,6 +1493,43 @@ rec_test(void)
 	    got.addr[0] == '\0' && got.settings.natural == KEYS_SET_ON,
 	    "rec: moved before a cut: the session's kept, the world's its "
 	    "settings");
+	/* A version 1 record, the shorter, reads with the default settings. */
+	memset(&got, 0, sizeof(got));
+	got.flags = KEYS_PLACE_TM_SET;
+	(void)keys_place_rec_build(&got, pt);
+	pt[0] = 1;
+	n = keys_blob_seal(ma, PLACE_REC, pt, KEYS_PLACE_REC_V1_LEN, env,
+	    sizeof(env));
+	(void)unlinkat(afd, PLACE_REC, 0);
+	ok = n > 0 && (fd = openat(afd, PLACE_REC, O_WRONLY | O_CREAT |
+	    O_EXCL, 0600)) >= 0 && write(fd, env, n) == (ssize_t)n;
+	if (fd >= 0)
+		(void)close(fd);
+	check(ok && place_rec_load(afd, PLACE_REC, ma, &got) == 1 &&
+	    got.flags == KEYS_PLACE_TM_SET && got.settings.natural == 0,
+	    "rec: a version 1 record read, its settings the defaults");
+	/* One that does not open: kept aside by the store, as .bad. */
+	(void)unlinkat(afd, PLACE_REC, 0);
+	memset(env, 0x5a, sizeof(env));
+	fd = -1;
+	ok = (fd = openat(afd, PLACE_REC, O_WRONLY | O_CREAT | O_EXCL,
+	    0600)) >= 0 && write(fd, env, sizeof(env)) ==
+	    (ssize_t)sizeof(env);
+	if (fd >= 0)
+		(void)close(fd);
+	check(ok && place_rec_load(afd, PLACE_REC, ma, &got) == -1 &&
+	    place_rec_store(afd, PLACE_REC, ma, &r) == 0 &&
+	    place_rec_load(afd, PLACE_REC, ma, &got) == 0 &&
+	    strcmp(got.addr, r.addr) == 0 &&
+	    faccessat(afd, PLACE_REC ".bad", F_OK, 0) == 0,
+	    "rec: one that does not open, stored over: kept aside as .bad");
+	ok = place_rec_store(afd, PLACE_REC, ma, &r) == 0 &&
+	    (fd = openat(afd, PLACE_REC ".bad", O_RDONLY)) >= 0 &&
+	    read(fd, pt, 1) == 1 && pt[0] == 0x5a;
+	if (fd >= 0)
+		(void)close(fd);
+	check(ok, "rec: one that opens, stored over: not set aside");
+	(void)unlinkat(afd, PLACE_REC ".bad", 0);
 	explicit_bzero(&got, sizeof(got));
 	explicit_bzero(&r, sizeof(r));
 	(void)unlinkat(afd, PLACE_REC, 0);

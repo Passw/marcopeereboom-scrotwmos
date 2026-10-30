@@ -3556,7 +3556,8 @@ handle_settings(int ctl_fd)
 	    &r.settings, sizeof(b.s)) != 0 : !keys_settings_ok(&b.s)))
 		why = "a request F12 does not make";
 	else if ((sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
-	    O_NOFOLLOW | O_CLOEXEC)) < 0 || monitor_keys_place(sfd, &r) < 0)
+	    O_NOFOLLOW | O_CLOEXEC)) < 0 || (monitor_keys_place(sfd, &r) < 0 &&
+	    b.mode == HELPER_SETTINGS_GET))
 		why = "the record does not open";
 	else if (b.mode == HELPER_SETTINGS_SET) {
 		r.settings = b.s;

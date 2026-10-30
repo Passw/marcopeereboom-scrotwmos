@@ -967,8 +967,9 @@ int	keys_place_hdr_none(const uint8_t h[KEYS_PLACE_HDR_LEN]);
  * so the scrub runs once a day across boots.  KEYS_PLACE_REC_LEN
  * bytes, all zeros for none with no switch and no setting set.  Parse: 0
  * (kind NONE for none, its TM flags and settings kept), or -1 with r
- * zeroed.  KEYS_PLACE_REC_VERSION 2: the settings; a version 1 record
- * (shorter) does not read.
+ * zeroed.  KEYS_PLACE_REC_VERSION 2: the settings; a version 1 record,
+ * KEYS_PLACE_REC_V1_LEN bytes, reads with the defaults.  Settings that
+ * do not read are the defaults too, the rest of the record kept.
  */
 #define KEYS_PLACE_REC_VERSION	2
 #define KEYS_SETTINGS_LEN	512	/* every later setting's room too */
@@ -1016,6 +1017,7 @@ int	keys_settings_ok(const struct keys_settings *s);
 				    KEYS_SCREEN_HASH_LEN + 8 + \
 				    KEYS_PLACE_ANCHOR_LEN + \
 				    KEYS_PLACE_HDR_LEN + KEYS_SETTINGS_LEN)
+#define KEYS_PLACE_REC_V1_LEN	(KEYS_PLACE_REC_LEN - KEYS_SETTINGS_LEN)
 struct keys_place_anchor {
 	char		copy[KEYS_COPY_NAME_LEN + 1];	/* "": none yet */
 	char		hour[16];
@@ -1041,7 +1043,8 @@ struct keys_place_rec {
 	struct keys_settings	settings;
 };
 int	keys_place_rec_build(const struct keys_place_rec *r, uint8_t *out);
-int	keys_place_rec_parse(const uint8_t *in, struct keys_place_rec *r);
+int	keys_place_rec_parse(const uint8_t *in, size_t len,
+	    struct keys_place_rec *r);
 
 /*
  * A copy's manifest, sealed with keys_blob_seal under the manifest key

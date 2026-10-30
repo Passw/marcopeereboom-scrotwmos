@@ -1960,11 +1960,11 @@ monitor_tm_write(struct tt *t, uint32_t tm)
 	if ((h = monitor_place_home(t, &label)) == NULL ||
 	    (sfd = tt_home_fd(h)) < 0)
 		return (-1);
-	if (tt_record(t, h->dir, sfd, &r) >= 0) {
-		r.flags = (r.flags & ~KEYS_PLACE_TM) | tm;
-		rc = tt_record_put(t, h->dir, sfd, &r);
-		tt_store_put(t);
-	}
+	/* One that does not open is none: the store keeps it aside. */
+	(void)tt_record(t, h->dir, sfd, &r);
+	r.flags = (r.flags & ~KEYS_PLACE_TM) | tm;
+	rc = tt_record_put(t, h->dir, sfd, &r);
+	tt_store_put(t);
 	explicit_bzero(&r, sizeof(r));
 	(void)close(sfd);
 	return (rc);
@@ -2176,7 +2176,7 @@ monitor_place_made(struct tt *t, struct place_out *o)
 		    "not the make's");
 	else if ((o->code == PLACE_MADE || o->code == PLACE_ADOPTED) &&
 	    (sfd = tt_fd_dup(t->place.dfd)) >= 0) {
-		if (tt_record(t, t->place.dir, sfd, &r) != 1)
+		if (tt_record(t, t->place.dir, sfd, &r) == 0)
 			(void)snprintf(t->tm.make_why,
 			    sizeof(t->tm.make_why), "this session has a "
 			    "place already");
@@ -2232,7 +2232,7 @@ monitor_tm_place(struct tt *t, dev_t dev, char *pass)
 	int			 sfd = -1, throttled;
 
 	if ((h = monitor_place_home(t, &label)) == NULL ||
-	    (sfd = tt_home_fd(h)) < 0 || tt_record(t, h->dir, sfd, &r) != 1)
+	    (sfd = tt_home_fd(h)) < 0 || tt_record(t, h->dir, sfd, &r) == 0)
 		why = "this session has a place already";
 	explicit_bzero(&r, sizeof(r));
 	if (sfd >= 0)
