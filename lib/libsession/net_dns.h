@@ -40,6 +40,17 @@ struct net_dhcp_lease;
 int	net_dns_ok(uint32_t a, const struct net_dhcp_lease *l);
 
 /*
+ * Whether a key the uplink's config file alone may give -- net_dns,
+ * net_ntp -- was read as it must be: found is conf_early's result for
+ * the key (1, 0 or -1) and st the file it read; uplink whether the
+ * uplink's key was read, from upst.  0: none wanted -- absent, or no
+ * uplink; -1: refused -- read twice, or from another file than the
+ * uplink's; 1: its value is to be read.
+ */
+int	net_conf_with_uplink(int found, const struct stat *st, int uplink,
+	    const struct stat *upst);
+
+/*
  * net_dns as the config gives it, decided for the monitor: found is
  * conf_early's result for the key (1, 0 or -1), v its value and st the
  * file it read; uplink whether its router's key was read -- net_uplink,

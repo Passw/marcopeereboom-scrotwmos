@@ -33,13 +33,10 @@ net_ntp_conf(int found, const char *v, const struct stat *st, int uplink,
 	char		item[INET_ADDRSTRLEN];
 	const char	*p, *e;
 	size_t		len;
-	int		i, k = 0;
+	int		i, k = 0, rc;
 
-	if (found == 0 || !uplink)
-		return (0);
-	if (found != 1 || st->st_dev != upst->st_dev ||
-	    st->st_ino != upst->st_ino)
-		return (-1);
+	if ((rc = net_conf_with_uplink(found, st, uplink, upst)) != 1)
+		return (rc);
 	for (p = v;; p = e + 1) {
 		if ((e = strchr(p, ',')) == NULL)
 			e = p + strlen(p);

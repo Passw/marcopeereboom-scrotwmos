@@ -47,14 +47,26 @@ net_dns_conf(int found, const char *v, const struct stat *st, int uplink,
     const struct stat *upst, uint32_t *a)
 {
 	struct in_addr	in;
+	int		rc;
 
-	if (found == 0 || !uplink)
-		return (0);
-	if (found != 1 || inet_pton(AF_INET, v, &in) != 1 ||
-	    st->st_dev != upst->st_dev || st->st_ino != upst->st_ino ||
+	if ((rc = net_conf_with_uplink(found, st, uplink, upst)) != 1)
+		return (rc);
+	if (inet_pton(AF_INET, v, &in) != 1 ||
 	    !net_dns_ok(ntohl(in.s_addr), NULL))
 		return (-1);
 	*a = ntohl(in.s_addr);
+	return (1);
+}
+
+int
+net_conf_with_uplink(int found, const struct stat *st, int uplink,
+    const struct stat *upst)
+{
+	if (found == 0 || !uplink)
+		return (0);
+	if (found != 1 || st->st_dev != upst->st_dev ||
+	    st->st_ino != upst->st_ino)
+		return (-1);
 	return (1);
 }
 
