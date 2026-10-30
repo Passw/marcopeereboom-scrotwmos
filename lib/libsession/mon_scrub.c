@@ -21,6 +21,7 @@
 #include "lib/libsession/mon_scrub.h"
 #include "lib/libsession/alert.h"
 #include "lib/libsession/helper.h"
+#include "lib/libsession/net_switch.h"	/* net_rec_send_fds, net_rec_recv_fds */
 #include "lib/libsession/sysfs.h"
 
 #include <sys/socket.h>
@@ -141,37 +142,6 @@ hand_write(const struct mon_scrub *s, char *text, const char *rel,
 	return (rc);
 }
 
-/* The answer, with fds (n of them, -1 for none) by SCM_RIGHTS. */
-static void
-hand_send(int ch, const struct hand_ans *a, const int *fds, size_t n)
-{
-	struct msghdr	 msg;
-	struct iovec	 iov;
-	struct cmsghdr	*cm;
-	union {
-		struct cmsghdr	hdr;
-		char		buf[CMSG_SPACE(2 * sizeof(int))];
-	}		 u;
-
-	memset(&msg, 0, sizeof(msg));
-	memset(&u, 0, sizeof(u));
-	iov.iov_base = (void *)a;
-	iov.iov_len = sizeof(*a);
-	msg.msg_iov = &iov;
-	msg.msg_iovlen = 1;
-	if (n > 0) {
-		msg.msg_control = u.buf;
-		msg.msg_controllen = CMSG_SPACE(n * sizeof(int));
-		cm = CMSG_FIRSTHDR(&msg);
-		cm->cmsg_level = SOL_SOCKET;
-		cm->cmsg_type = SCM_RIGHTS;
-		cm->cmsg_len = CMSG_LEN(n * sizeof(int));
-		memcpy(CMSG_DATA(cm), fds, n * sizeof(int));
-	}
-	while (sendmsg(ch, &msg, MSG_NOSIGNAL) == -1 && errno == EINTR)
-		continue;
-}
-
 /*
  * The take: check 5's word into each reset_method when it passed by FLR
  * (doc/design-vm-vfio.md), then each function's override
@@ -247,10 +217,10 @@ take_child(const struct mon_scrub *s, int ch)
 		goto out;
 	}
 	a.code = 0;
-	hand_send(ch, &a, fds, 2);
+	(void)net_rec_send_fds(ch, &a, sizeof(a), fds, 2);
 	_exit(0);
 out:
-	hand_send(ch, &a, NULL, 0);
+	(void)net_rec_send(ch, &a, sizeof(a), -1);
 	_exit(1);
 }
 
@@ -409,7 +379,7 @@ hold_child(const struct mon_scrub *s, int ch)
 		text_add(a.text, sizeof(a.text), "%s: busy: a descriptor "
 		    "lives", rel);
 		a.code |= HAND_BUSY;
-		hand_send(ch, &a, NULL, 0);
+		(void)net_rec_send(ch, &a, sizeof(a), -1);
 		_exit(0);
 	}
 	if (fd >= 0)
@@ -425,7 +395,7 @@ hold_child(const struct mon_scrub *s, int ch)
 		if (hold_fns(s, a.text) != 0)
 			a.code |= HAND_LEFT;
 	}
-	hand_send(ch, &a, NULL, 0);
+	(void)net_rec_send(ch, &a, sizeof(a), -1);
 	_exit(0);
 }
 
@@ -589,62 +559,32 @@ hand_fork(struct mon_scrub *s, void (*fn)(const struct mon_scrub *, int),
 	return (0);
 }
 
-/* A child's answer off its end, its fds into fds (n of them): 0, or -1. */
+/*
+ * A child's answer off its end, the channel closed either way, with the
+ * n descriptors it owes (0, or the take's 2) into fds: 0, or -1 with
+ * a->text saying why, "no answer" for none that reads.
+ */
 static int
 hand_recv(struct mon_scrub *s, struct hand_ans *a, int *fds, size_t n)
 {
-	struct msghdr	 msg;
-	struct iovec	 iov;
-	struct cmsghdr	*cm;
-	union {
-		struct cmsghdr	hdr;
-		char		buf[CMSG_SPACE(4 * sizeof(int))];
-	}		 u;
-	int		 got[4];
-	size_t		 i, k = 0, m;
-	ssize_t		 r;
+	int	got[2], nfd, i, rc;
 
-	for (i = 0; i < n; i++)
-		fds[i] = -1;
-	memset(a, 0, sizeof(*a));
-	memset(&msg, 0, sizeof(msg));
-	memset(&u, 0, sizeof(u));
-	iov.iov_base = a;
-	iov.iov_len = sizeof(*a);
-	msg.msg_iov = &iov;
-	msg.msg_iovlen = 1;
-	msg.msg_control = u.buf;
-	msg.msg_controllen = sizeof(u.buf);
-	while ((r = recvmsg(s->ch, &msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC)) ==
-	    -1 && errno == EINTR)
-		continue;
+	rc = net_rec_recv_fds(s->ch, a, sizeof(*a), got, &nfd);
 	(void)close(s->ch);
 	s->ch = -1;
-	for (cm = CMSG_FIRSTHDR(&msg); r > 0 && cm != NULL;
-	    cm = CMSG_NXTHDR(&msg, cm)) {
-		if (cm->cmsg_level != SOL_SOCKET ||
-		    cm->cmsg_type != SCM_RIGHTS)
-			continue;
-		m = (cm->cmsg_len - CMSG_LEN(0)) / sizeof(int);
-		memcpy(got, CMSG_DATA(cm), m * sizeof(int));
-		for (i = 0; i < m; i++)
-			if (k < n)
-				fds[k++] = got[i];
-			else
-				(void)close(got[i]);
-	}
 	a->text[sizeof(a->text) - 1] = '\0';
-	if (r != (ssize_t)sizeof(*a) || (msg.msg_flags & (MSG_TRUNC |
-	    MSG_CTRUNC)) != 0 || k != n) {
-		for (i = 0; i < k; i++)
-			(void)close(fds[i]);
-		for (i = 0; i < n; i++)
-			fds[i] = -1;
-		if (r != (ssize_t)sizeof(*a))
-			(void)strlcpy(a->text, "no answer", sizeof(a->text));
-		return (-1);
+	if (rc == 0 && (size_t)nfd == n) {
+		for (i = 0; i < nfd; i++)
+			fds[i] = got[i];
+		return (0);
 	}
-	return (0);
+	for (i = 0; i < nfd; i++)
+		(void)close(got[i]);
+	for (i = 0; (size_t)i < n; i++)
+		fds[i] = -1;
+	if (rc != 0)
+		(void)strlcpy(a->text, "no answer", sizeof(a->text));
+	return (-1);
 }
 
 static void	hold_start(struct mon_scrub *);

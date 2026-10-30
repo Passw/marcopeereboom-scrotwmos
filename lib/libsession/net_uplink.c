@@ -20,6 +20,7 @@
 #include "net_nl.h"
 #include "net_trunk.h"
 #include "net_tap.h"
+#include "net_switch.h"		/* net_rec_send, net_rec_recv_fds */
 #include "session.h"		/* session_tree_file_ok */
 #include "lib/libcompat/closefrom.h"
 
@@ -355,37 +356,19 @@ packet_open(const char *name, char *why, size_t len)
 	return (fd);
 }
 
-/*
- * The child's answer: why (empty on success) and, on success, the socket
- * in SCM_RIGHTS.
- */
+/* The child's answer: a record of why, empty on success with the socket. */
+struct uplink_ans {
+	char	why[160];
+};
+
 static void
 answer(int ch, const char *why, int fd)
 {
-	struct msghdr	 msg;
-	struct iovec	 iov;
-	struct cmsghdr	*cm;
-	union {
-		struct cmsghdr	hdr;
-		char		buf[CMSG_SPACE(sizeof(int))];
-	}		 u;
+	struct uplink_ans	a;
 
-	memset(&msg, 0, sizeof(msg));
-	iov.iov_base = (void *)why;
-	iov.iov_len = strlen(why) + 1;
-	msg.msg_iov = &iov;
-	msg.msg_iovlen = 1;
-	if (fd != -1) {
-		memset(&u, 0, sizeof(u));
-		msg.msg_control = u.buf;
-		msg.msg_controllen = sizeof(u.buf);
-		cm = CMSG_FIRSTHDR(&msg);
-		cm->cmsg_level = SOL_SOCKET;
-		cm->cmsg_type = SCM_RIGHTS;
-		cm->cmsg_len = CMSG_LEN(sizeof(int));
-		memcpy(CMSG_DATA(cm), &fd, sizeof(int));
-	}
-	(void)sendmsg(ch, &msg, MSG_NOSIGNAL);
+	memset(&a, 0, sizeof(a));
+	(void)snprintf(a.why, sizeof(a.why), "%s", why);
+	(void)net_rec_send(ch, &a, sizeof(a), fd);
 }
 
 /* The child's two descriptors, as engine_exec keeps its own. */
@@ -492,17 +475,9 @@ fail:
 static int
 take_answer(int ch, char *why, size_t len)
 {
-	struct msghdr	 msg;
-	struct iovec	 iov;
-	struct cmsghdr	*cm;
-	struct pollfd	 pfd;
-	union {
-		struct cmsghdr	hdr;
-		char		buf[CMSG_SPACE(sizeof(int))];
-	}		 u;
-	char		 text[160];
-	ssize_t		 n;
-	int		 fd = -1, rc;
+	struct uplink_ans	a;
+	struct pollfd		pfd;
+	int			fds[2], nfd, i, rc;
 
 	pfd.fd = ch;
 	pfd.events = POLLIN;
@@ -513,26 +488,15 @@ take_answer(int ch, char *why, size_t len)
 	if (rc <= 0)
 		return (say(why, len, "no answer in %d ms",
 		    NET_UPLINK_WAIT_MS));
-	memset(&msg, 0, sizeof(msg));
-	memset(&u, 0, sizeof(u));
-	iov.iov_base = text;
-	iov.iov_len = sizeof(text) - 1;
-	msg.msg_iov = &iov;
-	msg.msg_iovlen = 1;
-	msg.msg_control = u.buf;
-	msg.msg_controllen = sizeof(u.buf);
-	if ((n = recvmsg(ch, &msg, MSG_CMSG_CLOEXEC | MSG_DONTWAIT)) <= 0)
+	if (net_rec_recv_fds(ch, &a, sizeof(a), fds, &nfd) != 0)
 		return (say(why, len, "the child gave no answer"));
-	text[n] = '\0';
-	for (cm = CMSG_FIRSTHDR(&msg); cm != NULL; cm = CMSG_NXTHDR(&msg, cm))
-		if (cm->cmsg_level == SOL_SOCKET &&
-		    cm->cmsg_type == SCM_RIGHTS &&
-		    cm->cmsg_len == CMSG_LEN(sizeof(int)))
-			memcpy(&fd, CMSG_DATA(cm), sizeof(int));
-	if (fd == -1)
-		return (say(why, len, "%s", text[0] != '\0' ? text :
-		    "the child sent no socket"));
-	return (fd);
+	a.why[sizeof(a.why) - 1] = '\0';
+	if (nfd == 1)
+		return (fds[0]);
+	for (i = 0; i < nfd; i++)
+		(void)close(fds[i]);
+	return (say(why, len, "%s", a.why[0] != '\0' ? a.why :
+	    "the child sent no socket"));
 }
 
 int
