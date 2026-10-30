@@ -2222,29 +2222,17 @@ device_accept(const char *sysroot, const char *port, uint32_t id,
 int
 uevent_wake_pass(const char *sysroot, const char *buf, size_t len)
 {
-	const char	*p, *end, *e, *action = "", *subsys = "", *name = "";
-	const char	*type = "", *path = "";
+	const char	*p, *action, *subsys, *name;
 	char		 rel[PATH_MAX];
 
-	end = buf + len;
-	for (p = buf; p < end; p = e + 1) {
-		if ((e = memchr(p, '\0', (size_t)(end - p))) == NULL)
-			break;
-		if (strncmp(p, "ACTION=", 7) == 0)
-			action = p + 7;
-		else if (strncmp(p, "SUBSYSTEM=", 10) == 0)
-			subsys = p + 10;
-		else if (strncmp(p, "DEVNAME=", 8) == 0)
-			name = p + 8;
-		else if (strncmp(p, "DEVTYPE=", 8) == 0)
-			type = p + 8;
-		else if (strncmp(p, "DEVPATH=", 8) == 0)
-			path = p + 8;
-	}
+	action = sys_uevent_field(buf, len, "ACTION");
+	subsys = sys_uevent_field(buf, len, "SUBSYSTEM");
 	if (strcmp(subsys, "usb") == 0) {
 		if (strcmp(action, "add") == 0 &&
-		    strcmp(type, "usb_device") == 0 &&
-		    (p = strrchr(path, '/')) != NULL &&
+		    strcmp(sys_uevent_field(buf, len, "DEVTYPE"),
+		    "usb_device") == 0 &&
+		    (p = strrchr(sys_uevent_field(buf, len, "DEVPATH"),
+		    '/')) != NULL &&
 		    device_stamp_keep(sysroot, p + 1, HELPER_DEVICE_CHECK) ==
 		    0) {
 			(void)snprintf(rel, sizeof(rel),
@@ -2259,6 +2247,7 @@ uevent_wake_pass(const char *sysroot, const char *buf, size_t len)
 		return (0);
 	if (strcmp(action, "remove") == 0)
 		return (1);
+	name = sys_uevent_field(buf, len, "DEVNAME");
 	if (strcmp(action, "add") != 0 || strncmp(name, "input/", 6) != 0)
 		return (0);
 	return (device_stamp_keep(sysroot, name + 6, HELPER_DEVICE_CHECK) ==
@@ -5730,8 +5719,8 @@ uevent_relay_pump(void)
 		if (n <= 0)
 			break;			/* drained (EAGAIN) or error */
 		/* A battery's or AC's change: poll it now. */
-		if (n > 23 && memmem(buf, (size_t)n, "SUBSYSTEM=power_supply",
-		    23) != NULL)
+		if (strcmp(sys_uevent_field(buf, (size_t)n, "SUBSYSTEM"),
+		    "power_supply") == 0)
 			monitor_bat_next = monitor_bat_polled +
 			    MONITOR_BAT_EVENT_MS < monitor_bat_next ?
 			    monitor_bat_polled + MONITOR_BAT_EVENT_MS :
@@ -5741,9 +5730,11 @@ uevent_relay_pump(void)
 		/* A started boot: a USB device's add holds it open. */
 		if (monitor_boot_until != 0 &&
 		    monitor_boot_until != MONITOR_BOOT_WAIT &&
-		    memmem(buf, (size_t)n, "SUBSYSTEM=usb", 14) != NULL &&
-		    memmem(buf, (size_t)n, "DEVTYPE=usb_device", 19) != NULL &&
-		    strncmp(buf, "add@", 4) == 0)
+		    strncmp(buf, "add@", 4) == 0 &&
+		    strcmp(sys_uevent_field(buf, (size_t)n, "SUBSYSTEM"),
+		    "usb") == 0 &&
+		    strcmp(sys_uevent_field(buf, (size_t)n, "DEVTYPE"),
+		    "usb_device") == 0)
 			monitor_boot_until = monitor_now_ms() + MONITOR_BOOT_MS;
 		if (!privsep_allow_hotplug && monitor_boot_until == 0 &&
 		    (monitor_now_ms() >= uevent_relay_until ||

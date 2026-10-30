@@ -95,6 +95,21 @@ sys_uevent(const char *dir, const char *key, char *buf, size_t len)
 	return (0);
 }
 
+const char *
+sys_uevent_field(const char *buf, size_t n, const char *key)
+{
+	const char	*p, *e, *end = buf + n;
+	size_t		 klen = strlen(key);
+
+	for (p = buf; p < end; p = e + 1) {
+		if ((e = memchr(p, '\0', (size_t)(end - p))) == NULL)
+			break;
+		if (strncmp(p, key, klen) == 0 && p[klen] == '=')
+			return (p + klen + 1);
+	}
+	return ("");
+}
+
 int
 sys_disk_of(const char *sysroot, const char *name, char *out)
 {

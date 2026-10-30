@@ -18,6 +18,7 @@
 
 #include "lib/libsession/mon_tm.h"
 #include "lib/libsession/session.h"	/* SESSION_REACH_* */
+#include "lib/libsession/sysfs.h"	/* sys_uevent_field */
 
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
@@ -360,29 +361,23 @@ anchor_new(const char *n, size_t len)
 int
 tm_uevent(const char *buf, size_t n, dev_t place)
 {
-	const char	*p, *end = buf + n;
-	unsigned	 maj = 0, mi = 0;
-	int		 have = 0, media = 0;
+	unsigned	maj, mi;
 
-	if (memmem(buf, n, "SUBSYSTEM=block", 16) == NULL ||
-	    memmem(buf, n, "DEVTYPE=disk", 13) == NULL)
+	if (strcmp(sys_uevent_field(buf, n, "SUBSYSTEM"), "block") != 0 ||
+	    strcmp(sys_uevent_field(buf, n, "DEVTYPE"), "disk") != 0)
 		return (TM_UE_NONE);
-	for (p = buf; p < end; p += strnlen(p, (size_t)(end - p)) + 1) {
-		if (strncmp(p, "MAJOR=", 6) == 0)
-			have |= sscanf(p + 6, "%u", &maj) == 1;
-		else if (strncmp(p, "MINOR=", 6) == 0)
-			have |= (sscanf(p + 6, "%u", &mi) == 1) << 1;
-		else if (strcmp(p, "DISK_MEDIA_CHANGE=1") == 0)
-			media = 1;
-	}
 	/* A USB disk's: a loop's or a mapper's is never a place. */
 	if (strncmp(buf, "add@", 4) == 0 && memmem(buf, n, "/usb", 4) != NULL)
 		return (TM_UE_USB_ADD);
-	if (have != 3 || place == 0 || makedev(maj, mi) != place)
+	if (place == 0 ||
+	    sscanf(sys_uevent_field(buf, n, "MAJOR"), "%u", &maj) != 1 ||
+	    sscanf(sys_uevent_field(buf, n, "MINOR"), "%u", &mi) != 1 ||
+	    makedev(maj, mi) != place)
 		return (TM_UE_NONE);
 	if (strncmp(buf, "remove@", 7) == 0)
 		return (TM_UE_PULLED);
-	if (strncmp(buf, "change@", 7) == 0 && media)
+	if (strncmp(buf, "change@", 7) == 0 &&
+	    strcmp(sys_uevent_field(buf, n, "DISK_MEDIA_CHANGE"), "1") == 0)
 		return (TM_UE_CHANGED);
 	return (TM_UE_NONE);
 }

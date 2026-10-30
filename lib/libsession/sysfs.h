@@ -44,6 +44,13 @@ int	sys_put(const char *path, const char *value);
 int	sys_uevent(const char *dir, const char *key, char *buf, size_t len);
 
 /*
+ * The value of key in a netlink uevent, n bytes at buf: its KEY=value
+ * fields, NUL-separated after the "action@devpath" header.  "" when it
+ * has none (a last field with no NUL is none).
+ */
+const char	*sys_uevent_field(const char *buf, size_t n, const char *key);
+
+/*
  * The disk of the block device sysroot/name (a /sys/class/block entry):
  * the directory its device sits in, resolved, into out (PATH_MAX).  A
  * partition's is its disk's own directory, so the partitions of one

@@ -379,9 +379,9 @@ $(B)/test_mon_log: test_mon_log.c ../lib/libsession/mon_log.c ../lib/libsession/
 	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_mon_log.c \
 		../lib/libsession/mon_log.c $(COMPAT)
 
-$(B)/test_mon_tm: test_mon_tm.c ../lib/libsession/mon_tm.c ../lib/libsession/mon_tm.h ../lib/libsession/mon_points.c ../lib/libsession/dmcrypt.c $(LIBKEYS) $(LIBCOMPAT) | $(B)
+$(B)/test_mon_tm: test_mon_tm.c ../lib/libsession/mon_tm.c ../lib/libsession/mon_tm.h ../lib/libsession/mon_points.c ../lib/libsession/dmcrypt.c ../lib/libsession/sysfs.c $(LIBKEYS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_mon_tm.c \
-		../lib/libsession/mon_tm.c ../lib/libsession/mon_points.c ../lib/libsession/dmcrypt.c $(LIBKEYS) $(COMPAT)
+		../lib/libsession/mon_tm.c ../lib/libsession/mon_points.c ../lib/libsession/dmcrypt.c ../lib/libsession/sysfs.c $(LIBKEYS) $(COMPAT)
 
 $(B)/test_mon_points: test_mon_points.c ../lib/libsession/mon_points.c ../lib/libsession/mon_points.h ../lib/libsession/dmcrypt.c $(RO)/tally.o $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_mon_points.c \
