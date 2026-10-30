@@ -207,6 +207,55 @@ recv_resp(int ctl_fd, struct helper_resp *resp, int *bus_fd, int *frame_fd)
 	return (0);
 }
 
+/*
+ * One call to the monitor: op with its body (blen 0 for none), its
+ * answer read whole so the stream stays in step -- a descriptor it
+ * carries closed, an error's words into err -- and its record into
+ * reply (rlen 0 for none) when it answered 0.  Returns the monitor's
+ * status: 0, or its refusal, said in err; -1 when it could not be
+ * asked, did not answer, or answered badly, with why in err.
+ */
+static int
+privsep_call(uint32_t op, const void *body, size_t blen, void *reply,
+    size_t rlen, char *err, size_t errlen)
+{
+	struct helper_cmd	cmd;
+	struct helper_resp	resp;
+	char			msg[HELPER_ERR_MAX + 1];
+	int			fd;
+
+	if (privsep_monitor_fd < 0) {
+		(void)snprintf(err, errlen, "no monitor to ask");
+		return (-1);
+	}
+	memset(&cmd, 0, sizeof(cmd));
+	cmd.magic = HELPER_MAGIC_REQ;
+	cmd.version = HELPER_VERSION;
+	cmd.op = op;
+	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0 ||
+	    (blen > 0 && writen(privsep_monitor_fd, body, blen) != 0) ||
+	    recv_resp(privsep_monitor_fd, &resp, &fd, NULL) != 0) {
+		(void)snprintf(err, errlen, "the monitor did not answer");
+		return (-1);
+	}
+	if (fd >= 0)
+		(void)close(fd);
+	if (resp.magic != HELPER_MAGIC_RESP || resp.errlen > HELPER_ERR_MAX ||
+	    (resp.errlen > 0 &&
+	    readn(privsep_monitor_fd, msg, resp.errlen) != 0) ||
+	    (resp.status == 0 && resp.errlen == 0 && rlen > 0 &&
+	    readn(privsep_monitor_fd, reply, rlen) != 0)) {
+		(void)snprintf(err, errlen, "a bad answer from the monitor");
+		return (-1);
+	}
+	if (resp.status == 0 && resp.errlen == 0)
+		return (0);
+	msg[resp.errlen] = '\0';
+	(void)snprintf(err, errlen, "%s", msg[0] != '\0' ? msg :
+	    "the monitor refused");
+	return (resp.status != 0 ? (int)resp.status : -1);
+}
+
 /* ------------------------------------------------------------------ */
 /* Driver vtable implementation                                       */
 /* ------------------------------------------------------------------ */
@@ -353,10 +402,8 @@ static int
 privsep_destroy(pid_t pid, const char *name, int timeout_ms)
 {
 	struct privsep_entry	*entry;
-	struct helper_cmd	 cmd;
 	struct helper_destroy	 dreq;
-	struct helper_resp	 resp;
-	int			 bus_fd;
+	char			 err[HELPER_ERR_MAX + 1];
 
 	(void)pid;
 
@@ -366,60 +413,16 @@ privsep_destroy(pid_t pid, const char *name, int timeout_ms)
 		return (-1);
 	}
 
-	if (privsep_monitor_fd < 0) {
-		warnx("driver-privsep: no monitor connection");
-		entry->active = 0;
-		return (-1);
-	}
-
-	/* Send destroy command. */
-	memset(&cmd, 0, sizeof(cmd));
-	cmd.magic = HELPER_MAGIC_REQ;
-	cmd.version = HELPER_VERSION;
-	cmd.op = HELPER_OP_DESTROY;
-
 	memset(&dreq, 0, sizeof(dreq));
 	dreq.pid = entry->session_pid;
 	dreq.timeout_ms = timeout_ms;
 	(void)strlcpy(dreq.name, name, sizeof(dreq.name));
-
-	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0 ||
-	    writen(privsep_monitor_fd, &dreq, sizeof(dreq)) != 0) {
-		warnx("driver-privsep: failed to send destroy request");
-		entry->active = 0;
-		return (-1);
-	}
-
-	/* Receive response. */
-	if (recv_resp(privsep_monitor_fd, &resp, &bus_fd, NULL) != 0) {
-		warnx("driver-privsep: failed to receive destroy response");
-		entry->active = 0;
-		return (-1);
-	}
-
-	/* Destroy response should not carry an fd. */
-	if (bus_fd >= 0)
-		(void)close(bus_fd);
-
-	if (resp.status != 0) {
-		char	errmsg[HELPER_ERR_MAX + 1];
-
-		if (resp.errlen > HELPER_ERR_MAX) {
-			warnx("driver-privsep: destroy error too large: %u",
-			    resp.errlen);
-			entry->active = 0;
-			return (-1);
-		}
-		errmsg[0] = '\0';
-		if (resp.errlen > 0)
-			(void)readn(privsep_monitor_fd, errmsg, resp.errlen);
-		errmsg[resp.errlen] = '\0';
-		warnx("driver-privsep: destroy error: %s", errmsg);
-		entry->active = 0;
-		return (-1);
-	}
-
 	entry->active = 0;
+	if (privsep_call(HELPER_OP_DESTROY, &dreq, sizeof(dreq), NULL, 0, err,
+	    sizeof(err)) != 0) {
+		warnx("driver-privsep: destroy: %s", err);
+		return (-1);
+	}
 	return (0);
 }
 
@@ -516,40 +519,22 @@ int
 privsep_log_tail(uint32_t boot, uint64_t end, uint32_t back,
     const char *match, struct helper_log_tail *t)
 {
-	struct helper_cmd	cmd;
 	struct helper_log_req	req;
-	struct helper_resp	resp;
 	uint32_t		i, max;
-	int			fd;
+	char			err[HELPER_ERR_MAX + 1];
 
 	memset(t, 0, sizeof(*t));
-	if (privsep_monitor_fd < 0 || boot >= HELPER_LOG_BOOTS)
+	if (boot >= HELPER_LOG_BOOTS)
 		return (-1);
-	memset(&cmd, 0, sizeof(cmd));
-	cmd.magic = HELPER_MAGIC_REQ;
-	cmd.version = HELPER_VERSION;
-	cmd.op = HELPER_OP_LOG_TAIL;
 	memset(&req, 0, sizeof(req));
 	req.end = end;
 	req.back = back;
 	req.boot = boot;
 	if (match != NULL)
 		(void)strlcpy(req.match, match, sizeof(req.match));
-	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0 ||
-	    writen(privsep_monitor_fd, &req, sizeof(req)) != 0) {
-		warnx("driver-privsep: failed to send log-tail request");
-		return (-1);
-	}
-	if (recv_resp(privsep_monitor_fd, &resp, &fd, NULL) != 0) {
-		warnx("driver-privsep: failed to receive log-tail response");
-		return (-1);
-	}
-	if (fd >= 0)
-		(void)close(fd);
-	if (resp.magic != HELPER_MAGIC_RESP || resp.status != 0 ||
-	    resp.errlen != 0 ||
-	    readn(privsep_monitor_fd, t, sizeof(*t)) != 0) {
-		warnx("driver-privsep: bad log-tail response");
+	if (privsep_call(HELPER_OP_LOG_TAIL, &req, sizeof(req), t, sizeof(*t),
+	    err, sizeof(err)) != 0) {
+		warnx("driver-privsep: LOG_TAIL: %s", err);
 		memset(t, 0, sizeof(*t));
 		return (-1);
 	}
@@ -571,31 +556,15 @@ privsep_log_tail(uint32_t boot, uint64_t end, uint32_t back,
 int
 privsep_net_status(struct helper_net_status *s)
 {
-	struct helper_cmd	cmd;
-	struct helper_resp	resp;
-	int			fd;
+	char	err[HELPER_ERR_MAX + 1];
 
 	memset(s, 0, sizeof(*s));
-	if (privsep_monitor_fd < 0)
-		return (-1);
-	memset(&cmd, 0, sizeof(cmd));
-	cmd.magic = HELPER_MAGIC_REQ;
-	cmd.version = HELPER_VERSION;
-	cmd.op = HELPER_OP_NET_STATUS;
-	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0) {
-		warnx("driver-privsep: failed to send net-status request");
+	if (privsep_call(HELPER_OP_NET_STATUS, NULL, 0, s, sizeof(*s), err,
+	    sizeof(err)) != 0) {
+		warnx("driver-privsep: NET_STATUS: %s", err);
 		return (-1);
 	}
-	if (recv_resp(privsep_monitor_fd, &resp, &fd, NULL) != 0) {
-		warnx("driver-privsep: failed to receive net-status response");
-		return (-1);
-	}
-	if (fd >= 0)
-		(void)close(fd);
-	if (resp.magic != HELPER_MAGIC_RESP || resp.status != 0 ||
-	    resp.errlen != 0 ||
-	    readn(privsep_monitor_fd, s, sizeof(*s)) != 0 ||
-	    s->uplink < HELPER_NET_UPLINK_NONE ||
+	if (s->uplink < HELPER_NET_UPLINK_NONE ||
 	    s->uplink > HELPER_NET_UPLINK_NOT ||
 	    s->trunk < HELPER_NET_TRUNK_OFF ||
 	    s->trunk > HELPER_NET_TRUNK_STOP ||
@@ -621,33 +590,16 @@ privsep_net_status(struct helper_net_status *s)
 int
 privsep_disk_status(struct helper_disk_status *s)
 {
-	struct helper_cmd	cmd;
-	struct helper_resp	resp;
-	uint32_t		i, nimg = 0;
-	int			fd;
+	uint32_t	i, nimg = 0;
+	char		err[HELPER_ERR_MAX + 1];
 
 	memset(s, 0, sizeof(*s));
-	if (privsep_monitor_fd < 0)
-		return (-1);
-	memset(&cmd, 0, sizeof(cmd));
-	cmd.magic = HELPER_MAGIC_REQ;
-	cmd.version = HELPER_VERSION;
-	cmd.op = HELPER_OP_DISK_STATUS;
-	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0) {
-		warnx("driver-privsep: failed to send disk-status request");
+	if (privsep_call(HELPER_OP_DISK_STATUS, NULL, 0, s, sizeof(*s), err,
+	    sizeof(err)) != 0) {
+		warnx("driver-privsep: DISK_STATUS: %s", err);
 		return (-1);
 	}
-	if (recv_resp(privsep_monitor_fd, &resp, &fd, NULL) != 0) {
-		warnx("driver-privsep: failed to receive disk-status "
-		    "response");
-		return (-1);
-	}
-	if (fd >= 0)
-		(void)close(fd);
-	if (resp.magic != HELPER_MAGIC_RESP || resp.status != 0 ||
-	    resp.errlen != 0 ||
-	    readn(privsep_monitor_fd, s, sizeof(*s)) != 0 ||
-	    s->n > HELPER_DISK_SESSIONS)
+	if (s->n > HELPER_DISK_SESSIONS)
 		goto bad;
 	for (i = 0; i < s->n; i++) {
 		if (s->s[i].kind < HELPER_DISK_DAEMON ||
@@ -674,33 +626,16 @@ bad:
 int
 privsep_fan_status(struct helper_fan_status *s)
 {
-	struct helper_cmd	cmd;
-	struct helper_resp	resp;
-	uint32_t		i;
-	int			fd;
+	uint32_t	i;
+	char		err[HELPER_ERR_MAX + 1];
 
 	memset(s, 0, sizeof(*s));
-	if (privsep_monitor_fd < 0)
-		return (-1);
-	memset(&cmd, 0, sizeof(cmd));
-	cmd.magic = HELPER_MAGIC_REQ;
-	cmd.version = HELPER_VERSION;
-	cmd.op = HELPER_OP_FAN_STATUS;
-	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0) {
-		warnx("driver-privsep: failed to send fan-status request");
+	if (privsep_call(HELPER_OP_FAN_STATUS, NULL, 0, s, sizeof(*s), err,
+	    sizeof(err)) != 0) {
+		warnx("driver-privsep: FAN_STATUS: %s", err);
 		return (-1);
 	}
-	if (recv_resp(privsep_monitor_fd, &resp, &fd, NULL) != 0) {
-		warnx("driver-privsep: failed to receive fan-status "
-		    "response");
-		return (-1);
-	}
-	if (fd >= 0)
-		(void)close(fd);
-	if (resp.magic != HELPER_MAGIC_RESP || resp.status != 0 ||
-	    resp.errlen != 0 ||
-	    readn(privsep_monitor_fd, s, sizeof(*s)) != 0 ||
-	    s->n > HELPER_FANS)
+	if (s->n > HELPER_FANS)
 		goto bad;
 	for (i = 0; i < s->n; i++) {
 		if (s->f[i].chan == 0)
@@ -721,32 +656,15 @@ bad:
 int
 privsep_gpu_status(struct helper_gpu_status *s)
 {
-	struct helper_cmd	cmd;
-	struct helper_resp	resp;
-	int			fd;
+	char	err[HELPER_ERR_MAX + 1];
 
 	memset(s, 0, sizeof(*s));
-	if (privsep_monitor_fd < 0)
-		return (-1);
-	memset(&cmd, 0, sizeof(cmd));
-	cmd.magic = HELPER_MAGIC_REQ;
-	cmd.version = HELPER_VERSION;
-	cmd.op = HELPER_OP_GPU_STATUS;
-	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0) {
-		warnx("driver-privsep: failed to send gpu-status request");
+	if (privsep_call(HELPER_OP_GPU_STATUS, NULL, 0, s, sizeof(*s), err,
+	    sizeof(err)) != 0) {
+		warnx("driver-privsep: GPU_STATUS: %s", err);
 		return (-1);
 	}
-	if (recv_resp(privsep_monitor_fd, &resp, &fd, NULL) != 0) {
-		warnx("driver-privsep: failed to receive gpu-status "
-		    "response");
-		return (-1);
-	}
-	if (fd >= 0)
-		(void)close(fd);
-	if (resp.magic != HELPER_MAGIC_RESP || resp.status != 0 ||
-	    resp.errlen != 0 ||
-	    readn(privsep_monitor_fd, s, sizeof(*s)) != 0 ||
-	    gpu_status_check(s) != 0) {
+	if (gpu_status_check(s) != 0) {
 		warnx("driver-privsep: a gpu-status reply refused");
 		memset(s, 0, sizeof(*s));
 		return (-1);
@@ -762,33 +680,16 @@ privsep_gpu_status(struct helper_gpu_status *s)
 int
 privsep_fw_status(struct helper_fw_status *s)
 {
-	struct helper_cmd	cmd;
-	struct helper_resp	resp;
-	uint32_t		i;
-	int			fd;
+	uint32_t	i;
+	char		err[HELPER_ERR_MAX + 1];
 
 	memset(s, 0, sizeof(*s));
-	if (privsep_monitor_fd < 0)
-		return (-1);
-	memset(&cmd, 0, sizeof(cmd));
-	cmd.magic = HELPER_MAGIC_REQ;
-	cmd.version = HELPER_VERSION;
-	cmd.op = HELPER_OP_FW_STATUS;
-	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0) {
-		warnx("driver-privsep: failed to send fw-status request");
+	if (privsep_call(HELPER_OP_FW_STATUS, NULL, 0, s, sizeof(*s), err,
+	    sizeof(err)) != 0) {
+		warnx("driver-privsep: FW_STATUS: %s", err);
 		return (-1);
 	}
-	if (recv_resp(privsep_monitor_fd, &resp, &fd, NULL) != 0) {
-		warnx("driver-privsep: failed to receive fw-status "
-		    "response");
-		return (-1);
-	}
-	if (fd >= 0)
-		(void)close(fd);
-	if (resp.magic != HELPER_MAGIC_RESP || resp.status != 0 ||
-	    resp.errlen != 0 ||
-	    readn(privsep_monitor_fd, s, sizeof(*s)) != 0 ||
-	    s->n > HELPER_FWS)
+	if (s->n > HELPER_FWS)
 		goto bad;
 	for (i = 0; i < s->n; i++) {
 		s->f[i].what[HELPER_FW_WHAT - 1] = '\0';
@@ -812,40 +713,8 @@ bad:
 int
 privsep_sleep(char *err, size_t errlen)
 {
-	struct helper_cmd	cmd;
-	struct helper_resp	resp;
-	char			msg[HELPER_ERR_MAX + 1];
-	int			fd;
-
-	(void)snprintf(err, errlen, "no monitor to ask");
-	if (privsep_monitor_fd < 0)
-		return (-1);
-	memset(&cmd, 0, sizeof(cmd));
-	cmd.magic = HELPER_MAGIC_REQ;
-	cmd.version = HELPER_VERSION;
-	cmd.op = HELPER_OP_SLEEP;
-	(void)snprintf(err, errlen, "the monitor did not answer");
-	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0 ||
-	    recv_resp(privsep_monitor_fd, &resp, &fd, NULL) != 0)
-		return (-1);
-	if (fd >= 0)
-		(void)close(fd);
-	if (resp.magic != HELPER_MAGIC_RESP || resp.errlen > HELPER_ERR_MAX) {
-		(void)snprintf(err, errlen, "a bad answer from the monitor");
-		return (-1);
-	}
-	if (resp.status == 0 && resp.errlen == 0)
-		return (0);
-	msg[0] = '\0';
-	if (resp.errlen > 0 &&
-	    readn(privsep_monitor_fd, msg, resp.errlen) != 0) {
-		(void)snprintf(err, errlen, "the monitor did not answer");
-		return (-1);
-	}
-	msg[resp.errlen] = '\0';
-	(void)snprintf(err, errlen, "%s", msg[0] != '\0' ? msg :
-	    "the monitor refused");
-	return (-1);
+	return (privsep_call(HELPER_OP_SLEEP, NULL, 0, NULL, 0, err,
+	    errlen) == 0 ? 0 : -1);
 }
 
 /*
@@ -855,29 +724,16 @@ privsep_sleep(char *err, size_t errlen)
 int
 privsep_tm_status(struct helper_tm_status *s)
 {
-	struct helper_cmd	cmd;
-	struct helper_resp	resp;
-	uint32_t		i;
-	int			fd;
+	uint32_t	i;
+	char		err[HELPER_ERR_MAX + 1];
 
 	memset(s, 0, sizeof(*s));
-	if (privsep_monitor_fd < 0)
-		return (-1);
-	memset(&cmd, 0, sizeof(cmd));
-	cmd.magic = HELPER_MAGIC_REQ;
-	cmd.version = HELPER_VERSION;
-	cmd.op = HELPER_OP_TM_STATUS;
-	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0 ||
-	    recv_resp(privsep_monitor_fd, &resp, &fd, NULL) != 0) {
-		warnx("driver-privsep: TM_STATUS: no answer");
+	if (privsep_call(HELPER_OP_TM_STATUS, NULL, 0, s, sizeof(*s), err,
+	    sizeof(err)) != 0) {
+		warnx("driver-privsep: TM_STATUS: %s", err);
 		return (-1);
 	}
-	if (fd >= 0)
-		(void)close(fd);
-	if (resp.magic != HELPER_MAGIC_RESP || resp.status != 0 ||
-	    resp.errlen != 0 ||
-	    readn(privsep_monitor_fd, s, sizeof(*s)) != 0 ||
-	    s->nfree > HELPER_TM_FREES || s->npoints > HELPER_TM_POINTS ||
+	if (s->nfree > HELPER_TM_FREES || s->npoints > HELPER_TM_POINTS ||
 	    s->src > HELPER_TM_SRC_F11 || s->place.state >
 	    HELPER_PLACE_ABSENT || s->make > HELPER_TM_MAKE_REFUSED ||
 	    s->ndisks > HELPER_TM_DISKS) {
@@ -896,41 +752,8 @@ privsep_tm_status(struct helper_tm_status *s)
 static int
 tm_send(const struct helper_tm_set *b, char *err, size_t errlen)
 {
-	struct helper_cmd	cmd;
-	struct helper_resp	resp;
-	char			msg[HELPER_ERR_MAX + 1];
-	int			fd;
-
-	(void)snprintf(err, errlen, "no monitor to ask");
-	if (privsep_monitor_fd < 0)
-		return (-1);
-	memset(&cmd, 0, sizeof(cmd));
-	cmd.magic = HELPER_MAGIC_REQ;
-	cmd.version = HELPER_VERSION;
-	cmd.op = HELPER_OP_TM_SET;
-	(void)snprintf(err, errlen, "the monitor did not answer");
-	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0 ||
-	    writen(privsep_monitor_fd, b, sizeof(*b)) != 0 ||
-	    recv_resp(privsep_monitor_fd, &resp, &fd, NULL) != 0)
-		return (-1);
-	if (fd >= 0)
-		(void)close(fd);
-	if (resp.magic != HELPER_MAGIC_RESP || resp.errlen > HELPER_ERR_MAX) {
-		(void)snprintf(err, errlen, "a bad answer from the monitor");
-		return (-1);
-	}
-	if (resp.status == 0 && resp.errlen == 0)
-		return (0);
-	msg[0] = '\0';
-	if (resp.errlen > 0 &&
-	    readn(privsep_monitor_fd, msg, resp.errlen) != 0) {
-		(void)snprintf(err, errlen, "the monitor did not answer");
-		return (-1);
-	}
-	msg[resp.errlen] = '\0';
-	(void)snprintf(err, errlen, "%s", msg[0] != '\0' ? msg :
-	    "the monitor refused");
-	return (-1);
+	return (privsep_call(HELPER_OP_TM_SET, b, sizeof(*b), NULL, 0, err,
+	    errlen) == 0 ? 0 : -1);
 }
 
 /*
@@ -983,54 +806,21 @@ int
 privsep_settings(uint32_t mode, struct keys_settings *s, char *err,
     size_t errlen)
 {
-	struct helper_cmd	cmd;
-	struct helper_resp	resp;
 	struct helper_settings	b;
-	char			msg[HELPER_ERR_MAX + 1];
-	int			fd;
 
-	(void)snprintf(err, errlen, "no monitor to ask");
-	if (privsep_monitor_fd < 0)
-		return (-1);
-	memset(&cmd, 0, sizeof(cmd));
-	cmd.magic = HELPER_MAGIC_REQ;
-	cmd.version = HELPER_VERSION;
-	cmd.op = HELPER_OP_SETTINGS;
 	memset(&b, 0, sizeof(b));
 	b.mode = mode;
 	if (mode == HELPER_SETTINGS_SET)
 		b.s = *s;
-	(void)snprintf(err, errlen, "the monitor did not answer");
-	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0 ||
-	    writen(privsep_monitor_fd, &b, sizeof(b)) != 0 ||
-	    recv_resp(privsep_monitor_fd, &resp, &fd, NULL) != 0)
+	if (privsep_call(HELPER_OP_SETTINGS, &b, sizeof(b), &b, sizeof(b), err,
+	    errlen) != 0)
 		return (-1);
-	if (fd >= 0)
-		(void)close(fd);
-	if (resp.magic != HELPER_MAGIC_RESP || resp.errlen > HELPER_ERR_MAX) {
+	if (b.mode != mode || b.zero != 0 || !keys_settings_ok(&b.s)) {
 		(void)snprintf(err, errlen, "a bad answer from the monitor");
 		return (-1);
 	}
-	if (resp.status == 0 && resp.errlen == 0) {
-		if (readn(privsep_monitor_fd, &b, sizeof(b)) != 0 ||
-		    b.mode != mode || b.zero != 0 || !keys_settings_ok(&b.s)) {
-			(void)snprintf(err, errlen,
-			    "a bad answer from the monitor");
-			return (-1);
-		}
-		*s = b.s;
-		return (0);
-	}
-	msg[0] = '\0';
-	if (resp.errlen > 0 &&
-	    readn(privsep_monitor_fd, msg, resp.errlen) != 0) {
-		(void)snprintf(err, errlen, "the monitor did not answer");
-		return (-1);
-	}
-	msg[resp.errlen] = '\0';
-	(void)snprintf(err, errlen, "%s", msg[0] != '\0' ? msg :
-	    "the monitor refused");
-	return (-1);
+	*s = b.s;
+	return (0);
 }
 
 /*
@@ -1041,36 +831,20 @@ privsep_settings(uint32_t mode, struct keys_settings *s, char *err,
 int
 privsep_device(const char *name, uint32_t mode, uint32_t id)
 {
-	struct helper_cmd	cmd;
 	struct helper_device	body;
-	struct helper_resp	resp;
-	int			fd;
+	char			err[HELPER_ERR_MAX + 1];
+	int			rc;
 
-	if (privsep_monitor_fd < 0)
-		return (-1);
 	memset(&body, 0, sizeof(body));
 	body.mode = mode;
 	body.id = id;
 	if (strlcpy(body.name, name, sizeof(body.name)) >=
 	    sizeof(body.name))
 		return (-1);
-	memset(&cmd, 0, sizeof(cmd));
-	cmd.magic = HELPER_MAGIC_REQ;
-	cmd.version = HELPER_VERSION;
-	cmd.op = HELPER_OP_DEVICE;
-	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0 ||
-	    writen(privsep_monitor_fd, &body, sizeof(body)) != 0 ||
-	    recv_resp(privsep_monitor_fd, &resp, &fd, NULL) != 0) {
-		warnx("driver-privsep: DEVICE: no answer");
-		return (-1);
-	}
-	if (fd >= 0)
-		(void)close(fd);
-	if (resp.magic != HELPER_MAGIC_RESP || resp.errlen != 0) {
-		warnx("driver-privsep: bad DEVICE response");
-		return (-1);
-	}
-	return (resp.status == 0 ? 0 : -1);
+	if ((rc = privsep_call(HELPER_OP_DEVICE, &body, sizeof(body), NULL, 0,
+	    err, sizeof(err))) < 0)
+		warnx("driver-privsep: DEVICE: %s", err);
+	return (rc == 0 ? 0 : -1);
 }
 
 /*
@@ -1080,72 +854,40 @@ privsep_device(const char *name, uint32_t mode, uint32_t id)
 int
 privsep_screen_scene(const char *const *names, size_t n)
 {
-	struct helper_cmd		 cmd;
 	struct helper_screen_scene	*body;
-	struct helper_resp		 resp;
 	size_t				 i;
-	int				 fd, rv = -1;
+	char				 err[HELPER_ERR_MAX + 1];
+	int				 rc = -1;
 
-	if (privsep_monitor_fd < 0 || n > HELPER_SCENE_NAMES ||
-	    (body = calloc(1, sizeof(*body))) == NULL)
+	if (n > HELPER_SCENE_NAMES || (body = calloc(1, sizeof(*body))) == NULL)
 		return (-1);
 	body->n = (uint32_t)n;
 	for (i = 0; i < n; i++)
 		if (strlcpy(body->name[i], names[i], sizeof(body->name[i])) >=
 		    sizeof(body->name[i]))
 			goto out;
-	memset(&cmd, 0, sizeof(cmd));
-	cmd.magic = HELPER_MAGIC_REQ;
-	cmd.version = HELPER_VERSION;
-	cmd.op = HELPER_OP_SCREEN_SCENE;
-	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0 ||
-	    writen(privsep_monitor_fd, body, sizeof(*body)) != 0 ||
-	    recv_resp(privsep_monitor_fd, &resp, &fd, NULL) != 0) {
-		warnx("driver-privsep: SCREEN_SCENE: no answer");
-		goto out;
-	}
-	if (fd >= 0)
-		(void)close(fd);
-	if (resp.magic != HELPER_MAGIC_RESP || resp.errlen != 0) {
-		warnx("driver-privsep: bad SCREEN_SCENE response");
-		goto out;
-	}
-	rv = resp.status == 0 ? 0 : -1;
+	if ((rc = privsep_call(HELPER_OP_SCREEN_SCENE, body, sizeof(*body),
+	    NULL, 0, err, sizeof(err))) < 0)
+		warnx("driver-privsep: SCREEN_SCENE: %s", err);
 out:
 	free(body);
-	return (rv);
+	return (rc == 0 ? 0 : -1);
 }
 
 int
 privsep_gpu_approve(const char *addr)
 {
-	struct helper_cmd		cmd;
 	struct helper_gpu_approve	body;
-	struct helper_resp		resp;
-	int				fd;
+	char				err[HELPER_ERR_MAX + 1];
+	int				rc;
 
 	memset(&body, 0, sizeof(body));
-	if (privsep_monitor_fd < 0 ||
-	    strlcpy(body.addr, addr, sizeof(body.addr)) >= sizeof(body.addr))
+	if (strlcpy(body.addr, addr, sizeof(body.addr)) >= sizeof(body.addr))
 		return (-1);
-	memset(&cmd, 0, sizeof(cmd));
-	cmd.magic = HELPER_MAGIC_REQ;
-	cmd.version = HELPER_VERSION;
-	cmd.op = HELPER_OP_GPU_APPROVE;
-	if (writen(privsep_monitor_fd, &cmd, sizeof(cmd)) != 0 ||
-	    writen(privsep_monitor_fd, &body, sizeof(body)) != 0 ||
-	    recv_resp(privsep_monitor_fd, &resp, &fd, NULL) != 0) {
-		warnx("driver-privsep: GPU_APPROVE: no answer");
-		return (-1);
-	}
-	if (fd >= 0)
-		(void)close(fd);
-	if (resp.magic != HELPER_MAGIC_RESP || resp.errlen != 0 ||
-	    resp.status > HELPER_APPROVE_MAX) {
-		warnx("driver-privsep: bad GPU_APPROVE response");
-		return (-1);
-	}
-	return ((int)resp.status);
+	if ((rc = privsep_call(HELPER_OP_GPU_APPROVE, &body, sizeof(body),
+	    NULL, 0, err, sizeof(err))) < 0)
+		warnx("driver-privsep: GPU_APPROVE: %s", err);
+	return (rc < 0 || rc > HELPER_APPROVE_MAX ? -1 : rc);
 }
 
 const struct session_driver session_driver_privsep = {
