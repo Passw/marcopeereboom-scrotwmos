@@ -646,34 +646,15 @@ monitor_create_answer(int ctl_fd, pid_t pid, struct session_config *cfg)
 /* Input validation (monitor side — untrusted input)                  */
 /* ------------------------------------------------------------------ */
 
-/* Reject paths containing ".." components (traversal attack). */
-static int
-path_has_dotdot(const char *path)
-{
-	const char	*p;
-
-	if (path == NULL)
-		return (0);
-
-	p = path;
-	while ((p = strstr(p, "..")) != NULL) {
-		if ((p == path || *(p - 1) == '/') &&
-		    (*(p + 2) == '\0' || *(p + 2) == '/'))
-			return (1);
-		p += 2;
-	}
-	return (0);
-}
-
 /*
- * Validate deserialized session_config.  The monitor runs as root —
- * it must not trust any input from the unprivileged compositor.
+ * What the monitor alone refuses a compositor's CREATE, before
+ * session_config_validate judges the config as any launcher does: the
+ * sessions that are the monitor's own, a name outside the wire's
+ * grammar, the host's root, and an image with no master to open it.
  */
 static int
 helper_validate(const struct session_config *cfg, char *errbuf, size_t errlen)
 {
-	int	i;
-
 	/* The trunk is the monitor's own, never a compositor's CREATE. */
 	if (cfg->net == SESSION_NET_TRUNK) {
 		(void)snprintf(errbuf, errlen, "net trunk is the monitor's own");
@@ -684,215 +665,39 @@ helper_validate(const struct session_config *cfg, char *errbuf, size_t errlen)
 		(void)snprintf(errbuf, errlen, "vmm-gfx is the monitor's own");
 		return (-1);
 	}
-
-	/* Name: the one session-name rule (session.h session_name_valid). */
 	if (!session_name_valid(cfg->name)) {
 		(void)snprintf(errbuf, errlen,
 		    "name must be 1-%d chars of [A-Za-z0-9_-]",
 		    SESSION_NAME_MAX - 1);
 		return (-1);
 	}
-
-	/* Rootfs: absolute, no traversal, not host root. */
-	if (cfg->rootfs != NULL && cfg->rootfs[0] != '\0') {
-		if (cfg->rootfs[0] != '/') {
-			(void)snprintf(errbuf, errlen,
-			    "rootfs must be absolute");
-			return (-1);
-		}
-		/*
-		 * A daemon must never pivot to the host root — that
-		 * is the whole point of the rootfs.  A VM never
-		 * pivots at all: its rootfs is a placeholder the
-		 * launch path ignores, so "/" is the one honest
-		 * value for it.
-		 */
-		if (cfg->rootfs[0] == '/' && cfg->rootfs[1] == '\0' &&
-		    cfg->kind != SESSION_KIND_VM) {
-#ifdef SWM_HOST_ROOTFS
-			if (!session_allow_host_rootfs) {
-#endif
-				(void)snprintf(errbuf, errlen,
-				    "rootfs must not be host root");
-				return (-1);
-#ifdef SWM_HOST_ROOTFS
-			}
-			warnx("privsep: allowing rootfs=/ "
-			    "(--rootfsislash-is-ok-with-me)");
-#endif
-		}
-		if (path_has_dotdot(cfg->rootfs)) {
-			(void)snprintf(errbuf, errlen,
-			    "rootfs contains '..'");
-			return (-1);
-		}
-	}
-
-	/* Daemon path: absolute, no traversal. */
-	if (cfg->daemon_path != NULL && cfg->daemon_path[0] != '\0') {
-		if (cfg->daemon_path[0] != '/') {
-			(void)snprintf(errbuf, errlen,
-			    "daemon_path must be absolute");
-			return (-1);
-		}
-		if (path_has_dotdot(cfg->daemon_path)) {
-			(void)snprintf(errbuf, errlen,
-			    "daemon_path contains '..'");
-			return (-1);
-		}
-	}
-
 	/*
-	 * The world's home image: only for a container rooted on an
-	 * image -- the home is mounted into that read-only root.  A VM's home
-	 * lives inside its own image.  Its path is the one image rule
-	 * (session_image_path_valid), which session_config_validate checks
-	 * right after this.
+	 * Nothing the monitor launches roots on the host but a VM, whose
+	 * rootfs is a placeholder the launch never pivots to; a dev build
+	 * may allow it (session_host_rootfs_ok).
 	 */
-	if (cfg->home != NULL && cfg->home[0] != '\0') {
-		if (cfg->image != NULL && strcmp(cfg->home, cfg->image) == 0) {
+	if (cfg->rootfs != NULL && strcmp(cfg->rootfs, "/") == 0 &&
+	    cfg->kind != SESSION_KIND_VM) {
+		if (!session_host_rootfs_ok()) {
 			(void)snprintf(errbuf, errlen,
-			    "home is an image of its own, not the root's");
+			    "rootfs must not be host root");
 			return (-1);
 		}
-		if (cfg->kind != SESSION_KIND_CONTAINER || cfg->image == NULL ||
-		    cfg->image[0] == '\0') {
-			(void)snprintf(errbuf, errlen,
-			    "home is for a container rooted on an image");
-			return (-1);
-		}
+		warnx("privsep: allowing rootfs=/ "
+		    "(--rootfsislash-is-ok-with-me)");
 	}
-
 	/*
-	 * Encrypted session image.  The compositor is unprivileged and
-	 * the monitor will open this path as root: its path is the one image
-	 * rule (session_image_path_valid, SESSION_IMAGE_ROOT "/" and a
-	 * label), which session_config_validate checks right after this; the
-	 * consumer (dmcrypt open) confines the open beneath the image root.
+	 * Fail closed: the monitor must hold the world master to derive
+	 * the image key.  A box that is not data-unlocked cannot open an
+	 * encrypted image and must NEVER fall back to a plaintext store,
+	 * so refuse at the gate rather than reach dmcrypt_open keyless.
 	 */
-	if (cfg->image != NULL && cfg->image[0] != '\0') {
-		/*
-		 * An image IS the backing store -- only a container or a VM has
-		 * one, and it replaces the rootfs entirely.  A config that also
-		 * names a real rootfs (anything but the VM's "/" placeholder) is
-		 * ambiguous about where the root comes from; refuse it rather
-		 * than silently pick one (session.h: image != NULL => rootfs is
-		 * ignored, both-real is a validate-time error).
-		 */
-		if (cfg->kind != SESSION_KIND_CONTAINER &&
-		    cfg->kind != SESSION_KIND_VM) {
-			(void)snprintf(errbuf, errlen,
-			    "image is for container or vm sessions");
-			return (-1);
-		}
-		if (cfg->rootfs != NULL && cfg->rootfs[0] != '\0' &&
-		    strcmp(cfg->rootfs, "/") != 0) {
-			(void)snprintf(errbuf, errlen,
-			    "image and rootfs are mutually exclusive");
-			return (-1);
-		}
-		/*
-		 * The image IS the VM disk, so it also excludes disk_path (and
-		 * the VM's other files): if both were set, session_vm_files_open
-		 * would open the decrypted mapper node into disk_fd and then let
-		 * disk_path overwrite it -- leaking the root block-device fd and
-		 * booting the plaintext disk while the key was already spent.
-		 * Fail closed at the gate.
-		 */
-		if ((cfg->disk_path != NULL && cfg->disk_path[0] != '\0') ||
-		    (cfg->kernel_path != NULL && cfg->kernel_path[0] != '\0') ||
-		    (cfg->initrd_path != NULL && cfg->initrd_path[0] != '\0')) {
-			(void)snprintf(errbuf, errlen,
-			    "image excludes disk_path/kernel/initrd");
-			return (-1);
-		}
-		/*
-		 * A template's crash-dirty mark is an xattr on the disk inode; an
-		 * image's disk is an ephemeral mknod'd block node (no user.*
-		 * xattrs, mknod'd fresh every boot), so image + template is
-		 * incoherent -- refuse it rather than fail obscurely in
-		 * session_template_lock.
-		 */
-		if (cfg->sclass == SESSION_CLASS_TEMPLATE) {
-			(void)snprintf(errbuf, errlen,
-			    "image sessions cannot be templates");
-			return (-1);
-		}
-		/*
-		 * Fail closed: the monitor must hold the world master to derive
-		 * the image key.  A box that is not data-unlocked cannot open an
-		 * encrypted image and must NEVER fall back to a plaintext store,
-		 * so refuse at the gate rather than reach dmcrypt_open keyless.
-		 */
-		if (!monitor_keys_have()) {
-			(void)snprintf(errbuf, errlen,
-			    "image needs the world master (not data-unlocked)");
-			return (-1);
-		}
+	if (cfg->image != NULL && cfg->image[0] != '\0' &&
+	    !monitor_keys_have()) {
+		(void)snprintf(errbuf, errlen,
+		    "image needs the world master (not data-unlocked)");
+		return (-1);
 	}
-
-	/*
-	 * A VM's files: absolute, no traversal, and only a VM names
-	 * them.  What they are is found when the monitor opens them,
-	 * as the compositor's user.
-	 */
-	{
-		const struct {
-			const char	*what;
-			const char	*path;
-		} vmf[3] = {
-			{ "kernel_path", cfg->kernel_path },
-			{ "initrd_path", cfg->initrd_path },
-			{ "disk_path", cfg->disk_path },
-		};
-
-		for (i = 0; i < 3; i++) {
-			if (vmf[i].path == NULL)
-				continue;
-			if (cfg->kind != SESSION_KIND_VM) {
-				(void)snprintf(errbuf, errlen,
-				    "%s is for vm sessions", vmf[i].what);
-				return (-1);
-			}
-			if (vmf[i].path[0] != '/') {
-				(void)snprintf(errbuf, errlen,
-				    "%s must be absolute", vmf[i].what);
-				return (-1);
-			}
-			if (path_has_dotdot(vmf[i].path)) {
-				(void)snprintf(errbuf, errlen,
-				    "%s contains '..'", vmf[i].what);
-				return (-1);
-			}
-		}
-	}
-
-	/* Mount paths: absolute, no traversal. */
-	for (i = 0; i < cfg->nmounts; i++) {
-		if (cfg->mounts[i].src != NULL &&
-		    cfg->mounts[i].src[0] != '/') {
-			(void)snprintf(errbuf, errlen,
-			    "mount[%d].src must be absolute", i);
-			return (-1);
-		}
-		if (path_has_dotdot(cfg->mounts[i].src)) {
-			(void)snprintf(errbuf, errlen,
-			    "mount[%d].src contains '..'", i);
-			return (-1);
-		}
-		if (cfg->mounts[i].dst != NULL &&
-		    cfg->mounts[i].dst[0] != '/') {
-			(void)snprintf(errbuf, errlen,
-			    "mount[%d].dst must be absolute", i);
-			return (-1);
-		}
-		if (path_has_dotdot(cfg->mounts[i].dst)) {
-			(void)snprintf(errbuf, errlen,
-			    "mount[%d].dst contains '..'", i);
-			return (-1);
-		}
-	}
-
 	return (0);
 }
 

@@ -1076,6 +1076,8 @@ int	session_same_inode(int fd, const char *path);
  */
 int	session_rootfs_pin(const char *path, const char *store, int *pin,
 	    char *errbuf, size_t errlen);
+/* A container may root on "/": a dev build that allows it. */
+int	session_host_rootfs_ok(void);
 
 /*
  * The pinned root's tree, for cfg, a check only (nothing is made): the

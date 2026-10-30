@@ -725,8 +725,6 @@ mounts_place(const struct session_mount *mounts, int nmounts, int *fds,
  *          populate (Wayland sockets, state files); /run itself holds
  *          the passwd overlay and the bus.
  *
- * Paths must be normalized (no double slashes, no trailing slash
- * except root "/").
  */
 static int
 mount_dst_reserved(const char *dst)
@@ -737,34 +735,15 @@ mount_dst_reserved(const char *dst)
 	static const char	*exact[] = {
 		"/tmp", "/run",
 	};
-	const char		*p;
-	size_t			 dstlen, i, len;
+	size_t			 i, len;
 
 	/*
-	 * Reject non-normalized paths.  The kernel resolves /./proc
-	 * to /proc, so any dot-component or double-slash would bypass
-	 * the sealed-path string comparisons below.
+	 * Normalized alone: the kernel resolves /./proc to /proc, so a
+	 * "." or ".." part, an empty one (//, a trailing /) would pass the
+	 * names below.
 	 */
-	if (strstr(dst, "//") != NULL)
+	if (dst[1] != '\0' && !session_path_parts_ok(dst + 1))
 		return (1);
-	dstlen = strlen(dst);
-	if (dstlen > 1 && dst[dstlen - 1] == '/')
-		return (1);
-
-	/* Reject "." and ".." path components (not substrings). */
-	for (p = dst; *p != '\0'; ) {
-		if (*p == '/') {
-			p++;
-			if (p[0] == '.' &&
-			    (p[1] == '/' || p[1] == '\0'))
-				return (1);
-			if (p[0] == '.' && p[1] == '.' &&
-			    (p[2] == '/' || p[2] == '\0'))
-				return (1);
-		} else {
-			p++;
-		}
-	}
 
 	for (i = 0; i < sizeof(sealed) / sizeof(sealed[0]); i++) {
 		if (strcmp(dst, sealed[i]) == 0)
@@ -853,8 +832,8 @@ _Static_assert(sizeof(seccomp_relay) / sizeof(seccomp_relay[0])
 int	session_allow_host_rootfs;
 
 /* A container may root on "/": a dev build that allows it (session.h). */
-static int
-host_rootfs_ok(void)
+int
+session_host_rootfs_ok(void)
 {
 #ifdef SWM_HOST_ROOTFS
 	return (session_allow_host_rootfs);
@@ -884,6 +863,14 @@ validate_mounts(const struct session_config *cfg, char *errbuf, size_t errlen)
 				snprintf(errbuf, errlen,
 				    "mount[%d] src must be absolute: %s",
 				    i, cfg->mounts[i].src);
+			return (-1);
+		}
+		if (cfg->mounts[i].src[1] != '\0' &&
+		    !session_path_parts_ok(cfg->mounts[i].src + 1)) {
+			if (errbuf != NULL)
+				snprintf(errbuf, errlen,
+				    "mount[%d] src has an empty, \".\" or \"..\" "
+				    "part: %s", i, cfg->mounts[i].src);
 			return (-1);
 		}
 		if (cfg->mounts[i].dst == NULL ||
@@ -1435,7 +1422,7 @@ int
 session_config_validate(const struct session_config *cfg,
     char *errbuf, size_t errlen)
 {
-	int	rm;
+	int	rm, image;
 
 	if (cfg == NULL) {
 		if (errbuf != NULL)
@@ -1478,28 +1465,80 @@ session_config_validate(const struct session_config *cfg,
 	}
 
 	/*
-	 * An encrypted session image IS the backing store: the root comes
-	 * from the decrypted block device, not a directory, so rootfs is ignored
-	 * and NOT required.  The wire-level coupling (image xor a real rootfs,
-	 * image requires a key) is enforced in helper_validate; here we simply
-	 * skip the rootfs demands when an image is named.
+	 * An encrypted session image IS the backing store, a
+	 * container's or a VM's: the root comes from the decrypted block
+	 * device, not a directory, so rootfs is ignored and not required,
+	 * and one named beside a real rootfs (anything but a VM's "/"
+	 * placeholder) says two places the root comes from.  It is the VM's
+	 * disk, so it excludes disk_path and the VM's other files: both
+	 * set, session_vm_files_open would open the decrypted node into
+	 * disk_fd and let disk_path overwrite it.  And a template's
+	 * crash-dirty mark is an xattr on its disk's inode, which an
+	 * image's node, mknod'd fresh every boot, has not.
 	 */
-	if (cfg->image != NULL && cfg->image[0] != '\0' &&
-	    !session_image_path_valid(cfg->image)) {
+	image = cfg->image != NULL && cfg->image[0] != '\0';
+	if (image && !session_image_path_valid(cfg->image)) {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen, "session_image must be %s/<label>: "
 			    "[A-Za-z0-9._-] parts, none \".\" or \"..\"",
 			    SESSION_IMAGE_ROOT);
 		return (-1);
 	}
-	if (cfg->home != NULL && cfg->home[0] != '\0' &&
-	    !session_image_path_valid(cfg->home)) {
+	if (image && cfg->kind != SESSION_KIND_CONTAINER &&
+	    cfg->kind != SESSION_KIND_VM) {
 		if (errbuf != NULL)
-			snprintf(errbuf, errlen, "session_home must be %s/<label>",
-			    SESSION_IMAGE_ROOT);
+			snprintf(errbuf, errlen,
+			    "image is for container or vm sessions");
 		return (-1);
 	}
-	if (cfg->image == NULL) {
+	if (image && cfg->rootfs != NULL && cfg->rootfs[0] != '\0' &&
+	    strcmp(cfg->rootfs, "/") != 0) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen,
+			    "image and rootfs are mutually exclusive");
+		return (-1);
+	}
+	if (image && ((cfg->disk_path != NULL && cfg->disk_path[0] != '\0') ||
+	    (cfg->kernel_path != NULL && cfg->kernel_path[0] != '\0') ||
+	    (cfg->initrd_path != NULL && cfg->initrd_path[0] != '\0'))) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen,
+			    "image excludes disk_path/kernel/initrd");
+		return (-1);
+	}
+	if (image && cfg->sclass == SESSION_CLASS_TEMPLATE) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen,
+			    "image sessions cannot be templates");
+		return (-1);
+	}
+	/*
+	 * The world's home image: an image of its own, for a container
+	 * rooted on an image, where it is mounted into the read-only root.
+	 * A VM's home lives inside its own image.
+	 */
+	if (cfg->home != NULL && cfg->home[0] != '\0') {
+		if (!session_image_path_valid(cfg->home)) {
+			if (errbuf != NULL)
+				snprintf(errbuf, errlen,
+				    "session_home must be %s/<label>",
+				    SESSION_IMAGE_ROOT);
+			return (-1);
+		}
+		if (image && strcmp(cfg->home, cfg->image) == 0) {
+			if (errbuf != NULL)
+				snprintf(errbuf, errlen,
+				    "home is an image of its own, not the root's");
+			return (-1);
+		}
+		if (cfg->kind != SESSION_KIND_CONTAINER || !image) {
+			if (errbuf != NULL)
+				snprintf(errbuf, errlen,
+				    "home is for a container rooted on an image");
+			return (-1);
+		}
+	}
+	if (!image) {
 		if (cfg->rootfs == NULL || cfg->rootfs[0] == '\0') {
 			if (errbuf != NULL)
 				snprintf(errbuf, errlen, "rootfs is empty");
@@ -1532,7 +1571,7 @@ session_config_validate(const struct session_config *cfg,
 		if (cfg->kind != SESSION_KIND_VM &&
 		    cfg->kind != SESSION_KIND_GFX &&
 		    !(strcmp(cfg->rootfs, "/") == 0 ?
-		    cfg->kind == SESSION_KIND_DAEMON || host_rootfs_ok() :
+		    cfg->kind == SESSION_KIND_DAEMON || session_host_rootfs_ok() :
 		    session_store_path_valid(SESSION_ROOTS_ROOT, cfg->rootfs))) {
 			if (errbuf != NULL)
 				snprintf(errbuf, errlen, "session_rootfs "
@@ -1548,12 +1587,8 @@ session_config_validate(const struct session_config *cfg,
 			snprintf(errbuf, errlen, "daemon_path is empty");
 		return (-1);
 	}
-
-	/*
-	 * socket_path is unused — bus mode passes the fd via
-	 * socketpair, not a named socket.  Kept in the struct
-	 * for potential future use but not validated.
-	 */
+	if (vm_path_check("daemon", cfg->daemon_path, errbuf, errlen) != 0)
+		return (-1);
 
 	/*
 	 * The environment, whether or not the caller named an argv: a
@@ -3287,7 +3322,7 @@ session_rootfs_pin(const char *path, const char *store, int *pin,
 	int		fd, nfd, e;
 
 	*pin = -1;
-	if (strcmp(path, "/") == 0 && !host_rootfs_ok()) {
+	if (strcmp(path, "/") == 0 && !session_host_rootfs_ok()) {
 		snprintf(errbuf, errlen, "rootfs /: the host's root, a dev "
 		    "build's alone, with its flag");
 		return (-1);
