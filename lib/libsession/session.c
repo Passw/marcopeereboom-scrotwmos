@@ -48,6 +48,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <strings.h>	/* strncasecmp */
 #include "lib/libcompat/strl.h"
 #include "lib/libcompat/mount_api.h"
@@ -1147,6 +1148,24 @@ session_monitor_vm_config(struct session_config *cfg, const char *name,
 	cfg->cg_mem_max = ram + vmm_mem;
 	cfg->bus_fd = -1;		/* the launch makes it, or none */
 	return (0);
+}
+
+uint64_t
+session_now_ms(void)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
+}
+
+void
+session_kill_once(pid_t pid, int *killed)
+{
+	if (pid > 0 && !*killed) {
+		(void)kill(pid, SIGKILL);
+		*killed = 1;
+	}
 }
 
 int

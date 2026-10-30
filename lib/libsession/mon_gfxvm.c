@@ -337,10 +337,7 @@ mon_gfxvm_kill(struct mon_gfxvm *v)
 {
 	int	i;
 
-	if (v->pid > 0 && !v->killed) {
-		(void)kill(v->pid, SIGKILL);
-		v->killed = 1;
-	}
+	session_kill_once(v->pid, &v->killed);
 	if (v->ctl != -1) {
 		(void)close(v->ctl);
 		v->ctl = -1;

@@ -429,10 +429,7 @@ monitor_port_of(uint32_t tag)
 static long long
 monitor_now_ms(void)
 {
-	struct timespec	ts;
-
-	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ((long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+	return ((long long)session_now_ms());
 }
 
 /*
