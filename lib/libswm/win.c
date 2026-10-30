@@ -267,19 +267,15 @@ get_main_window(struct swm_workspace *ws)
 }
 
 /*
- * swm_apply_unfocus: apply unfocus policy to non-related windows.
- *
- * Iterates the workspace's winlist and mutates ewmh_flags on windows
- * that are not related to `win` according to the maximized_unfocus and
- * fullscreen_unfocus config options.  Returns the count of windows
- * whose flags were changed.
- *
- * This is a pure model operation — no platform I/O.  Each backend must
- * apply its own side effects (EWMH properties, scene graph, etc.) on
- * the changed windows after calling this function.
+ * The unfocus policy (maximized_unfocus, fullscreen_unfocus) on the
+ * windows of ws not related to win.  Each window it changes gets its
+ * new flags through apply, or assigned when apply is NULL; a
+ * quick_below counts as changed with its flags as they were, for the
+ * restack.  Returns how many changed.
  */
 int
-swm_apply_unfocus(struct swm_workspace *ws, struct swm_win *win)
+swm_apply_unfocus(struct swm_workspace *ws, struct swm_win *win,
+    void (*apply)(struct swm_win *, uint32_t))
 {
 	extern int	fullscreen_unfocus;
 	extern int	maximized_unfocus;
@@ -350,7 +346,10 @@ swm_apply_unfocus(struct swm_workspace *ws, struct swm_win *win)
 		    maximized_unfocus == SWM_UNFOCUS_QUICK_BELOW) ||
 		    (FULLSCREEN(w) &&
 		    fullscreen_unfocus == SWM_UNFOCUS_QUICK_BELOW)) {
-			w->ewmh_flags = newf;
+			if (apply != NULL)
+				apply(w, newf);
+			else
+				w->ewmh_flags = newf;
 			count++;
 		}
 	}

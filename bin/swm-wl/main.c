@@ -1914,7 +1914,7 @@ action_focus_next(void)
 	if (w == NULL || w == cur)
 		return;
 
-	swm_apply_unfocus(ws, NULL);
+	swm_apply_unfocus(ws, NULL, NULL);
 	focus_view(WL_WIN(w));
 	do_stack();
 }
@@ -1962,7 +1962,7 @@ action_focus_prev(void)
 	if (w == NULL || w == cur)
 		return;
 
-	swm_apply_unfocus(ws, NULL);
+	swm_apply_unfocus(ws, NULL, NULL);
 	focus_view(WL_WIN(w));
 	do_stack();
 }
@@ -1982,7 +1982,7 @@ action_focus_main(void)
 	if (w == NULL || w == s->focus)
 		return;
 
-	swm_apply_unfocus(s->r_focus->ws, NULL);
+	swm_apply_unfocus(s->r_focus->ws, NULL, NULL);
 	focus_view(WL_WIN(w));
 	do_stack();
 }
@@ -2029,7 +2029,7 @@ action_swap_main(void)
 	if (ws_maxstack(ws))
 		return;
 
-	swm_apply_unfocus(ws, NULL);
+	swm_apply_unfocus(ws, NULL, NULL);
 
 	sw = s->focus->main;
 	w = get_main_window(ws);
@@ -2078,7 +2078,7 @@ action_swap_next(void)
 	if (ws_maxstack(s->focus->ws))
 		return;
 
-	swm_apply_unfocus(s->focus->ws, NULL);
+	swm_apply_unfocus(s->focus->ws, NULL, NULL);
 
 	w = sw = s->focus->main;
 	while ((w = TAILQ_NEXT(w, entry)) != NULL)
@@ -2109,7 +2109,7 @@ action_swap_prev(void)
 	if (ws_maxstack(s->focus->ws))
 		return;
 
-	swm_apply_unfocus(s->focus->ws, NULL);
+	swm_apply_unfocus(s->focus->ws, NULL, NULL);
 
 	w = sw = s->focus->main;
 	while ((w = TAILQ_PREV(w, swm_win_list, entry)) != NULL)
@@ -2168,7 +2168,7 @@ switch_layout(struct swm_workspace *ws, struct swm_layout *new_layout)
 		}
 	}
 
-	swm_apply_unfocus(ws, NULL);
+	swm_apply_unfocus(ws, NULL, NULL);
 	do_stack();
 }
 
@@ -2306,7 +2306,7 @@ stack_config_action(int arg_id)
 	if (ws->cur_layout == NULL || ws->cur_layout->l_config == NULL)
 		return;
 
-	swm_apply_unfocus(ws, NULL);
+	swm_apply_unfocus(ws, NULL, NULL);
 	ws->cur_layout->l_config(ws, arg_id);
 	do_stack();
 }
@@ -2574,7 +2574,7 @@ action_ws(int idx)
 		return;
 	}
 
-	swm_apply_unfocus(old_ws, NULL);
+	swm_apply_unfocus(old_ws, NULL, NULL);
 
 	/*
 	 * If target workspace is on another region, swap workspaces
@@ -2583,7 +2583,7 @@ action_ws(int idx)
 	if (ws->r != NULL && ws->r != s->r_focus) {
 		other_r = ws->r;
 
-		swm_apply_unfocus(ws, NULL);
+		swm_apply_unfocus(ws, NULL, NULL);
 
 		/* Hide both workspaces' windows. */
 		TAILQ_FOREACH(w, &old_ws->winlist, entry) {
@@ -2726,7 +2726,7 @@ action_mvws(int idx)
 	/* Find next focus before removing. */
 	nfw = get_focus_other(w);
 
-	swm_apply_unfocus(ows, w);
+	swm_apply_unfocus(ows, w, NULL);
 
 	/* Move the focused window and its transient group. */
 	TAILQ_FOREACH_SAFE(tw, &ows->winlist, entry, tmp)
@@ -3138,7 +3138,7 @@ win_maximize_toggle(struct swm_win *w)
 		border_update(ww, true);
 	}
 
-	swm_apply_unfocus(w->ws, w);
+	swm_apply_unfocus(w->ws, w, NULL);
 
 	if (ww->ftl_handle != NULL)
 		wlr_foreign_toplevel_handle_v1_set_maximized(
@@ -3294,7 +3294,7 @@ action_focus_prior(void)
 	if (w == NULL || w == s->focus)
 		return;
 
-	swm_apply_unfocus(s->r_focus->ws, NULL);
+	swm_apply_unfocus(s->r_focus->ws, NULL, NULL);
 	focus_view(WL_WIN(w));
 	do_stack();
 }
@@ -3353,7 +3353,7 @@ action_center_layout(void)
 	if (ws->cur_layout == NULL || ws->cur_layout->l_config == NULL)
 		return;
 
-	swm_apply_unfocus(ws, NULL);
+	swm_apply_unfocus(ws, NULL, NULL);
 	ws->cur_layout->l_config(ws, SWM_ARG_ID_CENTERLAYOUT);
 	if (center_autobalance)
 		ws->cur_layout->l_config(ws, SWM_ARG_ID_STACKBALANCE);
@@ -3419,8 +3419,8 @@ action_focus_urgent(void)
 	if (winfocus->ws != cws && !ws_root(winfocus->ws))
 		action_ws(winfocus->ws->idx);
 
-	swm_apply_unfocus(winfocus->ws, NULL);
-	swm_apply_unfocus(cws, NULL);
+	swm_apply_unfocus(winfocus->ws, NULL, NULL);
+	swm_apply_unfocus(cws, NULL, NULL);
 	focus_view(WL_WIN(winfocus));
 	do_stack();
 }
@@ -3451,7 +3451,7 @@ action_focus_free(void)
 	if (w == NULL || w == s->focus)
 		return;
 
-	swm_apply_unfocus(ws, NULL);
+	swm_apply_unfocus(ws, NULL, NULL);
 	focus_view(WL_WIN(w));
 	do_stack();
 }
@@ -3477,7 +3477,7 @@ action_free_toggle(void)
 	 * now that swm-wl has a root region to move it to.  The ABOVE
 	 * flag rides along because a free window floats.
 	 */
-	swm_apply_unfocus(w->ws, w);
+	swm_apply_unfocus(w->ws, w, NULL);
 
 	if (ABOVE(w)) {
 		w->ewmh_flags &= ~SWM_F_ABOVE;

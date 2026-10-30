@@ -465,17 +465,19 @@ setup_quirks(void)
 }
 
 /*
- * Match win against the configured quirks list by class/instance/name/
- * type and set win->quirks accordingly.  Shared by all backends —
- * whoever owns the window's name storage fills win->class_name/
- * instance_name/win_name and calls this on manage and on every name
- * change.  Mirrors spectrwm's reapply_quirks().
+ * win->quirks from the configured list, by class/instance/name/type;
+ * whoever owns the window's names fills win->class_name/instance_name/
+ * win_name and calls this on manage and again on a reload.  Returns the
+ * workspace the matching quirks force, -2 for none (spectrwm's rule: a
+ * subtract of the one forced takes it back, -3 takes any back).
  */
-void
-win_apply_quirks(struct swm_win *win)
+int
+win_match_quirks(struct swm_win *win)
 {
+	extern int		workspace_limit;
 	struct swm_quirk	*qp;
 	const char		*class, *instance, *name;
+	int			force_ws = -2;
 
 	class = win->class_name ? win->class_name : "";
 	instance = win->instance_name ? win->instance_name : "";
@@ -483,33 +485,66 @@ win_apply_quirks(struct swm_win *win)
 
 	win->quirks = 0;
 	TAILQ_FOREACH(qp, &quirks, entry) {
-		if (regexec(&qp->regex_class, class, 0, NULL, 0) == 0 &&
-		    regexec(&qp->regex_instance, instance, 0, NULL, 0) == 0 &&
-		    regexec(&qp->regex_name, name, 0, NULL, 0) == 0 &&
-		    (qp->type == 0 || win->type & qp->type)) {
-			switch (qp->mode) {
-			case SWM_ASOP_ADD:
-				win->quirks |= qp->quirk;
-				break;
-			case SWM_ASOP_SUBTRACT:
-				win->quirks &= ~qp->quirk;
-				break;
-			case SWM_ASOP_BASIC:
-			default:
-				win->quirks = qp->quirk;
-				break;
-			}
+		if (regexec(&qp->regex_class, class, 0, NULL, 0) != 0 ||
+		    regexec(&qp->regex_instance, instance, 0, NULL, 0) != 0 ||
+		    regexec(&qp->regex_name, name, 0, NULL, 0) != 0 ||
+		    (qp->type != 0 && !(win->type & qp->type)))
+			continue;
+		DNPRINTF(SWM_D_CLASS, "matched quirk: %s:%s:%s:%u mode: %u, "
+		    "mask: %#x, ws: %d\n", qp->class, qp->instance, qp->name,
+		    qp->type, qp->mode, qp->quirk, qp->ws);
+		switch (qp->mode) {
+		case SWM_ASOP_ADD:
+			win->quirks |= qp->quirk;
+			break;
+		case SWM_ASOP_SUBTRACT:
+			win->quirks &= ~qp->quirk;
+			break;
+		case SWM_ASOP_BASIC:
+		default:
+			win->quirks = qp->quirk;
+			break;
 		}
+
+		if (qp->ws == -2)
+			continue;
+		if (qp->ws >= -1 && qp->ws < workspace_limit) {
+			if (qp->mode == SWM_ASOP_SUBTRACT) {
+				if (qp->ws == force_ws)
+					force_ws = -2;
+			} else
+				force_ws = qp->ws;
+		} else if (qp->ws == -3)
+			force_ws = -2;
 	}
 
+	return (force_ws);
+}
+
+/* flags with what win's quirks say a managed window is. */
+uint32_t
+win_quirk_flags(const struct swm_win *win, uint32_t flags)
+{
 	if (win->quirks & SWM_Q_FLOAT)
-		win->ewmh_flags |= SWM_F_ABOVE;
+		flags |= SWM_F_ABOVE;
 	if (win->quirks & SWM_Q_ANYWHERE)
-		win->ewmh_flags |= SWM_F_MANUAL;
+		flags |= SWM_F_MANUAL;
 	if (win->quirks & SWM_Q_BELOW)
-		win->ewmh_flags |= SWM_F_BELOW;
+		flags |= SWM_F_BELOW;
 	if (win->quirks & SWM_Q_MAXIMIZE)
-		win->ewmh_flags |= SWM_F_MAXIMIZED;
+		flags |= SWM_F_MAXIMIZED;
+	return (flags);
+}
+
+/* Both, on a window managed with its flags as they are. */
+int
+win_apply_quirks(struct swm_win *win)
+{
+	int	force_ws;
+
+	force_ws = win_match_quirks(win);
+	win->ewmh_flags = win_quirk_flags(win, win->ewmh_flags);
+	return (force_ws);
 }
 
 /*

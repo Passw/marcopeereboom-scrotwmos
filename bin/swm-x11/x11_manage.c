@@ -1689,65 +1689,17 @@ manage_window(xcb_window_t id, struct swm_screen *s_hint, bool mapping)
 	    win->instance_name ? win->instance_name : "",
 	    name ? name : "", win->type);
 
-	/* Match quirks by class/instance/name regex. */
-	{
-		struct swm_quirk	*qp;
-		const char		*class, *instance;
+	force_ws = win_match_quirks(win);
 
-		class = win->class_name ? win->class_name : "";
-		instance = win->instance_name ? win->instance_name : "";
-
-		TAILQ_FOREACH(qp, &quirks, entry) {
-			if (regexec(&qp->regex_class, class, 0, NULL, 0) == 0 &&
-			    regexec(&qp->regex_instance, instance, 0,
-			    NULL, 0) == 0 &&
-			    regexec(&qp->regex_name, name ? name : "", 0,
-			    NULL, 0) == 0 &&
-			    (qp->type == 0 || win->type & qp->type)) {
-				DNPRINTF(SWM_D_CLASS, "matched quirk: "
-				    "%s:%s:%s:%u mode: %u, mask: %#x, "
-				    "ws: %d\n", qp->class, qp->instance,
-				    qp->name, qp->type, qp->mode,
-				    qp->quirk, qp->ws);
-				switch (qp->mode) {
-				case SWM_ASOP_ADD:
-					win->quirks |= qp->quirk;
-					break;
-				case SWM_ASOP_SUBTRACT:
-					win->quirks &= ~qp->quirk;
-					break;
-				case SWM_ASOP_BASIC:
-				default:
-					win->quirks = qp->quirk;
-					break;
-				}
-
-				if (qp->ws == -2)
-					continue;
-
-				if (qp->ws >= -1 &&
-				    qp->ws < workspace_limit) {
-					if (qp->mode == SWM_ASOP_SUBTRACT) {
-						if (qp->ws == force_ws)
-							force_ws = -2;
-					} else
-						force_ws = qp->ws;
-				} else if (qp->ws == -3)
-					force_ws = -2;
-			}
-		}
-
-		/* Reset font sizes (brute force; no default keybinding). */
-		if (win->quirks & SWM_Q_XTERM_FONTADJ) {
-			int	fi;
-			for (fi = 0; fi < SWM_MAX_FONT_STEPS; fi++)
-				fake_keypress(win, XK_KP_Subtract,
-				    XCB_MOD_MASK_SHIFT);
-			for (fi = 0; fi < SWM_MAX_FONT_STEPS; fi++)
-				fake_keypress(win, XK_KP_Add,
-				    XCB_MOD_MASK_SHIFT);
-		}
-
+	/* Reset font sizes (brute force; no default keybinding). */
+	if (win->quirks & SWM_Q_XTERM_FONTADJ) {
+		int	fi;
+		for (fi = 0; fi < SWM_MAX_FONT_STEPS; fi++)
+			fake_keypress(win, XK_KP_Subtract,
+			    XCB_MOD_MASK_SHIFT);
+		for (fi = 0; fi < SWM_MAX_FONT_STEPS; fi++)
+			fake_keypress(win, XK_KP_Add,
+			    XCB_MOD_MASK_SHIFT);
 	}
 
 	/* --- Workspace assignment --- */
@@ -1848,23 +1800,11 @@ manage_window(xcb_window_t id, struct swm_screen *s_hint, bool mapping)
 	/* Get/apply initial _NET_WM_STATE. */
 	ewmh_get_wm_state(win);
 
-	/* Apply quirks. */
-	new_flags = win->ewmh_flags & ~SWM_F_FOCUSED;
-
-	if (win->quirks & SWM_Q_FLOAT)
-		new_flags |= SWM_F_ABOVE;
-
-	if (win->quirks & SWM_Q_BELOW)
-		new_flags |= SWM_F_BELOW;
-
+	/* The quirks' flags, after the client's own _NET_WM_STATE. */
+	new_flags = win_quirk_flags(win, win->ewmh_flags & ~SWM_F_FOCUSED);
 	if (win->quirks & SWM_Q_ICONIFY)
 		new_flags |= SWM_F_HIDDEN;
-
-	if (win->quirks & SWM_Q_ANYWHERE)
-		new_flags |= SWM_F_MANUAL;
-
-	if (win->quirks & SWM_Q_MAXIMIZE ||
-	    (win->maxstackmax && ws_maxstack(win->ws)))
+	if (win->maxstackmax && ws_maxstack(win->ws))
 		new_flags |= SWM_F_MAXIMIZED;
 
 	ewmh_apply_flags(win, new_flags);

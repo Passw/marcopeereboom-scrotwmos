@@ -802,7 +802,8 @@ bool	ws_maxstack(struct swm_workspace *);
 bool	ws_maxstack_prior(struct swm_workspace *);
 bool	ws_floating(struct swm_workspace *);
 struct swm_win	*get_main_window(struct swm_workspace *);
-int	swm_apply_unfocus(struct swm_workspace *, struct swm_win *);
+int	swm_apply_unfocus(struct swm_workspace *, struct swm_win *,
+	    void (*)(struct swm_win *, uint32_t));
 
 /* layout.c */
 struct swm_region *get_region(struct swm_screen *, int);
@@ -823,7 +824,9 @@ void	quirk_insert(const char *, const char *, const char *,
 	    uint32_t, uint8_t, uint32_t, int);
 void	quirk_remove(struct swm_quirk *);
 void	quirk_free(struct swm_quirk *);
-void	win_apply_quirks(struct swm_win *);
+int	win_match_quirks(struct swm_win *);
+uint32_t	win_quirk_flags(const struct swm_win *, uint32_t);
+int	win_apply_quirks(struct swm_win *);
 bool	win_focus_on_map(struct swm_win *);
 void	clear_quirks(void);
 void	quirk_replace(struct swm_quirk *, const char *, const char *,

@@ -3140,48 +3140,6 @@ restart(struct swm_screen *s, union swm_arg *a, int n)
 }
 
 /*
- * reapply_quirks: Recompute win->quirks from the current quirks list.
- * Extracted from spectrwm.c's reapply_quirks().
- */
-static void
-reapply_quirks(struct swm_win *win)
-{
-	struct swm_quirk	*qp;
-	char			*class, *instance, *name;
-
-	class = X11_WIN(win)->ch.class_name ?
-	    X11_WIN(win)->ch.class_name : (char *)"";
-	instance = X11_WIN(win)->ch.instance_name ?
-	    X11_WIN(win)->ch.instance_name : (char *)"";
-	name = get_win_name(X11_WIN(win)->id);
-	win->quirks = 0;
-	TAILQ_FOREACH(qp, &quirks, entry) {
-		if (regexec(&qp->regex_class, class, 0, NULL, 0) == 0 &&
-		    regexec(&qp->regex_instance, instance, 0, NULL, 0) == 0 &&
-		    regexec(&qp->regex_name, name, 0, NULL, 0) == 0 &&
-		    (qp->type == 0 || win->type & qp->type)) {
-			DNPRINTF(SWM_D_CLASS, "matched quirk: %s:%s:%s:%u "
-			    "mode: %u, mask: %#x, ws: %d\n", qp->class,
-			    qp->instance, qp->name, qp->type, qp->mode,
-			    qp->quirk, qp->ws);
-			switch (qp->mode) {
-			case SWM_ASOP_ADD:
-				win->quirks |= qp->quirk;
-				break;
-			case SWM_ASOP_SUBTRACT:
-				win->quirks &= ~qp->quirk;
-				break;
-			case SWM_ASOP_BASIC:
-			default:
-				win->quirks = qp->quirk;
-				break;
-			}
-		}
-	}
-	free(name);
-}
-
-/*
  * reload: Action handler — reload configuration file.
  *
  * Resets all config to defaults, then re-reads the config file.
@@ -3296,9 +3254,11 @@ reload(struct swm_screen *s, union swm_arg *a, int n)
 		TAILQ_FOREACH(r, &screens[i].base.rl, entry)
 			bar_setup(r);
 
-		/* Update quirks on currently managed windows. */
+		/* The quirks again, on each window's name as it is now. */
 		TAILQ_FOREACH(w, &screens[i].base.managed, manage_entry) {
-			reapply_quirks(w);
+			free(w->win_name);
+			w->win_name = get_win_name(X11_WIN(w)->id);
+			win_match_quirks(w);
 			draw_frame(w);
 		}
 

@@ -348,92 +348,20 @@ stack(struct swm_region *r)
 	}
 }
 
-/* Apply unfocus conditions on windows in workspace unrelated to win. */
+/* A window swm_apply_unfocus changed: its flags, then the server's view. */
+static void
+unfocus_apply(struct swm_win *w, uint32_t flags)
+{
+	ewmh_apply_flags(w, flags);
+	update_win_layer_related(w);
+	ewmh_update_wm_state(w);
+	ewmh_update_actions(w);
+}
+
 int
 apply_unfocus(struct swm_workspace *ws, struct swm_win *win)
 {
-	struct swm_win		*w;
-	int			count = 0;
-	uint32_t		changed = 0;
-
-	if (ws == NULL)
-		goto out;
-
-	DNPRINTF(SWM_D_MISC, "ws: %d\n", ws->idx);
-
-	if (ws_maxstack(ws))
-		goto out;
-
-	if (maximized_unfocus == SWM_UNFOCUS_NONE &&
-	    fullscreen_unfocus == SWM_UNFOCUS_NONE)
-		goto out;
-
-	TAILQ_FOREACH(w, &ws->winlist, entry) {
-		if (win_related(w, win))
-			continue;
-
-		if (MAXIMIZED(w))
-			switch (maximized_unfocus) {
-			case SWM_UNFOCUS_RESTORE:
-				changed |= ewmh_apply_flags(w,
-				    w->ewmh_flags & ~SWM_F_MAXIMIZED);
-				break;
-			case SWM_UNFOCUS_ICONIFY:
-				changed |= ewmh_apply_flags(w,
-				    w->ewmh_flags | SWM_F_HIDDEN);
-				break;
-			case SWM_UNFOCUS_FLOAT:
-				changed |= ewmh_apply_flags(w,
-				    (w->ewmh_flags | SWM_F_ABOVE) &
-				    ~SWM_F_MAXIMIZED);
-				break;
-			case SWM_UNFOCUS_BELOW:
-				changed |= ewmh_apply_flags(w,
-				    (w->ewmh_flags | SWM_F_BELOW));
-				break;
-			case SWM_UNFOCUS_QUICK_BELOW:
-				changed = 1;
-				break;
-			default:
-				break;
-			}
-
-		if (FULLSCREEN(w))
-			switch (fullscreen_unfocus) {
-			case SWM_UNFOCUS_RESTORE:
-				changed |= ewmh_apply_flags(w,
-				    w->ewmh_flags & ~SWM_F_FULLSCREEN);
-				break;
-			case SWM_UNFOCUS_ICONIFY:
-				changed |= ewmh_apply_flags(w,
-				    w->ewmh_flags | SWM_F_HIDDEN);
-				break;
-			case SWM_UNFOCUS_FLOAT:
-				changed |= ewmh_apply_flags(w,
-				    (w->ewmh_flags | SWM_F_ABOVE) &
-				    ~SWM_F_FULLSCREEN);
-				break;
-			case SWM_UNFOCUS_BELOW:
-				changed |= ewmh_apply_flags(w,
-				    (w->ewmh_flags | SWM_F_BELOW));
-				break;
-			case SWM_UNFOCUS_QUICK_BELOW:
-				changed = 1;
-				break;
-			default:
-				break;
-			}
-
-		if (changed) {
-			update_win_layer_related(w);
-			ewmh_update_wm_state(w);
-			ewmh_update_actions(w);
-			changed = 0;
-			++count;
-		}
-	}
-out:
-	return (count);
+	return (swm_apply_unfocus(ws, win, unfocus_apply));
 }
 
 void
