@@ -1502,7 +1502,7 @@ get_ws_id(struct swm_win *win)
 struct swm_win *
 manage_window(xcb_window_t id, struct swm_screen *s_hint, bool mapping)
 {
-	struct swm_win				*win = NULL, *w;
+	struct swm_win				*win = NULL;
 	struct x11_win				*xw;
 	struct swm_screen			*s;
 	struct swm_workspace			*ws;
@@ -1766,33 +1766,7 @@ manage_window(xcb_window_t id, struct swm_screen *s_hint, bool mapping)
 		update_window(win);
 	}
 
-	/* Figure out where to insert in the workspace list.
-	 * Default to tail (SWM_STACK_TOP). */
-	if (win->parent && win->ws == win->parent->ws)
-		TAILQ_INSERT_AFTER(&win->parent->ws->winlist, win->parent,
-		    win, entry);
-	else if (!win_main(win) && win->ws == win->main->ws)
-		TAILQ_INSERT_AFTER(&win->main->ws->winlist, win->main,
-		    win, entry);
-	else if (win->ws->focus && spawn_position == SWM_STACK_ABOVE)
-		TAILQ_INSERT_AFTER(&win->ws->winlist, win->ws->focus,
-		    win, entry);
-	else if (win->ws->focus && spawn_position == SWM_STACK_BELOW)
-		TAILQ_INSERT_BEFORE(win->ws->focus, win, entry);
-	else
-		TAILQ_INSERT_TAIL(&win->ws->winlist, win, entry);
-
-	/* The most recent focus, after current focus. */
-	if (s->focus && (w = TAILQ_FIRST(&s->fl)))
-		TAILQ_INSERT_AFTER(&s->fl, w, win, focus_entry);
-	else
-		TAILQ_INSERT_HEAD(&s->fl, win, focus_entry);
-
-	/* Same for the priority queue. */
-	if (s->focus && (w = TAILQ_FIRST(&s->priority)))
-		TAILQ_INSERT_AFTER(&s->priority, w, win, priority_entry);
-	else
-		TAILQ_INSERT_HEAD(&s->priority, win, priority_entry);
+	win_insert(win);
 
 	ewmh_update_client_list(s);
 	ewmh_update_client_list_stacking(s);
@@ -1867,14 +1841,7 @@ unmanage_window(struct swm_win *win)
 	unparent_window(win);
 	set_win_state(win, XCB_ICCCM_WM_STATE_WITHDRAWN);
 
-	TAILQ_REMOVE(&win->ws->winlist, win, entry);
-	TAILQ_REMOVE(&win->s->fl, win, focus_entry);
-	TAILQ_REMOVE(&win->s->priority, win, priority_entry);
-	TAILQ_REMOVE(&win->s->managed, win, manage_entry);
-	win->s->managed_count--;
-
-	if (HIDDEN(win))
-		TAILQ_REMOVE(&win->s->iconified, win, iconify_entry);
+	win_remove(win);
 
 	if (xw->strut) {
 		SLIST_REMOVE(&X11_SCREEN(win->s)->struts, xw->strut,

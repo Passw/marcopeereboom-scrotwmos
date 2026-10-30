@@ -88,6 +88,62 @@ win_related(struct swm_win *w1, struct swm_win *w2)
 	return (w1 && w2 && w1->main == w2->main);
 }
 
+/*
+ * win, its screen and workspace set, into their lists: the workspace's
+ * after its parent or its main when they share it, else where
+ * spawn_position puts it beside the focused window; the screen's
+ * managed list; and its focus and priority queues behind the focused
+ * window, else at their heads.
+ */
+void
+win_insert(struct swm_win *win)
+{
+	extern int		spawn_position;
+	struct swm_screen	*s = win->s;
+	struct swm_workspace	*ws = win->ws;
+	struct swm_win		*w;
+
+	if (win->parent && ws == win->parent->ws)
+		TAILQ_INSERT_AFTER(&ws->winlist, win->parent, win, entry);
+	else if (!win_main(win) && ws == win->main->ws)
+		TAILQ_INSERT_AFTER(&ws->winlist, win->main, win, entry);
+	else if (ws->focus && spawn_position == SWM_STACK_ABOVE)
+		TAILQ_INSERT_AFTER(&ws->winlist, ws->focus, win, entry);
+	else if (ws->focus && spawn_position == SWM_STACK_BELOW)
+		TAILQ_INSERT_BEFORE(ws->focus, win, entry);
+	else
+		TAILQ_INSERT_TAIL(&ws->winlist, win, entry);
+
+	TAILQ_INSERT_TAIL(&s->managed, win, manage_entry);
+	s->managed_count++;
+
+	if (s->focus && (w = TAILQ_FIRST(&s->fl)))
+		TAILQ_INSERT_AFTER(&s->fl, w, win, focus_entry);
+	else
+		TAILQ_INSERT_HEAD(&s->fl, win, focus_entry);
+	if (s->focus && (w = TAILQ_FIRST(&s->priority)))
+		TAILQ_INSERT_AFTER(&s->priority, w, win, priority_entry);
+	else
+		TAILQ_INSERT_HEAD(&s->priority, win, priority_entry);
+}
+
+/* win out of every list win_insert put it in, and the iconified list. */
+void
+win_remove(struct swm_win *win)
+{
+	struct swm_screen	*s = win->s;
+
+	if (HIDDEN(win)) {
+		TAILQ_REMOVE(&s->iconified, win, iconify_entry);
+		win->ewmh_flags &= ~SWM_F_HIDDEN;
+	}
+	TAILQ_REMOVE(&win->ws->winlist, win, entry);
+	TAILQ_REMOVE(&s->fl, win, focus_entry);
+	TAILQ_REMOVE(&s->priority, win, priority_entry);
+	TAILQ_REMOVE(&s->managed, win, manage_entry);
+	s->managed_count--;
+}
+
 bool
 win_prioritized(struct swm_win *win)
 {

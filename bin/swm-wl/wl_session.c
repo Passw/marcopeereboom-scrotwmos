@@ -470,38 +470,6 @@ bus_session_take_fb(struct bus_session *bs)
 
 /* --- surface lifecycle --------------------------------------------------- */
 
-/*
- * Insert a new bus window into workspace, managed, and focus lists.
- */
-static void
-bus_surface_insert(struct swm_screen *s, struct swm_workspace *ws,
-    struct wl_win *ww)
-{
-	struct swm_win	*fw;
-
-	TAILQ_INSERT_TAIL(&ws->winlist, &ww->w, entry);
-	TAILQ_INSERT_TAIL(&s->managed, &ww->w, manage_entry);
-	s->managed_count++;
-
-	if (s->focus != NULL) {
-		fw = TAILQ_FIRST(&s->fl);
-		if (fw != NULL)
-			TAILQ_INSERT_AFTER(&s->fl, fw, &ww->w, focus_entry);
-		else
-			TAILQ_INSERT_HEAD(&s->fl, &ww->w, focus_entry);
-		fw = TAILQ_FIRST(&s->priority);
-		if (fw != NULL)
-			TAILQ_INSERT_AFTER(&s->priority, fw, &ww->w,
-			    priority_entry);
-		else
-			TAILQ_INSERT_HEAD(&s->priority, &ww->w,
-			    priority_entry);
-	} else {
-		TAILQ_INSERT_HEAD(&s->fl, &ww->w, focus_entry);
-		TAILQ_INSERT_HEAD(&s->priority, &ww->w, priority_entry);
-	}
-}
-
 static uint32_t
 bus_format_to_drm(uint64_t bus_fmt)
 {
@@ -824,7 +792,7 @@ handle_surface_create(struct bus_session *bs, struct bus_msg *msg)
 		}
 	}
 
-	bus_surface_insert(s, ws, ww);
+	win_insert(&ww->w);
 	bs->surface_count++;
 	/* libswm draws no border on a dock; asking for one is harmless. */
 	border_create(ww);
@@ -2171,12 +2139,7 @@ bus_surface_teardown(struct wl_win *ww)
 		}
 	}
 
-	if (ww->w.ws != NULL)
-		TAILQ_REMOVE(&ww->w.ws->winlist, &ww->w, entry);
-	TAILQ_REMOVE(&s->fl, &ww->w, focus_entry);
-	TAILQ_REMOVE(&s->priority, &ww->w, priority_entry);
-	TAILQ_REMOVE(&s->managed, &ww->w, manage_entry);
-	s->managed_count--;
+	win_remove(&ww->w);
 	bs->surface_count--;
 
 	free(ww->w.win_name);

@@ -8389,40 +8389,14 @@ xdg_toplevel_map(struct wl_listener *listener, void *data)
 	    ww->toplevel->base->initialized)
 		wlr_xdg_toplevel_set_tiled(ww->toplevel, 0);
 
-	/* Insert into workspace winlist and managed list. */
-	TAILQ_INSERT_TAIL(&ws->winlist, &ww->w, entry);
-	TAILQ_INSERT_TAIL(&s->managed, &ww->w, manage_entry);
-	s->managed_count++;
-
-	/* Insert into focus MRU and priority lists. */
-	if (s->focus != NULL) {
-		struct swm_win	*fw = TAILQ_FIRST(&s->fl);
-		if (fw != NULL)
-			TAILQ_INSERT_AFTER(&s->fl, fw, &ww->w, focus_entry);
-		else
-			TAILQ_INSERT_HEAD(&s->fl, &ww->w, focus_entry);
-		fw = TAILQ_FIRST(&s->priority);
-		if (fw != NULL)
-			TAILQ_INSERT_AFTER(&s->priority, fw, &ww->w,
-			    priority_entry);
-		else
-			TAILQ_INSERT_HEAD(&s->priority, &ww->w,
-			    priority_entry);
-	} else {
-		TAILQ_INSERT_HEAD(&s->fl, &ww->w, focus_entry);
-		TAILQ_INSERT_HEAD(&s->priority, &ww->w, priority_entry);
-	}
+	win_insert(&ww->w);
 
 	/* Create scene tree for this surface. */
 	ww->scene_tree = wlr_scene_xdg_surface_create(tile_tree,
 	    ww->toplevel->base);
 	if (ww->scene_tree == NULL) {
 		warnx("wlr_scene_xdg_surface_create failed");
-		TAILQ_REMOVE(&ws->winlist, &ww->w, entry);
-		TAILQ_REMOVE(&s->managed, &ww->w, manage_entry);
-		s->managed_count--;
-		TAILQ_REMOVE(&s->fl, &ww->w, focus_entry);
-		TAILQ_REMOVE(&s->priority, &ww->w, priority_entry);
+		win_remove(&ww->w);
 		ww->w.ws = NULL;
 		ww->w.mapped = false;
 		free(ww->w.win_name);
@@ -8536,11 +8510,7 @@ xdg_toplevel_unmap(struct wl_listener *listener, void *data)
 		}
 	}
 
-	TAILQ_REMOVE(&ww->w.ws->winlist, &ww->w, entry);
-	TAILQ_REMOVE(&s->fl, &ww->w, focus_entry);
-	TAILQ_REMOVE(&s->priority, &ww->w, priority_entry);
-	TAILQ_REMOVE(&s->managed, &ww->w, manage_entry);
-	s->managed_count--;
+	win_remove(&ww->w);
 	ww->w.ws = NULL;
 
 	do_stack();
@@ -8622,13 +8592,7 @@ xdg_toplevel_destroy(struct wl_listener *listener, void *data)
 				unfocus_current();
 			}
 		}
-		if (HIDDEN(&ww->w))
-			TAILQ_REMOVE(&s->iconified, &ww->w, iconify_entry);
-		TAILQ_REMOVE(&ww->w.ws->winlist, &ww->w, entry);
-		TAILQ_REMOVE(&s->fl, &ww->w, focus_entry);
-		TAILQ_REMOVE(&s->priority, &ww->w, priority_entry);
-		TAILQ_REMOVE(&s->managed, &ww->w, manage_entry);
-		s->managed_count--;
+		win_remove(&ww->w);
 	}
 
 	/* Destroy scene tree (borders are children). */

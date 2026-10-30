@@ -791,6 +791,8 @@ bool	win_below(struct swm_win *);
 enum swm_layer	win_layer(struct swm_win *);
 bool	win_main(struct swm_win *);
 bool	win_related(struct swm_win *, struct swm_win *);
+void	win_insert(struct swm_win *);
+void	win_remove(struct swm_win *);
 bool	win_mapped_ws(struct swm_win *);
 int	win_border(struct swm_win *);
 bool	win_prioritized(struct swm_win *);

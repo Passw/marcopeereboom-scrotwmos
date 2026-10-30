@@ -446,39 +446,13 @@ xwayland_surface_map(struct wl_listener *listener, void *data)
 	ww->w.ws = ws;
 	ww->w.s = s;
 
-	/* Insert into workspace winlist and managed list. */
-	TAILQ_INSERT_TAIL(&ws->winlist, &ww->w, entry);
-	TAILQ_INSERT_TAIL(&s->managed, &ww->w, manage_entry);
-	s->managed_count++;
-
-	/* Insert into focus MRU and priority lists. */
-	if (s->focus != NULL) {
-		struct swm_win	*fw = TAILQ_FIRST(&s->fl);
-		if (fw != NULL)
-			TAILQ_INSERT_AFTER(&s->fl, fw, &ww->w, focus_entry);
-		else
-			TAILQ_INSERT_HEAD(&s->fl, &ww->w, focus_entry);
-		fw = TAILQ_FIRST(&s->priority);
-		if (fw != NULL)
-			TAILQ_INSERT_AFTER(&s->priority, fw, &ww->w,
-			    priority_entry);
-		else
-			TAILQ_INSERT_HEAD(&s->priority, &ww->w,
-			    priority_entry);
-	} else {
-		TAILQ_INSERT_HEAD(&s->fl, &ww->w, focus_entry);
-		TAILQ_INSERT_HEAD(&s->priority, &ww->w, priority_entry);
-	}
+	win_insert(&ww->w);
 
 	/* Scene tree for the raw wlr_surface. */
 	ww->scene_tree = wlr_scene_subsurface_tree_create(tile_tree,
 	    xsurface->surface);
 	if (ww->scene_tree == NULL) {
-		TAILQ_REMOVE(&ws->winlist, &ww->w, entry);
-		TAILQ_REMOVE(&s->fl, &ww->w, focus_entry);
-		TAILQ_REMOVE(&s->priority, &ww->w, priority_entry);
-		TAILQ_REMOVE(&s->managed, &ww->w, manage_entry);
-		s->managed_count--;
+		win_remove(&ww->w);
 		ww->w.ws = NULL;
 		ww->w.mapped = false;
 		do_stack();
@@ -585,12 +559,7 @@ xwayland_surface_unmap(struct wl_listener *listener, void *data)
 		}
 	}
 
-	TAILQ_REMOVE(&ww->w.ws->winlist, &ww->w, entry);
-	TAILQ_REMOVE(&s->fl, &ww->w, focus_entry);
-	TAILQ_REMOVE(&s->priority, &ww->w, priority_entry);
-	TAILQ_REMOVE(&s->managed, &ww->w, manage_entry);
-	s->managed_count--;
-
+	win_remove(&ww->w);
 	ww->w.ws = NULL;
 
 	do_stack();
@@ -635,13 +604,7 @@ xwayland_surface_destroy(struct wl_listener *listener, void *data)
 				unfocus_current();
 			}
 		}
-		if (HIDDEN(&ww->w))
-			TAILQ_REMOVE(&s->iconified, &ww->w, iconify_entry);
-		TAILQ_REMOVE(&ww->w.ws->winlist, &ww->w, entry);
-		TAILQ_REMOVE(&s->fl, &ww->w, focus_entry);
-		TAILQ_REMOVE(&s->priority, &ww->w, priority_entry);
-		TAILQ_REMOVE(&s->managed, &ww->w, manage_entry);
-		s->managed_count--;
+		win_remove(&ww->w);
 	}
 
 	/* Destroy scene tree (borders are children). */
@@ -951,11 +914,7 @@ xwayland_surface_set_override_redirect(struct wl_listener *listener, void *data)
 				unfocus_current();
 		}
 
-		TAILQ_REMOVE(&ww->w.ws->winlist, &ww->w, entry);
-		TAILQ_REMOVE(&s->fl, &ww->w, focus_entry);
-		TAILQ_REMOVE(&s->priority, &ww->w, priority_entry);
-		TAILQ_REMOVE(&s->managed, &ww->w, manage_entry);
-		s->managed_count--;
+		win_remove(&ww->w);
 		ww->w.ws = NULL;
 		ww->w.s = NULL;
 
@@ -1005,30 +964,7 @@ xwayland_surface_set_override_redirect(struct wl_listener *listener, void *data)
 			ww->w.ewmh_flags |= SWM_F_ABOVE;
 		}
 
-		TAILQ_INSERT_TAIL(&ws->winlist, &ww->w, entry);
-		TAILQ_INSERT_TAIL(&s->managed, &ww->w, manage_entry);
-		s->managed_count++;
-
-		if (s->focus != NULL) {
-			struct swm_win	*fw = TAILQ_FIRST(&s->fl);
-			if (fw != NULL)
-				TAILQ_INSERT_AFTER(&s->fl, fw, &ww->w,
-				    focus_entry);
-			else
-				TAILQ_INSERT_HEAD(&s->fl, &ww->w,
-				    focus_entry);
-			fw = TAILQ_FIRST(&s->priority);
-			if (fw != NULL)
-				TAILQ_INSERT_AFTER(&s->priority, fw, &ww->w,
-				    priority_entry);
-			else
-				TAILQ_INSERT_HEAD(&s->priority, &ww->w,
-				    priority_entry);
-		} else {
-			TAILQ_INSERT_HEAD(&s->fl, &ww->w, focus_entry);
-			TAILQ_INSERT_HEAD(&s->priority, &ww->w,
-			    priority_entry);
-		}
+		win_insert(&ww->w);
 
 		/* Reparent scene tree to tile_tree. */
 		if (ww->scene_tree != NULL) {

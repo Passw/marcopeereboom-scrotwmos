@@ -57,7 +57,7 @@ struct web_win *
 term_spawn(const char *shell)
 {
 	struct web_win		*ww;
-	struct swm_win		*win, *w;
+	struct swm_win		*win;
 	struct swm_screen	*s = &wscr.base;
 	struct swm_workspace	*ws;
 	struct winsize		 wsz;
@@ -172,32 +172,7 @@ term_spawn(const char *shell)
 	ws = s->r_focus->ws;
 	win->ws = ws;
 
-	/* Insert into managed list. */
-	TAILQ_INSERT_TAIL(&s->managed, win, manage_entry);
-	s->managed_count++;
-
-	/* Insert into workspace winlist. */
-	{
-	extern int	spawn_position;
-	if (ws->focus && spawn_position == SWM_STACK_ABOVE)
-		TAILQ_INSERT_AFTER(&ws->winlist, ws->focus, win, entry);
-	else if (ws->focus && spawn_position == SWM_STACK_BELOW)
-		TAILQ_INSERT_BEFORE(ws->focus, win, entry);
-	else
-		TAILQ_INSERT_TAIL(&ws->winlist, win, entry);
-	}
-
-	/* Insert into focus list. */
-	if (s->focus && (w = TAILQ_FIRST(&s->fl)))
-		TAILQ_INSERT_AFTER(&s->fl, w, win, focus_entry);
-	else
-		TAILQ_INSERT_HEAD(&s->fl, win, focus_entry);
-
-	/* Insert into priority list. */
-	if (s->focus && (w = TAILQ_FIRST(&s->priority)))
-		TAILQ_INSERT_AFTER(&s->priority, w, win, priority_entry);
-	else
-		TAILQ_INSERT_HEAD(&s->priority, win, priority_entry);
+	win_insert(win);
 
 	/* Set focus to this window. */
 	set_focus(s, win);
@@ -263,14 +238,7 @@ term_destroy(struct web_win *ww)
 	/* Find next focus before removing. */
 	focus_next = get_focus_other(win);
 
-	/* Remove from all lists. */
-	TAILQ_REMOVE(&win->ws->winlist, win, entry);
-	TAILQ_REMOVE(&s->managed, win, manage_entry);
-	s->managed_count--;
-	TAILQ_REMOVE(&s->fl, win, focus_entry);
-	TAILQ_REMOVE(&s->priority, win, priority_entry);
-	if (HIDDEN(win))
-		TAILQ_REMOVE(&s->iconified, win, iconify_entry);
+	win_remove(win);
 
 	/* Update focus. */
 	if (s->focus == win)
