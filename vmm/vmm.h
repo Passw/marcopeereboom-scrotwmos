@@ -31,6 +31,13 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifndef __x86_64__
+/* asm/kvm.h has these on x86 alone; pci.c's tests run on every arch. */
+#define KVM_IRQCHIP_PIC_MASTER	0
+#define KVM_IRQCHIP_PIC_SLAVE	1
+#define KVM_IRQCHIP_IOAPIC	2
+#endif
+
 /*
  * The default guest RAM when the launcher names none (session_ram).  It
  * is a declaration, not a reservation: guest RAM is MAP_NORESERVE, so
@@ -494,11 +501,13 @@ int	arch_load_kernel(struct vm *vm, int kernel, int initrd,
 	    const char *cmdline, unsigned devs, const char *expect,
 	    const char *rd_expect);
 int	arch_vcpu_init(struct vm *vm);
+#ifdef __x86_64__
 /*
  * The cpuid vcpu id of n sees, from KVM's supported leaves in c (room
  * entries): its APIC id, and n cores of one thread (arch_x86_64.c).
  */
 void	cpuid_vcpu(struct kvm_cpuid2 *c, uint32_t room, int id, int n);
+#endif
 /*
  * Returns 0 = handled, -1 = fatal.  A guest that ends itself does so
  * through vm_halt(VMM_HALT_GUEST) from the sleep port.
