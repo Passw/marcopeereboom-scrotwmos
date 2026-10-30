@@ -60,12 +60,12 @@ static struct lws		*cfg_wsi;
 static void	send_keybinds(void);
 
 /* Web-specific config: colors (not in libswm, browser-only). */
-static char	cfg_color_focus[64] = "red";
-static char	cfg_color_unfocus[64] = "#888888";
-static char	cfg_bar_color[64] = "black";
-static char	cfg_bar_font_color[64] = "#a0a0a0";
-static char	cfg_bar_border_color[64] = "#008080";
-static char	cfg_modkey[16] = "Mod1";	/* Alt, matching spectrwm default */
+static char	cfg_color_focus[64];
+static char	cfg_color_unfocus[64];
+static char	cfg_bar_color[64];
+static char	cfg_bar_font_color[64];
+static char	cfg_bar_border_color[64];
+static char	cfg_modkey[16];
 
 /* Control message queue (FIFO, drained in WRITEABLE). */
 struct ctrl_msg {
@@ -314,7 +314,7 @@ send_config(void)
 	    "\"bar_border_color\":\"%s\","
 	    "\"modkey\":\"%s\"}",
 	    border_width, tile_gap,
-	    18 + 2 * (bar_border_width + 2),
+	    bar_height,
 	    bar_border_width,
 	    bar_enabled ? "true" : "false",
 	    cfg_color_focus, cfg_color_unfocus,
@@ -893,32 +893,26 @@ handle_config_dump(void)
 	cfg_queue(buf, (size_t)(p - buf));
 }
 
-/*
- * Set a bool extern.  Returns 1 on success, 0 on bad value.
- */
-static int
-set_bool(const char *key, const char *value, bool *var)
+/* The bar the browser draws: 18px of text, a border and 2px of padding. */
+static void
+bar_fit(void)
 {
-	if (strcmp(value, "0") != 0 && strcmp(value, "1") != 0) {
-		send_config_error(key, "must be 0 or 1");
-		return (0);
-	}
-	*var = value[0] == '1';
-	return (1);
+	bar_height = 18 + 2 * (bar_border_width + 2);
 }
 
 /*
- * Set an int extern.  Returns 1 on success, 0 on bad value.
+ * The browser's number for a key libswm takes as a word (the enum's
+ * value, CONFIG_PROTOCOL.md), within its range.  1, or 0 with the error
+ * sent.
  */
 static int
 set_int(const char *key, const char *value, int *var, int min, int max)
 {
-	char	*ep;
+	char	*ep, msg[64];
 	long	 val;
 
 	val = strtol(value, &ep, 10);
 	if (ep == value || *ep != '\0' || val < min || val > max) {
-		char	msg[64];
 		snprintf(msg, sizeof(msg), "must be %d-%d", min, max);
 		send_config_error(key, msg);
 		return (0);
@@ -928,414 +922,127 @@ set_int(const char *key, const char *value, int *var, int min, int max)
 }
 
 /*
- * Set a strdup'd extern string.
+ * One key from the browser, or from the file in the browser's words.
+ * The colors and the modifier are this backend's: CSS takes a color as
+ * written, and only Mod1, Mod4 and Control reach it as key events.  The
+ * keys the browser numbers are set from its number.  Every other key is
+ * libswm's, through conf_set, which refuses an unknown one.
  */
-static int
-set_str(const char *key, const char *value, char **var, size_t maxlen)
-{
-	char	*s;
-
-	if (strlen(value) > maxlen) {
-		send_config_error(key, "too long");
-		return (0);
-	}
-	if ((s = strdup(value)) == NULL)
-		err(1, "%s: strdup", key);
-	free(*var);
-	*var = s;
-	return (1);
-}
-
 static void
 handle_config_set(const char *key, const char *value)
 {
+	static const struct {
+		const char	*key;
+		char		*str;
+	} colors[] = {
+		{ "color_focus",	cfg_color_focus },
+		{ "color_unfocus",	cfg_color_unfocus },
+		{ "bar_color",		cfg_bar_color },
+		{ "bar_font_color",	cfg_bar_font_color },
+		{ "bar_border_color",	cfg_bar_border_color },
+	};
+	static const struct {
+		const char	*key;
+		int		*var;
+		int		 min, max;
+	} nums[] = {
+		{ "fullscreen_unfocus",	&fullscreen_unfocus,	0, 5 },
+		{ "maximized_unfocus",	&maximized_unfocus,	0, 5 },
+		{ "spawn_position",	&spawn_position,	0, 3 },
+		{ "bar_justify",	&bar_justify,		0, 2 },
+		{ "focus_close",	&focus_close,		0, 4 },
+		{ "focus_default",	&focus_default,		0, 1 },
+		{ "uniconify_order",	&uniconify_order,	0, 2 },
+	};
+	char	*emsg = NULL, *ep;
+	size_t	 i;
 
-	int	needs_layout = 0;
-	int	needs_bar = 0;
-	int	needs_config = 0;
-	int	needs_keybinds = 0;
-
-	/* --- Appearance --- */
-
-	if (strcmp(key, "border_width") == 0) {
-		if (!set_int(key, value, &border_width, 0, 100)) return;
-		needs_layout = needs_config = 1;
-	} else if (strcmp(key, "tile_gap") == 0) {
-		if (!set_int(key, value, &tile_gap, -1000, 1000)) return;
-		needs_layout = needs_config = 1;
-	} else if (strcmp(key, "region_padding") == 0) {
-		if (!set_int(key, value, &region_padding, 0, 1000)) return;
-		needs_layout = needs_config = 1;
-	} else if (strcmp(key, "disable_border") == 0) {
-		if (!set_bool(key, value, &disable_border)) return;
-		needs_layout = needs_config = 1;
-	} else if (strcmp(key, "disable_border_always") == 0) {
-		if (!set_bool(key, value, &disable_border_always)) return;
-		needs_layout = 1;
-	} else if (strcmp(key, "disable_padding") == 0) {
-		if (!set_bool(key, value, &disable_padding)) return;
-		needs_layout = 1;
-	} else if (strcmp(key, "disable_padding_always") == 0) {
-		if (!set_bool(key, value, &disable_padding_always)) return;
-		needs_layout = 1;
-	} else if (strcmp(key, "color_focus") == 0) {
+	for (i = 0; i < sizeof(colors) / sizeof(colors[0]); i++)
+		if (strcmp(key, colors[i].key) == 0)
+			break;
+	if (i < sizeof(colors) / sizeof(colors[0])) {
 		if (!valid_color(value)) {
-			send_config_error(key, "invalid color"); return;
-		}
-		strlcpy(cfg_color_focus, value, sizeof(cfg_color_focus));
-		needs_layout = needs_config = 1;
-	} else if (strcmp(key, "color_unfocus") == 0) {
-		if (!valid_color(value)) {
-			send_config_error(key, "invalid color"); return;
-		}
-		strlcpy(cfg_color_unfocus, value, sizeof(cfg_color_unfocus));
-		needs_layout = needs_config = 1;
-
-	/* --- Layout --- */
-
-	} else if (strcmp(key, "maximize_hide_bar") == 0) {
-		if (!set_bool(key, value, &maximize_hide_bar)) return;
-		needs_layout = 1;
-	} else if (strcmp(key, "maximize_hide_other") == 0) {
-		if (!set_bool(key, value, &maximize_hide_other)) return;
-		needs_layout = 1;
-	} else if (strcmp(key, "max_layout_maximize") == 0) {
-		if (!set_bool(key, value, &max_layout_maximize)) return;
-		needs_layout = 1;
-	} else if (strcmp(key, "fullscreen_hide_other") == 0) {
-		if (!set_bool(key, value, &fullscreen_hide_other)) return;
-		needs_layout = 1;
-	} else if (strcmp(key, "fullscreen_unfocus") == 0) {
-		if (!set_int(key, value, &fullscreen_unfocus, 0, 5)) return;
-	} else if (strcmp(key, "maximized_unfocus") == 0) {
-		if (!set_int(key, value, &maximized_unfocus, 0, 5)) return;
-	} else if (strcmp(key, "dialog_ratio") == 0) {
-		char	*ep;
-		double	 d = strtod(value, &ep);
-		if (ep == value || *ep != '\0' || !(d > 0.3 && d <= 1.0)) {
-			send_config_error(key, "must be >0.3 and <=1.0");
+			send_config_error(key, "invalid color");
 			return;
 		}
-		dialog_ratio = d;
-	} else if (strcmp(key, "spawn_position") == 0) {
-		if (!set_int(key, value, &spawn_position, 0, 3)) return;
-
-	/* --- Center layout --- */
-
-	} else if (strcmp(key, "center_adaptive") == 0) {
-		if (!set_bool(key, value, &center_adaptive)) return;
-		needs_layout = 1;
-	} else if (strcmp(key, "center_autobalance") == 0) {
-		if (!set_bool(key, value, &center_autobalance)) return;
-		needs_layout = 1;
-	} else if (strcmp(key, "center_noautostack") == 0) {
-		if (!set_bool(key, value, &center_noautostack)) return;
-		needs_layout = 1;
-	} else if (strcmp(key, "center_nowrap") == 0) {
-		if (!set_bool(key, value, &center_nowrap)) return;
-		needs_layout = 1;
-
-	/* --- Status bar --- */
-
-	} else if (strcmp(key, "bar_enabled") == 0) {
-		if (!set_bool(key, value, &bar_enabled)) return;
-		needs_layout = needs_config = 1;
-	} else if (strcmp(key, "bar_at_bottom") == 0) {
-		if (!set_bool(key, value, &bar_at_bottom)) return;
-		needs_layout = needs_config = 1;
-	} else if (strcmp(key, "bar_border_width") == 0) {
-		if (!set_int(key, value, &bar_border_width, 0, 100)) return;
-		bar_height = 18 + 2 * (bar_border_width + 2);
-		needs_layout = needs_config = 1;
-	} else if (strcmp(key, "bar_justify") == 0) {
-		if (!set_int(key, value, &bar_justify, 0, 2)) return;
-		needs_bar = 1;
-	} else if (strcmp(key, "bar_padding_horizontal") == 0) {
-		if (!set_int(key, value, &bar_padding_horizontal, 0, 200))
+		strlcpy(colors[i].str, value, sizeof(cfg_color_focus));
+		goto done;
+	}
+	for (i = 0; i < sizeof(nums) / sizeof(nums[0]); i++)
+		if (strcmp(key, nums[i].key) == 0)
+			break;
+	if (i < sizeof(nums) / sizeof(nums[0])) {
+		if (!set_int(key, value, nums[i].var, nums[i].min, nums[i].max))
 			return;
-		needs_bar = 1;
-	} else if (strcmp(key, "bar_padding_vertical") == 0) {
-		if (!set_int(key, value, &bar_padding_vertical, 0, 200))
-			return;
-		needs_bar = 1;
-	} else if (strcmp(key, "bar_workspace_limit") == 0) {
-		if (!set_int(key, value, &bar_workspace_limit, 0, 22)) return;
-		needs_bar = 1;
-	} else if (strcmp(key, "bar_format") == 0) {
-		if (!set_str(key, value, &bar_format, 512)) return;
-		needs_bar = 1;
-	} else if (strcmp(key, "bar_color") == 0) {
-		if (!valid_color(value)) {
-			send_config_error(key, "invalid color"); return;
-		}
-		strlcpy(cfg_bar_color, value, sizeof(cfg_bar_color));
-		needs_config = 1;
-	} else if (strcmp(key, "bar_font_color") == 0) {
-		if (!valid_color(value)) {
-			send_config_error(key, "invalid color"); return;
-		}
-		strlcpy(cfg_bar_font_color, value, sizeof(cfg_bar_font_color));
-		needs_config = 1;
-	} else if (strcmp(key, "bar_border_color") == 0) {
-		if (!valid_color(value)) {
-			send_config_error(key, "invalid color"); return;
-		}
-		strlcpy(cfg_bar_border_color, value,
-		    sizeof(cfg_bar_border_color));
-		needs_config = 1;
-	} else if (strcmp(key, "clock_enabled") == 0) {
-		if (!set_bool(key, value, &clock_enabled)) return;
-		needs_bar = 1;
-	} else if (strcmp(key, "clock_format") == 0) {
-		if (!set_str(key, value, &clock_format, 128)) return;
-		needs_bar = 1;
-	} else if (strcmp(key, "stack_enabled") == 0) {
-		if (!set_bool(key, value, &stack_enabled)) return;
-		needs_bar = 1;
-	} else if (strcmp(key, "iconic_enabled") == 0) {
-		if (!set_bool(key, value, &iconic_enabled)) return;
-		needs_bar = 1;
-	} else if (strcmp(key, "urgent_enabled") == 0) {
-		if (!set_bool(key, value, &urgent_enabled)) return;
-		needs_bar = 1;
-	} else if (strcmp(key, "urgent_collapse") == 0) {
-		if (!set_bool(key, value, &urgent_collapse)) return;
-		needs_bar = 1;
-	} else if (strcmp(key, "window_class_enabled") == 0) {
-		if (!set_bool(key, value, &window_class_enabled)) return;
-		needs_bar = 1;
-	} else if (strcmp(key, "window_instance_enabled") == 0) {
-		if (!set_bool(key, value, &window_instance_enabled)) return;
-		needs_bar = 1;
-	} else if (strcmp(key, "window_name_enabled") == 0) {
-		if (!set_bool(key, value, &window_name_enabled)) return;
-		needs_bar = 1;
+		goto done;
+	}
+	if (strcmp(key, "workspace_indicator") == 0) {
+		unsigned long	v = strtoul(value, &ep, 0);
 
-	/* --- Focus --- */
-
-	} else if (strcmp(key, "focus_close") == 0) {
-		if (!set_int(key, value, &focus_close, 0, 4)) return;
-	} else if (strcmp(key, "focus_close_wrap") == 0) {
-		if (!set_bool(key, value, &focus_close_wrap)) return;
-	} else if (strcmp(key, "focus_default") == 0) {
-		if (!set_int(key, value, &focus_default, 0, 1)) return;
-	} else if (strcmp(key, "uniconify_order") == 0) {
-		if (!set_int(key, value, &uniconify_order, 0, 2)) return;
-
-	/* --- Workspaces --- */
-
-	} else if (strcmp(key, "workspace_limit") == 0) {
-		if (!set_int(key, value, &workspace_limit, 1, 22)) return;
-	} else if (strcmp(key, "cycle_empty") == 0) {
-		if (!set_bool(key, value, &cycle_empty)) return;
-	} else if (strcmp(key, "cycle_visible") == 0) {
-		if (!set_bool(key, value, &cycle_visible)) return;
-	} else if (strcmp(key, "workspace_autorotate") == 0) {
-		if (!set_bool(key, value, &workspace_autorotate)) return;
-	} else if (strcmp(key, "workspace_clamp") == 0) {
-		if (!set_bool(key, value, &workspace_clamp)) return;
-	} else if (strcmp(key, "workspace_indicator") == 0) {
-		char	*ep;
-		unsigned long v = strtoul(value, &ep, 0);
 		if (ep == value || *ep != '\0' || v > UINT32_MAX) {
 			send_config_error(key, "must be 0-4294967295");
 			return;
 		}
 		workspace_indicator = (uint32_t)v;
-		needs_bar = 1;
-
-	/* --- Mark strings --- */
-
-#define SET_MARK(var, name)						\
-	} else if (strcmp(key, name) == 0) {				\
-		if (!set_str(key, value, &(var), 64)) return;		\
-		needs_bar = 1
-
-	SET_MARK(focus_mark_none, "focus_mark_none");
-	SET_MARK(focus_mark_normal, "focus_mark_normal");
-	SET_MARK(focus_mark_floating, "focus_mark_floating");
-	SET_MARK(focus_mark_free, "focus_mark_free");
-	SET_MARK(focus_mark_maximized, "focus_mark_maximized");
-	SET_MARK(workspace_mark_current, "workspace_mark_current");
-	SET_MARK(workspace_mark_current_suffix, "workspace_mark_current_suffix");
-	SET_MARK(workspace_mark_urgent, "workspace_mark_urgent");
-	SET_MARK(workspace_mark_urgent_suffix, "workspace_mark_urgent_suffix");
-	SET_MARK(workspace_mark_active, "workspace_mark_active");
-	SET_MARK(workspace_mark_active_suffix, "workspace_mark_active_suffix");
-	SET_MARK(workspace_mark_empty, "workspace_mark_empty");
-	SET_MARK(workspace_mark_empty_suffix, "workspace_mark_empty_suffix");
-	SET_MARK(stack_mark_vertical, "stack_mark_vertical");
-	SET_MARK(stack_mark_vertical_flip, "stack_mark_vertical_flip");
-	SET_MARK(stack_mark_vertical_center, "stack_mark_vertical_center");
-	SET_MARK(stack_mark_vertical_center_flip, "stack_mark_vertical_center_flip");
-	SET_MARK(stack_mark_horizontal, "stack_mark_horizontal");
-	SET_MARK(stack_mark_horizontal_flip, "stack_mark_horizontal_flip");
-	SET_MARK(stack_mark_horizontal_center, "stack_mark_horizontal_center");
-	SET_MARK(stack_mark_horizontal_center_flip, "stack_mark_horizontal_center_flip");
-	SET_MARK(stack_mark_max, "stack_mark_max");
-	SET_MARK(stack_mark_floating, "stack_mark_floating");
-#undef SET_MARK
-
-	/* --- Modkey (web-specific) --- */
-
 	} else if (strcmp(key, "modkey") == 0) {
-		uint16_t	newmod;
+		uint16_t	mod;
 
-		/*
-		 * Web backend only: Mod2/Mod3/Mod5 have no browser
-		 * key event mapping, so restrict to usable modifiers.
-		 */
 		if (strcmp(value, "Mod1") == 0)
-			newmod = SWM_MOD_1;
+			mod = SWM_MOD_1;
 		else if (strcmp(value, "Mod4") == 0)
-			newmod = SWM_MOD_4;
+			mod = SWM_MOD_4;
 		else if (strcmp(value, "Control") == 0)
-			newmod = SWM_MOD_CONTROL;
+			mod = SWM_MOD_CONTROL;
 		else {
 			send_config_error(key,
 			    "must be Mod1, Mod4, or Control");
 			return;
 		}
-		update_modkey(newmod);
+		update_modkey(mod);
 		strlcpy(cfg_modkey, value, sizeof(cfg_modkey));
-		needs_config = 1;
-		needs_keybinds = 1;
-
-	/* --- Keybind customization --- */
-
 	} else if (strncmp(key, "bind[", 5) == 0) {
-		/*
-		 * bind[action_name] = MOD+key
-		 * Uses libswm's setconfbinding() for full spectrwm compat.
-		 */
-		char	 selector[64];
-		char	*emsg = NULL;
-		char	*end;
+		/* bind[action] = MOD+key */
+		char	selector[64], *end;
 
 		strlcpy(selector, key + 5, sizeof(selector));
-		end = strchr(selector, ']');
-		if (end == NULL) {
+		if ((end = strchr(selector, ']')) == NULL) {
 			send_config_error(key, "missing ]");
 			return;
 		}
 		*end = '\0';
-
-		if (setconfbinding(SWM_ASOP_BASIC, selector, value, 0,
-		    &emsg) != 0) {
-			send_config_error(key, emsg ? emsg : "invalid binding");
-			free(emsg);
-			return;
-		}
-		free(emsg);
-		needs_keybinds = 1;
-
+		if (conf_set("bind", selector, SWM_ASOP_BASIC, value,
+		    &emsg) != 0)
+			goto refused;
 	} else if (strcmp(key, "unbind") == 0) {
-		/*
-		 * unbind = MOD+key
-		 * Empty selector means unbind (remove binding for that key).
-		 */
-		char	*emsg = NULL;
+		/* unbind = MOD+key: whatever that key did, gone. */
+		if (conf_set("bind", "", SWM_ASOP_BASIC, value, &emsg) != 0)
+			goto refused;
+	} else if (conf_set(key, NULL, SWM_ASOP_BASIC, value, &emsg) != 0)
+		goto refused;
 
-		if (setconfbinding(SWM_ASOP_BASIC, "", value, 0, &emsg) != 0) {
-			send_config_error(key, emsg ? emsg : "invalid key");
-			free(emsg);
-			return;
-		}
-		free(emsg);
-		needs_keybinds = 1;
-
-	/* --- Deprecated aliases --- */
-
-	} else if (strcmp(key, "title_class_enabled") == 0) {
-		if (!set_bool(key, value, &window_class_enabled)) return;
-		needs_bar = 1;
-	} else if (strcmp(key, "title_name_enabled") == 0) {
-		/* spectrwm maps this to window_instance_enabled. */
-		if (!set_bool(key, value, &window_instance_enabled)) return;
-		needs_bar = 1;
-
-	/* --- Unknown --- */
-
-	} else {
-		send_config_error(key, "unknown config key");
-		return;
-	}
-
-	if (needs_config)
-		send_config();
-	if (needs_keybinds)
+done:
+	bar_fit();
+	layout_dirty = 1;
+	send_bar();
+	send_config();
+	if (strncmp(key, "bind[", 5) == 0 || strcmp(key, "unbind") == 0 ||
+	    strcmp(key, "modkey") == 0)
 		send_keybinds();
-	if (needs_layout)
-		layout_dirty = 1;
-	if (needs_bar)
-		send_bar();
-
 	send_config_ack(key, value);
+	return;
+
+refused:
+	send_config_error(key, emsg != NULL ? emsg : "error");
+	free(emsg);
 }
 
+/* This backend's over libswm's defaults: what the browser shows and takes. */
 static void
-handle_config_reset(void)
+web_defaults(void)
 {
-
-	/* Spectrwm defaults. */
-	border_width = 1;
-	tile_gap = 0;
-	region_padding = 0;
-	disable_border = false;
-	disable_border_always = false;
-	disable_padding = false;
-	disable_padding_always = false;
-
-	bar_enabled = true;
-	bar_at_bottom = false;
-	bar_border_width = 1;
-	bar_height = 18 + 2 * (1 + 2);
-	bar_justify = 0;
-	bar_padding_horizontal = 0;
-	bar_padding_vertical = 0;
-	bar_workspace_limit = 0;
-	free(bar_format);
-	bar_format = NULL;
-
-	maximize_hide_bar = false;
-	maximize_hide_other = false;
-	max_layout_maximize = true;
-	fullscreen_hide_other = false;
-	fullscreen_unfocus = 0;
-	maximized_unfocus = 1;
-	dialog_ratio = 0.6;
-	spawn_position = 0;
-
-	center_adaptive = false;
-	center_autobalance = false;
-	center_noautostack = false;
-	center_nowrap = false;
-
-	clock_enabled = true;
-	free(clock_format);
-	if ((clock_format = strdup("%a %b %d %R %Z %Y")) == NULL)
-		err(1, "clock_format: strdup");
-	stack_enabled = true;
-	iconic_enabled = false;
-	urgent_enabled = false;
-	urgent_collapse = false;
-	/* Web backend shows class:instance by default. */
 	window_class_enabled = true;
 	window_instance_enabled = true;
-	window_name_enabled = false;
-
-	focus_close = 3;	/* SWM_STACK_BELOW */
-	focus_close_wrap = true;
-	focus_default = 0;
-	uniconify_order = 0;
-
-	workspace_limit = 10;
-	cycle_empty = false;
-	cycle_visible = false;
-	workspace_autorotate = false;
-	workspace_clamp = false;
-	workspace_indicator = 0x001 | 0x002 | 0x200 | 0x2000;
-
+	bar_fit();
 	strlcpy(cfg_color_focus, "red", sizeof(cfg_color_focus));
 	strlcpy(cfg_color_unfocus, "#888888", sizeof(cfg_color_unfocus));
 	strlcpy(cfg_bar_color, "black", sizeof(cfg_bar_color));
@@ -1343,41 +1050,13 @@ handle_config_reset(void)
 	strlcpy(cfg_bar_border_color, "#008080", sizeof(cfg_bar_border_color));
 	strlcpy(cfg_modkey, "Mod1", sizeof(cfg_modkey));
 	update_modkey(SWM_MOD_1);
+}
 
-	/* Reset mark strings to match main() init / setup_marks. */
-	{
-
-#define RESETMARK(var, val) do {			\
-	free(var);					\
-	if (((var) = strdup(val)) == NULL)		\
-		err(1, "reset: strdup");		\
-} while (0)
-	RESETMARK(focus_mark_none, "");
-	RESETMARK(focus_mark_normal, "");
-	RESETMARK(focus_mark_floating, "(f)");
-	RESETMARK(focus_mark_free, "(*)");
-	RESETMARK(focus_mark_maximized, "(m)");
-	RESETMARK(workspace_mark_current, "*");
-	RESETMARK(workspace_mark_current_suffix, "");
-	RESETMARK(workspace_mark_urgent, "!");
-	RESETMARK(workspace_mark_urgent_suffix, "");
-	RESETMARK(workspace_mark_active, "^");
-	RESETMARK(workspace_mark_active_suffix, "");
-	RESETMARK(workspace_mark_empty, "-");
-	RESETMARK(workspace_mark_empty_suffix, "");
-	RESETMARK(stack_mark_vertical, "[|]");
-	RESETMARK(stack_mark_vertical_flip, "[>]");
-	RESETMARK(stack_mark_vertical_center, "(|)");
-	RESETMARK(stack_mark_vertical_center_flip, "(>)");
-	RESETMARK(stack_mark_horizontal, "[-]");
-	RESETMARK(stack_mark_horizontal_flip, "[v]");
-	RESETMARK(stack_mark_horizontal_center, "(-)");
-	RESETMARK(stack_mark_horizontal_center_flip, "(v)");
-	RESETMARK(stack_mark_max, "[ ]");
-	RESETMARK(stack_mark_floating, "[~]");
-#undef RESETMARK
-	}
-
+static void
+handle_config_reset(void)
+{
+	setup_defaults(ctx);
+	web_defaults();
 	send_config();
 	handle_config_dump();
 	layout_dirty = 1;
@@ -2782,28 +2461,7 @@ main(int argc, char **argv)
 		    FN_FLOAT_TOGGLE, 0, NULL);
 	}
 
-	/*
-	 * Configure bar and workspace settings to match spectrwm defaults.
-	 * Do NOT set bar_format — leave it NULL so bar_fmt() builds the
-	 * same default format string spectrwm uses:
-	 *   +N:+I +S <+D> {+M} clock +C:+T +F +64W +A +V
-	 */
-	{
-
-		bar_enabled = true;
-		bar_border_width = 1;
-		/* 18px line height + 2*(1 border + 2 padding) = 24px */
-		bar_height = 18 + 2 * (bar_border_width + 2);
-
-		/* Match spectrwm defaults. */
-		stack_enabled = true;
-		clock_enabled = true;
-		window_class_enabled = true;
-		window_instance_enabled = true;
-		window_name_enabled = false;
-		workspace_limit = 10;
-
-	}
+	web_defaults();
 
 	/*
 	 * Load config file.  Follows spectrwm convention:

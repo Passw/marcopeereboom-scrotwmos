@@ -780,7 +780,8 @@ void		 spawn_insert(const char *, const char *, unsigned int);
 void		 spawn_remove(struct spawn_prog *);
 void		 clear_spawns(void);
 struct spawn_prog *spawn_find(const char *);
-int		 spawn_expand(struct swm_region *, struct spawn_prog *, char ***);
+int		 spawn_expand(struct swm_region *, struct spawn_prog *,
+		    char ***);
 void		 setspawn(const char *, const char *, unsigned int);
 int		 parse_workspace_indicator(const char *, uint32_t *, char **);
 int		 setlayoutorder(const char *, char **);
@@ -831,7 +832,7 @@ extern int				nspawn_env;
 extern struct config_option		configopt[];
 extern const int			configopt_count;
 
-/* The configuration, swm.c's globals; conf_load and setup_defaults write them. */
+/* swm.c's globals: the configuration conf_load and setup_defaults write. */
 extern int		border_width;
 extern int		region_padding;
 extern int		tile_gap;
@@ -965,6 +966,8 @@ win_urgent(struct swm_win *win)
 }
 
 
+int		conf_set(const char *, const char *, uint8_t, const char *,
+		    char **);
 int		conf_load(const char *);
 int		conf_load_fp(FILE *, const char *);
 char		*scan_config(void);

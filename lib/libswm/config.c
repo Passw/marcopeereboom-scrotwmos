@@ -316,15 +316,18 @@ static const struct {
 	{ "$color_focus",			SWM_S_COLOR_FOCUS },
 	{ "$color_focus_free",			SWM_S_COLOR_FOCUS_FREE },
 	{ "$color_focus_maximized",		SWM_S_COLOR_FOCUS_MAXIMIZED },
-	{ "$color_focus_maximized_free",	SWM_S_COLOR_FOCUS_MAXIMIZED_FREE },
+	{ "$color_focus_maximized_free",
+	    SWM_S_COLOR_FOCUS_MAXIMIZED_FREE },
 	{ "$color_unfocus",			SWM_S_COLOR_UNFOCUS },
 	{ "$color_unfocus_free",		SWM_S_COLOR_UNFOCUS_FREE },
 	{ "$color_unfocus_maximized",		SWM_S_COLOR_UNFOCUS_MAXIMIZED },
-	{ "$color_unfocus_maximized_free",	SWM_S_COLOR_UNFOCUS_MAXIMIZED_FREE },
+	{ "$color_unfocus_maximized_free",
+	    SWM_S_COLOR_UNFOCUS_MAXIMIZED_FREE },
 	{ "$color_urgent",			SWM_S_COLOR_URGENT },
 	{ "$color_urgent_free",			SWM_S_COLOR_URGENT_FREE },
 	{ "$color_urgent_maximized",		SWM_S_COLOR_URGENT_MAXIMIZED },
-	{ "$color_urgent_maximized_free",	SWM_S_COLOR_URGENT_MAXIMIZED_FREE },
+	{ "$color_urgent_maximized_free",
+	    SWM_S_COLOR_URGENT_MAXIMIZED_FREE },
 };
 
 /*
@@ -2251,41 +2254,23 @@ conf_known(const char *name, void *arg, char **emsg)
 }
 
 /*
- * The apply half of the schema: the name is already known, so give the
- * fully parsed line its meaning through the backend handler.  Messages
- * read exactly as they did when the parser was one function.
+ * Key name takes value, with the selector and the operator as a config
+ * line has them: the one way a key is set, for the parser and for a
+ * backend setting one on its own (swm-web, from the browser).  0, or -1
+ * with emsg saying what was wrong, as the parser has always said it.
  */
-static int
-conf_apply(const char *name, const char *selector, enum conf_asop op,
-    const char *value, void *arg, char **emsg)
+int
+conf_set(const char *name, const char *selector, uint8_t asop,
+    const char *value, char **emsg)
 {
-	uint8_t	 asop;
 	char	*ferr = NULL;
 	int	 i;
 
-	(void)arg;
-
-	i = conf_find(name);
-	if (i == -1) {
-		/* known() already vetted the name; be defensive anyway. */
+	if ((i = conf_find(name)) == -1) {
 		if (asprintf(emsg, "unknown option: %s", name) == -1)
 			*emsg = NULL;
 		return (-1);
 	}
-
-	switch (op) {
-	case CONF_ASOP_ADD:
-		asop = SWM_ASOP_ADD;
-		break;
-	case CONF_ASOP_SUBTRACT:
-		asop = SWM_ASOP_SUBTRACT;
-		break;
-	default:
-		asop = SWM_ASOP_BASIC;
-		break;
-	}
-
-	/* Selector passed through as the handler's second argument. */
 	if (configopt[i].func == NULL)
 		return (0);
 	if (configopt[i].func(asop, selector, value, configopt[i].flags,
@@ -2297,6 +2282,18 @@ conf_apply(const char *name, const char *selector, enum conf_asop op,
 		return (-1);
 	}
 	return (0);
+}
+
+/* The apply half of the schema: a parsed line's meaning. */
+static int
+conf_apply(const char *name, const char *selector, enum conf_asop op,
+    const char *value, void *arg, char **emsg)
+{
+	(void)arg;
+
+	return (conf_set(name, selector, op == CONF_ASOP_ADD ? SWM_ASOP_ADD :
+	    op == CONF_ASOP_SUBTRACT ? SWM_ASOP_SUBTRACT : SWM_ASOP_BASIC,
+	    value, emsg));
 }
 
 /*
