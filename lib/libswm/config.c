@@ -303,6 +303,91 @@ spawn_find(const char *name)
 	return (NULL);
 }
 
+/* The $variables of a spawn's arguments that name a color slot. */
+static const struct {
+	const char	*name;
+	int		 slot;
+} spawn_colors[] = {
+	{ "$bar_border",			SWM_S_COLOR_BAR_BORDER },
+	{ "$bar_color",				SWM_S_COLOR_BAR },
+	{ "$bar_color_selected",		SWM_S_COLOR_BAR_SELECTED },
+	{ "$bar_font_color",			SWM_S_COLOR_BAR_FONT },
+	{ "$bar_font_color_selected",		SWM_S_COLOR_BAR_FONT_SELECTED },
+	{ "$color_focus",			SWM_S_COLOR_FOCUS },
+	{ "$color_focus_free",			SWM_S_COLOR_FOCUS_FREE },
+	{ "$color_focus_maximized",		SWM_S_COLOR_FOCUS_MAXIMIZED },
+	{ "$color_focus_maximized_free",	SWM_S_COLOR_FOCUS_MAXIMIZED_FREE },
+	{ "$color_unfocus",			SWM_S_COLOR_UNFOCUS },
+	{ "$color_unfocus_free",		SWM_S_COLOR_UNFOCUS_FREE },
+	{ "$color_unfocus_maximized",		SWM_S_COLOR_UNFOCUS_MAXIMIZED },
+	{ "$color_unfocus_maximized_free",	SWM_S_COLOR_UNFOCUS_MAXIMIZED_FREE },
+	{ "$color_urgent",			SWM_S_COLOR_URGENT },
+	{ "$color_urgent_free",			SWM_S_COLOR_URGENT_FREE },
+	{ "$color_urgent_maximized",		SWM_S_COLOR_URGENT_MAXIMIZED },
+	{ "$color_urgent_maximized_free",	SWM_S_COLOR_URGENT_MAXIMIZED_FREE },
+};
+
+/*
+ * prog's arguments for a spawn on region r, their $variables filled in:
+ * a color slot as the backend's menu program takes it (ops->spawn_color,
+ * else rgb:rrrr/gggg/bbbb), the bar's font the same way (ops->spawn_font,
+ * else bar_fonts), the region's and the workspace's number, the focused
+ * window's place as grim -g takes it (the region's with none focused),
+ * and -b when the bar is at the bottom.  Returns argc; the caller frees
+ * the strings and the array.
+ */
+int
+spawn_expand(struct swm_region *r, struct spawn_prog *prog, char ***ret_args)
+{
+	struct swm_backend_ops	*ops = ctx != NULL ? ctx->ops : NULL;
+	struct swm_geometry	g;
+	char			**args, *ap, *s;
+	size_t			k;
+	int			i, c;
+
+	if ((args = calloc(prog->argc + 1, sizeof(*args))) == NULL)
+		err(1, "spawn_expand: calloc");
+
+	for (i = c = 0; i < prog->argc; i++) {
+		ap = prog->argv[i];
+		for (k = 0; k < sizeof(spawn_colors) / sizeof(spawn_colors[0]);
+		    k++)
+			if (strcasecmp(ap, spawn_colors[k].name) == 0)
+				break;
+		if (k < sizeof(spawn_colors) / sizeof(spawn_colors[0])) {
+			s = ops != NULL && ops->spawn_color != NULL ?
+			    ops->spawn_color(r->s, spawn_colors[k].slot) :
+			    getcolorrgb(r->s, spawn_colors[k].slot, 0);
+		} else if (strcasecmp(ap, "$bar_font") == 0) {
+			s = ops != NULL && ops->spawn_font != NULL ?
+			    ops->spawn_font() : strdup(bar_fonts);
+		} else if (strcasecmp(ap, "$region_index") == 0) {
+			if (asprintf(&s, "%d", get_region_index(r)) == -1)
+				s = NULL;
+		} else if (strcasecmp(ap, "$workspace_index") == 0) {
+			if (asprintf(&s, "%d", r->ws->idx + 1) == -1)
+				s = NULL;
+		} else if (strcasecmp(ap, "$window_geometry") == 0) {
+			g = r->ws->focus != NULL ? r->ws->focus->g : r->g;
+			if (asprintf(&s, "%d,%d %ux%u", g.x, g.y, g.w,
+			    g.h) == -1)
+				s = NULL;
+		} else if (strcasecmp(ap, "$dmenu_bottom") == 0) {
+			if (!bar_at_bottom)
+				continue;
+			s = strdup("-b");
+		} else
+			s = strdup(ap);
+		if (s == NULL)
+			err(1, "spawn_expand: %s", ap);
+		DNPRINTF(SWM_D_SPAWN, "%s: %s\n", ap, s);
+		args[c++] = s;
+	}
+
+	*ret_args = args;
+	return (c);
+}
+
 void
 setspawn(const char *name, const char *args, unsigned int flags)
 {

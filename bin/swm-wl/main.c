@@ -3614,101 +3614,28 @@ wmenu_color(struct swm_screen *s, int c)
 }
 
 /*
- * spawn_expand: expand $variables in spawn arguments.
- *
- * Matches spectrwm's spawn_expand() — substitutes $bar_font,
- * $bar_color, $bar_font_color, $bar_color_selected,
- * $bar_font_color_selected, $dmenu_bottom, $region_index,
- * and $workspace_index, and $window_geometry (grim -g's, ours).  Colors
- * formatted as RRGGBB for wmenu.
- *
- * Returns the expanded argc; caller frees real_args and its elements.
+ * The bar's font as wmenu takes it, a Pango description from the family
+ * fontconfig resolved (try_load_font) at the bar's pixel size
+ * (bar_font_init); the caller frees it.
  */
-static int
-spawn_expand(struct spawn_prog *prog, char ***ret_args)
+static char *
+wmenu_font(void)
 {
-	struct swm_screen	*s = &wscr.base;
-	struct swm_region	*r;
-	int			 i, c;
-	char			*ap, **real_args;
+	extern int	bar_font_pixel_size;
+	extern char	bar_font_family[];
+	char		*str;
 
-	r = s->r_focus;
-
-	if ((real_args = calloc(prog->argc + 1, sizeof(*real_args))) == NULL)
-		err(1, "spawn_expand: calloc");
-
-	for (i = c = 0; i < prog->argc; i++) {
-		ap = prog->argv[i];
-		if (strcasecmp(ap, "$bar_font") == 0) {
-			/*
-			 * Build Pango font description for wmenu from
-			 * the resolved fontconfig family and pixel size.
-			 * bar_font_family is set by try_load_font() after
-			 * FcFontMatch; bar_font_pixel_size by bar_font_init().
-			 */
-			{
-				extern int	bar_font_pixel_size;
-				extern char	bar_font_family[];
-				const char	*fam;
-				int		pxsz;
-
-				fam = bar_font_family[0] != '\0' ?
-				    bar_font_family : "monospace";
-				pxsz = bar_font_pixel_size;
-				if (pxsz < 8)
-					pxsz = 8;
-
-				if (asprintf(&real_args[c], "%s %dpx",
-				    fam, pxsz) == -1)
-					err(1, "spawn_expand: asprintf");
-			}
-		} else if (strcasecmp(ap, "$bar_color") == 0) {
-			real_args[c] = wmenu_color(s, SWM_S_COLOR_BAR);
-		} else if (strcasecmp(ap, "$bar_font_color") == 0) {
-			real_args[c] = wmenu_color(s, SWM_S_COLOR_BAR_FONT);
-		} else if (strcasecmp(ap, "$bar_color_selected") == 0) {
-			real_args[c] = wmenu_color(s,
-			    SWM_S_COLOR_BAR_SELECTED);
-		} else if (strcasecmp(ap, "$bar_font_color_selected") == 0) {
-			real_args[c] = wmenu_color(s,
-			    SWM_S_COLOR_BAR_FONT_SELECTED);
-		} else if (strcasecmp(ap, "$region_index") == 0) {
-			if (asprintf(&real_args[c], "%d",
-			    get_region_index(r)) < 1)
-				err(1, "spawn_expand: asprintf");
-		} else if (strcasecmp(ap, "$window_geometry") == 0) {
-			/*
-			 * The focused window's place, as grim -g takes it --
-			 * the numbers a world's window is configured with
-			 * (send_surface_configure), so its own screencopy
-			 * finds it; the region's with no window focused.
-			 */
-			struct swm_geometry	g;
-
-			g = r && r->ws && r->ws->focus ? r->ws->focus->g :
-			    r ? r->g : (struct swm_geometry){ 0 };
-			if (asprintf(&real_args[c], "%d,%d %ux%u", g.x, g.y,
-			    g.w, g.h) < 1)
-				err(1, "spawn_expand: asprintf");
-		} else if (strcasecmp(ap, "$workspace_index") == 0) {
-			if (asprintf(&real_args[c], "%d",
-			    r && r->ws ? r->ws->idx + 1 : 1) < 1)
-				err(1, "spawn_expand: asprintf");
-		} else if (strcasecmp(ap, "$dmenu_bottom") == 0) {
-			if (!bar_at_bottom)
-				continue;
-			if ((real_args[c] = strdup("-b")) == NULL)
-				err(1, "spawn_expand: strdup");
-		} else {
-			if ((real_args[c] = strdup(ap)) == NULL)
-				err(1, "spawn_expand: strdup");
-		}
-		++c;
-	}
-
-	*ret_args = real_args;
-	return (c);
+	if (asprintf(&str, "%s %dpx", bar_font_family[0] != '\0' ?
+	    bar_font_family : "monospace", bar_font_pixel_size < 8 ? 8 :
+	    bar_font_pixel_size) == -1)
+		err(1, "wmenu_font: asprintf");
+	return (str);
 }
+
+static struct swm_backend_ops	wl_ops = {
+	.spawn_color = wmenu_color,
+	.spawn_font = wmenu_font,
+};
 
 static void
 action_spawn_custom(const char *name)
@@ -3846,7 +3773,7 @@ action_spawn_custom(const char *name)
 		char	cmd[BUS_SPAWN_CMD_MAX];
 		int	len, off;
 
-		argc = spawn_expand(sp, &real_args);
+		argc = spawn_expand(wscr.base.r_focus, sp, &real_args);
 
 		/*
 		 * Reconstruct the command line for the session daemon.
@@ -3911,7 +3838,7 @@ toolong:
 	/*
 	 * No isolated session — direct fork+exec on the host.
 	 */
-	argc = spawn_expand(sp, &real_args);
+	argc = spawn_expand(wscr.base.r_focus, sp, &real_args);
 
 	/*
 	 * Mint the spawn-workspace activation token in the parent —
@@ -4457,7 +4384,7 @@ search_start(const char *spawn_name, int stdin_pipe[2], int stdout_pipe[2])
 	real_args = NULL;
 	real_argc = 0;
 	if (sp != NULL) {
-		real_argc = spawn_expand(sp, &real_args);
+		real_argc = spawn_expand(wscr.base.r_focus, sp, &real_args);
 	} else {
 		/* No spawn configured — use bare "wmenu" fallback. */
 		if ((real_args = calloc(2, sizeof(*real_args))) == NULL)
@@ -10326,7 +10253,7 @@ main(int argc, char **argv)
 	wlr_log_init(WLR_ERROR, swm_wlr_log);
 
 	/* Initialize libswm. */
-	ctx = swm_init(NULL, NULL, NULL);
+	ctx = swm_init(&wl_ops, NULL, NULL);
 	if (ctx == NULL)
 		errx(1, "swm_init failed");
 

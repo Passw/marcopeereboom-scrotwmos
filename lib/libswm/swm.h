@@ -658,6 +658,14 @@ struct swm_backend_ops {
 		    struct swm_color *);
 	/* The screen's pixel for a color; nonzero when it has none. */
 	int	(*color_pixel)(struct swm_screen *, struct swm_color *);
+	/*
+	 * A color slot as the backend's menu program takes it on its
+	 * command line (swm-wl: RRGGBB for wmenu), malloc'd; without the
+	 * op, rgb:rrrr/gggg/bbbb.  And the bar's font the same way; without
+	 * the op, bar_fonts as configured.
+	 */
+	char	*(*spawn_color)(struct swm_screen *, int);
+	char	*(*spawn_font)(void);
 };
 
 /* --- Public API ---------------------------------------------------------- */

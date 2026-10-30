@@ -571,8 +571,6 @@ void		 flush(void);
 void		 event_error(xcb_generic_error_t *);
 xcb_generic_event_t *get_next_event(bool);
 void		 put_back_event(xcb_generic_event_t *);
-int		 spawn_expand(struct swm_screen *, struct spawn_prog *,
-		     int, char ***);
 void		 event_handle(xcb_generic_event_t *);
 void		 clientmessage(xcb_client_message_event_t *);
 void		 update_bars(struct swm_screen *);

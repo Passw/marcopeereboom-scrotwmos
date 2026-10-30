@@ -101,8 +101,6 @@ extern int		select_resp_pipe[2];
 
 /* Functions not yet exported to x11.h. */
 struct swm_region		*get_pointer_region(struct swm_screen *);
-int				 spawn_expand(struct swm_screen *,
-				    struct spawn_prog *, int, char ***);
 
 /* Bar font rendering (defined in main.c, not yet in x11.h). */
 extern bool			 bar_font_legacy;
@@ -1596,7 +1594,7 @@ spawn_custom(struct swm_screen *s, union swm_arg *args, const char *spawn_name)
 	r = get_current_region(s);
 	wsid = r->ws->idx;
 
-	if ((spawn_argc = spawn_expand(s, prog, wsid, &real_args)) < 0)
+	if ((spawn_argc = spawn_expand(r, prog, &real_args)) < 0)
 		return;
 
 	a.argv = real_args;
@@ -1644,8 +1642,7 @@ spawn_select(struct swm_region *r, union swm_arg *args,
 		return;
 	}
 
-	if ((spawn_argc = spawn_expand(r->s, prog,
-	    r->ws->idx, &real_args)) < 0)
+	if ((spawn_argc = spawn_expand(r, prog, &real_args)) < 0)
 		return;
 	a.argv = real_args;
 

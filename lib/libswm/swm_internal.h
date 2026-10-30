@@ -780,6 +780,7 @@ void		 spawn_insert(const char *, const char *, unsigned int);
 void		 spawn_remove(struct spawn_prog *);
 void		 clear_spawns(void);
 struct spawn_prog *spawn_find(const char *);
+int		 spawn_expand(struct swm_region *, struct spawn_prog *, char ***);
 void		 setspawn(const char *, const char *, unsigned int);
 int		 parse_workspace_indicator(const char *, uint32_t *, char **);
 int		 setlayoutorder(const char *, char **);
