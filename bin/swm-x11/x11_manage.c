@@ -1721,10 +1721,6 @@ manage_window(xcb_window_t id, struct swm_screen *s_hint, bool mapping)
 	if (win->ws == NULL)
 		win->ws = s->r->ws;	/* Failsafe. */
 
-	/* WS must be valid before adding to managed list. */
-	TAILQ_INSERT_TAIL(&s->managed, win, manage_entry);
-	s->managed_count++;
-
 	/* Set the _NET_WM_DESKTOP atom. */
 	DNPRINTF(SWM_D_PROP, "set _NET_WM_DESKTOP: %d\n", win->ws->idx);
 	xcb_change_property(conn, XCB_PROP_MODE_REPLACE, xw->id,
