@@ -1211,6 +1211,25 @@ monitor_session_release(struct monitor_session *ms)
 }
 
 /*
+ * A session's end, on every path one ends by: its template's monitor
+ * lock let go -- a clean exit (0) clears the dirty mark, any other end
+ * leaves it so the next start refuses until resumed --, what it holds
+ * in the monitor released, its cgroup gone, its slot free.  Its vmm-gfx
+ * goes with it, unjudged, and their cgroup once both are reaped.
+ */
+static void
+monitor_session_end(struct monitor_session *ms, int clean)
+{
+	session_template_unlock(ms->lock_fd, clean);
+	ms->lock_fd = -1;
+	monitor_session_release(ms);
+	(void)session_cleanup(ms->name);
+	ms->active = 0;
+	mon_gfx_kill(&ms->gfx);
+	monitor_gfx_cgroup_ends(ms);
+}
+
+/*
  * A held slot freed: the net VM dropped its tag, or the trunk that held
  * its port is gone.  Its switch end is closed; the slot takes a session
  * again.
@@ -3606,27 +3625,8 @@ reap_sessions(void)
 					monitor_session_ended(&msessions[i],
 					    status);
 				monitor_vm_gpu_end(&msessions[i], status);
-				/*
-				 * A template's monitor lock and its dirty
-				 * mark: a clean exit (exit 0) clears the mark,
-				 * any other end leaves it so the next start
-				 * refuses until resumed.  Closing the fd
-				 * releases the flock (the one-writer serialization
-				 * is the VMM's own write lease, released when the
-				 * guest dies).
-				 */
-				session_template_unlock(msessions[i].lock_fd,
+				monitor_session_end(&msessions[i],
 				    WIFEXITED(status) && WEXITSTATUS(status) == 0);
-				msessions[i].lock_fd = -1;
-				monitor_session_release(&msessions[i]);
-				(void)session_cleanup(msessions[i].name);
-				msessions[i].active = 0;
-				/*
-				 * Its vmm-gfx goes with it, unjudged; its
-				 * cgroup now, if vmm-gfx was reaped first.
-				 */
-				mon_gfx_kill(&msessions[i].gfx);
-				monitor_gfx_cgroup_ends(&msessions[i]);
 				break;
 			}
 		}
@@ -3687,14 +3687,9 @@ kill_all_sessions(void)
 			    NULL);
 			/* The compositor died: a template update is interrupted,
 			 * so it stays dirty (not a clean exit). */
-			session_template_unlock(msessions[i].lock_fd, 0);
-			msessions[i].lock_fd = -1;
-			monitor_session_release(&msessions[i]);
-			(void)session_cleanup(msessions[i].name);
-			msessions[i].active = 0;
-		}
-		/* vmm-gfx's cgroup once both are reaped. */
-		monitor_gfx_cgroup_ends(&msessions[i]);
+			monitor_session_end(&msessions[i], 0);
+		} else
+			monitor_gfx_cgroup_ends(&msessions[i]);
 	}
 }
 
@@ -5355,11 +5350,8 @@ handle_create(int ctl_fd)
 		 * refusal; nothing repaired it, so the monitor cannot vouch it
 		 * clean.  A transient launch failure then needs resume again.
 		 */
-		session_template_unlock(lock_fd, 0);
-		/* The launch never happened: release the port and the image. */
-		monitor_session_release(ms);
-		/* Clean up partially-created cgroup. */
-		(void)session_cleanup(name_copy);
+		ms->lock_fd = lock_fd;
+		monitor_session_end(ms, 0);
 		free((void *)cfg.argv);
 		free(strtab);
 		return (0);
@@ -5379,13 +5371,8 @@ handle_create(int ctl_fd)
 	if (monitor_create_answer(ctl_fd, child_pid, &cfg) != 0) {
 		(void)session_kill(child_pid, 0, 5000, &st);
 		monitor_vm_gpu_end(ms, st);
-		mon_gfx_kill(&ms->gfx);
-		/* Killed mid-update: leave the template dirty. */
-		session_template_unlock(ms->lock_fd, 0);
-		ms->lock_fd = -1;
-		monitor_session_release(ms);
-		(void)session_cleanup(name_copy);
-		ms->active = 0;
+		/* Killed mid-update: the template stays dirty. */
+		monitor_session_end(ms, 0);
 	} else if (gpucode != 0) {
 		warnx("%s", gpuline);
 		mon_async_raise(&monitor_alerts, gpucode, monitor_slot_tag(ms),
@@ -5532,18 +5519,8 @@ handle_destroy(int ctl_fd)
 	 * as in reap_sessions; a forced destroy is an interrupted update,
 	 * so it stays dirty.
 	 */
-	session_template_unlock(ms->lock_fd,
+	monitor_session_end(ms,
 	    st != -1 && WIFEXITED(st) && WEXITSTATUS(st) == 0);
-	ms->lock_fd = -1;
-	monitor_session_release(ms);
-	(void)session_cleanup(ms->name);
-	ms->active = 0;
-	/*
-	 * Its vmm-gfx goes with it; the reap frees the slot.  Its cgroup now,
-	 * if vmm-gfx was reaped first; else at that reap.
-	 */
-	mon_gfx_kill(&ms->gfx);
-	monitor_gfx_cgroup_ends(ms);
 
 answer:
 	/* Send success. */
