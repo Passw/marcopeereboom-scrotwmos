@@ -343,12 +343,18 @@ net_if_attr(const char *name, const char *leaf, char *buf, size_t len)
  * a veth, a bridge or a tap), and no wireless side (net_tap.h).
  */
 int
+net_if_name_ok(const char *name)
+{
+	return (name[0] != '\0' && name[0] != '.' &&
+	    strchr(name, '/') == NULL && strlen(name) < IFNAMSIZ);
+}
+
+int
 net_if_wired(const char *name)
 {
 	char	buf[16];
 
-	if (name[0] == '\0' || name[0] == '.' || strchr(name, '/') != NULL ||
-	    strlen(name) >= IFNAMSIZ)
+	if (!net_if_name_ok(name))
 		return (0);
 	if (net_if_attr(name, "type", buf, sizeof(buf)) != 0 ||
 	    strcmp(buf, "1\n") != 0)

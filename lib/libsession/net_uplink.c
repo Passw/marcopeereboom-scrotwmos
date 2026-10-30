@@ -117,8 +117,7 @@ net_uplink_check(const char *ifname, char *why, size_t len)
 	char		drv[32];
 	int		s, rc, addressed;
 
-	if (ifname[0] == '\0' || ifname[0] == '.' ||
-	    strchr(ifname, '/') != NULL || strlen(ifname) >= IFNAMSIZ)
+	if (!net_if_name_ok(ifname))
 		return (say(why, len, "\"%s\" is not a link name", ifname));
 	if (strcmp(ifname, NET_UPLINK_AUTO) == 0)
 		return (say(why, len, "\"%s\" is a reserved name", ifname));

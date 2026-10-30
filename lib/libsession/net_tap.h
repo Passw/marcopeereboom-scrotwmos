@@ -141,6 +141,11 @@ int	net_if_up(int s, const char *name);
  */
 int	net_if_attr(const char *name, const char *leaf, char *buf, size_t len);
 int	net_if_wired(const char *name);
+/*
+ * Whether name can name a link, in sysfs or an ioctl: not empty, not a
+ * dot file, no slash, under IFNAMSIZ.  1 or 0.
+ */
+int	net_if_name_ok(const char *name);
 
 /*
  * A link a NIC pick weighs: its name, its index, whether it is wired
