@@ -111,6 +111,22 @@
 /* Maximum timeout for DESTROY requests (30 seconds). */
 #define MONITOR_TIMEOUT_MAX_MS	30000
 
+/*
+ * A port on the switch, a session's or the backup VM's: the pair's
+ * switch end, held for its owner's life so it outlives a restart of the
+ * net VM's VMM (doc/open-questions.html #open-netvm); -1 none.  The
+ * client end is the VMM's alone.  The monitor never polls it or looks
+ * at a frame: a frame the guest sends must never wake root.  Released
+ * but its tag not yet dropped by the net VM, it is held: open, and
+ * a session's slot not free, until the DROPPED or the reap of the trunk
+ * that held it (monitor_port_free).
+ */
+struct monitor_port {
+	int		fd;
+	int		reach;		/* SESSION_REACH_* */
+	int		held;
+};
+
 /* Monitor-side session tracking. */
 struct monitor_session {
 	char		name[SESSION_NAME_MAX];
@@ -121,24 +137,12 @@ struct monitor_session {
 	int		active;
 	int		lock_fd;	/* a template's monitor lock + dirty guard; -1 = none */
 	/*
-	 * A switch session's port: the pair's switch end, held for the
-	 * session's life so it outlives a restart of the net VM's VMM
-	 * (doc/open-questions.html #open-netvm); -1 = none.  The client end
-	 * is the VMM's alone.  The monitor never polls it or looks at a
-	 * frame: a frame the guest sends must never wake root.  A container's
-	 * port is its tap, sent only once it is seen in the
-	 * container's netns (tap_moved, monitor_tap_ready).
+	 * A container's port is its tap (stage 5; tap), sent only once it
+	 * is seen in the container's netns (tap_moved, monitor_tap_ready).
 	 */
-	int		port;
+	struct monitor_port	port;
 	int		tap;
 	int		tap_moved;
-	int		reach;		/* the port's SESSION_REACH_* */
-	/*
-	 * Released, but its port's tag not yet dropped by the net VM:
-	 * the slot is not free, and port stays open, until the DROPPED, or
-	 * the reap of the trunk that held it (monitor_held_free).
-	 */
-	int		held;
 	/*
 	 * The layer-2 dm-crypt mapping for an encrypted session image.  The
 	 * MONITOR owns it: the mapping is host-global kernel state that outlives
@@ -215,6 +219,8 @@ static uid_t			monitor_compositor_uid;
 static gid_t			monitor_compositor_gid;
 
 static struct monitor_session	msessions[MONITOR_MAX_SESSIONS];
+/* The backup VM's port, NET_TAG_BACKUP's (tth_vm_net). */
+static struct monitor_port	monitor_backup = { .fd = -1 };
 /*
  * The sessions, a bit by their slot, whose sources the screen's last
  * SCENEs held (SCREEN_SCENE): counted at each end of the screen.
@@ -410,6 +416,14 @@ static uint32_t
 monitor_slot_tag(const struct monitor_session *ms)
 {
 	return ((uint32_t)(ms - msessions) + 1);
+}
+
+/* Tag's port: a slot's, or the backup VM's for NET_TAG_BACKUP. */
+static struct monitor_port *
+monitor_port_of(uint32_t tag)
+{
+	return (tag == NET_TAG_BACKUP ? &monitor_backup :
+	    &msessions[tag - 1].port);
 }
 
 static long long
@@ -711,7 +725,7 @@ monitor_alloc_session(void)
 	int	i;
 
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
-		if (!msessions[i].held && !mon_gfx_holds(&msessions[i].gfx,
+		if (!msessions[i].port.held && !mon_gfx_holds(&msessions[i].gfx,
 		    msessions[i].active)) {
 			/*
 			 * Belt and suspenders: every exit path already clears
@@ -729,7 +743,7 @@ monitor_alloc_session(void)
 			mon_screen_forget(&monitor_screen, i);
 			monitor_screen_in_scene &= ~(1ULL << i);
 			msessions[i].lock_fd = -1;
-			msessions[i].port = -1;
+			msessions[i].port.fd = -1;
 			mon_gfx_init(&msessions[i].gfx);
 			mon_log_init(&msessions[i].out);
 			mon_log_init(&msessions[i].gfx_out);
@@ -813,19 +827,13 @@ monitor_store_time_put(void)
 /*
  * Time travel's host (lib/libtt/tt.h, doc/design-libtt.md): what only the
  * monitor has, for libtt.  The backup VM is the monitor's own
- * (session_backup_config): its output, and an NFS or SMB place's
- * port on the switch, NET_TAG_BACKUP, -1 none, held from the
- * reap until the net VM drops the tag, with the world's reach it had.
+ * (session_backup_config, D20): its output here, and an NFS or SMB
+ * place's port on the switch monitor_backup.
  */
 static struct mon_log		monitor_place_out;
-static struct {
-	int		port;
-	int		held;
-	int		reach;
-} monitor_backup = { .port = -1 };
 static pid_t	monitor_launch(struct session_config *cfg);
 static int	screen_check(const char *pass, int *throttled, int *noverif);
-static void	monitor_place_port_release(void);
+static void	monitor_port_release(struct monitor_port *, uint32_t);
 
 static uint64_t
 tth_now_ms(void *arg)
@@ -996,7 +1004,7 @@ tth_label(void *arg, size_t i, const char **session)
 static int
 tth_vm_net(void *arg, uint32_t kind, int reach, int *busy, int *wait)
 {
-	*busy = monitor_backup.port != -1 || monitor_backup.held;
+	*busy = monitor_backup.fd != -1 || monitor_backup.held;
 	*wait = !monitor_trunk.ready || monitor_carrier.state != 1;
 	return (tm_place_net(kind, net_trunk_nat_path(0,
 	    monitor_trunk_can_run(), monitor_uplink > 0 &&
@@ -1033,7 +1041,7 @@ tth_vm_start(void *arg, int dfd, int pfd, int reach, int *bus)
 	session_vm_files_close(&cfg);
 	/* The switch end the trunk's, the VMM's end its own now. */
 	if (pid >= 0 && cfg.net_port > 0) {
-		monitor_backup.port = cfg.net_port;
+		monitor_backup.fd = cfg.net_port;
 		monitor_backup.reach = cfg.reach;
 		cfg.net_port = 0;
 	}
@@ -1060,7 +1068,7 @@ tth_vm_end(void *arg)
 static void
 tth_vm_reaped(void *arg, int child)
 {
-	monitor_place_port_release();
+	monitor_port_release(&monitor_backup, NET_TAG_BACKUP);
 	if (!child)
 		tth_vm_end(arg);
 }
@@ -1078,7 +1086,7 @@ monitor_tt_home(const struct monitor_session *ms)
 	d.slot = (int)(ms - msessions);
 	d.session = ms->name;
 	d.dc = &ms->dc_home;
-	d.reach = ms->reach;
+	d.reach = ms->port.reach;
 	if (tt_home_add(monitor_tt, &d) != 0)
 		warnx("monitor: points: session %s: its home not taken",
 		    ms->name);
@@ -1152,30 +1160,7 @@ monitor_session_release(struct monitor_session *ms)
 		    ms->name);
 		mon_gfx_kill(&ms->gfx);
 	}
-	if (ms->port != -1 && !ms->held) {
-		/*
-		 * If the net VM was told of the port, its DEL goes there and
-		 * the slot is held, the port open, until the DROPPED;
-		 * otherwise the control DEL, if the trunk took the port --
-		 * one that fails ends the trunk, and the next takes only the
-		 * live ports -- and the port is closed.
-		 */
-		switch (net_trunk_release(&monitor_trunk, monitor_slot_tag(ms),
-		    (uint64_t)monitor_now_ms())) {
-		case 1:
-			ms->held = 1;
-			warnx("trunk: tag %u held until the net VM drops it",
-			    (unsigned)monitor_slot_tag(ms));
-			break;
-		case -1:
-			monitor_trunk_kill("failed a control DEL");
-			/* FALLTHROUGH */
-		default:
-			(void)close(ms->port);
-			ms->port = -1;
-			break;
-		}
-	}
+	monitor_port_release(&ms->port, monitor_slot_tag(ms));
 	/*
 	 * A nat session's conntrack entries and its cap's count go with it
 	 * (its /30 is its uid's): a dead session's flows hold no room for
@@ -1230,67 +1215,59 @@ monitor_session_end(struct monitor_session *ms, int clean)
 }
 
 /*
- * A held slot freed: the net VM dropped its tag, or the trunk that held
- * its port is gone.  Its switch end is closed; the slot takes a session
- * again.
+ * A port released at its owner's end, tag its tag on the switch: if the
+ * net VM was told of the port, its DEL goes there and the port is held
+ * until the DROPPED; otherwise the control DEL, if the trunk took the
+ * port -- one that fails ends the trunk, and the next takes only the
+ * live ports -- and the port is closed.
  */
 static void
-monitor_held_free(struct monitor_session *ms)
+monitor_port_release(struct monitor_port *p, uint32_t tag)
 {
-	if (!ms->held)
+	if (p->fd == -1 || p->held)
 		return;
-	if (ms->port != -1)
-		(void)close(ms->port);
-	ms->port = -1;
-	ms->held = 0;
-}
-
-/*
- * The backup VM gone: its port, NET_TAG_BACKUP, released as a session's
- * is (monitor_session_release): held until the net VM drops the tag, or
- * closed now.
- */
-static void
-monitor_place_port_release(void)
-{
-	if (monitor_backup.port == -1 || monitor_backup.held)
-		return;
-	switch (net_trunk_release(&monitor_trunk, NET_TAG_BACKUP,
+	switch (net_trunk_release(&monitor_trunk, tag,
 	    (uint64_t)monitor_now_ms())) {
 	case 1:
-		monitor_backup.held = 1;
+		p->held = 1;
+		warnx("trunk: tag %u held until the net VM drops it",
+		    (unsigned)tag);
 		break;
 	case -1:
 		monitor_trunk_kill("failed a control DEL");
 		/* FALLTHROUGH */
 	default:
-		(void)close(monitor_backup.port);
-		monitor_backup.port = -1;
+		(void)close(p->fd);
+		p->fd = -1;
 		break;
 	}
 }
 
-/* The backup VM's held port freed, as monitor_held_free a slot's. */
+/*
+ * A held port freed: the net VM dropped its tag, or the trunk that held
+ * it is gone.  Its switch end is closed; a session's slot takes a
+ * session again.
+ */
 static void
-monitor_place_port_free(void)
+monitor_port_free(struct monitor_port *p)
 {
-	if (!monitor_backup.held)
+	if (!p->held)
 		return;
-	if (monitor_backup.port != -1)
-		(void)close(monitor_backup.port);
-	monitor_backup.port = -1;
-	monitor_backup.held = 0;
+	if (p->fd != -1)
+		(void)close(p->fd);
+	p->fd = -1;
+	p->held = 0;
 }
 
-/* Every held slot freed: the trunk's reap, the monitor's end. */
+/* Every held port freed: the trunk's reap, the monitor's end. */
 static void
 monitor_held_free_all(void)
 {
 	int	i;
 
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++)
-		monitor_held_free(&msessions[i]);
-	monitor_place_port_free();
+		monitor_port_free(&msessions[i].port);
+	monitor_port_free(&monitor_backup);
 }
 
 static void
@@ -1878,7 +1855,7 @@ handle_net_status(int ctl_fd)
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 		if (!msessions[i].active)
 			continue;
-		if (msessions[i].port >= 0) {
+		if (msessions[i].port.fd >= 0) {
 			out.on_switch++;
 			live++;
 		} else if (msessions[i].nat)
@@ -5332,9 +5309,9 @@ handle_create(int ctl_fd)
 	 * launch worked or not, so the release on every path closes it.
 	 */
 	if (cfg.net_port > 0) {
-		ms->port = cfg.net_port;
+		ms->port.fd = cfg.net_port;
 		ms->tap = cfg.kind == SESSION_KIND_CONTAINER;
-		ms->reach = cfg.reach;
+		ms->port.reach = cfg.reach;
 		cfg.net_port = 0;
 	}
 	/* The child has them, or nobody does. */
@@ -6558,10 +6535,7 @@ monitor_chan_drain(void)
 			break;
 		case NET_TRUNK_REC_FREE:
 		case NET_TRUNK_REC_FREE_KILL:
-			if (r.tag == NET_TAG_BACKUP)
-				monitor_place_port_free();
-			else
-				monitor_held_free(&msessions[r.tag - 1]);
+			monitor_port_free(monitor_port_of(r.tag));
 			warnx("trunk: tag %llu dropped by the net VM; control "
 			    "DEL sent, slot free", (unsigned long long)r.tag);
 			if (act == NET_TRUNK_REC_FREE_KILL)
@@ -6611,7 +6585,7 @@ monitor_tap_ready(struct monitor_session *ms)
 
 	if (ms->tap_moved)
 		return (1);
-	if ((fd = ioctl(ms->port, TUNGETDEVNETNS)) == -1)
+	if ((fd = ioctl(ms->port.fd, TUNGETDEVNETNS)) == -1)
 		return (0);
 	ok = fstat(fd, &dev) == 0;
 	(void)close(fd);
@@ -6668,8 +6642,8 @@ monitor_trunk_tick(void)
 	monitor_uplink_took(0, now);
 	monitor_uplink_tick(now);
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
-		ports[i] = msessions[i].active ? msessions[i].port : -1;
-		reach[i] = msessions[i].reach;
+		ports[i] = msessions[i].active ? msessions[i].port.fd : -1;
+		reach[i] = msessions[i].port.reach;
 		if (ports[i] >= 0 && msessions[i].tap) {
 			taps |= NET_TRUNK_TAG_BIT(i + 1);
 			if ((monitor_trunk.sent & NET_TRUNK_TAG_BIT(i + 1)) ==
@@ -6681,7 +6655,7 @@ monitor_trunk_tick(void)
 	}
 	/* The backup VM's, while its VM runs. */
 	ports[NET_TAG_BACKUP - 1] = monitor_backup.held ? -1 :
-	    monitor_backup.port;
+	    monitor_backup.fd;
 	reach[NET_TAG_BACKUP - 1] = monitor_backup.reach;
 	if (ports[NET_TAG_BACKUP - 1] >= 0)
 		live++;
