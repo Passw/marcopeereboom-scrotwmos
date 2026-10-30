@@ -1224,7 +1224,7 @@ test_uplink(void)
 	    "uplink: held and bound: nothing, no take due");
 	t += NET_TRUNK_STABLE_MS;
 	CHECK(net_trunk_uplink_tick(&u, 0, l, dv, 0, "eth0", t, &w) ==
-	    NET_TRUNK_UPLINK_GONE && !u.held && u.fails == 0 &&
+	    NET_TRUNK_UPLINK_GONE && !u.held && u.rs.fails == 0 &&
 	    net_trunk_uplink_due(&u, t),
 	    "uplink: unbound: gone; held a minute: no failure, a take due");
 	CHECK(!net_trunk_uplink_gone_due(&u, t + NET_TRUNK_GONE_GRACE_MS - 1) &&
@@ -1295,31 +1295,31 @@ test_uplink(void)
 	ok = 1;
 	for (i = 1; i <= 8; i++) {
 		net_trunk_uplink_failed(&u, t);
-		ok &= u.next_ms - t == want;
+		ok &= u.rs.next_ms - t == want;
 		if (want < NET_TRUNK_UPLINK_BACKOFF_MS)
 			want *= 2;
 	}
 	for (i = 0; i < 70; i++)
 		net_trunk_uplink_failed(&u, t);
-	CHECK(ok && u.next_ms - t == NET_TRUNK_UPLINK_BACKOFF_MS,
+	CHECK(ok && u.rs.next_ms - t == NET_TRUNK_UPLINK_BACKOFF_MS,
 	    "uplink: the wait 1, 2, 4 .. 64 s, and 64 s after 70");
-	CHECK(net_trunk_uplink_tick(&u, 0, l, dv, 1, "eth0", u.next_ms - 1,
+	CHECK(net_trunk_uplink_tick(&u, 0, l, dv, 1, "eth0", u.rs.next_ms - 1,
 	    &w) == NET_TRUNK_UPLINK_NONE &&
-	    net_trunk_uplink_tick(&u, 0, l, dv, 1, "eth0", u.next_ms, &w) ==
+	    net_trunk_uplink_tick(&u, 0, l, dv, 1, "eth0", u.rs.next_ms, &w) ==
 	    NET_TRUNK_UPLINK_TAKE, "uplink: nothing before the wait, a take "
 	    "at it");
 	CHECK(net_trunk_uplink_capped(&u) && !net_trunk_uplink_capped(&u),
 	    "uplink: at the longest wait: said once");
-	t = u.next_ms;
+	t = u.rs.next_ms;
 	net_trunk_uplink_taken(&u, t);
 	(void)net_trunk_uplink_tick(&u, 1, l, dv, 1, "eth0", t + 1000, &w);
-	CHECK(u.fails != 0, "uplink: held, bound, not a minute yet: the "
+	CHECK(u.rs.fails != 0, "uplink: held, bound, not a minute yet: the "
 	    "failures kept");
 	(void)net_trunk_uplink_tick(&u, 1, l, dv, 1, "eth0",
 	    t + NET_TRUNK_STABLE_MS, &w);
 	net_trunk_uplink_failed(&u, t + NET_TRUNK_STABLE_MS);
-	CHECK(u.fails == 1 && u.next_ms == t + NET_TRUNK_STABLE_MS + 1000 &&
-	    !u.capped, "uplink: held a minute: the wait starts over");
+	CHECK(u.rs.fails == 1 && u.rs.next_ms == t + NET_TRUNK_STABLE_MS + 1000 &&
+	    !u.rs.cap_said, "uplink: held a minute: the wait starts over");
 
 	/* A flapping NIC: waited out, but never NOTTAKEN -- it was taken. */
 	memset(&u, 0, sizeof(u));
@@ -1328,9 +1328,9 @@ test_uplink(void)
 		net_trunk_uplink_taken(&u, t);
 		(void)net_trunk_uplink_tick(&u, 0, l, dv, 1, "eth0", t + 5000,
 		    &w);
-		t = u.next_ms;
+		t = u.rs.next_ms;
 	}
-	CHECK(u.fails >= 7 &&
+	CHECK(u.rs.fails >= 7 &&
 	    !net_trunk_uplink_capped(&u),
 	    "uplink: gone within a minute each time: waited out, no NOTTAKEN");
 

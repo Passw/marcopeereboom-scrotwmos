@@ -524,8 +524,8 @@ net_trunk_move_why(int verdict)
 static void
 uplink_wait(struct net_trunk_uplink *u, uint64_t now)
 {
-	u->next_ms = now + session_backoff(&u->fails,
-	    NET_TRUNK_UPLINK_RETRY_MS, NET_TRUNK_UPLINK_BACKOFF_MS);
+	session_restart_end(&u->rs, now, NET_TRUNK_UPLINK_RETRY_MS,
+	    NET_TRUNK_UPLINK_BACKOFF_MS);
 }
 
 int
@@ -540,19 +540,21 @@ net_trunk_uplink_tick(struct net_trunk_uplink *u, int bound,
 	if (u->held) {
 		if (bound) {
 			/* Held long enough: the wait starts over. */
-			if (u->fails != 0 &&
-			    now - u->taken_ms >= NET_TRUNK_STABLE_MS) {
-				u->fails = 0;
-				u->at_cap = 0;
-				u->capped = 0;
-			}
+			if (u->rs.fails != 0 &&
+			    now - u->taken_ms >= NET_TRUNK_STABLE_MS)
+				session_restart_lived(&u->rs);
 			return (NET_TRUNK_UPLINK_NONE);
 		}
 		u->held = 0;
 		u->gone_ms = now;
-		/* Gone within a minute of its take: a flap, waited out. */
-		if (now - u->taken_ms < NET_TRUNK_STABLE_MS)
+		/*
+		 * Gone within a minute of its take: a flap, waited out, but
+		 * never NOTTAKEN -- it was taken, so it is not at the cap.
+		 */
+		if (now - u->taken_ms < NET_TRUNK_STABLE_MS) {
 			uplink_wait(u, now);
+			u->rs.at_cap = 0;
+		}
 		return (NET_TRUNK_UPLINK_GONE);
 	}
 	if (!net_trunk_uplink_due(u, now))
@@ -583,7 +585,8 @@ net_trunk_uplink_tick(struct net_trunk_uplink *u, int bound,
 int
 net_trunk_uplink_due(const struct net_trunk_uplink *u, uint64_t now)
 {
-	return (!u->held && !net_trunk_pin_none(&u->pin) && now >= u->next_ms);
+	return (!u->held && !net_trunk_pin_none(&u->pin) &&
+	    session_restart_due_ms(&u->rs, now) == 0);
 }
 
 void
@@ -598,16 +601,12 @@ void
 net_trunk_uplink_failed(struct net_trunk_uplink *u, uint64_t now)
 {
 	uplink_wait(u, now);
-	u->at_cap = u->next_ms - now >= NET_TRUNK_UPLINK_BACKOFF_MS;
 }
 
 int
 net_trunk_uplink_capped(struct net_trunk_uplink *u)
 {
-	if (!u->at_cap || u->capped)
-		return (0);
-	u->capped = 1;
-	return (1);
+	return (session_restart_capped(&u->rs));
 }
 
 int

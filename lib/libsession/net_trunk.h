@@ -295,12 +295,13 @@ const char *net_trunk_move_why(int verdict);
 /*
  * The monitor's book for the uplink, on its tick, pure.  held: a socket
  * is bound to it.  A take that fails, or a link that goes within
- * NET_TRUNK_STABLE_MS of its take, waits the next: 1 s doubling to 64 s;
- * the wait resets once a take has been held NET_TRUNK_STABLE_MS.  Only a
- * take that failed counts toward the cap's NOTTAKEN.  refused: the pin
- * of the link last refused under the name, said once.  gone_ms: when it
- * went, for GONE said only if no take follows within
- * NET_TRUNK_GONE_GRACE_MS (a dock that re-enumerates at resume).
+ * NET_TRUNK_STABLE_MS of its take, waits the next (rs, session_restart:
+ * 1 s doubling to 64 s); the wait resets once a take has been held
+ * NET_TRUNK_STABLE_MS.  Only a take that failed is at the cap, for its
+ * NOTTAKEN.  refused: the pin of the link last refused under the name,
+ * said once.  gone_ms: when it went, for GONE said only if no take
+ * follows within NET_TRUNK_GONE_GRACE_MS (a dock that re-enumerates at
+ * resume).
  */
 struct net_trunk_uplink {
 	struct net_trunk_pin	pin;
@@ -308,12 +309,9 @@ struct net_trunk_uplink {
 	struct net_trunk_pin	refused;
 	int			refusing;	/* refused holds one */
 	int			refused_index;	/* its link, when no pin */
-	unsigned int		fails;
-	uint64_t		next_ms;
+	struct session_restart	rs;
 	uint64_t		taken_ms;
 	uint64_t		gone_ms;	/* 0: not gone, or said */
-	int			at_cap;		/* a failed take: the longest */
-	int			capped;		/* NOTTAKEN said at the cap */
 };
 #define NET_TRUNK_UPLINK_NONE	0
 #define NET_TRUNK_UPLINK_GONE	1	/* held, unbound: drop it */
