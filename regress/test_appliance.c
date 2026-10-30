@@ -2436,11 +2436,13 @@ stall_dumpable(const char *log, char *uv[])
 		err(1, "spawn");
 	/*
 	 * A file of it (the directory keeps its uid), while it lives: a
-	 * process gone (a zombie has no mm) shows root's too.
+	 * process gone (a zombie has no mm) shows root's too.  Not ours is
+	 * root's: in a user namespace that leaves root unmapped it shows
+	 * as the overflow uid, not 0.
 	 */
 	(void)snprintf(pp, sizeof(pp), "/proc/%ld/stat", (long)pid);
 	for (k = 0; k < 100 && !root && !gone; k++) {
-		root = stat(pp, &sb) == 0 && sb.st_uid == 0;
+		root = stat(pp, &sb) == 0 && sb.st_uid != geteuid();
 		if ((gone = waitpid(pid, &st, WNOHANG) == pid))
 			root = 0;
 		else if (!root)

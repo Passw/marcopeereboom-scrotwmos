@@ -809,6 +809,11 @@ test_allowed(void)
 	char			other[64], why[256];
 	int			fd;
 
+	/* Root not mapped (a user namespace): / is no one's, no config. */
+	if (stat("/", &st) == 0 && st.st_uid != 0) {
+		SKIP("allowed: root not mapped: / trusts no one");
+		return;
+	}
 	if (mkdtemp(dir) == NULL)
 		err(1, "mkdtemp");
 	(void)snprintf(conf, sizeof(conf), "%s/c", dir);

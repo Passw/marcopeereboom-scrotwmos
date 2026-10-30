@@ -1262,10 +1262,14 @@ test_launcher_tree(void)
 {
 	char	dir[] = "/tmp/swmtree-XXXXXX";
 	char	exe[PATH_MAX], marker[PATH_MAX], deep[PATH_MAX], target[PATH_MAX];
+	struct stat	rs;
 	char	root[SESSION_PATH_MAX], errbuf[256];
 	uid_t	owner;
 
 	tests_run++;
+	/* Root not mapped (a user namespace): / is no one's, no tree. */
+	if (stat("/", &rs) == 0 && rs.st_uid != 0)
+		SKIP("tree: root not mapped: / trusts no one");
 	if (mkdtemp(dir) == NULL)
 		FAIL("tree: mkdtemp");
 	/* dir/scripts/kernel-verify.sh (good), dir/sub/bin/exe (the binary). */
@@ -1365,9 +1369,12 @@ test_tree_file_ok(void)
 	char	gw[PATH_MAX], gwin[PATH_MAX], gwf[PATH_MAX];
 	char	st[PATH_MAX], stf[PATH_MAX], gl[PATH_MAX], glf[PATH_MAX];
 	char	bad[PATH_MAX];
+	struct stat	rs;
 	uid_t	me = getuid();
 
 	tests_run++;
+	if (stat("/", &rs) == 0 && rs.st_uid != 0)
+		SKIP("tfok: root not mapped: / trusts no one");
 	if (mkdtemp(dir) == NULL || chmod(dir, 0755) != 0)
 		FAIL("tfok: mkdtemp");	/* others search it: S_IXOTH rows */
 	snprintf(f, sizeof(f), "%s/f", dir);
@@ -1536,6 +1543,8 @@ test_launcher_tree_self(void)
 			SKIP(msg);
 		}
 	}
+	if (stat("/", &ds) == 0 && ds.st_uid != 0)
+		SKIP("self: root not mapped: / trusts no one");
 	ASSERT(session_launcher_tree(root, sizeof(root), &owner, errbuf,
 	    sizeof(errbuf)) == 0, "self: the launcher's tree resolves");
 	snprintf(marker, sizeof(marker), "%s/scripts/kernel-verify.sh", root);

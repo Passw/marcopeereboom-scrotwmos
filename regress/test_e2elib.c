@@ -510,17 +510,27 @@ test_proc(void)
 	(void)close(sv[0]);
 	(void)close(sv[1]);
 
-	/* A table it may not read fails the walk: never a smaller set. */
-	if ((pid = fork()) == 0) {
-		pid_t	h[64];
+	/*
+	 * A table it may not read fails the walk: never a smaller set.  In a
+	 * PID namespace of its own PID 1 is the test's, every table read.
+	 */
+	if (geteuid() != 0 && stat("/proc/1", &st) == 0 &&
+	    st.st_uid == geteuid())
+		tally_skip_note(1, "proc: PID 1 is ours: no table refused");
+	else {
+		if ((pid = fork()) == 0) {
+			pid_t	h[64];
 
-		if (geteuid() == 0 && e2e_drop(NOBODY, NOBODY, 0) != 0)
-			_exit(2);
-		_exit(e2e_holders(1, h, 64) == -1 && errno == EACCES ? 0 : 1);
+			if (geteuid() == 0 &&
+			    e2e_drop(NOBODY, NOBODY, 0) != 0)
+				_exit(2);
+			_exit(e2e_holders(1, h, 64) == -1 &&
+			    errno == EACCES ? 0 : 1);
+		}
+		(void)waitpid(pid, &st2i, 0);
+		tally_check(WIFEXITED(st2i) && WEXITSTATUS(st2i) == 0,
+		    "proc: holders over a table refused is -1, EACCES");
 	}
-	(void)waitpid(pid, &st2i, 0);
-	tally_check(WIFEXITED(st2i) && WEXITSTATUS(st2i) == 0,
-	    "proc: holders over a table refused is -1, EACCES");
 
 	n = e2e_uid_procs(geteuid(), many, 4096);
 	ok = 0;
