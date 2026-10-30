@@ -196,16 +196,9 @@ points_list(int dir_fd, time_t to, struct points_found *found, size_t max)
 	DIR		*d;
 	time_t		 t;
 	size_t		 n = 0, k;
-	int		 dfd;
 
-	if (max == 0 || (dfd = fcntl(dir_fd, F_DUPFD_CLOEXEC, 3)) < 0)
+	if (max == 0 || (d = points_dir(dir_fd)) == NULL)
 		return (-1);
-	if ((d = fdopendir(dfd)) == NULL) {
-		(void)close(dfd);
-		return (-1);
-	}
-	/* The dup shares the offset: an earlier scan left it at the end. */
-	rewinddir(d);
 	while ((de = readdir(d)) != NULL) {
 		if (points_hour_parse(de->d_name, &t) != 0 || t > to ||
 		    (n == max && t <= found[n - 1].hour) ||
@@ -268,28 +261,39 @@ points_top(time_t now)
 	return ((time_t)((long long)now + POINTS_AHEAD + POINTS_HOURLY));
 }
 
+DIR *
+points_dir(int dfd)
+{
+	DIR	*d;
+	int	 fd;
+
+	if ((fd = openat(dfd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
+		return (NULL);
+	if ((d = fdopendir(fd)) == NULL)
+		(void)close(fd);
+	return (d);
+}
+
+int
+points_is_part(const char *name)
+{
+	size_t	len = strlen(name);
+
+	return (len > 5 && strcmp(name + len - 5, ".part") == 0);
+}
+
 int
 points_oldest(int store_fd, struct timespec *ts)
 {
 	struct dirent	*de;
 	struct stat	 st;
 	DIR		*d;
-	size_t		 len;
-	int		 dfd;
 
-	if (fstat(store_fd, &st) != 0 ||
-	    (dfd = fcntl(store_fd, F_DUPFD_CLOEXEC, 3)) < 0)
+	if (fstat(store_fd, &st) != 0 || (d = points_dir(store_fd)) == NULL)
 		return (-1);
-	if ((d = fdopendir(dfd)) == NULL) {
-		(void)close(dfd);
-		return (-1);
-	}
-	/* The dup shares the offset: an earlier scan left it at the end. */
-	rewinddir(d);
 	*ts = st.st_mtim;
 	while ((de = readdir(d)) != NULL) {
-		len = strlen(de->d_name);
-		if ((len > 5 && strcmp(de->d_name + len - 5, ".part") == 0) ||
+		if (points_is_part(de->d_name) ||
 		    fstatat(store_fd, de->d_name, &st,
 		    AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st.st_mode))
 			continue;

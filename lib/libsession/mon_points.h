@@ -25,6 +25,7 @@
  */
 
 #include <stddef.h>
+#include <dirent.h>
 #include <stdint.h>
 #include <time.h>
 #include "lib/libkeys/keys.h"	/* KEYS_TT_DIR_LEN */
@@ -140,6 +141,15 @@ int	points_oldest(int store_fd, struct timespec *ts);
  * no such point).
  */
 int	points_clone(int sfd, const char *point);
+
+/*
+ * The directory dfd as a stream of its own, from its start, for one
+ * listing; closedir ends it, and dfd stays the caller's at its offset.
+ * NULL with errno.
+ */
+DIR	*points_dir(int dfd);
+/* Whether name is a point still being written, its .part.  1 or 0. */
+int	points_is_part(const char *name);
 
 /*
  * The bytes of fd's extents no other file shares (FIEMAP_EXTENT_SHARED

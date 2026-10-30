@@ -388,19 +388,13 @@ tm_parts_sweep(int store_fd)
 	struct dirent	*de;
 	struct stat	 st;
 	DIR		*d;
-	size_t		 len;
-	int		 dfd, n = 0;
+	int		 n = 0;
 
-	if ((dfd = fcntl(store_fd, F_DUPFD_CLOEXEC, 3)) < 0)
+	if ((d = points_dir(store_fd)) == NULL)
 		return (0);
-	if ((d = fdopendir(dfd)) == NULL) {
-		(void)close(dfd);
-		return (0);
-	}
 	while ((de = readdir(d)) != NULL) {
-		len = strlen(de->d_name);
-		if (!((len > 5 && strcmp(de->d_name + len - 5, ".part") ==
-		    0) || anchor_new(de->d_name, len)))
+		if (!points_is_part(de->d_name) &&
+		    !anchor_new(de->d_name, strlen(de->d_name)))
 			continue;
 		if (fstatat(store_fd, de->d_name, &st,
 		    AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(st.st_mode) &&

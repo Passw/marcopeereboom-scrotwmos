@@ -473,42 +473,22 @@ store_stamp_dir(int fd, const struct timespec ts[2], int depth)
 int
 session_store_stamp(int dirfd)
 {
-	struct stat	 sb, st;
+	struct stat	 st;
 	struct timespec	 ts[2];
 	struct dirent	*de;
 	DIR		*d;
 	int		 fd, rv = 0;
 
-	if (fstat(dirfd, &sb) != 0)
-		return (-1);
-	ts[0] = ts[1] = sb.st_mtim;
-	/* fdopendir takes its fd: a copy, so dirfd stays the caller's. */
-	if ((fd = fcntl(dirfd, F_DUPFD_CLOEXEC, 3)) < 0)
-		return (-1);
-	if ((d = fdopendir(fd)) == NULL) {
-		(void)close(fd);
-		return (-1);
-	}
 	/*
-	 * The one time is the oldest of the store's and its files' (as
-	 * points_oldest reads it at boot), never the store's own alone: a
-	 * write just now (a rescue's rename in) moved that to now, and the
-	 * points before it would leave every lister.  A .part is passed by.
+	 * The one time is the oldest of the store's and its files' (as at
+	 * boot), never the store's own alone: a write just now (a rescue's
+	 * rename in) moved that to now, and the points before it would leave
+	 * every lister.
 	 */
-	rewinddir(d);
-	while ((de = readdir(d)) != NULL) {
-		size_t	len = strlen(de->d_name);
-
-		if ((len > 5 && strcmp(de->d_name + len - 5, ".part") == 0) ||
-		    fstatat(dirfd, de->d_name, &st, AT_SYMLINK_NOFOLLOW) !=
-		    0 || !S_ISREG(st.st_mode))
-			continue;
-		if (st.st_mtim.tv_sec < ts[0].tv_sec ||
-		    (st.st_mtim.tv_sec == ts[0].tv_sec &&
-		    st.st_mtim.tv_nsec < ts[0].tv_nsec))
-			ts[0] = ts[1] = st.st_mtim;
-	}
-	rewinddir(d);
+	if (points_oldest(dirfd, &ts[0]) != 0 ||
+	    (d = points_dir(dirfd)) == NULL)
+		return (-1);
+	ts[1] = ts[0];
 	while ((de = readdir(d)) != NULL) {
 		if (strcmp(de->d_name, ".") == 0 ||
 		    strcmp(de->d_name, "..") == 0)
