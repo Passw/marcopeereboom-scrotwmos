@@ -675,8 +675,7 @@ helper_validate(const struct session_config *cfg, char *errbuf, size_t errlen)
 			    "rootfs must not be host root");
 			return (-1);
 		}
-		warnx("privsep: allowing rootfs=/ "
-		    "(--rootfsislash-is-ok-with-me)");
+		warnx("privsep: allowing rootfs=/");
 	}
 	/*
 	 * Fail closed: the monitor must hold the world master to derive
