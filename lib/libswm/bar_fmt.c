@@ -36,8 +36,6 @@
 
 #include <strings.h>	/* strlcat, strlcpy */
 
-/* these are config/runtime globals; will become ctx->cfg.* */
-
 /* --- Version toggle ------------------------------------------------------ */
 
 /*

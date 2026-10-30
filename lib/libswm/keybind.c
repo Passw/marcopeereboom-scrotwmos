@@ -38,8 +38,6 @@
 
 struct swm_binding_tree	bindings = RB_INITIALIZER(&bindings);
 
-/* will become ctx->cfg.mod_key */
-
 /*
  * Action name table.  The function pointers live in the backend;
  * libswm only stores names, flags, and default arguments for config

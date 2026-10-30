@@ -72,12 +72,6 @@ conf_atoi(const char *s, int dflt)
 	return ((int)val);
 }
 
-/*
- * Config globals that will become ctx->cfg.* once the context is threaded
- * through.  For now they are extern to match spectrwm.
- */
-
-
 /* Backend-provided layout functions. */
 extern void			plain_stacker(struct swm_workspace *);
 extern void			fancy_stacker(struct swm_workspace *);

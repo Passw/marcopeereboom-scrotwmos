@@ -64,11 +64,7 @@
 	    (var) = (tvar))
 #endif
 
-/* ---- Config globals (not yet migrated to swm_config) ------------------- */
-
 extern const char	*buildstr;
-
-
 
 
 

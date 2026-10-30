@@ -56,11 +56,6 @@
 #include <errno.h>
 #include <limits.h>
 
-/* --- Config externs (migrate to swm_config access once the config
- * context is threaded through; see the transitional-extern pattern note
- * in x11_stacking.c's update_region_mapping()) ----------------------------- */
-
-
 /* --- Forward declarations: functions not yet in x11.h -------------------- */
 
 /* get_top_level_window() and find_screen_by_root() are only used within

@@ -31,8 +31,6 @@
 
 #include "lib/libswm/swm_internal.h"
 
-/* Globals — will be replaced by ctx->cfg.* once context is threaded. */
-/* temporary until full context threading */
 uint32_t	swm_debug = 0;
 time_t		time_started;
 
@@ -418,11 +416,6 @@ fancy_stacker(struct swm_workspace *ws)
 void
 plain_stacker(struct swm_workspace *ws)
 {
-	/*
-	 * stack_mark_* are config globals; will become ctx->cfg.*
-	 * For now use extern declarations.
-	 */
-
 	if (ws->cur_layout->l_stack == vertical_stack)
 		strlcpy(ws->stacker, ws->l_state.vertical_center ?
 		    (ws->l_state.vertical_flip ?
@@ -462,7 +455,6 @@ update_floater(struct swm_win *win)
 	struct swm_region	*r, *rf;
 	bool			bordered, fs;
 
-	/* globals — will become ctx->cfg.* */
 
 	if (win == NULL)
 		return;

@@ -372,13 +372,7 @@ extern char			**start_argv;
 extern char			*conf_file;
 extern bool			conf_file_user;
 
-/* Config globals — kept as globals in the backend (matching spectrwm)
- * rather than routed through ctx->cfg on every access.  Defined in main.c,
- * set by libswm's conf_load(). */
 extern bool			bar_extra;
-
-
-
 
 
 extern bool			debug_enabled;

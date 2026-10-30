@@ -173,120 +173,6 @@ asopcheck(uint8_t asop, uint8_t allowed, char **emsg)
 /* WINID: opaque handle for debug output. */
 #define WINID(w)	((w) ? (unsigned long)(w)->handle : 0UL)
 
-/* --- Configuration ------------------------------------------------------- */
-
-/*
- * All global config values that the tiling/workspace/focus code reads.
- * Replaces the ~60 globals scattered through spectrwm.c.
- */
-struct swm_config {
-	int		border_width;
-	int		region_padding;
-	int		tile_gap;
-
-	bool		disable_border;
-	bool		disable_border_always;
-	bool		disable_padding;
-	bool		disable_padding_always;
-
-	bool		bar_enabled;
-	int		bar_height;
-	bool		bar_at_bottom;
-	int		bar_border_width;
-	int		bar_padding_horizontal;
-	int		bar_padding_vertical;
-	int		bar_justify;
-	int		bar_workspace_limit;
-	bool		bar_action_expand;
-	char		*bar_format;
-	char		*bar_fonts;
-	char		*bar_fontname_pua;
-
-	bool		stack_enabled;
-	bool		clock_enabled;
-	bool		iconic_enabled;
-	bool		urgent_enabled;
-	bool		urgent_collapse;
-	char		*clock_format;
-
-	bool		window_class_enabled;
-	bool		window_instance_enabled;
-	bool		window_name_enabled;
-
-	bool		center_adaptive;
-	bool		center_autobalance;
-	bool		center_noautostack;
-	bool		center_nowrap;
-
-	double		dialog_ratio;
-	bool		click_to_raise;
-	uint32_t	workspace_indicator;
-	int		workspace_limit;
-	bool		workspace_autorotate;
-	bool		workspace_clamp;
-
-	unsigned int	focus_mode;
-	int		focus_close;
-	bool		focus_close_wrap;
-	int		focus_default;
-	int		spawn_position;
-	int		uniconify_order;
-
-	bool		warp_focus;
-	bool		warp_pointer;
-
-	int		fullscreen_unfocus;
-	bool		fullscreen_hide_other;
-	int		maximized_unfocus;
-	bool		maximize_hide_bar;
-	bool		maximize_hide_other;
-	bool		max_layout_maximize;
-
-	int		boundary_width;
-	int		snap_range;
-	int		term_width;
-	int		move_step;
-	int		resize_step;
-
-	bool		cycle_empty;
-	bool		cycle_visible;
-	bool		verbose_layout;
-
-	uint16_t	mod_key;
-
-	/* Workspace mark strings. */
-	char		*workspace_mark_current;
-	char		*workspace_mark_current_suffix;
-	char		*workspace_mark_urgent;
-	char		*workspace_mark_urgent_suffix;
-	char		*workspace_mark_active;
-	char		*workspace_mark_active_suffix;
-
-	/* Focus mark strings. */
-	char		*focus_mark_none;
-	char		*focus_mark_normal;
-	char		*focus_mark_floating;
-	char		*focus_mark_free;
-	char		*focus_mark_maximized;
-
-	/* Workspace mark strings. */
-	char		*workspace_mark_empty;
-	char		*workspace_mark_empty_suffix;
-
-	/* Stack mark strings. */
-	char		*stack_mark_vertical;
-	char		*stack_mark_vertical_flip;
-	char		*stack_mark_vertical_center;
-	char		*stack_mark_vertical_center_flip;
-	char		*stack_mark_horizontal;
-	char		*stack_mark_horizontal_flip;
-	char		*stack_mark_horizontal_center;
-	char		*stack_mark_horizontal_center_flip;
-	char		*stack_mark_max;
-	char		*stack_mark_floating;
-	size_t		stack_mark_maxlen;
-};
-
 /* --- Color indices ------------------------------------------------------- */
 
 enum {
@@ -720,7 +606,6 @@ struct swm_screen {
 /* --- Context ------------------------------------------------------------- */
 
 struct swm_ctx {
-	struct swm_config	cfg;
 	struct swm_backend_ops	*ops;
 	void			*backend_ctx;
 	/*
@@ -730,9 +615,6 @@ struct swm_ctx {
 	 */
 	struct swm_screen	**screens;
 	int			num_screens;
-	struct swm_layout	layouts[SWM_STACK_COUNT];
-	struct swm_layout	*layout_order[SWM_STACK_COUNT];
-	int			layout_order_count;
 };
 
 /* --- Bar sections ---------------------------------------------------------
@@ -937,39 +819,6 @@ enum bar_focus {
 enum bar_focus	 bar_focus_state(struct swm_region *);
 
 /* Inline predicates */
-static inline bool
-rg_root(struct swm_region *r)
-{
-	return (r && r->s->r == r);
-}
-
-static inline bool
-ws_root(struct swm_workspace *ws)
-{
-	return (ws && ws->s->r->ws == ws);
-}
-
-static inline bool
-follow_mode(unsigned int type)
-{
-	/* focus_mode is a config global; will become ctx->cfg.* */
-	extern unsigned int	focus_mode;
-	return (focus_mode & type);
-}
-
-static inline bool
-win_noinput(struct swm_win *win)
-{
-	return (!win->accepts_focus && !win->take_focus);
-}
-
-static inline bool
-win_urgent(struct swm_win *win)
-{
-	return (!(win->quirks & SWM_Q_IGNOREURGENT) &&
-	    (win->urgent || DEMANDS_ATTENTION(win)));
-}
-
 /* Globals */
 extern struct swm_action		actions[];
 extern struct swm_binding_tree		bindings;
@@ -1082,6 +931,38 @@ extern struct swm_layout	*layout_order[SWM_STACK_COUNT];
 extern int			 layout_order_count;
 extern struct swm_layout	layouts[SWM_STACK_COUNT];
 extern struct swm_ctx		*ctx;
+
+static inline bool
+rg_root(struct swm_region *r)
+{
+	return (r && r->s->r == r);
+}
+
+static inline bool
+ws_root(struct swm_workspace *ws)
+{
+	return (ws && ws->s->r->ws == ws);
+}
+
+static inline bool
+follow_mode(unsigned int type)
+{
+	return (focus_mode & type);
+}
+
+static inline bool
+win_noinput(struct swm_win *win)
+{
+	return (!win->accepts_focus && !win->take_focus);
+}
+
+static inline bool
+win_urgent(struct swm_win *win)
+{
+	return (!(win->quirks & SWM_Q_IGNOREURGENT) &&
+	    (win->urgent || DEMANDS_ATTENTION(win)));
+}
+
 
 int		conf_load(const char *);
 int		conf_load_fp(FILE *, const char *);

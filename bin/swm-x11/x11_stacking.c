@@ -25,80 +25,8 @@
  */
 
 /*
- * Window stacking order management for the X11 backend.
- *
- * Extracted from spectrwm.c (function -- original line):
- *
- * - st_window_id()             2023   window/frame id for a stackable
- * - print_stackable()          3091   debug: dump one stackable
- * - print_stacking()           3124   debug: dump full stack
- * - new_stackable()             --    synthesized: spectrwm.c open-coded
- *                                     `calloc(sizeof(struct swm_stackable))`
- *                                     at 3 call sites (bar_setup(),
- *                                     manage_window(), new_region()); x11.h
- *                                     wants a single constructor instead
- * - free_stackable()            5565
- * - clear_stack()               5920
- * - refresh_stack()             5928
- * - update_stackable()          6015   xcb_configure_window() one stackable
- * - map_window()                6033   xcb_map_window() + WM_STATE
- * - unmap_window()               6062   xcb_unmap_window() + WM_STATE
- * - update_stacking()           9080
- * - update_region_mapping()     9094   map/unmap one region's windows
- * - update_mapping()            9123
- *
- * Not extracted here:
- *
- * - win_layer() (spectrwm.c:5984, the pure half of update_win_layer())
- *   lives in libswm/win.c so both backends share one layer policy:
- *   transients take their main window's layer.
- * - update_win_layer() / update_win_layer_related() (spectrwm.c:5984,
- *   5971) are reserved for x11_manage.c by that file's own header
- *   comment and by x11.h; update_win_layer() calls libswm's
- *   win_layer() and assigns win->st->layer.
- * - raise_window() does not exist anywhere in spectrwm.c under that
- *   name.  The nearest concepts are win_raised() (predicate, already
- *   ported to libswm/win.c) and the ws->focus_raise assignment done by
- *   raise_focus()/raise_toggle(), which x11.h reserves for x11_action.c.
- * - adjust_font() and fake_keypress() are not stacking functions: they
- *   implement the xterm "shrink font as the window shrinks" quirk via
- *   synthetic KeyPress/KeyRelease events, unrelated to stack order or
- *   mapping.  Neither is extracted here.
- *
- * Known gaps (pre-existing in x11.h / swm_internal.h, not introduced by
- * this extraction; the ones with a mechanical workaround are flagged
- * inline below):
- *
- * 1. struct swm_region carries no `st` (stacking back-pointer) or `id`
- *    (region input window) field -- spectrwm.c's swm_region had both.
- *    refresh_stack()'s SWM_LAYER_REGION case and the STACKABLE_REGION
- *    arms of st_window_id()/print_stackable() need them.  Closing this
- *    needs either fields added directly to swm_region or a small
- *    x11-specific region extension, mirroring how x11_win/x11_screen
- *    extend swm_win/swm_screen.
- * 2. REGION_BAR() in x11.h recovers a struct x11_bar * from a
- *    struct swm_region * via container_of-style pointer arithmetic
- *    against x11_bar's `r` member -- but that member is declared
- *    `struct swm_region *r` (a pointer), not an embedded struct, so the
- *    offset math cannot actually recover the enclosing x11_bar.  Used
- *    as-is below (bar lookups in refresh_stack() and
- *    update_region_mapping()) since redesigning it is outside this
- *    file's scope.
- * 3. (Resolved) set_win_state() and win_reparented() now live in
- *    x11_manage.c (non-static) with prototypes in x11.h; this file
- *    calls them directly.
- * 4. (Resolved) update_debug(), called at the end of spectrwm.c's
- *    update_stacking() to refresh the debug overlay, now has an x11.h
- *    prototype and lives in x11_action.c; update_stacking() below calls
- *    it directly.
- * 5. maximize_hide_bar, maximize_hide_other and fullscreen_hide_other
- *    are config globals not yet threaded through ctx->cfg.  Referenced
- *    below via function-local `extern` declarations, matching the
- *    transitional pattern already established in libswm/win.c
- *    (win_below(), win_border()) and libswm/layout.c.
- *
- * These functions own the swm_stack_list (the `stack` SLIST in
- * x11_screen) and talk to the server via xcb_configure_window(),
+ * The X11 backend's stacking: the swm_stack_list (x11_screen's `stack`
+ * SLIST) and the server's view of it, through xcb_configure_window(),
  * xcb_map_window() and xcb_unmap_window().
  */
 
@@ -443,14 +371,6 @@ update_region_mapping(struct swm_region *r)
 {
 	struct swm_win		*w, *wf;
 	bool			mof;
-
-	/*
-	 * maximize_hide_bar, maximize_hide_other and fullscreen_hide_other
-	 * are config globals; will become ctx->cfg.* once the config
-	 * context is threaded through.  For now, reference extern globals
-	 * to compile, matching libswm/win.c's win_below() and
-	 * libswm/layout.c.  See known gap #5 in this file's header comment.
-	 */
 
 	if (r == NULL || r->ws == NULL)
 		return;

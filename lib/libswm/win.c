@@ -230,28 +230,9 @@ ws_floating(struct swm_workspace *ws)
 	return (ws && ws->cur_layout->flags & SWM_L_NOTILE);
 }
 
-/* --- Predicates that need the config context ----------------------------- */
-
-/*
- * win_border() needs ctx->cfg.border_width.
- * win_below() needs ctx->cfg.fullscreen_unfocus, ctx->cfg.maximized_unfocus.
- * ws_maxstack() needs ctx->layouts[].
- *
- * For now these reference globals that will be replaced with ctx-> once
- * the context is threaded through.  Marked with for the migration.
- */
-
-/* these need ctx threaded through */
-
 bool
 win_below(struct swm_win *win)
 {
-	/*
-	 * fullscreen_unfocus and maximized_unfocus are config globals.
-	 * They will become ctx->cfg.* once the config context is passed.
-	 * For now, this function references extern globals to compile.
-	 */
-
 	return (BELOW(win) || (((win_free(win) && !win_focused(win)) ||
 	    !win_related(get_ws_focus(win->ws), win) || (ws_focused(win->ws) &&
 	    win_free(win->s->focus))) && ((FULLSCREEN(win) &&
@@ -262,16 +243,12 @@ win_below(struct swm_win *win)
 int
 win_border(struct swm_win *win)
 {
-	/* border_width is a config global; will become ctx->cfg.* */
-
 	return (win->bordered ? border_width : 0);
 }
 
 bool
 ws_maxstack(struct swm_workspace *ws)
 {
-	/* layouts[] is a context member; will become ctx->layouts[] */
-
 	return (ws->cur_layout == &layouts[SWM_MAX_STACK]);
 }
 

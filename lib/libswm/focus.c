@@ -138,8 +138,6 @@ get_focus_other(struct swm_win *win)
 	struct swm_win_list	*wl = NULL;
 	struct swm_workspace	*ws = NULL;
 
-	/* these are config globals; will become ctx->cfg.* */
-
 	if (!(win && win->ws))
 		goto done;
 
