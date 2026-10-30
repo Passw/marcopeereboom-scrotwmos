@@ -507,7 +507,6 @@ enable_wm(void)
 static void	setup_globals(void);
 /* ewmh_setup() is in x11_ewmh.c (non-static, declared in x11.h) */
 static void	setup_spawn(void);
-static void	setup_marks(void);
 static void	setup_fonts(void);
 static void	validate_spawns(void);
 static void	setup_focus(void);
@@ -688,7 +687,6 @@ main(int argc, char *argv[])
 	}
 	autorun_run(autorun_spawn);
 
-	setup_marks();
 	setup_fonts();
 	validate_spawns();
 
@@ -1938,48 +1936,6 @@ setup_spawn(void)
 	    NULL);
 	setconfspawn(SWM_ASOP_BASIC, "initscr", "initscreen.sh", 0, NULL);
 	setconfspawnflags(SWM_ASOP_BASIC, "initscr", "optional", 0, NULL);
-}
-
-/*
- * setup_marks: Allocate default mark strings if not already set by config.
- *
- * In the original spectrwm, these were set in load_defaults().
- * In libswm, the globals start as NULL; if the config file doesn't
- * override them, we set the defaults here.
- */
-static void
-setup_marks(void)
-{
-#define SETMARK(var, val) do {					\
-	if ((var) == NULL && ((var) = strdup(val)) == NULL)	\
-		err(1, "setup_marks: strdup");			\
-} while (0)
-
-	SETMARK(clock_format, "%a %b %d %R %Z %Y");
-
-	SETMARK(focus_mark_none, "");
-	SETMARK(focus_mark_normal, "");
-	SETMARK(focus_mark_floating, "(f)");
-	SETMARK(focus_mark_free, "(*)");
-	SETMARK(focus_mark_maximized, "(m)");
-
-	SETMARK(stack_mark_floating, "[~]");
-	SETMARK(stack_mark_max, "[ ]");
-	SETMARK(stack_mark_vertical, "[|]");
-	SETMARK(stack_mark_vertical_flip, "[>]");
-	SETMARK(stack_mark_vertical_center, "(|)");
-	SETMARK(stack_mark_vertical_center_flip, "(>)");
-	SETMARK(stack_mark_horizontal, "[-]");
-	SETMARK(stack_mark_horizontal_flip, "[v]");
-	SETMARK(stack_mark_horizontal_center, "(-)");
-	SETMARK(stack_mark_horizontal_center_flip, "(v)");
-
-	SETMARK(workspace_mark_current, "*");
-	SETMARK(workspace_mark_urgent, "!");
-	SETMARK(workspace_mark_active, "^");
-	SETMARK(workspace_mark_empty, "-");
-
-#undef SETMARK
 }
 
 static bool
@@ -3239,7 +3195,6 @@ reload(struct swm_screen *s, union swm_arg *a, int n)
 		warnx("reload: the configuration did not parse; the lines "
 		    "before the one named above were applied");
 
-	setup_marks();
 	setup_fonts();
 	validate_spawns();
 

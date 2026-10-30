@@ -2803,46 +2803,6 @@ main(int argc, char **argv)
 		window_name_enabled = false;
 		workspace_limit = 10;
 
-		/* Clock format — copied from spectrwm load_defaults(). */
-		free(clock_format);
-		if ((clock_format = strdup("%a %b %d %R %Z %Y")) == NULL)
-			err(1, "clock_format: strdup");
-
-	}
-
-	/* Set default mark strings (matches spectrwm load_defaults). */
-	{
-
-#define SETMARK(var, val) do {					\
-	if ((var) == NULL && ((var) = strdup(val)) == NULL)	\
-		err(1, "setup_marks: strdup");			\
-} while (0)
-
-		SETMARK(stack_mark_floating, "[~]");
-		SETMARK(stack_mark_max, "[ ]");
-		SETMARK(stack_mark_vertical, "[|]");
-		SETMARK(stack_mark_vertical_flip, "[>]");
-		SETMARK(stack_mark_vertical_center, "(|)");
-		SETMARK(stack_mark_vertical_center_flip, "(>)");
-		SETMARK(stack_mark_horizontal, "[-]");
-		SETMARK(stack_mark_horizontal_flip, "[v]");
-		SETMARK(stack_mark_horizontal_center, "(-)");
-		SETMARK(stack_mark_horizontal_center_flip, "(v)");
-		SETMARK(focus_mark_none, "");
-		SETMARK(focus_mark_normal, "");
-		SETMARK(focus_mark_floating, "(f)");
-		SETMARK(focus_mark_free, "(*)");
-		SETMARK(focus_mark_maximized, "(m)");
-		SETMARK(workspace_mark_current, "*");
-		SETMARK(workspace_mark_current_suffix, "");
-		SETMARK(workspace_mark_urgent, "!");
-		SETMARK(workspace_mark_urgent_suffix, "");
-		SETMARK(workspace_mark_active, "^");
-		SETMARK(workspace_mark_active_suffix, "");
-		SETMARK(workspace_mark_empty, "-");
-		SETMARK(workspace_mark_empty_suffix, "");
-
-#undef SETMARK
 	}
 
 	/*
