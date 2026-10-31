@@ -194,12 +194,16 @@ privsep_call(uint32_t op, const void *body, size_t blen, void *reply,
 	}
 	if (fd >= 0)
 		(void)close(fd);
-	if (resp.magic != HELPER_MAGIC_RESP || resp.errlen > HELPER_ERR_MAX ||
-	    (resp.errlen > 0 &&
+	if (resp.magic != HELPER_MAGIC_RESP || resp.errlen > HELPER_ERR_MAX) {
+		(void)snprintf(err, errlen, "a bad answer from the monitor");
+		return (-1);
+	}
+	/* Its words or its record cut short: it went away mid-answer. */
+	if ((resp.errlen > 0 &&
 	    session_readn(privsep_monitor_fd, msg, resp.errlen, NULL) != 0) ||
 	    (resp.status == 0 && resp.errlen == 0 && rlen > 0 &&
 	    session_readn(privsep_monitor_fd, reply, rlen, NULL) != 0)) {
-		(void)snprintf(err, errlen, "a bad answer from the monitor");
+		(void)snprintf(err, errlen, "the monitor did not answer");
 		return (-1);
 	}
 	if (resp.status == 0 && resp.errlen == 0)
