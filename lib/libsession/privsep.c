@@ -53,6 +53,7 @@
 #include "lib/libsession/net_dhcp.h"
 #include "lib/libsession/net_dns.h"
 #include "lib/libsession/net_switch.h"
+#include "lib/libsession/net_rec.h"
 #include "lib/libsession/net_trunk.h"
 #include "lib/libsession/net_nat.h"
 #include "lib/libsession/net_tap.h"	/* NET_TAP_PREFIX, net_carrier_line */
@@ -508,56 +509,22 @@ writen(int fd, const void *buf, size_t n)
 }
 
 /*
- * Send a helper_resp with its ancillary fds via SCM_RIGHTS: bus_fd, and
- * after it frame_fd, a VM's frame channel (doc/design-vm-frames.md,
- * its design).  If bus_fd < 0, no ancillary data is sent (error
- * response); if frame_fd < 0, bus_fd alone.
- *
- * The const cast on iov_base is intentional — sendmsg(2) never
- * writes through iov_base, but struct iovec declares it void *.
+ * Send a helper_resp with its descriptors: bus_fd, and after it
+ * frame_fd, a VM's frame channel (doc/design-vm-frames.md, decision
+ * 3).  If bus_fd < 0, none goes (an error response); if frame_fd < 0,
+ * bus_fd alone.
  */
 static int
 send_resp(int ctl_fd, const struct helper_resp *resp, int bus_fd,
     int frame_fd)
 {
-	struct iovec	iov;
-	struct msghdr	mh;
-	union {
-		struct cmsghdr	align;
-		uint8_t		buf[CMSG_SPACE(2 * sizeof(int))];
-	} cmsg_buf;
-	struct cmsghdr	*cp;
-	size_t		 nfds;
-	ssize_t		 n;
-	int		 fds[2] = { bus_fd, frame_fd };
+	ssize_t	n;
+	int	fds[2] = { bus_fd, frame_fd };
 
-	iov.iov_base = (void *)resp;
-	iov.iov_len = sizeof(*resp);
-
-	memset(&mh, 0, sizeof(mh));
-	mh.msg_iov = &iov;
-	mh.msg_iovlen = 1;
-
-	if (bus_fd >= 0) {
-		nfds = frame_fd >= 0 ? 2 : 1;
-		memset(&cmsg_buf, 0, sizeof(cmsg_buf));
-		cp = &cmsg_buf.align;
-		cp->cmsg_level = SOL_SOCKET;
-		cp->cmsg_type = SCM_RIGHTS;
-		cp->cmsg_len = CMSG_LEN(nfds * sizeof(int));
-		memcpy(CMSG_DATA(cp), fds, nfds * sizeof(int));
-		mh.msg_control = cmsg_buf.buf;
-		mh.msg_controllen = CMSG_SPACE(nfds * sizeof(int));
-	}
-
-	for (;;) {
-		n = sendmsg(ctl_fd, &mh, 0);
-		if (n >= 0)
-			break;
-		if (errno == EINTR)
-			continue;
-		return (-1);
-	}
+	do {
+		n = net_fds_send(ctl_fd, resp, sizeof(*resp), fds,
+		    bus_fd < 0 ? 0 : frame_fd < 0 ? 1 : 2, 0);
+	} while (n == -1 && errno == EINTR);
 	return (n == (ssize_t)sizeof(*resp) ? 0 : -1);
 }
 

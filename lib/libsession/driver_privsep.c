@@ -27,6 +27,7 @@
 
 #include "lib/libsession/driver.h"
 #include "lib/libsession/helper.h"
+#include "lib/libsession/net_rec.h"
 #include "lib/libsession/gpu.h"
 #include "lib/libsession/net_switch.h"	/* net_sock_ok */
 #include "lib/libsession/privsep.h"
@@ -89,73 +90,26 @@ alloc_entry(void)
 static int
 recv_resp(int ctl_fd, struct helper_resp *resp, int *bus_fd, int *frame_fd)
 {
-	struct iovec	iov;
-	struct msghdr	mh;
-	union {
-		struct cmsghdr	align;
-		uint8_t		buf[CMSG_SPACE(2 * sizeof(int))];
-	} cmsg_buf;
-	struct cmsghdr	*cp;
-	size_t		 i, nfd = 0;
-	ssize_t		 n;
-	int		 fds[2] = { -1, -1 };
+	ssize_t	n;
+	int	fds[NET_REC_FDS], nfd, i;
 
 	*bus_fd = -1;
 	if (frame_fd != NULL)
 		*frame_fd = -1;
-
-	iov.iov_base = resp;
-	iov.iov_len = sizeof(*resp);
-
-	memset(&cmsg_buf, 0, sizeof(cmsg_buf));
-	memset(&mh, 0, sizeof(mh));
-	mh.msg_iov = &iov;
-	mh.msg_iovlen = 1;
-	mh.msg_control = cmsg_buf.buf;
-	mh.msg_controllen = sizeof(cmsg_buf.buf);
-
-	for (;;) {
-		n = recvmsg(ctl_fd, &mh, MSG_CMSG_CLOEXEC);
-		if (n >= 0)
-			break;
-		if (errno == EINTR)
-			continue;
-		return (-1);
-	}
-
-	/*
-	 * Extract ancillary fds BEFORE checking message size.
-	 * The kernel may install the SCM_RIGHTS fds with the first
-	 * byte of data.  If we checked size first and returned -1,
-	 * the fds would leak.  The buffer holds two: the kernel drops
-	 * any further ones itself and sets MSG_CTRUNC.
-	 */
-	for (cp = CMSG_FIRSTHDR(&mh); cp != NULL;
-	    cp = CMSG_NXTHDR(&mh, cp)) {
-		if (cp->cmsg_level == SOL_SOCKET &&
-		    cp->cmsg_type == SCM_RIGHTS) {
-			nfd = (cp->cmsg_len - CMSG_LEN(0)) / sizeof(int);
-			if (nfd > 2)
-				nfd = 2;
-			memcpy(fds, CMSG_DATA(cp), nfd * sizeof(int));
-			break;
-		}
-	}
-
-	/*
-	 * A short read, or descriptors dropped for want of room (more
-	 * than two): close what came, to prevent a leak.
-	 */
-	if (n != (ssize_t)sizeof(*resp) || (mh.msg_flags & MSG_CTRUNC) != 0) {
+	do {
+		n = net_fds_recv(ctl_fd, resp, sizeof(*resp), fds, &nfd,
+		    MSG_CMSG_CLOEXEC);
+	} while (n == -1 && errno == EINTR);
+	/* A short read: what came closed, to prevent a leak. */
+	if (n != (ssize_t)sizeof(*resp)) {
 		for (i = 0; i < nfd; i++)
 			(void)close(fds[i]);
 		return (-1);
 	}
-
-	*bus_fd = fds[0];
+	*bus_fd = nfd > 0 ? fds[0] : -1;
 	if (frame_fd != NULL)
-		*frame_fd = fds[1];
-	else if (fds[1] >= 0)
+		*frame_fd = nfd > 1 ? fds[1] : -1;
+	else if (nfd > 1)
 		(void)close(fds[1]);
 	return (0);
 }

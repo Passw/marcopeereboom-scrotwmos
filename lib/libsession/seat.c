@@ -29,6 +29,7 @@
 #include "lib/libsession/seat.h"
 #include "lib/libsession/session.h"	/* session_readn, session_writen */
 #include "lib/libsession/seat_proto.h"
+#include "lib/libsession/net_rec.h"
 
 #include <sys/ioctl.h>
 #include <sys/socket.h>
@@ -297,42 +298,18 @@ seat_send_device(int fd, int device_id, int payload_fd)
 {
 	struct seat_proto_header	hdr;
 	struct seat_proto_device_opened	body;
-	struct msghdr			msg;
-	struct cmsghdr			*cmsg;
-	struct iovec			iov[2];
-	union {
-		char			buf[CMSG_SPACE(sizeof(int))];
-		struct cmsghdr		align;
-	} u;
+	uint8_t				msg[sizeof(hdr) + sizeof(body)];
 	ssize_t				n;
 
 	hdr.opcode = SEAT_SERVER_DEVICE_OPENED;
 	hdr.size = sizeof(body);
 	body.device_id = device_id;
-
-	iov[0].iov_base = &hdr;
-	iov[0].iov_len = sizeof(hdr);
-	iov[1].iov_base = &body;
-	iov[1].iov_len = sizeof(body);
-
-	memset(&msg, 0, sizeof(msg));
-	memset(&u, 0, sizeof(u));
-	msg.msg_iov = iov;
-	msg.msg_iovlen = 2;
-	msg.msg_control = u.buf;
-	msg.msg_controllen = sizeof(u.buf);
-
-	cmsg = CMSG_FIRSTHDR(&msg);
-	cmsg->cmsg_level = SOL_SOCKET;
-	cmsg->cmsg_type = SCM_RIGHTS;
-	cmsg->cmsg_len = CMSG_LEN(sizeof(int));
-	memcpy(CMSG_DATA(cmsg), &payload_fd, sizeof(int));
-
+	memcpy(msg, &hdr, sizeof(hdr));
+	memcpy(msg + sizeof(hdr), &body, sizeof(body));
 	do {
-		n = sendmsg(fd, &msg, 0);
+		n = net_fds_send(fd, msg, sizeof(msg), &payload_fd, 1, 0);
 	} while (n == -1 && errno == EINTR);
-
-	return (n == (ssize_t)(sizeof(hdr) + sizeof(body)) ? 0 : -1);
+	return (n == (ssize_t)sizeof(msg) ? 0 : -1);
 }
 
 /*
