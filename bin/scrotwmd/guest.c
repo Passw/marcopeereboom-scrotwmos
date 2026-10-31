@@ -967,6 +967,59 @@ nv_ready(int gnv, const struct guest_user *u)
 	return (gnv);
 }
 
+/* The root holds NVIDIA's libraries of the kernel driver's version. */
+static int
+nv_libs(void)
+{
+	char	ver[GNV_VERSION_MAX];
+	int	proc, root, ok = 0;
+
+	proc = open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	root = open("/", O_PATH | O_DIRECTORY | O_CLOEXEC);
+	if (proc >= 0 && root >= 0)
+		ok = gnv_libs(proc, root, ver, sizeof(ver)) == 0;
+	if (proc >= 0)
+		(void)close(proc);
+	if (root >= 0)
+		(void)close(root);
+	return (ok);
+}
+
+/*
+ * No NVIDIA stack in the root: before the GPU's render node is the
+ * user's, the root's NVK looked for, the compositor's libraries, then
+ * the GPU moved to nouveau.  gnv, the archive's compositor, back when
+ * all of it holds: Mesa in the root draws.  Else closed, said, and -1:
+ * the agent draws, with pixman.
+ */
+static int
+nouveau_ready(int gnv)
+{
+	int	root, sys, ok = -1;
+
+	root = open("/", O_PATH | O_DIRECTORY | O_CLOEXEC);
+	sys = mount_one("sysfs", "/sys", "sysfs", MS_NOSUID | MS_NODEV |
+	    MS_NOEXEC, NULL, 0555) == 0 ? open("/sys", O_RDONLY |
+	    O_DIRECTORY | O_CLOEXEC) : -1;
+	if (root >= 0 && sys >= 0 && gnv_nvk(root) == 0 &&
+	    gnv_loads(gnv) == 0 && gnv_nouveau(sys) == 0)
+		ok = 0;
+	if (root >= 0)
+		(void)close(root);
+	if (sys >= 0) {
+		(void)close(sys);
+		(void)umount("/sys");	/* gpu_node's, when there is a GPU */
+	}
+	if (ok != 0) {
+		guest_say("gpu: no compositor on nouveau: the agent, with "
+		    "pixman\n");
+		(void)close(gnv);
+		return (-1);
+	}
+	guest_say("gpu: nouveau, the compositor the archive's\n");
+	return (gnv);
+}
+
 /*
  * The end: what is written is written, the root is left clean, then
  * the host's ACPI sleep, or its reset register.  A root that is the
@@ -2827,7 +2880,7 @@ guest_init(void)
 	uint32_t		dns, ntp[NET_NTP_MAX];
 	pid_t			pid;
 	int			oldroot, switched, logp[2], fd, mesa, dri, gfx;
-	int			fw, fwkept = 0, newroot, gnv;
+	int			fw, fwkept = 0, newroot, gnv, nv = 1;
 
 	(void)mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
 	/*
@@ -2893,8 +2946,16 @@ guest_init(void)
 		guest_halt(RB_POWER_OFF);
 	if (switched > 0 && fw >= 0 && (newroot = open("/", O_PATH |
 	    O_DIRECTORY | O_CLOEXEC)) >= 0) {
-		/* Kept by the delete only when the bind holds it. */
-		fwkept = gfw_bind(fw, newroot) == 0;
+		/*
+		 * Kept by the delete only when the bind holds it.  A root
+		 * without NVIDIA's stack keeps its own firmware: nouveau's.
+		 */
+		if (gnv >= 0)
+			nv = nv_libs();
+		if (nv)
+			fwkept = gfw_bind(fw, newroot) == 0;
+		else
+			(void)close(fw);
 		(void)close(newroot);
 	} else if (fw >= 0) {
 		(void)close(fw);	/* served from the initramfs, in place */
@@ -2941,10 +3002,12 @@ guest_init(void)
 	}
 	share_mount(cmdline);
 	user_places(&u);
+	if (gnv >= 0 && !nv)
+		gnv = nouveau_ready(gnv);
 	gpu_node(&u);
 	if (mesa >= 0)
 		mesa_bind(mesa);
-	if (gnv >= 0)
+	if (gnv >= 0 && nv)
 		gnv = nv_ready(gnv, &u);
 
 	/* Lift the fd/process ceilings before the compositor and its apps

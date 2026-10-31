@@ -43,6 +43,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -130,7 +131,7 @@ gnv_version(const char *line, char *ver, size_t len)
 }
 
 int
-gnv_check(int proc, int root, char *ver, size_t len)
+gnv_libs(int proc, int root, char *ver, size_t len)
 {
 	struct stat	st;
 	char		buf[512], path[GNV_LINE];
@@ -160,6 +161,17 @@ gnv_check(int proc, int root, char *ver, size_t len)
 		return (-1);
 	}
 	(void)close(fd);
+	return (0);
+}
+
+int
+gnv_check(int proc, int root, char *ver, size_t len)
+{
+	char	path[GNV_LINE];
+	int	fd;
+
+	if (gnv_libs(proc, root, ver, len) != 0)
+		return (-1);
 	(void)snprintf(path, sizeof(path), "%s%s", GNV_FIRMWARE, ver);
 	fd = gnv_lookup(root, path, O_PATH | O_DIRECTORY, 0);
 	if (fd == -1) {
@@ -217,6 +229,120 @@ gnv_loads(int gnv)
 		gnv_say("the compositor does not load", "its loader", 0);
 		return (-1);
 	}
+	return (0);
+}
+
+/* s, without its newline, into sys's path; 0, or -1. */
+static int
+gnv_put(int sys, const char *path, const char *s)
+{
+	ssize_t	n;
+	int	fd;
+
+	if ((fd = openat(sys, path, O_WRONLY | O_CLOEXEC)) == -1)
+		return (-1);
+	n = write(fd, s, strlen(s));
+	(void)close(fd);
+	return (n == (ssize_t)strlen(s) ? 0 : -1);
+}
+
+/* The name of the driver bound to addr, "" for none. */
+static void
+gnv_driver(int sys, const char *addr, char *drv, size_t len)
+{
+	char		path[PATH_MAX], link[GNV_LINE], *base;
+	ssize_t		n;
+
+	drv[0] = '\0';
+	(void)snprintf(path, sizeof(path), GNV_PCI "/%s/driver", addr);
+	if ((n = readlinkat(sys, path, link, sizeof(link) - 1)) <= 0)
+		return;
+	link[n] = '\0';
+	base = strrchr(link, '/');
+	(void)strlcpy(drv, base != NULL ? base + 1 : link, len);
+}
+
+/* 1 when addr is an NVIDIA display device. */
+static int
+gnv_is_gpu(int sys, const char *addr)
+{
+	char	path[PATH_MAX], b[16];
+	ssize_t	n;
+	int	fd, i, is = 1;
+	static const struct {
+		const char	*name, *want;
+	} id[] = { { "vendor", "0x10de" }, { "class", "0x03" } };
+
+	for (i = 0; i < 2 && is; i++) {
+		(void)snprintf(path, sizeof(path), GNV_PCI "/%s/%s", addr,
+		    id[i].name);
+		if ((fd = openat(sys, path, O_RDONLY | O_CLOEXEC)) == -1)
+			return (0);
+		n = read(fd, b, sizeof(b) - 1);
+		(void)close(fd);
+		b[n > 0 ? n : 0] = '\0';
+		is = strncmp(b, id[i].want, strlen(id[i].want)) == 0;
+	}
+	return (is);
+}
+
+int
+gnv_nouveau(int sys)
+{
+	struct dirent	*e;
+	DIR		*d;
+	char		 path[PATH_MAX], drv[32];
+	int		 fd, moved = 0, bad = 0;
+
+	if ((fd = openat(sys, GNV_PCI, O_RDONLY | O_DIRECTORY |
+	    O_CLOEXEC)) == -1 || (d = fdopendir(fd)) == NULL) {
+		gnv_say("no nouveau", GNV_PCI, errno);
+		if (fd != -1)
+			(void)close(fd);
+		return (-1);
+	}
+	while ((e = readdir(d)) != NULL) {
+		if (e->d_name[0] == '.' || !gnv_is_gpu(sys, e->d_name))
+			continue;
+		moved++;
+		gnv_driver(sys, e->d_name, drv, sizeof(drv));
+		if (strcmp(drv, "nouveau") == 0)
+			continue;
+		(void)snprintf(path, sizeof(path), GNV_PCI "/%s/driver_override",
+		    e->d_name);
+		if (gnv_put(sys, path, "nouveau") != 0) {
+			bad++;
+			continue;
+		}
+		if (drv[0] != '\0') {
+			(void)snprintf(path, sizeof(path),
+			    "bus/pci/drivers/%s/unbind", drv);
+			(void)gnv_put(sys, path, e->d_name);
+		}
+		(void)gnv_put(sys, "bus/pci/drivers_probe", e->d_name);
+		gnv_driver(sys, e->d_name, drv, sizeof(drv));
+		if (strcmp(drv, "nouveau") != 0) {
+			gnv_say("nouveau did not take the GPU", e->d_name, 0);
+			bad++;
+		}
+	}
+	(void)closedir(d);
+	if (moved == 0)
+		gnv_say("no nouveau", "no NVIDIA GPU", 0);
+	return (moved == 0 || bad != 0 ? -1 : 0);
+}
+
+int
+gnv_nvk(int root)
+{
+	int	fd;
+
+	fd = gnv_lookup(root, GNV_NVK, O_PATH, 0);
+	if (fd == -1) {
+		gnv_say("no nouveau", "the root has no " GNV_NVK, errno);
+		return (-1);
+	}
+	(void)close(fd);
 	return (0);
 }
 

@@ -6,7 +6,10 @@ grafted at drivers/gpu/nvidia-open from the source kernel/nvidia/
 upstream pins and kernel/nvidia/patches (the tree's Makefile),
 built into the kernel, which has no modules.  DRM_NVIDIA_OPEN builds
 it; it links after drm/, so its initcalls run after drm_core_init's,
-in the order nvidia, nvidia-modeset, nvidia-drm.
+in the order nvidia, nvidia-modeset, nvidia-drm.  nouveau links after
+it, out of drm/: the PCI core offers it only what nvidia left, and a
+guest moves a GPU to nouveau on purpose, with the root's firmware.  A
+first probe with no firmware would leave the second refused (EEXIST).
 
 Check: drivers/gpu/Makefile obj-$(CONFIG_DRM_NVIDIA_OPEN)	+= nvidia-open/
 
@@ -29,11 +32,22 @@ Check: drivers/gpu/Makefile obj-$(CONFIG_DRM_NVIDIA_OPEN)	+= nvidia-open/
 +	  nvidia-modeset and nvidia-drm, linked in that order after drm/.
 --- a/drivers/gpu/Makefile
 +++ b/drivers/gpu/Makefile
-@@ -5,6 +5,7 @@
+@@ -5,6 +5,8 @@
  # Similarly, buddy must come first since it is used by other drivers.
  obj-$(CONFIG_GPU_BUDDY)	+= buddy.o
  obj-y			+= host1x/ drm/ vga/ tests/
 +obj-$(CONFIG_DRM_NVIDIA_OPEN)	+= nvidia-open/
++obj-$(CONFIG_DRM_NOUVEAU)	+= drm/nouveau/
  obj-$(CONFIG_IMX_IPUV3_CORE)	+= ipu-v3/
  obj-$(CONFIG_TRACE_GPU_MEM)		+= trace/
  
+--- a/drivers/gpu/drm/Makefile
++++ b/drivers/gpu/drm/Makefile
+@@ -185,7 +185,6 @@
+ obj-$(CONFIG_DRM_VMWGFX)+= vmwgfx/
+ obj-$(CONFIG_DRM_VGEM)	+= vgem/
+ obj-$(CONFIG_DRM_VKMS)	+= vkms/
+-obj-$(CONFIG_DRM_NOUVEAU) +=nouveau/
+ # nova-drm is built from drivers/gpu/Makefile together with nova-core.
+ obj-$(CONFIG_DRM_EXYNOS) +=exynos/
+ obj-$(CONFIG_DRM_ROCKCHIP) +=rockchip/

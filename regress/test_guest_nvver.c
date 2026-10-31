@@ -27,7 +27,10 @@
  * those made as character devices, 0600, the user's, one already there
  * kept, another device refused.  The compositor's libraries: this test
  * loads, and its copy that needs a library no root has does not, with
- * its one line.
+ * its one line.  nouveau: a root without NVIDIA's libraries and with
+ * NVK; the GPU moved to it in a fake sysfs, the order of the writes, one
+ * already there left alone, a card that does not take it said, another
+ * vendor's device not touched.
  */
 
 #include "bin/scrotwmd/guest.h"
@@ -281,6 +284,101 @@ devices(void)
 	(void)close(dev);
 }
 
+/* rel's text under top, or "" . */
+static const char *
+got(const char *rel)
+{
+	static char	b[64];
+	char		path[256];
+	ssize_t		n;
+	int		fd;
+
+	b[0] = '\0';
+	(void)snprintf(path, sizeof(path), "%s/%s", top, rel);
+	if ((fd = open(path, O_RDONLY | O_CLOEXEC)) == -1)
+		return (b);
+	n = read(fd, b, sizeof(b) - 1);
+	(void)close(fd);
+	b[n > 0 ? n : 0] = '\0';
+	return (b);
+}
+
+/* A device of the fake sysfs, on driver drv ("" for none). */
+static void
+pcidev(const char *addr, const char *vendor, const char *class,
+    const char *drv)
+{
+	char	rel[128], to[128], path[256];
+
+	(void)snprintf(rel, sizeof(rel), "s/bus/pci/devices/%s/vendor", addr);
+	put(rel, vendor);
+	(void)snprintf(rel, sizeof(rel), "s/bus/pci/devices/%s/class", addr);
+	put(rel, class);
+	(void)snprintf(rel, sizeof(rel), "s/bus/pci/devices/%s/driver_override",
+	    addr);
+	put(rel, "");
+	(void)snprintf(path, sizeof(path), "%s/s/bus/pci/devices/%s/driver",
+	    top, addr);
+	(void)unlink(path);
+	(void)snprintf(to, sizeof(to), "../../../drivers/%s", drv);
+	if (drv[0] != '\0' && symlink(to, path) != 0)
+		printf("  FAIL: symlink %s\n", path);
+}
+
+static void
+nouveau(void)
+{
+	char	ver[GNV_VERSION_MAX];
+	int	proc, root, sys;
+
+	printf("nouveau\n");
+	put("proc2/" GNV_VERSION, "NVRM version: NVIDIA UNIX Open Kernel "
+	    "Module for x86_64  " VER "  Release Build\n");
+	mk("root2");
+	proc = dir("proc2");
+	root = dir("root2");
+	said[0] = '\0';
+	check(gnv_libs(proc, root, ver, sizeof(ver)) == -1 && lines() == 1,
+	    "a root without NVIDIA's libraries has not the stack");
+	said[0] = '\0';
+	check(gnv_nvk(root) == -1 && lines() == 1 &&
+	    strstr(said, GNV_NVK) != NULL, "no NVK: said");
+	put("root2/" GNV_NVK, "{}");
+	said[0] = '\0';
+	check(gnv_nvk(root) == 0 && said[0] == '\0', "NVK found");
+
+	put("s/bus/pci/drivers/nvidia/unbind", "");
+	put("s/bus/pci/drivers_probe", "");
+	pcidev("0000:00:01.0", "0x8086", "0x030000", "");
+	pcidev("0000:00:02.0", "0x10de", "0x030200", "nouveau");
+	sys = dir("s");
+	said[0] = '\0';
+	check(gnv_nouveau(sys) == 0 && said[0] == '\0' &&
+	    got("s/bus/pci/drivers_probe")[0] == '\0' &&
+	    got("s/bus/pci/devices/0000:00:01.0/driver_override")[0] == '\0',
+	    "on nouveau already: nothing written, another vendor's untouched");
+
+	pcidev("0000:00:02.0", "0x10de", "0x030200", "nvidia");
+	said[0] = '\0';
+	check(gnv_nouveau(sys) == -1 && lines() == 1 &&
+	    strstr(said, "0000:00:02.0") != NULL,
+	    "a GPU that stays on nvidia: said");
+	check(strcmp(got("s/bus/pci/devices/0000:00:02.0/driver_override"),
+	    "nouveau") == 0, "its override is nouveau");
+	check(strcmp(got("s/bus/pci/drivers/nvidia/unbind"), "0000:00:02.0") ==
+	    0, "it was unbound from nvidia");
+	check(strcmp(got("s/bus/pci/drivers_probe"), "0000:00:02.0") == 0,
+	    "and probed");
+
+	pcidev("0000:00:02.0", "0x1002", "0x030000", "amdgpu");
+	said[0] = '\0';
+	check(gnv_nouveau(sys) == -1 && lines() == 1,
+	    "no NVIDIA GPU: said");
+	(void)close(sys);
+	(void)close(proc);
+	(void)close(root);
+}
+
 /* This test's bytes in a file of top's, with library's name changed. */
 static int
 copy_needing(const char *name)
@@ -346,6 +444,7 @@ main(void)
 	versions();
 	devices();
 	loads();
+	nouveau();
 	(void)snprintf(cmd, sizeof(cmd), "rm -rf '%s'", top);
 	(void)system(cmd);
 	printf("\n--- %d/%d passed, %d failed, %d skipped ---\n",

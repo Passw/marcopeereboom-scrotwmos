@@ -44,6 +44,8 @@
 /* Where the root's libraries and the firmware are looked for. */
 #define GNV_EGL		"usr/lib/libEGL_nvidia.so."
 #define GNV_FIRMWARE	"lib/firmware/nvidia/"
+#define GNV_NVK		"usr/share/vulkan/icd.d/nouveau_icd.x86_64.json"
+#define GNV_PCI		"bus/pci/devices"
 
 /* The longest version, the most GPUs, and the longest line said. */
 #define GNV_VERSION_MAX	32
@@ -71,11 +73,29 @@ int	gnv_take(int oldroot);
 /*
  * The kernel driver's version, read from proc's GNV_VERSION into ver;
  * then the root's GNV_EGL<version>, a regular file looked up under the
- * root by no link at all, and its GNV_FIRMWARE<version>, a directory
- * looked up under the root (the firmware PID 1 bound there).  0 when all
- * three agree, the version in ver; -1 with one line said.
+ * root by no link at all.  0 when they agree, the version in ver; -1
+ * with one line said: the root has not NVIDIA's stack, and the GPU is
+ * nouveau's.
+ */
+int	gnv_libs(int proc, int root, char *ver, size_t len);
+
+/*
+ * gnv_libs, then the root's GNV_FIRMWARE<version>, a directory looked
+ * up under the root (the firmware PID 1 bound there).  0, or -1 with
+ * one line said.
  */
 int	gnv_check(int proc, int root, char *ver, size_t len);
+
+/* The root's NVK, Mesa's Vulkan on nouveau: 0, or -1 with one line said. */
+int	gnv_nvk(int root);
+
+/*
+ * Every NVIDIA display device under sys moved to nouveau: override,
+ * unbind, probe.  The probe asks for the firmware, so this comes when
+ * the root is the root and no bind hides its /lib/firmware.  0 when
+ * nouveau holds each; -1 with one line said.
+ */
+int	gnv_nouveau(int sys);
 
 /*
  * The compositor gnv, run by the root's own loader to list its
