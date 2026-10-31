@@ -1513,8 +1513,11 @@ kmsg_user_text(char *rec)
  * with no serial console leaves its record behind.  At the loop's start,
  * with swmdata mounted (monitor_time_dir open), the boots before are
  * rotated, the kernel log so far is written to boot-0.log in one sync,
- * and, O_APPEND | O_SYNC, each record after as the loop hears it: a
- * crash or a power loss keeps every line but the one being written.  At
+ * and, O_APPEND, what each pass of the loop hears, in one sync before
+ * the loop goes on:
+ * a crash or a power loss keeps every pass but the one being
+ * written.  A guest's boot says 300 lines in a burst, and the loop
+ * serves the worlds; O_SYNC made it wait for each.  At
  * the end the rest, then both closed, before swmdata is unmounted.  A
  * dev run's monitor never writes the host.  Best effort: a failure only
  * loses the log.
@@ -1530,6 +1533,18 @@ monitor_boot_log_write(char *rec, size_t n, void *arg)
 	if (*lfd >= 0 && write(*lfd, rec, n) != (ssize_t)n) {
 		(void)close(*lfd);
 		*lfd = -1;
+	}
+}
+
+/* What kmsg holds, written, in one sync; the log closed if it cannot be. */
+static void
+monitor_boot_log_sync(void)
+{
+	monitor_kmsg_read(monitor_kmsg_fd, monitor_boot_log_write,
+	    &monitor_log_fd);
+	if (monitor_log_fd >= 0 && fdatasync(monitor_log_fd) != 0) {
+		(void)close(monitor_log_fd);
+		monitor_log_fd = -1;
 	}
 }
 
@@ -1557,17 +1572,12 @@ monitor_boot_log_open(const char *dir, const char *kmsg)
 		return (-1);
 	}
 	/*
-	 * The backlog in one sync, not one a record: O_SYNC wrote each
-	 * of a boot's 840 in about 35 ms on a spinning disk, 30 s before
-	 * the compositor drew.  Then O_SYNC again,
-	 * for each record after.
+	 * One sync, not one a record: O_SYNC wrote each of a boot's 840
+	 * in about 35 ms on a spinning disk, 30 s before the compositor
+	 * drew.
 	 */
-	monitor_kmsg_read(monitor_kmsg_fd, monitor_boot_log_write, &fd);
-	if (fd >= 0 && fsync(fd) == 0)
-		monitor_log_fd = open(to, O_WRONLY | O_APPEND | O_SYNC |
-		    O_NOFOLLOW | O_CLOEXEC);
-	if (fd >= 0)
-		(void)close(fd);
+	monitor_log_fd = fd;
+	monitor_boot_log_sync();
 	if (monitor_log_fd < 0) {
 		(void)close(monitor_kmsg_fd);
 		monitor_kmsg_fd = -1;
@@ -1581,8 +1591,7 @@ monitor_boot_log_more(int end)
 {
 	if (monitor_kmsg_fd < 0)
 		return;
-	monitor_kmsg_read(monitor_kmsg_fd, monitor_boot_log_write,
-	    &monitor_log_fd);
+	monitor_boot_log_sync();
 	if (!end && monitor_log_fd >= 0)
 		return;
 	(void)close(monitor_kmsg_fd);

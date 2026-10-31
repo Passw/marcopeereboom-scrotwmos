@@ -41,6 +41,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 static int	pass_count;
@@ -2858,12 +2859,24 @@ test_fan_status(void)
 	PASS("test_fan_status");
 }
 
+/* The log's syncs, counted: this stands in for libc's. */
+static int	fdatasync_calls;
+
+int
+fdatasync(int fd)
+{
+	fdatasync_calls++;
+	return ((int)syscall(SYS_fdatasync, fd));
+}
+
 /*
  * The dom0's log on swmdata: open rotates boot-0..3 to 1..4
  * (boot-4 gone) and writes into boot-0.log what the kernel log held; a
  * record that comes after is in the file once more reads it -- before
  * any close, which a crash or a power loss would never reach -- and the
- * file is open O_APPEND | O_SYNC.  After the end nothing more is read.
+ * file is open O_APPEND, without O_SYNC, each pass one sync: the loop
+ * serves the worlds and a guest says 300 lines in a burst.  After the
+ * end nothing more is read.
  * The kernel log is a file here: each read is its next bytes.
  */
 static void
@@ -2877,7 +2890,7 @@ test_boot_log(void)
 	FILE		*f;
 	ssize_t		 n;
 	unsigned long	 flags = 0;
-	int		 fd, synced = 0;
+	int		 fd, appended = 0, syncs;
 
 	if (mkdtemp(r) == NULL) {
 		fprintf(stderr, "FAIL test_boot_log: a temp dir\n");
@@ -2921,19 +2934,21 @@ test_boot_log(void)
 						break;
 				(void)fclose(f);
 			}
-			synced = (flags & O_APPEND) && (flags & O_SYNC) ==
+			appended = (flags & O_APPEND) && (flags & O_SYNC) !=
 			    O_SYNC;
 		}
 		(void)closedir(d);
 	}
-	ASSERT(synced, "boot-0.log is open O_APPEND | O_SYNC");
+	ASSERT(appended, "boot-0.log is open O_APPEND, not O_SYNC");
 
 	/* A record after: in the file at the next read, nothing closed. */
 	if ((f = fopen(kmsg, "a")) != NULL) {
 		(void)fputs("6,2,0,-;the second\n", f);
 		(void)fclose(f);
 	}
+	syncs = fdatasync_calls;
 	monitor_boot_log_more(0);
+	ASSERT(fdatasync_calls == syncs + 1, "a pass is synced, once");
 	(void)snprintf(p, sizeof(p), "%s/boot-0.log", dir);
 	n = -1;
 	if ((fd = open(p, O_RDONLY)) >= 0) {
