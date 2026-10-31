@@ -1,0 +1,48 @@
+nvidia: built in, the driver says it is live
+
+NVIDIA's libraries read /sys/module/nvidia/initstate before they open
+/dev/nvidiactl.  The module loader makes that file, and a driver built
+into the kernel has none, so EGL failed with "Failed to allocate device
+list", no ioctl made, and a VM with a whole GPU drew with the CPU.  The
+driver makes the file itself, once it has come up.
+
+Check: kernel-open/nvidia/nv.c late_initcall_sync(nv_initstate_init);
+
+--- a/kernel-open/nvidia/nv.c
++++ b/kernel-open/nvidia/nv.c
+@@ -6611,3 +6611,35 @@
+ 
+ module_init(nvidia_init_module);
+ module_exit(nvidia_exit_module);
++
++/*
++ * NVIDIA's libraries read /sys/module/nvidia/initstate before they open
++ * the driver, and call a driver with no such file not loaded.  A module
++ * has it from the module loader; built in, this driver has no module, so
++ * it says the same here.  After param_sysfs_builtin (late_initcall) has
++ * made /sys/module/nvidia, and only if the driver came up.
++ */
++static ssize_t
++nv_initstate_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
++{
++    return sysfs_emit(buf, "live\n");
++}
++
++static struct kobj_attribute nv_initstate_attr =
++    __ATTR(initstate, 0444, nv_initstate_show, NULL);
++
++static int __init nv_initstate_init(void)
++{
++    struct kobject *kobj;
++    int rc;
++
++    if (!nv_module_ready)
++        return 0;
++    kobj = kset_find_obj(module_kset, "nvidia");
++    if (kobj == NULL)
++        return -ENOENT;
++    rc = sysfs_create_file(kobj, &nv_initstate_attr.attr);
++    kobject_put(kobj);
++    return rc;
++}
++late_initcall_sync(nv_initstate_init);
