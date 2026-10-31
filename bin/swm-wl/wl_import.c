@@ -17,6 +17,7 @@
 /* dom0's end of the screen's import channel: see wl_import.h. */
 
 #include "wl_import.h"
+#include "lib/libsession/net_rec.h"
 
 #include <sys/socket.h>
 #include <sys/types.h>
@@ -36,13 +37,6 @@ int
 imp_import(struct imp *im, uint32_t id, int buf)
 {
 	struct vgf_import	 m;
-	struct msghdr		 mh;
-	struct iovec		 iov;
-	struct cmsghdr		*c;
-	union {
-		struct cmsghdr	 h;
-		char		 b[CMSG_SPACE(sizeof(int))];
-	}			 cm;
 	off_t			 size;
 
 	if (im->fd < 0 || im->n == VGF_IMPORTS_MAX || id == 0 ||
@@ -57,22 +51,9 @@ imp_import(struct imp *im, uint32_t id, int buf)
 	m.hdr.seq = im->seq + 1;
 	m.id = id;
 	m.size = (uint64_t)size;
-	memset(&mh, 0, sizeof(mh));
-	memset(&cm, 0, sizeof(cm));
-	iov.iov_base = &m;
-	iov.iov_len = sizeof(m);
-	mh.msg_iov = &iov;
-	mh.msg_iovlen = 1;
-	mh.msg_control = cm.b;
-	mh.msg_controllen = sizeof(cm.b);
-	c = CMSG_FIRSTHDR(&mh);
-	c->cmsg_level = SOL_SOCKET;
-	c->cmsg_type = SCM_RIGHTS;
-	c->cmsg_len = CMSG_LEN(sizeof(int));
-	memcpy(CMSG_DATA(c), &buf, sizeof(int));
 	/* A seqpacket send is whole or not at all; vmm-gfx reads one. */
-	if (sendmsg(im->fd, &mh, MSG_DONTWAIT | MSG_NOSIGNAL) !=
-	    (ssize_t)sizeof(m))
+	if (net_fds_send(im->fd, &m, sizeof(m), &buf, 1,
+	    MSG_DONTWAIT | MSG_NOSIGNAL) != (ssize_t)sizeof(m))
 		return (-1);
 	im->seq++;
 	im->out[(im->head + im->n) % VGF_IMPORTS_MAX] = id;
@@ -103,47 +84,27 @@ int
 imp_reply(struct imp *im, uint32_t *id, uint32_t *code, const char **why)
 {
 	struct vgf_import_reply	 rp;
-	struct msghdr		 mh;
-	struct iovec		 iov;
-	struct cmsghdr		*c;
 	uint8_t			 buf[VGF_READ];
-	union {
-		struct cmsghdr	 h;
-		char		 b[CMSG_SPACE(sizeof(int))];
-	}			 cm;
-	int			 fd, nfd = 0;
+	int			 fds[NET_REC_FDS], nfd, i;
 	ssize_t			 n;
 
 	*why = NULL;
 	if (im->fd < 0)
 		return (IMP_NONE);
-	memset(&mh, 0, sizeof(mh));
-	memset(&cm, 0, sizeof(cm));
-	iov.iov_base = buf;
-	iov.iov_len = sizeof(buf);
-	mh.msg_iov = &iov;
-	mh.msg_iovlen = 1;
-	mh.msg_control = cm.b;
-	mh.msg_controllen = sizeof(cm.b);
-	n = recvmsg(im->fd, &mh, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
+	n = net_fds_recv(im->fd, buf, sizeof(buf), fds, &nfd,
+	    MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
 	if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK ||
 	    errno == EINTR))
 		return (IMP_NONE);
 	/* vmm-gfx sends this end no descriptor: one is closed, and broke. */
-	for (c = n < 0 ? NULL : CMSG_FIRSTHDR(&mh); c != NULL;
-	    c = CMSG_NXTHDR(&mh, c))
-		if (c->cmsg_level == SOL_SOCKET &&
-		    c->cmsg_type == SCM_RIGHTS) {
-			memcpy(&fd, CMSG_DATA(c), sizeof(int));
-			(void)close(fd);
-			nfd++;
-		}
-	if (n <= 0)
-		return (IMP_ENDED);
-	if (nfd > 0 || (mh.msg_flags & (MSG_TRUNC | MSG_CTRUNC))) {
+	for (i = 0; i < nfd; i++)
+		(void)close(fds[i]);
+	if (nfd > 0 || (n < 0 && (errno == EPROTO || errno == EINVAL))) {
 		*why = "a reply with a descriptor, or cut short";
 		return (IMP_BROKE);
 	}
+	if (n <= 0)
+		return (IMP_ENDED);
 	if (vgf_check(buf, (size_t)n) != VGF_IMPORT_REPLY) {
 		*why = "a reply not an IMPORT_REPLY of its length";
 		return (IMP_BROKE);

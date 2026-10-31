@@ -15,6 +15,7 @@
  */
 
 #include "bin/swm-wl/wl_fchan.h"
+#include "lib/libsession/net_rec.h"
 #include "vmm/vgpu_frame.h"
 
 #include <sys/socket.h>
@@ -29,7 +30,6 @@
  * the first is counted and closed; past what fits, the kernel drops them
  * and says MSG_CTRUNC.
  */
-#define FCHAN_CMSG	CMSG_SPACE(sizeof(int))
 
 void
 fchan_init(struct fchan *fc, int fd)
@@ -99,52 +99,29 @@ fchan_reply(struct fchan *fc, uint64_t epoch, int *fdp,
     struct bus_buf_add *ba, const char **why)
 {
 	struct vgf_export_reply	 rp;
-	struct msghdr		 mh;
-	struct iovec		 iov;
-	struct cmsghdr		*c;
 	uint8_t			 buf[VGF_READ];
-	union {
-		struct cmsghdr	 h;
-		char		 b[FCHAN_CMSG];
-	}			 cm;
-	int			 fds[FCHAN_CMSG / sizeof(int)];
-	size_t			 nfd = 0, i, k;
+	int			 fds[NET_REC_FDS], k;
+	size_t			 nfd;
 	ssize_t			 n;
 
 	*fdp = -1;
 	*why = NULL;
 	if (fc->fd < 0)
 		return (FCHAN_NONE);
-	memset(&mh, 0, sizeof(mh));
-	memset(&cm, 0, sizeof(cm));
-	iov.iov_base = buf;
-	iov.iov_len = sizeof(buf);
-	mh.msg_iov = &iov;
-	mh.msg_iovlen = 1;
-	mh.msg_control = cm.b;
-	mh.msg_controllen = sizeof(cm.b);
-	n = recvmsg(fc->fd, &mh, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
+	n = net_fds_recv(fc->fd, buf, sizeof(buf), fds, &k,
+	    MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
+	nfd = (size_t)k;
 	if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK ||
 	    errno == EINTR))
 		return (FCHAN_NONE);
-	/* An empty message can carry descriptors too: taken first. */
-	for (c = n < 0 ? NULL : CMSG_FIRSTHDR(&mh); c != NULL;
-	    c = CMSG_NXTHDR(&mh, c)) {
-		if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS)
-			continue;
-		k = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
-		for (i = 0; i < k && nfd < sizeof(fds) / sizeof(fds[0]); i++)
-			memcpy(&fds[nfd++], CMSG_DATA(c) + i * sizeof(int),
-			    sizeof(int));
-	}
+	if (n < 0 && (errno == EPROTO || errno == EINVAL))
+		return (fchan_broke(fc, fds, 0, "a reply cut short", why));
 	if (n <= 0) {
 		/* An end, or an empty message, which reads as one. */
 		close_fds(fds, nfd);
 		fc->out = 0;
 		return (FCHAN_ENDED);
 	}
-	if (mh.msg_flags & (MSG_TRUNC | MSG_CTRUNC))
-		return (fchan_broke(fc, fds, nfd, "a reply cut short", why));
 	if (nfd > 1)
 		return (fchan_broke(fc, fds, nfd, "a reply with more than one "
 		    "descriptor", why));
