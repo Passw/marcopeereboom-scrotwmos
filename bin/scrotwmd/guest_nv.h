@@ -78,6 +78,14 @@ int	gnv_take(int oldroot);
 int	gnv_check(int proc, int root, char *ver, size_t len);
 
 /*
+ * The compositor gnv, run by the root's own loader to list its
+ * libraries and not to start: 0 when the loader finds every one; -1,
+ * the first missing said in one line.  A compositor that cannot load
+ * ends with 127 and the VM reboots, so this comes before the fork.
+ */
+int	gnv_loads(int gnv);
+
+/*
  * The driver's device files, from proc: the major of the character
  * device "nvidia" in GNV_DEVICES, and one node for each GPU under
  * GNV_GPUS, minor 0 up, beside the control and modeset nodes.  The

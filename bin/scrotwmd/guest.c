@@ -913,9 +913,10 @@ mesa_bind(int mesa)
 /*
  * NVIDIA's stack (guest_nv.h), after the GPU's render node is the
  * user's and before the fork: the root's NVIDIA libraries and the
- * firmware the kernel driver's version, then the driver's device files
- * the user's, and the GPU's primary node, which NVIDIA's EGL opens for a
- * Wayland client (ggpu_cards).  gnv, the archive's compositor, back when
+ * firmware the kernel driver's version, the compositor's libraries in
+ * the root, then the driver's device files the user's, and the GPU's
+ * primary node, which NVIDIA's EGL opens for a Wayland client
+ * (ggpu_cards).  gnv, the archive's compositor, back when
  * all of it holds; else closed, said, and -1: the agent draws, with
  * pixman.
  */
@@ -931,6 +932,7 @@ nv_ready(int gnv, const struct guest_user *u)
 	dev = open("/dev", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 	if (proc >= 0 && root >= 0 && dev >= 0 &&
 	    gnv_check(proc, root, ver, sizeof(ver)) == 0 &&
+	    gnv_loads(gnv) == 0 &&
 	    (n = gnv_devices(proc, nodes, GNV_NODES_MAX)) > 0 &&
 	    gnv_nodes(dev, nodes, n, (uid_t)u->uid, (gid_t)u->gid) == 0)
 		ok = 0;

@@ -35,6 +35,7 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/sysmacros.h>
+#include <sys/wait.h>
 
 #include <linux/openat2.h>
 
@@ -166,6 +167,56 @@ gnv_check(int proc, int root, char *ver, size_t len)
 		return (-1);
 	}
 	(void)close(fd);
+	return (0);
+}
+
+int
+gnv_loads(int gnv)
+{
+	static char	 name[] = "scrotwmd";
+	static char	 trace[] = "LD_TRACE_LOADED_OBJECTS=1";
+	char		*argv[] = { name, NULL }, *envp[] = { trace, NULL };
+	FILE		*f;
+	char		 line[GNV_LINE], *end;
+	pid_t		 pid;
+	int		 p[2], st = -1, missing = 0;
+
+	if (pipe2(p, O_CLOEXEC) != 0) {
+		gnv_say("the compositor's libraries unread", "pipe", errno);
+		return (-1);
+	}
+	if ((pid = fork()) == -1) {
+		gnv_say("the compositor's libraries unread", "fork", errno);
+		(void)close(p[0]);
+		(void)close(p[1]);
+		return (-1);
+	}
+	if (pid == 0) {
+		if (dup2(p[1], STDOUT_FILENO) != -1)
+			(void)fexecve(gnv, argv, envp);
+		_exit(127);
+	}
+	(void)close(p[1]);
+	if ((f = fdopen(p[0], "r")) == NULL)
+		(void)close(p[0]);
+	while (f != NULL && fgets(line, sizeof(line), f) != NULL) {
+		if ((end = strstr(line, " => not found")) == NULL)
+			continue;
+		*end = '\0';
+		if (!missing++)
+			gnv_say("the compositor's library is not in the root",
+			    line + strspn(line, " \t"), 0);
+	}
+	if (f != NULL)
+		(void)fclose(f);
+	while (waitpid(pid, &st, 0) == -1 && errno == EINTR)
+		continue;
+	if (missing)
+		return (-1);
+	if (st != 0) {
+		gnv_say("the compositor does not load", "its loader", 0);
+		return (-1);
+	}
 	return (0);
 }
 

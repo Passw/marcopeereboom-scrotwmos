@@ -25,7 +25,9 @@
  * each with its one line; the device files from the major in devices,
  * one for each GPU beside the control and modeset nodes; and, as root,
  * those made as character devices, 0600, the user's, one already there
- * kept, another device refused.
+ * kept, another device refused.  The compositor's libraries: this test
+ * loads, and its copy that needs a library no root has does not, with
+ * its one line.
  */
 
 #include "bin/scrotwmd/guest.h"
@@ -279,6 +281,55 @@ devices(void)
 	(void)close(dev);
 }
 
+/* This test's bytes in a file of top's, with library's name changed. */
+static int
+copy_needing(const char *name)
+{
+	static char	 b[8 * 1024 * 1024];
+	char		 path[128], *at;
+	const char	 lib[] = "libc.so.6";
+	ssize_t		 n;
+	int		 fd;
+
+	if ((fd = open("/proc/self/exe", O_RDONLY | O_CLOEXEC)) == -1)
+		return (-1);
+	n = read(fd, b, sizeof(b));
+	(void)close(fd);
+	if (n <= 0 || n == (ssize_t)sizeof(b) ||
+	    (at = memmem(b, (size_t)n, lib, sizeof(lib))) == NULL)
+		return (-1);
+	memcpy(at, name, sizeof(lib));
+	(void)snprintf(path, sizeof(path), "%s/compositor", top);
+	if ((fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0755)) == -1)
+		return (-1);
+	if (write(fd, b, (size_t)n) != n) {
+		(void)close(fd);
+		return (-1);
+	}
+	(void)close(fd);
+	return (open(path, O_RDONLY | O_CLOEXEC));
+}
+
+static void
+loads(void)
+{
+	int	fd;
+
+	printf("the compositor's libraries\n");
+	fd = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
+	said[0] = '\0';
+	check(gnv_loads(fd) == 0 && said[0] == '\0',
+	    "a compositor whose libraries are there loads, nothing said");
+	(void)close(fd);
+	fd = copy_needing("libq.so.6");
+	check(fd >= 0, "a copy that needs a library no root has");
+	said[0] = '\0';
+	check(gnv_loads(fd) == -1 && lines() == 1 &&
+	    strstr(said, "libq.so.6") != NULL,
+	    "one that needs a missing library does not, and names it");
+	(void)close(fd);
+}
+
 int
 main(void)
 {
@@ -294,6 +345,7 @@ main(void)
 	take();
 	versions();
 	devices();
+	loads();
 	(void)snprintf(cmd, sizeof(cmd), "rm -rf '%s'", top);
 	(void)system(cmd);
 	printf("\n--- %d/%d passed, %d failed, %d skipped ---\n",
