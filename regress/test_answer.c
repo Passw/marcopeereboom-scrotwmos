@@ -428,6 +428,21 @@ test_world_sessions(void)
 	    !parses(D W4 V1 "world_session_apps[vm1] = a;b\n"),
 	    "sessions: packages their world's by default, their own taken");
 	answer_free(&ans);
+	check(parse(D W4 "world_isolation[ab] = vm\nworld_gpu[ab] = graphics\n"
+	    V1 V2 "world_session_gpu[vm2] = graphics\n"
+	    "world_session_packages[vm2] = shell,nvidia\n", &ans) == 0 &&
+	    streq(ans.world[0].gpu, "graphics") &&
+	    streq(ans.world[1].gpu, "none") && streq(ans.vm[0].gpu, "none") &&
+	    streq(ans.vm[1].gpu, "graphics") &&
+	    !parses(D W4 V1 "world_session_gpu[vm1] = compute\n") &&
+	    !parses(D W4 V1 "world_session_kind[vm1] = container\n"
+	    "world_session_gpu[vm1] = graphics\n") &&
+	    !parses(D W4 "world_gpu[ab] = graphics\n") &&
+	    !parses(D W4 "world_gpu[decoy] = graphics\n") &&
+	    !parses(D W4 "world_isolation[ab] = vm\n"
+	    "world_gpu[rescue] = graphics\n"),
+	    "a held GPU: none by default, an A/B world's VM's alone");
+	answer_free(&ans);
 	check(parse(D W4 V1 V2 "world_session_share[vm2] = yes\n", &ans) ==
 	    0 && streq(ans.vm[0].share, "no") &&
 	    streq(ans.vm[1].share, "yes") &&

@@ -3250,8 +3250,9 @@ out:
  * --repo too (UPDATED_R).
  */
 #define UPDATED		"-R /.swmrepo xbps\n-R /.swmrepo\n"
-#define UPDATED_R	"-R /.swmrepo -R https://mirror.lan/current xbps\n" \
-			"-R /.swmrepo -R https://mirror.lan/current\n"
+#define MIRROR_R	"-R /.swmrepo -R https://mirror.lan/current " \
+			"-R https://mirror.lan/current/nonfree"
+#define UPDATED_R	MIRROR_R " xbps\n" MIRROR_R "\n"
 
 /* Where the stand-in xbps-install lies in a root (SWM_XBPS, the hook). */
 #define ADD_STANDIN	"/usr/bin/swm-xbps"
@@ -3917,8 +3918,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	    dev_hash(espdev) == h0 && h0 != 0;
 	ok = ok && root_holds(smnt, master, roots[0], "added", got,
 	    sizeof(got)) && strcmp(got, "-R /.swmrepo htop\n"
-	    "-R /.swmrepo -R https://mirror.lan/current "
-	    "htop mpv\n") == 0 &&
+	    MIRROR_R " htop mpv\n") == 0 &&
 	    !root_holds(smnt, wm[1], roots[2], "added", got, sizeof(got));
 	if (ok)
 		PASS();
@@ -3962,7 +3962,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	    no_mappers() && store_one_time(store) && dev_hash(espdev) == h0 &&
 	    root_holds(smnt, master, roots[0], "added", got, sizeof(got)) &&
 	    strcmp(got, "-R /.swmrepo htop\n"
-	    "-R /.swmrepo -R https://mirror.lan/current htop mpv\n"
+	    MIRROR_R " htop mpv\n"
 	    UPDATED_R) == 0;
 	/* A package named is add's, not update's. */
 	av[9] = (char *)"htop";
@@ -5398,6 +5398,34 @@ in_store(const char *store, const char *conf, const char *key,
 	return (lstat(p, &sb) == 0 && S_ISREG(sb.st_mode));
 }
 
+/* name, a box of an Intel display GPU and a second GPU of vendor, as SWM_SYS. */
+static void
+gpu_sys(const char *name, const char *vendor)
+{
+	static const char *const	 fn[] = { "0000:00:02.0", "0000:01:00.0" };
+	char				 d[500], p[600];
+	int				 i;
+
+	at(name, d, sizeof(d));
+	(void)setenv("SWM_SYS", d, 1);
+	for (i = 0; i < 2; i++) {
+		(void)snprintf(p, sizeof(p), "%s/bus/pci/devices/%s", d, fn[i]);
+		(void)mkdirs(p, 0755);
+		(void)snprintf(p, sizeof(p), "%s/bus/pci/devices/%s/class", d,
+		    fn[i]);
+		puts_to(p, "0x030000\n", 0644);
+		(void)snprintf(p, sizeof(p), "%s/bus/pci/devices/%s/vendor", d,
+		    fn[i]);
+		puts_to(p, i == 0 ? "0x8086\n" : vendor, 0644);
+		(void)snprintf(p, sizeof(p), "%s/bus/pci/devices/%s/device", d,
+		    fn[i]);
+		puts_to(p, "0x1234\n", 0644);
+		(void)snprintf(p, sizeof(p), "%s/bus/pci/devices/%s/boot_vga",
+		    d, fn[i]);
+		puts_to(p, i == 0 ? "1\n" : "0\n", 0644);
+	}
+}
+
 /*
  * swmtool session's add, list, dump and a container's removal, on the
  * install session_change left: box, a container on workspace 6, and vm3,
@@ -5552,6 +5580,62 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 	else {
 		show_log("lu4");
 		FAILM("a root of the world not updated");
+	}
+
+	/*
+	 * A box with no held GPU is not asked and keeps vm2's line; an
+	 * NVIDIA one: the VM's filled root gets the set, NVIDIA's kernel
+	 * side kept out first, from nonfree too; a new VM has the line.
+	 */
+	TEST("swmtool session: the held GPU asked, its packages in the root");
+	{
+		uint8_t	 m[KEYS_MASTER_LEN];
+		char	 smnt[600], vm2[64], got[900], *sl;
+		const char *const nv = "-R /.swmrepo -R "
+		    INSTALL_REPO_DEFAULT " -R " INSTALL_REPO_DEFAULT
+		    "/nonfree nvidia mesa-vulkan-nouveau "
+		    "linux-firmware-nvidia wlroots0.20 fontconfig "
+		    "xkeyboard-config\n";
+
+		(void)strlcpy(smnt, store, sizeof(smnt));
+		if ((sl = strrchr(smnt, '/')) != NULL)
+			*sl = '\0';
+		ok = mount(espdev, efi, "vfat", MS_RDONLY, NULL) == 0;
+		ok = ok && unwrap(efi, users[0], passes[0], m) == 0;
+		(void)umount(efi);
+		ok = ok && conf_of(espdev, efi, 0, c[0], sizeof(c[0]), b) == 0 &&
+		    in_store(store, c[0], "session_image", "vm2", vm2,
+		    sizeof(vm2));
+		ok = ok && session_run("lsg0", "vm2\nno\nguest\ndone\n", sv) ==
+		    0 && !logged_quiet("lsg0", "Held GPU") &&
+		    logged("lsg0", "nothing changed");
+		gpu_sys("nvbox", "0x10de\n");
+		(void)setenv("SWM_XBPS", ADD_STANDIN, 1);
+		ok = ok && session_run("lsg", "vm2\nno\nguest\n\ndone\n", sv) ==
+		    0 && logged("lsg", "Held GPU") &&
+		    logged("lsg", "session vm2: its root gets the GPU's packages") &&
+		    root_holds(smnt, m, vm2, "etc/xbps.d/" ROOT_NVIDIA_FILE, got,
+		    sizeof(got)) && strcmp(got, ROOT_NVIDIA_IGNORE) == 0 &&
+		    root_holds(smnt, m, vm2, "added", got, sizeof(got)) &&
+		    strlen(got) > strlen(nv) && strcmp(got + strlen(got) -
+		    strlen(nv), nv) == 0 && no_mappers();
+		(void)unsetenv("SWM_XBPS");
+		ok = ok && session_run("lsg1", "add\nvm4\nvm\n8\n\n\n\ngraphics\n"
+		    "done\n", sv) == 0 && conf_of(espdev, efi, 0, c[0],
+		    sizeof(c[0]), b) == 0 &&
+		    strstr(c[0], "session_gpu[vm4]\t= graphics\n") != NULL;
+		ok = ok && session_run("lsg2", "vm4\nyes\ndone\n", sv) == 0;
+		explicit_bzero(m, sizeof(m));
+		at("nogpu", got, sizeof(got));
+		(void)setenv("SWM_SYS", got, 1);
+	}
+	if (ok && !mounted_under(efi))
+		PASS();
+	else {
+		show_log("lsg0");
+		show_log("lsg");
+		show_log("lsg1");
+		FAILM("the held GPU's questions or packages are wrong");
 	}
 
 	/*
@@ -6111,13 +6195,18 @@ session_change(char *espdev, const char *efi, const char *store,
 	sv[6] = NULL;
 	(void)setenv("SWM_EFI", efi, 1);
 	(void)setenv("SWM_STORE", store, 1);
+	at("nogpu", p, sizeof(p));
+	(void)setenv("SWM_SYS", p, 1);
 	for (s = 0; s < 2; s++)
 		ok = ok && conf_of(espdev, efi, s, c0[s], sizeof(c0[s]),
 		    b0[s]) == 0;
 	rc = session_run("lss0", "done\n", sv);
 	ok = ok && rc == 0 && logged("lss0", "nothing changed");
+	gpu_sys("amdbox", "0x1002\n");
 	rc = session_run("lss", "vm1\nyes\nvm2\nno\nguest\ngraphics\nab\n"
 	    "host\nnone\nen_US.UTF-8\n16384\ndone\n", sv);
+	at("nogpu", p, sizeof(p));
+	(void)setenv("SWM_SYS", p, 1);
 	ok = ok && rc == 0 && logged("lss", "session: written") &&
 	    logged("lss", "please answer one of: guest/lan/full/none");
 	for (s = 0; ok && s < 2; s++) {
@@ -6162,6 +6251,7 @@ session_change(char *espdev, const char *efi, const char *store,
 	session_one_slot(espdev, efi);
 	world_legs(espdev, efi, store);
 	firmware_legs(espdev, efi);
+	(void)unsetenv("SWM_SYS");
 	(void)unsetenv("SWM_STORE");
 	(void)unsetenv("SWM_EFI");
 }

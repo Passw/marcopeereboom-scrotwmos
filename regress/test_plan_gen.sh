@@ -58,7 +58,7 @@
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 . "$ROOT/regress/tally.sh"
-PLAN=56
+PLAN=59
 
 [ -x "$SWMTOOL" ] || skip "swmtool not built (make -C installer)"
 
@@ -114,11 +114,13 @@ wizard() {
 	{ [ "$MARK" != "$W/media" ] || printf '%s\n' "${MEDIA_BASE:-}"
 	  cat "$1"; } > "$W/wizard.in"
 	if [ -n "${3:-}" ]; then
-		"$SWMTOOL" plan -S "$W/sys" -R "$REL" -M "$MARK" \
+		"$SWMTOOL" plan -S "$W/sys" -G "${GPUS:-$W/nogpu}" -R "$REL" \
+		    -M "$MARK" \
 		    -F "${FETCH:-$W/fetch}" -Q "$W/query" -o "$3" \
 		    < "$W/wizard.in" > "$2" 2>&1
 	else
-		"$SWMTOOL" plan -S "$W/sys" -R "$REL" -M "$MARK" \
+		"$SWMTOOL" plan -S "$W/sys" -G "${GPUS:-$W/nogpu}" -R "$REL" \
+		    -M "$MARK" \
 		    -F "${FETCH:-$W/fetch}" -Q "$W/query" \
 		    < "$W/wizard.in" > "$2" 2>&1
 	fi
@@ -141,6 +143,50 @@ wizard "$W/dom0.in" "$W/dom0.out" "$W/dom0.plan"
 [ "$_rc" = 0 ] && grep -qx "The plan is valid." "$W/dom0.out" &&
     pass "dom0: the wizard writes a plan that validates" ||
     { show "$W/dom0.out"; fail "dom0: the wizard failed (rc $_rc)"; }
+! grep -q "Held GPU" "$W/dom0.out" && ! grep -q "_gpu\[" "$W/dom0.plan" &&
+    pass "dom0: no GPU past the display GPU: no question, no line" ||
+    fail "dom0: a held GPU asked of a box with none"
+# <dir> <vendor>: a box of an Intel display GPU and a second GPU.
+gpu_box() {
+	for _f in "0000:00:02.0 0x8086 1" "0000:01:00.0 $2 0"; do
+		set -- "$1" "$2" $_f
+		_d="$1/bus/pci/devices/$3"
+		mkdir -p "$_d"
+		echo 0x030000 > "$_d/class"
+		echo "$4" > "$_d/vendor"
+		echo 0x1234 > "$_d/device"
+		echo "$5" > "$_d/boot_vga"
+	done
+}
+# The answers with the GPU's two questions in: vm1 on the default, which
+# is the GPU's first taker; vm2, a VM too, on its default, none.
+printf '%s\n' \
+    "" "" \
+    "" \
+    "" marco marcob "" host none "" 16384 "shell,firefox" "" yes yes \
+    ab host vm1 3-5 "" "" "" "" "" "" \
+    vm2 6-7 vm none shell "" "" yes "" \
+    "" "" rescue "" "" \
+    decoy "" orchid guest "" "" \
+    "" > "$W/gpu.in"
+gpu_box "$W/nv" 0x10de
+GPUS="$W/nv" wizard "$W/gpu.in" "$W/nv.out" "$W/nv.plan"
+[ "$_rc" = 0 ] && [ "$(grep -c 'Held GPU' "$W/nv.out")" = 2 ] &&
+    grep -q "Held GPU .*\[graphics\]" "$W/nv.out" &&
+    grep -qx "world_session_gpu\[vm1\]	= graphics" "$W/nv.plan" &&
+    grep -qx "world_session_packages\[vm1\]	= shell,firefox,nvidia" \
+    "$W/nv.plan" &&
+    grep -qx "world_session_gpu\[vm2\]	= none" "$W/nv.plan" &&
+    grep -qx "world_session_packages\[vm2\]	= shell" "$W/nv.plan" &&
+    pass "an NVIDIA GPU held: asked, first VM by default, its set added" ||
+    { show "$W/nv.out"; cat "$W/nv.plan"; fail "the NVIDIA box's plan is wrong"; }
+gpu_box "$W/amd" 0x1002
+GPUS="$W/amd" wizard "$W/gpu.in" "$W/amd.out" "$W/amd.plan"
+[ "$_rc" = 0 ] &&
+    grep -qx "world_session_gpu\[vm1\]	= graphics" "$W/amd.plan" &&
+    grep -qx "world_session_packages\[vm1\]	= shell,firefox" "$W/amd.plan" &&
+    pass "another vendor's GPU held: asked, no NVIDIA set" ||
+    { show "$W/amd.out"; fail "the AMD box's plan is wrong"; }
 ! grep -q "Network (none\|Network: \|static" "$W/dom0.out" &&
     ! grep -q "^network\|^address\|^gateway\|^dns" "$W/dom0.plan" &&
     pass "dom0: no network asked or said: the install type gives it" ||

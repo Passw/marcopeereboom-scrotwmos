@@ -30,6 +30,7 @@
 
 #include "installer/appliance.h"
 #include "installer/install.h"
+#include "lib/libsession/gpu.h"
 
 #include <sys/stat.h>		/* fchmod on the plan file */
 #include <sys/utsname.h>	/* the repodata's arch */
@@ -593,6 +594,44 @@ ask_pkgs(const char *pdef, const char *fetch, const char *query,
 	}
 }
 
+/* The box's GPUs past the display GPU, plan_gpu's word. */
+static int	box_gpu;
+
+int
+plan_gpu(const char *sys)
+{
+	struct gpu_box	b;
+	size_t		g;
+	int		r = PLAN_GPU_NONE;
+
+	if (gpu_box_read(sys, NULL, &b) == 0 && b.box == GPU_BOX_READ)
+		for (g = 0; g < b.ng; g++)
+			if ((int)b.g[g].fi != b.disp && r != PLAN_GPU_NVIDIA)
+				r = b.fn[b.g[g].fi].vendor == PCI_VENDOR_NVIDIA ?
+				    PLAN_GPU_NVIDIA : PLAN_GPU_OTHER;
+	gpu_box_free(&b);
+	return (r);
+}
+
+void
+plan_ask_gpu(int box, int on, char **v, char **pk)
+{
+	char	*p;
+
+	printf("graphics: the box's held GPU, given whole to this VM for its "
+	    "desktop, one VM a boot; none: never.\n");
+	if ((*v = ask_choice("Held GPU", answer_gpu_menu, on ? "graphics" :
+	    "none")) == NULL)
+		err(1, "ask_choice");
+	if (pk == NULL || box != PLAN_GPU_NVIDIA ||
+	    strcmp(*v, "graphics") != 0 || answer_has_set(*pk, "nvidia"))
+		return;
+	if (asprintf(&p, "%s%snvidia", *pk, **pk != '\0' ? "," : "") < 0)
+		err(1, "asprintf");
+	free(*pk);
+	*pk = p;
+}
+
 /*
  * One world: its name, its users (two for A/B), its isolation (a decoy
  * is a vm, a rescue a container), its session fields (the menus, the
@@ -608,14 +647,14 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 	const char *const	 yesno[] = { "no", "yes", NULL };
 	const struct world_menu	*m, *vn = NULL, *cn = NULL;
 	char			*name, *u1, *u2 = NULL, *iso, *pk, *apps, *cp, *sk;
-	char			*spk, *sap, *sh, *v, q[80], sq[80];
+	char			*spk, *sap, *sh, *v, *g, q[80], sq[80];
 	const char		*vs;
 	unsigned int		 used;
 	size_t			 i;
 	int			 ab = strcmp(kind, "ab") == 0;
 	int			 decoy = strcmp(kind, "decoy") == 0;
 	int			 rescue = strcmp(kind, "rescue") == 0;
-	int			 share = 0;
+	int			 share = 0, onit = 0;
 
 	printf("\n-- %s world --\n", ab ? "A/B" : kind);
 	if (decoy)
@@ -661,6 +700,12 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 	}
 	ask_pkgs(rescue ? "shell,rescue" : "shell,firefox", fetch, query,
 	    repo, &pk, &apps);
+	if (ab && box_gpu != PLAN_GPU_NONE && strcmp(iso, "vm") == 0) {
+		plan_ask_gpu(box_gpu, 1, &g, &pk);
+		fprintf(f, "world_gpu[%s]\t= %s\n", name, g);
+		onit = strcmp(g, "graphics") == 0;
+		free(g);
+	}
 	fprintf(f, "world_packages[%s]\t= %s\n", name, pk);
 	fprintf(f, "world_apps[%s]\t= %s\n", name, apps);
 	/*
@@ -700,6 +745,12 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 		printf("%s\n", m->say);
 		cp = ask_choice(m->ask, m->v, m->def);
 		ask_pkgs(pk, fetch, query, repo, &spk, &sap);
+		if (box_gpu != PLAN_GPU_NONE && strcmp(sk, "vm") == 0) {
+			plan_ask_gpu(box_gpu, !onit, &g, &spk);
+			fprintf(f, "world_session_gpu[%s]\t= %s\n", vs, g);
+			onit |= strcmp(g, "graphics") == 0;
+			free(g);
+		}
 		(void)snprintf(sq, sizeof(sq), "Join %s to the share", vs);
 		sh = share ? ask_choice(sq, yesno, "no") : strdup("no");
 		if (sh == NULL)
@@ -774,11 +825,12 @@ plan_pkgs(const char *pdef, const char *repo, char **pk, char **apps)
 }
 
 int
-plan_world(FILE *f, const char *repo)
+plan_world(FILE *f, const char *repo, int gpu)
 {
 	const char *const	 kinds[] = { "ab", "decoy", "rescue", NULL };
 	char			*k;
 
+	box_gpu = gpu;
 	k = ask_choice("Its kind", kinds, "ab");
 	ask_world(f, k, "xbps-fetch", "xbps-query", repo);
 	free(k);
@@ -1032,7 +1084,7 @@ cmd_plan(int argc, char **argv)
 	const char	*const bases[] = { "dom0", "byol", NULL };
 	const char	*const yesno[] = { "no", "yes", NULL };
 	const char	*out = NULL, *sysroot = "/sys/block", *release = NULL;
-	const char	*devroot = NULL;
+	const char	*devroot = NULL, *gpusys = "/sys";
 	const char	*mark = WIZARD_MEDIA_MARK, *fetch = "xbps-fetch";
 	const char	*query = "xbps-query";
 	char		*base, *kbd, *disk, *tz, *host, *pk, *plan = NULL;
@@ -1049,6 +1101,8 @@ cmd_plan(int argc, char **argv)
 			sysroot = argv[++ai];	/* a fixture, for the tests */
 		else if (strcmp(argv[ai], "-D") == 0 && ai + 1 < argc)
 			devroot = argv[++ai];	/* its nodes, the tests' */
+		else if (strcmp(argv[ai], "-G") == 0 && ai + 1 < argc)
+			gpusys = argv[++ai];	/* the GPUs' sysfs, the tests' */
 		else if (strcmp(argv[ai], "-R") == 0 && ai + 1 < argc)
 			release = argv[++ai];	/* the media's, for the tests */
 		else if (strcmp(argv[ai], "-M") == 0 && ai + 1 < argc)
@@ -1060,11 +1114,13 @@ cmd_plan(int argc, char **argv)
 		else {
 			fprintf(stderr, "usage: swmtool plan [-o <file>] "
 			    "[-S <sysfs block dir>] [-D <dev dir>] "
+			    "[-G <sysfs>] "
 			    "[-R <release dir>] [-M <media mark>] "
 			    "[-F <fetch>] [-Q <query>]\n");
 			return (2);
 		}
 	}
+	box_gpu = plan_gpu(gpusys);
 	/* The labels from /dev with /sys/block; a fixture's from -D alone. */
 	if (devroot == NULL && strcmp(sysroot, "/sys/block") == 0)
 		devroot = "/dev";

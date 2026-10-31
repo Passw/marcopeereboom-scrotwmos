@@ -260,8 +260,11 @@ static const char	packages_script[] =
 	"shift 4\n"
 	"mkdir -p \"$root/var/db/xbps/keys\"\n"
 	"cp /var/db/xbps/keys/*.plist \"$root/var/db/xbps/keys/\"\n"
+	"mkdir -p \"$root/etc/xbps.d\"\n"
+	"printf '" ROOT_NVIDIA_IGNORE "' > "
+	"\"$root/etc/xbps.d/" ROOT_NVIDIA_FILE "\"\n"
 	"xbps-install -S -y -r \"$root\" ${own:+-R \"$own\"} -R \"$repo\" "
-	"-c \"$cache\" \"$@\"\n";
+	"-R \"$repo/nonfree\" -c \"$cache\" \"$@\"\n";
 
 /*
  * The packages script on mnt, from repo and own, fetched into cache: the base

@@ -385,6 +385,13 @@ static const struct {
 	{ "shell",		"binutils vim gvim tmux rsync curl wget git less "
 	    "man-pages mdocml file htop lsof strace iputils bind-utils openssh "
 	    "jq zip unzip psmisc procps-ng pciutils usbutils tree ripgrep" },
+	/*
+	 * A VM given a whole NVIDIA GPU: NVIDIA's user side (nvidia, its
+	 * kernel side kept out by ROOT_NVIDIA_IGNORE), nouveau's if that is
+	 * not the guest kernel's version, and what the compositor links.
+	 */
+	{ "nvidia",		"nvidia mesa-vulkan-nouveau linux-firmware-nvidia "
+	    "wlroots0.20 fontconfig xkeyboard-config" },
 };
 
 /* The session essentials (install.h): world roots and byol both. */
@@ -435,6 +442,7 @@ static const char *const	net_menu[] = { "guest", "lan", "full", "none",
     NULL };
 static const char *const	net_none[] = { "none", NULL };
 static const char *const	pids[] = { "4096", "8192", "16384", NULL };
+const char *const	answer_gpu_menu[] = { "none", "graphics", NULL };
 #define NET_SAY	"guest: the internet only; lan: the LAN only; full: both; " \
 		"none: no network."
 static const struct world_menu	menus[] = {
@@ -460,6 +468,13 @@ on_menu(const char *const *m, const char *s)
 		if (strcmp(*m, s) == 0)
 			return (1);
 	return (0);
+}
+
+/* A held GPU's ask, world_gpu's and world_session_gpu's. */
+static int
+v_gpu(const char *s)
+{
+	return (on_menu(answer_gpu_menu, s) ? 0 : -1);
 }
 
 /* A session field: a word on a menu; on its kind's, world_shape. */
@@ -625,6 +640,7 @@ static const struct field world_fields[] = {
 	{ "world_lang",		offsetof(struct install_world, lang),		0, v_menu },
 	{ "world_pids_max",	offsetof(struct install_world, pids_max),	0, v_menu },
 	{ "world_share",	offsetof(struct install_world, share),		0, v_yesno },
+	{ "world_gpu",		offsetof(struct install_world, gpu),		0, v_gpu },
 };
 
 #define NWORLD_FIELDS	(sizeof(world_fields) / sizeof(world_fields[0]))
@@ -638,6 +654,7 @@ static const struct field session_fields[] = {
 	{ "world_session_packages", offsetof(struct install_session, packages), 0, v_pkgsets },
 	{ "world_session_apps",	offsetof(struct install_session, apps),		0, v_apps },
 	{ "world_session_share", offsetof(struct install_session, share),	0, v_yesno },
+	{ "world_session_gpu",	offsetof(struct install_session, gpu),		0, v_gpu },
 };
 
 #define NSESSION_FIELDS	(sizeof(session_fields) / sizeof(session_fields[0]))
@@ -846,6 +863,13 @@ world_shape(const char *path, struct install_world *w, int dhcp)
 		    w->name);
 		return (-1);
 	}
+	answer_default(&w->gpu, "none");
+	if (strcmp(w->gpu, "none") != 0 && (strcmp(w->kind, "ab") != 0 ||
+	    strcmp(w->isolation, "vm") != 0)) {
+		warnx("%s: world %s: a held GPU is an A/B world's VM's", path,
+		    w->name);
+		return (-1);
+	}
 	/* Rescue is root in a container, with every repair tool. */
 	if (rescue && (strcmp(w->isolation, "container") != 0 ||
 	    !answer_has_set(w->packages, "rescue"))) {
@@ -928,6 +952,13 @@ answer_sessions(const char *path, struct install_answer *ans, int dhcp)
 		answer_default(&s->packages, ans->world[w].packages);
 		answer_default(&s->apps, ans->world[w].apps);
 		answer_default(&s->share, "no");
+		answer_default(&s->gpu, "none");
+		if (strcmp(s->gpu, "none") != 0 &&
+		    strcmp(s->kind, "vm") != 0) {
+			warnx("%s: session %s: a held GPU is a VM's", path,
+			    s->name);
+			return (-1);
+		}
 	}
 	return (0);
 }

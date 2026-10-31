@@ -343,7 +343,8 @@ int	cmd_world(int argc, char **argv);
  */
 void	appliance_session_lines(FILE *f, const char *s, const char *iso,
 	    const char *root, int slot, const char *net, int u, int c,
-	    int share);
+	    int share,
+	    const char *gpu);
 /* Slot's color c, c below 1 + INSTALL_SESSIONS_MAX. */
 const char	*appliance_color(int slot, int c);
 void	appliance_container_lines(FILE *f, const char *s, const char *lang,

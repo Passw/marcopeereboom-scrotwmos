@@ -82,6 +82,7 @@ struct install_world {
 	char	*pids_max;	/* process limit; NULL: none		*/
 	char	*share;		/* "yes" or "no" (default): its own session
 				   in its share, an A/B world's alone	*/
+	char	*gpu;		/* "none" (default) or "graphics": a VM's */
 };
 
 /* An A/B world's VM session beyond its own. */
@@ -97,6 +98,7 @@ struct install_session {
 	char	*apps;		/* its other packages; its world's	*/
 	char	*share;		/* "yes" or "no" (default): in its
 				   world's share			*/
+	char	*gpu;		/* "none" (default) or "graphics": a VM's */
 };
 
 struct install_answer {
@@ -159,13 +161,34 @@ char	*ask_choice(const char *prompt, const char *const *choices,
  * decoy or rescue -- then its world keys, written to f; its packages
  * checked against repo.  0.
  */
-int	plan_world(FILE *f, const char *repo);
+int	plan_world(FILE *f, const char *repo, int gpu);
 /*
  * A session's package sets (pdef the default) and its other packages,
  * one a line, each checked against repo, as the wizard asks a world's.
  * Caller frees.
  */
 void	plan_pkgs(const char *pdef, const char *repo, char **pk, char **apps);
+/* The GPUs past the display GPU under sysfs root sys. */
+#define PLAN_GPU_NONE	0
+#define PLAN_GPU_OTHER	1	/* one or more, none NVIDIA's */
+#define PLAN_GPU_NVIDIA	2	/* NVIDIA's among them */
+int	plan_gpu(const char *sys);
+/*
+ * Whether a VM takes the held GPU of a box plan_gpu calls box, on the
+ * answer: into *v (the caller frees), with the nvidia set added to *pk
+ * (pk NULL: a root already filled) where the box needs it.
+ */
+void	plan_ask_gpu(int box, int on, char **v, char **pk);
+/* A held GPU's menu. */
+extern const char *const	answer_gpu_menu[];
+/*
+ * What keeps NVIDIA's kernel side, a compiler with it, out of a root, xbps's
+ * config there: dkms never runs in a root, the firmware comes signed beside
+ * the VM's kernel, the GTK libraries are nvidia-settings' alone.
+ */
+#define ROOT_NVIDIA_FILE	"10-nvidia.conf"	/* in etc/xbps.d */
+#define ROOT_NVIDIA_IGNORE	"ignorepkg=nvidia-dkms\n" \
+	"ignorepkg=nvidia-firmware\nignorepkg=nvidia-gtklibs\n"
 /*
  * A world's session field: its answer key, the
  * wizard's question and the line said before it (NULL for none), and a

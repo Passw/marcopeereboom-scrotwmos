@@ -1942,12 +1942,18 @@ out:
  * configs, each line asked for edited in place and every other kept.
  */
 #define SESSION_MAX	(1 + INSTALL_SESSIONS_MAX)
+struct sess_in;
+static int	add_stack(const char *, const char *, const struct sess_in *,
+		    const char *, const char *);
 struct sess_in {
 	const char	*user[UPGRADE_SLOTS], *store, *fill, *repo, *own;
 	const char	*kernels;		/* the VM kernels (rescue's) */
 	char		*pass[UPGRADE_SLOTS];	/* wiped at their last use */
 	int		 nslot;			/* the world's: 1 or 2 */
 	int		 mode;			/* list, dump, or 0: change */
+	int		 gpu;			/* the box's: PLAN_GPU_* */
+	char		 stack[SESSION_MAX][64];/* roots to get the nvidia set */
+	size_t		 nstack;
 	struct timespec	 stamp;
 };
 
@@ -2091,11 +2097,27 @@ static const char *const	sess_key[][3] = {
 	{ "world_pids_max", "session_pids_max", "" },
 };
 
-static const char *const	held_gpu[] = { "none", "graphics", NULL };
+/* Whether s's root gets the nvidia set once the configs are written. */
+static void
+sess_stack(struct sess_in *in, const char *s, int want)
+{
+	size_t	i;
 
-/* Session s's fields asked, a VM's held GPU too, set in both slots' conf. */
+	for (i = 0; i < in->nstack && strcmp(in->stack[i], s) != 0; i++)
+		;
+	if (i < in->nstack && !want)
+		memmove(in->stack[i], in->stack[i + 1], (--in->nstack - i) *
+		    sizeof(in->stack[0]));
+	else if (i == in->nstack && want && in->nstack < SESSION_MAX)
+		(void)strlcpy(in->stack[in->nstack++], s, sizeof(in->stack[0]));
+}
+
+/*
+ * Session s's fields asked, a VM's held GPU too on a box with one, set in
+ * both slots' conf.
+ */
 static int
-sess_ask(char *conf[UPGRADE_SLOTS], const char *s, int vm)
+sess_ask(struct sess_in *in, char *conf[UPGRADE_SLOTS], const char *s, int vm)
 {
 	const struct world_menu	*m;
 	const char *const	*menu;
@@ -2123,14 +2145,13 @@ sess_ask(char *conf[UPGRADE_SLOTS], const char *s, int vm)
 			}
 		free(v);
 	}
-	if (!vm)
+	if (!vm || in->gpu == PLAN_GPU_NONE)
 		return (0);
 	cur = conf_get(conf[UPGRADE_A], "session_gpu", s, "", "none", buf,
 	    sizeof(buf));
-	printf("graphics: the box's held GPU, given whole to this VM for its "
-	    "desktop, one VM a boot; none: never.\n");
-	if ((v = ask_choice("Held GPU", held_gpu, cur)) == NULL)
-		return (-1);
+	plan_ask_gpu(in->gpu, strcmp(cur, "graphics") == 0, &v, NULL);
+	sess_stack(in, s, in->gpu == PLAN_GPU_NVIDIA &&
+	    strcmp(v, "graphics") == 0);
 	for (t = 0; t < UPGRADE_SLOTS; t++)
 		if (conf[t] != NULL && (conf[t] = conf_edit(conf[t],
 		    "session_gpu", s, "", v)) == NULL) {
@@ -2240,6 +2261,7 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 	const char			*fill[11];
 	char				*nm = NULL, *iso = NULL, *ws = NULL;
 	char				*pk = NULL, *ap = NULL, *out, *l, *sh;
+	char				*gpu = NULL;
 	const char			*def;
 	const char *const		*menu;
 	char				*v[3] = { NULL, NULL, NULL };
@@ -2307,6 +2329,9 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 		v[x] = ask_choice(m->ask, menu, def);
 	}
 	plan_pkgs("shell", in->repo, &pk, &ap);
+	if (vm && in->gpu != PLAN_GPU_NONE)
+		plan_ask_gpu(in->gpu, strstr(conf[UPGRADE_A], "= graphics\n") ==
+		    NULL, &gpu, &pk);
 	/* In the world's share only as asked; swmtool share join, later. */
 	share = conf_get(conf[UPGRADE_A], "share_dir", NULL, "", NULL, probe,
 	    sizeof(probe)) != NULL;
@@ -2365,7 +2390,7 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 			goto out;
 		fputs(conf[t], f);
 		appliance_session_lines(f, nm, iso, lab[UPGRADE_A], t, v[0], u,
-		    color_free(conf[t], t), share);
+		    color_free(conf[t], t), share, gpu);
 		if (!vm)
 			appliance_container_lines(f, nm, v[1], v[2],
 			    lab[UPGRADE_SLOTS], 0);
@@ -2393,6 +2418,7 @@ out:
 	free(ws);
 	free(pk);
 	free(ap);
+	free(gpu);
 	return (rc);
 }
 
@@ -2554,7 +2580,8 @@ session_on(int espfd, void *arg)
 					goto out;
 			}
 			ngone++;
-		} else if (sess_ask(conf, nm[i], vm) != 0)
+			sess_stack(in, nm[i], 0);
+		} else if (sess_ask(in, conf, nm[i], vm) != 0)
 			goto out;
 		free(y);
 	}
@@ -2647,8 +2674,8 @@ cmd_session(int argc, char **argv)
 	char		*pass[UPGRADE_SLOTS] = { NULL, NULL };
 	const char	*passfile = NULL, *esp = NULL, *efi;
 	char		*self = NULL;
-	char		*ownp = NULL, *kernp = NULL;
-	size_t		 ulen[UPGRADE_SLOTS], plen[UPGRADE_SLOTS];
+	char		*ownp = NULL, *kernp = NULL, *kept = NULL, *cp;
+	size_t		 ulen[UPGRADE_SLOTS], plen[UPGRADE_SLOTS], n, klen = 0;
 	int		 i, s, rc = 1;
 
 	memset(&in, 0, sizeof(in));
@@ -2687,6 +2714,7 @@ cmd_session(int argc, char **argv)
 	    (in.kernels = own_repo(esp, 1, &kernp)) == NULL)))
 		goto out;
 	in.fill = hook(esp, "SWM_FILL", self, "the images are filled by");
+	in.gpu = plan_gpu(hook(esp, "SWM_SYS", "/sys", "the GPUs are read from"));
 	/* One credential for a one-slot world (the decoy, rescue). */
 	if ((in.nslot = creds(passfile, 1, UPGRADE_SLOTS, user, ulen, pass,
 	    plen)) < 1)
@@ -2695,15 +2723,29 @@ cmd_session(int argc, char **argv)
 		in.user[s] = user[s];
 		in.pass[s] = pass[s];
 	}
+	/* session_on wipes the passwords; a VM's root needs A's after it. */
+	if (in.gpu == PLAN_GPU_NVIDIA && in.mode == 0 && ((cp =
+	    strdup(pass[UPGRADE_A])) == NULL || (kept = cred_keep(cp,
+	    &klen), free(cp), kept == NULL)))
+		goto out;
 	if (provision_now(&in.stamp) != 0 ||
 	    upgrade_mounted(esp, efi, session_on, &in) != 0)
 		goto out;
 	rc = 0;
+	/* A VM just given the GPU: its root gets what the GPU needs. */
+	for (n = 0; n < in.nstack; n++)
+		if (add_stack(esp, efi, &in, kept, in.stack[n]) != 0) {
+			warnx("session: %s has the GPU but not its packages: "
+			    "run swmtool session again, its root not in use",
+			    in.stack[n]);
+			rc = 1;
+		}
 out:
 	for (s = 0; s < UPGRADE_SLOTS; s++) {
 		cred_free(user[s], ulen[s]);
 		cred_free(pass[s], plen[s]);
 	}
+	cred_free(kept, klen);
 	free(self);
 	free(ownp);
 	free(kernp);
@@ -2723,6 +2765,7 @@ struct world_in {
 	char		*user, *pass;		/* the opener's, wiped */
 	struct timespec	 stamp;
 	int		 crash;			/* SWM_CRASH, a test's */
+	int		 gpu;			/* the box's: PLAN_GPU_* */
 };
 
 /* The keys world holds, in pages of their own: the opener's, then two. */
@@ -2773,7 +2816,7 @@ world_add(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 	    (int)c->len[KEYS_CONFIG_HOST], (const char *)c->f[KEYS_CONFIG_HOST],
 	    strstr(conf, "\nallow_hotplug\t\t= 1\n") != NULL ? "yes" : "no",
 	    strstr(conf, "\npoints\t\t\t= 0\n") != NULL ? "no" : "yes");
-	(void)plan_world(f, in->repo);
+	(void)plan_world(f, in->repo, in->gpu);
 	if (fclose(f) != 0)
 		goto out;
 	(void)snprintf(path, sizeof(path), "/proc/self/fd/%d", fd =
@@ -3328,6 +3371,7 @@ cmd_world(int argc, char **argv)
 	    &ownp)) == NULL || (in.kernels = own_repo(esp, 1, &kernp)) == NULL)
 		goto out;
 	in.fill = hook(esp, "SWM_FILL", self, "the images are filled by");
+	in.gpu = plan_gpu(hook(esp, "SWM_SYS", "/sys", "the GPUs are read from"));
 	/* A test's crash before keys.wrap, a world added cut off. */
 	if ((v = hook(esp, "SWM_CRASH", NULL, "an add cut off at keys.wrap:")) !=
 	    NULL)
@@ -3386,6 +3430,7 @@ struct add_in {
 	char		*user, *pass;	/* the password wiped at its last use */
 	char *const	*pkg;		/* npkg, then NULL */
 	size_t		 npkg;
+	int		 nvidia;	/* the nvidia set: its xbps config first */
 	int		 lex, sfd;	/* the store */
 	int		 open, rw;	/* swmtool open, --rw */
 	int		 points;	/* swmtool points: the list */
@@ -3928,11 +3973,11 @@ add_xbps_run(struct add_in *in, const char *mnt, char *const *pkg,
     size_t npkg)
 {
 	const char	**av;
-	char		  at[PATH_MAX];
+	char		  at[PATH_MAX], nonfree[ADD_CONF_MAX];
 	size_t		  n = 0;
 	int		  rc;
 
-	if ((av = calloc(npkg + 7, sizeof(*av))) == NULL) {
+	if ((av = calloc(npkg + 9, sizeof(*av))) == NULL) {
 		warn("calloc");
 		return (-1);
 	}
@@ -3945,8 +3990,11 @@ add_xbps_run(struct add_in *in, const char *mnt, char *const *pkg,
 	av[n++] = "-R";
 	av[n++] = ADD_OWN_AT;
 	if (in->repo != NULL) {
+		(void)snprintf(nonfree, sizeof(nonfree), "%s/nonfree", in->repo);
 		av[n++] = "-R";
 		av[n++] = in->repo;
+		av[n++] = "-R";
+		av[n++] = nonfree;
 	}
 	memcpy(av + n, pkg, (npkg + 1) * sizeof(*av));
 	rc = jail_exec(mnt, NULL, in->own, av, ADD_CAPS_KEEP, "add",
@@ -3958,6 +4006,32 @@ add_xbps_run(struct add_in *in, const char *mnt, char *const *pkg,
 		rc = -1;
 	}
 	free(av);
+	return (rc);
+}
+
+/*
+ * ROOT_NVIDIA_IGNORE in the root at mnt, for a root filled before it was
+ * every root's: the root's own directories, never a link out of it.  0, or
+ * -1 said.
+ */
+static int
+add_nvidia_conf(const char *mnt)
+{
+	const char	*conf = ROOT_NVIDIA_IGNORE;
+	int		 root, fd = -1, rc = -1;
+
+	if ((root = open(mnt, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) >= 0 && mkdir_beneath(root, "etc/xbps.d", 0755) == 0 &&
+	    (fd = openat_beneath(root, "etc/xbps.d/" ROOT_NVIDIA_FILE,
+	    O_WRONLY | O_CREAT | O_TRUNC, 0644, 0)) >= 0 &&
+	    session_writen(fd, conf, strlen(conf), NULL) == 0)
+		rc = 0;
+	if (rc != 0)
+		warn("the root's xbps config");
+	if (fd >= 0)
+		(void)close(fd);
+	if (root >= 0)
+		(void)close(root);
 	return (rc);
 }
 
@@ -3976,7 +4050,8 @@ add_xbps(struct add_in *in, const char *mnt)
 	int		 fd, rc;
 
 	if (!in->update)
-		return (add_xbps_run(in, mnt, in->pkg, in->npkg));
+		return (in->nvidia && add_nvidia_conf(mnt) != 0 ? -1 :
+		    add_xbps_run(in, mnt, in->pkg, in->npkg));
 	if ((fd = memfd_create("xbps", MFD_CLOEXEC)) < 0) {
 		warn("update: xbps's words");
 		return (-1);
@@ -4667,6 +4742,52 @@ update_roots(const char *esp, const char *efi, const char *own,
 		printf("swmtool: package update complete\n");
 	cred_free(in.user, ulen);
 	cred_free(in.pass, plen);
+	return (rc);
+}
+
+/*
+ * The nvidia set in session s's root, by slot A's username and pass:
+ * swmtool session's, for a VM it gave the GPU.  0, or 1 said.
+ */
+static int
+add_stack(const char *esp, const char *efi, const struct sess_in *si,
+    const char *pass, const char *s)
+{
+	struct add_in	 in;
+	char		 set[128], *pk[16], *ucopy = NULL, *pcopy = NULL;
+	size_t		 ulen = 0, plen = 0;
+	int		 n, rc = 1;
+
+	memset(&in, 0, sizeof(in));
+	in.sfd = -1;
+	for (n = 0; n < ADD_ROOTS_MAX; n++)
+		in.r[n].fd = -1;
+	in.kr.fd = -1;
+	(void)strlcpy(set, answer_pkgset_packages("nvidia"), sizeof(set));
+	for (in.npkg = 0, pk[0] = strtok(set, " "); pk[in.npkg] != NULL;
+	    pk[++in.npkg] = strtok(NULL, " "))
+		;
+	in.pkg = pk;
+	in.nvidia = 1;
+	in.sess = s;
+	in.own = si->own;
+	in.repo = si->repo;
+	in.store = si->store;
+	in.xbps = hook(esp, "SWM_XBPS", ADD_XBPS, "xbps-install is");
+	if ((ucopy = strdup(si->user[UPGRADE_A])) != NULL &&
+	    (pcopy = strdup(pass)) != NULL &&
+	    (in.user = cred_keep(ucopy, &ulen)) != NULL &&
+	    (in.pass = cred_keep(pcopy, &plen)) != NULL) {
+		printf("session %s: its root gets the GPU's packages\n", s);
+		(void)fflush(stdout);
+		rc = add_roots(&in, esp, efi);
+	}
+	cred_free(in.user, ulen);
+	cred_free(in.pass, plen);
+	if (pcopy != NULL)
+		explicit_bzero(pcopy, strlen(pcopy));
+	free(pcopy);
+	free(ucopy);
 	return (rc);
 }
 

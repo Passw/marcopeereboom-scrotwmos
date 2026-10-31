@@ -293,7 +293,8 @@ appliance_color(int slot, int c)
  */
 void
 appliance_session_lines(FILE *f, const char *s, const char *iso,
-    const char *root, int slot, const char *net, int u, int c, int share)
+    const char *root, int slot, const char *net, int u, int c, int share,
+    const char *gpu)
 {
 	fprintf(f,
 	    "session_isolation[%s]\t= %s\n"
@@ -308,6 +309,8 @@ appliance_session_lines(FILE *f, const char *s, const char *iso,
 		fprintf(f, "session_daemon[%s]\t= /usr/local/bin/swm-vmm\n", s);
 	if (share)
 		appliance_share_lines(f, s);
+	if (gpu != NULL && strcmp(gpu, "none") != 0)
+		fprintf(f, "session_gpu[%s]\t= %s\n", s, gpu);
 }
 
 void
@@ -477,7 +480,7 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 		fprintf(f, "rescue\t\t\t= %s\n", w->name);
 	/* Each session in the share only as asked: none by default. */
 	appliance_session_lines(f, w->name, w->isolation, root, slot,
-	    rescue ? NULL : w->net, 0, 0, strcmp(w->share, "yes") == 0);
+	    rescue ? NULL : w->net, 0, 0, strcmp(w->share, "yes") == 0, w->gpu);
 	if (container)
 		appliance_container_lines(f, w->name, w->lang, w->pids_max,
 		    home, rescue);
@@ -487,7 +490,7 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 		k++;
 		appliance_session_lines(f, ans->vm[i].name, ans->vm[i].kind,
 		    *vms++, slot, ans->vm[i].net, (int)k, (int)k,
-		    strcmp(ans->vm[i].share, "yes") == 0);
+		    strcmp(ans->vm[i].share, "yes") == 0, ans->vm[i].gpu);
 		if (strcmp(ans->vm[i].kind, "container") == 0)
 			appliance_container_lines(f, ans->vm[i].name, w->lang,
 			    w->pids_max, shome[k - 1], 0);
