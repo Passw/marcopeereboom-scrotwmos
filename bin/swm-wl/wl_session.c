@@ -1892,7 +1892,8 @@ handle_frame_damage(struct bus_session *bs, struct bus_msg *msg)
 		/*
 		 * One buffer a window: the last one again while the window
 		 * sits where it did, in the same region at the same stride.
-		 * Setting it again marks the window damaged.
+		 * Setting it again marks the window damaged; the screen's
+		 * copy is told too, or it keeps the frame before.
 		 */
 		if (ww->bus_buffer != NULL) {
 			wpb = wl_container_of(ww->bus_buffer, wpb, base);
@@ -1905,8 +1906,7 @@ handle_frame_damage(struct bus_session *bs, struct bus_msg *msg)
 					warnx("session %s: a window's buffer "
 					    "reused", bs->name);
 				}
-				wlr_scene_buffer_set_buffer(ww->bus_scene_buf,
-				    &wpb->base);
+				screen_redrawn(ww->bus_scene_buf, &wpb->base);
 				continue;
 			}
 		}

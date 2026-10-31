@@ -67,6 +67,8 @@ size_t	screen_modifiers(uint64_t *mod, size_t max);
 void	screen_frame(struct wlr_output *);
 /* A buffer node's damage, as wlroots' scene is given it; NULL, whole. */
 void	screen_damage(struct wlr_scene_buffer *, const pixman_region32_t *);
+/* b, a node's buffer of pixels drawn anew in place: the scene told, whole. */
+void	screen_redrawn(struct wlr_scene_buffer *, struct wlr_buffer *);
 /*
  * The output shows the screen's composited frame: dom0 commits it, the
  * scene draws nothing there.  screen_flip commits the latched frame, at

@@ -547,6 +547,13 @@ screen_damage(struct wlr_scene_buffer *sb, const pixman_region32_t *d)
 		pixman_region32_union(&n->damage, &n->damage, d);
 }
 
+void
+screen_redrawn(struct wlr_scene_buffer *sb, struct wlr_buffer *b)
+{
+	wlr_scene_buffer_set_buffer(sb, b);
+	screen_damage(sb, NULL);
+}
+
 /*
  * scene_items' source of a buffer node: its id, once held; the damage
  * since the last SCENE, in the buffer.  A buffer of pixels is copied

@@ -911,8 +911,8 @@ test_sources(int card)
 		uint64_t	 pitch;
 
 		settle();
+		/* Held, as a session's window holds its own. */
 		sb2 = wlr_scene_buffer_create(desktop_tree, &pb->base);
-		wlr_buffer_drop(&pb->base);
 		frame();
 		type = imp_recv(&id2, &seq2, &nfd, &size);
 		imp_answer(seq2, id2, VGF_OK);
@@ -927,9 +927,25 @@ test_sources(int card)
 		    last.u.src_add.format == BUS_BUF_ARGB8888,
 		    "a buffer of pixels: its dumb copy, its pixels at its "
 		    "pitch, imported and named");
+		/*
+		 * A frame drawn in the same buffer: the copy follows.  The
+		 * SCENE at the IMPORT's reply first, whole.
+		 */
+		frame();
+		settle();
+		wlr_scene_node_set_position(&sb2->node, 1, 1);
+		frame();
+		settle();
+		pb->px[0] = 0xff0000ff;
+		screen_redrawn(sb2, &pb->base);
+		frame();
+		(void)scr_drain(t, 64, NULL);
+		check(px != MAP_FAILED && px[0] == 0xff0000ff,
+		    "a frame in the same buffer: its dumb copy has it");
 		if (px != MAP_FAILED)
 			(void)munmap(px, (size_t)size);
 		wlr_scene_node_destroy(&sb2->node);
+		wlr_buffer_drop(&pb->base);
 	}
 out:
 	wlr_scene_node_destroy(&r->node);
