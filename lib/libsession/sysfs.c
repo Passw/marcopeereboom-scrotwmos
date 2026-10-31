@@ -47,6 +47,19 @@ sys_line(const char *dir, const char *file, char *buf, size_t len)
 	return (0);
 }
 
+unsigned long long
+sys_num(const char *dir, const char *file, unsigned long long def)
+{
+	unsigned long long	v;
+	char			buf[32], *e;
+
+	if (sys_line(dir, file, buf, sizeof(buf)) != 0)
+		return (def);
+	errno = 0;
+	v = strtoull(buf, &e, 10);
+	return (e == buf || errno != 0 ? def : v);
+}
+
 int
 sys_put(const char *path, const char *value)
 {

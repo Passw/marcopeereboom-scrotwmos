@@ -30,6 +30,7 @@
 
 #include "installer/install.h"
 #include "lib/libsession/dom0_fstab.h"	/* dom0_label_of */
+#include "lib/libsession/sysfs.h"
 
 #include <sys/file.h>
 #include <sys/ioctl.h>
@@ -77,25 +78,6 @@ is_virtual(const char *name)
 		if (strncmp(name, pfx[i], strlen(pfx[i])) == 0)
 			return (1);
 	return (0);
-}
-
-/* Read a small sysfs file as an unsigned value; 0 if absent/unreadable. */
-static unsigned long long
-read_ull(const char *dir, const char *leaf)
-{
-	char			path[512];
-	FILE			*f;
-	unsigned long long	 v = 0;
-
-	if (snprintf(path, sizeof(path), "%s/%s", dir, leaf) >=
-	    (int)sizeof(path))
-		return (0);
-	if ((f = fopen(path, "r")) == NULL)
-		return (0);
-	if (fscanf(f, "%llu", &v) != 1)
-		v = 0;
-	(void)fclose(f);
-	return (v);
 }
 
 /* Does dir/holders name another device (dm, md, bcache) built on it? */
@@ -163,19 +145,11 @@ has_partitions(const char *devdir, const char *name, int *heldp)
 static void
 read_str(const char *dir, const char *leaf, char *out, size_t cap)
 {
-	char	 path[PATH_MAX];
-	FILE	*f;
 	size_t	 n;
 
-	out[0] = '\0';
-	if (snprintf(path, sizeof(path), "%s/%s", dir, leaf) >=
-	    (int)sizeof(path) || (f = fopen(path, "r")) == NULL)
+	if (sys_line(dir, leaf, out, cap) != 0)
 		return;
-	if (fgets(out, (int)cap, f) == NULL)
-		out[0] = '\0';
-	(void)fclose(f);
-	for (n = strlen(out); n > 0 && (out[n - 1] == '\n' ||
-	    out[n - 1] == ' '); n--)
+	for (n = strlen(out); n > 0 && out[n - 1] == ' '; n--)
 		out[n - 1] = '\0';
 	/* A device names itself: no escape reaches the wizard's list. */
 	for (n = 0; out[n] != '\0'; n++)
@@ -229,23 +203,15 @@ parts_of(const char *devdir, const char *devroot, struct blockdev *b)
 	if ((d = opendir(devdir)) == NULL)
 		return;
 	while ((e = readdir(d)) != NULL) {
-		char	 p[PATH_MAX], ev[PATH_MAX], fn[DOM0_LABEL_MAX], *s;
-		FILE	*f;
+		char	 p[PATH_MAX], fn[DOM0_LABEL_MAX];
 
 		if (strncmp(e->d_name, b->name, nlen) != 0 ||
 		    e->d_name[nlen] == '\0')
 			continue;
-		if (snprintf(p, sizeof(p), "%s/%s/uevent", devdir,
-		    e->d_name) < (int)sizeof(p) && (f = fopen(p, "r")) != NULL) {
-			while (fgets(ev, sizeof(ev), f) != NULL) {
-				ev[strcspn(ev, "\n")] = '\0';
-				if ((s = strchr(ev, '=')) != NULL &&
-				    strncmp(ev, "PARTNAME=", 9) == 0 &&
-				    strcmp(s + 1, INSTALL_LABEL_SWMDATA) == 0)
-					b->install = 1;
-			}
-			(void)fclose(f);
-		}
+		if (snprintf(p, sizeof(p), "%s/%s", devdir, e->d_name) <
+		    (int)sizeof(p) && sys_uevent(p, "PARTNAME", fn,
+		    sizeof(fn)) == 0 && strcmp(fn, INSTALL_LABEL_SWMDATA) == 0)
+			b->install = 1;
 		if (devroot == NULL || snprintf(p, sizeof(p), "%s/%s",
 		    devroot, e->d_name) >= (int)sizeof(p) ||
 		    dom0_label_of(p, DOM0_LABEL_VFAT, fn) != 0)
@@ -288,11 +254,11 @@ block_scan(const char *sysroot, const char *devroot, struct blockdev *out,
 		/* Real /sys/block entries are directories (device symlinks). */
 		if (stat(devdir, &st) != 0 || !S_ISDIR(st.st_mode))
 			continue;
-		if ((size = read_ull(devdir, "size") * 512ULL) == 0 ||
+		if ((size = sys_num(devdir, "size", 0) * 512ULL) == 0 ||
 		    strlen(e->d_name) >= sizeof(out[0].name))
 			continue;	/* an empty card slot, an absurd name */
 		/* Read-only: nothing is installed there (an eMMC boot area). */
-		if (read_ull(devdir, "ro") != 0)
+		if (sys_num(devdir, "ro", 0) != 0)
 			continue;
 		/* A disk: one past the cap is the one that says so. */
 		if ((size_t)n == max) {
@@ -313,7 +279,7 @@ block_scan(const char *sysroot, const char *devroot, struct blockdev *out,
 		if (b->bus[0] == '\0' && b->is_nvme)
 			(void)snprintf(b->bus, sizeof(b->bus), "nvme");
 		/* An SD card in a native slot reports removable 0 too. */
-		b->removable = read_ull(devdir, "removable") == 1 ||
+		b->removable = sys_num(devdir, "removable", 0) == 1 ||
 		    strcmp(b->bus, "usb") == 0 || strcmp(type, "SD") == 0;
 		media += b->media;
 	}
@@ -570,7 +536,7 @@ part_sysfs(dev_t disk, const char *part, int n, char *dir, size_t cap)
 		return (0);
 	(void)snprintf(dir, cap, "/sys/dev/block/%u:%u", major(p.st_rdev),
 	    minor(p.st_rdev));
-	if (read_ull(dir, "partition") != (unsigned long long)n)
+	if (sys_num(dir, "partition", 0) != (unsigned long long)n)
 		return (0);
 	read_str(dir, "../dev", parent, sizeof(parent));
 	(void)snprintf(want, sizeof(want), "%u:%u", major(disk), minor(disk));
@@ -592,8 +558,8 @@ disk_part_of(int diskfd, const char *part, int n, unsigned long long start,
 	if (fstat(diskfd, &d) != 0 || !S_ISBLK(d.st_mode) ||
 	    !part_sysfs(d.st_rdev, part, n, dir, sizeof(dir)))
 		return (0);
-	return (read_ull(dir, "start") == start &&
-	    (size == 0 || read_ull(dir, "size") == size));
+	return (sys_num(dir, "start", 0) == start &&
+	    (size == 0 || sys_num(dir, "size", 0) == size));
 }
 
 int
@@ -606,8 +572,8 @@ disk_part_extent(int diskfd, const char *part, unsigned long long *start,
 	if (fstat(diskfd, &d) != 0 || !S_ISBLK(d.st_mode) ||
 	    !part_sysfs(d.st_rdev, part, 1, dir, sizeof(dir)))
 		return (-1);
-	*start = read_ull(dir, "start");
-	*size = read_ull(dir, "size");
+	*start = sys_num(dir, "start", 0);
+	*size = sys_num(dir, "size", 0);
 	return (*size != 0 ? 0 : -1);
 }
 
@@ -630,7 +596,7 @@ disk_bytes(const char *sysroot, const char *path)
 	/* Where disk_resolve read it: /sys/block, or the fixture. */
 	if (disk_dir(sysroot, path, dir, sizeof(dir)) != 0)
 		return (0);
-	return (read_ull(dir, "size") * 512);
+	return (sys_num(dir, "size", 0) * 512);
 }
 
 unsigned long long
@@ -640,7 +606,7 @@ disk_seq(const char *sysroot, const char *path)
 
 	if (disk_dir(sysroot, path, dir, sizeof(dir)) != 0)
 		return (0);
-	return (read_ull(dir, "diskseq"));
+	return (sys_num(dir, "diskseq", 0));
 }
 
 int

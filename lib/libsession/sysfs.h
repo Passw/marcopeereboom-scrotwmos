@@ -32,6 +32,13 @@
 int	sys_line(const char *dir, const char *file, char *buf, size_t len);
 
 /*
+ * A sysfs file's number under dir, decimal as the kernel prints them:
+ * def when there is no file, or no number in it.
+ */
+unsigned long long	sys_num(const char *dir, const char *file,
+			    unsigned long long def);
+
+/*
  * value written whole to path, a control file (sysfs, procfs, cgroupfs),
  * in one write: 0, or -1 with errno (ENOENT: no such file).
  */

@@ -46,6 +46,7 @@
 
 #include "installer/appliance.h"
 #include "lib/libsession/gpu.h"
+#include "lib/libsession/sysfs.h"
 #include "installer/install.h"
 
 #define MAXDEV		256
@@ -85,38 +86,6 @@ static const char	*sysroot = "/sys";
 static struct gpu_box	box;
 
 /* ---- small sysfs helpers ------------------------------------------- */
-
-/* Read the first line of a file into buf (NUL-terminated, no newline).
- * Returns 0 on success, -1 if it could not be read. */
-static int
-slurp(const char *path, char *buf, size_t len)
-{
-	FILE	*f;
-	size_t	 n;
-
-	if ((f = fopen(path, "r")) == NULL)
-		return (-1);
-	if (fgets(buf, (int)len, f) == NULL) {
-		(void)fclose(f);
-		return (-1);
-	}
-	(void)fclose(f);
-	n = strlen(buf);
-	while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r'))
-		buf[--n] = '\0';
-	return (0);
-}
-
-/* Read a hex/decimal sysfs scalar; def on failure. */
-static unsigned int
-slurp_uint(const char *path, unsigned int def)
-{
-	char	buf[64];
-
-	if (slurp(path, buf, sizeof(buf)) != 0)
-		return (def);
-	return ((unsigned int)strtoul(buf, NULL, 0));
-}
 
 static int
 exists(const char *path)
@@ -183,9 +152,9 @@ read_pcidevs(void)
 		if (fn[i].parent >= 0)
 			(void)snprintf(p->paddr, sizeof(p->paddr), "%s",
 			    fn[fn[i].parent].addr);
-		(void)snprintf(path, sizeof(path),
-		    "%s/bus/pci/devices/%s/sriov_totalvfs", sysroot, p->addr);
-		p->sriov = (int)slurp_uint(path, 0);
+		(void)snprintf(path, sizeof(path), "%s/bus/pci/devices/%s",
+		    sysroot, p->addr);
+		p->sriov = (int)sys_num(path, "sriov_totalvfs", 0);
 		(void)snprintf(path, sizeof(path),
 		    "%s/bus/pci/devices/%s/mdev_supported_types", sysroot,
 		    p->addr);
@@ -321,8 +290,8 @@ read_facts(struct facts *fa)
 
 	fa->tpm = exists("/sys/class/tpm/tpm0");
 	if (fa->tpm)
-		fa->tpm_ver = (int)slurp_uint(
-		    "/sys/class/tpm/tpm0/tpm_version_major", 0);
+		fa->tpm_ver = (int)sys_num("/sys/class/tpm/tpm0",
+		    "tpm_version_major", 0);
 
 	fa->acpi_dmar = exists("/sys/firmware/acpi/tables/DMAR");
 	fa->acpi_ivrs = exists("/sys/firmware/acpi/tables/IVRS");
@@ -363,9 +332,9 @@ scan_tokens(void)
 	while ((e = readdir(d)) != NULL) {
 		if (e->d_name[0] == '.')
 			continue;
-		(void)snprintf(path, sizeof(path),
-		    "/sys/bus/usb/devices/%s/idVendor", e->d_name);
-		if (slurp(path, vbuf, sizeof(vbuf)) != 0)
+		(void)snprintf(path, sizeof(path), "/sys/bus/usb/devices/%s",
+		    e->d_name);
+		if (sys_line(path, "idVendor", vbuf, sizeof(vbuf)) != 0)
 			continue;
 		vid = (unsigned int)strtoul(vbuf, NULL, 16);
 		for (i = 0; known[i].name != NULL; i++)
@@ -375,10 +344,7 @@ scan_tokens(void)
 			continue;
 		if (ntok >= (int)(sizeof(tok) / sizeof(tok[0])))
 			break;
-		(void)snprintf(path, sizeof(path),
-		    "/sys/bus/usb/devices/%s/idProduct", e->d_name);
-		pbuf[0] = '\0';
-		(void)slurp(path, pbuf, sizeof(pbuf));
+		(void)sys_line(path, "idProduct", pbuf, sizeof(pbuf));
 		pid = (unsigned int)strtoul(pbuf, NULL, 16);
 		if (snprintf(tok[ntok].bus, sizeof(tok[ntok].bus), "%s",
 		    e->d_name) >= (int)sizeof(tok[ntok].bus))
