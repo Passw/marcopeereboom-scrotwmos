@@ -102,6 +102,7 @@
  */
 
 #include "bin/vmm-gfx/gfx.h"
+#include "lib/libsession/net_rec.h"
 #include "vmm/vgpu_frame.h"
 #include "vmm/vgpu_wire.h"
 #include "vmm/virtio_mmio.h"		/* VGPU_RESP_*, VGPU_BLOB_FLAG_* */
@@ -344,32 +345,10 @@ signal_fence(uint32_t ctx, uint32_t ring, uint64_t fence)
 static int
 send_fd(int sock, void *buf, size_t len, int fd)
 {
-	struct msghdr		 mh;
-	struct iovec		 iov;
-	struct cmsghdr		*cp;
-	union {
-		struct cmsghdr	align;
-		uint8_t		b[CMSG_SPACE(sizeof(int))];
-	} cm;
-	ssize_t			 n;
+	ssize_t	n;
 
-	iov.iov_base = buf;
-	iov.iov_len = len;
-	memset(&mh, 0, sizeof(mh));
-	memset(&cm, 0, sizeof(cm));
-	mh.msg_iov = &iov;
-	mh.msg_iovlen = 1;
-	if (fd != -1) {
-		mh.msg_control = cm.b;
-		mh.msg_controllen = sizeof(cm.b);
-		cp = CMSG_FIRSTHDR(&mh);
-		cp->cmsg_level = SOL_SOCKET;
-		cp->cmsg_type = SCM_RIGHTS;
-		cp->cmsg_len = CMSG_LEN(sizeof(int));
-		memcpy(CMSG_DATA(cp), &fd, sizeof(int));
-	}
 	do {
-		n = sendmsg(sock, &mh, 0);
+		n = net_fds_send(sock, buf, len, &fd, fd != -1, 0);
 	} while (n == -1 && errno == EINTR);
 	return (n == (ssize_t)len ? 0 : -1);
 }
@@ -616,56 +595,30 @@ imp_drop(const uint8_t *buf)
 int
 gfx_import(void)
 {
-	struct msghdr	 mh;
-	struct iovec	 iov;
-	struct cmsghdr	*cp;
-	union {
-		struct cmsghdr	align;
-		uint8_t		b[CMSG_SPACE(2 * sizeof(int))];
-	} cm;
 	uint8_t		 buf[VGF_READ];
-	int		 fds[2], nfd = 0, i, k;
+	int		 fds[NET_REC_FDS], nfd, i;
 	uint32_t	 type;
 	ssize_t		 n;
 	const char	*why = NULL;
 
 	if (g.ifd == -1)
 		return (-1);
-	iov.iov_base = buf;
-	iov.iov_len = sizeof(buf);
-	memset(&mh, 0, sizeof(mh));
-	mh.msg_iov = &iov;
-	mh.msg_iovlen = 1;
-	mh.msg_control = cm.b;
-	mh.msg_controllen = sizeof(cm.b);
 	do {
-		n = recvmsg(g.ifd, &mh, MSG_CMSG_CLOEXEC);
+		n = net_fds_recv(g.ifd, buf, sizeof(buf), fds, &nfd,
+		    MSG_CMSG_CLOEXEC);
 	} while (n == -1 && errno == EINTR);
+	if (n < 0 && (errno == EPROTO || errno == EINVAL)) {
+		imp_close("control data cut, or not a descriptor");
+		return (-1);
+	}
 	if (n <= 0) {
 		imp_close("swm-wl hung up");
 		return (-1);
 	}
-	/* Every descriptor that came, kept to be closed or held. */
-	for (cp = CMSG_FIRSTHDR(&mh); cp != NULL; cp = CMSG_NXTHDR(&mh, cp)) {
-		if (cp->cmsg_level != SOL_SOCKET ||
-		    cp->cmsg_type != SCM_RIGHTS) {
-			why = "control data not a descriptor";
-			continue;
-		}
-		k = (int)((cp->cmsg_len - CMSG_LEN(0)) / sizeof(int));
-		for (i = 0; i < k; i++) {
-			if (nfd < 2)
-				memcpy(&fds[nfd], CMSG_DATA(cp) + i *
-				    sizeof(int), sizeof(int));
-			nfd++;
-		}
-	}
 	type = vgf_check(buf, (size_t)n);
-	if (why == NULL && (mh.msg_flags & MSG_CTRUNC))
-		why = "control data cut";
-	else if (why == NULL && type != VGF_IMPORT && type != VGF_DROP)
+	if (type != VGF_IMPORT && type != VGF_DROP)
 		why = "a message not an IMPORT or DROP of its length";
-	else if (why == NULL && nfd != (type == VGF_IMPORT ? 1 : 0))
+	else if (nfd != (type == VGF_IMPORT ? 1 : 0))
 		why = "not one descriptor with an IMPORT, or one with a DROP";
 	if (why == NULL && type == VGF_IMPORT) {
 		struct vgf_import	m;
@@ -690,7 +643,7 @@ gfx_import(void)
 		else
 			return (0);
 	}
-	for (i = 0; i < nfd && i < 2; i++)
+	for (i = 0; i < nfd; i++)
 		(void)close(fds[i]);
 	imp_close(why);
 	return (-1);
