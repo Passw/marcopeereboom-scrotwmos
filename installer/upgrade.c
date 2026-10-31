@@ -896,14 +896,41 @@ esp_is_loop(const char *dev)
 }
 
 /*
- * The ESP: esp, --esp (sdc1 is /dev/sdc1), or else the one partition
- * labelled as the installer labels it, into dev.  A name that is not
- * there is refused here, before a question or a password; with none or
- * more labelled, each disk that holds one is named by its size, its bus
- * and its model, as the installer's disk step names it.  NULL, said.
+ * var's value in place of what, a test hook honoured with a loop device
+ * for the ESP alone, and said aloud (what it stands for, said); else what.
  */
 static const char *
-esp_of(const char *esp, char dev[UPGRADE_DEV_MAX])
+hook(const char *esp, const char *var, const char *what, const char *said)
+{
+	if (!esp_is_loop(esp) || getenv(var) == NULL)
+		return (what);
+	warnx("%s: a test hook: %s %s", var, said, getenv(var));
+	return (getenv(var));
+}
+
+/* verb as root only, never dumpable (a credential may be held), or said. */
+static int
+as_root(const char *verb, const char *why)
+{
+	(void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+	if (geteuid() == 0)
+		return (0);
+	warnx("%s must run as root (%s)", verb, why);
+	return (-1);
+}
+
+/*
+ * The ESP of verb: esp, --esp (sdc1 is /dev/sdc1), or else the one
+ * partition labelled as the installer labels it, into dev; and where it
+ * mounts, into *efi (/efi, but SWM_EFI on a loop device: a test's).  A
+ * name that is not there is refused here, before a question or a
+ * password; with none or more labelled, each disk that holds one is
+ * named by its size, its bus and its model, as the installer's disk
+ * step names it.  NULL, said.
+ */
+static const char *
+esp_of(const char *verb, const char *esp, char dev[UPGRADE_DEV_MAX],
+    const char **efi)
 {
 	struct blockdev	 devs[INSTALL_DISKS_MAX];
 	struct stat	 sb;
@@ -917,35 +944,27 @@ esp_of(const char *esp, char dev[UPGRADE_DEV_MAX])
 			warnx("--esp %s: no such partition", esp);
 			return (NULL);
 		}
-		return (esp);
-	}
-	if (dom0_label_dev("update-boot", INSTALL_LABEL_ESP, DOM0_LABEL_VFAT,
+	} else if (dom0_label_dev(verb, INSTALL_LABEL_ESP, DOM0_LABEL_VFAT,
 	    NULL, 0, dev, UPGRADE_DEV_MAX) == 0)
-		return (dev);
-	warnx("no one partition labelled %s: name it (--esp):",
-	    INSTALL_LABEL_ESP);
-	n = block_scan("/sys/block", "/dev", devs, INSTALL_DISKS_MAX);
-	for (i = 0; i < n; i++)
-		if (devs[i].esp[0] != '\0')
-			fprintf(stderr, "  %-10s on %-8s %7.1f GiB  %-6s %s\n",
-			    devs[i].esp, devs[i].name, (double)devs[i].size /
-			    (1024.0 * 1024.0 * 1024.0), devs[i].bus[0] != '\0' ?
-			    devs[i].bus : "-", devs[i].model[0] != '\0' ?
-			    devs[i].model : "-");
-	return (NULL);
-}
-
-/*
- * var's value in place of what, a test hook honoured with a loop device
- * for the ESP alone, and said aloud (what it stands for, said); else what.
- */
-static const char *
-hook(const char *esp, const char *var, const char *what, const char *said)
-{
-	if (!esp_is_loop(esp) || getenv(var) == NULL)
-		return (what);
-	warnx("%s: a test hook: %s %s", var, said, getenv(var));
-	return (getenv(var));
+		esp = dev;
+	else {
+		warnx("no one partition labelled %s: name it (--esp):",
+		    INSTALL_LABEL_ESP);
+		n = block_scan("/sys/block", "/dev", devs, INSTALL_DISKS_MAX);
+		for (i = 0; i < n; i++)
+			if (devs[i].esp[0] != '\0')
+				fprintf(stderr,
+				    "  %-10s on %-8s %7.1f GiB  %-6s %s\n",
+				    devs[i].esp, devs[i].name,
+				    (double)devs[i].size /
+				    (1024.0 * 1024.0 * 1024.0),
+				    devs[i].bus[0] != '\0' ? devs[i].bus : "-",
+				    devs[i].model[0] != '\0' ? devs[i].model :
+				    "-");
+		return (NULL);
+	}
+	*efi = hook(esp, "SWM_EFI", UPGRADE_EFI, "the ESP mounts at");
+	return (esp);
 }
 
 /* A device's name under /dev: /dev/sdc1 and sdc1 are sdc1. */
@@ -1275,15 +1294,9 @@ cmd_upgrade(int argc, char **argv)
 	hdr_said(in.said, "new release", &h);
 	in.image = img;
 	in.imagelen = len;
-	if (geteuid() != 0) {
-		warnx("update-boot must run as root (it mounts the ESP)");
+	if (as_root("update-boot", "it mounts the ESP") != 0 ||
+	    (esp = esp_of("update-boot", esp, dev, &efi)) == NULL)
 		goto out;
-	}
-
-	/* The ESP at /efi, but SWM_EFI on a loop device (a test's). */
-	if ((esp = esp_of(esp, dev)) == NULL)
-		goto out;
-	efi = hook(esp, "SWM_EFI", UPGRADE_EFI, "the ESP mounts at");
 	/*
 	 * update opens swmdata on the ESP's disk and closes it: one open
 	 * already (an unlock's, rescue's) is refused before anything is
@@ -1559,15 +1572,10 @@ cmd_passwd(int argc, char **argv)
 			return (2);
 		}
 	}
-	/* Never dumpable: a credential is held from the first prompt. */
-	(void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
-	if (geteuid() != 0) {
-		warnx("passwd must run as root (it mounts the ESP)");
+	if (as_root("passwd", "it mounts the ESP") != 0)
 		return (1);
-	}
-	if ((esp = esp_of(esp, dev)) == NULL)
+	if ((esp = esp_of("passwd", esp, dev, &efi)) == NULL)
 		goto out;
-	efi = hook(esp, "SWM_EFI", UPGRADE_EFI, "the ESP mounts at");
 	if (passwd_creds(passfile, &user, &old, &new, len) != 0)
 		goto out;
 	in.user = user;
@@ -1893,21 +1901,17 @@ cmd_firmware(int argc, char **argv)
 		return (2);
 	refresh = a.refresh;
 	esp = a.esp;
-	(void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
-	if (geteuid() != 0) {
-		warnx("firmware must run as root (it fetches into a root of "
-		    "its own%s)", refresh ? " and mounts the ESP" : "");
+	if (as_root("firmware", refresh ? "it fetches into a root of its own "
+	    "and mounts the ESP" : "it fetches into a root of its own") != 0)
 		return (1);
-	}
 	if (!refresh) {
 		if (firmware_pick(NULL, a.repo, &fw, &fwlen) != 0)
 			goto out;
 		rc = -firmware_said(fw, fwlen, 0);
 		goto out;
 	}
-	if ((esp = esp_of(esp, dev)) == NULL)
+	if ((esp = esp_of("firmware", esp, dev, &efi)) == NULL)
 		goto out;
-	efi = hook(esp, "SWM_EFI", UPGRADE_EFI, "the ESP mounts at");
 	/* One credential for a one-slot world (the decoy, rescue). */
 	if ((in.nslot = creds(a.passfile, 1, UPGRADE_SLOTS, user, ulen, pass,
 	    plen)) < 1)
@@ -2669,14 +2673,10 @@ cmd_session(int argc, char **argv)
 			return (2);
 		}
 	}
-	(void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
-	if (geteuid() != 0) {
-		warnx("session must run as root (it mounts the ESP)");
+	if (as_root("session", "it mounts the ESP") != 0)
 		return (1);
-	}
-	if ((esp = esp_of(esp, dev)) == NULL)
+	if ((esp = esp_of("session", esp, dev, &efi)) == NULL)
 		goto out;
-	efi = hook(esp, "SWM_EFI", UPGRADE_EFI, "the ESP mounts at");
 	in.store = hook(esp, "SWM_STORE", SESSION_IMAGE_ROOT, "the store is");
 	/*
 	 * A new session's images, filled by this swmtool's fill jail from
@@ -3317,14 +3317,10 @@ cmd_world(int argc, char **argv)
 			return (2);
 		}
 	}
-	(void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
-	if (geteuid() != 0) {
-		warnx("world must run as root (it mounts the ESP)");
+	if (as_root("world", "it mounts the ESP") != 0)
 		return (1);
-	}
-	if ((esp = esp_of(esp, dev)) == NULL)
+	if ((esp = esp_of("world", esp, dev, &in.efi)) == NULL)
 		goto out;
-	in.efi = hook(esp, "SWM_EFI", UPGRADE_EFI, "the ESP mounts at");
 	in.store = hook(esp, "SWM_STORE", SESSION_IMAGE_ROOT, "the store is");
 	in.swmdata = hook(esp, "SWM_SWMDATA", SESSION_SWMDATA_ROOT,
 	    "swmdata mounts at");
@@ -5570,11 +5566,8 @@ cmd_place(int argc, char **argv)
 		    strcmp(verb, "open") == 0 ? ", or not an hour" : "");
 		return (2);
 	}
-	(void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
-	if (geteuid() != 0) {
-		warnx("must run as root (the place's disk, the store)");
+	if (as_root("place", "the place's disk, the store") != 0)
 		return (1);
-	}
 	/* The place: init's after the world, list's first, open's after HOUR. */
 	if (strcmp(verb, "show") != 0) {
 		n = strcmp(verb, "init") == 0 || strcmp(verb, "open") == 0 ?
@@ -5623,12 +5616,11 @@ cmd_place(int argc, char **argv)
 		(void)snprintf(top, sizeof(top), "/mnt/%s", user);
 		rc = place_open(tree, &at, argv[i],
 		    store != NULL ? store : SESSION_IMAGE_ROOT, top, pass);
-	} else if ((esp = esp_of(esp, dev)) != NULL) {
+	} else if ((esp = esp_of("place", esp, dev, &efi)) != NULL) {
 		memset(&in, 0, sizeof(in));
 		in.sfd = -1;
 		for (n = 0; n < ADD_ROOTS_MAX; n++)
 			in.r[n].fd = -1;
-		efi = hook(esp, "SWM_EFI", UPGRADE_EFI, "the ESP mounts at");
 		in.place = verb[0];
 		in.esp = esp;
 		in.tree = tree;
@@ -5744,20 +5736,16 @@ cmd_add(int argc, char **argv)
 			warnx("add: %s: not a package name", p);
 			return (2);
 		}
-	(void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
-	if (geteuid() != 0) {
-		warnx("must run as root (it mounts the ESP and a root)");
+	if (as_root(argv[0], "it mounts the ESP and a root") != 0)
 		return (1);
-	}
 	if (shut && access(top, F_OK) != 0)
 		warnx("close: that world is not open");
 	else if (shut && (rc = add_close(top)) == 0)
 		printf("the world is closed\n");
 	if (shut)
 		return (rc);
-	if ((esp = esp_of(esp, dev)) == NULL)
+	if ((esp = esp_of(argv[0], esp, dev, &efi)) == NULL)
 		return (1);
-	efi = hook(esp, "SWM_EFI", UPGRADE_EFI, "the ESP mounts at");
 	/* unlock's store is not there yet: the others', on the ESP's disk. */
 	if (!in.unlock && (in.store = store_on(esp)) == NULL)
 		return (1);
