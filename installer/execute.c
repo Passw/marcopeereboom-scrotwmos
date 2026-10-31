@@ -24,6 +24,7 @@
  */
 
 #include "installer/install.h"
+#include "lib/libsession/session.h"	/* session_writen */
 #include "lib/libcompat/closefrom.h"
 
 #include <sys/mman.h>
@@ -54,25 +55,6 @@ static char *const	tool_envp[] = { tool_env_path, NULL };
  * run_tool).
  */
 static int		tool_log = -1;
-
-/* Write the whole buffer to fd, retrying short and interrupted writes. */
-static int
-write_all(int fd, const char *buf, size_t len)
-{
-	size_t	off = 0;
-
-	while (off < len) {
-		ssize_t	w = write(fd, buf + off, len - off);
-
-		if (w < 0) {
-			if (errno == EINTR)
-				continue;
-			return (-1);
-		}
-		off += (size_t)w;
-	}
-	return (0);
-}
 
 /*
  * Child side: exec argv with envp, argv[0] resolved from INSTALL_EXEC_PATH
@@ -207,7 +189,8 @@ run_cmd(const struct step *s, char *const envp[])
 	/* Parent: feed input, then reap. */
 	if (s->input != NULL) {
 		(void)close(pfd[0]);
-		if (write_all(pfd[1], s->input, strlen(s->input)) != 0)
+		if (session_writen(pfd[1], s->input, strlen(s->input),
+		    NULL) != 0)
 			warn("write to %s", s->argv[0]);
 		(void)close(pfd[1]);
 	}
@@ -238,7 +221,7 @@ write_file(const struct step *s)
 		warn("open %s", s->path);
 		return (-1);
 	}
-	if (write_all(fd, s->content, strlen(s->content)) != 0) {
+	if (session_writen(fd, s->content, strlen(s->content), NULL) != 0) {
 		warn("write %s", s->path);
 		(void)close(fd);
 		return (-1);

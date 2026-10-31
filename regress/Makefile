@@ -241,8 +241,8 @@ $(B)/test_disk: test_disk.c ../installer/disk.c ../installer/install.h $(LIBSESS
 
 # The plan executor's mechanics (write, exec, stop-on-fail, stdin), no
 # disk.  Links execute.c (and plan.c for plan_free).
-$(B)/test_execute: test_execute.c ../installer/execute.c ../installer/plan.c ../installer/install.h $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_execute.c ../installer/execute.c ../installer/plan.c $(COMPAT)
+$(B)/test_execute: test_execute.c ../installer/execute.c ../installer/plan.c ../lib/libsession/session_rw.c ../installer/install.h $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_execute.c ../installer/execute.c ../installer/plan.c ../lib/libsession/session_rw.c $(COMPAT)
 
 # The keys.wrap boot-crypto core, against libkeys (OpenBSD crypto).
 $(B)/test_keys: test_keys.c $(LIBKEYS) | $(B)
@@ -547,8 +547,8 @@ APPLIANCE_SRCS = ../installer/appliance.c ../installer/fill.c ../installer/kerne
 $(B)/test_appliance: test_appliance.c $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/provision.h kernels_fixture.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B) $(B)/mkkeys $(B)/conf_check $(B)/xbps_standin swmtool-test swmtool-nokey
 	$(CC) $(CFLAGS) $(APPLIANCE_TEST_KEY) -DREGRESS_DIR=\"$(CURDIR)\" -D_GNU_SOURCE $(LDFLAGS) -o $@ test_appliance.c $(APPLIANCE_SRCS) $(APPLIANCE_SIG) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
 
-$(B)/test_firmware: test_firmware.c ../installer/firmware.c ../lib/libsession/beneath.c ../installer/execute.c ../installer/firmware.h ../installer/install.h $(LIBKEYS) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_firmware.c ../installer/firmware.c ../lib/libsession/beneath.c ../installer/execute.c $(LIBKEYS) $(COMPAT)
+$(B)/test_firmware: test_firmware.c ../installer/firmware.c ../lib/libsession/beneath.c ../lib/libsession/session_rw.c ../installer/execute.c ../installer/firmware.h ../installer/install.h $(LIBKEYS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_firmware.c ../installer/firmware.c ../lib/libsession/beneath.c ../lib/libsession/session_rw.c ../installer/execute.c $(LIBKEYS) $(COMPAT)
 
 # The root's own xbps-install for swmtool add's legs: static, as a test
 # world root has no libc of its own.
@@ -2856,8 +2856,8 @@ check-boot: $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/scrotwmd/scrotwmd \
 # mkkeys lays a test ESP through the installer's provisioner (provision.c)
 # and reads back what a harness needs the way the stub does: the stub
 # unwraps what the installer writes, and the round trip is the test.
-$(B)/mkkeys: mkkeys.c ../installer/provision.c ../installer/execute.c ../installer/install.h ../installer/provision.h ../lib/libkeys/keys.h ../lib/libsession/session.h $(LIBKEYS) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ mkkeys.c ../installer/provision.c ../installer/execute.c $(LIBKEYS) $(COMPAT)
+$(B)/mkkeys: mkkeys.c ../installer/provision.c ../installer/execute.c ../lib/libsession/session_rw.c ../installer/install.h ../installer/provision.h ../lib/libkeys/keys.h ../lib/libsession/session.h $(LIBKEYS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ mkkeys.c ../installer/provision.c ../installer/execute.c ../lib/libsession/session_rw.c $(LIBKEYS) $(COMPAT)
 
 # The host tools the appliance proof drives (make check-appliance): the
 # serial console driver, the RAM scan, the stub-way key reader, and the

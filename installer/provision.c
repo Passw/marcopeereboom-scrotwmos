@@ -156,25 +156,6 @@ struct prov_keys {
 	char			imgmnt[sizeof(PROVISION_MNT_TEMPLATE)];
 };
 
-int
-provision_write_all(int fd, const void *buf, size_t len)
-{
-	const uint8_t	*p = buf;
-	size_t		 off = 0;
-
-	while (off < len) {
-		ssize_t	w = write(fd, p + off, len - off);
-
-		if (w < 0) {
-			if (errno == EINTR)
-				continue;
-			return (-1);
-		}
-		off += (size_t)w;
-	}
-	return (0);
-}
-
 /* Hex-encode n bytes into out (out must hold n*2 + 1). */
 static void
 hex_encode(const uint8_t *in, size_t n, char *out)
@@ -260,7 +241,7 @@ write_new_at(int dirfd, const char *name, const uint8_t *buf, size_t len)
 		warn("create %s", name);
 		return (-1);
 	}
-	if (provision_write_all(fd, buf, len) != 0 || fsync(fd) != 0) {
+	if (session_writen(fd, buf, len, NULL) != 0 || fsync(fd) != 0) {
 		warn("write %s", name);
 		(void)close(fd);
 		(void)unlinkat(dirfd, name, 0);
@@ -280,8 +261,6 @@ provision_read(int dirfd, const char *path, const char *what, size_t min,
 {
 	struct stat	 sb;
 	uint8_t		*buf = NULL;
-	ssize_t		 r;
-	size_t		 off = 0;
 	int		 fd;
 
 	if ((fd = openat(dirfd, path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
@@ -298,18 +277,13 @@ provision_read(int dirfd, const char *path, const char *what, size_t min,
 		warn("malloc");
 		goto fail;
 	}
-	while (off < (size_t)sb.st_size) {
-		if ((r = read(fd, buf + off, (size_t)sb.st_size - off)) <= 0) {
-			if (r < 0 && errno == EINTR)
-				continue;
-			warnx("%s: short read", what);
-			goto fail;
-		}
-		off += (size_t)r;
+	if (session_readn(fd, buf, (size_t)sb.st_size, NULL) != 0) {
+		warnx("%s: short read", what);
+		goto fail;
 	}
-	buf[off] = '\0';
+	buf[sb.st_size] = '\0';
 	(void)close(fd);
-	*lenp = off;
+	*lenp = (size_t)sb.st_size;
 	return (buf);
 fail:
 	free(buf);
@@ -346,7 +320,7 @@ provision_replace_at(int dirfd, const char *name, const uint8_t *buf,
 		warn("create a blob");
 		return (-1);
 	}
-	if (provision_write_all(fd, buf, len) != 0 || fsync(fd) != 0) {
+	if (session_writen(fd, buf, len, NULL) != 0 || fsync(fd) != 0) {
 		warn("write a blob");
 		goto fail;
 	}

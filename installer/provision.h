@@ -260,8 +260,6 @@ uint8_t	*provision_seal(const uint8_t master[KEYS_MASTER_LEN], int kind,
 #define PROVISION_NEW_SUFFIX	".new"
 int	provision_replace_at(int dirfd, const char *name, const uint8_t *buf,
 	    size_t len, int *renamed);
-/* Write the whole buffer to fd, retrying short and interrupted writes. */
-int	provision_write_all(int fd, const void *buf, size_t len);
 /*
  * The whole of the regular file path under dirfd (AT_FDCWD: a path), at
  * least min and at most max bytes, never through a link, into a malloc'd
