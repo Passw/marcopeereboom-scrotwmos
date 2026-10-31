@@ -1239,12 +1239,15 @@ EOF2
 			fail "a scroll reaches the window before the lock"
 		fi
 
-		# The pointer does not move from here to the unlock.
+		# The pointer does not move from here to the unlock.  LOCKED
+		# comes before the client draws; a click before its surface
+		# maps has no one to go to, so wait for the pointer's enter.
 		leg_spawn "$PWORK" "$PSOCK" \
 		    "$LOCK_CLIENT" -u -d 8000 > "$PWORK/lock.log" &
 		PLOCK=$!
 		leg_started "$PLOCK"
-		if wait_for_log "$PWORK/lock.log" '^LOCKED' 100; then
+		if wait_for_log "$PWORK/lock.log" '^LOCKED' 100 &&
+		    wait_for_log "$PWORK/lock.log" '^PTR_ENTER' 100; then
 			pass "the session locks with the pointer still"
 		else
 			sed 's/^/    /' "$PWORK/lock.log" | tail -4
