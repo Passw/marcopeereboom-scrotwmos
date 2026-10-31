@@ -1825,7 +1825,8 @@ test_tm_set_refused(void)
 		{ HELPER_MAGIC_RESP, 1, HELPER_ERR_MAX + 1, "",
 		    "a bad answer from the monitor" },
 		{ HELPER_MAGIC_RESP, 1, 0, "", "the monitor refused" },
-		{ HELPER_MAGIC_RESP, 1, 20, "busy", "the monitor did not answer" },
+		{ HELPER_MAGIC_RESP, 1, 20, "busy",
+		    "a bad answer from the monitor" },
 		{ 0, 0, 0, NULL, "the monitor did not answer" },
 	};
 	struct helper_resp	resp;
