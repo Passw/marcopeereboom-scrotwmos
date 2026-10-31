@@ -543,6 +543,7 @@ int	vmm_seccomp_install(int trunk, int gctl, const int *gfx, int ngfx,
 #define SERIAL_LINE_MAX		(SERIAL_RECORD_MAX - SERIAL_PREFIX_MAX)
 #define SERIAL_FRAME_MAX	(SERIAL_PREFIX_MAX + 2)
 #define SERIAL_BUDGET		(1UL * 1024 * 1024)
+#define SERIAL_TAIL		(64UL * 1024)
 /*
  * One guest byte c, or EOF to end an open line, framed into out: the
  * count put there.  At a line's start (*col 0) out holds at least

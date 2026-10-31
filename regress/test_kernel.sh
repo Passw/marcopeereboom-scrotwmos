@@ -1013,9 +1013,11 @@ else
 	_kinds=$(sort -u "$WORK/vmm-flood.out" | wc -l | tr -d ' ')
 	_want=-1
 	[ "$_line" -gt 0 ] && _want=$((1048576 / _line * _line))
+	# Then the end the VMM held, at most 64 KiB of the same lines.
 	if [ "$RC" -eq 0 ] && [ "$_said" -eq 1 ] && [ "$_kinds" -eq 1 ] && \
 	    head -n 1 "$WORK/vmm-flood.out" | grep -q '^vmm [0-9][0-9]*| AA*$' && \
-	    [ "$_bytes" -eq "$_want" ]; then
+	    [ "$_bytes" -ge "$_want" ] && \
+	    [ "$_bytes" -le $((_want + 65536)) ]; then
 		pass "a guest that floods its serial is cut at the budget in whole lines, said once"
 	else
 		echo "    exit=$RC bytes=$_bytes want=$_want line=$_line kinds=$_kinds said=$_said"

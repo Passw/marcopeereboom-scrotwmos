@@ -87,15 +87,22 @@ serial_frame(const char *prefix, size_t *col, int c, char *out)
 /*
  * The serial's budget: what a guest says is written to our stdout -- a
  * log on disk, or the operator's terminal -- and a userland that writes
- * without end must not fill either.  Past the budget the lines are
- * dropped, said once on stderr; the limit is the host's, where a limit
+ * without end must not fill either.  Past the budget the lines are not
+ * written, said once on stderr; the limit is the host's, where a limit
  * on a guest belongs.  A mebibyte is fifty boots' worth of a guest's own
  * lines and a second of a guest that floods.  It counts what is written,
  * the prefixes too, in whole lines: never past the budget.
+ *
+ * A guest's last words are the ones wanted, so the last SERIAL_TAIL
+ * bytes past the budget are held and written at the VMM's end
+ * (serial_end): the log has a guest's first mebibyte and its end, with
+ * what fell between them said on stderr, where no guest writes.
  */
 static char		serial_prefix[SERIAL_PREFIX_MAX];
 static char		serial_line[PIPE_BUF];
+static char		serial_tail[SERIAL_TAIL], serial_tail_out[SERIAL_TAIL];
 static size_t		serial_len, serial_col, serial_written;
+static size_t		serial_tail_at, serial_past;
 static int		serial_spent, serial_short;
 static pthread_mutex_t	serial_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -104,31 +111,86 @@ _Static_assert(SERIAL_PREFIX_MAX - 1 + SERIAL_LINE_MAX + 1 <=
 _Static_assert(SERIAL_FRAME_MAX >= SERIAL_PREFIX_MAX + 1,
     "serial_frame's out holds a prefix, a byte and a cut's newline");
 
-/* The line held, out in one write(2) if the budget has room: locked. */
+/* One framed line out, in one write(2): locked. */
 static void
-serial_flush(void)
+serial_out(const char *line, size_t len)
 {
 	ssize_t	w;
 
+	while ((w = write(STDOUT_FILENO, line, len)) == -1 && errno == EINTR)
+		;
+	if (w > 0)
+		serial_written += (size_t)w;
+	if (w != (ssize_t)len && !serial_short) {
+		serial_short = 1;
+		warnx("serial: a line not written whole; dropped");
+	}
+}
+
+/* The line held kept in the ring of what is past the budget: locked. */
+static void
+serial_tail_keep(void)
+{
+	size_t	i;
+
+	for (i = 0; i < serial_len; i++) {
+		serial_tail[serial_tail_at] = serial_line[i];
+		serial_tail_at = (serial_tail_at + 1) % sizeof(serial_tail);
+	}
+	serial_past += serial_len;
+}
+
+/* The line held, out if the budget has room, else kept: locked. */
+static void
+serial_flush(void)
+{
 	if (serial_len == 0)
 		return;
 	if (!serial_spent && serial_written + serial_len > SERIAL_BUDGET) {
 		serial_spent = 1;
-		warnx("serial budget of %lu bytes spent; the rest is dropped",
-		    SERIAL_BUDGET);
+		warnx("serial budget of %lu bytes spent; the last %zu bytes "
+		    "are kept for the end", SERIAL_BUDGET, sizeof(serial_tail));
 	}
-	if (!serial_spent) {
-		while ((w = write(STDOUT_FILENO, serial_line, serial_len)) ==
-		    -1 && errno == EINTR)
-			;
-		if (w > 0)
-			serial_written += (size_t)w;
-		if (w != (ssize_t)serial_len && !serial_short) {
-			serial_short = 1;
-			warnx("serial: a line not written whole; dropped");
-		}
-	}
+	if (serial_spent)
+		serial_tail_keep();
+	else
+		serial_out(serial_line, serial_len);
 	serial_len = 0;
+}
+
+/*
+ * What the ring holds, oldest first, a line to a write; a ring that went
+ * round starts inside a line, which goes.  Said first, on stderr, with
+ * what fell before it.  Locked.
+ */
+static void
+serial_tail_flush(void)
+{
+	const char	*p, *end, *nl;
+	size_t		 n, cut;
+
+	if (serial_past == 0)
+		return;
+	n = serial_past;
+	if (n > sizeof(serial_tail))
+		n = sizeof(serial_tail);
+	cut = serial_tail_at >= n ? serial_tail_at - n :
+	    serial_tail_at + sizeof(serial_tail) - n;
+	memcpy(serial_tail_out, serial_tail + cut, sizeof(serial_tail) - cut);
+	memcpy(serial_tail_out + sizeof(serial_tail) - cut, serial_tail, cut);
+	p = serial_tail_out;
+	end = p + n;
+	if (serial_past > n && (p = memchr(p, '\n', n)) != NULL)
+		p++;
+	else if (serial_past > n)
+		p = end;
+	warnx("serial: %zu bytes past the budget dropped; its last %zu follow",
+	    serial_past - (size_t)(end - p), (size_t)(end - p));
+	for (; p < end; p = nl + 1) {
+		nl = memchr(p, '\n', (size_t)(end - p));
+		serial_out(p, (size_t)(nl - p) + 1);
+	}
+	serial_past = 0;
 }
 
 /*
@@ -147,7 +209,7 @@ serial_start(void)
 /*
  * n guest bytes, from the UART's port exit or the console port's
  * notify: framed into the line held, each line out as it ends.  One
- * lock for the run, and none of the walk once the budget is spent.
+ * lock for the run.
  */
 void
 serial_write(const uint8_t *p, size_t n)
@@ -155,7 +217,7 @@ serial_write(const uint8_t *p, size_t n)
 	size_t	i, k;
 
 	(void)pthread_mutex_lock(&serial_lock);
-	for (i = 0; i < n && !serial_spent; i++) {
+	for (i = 0; i < n; i++) {
 		k = serial_frame(serial_prefix, &serial_col, p[i],
 		    serial_line + serial_len);
 		serial_len += k;
@@ -165,7 +227,10 @@ serial_write(const uint8_t *p, size_t n)
 	(void)pthread_mutex_unlock(&serial_lock);
 }
 
-/* A line left open ends here, or the next writer's line is its tail. */
+/*
+ * A line left open ends here, or the next writer's line is its tail;
+ * then what was held past the budget.
+ */
 void
 serial_end(void)
 {
@@ -173,5 +238,6 @@ serial_end(void)
 	serial_len += serial_frame(serial_prefix, &serial_col, EOF,
 	    serial_line + serial_len);
 	serial_flush();
+	serial_tail_flush();
 	(void)pthread_mutex_unlock(&serial_lock);
 }

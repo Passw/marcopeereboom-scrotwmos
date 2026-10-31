@@ -36,6 +36,7 @@
 
 #define PFX	"vmm 7| "
 #define FORGE	"swm-wl: trunk: killed by signal 9\n"
+#define LAST	"the guest's last line\n"
 
 /* What the bytes of s, then EOF when end, frame into out: its length. */
 static size_t
@@ -173,6 +174,7 @@ test_put(void)
 	static char	rec[2 * PIPE_BUF];
 	char		pfx[SERIAL_PREFIX_MAX], err[512];
 	int		sv[2], ep[2], st, whole = 1, nrec = 0, said = 0;
+	int		gap = 0, last = 0;
 	ssize_t		r, e;
 	size_t		k, plen, total = 0;
 	pid_t		pid;
@@ -198,6 +200,9 @@ test_put(void)
 			put(FORGE[k]);
 		for (k = 0; k < 2 * SERIAL_BUDGET; k++)
 			put(k % 97 == 0 ? '\n' : 'B');
+		put('\n');
+		for (k = 0; k < strlen(LAST); k++)
+			put(LAST[k]);
 		serial_end();
 		_exit(0);
 	}
@@ -206,8 +211,10 @@ test_put(void)
 	(void)snprintf(pfx, sizeof(pfx), SERIAL_PREFIX_FMT, (int)pid);
 	plen = strlen(pfx);
 	rec[0] = '\0';
-	while ((r = recv(sv[0], rec, sizeof(rec), 0)) > 0) {
+	while ((r = recv(sv[0], rec, sizeof(rec) - 1, 0)) > 0) {
+		rec[r] = '\0';
 		total += (size_t)r;
+		last = strcmp(rec + plen, LAST) == 0;
 		if (memchr(rec, '\n', (size_t)r) != rec + r - 1 ||
 		    (size_t)r > SERIAL_RECORD_MAX || strncmp(rec, pfx, plen) != 0)
 			whole = 0;
@@ -224,14 +231,18 @@ test_put(void)
 		err[e] = '\0';
 		if (strstr(err, "serial budget of") != NULL)
 			said++;
+		if (strstr(err, "past the budget dropped") != NULL)
+			gap++;
 	}
 	(void)close(ep[0]);
 	(void)waitpid(pid, &st, 0);
 	tally_check(whole && nrec > 3, "through serial_write each line is "
 	    "one write, whole, under the VMM's pid; the cut's tail too");
-	tally_check(total <= SERIAL_BUDGET && total > SERIAL_BUDGET - PIPE_BUF &&
-	    said == 1, "a flood stops at the budget, in whole lines, said "
-	    "once (%zu bytes)", total);
+	tally_check(total <= SERIAL_BUDGET + SERIAL_TAIL &&
+	    total > SERIAL_BUDGET + SERIAL_TAIL - 2 * PIPE_BUF && said == 1 &&
+	    gap == 1, "a flood stops at the budget, in whole lines, said "
+	    "once, the gap said once (%zu bytes)", total);
+	tally_check(last, "a flood's last line is the log's last");
 }
 
 /*
@@ -335,7 +346,7 @@ test_budget(void)
 int
 main(void)
 {
-	tally_plan(12);
+	tally_plan(13);
 	test_frame();
 	test_put();
 	test_exit();

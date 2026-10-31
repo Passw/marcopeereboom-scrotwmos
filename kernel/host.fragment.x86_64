@@ -189,6 +189,12 @@ CONFIG_SENSORS_CROS_EC=y
 # CONFIG_THINKPAD_ACPI_HOTKEY_POLL is not set
 # CONFIG_THINKPAD_ACPI_VIDEO is not set
 
+# The kernel log is the dom0's whole log: its own lines, and each VM's
+# guest, a VM's first MiB at once and its last 64 KiB as it ends
+# (vmm/serial.c).  The monitor reads it into boot-0.log; a ring smaller
+# than a burst loses lines before they are read.  The base has 256 KiB.
+CONFIG_LOG_BUF_SHIFT=22
+
 # The GPUs swm-wl draws through.  The base had i915 alone (virtio-gpu is
 # in host.fragment): an AMD or an NVIDIA machine, or an Intel one only xe
 # drives, had no display, and the firmware the installer fetches for
