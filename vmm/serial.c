@@ -26,12 +26,13 @@
  * no pid namespace): the one the monitor said it started.
  *
  * A line is cut at SERIAL_LINE_MAX, its rest a new line under the prefix,
- * so a framed line is at most PIPE_BUF.  It is held here until its
- * newline and leaves in one write(2), whole: on a log file opened
- * O_APPEND, one write is one append; on a pipe, up to PIPE_BUF is
- * atomic.  A part written alone would let another writer's newline
- * land inside it, and its tail begin a line unmarked; so a short write
- * is not retried, and the rest of that line is dropped.
+ * so a framed line is at most SERIAL_RECORD_MAX.  It is held here until
+ * its newline and leaves in one write(2), whole: on the kernel log, one
+ * write is one record; on a log file opened O_APPEND, one append; on a
+ * pipe, up to PIPE_BUF is atomic.  A part written alone would let
+ * another writer's newline land inside it, and its tail begin a line
+ * unmarked; so a short write is not retried, and the rest of that line
+ * is dropped.
  *
  * Both of the guest's ways in feed the one line held, from any vcpu's
  * exit: the UART's under the port lock, the console port's under the

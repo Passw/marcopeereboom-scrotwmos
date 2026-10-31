@@ -30,6 +30,15 @@
 #define WL_LOG_LINE	1024
 
 void
+swm_log_to(int fd)
+{
+	(void)dup2(fd, STDOUT_FILENO);
+	(void)dup2(fd, STDERR_FILENO);
+	if (fd != STDOUT_FILENO && fd != STDERR_FILENO)
+		(void)close(fd);
+}
+
+void
 swm_wlr_log(enum wlr_log_importance importance, const char *fmt, va_list args)
 {
 	static const char *const names[] = {

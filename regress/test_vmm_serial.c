@@ -52,8 +52,8 @@ frame(const char *s, size_t len, int end, char *out, size_t *col)
 }
 
 /*
- * Every line of out begins with the prefix and is at most PIPE_BUF with
- * its newline, and out ends with one: 1.
+ * Every line of out begins with the prefix and is at most a kernel log
+ * record with its newline, and out ends with one: 1.
  */
 static int
 lines_ok(const char *out, size_t len)
@@ -65,7 +65,7 @@ lines_ok(const char *out, size_t len)
 	while (p < out + len) {
 		if ((nl = memchr(p, '\n', (size_t)(out + len - p))) == NULL ||
 		    strncmp(p, PFX, strlen(PFX)) != 0 ||
-		    (size_t)(nl - p) + 1 > PIPE_BUF)
+		    (size_t)(nl - p) + 1 > SERIAL_RECORD_MAX)
 			return (0);
 		p = nl + 1;
 	}
@@ -105,7 +105,7 @@ test_frame(void)
 	    strlen(FORGE) && out[strlen(PFX) + SERIAL_LINE_MAX] == '\n' &&
 	    strcmp(out + strlen(PFX) + SERIAL_LINE_MAX + 1, PFX FORGE) == 0 &&
 	    lines_ok(out, n), "a line past SERIAL_LINE_MAX is cut, and its "
-	    "tail has the prefix: at most PIPE_BUF a line");
+	    "tail has the prefix: at most a kernel log record a line");
 
 	col = 0;
 	n = frame("ab", 2, 1, out, &col);
@@ -148,7 +148,7 @@ test_frame(void)
 				bad = 1;
 		}
 		tally_check(!bad, "200 random streams (seed 20261001): each "
-		    "line begins with the prefix, at most PIPE_BUF");
+		    "line begins with the prefix, at most a record");
 	}
 }
 
@@ -209,7 +209,7 @@ test_put(void)
 	while ((r = recv(sv[0], rec, sizeof(rec), 0)) > 0) {
 		total += (size_t)r;
 		if (memchr(rec, '\n', (size_t)r) != rec + r - 1 ||
-		    (size_t)r > PIPE_BUF || strncmp(rec, pfx, plen) != 0)
+		    (size_t)r > SERIAL_RECORD_MAX || strncmp(rec, pfx, plen) != 0)
 			whole = 0;
 		if (nrec == 0 && ((size_t)r != plen + 4 ||
 		    strncmp(rec + plen, "abc\n", 4) != 0))

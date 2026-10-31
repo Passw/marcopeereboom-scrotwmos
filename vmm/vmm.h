@@ -533,12 +533,14 @@ int	vmm_seccomp_install(int trunk, int gctl, const int *gfx, int ngfx,
 /*
  * serial.c — the guest's console, as lines on our stdout.  Each begins
  * with SERIAL_PREFIX_FMT of our pid; a guest's line is cut at
- * SERIAL_LINE_MAX bytes, so a framed one is at most PIPE_BUF, written
- * whole in one write(2).
+ * SERIAL_LINE_MAX bytes, so a framed one is at most SERIAL_RECORD_MAX,
+ * written whole in one write(2).  The dom0's stdout is the kernel log,
+ * which refuses a write past a record (Linux's PRINTKRB_RECORD_MAX, 1024).
  */
 #define SERIAL_PREFIX_FMT	"vmm %d| "
 #define SERIAL_PREFIX_MAX	sizeof("vmm -2147483648| ")
-#define SERIAL_LINE_MAX		(PIPE_BUF - SERIAL_PREFIX_MAX)
+#define SERIAL_RECORD_MAX	1000
+#define SERIAL_LINE_MAX		(SERIAL_RECORD_MAX - SERIAL_PREFIX_MAX)
 #define SERIAL_FRAME_MAX	(SERIAL_PREFIX_MAX + 2)
 #define SERIAL_BUDGET		(1UL * 1024 * 1024)
 /*

@@ -9933,11 +9933,8 @@ dom0_pid1_bringup(void)
 		(void)write(kfd, "on\n", 3);
 		(void)close(kfd);
 	}
-	if ((kfd = open("/dev/kmsg", O_WRONLY)) >= 0) {
-		(void)dup2(kfd, STDERR_FILENO);
-		if (kfd != STDERR_FILENO)
-			(void)close(kfd);
-	}
+	if ((kfd = open("/dev/kmsg", O_WRONLY)) >= 0)
+		swm_log_to(kfd);
 	/*
 	 * The GPUs pci-stub holds from boot (host.fragment): the display GPU
 	 * released to its driver, the rest kept for VMs (device_gpu_hold).

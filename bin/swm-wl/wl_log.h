@@ -35,4 +35,11 @@
 
 void	swm_wlr_log(enum wlr_log_importance, const char *, va_list);
 
+/*
+ * The dom0's log: stdout and stderr both to fd, which is closed.  stderr
+ * is the dom0's own lines; stdout is what a VMM's guest says (vmm/serial.c),
+ * the monitor's to hand to each VMM.
+ */
+void	swm_log_to(int);
+
 #endif /* WL_LOG_H */
