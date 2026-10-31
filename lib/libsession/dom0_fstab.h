@@ -116,6 +116,14 @@ int	dom0_label_of(const char *dev, int kind, char fn[DOM0_LABEL_MAX]);
 /* Make e->mnt (two levels) and mount src there with e's flags.  0, or -1. */
 int	dom0_fstab_mount_one(const struct dom0_fstab_ent *e, const char *src);
 
+/*
+ * 1 if path is the root of a mount, as the kernel says (statx's
+ * STATX_ATTR_MOUNT_ROOT, Linux 5.8): not a device number against its
+ * parent's, which a btrfs subvolume or a bind mount would fool, and not
+ * through a symlink.
+ */
+int	dom0_mounted(const char *path);
+
 /* PID 1: mount every plain line; crypt lines are the monitor's. */
 void	dom0_fstab_mount_plain(void);
 

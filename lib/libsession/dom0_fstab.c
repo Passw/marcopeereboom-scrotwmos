@@ -28,6 +28,10 @@
  * so a setuid bit or device node on a data disk must never be live here.
  */
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE		/* statx */
+#endif
+
 #include "lib/libsession/dom0_fstab.h"
 #include "lib/libsession/mon_points.h"	/* POINTS_STORE_DIR */
 #include "lib/libsession/session.h"	/* SESSION_SWMDATA_ROOT */
@@ -369,6 +373,16 @@ dom0_fstab_mount_one(const struct dom0_fstab_ent *e, const char *src)
 	    e->dev, src, mnt, e->fs, (e->flags & MS_RDONLY) ? ",ro" : "",
 	    e->crypt ? ",crypt" : "");
 	return (0);
+}
+
+int
+dom0_mounted(const char *path)
+{
+	struct statx	sx;
+
+	return (statx(AT_FDCWD, path, AT_SYMLINK_NOFOLLOW, 0, &sx) == 0 &&
+	    (sx.stx_attributes_mask & STATX_ATTR_MOUNT_ROOT) != 0 &&
+	    (sx.stx_attributes & STATX_ATTR_MOUNT_ROOT) != 0);
 }
 
 void

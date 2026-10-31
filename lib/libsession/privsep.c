@@ -3720,22 +3720,6 @@ monitor_open_image_fd(const char *image, char *errbuf, size_t errlen)
 }
 
 /*
- * 1 if path is the root of a mount, as the kernel says (statx's
- * STATX_ATTR_MOUNT_ROOT, Linux 5.8): not a device number against its
- * parent's, which a btrfs subvolume or a bind mount would fool, and not
- * through a symlink.
- */
-static int
-monitor_mounted(const char *path)
-{
-	struct statx	sx;
-
-	return (statx(AT_FDCWD, path, AT_SYMLINK_NOFOLLOW, 0, &sx) == 0 &&
-	    (sx.stx_attributes_mask & STATX_ATTR_MOUNT_ROOT) != 0 &&
-	    (sx.stx_attributes & STATX_ATTR_MOUNT_ROOT) != 0);
-}
-
-/*
  * A disk line not opened, raised: a dead end (swmdata's) on
  * the sync channel, the first of the boot only (a later one is said, not
  * sent); a recoverable code on the async channel.  Before the loop, into
@@ -3854,7 +3838,7 @@ monitor_disks_open(int sync_fd)
 		}
 		swm = strcmp(e.mnt, SESSION_SWMDATA_ROOT) == 0;
 		if (!e.crypt) {
-			if (!monitor_mounted(e.mnt)) {
+			if (!dom0_mounted(e.mnt)) {
 				warnx("monitor: %s is not mounted", e.mnt);
 				monitor_disk_alert(sync_fd, swm ?
 				    ALERT_SWMDATA_OPEN : ALERT_DISK_LINE);

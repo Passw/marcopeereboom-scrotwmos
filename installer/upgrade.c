@@ -958,20 +958,15 @@ dev_base(const char *dev)
 }
 
 /*
- * swmdata open at mnt already: mounted there (the kernel says, as
- * monitor_mounted asks), or mapped by an unlock before, its node there
- * till poweroff.  1 open, 0 not.
+ * swmdata open at mnt already: mounted there, or mapped by an unlock
+ * before, its node there till poweroff.  1 open, 0 not.
  */
 static int
 swmdata_open(const char *mnt)
 {
-	struct statx	sx;
 	struct stat	sb;
 
-	return ((statx(AT_FDCWD, mnt, AT_SYMLINK_NOFOLLOW, 0, &sx) == 0 &&
-	    (sx.stx_attributes_mask & STATX_ATTR_MOUNT_ROOT) != 0 &&
-	    (sx.stx_attributes & STATX_ATTR_MOUNT_ROOT) != 0) ||
-	    lstat(UNLOCK_NODE, &sb) == 0);
+	return (dom0_mounted(mnt) || lstat(UNLOCK_NODE, &sb) == 0);
 }
 
 /*
