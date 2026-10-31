@@ -73,7 +73,7 @@ TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_ga
 	$(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_keys_place $(B)/test_firmware \
 	$(B)/test_media_key
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
-SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_net_dns $(B)/test_net_time $(B)/test_swap_part $(B)/test_swm_ntp $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_mon_gfx $(B)/test_mon_gfxvm $(B)/test_mon_screen $(B)/test_mon_log $(B)/test_mon_points $(B)/test_mon_tm $(B)/test_libtt $(B)/test_mon_place_wire $(B)/test_backup_place $(B)/test_backup_wire $(B)/test_points_root $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
+SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_net_dns $(B)/test_net_time $(B)/test_swap_part $(B)/test_swm_ntp $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_mon_gfx $(B)/test_mon_gfxvm $(B)/test_mon_screen $(B)/test_mon_log $(B)/test_mon_points $(B)/test_mon_tm $(B)/test_libtt $(B)/test_mon_place_wire $(B)/test_backup_place $(B)/test_backup_wire $(B)/test_points_root $(B)/test_libtt_root $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
 NET_DHCP = $(B)/net_dhcp_run $(B)/dhcp_serve $(B)/ntp_serve $(B)/ntp_launch $(B)/test_dhcp_link $(B)/test_net_dhcp_wire
 SCROTWMD_TESTS = $(B)/test_shm_alloc $(B)/test_gkms
 ISOLATION_TESTS = $(B)/test_isolation
@@ -411,8 +411,16 @@ $(B)/test_place_tool: test_place_tool.c netplace.c netplace.h $(RO)/e2e.o $(RO)/
 		$(COMPAT)
 
 # libtt's homes kept apart, through its API, a fake host (make test).
-$(B)/test_libtt: test_libtt.c ../lib/libtt/tt.c ../lib/libtt/tt.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
+$(B)/test_libtt: test_libtt.c libtt_host.c libtt_host.h ../lib/libtt/tt.c ../lib/libtt/tt.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_libtt.c \
+		libtt_host.c -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) \
+		$(COMPAT)
+
+# Two homes' real points on a loop XFS, each opened in its session's
+# namespace (check-root; doc/design-libtt.md, decision 2).
+$(B)/test_libtt_root: test_libtt_root.c libtt_host.c libtt_host.h $(RO)/e2e.o $(RO)/tally.o ../lib/libtt/tt.c ../lib/libtt/tt.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_libtt_root.c \
+		libtt_host.c $(RO)/e2e.o $(RO)/tally.o \
 		-L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 
 # The copy child against an agent of the test's own (make test).
@@ -1801,7 +1809,7 @@ $(OK)/test_tally: test_tally.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 
 # Time travel suites' skips, the tally's: run as this user, and on
 # a tmpfs where there is no reflink.
-$(OK)/test_tm_skips: test_tm_skips.sh tally.sh $(B)/test_mon_place $(B)/test_backup_vm $(B)/test_place_tool $(B)/test_points_root $(B)/test_months $(B)/test_backup_place | $(OK)
+$(OK)/test_tm_skips: test_tm_skips.sh tally.sh $(B)/test_mon_place $(B)/test_backup_vm $(B)/test_place_tool $(B)/test_points_root $(B)/test_libtt_root $(B)/test_months $(B)/test_backup_place | $(OK)
 	@echo "=== Running test_tm_skips ==="
 	@sh test_tm_skips.sh $(B)
 	@echo ""
@@ -2978,6 +2986,9 @@ check-root: $(SESSION_TESTS) $(B)/test_gfxvm_jail $(B)/jail_probe $(B)/test_e2el
 	@echo ""
 	@echo "=== Running a home's point as root (a loop XFS with reflink) ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_points_root
+	@echo ""
+	@echo "=== Running libtt's homes as root (a loop XFS, each session's namespace) ==="
+	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_libtt_root
 	@echo ""
 	@echo "=== Running a home's local points and a place's work, every clone (the build tree's reflink) ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_mon_points

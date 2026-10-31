@@ -1,0 +1,212 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * The fake host of libtt's tests (test_libtt, test_libtt_root): every
+ * answer fixed, each session's record a plain file in its directory.
+ */
+
+#include "lib/libtt/tt.h"
+#include "lib/libsession/mon_place.h"	/* PLACE_REC */
+#include "lib/libsession/mon_tm.h"	/* TM_NET_* */
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "libtt_host.h"
+
+const char	*fh_store;
+
+/* The fake host: every answer fixed, the record a plain struct. */
+static uint64_t
+fh_now_ms(void *arg)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
+}
+
+static int
+fh_yes(void *arg)
+{
+	return (1);
+}
+
+static int
+fh_no(void *arg)
+{
+	return (0);
+}
+
+static int
+fh_store_open(void *arg)
+{
+	return (open(fh_store, O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+}
+
+static int
+fh_store_one(void *arg, time_t *t)
+{
+	*t = 1;
+	return (0);
+}
+
+static void
+fh_none(void *arg)
+{
+}
+
+static int
+fh_record(void *arg, int dfd, const char *dir, struct keys_place_rec *r)
+{
+	ssize_t	n;
+	int	fd;
+
+	memset(r, 0, sizeof(*r));
+	if ((fd = openat(dfd, PLACE_REC, O_RDONLY | O_CLOEXEC)) < 0)
+		return (errno == ENOENT ? 1 : -1);
+	n = read(fd, r, sizeof(*r));
+	(void)close(fd);
+	if (n != (ssize_t)sizeof(*r))
+		return (-1);
+	return (r->kind == KEYS_PLACE_NONE ? 1 : 0);
+}
+
+static int
+fh_record_put(void *arg, int dfd, const char *dir,
+    const struct keys_place_rec *r)
+{
+	int	fd, ok;
+
+	if ((fd = openat(dfd, PLACE_REC, O_WRONLY | O_CREAT | O_TRUNC |
+	    O_CLOEXEC, 0600)) < 0)
+		return (-1);
+	ok = write(fd, r, sizeof(*r)) == (ssize_t)sizeof(*r);
+	return (close(fd) == 0 && ok ? 0 : -1);
+}
+
+static int
+fh_reseal(void *arg, int dfd, const char *dir)
+{
+	return (0);
+}
+
+static struct keys_place_rec	fh_scratch;
+
+static struct keys_place_rec *
+fh_record_scratch(void *arg)
+{
+	return (&fh_scratch);
+}
+
+/* A session's directory: its name in hex, zeros after, 32 digits. */
+int
+fh_dir(void *arg, const char *session, char *out)
+{
+	unsigned char	b[KEYS_TT_DIR_LEN / 2];
+	size_t		i;
+
+	memset(b, 0, sizeof(b));
+	(void)strncpy((char *)b, session, sizeof(b));
+	for (i = 0; i < sizeof(b); i++)
+		(void)snprintf(out + 2 * i, 3, "%02x", b[i]);
+	return (0);
+}
+
+static int
+fh_adopt(void *arg, int dfd, const char *dir, const char *label)
+{
+	return (0);
+}
+
+static int
+fh_key(void *arg, uint8_t *out, size_t len)
+{
+	return (-1);
+}
+
+static int
+fh_check(void *arg, const char *pass, int *throttled)
+{
+	*throttled = 0;
+	return (0);
+}
+
+static const char	*fh_sessions[] = { "a", "b", "c", "d" };
+
+static const char *
+fh_label(void *arg, size_t i, const char **session)
+{
+	if (i >= sizeof(fh_sessions) / sizeof(fh_sessions[0]))
+		return (NULL);
+	*session = fh_sessions[i];
+	return (fh_sessions[i]);
+}
+
+/* No session's namespace: an open goes no further than the check. */
+static int
+fh_session_ns(void *arg, const char *session)
+{
+	return (-1);
+}
+
+static int
+fh_vm_net(void *arg, uint32_t kind, int reach, int *busy, int *wait)
+{
+	*busy = *wait = 0;
+	return (TM_NET_NO);
+}
+
+static pid_t
+fh_vm_start(void *arg, int dfd, int pfd, int reach, int *bus)
+{
+	return (-1);
+}
+
+static void
+fh_vm_reaped(void *arg, int child)
+{
+}
+
+const struct tt_host	fh = {
+	.now_ms = fh_now_ms,
+	.clock_synced = fh_yes,
+	.quitting = fh_no,
+	.store_open = fh_store_open,
+	.store_one = fh_store_one,
+	.store_put = fh_none,
+	.keys_ready = fh_yes,
+	.record = fh_record,
+	.record_put = fh_record_put,
+	.record_reseal = fh_reseal,
+	.record_scratch = fh_record_scratch,
+	.dir = fh_dir,
+	.adopt = fh_adopt,
+	.home_key = fh_key,
+	.screen_hash = fh_key,
+	.screen_check = fh_check,
+	.session_ns = fh_session_ns,
+	.label = fh_label,
+	.vm_net = fh_vm_net,
+	.vm_start = fh_vm_start,
+	.vm_reaped = fh_vm_reaped,
+	.vm_end = fh_none,
+};

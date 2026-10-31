@@ -1,0 +1,660 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * test_libtt_root -- two homes for real, through libtt's API with the
+ * fake host (doc/design-libtt.md, decision 2): a store on a loop XFS with
+ * reflink, in a mount namespace of the test's, sessions a and b each a
+ * home image in it mapped by dmcrypt_open with an XFS mounted, and each a
+ * mount namespace of its own with /points/open.  Each home gets its hour's
+ * point, in its directory alone, its blocks the home's; a point opens in
+ * its own session and no other, both open at once, each read-only with
+ * its own files, the point's bytes as they were; a second open replaces
+ * the first, its mapping gone; a page and a look read the session's own;
+ * a close takes one and leaves the other; a delete takes one home's
+ * points and leaves the other's.  At the end no mapping, mount or loop.
+ * Root, mkfs.xfs and the dm-crypt target, or SKIP (FAIL_ON_SKIP=1 in
+ * check-root).  As root it runs under e2e_watch.
+ */
+
+#include "lib/libsession/dmcrypt.h"
+#include "lib/libsession/mon_points.h"
+#include "lib/libsession/session.h"	/* SESSION_POINTS_* */
+
+#include <sys/ioctl.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+
+#include <linux/fs.h>
+#include <linux/loop.h>
+
+#include <errno.h>
+#include <fcntl.h>
+#include <libgen.h>
+#include <limits.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "e2e.h"
+#include "libtt_host.h"
+#include "tally.h"
+
+#define WATCHDOG_S	300
+#define WAIT_MS		60000
+/* The asserts after the rig: what a skip of the rig stands for. */
+#define RIG_ASSERTS	24
+
+static void
+check(int ok, const char *what)
+{
+	(void)tally_check(ok, "%s", what);
+}
+
+/* One session: its home, mounted and mapped, and its namespace's holder. */
+struct home {
+	const char	*session;
+	char		 mnt[3 * PATH_MAX], ns[3 * PATH_MAX];
+	char		 img[3 * PATH_MAX], node[64];
+	char		 dir[KEYS_TT_DIR_LEN + 1];
+	struct dmcrypt	 dc;
+	int		 mapped, mounted, added;
+	pid_t		 holder;
+};
+
+static char		 dir[PATH_MAX], store[2 * PATH_MAX];
+static char		 simg[2 * PATH_MAX];
+static uint8_t		 key[KEYS_HOME_KEY_LEN];
+static struct home	 homes[2] = { { .session = "a", .holder = -1 },
+			    { .session = "b", .holder = -1 } };
+
+static int
+host_key(void *arg, uint8_t *out, size_t len)
+{
+	if (len != sizeof(key))
+		return (-1);
+	memcpy(out, key, len);
+	return (0);
+}
+
+/* The session's namespace, as the monitor opens its child's. */
+static int
+host_ns(void *arg, const char *session)
+{
+	char	p[64];
+	int	i;
+
+	for (i = 0; i < 2; i++)
+		if (strcmp(homes[i].session, session) == 0) {
+			(void)snprintf(p, sizeof(p), "/proc/%d/ns/mnt",
+			    (int)homes[i].holder);
+			return (open(p, O_RDONLY | O_CLOEXEC));
+		}
+	return (-1);
+}
+
+/* Run argv, its output away; its exit status, or -1. */
+static int
+run(const char *const argv[])
+{
+	pid_t	pid;
+	int	st, fd;
+
+	if ((pid = fork()) == 0) {
+		if ((fd = open("/dev/null", O_WRONLY)) >= 0) {
+			(void)dup2(fd, 1);
+			(void)dup2(fd, 2);
+		}
+		execvp(argv[0], (char *const *)(uintptr_t)argv);
+		_exit(127);
+	}
+	if (pid < 0 || waitpid(pid, &st, 0) != pid || !WIFEXITED(st))
+		return (-1);
+	return (WEXITSTATUS(st));
+}
+
+/* path to a free loop device; its fd (held), its name in dev. */
+static int
+loop_on(const char *path, char *dev, size_t len)
+{
+	struct loop_config	lc;
+	int			cfd, nr, lfd, ffd;
+
+	if ((cfd = open("/dev/loop-control", O_RDWR | O_CLOEXEC)) < 0)
+		return (-1);
+	nr = ioctl(cfd, LOOP_CTL_GET_FREE);
+	(void)close(cfd);
+	(void)snprintf(dev, len, "/dev/loop%d", nr);
+	if (nr < 0 || (lfd = open(dev, O_RDWR | O_CLOEXEC)) < 0)
+		return (-1);
+	if ((ffd = open(path, O_RDWR | O_CLOEXEC)) < 0) {
+		(void)close(lfd);
+		return (-1);
+	}
+	memset(&lc, 0, sizeof(lc));
+	lc.fd = (unsigned int)ffd;
+	lc.info.lo_flags = LO_FLAGS_AUTOCLEAR;
+	if (ioctl(lfd, LOOP_CONFIGURE, &lc) != 0) {
+		(void)close(ffd);
+		(void)close(lfd);
+		return (-1);
+	}
+	(void)close(ffd);
+	return (lfd);
+}
+
+/* name in h's home, text its bytes, on the disk.  0, or -1. */
+static int
+put(const struct home *h, const char *name, const char *text)
+{
+	char	p[4 * PATH_MAX];
+	ssize_t	n = (ssize_t)strlen(text);
+	int	fd, ok;
+
+	(void)snprintf(p, sizeof(p), "%s/%s", h->mnt, name);
+	if ((fd = open(p, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644)) < 0)
+		return (-1);
+	ok = write(fd, text, (size_t)n) == n && fsync(fd) == 0;
+	return (close(fd) == 0 && ok ? 0 : -1);
+}
+
+/* The session's own root: a tmpfs with /points/open and nothing else. */
+static pid_t
+holder(struct home *h)
+{
+	char	p[4 * PATH_MAX], c;
+	pid_t	pid;
+	int	cv[2];
+
+	if (pipe(cv) != 0 || mkdir(h->ns, 0700) != 0)
+		return (-1);
+	if ((pid = fork()) != 0) {
+		(void)close(cv[1]);
+		if (pid > 0 && read(cv[0], &c, 1) != 1) {
+			(void)kill(pid, SIGKILL);
+			(void)waitpid(pid, NULL, 0);
+			pid = -1;
+		}
+		(void)close(cv[0]);
+		return (pid);
+	}
+	(void)close(cv[0]);
+	if (unshare(CLONE_NEWNS) != 0 ||
+	    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0 ||
+	    mount("tmpfs", h->ns, "tmpfs", 0, "mode=0755") != 0)
+		_exit(1);
+	(void)snprintf(p, sizeof(p), "%s%s", h->ns, SESSION_POINTS_ROOT);
+	if (mkdir(p, 0755) != 0)
+		_exit(1);
+	(void)snprintf(p, sizeof(p), "%s%s", h->ns, SESSION_POINTS_OPEN);
+	if (mkdir(p, 0755) != 0)
+		_exit(1);
+	(void)snprintf(p, sizeof(p), "%s/old", h->ns);
+	if (mkdir(p, 0700) != 0 || syscall(SYS_pivot_root, h->ns, p) != 0 ||
+	    chdir("/") != 0 || umount2("/old", MNT_DETACH) != 0 ||
+	    write(cv[1], "x", 1) != 1)
+		_exit(1);
+	for (;;)
+		(void)pause();
+}
+
+/* h's home made: an image in the store, mapped, an XFS on it, mounted. */
+static int
+home_up(struct home *h)
+{
+	const char	*mk[] = { "mkfs.xfs", "-q", "-f", "-m", "reflink=1",
+			    h->node, NULL };
+	int		fd;
+
+	(void)snprintf(h->img, sizeof(h->img), "%s/home-%s", store,
+	    h->session);
+	(void)snprintf(h->mnt, sizeof(h->mnt), "%s/mnt-%s", dir, h->session);
+	(void)snprintf(h->ns, sizeof(h->ns), "%s/ns-%s", dir, h->session);
+	(void)snprintf(h->node, sizeof(h->node), "/dev/tttest-%s-%d",
+	    h->session, (int)getpid());
+	if (fh_dir(NULL, h->session, h->dir) != 0 || mkdir(h->mnt, 0700) != 0 ||
+	    (fd = open(h->img, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC,
+	    0600)) < 0)
+		return (-1);
+	if (ftruncate(fd, 512LL << 20) != 0 ||
+	    pwrite(fd, "LUKS\xba\xbe", 6, 0) != 6 ||
+	    dmcrypt_open(fd, key, sizeof(key), DMCRYPT_LUKS2_OFFSET_SECTORS,
+	    h->node, NULL, &h->dc) != 0)
+		return (-1);
+	h->mapped = 1;
+	if (run(mk) != 0 || mount(h->node, h->mnt, "xfs", 0, NULL) != 0)
+		return (-1);
+	h->mounted = 1;
+	return ((h->holder = holder(h)) > 0 ? 0 : -1);
+}
+
+/* h in slot, as the monitor adds a home it mapped. */
+static int
+home_add(struct tt *t, struct home *h, int slot)
+{
+	struct tt_dev	d;
+
+	d.slot = slot;
+	d.session = h->session;
+	d.label = h->session;
+	d.dc = &h->dc;
+	d.reach = 0;
+	h->added = tt_home_add(t, &d) == 0;
+	return (h->added ? 0 : -1);
+}
+
+/* h's point at the hour's path in the store, as out. */
+static void
+point_path(const struct home *h, time_t hour, char *out, size_t len)
+{
+	char	n[POINTS_HOUR_LEN + 1];
+
+	(void)points_hour(hour, n);
+	(void)snprintf(out, len, "%s/%s/%s/%s", store, POINTS_STORE_DIR,
+	    h->dir, n);
+}
+
+static int
+point_there(const struct home *h, time_t hour)
+{
+	char	p[3 * PATH_MAX];
+
+	point_path(h, hour, p, sizeof(p));
+	return (access(p, F_OK) == 0);
+}
+
+/*
+ * An earlier hour's point of h, as the child leaves one: h's image
+ * reflinked with its file system unmounted, so clean.  0, or -1.
+ */
+static int
+point_seed(struct home *h, time_t hour)
+{
+	char	p[3 * PATH_MAX];
+	int	in, out, ok;
+
+	if (umount(h->mnt) != 0)
+		return (-1);
+	point_path(h, hour, p, sizeof(p));
+	in = open(h->img, O_RDONLY | O_CLOEXEC);
+	out = open(p, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	ok = in >= 0 && out >= 0 && ioctl(out, FICLONE, in) == 0;
+	if (in >= 0)
+		(void)close(in);
+	if (out >= 0)
+		(void)close(out);
+	if (mount(h->node, h->mnt, "xfs", 0, NULL) != 0)
+		return (-1);
+	return (ok ? 0 : -1);
+}
+
+/* path's bytes summed (FNV-1a), 0 when it does not read. */
+static uint64_t
+file_sum(const char *path)
+{
+	static uint8_t	b[1 << 20];
+	uint64_t	s = 1469598103934665603ULL;
+	ssize_t		n, i;
+	int		fd;
+
+	if ((fd = open(path, O_RDONLY | O_CLOEXEC)) < 0)
+		return (0);
+	while ((n = read(fd, b, sizeof(b))) > 0)
+		for (i = 0; i < n; i++) {
+			s ^= b[i];
+			s *= 1099511628211ULL;
+		}
+	(void)close(fd);
+	return (n < 0 ? 0 : s);
+}
+
+/* The path name of the open point in h's session, in out. */
+static void
+in_session(const struct home *h, const char *name, char *out, size_t len)
+{
+	(void)snprintf(out, len, "/proc/%d/root%s/%s", (int)h->holder,
+	    SESSION_POINTS_OPEN, name);
+}
+
+/* 1 when name, of the open point in h's session, reads as text. */
+static int
+reads(const struct home *h, const char *name, const char *text)
+{
+	char	p[PATH_MAX], b[64];
+	ssize_t	n;
+	int	fd;
+
+	in_session(h, name, p, sizeof(p));
+	if ((fd = open(p, O_RDONLY | O_CLOEXEC)) < 0)
+		return (0);
+	n = read(fd, b, sizeof(b) - 1);
+	(void)close(fd);
+	if (n < 0)
+		return (0);
+	b[n] = '\0';
+	return (strcmp(b, text) == 0);
+}
+
+static int
+here(const struct home *h, const char *name)
+{
+	char	p[PATH_MAX];
+
+	in_session(h, name, p, sizeof(p));
+	return (access(p, F_OK) == 0);
+}
+
+/* Ticks and reaps, as the monitor's loop, until done(arg) or the time. */
+static int
+drive(struct tt *t, int (*done)(struct tt *, const void *), const void *arg)
+{
+	pid_t	pid;
+	int	i, status;
+
+	for (i = 0; i < WAIT_MS / 10; i++) {
+		while ((pid = waitpid(-1, &status, WNOHANG)) > 0)
+			(void)tt_reaped(t, pid, status);
+		tt_tick(t);
+		if (done(t, arg))
+			return (0);
+		(void)usleep(10000);
+	}
+	return (-1);
+}
+
+static int
+both_points(struct tt *t, const void *arg)
+{
+	static struct helper_tm_status	s;
+	const time_t			*hour = arg;
+	int				i;
+
+	for (i = 0; i < 2; i++) {
+		tt_status(t, homes[i].session, &s);
+		if (!point_there(&homes[i], *hour) || s.last == 0)
+			return (0);
+	}
+	return (1);
+}
+
+/* An open, close or look of a session ended, its word in TM_STATUS. */
+static int
+open_ended(struct tt *t, const void *arg)
+{
+	static struct helper_tm_status	s;
+
+	tt_status(t, arg, &s);
+	return (s.open != HELPER_TM_OPEN_RUNNING);
+}
+
+static int
+look_ended(struct tt *t, const void *arg)
+{
+	static struct helper_tm_status	s;
+
+	tt_status(t, arg, &s);
+	return (s.look != HELPER_TM_OPEN_RUNNING);
+}
+
+/* h's point of hour opened, or closed (hour 0), and its end.  0, or -1. */
+static int
+point_open(struct tt *t, const struct home *h, time_t hour)
+{
+	static struct helper_tm_status	s;
+	const char			*why = NULL;
+	char				 pass[8] = "";
+
+	if (tt_set(t, h->session, hour != 0 ? HELPER_TM_OPEN : HELPER_TM_CLOSE,
+	    0, 0, hour, "", pass, &why) != 0) {
+		printf("    %s: %s\n", h->session, why != NULL ? why : "?");
+		return (-1);
+	}
+	if (drive(t, open_ended, h->session) != 0)
+		return (-1);
+	tt_status(t, h->session, &s);
+	if (s.open != HELPER_TM_OPEN_DONE)
+		printf("    %s: %s\n", h->session, s.open_why);
+	return (s.open == HELPER_TM_OPEN_DONE ? 0 : -1);
+}
+
+/* A page of the session's open point has name. */
+static int
+page_has(struct tt *t, const char *session, const char *name)
+{
+	static struct helper_tm_rows	r;
+	const char			*why = NULL;
+	uint32_t			i;
+
+	if (tt_list(t, session, "", 0, &r, &why) != 0)
+		return (0);
+	for (i = 0; i < r.n; i++)
+		if (strcmp(r.row[i].name, name) == 0)
+			return (1);
+	return (0);
+}
+
+/* The versions of path a look of session finds; -1 refused. */
+static int
+look(struct tt *t, const char *session, const char *path)
+{
+	static struct helper_tm_status	s;
+	const char			*why = NULL;
+	char				 pass[8] = "";
+
+	if (tt_set(t, session, HELPER_TM_LOOK, 0, 0, 0, path, pass, &why) != 0 ||
+	    drive(t, look_ended, session) != 0)
+		return (-1);
+	tt_status(t, session, &s);
+	return (s.look == HELPER_TM_OPEN_DONE ? (int)s.nversions : -1);
+}
+
+static int
+gone(struct tt *t, const void *arg)
+{
+	static struct helper_tm_status	s;
+
+	tt_status(t, arg, &s);
+	return (s.npoints == 0);
+}
+
+static void
+home_down(struct tt *t, struct home *h, int slot)
+{
+	if (h->added)
+		(void)tt_home_gone(t, slot);
+	if (h->holder > 0) {
+		(void)kill(h->holder, SIGKILL);
+		(void)waitpid(h->holder, NULL, 0);
+	}
+	if (h->mounted)
+		(void)umount(h->mnt);
+	if (h->mapped)
+		(void)dmcrypt_close(&h->dc);
+	(void)rmdir(h->ns);
+	(void)rmdir(h->mnt);
+	(void)unlink(h->node);
+}
+
+static int
+suite(int argc, char **argv)
+{
+	static struct helper_tm_status	s;
+	struct tt_host			host = fh;
+	struct home			*a = &homes[0], *b = &homes[1];
+	struct tt			*t = NULL;
+	struct stat			st;
+	const char			*why = NULL;
+	const char			*mk[] = { "mkfs.xfs", "-q", "-f", "-m",
+					    "reflink=1", simg, NULL };
+	char				self[3 * PATH_MAX], ldev[64];
+	char				p[3 * PATH_MAX], pass[8] = "";
+	char				opened[128];
+	time_t				now, hour, prev;
+	uint64_t			sum;
+	int64_t				un;
+	int				lfd = -1, fd, store_on = 0, i;
+
+	(void)argc;
+	printf("libtt's homes, for real:\n");
+	tally_unplanned();
+	if (geteuid() != 0 || access("/dev/mapper/control", F_OK) != 0 ||
+	    run((const char *[]){ "mkfs.xfs", "-V", NULL }) != 0)
+		tally_skip("needs root, device-mapper and mkfs.xfs");
+	if (unshare(CLONE_NEWNS) != 0 ||
+	    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0) {
+		perror("the test's namespace");
+		return (1);
+	}
+	memset(key, 0xc3, sizeof(key));
+	(void)snprintf(self, sizeof(self), "%s", argv[0]);
+	(void)snprintf(dir, sizeof(dir), "%s/libtt-root.XXXXXX",
+	    dirname(self));
+	if (mkdtemp(dir) == NULL) {
+		perror("mkdtemp");
+		return (1);
+	}
+	e2e_state_rig(dir);
+	(void)snprintf(simg, sizeof(simg), "%s/store.img", dir);
+	(void)snprintf(store, sizeof(store), "%s/store", dir);
+	if (mkdir(store, 0700) != 0 || (fd = open(simg, O_RDWR | O_CREAT,
+	    0600)) < 0 || ftruncate(fd, 3LL << 30) != 0 || close(fd) != 0) {
+		perror("the rig");
+		return (1);
+	}
+	if (run(mk) != 0 || (lfd = loop_on(simg, ldev, sizeof(ldev))) < 0 ||
+	    mount(ldev, store, "xfs", 0, NULL) != 0) {
+		tally_skip_note(RIG_ASSERTS, "no XFS with reflink on a loop "
+		    "here");
+		goto clean;
+	}
+	store_on = 1;
+	if (home_up(a) != 0 || home_up(b) != 0) {
+		tally_skip_note(RIG_ASSERTS, "no dm-crypt target");
+		goto clean;
+	}
+	fh_store = store;
+	host.home_key = host_key;
+	host.session_ns = host_ns;
+	if ((t = tt_new(&host, 1)) == NULL || home_add(t, a, 0) != 0 ||
+	    home_add(t, b, 1) != 0) {
+		check(0, "rig: the homes in libtt");
+		goto clean;
+	}
+
+	now = time(NULL);
+	hour = now - now % 3600;
+	prev = hour - 3600;
+	check(put(a, "plan.txt", "old a") == 0 && put(b, "plan.txt", "old b") ==
+	    0 && point_seed(a, prev) == 0 && point_seed(b, prev) == 0,
+	    "rig: each home's point of the hour before");
+	check(put(a, "plan.txt", "new a") == 0 && put(a, "only-a", "a") == 0 &&
+	    put(b, "plan.txt", "new b") == 0 && put(b, "only-b", "b") == 0,
+	    "rig: each home written since");
+
+	check(drive(t, both_points, &hour) == 0, "each home took its hour's "
+	    "point");
+	point_path(a, hour, p, sizeof(p));
+	check((fd = open(p, O_RDONLY | O_CLOEXEC)) >= 0 &&
+	    fstat(fd, &st) == 0 && (un = points_unshared(fd)) >= 0 &&
+	    un < st.st_size / 2, "a's point: reflinked, the home's blocks");
+	if (fd >= 0)
+		(void)close(fd);
+	tt_status(t, "a", &s);
+	check(s.npoints == 2 && s.last != 0, "a: two points, its end said");
+	tt_status(t, "b", &s);
+	check(s.npoints == 2 && s.last != 0, "b: two points, its end said");
+
+	/* a's point, in a's session alone; its bytes as they were. */
+	sum = file_sum(p);
+	check(sum != 0 && point_open(t, a, hour) == 0, "a's point opened");
+	check(reads(a, "plan.txt", "new a") && here(a, "only-a") &&
+	    !here(a, "only-b"), "a's session reads a's point");
+	check(!here(b, "plan.txt"), "b's session has nothing of a's");
+	in_session(a, "x", p, sizeof(p));
+	check(open(p, O_WRONLY | O_CREAT | O_CLOEXEC, 0644) < 0 &&
+	    errno == EROFS, "a write to the open point: refused");
+	point_path(a, hour, p, sizeof(p));
+	check(file_sum(p) == sum, "a's point: its log replayed on the clone, "
+	    "its bytes as they were");
+
+	/* b's beside it: each its own. */
+	check(point_open(t, b, prev) == 0, "b's point of the hour before "
+	    "opened beside a's");
+	check(reads(b, "plan.txt", "old b") && !here(b, "only-b") &&
+	    !here(b, "only-a"), "b's session reads b's point");
+	check(reads(a, "plan.txt", "new a"), "a's session still reads its "
+	    "own");
+	check(page_has(t, "a", "only-a") && !page_has(t, "a", "only-b") &&
+	    page_has(t, "b", "plan.txt") && !page_has(t, "b", "only-a"),
+	    "a page: each session's own");
+
+	/* A look, each home's points alone. */
+	check(look(t, "a", "plan.txt") == 2, "a's look: its two versions");
+	check(look(t, "b", "only-b") == 1, "b's look: one version, its own");
+
+	/* Another of a's in place of the first. */
+	(void)snprintf(opened, sizeof(opened), "%s.", a->node);
+	(void)points_hour(hour, opened + strlen(opened));
+	check(access(opened, F_OK) == 0 && point_open(t, a, prev) == 0 &&
+	    reads(a, "plan.txt", "old a") && !here(a, "only-a"),
+	    "a's point of the hour before in place of the first");
+	check(access(opened, F_OK) != 0, "the first's mapping gone");
+
+	/* A close of one, the other's kept. */
+	check(point_open(t, a, 0) == 0 && !here(a, "plan.txt"), "a closed");
+	check(reads(b, "plan.txt", "old b"), "b's kept");
+	check(point_open(t, b, 0) == 0 && !here(b, "plan.txt"), "b closed");
+
+	/* A delete of a's points, b's kept. */
+	check(tt_set(t, "a", HELPER_TM_DELETE, 2, 0, 0, "", pass, &why) == 0 &&
+	    drive(t, gone, "a") == 0 && !point_there(a, hour) &&
+	    !point_there(a, prev), "a's points deleted");
+	check(point_there(b, hour) && point_there(b, prev), "b's points kept");
+
+clean:
+	if (t != NULL)
+		tt_stop(t);
+	for (i = 0; i < 2; i++)
+		home_down(t, &homes[i], i);
+	if (t != NULL)
+		tt_free(t);
+	if (store_on) {
+		(void)unlink(a->img);
+		(void)unlink(b->img);
+		(void)umount(store);
+	}
+	if (lfd >= 0) {
+		(void)ioctl(lfd, LOOP_CLR_FD, 0);
+		(void)close(lfd);
+	}
+	(void)unlink(simg);
+	(void)rmdir(store);
+	(void)rmdir(dir);
+	return (tally_done());
+}
+
+int
+main(int argc, char **argv)
+{
+	return (e2e_watch("test_libtt_root", WATCHDOG_S, suite, argc, argv));
+}

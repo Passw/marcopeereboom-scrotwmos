@@ -26,8 +26,8 @@
 T="$(cd "$(dirname "$0")" && pwd)/tally.sh"
 B=${1:?usage: test_tm_skips.sh <build/regress>}
 ROOTS="test_mon_place test_backup_vm test_place_tool test_points_root
-    test_months"
-PLAN=14
+    test_libtt_root test_months"
+PLAN=16
 . "$T"
 
 echo "=== time travel suites' skips ==="
@@ -91,7 +91,7 @@ fi
 
 # Where the suites run with FAIL_ON_SKIP=1: the Makefile says.
 M="$(dirname "$0")/Makefile"
-for t in test_mon_points test_backup_place test_points_root; do
+for t in test_mon_points test_backup_place test_points_root test_libtt_root; do
 	if sed -n '/^check-root:/,/^$/p' "$M" | grep -q "FAIL_ON_SKIP=1 \$(B)/$t\$"; then
 		pass "check-root runs $t under FAIL_ON_SKIP=1"
 	else
