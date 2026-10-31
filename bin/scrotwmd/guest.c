@@ -49,6 +49,7 @@
 #include "bin/scrotwmd/guest.h"
 #include "bin/scrotwmd/guest_gpu.h"
 #include "bin/scrotwmd/guest_kms.h"
+#include "lib/libsession/net_rec.h"
 #include "bin/scrotwmd/guest_mesa.h"
 #include "bin/scrotwmd/guest_nv.h"
 #include "bin/swm-ntp/swm_ntp.h"
@@ -2313,35 +2314,19 @@ gfx_agent_cage(void)
 static int
 gfx_ask(int pid1, const struct gfxvm_req *q, int *fd)
 {
-	union {
-		struct cmsghdr	h;
-		char		b[CMSG_SPACE(sizeof(int))];
-	} cm;
-	struct cmsghdr	*c;
-	struct msghdr	 msg;
-	struct iovec	 iov;
-	uint8_t		 b;
+	uint8_t	b;
+	int	fds[NET_REC_FDS], nfd, i;
 
 	*fd = -1;
 	if (send(pid1, q, sizeof(*q), MSG_NOSIGNAL) != (ssize_t)sizeof(*q))
 		return (-1);
-	iov.iov_base = &b;
-	iov.iov_len = 1;
-	memset(&msg, 0, sizeof(msg));
-	msg.msg_iov = &iov;
-	msg.msg_iovlen = 1;
-	msg.msg_control = cm.b;
-	msg.msg_controllen = sizeof(cm.b);
-	if (recvmsg(pid1, &msg, MSG_CMSG_CLOEXEC) != 1)
-		return (-1);
-	c = CMSG_FIRSTHDR(&msg);
-	if (c != NULL && c->cmsg_type == SCM_RIGHTS &&
-	    c->cmsg_len == CMSG_LEN(sizeof(int)))
-		memcpy(fd, CMSG_DATA(c), sizeof(int));
-	if (b != 0 && *fd != -1) {
-		(void)close(*fd);
-		*fd = -1;
-	}
+	if (net_fds_recv(pid1, &b, 1, fds, &nfd, MSG_CMSG_CLOEXEC) != 1)
+		b = 1;
+	if (b == 0 && nfd == 1)
+		*fd = fds[0];
+	else
+		for (i = 0; i < nfd; i++)
+			(void)close(fds[i]);
 	return (b == 0 ? 0 : -1);
 }
 
@@ -2415,42 +2400,21 @@ gfx_put(int fd, const uint8_t *p, size_t n)
 /*
  * One read of a vmm-gfx's socket: a message and up to two descriptors,
  * close-on-exec; a third the kernel closes.  A message cut, or its
- * descriptors cut, reads as broken: -2, the descriptors that came in
- * fds.  The read's length, 0 at a hang-up, -1 none waiting.
+ * descriptors cut, reads as broken: -2, the descriptors that came
+ * closed.  The read's length, 0 at a hang-up, -1 none waiting.
  */
 static ssize_t
 gfx_recv(int fd, uint8_t *buf, size_t len, int *fds, int *nfd)
 {
-	union {
-		struct cmsghdr	h;
-		char		b[CMSG_SPACE(2 * sizeof(int))];
-	} cm;
-	struct cmsghdr	*c;
-	struct msghdr	 msg;
-	struct iovec	 iov;
-	ssize_t		 n;
+	ssize_t	n;
 
-	*nfd = 0;
-	iov.iov_base = buf;
-	iov.iov_len = len;
-	memset(&msg, 0, sizeof(msg));
-	msg.msg_iov = &iov;
-	msg.msg_iovlen = 1;
-	msg.msg_control = cm.b;
-	msg.msg_controllen = sizeof(cm.b);
-	n = recvmsg(fd, &msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
-	if (n < 0)
-		return (errno == EAGAIN || errno == EINTR ? -1 : 0);
-	for (c = CMSG_FIRSTHDR(&msg); c != NULL; c = CMSG_NXTHDR(&msg, c))
-		if (c->cmsg_level == SOL_SOCKET &&
-		    c->cmsg_type == SCM_RIGHTS && *nfd == 0) {
-			*nfd = (int)((c->cmsg_len - CMSG_LEN(0)) /
-			    sizeof(int));
-			memcpy(fds, CMSG_DATA(c), (size_t)*nfd * sizeof(int));
-		}
-	if ((msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) != 0)
+	n = net_fds_recv(fd, buf, len, fds, nfd,
+	    MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
+	if (n < 0 && (errno == EAGAIN || errno == EINTR))
+		return (-1);
+	if (n < 0 && (errno == EPROTO || errno == EINVAL))
 		return (-2);
-	return (n);
+	return (n < 0 ? 0 : n);
 }
 
 /*
@@ -2658,13 +2622,7 @@ static int
 gfx_serve(int s, int exe)
 {
 	static const char	*argv0 = "vmm-gfx";
-	union {
-		struct cmsghdr	h;
-		char		b[CMSG_SPACE(sizeof(int))];
-	} cm;
 	struct gfxvm_req	q;
-	struct msghdr		msg;
-	struct iovec		iov;
 	char			name[32];
 	char			*argv[8];
 	uint8_t			b = 1;
@@ -2727,21 +2685,8 @@ gfx_serve(int s, int exe)
 		if (b != 0)
 			(void)gfx_node_own(minor, 0);
 	}
-	iov.iov_base = &b;
-	iov.iov_len = 1;
-	memset(&msg, 0, sizeof(msg));
-	msg.msg_iov = &iov;
-	msg.msg_iovlen = 1;
-	if (b == 0 && sv[0] != -1) {
-		memset(&cm, 0, sizeof(cm));
-		cm.h.cmsg_level = SOL_SOCKET;
-		cm.h.cmsg_type = SCM_RIGHTS;
-		cm.h.cmsg_len = CMSG_LEN(sizeof(int));
-		memcpy(CMSG_DATA(&cm.h), &sv[0], sizeof(int));
-		msg.msg_control = cm.b;
-		msg.msg_controllen = sizeof(cm.b);
-	}
-	n = sendmsg(s, &msg, MSG_NOSIGNAL);
+	n = net_fds_send(s, &b, 1, &sv[0], b == 0 && sv[0] != -1,
+	    MSG_NOSIGNAL);
 	if (sv[0] != -1)
 		(void)close(sv[0]);
 	return (n == 1 ? 0 : -1);
