@@ -1735,6 +1735,7 @@ SUITES = test_tally \
 	test_ping_range \
 	test_kernel_patches \
 	test_fork_sites \
+	test_panel_menu \
 	test_bus_msg \
 	test_bus_conn \
 	test_wl_log \
@@ -2050,6 +2051,12 @@ $(OK)/test_home_keys: test_home_keys.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 $(OK)/test_ping_range: test_ping_range.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo "=== Running ping range test (command line vs the uid floor) ==="
 	@sh test_ping_range.sh
+	@echo ""
+	@touch $@
+
+$(OK)/test_panel_menu: test_panel_menu.sh $(SRC_TREE) | $(OK)
+	@echo "=== Running test_panel_menu (each panel on each menu) ==="
+	@sh test_panel_menu.sh
 	@echo ""
 	@touch $@
 

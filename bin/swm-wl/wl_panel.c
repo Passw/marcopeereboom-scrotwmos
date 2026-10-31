@@ -76,7 +76,8 @@
 #define PANEL_DIM	0xff1f9f3fU	/* the tabs not open, the hints */
 
 /* The tabs and the title bar: each panel's name. */
-static const char	*panel_name[13] = {
+#define PANEL_LAST	12	/* F1 to this: the tab row, the keys */
+static const char	*panel_name[PANEL_LAST + 1] = {
 	"", "help", "top", "log", "alerts", "network", "disks", "usb",
 	"machine", "iommu", "power", "backups", "settings"
 };
@@ -3479,6 +3480,7 @@ static const char *const	f1_panels[] = {
 	"F9   iommu: each device's group, the shared marked",
 	"F10  power: lock, sleep, reboot, power off",
 	"F11  backups: the points of your home, the backup place",
+	"F12  settings: the pointer and the keyboard",
 	"",
 	"The keys section names the chord that opens each.  Esc",
 	"closes a panel.  Under the lock only F10 opens.",
@@ -4565,7 +4567,7 @@ panel_graphs(const struct panel_grid *g, const float fg[4],
  * Draw the open panel over its whole output: a black
  * cover; a grid of the bar font's cells scaled to the output; the title
  * bar, inverse, with the panel's name, the alerts waiting, the world and
- * the clock; the tabs F1..F11; a border round the body; the panel's lines
+ * the clock; the tabs F1..F12; a border round the body; the panel's lines
  * inside it and its keys on the hint line at the foot.  Every line goes
  * through safe_text, drawn with markup off.  Drawn anew on open, on a
  * layout change, and once a second while open, for the clock.
@@ -4632,7 +4634,7 @@ panel_draw(void)
 		    "iconified");
 	else
 		(void)snprintf(left, sizeof(left), " scrotwmos   MOD+F%d %s",
-		    panel_open, panel_open >= 1 && panel_open <= 11 ?
+		    panel_open, panel_open >= 1 && panel_open <= PANEL_LAST ?
 		    panel_name[panel_open] : "");
 	host[0] = '\0';
 	if (gethostname(host, sizeof(host)) != 0)
@@ -4654,16 +4656,16 @@ panel_draw(void)
 		    PANEL_GREEN);
 
 	/*
-	 * The tabs: F1..F11, the open one inverse.  A space apart while they
+	 * The tabs: F1..F12, the open one inverse.  A space apart while they
 	 * fit the grid; else none; else only the open one named.
 	 */
 	for (fit = 0; fit < 2; fit++) {
-		for (i = 1, c = 2; i <= 11; i++)
+		for (i = 1, c = 2; i <= PANEL_LAST; i++)
 			c += panel_tab(tab, sizeof(tab), i, fit) + (fit == 0);
 		if (c <= g.cols)
 			break;
 	}
-	for (i = 1, c = 2; i <= 11 && c < g.cols; i++) {
+	for (i = 1, c = 2; i <= PANEL_LAST && c < g.cols; i++) {
 		w = panel_tab(tab, sizeof(tab), i, fit);
 		(void)panel_put(&g, 2, c, w, tab,
 		    i == panel_open ? PANEL_BLACK : PANEL_DIM,
