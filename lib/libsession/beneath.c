@@ -15,11 +15,14 @@
  */
 
 #include <sys/types.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 
 #include <linux/openat2.h>
 
+#include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdint.h>
 #include <string.h>
 #include <unistd.h>
@@ -38,4 +41,43 @@ openat_beneath(int dirfd, const char *rel, int flags, mode_t mode,
 	how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
 	    RESOLVE_NO_MAGICLINKS | resolve;
 	return ((int)syscall(SYS_openat2, dirfd, rel, &how, sizeof(how)));
+}
+
+int
+mkdir_beneath(int dirfd, const char *path, mode_t mode)
+{
+	char	buf[PATH_MAX], *c, *next;
+	int	fd, sub, saved;
+
+	if (path[0] == '\0' || strlen(path) >= sizeof(buf)) {
+		errno = path[0] == '\0' ? EINVAL : ENAMETOOLONG;
+		return (-1);
+	}
+	memcpy(buf, path, strlen(path) + 1);
+	if (path[0] == '/')
+		fd = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	else
+		fd = openat(dirfd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (fd < 0)
+		return (-1);
+	for (c = buf; c != NULL; c = next) {
+		if ((next = strchr(c, '/')) != NULL)
+			*next++ = '\0';
+		if (c[0] == '\0' || strcmp(c, ".") == 0)
+			continue;
+		if (strcmp(c, "..") == 0) {
+			errno = EINVAL;
+			break;
+		}
+		if ((mkdirat(fd, c, mode) != 0 && errno != EEXIST) ||
+		    (sub = openat(fd, c, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+		    O_CLOEXEC)) < 0)
+			break;
+		(void)close(fd);
+		fd = sub;
+	}
+	saved = errno;
+	(void)close(fd);
+	errno = saved;
+	return (c == NULL ? 0 : -1);
 }

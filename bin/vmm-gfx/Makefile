@@ -140,7 +140,7 @@ $(B)/%.o: ../../regress/%.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 TEST_OBJS =	$(B)/test_vgfx_hw.o $(B)/gfx_hw.o $(B)/gfx_node.o \
-		$(B)/seccomp_gfx.o $(B)/seccomp.o $(B)/sysfs.o
+		$(B)/seccomp_gfx.o $(B)/seccomp.o $(B)/sysfs.o $(B)/beneath.o
 $(TEST): $(TEST_OBJS) $(PARTS) $(GFX_ARCHIVES) | $(B)
 	$(CC) -static-pie -Wl,--gc-sections -o $@ $(TEST_OBJS) \
 	    $(PARTS) $(GFX_ARCHIVES) -lstdc++ \
@@ -167,7 +167,8 @@ FUZZ_SAN =	-fsanitize=address,undefined -fno-sanitize-recover=undefined
 # which gcc, the shipped build's compiler, does not.
 FUZZ_CFLAGS =	$(CFLAGS) -O1 $(FUZZ_SAN) -fsanitize=fuzzer-no-link -DVGFX_FUZZ \
 		-Wno-sign-compare
-FUZZ_OBJS =	$(FB)/gfx.o $(FB)/gfx_node.o $(FB)/sysfs.o $(FB)/net_rec.o \
+FUZZ_OBJS =	$(FB)/gfx.o $(FB)/gfx_node.o $(FB)/sysfs.o $(FB)/beneath.o \
+		$(FB)/net_rec.o \
 		$(FB)/gfx_hw.o \
 		$(FB)/fuzz_vgfx_race.o
 FUZZ_LDLIBS =	$(B)/anv.o $(GFX_ARCHIVES) -lstdc++ -lm -lpthread \
@@ -183,6 +184,10 @@ $(FB)/%.o: %.c Makefile | $(FB)
 	$(FUZZ_CC) $(FUZZ_CFLAGS) -MMD -MP -c -o $@ $<
 
 $(FB)/sysfs.o: ../../lib/libsession/sysfs.c Makefile | $(FB)
+	$(FUZZ_CC) $(filter-out -D_GNU_SOURCE,$(FUZZ_CFLAGS)) -MMD -MP -c \
+	    -o $@ $<
+
+$(FB)/beneath.o: ../../lib/libsession/beneath.c Makefile | $(FB)
 	$(FUZZ_CC) $(filter-out -D_GNU_SOURCE,$(FUZZ_CFLAGS)) -MMD -MP -c \
 	    -o $@ $<
 
@@ -226,6 +231,10 @@ $(GFB)/%.o: %.c Makefile | $(GFB)
 	$(FUZZ_CC) $(FUZZ_CFLAGS) -DGFXVM -MMD -MP -c -o $@ $<
 
 $(GFB)/sysfs.o: ../../lib/libsession/sysfs.c Makefile | $(GFB)
+	$(FUZZ_CC) $(filter-out -D_GNU_SOURCE,$(FUZZ_CFLAGS)) -MMD -MP -c \
+	    -o $@ $<
+
+$(GFB)/beneath.o: ../../lib/libsession/beneath.c Makefile | $(GFB)
 	$(FUZZ_CC) $(filter-out -D_GNU_SOURCE,$(FUZZ_CFLAGS)) -MMD -MP -c \
 	    -o $@ $<
 

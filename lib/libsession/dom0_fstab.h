@@ -113,7 +113,7 @@ int	dom0_label_dev(const char *who, const char *label, int kind,
  */
 int	dom0_label_of(const char *dev, int kind, char fn[DOM0_LABEL_MAX]);
 
-/* Make e->mnt (two levels) and mount src there with e's flags.  0, or -1. */
+/* Make e->mnt and mount src there with e's flags.  0, or -1. */
 int	dom0_fstab_mount_one(const struct dom0_fstab_ent *e, const char *src);
 
 /*

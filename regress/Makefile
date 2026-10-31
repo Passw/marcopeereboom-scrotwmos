@@ -205,8 +205,8 @@ $(B)/test_guest_nvver: test_guest_nvver.c ../bin/scrotwmd/guest_nv.c \
 	    ../bin/scrotwmd/guest_nv.c $(COMPAT)
 
 # The gate's config reader under UBSan, trapping: no read past its buffer.
-$(B)/test_gpu_cfg: test_gpu_cfg.c ../lib/libsession/gpu.c ../lib/libsession/gpu.h ../lib/libsession/sysfs.c $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) -I.. -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ -Wl,--wrap=pread test_gpu_cfg.c ../lib/libsession/gpu.c ../lib/libsession/sysfs.c $(COMPAT)
+$(B)/test_gpu_cfg: test_gpu_cfg.c ../lib/libsession/gpu.c ../lib/libsession/gpu.h ../lib/libsession/sysfs.c ../lib/libsession/beneath.c $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -I.. -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ -Wl,--wrap=pread test_gpu_cfg.c ../lib/libsession/gpu.c ../lib/libsession/sysfs.c ../lib/libsession/beneath.c $(COMPAT)
 
 
 # The guru's set: what waits to be shown, what goes when it is full.
@@ -241,8 +241,8 @@ $(B)/test_disk: test_disk.c ../installer/disk.c ../installer/install.h $(LIBSESS
 
 # The plan executor's mechanics (write, exec, stop-on-fail, stdin), no
 # disk.  Links execute.c (and plan.c for plan_free).
-$(B)/test_execute: test_execute.c ../installer/execute.c ../installer/plan.c ../lib/libsession/session_rw.c ../installer/install.h $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_execute.c ../installer/execute.c ../installer/plan.c ../lib/libsession/session_rw.c $(COMPAT)
+$(B)/test_execute: test_execute.c ../installer/execute.c ../installer/plan.c ../lib/libsession/session_rw.c ../lib/libsession/beneath.c ../installer/install.h $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_execute.c ../installer/execute.c ../installer/plan.c ../lib/libsession/session_rw.c ../lib/libsession/beneath.c $(COMPAT)
 
 # The keys.wrap boot-crypto core, against libkeys (OpenBSD crypto).
 $(B)/test_keys: test_keys.c $(LIBKEYS) | $(B)
@@ -335,8 +335,8 @@ $(B)/test_net_time: test_net_time.c ../lib/libsession/net_time.c ../lib/libsessi
 	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) $(TIME_WRAP) -o $@ test_net_time.c ../lib/libsession/net_time.c ../lib/libsession/beneath.c
 
 # The appliance's swap: its header and its partition, no root.
-$(B)/test_swap_part: test_swap_part.c ../lib/libsession/swap_part.c ../lib/libsession/swap_part.h ../lib/libsession/sysfs.c ../lib/libsession/sysfs.h | $(B)
-	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_swap_part.c ../lib/libsession/swap_part.c ../lib/libsession/sysfs.c
+$(B)/test_swap_part: test_swap_part.c ../lib/libsession/swap_part.c ../lib/libsession/swap_part.h ../lib/libsession/sysfs.c ../lib/libsession/sysfs.h ../lib/libsession/beneath.c | $(B)
+	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_swap_part.c ../lib/libsession/swap_part.c ../lib/libsession/sysfs.c ../lib/libsession/beneath.c
 
 $(B)/test_net_nat: test_net_nat.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_net_nat.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
@@ -380,9 +380,9 @@ $(B)/test_mon_log: test_mon_log.c ../lib/libsession/mon_log.c ../lib/libsession/
 	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_mon_log.c \
 		../lib/libsession/mon_log.c $(COMPAT)
 
-$(B)/test_mon_tm: test_mon_tm.c ../lib/libsession/mon_tm.c ../lib/libsession/mon_tm.h ../lib/libsession/mon_points.c ../lib/libsession/dmcrypt.c ../lib/libsession/sysfs.c $(LIBKEYS) $(LIBCOMPAT) | $(B)
+$(B)/test_mon_tm: test_mon_tm.c ../lib/libsession/mon_tm.c ../lib/libsession/mon_tm.h ../lib/libsession/mon_points.c ../lib/libsession/dmcrypt.c ../lib/libsession/sysfs.c ../lib/libsession/beneath.c $(LIBKEYS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_mon_tm.c \
-		../lib/libsession/mon_tm.c ../lib/libsession/mon_points.c ../lib/libsession/dmcrypt.c ../lib/libsession/sysfs.c $(LIBKEYS) $(COMPAT)
+		../lib/libsession/mon_tm.c ../lib/libsession/mon_points.c ../lib/libsession/dmcrypt.c ../lib/libsession/sysfs.c ../lib/libsession/beneath.c $(LIBKEYS) $(COMPAT)
 
 $(B)/test_mon_points: test_mon_points.c ../lib/libsession/mon_points.c ../lib/libsession/mon_points.h ../lib/libsession/dmcrypt.c $(RO)/tally.o $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_mon_points.c \
@@ -686,10 +686,10 @@ $(B)/test_gfxvm_agent: test_gfxvm_agent.c ../lib/libsession/gfxvm_agent.c ../lib
 # as root by check-root on jail_probe, static: the jail's root is empty.
 $(B)/test_gfxvm_jail: test_gfxvm_jail.c ../lib/libsession/gfxvm_jail.c \
     ../lib/libsession/gfxvm_jail.h ../lib/libsession/session_caps.c \
-    ../lib/libsession/sysfs.c $(LIBCOMPAT) | $(B)
+    ../lib/libsession/sysfs.c ../lib/libsession/beneath.c $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_gfxvm_jail.c \
 	    ../lib/libsession/gfxvm_jail.c ../lib/libsession/session_caps.c \
-	    ../lib/libsession/sysfs.c $(COMPAT)
+	    ../lib/libsession/sysfs.c ../lib/libsession/beneath.c $(COMPAT)
 
 $(B)/jail_probe: jail_probe.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ jail_probe.c
@@ -2856,8 +2856,8 @@ check-boot: $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/scrotwmd/scrotwmd \
 # mkkeys lays a test ESP through the installer's provisioner (provision.c)
 # and reads back what a harness needs the way the stub does: the stub
 # unwraps what the installer writes, and the round trip is the test.
-$(B)/mkkeys: mkkeys.c ../installer/provision.c ../installer/execute.c ../lib/libsession/session_rw.c ../installer/install.h ../installer/provision.h ../lib/libkeys/keys.h ../lib/libsession/session.h $(LIBKEYS) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ mkkeys.c ../installer/provision.c ../installer/execute.c ../lib/libsession/session_rw.c $(LIBKEYS) $(COMPAT)
+$(B)/mkkeys: mkkeys.c ../installer/provision.c ../installer/execute.c ../lib/libsession/session_rw.c ../lib/libsession/beneath.c ../installer/install.h ../installer/provision.h ../lib/libkeys/keys.h ../lib/libsession/session.h $(LIBKEYS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ mkkeys.c ../installer/provision.c ../installer/execute.c ../lib/libsession/session_rw.c ../lib/libsession/beneath.c $(LIBKEYS) $(COMPAT)
 
 # The host tools the appliance proof drives (make check-appliance): the
 # serial console driver, the RAM scan, the stub-way key reader, and the

@@ -32,6 +32,7 @@
 #define _GNU_SOURCE		/* statx */
 #endif
 
+#include "lib/libsession/beneath.h"
 #include "lib/libsession/dom0_fstab.h"
 #include "lib/libsession/mon_points.h"	/* POINTS_STORE_DIR */
 #include "lib/libsession/session.h"	/* SESSION_SWMDATA_ROOT */
@@ -353,24 +354,14 @@ dom0_fstab_resolve(const struct dom0_fstab_ent *e, const char *boot,
 int
 dom0_fstab_mount_one(const struct dom0_fstab_ent *e, const char *src)
 {
-	char	mnt[sizeof(e->mnt)], *sl;
-
-	/* mountpoints are 2-level (/srv/foo); make both. */
-	(void)snprintf(mnt, sizeof(mnt), "%s", e->mnt);
-	sl = strrchr(mnt, '/');
-	if (sl != NULL && sl != mnt) {
-		*sl = '\0';
-		(void)mkdir(mnt, 0755);
-		*sl = '/';
-	}
-	(void)mkdir(mnt, 0755);
-	if (mount(src, mnt, e->fs, e->flags, NULL) != 0) {
-		warn("dom0 init: mount %s (%s) at %s", e->dev, src, mnt);
+	if (mkdir_beneath(AT_FDCWD, e->mnt, 0755) != 0 ||
+	    mount(src, e->mnt, e->fs, e->flags, NULL) != 0) {
+		warn("dom0 init: mount %s (%s) at %s", e->dev, src, e->mnt);
 		return (-1);
 	}
 	warnx("dom0 init: mounted %s (%s) at %s (%s%s%s,nosuid,nodev,noexec,"
 	    "noatime)",
-	    e->dev, src, mnt, e->fs, (e->flags & MS_RDONLY) ? ",ro" : "",
+	    e->dev, src, e->mnt, e->fs, (e->flags & MS_RDONLY) ? ",ro" : "",
 	    e->crypt ? ",crypt" : "");
 	return (0);
 }

@@ -176,33 +176,6 @@ snprintf_safe(char *buf, size_t len, const char *fmt, ...)
 	return (0);
 }
 
-static int
-mkdirp(const char *path, mode_t mode)
-{
-	char	*p;
-	size_t	 len;
-	char	 tmp[SESSION_PATH_MAX];
-
-	len = strlen(path);
-	if (len == 0 || len >= sizeof(tmp))
-		return (-1);
-
-	memcpy(tmp, path, len + 1);
-
-	for (p = tmp + 1; *p != '\0'; p++) {
-		if (*p == '/') {
-			*p = '\0';
-			if (mkdir(tmp, mode) != 0 && errno != EEXIST)
-				return (-1);
-			*p = '/';
-		}
-	}
-	if (mkdir(tmp, mode) != 0 && errno != EEXIST)
-		return (-1);
-
-	return (0);
-}
-
 /*
  * pivot_root is not wrapped by glibc on all versions.
  */
@@ -5990,7 +5963,7 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 	 * unprivileged lookup under the root gets an honest ENOENT instead
 	 * of EACCES.
 	 */
-	if (mkdirp(root, 0755) != 0)
+	if (mkdir_beneath(AT_FDCWD, root, 0755) != 0)
 		return (-1);
 	/* mkdir mode is umask-filtered; pin it. */
 	if (chmod(root, 0755) != 0)
@@ -6567,7 +6540,7 @@ session_gfxvm_parent(uint64_t bytes)
 	 * As cgroup_setup makes a root: 0755, and the memory controller on
 	 * at the top and here, so each child's use counts in the parent.
 	 */
-	if (mkdirp(SESSION_CGROUP_GFXVM_ROOT, 0755) != 0 ||
+	if (mkdir_beneath(AT_FDCWD, SESSION_CGROUP_GFXVM_ROOT, 0755) != 0 ||
 	    chmod(SESSION_CGROUP_GFXVM_ROOT, 0755) != 0)
 		return (-1);
 	(void)sys_put(SESSION_CGROUP_V2_ROOT "/cgroup.subtree_control",

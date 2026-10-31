@@ -31,4 +31,12 @@
 int	openat_beneath(int dirfd, const char *rel, int flags, mode_t mode,
 	    uint64_t resolve);
 
+/*
+ * mkdir -p of path under dirfd -- from "/" when it is absolute -- each
+ * directory made with mode: no component is reached through a link,
+ * and none goes up.  0, or -1 with errno: ELOOP a link where a
+ * directory is wanted, ENOTDIR a file there, EINVAL ".." or no path.
+ */
+int	mkdir_beneath(int dirfd, const char *path, mode_t mode);
+
 #endif /* SWM_BENEATH_H */

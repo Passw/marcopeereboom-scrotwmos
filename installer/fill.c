@@ -141,34 +141,17 @@ dir_in(int rootfd, const char *rel)
 }
 
 /*
- * mkdir -p of rel under rootfd, a new directory 0755 (under the umask swmtool
- * install gives its tree: cmd_install), never via a link.
+ * mkdir_beneath of rel under rootfd, a new directory 0755 (under the
+ * umask swmtool install gives its tree: cmd_install), said when it
+ * fails.  0, or -1.
  */
 static int
 dirs_in(int rootfd, const char *rel)
 {
-	char	buf[PATH_MAX], *c, *next;
-	int	fd, sub;
-
-	if (strlen(rel) >= sizeof(buf) || (fd = dup(rootfd)) < 0) {
-		warnx("%s: too long, or no fd", rel);
+	if (mkdir_beneath(rootfd, rel, 0755) != 0) {
+		warn("%s in the image", rel);
 		return (-1);
 	}
-	memcpy(buf, rel, strlen(rel) + 1);
-	for (c = buf; c != NULL; c = next) {
-		if ((next = strchr(c, '/')) != NULL)
-			*next++ = '\0';
-		if ((mkdirat(fd, c, 0755) != 0 && errno != EEXIST) ||
-		    (sub = openat(fd, c, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
-		    O_CLOEXEC)) < 0) {
-			warn("%s in the image", rel);
-			(void)close(fd);
-			return (-1);
-		}
-		(void)close(fd);
-		fd = sub;
-	}
-	(void)close(fd);
 	return (0);
 }
 

@@ -491,6 +491,9 @@ sigdone:
 		check(mkdirs(file, 0755) == -1 && mkdirs(under, 0755) == -1,
 		    "mkdirs refuses a component that is a file");
 		(void)unlink(file);
+		check(symlink(dir, file) == 0 && mkdirs(under, 0755) == -1,
+		    "mkdirs refuses a component that is a link");
+		(void)unlink(file);
 		(void)rmdir(deep);
 		(void)snprintf(deep, sizeof(deep), "%s/a/b", dir);
 		(void)rmdir(deep);

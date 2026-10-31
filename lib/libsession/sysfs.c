@@ -17,6 +17,7 @@
 /* Reading sysfs: see sysfs.h. */
 
 #include "lib/libsession/sysfs.h"
+#include "lib/libsession/beneath.h"
 #include "lib/libcompat/strl.h"
 
 #include <sys/stat.h>
@@ -160,26 +161,6 @@ sys_render_minor(const char *sysroot, const char *addr)
 }
 
 /*
- * The directories of rel under dir, each made (0755) where it is not.
- * 0, or -1.
- */
-static int
-subset_dirs(int dir, const char *rel)
-{
-	char	p[PATH_MAX], *s;
-
-	if (strlcpy(p, rel, sizeof(p)) >= sizeof(p))
-		return (-1);
-	for (s = p; (s = strchr(s + 1, '/')) != NULL; ) {
-		*s = '\0';
-		if (mkdirat(dir, p, 0755) != 0 && errno != EEXIST)
-			return (-1);
-		*s = '/';
-	}
-	return (mkdirat(dir, p, 0755) != 0 && errno != EEXIST ? -1 : 0);
-}
-
-/*
  * The file sysroot/d/name copied to d/name under dir, 0444: one sysfs
  * attribute, a page at most.  0, or -1 with errno.
  */
@@ -280,7 +261,8 @@ sys_gfx_subset(const char *sysroot, int minor, int dir, char *errbuf,
 	s = strrchr(pci, '/') + 1;
 	(void)snprintf(dev, sizeof(dev), "../../../%s", s);
 
-	if (subset_dirs(dir, node) != 0 || subset_dirs(dir, "dev/char") != 0 ||
+	if (mkdir_beneath(dir, node, 0755) != 0 ||
+	    mkdir_beneath(dir, "dev/char", 0755) != 0 ||
 	    symlinkat(l, dir, ch) != 0)
 		goto fail;
 	/*

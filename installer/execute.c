@@ -24,6 +24,7 @@
  */
 
 #include "installer/install.h"
+#include "lib/libsession/beneath.h"
 #include "lib/libsession/session.h"	/* session_writen */
 #include "lib/libcompat/closefrom.h"
 
@@ -370,43 +371,14 @@ copy_file(const char *from, int dirfd, const char *to, mode_t mode)
 	return (rc);
 }
 
-/*
- * mkdir -p of path, each new component mode; a component that is there
- * must be a directory.  0, or -1.
- */
+/* mkdir_beneath of path from "/", said when it fails.  0, or -1. */
 int
 mkdirs(const char *path, mode_t mode)
 {
-	struct stat	sb;
-	char		buf[PATH_MAX], *p;
-
-	if (path[0] == '\0' || strlen(path) >= sizeof(buf)) {
-		warnx("mkdir \"%s\": empty or too long", path);
+	if (mkdir_beneath(AT_FDCWD, path, mode) != 0) {
+		warn("mkdir %s", path);
 		return (-1);
 	}
-	memcpy(buf, path, strlen(path) + 1);
-	for (p = buf + 1;; p++) {
-		if (*p != '/' && *p != '\0')
-			continue;
-		if (*p == '/')
-			*p = '\0';
-		else
-			p = NULL;
-		if (mkdir(buf, mode) != 0 && errno != EEXIST) {
-			warn("mkdir %s", buf);
-			return (-1);
-		}
-		if (stat(buf, &sb) != 0) {
-			warn("%s", buf);
-			return (-1);
-		}
-		if (!S_ISDIR(sb.st_mode)) {
-			warnx("%s: not a directory", buf);
-			return (-1);
-		}
-		if (p == NULL)
-			return (0);
-		*p = '/';
-	}
+	return (0);
 }
 
