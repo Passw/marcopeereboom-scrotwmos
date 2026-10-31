@@ -1042,17 +1042,11 @@ main(int argc, char **argv)
 		/*
 		 * On a tap: a MAC of its own, not qemu's default, which the
 		 * other VMs on the caller's bridge have too (the bridge
-		 * would send their frames here); and every frame's checksum
-		 * whole (guest_csum off), as a real NIC gives it: a frame
-		 * the bridge forwards from another VM may hold one still to
-		 * be filled, which the box's uplink, read off a packet
-		 * socket, cannot tell.
+		 * would send their frames here).
 		 */
 		if (snprintf(nicarg, sizeof(nicarg), "%s,netdev=n0%s", nic,
-		    tapif == NULL ? "" : strncmp(nic, "virtio", 6) == 0 ?
-		    ",mac=52:54:00:5a:4e:01,guest_csum=off,guest_tso4=off,"
-		    "guest_tso6=off,guest_ecn=off,guest_ufo=off" :
-		    ",mac=52:54:00:5a:4e:01") >= (int)sizeof(nicarg))
+		    tapif == NULL ? "" : ",mac=52:54:00:5a:4e:01") >=
+		    (int)sizeof(nicarg))
 			errx(2, "nic too long");
 		qadd(qargv, &qn, (char *)"-device");
 		qadd(qargv, &qn, nicarg);

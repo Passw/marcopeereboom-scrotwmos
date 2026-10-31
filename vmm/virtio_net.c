@@ -34,7 +34,11 @@
  * offload, no GSO, no mergeable rx buffers, no control queue.  Under
  * VERSION_1 every frame on both queues is prefixed by a 12-byte
  * virtio_net_hdr whose only live field is num_buffers, which is 1 -- one
- * frame is always one chain.
+ * frame is always one chain.  So the guest fills no checksum and is
+ * handed none to fill: the uplink's socket gives each frame the kernel's
+ * own header (PACKET_VNET_HDR), and a frame whose checksum is still to be
+ * filled, as one a host bridge forwards from a VM beside this box, is
+ * completed here (rx_csum) before the guest sees it.
  *
  * No copy: a frame moves once, by the kernel, between the tap and the
  * guest's own buffers.  A posted rx chain, past its header and at most
@@ -112,6 +116,9 @@
 #include <sys/stat.h>
 
 #include <linux/if_packet.h>
+#include <linux/virtio_net.h>
+
+#include <endian.h>
 
 #include <err.h>
 #include <errno.h>
@@ -348,6 +355,48 @@ hdr_put(const struct vq_seg *segs, uint32_t n)
 }
 
 /*
+ * The uplink's frame, cnt segments of fr and len bytes long, as the
+ * guest may read it: its checksum filled when h says it is still to be,
+ * at csum_offset past csum_start, over the bytes from csum_start, the
+ * field holding the pseudo-header's sum, as a NIC does it.  A frame the
+ * kernel cut for segmentation, or a range past the frame: -1, dropped.
+ */
+static int
+rx_csum(const struct iovec *fr, uint32_t cnt, uint32_t len,
+    const struct virtio_net_hdr *h)
+{
+	uint32_t	 i, j, off = 0, start, at, sum = 0;
+	uint8_t		*p;
+
+	if (h->gso_type != VIRTIO_NET_HDR_GSO_NONE)
+		return (-1);
+	if (!(h->flags & VIRTIO_NET_HDR_F_NEEDS_CSUM))
+		return (0);
+	start = le16toh(h->csum_start);
+	at = start + le16toh(h->csum_offset);
+	if (at + 2 > len || start >= len)
+		return (-1);
+	for (i = 0; i < cnt && off < len; i++) {
+		p = fr[i].iov_base;
+		for (j = 0; j < fr[i].iov_len && off < len; j++, off++)
+			if (off >= start)
+				sum += (off - start) & 1 ? p[j] :
+				    (uint32_t)p[j] << 8;
+	}
+	while (sum >> 16)
+		sum = (sum & 0xffff) + (sum >> 16);
+	sum = ~sum;
+	for (i = 0, off = 0; i < cnt && off <= at + 1; i++) {
+		p = fr[i].iov_base;
+		for (j = 0; j < fr[i].iov_len && off <= at + 1; j++, off++)
+			if (off >= at)
+				p[j] = off == at ? (uint8_t)(sum >> 8) :
+				    (uint8_t)sum;
+	}
+	return (0);
+}
+
+/*
  * Host to guest, on the io thread: read frames from the tap straight
  * into the posted rx chains, one a chain, while chains and frames last
  * -- at most a ring's worth a pass -- then raise one interrupt for them.
@@ -366,13 +415,14 @@ rx_fill(struct vm *vm, struct vnet *d, struct pollfd *ports)
 {
 	struct vq	*q = &d->q[VNET_RXQ];
 	struct vq_seg	 segs[VNET_NSEGS];
-	struct iovec	 iov[VNET_NSEGS + 1];
+	struct iovec	 iov[VNET_NSEGS + 2], *fr = iov + 1;
+	struct virtio_net_hdr vh;
 	uint64_t	 room;
 	uint32_t	 i, n, cnt, k, len, min;
 	uint16_t	 head;
 	uint8_t		 sink;
 	ssize_t		 nr;
-	int		 rv, irq = 0;
+	int		 rv, irq = 0, up = d->kind == VNET_UPLINK;
 
 	min = d->kind == VNET_TRUNK ? NET_SWITCH_TRUNK_MAX : VNET_RX_FRAME_MIN;
 
@@ -396,16 +446,19 @@ rx_fill(struct vm *vm, struct vnet *d, struct pollfd *ports)
 		len = 0;
 		if (room >= VNET_HDR_LEN + min) {
 			cnt = vq_iov(segs, n, VNET_HDR_LEN, VNET_FRAME_MAX,
-			    iov);
+			    fr);
 			if (d->kind == VNET_TRUNK) {
-				nr = net_switch_up(&d->sw, ports, iov,
+				nr = net_switch_up(&d->sw, ports, fr,
 				    (int)cnt, vmm_now_ns());
 				if (nr == 0)
 					break;	/* the chain stays posted */
 			} else {
-				iov[cnt].iov_base = &sink;
-				iov[cnt].iov_len = sizeof(sink);
-				nr = readv(d->tap_fd, iov, (int)cnt + 1);
+				fr[cnt].iov_base = &sink;
+				fr[cnt].iov_len = sizeof(sink);
+				iov[0].iov_base = &vh;
+				iov[0].iov_len = sizeof(vh);
+				nr = up ? readv(d->tap_fd, iov, (int)cnt + 2) :
+				    readv(d->tap_fd, fr, (int)cnt + 1);
 				/* Nothing to read: the chain stays posted. */
 				if (nr < 0 &&
 				    (errno == EAGAIN || errno == EINTR))
@@ -418,9 +471,12 @@ rx_fill(struct vm *vm, struct vnet *d, struct pollfd *ports)
 					tap_gone(vm, d, VMM_HALT_PEER);
 					break;
 				}
+				if (up)
+					nr -= (ssize_t)sizeof(vh);
 			}
 			if (nr > 0 && (uint64_t)nr <= room - VNET_HDR_LEN &&
-			    nr <= VNET_FRAME_MAX) {
+			    nr <= VNET_FRAME_MAX &&
+			    (!up || rx_csum(fr, cnt, (uint32_t)nr, &vh) == 0)) {
 				hdr_put(segs, n);
 				len = VNET_HDR_LEN + (uint32_t)nr;
 			}
@@ -502,7 +558,9 @@ tx_take(struct vm *vm, struct vnet *d, const struct vq *q, uint16_t head)
 static int
 tx_write(struct vnet *d)
 {
-	ssize_t	nw;
+	struct virtio_net_hdr	vh;
+	struct iovec		v[VNET_NSEGS + 1];
+	ssize_t			nw;
 
 	if (d->kind == VNET_TRUNK) {
 		net_switch_down(&d->sw, d->txp.iov, d->txp.iovcnt);
@@ -511,7 +569,15 @@ tx_write(struct vnet *d)
 	/* Down, or judged dead and not yet closed: the frame vanishes. */
 	if (d->tap_fd == -1 || d->tap_err)
 		return (1);
-	nw = writev(d->tap_fd, d->txp.iov, d->txp.iovcnt);
+	if (d->kind == VNET_UPLINK) {
+		/* The socket's header: nothing to offload. */
+		memset(&vh, 0, sizeof(vh));
+		v[0].iov_base = &vh;
+		v[0].iov_len = sizeof(vh);
+		memcpy(v + 1, d->txp.iov, (size_t)d->txp.iovcnt * sizeof(v[0]));
+		nw = writev(d->tap_fd, v, d->txp.iovcnt + 1);
+	} else
+		nw = writev(d->tap_fd, d->txp.iov, d->txp.iovcnt);
 	if (nw >= 0)
 		return (1);
 	if (errno == EAGAIN || errno == EINTR)
@@ -997,7 +1063,7 @@ vnet_uplink(struct vm *vm, int fd)
 	struct vnet		*d = &vnets[1];
 	struct sockaddr_ll	 sll;
 	socklen_t		 len;
-	int			 dom = -1, type = -1;
+	int			 dom = -1, type = -1, one = 1;
 
 	len = sizeof(dom);
 	if (getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &dom, &len) != 0 ||
@@ -1024,6 +1090,12 @@ vnet_uplink(struct vm *vm, int fd)
 		    "%02x:%02x:%02x:%02x:%02x:%02x is refused", fd,
 		    sll.sll_addr[0], sll.sll_addr[1], sll.sll_addr[2],
 		    sll.sll_addr[3], sll.sll_addr[4], sll.sll_addr[5]);
+		return (-1);
+	}
+	/* Each frame its header, in and out: rx_csum reads it. */
+	if (setsockopt(fd, SOL_PACKET, PACKET_VNET_HDR, &one,
+	    sizeof(one)) != 0) {
+		warn("uplink fd %d: PACKET_VNET_HDR", fd);
 		return (-1);
 	}
 	memcpy(d->mac, sll.sll_addr, VNET_CFG_MAC_LEN);

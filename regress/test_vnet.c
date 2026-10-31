@@ -2165,12 +2165,12 @@ upl_flap_child(int ps, int rd, int wr)
 
 /*
  * The uplink's link in a user and network namespace of its own: a tap
- * named UPL_NAME with mac, IPv6 off, up; *tap its descriptor, *ctl an
+ * named UPL_NAME with mac, IFF flags more, IPv6 off, up; *tap its descriptor, *ctl an
  * AF_INET socket for its ioctls, *ifr its name.  TAP_SKIP when the box
  * gives no namespace or tun.
  */
 static int
-upl_tap(int *tap, int *ctl, struct ifreq *ifr, const uint8_t *mac)
+upl_tap(int *tap, int *ctl, struct ifreq *ifr, const uint8_t *mac, int flags)
 {
 	int	v6;
 
@@ -2179,7 +2179,7 @@ upl_tap(int *tap, int *ctl, struct ifreq *ifr, const uint8_t *mac)
 	if ((*tap = open("/dev/net/tun", O_RDWR | O_CLOEXEC)) < 0)
 		return (TAP_SKIP);
 	memset(ifr, 0, sizeof(*ifr));
-	ifr->ifr_flags = IFF_TAP | IFF_NO_PI;
+	ifr->ifr_flags = IFF_TAP | IFF_NO_PI | flags;
 	(void)snprintf(ifr->ifr_name, sizeof(ifr->ifr_name), "%s", UPL_NAME);
 	if (ioctl(*tap, TUNSETIFF, ifr) != 0)
 		return (TAP_SKIP);
@@ -2214,7 +2214,7 @@ real_uplink(void)
 
 	fails0 = tally_failed();
 	(void)alarm(TAP_WATCHDOG_S);
-	if (upl_tap(&tap, &ctl, &ifr, plan_mac) != 0)
+	if (upl_tap(&tap, &ctl, &ifr, plan_mac, 0) != 0)
 		return (TAP_SKIP);
 
 	/* Refused: not a packet socket, not SOCK_RAW, bound to nothing, a
@@ -2415,14 +2415,16 @@ real_uplink(void)
 
 		if (vmm_seccomp_install(1, -1, NULL, 0, 0, NULL, 0) != 0)
 			_exit(3);
-		upl_frame(f, 60, 50);
-		if (send(ps, f, 60, 0) != 60)
+		/* The socket's header first (vnet_uplink): none to offload. */
+		memset(f, 0, 10);
+		upl_frame(f + 10, 60, 50);
+		if (send(ps, f, 70, 0) != 70)
 			_exit(4);
 		memset(&to, 0, sizeof(to));
 		to.sll_family = AF_PACKET;
 		to.sll_ifindex = 1;
 		to.sll_halen = 6;
-		(void)sendto(ps, f, 60, 0, (struct sockaddr *)&to, sizeof(to));
+		(void)sendto(ps, f, 70, 0, (struct sockaddr *)&to, sizeof(to));
 		_exit(0);
 	}
 	tally_check(waitpid(pid, &st, 0) == pid && WIFSIGNALED(st) &&
@@ -2467,6 +2469,95 @@ upl_leg(int (*leg)(void), const char *what)
 	tally_check(WIFEXITED(status) && WEXITSTATUS(status) == 0, "%s", msg);
 }
 
+/*
+ * A frame on the wire as a host bridge forwards one from a VM beside the
+ * box: its checksum still to be filled, start and offset the kernel's,
+ * the field the pseudo-header's sum.  The tap takes [hdr][frame].
+ */
+static int
+upl_partial(int tap, const uint8_t *f, uint32_t flen, uint16_t start,
+    uint16_t off)
+{
+	uint8_t	b[10 + 2048];
+	struct {
+		uint8_t		flags, gso;
+		uint16_t	hdr_len, gso_size, csum_start, csum_offset;
+	} __attribute__((packed)) h;
+
+	memset(&h, 0, sizeof(h));
+	h.flags = 1;	/* VIRTIO_NET_HDR_F_NEEDS_CSUM */
+	h.csum_start = start;
+	h.csum_offset = off;
+	memcpy(b, &h, sizeof(h));
+	memcpy(b + sizeof(h), f, flen);
+	return (write(tap, b, sizeof(h) + flen) ==
+	    (ssize_t)(sizeof(h) + flen) ? 0 : -1);
+}
+
+/* f as a NIC leaves it: RFC 1071 from start, stored at start + off. */
+static void
+upl_whole(uint8_t *f, uint32_t flen, uint32_t start, uint32_t off)
+{
+	uint32_t	i, sum = 0;
+
+	for (i = start; i < flen; i += 2)
+		sum += (uint32_t)f[i] << 8 | (i + 1 < flen ? f[i + 1] : 0);
+	while (sum >> 16)
+		sum = (sum & 0xffff) + (sum >> 16);
+	sum = ~sum;
+	f[start + off] = (uint8_t)(sum >> 8);
+	f[start + off + 1] = (uint8_t)sum;
+}
+
+/*
+ * The uplink over a tap that takes a header: a frame whose checksum is
+ * still to be filled reaches the guest whole, of even and of odd length,
+ * as the guest fills none; a frame with none to fill, as it came.
+ */
+static int
+real_csum(void)
+{
+	static uint8_t		f[2048], want[2048];
+	struct drv_state	other;
+	struct ifreq		ifr;
+	uint8_t			h[10];
+	int			tap, ctl, ps, i, fails0;
+	static const uint32_t	lens[] = { 100, 101 };
+
+	fails0 = tally_failed();
+	(void)alarm(TAP_WATCHDOG_S);
+	if (upl_tap(&tap, &ctl, &ifr, upl_mac, IFF_VNET_HDR) != 0)
+		return (TAP_SKIP);
+	(void)session_open();
+	memset(&other, 0, sizeof(other));
+	other.base = VUPL_MMIO_BASE;
+	other.q_off = 2;
+	drv_swap(&other);
+	ps = upl_socket(SOCK_RAW, 1);
+	if (vnet_uplink(&vm, ps) != 0)
+		errx(1, "csum: vnet_uplink");
+	driver_up();
+	for (i = 0; i < 2; i++) {
+		upl_frame(f, lens[i], (uint8_t)(i + 1));
+		f[40] = 0x12;
+		f[41] = 0x34;
+		memcpy(want, f, lens[i]);
+		upl_whole(want, lens[i], 34, 6);
+		(void)rx_post(RXBUF);
+		tally_check(upl_partial(tap, f, lens[i], 34, 6) == 0 &&
+		    wait_used(VNET_RXQ, (uint16_t)(i + 1)) &&
+		    rx_check(want, lens[i]),
+		    "csum: a frame still to be filled reaches the guest whole");
+	}
+	upl_frame(f, 100, 3);
+	memset(h, 0, sizeof(h));
+	(void)rx_post(RXBUF);
+	tally_check(writev(tap, (struct iovec[]){ { h, sizeof(h) }, { f, 100 } },
+	    2) == 110 && wait_used(VNET_RXQ, 3) && rx_check(f, 100),
+	    "csum: a frame with none to fill lands as it came");
+	return (tally_failed() != fails0);
+}
+
 static void
 test_real_uplink(void)
 {
@@ -2490,6 +2581,7 @@ test_real_uplink(void)
 	    "uplink: a NIC's MAC taken; zero, multicast, a plan's and "
 	    "the trunk's refused");
 	upl_leg(real_uplink, "uplink");
+	upl_leg(real_csum, "uplink csum");
 }
 
 /* --- cases: the trunk (-T) ------------------------------------------------ */
@@ -3103,7 +3195,7 @@ real_link(void)
 
 	fails0 = tally_failed();
 	(void)alarm(TAP_WATCHDOG_S);
-	if (upl_tap(&tap, &ctl, &ifr, upl_mac) != 0)
+	if (upl_tap(&tap, &ctl, &ifr, upl_mac, 0) != 0)
 		return (TAP_SKIP);
 	trunk_start();
 	driver_up();
@@ -3194,7 +3286,7 @@ main(void)
 	long			 page;
 	int			 peer;
 
-	tally_plan(219);
+	tally_plan(220);
 	(void)alarm(WATCHDOG_S);
 	/* The device writes to the tap raw; a real VMM ignores SIGPIPE, and
 	 * so must this test, or a tx to a dead tap kills it. */

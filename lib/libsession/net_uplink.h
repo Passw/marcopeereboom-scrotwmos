@@ -121,6 +121,7 @@ struct net_trunk_pin;
  * frames to this host, broadcast or multicast, untagged, and no longer
  * than NET_UPLINK_FRAME_MAX; PACKET_IGNORE_OUTGOING, so a frame it sends
  * is not copied back to it; then the bind to the link, every protocol.
+ * The VMM sets PACKET_VNET_HDR on it (vnet_uplink).
  * The socket comes back by SCM_RIGHTS, close-on-exec.  The child is
  * reaped within NET_UPLINK_WAIT_MS, or killed and reaped.  The child,
  * just before the move, reads the link by index again and refuses
