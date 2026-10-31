@@ -93,6 +93,7 @@ GUEST_SRCS = ../../kernel/fb_cmdline.c ../../kernel/count.c \
 	../../lib/libsession/net_agent.c \
 	../../lib/libsession/gfxvm_agent.c \
 	../../lib/libsession/gfxvm_jail.c \
+	../../lib/libsession/net_rec.c \
 	../../lib/libsession/sysfs.c \
 	../../lib/libsession/net_dhcp.c \
 	../../lib/libsession/net_dns.c \

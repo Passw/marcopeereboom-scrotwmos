@@ -63,9 +63,9 @@ OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
 # dependency file in build/ may still describe, so switching branches
 # over a build never asks make for a source that moved.
 OBJS += $(B)/digest_sha256.o
-# The seccomp builder likewise, from lib/libsession, and the switch the
-# trunk's net device runs (-T).
-OBJS += $(B)/seccomp.o $(B)/net_switch.o
+# The seccomp builder likewise, from lib/libsession, the switch the
+# trunk's net device runs (-T) and the descriptor pass under it.
+OBJS += $(B)/seccomp.o $(B)/net_switch.o $(B)/net_rec.o
 # The guest's command-line grammar and the session uid fold: the VMM
 # forwards a user only in the exact form the guest will accept.
 OBJS += $(B)/fb_cmdline.o $(B)/session_uid.o
@@ -138,6 +138,9 @@ $(B)/seccomp.o: ../lib/libsession/seccomp.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 $(B)/net_switch.o: ../lib/libsession/net_switch.c Makefile | $(B)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+
+$(B)/net_rec.o: ../lib/libsession/net_rec.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 $(B)/fb_cmdline.o: ../kernel/fb_cmdline.c Makefile | $(B)

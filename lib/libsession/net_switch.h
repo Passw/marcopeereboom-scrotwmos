@@ -138,7 +138,7 @@
 #define _NET_SWITCH_H_
 
 #include <sys/types.h>
-#include <sys/socket.h>	/* before the fallbacks: SCM_PIDFD */
+#include <sys/socket.h>	/* before the fallbacks */
 #include <sys/uio.h>
 
 #include <linux/if_ether.h>	/* ETH_HLEN, ETH_FRAME_LEN, ETH_ALEN */
@@ -149,17 +149,15 @@
 
 #include "lib/libbus/bus_msg.h"		/* BUS_NET_TAG_MIN, _MAX */
 #include "lib/libsession/privsep.h"	/* MONITOR_MAX_SESSIONS */
+#include "lib/libsession/net_rec.h"
 
 /* Linux 6.16, asm-generic/socket.h; older libc headers lack it. */
 #ifndef SO_PASSRIGHTS
 #define SO_PASSRIGHTS	83
 #endif
-/* Linux 6.5, asm-generic/socket.h: a pidfd of the sender, as SCM_PIDFD. */
+/* Linux 6.5, asm-generic/socket.h: a pidfd of the sender (net_rec.h). */
 #ifndef SO_PASSPIDFD
 #define SO_PASSPIDFD	76
-#endif
-#ifndef SCM_PIDFD
-#define SCM_PIDFD	0x04
 #endif
 
 /*
@@ -377,34 +375,6 @@ _Static_assert(sizeof(struct net_switch_ctl) == 24 &&
  * on) carries no descriptor, and net_switch_ctl refuses it (EPROTO).
  */
 int	net_switch_ctl_ok(int ctl);
-
-/*
- * One fixed record over a connected SOCK_SEQPACKET socket, the one
- * transport the switch's control socket and the monitor's sync channel
- * (mon_sync.h) share.  net_rec_send sends len bytes and fd (or -1 for
- * none) in SCM_RIGHTS, never blocking, all or nothing: 0, or -1 with
- * errno in the classes net_switch_ctl_send names.  net_rec_recv takes
- * one record of exactly len bytes, never blocking, into rec (zeroed
- * first), and in *fd the one descriptor it carried, or -1: 0, or -1 with
- * errno EAGAIN (none waiting), ENOTCONN (the peer closed its end: EOF,
- * told from an empty record by the socket), EPROTO (a length not len,
- * an empty record among them; a truncated control message; a control
- * message other than SCM_RIGHTS; more than one descriptor -- every
- * descriptor it carried is closed, and rec holds what arrived), or
- * recvmsg's.
- */
-int	net_rec_send(int s, const void *rec, size_t len, int fd);
-int	net_rec_recv(int s, void *rec, size_t len, int *fd);
-
-/*
- * The same with up to two descriptors, the gfx VM's control socket's
- * (vmm/vgpu_trunk.h): fds[0] to fds[nfd - 1] sent; taken into fds, *nfd
- * of them.  A third the kernel closes, and the record, its descriptors
- * closed, is EINVAL; the rest as net_rec_recv's.
- */
-int	net_rec_send_fds(int s, const void *rec, size_t len, const int *fds,
-	    int nfd);
-int	net_rec_recv_fds(int s, void *rec, size_t len, int fds[2], int *nfd);
 
 /*
  * The monitor's sender: one record, and fd (or -1 for none) in

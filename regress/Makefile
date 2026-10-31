@@ -154,8 +154,8 @@ $(B)/test_fbuf: test_fbuf.c ../bin/swm-wl/wl_fbuf.c ../bin/swm-wl/wl_fbuf.h | $(
 
 # dom0's end of a VM's frame channel (wl_fchan.c), on a fake channel;
 # swm_frame_clip from libswm.
-$(B)/test_vm_frames: test_vm_frames.c ../bin/swm-wl/wl_fchan.c ../bin/swm-wl/wl_fchan.h ../bin/swm-wl/wl_fbuf.c ../bin/swm-wl/wl_fbuf.h ../vmm/vgpu_frame.h $(LIBSWM) | $(B)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -I.. $$(pkg-config --cflags libdrm) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_vm_frames.c ../bin/swm-wl/wl_fchan.c ../bin/swm-wl/wl_fbuf.c $(LIBSWM) $$(pkg-config --libs libdrm)
+$(B)/test_vm_frames: test_vm_frames.c ../bin/swm-wl/wl_fchan.c ../lib/libsession/net_rec.c ../bin/swm-wl/wl_fchan.h ../bin/swm-wl/wl_fbuf.c ../bin/swm-wl/wl_fbuf.h ../vmm/vgpu_frame.h $(LIBSWM) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -I.. $$(pkg-config --cflags libdrm) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_vm_frames.c ../bin/swm-wl/wl_fchan.c ../lib/libsession/net_rec.c ../bin/swm-wl/wl_fbuf.c $(LIBSWM) $$(pkg-config --libs libdrm)
 
 # What a container's scrotwmd keeps of the buffers dom0 gives
 # (frame_give.c), each buffer a pipe.
@@ -292,12 +292,13 @@ $(B)/test_wl_screen: test_wl_screen.c ../bin/swm-wl/wl_screen.c \
     ../bin/swm-wl/wl_import.h ../bin/swm-wl/wl_fbuf.c \
     ../bin/swm-wl/wl_fbuf.h ../bin/swm-wl/wl_fchan.c \
     ../bin/swm-wl/wl_fchan.h ../bin/swm-wl/wl_dmabuf.c \
-    ../bin/swm-wl/wl_dmabuf.h ../vmm/vgpu_frame.h $(LIBBUS) | $(B)
+    ../bin/swm-wl/wl_dmabuf.h ../vmm/vgpu_frame.h ../lib/libsession/net_rec.c \
+    $(LIBBUS) | $(B)
 	$(CC) $(CFLAGS) $(WLR_CFLAGS) $$(pkg-config --cflags libdrm) \
 		$(LDFLAGS) -o $@ test_wl_screen.c ../bin/swm-wl/wl_screen.c \
 		../bin/swm-wl/wl_scene.c ../bin/swm-wl/wl_import.c \
 		../bin/swm-wl/wl_fbuf.c ../bin/swm-wl/wl_fchan.c \
-		../bin/swm-wl/wl_dmabuf.c \
+		../bin/swm-wl/wl_dmabuf.c ../lib/libsession/net_rec.c \
 		-L$(BUILDDIR)/lib/libbus -lbus $(WLR_LIBS) \
 		$$(pkg-config --libs wayland-server pixman-1 libdrm) -lm
 
@@ -356,12 +357,12 @@ $(B)/test_net_uplink: test_net_uplink.c $(LIBSESSION) $(LIBCOMPAT) | $(B)
 # The switch core built in from source, as its one caller (the VMM)
 # will build it, trapping on undefined behavior: aarch64 divides by zero
 # quietly, and x86_64, where the switch runs, does not.
-$(B)/test_net_switch: test_net_switch.c fail_on.h ../lib/libsession/net_switch.c ../lib/libsession/net_switch.h ../lib/libsession/privsep.h | $(B)
-	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_net_switch.c ../lib/libsession/net_switch.c
+$(B)/test_net_switch: test_net_switch.c fail_on.h ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c ../lib/libsession/net_switch.h ../lib/libsession/privsep.h | $(B)
+	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_net_switch.c ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c
 
 # The trunk's book against a socketpair trunk end, trapping on undefined
 # behavior as the switch core's test does.
-$(B)/test_net_trunk: test_net_trunk.c ../lib/libsession/net_trunk.c ../lib/libsession/net_trunk.h ../lib/libsession/net_switch.c ../lib/libsession/net_switch.h $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) | $(B)
+$(B)/test_net_trunk: test_net_trunk.c ../lib/libsession/net_trunk.c ../lib/libsession/net_trunk.h ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c ../lib/libsession/net_switch.h $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_net_trunk.c ../lib/libsession/net_trunk.c $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT)
 
 # The sync channel's records and the relay's rules, as the monitor
@@ -631,17 +632,17 @@ $(B)/test_gkms: test_gkms.c ../bin/scrotwmd/guest_kms.c ../bin/scrotwmd/guest_km
 # The VMM's filter too: a child installs it as the device leaves it.
 $(B)/test_vgpu: test_vgpu.c vgfx_fake.c vgfx_fake.h ../vmm/virtio_gpu.c \
     $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/pci.h ../vmm/virtio_mmio.h \
-    ../vmm/virtqueue.h ../vmm/vgpu_wire.h ../lib/libsession/net_switch.c \
+    ../vmm/virtqueue.h ../vmm/vgpu_wire.h ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c \
     ../lib/libsession/net_switch.h \
     ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -DVGPU_HOLD_MS=1000 -o $@ \
 		test_vgpu.c vgfx_fake.c ../vmm/virtio_gpu.c $(RO)/virtqueue.o \
-		../lib/libsession/net_switch.c ../vmm/seccomp_vmm.c \
+		../lib/libsession/net_switch.c ../lib/libsession/net_rec.c ../vmm/seccomp_vmm.c \
 		../lib/libsession/seccomp.c
 
 # vmm-gfx's server on a fake virglrenderer (vgfx_virgl.c, and the header
 # of its calls in virgl/), with its own seccomp list and the builder.
-VGFX_SRCS = test_vgfx.c vgfx_virgl.c ../bin/vmm-gfx/gfx.c \
+VGFX_SRCS = test_vgfx.c vgfx_virgl.c ../bin/vmm-gfx/gfx.c ../lib/libsession/net_rec.c \
 	../bin/vmm-gfx/seccomp_gfx.c ../lib/libsession/seccomp.c
 VGFX_DEPS = $(VGFX_SRCS) vgfx_virgl.h virgl/virglrenderer.h \
 	../bin/vmm-gfx/gfx.h ../vmm/vgpu_wire.h ../vmm/vgpu_frame.h \
@@ -653,8 +654,8 @@ $(B)/test_vgfx: $(VGFX_DEPS) | $(B)
 $(B)/test_virtqueue: test_virtqueue.c $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_virtqueue.c $(RO)/virtqueue.o
 
-$(B)/test_vcon: test_vcon.c ../vmm/virtio_console.c ../vmm/vgfx_trunk.c ../lib/libsession/net_switch.c $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h ../vmm/vgpu_trunk.h | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vcon.c ../vmm/virtio_console.c ../vmm/vgfx_trunk.c ../lib/libsession/net_switch.c $(RO)/virtqueue.o
+$(B)/test_vcon: test_vcon.c ../vmm/virtio_console.c ../vmm/vgfx_trunk.c ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h ../vmm/vgpu_trunk.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vcon.c ../vmm/virtio_console.c ../vmm/vgfx_trunk.c ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c $(RO)/virtqueue.o
 
 $(B)/test_vblk: test_vblk.c two_vcpus.h ../vmm/virtio_blk.c $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vblk.c ../vmm/virtio_blk.c $(RO)/virtqueue.o
@@ -662,20 +663,20 @@ $(B)/test_vblk: test_vblk.c two_vcpus.h ../vmm/virtio_blk.c $(RO)/virtqueue.o ..
 $(B)/test_vballoon: test_vballoon.c two_vcpus.h ../vmm/virtio_balloon.c $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vballoon.c ../vmm/virtio_balloon.c $(RO)/virtqueue.o
 
-$(B)/test_vnet: test_vnet.c ../vmm/virtio_net.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h ../lib/libsession/net_switch.h | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -Wl,--wrap=vq_irq -o $@ test_vnet.c ../vmm/virtio_net.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c
+$(B)/test_vnet: test_vnet.c ../vmm/virtio_net.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h ../lib/libsession/net_switch.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -Wl,--wrap=vq_irq -o $@ test_vnet.c ../vmm/virtio_net.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c
 
-$(B)/test_vgfx_trunk: test_vgfx_trunk.c ../vmm/vgfx_trunk.c ../lib/libsession/net_switch.c ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c ../vmm/vmm.h ../vmm/vgpu_trunk.h ../vmm/vgpu_wire.h ../lib/libsession/net_switch.h | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vgfx_trunk.c ../vmm/vgfx_trunk.c ../lib/libsession/net_switch.c ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c
+$(B)/test_vgfx_trunk: test_vgfx_trunk.c ../vmm/vgfx_trunk.c ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c ../vmm/vmm.h ../vmm/vgpu_trunk.h ../vmm/vgpu_wire.h ../lib/libsession/net_switch.h | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vgfx_trunk.c ../vmm/vgfx_trunk.c ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c
 
 # The GEM leg of the gfx VM's trunk, on fakes (doc/design-gfx-vm.md,
 # decisions 37 to 45), its good path under the gfx VM's filter.
 $(B)/test_gfxvm_map: test_gfxvm_map.c ../vmm/vgfx_trunk.c \
-    ../lib/libsession/net_switch.c ../vmm/seccomp_vmm.c \
+    ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c ../vmm/seccomp_vmm.c \
     ../lib/libsession/seccomp.c ../vmm/vmm.h ../vmm/vgpu_trunk.h \
     ../vmm/vgpu_frame.h ../vmm/vgpu_wire.h ../lib/libsession/net_switch.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_gfxvm_map.c ../vmm/vgfx_trunk.c \
-	    ../lib/libsession/net_switch.c ../vmm/seccomp_vmm.c \
+	    ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c ../vmm/seccomp_vmm.c \
 	    ../lib/libsession/seccomp.c
 
 $(B)/test_gfxvm_agent: test_gfxvm_agent.c ../lib/libsession/gfxvm_agent.c ../lib/libsession/gfxvm_agent.h ../vmm/vgpu_trunk.h | $(B)
@@ -705,11 +706,11 @@ $(B)/test_vfs_fuse: test_vfs_fuse.c ../vmm/fuse_srv.c ../vmm/fuse_srv.h | $(B)
 $(B)/test_virtio_fs: test_virtio_fs.c two_vcpus.h ../vmm/virtio_fs.c ../vmm/fuse_srv.c $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h ../vmm/fuse_srv.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_virtio_fs.c ../vmm/virtio_fs.c ../vmm/fuse_srv.c $(RO)/virtqueue.o
 
-$(B)/test_vmm_halt: test_vmm_halt.c ../vmm/seccomp_vmm.c ../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/pci.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/vgfx_trunk.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_gpu.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../vmm/vmm.h ../vmm/pci.h ../lib/libsession/net_switch.h ../lib/libdigest/sha256.h | $(B)
+$(B)/test_vmm_halt: test_vmm_halt.c ../vmm/seccomp_vmm.c ../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/pci.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/vgfx_trunk.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_gpu.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c ../vmm/vmm.h ../vmm/pci.h ../lib/libsession/net_switch.h ../lib/libdigest/sha256.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -Wl,--wrap=pthread_kill -o $@ \
 	    test_vmm_halt.c \
 		../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/pci.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/vgfx_trunk.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_gpu.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o \
-		../lib/libsession/net_switch.c ../vmm/seccomp_vmm.c \
+		../lib/libsession/net_switch.c ../lib/libsession/net_rec.c ../vmm/seccomp_vmm.c \
 		../lib/libsession/seccomp.c
 
 # The in-process signify verifier over the real signed index; links the
@@ -777,10 +778,10 @@ $(TS)/test_virtio_fs: test_virtio_fs.c two_vcpus.h ../vmm/virtio_fs.c ../vmm/fus
 # vmm-gfx on a thread of its own, at once (test_four).
 $(TS)/test_vgpu: test_vgpu.c vgfx_fake.c vgfx_fake.h ../vmm/virtio_gpu.c \
     ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/pci.h ../vmm/vgpu_wire.h \
-    ../lib/libsession/net_switch.c ../lib/libsession/net_switch.h | $(TS)
+    ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c ../lib/libsession/net_switch.h | $(TS)
 	$(TSAN_CC) $(TSAN_FLAGS) -DVGPU_HOLD_MS=1000 -o $@ test_vgpu.c \
 		vgfx_fake.c ../vmm/virtio_gpu.c ../vmm/virtqueue.c \
-		../lib/libsession/net_switch.c
+		../lib/libsession/net_switch.c ../lib/libsession/net_rec.c
 
 # test_pci's, here for the ThreadSanitizer build too.
 PCI_SRCS = test_pci.c ../vmm/pci.c ../vmm/seccomp_vmm.c \
@@ -835,7 +836,7 @@ $(RO)/virtqueue.o: ../vmm/virtqueue.c Makefile | $(RO)
 # test_vmm_brk_musl.sh builds the same thing static against musl.
 BRK_SRCS = test_vmm_brk.c ../vmm/brk_malloc.c ../vmm/seccomp_vmm.c \
     ../lib/libsession/seccomp.c ../vmm/fuse_srv.c \
-    ../lib/libsession/net_switch.c ../lib/libsession/seccomp_app.c
+    ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c ../lib/libsession/seccomp_app.c
 VMM_BRK = $(BUILDDIR)/vmm/brk_dlmalloc.o
 $(VMM_BRK): vmm-brk
 	cd ../vmm && $(MAKE) BUILDDIR=$(BUILDDIR) $@
@@ -880,10 +881,10 @@ $(B)/test_vfio: $(VFIO_SRCS) ../vmm/vmm.h ../vmm/vmm_exit.h ../vmm/pci.h \
     ../lib/libsession/seccomp.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $(VFIO_SRCS)
 
-$(B)/test_vmm_load: test_vmm_load.c ../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/pci.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/vgfx_trunk.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_gpu.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../vmm/vmm.h ../vmm/pci.h ../lib/libsession/net_switch.h ../vmm/bzimage.h ../vmm/acpi.h ../lib/libdigest/sha256.h | $(B)
+$(B)/test_vmm_load: test_vmm_load.c ../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/pci.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/vgfx_trunk.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_gpu.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c ../vmm/vmm.h ../vmm/pci.h ../lib/libsession/net_switch.h ../vmm/bzimage.h ../vmm/acpi.h ../lib/libdigest/sha256.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vmm_load.c \
 		../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/pci.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/vgfx_trunk.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_gpu.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o \
-		../lib/libsession/net_switch.c
+		../lib/libsession/net_switch.c ../lib/libsession/net_rec.c
 
 $(B)/test_sha256: test_sha256.c ../lib/libdigest/sha256.c ../lib/libdigest/sha256.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_sha256.c ../lib/libdigest/sha256.c
@@ -979,45 +980,49 @@ $(B)/fuzz_bus_msg: fuzz_bus_msg.c ../lib/libbus/bus_msg.c \
 # largest command the device takes (-max_len).
 $(B)/fuzz_vgpu: fuzz_vgpu.c vgfx_fake.c vgfx_fake.h ../vmm/virtio_gpu.c \
     ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/pci.h ../vmm/virtio_mmio.h \
-    ../vmm/virtqueue.h ../vmm/vgpu_wire.h ../lib/libsession/net_switch.c \
+    ../vmm/virtqueue.h ../vmm/vgpu_wire.h ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c \
     ../lib/libsession/net_switch.h | $(B)
 	clang -g -O1 -fsanitize=fuzzer,address,undefined \
 		-fno-sanitize-recover=undefined -pthread -I.. -o $@ \
 		fuzz_vgpu.c vgfx_fake.c ../vmm/virtio_gpu.c ../vmm/virtqueue.c \
-		../lib/libsession/net_switch.c
+		../lib/libsession/net_switch.c ../lib/libsession/net_rec.c
 
 # The same device from its other side: vmm-gfx's bytes on the -R socket,
 # at setup and with chains held, to the VMM's reader.  Its corpus
 # one good answer of each kind and one of each refusal.
 $(B)/fuzz_vgfx: fuzz_vgfx.c vgfx_fake.c vgfx_fake.h ../vmm/virtio_gpu.c \
     ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/pci.h ../vmm/virtio_mmio.h \
-    ../vmm/virtqueue.h ../vmm/vgpu_wire.h ../lib/libsession/net_switch.c \
+    ../vmm/virtqueue.h ../vmm/vgpu_wire.h ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c \
     ../lib/libsession/net_switch.h | $(B)
 	clang -g -O1 -fsanitize=fuzzer,address,undefined \
 		-fno-sanitize-recover=undefined -pthread -I.. -o $@ \
 		fuzz_vgfx.c vgfx_fake.c ../vmm/virtio_gpu.c ../vmm/virtqueue.c \
-		../lib/libsession/net_switch.c
+		../lib/libsession/net_switch.c ../lib/libsession/net_rec.c
 
 # vmm-gfx's reader (doc/design-vmm-gfx.md): the VMM's bytes to
 # bin/vmm-gfx/gfx.c on the fake virglrenderer of test_vgfx.  Its corpus
 # one good run of each message and the refusals the fake gives.
 $(B)/fuzz_vgfx_wire: fuzz_vgfx_wire.c vgfx_virgl.c vgfx_virgl.h \
-    virgl/virglrenderer.h ../bin/vmm-gfx/gfx.c ../bin/vmm-gfx/gfx.h \
+    virgl/virglrenderer.h ../bin/vmm-gfx/gfx.c ../lib/libsession/net_rec.c \
+    ../bin/vmm-gfx/gfx.h \
     ../vmm/vgpu_wire.h ../vmm/vgpu_frame.h ../vmm/virtio_mmio.h | $(B)
 	clang -g -O1 -fsanitize=fuzzer,address,undefined \
 		-fno-sanitize-recover=undefined -pthread -D_GNU_SOURCE -I.. \
-		-Ivirgl -o $@ fuzz_vgfx_wire.c vgfx_virgl.c ../bin/vmm-gfx/gfx.c
+		-Ivirgl -o $@ fuzz_vgfx_wire.c vgfx_virgl.c ../bin/vmm-gfx/gfx.c \
+		../lib/libsession/net_rec.c
 
 # vmm-gfx's frame channel (doc/design-vm-frames.md): vgf_check and
 # the compositor's bytes to the export, between the VMM's creates and
 # unrefs, on the same fakes.  Its corpus one good EXPORT of each answer,
 # on both paths, and one message of each kind the channel closes on.
 $(B)/fuzz_vgfx_frame: fuzz_vgfx_frame.c vgfx_virgl.c vgfx_virgl.h \
-    virgl/virglrenderer.h ../bin/vmm-gfx/gfx.c ../bin/vmm-gfx/gfx.h \
+    virgl/virglrenderer.h ../bin/vmm-gfx/gfx.c ../lib/libsession/net_rec.c \
+    ../bin/vmm-gfx/gfx.h \
     ../vmm/vgpu_wire.h ../vmm/vgpu_frame.h ../vmm/virtio_mmio.h | $(B)
 	clang -g -O1 -fsanitize=fuzzer,address,undefined \
 		-fno-sanitize-recover=undefined -pthread -D_GNU_SOURCE -I.. \
-		-Ivirgl -o $@ fuzz_vgfx_frame.c vgfx_virgl.c ../bin/vmm-gfx/gfx.c
+		-Ivirgl -o $@ fuzz_vgfx_frame.c vgfx_virgl.c ../bin/vmm-gfx/gfx.c \
+		../lib/libsession/net_rec.c
 
 # The screen's import channel (doc/design-gfx-all-vm.md): swm-wl's
 # IMPORT and DROP and raw bytes with descriptors, between the guest's
@@ -1025,12 +1030,13 @@ $(B)/fuzz_vgfx_frame: fuzz_vgfx_frame.c vgfx_virgl.c vgfx_virgl.h \
 # IMPORT, blob, EXPORT and DROP, and one message of each kind the
 # channel closes on.
 $(B)/fuzz_vgfx_import: fuzz_vgfx_import.c vgfx_virgl.c vgfx_virgl.h \
-    virgl/virglrenderer.h ../bin/vmm-gfx/gfx.c ../bin/vmm-gfx/gfx.h \
+    virgl/virglrenderer.h ../bin/vmm-gfx/gfx.c ../lib/libsession/net_rec.c \
+    ../bin/vmm-gfx/gfx.h \
     ../vmm/vgpu_wire.h ../vmm/vgpu_frame.h ../vmm/virtio_mmio.h | $(B)
 	clang -g -O1 -fsanitize=fuzzer,address,undefined \
 		-fno-sanitize-recover=undefined -pthread -D_GNU_SOURCE -I.. \
 		-Ivirgl -o $@ fuzz_vgfx_import.c vgfx_virgl.c \
-		../bin/vmm-gfx/gfx.c
+		../bin/vmm-gfx/gfx.c ../lib/libsession/net_rec.c
 
 # The PCI bus's config space and BARs (doc/design-vm-pci.md):
 # pci.c built in from source, on two fake functions and the virtio-pci
@@ -1060,12 +1066,12 @@ $(B)/fuzz_pci: fuzz_pci.c ../vmm/pci.c ../vmm/virtio_pci.c ../vmm/virtqueue.c \
 # gfx VM's stream down, or clients' messages up, to four real ports;
 # or the GEM leg's stream and the slots' frame channels' replies.
 $(B)/fuzz_vgfx_trunk: fuzz_vgfx_trunk.c ../vmm/vgfx_trunk.c \
-    ../lib/libsession/net_switch.c ../vmm/vgpu_trunk.h ../vmm/vgpu_wire.h \
+    ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c ../vmm/vgpu_trunk.h ../vmm/vgpu_wire.h \
     ../vmm/vgpu_frame.h | $(B)
 	clang -g -O1 -fsanitize=fuzzer,address,undefined \
 		-fno-sanitize-recover=undefined -Wall -Wextra -Werror -I.. \
 		-o $@ fuzz_vgfx_trunk.c ../vmm/vgfx_trunk.c \
-		../lib/libsession/net_switch.c
+		../lib/libsession/net_switch.c ../lib/libsession/net_rec.c
 
 # The gfx VM's reader of its trunk (doc/design-gfx-vm.md): the
 # trunk as read, in chunks.
@@ -1306,17 +1312,19 @@ bench-vnet: $(B)/bench_vnet
 bench-trunk: $(B)/vm_wire_test
 	$(B)/vm_wire_test -B 1000
 
-$(B)/bench_vnet: bench_vnet.c ../vmm/virtio_net.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../vmm/vmm.h ../lib/libsession/net_switch.h | $(B)
+$(B)/bench_vnet: bench_vnet.c ../vmm/virtio_net.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c ../vmm/vmm.h ../lib/libsession/net_switch.h | $(B)
 	$(CC) $(CFLAGS) -O2 $(LDFLAGS) -pthread -o $@ bench_vnet.c \
-		../vmm/virtio_net.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c
+		../vmm/virtio_net.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c
 
 cover: | $(B)
 	rm -rf $(COVER) && mkdir -p $(COVER)
 	$(CC) $(CFLAGS) -O0 --coverage -o $(COVER)/switch test_net_switch.c \
-		../lib/libsession/net_switch.c
+		../lib/libsession/net_switch.c ../lib/libsession/net_rec.c
 	$(COVER)/switch
-	gcov -n -b -c $(COVER)/switch-net_switch.gcda > $(COVER)/switch.txt 2>&1
+	gcov -n -b -c $(COVER)/switch-net_switch.gcda \
+		$(COVER)/switch-net_rec.gcda > $(COVER)/switch.txt 2>&1
 	@$(call COVER_GATE,net_switch.c,$(COVER)/switch.txt)
+	@$(call COVER_GATE,net_rec.c,$(COVER)/switch.txt)
 	$(CC) $(CFLAGS) -O0 --coverage -o $(COVER)/bus test_bus_msg.c \
 		../lib/libbus/bus_msg.c
 	$(COVER)/bus

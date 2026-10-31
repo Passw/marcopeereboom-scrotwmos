@@ -54,9 +54,10 @@ CFLAGS =	-Wall -Wextra -Werror -I../.. -Wshadow -Wstrict-prototypes \
 
 SRCS =		vmm-gfx.c gfx.c gfx_node.c seccomp_gfx.c
 OBJS =		$(addprefix $(B)/, $(SRCS:.c=.o))
-# The seccomp builder and the socket check, from lib/libsession, as the
-# VMM compiles them: vmm-gfx links no archive of the tree's.
-OBJS +=		$(B)/seccomp.o $(B)/net_switch.o
+# The seccomp builder, the socket check and the descriptor pass, from
+# lib/libsession, as the VMM compiles them: vmm-gfx links no archive of
+# the tree's.
+OBJS +=		$(B)/seccomp.o $(B)/net_switch.o $(B)/net_rec.o
 
 # The seccomp census build (seccomp_gfx.c): make VMM_GFX_CENSUS=1.  A
 # stamp whose name holds the flag makes a flip rebuild the list's object,
@@ -123,7 +124,7 @@ static: $(BIN)
 GB =		$(B)/gfxvm
 GVIRGL =	$(DOM0)/gfxvm-virgl/build/src/libvirglrenderer.a
 GOBJS =		$(addprefix $(GB)/, $(SRCS:.c=.o)) $(B)/seccomp.o \
-		$(B)/net_switch.o
+		$(B)/net_switch.o $(B)/net_rec.o
 GPARTS =	$(GB)/virglrenderer.o $(B)/anv.o
 GBIN =		$(GB)/vmm-gfx
 gfxvm: $(GBIN)
@@ -166,7 +167,8 @@ FUZZ_SAN =	-fsanitize=address,undefined -fno-sanitize-recover=undefined
 # which gcc, the shipped build's compiler, does not.
 FUZZ_CFLAGS =	$(CFLAGS) -O1 $(FUZZ_SAN) -fsanitize=fuzzer-no-link -DVGFX_FUZZ \
 		-Wno-sign-compare
-FUZZ_OBJS =	$(FB)/gfx.o $(FB)/gfx_node.o $(FB)/sysfs.o $(FB)/gfx_hw.o \
+FUZZ_OBJS =	$(FB)/gfx.o $(FB)/gfx_node.o $(FB)/sysfs.o $(FB)/net_rec.o \
+		$(FB)/gfx_hw.o \
 		$(FB)/fuzz_vgfx_race.o
 FUZZ_LDLIBS =	$(B)/anv.o $(GFX_ARCHIVES) -lstdc++ -lm -lpthread \
 		-Wl,--wrap=mmap -Wl,--wrap=munmap
@@ -181,6 +183,10 @@ $(FB)/%.o: %.c Makefile | $(FB)
 	$(FUZZ_CC) $(FUZZ_CFLAGS) -MMD -MP -c -o $@ $<
 
 $(FB)/sysfs.o: ../../lib/libsession/sysfs.c Makefile | $(FB)
+	$(FUZZ_CC) $(filter-out -D_GNU_SOURCE,$(FUZZ_CFLAGS)) -MMD -MP -c \
+	    -o $@ $<
+
+$(FB)/net_rec.o: ../../lib/libsession/net_rec.c Makefile | $(FB)
 	$(FUZZ_CC) $(filter-out -D_GNU_SOURCE,$(FUZZ_CFLAGS)) -MMD -MP -c \
 	    -o $@ $<
 
@@ -220,6 +226,10 @@ $(GFB)/%.o: %.c Makefile | $(GFB)
 	$(FUZZ_CC) $(FUZZ_CFLAGS) -DGFXVM -MMD -MP -c -o $@ $<
 
 $(GFB)/sysfs.o: ../../lib/libsession/sysfs.c Makefile | $(GFB)
+	$(FUZZ_CC) $(filter-out -D_GNU_SOURCE,$(FUZZ_CFLAGS)) -MMD -MP -c \
+	    -o $@ $<
+
+$(GFB)/net_rec.o: ../../lib/libsession/net_rec.c Makefile | $(GFB)
 	$(FUZZ_CC) $(filter-out -D_GNU_SOURCE,$(FUZZ_CFLAGS)) -MMD -MP -c \
 	    -o $@ $<
 
