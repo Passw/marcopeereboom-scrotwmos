@@ -3975,21 +3975,17 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 			return (-1);
 	}
 	/*
-	 * The GPU device, on the path the monitor named (gpu_vmm_path), or
-	 * none, the no-GPU path, when no launcher named one for a user's VM
-	 * (driver none reads no GPUs); the monitor's own VMs have no device
-	 * unless it named one, and their VMMs refuse a -G they did not ask
-	 * for.  The net VM has no screen and gets none, nor does a VM with
-	 * a whole GPU, which copies its frames into the window itself and
-	 * has no virtio-gpu device (design decision
-	 * 4): its VMM refuses every -G beside -V.
+	 * The GPU device, on the path the monitor named (gpu_vmm_path); the
+	 * net VM has no screen and gets none, nor does a VM with a whole
+	 * GPU, which copies its frames into the window itself and has no
+	 * virtio-gpu device (doc/design-vfio-copyout.md, decision 4): its
+	 * VMM refuses every -G beside -V.
 	 */
 	if (cfg->kind == SESSION_KIND_VM && cfg->net != SESSION_NET_TRUNK &&
 	    cfg->vfio_group <= 0 &&
-	    (cfg->vm_gpu != NULL ? cfg->vm_gpu[0] != '\0' : !monitor_vm(cfg))) {
+	    cfg->vm_gpu != NULL && cfg->vm_gpu[0] != '\0') {
 		argv[ac++] = (char *)"-G";
-		argv[ac++] = (char *)(cfg->vm_gpu != NULL ? cfg->vm_gpu :
-		    "none");
+		argv[ac++] = (char *)cfg->vm_gpu;
 		/* On a 3D path, its socket to vmm-gfx and the end pipe. */
 		if (cfg->gfx_fd > 0) {
 			argv[ac++] = (char *)"-R";

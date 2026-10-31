@@ -2898,16 +2898,14 @@ test_bus_argv(void)
 	    strcmp(argv[7], "-i") == 0 && strcmp(argv[8], "8") == 0 &&
 	    strcmp(argv[9], "-I") == 0 && argv[10] == cfg.initrd_hash &&
 	    strcmp(argv[11], "-b") == 0 && strcmp(argv[12], "9") == 0 &&
-	    strcmp(argv[13], "-G") == 0 && strcmp(argv[14], "none") == 0 &&
-	    strcmp(argv[15], "-u") == 0 &&
-	    strcmp(argv[16], "test:500042:500042") == 0 &&
-	    strcmp(argv[17], "-c") == 0 && argv[19] == NULL,
-	    "bus argv: daemon -f B -k K -K hex -i I -I hex -b D -G none "
+	    strcmp(argv[13], "-u") == 0 &&
+	    strcmp(argv[14], "test:500042:500042") == 0 &&
+	    strcmp(argv[15], "-c") == 0 && argv[17] == NULL,
+	    "bus argv: daemon -f B -k K -K hex -i I -I hex -b D "
 	    "-u name:uid:gid -c N");
 	ASSERT(session_bus_fds(&cfg, keep) == 4 && keep[0] == 5 &&
 	    keep[1] == 7 && keep[2] == 8 && keep[3] == 9,
 	    "bus fds: the bus and the three files, in that order");
-	cfg.vm_gpu = "";	/* no device: the rows below have no -G */
 
 	/*
 	 * The tree's signed blob, opened with no kernel_path
@@ -3005,7 +3003,7 @@ test_bus_argv(void)
 		}
 		(void)close(sfd);
 		(void)close(bfd);
-		cfg.vm_gpu = "";
+		cfg.vm_gpu = NULL;
 		cfg.initrd_fd = 0;
 	}
 	cfg.kernel_path = "/boot/vmlinuz";
