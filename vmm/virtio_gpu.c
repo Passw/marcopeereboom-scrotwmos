@@ -90,6 +90,7 @@
 #include "vmm/vmm.h"
 #include "vmm/virtio_mmio.h"
 #include "vmm/virtqueue.h"
+#include "lib/libsession/net_rec.h"
 #include "vmm/pci.h"		/* VGPU_N_SLOT */
 #include "vmm/vgpu_wire.h"
 #include "vmm/vgpu_trunk.h"	/* vgt_ops */
@@ -2174,24 +2175,11 @@ hold_timeout(struct vgpu_dev *vg)
 	return ((int)(oldest + VGPU_HOLD_MS - now));
 }
 
-/* Every descriptor an SCM_RIGHTS message carries, closed. */
-static void
-close_rights(const struct cmsghdr *cp)
-{
-	size_t	i;
-	int	fd;
-
-	for (i = 0; i < (cp->cmsg_len - CMSG_LEN(0)) / sizeof(int); i++) {
-		memcpy(&fd, CMSG_DATA(cp) + i * sizeof(int), sizeof(int));
-		(void)close(fd);
-	}
-}
-
 /*
  * What poll said of the socket, mutex held: the rest of the send buffer
  * on POLLOUT, then the chains a full buffer left on the ring; every
  * message waiting, read whole and one at a time into a buffer one byte
- * longer than the longest taken, with room for one descriptor beside it
+ * longer than the longest taken, its descriptors beside it (net_rec.h)
  * -- recvmsg, as the filter's tail allows it, on -R alone in a client's
  * VMM, on any socket in the gfx VM's (gfxvm_rules); a hang-up or
  * an error.  More than one descriptor, or control data of another kind,
@@ -2202,15 +2190,8 @@ static void
 io_peer(struct vgpu_dev *vg, struct vm *vm, short revents)
 {
 	uint8_t		 buf[VGW_READ_VMM];
-	struct msghdr	 mh;
-	struct iovec	 iov;
-	struct cmsghdr	*cp;
-	union {
-		struct cmsghdr	align;
-		uint8_t		b[CMSG_SPACE(sizeof(int))];
-	} cm;
 	ssize_t		 n;
-	int		 i, fd, bad;
+	int		 i, fd, fds[NET_REC_FDS], nfd, bad;
 
 	if (!vg->dead && (revents & POLLOUT)) {
 		gfx_flush(vg, vm);
@@ -2219,27 +2200,13 @@ io_peer(struct vgpu_dev *vg, struct vm *vm, short revents)
 	if (vg->dead || !(revents & (POLLIN | POLLHUP | POLLERR)))
 		return;
 	for (i = 0; i < VQ_TAKE_MAX && !vg->dead; i++) {
-		iov.iov_base = buf;
-		iov.iov_len = sizeof(buf);
-		memset(&mh, 0, sizeof(mh));
-		mh.msg_iov = &iov;
-		mh.msg_iovlen = 1;
-		mh.msg_control = cm.b;
-		mh.msg_controllen = sizeof(cm.b);
-		n = recvmsg(vg->fd, &mh, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
-		fd = -1;
-		bad = (mh.msg_flags & MSG_CTRUNC) != 0;
-		for (cp = n >= 0 ? CMSG_FIRSTHDR(&mh) : NULL; cp != NULL;
-		    cp = CMSG_NXTHDR(&mh, cp)) {
-			if (cp->cmsg_level == SOL_SOCKET &&
-			    cp->cmsg_type == SCM_RIGHTS &&
-			    cp->cmsg_len == CMSG_LEN(sizeof(int)) && fd == -1) {
-				memcpy(&fd, CMSG_DATA(cp), sizeof(int));
-				continue;
-			}
-			if (cp->cmsg_level == SOL_SOCKET &&
-			    cp->cmsg_type == SCM_RIGHTS)
-				close_rights(cp);
+		n = net_fds_recv(vg->fd, buf, sizeof(buf), fds, &nfd,
+		    MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
+		bad = n == -1 && (errno == EPROTO || errno == EINVAL);
+		fd = nfd == 1 ? fds[0] : -1;
+		if (nfd > 1) {
+			close_fd(&fds[0]);
+			close_fd(&fds[1]);
 			bad = 1;
 		}
 		if (bad) {

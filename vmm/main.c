@@ -132,6 +132,7 @@
 #include "lib/libbus/bus_msg.h"
 #include "lib/libsession/session_uid.h"
 #include "lib/libsession/kernel_blob.h"
+#include "lib/libsession/net_rec.h"
 #include "lib/libsession/session.h"
 #include "lib/libsession/net_switch.h"	/* net_sock_rights */
 
@@ -445,24 +446,12 @@ fb_announce(int bus, struct vm *vm)
 {
 	struct bus_hdr		hdr;
 	struct bus_shm_create	body;
-	struct msghdr		mh;
-	struct cmsghdr		*cp;
-	struct iovec		iov[2];
-	union {
-		struct cmsghdr	align;
-		uint8_t		buf[CMSG_SPACE(sizeof(int))];
-	} cmsg_buf;
+	uint8_t			msg[sizeof(hdr) + sizeof(body)];
 	ssize_t			n;
 
 	/*
-	 * Written out by hand rather than through libbus.  The VMM
-	 * links nothing on purpose — it is the process sitting between
-	 * a guest and everything else — and pulling in the bus to send
-	 * one fixed message would trade that for a saving of twenty
-	 * lines.
-	 */
-	/*
-	 * seq is left at zero and means nothing here.  This message is
+	 * Not through libbus: seq is left at zero and means nothing
+	 * here.  This message is
 	 * read by the compositor with a bare recvmsg before it builds
 	 * a bus connection, precisely so the VMM and the guest never
 	 * share a sequence space: the bus validates seq strictly, and
@@ -476,18 +465,8 @@ fb_announce(int bus, struct vm *vm)
 	memset(&body, 0, sizeof(body));
 	body.shm_id = VMM_FB_SHM_ID;
 	body.size = vm->fb_size;
-
-	iov[0].iov_base = &hdr;
-	iov[0].iov_len = sizeof(hdr);
-	iov[1].iov_base = &body;
-	iov[1].iov_len = sizeof(body);
-
-	memset(&mh, 0, sizeof(mh));
-	memset(&cmsg_buf, 0, sizeof(cmsg_buf));
-	mh.msg_iov = iov;
-	mh.msg_iovlen = 2;
-	mh.msg_control = cmsg_buf.buf;
-	mh.msg_controllen = sizeof(cmsg_buf.buf);
+	memcpy(msg, &hdr, sizeof(hdr));
+	memcpy(msg + sizeof(hdr), &body, sizeof(body));
 
 	/*
 	 * A descriptor is a capability, so send one that carries only
@@ -498,17 +477,10 @@ fb_announce(int bus, struct vm *vm)
 	 * written by whoever holds it, and no second descriptor has to
 	 * be minted by name.
 	 */
-	cp = CMSG_FIRSTHDR(&mh);
-	cp->cmsg_level = SOL_SOCKET;
-	cp->cmsg_type = SCM_RIGHTS;
-	cp->cmsg_len = CMSG_LEN(sizeof(int));
-	memcpy(CMSG_DATA(cp), &vm->fb_fd, sizeof(int));
-
 	do {
-		n = sendmsg(bus, &mh, 0);
+		n = net_fds_send(bus, msg, sizeof(msg), &vm->fb_fd, 1, 0);
 	} while (n == -1 && errno == EINTR);
-
-	if (n != (ssize_t)(sizeof(hdr) + sizeof(body))) {
+	if (n != (ssize_t)sizeof(msg)) {
 		warnx("could not hand the pixel window to the compositor");
 		return (-1);
 	}

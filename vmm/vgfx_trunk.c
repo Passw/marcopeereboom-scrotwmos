@@ -72,6 +72,7 @@
 
 #include "vmm/vgpu_trunk.h"
 #include "vmm/vgpu_frame.h"
+#include "lib/libsession/net_rec.h"
 #include "vmm/virtio_mmio.h"			/* VGPU_RESP_OK_NODATA */
 #include "lib/libsession/net_switch.h"	/* net_sock_ok, net_bucket_*, net_iov_* */
 
@@ -714,13 +715,7 @@ gem(struct vgt_trunk *t, struct vgt_port *p, const uint8_t *m, uint32_t len,
 static void
 export_reply_send(struct vgt_port *p, uint32_t code, int fd)
 {
-	union {
-		struct cmsghdr	h;
-		char		b[CMSG_SPACE(sizeof(int))];
-	} cm;
 	struct vgf_export_reply	r;
-	struct msghdr		msg;
-	struct iovec		iov;
 
 	p->xout = 0;
 	if (p->cfd == -1)
@@ -731,22 +726,8 @@ export_reply_send(struct vgt_port *p, uint32_t code, int fd)
 	r.hdr.seq = p->xseq;
 	r.code = code;
 	r.res = p->xres;
-	iov.iov_base = &r;
-	iov.iov_len = sizeof(r);
-	memset(&msg, 0, sizeof(msg));
-	msg.msg_iov = &iov;
-	msg.msg_iovlen = 1;
-	if (fd != -1) {
-		memset(&cm, 0, sizeof(cm));
-		cm.h.cmsg_level = SOL_SOCKET;
-		cm.h.cmsg_type = SCM_RIGHTS;
-		cm.h.cmsg_len = CMSG_LEN(sizeof(int));
-		memcpy(CMSG_DATA(&cm.h), &fd, sizeof(int));
-		msg.msg_control = cm.b;
-		msg.msg_controllen = CMSG_SPACE(sizeof(int));
-	}
-	if (sendmsg(p->cfd, &msg, MSG_DONTWAIT | MSG_NOSIGNAL) !=
-	    (ssize_t)sizeof(r))
+	if (net_fds_send(p->cfd, &r, sizeof(r), &fd, fd != -1,
+	    MSG_DONTWAIT | MSG_NOSIGNAL) != (ssize_t)sizeof(r))
 		cfd_close(p);
 }
 
@@ -1022,13 +1003,7 @@ static int
 map_reply_send(struct vgt_port *p, uint64_t seq, uint32_t code,
     uint32_t cache, uint64_t size, int fd)
 {
-	union {
-		struct cmsghdr	h;
-		char		b[CMSG_SPACE(sizeof(int))];
-	} cm;
 	struct vgw_map_reply	r;
-	struct msghdr		msg;
-	struct iovec		iov;
 
 	memset(&r, 0, sizeof(r));
 	r.hdr.type = VGW_MAP_REPLY;
@@ -1039,22 +1014,8 @@ map_reply_send(struct vgt_port *p, uint64_t seq, uint32_t code,
 		r.cache = cache;
 		r.size = size;
 	}
-	iov.iov_base = &r;
-	iov.iov_len = sizeof(r);
-	memset(&msg, 0, sizeof(msg));
-	msg.msg_iov = &iov;
-	msg.msg_iovlen = 1;
-	if (fd != -1) {
-		memset(&cm, 0, sizeof(cm));
-		cm.h.cmsg_level = SOL_SOCKET;
-		cm.h.cmsg_type = SCM_RIGHTS;
-		cm.h.cmsg_len = CMSG_LEN(sizeof(int));
-		memcpy(CMSG_DATA(&cm.h), &fd, sizeof(int));
-		msg.msg_control = cm.b;
-		msg.msg_controllen = CMSG_SPACE(sizeof(int));
-	}
-	if (sendmsg(p->fd, &msg, MSG_DONTWAIT | MSG_NOSIGNAL) !=
-	    (ssize_t)sizeof(r))
+	if (net_fds_send(p->fd, &r, sizeof(r), &fd, fd != -1,
+	    MSG_DONTWAIT | MSG_NOSIGNAL) != (ssize_t)sizeof(r))
 		return (-1);
 	p->st.down_msgs++;
 	p->st.down_bytes += sizeof(r);
@@ -1091,48 +1052,19 @@ exportx_done(struct vgt_trunk *t, struct vgt_port *p,
 static void
 frame_read(struct vgt_trunk *t, int s, uint64_t now)
 {
-	union {
-		struct cmsghdr	h;
-		char		b[CMSG_SPACE(2 * sizeof(int))];
-	} cm;
 	struct vgt_frame	*f = &t->fr[s];
 	struct vgf_mapx_reply	 r;
 	struct vgt_port		*p;
-	struct cmsghdr		*c;
-	struct msghdr		 msg;
-	struct iovec		 iov;
 	uint8_t			 buf[VGF_READ];
 	ssize_t			 n;
 	uint32_t		 type;
-	int			 fds[2], nfd = 0, i, bad = 0;
+	int			 fds[NET_REC_FDS], nfd, i;
 
-	iov.iov_base = buf;
-	iov.iov_len = sizeof(buf);
-	memset(&msg, 0, sizeof(msg));
-	msg.msg_iov = &iov;
-	msg.msg_iovlen = 1;
-	msg.msg_control = cm.b;
-	msg.msg_controllen = sizeof(cm.b);
-	n = recvmsg(f->fd, &msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
+	n = net_fds_recv(f->fd, buf, sizeof(buf), fds, &nfd,
+	    MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
 	if (n == -1 && (errno == EAGAIN || errno == EINTR))
 		return;
-	for (c = n > 0 ? CMSG_FIRSTHDR(&msg) : NULL; c != NULL;
-	    c = CMSG_NXTHDR(&msg, c)) {
-		if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) {
-			bad = 1;
-			continue;
-		}
-		for (i = 0; i < (int)((c->cmsg_len - CMSG_LEN(0)) /
-		    sizeof(int)); i++) {
-			if (nfd < 2)
-				memcpy(&fds[nfd++], CMSG_DATA(c) + i *
-				    sizeof(int), sizeof(int));
-			else
-				bad = 1;
-		}
-	}
-	if (n <= 0 || bad || nfd > 1 ||
-	    (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)))
+	if (n <= 0 || nfd > 1)
 		goto broke;
 	type = vgf_check(buf, (size_t)n);
 	if (type != VGF_MAPX_REPLY && type != VGF_EXPORTX_REPLY)
