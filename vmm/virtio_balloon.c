@@ -68,7 +68,6 @@
 #define VBAL_NQUEUES	3		/* inflate 0, deflate 1, reporting 2 */
 #define VBAL_REPORT_VQ	2
 #define VBAL_NSEGS	VBAL_QUEUE_MAX	/* a report fills the ring at most */
-#define VF_WORDS	2		/* 64 feature bits, two selectors */
 
 #define VBAL_FEATURES	VBAL_F_PAGE_REPORTING
 
@@ -79,12 +78,7 @@ static struct {
 	uint64_t	reclaimed;	/* lifetime bytes madvise'd away */
 	uint64_t	logged;		/* reclaimed at the last log line */
 
-	uint32_t	status;
-	uint32_t	dev_feat_sel;
-	uint32_t	drv_feat_sel;
-	uint32_t	drv_feat[VF_WORDS];
-	uint32_t	queue_sel;
-	uint32_t	isr;
+	struct vmmio	t;		/* the transport */
 	struct vq	q[VBAL_NQUEUES];
 
 	struct vq_seg	segs[VBAL_NSEGS];
@@ -92,35 +86,11 @@ static struct {
 	.mtx = PTHREAD_MUTEX_INITIALIZER,
 };
 
-/* The used-buffer interrupt: note it in the isr, then raise the line. */
-static void
-raise_irq(struct vm *vm)
-{
-	vba.isr |= INT_VRING;
-	vq_irq(vm, VBAL_IRQ, 1);
-}
-
 /* The ring lied; vq_wedge() says what that means. */
 static void
 wedge(struct vm *vm, const char *what)
 {
-	vq_wedge(vm, &vba.status, "virtio-balloon", what);
-}
-
-/*
- * Device reset: status 0 from the driver, or power-on.  Everything the
- * driver negotiated is forgotten.
- */
-static void
-vbal_reset(void)
-{
-	memset(vba.q, 0, sizeof(vba.q));
-	memset(vba.drv_feat, 0, sizeof(vba.drv_feat));
-	vba.status = 0;
-	vba.isr = 0;
-	vba.dev_feat_sel = 0;
-	vba.drv_feat_sel = 0;
-	vba.queue_sel = 0;
+	vq_wedge(vm, &vba.t.status, "virtio-balloon", what);
 }
 
 /*
@@ -141,7 +111,7 @@ report_drain(struct vm *vm)
 	uint16_t	 head;
 	int		 rv, irq = 0;
 
-	for (k = 0; k < q->num && vq_live(q, vba.status) && !vm_stopping();
+	for (k = 0; k < q->num && vq_live(q, vba.t.status) && !vm_stopping();
 	    k++) {
 		rv = vq_peek(vm, q, &head);
 		if (rv < 0)
@@ -196,152 +166,36 @@ report_drain(struct vm *vm)
 		irq |= rv;
 	}
 	if (irq)
-		raise_irq(vm);
+		vmmio_fire(vm, &vba.t, INT_VRING);
 }
 
-/*
- * Driver status writes.  FEATURES_OK is granted only when the driver
- * accepted exactly what we offered; NEEDS_RESET is the device's bit,
- * never the driver's to set, and once we set it, it outlives every
- * write but zero.
- */
+/* Only the reporting queue does work; 0 and 1 stay idle. */
 static void
-status_write(uint32_t v)
+notify(struct vm *vm, void *dev, uint32_t q)
 {
-	if (v == 0) {
-		vbal_reset();
-		return;
-	}
-	v &= ~VIRTIO_S_NEEDS_RESET;
-	if ((v & VIRTIO_S_FEATURES_OK) != 0 &&
-	    (vba.drv_feat[0] != VBAL_FEATURES || vba.drv_feat[1] != VF_VERSION_1))
-		v &= ~VIRTIO_S_FEATURES_OK;
-	vba.status = v | (vba.status & VIRTIO_S_NEEDS_RESET);
+	(void)dev;
+	if (q == VBAL_REPORT_VQ)
+		report_drain(vm);
 }
+
+static const struct vmmio_ops mmio_ops = {
+	.notify = notify,
+};
 
 /*
- * Register reads.  The config space holds num_pages and actual, both
- * zero: we drive no balloon target.  Everything not listed reads as
- * zero.
- */
-static uint32_t
-mmio_read(uint64_t off)
-{
-	const struct vq	*q = vba.queue_sel < VBAL_NQUEUES ?
-	    &vba.q[vba.queue_sel] : NULL;
-
-	switch (off) {
-	case R_MAGIC:
-		return (VMMIO_MAGIC);
-	case R_VERSION:
-		return (VMMIO_VERSION);
-	case R_DEVICE_ID:
-		return (VMMIO_ID_BALLOON);
-	case R_VENDOR_ID:
-		return (VBAL_VENDOR);
-	case R_DEV_FEAT:
-		if (vba.dev_feat_sel == 0)
-			return (VBAL_FEATURES);
-		return (vba.dev_feat_sel == 1 ? VF_VERSION_1 : 0);
-	case R_QUEUE_NUM_MAX:
-		return (q != NULL ? VBAL_QUEUE_MAX : 0);
-	case R_QUEUE_READY:
-		return (q != NULL ? q->ready : 0);
-	case R_INT_STATUS:
-		return (vba.isr);
-	case R_STATUS:
-		return (vba.status);
-	case R_CONFIG + VBAL_CFG_NUM_PAGES:
-	case R_CONFIG + VBAL_CFG_ACTUAL:
-	case R_CONFIG_GEN:
-	default:
-		return (0);
-	}
-}
-
-static void
-mmio_write(struct vm *vm, uint64_t off, uint32_t v)
-{
-	struct vq	*q = vba.queue_sel < VBAL_NQUEUES ?
-	    &vba.q[vba.queue_sel] : NULL;
-
-	switch (off) {
-	case R_DEV_FEAT_SEL:
-		vba.dev_feat_sel = v;
-		break;
-	case R_DRV_FEAT_SEL:
-		vba.drv_feat_sel = v;
-		break;
-	case R_DRV_FEAT:
-		if (vba.drv_feat_sel < VF_WORDS)
-			vba.drv_feat[vba.drv_feat_sel] = v;
-		break;
-	case R_QUEUE_SEL:
-		vba.queue_sel = v;
-		break;
-	case R_QUEUE_NOTIFY:
-		/* Only the reporting queue does work; 0 and 1 stay idle. */
-		if (v == VBAL_REPORT_VQ)
-			report_drain(vm);
-		break;
-	case R_INT_ACK:
-		vba.isr &= ~v;
-		if (vba.isr == 0)
-			vq_irq(vm, VBAL_IRQ, 0);
-		break;
-	case R_STATUS:
-		status_write(v);
-		break;
-	case R_QUEUE_NUM:
-	case R_QUEUE_READY:
-	case R_QUEUE_DESC_LO:
-	case R_QUEUE_DESC_HI:
-	case R_QUEUE_DRV_LO:
-	case R_QUEUE_DRV_HI:
-	case R_QUEUE_DEV_LO:
-	case R_QUEUE_DEV_HI:
-		if (q != NULL)
-			vq_queue_write(vm, q, off, v, VBAL_QUEUE_MAX,
-			    &vba.status, "virtio-balloon");
-		break;
-	default:
-		break;
-	}
-}
-
-/*
- * An MMIO exit.  1 = inside our window and handled, 0 = not ours.
- * virtio-mmio registers are 32-bit; any other width reads as zero and
- * writes to nowhere.  The offset is bounded before it selects anything,
- * so the guest cannot reach past the window.
+ * An MMIO exit.  1 = inside our window and handled, 0 = not ours.  The
+ * offset is bounded before it selects anything, so the guest cannot
+ * reach past the window.
  */
 int
 vbal_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
     int is_write)
 {
-	uint32_t	v;
-
 	if (!vba.enabled || addr < VBAL_MMIO_BASE ||
 	    addr - VBAL_MMIO_BASE >= VBAL_MMIO_SIZE)
 		return (0);
-	if (len > VMM_MMIO_DATA_MAX)
-		return (1);
-
-	(void)pthread_mutex_lock(&vba.mtx);
-	if (is_write) {
-		if (len == sizeof(v)) {
-			memcpy(&v, data, sizeof(v));
-			mmio_write(vm, addr - VBAL_MMIO_BASE, v);
-		}
-	} else {
-		memset(data, 0, len);
-		if (len == sizeof(v)) {
-			v = mmio_read(addr - VBAL_MMIO_BASE);
-			memcpy(data, &v, sizeof(v));
-		}
-	}
-	(void)pthread_mutex_unlock(&vba.mtx);
-	return (1);
+	return (vmmio_access(vm, &vba.t, addr - VBAL_MMIO_BASE, len, data,
+	    is_write));
 }
 
 /* Always on: no fd, no config, nothing to refuse. */
@@ -349,7 +203,18 @@ int
 vbal_start(struct vm *vm)
 {
 	(void)vm;
-	vbal_reset();
+	vba.t.ops = &mmio_ops;
+	vba.t.dev = &vba;
+	vba.t.name = "virtio-balloon";
+	vba.t.id = VMMIO_ID_BALLOON;
+	vba.t.vendor = VBAL_VENDOR;
+	vba.t.features = vba.t.must = VBAL_FEATURES;
+	vba.t.queue_max = VBAL_QUEUE_MAX;
+	vba.t.nq = VBAL_NQUEUES;
+	vba.t.q = vba.q;
+	vba.t.irq = VBAL_IRQ;
+	vba.t.mtx = &vba.mtx;
+	vmmio_reset(&vba.t);
 	vba.refused = 0;
 	vba.enabled = 1;
 	return (0);

@@ -82,7 +82,6 @@
 #define VBLK_ID		"swm-vblk"	/* what GET_ID answers */
 #define VBLK_ID_LEN	20		/* the buffer the spec sizes for it */
 #define VBLK_NSEGS	VBLK_QUEUE_MAX	/* a chain fills the ring at most */
-#define VF_WORDS	2		/* 64 feature bits, two selectors */
 
 #define VBLK_FEATURES	(VBLK_F_SIZE_MAX | VBLK_F_SEG_MAX | VBLK_F_FLUSH)
 /* Read-only: no flush, as there is nothing to sync. */
@@ -99,8 +98,6 @@ struct vblk {
 	int		hold;		/* a reset or QueueReady waits */
 	int		quit;
 	uint64_t	base;		/* its window */
-	uint32_t	irq;
-	uint32_t	features;	/* what it offers, word 0 */
 	int		ro;		/* -r: no write reaches the file */
 	int		enabled;
 	int		fd;
@@ -122,12 +119,7 @@ struct vblk {
 	uint32_t	blk;
 	uint8_t		*bounce;
 
-	uint32_t	status;
-	uint32_t	dev_feat_sel;
-	uint32_t	drv_feat_sel;
-	uint32_t	drv_feat[VF_WORDS];
-	uint32_t	queue_sel;
-	uint32_t	isr;
+	struct vmmio	t;		/* the transport */
 	struct vq	q[VBLK_NQUEUES];
 
 	/*
@@ -148,43 +140,16 @@ struct vblk {
 /* The disk (-b), and the read-only one (-r) beside it. */
 static struct vblk vbs[VBLK_NDEVS] = {
 	{ .mtx = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER,
-	  .fd = -1, .base = VBLK_MMIO_BASE, .irq = VBLK_IRQ,
-	  .features = VBLK_FEATURES },
+	  .fd = -1, .base = VBLK_MMIO_BASE, .t.irq = VBLK_IRQ },
 	{ .mtx = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER,
-	  .fd = -1, .base = VBRO_MMIO_BASE, .irq = VBRO_IRQ,
-	  .features = VBRO_FEATURES, .ro = 1 },
+	  .fd = -1, .base = VBRO_MMIO_BASE, .t.irq = VBRO_IRQ, .ro = 1 },
 };
-
-/* The used-buffer interrupt: note it in the isr, then raise the line. */
-static void
-raise_irq(struct vblk *vb, struct vm *vm)
-{
-	vb->isr |= INT_VRING;
-	vq_irq(vm, vb->irq, 1);
-}
 
 /* The ring lied; vq_wedge() says what that means.  Ours is the disk. */
 static void
 wedge(struct vblk *vb, struct vm *vm, const char *what)
 {
-	vq_wedge(vm, &vb->status, "virtio-blk", what);
-}
-
-/*
- * Device reset: status 0 from the driver, or power-on.  Everything the
- * driver negotiated is forgotten.  The file, its capacity, its lease
- * and what is unsynced in it are not the driver's: they stay.
- */
-static void
-vblk_reset(struct vblk *vb)
-{
-	memset(vb->q, 0, sizeof(vb->q));
-	memset(vb->drv_feat, 0, sizeof(vb->drv_feat));
-	vb->status = 0;
-	vb->isr = 0;
-	vb->dev_feat_sel = 0;
-	vb->drv_feat_sel = 0;
-	vb->queue_sel = 0;
+	vq_wedge(vm, &vb->t.status, "virtio-blk", what);
 }
 
 /*
@@ -431,7 +396,7 @@ vblk_drain(struct vblk *vb, struct vm *vm)
 	uint16_t	 head;
 	int		 rv, irq = 0;
 
-	for (k = 0; k < q->num && vq_live(q, vb->status) && !vm_stopping() &&
+	for (k = 0; k < q->num && vq_live(q, vb->t.status) && !vm_stopping() &&
 	    !vb->hold && !vb->quit; k++) {
 		rv = vq_peek(vm, q, &head);
 		if (rv < 0)
@@ -458,7 +423,7 @@ vblk_drain(struct vblk *vb, struct vm *vm)
 		irq |= rv;
 	}
 	if (irq)
-		raise_irq(vb, vm);
+		vmmio_fire(vm, &vb->t, INT_VRING);
 }
 
 /* The disk's io thread: each kick a pass, until quit. */
@@ -498,61 +463,17 @@ vblk_idle(struct vblk *vb)
 }
 
 /*
- * Driver status writes.  FEATURES_OK is granted only when the driver
- * accepted exactly what we offered; NEEDS_RESET is the device's bit,
- * never the driver's to set, and once we set it, it outlives every
- * write but zero.
- */
-static void
-status_write(struct vblk *vb, uint32_t v)
-{
-	if (v == 0) {
-		vblk_idle(vb);
-		vblk_reset(vb);
-		return;
-	}
-	v &= ~VIRTIO_S_NEEDS_RESET;
-	if ((v & VIRTIO_S_FEATURES_OK) != 0 &&
-	    (vb->drv_feat[0] != vb->features ||
-	    vb->drv_feat[1] != VF_VERSION_1))
-		v &= ~VIRTIO_S_FEATURES_OK;
-	vb->status = v | (vb->status & VIRTIO_S_NEEDS_RESET);
-}
-
-/*
- * Register reads.  The config space holds the capacity as two 32-bit
- * halves and the two limits the driver reads for the features it
- * accepted; the driver reads nothing wider than 32 bits for any of
- * them, so 32-bit accesses are the whole interface.  Everything not
- * listed reads as zero.
+ * Config space: the capacity as two 32-bit halves, and the two limits
+ * the driver reads for the features it accepted; the driver reads
+ * nothing wider than 32 bits for any of them.  The rest is the
+ * transport's.
  */
 static uint32_t
-mmio_read(struct vblk *vb, uint64_t off)
+mmio_read(void *dev, uint64_t off)
 {
-	const struct vq	*q = vb->queue_sel < VBLK_NQUEUES ?
-	    &vb->q[vb->queue_sel] : NULL;
+	const struct vblk	*vb = dev;
 
 	switch (off) {
-	case R_MAGIC:
-		return (VMMIO_MAGIC);
-	case R_VERSION:
-		return (VMMIO_VERSION);
-	case R_DEVICE_ID:
-		return (VMMIO_ID_BLOCK);
-	case R_VENDOR_ID:
-		return (VBLK_VENDOR);
-	case R_DEV_FEAT:
-		if (vb->dev_feat_sel == 0)
-			return (vb->features);
-		return (vb->dev_feat_sel == 1 ? VF_VERSION_1 : 0);
-	case R_QUEUE_NUM_MAX:
-		return (q != NULL ? VBLK_QUEUE_MAX : 0);
-	case R_QUEUE_READY:
-		return (q != NULL ? q->ready : 0);
-	case R_INT_STATUS:
-		return (vb->isr);
-	case R_STATUS:
-		return (vb->status);
 	case R_CONFIG + VBLK_CFG_CAPACITY:
 		return ((uint32_t)vb->capacity);
 	case R_CONFIG + VBLK_CFG_CAPACITY + 4:
@@ -563,79 +484,50 @@ mmio_read(struct vblk *vb, uint64_t off)
 		return (VBLK_SEG_MAX);
 	case R_CONFIG + VBLK_CFG_BLK_SIZE:
 		return (vb->direct ? vb->blk : VBLK_SECTOR);
-	case R_CONFIG_GEN:
 	default:
-		return (0);
+		return (vmmio_read(&vb->t, off));
 	}
 }
 
 static void
-mmio_write(struct vblk *vb, struct vm *vm, uint64_t off,
-    uint32_t v)
+mmio_write(struct vm *vm, void *dev, uint64_t off, uint32_t v)
 {
-	struct vq	*q = vb->queue_sel < VBLK_NQUEUES ?
-	    &vb->q[vb->queue_sel] : NULL;
+	struct vblk	*vb = dev;
 
-	switch (off) {
-	case R_DEV_FEAT_SEL:
-		vb->dev_feat_sel = v;
-		break;
-	case R_DRV_FEAT_SEL:
-		vb->drv_feat_sel = v;
-		break;
-	case R_DRV_FEAT:
-		if (vb->drv_feat_sel < VF_WORDS)
-			vb->drv_feat[vb->drv_feat_sel] = v;
-		break;
-	case R_QUEUE_SEL:
-		vb->queue_sel = v;
-		break;
-	case R_QUEUE_NOTIFY:
-		if (v == 0) {
-			vb->kick = 1;
-			(void)pthread_cond_broadcast(&vb->cv);
-		}
-		break;
-	case R_INT_ACK:
-		vb->isr &= ~v;
-		if (vb->isr == 0)
-			vq_irq(vm, vb->irq, 0);
-		break;
-	case R_STATUS:
-		status_write(vb, v);
-		break;
-	case R_QUEUE_READY:
+	/* The request in flight served before the ring changes under it. */
+	if (off == R_QUEUE_READY || (off == R_STATUS && v == 0))
 		vblk_idle(vb);
-		/* FALLTHROUGH */
-	case R_QUEUE_NUM:
-	case R_QUEUE_DESC_LO:
-	case R_QUEUE_DESC_HI:
-	case R_QUEUE_DRV_LO:
-	case R_QUEUE_DRV_HI:
-	case R_QUEUE_DEV_LO:
-	case R_QUEUE_DEV_HI:
-		if (q != NULL)
-			vq_queue_write(vm, q, off, v, VBLK_QUEUE_MAX,
-			    &vb->status, "virtio-blk");
-		break;
-	default:
-		break;
+	vmmio_write(vm, &vb->t, off, v);
+}
+
+static void
+notify(struct vm *vm, void *dev, uint32_t q)
+{
+	struct vblk	*vb = dev;
+
+	(void)vm;
+	if (q == 0) {
+		vb->kick = 1;
+		(void)pthread_cond_broadcast(&vb->cv);
 	}
 }
 
+static const struct vmmio_ops mmio_ops = {
+	.read = mmio_read,
+	.write = mmio_write,
+	.notify = notify,
+};
+
 /*
- * An MMIO exit.  1 = inside our window and handled, 0 = not ours.
- * virtio-mmio registers are 32-bit; any other width reads as zero and
- * writes to nowhere.  The offset is bounded before it selects
- * anything, so the guest cannot reach past the window.
+ * An MMIO exit.  1 = inside our window and handled, 0 = not ours.  The
+ * offset is bounded before it selects anything, so the guest cannot
+ * reach past the window.
  */
 int
 vblk_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
     int is_write)
 {
-	struct vblk	*vb;
-	uint32_t	 v;
-	size_t		 k;
+	size_t	k;
 
 	for (k = 0; k < VBLK_NDEVS; k++)
 		if (vbs[k].enabled && addr >= vbs[k].base &&
@@ -643,25 +535,8 @@ vblk_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 			break;
 	if (k == VBLK_NDEVS)
 		return (0);
-	vb = &vbs[k];
-	if (len > VMM_MMIO_DATA_MAX)
-		return (1);
-
-	(void)pthread_mutex_lock(&vb->mtx);
-	if (is_write) {
-		if (len == sizeof(v)) {
-			memcpy(&v, data, sizeof(v));
-			mmio_write(vb, vm, addr - vb->base, v);
-		}
-	} else {
-		memset(data, 0, len);
-		if (len == sizeof(v)) {
-			v = mmio_read(vb, addr - vb->base);
-			memcpy(data, &v, sizeof(v));
-		}
-	}
-	(void)pthread_mutex_unlock(&vb->mtx);
-	return (1);
+	return (vmmio_access(vm, &vbs[k].t, addr - vbs[k].base, len, data,
+	    is_write));
 }
 
 /*
@@ -784,7 +659,16 @@ vblk_start(struct vm *vm, int fd, int ro, int direct)
 		warnx("disk fd %d is in use by another VMM", fd);
 		return (-1);
 	}
-	vblk_reset(vb);
+	vb->t.ops = &mmio_ops;
+	vb->t.dev = vb;
+	vb->t.name = "virtio-blk";
+	vb->t.id = VMMIO_ID_BLOCK;
+	vb->t.vendor = VBLK_VENDOR;
+	vb->t.queue_max = VBLK_QUEUE_MAX;
+	vb->t.nq = VBLK_NQUEUES;
+	vb->t.q = vb->q;
+	vb->t.mtx = &vb->mtx;
+	vmmio_reset(&vb->t);
 	vb->fd = fd;
 	vb->capacity = (uint64_t)size / VBLK_SECTOR;
 	/* What the launcher wrote and did not sync, the first FLUSH does. */
@@ -793,8 +677,9 @@ vblk_start(struct vm *vm, int fd, int ro, int direct)
 	vb->lost = 0;
 	vb->direct = direct;
 	vb->blk = blk;
-	vb->features = ro ? VBRO_FEATURES : VBLK_FEATURES |
+	vb->t.features = ro ? VBRO_FEATURES : VBLK_FEATURES |
 	    (direct ? VBLK_F_BLK_SIZE : 0);
+	vb->t.must = vb->t.features;
 	vb->vm = vm;
 	vb->kick = vb->busy = vb->hold = vb->quit = 0;
 	/* Before the filter, which the thread then shares (TSYNC). */

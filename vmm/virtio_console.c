@@ -127,7 +127,6 @@
 #define VCON_TRK_SEGS	(4 * VCON_QUEUE_MAX)
 #define VCON_TRK_PASS	256		/* records a pass, at most */
 #define VCON_CTL_PENDING	8	/* control answers not yet taken */
-#define VF_WORDS	2		/* 64 feature bits, two selectors */
 
 /* A tx chain not all sent yet, one for each port: where we are in it. */
 struct txpend {
@@ -147,12 +146,7 @@ static struct {
 	int			wake[2];	/* vcpu -> io thread: look again */
 	int			stop;
 
-	uint32_t		status;
-	uint32_t		dev_feat_sel;
-	uint32_t		drv_feat_sel;
-	uint32_t		drv_feat[VF_WORDS];
-	uint32_t		queue_sel;
-	uint32_t		isr;
+	struct vmmio		t;		/* the transport */
 	struct vq		q[VCON_NQUEUES];
 	struct txpend		txp[VCON_NPORTS];
 
@@ -212,21 +206,6 @@ static struct {
  */
 static struct vgt_trunk	trk;
 
-/* The queues and ports this guest sees: port 2's only with -W. */
-static uint32_t
-nqueues(void)
-{
-	return (vc.trunk ? VCON_NQUEUES : VCON_NQUEUES_PLAIN);
-}
-
-/* The used-buffer interrupt: note it in the isr, then raise the line. */
-static void
-raise_irq(struct vm *vm)
-{
-	vc.isr |= INT_VRING;
-	vq_irq(vm, VCON_IRQ, 1);
-}
-
 /* Tell the io thread to recompute what it waits for. */
 static void
 io_wake(void)
@@ -241,7 +220,7 @@ io_wake(void)
 static void
 wedge(struct vm *vm, const char *what)
 {
-	vq_wedge(vm, &vc.status, "virtio-console", what);
+	vq_wedge(vm, &vc.t.status, "virtio-console", what);
 }
 
 /*
@@ -294,7 +273,7 @@ rx_flush(struct vm *vm)
 	int		 rv, irq = 0;
 
 	for (k = 0; k < q->num && vc.rx_len > 0 && vc.guest_open &&
-	    vq_live(q, vc.status); k++) {
+	    vq_live(q, vc.t.status); k++) {
 		rv = vq_peek(vm, q, &head);
 		if (rv < 0)
 			wedge(vm, "rx avail ring");
@@ -318,7 +297,7 @@ rx_flush(struct vm *vm)
 		irq |= rv;
 	}
 	if (irq)
-		raise_irq(vm);
+		vmmio_fire(vm, &vc.t, INT_VRING);
 }
 
 /* The tx queue of each port. */
@@ -468,7 +447,7 @@ tx_drain(struct vm *vm, uint32_t port)
 	uint32_t	 k;
 	int		 rv, irq = 0;
 
-	for (k = 0; k < q->num && vq_live(q, vc.status); k++) {
+	for (k = 0; k < q->num && vq_live(q, vc.t.status); k++) {
 		if (!t->active) {
 			rv = vq_peek(vm, q, &t->head);
 			if (rv < 0)
@@ -502,27 +481,21 @@ tx_drain(struct vm *vm, uint32_t port)
 		irq |= rv;
 	}
 	if (irq)
-		raise_irq(vm);
+		vmmio_fire(vm, &vc.t, INT_VRING);
 }
 
 /*
- * Device reset: status 0 from the driver, or power-on.  Everything the
- * driver negotiated is forgotten — the port dance included — and a tx
+ * Device reset: status 0 from the driver, or power-on.  What the driver
+ * negotiated the transport forgets -- the port dance with it -- and a tx
  * chain the peer had not taken goes with the ring it sat in.  Pending
  * host bytes are not the driver's to lose: they wait for the driver
  * to come back and open the port again.  Mutex held.
  */
 static void
-vcon_reset(void)
+reset(void *dev)
 {
-	memset(vc.q, 0, sizeof(vc.q));
+	(void)dev;
 	memset(vc.txp, 0, sizeof(vc.txp));
-	memset(vc.drv_feat, 0, sizeof(vc.drv_feat));
-	vc.status = 0;
-	vc.isr = 0;
-	vc.dev_feat_sel = 0;
-	vc.drv_feat_sel = 0;
-	vc.queue_sel = 0;
 	vc.guest_open = 0;
 	vc.ctl_npend = 0;
 	vc.trk_open = 0;
@@ -633,7 +606,7 @@ ctl_flush(struct vm *vm)
 	int		 rv, irq = 0;
 
 	for (k = 0; k < q->num && vc.ctl_npend > 0 &&
-	    vq_live(q, vc.status); k++) {
+	    vq_live(q, vc.t.status); k++) {
 		rv = vq_peek(vm, q, &head);
 		if (rv < 0)
 			wedge(vm, "control rx ring");
@@ -654,7 +627,7 @@ ctl_flush(struct vm *vm)
 		irq |= rv;
 	}
 	if (irq)
-		raise_irq(vm);
+		vmmio_fire(vm, &vc.t, INT_VRING);
 }
 
 /*
@@ -733,7 +706,7 @@ ctl_drain(struct vm *vm)
 	uint16_t	 head;
 	int		 rv, irq = 0;
 
-	for (k = 0; k < q->num && vq_live(q, vc.status); k++) {
+	for (k = 0; k < q->num && vq_live(q, vc.t.status); k++) {
 		rv = vq_peek(vm, q, &head);
 		if (rv < 0)
 			wedge(vm, "control avail ring");
@@ -752,54 +725,8 @@ ctl_drain(struct vm *vm)
 		irq |= rv;
 	}
 	if (irq)
-		raise_irq(vm);
+		vmmio_fire(vm, &vc.t, INT_VRING);
 	ctl_flush(vm);
-}
-
-/*
- * Driver status writes.  FEATURES_OK is granted only when the driver
- * accepted exactly what we offered, VERSION_1 and nothing else;
- * NEEDS_RESET is the device's bit, never the driver's to set, and
- * once we set it, it outlives every write but zero.
- */
-static void
-status_write(uint32_t v)
-{
-	if (v == 0) {
-		vcon_reset();
-		return;
-	}
-	v &= ~VIRTIO_S_NEEDS_RESET;
-	if ((v & VIRTIO_S_FEATURES_OK) != 0 &&
-	    (vc.drv_feat[0] != VCON_F_MULTIPORT ||
-	    vc.drv_feat[1] != VF_VERSION_1))
-		v &= ~VIRTIO_S_FEATURES_OK;
-	vc.status = v | (vc.status & VIRTIO_S_NEEDS_RESET);
-}
-
-/*
- * Queue geometry, checked once when the driver flips QueueReady; see
- * vq_queue_write().  A READY write to a port's tx queue drops its
- * parked tx chain: the ring it sat in is being torn down.  Another
- * queue's READY leaves it alone, or the chain would go out twice.
- */
-static void
-queue_write(struct vm *vm, struct vq *q, uint64_t off, uint32_t v)
-{
-	uint32_t	port;
-
-	for (port = 0; port < VCON_NPORTS; port++)
-		if (off == R_QUEUE_READY && q == &vc.q[tx_queue[port]])
-			memset(&vc.txp[port], 0, sizeof(vc.txp[port]));
-	/* The trunk's held rx chains go with their ring the same way. */
-	if (off == R_QUEUE_READY && q == &vc.q[VCON_TRK_RXQ]) {
-		vc.trk_nheld = 0;
-		vc.trk_nseg = 0;
-		vc.trk_room = 0;
-		vc.trk_off = 0;
-	}
-	vq_queue_write(vm, q, off, v, VCON_QUEUE_MAX, &vc.status,
-	    "virtio-console");
 }
 
 /*
@@ -854,7 +781,7 @@ trk_take(struct vm *vm)
 	int		 rv;
 
 	for (k = 0; vc.trk_room < VGT_REC_MAX && vc.trk_nheld < VCON_TRK_HELD &&
-	    vc.trk_open && vq_live(q, vc.status) && k < q->num; k++) {
+	    vc.trk_open && vq_live(q, vc.t.status) && k < q->num; k++) {
 		rv = vq_take(vm, q, &head);
 		if (rv < 0)
 			wedge(vm, "trunk rx avail ring");
@@ -881,7 +808,7 @@ trk_take(struct vm *vm)
 		vc.trk_nseg += n;
 		vc.trk_room += room;
 	}
-	return (vc.trk_room >= VGT_REC_MAX && vq_live(q, vc.status) &&
+	return (vc.trk_room >= VGT_REC_MAX && vq_live(q, vc.t.status) &&
 	    vc.trk_open);
 }
 
@@ -902,7 +829,7 @@ trk_ready(struct vm *vm)
 		vq_notify(vm, q, 0);
 		return (1);
 	}
-	if (!vq_live(q, vc.status))
+	if (!vq_live(q, vc.t.status))
 		return (0);
 	vq_notify(vm, q, 1);
 	return (trk_take(vm));
@@ -998,8 +925,8 @@ trk_fill(struct vm *vm, struct pollfd *pfd)
 	}
 	if (vc.trk_nheld > 0 && vc.trk_off > 0)
 		irq |= trk_put(vm, vc.trk_off);
-	if (irq && vq_live(&vc.q[VCON_TRK_RXQ], vc.status))
-		raise_irq(vm);
+	if (irq && vq_live(&vc.q[VCON_TRK_RXQ], vc.t.status))
+		vmmio_fire(vm, &vc.t, INT_VRING);
 }
 
 /*
@@ -1042,106 +969,73 @@ trk_ctl_take(struct vm *vm)
 }
 
 /*
- * Register reads.  Everything not listed — the legacy v1 registers,
- * shared memory, the config space at 0x100 (no size, no ports, no
- * emergency write) — reads as zero.
+ * Config space: the ports (no size, no emergency write); the rest the
+ * transport's.
  */
 static uint32_t
-mmio_read(uint64_t off)
+mmio_read(void *dev, uint64_t off)
 {
-	const struct vq	*q = vc.queue_sel < nqueues() ?
-	    &vc.q[vc.queue_sel] : NULL;
-
-	switch (off) {
-	case R_MAGIC:
-		return (VMMIO_MAGIC);
-	case R_VERSION:
-		return (VMMIO_VERSION);
-	case R_DEVICE_ID:
-		return (VMMIO_ID_CONSOLE);
-	case R_VENDOR_ID:
-		return (VCON_VENDOR);
-	case R_DEV_FEAT:
-		if (vc.dev_feat_sel == 0)
-			return (VCON_F_MULTIPORT);
-		return (vc.dev_feat_sel == 1 ? VF_VERSION_1 : 0);
-	case R_QUEUE_NUM_MAX:
-		return (q != NULL ? VCON_QUEUE_MAX : 0);
-	case R_QUEUE_READY:
-		return (q != NULL ? q->ready : 0);
-	case R_INT_STATUS:
-		return (vc.isr);
-	case R_STATUS:
-		return (vc.status);
-	case R_CONFIG + VCON_CFG_MAX_PORTS:
+	(void)dev;
+	if (off == R_CONFIG + VCON_CFG_MAX_PORTS)
 		return (vc.trunk ? VCON_NPORTS : VCON_NPORTS_PLAIN);
-	case R_CONFIG_GEN:
-	default:
-		return (0);
-	}
+	return (vmmio_read(&vc.t, off));
 }
 
 static void
-mmio_write(struct vm *vm, uint64_t off, uint32_t v)
+mmio_write(struct vm *vm, void *dev, uint64_t off, uint32_t v)
 {
-	struct vq	*q = vc.queue_sel < nqueues() ?
-	    &vc.q[vc.queue_sel] : NULL;
+	const struct vq	*q = vmmio_queue(&vc.t);
+	uint32_t	 port;
 
-	switch (off) {
-	case R_DEV_FEAT_SEL:
-		vc.dev_feat_sel = v;
-		break;
-	case R_DRV_FEAT_SEL:
-		vc.drv_feat_sel = v;
-		break;
-	case R_DRV_FEAT:
-		if (vc.drv_feat_sel < VF_WORDS)
-			vc.drv_feat[vc.drv_feat_sel] = v;
-		break;
-	case R_QUEUE_SEL:
-		vc.queue_sel = v;
-		break;
-	case R_QUEUE_NOTIFY:
-		if (v == VCON_RXQ)
-			rx_flush(vm);
-		else if (v == VCON_TXQ)
-			tx_drain(vm, VCON_BUS);
-		else if (v == VCON_CRXQ)
-			ctl_flush(vm);
-		else if (v == VCON_CTXQ)
-			ctl_drain(vm);
-		else if (v == VCON_TRK_RXQ && vc.trunk)
-			io_wake();	/* rx chains for the io thread */
-		else if (v == VCON_TRK_TXQ && vc.trunk)
-			trk_notify(vm);
-		break;
-	case R_INT_ACK:
-		vc.isr &= ~v;
-		if (vc.isr == 0)
-			vq_irq(vm, VCON_IRQ, 0);
-		break;
-	case R_STATUS:
-		status_write(v);
-		trk_halt(vm);	/* a reset that cut the trunk's record */
-		io_wake();	/* the rx queue may have come alive */
-		break;
-	case R_QUEUE_NUM:
-	case R_QUEUE_READY:
-	case R_QUEUE_DESC_LO:
-	case R_QUEUE_DESC_HI:
-	case R_QUEUE_DRV_LO:
-	case R_QUEUE_DRV_HI:
-	case R_QUEUE_DEV_LO:
-	case R_QUEUE_DEV_HI:
-		if (q != NULL)
-			queue_write(vm, q, off, v);
-		if (off == R_QUEUE_READY)
-			io_wake();
-		break;
-	default:
-		break;
+	(void)dev;
+	/*
+	 * A READY write to a port's tx queue drops its parked tx chain: the
+	 * ring it sat in is being torn down.  Another queue's READY leaves
+	 * it alone, or the chain would go out twice.  The trunk's held rx
+	 * chains go with their ring the same way.
+	 */
+	if (off == R_QUEUE_READY) {
+		for (port = 0; port < VCON_NPORTS; port++)
+			if (q == &vc.q[tx_queue[port]])
+				memset(&vc.txp[port], 0, sizeof(vc.txp[port]));
+		if (q == &vc.q[VCON_TRK_RXQ]) {
+			vc.trk_nheld = 0;
+			vc.trk_nseg = 0;
+			vc.trk_room = 0;
+			vc.trk_off = 0;
+		}
 	}
+	vmmio_write(vm, &vc.t, off, v);
+	if (off == R_STATUS)
+		trk_halt(vm);	/* a reset that cut the trunk's record */
+	if (off == R_STATUS || off == R_QUEUE_READY)
+		io_wake();	/* the rx queue may have come alive */
 }
+
+static void
+notify(struct vm *vm, void *dev, uint32_t q)
+{
+	(void)dev;
+	if (q == VCON_RXQ)
+		rx_flush(vm);
+	else if (q == VCON_TXQ)
+		tx_drain(vm, VCON_BUS);
+	else if (q == VCON_CRXQ)
+		ctl_flush(vm);
+	else if (q == VCON_CTXQ)
+		ctl_drain(vm);
+	else if (q == VCON_TRK_RXQ && vc.trunk)
+		io_wake();	/* rx chains for the io thread */
+	else if (q == VCON_TRK_TXQ && vc.trunk)
+		trk_notify(vm);
+}
+
+static const struct vmmio_ops mmio_ops = {
+	.read = mmio_read,
+	.write = mmio_write,
+	.notify = notify,
+	.reset = reset,
+};
 
 /*
  * The console port's notify.  Its chains are served under the mutex,
@@ -1191,21 +1085,8 @@ vcon_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 			return (1);
 		}
 	}
-	pthread_mutex_lock(&vc.mtx);
-	if (is_write) {
-		if (len == sizeof(v)) {
-			memcpy(&v, data, sizeof(v));
-			mmio_write(vm, addr - VCON_MMIO_BASE, v);
-		}
-	} else {
-		memset(data, 0, len);
-		if (len == sizeof(v)) {
-			v = mmio_read(addr - VCON_MMIO_BASE);
-			memcpy(data, &v, sizeof(v));
-		}
-	}
-	pthread_mutex_unlock(&vc.mtx);
-	return (1);
+	return (vmmio_access(vm, &vc.t, addr - VCON_MMIO_BASE, len, data,
+	    is_write));
 }
 
 /* Drain the wake pipe; its only content is "look again". */
@@ -1301,7 +1182,7 @@ io_thread(void *arg)
 		pfd[1].fd = vc.client_fd;
 		pfd[1].events = 0;
 		if (vc.rx_len == 0 && vc.guest_open &&
-		    vq_live(&vc.q[VCON_RXQ], vc.status))
+		    vq_live(&vc.q[VCON_RXQ], vc.t.status))
 			pfd[1].events |= POLLIN;
 		if (vc.txp[VCON_BUS].active)
 			pfd[1].events |= POLLOUT;
@@ -1420,9 +1301,21 @@ vcon_start(struct vm *vm, int fd, int trunk)
 	vgt_init(&trk, GFXVM_PORT_RATE, GFXVM_PORT_BURST);
 	if (vc.trunk && vc.trk_ops != NULL)
 		vgt_frames(&trk, vc.trk_ffd, vc.trk_ops);
-	vcon_reset();
+	vc.t.ops = &mmio_ops;
+	vc.t.dev = &vc;
+	vc.t.name = "virtio-console";
+	vc.t.id = VMMIO_ID_CONSOLE;
+	vc.t.vendor = VCON_VENDOR;
+	vc.t.features = vc.t.must = VCON_F_MULTIPORT;
+	vc.t.queue_max = VCON_QUEUE_MAX;
+	/* The queues and ports this guest sees: port 2's only with -W. */
+	vc.t.nq = vc.trunk ? VCON_NQUEUES : VCON_NQUEUES_PLAIN;
+	vc.t.q = vc.q;
+	vc.t.irq = VCON_IRQ;
+	vc.t.mtx = &vc.mtx;
+	vmmio_reset(&vc.t);
 	/*
-	 * vcon_reset() preserves pending bytes across a driver reset
+	 * The reset preserves pending bytes across a driver reset
 	 * by design; a fresh wire must not inherit a dead session's.
 	 */
 	vc.rx_off = 0;

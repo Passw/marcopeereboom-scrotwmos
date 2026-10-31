@@ -664,7 +664,7 @@ $(B)/test_vballoon: test_vballoon.c two_vcpus.h ../vmm/virtio_balloon.c $(RO)/vi
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ test_vballoon.c ../vmm/virtio_balloon.c $(RO)/virtqueue.o
 
 $(B)/test_vnet: test_vnet.c ../vmm/virtio_net.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c ../vmm/vmm.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h ../lib/libsession/net_switch.h | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -Wl,--wrap=vq_irq -o $@ test_vnet.c ../vmm/virtio_net.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c
+	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -Wl,--wrap=ioctl -o $@ test_vnet.c ../vmm/virtio_net.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c
 
 $(B)/test_vgfx_trunk: test_vgfx_trunk.c ../vmm/vgfx_trunk.c ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c ../vmm/vmm.h ../vmm/vgpu_trunk.h ../vmm/vgpu_wire.h ../lib/libsession/net_switch.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_vgfx_trunk.c ../vmm/vgfx_trunk.c ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c

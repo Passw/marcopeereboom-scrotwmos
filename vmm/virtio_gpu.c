@@ -123,7 +123,6 @@
  * page when the guest's kernel vmallocs them.
  */
 #define VGPU_NSEGS	VGPU_QUEUE_MAX
-#define VF_WORDS	2
 
 /* The paths. */
 #define VGPU_PATH_NONE	0
@@ -292,13 +291,8 @@ struct vgpu_dev {
 	uint64_t	 made;		/* contexts and blobs made, ever: born */
 	int		 enabled;
 	int		 path;		/* VGPU_PATH_* */
-	uint32_t	 status;
-	uint32_t	 dev_feat_sel;
-	uint32_t	 drv_feat_sel;
-	uint32_t	 drv_feat[VF_WORDS];
-	uint32_t	 queue_sel;
 	uint32_t	 shm_sel;
-	uint32_t	 isr;
+	struct vmmio	 t;		/* the transport */
 	struct vq	 q[VGPU_NQUEUES];
 
 	struct vgpu_res	 res[VGPU_RES_MAX];
@@ -317,7 +311,6 @@ struct vgpu_dev {
 	pthread_t	 thread;
 	int		 io;		/* the io thread runs */
 	int		 stop;
-	int		 dead;		/* the device ended (decision 7) */
 	uint64_t	 seq;		/* the last message's */
 	uint32_t	 cap_id;
 	uint32_t	 cap_ver;
@@ -376,16 +369,9 @@ refuse(struct vgpu_dev *vg, uint32_t kind, const char *what)
 }
 
 static void
-raise_irq(struct vgpu_dev *vg, struct vm *vm)
-{
-	vg->isr |= INT_VRING;
-	vq_irq(vm, VG_IRQ(vg), 1);
-}
-
-static void
 wedge(struct vgpu_dev *vg, struct vm *vm, const char *what)
 {
-	vq_wedge(vm, &vg->status, "virtio-gpu", what);
+	vq_wedge(vm, &vg->t.status, "virtio-gpu", what);
 }
 
 /* Tell the io thread to recompute what it waits for. */
@@ -632,14 +618,18 @@ maps_drop(struct vgpu_dev *vg)
  * negotiated.  On a 3D path, contexts and blobs vmm-gfx holds would
  * outlive the guest's memory of them, and the next driver's ids would
  * meet them there: a reset with any of them live ends the device.  Every
- * mapping goes with them.  An ended device's NEEDS_RESET is not in
- * vg->status, which keeps only the ring's lie (vq_wedge): mmio_read adds
- * it, and it outlives a reset.
+ * mapping goes with them.  An ended device's NEEDS_RESET is the
+ * transport's dead bit, not its status, which keeps only the ring's lie
+ * (vq_wedge): it outlives a reset.  What the device offers is its
+ * path's, said here, once the path is known.
  */
 static void
-vgpu_reset(struct vgpu_dev *vg)
+vgpu_reset(void *dev)
 {
-	size_t	i;
+	struct vgpu_dev	*vg = dev;
+	size_t		 i;
+
+	vg->t.features = vg->t.must = feat_lo(vg);
 
 	for (i = 0; i < VGPU_RES_MAX; i++)
 		if (vg->res[i].id != 0)
@@ -649,10 +639,10 @@ vgpu_reset(struct vgpu_dev *vg)
 		    VGPU_CTX_FREE; i++)
 			;
 		if ((i < VGPU_CTX_MAX || vg->nblob != 0 || vg->nhold != 0) &&
-		    !vg->dead) {
+		    !vg->t.dead) {
 			warnx("vgpu: reset with GPU state live; "
 			    "the device ends");
-			vg->dead = 1;
+			vg->t.dead = 1;
 			io_wake(vg);
 		}
 		maps_drop(vg);
@@ -660,14 +650,7 @@ vgpu_reset(struct vgpu_dev *vg)
 		vg->nhold = 0;
 		memset(&vg->dtl, 0, sizeof(vg->dtl));
 	}
-	memset(vg->q, 0, sizeof(vg->q));
-	memset(vg->drv_feat, 0, sizeof(vg->drv_feat));
 	vg->scanout = 0;
-	vg->status = 0;
-	vg->isr = 0;
-	vg->dev_feat_sel = 0;
-	vg->drv_feat_sel = 0;
-	vg->queue_sel = 0;
 	vg->shm_sel = 0;
 }
 
@@ -1071,7 +1054,7 @@ gfx_flush(struct vgpu_dev *vg, struct vm *vm)
 	struct vgw_hdr	h;
 	ssize_t		n;
 
-	while (!vg->dead && vg->shead < vg->stail) {
+	while (!vg->t.dead && vg->shead < vg->stail) {
 		memcpy(&h, vg->sbuf + vg->shead, sizeof(h));
 		n = write(vg->fd, vg->sbuf + vg->shead, h.len);
 		if (n == (ssize_t)h.len) {
@@ -1166,9 +1149,9 @@ gfx_end(struct vgpu_dev *vg, struct vm *vm, const char *what)
 {
 	int	i, irq = 0;
 
-	if (vg->dead)
+	if (vg->t.dead)
 		return;
-	vg->dead = 1;
+	vg->t.dead = 1;
 	warnx("vgpu: vmm-gfx broke protocol: %s", what);
 	for (i = 0; i < VQ_TAKE_MAX; i++)
 		if (vg->hold[i].on) {
@@ -1177,10 +1160,7 @@ gfx_end(struct vgpu_dev *vg, struct vm *vm, const char *what)
 			irq |= hold_put(vg, vm, (uint16_t)i);
 		}
 	vg->shead = vg->stail = 0;
-	vg->isr |= INT_CONFIG;
-	if (irq)
-		vg->isr |= INT_VRING;
-	vq_irq(vm, VG_IRQ(vg), 1);
+	vmmio_fire(vm, &vg->t, INT_CONFIG | (irq ? INT_VRING : 0));
 	io_wake(vg);
 }
 
@@ -1727,7 +1707,7 @@ chain_3d(struct vgpu_dev *vg, struct vm *vm, struct vq *q, uint16_t head,
 	if (clen < sizeof(h))
 		return (answer(vg, vm, q, head, wfirst, n, resp, rlen,
 		    VGPU_RESP_ERR_UNSPEC, 0));
-	if (vg->dead)
+	if (vg->t.dead)
 		return (answer(vg, vm, q, head, wfirst, n, resp, rlen,
 		    VGPU_RESP_ERR_UNSPEC, 1));
 	memcpy(&h, vg->cmd, sizeof(h));
@@ -1839,7 +1819,7 @@ queue_drain(struct vgpu_dev *vg, struct vm *vm, int qi)
 	gfx = qi == VGPU_CONTROL_VQ && vg->path != VGPU_PATH_NONE;
 again:
 	full = 0;
-	for (k = 0; k < q->num && vq_live(q, vg->status) && !vm_stopping();
+	for (k = 0; k < q->num && vq_live(q, vg->t.status) && !vm_stopping();
 	    k++) {
 		/* No room: send what the socket takes first. */
 		if (gfx && !send_room(vg)) {
@@ -1896,7 +1876,7 @@ again:
 			io_wake(vg);
 	}
 	if (irq)
-		raise_irq(vg, vm);
+		vmmio_fire(vm, &vg->t, INT_VRING);
 }
 
 /*
@@ -2148,7 +2128,7 @@ gfx_msg(struct vgpu_dev *vg, struct vm *vm, const uint8_t *buf, size_t n,
 		goto end;
 	}
 	if (irq)
-		raise_irq(vg, vm);
+		vmmio_fire(vm, &vg->t, INT_VRING);
 	return;
 end:
 	if (fd != -1)
@@ -2193,13 +2173,13 @@ io_peer(struct vgpu_dev *vg, struct vm *vm, short revents)
 	ssize_t		 n;
 	int		 i, fd, fds[NET_REC_FDS], nfd, bad;
 
-	if (!vg->dead && (revents & POLLOUT)) {
+	if (!vg->t.dead && (revents & POLLOUT)) {
 		gfx_flush(vg, vm);
 		queue_drain(vg, vm, VGPU_CONTROL_VQ);
 	}
-	if (vg->dead || !(revents & (POLLIN | POLLHUP | POLLERR)))
+	if (vg->t.dead || !(revents & (POLLIN | POLLHUP | POLLERR)))
 		return;
-	for (i = 0; i < VQ_TAKE_MAX && !vg->dead; i++) {
+	for (i = 0; i < VQ_TAKE_MAX && !vg->t.dead; i++) {
 		n = net_fds_recv(vg->fd, buf, sizeof(buf), fds, &nfd,
 		    MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
 		bad = n == -1 && (errno == EPROTO || errno == EINVAL);
@@ -2250,11 +2230,11 @@ io_thread(void *arg)
 	for (;;) {
 		(void)pthread_mutex_lock(&vg->mtx);
 		/* Ended: the socket, and the end pipe, which says so. */
-		if (vg->dead) {
+		if (vg->t.dead) {
 			close_fd(&vg->fd);
 			close_fd(&vg->efd);
 		}
-		if (vg->stop || vg->dead) {
+		if (vg->stop || vg->t.dead) {
 			(void)pthread_mutex_unlock(&vg->mtx);
 			break;
 		}
@@ -2272,7 +2252,7 @@ io_thread(void *arg)
 				continue;
 		(void)pthread_mutex_lock(&vg->mtx);
 		io_peer(vg, vm, pfd[1].revents);
-		if (!vg->dead && hold_timeout(vg) == 0)
+		if (!vg->t.dead && hold_timeout(vg) == 0)
 			gfx_end(vg, vm, "a chain held 10 seconds");
 		(void)pthread_mutex_unlock(&vg->mtx);
 	}
@@ -2379,58 +2359,20 @@ gfx_capset(struct vgpu_dev *vg, int fd, uint32_t capset, uint64_t end)
 	return (0);
 }
 
-/* FEATURES_OK only for exactly what was offered. */
-static void
-status_write(struct vgpu_dev *vg, uint32_t v)
-{
-	if (v == 0) {
-		vgpu_reset(vg);
-		return;
-	}
-	v &= ~VIRTIO_S_NEEDS_RESET;
-	if ((v & VIRTIO_S_FEATURES_OK) != 0 &&
-	    (vg->drv_feat[0] != feat_lo(vg) ||
-	    vg->drv_feat[1] != VF_VERSION_1)) {
-		v &= ~VIRTIO_S_FEATURES_OK;
-		refuse(vg, VGPU_SAID_FEAT, "features not offered");
-	}
-	vg->status = v | (vg->status & VIRTIO_S_NEEDS_RESET);
-}
-
 /*
  * Config space: events_read 0; one scanout and no capset on the no-GPU
- * path, none and one on a 3D path.
+ * path, none and one on a 3D path.  The shared-memory regions.  The
+ * rest the transport's.
  */
 static uint32_t
-mmio_read(struct vgpu_dev *vg, uint64_t off)
+mmio_read(void *dev, uint64_t off)
 {
-	const struct vq	*q = vg->queue_sel < VGPU_NQUEUES ?
-	    &vg->q[vg->queue_sel] : NULL;
-	int		 hv;
+	const struct vgpu_dev	*vg = dev;
+	int			 hv;
 
 	/* The host-visible region, on a 3D path only, is region 1. */
 	hv = vg->path != VGPU_PATH_NONE && vg->shm_sel == VGPU_SHM_HOST_VISIBLE;
 	switch (off) {
-	case R_MAGIC:
-		return (VMMIO_MAGIC);
-	case R_VERSION:
-		return (VMMIO_VERSION);
-	case R_DEVICE_ID:
-		return (VMMIO_ID_GPU);
-	case R_VENDOR_ID:
-		return (VGPU_VENDOR);
-	case R_DEV_FEAT:
-		if (vg->dev_feat_sel == 0)
-			return (feat_lo(vg));
-		return (vg->dev_feat_sel == 1 ? VF_VERSION_1 : 0);
-	case R_QUEUE_NUM_MAX:
-		return (q != NULL ? VGPU_QUEUE_MAX : 0);
-	case R_QUEUE_READY:
-		return (q != NULL ? q->ready : 0);
-	case R_INT_STATUS:
-		return (vg->isr);
-	case R_STATUS:
-		return (vg->status | (vg->dead ? VIRTIO_S_NEEDS_RESET : 0));
 	case R_CONFIG + VGPU_CFG_NUM_SCANOUTS:
 		return (vg->path == VGPU_PATH_NONE ? 1 : 0);
 	case R_CONFIG + VGPU_CFG_NUM_CAPSETS:
@@ -2449,62 +2391,41 @@ mmio_read(struct vgpu_dev *vg, uint64_t off)
 	case R_SHM_BASE_HI:
 		return (hv ? (uint32_t)(VG_HV(vg) >> 32) : 0xffffffffU);
 	default:
-		return (0);
+		return (vmmio_read(&vg->t, off));
 	}
 }
 
 static void
-mmio_write(struct vgpu_dev *vg, struct vm *vm, uint64_t off, uint32_t v)
+mmio_write(struct vm *vm, void *dev, uint64_t off, uint32_t v)
 {
-	struct vq	*q = vg->queue_sel < VGPU_NQUEUES ?
-	    &vg->q[vg->queue_sel] : NULL;
+	struct vgpu_dev	*vg = dev;
 
-	switch (off) {
-	case R_DEV_FEAT_SEL:
-		vg->dev_feat_sel = v;
-		break;
-	case R_DRV_FEAT_SEL:
-		vg->drv_feat_sel = v;
-		break;
-	case R_DRV_FEAT:
-		if (vg->drv_feat_sel < VF_WORDS)
-			vg->drv_feat[vg->drv_feat_sel] = v;
-		break;
-	case R_QUEUE_SEL:
-		vg->queue_sel = v;
-		break;
-	case R_SHM_SEL:
+	if (off == R_SHM_SEL) {
 		vg->shm_sel = v;
-		break;
-	case R_QUEUE_NOTIFY:
-		if (v < VGPU_NQUEUES)
-			queue_drain(vg, vm, (int)v);
-		break;
-	case R_INT_ACK:
-		vg->isr &= ~v;
-		if (vg->isr == 0)
-			vq_irq(vm, VG_IRQ(vg), 0);
-		break;
-	case R_STATUS:
-		status_write(vg, v);
-		break;
-	case R_QUEUE_NUM:
-	case R_QUEUE_READY:
-	case R_QUEUE_DESC_LO:
-	case R_QUEUE_DESC_HI:
-	case R_QUEUE_DRV_LO:
-	case R_QUEUE_DRV_HI:
-	case R_QUEUE_DEV_LO:
-	case R_QUEUE_DEV_HI:
-		if (q != NULL)
-			vq_queue_write(vm, q, off, v, VGPU_QUEUE_MAX,
-			    &vg->status, "virtio-gpu");
-		break;
-	default:
-		/* events_clear: no event is ever set. */
-		break;
+		return;
 	}
+	vmmio_write(vm, &vg->t, off, v);
+	/* FEATURES_OK only for exactly what was offered; else said. */
+	if (off == R_STATUS && (v & VIRTIO_S_FEATURES_OK) != 0 &&
+	    (vg->t.status & VIRTIO_S_FEATURES_OK) == 0)
+		refuse(vg, VGPU_SAID_FEAT, "features not offered");
 }
+
+static void
+notify(struct vm *vm, void *dev, uint32_t q)
+{
+	struct vgpu_dev	*vg = dev;
+
+	if (q < VGPU_NQUEUES)
+		queue_drain(vg, vm, (int)q);
+}
+
+static const struct vmmio_ops mmio_ops = {
+	.read = mmio_read,
+	.write = mmio_write,
+	.notify = notify,
+	.reset = vgpu_reset,
+};
 
 /* Each instance's number, lock and descriptors, -1 none; once. */
 static void
@@ -2519,6 +2440,16 @@ vgs_init(void)
 		vg = &vgs[n];
 		vg->n = n;
 		(void)pthread_mutex_init(&vg->mtx, NULL);
+		vg->t.ops = &mmio_ops;
+		vg->t.dev = vg;
+		vg->t.name = "virtio-gpu";
+		vg->t.id = VMMIO_ID_GPU;
+		vg->t.vendor = VGPU_VENDOR;
+		vg->t.queue_max = VGPU_QUEUE_MAX;
+		vg->t.nq = VGPU_NQUEUES;
+		vg->t.q = vg->q;
+		vg->t.irq = VG_IRQ(vg);
+		vg->t.mtx = &vg->mtx;
 		vg->fd = vg->efd = vg->vm_fd = -1;
 		vg->wake[0] = vg->wake[1] = -1;
 	}
@@ -2536,7 +2467,6 @@ vgpu_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 {
 	struct vgpu_dev	*vg;
 	uint64_t	 off;
-	uint32_t	 v;
 
 	if (addr < VGPU_MMIO_BASE || addr >= VGPU_N_MMIO(VGPU_DEVS))
 		return (0);
@@ -2545,23 +2475,7 @@ vgpu_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 	off %= VGPU_MMIO_SIZE;
 	if (!vg->enabled)
 		return (0);
-	if (len > VMM_MMIO_DATA_MAX)
-		return (1);
-	(void)pthread_mutex_lock(&vg->mtx);
-	if (is_write) {
-		if (len == sizeof(v)) {
-			memcpy(&v, data, sizeof(v));
-			mmio_write(vg, vm, off, v);
-		}
-	} else {
-		memset(data, 0, len);
-		if (len == sizeof(v)) {
-			v = mmio_read(vg, off);
-			memcpy(data, &v, sizeof(v));
-		}
-	}
-	(void)pthread_mutex_unlock(&vg->mtx);
-	return (1);
+	return (vmmio_access(vm, &vg->t, off, len, data, is_write));
 }
 
 /* An instance's state for path p, before its setup exchange. */
@@ -2570,7 +2484,7 @@ dev_init(struct vgpu_dev *vg, struct vm *vm, int p)
 {
 	vg->vm = vm;
 	vg->path = p;
-	vg->dead = 0;
+	vg->t.dead = 0;
 	vg->stop = 0;
 	vg->seq = 0;
 	vg->shead = vg->stail = 0;
@@ -2684,7 +2598,7 @@ vgpu_start(struct vm *vm, const char *path, int fd, int efd)
 			vg->efd = efd;
 		}
 	}
-	vgpu_reset(vg);
+	vmmio_reset(&vg->t);
 	if (p != VGPU_PATH_NONE && dev_io(vg) != 0)
 		return (-1);
 	vg->enabled = 1;
@@ -2737,13 +2651,13 @@ vgpu_slots_start(struct vm *vm, const int *rfd, const int *ffd,
 		vg = &vgs[n];
 		vg->fd = rfd[n];
 		vg->efd = efd[n];
-		vgpu_reset(vg);
+		vmmio_reset(&vg->t);
 		if (rv[n] != 0) {
 			warnx("vgpu: slot %d: vmm-gfx failed at setup; its "
 			    "device is dead", n + 1);
 			close_fd(&vg->fd);
 			close_fd(&vg->efd);
-			vg->dead = 1;
+			vg->t.dead = 1;
 		} else if (dev_io(vg) != 0)
 			return (-1);
 		vg->enabled = 1;
@@ -2807,7 +2721,7 @@ vgpu_region(int *gfx)
 	for (n = 0; n < VGPU_DEVS && rv == 0; n++) {
 		vg = &vgs[n];
 		(void)pthread_mutex_lock(&vg->mtx);
-		if (vg->enabled && vg->path != VGPU_PATH_NONE && !vg->dead &&
+		if (vg->enabled && vg->path != VGPU_PATH_NONE && !vg->t.dead &&
 		    vg->fd >= 0) {
 			if (vg->hv == NULL && hv_make(&vg->hv) != 0)
 				rv = -1;
@@ -2896,7 +2810,7 @@ slot_gem(uint32_t slot, uint32_t res, uint64_t size,
 
 	*cache = 0;
 	(void)pthread_mutex_lock(&vg->mtx);
-	if (!vg->enabled || !vg->slot || vg->dead)
+	if (!vg->enabled || !vg->slot || vg->t.dead)
 		rv = -2;
 	else if ((b = blob_find(vg, res, NULL)) != NULL && b->born > mark &&
 	    b->cborn > mark && b->size >= size &&
@@ -2918,7 +2832,7 @@ slot_exp(uint32_t slot, uint32_t res, uint64_t mark)
 	int			 rv = -1;
 
 	(void)pthread_mutex_lock(&vg->mtx);
-	if (!vg->enabled || !vg->slot || vg->dead)
+	if (!vg->enabled || !vg->slot || vg->t.dead)
 		rv = -2;
 	else if ((b = blob_find(vg, res, NULL)) != NULL && b->born > mark &&
 	    b->cborn > mark && (b->flags & VGPU_BLOB_FLAG_SHAREABLE) != 0)

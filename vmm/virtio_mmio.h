@@ -68,6 +68,7 @@
 #define VMMIO_ID_FS	26	/* virtio-fs (shared filesystem) */
 
 #define VF_VERSION_1	(1U << 0)	/* feature bit 32, high word */
+#define VMMIO_FEAT_WORDS	2	/* 64 feature bits, two selectors */
 
 #define VIRTIO_S_ACKNOWLEDGE	1
 #define VIRTIO_S_DRIVER		2

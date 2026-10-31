@@ -126,7 +126,6 @@
 
 /* Device parameters; the register map is virtio_mmio.h. */
 #define VNET_VENDOR	0x006d7773	/* "swm" */
-#define VF_WORDS	2		/* 64 feature bits, two selectors */
 /*
  * The most descriptors one frame may span.  Without GSO the guest never
  * builds a packet larger than the MTU -- a header, a linear skb, a few
@@ -206,7 +205,6 @@ struct vnet {
 	const char		*name;		/* the log's */
 	const char		*say;		/* its MAC line's */
 	uint64_t		 base;		/* the MMIO window */
-	uint32_t		 irq;
 	pthread_mutex_t		mtx;
 	pthread_t		thread;
 	int			enabled;
@@ -215,12 +213,7 @@ struct vnet {
 	int			wake[2];	/* vcpu -> io thread: look again */
 	int			stop;
 
-	uint32_t		status;
-	uint32_t		dev_feat_sel;
-	uint32_t		drv_feat_sel;
-	uint32_t		drv_feat[VF_WORDS];
-	uint32_t		queue_sel;
-	uint32_t		isr;
+	struct vmmio		t;		/* the transport */
 	struct vq		q[VNET_NQUEUES];
 	struct txpend		txp;
 	int			rx_armed;	/* the io thread polls POLLIN */
@@ -244,7 +237,7 @@ static struct vnet vnets[2] = {
 		.name = "virtio-net",
 		.say = "net",
 		.base = VNET_MMIO_BASE,
-		.irq = VNET_IRQ,
+		.t.irq = VNET_IRQ,
 		.mtx = PTHREAD_MUTEX_INITIALIZER,
 		.tap_fd = -1,
 		.wake = { -1, -1 },
@@ -253,19 +246,12 @@ static struct vnet vnets[2] = {
 		.name = "virtio-net uplink",
 		.say = "net: uplink",
 		.base = VUPL_MMIO_BASE,
-		.irq = VUPL_IRQ,
+		.t.irq = VUPL_IRQ,
 		.mtx = PTHREAD_MUTEX_INITIALIZER,
 		.tap_fd = -1,
 		.wake = { -1, -1 },
 	},
 };
-
-/* The features a device offers in word 0: the MAC; the uplink's STATUS. */
-static uint32_t
-vnet_feat(const struct vnet *d)
-{
-	return (VNET_F_MAC | (d->kind == VNET_UPLINK ? VNET_F_STATUS : 0));
-}
 
 /*
  * The uplink's carrier as device 0's thread took it (link_want), on the
@@ -282,16 +268,7 @@ link_apply(struct vm *vm, struct vnet *d)
 		return;
 	d->link = w;
 	d->cfg_gen++;
-	d->isr |= INT_CONFIG;
-	vq_irq(vm, d->irq, 1);
-}
-
-/* The used-buffer interrupt: note it in the isr, then raise the line. */
-static void
-raise_irq(struct vm *vm, struct vnet *d)
-{
-	d->isr |= INT_VRING;
-	vq_irq(vm, d->irq, 1);
+	vmmio_fire(vm, &d->t, INT_CONFIG);
 }
 
 /* Tell the io thread to recompute what it waits for. */
@@ -308,7 +285,7 @@ io_wake(struct vnet *d)
 static void
 wedge(struct vm *vm, struct vnet *d, const char *what)
 {
-	vq_wedge(vm, &d->status, d->name, what);
+	vq_wedge(vm, &d->t.status, d->name, what);
 }
 
 static void	tx_drain(struct vm *, struct vnet *);
@@ -399,7 +376,7 @@ rx_fill(struct vm *vm, struct vnet *d, struct pollfd *ports)
 
 	min = d->kind == VNET_TRUNK ? NET_SWITCH_TRUNK_MAX : VNET_RX_FRAME_MIN;
 
-	for (k = 0; k < q->num && d->tap_fd != -1 && vq_live(q, d->status);
+	for (k = 0; k < q->num && d->tap_fd != -1 && vq_live(q, d->t.status);
 	    k++, lock_yield(d)) {
 		rv = vq_peek(vm, q, &head);
 		if (rv < 0)
@@ -459,8 +436,8 @@ rx_fill(struct vm *vm, struct vnet *d, struct pollfd *ports)
 		}
 		irq |= rv;
 	}
-	if (irq && vq_live(q, d->status))
-		raise_irq(vm, d);
+	if (irq && vq_live(q, d->t.status))
+		vmmio_fire(vm, &d->t, INT_VRING);
 }
 
 /*
@@ -562,7 +539,7 @@ tx_drain(struct vm *vm, struct vnet *d)
 	uint32_t	 k;
 	int		 rv, irq = 0;
 
-	for (k = 0; k < q->num && vq_live(q, d->status); k++, lock_yield(d)) {
+	for (k = 0; k < q->num && vq_live(q, d->t.status); k++, lock_yield(d)) {
 		if (!d->txp.active) {
 			rv = vq_peek(vm, q, &d->txp.head);
 			if (rv < 0)
@@ -598,162 +575,66 @@ tx_drain(struct vm *vm, struct vnet *d)
 		}
 		irq |= rv;
 	}
-	if (irq && vq_live(q, d->status))
-		raise_irq(vm, d);
+	if (irq && vq_live(q, d->t.status))
+		vmmio_fire(vm, &d->t, INT_VRING);
 }
 
 /*
- * Device reset: status 0 from the driver, or power-on.  Everything the
- * driver negotiated is forgotten, and a parked tx frame goes with the
+ * Device reset: status 0 from the driver, or power-on.  What the driver
+ * negotiated the transport forgets; a parked tx frame goes with the
  * ring that held it -- a reset is a full teardown, and a stale frame
  * across it is meaningless (the guest's stack will retransmit).  The
  * line goes down with the isr; the uplink's carrier and its config
  * generation are the device's, and stay.  Mutex held.
  */
 static void
-vnet_reset(struct vnet *d)
+reset(void *dev)
 {
-	memset(d->q, 0, sizeof(d->q));
+	struct vnet	*d = dev;
+
 	memset(&d->txp, 0, sizeof(d->txp));
-	memset(d->drv_feat, 0, sizeof(d->drv_feat));
-	d->status = 0;
-	d->isr = 0;
 	if (d->vm != NULL)
-		vq_irq(d->vm, d->irq, 0);
-	d->dev_feat_sel = 0;
-	d->drv_feat_sel = 0;
-	d->queue_sel = 0;
+		vq_irq(d->vm, d->t.irq, 0);
 	io_wake(d);
 }
 
-/*
- * Driver status writes.  FEATURES_OK is granted only when the driver
- * accepted VERSION_1 -- non-negotiable for a v2 device -- and nothing
- * outside what we offered (vnet_feat): MAC, and on the uplink STATUS,
- * may be taken or left, no other bit may be set.  NEEDS_RESET is the
- * device's bit, never the driver's to set, and once we set it, it
- * outlives every write but zero.
- */
-static void
-status_write(struct vnet *d, uint32_t v)
-{
-	if (v == 0) {
-		vnet_reset(d);
-		return;
-	}
-	v &= ~VIRTIO_S_NEEDS_RESET;
-	if ((v & VIRTIO_S_FEATURES_OK) != 0 &&
-	    (d->drv_feat[1] != VF_VERSION_1 ||
-	    (d->drv_feat[0] & ~vnet_feat(d)) != 0))
-		v &= ~VIRTIO_S_FEATURES_OK;
-	d->status = v | (d->status & VIRTIO_S_NEEDS_RESET);
-}
-
-/*
- * Queue geometry, checked once when the driver flips QueueReady; see
- * vq_queue_write().  A READY write to the tx queue drops a parked tx
- * frame: the ring it came from is being torn down.  Another queue's
- * READY leaves it alone, or the frame would go out twice.
- */
-static void
-queue_write(struct vm *vm, struct vnet *d, struct vq *q, uint64_t off,
-    uint32_t v)
-{
-	if (off == R_QUEUE_READY && q == &d->q[VNET_TXQ])
-		memset(&d->txp, 0, sizeof(d->txp));
-	vq_queue_write(vm, q, off, v, VNET_QUEUE_MAX, &d->status, d->name);
-}
-
-/*
- * Control-register reads (offsets below the config space), 32-bit only.
- * Everything not listed -- the legacy v1 registers, shared memory --
- * reads as zero.
- */
+/* The config generation is the device's; the rest the transport's. */
 static uint32_t
-mmio_read(struct vnet *d, uint64_t off)
+mmio_read(void *dev, uint64_t off)
 {
-	const struct vq	*q = d->queue_sel < VNET_NQUEUES ?
-	    &d->q[d->queue_sel] : NULL;
+	const struct vnet	*d = dev;
 
-	switch (off) {
-	case R_MAGIC:
-		return (VMMIO_MAGIC);
-	case R_VERSION:
-		return (VMMIO_VERSION);
-	case R_DEVICE_ID:
-		return (VMMIO_ID_NET);
-	case R_VENDOR_ID:
-		return (VNET_VENDOR);
-	case R_DEV_FEAT:
-		if (d->dev_feat_sel == 0)
-			return (vnet_feat(d));
-		return (d->dev_feat_sel == 1 ? VF_VERSION_1 : 0);
-	case R_QUEUE_NUM_MAX:
-		return (q != NULL ? VNET_QUEUE_MAX : 0);
-	case R_QUEUE_READY:
-		return (q != NULL ? q->ready : 0);
-	case R_INT_STATUS:
-		return (d->isr);
-	case R_STATUS:
-		return (d->status);
-	case R_CONFIG_GEN:
+	if (off == R_CONFIG_GEN)
 		return (d->cfg_gen);
-	default:
-		return (0);
-	}
+	return (vmmio_read(&d->t, off));
 }
 
 static void
-mmio_write(struct vm *vm, struct vnet *d, uint64_t off, uint32_t v)
+mmio_write(struct vm *vm, void *dev, uint64_t off, uint32_t v)
 {
-	struct vq	*q = d->queue_sel < VNET_NQUEUES ?
-	    &d->q[d->queue_sel] : NULL;
+	struct vnet	*d = dev;
 
-	switch (off) {
-	case R_DEV_FEAT_SEL:
-		d->dev_feat_sel = v;
-		break;
-	case R_DRV_FEAT_SEL:
-		d->drv_feat_sel = v;
-		break;
-	case R_DRV_FEAT:
-		if (d->drv_feat_sel < VF_WORDS)
-			d->drv_feat[d->drv_feat_sel] = v;
-		break;
-	case R_QUEUE_SEL:
-		d->queue_sel = v;
-		break;
-	case R_QUEUE_NOTIFY:
-		if (v == VNET_RXQ && !d->rx_armed)
-			io_wake(d);	/* a chain to read into */
-		else if (v == VNET_TXQ)
-			tx_drain(vm, d);
-		break;
-	case R_INT_ACK:
-		d->isr &= ~v;
-		if (d->isr == 0)
-			vq_irq(vm, d->irq, 0);
-		break;
-	case R_STATUS:
-		status_write(d, v);
+	/*
+	 * A READY write to the tx queue drops a parked tx frame: the ring
+	 * it came from is being torn down.  Another queue's READY leaves it
+	 * alone, or the frame would go out twice.
+	 */
+	if (off == R_QUEUE_READY && vmmio_queue(&d->t) == &d->q[VNET_TXQ])
+		memset(&d->txp, 0, sizeof(d->txp));
+	vmmio_write(vm, &d->t, off, v);
+	if (off == R_STATUS || off == R_QUEUE_READY)
 		io_wake(d);	/* a queue may have come alive */
-		break;
-	case R_QUEUE_NUM:
-	case R_QUEUE_READY:
-	case R_QUEUE_DESC_LO:
-	case R_QUEUE_DESC_HI:
-	case R_QUEUE_DRV_LO:
-	case R_QUEUE_DRV_HI:
-	case R_QUEUE_DEV_LO:
-	case R_QUEUE_DEV_HI:
-		if (q != NULL)
-			queue_write(vm, d, q, off, v);
-		if (off == R_QUEUE_READY)
-			io_wake(d);
-		break;
-	default:
-		break;
-	}
+}
+
+static void
+notify(struct vm *vm, void *dev, uint32_t q)
+{
+	struct vnet	*d = dev;
+
+	if (q == VNET_RXQ && !d->rx_armed)
+		io_wake(d);	/* a chain to read into */
+	else if (q == VNET_TXQ)
+		tx_drain(vm, d);
 }
 
 /*
@@ -765,11 +646,12 @@ mmio_write(struct vm *vm, struct vnet *d, uint64_t off, uint32_t v)
  * it and zero beyond, never a byte from outside the image.
  */
 static void
-cfg_access(struct vnet *d, uint64_t c, uint32_t len, uint8_t *data,
+cfg_access(void *dev, uint64_t c, uint32_t len, uint8_t *data,
     int is_write)
 {
-	uint32_t	i;
-	uint64_t	off;
+	const struct vnet	*d = dev;
+	uint32_t		 i;
+	uint64_t		 off;
 
 	if (is_write)
 		return;
@@ -783,19 +665,24 @@ cfg_access(struct vnet *d, uint64_t c, uint32_t len, uint8_t *data,
 	}
 }
 
+static const struct vmmio_ops mmio_ops = {
+	.read = mmio_read,
+	.write = mmio_write,
+	.config = cfg_access,
+	.notify = notify,
+	.reset = reset,
+};
+
 /*
  * An MMIO exit.  1 = inside a device's window and handled, 0 = not ours.
- * The control registers are 32-bit; the config space is read at its
- * natural width.  The offset is bounded before it selects anything, so
- * the guest cannot reach past the window.
+ * The offset is bounded before it selects anything, so the guest cannot
+ * reach past the window.
  */
 int
 vnet_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
     int is_write)
 {
 	struct vnet	*d = NULL;
-	uint64_t	 off;
-	uint32_t	 v;
 	size_t		 i;
 
 	for (i = 0; i < sizeof(vnets) / sizeof(vnets[0]) && d == NULL; i++)
@@ -804,27 +691,7 @@ vnet_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 			d = &vnets[i];
 	if (d == NULL)
 		return (0);
-	if (len > VMM_MMIO_DATA_MAX)
-		return (1);
-	off = addr - d->base;
-
-	pthread_mutex_lock(&d->mtx);
-	if (off >= R_CONFIG) {
-		cfg_access(d, off - R_CONFIG, len, data, is_write);
-	} else if (is_write) {
-		if (len == sizeof(v)) {
-			memcpy(&v, data, sizeof(v));
-			mmio_write(vm, d, off, v);
-		}
-	} else {
-		memset(data, 0, len);
-		if (len == sizeof(v)) {
-			v = mmio_read(d, off);
-			memcpy(data, &v, sizeof(v));
-		}
-	}
-	pthread_mutex_unlock(&d->mtx);
-	return (1);
+	return (vmmio_access(vm, &d->t, addr - d->base, len, data, is_write));
 }
 
 /* Drain the wake pipe; its only content is "look again". */
@@ -925,7 +792,7 @@ rx_ready(struct vm *vm, struct vnet *d)
 	uint16_t	 head;
 	int		 rv;
 
-	if (!vq_live(q, d->status))
+	if (!vq_live(q, d->t.status))
 		return (0);
 	rv = vq_peek(vm, q, &head);
 	if (rv < 0)
@@ -977,7 +844,7 @@ io_thread(void *arg)
 		 * A parked chain is served only on a live queue, or a guest
 		 * that clears DRIVER_OK over one spins this thread.
 		 */
-		if (d->txp.active && vq_live(&d->q[VNET_TXQ], d->status))
+		if (d->txp.active && vq_live(&d->q[VNET_TXQ], d->t.status))
 			pfd[1].events |= POLLOUT;
 		to = -1;
 		if (d->kind == VNET_TRUNK)
@@ -1058,7 +925,20 @@ dev_start(struct vm *vm, struct vnet *d, int fd)
 	d->tap_err = 0;
 	d->rx_armed = 0;
 	d->rx_runt_said = 0;
-	vnet_reset(d);
+	d->t.ops = &mmio_ops;
+	d->t.dev = d;
+	d->t.name = d->name;
+	d->t.id = VMMIO_ID_NET;
+	d->t.vendor = VNET_VENDOR;
+	/* MAC, and on the uplink STATUS: each may be taken or left. */
+	d->t.features = VNET_F_MAC |
+	    (d->kind == VNET_UPLINK ? VNET_F_STATUS : 0);
+	d->t.must = 0;
+	d->t.queue_max = VNET_QUEUE_MAX;
+	d->t.nq = VNET_NQUEUES;
+	d->t.q = d->q;
+	d->t.mtx = &d->mtx;
+	vmmio_reset(&d->t);
 	if (pipe2(d->wake, O_CLOEXEC | O_NONBLOCK) != 0) {
 		warn("pipe");
 		d->wake[0] = d->wake[1] = -1;

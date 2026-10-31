@@ -38,6 +38,8 @@
 
 #include <sys/uio.h>
 
+#include <pthread.h>
+
 /*
  * The heads a device took with vq_take and has not put yet, one bit a
  * head: a queue answered out of order holds at most VQ_TAKE_MAX
@@ -62,6 +64,81 @@ struct vq_seg {
 	uint32_t	 len;
 	int		 write;		/* device-writable */
 };
+
+/*
+ * The virtio-mmio transport (virtio 1.2, 4.2), one for the devices on
+ * it: the registers every device answers alike -- the magic, the
+ * version, the ids, the feature words and their selectors, the queue
+ * selector and its queue's registers (vq_queue_write), the interrupt
+ * status and its ack, the device status -- and the device's own through
+ * ops.  The device holds its queues, its window and its mutex; the
+ * transport points at them.
+ */
+struct vmmio_ops {
+	/*
+	 * A register's value, and a write: the device's own registers
+	 * (config space, a region), the transport's through vmmio_read and
+	 * vmmio_write, around which the device reacts.  NULL: the
+	 * transport's alone.
+	 */
+	uint32_t (*read)(void *dev, uint64_t off);
+	void	 (*write)(struct vm *vm, void *dev, uint64_t off,
+		    uint32_t v);
+	/*
+	 * Config space byte-wise, off from R_CONFIG, for a device whose
+	 * config is not 32-bit words alone; NULL: words, through read.
+	 */
+	void	 (*config)(void *dev, uint64_t off, uint32_t len,
+		    uint8_t *data, int is_write);
+	/* QueueNotify of queue q. */
+	void	 (*notify)(struct vm *vm, void *dev, uint32_t q);
+	/* Its own state on a reset, the transport's and the rings zeroed. */
+	void	 (*reset)(void *dev);
+};
+
+struct vmmio {
+	const struct vmmio_ops	*ops;
+	void			*dev;
+	const char		*name;		/* the log's */
+	uint32_t		 id;		/* VMMIO_ID_* */
+	uint32_t		 vendor;
+	uint32_t		 features;	/* offered, word 0 */
+	uint32_t		 must;		/* what a driver must take */
+	uint32_t		 queue_max;
+	uint32_t		 nq;
+	struct vq		*q;		/* the device's nq queues */
+	int			 irq;
+	pthread_mutex_t		*mtx;		/* the device's, any vcpu's */
+	int			 dead;		/* ended: NEEDS_RESET is read */
+	uint32_t		 status;
+	uint32_t		 isr;
+	uint32_t		 dev_feat_sel;
+	uint32_t		 drv_feat_sel;
+	uint32_t		 drv_feat[VMMIO_FEAT_WORDS];
+	uint32_t		 queue_sel;
+};
+
+/* The selected queue, or NULL past the device's. */
+struct vq	*vmmio_queue(const struct vmmio *t);
+/*
+ * The transport's registers, off from the window's start: a value (0
+ * for one it does not hold), and a write taken, the device's ops called
+ * as they say.
+ */
+uint32_t	 vmmio_read(const struct vmmio *t, uint64_t off);
+void		 vmmio_write(struct vm *vm, struct vmmio *t, uint64_t off,
+		    uint32_t v);
+/* A reset: the transport's state and the rings zeroed, then ops->reset. */
+void		 vmmio_reset(struct vmmio *t);
+/* bits (INT_VRING, INT_CONFIG) into the interrupt status, the line up. */
+void		 vmmio_fire(struct vm *vm, struct vmmio *t, uint32_t bits);
+/*
+ * One access of the window at off, len bytes of data, under the
+ * device's mutex: 32-bit registers, config space as the device says,
+ * any other width read as zero and written to nowhere.  1.
+ */
+int		 vmmio_access(struct vm *vm, struct vmmio *t, uint64_t off,
+		    uint32_t len, uint8_t *data, int is_write);
 
 int	vq_live(const struct vq *q, uint32_t status);
 void	vq_wedge(struct vm *vm, uint32_t *status, const char *dev,

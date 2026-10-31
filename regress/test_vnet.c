@@ -53,6 +53,8 @@
 #include "lib/libsession/net_switch.h"
 
 #include <sys/ioctl.h>
+
+#include <linux/kvm.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -73,6 +75,7 @@
 #include <poll.h>
 #include <semaphore.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -3020,24 +3023,32 @@ test_mac_plan(void)
 }
 
 /*
- * The uplink's line as the VMM drives it (vq_irq, wrapped at the link):
- * how often raised, and its level now.  Written on the device's thread.
+ * The uplink's line as the VMM drives it (KVM_IRQ_LINE, ioctl wrapped
+ * at the link): how often raised, and its level now.  Written on the
+ * device's thread.
  */
 static int	upl_raised, upl_level;
 
-void	__real_vq_irq(struct vm *, int, int);
-void	__wrap_vq_irq(struct vm *, int, int);
+int	__real_ioctl(int, unsigned long, ...);
+int	__wrap_ioctl(int, unsigned long, ...);
 
-void
-__wrap_vq_irq(struct vm *v, int irq, int level)
+int
+__wrap_ioctl(int fd, unsigned long req, ...)
 {
-	if (irq == VUPL_IRQ) {
-		if (level)
+	const struct kvm_irq_level	*il;
+	va_list				 ap;
+	void				*arg;
+
+	va_start(ap, req);
+	arg = va_arg(ap, void *);
+	va_end(ap);
+	if (req == KVM_IRQ_LINE && (il = arg)->irq == VUPL_IRQ) {
+		if (il->level)
 			(void)__atomic_add_fetch(&upl_raised, 1,
 			    __ATOMIC_SEQ_CST);
-		__atomic_store_n(&upl_level, level, __ATOMIC_SEQ_CST);
+		__atomic_store_n(&upl_level, il->level, __ATOMIC_SEQ_CST);
 	}
-	__real_vq_irq(v, irq, level);
+	return (__real_ioctl(fd, req, arg));
 }
 
 static int

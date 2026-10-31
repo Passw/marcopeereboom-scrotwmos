@@ -396,3 +396,161 @@ vq_notify(struct vm *vm, const struct vq *q, int on)
 	    (uint16_t)(on ? 0 : USED_F_NO_NOTIFY), __ATOMIC_RELAXED);
 	__atomic_thread_fence(__ATOMIC_SEQ_CST);
 }
+
+struct vq *
+vmmio_queue(const struct vmmio *t)
+{
+	return (t->queue_sel < t->nq ? &t->q[t->queue_sel] : NULL);
+}
+
+uint32_t
+vmmio_read(const struct vmmio *t, uint64_t off)
+{
+	const struct vq	*q = vmmio_queue(t);
+
+	switch (off) {
+	case R_MAGIC:
+		return (VMMIO_MAGIC);
+	case R_VERSION:
+		return (VMMIO_VERSION);
+	case R_DEVICE_ID:
+		return (t->id);
+	case R_VENDOR_ID:
+		return (t->vendor);
+	case R_DEV_FEAT:
+		if (t->dev_feat_sel == 0)
+			return (t->features);
+		return (t->dev_feat_sel == 1 ? VF_VERSION_1 : 0);
+	case R_QUEUE_NUM_MAX:
+		return (q != NULL ? t->queue_max : 0);
+	case R_QUEUE_READY:
+		return (q != NULL ? q->ready : 0);
+	case R_INT_STATUS:
+		return (t->isr);
+	case R_STATUS:
+		return (t->status | (t->dead ? VIRTIO_S_NEEDS_RESET : 0));
+	default:
+		return (0);	/* the generation, config: the device's */
+	}
+}
+
+/*
+ * Driver status writes.  FEATURES_OK is granted only when the driver
+ * took VERSION_1, what it must and nothing it was not offered;
+ * NEEDS_RESET is the device's bit, never the driver's to set, and once
+ * set it outlives every write but zero.
+ */
+static void
+status_write(struct vmmio *t, uint32_t v)
+{
+	if (v == 0) {
+		vmmio_reset(t);
+		return;
+	}
+	v &= ~VIRTIO_S_NEEDS_RESET;
+	if ((v & VIRTIO_S_FEATURES_OK) != 0 &&
+	    ((t->drv_feat[0] & ~t->features) != 0 ||
+	    (t->drv_feat[0] & t->must) != t->must ||
+	    t->drv_feat[1] != VF_VERSION_1))
+		v &= ~VIRTIO_S_FEATURES_OK;
+	t->status = v | (t->status & VIRTIO_S_NEEDS_RESET);
+}
+
+void
+vmmio_write(struct vm *vm, struct vmmio *t, uint64_t off, uint32_t v)
+{
+	struct vq	*q = vmmio_queue(t);
+
+	switch (off) {
+	case R_DEV_FEAT_SEL:
+		t->dev_feat_sel = v;
+		break;
+	case R_DRV_FEAT_SEL:
+		t->drv_feat_sel = v;
+		break;
+	case R_DRV_FEAT:
+		if (t->drv_feat_sel < VMMIO_FEAT_WORDS)
+			t->drv_feat[t->drv_feat_sel] = v;
+		break;
+	case R_QUEUE_SEL:
+		t->queue_sel = v;
+		break;
+	case R_QUEUE_NOTIFY:
+		t->ops->notify(vm, t->dev, v);
+		break;
+	case R_INT_ACK:
+		t->isr &= ~v;
+		if (t->isr == 0)
+			vq_irq(vm, t->irq, 0);
+		break;
+	case R_STATUS:
+		status_write(t, v);
+		break;
+	case R_QUEUE_NUM:
+	case R_QUEUE_READY:
+	case R_QUEUE_DESC_LO:
+	case R_QUEUE_DESC_HI:
+	case R_QUEUE_DRV_LO:
+	case R_QUEUE_DRV_HI:
+	case R_QUEUE_DEV_LO:
+	case R_QUEUE_DEV_HI:
+		if (q != NULL)
+			vq_queue_write(vm, q, off, v, t->queue_max, &t->status,
+			    t->name);
+		break;
+	default:
+		break;
+	}
+}
+
+void
+vmmio_reset(struct vmmio *t)
+{
+	memset(t->q, 0, t->nq * sizeof(t->q[0]));
+	memset(t->drv_feat, 0, sizeof(t->drv_feat));
+	t->status = 0;
+	t->isr = 0;
+	t->dev_feat_sel = 0;
+	t->drv_feat_sel = 0;
+	t->queue_sel = 0;
+	if (t->ops->reset != NULL)
+		t->ops->reset(t->dev);
+}
+
+void
+vmmio_fire(struct vm *vm, struct vmmio *t, uint32_t bits)
+{
+	t->isr |= bits;
+	vq_irq(vm, t->irq, 1);
+}
+
+int
+vmmio_access(struct vm *vm, struct vmmio *t, uint64_t off, uint32_t len,
+    uint8_t *data, int is_write)
+{
+	uint32_t	v;
+
+	if (len > VMM_MMIO_DATA_MAX)
+		return (1);
+	(void)pthread_mutex_lock(t->mtx);
+	if (off >= R_CONFIG && t->ops->config != NULL) {
+		t->ops->config(t->dev, off - R_CONFIG, len, data, is_write);
+	} else if (is_write) {
+		if (len == sizeof(v)) {
+			memcpy(&v, data, sizeof(v));
+			if (t->ops->write != NULL)
+				t->ops->write(vm, t->dev, off, v);
+			else
+				vmmio_write(vm, t, off, v);
+		}
+	} else {
+		memset(data, 0, len);
+		if (len == sizeof(v)) {
+			v = t->ops->read != NULL ? t->ops->read(t->dev, off) :
+			    vmmio_read(t, off);
+			memcpy(data, &v, sizeof(v));
+		}
+	}
+	(void)pthread_mutex_unlock(t->mtx);
+	return (1);
+}
