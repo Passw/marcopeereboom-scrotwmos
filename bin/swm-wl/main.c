@@ -697,6 +697,15 @@ color_float(const struct swm_color *c, float rgba[static 4])
 	rgba[3] = 1.0f;
 }
 
+void
+argb_to_float(uint32_t argb, float c[static 4])
+{
+	c[0] = (float)((argb >> 16) & 0xff) / 255.0f;
+	c[1] = (float)((argb >> 8) & 0xff) / 255.0f;
+	c[2] = (float)(argb & 0xff) / 255.0f;
+	c[3] = 1.0f;
+}
+
 /*
  * border_get_color: the color slot for a window given its
  * focused/urgent/free/maximized state.  Priority: focused > urgent >

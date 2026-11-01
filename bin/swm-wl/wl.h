@@ -286,6 +286,8 @@ wl_win_surface(struct wl_win *ww)
  * as on an X screen with no alpha bits.
  */
 void	color_float(const struct swm_color *, float[static 4]);
+/* An ARGB word's color, opaque. */
+void	argb_to_float(uint32_t, float[static 4]);
 void	do_stack(void);
 bool	focus_view(struct wl_win *);
 /* The seat goes nowhere: the one path off a window to no window. */

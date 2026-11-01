@@ -152,15 +152,6 @@ static char			 f2_ask[SWM_SESSION_NAME_MAX];
 static uint64_t			 f2_ms;		/* when f2 was sampled */
 static struct wl_event_source	*f2_timer;
 
-static void
-argb_to_float(uint32_t argb, float c[4])
-{
-	c[0] = (float)((argb >> 16) & 0xff) / 255.0f;
-	c[1] = (float)((argb >> 8) & 0xff) / 255.0f;
-	c[2] = (float)(argb & 0xff) / 255.0f;
-	c[3] = 1.0f;
-}
-
 /*
  * One counter of session name's cgroup: the file's first number, or the
  * number after key on its line (cpu.stat); F2_NONE when it cannot be

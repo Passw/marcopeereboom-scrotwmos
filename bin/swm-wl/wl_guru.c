@@ -85,15 +85,6 @@ static int			 locked_waiting;
 
 static const float	black[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
 
-static void
-argb_to_float(uint32_t argb, float c[4])
-{
-	c[0] = (float)((argb >> 16) & 0xff) / 255.0f;
-	c[1] = (float)((argb >> 8) & 0xff) / 255.0f;
-	c[2] = (float)(argb & 0xff) / 255.0f;
-	c[3] = 1.0f;
-}
-
 /*
  * The one line an alert's life is said by, as the log greps it:
  * "alert #DSCCEEEE.OOOOOOOO name: what (count) verb", "." for no name.
