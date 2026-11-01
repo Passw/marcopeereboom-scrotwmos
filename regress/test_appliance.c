@@ -202,6 +202,7 @@
 
 #include "installer/appliance.h"
 #include "lib/libsession/dmcrypt.h"
+#include "tally.h"
 #include "lib/libsession/dom0_fstab.h"	/* dom0_label_dev */
 #include "lib/libsession/gpu_rom.h"
 #include "lib/libsession/mon_points.h"	/* a home's points */
@@ -243,13 +244,12 @@
 
 #include "kernels_fixture.h"
 
-static int	tests_run, tests_passed, tests_skipped;
+static const char	*tcase;		/* the case under test */
 
-#define TEST(name)	do { printf("  %-62s ", name); tests_run++; } while (0)
-#define PASS()		do { tests_passed++; printf("PASS\n"); } while (0)
-#define FAILM(m)	do { printf("FAIL: %s\n", (m)); } while (0)
-#define SKIPM(m)	do { tests_skipped++; tests_run--; \
-			    printf("SKIP: %s\n", (m)); } while (0)
+#define TEST(name)	(tcase = (name))
+#define PASS()		tally_pass("%s", tcase)
+#define FAILM(m)	tally_fail("%s: %s", tcase, (m))
+#define SKIPM(m)	tally_skip_note(1, "%s: %s", tcase, (m))
 
 /*
  * The base install's images: ab's root (its slots share it) and home,
@@ -6766,10 +6766,10 @@ main(int argc, char **argv)
 	struct pw	 pw;
 	struct files	 fl = { 0 };
 	char		 buf[8192], p[600], q[600], *conf;
-	const char	*strict;
 	size_t		 i, n;
 	int		 ok, j;
 
+	tally_unplanned();
 	if (argc == 3 && strcmp(argv[1], "--labels") == 0)
 		return (labels_of(argv[2]));
 #ifdef APPLIANCE_RELEASE_PK_IS_TEST
@@ -11075,13 +11075,6 @@ main(int argc, char **argv)
 done:
 	(void)snprintf(p, sizeof(p), "rm -rf --one-file-system '%s'", dir);
 	(void)system(p);
-	printf("\n%d tests, %d passed, %d skipped, %d failed\n",
-	    tests_run, tests_passed, tests_skipped, tests_run - tests_passed);
-	strict = getenv("FAIL_ON_SKIP");
-	if (tests_skipped > 0 && strict != NULL && strcmp(strict, "1") == 0) {
-		printf("FAIL_ON_SKIP: %d case(s) did not run\n", tests_skipped);
-		return (1);
-	}
 	(void)argv;
-	return (tests_passed == tests_run ? 0 : 1);
+	return (tally_done());
 }

@@ -81,6 +81,7 @@
 #include "lib/libsession/dmcrypt.h"
 #include "lib/libsession/session.h"
 #include "kernels_fixture.h"
+#include "tally.h"
 
 #include <sys/ioctl.h>
 #include <sys/mount.h>
@@ -111,13 +112,12 @@
 #include <string.h>
 #include <unistd.h>
 
-static int	tests_run, tests_passed, tests_skipped;
+static const char	*tcase;		/* the case under test */
 
-#define TEST(name)	do { printf("  %-60s ", name); tests_run++; } while (0)
-#define PASS()		do { tests_passed++; printf("PASS\n"); } while (0)
-#define FAILM(m)	do { printf("FAIL: %s\n", (m)); } while (0)
-#define SKIPM(m)	do { tests_skipped++; tests_run--; \
-			    printf("SKIP: %s\n", (m)); } while (0)
+#define TEST(name)	(tcase = (name))
+#define PASS()		tally_pass("%s", tcase)
+#define FAILM(m)	tally_fail("%s: %s", tcase, (m))
+#define SKIPM(m)	tally_skip_note(1, "%s: %s", tcase, (m))
 
 /* xfs refuses a filesystem under 300 MiB; the LUKS2 header takes 16 more. */
 #define IMG_BYTES	(320ULL * 1024 * 1024)
@@ -983,7 +983,6 @@ main(void)
 	char			 longpass[KEYS_WORLD_PASS_MAX + 2];
 	char			 longl[SESSION_IMAGE_LABEL_MAX + 2];
 	char			 unames[2 * PROV_WORLDS_MAX][8];
-	const char		*strict;
 	const char		*longfill[PROVISION_FILL_ARGS_MAX + 2];
 	char			 loopdev[64];
 	char			 name[64];
@@ -995,6 +994,7 @@ main(void)
 	char			 smnt[512], imnt[512], store[600];
 	char			 kdir[600], kbad[600], ksha[2][SHA256_HEX];
 
+	tally_unplanned();
 	/*
 	 * The report unbuffered: a child the test forks, or provision_out
 	 * flushing before it catches stdout, must not write it out again.
@@ -2488,12 +2488,5 @@ cleanup:
 	free(signed_hand);
 	(void)snprintf(p, sizeof(p), "rm -rf '%s'", dir);
 	(void)system(p);
-	printf("\n%d tests, %d passed, %d skipped, %d failed\n",
-	    tests_run, tests_passed, tests_skipped, tests_run - tests_passed);
-	strict = getenv("FAIL_ON_SKIP");
-	if (tests_skipped > 0 && strict != NULL && strcmp(strict, "1") == 0) {
-		printf("FAIL_ON_SKIP: %d case(s) did not run\n", tests_skipped);
-		return (1);
-	}
-	return (tests_passed == tests_run ? 0 : 1);
+	return (tally_done());
 }

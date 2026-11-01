@@ -37,6 +37,7 @@
  */
 
 #include "lib/libsession/dmcrypt.h"
+#include "tally.h"
 
 #include <sys/file.h>		/* flock */
 #include <sys/ioctl.h>
@@ -58,7 +59,7 @@
 #include <string.h>
 #include <unistd.h>
 
-static int	tests_run, tests_passed, tests_skipped;
+static const char	*tcase;		/* the case under test */
 
 /*
  * The loop another process takes between LOOP_CTL_GET_FREE and
@@ -83,11 +84,10 @@ ioctl(int fd, unsigned long req, ...)
 	return ((int)syscall(SYS_ioctl, fd, req, arg));
 }
 
-#define TEST(name)	do { printf("  %-52s ", name); tests_run++; } while (0)
-#define PASS()		do { tests_passed++; printf("PASS\n"); } while (0)
-#define FAILM(m)	do { printf("FAIL: %s\n", (m)); } while (0)
-#define SKIPM(m)	do { tests_skipped++; tests_run--; \
-			    printf("SKIP: %s\n", (m)); } while (0)
+#define TEST(name)	(tcase = (name))
+#define PASS()		tally_pass("%s", tcase)
+#define FAILM(m)	tally_fail("%s: %s", tcase, (m))
+#define SKIPM(m)	tally_skip_note(1, "%s: %s", tcase, (m))
 
 #define IMG_SECTORS	8192			/* 4 MiB scratch image */
 #define IMG_BYTES	((size_t)IMG_SECTORS * 512)
@@ -301,8 +301,8 @@ main(void)
 {
 	struct dmcrypt	dc, dc2;
 	unsigned char	back[PAT_LEN];
-	const char	*strict;
 
+	tally_unplanned();
 	memset(key_a, 0xa5, sizeof(key_a));
 	memset(key_b, 0x5a, sizeof(key_b));
 
@@ -685,14 +685,5 @@ cleanup:
 	(void)unlink(node);
 	(void)rmdir(dir);
 done:
-	printf("\n%d tests, %d passed, %d skipped, %d failed\n",
-	    tests_run, tests_passed, tests_skipped, tests_run - tests_passed);
-	if (tests_run != tests_passed)
-		return (1);
-	strict = getenv("FAIL_ON_SKIP");
-	if (tests_skipped > 0 && strict != NULL && strcmp(strict, "1") == 0) {
-		printf("FAIL_ON_SKIP: %d case(s) did not run\n", tests_skipped);
-		return (1);
-	}
-	return (0);
+	return (tally_done());
 }

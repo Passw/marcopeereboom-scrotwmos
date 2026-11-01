@@ -31,6 +31,7 @@
 
 #include "lib/libswm/swm.h"
 #include "lib/libswm/swm_internal.h"
+#include "tally.h"
 #include "lib/libsession/net_dhcp.h"	/* NET_DHCP_NTP_MAX */
 
 #include <arpa/inet.h>
@@ -44,27 +45,20 @@
 
 /* --- Minimal test framework ----------------------------------------------- */
 
-static int	tests_run = 0;
-static int	tests_passed = 0;
-static int	tests_failed = 0;
-
+/* A case: its test run, and passed when no assert in it failed. */
 #define TEST(name)							\
 	static void test_##name(void);					\
 	static void run_##name(void) {					\
-		tests_run++;						\
-		printf("  %-50s ", #name);				\
+		int	fails0 = tally_failed();			\
 		test_##name();						\
-		tests_passed++;						\
-		printf("OK\n");						\
+		if (tally_failed() == fails0)				\
+			tally_pass("%s", #name);			\
 	}								\
 	static void test_##name(void)
 
 #define ASSERT(cond) do {						\
 	if (!(cond)) {							\
-		printf("FAIL\n    %s:%d: %s\n", __FILE__, __LINE__,	\
-		    #cond);						\
-		tests_failed++;						\
-		tests_passed--;						\
+		tally_fail("%s:%d: %s", __FILE__, __LINE__, #cond);	\
 		return;							\
 	}								\
 } while (0)
@@ -72,10 +66,8 @@ static int	tests_failed = 0;
 #define ASSERT_EQ(a, b) do {						\
 	long _a = (long)(a), _b = (long)(b);				\
 	if (_a != _b) {							\
-		printf("FAIL\n    %s:%d: %s == %ld, expected %ld\n",	\
-		    __FILE__, __LINE__, #a, _a, _b);			\
-		tests_failed++;						\
-		tests_passed--;						\
+		tally_fail("%s:%d: %s == %ld, expected %ld", __FILE__,	\
+		    __LINE__, #a, _a, _b);				\
 		return;							\
 	}								\
 } while (0)
@@ -83,11 +75,8 @@ static int	tests_failed = 0;
 #define ASSERT_STR_EQ(a, b) do {					\
 	const char *_a = (a), *_b = (b);				\
 	if (_a == NULL || _b == NULL || strcmp(_a, _b) != 0) {		\
-		printf("FAIL\n    %s:%d: \"%s\" != \"%s\"\n",		\
-		    __FILE__, __LINE__,					\
-		    _a ? _a : "(null)", _b ? _b : "(null)");		\
-		tests_failed++;						\
-		tests_passed--;						\
+		tally_fail("%s:%d: \"%s\" != \"%s\"", __FILE__,	\
+		    __LINE__, _a ? _a : "(null)", _b ? _b : "(null)");	\
 		return;							\
 	}								\
 } while (0)
@@ -531,9 +520,7 @@ TEST(conf_dom0_net_values)
 
 /* A row of the table below that does not hold: said, and the test fails. */
 #define ROW_FAILS(what, i, body) do {					\
-	printf("FAIL\n    %s, row %zu: %s\n", (what), (i), (body));	\
-	tests_failed++;							\
-	tests_passed--;							\
+	tally_fail("%s, row %zu: %s", (what), (i), (body));		\
 	return;								\
 } while (0)
 
@@ -3270,6 +3257,7 @@ TEST(iconified_each_filter_and_order)
 int
 main(void)
 {
+	tally_unplanned();
 	printf("libswm unit tests\n");
 	printf("==================\n\n");
 
@@ -3513,9 +3501,5 @@ main(void)
 	printf("\nwin_iconified_each:\n");
 	run_iconified_each_filter_and_order();
 
-	printf("\n==================\n");
-	printf("Results: %d passed, %d failed, %d total\n",
-	    tests_passed, tests_failed, tests_run);
-
-	return (tests_failed > 0 ? 1 : 0);
+	return (tally_done());
 }
