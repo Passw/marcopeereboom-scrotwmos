@@ -1010,12 +1010,15 @@ else
 	# budget: one more is past it, one fewer is a broken counter, and
 	# the prefix's length is the pid's, so the line is read back.
 	_line=$(head -n 1 "$WORK/vmm-flood.out" | wc -c | tr -d ' ')
-	_kinds=$(sort -u "$WORK/vmm-flood.out" | wc -l | tr -d ' ')
+	# All but the last line: that is the line the guest had open when it
+	# was stopped, ended at the VMM's end -- the same shape, shorter.
+	_kinds=$(head -n -1 "$WORK/vmm-flood.out" | sort -u | wc -l | tr -d ' ')
 	_want=-1
 	[ "$_line" -gt 0 ] && _want=$((1048576 / _line * _line))
 	# Then the end the VMM held, at most 64 KiB of the same lines.
 	if [ "$RC" -eq 0 ] && [ "$_said" -eq 1 ] && [ "$_kinds" -eq 1 ] && \
 	    head -n 1 "$WORK/vmm-flood.out" | grep -q '^vmm [0-9][0-9]*| AA*$' && \
+	    tail -n 1 "$WORK/vmm-flood.out" | grep -q '^vmm [0-9][0-9]*| AA*$' && \
 	    [ "$_bytes" -ge "$_want" ] && \
 	    [ "$_bytes" -le $((_want + 65536)) ]; then
 		pass "a guest that floods its serial is cut at the budget in whole lines, said once"
