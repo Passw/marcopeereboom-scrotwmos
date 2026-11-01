@@ -6018,6 +6018,23 @@ apply_pointer_constraint(double dx, double dy)
 	}
 }
 
+/* The cursor moved: a grab follows it, else the pointer focus. */
+static void
+cursor_moved(uint32_t time_msec)
+{
+	switch (grab_mode) {
+	case CURSOR_MOVE:
+		process_move();
+		return;
+	case CURSOR_RESIZE:
+		process_resize();
+		return;
+	case CURSOR_NORMAL:
+		break;
+	}
+	process_cursor_motion(time_msec);
+}
+
 static void
 cursor_motion_handler(struct wl_listener *listener, void *data)
 {
@@ -6033,18 +6050,7 @@ cursor_motion_handler(struct wl_listener *listener, void *data)
 	if (active_constraint != NULL)
 		apply_pointer_constraint(event->delta_x, event->delta_y);
 
-	switch (grab_mode) {
-	case CURSOR_MOVE:
-		process_move();
-		return;
-	case CURSOR_RESIZE:
-		process_resize();
-		return;
-	case CURSOR_NORMAL:
-		break;
-	}
-
-	process_cursor_motion(event->time_msec);
+	cursor_moved(event->time_msec);
 }
 
 static void
@@ -6067,18 +6073,7 @@ cursor_motion_abs_handler(struct wl_listener *listener, void *data)
 		apply_pointer_constraint(cursor->x - old_cx,
 		    cursor->y - old_cy);
 
-	switch (grab_mode) {
-	case CURSOR_MOVE:
-		process_move();
-		return;
-	case CURSOR_RESIZE:
-		process_resize();
-		return;
-	case CURSOR_NORMAL:
-		break;
-	}
-
-	process_cursor_motion(event->time_msec);
+	cursor_moved(event->time_msec);
 }
 
 /*
