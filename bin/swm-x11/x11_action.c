@@ -877,78 +877,82 @@ uniconify_win(struct swm_win *win)
 	}
 }
 
+/* What a pointer grab holds for its move. */
+struct move_grab {
+	struct swm_geometry	g_orig, b;
+	int			dx, dy;
+	bool			snapped, inplace;
+};
+
+/* And for its resize. */
+struct resize_grab {
+	struct swm_geometry	g;
+	uint32_t		x_root, y_root, dir;
+	bool			center;
+};
+
 /*
- * move_win_pointer — interactive (mouse) window move.
- *
- * Grabs the pointer and keyboard cancel key, then runs its own XCB
- * event loop until the button/key that started the move is released
- * (or cancel_key / _NET_WM_MOVERESIZE CANCEL is seen).  Extracted from
- * spectrwm.c move_win_pointer() (~line 11412).
+ * Take the pointer for an interactive move or resize, under cursor: a
+ * keybind's keyboard freeze is released, and the cancel key grabbed as
+ * another way out, as the spec recommends.  false when the server
+ * refuses the grab.
  */
-static void
-move_win_pointer(struct swm_win *win, struct swm_binding *bp, uint32_t x_root,
-    uint32_t y_root)
+static bool
+grab_take(struct swm_win *win, struct swm_binding *bp, xcb_cursor_t cursor)
 {
-	struct swm_geometry		g_orig, b;
+	xcb_grab_pointer_cookie_t	pc;
+	xcb_grab_pointer_reply_t	*pr;
+
+	pc = xcb_grab_pointer(conn, 0, X11_WIN(win)->id, MOUSEMASK,
+	    XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_ASYNC, XCB_WINDOW_NONE, cursor,
+	    XCB_CURRENT_TIME);
+	pr = xcb_grab_pointer_reply(conn, pc, NULL);
+	if (pr == NULL || pr->status != XCB_GRAB_STATUS_SUCCESS) {
+		free(pr);
+		return (false);
+	}
+	free(pr);
+	if (bp->type == KEYBIND)
+		xcb_allow_events(conn, XCB_ALLOW_ASYNC_KEYBOARD,
+		    XCB_CURRENT_TIME);
+	xcb_grab_key(conn, 0, X11_WIN(win)->id, XCB_MOD_MASK_ANY,
+	    cancel_keycode, XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_SYNC);
+	return (true);
+}
+
+/*
+ * The grab's event loop: each motion to motion(win, mne, sync, arg),
+ * sync true at most once a frame (the screen's rate), until the
+ * binding's button or key is released, the cancel key is pressed or a
+ * client cancels its _NET_WM_MOVERESIZE; a press meanwhile is thawed
+ * and ignored, any other event runs as usual.  The grab is let go at
+ * the end.  true when win is still ours to finish, false when it was
+ * freed or lost focus under the grab; *synced whether a frame went out.
+ */
+static bool
+grab_loop(struct swm_win *win, struct swm_binding *bp,
+    void (*motion)(struct swm_win *, xcb_motion_notify_event_t *, bool,
+    void *), void *arg, bool *synced)
+{
 	xcb_generic_event_t		*evt;
 	xcb_motion_notify_event_t	*mne;
 	xcb_button_press_event_t	*bpe;
 	xcb_key_press_event_t		*kpe;
 	xcb_client_message_event_t	*cme;
 	xcb_timestamp_t			timestamp = 0, mintime;
-	int				dx, dy;
-	bool				focused, moving, snapped, inplace;
-
-	{
-		xcb_grab_pointer_cookie_t	pc;
-		xcb_grab_pointer_reply_t	*pr;
-
-		pc = xcb_grab_pointer(conn, 0, X11_WIN(win)->id, MOUSEMASK,
-		    XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_ASYNC,
-		    XCB_WINDOW_NONE, cursors[XC_FLEUR].cid, XCB_CURRENT_TIME);
-		pr = xcb_grab_pointer_reply(conn, pc, NULL);
-		if (pr == NULL || pr->status != XCB_GRAB_STATUS_SUCCESS) {
-			free(pr);
-			return;
-		}
-		free(pr);
-	}
-
-	/* Release keyboard freeze if called via keybind. */
-	if (bp->type == KEYBIND)
-		xcb_allow_events(conn, XCB_ALLOW_ASYNC_KEYBOARD,
-		     XCB_CURRENT_TIME);
-
-	/* Offer another means of termination, as recommended by the spec. */
-	xcb_grab_key(conn, 0, X11_WIN(win)->id, XCB_MOD_MASK_ANY,
-	    cancel_keycode, XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_SYNC);
-
-	g_orig = win->g;
-	b = get_boundary(win);
-	inplace = (!win_floating(win) || MAXIMIZED(win));
-	snapped = (snap_range && inplace);
-	if (!snapped) {
-		unsnap_win(win, inplace);
-		regionize(win, x_root, y_root);
-		contain_window(win, b, boundary_width,
-		    SWM_CW_ALLSIDES | SWM_CW_SOFTBOUNDARY);
-		update_window(win);
-	}
-	xcb_flush(conn);
+	xcb_window_t			id = X11_WIN(win)->id;
+	bool				focused, held = true, ours = true;
 
 	focused = win_focused(win);
-	dx = x_root - X(win);
-	dy = y_root - Y(win);
 	mintime = 1000 / X11_SCREEN(win->s)->rate;
-	moving = true;
-	while (moving && (evt = get_next_event(true))) {
+	while (held && (evt = get_next_event(true))) {
 		switch (XCB_EVENT_RESPONSE_TYPE(evt)) {
 		case XCB_BUTTON_RELEASE:
 			bpe = (xcb_button_press_event_t *)evt;
 			event_time = bpe->time;
 			if (bp->type == BTNBIND && (bp->value == bpe->detail ||
 			    bp->value == XCB_BUTTON_INDEX_ANY))
-				moving = false;
+				held = false;
 			xcb_allow_events(conn, XCB_ALLOW_ASYNC_POINTER,
 			    bpe->time);
 			xcb_flush(conn);
@@ -957,7 +961,7 @@ move_win_pointer(struct swm_win *win, struct swm_binding *bp, uint32_t x_root,
 			kpe = (xcb_key_press_event_t *)evt;
 			event_time = kpe->time;
 			if (keybindreleased(bp, kpe))
-				moving = false;
+				held = false;
 			xcb_allow_events(conn, XCB_ALLOW_ASYNC_KEYBOARD,
 			    kpe->time);
 			xcb_flush(conn);
@@ -968,30 +972,12 @@ move_win_pointer(struct swm_win *win, struct swm_binding *bp, uint32_t x_root,
 			DNPRINTF(SWM_D_EVENT, "MOTION_NOTIFY: root: %#x time: "
 			    "%#x, root_x: %d, root_y: %d\n", mne->root,
 			    mne->time, mne->root_x, mne->root_y);
-			X(win) = mne->root_x - dx;
-			Y(win) = mne->root_y - dy;
-
 			/* Don't sync faster than the current rate limit. */
 			if ((mne->time - timestamp) > mintime) {
 				timestamp = mne->time;
-
-				if (snapped &&
-				    !contain_window(win, g_orig, snap_range,
-				    SWM_CW_ALLSIDES | SWM_CW_SOFTBOUNDARY)) {
-					unsnap_win(win, inplace);
-					snapped = false;
-				} else {
-					regionize(win, mne->root_x,
-							mne->root_y);
-					b = get_boundary(win);
-					contain_window(win, b, boundary_width,
-					    SWM_CW_ALLSIDES |
-					    SWM_CW_SOFTBOUNDARY);
-				}
-
-				update_window(win);
-				xcb_flush(conn);
-			}
+				motion(win, mne, true, arg);
+			} else
+				motion(win, mne, false, arg);
 			break;
 		case XCB_BUTTON_PRESS:
 			bpe = (xcb_button_press_event_t *)evt;
@@ -1004,12 +990,10 @@ move_win_pointer(struct swm_win *win, struct swm_binding *bp, uint32_t x_root,
 		case XCB_KEY_PRESS:
 			kpe = (xcb_key_press_event_t *)evt;
 			event_time = kpe->time;
-			/* Handle cancel_key. */
-			if ((xcb_key_press_lookup_keysym(syms, kpe, 0)) ==
+			if (xcb_key_press_lookup_keysym(syms, kpe, 0) ==
 			    cancel_key)
-				moving = false;
-
-			/* Ignore. */
+				held = false;
+			/* Thaw and ignore. */
 			xcb_allow_events(conn, XCB_ALLOW_ASYNC_KEYBOARD,
 			    kpe->time);
 			xcb_flush(conn);
@@ -1020,45 +1004,101 @@ move_win_pointer(struct swm_win *win, struct swm_binding *bp, uint32_t x_root,
 				DNPRINTF(SWM_D_EVENT, "_NET_WM_MOVERESIZE\n");
 				if (cme->data.data32[2] ==
 				    EWMH_WM_MOVERESIZE_CANCEL)
-					moving = false;
+					held = false;
 			} else
 				clientmessage(cme);
 			break;
 		default:
 			/* Window can be freed or lose focus here. */
 			event_handle(evt);
-
 			if (validate_win(win)) {
 				DNPRINTF(SWM_D_EVENT, "invalid win\n");
-				free(evt);
-				goto out;
-			}
-			if (focused && !win_focused(win)) {
+				held = ours = false;
+			} else if (focused && !win_focused(win)) {
 				DNPRINTF(SWM_D_EVENT, "win lost focus\n");
-				free(evt);
-				goto out;
+				held = ours = false;
 			}
 			break;
 		}
 		free(evt);
 	}
-	if (snapped) {
-		contain_window(win, g_orig, snap_range, SWM_CW_ALLSIDES |
+	*synced = timestamp != 0;
+	/* By the id held: a freed win is not read. */
+	xcb_ungrab_key(conn, cancel_keycode, id, XCB_MOD_MASK_ANY);
+	xcb_ungrab_pointer(conn, XCB_CURRENT_TIME);
+	xcb_flush(conn);
+	DNPRINTF(SWM_D_EVENT, "done\n");
+	return (ours);
+}
+
+/* A move's motion: the window under the pointer, contained each frame. */
+static void
+move_motion(struct swm_win *win, xcb_motion_notify_event_t *mne, bool sync,
+    void *arg)
+{
+	struct move_grab	*m = arg;
+
+	X(win) = mne->root_x - m->dx;
+	Y(win) = mne->root_y - m->dy;
+	if (!sync)
+		return;
+	if (m->snapped && !contain_window(win, m->g_orig, snap_range,
+	    SWM_CW_ALLSIDES | SWM_CW_SOFTBOUNDARY)) {
+		unsnap_win(win, m->inplace);
+		m->snapped = false;
+	} else {
+		regionize(win, mne->root_x, mne->root_y);
+		m->b = get_boundary(win);
+		contain_window(win, m->b, boundary_width,
+		    SWM_CW_ALLSIDES | SWM_CW_SOFTBOUNDARY);
+	}
+	update_window(win);
+	xcb_flush(conn);
+}
+
+/*
+ * move_win_pointer — interactive (mouse) window move: the pointer
+ * grabbed, the window follows it until the button/key that started the
+ * move is released (or cancel_key / _NET_WM_MOVERESIZE CANCEL is seen).
+ */
+static void
+move_win_pointer(struct swm_win *win, struct swm_binding *bp, uint32_t x_root,
+    uint32_t y_root)
+{
+	struct move_grab	m;
+	bool			synced;
+
+	if (!grab_take(win, bp, cursors[XC_FLEUR].cid))
+		return;
+
+	m.g_orig = win->g;
+	m.b = get_boundary(win);
+	m.inplace = (!win_floating(win) || MAXIMIZED(win));
+	m.snapped = (snap_range && m.inplace);
+	if (!m.snapped) {
+		unsnap_win(win, m.inplace);
+		regionize(win, x_root, y_root);
+		contain_window(win, m.b, boundary_width,
+		    SWM_CW_ALLSIDES | SWM_CW_SOFTBOUNDARY);
+		update_window(win);
+	}
+	xcb_flush(conn);
+
+	m.dx = x_root - X(win);
+	m.dy = y_root - Y(win);
+	if (!grab_loop(win, bp, move_motion, &m, &synced))
+		return;
+	if (m.snapped) {
+		contain_window(win, m.g_orig, snap_range, SWM_CW_ALLSIDES |
 		    SWM_CW_SOFTBOUNDARY);
 		update_window(win);
-	} else if (timestamp) {
-		b = get_boundary(win);
-		contain_window(win, b, boundary_width,
+	} else if (synced) {
+		m.b = get_boundary(win);
+		contain_window(win, m.b, boundary_width,
 		    SWM_CW_ALLSIDES | SWM_CW_SOFTBOUNDARY);
 		update_window(win);
 	}
 	store_float_geom(win);
-out:
-	xcb_ungrab_key(conn, cancel_keycode, X11_WIN(win)->id,
-	    XCB_MOD_MASK_ANY);
-	xcb_ungrab_pointer(conn, XCB_CURRENT_TIME);
-	xcb_flush(conn);
-	DNPRINTF(SWM_D_EVENT, "done\n");
 }
 
 void
@@ -1131,28 +1171,75 @@ out:
 }
 
 /*
- * resize_win_pointer — interactive (mouse) window resize.
- *
- * Grabs the pointer (with an edge/corner-appropriate cursor) and runs
- * its own XCB event loop, resizing from the edge(s) selected by `dir`
- * until release/cancel.  Extracted from spectrwm.c resize_win_pointer()
- * (~line 11022).
+ * A resize's motion: the edges dir names (both ways from the middle
+ * when centered) follow the pointer's offset from where it started,
+ * never under a pixel; contained and shown each frame.
+ */
+static void
+resize_motion(struct swm_win *win, xcb_motion_notify_event_t *mne, bool sync,
+    void *arg)
+{
+	struct resize_grab	*r = arg;
+	int			dx, dy;
+
+	dx = mne->root_x - r->x_root;
+	dy = mne->root_y - r->y_root;
+	if (r->dir & SWM_SIZE_VERT) {
+		if (r->dir & SWM_SIZE_VFLIP)
+			dy = -dy;
+		if (r->center) {
+			if (r->g.h / 2 + dy < 1)
+				dy = 1 - r->g.h / 2;
+			Y(win) = r->g.y - dy;
+			HEIGHT(win) = r->g.h + 2 * dy;
+		} else {
+			if (r->g.h + dy < 1)
+				dy = 1 - r->g.h;
+			if (r->dir & SWM_SIZE_VFLIP)
+				Y(win) = r->g.y - dy;
+			HEIGHT(win) = r->g.h + dy;
+		}
+	}
+	if (r->dir & SWM_SIZE_HORZ) {
+		if (r->dir & SWM_SIZE_HFLIP)
+			dx = -dx;
+		if (r->center) {
+			if (r->g.w / 2 + dx < 1)
+				dx = 1 - r->g.w / 2;
+			X(win) = r->g.x - dx;
+			WIDTH(win) = r->g.w + 2 * dx;
+		} else {
+			if (r->g.w + dx < 1)
+				dx = 1 - r->g.w;
+			if (r->dir & SWM_SIZE_HFLIP)
+				X(win) = r->g.x - dx;
+			WIDTH(win) = r->g.w + dx;
+		}
+	}
+	update_gravity(win);
+	if (!sync)
+		return;
+	store_float_geom(win);
+	regionize(win, mne->root_x, mne->root_y);
+	contain_window(win, get_boundary(win), boundary_width,
+	    SWM_CW_ALLSIDES | SWM_CW_RESIZABLE | SWM_CW_HARDBOUNDARY |
+	    SWM_CW_SOFTBOUNDARY);
+	update_window(win);
+	xcb_flush(conn);
+}
+
+/*
+ * resize_win_pointer — interactive (mouse) window resize: the pointer
+ * grabbed with an edge/corner cursor, the edge(s) `dir` names follow
+ * it until release/cancel.
  */
 static void
 resize_win_pointer(struct swm_win *win, struct swm_binding *bp,
     uint32_t x_root, uint32_t y_root, uint32_t dir, bool center)
 {
-	struct swm_geometry		g, b;
-	xcb_cursor_t			cursor;
-	xcb_generic_event_t		*evt;
-	xcb_motion_notify_event_t	*mne;
-	xcb_button_press_event_t	*bpe;
-	xcb_key_press_event_t		*kpe;
-	xcb_client_message_event_t	*cme;
-	xcb_timestamp_t			timestamp = 0, mintime;
-	int				dx, dy;
-	bool				focused, resizing;
-	bool				inplace = false;
+	struct resize_grab	r;
+	xcb_cursor_t		cursor;
+	bool			inplace = false, synced;
 
 	if (MAXIMIZED(win) || ws_floating(win->ws))
 		inplace = true;
@@ -1192,174 +1279,26 @@ resize_win_pointer(struct swm_win *win, struct swm_binding *bp,
 			break;
 		}
 
-	{
-		xcb_grab_pointer_cookie_t	pc;
-		xcb_grab_pointer_reply_t	*pr;
-
-		pc = xcb_grab_pointer(conn, 0, X11_WIN(win)->id, MOUSEMASK,
-		    XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_ASYNC, XCB_WINDOW_NONE,
-		    cursor, XCB_CURRENT_TIME);
-		pr = xcb_grab_pointer_reply(conn, pc, NULL);
-		if (pr == NULL || pr->status != XCB_GRAB_STATUS_SUCCESS) {
-			free(pr);
-			return;
-		}
-		free(pr);
-	}
-
-	/* Release keyboard freeze if called via keybind. */
-	if (bp->type == KEYBIND)
-		xcb_allow_events(conn, XCB_ALLOW_ASYNC_KEYBOARD,
-		    XCB_CURRENT_TIME);
-
-	/* Offer another means of termination, as recommended by the spec. */
-	xcb_grab_key(conn, 0, X11_WIN(win)->id, XCB_MOD_MASK_ANY,
-	    cancel_keycode, XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_SYNC);
+	if (!grab_take(win, bp, cursor))
+		return;
 
 	unsnap_win(win, inplace);
 	xcb_flush(conn);
 
-	focused = win_focused(win);
-	mintime = 1000 / X11_SCREEN(win->s)->rate;
-	g = win->g;
-	resizing = true;
-	while (resizing && (evt = get_next_event(true))) {
-		switch (XCB_EVENT_RESPONSE_TYPE(evt)) {
-		case XCB_BUTTON_RELEASE:
-			bpe = (xcb_button_press_event_t *)evt;
-			event_time = bpe->time;
-			if (bp->type == BTNBIND && (bp->value == bpe->detail ||
-			    bp->value == XCB_BUTTON_INDEX_ANY))
-				resizing = false;
-			break;
-		case XCB_KEY_RELEASE:
-			kpe = (xcb_key_press_event_t *)evt;
-			event_time = kpe->time;
-			if (keybindreleased(bp, kpe))
-				resizing = false;
-			break;
-		case XCB_MOTION_NOTIFY:
-			mne = (xcb_motion_notify_event_t *)evt;
-			event_time = mne->time;
-			DNPRINTF(SWM_D_EVENT, "MOTION_NOTIFY: root: %#x\n",
-			    mne->root);
-
-			/* cursor offset/delta from start of the operation */
-			dx = mne->root_x - x_root;
-			dy = mne->root_y - y_root;
-
-			if (dir & SWM_SIZE_VERT) {
-				if (dir & SWM_SIZE_VFLIP)
-					dy = -dy;
-				if (center) {
-					if (g.h / 2 + dy < 1)
-						dy = 1 - g.h / 2;
-					Y(win) = g.y - dy;
-					HEIGHT(win) = g.h + 2 * dy;
-				} else {
-					if (g.h + dy < 1)
-						dy = 1 - g.h;
-					if (dir & SWM_SIZE_VFLIP)
-						Y(win) = g.y - dy;
-					HEIGHT(win) = g.h + dy;
-				}
-			}
-			if (dir & SWM_SIZE_HORZ) {
-				if (dir & SWM_SIZE_HFLIP)
-					dx = -dx;
-				if (center) {
-					if (g.w / 2 + dx < 1)
-						dx = 1 - g.w / 2;
-					X(win) = g.x - dx;
-					WIDTH(win) = g.w + 2 * dx;
-				} else {
-					if (g.w + dx < 1)
-						dx = 1 - g.w;
-					if (dir & SWM_SIZE_HFLIP)
-						X(win) = g.x - dx;
-					WIDTH(win) = g.w + dx;
-				}
-			}
-			update_gravity(win);
-
-			/* Don't sync faster than the current rate limit. */
-			if ((mne->time - timestamp) > mintime) {
-				store_float_geom(win);
-				timestamp = mne->time;
-				regionize(win, mne->root_x, mne->root_y);
-
-				b = get_boundary(win);
-				contain_window(win, b, boundary_width,
-				    SWM_CW_ALLSIDES | SWM_CW_RESIZABLE |
-				    SWM_CW_HARDBOUNDARY | SWM_CW_SOFTBOUNDARY);
-				update_window(win);
-				xcb_flush(conn);
-			}
-			break;
-		case XCB_BUTTON_PRESS:
-			bpe = (xcb_button_press_event_t *)evt;
-			event_time = bpe->time;
-			/* Ignore. */
-			DNPRINTF(SWM_D_EVENT, "BUTTON_PRESS ignored\n");
-			xcb_allow_events(conn, XCB_ALLOW_ASYNC_POINTER,
-			    bpe->time);
-			xcb_flush(conn);
-			break;
-		case XCB_KEY_PRESS:
-			kpe = (xcb_key_press_event_t *)evt;
-			event_time = kpe->time;
-			/* Handle cancel_key. */
-			if ((xcb_key_press_lookup_keysym(syms, kpe, 0)) ==
-			    cancel_key)
-				resizing = false;
-
-			/* Ignore. */
-			DNPRINTF(SWM_D_EVENT, "KEY_PRESS ignored\n");
-			xcb_allow_events(conn, XCB_ALLOW_ASYNC_KEYBOARD,
-			    kpe->time);
-			xcb_flush(conn);
-			break;
-		case XCB_CLIENT_MESSAGE:
-			cme = (xcb_client_message_event_t *)evt;
-			if (cme->type == ewmh[_NET_WM_MOVERESIZE].atom) {
-				DNPRINTF(SWM_D_EVENT, "_NET_WM_MOVERESIZE\n");
-				if (cme->data.data32[2] ==
-				    EWMH_WM_MOVERESIZE_CANCEL)
-					resizing = false;
-			} else
-				clientmessage(cme);
-			break;
-		default:
-			/* Window can be freed or lose focus here. */
-			event_handle(evt);
-
-			if (validate_win(win)) {
-				DNPRINTF(SWM_D_EVENT, "invalid win\n");
-				free(evt);
-				goto out;
-			}
-			if (focused && !win_focused(win)) {
-				DNPRINTF(SWM_D_EVENT, "win lost focus\n");
-				free(evt);
-				goto out;
-			}
-			break;
-		}
-		free(evt);
-	}
-	if (timestamp) {
-		contain_window(win, b, boundary_width, SWM_CW_ALLSIDES |
-		    SWM_CW_RESIZABLE | SWM_CW_HARDBOUNDARY |
+	r.g = win->g;
+	r.x_root = x_root;
+	r.y_root = y_root;
+	r.dir = dir;
+	r.center = center;
+	if (!grab_loop(win, bp, resize_motion, &r, &synced))
+		return;
+	if (synced) {
+		contain_window(win, get_boundary(win), boundary_width,
+		    SWM_CW_ALLSIDES | SWM_CW_RESIZABLE | SWM_CW_HARDBOUNDARY |
 		    SWM_CW_SOFTBOUNDARY);
 		update_window(win);
 	}
 	store_float_geom(win);
-out:
-	xcb_ungrab_key(conn, cancel_keycode, X11_WIN(win)->id,
-	    XCB_MOD_MASK_ANY);
-	xcb_ungrab_pointer(conn, XCB_CURRENT_TIME);
-	xcb_flush(conn);
-	DNPRINTF(SWM_D_EVENT, "done\n");
 }
 
 /*
