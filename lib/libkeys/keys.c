@@ -194,6 +194,10 @@ keys_slot_kek(const char *user, const char *pass, const uint8_t *salt,
  * it, and the monitor hashes the master all its life, so the copy would
  * stay.  Called right after, from the same frame, its array lies on
  * crypto_hash's freed frames (bin/swmstub/rt.c stack_wipe, for bcrypt).
+ * What links this must bind at load (-Wl,-z,now): a lazy binding's
+ * first call of explicit_bzero runs the resolver below this frame, and
+ * it saves the vector registers there, the master in them from memcpy,
+ * where no wipe reaches.
  */
 #define HASH_WIPE_SPAN	4096
 

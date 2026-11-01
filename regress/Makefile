@@ -24,7 +24,7 @@ CFLAGS += -Wno-unused-parameter
 CFLAGS += -ffunction-sections -fdata-sections
 CFLAGS += -g -fno-omit-frame-pointer
 CFLAGS += -I..
-LDFLAGS += -Wl,--gc-sections
+LDFLAGS += -Wl,--gc-sections -Wl,-z,now
 
 # The invoking desktop's spectrwm variables must not reach a test: with
 # SWM_STARTED set swm-x11 reads its start as a re-exec and skips every
@@ -2843,8 +2843,9 @@ check-install: $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/swm-wl/swm-wl
 # encrypted-boot test (LUKS passphrase at GRUB/dracut) and the swmstub
 # test (username/password at the stub).  C, so the regress tree needs no
 # interpreter.
-$(B)/qemu_console: qemu_console.c | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ qemu_console.c
+$(B)/qemu_console: qemu_console.c ../lib/libsession/session_rw.c | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ qemu_console.c \
+	    ../lib/libsession/session_rw.c
 
 # Boots the installed image under qemu/OVMF and reads the serial console.
 # Test box only (root, kvm, edk2, a repo); skips cleanly otherwise.
