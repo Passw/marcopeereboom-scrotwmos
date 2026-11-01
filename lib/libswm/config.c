@@ -47,7 +47,11 @@
 #include <limits.h>	/* INT_MIN, INT_MAX */
 #include <pwd.h>	/* getpwnam, getpwuid */
 #include <sys/stat.h>	/* stat */
-#include <unistd.h>	/* getuid */
+#include <unistd.h>	/* getuid, setsid, execvp */
+#include <err.h>
+#include <fcntl.h>	/* open */
+#include <paths.h>	/* _PATH_DEVNULL */
+#include <signal.h>	/* SIGPIPE */
 
 /*
  * conf_atoi: safe integer parsing for config values.
@@ -278,6 +282,40 @@ spawn_remove(struct spawn_prog *sp)
 	free(sp);
 
 	DNPRINTF(SWM_D_SPAWN, "leave\n");
+}
+
+/*
+ * The spawned child's end, after its environment: a session of its own,
+ * stdin and stdout on /dev/null when SWM_SPAWN_CLOSE_FD says (no app
+ * talks to the baraction script; stderr stays, for errors), SIGPIPE back
+ * to default, argv run.  Never returns.
+ */
+void
+spawn_exec(char **argv, unsigned int flags)
+{
+	int	fd;
+
+	if (setsid() == -1) {
+		warn("spawn: setsid");
+		_exit(1);
+	}
+	if (flags & SWM_SPAWN_CLOSE_FD) {
+		if ((fd = open(_PATH_DEVNULL, O_RDWR, 0)) == -1) {
+			warn("spawn: open");
+			_exit(1);
+		}
+		dup2(fd, STDIN_FILENO);
+		dup2(fd, STDOUT_FILENO);
+		if (fd > 2)
+			close(fd);
+	}
+	if (signal(SIGPIPE, SIG_DFL) == SIG_ERR) {
+		warn("could not reset SIGPIPE");
+		_exit(1);
+	}
+	execvp(argv[0], argv);
+	warn("spawn: execvp %s", argv[0]);
+	_exit(1);
 }
 
 void

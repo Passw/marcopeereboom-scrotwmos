@@ -2829,7 +2829,6 @@ done:
 void
 spawn(int ws_idx, union swm_arg *a, unsigned int flags)
 {
-	int	fd;
 	char	*ret = NULL;
 
 	if (a == NULL || a->argv[0] == NULL)
@@ -2886,37 +2885,8 @@ spawn(int ws_idx, union swm_arg *a, unsigned int flags)
 			setenv("_SWM_XTERM_FONTADJ", "", 1);
 	}
 
-	if (setsid() == -1) {
-		warn("spawn: setsid");
-		_exit(1);
-	}
-
-	if (flags & SWM_SPAWN_CLOSE_FD) {
-		/*
-		 * Close stdin and stdout to prevent interaction
-		 * between apps and the baraction script.
-		 * Leave stderr open to record errors.
-		 */
-		if ((fd = open(_PATH_DEVNULL, O_RDWR, 0)) == -1) {
-			warn("spawn: open");
-			_exit(1);
-		}
-		dup2(fd, STDIN_FILENO);
-		dup2(fd, STDOUT_FILENO);
-		if (fd > 2)
-			close(fd);
-	}
-
 	closefrom(STDERR_FILENO + 1);
-
-	if (signal(SIGPIPE, SIG_DFL) == SIG_ERR) {
-		warn("could not reset SIGPIPE");
-		_exit(1);
-	}
-
-	execvp(a->argv[0], a->argv);
-	warn("spawn: execvp %s", a->argv[0]);
-	_exit(1);
+	spawn_exec(a->argv, flags);
 }
 
 void

@@ -778,6 +778,7 @@ char		*expand_tilde(const char *);
 char		*unescape_value(const char *);
 void		 spawn_insert(const char *, const char *, unsigned int);
 void		 spawn_remove(struct spawn_prog *);
+void		 spawn_exec(char **, unsigned int) __attribute__((noreturn));
 void		 clear_spawns(void);
 struct spawn_prog *spawn_find(const char *);
 int		 spawn_expand(struct swm_region *, struct spawn_prog *,

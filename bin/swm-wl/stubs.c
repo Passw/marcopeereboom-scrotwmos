@@ -26,7 +26,6 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <paths.h>
 #include <xkbcommon/xkbcommon.h>
 
 /*
@@ -99,7 +98,6 @@ spawn_pid_killall(void)
 static void
 spawn(int ws_idx, char **argv, unsigned int flags, const char *token)
 {
-	int	fd;
 	char	*ret = NULL;
 
 	if (argv == NULL || argv[0] == NULL)
@@ -127,34 +125,7 @@ spawn(int ws_idx, char **argv, unsigned int flags, const char *token)
 	if (token != NULL && token[0] != '\0')
 		setenv("XDG_ACTIVATION_TOKEN", token, 1);
 
-	if (setsid() == -1) {
-		warn("spawn: setsid");
-		_exit(1);
-	}
-
-	if (flags & SWM_SPAWN_CLOSE_FD) {
-		/*
-		 * close stdin and stdout to prevent interaction between apps
-		 * and the baraction script
-		 * leave stderr open to record errors
-		 */
-		if ((fd = open(_PATH_DEVNULL, O_RDWR, 0)) == -1) {
-			warn("spawn: open");
-			_exit(1);
-		}
-		dup2(fd, STDIN_FILENO);
-		dup2(fd, STDOUT_FILENO);
-		if (fd > 2)
-			close(fd);
-	}
-
-	if (signal(SIGPIPE, SIG_DFL) == SIG_ERR)
-		err(1, "could not reset SIGPIPE");
-
-	execvp(argv[0], argv);
-
-	warn("spawn: execvp");
-	_exit(1);
+	spawn_exec(argv, flags);
 }
 
 /*
