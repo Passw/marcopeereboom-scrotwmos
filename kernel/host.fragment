@@ -166,6 +166,9 @@ CONFIG_KVM=y
 # consumer, not ahead of it.)
 CONFIG_MEMCG=y
 CONFIG_CGROUP_PIDS=y
+# cpu.max: session_cpu_max, and each gfx VM slot and its VMM.  Without it the
+# file is not there and the launch fails.
+CONFIG_CFS_BANDWIDTH=y
 CONFIG_VHOST_NET=y
 CONFIG_TUN=y
 CONFIG_NETFILTER=y

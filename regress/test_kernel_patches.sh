@@ -38,7 +38,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export LC_ALL=C
 . "$ROOT/regress/tally.sh"
 BUILDDIR=${1:-$ROOT/build}
-PLAN=39
+PLAN=41
 
 # The patches, by name: what each keeps dom0's frame from.
 PURGE=0001-i915-no-purge-of-a-shared-object.patch
@@ -128,6 +128,14 @@ for _p in "$ROOT"/kernel/patches/*.patch; do
 done
 [ $_n = 0 ] && pass "every kernel patch checks a line it adds" ||
     fail "$_n kernel patches do not check a line they add"
+
+# dom0 writes cpu.max for a gfx VM slot and for session_cpu_max: a dom0
+# kernel with no CFS_BANDWIDTH has no such file, and the launch fails.
+if grep -qx 'CONFIG_CFS_BANDWIDTH=y' "$ROOT/kernel/host.fragment"; then
+	pass "dom0's kernel has cpu.max"
+else
+	fail "kernel/host.fragment has no CFS_BANDWIDTH: no cpu.max in dom0"
+fi
 
 # NVIDIA's driver's pin: its version and the sha256 of its source.
 if grep -qxE '[0-9]+.[0-9]+.[0-9]+ [0-9a-f]{64}' \
