@@ -68,8 +68,9 @@
 #define BUS_MAX_SURFACES_PER_SESSION	256
 #define BUS_MAX_SESSIONS		32
 #define BUS_DESTROY_TIMEOUT_MS		19000	/* own end, then TERM → KILL */
-#define BUS_HURRY_TIMEOUT_MS		1000	/* the end: its own end is past */
+#define BUS_HURRY_TIMEOUT_MS		1000	/* its own end past, or never told */
 #define BUS_HANDSHAKE_TIMEOUT_S		30	/* covers a guest kernel boot */
+#define BUS_SPAWN_OWED			8	/* spawns held for a start */
 /*
  * How many messages one session may have served in a single wakeup
  * before the loop hands the thread back.  Large enough that a frame
@@ -204,6 +205,19 @@ struct bus_session {
 	struct wl_event_source	*fchan_timer;	/* FCHAN_EXPORT_MS */
 	bool			 gfx_ended;	/* hung up: the shown kept */
 
+	/*
+	 * The start (session_bus_launch): up once its HELLO_ACK has come,
+	 * which a guest sends when it has booted.  Until then nothing is
+	 * sent and a spawn aimed at it waits here; a VM's pixel window
+	 * comes first (fb_owed), ahead of any bus message.
+	 */
+	bool			 ready;
+	bool			 fb_owed;
+	struct wl_event_source	*hello_timer;	/* BUS_HANDSHAKE_TIMEOUT_S */
+	char			 spawn_owed[BUS_SPAWN_OWED][BUS_SPAWN_CMD_MAX];
+	int			 spawn_owed_ws[BUS_SPAWN_OWED];
+	unsigned		 nspawn_owed;
+
 	/* The outbound queue (bus_session_out). */
 	uint32_t		 bus_mask;	/* bus_source's events */
 	bool			 keymap_owed;
@@ -223,6 +237,7 @@ static int			 destroy_ms = BUS_DESTROY_TIMEOUT_MS;
 static void	bus_session_send_buf_formats(struct bus_session *);
 static void	bus_session_releases(struct bus_session *);
 static void	bus_session_gives(struct bus_session *);
+static int	bus_session_hello(struct bus_session *, uint32_t);
 
 /* --- what dom0 sends a session -------------------------------------------- */
 
@@ -261,6 +276,13 @@ bus_session_out(struct bus_session *bs, const struct bus_msg *msg, int fd)
 {
 	int	rv;
 
+	/*
+	 * Nothing is owed to a session that has not said hello: it gets
+	 * the screen, the buffers and the keymap at its handshake
+	 * (bus_session_ready), and a spawn waits there.
+	 */
+	if (!bs->ready)
+		return (0);
 	rv = bus_conn_queue(&bs->conn, msg, fd);
 	if (rv == 1 && !bs->said_dropped) {
 		bs->said_dropped = true;
@@ -456,11 +478,11 @@ bus_session_take_fb(struct bus_session *bs)
 {
 	struct bus_conn	pro;
 	struct bus_msg	msg;
-	int		fd;
+	int		fd, rv;
 
 	bus_conn_init(&pro, bs->bus_fd, BUS_ROLE_COMPOSITOR);
-	if (bus_conn_recv_fd(&pro, &msg, &fd) != 0)
-		return (-1);
+	if ((rv = bus_conn_recv_fd(&pro, &msg, &fd)) != 0)
+		return (rv);
 	if (msg.hdr.type != BUS_MSG_SHM_CREATE) {
 		if (fd >= 0)
 			(void)close(fd);
@@ -2233,6 +2255,10 @@ bus_session_gone(struct bus_session *bs, const char *why)
 		wl_event_source_remove(bs->bus_source);
 		bs->bus_source = NULL;
 	}
+	if (bs->hello_timer != NULL) {
+		wl_event_source_remove(bs->hello_timer);
+		bs->hello_timer = NULL;
+	}
 	/* The export's timer, the channel's source, the channel: no reply. */
 	bus_fchan_close(bs);
 	bus_session_destroy_surfaces(bs);
@@ -2340,6 +2366,8 @@ bus_session_readable(int fd, uint32_t mask, void *data)
 	int			 rv;
 
 	(void)fd;
+	if (!bs->ready)
+		return (bus_session_hello(bs, mask));
 	if ((mask & WL_EVENT_WRITABLE) && bus_session_drain(bs) != 0)
 		return (bus_session_gone(bs, "its bus broke"));
 	/*
@@ -2994,6 +3022,24 @@ bus_session_send_spawn(struct bus_session *bs, const char *cmd, int ws_idx)
 	wlr_log(WLR_INFO, "bus tx SPAWN session=%s cmd='%s'",
 	    bs->name, cmd);
 
+	/*
+	 * A session still starting -- a guest booting -- takes it when it
+	 * is up (bus_session_ready), in the order asked; the key was
+	 * pressed, so the window is owed.  Past the room, said and refused.
+	 */
+	if (!bs->ready) {
+		if (bs->nspawn_owed == BUS_SPAWN_OWED) {
+			warnx("session %s: starting, %u spawns waiting; one "
+			    "more refused", bs->name, bs->nspawn_owed);
+			return (-1);
+		}
+		memcpy(bs->spawn_owed[bs->nspawn_owed], cmd, len);
+		bs->spawn_owed_ws[bs->nspawn_owed++] = ws_idx;
+		warnx("session %s: starting; the spawn waits for it",
+		    bs->name);
+		return (0);
+	}
+
 	rv = bus_session_out(bs, &msg, -1);
 	if (rv != 0)
 		warnx("session %s: send_spawn failed", bs->name);
@@ -3198,6 +3244,10 @@ bus_session_destroy(struct bus_session *bs)
 		wl_event_source_remove(bs->bus_source);
 		bs->bus_source = NULL;
 	}
+	if (bs->hello_timer != NULL) {
+		wl_event_source_remove(bs->hello_timer);
+		bs->hello_timer = NULL;
+	}
 
 	bus_session_send_shutdown(bs);
 	(void)bus_conn_flush(&bs->conn);	/* once, never waiting */
@@ -3205,11 +3255,13 @@ bus_session_destroy(struct bus_session *bs)
 	/*
 	 * Kill the session process.  pid -1 means the SIGCHLD sweep
 	 * already reaped it; the driver still runs for the name-keyed
-	 * cleanup (the cgroup), it just has nothing left to signal.
+	 * cleanup (the cgroup), it just has nothing left to signal.  A
+	 * session that never came up was told nothing and has nothing to
+	 * save: no grace for its own end, which would not come.
 	 */
 	if (bs->driver != NULL) {
 		if (bs->driver->destroy(bs->pid, bs->name,
-		    destroy_ms) != 0)
+		    bs->ready ? destroy_ms : BUS_HURRY_TIMEOUT_MS) != 0)
 			warnx("session %s: destroy failed", bs->name);
 	}
 
@@ -3240,6 +3292,127 @@ bus_session_destroy(struct bus_session *bs)
 	wl_list_remove(&bs->link);
 	session_count--;
 	free(bs);
+}
+
+/*
+ * A start that failed: the daemon gone, its stream not the bus, or the
+ * deadline past.  Said with what it owed, raised, and the session torn
+ * down as a dead one is (bus_session_gone): it has no surfaces yet, and
+ * the destroy's TERM ends a guest still booting.
+ */
+static int
+bus_session_start_failed(struct bus_session *bs, const char *why)
+{
+	if (bs->nspawn_owed > 0)
+		warnx("session %s: %u spawn(s) waited for it; dropped",
+		    bs->name, bs->nspawn_owed);
+	guru_raise(ALERT_START_FAILED, ALERT_OBJ_NONE, bs->name, 1);
+	guru_refresh();
+	return (bus_session_gone(bs, why));
+}
+
+static int
+bus_session_hello_timeout(void *data)
+{
+	struct bus_session	*bs = data;
+	char			 why[64];
+
+	(void)snprintf(why, sizeof(why), "no handshake in %d s",
+	    BUS_HANDSHAKE_TIMEOUT_S);
+	return (bus_session_start_failed(bs, why));
+}
+
+/*
+ * The handshake came: the session is up.  The screen's size, the
+ * buffers dom0 offers and the keymap go first, as before any SPAWN they
+ * must, then the spawns that waited, in the order asked.
+ */
+static void
+bus_session_ready(struct bus_session *bs)
+{
+	struct wl_event_loop	*event_loop;
+	unsigned		 i;
+
+	warnx("session %s: handshake ok (peer v%llu.%llu)", bs->name,
+	    (unsigned long long)bs->conn.peer_major,
+	    (unsigned long long)bs->conn.peer_minor);
+
+	wl_event_source_remove(bs->hello_timer);
+	bs->hello_timer = NULL;
+	/*
+	 * The frame channel's source and the export's timer, or no channel:
+	 * a pause with no timer to end it would stop the bus for good.
+	 */
+	event_loop = wl_display_get_event_loop(session_dpy);
+	if (bs->fchan.fd >= 0) {
+		bs->fchan_source = wl_event_loop_add_fd(event_loop,
+		    bs->fchan.fd, WL_EVENT_READABLE, bus_fchan_readable, bs);
+		bs->fchan_timer = wl_event_loop_add_timer(event_loop,
+		    bus_fchan_timeout, bs);
+		if (bs->fchan_source == NULL || bs->fchan_timer == NULL) {
+			warnx("session %s: its frame channel not watched; its "
+			    "frames are copied", bs->name);
+			bus_fchan_close(bs);
+		}
+	}
+	bs->ready = true;
+
+	/*
+	 * Real screen size and current keymap, before any SPAWN can
+	 * put a client on the session's display.
+	 */
+	bus_session_send_output_size(bs);
+	bus_session_send_buf_formats(bs);
+	bus_session_send_keymap(bs, wlr_seat_get_keyboard(seat));
+	bus_session_send_clip_sync(bs);
+
+	warnx("session %s: launched (pid %d, bus fd %d)",
+	    bs->name, (int)bs->pid, bs->bus_fd);
+	for (i = 0; i < bs->nspawn_owed; i++)
+		(void)bus_session_send_spawn(bs, bs->spawn_owed[i],
+		    bs->spawn_owed_ws[i]);
+	bs->nspawn_owed = 0;
+}
+
+/*
+ * A starting session's socket is readable, or gone: the bus reader's
+ * first job, until the handshake.  A VM opens with a prologue: the VMM
+ * hands over the pixel window before the guest exists, because the
+ * descriptor is the VMM's and the guest only ever knew an address.  It
+ * has to come off the socket with a bare recvmsg, ahead of any bus
+ * connection -- the bus validates sequence numbers strictly, and a
+ * message from the VMM inside the guest's stream would desync the
+ * guest's first reply and fail the handshake.  The VMM sends it in one
+ * sendmsg, so it is whole once the socket is readable.  The VMM refuses
+ * to boot a guest without a window, so no prologue means a broken VMM,
+ * and the start fails closed.  Then the HELLO_ACK, the guest's own first
+ * word, gathered across wakeups as any message is: the session is up.
+ */
+static int
+bus_session_hello(struct bus_session *bs, uint32_t mask)
+{
+	struct bus_msg	msg;
+	int		rv;
+
+	if (!(mask & WL_EVENT_READABLE))
+		return (bus_session_start_failed(bs, gone_why(mask)));
+	if (bs->fb_owed) {
+		if ((rv = bus_session_take_fb(bs)) == -1)
+			return (bus_session_start_failed(bs,
+			    "no pixel window from the VMM"));
+		if (rv == 0)
+			bs->fb_owed = false;
+		return (0);	/* the ACK wakes the loop again */
+	}
+	if ((rv = bus_conn_recv_nb(&bs->conn, &msg)) == 1 &&
+	    !(mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)))
+		return (0);
+	if (rv != 0 || bus_conn_hello_take(&bs->conn, &msg) != 0)
+		return (bus_session_start_failed(bs,
+		    (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) ?
+		    gone_why(mask) : "bus handshake failed"));
+	bus_session_ready(bs);
+	return (0);
 }
 
 int
@@ -3494,95 +3667,32 @@ session_bus_launch(struct swm_session *ss)
 	}
 
 	/*
-	 * Bus handshake, blocking but BOUNDED, then nonblocking.  A
-	 * daemon ACKs instantly; a VM answers only once the guest has
-	 * booted and the agent opened the port — and a guest that
-	 * wedges before the agent holds the socket open forever, so
-	 * an untimed read here would park the whole compositor on one
-	 * broken session.  The deadline turns that into a failed
-	 * launch, which fails closed below like any other.
+	 * The ACK is not read here: a VM's comes when its guest has
+	 * booted, and a wait parks the compositor.  The reader takes it
+	 * when it comes (bus_session_hello); hello_timer is the deadline.
 	 */
-	{
-		struct timeval	tv;
-
-		tv.tv_sec = BUS_HANDSHAKE_TIMEOUT_S;
-		tv.tv_usec = 0;
-		if (setsockopt(bs->bus_fd, SOL_SOCKET, SO_RCVTIMEO,
-		    &tv, sizeof(tv)) != 0)
-			warnx("session %s: handshake deadline not armed",
-			    ss->name);
-	}
-	/*
-	 * A VM session opens with a prologue: the VMM hands over the
-	 * pixel window before the guest exists, because the descriptor
-	 * is the VMM's and the guest only ever knew an address.  It has
-	 * to come off the socket with a bare recvmsg, ahead of any bus
-	 * connection — the bus validates sequence numbers strictly, and
-	 * a message from the VMM inside the guest's stream would desync
-	 * the guest's first reply and fail the handshake below.
-	 *
-	 * The VMM refuses to boot a guest without a window, so no
-	 * prologue means a broken VMM, and the launch fails closed.
-	 */
-	if (ss->isolation == SWM_SESSION_VM &&
-	    bus_session_take_fb(bs) != 0) {
-		warnx("session %s: no pixel window from the VMM", ss->name);
-		goto fail;
-	}
-
+	bs->fb_owed = ss->isolation == SWM_SESSION_VM;
 	bus_conn_init(&bs->conn, bs->bus_fd, BUS_ROLE_COMPOSITOR);
-	if (bus_conn_handshake_client(&bs->conn) != 0) {
-		warnx("session %s: bus handshake failed", ss->name);
-		goto fail;
-	}
-
-	warnx("session %s: handshake ok (peer v%llu.%llu)", ss->name,
-	    (unsigned long long)bs->conn.peer_major,
-	    (unsigned long long)bs->conn.peer_minor);
-
 	if (bus_conn_set_nonblock(&bs->conn) != 0) {
 		warnx("session %s: set_nonblock failed", ss->name);
 		goto fail;
 	}
-
-	/*
-	 * Disarm the handshake deadline: inert under O_NONBLOCK, but
-	 * a hidden 30s timeout waiting for some future blocking read
-	 * is a trap worth not leaving.
-	 */
-	{
-		struct timeval	tv;
-
-		tv.tv_sec = 0;
-		tv.tv_usec = 0;
-		(void)setsockopt(bs->bus_fd, SOL_SOCKET, SO_RCVTIMEO,
-		    &tv, sizeof(tv));
-	}
-
-	/* Add bus fd to compositor event loop. */
-	event_loop = wl_display_get_event_loop(session_dpy);
-	bs->bus_source = wl_event_loop_add_fd(event_loop, bs->bus_fd,
-	    WL_EVENT_READABLE | WL_EVENT_HANGUP | WL_EVENT_ERROR,
-	    bus_session_readable, bs);
-	if (bs->bus_source == NULL) {
-		warnx("session %s: wl_event_loop_add_fd failed", ss->name);
+	if (bus_conn_hello_send(&bs->conn) != 0) {
+		warnx("session %s: HELLO not sent", ss->name);
 		goto fail;
 	}
+
+	event_loop = wl_display_get_event_loop(session_dpy);
 	bs->bus_mask = WL_EVENT_READABLE | WL_EVENT_HANGUP | WL_EVENT_ERROR;
-	/*
-	 * The frame channel's source and the export's timer, or no channel:
-	 * a pause with no timer to end it would stop the bus for good.
-	 */
-	if (bs->fchan.fd >= 0) {
-		bs->fchan_source = wl_event_loop_add_fd(event_loop,
-		    bs->fchan.fd, WL_EVENT_READABLE, bus_fchan_readable, bs);
-		bs->fchan_timer = wl_event_loop_add_timer(event_loop,
-		    bus_fchan_timeout, bs);
-		if (bs->fchan_source == NULL || bs->fchan_timer == NULL) {
-			warnx("session %s: its frame channel not watched; its "
-			    "frames are copied", ss->name);
-			bus_fchan_close(bs);
-		}
+	bs->bus_source = wl_event_loop_add_fd(event_loop, bs->bus_fd,
+	    bs->bus_mask, bus_session_readable, bs);
+	bs->hello_timer = wl_event_loop_add_timer(event_loop,
+	    bus_session_hello_timeout, bs);
+	if (bs->bus_source == NULL || bs->hello_timer == NULL ||
+	    wl_event_source_timer_update(bs->hello_timer,
+	    BUS_HANDSHAKE_TIMEOUT_S * 1000) != 0) {
+		warnx("session %s: its start not watched", ss->name);
+		goto fail;
 	}
 
 	/*
@@ -3592,21 +3702,15 @@ session_bus_launch(struct swm_session *ss)
 	 */
 	wl_list_insert(bus_sessions.prev, &bs->link);
 	session_count++;
-
-	/*
-	 * Real screen size and current keymap, before any SPAWN can
-	 * put a client on the session's display.
-	 */
-	bus_session_send_output_size(bs);
-	bus_session_send_buf_formats(bs);
-	bus_session_send_keymap(bs, wlr_seat_get_keyboard(seat));
-	bus_session_send_clip_sync(bs);
-
-	warnx("session %s: launched (pid %d, bus fd %d)",
-	    ss->name, (int)bs->pid, bs->bus_fd);
+	warnx("session %s: starting (pid %d, bus fd %d)", ss->name,
+	    (int)bs->pid, bs->bus_fd);
 	return (0);
 
 fail:
+	if (bs->bus_source != NULL)
+		wl_event_source_remove(bs->bus_source);
+	if (bs->hello_timer != NULL)
+		wl_event_source_remove(bs->hello_timer);
 	if (bs->bus_fd >= 0)
 		close(bs->bus_fd);
 	fchan_close(&bs->fchan);
@@ -3897,10 +4001,15 @@ session_bus_launch_configured(void)
 void
 session_bus_stop_all(void)
 {
-	struct bus_session	*bs;
+	struct bus_session	*bs, *tmp;
 
-	wl_list_for_each(bs, &bus_sessions, link)
-		bus_session_send_shutdown(bs);
+	/* One still starting hears nothing; the end does not wait for it. */
+	wl_list_for_each_safe(bs, tmp, &bus_sessions, link) {
+		if (!bs->ready)
+			(void)bus_session_gone(bs, "the end");
+		else
+			bus_session_send_shutdown(bs);
+	}
 }
 
 int

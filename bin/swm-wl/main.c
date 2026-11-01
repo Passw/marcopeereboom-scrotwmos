@@ -3585,8 +3585,9 @@ action_spawn_custom(const char *name)
 		/*
 		 * A session that is down -- ended from F2, or its daemon
 		 * gone -- starts again here, the way the boot starts it
-		 * (session_bus_launch, which waits for its handshake), and
-		 * the spawn goes to it.  Only a defined session with a
+		 * (session_bus_launch), and the spawn goes to it: held
+		 * until its handshake, a guest's whole boot, has come
+		 * (bus_session_send_spawn).  Only a defined session with a
 		 * daemon that the boot launched, and only as the boot
 		 * launched it: a reload that changed its isolation or
 		 * its uid (past the boot's session_uid checks) gets no
