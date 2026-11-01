@@ -1636,22 +1636,16 @@ do_stack(void)
 
 /* --- Interactive move/resize --------------------------------------------- */
 
-/*
- * Begin interactive move: the focused window follows the cursor until
- * the mouse button is released.  Only floating windows can be moved.
- */
-static void
-begin_interactive_move(void)
+/* The focused window, floated for a grab; NULL with no focus. */
+static struct wl_win *
+grab_float(void)
 {
 	struct swm_screen	*s = &wscr.base;
 	struct wl_win		*ww;
 
 	if (s->focus == NULL)
-		return;
-
+		return (NULL);
 	ww = WL_WIN(s->focus);
-
-	/* Float the window if it isn't already. */
 	if (!ABOVE(&ww->w)) {
 		ww->w.ewmh_flags |= SWM_F_ABOVE;
 		ww->w.g_float = ww->w.g;
@@ -1662,6 +1656,20 @@ begin_interactive_move(void)
 			wlr_xdg_toplevel_set_tiled(ww->toplevel, 0);
 		do_stack();
 	}
+	return (ww);
+}
+
+/*
+ * Begin interactive move: the focused window follows the cursor until
+ * the mouse button is released.  Only floating windows can be moved.
+ */
+static void
+begin_interactive_move(void)
+{
+	struct wl_win	*ww;
+
+	if ((ww = grab_float()) == NULL)
+		return;
 
 	grab_mode = CURSOR_MOVE;
 	grab_win = ww;
@@ -1679,26 +1687,11 @@ begin_interactive_move(void)
 static void
 begin_interactive_resize(bool centered)
 {
-	struct swm_screen	*s = &wscr.base;
-	struct wl_win		*ww;
-	int			 cx, cy, half_w, half_h;
+	struct wl_win	*ww;
+	int		 cx, cy, half_w, half_h;
 
-	if (s->focus == NULL)
+	if ((ww = grab_float()) == NULL)
 		return;
-
-	ww = WL_WIN(s->focus);
-
-	/* Float the window if it isn't already. */
-	if (!ABOVE(&ww->w)) {
-		ww->w.ewmh_flags |= SWM_F_ABOVE;
-		ww->w.g_float = ww->w.g;
-		ww->w.g_float_xy_valid = true;
-		if (!ww->is_xwayland && ww->toplevel != NULL &&
-		    ww->toplevel->base != NULL &&
-		    ww->toplevel->base->initialized)
-			wlr_xdg_toplevel_set_tiled(ww->toplevel, 0);
-		do_stack();
-	}
 
 	grab_mode = CURSOR_RESIZE;
 	grab_win = ww;
