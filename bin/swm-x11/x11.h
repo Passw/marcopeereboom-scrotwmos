@@ -602,4 +602,26 @@ void		 autorun_spawn(int, char **);
 /* Convert between swm_region and x11_region. */
 #define X11_REGION(r)	((struct x11_region *)(r))
 
+/* The cursors, loaded by Xcursor name or from the cursorfont (main.c). */
+enum {
+	XC_FLEUR,
+	XC_BOTTOM_LEFT_CORNER,
+	XC_BOTTOM_RIGHT_CORNER,
+	XC_BOTTOM_SIDE,
+	XC_LEFT_PTR,
+	XC_LEFT_SIDE,
+	XC_RIGHT_SIDE,
+	XC_SIZING,
+	XC_TOP_LEFT_CORNER,
+	XC_TOP_RIGHT_CORNER,
+	XC_TOP_SIDE,
+	XC_MAX
+};
+struct cursors {
+	const char	*name;		/* Name used by Xcursor. */
+	uint8_t		cf_char;	/* cursorfont index. */
+	xcb_cursor_t	cid;
+};
+extern struct cursors	cursors[XC_MAX];
+
 #endif /* _X11_H_ */

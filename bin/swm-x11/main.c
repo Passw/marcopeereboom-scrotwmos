@@ -197,26 +197,7 @@ int			select_list_pipe[2];
 
 /* --- Cursors ------------------------------------------------------------- */
 
-enum {
-	XC_FLEUR,
-	XC_BOTTOM_LEFT_CORNER,
-	XC_BOTTOM_RIGHT_CORNER,
-	XC_BOTTOM_SIDE,
-	XC_LEFT_PTR,
-	XC_LEFT_SIDE,
-	XC_RIGHT_SIDE,
-	XC_SIZING,
-	XC_TOP_LEFT_CORNER,
-	XC_TOP_RIGHT_CORNER,
-	XC_TOP_SIDE,
-	XC_MAX
-};
-
-struct cursors {
-	const char	*name;		/* Name used by Xcursor. */
-	uint8_t		cf_char;	/* cursorfont index. */
-	xcb_cursor_t	cid;
-} cursors[XC_MAX] = {
+struct cursors	cursors[XC_MAX] = {
 	{"fleur", XC_fleur, XCB_CURSOR_NONE},
 	{"bottom_left_corner", XC_bottom_left_corner, XCB_CURSOR_NONE},
 	{"bottom_right_corner", XC_bottom_right_corner, XCB_CURSOR_NONE},

@@ -60,32 +60,6 @@
  * x11.h.
  */
 
-/* libswm/swm.c config globals. */
-
-/* libswm/layout.c: layouts[] table (see workspace.c for the same pattern). */
-
-/* Cursor table, as main.c's cursors_load() sets it up. */
-enum {
-	XC_FLEUR,
-	XC_BOTTOM_LEFT_CORNER,
-	XC_BOTTOM_RIGHT_CORNER,
-	XC_BOTTOM_SIDE,
-	XC_LEFT_PTR,
-	XC_LEFT_SIDE,
-	XC_RIGHT_SIDE,
-	XC_SIZING,
-	XC_TOP_LEFT_CORNER,
-	XC_TOP_RIGHT_CORNER,
-	XC_TOP_SIDE,
-	XC_MAX
-};
-struct cursors {
-	char		*name;		/* Name used by Xcursor. */
-	uint8_t		cf_char;	/* cursorfont index. */
-	xcb_cursor_t	cid;
-};
-extern struct cursors	cursors[];
-
 /* --- Screen enumeration ---------------------------------------------- */
 
 /*

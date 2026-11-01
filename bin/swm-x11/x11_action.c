@@ -135,32 +135,6 @@ static struct rotation_mode {
 
 /* ---- Pointer-grab move/resize support ----------------------------------- */
 
-/*
- * Cursor table, as main.c's cursors_load() sets it up.
- * Duplicated locally (same pattern as x11_randr.c) until centralized in
- * x11.h; the real cursors[] data lives in main.c.
- */
-enum {
-	XC_FLEUR,
-	XC_BOTTOM_LEFT_CORNER,
-	XC_BOTTOM_RIGHT_CORNER,
-	XC_BOTTOM_SIDE,
-	XC_LEFT_PTR,
-	XC_LEFT_SIDE,
-	XC_RIGHT_SIDE,
-	XC_SIZING,
-	XC_TOP_LEFT_CORNER,
-	XC_TOP_RIGHT_CORNER,
-	XC_TOP_SIDE,
-	XC_MAX
-};
-struct cursors {
-	char		*name;		/* Name used by Xcursor. */
-	uint8_t		cf_char;	/* cursorfont index. */
-	xcb_cursor_t	cid;
-};
-extern struct cursors	cursors[];
-
 /* event_handle(), clientmessage(): prototyped in x11.h (main.c). */
 
 /* Button/pointer grab event mask for move/resize (spectrwm.c ~line 278). */
