@@ -35,6 +35,7 @@
 #include "lib/libkeys/keys.h"
 #include "lib/libkeys/keys_internal.h"
 #include "lib/libkeys/aead.h"
+#include "lib/libcompat/le.h"
 #include "lib/libkeys/VENDOR/tweetnacl.h"	/* crypto_hash (SHA-512) */
 
 #include <string.h>
@@ -112,15 +113,6 @@ store_le32(uint8_t out[4], uint32_t v)
 	out[1] = (uint8_t)(v >> 8);
 	out[2] = (uint8_t)(v >> 16);
 	out[3] = (uint8_t)(v >> 24);
-}
-
-static void
-store_le64(uint8_t out[8], uint64_t v)
-{
-	int	i;
-
-	for (i = 0; i < 8; i++)
-		out[i] = (uint8_t)(v >> (8 * i));
 }
 
 /*
@@ -238,7 +230,7 @@ name_hash(const uint8_t master[KEYS_MASTER_LEN], const char *label,
 	memcpy(buf + n, label, llen);
 	n += llen;
 	if (user != NULL) {
-		store_le64(buf + n, (uint64_t)ulen);
+		le_put64(buf + n, (uint64_t)ulen);
 		n += 8;
 		memcpy(buf + n, user, ulen);
 		n += ulen;
@@ -422,7 +414,7 @@ keys_blob_key(const uint8_t master[KEYS_MASTER_LEN], const char *filename,
 	n += KEYS_MASTER_LEN;
 	memcpy(buf + n, blob_key_label, llen);
 	n += llen;
-	store_le64(buf + n, (uint64_t)flen);
+	le_put64(buf + n, (uint64_t)flen);
 	n += 8;
 	memcpy(buf + n, filename, flen);
 	n += flen;
@@ -478,7 +470,7 @@ keys_derive(const uint8_t master[KEYS_MASTER_LEN], const char *label,
 	n += KEYS_MASTER_LEN;
 	memcpy(buf + n, label, llen);
 	n += llen;
-	store_le64(buf + n, (uint64_t)idlen);
+	le_put64(buf + n, (uint64_t)idlen);
 	n += 8;
 	memcpy(buf + n, id, idlen);
 	n += idlen;

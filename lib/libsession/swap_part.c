@@ -18,6 +18,7 @@
 
 #include "lib/libsession/swap_part.h"
 #include "lib/libsession/sysfs.h"
+#include "lib/libcompat/le.h"
 
 #include <dirent.h>
 #include <limits.h>
@@ -82,16 +83,6 @@ swap_part_find(const char *sysroot, const char *part, char *out,
 	return (0);
 }
 
-/* A little-endian u32 at p: the header's, as x86_64's and aarch64's. */
-static void
-put32(uint8_t *p, uint32_t v)
-{
-	p[0] = (uint8_t)v;
-	p[1] = (uint8_t)(v >> 8);
-	p[2] = (uint8_t)(v >> 16);
-	p[3] = (uint8_t)(v >> 24);
-}
-
 int
 swap_hdr_make(uint8_t *page, size_t pagesz, uint64_t bytes,
     const uint8_t uuid[SWAP_HDR_UUID_LEN])
@@ -104,8 +95,8 @@ swap_hdr_make(uint8_t *page, size_t pagesz, uint64_t bytes,
 	if (pages < SWAP_HDR_PAGES_MIN || pages - 1 > UINT32_MAX)
 		return (-1);
 	memset(page, 0, pagesz);
-	put32(page + HDR_VERSION, 1);
-	put32(page + HDR_LAST, (uint32_t)(pages - 1));
+	le_put32(page + HDR_VERSION, 1);
+	le_put32(page + HDR_LAST, (uint32_t)(pages - 1));
 	memcpy(page + HDR_UUID, uuid, SWAP_HDR_UUID_LEN);
 	memcpy(page + HDR_VOLUME, HDR_NAME, sizeof(HDR_NAME) - 1);
 	memcpy(page + pagesz - SWAP_HDR_MAGIC_LEN, SWAP_HDR_MAGIC,

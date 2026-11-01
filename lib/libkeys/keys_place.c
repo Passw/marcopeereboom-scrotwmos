@@ -29,6 +29,7 @@
 #include <string.h>
 
 #include "lib/libkeys/keys.h"
+#include "lib/libcompat/le.h"
 #include "lib/libkeys/VENDOR/tweetnacl.h"
 #include "sha2.h"	/* OpenBSD's SHA-512: a copy's chunks, at disk speed */
 
@@ -43,37 +44,6 @@ _Static_assert(HDR_OFF_SEALED + HDR_SEALED == KEYS_PLACE_HDR_LEN,
     "the header is not its documented length");
 
 #define MAN_HDR_LEN	64
-
-static void
-le32(uint8_t *p, uint32_t v)
-{
-	int	i;
-
-	for (i = 0; i < 4; i++)
-		p[i] = (uint8_t)(v >> (8 * i));
-}
-
-static void
-le64(uint8_t *p, uint64_t v)
-{
-	int	i;
-
-	for (i = 0; i < 8; i++)
-		p[i] = (uint8_t)(v >> (8 * i));
-}
-
-static uint32_t
-get32(const uint8_t *p)
-{
-	return ((uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 |
-	    (uint32_t)p[3] << 24);
-}
-
-static uint64_t
-get64(const uint8_t *p)
-{
-	return ((uint64_t)get32(p) | (uint64_t)get32(p + 4) << 32);
-}
 
 /* A string field: s, NUL-padded to len; -1 when it does not fit. */
 static int
@@ -138,7 +108,7 @@ keys_place_header(const struct keys_place *p, const char *pass,
 		return (0);
 	memset(out, 0, KEYS_PLACE_HDR_LEN);
 	memcpy(out, KEYS_PLACE_MAGIC, 8);
-	le32(out + 8, KEYS_PLACE_VERSION);
+	le_put32(out + 8, KEYS_PLACE_VERSION);
 	/* One slot, the username empty: A and B share one place. */
 	keys_init(&kw);
 	if (keys_random(id, sizeof(id)) != 0 ||
@@ -153,7 +123,7 @@ keys_place_header(const struct keys_place *p, const char *pass,
 	n += KEYS_PLACE_KEY_LEN;
 	memcpy(pt + n, p->names, KEYS_PLACE_KEY_LEN);
 	n += KEYS_PLACE_KEY_LEN;
-	le64(pt + n, p->gen);
+	le_put64(pt + n, p->gen);
 	n += 8;
 	memcpy(pt + n, p->home, KEYS_HOME_KEY_LEN);
 	n += KEYS_HOME_KEY_LEN;
@@ -198,7 +168,7 @@ keys_place_open(const uint8_t *hdr, size_t len, const char *pass,
 	memset(&kw, 0, sizeof(kw));
 	if (len != KEYS_PLACE_HDR_LEN ||
 	    memcmp(hdr, KEYS_PLACE_MAGIC, 8) != 0 ||
-	    get32(hdr + 8) != KEYS_PLACE_VERSION || get32(hdr + 12) != 0)
+	    le_get32(hdr + 8) != KEYS_PLACE_VERSION || le_get32(hdr + 12) != 0)
 		return (-1);
 	if (pass != NULL) {
 		if (hdr_wrap(hdr, &kw) != 0 ||
@@ -215,7 +185,7 @@ keys_place_open(const uint8_t *hdr, size_t len, const char *pass,
 	n += KEYS_PLACE_KEY_LEN;
 	memcpy(p->names, pt + n, KEYS_PLACE_KEY_LEN);
 	n += KEYS_PLACE_KEY_LEN;
-	p->gen = get64(pt + n);
+	p->gen = le_get64(pt + n);
 	n += 8;
 	memcpy(p->home, pt + n, KEYS_HOME_KEY_LEN);
 	n += KEYS_HOME_KEY_LEN;
@@ -291,14 +261,14 @@ anchor_build(const struct keys_place_anchor *a, uint8_t *out)
 	if (put_str(p, 16, a->hour) != 0 || a->hour[0] == '\0')
 		return (-1);
 	p += 16;
-	le64(p, a->seq);
+	le_put64(p, a->seq);
 	p += 8;
 	memcpy(p, a->man, KEYS_PLACE_MAN_HASH_LEN);
 	p += KEYS_PLACE_MAN_HASH_LEN;
-	le64(p, a->ino);
-	le64(p + 8, a->size);
-	le64(p + 16, (uint64_t)a->btime);
-	le32(p + 24, a->btime_ns);
+	le_put64(p, a->ino);
+	le_put64(p + 8, a->size);
+	le_put64(p + 16, (uint64_t)a->btime);
+	le_put32(p + 24, a->btime_ns);
 	return (0);
 }
 
@@ -318,16 +288,16 @@ anchor_parse(const uint8_t *in, struct keys_place_anchor *a)
 	if (get_str(p, 16, a->hour) != 0 || a->hour[0] == '\0')
 		return (-1);
 	p += 16;
-	if ((a->seq = get64(p)) == 0)
+	if ((a->seq = le_get64(p)) == 0)
 		return (-1);
 	p += 8;
 	memcpy(a->man, p, KEYS_PLACE_MAN_HASH_LEN);
 	p += KEYS_PLACE_MAN_HASH_LEN;
-	a->ino = get64(p);
-	a->size = get64(p + 8);
-	a->btime = (int64_t)get64(p + 16);
-	a->btime_ns = get32(p + 24);
-	if (a->btime_ns >= 1000000000U || get32(p + 28) != 0)
+	a->ino = le_get64(p);
+	a->size = le_get64(p + 8);
+	a->btime = (int64_t)le_get64(p + 16);
+	a->btime_ns = le_get32(p + 24);
+	if (a->btime_ns >= 1000000000U || le_get32(p + 28) != 0)
 		return (-1);
 	return (0);
 }
@@ -425,16 +395,16 @@ keys_place_rec_build(const struct keys_place_rec *r, uint8_t *out)
 			return (-1);
 		if (settings_build(&r->settings, out + SET_OFF) ||
 		    r->flags != 0) {
-			le32(out, KEYS_PLACE_REC_VERSION);
-			le32(out + 8, r->flags);
+			le_put32(out, KEYS_PLACE_REC_VERSION);
+			le_put32(out + 8, r->flags);
 		}
 		return (0);
 	}
 	if (r->kind > KEYS_PLACE_SMB)
 		return (-1);
-	le32(out, KEYS_PLACE_REC_VERSION);
-	le32(out + 4, r->kind);
-	le32(out + 8, r->flags);
+	le_put32(out, KEYS_PLACE_REC_VERSION);
+	le_put32(out + 4, r->kind);
+	le_put32(out + 8, r->flags);
 	n = 16;
 	if (put_str(out + n, KEYS_PLACE_ADDR_MAX, r->addr) != 0 ||
 	    put_str(out + n + KEYS_PLACE_ADDR_MAX, KEYS_PLACE_USER_MAX,
@@ -452,7 +422,7 @@ keys_place_rec_build(const struct keys_place_rec *r, uint8_t *out)
 	n += KEYS_PLACE_KEY_LEN;
 	memcpy(out + n, r->place.names, KEYS_PLACE_KEY_LEN);
 	n += KEYS_PLACE_KEY_LEN;
-	le64(out + n, r->place.gen);
+	le_put64(out + n, r->place.gen);
 	n += 8;
 	memcpy(out + n, r->screen, KEYS_SCREEN_HASH_LEN);
 	n += KEYS_SCREEN_HASH_LEN;
@@ -460,7 +430,7 @@ keys_place_rec_build(const struct keys_place_rec *r, uint8_t *out)
 		explicit_bzero(out, KEYS_PLACE_REC_LEN);
 		return (-1);
 	}
-	le64(out + n, (uint64_t)r->scrubbed);
+	le_put64(out + n, (uint64_t)r->scrubbed);
 	n += 8;
 	if (anchor_build(&r->anchor, out + n) != 0 || (keys_place_hdr_none(
 	    r->hdr) ? (r->flags & KEYS_PLACE_PENDING) != 0 :
@@ -486,10 +456,10 @@ keys_place_rec_parse(const uint8_t *in, size_t len, struct keys_place_rec *r)
 		return (-1);
 	if (memcmp(in, zero, len) == 0)
 		return (0);		/* none */
-	if (get32(in) != (v2 ? KEYS_PLACE_REC_VERSION : 1) ||
-	    (r->kind = get32(in + 4)) > KEYS_PLACE_SMB ||
-	    ((r->flags = get32(in + 8)) & ~KEYS_PLACE_FLAGS) != 0 ||
-	    !tm_ok(r->flags) || get32(in + 12) != 0)
+	if (le_get32(in) != (v2 ? KEYS_PLACE_REC_VERSION : 1) ||
+	    (r->kind = le_get32(in + 4)) > KEYS_PLACE_SMB ||
+	    ((r->flags = le_get32(in + 8)) & ~KEYS_PLACE_FLAGS) != 0 ||
+	    !tm_ok(r->flags) || le_get32(in + 12) != 0)
 		goto bad;
 	/* Settings that do not read are the defaults, the rest kept. */
 	if (v2 && settings_parse(in + SET_OFF, &r->settings) != 0)
@@ -518,12 +488,12 @@ keys_place_rec_parse(const uint8_t *in, size_t len, struct keys_place_rec *r)
 	n += KEYS_PLACE_KEY_LEN;
 	memcpy(r->place.names, in + n, KEYS_PLACE_KEY_LEN);
 	n += KEYS_PLACE_KEY_LEN;
-	if ((r->place.gen = get64(in + n)) == 0)
+	if ((r->place.gen = le_get64(in + n)) == 0)
 		goto bad;
 	n += 8;
 	memcpy(r->screen, in + n, KEYS_SCREEN_HASH_LEN);
 	n += KEYS_SCREEN_HASH_LEN;
-	if ((r->scrubbed = (int64_t)get64(in + n)) < 0)
+	if ((r->scrubbed = (int64_t)le_get64(in + n)) < 0)
 		goto bad;
 	n += 8;
 	if (anchor_parse(in + n, &r->anchor) != 0)
@@ -587,8 +557,8 @@ void
 keys_manifest_run(const uint8_t *runs, uint32_t i, uint64_t *off,
     uint64_t *len)
 {
-	*off = get64(runs + 16 * (size_t)i);
-	*len = get64(runs + 16 * (size_t)i + 8);
+	*off = le_get64(runs + 16 * (size_t)i);
+	*len = le_get64(runs + 16 * (size_t)i + 8);
 }
 
 static void
@@ -692,14 +662,14 @@ keys_manifest_build(const struct keys_manifest *m, const uint64_t *runs,
 		return (0);
 	memset(out, 0, MAN_HDR_LEN);
 	memcpy(out, KEYS_MANIFEST_MAGIC, 8);
-	le32(out + 8, KEYS_PLACE_VERSION);
-	le32(out + 12, m->nruns);
+	le_put32(out + 8, KEYS_PLACE_VERSION);
+	le_put32(out + 12, m->nruns);
 	memcpy(out + 16, m->hour, strlen(m->hour));
-	le64(out + 32, m->seq);
-	le64(out + 40, m->size);
-	le32(out + 48, m->shift);
+	le_put64(out + 32, m->seq);
+	le_put64(out + 40, m->size);
+	le_put32(out + 48, m->shift);
 	for (i = 0; i < 2 * (size_t)m->nruns; i++)
-		le64(out + MAN_HDR_LEN + 8 * i, runs[i]);
+		le_put64(out + MAN_HDR_LEN + 8 * i, runs[i]);
 	/* Inside the size: no hash read past the table given. */
 	for (i = 0; i < m->nruns; i++)
 		if (runs[2 * i] > m->size || runs[2 * i + 1] > m->size -
@@ -725,15 +695,15 @@ keys_manifest_parse(const uint8_t *pt, size_t len, struct keys_manifest *m,
 
 	memset(m, 0, sizeof(*m));
 	if (len < MAN_HDR_LEN || memcmp(pt, KEYS_MANIFEST_MAGIC, 8) != 0 ||
-	    get32(pt + 8) != KEYS_PLACE_VERSION ||
+	    le_get32(pt + 8) != KEYS_PLACE_VERSION ||
 	    memcmp(pt + 52, zero, sizeof(zero)) != 0 ||
 	    memchr(pt + 16, '\0', sizeof(m->hour)) == NULL)
 		return (-1);
-	m->nruns = get32(pt + 12);
+	m->nruns = le_get32(pt + 12);
 	memcpy(m->hour, pt + 16, sizeof(m->hour));
-	m->seq = get64(pt + 32);
-	m->size = get64(pt + 40);
-	m->shift = get32(pt + 48);
+	m->seq = le_get64(pt + 32);
+	m->size = le_get64(pt + 40);
+	m->shift = le_get32(pt + 48);
 	/* The one chunk the size gives: never another, nor one past 16 TiB. */
 	if (m->shift == 0 || m->shift != keys_manifest_shift(m->size))
 		return (-1);

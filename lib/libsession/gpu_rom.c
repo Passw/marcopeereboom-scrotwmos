@@ -18,6 +18,7 @@
 
 #include "lib/libsession/gpu_rom.h"
 #include "lib/libsession/gpu.h"
+#include "lib/libcompat/le.h"
 
 #include <sys/stat.h>
 
@@ -40,41 +41,6 @@
 #define PCIR_IMAGE_LEN		0x10
 #define PCIR_LAST		0x15
 #define PCIR_LAST_BIT		0x80
-
-static void
-put32(uint8_t *p, uint32_t v)
-{
-	p[0] = (uint8_t)v;
-	p[1] = (uint8_t)(v >> 8);
-	p[2] = (uint8_t)(v >> 16);
-	p[3] = (uint8_t)(v >> 24);
-}
-
-static void
-put64(uint8_t *p, uint64_t v)
-{
-	put32(p, (uint32_t)v);
-	put32(p + 4, (uint32_t)(v >> 32));
-}
-
-static uint32_t
-get32(const uint8_t *p)
-{
-	return ((uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 |
-	    (uint32_t)p[3] << 24);
-}
-
-static uint64_t
-get64(const uint8_t *p)
-{
-	return ((uint64_t)get32(p) | (uint64_t)get32(p + 4) << 32);
-}
-
-static uint16_t
-get16(const uint8_t *p)
-{
-	return ((uint16_t)(p[0] | p[1] << 8));
-}
 
 /* Whether a is a PCI address, NUL'd within 16 (gpu_addr_ok). */
 static int
@@ -103,10 +69,10 @@ id_pack(const struct gpu_rom_id *id, uint8_t *p)
 {
 	memset(p, 0, 16);
 	memcpy(p, id->addr, strnlen(id->addr, 15));
-	put32(p + 16, id->vendor);
-	put32(p + 20, id->device);
-	put32(p + 24, id->subvendor);
-	put32(p + 28, id->subdevice);
+	le_put32(p + 16, id->vendor);
+	le_put32(p + 20, id->device);
+	le_put32(p + 24, id->subvendor);
+	le_put32(p + 28, id->subdevice);
 }
 
 static int
@@ -116,10 +82,10 @@ id_parse(const uint8_t *p, struct gpu_rom_id *id)
 	if (memchr(p, '\0', 16) == NULL)
 		return (-1);
 	memcpy(id->addr, p, 16);
-	id->vendor = get32(p + 16);
-	id->device = get32(p + 20);
-	id->subvendor = get32(p + 24);
-	id->subdevice = get32(p + 28);
+	id->vendor = le_get32(p + 16);
+	id->device = le_get32(p + 20);
+	id->subvendor = le_get32(p + 24);
+	id->subdevice = le_get32(p + 28);
 	return (addr_ok(id->addr) ? 0 : -1);
 }
 
@@ -146,13 +112,13 @@ gpu_rom_rec_pack(const struct gpu_rom_rec *r, uint8_t out[GPU_ROM_REC_LEN])
 {
 	memset(out, 0, GPU_ROM_REC_LEN);
 	memcpy(out, REC_MAGIC, 4);
-	put32(out + 4, ROM_VERSION);
+	le_put32(out + 4, ROM_VERSION);
 	id_pack(&r->id, out + 8);
-	put32(out + 40, r->src);
-	put64(out + 44, r->len);
-	put64(out + 52, r->watched);
+	le_put32(out + 40, r->src);
+	le_put64(out + 44, r->len);
+	le_put64(out + 52, r->watched);
 	memcpy(out + 60, r->sha, GPU_ROM_SHA);
-	put64(out + 92, r->when);
+	le_put64(out + 92, r->when);
 }
 
 int
@@ -160,14 +126,14 @@ gpu_rom_rec_parse(const uint8_t *in, size_t len, struct gpu_rom_rec *r)
 {
 	memset(r, 0, sizeof(*r));
 	if (len != GPU_ROM_REC_LEN || memcmp(in, REC_MAGIC, 4) != 0 ||
-	    get32(in + 4) != ROM_VERSION || id_parse(in + 8, &r->id) != 0 ||
+	    le_get32(in + 4) != ROM_VERSION || id_parse(in + 8, &r->id) != 0 ||
 	    !zero(in + 100, 4))
 		return (-1);
-	r->src = get32(in + 40);
-	r->len = get64(in + 44);
-	r->watched = get64(in + 52);
+	r->src = le_get32(in + 40);
+	r->len = le_get64(in + 44);
+	r->watched = le_get64(in + 52);
 	memcpy(r->sha, in + 60, GPU_ROM_SHA);
-	r->when = get64(in + 92);
+	r->when = le_get64(in + 92);
 	if (r->src > GPU_ROM_SRC_BOOT || r->len > GPU_ROM_MAX ||
 	    r->watched > r->len)
 		return (-1);
@@ -179,11 +145,11 @@ gpu_rom_note_pack(const struct gpu_rom_note *n, uint8_t out[GPU_ROM_NOTE_LEN])
 {
 	memset(out, 0, GPU_ROM_NOTE_LEN);
 	memcpy(out, NOTE_MAGIC, 4);
-	put32(out + 4, ROM_VERSION);
+	le_put32(out + 4, ROM_VERSION);
 	id_pack(&n->id, out + 8);
 	memcpy(out + 40, n->session, strnlen(n->session, GPU_ROM_SESSION - 1));
-	put64(out + 72, n->when);
-	put32(out + 80, n->changed ? 1 : 0);
+	le_put64(out + 72, n->when);
+	le_put32(out + 80, n->changed ? 1 : 0);
 	memcpy(out + 84, n->sha, GPU_ROM_SHA);
 }
 
@@ -192,13 +158,13 @@ gpu_rom_note_parse(const uint8_t *in, size_t len, struct gpu_rom_note *n)
 {
 	memset(n, 0, sizeof(*n));
 	if (len != GPU_ROM_NOTE_LEN || memcmp(in, NOTE_MAGIC, 4) != 0 ||
-	    get32(in + 4) != ROM_VERSION || id_parse(in + 8, &n->id) != 0 ||
+	    le_get32(in + 4) != ROM_VERSION || id_parse(in + 8, &n->id) != 0 ||
 	    memchr(in + 40, '\0', GPU_ROM_SESSION) == NULL ||
-	    in[40] == '\0' || get32(in + 80) > 1 || !zero(in + 116, 12))
+	    in[40] == '\0' || le_get32(in + 80) > 1 || !zero(in + 116, 12))
 		return (-1);
 	memcpy(n->session, in + 40, GPU_ROM_SESSION);
-	n->when = get64(in + 72);
-	n->changed = get32(in + 80);
+	n->when = le_get64(in + 72);
+	n->changed = le_get32(in + 80);
 	memcpy(n->sha, in + 84, GPU_ROM_SHA);
 	return (0);
 }
@@ -214,23 +180,23 @@ gpu_rom_walk(const uint8_t *rom, size_t n)
 		/* The header: on a sector, whole, 55 AA. */
 		if (image % ROM_SECTOR != 0 || image > n ||
 		    n - image < ROM_HEADER_SIZE ||
-		    get16(rom + image) != 0xaa55)
+		    le_get16(rom + image) != 0xaa55)
 			break;
 		/* Its PCIR: aligned, within the bytes, its length sane. */
-		pds = image + get16(rom + image + ROM_PTR_TO_PCIR);
+		pds = image + le_get16(rom + image + ROM_PTR_TO_PCIR);
 		if (pds % 4 != 0 || pds > n || n - pds < PCIR_DATA_LEN + 2 ||
 		    memcmp(rom + pds, "PCIR", 4) != 0)
 			break;
-		dlen = get16(rom + pds + PCIR_DATA_LEN);
+		dlen = le_get16(rom + pds + PCIR_DATA_LEN);
 		if (dlen < ROM_PCIR_LEN_MIN || dlen == 0xffff ||
 		    n - pds < dlen)
 			break;
 		last = rom[pds + PCIR_LAST] & PCIR_LAST_BIT;
-		length = get16(rom + pds + PCIR_IMAGE_LEN);
+		length = le_get16(rom + pds + PCIR_IMAGE_LEN);
 		image += (size_t)length * ROM_SECTOR;
 		/* The next must hold a header too, or the walk ends here. */
 		if (!last && (image > n || n - image < ROM_HEADER_SIZE ||
-		    get16(rom + image) != 0xaa55))
+		    le_get16(rom + image) != 0xaa55))
 			break;
 	} while (length != 0 && !last);
 	return (image < n ? image : n);

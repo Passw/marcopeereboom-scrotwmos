@@ -29,6 +29,7 @@
 
 #include "lib/libkeys/aead.h"
 #include "lib/libkeys/VENDOR/tweetnacl.h"
+#include "lib/libcompat/le.h"
 
 #include <string.h>
 
@@ -37,15 +38,6 @@
 #define MACBUF_LEN	(2 * (AEAD_MAX_PT + 15) + 16)
 /* keystream: 32 bytes for the Poly1305 key, then AEAD_MAX_PT to encrypt. */
 #define KSBUF_LEN	(POLY_KEY_LEN + AEAD_MAX_PT)
-
-static void
-store_le64(uint8_t out[8], uint64_t v)
-{
-	int	i;
-
-	for (i = 0; i < 8; i++)
-		out[i] = (uint8_t)(v >> (8 * i));
-}
 
 /* Build the RFC-8439 MAC input into mac (>= MACBUF_LEN); return its length. */
 static size_t
@@ -66,9 +58,9 @@ mac_input(const uint8_t *aad, size_t aadlen, const uint8_t *ct, size_t ctlen,
 	pad = (16 - (ctlen & 15)) & 15;
 	memset(mac + n, 0, pad);
 	n += pad;
-	store_le64(mac + n, (uint64_t)aadlen);
+	le_put64(mac + n, (uint64_t)aadlen);
 	n += 8;
-	store_le64(mac + n, (uint64_t)ctlen);
+	le_put64(mac + n, (uint64_t)ctlen);
 	n += 8;
 	return (n);
 }
