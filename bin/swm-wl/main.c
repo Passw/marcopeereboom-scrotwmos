@@ -8308,12 +8308,30 @@ xdg_toplevel_map(struct wl_listener *listener, void *data)
 	}
 }
 
+/*
+ * The seat off a window about to be freed: onto the next, or, when none
+ * can take it, nowhere.  It must leave either way.
+ */
+void
+seat_off_gone(struct wl_win *ww)
+{
+	struct swm_win	*next;
+
+	if (wscr.base.focus != &ww->w)
+		return;
+	next = get_focus_other(&ww->w);
+	if (next == NULL || !focus_view(WL_WIN(next))) {
+		ww->w.ws->focus = NULL;
+		ww->w.ws->focus_raise = NULL;
+		unfocus_current();
+	}
+}
+
 static void
 xdg_toplevel_unmap(struct wl_listener *listener, void *data)
 {
 	struct wl_win		*ww;
 	struct swm_screen	*s = &wscr.base;
-	struct swm_win		*next;
 
 	(void)data;
 	ww = wl_container_of(listener, ww, unmap);
@@ -8349,19 +8367,7 @@ xdg_toplevel_unmap(struct wl_listener *listener, void *data)
 	 */
 	cursor_shape("default");
 
-	/* Focus the next window if this was focused. */
-	if (s->focus == &ww->w) {
-		next = get_focus_other(&ww->w);
-		/*
-		 * The window is about to be freed, so the seat must
-		 * leave it whether or not the next one can take it.
-		 */
-		if (next == NULL || !focus_view(WL_WIN(next))) {
-			ww->w.ws->focus = NULL;
-			ww->w.ws->focus_raise = NULL;
-			unfocus_current();
-		}
-	}
+	seat_off_gone(ww);
 
 	win_remove(&ww->w);
 	ww->w.ws = NULL;
@@ -8422,8 +8428,6 @@ xdg_toplevel_commit(struct wl_listener *listener, void *data)
 void
 wl_win_gone(struct wl_win *ww)
 {
-	struct swm_screen	*s = &wscr.base;
-
 	if (grab_win == ww)
 		end_interactive();
 
@@ -8433,21 +8437,7 @@ wl_win_gone(struct wl_win *ww)
 	if (ww->w.ws != NULL) {
 		kill_refs(&ww->w);
 
-		if (s->focus == &ww->w) {
-			struct swm_win	*next;
-
-			/*
-			 * The window is about to be freed, so the seat
-			 * must leave it whether or not the next one can
-			 * take it.
-			 */
-			next = get_focus_other(&ww->w);
-			if (next == NULL || !focus_view(WL_WIN(next))) {
-				ww->w.ws->focus = NULL;
-				ww->w.ws->focus_raise = NULL;
-				unfocus_current();
-			}
-		}
+		seat_off_gone(ww);
 		win_remove(&ww->w);
 	}
 

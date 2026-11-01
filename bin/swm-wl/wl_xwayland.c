@@ -479,7 +479,6 @@ xwayland_surface_unmap(struct wl_listener *listener, void *data)
 {
 	struct wl_win		*ww;
 	struct swm_screen	*s = &wscr.base;
-	struct swm_win		*next;
 
 	(void)data;
 	ww = wl_container_of(listener, ww, unmap);
@@ -545,19 +544,7 @@ xwayland_surface_unmap(struct wl_listener *listener, void *data)
 		ww->w.ewmh_flags &= ~SWM_F_HIDDEN;
 	}
 
-	/* Focus the next window if this was focused. */
-	if (s->focus == &ww->w) {
-		next = get_focus_other(&ww->w);
-		/*
-		 * The window is about to be freed, so the seat must
-		 * leave it whether or not the next one can take it.
-		 */
-		if (next == NULL || !focus_view(WL_WIN(next))) {
-			ww->w.ws->focus = NULL;
-			ww->w.ws->focus_raise = NULL;
-			unfocus_current();
-		}
-	}
+	seat_off_gone(ww);
 
 	win_remove(&ww->w);
 	ww->w.ws = NULL;
