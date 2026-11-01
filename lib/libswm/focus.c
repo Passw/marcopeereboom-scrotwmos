@@ -251,6 +251,47 @@ done:
 	return (winfocus);
 }
 
+/*
+ * The window focus moves to from cur, next or back along ws's list,
+ * around: a main window shown, none that quirks out of the cycle.  With
+ * no cur, the first (or last) shown.  NULL, or cur, for nowhere to go.
+ * A cur on another list (a free window) walks its own first, then ws's.
+ */
+struct swm_win *
+win_cycle(struct swm_workspace *ws, struct swm_win *cur, bool next)
+{
+	struct swm_win	*w;
+	int		 i, n;
+
+	if (cur == NULL) {
+		w = next ? TAILQ_FIRST(&ws->winlist) :
+		    TAILQ_LAST(&ws->winlist, swm_win_list);
+		while (w != NULL && HIDDEN(w))
+			w = next ? TAILQ_NEXT(w, entry) :
+			    TAILQ_PREV(w, swm_win_list, entry);
+		return (w);
+	}
+	n = count_win(ws, SWM_COUNT_ALL);
+	if (cur->ws != NULL && cur->ws != ws)
+		n += count_win(cur->ws, SWM_COUNT_ALL);
+	w = cur->main;
+	for (i = 0; i < n; i++) {
+		w = next ? TAILQ_NEXT(w, entry) :
+		    TAILQ_PREV(w, swm_win_list, entry);
+		if (w == NULL)
+			w = next ? TAILQ_FIRST(&ws->winlist) :
+			    TAILQ_LAST(&ws->winlist, swm_win_list);
+		if (w == NULL)
+			break;
+		if (HIDDEN(w) || !win_main(w))
+			continue;
+		if (w->quirks & SWM_Q_NOFOCUSCYCLE)
+			continue;
+		break;
+	}
+	return (w);
+}
+
 /* --- Focus setters ------------------------------------------------------- */
 
 /*

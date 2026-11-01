@@ -1924,9 +1924,8 @@ focus(struct swm_screen *s, union swm_arg *args, int flags)
 {
 	struct swm_region	*r;
 	struct swm_win		*head, *cur_focus = NULL, *winfocus = NULL;
-	struct swm_win_list	*wl = NULL;
 	struct swm_workspace	*ws, *cws, *wws;
-	int			i, d, wincount;
+	int			i, d;
 
 	(void)flags;
 
@@ -1934,7 +1933,6 @@ focus(struct swm_screen *s, union swm_arg *args, int flags)
 		return;
 
 	ws = r->ws;
-	wl = &ws->winlist;
 
 	cur_focus = s->focus;
 	if (cur_focus == NULL)
@@ -1944,59 +1942,18 @@ focus(struct swm_screen *s, union swm_arg *args, int flags)
 	    WINID(cur_focus));
 
 	/* Make sure an uniconified window has focus, if one exists. */
-	if (cur_focus == NULL) {
-		cur_focus = TAILQ_FIRST(wl);
-		while (cur_focus != NULL && HIDDEN(cur_focus))
-			cur_focus = TAILQ_NEXT(cur_focus, entry);
-
-		DNPRINTF(SWM_D_FOCUS, "new cur_focus: %#lx\n",
-		    WINID(cur_focus));
-	}
+	if (cur_focus == NULL)
+		cur_focus = win_cycle(ws, NULL, true);
 
 	cws = cur_focus ? cur_focus->ws : NULL;
 
 	switch (args->id) {
 	case SWM_ARG_ID_FOCUSPREV:
-		if (cur_focus == NULL)
-			goto out;
-
-		wincount = count_win(ws, SWM_COUNT_ALL) +
-		    count_win(s->r->ws, SWM_COUNT_ALL);
-		winfocus = cur_focus->main;
-		for (i = 0; i < wincount; ++i) {
-			winfocus = TAILQ_PREV(winfocus, swm_win_list, entry);
-			if (winfocus == NULL) {
-				winfocus = TAILQ_LAST(wl, swm_win_list);
-				if (winfocus == NULL)
-					break;
-			}
-			if (HIDDEN(winfocus) || !win_main(winfocus))
-				continue;
-			if (winfocus->quirks & SWM_Q_NOFOCUSCYCLE)
-				continue;
-			break;
-		}
-		break;
 	case SWM_ARG_ID_FOCUSNEXT:
 		if (cur_focus == NULL)
 			goto out;
-
-		wincount = count_win(ws, SWM_COUNT_ALL) +
-		    count_win(s->r->ws, SWM_COUNT_ALL);
-		winfocus = cur_focus->main;
-		for (i = 0; i < wincount; ++i) {
-			winfocus = TAILQ_NEXT(winfocus, entry);
-			if (winfocus == NULL) {
-				winfocus = TAILQ_FIRST(wl);
-				if (winfocus == NULL)
-					break;
-			}
-			if (HIDDEN(winfocus) || !win_main(winfocus))
-				continue;
-			if (winfocus->quirks & SWM_Q_NOFOCUSCYCLE)
-				continue;
-			break;
-		}
+		winfocus = win_cycle(ws, cur_focus,
+		    args->id == SWM_ARG_ID_FOCUSNEXT);
 		break;
 	case SWM_ARG_ID_FOCUSMAIN:
 		if (cur_focus == NULL)

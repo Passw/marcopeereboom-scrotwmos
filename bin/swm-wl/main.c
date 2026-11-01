@@ -1859,55 +1859,28 @@ end_interactive(void)
 
 /* --- Actions ------------------------------------------------------------- */
 
-/* Focus the next (or the previous) main window on the workspace, around. */
+/* Focus the next (or the previous) window on the workspace (win_cycle). */
 static void
 action_focus_cycle(bool next)
 {
 	struct swm_screen	*s = &wscr.base;
 	struct swm_workspace	*ws;
 	struct swm_win		*cur, *w;
-	int			 i, wincount;
 
 	cur = s->focus;
 	if (cur == NULL) {
 		/* No focus; try to find something. */
 		if (s->r_focus == NULL || s->r_focus->ws == NULL)
 			return;
-		ws = s->r_focus->ws;
-		w = next ? TAILQ_FIRST(&ws->winlist) :
-		    TAILQ_LAST(&ws->winlist, swm_win_list);
-		while (w != NULL && HIDDEN(w))
-			w = next ? TAILQ_NEXT(w, entry) :
-			    TAILQ_PREV(w, swm_win_list, entry);
-		if (w != NULL)
+		if ((w = win_cycle(s->r_focus->ws, NULL, next)) != NULL)
 			focus_view(WL_WIN(w));
 		return;
 	}
-
 	/* A window on no workspace has nothing to cycle within. */
-	ws = cur->ws;
-	if (ws == NULL)
+	if ((ws = cur->ws) == NULL)
 		return;
-	wincount = count_win(ws, SWM_COUNT_ALL);
-	w = cur->main;	/* Start from the main (parent) window. */
-	for (i = 0; i < wincount; i++) {
-		w = next ? TAILQ_NEXT(w, entry) :
-		    TAILQ_PREV(w, swm_win_list, entry);
-		if (w == NULL)
-			w = next ? TAILQ_FIRST(&ws->winlist) :
-			    TAILQ_LAST(&ws->winlist, swm_win_list);
-		if (w == NULL)
-			break;
-		if (HIDDEN(w) || !win_main(w))
-			continue;
-		if (w->quirks & SWM_Q_NOFOCUSCYCLE)
-			continue;
-		break;
-	}
-
-	if (w == NULL || w == cur)
+	if ((w = win_cycle(ws, cur, next)) == NULL || w == cur)
 		return;
-
 	swm_apply_unfocus(ws, NULL, NULL);
 	focus_view(WL_WIN(w));
 	do_stack();

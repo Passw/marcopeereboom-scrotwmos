@@ -1200,27 +1200,17 @@ action_focus_main(void)
 	send_bar();
 }
 
+/* Focus the next (or the previous) window on the workspace (win_cycle). */
 static void
-action_focus_next(void)
+action_focus_cycle(bool next)
 {
 	struct swm_screen	*s = &wscr.base;
 	struct swm_win		*w;
 
-	if (s->focus == NULL)
+	if (s->focus == NULL || s->focus->ws == NULL ||
+	    (w = win_cycle(s->focus->ws, s->focus, next)) == NULL ||
+	    w == s->focus)
 		return;
-
-	/* Skip hidden (iconified) windows. */
-	w = TAILQ_NEXT(s->focus, entry);
-	while (w != NULL && HIDDEN(w))
-		w = TAILQ_NEXT(w, entry);
-	if (w == NULL) {
-		w = TAILQ_FIRST(&s->focus->ws->winlist);
-		while (w != NULL && HIDDEN(w))
-			w = TAILQ_NEXT(w, entry);
-	}
-	if (w == NULL || w == s->focus)
-		return;
-
 	set_focus(s, w);
 	set_ws_focus(w->ws, w);
 	send_layout();
@@ -1228,30 +1218,15 @@ action_focus_next(void)
 }
 
 static void
+action_focus_next(void)
+{
+	action_focus_cycle(true);
+}
+
+static void
 action_focus_prev(void)
 {
-	struct swm_screen	*s = &wscr.base;
-	struct swm_win		*w;
-
-	if (s->focus == NULL)
-		return;
-
-	/* Skip hidden (iconified) windows. */
-	w = TAILQ_PREV(s->focus, swm_win_list, entry);
-	while (w != NULL && HIDDEN(w))
-		w = TAILQ_PREV(w, swm_win_list, entry);
-	if (w == NULL) {
-		w = TAILQ_LAST(&s->focus->ws->winlist, swm_win_list);
-		while (w != NULL && HIDDEN(w))
-			w = TAILQ_PREV(w, swm_win_list, entry);
-	}
-	if (w == NULL || w == s->focus)
-		return;
-
-	set_focus(s, w);
-	set_ws_focus(w->ws, w);
-	send_layout();
-	send_bar();
+	action_focus_cycle(false);
 }
 
 static void
