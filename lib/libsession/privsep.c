@@ -7487,6 +7487,41 @@ monitor_out_pass(const struct pollfd *pfd)
 	next = (next + 1) % MONITOR_MAX_SESSIONS;
 }
 
+/* The compositor's requests, each to its handler. */
+static const struct {
+	uint32_t	op;
+	int		(*handle)(int ctl_fd);
+} monitor_ops[] = {
+	{ HELPER_OP_CREATE, handle_create },
+	{ HELPER_OP_DESTROY, handle_destroy },
+	{ HELPER_OP_LOG_TAIL, handle_log_tail },
+	{ HELPER_OP_NET_STATUS, handle_net_status },
+	{ HELPER_OP_FAN_STATUS, handle_fan_status },
+	{ HELPER_OP_FW_STATUS, handle_fw_status },
+	{ HELPER_OP_GPU_STATUS, handle_gpu_status },
+	{ HELPER_OP_DISK_STATUS, handle_disk_status },
+	{ HELPER_OP_DEVICE, handle_device },
+	{ HELPER_OP_SCREEN_SCENE, handle_screen_scene },
+	{ HELPER_OP_GPU_APPROVE, handle_gpu_approve },
+	{ HELPER_OP_TM_STATUS, handle_tm_status },
+	{ HELPER_OP_SETTINGS, handle_settings },
+	{ HELPER_OP_TM_SET, handle_tm_set },
+	{ HELPER_OP_TM_LIST, handle_tm_list },
+	{ HELPER_OP_SLEEP, handle_sleep },
+	{ HELPER_OP_SCREEN_VERIFY, handle_screen_verify },
+};
+
+static int (*
+monitor_op(uint32_t op))(int)
+{
+	size_t	i;
+
+	for (i = 0; i < sizeof(monitor_ops) / sizeof(monitor_ops[0]); i++)
+		if (monitor_ops[i].op == op)
+			return (monitor_ops[i].handle);
+	return (NULL);
+}
+
 static void
 monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
     int async_fd)
@@ -7498,6 +7533,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	struct stat		st;
 	long long		quit_deadline_ms, now_ms;
 	int			nfds, quit_forwarded, seat_client;
+	int			(*handle)(int);
 	uint64_t		lnow;
 	int			i, k;
 	int			child_gone;	/* broke on compositor EOF/HUP */
@@ -8020,79 +8056,12 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 				goto fatal;
 			}
 
-			switch (cmd.op) {
-			case HELPER_OP_CREATE:
-				if (handle_create(ctl_fd) != 0)
-					goto fatal;
-				break;
-			case HELPER_OP_DESTROY:
-				if (handle_destroy(ctl_fd) != 0)
-					goto fatal;
-				break;
-			case HELPER_OP_LOG_TAIL:
-				if (handle_log_tail(ctl_fd) != 0)
-					goto fatal;
-				break;
-			case HELPER_OP_NET_STATUS:
-				if (handle_net_status(ctl_fd) != 0)
-					goto fatal;
-				break;
-			case HELPER_OP_FAN_STATUS:
-				if (handle_fan_status(ctl_fd) != 0)
-					goto fatal;
-				break;
-			case HELPER_OP_FW_STATUS:
-				if (handle_fw_status(ctl_fd) != 0)
-					goto fatal;
-				break;
-			case HELPER_OP_GPU_STATUS:
-				if (handle_gpu_status(ctl_fd) != 0)
-					goto fatal;
-				break;
-			case HELPER_OP_DISK_STATUS:
-				if (handle_disk_status(ctl_fd) != 0)
-					goto fatal;
-				break;
-			case HELPER_OP_DEVICE:
-				if (handle_device(ctl_fd) != 0)
-					goto fatal;
-				break;
-			case HELPER_OP_SCREEN_SCENE:
-				if (handle_screen_scene(ctl_fd) != 0)
-					goto fatal;
-				break;
-			case HELPER_OP_GPU_APPROVE:
-				if (handle_gpu_approve(ctl_fd) != 0)
-					goto fatal;
-				break;
-			case HELPER_OP_TM_STATUS:
-				if (handle_tm_status(ctl_fd) != 0)
-					goto fatal;
-				break;
-			case HELPER_OP_SETTINGS:
-				if (handle_settings(ctl_fd) != 0)
-					goto fatal;
-				break;
-			case HELPER_OP_TM_SET:
-				if (handle_tm_set(ctl_fd) != 0)
-					goto fatal;
-				break;
-			case HELPER_OP_TM_LIST:
-				if (handle_tm_list(ctl_fd) != 0)
-					goto fatal;
-				break;
-			case HELPER_OP_SLEEP:
-				if (handle_sleep(ctl_fd) != 0)
-					goto fatal;
-				break;
-			case HELPER_OP_SCREEN_VERIFY:
-				if (handle_screen_verify(ctl_fd) != 0)
-					goto fatal;
-				break;
-			default:
+			if ((handle = monitor_op(cmd.op)) == NULL) {
 				warnx("monitor: unknown op: %u", cmd.op);
 				goto fatal;
 			}
+			if (handle(ctl_fd) != 0)
+				goto fatal;
 		} else if (pfd[0].revents & (POLLHUP | POLLERR)) {
 			/* Compositor died — kill all sessions and exit. */
 			child_gone = 1;
