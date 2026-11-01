@@ -1,0 +1,28 @@
+PCI: a slow link given 5 s after a bus reset
+
+On an RTX 2000 Ada under dom0 the link behind root port 0000:00:01.0 does
+not come back within PCIE_LINK_RETRAIN_TIMEOUT_MS after a secondary bus
+reset: "Data Link Layer Link Active not set in 100 msec", and
+reset_subordinate fails with ENOTTY at 1031 ms, though the card's
+config space reads again at once after.  The kernel then restores the
+card's saved state with the link perhaps still down, and the monitor
+holds the GPU for the boot.  The same card and port take 250 ms under
+Void's kernel; why dom0's take longer is not known.
+
+PCIE_LINK_RETRAIN_TIMEOUT_MS only bounds a wait: a link that comes up
+sooner is not delayed, and a link that never comes up costs 5 s, not 1.
+The kernel already gives a card 60 s to answer after its link is up.
+
+Check: drivers/pci/pci.h #define PCIE_LINK_RETRAIN_TIMEOUT_MS	5000
+
+--- a/drivers/pci/pci.h
++++ b/drivers/pci/pci.h
+@@ -20,7 +20,7 @@
+ 
+ #define PCI_VSEC_ID_INTEL_TBT	0x1234	/* Thunderbolt */
+ 
+-#define PCIE_LINK_RETRAIN_TIMEOUT_MS	1000
++#define PCIE_LINK_RETRAIN_TIMEOUT_MS	5000
+ 
+ /*
+  * Power stable to PERST# inactive.
