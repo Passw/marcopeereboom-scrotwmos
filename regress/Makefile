@@ -544,7 +544,7 @@ APPLIANCE_SIG = ../lib/libsignify/verify.c \
 	-Wl,-Bstatic -lzstd -Wl,-Bdynamic
 APPLIANCE_TEST_KEY = $(APPLIANCE_KEY) -DAPPLIANCE_RELEASE_PK_IS_TEST
 APPLIANCE_SRCS = ../installer/appliance.c ../installer/fill.c ../installer/kernels.c ../installer/upgrade.c ../installer/provision.c ../installer/execute.c ../installer/answer.c ../installer/plan.c ../installer/plan_gen.c ../installer/disk.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c
-$(B)/test_appliance: test_appliance.c $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/provision.h kernels_fixture.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B) $(B)/mkkeys $(B)/conf_check $(B)/xbps_standin swmtool-test swmtool-nokey
+$(B)/test_appliance: test_appliance.c $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/provision.h kernels_fixture.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B) $(B)/mkkeys $(B)/conf_check $(B)/xbps_standin $(B)/keys_open_disk swmtool-test swmtool-nokey
 	$(CC) $(CFLAGS) $(APPLIANCE_TEST_KEY) -DREGRESS_DIR=\"$(CURDIR)\" -D_GNU_SOURCE $(LDFLAGS) -o $@ test_appliance.c $(APPLIANCE_SRCS) $(APPLIANCE_SIG) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
 
 $(B)/test_firmware: test_firmware.c ../installer/firmware.c ../lib/libsession/beneath.c ../lib/libsession/session_rw.c ../installer/execute.c ../installer/firmware.h ../installer/install.h $(LIBKEYS) $(LIBCOMPAT) | $(B)

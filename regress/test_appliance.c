@@ -3624,8 +3624,8 @@ point_legs(const char *espdev, const char *store, const char *pf,
  * session has one; with its record gone from the session's directory (a
  * reinstall), init adopts the place's header, its copies kept; place
  * open beside an open of the world reaches the place, the open kept.  The
- * place is a file, so not the boot disk.  No /dev/kvm: said, passed
- * over.  0, or -1.
+ * place is a file, so not the boot disk.  No /dev/kvm, or a tree with
+ * no swm-vmm or kernels: said, passed over.  0, or -1.
  */
 static int
 place_legs(const char *espdev, const char *pf, const char *store,
@@ -3640,6 +3640,13 @@ place_legs(const char *espdev, const char *pf, const char *store,
 
 	if (access("/dev/kvm", R_OK | W_OK) != 0)
 		return (1);
+	if ((access(REGRESS_DIR "/../build/vmm/swm-vmm", X_OK) != 0 &&
+	    access(REGRESS_DIR "/../bin/swm-vmm", X_OK) != 0) ||
+	    access(REGRESS_DIR "/../build/kernel", F_OK) != 0) {
+		printf("\n    no backup VM in this tree: make check-backup-vm "
+		    "builds its parts\n");
+		return (1);
+	}
 	/* marco's credential: a close before wrote none. */
 	(void)snprintf(img, sizeof(img), "%s %s\n", users[0], passes[0]);
 	puts_to(pf, img, 0600);
@@ -4254,7 +4261,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 		for (k = 0; k < OPEN_LEGS; k++) {
 			TEST(open_leg[k]);
 			if (r[1] & 1 << k)
-				SKIPM("no /dev/kvm here");
+				SKIPM("no /dev/kvm, or no backup VM here");
 			else if (r[0] & 1 << k)
 				FAILM("see the lo* logs");
 			else
