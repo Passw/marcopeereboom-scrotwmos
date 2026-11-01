@@ -36,6 +36,7 @@
 
 #include "bin/scrotwmd/frame_copy.h"
 #include "bin/scrotwmd/frame_give.h"
+#include "bin/scrotwmd/bufs.h"
 #include "bin/scrotwmd/guest.h"
 #include "bin/scrotwmd/guest_frame.h"
 #include "bin/scrotwmd/guest_gpu.h"
@@ -206,16 +207,11 @@ static struct wlr_output		*headless_output;
 static struct wlr_scene_output		*scene_output;
 
 /* Frames as dma-bufs (dbuf_frame): the epoch, its swapchain, serials. */
-#define SWD_BUF_SLOTS	WLR_SWAPCHAIN_CAP
-_Static_assert(GFR_FRAMES >= SWD_BUF_SLOTS, "a waiting frame for every buffer");
+_Static_assert(GFR_FRAMES >= BUFS_SLOTS, "a waiting frame for every buffer");
 static struct {
 	struct bus_buf_formats	 bf;	/* the last BUF_FORMATS; epoch 0: none */
 	struct wlr_swapchain	*sc;	/* NULL: frames copied */
-	struct {
-		struct wlr_buffer	*b;
-		uint64_t		 serial;
-		int			 held;	/* framed, locked till its release */
-	} s[SWD_BUF_SLOTS];
+	struct bufs		 bufs;	/* the buffers dom0 has */
 	uint64_t		 serial;	/* the last one used */
 	int			 whole;	/* the next frame is whole */
 	int			 owed;	/* a frame found no free buffer */
@@ -2800,28 +2796,11 @@ static const struct wlr_allocator_interface gv_alloc_impl = {
 	.create_buffer = gv_alloc_create,
 	.destroy = gv_alloc_destroy,
 };
-/* 0 sent, -1 not: said. */
-static int
-dbuf_send(struct bus_msg *msg, int fd)
-{
-	if ((fd >= 0 ? bus_conn_send_fd(&bus, msg, fd) :
-	    bus_conn_send(&bus, msg)) == 0)
-		return (0);
-	wlr_log(WLR_ERROR, "bus: %s send failed",
-	    bus_msg_type_name(msg->hdr.type));
-	return (-1);
-}
-
 /* The buffers dom0 holds, and a guest's frames that wait to be sent. */
 static int
 dbuf_held(void)
 {
-	size_t	i;
-	int	n = (int)dbs.wait.n;
-
-	for (i = 0; i < SWD_BUF_SLOTS; i++)
-		n += dbs.s[i].held;
-	return (n);
+	return ((int)dbs.wait.n + bufs_held(&dbs.bufs));
 }
 
 /* Why this BUF_FORMATS leaves the session copying; NULL: it need not. */
@@ -2859,32 +2838,16 @@ dbuf_unlock(void *b)
 static void
 dbuf_drop(void)
 {
-	struct bus_msg	msg;
-	size_t		i;
-
 	if (dbs.wait_src != NULL) {
 		wl_event_source_remove(dbs.wait_src);
 		dbs.wait_src = NULL;
 	}
 	gfr_clear(&dbs.wait, dbuf_unlock);
-	for (i = 0; i < SWD_BUF_SLOTS; i++) {
-		if (dbs.s[i].b == NULL)
-			continue;
-		/*
-		 * A buffer dom0 gave is its own, never removed: what it
-		 * holds stays held in gv till its release.
-		 */
-		if (!dbuf_given()) {
-			memset(&msg, 0, sizeof(msg));
-			msg.hdr.type = BUS_MSG_BUF_REMOVE;
-			msg.hdr.len = sizeof(msg.u.buf_remove);
-			msg.u.buf_remove.serial = dbs.s[i].serial;
-			(void)dbuf_send(&msg, -1);
-		}
-		if (dbs.s[i].held)
-			wlr_buffer_unlock(dbs.s[i].b);
-		memset(&dbs.s[i], 0, sizeof(dbs.s[i]));
-	}
+	/*
+	 * A buffer dom0 gave is its own, never removed: what it holds
+	 * stays held in gv till its release.
+	 */
+	bufs_drop(&dbs.bufs, dbuf_given() ? NULL : &bus);
 	if (dbs.sc != NULL) {
 		wlr_swapchain_destroy(dbs.sc);
 		dbs.sc = NULL;
@@ -2944,27 +2907,27 @@ dbuf_start(void)
 	 */
 	wlr_swapchain_destroy(headless_output->swapchain);
 	headless_output->swapchain = NULL;
-	memcpy(mods, dbs.bf.modifier, sizeof(mods));
-	memset(&fmt, 0, sizeof(fmt));
-	fmt.format = DRM_FORMAT_XRGB8888;
-	fmt.len = fmt.capacity = (size_t)dbs.bf.n;
-	fmt.modifiers = mods;
 	/*
 	 * dom0 gives: the one modifier of its this session's allocator
 	 * takes, picked once an epoch, and the swapchain on it alone.
 	 */
 	if (dbuf_given()) {
+		memcpy(mods, dbs.bf.modifier, sizeof(mods));
+		memset(&fmt, 0, sizeof(fmt));
+		fmt.format = DRM_FORMAT_XRGB8888;
+		fmt.len = fmt.capacity = (size_t)dbs.bf.n;
+		fmt.modifiers = mods;
 		if (!gv.answered &&
 		    dbuf_probe(w, h, &fmt, &gv.modifier) != 0) {
 			wlr_log(WLR_ERROR, "frames copied (no buffer of this "
 			    "GPU's on dom0's modifiers)");
 			return (-1);
 		}
-		mods[0] = gv.modifier;
-		fmt.len = 1;
-	}
-	if ((dbs.sc = wlr_swapchain_create(dbuf_given() ? &gv_alloc :
-	    wl_allocator, w, h, &fmt)) == NULL) {
+		dbs.sc = bufs_swapchain(&gv_alloc, w, h, &gv.modifier, 1);
+	} else
+		dbs.sc = bufs_swapchain(wl_allocator, w, h, dbs.bf.modifier,
+		    (size_t)dbs.bf.n);
+	if (dbs.sc == NULL) {
 		wlr_log(WLR_ERROR, "frames copied (no swapchain on dom0's "
 		    "modifiers)");
 		return (-1);
@@ -2996,7 +2959,7 @@ dbuf_pick(void)
 	}
 	gv.answered = 1;
 	gv.picked = dbs.sc != NULL;
-	(void)dbuf_send(&msg, -1);
+	(void)bufs_send(&bus, &msg, -1);
 }
 
 /*
@@ -3048,7 +3011,6 @@ static void
 bus_handle_buf_release(struct bus_msg *msg)
 {
 	uint64_t	i;
-	size_t		j;
 
 	if (bus_msg_validate_buf_release(&msg->u.buf_release) != 0) {
 		wlr_log(WLR_ERROR, "BUF_RELEASE: invalid payload");
@@ -3056,12 +3018,7 @@ bus_handle_buf_release(struct bus_msg *msg)
 	}
 	for (i = 0; i < msg->u.buf_release.n; i++) {
 		fgv_released(&gv, msg->u.buf_release.serial[i]);
-		for (j = 0; j < SWD_BUF_SLOTS; j++)
-			if (dbs.s[j].held && dbs.s[j].serial ==
-			    msg->u.buf_release.serial[i]) {
-				dbs.s[j].held = 0;
-				wlr_buffer_unlock(dbs.s[j].b);
-			}
+		(void)bufs_release(&dbs.bufs, msg->u.buf_release.serial[i]);
 	}
 	if (dbs.owed) {
 		dbs.owed = 0;
@@ -3108,28 +3065,25 @@ dbuf_serial(struct wlr_buffer *b)
 	struct wlr_dmabuf_attributes	 a;
 	struct gv_buffer		*gb;
 	struct bus_msg			 msg;
-	size_t				 i, slot = SWD_BUF_SLOTS;
+	uint64_t			 serial;
 	uint32_t			 res = 0;
-	int				 p;
 
-	for (i = 0; i < SWD_BUF_SLOTS; i++) {
-		if (dbs.s[i].b == b)
-			return (dbs.s[i].serial);
-		if (dbs.s[i].b == NULL && slot == SWD_BUF_SLOTS)
-			slot = i;
-	}
+	if ((serial = bufs_serial(&dbs.bufs, b)) != 0)
+		return (serial);
 	/* dom0 gave it: its serial is dom0's, and dom0 has it. */
 	if (dbuf_given()) {
-		if (slot == SWD_BUF_SLOTS || b->impl != &gv_buffer_impl) {
+		if (b->impl != &gv_buffer_impl) {
 			wlr_log(WLR_ERROR, "a frame buffer dom0 did not give");
 			return (0);
 		}
 		gb = wl_container_of(b, gb, base);
-		dbs.s[slot].b = b;
-		dbs.s[slot].serial = gb->serial;
-		return (dbs.s[slot].serial);
+		if (bufs_add(&dbs.bufs, b, gb->serial) != 0) {
+			wlr_log(WLR_ERROR, "a frame buffer past the slots");
+			return (0);
+		}
+		return (gb->serial);
 	}
-	if (slot == SWD_BUF_SLOTS || !wlr_buffer_get_dmabuf(b, &a) ||
+	if (!bufs_room(&dbs.bufs) || !wlr_buffer_get_dmabuf(b, &a) ||
 	    a.n_planes < 1 || a.n_planes > BUS_BUF_PLANES) {
 		wlr_log(WLR_ERROR, "a frame buffer has no dma-buf to send");
 		return (0);
@@ -3142,27 +3096,11 @@ dbuf_serial(struct wlr_buffer *b)
 		wlr_output_update_needs_frame(headless_output);
 		return (0);
 	}
-	memset(&msg, 0, sizeof(msg));
-	msg.hdr.type = BUS_MSG_BUF_ADD;
-	msg.hdr.len = sizeof(msg.u.buf_add);
-	msg.u.buf_add.epoch = dbs.bf.epoch;
-	msg.u.buf_add.serial = ++dbs.serial;
-	msg.u.buf_add.width = (uint64_t)b->width;
-	msg.u.buf_add.height = (uint64_t)b->height;
-	msg.u.buf_add.format = BUS_BUF_XRGB8888;
-	msg.u.buf_add.modifier = a.modifier;
-	msg.u.buf_add.planes = (uint64_t)a.n_planes;
-	/* Every plane is in the first plane's object (Intel's GBM). */
-	for (p = 0; p < a.n_planes; p++) {
-		msg.u.buf_add.offset[p] = a.offset[p];
-		msg.u.buf_add.stride[p] = a.stride[p];
-	}
-	msg.u.buf_add.res = res;
+	bufs_add_msg(&msg, dbs.bf.epoch, dbs.serial + 1, b, &a, res);
 	/* Not sent: dom0 never has it, so it is never framed or held. */
-	if (dbuf_send(&msg, guest ? -1 : a.fd[0]) != 0)
+	if (bufs_send(&bus, &msg, guest ? -1 : a.fd[0]) != 0)
 		return (0);
-	dbs.s[slot].b = b;
-	dbs.s[slot].serial = dbs.serial;
+	(void)bufs_add(&dbs.bufs, b, ++dbs.serial);
 	return (dbs.serial);
 }
 
@@ -3176,7 +3114,6 @@ dbuf_send_frame(struct wlr_buffer *b, const struct bus_buf_frame *bf)
 {
 	struct bus_msg	msg;
 	uint64_t	serial;
-	size_t		i;
 
 	if ((serial = dbuf_serial(b)) == 0) {
 		dbs.whole = 1;
@@ -3189,15 +3126,11 @@ dbuf_send_frame(struct wlr_buffer *b, const struct bus_buf_frame *bf)
 		msg.u.buf_frame = *bf;
 	msg.u.buf_frame.serial = serial;
 	/* Not sent: no release comes, so it is not held. */
-	if (dbuf_send(&msg, -1) != 0) {
+	if (bufs_send(&bus, &msg, -1) != 0) {
 		dbs.whole = 1;
 		return;
 	}
-	for (i = 0; i < SWD_BUF_SLOTS; i++)
-		if (dbs.s[i].b == b && !dbs.s[i].held) {
-			dbs.s[i].held = 1;
-			wlr_buffer_lock(b);
-		}
+	bufs_hold(&dbs.bufs, b);
 	fgv_framed(&gv, serial);
 	dbs.whole = 0;
 }
@@ -3330,9 +3263,6 @@ dbuf_frame(struct wlr_output_state *state)
 {
 	struct bus_buf_frame	 bf;
 	pixman_region32_t	 dmg;
-	pixman_box32_t		*r, *e;
-	size_t			 i;
-	int			 n;
 
 	pixman_region32_init(&dmg);
 	if (!dbs.whole && (state->committed & WLR_OUTPUT_STATE_DAMAGE))
@@ -3342,20 +3272,7 @@ dbuf_frame(struct wlr_output_state *state)
 		pixman_region32_fini(&dmg);
 		return;
 	}
-	memset(&bf, 0, sizeof(bf));
-	r = pixman_region32_rectangles(&dmg, &n);
-	if (!dbs.whole && n > BUS_BUF_DAMAGE) {
-		e = pixman_region32_extents(&dmg);
-		r = e;
-		n = 1;
-	}
-	for (i = 0; !dbs.whole && i < (size_t)n; i++) {
-		bf.damage[i].x = (uint64_t)r[i].x1;
-		bf.damage[i].y = (uint64_t)r[i].y1;
-		bf.damage[i].w = (uint64_t)(r[i].x2 - r[i].x1);
-		bf.damage[i].h = (uint64_t)(r[i].y2 - r[i].y1);
-	}
-	bf.n = dbs.whole ? 0 : (uint64_t)n;
+	bufs_damage(&bf, &dmg, dbs.whole);
 	pixman_region32_fini(&dmg);
 	if (guest)
 		dbuf_wait(state->buffer, &bf);

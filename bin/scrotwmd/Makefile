@@ -57,7 +57,7 @@ NOREAD_OBJS = $(B)/main-noread.o $(filter-out $(B)/main.o,$(OBJS))
 # The screen: scrotwmd's screen role, a link of
 # its own with no input code, the scene executor on GLES2.
 SCREEN = $(B)/swm-screen
-SCREEN_OBJS = $(B)/screen.o $(B)/screen_draw.o
+SCREEN_OBJS = $(B)/screen.o $(B)/screen_draw.o $(B)/bufs.o
 
 all: $(PROG) $(GLSYNC) $(NOREAD) $(SCREEN)
 
@@ -71,6 +71,9 @@ $(B)/screen.o: screen.c Makefile | $(B)
 
 $(B)/screen_draw.o: screen_draw.c Makefile | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ screen_draw.c
+
+$(B)/bufs.o: bufs.c Makefile | $(B)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ bufs.c
 
 -include $(SCREEN_OBJS:.o=.d)
 
@@ -104,7 +107,8 @@ GUEST_SRCS = ../../kernel/fb_cmdline.c ../../kernel/count.c \
 	../../lib/libsession/net_nl.c
 # swm-wl's own: the seat's clipboard (wl_clip.h), the log sink (wl_log.h).
 CLIP_SRCS = ../swm-wl/wl_clip.c ../swm-wl/wl_log.c
-OBJS = $(B)/main.o $(B)/frame_copy.o $(B)/frame_give.o $(B)/guest.o \
+OBJS = $(B)/main.o $(B)/bufs.o $(B)/frame_copy.o $(B)/frame_give.o \
+	$(B)/guest.o \
 	$(B)/guest_frame.o \
 	$(B)/guest_gpu.o \
 	$(B)/guest_kms.o $(B)/guest_mesa.o $(B)/guest_nv.o \
@@ -215,7 +219,8 @@ VENUS = $(A)/venus.o
 # guest_vk.c: Mesa installs none (as bin/vmm-gfx/Makefile's MESA_INC).
 MESA_VER := $(shell awk '$$1 == "mesa" { print $$2 }' ../swm-wl/upstream)
 MESA_INC = $(DOM0)/src/mesa-$(MESA_VER)/include
-AGENT_OBJS = $(A)/obj/main.o $(A)/obj/frame_copy.o $(A)/obj/frame_give.o \
+AGENT_OBJS = $(A)/obj/main.o $(A)/obj/bufs.o $(A)/obj/frame_copy.o \
+	$(A)/obj/frame_give.o \
 	$(A)/obj/guest.o \
 	$(A)/obj/guest_frame.o \
 	$(A)/obj/guest_gpu.o $(A)/obj/guest_kms.o $(A)/obj/guest_mesa.o \
@@ -234,7 +239,7 @@ static: $(A)/scrotwmd.full $(A)/test_vdrm $(A)/swm-screen.full
 # there); no Wayland socket, no libinput, no xkbcommon state, no seat,
 # no decoder of KEY, POINTER or SURFACE_CONFIGURE; nothing it could
 # load.
-SCREEN_AGENT_OBJS = $(A)/obj/screen.o $(A)/obj/screen_draw.o
+SCREEN_AGENT_OBJS = $(A)/obj/screen.o $(A)/obj/screen_draw.o $(A)/obj/bufs.o
 $(A)/swm-screen.full: $(SCREEN_AGENT_OBJS) $(PREFIX_DONE) \
     $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a
 	$(CC) -static-pie -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libcompat \

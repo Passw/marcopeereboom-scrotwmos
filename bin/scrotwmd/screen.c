@@ -42,6 +42,7 @@
  * VM has, puts them at 3 and 4, and powers the VM off at its exit.
  */
 
+#include "bin/scrotwmd/bufs.h"
 #include "bin/scrotwmd/screen_draw.h"
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
@@ -89,11 +90,7 @@ const char	 swm_iris_read_async = 1;
 struct scr_out {
 	struct bus_screen_output so;	/* epoch 0: none */
 	struct wlr_swapchain	*sc;	/* NULL: no frames */
-	struct {
-		struct wlr_buffer	*b;
-		uint64_t		 serial;
-		int			 held;	/* framed, locked till its release */
-	} s[WLR_SWAPCHAIN_CAP];
+	struct bufs		 bufs;	/* the buffers dom0 has */
 	int			 whole;	/* the next BUF_FRAME is whole */
 	int			 owed;	/* a SCENE taken and not drawn */
 	struct scr_frame	 f;
@@ -258,16 +255,6 @@ scr_lost(struct wl_listener *l, void *data)
 
 static struct wl_listener	 scr_lost_l = { .notify = scr_lost };
 
-static int
-scr_send(const struct bus_msg *m, int fd)
-{
-	if (bus_conn_send_fd(&bus, m, fd) != 0) {
-		wlr_log(WLR_ERROR, "screen: a send failed");
-		return (-1);
-	}
-	return (0);
-}
-
 /*
  * The output's buffers go: each dom0 has is removed (BUF_REMOVE; a
  * release that comes after names a serial no longer held), the locks
@@ -276,21 +263,7 @@ scr_send(const struct bus_msg *m, int fd)
 static void
 scr_out_drop(struct scr_out *o)
 {
-	struct bus_msg	m;
-	size_t		i;
-
-	for (i = 0; i < WLR_SWAPCHAIN_CAP; i++) {
-		if (o->s[i].b == NULL)
-			continue;
-		memset(&m, 0, sizeof(m));
-		m.hdr.type = BUS_MSG_BUF_REMOVE;
-		m.hdr.len = sizeof(m.u.buf_remove);
-		m.u.buf_remove.serial = o->s[i].serial;
-		(void)scr_send(&m, -1);
-		if (o->s[i].held)
-			wlr_buffer_unlock(o->s[i].b);
-		memset(&o->s[i], 0, sizeof(o->s[i]));
-	}
+	bufs_drop(&o->bufs, &bus);
 	if (o->sc != NULL) {
 		wlr_swapchain_destroy(o->sc);
 		o->sc = NULL;
@@ -431,41 +404,19 @@ scr_serial(struct scr_out *o, struct wlr_buffer *b)
 {
 	struct wlr_dmabuf_attributes	 a;
 	struct bus_msg			 m;
-	size_t				 i, slot = WLR_SWAPCHAIN_CAP;
-	uint32_t			 res;
-	int				 p;
+	uint64_t			 sn;
+	uint32_t			 res = 0;
 
-	for (i = 0; i < WLR_SWAPCHAIN_CAP; i++) {
-		if (o->s[i].b == b)
-			return (o->s[i].serial);
-		if (o->s[i].b == NULL && slot == WLR_SWAPCHAIN_CAP)
-			slot = i;
-	}
-	res = 0;
-	if (slot == WLR_SWAPCHAIN_CAP || !wlr_buffer_get_dmabuf(b, &a) ||
+	if ((sn = bufs_serial(&o->bufs, b)) != 0)
+		return (sn);
+	if (!bufs_room(&o->bufs) || !wlr_buffer_get_dmabuf(b, &a) ||
 	    (in_vm && (res = scr_res(b)) == 0))
 		return (0);
-	memset(&m, 0, sizeof(m));
-	m.hdr.type = BUS_MSG_BUF_ADD;
-	m.hdr.len = sizeof(m.u.buf_add);
-	m.u.buf_add.epoch = o->so.epoch;
-	m.u.buf_add.serial = serial + 1;
-	m.u.buf_add.width = (uint64_t)b->width;
-	m.u.buf_add.height = (uint64_t)b->height;
-	m.u.buf_add.format = BUS_BUF_XRGB8888;
-	m.u.buf_add.modifier = a.modifier;
-	m.u.buf_add.planes = (uint64_t)a.n_planes;
-	/* Every plane is in the first plane's object (Intel's GBM). */
-	for (p = 0; p < a.n_planes; p++) {
-		m.u.buf_add.offset[p] = a.offset[p];
-		m.u.buf_add.stride[p] = a.stride[p];
-	}
-	m.u.buf_add.res = res;
+	bufs_add_msg(&m, o->so.epoch, serial + 1, b, &a, res);
 	if (bus_msg_validate_buf_add(&m.u.buf_add) != 0 ||
-	    scr_send(&m, in_vm ? -1 : a.fd[0]) != 0)
+	    bufs_send(&bus, &m, in_vm ? -1 : a.fd[0]) != 0)
 		return (0);
-	o->s[slot].b = b;
-	o->s[slot].serial = ++serial;
+	(void)bufs_add(&o->bufs, b, ++serial);
 	return (serial);
 }
 
@@ -482,18 +433,13 @@ scr_out_draw(struct scr_out *o)
 	struct bus_msg		 m;
 	struct wlr_buffer	*b;
 	pixman_region32_t	 chg;
-	pixman_box32_t		*r;
 	const char		*why;
 	uint64_t		 sn;
-	size_t			 i;
-	int			 n, held = 0;
 
 	if (!o->owed || o->sc == NULL)
 		return;
 	if ((b = wlr_swapchain_acquire(o->sc)) == NULL) {
-		for (i = 0; i < WLR_SWAPCHAIN_CAP; i++)
-			held += o->s[i].held;
-		if (held == 0) {
+		if (bufs_held(&o->bufs) == 0) {
 			wlr_log(WLR_ERROR, "screen: output %llu: no buffer on "
 			    "the modifiers offered",
 			    (unsigned long long)o->so.output);
@@ -517,33 +463,17 @@ scr_out_draw(struct scr_out *o)
 	memset(&m, 0, sizeof(m));
 	m.hdr.type = BUS_MSG_BUF_FRAME;
 	m.hdr.len = sizeof(m.u.buf_frame);
+	bufs_damage(&m.u.buf_frame, &chg, o->whole);
 	m.u.buf_frame.serial = sn;
-	r = pixman_region32_rectangles(&chg, &n);
-	if (n > BUS_BUF_DAMAGE) {
-		r = pixman_region32_extents(&chg);
-		n = 1;
-	}
-	for (i = 0; !o->whole && i < (size_t)n; i++) {
-		m.u.buf_frame.damage[i].x = (uint64_t)r[i].x1;
-		m.u.buf_frame.damage[i].y = (uint64_t)r[i].y1;
-		m.u.buf_frame.damage[i].w = (uint64_t)(r[i].x2 - r[i].x1);
-		m.u.buf_frame.damage[i].h = (uint64_t)(r[i].y2 - r[i].y1);
-	}
-	m.u.buf_frame.n = o->whole ? 0 : (uint64_t)n;
-	if (scr_send(&m, -1) != 0) {
+	if (bufs_send(&bus, &m, -1) != 0) {
 		o->whole = 1;
 		goto out;
 	}
-	/* The acquire's lock is held for dom0 till its release. */
-	for (i = 0; b != NULL && i < WLR_SWAPCHAIN_CAP; i++)
-		if (o->s[i].b == b && !o->s[i].held) {
-			o->s[i].held = 1;
-			b = NULL;
-		}
+	/* Held for dom0 till its release. */
+	bufs_hold(&o->bufs, b);
 	o->whole = 0;
 out:
-	if (b != NULL)
-		wlr_buffer_unlock(b);
+	wlr_buffer_unlock(b);	/* the acquire's */
 	pixman_region32_fini(&chg);
 }
 
@@ -564,9 +494,7 @@ scr_out(uint64_t output)
 static const char *
 scr_screen_output(const struct bus_screen_output *so)
 {
-	struct wlr_drm_format	 fmt;
 	struct scr_out		*o;
-	uint64_t		 mods[BUS_BUF_MODIFIERS];
 	size_t			 i;
 
 	if (bus_msg_validate_screen_output(so) != 0)
@@ -581,13 +509,8 @@ scr_screen_output(const struct bus_screen_output *so)
 	scr_frame_init(&o->f, so->width, so->height);
 	if (so->n == 0)
 		return (NULL);
-	memcpy(mods, so->modifier, sizeof(mods));
-	memset(&fmt, 0, sizeof(fmt));
-	fmt.format = DRM_FORMAT_XRGB8888;
-	fmt.len = fmt.capacity = (size_t)so->n;
-	fmt.modifiers = mods;
-	if ((o->sc = wlr_swapchain_create(&alloc, (int)so->width,
-	    (int)so->height, &fmt)) == NULL)
+	if ((o->sc = bufs_swapchain(&alloc, (int)so->width, (int)so->height,
+	    so->modifier, (size_t)so->n)) == NULL)
 		return ("no swapchain");
 	return (NULL);
 }
@@ -597,18 +520,13 @@ static const char *
 scr_release(const struct bus_buf_release *rl)
 {
 	uint64_t	k;
-	size_t		i, j;
+	size_t		i;
 
 	if (bus_msg_validate_buf_release(rl) != 0)
 		return ("invalid");
 	for (k = 0; k < rl->n; k++)
 		for (i = 0; i < BUS_SCENE_OUTPUTS; i++)
-			for (j = 0; j < WLR_SWAPCHAIN_CAP; j++)
-				if (outs[i].s[j].held &&
-				    outs[i].s[j].serial == rl->serial[k]) {
-					outs[i].s[j].held = 0;
-					wlr_buffer_unlock(outs[i].s[j].b);
-				}
+			(void)bufs_release(&outs[i].bufs, rl->serial[k]);
 	for (i = 0; i < BUS_SCENE_OUTPUTS; i++)
 		scr_out_draw(&outs[i]);
 	return (NULL);
@@ -625,7 +543,7 @@ scr_msg(struct bus_msg *m, int fd)
 	case BUS_MSG_PING:
 		memset(&r, 0, sizeof(r));
 		r.hdr.type = BUS_MSG_PONG;
-		(void)scr_send(&r, -1);
+		(void)bufs_send(&bus, &r, -1);
 		break;
 	case BUS_MSG_SHUTDOWN:
 		exit(0);
