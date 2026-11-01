@@ -327,7 +327,7 @@ decoy_ram_why() {
 fw_why() {
 	grep -aq 'FIRMWARE FAILED' "$1" &&
 	    { echo "the stub refused the firmware"; return; }
-	tr -d '\r' < "$1" | grep -av '^vmm [0-9]*| ' > "$W/fw.log"
+	tr -d '\r' < "$1" | grep -avE '^(\[[ 0-9.]*\] )?vmm [0-9]+\| ' > "$W/fw.log"
 	grep -aqE 'Direct firmware load for regulatory\.db(\.p7s)? failed' \
 	    "$W/fw.log" &&
 	    { echo "the dom0 has no firmware (regulatory.db)"; return; }
