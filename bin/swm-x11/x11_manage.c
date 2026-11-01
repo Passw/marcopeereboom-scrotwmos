@@ -550,7 +550,7 @@ kill_refs(struct swm_win *win)
 
 /* --- Free window --------------------------------------------------------- */
 
-static void
+void
 free_window(struct swm_win *win)
 {
 	struct x11_win	*xw;

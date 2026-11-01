@@ -416,6 +416,8 @@ struct swm_win	*find_frame(xcb_window_t);
 struct swm_win	*manage_window(xcb_window_t, struct swm_screen *, bool);
 void		 config_win(struct swm_win *, xcb_configure_request_event_t *);
 void		 unmanage_window(struct swm_win *);
+/* The window's x11 side freed: after unmanage, or at the teardown. */
+void		 free_window(struct swm_win *);
 void		 grab_windows(void);
 void		 reparent_window(struct swm_win *);
 void		 update_window(struct swm_win *);

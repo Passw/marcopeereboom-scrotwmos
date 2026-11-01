@@ -2295,36 +2295,6 @@ teardown_ewmh(void)
 }
 
 /*
- * free_win: Release the backend-private (x11_win) resources for a window.
- *
- * Equivalent of spectrwm.c's free_window(); free_window() itself
- * (x11_manage.c) is static and windows are otherwise always released
- * through unmanage_window(), so this teardown-only counterpart is kept
- * local to main.c rather than exposed through x11.h.
- */
-static void
-free_win(struct swm_win *win)
-{
-	struct x11_win	*xw;
-
-	if (win == NULL)
-		return;
-
-	xw = X11_WIN(win);
-
-#ifdef HAVE_XCB_UTIL
-	xcb_icccm_get_wm_class_reply_wipe(&xw->ch);
-#endif
-
-	free(win->class_name);
-	free(win->instance_name);
-	free(win->win_name);
-
-	memset(xw, 0xff, sizeof(*xw));
-	free(xw);
-}
-
-/*
  * shutdown_cleanup: Full teardown of X11 backend state.
  *
  * Called before swm_shutdown() (which frees libswm state) and before
@@ -2399,7 +2369,7 @@ shutdown_cleanup(void)
 
 			TAILQ_REMOVE(&s->managed, w, manage_entry);
 			free(X11_WIN(w)->st);
-			free_win(w);
+			free_window(w);
 		}
 
 		while ((ws = RB_ROOT(&s->workspaces)))
