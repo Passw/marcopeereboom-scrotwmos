@@ -996,17 +996,17 @@ provision_config(const struct keys_config *files, const uint8_t *img,
 
 const char *
 provision_image_bad(const uint8_t *release_pk, const uint8_t *img,
-    size_t len, struct keys_image_hdr *h)
+    size_t len, struct keys_image_hdr *h, unsigned int handoff)
 {
 	/* One the stub reads: the blob within its cap. */
 	if (img == NULL || len <= KEYS_IMAGE_PREFIX_LEN ||
 	    len > KEYS_BOOT_BLOB_MAX - KEYS_BLOB_OVERHEAD)
 		return ("no boot image, or one too large for the stub");
-	/* One it runs: release-signed under the key the stub trusts. */
+	/* Release-signed under the key the stub trusts. */
 	if (keys_image_verify(release_pk, img, len, h) != 0)
 		return ("the boot image is not signed by the release key");
 	/* The stub holds it to its architecture and handoff: so does this. */
-	if (h->arch != KEYS_IMAGE_ARCH || h->handoff != KEYS_HANDOFF_VERSION)
+	if (h->arch != KEYS_IMAGE_ARCH || h->handoff != handoff)
 		return ("the boot image is for another architecture or "
 		    "handoff");
 	return (NULL);
@@ -1039,7 +1039,7 @@ slot_ok(const struct prov_slot *s, size_t w, size_t i,
 		return (0);
 	}
 	if ((why = provision_image_bad(release_pk, s->image, s->imagelen,
-	    &h)) != NULL) {
+	    &h, KEYS_HANDOFF_VERSION)) != NULL) {
 		warnx("provision: world %zu slot %zu: %s", w, i, why);
 		return (0);
 	}

@@ -32,6 +32,9 @@
 
 /* The release directory's files: what is built, signed and released. */
 #define APPLIANCE_STUB		"swmstub.efi"	/* \EFI\BOOT\BOOTX64.EFI */
+#define APPLIANCE_STUB_SIGNED	"swmstub.signed"	/* [sig || header || stub] */
+#define APPLIANCE_ESP_BOOT_DIR	"EFI/BOOT"	/* the firmware's removable path */
+#define APPLIANCE_ESP_LOADER	"BOOTX64.EFI"	/* the stub, in that directory */
 #define APPLIANCE_IMAGE		"dom0.signed"	/* [sig || header || dom0 image] */
 #define APPLIANCE_KEYMAP	"keymap"	/* the layout the image has */
 /*
@@ -287,6 +290,8 @@ struct upgrade_in {
 	const uint8_t	*release_pk;	/* KEYS_SIGN_PK_LEN */
 	const uint8_t	*image;		/* [sig || header || image] */
 	size_t		 imagelen;
+	const uint8_t	*stub;		/* the release's stub, or NULL: left */
+	size_t		 stublen;
 	const char	*user[UPGRADE_SLOTS];
 	char		*pass[UPGRADE_SLOTS];	/* wiped at their last use */
 	int		 nslot;		/* 2: A's and B's; 1: A's, B left */
@@ -296,6 +301,9 @@ struct upgrade_in {
 	struct keys_image_hdr *was;	/* A's image before, or NULL */
 };
 int	upgrade_boot(int espfd, const struct upgrade_in *in);
+const char *upgrade_stub_bad(const uint8_t *release_pk,
+	    const struct keys_image_hdr *h, const uint8_t *stub, size_t len,
+	    struct keys_image_hdr *hs);
 /* swmtool update-boot and update: the boot image, run in rescue. */
 int	cmd_upgrade(int argc, char **argv);
 

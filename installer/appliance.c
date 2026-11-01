@@ -1194,9 +1194,9 @@ appliance_laydown(void *arg)
 	size_t			 i;
 	int			 rc = -1, fd, made = 0;
 
-	if (snprintf(dir, sizeof(dir), "%s/EFI/BOOT", a->esp) >=
+	if (snprintf(dir, sizeof(dir), "%s/" APPLIANCE_ESP_BOOT_DIR, a->esp) >=
 	    (int)sizeof(dir) || snprintf(boot, sizeof(boot),
-	    "%s/BOOTX64.EFI", dir) >= (int)sizeof(boot)) {
+	    "%s/" APPLIANCE_ESP_LOADER, dir) >= (int)sizeof(boot)) {
 		warnx("%s: too long", a->esp);
 		return (-1);
 	}

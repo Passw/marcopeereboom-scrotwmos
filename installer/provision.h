@@ -223,14 +223,17 @@ int	provision_pass_ok(const char *pass);
  * The pieces of an install an update does again (installer/upgrade.c),
  * one way for both.
  *
- * provision_image_bad: why the signed boot image img ([sig || header ||
- * image], len bytes) is not one the stub runs -- it reads it (the blob
+ * provision_image_bad: why the signed image img ([sig || header ||
+ * image], len bytes) is not one the stub reads -- it reads it (the blob
  * within its cap) and it verifies under release_pk, for this architecture
- * and KEYS_HANDOFF_VERSION -- or NULL, h its header.  The reason names no
- * world or slot: the caller says whose.
+ * and handoff: KEYS_HANDOFF_VERSION for a boot image the stub runs,
+ * KEYS_IMAGE_NO_HANDOFF for the stub itself, which it must never run --
+ * or NULL, h its header.  The reason names no world or slot: the caller
+ * says whose.
  */
 const char	*provision_image_bad(const uint8_t *release_pk,
-		    const uint8_t *img, size_t len, struct keys_image_hdr *h);
+		    const uint8_t *img, size_t len, struct keys_image_hdr *h,
+		    unsigned int handoff);
 /*
  * A slot's config as it is sealed, into pt (KEYS_CONFIG_MAX): the three
  * files of files, and the boot field the stub holds them to -- the digest

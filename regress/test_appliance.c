@@ -386,12 +386,26 @@ at(const char *name, char *out, size_t cap)
  * swmtool-test are built with -- by mkkeys -r, the one test signer, its
  * header saying version and date, env (a shell prefix: a forged
  * architecture or handoff) set for it.  sigflip breaks the signature.
+ * Beside it the release's stub, by mkkeys -b: a stand-in loader that pins
+ * the release key, as the real one does.
  */
+static void
+stub_payload_of(uint8_t *raw, size_t len)
+{
+	size_t	i;
+	int	test;
+
+	for (i = 0; i < len; i++)
+		raw[i] = (uint8_t)(i * 13 + 5);
+	memcpy(raw, "MZ", 2);
+	memcpy(raw + 64, appliance_release_key(&test), KEYS_SIGN_PK_LEN);
+}
+
 static void
 release_of(const char *name, int sigflip, unsigned int version,
     unsigned long long date, const char *env)
 {
-	char	 d[256], p[600], pay[600], cmd[2048];
+	char	 d[256], p[600], sp[600], pay[600], cmd[2048];
 	uint8_t	 raw[4096], *s;
 	size_t	 n, i;
 
@@ -422,6 +436,16 @@ release_of(const char *name, int sigflip, unsigned int version,
 	    version, date, bindir, d, pay);
 	if (system(cmd) != 0)
 		errx(1, "mkkeys -r");
+	stub_payload_of(raw, sizeof(raw));
+	(void)snprintf(sp, sizeof(sp), "%s/stub", d);
+	put(sp, raw, sizeof(raw), 0644);
+	(void)snprintf(cmd, sizeof(cmd), "%s SWM_IMAGE_VERSION=%u "
+	    "SWM_IMAGE_DATE=%llu '%s/mkkeys' -b '%s' '%s' 2>/dev/null", env,
+	    version, date, bindir, d, sp);
+	(void)snprintf(sp, sizeof(sp), "%s/%s", d, APPLIANCE_STUB_SIGNED);
+	(void)unlink(sp);
+	if (system(cmd) != 0)
+		errx(1, "mkkeys -b");
 	if (sigflip) {
 		if ((s = slurp(p, &n)) == NULL)
 			err(1, "%s", p);
@@ -1710,6 +1734,7 @@ esp_at(const char *name, unsigned int version, unsigned long long date,
 struct up {
 	const char	*esp;
 	const char	*rel;
+	const char	*stub;		/* a release dir whose stub goes too, or NULL */
 	const char	*user[2];	/* user[1] NULL: B's left empty */
 	const char	*pass[2];
 	int		 downgrade;
@@ -1723,9 +1748,10 @@ up_run(void *arg)
 {
 	struct up		*u = arg;
 	struct upgrade_in	 in;
+	struct keys_image_hdr	 h, hs;
 	char			 e[512], d[512], r[600], pw[2][160];
-	uint8_t			*img;
-	size_t			 len, k;
+	uint8_t			*img, *stub = NULL;
+	size_t			 len, slen, k;
 	int			 fd, rc, test;
 
 	at(u->esp, e, sizeof(e));
@@ -1737,6 +1763,21 @@ up_run(void *arg)
 	in.release_pk = appliance_release_key(&test);
 	in.image = img;
 	in.imagelen = len;
+	if (u->stub != NULL) {
+		at(u->stub, d, sizeof(d));
+		(void)snprintf(r, sizeof(r), "%s/%s", d, APPLIANCE_STUB_SIGNED);
+		if ((stub = slurp(r, &slen)) == NULL ||
+		    provision_image_bad(in.release_pk, img, len, &h,
+		    KEYS_HANDOFF_VERSION) != NULL ||
+		    upgrade_stub_bad(in.release_pk, &h, stub, slen, &hs) !=
+		    NULL) {
+			free(img);
+			free(stub);
+			return (-1);
+		}
+		in.stub = stub + KEYS_IMAGE_PREFIX_LEN;
+		in.stublen = (size_t)hs.image_len;
+	}
 	in.nslot = u->user[1] == NULL ? 1 : 2;
 	memset(pw, 0, sizeof(pw));
 	for (k = 0; k < (size_t)in.nslot; k++) {
@@ -1752,6 +1793,7 @@ up_run(void *arg)
 	(void)close(fd);
 	u->wiped = pw[0][0] == '\0' && pw[1][0] == '\0';
 	free(img);
+	free(stub);
 	return (rc);
 }
 
@@ -9457,6 +9499,136 @@ main(int argc, char **argv)
 		u.pass[0] = passes[0];
 		u.user[1] = users[1];
 		u.pass[1] = passes[1];
+
+		/*
+		 * The release's stub: held to the release key, to no handoff,
+		 * to the release's version and date, and to pinning the key;
+		 * then written as the loader, last, when the loader is not it.
+		 */
+		{
+			struct keys_image_hdr	 hr, hx;
+			uint8_t			*rel, *sb, *raw, *got;
+			size_t			 rl, sl, gl;
+			char			 d[512], s[600], l[700], cmd[2048];
+			const char		*why;
+			int			 test;
+
+			at("r6", d, sizeof(d));
+			(void)snprintf(s, sizeof(s), "%s/%s", d, APPLIANCE_IMAGE);
+			rel = slurp(s, &rl);
+			(void)snprintf(s, sizeof(s), "%s/%s", d,
+			    APPLIANCE_STUB_SIGNED);
+			sb = slurp(s, &sl);
+			if (rel == NULL || sb == NULL ||
+			    provision_image_bad(appliance_release_key(&test),
+			    rel, rl, &hr, KEYS_HANDOFF_VERSION) != NULL)
+				errx(1, "r6's release and stub");
+
+			TEST("update-boot: the release's stub is taken");
+			why = upgrade_stub_bad(appliance_release_key(&test),
+			    &hr, sb, sl, &hx);
+			if (why == NULL && hx.handoff == KEYS_IMAGE_NO_HANDOFF &&
+			    hx.version == hr.version && hx.date == hr.date)
+				PASS();
+			else
+				FAILM(why != NULL ? why : "its header");
+
+			TEST("update-boot: a boot image is not a stub");
+			why = upgrade_stub_bad(appliance_release_key(&test),
+			    &hr, rel, rl, &hx);
+			if (why != NULL && strstr(why, "handoff") != NULL)
+				PASS();
+			else
+				FAILM(why != NULL ? why : "taken");
+
+			TEST("update-boot: another release's stub is refused");
+			free(sb);
+			at("r7", d, sizeof(d));
+			(void)snprintf(s, sizeof(s), "%s/%s", d,
+			    APPLIANCE_STUB_SIGNED);
+			if ((sb = slurp(s, &sl)) == NULL)
+				errx(1, "r7's stub");
+			why = upgrade_stub_bad(appliance_release_key(&test),
+			    &hr, sb, sl, &hx);
+			if (why != NULL && strstr(why, "version or date") != NULL)
+				PASS();
+			else
+				FAILM(why != NULL ? why : "taken");
+
+			TEST("update-boot: a stub pinning another key is refused");
+			free(sb);
+			at("r6nopk", d, sizeof(d));
+			(void)mkdir(d, 0755);
+			(void)snprintf(s, sizeof(s), "%s/stub", d);
+			if ((raw = malloc(4096)) == NULL)
+				err(1, "malloc");
+			stub_payload_of(raw, 4096);
+			memset(raw + 64, 0, KEYS_SIGN_PK_LEN);
+			put(s, raw, 4096, 0644);
+			free(raw);
+			(void)snprintf(cmd, sizeof(cmd), "SWM_IMAGE_VERSION=%u "
+			    "SWM_IMAGE_DATE=%llu '%s/mkkeys' -b '%s' '%s' "
+			    "2>/dev/null", UP_VERSION + 1, UP_DATE, bindir, d, s);
+			if (system(cmd) != 0)
+				errx(1, "mkkeys -b r6nopk");
+			(void)snprintf(s, sizeof(s), "%s/%s", d,
+			    APPLIANCE_STUB_SIGNED);
+			if ((sb = slurp(s, &sl)) == NULL)
+				errx(1, "r6nopk's stub");
+			why = upgrade_stub_bad(appliance_release_key(&test),
+			    &hr, sb, sl, &hx);
+			if (why != NULL && strstr(why, "pin") != NULL)
+				PASS();
+			else
+				FAILM(why != NULL ? why : "taken");
+			free(sb);
+
+			TEST("update-boot: the stub becomes the loader, with "
+			    "the slots");
+			u.esp = "up15";
+			u.rel = "r6";
+			u.stub = "r6";
+			at("up15", e, sizeof(e));
+			ok = esp_at("up15", UP_VERSION, UP_DATE, 0, "") == 0;
+			(void)snprintf(l, sizeof(l), "%s/EFI", e);
+			ok = ok && mkdir(l, 0755) == 0;
+			(void)snprintf(l, sizeof(l), "%s/" APPLIANCE_ESP_BOOT_DIR,
+			    e);
+			ok = ok && mkdir(l, 0755) == 0;
+			(void)snprintf(l, sizeof(l), "%s/" APPLIANCE_ESP_BOOT_DIR
+			    "/" APPLIANCE_ESP_LOADER, e);
+			puts_to(l, "MZ the loader there before\n", 0644);
+			ok = ok && up_state_of("up15", &was) == 0 &&
+			    caught(up_run, &u, buf, sizeof(buf)) == 0 &&
+			    u.wiped && up_state_of("up15", &is) == 0 &&
+			    up_done(&was, &is, "r6") && !has_new("up15");
+			got = ok ? slurp(l, &gl) : NULL;
+			at("r6", d, sizeof(d));
+			(void)snprintf(s, sizeof(s), "%s/stub", d);
+			raw = slurp(s, &sl);
+			if (ok && got != NULL && raw != NULL && gl == sl &&
+			    memcmp(got, raw, gl) == 0)
+				PASS();
+			else
+				FAILM(ok ? "the loader is not the release's stub" :
+				    buf);
+			free(got);
+
+			TEST("update-boot: the loader the stub already: as it is");
+			ok = up_state_of("up15", &was) == 0 &&
+			    caught(up_run, &u, buf, sizeof(buf)) == 0 &&
+			    up_state_of("up15", &is) == 0 && !has_new("up15");
+			got = ok ? slurp(l, &gl) : NULL;
+			if (ok && got != NULL && raw != NULL && gl == sl &&
+			    memcmp(got, raw, gl) == 0)
+				PASS();
+			else
+				FAILM(ok ? "the loader changed" : buf);
+			free(got);
+			free(raw);
+			free(rel);
+			u.stub = NULL;
+		}
 
 		/*
 		 * The keys' pages cannot be pinned, in a child: RLIMIT_MEMLOCK

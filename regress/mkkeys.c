@@ -34,6 +34,8 @@
  * usage: mkkeys <dir>/keys.wrap <username> <password> <payload>
  *        mkkeys -m <dir>/keys.wrap <dir> <users1> <payloads1> [...]
  *        mkkeys -r <dir> <payload>   <dir>/dom0.signed, the release key
+ *        mkkeys -b <dir> <payload>   <dir>/swmstub.signed, the release key,
+ *                                    no handoff: the stub, not an image it runs
  *        mkkeys -i <dir> <payload>   <dir>/installer.signed, the installer key
  *
  * SWM_IMAGE_VERSION and SWM_IMAGE_DATE are the signed header's version
@@ -844,6 +846,11 @@ main(int argc, char *argv[])
 	if (argc == 4 && strcmp(argv[1], "-r") == 0) {
 		release(argv[2], argv[3], "dom0.signed", release_sk,
 		    KEYS_HANDOFF_VERSION);
+		return (0);
+	}
+	if (argc == 4 && strcmp(argv[1], "-b") == 0) {
+		release(argv[2], argv[3], "swmstub.signed", release_sk,
+		    KEYS_IMAGE_NO_HANDOFF);
 		return (0);
 	}
 	if (argc == 4 && strcmp(argv[1], "-i") == 0) {

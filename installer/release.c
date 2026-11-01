@@ -18,8 +18,10 @@
  * swmtool release sign: a kernel signed as a release carries it, [sig ||
  * header || kernel] (lib/libkeys keys_image_sign), with a signify secret
  * key -- the release key for a dom0 kernel (dom0.signed, the handoff the
- * stub holds it to), the installer key for an installer kernel
- * (installer.signed, no handoff).  The header's version and date are the
+ * stub holds it to) and for the stub itself (swmstub.signed, no handoff:
+ * what swmtool update-boot writes as the loader, never an image the stub
+ * runs), the installer key for an installer kernel (installer.signed, no
+ * handoff).  The header's version and date are the
  * caller's (release/VERSION, the commit's date in UTC seconds).  The
  * secret key's passphrase, when it has one, is read from stdin, echo off
  * on a terminal.
@@ -59,7 +61,7 @@
 static void
 release_usage(void)
 {
-	fprintf(stderr, "usage: swmtool release sign {-r | -i} -s key.sec "
+	fprintf(stderr, "usage: swmtool release sign {-r | -b | -i} -s key.sec "
 	    "-p key.pub\n"
 	    "                            -v version -d date -o out kernel\n"
 	    "       -d is the date in UTC seconds; out must not exist\n");
@@ -160,9 +162,10 @@ release_sign(int argc, char **argv)
 
 	memset(sk, 0, sizeof(sk));
 	optind = 1;
-	while ((ch = getopt(argc, argv, "ris:p:v:d:o:")) != -1) {
+	while ((ch = getopt(argc, argv, "rbis:p:v:d:o:")) != -1) {
 		switch (ch) {
 		case 'r':
+		case 'b':
 		case 'i':
 			if (kind != 0)
 				goto usage;
@@ -201,7 +204,7 @@ release_sign(int argc, char **argv)
 		return (2);
 	}
 
-	pinned = kind == 'r' ? appliance_release_key(&test) :
+	pinned = kind != 'i' ? appliance_release_key(&test) :
 	    appliance_installer_key();
 	if (pinned == NULL)
 		return (1);
@@ -211,7 +214,7 @@ release_sign(int argc, char **argv)
 	}
 	if (memcmp(pk, pinned, KEYS_SIGN_PK_LEN) != 0) {
 		warnx("%s is not the %s key this swmtool pins (RELEASE_KEY)",
-		    pub, kind == 'r' ? "release" : "installer");
+		    pub, kind != 'i' ? "release" : "installer");
 		return (1);
 	}
 	if (release_seckey(sec, sk) != 0)
@@ -224,6 +227,12 @@ release_sign(int argc, char **argv)
 	if ((img = provision_read(AT_FDCWD, argv[optind], argv[optind],
 	    1, RELEASE_PAYLOAD_MAX, &imglen)) == NULL)
 		goto out;
+	/* A stub trusting another key would boot none of this release's. */
+	if (kind == 'b' &&
+	    memmem(img, imglen, pinned, KEYS_SIGN_PK_LEN) == NULL) {
+		warnx("%s does not pin %s", argv[optind], pub);
+		goto out;
+	}
 	if ((out = malloc(imglen + KEYS_IMAGE_PREFIX_LEN)) == NULL) {
 		warn("malloc");
 		goto out;
@@ -249,7 +258,8 @@ release_sign(int argc, char **argv)
 	if (release_write(dst, out, outlen) != 0)
 		goto out;
 	printf("%s: %s, version " KEYS_IMAGE_VERSION_FMT ", signed by %s\n",
-	    dst, kind == 'r' ? "a dom0 kernel" : "an installer kernel",
+	    dst, kind == 'r' ? "a dom0 kernel" : kind == 'b' ? "the boot stub" :
+	    "an installer kernel",
 	    KEYS_IMAGE_VERSION_ARGS(ver), pub);
 	if (appliance_not_release())
 		printf("%s: the key is not a release's (not-a-release)\n",

@@ -2189,8 +2189,9 @@ media: $(CLC_SAME) .WAIT all vmm swmtool kernel
 # rule's prerequisites as it reads the rule.
 RELEASE_OUT ?= $(BUILDDIR)/release
 REL = $(RELEASE_OUT)
-RELEASE_FILES = $(REL)/swmstub.efi $(REL)/keymap $(REL)/dom0.signed \
-	$(REL)/byol/.made $(REL)/repo/x86_64-repodata $(REL)/kernels/index.sig
+RELEASE_FILES = $(REL)/swmstub.efi $(REL)/swmstub.signed $(REL)/keymap \
+	$(REL)/dom0.signed $(REL)/byol/.made $(REL)/repo/x86_64-repodata \
+	$(REL)/kernels/index.sig
 MEDIA_DIR = $(BUILDDIR)/media
 LIVE = $(MEDIA_DIR)/live
 MEDIA_OUT ?= $(BUILDDIR)/install-media.img
@@ -2273,8 +2274,8 @@ $(LIVE)/.staged: $(LIVE)/.base $(SWMTOOL_STATIC) $(MEDIA_DIR)/media-key \
 	makewhatis $(LIVE)/usr/share/man
 	rm -rf $(LIVE)/opt/scrotwmos/release
 	install -d $(LIVE)/opt/scrotwmos/release
-	install -m 0644 $(REL)/swmstub.efi $(REL)/dom0.signed $(REL)/keymap \
-	    $(LIVE)/opt/scrotwmos/release/
+	install -m 0644 $(REL)/swmstub.efi $(REL)/swmstub.signed \
+	    $(REL)/dom0.signed $(REL)/keymap $(LIVE)/opt/scrotwmos/release/
 	cp -R $(REL)/byol $(LIVE)/opt/scrotwmos/release/byol
 	rm -f $(LIVE)/opt/scrotwmos/release/byol/.made
 	cp -R $(REL)/repo $(LIVE)/opt/scrotwmos/release/repo
@@ -2350,6 +2351,10 @@ media-stamps:
 # (installer/appliance.h), in RELEASE_OUT:
 #
 #   swmstub.efi   the stub, built with the release key
+#   swmstub.signed
+#                 [sig || header || the stub], the release key's, no
+#                 handoff: what swmtool update-boot puts in \EFI\BOOT, before
+#                 the slots, when the loader there is not this one
 #   dom0.signed   [sig || header || the host kernel with the dom0 OS]; the
 #                 header's version is release/VERSION, a.b.c as keys.h
 #                 packs it, its date the commit's
@@ -2364,7 +2369,7 @@ media-stamps:
 #                 world's kernel store is laid from it (swmtool fill
 #                 kernels)
 #
-# RELEASE_KEY=test signs with the TEST key (mkkeys -r).  A real release
+# RELEASE_KEY=test signs with the TEST key (mkkeys -r, -b for the stub).  A real release
 # names its key directory (lib/libkeys/release.mk) and RELEASE_SEC, the
 # secret half of its release.pub: swmtool release sign signs with it, and
 # asks for its passphrase when it has one.  Run as the user (the kernel's
@@ -2395,11 +2400,11 @@ endif
 ifeq ($(RELEASE_KEY),test)
 release_sign = env -u SWM_IMAGE_ARCH -u SWM_IMAGE_HANDOFF -u MKKEYS_OTHERKEY \
     SWM_IMAGE_VERSION=$(1) SWM_IMAGE_DATE=$(2) \
-    $(BUILDDIR)/regress/mkkeys -r $(RELEASE_OUT) $(3)
+    $(BUILDDIR)/regress/mkkeys -$(4) $(RELEASE_OUT) $(3)
 else
-release_sign = $(BUILDDIR)/installer/swmtool release sign -r \
+release_sign = $(BUILDDIR)/installer/swmtool release sign -$(4) \
     -s $(RELEASE_SEC) -p $(RELEASE_KEY)/release.pub -v $(1) -d $(2) \
-    -o $(RELEASE_OUT)/dom0.signed $(3)
+    -o $(RELEASE_OUT)/$(5) $(3)
 endif
 release: export SWM_KEYMAP_LAYOUT := $(SWM_KEYMAP_LAYOUT)
 release: all vmm kernel stub swmtool agent kernel-host
@@ -2416,7 +2421,7 @@ endif
 # fresh, so an unchanged image is never signed twice); byol's tree and the
 # worlds' repo when what they carry changes.
 release-files: $(RELEASE_FILES)
-	@for f in swmstub.efi dom0.signed keymap \
+	@for f in swmstub.efi swmstub.signed dom0.signed keymap \
 	    byol/scripts/kernel-verify.sh byol/build/bin/swm-wl/swm-wl \
 	    repo/x86_64-repodata kernels/index kernels/index.sig; do \
 	    [ -s $(REL)/$$f ] || \
@@ -2439,7 +2444,13 @@ $(REL)/.sign: release-stamps
 $(REL)/dom0.signed: $(call KBLOB,host) $(REL)/.sign
 	rm -f $@
 	$(call release_sign,$$(cut -d' ' -f1 $(REL)/.sign),$$(cut -d' ' -f2 \
-	    $(REL)/.sign),$<)
+	    $(REL)/.sign),$<,r,dom0.signed)
+# The stub signed as the release's: the same version and date as
+# dom0.signed, which swmtool update-boot holds the two to.
+$(REL)/swmstub.signed: $(BUILDDIR)/swmstub/swmstub.efi $(REL)/.sign
+	rm -f $@
+	$(call release_sign,$$(cut -d' ' -f1 $(REL)/.sign),$$(cut -d' ' -f2 \
+	    $(REL)/.sign),$<,b,swmstub.signed)
 # byol's tree: what mk-byol-tree.sh copies.
 BYOL_INPUTS = scripts/appliance/mk-byol-tree.sh scripts/kernel-verify.sh \
 	kernel/keys/kernel.pub $(BUILDDIR)/bin/swm-wl/swm-wl \

@@ -19,12 +19,20 @@
  * #open-update: "The boot update: boot alone, no
  * root").
  *
- *   swmtool update-boot [--force] [--passwords FILE] [--esp DEV] [RELEASE]
+ *   swmtool update-boot [--force] [--passwords FILE] [--esp DEV]
+ *                       [--stub PATH|URL] [RELEASE]
  *
  * RELEASE is a signed dom0 image, [sig || header || image], by path or
  * fetched over http(s) to a private temp file; none named, the one beside
  * swmtool (on the stick /opt/scrotwmos/release/dom0.signed).  It is
- * checked the way the stub runs it before anything is asked.  Then slot
+ * checked the way the stub runs it before anything is asked.  The stub
+ * comes with it: swmstub.signed beside the release, wherever the release
+ * came from, or what --stub names the same way; a sibling that is not
+ * there leaves the stub, said.  It is held to the release key, to no
+ * handoff (the stub is not an image the stub runs), to the release's
+ * version and date (it is this release's stub, not another's), and to
+ * pinning the release key itself (a stub that trusts another key would
+ * boot none of the slots: a key rotation is a new install).  Then slot
  * A's username and password, then slot B's: both must open keys.wrap to
  * one master.  B's username left empty, B is left as it is: A alone
  * takes the release -- a world of one slot (the decoy, rescue), or A of
@@ -33,8 +41,16 @@
  * is A's boot image older than B's, which B would get (A and B named the
  * other way round).
  *
- * Boot is not root: only the ESP's sealed boot blobs and each slot's
- * sealed config change, never a root, a home or swmdata.  B is sealed
+ * Boot is not root: only the ESP's sealed boot blobs, each slot's
+ * sealed config and the loader change, never a root, a home or swmdata.
+ * The loader, \EFI\BOOT\BOOTX64.EFI, is written first, before the
+ * slots, when it is not the release's stub already: the blobs' format is
+ * one, so the old stub boots the new slots as the new boots the old, and
+ * a write that stops after it leaves the slots as they were, so the
+ * update run again changes only what it meant to.  When the blobs'
+ * format changes, a stub that is not beside the release is a refusal,
+ * not a leaving: the slots must not be resealed under a loader that
+ * cannot read them.  B is sealed
  * with A's old boot image and A with the new one; each slot keeps its own
  * config, its files byte for byte, and only its boot field changes to the
  * digest of its new image's header, the pair the stub holds it to.  Each
@@ -508,6 +524,66 @@ config_hash_color(const struct keys_config *c, const char *slot)
 	return (0);
 }
 
+/*
+ * Why the signed stub (stub, len) is not this release's: the checks the
+ * header comment names, h the release's header, hs filled with the stub's.
+ * NULL when it is.
+ */
+const char *
+upgrade_stub_bad(const uint8_t *release_pk, const struct keys_image_hdr *h,
+    const uint8_t *stub, size_t len, struct keys_image_hdr *hs)
+{
+	const char	*why;
+
+	if ((why = provision_image_bad(release_pk, stub, len, hs,
+	    KEYS_IMAGE_NO_HANDOFF)) != NULL)
+		return (why);
+	if (hs->version != h->version || hs->date != h->date)
+		return ("the stub is not this release's: its version or date "
+		    "is another's");
+	if (memmem(stub + KEYS_IMAGE_PREFIX_LEN, (size_t)hs->image_len,
+	    release_pk, KEYS_SIGN_PK_LEN) == NULL)
+		return ("the stub does not pin the release key the slots are "
+		    "signed with; a key rotation is a new install");
+	return (NULL);
+}
+
+/*
+ * The release's stub as the loader, when the loader is not it already;
+ * before the slots (the header comment).  A loader missing or unreadable
+ * is said and written all the same.
+ */
+static int
+stub_write(int espfd, const struct upgrade_in *in)
+{
+	uint8_t	*have;
+	size_t	 len = 0;
+	int	 bfd, rc = 0;
+
+	if ((bfd = openat(espfd, APPLIANCE_ESP_BOOT_DIR, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0) {
+		warn("update-boot: " APPLIANCE_ESP_BOOT_DIR);
+		return (-1);
+	}
+	have = provision_read(bfd, APPLIANCE_ESP_LOADER, "the loader", 1,
+	    KEYS_BOOT_BLOB_MAX, &len);
+	if (have != NULL && len == in->stublen &&
+	    memcmp(have, in->stub, len) == 0) {
+		phase(in->said, "swmtool: the loader is the release's stub "
+		    "already");
+	} else {
+		phase(in->said, "swmtool: writing the stub");
+		if ((rc = provision_replace_at(bfd, APPLIANCE_ESP_LOADER, in->stub,
+		    in->stublen, NULL)) != 0)
+			warnx("update-boot: the stub is not written whole; the "
+			    "loader there boots the slots, which are as they "
+			    "were");
+	}
+	free(have);
+	(void)close(bfd);
+	return (rc);
+}
+
 int
 upgrade_boot(int espfd, const struct upgrade_in *in)
 {
@@ -527,7 +603,7 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	memset(cfg, 0, sizeof(cfg));
 	/* The release, as the stub would run it: before anything else. */
 	if ((why = provision_image_bad(in->release_pk, in->image,
-	    in->imagelen, &hnew)) != NULL) {
+	    in->imagelen, &hnew, KEYS_HANDOFF_VERSION)) != NULL) {
 		warnx("update-boot: the release: %s", why);
 		goto early;
 	}
@@ -548,7 +624,7 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 		goto out;
 	}
 	if ((why = provision_image_bad(in->release_pk, aboot.pt, aboot.ptlen,
-	    &hold)) != NULL) {
+	    &hold, KEYS_HANDOFF_VERSION)) != NULL) {
 		warnx("update-boot: slot A: %s", why);
 		goto out;
 	}
@@ -564,7 +640,7 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	    k->master[UPGRADE_A], KEYS_BLOB_BOOT, in->user[UPGRADE_B],
 	    UPGRADE_B, KEYS_BOOT_BLOB_MAX, &bboot) == 0 &&
 	    provision_image_bad(in->release_pk, bboot.pt, bboot.ptlen,
-	    &hb) == NULL;
+	    &hb, KEYS_HANDOFF_VERSION) == NULL;
 	hdr_said(in->said, "slot A before", &hold);
 	if (bruns)
 		hdr_said(in->said, "slot B before", &hb);
@@ -623,6 +699,8 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	 */
 	ts[0] = ts[1] = in->stamp;
 	wrote = 1;
+	if (in->stub != NULL && stub_write(espfd, in) != 0)
+		goto out;
 	if (in->nslot == UPGRADE_SLOTS) {
 		phase(in->said, "swmtool: writing slot B");
 		if (blob_write(espfd, k->master[UPGRADE_A], KEYS_BLOB_BOOT,
@@ -677,11 +755,15 @@ upgrade_usage(void)
 {
 	fprintf(stderr, "usage: swmtool update [--force] "
 	    "[--passwords <file>] [--esp <dev>] [--repo <url>]\n"
-	    "                      [--kernels <dir|url>] [<release>]\n"
+	    "                      [--kernels <dir|url>] [--stub <path|url>] "
+	    "[<release>]\n"
 	    "       swmtool update-boot [--force] "
-	    "[--passwords <file>] [--esp <dev>] [<release>]\n"
+	    "[--passwords <file>] [--esp <dev>]\n"
+	    "                           [--stub <path|url>] [<release>]\n"
 	    "the release, none named: " UPGRADE_OWN_RELEASE " beside swmtool "
-	    "(on the stick /opt/scrotwmos/release/" APPLIANCE_IMAGE ")\n");
+	    "(on the stick /opt/scrotwmos/release/" APPLIANCE_IMAGE "),\n"
+	    "and its stub, " APPLIANCE_STUB_SIGNED " beside the release, or "
+	    "what --stub names\n");
 }
 
 /*
@@ -839,23 +921,25 @@ creds(const char *file, int lo, int hi, char *user[UPGRADE_SLOTS],
 }
 
 /*
- * The release: a path, or an http(s) URL fetched by curl (argv, no shell)
- * to a private temp file, a redirect followed (a GitHub release download
- * is one), read and removed; its signature is checked all the same.  Read
- * whole, within the stub's cap.  NULL, said.
+ * The release, or its stub (what names which): a path, or an http(s) URL
+ * fetched by curl (argv, no shell) to a private temp file, a redirect
+ * followed (a GitHub release download is one), read and removed; its
+ * signature is checked all the same.  Read whole, within the stub's cap.
+ * NULL, said.
  */
 static uint8_t *
-release_read(const char *rel, size_t *len)
+release_read(const char *rel, const char *what, size_t *len)
 {
-	char		 tmp[] = UPGRADE_FETCH_TEMPLATE, max[32];
+	char		 tmp[] = UPGRADE_FETCH_TEMPLATE, max[32], fetch[64];
 	uint8_t		*img;
 	int		 fd;
 
 	if (strncmp(rel, "https://", 8) != 0 &&
 	    strncmp(rel, "http://", 7) != 0)
-		return (provision_read(AT_FDCWD, rel, "the release",
+		return (provision_read(AT_FDCWD, rel, what,
 		    KEYS_IMAGE_PREFIX_LEN + 1, KEYS_BOOT_BLOB_MAX -
 		    KEYS_BLOB_OVERHEAD, len));
+	(void)snprintf(fetch, sizeof(fetch), "fetch %s", what);
 	if ((fd = mkstemp(tmp)) < 0) {
 		warn("mkstemp");
 		return (NULL);
@@ -867,13 +951,28 @@ release_read(const char *rel, size_t *len)
 		const char *const	av[] = { "curl", "-fsSL",
 		    "--max-filesize", max, "-o", tmp, rel, NULL };
 
-		img = run_tool("fetch the release", av, NULL) != 0 ? NULL :
-		    provision_read(AT_FDCWD, tmp, "the release",
+		img = run_tool(fetch, av, NULL) != 0 ? NULL :
+		    provision_read(AT_FDCWD, tmp, what,
 		    KEYS_IMAGE_PREFIX_LEN + 1, KEYS_BOOT_BLOB_MAX -
 		    KEYS_BLOB_OVERHEAD, len);
 	}
 	(void)unlink(tmp);
 	return (img);
+}
+
+/*
+ * The file named name beside rel, a path or a URL: rel up to its last
+ * slash, then name.  0, or -1 when it does not fit.
+ */
+static int
+release_sibling(const char *rel, const char *name, char *out, size_t len)
+{
+	const char	*slash = strrchr(rel, '/');
+	int		 n;
+
+	n = slash != NULL ? snprintf(out, len, "%.*s%s",
+	    (int)(slash - rel + 1), rel, name) : snprintf(out, len, "%s", name);
+	return (n < 0 || (size_t)n >= len ? -1 : 0);
 }
 
 /* A loop device, whole or a partition of one: /dev/loopN, /dev/loopNpM. */
@@ -1224,10 +1323,13 @@ cmd_upgrade(int argc, char **argv)
 	char			*user[UPGRADE_SLOTS] = { NULL, NULL };
 	char			*pass[UPGRADE_SLOTS] = { NULL, NULL };
 	const char		*passfile = NULL, *esp = NULL, *efi, *why;
-	const char		*repo = NULL, *ownr = NULL, *mnt = NULL;
-	const char		*kgiven = NULL, *kern = NULL;
+	const char		*repo = NULL, *ownr = NULL, *mnt = NULL, *rel;
+	const char		*kgiven = NULL, *kern = NULL, *sgiven = NULL;
 	char			*own = NULL, *ownp = NULL, *asked = NULL, *t;
-	char			*kernp = NULL;
+	char			*kernp = NULL, sib[PATH_MAX];
+	struct keys_image_hdr	 hs;
+	uint8_t			*stub = NULL;
+	size_t			 stublen = 0;
 	char			 ktmp[sizeof(UPGRADE_FETCH_TEMPLATE)] = "";
 	char			*rk[4] = { NULL, NULL, NULL, NULL };
 	size_t			 rklen[4] = { 0, 0, 0, 0 };
@@ -1257,6 +1359,8 @@ cmd_upgrade(int argc, char **argv)
 		else if (roots && strcmp(argv[i], "--kernels") == 0 &&
 		    i + 1 < argc)
 			kgiven = argv[++i];
+		else if (strcmp(argv[i], "--stub") == 0 && i + 1 < argc)
+			sgiven = argv[++i];
 		else
 			break;
 	}
@@ -1282,18 +1386,44 @@ cmd_upgrade(int argc, char **argv)
 		}
 		printf("swmtool: release: %s\n", own);
 	}
+	rel = own != NULL ? own : argv[i];
 	phase(1, "swmtool: reading and checking release");
-	img = release_read(own != NULL ? own : argv[i], &len);
-	free(own);
-	if (img == NULL)
-		return (1);
-	if ((why = provision_image_bad(in.release_pk, img, len, &h)) != NULL) {
+	if ((img = release_read(rel, "the release", &len)) == NULL)
+		goto out;
+	if ((why = provision_image_bad(in.release_pk, img, len, &h,
+	    KEYS_HANDOFF_VERSION)) != NULL) {
 		warnx("update-boot: the release: %s", why);
 		goto out;
 	}
 	hdr_said(in.said, "new release", &h);
 	in.image = img;
 	in.imagelen = len;
+	/*
+	 * Its stub: what --stub names, else the release's sibling, the
+	 * stick's and a mirror's alike.  A sibling that is not there -- a
+	 * mirror from before the release carried one -- leaves the stub,
+	 * said; one named must read.
+	 */
+	if (sgiven == NULL && release_sibling(rel, APPLIANCE_STUB_SIGNED, sib,
+	    sizeof(sib)) == 0)
+		sgiven = sib;
+	if (sgiven == NULL ||
+	    (stub = release_read(sgiven, "the stub", &stublen)) == NULL) {
+		if (sgiven != NULL && sgiven != sib)
+			goto out;
+		printf("swmtool: the stub is left: none beside the release "
+		    "(--stub names one)\n");
+	} else {
+		printf("swmtool: stub: %s\n", sgiven);
+		if ((why = upgrade_stub_bad(in.release_pk, &h, stub, stublen,
+		    &hs)) != NULL) {
+			warnx("update-boot: the stub: %s", why);
+			goto out;
+		}
+		hdr_said(in.said, "the stub", &hs);
+		in.stub = stub + KEYS_IMAGE_PREFIX_LEN;
+		in.stublen = (size_t)hs.image_len;
+	}
 	if (as_root("update-boot", "it mounts the ESP") != 0 ||
 	    (esp = esp_of("update-boot", esp, dev, &efi)) == NULL)
 		goto out;
@@ -1385,6 +1515,8 @@ out:
 	for (s = 0; s < 4; s++)
 		cred_free(rk[s], rklen[s]);
 	free(img);
+	free(stub);
+	free(own);
 	free(ownp);
 	free(kernp);
 	if (ktmp[0] != '\0')
