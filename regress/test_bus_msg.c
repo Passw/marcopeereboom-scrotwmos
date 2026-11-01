@@ -1773,7 +1773,7 @@ test_buf_bounds(void)
 int
 main(void)
 {
-	tally_unplanned();
+	tally_plan(296);
 	fprintf(stderr, "--- test_bus_msg ---\n");
 
 	test_payload_len_known();

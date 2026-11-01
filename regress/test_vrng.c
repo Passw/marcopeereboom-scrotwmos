@@ -696,7 +696,7 @@ main(void)
 	long	 pg = sysconf(_SC_PAGESIZE);
 	uint8_t	*map;
 
-	tally_unplanned();
+	tally_plan(42);
 	(void)signal(SIGSEGV, fatal_handler);
 	(void)signal(SIGBUS, fatal_handler);
 	(void)signal(SIGALRM, fatal_handler);

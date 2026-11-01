@@ -226,7 +226,7 @@ main(void)
 {
 	struct sigaction	sa;
 
-	tally_unplanned();
+	tally_plan(29);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);

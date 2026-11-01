@@ -302,7 +302,7 @@ main(void)
 	const uint8_t	*rsdp, *xsdt, *fadt, *madt, *dsdt, *aml;
 	size_t		 used, aml_len, scope;
 
-	tally_unplanned();
+	tally_plan(56);
 	fprintf(stderr, "--- test_acpi ---\n");
 
 	tally_check(acpi_build(buf, LEN - 1, BASE, ACPI_DEV_CONSOLE, 1, 0, NULL,

@@ -43,7 +43,6 @@
 
 #define WATCHDOG_S	60	/* the lock legs wait out 5 s tries */
 
-static int	skipped;
 
 static void
 fatal_handler(int sig)
@@ -314,7 +313,7 @@ main(void)
 	struct sigaction	sa;
 	char			mpath[64];
 
-	tally_unplanned();
+	tally_plan(75);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -733,16 +732,12 @@ main(void)
 	}
 
 	/* --- the kernel's word: an exclusive open (root, loop devices) --- */
-	if (geteuid() != 0) {
-		printf("  SKIP: disk_claim needs root (loop devices)\n");
-		skipped++;
-	} else
+	if (geteuid() != 0)
+		tally_skip_note(20, "disk_claim needs root (loop devices)");
+	else
 		claim_legs();
 	tally_check(disk_claim("/dev/swm-no-such-disk", 1, 1) == -1,
 	    "a disk that is not there cannot be claimed");
 
-	if (skipped > 0 && getenv("FAIL_ON_SKIP") != NULL &&
-	    strcmp(getenv("FAIL_ON_SKIP"), "1") == 0)
-		return (1);
 	return (tally_done());
 }

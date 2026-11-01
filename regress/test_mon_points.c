@@ -665,7 +665,7 @@ main(int argc, char **argv)
 {
 	(void)argc;
 	printf("a home's local points:\n");
-	tally_unplanned();
+	tally_plan(45);
 	test_hour();
 	test_room();
 	test_keep();

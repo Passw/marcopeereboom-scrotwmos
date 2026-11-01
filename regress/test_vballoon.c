@@ -295,7 +295,7 @@ main(void)
 	uint8_t	*map;
 	int	fd;
 
-	tally_unplanned();
+	tally_plan(21);
 	(void)signal(SIGSEGV, fatal_handler);
 	(void)signal(SIGALRM, fatal_handler);
 	alarm(WATCHDOG_S);

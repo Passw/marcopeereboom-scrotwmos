@@ -1096,7 +1096,11 @@ test_pledge(void)
 int
 main(void)
 {
-	tally_unplanned();
+#ifdef COVER
+	tally_plan(71);
+#else
+	tally_plan(84);
+#endif
 	(void)alarm(60);	/* a send that waits is a failure, not a hang */
 	log_init(LOG_TO_STDERR, 0, LOG_DAEMON);
 	test_ptp();

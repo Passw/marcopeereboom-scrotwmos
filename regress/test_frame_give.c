@@ -224,7 +224,7 @@ wrap(void)
 int
 main(void)
 {
-	tally_unplanned();
+	tally_plan(19);
 	printf("=== test_frame_give ===\n");
 	take();
 	wrap();

@@ -371,7 +371,7 @@ main(void)
 	VkResult		 r;
 	int			 i, got, calls;
 
-	tally_unplanned();
+	tally_plan(6);
 	printf("vkr's VkInstances and VkDevices, the gfx VM's build:\n");
 	for (i = 0; i < NCTX; i++)
 		ctx[i] = ctx_new();
@@ -415,7 +415,7 @@ main(void)
 	VkResult		 r;
 	int			 i, got, calls;
 
-	tally_unplanned();
+	tally_plan(10);
 	printf("vkr's VkInstances and VkDevices, bounded:\n");
 	for (i = 0; i < NCTX; i++)
 		ctx[i] = ctx_new();

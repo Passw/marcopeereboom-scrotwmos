@@ -2150,7 +2150,7 @@ main(void)
 	uint8_t			buf[KEYS_WRAP_WIRE_LEN];
 	uint8_t			id1[KEYS_ID_LEN], id2[KEYS_ID_LEN];
 
-	tally_unplanned();
+	tally_plan(324);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);

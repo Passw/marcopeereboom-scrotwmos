@@ -775,7 +775,7 @@ kept(void)
 int
 main(void)
 {
-	tally_unplanned();
+	tally_plan(56);
 	printf("=== test_vm_frames ===\n");
 	honest();
 	empty();

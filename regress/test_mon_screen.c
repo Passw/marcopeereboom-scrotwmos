@@ -470,7 +470,7 @@ test_ends(void)
 int
 main(void)
 {
-	tally_unplanned();
+	tally_plan(60);
 	test_config();
 	test_book();
 	test_named();

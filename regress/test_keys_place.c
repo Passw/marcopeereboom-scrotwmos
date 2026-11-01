@@ -695,7 +695,7 @@ test_settings(void)
 int
 main(void)
 {
-	tally_unplanned();
+	tally_plan(94);
 	(void)signal(SIGALRM, SIG_DFL);
 	(void)alarm(WATCHDOG_S);
 	printf("a backup place's keys:\n");

@@ -878,7 +878,7 @@ test_no_cloexec_leaks(void)
 int
 main(void)
 {
-	tally_unplanned();
+	tally_plan(49);
 	fprintf(stderr, "--- test_isolation ---\n");
 
 	/* SOCK_CLOEXEC. */

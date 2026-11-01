@@ -62,13 +62,6 @@
 #include <string.h>
 #include <unistd.h>
 
-
-static void
-skip(const char *what)
-{
-	tally_skip_note(1, "%s", what);
-}
-
 static int
 eq(const uint8_t *a, const uint8_t *b, size_t n)
 {
@@ -226,7 +219,7 @@ static void
 load_left_alone(struct fx *f)
 {
 	if (geteuid() != 0)
-		skip("wrong owner (needs root to chown)");
+		tally_skip_note(2, "wrong owner (needs root to chown)");
 	else {
 		tally_check(put(f->path, f->blob, KEYS_HANDOFF_LEN, 0600) &&
 		    chown(f->path, 1, 1) == 0, "write a file of uid 1");
@@ -606,7 +599,8 @@ test_share_mount(const uint8_t blob[KEYS_HANDOFF_LEN],
 
 	printf("--- the share, mounted ---\n");
 	if (geteuid() != 0) {
-		skip("the share mounted (needs root: dm-crypt, mounts)");
+		tally_skip_note(1,
+		    "the share mounted (needs root: dm-crypt, mounts)");
 		return;
 	}
 	memset(key, 0x5d, sizeof(key));
@@ -658,7 +652,7 @@ main(void)
 	uint8_t	got[KEYS_DATA_KEY_LEN], want[KEYS_DATA_KEY_LEN];
 	char	kname[KEYS_BLOB_NAME_LEN + 1], kwant[KEYS_BLOB_NAME_LEN + 1];
 
-	tally_unplanned();
+	tally_plan(80);
 	printf("=== monitor_keys ===\n");
 
 	memset(master, 0x33, sizeof(master));

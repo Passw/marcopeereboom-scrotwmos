@@ -436,7 +436,7 @@ test_bytes_and_line(void)
 int
 main(void)
 {
-	tally_unplanned();
+	tally_plan(32);
 	fprintf(stderr, "=== frame_copy ===\n");
 	test_bands();
 	test_whole_and_kept();

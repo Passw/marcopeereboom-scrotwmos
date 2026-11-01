@@ -425,7 +425,7 @@ test_ntp_conf(void)
 int
 main(void)
 {
-	tally_unplanned();
+	tally_plan(75);
 	test_ok();
 	test_conf();
 	test_want();

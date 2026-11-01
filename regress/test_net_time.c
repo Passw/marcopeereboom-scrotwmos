@@ -668,7 +668,7 @@ main(void)
 {
 	char	dir[] = "/tmp/test_net_time.XXXXXX";
 
-	tally_unplanned();
+	tally_plan(89);
 	if (mkdtemp(dir) == NULL ||
 	    (dfd = open(dir, O_RDONLY | O_DIRECTORY)) == -1) {
 		perror(dir);

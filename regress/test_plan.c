@@ -139,7 +139,7 @@ main(void)
 	int			 i_part, i_mkroot, i_xbps, i_grub;
 	int			 i_umount, i_user, i_fstab;
 
-	tally_unplanned();
+	tally_plan(45);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);

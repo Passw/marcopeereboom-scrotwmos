@@ -2471,7 +2471,7 @@ test_tap(void)
 int
 main(void)
 {
-	tally_unplanned();
+	tally_plan(193);
 	fprintf(stderr, "=== net_switch ===\n");
 	test_pair();
 	test_take_none();

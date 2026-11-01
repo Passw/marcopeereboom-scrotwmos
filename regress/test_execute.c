@@ -186,7 +186,7 @@ main(void)
 	char			fpath[64], marker[64], sink[64];
 	struct stat		st;
 
-	tally_unplanned();
+	tally_plan(30);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -317,7 +317,7 @@ main(void)
 	 * them), and in the tool -- cat reading its own status -- neither.
 	 */
 	if (access("/proc/self/status", R_OK) != 0) {
-		printf("  SKIP: no /proc, no signal state to read\n");
+		tally_skip_note(4, "no /proc, no signal state to read");
 		goto sigdone;
 	}
 	memset(&p, 0, sizeof(p));

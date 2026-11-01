@@ -50,7 +50,7 @@ main(void)
 	ssize_t	n;
 	int	sv[2], saved, out, keep;
 
-	tally_unplanned();
+	tally_plan(7);
 	printf("=== test_wl_log ===\n");
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) != 0 ||
 	    (saved = dup(STDERR_FILENO)) < 0 ||

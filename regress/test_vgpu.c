@@ -2546,7 +2546,8 @@ static void
 test_map_brk(void)
 {
 #ifdef VGPU_TSAN
-	printf("  skip: brk pushed to the region: not under ThreadSanitizer\n");
+	tally_skip_note(4, "brk pushed to the region: not under "
+	    "ThreadSanitizer");
 #else
 	struct vgpu_resource_unmap_blob	 ub;
 	uintptr_t			 pg, hv, cur, grow;
@@ -2722,7 +2723,8 @@ static void
 test_map_filter(void)
 {
 #ifdef VGPU_TSAN
-	printf("  skip: the VMM's filter: not under ThreadSanitizer\n");
+	tally_skip_note(slots ? 2 : 4,
+	    "the VMM's filter: not under ThreadSanitizer");
 #else
 	char	r[8];
 	int	killed;
@@ -3121,7 +3123,7 @@ main(void)
 	uint32_t			 x, y, ok, half, t;
 	uint8_t				 big[64];
 
-	tally_unplanned();
+	tally_plan(1019);
 	printf("=== test_vgpu ===\n");
 	if ((vm.ram = calloc(1, RAM_SIZE)) == NULL ||
 	    (vm.fb = calloc(1, FB_SIZE)) == NULL)

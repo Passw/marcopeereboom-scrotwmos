@@ -115,7 +115,7 @@ main(void)
 	char	line[GGPU_LINE], small[24];
 	char	longname[] = "a-very-long-driver-name-past-thirty-two-bytes";
 
-	tally_unplanned();
+	tally_plan(7);
 	fprintf(stderr, "=== guest fb ===\n");
 	tally_check(ask("nvidia-drm", 1, line, sizeof(line)) == 0 &&
 	    strcmp(line, "pixel window: card0 is nvidia-drm, not a frame "

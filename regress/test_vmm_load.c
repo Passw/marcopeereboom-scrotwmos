@@ -340,7 +340,7 @@ main(void)
 	char		 hex[SHA256_HEX], line[128];
 	int		 fd, big;
 
-	tally_unplanned();
+	tally_plan(68);
 	signal(SIGALRM, fatal_handler);
 	alarm(WATCHDOG_S);
 	ram_for(&vm, RAM_SIZE);

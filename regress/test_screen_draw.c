@@ -619,7 +619,7 @@ main(void)
 	struct wlr_renderer	*r;
 	struct scr		*s;
 
-	tally_unplanned();
+	tally_plan(61);
 	wlr_log_init(WLR_SILENT, NULL);
 	if ((r = wlr_pixman_renderer_create()) == NULL ||
 	    (s = calloc(1, sizeof(*s))) == NULL) {

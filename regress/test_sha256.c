@@ -61,7 +61,7 @@ main(void)
 	char		 as[119];
 	size_t		 i;
 
-	tally_unplanned();
+	tally_plan(13);
 	fprintf(stderr, "--- test_sha256 ---\n");
 
 	tally_check(is("", 0,

@@ -575,7 +575,7 @@ test_export(void)
 int
 main(void)
 {
-	tally_unplanned();
+	tally_plan(50);
 	test_none();
 	test_relay();
 	test_refused();

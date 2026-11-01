@@ -626,7 +626,7 @@ main(int argc, char **argv)
 
 	(void)argc;
 	printf("a backup place's work:\n");
-	tally_unplanned();
+	tally_plan(58);
 	(void)snprintf(b, sizeof(b), "%s", argv[0]);
 	(void)snprintf(d, sizeof(d), "%s/backup-place.XXXXXX", dirname(b));
 	if (mkdtemp(d) == NULL || (dfd = open(d, O_RDONLY | O_DIRECTORY)) <

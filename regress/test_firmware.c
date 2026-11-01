@@ -184,7 +184,7 @@ test_ucode(void)
 int
 main(void)
 {
-	tally_unplanned();
+	tally_plan(9);
 	test_names();
 	test_pkg();
 	test_ucode();

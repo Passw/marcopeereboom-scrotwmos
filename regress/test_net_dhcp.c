@@ -1057,7 +1057,7 @@ test_pick(void)
 int
 main(void)
 {
-	tally_unplanned();
+	tally_plan(142);
 	guard_init();
 	test_build();
 	test_parse();

@@ -181,7 +181,7 @@ main(void)
 	uint64_t		 sub = 0, f = 0, fh = 0, dh = 0;
 	int			 rootfd, err, extfd;
 
-	tally_unplanned();
+	tally_plan(121);
 	printf("--- test_vfs_fuse ---\n");
 
 	root = mkdtemp(tmpl);

@@ -1132,8 +1132,8 @@ test_config(void)
 	(void)waitpid(pid, &st, 0);
 	(void)unlink(path);
 	if (WIFEXITED(st) && WEXITSTATUS(st) == 3)
-		fprintf(stderr, "  skip: no user namespace; a slot's uid in "
-		    "passwd not run\n");
+		tally_skip_note(1, "no user namespace; a slot's uid in "
+		    "passwd not run");
 	else
 		tally_check(WIFEXITED(st) && WEXITSTATUS(st) == 0,
 		    "config: a slot's uid in passwd: refused, the next taken");
@@ -1142,7 +1142,7 @@ test_config(void)
 int
 main(void)
 {
-	tally_unplanned();
+	tally_plan(69);
 	fprintf(stderr, "=== mon_gfx ===\n");
 	(void)signal(SIGUSR1, child_sig);
 	(void)signal(SIGUSR2, child_sig);

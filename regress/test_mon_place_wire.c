@@ -1554,7 +1554,7 @@ main(void)
 	time_t		t0;
 	int		rc, pfd;
 
-	tally_unplanned();
+	tally_plan(64);
 	printf("the copy child against an agent of the test's own:\n");
 	(void)signal(SIGPIPE, SIG_IGN);
 	cage_test();

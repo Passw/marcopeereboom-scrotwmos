@@ -1468,7 +1468,7 @@ test_guards(void)
 int
 main(void)
 {
-	tally_unplanned();
+	tally_plan(152);
 
 	fprintf(stderr, "=== net_trunk ===\n");
 	test_start();

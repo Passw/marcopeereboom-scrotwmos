@@ -939,7 +939,7 @@ look_tests(void)
 int
 main(void)
 {
-	tally_unplanned();
+	tally_plan(114);
 	printf("time travel's decisions:\n");
 	round_tests();
 	begin_tests();

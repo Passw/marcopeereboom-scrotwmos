@@ -111,7 +111,7 @@ main(void)
 	uint16_t	h[4], x;
 	int		r1, r2, r3, r4;
 
-	tally_unplanned();
+	tally_plan(13);
 	printf("=== test_virtqueue ===\n");
 	if ((vm.ram = calloc(1, RAM_SIZE)) == NULL)
 		err(1, "calloc");

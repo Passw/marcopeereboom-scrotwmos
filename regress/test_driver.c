@@ -866,7 +866,7 @@ test_vtable_completeness(void)
 int
 main(void)
 {
-	tally_unplanned();
+	tally_plan(15);
 	printf("session driver tests\n");
 
 	test_lookup_none();

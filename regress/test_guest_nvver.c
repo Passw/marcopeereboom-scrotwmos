@@ -256,7 +256,7 @@ devices(void)
 	(void)close(proc);
 
 	if (geteuid() != 0) {
-		tally_skip_note(1, "the nodes made: mknod needs root");
+		tally_skip_note(3, "the nodes made: mknod needs root");
 		return;
 	}
 	mk("dev");
@@ -430,7 +430,7 @@ main(void)
 {
 	char	cmd[128];
 
-	tally_unplanned();
+	tally_plan(29);
 	printf("=== test_guest_nvver ===\n");
 	(void)snprintf(top, sizeof(top), "%s/swmnv.XXXXXX",
 	    getenv("TMPDIR") != NULL ? getenv("TMPDIR") : "/tmp");

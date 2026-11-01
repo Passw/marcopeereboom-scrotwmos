@@ -247,7 +247,7 @@ test_hangup(void)
 int
 main(void)
 {
-	tally_unplanned();
+	tally_plan(20);
 	printf("session output through the monitor:\n");
 	test_cut();
 	test_budget();

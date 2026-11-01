@@ -943,7 +943,7 @@ test_bench(void)
 int
 main(void)
 {
-	tally_unplanned();
+	tally_plan(94);
 	fprintf(stderr, "=== mon_hang ===\n");
 	test_fixtures();
 	test_facility();

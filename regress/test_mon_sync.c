@@ -832,7 +832,7 @@ test_pair_refused(void)
 int
 main(void)
 {
-	tally_unplanned();
+	tally_plan(132);
 	fprintf(stderr, "=== mon_sync ===\n");
 	test_pair();
 	test_transport();

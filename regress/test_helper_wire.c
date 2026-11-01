@@ -2506,7 +2506,7 @@ test_device(void)
 int
 main(void)
 {
-	tally_unplanned();
+	tally_plan(69);
 	printf("=== helper_wire round-trip tests ===\n");
 
 	test_bus_mode_minimal();
@@ -4929,7 +4929,8 @@ swmtool_cases(void)
 		ASSERT(survey_of(r, "--json", out, sizeof(out)) == 0 &&
 		    strcmp(out, out0) == 0,
 		    "every config mode 0: the same output, no config read");
-	}
+	} else
+		tally_skip_note(5, "root reads every config: the mode-0 legs");
 	ASSERT(survey_of(r, "--sys", out, sizeof(out)) != 0,
 	    "--sys with no tree: refused");
 	ASSERT(survey_with(SWMTOOL_NOKEY, r, "", out, sizeof(out)) != 0,

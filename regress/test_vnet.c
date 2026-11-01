@@ -1989,7 +1989,6 @@ real_tap(void)
 static void
 test_real_tap(void)
 {
-	const char	*strict = getenv("FAIL_ON_SKIP");
 	pid_t		 pid;
 	int		 status = 0;
 
@@ -2005,10 +2004,8 @@ test_real_tap(void)
 		err(1, "waitpid");
 	(void)alarm(WATCHDOG_S);
 	if (WIFEXITED(status) && WEXITSTATUS(status) == TAP_SKIP) {
-		fprintf(stderr, "SKIP: the real tap leg: no user and network "
-		    "namespace, no tun, or IPv6 not settable here\n");
-		tally_check(strict == NULL || strcmp(strict, "1") != 0,
-		    "tap: the real tap leg ran (FAIL_ON_SKIP=1)");
+		tally_skip_note(1, "tap: the real tap leg: no user and network "
+		    "namespace, no tun, or IPv6 not settable here");
 		return;
 	}
 	tally_check(WIFEXITED(status) && WEXITSTATUS(status) == 0,
@@ -2446,7 +2443,6 @@ real_uplink(void)
 static void
 upl_leg(int (*leg)(void), const char *what)
 {
-	const char	*strict = getenv("FAIL_ON_SKIP");
 	pid_t		 pid;
 	int		 status = 0;
 	char		 msg[128];
@@ -2462,12 +2458,8 @@ upl_leg(int (*leg)(void), const char *what)
 		err(1, "waitpid");
 	(void)alarm(WATCHDOG_S);
 	if (WIFEXITED(status) && WEXITSTATUS(status) == TAP_SKIP) {
-		fprintf(stderr, "SKIP: the %s leg: no user and network "
-		    "namespace, or no tun here\n", what);
-		(void)snprintf(msg, sizeof(msg), "%s: the %s leg ran "
-		    "(FAIL_ON_SKIP=1)", what, what);
-		tally_check(strict == NULL || strcmp(strict, "1") != 0,
-		    "%s", msg);
+		tally_skip_note(1, "%s: the %s leg: no user and network "
+		    "namespace, or no tun here", what, what);
 		return;
 	}
 	(void)snprintf(msg, sizeof(msg), "%s: every case on the %s leg "
@@ -3202,7 +3194,7 @@ main(void)
 	long			 page;
 	int			 peer;
 
-	tally_unplanned();
+	tally_plan(219);
 	(void)alarm(WATCHDOG_S);
 	/* The device writes to the tap raw; a real VMM ignores SIGPIPE, and
 	 * so must this test, or a tx to a dead tap kills it. */

@@ -664,7 +664,7 @@ main(void)
 {
 	struct rig	g;
 
-	tally_unplanned();
+	tally_plan(21);
 	wlr_log_init(WLR_SILENT, NULL);
 	/* The scene composites, never scans out: its shots are drawn. */
 	(void)setenv("WLR_SCENE_DISABLE_DIRECT_SCANOUT", "1", 1);

@@ -420,7 +420,7 @@ main(void)
 	const char		*r;
 	int			i;
 
-	tally_unplanned();
+	tally_plan(35);
 	fprintf(stderr, "--- test_seccomp ---\n");
 
 	r = run(probe_rules, buf, sizeof(buf));

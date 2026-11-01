@@ -214,7 +214,7 @@ main(void)
 	uint8_t	*a, *b, *c;
 	int	 card;
 
-	tally_unplanned();
+	tally_plan(19);
 	printf("=== test_gkms ===\n");
 	if ((card = memfd_create("card", MFD_CLOEXEC)) < 0 ||
 	    ftruncate(card, (off_t)(16 * SLOT)) != 0) {

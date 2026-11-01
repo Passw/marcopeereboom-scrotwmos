@@ -415,7 +415,7 @@ main(int argc, char *argv[])
 	struct stat		 st;
 	int			 i, nfd;
 
-	tally_unplanned();
+	tally_plan(13);
 	printf("=== test_screen ===\n");
 	if (argc != 2) {
 		fprintf(stderr, "usage: test_screen swm-screen\n");
@@ -428,10 +428,8 @@ main(int argc, char *argv[])
 		    access(node, R_OK | W_OK) == 0)
 			break;
 	}
-	if (i == 192) {
-		printf("  SKIP: no render node\n");
-		return (0);
-	}
+	if (i == 192)
+		tally_skip("no render node");
 	if ((nfd = open(node, O_RDWR | O_CLOEXEC)) < 0 ||
 	    (dev = gbm_create_device(nfd)) == NULL) {
 		printf("  FAIL: no GBM on %s\n", node);

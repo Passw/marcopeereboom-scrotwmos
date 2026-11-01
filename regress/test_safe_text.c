@@ -81,7 +81,7 @@ main(void)
 	char	buf[64];
 	size_t	i;
 
-	tally_unplanned();
+	tally_plan(21);
 	for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
 		memset(buf, 'Z', sizeof(buf));
 		if (!tally_check(safe_text(buf, rows[i].dstsz, rows[i].src) ==

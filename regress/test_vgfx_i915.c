@@ -214,7 +214,7 @@ main(void)
 	};
 	int					rc;
 
-	tally_unplanned();
+	tally_plan(5);
 	printf("virglrenderer's i915 backend on a fake drmIoctl:\n");
 	memset(&ictx, 0, sizeof(ictx));
 	ictx.base.fd = -1;

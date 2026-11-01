@@ -543,7 +543,7 @@ owner(void)
 int
 main(void)
 {
-	tally_unplanned();
+	tally_plan(39);
 	printf("=== test_guest_gpu ===\n");
 	path();
 	owner();

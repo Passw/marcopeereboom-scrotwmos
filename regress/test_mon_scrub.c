@@ -1803,7 +1803,7 @@ test_f9(void)
 int
 main(void)
 {
-	tally_unplanned();
+	tally_plan(115);
 	printf("the monitor's GPU hand-off:\n");
 	test_routine();
 	test_probe();

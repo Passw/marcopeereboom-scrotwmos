@@ -887,7 +887,7 @@ test_filter_end(void)
 int
 main(void)
 {
-	tally_unplanned();
+	tally_plan(64);
 	(void)signal(SIGPIPE, SIG_IGN);
 	(void)alarm(60);
 	test_add();

@@ -215,7 +215,7 @@ test_order(void)
 int
 main(void)
 {
-	tally_unplanned();
+	tally_plan(29);
 	printf("=== guru_set ===\n");
 	test_empty();
 	test_merge();

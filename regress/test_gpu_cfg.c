@@ -305,7 +305,7 @@ main(void)
 {
 	char	path[64];
 
-	tally_unplanned();
+	tally_plan(38);
 	/* Unbuffered: a trap stops the test after its last line. */
 	(void)setvbuf(stdout, NULL, _IONBF, 0);
 	if (mkdtemp(dir) == NULL) {

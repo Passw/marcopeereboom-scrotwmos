@@ -759,7 +759,7 @@ test_line_empty_lines(void)
 int
 main(void)
 {
-	tally_unplanned();
+	tally_plan(90);
 	printf("--- test_shm_alloc ---\n");
 
 	/* SHM allocator tests. */

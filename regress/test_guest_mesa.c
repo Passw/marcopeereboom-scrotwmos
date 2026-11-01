@@ -632,7 +632,7 @@ main(void)
 	pid_t	pid;
 	int	st, dri;
 
-	tally_unplanned();
+	tally_plan(28);
 	printf("=== test_guest_mesa ===\n");
 	(void)snprintf(top, sizeof(top), "%s/swmmesa.XXXXXX",
 	    getenv("TMPDIR") != NULL ? getenv("TMPDIR") : "/tmp");
@@ -652,12 +652,9 @@ main(void)
 	/* The binds go with the child's namespace; the parent cleans up. */
 	(void)fflush(stdout);
 	if ((pid = fork()) == 0) {
-		if (ns() != 0) {
-			printf("  skip: no user and mount namespace (%s)\n",
+		if (ns() != 0)
+			tally_skip("no user and mount namespace (%s)",
 			    strerror(errno));
-			(void)fflush(stdout);
-			_exit(0);
-		}
 		(void)snprintf(p, sizeof(p), "%s/dri", top);
 		dri = open(p, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 		take(dri);

@@ -2277,7 +2277,7 @@ main(void)
 	int		sv[2];
 	int		status;
 
-	tally_unplanned();
+	tally_plan(206);
 	fprintf(stderr, "--- test_bus_conn ---\n");
 	/*
 	 * A peer that answers nothing must fail the run, not hang it —

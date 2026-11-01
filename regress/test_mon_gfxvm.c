@@ -650,7 +650,7 @@ test_port(void)
 int
 main(void)
 {
-	tally_unplanned();
+	tally_plan(66);
 	fprintf(stderr, "=== mon_gfxvm ===\n");
 	(void)signal(SIGPIPE, SIG_IGN);
 	test_tree();

@@ -1993,7 +1993,7 @@ main(void)
 	uint8_t			*base;
 	long			 page;
 
-	tally_unplanned();
+	tally_plan(208);
 	(void)alarm(WATCHDOG_S);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;

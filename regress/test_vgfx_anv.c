@@ -81,7 +81,7 @@ main(void)
 	int	fd[INTEL_GEM_FILE_MAX + 4];
 	int	c, v, f;
 
-	tally_unplanned();
+	tally_plan(11);
 	printf("anv's i915 objects, counted:\n");
 
 	/* Off, as in swm-wl and the agent: nothing refused. */

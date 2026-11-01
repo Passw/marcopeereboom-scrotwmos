@@ -157,7 +157,7 @@ main(void)
 	const char			*why;
 	char				 pass[8] = "";
 
-	tally_unplanned();
+	tally_plan(33);
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	fh_store = store;
 	if (mkdtemp(store) == NULL || (t = tt_new(&fh, 1)) == NULL) {

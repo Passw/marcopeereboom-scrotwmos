@@ -684,7 +684,7 @@ test_read(void)
 int
 main(void)
 {
-	tally_unplanned();
+	tally_plan(79);
 	fprintf(stderr, "=== mon_async ===\n");
 	test_pair();
 	tally_check(pair_refused(0),

@@ -194,7 +194,7 @@ main(void)
 	size_t	i;
 	int	sane, rc;
 
-	tally_unplanned();
+	tally_plan(15);
 	if (access(MEDIA_INIT, R_OK) != 0)
 		err(1, "%s", MEDIA_INIT);
 	printf("=== media-init key(): Esc reboots, Enter powers off ===\n");

@@ -381,7 +381,7 @@ test_no_write(const char *src)
 int
 main(int argc, char *argv[])
 {
-	tally_unplanned();
+	tally_plan(48);
 	printf("a held GPU's ROM record:\n");
 	test_format();
 	test_reader();

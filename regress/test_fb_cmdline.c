@@ -102,7 +102,7 @@ main(void)
 	size_t		i;
 	int		ok = 1;
 
-	tally_unplanned();
+	tally_plan(35);
 	printf("--- test_fb_cmdline ---\n");
 
 	for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {

@@ -168,7 +168,7 @@ test_find(void)
 int
 main(void)
 {
-	tally_unplanned();
+	tally_plan(9);
 	test_header();
 	test_find();
 	return (tally_done());

@@ -122,7 +122,7 @@ main(void)
 	char	path[PATH_MAX], other[PATH_MAX];
 	size_t	i;
 
-	tally_unplanned();
+	tally_plan(40);
 	signal(SIGALRM, fatal_handler);
 	alarm(WATCHDOG_S);
 	if (mkdtemp(dir) == NULL)

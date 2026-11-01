@@ -385,7 +385,7 @@ dmabuf_poll(void)
 int
 main(void)
 {
-	tally_unplanned();
+	tally_plan(35);
 	printf("=== test_guest_frame ===\n");
 	why();
 	res();

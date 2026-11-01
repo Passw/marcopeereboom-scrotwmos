@@ -45,7 +45,7 @@ main(void)
 	char	*path[MODULES_MAX + 1];
 	int	n, over, i;
 
-	tally_unplanned();
+	tally_plan(10);
 	fprintf(stderr, "--- test_modules ---\n");
 
 	n = parse("a/b.ko\nc/d.ko\n", buf, sizeof(buf), path, MODULES_MAX,

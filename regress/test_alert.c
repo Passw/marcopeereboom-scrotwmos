@@ -386,7 +386,7 @@ doc_legs(const char *path)
 int
 main(int argc, char *argv[])
 {
-	tally_unplanned();
+	tally_plan(42);
 	printf("dom0 alerts: the code table, the id, a session's end, "
 	    "the docs:\n");
 	table_legs();

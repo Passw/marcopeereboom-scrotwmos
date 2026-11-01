@@ -971,7 +971,7 @@ iris(void)
 int
 main(void)
 {
-	tally_unplanned();
+	tally_plan(85);
 	printf("=== test_fbuf ===\n");
 	checks();
 	rate();

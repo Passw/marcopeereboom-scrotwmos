@@ -180,7 +180,7 @@ record(void)
 int
 main(void)
 {
-	tally_unplanned();
+	tally_plan(15);
 	strips();
 	record();
 	return (tally_done());
