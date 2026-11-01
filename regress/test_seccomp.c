@@ -349,11 +349,28 @@ probe_drm(int out)
 	_exit(0);
 }
 
+/*
+ * A child's bytes from its pipe, to its end: a child writes its report
+ * in more than one write, and one read could return between them.  fd
+ * is closed.
+ */
+static void
+collect(int fd, char *buf, size_t len)
+{
+	ssize_t	n;
+	size_t	off = 0;
+
+	while (off < len - 1 &&
+	    (n = read(fd, buf + off, len - 1 - off)) > 0)
+		off += (size_t)n;
+	buf[off] = '\0';
+	(void)close(fd);
+}
+
 /* The status of a child under the dom0 filter that makes req last. */
 static int
 drm_killed(unsigned long req, char *buf, size_t len)
 {
-	ssize_t	n;
 	pid_t	pid;
 	int	p[2], status = 0;
 
@@ -366,9 +383,7 @@ drm_killed(unsigned long req, char *buf, size_t len)
 		probe_drm(p[1]);
 	}
 	(void)close(p[1]);
-	n = read(p[0], buf, len - 1);
-	buf[n > 0 ? n : 0] = '\0';
-	(void)close(p[0]);
+	collect(p[0], buf, len);
 	(void)waitpid(pid, &status, 0);
 	return (WIFSIGNALED(status) && WTERMSIG(status) == SIGSYS);
 }
@@ -377,7 +392,6 @@ drm_killed(unsigned long req, char *buf, size_t len)
 static const char *
 run(void (*fn)(int), char *buf, size_t len)
 {
-	ssize_t	n;
 	pid_t	pid;
 	int	p[2], status;
 
@@ -393,9 +407,7 @@ run(void (*fn)(int), char *buf, size_t len)
 		_exit(3);
 	}
 	(void)close(p[1]);
-	n = read(p[0], buf, len - 1);
-	buf[n > 0 ? n : 0] = '\0';
-	(void)close(p[0]);
+	collect(p[0], buf, len);
 	(void)waitpid(pid, &status, 0);
 	return (buf);
 }
