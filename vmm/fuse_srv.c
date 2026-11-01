@@ -694,23 +694,41 @@ entry_of(struct vfs_server *s, int fd, struct fuse_entry_out *out)
 	return (rc);
 }
 
+/*
+ * A request on a name under h->nodeid: its parent into *pp, and the
+ * name after insize bytes of body, checked (name_ok).  NULL with the
+ * error replied: ENOENT for no such parent, EINVAL for a bad name.
+ */
+static const char *
+named_req(struct vfs_server *s, const struct fuse_in_header *h,
+    const void *body, size_t blen, size_t insize, struct reply *r,
+    struct vino **pp)
+{
+	const char	*name = (const char *)body + insize;
+
+	if ((*pp = ino_at(s, h->nodeid)) == NULL) {
+		reply_error(r, h->unique, ENOENT);
+		return (NULL);
+	}
+	if (blen <= insize || !name_ok(name, blen - insize)) {
+		reply_error(r, h->unique, EINVAL);
+		return (NULL);
+	}
+	return (name);
+}
+
 static void
 op_lookup(struct vfs_server *s, const struct fuse_in_header *h,
     const void *body, size_t blen, struct reply *r)
 {
-	struct vino		*p = ino_at(s, h->nodeid);
+	struct vino		*p;
 	struct fuse_entry_out	 out;
+	const char		*name;
 	int			 fd, rc;
 
-	if (p == NULL) {
-		reply_error(r, h->unique, ENOENT);
+	if ((name = named_req(s, h, body, blen, 0, r, &p)) == NULL)
 		return;
-	}
-	if (!name_ok(body, blen)) {
-		reply_error(r, h->unique, EINVAL);
-		return;
-	}
-	fd = child_open(p->fd, body, O_PATH, 0);
+	fd = child_open(p->fd, name, O_PATH, 0);
 	if (fd < 0) {
 		reply_error(r, h->unique, errno);
 		return;
@@ -783,24 +801,14 @@ op_mkdir(struct vfs_server *s, const struct fuse_in_header *h,
     const void *body, size_t blen, struct reply *r)
 {
 	const struct fuse_mkdir_in	*in = body;
-	struct vino			*p = ino_at(s, h->nodeid);
+	struct vino			*p;
 	struct fuse_entry_out		 out;
 	const char			*name;
 	int				 fd, rc;
 
-	if (p == NULL) {
-		reply_error(r, h->unique, ENOENT);
+	if ((name = named_req(s, h, body, blen, sizeof(*in), r, &p)) ==
+	    NULL)
 		return;
-	}
-	if (blen <= sizeof(*in)) {
-		reply_error(r, h->unique, EINVAL);
-		return;
-	}
-	name = (const char *)body + sizeof(*in);
-	if (!name_ok(name, blen - sizeof(*in))) {
-		reply_error(r, h->unique, EINVAL);
-		return;
-	}
 	/* 0777, not 07777: a guest may not request setuid/setgid/sticky on
 	 * the share.  A subdir of the setgid share still inherits the group
 	 * (and the setgid bit) from its parent -- the kernel adds that. */
@@ -823,17 +831,12 @@ static void
 op_unlink_rmdir(struct vfs_server *s, const struct fuse_in_header *h,
     const void *body, size_t blen, struct reply *r, int is_rmdir)
 {
-	struct vino	*p = ino_at(s, h->nodeid);
+	struct vino	*p;
+	const char	*name;
 
-	if (p == NULL) {
-		reply_error(r, h->unique, ENOENT);
+	if ((name = named_req(s, h, body, blen, 0, r, &p)) == NULL)
 		return;
-	}
-	if (!name_ok(body, blen)) {
-		reply_error(r, h->unique, EINVAL);
-		return;
-	}
-	if (unlinkat(p->fd, body, is_rmdir ? AT_REMOVEDIR : 0) != 0) {
+	if (unlinkat(p->fd, name, is_rmdir ? AT_REMOVEDIR : 0) != 0) {
 		reply_error(r, h->unique, errno);
 		return;
 	}
@@ -966,25 +969,15 @@ op_create(struct vfs_server *s, const struct fuse_in_header *h,
     const void *body, size_t blen, struct reply *r)
 {
 	const struct fuse_create_in	*in = body;
-	struct vino			*p = ino_at(s, h->nodeid);
+	struct vino			*p;
 	struct { struct fuse_entry_out e; struct fuse_open_out o; } out;
 	const char			*name;
 	uint64_t			 fh;
 	int				 fd, pathfd, rc;
 
-	if (p == NULL) {
-		reply_error(r, h->unique, ENOENT);
+	if ((name = named_req(s, h, body, blen, sizeof(*in), r, &p)) ==
+	    NULL)
 		return;
-	}
-	if (blen <= sizeof(*in)) {
-		reply_error(r, h->unique, EINVAL);
-		return;
-	}
-	name = (const char *)body + sizeof(*in);
-	if (!name_ok(name, blen - sizeof(*in))) {
-		reply_error(r, h->unique, EINVAL);
-		return;
-	}
 	/*
 	 * Create the file exclusively, so a success means we made a fresh
 	 * regular file.  If it already exists and the guest did not demand
