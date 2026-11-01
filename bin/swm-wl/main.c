@@ -1866,8 +1866,9 @@ end_interactive(void)
 
 /* --- Actions ------------------------------------------------------------- */
 
+/* Focus the next (or the previous) main window on the workspace, around. */
 static void
-action_focus_next(void)
+action_focus_cycle(bool next)
 {
 	struct swm_screen	*s = &wscr.base;
 	struct swm_workspace	*ws;
@@ -1880,9 +1881,11 @@ action_focus_next(void)
 		if (s->r_focus == NULL || s->r_focus->ws == NULL)
 			return;
 		ws = s->r_focus->ws;
-		w = TAILQ_FIRST(&ws->winlist);
+		w = next ? TAILQ_FIRST(&ws->winlist) :
+		    TAILQ_LAST(&ws->winlist, swm_win_list);
 		while (w != NULL && HIDDEN(w))
-			w = TAILQ_NEXT(w, entry);
+			w = next ? TAILQ_NEXT(w, entry) :
+			    TAILQ_PREV(w, swm_win_list, entry);
 		if (w != NULL)
 			focus_view(WL_WIN(w));
 		return;
@@ -1895,9 +1898,11 @@ action_focus_next(void)
 	wincount = count_win(ws, SWM_COUNT_ALL);
 	w = cur->main;	/* Start from the main (parent) window. */
 	for (i = 0; i < wincount; i++) {
-		w = TAILQ_NEXT(w, entry);
+		w = next ? TAILQ_NEXT(w, entry) :
+		    TAILQ_PREV(w, swm_win_list, entry);
 		if (w == NULL)
-			w = TAILQ_FIRST(&ws->winlist);
+			w = next ? TAILQ_FIRST(&ws->winlist) :
+			    TAILQ_LAST(&ws->winlist, swm_win_list);
 		if (w == NULL)
 			break;
 		if (HIDDEN(w) || !win_main(w))
@@ -1916,51 +1921,15 @@ action_focus_next(void)
 }
 
 static void
+action_focus_next(void)
+{
+	action_focus_cycle(true);
+}
+
+static void
 action_focus_prev(void)
 {
-	struct swm_screen	*s = &wscr.base;
-	struct swm_workspace	*ws;
-	struct swm_win		*cur, *w;
-	int			 i, wincount;
-
-	cur = s->focus;
-	if (cur == NULL) {
-		if (s->r_focus == NULL || s->r_focus->ws == NULL)
-			return;
-		ws = s->r_focus->ws;
-		w = TAILQ_LAST(&ws->winlist, swm_win_list);
-		while (w != NULL && HIDDEN(w))
-			w = TAILQ_PREV(w, swm_win_list, entry);
-		if (w != NULL)
-			focus_view(WL_WIN(w));
-		return;
-	}
-
-	/* A window on no workspace has nothing to cycle within. */
-	ws = cur->ws;
-	if (ws == NULL)
-		return;
-	wincount = count_win(ws, SWM_COUNT_ALL);
-	w = cur->main;
-	for (i = 0; i < wincount; i++) {
-		w = TAILQ_PREV(w, swm_win_list, entry);
-		if (w == NULL)
-			w = TAILQ_LAST(&ws->winlist, swm_win_list);
-		if (w == NULL)
-			break;
-		if (HIDDEN(w) || !win_main(w))
-			continue;
-		if (w->quirks & SWM_Q_NOFOCUSCYCLE)
-			continue;
-		break;
-	}
-
-	if (w == NULL || w == cur)
-		return;
-
-	swm_apply_unfocus(ws, NULL, NULL);
-	focus_view(WL_WIN(w));
-	do_stack();
+	action_focus_cycle(false);
 }
 
 static void
