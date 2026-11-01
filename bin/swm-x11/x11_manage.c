@@ -58,12 +58,7 @@
 
 /* --- Forward declarations: functions not yet in x11.h -------------------- */
 
-/* get_top_level_window() and find_screen_by_root() are only used within
- * this file (event-window resolution during manage_window()/grab_windows()),
- * so they stay static with file-local prototypes rather than growing an
- * x11.h declaration. */
 static xcb_window_t	 get_top_level_window(xcb_window_t);
-static struct swm_screen *find_screen_by_root(xcb_window_t);
 
 /* find_main_window() is defined below (transient-chain resolution) but
  * kill_refs() -- earlier in this file -- needs it too; matches spectrwm.c
@@ -453,21 +448,6 @@ find_region_by_id(xcb_window_t id)
 		TAILQ_FOREACH(r, &screens[i].base.rl, entry)
 			if (((struct x11_region *)r)->id == id)
 				return (r);
-
-	return (NULL);
-}
-
-static struct swm_screen *
-find_screen_by_root(xcb_window_t id)
-{
-	int	i;
-
-	if (id == XCB_WINDOW_NONE)
-		return (NULL);
-
-	for (i = 0; i < num_screens; i++)
-		if (screens[i].root == id)
-			return (&screens[i].base);
 
 	return (NULL);
 }
@@ -1518,7 +1498,7 @@ manage_window(xcb_window_t id, struct swm_screen *s_hint, bool mapping)
 		goto out;
 	}
 
-	if (find_screen_by_root(id)) {
+	if (find_screen(id)) {
 		DNPRINTF(SWM_D_MISC, "skip; win %#x is root window\n", id);
 		goto out;
 	}
@@ -1581,7 +1561,7 @@ manage_window(xcb_window_t id, struct swm_screen *s_hint, bool mapping)
 	if (s_hint)
 		s = s_hint;
 	else {
-		s = find_screen_by_root(gr->root);
+		s = find_screen(gr->root);
 		if (s == NULL) {
 			DNPRINTF(SWM_D_EVENT, "screen not found for %#x\n",
 			    gr->root);
