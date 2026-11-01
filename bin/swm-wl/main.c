@@ -5357,6 +5357,28 @@ password_utf8(struct wlr_keyboard *kb, uint32_t keycode, char *buf,
 	return (xkb_state_key_get_utf8(us, keycode, buf, len));
 }
 
+/*
+ * A key's base keysym: layout 0, level 0, so Shift is undone (! is 1)
+ * and the key matches XCB's column 0; lower-cased.  syms, the state's
+ * own, when the keymap gives no one base.
+ */
+static xkb_keysym_t
+key_base_sym(struct wlr_keyboard *kb, uint32_t keycode,
+    const xkb_keysym_t *syms, int nsyms)
+{
+	const xkb_keysym_t	*base_syms;
+	int			 nbase;
+
+	nbase = xkb_keymap_key_get_syms_by_level(
+	    xkb_state_get_keymap(kb->xkb_state), keycode + EVDEV_XKB_OFFSET,
+	    0, 0, &base_syms);
+	if (nbase == 1)
+		return (xkb_keysym_to_lower(base_syms[0]));
+	if (nsyms > 0)
+		return (xkb_keysym_to_lower(syms[0]));
+	return (XKB_KEY_NoSymbol);
+}
+
 static void
 keyboard_handle_key(struct wl_listener *listener, void *data)
 {
@@ -5588,26 +5610,9 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 
 	{
 		struct swm_binding	*bp;
-		const xkb_keysym_t	*base_syms;
 		xkb_keysym_t		 base_sym;
-		int			 nbase;
 
-		/*
-		 * Get keysym at layout 0, level 0 (no modifiers).
-		 * This undoes Shift for numbers/punctuation (! → 1)
-		 * and gives us the base key, matching XCB column 0.
-		 */
-		nbase = xkb_keymap_key_get_syms_by_level(
-		    xkb_state_get_keymap(kb->xkb_state),
-		    event->keycode + EVDEV_XKB_OFFSET,
-		    0, 0, &base_syms);
-		if (nbase == 1)
-			base_sym = xkb_keysym_to_lower(base_syms[0]);
-		else if (nsyms > 0)
-			base_sym = xkb_keysym_to_lower(syms[0]);
-		else
-			base_sym = XKB_KEY_NoSymbol;
-
+		base_sym = key_base_sym(kb, event->keycode, syms, nsyms);
 		bp = binding_lookup(mods, KEYBIND, (uint32_t)base_sym);
 		if (bp == NULL)
 			bp = binding_lookup(SWM_MOD_ANY, KEYBIND,
@@ -5633,22 +5638,8 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 
 	/* Cancel interactive grab on cancel_key press (default: Escape). */
 	if (!handled && grab_mode != CURSOR_NORMAL) {
-		const xkb_keysym_t	*base_syms;
-		xkb_keysym_t		 base_sym;
-		int			 nbase;
-
-		nbase = xkb_keymap_key_get_syms_by_level(
-		    xkb_state_get_keymap(kb->xkb_state),
-		    event->keycode + EVDEV_XKB_OFFSET,
-		    0, 0, &base_syms);
-		if (nbase == 1)
-			base_sym = xkb_keysym_to_lower(base_syms[0]);
-		else if (nsyms > 0)
-			base_sym = xkb_keysym_to_lower(syms[0]);
-		else
-			base_sym = XKB_KEY_NoSymbol;
-
-		if ((uint32_t)base_sym == cancel_key) {
+		if ((uint32_t)key_base_sym(kb, event->keycode, syms, nsyms) ==
+		    cancel_key) {
 			end_interactive();
 			handled = true;
 		}
