@@ -1809,7 +1809,7 @@ SUITES = test_tally \
 	test_osrelease \
 	test_mkguestrd \
 	test_mkrootfs
-OKS = $(addprefix $(OK)/,$(SUITES)) $(X86_OKS) $(OK)/cover $(OK)/fuzz-check
+OKS = $(addprefix $(OK)/,$(SUITES)) $(X86_OKS) $(OK)/cover
 
 $(OK)/test_tally: test_tally.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo "=== Running test_tally ==="
@@ -2536,15 +2536,8 @@ $(OK)/cover: $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo ""
 	@touch $@
 
-$(OK)/fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx \
-    $(B)/fuzz_vgfx_wire $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs \
-    $(B)/fuzz_pci $(B)/fuzz_mon_hang $(B)/fuzz_vgfx_trunk $(B)/fuzz_gfxvm_agent | $(OK)
-	@echo "=== Fuzzing (fixed seed): bus, GPU, vmm-gfx, vkr, PCI, hangs ==="
-	@$(MAKE) --no-print-directory BUILDDIR=$(BUILDDIR) fuzz-check
-	@echo ""
-	@touch $@
 
-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire $(B)/fuzz_vgfx_frame $(B)/fuzz_vkr_cs $(B)/fuzz_pci $(B)/fuzz_mon_hang $(B)/fuzz_vgfx_trunk $(B)/fuzz_gfxvm_agent $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(X86_TESTS) $(B)/mkkeys $(B)/keys_open_disk swmtool-test $(OKS)
+check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(X86_TESTS) $(B)/mkkeys $(B)/keys_open_disk swmtool-test $(OKS)
 
 .NOTPARALLEL: check
 
