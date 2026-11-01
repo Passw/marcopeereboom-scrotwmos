@@ -77,17 +77,20 @@
  * ASSERT calls cleanup_all() before returning so orphaned processes
  * and leaked fds don't cascade into subsequent tests.
  */
-#define ASSERT(cond, msg) do {						\
+#define ASSERT_R(cond, msg, rv) do {					\
 	if (!(cond)) {							\
 		tally_fail("%s:%d: %s (errno=%d %s)", __func__,		\
 		    __LINE__, msg, errno, strerror(errno));		\
 		dump_scrotwmd_log();					\
 		cleanup_all();						\
-		return;							\
+		return rv;						\
 	}								\
 } while (0)
+#define ASSERT(cond, msg)	ASSERT_R(cond, msg, )
 
 #define PASS(name)	tally_pass("%s", name)
+
+static int	scene_up(uint64_t, uint64_t, int);
 
 /* --- shared state -------------------------------------------------------- */
 
@@ -805,23 +808,8 @@ test_multiple_surfaces(void)
 	id1 = 0;
 	id2 = 0;
 
-	rv = setup_tmpdir();
-	ASSERT(rv == 0, "setup tmpdir");
-
-	scrotwmd_pid = launch_scrotwmd(&bus_fd);
-	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
-
-	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
-	rv = bus_conn_handshake_client(&bus);
-	ASSERT(rv == 0, "handshake");
-
-	shm_fd = -1;
-	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
-	ASSERT(rv == 0, "recv SHM_CREATE");
-	shm_size = (size_t)msg.u.shm_create.size;
-
-	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
-	ASSERT(rv == 0, "wayland socket");
+	if (scene_up(0, 0, 0) != 0)
+		return;
 
 	/*
 	 * Serialize client launches — wait for each SURFACE_CREATE
@@ -1084,23 +1072,8 @@ test_close_request(void)
 
 	surface_id = 0;
 
-	rv = setup_tmpdir();
-	ASSERT(rv == 0, "setup tmpdir");
-
-	scrotwmd_pid = launch_scrotwmd(&bus_fd);
-	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
-
-	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
-	rv = bus_conn_handshake_client(&bus);
-	ASSERT(rv == 0, "handshake");
-
-	shm_fd = -1;
-	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
-	ASSERT(rv == 0, "recv SHM_CREATE");
-	shm_size = (size_t)msg.u.shm_create.size;
-
-	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
-	ASSERT(rv == 0, "wayland socket");
+	if (scene_up(0, 0, 0) != 0)
+		return;
 
 	client_pid = launch_client_pipe(&client_pipefd);
 	ASSERT(client_pid > 0, "launch client");
@@ -1200,23 +1173,8 @@ test_configure_resize(void)
 	surface_id = 0;
 	client_pipefd = -1;
 
-	rv = setup_tmpdir();
-	ASSERT(rv == 0, "setup tmpdir");
-
-	scrotwmd_pid = launch_scrotwmd(&bus_fd);
-	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
-
-	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
-	rv = bus_conn_handshake_client(&bus);
-	ASSERT(rv == 0, "handshake");
-
-	shm_fd = -1;
-	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
-	ASSERT(rv == 0, "recv SHM_CREATE");
-	shm_size = (size_t)msg.u.shm_create.size;
-
-	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
-	ASSERT(rv == 0, "wayland socket");
+	if (scene_up(0, 0, 0) != 0)
+		return;
 
 	client_pid = launch_client_pipe(&client_pipefd);
 	ASSERT(client_pid > 0, "launch client");
@@ -1344,23 +1302,8 @@ test_rapid_create_destroy(void)
 	memset(ids, 0, sizeof(ids));
 	memset(pids, 0, sizeof(pids));
 
-	rv = setup_tmpdir();
-	ASSERT(rv == 0, "setup tmpdir");
-
-	scrotwmd_pid = launch_scrotwmd(&bus_fd);
-	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
-
-	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
-	rv = bus_conn_handshake_client(&bus);
-	ASSERT(rv == 0, "handshake");
-
-	shm_fd = -1;
-	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
-	ASSERT(rv == 0, "recv SHM_CREATE");
-	shm_size = (size_t)msg.u.shm_create.size;
-
-	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
-	ASSERT(rv == 0, "wayland socket");
+	if (scene_up(0, 0, 0) != 0)
+		return;
 
 	/*
 	 * Launch 3 clients in sequence, wait for each SURFACE_CREATE,
@@ -1457,25 +1400,8 @@ test_spawn(void)
 	char		cmd[512];
 	int		rv;
 
-	rv = setup_tmpdir();
-	ASSERT(rv == 0, "setup tmpdir");
-
-	scrotwmd_pid = launch_scrotwmd(&bus_fd);
-	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
-
-	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
-	rv = bus_conn_handshake_client(&bus);
-	ASSERT(rv == 0, "handshake");
-
-	/* Receive SHM_CREATE to keep protocol in sync. */
-	shm_fd = -1;
-	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
-	ASSERT(rv == 0, "recv SHM_CREATE");
-	shm_size = (size_t)msg.u.shm_create.size;
-
-	/* Wait for wayland socket so scrotwmd is fully initialized. */
-	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
-	ASSERT(rv == 0, "wayland socket");
+	if (scene_up(0, 0, 0) != 0)
+		return;
 
 	/*
 	 * Send SPAWN — the E2E test.
@@ -1580,18 +1506,8 @@ test_spawn_grim(void)
 		tally_skip_note(1, "spawn_grim (not installed)");
 		return;
 	}
-	rv = setup_tmpdir();
-	ASSERT(rv == 0, "setup tmpdir");
-	scrotwmd_pid = launch_scrotwmd(&bus_fd);
-	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
-	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
-	rv = bus_conn_handshake_client(&bus);
-	ASSERT(rv == 0, "handshake");
-	shm_fd = -1;
-	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
-	ASSERT(rv == 0, "recv SHM_CREATE");
-	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
-	ASSERT(rv == 0, "wayland socket");
+	if (scene_up(0, 0, 0) != 0)
+		return;
 
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_OUTPUT_SIZE;
@@ -1670,25 +1586,8 @@ test_spawn_grandchild(void)
 	char		cmd[512];
 	int		rv;
 
-	rv = setup_tmpdir();
-	ASSERT(rv == 0, "setup tmpdir");
-
-	scrotwmd_pid = launch_scrotwmd(&bus_fd);
-	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
-
-	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
-	rv = bus_conn_handshake_client(&bus);
-	ASSERT(rv == 0, "handshake");
-
-	/* Receive SHM_CREATE to keep protocol in sync. */
-	shm_fd = -1;
-	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
-	ASSERT(rv == 0, "recv SHM_CREATE");
-	shm_size = (size_t)msg.u.shm_create.size;
-
-	/* Wait for wayland socket so scrotwmd is fully initialized. */
-	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
-	ASSERT(rv == 0, "wayland socket");
+	if (scene_up(0, 0, 0) != 0)
+		return;
 
 	/*
 	 * Spawn a command that backgrounds a child and exits.
@@ -1761,34 +1660,11 @@ test_spawn_wayland_surface(void)
 {
 	struct bus_msg	msg;
 	char		cmd[512];
-	int		rv, flags, i, got_create;
+	int		rv, i, got_create;
 	uint64_t	surface_id;
 
-	rv = setup_tmpdir();
-	ASSERT(rv == 0, "setup tmpdir");
-
-	scrotwmd_pid = launch_scrotwmd(&bus_fd);
-	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
-
-	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
-	rv = bus_conn_handshake_client(&bus);
-	ASSERT(rv == 0, "handshake");
-
-	/* Receive SHM_CREATE and mmap shared memory. */
-	shm_fd = -1;
-	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
-	ASSERT(rv == 0, "recv SHM_CREATE");
-	shm_size = (size_t)msg.u.shm_create.size;
-
-	flags = fcntl(shm_fd, F_GETFD);
-	if (flags >= 0)
-		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
-
-	shm_base = mmap(NULL, shm_size, PROT_READ, MAP_SHARED, shm_fd, 0);
-	ASSERT(shm_base != MAP_FAILED, "mmap shared region");
-
-	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
-	ASSERT(rv == 0, "wayland socket");
+	if (scene_up(0, 0, 1) != 0)
+		return;
 
 	/*
 	 * Spawn a command that backgrounds a Wayland client and exits.
@@ -1898,23 +1774,8 @@ test_spawn_empty_command(void)
 	struct bus_msg	msg;
 	int		rv;
 
-	rv = setup_tmpdir();
-	ASSERT(rv == 0, "setup tmpdir");
-
-	scrotwmd_pid = launch_scrotwmd(&bus_fd);
-	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
-
-	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
-	rv = bus_conn_handshake_client(&bus);
-	ASSERT(rv == 0, "handshake");
-
-	shm_fd = -1;
-	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
-	ASSERT(rv == 0, "recv SHM_CREATE");
-	shm_size = (size_t)msg.u.shm_create.size;
-
-	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
-	ASSERT(rv == 0, "wayland socket");
+	if (scene_up(0, 0, 0) != 0)
+		return;
 
 	/* Send SPAWN with empty command (cmd[0] == '\0'). */
 	memset(&msg, 0, sizeof(msg));
@@ -1959,23 +1820,8 @@ test_close_nonexistent_surface(void)
 	struct bus_msg	msg;
 	int		rv;
 
-	rv = setup_tmpdir();
-	ASSERT(rv == 0, "setup tmpdir");
-
-	scrotwmd_pid = launch_scrotwmd(&bus_fd);
-	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
-
-	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
-	rv = bus_conn_handshake_client(&bus);
-	ASSERT(rv == 0, "handshake");
-
-	shm_fd = -1;
-	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
-	ASSERT(rv == 0, "recv SHM_CREATE");
-	shm_size = (size_t)msg.u.shm_create.size;
-
-	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
-	ASSERT(rv == 0, "wayland socket");
+	if (scene_up(0, 0, 0) != 0)
+		return;
 
 	/* Send SURFACE_CLOSE for a surface that doesn't exist. */
 	memset(&msg, 0, sizeof(msg));
@@ -2019,23 +1865,8 @@ test_configure_zero_dimensions(void)
 
 	surface_id = 0;
 
-	rv = setup_tmpdir();
-	ASSERT(rv == 0, "setup tmpdir");
-
-	scrotwmd_pid = launch_scrotwmd(&bus_fd);
-	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
-
-	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
-	rv = bus_conn_handshake_client(&bus);
-	ASSERT(rv == 0, "handshake");
-
-	shm_fd = -1;
-	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
-	ASSERT(rv == 0, "recv SHM_CREATE");
-	shm_size = (size_t)msg.u.shm_create.size;
-
-	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
-	ASSERT(rv == 0, "wayland socket");
+	if (scene_up(0, 0, 0) != 0)
+		return;
 
 	client_pid = launch_client(5000);
 	ASSERT(client_pid > 0, "launch client");
@@ -2120,37 +1951,15 @@ test_overlay_surface(void)
 	struct bus_msg	msg;
 	uint64_t	surface_id, create_w;
 	pid_t		layer_pid;
-	int		rv, got_create, got_damage, i, flags;
+	int		rv, got_create, got_damage, i;
 	int		pipefd[2];
 	char		line[256];
 
 	surface_id = 0;
 	create_w = 0;
 
-	rv = setup_tmpdir();
-	ASSERT(rv == 0, "setup tmpdir");
-
-	scrotwmd_pid = launch_scrotwmd(&bus_fd);
-	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
-
-	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
-	rv = bus_conn_handshake_client(&bus);
-	ASSERT(rv == 0, "handshake");
-
-	shm_fd = -1;
-	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
-	ASSERT(rv == 0, "recv SHM_CREATE");
-	ASSERT(shm_fd >= 0, "memfd");
-	flags = fcntl(shm_fd, F_GETFD);
-	if (flags >= 0)
-		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
-	shm_size = (size_t)msg.u.shm_create.size;
-
-	shm_base = mmap(NULL, shm_size, PROT_READ, MAP_SHARED, shm_fd, 0);
-	ASSERT(shm_base != MAP_FAILED, "mmap shared region");
-
-	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
-	ASSERT(rv == 0, "wayland socket");
+	if (scene_up(0, 0, 1) != 0)
+		return;
 
 	/* Launch client in layer surface mode with pipe for stdout. */
 	rv = pipe(pipefd);
@@ -2379,29 +2188,11 @@ test_layer_surface_layers(void)
 	struct bus_msg	msg;
 	pid_t		layer_pid;
 	unsigned int	want;
-	int		rv, got_create, i, flags;
+	int		rv, got_create, i;
 	char		arg[2];
 
-	rv = setup_tmpdir();
-	ASSERT(rv == 0, "setup tmpdir");
-
-	scrotwmd_pid = launch_scrotwmd(&bus_fd);
-	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
-
-	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
-	rv = bus_conn_handshake_client(&bus);
-	ASSERT(rv == 0, "handshake");
-
-	shm_fd = -1;
-	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
-	ASSERT(rv == 0, "recv SHM_CREATE");
-	ASSERT(shm_fd >= 0, "memfd");
-	flags = fcntl(shm_fd, F_GETFD);
-	if (flags >= 0)
-		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
-
-	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
-	ASSERT(rv == 0, "wayland socket");
+	if (scene_up(0, 0, 0) != 0)
+		return;
 
 	/* BACKGROUND, BOTTOM, TOP, OVERLAY — the protocol's own order. */
 	for (want = 0; want <= 3; want++) {
@@ -2474,34 +2265,11 @@ test_xdg_activation(void)
 {
 	struct bus_msg	msg;
 	char		cmd[512];
-	int		rv, flags, i, got_create;
+	int		rv, i, got_create;
 	uint64_t	surface_id;
 
-	rv = setup_tmpdir();
-	ASSERT(rv == 0, "setup tmpdir");
-
-	scrotwmd_pid = launch_scrotwmd(&bus_fd);
-	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
-
-	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
-	rv = bus_conn_handshake_client(&bus);
-	ASSERT(rv == 0, "handshake");
-
-	/* Receive SHM_CREATE and mmap shared memory. */
-	shm_fd = -1;
-	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
-	ASSERT(rv == 0, "recv SHM_CREATE");
-	shm_size = (size_t)msg.u.shm_create.size;
-
-	flags = fcntl(shm_fd, F_GETFD);
-	if (flags >= 0)
-		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
-
-	shm_base = mmap(NULL, shm_size, PROT_READ, MAP_SHARED, shm_fd, 0);
-	ASSERT(shm_base != MAP_FAILED, "mmap shared region");
-
-	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
-	ASSERT(rv == 0, "wayland socket");
+	if (scene_up(0, 0, 1) != 0)
+		return;
 
 	/*
 	 * Spawn wl_test_client with -a (activation mode).  It requests
@@ -2638,34 +2406,12 @@ spawn_app_and_verify(const char *name, const char *cmd,
     int timeout_ms)
 {
 	struct bus_msg	msg;
-	int		rv, flags, i, got_create, got_damage;
+	int		rv, i, got_create, got_damage;
 	uint64_t	surface_id, dmg_w, dmg_h;
 	int		colorful, damagecount;
 
-	rv = setup_tmpdir();
-	ASSERT(rv == 0, "setup tmpdir");
-
-	scrotwmd_pid = launch_scrotwmd(&bus_fd);
-	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
-
-	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
-	rv = bus_conn_handshake_client(&bus);
-	ASSERT(rv == 0, "handshake");
-
-	shm_fd = -1;
-	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
-	ASSERT(rv == 0, "recv SHM_CREATE");
-	shm_size = (size_t)msg.u.shm_create.size;
-
-	flags = fcntl(shm_fd, F_GETFD);
-	if (flags >= 0)
-		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
-
-	shm_base = mmap(NULL, shm_size, PROT_READ, MAP_SHARED, shm_fd, 0);
-	ASSERT(shm_base != MAP_FAILED, "mmap shared region");
-
-	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
-	ASSERT(rv == 0, "wayland socket");
+	if (scene_up(0, 0, 1) != 0)
+		return;
 
 	/* Spawn the application. */
 	memset(&msg, 0, sizeof(msg));
@@ -2983,30 +2729,10 @@ test_client_fullscreen_request(void)
 {
 	struct bus_msg	msg;
 	char		cmd[512];
-	int		rv, flags, i, got_create, got_req;
+	int		rv, i, got_create, got_req;
 
-	rv = setup_tmpdir();
-	ASSERT(rv == 0, "setup tmpdir");
-
-	scrotwmd_pid = launch_scrotwmd(&bus_fd);
-	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
-
-	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
-	rv = bus_conn_handshake_client(&bus);
-	ASSERT(rv == 0, "handshake");
-
-	shm_fd = -1;
-	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
-	ASSERT(rv == 0, "recv SHM_CREATE");
-	shm_size = (size_t)msg.u.shm_create.size;
-	flags = fcntl(shm_fd, F_GETFD);
-	if (flags >= 0)
-		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
-	shm_base = mmap(NULL, shm_size, PROT_READ, MAP_SHARED, shm_fd, 0);
-	ASSERT(shm_base != MAP_FAILED, "mmap shared region");
-
-	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
-	ASSERT(rv == 0, "wayland socket");
+	if (scene_up(0, 0, 1) != 0)
+		return;
 
 	(void)snprintf(cmd, sizeof(cmd), "exec %s -F -t fs_test -d 3000",
 	    client_path);
@@ -3080,30 +2806,10 @@ test_transient_dialog(void)
 	struct bus_msg	msg;
 	char		cmd[512];
 	uint64_t	main_id, dlg_parent;
-	int		rv, flags, i, ncreates;
+	int		rv, i, ncreates;
 
-	rv = setup_tmpdir();
-	ASSERT(rv == 0, "setup tmpdir");
-
-	scrotwmd_pid = launch_scrotwmd(&bus_fd);
-	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
-
-	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
-	rv = bus_conn_handshake_client(&bus);
-	ASSERT(rv == 0, "handshake");
-
-	shm_fd = -1;
-	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
-	ASSERT(rv == 0, "recv SHM_CREATE");
-	shm_size = (size_t)msg.u.shm_create.size;
-	flags = fcntl(shm_fd, F_GETFD);
-	if (flags >= 0)
-		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
-	shm_base = mmap(NULL, shm_size, PROT_READ, MAP_SHARED, shm_fd, 0);
-	ASSERT(shm_base != MAP_FAILED, "mmap shared region");
-
-	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
-	ASSERT(rv == 0, "wayland socket");
+	if (scene_up(0, 0, 1) != 0)
+		return;
 
 	(void)snprintf(cmd, sizeof(cmd), "exec %s -C -t dlg_test -d 3000",
 	    client_path);
@@ -3196,29 +2902,11 @@ test_idle_sends_nothing(void)
 	struct bus_msg	msg;
 	uint64_t	id;
 	long long	t0;
-	int		rv, i, flags, n;
+	int		rv, i, n;
 
 	id = 0;
-	rv = setup_tmpdir();
-	ASSERT(rv == 0, "setup tmpdir");
-
-	scrotwmd_pid = launch_scrotwmd(&bus_fd);
-	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
-
-	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
-	rv = bus_conn_handshake_client(&bus);
-	ASSERT(rv == 0, "handshake");
-
-	shm_fd = -1;
-	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
-	ASSERT(rv == 0, "recv SHM_CREATE");
-	ASSERT(shm_fd >= 0, "memfd");
-	flags = fcntl(shm_fd, F_GETFD);
-	if (flags >= 0)
-		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
-
-	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
-	ASSERT(rv == 0, "wayland socket");
+	if (scene_up(0, 0, 0) != 0)
+		return;
 
 	client_pid = launch_client(5000);
 	ASSERT(client_pid > 0, "launch client");
@@ -3294,35 +2982,13 @@ test_close_clears_frame(void)
 {
 	struct bus_msg	msg;
 	uint64_t	id1, id2, fw, fh, fstride;
-	int		rv, got, i, flags;
+	int		rv, got, i;
 
 	id1 = id2 = 0;
 	fw = fh = fstride = 0;
 
-	rv = setup_tmpdir();
-	ASSERT(rv == 0, "setup tmpdir");
-
-	scrotwmd_pid = launch_scrotwmd(&bus_fd);
-	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
-
-	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
-	rv = bus_conn_handshake_client(&bus);
-	ASSERT(rv == 0, "handshake");
-
-	shm_fd = -1;
-	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
-	ASSERT(rv == 0, "recv SHM_CREATE");
-	ASSERT(shm_fd >= 0, "memfd");
-	flags = fcntl(shm_fd, F_GETFD);
-	if (flags >= 0)
-		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
-	shm_size = (size_t)msg.u.shm_create.size;
-
-	shm_base = mmap(NULL, shm_size, PROT_READ, MAP_SHARED, shm_fd, 0);
-	ASSERT(shm_base != MAP_FAILED, "mmap shared region");
-
-	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
-	ASSERT(rv == 0, "wayland socket");
+	if (scene_up(0, 0, 1) != 0)
+		return;
 
 	/* Client 1, tiled left half. */
 	client_pid = launch_client(5000);
@@ -3490,36 +3156,14 @@ test_configure_offset_resize(void)
 {
 	struct bus_msg	msg;
 	uint64_t	surface_id, dmg_w, dmg_h;
-	int		rv, got_create, got_damage, i, flags;
+	int		rv, got_create, got_damage, i;
 
 	surface_id = 0;
 	dmg_w = 0;
 	dmg_h = 0;
 
-	rv = setup_tmpdir();
-	ASSERT(rv == 0, "setup tmpdir");
-
-	scrotwmd_pid = launch_scrotwmd(&bus_fd);
-	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
-
-	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
-	rv = bus_conn_handshake_client(&bus);
-	ASSERT(rv == 0, "handshake");
-
-	shm_fd = -1;
-	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
-	ASSERT(rv == 0, "recv SHM_CREATE");
-	ASSERT(shm_fd >= 0, "memfd");
-	flags = fcntl(shm_fd, F_GETFD);
-	if (flags >= 0)
-		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
-	shm_size = (size_t)msg.u.shm_create.size;
-
-	shm_base = mmap(NULL, shm_size, PROT_READ, MAP_SHARED, shm_fd, 0);
-	ASSERT(shm_base != MAP_FAILED, "mmap shared region");
-
-	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
-	ASSERT(rv == 0, "wayland socket");
+	if (scene_up(0, 0, 1) != 0)
+		return;
 
 	/* Launch wl_test_client. */
 	client_pid = launch_client(5000);
@@ -3662,34 +3306,12 @@ test_hidden_surface(void)
 {
 	struct bus_msg	msg;
 	uint64_t	surface_id;
-	int		rv, got_create, got_damage, i, flags;
+	int		rv, got_create, got_damage, i;
 
 	surface_id = 0;
 
-	rv = setup_tmpdir();
-	ASSERT(rv == 0, "setup tmpdir");
-
-	scrotwmd_pid = launch_scrotwmd(&bus_fd);
-	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
-
-	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
-	rv = bus_conn_handshake_client(&bus);
-	ASSERT(rv == 0, "handshake");
-
-	shm_fd = -1;
-	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
-	ASSERT(rv == 0, "recv SHM_CREATE");
-	ASSERT(shm_fd >= 0, "memfd");
-	flags = fcntl(shm_fd, F_GETFD);
-	if (flags >= 0)
-		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
-	shm_size = (size_t)msg.u.shm_create.size;
-
-	shm_base = mmap(NULL, shm_size, PROT_READ, MAP_SHARED, shm_fd, 0);
-	ASSERT(shm_base != MAP_FAILED, "mmap shared region");
-
-	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
-	ASSERT(rv == 0, "wayland socket");
+	if (scene_up(0, 0, 1) != 0)
+		return;
 
 	client_pid = launch_client(5000);
 	ASSERT(client_pid > 0, "launch wl_test_client");
@@ -4237,6 +3859,44 @@ handshake_minor(uint64_t minor)
 	return (bus_conn_hello_take(&bus, &msg));
 }
 
+/*
+ * A scene up: the temp dir, scrotwmd launched, the bus handshake (as a
+ * dom0 of minor offer, 0 the client's own; its peer of minor need at
+ * least), SHM_CREATE taken with its memfd close-on-exec, the window
+ * mapped when map says, and scrotwmd's socket there.  0, or -1 with the
+ * step that failed said.
+ */
+static int
+scene_up(uint64_t offer, uint64_t need, int map)
+{
+	struct bus_msg	msg;
+	int		rv, flags;
+
+	ASSERT_R(setup_tmpdir() == 0, "setup tmpdir", -1);
+	scrotwmd_pid = launch_scrotwmd(&bus_fd);
+	ASSERT_R(scrotwmd_pid > 0, "launch scrotwmd", -1);
+	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
+	rv = offer != 0 ? handshake_minor(offer) :
+	    bus_conn_handshake_client(&bus);
+	ASSERT_R(rv == 0 && bus.peer_minor >= need, "handshake", -1);
+	shm_fd = -1;
+	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
+	ASSERT_R(rv == 0 && msg.hdr.type == BUS_MSG_SHM_CREATE && shm_fd >= 0,
+	    "recv SHM_CREATE", -1);
+	flags = fcntl(shm_fd, F_GETFD);
+	if (flags >= 0)
+		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
+	shm_size = (size_t)msg.u.shm_create.size;
+	if (map) {
+		shm_base = mmap(NULL, shm_size, PROT_READ, MAP_SHARED, shm_fd,
+		    0);
+		ASSERT_R(shm_base != MAP_FAILED, "mmap shared region", -1);
+	}
+	ASSERT_R(wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS) == 0,
+	    "wayland socket", -1);
+	return (0);
+}
+
 /* The pixel at x, y of a LINEAR dma-buf, read between its syncs. */
 static uint32_t
 dmabuf_pixel(int fd, uint64_t stride, uint64_t x, uint64_t y)
@@ -4747,7 +4407,7 @@ test_dmabuf_given(void)
 	uint32_t		 px = 0;
 	char			 node[32];
 	long long		 t0;
-	int			 rv, i, j, flags, nheld, dri = -1, framed;
+	int			 rv, i, j, nheld, dri = -1, framed;
 
 	if ((rdev = render_rdev()) == 0) {
 		tally_skip_note(1, "dmabuf_given (no render node)");
@@ -4768,22 +4428,8 @@ test_dmabuf_given(void)
 	memset(g2, 0, sizeof(g2));
 	memset(&s, 0, sizeof(s));
 	memset(&late, 0, sizeof(late));
-	rv = setup_tmpdir();
-	ASSERT(rv == 0, "setup tmpdir");
-	scrotwmd_pid = launch_scrotwmd(&bus_fd);
-	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
-	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
-	rv = bus_conn_handshake_client(&bus);
-	ASSERT(rv == 0 && bus.peer_minor >= BUS_MINOR_GPU_GIVE,
-	    "handshake, scrotwmd of minor 7");
-	shm_fd = -1;
-	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
-	ASSERT(rv == 0 && shm_fd >= 0, "recv SHM_CREATE");
-	flags = fcntl(shm_fd, F_GETFD);
-	if (flags >= 0)
-		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
-	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
-	ASSERT(rv == 0, "wayland socket");
+	if (scene_up(0, BUS_MINOR_GPU_GIVE, 0) != 0)
+		return;
 
 	send_buf_formats(1, rdev, 1);
 	client_pid = launch_client(5000);
@@ -4934,27 +4580,14 @@ test_dmabuf_hidden(void)
 	struct bus_msg	msg;
 	uint64_t	id = 0, rdev;
 	pid_t		pid;
-	int		rv, i, flags, n, frames;
+	int		rv, i, n, frames;
 
 	if ((rdev = render_rdev()) == 0) {
 		tally_skip_note(1, "dmabuf_hidden (no render node)");
 		return;
 	}
-	rv = setup_tmpdir();
-	ASSERT(rv == 0, "setup tmpdir");
-	scrotwmd_pid = launch_scrotwmd(&bus_fd);
-	ASSERT(scrotwmd_pid > 0, "launch scrotwmd");
-	bus_conn_init(&bus, bus_fd, BUS_ROLE_COMPOSITOR);
-	rv = handshake_minor(BUS_MINOR_GPU_FRAME);
-	ASSERT(rv == 0, "handshake");
-	shm_fd = -1;
-	rv = bus_conn_recv_fd(&bus, &msg, &shm_fd);
-	ASSERT(rv == 0 && shm_fd >= 0, "recv SHM_CREATE");
-	flags = fcntl(shm_fd, F_GETFD);
-	if (flags >= 0)
-		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
-	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);
-	ASSERT(rv == 0, "wayland socket");
+	if (scene_up(BUS_MINOR_GPU_FRAME, 0, 0) != 0)
+		return;
 
 	send_buf_formats(1, rdev, 1);
 	if ((pid = fork()) == 0) {
