@@ -41,7 +41,7 @@
 #define MON_SCRUB_FNS		8
 #define MON_SCRUB_ADDR		16	/* dddd:bb:dd.f */
 /* What a child says of its writes: each one and its time. */
-#define MON_SCRUB_TEXT		480
+#define MON_SCRUB_TEXT		960
 /* The take's and the probe's child's deadline. */
 #define HAND_MS			10000
 /*
@@ -54,6 +54,8 @@
 /* A bus reset's trylock that is busy (EAGAIN): tried this often, apart. */
 #define HAND_EAGAIN_TRIES	5
 #define HAND_EAGAIN_MS		200
+#define HAND_LINK_TRIES		500	/* a late link watched: 5 s */
+#define HAND_LINK_MS		10
 
 _Static_assert(MON_SCRUB_FNS == MON_PROBE_FNS &&
     MON_SCRUB_ADDR == MON_PROBE_ADDR, "the probe takes the job's functions");

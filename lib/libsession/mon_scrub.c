@@ -79,7 +79,7 @@ static void	say(const struct mon_scrub *, const char *, ...)
 static void
 say(const struct mon_scrub *s, const char *fmt, ...)
 {
-	char	line[1536];
+	char	line[2 * MON_SCRUB_TEXT + 128];
 	va_list	ap;
 	int	n;
 
@@ -196,6 +196,100 @@ out:
 	_exit(1);
 }
 
+/* The Device Status register's error bits: CED, NFED, FED, URD. */
+#define DEVSTA_ERRS	0x000f
+
+#define PCIE_DEVSTA	0x0a		/* in the PCI Express capability */
+#define PCIE_LNKSTA	0x12
+#define PCIE_LNKCTL2	0x30
+#define LNKSTA_DLLLA	0x2000		/* Data Link Layer Link Active */
+
+/* The PCI Express capability's offset in config space cfg, or 0. */
+static unsigned int
+pcie_cap(const uint8_t *cfg)
+{
+	unsigned int	p, hops;
+
+	if ((cfg[0x06] & 0x10) == 0)
+		return (0);
+	for (p = cfg[0x34] & 0xfc, hops = 0; p >= 0x40 && hops < 48;
+	    p = cfg[p + 1] & 0xfc, hops++)
+		if (cfg[p] == 0x10)
+			return (p <= 0xff - PCIE_LNKCTL2 - 1 ? p : 0);
+	return (0);
+}
+
+/* Bridge addr's Link Status and Link Control 2: 0, or -1. */
+static int
+link_read(const struct mon_scrub *s, const char *addr, uint16_t *sta,
+    uint16_t *ctl2)
+{
+	char		path[PATH_MAX];
+	uint8_t		cfg[256];
+	unsigned int	p = 0;
+	int		fd;
+
+	if (snprintf(path, sizeof(path), "%s/bus/pci/devices/%s/config",
+	    s->sysroot, addr) >= (int)sizeof(path) ||
+	    (fd = open(path, O_RDONLY | O_CLOEXEC | O_NOCTTY)) == -1)
+		return (-1);
+	if (pread(fd, cfg, sizeof(cfg), 0) == (ssize_t)sizeof(cfg))
+		p = pcie_cap(cfg);
+	(void)close(fd);
+	if (p == 0)
+		return (-1);
+	*sta = (uint16_t)(cfg[p + PCIE_LNKSTA] | cfg[p + PCIE_LNKSTA + 1] << 8);
+	*ctl2 = (uint16_t)(cfg[p + PCIE_LNKCTL2] |
+	    cfg[p + PCIE_LNKCTL2 + 1] << 8);
+	return (0);
+}
+
+/* The bridge's link said in text, when: what a bus reset did to it. */
+static void
+link_say(const struct mon_scrub *s, char *text, const char *when)
+{
+	uint16_t	sta, ctl2;
+
+	if (link_read(s, s->job.bridge, &sta, &ctl2) != 0) {
+		mon_text_add(text, MON_SCRUB_TEXT, "%s link %s: not read",
+		    s->job.bridge, when);
+		return;
+	}
+	mon_text_add(text, MON_SCRUB_TEXT, "%s link %s: gen %u x%u active %d "
+	    "target gen %u", s->job.bridge, when, sta & 0xfU,
+	    (sta >> 4) & 0x3fU, (sta & LNKSTA_DLLLA) != 0, ctl2 & 0xfU);
+}
+
+/*
+ * The kernel gave up on the link (pcie_wait_for_link_delay's ENOTTY): how
+ * late it comes, for the log.  The reset stays failed: the kernel restored
+ * the card's state with the link down, and nothing here can say it took.
+ */
+static void
+link_late(const struct mon_scrub *s, char *text)
+{
+	struct timespec	ts;
+	uint16_t	sta, ctl2;
+	int		n;
+
+	for (n = 0; n < HAND_LINK_TRIES; n++) {
+		if (link_read(s, s->job.bridge, &sta, &ctl2) == 0 &&
+		    (sta & LNKSTA_DLLLA) != 0) {
+			mon_text_add(text, MON_SCRUB_TEXT, "the link back %d "
+			    "ms after the refusal", n * HAND_LINK_MS);
+			link_say(s, text, "late");
+			return;
+		}
+		ts.tv_sec = 0;
+		ts.tv_nsec = HAND_LINK_MS * 1000000L;
+		while (nanosleep(&ts, &ts) == -1 && errno == EINTR)
+			continue;
+	}
+	mon_text_add(text, MON_SCRUB_TEXT, "the link not back in %d ms",
+	    HAND_LINK_TRIES * HAND_LINK_MS);
+	link_say(s, text, "last");
+}
+
 /*
  * The reset after (doc/design-gpu-handoff.md, "The reset after stop and
  * the hold"): 1 into each function's reset when check 5 passed by FLR;
@@ -226,7 +320,12 @@ hold_reset(const struct mon_scrub *s, char *text)
 	}
 	(void)snprintf(rel, sizeof(rel), "bus/pci/devices/%s/reset_subordinate",
 	    s->job.bridge);
+	link_say(s, text, "before");
 	for (n = 1; hand_write(s, text, rel, "1") != 0; n++) {
+		if (errno == ENOTTY) {
+			link_late(s, text);
+			return (-1);
+		}
 		if (errno != EAGAIN || n == HAND_EAGAIN_TRIES)
 			return (-1);
 		ts.tv_sec = 0;
@@ -234,11 +333,9 @@ hold_reset(const struct mon_scrub *s, char *text)
 		while (nanosleep(&ts, &ts) == -1 && errno == EINTR)
 			continue;
 	}
+	link_say(s, text, "after");
 	return (rc);
 }
-
-/* The Device Status register's error bits: CED, NFED, FED, URD. */
-#define DEVSTA_ERRS	0x000f
 
 /*
  * Function addr's error bits, from its PCI Express capability's Device
@@ -251,7 +348,7 @@ hold_errs(const struct mon_scrub *s, char *text, const char *addr)
 {
 	char		path[PATH_MAX];
 	uint8_t		cfg[256], b[2];
-	unsigned int	p, hops;
+	unsigned int	p = 0;
 	uint16_t	e;
 	int		fd;
 
@@ -263,28 +360,24 @@ hold_errs(const struct mon_scrub *s, char *text, const char *addr)
 		mon_text_add(text, MON_SCRUB_TEXT, "%s: errors not read", addr);
 		return;
 	}
-	p = 0;
-	if (pread(fd, cfg, sizeof(cfg), 0) == (ssize_t)sizeof(cfg) &&
-	    (cfg[0x06] & 0x10) != 0)
-		for (p = cfg[0x34] & 0xfc, hops = 0; p >= 0x40 && hops < 48;
-		    p = cfg[p + 1] & 0xfc, hops++)
-			if (cfg[p] == 0x10)
-				break;
-	if (p < 0x40 || p > 0xff - 0x0b || cfg[p] != 0x10) {
+	if (pread(fd, cfg, sizeof(cfg), 0) == (ssize_t)sizeof(cfg))
+		p = pcie_cap(cfg);
+	if (p == 0) {
 		mon_text_add(text, MON_SCRUB_TEXT, "%s: no PCI Express "
 		    "capability", addr);
 		(void)close(fd);
 		return;
 	}
-	e = (uint16_t)(cfg[p + 0x0a] | cfg[p + 0x0b] << 8) & DEVSTA_ERRS;
+	e = (uint16_t)(cfg[p + PCIE_DEVSTA] | cfg[p + PCIE_DEVSTA + 1] << 8) &
+	    DEVSTA_ERRS;
 	b[0] = (uint8_t)e;
 	b[1] = 0;
 	if (e == 0)
 		mon_text_add(text, MON_SCRUB_TEXT, "%s errors 0", addr);
 	else
 		mon_text_add(text, MON_SCRUB_TEXT, "%s errors %#x %s", addr, e,
-		    pwrite(fd, b, sizeof(b), p + 0x0a) == (ssize_t)sizeof(b) ?
-		    "cleared" : "NOT cleared");
+		    pwrite(fd, b, sizeof(b), p + PCIE_DEVSTA) ==
+		    (ssize_t)sizeof(b) ? "cleared" : "NOT cleared");
 	(void)close(fd);
 }
 

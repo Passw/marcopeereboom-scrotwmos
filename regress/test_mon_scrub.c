@@ -83,6 +83,9 @@ static int	f_hold_hang = 0;	/* the hold hangs at its reset */
 static int	f_nokill = 0;		/* a child SIGKILL does not end */
 static int	f_busy = 0;		/* the group's open says EBUSY */
 static int	f_eagain = 0;		/* the bus reset's EAGAINs first */
+static int	f_late = 0;		/* the kernel gives up on the link */
+
+static void	cfg_link(const char *, uint16_t, uint8_t);
 static struct gpu_rom_note	notes[4];	/* the notes written */
 static int	nnote, ndrop;
 static struct gpu_rom_rec	recorded;	/* F9's approval, written */
@@ -90,7 +93,7 @@ static int	nrecord, f_record;	/* written; the write fails */
 static int	forks;
 static uint32_t	alerts[8];
 static size_t	nalert;
-static char	lines[64][1600];
+static char	lines[64][2 * MON_SCRUB_TEXT + 128];
 static size_t	nline;
 
 /* A failed leg's lines, for its reader. */
@@ -215,6 +218,12 @@ fk_write(const char *sysroot, const char *rel, const char *val)
 	if (f_eagain > 0 && strstr(rel, "/reset_subordinate") != NULL) {
 		f_eagain--;
 		errno = EAGAIN;
+		return (-1);
+	}
+	if (f_late != 0 && strstr(rel, "/reset_subordinate") != NULL) {
+		if (f_late > 0)
+			cfg_link(BRIDGE, 0x3084, 4);
+		errno = ENOTTY;
 		return (-1);
 	}
 	(void)snprintf(path, sizeof(path), "%s/%s", sysroot, rel);
@@ -550,12 +559,35 @@ cfg_make(const char *addr, uint16_t errs)
 	c[0x41] = 0;
 	c[0x4a] = (uint8_t)errs;
 	c[0x4b] = 0xc0;		/* a mark the write-back of two bytes clears */
+	c[0x52] = 0x81;		/* Link Status: gen 1, x8, the link down */
+	c[0x70] = 5;		/* Target Link Speed */
 	(void)snprintf(p, sizeof(p), "%s/bus/pci/devices/%s/config", sysr,
 	    addr);
 	if ((f = fopen(p, "w")) != NULL) {
 		(void)fwrite(c, 1, sizeof(c), f);
 		(void)fclose(f);
 	}
+}
+
+/* Bridge addr's Link Status and the Target Link Speed in Link Control 2. */
+static void
+cfg_link(const char *addr, uint16_t sta, uint8_t target)
+{
+	uint8_t	b[2];
+	char	p[PATH_MAX];
+	FILE	*f;
+
+	(void)snprintf(p, sizeof(p), "%s/bus/pci/devices/%s/config", sysr,
+	    addr);
+	if ((f = fopen(p, "r+")) == NULL)
+		return;
+	b[0] = (uint8_t)sta;
+	b[1] = (uint8_t)(sta >> 8);
+	(void)fseek(f, 0x40 + 0x12, SEEK_SET);
+	(void)fwrite(b, 1, sizeof(b), f);
+	(void)fseek(f, 0x40 + 0x30, SEEK_SET);
+	(void)fputc(target, f);
+	(void)fclose(f);
 }
 
 /* Device Status as last written: the bits written back, the mark gone. */
@@ -1391,6 +1423,22 @@ test_hand(void)
 	    hbox.g[0].hand_why == GPU_HELD_RESET,
 	    "EAGAIN past its tries: \"reset failed\"");
 	f_eagain = 0;
+
+	f_late = 1;
+	ok = hand_ended(&s, VMM_EXIT_CLEAN << 8);
+	gpu_hand_line(&hbox.g[0], w, sizeof(w));
+	check(ok && hbox.g[0].hand_why == GPU_HELD_RESET &&
+	    said(BRIDGE " link before: gen 1 x8 active 0 target gen 5") &&
+	    said("the link back 0 ms after the refusal") &&
+	    said(BRIDGE " link late: gen 4 x8 active 1 target gen 4"),
+	    "the kernel gives up on the link: still \"reset failed\", the "
+	    "link before, how late it came, and as it came back, all said");
+	f_late = -1;
+	ok = hand_ended(&s, VMM_EXIT_CLEAN << 8);
+	check(ok && hbox.g[0].hand_why == GPU_HELD_RESET &&
+	    said("the link not back in 5000 ms"),
+	    "a link that never comes: its bound said, the hold not stuck");
+	f_late = 0;
 
 	/* F9's approval: a GPU held for its ROM, its reading recorded. */
 	world();
