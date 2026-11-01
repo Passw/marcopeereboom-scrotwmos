@@ -313,29 +313,24 @@ net_tap_close(struct net_tap *nt)
 }
 
 /*
- * Read a small sysfs file of the named NIC, or (buf NULL) test that the
+ * A sysfs line of the named NIC (sys_line), or (buf NULL) whether the
  * entry exists (net_tap.h).  -1 when absent.
  */
 int
 net_if_attr(const char *name, const char *leaf, char *buf, size_t len)
 {
-	char	path[IFNAMSIZ + 64];
-	ssize_t	n;
-	int	fd, r;
+	char	dir[IFNAMSIZ + 32], path[IFNAMSIZ + 64];
+	int	r;
 
-	r = snprintf(path, sizeof(path), "/sys/class/net/%s/%s", name, leaf);
+	r = snprintf(dir, sizeof(dir), "/sys/class/net/%s", name);
+	if (r < 0 || (size_t)r >= sizeof(dir))
+		return (-1);
+	if (buf != NULL)
+		return (sys_line(dir, leaf, buf, len));
+	r = snprintf(path, sizeof(path), "%s/%s", dir, leaf);
 	if (r < 0 || (size_t)r >= sizeof(path))
 		return (-1);
-	if (buf == NULL)
-		return (access(path, F_OK));
-	if ((fd = open(path, O_RDONLY | O_CLOEXEC)) < 0)
-		return (-1);
-	n = read(fd, buf, len - 1);
-	(void)close(fd);
-	if (n < 0)
-		return (-1);
-	buf[n] = '\0';
-	return (0);
+	return (access(path, F_OK));
 }
 
 /*
@@ -357,7 +352,7 @@ net_if_wired(const char *name)
 	if (!net_if_name_ok(name))
 		return (0);
 	if (net_if_attr(name, "type", buf, sizeof(buf)) != 0 ||
-	    strcmp(buf, "1\n") != 0)
+	    strcmp(buf, "1") != 0)
 		return (0);
 	if (net_if_attr(name, "device", NULL, 0) != 0 ||
 	    net_if_attr(name, "phy80211", NULL, 0) == 0 ||
@@ -379,7 +374,7 @@ net_if_carrier(const char *name)
 
 	if (net_if_attr(name, "carrier", buf, sizeof(buf)) != 0)
 		return (-1);
-	return (strcmp(buf, "1\n") == 0 ? 1 : 0);
+	return (strcmp(buf, "1") == 0 ? 1 : 0);
 }
 
 int

@@ -134,8 +134,8 @@ int	net_if_sysctl(const char *dir, const char *ifname, const char *leaf,
  */
 int	net_if_up(int s, const char *name);
 /*
- * A sysfs file of a link, read into buf (len bytes, NUL-terminated), or
- * with buf NULL whether it exists: 0, or -1.  And whether a link is a
+ * A sysfs line of a link (sys_line: len bytes, no newline), or with buf
+ * NULL whether the entry exists: 0, or -1.  And whether a link is a
  * wired, physical Ethernet NIC (1 or 0): the dom0 DHCP client's pick and
  * the net VM's uplink (net_uplink.h).
  */
