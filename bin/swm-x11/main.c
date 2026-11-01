@@ -1049,6 +1049,44 @@ expose(xcb_expose_event_t *e)
 	DNPRINTF(SWM_D_EVENT, "done\n");
 }
 
+/*
+ * A window gone from its workspace: the layout, the mapping, the bar;
+ * then the focus, when it follows the pointer and nothing is focused:
+ * the pointer's window, else nfw, or the workspace's own pick when the
+ * caller names none.
+ */
+static void
+unmanaged_done(struct swm_screen *s, struct swm_workspace *ws, bool follow,
+    struct swm_win *nfw)
+{
+	if (ws->r) {
+		if (refresh_strut(s))
+			update_layout(s);
+		else
+			stack(ws->r);
+		update_mapping(s);
+
+		if (!follow) {
+			update_focus(s);
+			center_pointer(ws->r);
+		}
+		bar_draw(X11_REGION(ws->r)->bar);
+
+		flush(); /* win can be freed. */
+		if (follow) {
+			if (pointer_window != XCB_WINDOW_NONE)
+				focus_window(pointer_window);
+			else if (ws->focus == NULL) {
+				if (nfw == NULL)
+					nfw = get_ws_focus(ws);
+				if (validate_win(nfw) == 0)
+					focus_win(s, get_focus_magic(nfw));
+			}
+		}
+	}
+	xcb_flush(conn);
+}
+
 static void
 destroynotify(xcb_destroy_notify_event_t *e)
 {
@@ -1082,28 +1120,7 @@ destroynotify(xcb_destroy_notify_event_t *e)
 
 	unmanage_window(win);
 
-	if (ws->r) {
-		if (refresh_strut(s))
-			update_layout(s);
-		else
-			stack(ws->r);
-		update_mapping(s);
-
-		if (!follow) {
-			update_focus(s);
-			center_pointer(ws->r);
-		}
-		bar_draw(X11_REGION(ws->r)->bar);
-
-		flush(); /* win can be freed. */
-		if (follow) {
-			if (pointer_window != XCB_WINDOW_NONE)
-				focus_window(pointer_window);
-			else if (ws->focus == NULL)
-				focus_win(s, get_focus_magic(get_ws_focus(ws)));
-		}
-	}
-	xcb_flush(conn);
+	unmanaged_done(s, ws, follow, NULL);
 
 	DNPRINTF(SWM_D_EVENT, "done\n");
 }
@@ -1171,28 +1188,7 @@ unmapnotify(xcb_unmap_notify_event_t *e)
 	refresh_stack(s);
 	update_stacking(s);
 
-	if (ws->r) {
-		if (refresh_strut(s))
-			update_layout(s);
-		else
-			stack(ws->r);
-		update_mapping(s);
-
-		if (!follow) {
-			update_focus(s);
-			center_pointer(ws->r);
-		}
-		bar_draw(X11_REGION(ws->r)->bar);
-
-		flush(); /* win can be freed. */
-		if (follow) {
-			if (pointer_window != XCB_WINDOW_NONE)
-				focus_window(pointer_window);
-			else if (ws->focus == NULL && validate_win(nfw) == 0)
-				focus_win(s, get_focus_magic(nfw));
-		}
-	}
-	xcb_flush(conn);
+	unmanaged_done(s, ws, follow, nfw);
 
 	DNPRINTF(SWM_D_EVENT, "done\n");
 }
