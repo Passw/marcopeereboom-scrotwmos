@@ -139,55 +139,71 @@ bus_conn_init(struct bus_conn *conn, int fd, int role)
 }
 
 /*
- * Send a header and its payload as one gathered write.  hdr->len names
- * the payload length; the sequence number is stamped here.  payload may
- * point anywhere (the bus_msg union or a caller-owned buffer such as a
- * keymap), so this is the one path both fixed and out-of-line payloads
- * take.  Returns 0 on success, -1 on error.
+ * One sendmsg of iov with fd beside it (SCM_RIGHTS): the bytes sent, or
+ * -1.  The fd goes with the first of them, however few are sent.
+ */
+static ssize_t
+send_rights(int sock, struct iovec *iov, int iovcnt, int fd, int flags)
+{
+	struct msghdr	mh;
+	union {
+		struct cmsghdr	align;
+		uint8_t		buf[CMSG_SPACE(sizeof(int))];
+	} cmsg_buf;
+	struct cmsghdr	*cp;
+
+	memset(&mh, 0, sizeof(mh));
+	mh.msg_iov = iov;
+	mh.msg_iovlen = iovcnt;
+
+	memset(&cmsg_buf, 0, sizeof(cmsg_buf));
+	cp = &cmsg_buf.align;
+	cp->cmsg_level = SOL_SOCKET;
+	cp->cmsg_type = SCM_RIGHTS;
+	cp->cmsg_len = CMSG_LEN(sizeof(int));
+	memcpy(CMSG_DATA(cp), &fd, sizeof(int));
+	mh.msg_control = cmsg_buf.buf;
+	mh.msg_controllen = CMSG_SPACE(sizeof(int));
+
+	return (sendmsg(sock, &mh, MSG_NOSIGNAL | flags));
+}
+
+/*
+ * hdr and its payload (hdr->len bytes) in one gathered send on conn,
+ * the descriptor fd (-1: none) with it: it avoids the partial-header-
+ * then-fail desync two writes make, and MSG_NOSIGNAL keeps a dead peer
+ * an EPIPE, never a SIGPIPE.  A byte stream gathers with writev, which
+ * has no flag to give.  EINTR is retried, EAGAIN waited out; what a
+ * short send left is finished with writen.  0, or -1.
  */
 static int
-conn_send_gather(struct bus_conn *conn, struct bus_hdr *hdr,
-    const void *payload)
+conn_send_iov(struct bus_conn *conn, const struct bus_hdr *hdr,
+    const void *payload, int fd)
 {
 	struct iovec	iov[2];
 	ssize_t		total, n;
+	size_t		off;
 	int		iovcnt;
 
-	/* Behind a queue, a direct send would pass what waits in it. */
-	if (conn->out_len > conn->out_off) {
-		errno = EBUSY;
-		return (-1);
-	}
-	/* Stamp sequence number on the caller's header copy. */
-	hdr->seq = conn->send_seq++;
-
-	iov[0].iov_base = hdr;
+	/* POSIX iov_base is void*, not const void*; the casts are safe. */
+	iov[0].iov_base = (void *)hdr;
 	iov[0].iov_len = sizeof(*hdr);
 	iovcnt = 1;
 	total = (ssize_t)sizeof(*hdr);
-
 	if (hdr->len > 0) {
-		/* POSIX iov_base is void*, not const void*; cast is safe. */
 		iov[1].iov_base = (void *)payload;
 		iov[1].iov_len = (size_t)hdr->len;
 		iovcnt = 2;
 		total += (ssize_t)hdr->len;
 	}
 
-	/*
-	 * One gathered send: it avoids the partial-header-then-fail
-	 * desync that two separate writes create, and MSG_NOSIGNAL
-	 * keeps a dead peer an EPIPE, never a SIGPIPE.  Fall back to
-	 * writen for the remainder if needed.  A byte stream gathers
-	 * with writev, which has no flag to give.
-	 *
-	 * Handle EAGAIN on nonblocking fds by polling for writability.
-	 */
 	for (;;) {
 		struct msghdr	mh;
 
 		if (conn->stream) {
 			n = writev(conn->fd, iov, iovcnt);
+		} else if (fd >= 0) {
+			n = send_rights(conn->fd, iov, iovcnt, fd, 0);
 		} else {
 			memset(&mh, 0, sizeof(mh));
 			mh.msg_iov = iov;
@@ -212,35 +228,43 @@ conn_send_gather(struct bus_conn *conn, struct bus_hdr *hdr,
 	if (n == total)
 		return (0);
 
-	/* Partial writev — finish with writen on the remainder. */
-	{
-		size_t	off;
-
-		off = (size_t)n;
-
-		/*
-		 * The partial write may have split across the header
-		 * and payload.  If the header is fully written, finish
-		 * the payload.  Otherwise, finish the header first.
-		 */
-		if (off < sizeof(*hdr)) {
-			if (writen(conn, (const uint8_t *)hdr + off,
-			    sizeof(*hdr) - off) != 0)
-				return (-1);
-			off = sizeof(*hdr);
-		}
-		if (hdr->len > 0) {
-			size_t	payload_off;
-
-			payload_off = off - sizeof(*hdr);
-			if (writen(conn,
-			    (const uint8_t *)payload + payload_off,
-			    (size_t)hdr->len - payload_off) != 0)
-				return (-1);
-		}
+	/*
+	 * A short send, split across the header and the payload maybe: a
+	 * descriptor sent went whole.  The header first, then the rest.
+	 */
+	off = (size_t)n;
+	if (off < sizeof(*hdr)) {
+		if (writen(conn, (const uint8_t *)hdr + off,
+		    sizeof(*hdr) - off) != 0)
+			return (-1);
+		off = sizeof(*hdr);
 	}
-
+	off -= sizeof(*hdr);
+	if (hdr->len > 0 && writen(conn, (const uint8_t *)payload + off,
+	    (size_t)hdr->len - off) != 0)
+		return (-1);
 	return (0);
+}
+
+/*
+ * Send a header and its payload as one gathered write.  hdr->len names
+ * the payload length; the sequence number is stamped here.  payload may
+ * point anywhere (the bus_msg union or a caller-owned buffer such as a
+ * keymap), so this is the one path both fixed and out-of-line payloads
+ * take.  Returns 0 on success, -1 on error.
+ */
+static int
+conn_send_gather(struct bus_conn *conn, struct bus_hdr *hdr,
+    const void *payload)
+{
+	/* Behind a queue, a direct send would pass what waits in it. */
+	if (conn->out_len > conn->out_off) {
+		errno = EBUSY;
+		return (-1);
+	}
+	/* Stamp sequence number on the caller's header copy. */
+	hdr->seq = conn->send_seq++;
+	return (conn_send_iov(conn, hdr, payload, -1));
 }
 
 int
@@ -456,43 +480,10 @@ bus_conn_fd(const struct bus_conn *conn)
 	return (conn->fd);
 }
 
-/*
- * One sendmsg of iov with fd beside it (SCM_RIGHTS): the bytes sent, or
- * -1.  The fd goes with the first of them, however few are sent.
- */
-static ssize_t
-send_rights(int sock, struct iovec *iov, int iovcnt, int fd, int flags)
-{
-	struct msghdr	mh;
-	union {
-		struct cmsghdr	align;
-		uint8_t		buf[CMSG_SPACE(sizeof(int))];
-	} cmsg_buf;
-	struct cmsghdr	*cp;
-
-	memset(&mh, 0, sizeof(mh));
-	mh.msg_iov = iov;
-	mh.msg_iovlen = iovcnt;
-
-	memset(&cmsg_buf, 0, sizeof(cmsg_buf));
-	cp = &cmsg_buf.align;
-	cp->cmsg_level = SOL_SOCKET;
-	cp->cmsg_type = SCM_RIGHTS;
-	cp->cmsg_len = CMSG_LEN(sizeof(int));
-	memcpy(CMSG_DATA(cp), &fd, sizeof(int));
-	mh.msg_control = cmsg_buf.buf;
-	mh.msg_controllen = CMSG_SPACE(sizeof(int));
-
-	return (sendmsg(sock, &mh, MSG_NOSIGNAL | flags));
-}
-
 int
 bus_conn_send_fd(struct bus_conn *conn, const struct bus_msg *msg, int fd)
 {
 	struct bus_hdr	hdr;
-	struct iovec	iov[2];
-	ssize_t		total, n;
-	int		iovcnt;
 
 	if (bus_msg_validate(&msg->hdr, BUS_MAX_PAYLOAD) != 0)
 		return (-1);
@@ -513,62 +504,7 @@ bus_conn_send_fd(struct bus_conn *conn, const struct bus_msg *msg, int fd)
 
 	hdr = msg->hdr;
 	hdr.seq = conn->send_seq++;
-
-	iov[0].iov_base = &hdr;
-	iov[0].iov_len = sizeof(hdr);
-	iovcnt = 1;
-	total = (ssize_t)sizeof(hdr);
-
-	if (hdr.len > 0) {
-		iov[1].iov_base = (void *)&msg->u;
-		iov[1].iov_len = (size_t)hdr.len;
-		iovcnt = 2;
-		total += (ssize_t)hdr.len;
-	}
-
-	for (;;) {
-		n = send_rights(conn->fd, iov, iovcnt, fd, 0);
-		if (n >= 0)
-			break;
-		if (errno == EINTR)
-			continue;
-		if (errno == EAGAIN || errno == EWOULDBLOCK) {
-			struct pollfd	pfd;
-
-			pfd.fd = conn->fd;
-			pfd.events = POLLOUT;
-			if (poll(&pfd, 1, WRITE_POLL_TIMEOUT_MS) <= 0)
-				return (-1);
-			continue;
-		}
-		return (-1);
-	}
-	if (n == total)
-		return (0);
-
-	/* Partial sendmsg — fd is already delivered, finish data. */
-	{
-		size_t	off;
-
-		off = (size_t)n;
-		if (off < sizeof(hdr)) {
-			if (writen(conn, (const uint8_t *)&hdr + off,
-			    sizeof(hdr) - off) != 0)
-				return (-1);
-			off = sizeof(hdr);
-		}
-		if (hdr.len > 0) {
-			size_t	poff;
-
-			poff = off - sizeof(hdr);
-			if (writen(conn,
-			    (const uint8_t *)&msg->u + poff,
-			    (size_t)hdr.len - poff) != 0)
-				return (-1);
-		}
-	}
-
-	return (0);
+	return (conn_send_iov(conn, &hdr, &msg->u, fd));
 }
 
 /*
