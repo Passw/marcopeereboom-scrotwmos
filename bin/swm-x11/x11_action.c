@@ -3511,16 +3511,38 @@ create_search_win(struct swm_win *win, int index)
 }
 
 /*
+ * The workspace's shown windows numbered from *i, each a search window
+ * and a line of the list.  false when a search window could not be made.
+ */
+static bool
+search_win_list(FILE *lfile, struct swm_workspace *ws, int *i)
+{
+	struct swm_win	*win;
+	char		*title;
+
+	TAILQ_FOREACH(win, &ws->winlist, entry) {
+		if (HIDDEN(win))
+			continue;
+		if (create_search_win(win, *i))
+			return (false);
+		title = get_win_name(X11_WIN(win)->id);
+		fprintf(lfile, "%d%s%s\n", *i, (title ? ":" : ""),
+		    (title ? title : ""));
+		free(title);
+		(*i)++;
+	}
+	return (true);
+}
+
+/*
  * search_win — search windows via dmenu.
  */
 void
 search_win(struct swm_screen *s, union swm_arg *args, int flags)
 {
 	struct swm_region	*r;
-	struct swm_win		*win = NULL;
 	int			i;
 	FILE			*lfile;
-	char			*title;
 
 	(void)flags;
 
@@ -3544,38 +3566,11 @@ search_win(struct swm_screen *s, union swm_arg *args, int flags)
 	}
 
 	i = 1;
-	TAILQ_FOREACH(win, &r->ws->winlist, entry) {
-		if (HIDDEN(win))
-			continue;
-
-		if (create_search_win(win, i)) {
-			fclose(lfile);
-			search_win_cleanup();
-			return;
-		}
-
-		title = get_win_name(X11_WIN(win)->id);
-		fprintf(lfile, "%d%s%s\n", i, (title ? ":" : ""),
-		    (title ? title : ""));
-		free(title);
-		i++;
-	}
-	/* Tack on 'free' wins. */
-	TAILQ_FOREACH(win, &s->r->ws->winlist, entry) {
-		if (HIDDEN(win))
-			continue;
-
-		if (create_search_win(win, i)) {
-			fclose(lfile);
-			search_win_cleanup();
-			return;
-		}
-
-		title = get_win_name(X11_WIN(win)->id);
-		fprintf(lfile, "%d%s%s\n", i, (title ? ":" : ""),
-		    (title ? title : ""));
-		free(title);
-		i++;
+	if (!search_win_list(lfile, r->ws, &i) ||
+	    !search_win_list(lfile, s->r->ws, &i)) {	/* the free wins too */
+		fclose(lfile);
+		search_win_cleanup();
+		return;
 	}
 
 	fclose(lfile);
