@@ -2439,17 +2439,8 @@ gfx_close(void *ctx, int fd)
 static void
 gfx_put(int fd, const uint8_t *p, size_t n)
 {
-	ssize_t	w;
-
-	while (n > 0) {
-		w = write(fd, p, n);
-		if (w < 0 && errno == EINTR)
-			continue;
-		if (w <= 0)
-			_exit(1);
-		p += w;
-		n -= (size_t)w;
-	}
+	if (session_writen(fd, p, n, NULL) != 0)
+		_exit(1);
 }
 
 /*

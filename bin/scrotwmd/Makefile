@@ -85,6 +85,7 @@ GUEST_SRCS = ../../kernel/fb_cmdline.c ../../kernel/count.c \
 	../../kernel/resolv.c \
 	../../kernel/modules.c ../../kernel/osrelease.c \
 	../../lib/libsession/session_uid.c \
+	../../lib/libsession/session_rw.c \
 	../../lib/libsession/session_caps.c \
 	../../lib/libsession/seccomp.c \
 	../../lib/libsession/seccomp_app.c \

@@ -169,6 +169,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "lib/libsession/session.h"
+
 #define READ_CHUNK	4096
 /* 27 fixed (kvm+qmp) + 6 usb + 4 usb disk (or 2 nvme disk) + 12 viommu +
  * 4 net + 2 s3 + 4 gpu2 + 2*8 --disk + 6 place + NULL */
@@ -208,25 +210,6 @@ parse_pos(const char *s, const char *name)
 	if (errno != 0 || end == s || *end != '\0' || v <= 0 || v > 100000)
 		errx(2, "%s: bad value '%s'", name, s);
 	return ((int)v);
-}
-
-/* Write the whole buffer, retrying short and interrupted writes. */
-static int
-write_all(int fd, const char *buf, size_t len)
-{
-	size_t	off = 0;
-
-	while (off < len) {
-		ssize_t	w = write(fd, buf + off, len - off);
-
-		if (w < 0) {
-			if (errno == EINTR)
-				continue;
-			return (-1);
-		}
-		off += (size_t)w;
-	}
-	return (0);
 }
 
 static char	*logbuf;
@@ -1318,9 +1301,10 @@ main(int argc, char **argv)
 					    rules[r].val : getenv(rules[r].env);
 					if (reply == NULL)
 						reply = "";
-					if (write_all(inpipe[1], reply,
-					    strlen(reply)) != 0 ||
-					    write_all(inpipe[1], "\r", 1) != 0)
+					if (session_writen(inpipe[1], reply,
+					    strlen(reply), NULL) != 0 ||
+					    session_writen(inpipe[1], "\r", 1,
+					    NULL) != 0)
 						break;
 					answers++;
 				}

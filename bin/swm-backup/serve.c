@@ -33,6 +33,7 @@
 
 #include "place.h"
 #include "serve.h"
+#include "lib/libsession/session.h"
 
 static int	port_fd = -1;
 static int	place_fd = -1;		/* the place's directory */
@@ -44,40 +45,6 @@ static int	netpub;		/* NFS and SMB: no RENAME_NOREPLACE there */
 /* The copies at MOUNT, and those published since: any other is a writer's. */
 static char	*known;
 static size_t	 nknown, known_max;
-
-static int
-read_full(int fd, void *buf, size_t len)
-{
-	char	*p = buf;
-	ssize_t	 n;
-
-	while (len > 0) {
-		if ((n = read(fd, p, len)) < 0 && errno == EINTR)
-			continue;
-		if (n <= 0)
-			return (-1);
-		p += n;
-		len -= (size_t)n;
-	}
-	return (0);
-}
-
-static int
-write_full(int fd, const void *buf, size_t len)
-{
-	const char	*p = buf;
-	ssize_t		 n;
-
-	while (len > 0) {
-		if ((n = write(fd, p, len)) < 0 && errno == EINTR)
-			continue;
-		if (n <= 0)
-			return (-1);
-		p += n;
-		len -= (size_t)n;
-	}
-	return (0);
-}
 
 /*
  * The beat: while a command runs, a thread of its own sends a
@@ -97,7 +64,7 @@ progress_send(void)
 	struct backup_hdr	h;
 
 	backup_hdr_set(&h, BACKUP_PROGRESS, 0);
-	(void)write_full(port_fd, &h, sizeof(h));
+	(void)session_writen(port_fd, &h, sizeof(h), NULL);
 }
 
 static void *
@@ -147,9 +114,9 @@ reply(unsigned code, unsigned flags, uint64_t a, uint64_t b,
 	r.flags = flags;
 	r.a = a;
 	r.b = b;
-	if (write_full(port_fd, &h, sizeof(h)) != 0 ||
-	    write_full(port_fd, &r, sizeof(r)) != 0 ||
-	    (elen > 0 && write_full(port_fd, extra, elen) != 0))
+	if (session_writen(port_fd, &h, sizeof(h), NULL) != 0 ||
+	    session_writen(port_fd, &r, sizeof(r), NULL) != 0 ||
+	    (elen > 0 && session_writen(port_fd, extra, elen, NULL) != 0))
 		return (-1);
 	return (0);
 }
@@ -457,10 +424,10 @@ serve(int port)
 	if ((pl = malloc(BACKUP_PAYLOAD_MAX)) == NULL)
 		return;
 	for (;;) {
-		if (read_full(port_fd, &h, sizeof(h)) != 0 ||
+		if (session_readn(port_fd, &h, sizeof(h), NULL) != 0 ||
 		    h.magic != BACKUP_MAGIC || h.version != BACKUP_VERSION ||
 		    h.zero != 0 || h.len > BACKUP_PAYLOAD_MAX ||
-		    read_full(port_fd, pl, h.len) != 0)
+		    session_readn(port_fd, pl, h.len, NULL) != 0)
 			break;
 		beat_start();
 		/* A read-only place: no command that writes. */
