@@ -188,29 +188,7 @@ cfg_byte(uint64_t i)
 
 /* --- guest memory ------------------------------------------------------- */
 
-static uint8_t *
-gpa(uint64_t addr)
-{
-	return (vm.ram + addr);
-}
-
-static void
-st16(uint64_t addr, uint16_t v)
-{
-	__atomic_store_n((uint16_t *)gpa(addr), v, __ATOMIC_RELEASE);
-}
-
-static uint16_t
-ld16(uint64_t addr)
-{
-	return (__atomic_load_n((uint16_t *)gpa(addr), __ATOMIC_ACQUIRE));
-}
-
-static uint32_t
-ld32(uint64_t addr)
-{
-	return (__atomic_load_n((uint32_t *)gpa(addr), __ATOMIC_ACQUIRE));
-}
+#include "guest_mem.h"
 
 static void
 desc_set(uint64_t base, uint16_t i, uint64_t addr, uint32_t len,
