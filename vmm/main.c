@@ -655,7 +655,11 @@ build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
 	 * (quiet; its dmesg keeps the rest).  Its clock is
 	 * kvm-clock: ptp_kvm's cross-timestamp, dom0's clock beside
 	 * its own, is had on no other, and an invariant TSC makes the
-	 * guest pick tsc.
+	 * guest pick tsc (3d-0, doc/open-questions.html).  Its rootfs, a
+	 * tmpfs the kernel caps at half of RAM, holds the whole of its
+	 * 128 MiB: the initramfs unpacked into it is 40 MiB against a cap
+	 * of ~44, and nothing writes there after; an agent that outgrows
+	 * RAM should fail as out of memory, not at an arbitrary half.
 	 *
 	 * The gfx VM is told its role the same way, and only -W tells it
 	 * (doc/design-gfx-vm.md, decision 25); none of the words above but
@@ -664,7 +668,8 @@ build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
 	n = snprintf(buf, len,
 	    "console=%s panic=-1 reboot=acpi%s%s%s%s%s%s%s%s",
 	    hvc ? "hvc0" : "ttyS0", fbarg, usrarg, sharearg, iparg, trunk ?
-	    " quiet clocksource=kvm-clock " NET_ROLE_KEY NET_ROLE_TRUNK_WORD :
+	    " quiet clocksource=kvm-clock initramfs_options=size=100% "
+	    NET_ROLE_KEY NET_ROLE_TRUNK_WORD :
 	    "", gfx ? " " GFX_ROLE_KEY GFX_ROLE_TRUNK_WORD : "", dnsarg,
 	    ntparg);
 	if (n < 0 || n >= (int)len)
