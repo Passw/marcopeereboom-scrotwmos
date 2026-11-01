@@ -750,6 +750,7 @@ struct swm_win	*get_focus_prev(struct swm_screen *);
 struct swm_win	*get_focus_magic(struct swm_win *);
 struct swm_win	*get_focus_other(struct swm_win *);
 struct swm_win	*win_cycle(struct swm_workspace *, struct swm_win *, bool);
+struct swm_win	*win_urgent_next(struct swm_screen *, struct swm_win *, int);
 void		 set_focus(struct swm_screen *, struct swm_win *);
 void		 set_focus_prev(struct swm_win *);
 void		 set_ws_focus(struct swm_workspace *, struct swm_win *);

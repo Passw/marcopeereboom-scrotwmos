@@ -292,6 +292,43 @@ win_cycle(struct swm_workspace *ws, struct swm_win *cur, bool next)
 	return (w);
 }
 
+/*
+ * The next urgent window after cur, on through every workspace from
+ * the one of index d, the root's (idx -1) among them, around to cur.
+ * NULL: none.
+ */
+struct swm_win *
+win_urgent_next(struct swm_screen *s, struct swm_win *cur, int d)
+{
+	struct swm_workspace	*ws;
+	struct swm_win		*head = cur, *found = NULL;
+	int			 i;
+
+	for (i = 0; i <= workspace_limit + 1; i++) {
+		if (head == NULL) {
+			ws = workspace_lookup(s,
+			    (d + i + 1) % (workspace_limit + 1) - 1);
+			if (ws != NULL)
+				head = TAILQ_FIRST(&ws->winlist);
+		}
+		while (head != NULL) {
+			if (head == cur) {
+				if (i > 0) {
+					found = NULL;
+					break;
+				}
+			} else if (win_urgent(head)) {
+				found = head;
+				break;
+			}
+			head = TAILQ_NEXT(head, entry);
+		}
+		if (found != NULL)
+			break;
+	}
+	return (found);
+}
+
 /* --- Focus setters ------------------------------------------------------- */
 
 /*

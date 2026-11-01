@@ -3240,48 +3240,14 @@ static void
 action_focus_urgent(void)
 {
 	struct swm_screen	*s = &wscr.base;
-	struct swm_workspace	*ws, *cws;
-	struct swm_win		*head, *winfocus = NULL;
-	int			 i, d;
+	struct swm_workspace	*cws;
+	struct swm_win		*winfocus;
 
 	if (s->r_focus == NULL || s->r_focus->ws == NULL)
 		return;
 
 	cws = s->r_focus->ws;
-	ws = (focused_win() != NULL) ? s->focus->ws : cws;
-	d = cws ? cws->idx : ws->idx;
-
-	/*
-	 * Search forward from the focused window, wrapping through
-	 * all workspaces including root (idx -1).
-	 */
-	head = s->focus;
-	for (i = 0; i <= workspace_limit + 1; i++) {
-		if (head == NULL) {
-			ws = workspace_lookup(s,
-			    (d + i + 1) % (workspace_limit + 1) - 1);
-			if (ws != NULL)
-				head = TAILQ_FIRST(&ws->winlist);
-		}
-
-		while (head != NULL) {
-			if (head == s->focus) {
-				if (i > 0) {
-					winfocus = NULL;
-					break;
-				}
-			} else if (win_urgent(head)) {
-				winfocus = head;
-				break;
-			}
-			head = TAILQ_NEXT(head, entry);
-		}
-
-		if (winfocus != NULL)
-			break;
-	}
-
-	if (winfocus == NULL)
+	if ((winfocus = win_urgent_next(s, s->focus, cws->idx)) == NULL)
 		return;
 
 	/* Switch workspace if the urgent window is elsewhere. */

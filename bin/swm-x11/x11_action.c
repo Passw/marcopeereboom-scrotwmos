@@ -1875,9 +1875,8 @@ void
 focus(struct swm_screen *s, union swm_arg *args, int flags)
 {
 	struct swm_region	*r;
-	struct swm_win		*head, *cur_focus = NULL, *winfocus = NULL;
-	struct swm_workspace	*ws, *cws, *wws;
-	int			i, d;
+	struct swm_win		*cur_focus = NULL, *winfocus = NULL;
+	struct swm_workspace	*ws, *cws;
 
 	(void)flags;
 
@@ -1922,37 +1921,8 @@ focus(struct swm_screen *s, union swm_arg *args, int flags)
 		winfocus = get_ws_focus_prev(ws);
 		break;
 	case SWM_ARG_ID_FOCUSURGENT:
-		/* Search forward for the next urgent window. */
-		winfocus = NULL;
-		head = cur_focus;
-		d = cws ? cws->idx : ws->idx;
-
-		for (i = 0; i <= workspace_limit + 1; ++i) {
-			if (head == NULL) {
-				wws = workspace_lookup(s,
-				    (d + i + 1) % (workspace_limit + 1) - 1);
-				if (wws)
-					head = TAILQ_FIRST(&wws->winlist);
-			}
-
-			while (head) {
-				if (head == cur_focus) {
-					if (i > 0) {
-						winfocus = NULL;
-						break;
-					}
-				} else if (win_urgent(head)) {
-					winfocus = head;
-					break;
-				}
-
-				head = TAILQ_NEXT(head, entry);
-			}
-
-			if (winfocus)
-				break;
-		}
-
+		winfocus = win_urgent_next(s, cur_focus, cws ? cws->idx :
+		    ws->idx);
 		/* Switch ws if new focus is on a different ws. */
 		if (winfocus && winfocus->ws != ws &&
 		    !ws_root(winfocus->ws))
