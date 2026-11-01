@@ -318,6 +318,13 @@ CONFIG_INIT_ON_ALLOC_DEFAULT_ON=y
 # kernel frees to the buddy allocator at boot.  init_on_free zeroes them all
 # at free time, so none holds a secret while it sits free.
 CONFIG_INIT_ON_FREE_DEFAULT_ON=y
+# memblock frees that boot memory in one thread before anything else
+# runs, and init_on_free zeroes it there (0.63 s for 6 GiB in qemu, the
+# console black).  Deferred struct page init hands the highest zone --
+# RAM above 4 GiB -- but its first 128 MiB section to kthreads on every
+# CPU once SMP is up, the zeroing with them; RAM below 4 GiB (ZONE_DMA32)
+# is still zeroed in that one thread.
+CONFIG_DEFERRED_STRUCT_PAGE_INIT=y
 CONFIG_SLAB_FREELIST_HARDENED=y
 CONFIG_SLAB_FREELIST_RANDOM=y
 CONFIG_STRICT_KERNEL_RWX=y

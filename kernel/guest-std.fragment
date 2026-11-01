@@ -169,6 +169,10 @@ CONFIG_SECURITY_DMESG_RESTRICT=y
 CONFIG_HARDENED_USERCOPY=y
 CONFIG_FORTIFY_SOURCE=y
 CONFIG_INIT_ON_ALLOC_DEFAULT_ON=y
+# The struct pages of the guest's RAM from kthreads on its vCPUs, not
+# one thread before init; the gfx VM's overlay turns init_on_free on,
+# and its RAM is zeroed there too, in parallel (host.fragment).
+CONFIG_DEFERRED_STRUCT_PAGE_INIT=y
 CONFIG_SLAB_FREELIST_HARDENED=y
 CONFIG_SLAB_FREELIST_RANDOM=y
 

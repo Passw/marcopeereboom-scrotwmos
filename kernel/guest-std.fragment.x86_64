@@ -17,3 +17,17 @@ CONFIG_DRM_NVIDIA_OPEN=y
 CONFIG_DRM_NOUVEAU=y
 CONFIG_FW_LOADER_COMPRESS=y
 CONFIG_FW_LOADER_COMPRESS_ZSTD=y
+
+# zstd, both halves: the boot decompressor inflates the image at about
+# a GiB/s, gzip at a few hundred MiB/s, and the initramfs inside is a
+# zstd of its own, inflated into rootfs at the same rate.  Not stored
+# plain: the image's copy lives until init memory is freed, beside the
+# unpacked one, and the net VM's 128 MiB has no room for two: rootfs is
+# a tmpfs capped at half of RAM, ~44 MiB there against 40 MiB unpacked
+# (its cap is lifted on its command line, vmm/main.c), and the plain
+# copy took the cap to ~29 MiB and failed the unpacking.  x86 alone:
+# arm64's Image is not compressed; its initramfs keeps its gzip.
+CONFIG_KERNEL_ZSTD=y
+# CONFIG_KERNEL_GZIP is not set
+CONFIG_INITRAMFS_COMPRESSION_ZSTD=y
+# CONFIG_INITRAMFS_COMPRESSION_GZIP is not set

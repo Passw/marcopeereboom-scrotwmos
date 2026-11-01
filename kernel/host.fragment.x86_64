@@ -276,3 +276,10 @@ CONFIG_DRM_XE_PREEMPT_TIMEOUT=100000
 # large pages and ordinary memory none unless a program asks.
 CONFIG_TRANSPARENT_HUGEPAGE=y
 CONFIG_TRANSPARENT_HUGEPAGE_NEVER=y
+
+# zstd, both halves: the decompressor at about a GiB/s, gzip at a few
+# hundred MiB/s (guest-std.fragment.x86_64 says the rest).
+CONFIG_KERNEL_ZSTD=y
+# CONFIG_KERNEL_GZIP is not set
+CONFIG_INITRAMFS_COMPRESSION_ZSTD=y
+# CONFIG_INITRAMFS_COMPRESSION_GZIP is not set
