@@ -42,6 +42,7 @@
 #include <unistd.h>
 
 #include "lib/libsession/backup_vm.h"
+#include "lib/libsession/session_caps.h"
 #include "lib/libsession/kernel_blob.h"
 #include "lib/libsession/session.h"	/* SESSION_VM_FILE_MAX */
 #include "lib/libsession/session_uid.h"	/* BACKUP_UID */
@@ -180,8 +181,7 @@ drop(void)
 {
 	uid_t	u = BACKUP_UID;
 
-	if (geteuid() == 0 && (setgroups(0, NULL) != 0 ||
-	    setresgid(u, u, u) != 0 || setresuid(u, u, u) != 0))
+	if (geteuid() == 0 && session_caps_setid(u, u) != 0)
 		return (-1);
 	return (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0));
 }

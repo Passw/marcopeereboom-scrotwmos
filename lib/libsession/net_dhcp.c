@@ -24,6 +24,7 @@
 #endif
 
 #include "lib/libsession/net_dhcp.h"
+#include "lib/libsession/session_caps.h"
 
 #ifdef NET_DHCP_BUILT
 
@@ -1014,9 +1015,7 @@ engine_run(const uint8_t mac[ETH_ALEN], int ifindex, pid_t parent)
 	 */
 	if (setpriority(PRIO_PROCESS, 0, ENGINE_NICE) != 0 ||
 	    unshare(CLONE_NEWNET | CLONE_NEWIPC) != 0 ||
-	    setgroups(0, NULL) != 0 ||
-	    setresgid(NET_DHCP_GID, NET_DHCP_GID, NET_DHCP_GID) != 0 ||
-	    setresuid(NET_DHCP_UID, NET_DHCP_UID, NET_DHCP_UID) != 0 ||
+	    session_caps_setid(NET_DHCP_UID, NET_DHCP_GID) != 0 ||
 	    getuid() != NET_DHCP_UID || geteuid() != NET_DHCP_UID ||
 	    getgid() != NET_DHCP_GID || getegid() != NET_DHCP_GID ||
 	    prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0 ||

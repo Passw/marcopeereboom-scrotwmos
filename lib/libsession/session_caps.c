@@ -14,6 +14,9 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE	/* setresuid */
+#endif
 #include <sys/syscall.h>
 
 #include <errno.h>
@@ -88,6 +91,13 @@ session_caps_ambient(uint64_t keep)
 		    PR_CAP_AMBIENT_RAISE, (unsigned long)cap, 0, 0) != 0)
 			return (-1);
 	return (0);
+}
+
+int
+session_caps_setid(uid_t uid, gid_t gid)
+{
+	return (setgroups(0, NULL) != 0 || setresgid(gid, gid, gid) != 0 ||
+	    setresuid(uid, uid, uid) != 0 ? -1 : 0);
 }
 
 int

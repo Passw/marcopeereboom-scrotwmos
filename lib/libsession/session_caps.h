@@ -69,6 +69,13 @@ int	session_caps_drop_phase2(uint64_t keep);
 int	session_caps_ambient(uint64_t keep);
 
 /*
+ * Every id to uid and gid, no supplementary groups: a child that is to
+ * be that user and nothing else, its capabilities as they fall.  0, or
+ * -1 with errno.
+ */
+int	session_caps_setid(uid_t uid, gid_t gid);
+
+/*
  * The process becomes uid:gid with these supplementary groups and no
  * capability but keep's, which it holds through the setuid and into
  * its exec (session_caps_ambient): the bounding set first, which takes
