@@ -669,14 +669,37 @@ op_init(struct vfs_server *s, const struct fuse_in_header *h,
 	reply_ok(r, h->unique, &out, sizeof(out));
 }
 
+/*
+ * The entry of fd (O_PATH, this takes it): interned, its nodeid and
+ * attributes into out.  0, or -errno with nothing interned.
+ */
+static int
+entry_of(struct vfs_server *s, int fd, struct fuse_entry_out *out)
+{
+	struct stat	st;
+	uint64_t	nid;
+	int		rc;
+
+	if (fstatat(fd, "", &st, AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW) != 0) {
+		rc = -errno;
+		(void)close(fd);
+		return (rc);
+	}
+	if ((nid = ino_intern(s, st.st_dev, st.st_ino, fd)) == 0)
+		return (-errno);
+	memset(out, 0, sizeof(*out));
+	out->nodeid = nid;
+	if ((rc = attr_from_fd(ino_at(s, nid)->fd, &out->attr)) != 0)
+		ino_forget(s, nid, 1);
+	return (rc);
+}
+
 static void
 op_lookup(struct vfs_server *s, const struct fuse_in_header *h,
     const void *body, size_t blen, struct reply *r)
 {
 	struct vino		*p = ino_at(s, h->nodeid);
 	struct fuse_entry_out	 out;
-	struct stat		 st;
-	uint64_t		 nid;
 	int			 fd, rc;
 
 	if (p == NULL) {
@@ -692,25 +715,10 @@ op_lookup(struct vfs_server *s, const struct fuse_in_header *h,
 		reply_error(r, h->unique, errno);
 		return;
 	}
-	if (fstatat(fd, "", &st, AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW) != 0) {
-		reply_error(r, h->unique, errno);
-		(void)close(fd);
-		return;
-	}
-	nid = ino_intern(s, st.st_dev, st.st_ino, fd);
-	if (nid == 0) {
-		reply_error(r, h->unique, errno);
-		return;
-	}
-	memset(&out, 0, sizeof(out));
-	out.nodeid = nid;
-	rc = attr_from_fd(ino_at(s, nid)->fd, &out.attr);
-	if (rc != 0) {
-		ino_forget(s, nid, 1);
+	if ((rc = entry_of(s, fd, &out)) != 0)
 		reply_error(r, h->unique, -rc);
-		return;
-	}
-	reply_ok(r, h->unique, &out, sizeof(out));
+	else
+		reply_ok(r, h->unique, &out, sizeof(out));
 }
 
 static void
@@ -777,9 +785,7 @@ op_mkdir(struct vfs_server *s, const struct fuse_in_header *h,
 	const struct fuse_mkdir_in	*in = body;
 	struct vino			*p = ino_at(s, h->nodeid);
 	struct fuse_entry_out		 out;
-	struct stat			 st;
 	const char			*name;
-	uint64_t			 nid;
 	int				 fd, rc;
 
 	if (p == NULL) {
@@ -807,25 +813,10 @@ op_mkdir(struct vfs_server *s, const struct fuse_in_header *h,
 		reply_error(r, h->unique, errno);
 		return;
 	}
-	if (fstatat(fd, "", &st, AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW) != 0) {
-		reply_error(r, h->unique, errno);
-		(void)close(fd);
-		return;
-	}
-	nid = ino_intern(s, st.st_dev, st.st_ino, fd);
-	if (nid == 0) {
-		reply_error(r, h->unique, errno);
-		return;
-	}
-	memset(&out, 0, sizeof(out));
-	out.nodeid = nid;
-	rc = attr_from_fd(ino_at(s, nid)->fd, &out.attr);
-	if (rc != 0) {
-		ino_forget(s, nid, 1);
+	if ((rc = entry_of(s, fd, &out)) != 0)
 		reply_error(r, h->unique, -rc);
-		return;
-	}
-	reply_ok(r, h->unique, &out, sizeof(out));
+	else
+		reply_ok(r, h->unique, &out, sizeof(out));
 }
 
 static void
@@ -977,9 +968,8 @@ op_create(struct vfs_server *s, const struct fuse_in_header *h,
 	const struct fuse_create_in	*in = body;
 	struct vino			*p = ino_at(s, h->nodeid);
 	struct { struct fuse_entry_out e; struct fuse_open_out o; } out;
-	struct stat			 st;
 	const char			*name;
-	uint64_t			 nid, fh;
+	uint64_t			 fh;
 	int				 fd, pathfd, rc;
 
 	if (p == NULL) {
@@ -1036,16 +1026,8 @@ op_create(struct vfs_server *s, const struct fuse_in_header *h,
 		reply_error(r, h->unique, errno);
 		return;
 	}
-	if (fstatat(pathfd, "", &st, AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW)
-	    != 0) {
-		reply_error(r, h->unique, errno);
-		(void)close(fd);
-		(void)close(pathfd);
-		return;
-	}
-	nid = ino_intern(s, st.st_dev, st.st_ino, pathfd);
-	if (nid == 0) {
-		reply_error(r, h->unique, errno);
+	if ((rc = entry_of(s, pathfd, &out.e)) != 0) {
+		reply_error(r, h->unique, -rc);
 		(void)close(fd);
 		return;
 	}
@@ -1054,17 +1036,8 @@ op_create(struct vfs_server *s, const struct fuse_in_header *h,
 		int	e = errno;
 
 		(void)close(fd);
-		ino_forget(s, nid, 1);		/* roll back the intern */
+		ino_forget(s, out.e.nodeid, 1);	/* roll back the intern */
 		reply_error(r, h->unique, e);
-		return;
-	}
-	memset(&out, 0, sizeof(out));
-	out.e.nodeid = nid;
-	rc = attr_from_fd(ino_at(s, nid)->fd, &out.e.attr);
-	if (rc != 0) {
-		fh_free(s, fh);
-		ino_forget(s, nid, 1);
-		reply_error(r, h->unique, -rc);
 		return;
 	}
 	out.o.fh = fh;
