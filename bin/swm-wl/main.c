@@ -8117,6 +8117,31 @@ ftl_update_app_id(struct wl_win *ww)
 
 static void	resolve_parent(struct wl_win *);
 
+/* The toplevel's title and app_id into the window's names. */
+static void
+xdg_title_take(struct wl_win *ww)
+{
+	free(ww->w.win_name);
+	ww->w.win_name = NULL;
+	if (ww->toplevel->title != NULL &&
+	    (ww->w.win_name = strdup(ww->toplevel->title)) == NULL)
+		err(1, "strdup win_name");
+}
+
+static void
+xdg_app_id_take(struct wl_win *ww)
+{
+	free(ww->w.class_name);
+	ww->w.class_name = NULL;
+	free(ww->w.instance_name);
+	ww->w.instance_name = NULL;
+	if (ww->toplevel->app_id == NULL)
+		return;
+	if ((ww->w.class_name = strdup(ww->toplevel->app_id)) == NULL ||
+	    (ww->w.instance_name = strdup(ww->toplevel->app_id)) == NULL)
+		err(1, "strdup app_id");
+}
+
 static void
 xdg_toplevel_map(struct wl_listener *listener, void *data)
 {
@@ -8166,25 +8191,8 @@ xdg_toplevel_map(struct wl_listener *listener, void *data)
 	ww->w.g_float_xy_valid = false;
 
 	/* Fill title/class from XDG properties. */
-	free(ww->w.win_name);
-	ww->w.win_name = NULL;
-	if (ww->toplevel->title != NULL) {
-		ww->w.win_name = strdup(ww->toplevel->title);
-		if (ww->w.win_name == NULL)
-			err(1, "strdup win_name");
-	}
-	free(ww->w.class_name);
-	ww->w.class_name = NULL;
-	free(ww->w.instance_name);
-	ww->w.instance_name = NULL;
-	if (ww->toplevel->app_id != NULL) {
-		ww->w.class_name = strdup(ww->toplevel->app_id);
-		if (ww->w.class_name == NULL)
-			err(1, "strdup class_name");
-		ww->w.instance_name = strdup(ww->toplevel->app_id);
-		if (ww->w.instance_name == NULL)
-			err(1, "strdup instance_name");
-	}
+	xdg_title_take(ww);
+	xdg_app_id_take(ww);
 
 	win_apply_quirks(&ww->w);
 
@@ -8556,13 +8564,7 @@ xdg_toplevel_set_title(struct wl_listener *listener, void *data)
 	(void)data;
 	ww = wl_container_of(listener, ww, set_title);
 
-	free(ww->w.win_name);
-	ww->w.win_name = NULL;
-	if (ww->toplevel->title != NULL) {
-		ww->w.win_name = strdup(ww->toplevel->title);
-		if (ww->w.win_name == NULL)
-			err(1, "strdup win_name");
-	}
+	xdg_title_take(ww);
 
 	ftl_update_title(ww);
 	bar_update();
@@ -8579,18 +8581,7 @@ xdg_toplevel_set_app_id(struct wl_listener *listener, void *data)
 	(void)data;
 	ww = wl_container_of(listener, ww, set_class);
 
-	free(ww->w.class_name);
-	ww->w.class_name = NULL;
-	free(ww->w.instance_name);
-	ww->w.instance_name = NULL;
-	if (ww->toplevel->app_id != NULL) {
-		ww->w.class_name = strdup(ww->toplevel->app_id);
-		if (ww->w.class_name == NULL)
-			err(1, "strdup class_name");
-		ww->w.instance_name = strdup(ww->toplevel->app_id);
-		if (ww->w.instance_name == NULL)
-			err(1, "strdup instance_name");
-	}
+	xdg_app_id_take(ww);
 
 	ftl_update_app_id(ww);
 	bar_update();
