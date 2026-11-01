@@ -1404,21 +1404,11 @@ action_float_toggle(void)
 		 */
 		w->ewmh_flags &= ~(SWM_F_MAXIMIZED | SWM_F_BELOW);
 	} else {
-		/*
-		 * Going floating: save current tiled geometry directly.
-		 * store_float_geom() would bail because ABOVE is not
-		 * yet set, so save g_float by hand.
-		 */
-		w->g_float = w->g;
-		w->g_float.x -= w->g_grav.x;
-		w->g_float.y -= w->g_grav.y;
-		if (w->ws->r) {
-			w->g_floatref = w->ws->r->g;
-			w->g_floatref_root = false;
-		}
-		w->g_float_xy_valid = true;
+		/* Going floating: the tiled geometry is its first float one. */
 		w->ewmh_flags |= SWM_F_ABOVE;
 		w->ewmh_flags &= ~(SWM_F_MAXIMIZED | SWM_F_BELOW);
+		store_float_geom(w);
+		w->g_float_xy_valid = true;
 	}
 
 	layout_dirty = 1;

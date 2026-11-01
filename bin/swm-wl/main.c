@@ -2847,13 +2847,7 @@ action_float_toggle(void)
 		if (w->g_float_xy_valid)
 			load_float_geom(w);
 		else {
-			w->g_float = w->g;
-			w->g_float.x -= w->g_grav.x;
-			w->g_float.y -= w->g_grav.y;
-			if (w->ws->r) {
-				w->g_floatref = w->ws->r->g;
-				w->g_floatref_root = false;
-			}
+			store_float_geom(w);
 			w->g_float_xy_valid = true;
 		}
 	}
