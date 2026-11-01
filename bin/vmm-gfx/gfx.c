@@ -1629,6 +1629,35 @@ fault_in(int fd, uint64_t size)
  * refused, one whose pages cannot be faulted in, or a size not the one
  * kept is answered with an error and no descriptor.
  */
+/*
+ * The blob a MAP names, live and of the size the guest says: it, with
+ * the request in *m; or NULL, the reply made and its result in *rv (-1
+ * for a blob never named: the guest's stream is wrong).
+ */
+static struct gfx_blob *
+map_blob(const uint8_t *buf, struct vgw_map *m, int *rv)
+{
+	struct gfx_blob	*b;
+
+	memcpy(m, buf, sizeof(*m));
+	if ((b = blob_find(m->res, NULL)) == NULL) {
+		gfx_log("MAP of a blob never named");
+		*rv = -1;
+		return (NULL);
+	}
+	if (!b->live) {
+		g.st.dropped++;
+		*rv = map_reply(m->hdr.seq, VGPU_RESP_ERR_UNSPEC, 0, 0, -1);
+		return (NULL);
+	}
+	if (m->size != b->size) {
+		*rv = map_reply(m->hdr.seq, VGPU_RESP_ERR_INVALID_PARAMETER,
+		    0, 0, -1);
+		return (NULL);
+	}
+	return (b);
+}
+
 #ifdef GFXVM
 /*
  * The gfx VM's (doc/design-gfx-vm.md, decision 52): G, the blob's
@@ -1674,19 +1703,10 @@ map(const uint8_t *buf)
 	struct vgw_map		 m;
 	struct vgw_map_gem	 r;
 	struct gfx_blob		*b;
+	int			 rv;
 
-	memcpy(&m, buf, sizeof(m));
-	if ((b = blob_find(m.res, NULL)) == NULL) {
-		gfx_log("MAP of a blob never named");
-		return (-1);
-	}
-	if (!b->live) {
-		g.st.dropped++;
-		return (map_reply(m.hdr.seq, VGPU_RESP_ERR_UNSPEC, 0, 0, -1));
-	}
-	if (m.size != b->size)
-		return (map_reply(m.hdr.seq, VGPU_RESP_ERR_INVALID_PARAMETER,
-		    0, 0, -1));
+	if ((b = map_blob(buf, &m, &rv)) == NULL)
+		return (rv);
 	if (b->ftype != VIRGL_RESOURCE_FD_DMABUF || blob_gem(b) != 0) {
 		g.st.refused++;
 		return (map_reply(m.hdr.seq, VGPU_RESP_ERR_UNSPEC, 0, 0, -1));
@@ -1765,18 +1785,8 @@ map(const uint8_t *buf)
 	uint32_t	 type = 0, info = 0, code;
 	int		 fd = -1, rv;
 
-	memcpy(&m, buf, sizeof(m));
-	if ((b = blob_find(m.res, NULL)) == NULL) {
-		gfx_log("MAP of a blob never named");
-		return (-1);
-	}
-	if (!b->live) {
-		g.st.dropped++;
-		return (map_reply(m.hdr.seq, VGPU_RESP_ERR_UNSPEC, 0, 0, -1));
-	}
-	if (m.size != b->size)
-		return (map_reply(m.hdr.seq, VGPU_RESP_ERR_INVALID_PARAMETER,
-		    0, 0, -1));
+	if ((b = map_blob(buf, &m, &rv)) == NULL)
+		return (rv);
 	/* An import is never mapped (decision 5). */
 	if (b->import != 0)
 		return (map_reply(m.hdr.seq, VGPU_RESP_ERR_UNSPEC, 0, 0, -1));
