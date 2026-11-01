@@ -570,51 +570,11 @@ xwayland_surface_unmap(struct wl_listener *listener, void *data)
 static void
 xwayland_surface_destroy(struct wl_listener *listener, void *data)
 {
-	struct wl_win		*ww;
-	struct swm_screen	*s = &wscr.base;
+	struct wl_win	*ww;
 
 	(void)data;
 	ww = wl_container_of(listener, ww, destroy);
-
-	/* Cancel interactive grab if this window is being grabbed. */
-	if (grab_win == ww)
-		end_interactive();
-
-	ftl_destroy_handle(ww);
-
-	/*
-	 * Handle destroy-without-prior-unmap (e.g., XWayland crash,
-	 * compositor shutdown via xwayland_cleanup).
-	 */
-	if (ww->w.ws != NULL) {
-		kill_refs(&ww->w);
-
-		if (s->focus == &ww->w) {
-			struct swm_win	*next;
-
-			next = get_focus_other(&ww->w);
-			/*
-			 * The window is about to be freed, so the seat
-			 * must leave it whether or not the next one can
-			 * take it.
-			 */
-			if (next == NULL || !focus_view(WL_WIN(next))) {
-				ww->w.ws->focus = NULL;
-				ww->w.ws->focus_raise = NULL;
-				unfocus_current();
-			}
-		}
-		win_remove(&ww->w);
-	}
-
-	/* Destroy scene tree (borders are children). */
-	if (ww->scene_tree != NULL) {
-		int	i;
-		for (i = 0; i < 4; i++)
-			ww->border[i] = NULL;
-		wlr_scene_node_destroy(&ww->scene_tree->node);
-		ww->scene_tree = NULL;
-	}
+	wl_win_gone(ww);
 
 	wl_list_remove(&ww->associate.link);
 	wl_list_remove(&ww->dissociate.link);
@@ -630,12 +590,7 @@ xwayland_surface_destroy(struct wl_listener *listener, void *data)
 	wl_list_remove(&ww->xw_request_minimize.link);
 	wl_list_remove(&ww->xw_request_activate.link);
 
-	kill_refs(&ww->w);
-
-	free(ww->w.win_name);
-	free(ww->w.class_name);
-	free(ww->w.instance_name);
-	free(ww);
+	wl_win_free(ww);
 }
 
 /* --- Request configure --------------------------------------------------- */

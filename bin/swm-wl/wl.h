@@ -298,6 +298,9 @@ void	kill_refs(struct swm_win *);
 void	border_create(struct wl_win *);
 void	border_update(struct wl_win *, bool);
 void	end_interactive(void);
+/* A window's surface going: before its listeners are removed, and after. */
+void	wl_win_gone(struct wl_win *);
+void	wl_win_free(struct wl_win *);
 void	ftl_create_handle(struct wl_win *);
 void	ftl_destroy_handle(struct wl_win *);
 void	ftl_update_title(struct wl_win *);

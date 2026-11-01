@@ -8457,31 +8457,34 @@ xdg_toplevel_commit(struct wl_listener *listener, void *data)
 	}
 }
 
-static void
-xdg_toplevel_destroy(struct wl_listener *listener, void *data)
+/*
+ * A window's surface is going: the grab it held ends, its handle and
+ * its place on the workspace go, the seat moves off it, its scene tree
+ * is destroyed.  The listeners are the caller's to remove; then
+ * wl_win_free.
+ */
+void
+wl_win_gone(struct wl_win *ww)
 {
-	struct wl_win		*ww;
 	struct swm_screen	*s = &wscr.base;
 
-	(void)data;
-	ww = wl_container_of(listener, ww, destroy);
-
-	/* Cancel interactive grab if this window is being grabbed. */
 	if (grab_win == ww)
 		end_interactive();
 
 	ftl_destroy_handle(ww);
 
-	/*
-	 * Handle destroy-without-prior-unmap (e.g., compositor shutdown,
-	 * wl_client_destroy).  Clean up lists and focus.
-	 */
+	/* Destroyed with no unmap first: a shutdown, a client's crash. */
 	if (ww->w.ws != NULL) {
 		kill_refs(&ww->w);
 
 		if (s->focus == &ww->w) {
 			struct swm_win	*next;
 
+			/*
+			 * The window is about to be freed, so the seat
+			 * must leave it whether or not the next one can
+			 * take it.
+			 */
 			next = get_focus_other(&ww->w);
 			if (next == NULL || !focus_view(WL_WIN(next))) {
 				ww->w.ws->focus = NULL;
@@ -8492,14 +8495,36 @@ xdg_toplevel_destroy(struct wl_listener *listener, void *data)
 		win_remove(&ww->w);
 	}
 
-	/* Destroy scene tree (borders are children). */
+	/* The scene tree, the borders its children. */
 	if (ww->scene_tree != NULL) {
 		int	i;
+
 		for (i = 0; i < 4; i++)
 			ww->border[i] = NULL;
 		wlr_scene_node_destroy(&ww->scene_tree->node);
 		ww->scene_tree = NULL;
 	}
+}
+
+void
+wl_win_free(struct wl_win *ww)
+{
+	kill_refs(&ww->w);
+
+	free(ww->w.win_name);
+	free(ww->w.class_name);
+	free(ww->w.instance_name);
+	free(ww);
+}
+
+static void
+xdg_toplevel_destroy(struct wl_listener *listener, void *data)
+{
+	struct wl_win	*ww;
+
+	(void)data;
+	ww = wl_container_of(listener, ww, destroy);
+	wl_win_gone(ww);
 
 	wl_list_remove(&ww->map.link);
 	wl_list_remove(&ww->unmap.link);
@@ -8513,12 +8538,7 @@ xdg_toplevel_destroy(struct wl_listener *listener, void *data)
 	wl_list_remove(&ww->set_class.link);
 	wl_list_remove(&ww->set_parent.link);
 
-	kill_refs(&ww->w);
-
-	free(ww->w.win_name);
-	free(ww->w.class_name);
-	free(ww->w.instance_name);
-	free(ww);
+	wl_win_free(ww);
 }
 
 static void
