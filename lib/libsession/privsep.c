@@ -1101,6 +1101,7 @@ monitor_gfx_cgroup_ends(struct monitor_session *ms)
 }
 
 static void	monitor_vm_gpu_end(struct monitor_session *, int);
+static void	monitor_session_reaped(struct monitor_session *, int);
 
 /*
  * Release what a session holds in the monitor: its port and its layer-2
@@ -3443,6 +3444,10 @@ monitor_session_ended(struct monitor_session *ms, int status)
 	const char	*es;
 	uint32_t	 code;
 
+	/* A destroy's own signal is the end asked for. */
+	if (ms->gpu_destroy && WIFSIGNALED(status) &&
+	    WTERMSIG(status) == ms->gpu_sig)
+		return;
 	if (WIFEXITED(status) && WEXITSTATUS(status) != 0) {
 		es = session_end_str(ms->kind == SESSION_KIND_VM,
 		    WEXITSTATUS(status));
@@ -3563,15 +3568,7 @@ reap_sessions(void)
 		for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 			if (msessions[i].active &&
 			    msessions[i].child_pid == pid) {
-				/* A destroy's own signal is the end asked for. */
-				if (!(msessions[i].gpu_destroy &&
-				    WIFSIGNALED(status) && WTERMSIG(status) ==
-				    msessions[i].gpu_sig))
-					monitor_session_ended(&msessions[i],
-					    status);
-				monitor_vm_gpu_end(&msessions[i], status);
-				monitor_session_end(&msessions[i],
-				    WIFEXITED(status) && WEXITSTATUS(status) == 0);
+				monitor_session_reaped(&msessions[i], status);
 				break;
 			}
 		}
@@ -4655,6 +4652,22 @@ monitor_vm_gpu_end(struct monitor_session *ms, int status)
 }
 
 /*
+ * A session's child reaped, status its wait status (-1: none, a kill
+ * that found it gone): its end said, its GPU given back, the session
+ * ended -- clean only on an exit of 0; a forced destroy is an
+ * interrupted update, so the template stays dirty.
+ */
+static void
+monitor_session_reaped(struct monitor_session *ms, int status)
+{
+	if (status != -1)
+		monitor_session_ended(ms, status);
+	monitor_vm_gpu_end(ms, status);
+	monitor_session_end(ms,
+	    status != -1 && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
+/*
  * A destroy's signals to VMs with a GPU, each at its time, from the loop:
  * never a wait.  The reap ends them.
  */
@@ -5426,19 +5439,13 @@ handle_destroy(int ctl_fd)
 		ms->gpu_kill_at = ms->gpu_term_at + (uint64_t)timeout;
 		goto answer;
 	}
-	(void)session_kill(ms->child_pid, timeout, timeout, &st);
-	if (st != -1)
-		monitor_session_ended(ms, st);
 	/*
 	 * session_kill reaps the child itself, so reap_sessions never sees
-	 * it -- release the template lock here or the flock leaks for the
-	 * monitor's life and the image can never be updated again.  A
-	 * session that ended itself clean (exit 0) clears the dirty mark,
-	 * as in reap_sessions; a forced destroy is an interrupted update,
-	 * so it stays dirty.
+	 * it: the end is here, or the flock leaks for the monitor's life and
+	 * the image can never be updated again.
 	 */
-	monitor_session_end(ms,
-	    st != -1 && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+	(void)session_kill(ms->child_pid, timeout, timeout, &st);
+	monitor_session_reaped(ms, st);
 
 answer:
 	(void)send_status(ctl_fd, 0);
