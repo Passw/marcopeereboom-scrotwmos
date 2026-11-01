@@ -58,6 +58,8 @@ bool	 wl_dmabuf_get_dmabuf(struct wlr_buffer *,
 void	 wl_dmabuf_lock(void *h);
 void	 wl_dmabuf_unlock(void *h);
 int	 wl_dmabuf_busy(void *h);
+/* Whether the dma-buf's writer is done: it polls readable now. */
+int	 wl_dmabuf_done(const struct wl_dmabuf *);
 
 /* Its writer's end awaited: readable(data) when its fd is.  0, or -1. */
 int	 wl_dmabuf_watch(struct wl_dmabuf *, struct wl_event_loop *,

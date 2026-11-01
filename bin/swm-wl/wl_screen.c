@@ -745,10 +745,7 @@ screen_releases(void)
 		if (screen.out[i].o == NULL ||
 		    fbuf_owed_ready(&screen.out[i].fs) == 0)
 			continue;
-		memset(&m, 0, sizeof(m));
-		m.hdr.type = BUS_MSG_BUF_RELEASE;
-		m.hdr.len = sizeof(m.u.buf_release);
-		(void)fbuf_take_owed(&screen.out[i].fs, &m.u.buf_release);
+		(void)fbuf_release_msg(&screen.out[i].fs, &m);
 		if (send_msg(&m) != 0) {
 			screen_close("a release could not be queued");
 			return;
@@ -1469,7 +1466,6 @@ screen_msg(struct bus_msg *m, int fd)
 {
 	struct screen_out	*so;
 	struct scr_fb		*fb;
-	struct pollfd		 pfd;
 
 	switch (m->hdr.type) {
 	case BUS_MSG_PONG:
@@ -1503,12 +1499,9 @@ screen_msg(struct bus_msg *m, int fd)
 			goto bad;
 		so->inflight = 0;
 		fb = fbuf_get(&so->fs, m->u.buf_frame.serial);
-		pfd.fd = fb->d.fd;
-		pfd.events = POLLIN;
-		pfd.revents = 0;
 		(void)fbuf_frame(&so->fs, m->u.buf_frame.serial,
 		    m->u.buf_frame.damage, (size_t)m->u.buf_frame.n,
-		    poll(&pfd, 1, 0) == 1 && (pfd.revents & POLLIN));
+		    wl_dmabuf_done(&fb->d));
 		screen_releases();
 		/* What changed while it was in flight goes now. */
 		wlr_output_schedule_frame(so->o);

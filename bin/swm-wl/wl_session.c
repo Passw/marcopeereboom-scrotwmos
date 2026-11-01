@@ -1755,17 +1755,13 @@ handle_buf_frame(struct bus_session *bs, struct bus_msg *msg)
 {
 	const struct bus_buf_frame	*fr = &msg->u.buf_frame;
 	struct bus_frame_buffer		*fb;
-	struct pollfd			 pfd;
 
 	if (bus_msg_validate_buf_frame(fr, bs->buf_ep.width,
 	    bs->buf_ep.height) != 0 ||
 	    (fb = fbuf_get(&bs->fbuf, fr->serial)) == NULL)
 		return;
-	pfd.fd = fb->d.fd;
-	pfd.events = POLLIN;
-	pfd.revents = 0;
 	(void)fbuf_frame(&bs->fbuf, fr->serial, fr->damage, (size_t)fr->n,
-	    poll(&pfd, 1, 0) == 1 && (pfd.revents & POLLIN));
+	    wl_dmabuf_done(&fb->d));
 	bus_session_releases(bs);
 }
 
@@ -3114,10 +3110,7 @@ bus_session_releases(struct bus_session *bs)
 		bus_session_watch_out(bs);
 		return;
 	}
-	memset(&msg, 0, sizeof(msg));
-	msg.hdr.type = BUS_MSG_BUF_RELEASE;
-	msg.hdr.len = sizeof(msg.u.buf_release);
-	(void)fbuf_take_owed(&bs->fbuf, &msg.u.buf_release);
+	(void)fbuf_release_msg(&bs->fbuf, &msg);
 	(void)bus_session_out(bs, &msg, -1);
 }
 

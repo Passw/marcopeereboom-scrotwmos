@@ -242,6 +242,8 @@ size_t	fbuf_live(struct fbuf_sess *fs, const char *fdinfo);
  * else 1.  fbuf_owed_ready: how many it would take.
  */
 int	fbuf_take_owed(struct fbuf_sess *fs, struct bus_buf_release *rl);
+/* The BUF_RELEASE of them into m: fbuf_take_owed's result. */
+int	fbuf_release_msg(struct fbuf_sess *fs, struct bus_msg *m);
 size_t	fbuf_owed_ready(struct fbuf_sess *fs);
 
 #endif /* WL_FBUF_H */

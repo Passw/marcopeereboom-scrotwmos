@@ -599,6 +599,15 @@ fbuf_take_owed(struct fbuf_sess *fs, struct bus_buf_release *rl)
 }
 
 int
+fbuf_release_msg(struct fbuf_sess *fs, struct bus_msg *m)
+{
+	memset(m, 0, sizeof(*m));
+	m->hdr.type = BUS_MSG_BUF_RELEASE;
+	m->hdr.len = sizeof(m->u.buf_release);
+	return (fbuf_take_owed(fs, &m->u.buf_release));
+}
+
+int
 fbuf_give(struct fbuf_sess *fs, uint64_t serial, int fd)
 {
 	if (fs->ngiven == FBUF_GIVEN)

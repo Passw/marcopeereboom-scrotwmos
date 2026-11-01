@@ -19,6 +19,7 @@
 #include "wl_dmabuf.h"
 
 #include <stdlib.h>
+#include <poll.h>
 #include <unistd.h>
 
 void *
@@ -93,6 +94,17 @@ wl_dmabuf_busy(void *h)
 	struct wl_dmabuf	*d = h;
 
 	return (d->base.n_locks > 0);
+}
+
+int
+wl_dmabuf_done(const struct wl_dmabuf *d)
+{
+	struct pollfd	pfd;
+
+	pfd.fd = d->fd;
+	pfd.events = POLLIN;
+	pfd.revents = 0;
+	return (poll(&pfd, 1, 0) == 1 && (pfd.revents & POLLIN));
 }
 
 int
