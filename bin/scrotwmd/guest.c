@@ -2358,11 +2358,8 @@ gfx_agent_cage(void)
 		SECCOMP_ALLOW(SYS_restart_syscall),
 	};
 
-	if (session_caps_drop_phase1(0) != 0 ||
-	    session_caps_drop_phase2(0) != 0)
-		return (-1);
-	return (seccomp_install_rules(rules, sizeof(rules) / sizeof(rules[0]),
-	    SECCOMP_RET_KILL_PROCESS));
+	return (session_caps_confine(rules,
+	    sizeof(rules) / sizeof(rules[0])));
 }
 
 /* PID 1's socket: one request, then its byte and a spawn's end.  -1. */

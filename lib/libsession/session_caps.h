@@ -68,6 +68,13 @@ int	session_caps_drop_phase2(uint64_t keep);
  */
 int	session_caps_ambient(uint64_t keep);
 
+struct seccomp_rule;
+/*
+ * A process confined to its rules: every capability dropped, both
+ * phases, then the filter, which kills on anything else.  0, or -1.
+ */
+int	session_caps_confine(const struct seccomp_rule *rules, int nrules);
+
 /*
  * Every id to uid and gid, no supplementary groups: a child that is to
  * be that user and nothing else, its capabilities as they fall.  0, or

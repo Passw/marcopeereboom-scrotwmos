@@ -22,10 +22,12 @@
 #include <errno.h>
 #include <grp.h>
 #include <linux/capability.h>
+#include <linux/seccomp.h>
 #include <string.h>
 #include <sys/prctl.h>
 #include <unistd.h>
 
+#include "lib/libsession/seccomp.h"
 #include "lib/libsession/session_caps.h"
 
 /*
@@ -91,6 +93,15 @@ session_caps_ambient(uint64_t keep)
 		    PR_CAP_AMBIENT_RAISE, (unsigned long)cap, 0, 0) != 0)
 			return (-1);
 	return (0);
+}
+
+int
+session_caps_confine(const struct seccomp_rule *rules, int nrules)
+{
+	if (session_caps_drop_phase1(0) != 0 ||
+	    session_caps_drop_phase2(0) != 0)
+		return (-1);
+	return (seccomp_install_rules(rules, nrules, SECCOMP_RET_KILL_PROCESS));
 }
 
 int
