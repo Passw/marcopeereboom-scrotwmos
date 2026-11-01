@@ -6,8 +6,10 @@ byte-for-byte except for the local modifications listed below, and the
 boot stub links the same code into its signed image.  Two upstreams:
 
   - the password KDF (bcrypt_pbkdf + Blowfish) from the OpenBSD project;
-  - everything symmetric, hashing, and signing (XSalsa20-Poly1305,
-    SHA-512, Ed25519) from NaCl, in Daniel J. Bernstein's TweetNaCl.
+  - Ed25519, bcrypt's SHA-512 and the XSalsa20/Poly1305 streams aead.c
+    composes, from NaCl, in Daniel J. Bernstein's TweetNaCl; its SHA-512
+    and secretbox are also the reference our own word-wise ones
+    (secretbox.c, keys_hash) are tested against (regress/test_keys.c).
 
 We are deeply grateful to OpenBSD and to the individual developers named
 below, and to Bernstein, Tanja Lange, Peter Schwabe and their
@@ -53,13 +55,14 @@ blowfish.c, blf.h
 tweetnacl.c, tweetnacl.h
     TweetNaCl, the compact NaCl implementation by Daniel J. Bernstein,
     Bernard van Gastel, Wesley Janssen, Tanja Lange, Peter Schwabe and
-    Sjaak Smetsers.  Public domain.  This is where all of our symmetric
-    crypto, hashing and signatures come from:
-      - crypto_secretbox / crypto_stream_xsalsa20 + crypto_onetimeauth
-        (Poly1305) — the AEAD in aead.c;
-      - crypto_hash (SHA-512) — the boot-blob name/key derivations in
-        keys.c, and bcrypt's SHA-512 (aliased crypto_hash_sha512_tweet);
-      - crypto_sign / crypto_sign_open (Ed25519) — signed boot images.
+    Sjaak Smetsers.  Public domain.  This is where our signatures,
+    bcrypt's hash and aead.c's streams come from:
+      - crypto_stream_xsalsa20 + crypto_onetimeauth (Poly1305) — the
+        AEAD in aead.c;
+      - crypto_hash (SHA-512) — bcrypt's SHA-512 (aliased
+        crypto_hash_sha512_tweet), and the reference for keys_hash;
+      - crypto_sign / crypto_sign_open (Ed25519) — signed boot images;
+      - crypto_secretbox — the reference for secretbox.c.
     See tweetnacl.PROVENANCE for the fetch source and integrity hash.
 
 Elsewhere in the tree, from OpenBSD
@@ -74,11 +77,13 @@ that file's comment.
 Our own code
 ------------
 
-keys.c, keys_admin.c, aead.c, keys.h, aead.h, keys_internal.h and the
-shims (includes.h, ../libsignify/compat.h) are ours (ISC, Marco
-Peereboom).  aead.c composes TweetNaCl's XSalsa20 keystream and Poly1305
-one-time authenticator into an AEAD-with-AAD (the NaCl secretbox
-construction, extended with associated data); the boot-blob name/key
-derivations in keys.c are SHA-512 (crypto_hash) over the master and a
-domain-separating label.  The primitives underneath are the vendored
-code credited here.
+keys.c, keys_admin.c, aead.c, secretbox.c, keys.h, aead.h, secretbox.h,
+keys_internal.h and the shims (includes.h, ../libsignify/compat.h) are
+ours (ISC, Marco Peereboom).  aead.c composes TweetNaCl's XSalsa20
+keystream and Poly1305 one-time authenticator into an AEAD-with-AAD (the
+NaCl secretbox construction, extended with associated data); the
+boot-blob name/key derivations in keys.c are SHA-512 (keys_hash,
+OpenBSD's sha512.c from ../libsignify) over the master and a
+domain-separating label; the boot blob's box is secretbox.c, NaCl's
+secretbox in 32-bit words, byte for byte TweetNaCl's.  The primitives
+underneath are the vendored code credited here.

@@ -38,6 +38,7 @@
 
 #include "lib/libkeys/keys.h"
 #include "lib/libkeys/aead.h"
+#include "lib/libkeys/secretbox.h"
 #include "tally.h"
 #include "lib/libkeys/VENDOR/tweetnacl.h"	/* the NaCl primitives, for KATs */
 #include "lib/libsignify/file.h"
@@ -100,6 +101,9 @@ kat_sha512(void)
 
 	crypto_hash(h, (const uint8_t *)"abc", 3);
 	tally_check(eq(h, want, 64), "KAT: SHA-512(\"abc\") matches NIST");
+	memset(h, 0, sizeof(h));
+	keys_hash(h, "abc", 3);
+	tally_check(eq(h, want, 64), "KAT: keys_hash(\"abc\") matches NIST");
 }
 
 static void
@@ -242,6 +246,70 @@ kat_secretbox(void)
 	    key) == 0 &&
 	    eq(back, m, sizeof(m)),
 	    "KAT: NaCl secretbox_open matches djb vector");
+	memset(c, 0, sizeof(c));
+	tally_check(keys_secretbox(c, m, sizeof(m), nonce, key) == 0 &&
+	    eq(c, want, sizeof(want)),
+	    "KAT: keys_secretbox matches djb vector");
+	memset(back, 0, sizeof(back));
+	tally_check(keys_secretbox_open(back, want, sizeof(want), nonce, key) == 0 &&
+	    eq(back, m, sizeof(m)),
+	    "KAT: keys_secretbox_open matches djb vector");
+}
+
+/*
+ * The word-wise secretbox and SHA-512 (secretbox.h, keys_hash) against
+ * TweetNaCl, which is the reference: every length from 32 to 300, then
+ * longer ones, under random keys and nonces, boxed by each and opened by
+ * the other, in place too; a bit flipped anywhere past the zero prefix,
+ * or a key, and neither opens it.  The lengths cross every block edge of
+ * both primitives (64 of Salsa20, 16 of Poly1305, 128 of SHA-512).
+ */
+#define DIFF_MAX	(4096 + 300)
+
+static void
+test_secretbox_tweetnacl(void)
+{
+	static uint8_t	m[DIFF_MAX], c1[DIFF_MAX], c2[DIFF_MAX], o[DIFF_MAX];
+	uint8_t		k[32], n[24], h1[64], h2[64];
+	size_t		d, i, t;
+	int		boxes = 1, opens = 1, tampers = 1, hashes = 1;
+
+	for (t = 0; t < 600; t++) {
+		arc4random_buf(k, sizeof(k));
+		arc4random_buf(n, sizeof(n));
+		d = t < 269 ? 32 + t : 32 + arc4random_uniform(DIFF_MAX - 32);
+		arc4random_buf(m, d);
+		memset(m, 0, 32);
+		if (crypto_secretbox(c1, m, d, n, k) != 0 ||
+		    keys_secretbox(c2, m, d, n, k) != 0 || !eq(c1, c2, d))
+			boxes = 0;
+		if (keys_secretbox_open(o, c1, d, n, k) != 0 || !eq(o, m, d) ||
+		    crypto_secretbox_open(o, c2, d, n, k) != 0 || !eq(o, m, d))
+			opens = 0;
+		memcpy(o, c1, d);
+		if (keys_secretbox_open(o, o, d, n, k) != 0 || !eq(o, m, d))
+			opens = 0;
+		i = 16 + arc4random_uniform((uint32_t)d - 16);
+		c1[i] ^= (uint8_t)(1U << arc4random_uniform(8));
+		if (keys_secretbox_open(o, c1, d, n, k) == 0 ||
+		    crypto_secretbox_open(o, c1, d, n, k) == 0)
+			tampers = 0;
+		k[arc4random_uniform(32)] ^= 1;
+		if (keys_secretbox_open(o, c2, d, n, k) == 0)
+			tampers = 0;
+		crypto_hash(h1, m, d);
+		keys_hash(h2, m, d);
+		if (!eq(h1, h2, sizeof(h1)))
+			hashes = 0;
+	}
+	tally_check(boxes, "secretbox: keys_secretbox boxes as TweetNaCl does, "
+	    "every length");
+	tally_check(opens, "secretbox: each opens the other's box, in place too");
+	tally_check(tampers, "secretbox: a flipped bit, or key, and neither opens");
+	tally_check(hashes, "secretbox: keys_hash is crypto_hash, every length");
+	tally_check(keys_secretbox(c1, m, 31, n, k) == -1 &&
+	    keys_secretbox_open(o, c1, 31, n, k) == -1,
+	    "secretbox: under 32 bytes refused, as NaCl refuses it");
 }
 
 /* --- two-key crypto core (keypair, config signing, data keys) --- */
@@ -2150,7 +2218,7 @@ main(void)
 	uint8_t			buf[KEYS_WRAP_WIRE_LEN];
 	uint8_t			id1[KEYS_ID_LEN], id2[KEYS_ID_LEN];
 
-	tally_plan(324);
+	tally_plan(332);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -2162,6 +2230,7 @@ main(void)
 	kat_poly1305();
 	kat_ed25519();
 	kat_secretbox();
+	test_secretbox_tweetnacl();
 
 	/* two-key crypto core */
 	test_sign_keypair();

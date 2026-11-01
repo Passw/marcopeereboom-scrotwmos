@@ -1,5 +1,7 @@
-# libkeys -- keys.wrap boot-crypto key hierarchy.  Symmetric/hash/signature
-# are NaCl (TweetNaCl); the password KDF is OpenBSD (bcrypt_pbkdf).
+# libkeys -- keys.wrap boot-crypto key hierarchy.  The secretbox and the
+# SHA-512 are ours in words (secretbox.c, keys_hash over OpenBSD's
+# sha512.c); Ed25519 is NaCl (TweetNaCl); the password KDF is OpenBSD
+# (bcrypt_pbkdf).
 # ISC License (Marco Peereboom).
 
 include ../../mk/cc.mk
@@ -23,12 +25,14 @@ VEND_CFLAGS += -MMD -MP
 B = $(BUILDDIR)/lib/libkeys
 LIB = $(B)/libkeys.a
 
-# Our code + vendored crypto.  Symmetric/hash/signature are NaCl (TweetNaCl,
-# vendored in VENDOR); only the password KDF stays OpenBSD (bcrypt_pbkdf +
-# blowfish -- NaCl has no bcrypt).  bcrypt's crypto_hash_sha512 is routed to
-# TweetNaCl's crypto_hash_sha512_tweet, so no OpenBSD SHA-512 is needed.
+# Our code + vendored crypto.  The boot blob's secretbox is secretbox.c
+# and every SHA-512 but Ed25519's is keys_hash (keys.c, OpenBSD's sha512.c
+# below); Ed25519 is NaCl (TweetNaCl, vendored in VENDOR), hashing with
+# its own SHA-512; the password KDF stays OpenBSD (bcrypt_pbkdf +
+# blowfish -- NaCl has no bcrypt), its crypto_hash_sha512 routed to
+# TweetNaCl's crypto_hash_sha512_tweet.
 OWN_OBJS = $(B)/keys.o $(B)/keys_admin.o $(B)/keys_place.o $(B)/aead.o \
-	$(B)/sigfile.o
+	$(B)/secretbox.o $(B)/sigfile.o
 VEND_OBJS = $(B)/bcrypt_pbkdf.o $(B)/blowfish.o $(B)/tweetnacl.o \
 	$(B)/sha512.o
 OBJS = $(OWN_OBJS) $(VEND_OBJS)
@@ -44,16 +48,18 @@ $(LIB): $(OBJS)
 # The flags live here: a change to them rebuilds every object.
 $(OBJS): $(MK)
 
-$(B)/keys.o: keys.c keys.h keys_internal.h aead.h VENDOR/tweetnacl.h | $(B)
-	$(CC) $(OWN_CFLAGS) -c -o $@ keys.c
-$(B)/keys_admin.o: keys_admin.c keys.h keys_internal.h aead.h \
+$(B)/keys.o: keys.c keys.h keys_internal.h aead.h secretbox.h \
+    VENDOR/tweetnacl.h ../libsignify/sha2.h | $(B)
+	$(CC) $(OWN_CFLAGS) $(SHA512_OWN) -c -o $@ keys.c
+$(B)/keys_admin.o: keys_admin.c keys.h keys_internal.h aead.h secretbox.h \
     VENDOR/tweetnacl.h ../libsignify/file.h | $(B)
 	$(CC) $(OWN_CFLAGS) -c -o $@ keys_admin.c
-$(B)/keys_place.o: keys_place.c keys.h VENDOR/tweetnacl.h \
-    ../libsignify/sha2.h | $(B)
-	$(CC) $(OWN_CFLAGS) $(SHA512_OWN) -c -o $@ keys_place.c
+$(B)/keys_place.o: keys_place.c keys.h VENDOR/tweetnacl.h | $(B)
+	$(CC) $(OWN_CFLAGS) -c -o $@ keys_place.c
 $(B)/aead.o: aead.c aead.h VENDOR/tweetnacl.h | $(B)
 	$(CC) $(OWN_CFLAGS) -c -o $@ aead.c
+$(B)/secretbox.o: secretbox.c secretbox.h ../libcompat/le.h | $(B)
+	$(CC) $(OWN_CFLAGS) -c -o $@ secretbox.c
 # The signify file format keys_admin.c reads the release keys in.
 $(B)/sigfile.o: ../libsignify/file.c ../libsignify/file.h | $(B)
 	$(CC) $(OWN_CFLAGS) -c -o $@ ../libsignify/file.c
@@ -70,13 +76,14 @@ $(B)/blowfish.o: VENDOR/blowfish.c | $(B)
 	$(CC) $(VEND_CFLAGS) -c -o $@ VENDOR/blowfish.c
 $(B)/tweetnacl.o: VENDOR/tweetnacl.c VENDOR/tweetnacl.h | $(B)
 	$(CC) $(VEND_CFLAGS) -c -o $@ VENDOR/tweetnacl.c
-# A copy's chunks and manifest (keys_place.c): OpenBSD's SHA-512, the
-# signify one, at some 490 MB/s where TweetNaCl's is 31 -- slower than
-# the USB disk, twice over a copy.  -O2: unoptimised it is 57 MB/s, again
-# under the disk; the rest of libkeys stays as it is.  Its names its own
-# (SHA512_OWN), so libsession's unoptimised verifier copy, which a link
-# may pull first, never stands in for it.  The stub never links
-# keys_place.o, so not this either.
+# keys_hash (keys.c): OpenBSD's SHA-512, the signify one, at some
+# 450 MB/s where TweetNaCl's is 177 -- the stub hashes the whole dom0
+# image with it at every boot, and a copy's chunks and manifest
+# (keys_place.c) go through it at disk speed.  -O2: unoptimised it is
+# 57 MB/s, under the disk.  Its names its own (SHA512_OWN), so
+# libsession's unoptimised verifier copy, which a link may pull first,
+# never stands in for it.  The stub builds its own sha512.o
+# (bin/swmstub/Makefile).
 SHA512_OWN = -DSHA512Init=keys_sha512_init -DSHA512Update=keys_sha512_update \
 	-DSHA512Final=keys_sha512_final -D__sha512_block=keys_sha512_block
 $(B)/sha512.o: ../libsignify/sha512.c ../libsignify/sha2.h | $(B)

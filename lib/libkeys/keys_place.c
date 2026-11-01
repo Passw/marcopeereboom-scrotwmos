@@ -24,14 +24,11 @@
  * Every buffer that held a key is wiped before it is let go.
  */
 
-#include <sys/types.h>		/* sha2.h's u_int types */
-
 #include <string.h>
 
 #include "lib/libkeys/keys.h"
 #include "lib/libcompat/le.h"
 #include "lib/libkeys/VENDOR/tweetnacl.h"
-#include "sha2.h"	/* OpenBSD's SHA-512: a copy's chunks, at disk speed */
 
 /* The header's sealed part: the blob's name, and its plaintext's layout. */
 #define HDR_BLOB	"swm-place-header"
@@ -509,23 +506,12 @@ bad:
 	return (-1);
 }
 
-/* SHA-512 of len bytes at p, the signify one (sha2.h). */
-static void
-sha512(const void *p, size_t len, uint8_t out[SHA512_DIGEST_LENGTH])
-{
-	SHA2_CTX	c;
-
-	SHA512Init(&c);
-	SHA512Update(&c, p, len);
-	SHA512Final(out, &c);
-}
-
 void
 keys_chunk_hash(const void *buf, size_t len, uint8_t out[KEYS_CHUNK_HASH_LEN])
 {
-	uint8_t	dg[SHA512_DIGEST_LENGTH];
+	uint8_t	dg[KEYS_HASH_LEN];
 
-	sha512(buf, len, dg);
+	keys_hash(dg, buf, len);
 	memcpy(out, dg, KEYS_CHUNK_HASH_LEN);
 }
 
@@ -533,7 +519,7 @@ void
 keys_place_man_hash(const void *sealed, size_t len,
     uint8_t out[KEYS_PLACE_MAN_HASH_LEN])
 {
-	sha512(sealed, len, out);
+	keys_hash(out, sealed, len);
 }
 
 uint32_t

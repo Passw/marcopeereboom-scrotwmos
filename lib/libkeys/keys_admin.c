@@ -28,7 +28,8 @@
 #include "lib/libkeys/keys.h"
 #include "lib/libkeys/keys_internal.h"
 #include "lib/libkeys/aead.h"
-#include "lib/libkeys/VENDOR/tweetnacl.h"	/* crypto_secretbox */
+#include "lib/libkeys/secretbox.h"
+#include "lib/libkeys/VENDOR/tweetnacl.h"	/* crypto_sign (Ed25519) */
 #include "lib/libsignify/file.h"
 
 #include <errno.h>
@@ -337,8 +338,7 @@ keys_blob_seal(const uint8_t master[KEYS_MASTER_LEN], const char *filename,
 	}
 	memset(work, 0, zb);
 	memcpy(work + zb, pt, ptlen);
-	if (crypto_secretbox(work, work, (unsigned long long)(zb + ptlen),
-	    nonce, key) == 0) {
+	if (keys_secretbox(work, work, zb + ptlen, nonce, key) == 0) {
 		*p++ = KEYS_BLOB_VERSION;
 		memcpy(p, salt, sizeof(salt));
 		p += sizeof(salt);
@@ -394,7 +394,7 @@ keys_image_sign(const uint8_t sk[KEYS_SIGN_SK_LEN],
 	/* sk is seed || public key: the number is the public key's. */
 	keys_image_keynum(sk + KEYS_SIGN_SK_LEN - KEYS_SIGN_PK_LEN, h.keynum);
 	h.image_len = imglen;
-	crypto_hash(h.image_sha512, image, (unsigned long long)imglen);
+	keys_hash(h.image_sha512, image, imglen);
 	keys_image_hdr_encode(&h, out + KEYS_SIG_LEN);
 	memcpy(out + KEYS_IMAGE_PREFIX_LEN, image, imglen);
 	/*
@@ -515,7 +515,7 @@ keys_signify_seckey(const char *path, const char *pass,
 		for (i = 0; i < KEYS_SIGN_SK_LEN; i++)
 			key[i] ^= pad[i];
 	}
-	crypto_hash(sum, key, KEYS_SIGN_SK_LEN);
+	keys_hash(sum, key, KEYS_SIGN_SK_LEN);
 	for (i = 0; i < SIGNIFY_SUM_LEN; i++)
 		d |= sum[i] ^ want[i];
 	if (d != 0) {

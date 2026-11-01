@@ -26,7 +26,7 @@
 # linker script, no self-relocation, no crt0, no gnu-efi/EDK2 dependency.
 #
 # libkeys and its vendored crypto (OpenBSD bcrypt_pbkdf + blowfish for the
-# password KDF, TweetNaCl for symmetric/hash/signature) are recompiled here
+# password KDF, TweetNaCl for Ed25519 and bcrypt's SHA-512) are recompiled here
 # with the same freestanding flags -- the tree's normal build uses the red
 # zone, which firmware interrupts would clobber under the crypto.  The stub
 # links only libkeys' READ TU (keys.o: deserialize + unwrap), not the write
@@ -117,10 +117,12 @@ HDRS = efi.h
 
 SHARED_OBJS = $(B)/rt.o $(B)/esp.o $(B)/con.o $(B)/initrd.o
 STUB_OBJS = $(B)/swmstub.o $(B)/key-release.o $(SHARED_OBJS)
-KEYS_OBJS = $(B)/keys.o $(B)/aead.o
-# Symmetric/hash/signature are NaCl (TweetNaCl); only the password KDF stays
-# OpenBSD (bcrypt_pbkdf + blowfish -- NaCl has no bcrypt).  bcrypt's
-# crypto_hash_sha512 is routed to TweetNaCl's crypto_hash_sha512_tweet.
+KEYS_OBJS = $(B)/keys.o $(B)/aead.o $(B)/secretbox.o $(B)/sha512.o
+# The boot blob's secretbox and the image's SHA-512 are KEYS_OBJS' own
+# (secretbox.o, keys_hash over sha512.o); Ed25519 is NaCl (TweetNaCl); the
+# password KDF stays OpenBSD (bcrypt_pbkdf + blowfish -- NaCl has no
+# bcrypt), its crypto_hash_sha512 routed to TweetNaCl's
+# crypto_hash_sha512_tweet.
 VEND_OBJS = $(B)/bcrypt_pbkdf.o $(B)/blowfish.o $(B)/tweetnacl.o
 OBJS = $(STUB_OBJS) $(KEYS_OBJS) $(VEND_OBJS)
 
@@ -193,11 +195,17 @@ $(B)/keys.o: $(TOP)/lib/libkeys/keys.c $(MK) | $(B)
 	$(CC) $(OWN_CFLAGS) -c $(TOP)/lib/libkeys/keys.c -o $@
 $(B)/aead.o: $(TOP)/lib/libkeys/aead.c $(MK) | $(B)
 	$(CC) $(OWN_CFLAGS) -c $(TOP)/lib/libkeys/aead.c -o $@
+# The boot blob's secretbox and the image's SHA-512 (keys_hash), in words:
+# TweetNaCl's bytes took seconds of every boot (lib/libkeys/secretbox.h).
+$(B)/secretbox.o: $(TOP)/lib/libkeys/secretbox.c $(MK) | $(B)
+	$(CC) $(OWN_CFLAGS) -c $(TOP)/lib/libkeys/secretbox.c -o $@
+$(B)/sha512.o: $(TOP)/lib/libsignify/sha512.c $(MK) | $(B)
+	$(CC) $(VEND_CFLAGS) -DSHA512_SMALL -c $(TOP)/lib/libsignify/sha512.c \
+	    -o $@
 
 # Vendored crypto: OpenBSD bcrypt_pbkdf + blowfish (the password KDF) and
-# TweetNaCl (symmetric/hash/signature).  bcrypt calls crypto_hash_sha512;
-# route it to TweetNaCl's crypto_hash_sha512_tweet so no OpenBSD SHA-512
-# is needed.
+# TweetNaCl (Ed25519, and bcrypt's SHA-512).  bcrypt calls
+# crypto_hash_sha512; route it to TweetNaCl's crypto_hash_sha512_tweet.
 $(B)/bcrypt_pbkdf.o: $(TOP)/lib/libkeys/VENDOR/bcrypt_pbkdf.c $(MK) | $(B)
 	$(CC) $(VEND_CFLAGS) -Dcrypto_hash_sha512=crypto_hash_sha512_tweet \
 	    -c $(TOP)/lib/libkeys/VENDOR/bcrypt_pbkdf.c -o $@

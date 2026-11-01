@@ -130,6 +130,15 @@ struct keys_wrap {
 /* Fill buf with len cryptographically random bytes.  0 ok, -1 fail. */
 int	keys_random(void *buf, size_t len);
 
+/*
+ * SHA-512 of n bytes, NaCl's crypto_hash: the image's digest, the key
+ * number, the firmware's.  OpenBSD's words (lib/libsignify/sha512.c),
+ * two and a half times TweetNaCl's bytes; the stub hashes the whole
+ * dom0 image with it at every boot.
+ */
+#define KEYS_HASH_LEN	64
+void	keys_hash(uint8_t out[KEYS_HASH_LEN], const void *m, size_t n);
+
 /* Zero a container to an empty, versioned state (id all-zero: unbound). */
 void	keys_init(struct keys_wrap *kw);
 

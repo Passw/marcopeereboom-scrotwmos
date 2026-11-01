@@ -35,12 +35,15 @@
 #include "lib/libkeys/keys.h"
 #include "lib/libkeys/keys_internal.h"
 #include "lib/libkeys/aead.h"
+#include "lib/libkeys/secretbox.h"
 #include "lib/libcompat/le.h"
-#include "lib/libkeys/VENDOR/tweetnacl.h"	/* crypto_hash (SHA-512) */
+#include "lib/libkeys/VENDOR/tweetnacl.h"	/* crypto_sign_open (Ed25519) */
+
+#include <sys/types.h>		/* sha2.h's u_int types */
+#include "sha2.h"		/* OpenBSD's SHA-512: keys_hash */
 
 #include <string.h>
 
-#define KEYS_HASH_LEN	64	/* crypto_hash (SHA-512) output */
 
 /* Distinct labels domain-separate the master-derived values. */
 /*
@@ -180,12 +183,12 @@ keys_slot_kek(const char *user, const char *pass, const uint8_t *salt,
 }
 
 /*
- * Zero the stack crypto_hash ran on.  TweetNaCl (vendored, byte-identical)
- * leaves the last block in its locals, and each block's words: for a
+ * Zero the stack keys_hash ran on.  sha512.c's block function leaves
+ * the message schedule and its working words in its locals: for a
  * message with a secret in it (a master, a disk key) that is a copy of
  * it, and the monitor hashes the master all its life, so the copy would
  * stay.  Called right after, from the same frame, its array lies on
- * crypto_hash's freed frames (bin/swmstub/rt.c stack_wipe, for bcrypt).
+ * keys_hash's freed frames (bin/swmstub/rt.c stack_wipe, for bcrypt).
  * What links this must bind at load (-Wl,-z,now): a lazy binding's
  * first call of explicit_bzero runs the resolver below this frame, and
  * it saves the vector registers there, the master in them from memcpy,
@@ -201,12 +204,22 @@ hash_stack_wipe(void)
 	explicit_bzero(buf, sizeof(buf));
 }
 
-/* SHA-512 of a message with a secret in it: crypto_hash, then the wipe. */
+/* SHA-512 of a message with a secret in it: keys_hash, then the wipe. */
 static void __attribute__((noinline))
 secret_hash(uint8_t dg[KEYS_HASH_LEN], const uint8_t *m, size_t n)
 {
-	crypto_hash(dg, m, (unsigned long long)n);
+	keys_hash(dg, m, n);
 	hash_stack_wipe();
+}
+
+void
+keys_hash(uint8_t out[KEYS_HASH_LEN], const void *m, size_t n)
+{
+	SHA2_CTX	c;
+
+	SHA512Init(&c);
+	SHA512Update(&c, m, n);
+	SHA512Final(out, &c);
 }
 
 /*
@@ -1084,7 +1097,7 @@ void
 keys_firmware_digest(const uint8_t *pt, size_t len,
     uint8_t out[KEYS_CONFIG_FW_LEN])
 {
-	crypto_hash(out, pt, (unsigned long long)len);
+	keys_hash(out, pt, len);
 }
 
 int
@@ -1192,7 +1205,7 @@ keys_blob_open(const uint8_t master[KEYS_MASTER_LEN], const char *filename,
 		return (-1);
 
 	/*
-	 * Open in place with no second buffer.  crypto_secretbox_open wants
+	 * Open in place with no second buffer.  keys_secretbox_open wants
 	 * c = [16 ignored][16 tag][ciphertext] and writes the plaintext at
 	 * m+32.  We want that plaintext to land where the ciphertext already is
 	 * (blob + KEYS_BLOB_HDR_LEN), so we place the 32-byte NaCl prefix in the
@@ -1204,8 +1217,7 @@ keys_blob_open(const uint8_t master[KEYS_MASTER_LEN], const char *filename,
 	c = blob + KEYS_BLOB_HDR_LEN - zb;
 	memcpy(c + bzb, blob + KEYS_BLOB_HDR_LEN + ptlen, KEYS_TAG_LEN);
 	memset(c, 0, bzb);
-	rv = crypto_secretbox_open(c, c, (unsigned long long)(zb + ptlen),
-	    nonce, key);
+	rv = keys_secretbox_open(c, c, zb + ptlen, nonce, key);
 	explicit_bzero(key, sizeof(key));
 	if (rv != 0)
 		return (-1);
@@ -1248,7 +1260,7 @@ keys_image_keynum(const uint8_t pk[KEYS_SIGN_PK_LEN],
 {
 	uint8_t	dg[KEYS_HASH_LEN];
 
-	crypto_hash(dg, pk, KEYS_SIGN_PK_LEN);
+	keys_hash(dg, pk, KEYS_SIGN_PK_LEN);
 	memcpy(out, dg, KEYS_IMAGE_KEYNUM_LEN);
 }
 
@@ -1258,7 +1270,7 @@ keys_image_hdr_digest(const uint8_t *signed_img, size_t len,
 {
 	if (signed_img == NULL || len < KEYS_IMAGE_PREFIX_LEN)
 		return (-1);
-	crypto_hash(out, signed_img + KEYS_SIG_LEN, KEYS_IMAGE_HDR_LEN);
+	keys_hash(out, signed_img + KEYS_SIG_LEN, KEYS_IMAGE_HDR_LEN);
 	return (0);
 }
 
@@ -1299,8 +1311,7 @@ keys_image_verify(const uint8_t pubkey[KEYS_SIGN_PK_LEN],
 	    mlen != KEYS_HASH_LEN)
 		goto bad;
 	/* Then the image, in place, against the digest the header carries. */
-	crypto_hash(dg, signed_img + KEYS_IMAGE_PREFIX_LEN,
-	    (unsigned long long)h->image_len);
+	keys_hash(dg, signed_img + KEYS_IMAGE_PREFIX_LEN, (size_t)h->image_len);
 	if (memcmp(dg, h->image_sha512, sizeof(dg)) != 0)
 		goto bad;
 	return (0);
