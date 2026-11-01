@@ -4006,6 +4006,34 @@ monitor_share_close(void)
 static struct dmcrypt	monitor_kernels;
 static char		monitor_kernels_dir[SESSION_PATH_MAX];
 
+/*
+ * The blobs a VM's launch reads through and hashes -- its kernel, the
+ * nctx-mesa archive, a GPU's firmware -- asked into the page cache now,
+ * in the background, so the first launch finds them there: cold, they
+ * come off the disk inside a launch the compositor waits on, 40 MiB of
+ * them, a second from a stick.
+ */
+static void
+monitor_kernels_warm(void)
+{
+	struct dirent	*e;
+	DIR		*d;
+	char		 path[SESSION_PATH_MAX];
+	int		 fd;
+
+	if (snprintf(path, sizeof(path), "%s/kernel", monitor_kernels_dir) >=
+	    (int)sizeof(path) || (d = opendir(path)) == NULL)
+		return;
+	while ((e = readdir(d)) != NULL) {
+		if (e->d_type != DT_REG || (fd = openat(dirfd(d), e->d_name,
+		    O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0)
+			continue;
+		(void)posix_fadvise(fd, 0, 0, POSIX_FADV_WILLNEED);
+		(void)close(fd);
+	}
+	(void)closedir(d);
+}
+
 int
 monitor_kernels_open(void)
 {
@@ -4032,6 +4060,8 @@ monitor_kernels_open(void)
 	explicit_bzero(key, sizeof(key));	/* its last use */
 	if (rc != 0)
 		monitor_kernels_dir[0] = '\0';
+	else
+		monitor_kernels_warm();
 	return (rc);
 }
 
