@@ -26,6 +26,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <wayland-server-core.h>	/* WL_EVENT_HANGUP */
+
 /* A line, its newline included; past this the text is cut. */
 #define WL_LOG_LINE	1024
 
@@ -69,4 +71,17 @@ swm_wlr_log(enum wlr_log_importance importance, const char *fmt, va_list args)
 	line[n + m] = '\n';
 	(void)write(STDERR_FILENO, line, (size_t)(n + m + 1));
 	errno = saved;
+}
+
+/*
+ * Why a bus peer is gone, from the readiness mask, for the log.  A
+ * peer that closed or broke raises a hangup or an error; a peer still
+ * connected and sending bytes that cannot parse raises neither, and
+ * that is a desync rather than a departure.
+ */
+const char *
+gone_why(uint32_t mask)
+{
+	return ((mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) ?
+	    "bus hangup/error" : "bus recv error");
 }

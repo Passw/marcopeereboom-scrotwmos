@@ -27,6 +27,7 @@
 #include "wl_dmabuf.h"
 #include "wl_fbuf.h"
 #include "wl_fchan.h"
+#include "wl_log.h"
 
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
@@ -522,19 +523,6 @@ send_surface_configure(struct bus_session *bs, struct wl_win *ww)
 		warnx("session %s: send configure failed for surface %llu",
 		    bs->name,
 		    (unsigned long long)ww->bus_surface_id);
-}
-
-/*
- * Why a session ended, from the readiness mask.  A peer that closed
- * or broke raises a hangup or an error; a peer still connected and
- * sending bytes that cannot parse raises neither, and that is a
- * desync rather than a departure.
- */
-static const char *
-gone_why(uint32_t mask)
-{
-	return ((mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) ?
-	    "bus hangup/error" : "bus recv error");
 }
 
 static void

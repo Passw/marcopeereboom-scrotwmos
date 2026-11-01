@@ -85,6 +85,7 @@
 #include "wl_fbuf.h"
 #include "wl_dmabuf.h"
 #include "wl_fchan.h"
+#include "wl_log.h"
 #include "wl_import.h"
 #include "wl_scene.h"
 
@@ -240,13 +241,6 @@ lists_init(void)
 		wl_list_init(&screen.srcs);
 		wl_list_init(&screen.nodes);
 	}
-}
-
-static const char *
-gone_why(uint32_t mask)
-{
-	return ((mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) ?
-	    "bus hangup/error" : "bus recv error");
 }
 
 /* --- Dumb buffers: dom0's copies of buffers of pixels ------------------ */

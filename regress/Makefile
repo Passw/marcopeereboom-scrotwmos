@@ -290,7 +290,7 @@ $(B)/test_wl_screen: test_wl_screen.c ../bin/swm-wl/wl_screen.c \
     ../bin/swm-wl/wl_screen.h ../bin/swm-wl/wl_scene.c \
     ../bin/swm-wl/wl_scene.h ../bin/swm-wl/wl_import.c \
     ../bin/swm-wl/wl_import.h ../bin/swm-wl/wl_fbuf.c \
-    ../bin/swm-wl/wl_fbuf.h ../bin/swm-wl/wl_fchan.c \
+    ../bin/swm-wl/wl_fbuf.h ../bin/swm-wl/wl_fchan.c ../bin/swm-wl/wl_log.c \
     ../bin/swm-wl/wl_fchan.h ../bin/swm-wl/wl_dmabuf.c \
     ../bin/swm-wl/wl_dmabuf.h ../vmm/vgpu_frame.h ../lib/libsession/net_rec.c \
     $(LIBBUS) | $(B)
@@ -298,6 +298,7 @@ $(B)/test_wl_screen: test_wl_screen.c ../bin/swm-wl/wl_screen.c \
 		$(LDFLAGS) -o $@ test_wl_screen.c ../bin/swm-wl/wl_screen.c \
 		../bin/swm-wl/wl_scene.c ../bin/swm-wl/wl_import.c \
 		../bin/swm-wl/wl_fbuf.c ../bin/swm-wl/wl_fchan.c \
+		../bin/swm-wl/wl_log.c \
 		../bin/swm-wl/wl_dmabuf.c ../lib/libsession/net_rec.c \
 		-L$(BUILDDIR)/lib/libbus -lbus $(WLR_LIBS) \
 		$$(pkg-config --libs wayland-server pixman-1 libdrm) -lm

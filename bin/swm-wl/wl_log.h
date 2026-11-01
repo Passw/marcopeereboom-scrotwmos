@@ -30,6 +30,7 @@
 #define WL_LOG_H
 
 #include <stdarg.h>
+#include <stdint.h>
 
 #include <wlr/util/log.h>
 
@@ -41,5 +42,8 @@ void	swm_wlr_log(enum wlr_log_importance, const char *, va_list);
  * the monitor's to hand to each VMM.
  */
 void	swm_log_to(int);
+
+/* Why a bus peer is gone, from its readiness mask. */
+const char	*gone_why(uint32_t);
 
 #endif /* WL_LOG_H */
