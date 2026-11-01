@@ -2689,54 +2689,11 @@ cyclews(int id)
 {
 	struct swm_screen	*s = &wscr.base;
 	struct swm_workspace	*nws;
-	int			cur, i;
-	bool			allowempty = false, mv = false;
+	bool			 mv;
 
-	if (s->r_focus == NULL || s->r_focus->ws == NULL)
+	if (s->r_focus == NULL || s->r_focus->ws == NULL ||
+	    (nws = ws_cycle(s, s->r_focus->ws, id, &mv)) == NULL)
 		return;
-
-	cur = s->r_focus->ws->idx;
-
-	for (i = 0; i < workspace_limit; i++) {
-		switch (id) {
-		case SWM_ARG_ID_CYCLEWS_MOVE_UP:
-			mv = true;
-			/* FALLTHROUGH */
-		case SWM_ARG_ID_CYCLEWS_UP_ALL:
-			allowempty = true;
-			/* FALLTHROUGH */
-		case SWM_ARG_ID_CYCLEWS_UP:
-			nws = get_workspace(s, (cur + i + 1) %
-			    workspace_limit);
-			break;
-		case SWM_ARG_ID_CYCLEWS_MOVE_DOWN:
-			mv = true;
-			/* FALLTHROUGH */
-		case SWM_ARG_ID_CYCLEWS_DOWN_ALL:
-			allowempty = true;
-			/* FALLTHROUGH */
-		case SWM_ARG_ID_CYCLEWS_DOWN:
-			nws = get_workspace(s, (workspace_limit +
-			    cur - i - 1) % workspace_limit);
-			break;
-		default:
-			return;
-		}
-
-		if (nws == NULL)
-			return;
-
-		if (!allowempty && !cycle_empty &&
-		    TAILQ_EMPTY(&nws->winlist))
-			continue;
-		if (!cycle_visible && nws->r)
-			continue;
-		break;
-	}
-
-	if (nws == NULL || nws == s->r_focus->ws)
-		return;
-
 	if (mv && s->focus != NULL)
 		action_mvws(nws->idx);
 	action_ws(nws->idx);

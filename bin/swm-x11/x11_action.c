@@ -1723,10 +1723,9 @@ void
 cyclews(struct swm_screen *s, union swm_arg *args, int flags)
 {
 	struct swm_region	*r, *rr;
-	struct swm_workspace	*ws, *nws = NULL;
+	struct swm_workspace	*ws, *nws;
 	struct swm_win		*winfocus;
-	int			i;
-	bool			allowempty = false, mv = false;
+	bool			mv;
 
 	(void)flags;
 
@@ -1734,106 +1733,59 @@ cyclews(struct swm_screen *s, union swm_arg *args, int flags)
 		return;
 	ws = r->ws;
 	winfocus = ws->focus;
-
-	DNPRINTF(SWM_D_WS, "id: %d, screen[%d]:%dx%d+%d+%d, ws: %d\n",
-	    args->id, s->idx, WIDTH(r), HEIGHT(r), X(r), Y(r), ws->idx);
-
-	for (i = 0; i < workspace_limit; ++i) {
-		switch (args->id) {
-		case SWM_ARG_ID_CYCLEWS_MOVE_UP:
-			mv = true;
-			/* FALLTHROUGH */
-		case SWM_ARG_ID_CYCLEWS_UP_ALL:
-			allowempty = true;
-			/* FALLTHROUGH */
-		case SWM_ARG_ID_CYCLEWS_UP:
-			nws = get_workspace(s, (ws->idx + i + 1) %
-			    workspace_limit);
-			break;
-		case SWM_ARG_ID_CYCLEWS_MOVE_DOWN:
-			mv = true;
-			/* FALLTHROUGH */
-		case SWM_ARG_ID_CYCLEWS_DOWN_ALL:
-			allowempty = true;
-			/* FALLTHROUGH */
-		case SWM_ARG_ID_CYCLEWS_DOWN:
-			nws = get_workspace(s, (workspace_limit +
-			    ws->idx - i - 1) % workspace_limit);
-			break;
-		default:
-			return;
-		};
-
-		if (nws == NULL)
-			return;
-
-		DNPRINTF(SWM_D_WS, "curws: %d, nws: %d, allowempty: %d, "
-		    "mv: %d, cycle_visible: %d, cycle_empty: %d\n",
-		    ws->idx, nws->idx, allowempty, mv,
-		    cycle_visible, cycle_empty);
-
-		if (!allowempty && !cycle_empty &&
-		    TAILQ_EMPTY(&nws->winlist))
-			continue;
-		if (!cycle_visible && nws->r)
-			continue;
-		/* New workspace found. */
-		break;
-	}
-
-	if (nws && nws != ws) {
-		if (mv && winfocus) {
-			/* Move window to new ws without unmapping. */
-			win_to_ws(winfocus, nws, SWM_WIN_NOUNMAP);
-			rr = nws->r;
-			if (rr) {
-				if (!workspace_clamp) {
-					/* Swap workspaces. */
-					r->ws_prior = ws;
-					r->ws = nws;
-					nws->r = r;
-
-					rr->ws_prior = nws;
-					rr->ws = ws;
-					ws->r = rr;
-				}
-				/* else leave ws on other region. */
-			} else {
-				nws->r = r;
-				r->ws = nws;
+	if ((nws = ws_cycle(s, ws, args->id, &mv)) == NULL)
+		return;
+	if (mv && winfocus) {
+		/* Move window to new ws without unmapping. */
+		win_to_ws(winfocus, nws, SWM_WIN_NOUNMAP);
+		rr = nws->r;
+		if (rr) {
+			if (!workspace_clamp) {
+				/* Swap workspaces. */
 				r->ws_prior = ws;
-				ws->r = NULL;
+				r->ws = nws;
+				nws->r = r;
+
+				rr->ws_prior = nws;
+				rr->ws = ws;
+				ws->r = rr;
 			}
-
-			/* Hot set new focus. */
-			prioritize_window(winfocus);
-			draw_frame(get_ws_focus_prev(nws));
-
-			if (nws->r != r)
-				set_region(nws->r);
-
-			apply_unfocus(nws, NULL);
-			refresh_stack(r->s);
-			update_stacking(s);
-
-			if (rr)
-				stack(rr);
-			else
-				unmap_workspace(ws);
-			stack(r);
-			update_mapping(s);
-
-			bar_draw(X11_REGION(r)->bar);
-			if (rr)
-				bar_draw(X11_REGION(rr)->bar);
-
-			ewmh_update_current_desktop(r->s);
-			center_pointer(nws->r);
-			flush();
+			/* else leave ws on other region. */
 		} else {
-			switchws(s, nws, false,
-			    follow_mode(SWM_FOCUS_TYPE_WORKSPACE));
+			nws->r = r;
+			r->ws = nws;
+			r->ws_prior = ws;
+			ws->r = NULL;
 		}
+
+		/* Hot set new focus. */
+		prioritize_window(winfocus);
+		draw_frame(get_ws_focus_prev(nws));
+
+		if (nws->r != r)
+			set_region(nws->r);
+
+		apply_unfocus(nws, NULL);
+		refresh_stack(r->s);
+		update_stacking(s);
+
+		if (rr)
+			stack(rr);
+		else
+			unmap_workspace(ws);
+		stack(r);
+		update_mapping(s);
+
+		bar_draw(X11_REGION(r)->bar);
+		if (rr)
+			bar_draw(X11_REGION(rr)->bar);
+
+		ewmh_update_current_desktop(r->s);
+		center_pointer(nws->r);
+		flush();
+	} else {
+		switchws(s, nws, false,
+		    follow_mode(SWM_FOCUS_TYPE_WORKSPACE));
 	}
 
 	DNPRINTF(SWM_D_FOCUS, "done\n");

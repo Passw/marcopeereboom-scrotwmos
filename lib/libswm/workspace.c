@@ -135,3 +135,53 @@ get_workspace(struct swm_screen *s, int id)
 
 	return (ws);
 }
+
+/*
+ * The workspace a cycle from ws lands on, id one of SWM_ARG_ID_CYCLEWS_*:
+ * up or down, around; an empty one is passed by unless cycle_empty or
+ * the id takes all, one shown on a region unless cycle_visible.  *mv
+ * whether the id moves the focused window along.  NULL: none but ws.
+ */
+struct swm_workspace *
+ws_cycle(struct swm_screen *s, struct swm_workspace *ws, int id, bool *mv)
+{
+	struct swm_workspace	*nws = NULL;
+	int			 i;
+	bool			 allowempty = false;
+
+	*mv = false;
+	for (i = 0; i < workspace_limit; i++) {
+		switch (id) {
+		case SWM_ARG_ID_CYCLEWS_MOVE_UP:
+			*mv = true;
+			/* FALLTHROUGH */
+		case SWM_ARG_ID_CYCLEWS_UP_ALL:
+			allowempty = true;
+			/* FALLTHROUGH */
+		case SWM_ARG_ID_CYCLEWS_UP:
+			nws = get_workspace(s, (ws->idx + i + 1) %
+			    workspace_limit);
+			break;
+		case SWM_ARG_ID_CYCLEWS_MOVE_DOWN:
+			*mv = true;
+			/* FALLTHROUGH */
+		case SWM_ARG_ID_CYCLEWS_DOWN_ALL:
+			allowempty = true;
+			/* FALLTHROUGH */
+		case SWM_ARG_ID_CYCLEWS_DOWN:
+			nws = get_workspace(s, (workspace_limit + ws->idx -
+			    i - 1) % workspace_limit);
+			break;
+		default:
+			return (NULL);
+		}
+		if (nws == NULL)
+			return (NULL);
+		if (!allowempty && !cycle_empty && TAILQ_EMPTY(&nws->winlist))
+			continue;
+		if (!cycle_visible && nws->r)
+			continue;
+		break;
+	}
+	return (nws != ws ? nws : NULL);
+}

@@ -1478,63 +1478,31 @@ action_swap_prev(void)
 	layout_dirty = 1;
 }
 
+/* The workspace a cycle lands on (ws_cycle), switched to. */
 static void
-action_ws_next(void)
+action_ws_cycle(int id)
 {
 	struct swm_screen	*s = &wscr.base;
 	struct swm_region	*r = s->r_focus;
 	struct swm_workspace	*nws;
-	int			 idx, start;
+	bool			 mv;
 
-
-	if (r == NULL || r->ws == NULL)
+	if (r == NULL || r->ws == NULL ||
+	    (nws = ws_cycle(s, r->ws, id, &mv)) == NULL)
 		return;
+	action_switch_ws(nws->idx);
+}
 
-	start = r->ws->idx;
-	idx = start;
-	do {
-		idx = (idx + 1) % workspace_limit;
-		if (idx == start)
-			return;	/* wrapped without finding one */
-		if (cycle_empty)
-			break;
-		nws = get_workspace(s, idx);
-		/* Skip empty, non-visible workspaces. */
-		if (nws != NULL && (!TAILQ_EMPTY(&nws->winlist) ||
-		    nws->r != NULL))
-			break;
-	} while (1);
-
-	action_switch_ws(idx);
+static void
+action_ws_next(void)
+{
+	action_ws_cycle(SWM_ARG_ID_CYCLEWS_UP);
 }
 
 static void
 action_ws_prev(void)
 {
-	struct swm_screen	*s = &wscr.base;
-	struct swm_region	*r = s->r_focus;
-	struct swm_workspace	*nws;
-	int			 idx, start;
-
-
-	if (r == NULL || r->ws == NULL)
-		return;
-
-	start = r->ws->idx;
-	idx = start;
-	do {
-		idx = (idx + workspace_limit - 1) % workspace_limit;
-		if (idx == start)
-			return;
-		if (cycle_empty)
-			break;
-		nws = get_workspace(s, idx);
-		if (nws != NULL && (!TAILQ_EMPTY(&nws->winlist) ||
-		    nws->r != NULL))
-			break;
-	} while (1);
-
-	action_switch_ws(idx);
+	action_ws_cycle(SWM_ARG_ID_CYCLEWS_DOWN);
 }
 
 static void

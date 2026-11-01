@@ -762,6 +762,8 @@ struct swm_workspace *workspace_lookup(struct swm_screen *, int);
 struct swm_workspace *workspace_insert(struct swm_screen *, int);
 void		 workspace_remove(struct swm_workspace *);
 struct swm_workspace *get_workspace(struct swm_screen *, int);
+struct swm_workspace	*ws_cycle(struct swm_screen *, struct swm_workspace *,
+			    int, bool *);
 
 /* color.c */
 int		 color_parse(struct swm_screen *, const char *,
