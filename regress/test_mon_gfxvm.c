@@ -50,6 +50,7 @@
 #include "lib/libsession/session_uid.h"
 #include "vmm/vgpu_trunk.h"
 #include "vmm/vmm.h"
+#include "tally.h"
 
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -62,16 +63,6 @@
 #include <string.h>
 #include <unistd.h>
 
-static int	failures, tests;
-
-#define CHECK(cond, name) do {						\
-	tests++;							\
-	if (!(cond)) {							\
-		fprintf(stderr, "FAIL: %s\n", (name));			\
-		failures++;						\
-	} else								\
-		fprintf(stderr, "ok: %s\n", (name));			\
-} while (0)
 
 /* A child that waits to be killed: a stand-in VMM or slot vmm-gfx. */
 static pid_t
@@ -181,21 +172,23 @@ test_tree(void)
 	/* The code's table: Tiger, Rocket and Meteor Lake's gfx VM rows. */
 	box_of(&b, &fn, 0x9a49, NULL, NULL, NULL);
 	r = b.g[0].row[gpu_path_slot(GPU_GFXVM)];
-	CHECK(r != NULL && r->state == GPU_ALLOWED && gpu_gfxvm_allowed(&b),
+	tally_check(r != NULL && r->state == GPU_ALLOWED &&
+	    gpu_gfxvm_allowed(&b),
 	    "tree: Tiger Lake's gfx VM row is allowed: the gfx VM starts");
 	box_of(&b, &fn, 0x7d55, NULL, NULL, NULL);
 	r = b.g[0].row[gpu_path_slot(GPU_GFXVM)];
-	CHECK(r != NULL && r->state == GPU_ALLOWED && gpu_gfxvm_allowed(&b),
+	tally_check(r != NULL && r->state == GPU_ALLOWED &&
+	    gpu_gfxvm_allowed(&b),
 	    "tree: Meteor Lake's gfx VM row is allowed: the gfx VM starts");
 	box_of(&b, &fn, 0x4c8a, NULL, NULL, NULL);
 	r = b.g[0].row[gpu_path_slot(GPU_GFXVM)];
-	CHECK(r != NULL && r->state == GPU_ALLOWED &&
+	tally_check(r != NULL && r->state == GPU_ALLOWED &&
 	    strcmp(gpu_path_words((size_t)gpu_path_slot(GPU_GFXVM)),
 	    "gfx VM (Venus)") == 0 && gpu_gfxvm_allowed(&b),
 	    "tree: Rocket Lake's gfx VM row is allowed: the gfx VM starts");
 	vm.gfxvm = 1;
 	gpu_tree(&b, &vm, NULL, &p);
-	CHECK(p.path == GPU_GFXVM && p.fell == 0,
+	tally_check(p.path == GPU_GFXVM && p.fell == 0,
 	    "tree: Rocket Lake, a slot: the gfx VM");
 
 	/*
@@ -203,53 +196,54 @@ test_tree(void)
 	 * with a Venus row allowed: dom0 serves no Venus.
 	 */
 	box_of(&b, &fn, 0x4c8a, &on, &on, &off);
-	CHECK(!gpu_gfxvm_allowed(&b), "tree: a row of none: no gfx VM "
+	tally_check(!gpu_gfxvm_allowed(&b), "tree: a row of none: no gfx VM "
 	    "starts");
 	gpu_tree(&b, &vm, NULL, &p);
-	CHECK(p.path == GPU_NONE && p.fell == 0,
+	tally_check(p.path == GPU_NONE && p.fell == 0,
 	    "tree: a row of none gives nothing: none, no Venus in dom0");
 
 	/* Its row allowed, by a row of the test's. */
 	box_of(&b, &fn, 0x4c8a, &on, &on, &on);
-	CHECK(gpu_gfxvm_allowed(&b), "tree: an allowed row: the gfx VM "
+	tally_check(gpu_gfxvm_allowed(&b), "tree: an allowed row: the gfx VM "
 	    "starts");
 	vm.nctx = 1;
 	vm.gfxvm = 1;
 	gpu_tree(&b, &vm, NULL, &p);
-	CHECK(p.path == GPU_NCTX, "tree: native context first, the gfx VM "
+	tally_check(p.path == GPU_NCTX,
+	    "tree: native context first, the gfx VM "
 	    "no matter");
 	vm.nctx = 0;
 	gpu_tree(&b, &vm, NULL, &p);
-	CHECK(p.path == GPU_GFXVM && p.row == &on && p.fell == 0,
+	tally_check(p.path == GPU_GFXVM && p.row == &on && p.fell == 0,
 	    "tree: no native context, a slot: the gfx VM");
 	vm.gfxvm = 0;
 	gpu_tree(&b, &vm, NULL, &p);
-	CHECK(p.path == GPU_NONE && p.fell == GPU_FELL_GFXVM,
+	tally_check(p.path == GPU_NONE && p.fell == GPU_FELL_GFXVM,
 	    "tree: no slot (a fifth client, a gfx VM not ready): none, the "
 	    "fall said");
 	box_of(&b, &fn, 0x4c8a, &on, &off, &on);
 	gpu_tree(&b, &vm, NULL, &p);
-	CHECK(p.path == GPU_NONE && p.fell == GPU_FELL_GFXVM,
+	tally_check(p.path == GPU_NONE && p.fell == GPU_FELL_GFXVM,
 	    "tree: no slot, no Venus: none, the fall said");
 	box_of(&b, &fn, 0x4c8a, &on, &on, &off);
 	vm.gfxvm = 1;
 	gpu_tree(&b, &vm, NULL, &p);
-	CHECK(p.path == GPU_NONE && p.fell == 0,
+	tally_check(p.path == GPU_NONE && p.fell == 0,
 	    "tree: the gfx VM's row off: none, no Venus in dom0");
 	b.box = GPU_BOX_NOT_PID1;
 	box_of(&b, &fn, 0x4c8a, &on, &on, &on);
 	b.box = GPU_BOX_NOT_PID1;
 	gpu_tree(&b, &vm, NULL, &p);
-	CHECK(p.path == GPU_NONE && !gpu_gfxvm_allowed(&b),
+	tally_check(p.path == GPU_NONE && !gpu_gfxvm_allowed(&b),
 	    "tree: a box not read: nothing, no gfx VM");
 	b.box = GPU_BOX_READ;
 	b.disp = -1;
-	CHECK(!gpu_gfxvm_allowed(&b), "tree: no display GPU: no gfx VM");
+	tally_check(!gpu_gfxvm_allowed(&b), "tree: no display GPU: no gfx VM");
 	/* A held GPU named for a VM: whole, never through the gfx VM. */
 	b.disp = 0;
 	vm.gpu = "0000:01:00.0";
 	gpu_tree(&b, &vm, NULL, &p);
-	CHECK(p.path == GPU_GFXVM && p.fell == GPU_FELL_ABSENT,
+	tally_check(p.path == GPU_GFXVM && p.fell == GPU_FELL_ABSENT,
 	    "tree: a named GPU not there: its fall kept, the display's path");
 }
 
@@ -269,7 +263,7 @@ test_config(void)
 	for (i = 0; i < GFXVM_SLOTS; i++)
 		for (k = 0; k < 3; k++)
 			y[i][k] = 10 + 3 * i + k;
-	CHECK(mon_gfxvm_config(&cfg, "/bin/true", 7, y, err,
+	tally_check(mon_gfxvm_config(&cfg, "/bin/true", 7, y, err,
 	    sizeof(err)) == 0 && strcmp(cfg.name, GFXVM_NAME) == 0 &&
 	    cfg.session_uid == GFXVM_VMM_UID && cfg.run_uid == GFXVM_VMM_UID &&
 	    cfg.kind == SESSION_KIND_VM && cfg.vm_ram == GFXVM_RAM &&
@@ -279,14 +273,14 @@ test_config(void)
 	    strcmp(session_cfg_cgroup_root(&cfg),
 	    SESSION_CGROUP_GFXVM_ROOT) == 0, "config: the gfx VM's VMM: its "
 	    "name, uid, RAM, vCPUs, limits and the role's cgroup");
-	CHECK(session_bus_argv(&cfg, av, buf, sizeof(buf)) == 0,
+	tally_check(session_bus_argv(&cfg, av, buf, sizeof(buf)) == 0,
 	    "config: its argv");
 	all[0] = '\0';
 	for (i = 0; av[i] != NULL; i++) {
 		(void)strlcat(all, " ", sizeof(all));
 		(void)strlcat(all, av[i], sizeof(all));
 	}
-	CHECK(strstr(all, " -W 7") != NULL &&
+	tally_check(strstr(all, " -W 7") != NULL &&
 	    strstr(all, " -Y 1:10:11:12 -Y 2:13:14:15 -Y 3:16:17:18 "
 	    "-Y 4:19:20:21") != NULL && strstr(all, " -u ") == NULL &&
 	    strstr(all, " -G ") == NULL && strstr(all, " -f ") == NULL &&
@@ -294,34 +288,35 @@ test_config(void)
 	    strstr(all, " -c 4") != NULL, "config: -W and the four -Y, its "
 	    "RAM and vCPUs; no user, no GPU device, no bus");
 	n = session_bus_fds(&cfg, keep);
-	CHECK(n == 1 + 3 * GFXVM_SLOTS && keep[0] == 7 && keep[n - 1] == 21,
+	tally_check(n == 1 + 3 * GFXVM_SLOTS && keep[0] == 7 &&
+	    keep[n - 1] == 21,
 	    "config: it keeps -W and the twelve -Y descriptors");
-	CHECK(mon_gfxvm_config(&cfg, "/bin/true", 7, NULL, err,
+	tally_check(mon_gfxvm_config(&cfg, "/bin/true", 7, NULL, err,
 	    sizeof(err)) == 0, "config: no slots' devices, as a test's");
 	y[1][0] = 0;
-	CHECK(mon_gfxvm_config(&cfg, "/bin/true", 7, y, err,
+	tally_check(mon_gfxvm_config(&cfg, "/bin/true", 7, y, err,
 	    sizeof(err)) == -1, "config: a slot's device without its socket: "
 	    "refused");
 	y[1][0] = 13;
 	y[2][1] = 2;
-	CHECK(mon_gfxvm_config(&cfg, "/bin/true", 7, y, err,
+	tally_check(mon_gfxvm_config(&cfg, "/bin/true", 7, y, err,
 	    sizeof(err)) == -1, "config: a slot's descriptor on stdio: "
 	    "refused");
 	y[2][1] = 17;
 	for (k = 0; k < 3; k++)
 		y[3][k] = 0;
-	CHECK(mon_gfxvm_config(&cfg, "/bin/true", 7, y, err,
+	tally_check(mon_gfxvm_config(&cfg, "/bin/true", 7, y, err,
 	    sizeof(err)) == -1, "config: three slots' devices of four: "
 	    "refused");
-	CHECK(mon_gfxvm_config(&cfg, "/bin/true", 2, NULL, err,
+	tally_check(mon_gfxvm_config(&cfg, "/bin/true", 2, NULL, err,
 	    sizeof(err)) == -1, "config: -W on stdio: refused");
 	(void)mon_gfxvm_config(&cfg, "/bin/true", 7, NULL, err, sizeof(err));
 	cfg.vm_gpu = "venus";
-	CHECK(session_config_validate(&cfg, err, sizeof(err)) == -1,
+	tally_check(session_config_validate(&cfg, err, sizeof(err)) == -1,
 	    "config: the gfx VM's VMM with a GPU device: refused");
 	(void)mon_gfxvm_config(&cfg, "/bin/true", 7, NULL, err, sizeof(err));
 	cfg.gfxvm = 0;
-	CHECK(session_config_validate(&cfg, err, sizeof(err)) == -1,
+	tally_check(session_config_validate(&cfg, err, sizeof(err)) == -1,
 	    "config: its name, uid and -W without the role: refused");
 
 	/* Each slot's vmm-gfx in dom0. */
@@ -338,7 +333,7 @@ test_config(void)
 		    SESSION_CGROUP_GFXVM_ROOT) != 0)
 			k = 0;
 	}
-	CHECK(k && GFXVM_GFX_UID(1) == GFXVM_GFX_UID_BASE &&
+	tally_check(k && GFXVM_GFX_UID(1) == GFXVM_GFX_UID_BASE &&
 	    GFXVM_GFX_UID(GFXVM_SLOTS) < SESSION_GFX_UID_BASE &&
 	    strcmp(mon_gfxvm_slot_name(4), "gfxvm-slot4") == 0 &&
 	    session_name_valid(mon_gfxvm_slot_name(1)),
@@ -346,40 +341,41 @@ test_config(void)
 	    "context, GFXVM_SLOT_IDLE, the role's cgroup, a name vmm-gfx's -n "
 	    "takes");
 	(void)mon_gfxvm_slot_config(&gcfg, 2, &gpu, 5, 6, err, sizeof(err));
-	CHECK(session_bus_argv(&gcfg, av, buf, sizeof(buf)) == 0,
+	tally_check(session_bus_argv(&gcfg, av, buf, sizeof(buf)) == 0,
 	    "config: a slot's vmm-gfx's argv");
 	all[0] = '\0';
 	for (i = 0; av[i] != NULL; i++) {
 		(void)strlcat(all, " ", sizeof(all));
 		(void)strlcat(all, av[i], sizeof(all));
 	}
-	CHECK(strcmp(all, " /bin/true -G nctx -R 5 -F 6 -S -n gfxvm-slot2") ==
+	tally_check(strcmp(all,
+	    " /bin/true -G nctx -R 5 -F 6 -S -n gfxvm-slot2") ==
 	    0, "config: -G nctx, its socket and frame channel, -S");
-	CHECK(mon_gfxvm_slot_config(&gcfg, 0, &gpu, 5, 6, err,
+	tally_check(mon_gfxvm_slot_config(&gcfg, 0, &gpu, 5, 6, err,
 	    sizeof(err)) == -1 && mon_gfxvm_slot_config(&gcfg,
 	    GFXVM_SLOTS + 1, &gpu, 5, 6, err, sizeof(err)) == -1 &&
 	    mon_gfxvm_slot_name(0) == NULL, "config: no slot 0 or 5");
 	(void)mon_gfxvm_slot_config(&gcfg, 2, &gpu, 5, 6, err, sizeof(err));
 	gcfg.session_uid = gcfg.run_uid = gcfg.run_gid = GFXVM_GFX_UID(3);
-	CHECK(session_config_validate(&gcfg, err, sizeof(err)) == -1,
+	tally_check(session_config_validate(&gcfg, err, sizeof(err)) == -1,
 	    "config: a slot's vmm-gfx with another slot's uid: refused");
 	(void)mon_gfxvm_slot_config(&gcfg, 2, &gpu, 5, 6, err, sizeof(err));
 	gcfg.vm_gpu = "venus";
-	CHECK(session_config_validate(&gcfg, err, sizeof(err)) == -1,
+	tally_check(session_config_validate(&gcfg, err, sizeof(err)) == -1,
 	    "config: a slot's vmm-gfx on Venus: refused");
 	(void)mon_gfxvm_slot_config(&gcfg, 2, &gpu, 5, 6, err, sizeof(err));
 	gcfg.gfxvm = 0;
-	CHECK(session_config_validate(&gcfg, err, sizeof(err)) == -1,
+	tally_check(session_config_validate(&gcfg, err, sizeof(err)) == -1,
 	    "config: a slot's name and uid without the role: refused");
 
 	/* The bounds. */
-	CHECK(mon_gfx_mem(3ULL << 30, &m) == 0 && m == (3ULL << 30) +
+	tally_check(mon_gfx_mem(3ULL << 30, &m) == 0 && m == (3ULL << 30) +
 	    VGPU_HV_SIZE && mon_gfx_mem(0, &m) == 0 &&
 	    m == SESSION_VM_RAM_DEFAULT + VGPU_HV_SIZE &&
 	    mon_gfx_mem(UINT64_MAX, &m) == -1,
 	    "bounds: a slot's memory.max its client's RAM and the region; "
 	    "an overflow refused");
-	CHECK(mon_gfxvm_parent_max() == GFXVM_RAM + GFXVM_VMM_MEM +
+	tally_check(mon_gfxvm_parent_max() == GFXVM_RAM + GFXVM_VMM_MEM +
 	    GFXVM_SLOTS * (VCON_MMIO_BASE + 2 * VGPU_HV_SIZE),
 	    "bounds: the role's parent: its RAM, four slots at their most, "
 	    "and the maps kept past a run");
@@ -439,13 +435,13 @@ test_book(void)
 
 	fprintf(stderr, "--- the book ---\n");
 	mon_gfxvm_init(&v);
-	CHECK(mon_gfxvm_due_ms(&v, 0, t) == MON_GFXVM_NOT_DUE &&
+	tally_check(mon_gfxvm_due_ms(&v, 0, t) == MON_GFXVM_NOT_DUE &&
 	    mon_gfxvm_due_ms(&v, 1, t) == 0 && !mon_gfxvm_ready(&v) &&
 	    mon_gfxvm_free(&v) == 0 && mon_gfxvm_slot_of(&v, 0) == 0,
 	    "book: due at the monitor's start when allowed, none when not, "
 	    "no client yet");
 	book_start(&v, &peer, t);
-	CHECK(mon_gfxvm_ready(&v) && mon_gfxvm_due_ms(&v, 1, t) ==
+	tally_check(mon_gfxvm_ready(&v) && mon_gfxvm_due_ms(&v, 1, t) ==
 	    MON_GFXVM_NOT_DUE && mon_gfxvm_free(&v) == 1,
 	    "book: started, ready, slot 1 free");
 
@@ -465,20 +461,22 @@ test_book(void)
 		(void)close(sv[0]);
 		(void)close(sv[1]);
 	}
-	CHECK(ok, "book: four ADDs, each its slot, RAM, cpu.max, its port and "
+	tally_check(ok,
+	    "book: four ADDs, each its slot, RAM, cpu.max, its port and "
 	    "a frame channel end when it has one");
-	CHECK(mon_gfxvm_free(&v) == 0, "book: a fifth client: no slot");
-	CHECK(mon_gfxvm_add(&v, 2, 99, 0, -1, 0, 0) == -1 && errno == EINVAL &&
+	tally_check(mon_gfxvm_free(&v) == 0, "book: a fifth client: no slot");
+	tally_check(mon_gfxvm_add(&v, 2, 99, 0, -1, 0, 0) == -1 &&
+	    errno == EINVAL &&
 	    mon_gfxvm_add(&v, 0, 99, 0, -1, 0, 0) == -1 &&
 	    mon_gfxvm_add(&v, GFXVM_SLOTS + 1, 99, 0, -1, 0, 0) == -1,
 	    "book: an ADD into a slot in use or out of range: refused");
 
 	/* A client's end: its DEL owed, the slot held until it is taken. */
-	CHECK(mon_gfxvm_release(&v, 11) == 2 && mon_gfxvm_free(&v) == 0 &&
+	tally_check(mon_gfxvm_release(&v, 11) == 2 && mon_gfxvm_free(&v) == 0 &&
 	    mon_gfxvm_slot_of(&v, 11) == 0 &&
 	    mon_gfxvm_release(&v, 77) == 0, "book: a client reaped: its DEL "
 	    "owed, its slot not yet free");
-	CHECK(mon_gfxvm_dels(&v) == 0 && ctl_read(peer, &rec, &n) == 0 &&
+	tally_check(mon_gfxvm_dels(&v) == 0 && ctl_read(peer, &rec, &n) == 0 &&
 	    rec.op == VGT_CTL_DEL && rec.slot == 2 && n == 0 &&
 	    mon_gfxvm_free(&v) == 2 && mon_gfxvm_slot_of(&v, 11) == 0,
 	    "book: the DEL taken: slot 2 free");
@@ -489,18 +487,18 @@ test_book(void)
 	rec.op = VGT_CTL_DEL;
 	while (vgt_ctl_send(v.ctl, &rec, -1, -1) == 0)
 		;
-	CHECK(mon_gfxvm_release(&v, 12) == 3 && mon_gfxvm_dels(&v) == 0 &&
+	tally_check(mon_gfxvm_release(&v, 12) == 3 && mon_gfxvm_dels(&v) == 0 &&
 	    v.s[2].del && mon_gfxvm_free(&v) == 2,
 	    "book: a DEL with no room owed still, its slot held");
 	while (ctl_read(peer, &rec, &n) == 0)
 		;
-	CHECK(mon_gfxvm_dels(&v) == 0 && !v.s[2].del &&
+	tally_check(mon_gfxvm_dels(&v) == 0 && !v.s[2].del &&
 	    mon_gfxvm_free(&v) == 2 && v.s[2].client == -1,
 	    "book: room again: the DEL sent, slot 3 free");
 	(void)mon_gfxvm_add(&v, 3, 12, -1, -1, 0, 0);
 	(void)mon_gfxvm_release(&v, 12);
 	(void)close(peer);
-	CHECK(mon_gfxvm_dels(&v) == -1, "book: a DEL to a VMM gone: the "
+	tally_check(mon_gfxvm_dels(&v) == -1, "book: a DEL to a VMM gone: the "
 	    "gfx VM is to end");
 	(void)socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv);
 	peer = sv[1];
@@ -513,7 +511,7 @@ test_book(void)
 	pid = v.s[0].gfx.pid;
 	mon_gfxvm_take(&v, 1);
 	n = reap(pid);
-	CHECK(WIFSIGNALED(n) && WTERMSIG(n) == SIGKILL && v.s[0].out &&
+	tally_check(WIFSIGNALED(n) && WTERMSIG(n) == SIGKILL && v.s[0].out &&
 	    mon_gfxvm_slot_reaped(&v, pid, t) == 1 && v.s[0].out &&
 	    !mon_gfxvm_end_due(&v) && mon_gfxvm_free(&v) == 2,
 	    "book: a take: slot 1 out, its vmm-gfx killed, the others on");
@@ -523,7 +521,7 @@ test_book(void)
 	pid = v.s[3].gfx.pid;
 	(void)kill(pid, SIGTERM);
 	(void)reap(pid);
-	CHECK(mon_gfxvm_slot_reaped(&v, pid, t) == 4 && v.s[3].out &&
+	tally_check(mon_gfxvm_slot_reaped(&v, pid, t) == 4 && v.s[3].out &&
 	    mon_gfxvm_slot_reaped(&v, 12345, t) == 0,
 	    "book: a slot's vmm-gfx that ended: its slot out");
 	/* Its clients gone and a slot out: the end. */
@@ -532,10 +530,11 @@ test_book(void)
 	(void)mon_gfxvm_dels(&v);
 	while (ctl_read(peer, &rec, &n) == 0)
 		;
-	CHECK(mon_gfxvm_end_due(&v), "book: a slot out and no client: the "
+	tally_check(mon_gfxvm_end_due(&v),
+	    "book: a slot out and no client: the "
 	    "gfx VM is to end");
 	book_end(&v, peer, t + GFXVM_STABLE_MS);
-	CHECK(v.pid == -1 && v.ctl == -1 && !mon_gfxvm_ready(&v) &&
+	tally_check(v.pid == -1 && v.ctl == -1 && !mon_gfxvm_ready(&v) &&
 	    mon_gfxvm_due_ms(&v, 1, t + GFXVM_STABLE_MS) == GFXVM_RETRY_MS &&
 	    v.rs.fails == 1, "book: an end after a take, though it lived a "
 	    "minute: the wait, not reset");
@@ -547,22 +546,24 @@ test_book(void)
 		(void)ctl_read(peer, &rec, &n);
 	}
 	for (i = 1; i <= GFXVM_SLOTS; i++) {
-		CHECK(i == 1 || !mon_gfxvm_end_due(&v), "book: slots out, "
+		tally_check(i == 1 || !mon_gfxvm_end_due(&v),
+		    "book: slots out, "
 		    "one left: on");
 		pid = v.s[i - 1].gfx.pid;
 		mon_gfxvm_take(&v, i);
 		(void)reap(pid);
 		(void)mon_gfxvm_slot_reaped(&v, pid, t);
 	}
-	CHECK(mon_gfxvm_end_due(&v), "book: every slot out: the gfx VM is "
+	tally_check(mon_gfxvm_end_due(&v),
+	    "book: every slot out: the gfx VM is "
 	    "to end");
 	/* Its end: every client's slot gone with it, no DEL owed. */
 	(void)mon_gfxvm_release(&v, 21);
 	book_end(&v, peer, t + 10);
-	CHECK(mon_gfxvm_slot_of(&v, 20) == 0 && !v.s[1].del &&
+	tally_check(mon_gfxvm_slot_of(&v, 20) == 0 && !v.s[1].del &&
 	    mon_gfxvm_release(&v, 22) == 0 && mon_gfxvm_dels(&v) == 0,
 	    "book: its end: every slot empty, no DEL owed");
-	CHECK(mon_gfxvm_due_ms(&v, 1, t + 10) == 2 * GFXVM_RETRY_MS,
+	tally_check(mon_gfxvm_due_ms(&v, 1, t + 10) == 2 * GFXVM_RETRY_MS,
 	    "book: the wait doubling");
 
 	/*
@@ -576,15 +577,17 @@ test_book(void)
 		(void)reap(pid);
 		(void)mon_gfxvm_slot_reaped(&v, pid, t);
 	}
-	CHECK(!v.took && mon_gfxvm_ready(&v), "book: slots' vmm-gfx "
+	tally_check(!v.took && mon_gfxvm_ready(&v), "book: slots' vmm-gfx "
 	    "killed at their devices' end, the VMM still to reap: no take");
 	book_end(&v, peer, t + GFXVM_STABLE_MS);
-	CHECK(v.rs.fails == 1, "book: a crash after a minute: the wait reset");
+	tally_check(v.rs.fails == 1,
+	    "book: a crash after a minute: the wait reset");
 
 	/* A run of a minute with no slot out resets the wait. */
 	book_start(&v, &peer, t);
 	book_end(&v, peer, t + GFXVM_STABLE_MS);
-	CHECK(v.rs.fails == 1 && mon_gfxvm_due_ms(&v, 1, t + GFXVM_STABLE_MS) ==
+	tally_check(v.rs.fails == 1 && mon_gfxvm_due_ms(&v, 1,
+	    t + GFXVM_STABLE_MS) ==
 	    GFXVM_RETRY_MS, "book: a minute's run, no slot out: the wait "
 	    "reset");
 	/* Ends in a row: the wait doubles to its longest, said once. */
@@ -592,29 +595,32 @@ test_book(void)
 		book_start(&v, &peer, t);
 		book_end(&v, peer, t + 1);
 	}
-	CHECK(v.rs.next_ms == t + 1 + GFXVM_BACKOFF_MS && mon_gfxvm_capped(&v) &&
+	tally_check(v.rs.next_ms == t + 1 + GFXVM_BACKOFF_MS &&
+	    mon_gfxvm_capped(&v) &&
 	    !mon_gfxvm_capped(&v), "book: the wait capped at 64 s, said once");
 	mon_gfxvm_start_failed(&v, t);
-	CHECK(v.rs.next_ms == t + GFXVM_BACKOFF_MS, "book: a failed start "
+	tally_check(v.rs.next_ms == t + GFXVM_BACKOFF_MS,
+	    "book: a failed start "
 	    "waits as an end does");
 	/* A release with no gfx VM: the slot free at once. */
 	v.s[0].client = 5;
-	CHECK(mon_gfxvm_release(&v, 5) == 1 && v.s[0].client == -1 &&
+	tally_check(mon_gfxvm_release(&v, 5) == 1 && v.s[0].client == -1 &&
 	    !v.s[0].del, "book: a client with no gfx VM: its slot free at "
 	    "once");
-	CHECK(mon_gfxvm_reaped(&v, 0, t) == 0 && mon_gfxvm_reaped(&v, 4242,
+	tally_check(mon_gfxvm_reaped(&v, 0, t) == 0 && mon_gfxvm_reaped(&v,
+	    4242,
 	    t) == 0, "book: another pid is not the gfx VM's");
 	/* A slot's vmm-gfx still to reap: no start yet. */
 	mon_gfx_init(&v.s[2].gfx);
 	v.s[2].gfx.pid = waiter();
-	CHECK(mon_gfxvm_due_ms(&v, 1, t + GFXVM_BACKOFF_MS) ==
+	tally_check(mon_gfxvm_due_ms(&v, 1, t + GFXVM_BACKOFF_MS) ==
 	    MON_GFXVM_NOT_DUE, "book: the last run's slots reaped before "
 	    "the next start");
 	pid = v.s[2].gfx.pid;
 	mon_gfxvm_kill(&v);
 	(void)reap(pid);
 	(void)mon_gfxvm_slot_reaped(&v, pid, t);
-	CHECK(mon_gfxvm_due_ms(&v, 1, t + GFXVM_BACKOFF_MS) == 0,
+	tally_check(mon_gfxvm_due_ms(&v, 1, t + GFXVM_BACKOFF_MS) == 0,
 	    "book: then due");
 }
 
@@ -626,13 +632,13 @@ test_port(void)
 
 	fprintf(stderr, "--- the port ---\n");
 	if (geteuid() != 0) {
-		CHECK(mon_gfxvm_port(sv) == -1 && errno == EPERM &&
+		tally_check(mon_gfxvm_port(sv) == -1 && errno == EPERM &&
 		    sv[0] == -1 && sv[1] == -1, "port: no forced send buffer "
 		    "without the monitor's root: refused, nothing open");
 		return;
 	}
 	len = sizeof(sz);
-	CHECK(mon_gfxvm_port(sv) == 0 && getsockopt(sv[0], SOL_SOCKET,
+	tally_check(mon_gfxvm_port(sv) == 0 && getsockopt(sv[0], SOL_SOCKET,
 	    SO_SNDBUF, &sz, &len) == 0 && sz >= (int)GFXVM_PORT_SNDBUF &&
 	    net_sock_rights(sv[0]) == 0 && net_sock_rights(sv[1]) == 1,
 	    "port: the gfx VM's end its send buffer, taking none; the "
@@ -644,12 +650,12 @@ test_port(void)
 int
 main(void)
 {
+	tally_unplanned();
 	fprintf(stderr, "=== mon_gfxvm ===\n");
 	(void)signal(SIGPIPE, SIG_IGN);
 	test_tree();
 	test_config();
 	test_book();
 	test_port();
-	fprintf(stderr, "%d/%d passed\n", tests - failures, tests);
-	return (failures != 0);
+	return (tally_done());
 }

@@ -76,6 +76,7 @@
 #define _GNU_SOURCE	/* memfd_create, MADV_REMOVE */
 
 #include "vmm/pci.h"
+#include "tally.h"
 
 #include <linux/pci_regs.h>
 #include <linux/vfio.h>
@@ -115,17 +116,6 @@
 #define ECAM(fn, reg)	(PCI_ECAM_BASE | (uint64_t)(2 << 3 | (fn)) << 12 | \
 			    (reg))
 
-static int	tests_run, tests_passed;
-
-#define CHECK(cond, name) do {						\
-	tests_run++;							\
-	if (cond) {							\
-		tests_passed++;						\
-		printf("  ok: %s\n", (name));				\
-	} else {							\
-		printf("  FAIL: %s\n", (name));				\
-	}								\
-} while (0)
 
 /* kvm.c's: the stop signal, main's; the arch backend, never reached. */
 volatile sig_atomic_t	vmm_stop;
@@ -1036,21 +1026,22 @@ static void
 test_addrs(void)
 {
 	printf("-A: the functions\n");
-	CHECK(vfio_addrs("0000:01:00.0") == NULL &&
+	tally_check(vfio_addrs("0000:01:00.0") == NULL &&
 	    vfio_addrs("0000:01:00.0,0000:01:00.1,0000:01:00.2,0000:01:00.3,"
 	    "0000:01:00.4,0000:01:00.5,0000:01:00.6,0000:01:00.7") == NULL &&
 	    vfio_addrs("0000:ff:1f.7") == NULL,
 	    "one to eight on one slot, 0000:bb:dd.f");
-	CHECK(vfio_addrs("0000:01:00.0,0000:01:00.1,0000:01:00.2,0000:01:00.3,"
+	tally_check(vfio_addrs("0000:01:00.0,0000:01:00.1,0000:01:00.2,0000:01:00.3,"
 	    "0000:01:00.4,0000:01:00.5,0000:01:00.6,0000:01:00.7,"
 	    "0000:01:00.7") != NULL, "nine: refused");
-	CHECK(vfio_addrs("0000:01:00.0,0000:01:01.0") != NULL &&
+	tally_check(vfio_addrs("0000:01:00.0,0000:01:01.0") != NULL &&
 	    vfio_addrs("0000:01:00.0,0000:02:00.1") != NULL &&
 	    vfio_addrs("0000:01:00.0,0001:01:00.1") != NULL,
 	    "two slots, buses or domains: refused");
-	CHECK(vfio_addrs("0000:01:00.0,0000:01:00.0") != NULL,
+	tally_check(vfio_addrs("0000:01:00.0,0000:01:00.0") != NULL,
 	    "a function twice: refused");
-	CHECK(vfio_addrs("") != NULL && vfio_addrs("0000:01:00.0,") != NULL &&
+	tally_check(vfio_addrs("") != NULL &&
+	    vfio_addrs("0000:01:00.0,") != NULL &&
 	    vfio_addrs("0000:01:00.8") != NULL &&
 	    vfio_addrs("0000:01:20.0") != NULL &&
 	    vfio_addrs("0000:0A:00.0") != NULL &&
@@ -1082,33 +1073,33 @@ test_order(void)
 	    VFIO_PCI_INTX_IRQ_INDEX, VFIO_PCI_INTX_IRQ_INDEX,
 	    VFIO_PCI_REQ_IRQ_INDEX, VFIO_PCI_ERR_IRQ_INDEX,
 	    VFIO_PCI_REQ_IRQ_INDEX, VFIO_PCI_ERR_IRQ_INDEX);
-	CHECK(rv == 0, "two functions set up");
-	CHECK(strcmp(fk.log, want) == 0, "group, container, IOMMU, its "
+	tally_check(rv == 0, "two functions set up");
+	tally_check(strcmp(fk.log, want) == 0, "group, container, IOMMU, its "
 	    "ranges, KVM's device and its file, the functions, the reset "
 	    "in -A's order, the map, INTx, the error and request eventfds");
 	if (strcmp(fk.log, want) != 0)
 		printf("    got:  %s\n    want: %s\n", fk.log, want);
-	CHECK(fk.nmap == 1 && fk.map.iova == 0 && fk.map.size == RAM &&
+	tally_check(fk.nmap == 1 && fk.map.iova == 0 && fk.map.size == RAM &&
 	    fk.map.vaddr == (uintptr_t)ram && fk.map.flags ==
 	    (VFIO_DMA_MAP_FLAG_READ | VFIO_DMA_MAP_FLAG_WRITE),
 	    "one map: IOVA 0 to RAM's end, at the VMM's RAM, read and write");
-	CHECK(strstr(said, "vfio: 0000:01:00.0 VFIO_DEVICE_RESET ok, ") !=
+	tally_check(strstr(said, "vfio: 0000:01:00.0 VFIO_DEVICE_RESET ok, ") !=
 	    NULL && strstr(said, "vfio: 0000:01:00.1 VFIO_DEVICE_RESET ok, ") !=
 	    NULL && strstr(said, "FLR") == NULL && strstr(said, "flr") ==
 	    NULL && strstr(said, "bus reset") == NULL &&
 	    strstr(said, "function-level") == NULL,
 	    "the reset's lines name the call, its answer, never a method");
-	CHECK(strstr(said, "pinned in ") != NULL &&
+	tally_check(strstr(said, "pinned in ") != NULL &&
 	    strstr(said, "IOVA 0 to 0x3fffff, 4 MiB") != NULL,
 	    "the map's line: its range, size and time");
 	gone = closed(fk.container) && closed(fk.group);
-	CHECK(gone, "the container and the group closed by the setup");
-	CHECK(!closed(fk.dev[0].fd) && !closed(fk.dev[1].fd) &&
+	tally_check(gone, "the container and the group closed by the setup");
+	tally_check(!closed(fk.dev[0].fd) && !closed(fk.dev[1].fd) &&
 	    !closed(fk.kvm_dev),
 	    "the device descriptors and KVM's device kept");
-	CHECK(vm.vfio, "the VM knows a GPU is passed through");
+	tally_check(vm.vfio, "the VM knows a GPU is passed through");
 	teardown();
-	CHECK(closed(fk.dev[0].fd) && closed(fk.dev[1].fd) &&
+	tally_check(closed(fk.dev[0].fd) && closed(fk.dev[1].fd) &&
 	    closed(fk.kvm_dev), "vfio_stop closes them");
 }
 
@@ -1121,12 +1112,13 @@ refused(const char *name, int code, const char *line)
 
 	rv = setup();
 	(void)snprintf(what, sizeof(what), "%s: exit %d, said", name, code);
-	CHECK(rv == code && strstr(said, line) != NULL, what);
+	tally_check(rv == code && strstr(said, line) != NULL, "%s", what);
 	if (rv != code || strstr(said, line) == NULL)
 		printf("    exit %d, said: %s", rv, said);
 	(void)snprintf(what, sizeof(what), "%s: no map, the container and "
 	    "the group closed", name);
-	CHECK(fk.nmap == 0 && closed(fk.container) && closed(fk.group), what);
+	tally_check(fk.nmap == 0 && closed(fk.container) && closed(fk.group),
+	    "%s", what);
 	pci_stop();
 }
 
@@ -1142,13 +1134,13 @@ late(const char *name, int code, const char *line)
 
 	rv = setup();
 	(void)snprintf(what, sizeof(what), "%s: exit %d, said", name, code);
-	CHECK(rv == code && strstr(said, line) != NULL, what);
+	tally_check(rv == code && strstr(said, line) != NULL, "%s", what);
 	if (rv != code || strstr(said, line) == NULL)
 		printf("    exit %d, said: %s", rv, said);
 	(void)snprintf(what, sizeof(what), "%s: the container, the group "
 	    "and the device closed", name);
-	CHECK(closed(fk.container) && closed(fk.group) &&
-	    closed(fk.dev[0].fd), what);
+	tally_check(closed(fk.container) && closed(fk.group) &&
+	    closed(fk.dev[0].fd), "%s", what);
 	pci_stop();
 }
 
@@ -1172,7 +1164,7 @@ test_refusals(void)
 	(void)limit(RAM - 4096);
 	refused("a limit one page short", VMM_EXIT_GPU,
 	    "RLIMIT_MEMLOCK 4190208 is below guest RAM 4194304");
-	CHECK(strstr(fk.log, "kvmdev") == NULL,
+	tally_check(strstr(fk.log, "kvmdev") == NULL,
 	    "a limit one page short: before KVM's device");
 	(void)limit(RAM);
 	fresh(1);
@@ -1183,11 +1175,12 @@ test_refusals(void)
 	fk.dev[1].ats_before = fk.dev[1].ats_after = 1;
 	refused("ATS Enable set", VMM_EXIT_GPU_ATS,
 	    "0000:01:00.1: ATS is on after the attach (the gate's check 8)");
-	CHECK(strstr(fk.log, "reset:0000:01:00.1") != NULL,
+	tally_check(strstr(fk.log, "reset:0000:01:00.1") != NULL,
 	    "ATS: checked after the reset, before the map");
 	fresh(1);
 	fk.dev[0].ats_before = 1;
-	CHECK(setup() == 0, "the config read after the reset: ATS on before "
+	tally_check(setup() == 0,
+	    "the config read after the reset: ATS on before "
 	    "it and off after passes");
 	teardown();
 }
@@ -1199,19 +1192,20 @@ test_reset(void)
 	(void)limit(RAM);
 	fresh(2);
 	fk.dev[1].noreset = 1;
-	CHECK(setup() == 0 && strstr(fk.log, "reset:") == NULL &&
+	tally_check(setup() == 0 && strstr(fk.log, "reset:") == NULL &&
 	    strstr(fk.log, "hotinfo hotreset map") != NULL &&
 	    fk.hot_count == 1 && fk.hot_group == fk.group,
 	    "one function VFIO cannot reset: the hot reset with the group, "
 	    "before the map");
-	CHECK(strstr(said, "vfio: VFIO_DEVICE_PCI_HOT_RESET ok, 2 devices, ")
+	tally_check(strstr(said,
+	    "vfio: VFIO_DEVICE_PCI_HOT_RESET ok, 2 devices, ")
 	    != NULL && strstr(said, "FLR") == NULL &&
 	    strstr(said, "bus reset") == NULL,
 	    "the hot reset's line: the call, its devices, never a method");
 	teardown();
 	fresh(2);
 	fk.dev[0].reset_fails = 1;
-	CHECK(setup() == 0 && strstr(fk.log, "reset:0000:01:00.0 hotinfo "
+	tally_check(setup() == 0 && strstr(fk.log, "reset:0000:01:00.0 hotinfo "
 	    "hotreset map") != NULL, "a VFIO_DEVICE_RESET that fails: the "
 	    "hot reset");
 	teardown();
@@ -1220,7 +1214,7 @@ test_reset(void)
 	fk.hot_extra = 1;
 	refused("the hot reset reaches a device outside -A",
 	    VMM_EXIT_GPU_RESET, "reaches 0000:01:00.7, not one of -A's");
-	CHECK(strstr(fk.log, "hotreset") == NULL,
+	tally_check(strstr(fk.log, "hotreset") == NULL,
 	    "a device outside -A: no hot reset asked");
 	fresh(1);
 	fk.dev[0].noreset = 1;
@@ -1249,17 +1243,18 @@ test_config(void)
 	printf("the function on the bus: config space\n");
 	(void)limit(RAM);
 	fresh(1);
-	CHECK(setup() == 0 && strstr(said, "vfio: 0000:01:00.0 is 00:02.0, "
+	tally_check(setup() == 0 && strstr(said,
+	    "vfio: 0000:01:00.0 is 00:02.0, "
 	    "INTx on its own GSI") != NULL, "the Ada set up, at 00:02.0");
-	CHECK(cfg_rd(0, PCI_VENDOR_ID, 4) == 0x28b810de &&
+	tally_check(cfg_rd(0, PCI_VENDOR_ID, 4) == 0x28b810de &&
 	    cfg_rd(0, PCI_CLASS_REVISION, 4) == 0x030200a1 &&
 	    cfg_rd(0, PCI_SUBSYSTEM_VENDOR_ID, 4) == 0x22e917aa &&
 	    cfg_rd(0, PCI_HEADER_TYPE, 1) == 0,
 	    "ids, class, revision, subsystem: the device's; one function");
-	CHECK(cfg_rd(0, PCI_COMMAND, 2) == 0 &&
+	tally_check(cfg_rd(0, PCI_COMMAND, 2) == 0 &&
 	    cfg_rd(0, PCI_STATUS, 2) == PCI_STATUS_CAP_LIST,
 	    "command 0; Status: Capabilities List, no error bit");
-	CHECK(bar_at(0, 0, 0) == PCI_MEM32_BASE &&
+	tally_check(bar_at(0, 0, 0) == PCI_MEM32_BASE &&
 	    cfg_rd(0, PCI_BASE_ADDRESS_0, 4) == PCI_MEM32_BASE &&
 	    bar_at(0, 1, 1) == PCI_MEM64_BASE &&
 	    (cfg_rd(0, PCI_BASE_ADDRESS_1, 4) & 0xf) == 0xc &&
@@ -1269,25 +1264,26 @@ test_config(void)
 	    "MiB at 72 GiB, prefetchable 64-bit");
 	cfg_wr(0, PCI_BASE_ADDRESS_5, 4, 0xffffffff);
 	cfg_wr(0, PCI_ROM_ADDRESS, 4, 0xffffffff);
-	CHECK(cfg_rd(0, PCI_BASE_ADDRESS_5, 4) == 0 &&
+	tally_check(cfg_rd(0, PCI_BASE_ADDRESS_5, 4) == 0 &&
 	    cfg_rd(0, PCI_ROM_ADDRESS, 4) == 0,
 	    "the port BAR and the ROM BAR read 0 and size to 0");
 	cfg_wr(0, PCI_BASE_ADDRESS_0, 4, 0xffffffff);
-	CHECK(cfg_rd(0, PCI_BASE_ADDRESS_0, 4) == 0xff000000,
+	tally_check(cfg_rd(0, PCI_BASE_ADDRESS_0, 4) == 0xff000000,
 	    "BAR 0 sizes to the device's 16 MiB");
 	cfg_wr(0, PCI_BASE_ADDRESS_0, 4, (uint32_t)PCI_MEM32_BASE);
-	CHECK(cfg_rd(0, PCI_INTERRUPT_PIN, 1) == 1, "Interrupt Pin: INTA");
+	tally_check(cfg_rd(0, PCI_INTERRUPT_PIN, 1) == 1,
+	    "Interrupt Pin: INTA");
 
 	at = cfg_rd(0, PCI_CAPABILITY_LIST, 1);
 	v = cfg_rd(0, at + PCI_EXP_FLAGS, 2);
-	CHECK(at == 0x40 && cfg_rd(0, at, 1) == PCI_CAP_ID_EXP &&
+	tally_check(at == 0x40 && cfg_rd(0, at, 1) == PCI_CAP_ID_EXP &&
 	    cfg_rd(0, at + 1, 1) == MSI_AT && cfg_rd(0, MSI_AT, 1) ==
 	    PCI_CAP_ID_MSI && cfg_rd(0, MSI_AT + 1, 1) == 0,
 	    "capabilities: PCI Express, then the VMM's MSI; no power "
 	    "management or vendor one");
-	CHECK(cfg_rd(0, MSI_AT + PCI_MSI_FLAGS, 2) == PCI_MSI_FLAGS_64BIT,
+	tally_check(cfg_rd(0, MSI_AT + PCI_MSI_FLAGS, 2) == PCI_MSI_FLAGS_64BIT,
 	    "MSI: one vector, 64-bit, no mask, off, as the Ada's");
-	CHECK((v & PCI_EXP_FLAGS_VERS) == 2 &&
+	tally_check((v & PCI_EXP_FLAGS_VERS) == 2 &&
 	    ((v & PCI_EXP_FLAGS_TYPE) >> 4) == PCI_EXP_TYPE_RC_END &&
 	    !(v & PCI_EXP_FLAGS_SLOT) &&
 	    cfg_rd(0, at + PCI_EXP_DEVCAP, 4) == 0x00008fe1 &&
@@ -1300,13 +1296,13 @@ test_config(void)
 	    "link, FLR clear, Device Control the device's");
 	cfg_wr(0, at + PCI_EXP_DEVCTL, 2, 0xffff);
 	cfg_wr(0, at + PCI_EXP_DEVCAP, 4, 0xffffffff);
-	CHECK(cfg_rd(0, at + PCI_EXP_DEVCTL, 2) == 0x7fff &&
+	tally_check(cfg_rd(0, at + PCI_EXP_DEVCTL, 2) == 0x7fff &&
 	    cfg_rd(0, at + PCI_EXP_DEVCAP, 4) == 0x00008fe1,
 	    "Device Control the guest's to write, never its FLR bit; Device "
 	    "Capabilities read-only");
 	for (ok = 1, n = 0x100; n < 4096; n += 4)
 		ok = ok && cfg_rd(0, (uint32_t)n, 4) == 0;
-	CHECK(ok, "the extended space reads 0: no ATS, no extended "
+	tally_check(ok, "the extended space reads 0: no ATS, no extended "
 	    "capability");
 	teardown();
 }
@@ -1343,24 +1339,24 @@ test_command(void)
 	ok = memcmp(before, after, PCI_COMMAND) == 0 &&
 	    memcmp(before + PCI_COMMAND + 2, after + PCI_COMMAND + 2,
 	    sizeof(before) - PCI_COMMAND - 2) == 0;
-	CHECK(ok && (after[PCI_COMMAND] | after[PCI_COMMAND + 1] << 8) ==
+	tally_check(ok && (after[PCI_COMMAND] | after[PCI_COMMAND + 1] << 8) ==
 	    (DEV_CMD | PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER |
 	    PCI_COMMAND_INTX_DISABLE), "every register written all ones: the "
 	    "device hears Memory Space, Bus Master and INTx Disable alone, "
 	    "over the rest of its command register");
 	p = strstr(fk.log, "cfgwr:4:0506");
 	q = strstr(fk.log, "slot:4098");
-	CHECK(p != NULL && q != NULL && p < q &&
+	tally_check(p != NULL && q != NULL && p < q &&
 	    strstr(fk.log, "cfgwr:") == p && nslots() == 3,
 	    "Memory Space Enable set: the device first, then a memslot "
 	    "each mapped BAR");
-	CHECK(slot_at(PCI_MEM32_BASE, 16ULL << 20) >= 0 &&
+	tally_check(slot_at(PCI_MEM32_BASE, 16ULL << 20) >= 0 &&
 	    slot_at(PCI_MEM64_BASE, 8ULL << 30) >= 0 &&
 	    slot_at(PCI_MEM64_BASE + (8ULL << 30), 32ULL << 20) >= 0,
 	    "the memslots: each BAR whole, where the guest has it");
 	k = slot_at(PCI_MEM32_BASE, 16ULL << 20);
 	k1 = slot_at(PCI_MEM64_BASE, 8ULL << 30);
-	CHECK(k >= 0 && k1 >= 0 && fk.slot[k].host % (16ULL << 20) == 0 &&
+	tally_check(k >= 0 && k1 >= 0 && fk.slot[k].host % (16ULL << 20) == 0 &&
 	    fk.slot[k1].host % (1ULL << 30) == 0, "each host mapping "
 	    "aligned to its size, up to 1 GiB");
 
@@ -1368,7 +1364,7 @@ test_command(void)
 	fk.log[0] = '\0';
 	cfg_wr(0, PCI_BASE_ADDRESS_0, 4, (uint32_t)PCI_MEM32_BASE +
 	    (16U << 20));
-	CHECK(strcmp(fk.log, "unslot:4098 slot:4098") == 0 &&
+	tally_check(strcmp(fk.log, "unslot:4098 slot:4098") == 0 &&
 	    slot_at(PCI_MEM32_BASE + (16ULL << 20), 16ULL << 20) == 4098 &&
 	    fk.slot[4098].host == host,
 	    "a BAR moved: its memslot taken, then made at the new address");
@@ -1376,13 +1372,14 @@ test_command(void)
 	cfg_wr(0, PCI_COMMAND, 2, PCI_COMMAND_MASTER);
 	p = strstr(fk.log, "cfgwr:4:0104");
 	q = strstr(fk.log, "unslot:");
-	CHECK(p != NULL && q != NULL && q < p && nslots() == 0,
+	tally_check(p != NULL && q != NULL && q < p && nslots() == 0,
 	    "Memory Space Enable cleared: the memslots go first, then the "
 	    "device");
 	fk.log[0] = '\0';
 	cfg_wr(0, PCI_COMMAND, 2, PCI_COMMAND_MASTER);
 	cfg_wr(0, PCI_CACHE_LINE_SIZE, 1, 0x10);
-	CHECK(fk.log[0] == '\0', "a write that changes none of the three: "
+	tally_check(fk.log[0] == '\0',
+	    "a write that changes none of the three: "
 	    "the device hears nothing");
 	teardown();
 }
@@ -1432,7 +1429,7 @@ test_bars(void)
 	(void)limit(RAM);
 	fresh(1);
 	fk.bar[3].type = PCI_BASE_ADDRESS_MEM_TYPE_64;
-	CHECK(setup() == 0 && bar_at(0, 3, 1) == PCI_MEM32_BASE +
+	tally_check(setup() == 0 && bar_at(0, 3, 1) == PCI_MEM32_BASE +
 	    (16ULL << 20) && bar_at(0, 0, 0) == PCI_MEM32_BASE + (48ULL << 20),
 	    "a 64-bit BAR not prefetchable: below 4 GiB, the largest first");
 	teardown();
@@ -1450,11 +1447,12 @@ test_bars(void)
 	ok = k >= 0;
 	host = ok ? (uintptr_t)fk.slot[k].host : 0;
 	ok = ok && mapping(host, &end, perm, &pend, pperm);
-	CHECK(ok && end == host + (8ULL << 30) && strcmp(perm, "rw-s") == 0 &&
+	tally_check(ok && end == host + (8ULL << 30) && strcmp(perm,
+	    "rw-s") == 0 &&
 	    (pend != host || strcmp(pperm, "---p") != 0),
 	    "BAR 1's mapping: 8 GiB, shared, read-write, no reservation left "
 	    "below it");
-	CHECK(!mapping(end, &nend, nperm, &pend, pperm) ||
+	tally_check(!mapping(end, &nend, nperm, &pend, pperm) ||
 	    strcmp(nperm, "---p") != 0, "and none left above it");
 	teardown();
 
@@ -1465,13 +1463,13 @@ test_bars(void)
 		errx(1, "setup");
 	cfg_wr(0, PCI_COMMAND, 2, PCI_COMMAND_MEMORY);
 	n = nslots();
-	CHECK(n == 5 && slot_at(PCI_MEM32_BASE, 0x2000) == 4098 &&
+	tally_check(n == 5 && slot_at(PCI_MEM32_BASE, 0x2000) == 4098 &&
 	    slot_at(PCI_MEM32_BASE + 0x3000, 0x5000) == 4099 &&
 	    slot_at(PCI_MEM32_BASE + 0x9000, 0x7000) == 4100 &&
 	    fk.slot[4099].host == fk.slot[4098].host + 0x3000,
 	    "an MSI-X table at 0x2000 and a PBA at 0x8000 of BAR 0: three "
 	    "memslots around their pages");
-	CHECK(cfg_rd(0, PCI_CAPABILITY_LIST, 1) == 0x40 &&
+	tally_check(cfg_rd(0, PCI_CAPABILITY_LIST, 1) == 0x40 &&
 	    cfg_rd(0, 0x41, 1) == MSI_AT && cfg_rd(0, MSI_AT + 1, 1) ==
 	    MSIX_GUEST && cfg_rd(0, MSIX_GUEST, 1) == PCI_CAP_ID_MSIX &&
 	    cfg_rd(0, MSIX_GUEST + 1, 1) == 0 &&
@@ -1482,12 +1480,12 @@ test_bars(void)
 	    "where the device has them");
 	fk.nbario = 0;
 	memset(data, 0, sizeof(data));
-	CHECK(pci_mmio(&vm, PCI_MEM32_BASE + 0x200c, 4, data, 0) == 1 &&
+	tally_check(pci_mmio(&vm, PCI_MEM32_BASE + 0x200c, 4, data, 0) == 1 &&
 	    memcmp(data, "\1\0\0\0", 4) == 0 &&
 	    pci_mmio(&vm, PCI_MEM32_BASE + 0x8004, 4, data, 1) == 1 &&
 	    fk.nbario == 0, "the table and the PBA: the bus's, each vector "
 	    "masked");
-	CHECK(pci_mmio(&vm, PCI_MEM32_BASE + 0x2040, 4, data, 0) == 1 &&
+	tally_check(pci_mmio(&vm, PCI_MEM32_BASE + 0x2040, 4, data, 0) == 1 &&
 	    pci_mmio(&vm, PCI_MEM32_BASE + 0x8008, 4, data, 1) == 1 &&
 	    fk.nbario == 2, "the rest of their pages: served by the region");
 	teardown();
@@ -1504,7 +1502,7 @@ test_bars(void)
 	errno = EBADMSG;
 	n = pci_mmio(&vm, bar_at(0, 0, 0) + 0xfe, 4, data, 0);
 	said_end();
-	CHECK(n == 1 && fk.nbario == 0 && memcmp(data, "\xff\xff\xff\xff",
+	tally_check(n == 1 && fk.nbario == 0 && memcmp(data, "\xff\xff\xff\xff",
 	    4) == 0 && strstr(said, "vfio: 0000:01:00.0: BAR 0 at 0xfe, 4 "
 	    "bytes: past the device's BAR") != NULL,
 	    "a BAR of 256 bytes, read across its end: all ones, said as past "
@@ -1536,9 +1534,9 @@ unwired(const char *name)
 
 	(void)snprintf(what, sizeof(what), "%s: refused before any irqfd or "
 	    "VFIO_DEVICE_SET_IRQS", name);
-	CHECK(fk.nirqfd == 0 && strstr(fk.log, "irqfd:") == NULL &&
+	tally_check(fk.nirqfd == 0 && strstr(fk.log, "irqfd:") == NULL &&
 	    strstr(fk.log, "irqs:") == NULL &&
-	    strstr(fk.log, "unmask:") == NULL, what);
+	    strstr(fk.log, "unmask:") == NULL, "%s", what);
 }
 
 static void
@@ -1553,7 +1551,7 @@ test_intx(void)
 	printf("the function on the bus: INTx\n");
 	(void)limit(RAM);
 	fresh(4);
-	CHECK(setup() == 0 && cfg_rd(0, PCI_HEADER_TYPE, 1) ==
+	tally_check(setup() == 0 && cfg_rd(0, PCI_HEADER_TYPE, 1) ==
 	    PCI_HEADER_TYPE_MFD, "four functions: 00:02.0 says it has more");
 	n = pci_prt(prt, ACPI_PRT_MAX);
 	for (ok = n == 4, i = 0; ok && i < n; i++) {
@@ -1561,7 +1559,7 @@ test_intx(void)
 		ok = prt[i].slot == 2 && pin == (uint32_t)(i + 1) &&
 		    prt[i].pin == pin - 1 && prt[i].gsi == PCI_INTX_BASE + i;
 	}
-	CHECK(ok, "four functions, each device saying INTA: INTA to INTD "
+	tally_check(ok, "four functions, each device saying INTA: INTA to INTD "
 	    "and GSIs 16 to 19, each _PRT entry the pin the guest reads, so "
 	    "no slot and pin, no GSI twice");
 	for (ok = fk.nirqfd == 4, i = 0; ok && i < 4; i++)
@@ -1571,7 +1569,8 @@ test_intx(void)
 		    fk.dev[i].efd[VFIO_PCI_INTX_IRQ_INDEX] &&
 		    (int)fk.irqfd[i].resamplefd == fk.dev[i].unmask &&
 		    fk.dev[i].unmask >= 0;
-	CHECK(ok, "each an irqfd on its GSI with a resample eventfd: VFIO's "
+	tally_check(ok,
+	    "each an irqfd on its GSI with a resample eventfd: VFIO's "
 	    "trigger is its eventfd, VFIO's unmask its resample");
 	dev_cfg(0, before);
 	fk.log[0] = '\0';
@@ -1579,7 +1578,7 @@ test_intx(void)
 	cfg_wr(0, PCI_INTERRUPT_PIN, 1, 0x03);
 	cfg_wr(1, PCI_INTERRUPT_LINE, 2, 0x0405);
 	dev_cfg(0, after);
-	CHECK(cfg_rd(0, PCI_INTERRUPT_LINE, 1) == 0x0b &&
+	tally_check(cfg_rd(0, PCI_INTERRUPT_LINE, 1) == 0x0b &&
 	    cfg_rd(0, PCI_INTERRUPT_PIN, 1) == 1 &&
 	    cfg_rd(1, PCI_INTERRUPT_LINE, 1) == 0x05 &&
 	    cfg_rd(1, PCI_INTERRUPT_PIN, 1) == 2 &&
@@ -1591,18 +1590,19 @@ test_intx(void)
 
 	fresh(3);
 	fk.dev[1].intx0 = 1;
-	CHECK(setup() == 0 && strstr(said, "vfio: 0000:01:00.1 is 00:02.1, "
+	tally_check(setup() == 0 && strstr(said,
+	    "vfio: 0000:01:00.1 is 00:02.1, "
 	    "INTx none") != NULL, "a function VFIO offers no INTx index: set "
 	    "up, with no line");
 	n = pci_prt(prt, ACPI_PRT_MAX);
-	CHECK(n == 2 && cfg_rd(0, PCI_INTERRUPT_PIN, 1) == 1 &&
+	tally_check(n == 2 && cfg_rd(0, PCI_INTERRUPT_PIN, 1) == 1 &&
 	    cfg_rd(1, PCI_INTERRUPT_PIN, 1) == 0 &&
 	    cfg_rd(2, PCI_INTERRUPT_PIN, 1) == 2 && prt[0].slot == 2 &&
 	    prt[0].pin == 0 && prt[0].gsi == PCI_INTX_BASE &&
 	    prt[1].slot == 2 && prt[1].pin == 1 &&
 	    prt[1].gsi == PCI_INTX_BASE + 1, "it: no pin and no _PRT entry; "
 	    "00:02.2 INTB on GSI 17");
-	CHECK(fk.nirqfd == 2 && fk.dev[1].efd[VFIO_PCI_INTX_IRQ_INDEX] ==
+	tally_check(fk.nirqfd == 2 && fk.dev[1].efd[VFIO_PCI_INTX_IRQ_INDEX] ==
 	    -1 && fk.dev[1].unmask == -1, "it: no irqfd, no INTx trigger or "
 	    "unmask");
 	teardown();
@@ -1618,12 +1618,13 @@ test_intx(void)
 	fresh(5);
 	late("a fifth INTx function on the slot", VMM_EXIT_GPU,
 	    "pci: 00:02.4: past 4 INTx pins a slot");
-	CHECK(strstr(said, "lines a VM") == NULL,
+	tally_check(strstr(said, "lines a VM") == NULL,
 	    "a fifth INTx function on the slot: the slot's bound alone said");
 	unwired("a fifth INTx function on the slot");
 	for (ok = 1, i = 0; i < 5; i++)
 		ok = ok && closed(fk.dev[i].fd);
-	CHECK(ok, "a fifth INTx function on the slot: every device closed");
+	tally_check(ok,
+	    "a fifth INTx function on the slot: every device closed");
 
 	/* Eight lines on slots 0 and 1 first: 00:00.1 to .4, 00:01.0 to .3. */
 	fresh(1);
@@ -1638,10 +1639,10 @@ test_intx(void)
 		pf.intx = 1;
 		ok = ok && pci_add(&vm, &pf) != NULL;
 	}
-	CHECK(ok, "eight INTx lines on slots 0 and 1");
+	tally_check(ok, "eight INTx lines on slots 0 and 1");
 	late("a ninth INTx line in the VM", VMM_EXIT_GPU,
 	    "pci: 00:02.0: past 8 INTx lines a VM");
-	CHECK(strstr(said, "pins a slot") == NULL,
+	tally_check(strstr(said, "pins a slot") == NULL,
 	    "a ninth INTx line in the VM: the VM's bound alone said");
 	unwired("a ninth INTx line in the VM");
 }
@@ -1764,19 +1765,22 @@ test_msi(void)
 	cfg_wr(0, MSI_LO, 4, 0xfee00000);
 	cfg_wr(0, MSI_HI, 4, 0);
 	cfg_wr(0, MSI_DATA, 2, 0x41);
-	CHECK(fk.nroute == 0 && fk.on[MSI_GSI] == -1, "the address and data "
+	tally_check(fk.nroute == 0 && fk.on[MSI_GSI] == -1,
+	    "the address and data "
 	    "written with Enable off: nothing routed, no irqfd");
 	fk.log[0] = '\0';
 	cfg_wr(0, MSI_FLAGS, 2, PCI_MSI_FLAGS_ENABLE);
 	(void)snprintf(want, sizeof(want), "route irqfd:%d off:0000:01:00.0:%u "
 	    "unirqfd:16 irqs:0000:01:00.0:%u", MSI_GSI, I_INTX, I_MSI);
-	CHECK(logged(want), "Enable: the vector's route and irqfd, then VFIO's "
+	tally_check(logged(want),
+	    "Enable: the vector's route and irqfd, then VFIO's "
 	    "INTx off and INTx's resample irqfd off, then VFIO's MSI on");
-	CHECK(fk.dev[0].type == (int)I_MSI && fk.dev[0].nefd[I_MSI] == 1 &&
+	tally_check(fk.dev[0].type == (int)I_MSI &&
+	    fk.dev[0].nefd[I_MSI] == 1 &&
 	    fk.dev[0].efd[I_MSI] == fk.on[MSI_GSI] && fk.on[16] == -1,
 	    "VFIO's MSI trigger is the irqfd's eventfd on GSI 24; GSI 16 has "
 	    "no irqfd");
-	CHECK(route_of(MSI_GSI, &lo, &hi, &data) && lo == 0xfee00000 &&
+	tally_check(route_of(MSI_GSI, &lo, &hi, &data) && lo == 0xfee00000 &&
 	    hi == 0 && data == 0x41, "the route: the guest's address and data");
 
 	n = fk.nroute;
@@ -1786,17 +1790,18 @@ test_msi(void)
 	b = fk.nroute - n - a;
 	cfg_wr(0, MSI_DATA, 4, 0x44);
 	c = fk.nroute - n - a - b;
-	CHECK(a == 1 && b == 1 && c == 1 && route_of(MSI_GSI, &lo, &hi,
+	tally_check(a == 1 && b == 1 && c == 1 && route_of(MSI_GSI, &lo, &hi,
 	    &data) && data == 0x44, "a data write while enabled commits once, "
 	    "at width 1, 2 and 4");
 	n = fk.nroute;
 	cfg_wr(0, MSI_LO, 4, 0xfee01000);
 	cfg_wr(0, MSI_HI, 4, 0);
-	CHECK(fk.nroute == n, "an address write alone commits nothing");
+	tally_check(fk.nroute == n, "an address write alone commits nothing");
 	fk.log[0] = '\0';
 	cfg_wr(0, MSI_FLAGS, 2, PCI_MSI_FLAGS_ENABLE);
 	cfg_wr(0, MSI_AT, 4, (uint32_t)PCI_MSI_FLAGS_ENABLE << 16);
-	CHECK(fk.nroute == n && fk.log[0] == '\0', "a flags write that keeps "
+	tally_check(fk.nroute == n && fk.log[0] == '\0',
+	    "a flags write that keeps "
 	    "Enable commits nothing, and VFIO hears nothing");
 	cfg_wr(0, MSI_LO, 4, 0xfee00000);
 	cfg_wr(0, MSI_HI, 4, 0);
@@ -1804,7 +1809,7 @@ test_msi(void)
 	cfg_wr(0, MSI_LO, 4, 0xfee02000);
 	cfg_wr(0, MSI_HI, 4, 0);
 	cfg_wr(0, MSI_DATA, 2, 0x51);
-	CHECK(fk.nroute - n == 2 && route_of(MSI_GSI, &lo, &hi, &data) &&
+	tally_check(fk.nroute - n == 2 && route_of(MSI_GSI, &lo, &hi, &data) &&
 	    lo == 0xfee02000 && data == 0x51, "Linux's two-step move: two "
 	    "commits, the second's routed");
 	fk.log[0] = '\0';
@@ -1812,10 +1817,10 @@ test_msi(void)
 	(void)snprintf(want, sizeof(want), "off:0000:01:00.0:%u irqfd:16 "
 	    "irqs:0000:01:00.0:%u unmask:0000:01:00.0:%u unirqfd:%d", I_MSI,
 	    I_INTX, I_INTX, MSI_GSI);
-	CHECK(logged(want), "Enable cleared: VFIO's MSI off, then INTx's "
+	tally_check(logged(want), "Enable cleared: VFIO's MSI off, then INTx's "
 	    "resample irqfd and VFIO's INTx back, then the vector's irqfd off");
 	q = &fk.irqfd[(fk.nirqfd - 1) % IRQFD_MAX];
-	CHECK(fk.dev[0].type == (int)I_INTX && fk.on[16] ==
+	tally_check(fk.dev[0].type == (int)I_INTX && fk.on[16] ==
 	    fk.dev[0].efd[I_INTX] && q->flags == KVM_IRQFD_FLAG_RESAMPLE &&
 	    (int)q->resamplefd == fk.dev[0].unmask, "INTx back as at setup: "
 	    "its irqfd with the resample VFIO unmasks by");
@@ -1826,7 +1831,7 @@ test_msi(void)
 	fk.msi_mask = 1;
 	if (setup() != 0)
 		errx(1, "setup");
-	CHECK(cfg_rd(0, MSI_FLAGS, 2) == (PCI_MSI_FLAGS_64BIT |
+	tally_check(cfg_rd(0, MSI_FLAGS, 2) == (PCI_MSI_FLAGS_64BIT |
 	    PCI_MSI_FLAGS_MASKBIT), "the capability masks, as the device's");
 	cfg_wr(0, MSI_LO, 4, 0xfee00000);
 	cfg_wr(0, MSI_DATA, 2, 0x61);
@@ -1835,29 +1840,33 @@ test_msi(void)
 	cfg_wr(0, MSI_FLAGS, 2, PCI_MSI_FLAGS_ENABLE);
 	(void)snprintf(want, sizeof(want), "off:0000:01:00.0:%u unirqfd:16 "
 	    "irqs:0000:01:00.0:%u", I_INTX, I_MSI);
-	CHECK(logged(want) && fk.nroute == 0, "Enable with the vector masked: "
+	tally_check(logged(want) && fk.nroute == 0,
+	    "Enable with the vector masked: "
 	    "VFIO's MSI on, no route and no irqfd");
 	efd = fk.dev[0].efd[I_MSI];
 	raise_efd(efd);
 	np = fk.nppoll;
-	CHECK(cfg_rd(0, MSI_PEND, 4) == 1 && fk.nppoll == np + 1 &&
+	tally_check(cfg_rd(0, MSI_PEND, 4) == 1 && fk.nppoll == np + 1 &&
 	    fk.ppoll_wait == 0, "an interrupt while masked: pending, read by "
 	    "one ppoll with no wait");
 	fk.log[0] = '\0';
 	cfg_wr(0, MSI_MASK, 4, 0);
 	(void)snprintf(want, sizeof(want), "route irqfd:%d", MSI_GSI);
-	CHECK(logged(want) && fk.on[MSI_GSI] == efd, "the unmask: the commit, "
+	tally_check(logged(want) && fk.on[MSI_GSI] == efd,
+	    "the unmask: the commit, "
 	    "then the irqfd back");
-	CHECK(count_of(efd) == 1, "the unmask reads and writes no eventfd: "
+	tally_check(count_of(efd) == 1,
+	    "the unmask reads and writes no eventfd: "
 	    "the count stays for KVM's assign");
 	n = fk.nroute;
 	cfg_wr(0, MSI_DATA, 2, 0x62);
-	CHECK(fk.nroute == n, "a data write while unmasked commits nothing: "
+	tally_check(fk.nroute == n,
+	    "a data write while unmasked commits nothing: "
 	    "the next unmask does");
 	fk.log[0] = '\0';
 	cfg_wr(0, MSI_MASK, 4, 1);
 	(void)snprintf(want, sizeof(want), "unirqfd:%d", MSI_GSI);
-	CHECK(logged(want), "the mask: the irqfd off, and nothing else");
+	tally_check(logged(want), "the mask: the irqfd off, and nothing else");
 	teardown();
 
 	printf("MSI: four vectors that mask, and MSI-X\n");
@@ -1868,16 +1877,17 @@ test_msi(void)
 	fk.bar[0].size = 64 << 10;
 	if (setup() != 0)
 		errx(1, "setup");
-	CHECK(cfg_rd(0, MSI_FLAGS, 2) == (PCI_MSI_FLAGS_64BIT |
+	tally_check(cfg_rd(0, MSI_FLAGS, 2) == (PCI_MSI_FLAGS_64BIT |
 	    PCI_MSI_FLAGS_MASKBIT | 2 << 1), "four vectors offered, as VFIO "
 	    "counts them");
 	cfg_wr(0, MSI_MASK, 4, 0xffffffff);
-	CHECK(cfg_rd(0, MSI_MASK, 4) == 0xf, "the guest masks the four "
+	tally_check(cfg_rd(0, MSI_MASK, 4) == 0xf, "the guest masks the four "
 	    "alone");
 	cfg_wr(0, MSI_LO, 4, 0xfee00000);
 	cfg_wr(0, MSI_DATA, 2, 0x5f);
 	cfg_wr(0, MSI_FLAGS, 2, PCI_MSI_FLAGS_ENABLE | 2 << 4);
-	CHECK(fk.dev[0].type == (int)I_MSI && fk.dev[0].nefd[I_MSI] == 4 &&
+	tally_check(fk.dev[0].type == (int)I_MSI &&
+	    fk.dev[0].nefd[I_MSI] == 4 &&
 	    fk.nroute == 0, "Enable with four asked, all masked: four "
 	    "eventfds to VFIO, nothing routed");
 	cfg_wr(0, MSI_MASK, 4, 0);
@@ -1885,16 +1895,18 @@ test_msi(void)
 		ok = route_of(MSI_GSI + (uint32_t)i, &lo, &hi, &data) &&
 		    lo == 0xfee00000 && hi == 0 &&
 		    data == (0x5cU | (uint32_t)i) && fk.on[MSI_GSI + i] != -1;
-	CHECK(ok, "the unmask: a route and an irqfd on each of GSIs 24 to "
+	tally_check(ok,
+	    "the unmask: a route and an irqfd on each of GSIs 24 to "
 	    "27, the data's low two bits the vector's number");
 	fk.log[0] = '\0';
 	cfg_wr(0, MSI_MASK, 4, 1 << 2);
 	(void)snprintf(want, sizeof(want), "unirqfd:%d", MSI_GSI + 2);
-	CHECK(logged(want), "vector 2 masked: its irqfd alone off");
+	tally_check(logged(want), "vector 2 masked: its irqfd alone off");
 	fk.log[0] = '\0';
 	cfg_wr(0, MSI_MASK, 4, 0);
 	(void)snprintf(want, sizeof(want), "irqfd:%d", MSI_GSI + 2);
-	CHECK(logged(want), "and unmasked: its irqfd alone back, its route "
+	tally_check(logged(want),
+	    "and unmasked: its irqfd alone back, its route "
 	    "unchanged");
 	/* MSI-X's past MSI's, which is longer when it masks. */
 	n = (int)cfg_rd(0, MSI_AT + PCI_CAP_LIST_NEXT, 1);
@@ -1904,7 +1916,8 @@ test_msi(void)
 	    "irqs:0000:01:00.0:%u unirqfd:%d unirqfd:%d unirqfd:%d "
 	    "unirqfd:%d", I_MSI, I_MSIX, MSI_GSI, MSI_GSI + 1, MSI_GSI + 2,
 	    MSI_GSI + 3);
-	CHECK(cfg_rd(0, (uint32_t)n, 1) == PCI_CAP_ID_MSIX && logged(want) &&
+	tally_check(cfg_rd(0, (uint32_t)n, 1) == PCI_CAP_ID_MSIX &&
+	    logged(want) &&
 	    fk.dev[0].type == (int)I_MSIX &&
 	    fk.dev[0].nefd[I_MSIX] == 4, "MSI-X's Enable while MSI is on: "
 	    "VFIO's MSI off, its MSI-X on, no INTx between, then MSI's four "
@@ -1917,7 +1930,7 @@ test_msi(void)
 	if (setup() != 0)
 		errx(1, "setup");
 	cfg_wr(0, MSI_FLAGS, 2, PCI_MSI_FLAGS_ENABLE | 5 << 4);
-	CHECK(fk.dev[0].nefd[I_MSI] == 4, "Enable with 32 asked of four: "
+	tally_check(fk.dev[0].nefd[I_MSI] == 4, "Enable with 32 asked of four: "
 	    "four eventfds to VFIO");
 	teardown();
 }
@@ -1953,30 +1966,34 @@ test_msix(void)
 	cfg_wr(0, MSIX_GUEST + PCI_MSIX_FLAGS, 2, PCI_MSIX_FLAGS_ENABLE);
 	(void)snprintf(want, sizeof(want), "off:0000:01:00.0:%u unirqfd:16 "
 	    "irqs:0000:01:00.0:%u", I_INTX, I_MSIX);
-	CHECK(logged(want) && fk.dev[0].nefd[I_MSIX] == 4 && fk.nroute == 0,
+	tally_check(logged(want) && fk.dev[0].nefd[I_MSIX] == 4 &&
+	    fk.nroute == 0,
 	    "Enable with every vector masked: VFIO's INTx off and its "
 	    "resample irqfd, then all 4 vectors on in VFIO, nothing routed");
 	efd = fk.dev[0].efd[I_MSIX];
 	fk.log[0] = '\0';
 	bar_wr(TAB(0, PCI_MSIX_ENTRY_VECTOR_CTRL), 0);
 	(void)snprintf(want, sizeof(want), "route irqfd:%d", MSIX_GSI(0));
-	CHECK(logged(want) && fk.on[MSIX_GSI(0)] == efd &&
+	tally_check(logged(want) && fk.on[MSIX_GSI(0)] == efd &&
 	    route_of(MSIX_GSI(0), &lo, &hi, &data) && lo == 0xfee00000 &&
 	    data == 0x71, "an unmask: the route, then the irqfd, on VFIO's "
 	    "eventfd for the vector");
 	fk.log[0] = '\0';
 	bar_wr(TAB(0, PCI_MSIX_ENTRY_VECTOR_CTRL), 1);
 	(void)snprintf(want, sizeof(want), "unirqfd:%d", MSIX_GSI(0));
-	CHECK(logged(want), "masking takes the irqfd off, and nothing else");
+	tally_check(logged(want),
+	    "masking takes the irqfd off, and nothing else");
 	raise_efd(efd);
 	np = fk.nppoll;
-	CHECK(bar_rd(PBA) == 1 && bar_rd(PBA + 4) == 0 && fk.nppoll == np + 2 &&
+	tally_check(bar_rd(PBA) == 1 && bar_rd(PBA + 4) == 0 &&
+	    fk.nppoll == np + 2 &&
 	    fk.ppoll_wait == 0, "an interrupt while masked: its PBA bit set, "
 	    "a PBA read a ppoll with no wait");
 	fk.log[0] = '\0';
 	bar_wr(TAB(0, PCI_MSIX_ENTRY_VECTOR_CTRL), 0);
 	(void)snprintf(want, sizeof(want), "irqfd:%d", MSIX_GSI(0));
-	CHECK(logged(want) && count_of(efd) == 1, "unmask puts the irqfd back "
+	tally_check(logged(want) && count_of(efd) == 1,
+	    "unmask puts the irqfd back "
 	    "and nothing more: no commit, no eventfd read or written, the "
 	    "count left for KVM's assign");
 	fk.log[0] = '\0';
@@ -1985,14 +2002,16 @@ test_msix(void)
 	cfg_wr(0, MSIX_GUEST + PCI_MSIX_FLAGS, 2, PCI_MSIX_FLAGS_ENABLE);
 	(void)snprintf(want, sizeof(want), "unirqfd:%d irqfd:%d", MSIX_GSI(0),
 	    MSIX_GSI(0));
-	CHECK(logged(want), "the Function Mask: the irqfd off, and back when "
+	tally_check(logged(want),
+	    "the Function Mask: the irqfd off, and back when "
 	    "it clears");
 	fk.log[0] = '\0';
 	cfg_wr(0, MSIX_GUEST + PCI_MSIX_FLAGS, 2, 0);
 	(void)snprintf(want, sizeof(want), "off:0000:01:00.0:%u irqfd:16 "
 	    "irqs:0000:01:00.0:%u unmask:0000:01:00.0:%u unirqfd:%d", I_MSIX,
 	    I_INTX, I_INTX, MSIX_GSI(0));
-	CHECK(logged(want), "Enable cleared: VFIO's MSI-X off, INTx back, the "
+	tally_check(logged(want),
+	    "Enable cleared: VFIO's MSI-X off, INTx back, the "
 	    "vector's irqfd off");
 	teardown();
 }
@@ -2059,7 +2078,8 @@ test_budget(void)
 	before = fk.nsleep;
 	had = items();
 	cfg_wr(0, MSI_DATA, 2, 0x40);
-	CHECK(slept(before, s0, t.tv_sec + 1, had), "the 101st commit in a "
+	tally_check(slept(before, s0, t.tv_sec + 1, had),
+	    "the 101st commit in a "
 	    "second: the vcpu sleeps to its end, absolute, monotonic, holding "
 	    "no lock");
 	teardown();
@@ -2082,7 +2102,8 @@ test_budget(void)
 	before = fk.nsleep;
 	had = items();
 	bar_wr(TAB(0, PCI_MSIX_ENTRY_VECTOR_CTRL), 1);
-	CHECK(slept(before, s0, t.tv_sec + 1, had), "the 101st irqfd change "
+	tally_check(slept(before, s0, t.tv_sec + 1, had),
+	    "the 101st irqfd change "
 	    "in a second: the vcpu sleeps to its end, holding no lock");
 	bar_wr(TAB(0, PCI_MSIX_ENTRY_VECTOR_CTRL), 0);
 	second(1);
@@ -2094,7 +2115,7 @@ test_budget(void)
 	had = items();
 	fk.log[0] = '\0';
 	cfg_wr(0, MSIX_GUEST + PCI_MSIX_FLAGS, 2, 0);
-	CHECK(strncmp(fk.log, "off:", 4) == 0 &&
+	tally_check(strncmp(fk.log, "off:", 4) == 0 &&
 	    slept(before, s0, t.tv_sec + 1, had), "the 101st a "
 	    "VFIO_DEVICE_SET_IRQS of an Enable cleared: the vcpu sleeps, "
 	    "once, first");
@@ -2124,14 +2145,14 @@ test_budget(void)
 		bar_wr(TAB(i, PCI_MSIX_ENTRY_VECTOR_CTRL), 0);
 	cfg_wr(0, MSIX_GUEST + PCI_MSIX_FLAGS, 2, PCI_MSIX_FLAGS_ENABLE);
 	n = items() - had;
-	CHECK(fk.nsleep == s0 && n == 91 + 2 * PCI_MSIX_MAX - 1 &&
+	tally_check(fk.nsleep == s0 && n == 91 + 2 * PCI_MSIX_MAX - 1 &&
 	    n < PCI_BUDGET + 2 * PCI_MSIX_MAX, "the Function Mask cleared at "
 	    "the 92nd change: all the vectors armed in one exit, no sleep, "
 	    "under 100 and one exit's two a vector");
 	before = fk.nsleep;
 	had = items();
 	bar_wr(TAB(5, PCI_MSIX_ENTRY_VECTOR_CTRL), 1);
-	CHECK(slept(before, s0, t.tv_sec + 3, had) && items() == had + 1,
+	tally_check(slept(before, s0, t.tv_sec + 3, had) && items() == had + 1,
 	    "the next exit, a mask: the vcpu sleeps before any route or "
 	    "irqfd change, past the next second, still owed, to the third, "
 	    "in which the 246 past the budget are paid, then takes the "
@@ -2237,13 +2258,14 @@ test_debt(void)
 	cfg_wr(0, MSIX_GUEST + PCI_MSIX_FLAGS, 2, PCI_MSIX_FLAGS_ENABLE |
 	    PCI_MSIX_FLAGS_MASKALL);
 	n = items() - had;
-	CHECK(fk.nsleep == s0 && n == 99 + PCI_MSIX_MAX, "the Function Mask "
+	tally_check(fk.nsleep == s0 && n == 99 + PCI_MSIX_MAX,
+	    "the Function Mask "
 	    "set at the 100th change, all the vectors unmasked: every irqfd "
 	    "off in one exit, no sleep");
 	before = fk.nsleep;
 	had = items();
 	cfg_wr(0, MSIX_GUEST + PCI_MSIX_FLAGS, 2, PCI_MSIX_FLAGS_ENABLE);
-	CHECK(slept(before, s0, t.tv_sec + 2, had) &&
+	tally_check(slept(before, s0, t.tv_sec + 2, had) &&
 	    items() == had + PCI_MSIX_MAX && n <= PCI_BUDGET + PCI_BURST,
 	    "cleared: the vcpu sleeps first, past the next second, still "
 	    "owed, to the one after, in which the 127 past the budget are "
@@ -2252,7 +2274,7 @@ test_debt(void)
 	before = fk.nsleep;
 	had = items();
 	bar_wr(TAB(5, PCI_MSIX_ENTRY_VECTOR_CTRL), 1);
-	CHECK(slept(before, before, t.tv_sec + 3, had) &&
+	tally_check(slept(before, before, t.tv_sec + 3, had) &&
 	    items() == had + 1, "the next exit, a mask: the vcpu sleeps "
 	    "again, the 55 past the budget paid a second later");
 	teardown();
@@ -2260,7 +2282,8 @@ test_debt(void)
 	for (n = 0, p = said; (p = strstr(p, "past 100 interrupt changes a "
 	    "second")) != NULL; p++)
 		n++;
-	CHECK(n == 1 && strstr(said, " 338 changes past the budget") != NULL,
+	tally_check(n == 1 && strstr(said,
+	    " 338 changes past the budget") != NULL,
 	    "the line said once; the 156, 127 and 55 past the budget counted "
 	    "on the last line");
 
@@ -2279,7 +2302,7 @@ test_debt(void)
 		    PCI_MSIX_FLAGS_MASKALL))
 			break;
 	}
-	CHECK(fk.nsleep > s0 && n > 2 * PCI_MSIX_MAX &&
+	tally_check(fk.nsleep > s0 && n > 2 * PCI_MSIX_MAX &&
 	    n <= PCI_BUDGET * T_DEBT + PCI_BURST, "the Function Mask set and "
 	    "cleared for 4 seconds, 98 masks between: at most 100 a second "
 	    "and one burst");
@@ -2374,11 +2397,11 @@ test_threads(void)
 	for (i = 0; i < 6; i++)
 		(void)pthread_join(th[i], NULL);
 	said_end();
-	CHECK(fk.nsleep > 0 && fk.sleep_held == 0 && vmm_halt == 0,
+	tally_check(fk.nsleep > 0 && fk.sleep_held == 0 && vmm_halt == 0,
 	    "BAR exits, config writes, a BAR moved and decoded on and off, "
 	    "and a vcpu past the budget at once: it slept with no lock held, "
 	    "nothing failed");
-	CHECK(nslots() == 5 && slot_at(PCI_MEM32_BASE, 0x2000) >= 0,
+	tally_check(nslots() == 5 && slot_at(PCI_MEM32_BASE, 0x2000) >= 0,
 	    "after: BAR 0 decoded where it was put back, its three memslots "
 	    "and the other BARs' two");
 	teardown();
@@ -2397,14 +2420,14 @@ test_efault(void)
 	said_begin();
 	rv = vm_run(&vm);
 	said_end();
-	CHECK(rv == VMM_EXIT_CRASH && fk.nrun == 1,
+	tally_check(rv == VMM_EXIT_CRASH && fk.nrun == 1,
 	    "with a GPU passed through: exit 3, KVM_RUN not retried");
 	fresh(1);
 	vm.vfio = 0;
 	said_begin();
 	rv = vm_run(&vm);
 	said_end();
-	CHECK(rv == -1 && fk.nrun == 1,
+	tally_check(rv == -1 && fk.nrun == 1,
 	    "without: the VMM's failure (-1, exit 1), as before");
 	vm.vcpu[0].fd = -1;
 }
@@ -2437,17 +2460,18 @@ static void
 test_signals(void)
 {
 	printf("the error and request signals\n");
-	CHECK(fire(VFIO_PCI_ERR_IRQ_INDEX) == VMM_EXIT_GPU_ERROR &&
+	tally_check(fire(VFIO_PCI_ERR_IRQ_INDEX) == VMM_EXIT_GPU_ERROR &&
 	    strstr(said, "vfio: 0000:01:00.0: a device error") != NULL,
 	    "an error eventfd write: VMM_EXIT_GPU_ERROR, the function named");
-	CHECK(fire(VFIO_PCI_REQ_IRQ_INDEX) == VMM_EXIT_GPU_TAKEN &&
+	tally_check(fire(VFIO_PCI_REQ_IRQ_INDEX) == VMM_EXIT_GPU_TAKEN &&
 	    strstr(said, "vfio: 0000:01:00.0: the host asks for the device "
 	    "back") != NULL,
 	    "a request eventfd write: VMM_EXIT_GPU_TAKEN, the function named");
 	(void)limit(RAM);
 	fresh(1);
 	fk.dev[0].pcie = 0;
-	CHECK(setup() == 0 && fk.dev[0].efd[VFIO_PCI_ERR_IRQ_INDEX] == -1 &&
+	tally_check(setup() == 0 &&
+	    fk.dev[0].efd[VFIO_PCI_ERR_IRQ_INDEX] == -1 &&
 	    fk.dev[0].efd[VFIO_PCI_REQ_IRQ_INDEX] >= 0,
 	    "a function that is not PCIe: a request eventfd, no error one");
 	teardown();
@@ -2531,21 +2555,22 @@ static void
 test_filter(void)
 {
 	printf("the filter\n");
-	CHECK(filtered(1, MADV_DONTNEED), "with -V: MADV_DONTNEED answered");
-	CHECK(!filtered(1, MADV_REMOVE), "with -V: MADV_REMOVE kills");
-	CHECK(filtered(1, F_SLOT), "with -V: KVM_SET_USER_MEMORY_REGION "
+	tally_check(filtered(1, MADV_DONTNEED),
+	    "with -V: MADV_DONTNEED answered");
+	tally_check(!filtered(1, MADV_REMOVE), "with -V: MADV_REMOVE kills");
+	tally_check(filtered(1, F_SLOT), "with -V: KVM_SET_USER_MEMORY_REGION "
 	    "answered, for the BARs' memslots");
-	CHECK(filtered(1, F_IRQFD), "with -V: KVM_IRQFD answered, for a "
+	tally_check(filtered(1, F_IRQFD), "with -V: KVM_IRQFD answered, for a "
 	    "vector's mask and the INTx switch");
-	CHECK(filtered(1, F_IRQS) && !filtered(1, F_IRQS_OTHER),
+	tally_check(filtered(1, F_IRQS) && !filtered(1, F_IRQS_OTHER),
 	    "with -V: VFIO_DEVICE_SET_IRQS answered on the device's "
 	    "descriptor, and kills on another");
-	CHECK(filtered(1, F_SLEEP) && !filtered(1, F_SLEEP_REL),
+	tally_check(filtered(1, F_SLEEP) && !filtered(1, F_SLEEP_REL),
 	    "with -V: clock_nanosleep answered on the monotonic clock to an "
 	    "absolute time, and kills relative");
-	CHECK(filtered(0, MADV_REMOVE) && filtered(0, MADV_DONTNEED),
+	tally_check(filtered(0, MADV_REMOVE) && filtered(0, MADV_DONTNEED),
 	    "without: MADV_REMOVE answered, the balloon's");
-	CHECK(!filtered(0, F_SLOT) && !filtered(0, F_IRQFD) &&
+	tally_check(!filtered(0, F_SLOT) && !filtered(0, F_IRQFD) &&
 	    !filtered(0, F_SLEEP), "without: no memslot request, irqfd or "
 	    "sleep");
 }
@@ -2562,6 +2587,7 @@ fatal_handler(int sig)
 int
 main(void)
 {
+	tally_unplanned();
 	(void)signal(SIGALRM, fatal_handler);
 	(void)alarm(WATCHDOG_S);
 	ram = mmap(NULL, RAM, PROT_READ | PROT_WRITE,
@@ -2601,6 +2627,5 @@ main(void)
 	test_filter();
 #endif
 
-	printf("--- %d/%d passed ---\n", tests_passed, tests_run);
-	return (tests_passed == tests_run ? 0 : 1);
+	return (tally_done());
 }

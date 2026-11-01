@@ -51,20 +51,8 @@
 
 #include "bin/scrotwmd/screen_draw.h"
 #include "bin/swm-wl/wl_scene.h"
+#include "tally.h"
 
-static int	failures, tests;
-
-static void
-check(int cond, const char *what)
-{
-	tests++;
-	if (cond)
-		printf("  PASS: %s\n", what);
-	else {
-		printf("  FAIL: %s\n", what);
-		failures++;
-	}
-}
 
 /* A buffer in memory, its pixels the test's, XRGB or ARGB. */
 struct tbuf {
@@ -399,7 +387,7 @@ test_pixels(struct rig *g)
 		(void)snprintf(what, sizeof(what), "%s: the screen draws "
 		    "its %zu items as wlroots draws the tree (%d pixels "
 		    "differ)", views[i].what, n, bad);
-		check(bad == 0 && n > 0, what);
+		tally_check(bad == 0 && n > 0, "%s", what);
 	}
 	/* Half opacity: the same, within rounding. */
 	sb = add_buffer(desk, pattern(50, 50), 120, 30);
@@ -407,7 +395,7 @@ test_pixels(struct rig *g)
 	v = (struct scene_view){ 0, 0, 200, 160, 1,
 	    WL_OUTPUT_TRANSFORM_NORMAL };
 	bad = compare(g, &v, 2, &n);
-	check(bad == 0, "a buffer at half opacity: within rounding");
+	tally_check(bad == 0, "a buffer at half opacity: within rounding");
 	wlr_scene_node_destroy(&desk->node);
 }
 
@@ -441,17 +429,17 @@ test_items(struct rig *g)
 	(void)wlr_scene_rect_create(desk, 20, 20, red);
 	n = scene_items(desk, &v, src_seven, NULL, it, wit, BUS_SCENE_ITEMS_MAX,
 	    &over, &sd);
-	check(n == 1 && it[0].w == 20 && !over,
+	tally_check(n == 1 && it[0].w == 20 && !over,
 	    "a rectangle under an opaque one is left out");
 	(void)wlr_scene_rect_create(desk, 40, 40, half);
 	n = scene_items(desk, &v, src_seven, NULL, it, wit, BUS_SCENE_ITEMS_MAX,
 	    &over, &sd);
-	check(n == 2 && it[1].w == 40 && !it[1].opaque &&
+	tally_check(n == 2 && it[1].w == 40 && !it[1].opaque &&
 	    it[1].color == (32768ULL << 48 | 32768ULL),
 	    "one under a translucent one stays; the color premultiplied");
 	(void)wlr_scene_rect_create(desk, 10, 10, red);
 	n = scene_items(desk, &v, src_seven, NULL, it, wit, 2, &over, &sd);
-	check(n <= 2 && over, "more items than the frame holds: said");
+	tally_check(n <= 2 && over, "more items than the frame holds: said");
 	wlr_scene_node_destroy(&desk->node);
 
 	desk = wlr_scene_tree_create(&g->scene->tree);
@@ -462,13 +450,13 @@ test_items(struct rig *g)
 	    &wlr_scene_rect_create(desk, 10, 10, red)->node, 200, 0);
 	n = scene_items(desk, &v, src_seven, NULL, it, wit, BUS_SCENE_ITEMS_MAX,
 	    &over, &sd);
-	check(n == 1, "a disabled node and one off the output: left out");
+	tally_check(n == 1, "a disabled node and one off the output: left out");
 	for (i = 0; i < 300; i++)
 		wlr_scene_node_set_position(&wlr_scene_rect_create(desk, 1, 1,
 		    half)->node, i % 100, i / 100);
 	n = scene_items(desk, &v, src_seven, NULL, it, wit, BUS_SCENE_ITEMS_MAX,
 	    &over, &sd);
-	check(n == BUS_SCENE_ITEMS_MAX && over,
+	tally_check(n == BUS_SCENE_ITEMS_MAX && over,
 	    "300 items: the frame's 256, the rest said");
 	wlr_scene_node_destroy(&desk->node);
 	pixman_region32_fini(&sd);
@@ -501,17 +489,17 @@ test_damage(struct rig *g)
 	wlr_scene_buffer_set_dest_size(sb, 80, 80);
 	na = scene_items(desk, &v, src_of, &none, a, wa, BUS_SCENE_ITEMS_MAX,
 	    &over, &sd);
-	check(scene_damage(NULL, NULL, 0, a, wa, na, &sd, &v, d) == 0,
+	tally_check(scene_damage(NULL, NULL, 0, a, wa, na, &sd, &v, d) == 0,
 	    "the first frame: the whole");
 	nb = scene_items(desk, &v, src_of, &none, b, wb, BUS_SCENE_ITEMS_MAX,
 	    &over, &sd);
-	check(scene_damage(a, wa, na, b, wb, nb, &sd, &v, d) == -1,
+	tally_check(scene_damage(a, wa, na, b, wb, nb, &sd, &v, d) == -1,
 	    "the same frame again: nothing changed, no SCENE");
 	wlr_scene_node_set_position(&r->node, 50, 0);
 	nb = scene_items(desk, &v, src_of, &none, b, wb, BUS_SCENE_ITEMS_MAX,
 	    &over, &sd);
 	nd = scene_damage(a, wa, na, b, wb, nb, &sd, &v, d);
-	check(nd == 2 && d[0].x == 0 && d[0].w == 10 && d[1].x == 50 &&
+	tally_check(nd == 2 && d[0].x == 0 && d[0].w == 10 && d[1].x == 50 &&
 	    d[1].w == 10 && d[0].h == 10,
 	    "a rectangle moved: its old box and its new");
 	memcpy(a, b, sizeof(b));
@@ -523,7 +511,7 @@ test_damage(struct rig *g)
 	nb = scene_items(desk, &v, src_of, &none, b, wb, BUS_SCENE_ITEMS_MAX,
 	    &over, &sd);
 	nd = scene_damage(a, wa, na, b, wb, nb, &sd, &v, d);
-	check(nd == 1 && d[0].x == 108 && d[0].y == 108 && d[0].w >= 16 &&
+	tally_check(nd == 1 && d[0].x == 108 && d[0].y == 108 && d[0].w >= 16 &&
 	    d[0].w <= 18 && d[0].h >= 16 && d[0].h <= 18,
 	    "a source's own damage, scaled into its item");
 	/*
@@ -541,7 +529,7 @@ test_damage(struct rig *g)
 	nb = scene_items(desk, &v, src_of, &none, b, wb, BUS_SCENE_ITEMS_MAX,
 	    &over, &sd);
 	nd = scene_damage(a, wa, na, b, wb, nb, &sd, &v, d);
-	check(nd == 1 && d[0].x == 100 && d[0].y == 100 && d[0].w <= 10 &&
+	tally_check(nd == 1 && d[0].x == 100 && d[0].y == 100 && d[0].w <= 10 &&
 	    d[0].h <= 10 && b[1].id != a[1].id,
 	    "a swapchain's next buffer: its own damage, not its whole box");
 	memcpy(a, b, sizeof(b));
@@ -553,7 +541,7 @@ test_damage(struct rig *g)
 	nb = scene_items(desk, &v, src_of, &none, b, wb, BUS_SCENE_ITEMS_MAX,
 	    &over, &sd);
 	nd = scene_damage(a, wa, na, b, wb, nb, &sd, &v, d);
-	check(nd == 1 && d[0].x == 0 && d[0].y == 190 && d[0].w == 157,
+	tally_check(nd == 1 && d[0].x == 0 && d[0].y == 190 && d[0].w == 157,
 	    "40 boxes changed: their extents, as SCENE carries 32");
 	wlr_scene_node_destroy(&desk->node);
 	pixman_region32_fini(&sd);
@@ -665,7 +653,8 @@ test_damage_turned(struct rig *g)
 		wlr_scene_node_destroy(&desk->node);
 		pixman_region32_fini(&sd);
 	}
-	check(seen > 0 && out == 0 && wide == 0, "a source's damage, turned, "
+	tally_check(seen > 0 && out == 0 && wide == 0,
+	    "a source's damage, turned, "
 	    "cropped and scaled into its item, holds every pixel that "
 	    "changed, and little more");
 }
@@ -675,6 +664,7 @@ main(void)
 {
 	struct rig	g;
 
+	tally_unplanned();
 	wlr_log_init(WLR_SILENT, NULL);
 	/* The scene composites, never scans out: its shots are drawn. */
 	(void)setenv("WLR_SCENE_DISABLE_DIRECT_SCANOUT", "1", 1);
@@ -700,7 +690,5 @@ main(void)
 	test_damage(&g);
 	test_damage_turned(&g);
 	scr_fini(&g.scr);
-	printf("\n--- %d/%d passed, %d failed ---\n", tests - failures, tests,
-	    failures);
-	return (failures != 0);
+	return (tally_done());
 }

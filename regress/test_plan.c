@@ -24,6 +24,7 @@
  */
 
 #include "installer/install.h"
+#include "tally.h"
 
 #include <err.h>
 #include <signal.h>
@@ -34,20 +35,6 @@
 
 #define WATCHDOG_S	20
 
-static int	failures;
-static int	tests;
-
-static void
-check(int cond, const char *what)
-{
-	tests++;
-	if (cond)
-		printf("  PASS: %s\n", what);
-	else {
-		printf("  FAIL: %s\n", what);
-		failures++;
-	}
-}
 
 static void
 fatal_handler(int sig)
@@ -152,6 +139,7 @@ main(void)
 	int			 i_part, i_mkroot, i_xbps, i_grub;
 	int			 i_umount, i_user, i_fstab;
 
+	tally_unplanned();
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -160,50 +148,53 @@ main(void)
 
 	/* --- part_name, the pure bit --- */
 	s = part_name("/dev/sda", 1);
-	check(strcmp(s, "/dev/sda1") == 0, "sda partition 1 is sda1");
+	tally_check(strcmp(s, "/dev/sda1") == 0, "sda partition 1 is sda1");
 	free(s);
 	s = part_name("/dev/sda", 2);
-	check(strcmp(s, "/dev/sda2") == 0, "sda partition 2 is sda2");
+	tally_check(strcmp(s, "/dev/sda2") == 0, "sda partition 2 is sda2");
 	free(s);
 	s = part_name("/dev/nvme0n1", 2);
-	check(strcmp(s, "/dev/nvme0n1p2") == 0,
+	tally_check(strcmp(s, "/dev/nvme0n1p2") == 0,
 	    "nvme0n1 partition 2 is nvme0n1p2 (digit tail takes 'p')");
 	free(s);
 	s = part_name("/dev/vda", 1);
-	check(strcmp(s, "/dev/vda1") == 0, "vda partition 1 is vda1");
+	tally_check(strcmp(s, "/dev/vda1") == 0, "vda partition 1 is vda1");
 	free(s);
 
 	ans = answer_from(good);
-	check(plan_compute(ans, "/dev/vda", "/mnt", "/opt/swmtool", "/rel/byol",
+	tally_check(plan_compute(ans, "/dev/vda", "/mnt", "/opt/swmtool",
+	    "/rel/byol",
 	    NULL, NULL, &p) == 0, "plan_compute succeeds");
 
 	/* --- partition --- */
 	i_part = find_cmd(&p, "sfdisk");
-	check(i_part >= 0 && cmd_has(&p.step[i_part], "/dev/vda") &&
+	tally_check(i_part >= 0 && cmd_has(&p.step[i_part], "/dev/vda") &&
 	    p.step[i_part].input != NULL &&
 	    strstr(p.step[i_part].input, "label: gpt") != NULL,
 	    "sfdisk partitions /dev/vda from a GPT layout on stdin");
-	check(strstr(p.step[i_part].input, "size=512MiB") != NULL &&
+	tally_check(strstr(p.step[i_part].input, "size=512MiB") != NULL &&
 	    strstr(p.step[i_part].input, "type=uefi") != NULL,
 	    "the layout is a 512 MiB ESP and a root -- no separate /boot");
 
 	/* --- the two filesystems, by label --- */
-	check(find_cmd(&p, "mkfs.vfat") >= 0 &&
+	tally_check(find_cmd(&p, "mkfs.vfat") >= 0 &&
 	    cmd_has(&p.step[find_cmd(&p, "mkfs.vfat")], "/dev/vda1") &&
 	    cmd_has(&p.step[find_cmd(&p, "mkfs.vfat")], INSTALL_LABEL_ESP),
 	    "the ESP is vfat, on vda1, labelled ESP");
 	i_mkroot = find_cmd(&p, "mkfs.xfs");
-	check(i_mkroot >= 0 && cmd_has(&p.step[i_mkroot], "/dev/vda2") &&
+	tally_check(i_mkroot >= 0 && cmd_has(&p.step[i_mkroot], "/dev/vda2") &&
 	    cmd_has(&p.step[i_mkroot], INSTALL_LABEL_ROOT),
 	    "the root is xfs, on vda2, labelled void-root");
 	/* The xfs must stay GRUB-readable: no exchrange/parent/nrext64. */
-	check(i_mkroot >= 0 && cmd_has(&p.step[i_mkroot], "exchange=0,nrext64=0")
+	tally_check(i_mkroot >= 0 && cmd_has(&p.step[i_mkroot],
+	    "exchange=0,nrext64=0")
 	    && cmd_has(&p.step[i_mkroot], "parent=0"),
 	    "the root xfs disables the incompat features GRUB cannot read");
 
 	/* --- the root, filled as a world root is --- */
 	i_xbps = find_cmd(&p, "/opt/swmtool");
-	check(i_xbps >= 0 && strcmp(p.step[i_xbps].argv[1], "fill") == 0 &&
+	tally_check(i_xbps >= 0 && strcmp(p.step[i_xbps].argv[1],
+	    "fill") == 0 &&
 	    strcmp(p.step[i_xbps].argv[2], "byol") == 0 &&
 	    strcmp(p.step[i_xbps].argv[3], INSTALL_REPO_DEFAULT) == 0 &&
 	    strcmp(p.step[i_xbps].argv[4], "shell") == 0 &&
@@ -213,12 +204,12 @@ main(void)
 	    strcmp(p.step[i_xbps].argv[8], "/mnt") == 0 &&
 	    p.step[i_xbps].argv[9] == NULL,
 	    "swmtool fill byol fills /mnt: repo, sets, login, keyboard, tree");
-	check(find_cmd(&p, "xbps-install") < 0,
+	tally_check(find_cmd(&p, "xbps-install") < 0,
 	    "no package is installed but by the fill");
 	{
 		int	ik = find_write(&p, "/etc/xbps.d/00-kernel-7.2.conf");
 
-		check(ik >= 0 && ik < i_xbps &&
+		tally_check(ik >= 0 && ik < i_xbps &&
 		    strstr(p.step[ik].content, "ignorepkg=linux\n") &&
 		    strstr(p.step[ik].content, "ignorepkg=linux6.18\n") &&
 		    strstr(p.step[ik].content, "firmware") == NULL,
@@ -228,51 +219,52 @@ main(void)
 
 	/* --- fstab by label, not UUID --- */
 	i_fstab = find_write(&p, "/etc/fstab");
-	check(i_fstab >= 0 &&
+	tally_check(i_fstab >= 0 &&
 	    strstr(p.step[i_fstab].content, "LABEL=" INSTALL_LABEL_ROOT) &&
 	    strstr(p.step[i_fstab].content, "LABEL=" INSTALL_LABEL_ESP),
 	    "fstab references the filesystem labels, not UUIDs");
-	check(find_write(&p, "/etc/hostname") >= 0 &&
+	tally_check(find_write(&p, "/etc/hostname") >= 0 &&
 	    strstr(p.step[find_write(&p, "/etc/hostname")].content, "echo"),
 	    "the hostname is written");
 
 	/* --- bootloader: GRUB, removable, Void --- */
 	i_grub = find_chroot(&p, "grub-install");
-	check(i_grub >= 0 && cmd_has(&p.step[i_grub], "--removable") &&
+	tally_check(i_grub >= 0 && cmd_has(&p.step[i_grub], "--removable") &&
 	    cmd_has(&p.step[i_grub], "--bootloader-id=Void"),
 	    "GRUB is installed to the ESP, removable, id Void");
-	check(find_chroot(&p, "grub-mkconfig") >= 0,
+	tally_check(find_chroot(&p, "grub-mkconfig") >= 0,
 	    "grub.cfg is generated");
-	check(find_chroot(&p, "xbps-reconfigure") >= 0,
+	tally_check(find_chroot(&p, "xbps-reconfigure") >= 0,
 	    "the base is reconfigured (kernel + initramfs hooks)");
 
 	/* --- identity is the tool's --- */
-	check(find_chroot(&p, "groupadd") >= 0, "the kvm group is created");
+	tally_check(find_chroot(&p, "groupadd") >= 0,
+	    "the kvm group is created");
 	i_user = find_chroot(&p, "useradd");
-	check(i_user >= 0 && cmd_has(&p.step[i_user], "marco") &&
+	tally_check(i_user >= 0 && cmd_has(&p.step[i_user], "marco") &&
 	    cmd_has(&p.step[i_user], "kvm,wheel"),
 	    "the login user is created in kvm and wheel");
-	check(cmd_has(&p.step[i_user], "/bin/bash"),
+	tally_check(cmd_has(&p.step[i_user], "/bin/bash"),
 	    "the login's shell is bash, a session's");
 	{
 		/* The hash is set via chpasswd on stdin, never in argv. */
 		int	ip = find_chroot(&p, "chpasswd");
 
-		check(ip >= 0 && cmd_has(&p.step[ip], "--encrypted") &&
+		tally_check(ip >= 0 && cmd_has(&p.step[ip], "--encrypted") &&
 		    p.step[ip].input != NULL &&
 		    strstr(p.step[ip].input, "$6$abc$def") != NULL &&
 		    p.step[ip].secret == 1,
 		    "the password hash is set via chpasswd stdin (secret, off argv)");
-		check(!cmd_has(&p.step[ip], "$6$abc$def"),
+		tally_check(!cmd_has(&p.step[ip], "$6$abc$def"),
 		    "the password hash is never in argv");
 	}
 
 	/* --- order: a real install could run it front to back --- */
 	i_umount = find_cmd(&p, "umount");
-	check(i_part < i_mkroot && i_mkroot < i_xbps && i_xbps < i_grub &&
+	tally_check(i_part < i_mkroot && i_mkroot < i_xbps && i_xbps < i_grub &&
 	    i_grub < i_user && i_user < i_umount,
 	    "partition < mkfs < fill < grub < user < umount");
-	check(i_umount == (int)p.n - 1, "the unmount is the last step");
+	tally_check(i_umount == (int)p.n - 1, "the unmount is the last step");
 
 	/*
 	 * Mount ordering: the base must never be laid into an unmounted
@@ -299,9 +291,10 @@ main(void)
 			    cmd_has(st, "/mnt/boot/efi"))
 				i_mkefi = (int)k;
 		}
-		check(i_mroot >= 0 && i_mkroot < i_mroot && i_mroot < i_xbps,
+		tally_check(i_mroot >= 0 && i_mkroot < i_mroot &&
+		    i_mroot < i_xbps,
 		    "root is formatted, then mounted, then filled");
-		check(i_mesp >= 0 && i_mkefi >= 0 && i_mkefi < i_mesp &&
+		tally_check(i_mesp >= 0 && i_mkefi >= 0 && i_mkefi < i_mesp &&
 		    i_mesp < i_xbps,
 		    "the ESP is made and mounted before the fill");
 	}
@@ -310,7 +303,7 @@ main(void)
 	{
 		int	im = find_chroot(&p, "xbps-query");
 
-		check(im >= 0 && p.step[im].outpath != NULL &&
+		tally_check(im >= 0 && p.step[im].outpath != NULL &&
 		    strstr(p.step[im].outpath, "install-manifest") != NULL,
 		    "the resolved package manifest is captured to a file");
 	}
@@ -319,12 +312,12 @@ main(void)
 	{
 		int	ig = find_write(&p, "/etc/default/grub");
 
-		check(ig >= 0 &&
+		tally_check(ig >= 0 &&
 		    strstr(p.step[ig].content, "GRUB_DISTRIBUTOR=\"scrotwmos\"")
 		    && strstr(p.step[ig].content, "console=ttyS") == NULL,
 		    "a controlled /etc/default/grub, no serial by default");
 		/* It must precede grub-mkconfig so it is picked up. */
-		check(ig < find_chroot(&p, "grub-mkconfig"),
+		tally_check(ig < find_chroot(&p, "grub-mkconfig"),
 		    "/etc/default/grub is written before grub-mkconfig");
 	}
 
@@ -341,11 +334,12 @@ main(void)
 		struct plan		 sp;
 		int			 ig;
 
-		check(plan_compute(ans2, "/dev/vda", "/mnt", "t", "r", NULL,
+		tally_check(plan_compute(ans2, "/dev/vda", "/mnt", "t", "r",
+		    NULL,
 		    NULL, &sp) == 0,
 		    "plan_compute succeeds with a serial console");
 		ig = find_write(&sp, "/etc/default/grub");
-		check(ig >= 0 &&
+		tally_check(ig >= 0 &&
 		    strstr(sp.step[ig].content, "console=ttyS0,115200") &&
 		    strstr(sp.step[ig].content, "GRUB_SERIAL_COMMAND"),
 		    "serial_console adds console=ttyS0 and a GRUB serial command");
@@ -364,7 +358,8 @@ main(void)
 		int			 i_fmt, i_open, i_mkroot2, i_mount2, i_grub2;
 		int			 i_ct, i_close, i_umnt2;
 
-		check(plan_compute(ans3, "/dev/vda", "/mnt", "t", "r", "s3kr1t",
+		tally_check(plan_compute(ans3, "/dev/vda", "/mnt", "t", "r",
+		    "s3kr1t",
 		    uuid, &ep) == 0, "plan_compute succeeds with encryption");
 
 		/* Find the luksFormat step by role (a teardown 'close' precedes it). */
@@ -379,7 +374,7 @@ main(void)
 					break;
 				}
 		}
-		check(i_fmt >= 0 && cmd_has(&ep.step[i_fmt], "pbkdf2") &&
+		tally_check(i_fmt >= 0 && cmd_has(&ep.step[i_fmt], "pbkdf2") &&
 		    cmd_has(&ep.step[i_fmt], uuid) &&
 		    cmd_has(&ep.step[i_fmt], "/dev/vda2") &&
 		    cmd_has(&ep.step[i_fmt], "aes-xts-plain64") &&
@@ -389,12 +384,12 @@ main(void)
 		    "root is luksFormat'd (pbkdf2, pinned uuid, cipher, secret stdin)");
 
 		/* An idempotent teardown 'close' precedes format for re-runs. */
-		check(find_cmd(&ep, "cryptsetup") < i_fmt &&
+		tally_check(find_cmd(&ep, "cryptsetup") < i_fmt &&
 		    ep.step[find_cmd(&ep, "cryptsetup")].ignore_fail == 1,
 		    "a stale-mapper teardown (ignore-fail) precedes luksFormat");
 
 		/* the passphrase must never appear in argv (only on stdin) */
-		check(!cmd_has(&ep.step[i_fmt], "s3kr1t"),
+		tally_check(!cmd_has(&ep.step[i_fmt], "s3kr1t"),
 		    "the passphrase is never in argv");
 
 		i_open = -1;
@@ -408,11 +403,11 @@ main(void)
 					break;
 				}
 		}
-		check(i_open >= 0 && cmd_has(&ep.step[i_open], "swmroot"),
+		tally_check(i_open >= 0 && cmd_has(&ep.step[i_open], "swmroot"),
 		    "the container is opened as the mapper");
 
 		i_mkroot2 = find_cmd(&ep, "mkfs.xfs");
-		check(i_mkroot2 >= 0 &&
+		tally_check(i_mkroot2 >= 0 &&
 		    cmd_has(&ep.step[i_mkroot2], "/dev/mapper/swmroot"),
 		    "the xfs is made on the mapper, not the raw partition");
 
@@ -427,10 +422,10 @@ main(void)
 					break;
 				}
 		}
-		check(i_mount2 >= 0, "the mapper is mounted");
+		tally_check(i_mount2 >= 0, "the mapper is mounted");
 
 		i_grub2 = find_write(&ep, "/etc/default/grub");
-		check(i_grub2 >= 0 &&
+		tally_check(i_grub2 >= 0 &&
 		    strstr(ep.step[i_grub2].content, "GRUB_ENABLE_CRYPTODISK=y") &&
 		    strstr(ep.step[i_grub2].content, "rd.luks.uuid=") &&
 		    strstr(ep.step[i_grub2].content, uuid),
@@ -441,15 +436,16 @@ main(void)
 		 * dracut omits the crypt module: the fill's rescue set brings
 		 * it, and the fill comes first.
 		 */
-		check(find_cmd(&ep, "t") >= 0 && find_cmd(&ep, "t") < i_grub2 &&
+		tally_check(find_cmd(&ep, "t") >= 0 && find_cmd(&ep,
+		    "t") < i_grub2 &&
 		    find_chroot(&ep, "xbps-reconfigure") > i_grub2,
 		    "the fill (cryptsetup, rescue's) precedes the initramfs");
 
 		i_ct = find_write(&ep, "/etc/crypttab");
-		check(i_ct >= 0 && strstr(ep.step[i_ct].content, uuid) &&
+		tally_check(i_ct >= 0 && strstr(ep.step[i_ct].content, uuid) &&
 		    strstr(ep.step[i_ct].content, "swmroot"),
 		    "crypttab names the mapper by the pinned uuid");
-		check(find_write(&ep, "dracut.conf.d") >= 0,
+		tally_check(find_write(&ep, "dracut.conf.d") >= 0,
 		    "a dracut drop-in forces the crypt module");
 
 		/* the mapper is closed after the final unmount (last close step) */
@@ -463,16 +459,15 @@ main(void)
 				    cmd_has(&ep.step[k], "close"))
 					i_close = (int)k;	/* keep the last */
 		}
-		check(i_close >= 0 && i_close > i_umnt2,
+		tally_check(i_close >= 0 && i_close > i_umnt2,
 		    "the mapper is closed after the unmount");
 		/* order: format < open < mkfs < mount < grub */
-		check(i_fmt < i_open && i_open < i_mkroot2 &&
+		tally_check(i_fmt < i_open && i_open < i_mkroot2 &&
 		    i_mkroot2 < i_mount2, "encrypt steps are correctly ordered");
 
 		plan_free(&ep);
 		answer_free(ans3);
 	}
 
-	printf("--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures > 0 ? 1 : 0);
+	return (tally_done());
 }

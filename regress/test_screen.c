@@ -31,6 +31,7 @@
 
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
+#include "tally.h"
 
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -51,19 +52,6 @@
 #define W	64
 #define H	32
 
-static int	failures, tests;
-
-static void
-check(int cond, const char *what)
-{
-	tests++;
-	if (cond)
-		printf("  PASS: %s\n", what);
-	else {
-		printf("  FAIL: %s\n", what);
-		failures++;
-	}
-}
 
 static const char	*screen;
 static char		 node[32];
@@ -315,12 +303,13 @@ drawn(struct gbm_device *dev)
 
 	printf("frames\n");
 	if ((pid = spawn(&c)) < 0) {
-		check(0, "the screen starts and says hello");
+		tally_check(0, "the screen starts and says hello");
 		return;
 	}
 	output(&c, 7);
 	src_shm(&c, 1, 0x00ff00);
-	check(src_dmabuf(&c, dev, 2, 0x0000ff) == 0, "a dma-buf source made");
+	tally_check(src_dmabuf(&c, dev, 2, 0x0000ff) == 0,
+	    "a dma-buf source made");
 	it[0] = item(BUS_ITEM_RECT, 0, 0, 0, W, H, RED);
 	it[1] = item(BUS_ITEM_SRC, 1, 8, 8, 16, 16, 0);
 	it[2] = item(BUS_ITEM_SRC, 2, 32, 8, 16, 16, 0);
@@ -331,12 +320,12 @@ drawn(struct gbm_device *dev)
 	    m.u.buf_add.width == W && m.u.buf_add.height == H &&
 	    m.u.buf_add.modifier == 0 && m.u.buf_add.planes == 1;
 	stride = m.u.buf_add.stride[0];
-	check(ok && stride >= W * 4, "a SCENE: BUF_ADD of a LINEAR frame "
+	tally_check(ok && stride >= W * 4, "a SCENE: BUF_ADD of a LINEAR frame "
 	    "buffer of the output's size, serial 1, its dma-buf beside it");
-	check(recv_in(&c, &m, &fd2, 5000) == 0 &&
+	tally_check(recv_in(&c, &m, &fd2, 5000) == 0 &&
 	    m.hdr.type == BUS_MSG_BUF_FRAME && m.u.buf_frame.serial == 1 &&
 	    m.u.buf_frame.n == 0, "then BUF_FRAME of serial 1, whole");
-	check(ok && pixel(dev, fd, stride, 1, 1) == 0xff0000 &&
+	tally_check(ok && pixel(dev, fd, stride, 1, 1) == 0xff0000 &&
 	    pixel(dev, fd, stride, 10, 10) == 0x00ff00 &&
 	    pixel(dev, fd, stride, 40, 10) == 0x0000ff &&
 	    pixel(dev, fd, stride, 60, 30) == 0xff0000, "its pixels: the "
@@ -346,7 +335,7 @@ drawn(struct gbm_device *dev)
 	    m.hdr.type == BUS_MSG_BUF_ADD && m.u.buf_add.serial == 2;
 	if (fd2 >= 0)
 		(void)close(fd2);
-	check(ok && recv_in(&c, &m, &fd2, 5000) == 0 &&
+	tally_check(ok && recv_in(&c, &m, &fd2, 5000) == 0 &&
 	    m.hdr.type == BUS_MSG_BUF_FRAME && m.u.buf_frame.serial == 2 &&
 	    m.u.buf_frame.n == 1 && m.u.buf_frame.damage[0].x == 8 &&
 	    m.u.buf_frame.damage[0].w == 16, "the next SCENE: a second "
@@ -361,24 +350,26 @@ drawn(struct gbm_device *dev)
 		ok &= m.hdr.type == BUS_MSG_BUF_FRAME &&
 		    m.u.buf_frame.serial == serial;
 	}
-	check(ok, "two more: buffers 3 and 4");
+	tally_check(ok, "two more: buffers 3 and 4");
 	scene(&c, 5, it, 3, &d);
-	check(recv_in(&c, &m, &fd2, 500) != 0, "every buffer held: a SCENE "
+	tally_check(recv_in(&c, &m, &fd2, 500) != 0,
+	    "every buffer held: a SCENE "
 	    "waits");
 	memset(&m, 0, sizeof(m));
 	m.u.buf_release.n = 1;
 	m.u.buf_release.serial[0] = 1;
 	send_type(&c, &m, BUS_MSG_BUF_RELEASE, sizeof(m.u.buf_release), -1);
-	check(recv_in(&c, &m, &fd2, 5000) == 0 &&
+	tally_check(recv_in(&c, &m, &fd2, 5000) == 0 &&
 	    m.hdr.type == BUS_MSG_BUF_FRAME && m.u.buf_frame.serial == 1,
 	    "serial 1 released: the SCENE drawn into it, no BUF_ADD again");
 	it[0] = item(BUS_ITEM_SRC, 99, 0, 0, W, H, 0);
 	scene(&c, 6, it, 1, NULL);
-	check(recv_in(&c, &m, &fd2, 500) != 0, "a SCENE naming an id not "
+	tally_check(recv_in(&c, &m, &fd2, 500) != 0, "a SCENE naming an id not "
 	    "held: nothing drawn");
 	memset(&m, 0, sizeof(m));
 	send_type(&c, &m, BUS_MSG_PING, 0, -1);
-	check(recv_in(&c, &m, &fd2, 5000) == 0 && m.hdr.type == BUS_MSG_PONG,
+	tally_check(recv_in(&c, &m, &fd2, 5000) == 0 &&
+	    m.hdr.type == BUS_MSG_PONG,
 	    "the screen alive: PONG");
 	output(&c, 8);
 	for (removed = 0, i = 0; i < 4; i++)
@@ -386,10 +377,11 @@ drawn(struct gbm_device *dev)
 		    m.hdr.type == BUS_MSG_BUF_REMOVE &&
 		    m.u.buf_remove.serial >= 1 && m.u.buf_remove.serial <= 4)
 			removed |= 1 << (m.u.buf_remove.serial - 1);
-	check(removed == 0xf, "a new epoch: BUF_REMOVE of serials 1 to 4");
+	tally_check(removed == 0xf,
+	    "a new epoch: BUF_REMOVE of serials 1 to 4");
 	memset(&m, 0, sizeof(m));
 	send_type(&c, &m, BUS_MSG_SHUTDOWN, 0, -1);
-	check(reap(pid) == 0, "SHUTDOWN: exit 0");
+	tally_check(reap(pid) == 0, "SHUTDOWN: exit 0");
 	if (fd >= 0)
 		(void)close(fd);
 	bus_conn_close(&c);
@@ -406,12 +398,12 @@ key(void)
 
 	printf("input\n");
 	if ((pid = spawn(&c)) < 0) {
-		check(0, "the screen starts and says hello");
+		tally_check(0, "the screen starts and says hello");
 		return;
 	}
 	memset(&m, 0, sizeof(m));
 	send_type(&c, &m, BUS_MSG_KEY, sizeof(m.u.key), -1);
-	check(reap(pid) == 2, "a KEY: exit 2");
+	tally_check(reap(pid) == 2, "a KEY: exit 2");
 	bus_conn_close(&c);
 	(void)close(bus_conn_fd(&c));
 }
@@ -423,6 +415,7 @@ main(int argc, char *argv[])
 	struct stat		 st;
 	int			 i, nfd;
 
+	tally_unplanned();
 	printf("=== test_screen ===\n");
 	if (argc != 2) {
 		fprintf(stderr, "usage: test_screen swm-screen\n");
@@ -447,7 +440,5 @@ main(int argc, char *argv[])
 	drawn(dev);
 	key();
 	gbm_device_destroy(dev);
-	printf("\n--- %d/%d passed, %d failed ---\n", tests - failures, tests,
-	    failures);
-	return (failures > 0);
+	return (tally_done());
 }

@@ -39,6 +39,7 @@
 #include "bin/scrotwmd/guest.h"
 #include "bin/scrotwmd/guest_gpu.h"
 #include "bin/scrotwmd/guest_mesa.h"
+#include "tally.h"
 
 #include <sys/mount.h>
 #include <sys/stat.h>
@@ -57,19 +58,6 @@
 #include <xf86drm.h>
 #include <virtgpu_drm.h>
 
-static int	failures, tests;
-
-static void
-check(int cond, const char *what)
-{
-	tests++;
-	if (cond)
-		printf("  PASS: %s\n", what);
-	else {
-		printf("  FAIL: %s\n", what);
-		failures++;
-	}
-}
 
 /* The descriptors this process holds. */
 static int
@@ -352,7 +340,7 @@ take(int dri)
 	drm.asked = 0;
 	drm.mask = 1U << VIRTGPU_DRM_CAPSET_DRM;
 	fd = gmesa_take(old, dri);
-	check(fd == -1 && said[0] == '\0' && drm.asked == 0,
+	tally_check(fd == -1 && said[0] == '\0' && drm.asked == 0,
 	    "no nctx-mesa: nothing taken, nothing said, the device not asked");
 	(void)close(old);
 
@@ -361,12 +349,12 @@ take(int dri)
 	said[0] = '\0';
 	drm.mask = 1U << VIRTGPU_DRM_CAPSET_VENUS;
 	fd = gmesa_take(old, dri);
-	check(fd == -1 && lines() == 1 && strcmp(said,
+	tally_check(fd == -1 && lines() == 1 && strcmp(said,
 	    "mesa: native context ignored: gpu: venus\n") == 0,
 	    "a Venus capset: the overlay ignored, one line");
 	said[0] = '\0';
 	initramfs_delete(old, fd >= 0 ? GMESA_DIR : NULL);
-	check(fstatat(old, "nctx-mesa", &st, AT_SYMLINK_NOFOLLOW) == -1 &&
+	tally_check(fstatat(old, "nctx-mesa", &st, AT_SYMLINK_NOFOLLOW) == -1 &&
 	    errno == ENOENT && fstatat(old, "init", &st, 0) == -1 &&
 	    strncmp(said, "initramfs deleted: ", 19) == 0,
 	    "a Venus capset: the delete takes the overlay with the rest");
@@ -376,7 +364,7 @@ take(int dri)
 	old = initramfs(1);
 	said[0] = '\0';
 	fd = gmesa_take(old, -1);
-	check(fd == -1 && strcmp(said,
+	tally_check(fd == -1 && strcmp(said,
 	    "mesa: native context ignored: no GPU device\n") == 0,
 	    "no GPU device: the overlay ignored, one line");
 	(void)close(old);
@@ -387,7 +375,7 @@ take(int dri)
 	drm.name = "i915";
 	fd = gmesa_take(old, dri);
 	drm.name = NULL;
-	check(fd == -1 && strcmp(said,
+	tally_check(fd == -1 && strcmp(said,
 	    "mesa: native context ignored: not virtio_gpu\n") == 0,
 	    "a real GPU: the overlay ignored, one line, not virtio_gpu");
 	(void)close(old);
@@ -397,18 +385,18 @@ take(int dri)
 	said[0] = '\0';
 	drm.mask = 1U << VIRTGPU_DRM_CAPSET_DRM;
 	fd = gmesa_take(old, dri);
-	check(fd >= 0 && said[0] == '\0',
+	tally_check(fd >= 0 && said[0] == '\0',
 	    "native context: the overlay taken, nothing said");
 	initramfs_delete(old, fd >= 0 ? GMESA_DIR : NULL);
 	(void)snprintf(p, sizeof(p), "%s/old/nctx-mesa/lib/libgbm.so.1.0.0",
 	    top);
-	check(strcmp(got(p), "overlay") == 0 &&
+	tally_check(strcmp(got(p), "overlay") == 0 &&
 	    fstatat(old, "init", &st, 0) == -1 &&
 	    fstatat(old, "lib", &st, 0) == -1 &&
 	    strcmp(said, "initramfs deleted: 3 entries\n") == 0,
 	    "native context: the delete leaves nctx-mesa, all else gone");
 	(void)snprintf(p, sizeof(p), "%s/libgbm.so.1.0.0", GMESA_LIB);
-	check(faccessat(fd, p, R_OK, 0) == 0,
+	tally_check(faccessat(fd, p, R_OK, 0) == 0,
 	    "native context: the clone held shares the overlay's files");
 	(void)close(fd);
 	(void)close(old);
@@ -429,9 +417,9 @@ refused(int dri, int how, const char *why, const char *what)
 	n = nfds();
 	rv = gmesa_bind(fd, r);
 	(void)snprintf(p, sizeof(p), "%s/run/swm/mesa/needed", d);
-	check(fd >= 0 && rv == -1 && lines() == 1 &&
+	tally_check(fd >= 0 && rv == -1 && lines() == 1 &&
 	    strstr(said, why) != NULL && untouched(d) &&
-	    access(p, F_OK) == -1 && nfds() == n - 1, what);
+	    access(p, F_OK) == -1 && nfds() == n - 1, "%s", what);
 	if (rv != -1 || lines() != 1 || strstr(said, why) == NULL)
 		printf("    said: %s", said);
 	(void)close(r);
@@ -476,7 +464,8 @@ bind(int dri)
 	said[0] = '\0';
 	n = nfds();
 	rv = gmesa_bind(fd, r);
-	check(fd >= 0 && rv == -1 && strcmp(said, "mesa: native context not "
+	tally_check(fd >= 0 && rv == -1 && strcmp(said,
+	    "mesa: native context not "
 	    "bound: its list of sonames is not whole\n") == 0 &&
 	    untouched(d) && nfds() == n - 1,
 	    "a NUL in the list of sonames: no bind, one line");
@@ -490,7 +479,7 @@ bind(int dri)
 	said[0] = '\0';
 	n = nfds();
 	rv = gmesa_bind(fd, r);
-	check(fd >= 0 && rv == 0 &&
+	tally_check(fd >= 0 && rv == 0 &&
 	    strcmp(said, "mesa: native context bound\n") == 0,
 	    "a good root: bound, one line");
 	ok = 1;
@@ -500,17 +489,18 @@ bind(int dri)
 		    open(p, O_WRONLY) != -1 || errno != EROFS)
 			ok = 0;
 	}
-	check(ok, "a good root: each of the five the overlay's, read-only, "
+	tally_check(ok,
+	    "a good root: each of the five the overlay's, read-only, "
 	    "nosuid, nodev");
 	(void)snprintf(p, sizeof(p), "%s/usr/lib/libEGL_mesa.so.0", d);
-	check(strcmp(got(p), "overlay") == 0,
+	tally_check(strcmp(got(p), "overlay") == 0,
 	    "a good root: the root's link leads to the overlay's file");
 	(void)snprintf(p, sizeof(p),
 	    "%s/run/swm/mesa/lib/libgallium-26.2.3-swm.so", d);
-	check(strcmp(got(p), "overlay libgallium") == 0 && sealed(p),
+	tally_check(strcmp(got(p), "overlay libgallium") == 0 && sealed(p),
 	    "a good root: /run/swm/mesa the overlay's, read-only, nosuid, "
 	    "nodev");
-	check(nfds() == n - 1, "a good root: no descriptor left, the "
+	tally_check(nfds() == n - 1, "a good root: no descriptor left, the "
 	    "overlay's taken");
 	(void)close(r);
 	(void)close(old);
@@ -537,7 +527,7 @@ firmware(void)
 
 	old = initramfs(0);
 	said[0] = '\0';
-	check(gfw_take(old) == -1 && said[0] == '\0',
+	tally_check(gfw_take(old) == -1 && said[0] == '\0',
 	    "firmware: no nvidia/: nothing taken, nothing said");
 	(void)close(old);
 
@@ -553,9 +543,10 @@ firmware(void)
 	put(p, "gsp");
 	said[0] = '\0';
 	fw = gfw_take(old);
-	check(fw >= 0 && said[0] == '\0', "firmware: taken, nothing said");
+	tally_check(fw >= 0 && said[0] == '\0',
+	    "firmware: taken, nothing said");
 	initramfs_delete(old, GFW_DIR);
-	check(fstatat(old, "init", &st, 0) == -1 &&
+	tally_check(fstatat(old, "init", &st, 0) == -1 &&
 	    fstatat(old, "lib/mod.ko", &st, 0) == -1 &&
 	    strcmp(got(p), "gsp") == 0 &&
 	    strcmp(said, "initramfs deleted: 2 entries\n") == 0,
@@ -572,17 +563,18 @@ firmware(void)
 	(void)snprintf(p, sizeof(p), "%s/lib", d);
 	(void)symlink("usr/lib", p);
 	said[0] = '\0';
-	check(gfw_bind(fw, r) == 0 &&
+	tally_check(gfw_bind(fw, r) == 0 &&
 	    strcmp(said, "firmware: bound over /lib/firmware\n") == 0,
 	    "firmware: bound, one line");
 	(void)snprintf(p, sizeof(p),
 	    "%s/lib/firmware/nvidia/595/gsp_ga10x.bin", d);
-	check(strcmp(got(p), "gsp") == 0, "firmware: the root's /lib/firmware "
+	tally_check(strcmp(got(p), "gsp") == 0,
+	    "firmware: the root's /lib/firmware "
 	    "reads the archive's file");
 	(void)snprintf(p, sizeof(p), "%s/usr/lib/firmware/root.bin", d);
-	check(got(p)[0] == '\0', "firmware: the root's own file hidden");
+	tally_check(got(p)[0] == '\0', "firmware: the root's own file hidden");
 	(void)snprintf(p, sizeof(p), "%s/usr/lib/firmware", d);
-	check(statvfs(p, &vfs) == 0 && (vfs.f_flag & ST_RDONLY) &&
+	tally_check(statvfs(p, &vfs) == 0 && (vfs.f_flag & ST_RDONLY) &&
 	    (vfs.f_flag & ST_NOSUID) && (vfs.f_flag & ST_NODEV) &&
 	    (vfs.f_flag & ST_NOEXEC),
 	    "firmware: read-only, nosuid, nodev and noexec");
@@ -598,11 +590,11 @@ firmware(void)
 	(void)close(old);
 	r = root(ROOT_GOOD, d, sizeof(d));
 	said[0] = '\0';
-	check(fw >= 0 && gfw_bind(fw, r) == -1 && lines() == 1 &&
+	tally_check(fw >= 0 && gfw_bind(fw, r) == -1 && lines() == 1 &&
 	    strncmp(said, "firmware: not bound: no /lib/firmware ", 38) == 0,
 	    "firmware: a root with no /lib/firmware: no bind, one line");
 	(void)close(r);
-	check(nfds() == n0, "firmware: no descriptor left");
+	tally_check(nfds() == n0, "firmware: no descriptor left");
 }
 
 static int
@@ -640,6 +632,7 @@ main(void)
 	pid_t	pid;
 	int	st, dri;
 
+	tally_unplanned();
 	printf("=== test_guest_mesa ===\n");
 	(void)snprintf(top, sizeof(top), "%s/swmmesa.XXXXXX",
 	    getenv("TMPDIR") != NULL ? getenv("TMPDIR") : "/tmp");
@@ -670,10 +663,7 @@ main(void)
 		take(dri);
 		bind(dri);
 		firmware();
-		printf("\n--- %d/%d passed, %d failed ---\n",
-		    tests - failures, tests, failures);
-		(void)fflush(stdout);
-		_exit(failures > 0);
+		_exit(tally_done());
 	}
 	st = 1;
 	if (pid == -1 || waitpid(pid, &st, 0) != pid)

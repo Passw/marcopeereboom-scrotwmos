@@ -38,6 +38,7 @@
 
 #include "lib/libsession/monitor_keys.h"
 #include "lib/libsession/world_mark.h"
+#include "tally.h"
 
 /* The words' FNV-1a (test_mark): a word moved changes every mark. */
 #define WORDS_FNV	0x08be272au
@@ -61,25 +62,11 @@
 #include <string.h>
 #include <unistd.h>
 
-static int	tests, passed, skipped;
-
-static void
-check(int cond, const char *what)
-{
-	tests++;
-	if (cond) {
-		passed++;
-		printf("  PASS: %s\n", what);
-	} else {
-		printf("  FAIL: %s\n", what);
-	}
-}
 
 static void
 skip(const char *what)
 {
-	skipped++;
-	printf("  SKIP: %s\n", what);
+	tally_skip_note(1, "%s", what);
 }
 
 static int
@@ -179,19 +166,21 @@ load_good(struct fx *f)
 	int	fd;
 
 	monitor_keys_clear();
-	check(refused(f->path), "missing file: no handoff, no master");
+	tally_check(refused(f->path), "missing file: no handoff, no master");
 
-	check(put(f->path, f->blob, KEYS_HANDOFF_LEN, 0600), "write good file");
+	tally_check(put(f->path, f->blob, KEYS_HANDOFF_LEN, 0600),
+	    "write good file");
 	fd = open(f->path, O_RDONLY);
-	check(monitor_keys_load(f->path) == 0 && monitor_keys_have() == 1,
+	tally_check(monitor_keys_load(f->path) == 0 && monitor_keys_have() == 1,
 	    "good file: master held");
-	check(fd >= 0 && pread(fd, in, sizeof(in), 0) == (ssize_t)sizeof(in) &&
+	tally_check(fd >= 0 && pread(fd, in, sizeof(in),
+	    0) == (ssize_t)sizeof(in) &&
 	    eq(in, f->zero, sizeof(in)),
 	    "good file: data overwritten with zeros");
 	if (fd >= 0)
 		(void)close(fd);
-	check(gone(f->path), "good file: unlinked");
-	check(monitor_keys_screen_verify("hunter2") == 0,
+	tally_check(gone(f->path), "good file: unlinked");
+	tally_check(monitor_keys_screen_verify("hunter2") == 0,
 	    "good file: the held hash is the handoff's");
 	monitor_keys_clear();
 	explicit_bzero(in, sizeof(in));
@@ -203,25 +192,26 @@ load_destroyed(struct fx *f)
 {
 	uint8_t	big[KEYS_HANDOFF_LEN + 1], in[KEYS_HANDOFF_LEN];
 
-	check(put(f->path, f->blob, KEYS_HANDOFF_LEN - 1, 0600),
+	tally_check(put(f->path, f->blob, KEYS_HANDOFF_LEN - 1, 0600),
 	    "write short file");
-	check(refused(f->path) && gone(f->path),
+	tally_check(refused(f->path) && gone(f->path),
 	    "short file: refused, destroyed");
 
 	memset(big, 0x41, sizeof(big));
 	memcpy(big, f->blob, KEYS_HANDOFF_LEN);
-	check(put(f->path, big, sizeof(big), 0600), "write long file");
-	check(refused(f->path) && gone(f->path),
+	tally_check(put(f->path, big, sizeof(big), 0600), "write long file");
+	tally_check(refused(f->path) && gone(f->path),
 	    "long file: refused, destroyed");
 
 	memcpy(in, f->blob, sizeof(in));
 	in[0] ^= 0xff;
-	check(put(f->path, in, sizeof(in), 0600), "write bad-magic file");
-	check(refused(f->path) && gone(f->path),
+	tally_check(put(f->path, in, sizeof(in), 0600), "write bad-magic file");
+	tally_check(refused(f->path) && gone(f->path),
 	    "bad magic: refused, destroyed");
 
-	check(put(f->path, f->blob, KEYS_HANDOFF_LEN, 0644), "write 0644 file");
-	check(refused(f->path) && gone(f->path),
+	tally_check(put(f->path, f->blob, KEYS_HANDOFF_LEN, 0644),
+	    "write 0644 file");
+	tally_check(refused(f->path) && gone(f->path),
 	    "group/other-readable: refused, destroyed");
 	explicit_bzero(big, sizeof(big));
 	explicit_bzero(in, sizeof(in));
@@ -238,39 +228,41 @@ load_left_alone(struct fx *f)
 	if (geteuid() != 0)
 		skip("wrong owner (needs root to chown)");
 	else {
-		check(put(f->path, f->blob, KEYS_HANDOFF_LEN, 0600) &&
+		tally_check(put(f->path, f->blob, KEYS_HANDOFF_LEN, 0600) &&
 		    chown(f->path, 1, 1) == 0, "write a file of uid 1");
-		check(refused(f->path) &&
+		tally_check(refused(f->path) &&
 		    holds(f->path, f->blob, KEYS_HANDOFF_LEN),
 		    "wrong owner: refused, untouched");
 		(void)unlink(f->path);
 	}
 
-	check(put(f->path, f->blob, KEYS_HANDOFF_LEN, 0600) &&
+	tally_check(put(f->path, f->blob, KEYS_HANDOFF_LEN, 0600) &&
 	    link(f->path, f->other) == 0, "write hard-linked file");
-	check(refused(f->path) && holds(f->path, f->blob, KEYS_HANDOFF_LEN) &&
+	tally_check(refused(f->path) && holds(f->path, f->blob,
+	    KEYS_HANDOFF_LEN) &&
 	    holds(f->other, f->blob, KEYS_HANDOFF_LEN),
 	    "hard link: refused, both names untouched");
 	(void)unlink(f->path);
 	(void)unlink(f->other);
 
-	check(put(f->other, f->blob, KEYS_HANDOFF_LEN, 0400) &&
+	tally_check(put(f->other, f->blob, KEYS_HANDOFF_LEN, 0400) &&
 	    symlink(f->other, f->path) == 0, "write symlink to a good file");
-	check(refused(f->path) && !gone(f->path) &&
+	tally_check(refused(f->path) && !gone(f->path) &&
 	    holds(f->other, f->blob, KEYS_HANDOFF_LEN),
 	    "symlink: refused, never followed, target untouched");
 	(void)unlink(f->path);
 	(void)unlink(f->other);
 
-	check(mkdir(f->path, 0700) == 0, "make a directory at the name");
-	check(refused(f->path) && !gone(f->path),
+	tally_check(mkdir(f->path, 0700) == 0, "make a directory at the name");
+	tally_check(refused(f->path) && !gone(f->path),
 	    "directory: refused, untouched");
 	(void)rmdir(f->path);
 
 	/* Linux opens a FIFO O_RDWR without blocking, O_NONBLOCK or not:
 	 * this proves the refusal, not the flag. */
-	check(mkfifo(f->path, 0600) == 0, "make a fifo at the name");
-	check(refused(f->path) && !gone(f->path), "fifo: refused, untouched");
+	tally_check(mkfifo(f->path, 0600) == 0, "make a fifo at the name");
+	tally_check(refused(f->path) && !gone(f->path),
+	    "fifo: refused, untouched");
 	(void)unlink(f->path);
 }
 
@@ -292,20 +284,21 @@ test_mark(const uint8_t blob[KEYS_HANDOFF_LEN])
 	const char		*w, *p;
 	int			 i, j, ok;
 
-	check(monitor_keys_mark(&m) == -1, "mark: none with no master");
-	check(monitor_keys_ingest(blob, KEYS_HANDOFF_LEN) == 0 &&
+	tally_check(monitor_keys_mark(&m) == -1, "mark: none with no master");
+	tally_check(monitor_keys_ingest(blob, KEYS_HANDOFF_LEN) == 0 &&
 	    monitor_keys_mark(&m) == 0 && monitor_keys_mark(&m2) == 0 &&
 	    memcmp(&m, &m2, sizeof(m)) == 0, "mark: the same each time");
 	memset(master, 0x33, sizeof(master));
-	check(keys_data_key(master, MONITOR_KEYS_MARK_ID, key) == 0, "mark key");
+	tally_check(keys_data_key(master, MONITOR_KEYS_MARK_ID, key) == 0,
+	    "mark key");
 	world_mark_from(key, &want);
-	check(memcmp(&m, &want, sizeof(m)) == 0 && m.colour == key[2] % 8,
+	tally_check(memcmp(&m, &want, sizeof(m)) == 0 && m.colour == key[2] % 8,
 	    "mark: the master's, by its own label");
 	monitor_keys_clear();
 
 	memset(master, 0x44, sizeof(master));
 	memset(disk, 0x5a, sizeof(disk));
-	check(keys_screen_hash(master, "hunter2", screen) == 0 &&
+	tally_check(keys_screen_hash(master, "hunter2", screen) == 0 &&
 	    keys_handoff_build(master, screen, disk, NULL, other) == 0 &&
 	    monitor_keys_ingest(other, sizeof(other)) == 0 &&
 	    monitor_keys_mark(&m2) == 0 && memcmp(&m, &m2, sizeof(m)) != 0,
@@ -329,8 +322,9 @@ test_mark(const uint8_t blob[KEYS_HANDOFF_LEN])
 			h = (h ^ (uint8_t)*p) * 16777619u;
 		h = (h ^ ' ') * 16777619u;
 	}
-	check(ok, "mark: 256 words, lowercase, 3 to 7 letters, each once");
-	check(h == WORDS_FNV, "mark: the words never move");
+	tally_check(ok,
+	    "mark: 256 words, lowercase, 3 to 7 letters, each once");
+	tally_check(h == WORDS_FNV, "mark: the words never move");
 
 	ok = 1;
 	for (i = 0; i < WORLD_MARK_COLOURS; i++) {
@@ -342,15 +336,16 @@ test_mark(const uint8_t blob[KEYS_HANDOFF_LEN])
 			    world_mark_argb((uint8_t)j))
 				ok = 0;
 	}
-	check(ok, "mark: eight opaque colors, apart, none the lock's green");
+	tally_check(ok,
+	    "mark: eight opaque colors, apart, none the lock's green");
 
 	m.word[0] = 0xff;
 	m.word[1] = 0x01;
 	m.colour = 7;
-	check(world_mark_pack(&m) == 0x0701ff &&
+	tally_check(world_mark_pack(&m) == 0x0701ff &&
 	    world_mark_unpack(world_mark_pack(&m), &u) == 0 &&
 	    memcmp(&m, &u, sizeof(m)) == 0, "mark: packed and unpacked whole");
-	check(world_mark_unpack(0x080000, &u) == -1 &&
+	tally_check(world_mark_unpack(0x080000, &u) == -1 &&
 	    world_mark_unpack(1ULL << 63, &u) == -1,
 	    "mark: no color past eight unpacks");
 }
@@ -363,7 +358,7 @@ test_load_file(const uint8_t blob[KEYS_HANDOFF_LEN])
 	printf("--- handoff file ---\n");
 	(void)umask(0);
 	if (!fx_init(&f, blob)) {
-		check(0, "mkdtemp");
+		tally_check(0, "mkdtemp");
 		return;
 	}
 	load_good(&f);
@@ -437,42 +432,42 @@ test_share_blob(const uint8_t blob[KEYS_HANDOFF_LEN],
 	memset(zero, 0, sizeof(zero));
 	if (mkdtemp(dir) == NULL || (fd = open(dir, O_RDONLY |
 	    O_DIRECTORY)) < 0) {
-		check(0, "the store");
+		tally_check(0, "the store");
 		return;
 	}
 	/* A cleared master is zeros: a blob under zeros opens nothing. */
 	monitor_keys_clear();
-	check(share_put(dir, master, NULL, key, SHARE_LABEL) &&
+	tally_check(share_put(dir, master, NULL, key, SHARE_LABEL) &&
 	    share_put(dir, zero, NULL, key, SHARE_LABEL) &&
 	    monitor_keys_share(fd, got, sizeof(got), label,
 	    sizeof(label)) == 1, "share: no master, no share");
 	share_rm(dir, zero);
-	check(monitor_keys_ingest(blob, KEYS_HANDOFF_LEN) == 0 &&
+	tally_check(monitor_keys_ingest(blob, KEYS_HANDOFF_LEN) == 0 &&
 	    monitor_keys_share(fd, got, sizeof(got), label,
 	    sizeof(label)) == 0 && eq(got, key, sizeof(key)) &&
 	    strcmp(label, SHARE_LABEL) == 0,
 	    "share: the blob opens to its key and label");
-	check(monitor_keys_share(fd, got, sizeof(got) - 1, label,
+	tally_check(monitor_keys_share(fd, got, sizeof(got) - 1, label,
 	    sizeof(label)) == -1 && monitor_keys_share(fd, got, sizeof(got),
 	    label, SESSION_IMAGE_LABEL_MAX) == -1, "share: bad args refused");
-	check(share_put(dir, master, other, key, SHARE_LABEL) &&
+	tally_check(share_put(dir, master, other, key, SHARE_LABEL) &&
 	    monitor_keys_share(fd, got, sizeof(got), label,
 	    sizeof(label)) == -1,
 	    "share: a blob sealed under another master does not open");
-	check(share_put_len(dir, master, NULL, key, SHARE_LABEL, 1) &&
+	tally_check(share_put_len(dir, master, NULL, key, SHARE_LABEL, 1) &&
 	    monitor_keys_share(fd, got, sizeof(got), label,
 	    sizeof(label)) == -1, "share: a blob not of the one length");
 	memset(got, 0, sizeof(got));
-	check(share_put(dir, master, NULL, got, "") &&
+	tally_check(share_put(dir, master, NULL, got, "") &&
 	    monitor_keys_share(fd, got, sizeof(got), label,
 	    sizeof(label)) == 1, "share: a blob that says none is none");
-	check(share_put(dir, master, NULL, key, "a/b") &&
+	tally_check(share_put(dir, master, NULL, key, "a/b") &&
 	    monitor_keys_share(fd, got, sizeof(got), label,
 	    sizeof(label)) == -1 && share_put(dir, master, NULL, key, "..") &&
 	    monitor_keys_share(fd, got, sizeof(got), label,
 	    sizeof(label)) == -1, "share: a label the store would not take");
 	share_rm(dir, master);
-	check(monitor_keys_share(fd, got, sizeof(got), label,
+	tally_check(monitor_keys_share(fd, got, sizeof(got), label,
 	    sizeof(label)) == 1, "share: a world with no blob has none");
 	monitor_keys_clear();
 	explicit_bzero(got, sizeof(got));
@@ -569,22 +564,22 @@ share_legs(const char *root, const uint8_t blob[KEYS_HANDOFF_LEN],
 	struct statvfs		sv;
 
 	if (chroot(root) != 0 || chdir("/") != 0) {
-		check(0, "share: chroot");
-		return (tests - passed);
+		tally_check(0, "share: chroot");
+		return (tally_failed());
 	}
-	check(monitor_keys_ingest(blob, KEYS_HANDOFF_LEN) == 0 &&
+	tally_check(monitor_keys_ingest(blob, KEYS_HANDOFF_LEN) == 0 &&
 	    monitor_share_open() == 0,
 	    "share: the monitor maps and mounts the world's share");
-	check(mounted(SESSION_SHARE_ROOT) && statfs(SESSION_SHARE_ROOT,
+	tally_check(mounted(SESSION_SHARE_ROOT) && statfs(SESSION_SHARE_ROOT,
 	    &sf) == 0 && sf.f_type == 0x58465342 &&
 	    statvfs(SESSION_SHARE_ROOT, &sv) == 0 &&
 	    (sv.f_flag & (ST_NOSUID | ST_NODEV)) == (ST_NOSUID | ST_NODEV),
-	    "share: xfs at " SESSION_SHARE_ROOT ", nosuid and nodev");
+	    "%s", "share: xfs at " SESSION_SHARE_ROOT ", nosuid and nodev");
 	monitor_share_close();
-	check(!mounted(SESSION_SHARE_ROOT) && access(node, F_OK) != 0,
+	tally_check(!mounted(SESSION_SHARE_ROOT) && access(node, F_OK) != 0,
 	    "share: the close unmounts it and takes its mapping down");
 	memset(none, 0, sizeof(none));
-	check(share_put(SESSION_IMAGE_ROOT, master, NULL, none, "") &&
+	tally_check(share_put(SESSION_IMAGE_ROOT, master, NULL, none, "") &&
 	    monitor_share_open() == 1 && !mounted(SESSION_SHARE_ROOT) &&
 	    access(node, F_OK) != 0,
 	    "share: a world whose blob says none: nothing mapped or mounted");
@@ -592,7 +587,7 @@ share_legs(const char *root, const uint8_t blob[KEYS_HANDOFF_LEN],
 	(void)unlink(SESSION_IMAGE_ROOT "/" SHARE_LABEL);
 	monitor_share_close();
 	monitor_keys_clear();
-	return (tests - passed);
+	return (tally_failed());
 }
 
 /*
@@ -616,7 +611,7 @@ test_share_mount(const uint8_t blob[KEYS_HANDOFF_LEN],
 	}
 	memset(key, 0x5d, sizeof(key));
 	if (mkdtemp(root) == NULL) {
-		check(0, "share: mkdtemp");
+		tally_check(0, "share: mkdtemp");
 		return;
 	}
 	fflush(stdout);
@@ -624,7 +619,7 @@ test_share_mount(const uint8_t blob[KEYS_HANDOFF_LEN],
 		if (unshare(CLONE_NEWNS) != 0 || mount(NULL, "/", NULL,
 		    MS_REC | MS_PRIVATE, NULL) != 0 ||
 		    !share_root(root, master, key)) {
-			check(0, "share: a root of the test's own");
+			tally_check(0, "share: a root of the test's own");
 			fflush(stdout);
 			_exit(1);
 		}
@@ -632,7 +627,7 @@ test_share_mount(const uint8_t blob[KEYS_HANDOFF_LEN],
 		fflush(stdout);
 		_exit(st);
 	}
-	check(pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+	tally_check(pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
 	    WEXITSTATUS(st) == 0, "share: the legs in their own namespace");
 	/* Its mounts went with it; what it left on disk goes here. */
 	(void)snprintf(p, sizeof(p), "%s" SESSION_IMAGE_ROOT "/" SHARE_LABEL,
@@ -649,7 +644,7 @@ test_share_mount(const uint8_t blob[KEYS_HANDOFF_LEN],
 	(void)rmdir(p);
 	(void)snprintf(p, sizeof(p), "%s/run", root);
 	(void)rmdir(p);
-	check(rmdir(root) == 0, "share: nothing of it is left");
+	tally_check(rmdir(root) == 0, "share: nothing of it is left");
 }
 
 int
@@ -662,81 +657,86 @@ main(void)
 	uint8_t	blob[KEYS_HANDOFF_LEN], nohome[KEYS_HANDOFF_LEN];
 	uint8_t	got[KEYS_DATA_KEY_LEN], want[KEYS_DATA_KEY_LEN];
 	char	kname[KEYS_BLOB_NAME_LEN + 1], kwant[KEYS_BLOB_NAME_LEN + 1];
-	const char	*fos;
 
+	tally_unplanned();
 	printf("=== monitor_keys ===\n");
 
 	memset(master, 0x33, sizeof(master));
 	/* The screen hash the stub would travel: a real bcrypt over "hunter2". */
-	check(keys_screen_hash(master, "hunter2", screen) == 0,
+	tally_check(keys_screen_hash(master, "hunter2", screen) == 0,
 	    "build screen hash");
 	memset(disk, 0x5a, sizeof(disk));
 	memset(home, 0x6b, sizeof(home));
 	memset(zero, 0, sizeof(zero));
-	check(keys_handoff_build(master, screen, disk, home, blob) == 0,
+	tally_check(keys_handoff_build(master, screen, disk, home, blob) == 0,
 	    "build handoff");
-	check(keys_handoff_build(master, screen, disk, NULL, nohome) == 0,
+	tally_check(keys_handoff_build(master, screen, disk, NULL, nohome) == 0,
 	    "build a handoff with no home key");
 
 	/* Fail closed before ingest. */
-	check(monitor_keys_have() == 0, "no master before ingest");
-	check(monitor_keys_session_key("work", got, sizeof(got)) == -1,
+	tally_check(monitor_keys_have() == 0, "no master before ingest");
+	tally_check(monitor_keys_session_key("work", got, sizeof(got)) == -1,
 	    "session_key fails with no master");
-	check(monitor_keys_screen_verify("hunter2") == -1,
+	tally_check(monitor_keys_screen_verify("hunter2") == -1,
 	    "screen_verify fails with no master");
-	check(monitor_keys_take_disk_key(dgot, sizeof(dgot)) == -1,
+	tally_check(monitor_keys_take_disk_key(dgot, sizeof(dgot)) == -1,
 	    "take_disk_key fails with no handoff");
-	check(monitor_keys_home_key(hgot, sizeof(hgot)) == -1,
+	tally_check(monitor_keys_home_key(hgot, sizeof(hgot)) == -1,
 	    "home_key fails with no handoff");
 
 	/* Ingest the handoff. */
-	check(monitor_keys_ingest(blob, sizeof(blob)) == 0, "ingest handoff");
-	check(monitor_keys_have() == 1, "master held after ingest");
+	tally_check(monitor_keys_ingest(blob, sizeof(blob)) == 0,
+	    "ingest handoff");
+	tally_check(monitor_keys_have() == 1, "master held after ingest");
 
 	/* Derived session key equals keys_data_key(master, id). */
-	check(keys_data_key(master, "work", want) == 0, "reference data_key");
-	check(monitor_keys_session_key("work", got, sizeof(got)) == 0 &&
+	tally_check(keys_data_key(master, "work", want) == 0,
+	    "reference data_key");
+	tally_check(monitor_keys_session_key("work", got, sizeof(got)) == 0 &&
 	    eq(got, want, sizeof(got)), "session_key matches keys_data_key");
 	/* Per-session separation. */
-	check(monitor_keys_session_key("browser", got, sizeof(got)) == 0 &&
+	tally_check(monitor_keys_session_key("browser", got,
+	    sizeof(got)) == 0 &&
 	    !eq(got, want, sizeof(got)), "session_key differs per session");
 	/* Wrong outlen refused. */
-	check(monitor_keys_session_key("work", got, sizeof(got) - 1) == -1,
+	tally_check(monitor_keys_session_key("work", got,
+	    sizeof(got) - 1) == -1,
 	    "session_key refuses wrong outlen");
 
 	/* The kernel store: its name and its key, as swmtool makes them. */
-	check(keys_blob_name(master, KEYS_BLOB_KERNELS, NULL, kwant) == 0 &&
+	tally_check(keys_blob_name(master, KEYS_BLOB_KERNELS, NULL,
+	    kwant) == 0 &&
 	    monitor_keys_kernels(kname, got, sizeof(got)) == 0 &&
 	    strcmp(kname, kwant) == 0, "kernels: the name keys_blob_name's");
-	check(keys_data_key(master, kwant, want) == 0 && eq(got, want,
+	tally_check(keys_data_key(master, kwant, want) == 0 && eq(got, want,
 	    sizeof(got)), "kernels: the key keys_data_key of the name");
-	check(monitor_keys_kernels(kname, got, sizeof(got) - 1) == -1,
+	tally_check(monitor_keys_kernels(kname, got, sizeof(got) - 1) == -1,
 	    "kernels: a wrong keylen refused");
 
 	/* Screen verify: right vs wrong password. */
-	check(monitor_keys_screen_verify("hunter2") == 0,
+	tally_check(monitor_keys_screen_verify("hunter2") == 0,
 	    "screen_verify accepts the right password");
-	check(monitor_keys_screen_verify("hunter3") != 0,
+	tally_check(monitor_keys_screen_verify("hunter3") != 0,
 	    "screen_verify rejects a wrong password");
 
 	/* The disk key: handed out exactly once, then gone. */
-	check(monitor_keys_take_disk_key(dgot, sizeof(dgot) - 1) == -1,
+	tally_check(monitor_keys_take_disk_key(dgot, sizeof(dgot) - 1) == -1,
 	    "take_disk_key refuses wrong outlen (and keeps the key)");
-	check(monitor_keys_take_disk_key(dgot, sizeof(dgot)) == 0 &&
+	tally_check(monitor_keys_take_disk_key(dgot, sizeof(dgot)) == 0 &&
 	    eq(dgot, disk, sizeof(dgot)), "take_disk_key returns the disk key");
 	memset(dgot, 0, sizeof(dgot));
-	check(monitor_keys_take_disk_key(dgot, sizeof(dgot)) == -1 &&
+	tally_check(monitor_keys_take_disk_key(dgot, sizeof(dgot)) == -1 &&
 	    eq(dgot, zero, sizeof(dgot)), "take_disk_key is one-shot");
-	check(monitor_keys_have() == 1,
+	tally_check(monitor_keys_have() == 1,
 	    "taking the disk key keeps the master");
 
 	/* The home key: held for the boot, handed out as often as asked. */
-	check(monitor_keys_home_key(hgot, sizeof(hgot) - 1) == -1,
+	tally_check(monitor_keys_home_key(hgot, sizeof(hgot) - 1) == -1,
 	    "home_key refuses wrong outlen");
-	check(monitor_keys_home_key(hgot, sizeof(hgot)) == 0 &&
+	tally_check(monitor_keys_home_key(hgot, sizeof(hgot)) == 0 &&
 	    eq(hgot, home, sizeof(hgot)), "home_key returns the home key");
 	memset(hgot, 0, sizeof(hgot));
-	check(monitor_keys_home_key(hgot, sizeof(hgot)) == 0 &&
+	tally_check(monitor_keys_home_key(hgot, sizeof(hgot)) == 0 &&
 	    eq(hgot, home, sizeof(hgot)),
 	    "home_key is not one-shot: a restarted session opens it again");
 	explicit_bzero(hgot, sizeof(hgot));
@@ -751,7 +751,8 @@ main(void)
 		pid_t			 pid;
 		int			 st;
 
-		check(pr != NULL, "the place record's scratch, the master "
+		tally_check(pr != NULL,
+		    "the place record's scratch, the master "
 		    "held");
 		if (pr != NULL)
 			memset(pr->place.master, 0x5a,
@@ -764,33 +765,34 @@ main(void)
 			    sizeof(got)) == -1 &&
 			    monitor_keys_home_key(hgot, sizeof(hgot)) == -1 &&
 			    monitor_keys_screen_verify("hunter2") == -1 ? 0 : 1);
-		check(pid > 0 && waitpid(pid, &st, 0) == pid &&
+		tally_check(pid > 0 && waitpid(pid, &st, 0) == pid &&
 		    WIFEXITED(st) && WEXITSTATUS(st) == 0,
 		    "a forked child holds no master (WIPEONFORK), nor the "
 		    "place record a job forked from");
-		check(monitor_keys_have() == 1,
+		tally_check(monitor_keys_have() == 1,
 		    "the parent still holds the master after fork");
 	}
 
 	/* A malformed handoff is refused and leaves the current master intact. */
-	check(monitor_keys_ingest(blob, sizeof(blob) - 1) == -1,
+	tally_check(monitor_keys_ingest(blob, sizeof(blob) - 1) == -1,
 	    "short handoff refused");
-	check(monitor_keys_have() == 1, "held master survives a bad ingest");
+	tally_check(monitor_keys_have() == 1,
+	    "held master survives a bad ingest");
 
 	/* Clear wipes it; back to fail-closed. */
 	monitor_keys_clear();
-	check(monitor_keys_have() == 0, "cleared");
-	check(monitor_keys_session_key("work", got, sizeof(got)) == -1,
+	tally_check(monitor_keys_have() == 0, "cleared");
+	tally_check(monitor_keys_session_key("work", got, sizeof(got)) == -1,
 	    "session_key fails after clear");
-	check(monitor_keys_kernels(kname, got, sizeof(got)) == 1,
+	tally_check(monitor_keys_kernels(kname, got, sizeof(got)) == 1,
 	    "kernels: no world held, 1");
-	check(monitor_keys_home_key(hgot, sizeof(hgot)) == -1,
+	tally_check(monitor_keys_home_key(hgot, sizeof(hgot)) == -1,
 	    "home_key fails after clear");
 
 	/* A world with no home image: the master, and no home key. */
-	check(monitor_keys_ingest(nohome, sizeof(nohome)) == 0 &&
+	tally_check(monitor_keys_ingest(nohome, sizeof(nohome)) == 0 &&
 	    monitor_keys_have() == 1, "ingest a handoff with no home key");
-	check(monitor_keys_home_key(hgot, sizeof(hgot)) == -1,
+	tally_check(monitor_keys_home_key(hgot, sizeof(hgot)) == -1,
 	    "home_key fails for a world with no home");
 	monitor_keys_clear();
 	explicit_bzero(nohome, sizeof(nohome));
@@ -800,15 +802,5 @@ main(void)
 	test_share_blob(blob, master);
 	test_share_mount(blob, master);
 
-	printf("\n%d tests, %d passed, %d failed, %d skipped\n", tests,
-	    passed, tests - passed, skipped);
-	if (tests != passed)
-		return (1);
-	/* check-root runs this as root: there a skip is the failure. */
-	fos = getenv("FAIL_ON_SKIP");
-	if (skipped > 0 && fos != NULL && strcmp(fos, "1") == 0) {
-		printf("FAIL_ON_SKIP: %d case(s) did not run\n", skipped);
-		return (1);
-	}
-	return (0);
+	return (tally_done());
 }

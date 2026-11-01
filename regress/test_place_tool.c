@@ -64,6 +64,7 @@
 #include "lib/libsession/backup_vm.h"
 #include "lib/libsession/dmcrypt.h"
 #include "lib/libsession/mon_points.h"
+#include "tally.h"
 #include "lib/libsession/mon_tm.h"	/* TM_PLACE_BASE_MS */
 #include "lib/libsession/session.h"	/* SESSION_TREE_ROOT */
 #include "lib/libsession/session_uid.h"	/* BACKUP_UID */
@@ -96,12 +97,6 @@
 
 /* Past it the supervisor kills the run and sweeps its rig (e2e.h). */
 #define WATCHDOG_S	1800
-
-static void
-check(int ok, const char *what)
-{
-	(void)tally_check(ok, "%s", what);
-}
 
 #define MIB		(1024 * 1024)
 #define HOME_SIZE	(320LL * MIB)
@@ -996,17 +991,20 @@ suite(int argc, char **argv)
 	    0 || put(badacctf, NETPLACE_SMB_USER " nope\n", 0600) != 0 ||
 	    make_place() != 0 ||
 	    make_home("the home at nine\n") != 0) {
-		check(0, "rig: the place, the home image, the passwords");
+		tally_check(0, "rig: the place, the home image, the passwords");
 		goto clean;
 	}
-	check(copy_home(KEYS_PLACE_USB) == 0, "rig: the home copied to the place, its "
+	tally_check(copy_home(KEYS_PLACE_USB) == 0,
+	    "rig: the home copied to the place, its "
 	    "header, its manifest");
 	if (tally_failed() > 0)
 		goto clean;
-	check(jailed, "the VMM: BACKUP_UID, no group, no new privileges");
-	check(make_two() == 0, "rig: a disk of two file systems, the place's "
+	tally_check(jailed, "the VMM: BACKUP_UID, no group, no new privileges");
+	tally_check(make_two() == 0,
+	    "rig: a disk of two file systems, the place's "
 	    "XFS the second");
-	check(knobs() == 0, "--tree and --vmlog: a TEST build's alone; the "
+	tally_check(knobs() == 0,
+	    "--tree and --vmlog: a TEST build's alone; the "
 	    "environment names no tree");
 	/*
 	 * The slow leg runs beside the others, its job's end minutes off;
@@ -1018,7 +1016,7 @@ suite(int argc, char **argv)
 		tally_skip_note(1, "slow: PLACE_TOOL_SLOW=0");
 	} else if ((n = readlink("/proc/self/exe", exe, sizeof(exe) - 1)) <=
 	    0 || (exe[n] = '\0', slow = slow_start(exe, &t0)) < 0) {
-		check(0, "slow: the fake tree, its VM beating forever");
+		tally_check(0, "slow: the fake tree, its VM beating forever");
 		goto clean;
 	}
 	if ((pid = fork()) == 0)
@@ -1026,15 +1024,16 @@ suite(int argc, char **argv)
 	if (pid < 0 || waitpid(pid, &st, 0) != pid || !WIFEXITED(st))
 		st = 0xff << 8;
 	for (i = 0; i < sizeof(what) / sizeof(what[0]); i++)
-		check((WEXITSTATUS(st) & (1 << i)) == 0, what[i]);
-	check(tap_legs() == 0, "tap: one not there refused, none made; an "
+		tally_check((WEXITSTATUS(st) & (1 << i)) == 0, "%s", what[i]);
+	tally_check(tap_legs() == 0,
+	    "tap: one not there refused, none made; an "
 	    "--ip outside 100.64/10 refused; a comma in the password said");
 	/* The network targets: the server VM made once (netplace-vm). */
 	if ((k = netplace_up(&np, dir, tree)) > 0) {
 		tally_skip_note(9, "no NFS and Samba server VM (make -C "
 		    "regress netplace-vm)");
 	} else if (k < 0)
-		check(0, "net: the test's network and its server up");
+		tally_check(0, "net: the test's network and its server up");
 	for (kind = KEYS_PLACE_NFS; k == 0 && kind <= KEYS_PLACE_SMB;
 	    kind++) {
 		char	w[160];
@@ -1042,7 +1041,7 @@ suite(int argc, char **argv)
 
 		(void)snprintf(w, sizeof(w), "%s: rig: the home copied to the "
 		    "target, its header, its manifest", t);
-		check(copy_home(kind) == 0, w);
+		tally_check(copy_home(kind) == 0, "%s", w);
 		if (tally_failed() > 0)
 			break;
 		if ((pid = fork()) == 0)
@@ -1052,12 +1051,13 @@ suite(int argc, char **argv)
 		for (i = 0; i < sizeof(net) / sizeof(net[0]) - (kind ==
 		    KEYS_PLACE_NFS); i++) {
 			(void)snprintf(w, sizeof(w), "%s: %s", t, net[i]);
-			check((WEXITSTATUS(st) & (1 << i)) == 0, w);
+			tally_check((WEXITSTATUS(st) & (1 << i)) == 0, "%s", w);
 		}
 	}
 	netplace_stop(&np, 0);
 	if (slow > 0)
-		check(slow_end(slow, t0) == 0, "slow: a VM that beats forever: "
+		tally_check(slow_end(slow, t0) == 0,
+		    "slow: a VM that beats forever: "
 		    "place list ends at its job's end, said");
 	if (tally_failed() > 0)
 		printf("  (swmtool's last output: %s; the VMs' log: %s)\n", out,

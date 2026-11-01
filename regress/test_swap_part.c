@@ -32,18 +32,8 @@
 #include <unistd.h>
 
 #include "lib/libsession/swap_part.h"
+#include "tally.h"
 
-static int	failures, tests;
-
-#define CHECK(cond, name) do {						\
-	tests++;							\
-	if (!(cond)) {							\
-		fprintf(stderr, "FAIL: %s\n", (name));			\
-		failures++;						\
-	} else {							\
-		fprintf(stderr, "  ok: %s\n", (name));			\
-	}								\
-} while (0)
 
 static uint32_t
 le32(const uint8_t *p)
@@ -60,7 +50,8 @@ test_header(void)
 	uint8_t			page[4096];
 
 	memset(page, 0xa5, sizeof(page));
-	CHECK(swap_hdr_make(page, sizeof(page), 512ULL << 20, uuid) == 0 &&
+	tally_check(swap_hdr_make(page, sizeof(page), 512ULL << 20,
+	    uuid) == 0 &&
 	    le32(page + 1024) == 1 &&
 	    le32(page + 1028) == (512U << 20) / 4096 - 1 &&
 	    le32(page + 1032) == 0 && memcmp(page + 1036, uuid, 16) == 0 &&
@@ -68,11 +59,12 @@ test_header(void)
 	    memcmp(page + 4096 - 10, "SWAPSPACE2", 10) == 0 &&
 	    page[0] == 0 && page[1023] == 0 && page[4096 - 11] == 0,
 	    "header: version 1, last page, no bad, uuid, name, magic last");
-	CHECK(swap_hdr_make(page, sizeof(page), 9 * 4096, uuid) == -1 &&
+	tally_check(swap_hdr_make(page, sizeof(page), 9 * 4096, uuid) == -1 &&
 	    swap_hdr_make(page, sizeof(page), 10 * 4096, uuid) == 0 &&
 	    le32(page + 1028) == 9,
 	    "header: under ten pages refused, ten taken");
-	CHECK(swap_hdr_make(page, sizeof(page), ((uint64_t)UINT32_MAX + 2) *
+	tally_check(swap_hdr_make(page, sizeof(page),
+	    ((uint64_t)UINT32_MAX + 2) *
 	    4096, uuid) == -1 && swap_hdr_make(page, 512, 1 << 20, uuid) == -1,
 	    "header: a last page past 32 bits, a page too small: refused");
 }
@@ -135,7 +127,7 @@ test_find(void)
 	char	dir[] = "/tmp/swappart.XXXXXX", sys[256], out[64], cmd[300];
 
 	if (mkdtemp(dir) == NULL) {
-		CHECK(0, "a directory of our own");
+		tally_check(0, "a directory of our own");
 		return;
 	}
 	(void)snprintf(sys, sizeof(sys), "%s/class/block", dir);
@@ -146,23 +138,27 @@ test_find(void)
 	part(dir, "nvme0n1", "nvme0n1p2", "PARTNAME=swap\n");
 	part(dir, "nvme0n1", "nvme0n1p3", "PARTN=3\nPARTNAME=swmdata\n");
 	part(dir, "sda", "sda1", "PARTNAME=swap\n");
-	CHECK(swap_part_find(sys, "/dev/nvme0n1p3", out, sizeof(out)) == 0 &&
+	tally_check(swap_part_find(sys, "/dev/nvme0n1p3", out,
+	    sizeof(out)) == 0 &&
 	    strcmp(out, "/dev/nvme0n1p2") == 0,
 	    "find: swmdata's disk's swap, not another disk's");
-	CHECK(swap_part_find(sys, "/dev/sda1", out, sizeof(out)) == -1,
+	tally_check(swap_part_find(sys, "/dev/sda1", out, sizeof(out)) == -1,
 	    "find: a disk whose one swap is the part itself: none");
-	CHECK(swap_part_find(sys, "/dev/nvme0n1p3", out, 8) == -1,
+	tally_check(swap_part_find(sys, "/dev/nvme0n1p3", out, 8) == -1,
 	    "find: a path past its buffer refused");
-	CHECK(swap_part_find(sys, "/dev/nosuch", out, sizeof(out)) == -1 &&
+	tally_check(swap_part_find(sys, "/dev/nosuch", out,
+	    sizeof(out)) == -1 &&
 	    swap_part_find(sys, "/dev/", out, sizeof(out)) == -1,
 	    "find: no such partition, no name: none");
 	/* A second partition named swap on the disk: none taken. */
 	part(dir, "nvme0n1", "nvme0n1p4", "PARTNAME=swap\n");
-	CHECK(swap_part_find(sys, "/dev/nvme0n1p3", out, sizeof(out)) == -1,
+	tally_check(swap_part_find(sys, "/dev/nvme0n1p3", out,
+	    sizeof(out)) == -1,
 	    "find: two named swap: none taken");
 	/* PARTNAME=swapx, and swap not on a line of its own: not swap. */
 	put(dir, "devices/nvme0n1/nvme0n1p4/uevent", "PARTNAME=swapx\n");
-	CHECK(swap_part_find(sys, "/dev/nvme0n1p3", out, sizeof(out)) == 0 &&
+	tally_check(swap_part_find(sys, "/dev/nvme0n1p3", out,
+	    sizeof(out)) == 0 &&
 	    strcmp(out, "/dev/nvme0n1p2") == 0,
 	    "find: a name that starts with swap is not it");
 	(void)snprintf(cmd, sizeof(cmd), "rm -rf '%s'", dir);
@@ -172,9 +168,8 @@ test_find(void)
 int
 main(void)
 {
+	tally_unplanned();
 	test_header();
 	test_find();
-	fprintf(stderr, "test_swap_part: %d/%d passed\n", tests - failures,
-	    tests);
-	return (failures != 0);
+	return (tally_done());
 }

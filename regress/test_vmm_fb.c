@@ -38,6 +38,7 @@
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
 #include "vmm/vmm_exit.h"
+#include "tally.h"
 
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -53,24 +54,11 @@
 #include <string.h>
 #include <unistd.h>
 
-static int	tests, failures;
 
 /* The size the host claims, small enough to check every pixel of. */
 #define FB_W	64
 #define FB_H	48
 
-
-static void
-check(int cond, const char *what)
-{
-	tests++;
-	if (cond)
-		printf("  PASS: %s\n", what);
-	else {
-		failures++;
-		printf("  FAIL: %s\n", what);
-	}
-}
 
 /*
  * Receive the prologue exactly as the compositor does: on a throwaway
@@ -174,6 +162,7 @@ main(int argc, char **argv)
 	void			*ro, *rw;
 	static char		errlog[65536];
 
+	tally_unplanned();
 	int			sv[2], ep[2], passed = -1, status, ended, last;
 
 	if (argc < 2) {
@@ -209,18 +198,18 @@ main(int argc, char **argv)
 		return (2);
 
 	if (take_prologue(sv[0], &body, &passed) != 0) {
-		check(0, "the VMM announces the window before the guest");
+		tally_check(0, "the VMM announces the window before the guest");
 		goto done;
 	}
-	check(1, "the VMM announces the window before the guest speaks");
-	check(body.shm_id != 0, "the announcement names a region");
-	check(body.size > 0, "the announcement carries a size");
-	check(passed >= 0, "a descriptor rides with it");
+	tally_check(1, "the VMM announces the window before the guest speaks");
+	tally_check(body.shm_id != 0, "the announcement names a region");
+	tally_check(body.size > 0, "the announcement carries a size");
+	tally_check(passed >= 0, "a descriptor rides with it");
 
 	if (passed < 0)
 		goto done;
 
-	check(fstat(passed, &sb) == 0 && (size_t)sb.st_size == body.size,
+	tally_check(fstat(passed, &sb) == 0 && (size_t)sb.st_size == body.size,
 	    "the descriptor is exactly the size announced");
 
 	/*
@@ -230,20 +219,20 @@ main(int argc, char **argv)
 	 */
 	rw = mmap(NULL, (size_t)body.size, PROT_READ | PROT_WRITE,
 	    MAP_SHARED, passed, 0);
-	check(rw == MAP_FAILED,
+	tally_check(rw == MAP_FAILED,
 	    "the descriptor cannot be mapped writable");
 	if (rw != MAP_FAILED)
 		(void)munmap(rw, (size_t)body.size);
-	check(write(passed, "x", 1) == -1,
+	tally_check(write(passed, "x", 1) == -1,
 	    "nor written: the region is sealed against writes");
 
 	ro = mmap(NULL, (size_t)body.size, PROT_READ, MAP_SHARED, passed, 0);
-	check(ro != MAP_FAILED, "it can be mapped for reading");
+	tally_check(ro != MAP_FAILED, "it can be mapped for reading");
 	if (ro != MAP_FAILED)
 		(void)munmap(ro, (size_t)body.size);
 
 	/* Sealed: the object cannot be resized under the mapping. */
-	check(ftruncate(passed, (off_t)body.size / 2) != 0,
+	tally_check(ftruncate(passed, (off_t)body.size / 2) != 0,
 	    "the region cannot be shrunk out from under a mapping");
 
 	/*
@@ -255,10 +244,10 @@ main(int argc, char **argv)
 	 */
 	bus_conn_init(&conn, sv[0], BUS_ROLE_COMPOSITOR);
 	if (bus_conn_handshake_client(&conn) != 0) {
-		check(0, "the guest handshakes after the prologue");
+		tally_check(0, "the guest handshakes after the prologue");
 		goto done;
 	}
-	check(1, "the guest handshakes after the prologue is consumed");
+	tally_check(1, "the guest handshakes after the prologue is consumed");
 
 	/*
 	 * The guest's compositor draws into the VMM's window and
@@ -273,7 +262,7 @@ main(int argc, char **argv)
 	msg.u.output_size.width = FB_W;
 	msg.u.output_size.height = FB_H;
 	if (bus_conn_send(&conn, &msg) != 0) {
-		check(0, "OUTPUT_SIZE reaches the guest");
+		tally_check(0, "OUTPUT_SIZE reaches the guest");
 		goto done;
 	}
 	memset(&msg, 0, sizeof(msg));
@@ -281,10 +270,10 @@ main(int argc, char **argv)
 	msg.hdr.len = 0;
 	if (bus_conn_send(&conn, &msg) != 0 ||
 	    bus_conn_recv(&conn, &msg) != 0) {
-		check(0, "the guest answers a PING after OUTPUT_SIZE");
+		tally_check(0, "the guest answers a PING after OUTPUT_SIZE");
 		goto done;
 	}
-	check(msg.hdr.type == BUS_MSG_PONG,
+	tally_check(msg.hdr.type == BUS_MSG_PONG,
 	    "the guest's first word after OUTPUT_SIZE is the PONG: "
 	    "no region announced, no frame before a client maps");
 
@@ -299,7 +288,7 @@ main(int argc, char **argv)
 	msg.hdr.type = BUS_MSG_SHUTDOWN;
 	msg.hdr.len = 0;
 	if (bus_conn_send(&conn, &msg) != 0) {
-		check(0, "SHUTDOWN reaches the guest");
+		tally_check(0, "SHUTDOWN reaches the guest");
 		goto done;
 	}
 	/* Nothing else may follow: the next thing on the wire is its end. */
@@ -312,7 +301,8 @@ main(int argc, char **argv)
 	if (!ended)
 		printf("    after SHUTDOWN the guest still sent type %d\n",
 		    last);
-	check(ended, "after SHUTDOWN the wire ends, with nothing else said");
+	tally_check(ended,
+	    "after SHUTDOWN the wire ends, with nothing else said");
 	(void)close(sv[0]);
 	sv[0] = -1;
 	(void)drain(ep[0], errlog, sizeof(errlog));
@@ -321,7 +311,8 @@ main(int argc, char **argv)
 	if (!(WIFEXITED(status) && WEXITSTATUS(status) == VMM_EXIT_CLEAN &&
 	    strstr(errlog, "guest powered off") != NULL))
 		printf("    VMM output:\n%s\n", errlog);
-	check(WIFEXITED(status) && WEXITSTATUS(status) == VMM_EXIT_CLEAN &&
+	tally_check(WIFEXITED(status) &&
+	    WEXITSTATUS(status) == VMM_EXIT_CLEAN &&
 	    strstr(errlog, "guest powered off") != NULL,
 	    "the guest powered itself off and the VMM exited 0");
 
@@ -340,23 +331,23 @@ main(int argc, char **argv)
 	(void)close(ep[0]);
 	ep[0] = -1;
 	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) {
-		check(0, "a second guest could be started");
+		tally_check(0, "a second guest could be started");
 		goto done;
 	}
 	if (pipe(ep) != 0) {
 		(void)close(sv[0]);
 		(void)close(sv[1]);
 		sv[0] = -1;
-		check(0, "a second guest could be started");
+		tally_check(0, "a second guest could be started");
 		goto done;
 	}
 	pid = start_vmm(vmm, argc >= 3 ? argv[2] : NULL, sv, ep);
 	if (pid < 0) {
-		check(0, "a second guest could be started");
+		tally_check(0, "a second guest could be started");
 		goto done;
 	}
 	if (take_prologue(sv[0], &body, &passed) != 0) {
-		check(0, "the second guest's window is announced");
+		tally_check(0, "the second guest's window is announced");
 		goto done;
 	}
 	(void)close(passed);
@@ -379,7 +370,7 @@ main(int argc, char **argv)
 		ssize_t	w;
 
 		w = write(sv[0], &msg.hdr, sizeof(msg.hdr) + msg.hdr.len);
-		check(w == (ssize_t)(sizeof(msg.hdr) + msg.hdr.len),
+		tally_check(w == (ssize_t)(sizeof(msg.hdr) + msg.hdr.len),
 		    "a message that is not a HELLO but would pass every "
 		    "check after the type opens the wire");
 	}
@@ -396,7 +387,8 @@ main(int argc, char **argv)
 	    strstr(errlog, "guest asked to reboot") != NULL &&
 	    strstr(errlog, "compositor ended: status 1") != NULL))
 		printf("    VMM output:\n%s\n", errlog);
-	check(WIFEXITED(status) && WEXITSTATUS(status) == VMM_EXIT_REBOOT &&
+	tally_check(WIFEXITED(status) &&
+	    WEXITSTATUS(status) == VMM_EXIT_REBOOT &&
 	    strstr(errlog, "guest asked to reboot") != NULL &&
 	    strstr(errlog, "compositor ended: status 1") != NULL,
 	    "a compositor whose handshake fails ends the guest as a reboot: "
@@ -416,6 +408,5 @@ done:
 	if (ep[0] >= 0)
 		(void)close(ep[0]);
 
-	printf("--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures > 0 ? 1 : 0);
+	return (tally_done());
 }

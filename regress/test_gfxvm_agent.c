@@ -30,22 +30,11 @@
 #include "lib/libsession/gfxvm_agent.h"
 #include "vmm/vgpu_frame.h"
 #include "vmm/virtio_mmio.h"
+#include "tally.h"
 
 #include <stdio.h>
 #include <string.h>
 
-static int	failures;
-static int	tests;
-
-#define CHECK(cond, name) do {						\
-	tests++;							\
-	if (!(cond)) {							\
-		fprintf(stderr, "FAIL: %s\n", (name));			\
-		failures++;						\
-	} else {							\
-		fprintf(stderr, "  ok: %s\n", (name));			\
-	}								\
-} while (0)
 
 /* The fakes: vmm-gfx of slot s is socket 100 + s. */
 static struct {
@@ -211,15 +200,16 @@ test_none(void)
 
 	fresh(0);
 	n = add(b, 0, 1);
-	CHECK(feed(b, n) == 0 && nout == GFXVM_AGENT_OUT && is_end(0, 0) &&
+	tally_check(feed(b, n) == 0 && nout == GFXVM_AGENT_OUT && is_end(0,
+	    0) &&
 	    a.slot[0].live && fk.spawns == 1,
 	    "no vmm-gfx: an ADD asks for one and, given none, ends its tag");
 	n = hello(b, 0);
-	CHECK(feed(b, n) == 0 && nout == 0,
+	tally_check(feed(b, n) == 0 && nout == 0,
 	    "an ended tag's record is dropped: its END went once");
 	n = del(b, 0);
 	n += add(b + n, GFXVM_SLOTS, 1);
-	CHECK(feed(b, n) == 0 && nout == GFXVM_AGENT_OUT &&
+	tally_check(feed(b, n) == 0 && nout == GFXVM_AGENT_OUT &&
 	    is_end(0, GFXVM_SLOTS), "DEL, the slot's next ADD: its END");
 
 	/* Two ADDs cut a byte at a time: the same answers. */
@@ -231,13 +221,13 @@ test_none(void)
 		if (feed(b + i, 1) != 0 || (nout != 0 &&
 		    !is_end(0, i < n / 2 ? 0 : 1)))
 			ok = 0;
-	CHECK(ok && a.slot[0].ended && a.slot[1].ended,
+	tally_check(ok && a.slot[0].ended && a.slot[1].ended,
 	    "records cut a byte at a time are read whole, each tag ended");
 	gfxvm_agent_init(&a, say, NULL);
 	n = add(b, 0, 1);
-	CHECK(feed(b, n) == 0 && is_end(0, 0),
+	tally_check(feed(b, n) == 0 && is_end(0, 0),
 	    "with no callbacks, no vmm-gfx: the same END");
-	CHECK(said > 0, "it says what it did");
+	tally_check(said > 0, "it says what it did");
 }
 
 static void
@@ -255,12 +245,12 @@ test_relay(void)
 	fresh(1);
 	n = add(b, 0, 1);
 	n += add(b + n, 1, 2);
-	CHECK(feed(b, n) == 0 && nout == 0 && fk.spawns == 2 &&
+	tally_check(feed(b, n) == 0 && nout == 0 && fk.spawns == 2 &&
 	    a.slot[0].fd == 101 && a.slot[1].fd == 102 && fk.last_cpu == 200 &&
 	    fk.last_ram == 1ULL << 30,
 	    "an ADD starts its tag's vmm-gfx with the client's RAM and cpu.max");
 	n = hello(b, 1);
-	CHECK(feed(b, n) == 0 && nout == 0 && fk.sent_fd == 102 &&
+	tally_check(feed(b, n) == 0 && nout == 0 && fk.sent_fd == 102 &&
 	    fk.sent_len == sizeof(struct vgw_hello),
 	    "a client's message goes to its own tag's vmm-gfx");
 
@@ -273,7 +263,7 @@ test_relay(void)
 	memset(capset, 0, sizeof(capset));
 	memcpy(capset, &c, sizeof(c));
 	memcpy(&h, out, sizeof(h));
-	CHECK(gfx(2, capset, sizeof(capset), 0) == 0 &&
+	tally_check(gfx(2, capset, sizeof(capset), 0) == 0 &&
 	    nout == sizeof(h) + sizeof(capset) &&
 	    (memcpy(&h, out, sizeof(h)), h.word == VGT_WORD(VGT_CHAN_WIRE, 1)) &&
 	    memcmp(out + sizeof(h), capset, sizeof(capset)) == 0,
@@ -286,7 +276,7 @@ test_relay(void)
 	mg.hdr.seq = 9;
 	mg.res = 7;
 	mg.size = 4096;
-	CHECK(gfx(2, &mg, sizeof(mg), 0) == 0 && fk.closes == 0 &&
+	tally_check(gfx(2, &mg, sizeof(mg), 0) == 0 && fk.closes == 0 &&
 	    nout == sizeof(h) + sizeof(g) &&
 	    (memcpy(&h, out, sizeof(h)),
 	    h.word == VGT_WORD(VGT_CHAN_TRUNK, 1) && h.len == sizeof(g)) &&
@@ -302,7 +292,8 @@ test_relay(void)
 	r.hdr.len = sizeof(r);
 	r.hdr.seq = 9;
 	r.code = VGPU_RESP_ERR_UNSPEC;
-	CHECK(gfx(2, &r, sizeof(r), 0) == 0 && nout == sizeof(h) + sizeof(r) &&
+	tally_check(gfx(2, &r, sizeof(r), 0) == 0 &&
+	    nout == sizeof(h) + sizeof(r) &&
 	    (memcpy(&h, out, sizeof(h)), h.word == VGT_WORD(VGT_CHAN_WIRE, 1)),
 	    "a MAP_REPLY not OK, with no descriptor, goes as it is");
 
@@ -310,7 +301,7 @@ test_relay(void)
 	r.code = VGPU_RESP_OK_NODATA;
 	r.cache = VGW_CACHE_CACHED;
 	r.size = 4096;
-	CHECK(gfx(2, &r, sizeof(r), 1) == 0 && is_end(0, 1) &&
+	tally_check(gfx(2, &r, sizeof(r), 1) == 0 && is_end(0, 1) &&
 	    fk.closes == 2 && a.slot[1].fd == -1 && fk.kills == 1 &&
 	    a.slot[0].fd == 101,
 	    "a MAP_REPLY OK with a descriptor, dom0's shape: closed, that "
@@ -318,60 +309,60 @@ test_relay(void)
 	fresh(1);
 	n = add(b, 0, 1);
 	(void)feed(b, n);
-	CHECK(gfx(1, &r, sizeof(r), 0) == 0 && is_end(0, 0),
+	tally_check(gfx(1, &r, sizeof(r), 0) == 0 && is_end(0, 0),
 	    "a MAP_REPLY OK with no descriptor ends it");
 	fresh(1);
 	(void)feed(b, n);
-	CHECK(gfx(1, &mg, sizeof(mg), 1) == 0 && is_end(0, 0) &&
+	tally_check(gfx(1, &mg, sizeof(mg), 1) == 0 && is_end(0, 0) &&
 	    fk.closes == 2, "a MAP_GEM with a descriptor: closed, ended");
 	fresh(1);
 	(void)feed(b, n);
 	mg.pad = 1;
-	CHECK(gfx(1, &mg, sizeof(mg), 0) == 0 && is_end(0, 0),
+	tally_check(gfx(1, &mg, sizeof(mg), 0) == 0 && is_end(0, 0),
 	    "a MAP_GEM whose pad is not 0 ends it");
 	fresh(1);
 	(void)feed(b, n);
-	CHECK(gfx(1, &mg, sizeof(mg) - 8, 0) == 0 && is_end(0, 0),
+	tally_check(gfx(1, &mg, sizeof(mg) - 8, 0) == 0 && is_end(0, 0),
 	    "a MAP_GEM cut short ends it");
 	fresh(1);
 	(void)feed(b, n);
-	CHECK(gfx(1, &r, sizeof(r), 2) == 0 && is_end(0, 0) &&
+	tally_check(gfx(1, &r, sizeof(r), 2) == 0 && is_end(0, 0) &&
 	    fk.closes == 3, "two descriptors: both closed, the vmm-gfx ended");
 	fresh(1);
 	(void)feed(b, n);
 	memset(&f, 0, sizeof(f));
 	f.hdr.type = VGW_FENCE;
 	f.hdr.len = sizeof(f);
-	CHECK(gfx(1, &f, sizeof(f), 0) == 0 && is_end(0, 0),
+	tally_check(gfx(1, &f, sizeof(f), 0) == 0 && is_end(0, 0),
 	    "a type vmm-gfx never sends ends it");
 	fresh(1);
 	(void)feed(b, n);
 	f.hdr.type = VGW_FENCE_SIGNALED;
-	CHECK(gfx(1, &f, sizeof(f), 1) == 0 && is_end(0, 0),
+	tally_check(gfx(1, &f, sizeof(f), 1) == 0 && is_end(0, 0),
 	    "a descriptor beside a FENCE_SIGNALED ends it");
 	fresh(1);
 	(void)feed(b, n);
-	CHECK(gfx(1, &f, 9, 0) == 0 && is_end(0, 0),
+	tally_check(gfx(1, &f, 9, 0) == 0 && is_end(0, 0),
 	    "a message cut short ends it");
 	fresh(1);
 	(void)feed(b, n);
-	CHECK(gfx(1, NULL, 0, 0) == 0 && is_end(0, 0) && fk.kills == 1,
+	tally_check(gfx(1, NULL, 0, 0) == 0 && is_end(0, 0) && fk.kills == 1,
 	    "a hang-up ends it");
 	fresh(1);
 	(void)feed(b, n);
 	fk.send_ok = 0;
 	n = hello(b, 0);
-	CHECK(feed(b, n) == 0 && is_end(0, 0) && fk.kills == 1,
+	tally_check(feed(b, n) == 0 && is_end(0, 0) && fk.kills == 1,
 	    "a vmm-gfx that takes no message is ended");
 
 	/* DEL kills; a slot with none answers nothing. */
 	fresh(1);
 	n = add(b, 0, 1);
 	n += del(b + n, 0);
-	CHECK(feed(b, n) == 0 && nout == 0 && fk.kills == 1 &&
+	tally_check(feed(b, n) == 0 && nout == 0 && fk.kills == 1 &&
 	    a.slot[0].fd == -1 && !a.slot[0].live,
 	    "a DEL kills its vmm-gfx, and writes no END");
-	CHECK(gfx(1, &f, sizeof(f), 0) == 0 && nout == 0,
+	tally_check(gfx(1, &f, sizeof(f), 0) == 0 && nout == 0,
 	    "a read of a slot with no vmm-gfx answers nothing");
 }
 
@@ -387,18 +378,19 @@ test_refused(void)
 	fresh(1);
 	h.word = VGT_WORD(VGT_CHAN_WIRE, 0);
 	h.len = 0;
-	CHECK(feed((uint8_t *)&h, sizeof(h)) == -1,
+	tally_check(feed((uint8_t *)&h, sizeof(h)) == -1,
 	    "refused: a length of 0");
 	fresh(1);
 	h.len = VGT_MSG_MAX + 1;
-	CHECK(feed((uint8_t *)&h, sizeof(h)) == -1,
+	tally_check(feed((uint8_t *)&h, sizeof(h)) == -1,
 	    "refused: a length past the longest message");
 	fresh(1);
 	n = hello(b, 0);
-	CHECK(feed(b, n) == -1, "refused: a record of a tag never added");
+	tally_check(feed(b, n) == -1, "refused: a record of a tag never added");
 	fresh(1);
 	n = add(b, 0, 2);
-	CHECK(feed(b, n) == -1, "refused: an ADD of a slot not its tag's");
+	tally_check(feed(b, n) == -1,
+	    "refused: an ADD of a slot not its tag's");
 	fresh(1);
 	memset(&m, 0, sizeof(m));
 	m.hdr.type = VGT_ADD;
@@ -407,39 +399,41 @@ test_refused(void)
 	m.cpu = GFXVM_CPU_MAX_PCT + 1;
 	m.ram = 1;
 	n = rec(b, VGT_CHAN_TRUNK, 0, &m, sizeof(m));
-	CHECK(feed(b, n) == -1, "refused: an ADD's cpu.max past the bound");
+	tally_check(feed(b, n) == -1,
+	    "refused: an ADD's cpu.max past the bound");
 	fresh(1);
 	n = add(b, 0, 1);
 	n += add(b + n, GFXVM_SLOTS, 1);
-	CHECK(feed(b, n) == -1, "refused: a second ADD of a live slot");
+	tally_check(feed(b, n) == -1, "refused: a second ADD of a live slot");
 	fresh(1);
 	n = add(b, GFXVM_SLOTS, 1);
 	n += del(b + n, GFXVM_SLOTS);
 	n += add(b + n, 0, 1);
-	CHECK(feed(b, n) == -1, "refused: an ADD of a tag older than the "
+	tally_check(feed(b, n) == -1, "refused: an ADD of a tag older than the "
 	    "slot's last (decision 22)");
 	fresh(1);
 	n = del(b, 0);
-	CHECK(feed(b, n) == -1, "refused: a DEL of a tag not live");
+	tally_check(feed(b, n) == -1, "refused: a DEL of a tag not live");
 	fresh(1);
 	n = add(b, 0, 1);
 	n += del(b + n, GFXVM_SLOTS);
-	CHECK(feed(b, n) == -1, "refused: a DEL of another tag of the slot");
+	tally_check(feed(b, n) == -1,
+	    "refused: a DEL of another tag of the slot");
 	fresh(1);
 	memset(&e, 0, sizeof(e));
 	e.hdr.type = VGT_END;
 	e.hdr.len = sizeof(e);
 	n = add(b, 0, 1);
 	n += rec(b + n, VGT_CHAN_TRUNK, 0, &e, sizeof(e));
-	CHECK(feed(b, n) == -1, "refused: an END, the agent's own");
+	tally_check(feed(b, n) == -1, "refused: an END, the agent's own");
 	fresh(1);
 	n = add(b, 0, 1);
 	n += rec(b + n, VGT_CHAN_FRAME, 0, &e, sizeof(e));
-	CHECK(feed(b, n) == -1, "refused: the frame channel");
+	tally_check(feed(b, n) == -1, "refused: the frame channel");
 	fresh(1);
 	n = add(b, 0, 1);
 	n += rec(b + n, VGT_CHAN_WIRE, 0, "x", 1);
-	CHECK(feed(b, n) == -1, "refused: a wire record shorter than a "
+	tally_check(feed(b, n) == -1, "refused: a wire record shorter than a "
 	    "message");
 	fresh(1);
 	{
@@ -450,12 +444,13 @@ test_refused(void)
 		f.hdr.len = sizeof(f);
 		n = add(b, 0, 1);
 		n += rec(b + n, VGT_CHAN_WIRE, 0, &f, sizeof(f));
-		CHECK(feed(b, n) == -1, "refused: a message vmm-gfx sends, "
+		tally_check(feed(b, n) == -1,
+		    "refused: a message vmm-gfx sends, "
 		    "which no client does");
 	}
 	fresh(0);
 	n = add(b, 0, 1);
-	CHECK(gfxvm_agent_feed(&a, b, n, out, GFXVM_AGENT_OUT - 1,
+	tally_check(gfxvm_agent_feed(&a, b, n, out, GFXVM_AGENT_OUT - 1,
 	    &nout) == -1, "refused: no room for the END");
 }
 
@@ -485,7 +480,7 @@ test_export(void)
 	x.hdr.seq = 3;
 	x.res = 70;
 	k = rec(b, VGT_CHAN_FRAME, 0, &x, sizeof(x));
-	CHECK(feed(b, k) == 0 && nout == 0 && fk.sent_fd == 101 &&
+	tally_check(feed(b, k) == 0 && nout == 0 && fk.sent_fd == 101 &&
 	    fk.sent_len == sizeof(w) &&
 	    (memcpy(&w, fk.sent, sizeof(w)), vgw_check(fk.sent, sizeof(w)) ==
 	    VGW_EXPORT && w.hdr.seq == 3 && w.res == 70 && w.pad == 0),
@@ -498,7 +493,7 @@ test_export(void)
 	xg.code = VGF_OK;
 	xg.res = 70;
 	xg.gem = 9;
-	CHECK(gfx(1, &xg, sizeof(xg), 0) == 0 &&
+	tally_check(gfx(1, &xg, sizeof(xg), 0) == 0 &&
 	    nout == sizeof(h) + sizeof(r) &&
 	    (memcpy(&h, out, sizeof(h)), h.word ==
 	    VGT_WORD(VGT_CHAN_TRUNK, 0)) &&
@@ -510,37 +505,37 @@ test_export(void)
 	    "seq, code, R and G");
 	xg.code = VGF_UNKNOWN;
 	xg.gem = 0;
-	CHECK(gfx(1, &xg, sizeof(xg), 0) == 0 &&
+	tally_check(gfx(1, &xg, sizeof(xg), 0) == 0 &&
 	    (memcpy(&r, out + sizeof(h), sizeof(r)), r.code == VGF_UNKNOWN &&
 	    r.gem == 0), "export: a code not OK, with no G, passed on");
 
 	/* What breaks it: that vmm-gfx ended. */
 	xg.code = VGF_OK;
-	CHECK(gfx(1, &xg, sizeof(xg), 0) == 0 && is_end(0, 0),
+	tally_check(gfx(1, &xg, sizeof(xg), 0) == 0 && is_end(0, 0),
 	    "export: OK with no G ends the vmm-gfx");
 	fresh(1);
 	(void)feed(ab, n);
 	xg.code = VGF_KIND;
 	xg.gem = 9;
-	CHECK(gfx(1, &xg, sizeof(xg), 0) == 0 && is_end(0, 0),
+	tally_check(gfx(1, &xg, sizeof(xg), 0) == 0 && is_end(0, 0),
 	    "export: a G with a code not OK ends it");
 	fresh(1);
 	(void)feed(ab, n);
 	xg.code = 77;
 	xg.gem = 0;
-	CHECK(gfx(1, &xg, sizeof(xg), 0) == 0 && is_end(0, 0),
+	tally_check(gfx(1, &xg, sizeof(xg), 0) == 0 && is_end(0, 0),
 	    "export: a code that is none of EXPORT_REPLY's ends it");
 	fresh(1);
 	(void)feed(ab, n);
 	xg.code = VGF_OK;
 	xg.gem = 9;
-	CHECK(gfx(1, &xg, sizeof(xg), 1) == 0 && is_end(0, 0) &&
+	tally_check(gfx(1, &xg, sizeof(xg), 1) == 0 && is_end(0, 0) &&
 	    fk.closes == 2, "export: an EXPORT_GEM with a descriptor: closed, "
 	    "ended");
 	fresh(1);
 	(void)feed(ab, n);
 	xg.pad = 1;
-	CHECK(gfx(1, &xg, sizeof(xg), 0) == 0 && is_end(0, 0),
+	tally_check(gfx(1, &xg, sizeof(xg), 0) == 0 && is_end(0, 0),
 	    "export: an EXPORT_GEM whose pad is not 0 ends it");
 
 	/* The VMM's frame record broken: the trunk is. */
@@ -548,7 +543,8 @@ test_export(void)
 	(void)feed(ab, n);
 	x.pad = 1;
 	k = rec(b, VGT_CHAN_FRAME, 0, &x, sizeof(x));
-	CHECK(feed(b, k) == -1, "export: an EXPORT whose pad is not 0: the "
+	tally_check(feed(b, k) == -1,
+	    "export: an EXPORT whose pad is not 0: the "
 	    "stream refused");
 	fresh(1);
 	n = add(ab, 0, 1);
@@ -556,31 +552,33 @@ test_export(void)
 	x.pad = 0;
 	x.hdr.type = VGF_MAPX;
 	k = rec(b, VGT_CHAN_FRAME, 0, &x, sizeof(x));
-	CHECK(feed(b, k) == -1, "export: a frame record not an EXPORT: the "
+	tally_check(feed(b, k) == -1,
+	    "export: a frame record not an EXPORT: the "
 	    "stream refused");
 	fresh(1);
 	n = add(ab, 0, 1);
 	(void)feed(ab, n);
 	x.hdr.type = VGF_EXPORT;
 	k = rec(b, VGT_CHAN_FRAME, 4, &x, sizeof(x));
-	CHECK(feed(b, k) == -1, "export: an EXPORT of a tag not live: the "
+	tally_check(feed(b, k) == -1,
+	    "export: an EXPORT of a tag not live: the "
 	    "stream refused");
 	fresh(1);
 	n = add(ab, 0, 1);
 	(void)feed(ab, n);
 	k = rec(b, VGT_CHAN_WIRE, 0, &w, sizeof(w));
-	CHECK(feed(b, k) == -1, "export: the wire's EXPORT from the VMM, a "
+	tally_check(feed(b, k) == -1,
+	    "export: the wire's EXPORT from the VMM, a "
 	    "client's type it is not: the stream refused");
 }
 
 int
 main(void)
 {
+	tally_unplanned();
 	test_none();
 	test_relay();
 	test_refused();
 	test_export();
-	fprintf(stderr, "test_gfxvm_agent: %d/%d passed\n", tests - failures,
-	    tests);
-	return (failures != 0);
+	return (tally_done());
 }

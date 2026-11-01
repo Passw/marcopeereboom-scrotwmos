@@ -29,6 +29,7 @@
  */
 
 #include "installer/install.h"
+#include "tally.h"
 
 #include <err.h>
 #include <signal.h>
@@ -39,20 +40,6 @@
 
 #define WATCHDOG_S	20
 
-static int	failures;
-static int	tests;
-
-static void
-check(int cond, const char *what)
-{
-	tests++;
-	if (cond)
-		printf("  PASS: %s\n", what);
-	else {
-		printf("  FAIL: %s\n", what);
-		failures++;
-	}
-}
 
 static void
 fatal_handler(int sig)
@@ -119,11 +106,11 @@ test_worlds(void)
 	size_t			off = 0;
 	int			i;
 
-	check(parse(D W4, &ans) == 0 &&
+	tally_check(parse(D W4, &ans) == 0 &&
 	    streq(ans.repo, INSTALL_REPO_DEFAULT),
 	    "worlds: the repo defaults to glibc (the worlds are glibc)");
 	answer_free(&ans);
-	check(parse(D W4, &ans) == 0 && ans.nworld == 3 &&
+	tally_check(parse(D W4, &ans) == 0 && ans.nworld == 3 &&
 	    streq(ans.world[0].name, "ab") && streq(ans.world[0].kind, "ab") &&
 	    streq(ans.world[0].users, "marco,marcob") &&
 	    streq(ans.world[0].isolation, "container") &&
@@ -135,14 +122,16 @@ test_worlds(void)
 	    streq(ans.points, "yes"),
 	    "worlds: A/B, rescue and decoy parse, with their defaults");
 	answer_free(&ans);
-	check(parse(D W4, &ans) == 0 && streq(ans.swap, "auto"),
+	tally_check(parse(D W4, &ans) == 0 && streq(ans.swap, "auto"),
 	    "worlds: swap defaults to auto");
 	answer_free(&ans);
-	check(parses(D W4 "swap = none\n") && parses(D W4 "swap = auto\n") &&
+	tally_check(parses(D W4 "swap = none\n") &&
+	    parses(D W4 "swap = auto\n") &&
 	    parses(D W4 "swap = 256M\n") && parses(D W4 "swap = 1G\n") &&
 	    parses(D W4 "swap = 999999M\n"),
 	    "swap: none, auto, 256M (the floor), 1G, six digits are taken");
-	check(!parses(D W4 "swap = 255M\n") && !parses(D W4 "swap = 0M\n") &&
+	tally_check(!parses(D W4 "swap = 255M\n") &&
+	    !parses(D W4 "swap = 0M\n") &&
 	    !parses(D W4 "swap = 0G\n") && !parses(D W4 "swap = 512\n") &&
 	    !parses(D W4 "swap = 1T\n") && !parses(D W4 "swap = 1234567M\n") &&
 	    !parses(D W4 "swap = -1G\n") &&
@@ -150,43 +139,45 @@ test_worlds(void)
 	    "swap: under the floor, no unit, another unit, seven digits, "
 	    "a sign, a leading zero are refused");
 #define B	"base = byol\n" D "user = u\npassword_hash = $6$abc$def\n"
-	check(!parses(D) && !parses(D "user = u\npassword_hash = $6$abc$def\n"),
+	tally_check(!parses(D) &&
+	    !parses(D "user = u\npassword_hash = $6$abc$def\n"),
 	    "worlds: a dom0 with no world is refused, a login or not");
-	check(parses(B) && !parses(B "swap = 1G\n"),
+	tally_check(parses(B) && !parses(B "swap = 1G\n"),
 	    "swap: refused for a byol (which parses without)");
-	check(parse(D W4, &ans) == 0 && streq(ans.swap_fill, "yes"),
+	tally_check(parse(D W4, &ans) == 0 && streq(ans.swap_fill, "yes"),
 	    "worlds: swap_fill defaults to yes");
 	answer_free(&ans);
-	check(parse(D W4 "swap_fill = no\n", &ans) == 0 &&
+	tally_check(parse(D W4 "swap_fill = no\n", &ans) == 0 &&
 	    streq(ans.swap_fill, "no"), "swap_fill = no is taken");
 	answer_free(&ans);
-	check(parses(D W4 "swap_fill = yes\n") &&
+	tally_check(parses(D W4 "swap_fill = yes\n") &&
 	    parses(D W4 "swap = none\nswap_fill = no\n"),
 	    "swap_fill: yes is taken, and no beside no swap");
-	check(!parses(D W4 "swap_fill = \n") &&
+	tally_check(!parses(D W4 "swap_fill = \n") &&
 	    !parses(D W4 "swap_fill = 1\n") &&
 	    !parses(D W4 "swap_fill = YES\n") &&
 	    !parses(D W4 "swap_fill = no\nswap_fill = no\n"),
 	    "swap_fill: empty, 1, YES and a second one are refused");
-	check(!parses(B "swap_fill = yes\n"), "swap_fill: refused for a byol");
-	check(parse(D W4 "points = no\n", &ans) == 0 &&
+	tally_check(!parses(B "swap_fill = yes\n"),
+	    "swap_fill: refused for a byol");
+	tally_check(parse(D W4 "points = no\n", &ans) == 0 &&
 	    streq(ans.points, "no"), "points = no is taken");
 	answer_free(&ans);
-	check(!parses(D W4 "points = 0\n") && !parses(B "points = yes\n"),
+	tally_check(!parses(D W4 "points = 0\n") && !parses(B "points = yes\n"),
 	    "points: 0 refused, and refused for a byol");
 #define W5	W4 "world[work] = ab\nworld_users[work] = wa,wb\n"
 	/*
 	 * Each world's own share, each session in it
 	 * only as asked: none by default.
 	 */
-	check(parse(D W5, &ans) == 0 && streq(ans.world[0].share, "no") &&
+	tally_check(parse(D W5, &ans) == 0 && streq(ans.world[0].share, "no") &&
 	    streq(ans.world[1].share, "no") &&
 	    streq(ans.world[2].share, "no") &&
 	    streq(ans.world[3].share, "no") &&
 	    !answer_world_shares(&ans, &ans.world[0]),
 	    "share: no session in one by default, no world with one");
 	answer_free(&ans);
-	check(parse(D W5 "world_share[work] = yes\n", &ans) == 0 &&
+	tally_check(parse(D W5 "world_share[work] = yes\n", &ans) == 0 &&
 	    streq(ans.world[3].share, "yes") &&
 	    streq(ans.world[0].share, "no") &&
 	    answer_world_shares(&ans, &ans.world[3]) &&
@@ -194,7 +185,7 @@ test_worlds(void)
 	    parses(D W5 "world_share[rescue] = no\n"),
 	    "share: an A/B world's own session in its own; no on rescue taken");
 	answer_free(&ans);
-	check(!parses(D W5 "world_share[rescue] = yes\n") &&
+	tally_check(!parses(D W5 "world_share[rescue] = yes\n") &&
 	    !parses(D W5 "world_share[decoy] = yes\n") &&
 	    !parses(D W5 "world_share[ab] = maybe\n") &&
 	    !parses(D W5 "world_share[nope] = yes\n") &&
@@ -203,29 +194,29 @@ test_worlds(void)
 	    "no world, and a share between worlds");
 #undef W5
 #undef B
-	check(parses(D "world_users[ab] = a,b\nworld[ab] = ab\n"),
+	tally_check(parses(D "world_users[ab] = a,b\nworld[ab] = ab\n"),
 	    "worlds: a world's keys come in any order");
-	check(!parses(D "world = ab\nworld_users = a,b\n"),
+	tally_check(!parses(D "world = ab\nworld_users = a,b\n"),
 	    "worlds: a world key with no name is refused");
-	check(!parses(D "world[Ab] = ab\nworld_users[Ab] = a,b\n") &&
+	tally_check(!parses(D "world[Ab] = ab\nworld_users[Ab] = a,b\n") &&
 	    !parses(D "world[1x] = ab\nworld_users[1x] = a,b\n") &&
 	    !parses(D "world[abcdefghijklmnopq] = ab\n"
 	    "world_users[abcdefghijklmnopq] = a,b\n"),
 	    "worlds: a name not [a-z][a-z0-9-]{0,15} is refused");
-	check(!parses(D "world[ab] = ab\nworld_users[ab] = marco\n"),
+	tally_check(!parses(D "world[ab] = ab\nworld_users[ab] = marco\n"),
 	    "worlds: an A/B world with one user is refused");
-	check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
+	tally_check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
 	    "world[r] = rescue\nworld_users[r] = c,d\n"),
 	    "worlds: a rescue world with two users is refused");
-	check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
+	tally_check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
 	    "world[d] = decoy\nworld_users[d] = c\n"
 	    "world_isolation[d] = container\n"),
 	    "worlds: a decoy that is not a vm is refused");
-	check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
+	tally_check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
 	    "world[r] = rescue\nworld_users[r] = r\n"
 	    "world_isolation[r] = vm\n"),
 	    "worlds: a rescue that is not a container is refused");
-	check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
+	tally_check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
 	    "world[r] = rescue\nworld_users[r] = r\n"
 	    "world_packages[r] = shell\n") &&
 	    parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
@@ -233,37 +224,37 @@ test_worlds(void)
 	    "world_packages[r] = rescue\n"),
 	    "worlds: a rescue without the rescue set is refused; with it, "
 	    "taken");
-	check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
+	tally_check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
 	    "world[r] = rescue\nworld_users[r] = a\n"),
 	    "worlds: one username in two worlds is refused");
-	check(!parses(D "world[ab] = ab\nworld_users[ab] = a,a\n"),
+	tally_check(!parses(D "world[ab] = ab\nworld_users[ab] = a,a\n"),
 	    "worlds: one username in both slots is refused");
-	check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
+	tally_check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
 	    "world[d] = decoy\nworld_users[d] = c\n"
 	    "world[e] = decoy\nworld_users[e] = e\n"),
 	    "worlds: two decoys are refused");
-	check(!parses(D "world[r] = rescue\nworld_users[r] = r\n"),
+	tally_check(!parses(D "world[r] = rescue\nworld_users[r] = r\n"),
 	    "worlds: no A/B world is refused");
-	check(parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
+	tally_check(parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
 	    "world[cd] = ab\nworld_users[cd] = c,d\n"),
 	    "worlds: two A/B worlds are taken");
-	check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
+	tally_check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
 	    "world_packages[ab] = shell,emacs\n"),
 	    "worlds: an unknown package set is refused");
-	check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
+	tally_check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
 	    "world_packages[ab] = shell,shell\n"),
 	    "worlds: a package set named twice is refused");
-	check(parse(D W4 "world_apps[ab] = htop,mpv,gtk+3,python3.12,"
+	tally_check(parse(D W4 "world_apps[ab] = htop,mpv,gtk+3,python3.12,"
 	    "libstdc++\nworld_apps[rescue] = ddrescue\nworld_apps[decoy] =\n",
 	    &ans) == 0 && streq(ans.world[0].apps, "htop,mpv,gtk+3,"
 	    "python3.12,libstdc++") && streq(ans.world[1].apps, "ddrescue") &&
 	    streq(ans.world[2].apps, ""),
 	    "worlds: named packages are taken, any kind; empty is none");
 	answer_free(&ans);
-	check(parse(D W4, &ans) == 0 && streq(ans.world[0].apps, ""),
+	tally_check(parse(D W4, &ans) == 0 && streq(ans.world[0].apps, ""),
 	    "worlds: no named packages default to none");
 	answer_free(&ans);
-	check(!parses(D W4 "world_apps[ab] = -htop\n") &&
+	tally_check(!parses(D W4 "world_apps[ab] = -htop\n") &&
 	    !parses(D W4 "world_apps[ab] = .htop\n") &&
 	    !parses(D W4 "world_apps[ab] = htop mpv\n") &&
 	    !parses(D W4 "world_apps[ab] = htop;id\n") &&
@@ -277,20 +268,20 @@ test_worlds(void)
 		off += (size_t)snprintf(many + off, sizeof(many) - off,
 		    ",p%d", i);
 	(void)snprintf(many + off, sizeof(many) - off, "\n");
-	check(parses(many), "worlds: 32 named packages are taken");
+	tally_check(parses(many), "worlds: 32 named packages are taken");
 	(void)snprintf(many + off, sizeof(many) - off, ",p32\n");
-	check(!parses(many), "worlds: 33 named packages are refused");
+	tally_check(!parses(many), "worlds: 33 named packages are refused");
 	(void)snprintf(many, sizeof(many), "%s%sworld_apps[ab] = a%062d\n",
 	    D, W4, 0);
-	check(parses(many), "worlds: a package name of 63 is taken");
+	tally_check(parses(many), "worlds: a package name of 63 is taken");
 	(void)snprintf(many, sizeof(many), "%s%sworld_apps[ab] = a%063d\n",
 	    D, W4, 0);
-	check(!parses(many), "worlds: a package name of 64 is refused");
-	check(!parses(D W4 "world_apps = htop\n"),
+	tally_check(!parses(many), "worlds: a package name of 64 is refused");
+	tally_check(!parses(D W4 "world_apps = htop\n"),
 	    "worlds: named packages with no world are refused");
-	check(!parses(D "world_users[ab] = a,b\n"),
+	tally_check(!parses(D "world_users[ab] = a,b\n"),
 	    "worlds: a world with no kind is refused");
-	check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
+	tally_check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
 	    "world_users[ab] = c,d\n"),
 	    "worlds: a world key given twice is refused");
 	off = (size_t)snprintf(many, sizeof(many), "%s", D);
@@ -298,20 +289,22 @@ test_worlds(void)
 		off += (size_t)snprintf(many + off, sizeof(many) - off,
 		    "world[w%d] = ab\nworld_users[w%d] = a%d,b%d\n", i, i, i,
 		    i);
-	check(!parses(many), "worlds: more worlds than INSTALL_WORLDS_MAX "
+	tally_check(!parses(many),
+	    "worlds: more worlds than INSTALL_WORLDS_MAX "
 	    "are refused");
 
 	/* byol is one OS: no worlds; its own package sets. */
 #define B	"base = byol\nkeyboard = us\ndisk = largest-nvme\nuser = u\n" \
 		"password_hash = $6$abc$def\ntimezone = UTC\n"
-	check(!parses(B "world[ab] = ab\nworld_users[ab] = a,b\n"),
+	tally_check(!parses(B "world[ab] = ab\nworld_users[ab] = a,b\n"),
 	    "byol: a world is refused");
-	check(!parses(D W4 "packages = shell\n"),
+	tally_check(!parses(D W4 "packages = shell\n"),
 	    "dom0: the flat packages key is refused (worlds have theirs)");
-	check(parse(B, &ans) == 0 && streq(ans.packages, "shell"),
+	tally_check(parse(B, &ans) == 0 && streq(ans.packages, "shell"),
 	    "byol: packages defaults to the shell set");
 	answer_free(&ans);
-	check(parse(B "packages = shell,go-development,office\n", &ans) == 0 &&
+	tally_check(parse(B "packages = shell,go-development,office\n",
+	    &ans) == 0 &&
 	    streq(ans.packages, "shell,go-development,office"),
 	    "byol: package sets are taken");
 	answer_free(&ans);
@@ -329,7 +322,8 @@ test_world_fields(void)
 
 #define ST	"network = static\naddress = 192.168.1.20/24\n" \
 		"gateway = 192.168.1.1\ndns = 192.168.1.1\n"
-	check(parse(D W4, &ans) == 0 && streq(ans.world[0].net, "guest") &&
+	tally_check(parse(D W4, &ans) == 0 && streq(ans.world[0].net,
+	    "guest") &&
 	    streq(ans.world[0].lang, "C.UTF-8") &&
 	    streq(ans.world[0].pids_max, "8192") &&
 	    streq(ans.world[1].net, "none") &&
@@ -338,28 +332,29 @@ test_world_fields(void)
 	    "fields: none given, its kind's defaults; a vm's net alone; a "
 	    "decoy guest; rescue's none, never laid");
 	answer_free(&ans);
-	check(parse(D ST W4, &ans) == 0 && streq(ans.world[0].net, "none") &&
+	tally_check(parse(D ST W4, &ans) == 0 && streq(ans.world[0].net,
+	    "none") &&
 	    streq(ans.world[1].net, "none") && streq(ans.world[2].net, "none"),
 	    "fields: no network: none, every kind");
 	answer_free(&ans);
-	check(parse(D W4 "world_net[ab] = lan\n", &ans) == 0 &&
+	tally_check(parse(D W4 "world_net[ab] = lan\n", &ans) == 0 &&
 	    streq(ans.world[0].net, "lan"), "fields: lan with a network");
 	answer_free(&ans);
-	check(parse(D W4 "world_net[ab] = full\n", &ans) == 0 &&
+	tally_check(parse(D W4 "world_net[ab] = full\n", &ans) == 0 &&
 	    streq(ans.world[0].net, "full"), "fields: full with a network");
 	answer_free(&ans);
-	check(!parses(D ST W4 "world_net[ab] = guest\n") &&
+	tally_check(!parses(D ST W4 "world_net[ab] = guest\n") &&
 	    !parses(D ST W4 "world_net[ab] = lan\n") &&
 	    !parses(D ST W4 "world_net[ab] = full\n"),
 	    "refused: guest, lan, full on a dom0 with no network");
-	check(!parses(D W4 "world_net[ab] = host\n") &&
+	tally_check(!parses(D W4 "world_net[ab] = host\n") &&
 	    !parses(D ST W4 "world_net[ab] = host\n") &&
 	    !answer_valid("world_net", "host") &&
 	    !answer_valid("world_net", "nat") &&
 	    !answer_valid("world_net", "loopback") &&
 	    !answer_valid("world_net", "switch"),
 	    "refused: host, nat, loopback, switch: on no menu at all");
-	check(parse(D ST W4 "world_net[ab] = none\n"
+	tally_check(parse(D ST W4 "world_net[ab] = none\n"
 	    "world_lang[ab] = en_US.UTF-8\nworld_pids_max[ab] = 4096\n",
 	    &ans) == 0 && streq(ans.world[0].net, "none") &&
 	    streq(ans.world[0].lang, "en_US.UTF-8") &&
@@ -367,17 +362,17 @@ test_world_fields(void)
 	    streq(ans.world[2].net, "none"),
 	    "fields: each from its menu; a vm with no dom0 network, none");
 	answer_free(&ans);
-	check(!answer_valid("world_lang", "de_DE.UTF-8") &&
+	tally_check(!answer_valid("world_lang", "de_DE.UTF-8") &&
 	    answer_valid("world_pids_max", "16384") &&
 	    !parses(D W4 "world_pids_max[ab] = 512\n") &&
 	    !parses(D W4 "world_lang[ab] = guest\n"),
 	    "refused: a value on no menu, or not on its kind's");
-	check(!parses(D W4 "world_lang[decoy] = C.UTF-8\n") &&
+	tally_check(!parses(D W4 "world_lang[decoy] = C.UTF-8\n") &&
 	    !parses(D W4 "world_pids_max[decoy] = 8192\n"),
 	    "refused: a language or a process limit on a vm");
-	check(!parses(D W4 "world_net[rescue] = none\n"),
+	tally_check(!parses(D W4 "world_net[rescue] = none\n"),
 	    "refused: a session field on rescue, its default even");
-	check(!parses(D W4 "world_net[decoy] = guest\n") &&
+	tally_check(!parses(D W4 "world_net[decoy] = guest\n") &&
 	    !parses(D W4 "world_net[decoy] = none\n"),
 	    "refused: a decoy's network, always guest, its default even");
 #undef ST
@@ -399,25 +394,26 @@ test_world_sessions(void)
 		"gateway = 192.168.1.1\ndns = 192.168.1.1\n"
 #define V1	"world_session[vm1] = ab\nworld_session_ws[vm1] = 3-5\n"
 #define V2	"world_session[vm2] = ab\nworld_session_ws[vm2] = 1,6\n"
-	check(parse(D W4 V1 V2 "world_session_net[vm2] = none\n", &ans) ==
+	tally_check(parse(D W4 V1 V2 "world_session_net[vm2] = none\n", &ans) ==
 	    0 && ans.nvm == 2 && streq(ans.vm[0].name, "vm1") &&
 	    streq(ans.vm[0].world, "ab") && streq(ans.vm[0].ws, "3-5") &&
 	    streq(ans.vm[0].net, "guest") && streq(ans.vm[1].name, "vm2") &&
 	    streq(ans.vm[1].ws, "1,6") && streq(ans.vm[1].net, "none"),
 	    "sessions: taken, guest by default on a dhcp dom0");
 	answer_free(&ans);
-	check(parse(D ST W4 V1, &ans) == 0 && streq(ans.vm[0].net, "none"),
+	tally_check(parse(D ST W4 V1, &ans) == 0 && streq(ans.vm[0].net,
+	    "none"),
 	    "sessions: none by default on a dom0 with no network");
 	answer_free(&ans);
-	check(parse(D W4 V1 "world_session_kind[vm1] = container\n",
+	tally_check(parse(D W4 V1 "world_session_kind[vm1] = container\n",
 	    &ans) == 0 && streq(ans.vm[0].net, "guest"),
 	    "sessions: a container's guest by default with a network");
 	answer_free(&ans);
-	check(parse(D ST W4 V1 "world_session_kind[vm1] = container\n",
+	tally_check(parse(D ST W4 V1 "world_session_kind[vm1] = container\n",
 	    &ans) == 0 && streq(ans.vm[0].net, "none"),
 	    "sessions: a container's none by default with no network");
 	answer_free(&ans);
-	check(parse(D W4 "world_apps[ab] = htop\n" V1 V2
+	tally_check(parse(D W4 "world_apps[ab] = htop\n" V1 V2
 	    "world_session_packages[vm2] = shell\n"
 	    "world_session_apps[vm2] = mpv\n", &ans) == 0 &&
 	    streq(ans.vm[0].packages, "shell,firefox,c-development") &&
@@ -428,7 +424,7 @@ test_world_sessions(void)
 	    !parses(D W4 V1 "world_session_apps[vm1] = a;b\n"),
 	    "sessions: packages their world's by default, their own taken");
 	answer_free(&ans);
-	check(parse(D W4 "world_isolation[ab] = vm\nworld_gpu[ab] = graphics\n"
+	tally_check(parse(D W4 "world_isolation[ab] = vm\nworld_gpu[ab] = graphics\n"
 	    V1 V2 "world_session_gpu[vm2] = graphics\n"
 	    "world_session_packages[vm2] = shell,nvidia\n", &ans) == 0 &&
 	    streq(ans.world[0].gpu, "graphics") &&
@@ -443,7 +439,8 @@ test_world_sessions(void)
 	    "world_gpu[rescue] = graphics\n"),
 	    "a held GPU: none by default, an A/B world's VM's alone");
 	answer_free(&ans);
-	check(parse(D W4 V1 V2 "world_session_share[vm2] = yes\n", &ans) ==
+	tally_check(parse(D W4 V1 V2 "world_session_share[vm2] = yes\n",
+	    &ans) ==
 	    0 && streq(ans.vm[0].share, "no") &&
 	    streq(ans.vm[1].share, "yes") &&
 	    streq(ans.world[0].share, "no") &&
@@ -452,11 +449,11 @@ test_world_sessions(void)
 	    "sessions: in the share only as asked; one in it, its world has "
 	    "one");
 	answer_free(&ans);
-	check(answer_ws("3-5") == 0x1c && answer_ws("1,6") == 0x21 &&
+	tally_check(answer_ws("3-5") == 0x1c && answer_ws("1,6") == 0x21 &&
 	    answer_ws("1-10") == 0x3ff && answer_ws("10") == 0x200 &&
 	    answer_ws("2,4-5,9") == 0x11a && answer_ws("3-3") == 0x4,
 	    "sessions: a workspace list's bits");
-	check(answer_ws("") == 0 && answer_ws("0") == 0 &&
+	tally_check(answer_ws("") == 0 && answer_ws("0") == 0 &&
 	    answer_ws("11") == 0 && answer_ws("1-11") == 0 &&
 	    answer_ws("-3") == 0 && answer_ws("3--5") == 0 &&
 	    answer_ws("5-3") == 0 && answer_ws("3-") == 0 &&
@@ -467,11 +464,11 @@ test_world_sessions(void)
 	    !parses(D W4 "world_session[vm1] = ab\n"
 	    "world_session_ws[vm1] = 3,3\n"),
 	    "refused: a workspace out of range, twice, or no list");
-	check(!parses(D W4 "world_session[vm1] = ab\n") &&
+	tally_check(!parses(D W4 "world_session[vm1] = ab\n") &&
 	    !parses(D W4 "world_session_ws[vm1] = 3\n") &&
 	    !parses(D W4 V1 "world_session[vm1] = ab\n"),
 	    "refused: a session with no workspaces, no world, a key twice");
-	check(!parses(D W4 "world_session[vm1] = nosuch\n"
+	tally_check(!parses(D W4 "world_session[vm1] = nosuch\n"
 	    "world_session_ws[vm1] = 3\n") &&
 	    !parses(D W4 "world_session[vm1] = rescue\n"
 	    "world_session_ws[vm1] = 3\n") &&
@@ -480,7 +477,7 @@ test_world_sessions(void)
 	    !parses(D W4 "world_session[vm1] = decoy\n"
 	    "world_session_ws[vm1] = 3\n"),
 	    "refused: a session of an unknown world, of rescue or the decoy");
-	check(!parses(D W4 "world_session[rescue] = ab\n"
+	tally_check(!parses(D W4 "world_session[rescue] = ab\n"
 	    "world_session_ws[rescue] = 3\n") &&
 	    !parses(D W4 "world_session[host] = ab\n"
 	    "world_session_ws[host] = 3\n") &&
@@ -488,19 +485,19 @@ test_world_sessions(void)
 	    !parses(D W4 "world_session[Vm1] = ab\n"
 	    "world_session_ws[Vm1] = 3\n"),
 	    "refused: a session named as a world, host, or not a name");
-	check(!parses(D W4 V1 "world_session[vm2] = ab\n"
+	tally_check(!parses(D W4 V1 "world_session[vm2] = ab\n"
 	    "world_session_ws[vm2] = 5-6\n") &&
 	    parses(D W4 V1 "world[work] = ab\nworld_users[work] = c,d\n"
 	    "world_session[vm2] = work\nworld_session_ws[vm2] = 5-6\n"),
 	    "refused: a workspace another session of its world has");
-	check(!parses(D W4 "world_session[vm1] = ab\n"
+	tally_check(!parses(D W4 "world_session[vm1] = ab\n"
 	    "world_session_ws[vm1] = 1-10\n") &&
 	    !parses(D W4 V1 "world_session[vm2] = ab\n"
 	    "world_session_ws[vm2] = 1-2,6-10\n") &&
 	    parses(D W4 V1 "world_session[vm2] = ab\n"
 	    "world_session_ws[vm2] = 1,6-10\n"),
 	    "refused: sessions that leave their world no workspace");
-	check(!parses(D W4 V1 "world_session_net[vm1] = host\n") &&
+	tally_check(!parses(D W4 V1 "world_session_net[vm1] = host\n") &&
 	    !parses(D W4 V1 "world_session_kind[vm1] = container\n"
 	    "world_session_net[vm1] = host\n") &&
 	    !parses(D ST W4 V1 "world_session_kind[vm1] = container\n"
@@ -514,7 +511,7 @@ test_world_sessions(void)
 	    "world_session_net[vm1] = full\n"),
 	    "refused: host, switch, nat on no menu; guest on a dom0 with no "
 	    "network; lan and full taken with one");
-	check(!parses(D V1) &&
+	tally_check(!parses(D V1) &&
 	    !parses("base = byol\nkeyboard = us\ndisk = largest-nvme\n"
 	    "user = u\npassword_hash = $6$abc$def\ntimezone = UTC\n" V1),
 	    "refused: a session with no worlds, on byol");
@@ -523,10 +520,12 @@ test_world_sessions(void)
 		off += (size_t)snprintf(many + off, sizeof(many) - off,
 		    "world_session[s%d] = ab\nworld_session_ws[s%d] = %d\n", i,
 		    i, i);
-	check(parses(many), "sessions: INSTALL_SESSIONS_MAX a world taken");
+	tally_check(parses(many),
+	    "sessions: INSTALL_SESSIONS_MAX a world taken");
 	(void)snprintf(many + off, sizeof(many) - off, "world_session[s9] = "
 	    "ab\nworld_session_ws[s9] = 9\n");
-	check(!parses(many), "refused: one more than INSTALL_SESSIONS_MAX");
+	tally_check(!parses(many),
+	    "refused: one more than INSTALL_SESSIONS_MAX");
 #undef V2
 #undef V1
 #undef ST
@@ -538,7 +537,7 @@ test_network(void)
 	struct install_answer	ans;
 
 #define S	"network = static\n"
-	check(parse(DW S "address = 192.168.1.20/24\ngateway = 192.168.1.1\n"
+	tally_check(parse(DW S "address = 192.168.1.20/24\ngateway = 192.168.1.1\n"
 	    "dns = 192.168.1.1,9.9.9.9\n", &ans) == 0 &&
 	    streq(ans.network, "static") &&
 	    streq(ans.address, "192.168.1.20/24") &&
@@ -546,34 +545,35 @@ test_network(void)
 	    streq(ans.dns, "192.168.1.1,9.9.9.9"),
 	    "network: a static address parses");
 	answer_free(&ans);
-	check(!parses(DW S "address = 192.168.1.20/24\n"
+	tally_check(!parses(DW S "address = 192.168.1.20/24\n"
 	    "gateway = 192.168.1.1\n"),
 	    "network: static with no dns is refused");
-	check(!parses(DW "address = 192.168.1.20/24\n"),
+	tally_check(!parses(DW "address = 192.168.1.20/24\n"),
 	    "network: an address with dhcp is refused");
-	check(!parses(DW S "address = 192.168.1.20/24\ngateway = 192.168.2.1\n"
+	tally_check(!parses(DW S "address = 192.168.1.20/24\ngateway = 192.168.2.1\n"
 	    "dns = 9.9.9.9\n"),
 	    "network: a gateway off the subnet is refused");
-	check(!parses(DW S "address = 192.168.1.20/24\n"
+	tally_check(!parses(DW S "address = 192.168.1.20/24\n"
 	    "gateway = 192.168.1.20\ndns = 9.9.9.9\n"),
 	    "network: the address as its own gateway is refused");
 	/* A /31 has no host that is neither its network nor its broadcast
 	 * address, so the host rule refuses it before the prefix bound can. */
-	check(!parses(DW S "address = 192.168.1.20/31\ngateway = 192.168.1.21\n"
+	tally_check(!parses(DW S "address = 192.168.1.20/31\ngateway = 192.168.1.21\n"
 	    "dns = 9.9.9.9\n"), "network: a /31 is refused");
-	check(!parses(DW S "address = 192.168.1.0/24\ngateway = 192.168.1.1\n"
+	tally_check(!parses(DW S "address = 192.168.1.0/24\ngateway = 192.168.1.1\n"
 	    "dns = 9.9.9.9\n"), "network: the network address is refused");
-	check(!parses(DW S "address = 192.168.1.20/24\ngateway = 192.168.1.1\n"
+	tally_check(!parses(DW S "address = 192.168.1.20/24\ngateway = 192.168.1.1\n"
 	    "dns = 1.1.1.1,2.2.2.2,3.3.3.3,4.4.4.4\n"),
 	    "network: four name servers are refused");
-	check(!parses(DW S "address = 192.168.1.20/24\ngateway = 192.168.1.1\n"
+	tally_check(!parses(DW S "address = 192.168.1.20/24\ngateway = 192.168.1.1\n"
 	    "dns = 9.9.9.9;reboot\n") &&
 	    !parses(DW S "address = 192.168.1.x/24\ngateway = 192.168.1.1\n"
 	    "dns = 9.9.9.9\n"),
 	    "network: an address that is not a dotted quad is refused");
-	check(!parses(DW "network = wifi\n") && !parses(DW "network = none\n"),
+	tally_check(!parses(DW "network = wifi\n") &&
+	    !parses(DW "network = none\n"),
 	    "network: only dhcp or static");
-	check(parse(DW "allow_hotplug = yes\n", &ans) == 0 &&
+	tally_check(parse(DW "allow_hotplug = yes\n", &ans) == 0 &&
 	    streq(ans.allow_hotplug, "yes"), "allow_hotplug = yes is taken");
 	answer_free(&ans);
 #undef S
@@ -593,48 +593,49 @@ test_edges(void)
 		off += (size_t)snprintf(many + off, sizeof(many) - off,
 		    "world[w%d] = ab\nworld_users[w%d] = a%d,b%d\n", i, i, i,
 		    i);
-	check(parses(many), "edges: exactly INSTALL_WORLDS_MAX worlds are "
+	tally_check(parses(many),
+	    "edges: exactly INSTALL_WORLDS_MAX worlds are "
 	    "taken");
-	check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
+	tally_check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
 	    "world[r] = rescue\nworld_users[r] = c\n"
 	    "world[s] = rescue\nworld_users[s] = d\n"),
 	    "edges: two rescue worlds are refused");
-	check(parses(D "world[ab] = ab\nworld_users[ab] = marco,marcob\n") &&
+	tally_check(parses(D "world[ab] = ab\nworld_users[ab] = marco,marcob\n") &&
 	    parses(D "world[ab] = ab\nworld_users[ab] = marcob,marco\n") &&
 	    parses(D "world[ab] = ab\nworld_users[ab] = marco,x\n"
 	    "world[r] = rescue\nworld_users[r] = marcob\n"),
 	    "edges: usernames that share a prefix are two users, either order");
-	check(!parses(D "world[ab] = ab\nworld_users[ab] = root,b\n") &&
+	tally_check(!parses(D "world[ab] = ab\nworld_users[ab] = root,b\n") &&
 	    !parses(D "world[ab] = ab\nworld_users[ab] = a,_swm\n") &&
 	    !parses(D "world[ab] = ab\nworld_users[ab] = nobody,b\n") &&
 	    !parses("base = byol\nkeyboard = us\ndisk = largest-nvme\n"
 	    "user = root\npassword_hash = $6$abc$def\ntimezone = UTC\n"),
 	    "edges: root, nobody and _names are no install's users");
-	check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
+	tally_check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
 	    "encrypt = no\n") &&
 	    !parses(D "world[ab] = ab\nworld_users[ab] = a,b\nuser = u\n") &&
 	    !parses(DW "session = container\n") && !parses(DW "gpu = yes\n"),
 	    "edges: a dom0 takes no encrypt or user; session and gpu are no "
 	    "keys");
 #define S	"network = static\n"
-	check(!parses(DW S "address = 192.168.1.20/24\n"
+	tally_check(!parses(DW S "address = 192.168.1.20/24\n"
 	    "gateway = 192.168.1.255\ndns = 9.9.9.9\n") &&
 	    !parses(DW S "address = 192.168.1.20/24\n"
 	    "gateway = 192.168.1.0\ndns = 9.9.9.9\n"),
 	    "edges: the subnet's broadcast or network address as gateway is "
 	    "refused");
-	check(!parses(DW S "address = 192.168.1.255/24\ngateway = 192.168.1.1\n"
+	tally_check(!parses(DW S "address = 192.168.1.255/24\ngateway = 192.168.1.1\n"
 	    "dns = 9.9.9.9\n"), "edges: the broadcast address is refused");
-	check(!parses(DW S "address = 10.1.2.3/7\ngateway = 10.1.2.1\n"
+	tally_check(!parses(DW S "address = 10.1.2.3/7\ngateway = 10.1.2.1\n"
 	    "dns = 9.9.9.9\n") && parses(DW S "address = 10.1.2.3/8\n"
 	    "gateway = 10.1.2.1\ndns = 9.9.9.9\n") &&
 	    parses(DW S "address = 10.1.2.1/30\ngateway = 10.1.2.2\n"
 	    "dns = 9.9.9.9\n"),
 	    "edges: /8 and /30 are taken, /7 is refused");
-	check(!parses(DW S "address = 10.1.2.3/08\ngateway = 10.1.2.1\n"
+	tally_check(!parses(DW S "address = 10.1.2.3/08\ngateway = 10.1.2.1\n"
 	    "dns = 9.9.9.9\n"), "edges: a prefix with a leading zero is "
 	    "refused");
-	check(!parses(DW S "address = 127.0.0.5/8\ngateway = 127.0.0.1\n"
+	tally_check(!parses(DW S "address = 127.0.0.5/8\ngateway = 127.0.0.1\n"
 	    "dns = 9.9.9.9\n") &&
 	    !parses(DW S "address = 224.0.0.5/8\ngateway = 224.0.0.1\n"
 	    "dns = 9.9.9.9\n") &&
@@ -664,6 +665,7 @@ main(void)
 	struct install_answer	ans;
 	struct sigaction	sa;
 
+	tally_unplanned();
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -671,7 +673,7 @@ main(void)
 	(void)alarm(WATCHDOG_S);
 
 	/* A complete file parses, field for field. */
-	check(parse(good, &ans) == 0 &&
+	tally_check(parse(good, &ans) == 0 &&
 	    streq(ans.keyboard, "us") &&
 	    streq(ans.disk, "largest-nvme") &&
 	    streq(ans.hostname, "echo") &&
@@ -682,14 +684,14 @@ main(void)
 	answer_free(&ans);
 
 	/* base defaults to dom0, its worlds' logins; hostname defaulted. */
-	check(parse(D W4, &ans) == 0 && streq(ans.base, "dom0") &&
+	tally_check(parse(D W4, &ans) == 0 && streq(ans.base, "dom0") &&
 	    streq(ans.hostname, "scrotwmos") && ans.user == NULL &&
 	    ans.password_hash == NULL,
 	    "dom0 parses with no user/password and a defaulted hostname");
 	answer_free(&ans);
 
 	/* byol is glibc: its unset repo is the mirror's root. */
-	check(parse(
+	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nuser = u\n"
 	    "password_hash = $6$abc$def\ntimezone = UTC\n", &ans) == 0 &&
@@ -698,13 +700,13 @@ main(void)
 	answer_free(&ans);
 
 	/* byol is a normal OS: it requires a login user + password_hash. */
-	check(parse(
+	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\ntimezone = UTC\n",
 	    &ans) == -1,
 	    "byol without user/password_hash is refused");
 	answer_free(&ans);
-	check(parse(
+	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nuser = u\n"
 	    "password_hash = $6$abc$def\ntimezone = UTC\n", &ans) == 0 &&
@@ -713,14 +715,14 @@ main(void)
 	answer_free(&ans);
 
 	/* An out-of-set base is refused. */
-	check(parse(
+	tally_check(parse(
 	    "base = wat\nkeyboard = us\ndisk = largest-nvme\ntimezone = UTC\n",
 	    &ans) == -1,
 	    "an invalid base value is refused");
 	answer_free(&ans);
 
 	/* An explicit repo is kept, not overridden by the default. */
-	check(parse(
+	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nhostname = h\n"
 	    "user = u\npassword_hash = $6$abc$def\ntimezone = UTC\n"
@@ -730,11 +732,11 @@ main(void)
 	answer_free(&ans);
 
 	/* Every field freed and zeroed after a free. */
-	check(ans.keyboard == NULL && ans.repo == NULL,
+	tally_check(ans.keyboard == NULL && ans.repo == NULL,
 	    "answer_free zeroes the struct");
 
 	/* A missing required key is refused (timezone; hostname now defaults). */
-	check(parse(
+	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\n"
 	    "user = u\npassword_hash = $6$abc$def\n", &ans) == -1,
@@ -742,7 +744,7 @@ main(void)
 	answer_free(&ans);
 
 	/* A cleartext password is refused by name. */
-	check(parse(
+	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nhostname = h\n"
 	    "user = u\npassword = hunter2\ntimezone = UTC\n", &ans) == -1,
@@ -750,7 +752,7 @@ main(void)
 	answer_free(&ans);
 
 	/* An unknown key is refused. */
-	check(parse(
+	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nhostname = h\nuser = u\n"
 	    "password_hash = $6$abc$def\ntimezone = UTC\nnonsense = 1\n", &ans) == -1,
@@ -758,7 +760,7 @@ main(void)
 	answer_free(&ans);
 
 	/* A duplicate key is refused. */
-	check(parse(
+	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\nkeyboard = de\ndisk = largest-nvme\n"
 	    "hostname = h\nuser = u\npassword_hash = $6$abc$def\ntimezone = UTC\n",
@@ -767,7 +769,7 @@ main(void)
 	answer_free(&ans);
 
 	/* The flat grammar allows no selector. */
-	check(parse(
+	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk[nvme] = largest\nhostname = h\nuser = u\n"
 	    "password_hash = $6$abc$def\ntimezone = UTC\n", &ans) == -1,
@@ -775,7 +777,7 @@ main(void)
 	answer_free(&ans);
 
 	/* The flat grammar allows only '='. */
-	check(parse(
+	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk += largest\nhostname = h\nuser = u\n"
 	    "password_hash = $6$abc$def\ntimezone = UTC\n", &ans) == -1,
@@ -783,14 +785,14 @@ main(void)
 	answer_free(&ans);
 
 	/* A file that cannot be opened is a failure, not a crash. */
-	check(answer_parse("/nonexistent/answer/file", &ans) == -1,
+	tally_check(answer_parse("/nonexistent/answer/file", &ans) == -1,
 	    "an absent answer file is a failure");
 	answer_free(&ans);
 
 	/* --- value validation: the wall in front of the root commands --- */
 
 	/* An empty required value is refused (would be useradd "" etc.). */
-	check(parse(
+	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nhostname =\n"
 	    "user = u\npassword_hash = $6$abc$def\ntimezone = UTC\n",
@@ -799,7 +801,7 @@ main(void)
 	answer_free(&ans);
 
 	/* A real crypt hash carries '=' (yescrypt/rounds); it survives whole. */
-	check(parse(
+	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nhostname = h\nuser = u\n"
 	    "password_hash = $6$rounds=4096$salt$0123456789abcdef\n"
@@ -809,7 +811,7 @@ main(void)
 	answer_free(&ans);
 
 	/* Shell metacharacters in keyboard are refused (the RCE vector). */
-	check(parse(
+	tally_check(parse(
 	    "base = byol\nkeyboard = us; rm -rf /\ndisk = largest-nvme\n"
 	    "hostname = h\n"
 	    "user = u\npassword_hash = $6$abc$def\ntimezone = UTC\n",
@@ -818,7 +820,7 @@ main(void)
 	answer_free(&ans);
 
 	/* A user value that could inject a flag is refused. */
-	check(parse(
+	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nhostname = h\n"
 	    "user = -oPasswordAuthentication\npassword_hash = $6$abc$def\n"
@@ -827,7 +829,7 @@ main(void)
 	answer_free(&ans);
 
 	/* A timezone traversal is refused. */
-	check(parse(
+	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nhostname = h\nuser = u\n"
 	    "password_hash = $6$abc$def\ntimezone = ../../etc/shadow\n",
@@ -836,7 +838,7 @@ main(void)
 	answer_free(&ans);
 
 	/* A disk that is neither a rule nor a /dev path is refused. */
-	check(parse(
+	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk = whatever\nhostname = h\nuser = u\n"
 	    "password_hash = $6$abc$def\ntimezone = UTC\n", &ans) == -1,
@@ -844,7 +846,7 @@ main(void)
 	answer_free(&ans);
 
 	/* A repo with shell metacharacters is refused. */
-	check(parse(
+	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nhostname = h\nuser = u\n"
 	    "password_hash = $6$abc$def\ntimezone = UTC\n"
@@ -853,14 +855,14 @@ main(void)
 	answer_free(&ans);
 
 	/* encrypt accepts only yes/no. */
-	check(parse(
+	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nhostname = h\nuser = u\n"
 	    "password_hash = $6$abc$def\ntimezone = UTC\nencrypt = yes\n",
 	    &ans) == 0 && streq(ans.encrypt, "yes"),
 	    "encrypt = yes is accepted");
 	answer_free(&ans);
-	check(parse(
+	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nhostname = h\nuser = u\n"
 	    "password_hash = $6$abc$def\ntimezone = UTC\nencrypt = maybe\n",
@@ -873,6 +875,5 @@ main(void)
 	test_world_sessions();
 	test_edges();
 
-	printf("--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures > 0 ? 1 : 0);
+	return (tally_done());
 }

@@ -39,6 +39,7 @@
 #include "lib/libsession/gfxvm_jail.h"
 #include "lib/libsession/mon_gfx.h"
 #include "vmm/vgpu_wire.h"
+#include "tally.h"
 
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -54,18 +55,6 @@
 #include <string.h>
 #include <unistd.h>
 
-static int	failures;
-static int	tests;
-
-#define CHECK(cond, name) do {						\
-	tests++;							\
-	if (!(cond)) {							\
-		fprintf(stderr, "FAIL: %s\n", (name));			\
-		failures++;						\
-	} else {							\
-		fprintf(stderr, "  ok: %s\n", (name));			\
-	}								\
-} while (0)
 
 static char	root[128];
 
@@ -162,6 +151,7 @@ main(int argc, char **argv)
 	int			exe, sv[2], ngroups, mypid, ppid, nnp, ac, nfd;
 	int			ndent, nenv, st, fd, pdeath, mk, stdio, lp[2];
 
+	tally_unplanned();
 	if (argc != 2)
 		errx(2, "usage: test_gfxvm_jail jail_probe");
 	if (geteuid() != 0)
@@ -179,7 +169,7 @@ main(int argc, char **argv)
 	if ((exe = open(argv[1], O_PATH | O_CLOEXEC)) < 0)
 		err(1, "%s", argv[1]);
 
-	CHECK(gfxvm_jail_init(root) == 0, "init: the jails' cgroup made, "
+	tally_check(gfxvm_jail_init(root) == 0, "init: the jails' cgroup made, "
 	    "its controllers on");
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0 ||
 	    pipe2(lp, O_CLOEXEC) != 0)
@@ -188,7 +178,7 @@ main(int argc, char **argv)
 	    jargv, -1);
 	(void)close(sv[1]);
 	(void)close(lp[1]);
-	CHECK(pid > 0, "start: the jail's child forked");
+	tally_check(pid > 0, "start: the jail's child forked");
 
 	p.fd = sv[0];
 	p.events = POLLIN;
@@ -196,7 +186,8 @@ main(int argc, char **argv)
 	    -1;
 	if (n > 0)
 		line[n] = '\0';
-	CHECK(n > 0 && sscanf(line, "%u %u %d %d %d %llu %llu %d %d %d %d %d "
+	tally_check(n > 0 && sscanf(line,
+	    "%u %u %d %d %d %llu %llu %d %d %d %d %d "
 	    "%llx %llx %d %d %d", &uid, &gid, &ngroups, &mypid, &ppid, &nofile,
 	    &core, &nnp, &ac, &nfd, &ndent, &nenv, &eff, &bnd, &pdeath, &mk,
 	    &stdio) == 17,
@@ -211,69 +202,72 @@ main(int argc, char **argv)
 		(void)rmdir(root);
 		errx(1, "no report from the probe");
 	}
-	CHECK(uid == GFXVM_UID(1) && gid == GFXVM_UID(1) && ngroups == 0,
+	tally_check(uid == GFXVM_UID(1) && gid == GFXVM_UID(1) && ngroups == 0,
 	    "its uid and gid the slot's, no supplementary group");
-	CHECK(eff == 0 && bnd == 0, "no capability, none in its bounding set");
-	CHECK(nnp == 1, "NO_NEW_PRIVS");
-	CHECK(nofile == GFX_NOFILE && core == 0,
+	tally_check(eff == 0 && bnd == 0,
+	    "no capability, none in its bounding set");
+	tally_check(nnp == 1, "NO_NEW_PRIVS");
+	tally_check(nofile == GFX_NOFILE && core == 0,
 	    "RLIMIT_NOFILE GFX_NOFILE, RLIMIT_CORE 0");
-	CHECK(mypid == 1 && ppid == 0,
+	tally_check(mypid == 1 && ppid == 0,
 	    "PID 1 of its own PID namespace, its parent outside it");
-	CHECK(ac == 7 && nenv == 0, "vmm-gfx's arguments, no environment");
-	CHECK(nfd == 4 && stdio == (1 | 2 | 8),
+	tally_check(ac == 7 && nenv == 0,
+	    "vmm-gfx's arguments, no environment");
+	tally_check(nfd == 4 && stdio == (1 | 2 | 8),
 	    "its socket, 3, its one descriptor but stdio: stdin and stdout "
 	    "/dev/null, stderr the log pipe");
 	p.fd = lp[0];
 	n = poll(&p, 1, 5000) == 1 ? read(lp[0], line, sizeof(line) - 1) : -1;
 	if (n > 0)
 		line[n] = '\0';
-	CHECK(n > 0 && strcmp(line, "jail_probe: its stderr\n") == 0,
+	tally_check(n > 0 && strcmp(line, "jail_probe: its stderr\n") == 0,
 	    "its stderr's line read from the log pipe");
 	(void)close(lp[0]);
 	p.fd = sv[0];
-	CHECK(ndent == 0, "an empty root: nothing of the host's");
-	CHECK(mk == EROFS, "its root read-only");
-	CHECK(pdeath == SIGKILL, "its parent's death kills it");
-	CHECK(ns_apart(pid), "its mount, IPC, UTS, net, cgroup and PID "
+	tally_check(ndent == 0, "an empty root: nothing of the host's");
+	tally_check(mk == EROFS, "its root read-only");
+	tally_check(pdeath == SIGKILL, "its parent's death kills it");
+	tally_check(ns_apart(pid), "its mount, IPC, UTS, net, cgroup and PID "
 	    "namespaces all its own");
 
 	(void)snprintf(want, sizeof(want), "%llu", (1ULL << 30) +
 	    GFXVM_SLOT_HV);
-	CHECK(file_is(1, "memory.max", want),
+	tally_check(file_is(1, "memory.max", want),
 	    "memory.max the client's RAM and its host-visible region");
 	(void)snprintf(want, sizeof(want), "%d", GFX_PIDS_MAX);
-	CHECK(file_is(1, "pids.max", want), "pids.max GFX_PIDS_MAX");
-	CHECK(file_is(1, "cpu.max", "150000 100000"),
+	tally_check(file_is(1, "pids.max", want), "pids.max GFX_PIDS_MAX");
+	tally_check(file_is(1, "cpu.max", "150000 100000"),
 	    "cpu.max the client's, out of dom0's period");
-	CHECK(file_is(1, "memory.oom.group", "1"), "memory.oom.group 1");
+	tally_check(file_is(1, "memory.oom.group", "1"), "memory.oom.group 1");
 
-	CHECK(gfxvm_jail_stop(root, 1) == 0 && slot_gone(1),
+	tally_check(gfxvm_jail_stop(root, 1) == 0 && slot_gone(1),
 	    "stop: the slot's cgroup killed, emptied and removed");
-	CHECK(poll(&p, 1, 5000) == 1 && recv(sv[0], line, 1, 0) == 0,
+	tally_check(poll(&p, 1, 5000) == 1 && recv(sv[0], line, 1, 0) == 0,
 	    "its vmm-gfx is gone: its socket at EOF");
-	CHECK(waitpid(pid, &st, 0) == pid && WIFSIGNALED(st),
+	tally_check(waitpid(pid, &st, 0) == pid && WIFSIGNALED(st),
 	    "the jail's first process killed, reaped");
 	(void)close(sv[0]);
-	CHECK(gfxvm_jail_stop(root, 1) == 0, "stop of an empty slot: 0");
+	tally_check(gfxvm_jail_stop(root, 1) == 0, "stop of an empty slot: 0");
 
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "socketpair");
 	pid = gfxvm_jail_start(root, 2, 1ULL << 30, 0, exe, sv[1], -1, jargv,
 	    -1);
 	(void)close(sv[1]);
-	CHECK(pid > 0 && file_is(2, "cpu.max", "max 100000"),
+	tally_check(pid > 0 && file_is(2, "cpu.max", "max 100000"),
 	    "a cpu.max of 0: max, no limit");
-	CHECK(gfxvm_jail_stop(root, 2) == 0 && slot_gone(2),
+	tally_check(gfxvm_jail_stop(root, 2) == 0 && slot_gone(2),
 	    "and its slot ends the same");
 	(void)waitpid(pid, &st, 0);
 	(void)close(sv[0]);
-	CHECK(gfxvm_jail_start(root, 3, 1, 0, -1, 0, -1, jargv, -1) == -1 &&
+	tally_check(gfxvm_jail_start(root, 3, 1, 0, -1, 0, -1, jargv,
+	    -1) == -1 &&
 	    slot_gone(3) && gfxvm_jail_start(root, GFXVM_SLOTS + 1, 1, 0,
 	    exe, 0, -1, jargv, -1) == -1 && gfxvm_jail_start(root, 3, 1,
 	    GFXVM_CPU_MAX_PCT + 1, exe, 0, -1, jargv, -1) == -1 && slot_gone(3),
 	    "refused: no binary, a slot past the slots, a cpu.max past its "
 	    "bound; no cgroup left");
-	CHECK(gfxvm_jail_start(root, 3, UINT64_MAX, 0, exe, 0, -1,
+	tally_check(gfxvm_jail_start(root, 3, UINT64_MAX, 0, exe, 0, -1,
 	    jargv, -1) == -1 &&
 	    slot_gone(3),
 	    "refused: a RAM whose sum with the region overflows, no cgroup");
@@ -287,7 +281,7 @@ main(int argc, char **argv)
 	pid = gfxvm_jail_start(root, 3, 1ULL << 30, 0, exe, sv[1], -1, jargv,
 	    250);
 	(void)close(sv[1]);
-	CHECK(pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+	tally_check(pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
 	    WEXITSTATUS(st) == GFXVM_JAIL_EXIT_ROOT,
 	    "a render node not there: the root is not made, exit "
 	    "GFXVM_JAIL_EXIT_ROOT");
@@ -295,6 +289,5 @@ main(int argc, char **argv)
 	(void)gfxvm_jail_stop(root, 3);
 
 	(void)rmdir(root);
-	printf("--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures != 0);
+	return (tally_done());
 }

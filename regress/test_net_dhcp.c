@@ -32,6 +32,7 @@
 #include "lib/libsession/net_dhcp.h"
 #include "lib/libsession/net_tap.h"
 #include "lib/libcompat/strl.h"
+#include "tally.h"
 
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -46,18 +47,6 @@
 #include <string.h>
 #include <unistd.h>
 
-static int	failures;
-static int	tests;
-
-#define CHECK(cond, name) do {						\
-	tests++;							\
-	if (!(cond)) {							\
-		fprintf(stderr, "FAIL: %s\n", (name));			\
-		failures++;						\
-	} else {							\
-		fprintf(stderr, "  ok: %s\n", (name));			\
-	}								\
-} while (0)
 
 static const uint8_t	mac[6] = { 0x02, 0x00, 0x5e, 0x10, 0x20, 0x30 };
 #define XID		0x1badcafeU
@@ -236,18 +225,19 @@ test_build(void)
 	rq.xid = XID;
 	memcpy(rq.mac, mac, 6);
 	n = net_dhcp_build(buf, sizeof(buf), &rq);
-	CHECK(n == 28 + 300,
+	tally_check(n == 28 + 300,
 	    "build: a DISCOVER is IP + UDP + a 300-byte BOOTP");
-	CHECK(sum16(buf, 20, 0) == 0, "build: the IP header checksum holds");
-	CHECK(udp_sum(buf, buf + 20, g16(buf + 24)) == 0,
+	tally_check(sum16(buf, 20, 0) == 0,
+	    "build: the IP header checksum holds");
+	tally_check(udp_sum(buf, buf + 20, g16(buf + 24)) == 0,
 	    "build: the UDP checksum holds");
-	CHECK(buf[9] == 17 && g16(buf + 20) == 68 && g16(buf + 22) == 67,
+	tally_check(buf[9] == 17 && g16(buf + 20) == 68 && g16(buf + 22) == 67,
 	    "build: UDP from port 68 to port 67");
-	CHECK(memcmp(buf + 16, "\xff\xff\xff\xff", 4) == 0 &&
+	tally_check(memcmp(buf + 16, "\xff\xff\xff\xff", 4) == 0 &&
 	    memcmp(buf + 12, "\0\0\0\0", 4) == 0,
 	    "build: from 0.0.0.0 to the broadcast address");
 	bp = buf + 28;
-	CHECK(bp[0] == 1 && bp[1] == 1 && bp[2] == 6 &&
+	tally_check(bp[0] == 1 && bp[1] == 1 && bp[2] == 6 &&
 	    g16(bp + 4) == (XID >> 16) && g16(bp + 6) == (XID & 0xffff) &&
 	    memcmp(bp + 28, mac, 6) == 0 &&
 	    memcmp(bp + 236, "\x63\x82\x53\x63", 4) == 0,
@@ -259,12 +249,13 @@ test_build(void)
 		has54 |= *o == 54;
 	}
 	end = o < bp + 300 && *o == 255;
-	CHECK(type == NET_DHCP_DISCOVER && !has50 && !has54 && end,
+	tally_check(type == NET_DHCP_DISCOVER && !has50 && !has54 && end,
 	    "build: a DISCOVER names no address and no server, and ends");
 	for (o = bp + 240; o < bp + 300 && *o != 255 && *o != 55;
 	    o += 2 + o[1])
 		;
-	CHECK(o < bp + 300 && *o == 55 && memchr(o + 2, 42, o[1]) != NULL &&
+	tally_check(o < bp + 300 && *o == 55 && memchr(o + 2, 42,
+	    o[1]) != NULL &&
 	    memchr(o + 2, 6, o[1]) != NULL,
 	    "build: the parameters asked name the time servers (42), as the "
 	    "name servers");
@@ -282,21 +273,21 @@ test_build(void)
 		if (*o == 54)
 			has54 = memcmp(o + 2, &rq.server, 4) == 0;
 	}
-	CHECK(n != 0 && type == NET_DHCP_REQUEST && has50 && has54,
+	tally_check(n != 0 && type == NET_DHCP_REQUEST && has50 && has54,
 	    "build: a REQUEST names the offered address and the server");
 
 	rq.reqip = rq.server = 0;
 	rq.ciaddr = ip4("10.9.0.50");
 	n = net_dhcp_build(buf, sizeof(buf), &rq);
-	CHECK(n != 0 && memcmp(buf + 12, &rq.ciaddr, 4) == 0 &&
+	tally_check(n != 0 && memcmp(buf + 12, &rq.ciaddr, 4) == 0 &&
 	    memcmp(bp + 12, &rq.ciaddr, 4) == 0 &&
 	    udp_sum(buf, buf + 20, g16(buf + 24)) == 0,
 	    "build: a renewal carries ciaddr, as IP source too");
 
-	CHECK(net_dhcp_build(small, sizeof(small), &rq) == 0,
+	tally_check(net_dhcp_build(small, sizeof(small), &rq) == 0,
 	    "build: a buffer too small is refused");
 	rq.type = NET_DHCP_ACK;
-	CHECK(net_dhcp_build(buf, sizeof(buf), &rq) == 0,
+	tally_check(net_dhcp_build(buf, sizeof(buf), &rq) == 0,
 	    "build: only DISCOVER and REQUEST are built");
 }
 
@@ -309,7 +300,7 @@ test_parse(void)
 	size_t			n;
 
 	n = reply(pkt, XID, "10.9.0.50", ack_opts, sizeof(ack_opts));
-	CHECK(P(pkt, n, 1, XID, mac, &rp) == 0 &&
+	tally_check(P(pkt, n, 1, XID, mac, &rp) == 0 &&
 	    rp.type == NET_DHCP_ACK && rp.yiaddr == ip4("10.9.0.50") &&
 	    rp.server == ip4("10.9.0.1") && rp.mask == ip4("255.255.255.0") &&
 	    rp.router == ip4("10.9.0.1") && rp.ndns == 2 &&
@@ -317,71 +308,71 @@ test_parse(void)
 	    rp.lease == 3600 && rp.t1 == 1800 && rp.t2 == 3000,
 	    "parse: an ACK yields every field it carries, T1 and T2 too");
 
-	CHECK(P(pkt, n, 1, XID + 1, mac, &rp) != 0,
+	tally_check(P(pkt, n, 1, XID + 1, mac, &rp) != 0,
 	    "parse: another transaction's reply is refused");
-	CHECK(P(pkt, n, 1, XID, othermac, &rp) != 0,
+	tally_check(P(pkt, n, 1, XID, othermac, &rp) != 0,
 	    "parse: a reply to another MAC is refused");
-	CHECK(P(pkt, n - 1, 1, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n - 1, 1, XID, mac, &rp) != 0,
 	    "parse: a datagram shorter than its IP length is refused");
 
 	/* Ethernet may pad past the IP length: that is fine. */
 	memset(pkt + n, 0, 20);
-	CHECK(P(pkt, n + 20, 1, XID, mac, &rp) == 0,
+	tally_check(P(pkt, n + 20, 1, XID, mac, &rp) == 0,
 	    "parse: link padding past the IP length is ignored");
 
 	n = reply(pkt, XID, "10.9.0.50", ack_opts, sizeof(ack_opts));
 	pkt[10] ^= 1;
-	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) != 0,
 	    "parse: a bad IP header checksum is refused");
 
 	n = reply(pkt, XID, "10.9.0.50", ack_opts, sizeof(ack_opts));
 	pkt[26] ^= 1;
-	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) != 0,
 	    "parse: a bad UDP checksum is refused");
-	CHECK(P(pkt, n, 0, XID, mac, &rp) == 0,
+	tally_check(P(pkt, n, 0, XID, mac, &rp) == 0,
 	    "parse: a UDP checksum the kernel has not filled in goes "
 	    "unchecked");
 	pkt[10] ^= 1;
-	CHECK(P(pkt, n, 0, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n, 0, XID, mac, &rp) != 0,
 	    "parse: the IP header checksum is checked all the same");
 
 	n = reply(pkt, XID, "10.9.0.50", ack_opts, sizeof(ack_opts));
 	p16(pkt + 26, 0);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) == 0,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) == 0,
 	    "parse: a UDP checksum of zero (none) is taken");
 
 	n = reply(pkt, XID, "10.9.0.50", ack_opts, sizeof(ack_opts));
 	pkt[6] |= 0x20;
 	reseal(pkt);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) != 0,
 	    "parse: a first fragment (MF) is refused");
 	n = reply(pkt, XID, "10.9.0.50", ack_opts, sizeof(ack_opts));
 	pkt[7] = 1;
 	reseal(pkt);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) != 0,
 	    "parse: a later fragment is refused");
 
 	n = reply(pkt, XID, "10.9.0.50", ack_opts, sizeof(ack_opts));
 	pkt[9] = 6;
 	reseal(pkt);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0, "parse: TCP is refused");
+	tally_check(P(pkt, n, 1, XID, mac, &rp) != 0, "parse: TCP is refused");
 
 	n = reply(pkt, XID, "10.9.0.50", ack_opts, sizeof(ack_opts));
 	p16(pkt + 20, 53);
 	reseal(pkt);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) != 0,
 	    "parse: a reply not from port 67 is refused");
 
 	n = reply(pkt, XID, "10.9.0.50", ack_opts, sizeof(ack_opts));
 	p16(pkt + 24, (uint16_t)(g16(pkt + 24) + 1));
 	reseal(pkt);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) != 0,
 	    "parse: a UDP length past the IP datagram is refused");
 
 	n = reply(pkt, XID, "10.9.0.50", ack_opts, sizeof(ack_opts));
 	p16(pkt + 24, 4);
 	reseal(pkt);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) != 0,
 	    "parse: a UDP length shorter than its header is refused");
 
 	/*
@@ -395,35 +386,35 @@ test_parse(void)
 	p16(pkt + 2, (uint16_t)n);
 	p16(pkt + 10, 0);
 	p16(pkt + 10, sum16(pkt, 16, 0));
-	CHECK(P(pkt, n, 0, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n, 0, XID, mac, &rp) != 0,
 	    "parse: an IP header length of 16 is refused");
 
 	/* A BOOTP message short of its fixed fields, ending at the guard. */
 	n = reply(pkt, XID, "10.9.0.50", ack_opts, sizeof(ack_opts));
 	n = relen(pkt, 200);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) != 0,
 	    "parse: a BOOTP message short of its 240 fixed bytes is refused");
 
 	n = reply(pkt, XID, "10.9.0.50", ack_opts, sizeof(ack_opts));
 	pkt[28] = 1;
 	reseal(pkt);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) != 0,
 	    "parse: a BOOTREQUEST is not a reply");
 	n = reply(pkt, XID, "10.9.0.50", ack_opts, sizeof(ack_opts));
 	pkt[29] = 6;
 	reseal(pkt);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) != 0,
 	    "parse: a hardware type other than Ethernet is refused");
 	n = reply(pkt, XID, "10.9.0.50", ack_opts, sizeof(ack_opts));
 	pkt[30] = 16;
 	reseal(pkt);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) != 0,
 	    "parse: a hardware address length other than 6 is refused");
 
 	n = reply(pkt, XID, "10.9.0.50", ack_opts, sizeof(ack_opts));
 	pkt[28 + 236] = 0;
 	reseal(pkt);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) != 0,
 	    "parse: no magic cookie is refused");
 
 	/* IP options (IHL 6): a longer header is legal and is skipped. */
@@ -437,7 +428,7 @@ test_parse(void)
 		big[0] = 0x46;
 		p16(big + 2, (uint16_t)(n + 4));
 		reseal(big);
-		CHECK(P(big, n + 4, 1, XID, mac, &rp) == 0 &&
+		tally_check(P(big, n + 4, 1, XID, mac, &rp) == 0 &&
 		    rp.yiaddr == ip4("10.9.0.50"),
 		    "parse: an IP header with options is read past");
 	}
@@ -454,84 +445,84 @@ test_parse(void)
 } while (0)
 #define HEAD	53, 1, 5, 54, 4, 10, 9, 0, 1, 51, 4, 0, 0, 1, 0
 	OPTS(HEAD);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) != 0,
 	    "parse: options with no END are refused");
 	OPTS(HEAD, 6, 8, 1, 1, 1, 1);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) != 0,
 	    "parse: a value longer than the message is refused, not read");
 	OPTS(HEAD, 6);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) != 0,
 	    "parse: a code with no length byte is refused, not read");
 	OPTS(HEAD, 6, 4, 1, 1, 1, 1);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) != 0,
 	    "parse: a value to the last byte, then no END, is refused");
 	OPTS(HEAD, 6, 4, 1, 1, 1, 1, 255);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) == 0 && rp.ndns == 1,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) == 0 && rp.ndns == 1,
 	    "parse: a value then END as the last byte is taken");
 	OPTS(53, 1, 5, 53, 1, 2, 54, 4, 10, 9, 0, 1, 51, 4, 0, 0, 1, 0, 255);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) != 0,
 	    "parse: a second message type is refused");
 	OPTS(HEAD, 3, 4, 10, 9, 0, 1, 3, 4, 6, 6, 6, 6, 255);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) != 0,
 	    "parse: a second router option is refused");
 	OPTS(HEAD, 1, 3, 255, 255, 255, 255);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) != 0,
 	    "parse: a 3-byte mask is refused");
 	OPTS(HEAD, 6, 5, 1, 1, 1, 1, 1, 255);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) != 0,
 	    "parse: a name server list not in 4s is refused");
 	OPTS(HEAD, 42, 4, 10, 9, 0, 123, 255);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) == 0 && rp.nntp == 1 &&
+	tally_check(P(pkt, n, 1, XID, mac, &rp) == 0 && rp.nntp == 1 &&
 	    rp.ntp[0] == ip4("10.9.0.123"),
 	    "parse: one time server (option 42, 3d) is read");
 	OPTS(HEAD, 42, 20, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4,
 	    5, 5, 5, 5, 255);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) == 0 &&
+	tally_check(P(pkt, n, 1, XID, mac, &rp) == 0 &&
 	    rp.nntp == NET_DHCP_NTP_MAX && rp.ntp[3] == ip4("4.4.4.4"),
 	    "parse: five time servers keep four");
 	OPTS(HEAD, 42, 6, 1, 1, 1, 1, 1, 1, 255);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) != 0,
 	    "parse: a time server list not in 4s is refused");
 	OPTS(HEAD, 42, 0, 255);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) != 0,
 	    "parse: an empty time server option is refused");
 	OPTS(HEAD, 42, 4, 1, 1, 1, 1, 42, 4, 2, 2, 2, 2, 255);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) != 0,
 	    "parse: a second time server option is refused");
 	OPTS(HEAD, 3, 0, 255);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) != 0,
 	    "parse: an empty router option is refused");
 	OPTS(53, 2, 5, 5, 54, 4, 10, 9, 0, 1, 51, 4, 0, 0, 1, 0, 255);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) != 0,
 	    "parse: a 2-byte message type is refused");
 	OPTS(54, 4, 10, 9, 0, 1, 51, 4, 0, 0, 1, 0, 255);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) != 0,
 	    "parse: a reply with no message type is refused");
 	OPTS(53, 1, 3, 54, 4, 10, 9, 0, 1, 51, 4, 0, 0, 1, 0, 255);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) != 0,
 	    "parse: a REQUEST from a server is refused");
 	OPTS(53, 1, 2, 51, 4, 0, 0, 1, 0, 255);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) != 0,
 	    "parse: an OFFER with no server id is refused");
 	OPTS(53, 1, 5, 54, 4, 10, 9, 0, 1, 255);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) != 0,
 	    "parse: an ACK with no lease time is refused");
 	OPTS(53, 1, 6, 54, 4, 10, 9, 0, 1, 255);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) == 0 && rp.type == NET_DHCP_NAK,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) == 0 && rp.type == NET_DHCP_NAK,
 	    "parse: a NAK needs only the server id");
 	OPTS(53, 1, 6, 255);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) != 0,
 	    "parse: a NAK with no server id is refused");
 	OPTS(53, 1, 2, 0, 0, 54, 4, 10, 9, 0, 1, 0, 51, 4, 0, 0, 1, 0,
 	    6, 20, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5,
 	    200, 3, 9, 9, 9, 255);
-	CHECK(P(pkt, n, 1, XID, mac, &rp) == 0 &&
+	tally_check(P(pkt, n, 1, XID, mac, &rp) == 0 &&
 	    rp.type == NET_DHCP_OFFER && rp.ndns == NET_DHCP_DNS_MAX &&
 	    rp.dns[2] == ip4("3.3.3.3") && rp.mask == 0,
 	    "parse: pads and unknown options are stepped over, and five "
 	    "name servers keep three");
 	n = reply(pkt, XID, "0.0.0.0", ack_opts, sizeof(ack_opts));
-	CHECK(P(pkt, n, 1, XID, mac, &rp) != 0,
+	tally_check(P(pkt, n, 1, XID, mac, &rp) != 0,
 	    "parse: an ACK of address 0.0.0.0 is refused");
 #undef HEAD
 #undef OPTS
@@ -560,7 +551,8 @@ test_fuzz(void)
 		if (P(bent, relen(bent, keep), 1, XID, mac, &rp) == 0)
 			took++;
 	}
-	CHECK(took == 1, "fuzz: of every cut through the options, only the "
+	tally_check(took == 1,
+	    "fuzz: of every cut through the options, only the "
 	    "whole reply parses");
 
 	for (i = 0; i < 200000; i++) {
@@ -581,7 +573,7 @@ test_fuzz(void)
 		    rp.ndns > NET_DHCP_DNS_MAX)
 			sane = 0;
 	}
-	CHECK(sane && walked > 150000, "fuzz: 200000 bent replies, most "
+	tally_check(sane && walked > 150000, "fuzz: 200000 bent replies, most "
 	    "past the checksums, no overread, never more name servers "
 	    "than held");
 }
@@ -598,7 +590,7 @@ test_timers(void)
 	rp.t1 = (t1_);							\
 	rp.t2 = (t2_);							\
 	net_dhcp_timers(&rp, &l, &t1, &t2);				\
-	CHECK(l == (el) && t1 == (e1) && t2 == (e2), name);		\
+	tally_check(l == (el) && t1 == (e1) && t2 == (e2), "%s", name);		\
 } while (0)
 	T(3600, 0, 0, 3600, 1800, 3150,
 	    "timers: no T1/T2: half and seven eighths");
@@ -642,29 +634,30 @@ test_valid(void)
 #define BENT(what, name) do {						\
 	l = good();							\
 	what;								\
-	CHECK(!net_dhcp_lease_valid(&l), name);				\
+	tally_check(!net_dhcp_lease_valid(&l), "%s", name);				\
 } while (0)
 	l = good();
-	CHECK(net_dhcp_lease_valid(&l), "valid: a plain /24 lease is applied");
+	tally_check(net_dhcp_lease_valid(&l),
+	    "valid: a plain /24 lease is applied");
 	l.router = 0;
 	l.ndns = 0;
 	l.dns[0] = 0;
-	CHECK(net_dhcp_lease_valid(&l),
+	tally_check(net_dhcp_lease_valid(&l),
 	    "valid: no router and no name server is still a lease");
 	l = good();
 	l.mask = ip4("255.0.0.0");
 	l.router = ip4("10.200.0.1");
-	CHECK(net_dhcp_lease_valid(&l), "valid: a /8 is applied");
+	tally_check(net_dhcp_lease_valid(&l), "valid: a /8 is applied");
 	l = good();
 	l.mask = ip4("255.255.255.252");
 	l.addr = ip4("10.9.0.1");
 	l.router = ip4("10.9.0.2");
-	CHECK(net_dhcp_lease_valid(&l), "valid: a /30 is applied");
+	tally_check(net_dhcp_lease_valid(&l), "valid: a /30 is applied");
 	l = good();
 	l.addr = ip4("100.128.0.5");
 	l.mask = ip4("255.255.0.0");
 	l.router = ip4("100.128.0.1");
-	CHECK(net_dhcp_lease_valid(&l),
+	tally_check(net_dhcp_lease_valid(&l),
 	    "valid: 100.128/16, next to the guest block, is applied");
 
 	BENT(l.magic = 0, "valid: a bad magic is refused");
@@ -767,7 +760,7 @@ test_dispatch_apply(void)
 	old = nd.lease;
 	l = good();
 	(void)send(sv[1], &l, sizeof(l), 0);
-	CHECK(net_dhcp_dispatch(&nd) == -1 && applied == 1 && nd.bound &&
+	tally_check(net_dhcp_dispatch(&nd) == -1 && applied == 1 && nd.bound &&
 	    memcmp(&nd.lease, &old, sizeof(old)) == 0 &&
 	    memcmp(&apply_saw, &l, sizeof(l)) == 0 && apply_bound == 1,
 	    "dispatch: the rules refused: the lease refused, the old one "
@@ -776,20 +769,20 @@ test_dispatch_apply(void)
 	applied = 0;
 	apply_rv = 0;
 	(void)send(sv[1], &l, sizeof(l), 0);
-	CHECK(net_dhcp_dispatch(&nd) == -1 && applied == 1 && !nd.bound,
+	tally_check(net_dhcp_dispatch(&nd) == -1 && applied == 1 && !nd.bound,
 	    "dispatch: the rules first, then the address (which fails here)");
 	applied = 0;
 	nd.bound = 1;
 	nd.lease = good();
 	(void)send(sv[1], &l, sizeof(l), 0);
-	CHECK(net_dhcp_dispatch(&nd) == 0 && applied == 0,
+	tally_check(net_dhcp_dispatch(&nd) == 0 && applied == 0,
 	    "dispatch: a renewal that changes nothing calls no rules");
 	memset(&l, 0, sizeof(l));
 	l.magic = NET_DHCP_MAGIC;
 	l.op = NET_DHCP_OP_LOST;
 	nd.bound = 0;
 	(void)send(sv[1], &l, sizeof(l), 0);
-	CHECK(net_dhcp_dispatch(&nd) == 0 && applied == 0,
+	tally_check(net_dhcp_dispatch(&nd) == 0 && applied == 0,
 	    "dispatch: a LOST calls no rules: the old ones only block too "
 	    "much");
 	(void)close(sv[1]);
@@ -819,51 +812,54 @@ test_dispatch(void)
 	nd.who = "monitor";
 
 	(void)send(sv[1], "DHCP", 4, 0);
-	CHECK(net_dhcp_dispatch(&nd) == -1, "dispatch: a short record ends it");
+	tally_check(net_dhcp_dispatch(&nd) == -1,
+	    "dispatch: a short record ends it");
 	memset(big, 0, sizeof(big));
 	l = good();
 	memcpy(big, &l, sizeof(l));
 	(void)send(sv[1], big, sizeof(big), 0);
-	CHECK(net_dhcp_dispatch(&nd) == -1,
+	tally_check(net_dhcp_dispatch(&nd) == -1,
 	    "dispatch: an oversized record ends it");
 	l.magic = 0;
 	(void)send(sv[1], &l, sizeof(l), 0);
-	CHECK(net_dhcp_dispatch(&nd) == -1,
+	tally_check(net_dhcp_dispatch(&nd) == -1,
 	    "dispatch: a record with a bad magic ends it");
 	l = good();
 	l.router = ip4("10.9.1.1");
 	(void)send(sv[1], &l, sizeof(l), 0);
-	CHECK(net_dhcp_dispatch(&nd) == -1 && !nd.bound,
+	tally_check(net_dhcp_dispatch(&nd) == -1 && !nd.bound,
 	    "dispatch: a lease the check refuses ends it, nothing applied");
 	l = good();
 	l.op = 9;
 	(void)send(sv[1], &l, sizeof(l), 0);
-	CHECK(net_dhcp_dispatch(&nd) == -1, "dispatch: an unknown op ends it");
+	tally_check(net_dhcp_dispatch(&nd) == -1,
+	    "dispatch: an unknown op ends it");
 	memset(&l, 0, sizeof(l));
 	l.magic = NET_DHCP_MAGIC;
 	l.op = NET_DHCP_OP_LOST;
 	(void)send(sv[1], &l, sizeof(l), 0);
-	CHECK(net_dhcp_dispatch(&nd) == 0 && !nd.bound,
+	tally_check(net_dhcp_dispatch(&nd) == 0 && !nd.bound,
 	    "dispatch: LOST with no lease is nothing to do");
 	nd.bound = 1;
 	nd.lease = good();
 	l = good();
 	(void)send(sv[1], &l, sizeof(l), 0);
-	CHECK(net_dhcp_dispatch(&nd) == 0 && nd.bound,
+	tally_check(net_dhcp_dispatch(&nd) == 0 && nd.bound,
 	    "dispatch: a renewal that changes nothing applies nothing");
 	nd.bound = 0;
-	CHECK(net_dhcp_dispatch(&nd) == 0,
+	tally_check(net_dhcp_dispatch(&nd) == 0,
 	    "dispatch: no record waiting is not an end");
 	(void)close(sv[1]);
-	CHECK(net_dhcp_dispatch(&nd) == -1, "dispatch: the hang-up ends it");
+	tally_check(net_dhcp_dispatch(&nd) == -1,
+	    "dispatch: the hang-up ends it");
 	(void)close(sv[0]);
 
 	test_dispatch_apply();
 
 	nd.pid = 4242;
-	CHECK(net_dhcp_reaped(&nd, 4243, 0) == 0 && nd.pid == 4242,
+	tally_check(net_dhcp_reaped(&nd, 4243, 0) == 0 && nd.pid == 4242,
 	    "reaped: another pid is not the engine");
-	CHECK(net_dhcp_reaped(&nd, 4242, 0) == 1 && nd.pid == -1,
+	tally_check(net_dhcp_reaped(&nd, 4242, 0) == 1 && nd.pid == -1,
 	    "reaped: the engine's pid is claimed and forgotten");
 }
 
@@ -873,16 +869,16 @@ test_resolv(void)
 	struct net_dhcp_lease	l = good();
 	char			buf[256], tiny[40];
 
-	CHECK(net_dhcp_resolv_format(NULL, buf, sizeof(buf)) == 0 &&
+	tally_check(net_dhcp_resolv_format(NULL, buf, sizeof(buf)) == 0 &&
 	    strcmp(buf, "# written by the dom0 DHCP client\n") == 0,
 	    "resolv: no lease is a file with no name server");
 	l.ndns = 2;
 	l.dns[1] = ip4("9.9.9.9");
-	CHECK(net_dhcp_resolv_format(&l, buf, sizeof(buf)) == 0 &&
+	tally_check(net_dhcp_resolv_format(&l, buf, sizeof(buf)) == 0 &&
 	    strcmp(buf, "# written by the dom0 DHCP client\n"
 	    "nameserver 10.9.0.53\nnameserver 9.9.9.9\n") == 0,
 	    "resolv: one nameserver line per server, in order");
-	CHECK(net_dhcp_resolv_format(&l, tiny, sizeof(tiny)) != 0,
+	tally_check(net_dhcp_resolv_format(&l, tiny, sizeof(tiny)) != 0,
 	    "resolv: a file that does not fit is refused, not cut");
 }
 
@@ -936,17 +932,17 @@ test_holds(void)
 	nd.lease = good();
 	l = good();
 	nd.holds = 1;
-	CHECK(dispatch_said(&nd, sv[1], &l, said, sizeof(said)) == 0 &&
+	tally_check(dispatch_said(&nd, sv[1], &l, said, sizeof(said)) == 0 &&
 	    strstr(said, "the lease holds") != NULL && nd.holds == 0,
 	    "holds: after an edge, the same lease: said once");
-	CHECK(dispatch_said(&nd, sv[1], &l, said, sizeof(said)) == 0 &&
+	tally_check(dispatch_said(&nd, sv[1], &l, said, sizeof(said)) == 0 &&
 	    strstr(said, "the lease holds") == NULL,
 	    "holds: the next renewal: not said again");
 	nd.holds = 1;
 	memset(&l, 0, sizeof(l));
 	l.magic = NET_DHCP_MAGIC;
 	l.op = NET_DHCP_OP_LOST;
-	CHECK(dispatch_said(&nd, sv[1], &l, said, sizeof(said)) == 0 &&
+	tally_check(dispatch_said(&nd, sv[1], &l, said, sizeof(said)) == 0 &&
 	    nd.holds == 0 && strstr(said, "the lease is gone") != NULL,
 	    "holds: a LOST clears it");
 	(void)close(sv[1]);
@@ -968,28 +964,29 @@ test_link(void)
 	uint8_t		b[4], fill[1] = { 0 };
 	int		sv[2], n, ok;
 
-	CHECK(net_dhcp_edge(&was, -1) == 0 && was == -1,
+	tally_check(net_dhcp_edge(&was, -1) == 0 && was == -1,
 	    "edge: no reading: none, the state kept");
-	CHECK(net_dhcp_edge(&was, 5) == 0 && was == 5,
+	tally_check(net_dhcp_edge(&was, 5) == 0 && was == 5,
 	    "edge: the first reading: the baseline, none");
-	CHECK(net_dhcp_edge(&was, 5) == 0, "edge: the same count: none");
-	CHECK(net_dhcp_edge(&was, -1) == 0 && was == 5,
+	tally_check(net_dhcp_edge(&was, 5) == 0, "edge: the same count: none");
+	tally_check(net_dhcp_edge(&was, -1) == 0 && was == 5,
 	    "edge: no reading between: the state kept");
-	CHECK(net_dhcp_edge(&was, 6) == 1 && was == 6,
+	tally_check(net_dhcp_edge(&was, 6) == 1 && was == 6,
 	    "edge: a count that grew: one edge");
-	CHECK(net_dhcp_edge(&was, 1) == 1 && was == 1,
+	tally_check(net_dhcp_edge(&was, 1) == 1 && was == 1,
 	    "edge: a count made again (a new link): one edge");
 
-	CHECK(net_dhcp_ups_of(0x1003, 7) == 7, "ups: a link up: its count");
-	CHECK(net_dhcp_ups_of(0x1002, 7) == -1,
+	tally_check(net_dhcp_ups_of(0x1003, 7) == 7,
+	    "ups: a link up: its count");
+	tally_check(net_dhcp_ups_of(0x1002, 7) == -1,
 	    "ups: a link not up: no reading");
-	CHECK(net_dhcp_ups_of(0x1003, -1) == -1,
+	tally_check(net_dhcp_ups_of(0x1003, -1) == -1,
 	    "ups: no count in the kernel's answer: no reading");
 
 	if (net_dhcp_init(&nd, NULL, "test") != 0 ||
 	    socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "link: setup");
-	CHECK(nd.ups == -1, "link: init: no reading yet");
+	tally_check(nd.ups == -1, "link: init: no reading yet");
 	nd.fd = sv[0];
 	ok = net_dhcp_link(&nd, 5) == 0 && net_dhcp_link(&nd, 5) == 0 &&
 	    net_dhcp_link(&nd, 6) == 1 && net_dhcp_link(&nd, 6) == 0 &&
@@ -997,20 +994,21 @@ test_link(void)
 	for (n = 0; recv(sv[1], b, sizeof(b), MSG_DONTWAIT) == 1 &&
 	    b[0] == NET_DHCP_LINK_UP; n++)
 		continue;
-	CHECK(ok && n == 2, "link: counts 5,5,6,6,7: two LINK_UP records, "
+	tally_check(ok && n == 2,
+	    "link: counts 5,5,6,6,7: two LINK_UP records, "
 	    "one byte each");
 	nd.fd = -1;
-	CHECK(net_dhcp_link(&nd, 8) == 1 && nd.ups == 8,
+	tally_check(net_dhcp_link(&nd, 8) == 1 && nd.ups == 8,
 	    "link: an edge with no engine: 1, the state kept");
 	nd.fd = sv[0];
-	CHECK(net_dhcp_link(&nd, 8) == 0 && net_dhcp_link(&nd, 9) == 1 &&
+	tally_check(net_dhcp_link(&nd, 8) == 0 && net_dhcp_link(&nd, 9) == 1 &&
 	    recv(sv[1], b, sizeof(b), MSG_DONTWAIT) == 1,
 	    "link: then an engine: the next change sends");
 
 	(void)alarm(5);
 	while (send(sv[0], fill, sizeof(fill), MSG_DONTWAIT) == 1)
 		continue;
-	CHECK(net_dhcp_link(&nd, 10) == -1,
+	tally_check(net_dhcp_link(&nd, 10) == -1,
 	    "link: a full socket: -1 at once, never a wait");
 	/* SIGPIPE at its default and not blocked, as a monitor has it. */
 	(void)signal(SIGPIPE, SIG_DFL);
@@ -1018,7 +1016,7 @@ test_link(void)
 	sigaddset(&sp, SIGPIPE);
 	(void)sigprocmask(SIG_UNBLOCK, &sp, NULL);
 	(void)close(sv[1]);
-	CHECK(net_dhcp_link(&nd, 11) == -1,
+	tally_check(net_dhcp_link(&nd, 11) == -1,
 	    "link: the engine gone: -1, no SIGPIPE");
 	(void)alarm(0);
 	(void)close(sv[0]);
@@ -1035,30 +1033,31 @@ test_pick(void)
 	struct net_if_cand	c[4];
 
 	memset(c, 0, sizeof(c));
-	CHECK(net_if_choose(c, 0) == -1, "pick: no links: none");
+	tally_check(net_if_choose(c, 0) == -1, "pick: no links: none");
 	c[0] = (struct net_if_cand){ "wlan0", 2, 0, 1 };
 	c[1] = (struct net_if_cand){ "veth0", 3, 0, 1 };
-	CHECK(net_if_choose(c, 2) == -1,
+	tally_check(net_if_choose(c, 2) == -1,
 	    "pick: wireless and virtual only: none");
 	c[2] = (struct net_if_cand){ "eth1", 5, 1, -1 };
 	c[3] = (struct net_if_cand){ "eth0", 4, 1, -1 };
-	CHECK(net_if_choose(c, 4) == 3,
+	tally_check(net_if_choose(c, 4) == 3,
 	    "pick: no carrier read: the lowest index wired NIC");
 	c[2].carrier = 1;
 	c[3].carrier = 0;
-	CHECK(net_if_choose(c, 4) == 2,
+	tally_check(net_if_choose(c, 4) == 2,
 	    "pick: carrier wins over a lower index");
 	c[3].carrier = 1;
-	CHECK(net_if_choose(c, 4) == 3,
+	tally_check(net_if_choose(c, 4) == 3,
 	    "pick: carrier on both: the lowest index");
 	c[0].index = 1;
-	CHECK(net_if_choose(c, 4) == 3,
+	tally_check(net_if_choose(c, 4) == 3,
 	    "pick: wireless with carrier at a lower index: never");
 }
 
 int
 main(void)
 {
+	tally_unplanned();
 	guard_init();
 	test_build();
 	test_parse();
@@ -1070,6 +1069,5 @@ main(void)
 	test_link();
 	test_holds();
 	test_pick();
-	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures != 0);
+	return (tally_done());
 }

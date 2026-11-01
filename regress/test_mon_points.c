@@ -47,12 +47,6 @@
 
 #include "tally.h"
 
-static void
-check(int ok, const char *what)
-{
-	(void)tally_check(ok, "%s", what);
-}
-
 #define HOUR	3600
 #define DAY	(24 * HOUR)
 /* 2026-10-23T14:00:00Z, a Friday. */
@@ -64,18 +58,18 @@ test_hour(void)
 	char	h[POINTS_HOUR_LEN + 1];
 	time_t	t;
 
-	check(points_hour(NOW, h) == 0 && strcmp(h, "20261023T14Z") == 0,
+	tally_check(points_hour(NOW, h) == 0 && strcmp(h, "20261023T14Z") == 0,
 	    "hour: 2026-10-23 14:00 UTC is 20261023T14Z");
-	check(points_hour(NOW + HOUR - 1, h) == 0 &&
+	tally_check(points_hour(NOW + HOUR - 1, h) == 0 &&
 	    strcmp(h, "20261023T14Z") == 0, "hour: 14:59:59 is still 14");
-	check(points_hour_parse("20261023T14Z", &t) == 0 && t == NOW,
+	tally_check(points_hour_parse("20261023T14Z", &t) == 0 && t == NOW,
 	    "parse: back to the hour's start");
-	check(points_hour_parse("20261023T24Z", &t) == -1 &&
+	tally_check(points_hour_parse("20261023T24Z", &t) == -1 &&
 	    points_hour_parse("20261032T14Z", &t) == -1 &&
 	    points_hour_parse("20260229T00Z", &t) == -1 &&
 	    points_hour_parse("20280229T00Z", &t) == 0,
 	    "parse: hour 24, day 32 and a 29 February not leap refused");
-	check(points_hour_parse("20261023T14", &t) == -1 &&
+	tally_check(points_hour_parse("20261023T14", &t) == -1 &&
 	    points_hour_parse("20261023T14Z ", &t) == -1 &&
 	    points_hour_parse("2026102XT14Z", &t) == -1 &&
 	    points_hour_parse("20261023 14Z", &t) == -1 &&
@@ -87,16 +81,16 @@ test_hour(void)
 static void
 test_room(void)
 {
-	check(points_room(50, 1000) == POINTS_ROOM_OK,
-	    "room: 5% free takes a point");
-	check(points_room(49, 1000) == POINTS_ROOM_LOW,
-	    "room: under 5% takes none");
-	check(points_room(10, 1000) == POINTS_ROOM_LOW &&
+	tally_check(points_room(50, 1000) == POINTS_ROOM_OK,
+	    "room: 5%% free takes a point");
+	tally_check(points_room(49, 1000) == POINTS_ROOM_LOW,
+	    "room: under 5%% takes none");
+	tally_check(points_room(10, 1000) == POINTS_ROOM_LOW &&
 	    points_room(9, 1000) == POINTS_ROOM_FULL,
-	    "room: under 1% every point goes");
-	check(points_room(0, 0) == POINTS_ROOM_FULL,
+	    "room: under 1%% every point goes");
+	tally_check(points_room(0, 0) == POINTS_ROOM_FULL,
 	    "room: a store of no size is full");
-	check(points_room(UINT64_MAX / 2, UINT64_MAX) == POINTS_ROOM_OK,
+	tally_check(points_room(UINT64_MAX / 2, UINT64_MAX) == POINTS_ROOM_OK,
 	    "room: no overflow at the top");
 }
 
@@ -112,7 +106,7 @@ test_keep(void)
 	for (i = 0; i < 24; i++)
 		t[n++] = NOW - (time_t)i * HOUR;
 	kept = points_keep(t, n, NOW, keep);
-	check(kept == 24, "keep: every point of the last 24 hours");
+	tally_check(kept == 24, "keep: every point of the last 24 hours");
 
 	/* Three a day for the six days before: one a day, the newest. */
 	for (i = 1; i <= 6; i++) {
@@ -124,7 +118,8 @@ test_keep(void)
 	ok = kept == 24 + 6;
 	for (i = 24; i < n; i++)
 		ok = ok && keep[i] == ((i - 24) % 3 == 0);
-	check(ok, "keep: the newest of each of the days before, no other");
+	tally_check(ok,
+	    "keep: the newest of each of the days before, no other");
 
 	/*
 	 * Weeks before, Monday to Sunday: 10-12 alone in its week; 10-10
@@ -136,7 +131,8 @@ test_keep(void)
 	t[n++] = NOW - 20 * DAY;	/* Saturday 2026-10-03 */
 	t[n++] = NOW - 22 * DAY;	/* Thursday 2026-10-01 */
 	kept = points_keep(t, n, NOW, keep);
-	check(kept == 24 + 6 + 3 && keep[n - 5] == 1 && keep[n - 4] == 1 &&
+	tally_check(kept == 24 + 6 + 3 && keep[n - 5] == 1 &&
+	    keep[n - 4] == 1 &&
 	    keep[n - 3] == 0 && keep[n - 2] == 1 && keep[n - 1] == 0,
 	    "keep: the newest of each week before, Monday to Sunday");
 
@@ -163,7 +159,8 @@ test_keep(void)
 		e[2] = NOW - 7 * DAY - HOUR;	/* weekly, an older */
 		(void)points_keep(e, 3, NOW, ek);
 		ok = ok && ek[0] && ek[1] && !ek[2];
-		check(ok, "keep: the tiers' edges, 24 hours and 7 days, exact");
+		tally_check(ok,
+		    "keep: the tiers' edges, 24 hours and 7 days, exact");
 	}
 
 	/* Thirteen weeks back, a point a week: every one kept. */
@@ -174,15 +171,18 @@ test_keep(void)
 		for (i = 0; i < 13; i++)
 			e[i] = NOW - 8 * DAY - (time_t)i * 7 * DAY;
 		ok = points_keep(e, 13, NOW, ek) == 13;
-		check(ok, "keep: a point a week, thirteen weeks back, all kept");
+		tally_check(ok,
+		    "keep: a point a week, thirteen weeks back, all kept");
 	}
 
 	/* A clock set back: a point after now is kept. */
 	t[0] = NOW + 5 * HOUR;
 	(void)points_keep(t, n, NOW, keep);
-	check(keep[0] == 1, "keep: a point after now (clock set back) kept");
+	tally_check(keep[0] == 1,
+	    "keep: a point after now (clock set back) kept");
 
-	check(points_keep(t, 0, NOW, keep) == 0, "keep: no points, none kept");
+	tally_check(points_keep(t, 0, NOW, keep) == 0,
+	    "keep: no points, none kept");
 }
 
 /* A stand-in for keys_point_name: the label and the hour, readable. */
@@ -218,7 +218,7 @@ test_find_pages(const char *self)
 	(void)snprintf(d, sizeof(d), "%s/points-pages.XXXXXX", dirname(b));
 	if (mkdtemp(d) == NULL || (sfd = open(d, O_RDONLY | O_DIRECTORY)) <
 	    0) {
-		check(0, "pages: a scratch store");
+		tally_check(0, "pages: a scratch store");
 		return;
 	}
 	for (i = 0; i < FIND_MANY; i++) {
@@ -238,7 +238,7 @@ test_find_pages(const char *self)
 		}
 		pages++;
 	} while (n == POINTS_MAX && pages < 4);
-	check(ok && total == FIND_MANY && pages == 2, "pages: past "
+	tally_check(ok && total == FIND_MANY && pages == 2, "pages: past "
 	    "POINTS_MAX, two pages find every point once, newest first");
 	for (i = 0; i < FIND_MANY; i++) {
 		(void)points_hour(NOW - (time_t)i * HOUR, h);
@@ -263,7 +263,7 @@ test_find(const char *self)
 	(void)snprintf(d, sizeof(d), "%s/points-find.XXXXXX", dirname(b));
 	if (mkdtemp(d) == NULL || (sfd = open(d, O_RDONLY | O_DIRECTORY)) <
 	    0) {
-		check(0, "find: a scratch store");
+		tally_check(0, "find: a scratch store");
 		return;
 	}
 	/* Points at 14:00 and 11:00; another home's at 13:00; a dir. */
@@ -276,14 +276,16 @@ test_find(const char *self)
 	(void)mkdirat(sfd, "h-20261023T12Z", 0700);
 	n = points_find(sfd, fake_name, NULL, "h", NOW - 5 * HOUR, NOW + 1800,
 	    f, 8);
-	check(n == 2 && f[0].hour == NOW && f[1].hour == NOW - 3 * HOUR &&
+	tally_check(n == 2 && f[0].hour == NOW && f[1].hour == NOW - 3 * HOUR &&
 	    strcmp(f[0].name, "h-20261023T14Z") == 0,
 	    "find: its home's points, newest first, not a dir, no other's");
-	check(points_find(sfd, fake_name, NULL, "h", NOW - 5 * HOUR, NOW, f,
+	tally_check(points_find(sfd, fake_name, NULL, "h", NOW - 5 * HOUR, NOW,
+	    f,
 	    1) == 1 && f[0].hour == NOW, "find: at most max");
-	check(points_find(sfd, fake_name, NULL, "bad", NOW - HOUR, NOW, f,
+	tally_check(points_find(sfd, fake_name, NULL, "bad", NOW - HOUR, NOW, f,
 	    8) == -1, "find: a name refused, -1");
-	check(points_find(sfd, fake_name, "key", "h", NOW - 5 * HOUR, NOW, f,
+	tally_check(points_find(sfd, fake_name, "key", "h", NOW - 5 * HOUR, NOW,
+	    f,
 	    8) == 2 && points_find(sfd, fake_name, "other", "h", NOW - HOUR,
 	    NOW, f, 8) == -1, "find: the caller's arg given to its name");
 	/* A clock 400 days ahead named one: points_top reaches it. */
@@ -291,7 +293,8 @@ test_find(const char *self)
 	(void)snprintf(an, sizeof(an), "h-%s", ah);
 	fd = openat(sfd, an, O_CREAT | O_WRONLY, 0600);
 	(void)close(fd);
-	check(points_top(NOW) == NOW + (time_t)(POINTS_AHEAD + POINTS_HOURLY) &&
+	tally_check(points_top(NOW) ==
+	    NOW + (time_t)(POINTS_AHEAD + POINTS_HOURLY) &&
 	    points_find(sfd, fake_name, NULL, "h", NOW - 5 * HOUR,
 	    points_top(NOW), f, 8) == 3 && f[0].hour == NOW +
 	    (time_t)POINTS_AHEAD, "find: to points_top, a point named "
@@ -315,7 +318,7 @@ list_dir(const char *self, const char *what, char *d, size_t dlen, int *fd)
 	(void)snprintf(d, dlen, "%s/points-%s.XXXXXX", dirname(b), what);
 	if (mkdtemp(d) == NULL || (*fd = open(d, O_RDONLY | O_DIRECTORY)) <
 	    0) {
-		check(0, "list: a scratch points directory");
+		tally_check(0, "list: a scratch points directory");
 		return (-1);
 	}
 	return (0);
@@ -353,19 +356,19 @@ test_list(const char *self)
 	list_touch(fd, "anchor");
 	(void)mkdirat(fd, "20261023T10Z", 0700);
 	(void)symlinkat("20261023T14Z", fd, "20261023T09Z");
-	check(points_list(fd, points_top(NOW), f, 8) == 3 &&
+	tally_check(points_list(fd, points_top(NOW), f, 8) == 3 &&
 	    f[0].hour == NOW && f[1].hour == NOW - 2 * HOUR &&
 	    f[2].hour == NOW - 3 * HOUR &&
 	    strcmp(f[0].name, "20261023T14Z") == 0 &&
 	    strcmp(f[2].name, "20261023T11Z") == 0,
 	    "list: the hours alone, newest first; no .part, day 32, other "
 	    "name, directory or link");
-	check(points_list(fd, points_top(NOW), f, 2) == 2 &&
+	tally_check(points_list(fd, points_top(NOW), f, 2) == 2 &&
 	    f[0].hour == NOW && f[1].hour == NOW - 2 * HOUR,
 	    "list: at most max, the newest of them");
-	check(points_list(fd, NOW - HOUR, f, 8) == 2 &&
+	tally_check(points_list(fd, NOW - HOUR, f, 8) == 2 &&
 	    f[0].hour == NOW - 2 * HOUR, "list: to, a page's end");
-	check(points_list(fd, points_top(NOW), f, 0) == -1,
+	tally_check(points_list(fd, points_top(NOW), f, 0) == -1,
 	    "list: no room, -1");
 	(void)unlinkat(fd, "20261023T11Z", 0);
 	(void)unlinkat(fd, "20261023T14Z", 0);
@@ -410,7 +413,7 @@ test_list_pages(const char *self)
 		}
 		pages++;
 	} while (n == POINTS_MAX && pages < 4);
-	check(ok && total == FIND_MANY && pages == 2, "list: past "
+	tally_check(ok && total == FIND_MANY && pages == 2, "list: past "
 	    "POINTS_MAX, two pages list every point once, newest first");
 	for (i = 0; i < FIND_MANY; i++) {
 		(void)points_hour(NOW - (time_t)i * HOUR, h);
@@ -440,7 +443,7 @@ test_move(const char *self)
 	(void)snprintf(t, sizeof(t), "%s/tt", d);
 	if (mkdir(t, 0700) != 0 || (tfd = open(t, O_RDONLY |
 	    O_DIRECTORY)) < 0) {
-		check(0, "move: a scratch session directory");
+		tally_check(0, "move: a scratch session directory");
 		return;
 	}
 	list_touch(sfd, "h-20261023T14Z");
@@ -454,7 +457,7 @@ test_move(const char *self)
 		(void)write(fd, "new", 3);
 		(void)close(fd);
 	}
-	check(points_move(sfd, tfd, fake_name, NULL, "h", "h-anchor",
+	tally_check(points_move(sfd, tfd, fake_name, NULL, "h", "h-anchor",
 	    NOW - 5 * HOUR, f, 2) == 2 &&
 	    faccessat(tfd, "20261023T14Z", F_OK, 0) == 0 &&
 	    faccessat(tfd, "20261023T11Z", F_OK, 0) == 0 &&
@@ -471,16 +474,16 @@ test_move(const char *self)
 		n = read(fd, b, sizeof(b));
 		(void)close(fd);
 	}
-	check(n == 3 && faccessat(sfd, "h-20261023T12Z", F_OK, 0) == 0,
+	tally_check(n == 3 && faccessat(sfd, "h-20261023T12Z", F_OK, 0) == 0,
 	    "move: a point there already is not replaced, the flat one kept");
 	/* The next boot's: what is left of this home's moves, nothing twice. */
 	(void)unlinkat(sfd, "h-20261023T12Z", 0);
 	list_touch(sfd, "h-20261023T10Z");
-	check(points_move(sfd, tfd, fake_name, NULL, "h", "h-anchor",
+	tally_check(points_move(sfd, tfd, fake_name, NULL, "h", "h-anchor",
 	    NOW - 5 * HOUR, f, 8) == 1 &&
 	    points_list(tfd, points_top(NOW), f, 8) == 4,
 	    "move: again, the rest alone");
-	check(points_move(sfd, tfd, fake_name, NULL, "bad", NULL,
+	tally_check(points_move(sfd, tfd, fake_name, NULL, "bad", NULL,
 	    NOW - HOUR, f, 8) == -1, "move: a name refused, -1");
 	(void)unlinkat(sfd, "o-20261023T13Z", 0);
 	(void)unlinkat(tfd, "20261023T14Z", 0);
@@ -506,7 +509,7 @@ test_oldest(const char *self)
 	(void)snprintf(d, sizeof(d), "%s/points-oldest.XXXXXX", dirname(b));
 	if (mkdtemp(d) == NULL || (sfd = open(d, O_RDONLY | O_DIRECTORY)) <
 	    0) {
-		check(0, "oldest: a scratch store");
+		tally_check(0, "oldest: a scratch store");
 		return;
 	}
 	fd = openat(sfd, "a", O_CREAT | O_WRONLY, 0600);
@@ -523,7 +526,7 @@ test_oldest(const char *self)
 	ok = points_oldest(sfd, &got) == 0 && got.tv_sec == NOW - HOUR;
 	ts[0].tv_sec = ts[1].tv_sec = NOW - 2 * HOUR;
 	(void)futimens(sfd, ts);
-	check(ok && points_oldest(sfd, &got) == 0 && got.tv_sec ==
+	tally_check(ok && points_oldest(sfd, &got) == 0 && got.tv_sec ==
 	    NOW - 2 * HOUR, "oldest: a file's or the store's, a .part not");
 	(void)unlinkat(sfd, "a", 0);
 	(void)unlinkat(sfd, "b.part", 0);
@@ -587,28 +590,32 @@ test_ranges(const char *self)
 	(void)snprintf(d, sizeof(d), "%s/points-ranges.XXXXXX", dirname(b));
 	if (mkdtemp(d) == NULL || (dfd = open(d, O_RDONLY | O_DIRECTORY)) <
 	    0) {
-		check(0, "ranges: a scratch dir");
+		tally_check(0, "ranges: a scratch dir");
 		return;
 	}
 	/* 4 MiB: data at 0 and at 2 MiB, a hole between and after. */
 	f = openat(dfd, "f", O_CREAT | O_RDWR, 0600);
-	check(f >= 0 && ftruncate(f, 4 * MIB) == 0 && fill(f, 0, 64 * 1024,
+	tally_check(f >= 0 && ftruncate(f, 4 * MIB) == 0 && fill(f, 0,
+	    64 * 1024,
 	    'a') == 0 && fill(f, 2 * MIB, BLK, 'b') == 0, "ranges: the rig");
-	check(ranges(-1, f, &r) == 0 && r.n == 2 && r.off[0] == 0 &&
+	tally_check(ranges(-1, f, &r) == 0 && r.n == 2 && r.off[0] == 0 &&
 	    r.len[0] == 64 * 1024 && r.off[1] == 2 * MIB && r.len[1] == BLK &&
 	    r.data[0] && r.data[1], "ranges: a whole copy is the data only");
-	check(ranges(f, f, &r) == 0 && r.n == 0, "ranges: a file and itself");
-	check(points_unshared(f) == 64 * 1024 + BLK,
+	tally_check(ranges(f, f, &r) == 0 && r.n == 0,
+	    "ranges: a file and itself");
+	tally_check(points_unshared(f) == 64 * 1024 + BLK,
 	    "unshared: a file no other shares, its data alone");
 
 	/* Not a clone: every byte of data is elsewhere. */
 	c = openat(dfd, "copy", O_CREAT | O_RDWR, 0600);
-	check(c >= 0 && ftruncate(c, 4 * MIB) == 0 && fill(c, 0, 64 * 1024,
+	tally_check(c >= 0 && ftruncate(c, 4 * MIB) == 0 && fill(c, 0,
+	    64 * 1024,
 	    'a') == 0 && fill(c, 2 * MIB, BLK, 'b') == 0 && ranges(c, f, &r) ==
 	    0 && r.n == 2 && r.data[0] && r.data[1],
 	    "ranges: a file not a clone, all its data");
 	/* a's data where b has a hole: punched. */
-	check(c >= 0 && fill(c, 3 * MIB, BLK, 'c') == 0 && ranges(c, f, &r) ==
+	tally_check(c >= 0 && fill(c, 3 * MIB, BLK, 'c') == 0 && ranges(c, f,
+	    &r) ==
 	    0 && r.n == 3 && !r.data[2] && r.off[2] == 3 * MIB &&
 	    r.len[2] == BLK, "ranges: the anchor's data in a hole, punched");
 	if (c >= 0)
@@ -620,24 +627,26 @@ test_ranges(const char *self)
 		tally_skip_note(6, "ranges of a clone: no reflink here");
 		goto out;
 	}
-	check(ranges(f, c, &r) == 0 && r.n == 0,
+	tally_check(ranges(f, c, &r) == 0 && r.n == 0,
 	    "ranges: a clone unchanged, nothing");
-	check(points_unshared(f) == 0 && points_unshared(c) == 0,
+	tally_check(points_unshared(f) == 0 && points_unshared(c) == 0,
 	    "unshared: a clone and its source, nothing of their own");
-	check(fill(c, 32 * 1024, BLK, 'x') == 0 && ranges(f, c, &r) == 0 &&
+	tally_check(fill(c, 32 * 1024, BLK, 'x') == 0 && ranges(f, c,
+	    &r) == 0 &&
 	    r.n == 1 && r.data[0] && r.off[0] <= 32 * 1024 &&
 	    r.off[0] + r.len[0] >= 32 * 1024 + BLK && r.len[0] <= 64 * 1024,
 	    "ranges: one block written, one run over it");
-	check(points_unshared(c) >= BLK && points_unshared(c) < 64 * 1024 &&
+	tally_check(points_unshared(c) >= BLK &&
+	    points_unshared(c) < 64 * 1024 &&
 	    points_unshared(f) >= BLK && points_unshared(f) < 64 * 1024,
 	    "unshared: one block written in the clone: that block its own, "
 	    "the one it hid the source's");
-	check(fallocate(c, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
+	tally_check(fallocate(c, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
 	    2 * MIB, BLK) == 0 && ranges(f, c, &r) == 0 && r.n == 2 &&
 	    !r.data[1] && r.off[1] == 2 * MIB && r.len[1] == BLK,
 	    "ranges: a hole punched, a punch");
 	n = ftruncate(c, 6 * MIB) == 0 && fill(c, 5 * MIB, BLK, 'y') == 0;
-	check(n && ranges(f, c, &r) == 0 && r.n == 3 && r.data[2] &&
+	tally_check(n && ranges(f, c, &r) == 0 && r.n == 3 && r.data[2] &&
 	    r.off[2] == 5 * MIB && r.len[2] == BLK,
 	    "ranges: grown, the new data past the anchor's end");
 out:

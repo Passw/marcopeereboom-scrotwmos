@@ -36,6 +36,7 @@
 
 #include "vmm/vmm.h"
 #include "vmm/acpi.h"
+#include "tally.h"
 
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -57,18 +58,6 @@
 #define WATCHDOG_S	30
 #define KICK_DEADLINE_MS 5000		/* a kick is prompt or it is lost */
 
-static int	failures;
-static int	tests;
-
-#define CHECK(cond, name) do {						\
-	tests++;							\
-	if (!(cond)) {							\
-		fprintf(stderr, "FAIL: %s\n", (name));			\
-		failures++;						\
-	} else {							\
-		fprintf(stderr, "  ok: %s\n", (name));			\
-	}								\
-} while (0)
 
 /* main.c's side: the signal that ends the guest.  Mirror it exactly —
  * the kick is what closes the check-then-KVM_RUN window. */
@@ -246,13 +235,14 @@ shared_ram(void)
 	k.vm = &vm;
 	k.why = VMM_HALT_PEER;
 	t = kick_later(&k);
-	CHECK(vm_run(&vm) == 0, "ram: the guest stores a word and is halted");
+	tally_check(vm_run(&vm) == 0,
+	    "ram: the guest stores a word and is halted");
 	(void)pthread_join(t, NULL);
-	CHECK(memcmp(vm.ram + 0x2000, "SWVM", 4) == 0,
+	tally_check(memcmp(vm.ram + 0x2000, "SWVM", 4) == 0,
 	    "ram: the guest's word is in the VMM's own mapping");
 
 	seals = fcntl(vm.ram_fd, F_GET_SEALS);
-	CHECK(vm.ram_fd > 2 && seals != -1 &&
+	tally_check(vm.ram_fd > 2 && seals != -1 &&
 	    (seals & (F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL)) ==
 	    (F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL) &&
 	    (seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE)) == 0,
@@ -268,10 +258,10 @@ shared_ram(void)
 		memcpy(m + 0x3000, "GFX!", 4);
 		_exit(0);
 	}
-	CHECK(pid > 0 && waitpid(pid, &status, 0) == pid &&
+	tally_check(pid > 0 && waitpid(pid, &status, 0) == pid &&
 	    WIFEXITED(status) && WEXITSTATUS(status) == 0,
 	    "ram: another process maps the memfd and reads the guest's word");
-	CHECK(memcmp(vm.ram + 0x3000, "GFX!", 4) == 0,
+	tally_check(memcmp(vm.ram + 0x3000, "GFX!", 4) == 0,
 	    "ram: and what it writes is in the guest's RAM");
 }
 
@@ -369,11 +359,11 @@ smp(void)
 	(void)pthread_join(t, NULL);
 	for (live = 0, i = 0; i < vm.nvcpu; i++)
 		live += vm.vcpu[i].live;
-	CHECK(rv == 0 && live == 0 && last_ms < KICK_DEADLINE_MS,
+	tally_check(rv == 0 && live == 0 && last_ms < KICK_DEADLINE_MS,
 	    "smp: a halt reaches 4 spinning vcpus, all joined, verdict 0");
 	i = __atomic_load_n(&kills, __ATOMIC_RELAXED);
 	vm_halt(&vm, VMM_HALT_PEER);	/* after: no thread is signalled */
-	CHECK(__atomic_load_n(&kills, __ATOMIC_RELAXED) == i,
+	tally_check(__atomic_load_n(&kills, __ATOMIC_RELAXED) == i,
 	    "smp: a halt after the join signals no thread");
 
 	(void)alarm(WATCHDOG_S);	/* no kicker: the crash ends it */
@@ -383,7 +373,7 @@ smp(void)
 	if (vm_vcpus_start(&vm) != 0)
 		errx(1, "vm_vcpus_start");
 	rv = vm_run(&vm);
-	CHECK(rv == 3 && vmm_halt == VMM_HALT_CRASH,
+	tally_check(rv == 3 && vmm_halt == VMM_HALT_CRASH,
 	    "smp: one AP's triple fault ends every vcpu, a crash");
 
 	/* An AP that writes the sleep port powers the guest off: clean. */
@@ -406,7 +396,7 @@ smp(void)
 	if (vm_vcpus_start(&vm) != 0)
 		errx(1, "vm_vcpus_start");
 	rv = vm_run(&vm);
-	CHECK(rv == 0 && vmm_halt == VMM_HALT_GUEST,
+	tally_check(rv == 0 && vmm_halt == VMM_HALT_GUEST,
 	    "smp: an AP powers the guest off, every vcpu stops, clean");
 
 	/* An AP whose KVM_RUN fails is the VMM's failure: -1. */
@@ -418,7 +408,7 @@ smp(void)
 	if (vm_vcpus_start(&vm) != 0)
 		errx(1, "vm_vcpus_start");
 	rv = vm_run(&vm);
-	CHECK(rv == -1 && vmm_halt == VMM_HALT_FAILURE,
+	tally_check(rv == -1 && vmm_halt == VMM_HALT_FAILURE,
 	    "smp: an AP's KVM_RUN failing ends every vcpu, the VMM's failure");
 
 	(void)alarm(WATCHDOG_S);
@@ -434,7 +424,8 @@ smp(void)
 	rv = vm_run(&vm);
 	last_ms = now_ms() - last_ms;
 	(void)pthread_join(t, NULL);
-	CHECK(rv == 0 && vmm_stop == SIGALRM && last_ms < KICK_DEADLINE_MS,
+	tally_check(rv == 0 && vmm_stop == SIGALRM &&
+	    last_ms < KICK_DEADLINE_MS,
 	    "smp: the deadline reaches spinning APs, verdict 0");
 }
 
@@ -461,7 +452,7 @@ smp_seccomp(void)
 			_exit(11);
 		_exit(vm_run(&vm) == 0 ? 0 : 12);
 	}
-	CHECK(pid > 0 && waitpid(pid, &status, 0) == pid &&
+	tally_check(pid > 0 && waitpid(pid, &status, 0) == pid &&
 	    WIFEXITED(status) && WEXITSTATUS(status) == 0,
 	    "smp: 4 vcpus run and stop under the VMM's seccomp filter");
 }
@@ -523,9 +514,9 @@ cpuid_topology(void)
 		} else if (e->function == 0xb || e->function == 0x1f)
 			t0 = -100;	/* a host entry left behind */
 	}
-	CHECK(l1 && l4 == 2,
+	tally_check(l1 && l4 == 2,
 	    "cpuid: leaf 1's APIC id, count, HTT; leaf 4: cores, a shared L3");
-	CHECK(t0 == 2 && t1 == 2 && t2 == 2 && b.c.nent == 3 + 6,
+	tally_check(t0 == 2 && t1 == 2 && t2 == 2 && b.c.nent == 3 + 6,
 	    "cpuid: 0xb and 0x1f, n cores of one thread, the host's gone");
 
 	/* One vcpu: no HTT, a core shift of 0. */
@@ -542,7 +533,7 @@ cpuid_topology(void)
 		else if (e->function == 0xb && e->index == 1)
 			t1 = e->eax == 0 && e->ebx == 1;
 	}
-	CHECK(l1 && t1, "cpuid: one vcpu, no HTT, a core shift of 0");
+	tally_check(l1 && t1, "cpuid: one vcpu, no HTT, a core shift of 0");
 }
 
 int
@@ -550,6 +541,7 @@ main(void)
 {
 	struct sigaction	sa;
 
+	tally_unplanned();
 	if (access("/dev/kvm", R_OK | W_OK) != 0) {
 		fprintf(stderr, "SKIP: no /dev/kvm\n");
 		return (0);
@@ -563,40 +555,40 @@ main(void)
 	fprintf(stderr, "--- test_vmm_halt ---\n");
 
 	/* The numbers are the contract the launcher reads. */
-	CHECK(VMM_EXIT_CLEAN == 0 && VMM_EXIT_FAILURE == 1 &&
+	tally_check(VMM_EXIT_CLEAN == 0 && VMM_EXIT_FAILURE == 1 &&
 	    VMM_EXIT_HOSTILE == 2 && VMM_EXIT_CRASH == 3 &&
 	    VMM_EXIT_REBOOT == 4,
 	    "the exit codes are 0, 1, 2, 3 and 4, as the launcher reads them");
 
-	CHECK(run_kicked(VMM_HALT_HOSTILE) == 2,
+	tally_check(run_kicked(VMM_HALT_HOSTILE) == 2,
 	    "halt: hostile reaches a spinning guest, verdict 2");
-	CHECK(last_ms < KICK_DEADLINE_MS,
+	tally_check(last_ms < KICK_DEADLINE_MS,
 	    "halt: the hostile kick lands promptly, not via watchdog");
 	(void)alarm(WATCHDOG_S);
-	CHECK(run_kicked(VMM_HALT_PEER) == 0,
+	tally_check(run_kicked(VMM_HALT_PEER) == 0,
 	    "halt: a departed peer reaches a spinning guest, verdict 0");
-	CHECK(last_ms < KICK_DEADLINE_MS,
+	tally_check(last_ms < KICK_DEADLINE_MS,
 	    "halt: the peer kick lands promptly, not via watchdog");
 	(void)alarm(WATCHDOG_S);
-	CHECK(run_kicked(VMM_HALT_GUEST) == 0,
+	tally_check(run_kicked(VMM_HALT_GUEST) == 0,
 	    "halt: the guest's own power-off reaches a spinning guest, "
 	    "verdict 0");
-	CHECK(last_ms < KICK_DEADLINE_MS,
+	tally_check(last_ms < KICK_DEADLINE_MS,
 	    "halt: the power-off kick lands promptly, not via watchdog");
 	(void)alarm(WATCHDOG_S);
-	CHECK(run_kicked(VMM_HALT_REBOOT) == 4,
+	tally_check(run_kicked(VMM_HALT_REBOOT) == 4,
 	    "halt: the guest's reboot reaches a spinning guest, verdict 4");
-	CHECK(last_ms < KICK_DEADLINE_MS,
+	tally_check(last_ms < KICK_DEADLINE_MS,
 	    "halt: the reboot kick lands promptly, not via watchdog");
 	(void)alarm(WATCHDOG_S);
-	CHECK(run_kicked(VMM_HALT_BROKEN) == 1,
+	tally_check(run_kicked(VMM_HALT_BROKEN) == 1,
 	    "halt: a host peer's broken protocol stops the guest, verdict 1");
-	CHECK(last_ms < KICK_DEADLINE_MS,
+	tally_check(last_ms < KICK_DEADLINE_MS,
 	    "halt: the broken-protocol kick lands promptly");
 	(void)alarm(WATCHDOG_S);
-	CHECK(run_kicked(0) == 0 && vmm_stop == SIGALRM,
+	tally_check(run_kicked(0) == 0 && vmm_stop == SIGALRM,
 	    "halt: the deadline signal reaches a spinning guest, verdict 0");
-	CHECK(last_ms < KICK_DEADLINE_MS,
+	tally_check(last_ms < KICK_DEADLINE_MS,
 	    "halt: the deadline lands promptly, not via watchdog");
 
 	/*
@@ -614,10 +606,10 @@ main(void)
 		vmm_halt = 0;
 		vm_halt(&vm2, VMM_HALT_HOSTILE);
 		last_ms = now_ms();
-		CHECK(vm_run(&vm2) == 2,
+		tally_check(vm_run(&vm2) == 2,
 		    "halt: a verdict set before KVM_RUN needs no guest entry");
 		last_ms = now_ms() - last_ms;
-		CHECK(last_ms < KICK_DEADLINE_MS,
+		tally_check(last_ms < KICK_DEADLINE_MS,
 		    "halt: the pre-run verdict lands promptly");
 	}
 
@@ -633,10 +625,10 @@ main(void)
 		vmm_stop = 0;
 		vmm_halt = 0;
 		last_ms = now_ms();
-		CHECK(vm_run(&vm3) == 3 && vmm_halt == VMM_HALT_CRASH,
+		tally_check(vm_run(&vm3) == 3 && vmm_halt == VMM_HALT_CRASH,
 		    "crash: a triple fault is verdict 3, recorded as a crash");
 		last_ms = now_ms() - last_ms;
-		CHECK(last_ms < KICK_DEADLINE_MS,
+		tally_check(last_ms < KICK_DEADLINE_MS,
 		    "crash: the triple fault lands at once");
 	}
 
@@ -656,7 +648,7 @@ main(void)
 		vm_halt(&vm4, VMM_HALT_HOSTILE);
 		vm_halt(&vm4, VMM_HALT_GUEST);
 		vm_halt(&vm4, VMM_HALT_PEER);
-		CHECK(vmm_halt == VMM_HALT_HOSTILE,
+		tally_check(vmm_halt == VMM_HALT_HOSTILE,
 		    "verdict: a hostile halt is not lowered by a power-off "
 		    "or a hang-up after it");
 		/*
@@ -667,17 +659,17 @@ main(void)
 		vmm_halt = 0;
 		vm_halt(&vm4, VMM_HALT_PEER);
 		vm_halt(&vm4, VMM_HALT_REBOOT);
-		CHECK(vmm_halt == VMM_HALT_REBOOT,
+		tally_check(vmm_halt == VMM_HALT_REBOOT,
 		    "halt: a reboot after a hang-up is the reason that stands");
 		vmm_halt = 0;
 		vm_halt(&vm4, VMM_HALT_REBOOT);
 		vm_halt(&vm4, VMM_HALT_PEER);
 		vm_halt(&vm4, VMM_HALT_GUEST);
-		CHECK(vmm_halt == VMM_HALT_REBOOT,
+		tally_check(vmm_halt == VMM_HALT_REBOOT,
 		    "halt: a hang-up or a power-off after a reboot does not "
 		    "lower it");
 		vm_halt(&vm4, VMM_HALT_HOSTILE);
-		CHECK(vmm_halt == VMM_HALT_HOSTILE,
+		tally_check(vmm_halt == VMM_HALT_HOSTILE,
 		    "halt: hostile outranks a reboot");
 		/*
 		 * A broken host peer outranks a reboot, a hang-up and a
@@ -689,24 +681,24 @@ main(void)
 		vm_halt(&vm4, VMM_HALT_REBOOT);
 		vm_halt(&vm4, VMM_HALT_PEER);
 		vm_halt(&vm4, VMM_HALT_GUEST);
-		CHECK(vmm_halt == VMM_HALT_BROKEN,
+		tally_check(vmm_halt == VMM_HALT_BROKEN,
 		    "halt: a reboot, hang-up or power-off after broken: "
 		    "broken");
 		vmm_halt = 0;
 		vm_halt(&vm4, VMM_HALT_REBOOT);
 		vm_halt(&vm4, VMM_HALT_BROKEN);
-		CHECK(vmm_halt == VMM_HALT_BROKEN,
+		tally_check(vmm_halt == VMM_HALT_BROKEN,
 		    "halt: broken after a reboot is the reason that stands");
 		vm_halt(&vm4, VMM_HALT_HOSTILE);
-		CHECK(vmm_halt == VMM_HALT_HOSTILE,
+		tally_check(vmm_halt == VMM_HALT_HOSTILE,
 		    "halt: hostile outranks broken");
-		CHECK(vm_run(&vm4) == 2,
+		tally_check(vm_run(&vm4) == 2,
 		    "verdict: and the run reports hostile");
-		CHECK(vm_verdict(VMM_EXIT_CLEAN) == 2 &&
+		tally_check(vm_verdict(VMM_EXIT_CLEAN) == 2 &&
 		    vm_verdict(VMM_EXIT_CRASH) == 2,
 		    "verdict: hostile outranks a clean end and a crash");
 		vmm_halt = 0;
-		CHECK(vm_verdict(VMM_EXIT_CLEAN) == 0 &&
+		tally_check(vm_verdict(VMM_EXIT_CLEAN) == 0 &&
 		    vm_verdict(VMM_EXIT_CRASH) == 3,
 		    "verdict: with no hostile halt the loop's own code stands");
 	}
@@ -718,6 +710,5 @@ main(void)
 	smp();
 	smp_seccomp();
 
-	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures != 0);
+	return (tally_done());
 }

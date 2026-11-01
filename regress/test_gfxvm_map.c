@@ -43,6 +43,7 @@
 #include "vmm/virtio_mmio.h"
 #include "vmm/vmm.h"
 #include "lib/libsession/net_switch.h"
+#include "tally.h"
 
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -70,18 +71,6 @@
 #define BLOBS		8
 #define ROUNDS		2000		/* the latency's */
 
-static int	failures;
-static int	tests;
-
-#define CHECK(cond, name) do {						\
-	tests++;							\
-	if (!(cond)) {							\
-		fprintf(stderr, "FAIL: %s\n", (name));			\
-		failures++;						\
-	} else {							\
-		fprintf(stderr, "  ok: %s\n", (name));			\
-	}								\
-} while (0)
 
 /* vm_halt is the VMM's; the filter's file needs none of it here. */
 int	vmm_halt;
@@ -495,7 +484,7 @@ test_good(void)
 	up_all();
 	make(0, 1, 7, VGPU_BLOB_FLAG_MAPPABLE, SIZE);
 	map(c1, 5, 70, SIZE);
-	CHECK(gem(0, 5, 7) == 0 && t.strikes == 0 && mapx_got(1, &x) &&
+	tally_check(gem(0, 5, 7) == 0 && t.strikes == 0 && mapx_got(1, &x) &&
 	    x.res == 7 && x.size == SIZE && x.pad == 0 && !mapx_got(2, &x),
 	    "a GEM record of a held G: MAPX on slot 1's channel alone, G and "
 	    "the size the client's MAP kept");
@@ -509,7 +498,7 @@ test_good(void)
 	answer(1, x.hdr.seq, VGF_OK, 7, VGW_CACHE_CACHED, SIZE, fd, 1);
 	(void)close(fd);
 	frames();
-	CHECK(reply(c1, &r, sizeof(r), &got) == VGW_MAP_REPLY &&
+	tally_check(reply(c1, &r, sizeof(r), &got) == VGW_MAP_REPLY &&
 	    r.hdr.seq == 5 && r.code == VGPU_RESP_OK_NODATA &&
 	    r.cache == VGW_CACHE_CACHED && r.size == SIZE && is_dmabuf(got) &&
 	    t.port[0].nopen == 0 && !t.fr[0].out && t.strikes == 0,
@@ -541,7 +530,7 @@ test_refused_g(void)
 	make(2, 1, 9, VGPU_BLOB_FLAG_SHAREABLE, SIZE);
 	make(3, 1, 10, VGPU_BLOB_FLAG_MAPPABLE, 2 * SIZE);
 	map(c, 1, 0, SIZE);
-	CHECK(gem(0, 1, 7) == 0 && hung(c) && t.strikes == 1 &&
+	tally_check(gem(0, 1, 7) == 0 && hung(c) && t.strikes == 1 &&
 	    !mapx_got(1, &x) && !hung(c2),
 	    "a G made before the port's ADD: a strike, its port closed, no "
 	    "MAPX, the others open");
@@ -550,7 +539,7 @@ test_refused_g(void)
 	c = client(1);
 	up_all();
 	map(c, 1, 0, SIZE);
-	CHECK(gem(4, 1, 8) == 0 && hung(c) && t.strikes == 2 &&
+	tally_check(gem(4, 1, 8) == 0 && hung(c) && t.strikes == 2 &&
 	    !mapx_got(1, &x), "another slot's G: a strike, closed");
 	(void)close(c);
 	fresh(1);
@@ -558,7 +547,7 @@ test_refused_g(void)
 	up_all();
 	make(2, 1, 9, VGPU_BLOB_FLAG_SHAREABLE, SIZE);
 	map(c, 1, 0, SIZE);
-	CHECK(gem(0, 1, 9) == 0 && hung(c) && t.strikes == 1,
+	tally_check(gem(0, 1, 9) == 0 && hung(c) && t.strikes == 1,
 	    "a G not MAPPABLE: a strike, closed");
 	(void)close(c);
 	fresh(1);
@@ -566,7 +555,7 @@ test_refused_g(void)
 	up_all();
 	make(3, 1, 10, VGPU_BLOB_FLAG_MAPPABLE, SIZE / 2);
 	map(c, 1, 0, SIZE);
-	CHECK(gem(0, 1, 10) == 0 && hung(c) && t.strikes == 1,
+	tally_check(gem(0, 1, 10) == 0 && hung(c) && t.strikes == 1,
 	    "a G smaller than the MAP kept: a strike, closed");
 	(void)close(c);
 	fresh(1);
@@ -574,7 +563,7 @@ test_refused_g(void)
 	up_all();
 	make(3, 1, 10, VGPU_BLOB_FLAG_MAPPABLE, 2 * SIZE);
 	map(c, 1, 0, SIZE);
-	CHECK(gem(0, 1, 10) == 0 && !hung(c) && t.strikes == 0 &&
+	tally_check(gem(0, 1, 10) == 0 && !hung(c) && t.strikes == 0 &&
 	    mapx_got(1, &x) && x.res == 10 && x.size == SIZE,
 	    "a G larger than the MAP kept: MAPX of the MAP's size");
 	(void)close(c);
@@ -583,13 +572,13 @@ test_refused_g(void)
 	up_all();
 	make(0, 1, 7, VGPU_BLOB_FLAG_MAPPABLE, SIZE);
 	map(c, 1, 0, SIZE);
-	CHECK(gem(0, 2, 7) == 0 && hung(c) && t.strikes == 1,
+	tally_check(gem(0, 2, 7) == 0 && hung(c) && t.strikes == 1,
 	    "a GEM record of a MAP never made: a strike, closed");
 	(void)close(c);
 	fresh(1);
 	c = client(1);
 	up_all();
-	CHECK(gem(0, 1, 77) == 0 && hung(c) && t.strikes == 1,
+	tally_check(gem(0, 1, 77) == 0 && hung(c) && t.strikes == 1,
 	    "a G never held: a strike, closed");
 	(void)close(c);
 	fresh(1);
@@ -598,7 +587,7 @@ test_refused_g(void)
 	make(0, 1, 7, VGPU_BLOB_FLAG_MAPPABLE, SIZE);
 	map(c, 1, 0, SIZE);
 	dead[1] = 1;
-	CHECK(gem(0, 1, 7) == 0 && hung(c) && t.strikes == 0 &&
+	tally_check(gem(0, 1, 7) == 0 && hung(c) && t.strikes == 0 &&
 	    !mapx_got(1, &x),
 	    "a dead slot's GEM record: its port closed, no strike");
 	(void)close(c);
@@ -606,7 +595,7 @@ test_refused_g(void)
 	c = client(1);
 	up_all();
 	map(c, 1, 0, SIZE);
-	CHECK(gem(0, 1, 7) == 0 && hung(c) && t.strikes == 1,
+	tally_check(gem(0, 1, 7) == 0 && hung(c) && t.strikes == 1,
 	    "a GEM record with no -Y: a strike, closed");
 	(void)close(c);
 }
@@ -634,7 +623,7 @@ test_replies(void)
 		answer(1, x.hdr.seq, VGF_OK, 7, VGW_CACHE_CACHED, SIZE, fd, 1);
 		(void)close(fd);
 		frames();
-		CHECK(hung(c) && t.fr[0].fd != -1 && t.strikes == 0,
+		tally_check(hung(c) && t.fr[0].fd != -1 && t.strikes == 0,
 		    "a dma-buf smaller than the MAP: the port closed, the "
 		    "channel kept");
 		(void)close(c);
@@ -650,7 +639,7 @@ test_replies(void)
 	answer(1, x.hdr.seq, VGF_OK, 7, VGW_CACHE_CACHED, SIZE, fd, 1);
 	(void)close(fd);
 	frames();
-	CHECK(hung(c), "a memfd, not a dma-buf: the port closed");
+	tally_check(hung(c), "a memfd, not a dma-buf: the port closed");
 	(void)close(c);
 
 	fresh(1);
@@ -662,7 +651,7 @@ test_replies(void)
 	(void)mapx_got(1, &x);
 	answer(1, x.hdr.seq, VGF_OK, 7, VGW_CACHE_CACHED, SIZE, -1, 0);
 	frames();
-	CHECK(hung(c), "OK with no descriptor: the port closed");
+	tally_check(hung(c), "OK with no descriptor: the port closed");
 	(void)close(c);
 
 	fresh(1);
@@ -676,7 +665,7 @@ test_replies(void)
 	answer(1, x.hdr.seq, VGF_OK, 7, VGW_CACHE_CACHED, SIZE, fd, 2);
 	(void)close(fd);
 	frames();
-	CHECK(hung(c) && t.fr[0].fd == -1,
+	tally_check(hung(c) && t.fr[0].fd == -1,
 	    "two descriptors: the channel ends, and the port its MAPX was for");
 	(void)close(c);
 
@@ -689,17 +678,18 @@ test_replies(void)
 	(void)mapx_got(1, &x);
 	answer(1, x.hdr.seq, VGF_UNKNOWN, 7, 0, 0, -1, 0);
 	frames();
-	CHECK(reply(c, &r, sizeof(r), &got) == VGW_MAP_REPLY && got == -1 &&
+	tally_check(reply(c, &r, sizeof(r), &got) == VGW_MAP_REPLY &&
+	    got == -1 &&
 	    r.hdr.seq == 4 && r.code == VGPU_RESP_ERR_UNSPEC && !hung(c) &&
 	    t.strikes == 0 && t.fr[0].fd != -1,
 	    "UNKNOWN, the gfx VM's unref racing: a MAP_REPLY not OK, the port "
 	    "kept, no strike");
 	answer(1, x.hdr.seq, VGF_UNKNOWN, 7, 0, 0, -1, 0);
 	frames();
-	CHECK(t.fr[0].fd == -1 && hung(c) && t.strikes == 0,
+	tally_check(t.fr[0].fd == -1 && hung(c) && t.strikes == 0,
 	    "a reply that answers no MAPX ends the slot's channel, and its "
 	    "port with it, no strike: the slot has no GPU to give");
-	CHECK(gem(0, 5, 7) == 0 && t.strikes == 0,
+	tally_check(gem(0, 5, 7) == 0 && t.strikes == 0,
 	    "and a late GEM record for its tag is dropped, no strike");
 	(void)close(c);
 
@@ -723,7 +713,7 @@ test_replies(void)
 		answer(1, x.hdr.seq, VGF_OK, 7, VGW_CACHE_WC, SIZE, fd, 1);
 		(void)close(fd);
 		frames();
-		CHECK(reply(c, &r, sizeof(r), &got) == VGW_MAP_REPLY &&
+		tally_check(reply(c, &r, sizeof(r), &got) == VGW_MAP_REPLY &&
 		    got == -1 && r.hdr.seq == 6 &&
 		    r.code == VGPU_RESP_ERR_UNSPEC && !hung(c) &&
 		    t.strikes == 0 && t.fr[0].fd != -1,
@@ -739,7 +729,7 @@ test_replies(void)
 		answer(1, x.hdr.seq, VGF_OK, 8, VGW_CACHE_WC, SIZE, fd, 1);
 		(void)close(fd);
 		frames();
-		CHECK(reply(c, &r, sizeof(r), &got) == VGW_MAP_REPLY &&
+		tally_check(reply(c, &r, sizeof(r), &got) == VGW_MAP_REPLY &&
 		    r.hdr.seq == 7 && r.code == VGPU_RESP_OK_NODATA &&
 		    r.cache == VGW_CACHE_WC && is_dmabuf(got) && !hung(c),
 		    "a write-combined dma-buf of what the gfx VM maps so: the "
@@ -759,15 +749,16 @@ test_replies(void)
 	(void)mapx_got(1, &x);
 	now += GFXVM_MAPX_MS * MS - 1;
 	frames();
-	CHECK(!hung(c) && t.fr[0].out, "a MAPX just inside its deadline: "
+	tally_check(!hung(c) && t.fr[0].out, "a MAPX just inside its deadline: "
 	    "the port open");
 	now += 1;
 	frames();
-	CHECK(hung(c) && !t.fr[0].out && t.strikes == 0,
+	tally_check(hung(c) && !t.fr[0].out && t.strikes == 0,
 	    "a MAPX not answered in GFXVM_MAPX_MS: its port closed");
 	answer(1, x.hdr.seq, VGF_UNKNOWN, 7, 0, 0, -1, 0);
 	frames();
-	CHECK(t.fr[0].fd != -1, "its late reply dropped, the channel kept");
+	tally_check(t.fr[0].fd != -1,
+	    "its late reply dropped, the channel kept");
 	(void)close(c);
 
 	/* A late reply after the slot's next MAPX went: dropped too. */
@@ -792,7 +783,7 @@ test_replies(void)
 	frames();
 	answer(1, x2.hdr.seq, VGF_UNKNOWN, 8, 0, 0, -1, 0);
 	frames();
-	CHECK(ok && t.fr[0].fd != -1 &&
+	tally_check(ok && t.fr[0].fd != -1 &&
 	    reply(c2, &r, sizeof(r), &got) == VGW_MAP_REPLY && r.hdr.seq == 2,
 	    "a late reply that comes after the slot's next MAPX: dropped, "
 	    "the channel kept, the next answered");
@@ -816,7 +807,7 @@ test_replies(void)
 	up_all();
 	make(1, 1, 8, VGPU_BLOB_FLAG_MAPPABLE, SIZE);
 	map(c2, 2, 0, SIZE);
-	CHECK(gem(4, 2, 8) == 0 && !mapx_got(1, &x2) &&
+	tally_check(gem(4, 2, 8) == 0 && !mapx_got(1, &x2) &&
 	    t.port[0].nheld == 1 && t.strikes == 0,
 	    "a deleted port's MAPX still out: the slot's next client's GEM "
 	    "record waits for it");
@@ -825,7 +816,7 @@ test_replies(void)
 	ok = mapx_got(1, &x2) && x2.res == 8 && t.fr[0].fd != -1;
 	answer(1, x2.hdr.seq, VGF_UNKNOWN, 8, 0, 0, -1, 0);
 	frames();
-	CHECK(ok && reply(c2, &r, sizeof(r), &got) == VGW_MAP_REPLY &&
+	tally_check(ok && reply(c2, &r, sizeof(r), &got) == VGW_MAP_REPLY &&
 	    r.hdr.seq == 2 && t.fr[0].fd != -1,
 	    "its reply dropped, then the new MAPX out and answered, the "
 	    "channel kept");
@@ -856,7 +847,7 @@ test_queue(void)
 	(void)gem(0, 2, 8);
 	(void)signaled(0, 12);
 	(void)signaled(1, 21);
-	CHECK(mapx_got(1, &x) && !mapx_got(1, &x2) &&
+	tally_check(mapx_got(1, &x) && !mapx_got(1, &x2) &&
 	    reply(c1, &r, sizeof(r), &got) == 0 &&
 	    reply(c2, &f, sizeof(f), &got) == VGW_FENCE_SIGNALED &&
 	    f.fence == 21 && t.port[0].nheld == 3,
@@ -869,11 +860,12 @@ test_queue(void)
 	    VGW_FENCE_SIGNALED && f.fence == 11 && mapx_got(1, &x2) &&
 	    x2.res == 8 && reply(c1, &f, sizeof(f), &got) == 0 &&
 	    t.port[0].nheld == 1;
-	CHECK(ok, "the reply: its MAP_REPLY first, then the queue in order "
+	tally_check(ok,
+	    "the reply: its MAP_REPLY first, then the queue in order "
 	    "up to the next GEM record, whose MAPX goes out");
 	answer(1, x2.hdr.seq, VGF_UNKNOWN, 8, 0, 0, -1, 0);
 	frames();
-	CHECK(reply(c1, &r, sizeof(r), &got) == VGW_MAP_REPLY &&
+	tally_check(reply(c1, &r, sizeof(r), &got) == VGW_MAP_REPLY &&
 	    r.hdr.seq == 2 && reply(c1, &f, sizeof(f), &got) ==
 	    VGW_FENCE_SIGNALED && f.fence == 12 && t.port[0].nheld == 0 &&
 	    t.strikes == 0, "and its reply, then the rest");
@@ -883,10 +875,10 @@ test_queue(void)
 	(void)gem(0, 3, 7);
 	for (i = 0; i < VGT_HELD_MAX; i++)
 		(void)signaled(0, 100 + (uint64_t)i);
-	CHECK(!hung(c1) && t.port[0].nheld == VGT_HELD_MAX,
+	tally_check(!hung(c1) && t.port[0].nheld == VGT_HELD_MAX,
 	    "the queue holds VGT_HELD_MAX records");
 	(void)signaled(0, 99);
-	CHECK(hung(c1) && t.strikes == 1 && t.port[0].nheld == 0,
+	tally_check(hung(c1) && t.strikes == 1 && t.port[0].nheld == 0,
 	    "one past it: a strike, the port closed, its queue dropped");
 	(void)close(c1);
 	(void)close(c2);
@@ -904,7 +896,7 @@ test_queue(void)
 	memset(capset, 0, sizeof(capset));
 	memcpy(capset, &cs, sizeof(cs));
 	(void)down(VGT_CHAN_WIRE, 0, capset, sizeof(capset));
-	CHECK(hung(c1) && t.strikes == 1,
+	tally_check(hung(c1) && t.strikes == 1,
 	    "a record past VGT_HELD_LEN behind a MAPX: a strike, closed");
 	(void)close(c1);
 }
@@ -956,7 +948,7 @@ test_filter_latency(void)
 	(void)poll(NULL, 0, 50);
 	if (mapx_got(1, &x))
 		answer(1, x.hdr.seq, VGF_OK, 7, VGW_CACHE_CACHED, SIZE, fd, 1);
-	CHECK(waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+	tally_check(waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
 	    WEXITSTATUS(st) == 0 &&
 	    reply(c, &r, sizeof(r), &got) == VGW_MAP_REPLY &&
 	    r.code == VGPU_RESP_OK_NODATA && is_dmabuf(got),
@@ -982,7 +974,7 @@ test_filter_latency(void)
 		lat[i] = (uint64_t)ts.tv_sec * NS + (uint64_t)ts.tv_nsec - t0;
 		(void)close(got);
 	}
-	CHECK(i == ROUNDS, "a GEM record to its MAP_REPLY, ROUNDS times");
+	tally_check(i == ROUNDS, "a GEM record to its MAP_REPLY, ROUNDS times");
 	if (i == ROUNDS) {
 		qsort(lat, ROUNDS, sizeof(lat[0]), cmp_u64);
 		fprintf(stderr, "test_gfxvm_map: a good MAP through the fake, "
@@ -1176,10 +1168,10 @@ test_export(void)
 	make(0, 1, 9, VGPU_BLOB_FLAG_SHAREABLE, SIZE);
 	make(1, 2, 11, VGPU_BLOB_FLAG_SHAREABLE, SIZE);
 	cexport(comp1, 3, 70);
-	CHECK(t.port[0].xout && up_export(0, 3, 70),
+	tally_check(t.port[0].xout && up_export(0, 3, 70),
 	    "export: the compositor's EXPORT up as a frame-channel record "
 	    "of its tag, its seq and R");
-	CHECK(xgem(0, 3, VGF_OK, 70, 9) == 0 && t.strikes == 0 &&
+	tally_check(xgem(0, 3, VGF_OK, 70, 9) == 0 && t.strikes == 0 &&
 	    (seq = exportx_got(1, 9)) != 0 && exportx_got(2, 9) == 0 &&
 	    t.fr[0].out && t.fr[0].exp,
 	    "export: a G held to slot 1's device: EXPORTX on its channel "
@@ -1189,7 +1181,8 @@ test_export(void)
 		xanswer(1, seq, VGF_OK, 9, fd);
 		(void)close(fd);
 		frames();
-		CHECK(creply(comp1, 3, 70, &code, &got) && code == VGF_OK &&
+		tally_check(creply(comp1, 3, 70, &code, &got) &&
+		    code == VGF_OK &&
 		    is_dmabuf(got) && !t.port[0].xout && !t.fr[0].out,
 		    "export: its dma-buf to the compositor in EXPORT_REPLY "
 		    "OK of its seq and R");
@@ -1201,7 +1194,8 @@ test_export(void)
 	/* A code not OK goes as it is: no EXPORTX. */
 	cexport(comp1, 4, 71);
 	(void)up_export(0, 4, 71);
-	CHECK(xgem(0, 4, VGF_KIND, 71, 0) == 0 && exportx_got(1, 0) == 0 &&
+	tally_check(xgem(0, 4, VGF_KIND, 71, 0) == 0 && exportx_got(1,
+	    0) == 0 &&
 	    creply(comp1, 4, 71, &code, &got) && code == VGF_KIND &&
 	    got == -1 && t.strikes == 0,
 	    "export: KIND from the gfx VM: the compositor's EXPORT_REPLY "
@@ -1215,14 +1209,15 @@ test_export(void)
 	cexport(comp2, 5, 80);
 	(void)up_export(1, 5, 80);
 	cexport(comp2, 6, 81);
-	CHECK(t.port[1].cfd != -1 && t.port[1].xseq == 6 && up_export(1, 6,
+	tally_check(t.port[1].cfd != -1 && t.port[1].xseq == 6 && up_export(1,
+	    6,
 	    81) && xgem(1, 5, VGF_KIND, 80, 0) == 0 && t.strikes == 0 &&
 	    !creply(comp2, 5, 80, &code, &got) && xgem(1, 6, VGF_KIND, 81,
 	    0) == 0 && creply(comp2, 6, 81, &code, &got) && code == VGF_KIND,
 	    "export: a new EXPORT replaces one out: the first's reply "
 	    "dropped, the second's sent");
 	cexport(comp2, 6, 82);
-	CHECK(t.port[1].cfd == -1 && hung(comp2) && t.port[1].fd != -1,
+	tally_check(t.port[1].cfd == -1 && hung(comp2) && t.port[1].fd != -1,
 	    "export: an EXPORT not past the last closes the compositor's "
 	    "channel alone");
 	(void)close(comp2);
@@ -1232,29 +1227,30 @@ test_export(void)
 	(void)up_export(0, 7, 72);
 	now += (GFXVM_EXPORT_MS + 1) * MS;
 	frames();
-	CHECK(!t.port[0].xout && xgem(0, 7, VGF_OK, 72, 9) == 0 &&
+	tally_check(!t.port[0].xout && xgem(0, 7, VGF_OK, 72, 9) == 0 &&
 	    t.strikes == 0 && exportx_got(1, 9) == 0 && t.port[0].fd != -1,
 	    "export: past its deadline forgotten, its late reply dropped");
 
 	/* An EXPORTX waits behind the slot's MAPX, in order. */
 	make(2, 1, 12, VGPU_BLOB_FLAG_MAPPABLE, SIZE);
 	map(c1, 20, 73, SIZE);
-	CHECK(gem(0, 20, 12) == 0 && mapx_got(1, &mx), "export: a MAPX out");
+	tally_check(gem(0, 20, 12) == 0 && mapx_got(1, &mx),
+	    "export: a MAPX out");
 	cexport(comp1, 8, 74);
 	(void)up_export(0, 8, 74);
-	CHECK(xgem(0, 8, VGF_OK, 74, 9) == 0 && exportx_got(1, 9) == 0 &&
+	tally_check(xgem(0, 8, VGF_OK, 74, 9) == 0 && exportx_got(1, 9) == 0 &&
 	    t.port[0].nheld == 1,
 	    "export: its EXPORT_REPLY held behind the MAPX");
 	answer(1, mx.hdr.seq, VGF_UNKNOWN, 12, 0, 0, -1, 0);
 	frames();
-	CHECK((seq = exportx_got(1, 9)) != 0 && t.port[0].nheld == 0,
+	tally_check((seq = exportx_got(1, 9)) != 0 && t.port[0].nheld == 0,
 	    "export: the MAPX answered: the EXPORTX goes");
 	/* A memfd for a dma-buf: the port closed, as for a MAPX. */
 	fd = mfd_of(SIZE);
 	xanswer(1, seq, VGF_OK, 9, fd);
 	(void)close(fd);
 	frames();
-	CHECK(t.port[0].fd == -1 && t.port[0].cfd == -1 && hung(c1),
+	tally_check(t.port[0].fd == -1 && t.port[0].cfd == -1 && hung(c1),
 	    "export: an EXPORTX_REPLY with a memfd closes the port and its "
 	    "channel");
 	(void)close(c1);
@@ -1270,14 +1266,16 @@ test_export(void)
 	make(1, 2, 10, VGPU_BLOB_FLAG_MAPPABLE, SIZE);
 	cexport(comp1, 1, 70);
 	(void)up_export(0, 1, 70);
-	CHECK(xgem(0, 1, VGF_OK, 70, 9) == 0 && t.strikes == 1 &&
+	tally_check(xgem(0, 1, VGF_OK, 70, 9) == 0 && t.strikes == 1 &&
 	    hung(c1) && exportx_got(1, 9) == 0 && exportx_got(2, 9) == 0,
 	    "export: another slot's G: a strike, the port closed");
 	cexport(comp2, 1, 70);
 	(void)up_export(1, 1, 70);
-	CHECK(xgem(1, 1, VGF_OK, 70, 10) == 0 && t.strikes == 2 && hung(c2),
+	tally_check(xgem(1, 1, VGF_OK, 70, 10) == 0 && t.strikes == 2 &&
+	    hung(c2),
 	    "export: a G not SHAREABLE: a strike");
-	CHECK(xgem(2, 1, VGF_OK, 70, 9) == -1 && t.strikes == 3 && t.ended,
+	tally_check(xgem(2, 1, VGF_OK, 70, 9) == -1 && t.strikes == 3 &&
+	    t.ended,
 	    "export: a reply to no EXPORT: a strike, the third ends the "
 	    "trunk");
 	(void)close(c1);
@@ -1293,7 +1291,7 @@ test_export(void)
 	up_all();
 	cexport(comp1, 1, 70);
 	(void)up_export(0, 1, 70);
-	CHECK(xgem(0, 1, VGF_OK, 70, 9) == 0 && t.strikes == 1,
+	tally_check(xgem(0, 1, VGF_OK, 70, 9) == 0 && t.strikes == 1,
 	    "export: with no -Y, an EXPORT_REPLY is a strike");
 	(void)close(c1);
 	(void)close(comp1);
@@ -1303,7 +1301,7 @@ test_export(void)
 	c1 = client_fr(1, &comp1);
 	up_all();
 	cexport(comp1, 1, 70);
-	CHECK(vgt_pending(&t) && del_slot(1, &fd) == 0 && hung(comp1) &&
+	tally_check(vgt_pending(&t) && del_slot(1, &fd) == 0 && hung(comp1) &&
 	    t.nout == 1 && t.out[0].type == VGT_DEL,
 	    "export: a DEL takes back its EXPORT owed; the compositor's "
 	    "channel closed");
@@ -1320,10 +1318,11 @@ test_export(void)
 	up_all();
 	for (seq = 1; seq <= 40; seq++)
 		cexport(comp1, seq, 100 + (uint32_t)seq);
-	CHECK(t.nout == 1 && t.port[0].xseq == 40 && up_export(0, 40, 140),
+	tally_check(t.nout == 1 && t.port[0].xseq == 40 && up_export(0, 40,
+	    140),
 	    "export: 40 EXPORTs with none taken up: one owed, the newest");
 	cexport(comp1, 41, 141);
-	CHECK(t.nout == 1 && del_slot(1, &fd) == 0 && t.nout == 1 &&
+	tally_check(t.nout == 1 && del_slot(1, &fd) == 0 && t.nout == 1 &&
 	    t.out[0].type == VGT_DEL,
 	    "export: its DEL takes back the one owed, no EXPORT of a tag gone "
 	    "left");
@@ -1355,28 +1354,28 @@ test_not_made(void)
 	make(0, 1, 7, VGPU_BLOB_FLAG_MAPPABLE, SIZE);
 	blob[0].unmade = 1;
 	map(c1, 5, 70, SIZE);
-	CHECK(gem(0, 5, 7) == 0 && t.strikes == 0 && !mapx_got(1, &x) &&
+	tally_check(gem(0, 5, 7) == 0 && t.strikes == 0 && !mapx_got(1, &x) &&
 	    t.fr[0].out && !t.fr[0].sent && t.port[0].fd != -1,
 	    "not made: a GEM record of a G vmm-gfx has not yet made: its "
 	    "MAPX owed, not sent, no strike");
 	to = vgt_frame_poll(&t, pfd, now);
-	CHECK(to == VGT_WAIT_MS,
+	tally_check(to == VGT_WAIT_MS,
 	    "not made: the io thread looks again within VGT_WAIT_MS");
-	CHECK(signaled(0, 1) == 0 && t.port[0].nheld == 1,
+	tally_check(signaled(0, 1) == 0 && t.port[0].nheld == 1,
 	    "not made: the port's next record held behind it");
 	now += 2 * MS;
 	frames();
-	CHECK(!mapx_got(1, &x) && t.fr[0].out && !t.fr[0].sent,
+	tally_check(!mapx_got(1, &x) && t.fr[0].out && !t.fr[0].sent,
 	    "not made: still not made at the io thread's turn: still owed");
 	blob[0].unmade = 0;
 	now += 2 * MS;
 	frames();
-	CHECK(mapx_got(1, &x) && x.res == 7 && x.size == SIZE &&
+	tally_check(mapx_got(1, &x) && x.res == 7 && x.size == SIZE &&
 	    t.fr[0].sent && x.hdr.seq == t.fr[0].seq && t.strikes == 0,
 	    "not made: made: the MAPX goes at the io thread's next turn");
 	answer(1, x.hdr.seq, VGF_UNKNOWN, 7, 0, 0, -1, 0);
 	frames();
-	CHECK(reply(c1, &r, sizeof(r), &got) == VGW_MAP_REPLY &&
+	tally_check(reply(c1, &r, sizeof(r), &got) == VGW_MAP_REPLY &&
 	    r.hdr.seq == 5 && r.code == VGPU_RESP_ERR_UNSPEC && got == -1 &&
 	    t.port[0].nheld == 0 && !t.fr[0].out,
 	    "not made: its reply answers the MAP; the held record goes");
@@ -1386,17 +1385,17 @@ test_not_made(void)
 	blob[1].unmade = 1;
 	cexport(comp1, 3, 71);
 	(void)up_export(0, 3, 71);
-	CHECK(xgem(0, 3, VGF_OK, 71, 9) == 0 && exportx_got(1, 9) == 0 &&
+	tally_check(xgem(0, 3, VGF_OK, 71, 9) == 0 && exportx_got(1, 9) == 0 &&
 	    t.fr[0].out && t.fr[0].exp && !t.fr[0].sent && t.strikes == 0,
 	    "not made: an EXPORT's G not yet made: its EXPORTX owed");
 	blob[1].unmade = 0;
 	now += 2 * MS;
 	frames();
-	CHECK((seq = exportx_got(1, 9)) != 0 && t.fr[0].sent,
+	tally_check((seq = exportx_got(1, 9)) != 0 && t.fr[0].sent,
 	    "not made: made: the EXPORTX goes");
 	xanswer(1, seq, VGF_KIND, 9, -1);
 	frames();
-	CHECK(creply(comp1, 3, 71, &code, &got) && code == VGF_KIND,
+	tally_check(creply(comp1, 3, 71, &code, &got) && code == VGF_KIND,
 	    "not made: its reply to the compositor");
 
 	/*
@@ -1404,7 +1403,7 @@ test_not_made(void)
 	 * the honest race, no strike; the client a MAP_REPLY not OK, the
 	 * compositor an EXPORT_REPLY UNKNOWN; the port kept.
 	 */
-	CHECK(reply(c1, junk, sizeof(junk), &got) == VGW_FENCE_SIGNALED &&
+	tally_check(reply(c1, junk, sizeof(junk), &got) == VGW_FENCE_SIGNALED &&
 	    got == -1, "not made: the record held behind the MAPX reached its "
 	    "client");
 	make(3, 1, 11, VGPU_BLOB_FLAG_MAPPABLE | VGPU_BLOB_FLAG_SHAREABLE, SIZE);
@@ -1414,7 +1413,7 @@ test_not_made(void)
 	blob[3].res = 0;
 	now += 2 * MS;
 	frames();
-	CHECK(reply(c1, &r, sizeof(r), &got) == VGW_MAP_REPLY &&
+	tally_check(reply(c1, &r, sizeof(r), &got) == VGW_MAP_REPLY &&
 	    r.hdr.seq == 9 && r.code == VGPU_RESP_ERR_UNSPEC && got == -1 &&
 	    !t.fr[0].out && !mapx_got(1, &x) && t.strikes == 0 && !hung(c1),
 	    "not made: gone while owed: a MAP_REPLY not OK, no MAPX, no "
@@ -1426,7 +1425,7 @@ test_not_made(void)
 	blob[3].res = 0;
 	now += 2 * MS;
 	frames();
-	CHECK(creply(comp1, 4, 74, &code, &got) && code == VGF_UNKNOWN &&
+	tally_check(creply(comp1, 4, 74, &code, &got) && code == VGF_UNKNOWN &&
 	    got == -1 && exportx_got(1, 11) == 0 && !t.fr[0].out &&
 	    t.strikes == 0,
 	    "not made: an EXPORT's G gone while owed: EXPORT_REPLY UNKNOWN, "
@@ -1439,7 +1438,7 @@ test_not_made(void)
 	(void)gem(0, 6, 8);
 	now += (GFXVM_MAPX_MS + 1) * MS;
 	frames();
-	CHECK(!mapx_got(1, &x) && !t.fr[0].out && hung(c1) &&
+	tally_check(!mapx_got(1, &x) && !t.fr[0].out && hung(c1) &&
 	    t.strikes == 0,
 	    "not made: still not made at its deadline: the port closed, no "
 	    "strike, nothing sent");
@@ -1455,7 +1454,7 @@ test_not_made(void)
 	(void)close(peer[0]);
 	peer[0] = -1;
 	frames();
-	CHECK(t.fr[0].fd == -1 && hung(c1) && !hung(c2) && t.strikes == 0,
+	tally_check(t.fr[0].fd == -1 && hung(c1) && !hung(c2) && t.strikes == 0,
 	    "a slot's channel hung up with nothing out: its port closed at "
 	    "once, no strike; the other slots' kept");
 	(void)close(c1);
@@ -1467,6 +1466,7 @@ main(void)
 {
 	int	fd;
 
+	tally_unplanned();
 	(void)signal(SIGPIPE, SIG_IGN);
 	(void)alarm(120);
 	if ((fd = dmabuf_of(SIZE)) != -1) {
@@ -1480,7 +1480,5 @@ main(void)
 	test_export();
 	test_not_made();
 	test_filter_latency();
-	fprintf(stderr, "test_gfxvm_map: %d/%d passed\n", tests - failures,
-	    tests);
-	return (failures != 0);
+	return (tally_done());
 }

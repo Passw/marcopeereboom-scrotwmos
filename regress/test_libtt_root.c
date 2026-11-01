@@ -65,12 +65,6 @@
 /* The asserts after the rig: what a skip of the rig stands for. */
 #define RIG_ASSERTS	24
 
-static void
-check(int ok, const char *what)
-{
-	(void)tally_check(ok, "%s", what);
-}
-
 /* One session: its home, mounted and mapped, and its namespace's holder. */
 struct home {
 	const char	*session;
@@ -557,79 +551,93 @@ suite(int argc, char **argv)
 	host.session_ns = host_ns;
 	if ((t = tt_new(&host, 1)) == NULL || home_add(t, a, 0) != 0 ||
 	    home_add(t, b, 1) != 0) {
-		check(0, "rig: the homes in libtt");
+		tally_check(0, "rig: the homes in libtt");
 		goto clean;
 	}
 
 	now = time(NULL);
 	hour = now - now % 3600;
 	prev = hour - 3600;
-	check(put(a, "plan.txt", "old a") == 0 && put(b, "plan.txt", "old b") ==
+	tally_check(put(a, "plan.txt", "old a") == 0 && put(b, "plan.txt",
+	    "old b") ==
 	    0 && point_seed(a, prev) == 0 && point_seed(b, prev) == 0,
 	    "rig: each home's point of the hour before");
-	check(put(a, "plan.txt", "new a") == 0 && put(a, "only-a", "a") == 0 &&
+	tally_check(put(a, "plan.txt", "new a") == 0 && put(a, "only-a",
+	    "a") == 0 &&
 	    put(b, "plan.txt", "new b") == 0 && put(b, "only-b", "b") == 0,
 	    "rig: each home written since");
 
-	check(drive(t, both_points, &hour) == 0, "each home took its hour's "
+	tally_check(drive(t, both_points, &hour) == 0,
+	    "each home took its hour's "
 	    "point");
 	point_path(a, hour, p, sizeof(p));
-	check((fd = open(p, O_RDONLY | O_CLOEXEC)) >= 0 &&
+	tally_check((fd = open(p, O_RDONLY | O_CLOEXEC)) >= 0 &&
 	    fstat(fd, &st) == 0 && (un = points_unshared(fd)) >= 0 &&
 	    un < st.st_size / 2, "a's point: reflinked, the home's blocks");
 	if (fd >= 0)
 		(void)close(fd);
 	tt_status(t, "a", &s);
-	check(s.npoints == 2 && s.last != 0, "a: two points, its end said");
+	tally_check(s.npoints == 2 && s.last != 0,
+	    "a: two points, its end said");
 	tt_status(t, "b", &s);
-	check(s.npoints == 2 && s.last != 0, "b: two points, its end said");
+	tally_check(s.npoints == 2 && s.last != 0,
+	    "b: two points, its end said");
 
 	/* a's point, in a's session alone; its bytes as they were. */
 	sum = file_sum(p);
-	check(sum != 0 && point_open(t, a, hour) == 0, "a's point opened");
-	check(reads(a, "plan.txt", "new a") && here(a, "only-a") &&
+	tally_check(sum != 0 && point_open(t, a, hour) == 0,
+	    "a's point opened");
+	tally_check(reads(a, "plan.txt", "new a") && here(a, "only-a") &&
 	    !here(a, "only-b"), "a's session reads a's point");
-	check(!here(b, "plan.txt"), "b's session has nothing of a's");
+	tally_check(!here(b, "plan.txt"), "b's session has nothing of a's");
 	in_session(a, "x", p, sizeof(p));
-	check(open(p, O_WRONLY | O_CREAT | O_CLOEXEC, 0644) < 0 &&
+	tally_check(open(p, O_WRONLY | O_CREAT | O_CLOEXEC, 0644) < 0 &&
 	    errno == EROFS, "a write to the open point: refused");
 	point_path(a, hour, p, sizeof(p));
-	check(file_sum(p) == sum, "a's point: its log replayed on the clone, "
+	tally_check(file_sum(p) == sum,
+	    "a's point: its log replayed on the clone, "
 	    "its bytes as they were");
 
 	/* b's beside it: each its own. */
-	check(point_open(t, b, prev) == 0, "b's point of the hour before "
+	tally_check(point_open(t, b, prev) == 0, "b's point of the hour before "
 	    "opened beside a's");
-	check(reads(b, "plan.txt", "old b") && !here(b, "only-b") &&
+	tally_check(reads(b, "plan.txt", "old b") && !here(b, "only-b") &&
 	    !here(b, "only-a"), "b's session reads b's point");
-	check(reads(a, "plan.txt", "new a"), "a's session still reads its "
+	tally_check(reads(a, "plan.txt", "new a"),
+	    "a's session still reads its "
 	    "own");
-	check(page_has(t, "a", "only-a") && !page_has(t, "a", "only-b") &&
+	tally_check(page_has(t, "a", "only-a") && !page_has(t, "a", "only-b") &&
 	    page_has(t, "b", "plan.txt") && !page_has(t, "b", "only-a"),
 	    "a page: each session's own");
 
 	/* A look, each home's points alone. */
-	check(look(t, "a", "plan.txt") == 2, "a's look: its two versions");
-	check(look(t, "b", "only-b") == 1, "b's look: one version, its own");
+	tally_check(look(t, "a", "plan.txt") == 2,
+	    "a's look: its two versions");
+	tally_check(look(t, "b", "only-b") == 1,
+	    "b's look: one version, its own");
 
 	/* Another of a's in place of the first. */
 	(void)snprintf(opened, sizeof(opened), "%s.", a->node);
 	(void)points_hour(hour, opened + strlen(opened));
-	check(access(opened, F_OK) == 0 && point_open(t, a, prev) == 0 &&
+	tally_check(access(opened, F_OK) == 0 && point_open(t, a, prev) == 0 &&
 	    reads(a, "plan.txt", "old a") && !here(a, "only-a"),
 	    "a's point of the hour before in place of the first");
-	check(access(opened, F_OK) != 0, "the first's mapping gone");
+	tally_check(access(opened, F_OK) != 0, "the first's mapping gone");
 
 	/* A close of one, the other's kept. */
-	check(point_open(t, a, 0) == 0 && !here(a, "plan.txt"), "a closed");
-	check(reads(b, "plan.txt", "old b"), "b's kept");
-	check(point_open(t, b, 0) == 0 && !here(b, "plan.txt"), "b closed");
+	tally_check(point_open(t, a, 0) == 0 && !here(a, "plan.txt"),
+	    "a closed");
+	tally_check(reads(b, "plan.txt", "old b"), "b's kept");
+	tally_check(point_open(t, b, 0) == 0 && !here(b, "plan.txt"),
+	    "b closed");
 
 	/* A delete of a's points, b's kept. */
-	check(tt_set(t, "a", HELPER_TM_DELETE, 2, 0, 0, "", pass, &why) == 0 &&
+	tally_check(tt_set(t, "a", HELPER_TM_DELETE, 2, 0, 0, "", pass,
+	    &why) == 0 &&
 	    drive(t, gone, "a") == 0 && !point_there(a, hour) &&
 	    !point_there(a, prev), "a's points deleted");
-	check(point_there(b, hour) && point_there(b, prev), "b's points kept");
+	tally_check(point_there(b, hour) && point_there(b, prev),
+	    "b's points kept");
 
 clean:
 	if (t != NULL)

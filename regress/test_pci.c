@@ -65,6 +65,7 @@
 #define _GNU_SOURCE	/* memfd_create */
 
 #include "vmm/pci.h"
+#include "tally.h"
 
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -88,17 +89,6 @@
 #define WATCHDOG_S	60
 #define ONES		0xffffffffU
 
-static int	tests_run, tests_passed;
-
-#define CHECK(cond, name) do {						\
-	tests_run++;							\
-	if (cond) {							\
-		tests_passed++;						\
-		printf("  ok: %s\n", (name));				\
-	} else {							\
-		printf("  FAIL: %s\n", (name));				\
-	}								\
-} while (0)
 
 static struct vm	vm;
 
@@ -445,7 +435,7 @@ test_add(void)
 	f.io = NULL;
 	ok = ok && pci_add(&vm, &f) == NULL;		/* a BAR, no handler */
 	pci_stop();
-	CHECK(ok && said_end(buf, sizeof(buf)) == 12,
+	tally_check(ok && said_end(buf, sizeof(buf)) == 12,
 	    "add: 00:00.0, a bad BAR, no handler, no room, slot order: said");
 
 	/*
@@ -456,21 +446,22 @@ test_add(void)
 	f.bar[0].size = 256ULL << 20;
 	f.bar[0].is64 = 1;
 	f.bar[0].prefetch = 1;
-	CHECK(pci_add(&vm, &f) != NULL &&
+	tally_check(pci_add(&vm, &f) != NULL &&
 	    cfg_rd(1, 0, PCI_BASE_ADDRESS_1, 4) == PCI_MEM64_BASE >> 32 &&
 	    cfg_rd(1, 0, PCI_BASE_ADDRESS_0, 4) == 0xc,
 	    "add: a prefetchable 64-bit BAR goes above 64 GiB");
 	pci_stop();
 	f.bar[0].prefetch = 0;
 	said_begin();
-	CHECK(pci_add(&vm, &f) == NULL && said_end(buf, sizeof(buf)) == 1 &&
+	tally_check(pci_add(&vm, &f) == NULL && said_end(buf,
+	    sizeof(buf)) == 1 &&
 	    strstr(buf, "no room for BAR 0 of 0x10000000 bytes in the "
 	    "32-bit window") != NULL,
 	    "add: one not prefetchable with no room below 4 GiB: refused, "
 	    "the window named");
 	pci_stop();
 	f.bar[0].size = 16ULL << 20;
-	CHECK(pci_add(&vm, &f) != NULL &&
+	tally_check(pci_add(&vm, &f) != NULL &&
 	    cfg_rd(1, 0, PCI_BASE_ADDRESS_0, 4) == (PCI_MEM32_BASE | 0x4) &&
 	    cfg_rd(1, 0, PCI_BASE_ADDRESS_1, 4) == 0,
 	    "add: a 64-bit BAR not prefetchable goes below 4 GiB");
@@ -479,7 +470,7 @@ test_add(void)
 	f.bar[0].size = 256ULL << 20;
 	vm.mem64_end = 0;
 	said_begin();
-	CHECK(pci_add(&vm, &f) == NULL && said_end(buf, sizeof(buf)) == 1,
+	tally_check(pci_add(&vm, &f) == NULL && said_end(buf, sizeof(buf)) == 1,
 	    "add: and with no 64-bit window, no room, refused");
 	vm.mem64_end = PCI_MEM64_END;
 	pci_stop();
@@ -500,10 +491,10 @@ test_config(void)
 	int		ok;
 
 	printf("config space\n");
-	CHECK(add4(), "config: four fakes added");
+	tally_check(add4(), "config: four fakes added");
 	model_a(h);
 
-	CHECK(cfg_rd(3, 0, PCI_VENDOR_ID, 4) == 0x10f01af4 &&
+	tally_check(cfg_rd(3, 0, PCI_VENDOR_ID, 4) == 0x10f01af4 &&
 	    cfg_rd(3, 1, PCI_VENDOR_ID, 4) == 0x10f11af4 &&
 	    cfg_rd(4, 0, PCI_VENDOR_ID, 4) == 0x10f21af4 &&
 	    cfg_rd(3, 0, PCI_DEVICE_ID, 2) == 0x10f0 &&
@@ -512,7 +503,8 @@ test_config(void)
 	{
 		uint8_t	data[4];
 
-		CHECK(pci_mmio(&vm, PCI_ECAM_BASE + PCI_ECAM_SIZE, 4, data,
+		tally_check(pci_mmio(&vm, PCI_ECAM_BASE + PCI_ECAM_SIZE, 4,
+		    data,
 		    0) == 0 && pci_mmio(&vm, PCI_ECAM_BASE - 4, 4, data,
 		    0) == 0, "ECAM: bus 1 and below it are not the bus's");
 	}
@@ -528,8 +520,9 @@ test_config(void)
 				ok = 0;
 			}
 		}
-	CHECK(ok, "header: every offset at 1, 2 and 4 bytes as the model");
-	CHECK(cfg_rd(3, 0, PCI_STD_HEADER_SIZEOF, 4) == 0 &&
+	tally_check(ok,
+	    "header: every offset at 1, 2 and 4 bytes as the model");
+	tally_check(cfg_rd(3, 0, PCI_STD_HEADER_SIZEOF, 4) == 0 &&
 	    cfg_rd(3, 0, 0x100, 4) == 0 && cfg_rd(3, 0, 0xffc, 4) == 0,
 	    "config: past the header, and the extended space, read 0");
 
@@ -547,26 +540,26 @@ test_config(void)
 		for (len = 0; len < bad[k][1]; len++)
 			ok = ok && data[len] == 0xff;
 	}
-	CHECK(ok && said_end(buf, sizeof(buf)) == 1,
+	tally_check(ok && said_end(buf, sizeof(buf)) == 1,
 	    "config: 3 and 8 bytes and misaligned read all ones, one line");
-	CHECK(cfg_rd(3, 0, PCI_VENDOR_ID, 4) == 0x10f01af4 &&
+	tally_check(cfg_rd(3, 0, PCI_VENDOR_ID, 4) == 0x10f01af4 &&
 	    cfg_rd(3, 0, PCI_COMMAND, 2) == 0 &&
 	    cfg_rd(3, 0, PCI_LATENCY_TIMER, 1) == 0 &&
 	    cfg_rd(3, 0, PCI_INTERRUPT_LINE, 1) == 0,
 	    "config: and their writes dropped");
 
 	cfg_wr(5, 0, PCI_COMMAND, 2, 0xffff);
-	CHECK(cfg_rd(5, 0, PCI_VENDOR_ID, 4) == ONES &&
+	tally_check(cfg_rd(5, 0, PCI_VENDOR_ID, 4) == ONES &&
 	    cfg_rd(5, 0, PCI_COMMAND, 2) == 0xffff &&
 	    cfg_rd(31, 7, 0xffc, 4) == ONES,
 	    "config: an empty slot reads all ones, its writes vanish");
-	CHECK(cfg_rd(4, 1, PCI_VENDOR_ID, 4) == ONES &&
+	tally_check(cfg_rd(4, 1, PCI_VENDOR_ID, 4) == ONES &&
 	    cfg_rd(4, 0, PCI_HEADER_TYPE, 1) == 0 &&
 	    cfg_rd(3, 0, PCI_HEADER_TYPE, 1) == PCI_HEADER_TYPE_MFD,
 	    "config: function 1 hidden while function 0 is alone");
 	cfg_wr(3, 0, PCI_HEADER_TYPE, 1, 0);
 	cfg_wr(4, 0, PCI_HEADER_TYPE, 1, PCI_HEADER_TYPE_MFD);
-	CHECK(cfg_rd(3, 1, PCI_VENDOR_ID, 2) == 0x1af4 &&
+	tally_check(cfg_rd(3, 1, PCI_VENDOR_ID, 2) == 0x1af4 &&
 	    cfg_rd(4, 1, PCI_VENDOR_ID, 4) == ONES,
 	    "config: the multifunction bit is not the guest's");
 
@@ -574,52 +567,53 @@ test_config(void)
 	cfg_wr(3, 0, PCI_CLASS_REVISION, 4, ONES);
 	cfg_wr(3, 0, PCI_SUBSYSTEM_VENDOR_ID, 4, ONES);
 	cfg_wr(3, 0, PCI_STATUS, 2, 0xffff);
-	CHECK(cfg_rd(3, 0, PCI_VENDOR_ID, 4) == 0x10f01af4 &&
+	tally_check(cfg_rd(3, 0, PCI_VENDOR_ID, 4) == 0x10f01af4 &&
 	    cfg_rd(3, 0, PCI_CLASS_REVISION, 4) == 0xff000002 &&
 	    cfg_rd(3, 0, PCI_SUBSYSTEM_VENDOR_ID, 4) == 0x00011af4 &&
 	    cfg_rd(3, 0, PCI_STATUS, 2) == 0,
 	    "config: ids, class, revision, subsystem and status read-only");
 
 	cfg_wr(3, 0, PCI_COMMAND, 2, 0xffff);
-	CHECK(cfg_rd(3, 0, PCI_COMMAND, 2) == (PCI_COMMAND_MEMORY |
+	tally_check(cfg_rd(3, 0, PCI_COMMAND, 2) == (PCI_COMMAND_MEMORY |
 	    PCI_COMMAND_MASTER | PCI_COMMAND_INTX_DISABLE),
 	    "config: command: memory, bus master and INTx disable alone");
 	cfg_wr(3, 0, PCI_COMMAND, 2, 0);
-	CHECK(cfg_rd(3, 0, PCI_COMMAND, 2) == 0, "config: and cleared again");
+	tally_check(cfg_rd(3, 0, PCI_COMMAND, 2) == 0,
+	    "config: and cleared again");
 
 	cfg_wr(3, 0, PCI_INTERRUPT_LINE, 2, 0xffff);
-	CHECK(cfg_rd(3, 0, PCI_INTERRUPT_LINE, 2) == 0x00ff,
+	tally_check(cfg_rd(3, 0, PCI_INTERRUPT_LINE, 2) == 0x00ff,
 	    "config: Interrupt Line kept, Interrupt Pin 0");
 	cfg_wr(3, 0, PCI_CACHE_LINE_SIZE, 2, 0x4010);
-	CHECK(cfg_rd(3, 0, PCI_CACHE_LINE_SIZE, 2) == 0x4010,
+	tally_check(cfg_rd(3, 0, PCI_CACHE_LINE_SIZE, 2) == 0x4010,
 	    "config: cache line size and latency timer kept");
 	cfg_wr(3, 0, PCI_ROM_ADDRESS, 4, ONES);
 	cfg_wr(3, 0, PCI_CAPABILITY_LIST, 1, 0xff);
-	CHECK(cfg_rd(3, 0, PCI_ROM_ADDRESS, 4) == 0 &&
+	tally_check(cfg_rd(3, 0, PCI_ROM_ADDRESS, 4) == 0 &&
 	    cfg_rd(3, 0, PCI_CAPABILITY_LIST, 1) == 0,
 	    "config: the ROM BAR and the capability pointer read 0");
 
 	cfg_wr(3, 0, PCI_BASE_ADDRESS_0, 4, ONES);
 	cfg_wr(3, 0, PCI_BASE_ADDRESS_1, 4, ONES);
-	CHECK(cfg_rd(3, 0, PCI_BASE_ADDRESS_0, 4) == 0xfffff000 &&
+	tally_check(cfg_rd(3, 0, PCI_BASE_ADDRESS_0, 4) == 0xfffff000 &&
 	    cfg_rd(3, 0, PCI_BASE_ADDRESS_1, 4) == 0xfff00000,
 	    "sizing: a 4 KiB and a 1 MiB 32-bit BAR");
 	cfg_wr(3, 0, PCI_BASE_ADDRESS_2, 4, ONES);
 	cfg_wr(3, 0, PCI_BASE_ADDRESS_3, 4, ONES);
-	CHECK(cfg_rd(3, 0, PCI_BASE_ADDRESS_2, 4) ==
+	tally_check(cfg_rd(3, 0, PCI_BASE_ADDRESS_2, 4) ==
 	    (PCI_BASE_ADDRESS_MEM_TYPE_64 | PCI_BASE_ADDRESS_MEM_PREFETCH) &&
 	    cfg_rd(3, 0, PCI_BASE_ADDRESS_3, 4) == 0xfffffffe,
 	    "sizing: an 8 GiB 64-bit BAR through both registers");
 	cfg_wr(3, 0, PCI_BASE_ADDRESS_2, 2, 0x5678);
 	cfg_wr(3, 0, PCI_BASE_ADDRESS_2 + 2, 1, 0x34);
-	CHECK(cfg_rd(3, 0, PCI_BASE_ADDRESS_2, 4) ==
+	tally_check(cfg_rd(3, 0, PCI_BASE_ADDRESS_2, 4) ==
 	    (PCI_BASE_ADDRESS_MEM_TYPE_64 | PCI_BASE_ADDRESS_MEM_PREFETCH),
 	    "sizing: its low register's address bits stay 0, any width");
 	setbar(3, 0, 0, A_BAR0);
 	setbar(3, 0, 1, A_BAR1);
 	setbar64(3, 0, 2, A_BAR2);
 	model_a(h);
-	CHECK(memcmp(h + PCI_BASE_ADDRESS_0, (uint32_t[]){
+	tally_check(memcmp(h + PCI_BASE_ADDRESS_0, (uint32_t[]){
 	    cfg_rd(3, 0, PCI_BASE_ADDRESS_0, 4),
 	    cfg_rd(3, 0, PCI_BASE_ADDRESS_1, 4),
 	    cfg_rd(3, 0, PCI_BASE_ADDRESS_2, 4),
@@ -629,7 +623,7 @@ test_config(void)
 
 	said_begin();
 	pci_stop();
-	CHECK(said_end(buf, sizeof(buf)) == 1 &&
+	tally_check(said_end(buf, sizeof(buf)) == 1 &&
 	    strstr(buf, "pci: 24 config accesses refused in all") != NULL,
 	    "config: the refused accesses counted, said at the end");
 }
@@ -644,11 +638,11 @@ test_decode(void)
 
 	printf("decode\n");
 	f = fake_a();
-	CHECK(pci_add(&vm, &f) != NULL, "decode: A added");
-	CHECK(bar_rd(A_BAR0, 4, &v) == 0 && bar_rd(A_BAR2, 4, &v) == 0,
+	tally_check(pci_add(&vm, &f) != NULL, "decode: A added");
+	tally_check(bar_rd(A_BAR0, 4, &v) == 0 && bar_rd(A_BAR2, 4, &v) == 0,
 	    "decode: placed, decode off: not the bus's");
 	decode_on(3, 0, 1);
-	CHECK(reaches(A_BAR0 + 0x10, &tag[0], 0, 0x10) &&
+	tally_check(reaches(A_BAR0 + 0x10, &tag[0], 0, 0x10) &&
 	    reaches(A_BAR1 + 0xffffc, &tag[0], 1, 0xffffc) &&
 	    reaches(A_BAR2 + (8ULL << 30) - 4, &tag[0], 2,
 	    (8ULL << 30) - 4) && reaches(A_BAR4, &tag[0], 4, 0),
@@ -658,69 +652,74 @@ test_decode(void)
 
 		n = last.n;
 		memset(data, 0x11, sizeof(data));
-		CHECK(pci_mmio(&vm, A_BAR0 + 8, 8, data, 1) == 1 &&
+		tally_check(pci_mmio(&vm, A_BAR0 + 8, 8, data, 1) == 1 &&
 		    last.n == n + 1 && last.is_write && last.len == 8 &&
 		    last.off == 8, "decode: an 8-byte write reaches it whole");
 	}
 
 	setbar(3, 0, 0, 0xe5000000);
-	CHECK(bar_rd(A_BAR0, 4, &v) == 0 &&
+	tally_check(bar_rd(A_BAR0, 4, &v) == 0 &&
 	    reaches(0xe5000000 + 4, &tag[0], 0, 4),
 	    "decode: moved, at its new place and not its old");
 	setbar(3, 0, 0, A_BAR0);
 
 	said_begin();
 	n = last.n;
-	CHECK(bar_rd(A_BAR0 + 0xffc, 8, &v) == 1 && v == ~0ULL &&
+	tally_check(bar_rd(A_BAR0 + 0xffc, 8, &v) == 1 && v == ~0ULL &&
 	    last.n == n, "decode: an access across a BAR's end, all ones");
 	{
 		uint8_t	data[8];
 
 		memset(data, 0x11, sizeof(data));
-		CHECK(bar_rd(A_BAR0 + 0x10, 3, &v) == 1 && v == 0xffffff &&
+		tally_check(bar_rd(A_BAR0 + 0x10, 3, &v) == 1 &&
+		    v == 0xffffff &&
 		    pci_mmio(&vm, A_BAR0 + 0x20, 5, data, 1) == 1 &&
 		    last.n == n, "decode: 3 and 5 bytes inside it, all ones, "
 		    "the function not reached");
 	}
-	CHECK(said_end(buf, sizeof(buf)) == 1 && strstr(buf,
+	tally_check(said_end(buf, sizeof(buf)) == 1 && strstr(buf,
 	    "pci: 00:03.0: BAR 0 at 0xe4100000 accessed at a bad width or "
 	    "across its end") != NULL, "decode: one line for both");
 
 	said_begin();
 	setbar(3, 0, 0, VCON_MMIO_BASE);
-	CHECK(bar_rd(VCON_MMIO_BASE, 4, &v) == 0,
+	tally_check(bar_rd(VCON_MMIO_BASE, 4, &v) == 0,
 	    "window: a BAR below the 32-bit window not decoded");
 	setbar(3, 0, 4, 0xfe000000);
-	CHECK(bar_rd(0xfe000000, 4, &v) == 0 && bar_rd(A_BAR4, 4, &v) == 0,
+	tally_check(bar_rd(0xfe000000, 4, &v) == 0 && bar_rd(A_BAR4, 4,
+	    &v) == 0,
 	    "window: a BAR across the 32-bit window's end not decoded");
 	setbar64(3, 0, 2, VGPU_HV_BASE);
-	CHECK(bar_rd(VGPU_HV_BASE, 4, &v) == 0,
+	tally_check(bar_rd(VGPU_HV_BASE, 4, &v) == 0,
 	    "window: a 64-bit BAR between the windows not decoded");
 	setbar64(3, 0, 2, PCI_MEM64_END);
-	CHECK(bar_rd(PCI_MEM64_END, 4, &v) == 0,
+	tally_check(bar_rd(PCI_MEM64_END, 4, &v) == 0,
 	    "window: a 64-bit BAR past the 64-bit window not decoded");
-	CHECK(said_end(buf, sizeof(buf)) == 1 && strstr(buf,
+	tally_check(said_end(buf, sizeof(buf)) == 1 && strstr(buf,
 	    "pci: 00:03.0: BAR 0 at 0xd0000000 not decoded: outside its "
 	    "window") != NULL, "window: one line for the function");
 
 	setbar(3, 0, 0, A_BAR0);
 	setbar(3, 0, 4, A_BAR4);
 	setbar64(3, 0, 2, A_BAR2);
-	CHECK(reaches(A_BAR0, &tag[0], 0, 0) && reaches(A_BAR4, &tag[0], 4,
+	tally_check(reaches(A_BAR0, &tag[0], 0, 0) && reaches(A_BAR4, &tag[0],
+	    4,
 	    0) && reaches(A_BAR2, &tag[0], 2, 0),
 	    "window: put back, decoded again");
 	vm.mem64_end = 0;
 	setbar64(3, 0, 2, A_BAR2);
-	CHECK(bar_rd(A_BAR2, 4, &v) == 0 && reaches(A_BAR0, &tag[0], 0, 0),
+	tally_check(bar_rd(A_BAR2, 4, &v) == 0 && reaches(A_BAR0, &tag[0], 0,
+	    0),
 	    "window: a VM with no 64-bit window decodes no BAR there");
 	vm.mem64_end = PCI_MEM64_END;
 	setbar64(3, 0, 2, A_BAR2);
-	CHECK(reaches(A_BAR2, &tag[0], 2, 0), "window: and with it, again");
+	tally_check(reaches(A_BAR2, &tag[0], 2, 0),
+	    "window: and with it, again");
 
 	decode_on(3, 0, 0);
 	setbar(3, 0, 0, VCON_MMIO_BASE);
 	setbar(3, 0, 0, ONES);
-	CHECK(bar_rd(A_BAR0, 4, &v) == 0 && bar_rd(A_BAR1, 4, &v) == 0,
+	tally_check(bar_rd(A_BAR0, 4, &v) == 0 && bar_rd(A_BAR1, 4, &v) == 0,
 	    "decode off: nothing decoded");
 
 	/*
@@ -730,7 +729,7 @@ test_decode(void)
 	 */
 	said_begin();
 	pci_stop();
-	CHECK(said_end(buf, sizeof(buf)) == 1 &&
+	tally_check(said_end(buf, sizeof(buf)) == 1 &&
 	    strstr(buf, "pci: 00:03.0: 7 refused in all") != NULL,
 	    "decode: each refusal counted once, none with decode off");
 }
@@ -744,39 +743,39 @@ test_overlap(void)
 
 	printf("overlap\n");
 	f = fake(3, 0, 0x10f0, 0, &tag[0]);
-	CHECK(pci_add(&vm, &f) != NULL, "overlap: A added");
+	tally_check(pci_add(&vm, &f) != NULL, "overlap: A added");
 	f = fake(4, 0, 0x10f2, 0, &tag[2]);
-	CHECK(pci_add(&vm, &f) != NULL, "overlap: C added");
+	tally_check(pci_add(&vm, &f) != NULL, "overlap: C added");
 	decode_on(3, 0, 1);
 	decode_on(4, 0, 1);
-	CHECK(reaches(PCI_MEM32_BASE, &tag[0], 0, 0) &&
+	tally_check(reaches(PCI_MEM32_BASE, &tag[0], 0, 0) &&
 	    reaches(PCI_MEM32_BASE + 0x1000, &tag[2], 0, 0),
 	    "overlap: apart, both decoded");
 
 	said_begin();
 	setbar(3, 0, 0, PCI_MEM32_BASE + 0x1000);
-	CHECK(bar_rd(PCI_MEM32_BASE + 0x1000, 4, &v) == 0 &&
+	tally_check(bar_rd(PCI_MEM32_BASE + 0x1000, 4, &v) == 0 &&
 	    bar_rd(PCI_MEM32_BASE, 4, &v) == 0,
 	    "overlap: A moved over C: neither decoded");
 	setbar(3, 0, 0, PCI_MEM32_BASE);
-	CHECK(reaches(PCI_MEM32_BASE, &tag[0], 0, 0) &&
+	tally_check(reaches(PCI_MEM32_BASE, &tag[0], 0, 0) &&
 	    reaches(PCI_MEM32_BASE + 0x1000, &tag[2], 0, 0),
 	    "overlap: A moved away: both decoded again");
 	setbar(4, 0, 0, PCI_MEM32_BASE);
-	CHECK(bar_rd(PCI_MEM32_BASE, 4, &v) == 0 &&
+	tally_check(bar_rd(PCI_MEM32_BASE, 4, &v) == 0 &&
 	    bar_rd(PCI_MEM32_BASE + 0x1000, 4, &v) == 0,
 	    "overlap: C moved over A, the other order: neither decoded");
 	setbar(4, 0, 0, PCI_MEM32_BASE + 0x1000);
-	CHECK(reaches(PCI_MEM32_BASE, &tag[0], 0, 0) &&
+	tally_check(reaches(PCI_MEM32_BASE, &tag[0], 0, 0) &&
 	    reaches(PCI_MEM32_BASE + 0x1000, &tag[2], 0, 0),
 	    "overlap: C moved away: both decoded again");
 	setbar(3, 0, 0, PCI_MEM32_BASE + 0x1000);
-	CHECK(bar_rd(PCI_MEM32_BASE + 0x1000, 4, &v) == 0,
+	tally_check(bar_rd(PCI_MEM32_BASE + 0x1000, 4, &v) == 0,
 	    "overlap: over each other again: neither");
 	decode_on(4, 0, 0);
-	CHECK(reaches(PCI_MEM32_BASE + 0x1000, &tag[0], 0, 0),
+	tally_check(reaches(PCI_MEM32_BASE + 0x1000, &tag[0], 0, 0),
 	    "overlap: C stops decoding: A decoded where C was");
-	CHECK(said_end(buf, sizeof(buf)) == 2 && strstr(buf,
+	tally_check(said_end(buf, sizeof(buf)) == 2 && strstr(buf,
 	    "pci: 00:03.0: BAR 0 at 0xe1001000 not decoded: over another") !=
 	    NULL && strstr(buf, "pci: 00:04.0: BAR 0 at 0xe1001000 not "
 	    "decoded: over another") != NULL,
@@ -784,7 +783,7 @@ test_overlap(void)
 
 	said_begin();
 	pci_stop();
-	CHECK(said_end(buf, sizeof(buf)) == 2 &&
+	tally_check(said_end(buf, sizeof(buf)) == 2 &&
 	    strstr(buf, "pci: 00:03.0: 3 refused in all") != NULL &&
 	    strstr(buf, "pci: 00:04.0: 3 refused in all") != NULL,
 	    "overlap: each counted");
@@ -804,10 +803,10 @@ test_full(void)
 			f.bar[j].size = 0x1000;
 		ok = ok && pci_add(&vm, &f) != NULL;
 	}
-	CHECK(ok, "full: 16 functions of 6 BARs added");
+	tally_check(ok, "full: 16 functions of 6 BARs added");
 	said_begin();
 	f = fake(PCI_FN_MAX + 1, 0, 0x10f0, 0, &tag[PCI_FN_MAX]);
-	CHECK(pci_add(&vm, &f) == NULL && said_end(buf, sizeof(buf)) == 1,
+	tally_check(pci_add(&vm, &f) == NULL && said_end(buf, sizeof(buf)) == 1,
 	    "full: a 17th refused");
 	for (i = 0; i < PCI_FN_MAX; i++)
 		decode_on(i + 1, 0, 1);
@@ -816,7 +815,7 @@ test_full(void)
 			ok = ok && reaches(PCI_MEM32_BASE +
 			    (uint64_t)(i * PCI_BAR_MAX + j) * 0x1000 + 0x40,
 			    &tag[i], j, 0x40);
-	CHECK(ok, "full: all 96 BARs decoded, each reaching its own");
+	tally_check(ok, "full: all 96 BARs decoded, each reaching its own");
 	pci_stop();
 }
 
@@ -1032,12 +1031,14 @@ test_msix_cap(void)
 	int	v, ok;
 
 	printf("MSI-X: the capability\n");
-	CHECK(pci_msix() == 0, "cap: no function, no MSI-X: no route rule");
+	tally_check(pci_msix() == 0,
+	    "cap: no function, no MSI-X: no route rule");
 	memset(&kvm, 0, sizeof(kvm));
 	kvm.caps = 1;
-	CHECK(x_up(), "cap: X added");
-	CHECK(pci_msix() == 1, "cap: a function with MSI-X: the route rule");
-	CHECK((cfg_rd(2, 0, PCI_STATUS, 2) & PCI_STATUS_CAP_LIST) &&
+	tally_check(x_up(), "cap: X added");
+	tally_check(pci_msix() == 1,
+	    "cap: a function with MSI-X: the route rule");
+	tally_check((cfg_rd(2, 0, PCI_STATUS, 2) & PCI_STATUS_CAP_LIST) &&
 	    cfg_rd(2, 0, PCI_CAPABILITY_LIST, 1) == X_CAP &&
 	    cfg_rd(2, 0, X_CAP, 2) == PCI_CAP_ID_MSIX &&
 	    cfg_rd(2, 0, X_CTL, 2) == NV - 1 &&
@@ -1045,7 +1046,7 @@ test_msix_cap(void)
 	    cfg_rd(2, 0, X_CAP + PCI_MSIX_PBA, 4) == (PCI_MSIX_PBA_OFF | 2),
 	    "cap: the list at 0x40, MSI-X, its size, table and PBA in BAR 2");
 	ctl(0xffff);
-	CHECK(cfg_rd(2, 0, X_CTL, 2) == (ENABLE | MASKALL | (NV - 1)),
+	tally_check(cfg_rd(2, 0, X_CTL, 2) == (ENABLE | MASKALL | (NV - 1)),
 	    "cap: Enable and the Function Mask writable, the size not");
 	ctl(0);
 	cfg_wr(2, 0, X_CAP, 2, 0xffff);
@@ -1053,7 +1054,7 @@ test_msix_cap(void)
 	cfg_wr(2, 0, X_CAP + PCI_MSIX_PBA, 4, ONES);
 	cfg_wr(2, 0, PCI_STATUS, 2, 0);
 	cfg_wr(2, 0, PCI_CAPABILITY_LIST, 1, 0);
-	CHECK(cfg_rd(2, 0, X_CTL, 2) == NV - 1 &&
+	tally_check(cfg_rd(2, 0, X_CTL, 2) == NV - 1 &&
 	    cfg_rd(2, 0, X_CAP, 2) == PCI_CAP_ID_MSIX &&
 	    cfg_rd(2, 0, X_CAP + PCI_MSIX_TABLE, 4) == 2 &&
 	    cfg_rd(2, 0, X_CAP + PCI_MSIX_PBA, 4) == (PCI_MSIX_PBA_OFF | 2) &&
@@ -1067,18 +1068,18 @@ test_msix_cap(void)
 		    (fcntl((int)kvm.irqfd[v].fd, F_GETFL) & O_NONBLOCK) &&
 		    (fcntl((int)kvm.irqfd[v].fd, F_GETFD) & FD_CLOEXEC) &&
 		    (v == 0 || kvm.irqfd[v].fd != kvm.irqfd[v - 1].fd);
-	CHECK(ok, "cap: an eventfd and an irqfd a vector, GSIs from 24");
+	tally_check(ok, "cap: an eventfd and an irqfd a vector, GSIs from 24");
 	ok = 1;
 	for (v = 0; v < NV; v++)
 		ok = ok && tab_rd((uint64_t)v * 16 +
 		    PCI_MSIX_ENTRY_VECTOR_CTRL, 4) == 1;
-	CHECK(ok && kvm.commits == 0, "cap: each vector starts masked, "
+	tally_check(ok && kvm.commits == 0, "cap: each vector starts masked, "
 	    "nothing sent");
-	CHECK(reaches(PCI_MEM32_BASE + 0x10, &tag[0], 0, 0x10),
+	tally_check(reaches(PCI_MEM32_BASE + 0x10, &tag[0], 0, 0x10),
 	    "cap: X's own BAR reaches X");
 	said_begin();
 	pci_stop();
-	CHECK(said_end(buf, sizeof(buf)) == 0 &&
+	tally_check(said_end(buf, sizeof(buf)) == 0 &&
 	    fcntl((int)kvm.irqfd[0].fd, F_GETFD) == -1 && errno == EBADF,
 	    "cap: the eventfds closed at the end");
 }
@@ -1097,19 +1098,21 @@ test_msix_table(void)
 	int		ok;
 
 	printf("MSI-X: the table and PBA\n");
-	CHECK(x_up(), "table: X added");
+	tally_check(x_up(), "table: X added");
 	entry(1, 0x11223344, 0x55667788, 0x99aabbcc);
-	CHECK(tab_rd(16, 4) == 0x11223344 && tab_rd(20, 4) == 0x55667788 &&
+	tally_check(tab_rd(16, 4) == 0x11223344 && tab_rd(20,
+	    4) == 0x55667788 &&
 	    tab_rd(24, 4) == 0x99aabbcc && tab_rd(28, 4) == 1 &&
 	    tab_rd(16, 8) == 0x5566778811223344ULL,
 	    "table: the fields at 4 bytes, read at 4 and 8");
 	tab_wr(32, 8, 0x0123456789abcdefULL);
 	tab_wr(40, 8, 0xfffffffe00000042ULL);
-	CHECK(tab_rd(32, 4) == 0x89abcdef && tab_rd(36, 4) == 0x01234567 &&
+	tally_check(tab_rd(32, 4) == 0x89abcdef && tab_rd(36,
+	    4) == 0x01234567 &&
 	    tab_rd(40, 8) == 0x42,
 	    "table: 8-byte writes, two fields each; the mask cleared");
 	tab_wr(44, 4, ONES);
-	CHECK(tab_rd(44, 4) == 1, "table: vector control's reserved bits "
+	tally_check(tab_rd(44, 4) == 1, "table: vector control's reserved bits "
 	    "read 0");
 
 	said_begin();
@@ -1120,23 +1123,25 @@ test_msix_table(void)
 		ok = ok && v == (bad[k][1] == 8 ? ~0ULL :
 		    (1ULL << (8 * bad[k][1])) - 1);
 	}
-	CHECK(ok, "table: past its end, across two entries, 1, 2 and 3 "
+	tally_check(ok, "table: past its end, across two entries, 1, 2 and 3 "
 	    "bytes, misaligned, past the PBA: all ones");
-	CHECK(tab_rd(0, 8) == 0 && tab_rd(8, 8) == 1ULL << 32 &&
+	tally_check(tab_rd(0, 8) == 0 && tab_rd(8, 8) == 1ULL << 32 &&
 	    tab_rd(16, 4) == 0x11223344 && tab_rd(PCI_MSIX_PBA_OFF, 8) == 0,
 	    "table: and their writes dropped");
 	/* 3 bytes the bus refuses before the table: its line, its count. */
-	CHECK(said_end(buf, sizeof(buf)) == 2 && strstr(buf, "pci: 00:02.0: "
+	tally_check(said_end(buf, sizeof(buf)) == 2 && strstr(buf,
+	    "pci: 00:02.0: "
 	    "MSI-X table or PBA accessed at 0x40, 4 bytes") != NULL,
 	    "table: one line said");
 	tab_wr(PCI_MSIX_PBA_OFF, 8, ~0ULL);
 	tab_wr(PCI_MSIX_PBA_OFF, 4, ONES);
-	CHECK(tab_rd(PCI_MSIX_PBA_OFF, 8) == 0 &&
+	tally_check(tab_rd(PCI_MSIX_PBA_OFF, 8) == 0 &&
 	    tab_rd(PCI_MSIX_PBA_OFF + 4, 4) == 0, "PBA: its writes dropped");
-	CHECK(kvm.commits == 0, "table: with MSI-X off, nothing sent");
+	tally_check(kvm.commits == 0, "table: with MSI-X off, nothing sent");
 	said_begin();
 	pci_stop();
-	CHECK(said_end(buf, sizeof(buf)) == 2 && strstr(buf, "pci: 00:02.0: "
+	tally_check(said_end(buf, sizeof(buf)) == 2 && strstr(buf,
+	    "pci: 00:02.0: "
 	    "vectors: 24 refused, 0 fires lost, 0 changes past the budget") !=
 	    NULL && strstr(buf, "pci: 00:02.0: 2 refused in all") != NULL,
 	    "table: each counted, said at the end");
@@ -1149,16 +1154,16 @@ test_msix_fire(void)
 	int	v, n, ok;
 
 	printf("MSI-X: firing and committing\n");
-	CHECK(x_up(), "fire: X added");
+	tally_check(x_up(), "fire: X added");
 	ctl(ENABLE | MASKALL);
 	for (v = 0; v < NV; v++)
 		vmask(v, 1);
 	ctl(ENABLE);
 	entry(0, GOOD_LO(0), 0, GOOD_DATA(0));
-	CHECK(kvm.commits == 0, "linux: enable, masks, the Function Mask "
+	tally_check(kvm.commits == 0, "linux: enable, masks, the Function Mask "
 	    "cleared, an entry written: nothing sent");
 	vmask(0, 0);
-	CHECK(kvm.commits == 1 && kvm.nr == 41 && defaults_ok() &&
+	tally_check(kvm.commits == 1 && kvm.nr == 41 && defaults_ok() &&
 	    routes(PCI_GSI_BASE, GOOD_LO(0), 0, GOOD_DATA(0)),
 	    "linux: the first unmask: one table of 41, KVM's 40 first");
 	for (v = 1; v < NV; v++) {
@@ -1169,75 +1174,83 @@ test_msix_fire(void)
 	for (v = 0; v < NV; v++)
 		ok = ok && routes(PCI_GSI_BASE + (uint32_t)v, GOOD_LO(v), 0,
 		    GOOD_DATA(v));
-	CHECK(ok, "linux: one commit a vector, every route in");
+	tally_check(ok, "linux: one commit a vector, every route in");
 
 	pci_msix_fire(xf, 0);
-	CHECK(fired(0) == 1 && fired(1) == 0, "fire: deliverable: its "
+	tally_check(fired(0) == 1 && fired(1) == 0, "fire: deliverable: its "
 	    "eventfd, once");
 	vmask(0, 1);
 	pci_msix_fire(xf, 0);
 	pci_msix_fire(xf, 0);
-	CHECK(fired(0) == 0 && pending(0), "fire: masked: its PBA bit, no "
+	tally_check(fired(0) == 0 && pending(0),
+	    "fire: masked: its PBA bit, no "
 	    "eventfd");
 	n = kvm.commits;
 	vmask(0, 0);
-	CHECK(fired(0) == 1 && !pending(0) && kvm.commits == n,
+	tally_check(fired(0) == 1 && !pending(0) && kvm.commits == n,
 	    "fire: the unmask fires it once, clears the bit, sends nothing");
 	ctl(ENABLE | MASKALL);
 	pci_msix_fire(xf, 1);
-	CHECK(fired(1) == 0 && pending(1) && kvm.commits == n,
+	tally_check(fired(1) == 0 && pending(1) && kvm.commits == n,
 	    "fire: the Function Mask: the PBA bit; the mask sent nothing");
 	ctl(ENABLE);
-	CHECK(fired(1) == 1 && !pending(1) && kvm.commits == n,
+	tally_check(fired(1) == 1 && !pending(1) && kvm.commits == n,
 	    "fire: the Function Mask cleared: fired once, nothing sent");
 
 	cfg_wr(2, 0, PCI_COMMAND, 2, PCI_COMMAND_MEMORY);
-	CHECK(pci_master(xf) == 0, "fire: Bus Master Enable clear, mirrored");
+	tally_check(pci_master(xf) == 0,
+	    "fire: Bus Master Enable clear, mirrored");
 	pci_msix_fire(xf, 0);
-	CHECK(fired(0) == 0 && !pending(0), "fire: with Bus Master Enable "
+	tally_check(fired(0) == 0 && !pending(0),
+	    "fire: with Bus Master Enable "
 	    "clear, nothing");
 	cfg_wr(2, 0, PCI_COMMAND, 2, PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER);
-	CHECK(pci_master(xf) == 1 && fired(0) == 0,
+	tally_check(pci_master(xf) == 1 && fired(0) == 0,
 	    "fire: set again, nothing pending");
 	ctl(0);
 	pci_msix_fire(xf, 2);
-	CHECK(fired(2) == 0 && !pending(2) && kvm.commits == n,
+	tally_check(fired(2) == 0 && !pending(2) && kvm.commits == n,
 	    "fire: MSI-X off: no PBA bit; disabling sent nothing");
 	ctl(ENABLE);
-	CHECK(fired(2) == 0 && kvm.commits == n,
+	tally_check(fired(2) == 0 && kvm.commits == n,
 	    "fire: enabled again: nothing fires, an unchanged table nothing "
 	    "sent");
 
 	entry(0, GOOD_LO(3), 0, GOOD_DATA(9));
-	CHECK(kvm.commits == n, "commit: an unmasked entry rewritten: nothing "
+	tally_check(kvm.commits == n,
+	    "commit: an unmasked entry rewritten: nothing "
 	    "sent");
 	pci_msix_fire(xf, 0);
-	CHECK(fired(0) == 1, "commit: it fires on the route it had");
+	tally_check(fired(0) == 1, "commit: it fires on the route it had");
 	vmask(0, 1);
 	vmask(0, 0);
-	CHECK(kvm.commits == n + 1 && routes(PCI_GSI_BASE, GOOD_LO(3), 0,
+	tally_check(kvm.commits == n + 1 && routes(PCI_GSI_BASE, GOOD_LO(3), 0,
 	    GOOD_DATA(9)), "commit: masked and unmasked: the new entry sent");
 	vmask(1, 1);
 	for (v = 0; v < 1000; v++)
 		entry(1, GOOD_LO(v & 0xff), 0, GOOD_DATA(v & 0x7f));
 	entry(1, GOOD_LO(1), 0, GOOD_DATA(1));
-	CHECK(kvm.commits == n + 1, "commit: a loop of writes to a masked "
+	tally_check(kvm.commits == n + 1,
+	    "commit: a loop of writes to a masked "
 	    "entry: nothing sent");
 	vmask(1, 0);
-	CHECK(kvm.commits == n + 1, "commit: unmasked with its entry as it "
+	tally_check(kvm.commits == n + 1,
+	    "commit: unmasked with its entry as it "
 	    "was: nothing sent");
 	vmask(1, 1);
 	ctl(ENABLE | MASKALL);
 	ctl(0);
-	CHECK(kvm.commits == n + 1, "commit: a mask, the Function Mask and "
+	tally_check(kvm.commits == n + 1,
+	    "commit: a mask, the Function Mask and "
 	    "MSI-X off: nothing sent");
-	CHECK(kvm.other == 0 && kvm.halted == 0,
+	tally_check(kvm.other == 0 && kvm.halted == 0,
 	    "commit: no other KVM call, no halt");
 	pci_msix_fire(xf, 7);
 	pci_msix_fire(xf, -1);
 	said_begin();
 	pci_stop();
-	CHECK(said_end(buf, sizeof(buf)) == 1 && strstr(buf, "pci: 00:02.0: "
+	tally_check(said_end(buf, sizeof(buf)) == 1 && strstr(buf,
+	    "pci: 00:02.0: "
 	    "vectors: 0 refused, 2 fires lost, 0 changes past the budget") !=
 	    NULL, "fire: the two lost counted, said at the end");
 }
@@ -1273,7 +1286,7 @@ test_msix_allow(void)
 	int	n, ok = 1;
 
 	printf("MSI-X: the allowlist\n");
-	CHECK(x_up(), "allow: X added");
+	tally_check(x_up(), "allow: X added");
 	linux_up();
 	said_begin();
 	for (k = 0; k < sizeof(bad) / sizeof(bad[0]); k++) {
@@ -1296,7 +1309,8 @@ test_msix_allow(void)
 		ok = ok && kvm.commits == n + 2 && kvm.nr == 40 + NV &&
 		    routes(PCI_GSI_BASE, GOOD_LO(0), 0, GOOD_DATA(0));
 	}
-	CHECK(ok, "allow: each entry off the list not routed, its old route "
+	tally_check(ok,
+	    "allow: each entry off the list not routed, its old route "
 	    "taken out, its fire lost; routed again once right");
 	n = kvm.commits;
 	vmask(0, 1);
@@ -1305,9 +1319,11 @@ test_msix_allow(void)
 	vmask(0, 1);
 	entry(0, bad[1][0], 0, 0x30);
 	vmask(0, 0);
-	CHECK(kvm.commits == n + 1, "allow: refused with no route before: "
+	tally_check(kvm.commits == n + 1,
+	    "allow: refused with no route before: "
 	    "nothing sent");
-	CHECK(said_end(buf, sizeof(buf)) == 1 && strstr(buf, "pci: 00:02.0: "
+	tally_check(said_end(buf, sizeof(buf)) == 1 && strstr(buf,
+	    "pci: 00:02.0: "
 	    "vector 0 not routed: address 0x00000000fed00000, data "
 	    "0x00000030") != NULL, "allow: one line a function");
 	ok = 1;
@@ -1320,11 +1336,12 @@ test_msix_allow(void)
 		ok = ok && kvm.commits == n + 1 && routes(PCI_GSI_BASE + 1,
 		    good[k][0], good[k][1], good[k][2]) && fired(1) == 1;
 	}
-	CHECK(ok, "allow: a full destination, logical, lowest priority, "
+	tally_check(ok, "allow: a full destination, logical, lowest priority, "
 	    "vectors 0x10 and 0xfe: routed");
 	said_begin();
 	pci_stop();
-	CHECK(said_end(buf, sizeof(buf)) == 1 && strstr(buf, "pci: 00:02.0: "
+	tally_check(said_end(buf, sizeof(buf)) == 1 && strstr(buf,
+	    "pci: 00:02.0: "
 	    "vectors: 18 refused, 16 fires lost, 0 changes past the budget") !=
 	    NULL, "allow: each counted, said at the end");
 }
@@ -1365,12 +1382,13 @@ test_msix_bounds(void)
 	f = fake_x(2, NV);
 	f.msix_bar = 1;				/* no BAR there */
 	ok = ok && pci_add(&vm, &f) == NULL;
-	CHECK(ok && kvm.nirqfd == 0 && said_end(buf, sizeof(buf)) == 5,
+	tally_check(ok && kvm.nirqfd == 0 && said_end(buf, sizeof(buf)) == 5,
 	    "bounds: past 128 vectors, a table BAR not 4 KiB or none: refused");
 	f = fake_x(2, NV);
 	f.bar[0].size = 0;
 	f.io = NULL;
-	CHECK(pci_add(&vm, &f) != NULL, "bounds: a function whose only BAR is "
+	tally_check(pci_add(&vm, &f) != NULL,
+	    "bounds: a function whose only BAR is "
 	    "its table's needs no handler");
 	pci_stop();
 
@@ -1378,7 +1396,7 @@ test_msix_bounds(void)
 	kvm.caps = 0;
 	kvm.nirqfd = 0;
 	f = fake_x(2, NV);
-	CHECK(pci_add(&vm, &f) == NULL && kvm.nirqfd == 0 &&
+	tally_check(pci_add(&vm, &f) == NULL && kvm.nirqfd == 0 &&
 	    said_end(buf, sizeof(buf)) == 1 && strstr(buf, "no irqfd") != NULL,
 	    "bounds: KVM without irqfds or routing: refused");
 	kvm.caps = 1;
@@ -1389,12 +1407,12 @@ test_msix_bounds(void)
 	said_begin();
 	f = fake_x(4, 1);
 	ok = ok && pci_add(&vm, &f) == NULL && said_end(buf, sizeof(buf)) == 1;
-	CHECK(ok && kvm.nirqfd == PCI_GSI_MAX &&
+	tally_check(ok && kvm.nirqfd == PCI_GSI_MAX &&
 	    kvm.irqfd[PCI_GSI_MAX - 1].gsi == PCI_GSI_BASE + PCI_GSI_MAX - 1,
 	    "bounds: 256 vectors a VM, GSIs 24 to 279; the 257th refused");
 	pci_stop();
 
-	CHECK(x_up(), "budget: X added");
+	tally_check(x_up(), "budget: X added");
 	linux_up();
 	next_second();
 	said_begin();
@@ -1411,7 +1429,7 @@ test_msix_bounds(void)
 	vmask(0, 1);
 	entry(0, GOOD_LO(0), 0, GOOD_DATA(4));
 	vmask(0, 0);
-	CHECK(ok && kvm.commits == n + 102 &&
+	tally_check(ok && kvm.commits == n + 102 &&
 	    said_end(buf, sizeof(buf)) == 1 && strstr(buf, "pci: 00:02.0: "
 	    "past 100 interrupt changes a second") != NULL,
 	    "budget: the 101st commit in a second said, once; still sent");
@@ -1425,18 +1443,20 @@ test_msix_bounds(void)
 	vmask(0, 1);
 	entry(0, GOOD_LO(0), 0, GOOD_DATA(3));
 	vmask(0, 0);
-	CHECK(kvm.commits == n + 301, "budget: 300 commits in a second, then "
+	tally_check(kvm.commits == n + 301,
+	    "budget: 300 commits in a second, then "
 	    "one two seconds later: each sent");
 	kvm.refuse = 1;
 	vmask(0, 1);
 	entry(0, GOOD_LO(0), 0, GOOD_DATA(5));
 	said_begin();
 	vmask(0, 0);
-	CHECK(kvm.halted == VMM_HALT_FAILURE && said_end(buf, sizeof(buf)) ==
+	tally_check(kvm.halted == VMM_HALT_FAILURE && said_end(buf,
+	    sizeof(buf)) ==
 	    1, "commit: a table KVM refuses: the VMM's failure, said");
 	said_begin();
 	pci_stop();
-	CHECK(said_end(buf, sizeof(buf)) == 1 && strstr(buf, "vectors: 0 "
+	tally_check(said_end(buf, sizeof(buf)) == 1 && strstr(buf, "vectors: 0 "
 	    "refused, 0 fires lost, 200 changes past the budget") != NULL,
 	    "budget: counted, said at the end; an own function carries no "
 	    "debt, so the commit two seconds on is not past it");
@@ -1486,14 +1506,14 @@ test_caps(void)
 	cap[0].len = sizeof(big);	/* to 0xf8: MSI-X's 12 pass 0x100 */
 	f.ncap = 1;
 	ok = ok && pci_add(&vm, &f) == NULL;
-	CHECK(ok && kvm.nirqfd == 0 && said_end(buf, sizeof(buf)) == 4,
+	tally_check(ok && kvm.nirqfd == 0 && said_end(buf, sizeof(buf)) == 4,
 	    "caps: past 8, a negative count, one of 1 byte, no room for "
 	    "MSI-X's: refused, said");
 	f = fake_x(2, 0);
 	f.bar[2].size = 0;
 	f.cap = cap;
 	f.ncap = 1;
-	CHECK(pci_add(&vm, &f) != NULL && cfg_rd(2, 0, 0xf8, 4) == 0 &&
+	tally_check(pci_add(&vm, &f) != NULL && cfg_rd(2, 0, 0xf8, 4) == 0 &&
 	    cfg_rd(2, 0, PCI_CAPABILITY_LIST, 1) == 0x40 &&
 	    cfg_rd(2, 0, 0x40, 2) == PCI_CAP_ID_VNDR,
 	    "caps: the same one without MSI-X fits, the list's last");
@@ -1508,9 +1528,10 @@ test_caps(void)
 	f = fake_x(2, NV);
 	f.cap = cap;
 	f.ncap = 2;
-	CHECK((xf = pci_add(&vm, &f)) != NULL, "caps: X with two of its own");
+	tally_check((xf = pci_add(&vm, &f)) != NULL,
+	    "caps: X with two of its own");
 	xtab = cfg_rd(2, 0, PCI_BASE_ADDRESS_2, 4) & PCI_BASE_ADDRESS_MEM_MASK;
-	CHECK((cfg_rd(2, 0, PCI_STATUS, 2) & PCI_STATUS_CAP_LIST) &&
+	tally_check((cfg_rd(2, 0, PCI_STATUS, 2) & PCI_STATUS_CAP_LIST) &&
 	    cfg_rd(2, 0, PCI_CAPABILITY_LIST, 1) == 0x40 &&
 	    cfg_rd(2, 0, 0x40, 4) == 0x01064809U &&
 	    cfg_rd(2, 0, 0x44, 2) == 0x0302 &&
@@ -1525,7 +1546,7 @@ test_caps(void)
 	cfg_wr(2, 0, 0x44, 4, ONES);
 	cfg_wr(2, 0, 0x48, 4, ONES);
 	cfg_wr(2, 0, 0x4c, 2, 0xffff);
-	CHECK(cfg_rd(2, 0, 0x40, 4) == 0x01064809U &&
+	tally_check(cfg_rd(2, 0, 0x40, 4) == 0x01064809U &&
 	    cfg_rd(2, 0, 0x44, 2) == 0x0302 &&
 	    cfg_rd(2, 0, 0x48, 4) == 0x00034c09U &&
 	    cfg_rd(2, 0, 0x4c, 2) == PCI_CAP_ID_MSIX,
@@ -1535,7 +1556,8 @@ test_caps(void)
 	cfg_wr(2, 0, PCI_COMMAND, 2, PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER);
 	cfg_wr(2, 0, 0x4c + PCI_MSIX_FLAGS, 2, ENABLE);
 	pci_msix_fire(xf, 1);
-	CHECK(cfg_rd(2, 0, 0x4c + PCI_MSIX_FLAGS, 2) == (ENABLE | (NV - 1)) &&
+	tally_check(cfg_rd(2, 0, 0x4c + PCI_MSIX_FLAGS,
+	    2) == (ENABLE | (NV - 1)) &&
 	    pending(1) && fired(1) == 0,
 	    "caps: Enable written where MSI-X's moved to, and the mirror "
 	    "reads it there: a masked fire pends");
@@ -1546,7 +1568,7 @@ test_caps(void)
 	cfg_wr(2, 0, PCI_COMMAND, 2, PCI_COMMAND_MEMORY);
 	cfg_wr(2, 0, PCI_COMMAND, 2, PCI_COMMAND_MEMORY);
 	cfg_wr(2, 0, PCI_COMMAND, 1, PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER);
-	CHECK(hook.n == 3 && hook.on[0] == 1 && hook.on[1] == 0 &&
+	tally_check(hook.n == 3 && hook.on[0] == 1 && hook.on[1] == 0 &&
 	    hook.on[2] == 1 && hook.unlocked == 0 && hook.mirror == 0,
 	    "hook: on, off, on, each once, under the device's lock, after "
 	    "the mirror; not for a write that leaves the bit");
@@ -1596,9 +1618,9 @@ test_msix_filter(void)
 #ifdef PCI_TSAN
 	printf("  skip: the VMM's filter: not under ThreadSanitizer\n");
 #else
-	CHECK(filter_routes(1), "filter: with MSI-X, KVM_SET_GSI_ROUTING "
+	tally_check(filter_routes(1), "filter: with MSI-X, KVM_SET_GSI_ROUTING "
 	    "answered by the kernel");
-	CHECK(filter_routes(0), "filter: without, it kills");
+	tally_check(filter_routes(0), "filter: without, it kills");
 #endif
 }
 
@@ -1662,7 +1684,7 @@ test_four(void)
 	int		i, n = 0, v, ok;
 
 	printf("MSI-X: four device threads and the guest at once\n");
-	CHECK(x_up(), "four: X added");
+	tally_check(x_up(), "four: X added");
 	linux_up();
 	said_begin();
 	for (i = 0; i < 4; i++)
@@ -1680,7 +1702,7 @@ test_four(void)
 		pci_msix_fire(xf, v);
 		ok = ok && fired(v) == 1;
 	}
-	CHECK(n == 5 && ok && kvm.halted == 0 && kvm.nr == 40 + NV &&
+	tally_check(n == 5 && ok && kvm.halted == 0 && kvm.nr == 40 + NV &&
 	    defaults_ok(), "four: all ran; every vector delivers after; KVM's "
 	    "40 kept");
 	pci_stop();
@@ -1708,11 +1730,12 @@ test_intx(void)
 		ok = ok && pci_add(&vm, &f) != NULL &&
 		    cfg_rd(1, i, PCI_INTERRUPT_PIN, 1) == (uint32_t)(i + 1);
 	}
-	CHECK(ok, "intx: four on one slot: INTA to INTD");
+	tally_check(ok, "intx: four on one slot: INTA to INTD");
 	said_begin();
 	f = fake(1, 4, 0x10f0, 0, &tag[4]);
 	f.intx = 1;
-	CHECK(pci_add(&vm, &f) == NULL && said_end(buf, sizeof(buf)) == 1 &&
+	tally_check(pci_add(&vm, &f) == NULL && said_end(buf,
+	    sizeof(buf)) == 1 &&
 	    strstr(buf, "pci: 00:01.4: past 4 INTx pins a slot") != NULL &&
 	    strstr(buf, "a VM") == NULL,
 	    "intx: a fifth pin on the slot: refused, the slot's bound said");
@@ -1721,11 +1744,12 @@ test_intx(void)
 		f.intx = 1;
 		ok = ok && pci_add(&vm, &f) != NULL;
 	}
-	CHECK(ok, "intx: four more on another slot");
+	tally_check(ok, "intx: four more on another slot");
 	said_begin();
 	f = fake(2, 4, 0x10f0, 0, &tag[8]);
 	f.intx = 1;
-	CHECK(pci_add(&vm, &f) == NULL && said_end(buf, sizeof(buf)) == 1 &&
+	tally_check(pci_add(&vm, &f) == NULL && said_end(buf,
+	    sizeof(buf)) == 1 &&
 	    strstr(buf, "pci: 00:02.4: past 8 INTx lines a VM") != NULL &&
 	    strstr(buf, "a slot") == NULL,
 	    "intx: a fifth pin on a slot and a ninth line: the VM's bound "
@@ -1733,7 +1757,8 @@ test_intx(void)
 	said_begin();
 	f = fake(3, 0, 0x10f0, 0, &tag[8]);
 	f.intx = 1;
-	CHECK(pci_add(&vm, &f) == NULL && said_end(buf, sizeof(buf)) == 1 &&
+	tally_check(pci_add(&vm, &f) == NULL && said_end(buf,
+	    sizeof(buf)) == 1 &&
 	    strstr(buf, "pci: 00:03.0: past 8 INTx lines a VM") != NULL &&
 	    strstr(buf, "a slot") == NULL,
 	    "intx: a ninth line in the VM: refused, the VM's bound said");
@@ -1741,7 +1766,7 @@ test_intx(void)
 	for (ok = n == PCI_INTX_MAX, i = 0; ok && i < n; i++)
 		ok = prt[i].slot == 1 + i / 4 && prt[i].pin == i % 4 &&
 		    prt[i].gsi == PCI_INTX_BASE + i;
-	CHECK(ok, "intx: the _PRT: eight lines, GSIs 16 to 23 in order");
+	tally_check(ok, "intx: the _PRT: eight lines, GSIs 16 to 23 in order");
 	pci_stop();
 }
 
@@ -1755,6 +1780,7 @@ fatal_handler(int sig)
 int
 main(void)
 {
+	tally_unplanned();
 	(void)signal(SIGALRM, fatal_handler);
 	(void)alarm(WATCHDOG_S);
 	vm.mem64_end = PCI_MEM64_END;
@@ -1774,6 +1800,5 @@ main(void)
 	test_four();
 	test_intx();
 
-	printf("--- %d/%d passed ---\n", tests_passed, tests_run);
-	return (tests_passed == tests_run ? 0 : 1);
+	return (tally_done());
 }

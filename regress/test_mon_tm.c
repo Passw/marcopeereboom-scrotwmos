@@ -23,6 +23,7 @@
 
 #include "lib/libsession/mon_tm.h"
 #include "lib/libsession/session.h"
+#include "tally.h"
 
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
@@ -34,16 +35,6 @@
 #include <string.h>
 #include <unistd.h>
 
-static int	tests, failures;
-
-static void
-check(int ok, const char *what)
-{
-	tests++;
-	if (!ok)
-		failures++;
-	printf("  %s: %s\n", ok ? "PASS" : "FAIL", what);
-}
 
 #define DISK	0x0810		/* the place's */
 #define OTHER	0x0820
@@ -75,19 +66,21 @@ round_tests(void)
 	/* A copy, a scrub due after it: the scrub on the same disk. */
 	memset(&r, 0, sizeof(r));
 	r.poke = 1;
-	check(tm_round_next(&r, 0) == PLACE_JOB_COPY && r.poke == 0,
+	tally_check(tm_round_next(&r, 0) == PLACE_JOB_COPY && r.poke == 0,
 	    "round: poked, a copy next, the poke taken");
 	i = tm_round_pick(&r, PLACE_JOB_COPY, one, 1);
-	check(i == 0 && r.ntried == 1, "round: the copy on the disk, tried");
+	tally_check(i == 0 && r.ntried == 1,
+	    "round: the copy on the disk, tried");
 	ended(&r, PLACE_JOB_COPY, PLACE_COPIED, 1, 1000);
-	check(r.found == DISK && r.scrub_due && r.ntried == 0,
+	tally_check(r.found == DISK && r.scrub_due && r.ntried == 0,
 	    "round: copied, a scrub due, the disk the place's, the round over");
-	check(tm_round_next(&r, 1000) == PLACE_JOB_SCRUB, "round: the scrub "
+	tally_check(tm_round_next(&r, 1000) == PLACE_JOB_SCRUB,
+	    "round: the scrub "
 	    "next");
 	/* The tried list as it was before the fix: the scrub still finds it. */
 	r.tried[0] = DISK;
 	r.ntried = 1;
-	check(tm_round_pick(&r, PLACE_JOB_SCRUB, one, 1) == 0,
+	tally_check(tm_round_pick(&r, PLACE_JOB_SCRUB, one, 1) == 0,
 	    "round: the scrub on the place's disk, tried this round or not");
 
 	/* A point taken during the copy: its copy after the scrub. */
@@ -95,10 +88,10 @@ round_tests(void)
 	r.found = DISK;
 	r.scrub_due = 1;
 	r.poke = 1;
-	check(tm_round_next(&r, 0) == PLACE_JOB_SCRUB && r.poke == 1,
+	tally_check(tm_round_next(&r, 0) == PLACE_JOB_SCRUB && r.poke == 1,
 	    "round: a scrub due first, the copy's poke kept");
 	ended(&r, PLACE_JOB_SCRUB, PLACE_SCRUBBED, 0, 1000);
-	check(!r.scrub_due && tm_round_next(&r, 1000) == PLACE_JOB_COPY,
+	tally_check(!r.scrub_due && tm_round_next(&r, 1000) == PLACE_JOB_COPY,
 	    "round: scrubbed, then the copy poked before it");
 
 	/* A copy that failed: the same copy again after the wait. */
@@ -107,9 +100,9 @@ round_tests(void)
 	(void)tm_round_next(&r, 0);
 	(void)tm_round_pick(&r, PLACE_JOB_COPY, one, 1);
 	ended(&r, PLACE_JOB_COPY, PLACE_UNREACHABLE, 0, 5000);
-	check(tm_round_next(&r, 5000 + RETRY - 1) == -1,
+	tally_check(tm_round_next(&r, 5000 + RETRY - 1) == -1,
 	    "round: a failed copy, nothing within the wait");
-	check(tm_round_next(&r, 5000 + RETRY) == PLACE_JOB_COPY &&
+	tally_check(tm_round_next(&r, 5000 + RETRY) == PLACE_JOB_COPY &&
 	    tm_round_pick(&r, PLACE_JOB_COPY, one, 1) == 0,
 	    "round: after the wait, the copy again, on the same disk");
 
@@ -119,7 +112,7 @@ round_tests(void)
 	r.scrub_due = 1;
 	(void)tm_round_next(&r, 0);
 	ended(&r, PLACE_JOB_SCRUB, PLACE_UNREACHABLE, 0, 5000);
-	check(r.scrub_due && tm_round_next(&r, 5000) == -1 &&
+	tally_check(r.scrub_due && tm_round_next(&r, 5000) == -1 &&
 	    tm_round_next(&r, 5000 + RETRY) == PLACE_JOB_SCRUB,
 	    "round: a failed scrub, due again after the wait");
 
@@ -127,18 +120,19 @@ round_tests(void)
 	memset(&r, 0, sizeof(r));
 	r.poke = 1;
 	(void)tm_round_next(&r, 0);
-	check(tm_round_pick(&r, PLACE_JOB_COPY, two, 2) == 0, "round: the "
+	tally_check(tm_round_pick(&r, PLACE_JOB_COPY, two, 2) == 0,
+	    "round: the "
 	    "first disk tried");
 	ended(&r, PLACE_JOB_COPY, PLACE_ABSENT, 0, 0);
-	check(tm_round_next(&r, 0) == PLACE_JOB_COPY &&
+	tally_check(tm_round_next(&r, 0) == PLACE_JOB_COPY &&
 	    tm_round_pick(&r, PLACE_JOB_COPY, two, 2) == 1,
 	    "round: absent there, the next disk");
 	ended(&r, PLACE_JOB_COPY, PLACE_ABSENT, 0, 0);
-	check(tm_round_next(&r, 0) == PLACE_JOB_COPY &&
+	tally_check(tm_round_next(&r, 0) == PLACE_JOB_COPY &&
 	    tm_round_pick(&r, PLACE_JOB_COPY, two, 2) == -1,
 	    "round: every disk tried, none left");
 	tm_round_over(&r, PLACE_JOB_COPY);
-	check(r.ntried == 0 && tm_round_next(&r, 0) == -1,
+	tally_check(r.ntried == 0 && tm_round_next(&r, 0) == -1,
 	    "round: over, nothing more until a poke");
 
 	/* A poke mid-round (a header to write): every disk again. */
@@ -147,7 +141,7 @@ round_tests(void)
 	(void)tm_round_pick(&r, PLACE_JOB_COPY, two, 2);
 	(void)tm_round_pick(&r, PLACE_JOB_COPY, two, 2);
 	tm_round_poke(&r);
-	check(tm_round_next(&r, 0) == PLACE_JOB_COPY &&
+	tally_check(tm_round_next(&r, 0) == PLACE_JOB_COPY &&
 	    tm_round_pick(&r, PLACE_JOB_COPY, two, 2) == 0,
 	    "round: poked with every disk tried: the round anew, the first "
 	    "disk again");
@@ -156,39 +150,41 @@ round_tests(void)
 	memset(&r, 0, sizeof(r));
 	r.found = OTHER;
 	r.scrub_due = 1;
-	check(tm_round_pick(&r, PLACE_JOB_SCRUB, one, 1) == -1,
+	tally_check(tm_round_pick(&r, PLACE_JOB_SCRUB, one, 1) == -1,
 	    "round: the place's disk out, no scrub on another");
 	tm_round_over(&r, PLACE_JOB_SCRUB);
-	check(!r.scrub_due, "round: the scrub dropped till the next copy");
+	tally_check(!r.scrub_due,
+	    "round: the scrub dropped till the next copy");
 
 	/* A full place: no retry storm, nothing until the next poke. */
 	memset(&r, 0, sizeof(r));
 	r.poke = 1;
 	(void)tm_round_next(&r, 0);
 	ended(&r, PLACE_JOB_COPY, PLACE_FULL, 0, 0);
-	check(tm_round_next(&r, RETRY * 10) == -1,
+	tally_check(tm_round_next(&r, RETRY * 10) == -1,
 	    "round: full, wrote nothing: no retry of itself");
 
 	/* Points off: a poke waits, a scrub still runs. */
 	memset(&r, 0, sizeof(r));
 	r.poke = 1;
 	r.off = 1;
-	check(tm_round_next(&r, 0) == -1 && r.poke == 1,
+	tally_check(tm_round_next(&r, 0) == -1 && r.poke == 1,
 	    "round: points off, no copy (no anchor made again), the poke kept");
 	r.scrub_due = 1;
-	check(tm_round_next(&r, 0) == PLACE_JOB_SCRUB,
+	tally_check(tm_round_next(&r, 0) == PLACE_JOB_SCRUB,
 	    "round: points off, the scrub runs");
 	r.scrub_due = 0;
 	r.off = 0;
-	check(tm_round_next(&r, 0) == PLACE_JOB_COPY,
+	tally_check(tm_round_next(&r, 0) == PLACE_JOB_COPY,
 	    "round: points on again, the kept poke's copy");
 
 	/* A network place: the net VM not ready, the job waits. */
 	memset(&r, 0, sizeof(r));
 	r.poke = 1;
-	check(tm_round_next(&r, 0) == PLACE_JOB_COPY, "round: a copy taken");
+	tally_check(tm_round_next(&r, 0) == PLACE_JOB_COPY,
+	    "round: a copy taken");
 	tm_round_wait(&r, PLACE_JOB_COPY, 0, 2000);
-	check(tm_round_next(&r, 1999) == -1 && tm_round_next(&r, 2000) ==
+	tally_check(tm_round_next(&r, 1999) == -1 && tm_round_next(&r, 2000) ==
 	    PLACE_JOB_COPY, "round: the net VM not ready: the copy kept, "
 	    "tried after the wait");
 	/* Absent with no disk: no next disk, the retry's wait. */
@@ -204,14 +200,16 @@ round_tests(void)
 		o.code = PLACE_ABSENT;
 		tm_round_end(&r, PLACE_JOB_COPY, &o, &m, 0, 100, RETRY);
 	}
-	check(tm_round_next(&r, 100) == -1 && tm_round_next(&r, 100 + RETRY) ==
+	tally_check(tm_round_next(&r, 100) == -1 && tm_round_next(&r,
+	    100 + RETRY) ==
 	    PLACE_JOB_COPY, "round: a network place absent: again after the "
 	    "retry's wait, not at once");
 	memset(&r, 0, sizeof(r));
 	r.poke = 1;
 	(void)tm_round_next(&r, 0);
 	ended(&r, PLACE_JOB_COPY, PLACE_ABSENT, 0, 100);
-	check(tm_round_next(&r, 100) == PLACE_JOB_COPY, "round: a USB disk "
+	tally_check(tm_round_next(&r, 100) == PLACE_JOB_COPY,
+	    "round: a USB disk "
 	    "absent: the next disk at once");
 
 	/* Past its end: retried, and a streak F6 says. */
@@ -219,15 +217,16 @@ round_tests(void)
 	r.poke = 1;
 	(void)tm_round_next(&r, 0);
 	ended(&r, PLACE_JOB_COPY, PLACE_LATE, 0, 0);
-	check(r.nlate == 1 && tm_round_next(&r, RETRY) == PLACE_JOB_COPY,
+	tally_check(r.nlate == 1 && tm_round_next(&r, RETRY) == PLACE_JOB_COPY,
 	    "round: a copy past its end, tried again after the wait");
 	ended(&r, PLACE_JOB_COPY, PLACE_LATE, 0, RETRY);
 	ended(&r, PLACE_JOB_SCRUB, PLACE_SCRUBBED, 0, RETRY);
 	ended(&r, PLACE_JOB_COPY, PLACE_LATE, 0, RETRY);
-	check(r.nlate == TM_PLACE_LATE_ALERT, "round: three past their end, "
+	tally_check(r.nlate == TM_PLACE_LATE_ALERT,
+	    "round: three past their end, "
 	    "a scrub between: the alert's count");
 	ended(&r, PLACE_JOB_COPY, PLACE_COPIED, 0, RETRY);
-	check(r.nlate == 0, "round: a copy made ends the streak");
+	tally_check(r.nlate == 0, "round: a copy made ends the streak");
 }
 
 /* The backup VM's network: kind x the switch path x reach. */
@@ -248,28 +247,29 @@ net_tests(void)
 				if (tm_place_net(kinds[k], sw, reach) != want)
 					bad++;
 			}
-	check(bad == 0, "net: the table, kind x switch x reach: USB none; "
+	tally_check(bad == 0,
+	    "net: the table, kind x switch x reach: USB none; "
 	    "NFS and SMB a switch port with the net VM and reach, else no "
 	    "network");
-	check(tm_place_net(KEYS_PLACE_USB, 0, SESSION_REACH_NONE) ==
+	tally_check(tm_place_net(KEYS_PLACE_USB, 0, SESSION_REACH_NONE) ==
 	    TM_NET_NONE, "net: a USB place needs none, a world with no "
 	    "reach or no net VM");
-	check(tm_place_net(KEYS_PLACE_NFS, 1, SESSION_REACH_NONE) ==
+	tally_check(tm_place_net(KEYS_PLACE_NFS, 1, SESSION_REACH_NONE) ==
 	    TM_NET_NO && tm_place_net(KEYS_PLACE_SMB, 0, SESSION_REACH_FULL) ==
 	    TM_NET_NO, "net: NFS with a world of no reach, SMB with no "
 	    "switch: no network, never dom0's tap");
-	check(tm_place_net(KEYS_PLACE_SMB, 1, SESSION_REACH_LAN) ==
+	tally_check(tm_place_net(KEYS_PLACE_SMB, 1, SESSION_REACH_LAN) ==
 	    TM_NET_SWITCH, "net: SMB, the switch, the LAN: its port");
 }
 
 static void
 by_tests(void)
 {
-	check(tm_place_by(1000, 0) == 1000 + 10 * 60 * 1000,
+	tally_check(tm_place_by(1000, 0) == 1000 + 10 * 60 * 1000,
 	    "by: an empty home, 10 minutes");
-	check(tm_place_by(0, 100ULL << 30) == 10 * 60 * 1000 + 51200ULL *
+	tally_check(tm_place_by(0, 100ULL << 30) == 10 * 60 * 1000 + 51200ULL *
 	    1000, "by: 100 GiB allocated, 10 minutes and 100 GiB at 2 MiB/s");
-	check(tm_place_by(0, 1ULL << 20) == 10 * 60 * 1000 + 500,
+	tally_check(tm_place_by(0, 1ULL << 20) == 10 * 60 * 1000 + 500,
 	    "by: 1 MiB, half a second more");
 }
 
@@ -317,7 +317,7 @@ begin_tests(void)
 	memset(&r, 0, sizeof(r));
 	nwrites = 0;
 	launch_rc = 0;
-	check(tm_place_begin(&r, &j, PLACE_JOB_COPY, &was, fake_write,
+	tally_check(tm_place_begin(&r, &j, PLACE_JOB_COPY, &was, fake_write,
 	    fake_launch, NULL) ==
 	    0 && (stored.flags & KEYS_PLACE_UNCLEAN) &&
 	    !(j.flags & KEYS_PLACE_UNCLEAN) && nwrites == 1,
@@ -333,7 +333,8 @@ begin_tests(void)
 	launch_rc = 0;
 	(void)tm_place_begin(&r, &j, PLACE_JOB_COPY, &was, fake_write,
 	    fake_launch, NULL);
-	check(zero(launched.place.master, sizeof(launched.place.master)) &&
+	tally_check(zero(launched.place.master,
+	    sizeof(launched.place.master)) &&
 	    zero(launched.old, sizeof(launched.old)) &&
 	    zero(launched.screen, sizeof(launched.screen)) &&
 	    launched.place.manifest[0] == 0x44 && launched.place.names[0] ==
@@ -342,14 +343,15 @@ begin_tests(void)
 	    "its manifest and names keys; the store's record keeps them");
 	(void)tm_place_begin(&r, &j, PLACE_JOB_SCRUB, &was, fake_write,
 	    fake_launch, NULL);
-	check(zero(launched.place.master, sizeof(launched.place.master)) &&
+	tally_check(zero(launched.place.master,
+	    sizeof(launched.place.master)) &&
 	    zero(launched.old, sizeof(launched.old)) &&
 	    launched.place.manifest[0] == 0x44, "begin: a scrub's job "
 	    "stripped the same");
 	memset(&r, 0, sizeof(r));
 	nwrites = 0;
 	launch_rc = -1;
-	check(tm_place_begin(&r, &j, PLACE_JOB_COPY, &was, fake_write,
+	tally_check(tm_place_begin(&r, &j, PLACE_JOB_COPY, &was, fake_write,
 	    fake_launch, NULL) ==
 	    -2 && !(stored.flags & KEYS_PLACE_UNCLEAN) && nwrites == 2,
 	    "begin: the launch failed, the store's record clean again (no "
@@ -358,21 +360,22 @@ begin_tests(void)
 	r.flags = KEYS_PLACE_UNCLEAN;
 	launch_rc = -1;
 	(void)tm_place_begin(&r, &j, PLACE_JOB_COPY, &was, fake_write, fake_launch, NULL);
-	check((stored.flags & KEYS_PLACE_UNCLEAN) != 0, "begin: cut short "
+	tally_check((stored.flags & KEYS_PLACE_UNCLEAN) != 0,
+	    "begin: cut short "
 	    "before, a failed launch leaves it so");
 	/* A scrub writes no copy: no mark, no write before it. */
 	memset(&r, 0, sizeof(r));
 	memset(&stored, 0, sizeof(stored));
 	nwrites = 0;
 	launch_rc = 0;
-	check(tm_place_begin(&r, &j, PLACE_JOB_SCRUB, &was, fake_write,
+	tally_check(tm_place_begin(&r, &j, PLACE_JOB_SCRUB, &was, fake_write,
 	    fake_launch, NULL) == 0 && nwrites == 0 && was == 0 &&
 	    !(r.flags & KEYS_PLACE_UNCLEAN), "begin: a scrub marks nothing "
 	    "(killed at the end, no base read back after for nothing)");
 	r.flags = KEYS_PLACE_UNCLEAN;
 	(void)tm_place_begin(&r, &j, PLACE_JOB_SCRUB, &was, fake_write,
 	    fake_launch, NULL);
-	check(was == KEYS_PLACE_UNCLEAN && (j.flags & KEYS_PLACE_UNCLEAN),
+	tally_check(was == KEYS_PLACE_UNCLEAN && (j.flags & KEYS_PLACE_UNCLEAN),
 	    "begin: a scrub after a cut copy: the mark kept, the job sees it");
 }
 
@@ -389,14 +392,15 @@ merge_tests(void)
 	was = tm_place_mark(&r);
 	c = r;
 	tm_place_unmark(&c, was);
-	check(was == 0 && (r.flags & KEYS_PLACE_UNCLEAN) &&
+	tally_check(was == 0 && (r.flags & KEYS_PLACE_UNCLEAN) &&
 	    !(c.flags & KEYS_PLACE_UNCLEAN), "mark: the store's record "
 	    "unclean, the job's clean as it was");
 	r.flags = KEYS_PLACE_UNCLEAN;
 	was = tm_place_mark(&r);
 	c = r;
 	tm_place_unmark(&c, was);
-	check(was != 0 && (c.flags & KEYS_PLACE_UNCLEAN), "mark: cut short "
+	tally_check(was != 0 && (c.flags & KEYS_PLACE_UNCLEAN),
+	    "mark: cut short "
 	    "last time, the job's unclean too (its base read first)");
 
 	/* A copy: the anchor moves, clean, a scrub due the first time. */
@@ -407,20 +411,20 @@ merge_tests(void)
 	o.clean = 1;
 	(void)snprintf(o.anchor.hour, sizeof(o.anchor.hour), "20261025T09Z");
 	tm_place_merge(&r, &o, PLACE_JOB_COPY, 0, 0, 1000000, &m);
-	check(strcmp(r.anchor.hour, "20261025T09Z") == 0 &&
+	tally_check(strcmp(r.anchor.hour, "20261025T09Z") == 0 &&
 	    !(r.flags & KEYS_PLACE_UNCLEAN) && m.due && !m.retry,
 	    "merge: copied, the anchor moved, clean, the first scrub due");
 	o.code = PLACE_SCRUBBED;
 	tm_place_merge(&r, &o, PLACE_JOB_SCRUB, 0, 0, 1000100, &m);
-	check(r.scrubbed == 1000100, "merge: scrubbed, its time kept");
+	tally_check(r.scrubbed == 1000100, "merge: scrubbed, its time kept");
 	o.code = PLACE_COPIED;
 	tm_place_merge(&r, &o, PLACE_JOB_COPY, 0, 0, 1000100 + TM_SCRUB_S - 1,
 	    &m);
-	check(!m.due, "merge: a copy within the scrub's day, none due");
+	tally_check(!m.due, "merge: a copy within the scrub's day, none due");
 	tm_place_merge(&r, &o, PLACE_JOB_COPY, 0, 0, 1000100 + TM_SCRUB_S, &m);
-	check(m.due, "merge: a day after, due");
+	tally_check(m.due, "merge: a day after, due");
 	tm_place_merge(&r, &o, PLACE_JOB_COPY, 0, 0, 1000000, &m);
-	check(m.due, "merge: the clock before the last scrub, due");
+	tally_check(m.due, "merge: the clock before the last scrub, due");
 
 	/* Killed after it answered: its anchor did not move, unclean kept. */
 	memset(&c, 0, sizeof(c));
@@ -430,7 +434,8 @@ merge_tests(void)
 	o.code = PLACE_COPIED;
 	o.clean = 1;
 	tm_place_merge(&c, &o, PLACE_JOB_COPY, 0, 1, 1000200, &m);
-	check(strcmp(c.anchor.hour, "20261025T08Z") == 0 && c.anchor.ino ==
+	tally_check(strcmp(c.anchor.hour, "20261025T08Z") == 0 &&
+	    c.anchor.ino ==
 	    42 && (c.flags & KEYS_PLACE_UNCLEAN), "merge: killed after it "
 	    "answered copied: the old anchor kept (no zero fields), unclean "
 	    "kept");
@@ -439,7 +444,7 @@ merge_tests(void)
 	o.code = PLACE_DAMAGED;
 	o.clean = 0;
 	tm_place_merge(&r, &o, PLACE_JOB_SCRUB, 0, 0, 2000000, &m);
-	check(r.anchor.copy[0] == '\0' && r.anchor.hour[0] == '\0' &&
+	tally_check(r.anchor.copy[0] == '\0' && r.anchor.hour[0] == '\0' &&
 	    m.retry, "merge: damaged, the anchor dropped");
 
 	/* A copy's base found damaged is no scrub: its day not moved. */
@@ -447,7 +452,8 @@ merge_tests(void)
 	r.scrubbed = 1000;
 	o.code = PLACE_DAMAGED;
 	tm_place_merge(&r, &o, PLACE_JOB_COPY, 0, 0, 5000, &m);
-	check(r.scrubbed == 1000, "merge: a copy's damage, the scrub's time "
+	tally_check(r.scrubbed == 1000,
+	    "merge: a copy's damage, the scrub's time "
 	    "not moved");
 
 	/* Wrote nothing: the flag back as it was; killed: unclean. */
@@ -455,12 +461,13 @@ merge_tests(void)
 	was = tm_place_mark(&r);
 	o.code = PLACE_FULL;
 	tm_place_merge(&r, &o, PLACE_JOB_COPY, was, 0, 0, &m);
-	check(!(r.flags & KEYS_PLACE_UNCLEAN) && m.wrote_nothing && !m.retry,
+	tally_check(!(r.flags & KEYS_PLACE_UNCLEAN) && m.wrote_nothing &&
+	    !m.retry,
 	    "merge: full, wrote nothing, clean again, no retry");
 	was = tm_place_mark(&r);
 	o.code = PLACE_UNREACHABLE;
 	tm_place_merge(&r, &o, PLACE_JOB_COPY, was, 1, 0, &m);
-	check((r.flags & KEYS_PLACE_UNCLEAN) && m.retry,
+	tally_check((r.flags & KEYS_PLACE_UNCLEAN) && m.retry,
 	    "merge: killed, unclean kept, a retry");
 
 	/* A change's header on the place: done, and the record keeps it. */
@@ -473,7 +480,7 @@ merge_tests(void)
 	o.code = PLACE_COPIED;
 	o.rewrapped = 2;
 	tm_place_merge(&r, &o, PLACE_JOB_COPY, 0, 0, 0, &m);
-	check(!(r.flags & KEYS_PLACE_PENDING) && r.old[0] == 0 &&
+	tally_check(!(r.flags & KEYS_PLACE_PENDING) && r.old[0] == 0 &&
 	    r.hdr[0] == 7 && r.hdr[sizeof(r.hdr) - 1] == 7, "merge: the "
 	    "change's header written: not pending, the old master gone, the "
 	    "header kept as the place's current one");
@@ -511,25 +518,25 @@ point_gate_tests(void)
 	const time_t	hour = 1792900800;
 
 	fake_mounted_rc = 0;
-	check(!tm_point_due(1, hour - 3600, hour, fake_mounted, "n"),
+	tally_check(!tm_point_due(1, hour - 3600, hour, fake_mounted, "n"),
 	    "point due: mapped, not mounted: no point (the log not replayed)");
 	fake_mounted_rc = 1;
-	check(tm_point_due(1, hour - 3600, hour, fake_mounted, "n"),
+	tally_check(tm_point_due(1, hour - 3600, hour, fake_mounted, "n"),
 	    "point due: mapped and mounted, not tried this hour: a point");
 	nmounted = 0;
-	check(!tm_point_due(1, hour, hour, fake_mounted, "n") &&
+	tally_check(!tm_point_due(1, hour, hour, fake_mounted, "n") &&
 	    !tm_point_due(0, hour - 3600, hour, fake_mounted, "n") &&
 	    nmounted == 0, "point due: tried this hour, or not mapped: none, "
 	    "the node not opened");
 	fake_resume_rc = -1;
 	fake_suspended_rc = 1;
-	check(!tm_resumed("dm", fake_resume, fake_suspended),
+	tally_check(!tm_resumed("dm", fake_resume, fake_suspended),
 	    "resumed: the resume failed: still suspended, kept");
 	fake_resume_rc = 0;
-	check(!tm_resumed("dm", fake_resume, fake_suspended),
+	tally_check(!tm_resumed("dm", fake_resume, fake_suspended),
 	    "resumed: the resume said 0, the device still suspended: kept");
 	fake_suspended_rc = 0;
-	check(tm_resumed("dm", fake_resume, fake_suspended),
+	tally_check(tm_resumed("dm", fake_resume, fake_suspended),
 	    "resumed: the resume and the device agree: done");
 }
 
@@ -539,18 +546,19 @@ tick_tests(void)
 {
 	const uint64_t	by = 600000, done = 100000;
 
-	check(tm_place_tick(done, by, 0, 1, done, 0) == TM_TICK_END,
+	tally_check(tm_place_tick(done, by, 0, 1, done, 0) == TM_TICK_END,
 	    "tick: the child and its VM reaped: the merge");
-	check(tm_place_tick(done + 1000, by, 0, 1, done, 1) == TM_TICK_WAIT,
+	tally_check(tm_place_tick(done + 1000, by, 0, 1, done,
+	    1) == TM_TICK_WAIT,
 	    "tick: the child ended, its VM powering off: a wait");
-	check(tm_place_tick(done + TM_PLACE_DOWN_MS, by, 0, 1, done, 1) ==
+	tally_check(tm_place_tick(done + TM_PLACE_DOWN_MS, by, 0, 1, done, 1) ==
 	    TM_TICK_VMM, "tick: the child ended (unreachable, late), its VM "
 	    "up past the power-off: the VMM killed, long before by_ms");
-	check(tm_place_tick(by + TM_PLACE_GRACE_MS, by, 0, 0, 0, 1) ==
+	tally_check(tm_place_tick(by + TM_PLACE_GRACE_MS, by, 0, 0, 0, 1) ==
 	    TM_TICK_LATE && tm_place_tick(by + TM_PLACE_GRACE_MS - 1, by, 0,
 	    0, 0, 1) == TM_TICK_WAIT, "tick: past by_ms and its grace: the "
 	    "job killed late, not before");
-	check(tm_place_tick(by + TM_PLACE_GRACE_MS, by, 1, 0, 0, 1) ==
+	tally_check(tm_place_tick(by + TM_PLACE_GRACE_MS, by, 1, 0, 0, 1) ==
 	    TM_TICK_WAIT, "tick: killed already: the reap awaited");
 }
 
@@ -561,16 +569,19 @@ copy_new_tests(void)
 	struct keys_place_rec	r;
 
 	memset(&r, 0, sizeof(r));
-	check(tm_copy_new(&r, "20261025T10Z"), "copy new: no copy yet: a "
+	tally_check(tm_copy_new(&r, "20261025T10Z"), "copy new: no copy yet: a "
 	    "job");
 	(void)snprintf(r.anchor.copy, sizeof(r.anchor.copy), "c");
 	(void)snprintf(r.anchor.hour, sizeof(r.anchor.hour), "20261025T10Z");
-	check(!tm_copy_new(&r, "20261025T10Z"), "copy new: the newest point "
+	tally_check(!tm_copy_new(&r, "20261025T10Z"),
+	    "copy new: the newest point "
 	    "is the record's last copy: no job, no VM");
-	check(tm_copy_new(&r, "20261025T11Z"), "copy new: a newer point: a "
+	tally_check(tm_copy_new(&r, "20261025T11Z"),
+	    "copy new: a newer point: a "
 	    "job");
 	r.flags |= KEYS_PLACE_PENDING;
-	check(tm_copy_new(&r, "20261025T10Z"), "copy new: nothing new but a "
+	tally_check(tm_copy_new(&r, "20261025T10Z"),
+	    "copy new: nothing new but a "
 	    "header waits for the place: a job");
 }
 
@@ -582,34 +593,40 @@ clock_tests(void)
 	time_t		h = 1792900800, one = h - 30 * 86400;
 
 	tm_clock(h + 400 * 86400, 0, 1, h, one, &c);
-	check(c.point && !c.thin, "clock: 400 days ahead, not confirmed: a "
+	tally_check(c.point && !c.thin,
+	    "clock: 400 days ahead, not confirmed: a "
 	    "point, no thinning");
 	tm_clock(h + 400 * 86400, 1, 1, h, one, &c);
-	check(c.point && c.thin, "clock: 400 days ahead, network time: "
+	tally_check(c.point && c.thin, "clock: 400 days ahead, network time: "
 	    "thinning");
 	tm_clock(h + 3 * 86400, 0, 1, h, one, &c);
-	check(c.point && c.thin, "clock: 3 days on, not confirmed: within "
+	tally_check(c.point && c.thin,
+	    "clock: 3 days on, not confirmed: within "
 	    "the slack, thinning");
 	tm_clock(h - 2 * 86400, 0, 1, h, one, &c);
-	check(!c.point && !c.thin, "clock: 2 days behind the newest point: "
+	tally_check(!c.point && !c.thin,
+	    "clock: 2 days behind the newest point: "
 	    "no point, no thinning");
 	tm_clock(one - 3600, 1, 1, 0, one, &c);
-	check(!c.point, "clock: before the store's one time: no point");
+	tally_check(!c.point, "clock: before the store's one time: no point");
 	tm_clock(h, 1, 1, h + 400 * 86400, one, &c);
-	check(c.point && c.thin, "clock: synced, the newest 400 days ahead "
+	tally_check(c.point && c.thin,
+	    "clock: synced, the newest 400 days ahead "
 	    "of it: not the newest, points go on");
 	/* The boot has not looked yet (the home not mounted): not "none". */
 	tm_clock(h + 400 * 86400, 0, 0, 0, one, &c);
-	check(!c.point && !c.thin, "clock: the newest not known yet, not "
+	tally_check(!c.point && !c.thin, "clock: the newest not known yet, not "
 	    "confirmed: no point, no thinning (store or place)");
 	tm_clock(h + 400 * 86400, 1, 0, 0, one, &c);
-	check(c.thin, "clock: the newest not known yet, synced: thinning");
+	tally_check(c.thin,
+	    "clock: the newest not known yet, synced: thinning");
 	tm_clock(h + 400 * 86400, 0, 1, 0, one, &c);
-	check(c.point && c.thin, "clock: known, no point and no copy: "
+	tally_check(c.point && c.thin, "clock: known, no point and no copy: "
 	    "nothing older to lose, thinning");
 	/* The anchor's age: on that clock, never by age. */
 	tm_clock(h + 400 * 86400, 0, 0, 0, one, &c);
-	check(tm_anchor_drop(1, POINTS_ROOM_OK, c.thin, h + 400 * 86400, h) ==
+	tally_check(tm_anchor_drop(1, POINTS_ROOM_OK, c.thin, h + 400 * 86400,
+	    h) ==
 	    NULL, "clock: the newest not known, 400 days ahead: the anchor "
 	    "kept, no age");
 	{
@@ -618,7 +635,7 @@ clock_tests(void)
 		memset(f, 0, sizeof(f));
 		f[0].hour = h + 400 * 86400;	/* a clock ahead named it */
 		f[1].hour = h - 3600;
-		check(tm_points_newest(f, 2, h, 1) == 1 &&
+		tally_check(tm_points_newest(f, 2, h, 1) == 1 &&
 		    tm_points_newest(f, 2, h, 0) == 0 &&
 		    tm_points_newest(f, 1, h, 1) == -1,
 		    "clock: a point ahead of a synced clock is never the "
@@ -650,37 +667,41 @@ uevent_tests(void)
 	    "usb2/2-1/2-1:1.0/host0/target0:0:0/0:0:0:0/block/sdb",
 	    "ACTION=add", "SUBSYSTEM=block", "DEVTYPE=disk", "MAJOR=8",
 	    "MINOR=16", NULL });
-	check(tm_uevent(b, n, 0) == TM_UE_USB_ADD && tm_uevent(b, n, pl) ==
+	tally_check(tm_uevent(b, n, 0) == TM_UE_USB_ADD && tm_uevent(b, n,
+	    pl) ==
 	    TM_UE_USB_ADD, "uevent: a USB disk come, the place's own too (a "
 	    "job after it with nothing new does not start)");
 	n = ue(b, (const char *[]){ "add@/devices/virtual/block/loop3",
 	    "SUBSYSTEM=block", "DEVTYPE=disk", "MAJOR=7", "MINOR=3", NULL });
-	check(tm_uevent(b, n, pl) == TM_UE_NONE, "uevent: a loop's add, none");
+	tally_check(tm_uevent(b, n, pl) == TM_UE_NONE,
+	    "uevent: a loop's add, none");
 	n = ue(b, (const char *[]){ "remove@/devices/x/block/sdb",
 	    "SUBSYSTEM=block", "DEVTYPE=disk", "MAJOR=8", "MINOR=16", NULL });
-	check(tm_uevent(b, n, pl) == TM_UE_PULLED &&
+	tally_check(tm_uevent(b, n, pl) == TM_UE_PULLED &&
 	    tm_uevent(b, n, makedev(8, 32)) == TM_UE_NONE,
 	    "uevent: the place's disk pulled; another's, none");
 	n = ue(b, (const char *[]){ "change@/devices/x/block/sdb",
 	    "SUBSYSTEM=block", "DEVTYPE=disk", "DISK_MEDIA_CHANGE=1",
 	    "MAJOR=8", "MINOR=16", NULL });
-	check(tm_uevent(b, n, pl) == TM_UE_CHANGED, "uevent: the place's "
+	tally_check(tm_uevent(b, n, pl) == TM_UE_CHANGED, "uevent: the place's "
 	    "medium changed under its dev_t (a card swapped): its job dies");
 	n = ue(b, (const char *[]){ "change@/devices/x/block/sdb",
 	    "SUBSYSTEM=block", "DEVTYPE=disk", "MAJOR=8", "MINOR=16", NULL });
-	check(tm_uevent(b, n, pl) == TM_UE_NONE, "uevent: a change not the "
+	tally_check(tm_uevent(b, n, pl) == TM_UE_NONE,
+	    "uevent: a change not the "
 	    "medium's, none");
 }
 
 static void
 drop_tests(void)
 {
-	check(tm_points_drop_now(0, 0, 0, 0), "drop: points = 0, nothing "
+	tally_check(tm_points_drop_now(0, 0, 0, 0), "drop: points = 0, nothing "
 	    "set in F11: every point goes");
-	check(!tm_points_drop_now(0, 0, 0, 1), "drop: not while a copy runs "
+	tally_check(!tm_points_drop_now(0, 0, 0, 1),
+	    "drop: not while a copy runs "
 	    "(it holds a point and moves the anchor)");
-	check(!tm_points_drop_now(0, 0, 1, 0), "drop: once");
-	check(!tm_points_drop_now(0, KEYS_PLACE_TM_SET, 0, 0) &&
+	tally_check(!tm_points_drop_now(0, 0, 1, 0), "drop: once");
+	tally_check(!tm_points_drop_now(0, KEYS_PLACE_TM_SET, 0, 0) &&
 	    !tm_points_drop_now(1, 0, 0, 0), "drop: F11's switch, or points "
 	    "on, keeps them");
 }
@@ -690,23 +711,26 @@ anchor_tests(void)
 {
 	const time_t	now = 1792764000, day = 86400;
 
-	check(tm_anchor_drop(1, POINTS_ROOM_OK, 1, now, now - 3600) == NULL,
+	tally_check(tm_anchor_drop(1, POINTS_ROOM_OK, 1, now,
+	    now - 3600) == NULL,
 	    "anchor: points on, room, a copy an hour ago: kept");
-	check(tm_anchor_drop(0, POINTS_ROOM_OK, 1, now, now - 3600) != NULL,
+	tally_check(tm_anchor_drop(0, POINTS_ROOM_OK, 1, now,
+	    now - 3600) != NULL,
 	    "anchor: points off: it goes");
-	check(tm_anchor_drop(1, POINTS_ROOM_LOW, 1, now, now - 3600) != NULL &&
+	tally_check(tm_anchor_drop(1, POINTS_ROOM_LOW, 1, now,
+	    now - 3600) != NULL &&
 	    tm_anchor_drop(1, POINTS_ROOM_FULL, 1, now, now - 3600) != NULL,
-	    "anchor: the store under 5% (or 1%) free: it goes");
-	check(tm_anchor_drop(1, POINTS_ROOM_OK, 1, now, 0) != NULL,
+	    "anchor: the store under 5%% (or 1%%) free: it goes");
+	tally_check(tm_anchor_drop(1, POINTS_ROOM_OK, 1, now, 0) != NULL,
 	    "anchor: the record names no copy (a scrub's damaged newest): "
 	    "it goes");
-	check(tm_anchor_drop(1, POINTS_ROOM_OK, 1, now, now - 15 * day) !=
+	tally_check(tm_anchor_drop(1, POINTS_ROOM_OK, 1, now, now - 15 * day) !=
 	    NULL, "anchor: no copy for 15 days, the clock trusted: it goes");
-	check(tm_anchor_drop(1, POINTS_ROOM_OK, 1, now, now - 14 * day) ==
+	tally_check(tm_anchor_drop(1, POINTS_ROOM_OK, 1, now, now - 14 * day) ==
 	    NULL, "anchor: 14 days to the hour: kept");
-	check(tm_anchor_drop(1, POINTS_ROOM_OK, 0, now, now - 15 * day) ==
+	tally_check(tm_anchor_drop(1, POINTS_ROOM_OK, 0, now, now - 15 * day) ==
 	    NULL, "anchor: 15 days on a clock not trusted (a jump): kept");
-	check(tm_anchor_drop(1, POINTS_ROOM_OK, 1, now, now + 30 * day) ==
+	tally_check(tm_anchor_drop(1, POINTS_ROOM_OK, 1, now, now + 30 * day) ==
 	    NULL, "anchor: a copy named ahead of the clock: kept");
 }
 
@@ -724,34 +748,34 @@ plan_tests(void)
 	(void)snprintf(f[1].name, sizeof(f[1].name), "b");
 	f[2].hour = h - 2 * 86400 - 3600;
 	(void)snprintf(f[2].name, sizeof(f[2].name), "c");
-	check(tm_points_plan(f, 3, h, h + 60, 1, POINTS_ROOM_OK,
+	tally_check(tm_points_plan(f, 3, h, h + 60, 1, POINTS_ROOM_OK,
 	    1, 0, &j) == TM_PT_TAKE &&
 	    strcmp(j.newest, "a") == 0 && j.nthin == 1 &&
 	    strcmp(j.thin[0], "c") == 0, "plan: a point, the newest given, "
 	    "the older of one day thinned");
-	check(tm_points_plan(f, 3, h - 3600, h + 60, 1, POINTS_ROOM_OK,
+	tally_check(tm_points_plan(f, 3, h - 3600, h + 60, 1, POINTS_ROOM_OK,
 	    1, 0, &j) == TM_PT_EXISTS,
 	    "plan: this hour's there, none taken");
-	check(tm_points_plan(f, 3, h, h + 60, 0, POINTS_ROOM_OK,
+	tally_check(tm_points_plan(f, 3, h, h + 60, 0, POINTS_ROOM_OK,
 	    1, 0, &j) == TM_PT_THIN &&
 	    j.nthin == 1 && j.newest[0] == '\0', "plan: points off, thinned "
 	    "only");
-	check(tm_points_plan(f, 2, h, h + 60, 0, POINTS_ROOM_OK,
+	tally_check(tm_points_plan(f, 2, h, h + 60, 0, POINTS_ROOM_OK,
 	    1, 0, &j) == TM_PT_NONE,
 	    "plan: points off, nothing to thin, no job");
-	check(tm_points_plan(f, 3, h, h + 60, 1, POINTS_ROOM_OK,
+	tally_check(tm_points_plan(f, 3, h, h + 60, 1, POINTS_ROOM_OK,
 	    0, 0, &j) == TM_PT_TAKE &&
 	    j.nthin == 0, "plan: the clock not confirmed: a point, nothing "
 	    "thinned");
 	/* Under 5% free: no point, but the keep set's thinning still. */
-	check(tm_points_plan(f, 3, h, h + 60, 1, POINTS_ROOM_LOW,
+	tally_check(tm_points_plan(f, 3, h, h + 60, 1, POINTS_ROOM_LOW,
 	    1, 0, &j) == TM_PT_LOW && j.nthin == 1 &&
 	    strcmp(j.thin[0], "c") == 0 && j.newest[0] == '\0',
-	    "plan: the store under 5% free: no point, the older of one day "
+	    "plan: the store under 5%% free: no point, the older of one day "
 	    "thinned all the same");
-	check(tm_points_plan(f, 2, h, h + 60, 1, POINTS_ROOM_LOW,
+	tally_check(tm_points_plan(f, 2, h, h + 60, 1, POINTS_ROOM_LOW,
 	    1, 0, &j) == TM_PT_LOW && j.nthin == 0,
-	    "plan: under 5% free, nothing to thin: no point, no job");
+	    "plan: under 5%% free, nothing to thin: no point, no job");
 }
 
 /* The sweep: a power cut's .part points and a half-moved anchor. */
@@ -770,7 +794,7 @@ sweep_tests(void)
 
 	if (mkdtemp(d) == NULL || (dfd = open(d, O_RDONLY | O_DIRECTORY)) <
 	    0) {
-		check(0, "sweep: a scratch directory");
+		tally_check(0, "sweep: a scratch directory");
 		return;
 	}
 	for (i = 0; i < sizeof(gone) / sizeof(gone[0]); i++)
@@ -780,13 +804,15 @@ sweep_tests(void)
 	n = tm_parts_sweep(dfd);
 	for (i = 0; i < sizeof(gone) / sizeof(gone[0]); i++)
 		ok = ok && faccessat(dfd, gone[i], F_OK, 0) != 0;
-	check(ok && n == 3, "sweep: the .part points and anchor.new gone");
+	tally_check(ok && n == 3,
+	    "sweep: the .part points and anchor.new gone");
 	ok = 1;
 	for (i = 0; i < sizeof(kept) / sizeof(kept[0]); i++) {
 		ok = ok && faccessat(dfd, kept[i], F_OK, 0) == 0;
 		(void)unlinkat(dfd, kept[i], 0);
 	}
-	check(ok, "sweep: a point, the anchor, the record, and a .new not "
+	tally_check(ok,
+	    "sweep: a point, the anchor, the record, and a .new not "
 	    "the anchor's (a flat one's too), kept");
 	(void)close(dfd);
 	(void)rmdir(d);
@@ -848,11 +874,11 @@ look_tests(void)
 		tm_look_take(&lk, &r);
 	}
 	tm_look_end(&lk);
-	check(lk.done == 8 && lk.n == 4 && lk.v[0].hour == 1000 &&
+	tally_check(lk.done == 8 && lk.n == 4 && lk.v[0].hour == 1000 &&
 	    lk.v[1].hour == 999 && lk.v[2].hour == 997 &&
 	    lk.v[3].hour == 996, "look: a version only where the file "
 	    "changed, a point not opened passed over, the same points one");
-	check(lk.v[0].what == HELPER_TM_WHAT_CHANGED &&
+	tally_check(lk.v[0].what == HELPER_TM_WHAT_CHANGED &&
 	    lk.v[1].what == HELPER_TM_WHAT_ADDED &&
 	    lk.v[2].kind == 0 && lk.v[2].what == HELPER_TM_WHAT_GONE &&
 	    lk.v[3].what == HELPER_TM_WHAT_ADDED && lk.v[1].size == 20,
@@ -865,7 +891,7 @@ look_tests(void)
 	r = look_rec(1, HELPER_TM_KIND_FILE, 5, 0);
 	tm_look_take(&lk, &r);
 	tm_look_end(&lk);
-	check(lk.n == 1 && lk.v[0].what == HELPER_TM_WHAT_OLDEST,
+	tally_check(lk.n == 1 && lk.v[0].what == HELPER_TM_WHAT_OLDEST,
 	    "look: one version, in the oldest point, says so");
 	memset(&lk, 0, sizeof(lk));
 	lk.of = 2;
@@ -874,7 +900,7 @@ look_tests(void)
 	r = look_rec(1, 0, 0, 0);
 	tm_look_take(&lk, &r);
 	tm_look_end(&lk);
-	check(lk.n == 0, "look: a path in no point has no version");
+	tally_check(lk.n == 0, "look: a path in no point has no version");
 
 	/* A directory: its names, and its digest. */
 	memset(a, 0, sizeof(a));
@@ -890,21 +916,22 @@ look_tests(void)
 	qsort(b, 3, sizeof(b[0]), tm_look_row_cmp);
 	r = look_rec(1, HELPER_TM_KIND_DIR, 0, 0);
 	tm_look_dir(a, 3, b, 3, &r);
-	check(r.added == 1 && r.gone == 1 && r.changed == 1,
+	tally_check(r.added == 1 && r.gone == 1 && r.changed == 1,
 	    "look: a directory's names added, gone and changed against the "
 	    "point before");
 	{
 		struct tm_look_rec	r2 = r;
 
 		tm_look_dir(NULL, 0, a, 3, &r2);
-		check(!tm_look_same(&r, &r2) && r2.added == 1,
+		tally_check(!tm_look_same(&r, &r2) && r2.added == 1,
 		    "look: a directory's digest moves with its rows");
 		b[2].ctime = 2;
 		(void)snprintf(b[1].name, sizeof(b[1].name), "new");
 		qsort(b, 3, sizeof(b[0]), tm_look_row_cmp);
 		r = look_rec(1, HELPER_TM_KIND_DIR, 0, 0);
 		tm_look_dir(NULL, 0, b, 3, &r);
-		check(tm_look_same(&r, &r2), "look: the same rows, the same "
+		tally_check(tm_look_same(&r, &r2),
+		    "look: the same rows, the same "
 		    "digest, one version");
 	}
 }
@@ -912,6 +939,7 @@ look_tests(void)
 int
 main(void)
 {
+	tally_unplanned();
 	printf("time travel's decisions:\n");
 	round_tests();
 	begin_tests();
@@ -928,6 +956,5 @@ main(void)
 	net_tests();
 	sweep_tests();
 	look_tests();
-	printf("--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures > 0 ? 1 : 0);
+	return (tally_done());
 }

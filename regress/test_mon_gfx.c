@@ -39,6 +39,7 @@
 
 #include "lib/libsession/alert.h"
 #include "lib/libsession/mon_gfx.h"
+#include "tally.h"
 #include "lib/libsession/net_switch.h"	/* net_sock_ok */
 #include "lib/libsession/privsep.h"	/* monitor_create_answer */
 #include "lib/libsession/session.h"
@@ -68,21 +69,10 @@
 #define SO_PASSRIGHTS	83
 #endif
 
-static int	failures, tests;
 
 /* The monitor's clock at a reap, and once its judge's wait is past. */
 #define T0	100000ULL
 #define LATER	(T0 + MON_GFX_JUDGE_MS)
-
-#define CHECK(cond, name) do {						\
-	tests++;							\
-	if (!(cond)) {							\
-		fprintf(stderr, "FAIL: %s\n", (name));			\
-		failures++;						\
-	} else {							\
-		fprintf(stderr, "  ok: %s\n", (name));			\
-	}								\
-} while (0)
 
 /* What the fake launch saw of each config, in the order launched. */
 struct launched {
@@ -330,21 +320,23 @@ test_start(void)
 	fprintf(stderr, "--- the start ---\n");
 	before = open_fds();
 	vpid = start(&g, &vm);
-	CHECK(vpid > 0 && nseen == 2 && seen[0].kind == SESSION_KIND_GFX &&
+	tally_check(vpid > 0 && nseen == 2 &&
+	    seen[0].kind == SESSION_KIND_GFX &&
 	    seen[1].kind == SESSION_KIND_VM && seen[1].pid == vpid &&
 	    g.pid == seen[0].pid, "start: vmm-gfx first, then the VMM");
-	CHECK(seen[0].nkeep == 2 && seen[0].rights == 0 &&
+	tally_check(seen[0].nkeep == 2 && seen[0].rights == 0 &&
 	    seen[0].frame && seen[0].frights == 0 && seen[0].dash_f &&
 	    seen[0].fino != seen[0].ino[0] &&
 	    strcmp(seen[0].gpu, "nctx") == 0,
 	    "start: vmm-gfx keeps its socket end and its frame channel's end, "
 	    "-F, neither taking a descriptor, on the VM's path");
-	CHECK(strcmp(seen[0].node, gpu.node) == 0 && seen[0].minor == gpu.minor,
+	tally_check(strcmp(seen[0].node, gpu.node) == 0 &&
+	    seen[0].minor == gpu.minor,
 	    "start: vmm-gfx's config names the render node it was given");
 	/* The frame channel's end 0: the compositor's, for the answer. */
 	if (vm.gfx_frame > 0 && fstat(vm.gfx_frame, &st) == 0)
 		cino = st.st_ino;
-	CHECK(vm.gfx_frame > 0 && net_sock_ok(vm.gfx_frame, 1) &&
+	tally_check(vm.gfx_frame > 0 && net_sock_ok(vm.gfx_frame, 1) &&
 	    fcntl(vm.gfx_frame, F_GETFD) == FD_CLOEXEC &&
 	    write(vm.gfx_frame, &b, 1) == 1 && seen[0].fdup >= 0 &&
 	    recv(seen[0].fdup, &b, 1, MSG_DONTWAIT) == 1 && b == 'f',
@@ -356,11 +348,12 @@ test_start(void)
 	for (i = 0; ok && i < seen[1].nkeep; i++)
 		ok = seen[1].ino[i] != 0 && seen[1].ino[i] != seen[0].ino[0] &&
 		    seen[1].ino[i] != seen[0].fino && seen[1].ino[i] != cino;
-	CHECK(ok, "start: the VMM keeps its own end, taking descriptors, and "
+	tally_check(ok,
+	    "start: the VMM keeps its own end, taking descriptors, and "
 	    "the end pipe's write end; not vmm-gfx's, no end of the frame "
 	    "channel");
 	(void)close(seen[0].fdup);
-	CHECK(open_fds() == before + 2 && g.end >= 0 &&
+	tally_check(open_fds() == before + 2 && g.end >= 0 &&
 	    fcntl(g.end, F_GETFD) == FD_CLOEXEC && vm.gfx_fd == 0 &&
 	    vm.gfx_end == 0,
 	    "start: the monitor keeps the pipe's read end, close-on-exec, and "
@@ -379,7 +372,8 @@ test_start(void)
 		sent = monitor_create_answer(ctl[0], vpid, &vm);
 		n = answer_read(ctl[1], &resp, fds);
 	}
-	CHECK(ok && sent == 0 && n == 2 && resp.magic == HELPER_MAGIC_RESP &&
+	tally_check(ok && sent == 0 && n == 2 &&
+	    resp.magic == HELPER_MAGIC_RESP &&
 	    resp.status == 0 && resp.pid == vpid && ino_of(fds[0]) == bino &&
 	    ino_of(fds[1]) == cino && net_sock_ok(fds[1], 1) &&
 	    vm.bus_fd == -1 && vm.gfx_frame == 0,
@@ -391,10 +385,11 @@ test_start(void)
 		(void)close(ctl[0]);
 		(void)close(ctl[1]);
 	}
-	CHECK(open_fds() == before + 1, "start: once sent, the monitor "
+	tally_check(open_fds() == before + 1, "start: once sent, the monitor "
 	    "keeps the pipe's read end alone: no bus end, no frame channel's");
-	CHECK(!event(g.end, 0), "start: the end pipe quiet while both run");
-	CHECK(mon_gfx_busy(&g), "start: the slot is held");
+	tally_check(!event(g.end, 0),
+	    "start: the end pipe quiet while both run");
+	tally_check(mon_gfx_busy(&g), "start: the slot is held");
 	(void)kill(vpid, SIGKILL);
 	(void)reap(vpid);
 	mon_gfx_kill(&g);
@@ -432,7 +427,7 @@ test_answer_lost(void)
 		sent = monitor_create_answer(ctl[0], vpid, &vm);
 		(void)close(ctl[0]);
 	}
-	CHECK(ok && sent == -1 && vm.bus_fd == -1 && vm.gfx_frame == 0 &&
+	tally_check(ok && sent == -1 && vm.bus_fd == -1 && vm.gfx_frame == 0 &&
 	    open_fds() == before + 1,
 	    "answer lost: not sent; the bus's end and the frame channel's "
 	    "end 0 closed all the same, the pipe's read end alone");
@@ -457,28 +452,29 @@ test_gfx_ends(void)
 	gpid = g.pid;
 	(void)kill(gpid, SIGSEGV);
 	(void)reap(gpid);
-	CHECK(mon_gfx_reaped(&g, gpid, T0) && !mon_gfx_busy(&g) &&
+	tally_check(mon_gfx_reaped(&g, gpid, T0) && !mon_gfx_busy(&g) &&
 	    mon_gfx_holds(&g, 1) && !mon_gfx_holds(&g, 0),
 	    "gfx ends: reaped, the slot held by its VM alone");
-	CHECK(!mon_gfx_cgroup_ends(&g, 1), "gfx ends: its cgroup kept while "
+	tally_check(!mon_gfx_cgroup_ends(&g, 1),
+	    "gfx ends: its cgroup kept while "
 	    "its VMM runs: the blobs the VMM maps stay charged to it");
-	CHECK(mon_gfx_judge(&g, 1, T0) == 0 &&
+	tally_check(mon_gfx_judge(&g, 1, T0) == 0 &&
 	    mon_gfx_judge(&g, 1, T0 + MON_GFX_JUDGE_MS - 1) == 0,
 	    "gfx ends: no alert while its VMM may still be ending");
-	CHECK(mon_gfx_judge(&g, 1, LATER) == ALERT_GPU_LOST,
+	tally_check(mon_gfx_judge(&g, 1, LATER) == ALERT_GPU_LOST,
 	    "gfx ends: the VMM still active MON_GFX_JUDGE_MS on: "
 	    "ALERT_GPU_LOST");
 	/* The VMM's device ends on the hang-up, and closes -E. */
 	(void)kill(vpid, SIGUSR1);
-	CHECK(event(g.end, 5000), "gfx ends: the VMM's end of the pipe "
+	tally_check(event(g.end, 5000), "gfx ends: the VMM's end of the pipe "
 	    "wakes the monitor");
 	mon_gfx_end_event(&g);
-	CHECK(g.end == -1 && mon_gfx_judge(&g, 1, LATER + 1) == 0 &&
+	tally_check(g.end == -1 && mon_gfx_judge(&g, 1, LATER + 1) == 0 &&
 	    !mon_gfx_reaped(&g, gpid, LATER),
 	    "gfx ends: the alert once for the VM, nothing to kill");
 	(void)kill(vpid, SIGKILL);
 	(void)reap(vpid);
-	CHECK(mon_gfx_cgroup_ends(&g, 0) && !mon_gfx_cgroup_ends(&g, 0),
+	tally_check(mon_gfx_cgroup_ends(&g, 0) && !mon_gfx_cgroup_ends(&g, 0),
 	    "gfx ends: its cgroup goes at the VMM's reap, said once");
 }
 
@@ -494,11 +490,11 @@ test_vmm_ends(void)
 	vpid = start(&g, &vm);
 	gpid = g.pid;
 	(void)kill(vpid, SIGKILL);
-	CHECK(event(g.end, 5000), "vmm ends: its pipe hangs up");
+	tally_check(event(g.end, 5000), "vmm ends: its pipe hangs up");
 	mon_gfx_end_event(&g);
 	(void)reap(vpid);			/* the VMM's, first */
 	st = reap(gpid);
-	CHECK(WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL &&
+	tally_check(WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL &&
 	    mon_gfx_reaped(&g, gpid, T0) && mon_gfx_judge(&g, 0, T0) == 0 &&
 	    !mon_gfx_holds(&g, 0), "vmm ends: vmm-gfx killed, no alert, the "
 	    "slot free once both are reaped");
@@ -514,16 +510,16 @@ test_vmm_ends(void)
 	(void)kill(vpid, SIGKILL);
 	(void)reap(vpid);
 	mon_gfx_kill(&g);
-	CHECK(mon_gfx_busy(&g) && mon_gfx_holds(&g, 0) &&
+	tally_check(mon_gfx_busy(&g) && mon_gfx_holds(&g, 0) &&
 	    !mon_gfx_cgroup_ends(&g, 0),
 	    "vmm ends: the slot, its name and its cgroup held until vmm-gfx is "
 	    "reaped");
 	st = reap(gpid);
-	CHECK(WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL &&
+	tally_check(WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL &&
 	    mon_gfx_reaped(&g, gpid, T0) && mon_gfx_judge(&g, 0, T0) == 0 &&
 	    g.end == -1 && !mon_gfx_holds(&g, 0), "vmm ends: killed with it, "
 	    "no alert, the pipe closed, the name free");
-	CHECK(mon_gfx_cgroup_ends(&g, 0), "vmm ends: its cgroup goes at "
+	tally_check(mon_gfx_cgroup_ends(&g, 0), "vmm ends: its cgroup goes at "
 	    "vmm-gfx's reap, the later one");
 
 	/*
@@ -534,16 +530,17 @@ test_vmm_ends(void)
 	vpid = start(&g, &vm);
 	gpid = g.pid;
 	(void)kill(vpid, SIGUSR1);
-	CHECK(event(g.end, 5000), "vmm ends: -E closed on its way out");
+	tally_check(event(g.end, 5000), "vmm ends: -E closed on its way out");
 	mon_gfx_end_event(&g);
 	(void)reap(gpid);
-	CHECK(mon_gfx_reaped(&g, gpid, T0) && mon_gfx_judge(&g, 1, T0) == 0 &&
+	tally_check(mon_gfx_reaped(&g, gpid, T0) && mon_gfx_judge(&g, 1,
+	    T0) == 0 &&
 	    mon_gfx_judge(&g, 1, T0 + 100) == 0,
 	    "vmm ends: vmm-gfx reaped first, its VMM still active: no alert "
 	    "yet");
 	(void)kill(vpid, SIGKILL);
 	(void)reap(vpid);
-	CHECK(mon_gfx_judge(&g, 0, T0 + 200) == 0 &&
+	tally_check(mon_gfx_judge(&g, 0, T0 + 200) == 0 &&
 	    mon_gfx_judge(&g, 1, LATER) == 0,
 	    "vmm ends: its VMM reaped in a later pass: no alert, ever");
 
@@ -552,13 +549,14 @@ test_vmm_ends(void)
 	gpid = g.pid;
 	(void)kill(gpid, SIGTERM);
 	(void)reap(gpid);
-	CHECK(mon_gfx_reaped(&g, gpid, T0) && mon_gfx_judge(&g, 1, T0) == 0,
+	tally_check(mon_gfx_reaped(&g, gpid, T0) && mon_gfx_judge(&g, 1,
+	    T0) == 0,
 	    "vmm ends: vmm-gfx ended unkilled, its VMM still active: no alert "
 	    "yet");
 	(void)kill(vpid, SIGKILL);
 	(void)reap(vpid);
 	mon_gfx_kill(&g);
-	CHECK(mon_gfx_judge(&g, 0, T0 + 1) == 0 &&
+	tally_check(mon_gfx_judge(&g, 0, T0 + 1) == 0 &&
 	    mon_gfx_judge(&g, 1, LATER) == 0,
 	    "vmm ends: its VMM reaped next: no alert");
 
@@ -567,7 +565,7 @@ test_vmm_ends(void)
 	gpid = g.pid;
 	mon_gfx_kill(&g);
 	(void)reap(gpid);
-	CHECK(mon_gfx_reaped(&g, gpid, T0) &&
+	tally_check(mon_gfx_reaped(&g, gpid, T0) &&
 	    mon_gfx_judge(&g, 1, LATER) == 0,
 	    "vmm ends: the monitor's own kill raises nothing");
 	(void)kill(vpid, SIGKILL);
@@ -582,11 +580,11 @@ test_vmm_ends(void)
 	vpid = start(&g, &vm);
 	gpid = g.pid;
 	mon_gfx_kill(&g);
-	CHECK(g.end == -1 && g.killed && mon_gfx_busy(&g),
+	tally_check(g.end == -1 && g.killed && mon_gfx_busy(&g),
 	    "take: vmm-gfx killed, its end pipe closed unread, held to its "
 	    "reap");
 	(void)reap(gpid);
-	CHECK(mon_gfx_reaped(&g, gpid, T0) &&
+	tally_check(mon_gfx_reaped(&g, gpid, T0) &&
 	    mon_gfx_judge(&g, 1, T0) == 0 &&
 	    mon_gfx_judge(&g, 1, LATER) == 0 &&
 	    mon_gfx_judge(&g, 1, LATER + MON_GFX_JUDGE_MS) == 0,
@@ -608,10 +606,11 @@ test_end_pipe(void)
 	vpid = start(&g, &vm);
 	gpid = g.pid;
 	(void)kill(vpid, SIGUSR1);
-	CHECK(event(g.end, 5000), "end pipe: its hang-up wakes the monitor");
+	tally_check(event(g.end, 5000),
+	    "end pipe: its hang-up wakes the monitor");
 	mon_gfx_end_event(&g);
 	st = reap(gpid);
-	CHECK(g.end == -1 && WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL &&
+	tally_check(g.end == -1 && WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL &&
 	    mon_gfx_reaped(&g, gpid, T0) && mon_gfx_judge(&g, 1, LATER) ==
 	    ALERT_GPU_LOST && mon_gfx_judge(&g, 1, LATER) == 0,
 	    "end pipe: hang-up with the VMM alive: vmm-gfx killed, the alert "
@@ -623,16 +622,16 @@ test_end_pipe(void)
 	vpid = start(&g, &vm);
 	gpid = g.pid;
 	(void)kill(vpid, SIGUSR2);
-	CHECK(event(g.end, 5000), "end pipe: a byte wakes the monitor");
+	tally_check(event(g.end, 5000), "end pipe: a byte wakes the monitor");
 	copy = fcntl(g.end, F_DUPFD_CLOEXEC, 3);
 	mon_gfx_end_event(&g);
 	mon_gfx_end_event(&g);			/* a second: nothing */
-	CHECK(copy >= 0 && ioctl(copy, FIONREAD, &n) == 0 && n == 1 &&
+	tally_check(copy >= 0 && ioctl(copy, FIONREAD, &n) == 0 && n == 1 &&
 	    g.end == -1, "end pipe: the byte never read, the pipe closed: no "
 	    "second wake");
 	(void)close(copy);
 	st = reap(gpid);
-	CHECK(WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL &&
+	tally_check(WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL &&
 	    mon_gfx_reaped(&g, gpid, T0) && mon_gfx_judge(&g, 1, LATER) ==
 	    ALERT_GPU_LOST, "end pipe: one kill, and the alert");
 	(void)kill(vpid, SIGKILL);
@@ -643,11 +642,11 @@ test_end_pipe(void)
 	gpid = g.pid;
 	(void)kill(gpid, SIGSTOP);
 	(void)kill(vpid, SIGUSR1);
-	CHECK(event(g.end, 5000), "end pipe: a stopped vmm-gfx's device "
+	tally_check(event(g.end, 5000), "end pipe: a stopped vmm-gfx's device "
 	    "ended");
 	mon_gfx_end_event(&g);
 	st = reap(gpid);
-	CHECK(WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL &&
+	tally_check(WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL &&
 	    mon_gfx_reaped(&g, gpid, T0) && mon_gfx_judge(&g, 1, LATER) ==
 	    ALERT_GPU_LOST, "end pipe: a SIGSTOPped vmm-gfx killed, the alert "
 	    "raised");
@@ -659,30 +658,30 @@ test_end_pipe(void)
 	 * device's end judged as a vmm-gfx's reap: the alert once, while its
 	 * VMM runs on, never at its own end; a second event nothing.
 	 */
-	CHECK(pipe2(cp, O_CLOEXEC) == 0, "client: its end pipe");
+	tally_check(pipe2(cp, O_CLOEXEC) == 0, "client: its end pipe");
 	mon_gfx_client(&g, cp[0]);
-	CHECK(g.pid == -1 && g.end == cp[0] && !mon_gfx_busy(&g) &&
+	tally_check(g.pid == -1 && g.end == cp[0] && !mon_gfx_busy(&g) &&
 	    !mon_gfx_holds(&g, 0), "client: no vmm-gfx, its end pipe kept");
 	(void)close(cp[1]);
 	mon_gfx_client_end(&g, T0);
 	mon_gfx_client_end(&g, T0 + 100);	/* closed: nothing */
-	CHECK(g.end == -1 && mon_gfx_judge(&g, 1, T0 + 1) == 0 &&
+	tally_check(g.end == -1 && mon_gfx_judge(&g, 1, T0 + 1) == 0 &&
 	    mon_gfx_judge(&g, 1, LATER) == ALERT_GPU_LOST &&
 	    mon_gfx_judge(&g, 1, LATER) == 0, "client: its device's end, the "
 	    "alert once after the judge's wait");
-	CHECK(pipe2(cp, O_CLOEXEC) == 0, "client: a second end pipe");
+	tally_check(pipe2(cp, O_CLOEXEC) == 0, "client: a second end pipe");
 	mon_gfx_client(&g, cp[0]);
 	(void)close(cp[1]);
 	mon_gfx_client_end(&g, T0);
-	CHECK(mon_gfx_judge(&g, 0, LATER) == 0 && mon_gfx_judge(&g, 1,
+	tally_check(mon_gfx_judge(&g, 0, LATER) == 0 && mon_gfx_judge(&g, 1,
 	    LATER) == 0, "client: its VMM ended first: no alert");
 	/* Its slot taken by the monitor: its device's end is no loss. */
-	CHECK(pipe2(cp, O_CLOEXEC) == 0, "client: a third end pipe");
+	tally_check(pipe2(cp, O_CLOEXEC) == 0, "client: a third end pipe");
 	mon_gfx_client(&g, cp[0]);
 	g.killed = 1;
 	(void)close(cp[1]);
 	mon_gfx_client_end(&g, T0);
-	CHECK(mon_gfx_judge(&g, 1, LATER) == 0, "client: its slot taken: "
+	tally_check(mon_gfx_judge(&g, 1, LATER) == 0, "client: its slot taken: "
 	    "the take's alert alone");
 }
 
@@ -704,12 +703,13 @@ test_fails(void)
 	vm_config(&vm, "nctx");
 	vpid = mon_gfx_launch(&g, &vm, 3, &gpu, fake_launch, &alert);
 	fail_kind = -1;
-	CHECK(vpid > 0 && nseen == 2 && seen[1].kind == SESSION_KIND_VM &&
+	tally_check(vpid > 0 && nseen == 2 && seen[1].kind == SESSION_KIND_VM &&
 	    strcmp(seen[1].gpu, "none") == 0 && seen[1].nkeep == 0 &&
 	    alert == ALERT_GPU_LOST && !mon_gfx_busy(&g) && g.end == -1 &&
 	    open_fds() == before, "fails: a vmm-gfx that cannot launch: the "
 	    "VM -G none, no -R or -E, ALERT_GPU_LOST, nothing open");
-	CHECK(mon_gfx_judge(&g, 1, LATER) == 0 && !mon_gfx_cgroup_ends(&g, 0),
+	tally_check(mon_gfx_judge(&g, 1, LATER) == 0 && !mon_gfx_cgroup_ends(&g,
+	    0),
 	    "fails: and no second alert, no cgroup to remove");
 	(void)kill(vpid, SIGKILL);
 	(void)reap(vpid);
@@ -723,7 +723,8 @@ test_fails(void)
 	mon_gfx_init(&g);
 	vm_config(&vm, "venus");
 	vpid = mon_gfx_launch(&g, &vm, 3, &gpu, fake_launch, &alert);
-	CHECK(vpid > 0 && nseen == 1 && strcmp(seen[0].gpu, "none") == 0 &&
+	tally_check(vpid > 0 && nseen == 1 && strcmp(seen[0].gpu,
+	    "none") == 0 &&
 	    alert == ALERT_GPU_LOST, "Venus: no vmm-gfx in dom0 for it, the VM "
 	    "-G none, the alert");
 	if (vpid > 0) {
@@ -737,7 +738,8 @@ test_fails(void)
 	mon_gfx_init(&g);
 	vm_config(&vm, "nctx");
 	vpid = mon_gfx_launch(&g, &vm, 3, &none, fake_launch, &alert);
-	CHECK(vpid > 0 && nseen == 1 && strcmp(seen[0].gpu, "none") == 0 &&
+	tally_check(vpid > 0 && nseen == 1 && strcmp(seen[0].gpu,
+	    "none") == 0 &&
 	    alert == ALERT_GPU_LOST, "fails: no vmm-gfx found: the VM -G "
 	    "none, the alert");
 	(void)kill(vpid, SIGKILL);
@@ -752,12 +754,13 @@ test_fails(void)
 	fail_kind = -1;
 	if (seen[0].fdup >= 0)
 		(void)close(seen[0].fdup);
-	CHECK(vpid == -1 && alert == 0 && mon_gfx_busy(&g) && g.end == -1 &&
+	tally_check(vpid == -1 && alert == 0 && mon_gfx_busy(&g) &&
+	    g.end == -1 &&
 	    vm.gfx_frame == 0 && open_fds() == before, "fails: a VMM that "
 	    "cannot launch: vmm-gfx killed, nothing open, no frame channel, "
 	    "the slot held");
 	(void)reap(seen[0].pid);
-	CHECK(mon_gfx_reaped(&g, seen[0].pid, T0) &&
+	tally_check(mon_gfx_reaped(&g, seen[0].pid, T0) &&
 	    mon_gfx_judge(&g, 0, T0) == 0 &&
 	    !mon_gfx_busy(&g), "fails: reaped, no alert, the slot free");
 
@@ -766,7 +769,7 @@ test_fails(void)
 	mon_gfx_init(&g);
 	vm_config(&vm, "none");
 	vpid = mon_gfx_launch(&g, &vm, 3, &gpu, fake_launch, &alert);
-	CHECK(vpid > 0 && nseen == 1 && seen[0].kind == SESSION_KIND_VM &&
+	tally_check(vpid > 0 && nseen == 1 && seen[0].kind == SESSION_KIND_VM &&
 	    alert == 0 && !mon_gfx_busy(&g), "fails: -G none starts no "
 	    "vmm-gfx");
 	(void)kill(vpid, SIGKILL);
@@ -984,7 +987,8 @@ test_screen(void)
 	fprintf(stderr, "--- the screen ---\n");
 	screen_config(&vm);
 	vm.gfx_import = 9;
-	CHECK(mon_gfx_config(&g, &vm, 0, &gpu, 7, 8, err, sizeof(err)) == 0 &&
+	tally_check(mon_gfx_config(&g, &vm, 0, &gpu, 7, 8, err,
+	    sizeof(err)) == 0 &&
 	    g.session_uid == SCREEN_GFX_UID && g.screen &&
 	    g.gfx_import == 9 && strcmp(g.name, SCREEN_GFX_NAME) == 0,
 	    "screen: its vmm-gfx's uid, name and -I, of no slot");
@@ -994,13 +998,13 @@ test_screen(void)
 	mon_gfx_init(&b);
 	screen_config(&vm);
 	pid = mon_gfx_launch(&b, &vm, 0, &gpu, fake_launch, &alert);
-	CHECK(pid > 0 && alert == 0 && nseen == 2 &&
+	tally_check(pid > 0 && alert == 0 && nseen == 2 &&
 	    seen[0].kind == SESSION_KIND_GFX && seen[0].irights == 1 &&
 	    seen[1].kind == SESSION_KIND_VM && seen[1].irights == -2 &&
 	    strcmp(seen[1].gpu, "nctx") == 0,
 	    "screen: vmm-gfx first, its -I taking descriptors; the VMM with "
 	    "none");
-	CHECK(vm.gfx_import > 2 && net_sock_ok(vm.gfx_import, 0) &&
+	tally_check(vm.gfx_import > 2 && net_sock_ok(vm.gfx_import, 0) &&
 	    vm.gfx_frame > 2 && open_fds() == before + 3 + (seen[0].fdup >= 0),
 	    "screen: the compositor's import end, taking none, and its frame "
 	    "channel's end, kept with the end pipe");
@@ -1019,7 +1023,8 @@ test_screen(void)
 	fail_kind = SESSION_KIND_GFX;
 	mon_gfx_init(&b);
 	screen_config(&vm);
-	CHECK(mon_gfx_launch(&b, &vm, 0, &gpu, fake_launch, &alert) == -1 &&
+	tally_check(mon_gfx_launch(&b, &vm, 0, &gpu, fake_launch,
+	    &alert) == -1 &&
 	    nseen == 1 && alert == ALERT_GPU_LOST &&
 	    strcmp(vm.vm_gpu, "nctx") == 0 && vm.gfx_import == 0 &&
 	    open_fds() == before, "screen: no vmm-gfx, no screen, nothing "
@@ -1029,7 +1034,8 @@ test_screen(void)
 	fail_kind = SESSION_KIND_VM;
 	mon_gfx_init(&b);
 	screen_config(&vm);
-	CHECK(mon_gfx_launch(&b, &vm, 0, &gpu, fake_launch, &alert) == -1 &&
+	tally_check(mon_gfx_launch(&b, &vm, 0, &gpu, fake_launch,
+	    &alert) == -1 &&
 	    nseen == 2 && b.killed && vm.gfx_import == 0 &&
 	    vm.gfx_frame == 0, "screen: no VMM: its vmm-gfx killed");
 	fail_kind = -1;
@@ -1037,8 +1043,8 @@ test_screen(void)
 	mon_gfx_kill(&b);
 	if (seen[0].fdup >= 0)
 		(void)close(seen[0].fdup);
-	CHECK(open_fds() == before, "screen: and nothing open");
-	CHECK(screen_fd_fails(5) == 0 && screen_fd_fails(6) == 0,
+	tally_check(open_fds() == before, "screen: and nothing open");
+	tally_check(screen_fd_fails(5) == 0 && screen_fd_fails(6) == 0,
 	    "screen: no frame channel's pair, or no import channel's: not "
 	    "started");
 }
@@ -1059,7 +1065,8 @@ test_config(void)
 	vm.vm_ram = 2ULL << 30;
 	vm.cg_cpu_max = 150;
 	vm.cg_cpu_weight = 200;
-	CHECK(mon_gfx_config(&g, &vm, 31, &gpu, 7, 0, err, sizeof(err)) == 0 &&
+	tally_check(mon_gfx_config(&g, &vm, 31, &gpu, 7, 0, err,
+	    sizeof(err)) == 0 &&
 	    g.session_uid == SESSION_GFX_UID(31) &&
 	    g.cg_mem_max == (2ULL << 30) + VGPU_HV_SIZE &&
 	    g.cg_pids_max == GFX_PIDS_MAX &&
@@ -1067,11 +1074,12 @@ test_config(void)
 	    "config: slot 31's uid, the VM's RAM and the GPU's region, "
 	    "GFX_PIDS_MAX tasks, the VM's CPU");
 	vm.vm_ram = UINT64_MAX - VGPU_HV_SIZE + 1;
-	CHECK(mon_gfx_config(&g, &vm, 31, &gpu, 7, 0, err, sizeof(err)) == -1 &&
+	tally_check(mon_gfx_config(&g, &vm, 31, &gpu, 7, 0, err,
+	    sizeof(err)) == -1 &&
 	    strstr(err, "overflow memory.max") != NULL,
 	    "config: guest RAM whose sum with the region overflows: refused");
 	vm.vm_ram = 2ULL << 30;
-	CHECK(mon_gfx_config(&g, &vm, 32, &gpu, 7, 0, err,
+	tally_check(mon_gfx_config(&g, &vm, 32, &gpu, 7, 0, err,
 	    sizeof(err)) == -1 &&
 	    mon_gfx_config(&g, &vm, -1, &gpu, 7, 0, err, sizeof(err)) == -1 &&
 	    strstr(err, "no vmm-gfx uid") != NULL, "config: no slot past 31");
@@ -1081,7 +1089,7 @@ test_config(void)
 	nseen = 0;
 	mon_gfx_init(&b);
 	vm_config(&vm, "nctx");
-	CHECK(mon_gfx_launch(&b, &vm, 3, &bad, record_launch, &alert) ==
+	tally_check(mon_gfx_launch(&b, &vm, 3, &bad, record_launch, &alert) ==
 	    1 << 30 && nseen == 1 && alert == ALERT_GPU_LOST &&
 	    strcmp(seen[0].gpu, "none") == 0, "config: refused: the VM -G "
 	    "none, the alert");
@@ -1089,14 +1097,16 @@ test_config(void)
 	bad.minor = -1;
 	nseen = 0;
 	vm_config(&vm, "nctx");
-	CHECK(mon_gfx_launch(&b, &vm, 3, &bad, record_launch, &alert) ==
+	tally_check(mon_gfx_launch(&b, &vm, 3, &bad, record_launch, &alert) ==
 	    1 << 30 && nseen == 1 && alert == ALERT_GPU_LOST,
 	    "config: no render node: the VM -G none, the alert");
-	CHECK(pair_fails(SYS_socketpair) == 0 && pair_fails(SYS_pipe2) == 0,
+	tally_check(pair_fails(SYS_socketpair) == 0 &&
+	    pair_fails(SYS_pipe2) == 0,
 	    "config: no socket pair, or no end pipe: the same, nothing open");
-	CHECK(frame_fails() == 0, "config: no frame channel's pair: vmm-gfx "
+	tally_check(frame_fails() == 0,
+	    "config: no frame channel's pair: vmm-gfx "
 	    "without -F, the VM on its path, one line, no alert");
-	CHECK(!mon_gfx_reaped(&b, 0, T0) && !mon_gfx_reaped(&b, -1, T0),
+	tally_check(!mon_gfx_reaped(&b, 0, T0) && !mon_gfx_reaped(&b, -1, T0),
 	    "config: no pid is vmm-gfx's");
 
 	/* A slot's uid a passwd line names: refused. */
@@ -1125,19 +1135,20 @@ test_config(void)
 		fprintf(stderr, "  skip: no user namespace; a slot's uid in "
 		    "passwd not run\n");
 	else
-		CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0,
+		tally_check(WIFEXITED(st) && WEXITSTATUS(st) == 0,
 		    "config: a slot's uid in passwd: refused, the next taken");
 }
 
 int
 main(void)
 {
+	tally_unplanned();
 	fprintf(stderr, "=== mon_gfx ===\n");
 	(void)signal(SIGUSR1, child_sig);
 	(void)signal(SIGUSR2, child_sig);
 	/* As the monitor's loop: an answer to a gone compositor is -1. */
 	(void)signal(SIGPIPE, SIG_IGN);
-	CHECK(mon_gfx_path("nctx") && mon_gfx_path("venus") &&
+	tally_check(mon_gfx_path("nctx") && mon_gfx_path("venus") &&
 	    !mon_gfx_path("none") && !mon_gfx_path("") &&
 	    !mon_gfx_path(NULL), "path: nctx and venus are vmm-gfx's");
 	test_start();
@@ -1148,6 +1159,5 @@ main(void)
 	test_fails();
 	test_config();
 	test_screen();
-	fprintf(stderr, "%d/%d passed\n", tests - failures, tests);
-	return (failures != 0);
+	return (tally_done());
 }

@@ -23,6 +23,7 @@
  */
 
 #include "bin/swm-wl/wl_log.h"
+#include "tally.h"
 
 #include <fcntl.h>
 #include <stdio.h>
@@ -30,16 +31,6 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-static int	tests, failures;
-
-static void
-check(int ok, const char *what)
-{
-	tests++;
-	if (!ok)
-		failures++;
-	printf("  %s: %s\n", ok ? "PASS" : "FAIL", what);
-}
 
 /* The next write, NUL-ended, its length; -1 for none. */
 static ssize_t
@@ -59,6 +50,7 @@ main(void)
 	ssize_t	n;
 	int	sv[2], saved, out, keep;
 
+	tally_unplanned();
 	printf("=== test_wl_log ===\n");
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) != 0 ||
 	    (saved = dup(STDERR_FILENO)) < 0 ||
@@ -75,18 +67,18 @@ main(void)
 	(void)dup2(saved, STDERR_FILENO);
 
 	n = next(sv[1], buf, sizeof(buf));
-	check(n > 0 && strstr(buf, ": [INFO] [") != NULL &&
+	tally_check(n > 0 && strstr(buf, ": [INFO] [") != NULL &&
 	    strstr(buf, "] surface 4 committed\n") != NULL &&
 	    strchr(buf, '\n') == buf + n - 1,
 	    "one write: \"prog: [INFO] [file:line] text\", its newline last");
 	n = next(sv[1], buf, sizeof(buf));
-	check(n > 0 && strstr(buf, ": [ERROR] [") != NULL &&
+	tally_check(n > 0 && strstr(buf, ": [ERROR] [") != NULL &&
 	    strstr(buf, "] two lines\n") != NULL,
 	    "a newline in the text is a space: one line");
 	n = next(sv[1], buf, sizeof(buf));
-	check(n == 1024 && buf[n - 1] == '\n' && strchr(buf, '\n') ==
+	tally_check(n == 1024 && buf[n - 1] == '\n' && strchr(buf, '\n') ==
 	    buf + n - 1, "a line past 1024 bytes is cut to 1024, newline kept");
-	check(next(sv[1], buf, sizeof(buf)) < 0,
+	tally_check(next(sv[1], buf, sizeof(buf)) < 0,
 	    "no write for a line below the verbosity");
 
 	/* A guest's console is the VMM's stdout: the log, as stderr is. */
@@ -99,12 +91,10 @@ main(void)
 	(void)dup2(out, STDOUT_FILENO);
 	(void)dup2(saved, STDERR_FILENO);
 	(void)next(sv[1], buf, sizeof(buf));
-	check(strcmp(buf, "guest\n") == 0, "stdout is the log");
+	tally_check(strcmp(buf, "guest\n") == 0, "stdout is the log");
 	(void)next(sv[1], buf, sizeof(buf));
-	check(strcmp(buf, "dom0\n") == 0, "stderr is the log");
-	check(fcntl(keep, F_GETFD) == -1, "the fd given is closed");
+	tally_check(strcmp(buf, "dom0\n") == 0, "stderr is the log");
+	tally_check(fcntl(keep, F_GETFD) == -1, "the fd given is closed");
 
-	printf("\n--- %d/%d passed, %d failed, 0 skipped ---\n",
-	    tests - failures, tests, failures);
-	return (failures > 0);
+	return (tally_done());
 }

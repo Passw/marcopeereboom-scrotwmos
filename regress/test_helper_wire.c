@@ -27,6 +27,7 @@
 #include "lib/libsession/gpu.h"
 #include "lib/libsession/helper.h"
 #include "lib/libsession/privsep.h"
+#include "tally.h"
 
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -44,8 +45,6 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-static int	pass_count;
-static int	fail_count;
 
 static void	test_battery(void);	/* at the end */
 static void	test_fans(void);	/* at the end */
@@ -58,9 +57,7 @@ static void	test_gpu_hold(void);	/* at the end */
 
 #define ASSERT(cond, msg) do {						\
 	if (!(cond)) {							\
-		fprintf(stderr, "FAIL %s:%d: %s\n",			\
-		    __func__, __LINE__, msg);				\
-		fail_count++;						\
+		tally_fail("%s:%d: %s", __func__, __LINE__, msg);	\
 		return;							\
 	}								\
 } while (0)
@@ -69,18 +66,13 @@ static void	test_gpu_hold(void);	/* at the end */
 	const char *_a = (a), *_b = (b);				\
 	if (_a == NULL && _b == NULL) break;				\
 	if (_a == NULL || _b == NULL || strcmp(_a, _b) != 0) {		\
-		fprintf(stderr, "FAIL %s:%d: %s (\"%s\" != \"%s\")\n",	\
-		    __func__, __LINE__, msg,				\
-		    _a ? _a : "(null)", _b ? _b : "(null)");		\
-		fail_count++;						\
+		tally_fail("%s:%d: %s (\"%s\" != \"%s\")", __func__,	\
+		    __LINE__, msg, _a ? _a : "(null)", _b ? _b : "(null)"); \
 		return;							\
 	}								\
 } while (0)
 
-#define PASS(name) do {							\
-	printf("  PASS  %s\n", name);					\
-	pass_count++;							\
-} while (0)
+#define PASS(name)	tally_pass("%s", name)
 
 /* --- bus mode, minimal config -------------------------------------------- */
 
@@ -1138,8 +1130,7 @@ test_log_tail_saved(void)
 	int				i;
 
 	if (mkdtemp(dir) == NULL) {
-		fprintf(stderr, "FAIL test_log_tail_saved: a temp dir\n");
-		fail_count++;
+		tally_fail("test_log_tail_saved: a temp dir");
 		return;
 	}
 	(void)snprintf(p, sizeof(p), "%s/boot-1.log", dir);
@@ -2504,8 +2495,7 @@ test_device(void)
 
 	if (mkdtemp(root) == NULL || getcwd(cwd, sizeof(cwd)) == NULL ||
 	    chdir(root) != 0) {
-		fprintf(stderr, "FAIL test_device: a temp dir\n");
-		fail_count++;
+		tally_fail("test_device: a temp dir");
 		return;
 	}
 	device_cases(root);
@@ -2516,6 +2506,7 @@ test_device(void)
 int
 main(void)
 {
+	tally_unplanned();
 	printf("=== helper_wire round-trip tests ===\n");
 
 	test_bus_mode_minimal();
@@ -2562,8 +2553,7 @@ main(void)
 	test_device();
 	test_gpu_hold();
 
-	printf("\n%d passed, %d failed\n", pass_count, fail_count);
-	return (fail_count > 0 ? 1 : 0);
+	return (tally_done());
 }
 
 /* --- The battery's poll ------------------------------------------- */
@@ -2652,8 +2642,7 @@ test_battery(void)
 	char	d[] = "/tmp/test_battery.XXXXXX";
 
 	if (mkdtemp(r) == NULL || mkdtemp(d) == NULL) {
-		fprintf(stderr, "FAIL test_battery: a temp dir\n");
-		fail_count++;
+		tally_fail("test_battery: a temp dir");
 		return;
 	}
 	battery_cases(r, d);
@@ -2760,8 +2749,7 @@ test_fans(void)
 	char	d[] = "/tmp/test_fans.XXXXXX";
 
 	if (mkdtemp(r) == NULL || mkdtemp(d) == NULL) {
-		fprintf(stderr, "FAIL test_fans: a temp dir\n");
-		fail_count++;
+		tally_fail("test_fans: a temp dir");
 		return;
 	}
 	fan_cases(r);
@@ -2893,8 +2881,7 @@ test_boot_log(void)
 	int		 fd, appended = 0, syncs;
 
 	if (mkdtemp(r) == NULL) {
-		fprintf(stderr, "FAIL test_boot_log: a temp dir\n");
-		fail_count++;
+		tally_fail("test_boot_log: a temp dir");
 		return;
 	}
 	(void)snprintf(dir, sizeof(dir), "%s/log", r);
@@ -3184,8 +3171,7 @@ test_firmware(void)
 	char	p[] = "/tmp/test_firmware.XXXXXX";
 
 	if (mkdtemp(r) == NULL || mkdtemp(p) == NULL) {
-		fprintf(stderr, "FAIL test_firmware: a temp dir\n");
-		fail_count++;
+		tally_fail("test_firmware: a temp dir");
 		return;
 	}
 	firmware_cases(r, p);
@@ -3304,8 +3290,7 @@ test_crash_mark(void)
 	int			 none = 1;
 
 	if (mkdtemp(dir) == NULL) {
-		fprintf(stderr, "FAIL test_crash_mark: a temp dir\n");
-		fail_count++;
+		tally_fail("test_crash_mark: a temp dir");
 		return;
 	}
 	(void)snprintf(p, sizeof(p), "%s/crashed", dir);

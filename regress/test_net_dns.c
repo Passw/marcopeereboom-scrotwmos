@@ -29,6 +29,7 @@
 #include "lib/libsession/net_ntp.h"
 #include "lib/libsession/net_tap.h"
 #include "lib/libsession/session.h"
+#include "tally.h"
 
 #include <sys/stat.h>
 
@@ -37,18 +38,6 @@
 #include <stdio.h>
 #include <string.h>
 
-static int	failures;
-static int	tests;
-
-#define CHECK(cond, name) do {						\
-	tests++;							\
-	if (!(cond)) {							\
-		fprintf(stderr, "FAIL: %s\n", (name));			\
-		failures++;						\
-	} else {							\
-		fprintf(stderr, "  ok: %s\n", (name));			\
-	}								\
-} while (0)
 
 #define A(a, b, c, d)	((uint32_t)(a) << 24 | (b) << 16 | (c) << 8 | (d))
 
@@ -74,14 +63,14 @@ test_ok(void)
 	struct net_dhcp	nd;
 
 	lease(&nd, 0, 0, 0);
-	CHECK(net_dns_ok(A(9, 9, 9, 9), NULL) &&
+	tally_check(net_dns_ok(A(9, 9, 9, 9), NULL) &&
 	    net_dns_ok(A(10, 9, 0, 1), &nd.lease) &&
 	    net_dns_ok(A(192, 168, 1, 1), NULL) &&
 	    net_dns_ok(A(100, 63, 255, 255), NULL) &&
 	    net_dns_ok(A(100, 128, 0, 1), NULL),
 	    "ok: a public one, the LAN's router, a private one, beside the "
 	    "block");
-	CHECK(!net_dns_ok(0, NULL) && !net_dns_ok(A(0, 1, 2, 3), NULL) &&
+	tally_check(!net_dns_ok(0, NULL) && !net_dns_ok(A(0, 1, 2, 3), NULL) &&
 	    !net_dns_ok(A(127, 0, 0, 53), NULL) &&
 	    !net_dns_ok(A(224, 0, 0, 1), NULL) &&
 	    !net_dns_ok(A(255, 255, 255, 255), NULL) &&
@@ -89,12 +78,12 @@ test_ok(void)
 	    !net_dns_ok(A(100, 64, 0, 1), NULL) &&
 	    !net_dns_ok(A(100, 127, 255, 254), NULL),
 	    "refused: 0/8, 127/8, 224/4 and up, 169.254/16, the client block");
-	CHECK(!net_dns_ok(A(10, 9, 0, 50), &nd.lease) &&
+	tally_check(!net_dns_ok(A(10, 9, 0, 50), &nd.lease) &&
 	    !net_dns_ok(A(10, 9, 0, 0), &nd.lease) &&
 	    !net_dns_ok(A(10, 9, 0, 255), &nd.lease) &&
 	    net_dns_ok(A(10, 9, 0, 50), NULL),
 	    "refused with a lease: its own, its network, its broadcast");
-	CHECK(net_dns_ok(A(223, 255, 255, 255), NULL) &&
+	tally_check(net_dns_ok(A(223, 255, 255, 255), NULL) &&
 	    !net_dns_ok(A(224, 0, 0, 0), NULL) &&
 	    net_dns_ok(A(126, 255, 255, 255), NULL) &&
 	    net_dns_ok(A(128, 0, 0, 1), NULL) &&
@@ -146,14 +135,12 @@ test_conf(void)
 			st.st_ino = 43;
 		a = 0;
 		r = net_dns_conf(t[i].found, t[i].v, &st, t[i].uplink, &up, &a);
-		if (r != t[i].want || (r == 1 && a != t[i].a)) {
-			fprintf(stderr, "FAIL: conf row %zu (%d, \"%s\", "
-			    "uplink %d, same %d): got %d, want %d\n", i,
-			    t[i].found, t[i].v, t[i].uplink, t[i].same, r,
-			    t[i].want);
-			failures++;
-		}
-		tests++;
+		if (!tally_check(r == t[i].want && (r != 1 || a == t[i].a),
+		    "conf row %zu", i))
+			tally_detail("(%d, \"%s\", uplink %d, same %d): "
+			    "got %d, "
+			    "want %d", t[i].found, t[i].v, t[i].uplink,
+			    t[i].same, r, t[i].want);
 	}
 	fprintf(stderr, "  ok: conf: the net_dns table ran (%zu rows)\n", i);
 }
@@ -190,52 +177,52 @@ test_want(void)
 	memset(&nd, 0, sizeof(nd));
 	nd.fd = -1;
 	applied = 0;
-	CHECK(tick(0, &nd, &in_force, &refused) == 0 && applied == 0 &&
+	tally_check(tick(0, &nd, &in_force, &refused) == 0 && applied == 0 &&
 	    in_force == 0, "no lease, no net_dns: none, nothing written");
 	lease(&nd, 2, A(10, 9, 0, 1), A(9, 9, 9, 9));
-	CHECK(tick(0, &nd, &in_force, &refused) == 1 && applied == 1 &&
+	tally_check(tick(0, &nd, &in_force, &refused) == 1 && applied == 1 &&
 	    applied_to == A(10, 9, 0, 1) && in_force == A(10, 9, 0, 1),
 	    "BOUND: the lease's first server, written once");
-	CHECK(tick(0, &nd, &in_force, &refused) == 0 && applied == 1,
+	tally_check(tick(0, &nd, &in_force, &refused) == 0 && applied == 1,
 	    "renewed, the same: nothing written again");
 	lease(&nd, 1, A(10, 9, 0, 2), 0);
-	CHECK(tick(0, &nd, &in_force, &refused) == 1 && applied == 2 &&
+	tally_check(tick(0, &nd, &in_force, &refused) == 1 && applied == 2 &&
 	    in_force == A(10, 9, 0, 2), "a new server: written");
 	lease(&nd, 2, A(169, 254, 1, 1), A(10, 9, 0, 3));
-	CHECK(tick(0, &nd, &in_force, &refused) == 1 &&
+	tally_check(tick(0, &nd, &in_force, &refused) == 1 &&
 	    in_force == A(10, 9, 0, 3) && refused == A(169, 254, 1, 1),
 	    "the first refused: the next that passes, the refusal kept");
 	lease(&nd, 2, A(10, 9, 0, 50), A(127, 0, 0, 53));
-	CHECK(tick(0, &nd, &in_force, &refused) == 1 && in_force == 0 &&
+	tally_check(tick(0, &nd, &in_force, &refused) == 1 && in_force == 0 &&
 	    applied_to == 0 && refused == A(10, 9, 0, 50),
 	    "only refused servers: none, the lease kept");
 	lease(&nd, 0, 0, 0);
 	in_force = A(1, 1, 1, 1);
-	CHECK(tick(0, &nd, &in_force, &refused) == 1 && in_force == 0 &&
+	tally_check(tick(0, &nd, &in_force, &refused) == 1 && in_force == 0 &&
 	    refused == 0, "a lease with no server: none");
 	lease(&nd, 1, A(10, 9, 0, 1), 0);
 	(void)tick(0, &nd, &in_force, &refused);
 	nd.bound = 0;
-	CHECK(tick(0, &nd, &in_force, &refused) == 1 && in_force == 0,
+	tally_check(tick(0, &nd, &in_force, &refused) == 1 && in_force == 0,
 	    "LOST, or the engine stopped: none");
 
 	/* net_dns: the operator's, before and beside any lease. */
 	memset(&nd, 0, sizeof(nd));
 	nd.fd = -1;
 	in_force = 0;
-	CHECK(tick(A(9, 9, 9, 9), &nd, &in_force, &refused) == 1 &&
+	tally_check(tick(A(9, 9, 9, 9), &nd, &in_force, &refused) == 1 &&
 	    in_force == A(9, 9, 9, 9), "net_dns, no lease yet: taken");
 	applied = 0;
 	lease(&nd, 1, A(10, 9, 0, 1), 0);
-	CHECK(tick(A(9, 9, 9, 9), &nd, &in_force, &refused) == 0 &&
+	tally_check(tick(A(9, 9, 9, 9), &nd, &in_force, &refused) == 0 &&
 	    applied == 0, "net_dns, and a lease: still net_dns, not the lease's");
 	nd.bound = 0;
-	CHECK(tick(A(9, 9, 9, 9), &nd, &in_force, &refused) == 0 &&
+	tally_check(tick(A(9, 9, 9, 9), &nd, &in_force, &refused) == 0 &&
 	    applied == 0 && in_force == A(9, 9, 9, 9),
 	    "net_dns, the lease lost: kept");
 	lease(&nd, 1, A(10, 9, 0, 1), 0);
 	nd.lease.addr = htonl(A(9, 9, 9, 9));
-	CHECK(tick(A(9, 9, 9, 9), &nd, &in_force, &refused) == 1 &&
+	tally_check(tick(A(9, 9, 9, 9), &nd, &in_force, &refused) == 1 &&
 	    in_force == 0 && refused == A(9, 9, 9, 9),
 	    "net_dns the lease makes its own address: none, never the "
 	    "lease's server");
@@ -244,7 +231,7 @@ test_want(void)
 	lease(&nd, 1, A(10, 9, 0, 1), 0);
 	in_force = A(9, 9, 9, 9);
 	apply_fails = 1;
-	CHECK(tick(0, &nd, &in_force, &refused) == -1 &&
+	tally_check(tick(0, &nd, &in_force, &refused) == -1 &&
 	    in_force == A(9, 9, 9, 9), "apply failed: -1, in force unchanged");
 	apply_fails = 0;
 }
@@ -256,18 +243,18 @@ test_ip(void)
 	char		buf[80], small[40];
 
 	(void)net_tap_plan(2, &nt);
-	CHECK(net_ip_format(&nt, 1, buf, sizeof(buf)) == 0 &&
+	tally_check(net_ip_format(&nt, 1, buf, sizeof(buf)) == 0 &&
 	    strcmp(buf, "100.64.0.10::100.64.0.9:255.255.255.252:::off:"
 	    "100.64.0.9") == 0, "a switch client: dns0 its gateway");
-	CHECK(net_ip_format(&nt, 0, buf, sizeof(buf)) == 0 &&
+	tally_check(net_ip_format(&nt, 0, buf, sizeof(buf)) == 0 &&
 	    strcmp(buf, "100.64.0.10::100.64.0.9:255.255.255.252:::off") == 0,
 	    "a nat client: no dns0, dom0 sends no DNS on");
 	(void)net_tap_plan(NET_TAP_MAX_INDEX - 1, &nt);
-	CHECK(net_ip_format(&nt, 1, buf, sizeof(buf)) == 0 &&
+	tally_check(net_ip_format(&nt, 1, buf, sizeof(buf)) == 0 &&
 	    strcmp(buf, "100.127.255.254::100.127.255.253:255.255.255.252:::"
 	    "off:100.127.255.253") == 0,
 	    "the longest there is fits: 70 bytes, net_ip's 80");
-	CHECK(net_ip_format(&nt, 1, small, sizeof(small)) == -1,
+	tally_check(net_ip_format(&nt, 1, small, sizeof(small)) == -1,
 	    "one that does not fit: -1, never cut");
 }
 
@@ -283,40 +270,41 @@ test_ntp(void)
 	char		buf[80];
 
 	memset(&nd, 0, sizeof(nd));
-	CHECK(net_ntp_want(NULL, 0, &nd, want, &ref) == 0 && ref == 0,
+	tally_check(net_ntp_want(NULL, 0, &nd, want, &ref) == 0 && ref == 0,
 	    "ntp: no lease, no servers");
 	lease(&nd, 0, 0, 0);
-	CHECK(net_ntp_want(NULL, 0, &nd, want, &ref) == 0 && ref == 0,
+	tally_check(net_ntp_want(NULL, 0, &nd, want, &ref) == 0 && ref == 0,
 	    "ntp: a lease with no option 42, no servers");
 	nd.lease.nntp = 3;
 	nd.lease.ntp[0] = htonl(A(127, 0, 0, 123));
 	nd.lease.ntp[1] = htonl(A(10, 9, 0, 123));
 	nd.lease.ntp[2] = htonl(A(10, 9, 0, 50));	/* the lease's own */
-	CHECK(net_ntp_want(NULL, 0, &nd, want, &ref) == 1 && want[0] ==
+	tally_check(net_ntp_want(NULL, 0, &nd, want, &ref) == 1 && want[0] ==
 	    A(10, 9, 0, 123) && ref == A(127, 0, 0, 123),
 	    "ntp: 127/8 and the lease's own refused, as a resolver's are");
 	nd.lease.nntp = NET_DHCP_NTP_MAX;
 	nd.lease.ntp[0] = htonl(A(9, 9, 9, 9));
 	nd.lease.ntp[2] = htonl(A(8, 8, 8, 8));
 	nd.lease.ntp[3] = htonl(A(1, 1, 1, 1));
-	CHECK(net_ntp_want(NULL, 0, &nd, want, &ref) == NET_DHCP_NTP_MAX &&
+	tally_check(net_ntp_want(NULL, 0, &nd, want,
+	    &ref) == NET_DHCP_NTP_MAX &&
 	    want[0] == A(9, 9, 9, 9) && want[3] == A(1, 1, 1, 1) && ref == 0,
 	    "ntp: four servers, in the lease's order");
 	nd.lease.nntp = NET_DHCP_NTP_MAX + 1;
-	CHECK(net_ntp_want(NULL, 0, &nd, want, &ref) == NET_DHCP_NTP_MAX,
+	tally_check(net_ntp_want(NULL, 0, &nd, want, &ref) == NET_DHCP_NTP_MAX,
 	    "ntp: a count past the most read no further");
 	nd.bound = 0;
-	CHECK(net_ntp_want(NULL, 0, &nd, want, &ref) == 0,
+	tally_check(net_ntp_want(NULL, 0, &nd, want, &ref) == 0,
 	    "ntp: a lease not applied, no servers");
-	CHECK(net_ntp_list(want, 2, buf, sizeof(buf)) == 0 &&
+	tally_check(net_ntp_list(want, 2, buf, sizeof(buf)) == 0 &&
 	    strcmp(buf, "9.9.9.9,10.9.0.123") == 0,
 	    "ntp list: two, comma between");
-	CHECK(net_ntp_list(want, 1, buf, sizeof(buf)) == 0 &&
+	tally_check(net_ntp_list(want, 1, buf, sizeof(buf)) == 0 &&
 	    strcmp(buf, "9.9.9.9") == 0, "ntp list: one");
-	CHECK(net_ntp_list(want, 0, buf, sizeof(buf)) == -1 &&
+	tally_check(net_ntp_list(want, 0, buf, sizeof(buf)) == -1 &&
 	    net_ntp_list(big, NET_DHCP_NTP_MAX + 1, buf, sizeof(buf)) == -1,
 	    "ntp list: none, and past the most, refused");
-	CHECK(net_ntp_list(want, 2, buf, 18) == -1 &&
+	tally_check(net_ntp_list(want, 2, buf, 18) == -1 &&
 	    net_ntp_list(want, 2, buf, 19) == 0,
 	    "ntp list: a buffer a byte short, refused; exact, taken");
 }
@@ -336,24 +324,24 @@ test_ntp_conf_want(void)
 	const uint32_t	own[] = { A(10, 9, 0, 50), A(10, 9, 0, 255) };
 
 	memset(&nd, 0, sizeof(nd));
-	CHECK(net_ntp_want(conf, 3, &nd, want, &ref) == 0 && ref == 0,
+	tally_check(net_ntp_want(conf, 3, &nd, want, &ref) == 0 && ref == 0,
 	    "ntp conf: no lease, no servers -- not net_ntp's either");
 	lease(&nd, 0, 0, 0);
 	nd.lease.nntp = 1;
 	nd.lease.ntp[0] = htonl(A(10, 9, 0, 123));
-	CHECK(net_ntp_want(conf, 3, &nd, want, &ref) == 2 &&
+	tally_check(net_ntp_want(conf, 3, &nd, want, &ref) == 2 &&
 	    want[0] == A(192, 0, 2, 1) && want[1] == A(192, 0, 2, 2) &&
 	    ref == A(10, 9, 0, 50),
 	    "ntp conf: net_ntp's, in order, over the lease's; the lease's own "
 	    "address refused");
-	CHECK(net_ntp_want(own, 2, &nd, want, &ref) == 0 &&
+	tally_check(net_ntp_want(own, 2, &nd, want, &ref) == 0 &&
 	    ref == A(10, 9, 0, 50),
 	    "ntp conf: all refused against the lease: none, never the lease's");
-	CHECK(net_ntp_want(conf, 0, &nd, want, &ref) == 1 &&
+	tally_check(net_ntp_want(conf, 0, &nd, want, &ref) == 1 &&
 	    want[0] == A(10, 9, 0, 123),
 	    "ntp conf: none named, the lease's");
 	nd.lease.nntp = 0;
-	CHECK(net_ntp_want(conf, 3, &nd, want, &ref) == 2 &&
+	tally_check(net_ntp_want(conf, 3, &nd, want, &ref) == 2 &&
 	    want[0] == A(192, 0, 2, 1),
 	    "ntp conf: a lease with no option 42: net_ntp's still");
 }
@@ -423,15 +411,12 @@ test_ntp_conf(void)
 		n = 0;
 		r = net_ntp_conf(t[i].found, t[i].v, &st, t[i].uplink, &up, a,
 		    &n);
-		if (r != t[i].want || (r == 1 && (n != t[i].n ||
-		    a[0] != t[i].a0 || (n == 4 && a[3] != t[i].a3)))) {
-			fprintf(stderr, "FAIL: ntp conf row %zu (%d, \"%s\", "
-			    "uplink %d, same %d): got %d (%d), want %d (%d)\n",
-			    i, t[i].found, t[i].v, t[i].uplink, t[i].same, r,
-			    n, t[i].want, t[i].n);
-			failures++;
-		}
-		tests++;
+		if (!tally_check(r == t[i].want && (r != 1 || (n == t[i].n &&
+		    a[0] == t[i].a0 && (n != 4 || a[3] == t[i].a3))),
+		    "ntp conf row %zu", i))
+			tally_detail("(%d, \"%s\", uplink %d, same %d): got %d "
+			    "(%d), want %d (%d)", t[i].found, t[i].v,
+			    t[i].uplink, t[i].same, r, n, t[i].want, t[i].n);
 	}
 	fprintf(stderr, "  ok: ntp conf: the net_ntp table ran (%zu rows)\n",
 	    i);
@@ -440,6 +425,7 @@ test_ntp_conf(void)
 int
 main(void)
 {
+	tally_unplanned();
 	test_ok();
 	test_conf();
 	test_want();
@@ -447,6 +433,5 @@ main(void)
 	test_ntp();
 	test_ntp_conf_want();
 	test_ntp_conf();
-	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures != 0);
+	return (tally_done());
 }

@@ -24,22 +24,11 @@
  */
 
 #include "kernel/modules.h"
+#include "tally.h"
 
 #include <stdio.h>
 #include <string.h>
 
-static int	failures;
-static int	tests;
-
-#define CHECK(cond, name) do {						\
-	tests++;							\
-	if (!(cond)) {							\
-		fprintf(stderr, "FAIL: %s\n", (name));			\
-		failures++;						\
-	} else {							\
-		fprintf(stderr, "  ok: %s\n", (name));			\
-	}								\
-} while (0)
 
 /* Parse a copy of s; the caller reads path[] and the counts. */
 static int
@@ -56,46 +45,47 @@ main(void)
 	char	*path[MODULES_MAX + 1];
 	int	n, over, i;
 
+	tally_unplanned();
 	fprintf(stderr, "--- test_modules ---\n");
 
 	n = parse("a/b.ko\nc/d.ko\n", buf, sizeof(buf), path, MODULES_MAX,
 	    &over);
-	CHECK(n == 2 && over == 0 && strcmp(path[0], "a/b.ko") == 0 &&
+	tally_check(n == 2 && over == 0 && strcmp(path[0], "a/b.ko") == 0 &&
 	    strcmp(path[1], "c/d.ko") == 0,
 	    "two lines with a final newline: two whole paths");
 
 	n = parse("a/b.ko\nc/d.ko", buf, sizeof(buf), path, MODULES_MAX,
 	    &over);
-	CHECK(n == 2 && over == 0 && strcmp(path[0], "a/b.ko") == 0 &&
+	tally_check(n == 2 && over == 0 && strcmp(path[0], "a/b.ko") == 0 &&
 	    strcmp(path[1], "c/d.ko") == 0,
 	    "no final newline: the last path keeps its last byte");
 
 	n = parse("virtio.ko", buf, sizeof(buf), path, MODULES_MAX, &over);
-	CHECK(n == 1 && strcmp(path[0], "virtio.ko") == 0,
+	tally_check(n == 1 && strcmp(path[0], "virtio.ko") == 0,
 	    "one line, no newline: whole");
 
 	n = parse("virtio.ko\n", buf, sizeof(buf), path, MODULES_MAX, &over);
-	CHECK(n == 1 && strcmp(path[0], "virtio.ko") == 0,
+	tally_check(n == 1 && strcmp(path[0], "virtio.ko") == 0,
 	    "one line with a newline: whole");
 
 	n = parse("x", buf, sizeof(buf), path, MODULES_MAX, &over);
-	CHECK(n == 1 && strcmp(path[0], "x") == 0,
+	tally_check(n == 1 && strcmp(path[0], "x") == 0,
 	    "a one-character last line is not lost");
 
 	n = parse("", buf, sizeof(buf), path, MODULES_MAX, &over);
-	CHECK(n == 0 && over == 0, "an empty list is empty");
+	tally_check(n == 0 && over == 0, "an empty list is empty");
 
 	n = parse("\n\n\n", buf, sizeof(buf), path, MODULES_MAX, &over);
-	CHECK(n == 0 && over == 0, "only newlines is empty");
+	tally_check(n == 0 && over == 0, "only newlines is empty");
 
 	n = parse("\na.ko\n\n\nb.ko\n\n", buf, sizeof(buf), path, MODULES_MAX,
 	    &over);
-	CHECK(n == 2 && strcmp(path[0], "a.ko") == 0 &&
+	tally_check(n == 2 && strcmp(path[0], "a.ko") == 0 &&
 	    strcmp(path[1], "b.ko") == 0,
 	    "blank lines between and around entries are skipped");
 
 	n = parse("a.ko\nb.ko\nc.ko\n", buf, sizeof(buf), path, 2, &over);
-	CHECK(n == 2 && over == 1 && strcmp(path[1], "b.ko") == 0,
+	tally_check(n == 2 && over == 1 && strcmp(path[1], "b.ko") == 0,
 	    "more lines than the agent honours: the first max, and the "
 	    "overflow counted");
 
@@ -107,10 +97,9 @@ main(void)
 		strcat(long_list, one);
 	}
 	n = parse(long_list, buf, sizeof(buf), path, MODULES_MAX, &over);
-	CHECK(n == MODULES_MAX && over == 3 &&
+	tally_check(n == MODULES_MAX && over == 3 &&
 	    strcmp(path[MODULES_MAX - 1], "m31.ko") == 0,
 	    "MODULES_MAX + 3 lines: MODULES_MAX paths, three over");
 
-	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures != 0);
+	return (tally_done());
 }

@@ -94,6 +94,7 @@
 #include "lib/libsession/mon_tm.h"
 #include "regress/e2e.h"
 #include "regress/tally.h"
+#include "tally.h"
 
 #include <sys/ioctl.h>
 #include <sys/mount.h>
@@ -206,12 +207,6 @@ static int		 n_anchor_low, n_anchor_off, n_anchor_age;
  */
 static int		 cut_due, n_checked_due;
 static int		 n_full_due;	/* copy jobs, the place full */
-
-static void
-check(int ok, const char *what)
-{
-	(void)tally_check(ok, "%s", what);
-}
 
 /* A step's broken rule: kept for its leg's check, the first few said. */
 static void
@@ -1653,7 +1648,8 @@ suite(int argc, char **argv)
 	    make_fs(simg, STORE_SIZE) != 0 || make_fs(place, PLACE_SIZE) != 0 ||
 	    (slfd = loop_on(simg, 0, sdev, sizeof(sdev))) < 0 ||
 	    mount(sdev, store, "xfs", 0, NULL) != 0) {
-		check(0, "rig: the store and the place, XFS with reflink");
+		tally_check(0,
+		    "rig: the store and the place, XFS with reflink");
 		goto clean;
 	}
 	store_on = 1;
@@ -1668,13 +1664,13 @@ suite(int argc, char **argv)
 	    pwrite(fd, "LUKS\xba\xbe", 6, 0) != 6 || fsync(fd) != 0 ||
 	    dmcrypt_open(fd, homekey, sizeof(homekey),
 	    DMCRYPT_LUKS2_OFFSET_SECTORS, node, NULL, &dc) != 0) {
-		check(0, "rig: the home image, LUKS-framed, mapped");
+		tally_check(0, "rig: the home image, LUKS-framed, mapped");
 		goto clean;
 	}
 	/* fd is dc.img_fd now: its flock held for the mapping's life. */
 	if (run((const char *[]){ "mkfs.xfs", "-q", "-f", node, NULL },
 	    NULL) != 0 || mount(node, homemnt, "xfs", 0, NULL) != 0) {
-		check(0, "rig: the home's XFS");
+		tally_check(0, "rig: the home's XFS");
 		goto clean;
 	}
 	home_on = 1;
@@ -1694,7 +1690,7 @@ suite(int argc, char **argv)
 		j.point_fd = j.anchor_fd = -1;
 		if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0,
 		    kv) != 0 || pipe(mo) != 0 || vm_up(&vm, -1) != 0) {
-			check(0, "rig: the backup VM");
+			tally_check(0, "rig: the backup VM");
 			goto clean;
 		}
 		/* The key child, as the monitor's: the password its own. */
@@ -1723,7 +1719,8 @@ suite(int argc, char **argv)
 		memcpy(rec.hdr, pm.hdr, sizeof(rec.hdr));
 		explicit_bzero(&pm, sizeof(pm));
 		(void)snprintf(rec.addr, sizeof(rec.addr), "usb:%s/", o.uuid);
-		check(o.code == PLACE_MADE, "rig: the place made on a blank "
+		tally_check(o.code == PLACE_MADE,
+		    "rig: the place made on a blank "
 		    "XFS, its header under the password");
 		if (o.code != PLACE_MADE)
 			goto clean;
@@ -1748,34 +1745,38 @@ suite(int argc, char **argv)
 	}
 	k = days * 24 - 1;
 	/* Never a pass with nothing done: most hours worked are points. */
-	check(n_points >= days * 12 && n_copies >= days * 10,
+	tally_check(n_points >= days * 12 && n_copies >= days * 10,
 	    "the hours worked taken as points and copied (not a run of "
 	    "nothing)");
-	check(nviolall == 0, "every hour's rules held: a base read first only "
+	tally_check(nviolall == 0,
+	    "every hour's rules held: a base read first only "
 	    "after a cut, a whole copy only when due, a scrub a day, a clock "
 	    "behind and a full place writing nothing");
 	/* Each damage is found by the scrub a day after it, at the latest. */
 	if (days > 16)
-		check(n_damaged == (days > 48 ? 2 : 1), "the spoiled copy (and "
+		tally_check(n_damaged == (days > 48 ? 2 : 1),
+		    "the spoiled copy (and "
 		    "the rotted block) found by the scrub, once each");
-	check(n_checked == n_checked_due && (days <= 10 ||
+	tally_check(n_checked == n_checked_due && (days <= 10 ||
 	    n_checked_due >= 2), "a base read back first exactly after each "
 	    "copy cut short (d3's pull, d10's power cut), never else");
 	/* None while the place is out, d30 06Z to d45 12Z. */
 	nout = days > 45 ? 15 : days > 30 ? days - 30 : 0;
-	check(n_scrubs >= days - 2 - nout && n_scrubs <= days + 4,
+	tally_check(n_scrubs >= days - 2 - nout && n_scrubs <= days + 4,
 	    "a scrub a day the place is in");
 	if (days > 61)
-		check(n_anchor_low == 1 && n_anchor_off == 1 &&
+		tally_check(n_anchor_low == 1 && n_anchor_off == 1 &&
 		    n_anchor_age == 1, "the anchor dropped once for each "
 		    "cause: the store low, points off, 14 days with no copy");
 	/* The faults fired: a store low and a place full that never were
 	 * test nothing. */
 	if (days > 56)
-		check(n_lowstore == 6, "d55: the store under 5% free, no point "
+		tally_check(n_lowstore == 6,
+		    "d55: the store under 5%% free, no point "
 		    "those hours");
 	if (days > 51)
-		check(n_full == n_full_due && n_full_due >= 1, "d50: the place "
+		tally_check(n_full == n_full_due && n_full_due >= 1,
+		    "d50: the place "
 		    "full, every copy refused, none else");
 
 	nviol = nviolall = 0;
@@ -1783,7 +1784,8 @@ suite(int argc, char **argv)
 	points_end(T0 + (long long)k * 3600 + 120);
 	printf("    %d points read wrong as rescue reads them (norecovery), "
 	    "%d wrong with their log replayed\n", n_norec_bad, n_rec_bad);
-	check(nviolall == 0, "every point the bytes it was taken with, its "
+	tally_check(nviolall == 0,
+	    "every point the bytes it was taken with, its "
 	    "travel.log its hour's; the last day's all kept, one a day and a "
 	    "week before");
 
@@ -1799,7 +1801,8 @@ suite(int argc, char **argv)
 	}
 	bads = pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) ?
 	    WEXITSTATUS(st) : 1;
-	check(bads == 0, "every copy on the place restores to the point it "
+	tally_check(bads == 0,
+	    "every copy on the place restores to the point it "
 	    "was copied from, or is refused when its block is a bad one; "
 	    "the last day's copies all there; the old password refused");
 

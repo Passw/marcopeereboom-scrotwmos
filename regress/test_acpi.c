@@ -32,6 +32,7 @@
 
 #include "vmm/acpi.h"
 #include "vmm/vmm.h"
+#include "tally.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -39,18 +40,6 @@
 #define BASE	0xe0000ULL
 #define LEN	0x1000
 
-static int	failures;
-static int	tests;
-
-#define CHECK(cond, name) do {						\
-	tests++;							\
-	if (!(cond)) {							\
-		fprintf(stderr, "FAIL: %s\n", (name));			\
-		failures++;						\
-	} else {							\
-		fprintf(stderr, "  ok: %s\n", (name));			\
-	}								\
-} while (0)
 
 static uint16_t
 rd16(const uint8_t *p, size_t off)
@@ -313,73 +302,72 @@ main(void)
 	const uint8_t	*rsdp, *xsdt, *fadt, *madt, *dsdt, *aml;
 	size_t		 used, aml_len, scope;
 
+	tally_unplanned();
 	fprintf(stderr, "--- test_acpi ---\n");
 
-	CHECK(acpi_build(buf, LEN - 1, BASE, ACPI_DEV_CONSOLE, 1, 0, NULL,
+	tally_check(acpi_build(buf, LEN - 1, BASE, ACPI_DEV_CONSOLE, 1, 0, NULL,
 	    0) == 0,
 	    "a block under the 4K the tables are laid out in is refused");
 
 	used = acpi_build(buf, LEN, BASE, ACPI_DEV_CONSOLE | ACPI_DEV_DISK, 1,
 	    0, NULL, 0);
-	CHECK(used > 0 && used <= LEN, "both devices fit in the block");
+	tally_check(used > 0 && used <= LEN, "both devices fit in the block");
 
 	rsdp = buf;
-	CHECK(memcmp(rsdp, "RSD PTR ", 8) == 0 && rsdp[15] == 2 &&
+	tally_check(memcmp(rsdp, "RSD PTR ", 8) == 0 && rsdp[15] == 2 &&
 	    rd32(rsdp, 20) == 36,
 	    "RSDP: signature, revision 2, length 36");
-	CHECK(sums_to_zero(rsdp, 20) && sums_to_zero(rsdp, 36),
+	tally_check(sums_to_zero(rsdp, 20) && sums_to_zero(rsdp, 36),
 	    "RSDP: both checksums");
 
 	xsdt = at(buf, rd64(rsdp, 24));
-	CHECK(xsdt != NULL && memcmp(xsdt, "XSDT", 4) == 0 &&
+	tally_check(xsdt != NULL && memcmp(xsdt, "XSDT", 4) == 0 &&
 	    rd32(xsdt, 4) == 36 + 16 && sums_to_zero(xsdt, rd32(xsdt, 4)),
 	    "XSDT: in the block, two entries, checksum");
 	dsdt = chain(buf, &fadt, &madt);
-	CHECK(fadt != NULL && madt != NULL && dsdt != NULL,
+	tally_check(fadt != NULL && madt != NULL && dsdt != NULL,
 	    "the chain RSDP -> XSDT -> FADT -> DSDT, and the MADT, all land");
 	if (fadt == NULL || madt == NULL || dsdt == NULL) {
-		fprintf(stderr, "--- %d/%d passed ---\n", tests - failures,
-		    tests);
 		return (1);
 	}
 
-	CHECK(memcmp(fadt, "FACP", 4) == 0 && rd32(fadt, 4) == 276 &&
+	tally_check(memcmp(fadt, "FACP", 4) == 0 && rd32(fadt, 4) == 276 &&
 	    fadt[8] == 6 && sums_to_zero(fadt, 276),
 	    "FADT: revision 6, 276 bytes, checksum");
-	CHECK((rd32(fadt, 112) & (1U << 20)) != 0,
+	tally_check((rd32(fadt, 112) & (1U << 20)) != 0,
 	    "FADT: hardware-reduced, no PM registers to emulate");
-	CHECK(rd16(fadt, 109) == ((1U << 2) | (1U << 5)),
+	tally_check(rd16(fadt, 109) == ((1U << 2) | (1U << 5)),
 	    "FADT: boot arch says no VGA and no CMOS RTC, nothing to poll");
-	CHECK(gas_is_port(fadt, 244, ACPI_SLEEP_CTL_PORT) &&
+	tally_check(gas_is_port(fadt, 244, ACPI_SLEEP_CTL_PORT) &&
 	    gas_is_port(fadt, 256, ACPI_SLEEP_STS_PORT),
 	    "FADT: the sleep control and status registers are the VMM's ports");
-	CHECK((rd32(fadt, 112) & (1U << 10)) != 0,
+	tally_check((rd32(fadt, 112) & (1U << 10)) != 0,
 	    "FADT: RESET_REG_SUP, so a kernel reboots through the register");
-	CHECK(gas_is_port(fadt, 116, ACPI_RESET_PORT) &&
+	tally_check(gas_is_port(fadt, 116, ACPI_RESET_PORT) &&
 	    fadt[128] == ACPI_RESET_VALUE,
 	    "FADT: the reset register is the VMM's port, with its value");
-	CHECK(rd32(fadt, 40) == (uint32_t)rd64(fadt, 140),
+	tally_check(rd32(fadt, 40) == (uint32_t)rd64(fadt, 140),
 	    "FADT: X_DSDT and DSDT name the same table");
 
-	CHECK(memcmp(madt, "APIC", 4) == 0 &&
+	tally_check(memcmp(madt, "APIC", 4) == 0 &&
 	    rd32(madt, 4) == 36 + 8 + 8 + 12 &&
 	    sums_to_zero(madt, rd32(madt, 4)),
 	    "MADT: in the block, one LAPIC and one IOAPIC entry, checksum");
-	CHECK(rd32(madt, 36) == 0xfee00000U && (rd32(madt, 40) & 1) != 0,
+	tally_check(rd32(madt, 36) == 0xfee00000U && (rd32(madt, 40) & 1) != 0,
 	    "MADT: the local APIC address, the 8259s present");
-	CHECK(madt[44] == 0 && madt[45] == 8 && madt[46] == 0 &&
+	tally_check(madt[44] == 0 && madt[45] == 8 && madt[46] == 0 &&
 	    madt[47] == 0 && rd32(madt, 48) == 1,
 	    "MADT: processor 0, APIC id 0, enabled");
-	CHECK(madt[52] == 1 && madt[53] == 12 &&
+	tally_check(madt[52] == 1 && madt[53] == 12 &&
 	    rd32(madt, 56) == 0xfec00000U && rd32(madt, 60) == 0,
 	    "MADT: IOAPIC 0 at its address, GSI base 0");
 
-	CHECK(memcmp(dsdt, "DSDT", 4) == 0 && dsdt[8] == 2 &&
+	tally_check(memcmp(dsdt, "DSDT", 4) == 0 && dsdt[8] == 2 &&
 	    sums_to_zero(dsdt, rd32(dsdt, 4)),
 	    "DSDT: revision 2, checksum");
 	aml = dsdt + 36;
 	aml_len = rd32(dsdt, 4) - 36;
-	CHECK(aml_len > sizeof(s5_pkg) &&
+	tally_check(aml_len > sizeof(s5_pkg) &&
 	    memcmp(aml, s5_pkg, sizeof(s5_pkg)) == 0,
 	    "DSDT: \\_S5_ first, the soft-off sleep type, byte for byte");
 	/*
@@ -387,41 +375,41 @@ main(void)
 	 * + two devices, encoded 0x4f 0x0a.
 	 */
 	scope = sizeof(s5_pkg);
-	CHECK(aml_len == scope + 1 + 2 + 5 + sizeof(com1_dev) +
+	tally_check(aml_len == scope + 1 + 2 + 5 + sizeof(com1_dev) +
 	    sizeof(console_dev) + sizeof(disk_dev) &&
 	    aml[scope] == 0x10 && aml[scope + 1] == 0x4f &&
 	    aml[scope + 2] == 0x0a &&
 	    memcmp(aml + scope + 3, "\\_SB_", 5) == 0,
 	    "DSDT: Scope(\\_SB) with a two-byte PkgLength of 175");
 	aml += scope + 8;
-	CHECK(memcmp(aml, com1_dev, sizeof(com1_dev)) == 0,
+	tally_check(memcmp(aml, com1_dev, sizeof(com1_dev)) == 0,
 	    "DSDT: the serial port, byte for byte");
-	CHECK(memcmp(aml + sizeof(com1_dev), console_dev,
+	tally_check(memcmp(aml + sizeof(com1_dev), console_dev,
 	    sizeof(console_dev)) == 0,
 	    "DSDT: the console device, byte for byte");
-	CHECK(memcmp(aml + sizeof(com1_dev) + sizeof(console_dev), disk_dev,
+	tally_check(memcmp(aml + sizeof(com1_dev) + sizeof(console_dev),
+	    disk_dev,
 	    sizeof(disk_dev)) == 0, "DSDT: the disk device, byte for byte");
 
 	/* CONSOLE, DISK and the share: the third device joins the body. */
 	used = acpi_build(buf, LEN, BASE, ACPI_DEV_CONSOLE | ACPI_DEV_DISK |
 	    ACPI_DEV_FS, 1, 0, NULL, 0);
 	dsdt = chain(buf, NULL, NULL);
-	CHECK(used > 0 && dsdt != NULL, "three devices: built, the chain lands");
+	tally_check(used > 0 && dsdt != NULL,
+	    "three devices: built, the chain lands");
 	if (dsdt == NULL) {
-		fprintf(stderr, "--- %d/%d passed ---\n", tests - failures,
-		    tests);
-		return (1);
+		return (tally_done());
 	}
 	aml = dsdt + 36;
 	aml_len = rd32(dsdt, 4) - 36;
 	/* ScopeOp PkgLength 236 = 175 + the share device, encoded 0x4c 0x0e. */
-	CHECK(aml_len == scope + 1 + 2 + 5 + sizeof(com1_dev) +
+	tally_check(aml_len == scope + 1 + 2 + 5 + sizeof(com1_dev) +
 	    sizeof(console_dev) + sizeof(disk_dev) + sizeof(share_dev) &&
 	    aml[scope] == 0x10 && aml[scope + 1] == 0x4c &&
 	    aml[scope + 2] == 0x0e,
 	    "DSDT: Scope(\\_SB) with a two-byte PkgLength of 236");
 	aml += scope + 8;
-	CHECK(memcmp(aml + sizeof(com1_dev) + sizeof(console_dev) +
+	tally_check(memcmp(aml + sizeof(com1_dev) + sizeof(console_dev) +
 	    sizeof(disk_dev), share_dev, sizeof(share_dev)) == 0 &&
 	    sums_to_zero(dsdt, rd32(dsdt, 4)),
 	    "DSDT: the share device, byte for byte, checksum");
@@ -430,23 +418,22 @@ main(void)
 	used = acpi_build(buf, LEN, BASE, ACPI_DEV_CONSOLE | ACPI_DEV_DISK |
 	    ACPI_DEV_FS | ACPI_DEV_BALLOON, 1, 0, NULL, 0);
 	dsdt = chain(buf, NULL, NULL);
-	CHECK(used > 0 && dsdt != NULL, "four devices: built, the chain lands");
+	tally_check(used > 0 && dsdt != NULL,
+	    "four devices: built, the chain lands");
 	if (dsdt == NULL) {
-		fprintf(stderr, "--- %d/%d passed ---\n", tests - failures,
-		    tests);
-		return (1);
+		return (tally_done());
 	}
 	aml = dsdt + 36;
 	aml_len = rd32(dsdt, 4) - 36;
 	/* ScopeOp PkgLength 297 = 236 + the balloon device, encoded 0x49 0x12. */
-	CHECK(aml_len == scope + 1 + 2 + 5 + sizeof(com1_dev) +
+	tally_check(aml_len == scope + 1 + 2 + 5 + sizeof(com1_dev) +
 	    sizeof(console_dev) + sizeof(disk_dev) + sizeof(share_dev) +
 	    sizeof(balloon_dev) &&
 	    aml[scope] == 0x10 && aml[scope + 1] == 0x49 &&
 	    aml[scope + 2] == 0x12,
 	    "DSDT: Scope(\\_SB) with a two-byte PkgLength of 297");
 	aml += scope + 8;
-	CHECK(memcmp(aml + sizeof(com1_dev) + sizeof(console_dev) +
+	tally_check(memcmp(aml + sizeof(com1_dev) + sizeof(console_dev) +
 	    sizeof(disk_dev) + sizeof(share_dev), balloon_dev,
 	    sizeof(balloon_dev)) == 0 && sums_to_zero(dsdt, rd32(dsdt, 4)),
 	    "DSDT: the balloon device, byte for byte, checksum");
@@ -455,39 +442,38 @@ main(void)
 	used = acpi_build(buf, LEN, BASE, ACPI_DEV_CONSOLE | ACPI_DEV_DISK |
 	    ACPI_DEV_FS | ACPI_DEV_BALLOON | ACPI_DEV_NET, 1, 0, NULL, 0);
 	dsdt = chain(buf, NULL, NULL);
-	CHECK(used > 0 && dsdt != NULL, "five devices: built, the chain lands");
+	tally_check(used > 0 && dsdt != NULL,
+	    "five devices: built, the chain lands");
 	if (dsdt == NULL) {
-		fprintf(stderr, "--- %d/%d passed ---\n", tests - failures,
-		    tests);
-		return (1);
+		return (tally_done());
 	}
 	aml = dsdt + 36;
 	aml_len = rd32(dsdt, 4) - 36;
 	/* ScopeOp PkgLength 358 = 297 + the net device, encoded 0x46 0x16. */
-	CHECK(aml_len == scope + 1 + 2 + 5 + sizeof(com1_dev) +
+	tally_check(aml_len == scope + 1 + 2 + 5 + sizeof(com1_dev) +
 	    sizeof(console_dev) + sizeof(disk_dev) + sizeof(share_dev) +
 	    sizeof(balloon_dev) + sizeof(net_dev) &&
 	    aml[scope] == 0x10 && aml[scope + 1] == 0x46 &&
 	    aml[scope + 2] == 0x16,
 	    "DSDT: Scope(\\_SB) with a two-byte PkgLength of 358");
 	aml += scope + 8;
-	CHECK(memcmp(aml + sizeof(com1_dev) + sizeof(console_dev) +
+	tally_check(memcmp(aml + sizeof(com1_dev) + sizeof(console_dev) +
 	    sizeof(disk_dev) + sizeof(share_dev) + sizeof(balloon_dev), net_dev,
 	    sizeof(net_dev)) == 0 && sums_to_zero(dsdt, rd32(dsdt, 4)),
 	    "DSDT: the net device, byte for byte, checksum");
 
 	used = acpi_build(buf, LEN, BASE, ACPI_DEV_DISK, 1, 0, NULL, 0);
 	dsdt = chain(buf, NULL, NULL);
-	CHECK(used > 0 && dsdt != NULL, "one device: built, the chain lands");
+	tally_check(used > 0 && dsdt != NULL,
+	    "one device: built, the chain lands");
 	if (dsdt == NULL) {
-		fprintf(stderr, "--- %d/%d passed ---\n", tests - failures,
-		    tests);
-		return (1);
+		return (tally_done());
 	}
 	aml = dsdt + 36 + scope;
 	aml_len = rd32(dsdt, 4) - 36 - scope;
 	/* COM1 and one device: a 112-byte body, PkgLength 114. */
-	CHECK(aml_len == 1 + 2 + 5 + sizeof(com1_dev) + sizeof(disk_dev) &&
+	tally_check(aml_len == 1 + 2 + 5 + sizeof(com1_dev) +
+	    sizeof(disk_dev) &&
 	    aml[0] == 0x10 && aml[1] == 0x42 && aml[2] == 0x07 &&
 	    memcmp(aml + 8 + sizeof(com1_dev), disk_dev,
 	    sizeof(disk_dev)) == 0 && sums_to_zero(dsdt, rd32(dsdt, 4)),
@@ -495,15 +481,15 @@ main(void)
 
 	used = acpi_build(buf, LEN, BASE, 0, 1, 0, NULL, 0);
 	dsdt = chain(buf, NULL, NULL);
-	CHECK(used > 0 && dsdt != NULL, "no device: built, the chain lands");
+	tally_check(used > 0 && dsdt != NULL,
+	    "no device: built, the chain lands");
 	if (dsdt == NULL) {
-		fprintf(stderr, "--- %d/%d passed ---\n", tests - failures,
-		    tests);
-		return (1);
+		return (tally_done());
 	}
 	aml = dsdt + 36 + scope;
 	/* COM1 alone: a 51-byte body, one PkgLength byte, 52. */
-	CHECK(rd32(dsdt, 4) == 36 + scope + 1 + 1 + 5 + sizeof(com1_dev) &&
+	tally_check(rd32(dsdt,
+	    4) == 36 + scope + 1 + 1 + 5 + sizeof(com1_dev) &&
 	    aml[1] == 0x34 &&
 	    memcmp(aml + 7, com1_dev, sizeof(com1_dev)) == 0 &&
 	    sums_to_zero(dsdt, rd32(dsdt, 4)),
@@ -540,10 +526,10 @@ main(void)
 			    madt[45 + n * 8] == 12 &&
 			    rd32(madt, 48 + n * 8) == 0xfec00000U;
 			fprintf(stderr, "  %d vcpus:\n", n);
-			CHECK(ok, "MADT: a LAPIC for each vcpu, then the "
+			tally_check(ok, "MADT: a LAPIC for each vcpu, then the "
 			    "IOAPIC, the DSDT after it whole");
 		}
-		CHECK(acpi_build(buf, LEN, BASE, 0, 0, 0, NULL, 0) == 0 &&
+		tally_check(acpi_build(buf, LEN, BASE, 0, 0, 0, NULL, 0) == 0 &&
 		    acpi_build(buf, LEN, BASE, 0, VMM_NVCPU_MAX + 1, 0, NULL,
 		    0) == 0,
 		    "MADT: no vcpu, and one past the most, refused");
@@ -561,17 +547,15 @@ main(void)
 		    ACPI_DEV_DISK | ACPI_DEV_PCI, 1, PCI_MEM64_END, NULL, 0);
 		xsdt = at(buf, rd64(buf, 24));
 		dsdt = chain(buf, &fadt, &madt);
-		CHECK(used > 0 && xsdt != NULL && dsdt != NULL &&
+		tally_check(used > 0 && xsdt != NULL && dsdt != NULL &&
 		    madt != NULL && rd32(xsdt, 4) == 36 + 24 &&
 		    sums_to_zero(xsdt, rd32(xsdt, 4)),
 		    "PCI: the XSDT names three tables, checksum");
 		if (xsdt == NULL || dsdt == NULL || madt == NULL) {
-			fprintf(stderr, "--- %d/%d passed ---\n",
-			    tests - failures, tests);
-			return (1);
+			return (tally_done());
 		}
 		mcfg = at(buf, rd64(xsdt, 52));
-		CHECK(mcfg != NULL && memcmp(mcfg, "MCFG", 4) == 0 &&
+		tally_check(mcfg != NULL && memcmp(mcfg, "MCFG", 4) == 0 &&
 		    rd32(mcfg, 4) == 60 && mcfg[8] == 1 &&
 		    sums_to_zero(mcfg, 60) &&
 		    sums_to_zero(fadt, rd32(fadt, 4)) &&
@@ -579,12 +563,12 @@ main(void)
 		    sums_to_zero(dsdt, rd32(dsdt, 4)),
 		    "PCI: MCFG in the block, 60 bytes, revision 1; every "
 		    "table's checksum zero");
-		CHECK(mcfg != NULL && rd64(mcfg, 36) == 0 &&
+		tally_check(mcfg != NULL && rd64(mcfg, 36) == 0 &&
 		    rd64(mcfg, 44) == PCI_ECAM_BASE && rd16(mcfg, 52) == 0 &&
 		    mcfg[54] == 0 && mcfg[55] == 0 && rd32(mcfg, 56) == 0,
 		    "PCI: MCFG's one entry: the ECAM's base, segment 0, buses "
 		    "0 to 0");
-		CHECK(mcfg != NULL && mcfg + 60 <= madt &&
+		tally_check(mcfg != NULL && mcfg + 60 <= madt &&
 		    fadt + rd32(fadt, 4) <= mcfg,
 		    "PCI: the MCFG sits between the FADT and the MADT");
 
@@ -594,7 +578,7 @@ main(void)
 		 * ScopeOp PkgLength 364 = 175 + PCI0 + MRES, 0x4c 0x16;
 		 * PCI0 and MRES after the two devices.
 		 */
-		CHECK(aml_len == scope + 1 + 2 + 5 + sizeof(com1_dev) +
+		tally_check(aml_len == scope + 1 + 2 + 5 + sizeof(com1_dev) +
 		    sizeof(console_dev) + sizeof(disk_dev) +
 		    sizeof(pci0_dev) + sizeof(mres_dev) &&
 		    aml[scope] == 0x10 && aml[scope + 1] == 0x4c &&
@@ -602,7 +586,7 @@ main(void)
 		    "PCI: Scope(\\_SB) with a two-byte PkgLength of 364");
 		pci0 = aml + scope + 8 + sizeof(com1_dev) +
 		    sizeof(console_dev) + sizeof(disk_dev);
-		CHECK(memcmp(pci0, pci0_dev, sizeof(pci0_dev)) == 0,
+		tally_check(memcmp(pci0, pci0_dev, sizeof(pci0_dev)) == 0,
 		    "PCI: PCI0, PNP0A08 and PNP0A03, _UID _SEG _BBN 0, its "
 		    "_CRS bus 0 and both windows, byte for byte");
 		/*
@@ -610,16 +594,16 @@ main(void)
 		 * the DWord's 26 (min at 10, length at 22), the QWord's
 		 * (min at 14, max at 22, length at 38).
 		 */
-		CHECK(rd32(pci0, 59 + 16 + 10) == PCI_MEM32_BASE &&
+		tally_check(rd32(pci0, 59 + 16 + 10) == PCI_MEM32_BASE &&
 		    rd32(pci0, 59 + 16 + 22) == PCI_MEM32_SIZE &&
 		    rd64(pci0, 59 + 42 + 14) == PCI_MEM64_BASE &&
 		    rd64(pci0, 59 + 42 + 22) == PCI_MEM64_END - 1 &&
 		    rd64(pci0, 59 + 42 + 38) == PCI_MEM64_END - PCI_MEM64_BASE,
 		    "PCI: the windows in _CRS are the constants");
-		CHECK(memcmp(pci0 + sizeof(pci0_dev), mres_dev,
+		tally_check(memcmp(pci0 + sizeof(pci0_dev), mres_dev,
 		    sizeof(mres_dev)) == 0,
 		    "PCI: MRES, PNP0C02 reserving the ECAM, byte for byte");
-		CHECK(find(aml, aml_len, "_PRT", 4) == NULL &&
+		tally_check(find(aml, aml_len, "_PRT", 4) == NULL &&
 		    find(aml, aml_len, "_OSC", 4) == NULL,
 		    "PCI: with no INTx line no _PRT, and no _OSC");
 
@@ -642,14 +626,14 @@ main(void)
 			used = acpi_build(buf, LEN, BASE, ACPI_DEV_PCI, 1,
 			    PCI_MEM64_END, two, 2);
 			dsdt = chain(buf, NULL, NULL);
-			CHECK(used > 0 && dsdt != NULL &&
+			tally_check(used > 0 && dsdt != NULL &&
 			    find(dsdt + 36, rd32(dsdt, 4) - 36, prt,
 			    sizeof(prt)) != NULL &&
 			    sums_to_zero(dsdt, rd32(dsdt, 4)),
 			    "PCI: two INTx lines, PCI0's _PRT after _BBN, "
 			    "GSIs 16 and 17, byte for byte");
 			memset(nine, 0, sizeof(nine));
-			CHECK(acpi_build(buf, LEN, BASE, ACPI_DEV_PCI, 1,
+			tally_check(acpi_build(buf, LEN, BASE, ACPI_DEV_PCI, 1,
 			    PCI_MEM64_END, nine, ACPI_PRT_MAX + 1) == 0,
 			    "PCI: a _PRT past ACPI_PRT_MAX lines refused");
 		}
@@ -657,7 +641,7 @@ main(void)
 		/* No 64-bit window: the QWord range is left out. */
 		used = acpi_build(buf, LEN, BASE, ACPI_DEV_PCI, 1, 0, NULL, 0);
 		dsdt = chain(buf, NULL, NULL);
-		CHECK(used > 0 && dsdt != NULL &&
+		tally_check(used > 0 && dsdt != NULL &&
 		    find(dsdt + 36, rd32(dsdt, 4) - 36, pci0_dev32,
 		    sizeof(pci0_dev32)) != NULL &&
 		    sums_to_zero(dsdt, rd32(dsdt, 4)),
@@ -669,7 +653,7 @@ main(void)
 		    PCI_MEM64_END, NULL, 0);
 		xsdt = at(buf, rd64(buf, 24));
 		dsdt = chain(buf, NULL, NULL);
-		CHECK(used > 0 && xsdt != NULL && dsdt != NULL &&
+		tally_check(used > 0 && xsdt != NULL && dsdt != NULL &&
 		    rd32(xsdt, 4) == 36 + 16 &&
 		    find(dsdt, rd32(dsdt, 4), "PCI0", 4) == NULL &&
 		    find(dsdt, rd32(dsdt, 4), "MRES", 4) == NULL,
@@ -681,7 +665,7 @@ main(void)
 		    ACPI_DEV_NET | ACPI_DEV_UPLINK | ACPI_DEV_GPU |
 		    ACPI_DEV_PCI, VMM_NVCPU_MAX, PCI_MEM64_END, NULL, 0);
 		dsdt = chain(buf, NULL, &madt);
-		CHECK(used > 0 && used <= LEN && dsdt != NULL &&
+		tally_check(used > 0 && used <= LEN && dsdt != NULL &&
 		    madt != NULL && madt + rd32(madt, 4) <= dsdt &&
 		    find(dsdt + 36, rd32(dsdt, 4) - 36, pci0_dev,
 		    sizeof(pci0_dev)) != NULL &&
@@ -720,20 +704,20 @@ main(void)
 				ok = find(dsdt + 36, rd32(dsdt, 4) - 36, d,
 				    sizeof(d)) != NULL;
 			}
-			CHECK(ok && find(dsdt, rd32(dsdt, 4), "VR10", 4) ==
+			tally_check(ok && find(dsdt, rd32(dsdt, 4), "VR10",
+			    4) ==
 			    NULL, "gfx VM: VR06 to VR09 at 0xd0006000 to "
 			    "0xd0009000, lines 11 to 14, with every device in "
 			    "the 4K");
 			used = acpi_build(buf, LEN, BASE, ACPI_DEV_GPU, 1,
 			    PCI_MEM64_END, NULL, 0);
 			dsdt = chain(buf, NULL, NULL);
-			CHECK(used > 0 && dsdt != NULL &&
+			tally_check(used > 0 && dsdt != NULL &&
 			    find(dsdt, rd32(dsdt, 4), "VR06", 4) != NULL &&
 			    find(dsdt, rd32(dsdt, 4), "VR07", 4) == NULL,
 			    "a client's GPU: VR06 alone");
 		}
 	}
 
-	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures != 0);
+	return (tally_done());
 }

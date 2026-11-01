@@ -57,12 +57,6 @@
 /* The asserts after the rig: what a skip of the rig stands for. */
 #define RIG_ASSERTS	18
 
-static void
-check(int ok, const char *what)
-{
-	(void)tally_check(ok, "%s", what);
-}
-
 static char	dir[PATH_MAX], store[2 * PATH_MAX], home[2 * PATH_MAX];
 static char	pt[2 * PATH_MAX];
 static char	simg[2 * PATH_MAX], hnode[64], pnode[64];
@@ -263,7 +257,7 @@ suite(int argc, char **argv)
 	sfd = open(store, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	if (sfd < 0 || (fd = openat(sfd, "home", O_RDWR | O_CREAT | O_EXCL |
 	    O_CLOEXEC, 0600)) < 0 || ftruncate(fd, 512LL << 20) != 0) {
-		check(0, "rig: the home image");
+		tally_check(0, "rig: the home image");
 		goto clean;
 	}
 	if (dmcrypt_open(fd, key, sizeof(key), 0, hnode, NULL, &dc) != 0) {
@@ -272,41 +266,42 @@ suite(int argc, char **argv)
 	}
 	mk[3] = "-m"; mk[4] = "reflink=1"; mk[5] = hnode;
 	/* Mapped, not mounted: no point until the home mounts. */
-	check(run(mk) == 0 && dmcrypt_mounted(hnode) == 0,
+	tally_check(run(mk) == 0 && dmcrypt_mounted(hnode) == 0,
 	    "mounted: a home mapped and not mounted says so");
 	if (mount(hnode, home, "xfs", 0, NULL) != 0) {
-		check(0, "rig: the home's XFS");
+		tally_check(0, "rig: the home's XFS");
 		(void)dmcrypt_close(&dc);
 		goto clean;
 	}
 
-	check(dmcrypt_mounted(hnode) == 1, "mounted: the home mounted says "
+	tally_check(dmcrypt_mounted(hnode) == 1,
+	    "mounted: the home mounted says "
 	    "so, its log live, a freeze to take");
-	check(put("a", "a") == 0, "rig: a file in the home");
+	tally_check(put("a", "a") == 0, "rig: a file in the home");
 	job(&j, &dc, sfd, "p1", "");
-	check(points_run(&j) == POINTS_TAKEN && there(store, "p1") &&
+	tally_check(points_run(&j) == POINTS_TAKEN && there(store, "p1") &&
 	    !there(store, "p1.part"), "a point taken, no .part left");
 	job(&j, &dc, sfd, "p2", "p1");
-	check(points_run(&j) == POINTS_UNCHANGED && !there(store, "p2"),
+	tally_check(points_run(&j) == POINTS_UNCHANGED && !there(store, "p2"),
 	    "an hour with no write: no point");
-	check(put("b", "b") == 0, "rig: a second file in the home");
+	tally_check(put("b", "b") == 0, "rig: a second file in the home");
 	job(&j, &dc, sfd, "p3", "p1");
-	check(points_run(&j) == POINTS_TAKEN && there(store, "p3"),
+	tally_check(points_run(&j) == POINTS_TAKEN && there(store, "p3"),
 	    "a write since: a point taken");
-	check(put("a", "changed") == 0 && unlink(
+	tally_check(put("a", "changed") == 0 && unlink(
 	    (snprintf(self, sizeof(self), "%s/b", home), self)) == 0 &&
 	    fsync(sfd) == 0, "rig: a changed, b removed");
 	job(&j, &dc, sfd, "p3", "p1");
-	check(points_run(&j) == POINTS_EXISTS && !there(store, "p3.part"),
+	tally_check(points_run(&j) == POINTS_EXISTS && !there(store, "p3.part"),
 	    "an hour that has its point (the clock set back): EXISTS");
-	check(point_has(sfd, "p1", 1, 0), "the first point: a, no b");
-	check(point_has(sfd, "p3", 1, 1),
+	tally_check(point_has(sfd, "p1", 1, 0), "the first point: a, no b");
+	tally_check(point_has(sfd, "p3", 1, 1),
 	    "the second point kept as it was: a and b");
 	job(&j, &dc, sfd, "", "");
 	j.nthin = 2;
 	(void)snprintf(j.thin[0], sizeof(j.thin[0]), "p2");
 	(void)snprintf(j.thin[1], sizeof(j.thin[1]), "p3");
-	check(points_run(&j) == POINTS_THINNED && !there(store, "p3") &&
+	tally_check(points_run(&j) == POINTS_THINNED && !there(store, "p3") &&
 	    there(store, "p1"), "thinned: the one named, none other");
 
 	/* The monitor's rule: a child killed in the suspend, resumed after. */
@@ -319,10 +314,11 @@ suite(int argc, char **argv)
 	rc = write_within(500);
 	(void)kill(pid, SIGKILL);
 	(void)waitpid(pid, &st, 0);
-	check(rc == 0, "a write waits while the child holds the suspend");
-	check(dmcrypt_resume(dc.name) == 0, "resumed by name after the reap");
+	tally_check(rc == 0, "a write waits while the child holds the suspend");
+	tally_check(dmcrypt_resume(dc.name) == 0,
+	    "resumed by name after the reap");
 	(void)usleep(200000);
-	check(there(home, "c") || write_within(3000),
+	tally_check(there(home, "c") || write_within(3000),
 	    "the write goes through after the resume");
 
 	/*
@@ -338,14 +334,15 @@ suite(int argc, char **argv)
 
 		(void)snprintf(p, sizeof(p), "%s/dirty", home);
 		dfd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-		check(rc == POINTS_TAKEN && dfd >= 0 && write(dfd, "dirty", 5) ==
+		tally_check(rc == POINTS_TAKEN && dfd >= 0 && write(dfd,
+		    "dirty", 5) ==
 		    5 && close(dfd) == 0, "rig: a point, then a write not "
 		    "synced");
 	}
 	job(&j, &dc, sfd, "p9", "p8");
-	check(points_run(&j) == POINTS_TAKEN && there(store, "p9"),
+	tally_check(points_run(&j) == POINTS_TAKEN && there(store, "p9"),
 	    "a write not yet on the image: synced first, a point taken");
-	check(umount(home) == 0 && dmcrypt_mounted(hnode) == 0,
+	tally_check(umount(home) == 0 && dmcrypt_mounted(hnode) == 0,
 	    "mounted: unmounted, not so again");
 	/*
 	 * The node closed before the mapping: one held defers the dm
@@ -358,9 +355,9 @@ suite(int argc, char **argv)
 	(void)dmcrypt_close(&dc);
 	(void)close(sfd);
 	sfd = -1;
-	check(loop_gone(hloop), "the end: the home's loop gone");
+	tally_check(loop_gone(hloop), "the end: the home's loop gone");
 	store_on = umount(store) != 0;
-	check(!store_on, "the end: the store unmounted");
+	tally_check(!store_on, "the end: the store unmounted");
 clean:
 	if (devfd >= 0)
 		(void)close(devfd);
@@ -374,7 +371,7 @@ clean:
 		(void)ioctl(lfd, LOOP_CLR_FD, 0);
 		(void)close(lfd);
 		if (hloop >= 0 && !store_on)
-			check(loop_gone(lnr), "the end: the store's loop "
+			tally_check(loop_gone(lnr), "the end: the store's loop "
 			    "gone");
 	}
 	(void)unlink(simg);

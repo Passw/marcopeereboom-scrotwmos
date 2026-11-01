@@ -26,6 +26,7 @@
 #define _GNU_SOURCE
 
 #include "vmm/fuse_srv.h"
+#include "tally.h"
 
 #include <sys/stat.h>
 
@@ -45,19 +46,6 @@
 #define RENAME_NOREPLACE	(1 << 0)
 #endif
 
-static int	tests, failures;
-
-static void
-check(int cond, const char *what)
-{
-	tests++;
-	if (cond)
-		printf("  PASS: %s\n", what);
-	else {
-		failures++;
-		printf("  FAIL: %s\n", what);
-	}
-}
 
 /* Count the process's open fds, to catch a leak across a batch of ops. */
 static int
@@ -151,7 +139,7 @@ mk_reg(struct vfs_server *s, const char *name)
 	size_t			 nl = strlen(name) + 1;
 
 	if (nl > 64) {
-		check(0, "mk_reg: name too long (test bug)");
+		tally_check(0, "mk_reg: name too long (test bug)");
 		return;
 	}
 	memset(ci, 0, sizeof(*ci));
@@ -160,7 +148,7 @@ mk_reg(struct vfs_server *s, const char *name)
 	memcpy(body + sizeof(*ci), name, nl);
 	if (serve(s, mkreq(FUSE_CREATE, 1, body, sizeof(*ci) + nl), &b,
 	    NULL) != 0) {
-		check(0, "mk_reg: CREATE failed (test setup)");
+		tally_check(0, "mk_reg: CREATE failed (test setup)");
 		return;
 	}
 	eo = b;
@@ -193,6 +181,7 @@ main(void)
 	uint64_t		 sub = 0, f = 0, fh = 0, dh = 0;
 	int			 rootfd, err, extfd;
 
+	tally_unplanned();
 	printf("--- test_vfs_fuse ---\n");
 
 	root = mkdtemp(tmpl);
@@ -206,13 +195,13 @@ main(void)
 		return (1);
 	}
 	s = vfs_server_new(rootfd);
-	check(s != NULL, "server created on the root dir");
+	tally_check(s != NULL, "server created on the root dir");
 	if (s == NULL)
 		return (1);
 
 	/* Before INIT, a real op is refused. */
 	rl = mkreq(FUSE_GETATTR, 1, NULL, 0);
-	check(serve(s, rl, NULL, NULL) == -EPROTO,
+	tally_check(serve(s, rl, NULL, NULL) == -EPROTO,
 	    "an op before INIT is refused EPROTO");
 
 	/* INIT negotiates. */
@@ -223,18 +212,19 @@ main(void)
 	rl = mkreq(FUSE_INIT, 0, &ii, sizeof(ii));
 	err = serve(s, rl, &b, &bl);
 	io = b;
-	check(err == 0 && bl >= sizeof(*io) && io->major == FUSE_KERNEL_VERSION,
+	tally_check(err == 0 && bl >= sizeof(*io) &&
+	    io->major == FUSE_KERNEL_VERSION,
 	    "INIT returns our major version");
 
 	/* GETATTR of the root is a directory. */
 	rl = mkreq(FUSE_GETATTR, 1, NULL, 0);
 	err = serve(s, rl, &b, &bl);
 	ao = b;
-	check(err == 0 && S_ISDIR(ao->attr.mode),
+	tally_check(err == 0 && S_ISDIR(ao->attr.mode),
 	    "GETATTR root: it is a directory");
 
 	/* LOOKUP of a missing name is ENOENT. */
-	check(do_lookup(s, 1, "nope", NULL) == -ENOENT,
+	tally_check(do_lookup(s, 1, "nope", NULL) == -ENOENT,
 	    "LOOKUP of a missing name is ENOENT");
 
 	/*
@@ -244,31 +234,31 @@ main(void)
 	 * FUSE_READLINK must be answered, not let reach the kernel.
 	 */
 	rl = mkreq(FUSE_READLINK, 1, NULL, 0);
-	check(serve(s, rl, NULL, NULL) == -EINVAL,
+	tally_check(serve(s, rl, NULL, NULL) == -EINVAL,
 	    "READLINK on the root is EINVAL, never a syscall");
 	rl = mkreq(FUSE_READLINK, 999, NULL, 0);
-	check(serve(s, rl, NULL, NULL) == -ENOENT,
+	tally_check(serve(s, rl, NULL, NULL) == -ENOENT,
 	    "READLINK on a bad nodeid is ENOENT");
 
 	/* --- the refusals: a name must be one safe component --- */
-	check(do_lookup(s, 1, "..", NULL) == -EINVAL,
+	tally_check(do_lookup(s, 1, "..", NULL) == -EINVAL,
 	    "LOOKUP of .. is refused");
-	check(do_lookup(s, 1, "a/b", NULL) == -EINVAL,
+	tally_check(do_lookup(s, 1, "a/b", NULL) == -EINVAL,
 	    "LOOKUP of a path with / is refused");
-	check(do_lookup(s, 1, "", NULL) == -EINVAL,
+	tally_check(do_lookup(s, 1, "", NULL) == -EINVAL,
 	    "LOOKUP of an empty name is refused");
-	check(do_lookup(s, 1, ".", NULL) == -EINVAL,
+	tally_check(do_lookup(s, 1, ".", NULL) == -EINVAL,
 	    "LOOKUP of . is refused");
 
 	/* An unknown opcode is ENOSYS, never guessed. */
 	rl = mkreq(4242, 1, NULL, 0);
-	check(serve(s, rl, NULL, NULL) == -ENOSYS,
+	tally_check(serve(s, rl, NULL, NULL) == -ENOSYS,
 	    "an unknown opcode is ENOSYS");
 
 	/* A header whose len lies (larger than delivered) is unframed. */
 	rl = mkreq(FUSE_GETATTR, 1, NULL, 0);
 	((struct fuse_in_header *)reqbuf)->len = 4096;	/* > rl */
-	check(serve(s, rl, NULL, NULL) == -9999,
+	tally_check(serve(s, rl, NULL, NULL) == -9999,
 	    "a lying header length is dropped, not served");
 
 	/* MKDIR a subdirectory. */
@@ -280,7 +270,7 @@ main(void)
 	err = serve(s, rl, &b, &bl);
 	eo = b;
 	sub = (err == 0) ? eo->nodeid : 0;
-	check(err == 0 && sub != 0 && S_ISDIR(eo->attr.mode),
+	tally_check(err == 0 && sub != 0 && S_ISDIR(eo->attr.mode),
 	    "MKDIR creates a directory and returns its nodeid");
 
 	/* CREATE a file, write to it, read it back. */
@@ -295,7 +285,7 @@ main(void)
 	oo = (void *)((uint8_t *)b + sizeof(*eo));
 	f = (err == 0) ? eo->nodeid : 0;
 	fh = (err == 0) ? oo->fh : 0;
-	check(err == 0 && f != 0 && fh != 0,
+	tally_check(err == 0 && f != 0 && fh != 0,
 	    "CREATE makes a file and returns a nodeid and handle");
 
 	/*
@@ -316,7 +306,8 @@ main(void)
 	err = serve(s, rl, &b, &bl);
 	eo = b;
 	oo = (void *)((uint8_t *)b + sizeof(*eo));
-	check(err == 0 && eo->nodeid != 0 && (eo->attr.mode & 07000) == 0 &&
+	tally_check(err == 0 && eo->nodeid != 0 &&
+	    (eo->attr.mode & 07000) == 0 &&
 	    (eo->attr.mode & 0777) == 0644,
 	    "CREATE strips the type and setuid/setgid/sticky bits from the mode");
 	/* Release its handle so the handle-cap test below counts from clean. */
@@ -346,7 +337,7 @@ main(void)
 	rl = mkreq(FUSE_MKDIR, 1, buf, sizeof(*mi) + 8);
 	err = serve(s, rl, &b, &bl);
 	eo = b;
-	check(err == 0 && eo->nodeid != 0 && S_ISDIR(eo->attr.mode) &&
+	tally_check(err == 0 && eo->nodeid != 0 && S_ISDIR(eo->attr.mode) &&
 	    (eo->attr.mode & 07000) == 0 && (eo->attr.mode & 0777) == 0755,
 	    "MKDIR strips the setuid/setgid/sticky bits from the mode");
 
@@ -358,7 +349,7 @@ main(void)
 	memcpy(buf + sizeof(*wi), "hello", 5);
 	rl = mkreq(FUSE_WRITE, f, buf, sizeof(*wi) + 5);
 	err = serve(s, rl, &b, &bl);
-	check(err == 0 && ((struct fuse_write_out *)b)->size == 5,
+	tally_check(err == 0 && ((struct fuse_write_out *)b)->size == 5,
 	    "WRITE reports the bytes written");
 
 	/* A WRITE whose size exceeds the body is refused. */
@@ -368,7 +359,7 @@ main(void)
 	wi->size = 999;			/* but only 5 bytes follow */
 	memcpy(buf + sizeof(*wi), "hello", 5);
 	rl = mkreq(FUSE_WRITE, f, buf, sizeof(*wi) + 5);
-	check(serve(s, rl, NULL, NULL) == -EINVAL,
+	tally_check(serve(s, rl, NULL, NULL) == -EINVAL,
 	    "a WRITE claiming more than it carries is refused");
 
 	memset(&ri, 0, sizeof(ri));
@@ -377,34 +368,34 @@ main(void)
 	ri.size = 5;
 	rl = mkreq(FUSE_READ, f, &ri, sizeof(ri));
 	err = serve(s, rl, &b, &bl);
-	check(err == 0 && bl == 5 && memcmp(b, "hello", 5) == 0,
+	tally_check(err == 0 && bl == 5 && memcmp(b, "hello", 5) == 0,
 	    "READ returns what WRITE stored");
 
 	memset(&rli, 0, sizeof(rli));
 	rli.fh = fh;
 	rl = mkreq(FUSE_RELEASE, f, &rli, sizeof(rli));
-	check(serve(s, rl, NULL, NULL) == 0, "RELEASE closes the handle");
+	tally_check(serve(s, rl, NULL, NULL) == 0, "RELEASE closes the handle");
 
 	/* A stale handle is EBADF. */
 	memset(&ri, 0, sizeof(ri));
 	ri.fh = fh;			/* just released */
 	ri.size = 5;
 	rl = mkreq(FUSE_READ, f, &ri, sizeof(ri));
-	check(serve(s, rl, NULL, NULL) == -EBADF,
+	tally_check(serve(s, rl, NULL, NULL) == -EBADF,
 	    "a released handle is EBADF");
 
 	/* GETATTR the file: size is 5. */
 	rl = mkreq(FUSE_GETATTR, f, NULL, 0);
 	err = serve(s, rl, &b, &bl);
 	ao = b;
-	check(err == 0 && ao->attr.size == 5, "GETATTR file: size is 5");
+	tally_check(err == 0 && ao->attr.size == 5, "GETATTR file: size is 5");
 
 	/* OPENDIR + READDIR of the root shows sub and file. */
 	memset(&oi, 0, sizeof(oi));
 	rl = mkreq(FUSE_OPENDIR, 1, &oi, sizeof(oi));
 	err = serve(s, rl, &b, &bl);
 	dh = (err == 0) ? ((struct fuse_open_out *)b)->fh : 0;
-	check(err == 0 && dh != 0, "OPENDIR root returns a handle");
+	tally_check(err == 0 && dh != 0, "OPENDIR root returns a handle");
 
 	memset(&ri, 0, sizeof(ri));
 	ri.fh = dh;
@@ -430,7 +421,7 @@ main(void)
 				saw_file = 1;
 			off += FUSE_DIRENT_ALIGN(sizeof(*de) + de->namelen);
 		}
-		check(err == 0 && saw_sub && saw_file,
+		tally_check(err == 0 && saw_sub && saw_file,
 		    "READDIR lists both entries");
 	}
 	memset(&rli, 0, sizeof(rli));
@@ -451,18 +442,20 @@ main(void)
 		memcpy(buf + o, "file2", 6);
 		o += 6;
 		rl = mkreq(FUSE_RENAME2, 1, buf, o);
-		check(serve(s, rl, NULL, NULL) == 0, "RENAME2 renames a file");
+		tally_check(serve(s, rl, NULL, NULL) == 0,
+		    "RENAME2 renames a file");
 	}
-	check(do_lookup(s, 1, "file", NULL) == -ENOENT,
+	tally_check(do_lookup(s, 1, "file", NULL) == -ENOENT,
 	    "the old name is gone after RENAME2");
-	check(do_lookup(s, 1, "file2", NULL) == 0,
+	tally_check(do_lookup(s, 1, "file2", NULL) == 0,
 	    "the new name is present after RENAME2");
 
 	/* UNLINK the file, RMDIR the dir. */
 	rl = mkreq(FUSE_UNLINK, 1, "file2", 6);
-	check(serve(s, rl, NULL, NULL) == 0, "UNLINK removes the file");
+	tally_check(serve(s, rl, NULL, NULL) == 0, "UNLINK removes the file");
 	rl = mkreq(FUSE_RMDIR, 1, "sub", 4);
-	check(serve(s, rl, NULL, NULL) == 0, "RMDIR removes the directory");
+	tally_check(serve(s, rl, NULL, NULL) == 0,
+	    "RMDIR removes the directory");
 
 	/* --- confinement: a symlink out of the root is refused --- */
 	(void)snprintf(outside, sizeof(outside), "%s/../vfs-outside-XXXXXX",
@@ -474,7 +467,7 @@ main(void)
 		(void)close(extfd);
 	/* A symlink INSIDE the root pointing at it. */
 	if (symlinkat(out, rootfd, "escape") == 0) {
-		check(do_lookup(s, 1, "escape", NULL) != 0,
+		tally_check(do_lookup(s, 1, "escape", NULL) != 0,
 		    "LOOKUP through a symlink out of the root is refused");
 	} else
 		printf("  (could not create escape symlink; not tested)\n");
@@ -482,7 +475,8 @@ main(void)
 
 	/* STATFS answers. */
 	rl = mkreq(FUSE_STATFS, 1, NULL, 0);
-	check(serve(s, rl, &b, &bl) == 0 && bl >= sizeof(struct fuse_statfs_out),
+	tally_check(serve(s, rl, &b, &bl) == 0 &&
+	    bl >= sizeof(struct fuse_statfs_out),
 	    "STATFS returns filesystem stats");
 
 	/* --- SETATTR, FSYNC, locks on a fresh file --- */
@@ -520,7 +514,7 @@ main(void)
 		rl = mkreq(FUSE_SETATTR, sf, buf, sizeof(*sa));
 		err = serve(s, rl, &b, &bl);
 		ao = b;
-		check(err == 0 && (ao->attr.mode & 0777) == 0600,
+		tally_check(err == 0 && (ao->attr.mode & 0777) == 0600,
 		    "SETATTR chmod changes the mode");
 
 		/* SETATTR truncate to 2. */
@@ -531,7 +525,7 @@ main(void)
 		rl = mkreq(FUSE_SETATTR, sf, buf, sizeof(*sa));
 		err = serve(s, rl, &b, &bl);
 		ao = b;
-		check(err == 0 && ao->attr.size == 2,
+		tally_check(err == 0 && ao->attr.size == 2,
 		    "SETATTR truncate shrinks the file");
 
 		/* FSYNC. */
@@ -539,7 +533,7 @@ main(void)
 		memset(fs, 0, sizeof(*fs));
 		fs->fh = sfh;
 		rl = mkreq(FUSE_FSYNC, sf, buf, sizeof(*fs));
-		check(serve(s, rl, NULL, NULL) == 0, "FSYNC succeeds");
+		tally_check(serve(s, rl, NULL, NULL) == 0, "FSYNC succeeds");
 
 		/* A POSIX write lock, then unlock. */
 		lk = (void *)buf;
@@ -549,24 +543,26 @@ main(void)
 		lk->lk.start = 0;
 		lk->lk.end = 0x7fffffffffffffffULL;
 		rl = mkreq(FUSE_SETLK, sf, buf, sizeof(*lk));
-		check(serve(s, rl, NULL, NULL) == 0, "SETLK takes a write lock");
+		tally_check(serve(s, rl, NULL, NULL) == 0,
+		    "SETLK takes a write lock");
 
 		lk->lk.type = F_UNLCK;
 		rl = mkreq(FUSE_SETLK, sf, buf, sizeof(*lk));
-		check(serve(s, rl, NULL, NULL) == 0, "SETLK releases the lock");
+		tally_check(serve(s, rl, NULL, NULL) == 0,
+		    "SETLK releases the lock");
 
 		/* GETLK on a free range reports it unlocked. */
 		lk->lk.type = F_WRLCK;
 		rl = mkreq(FUSE_GETLK, sf, buf, sizeof(*lk));
 		err = serve(s, rl, &b, &bl);
-		check(err == 0 &&
+		tally_check(err == 0 &&
 		    ((struct fuse_lk_out *)b)->lk.type == F_UNLCK,
 		    "GETLK reports a free range unlocked");
 
 		/* A lock op on a bad handle is EBADF. */
 		lk->fh = 999999;
 		rl = mkreq(FUSE_SETLK, sf, buf, sizeof(*lk));
-		check(serve(s, rl, NULL, NULL) == -EBADF,
+		tally_check(serve(s, rl, NULL, NULL) == -EBADF,
 		    "a lock on a bad handle is EBADF");
 
 		/* FUSE_OPEN an existing file (the /proc/self/fd reopen). */
@@ -579,14 +575,15 @@ main(void)
 			rl = mkreq(FUSE_OPEN, sf, &oo2, sizeof(oo2));
 			err = serve(s, rl, &b, &bl);
 			ofh = (err == 0) ? ((struct fuse_open_out *)b)->fh : 0;
-			check(err == 0 && ofh != 0,
+			tally_check(err == 0 && ofh != 0,
 			    "OPEN reopens an existing file");
 			memset(&ri, 0, sizeof(ri));
 			ri.fh = ofh;
 			ri.size = 2;
 			rl = mkreq(FUSE_READ, sf, &ri, sizeof(ri));
 			err = serve(s, rl, &b, &bl);
-			check(err == 0 && bl == 2 && memcmp(b, "ab", 2) == 0,
+			tally_check(err == 0 && bl == 2 && memcmp(b, "ab",
+			    2) == 0,
 			    "READ through an OPEN handle");
 			memset(&rli, 0, sizeof(rli));
 			rli.fh = ofh;
@@ -610,17 +607,17 @@ main(void)
 		struct fuse_open_in	 fo;
 
 		/* LOOKUP interns it: a fifo is not a symlink, so it is named. */
-		check(do_lookup(s, 1, "fifo", &ffh) == 0,
+		tally_check(do_lookup(s, 1, "fifo", &ffh) == 0,
 		    "LOOKUP of a fifo succeeds (it is not a symlink)");
 		/* GETATTR is only a stat: harmless, so it answers. */
 		rl = mkreq(FUSE_GETATTR, ffh, NULL, 0);
-		check(serve(s, rl, &b, &bl) == 0,
+		tally_check(serve(s, rl, &b, &bl) == 0,
 		    "GETATTR of a fifo answers (stat only)");
 		/* But OPEN must refuse to reopen it for I/O. */
 		memset(&fo, 0, sizeof(fo));
 		fo.flags = O_RDWR;
 		rl = mkreq(FUSE_OPEN, ffh, &fo, sizeof(fo));
-		check(serve(s, rl, NULL, NULL) == -EACCES,
+		tally_check(serve(s, rl, NULL, NULL) == -EACCES,
 		    "OPEN of a fifo is refused EACCES (not a regular file)");
 
 		/* CREATE (no O_EXCL) of the existing fifo must not reopen it. */
@@ -632,7 +629,7 @@ main(void)
 			fc->mode = 0644;
 			memcpy(buf + sizeof(*fc), "fifo", 5);
 			rl = mkreq(FUSE_CREATE, 1, buf, sizeof(*fc) + 5);
-			check(serve(s, rl, NULL, NULL) == -EACCES,
+			tally_check(serve(s, rl, NULL, NULL) == -EACCES,
 			    "CREATE opening an existing fifo is refused EACCES");
 		}
 
@@ -643,14 +640,14 @@ main(void)
 			memset(fsa, 0, sizeof(*fsa));
 			fsa->valid = FATTR_SIZE;
 			rl = mkreq(FUSE_SETATTR, ffh, buf, sizeof(*fsa));
-			check(serve(s, rl, NULL, NULL) == -EACCES,
+			tally_check(serve(s, rl, NULL, NULL) == -EACCES,
 			    "SETATTR size on a fifo is refused EACCES");
 
 			memset(fsa, 0, sizeof(*fsa));
 			fsa->valid = FATTR_MTIME;
 			fsa->mtime = 1234567890;
 			rl = mkreq(FUSE_SETATTR, ffh, buf, sizeof(*fsa));
-			check(serve(s, rl, NULL, NULL) == -EACCES,
+			tally_check(serve(s, rl, NULL, NULL) == -EACCES,
 			    "SETATTR time on a fifo is refused EACCES");
 		}
 		(void)unlinkat(rootfd, "fifo", 0);
@@ -659,16 +656,16 @@ main(void)
 
 	/* --- bad nodeid on every inode op is ENOENT --- */
 	rl = mkreq(FUSE_GETATTR, 999, NULL, 0);
-	check(serve(s, rl, NULL, NULL) == -ENOENT,
+	tally_check(serve(s, rl, NULL, NULL) == -ENOENT,
 	    "GETATTR of a bad nodeid is ENOENT");
-	check(do_lookup(s, 999, "x", NULL) == -ENOENT,
+	tally_check(do_lookup(s, 999, "x", NULL) == -ENOENT,
 	    "LOOKUP under a bad parent is ENOENT");
 	{
 		struct fuse_open_in	bo;
 
 		memset(&bo, 0, sizeof(bo));
 		rl = mkreq(FUSE_OPEN, 999, &bo, sizeof(bo));
-		check(serve(s, rl, NULL, NULL) == -ENOENT,
+		tally_check(serve(s, rl, NULL, NULL) == -ENOENT,
 		    "OPEN of a bad nodeid is ENOENT");
 	}
 	{
@@ -678,7 +675,7 @@ main(void)
 		bsa.valid = FATTR_MODE;
 		bsa.mode = 0600;
 		rl = mkreq(FUSE_SETATTR, 999, &bsa, sizeof(bsa));
-		check(serve(s, rl, NULL, NULL) == -ENOENT,
+		tally_check(serve(s, rl, NULL, NULL) == -ENOENT,
 		    "SETATTR of a bad nodeid is ENOENT");
 	}
 
@@ -688,11 +685,11 @@ main(void)
 
 		memset(longname, 'a', 255);
 		longname[255] = '\0';
-		check(do_lookup(s, 1, longname, NULL) == -ENOENT,
+		tally_check(do_lookup(s, 1, longname, NULL) == -ENOENT,
 		    "a 255-char name passes the bound (ENOENT, not EINVAL)");
 		memset(longname, 'a', 256);
 		longname[256] = '\0';
-		check(do_lookup(s, 1, longname, NULL) == -EINVAL,
+		tally_check(do_lookup(s, 1, longname, NULL) == -EINVAL,
 		    "a 256-char name is refused EINVAL");
 	}
 
@@ -701,14 +698,14 @@ main(void)
 		char	raw[4] = { 'a', 'b', 'c', 'd' };
 
 		rl = mkreq(FUSE_LOOKUP, 1, raw, sizeof(raw));
-		check(serve(s, rl, NULL, NULL) == -EINVAL,
+		tally_check(serve(s, rl, NULL, NULL) == -EINVAL,
 		    "an unterminated name is refused EINVAL");
 	}
 
 	/* A header len below the header size underflows blen: it is dropped. */
 	rl = mkreq(FUSE_GETATTR, 1, NULL, 0);
 	((struct fuse_in_header *)reqbuf)->len = 8;	/* < sizeof(header) */
-	check(serve(s, rl, NULL, NULL) == -9999,
+	tally_check(serve(s, rl, NULL, NULL) == -9999,
 	    "a header len below the header size is dropped, not served");
 
 	/* A buffer too short for even a header cannot be replied to. */
@@ -716,7 +713,8 @@ main(void)
 		size_t	olen = 0;
 
 		rl = mkreq(FUSE_GETATTR, 1, NULL, 0);
-		check(vfs_serve(s, reqbuf, 8, repbuf, sizeof(repbuf), &olen) == -1,
+		tally_check(vfs_serve(s, reqbuf, 8, repbuf, sizeof(repbuf),
+		    &olen) == -1,
 		    "an input shorter than a header returns -1");
 	}
 
@@ -729,11 +727,11 @@ main(void)
 		i2.major = 6;			/* too old */
 		i2.minor = 0;
 		rl = mkreq(FUSE_INIT, 0, &i2, sizeof(i2));
-		check(serve(s, rl, NULL, NULL) == -EPROTO,
+		tally_check(serve(s, rl, NULL, NULL) == -EPROTO,
 		    "INIT with major < 7 is EPROTO");
 
 		rl = mkreq(FUSE_INIT, 0, &i2, 4);	/* short body */
-		check(serve(s, rl, NULL, NULL) == -EINVAL,
+		tally_check(serve(s, rl, NULL, NULL) == -EINVAL,
 		    "a short INIT body is EINVAL");
 
 		memset(&i2, 0, sizeof(i2));
@@ -742,7 +740,7 @@ main(void)
 		rl = mkreq(FUSE_INIT, 0, &i2, sizeof(i2));
 		err = serve(s, rl, &b, &bl);
 		i2o = b;
-		check(err == 0 && i2o->minor == FUSE_KERNEL_MINOR_VERSION,
+		tally_check(err == 0 && i2o->minor == FUSE_KERNEL_MINOR_VERSION,
 		    "INIT clamps the minor to ours");
 	}
 
@@ -758,19 +756,19 @@ main(void)
 		rl = mkreq(FUSE_MKDIR, 1, buf, sizeof(*md) + 5);
 		(void)serve(s, rl, NULL, NULL);
 
-		check(do_lookup(s, 1, "fdir", &n1) == 0 && n1 != 0,
+		tally_check(do_lookup(s, 1, "fdir", &n1) == 0 && n1 != 0,
 		    "LOOKUP interns a nodeid");
-		check(do_lookup(s, 1, "fdir", &n2) == 0 && n2 == n1,
+		tally_check(do_lookup(s, 1, "fdir", &n2) == 0 && n2 == n1,
 		    "a second LOOKUP of the same name dedups to one nodeid");
 
 		/* A partial FORGET only decrements: the nodeid still answers. */
 		memset(&fg, 0, sizeof(fg));
 		fg.nlookup = 1;
 		rl = mkreq(FUSE_FORGET, n1, &fg, sizeof(fg));
-		check(serve(s, rl, NULL, NULL) == -9999,
+		tally_check(serve(s, rl, NULL, NULL) == -9999,
 		    "FORGET has no reply");
 		rl = mkreq(FUSE_GETATTR, n1, NULL, 0);
-		check(serve(s, rl, NULL, NULL) == 0,
+		tally_check(serve(s, rl, NULL, NULL) == 0,
 		    "a partial FORGET only decrements the lookup count");
 
 		/* A FORGET of the rest frees the slot. */
@@ -779,7 +777,7 @@ main(void)
 		rl = mkreq(FUSE_FORGET, n1, &fg, sizeof(fg));
 		(void)serve(s, rl, NULL, NULL);
 		rl = mkreq(FUSE_GETATTR, n1, NULL, 0);
-		check(serve(s, rl, NULL, NULL) == -ENOENT,
+		tally_check(serve(s, rl, NULL, NULL) == -ENOENT,
 		    "a full FORGET frees the nodeid");
 
 		/* FORGET of the root is ignored; the root still answers. */
@@ -788,7 +786,7 @@ main(void)
 		rl = mkreq(FUSE_FORGET, 1, &fg, sizeof(fg));
 		(void)serve(s, rl, NULL, NULL);
 		rl = mkreq(FUSE_GETATTR, 1, NULL, 0);
-		check(serve(s, rl, NULL, NULL) == 0,
+		tally_check(serve(s, rl, NULL, NULL) == 0,
 		    "the root is never forgotten");
 		rl = mkreq(FUSE_RMDIR, 1, "fdir", 5);
 		(void)serve(s, rl, NULL, NULL);
@@ -827,8 +825,9 @@ main(void)
 		memcpy(buf + o, "rb", 3);
 		o += 3;
 		rl = mkreq(FUSE_RENAME, 1, buf, o);
-		check(serve(s, rl, NULL, NULL) == 0, "plain RENAME renames a file");
-		check(do_lookup(s, 1, "rb", NULL) == 0,
+		tally_check(serve(s, rl, NULL, NULL) == 0,
+		    "plain RENAME renames a file");
+		tally_check(do_lookup(s, 1, "rb", NULL) == 0,
 		    "the new name is present after plain RENAME");
 
 		/* RENAME into a bad newdir is ENOENT. */
@@ -841,7 +840,7 @@ main(void)
 		memcpy(buf + o, "rc", 3);
 		o += 3;
 		rl = mkreq(FUSE_RENAME, 1, buf, o);
-		check(serve(s, rl, NULL, NULL) == -ENOENT,
+		tally_check(serve(s, rl, NULL, NULL) == -ENOENT,
 		    "RENAME into a bad newdir is ENOENT");
 		rl = mkreq(FUSE_UNLINK, 1, "rb", 3);
 		(void)serve(s, rl, NULL, NULL);
@@ -867,15 +866,15 @@ main(void)
 		memset(&fl, 0, sizeof(fl));
 		fl.fh = cfh;
 		rl = mkreq(FUSE_FLUSH, cf, &fl, sizeof(fl));
-		check(serve(s, rl, NULL, NULL) == 0, "FLUSH succeeds");
+		tally_check(serve(s, rl, NULL, NULL) == 0, "FLUSH succeeds");
 
 		fl.fh = 999999;
 		rl = mkreq(FUSE_FLUSH, cf, &fl, sizeof(fl));
-		check(serve(s, rl, NULL, NULL) == -EBADF,
+		tally_check(serve(s, rl, NULL, NULL) == -EBADF,
 		    "FLUSH on a bad handle is EBADF");
 
 		rl = mkreq(FUSE_FLUSH, cf, &fl, 4);	/* short body */
-		check(serve(s, rl, NULL, NULL) == -EINVAL,
+		tally_check(serve(s, rl, NULL, NULL) == -EINVAL,
 		    "a short FLUSH body is EINVAL");
 
 		memset(&rr, 0, sizeof(rr));
@@ -909,7 +908,7 @@ main(void)
 		sa->uid = getuid();
 		sa->gid = getgid();
 		rl = mkreq(FUSE_SETATTR, tf, buf, sizeof(*sa));
-		check(serve(s, rl, NULL, NULL) == 0,
+		tally_check(serve(s, rl, NULL, NULL) == 0,
 		    "SETATTR chown to our own ids succeeds");
 
 		sa = (void *)buf;
@@ -922,7 +921,7 @@ main(void)
 		rl = mkreq(FUSE_SETATTR, tf, buf, sizeof(*sa));
 		err = serve(s, rl, &b, &bl);
 		ao = b;
-		check(err == 0 && ao->attr.mtime == 1234567890 &&
+		tally_check(err == 0 && ao->attr.mtime == 1234567890 &&
 		    ao->attr.atime == 1000000000,
 		    "SETATTR atime/mtime is applied, not silently dropped");
 
@@ -934,7 +933,7 @@ main(void)
 		rl = mkreq(FUSE_SETATTR, tf, buf, sizeof(*sa));
 		err = serve(s, rl, &b, &bl);
 		ao = b;
-		check(err == 0 && ao->attr.atime == 555000000 &&
+		tally_check(err == 0 && ao->attr.atime == 555000000 &&
 		    ao->attr.mtime == 1234567890,
 		    "SETATTR of only atime leaves mtime untouched");
 
@@ -948,7 +947,8 @@ main(void)
 			rl = mkreq(FUSE_SETATTR, tf, buf, sizeof(*sa));
 			err = serve(s, rl, &b, &bl);
 			ao = b;
-			check(err == 0 && ao->attr.mtime >= (uint64_t)before,
+			tally_check(err == 0 &&
+			    ao->attr.mtime >= (uint64_t)before,
 			    "SETATTR MTIME_NOW advances mtime to now");
 		}
 
@@ -970,7 +970,7 @@ main(void)
 		rl = mkreq(FUSE_SETATTR, tf, buf, sizeof(*sa));
 		err = serve(s, rl, &b, &bl);
 		ao = b;
-		check(err == 0 && ao->attr.mtime == 777000000,
+		tally_check(err == 0 && ao->attr.mtime == 777000000,
 		    "a read-only owned file still accepts a time change");
 
 		/*
@@ -987,7 +987,7 @@ main(void)
 		rl = mkreq(FUSE_SETATTR, tf, buf, sizeof(*sa));
 		err = serve(s, rl, &b, &bl);
 		ao = b;
-		check(err == 0 && (ao->attr.mode & 07000) == 0 &&
+		tally_check(err == 0 && (ao->attr.mode & 07000) == 0 &&
 		    (ao->attr.mode & 0777) == 0755,
 		    "SETATTR chmod strips setuid/setgid/sticky, keeps perms");
 
@@ -1023,16 +1023,18 @@ main(void)
 		lk->lk_flags = FUSE_LK_FLOCK;
 		lk->lk.type = F_WRLCK;
 		rl = mkreq(FUSE_SETLK, lf, buf, sizeof(*lk));
-		check(serve(s, rl, NULL, NULL) == 0, "SETLK+FLOCK takes a lock");
+		tally_check(serve(s, rl, NULL, NULL) == 0,
+		    "SETLK+FLOCK takes a lock");
 
 		/* GETLK+FLOCK is a contradiction and is refused. */
 		rl = mkreq(FUSE_GETLK, lf, buf, sizeof(*lk));
-		check(serve(s, rl, NULL, NULL) == -EINVAL,
+		tally_check(serve(s, rl, NULL, NULL) == -EINVAL,
 		    "GETLK with FLOCK is refused EINVAL");
 
 		lk->lk.type = F_UNLCK;
 		rl = mkreq(FUSE_SETLK, lf, buf, sizeof(*lk));
-		check(serve(s, rl, NULL, NULL) == 0, "SETLK+FLOCK unlocks");
+		tally_check(serve(s, rl, NULL, NULL) == 0,
+		    "SETLK+FLOCK unlocks");
 
 		/* SETLKW: a blocking POSIX lock that is free, so it returns at once. */
 		lk = (void *)buf;
@@ -1042,7 +1044,8 @@ main(void)
 		lk->lk.start = 0;
 		lk->lk.end = 4095;
 		rl = mkreq(FUSE_SETLKW, lf, buf, sizeof(*lk));
-		check(serve(s, rl, NULL, NULL) == 0, "SETLKW takes a free lock");
+		tally_check(serve(s, rl, NULL, NULL) == 0,
+		    "SETLKW takes a free lock");
 
 		/* A second handle sees the range held by the first (OFD owners). */
 		{
@@ -1062,7 +1065,7 @@ main(void)
 		lk->lk.end = 4095;
 		rl = mkreq(FUSE_GETLK, lf, buf, sizeof(*lk));
 		err = serve(s, rl, &b, &bl);
-		check(err == 0 &&
+		tally_check(err == 0 &&
 		    ((struct fuse_lk_out *)b)->lk.type == F_WRLCK,
 		    "GETLK reports a range another handle holds");
 
@@ -1092,7 +1095,7 @@ main(void)
 		memset(&fs, 0, sizeof(fs));
 		fs.fh = ddh;
 		rl = mkreq(FUSE_FSYNCDIR, 1, &fs, sizeof(fs));
-		check(serve(s, rl, NULL, NULL) == 0, "FSYNCDIR succeeds");
+		tally_check(serve(s, rl, NULL, NULL) == 0, "FSYNCDIR succeeds");
 
 		memset(&rr, 0, sizeof(rr));
 		rr.fh = ddh;
@@ -1133,7 +1136,7 @@ main(void)
 		rd.size = (1U << 20) + 1;	/* > FUSE_MAX_WRITE */
 		rl = mkreq(FUSE_READ, xf, &rd, sizeof(rd));
 		err = serve(s, rl, &b, &bl);
-		check(err == 0 && bl == 5,
+		tally_check(err == 0 && bl == 5,
 		    "READ clamps an over-large size and returns the file bytes");
 
 		/* A reply buffer with room for two bytes bounds the read to two. */
@@ -1144,7 +1147,8 @@ main(void)
 		olen = 0;
 		err = vfs_serve(s, reqbuf, rl, repbuf,
 		    sizeof(struct fuse_out_header) + 2, &olen);
-		check(err == 0 && olen == sizeof(struct fuse_out_header) + 2 &&
+		tally_check(err == 0 &&
+		    olen == sizeof(struct fuse_out_header) + 2 &&
 		    memcmp(repbuf + sizeof(struct fuse_out_header), "AB", 2) == 0,
 		    "READ is bounded to what the reply buffer can hold");
 
@@ -1152,7 +1156,7 @@ main(void)
 		olen = 0;
 		err = vfs_serve(s, reqbuf, rl, repbuf,
 		    sizeof(struct fuse_out_header), &olen);
-		check(err == 0 &&
+		tally_check(err == 0 &&
 		    ((struct fuse_out_header *)repbuf)->error == -EOVERFLOW,
 		    "READ with no room past the header is EOVERFLOW");
 
@@ -1185,7 +1189,7 @@ main(void)
 		rd.fh = dfh;			/* a file handle, not a dir */
 		rd.size = 4096;
 		rl = mkreq(FUSE_READDIR, df, &rd, sizeof(rd));
-		check(serve(s, rl, NULL, NULL) == -EBADF,
+		tally_check(serve(s, rl, NULL, NULL) == -EBADF,
 		    "READDIR on a file handle is EBADF");
 
 		memset(&rr, 0, sizeof(rr));
@@ -1294,7 +1298,8 @@ main(void)
 		for (i = 0; i < 5; i++)
 			if (seen[i] != 1)
 				ok = 0;			/* missing or doubled */
-		check(ok, "READDIR across many small buffers loses no entry");
+		tally_check(ok,
+		    "READDIR across many small buffers loses no entry");
 
 		memset(&rr, 0, sizeof(rr));
 		rr.fh = rdh;
@@ -1356,7 +1361,7 @@ main(void)
 			} else
 				break;		/* some other error: stop */
 		}
-		check(hit_cap && opened == 64,
+		tally_check(hit_cap && opened == 64,
 		    "the open-handle cap refuses the handle past the ceiling");
 
 		/*
@@ -1382,7 +1387,7 @@ main(void)
 					break;
 			}
 			after = count_open_fds();
-			check(err == -EMFILE && after <= before,
+			tally_check(err == -EMFILE && after <= before,
 			    "CREATE at the handle cap fails EMFILE and leaks no fd");
 		}
 		(void)hf;
@@ -1438,7 +1443,7 @@ main(void)
 				(void)unlinkat(r2fd, "i3", 0);
 			}
 			after = count_open_fds();
-			check(err == -ENFILE && after <= before,
+			tally_check(err == -ENFILE && after <= before,
 			    "the inode cap refuses a further inode with ENFILE, "
 			    "leaking no fd");
 			vfs_server_free(s2);
@@ -1465,7 +1470,7 @@ main(void)
 		struct fuse_init_in	 ni;
 
 		if (sn == NULL)
-			check(0, "F3: could not make a server");
+			tally_check(0, "F3: could not make a server");
 		else {
 		memset(&ni, 0, sizeof(ni));
 		ni.major = 7;
@@ -1490,7 +1495,7 @@ main(void)
 			memcpy(buf + o, "nod", 4);
 			o += 4;
 			rl = mkreq(FUSE_MKNOD, 1, buf, o);
-			check(serve(sn, rl, NULL, NULL) == -ENOSYS,
+			tally_check(serve(sn, rl, NULL, NULL) == -ENOSYS,
 			    "MKNOD is not served (no device-node op): falls to "
 			    "ENOSYS");
 		}
@@ -1506,9 +1511,10 @@ main(void)
 			memcpy(buf + o, "e3dir", 6);
 			o += 6;
 			rl = mkreq(FUSE_MKDIR, 1, buf, o);
-			check(serve(sn, rl, NULL, NULL) == 0, "MKDIR e3dir");
+			tally_check(serve(sn, rl, NULL, NULL) == 0,
+			    "MKDIR e3dir");
 			rl = mkreq(FUSE_MKDIR, 1, buf, o);
-			check(serve(sn, rl, NULL, NULL) == -EEXIST,
+			tally_check(serve(sn, rl, NULL, NULL) == -EEXIST,
 			    "MKDIR over an existing name is EEXIST");
 		}
 
@@ -1532,7 +1538,8 @@ main(void)
 					    ((uint8_t *)b3 +
 					    sizeof(struct fuse_entry_out)))->fh;
 				rl = mkreq(FUSE_RMDIR, 1, "e3dir", 6);
-				check(serve(sn, rl, NULL, NULL) == -ENOTEMPTY,
+				tally_check(serve(sn, rl, NULL,
+				    NULL) == -ENOTEMPTY,
 				    "RMDIR of a non-empty directory is "
 				    "ENOTEMPTY");
 				memset(&rr, 0, sizeof(rr));
@@ -1564,7 +1571,7 @@ main(void)
 			memcpy(buf + o, "ok", 3);		/* newname */
 			o += 3;
 			rl = mkreq(FUSE_RENAME2, 1, buf, o);
-			check(serve(sn, rl, NULL, NULL) == -EINVAL,
+			tally_check(serve(sn, rl, NULL, NULL) == -EINVAL,
 			    "RENAME with .. as the old name is refused EINVAL");
 
 			r2 = (void *)buf;
@@ -1576,7 +1583,7 @@ main(void)
 			memcpy(buf + o, "ok", 3);
 			o += 3;
 			rl = mkreq(FUSE_RENAME2, 1, buf, o);
-			check(serve(sn, rl, NULL, NULL) == -EINVAL,
+			tally_check(serve(sn, rl, NULL, NULL) == -EINVAL,
 			    "RENAME with . as the old name is refused EINVAL");
 
 			r2 = (void *)buf;
@@ -1588,7 +1595,7 @@ main(void)
 			memcpy(buf + o, "..", 3);		/* newname .. */
 			o += 3;
 			rl = mkreq(FUSE_RENAME2, 1, buf, o);
-			check(serve(sn, rl, NULL, NULL) == -EINVAL,
+			tally_check(serve(sn, rl, NULL, NULL) == -EINVAL,
 			    "RENAME to .. as the new name is refused EINVAL");
 
 			r2 = (void *)buf;
@@ -1600,7 +1607,7 @@ main(void)
 			memcpy(buf + o, "a/b", 4);		/* newname w/ slash */
 			o += 4;
 			rl = mkreq(FUSE_RENAME2, 1, buf, o);
-			check(serve(sn, rl, NULL, NULL) == -EINVAL,
+			tally_check(serve(sn, rl, NULL, NULL) == -EINVAL,
 			    "RENAME to a name with a slash is refused EINVAL");
 
 			/* RENAME_NOREPLACE onto an existing name is EEXIST. */
@@ -1614,7 +1621,7 @@ main(void)
 			memcpy(buf + o, "r3b", 4);
 			o += 4;
 			rl = mkreq(FUSE_RENAME2, 1, buf, o);
-			check(serve(sn, rl, NULL, NULL) == -EEXIST,
+			tally_check(serve(sn, rl, NULL, NULL) == -EEXIST,
 			    "RENAME_NOREPLACE onto an existing name is EEXIST");
 
 			(void)serve(sn, mkreq(FUSE_UNLINK, 1, "r3", 3), NULL,
@@ -1669,7 +1676,7 @@ main(void)
 			sa->valid = FATTR_GID;
 			sa->gid = (uint32_t)getgid();
 			rl = mkreq(FUSE_SETATTR, gf, buf, sizeof(*sa));
-			check(serve(tg, rl, NULL, NULL) == 0,
+			tally_check(serve(tg, rl, NULL, NULL) == 0,
 			    "SETATTR chgrp to share_gid is allowed");
 
 			/*
@@ -1685,7 +1692,7 @@ main(void)
 			sa->valid = FATTR_GID;
 			sa->gid = (uint32_t)getgid();
 			rl = mkreq(FUSE_SETATTR, gf, buf, sizeof(*sa));
-			check(serve(tg, rl, NULL, NULL) == 0,
+			tally_check(serve(tg, rl, NULL, NULL) == 0,
 			    "SETATTR chgrp to the session's own gid is "
 			    "allowed");
 
@@ -1714,7 +1721,7 @@ main(void)
 					sa->gid = (uint32_t)og;
 					rl = mkreq(FUSE_SETATTR, gf, buf,
 					    sizeof(*sa));
-					check(serve(tg, rl, NULL, NULL) ==
+					tally_check(serve(tg, rl, NULL, NULL) ==
 					    -EPERM, "SETATTR chgrp to a group "
 					    "the VMM holds and no session does "
 					    "is refused by the server");
@@ -1753,7 +1760,8 @@ main(void)
 			int			 ok = 1;
 
 			if (ta == NULL)
-				check(0, "deny-log: could not make a server");
+				tally_check(0,
+				    "deny-log: could not make a server");
 			else {
 				for (i = 0; i < sizeof(act) / sizeof(act[0]); i++) {
 					/* Each well past the window, so each emits. */
@@ -1764,7 +1772,8 @@ main(void)
 					    strstr(line, act[i].cause) == NULL)
 						ok = 0;
 				}
-				check(ok, "deny-log: every actionable errno emits, "
+				tally_check(ok,
+				    "deny-log: every actionable errno emits, "
 				    "each with its own cause");
 				vfs_server_free(ta);
 			}
@@ -1786,7 +1795,8 @@ main(void)
 					    line[0] != '\0')
 						ok = 0;
 				}
-				check(ok, "deny-log: no non-actionable errno is "
+				tally_check(ok,
+				    "deny-log: no non-actionable errno is "
 				    "logged (EPERM included)");
 				vfs_server_free(tn);
 			}
@@ -1814,7 +1824,8 @@ main(void)
 				    112.0, line, sizeof(line)) != 1 ||
 				    strstr(line, "op denied") == NULL)
 					ok = 0;
-				check(ok, "deny-log: op_name maps write, the rename2/"
+				tally_check(ok,
+				    "deny-log: op_name maps write, the rename2/"
 				    "setlkw aliases, and the unknown default");
 				vfs_server_free(to);
 			}
@@ -1825,7 +1836,8 @@ main(void)
 			struct vfs_server	*te = vfs_server_new(rootfd);
 
 			if (te != NULL) {
-				check(vfs_deny_note(te, FUSE_CREATE, 500002, 500500,
+				tally_check(vfs_deny_note(te, FUSE_CREATE,
+				    500002, 500500,
 				    EACCES, 100.0, line, sizeof(line)) == 1 &&
 				    strcmp(line, "share: create denied for guest "
 				    "uid=500002 gid=500500: permission denied "
@@ -1834,12 +1846,14 @@ main(void)
 				    "deny-log: the first EACCES line is exact");
 
 				/* Two folded inside the window, then the count emits. */
-				check(vfs_deny_note(te, FUSE_WRITE, 1, 1, EACCES,
+				tally_check(vfs_deny_note(te, FUSE_WRITE, 1, 1,
+				    EACCES,
 				    100.5, line, sizeof(line)) == 0 &&
 				    vfs_deny_note(te, FUSE_WRITE, 1, 1, EROFS,
 				    101.0, line, sizeof(line)) == 0,
 				    "deny-log: denials inside the window fold");
-				check(vfs_deny_note(te, FUSE_MKDIR, 500002, 500500,
+				tally_check(vfs_deny_note(te, FUSE_MKDIR,
+				    500002, 500500,
 				    EROFS, 103.0, line, sizeof(line)) == 1 &&
 				    strcmp(line, "share: mkdir denied for guest "
 				    "uid=500002 gid=500500: the share is mounted "
@@ -1855,14 +1869,17 @@ main(void)
 			struct vfs_server	*tw = vfs_server_new(rootfd);
 
 			if (tw != NULL) {
-				check(vfs_deny_note(tw, FUSE_WRITE, 1, 1, EACCES,
+				tally_check(vfs_deny_note(tw, FUSE_WRITE, 1, 1,
+				    EACCES,
 				    50.0, line, sizeof(line)) == 1,
 				    "deny-log: the first denial on a fresh server "
 				    "emits");
-				check(vfs_deny_note(tw, FUSE_WRITE, 1, 1, EACCES,
+				tally_check(vfs_deny_note(tw, FUSE_WRITE, 1, 1,
+				    EACCES,
 				    51.9, line, sizeof(line)) == 0,
 				    "deny-log: 0.1s before the edge still folds");
-				check(vfs_deny_note(tw, FUSE_WRITE, 1, 1, EACCES,
+				tally_check(vfs_deny_note(tw, FUSE_WRITE, 1, 1,
+				    EACCES,
 				    52.0, line, sizeof(line)) == 1,
 				    "deny-log: exactly a window later emits (>=, not "
 				    ">)");
@@ -1875,10 +1892,12 @@ main(void)
 			struct vfs_server	*tb = vfs_server_new(rootfd);
 
 			if (tb != NULL) {
-				check(vfs_deny_note(tb, FUSE_WRITE, 1, 1, EACCES,
+				tally_check(vfs_deny_note(tb, FUSE_WRITE, 1, 1,
+				    EACCES,
 				    100.0, line, sizeof(line)) == 1,
 				    "deny-log: a fresh denial emits");
-				check(vfs_deny_note(tb, FUSE_WRITE, 1, 1, EACCES,
+				tally_check(vfs_deny_note(tb, FUSE_WRITE, 1, 1,
+				    EACCES,
 				    50.0, line, sizeof(line)) == 1,
 				    "deny-log: a backward clock emits, not folds");
 				vfs_server_free(tb);
@@ -1894,7 +1913,8 @@ main(void)
 			struct vfs_server	*tf = vfs_server_new(rootfd);
 
 			if (tf != NULL) {
-				check(vfs_deny_note(tf, FUSE_WRITE, 1, 1, EACCES,
+				tally_check(vfs_deny_note(tf, FUSE_WRITE, 1, 1,
+				    EACCES,
 				    1.0, line, sizeof(line)) == 1,
 				    "deny-log: the first line emits under a window of "
 				    "uptime");
@@ -1913,7 +1933,8 @@ main(void)
 				    100.5, line, sizeof(line));	/* silent, no fold */
 				(void)vfs_deny_note(tc, FUSE_WRITE, 1, 1, EACCES,
 				    100.6, line, sizeof(line));	/* folds: count 1 */
-				check(vfs_deny_note(tc, FUSE_MKDIR, 1, 1, EACCES,
+				tally_check(vfs_deny_note(tc, FUSE_MKDIR, 1, 1,
+				    EACCES,
 				    103.0, line, sizeof(line)) == 1 &&
 				    strstr(line, "(+1 more)") != NULL,
 				    "deny-log: an ordinary miss inside the window is "
@@ -1929,10 +1950,12 @@ main(void)
 			if (tz != NULL) {
 				(void)vfs_deny_note(tz, FUSE_WRITE, 1, 1, EACCES,
 				    100.0, line, sizeof(line));	/* emit, fold=0 */
-				check(vfs_deny_note(tz, FUSE_CREATE, 1, 1, EACCES,
+				tally_check(vfs_deny_note(tz, FUSE_CREATE, 1, 1,
+				    EACCES,
 				    100.5, NULL, 0) == 0,
 				    "deny-log: a null line buffer notes nothing");
-				check(vfs_deny_note(tz, FUSE_MKDIR, 1, 1, EACCES,
+				tally_check(vfs_deny_note(tz, FUSE_MKDIR, 1, 1,
+				    EACCES,
 				    103.0, line, sizeof(line)) == 1 &&
 				    strstr(line, "more") == NULL,
 				    "deny-log: the null call folded nothing");
@@ -1948,13 +1971,14 @@ main(void)
 	 * cannot run this; say so rather than skip in silence.
 	 */
 	if (getuid() == 0)
-		check(1, "deny-log wiring: skipped (running as root, DAC bypassed)");
+		tally_check(1,
+		    "deny-log wiring: skipped (running as root, DAC bypassed)");
 	else {
 		char	rw[] = "/tmp/swm-vfsdeny.XXXXXX";
 		char	*rwd = mkdtemp(rw);
 
 		if (rwd == NULL)
-			check(0, "deny-log wiring: mkdtemp failed");
+			tally_check(0, "deny-log wiring: mkdtemp failed");
 		else {
 			int			 rwfd = open(rwd,
 			    O_RDONLY | O_DIRECTORY);
@@ -1962,7 +1986,8 @@ main(void)
 			    vfs_server_new(rwfd) : NULL;
 
 			if (tw == NULL)
-				check(0, "deny-log wiring: could not make a server");
+				tally_check(0,
+				    "deny-log wiring: could not make a server");
 			else {
 				struct fuse_init_in	wii;
 				struct fuse_create_in	*cc = (void *)buf;
@@ -1996,7 +2021,8 @@ main(void)
 				cc->mode = 0644;
 				memcpy(buf + sizeof(*cc), "x", 2);
 				rl = mkreq(FUSE_CREATE, 1, buf, sizeof(*cc) + 2);
-				check(serve(tw, rl, NULL, NULL) == -EACCES,
+				tally_check(serve(tw, rl, NULL,
+				    NULL) == -EACCES,
 				    "deny-log wiring: a create in a ro share is EACCES");
 
 				fflush(stderr);
@@ -2010,9 +2036,10 @@ main(void)
 					(void)fclose(tmp);
 				}
 				cap[n] = '\0';
-				check(strstr(cap, "share: create denied") != NULL,
+				tally_check(strstr(cap,
+				    "share: create denied") != NULL,
 				    "deny-log wiring: the EACCES reached stderr");
-				check(strstr(cap, "lookup") == NULL,
+				tally_check(strstr(cap, "lookup") == NULL,
 				    "deny-log wiring: the ordinary miss did not");
 
 				(void)fchmod(rwfd, 0755);
@@ -2030,6 +2057,5 @@ main(void)
 	(void)close(rootfd);
 	(void)unlinkat(AT_FDCWD, root, AT_REMOVEDIR);
 
-	printf("--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures > 0 ? 1 : 0);
+	return (tally_done());
 }

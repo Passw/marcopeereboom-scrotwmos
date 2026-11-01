@@ -52,6 +52,7 @@
 
 #include "lib/libsession/dom0_fstab.h"
 #include "lib/libsession/session.h"
+#include "tally.h"
 
 #include <sys/mount.h>
 #include <sys/stat.h>
@@ -68,19 +69,6 @@
 #include <time.h>
 #include <unistd.h>
 
-static int	failures, tests, skipped;
-
-static void
-check(int cond, const char *what)
-{
-	tests++;
-	if (cond)
-		printf("  PASS: %s\n", what);
-	else {
-		printf("  FAIL: %s\n", what);
-		failures++;
-	}
-}
 
 /*
  * Root, loop devices: a disk labelled for a LABEL= line, one resolves to
@@ -320,12 +308,12 @@ label_legs(int crypt)
 		errx(1, "loop_up");
 	(void)snprintf(what, sizeof(what), "one disk with the %s label: "
 	    "resolved to it", kind);
-	check(resolves_to(lab, crypt, loop_dev[0]), what);
+	tally_check(resolves_to(lab, crypt, loop_dev[0]), "%s", what);
 	if (loop_up(1, hdr, labx) != 0)
 		errx(1, "loop_up");
 	(void)snprintf(what, sizeof(what), "%s: a label one byte longer, not "
 	    "counted", kind);
-	check(resolves_to(lab, crypt, loop_dev[0]), what);
+	tally_check(resolves_to(lab, crypt, loop_dev[0]), "%s", what);
 	loop_down(1);
 	if (loop_up(1, hdr, lab) != 0)
 		errx(1, "loop_up");
@@ -335,8 +323,9 @@ label_legs(int crypt)
 	    sizeof(said));
 	(void)snprintf(what, sizeof(what), "two disks with the %s label: "
 	    "none, at once, -2 (not -1, no disk), out not written", kind);
-	check(rc == -2 && strcmp(out, UNWRITTEN) == 0 && time(NULL) - t0 < 5,
-	    what);
+	tally_check(rc == -2 && strcmp(out, UNWRITTEN) == 0 &&
+	    time(NULL) - t0 < 5,
+	    "%s", what);
 	/* The dom0's lines, as its alert's log hint names them. */
 	(void)snprintf(want[0], sizeof(want[0]),
 	    "dom0 init: labelled '%s': %s\n", lab, loop_dev[0]);
@@ -344,8 +333,9 @@ label_legs(int crypt)
 	    "dom0 init: labelled '%s': %s\n", lab, loop_dev[1]);
 	(void)snprintf(what, sizeof(what), "two %s: each named, on a line of "
 	    "its own", kind);
-	check(strstr(said, want[0]) != NULL && strstr(said, want[1]) != NULL &&
-	    strstr(said, "dom0 init: 2 disks") != NULL, what);
+	tally_check(strstr(said, want[0]) != NULL && strstr(said,
+	    want[1]) != NULL &&
+	    strstr(said, "dom0 init: 2 disks") != NULL, "%s", what);
 	if (rc != -2 || strstr(said, "2 disks") == NULL)
 		printf("    %s said: %s", kind, said);
 	loop_down(1);
@@ -365,9 +355,9 @@ other_kind_legs(void)
 	run_label(lab, sizeof(lab));
 	if (loop_up(0, HDR_LUKS2, lab) != 0 || loop_up(1, HDR_XFS, lab) != 0)
 		errx(1, "loop_up");
-	check(resolves_to(lab, 1, loop_dev[0]),
+	tally_check(resolves_to(lab, 1, loop_dev[0]),
 	    "a crypt line: an XFS disk with the label not counted");
-	check(resolves_to(lab, 0, loop_dev[1]),
+	tally_check(resolves_to(lab, 0, loop_dev[1]),
 	    "a plain line: a LUKS2 disk with the label not counted");
 	loop_down(1);
 	loop_down(0);
@@ -409,28 +399,28 @@ vfat_legs(void)
 	(void)snprintf(labx, sizeof(labx), "%sx", lab);
 	if (loop_up(0, HDR_VFAT, lab) != 0)
 		errx(1, "loop_up");
-	check(vfat_is(lab, loop_dev[0], 0),
+	tally_check(vfat_is(lab, loop_dev[0], 0),
 	    "one FAT32 disk with the label: resolved to it, less its padding");
 	if (loop_up(1, HDR_VFAT, labx) != 0)
 		errx(1, "loop_up");
-	check(vfat_is(lab, loop_dev[0], 0),
+	tally_check(vfat_is(lab, loop_dev[0], 0),
 	    "FAT32: a label one byte longer, not counted");
 	loop_down(1);
 	if (loop_up(1, HDR_XFS, lab) != 0)
 		errx(1, "loop_up");
-	check(vfat_is(lab, loop_dev[0], 0),
+	tally_check(vfat_is(lab, loop_dev[0], 0),
 	    "FAT32: an XFS disk with the label, not counted");
-	check(resolves_to(lab, 0, loop_dev[1]),
+	tally_check(resolves_to(lab, 0, loop_dev[1]),
 	    "a plain line: a FAT32 disk with the label not counted");
 	loop_down(1);
 	if (loop_up(1, HDR_VFAT_NOSIG, lab) != 0)
 		errx(1, "loop_up");
-	check(vfat_is(lab, loop_dev[0], 0),
+	tally_check(vfat_is(lab, loop_dev[0], 0),
 	    "FAT32: a sector with no 0x55aa, not counted");
 	loop_down(1);
 	if (loop_up(1, HDR_VFAT_NOTYPE, lab) != 0)
 		errx(1, "loop_up");
-	check(vfat_is(lab, loop_dev[0], 0),
+	tally_check(vfat_is(lab, loop_dev[0], 0),
 	    "FAT32: a sector with no FAT32 type, not counted");
 	loop_down(1);
 	if (loop_up(1, HDR_VFAT, lab) != 0)
@@ -454,7 +444,7 @@ vfat_legs(void)
 	    "update-boot: labelled '%s': %s\n", lab, loop_dev[0]);
 	(void)snprintf(want[1], sizeof(want[1]),
 	    "update-boot: labelled '%s': %s\n", lab, loop_dev[1]);
-	check(rc && strstr(said, want[0]) != NULL &&
+	tally_check(rc && strstr(said, want[0]) != NULL &&
 	    strstr(said, want[1]) != NULL &&
 	    strstr(said, "update-boot: 2 disks") != NULL,
 	    "two FAT32 disks with the label: none, each named");
@@ -523,9 +513,9 @@ mount_leg(void)
 	(void)waitpid(pid, &st, 0);
 	(void)rmdir(scratch);
 	r[n > 0 ? n : 0] = '\0';
-	check(WIFEXITED(st) && WEXITSTATUS(st) == 0 && r[0] == '1',
+	tally_check(WIFEXITED(st) && WEXITSTATUS(st) == 0 && r[0] == '1',
 	    "a /srv line with no noexec mounts nosuid,nodev,noexec");
-	check(WIFEXITED(st) && WEXITSTATUS(st) == 0 && r[1] == '1',
+	tally_check(WIFEXITED(st) && WEXITSTATUS(st) == 0 && r[1] == '1',
 	    "and a program on it cannot be exec'd (EACCES)");
 }
 
@@ -542,7 +532,7 @@ luks1_leg(void)
 	run_label(lab, sizeof(lab));
 	if (loop_up(0, HDR_LUKS2, lab) != 0 || loop_up(1, HDR_LUKS1, lab) != 0)
 		errx(1, "loop_up");
-	check(resolves_to(lab, 1, loop_dev[0]),
+	tally_check(resolves_to(lab, 1, loop_dev[0]),
 	    "a LUKS1 header with the label: not counted");
 	loop_down(1);
 	loop_down(0);
@@ -652,9 +642,10 @@ boot_legs(void)
 		(void)snprintf(line, sizeof(line), "dom0 init: labelled '%s', "
 		    "not on the boot disk: %s: not this machine's, not taken\n",
 		    lab, sw[!i]);
-		check(rc == 0 && strcmp(out, sw[i]) == 0 &&
+		tally_check(rc == 0 && strcmp(out, sw[i]) == 0 &&
 		    strstr(said, line) != NULL && strstr(said, "2 disks") ==
-		    NULL, i == 0 ? "boot disk known: its swmdata, the other "
+		    NULL, "%s",
+		    i == 0 ? "boot disk known: its swmdata, the other "
 		    "disk's named on one line, not taken" : "and the other "
 		    "way round");
 		if (rc != 0 || strcmp(out, sw[i]) != 0)
@@ -664,12 +655,12 @@ boot_legs(void)
 	(void)snprintf(out, sizeof(out), "%s", UNWRITTEN);
 	rc = resolve_said(lab, 1, NULL, "/swmdata", out, sizeof(out), said,
 	    sizeof(said));
-	check(rc == -2 && strcmp(out, UNWRITTEN) == 0 &&
+	tally_check(rc == -2 && strcmp(out, UNWRITTEN) == 0 &&
 	    strstr(said, "dom0 init: 2 disks") != NULL,
 	    "boot disk unknown: two swmdata, none taken, -2, as before");
 	rc = resolve_said(lab, 1, g[0], "/srv/data", out, sizeof(out), said,
 	    sizeof(said));
-	check(rc == -2 && strcmp(out, UNWRITTEN) == 0,
+	tally_check(rc == -2 && strcmp(out, UNWRITTEN) == 0,
 	    "a /srv line: the boot disk not asked, both counted (-2)");
 
 	/* The boot disk a second late; the other's there all along. */
@@ -678,7 +669,7 @@ boot_legs(void)
 	if (late_boot(lab, g[0], &rc, &ms, &waited, out, sizeof(out)) != 0)
 		rc = -9;
 	(void)snprintf(sw[0], sizeof(sw[0]), "%sp2", loop_dev[0]);
-	check(rc == 0 && strcmp(out, sw[0]) == 0 && ms >= 900 && waited,
+	tally_check(rc == 0 && strcmp(out, sw[0]) == 0 && ms >= 900 && waited,
 	    "boot disk not there yet: waited for, then its swmdata taken, "
 	    "not the other disk's there all along");
 	if (rc != 0 || strcmp(out, sw[0]) != 0 || ms < 900 || !waited)
@@ -697,7 +688,7 @@ boot_legs(void)
 	(void)snprintf(line, sizeof(line), "dom0 init: no LUKS2 disk labelled "
 	    "'%s' for /swmdata on the disk of the boot partition %s after ",
 	    lab, g[0]);
-	check(rc == -1 && strcmp(out, UNWRITTEN) == 0 && ms >= 14000 &&
+	tally_check(rc == -1 && strcmp(out, UNWRITTEN) == 0 && ms >= 14000 &&
 	    strstr(said, line) != NULL,
 	    "boot disk with no swmdata, another's there: none after the "
 	    "wait (-1), never the other disk's");
@@ -705,9 +696,10 @@ boot_legs(void)
 		printf("    rc %d, out %s, %ldms, said: %s", rc, out, ms, said);
 	(void)snprintf(line, sizeof(line), "dom0 init: labelled '%s', not on "
 	    "the boot disk: %s: not this machine's, not taken\n", lab, sw[1]);
-	check((p = strstr(said, line)) != NULL && strstr(p + 1, line) == NULL,
+	tally_check((p = strstr(said, line)) != NULL && strstr(p + 1,
+	    line) == NULL,
 	    "and the other disk's named on one line, at the last look");
-	check(resolves_to(lab, 1, sw[1]) == 1 &&
+	tally_check(resolves_to(lab, 1, sw[1]) == 1 &&
 	    resolve_said(lab, 1, g[0], "/srv/data", out, sizeof(out), said,
 	    sizeof(said)) == 0 && strcmp(out, sw[1]) == 0,
 	    "and a /srv line takes that other disk's: any disk");
@@ -723,7 +715,7 @@ boot_legs(void)
 	    sizeof(said));
 	(void)snprintf(line, sizeof(line), "dom0 init: the boot partition "
 	    "%s: %sp1\n", g[0], loop_dev[2]);
-	check(rc == -2 && strcmp(out, UNWRITTEN) == 0 &&
+	tally_check(rc == -2 && strcmp(out, UNWRITTEN) == 0 &&
 	    ms_since(&t0) < 5000 && strstr(said, line) != NULL &&
 	    strstr(said, "dom0 init: 2 partitions are the boot partition") !=
 	    NULL, "two partitions with the boot GUID (a byte copy): none, "
@@ -810,10 +802,12 @@ boot_part_leg(void)
 	(void)rmdir(scratch);
 	r[n > 0 ? n : 0] = '\0';
 	ok = WIFEXITED(st) && WEXITSTATUS(st) == 0;
-	check(ok && r[0] == '1', "boot partition: no file, none");
-	check(ok && r[1] == '1', "boot partition: the stub's GUID text, taken");
-	check(ok && r[2] == '1', "boot partition: a short out, refused");
-	check(ok && r[3] == '1', "boot partition: short, long, a dash moved, "
+	tally_check(ok && r[0] == '1', "boot partition: no file, none");
+	tally_check(ok && r[1] == '1',
+	    "boot partition: the stub's GUID text, taken");
+	tally_check(ok && r[2] == '1', "boot partition: a short out, refused");
+	tally_check(ok && r[3] == '1',
+	    "boot partition: short, long, a dash moved, "
 	    "not hex, empty: none");
 }
 
@@ -828,6 +822,7 @@ main(void)
 	int			 got_ind = 0, got_crlf = 0;
 	int			 bad = 0, refused = 0, rc;
 
+	tally_unplanned();
 	printf("dom0 path rules (fstab mount points, image labels):\n");
 	if ((fd = mkstemp(path)) < 0 || (f = fdopen(fd, "w+")) == NULL) {
 		perror("mkstemp");
@@ -884,30 +879,32 @@ main(void)
 	}
 	(void)fclose(f);
 	(void)unlink(path);
-	check(got_swm, "/swmdata is mounted, crypt and noexec, nosuid+nodev, "
+	tally_check(got_swm,
+	    "/swmdata is mounted, crypt and noexec, nosuid+nodev, "
 	    "noatime");
-	check(got_srv, "/srv/<name> is mounted, read-only as asked, and "
+	tally_check(got_srv, "/srv/<name> is mounted, read-only as asked, and "
 	    "noexec though the line does not say it");
-	check(got_dot, "/srv/<name> takes '.', '_' and '-' in the name; "
+	tally_check(got_dot, "/srv/<name> takes '.', '_' and '-' in the name; "
 	    "rw, and noexec all the same");
-	check(got_ind && got_crlf, "an indented line and a CRLF one are "
+	tally_check(got_ind && got_crlf, "an indented line and a CRLF one are "
 	    "taken, each field whole");
-	check(n == 5 && !bad && refused == 11, "every other mount point (/srv "
+	tally_check(n == 5 && !bad && refused == 11,
+	    "every other mount point (/srv "
 	    "itself, /srv/., /srv/.., a path, /etc...) and a short line is "
 	    "refused, and counted: 11");
 
-	check(session_image_label_valid("ab.a") &&
+	tally_check(session_image_label_valid("ab.a") &&
 	    session_image_label_valid("world/ab.home") &&
 	    session_image_label_valid(".x/y"),
 	    "labels: a name, a path, a dotted part");
 	memset(label, 'l', SESSION_IMAGE_LABEL_MAX);
 	label[SESSION_IMAGE_LABEL_MAX] = '\0';
-	check(session_image_label_valid(label),
+	tally_check(session_image_label_valid(label),
 	    "labels: SESSION_IMAGE_LABEL_MAX bytes");
 	label[SESSION_IMAGE_LABEL_MAX] = 'l';
 	label[SESSION_IMAGE_LABEL_MAX + 1] = '\0';
-	check(!session_image_label_valid(label), "labels: one byte more");
-	check(!session_image_label_valid(NULL) &&
+	tally_check(!session_image_label_valid(label), "labels: one byte more");
+	tally_check(!session_image_label_valid(NULL) &&
 	    !session_image_label_valid("") &&
 	    !session_image_label_valid("/abs") &&
 	    !session_image_label_valid("a/") &&
@@ -917,7 +914,7 @@ main(void)
 	    !session_image_label_valid("a/./b") &&
 	    !session_image_label_valid("a/../b"),
 	    "labels: empty, absolute, an empty, '.' or '..' part");
-	check(!session_image_label_valid("a b") &&
+	tally_check(!session_image_label_valid("a b") &&
 	    !session_image_label_valid("a\nb") &&
 	    !session_image_label_valid("a\x1b[m") &&
 	    !session_image_label_valid("caf\xc3\xa9"),
@@ -925,8 +922,7 @@ main(void)
 
 	/* --- LABEL= lines (root, loop devices) --- */
 	if (geteuid() != 0) {
-		printf("  SKIP: the label legs need root (loop devices)\n");
-		skipped++;
+		tally_skip_note(1, "the label legs need root (loop devices)");
 	} else {
 		if (atexit(loops_down) != 0)
 			errx(1, "atexit");
@@ -940,10 +936,5 @@ main(void)
 		mount_leg();
 	}
 
-	printf("--- %d/%d passed, %d skipped ---\n", tests - failures, tests,
-	    skipped);
-	if (skipped > 0 && getenv("FAIL_ON_SKIP") != NULL &&
-	    strcmp(getenv("FAIL_ON_SKIP"), "1") == 0)
-		return (1);
-	return (failures > 0 ? 1 : 0);
+	return (tally_done());
 }

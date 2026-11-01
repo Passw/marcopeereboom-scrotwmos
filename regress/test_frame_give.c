@@ -27,25 +27,13 @@
  */
 
 #include "bin/scrotwmd/frame_give.h"
+#include "tally.h"
 
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 
-static int	failures, tests;
-
-static void
-check(int cond, const char *what)
-{
-	tests++;
-	if (cond)
-		printf("  PASS: %s\n", what);
-	else {
-		printf("  FAIL: %s\n", what);
-		failures++;
-	}
-}
 
 #define Y_TILED	0x0100000000000002ULL
 
@@ -115,11 +103,11 @@ take(void)
 	fgv_init(&g);
 	epoch(&g, 3);
 	give(&ba, 3, 10);
-	check(fgv_take(&g, &ba, buffer(&rd[0])) != NULL && closed(rd[0]),
+	tally_check(fgv_take(&g, &ba, buffer(&rd[0])) != NULL && closed(rd[0]),
 	    "nothing picked: refused, its fd closed");
 	g.answered = g.picked = 1;
 	g.modifier = Y_TILED;
-	check(fgv_take(&g, &ba, -1) != NULL, "no fd: refused");
+	tally_check(fgv_take(&g, &ba, -1) != NULL, "no fd: refused");
 
 	ok = 1;
 	give(&ba, 2, 10);
@@ -136,16 +124,17 @@ take(void)
 	give(&ba, 3, 10);
 	ba.planes = 0;
 	ok &= fgv_take(&g, &ba, buffer(&rd[0])) != NULL && closed(rd[0]);
-	check(ok, "an old epoch, a resource id, another size or modifier, "
+	tally_check(ok,
+	    "an old epoch, a resource id, another size or modifier, "
 	    "no planes: each refused, its fd closed");
 
 	for (i = 0, ok = 1; i < FGV_BUFS; i++) {
 		give(&ba, 3, 10 + (uint64_t)i);
 		ok &= fgv_take(&g, &ba, buffer(&rd[i])) == NULL;
 	}
-	check(ok && g.last == 13, "four taken, serials 10 to 13");
+	tally_check(ok && g.last == 13, "four taken, serials 10 to 13");
 	give(&ba, 3, 14);
-	check(fgv_take(&g, &ba, buffer(&rd[4])) != NULL && closed(rd[4]),
+	tally_check(fgv_take(&g, &ba, buffer(&rd[4])) != NULL && closed(rd[4]),
 	    "a fifth refused");
 
 	epoch(&g, 4);
@@ -153,12 +142,13 @@ take(void)
 	g.modifier = Y_TILED;
 	for (i = 0, ok = 1; i < FGV_BUFS; i++)
 		ok &= closed(rd[i]);
-	check(ok, "a new epoch: the old fds closed");
+	tally_check(ok, "a new epoch: the old fds closed");
 	give(&ba, 4, 13);
-	check(fgv_take(&g, &ba, buffer(&rd[0])) != NULL && closed(rd[0]),
+	tally_check(fgv_take(&g, &ba, buffer(&rd[0])) != NULL && closed(rd[0]),
 	    "a serial not above the last, past the epoch: refused");
 	give(&ba, 4, 14);
-	check(fgv_take(&g, &ba, buffer(&rd[0])) == NULL, "above it: taken");
+	tally_check(fgv_take(&g, &ba, buffer(&rd[0])) == NULL,
+	    "above it: taken");
 	epoch(&g, 5);
 	(void)closed(rd[0]);
 }
@@ -176,39 +166,39 @@ wrap(void)
 	epoch(&g, 1);
 	g.answered = g.picked = 1;
 	g.modifier = Y_TILED;
-	check(fgv_waiting(&g), "none given yet: a frame waits");
-	check(fgv_next(&g, 1920, 1080, Y_TILED) == NULL,
+	tally_check(fgv_waiting(&g), "none given yet: a frame waits");
+	tally_check(fgv_next(&g, 1920, 1080, Y_TILED) == NULL,
 	    "none given: nothing to wrap");
 	for (i = 0; i < FGV_BUFS; i++) {
 		give(&ba, 1, 1 + (uint64_t)i);
 		(void)fgv_take(&g, &ba, buffer(&rd[i]));
 	}
-	check(!fgv_waiting(&g), "four given, none held: nothing to wait "
+	tally_check(!fgv_waiting(&g), "four given, none held: nothing to wait "
 	    "for");
-	check(fgv_next(&g, 1280, 720, Y_TILED) == NULL &&
+	tally_check(fgv_next(&g, 1280, 720, Y_TILED) == NULL &&
 	    fgv_next(&g, 1920, 1080, 0) == NULL,
 	    "another size or modifier: nothing");
 	for (i = 0, ok = 1; i < FGV_BUFS; i++)
 		ok &= (b[i] = fgv_next(&g, 1920, 1080, Y_TILED)) != NULL &&
 		    b[i]->ba.serial == 1 + (uint64_t)i;
-	check(ok && fgv_next(&g, 1920, 1080, Y_TILED) == NULL,
+	tally_check(ok && fgv_next(&g, 1920, 1080, Y_TILED) == NULL,
 	    "each wrapped once, then none");
 
 	/* Two framed; the renderer is lost: every wrap goes. */
 	fgv_framed(&g, 1);
 	fgv_framed(&g, 2);
-	check(fgv_waiting(&g), "dom0 holds two: a frame waits");
+	tally_check(fgv_waiting(&g), "dom0 holds two: a frame waits");
 	for (i = 0; i < FGV_BUFS; i++)
 		fgv_unwrapped(&g, 1 + (uint64_t)i);
 	x = fgv_next(&g, 1920, 1080, Y_TILED);
 	ok = x != NULL && x->ba.serial == 3;
 	x = fgv_next(&g, 1920, 1080, Y_TILED);
 	ok &= x != NULL && x->ba.serial == 4;
-	check(ok && fgv_next(&g, 1920, 1080, Y_TILED) == NULL,
+	tally_check(ok && fgv_next(&g, 1920, 1080, Y_TILED) == NULL,
 	    "rewrapped: the same serials, never one dom0 holds");
 	fgv_released(&g, 2);
 	x = fgv_next(&g, 1920, 1080, Y_TILED);
-	check(x != NULL && x->ba.serial == 2, "released: wrapped again");
+	tally_check(x != NULL && x->ba.serial == 2, "released: wrapped again");
 
 	/* A new epoch: an old wrap's going touches nothing new. */
 	epoch(&g, 2);
@@ -216,28 +206,27 @@ wrap(void)
 	g.modifier = Y_TILED;
 	for (i = 0, ok = 1; i < FGV_BUFS; i++)
 		ok &= closed(rd[i]);
-	check(ok, "a new epoch: the old fds closed, the wraps' own stay "
+	tally_check(ok, "a new epoch: the old fds closed, the wraps' own stay "
 	    "theirs");
 	give(&ba, 2, 5);
 	(void)fgv_take(&g, &ba, buffer(&rd[0]));
 	x = fgv_next(&g, 1920, 1080, Y_TILED);
 	fgv_unwrapped(&g, 3);
 	fgv_framed(&g, 4);
-	check(x != NULL && x->wrapped && !x->dom0 &&
+	tally_check(x != NULL && x->wrapped && !x->dom0 &&
 	    fgv_next(&g, 1920, 1080, Y_TILED) == NULL,
 	    "old serials' wraps and frames: the new buffer untouched");
 	epoch(&g, 3);
 	(void)closed(rd[0]);
-	check(!fgv_waiting(&g), "nothing picked: nothing waits");
+	tally_check(!fgv_waiting(&g), "nothing picked: nothing waits");
 }
 
 int
 main(void)
 {
+	tally_unplanned();
 	printf("=== test_frame_give ===\n");
 	take();
 	wrap();
-	printf("\n--- %d/%d passed, %d failed ---\n", tests - failures, tests,
-	    failures);
-	return (failures > 0);
+	return (tally_done());
 }

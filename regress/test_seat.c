@@ -28,6 +28,7 @@
 
 #include "lib/libsession/seat.h"
 #include "lib/libsession/seat_proto.h"
+#include "tally.h"
 
 #include <sys/ioctl.h>
 #include <sys/socket.h>
@@ -48,25 +49,11 @@
 #include <time.h>
 #include <unistd.h>
 
-static int	tests, failures, skipped;
-
-static void
-check(int cond, const char *what)
-{
-	tests++;
-	if (cond) {
-		printf("  PASS: %s\n", what);
-	} else {
-		failures++;
-		printf("  FAIL: %s\n", what);
-	}
-}
 
 static void
 skip_note(const char *what)
 {
-	skipped++;
-	printf("  SKIP: %s\n", what);
+	tally_skip_note(1, "%s", what);
 }
 
 static int
@@ -113,8 +100,8 @@ test_paths_refused(void)
 			ok = 0;
 		}
 	}
-	check(ok, "every malformed or out-of-scope path is refused");
-	check(seat_open_device(NULL) == -1, "a NULL path is refused");
+	tally_check(ok, "every malformed or out-of-scope path is refused");
+	tally_check(seat_open_device(NULL) == -1, "a NULL path is refused");
 }
 
 /*
@@ -131,10 +118,10 @@ test_missing_node(void)
 	fd = seat_open_device("/dev/dri/card999");
 	if (fd != -1) {
 		(void)close(fd);
-		check(0, "a nonexistent node is refused");
+		tally_check(0, "a nonexistent node is refused");
 		return;
 	}
-	check(errno == ENOENT, "a nonexistent node fails with ENOENT");
+	tally_check(errno == ENOENT, "a nonexistent node fails with ENOENT");
 }
 
 /* ---------------------------------------------------------------- */
@@ -167,7 +154,7 @@ test_objects_refused(void)
 		fd = seat_open_device(link);
 		if (fd != -1)
 			(void)close(fd);
-		check(fd == -1, "symlink to a non-device is refused");
+		tally_check(fd == -1, "symlink to a non-device is refused");
 		(void)unlink(link);
 	} else
 		skip_note("could not plant a symlink");
@@ -178,7 +165,7 @@ test_objects_refused(void)
 		fd = seat_open_device(link);
 		if (fd != -1)
 			(void)close(fd);
-		check(fd == -1,
+		tally_check(fd == -1,
 		    "even a symlink to a real device is refused (O_NOFOLLOW)");
 		(void)unlink(link);
 	} else
@@ -192,7 +179,7 @@ test_objects_refused(void)
 		fd = seat_open_device(plain);
 		if (fd != -1)
 			(void)close(fd);
-		check(fd == -1, "a regular file is refused");
+		tally_check(fd == -1, "a regular file is refused");
 		(void)unlink(plain);
 	} else
 		skip_note("could not plant a regular file");
@@ -203,7 +190,7 @@ test_objects_refused(void)
 		fd = seat_open_device(fifo);
 		if (fd != -1)
 			(void)close(fd);
-		check(fd == -1, "a FIFO is refused");
+		tally_check(fd == -1, "a FIFO is refused");
 		(void)unlink(fifo);
 	} else
 		skip_note("could not plant a FIFO");
@@ -218,7 +205,7 @@ test_objects_refused(void)
 		fd = seat_open_device(wrong);
 		if (fd != -1)
 			(void)close(fd);
-		check(fd == -1,
+		tally_check(fd == -1,
 		    "a char device with the wrong major is refused");
 		(void)unlink(wrong);
 	} else
@@ -230,7 +217,7 @@ test_objects_refused(void)
 		fd = seat_open_device(dir);
 		if (fd != -1)
 			(void)close(fd);
-		check(fd == -1, "a directory is refused");
+		tally_check(fd == -1, "a directory is refused");
 		(void)rmdir(dir);
 	} else
 		skip_note("could not plant a directory");
@@ -251,12 +238,12 @@ test_real_device(void)
 		skip_note("/dev/dri/card0 present but not openable");
 		return;
 	}
-	check(fd >= 0, "a real DRM node is allowed");
+	tally_check(fd >= 0, "a real DRM node is allowed");
 
 	/* Parity with seatd: the descriptor must be non-blocking. */
-	check((fcntl(fd, F_GETFL) & O_NONBLOCK) != 0,
+	tally_check((fcntl(fd, F_GETFL) & O_NONBLOCK) != 0,
 	    "the descriptor handed out is non-blocking");
-	check((fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0,
+	tally_check((fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0,
 	    "the descriptor handed out is close-on-exec");
 	(void)close(fd);
 }
@@ -307,7 +294,7 @@ test_accept_peer(void)
 	char			b;
 
 	if (mkdtemp(dir) == NULL) {
-		check(0, "accept: mkdtemp");
+		tally_check(0, "accept: mkdtemp");
 		return;
 	}
 	(void)snprintf(path, sizeof(path), "%s/s", dir);
@@ -317,7 +304,7 @@ test_accept_peer(void)
 	if ((lfd = socket(AF_UNIX, SOCK_STREAM, 0)) < 0 ||
 	    bind(lfd, (struct sockaddr *)&sun, sizeof(sun)) != 0 ||
 	    listen(lfd, 4) != 0) {
-		check(0, "accept: a listening socket");
+		tally_check(0, "accept: a listening socket");
 		goto out;
 	}
 
@@ -327,7 +314,7 @@ test_accept_peer(void)
 	 * rp closed, so the stranger's is the first accepted.
 	 */
 	if (pipe(rp) != 0) {
-		check(0, "accept: a pipe");
+		tally_check(0, "accept: a pipe");
 		(void)close(lfd);
 		goto out;
 	}
@@ -342,14 +329,14 @@ test_accept_peer(void)
 	if ((comp = fork()) == 0)
 		_exit(peer_client(path, -1));
 	fd = seat_server_accept(lfd, comp);
-	check(fd == -1, "accept: a client not the compositor's pid is "
+	tally_check(fd == -1, "accept: a client not the compositor's pid is "
 	    "refused");
-	check(waitpid(stranger, &st, 0) == stranger && WIFEXITED(st) &&
+	tally_check(waitpid(stranger, &st, 0) == stranger && WIFEXITED(st) &&
 	    WEXITSTATUS(st) == 1, "accept: the stranger's socket is closed");
 	fd = seat_server_accept(lfd, comp);
-	check(fd >= 0 && write(fd, "s", 1) == 1,
+	tally_check(fd >= 0 && write(fd, "s", 1) == 1,
 	    "accept: the compositor's later connect is served");
-	check(waitpid(comp, &st, 0) == comp && WIFEXITED(st) &&
+	tally_check(waitpid(comp, &st, 0) == comp && WIFEXITED(st) &&
 	    WEXITSTATUS(st) == 0, "accept: the compositor reads the server");
 	if (fd >= 0)
 		(void)close(fd);
@@ -357,7 +344,7 @@ test_accept_peer(void)
 	/* The compositor reaped: peer -1, nothing matches. */
 	if ((late = fork()) == 0)
 		_exit(peer_client(path, -1));
-	check(seat_server_accept(lfd, -1) == -1 &&
+	tally_check(seat_server_accept(lfd, -1) == -1 &&
 	    waitpid(late, &st, 0) == late && WIFEXITED(st) &&
 	    WEXITSTATUS(st) == 1, "accept: with no compositor, none served");
 	(void)close(lfd);
@@ -517,7 +504,7 @@ test_protocol_malformed(void)
 		(void)close(s);
 		seat_server_reset();
 	}
-	check(ok, "malformed OPEN_DEVICE messages are refused");
+	tally_check(ok, "malformed OPEN_DEVICE messages are refused");
 }
 
 static void
@@ -531,7 +518,7 @@ test_unknown_opcode(void)
 	}
 	(void)seat_put_header(c, 0x4242, 0);
 	rv = seat_server_dispatch(s);
-	check(rv == -1, "an unknown opcode ends the conversation");
+	tally_check(rv == -1, "an unknown opcode ends the conversation");
 	(void)close(c);
 	(void)close(s);
 }
@@ -549,7 +536,7 @@ test_truncated_header(void)
 	(void)write(c, half, sizeof(half));
 	(void)close(c);
 	rv = seat_server_dispatch(s);
-	check(rv == -1, "a truncated header ends the conversation");
+	tally_check(rv == -1, "a truncated header ends the conversation");
 	(void)close(s);
 }
 
@@ -564,7 +551,7 @@ test_hangup(void)
 	}
 	(void)close(c);
 	rv = seat_server_dispatch(s);
-	check(rv == -1, "a client that hangs up ends the conversation");
+	tally_check(rv == -1, "a client that hangs up ends the conversation");
 	(void)close(s);
 }
 
@@ -584,10 +571,12 @@ test_open_seat_enables(void)
 		return;
 	}
 	(void)seat_put_header(c, SEAT_CLIENT_OPEN_SEAT, 0);
-	check(seat_server_dispatch(s) == 0, "OPEN_SEAT is answered");
-	check(seat_reply(c, &op, NULL) == 0 && op == SEAT_SERVER_SEAT_OPENED,
+	tally_check(seat_server_dispatch(s) == 0, "OPEN_SEAT is answered");
+	tally_check(seat_reply(c, &op, NULL) == 0 &&
+	    op == SEAT_SERVER_SEAT_OPENED,
 	    "the answer is SEAT_OPENED");
-	check(seat_reply(c, &op, NULL) == 0 && op == SEAT_SERVER_ENABLE_SEAT,
+	tally_check(seat_reply(c, &op, NULL) == 0 &&
+	    op == SEAT_SERVER_ENABLE_SEAT,
 	    "ENABLE_SEAT follows without being asked");
 	(void)close(c);
 	(void)close(s);
@@ -635,7 +624,7 @@ test_simple_opcodes(void)
 		(void)close(c);
 		(void)close(s);
 	}
-	check(ok, "every simple opcode answers as documented");
+	tally_check(ok, "every simple opcode answers as documented");
 }
 
 /*
@@ -675,25 +664,27 @@ test_double_close(void)
 	}
 	if (seat_reply(c, &op, &passed) == 0 &&
 	    op == SEAT_SERVER_DEVICE_OPENED) {
-		check(passed >= 0, "a descriptor arrives with DEVICE_OPENED");
+		tally_check(passed >= 0,
+		    "a descriptor arrives with DEVICE_OPENED");
 		if (passed >= 0)
 			(void)close(passed);
 		id = 1;
 	} else
-		check(0, "DEVICE_OPENED came back");
+		tally_check(0, "DEVICE_OPENED came back");
 
 	body.device_id = id;
 	(void)seat_put_header(c, SEAT_CLIENT_CLOSE_DEVICE, sizeof(body));
 	(void)write(c, &body, sizeof(body));
 	(void)seat_server_dispatch(s);
 	(void)seat_reply(c, &op, NULL);
-	check(op == SEAT_SERVER_DEVICE_CLOSED, "the first close succeeds");
+	tally_check(op == SEAT_SERVER_DEVICE_CLOSED,
+	    "the first close succeeds");
 
 	(void)seat_put_header(c, SEAT_CLIENT_CLOSE_DEVICE, sizeof(body));
 	(void)write(c, &body, sizeof(body));
 	(void)seat_server_dispatch(s);
 	(void)seat_reply(c, &op, NULL);
-	check(op == SEAT_SERVER_ERROR, "the second close is refused");
+	tally_check(op == SEAT_SERVER_ERROR, "the second close is refused");
 
 	(void)close(c);
 	(void)close(s);
@@ -758,10 +749,10 @@ test_table_exhaustion(void)
 		}
 	}
 
-	check(granted == SEAT_MAX_SEAT_DEVICES,
+	tally_check(granted == SEAT_MAX_SEAT_DEVICES,
 	    "the table grants exactly its capacity");
-	check(refused > 0, "asking past capacity is refused");
-	check(!leaked, "a refusal carries no descriptor");
+	tally_check(refused > 0, "asking past capacity is refused");
+	tally_check(!leaked, "a refusal carries no descriptor");
 
 	(void)close(c);
 	(void)close(s);
@@ -790,8 +781,8 @@ test_stalled_client_drops(void)
 	rv = seat_server_dispatch(s);
 	elapsed = time(NULL) - start;
 
-	check(rv == -1, "a client that stalls mid-message is dropped");
-	check(elapsed < 30, "root does not wait on it indefinitely");
+	tally_check(rv == -1, "a client that stalls mid-message is dropped");
+	tally_check(elapsed < 30, "root does not wait on it indefinitely");
 
 	(void)close(c);
 	(void)close(s);
@@ -809,20 +800,20 @@ static void
 test_vt_not_taken_unless_named(void)
 {
 	(void)unsetenv("SWM_VT");
-	check(seat_vt_setup() == -1,
+	tally_check(seat_vt_setup() == -1,
 	    "no VT is taken when none was named");
 
 	(void)setenv("SWM_VT", "", 1);
-	check(seat_vt_setup() == -1, "an empty SWM_VT takes nothing");
+	tally_check(seat_vt_setup() == -1, "an empty SWM_VT takes nothing");
 
 	(void)setenv("SWM_VT", "0", 1);
-	check(seat_vt_setup() == -1, "VT 0 is refused");
+	tally_check(seat_vt_setup() == -1, "VT 0 is refused");
 	(void)setenv("SWM_VT", "999", 1);
-	check(seat_vt_setup() == -1, "an out-of-range VT is refused");
+	tally_check(seat_vt_setup() == -1, "an out-of-range VT is refused");
 	(void)setenv("SWM_VT", "tty2", 1);
-	check(seat_vt_setup() == -1, "a non-numeric SWM_VT is refused");
+	tally_check(seat_vt_setup() == -1, "a non-numeric SWM_VT is refused");
 	(void)setenv("SWM_VT", "2x", 1);
-	check(seat_vt_setup() == -1, "trailing junk is refused");
+	tally_check(seat_vt_setup() == -1, "trailing junk is refused");
 	(void)unsetenv("SWM_VT");
 }
 
@@ -836,8 +827,10 @@ test_switch_refused_without_vt(void)
 {
 	(void)unsetenv("SWM_VT");
 	errno = 0;
-	check(seat_vt_switch(2) == -1, "switching without a VT is refused");
-	check(errno == ENOSYS, "and says ENOSYS rather than something vague");
+	tally_check(seat_vt_switch(2) == -1,
+	    "switching without a VT is refused");
+	tally_check(errno == ENOSYS,
+	    "and says ENOSYS rather than something vague");
 }
 
 /*
@@ -873,11 +866,11 @@ test_vt_setup_and_teardown(void)
 
 	got = seat_vt_setup();
 	if (got == -1) {
-		check(0, "the named VT is taken");
+		tally_check(0, "the named VT is taken");
 		(void)unsetenv("SWM_VT");
 		return;
 	}
-	check(got == atoi(buf), "the named VT is the one taken");
+	tally_check(got == atoi(buf), "the named VT is the one taken");
 
 	/*
 	 * Ask the kernel what it thinks, rather than trusting that our
@@ -890,20 +883,20 @@ test_vt_setup_and_teardown(void)
 		skip_note("could not reopen the VT to read its mode back");
 	} else {
 		memset(&mode, 0, sizeof(mode));
-		check(ioctl(vtfd, VT_GETMODE, &mode) == 0 &&
+		tally_check(ioctl(vtfd, VT_GETMODE, &mode) == 0 &&
 		    mode.mode == VT_PROCESS,
 		    "the kernel agrees it must ask before switching");
 		kb = -1;
-		check(ioctl(vtfd, KDGKBMODE, &kb) == 0 && kb == K_OFF,
+		tally_check(ioctl(vtfd, KDGKBMODE, &kb) == 0 && kb == K_OFF,
 		    "its keyboard is off: no key reaches the kernel's VT "
 		    "handler");
-		check(mode.relsig == seat_vt_relsig() &&
+		tally_check(mode.relsig == seat_vt_relsig() &&
 		    mode.acqsig == seat_vt_acqsig(),
 		    "the signals it will use are the ones we handle");
 		(void)close(vtfd);
 	}
 
-	check(seat_vt_relsig() != seat_vt_acqsig(),
+	tally_check(seat_vt_relsig() != seat_vt_acqsig(),
 	    "release and acquire are distinct signals");
 
 	seat_vt_teardown();
@@ -911,11 +904,11 @@ test_vt_setup_and_teardown(void)
 	vtfd = open(vtpath, O_RDWR | O_NOCTTY | O_CLOEXEC);
 	if (vtfd != -1) {
 		memset(&mode, 0, sizeof(mode));
-		check(ioctl(vtfd, VT_GETMODE, &mode) == 0 &&
+		tally_check(ioctl(vtfd, VT_GETMODE, &mode) == 0 &&
 		    mode.mode == VT_AUTO,
 		    "teardown gives the console back to the kernel");
 		kb = -1;
-		check(kb0 == -1 || (ioctl(vtfd, KDGKBMODE, &kb) == 0 &&
+		tally_check(kb0 == -1 || (ioctl(vtfd, KDGKBMODE, &kb) == 0 &&
 		    kb == kb0), "and its keyboard as it was");
 		(void)close(vtfd);
 	} else
@@ -926,6 +919,7 @@ test_vt_setup_and_teardown(void)
 int
 main(void)
 {
+	tally_unplanned();
 	printf("--- test_seat ---\n");
 	if (!have_root())
 		printf("  (not root: object-policy cases will skip)\n");
@@ -952,15 +946,5 @@ main(void)
 	test_vt_setup_and_teardown();
 
 	seat_server_reset();
-	printf("--- %d/%d passed, %d skipped ---\n", tests - failures, tests,
-	    skipped);
-	if (failures > 0)
-		return (1);
-	if (getenv("FAIL_ON_SKIP") != NULL &&
-	    strcmp(getenv("FAIL_ON_SKIP"), "1") == 0 && skipped > 0) {
-		printf("FAIL_ON_SKIP: %d case(s) did not run; that is the "
-		    "failure\n", skipped);
-		return (1);
-	}
-	return (0);
+	return (tally_done());
 }

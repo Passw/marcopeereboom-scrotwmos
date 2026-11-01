@@ -30,6 +30,7 @@
 
 #include "bin/scrotwmd/guest.h"
 #include "bin/scrotwmd/guest_kms.h"
+#include "tally.h"
 
 #include <sys/mman.h>
 
@@ -48,18 +49,6 @@
 #define CONN_ON		41
 #define SLOT		(64UL << 20)	/* each buffer's room in the memfd */
 
-static int	tests_run, tests_passed;
-
-#define CHECK(cond, name) do {						\
-	tests_run++;							\
-	if (cond) {							\
-		tests_passed++;						\
-		printf("  ok: %s\n", (name));				\
-	} else {							\
-		printf("  FAIL: %s\n", (name));				\
-		printf("    calls:%s\n", calls);			\
-	}								\
-} while (0)
 
 /* The fake's state and what it was asked, in order. */
 static char		calls[2048];
@@ -225,6 +214,7 @@ main(void)
 	uint8_t	*a, *b, *c;
 	int	 card;
 
+	tally_unplanned();
 	printf("=== test_gkms ===\n");
 	if ((card = memfd_create("card", MFD_CLOEXEC)) < 0 ||
 	    ftruncate(card, (off_t)(16 * SLOT)) != 0) {
@@ -232,84 +222,87 @@ main(void)
 		return (1);
 	}
 
-	CHECK(gkms_probe(card) == -1 && errno == ENODEV,
+	tally_check(gkms_probe(card) == -1 && errno == ENODEV,
 	    "no connected connector: no scanout, ENODEV");
 	connected = 1;
-	CHECK(gkms_probe(card) == 0, "a connected connector: the scanout");
+	tally_check(gkms_probe(card) == 0,
+	    "a connected connector: the scanout");
 
 	calls[0] = '\0';
 	a = gkms_buffer(card, 640, 480);
-	CHECK(a != NULL && strcmp(calls, " create1:640x480 addfb101 map1 "
+	tally_check(a != NULL && strcmp(calls, " create1:640x480 addfb101 map1 "
 	    "setcrtc101") == 0 && last_fb_w == 640 && last_fb_h == 480,
 	    "640x480: a dumb buffer, its framebuffer, mapped, shown");
-	CHECK(crtc_fb == 101 && crtc_conn == CONN_ON && mode_w == 640 &&
+	tally_check(crtc_fb == 101 && crtc_conn == CONN_ON && mode_w == 640 &&
 	    mode_h == 480 && mode_type == DRM_MODE_TYPE_USERDEF,
 	    "shown on the crtc and the connected connector, a 640x480 mode");
 	if (a != NULL)
 		memset(a, 0x5a, (size_t)640 * 480 * 4);
-	CHECK(a != NULL && a[640 * 480 * 4 - 1] == 0x5a,
+	tally_check(a != NULL && a[640 * 480 * 4 - 1] == 0x5a,
 	    "the whole frame is writable at stride 640 * 4");
 
 	calls[0] = '\0';
-	CHECK(gkms_buffer(card, 640, 480) == a && calls[0] == '\0',
+	tally_check(gkms_buffer(card, 640, 480) == a && calls[0] == '\0',
 	    "the same size: the same buffer, no ioctl");
-	CHECK(gkms_flush(card) == 0 && strcmp(calls, " dirty101") == 0 &&
+	tally_check(gkms_flush(card) == 0 && strcmp(calls, " dirty101") == 0 &&
 	    dirty_clip.x1 == 0 && dirty_clip.y1 == 0 &&
 	    dirty_clip.x2 == 640 && dirty_clip.y2 == 480,
 	    "the flush: the whole frame, one clip");
 
 	calls[0] = '\0';
 	b = gkms_buffer(card, 800, 600);
-	CHECK(b != NULL && strcmp(calls, " create2:800x600 addfb102 map2 "
+	tally_check(b != NULL && strcmp(calls, " create2:800x600 addfb102 map2 "
 	    "setcrtc102 rmfb101 destroy1") == 0,
 	    "a resize: the new buffer shown before the old one goes");
 
 	calls[0] = '\0';
 	fail_setcrtc = 1;
 	said = 0;
-	CHECK(gkms_buffer(card, 1024, 768) == NULL && strcmp(calls,
+	tally_check(gkms_buffer(card, 1024, 768) == NULL && strcmp(calls,
 	    " create3:1024x768 addfb103 map3 setcrtc103 rmfb103 destroy3") ==
 	    0 && said == 1, "a mode refused: the new buffer freed, said once");
 	calls[0] = '\0';
-	CHECK(gkms_buffer(card, 1024, 768) == NULL && calls[0] == '\0' &&
+	tally_check(gkms_buffer(card, 1024, 768) == NULL && calls[0] == '\0' &&
 	    said == 1, "the size that failed: not tried again, nothing said");
 	fail_setcrtc = 0;
-	CHECK(gkms_buffer(card, 800, 600) == b && calls[0] == '\0',
+	tally_check(gkms_buffer(card, 800, 600) == b && calls[0] == '\0',
 	    "after the refusal: the old buffer still shown, no ioctl");
-	CHECK(gkms_flush(card) == 0 && dirty_clip.x2 == 800 &&
+	tally_check(gkms_flush(card) == 0 && dirty_clip.x2 == 800 &&
 	    dirty_clip.y2 == 600, "and flushed at its own size");
 
 	calls[0] = '\0';
-	CHECK(gkms_buffer(card, 16, 16) == NULL &&
+	tally_check(gkms_buffer(card, 16, 16) == NULL &&
 	    gkms_buffer(card, 8193, 600) == NULL &&
 	    gkms_buffer(card, 600, 8193) == NULL && calls[0] == '\0',
 	    "sizes outside the driver's 32..8192: refused, no ioctl");
 
 	pitch_pad = 64;
 	calls[0] = '\0';
-	CHECK(gkms_buffer(card, 1000, 500) == NULL &&
+	tally_check(gkms_buffer(card, 1000, 500) == NULL &&
 	    strcmp(calls, " create4:1000x500 destroy4") == 0,
 	    "a pitch that is not the stride: refused, the buffer destroyed");
 	pitch_pad = 0;
 
-	CHECK(gkms_flush(card) == 0, "a flush after the refusal ends its run");
+	tally_check(gkms_flush(card) == 0,
+	    "a flush after the refusal ends its run");
 	fail_dirty = 1;
 	said = 0;
-	CHECK(gkms_flush(card) == -1 && gkms_flush(card) == -1 && said == 1,
+	tally_check(gkms_flush(card) == -1 && gkms_flush(card) == -1 &&
+	    said == 1,
 	    "flushes refused: said once for the run");
 	fail_dirty = 0;
-	CHECK(gkms_flush(card) == 0, "a flush that goes ends the run");
+	tally_check(gkms_flush(card) == 0, "a flush that goes ends the run");
 	fail_dirty = 1;
-	CHECK(gkms_flush(card) == -1 && said == 2,
+	tally_check(gkms_flush(card) == -1 && said == 2,
 	    "the next refusal is said again");
 	fail_dirty = 0;
 
 	calls[0] = '\0';
 	c = gkms_buffer(card, 1920, 1080);
-	CHECK(c != NULL && strcmp(calls, " create5:1920x1080 addfb105 map5 "
+	tally_check(c != NULL && strcmp(calls,
+	    " create5:1920x1080 addfb105 map5 "
 	    "setcrtc105 rmfb102 destroy2") == 0,
 	    "a size after refusals: made and shown, the old one gone");
 
-	printf("%d/%d passed\n", tests_passed, tests_run);
-	return (tests_passed == tests_run ? 0 : 1);
+	return (tally_done());
 }

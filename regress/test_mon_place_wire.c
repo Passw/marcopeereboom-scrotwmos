@@ -58,6 +58,7 @@
 #include "lib/libsession/mon_place.h"
 #include "lib/libsession/mon_points.h"
 #include "lib/libsession/mon_tm.h"
+#include "tally.h"
 
 #include <sys/ioctl.h>
 #include <sys/socket.h>
@@ -79,17 +80,6 @@
 
 #define C1	"c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
 
-static int	tests, failures;
-
-static void
-check(int ok, const char *what)
-{
-	tests++;
-	if (!ok)
-		failures++;
-	printf("  %s: %s\n", ok ? "PASS" : "FAIL", what);
-	fflush(stdout);
-}
 
 /* What the agent does with a GET: hang (no answer), or answer code. */
 #define GET_HANG	-1
@@ -591,7 +581,7 @@ cage_test(void)
 		(void)openat(AT_FDCWD, "/", O_RDONLY | O_DIRECTORY);
 		_exit(0);
 	}
-	check(pid > 0 && waitpid(pid, &st, 0) == pid && WIFSIGNALED(st) &&
+	tally_check(pid > 0 && waitpid(pid, &st, 0) == pid && WIFSIGNALED(st) &&
 	    WTERMSIG(st) == SIGSYS, "cage: an openat in the copy child's "
 	    "filter kills it (SIGSYS)");
 
@@ -610,15 +600,17 @@ cage_test(void)
 		    &fm);
 		_exit(0);
 	}
-	check(pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+	tally_check(pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
 	    WEXITSTATUS(st) == 0, "cage: FIEMAP, its request sign-extended "
 	    "as musl passes it or not as glibc: allowed");
 
 	/* A stat by fd alone: AT_EMPTY_PATH with a path resolves it. */
-	check(caged_stat(SYS_statx, 0) == SIGSYS && caged_stat(SYS_newfstatat,
+	tally_check(caged_stat(SYS_statx, 0) == SIGSYS &&
+	    caged_stat(SYS_newfstatat,
 	    0) == SIGSYS, "cage: statx and newfstatat of a path, AT_EMPTY_PATH "
 	    "given: killed (SIGSYS)");
-	check(caged_stat(SYS_statx, 1) == 0, "cage: statx of an fd, its path "
+	tally_check(caged_stat(SYS_statx, 1) == 0,
+	    "cage: statx of an fd, its path "
 	    "NULL: allowed");
 }
 
@@ -872,25 +864,25 @@ code_rows(void)
 		r.f[0].type = row[i].type;
 		r.f[0].code = row[i].code;
 		rc = pjob(&r, PLACE_JOB_COPY, k);
-		check(rc == row[i].want && nothing(&r) &&
+		tally_check(rc == row[i].want && nothing(&r) &&
 		    (row[i].type != BACKUP_MOUNT || r.nsent == 2) &&
-		    memcmp(&prec.anchor, &was, sizeof(was)) == 0, row[i].what);
+		    memcmp(&prec.anchor, &was, sizeof(was)) == 0, "%s", row[i].what);
 	}
 	if ((lk = place_lock(pdfd)) < 0) {
-		check(0, "codes: the place's lock held here");
+		tally_check(0, "codes: the place's lock held here");
 		return;
 	}
 	rig_init(&r, PLACE_JOB_COPY, -1);
 	rc = pjob(&r, PLACE_JOB_COPY, k++);
 	(void)close(lk);
-	check(rc == PLACE_LOCKED && nothing(&r) && r.nsent == 2,
+	tally_check(rc == PLACE_LOCKED && nothing(&r) && r.nsent == 2,
 	    "codes: the place's lock another's: locked, MOUNT and DONE alone");
 
 	rig_init(&r, PLACE_JOB_COPY, -1);
 	(void)snprintf(prec.addr, sizeof(prec.addr), "usb:no-slash");
 	rc = pjob(&r, PLACE_JOB_COPY, k++);
 	(void)snprintf(prec.addr, sizeof(prec.addr), "usb:1234/");
-	check(rc == PLACE_FAILED && nothing(&r) && r.nsent == 1 &&
+	tally_check(rc == PLACE_FAILED && nothing(&r) && r.nsent == 1 &&
 	    strstr(r.o.why, "address") != NULL, "codes: a record's address "
 	    "no place's: failed, no MOUNT sent");
 }
@@ -937,7 +929,7 @@ base_rows(void)
 	r.f[0].code = BACKUP_IO;
 	r.f[0].once = 1;
 	rc = pjob(&r, PLACE_JOB_SCRUB, 19);
-	check(rc == PLACE_UNREACHABLE && r.o.bad[0] == '\0' &&
+	tally_check(rc == PLACE_UNREACHABLE && r.o.bad[0] == '\0' &&
 	    strcmp(prec.anchor.hour, h) == 0, "base: a READ of the record's "
 	    "copy failing with an I/O error: unreachable, no copy called "
 	    "damaged, the anchor kept");
@@ -946,20 +938,20 @@ base_rows(void)
 	r.f[0] = (struct fault){ BACKUP_READ, name, BACKUP_IO, 1 };
 	rc = pjob(&r, PLACE_JOB_COPY, 19);
 	prec.flags &= ~KEYS_PLACE_UNCLEAN;
-	check(rc == PLACE_UNREACHABLE && r.o.bad[0] == '\0' &&
+	tally_check(rc == PLACE_UNREACHABLE && r.o.bad[0] == '\0' &&
 	    !sent_has(r.sent, r.nsent, BACKUP_COPY) &&
 	    strcmp(prec.anchor.hour, h) == 0, "base: unclean, its base's "
 	    "READ failing: unreachable, no whole copy for it");
 
 	rig_init(&r, PLACE_JOB_SCRUB, -1);
 	rc = rot(2, 4096 + 7) == 0 ? pjob(&r, PLACE_JOB_SCRUB, 20) : -100;
-	check(rc == PLACE_DAMAGED && strcmp(r.o.bad, h) == 0 &&
+	tally_check(rc == PLACE_DAMAGED && strcmp(r.o.bad, h) == 0 &&
 	    strstr(r.o.why, "chunk 0") != NULL && prec.anchor.copy[0] == '\0',
 	    "base: the record's copy rotted: the scrub damaged, its chunk and "
 	    "hour named, the anchor dropped");
 	rig_init(&r, PLACE_JOB_COPY, -1);
 	rc = pjob(&r, PLACE_JOB_COPY, 21);
-	check(rc == PLACE_COPIED && r.o.whole && copy_is(21),
+	tally_check(rc == PLACE_COPIED && r.o.whole && copy_is(21),
 	    "base: the copy after, whole");
 
 	hour(21, h);
@@ -967,7 +959,8 @@ base_rows(void)
 	rig_init(&r, PLACE_JOB_COPY, -1);
 	rc = rot(21, (2 << 20) + 9) == 0 ? pjob(&r, PLACE_JOB_COPY, 22) :
 	    -100;
-	check(rc == PLACE_COPIED && r.o.whole && strcmp(r.o.bad, h) == 0 &&
+	tally_check(rc == PLACE_COPIED && r.o.whole && strcmp(r.o.bad,
+	    h) == 0 &&
 	    strstr(r.o.why, "the last copy is damaged") != NULL &&
 	    copy_is(22), "base: the record unclean, its copy rotted: read "
 	    "back first, the copy whole");
@@ -978,12 +971,13 @@ base_rows(void)
 	rig_init(&r, PLACE_JOB_SCRUB, -1);
 	rc = unlinkat(pdfd, name, 0) == 0 ? pjob(&r, PLACE_JOB_SCRUB, 23) :
 	    -100;
-	check(rc == PLACE_DAMAGED && strstr(r.o.why, "gone from the place") !=
+	tally_check(rc == PLACE_DAMAGED && strstr(r.o.why,
+	    "gone from the place") !=
 	    NULL, "base: the record's copy's manifest gone: the scrub says "
 	    "gone");
 	rig_init(&r, PLACE_JOB_COPY, -1);
 	rc = pjob(&r, PLACE_JOB_COPY, 24);
-	check(rc == PLACE_COPIED && r.o.whole && copy_is(24),
+	tally_check(rc == PLACE_COPIED && r.o.whole && copy_is(24),
 	    "base: the copy after, whole");
 }
 
@@ -1055,7 +1049,7 @@ hdr_rows(void)
 	rig_init(&r, PLACE_JOB_COPY, -1);
 	rc = unlinkat(pdfd, "h0", 0) == 0 ? pjob(&r, PLACE_JOB_COPY, k++) :
 	    -100;
-	check(rc == PLACE_COPIED && hdrs_are(phdr) && strstr(r.o.why,
+	tally_check(rc == PLACE_COPIED && hdrs_are(phdr) && strstr(r.o.why,
 	    "header h0 written again") != NULL, "hdr: h0 gone: written "
 	    "again from the record, the copy made, the log says so");
 
@@ -1063,7 +1057,7 @@ hdr_rows(void)
 	rig_init(&r, PLACE_JOB_SCRUB, -1);
 	rc = write_at(pdfd, "h1", &b, 1, sizeof(phdr) - 30) == 0 ?
 	    pjob(&r, PLACE_JOB_SCRUB, k++) : -100;
-	check(rc == PLACE_SCRUBBED && hdrs_are(phdr) && strstr(r.o.why,
+	tally_check(rc == PLACE_SCRUBBED && hdrs_are(phdr) && strstr(r.o.why,
 	    "header h1 written again") != NULL, "hdr: a byte of h1's sealed "
 	    "part rotted: the scrub writes it again");
 
@@ -1073,17 +1067,18 @@ hdr_rows(void)
 	    keys_place_header(&op, "pw", other, sizeof(other)) ==
 	    sizeof(other) && file_put(pdfd, "h0", other, sizeof(other)) == 0 ?
 	    pjob(&r, PLACE_JOB_COPY, k++) : -100;
-	check(rc == PLACE_COPIED && hdrs_are(phdr), "hdr: h0 another "
+	tally_check(rc == PLACE_COPIED && hdrs_are(phdr), "hdr: h0 another "
 	    "place's, under the same password: not this record's, written "
 	    "again");
 
 	rig_init(&r, PLACE_JOB_COPY, -1);
 	rc = unlinkat(pdfd, "h0", 0) == 0 && unlinkat(pdfd, "h1", 0) == 0 ?
 	    pjob(&r, PLACE_JOB_COPY, k++) : -100;
-	check(rc == PLACE_COPIED && hdrs_are(phdr) && strstr(r.o.why,
+	tally_check(rc == PLACE_COPIED && hdrs_are(phdr) && strstr(r.o.why,
 	    "headers h1 and h0 written again") != NULL, "hdr: both gone: "
 	    "written again from the record, the copy made, F6's why says so");
-	check(restores(k - 1), "hdr: both gone, written again: each opens "
+	tally_check(restores(k - 1),
+	    "hdr: both gone, written again: each opens "
 	    "with the password, the copy made after restores");
 
 	/* Made before the record kept it: held to nothing, no PUT. */
@@ -1092,7 +1087,8 @@ hdr_rows(void)
 	rig_init(&r, PLACE_JOB_COPY, -1);
 	rc = unlinkat(pdfd, "h0", 0) == 0 ? pjob(&r, PLACE_JOB_COPY, k++) :
 	    -100;
-	check(rc == PLACE_COPIED && !sent_has(r.sent, r.nsent, BACKUP_PUT) &&
+	tally_check(rc == PLACE_COPIED && !sent_has(r.sent, r.nsent,
+	    BACKUP_PUT) &&
 	    keys_place_hdr_none(prec.hdr), "hdr: a record that keeps no "
 	    "header: the job goes on, nothing written (the unlock's re-wrap "
 	    "fills it)");
@@ -1104,7 +1100,7 @@ hdr_rows(void)
 	if (keys_place_rekey(&np) != 0 ||
 	    keys_place_header(&np, "pw2", nhdr, sizeof(nhdr)) !=
 	    sizeof(nhdr)) {
-		check(0, "hdr: a password change's header");
+		tally_check(0, "hdr: a password change's header");
 		return;
 	}
 	memcpy(prec.old, prec.place.master, sizeof(prec.old));
@@ -1115,21 +1111,21 @@ hdr_rows(void)
 	r.f[0] = (struct fault){ BACKUP_PUT, "h1", FAULT_DROP, 0 };
 	r.f[1] = (struct fault){ BACKUP_GET, "h1", FAULT_CACHE, 0 };
 	rc = pjob(&r, PLACE_JOB_COPY, k++);
-	check(rc == PLACE_FAILED && r.o.rewrapped == 0 &&
+	tally_check(rc == PLACE_FAILED && r.o.rewrapped == 0 &&
 	    (prec.flags & KEYS_PLACE_PENDING) && hdrs_are(phdr) &&
 	    !sent_has(r.sent, r.nsent, BACKUP_COPY), "hdr: the new h1 lost "
 	    "on the disk, its cache answering: found by the read-back, the "
 	    "change still pending, nothing copied");
 	rig_init(&r, PLACE_JOB_COPY, -1);
 	rc = pjob(&r, PLACE_JOB_COPY, k++);
-	check(rc == PLACE_COPIED && r.o.rewrapped == np.gen &&
+	tally_check(rc == PLACE_COPIED && r.o.rewrapped == np.gen &&
 	    !(prec.flags & KEYS_PLACE_PENDING) && hdrs_are(nhdr) &&
 	    memcmp(prec.hdr, nhdr, sizeof(nhdr)) == 0, "hdr: the change "
 	    "done, h1 and h0 the new header, the record keeps it");
 	memcpy(phdr, nhdr, sizeof(phdr));
 	rig_init(&r, PLACE_JOB_SCRUB, -1);
 	rc = pjob(&r, PLACE_JOB_SCRUB, k++);
-	check(rc == PLACE_SCRUBBED && strstr(r.o.why, "written again") ==
+	tally_check(rc == PLACE_SCRUBBED && strstr(r.o.why, "written again") ==
 	    NULL, "hdr: the next job's check: both the record's");
 }
 
@@ -1209,11 +1205,11 @@ make_rows(void)
 	memset(other, 0x6b, sizeof(other));
 	if (mkdirat(sdfd, "mk", 0700) != 0 || (mfd = openat(sdfd, "mk",
 	    O_RDONLY | O_DIRECTORY)) < 0) {
-		check(0, "make: a place directory");
+		tally_check(0, "make: a place directory");
 		return;
 	}
 	rc = mjob(&r, mfd, hk, &m);
-	check(rc == PLACE_MADE && m.verdict == 0 && file_get(mfd, "h0", h,
+	tally_check(rc == PLACE_MADE && m.verdict == 0 && file_get(mfd, "h0", h,
 	    sizeof(h)) == KEYS_PLACE_HDR_LEN && memcmp(h, m.hdr,
 	    KEYS_PLACE_HDR_LEN) == 0 && file_get(mfd, "h1", h, sizeof(h)) ==
 	    KEYS_PLACE_HDR_LEN && memcmp(h, m.hdr, KEYS_PLACE_HDR_LEN) == 0 &&
@@ -1222,19 +1218,20 @@ make_rows(void)
 	    memcmp(p.master, m.place.master, sizeof(p.master)) == 0,
 	    "make: an empty place made: the key child's header on it, h0 and "
 	    "h1, the home key in it, the place's keys the monitor's");
-	check(rc == PLACE_MADE && no_secrets(&r, hk, m.place.master),
+	tally_check(rc == PLACE_MADE && no_secrets(&r, hk, m.place.master),
 	    "make: the bus child's job and result hold no password, home key "
 	    "nor place master");
 
 	rc = mjob(&r, mfd, hk, &a);
-	check(rc == PLACE_ADOPTED && a.verdict == 1 && memcmp(a.place.master,
+	tally_check(rc == PLACE_ADOPTED && a.verdict == 1 &&
+	    memcmp(a.place.master,
 	    m.place.master, sizeof(a.place.master)) == 0 && memcmp(a.hdr,
 	    m.hdr, sizeof(a.hdr)) == 0 && no_secrets(&r, hk, a.place.master),
 	    "make: the same home's place adopted, its keys and header the "
 	    "record's, nothing secret in the bus child's");
 
 	rc = mjob(&r, mfd, other, &a);
-	check(rc == PLACE_REFUSED && a.verdict == -1 && strstr(r.o.why,
+	tally_check(rc == PLACE_REFUSED && a.verdict == -1 && strstr(r.o.why,
 	    "another home key") != NULL && file_get(mfd, "h0", h, sizeof(h)) ==
 	    KEYS_PLACE_HDR_LEN && memcmp(h, m.hdr, KEYS_PLACE_HDR_LEN) == 0,
 	    "make: a place of this home's label under another home key "
@@ -1245,11 +1242,11 @@ make_rows(void)
 	    "another password", h, KEYS_PLACE_HDR_LEN) != KEYS_PLACE_HDR_LEN ||
 	    file_put(mfd, "h0", h, KEYS_PLACE_HDR_LEN) != 0 ||
 	    file_put(mfd, "h1", h, KEYS_PLACE_HDR_LEN) != 0) {
-		check(0, "make: a header under another password");
+		tally_check(0, "make: a header under another password");
 		return;
 	}
 	rc = mjob(&r, mfd, hk, &a);
-	check(rc == PLACE_REFUSED && a.verdict == -1 && strstr(r.o.why,
+	tally_check(rc == PLACE_REFUSED && a.verdict == -1 && strstr(r.o.why,
 	    "does not open") != NULL && !sent_has(r.sent, r.nsent, BACKUP_PUT),
 	    "make: a header another password made refused, nothing put");
 	explicit_bzero(&p, sizeof(p));
@@ -1275,17 +1272,18 @@ runs_rows(void)
 	memset(&prec.anchor, 0, sizeof(prec.anchor));
 	rig_init(&r, PLACE_JOB_COPY, -1);
 	rc = pjob_max(&r, k++, 8);
-	check(rc == PLACE_COPIED && r.o.whole && copy_is(k - 1),
+	tally_check(rc == PLACE_COPIED && r.o.whole && copy_is(k - 1),
 	    "runs: 49 data runs, a COPY holding 8: the whole copy at chunk "
 	    "grain, its point's bytes");
 	rig_init(&r, PLACE_JOB_SCRUB, -1);
 	rc = pjob(&r, PLACE_JOB_SCRUB, k++);
-	check(rc == PLACE_SCRUBBED, "runs: that copy's manifest and chunks "
+	tally_check(rc == PLACE_SCRUBBED,
+	    "runs: that copy's manifest and chunks "
 	    "whole to the scrub");
 	(void)pwrite(hfd, "s", 1, (1 << 20) + 5);
 	rig_init(&r, PLACE_JOB_COPY, -1);
 	rc = pjob_max(&r, k++, 8);
-	check(rc == PLACE_COPIED && !r.o.whole && copy_is(k - 1),
+	tally_check(rc == PLACE_COPIED && !r.o.whole && copy_is(k - 1),
 	    "runs: the next copy a delta off it");
 }
 
@@ -1297,25 +1295,26 @@ place_rows(void)
 	int		rc;
 
 	if (place_setup() != 0) {
-		check(0, "place: the place, its headers and a home");
+		tally_check(0, "place: the place, its headers and a home");
 		return;
 	}
 	rig_init(&r, PLACE_JOB_COPY, -1);
 	rc = pjob(&r, PLACE_JOB_COPY, 1);
-	check(rc == PLACE_COPIED && r.o.whole && copy_is(1),
+	tally_check(rc == PLACE_COPIED && r.o.whole && copy_is(1),
 	    "place-first: the first copy whole, caged, its point's bytes");
 
 	/* A delta: the anchor's statx and the runs' FIEMAP, caged. */
 	(void)pwrite(hfd, "delta", 5, 3 << 20);
 	rig_init(&r, PLACE_JOB_COPY, -1);
 	rc = pjob(&r, PLACE_JOB_COPY, 2);
-	check(rc == PLACE_COPIED && !r.o.whole && copy_is(2),
+	tally_check(rc == PLACE_COPIED && !r.o.whole && copy_is(2),
 	    "place-delta: the next copy a delta off the anchor, caged, its "
 	    "point's bytes");
 
 	rig_init(&r, PLACE_JOB_SCRUB, -1);
 	rc = pjob(&r, PLACE_JOB_SCRUB, 3);
-	check(rc == PLACE_SCRUBBED && r.o.clean, "place-scrub: the newest "
+	tally_check(rc == PLACE_SCRUBBED && r.o.clean,
+	    "place-scrub: the newest "
 	    "copy read back whole");
 
 	code_rows();
@@ -1328,13 +1327,14 @@ place_rows(void)
 	r.f[0] = (struct fault){ BACKUP_COPY, "", FAULT_FLIP, 1 };
 	rc = pjob(&r, PLACE_JOB_COPY, 40);
 	hour(40, h);
-	check(rc == PLACE_DAMAGED && !sent_has(r.sent, r.nsent,
+	tally_check(rc == PLACE_DAMAGED && !sent_has(r.sent, r.nsent,
 	    BACKUP_PUBLISH) && keys_copy_name(prec.place.names, h, name) ==
 	    0 && faccessat(pdfd, name, F_OK, 0) != 0, "man-part: a byte of "
 	    "the manifest's .part lost after COPY: found, nothing published");
 	rig_init(&r, PLACE_JOB_COPY, -1);
 	rc = pjob(&r, PLACE_JOB_COPY, 41);
-	check(rc == PLACE_COPIED && copy_is(41), "man-part: the next copy "
+	tally_check(rc == PLACE_COPIED && copy_is(41),
+	    "man-part: the next copy "
 	    "made");
 
 	runs_rows();
@@ -1363,7 +1363,7 @@ out_take_test(void)
 
 	memset(&o, 'A', sizeof(o));
 	place_out_take(&o);
-	check(o.code == PLACE_FAILED && strnlen(o.why, sizeof(o.why)) <
+	tally_check(o.code == PLACE_FAILED && strnlen(o.why, sizeof(o.why)) <
 	    sizeof(o.why) && strnlen(o.last, sizeof(o.last)) < sizeof(o.last) &&
 	    strnlen(o.bad, sizeof(o.bad)) < sizeof(o.bad) &&
 	    strnlen(o.uuid, sizeof(o.uuid)) < sizeof(o.uuid) &&
@@ -1374,10 +1374,11 @@ out_take_test(void)
 	    "its code failed, each string ended in its field");
 	o.code = -1;
 	place_out_take(&o);
-	check(o.code == PLACE_FAILED, "out: a code below the first: failed");
+	tally_check(o.code == PLACE_FAILED,
+	    "out: a code below the first: failed");
 	o.code = PLACE_LATE;
 	place_out_take(&o);
-	check(o.code == PLACE_LATE, "out: a code of its own kept");
+	tally_check(o.code == PLACE_LATE, "out: a code of its own kept");
 }
 
 /*
@@ -1389,18 +1390,19 @@ sess_path_test(void)
 {
 	char	o[32];
 
-	check(place_sess_path("", "ab", o, sizeof(o)) == 0 &&
+	tally_check(place_sess_path("", "ab", o, sizeof(o)) == 0 &&
 	    strcmp(o, "ab") == 0, "sess path: the place's root, the session");
-	check(place_sess_path("backups", "ab", o, sizeof(o)) == 0 &&
+	tally_check(place_sess_path("backups", "ab", o, sizeof(o)) == 0 &&
 	    strcmp(o, "backups/ab") == 0 &&
 	    place_sess_path("backups//", "ab", o, sizeof(o)) == 0 &&
 	    strcmp(o, "backups/ab") == 0,
 	    "sess path: beneath the path, one slash between");
-	check(place_sess_path("", "a/b", o, sizeof(o)) == -1 &&
+	tally_check(place_sess_path("", "a/b", o, sizeof(o)) == -1 &&
 	    place_sess_path("", "..", o, sizeof(o)) == -1 &&
 	    place_sess_path("", "", o, sizeof(o)) == -1,
 	    "sess path: a name no session has refused");
-	check(place_sess_path("0123456789abcdef0123456789", "ab", o, 30) ==
+	tally_check(place_sess_path("0123456789abcdef0123456789", "ab", o,
+	    30) ==
 	    0 && place_sess_path("0123456789abcdef0123456789", "ab", o, 29) ==
 	    -1, "sess path: room for it and its NUL, not one less");
 }
@@ -1445,48 +1447,48 @@ rec_test(void)
 	    keys_tt_master(m, "b.2", mb) == 0 &&
 	    keys_blob_name(m, KEYS_BLOB_PLACE, NULL, name) == 0;
 	if (!ok) {
-		check(0, "rec: a scratch store");
+		tally_check(0, "rec: a scratch store");
 		return;
 	}
-	check(place_rec_load(afd, PLACE_REC, ma, &got) == 1,
+	tally_check(place_rec_load(afd, PLACE_REC, ma, &got) == 1,
 	    "rec: none there, 1");
-	check(place_rec_store(afd, PLACE_REC, ma, &r) == 0 &&
+	tally_check(place_rec_store(afd, PLACE_REC, ma, &r) == 0 &&
 	    place_rec_load(afd, PLACE_REC, ma, &got) == 0 &&
 	    strcmp(got.addr, r.addr) == 0 &&
 	    faccessat(afd, PLACE_REC ".new", F_OK, 0) != 0,
 	    "rec: stored in the session's directory and loaded back");
 	(void)snprintf(p, sizeof(p), "%s/a.1/" PLACE_REC, d);
 	ok = linkat(afd, PLACE_REC, bfd, PLACE_REC, 0) == 0;
-	check(ok && place_rec_load(bfd, PLACE_REC, mb, &got) == -1 &&
+	tally_check(ok && place_rec_load(bfd, PLACE_REC, mb, &got) == -1 &&
 	    got.kind == KEYS_PLACE_NONE,
 	    "rec: copied into another session's directory, it does not open");
 	(void)unlinkat(bfd, PLACE_REC, 0);
-	check(keys_tt_master(mo, "a.1", mb) == 0 &&
+	tally_check(keys_tt_master(mo, "a.1", mb) == 0 &&
 	    place_rec_load(afd, PLACE_REC, mb, &got) == -1,
 	    "rec: under another world's master, it does not open");
 	(void)symlinkat(p, bfd, PLACE_REC);
-	check(place_rec_load(bfd, PLACE_REC, ma, &got) == -1,
+	tally_check(place_rec_load(bfd, PLACE_REC, ma, &got) == -1,
 	    "rec: a link planted in the directory is not followed");
 	(void)unlinkat(bfd, PLACE_REC, 0);
 	/* The world's record, a setting set, moved into b. */
 	(void)keys_tt_master(m, "b.2", mb);
 	r.settings.natural = KEYS_SET_ON;
 	ok = place_rec_store(sfd, name, m, &r) == 0;
-	check(ok && place_rec_move(sfd, name, m, bfd, mb) == 0 &&
+	tally_check(ok && place_rec_move(sfd, name, m, bfd, mb) == 0 &&
 	    place_rec_load(bfd, PLACE_REC, mb, &got) == 0 &&
 	    strcmp(got.addr, r.addr) == 0 && got.settings.natural == 0,
 	    "rec: the world's place moved in, not its settings");
-	check(place_rec_load(sfd, name, m, &got) == 1 &&
+	tally_check(place_rec_load(sfd, name, m, &got) == 1 &&
 	    got.addr[0] == '\0' && got.settings.natural == KEYS_SET_ON,
 	    "rec: the world's record kept, its settings alone");
-	check(place_rec_move(sfd, name, m, bfd, mb) == 1 &&
+	tally_check(place_rec_move(sfd, name, m, bfd, mb) == 1 &&
 	    place_rec_load(sfd, name, m, &got) == 1 &&
 	    got.settings.natural == KEYS_SET_ON,
 	    "rec: the settings alone not moved again, 1");
 	/* A cut after the write: b's stays b's, the world's its settings. */
 	(void)snprintf(r.addr, sizeof(r.addr), "usb:ffff/");
 	ok = place_rec_store(sfd, name, m, &r) == 0;
-	check(ok && place_rec_move(sfd, name, m, bfd, mb) == 0 &&
+	tally_check(ok && place_rec_move(sfd, name, m, bfd, mb) == 0 &&
 	    place_rec_load(bfd, PLACE_REC, mb, &got) == 0 &&
 	    strcmp(got.addr, "usb:abcd/") == 0 &&
 	    place_rec_load(sfd, name, m, &got) == 1 &&
@@ -1505,7 +1507,7 @@ rec_test(void)
 	    O_EXCL, 0600)) >= 0 && write(fd, env, n) == (ssize_t)n;
 	if (fd >= 0)
 		(void)close(fd);
-	check(ok && place_rec_load(afd, PLACE_REC, ma, &got) == 1 &&
+	tally_check(ok && place_rec_load(afd, PLACE_REC, ma, &got) == 1 &&
 	    got.flags == KEYS_PLACE_TM_SET && got.settings.natural == 0,
 	    "rec: a version 1 record read, its settings the defaults");
 	/* One that does not open: kept aside by the store, as .bad. */
@@ -1517,7 +1519,7 @@ rec_test(void)
 	    (ssize_t)sizeof(env);
 	if (fd >= 0)
 		(void)close(fd);
-	check(ok && place_rec_load(afd, PLACE_REC, ma, &got) == -1 &&
+	tally_check(ok && place_rec_load(afd, PLACE_REC, ma, &got) == -1 &&
 	    place_rec_store(afd, PLACE_REC, ma, &r) == 0 &&
 	    place_rec_load(afd, PLACE_REC, ma, &got) == 0 &&
 	    strcmp(got.addr, r.addr) == 0 &&
@@ -1528,7 +1530,7 @@ rec_test(void)
 	    read(fd, pt, 1) == 1 && pt[0] == 0x5a;
 	if (fd >= 0)
 		(void)close(fd);
-	check(ok, "rec: one that opens, stored over: not set aside");
+	tally_check(ok, "rec: one that opens, stored over: not set aside");
 	(void)unlinkat(afd, PLACE_REC ".bad", 0);
 	explicit_bzero(&got, sizeof(got));
 	explicit_bzero(&r, sizeof(r));
@@ -1552,6 +1554,7 @@ main(void)
 	time_t		t0;
 	int		rc, pfd;
 
+	tally_unplanned();
 	printf("the copy child against an agent of the test's own:\n");
 	(void)signal(SIGPIPE, SIG_IGN);
 	cage_test();
@@ -1570,7 +1573,7 @@ main(void)
 	rec0.anchor.seq = 1;
 	if (keys_place_header(&rec0.place, "pw", hdr0, sizeof(hdr0)) !=
 	    sizeof(hdr0)) {
-		check(0, "the scripted agent's header");
+		tally_check(0, "the scripted agent's header");
 		return (1);
 	}
 	memcpy(rec0.hdr, hdr0, sizeof(rec0.hdr));
@@ -1580,13 +1583,13 @@ main(void)
 	rc = run_job(&r);
 	printf("    the job: %s, %zu commands\n", rc >= 0 ? place_code_name(rc) :
 	    "the rig", r.nsent);
-	check(rc == PLACE_UNREACHABLE && sent_has(r.sent, r.nsent,
+	tally_check(rc == PLACE_UNREACHABLE && sent_has(r.sent, r.nsent,
 	    BACKUP_GET), "list-hang: the scrub's manifest never answered: "
 	    "unreachable, not a scrub nor a damage");
 
 	if ((pfd = mkstemp(pt)) < 0 || ftruncate(pfd, 1 << 20) != 0 ||
 	    pwrite(pfd, "x", 1, 4096) != 1) {
-		check(0, "list-io: a point file");
+		tally_check(0, "list-io: a point file");
 		return (1);
 	}
 	(void)unlink(pt);
@@ -1596,7 +1599,7 @@ main(void)
 	printf("    the job: %s, %zu commands%s\n", rc >= 0 ?
 	    place_code_name(rc) : "the rig", r.nsent, sent_has(r.sent, r.nsent,
 	    BACKUP_COPY) ? ", a COPY among them" : "");
-	check(rc == PLACE_UNREACHABLE && sent_has(r.sent, r.nsent,
+	tally_check(rc == PLACE_UNREACHABLE && sent_has(r.sent, r.nsent,
 	    BACKUP_GET) && !sent_has(r.sent, r.nsent, BACKUP_COPY),
 	    "list-io: a listed copy's manifest not read: "
 	    "unreachable, no COPY on a list it could not read");
@@ -1613,7 +1616,7 @@ main(void)
 	printf("    the job: %s after %lld s%s\n", rc >= 0 ?
 	    place_code_name(rc) : "the rig", (long long)(time(NULL) - t0),
 	    sent_has(r.sent, r.nsent, BACKUP_COPY) ? ", in its COPY" : "");
-	check(rc == PLACE_LATE && time(NULL) - t0 <= 6 && sent_has(r.sent,
+	tally_check(rc == PLACE_LATE && time(NULL) - t0 <= 6 && sent_has(r.sent,
 	    r.nsent, BACKUP_COPY), "endless: a PROGRESS each second, never "
 	    "the end: took too long at the job's end");
 
@@ -1625,7 +1628,8 @@ main(void)
 	rc = run_job(&r);
 	printf("    the job: %s after %lld s\n", rc >= 0 ? place_code_name(rc) :
 	    "the rig", (long long)(time(NULL) - t0));
-	check(rc == PLACE_UNREACHABLE && time(NULL) - t0 <= 6, "drip: the "
+	tally_check(rc == PLACE_UNREACHABLE && time(NULL) - t0 <= 6,
+	    "drip: the "
 	    "LIST's reply a byte a second: unreachable at the message's "
 	    "limit, not a byte's");
 	/* A job with no end is a bug: refused before a word to the VM. */
@@ -1634,7 +1638,8 @@ main(void)
 	r.vm_ms = 2000;
 	r.by_s = 0;
 	rc = run_job(&r);
-	check(rc == PLACE_UNREACHABLE && r.nsent == 0, "no end: a job with "
+	tally_check(rc == PLACE_UNREACHABLE && r.nsent == 0,
+	    "no end: a job with "
 	    "by_ms 0 sends nothing (backup_vm_cmd refuses it)");
 	(void)alarm(0);
 	(void)close(pfd);
@@ -1644,6 +1649,5 @@ main(void)
 	(void)alarm(0);
 	place_teardown();
 
-	printf("--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures > 0 ? 1 : 0);
+	return (tally_done());
 }

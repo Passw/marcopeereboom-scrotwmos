@@ -28,6 +28,7 @@
 
 #include "lib/libsession/net_switch.h"
 #include "regress/fail_on.h"
+#include "tally.h"
 
 #include <sys/ioctl.h>
 #include <sys/resource.h>
@@ -53,18 +54,6 @@
 #include <string.h>
 #include <unistd.h>
 
-static int	failures;
-static int	tests;
-
-#define CHECK(cond, name) do {						\
-	tests++;							\
-	if (!(cond)) {							\
-		fprintf(stderr, "FAIL: %s\n", (name));			\
-		failures++;						\
-	} else {							\
-		fprintf(stderr, "  ok: %s\n", (name));			\
-	}								\
-} while (0)
 
 #define MS	1000000ULL	/* ns */
 #define SEC	(1000 * MS)
@@ -279,7 +268,7 @@ test_pair(void)
 	int		i, type, pass, on = 1, nul, ok;
 
 	if (net_switch_pair(sv) != 0) {
-		CHECK(0, "pair: made");
+		tally_check(0, "pair: made");
 		return;
 	}
 	ok = 1;
@@ -294,7 +283,8 @@ test_pair(void)
 		    (fcntl(sv[i], F_GETFL) & O_NONBLOCK) != 0)
 			ok = 0;
 	}
-	CHECK(ok, "pair: SEQPACKET, close-on-exec, blocking, rights off, both");
+	tally_check(ok,
+	    "pair: SEQPACKET, close-on-exec, blocking, rights off, both");
 
 	/* The one maker, one end off: the other still takes a descriptor. */
 	if (net_rights_pair(SOCK_STREAM, NET_RIGHTS_OFF_0, ctl) == 0) {
@@ -307,7 +297,7 @@ test_pair(void)
 		on = -1;
 		len = sizeof(on);
 		(void)getsockopt(ctl[0], SOL_SOCKET, SO_PASSRIGHTS, &on, &len);
-		CHECK(type == SOCK_STREAM && on == 0 && pass == 1,
+		tally_check(type == SOCK_STREAM && on == 0 && pass == 1,
 		    "pair: one end off: that end off, the other on, the type "
 		    "asked");
 		close(ctl[0]);
@@ -315,26 +305,27 @@ test_pair(void)
 		ctl[0] = ctl[1] = -1;
 		on = 1;
 	} else {
-		CHECK(0, "pair: one end off: made");
+		tally_check(0, "pair: one end off: made");
 	}
 
 	/* The control: the same message goes over a pair with rights on. */
 	nul = open("/dev/null", O_RDONLY | O_CLOEXEC);
-	CHECK(nul != -1 && socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC,
+	tally_check(nul != -1 && socketpair(AF_UNIX,
+	    SOCK_SEQPACKET | SOCK_CLOEXEC,
 	    0, ctl) == 0 && send_fd(ctl[0], nul) == 1,
 	    "pair: the control -- a file goes over a plain pair");
 	close(ctl[0]);
 	close(ctl[1]);
 	errno = 0;
-	CHECK(send_fd(sv[0], nul) == -1 && errno == EPERM && empty(sv[1]),
+	tally_check(send_fd(sv[0], nul) == -1 && errno == EPERM && empty(sv[1]),
 	    "pair: no file into the second end (EPERM), nothing arrives");
 	errno = 0;
-	CHECK(send_fd(sv[1], nul) == -1 && errno == EPERM && empty(sv[0]),
+	tally_check(send_fd(sv[1], nul) == -1 && errno == EPERM && empty(sv[0]),
 	    "pair: no file into the first end (EPERM), nothing arrives");
 	/* The option is the receiver's: a holder opens its end, only its. */
 	(void)setsockopt(sv[1], SOL_SOCKET, SO_PASSRIGHTS, &on, sizeof(on));
 	errno = 0;
-	CHECK(send_fd(sv[0], nul) == 1 && send_fd(sv[1], nul) == -1 &&
+	tally_check(send_fd(sv[0], nul) == 1 && send_fd(sv[1], nul) == -1 &&
 	    errno == EPERM,
 	    "pair: a holder that turns rights on opens its own end only");
 	close(nul);
@@ -353,24 +344,28 @@ test_take_none(void)
 	int	sv[2], p[2];
 
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) {
-		CHECK(0, "take none: a pair made");
+		tally_check(0, "take none: a pair made");
 		return;
 	}
 	if (pipe(p) != 0) {
-		CHECK(0, "take none: a pipe made");
+		tally_check(0, "take none: a pipe made");
 		close(sv[0]);
 		close(sv[1]);
 		return;
 	}
-	CHECK(net_sock_rights(sv[0]) == 1 && net_sock_take_none(sv[0]) == 0 &&
+	tally_check(net_sock_rights(sv[0]) == 1 &&
+	    net_sock_take_none(sv[0]) == 0 &&
 	    net_sock_rights(sv[0]) == 0 && net_sock_rights(sv[1]) == 1,
 	    "take none: its own end off, its peer's still on");
 	errno = 0;
-	CHECK(send_fd(sv[1], p[0]) == -1 && errno == EPERM && empty(sv[0]),
+	tally_check(send_fd(sv[1], p[0]) == -1 && errno == EPERM &&
+	    empty(sv[0]),
 	    "take none: a descriptor sent to it refused (EPERM), nothing "
 	    "arrives");
-	CHECK(net_sock_take_none(sv[0]) == 0, "take none: an end already off");
-	CHECK(net_sock_take_none(p[0]) == 0 && net_sock_rights(p[0]) == -1,
+	tally_check(net_sock_take_none(sv[0]) == 0,
+	    "take none: an end already off");
+	tally_check(net_sock_take_none(p[0]) == 0 &&
+	    net_sock_rights(p[0]) == -1,
 	    "take none: a pipe, nothing to take");
 	close(sv[0]);
 	close(sv[1]);
@@ -446,10 +441,10 @@ test_rights_shut(void)
 	char	c = 'x';
 
 	if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_SHUT_0, sv) != 0) {
-		CHECK(0, "shut: the pair");
+		tally_check(0, "shut: the pair");
 		return;
 	}
-	CHECK(send(sv[1], &c, 1, MSG_DONTWAIT | MSG_NOSIGNAL) == -1 &&
+	tally_check(send(sv[1], &c, 1, MSG_DONTWAIT | MSG_NOSIGNAL) == -1 &&
 	    errno == EPIPE && send(sv[0], &c, 1, MSG_DONTWAIT) == 1,
 	    "shut: the first end only sends; the second's send is EPIPE");
 	(void)close(sv[0]);
@@ -471,7 +466,7 @@ test_rights_shut(void)
 		    sv[1] == -1 && fcntl(low, F_GETFD) == -1 &&
 		    fcntl(next, F_GETFD) == -1 ? 0 : 1);
 	}
-	CHECK(pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+	tally_check(pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
 	    WEXITSTATUS(st) == 0,
 	    "shut: refused: -1, its errno, nothing open");
 }
@@ -479,13 +474,13 @@ test_rights_shut(void)
 static void
 test_pair_fails(void)
 {
-	CHECK(pair_fails(0, ENOPROTOOPT),
+	tally_check(pair_fails(0, ENOPROTOOPT),
 	    "pair: the first end refuses: ENOPROTOOPT, both closed");
-	CHECK(pair_fails(1, ENOPROTOOPT),
+	tally_check(pair_fails(1, ENOPROTOOPT),
 	    "pair: the second end refuses: ENOPROTOOPT, both closed");
-	CHECK(pair_fails(2, EMFILE),
+	tally_check(pair_fails(2, EMFILE),
 	    "pair: no descriptor left: EMFILE, sv -1");
-	CHECK(pair_fails(3, ENOPROTOOPT),
+	tally_check(pair_fails(3, ENOPROTOOPT),
 	    "pair: a close that fails after does not change the errno");
 }
 
@@ -500,47 +495,52 @@ test_add_refused(void)
 
 	net_switch_init(&sw);
 	if (net_switch_pair(sv) != 0) {
-		CHECK(0, "add: socketpair");
+		tally_check(0, "add: socketpair");
 		return;
 	}
 	errno = 0;
-	CHECK(net_switch_port_add(&sw, sv[0], 0, FREE, FREE, T0) == -1 &&
+	tally_check(net_switch_port_add(&sw, sv[0], 0, FREE, FREE, T0) == -1 &&
 	    errno == EINVAL, "add: VID 0 is reserved (EINVAL)");
 	errno = 0;
-	CHECK(net_switch_port_add(&sw, sv[0], 4095, FREE, FREE, T0) == -1 &&
+	tally_check(net_switch_port_add(&sw, sv[0], 4095, FREE, FREE,
+	    T0) == -1 &&
 	    errno == EINVAL, "add: VID 4095 is reserved (EINVAL)");
 	errno = 0;
-	CHECK(net_switch_port_add(&sw, -1, 5, FREE, FREE, T0) == -1 &&
+	tally_check(net_switch_port_add(&sw, -1, 5, FREE, FREE, T0) == -1 &&
 	    errno == EINVAL, "add: fd -1 (EINVAL)");
 	errno = 0;
-	CHECK(net_switch_port_add(&sw, sv[0], 5, 0, 100, T0) == -1 &&
+	tally_check(net_switch_port_add(&sw, sv[0], 5, 0, 100, T0) == -1 &&
 	    errno == EINVAL, "add: rate 0: no port without a limit");
 	errno = 0;
-	CHECK(net_switch_port_add(&sw, sv[0], 5, FREE + 1, FREE, T0) == -1 &&
+	tally_check(net_switch_port_add(&sw, sv[0], 5, FREE + 1, FREE,
+	    T0) == -1 &&
 	    errno == EINVAL, "add: rate above RATE_MAX");
 	errno = 0;
-	CHECK(net_switch_port_add(&sw, sv[0], 5, 100, 0, T0) == -1 &&
+	tally_check(net_switch_port_add(&sw, sv[0], 5, 100, 0, T0) == -1 &&
 	    errno == EINVAL, "add: burst 0");
 	errno = 0;
-	CHECK(net_switch_port_add(&sw, sv[0], 5, 100, FREE + 1, T0) == -1 &&
+	tally_check(net_switch_port_add(&sw, sv[0], 5, 100, FREE + 1,
+	    T0) == -1 &&
 	    errno == EINVAL, "add: burst above RATE_MAX");
 	errno = 0;
-	CHECK(net_switch_port_add(&sw, sv[0], 5, 1000000, 1999, T0) == -1 &&
+	tally_check(net_switch_port_add(&sw, sv[0], 5, 1000000, 1999,
+	    T0) == -1 &&
 	    errno == EINVAL, "add: burst under two milliseconds of rate");
-	CHECK(net_switch_port_add(&sw, sv[0], 5, 1000000, 2000, T0) == 0,
+	tally_check(net_switch_port_add(&sw, sv[0], 5, 1000000, 2000, T0) == 0,
 	    "add: two milliseconds of rate is enough");
 	(void)net_switch_port_del(&sw, 5);	/* closes sv[0] */
 	close(sv[1]);
 	if (net_switch_pair(sv) != 0) {
-		CHECK(0, "add: socketpair 2");
+		tally_check(0, "add: socketpair 2");
 		return;
 	}
 
 	ok = pipe(pp) == 0;
 	errno = 0;
-	CHECK(ok && add(&sw, pp[0], 5) == -1 && errno == EINVAL,
+	tally_check(ok && add(&sw, pp[0], 5) == -1 && errno == EINVAL,
 	    "add: a pipe is not a socket (EINVAL)");
-	CHECK(ok && is_open(pp[0]), "add: a refused fd stays the caller's");
+	tally_check(ok && is_open(pp[0]),
+	    "add: a refused fd stays the caller's");
 	if (ok) {
 		close(pp[0]);
 		close(pp[1]);
@@ -548,33 +548,34 @@ test_add_refused(void)
 	cl = dup(sv[0]);
 	close(cl);
 	errno = 0;
-	CHECK(add(&sw, cl, 5) == -1 && errno == EINVAL,
+	tally_check(add(&sw, cl, 5) == -1 && errno == EINVAL,
 	    "add: a closed fd (EINVAL)");
 	/* SCM_RIGHTS off on these, so that only their type refuses them. */
 	ok = socketpair(AF_UNIX, SOCK_STREAM, 0, st) == 0 &&
 	    passrights_off(st[0]) == 0;
 	errno = 0;
-	CHECK(ok && add(&sw, st[0], 5) == -1 && errno == EINVAL,
+	tally_check(ok && add(&sw, st[0], 5) == -1 && errno == EINVAL,
 	    "add: a stream loses frame edges (EINVAL)");
 	close(st[0]);
 	close(st[1]);
 	ok = socketpair(AF_UNIX, SOCK_DGRAM, 0, dg) == 0 &&
 	    passrights_off(dg[0]) == 0;
 	errno = 0;
-	CHECK(ok && add(&sw, dg[0], 5) == -1 && errno == EINVAL,
+	tally_check(ok && add(&sw, dg[0], 5) == -1 && errno == EINVAL,
 	    "add: a datagram socket (EINVAL)");
 	close(dg[0]);
 	close(dg[1]);
 	ud = socket(AF_INET, SOCK_DGRAM, 0);
 	errno = 0;
-	CHECK(ud != -1 && add(&sw, ud, 5) == -1 && errno == EINVAL,
+	tally_check(ud != -1 && add(&sw, ud, 5) == -1 && errno == EINVAL,
 	    "add: not AF_UNIX, no SO_PASSRIGHTS (EINVAL)");
 	if (ud != -1)
 		close(ud);
 	/* SCM_RIGHTS off, so that only the missing peer refuses these. */
 	un = socket(AF_UNIX, SOCK_SEQPACKET, 0);
 	errno = 0;
-	CHECK(un != -1 && passrights_off(un) == 0 && add(&sw, un, 5) == -1 &&
+	tally_check(un != -1 && passrights_off(un) == 0 && add(&sw, un,
+	    5) == -1 &&
 	    errno == EINVAL, "add: an unconnected socket has no peer (EINVAL)");
 	if (un != -1)
 		close(un);
@@ -585,7 +586,7 @@ test_add_refused(void)
 	    bind(ls, (struct sockaddr *)&sun, sizeof(sa_family_t)) == 0 &&
 	    listen(ls, 1) == 0;
 	errno = 0;
-	CHECK(ok && add(&sw, ls, 5) == -1 && errno == EINVAL,
+	tally_check(ok && add(&sw, ls, 5) == -1 && errno == EINVAL,
 	    "add: a listening socket (EINVAL)");
 	if (ls != -1)
 		close(ls);
@@ -602,24 +603,25 @@ test_add(void)
 
 	net_switch_init(&sw);
 	if (net_switch_pair(sv) != 0) {
-		CHECK(0, "add: socketpair");
+		tally_check(0, "add: socketpair");
 		return;
 	}
-	CHECK(net_switch_port_add(&sw, sv[0], BUS_NET_TAG_MAX, 1000, 100,
+	tally_check(net_switch_port_add(&sw, sv[0], BUS_NET_TAG_MAX, 1000, 100,
 	    T0) == 0, "add: a connected SEQPACKET socket, VID 4094");
 	i = slot_of(&sw, BUS_NET_TAG_MAX);
-	CHECK(i >= 0 && sw.port[i].fd == sv[0] && sw.port[i].tokens == 100 &&
+	tally_check(i >= 0 && sw.port[i].fd == sv[0] &&
+	    sw.port[i].tokens == 100 &&
 	    sw.port[i].stamp == T0, "add: the bucket starts full at now");
 	errno = 0;
-	CHECK(add(&sw, sv[0], 6) == -1 && errno == EEXIST,
+	tally_check(add(&sw, sv[0], 6) == -1 && errno == EEXIST,
 	    "add: the same fd twice (EEXIST)");
 	d = dup(sv[0]);
 	errno = 0;
-	CHECK(add(&sw, d, 6) == -1 && errno == EEXIST,
+	tally_check(add(&sw, d, 6) == -1 && errno == EEXIST,
 	    "add: a dup of a port's socket (EEXIST)");
 	close(d);
 	errno = 0;
-	CHECK(add(&sw, sv[1], BUS_NET_TAG_MAX) == -1 && errno == EEXIST,
+	tally_check(add(&sw, sv[1], BUS_NET_TAG_MAX) == -1 && errno == EEXIST,
 	    "add: the same tag twice (EEXIST)");
 
 	/* Fill the other 31 slots, then one more. */
@@ -630,9 +632,9 @@ test_add(void)
 	for (i = 0; ok && i < NET_SWITCH_PORTS - 1; i++)
 		if (add(&sw, many[i][0], (uint16_t)(100 + i)) != 0)
 			ok = 0;
-	CHECK(ok, "add: 32 ports fit");
+	tally_check(ok, "add: 32 ports fit");
 	errno = 0;
-	CHECK(ok && add(&sw, many[NET_SWITCH_PORTS - 1][0], 999) == -1 &&
+	tally_check(ok && add(&sw, many[NET_SWITCH_PORTS - 1][0], 999) == -1 &&
 	    errno == ENOSPC, "add: the 33rd (ENOSPC)");
 	net_switch_close(&sw);
 	for (i = 0; ok && i < NET_SWITCH_PORTS; i++)
@@ -663,11 +665,11 @@ test_add_passrights(void)
 
 	net_switch_init(&sw);
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0) {
-		CHECK(0, "passrights: setup");
+		tally_check(0, "passrights: setup");
 		return;
 	}
 	if ((nul = open("/dev/null", O_RDONLY | O_CLOEXEC)) == -1) {
-		CHECK(0, "passrights: setup");
+		tally_check(0, "passrights: setup");
 		close(sv[0]);
 		close(sv[1]);
 		return;
@@ -687,7 +689,7 @@ test_add_passrights(void)
 	c->cmsg_len = CMSG_LEN(sizeof(int));
 	memcpy(CMSG_DATA(c), &nul, sizeof(int));
 	errno = 0;
-	CHECK(sendmsg(sv[1], &msg, 0) == (ssize_t)sizeof(f) &&
+	tally_check(sendmsg(sv[1], &msg, 0) == (ssize_t)sizeof(f) &&
 	    add(&sw, sv[0], 5) == -1 && errno == EINVAL && is_open(sv[0]),
 	    "add: SCM_RIGHTS not off, a file queued: refused (EINVAL)");
 	close(nul);
@@ -704,18 +706,18 @@ test_del_close(void)
 	net_switch_init(&sw);
 	if (net_switch_pair(a) != 0 || net_switch_pair(b) != 0 ||
 	    add(&sw, a[0], 7) != 0 || add(&sw, b[0], 8) != 0) {
-		CHECK(0, "del: setup");
+		tally_check(0, "del: setup");
 		return;
 	}
 	errno = 0;
-	CHECK(net_switch_port_del(&sw, 5000) == -1 && errno == ENOENT,
+	tally_check(net_switch_port_del(&sw, 5000) == -1 && errno == ENOENT,
 	    "del: a tag past 4094 (ENOENT)");
 	errno = 0;
-	CHECK(net_switch_port_del(&sw, 9) == -1 && errno == ENOENT,
+	tally_check(net_switch_port_del(&sw, 9) == -1 && errno == ENOENT,
 	    "del: a tag no port has (ENOENT)");
-	CHECK(net_switch_port_del(&sw, 7) == 0 && !is_open(a[0]) &&
+	tally_check(net_switch_port_del(&sw, 7) == 0 && !is_open(a[0]) &&
 	    sw.bytag[7] == 0, "del: closes the fd, forgets the tag");
-	CHECK(add(&sw, a[1], 7) == 0, "del: the tag is free again");
+	tally_check(add(&sw, a[1], 7) == 0, "del: the tag is free again");
 	net_switch_close(&sw);
 	all = !is_open(a[1]) && !is_open(b[0]);
 	for (i = 0; i < NET_SWITCH_PORTS; i++)
@@ -724,7 +726,7 @@ test_del_close(void)
 	for (i = 0; i < NET_SWITCH_VIDS; i++)
 		if (sw.bytag[i] != 0)
 			all = 0;
-	CHECK(all, "close: every port closed, every slot free");
+	tally_check(all, "close: every port closed, every slot free");
 	close(b[1]);
 }
 
@@ -740,26 +742,29 @@ test_up_dst(void)
 
 	net_switch_init(&sw);
 	if (net_switch_pair(sv) != 0 || add(&sw, sv[0], 10) != 0) {
-		CHECK(0, "up dst: setup");
+		tally_check(0, "up dst: setup");
 		return;
 	}
 	mkframe(f, 60, ETH_P_IP, 1);
 	(void)send(sv[1], f, 60, 0);
 	kpoll(&sw, pfd, T0);
 	errno = 0;
-	CHECK(net_switch_up(&sw, pfd, seg, 0, T0) == -1 && errno == EINVAL,
+	tally_check(net_switch_up(&sw, pfd, seg, 0, T0) == -1 &&
+	    errno == EINVAL,
 	    "up: a chain of no segments (EINVAL)");
 	errno = 0;
-	CHECK(net_switch_up(&sw, pfd, seg, -1, T0) == -1 && errno == EINVAL,
+	tally_check(net_switch_up(&sw, pfd, seg, -1, T0) == -1 &&
+	    errno == EINVAL,
 	    "up: a chain of -1 segments (EINVAL)");
 	errno = 0;
-	CHECK(net_switch_up(&sw, pfd, seg, bytes_segs(NET_SWITCH_SEGS + 1, 2),
+	tally_check(net_switch_up(&sw, pfd, seg, bytes_segs(NET_SWITCH_SEGS + 1,
+	    2),
 	    T0) == -1 && errno == EINVAL,
 	    "up: SEGS + 1 segments, room enough: refused by count (EINVAL)");
 	errno = 0;
-	CHECK(net_switch_up(&sw, pfd, seg, whole(TMAX - 1), T0) == -1 &&
+	tally_check(net_switch_up(&sw, pfd, seg, whole(TMAX - 1), T0) == -1 &&
 	    errno == EINVAL, "up: a chain under TRUNK_MAX (EINVAL)");
-	CHECK(recv(sv[0], got, sizeof(got), MSG_DONTWAIT) == 60,
+	tally_check(recv(sv[0], got, sizeof(got), MSG_DONTWAIT) == 60,
 	    "up: a refused chain took no frame");
 	net_switch_close(&sw);
 	close(sv[1]);
@@ -777,16 +782,16 @@ test_up_frame(void)
 
 	net_switch_init(&sw);
 	if (net_switch_pair(sv) != 0 || add(&sw, sv[0], 0x123) != 0) {
-		CHECK(0, "up: setup");
+		tally_check(0, "up: setup");
 		return;
 	}
 	s = slot_of(&sw, 0x123);
 	to = net_switch_poll(&sw, pfd, 1, T0);
-	CHECK(to == -1 && pfd[s].fd == sv[0] &&
+	tally_check(to == -1 && pfd[s].fd == sv[0] &&
 	    pfd[s].events == (POLLIN | POLLRDHUP) &&
 	    pfd[(s + 1) % NET_SWITCH_PORTS].fd == -1,
 	    "poll: a live port asks for POLLIN, a free slot is fd -1");
-	CHECK(up(&sw, pfd, T0) == 0, "up: nothing ready is 0");
+	tally_check(up(&sw, pfd, T0) == 0, "up: nothing ready is 0");
 
 	mkframe(f, 60, ETH_P_IP, 3);
 	(void)send(sv[1], f, 60, 0);
@@ -799,16 +804,17 @@ test_up_frame(void)
 	want[14] = 0x01;
 	want[15] = 0x23;
 	memcpy(want + 16, f + 12, 48);
-	CHECK(n == 64 && memcmp(trunk, want, 64) == 0,
+	tally_check(n == 64 && memcmp(trunk, want, 64) == 0,
 	    "up: MACs, 8100 + tag, then the rest");
-	CHECK(sw.port[s].st.up_frames == 1 && sw.port[s].st.up_bytes == 60,
+	tally_check(sw.port[s].st.up_frames == 1 &&
+	    sw.port[s].st.up_bytes == 60,
 	    "up: counted untagged");
 
 	/* The smallest frame: the MACs and an ethertype. */
 	mkframe(f, ETH_HLEN, ETH_P_IP, 4);
 	(void)send(sv[1], f, ETH_HLEN, 0);
 	kpoll(&sw, pfd, T0);
-	CHECK(up(&sw, pfd, T0) == ETH_HLEN + NET_SWITCH_TAGLEN &&
+	tally_check(up(&sw, pfd, T0) == ETH_HLEN + NET_SWITCH_TAGLEN &&
 	    sw.port[s].st.up_bad == 0, "up: an ETH_HLEN frame goes");
 
 	/* The gap exactly a run of segments, a zero-length one among them. */
@@ -819,7 +825,7 @@ test_up_frame(void)
 	n = net_switch_up(&sw, pfd, seg, cut(odd), T0);
 	memcpy(want, f, 12);
 	memcpy(want + 16, f + 12, 88);
-	CHECK(n == 104 && memcmp(trunk, want, 12) == 0 &&
+	tally_check(n == 104 && memcmp(trunk, want, 12) == 0 &&
 	    memcmp(trunk + 16, want + 16, 88) == 0,
 	    "up: the gap spans whole segments");
 
@@ -828,7 +834,7 @@ test_up_frame(void)
 	kpoll(&sw, pfd, T0);
 	memset(trunk, 0xee, sizeof(trunk));
 	n = net_switch_up(&sw, pfd, seg, many_segs(600), T0);
-	CHECK(n == 104 && memcmp(trunk, want, 12) == 0 &&
+	tally_check(n == 104 && memcmp(trunk, want, 12) == 0 &&
 	    trunk[12] == 0x81 && trunk[13] == 0x00 && trunk[14] == 0x01 &&
 	    trunk[15] == 0x23 && memcmp(trunk + 16, want + 16, 88) == 0,
 	    "up: SEGS segments, the gap cutting two");
@@ -838,7 +844,7 @@ test_up_frame(void)
 	(void)send(sv[1], f, FMAX, 0);
 	kpoll(&sw, pfd, T0);
 	n = up(&sw, pfd, T0);
-	CHECK(n == TMAX && memcmp(trunk + 16, f + 12, FMAX - 12) == 0,
+	tally_check(n == TMAX && memcmp(trunk + 16, f + 12, FMAX - 12) == 0,
 	    "up: an ETH_FRAME_LEN frame fills TRUNK_MAX");
 	net_switch_close(&sw);
 	close(sv[1]);
@@ -882,38 +888,39 @@ test_up_drops(void)
 
 	net_switch_init(&sw);
 	if (net_switch_pair(sv) != 0 || add(&sw, sv[0], 20) != 0) {
-		CHECK(0, "drops: setup");
+		tally_check(0, "drops: setup");
 		return;
 	}
 	s = slot_of(&sw, 20);
 	mkframe(f, ETH_HLEN - 1, 0, 1);
-	CHECK(drop_one(&sw, sv[1], s, f, ETH_HLEN - 1, whole(TMAX)),
+	tally_check(drop_one(&sw, sv[1], s, f, ETH_HLEN - 1, whole(TMAX)),
 	    "up: an ETH_HLEN - 1 runt is up_bad");
-	CHECK(drop_one(&sw, sv[1], s, f, 0, whole(TMAX)),
+	tally_check(drop_one(&sw, sv[1], s, f, 0, whole(TMAX)),
 	    "up: an empty message is a runt, not EOF");
 	mkframe(f, FMAX + 1, ETH_P_IP, 1);
-	CHECK(drop_one(&sw, sv[1], s, f, FMAX + 1, whole(TMAX)),
+	tally_check(drop_one(&sw, sv[1], s, f, FMAX + 1, whole(TMAX)),
 	    "up: ETH_FRAME_LEN + 1 into a TRUNK_MAX chain: up_bad");
-	CHECK(drop_one(&sw, sv[1], s, f, FMAX + 1, whole(sizeof(trunk))),
+	tally_check(drop_one(&sw, sv[1], s, f, FMAX + 1, whole(sizeof(trunk))),
 	    "up: ETH_FRAME_LEN + 1 into a larger chain: capped, up_bad");
 	mkframe(f, 60, ETH_P_8021Q, 1);
-	CHECK(drop_one(&sw, sv[1], s, f, 60, whole(TMAX)),
+	tally_check(drop_one(&sw, sv[1], s, f, 60, whole(TMAX)),
 	    "up: a client 8100 tag is dropped");
 	mkframe(f, 60, ETH_P_8021AD, 1);
-	CHECK(drop_one(&sw, sv[1], s, f, 60, whole(TMAX)),
+	tally_check(drop_one(&sw, sv[1], s, f, 60, whole(TMAX)),
 	    "up: a client 88a8 tag is dropped");
 	mkframe(f, 60, ETH_P_QINQ1, 1);
-	CHECK(drop_one(&sw, sv[1], s, f, 60, cut(split)),
+	tally_check(drop_one(&sw, sv[1], s, f, 60, cut(split)),
 	    "up: a 9100 tag, its ethertype split in two, is dropped");
 	/* Credentials are control data too: MSG_CTRUNC, dropped. */
 	on = 1;
 	(void)setsockopt(sv[0], SOL_SOCKET, SO_PASSCRED, &on, sizeof(on));
 	mkframe(f, 60, ETH_P_IP, 1);
-	CHECK(drop_one(&sw, sv[1], s, f, 60, whole(TMAX)),
+	tally_check(drop_one(&sw, sv[1], s, f, 60, whole(TMAX)),
 	    "up: a frame with control data (SO_PASSCRED) is dropped");
 	on = 0;
 	(void)setsockopt(sv[0], SOL_SOCKET, SO_PASSCRED, &on, sizeof(on));
-	CHECK(sw.port[s].st.up_frames == 0, "up: no drop reached the trunk");
+	tally_check(sw.port[s].st.up_frames == 0,
+	    "up: no drop reached the trunk");
 
 	/* A descriptor never crosses: the client's own send fails. */
 	v.iov_base = f;
@@ -931,7 +938,8 @@ test_up_drops(void)
 	nul = open("/dev/null", O_RDONLY | O_CLOEXEC);
 	memcpy(CMSG_DATA(c), &nul, sizeof(int));
 	errno = 0;
-	CHECK(nul != -1 && sendmsg(sv[1], &msg, 0) == -1 && errno == EPERM,
+	tally_check(nul != -1 && sendmsg(sv[1], &msg, 0) == -1 &&
+	    errno == EPERM,
 	    "up: SCM_RIGHTS to a port fails at the client (EPERM)");
 	if (nul != -1)
 		close(nul);
@@ -953,17 +961,17 @@ test_up_charge(void)
 	net_switch_init(&sw);
 	if (net_switch_pair(sv) != 0 ||
 	    net_switch_port_add(&sw, sv[0], 25, 1000, 10000, T0) != 0) {
-		CHECK(0, "charge: setup");
+		tally_check(0, "charge: setup");
 		return;
 	}
 	s = slot_of(&sw, 25);
 	t0 = sw.port[s].tokens;
 	mkframe(f, 13, 0, 1);
-	CHECK(drop_one(&sw, sv[1], s, f, 13, whole(TMAX)) &&
+	tally_check(drop_one(&sw, sv[1], s, f, 13, whole(TMAX)) &&
 	    sw.port[s].tokens == t0 - NET_SWITCH_CHARGE_MIN,
 	    "charge: a runt costs CHARGE_MIN");
 	mkframe(f, sizeof(f), ETH_P_IP, 1);
-	CHECK(drop_one(&sw, sv[1], s, f, sizeof(f), whole(TMAX)) &&
+	tally_check(drop_one(&sw, sv[1], s, f, sizeof(f), whole(TMAX)) &&
 	    sw.port[s].tokens == t0 - NET_SWITCH_CHARGE_MIN - FMAX,
 	    "charge: an oversize frame costs ETH_FRAME_LEN");
 
@@ -975,12 +983,14 @@ test_up_charge(void)
 	seg[0].iov_base = (void *)8;	/* never mapped */
 	seg[0].iov_len = TMAX;
 	errno = 0;
-	CHECK(net_switch_up(&sw, pfd, seg, 1, T0) == -1 && errno == EFAULT,
+	tally_check(net_switch_up(&sw, pfd, seg, 1, T0) == -1 &&
+	    errno == EFAULT,
 	    "up: a chain the kernel cannot write is EFAULT");
-	CHECK(sw.port[s].st.up_bad == 3 && !sw.port[s].down &&
+	tally_check(sw.port[s].st.up_bad == 3 && !sw.port[s].down &&
 	    pfd[s].revents == 0 && sw.port[s].tokens == t0,
 	    "up: EFAULT's frame is counted, and costs the client nothing");
-	CHECK(sw.next == next, "up: EFAULT serves no one: the round stays");
+	tally_check(sw.next == next,
+	    "up: EFAULT serves no one: the round stays");
 	net_switch_close(&sw);
 	close(sv[1]);
 }
@@ -999,7 +1009,7 @@ test_up_gone(void)
 	    net_switch_pair(c) != 0 || net_switch_pair(d) != 0 ||
 	    add(&sw, a[0], 30) != 0 || add(&sw, b[0], 31) != 0 ||
 	    add(&sw, c[0], 32) != 0 || add(&sw, d[0], 33) != 0) {
-		CHECK(0, "gone: setup");
+		tally_check(0, "gone: setup");
 		return;
 	}
 	sa = slot_of(&sw, 30);
@@ -1010,7 +1020,7 @@ test_up_gone(void)
 	/* EOF: the peer is closed everywhere. */
 	close(a[1]);
 	kpoll(&sw, pfd, T0);
-	CHECK(pfd[sa].revents != 0 && up(&sw, pfd, T0) == 0 &&
+	tally_check(pfd[sa].revents != 0 && up(&sw, pfd, T0) == 0 &&
 	    sw.port[sa].down && sw.port[sa].st.up_bad == 0,
 	    "up: EOF takes a port down, not a runt");
 
@@ -1027,16 +1037,17 @@ test_up_gone(void)
 		kpoll(&sw, pfd, T0);
 		(void)up(&sw, pfd, T0);
 	}
-	CHECK(sw.port[sb].st.up_bad == 1 && sw.port[sb].st.up_frames == 3 &&
+	tally_check(sw.port[sb].st.up_bad == 1 &&
+	    sw.port[sb].st.up_frames == 3 &&
 	    sw.port[sb].down,
 	    "up: an empty message before SHUT_WR loses no frame after it");
 
 	/* EOF after the poll: asked at the read, not from the poll. */
 	(void)send(d[1], f, 60, 0);
 	kpoll(&sw, pfd, T0);
-	CHECK(up(&sw, pfd, T0) == 64, "gone: the frame before the close");
+	tally_check(up(&sw, pfd, T0) == 64, "gone: the frame before the close");
 	close(d[1]);
-	CHECK(pfd[sd].revents != 0 && up(&sw, pfd, T0) == 0 &&
+	tally_check(pfd[sd].revents != 0 && up(&sw, pfd, T0) == 0 &&
 	    sw.port[sd].down && sw.port[sd].st.up_bad == 0,
 	    "up: a close after the poll is EOF, not a runt");
 
@@ -1048,10 +1059,11 @@ test_up_gone(void)
 	down1(&sw, f, 64);
 	close(c[1]);
 	kpoll(&sw, pfd, T0);
-	CHECK(pfd[sc].revents != 0 && up(&sw, pfd, T0) == 0 &&
+	tally_check(pfd[sc].revents != 0 && up(&sw, pfd, T0) == 0 &&
 	    sw.port[sc].down && sw.port[sc].st.up_bad == 0,
 	    "up: ECONNRESET takes a port down");
-	CHECK(net_switch_poll(&sw, pfd, 1, T0) == -1 && pfd[sa].fd == -1 &&
+	tally_check(net_switch_poll(&sw, pfd, 1, T0) == -1 &&
+	    pfd[sa].fd == -1 &&
 	    pfd[sb].fd == -1 && pfd[sc].fd == -1 && pfd[sd].fd == -1,
 	    "poll: a down port is fd -1, never woken");
 
@@ -1059,7 +1071,7 @@ test_up_gone(void)
 	mktrunk(f, 64, ETH_P_8021Q, 31, 1);
 	down1(&sw, f, 64);
 	errno = 0;
-	CHECK(sw.port[sb].st.down_err == 1 &&
+	tally_check(sw.port[sb].st.down_err == 1 &&
 	    recv(b[1], f, sizeof(f), MSG_DONTWAIT) == -1 && errno == EAGAIN,
 	    "down: a down port gets nothing, down_err");
 	net_switch_close(&sw);
@@ -1077,7 +1089,7 @@ test_up_stale(void)
 	net_switch_init(&sw);
 	if (net_switch_pair(a) != 0 || net_switch_pair(b) != 0 ||
 	    add(&sw, a[0], 40) != 0) {
-		CHECK(0, "stale: setup");
+		tally_check(0, "stale: setup");
 		return;
 	}
 	sa = slot_of(&sw, 40);
@@ -1087,17 +1099,17 @@ test_up_stale(void)
 	/* Freed after the poll: the slot is empty. */
 	kpoll(&sw, pfd, T0);
 	fd = dup(a[0]);
-	CHECK(pfd[sa].revents != 0 && net_switch_port_del(&sw, 40) == 0 &&
+	tally_check(pfd[sa].revents != 0 && net_switch_port_del(&sw, 40) == 0 &&
 	    up(&sw, pfd, T0) == 0 && pfd[sa].revents == 0,
 	    "up: a slot freed since poll is skipped");
 
 	/* Taken again after the poll, by the very same fd number. */
-	CHECK(dup2(fd, a[0]) == a[0] && add(&sw, a[0], 40) == 0,
+	tally_check(dup2(fd, a[0]) == a[0] && add(&sw, a[0], 40) == 0,
 	    "stale: the port back");
 	close(fd);
 	kpoll(&sw, pfd, T0);
 	(void)send(b[1], f, 60, 0);	/* the new port has a frame waiting */
-	CHECK(pfd[sa].revents != 0 && net_switch_port_del(&sw, 40) == 0 &&
+	tally_check(pfd[sa].revents != 0 && net_switch_port_del(&sw, 40) == 0 &&
 	    dup2(b[0], a[0]) == a[0] && add(&sw, a[0], 41) == 0 &&
 	    slot_of(&sw, 41) == sa && pfd[sa].fd == a[0] &&
 	    up(&sw, pfd, T0) == 0 && pfd[sa].revents == 0 &&
@@ -1110,7 +1122,7 @@ test_up_stale(void)
 
 	/* Down after the poll: a send down the trunk found its peer gone. */
 	if (net_switch_pair(b) != 0 || add(&sw, b[0], 42) != 0) {
-		CHECK(0, "stale: setup 2");
+		tally_check(0, "stale: setup 2");
 		return;
 	}
 	sb = slot_of(&sw, 42);
@@ -1119,20 +1131,20 @@ test_up_stale(void)
 	close(b[1]);
 	mktrunk(f, 64, ETH_P_8021Q, 42, 1);
 	down1(&sw, f, 64);
-	CHECK(pfd[sb].revents != 0 && sw.port[sb].down &&
+	tally_check(pfd[sb].revents != 0 && sw.port[sb].down &&
 	    up(&sw, pfd, T0) == 0 && sw.port[sb].st.up_frames == 0,
 	    "up: a slot down since poll is skipped");
 	net_switch_close(&sw);
 
 	/* Ready by poll, empty by recv: EAGAIN clears it, the port stays. */
 	if (net_switch_pair(b) != 0 || add(&sw, b[0], 43) != 0) {
-		CHECK(0, "stale: setup 3");
+		tally_check(0, "stale: setup 3");
 		return;
 	}
 	sb = slot_of(&sw, 43);
 	(void)net_switch_poll(&sw, pfd, 1, T0);
 	pfd[sb].revents = POLLIN;
-	CHECK(up(&sw, pfd, T0) == 0 && pfd[sb].revents == 0 &&
+	tally_check(up(&sw, pfd, T0) == 0 && pfd[sb].revents == 0 &&
 	    !sw.port[sb].down, "up: EAGAIN clears revents, the port stays up");
 	close(b[1]);
 	net_switch_close(&sw);
@@ -1152,7 +1164,7 @@ test_round_robin(void)
 	for (i = 0; i < 3; i++) {
 		if (net_switch_pair(sv[i]) != 0 ||
 		    add(&sw, sv[i][0], (uint16_t)(61 + i)) != 0) {
-			CHECK(0, "rr: setup");
+			tally_check(0, "rr: setup");
 			return;
 		}
 		for (j = 0; j < 2; j++) {
@@ -1167,7 +1179,7 @@ test_round_robin(void)
 		got[i] = (uint16_t)((trunk[14] << 8 | trunk[15]) &
 		    (NET_SWITCH_VIDS - 1));
 	}
-	CHECK(ok && memcmp(got, want, sizeof(got)) == 0,
+	tally_check(ok && memcmp(got, want, sizeof(got)) == 0,
 	    "up: round robin, one frame a port a turn");
 
 	/*
@@ -1181,7 +1193,7 @@ test_round_robin(void)
 	(void)send(sv[1][1], f, 60, 0);
 	(void)send(sv[2][1], f, 60, 0);
 	kpoll(&sw, pfd, T0);
-	CHECK(slot_of(&sw, 61) == 0 && up(&sw, pfd, T0) == 64 &&
+	tally_check(slot_of(&sw, 61) == 0 && up(&sw, pfd, T0) == 64 &&
 	    ((trunk[14] << 8 | trunk[15]) & (NET_SWITCH_VIDS - 1)) == 62,
 	    "up: a dropped frame does not move the round past the next port");
 	net_switch_close(&sw);
@@ -1204,7 +1216,7 @@ test_rate(void)
 	/* 1000 bytes a second, 100 at once. */
 	if (net_switch_pair(a) != 0 || net_switch_pair(b) != 0 ||
 	    net_switch_port_add(&sw, a[0], 70, 1000, 100, t) != 0) {
-		CHECK(0, "rate: setup");
+		tally_check(0, "rate: setup");
 		return;
 	}
 	sa = slot_of(&sw, 70);
@@ -1213,35 +1225,36 @@ test_rate(void)
 		(void)send(a[1], f, 60, 0);
 
 	kpoll(&sw, pfd, t);
-	CHECK(up(&sw, pfd, t) == 64 && sw.port[sa].tokens == 36,
+	tally_check(up(&sw, pfd, t) == 64 && sw.port[sa].tokens == 36,
 	    "rate: a 60-byte frame costs 64 (CHARGE_MIN)");
 	kpoll(&sw, pfd, t);
-	CHECK(up(&sw, pfd, t) == 64 && sw.port[sa].tokens == -28,
+	tally_check(up(&sw, pfd, t) == 64 && sw.port[sa].tokens == -28,
 	    "rate: any tokens let a frame through, into debt");
 
 	/* 29 bytes owed at 1000 B/s: 29 ms. */
-	CHECK(net_switch_poll(&sw, pfd, 1, t) == 29 && pfd[sa].fd == -1,
+	tally_check(net_switch_poll(&sw, pfd, 1, t) == 29 && pfd[sa].fd == -1,
 	    "rate: a starved port is fd -1, the timeout its debt");
-	CHECK(net_switch_poll(&sw, pfd, 0, t) == -1 && pfd[sa].fd == -1,
+	tally_check(net_switch_poll(&sw, pfd, 0, t) == -1 && pfd[sa].fd == -1,
 	    "poll: no chain posted, nothing polled, no timeout");
 
 	/* Half a byte of time adds nothing and keeps the stamp. */
 	(void)net_switch_poll(&sw, pfd, 1, t + MS / 2);
-	CHECK(sw.port[sa].tokens == -28 && sw.port[sa].stamp == T0,
+	tally_check(sw.port[sa].tokens == -28 && sw.port[sa].stamp == T0,
 	    "rate: a fraction of a token waits for the next");
-	CHECK(net_switch_poll(&sw, pfd, 1, T0 - MS) == 29 &&
+	tally_check(net_switch_poll(&sw, pfd, 1, T0 - MS) == 29 &&
 	    sw.port[sa].tokens == -28 && sw.port[sa].stamp == T0,
 	    "rate: time going back refills nothing, the wait stays 29 ms");
 
 	t = T0 + 29 * MS;
 	kpoll(&sw, pfd, t);
-	CHECK(sw.port[sa].tokens == 1 && pfd[sa].fd == a[0],
+	tally_check(sw.port[sa].tokens == 1 && pfd[sa].fd == a[0],
 	    "rate: the debt paid, the port is polled again");
 
 	/* Nearly full: the bucket caps at burst, the stamp is now. */
 	sw.port[sa].tokens = 95;
 	(void)net_switch_poll(&sw, pfd, 1, t + 10 * MS);
-	CHECK(sw.port[sa].tokens == 100 && sw.port[sa].stamp == t + 10 * MS,
+	tally_check(sw.port[sa].tokens == 100 &&
+	    sw.port[sa].stamp == t + 10 * MS,
 	    "rate: the bucket caps at burst");
 	/*
 	 * The clamp is the time a full refill takes from the deepest debt:
@@ -1251,27 +1264,27 @@ test_rate(void)
 	t += 10 * MS;
 	sw.port[sa].tokens = -1513;
 	(void)net_switch_poll(&sw, pfd, 1, t + SEC);
-	CHECK(sw.port[sa].tokens == -513,
+	tally_check(sw.port[sa].tokens == -513,
 	    "rate: a second from -1513 at 1000 B/s is -513, not full");
 	/* A long idle: the clamp fills it without the multiply. */
 	t += 1000000 * SEC;
 	sw.port[sa].tokens = -1513;
 	(void)net_switch_poll(&sw, pfd, 1, t);
-	CHECK(sw.port[sa].tokens == 100 && sw.port[sa].stamp == t,
+	tally_check(sw.port[sa].tokens == 100 && sw.port[sa].stamp == t,
 	    "rate: a long idle fills the bucket");
 
 	/* The soonest of two starved ports sets the timeout. */
 	if (net_switch_port_add(&sw, b[0], 71, 1000, 100, t) != 0) {
-		CHECK(0, "rate: setup 2");
+		tally_check(0, "rate: setup 2");
 		return;
 	}
 	sb = slot_of(&sw, 71);
 	sw.port[sa].tokens = -9;	/* 10 ms */
 	sw.port[sb].tokens = -4;	/* 5 ms */
-	CHECK(sa < sb && net_switch_poll(&sw, pfd, 1, t) == 5,
+	tally_check(sa < sb && net_switch_poll(&sw, pfd, 1, t) == 5,
 	    "rate: the soonest starved port sets the timeout");
 	sw.port[sa].tokens = -2;	/* 3 ms */
-	CHECK(net_switch_poll(&sw, pfd, 1, t) == 3,
+	tally_check(net_switch_poll(&sw, pfd, 1, t) == 3,
 	    "rate: whichever slot comes first");
 	net_switch_close(&sw);
 	close(a[1]);
@@ -1291,7 +1304,7 @@ test_rate_zero(void)
 	/* 3000 bytes a second, 64 at once: one frame spends it all. */
 	if (net_switch_pair(sv) != 0 ||
 	    net_switch_port_add(&sw, sv[0], 76, 3000, 64, T0) != 0) {
-		CHECK(0, "zero: setup");
+		tally_check(0, "zero: setup");
 		return;
 	}
 	s = slot_of(&sw, 76);
@@ -1299,13 +1312,13 @@ test_rate_zero(void)
 	(void)send(sv[1], f, 60, 0);
 	(void)send(sv[1], f, 60, 0);
 	kpoll(&sw, pfd, T0);
-	CHECK(up(&sw, pfd, T0) == 64 && sw.port[s].tokens == 0,
+	tally_check(up(&sw, pfd, T0) == 64 && sw.port[s].tokens == 0,
 	    "zero: one frame spends the bucket to exactly 0");
-	CHECK(pfd[s].revents != 0 && up(&sw, pfd, T0) == 0 &&
+	tally_check(pfd[s].revents != 0 && up(&sw, pfd, T0) == 0 &&
 	    pfd[s].revents == 0 && sw.port[s].st.up_frames == 1,
 	    "zero: up at 0 tokens sends nothing (spent since the poll)");
 	/* One token at 3000 B/s is a third of a ms: the timeout is 1. */
-	CHECK(net_switch_poll(&sw, pfd, 1, T0) == 1 && pfd[s].fd == -1,
+	tally_check(net_switch_poll(&sw, pfd, 1, T0) == 1 && pfd[s].fd == -1,
 	    "zero: at 0 tokens poll waits, under a ms rounds up to 1");
 	net_switch_close(&sw);
 	close(sv[1]);
@@ -1313,12 +1326,12 @@ test_rate_zero(void)
 	/* 29 bytes owed at 1500 B/s: 19.33 ms, rounded up to 20. */
 	if (net_switch_pair(sv) != 0 ||
 	    net_switch_port_add(&sw, sv[0], 77, 1500, 100, T0) != 0) {
-		CHECK(0, "zero: setup 2");
+		tally_check(0, "zero: setup 2");
 		return;
 	}
 	s = slot_of(&sw, 77);
 	sw.port[s].tokens = -28;
-	CHECK(net_switch_poll(&sw, pfd, 1, T0) == 20,
+	tally_check(net_switch_poll(&sw, pfd, 1, T0) == 20,
 	    "rate: 19.33 ms rounds up to 20");
 	net_switch_close(&sw);
 	close(sv[1]);
@@ -1330,12 +1343,12 @@ test_rate_zero(void)
 	 */
 	if (net_switch_pair(sv) != 0 ||
 	    net_switch_port_add(&sw, sv[0], 79, 3, 64, T0) != 0) {
-		CHECK(0, "zero: setup 4");
+		tally_check(0, "zero: setup 4");
 		return;
 	}
 	s = slot_of(&sw, 79);
 	sw.port[s].tokens = 0;
-	CHECK(net_switch_poll(&sw, pfd, 1, T0 + 333333333) == 1 &&
+	tally_check(net_switch_poll(&sw, pfd, 1, T0 + 333333333) == 1 &&
 	    sw.port[s].tokens == 0, "rate: at 3 B/s the last nanosecond waits");
 	net_switch_close(&sw);
 	close(sv[1]);
@@ -1346,12 +1359,12 @@ test_rate_zero(void)
 	 */
 	if (net_switch_pair(sv) != 0 ||
 	    net_switch_port_add(&sw, sv[0], 78, 100, 100, T0) != 0) {
-		CHECK(0, "zero: setup 3");
+		tally_check(0, "zero: setup 3");
 		return;
 	}
 	s = slot_of(&sw, 78);
 	sw.port[s].tokens = -28;
-	CHECK(net_switch_poll(&sw, pfd, 1, T0 + 9 * MS) == 281 &&
+	tally_check(net_switch_poll(&sw, pfd, 1, T0 + 9 * MS) == 281 &&
 	    sw.port[s].stamp == T0, "rate: the wait is 290 ms from the stamp");
 	net_switch_close(&sw);
 	close(sv[1]);
@@ -1368,34 +1381,34 @@ test_rate_fraction(void)
 	net_switch_init(&sw);
 	if (net_switch_pair(sv) != 0 ||
 	    net_switch_port_add(&sw, sv[0], 75, 1500, 100000, T0) != 0) {
-		CHECK(0, "fraction: setup");
+		tally_check(0, "fraction: setup");
 		return;
 	}
 	s = slot_of(&sw, 75);
 	sw.port[s].tokens = 0;
 	for (i = 1; i <= 1000; i++)
 		(void)net_switch_poll(&sw, pfd, 1, T0 + (uint64_t)i * MS);
-	CHECK(sw.port[s].tokens >= 1499 && sw.port[s].tokens <= 1500,
+	tally_check(sw.port[s].tokens >= 1499 && sw.port[s].tokens <= 1500,
 	    "rate: 1000 polls a ms apart at 1500 B/s give 1500 tokens");
 	sw.port[s].tokens = 0;
 	sw.port[s].stamp = T0;
 	for (i = 1; i <= 526; i++)
 		(void)net_switch_poll(&sw, pfd, 1,
 		    T0 + (uint64_t)i * 1900000);
-	CHECK(sw.port[s].tokens >= 1498 && sw.port[s].tokens <= 1499,
+	tally_check(sw.port[s].tokens >= 1498 && sw.port[s].tokens <= 1499,
 	    "rate: polls 1.9 ms apart lose nothing either");
 	net_switch_close(&sw);
 	close(sv[1]);
 
 	/* The largest rate, a second unclamped: rate * dt in 64 bits. */
 	if (net_switch_pair(sv) != 0 || add(&sw, sv[0], 72) != 0) {
-		CHECK(0, "fraction: setup 2");
+		tally_check(0, "fraction: setup 2");
 		return;
 	}
 	s = slot_of(&sw, 72);
 	sw.port[s].tokens = -1513;
 	(void)net_switch_poll(&sw, pfd, 1, T0 + SEC);
-	CHECK(sw.port[s].tokens == (int64_t)FREE - 1513,
+	tally_check(sw.port[s].tokens == (int64_t)FREE - 1513,
 	    "rate: RATE_MAX for a second does not overflow");
 	/*
 	 * A long idle at RATE_MAX, 2^42 ns: unclamped, rate * dt is 2^74,
@@ -1403,7 +1416,7 @@ test_rate_fraction(void)
 	 */
 	sw.port[s].tokens = -1513;
 	(void)net_switch_poll(&sw, pfd, 1, sw.port[s].stamp + (1ULL << 42));
-	CHECK(sw.port[s].tokens == (int64_t)FREE,
+	tally_check(sw.port[s].tokens == (int64_t)FREE,
 	    "rate: RATE_MAX and a long idle: the clamp fills the bucket");
 	net_switch_close(&sw);
 	close(sv[1]);
@@ -1422,39 +1435,41 @@ test_down(void)
 
 	net_switch_init(&sw);
 	if (net_switch_pair(sv) != 0 || add(&sw, sv[0], 80) != 0) {
-		CHECK(0, "down: setup");
+		tally_check(0, "down: setup");
 		return;
 	}
 	s = slot_of(&sw, 80);
 	bad = sw.trunk_bad;
 	net_switch_down(&sw, seg, 0);
 	net_switch_down(&sw, seg, -1);
-	CHECK(sw.trunk_bad == bad + 2, "down: 0 or -1 segments: bad");
+	tally_check(sw.trunk_bad == bad + 2, "down: 0 or -1 segments: bad");
 	/* SEGS + 1 one-byte segments, a good frame but for its count. */
 	mktrunk(trunk, NET_SWITCH_SEGS + 1, ETH_P_8021Q, 80, 1);
 	net_switch_down(&sw, seg, bytes_segs(NET_SWITCH_SEGS + 1, 1));
-	CHECK(sw.trunk_bad == bad + 3 && sw.port[s].st.down_frames == 0,
+	tally_check(sw.trunk_bad == bad + 3 && sw.port[s].st.down_frames == 0,
 	    "down: SEGS + 1 segments, a good frame: refused by count");
 	bad = sw.trunk_bad;
 	mktrunk(f, ETH_HLEN + NET_SWITCH_TAGLEN - 1, ETH_P_8021Q, 80, 1);
 	down1(&sw, f, ETH_HLEN + NET_SWITCH_TAGLEN - 1);
 	mktrunk(f, TMAX + 1, ETH_P_8021Q, 80, 1);
 	down1(&sw, f, TMAX + 1);
-	CHECK(sw.trunk_bad == bad + 2, "down: 17 bytes, TRUNK_MAX + 1: bad");
+	tally_check(sw.trunk_bad == bad + 2,
+	    "down: 17 bytes, TRUNK_MAX + 1: bad");
 	mktrunk(f, 64, ETH_P_8021AD, 80, 1);
 	down1(&sw, f, 64);
-	CHECK(sw.trunk_bad == bad + 3, "down: TPID 88a8 is not ours: bad");
+	tally_check(sw.trunk_bad == bad + 3,
+	    "down: TPID 88a8 is not ours: bad");
 	mktrunk(f, 64, ETH_P_8021Q, 0, 1);
 	down1(&sw, f, 64);
 	mktrunk(f, 64, ETH_P_8021Q, NET_SWITCH_VIDS - 1, 1);
 	down1(&sw, f, 64);
-	CHECK(sw.trunk_bad == bad + 5, "down: VID 0 and 4095: bad");
+	tally_check(sw.trunk_bad == bad + 5, "down: VID 0 and 4095: bad");
 	mktrunk(f, 64, ETH_P_8021Q, 81, 1);
 	down1(&sw, f, 64);
-	CHECK(sw.trunk_unknown == 1 && sw.port[s].st.down_frames == 0,
+	tally_check(sw.trunk_unknown == 1 && sw.port[s].st.down_frames == 0,
 	    "down: a VID no port has: unknown");
 	errno = 0;
-	CHECK(recv(sv[1], got, sizeof(got), MSG_DONTWAIT) == -1 &&
+	tally_check(recv(sv[1], got, sizeof(got), MSG_DONTWAIT) == -1 &&
 	    errno == EAGAIN, "down: no refused frame reached a port");
 
 	/* PCP and DEI set, the header over five segments, one empty. */
@@ -1473,9 +1488,9 @@ test_down(void)
 	seg[4].iov_len = 85;
 	net_switch_down(&sw, seg, 5);
 	n = recv(sv[1], got, sizeof(got), MSG_DONTWAIT);
-	CHECK(n == 96 && memcmp(got, want, 96) == 0,
+	tally_check(n == 96 && memcmp(got, want, 96) == 0,
 	    "down: untagged, PCP/DEI ignored, the header gathered");
-	CHECK(sw.port[s].st.down_frames == 1 &&
+	tally_check(sw.port[s].st.down_frames == 1 &&
 	    sw.port[s].st.down_bytes == 96, "down: counted untagged");
 
 	/* SEGS segments, the tag cut out of two of them. */
@@ -1484,21 +1499,22 @@ test_down(void)
 	memcpy(want + 12, trunk + 16, MANY_HEAD + 37 - 16);
 	net_switch_down(&sw, seg, many_segs(37));
 	n = recv(sv[1], got, sizeof(got), MSG_DONTWAIT);
-	CHECK(n == MANY_HEAD + 37 - 4 && memcmp(got, want, (size_t)n) == 0,
+	tally_check(n == MANY_HEAD + 37 - 4 && memcmp(got, want,
+	    (size_t)n) == 0,
 	    "down: SEGS segments, the tag cut out of two");
 
 	/* The smallest trunk frame: MACs, tag, ethertype. */
 	mktrunk(f, ETH_HLEN + NET_SWITCH_TAGLEN, ETH_P_8021Q, 80, 2);
 	down1(&sw, f, ETH_HLEN + NET_SWITCH_TAGLEN);
 	n = recv(sv[1], got, sizeof(got), MSG_DONTWAIT);
-	CHECK(n == ETH_HLEN && memcmp(got, f, 12) == 0 && got[12] == 0x08,
+	tally_check(n == ETH_HLEN && memcmp(got, f, 12) == 0 && got[12] == 0x08,
 	    "down: an 18-byte frame is the smallest that goes");
 
 	/* Full: the peer never reads, so its queue fills. */
 	mktrunk(f, TMAX, ETH_P_8021Q, 80, 3);
 	for (i = 0; i < 100000 && sw.port[s].st.down_full == 0; i++)
 		down1(&sw, f, TMAX);
-	CHECK(sw.port[s].st.down_full == 1 && !sw.port[s].down,
+	tally_check(sw.port[s].st.down_full == 1 && !sw.port[s].down,
 	    "down: a full port drops, stays up");
 	net_switch_close(&sw);
 	close(sv[1]);
@@ -1516,7 +1532,7 @@ test_down_gone(void)
 	net_switch_init(&sw);
 	if (net_switch_pair(a) != 0 || net_switch_pair(b) != 0 ||
 	    add(&sw, a[0], 90) != 0 || add(&sw, b[0], 91) != 0) {
-		CHECK(0, "gone: setup");
+		tally_check(0, "gone: setup");
 		return;
 	}
 	sa = slot_of(&sw, 90);
@@ -1524,14 +1540,14 @@ test_down_gone(void)
 	close(a[1]);
 	mktrunk(f, 64, ETH_P_8021Q, 90, 1);
 	down1(&sw, f, 64);
-	CHECK(sw.port[sa].down && sw.port[sa].st.down_err == 1,
+	tally_check(sw.port[sa].down && sw.port[sa].st.down_err == 1,
 	    "down: EPIPE takes the port down");
 	/* The peer left a frame unread: ECONNRESET, once. */
 	mktrunk(f, 64, ETH_P_8021Q, 91, 1);
 	down1(&sw, f, 64);
 	close(b[1]);
 	down1(&sw, f, 64);
-	CHECK(sw.port[sb].down && sw.port[sb].st.down_err == 1 &&
+	tally_check(sw.port[sb].down && sw.port[sb].st.down_err == 1 &&
 	    sw.port[sb].st.down_frames == 1,
 	    "down: ECONNRESET takes the port down");
 	net_switch_close(&sw);
@@ -1550,7 +1566,7 @@ test_restart(void)
 	net_switch_init(&sw);
 	if (net_switch_pair(sv) != 0 || (keep = dup(sv[0])) == -1 ||
 	    add(&sw, sv[0], 95) != 0) {
-		CHECK(0, "restart: setup");
+		tally_check(0, "restart: setup");
 		return;
 	}
 	for (i = 0; i < 3; i++) {
@@ -1566,7 +1582,8 @@ test_restart(void)
 		if (up(&sw, pfd, T0) != 64 || trunk[0] != (uint8_t)i)
 			ok = 0;
 	}
-	CHECK(ok, "restart: frames queued in the socket reach the new switch");
+	tally_check(ok,
+	    "restart: frames queued in the socket reach the new switch");
 	net_switch_close(&sw);
 	close(sv[1]);
 }
@@ -1664,39 +1681,39 @@ test_ctl_ok(void)
 	int	m, t, st[2];
 
 	if (ctl_pair(&m, &t) != 0) {
-		CHECK(0, "ctl_ok: setup");
+		tally_check(0, "ctl_ok: setup");
 		return;
 	}
-	CHECK(net_switch_ctl_ok(t) == 0,
+	tally_check(net_switch_ctl_ok(t) == 0,
 	    "ctl_ok: a SEQPACKET pair, rights on, nothing else: taken");
 	close(m);
 	close(t);
 	for (i = 0; i < sizeof(on) / sizeof(on[0]); i++) {
 		if (ctl_pair(&m, &t) != 0 || opt_on(t, on[i].opt) != 0) {
-			CHECK(0, on[i].name);
+			tally_check(0, "%s", on[i].name);
 			continue;
 		}
 		errno = 0;
-		CHECK(net_switch_ctl_ok(t) == -1 && errno == EINVAL,
-		    on[i].name);
+		tally_check(net_switch_ctl_ok(t) == -1 && errno == EINVAL,
+		    "%s", on[i].name);
 		close(m);
 		close(t);
 	}
 	if (ctl_pair(&m, &t) != 0 || passrights_off(t) != 0) {
-		CHECK(0, "ctl_ok: setup");
+		tally_check(0, "ctl_ok: setup");
 		return;
 	}
 	errno = 0;
-	CHECK(net_switch_ctl_ok(t) == -1 && errno == EINVAL,
+	tally_check(net_switch_ctl_ok(t) == -1 && errno == EINVAL,
 	    "ctl_ok: SO_PASSRIGHTS off: no port could come (EINVAL)");
 	close(m);
 	close(t);
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, st) != 0) {
-		CHECK(0, "ctl_ok: setup");
+		tally_check(0, "ctl_ok: setup");
 		return;
 	}
 	errno = 0;
-	CHECK(net_switch_ctl_ok(st[0]) == -1 && errno == EINVAL,
+	tally_check(net_switch_ctl_ok(st[0]) == -1 && errno == EINVAL,
 	    "ctl_ok: a stream socket: refused (EINVAL)");
 	close(st[0]);
 	close(st[1]);
@@ -1714,55 +1731,58 @@ test_ctl_add_del(void)
 
 	net_switch_init(&sw);
 	if (ctl_pair(&m, &t) != 0 || net_switch_pair(sv) != 0) {
-		CHECK(0, "ctl: setup");
+		tally_check(0, "ctl: setup");
 		return;
 	}
 	tag = 7;
 	errno = 0;
-	CHECK(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
+	tally_check(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
 	    errno == EAGAIN && tag == 0, "ctl: none waiting: EAGAIN, tag 0");
 	r = rec(NET_SWITCH_CTL_ADD, 1, FREE, FREE);
-	CHECK(net_switch_ctl_send(m, &r, sv[0]) == 0, "ctl_send: ADD sent");
+	tally_check(net_switch_ctl_send(m, &r, sv[0]) == 0,
+	    "ctl_send: ADD sent");
 	close(sv[0]);			/* the monitor's copy: the port holds */
 	low = lowest_free();		/* where the port's fd lands */
-	CHECK(net_switch_ctl(&sw, t, T0, &link, &tag) == 0 && tag == 1 &&
+	tally_check(net_switch_ctl(&sw, t, T0, &link, &tag) == 0 && tag == 1 &&
 	    slot_of(&sw, 1) != -1, "ctl: ADD tag 1: the port is in");
 	fd = sw.port[slot_of(&sw, 1)].fd;
-	CHECK(fd == low && (fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0,
+	tally_check(fd == low && (fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0,
 	    "ctl: the port's fd arrives close-on-exec");
 	mkframe(f, sizeof(f), ETH_P_IP, 3);
-	CHECK(send(sv[1], f, sizeof(f), 0) == (ssize_t)sizeof(f) &&
+	tally_check(send(sv[1], f, sizeof(f), 0) == (ssize_t)sizeof(f) &&
 	    recv(fd, b, sizeof(b), MSG_DONTWAIT) == (ssize_t)sizeof(f),
 	    "ctl: the port's fd is the client's peer");
 	r = rec(NET_SWITCH_CTL_ADD, 1, FREE, FREE);
-	CHECK(net_switch_ctl_send(m, &r, sv[1]) == 0, "ctl_send: ADD again");
+	tally_check(net_switch_ctl_send(m, &r, sv[1]) == 0,
+	    "ctl_send: ADD again");
 	free1 = lowest_free();
 	errno = 0;
-	CHECK(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
+	tally_check(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
 	    errno == EEXIST && tag == 1 && lowest_free() == free1 &&
 	    is_open(sv[1]),
 	    "ctl: ADD of a tag in use: EEXIST, the fd that came closed");
 	r = rec(NET_SWITCH_CTL_DEL, 9, 0, 0);
-	CHECK(net_switch_ctl_send(m, &r, -1) == 0, "ctl_send: DEL sent");
+	tally_check(net_switch_ctl_send(m, &r, -1) == 0, "ctl_send: DEL sent");
 	errno = 0;
-	CHECK(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
+	tally_check(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
 	    errno == ENOENT && tag == 9,
 	    "ctl: DEL of a tag with no port: ENOENT, tag named");
 	r = rec(NET_SWITCH_CTL_DEL, 1, 0, 0);
 	(void)net_switch_ctl_send(m, &r, -1);
-	CHECK(net_switch_ctl(&sw, t, T0, &link, &tag) == 0 && tag == 1 &&
+	tally_check(net_switch_ctl(&sw, t, T0, &link, &tag) == 0 && tag == 1 &&
 	    slot_of(&sw, 1) == -1 && !is_open(fd),
 	    "ctl: DEL tag 1: the port is out, its fd closed");
-	CHECK(lowest_free() == low, "ctl: nothing leaked");
+	tally_check(lowest_free() == low, "ctl: nothing leaked");
 	close(sv[1]);
 	close(m);
 	errno = 0;
-	CHECK(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
+	tally_check(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
 	    errno == ENOTCONN && tag == 0,
 	    "ctl: the monitor closed its end: ENOTCONN");
 	close(t);
 	errno = 0;
-	CHECK(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 && errno == EBADF,
+	tally_check(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
+	    errno == EBADF,
 	    "ctl: a recvmsg error passes through");
 	net_switch_close(&sw);
 }
@@ -1778,7 +1798,7 @@ proto(const char *name, const void *buf, size_t len, int nfd)
 
 	net_switch_init(&sw);
 	if (ctl_pair(&m, &t) != 0) {
-		CHECK(0, name);
+		tally_check(0, "%s", name);
 		return;
 	}
 	for (i = 0; i < nfd; i++)
@@ -1789,9 +1809,9 @@ proto(const char *name, const void *buf, size_t len, int nfd)
 		close(nul[i]);
 	low = lowest_free();
 	errno = 0;
-	CHECK(ok && net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
+	tally_check(ok && net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
 	    errno == EPROTO && lowest_free() == low && no_port(&sw) &&
-	    empty(t), name);
+	    empty(t), "%s", name);
 	close(m);
 	close(t);
 }
@@ -1859,24 +1879,24 @@ test_ctl_link(void)
 
 	net_switch_init(&sw);
 	if (ctl_pair(&m, &t) != 0) {
-		CHECK(0, "ctl: LINK setup");
+		tally_check(0, "ctl: LINK setup");
 		return;
 	}
 	r = rec(NET_SWITCH_CTL_LINK_UP, 0, 0, 0);
-	CHECK(net_switch_ctl_send(m, &r, -1) == 0 &&
+	tally_check(net_switch_ctl_send(m, &r, -1) == 0 &&
 	    net_switch_ctl(&sw, t, T0, &link, &tag) == 0 && link == 1 &&
 	    tag == 0 && no_port(&sw), "ctl: LINK up: handed back, no port");
 	r = rec(NET_SWITCH_CTL_LINK_DOWN, 0, 0, 0);
-	CHECK(net_switch_ctl_send(m, &r, -1) == 0 &&
+	tally_check(net_switch_ctl_send(m, &r, -1) == 0 &&
 	    net_switch_ctl(&sw, t, T0, &link, &tag) == 0 && link == 0,
 	    "ctl: LINK down: handed back");
 	r = rec(NET_SWITCH_CTL_ADD, 5, FREE, FREE);
-	CHECK(net_switch_pair(sv) == 0 &&
+	tally_check(net_switch_pair(sv) == 0 &&
 	    net_switch_ctl_send(m, &r, sv[0]) == 0 &&
 	    net_switch_ctl(&sw, t, T0, &link, &tag) == 0 && link == -1 &&
 	    slot_of(&sw, 5) != -1, "ctl: an ADD taken hands back no LINK");
 	r = rec(NET_SWITCH_CTL_DEL, 5, 0, 0);
-	CHECK(net_switch_ctl_send(m, &r, -1) == 0 &&
+	tally_check(net_switch_ctl_send(m, &r, -1) == 0 &&
 	    net_switch_ctl(&sw, t, T0, &link, &tag) == 0 && link == -1 &&
 	    no_port(&sw), "ctl: a DEL taken hands back no LINK");
 	close(sv[0]);
@@ -1899,13 +1919,13 @@ test_ctl_narrow(void)
 	net_switch_init(&sw);
 	if (ctl_pair(&m, &t) != 0 || net_switch_pair(sv) != 0 ||
 	    add(&sw, sv[0], 1) != 0) {
-		CHECK(0, "ctl narrow: setup");
+		tally_check(0, "ctl narrow: setup");
 		return;
 	}
 	r = rec(NET_SWITCH_CTL_DEL, 65537, 0, 0);
 	(void)net_switch_ctl_send(m, &r, -1);
 	errno = 0;
-	CHECK(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
+	tally_check(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
 	    errno == EPROTO && tag == 65537 && slot_of(&sw, 1) != -1 &&
 	    is_open(sv[0]),
 	    "ctl: DEL tag 65537 leaves port 1 in place");
@@ -1928,24 +1948,25 @@ test_ctl_cmsg(void)
 	net_switch_init(&sw);
 	r = rec(NET_SWITCH_CTL_DEL, 5, 0, 0);
 	if (ctl_pair(&m, &t) != 0 || opt_on(t, SO_PASSCRED) != 0) {
-		CHECK(0, "ctl cmsg: setup");
+		tally_check(0, "ctl cmsg: setup");
 		return;
 	}
 	(void)net_switch_ctl_send(m, &r, -1);
 	errno = 0;
-	CHECK(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 && errno == EPROTO,
+	tally_check(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
+	    errno == EPROTO,
 	    "ctl: SCM_CREDENTIALS (SO_PASSCRED on): EPROTO");
 	close(m);
 	close(t);
 	/* SO_PASSPIDFD, no port fd: the pidfd alone, whole. */
 	if (ctl_pair(&m, &t) != 0 || opt_on(t, SO_PASSPIDFD) != 0) {
-		CHECK(0, "ctl cmsg: setup");
+		tally_check(0, "ctl cmsg: setup");
 		return;
 	}
 	(void)net_switch_ctl_send(m, &r, -1);
 	low = lowest_free();
 	errno = 0;
-	CHECK(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
+	tally_check(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
 	    errno == EPROTO && lowest_free() == low,
 	    "ctl: SCM_PIDFD (SO_PASSPIDFD on): EPROTO, the pidfd closed");
 	close(m);
@@ -1957,14 +1978,14 @@ test_ctl_cmsg(void)
 	r = rec(NET_SWITCH_CTL_ADD, 5, FREE, FREE);
 	if (ctl_pair(&m, &t) != 0 || opt_on(t, SO_PASSPIDFD) != 0 ||
 	    (nul = open("/dev/null", O_RDONLY | O_CLOEXEC)) == -1) {
-		CHECK(0, "ctl cmsg: setup");
+		tally_check(0, "ctl cmsg: setup");
 		return;
 	}
 	(void)net_switch_ctl_send(m, &r, nul);
 	close(nul);
 	low = lowest_free();
 	errno = 0;
-	CHECK(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
+	tally_check(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
 	    errno == EPROTO && lowest_free() == low && no_port(&sw),
 	    "ctl: ADD and a pidfd (MSG_CTRUNC): EPROTO, what came closed");
 	close(m);
@@ -1980,35 +2001,35 @@ test_ctl_send(void)
 
 	r = rec(NET_SWITCH_CTL_DEL, 5, 0, 0);
 	if (ctl_pair(&m, &t) != 0) {
-		CHECK(0, "ctl_send: setup");
+		tally_check(0, "ctl_send: setup");
 		return;
 	}
 	for (n = 0; n < 100000 && net_switch_ctl_send(m, &r, -1) == 0; n++)
 		;
-	CHECK(n > 0 && n < 100000 && errno == EAGAIN,
+	tally_check(n > 0 && n < 100000 && errno == EAGAIN,
 	    "ctl_send: a trunk that stopped reading: EAGAIN, never blocks");
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = SIG_DFL;	/* SIGPIPE would end the test */
 	(void)sigaction(SIGPIPE, &sa, &old);
 	close(t);
 	errno = 0;
-	CHECK(net_switch_ctl_send(m, &r, -1) == -1 && errno == ECONNRESET,
+	tally_check(net_switch_ctl_send(m, &r, -1) == -1 && errno == ECONNRESET,
 	    "ctl_send: a trunk gone with records unread: ECONNRESET");
 	close(m);
 	if (ctl_pair(&m, &t) != 0) {
-		CHECK(0, "ctl_send: setup");
+		tally_check(0, "ctl_send: setup");
 		return;
 	}
 	close(t);
 	errno = 0;
-	CHECK(net_switch_ctl_send(m, &r, -1) == -1 && errno == EPIPE,
+	tally_check(net_switch_ctl_send(m, &r, -1) == -1 && errno == EPIPE,
 	    "ctl_send: a gone trunk: EPIPE, no SIGPIPE");
 	(void)sigaction(SIGPIPE, &old, NULL);
 	close(m);
 	/* More descriptors than a record's control space holds: none sent. */
 	fds[0] = fds[1] = fds[2] = 0;
 	errno = 0;
-	CHECK(net_rec_send_fds(-1, &r, sizeof(r), fds, 3) == -1 &&
+	tally_check(net_rec_send_fds(-1, &r, sizeof(r), fds, 3) == -1 &&
 	    errno == EINVAL && net_rec_send_fds(-1, &r, sizeof(r), fds, -1) ==
 	    -1 && errno == EINVAL,
 	    "rec_send_fds: three descriptors, or fewer than none: EINVAL");
@@ -2195,8 +2216,9 @@ test_tap_add(void)
 	net_switch_init(&sw);
 	a = tap_open("swmc2");
 	b = tap_open("swmc3");
-	CHECK(a != -1 && b != -1, "tap: two taps made, in the test's netns");
-	CHECK(net_switch_tap_add(&sw, a, 2, FREE, FREE, T0) == 0 &&
+	tally_check(a != -1 && b != -1,
+	    "tap: two taps made, in the test's netns");
+	tally_check(net_switch_tap_add(&sw, a, 2, FREE, FREE, T0) == 0 &&
 	    net_switch_tap_add(&sw, b, 3, FREE, FREE, T0) == 0 &&
 	    sw.port[slot_of(&sw, 2)].tap && sw.port[slot_of(&sw, 3)].tap,
 	    "tap: two taps, every tun fd the one inode, both ports");
@@ -2204,7 +2226,7 @@ test_tap_add(void)
 	d = dup(a);
 	ok = net_switch_tap_add(&sw, d, 2, FREE, FREE, T0) == -1 &&
 	    errno == EEXIST;
-	CHECK(ok, "tap: a second port on a tag in use: EEXIST");
+	tally_check(ok, "tap: a second port on a tag in use: EEXIST");
 	if (d != -1)
 		close(d);
 	nul = open("/dev/null", O_RDWR | O_CLOEXEC);
@@ -2226,15 +2248,16 @@ test_tap_add(void)
 	errno = 0;
 	ok = ok && net_switch_tap_add(&sw, a, 0, FREE, FREE, T0) == -1 &&
 	    errno == EINVAL;
-	CHECK(ok, "tap: a socket, /dev/null, 10:229 (fuse), no fd, a bad tag: "
+	tally_check(ok,
+	    "tap: a socket, /dev/null, 10:229 (fuse), no fd, a bad tag: "
 	    "EINVAL");
 	errno = 0;
 	d = dup(a);
-	CHECK(net_switch_port_add(&sw, d, 4, FREE, FREE, T0) == -1 &&
+	tally_check(net_switch_port_add(&sw, d, 4, FREE, FREE, T0) == -1 &&
 	    errno == EINVAL, "tap: a tap as a socket port: EINVAL");
 	if (d != -1)
 		close(d);
-	CHECK(net_switch_port_add(&sw, sv[0], 4, FREE, FREE, T0) == 0 &&
+	tally_check(net_switch_port_add(&sw, sv[0], 4, FREE, FREE, T0) == 0 &&
 	    !sw.port[slot_of(&sw, 4)].tap,
 	    "tap: a socket port beside taps: added, a socket");
 	close(sv[1]);
@@ -2257,7 +2280,7 @@ test_tap_frames(void)
 	if ((fd = tap_open("swmc5")) == -1 || tap_link("swmc5", 1, 0) != 0 ||
 	    (peer = tap_peer("swmc5")) == -1 ||
 	    net_switch_tap_add(&sw, fd, 5, FREE, FREE, T0) != 0) {
-		CHECK(0, "tap frames: setup");
+		tally_check(0, "tap frames: setup");
 		if (fd != -1)
 			close(fd);
 		if (peer != -1)
@@ -2269,7 +2292,7 @@ test_tap_frames(void)
 	mkframe(f, 100, 0x88b5, 1);
 	memset(f, 0xff, ETH_ALEN);
 	n = send(peer, f, 100, 0);
-	CHECK(n == 100 && tap_up(&sw, pfd) == 104 && trunk[12] == 0x81 &&
+	tally_check(n == 100 && tap_up(&sw, pfd) == 104 && trunk[12] == 0x81 &&
 	    trunk[13] == 0x00 && trunk[15] == 5 &&
 	    memcmp(trunk + 16, f + 12, 88) == 0,
 	    "tap up: the container's frame, tagged with its port");
@@ -2282,7 +2305,8 @@ test_tap_frames(void)
 	memset(f, 0xff, ETH_ALEN);
 	(void)send(peer, f, 80, 0);
 	n = tap_up(&sw, pfd);
-	CHECK(n == 84 && trunk[16] == f[12] && sw.port[s].st.up_bad == 1 &&
+	tally_check(n == 84 && trunk[16] == f[12] &&
+	    sw.port[s].st.up_bad == 1 &&
 	    !sw.port[s].down,
 	    "tap up: a frame too big dropped, counted; the next whole");
 	/* Down: the switch writes; the container hears it, untagged. */
@@ -2290,18 +2314,19 @@ test_tap_frames(void)
 	memset(g, 0xff, ETH_ALEN);
 	down1(&sw, g, 120);
 	n = tap_heard(peer, f, sizeof(f));
-	CHECK(n == 116 && memcmp(f, g, 12) == 0 &&
+	tally_check(n == 116 && memcmp(f, g, 12) == 0 &&
 	    memcmp(f + 12, g + 16, 104) == 0 && sw.port[s].st.down_frames == 1,
 	    "tap down: the net VM's frame, its tag taken off");
 	/* Down to a tap that is down: EIO, dropped, the port kept. */
 	(void)tap_link("swmc5", 0, 0);
 	down1(&sw, g, 120);
-	CHECK(sw.port[s].st.down_full == 1 && sw.port[s].st.down_err == 0 &&
+	tally_check(sw.port[s].st.down_full == 1 &&
+	    sw.port[s].st.down_err == 0 &&
 	    !sw.port[s].down,
 	    "tap down: a tap down takes nothing (EIO): dropped, kept");
 	(void)tap_link("swmc5", 1, 0);
 	down1(&sw, g, 120);
-	CHECK(tap_heard(peer, f, sizeof(f)) == 116 &&
+	tally_check(tap_heard(peer, f, sizeof(f)) == 116 &&
 	    sw.port[s].st.down_frames == 2, "tap down: up again, frames pass");
 	close(peer);
 	net_switch_close(&sw);
@@ -2325,7 +2350,7 @@ test_tap_gone(void)
 	} else if ((s = slot_of(&sw, 6)) >= 0 && tap_del("swmc6") != 0)
 		s = -1;
 	if (s < 0) {
-		CHECK(0, "tap gone: setup");
+		tally_check(0, "tap gone: setup");
 		net_switch_close(&sw);
 		return;
 	}
@@ -2335,12 +2360,12 @@ test_tap_gone(void)
 		err |= (pfd[s].revents & POLLERR) != 0;
 		(void)net_switch_up(&sw, pfd, seg, whole(TMAX), T0);
 	}
-	CHECK(err && sw.port[s].down,
+	tally_check(err && sw.port[s].down,
 	    "tap gone: its device unregistered, POLLERR: the port down");
 	sw.port[s].down = 0;		/* as if the poll had not come yet */
 	mktrunk(g, sizeof(g), ETH_P_8021Q, 6, 7);
 	down1(&sw, g, sizeof(g));
-	CHECK(sw.port[s].down && sw.port[s].st.down_err == 1,
+	tally_check(sw.port[s].down && sw.port[s].st.down_err == 1,
 	    "tap gone: a write, EBADFD: the port down, counted");
 	net_switch_close(&sw);
 }
@@ -2358,7 +2383,7 @@ test_tap_restart(void)
 	if ((fd = tap_open("swmc7")) == -1 || (keep = dup(fd)) == -1 ||
 	    tap_link("swmc7", 1, 0) != 0 || (peer = tap_peer("swmc7")) == -1 ||
 	    net_switch_tap_add(&sw, fd, 7, FREE, FREE, T0) != 0) {
-		CHECK(0, "tap restart: setup");
+		tally_check(0, "tap restart: setup");
 		if (fd != -1)
 			close(fd);
 		if (keep != -1)
@@ -2381,7 +2406,8 @@ test_tap_restart(void)
 	for (i = 0; ok && i < 3; i++)
 		if (tap_up(&sw, pfd) != 68 || trunk[16] != 0x88)
 			ok = 0;
-	CHECK(ok, "tap restart: frames queued in the tap reach the new switch "
+	tally_check(ok,
+	    "tap restart: frames queued in the tap reach the new switch "
 	    "through the monitor's fd");
 	close(peer);
 	net_switch_close(&sw);
@@ -2399,11 +2425,11 @@ test_tap_ctl(void)
 	net_switch_init(&sw);
 	if (ctl_pair(&m, &t) != 0 || (fd = tap_open("swmc8")) == -1 ||
 	    net_switch_pair(sv) != 0) {
-		CHECK(0, "tap ctl: setup");
+		tally_check(0, "tap ctl: setup");
 		return;
 	}
 	r = rec(NET_SWITCH_CTL_ADD_TAP, 8, FREE, FREE);
-	CHECK(net_switch_ctl_send(m, &r, fd) == 0 &&
+	tally_check(net_switch_ctl_send(m, &r, fd) == 0 &&
 	    net_switch_ctl(&sw, t, T0, &link, &tag) == 0 && tag == 8 &&
 	    sw.port[slot_of(&sw, 8)].tap, "tap ctl: ADD_TAP: the tap a port");
 	close(fd);
@@ -2411,13 +2437,13 @@ test_tap_ctl(void)
 	(void)net_switch_ctl_send(m, &r, sv[0]);
 	free1 = lowest_free();
 	errno = 0;
-	CHECK(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
+	tally_check(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
 	    errno == EINVAL && lowest_free() == free1 && slot_of(&sw, 9) == -1,
 	    "tap ctl: ADD_TAP of a socket: EINVAL, the fd that came closed");
 	r = rec(NET_SWITCH_CTL_ADD_TAP, 9, FREE, FREE);
 	(void)net_switch_ctl_send(m, &r, -1);
 	errno = 0;
-	CHECK(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
+	tally_check(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
 	    errno == EPROTO, "tap ctl: ADD_TAP with no fd: EPROTO");
 	close(sv[0]);
 	close(sv[1]);
@@ -2430,7 +2456,8 @@ static void
 test_tap(void)
 {
 	if (tap_world() != 0) {
-		CHECK(0, "tap: a user namespace and a netns of the test's own "
+		tally_check(0,
+		    "tap: a user namespace and a netns of the test's own "
 		    "(unprivileged user namespaces off?)");
 		return;
 	}
@@ -2444,6 +2471,7 @@ test_tap(void)
 int
 main(void)
 {
+	tally_unplanned();
 	fprintf(stderr, "=== net_switch ===\n");
 	test_pair();
 	test_take_none();
@@ -2474,6 +2502,5 @@ main(void)
 	test_ctl_cmsg();
 	test_ctl_send();
 	test_tap();		/* last: it leaves for a netns of its own */
-	fprintf(stderr, "%d/%d passed\n", tests - failures, tests);
-	return (failures != 0);
+	return (tally_done());
 }

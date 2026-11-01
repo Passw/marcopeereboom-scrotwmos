@@ -27,6 +27,7 @@
 #include "lib/libsession/driver.h"
 #include "lib/libsession/helper.h"
 #include "lib/libsession/net_switch.h"
+#include "tally.h"
 #include "lib/libsession/privsep.h"	/* privsep_monitor_fd */
 #include "lib/libsession/session_uid.h"
 #include "lib/libbus/bus_conn.h"
@@ -48,28 +49,16 @@
 
 #define TEST_DESTROY_TIMEOUT_MS	5000
 
-static int	pass_count;
-static int	fail_count;
-static int	skip_count;
-
 #define ASSERT(cond, msg) do {						\
 	if (!(cond)) {							\
-		fprintf(stderr, "FAIL %s:%d: %s\n",			\
-		    __func__, __LINE__, msg);				\
-		fail_count++;						\
+		tally_fail("%s:%d: %s", __func__, __LINE__, msg);	\
 		return;							\
 	}								\
 } while (0)
 
-#define PASS(name) do {							\
-	printf("  PASS  %s\n", name);					\
-	pass_count++;							\
-} while (0)
+#define PASS(name)	tally_pass("%s", name)
 
-#define SKIP(name) do {							\
-	printf("  SKIP  %s\n", name);					\
-	skip_count++;							\
-} while (0)
+#define SKIP(name)	tally_skip_note(1, "%s", name)
 
 /* --- lookup tests ------------------------------------------------------- */
 
@@ -877,6 +866,7 @@ test_vtable_completeness(void)
 int
 main(void)
 {
+	tally_unplanned();
 	printf("session driver tests\n");
 
 	test_lookup_none();
@@ -895,7 +885,5 @@ main(void)
 	test_container_destroy_reaped();
 	test_privsep_answer();
 
-	printf("\n%d passed, %d skipped, %d failed\n",
-	    pass_count, skip_count, fail_count);
-	return (fail_count > 0 ? 1 : 0);
+	return (tally_done());
 }

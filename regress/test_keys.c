@@ -38,6 +38,7 @@
 
 #include "lib/libkeys/keys.h"
 #include "lib/libkeys/aead.h"
+#include "tally.h"
 #include "lib/libkeys/VENDOR/tweetnacl.h"	/* the NaCl primitives, for KATs */
 #include "lib/libsignify/file.h"
 
@@ -54,20 +55,6 @@
 #define WATCHDOG_S	30
 #define R		4	/* bcrypt rounds: fast for tests */
 
-static int	failures;
-static int	tests;
-
-static void
-check(int cond, const char *what)
-{
-	tests++;
-	if (cond)
-		printf("  PASS: %s\n", what);
-	else {
-		printf("  FAIL: %s\n", what);
-		failures++;
-	}
-}
 
 static void
 fatal_handler(int sig)
@@ -112,7 +99,7 @@ kat_sha512(void)
 	uint8_t	h[64];
 
 	crypto_hash(h, (const uint8_t *)"abc", 3);
-	check(eq(h, want, 64), "KAT: SHA-512(\"abc\") matches NIST");
+	tally_check(eq(h, want, 64), "KAT: SHA-512(\"abc\") matches NIST");
 }
 
 static void
@@ -134,7 +121,8 @@ kat_poly1305(void)
 
 	crypto_onetimeauth_poly1305(tag, (const uint8_t *)msg, sizeof(msg) - 1,
 	    key);
-	check(eq(tag, want, 16), "KAT: Poly1305 tag matches RFC 8439 2.5.2");
+	tally_check(eq(tag, want, 16),
+	    "KAT: Poly1305 tag matches RFC 8439 2.5.2");
 }
 
 static void
@@ -172,9 +160,10 @@ kat_ed25519(void)
 		sk[32 + i] = pk[i];
 	}
 	crypto_sign(sm, &smlen, (const uint8_t *)"", 0, sk);
-	check(smlen == 64 && eq(sm, sig, 64),
+	tally_check(smlen == 64 && eq(sm, sig, 64),
 	    "KAT: Ed25519 sign matches RFC 8032 test 1");
-	check(crypto_sign_open(mo, &molen, sig, 64, pk) == 0 && molen == 0,
+	tally_check(crypto_sign_open(mo, &molen, sig, 64, pk) == 0 &&
+	    molen == 0,
 	    "KAT: Ed25519 verify matches RFC 8032 test 1");
 }
 
@@ -246,10 +235,11 @@ kat_secretbox(void)
 	};
 	uint8_t	c[163], back[163];
 
-	check(crypto_secretbox(c, m, sizeof(m), nonce, key) == 0 &&
+	tally_check(crypto_secretbox(c, m, sizeof(m), nonce, key) == 0 &&
 	    eq(c, want, sizeof(want)),
 	    "KAT: NaCl secretbox matches djb vector");
-	check(crypto_secretbox_open(back, want, sizeof(want), nonce, key) == 0 &&
+	tally_check(crypto_secretbox_open(back, want, sizeof(want), nonce,
+	    key) == 0 &&
 	    eq(back, m, sizeof(m)),
 	    "KAT: NaCl secretbox_open matches djb vector");
 }
@@ -268,21 +258,22 @@ test_sign_keypair(void)
 	uint8_t			mo[sizeof(msg) + KEYS_SIG_LEN];
 	unsigned long long	smlen = 0, molen = 0;
 
-	check(keys_sign_keypair(pk, sk) == 0, "keypair: makes a pair");
-	check(keys_sign_keypair(pk2, sk2) == 0, "keypair: makes a second pair");
+	tally_check(keys_sign_keypair(pk, sk) == 0, "keypair: makes a pair");
+	tally_check(keys_sign_keypair(pk2, sk2) == 0,
+	    "keypair: makes a second pair");
 	/* Two generations differ -- real entropy, not a fixed key. */
-	check(!eq(pk, pk2, KEYS_SIGN_PK_LEN) &&
+	tally_check(!eq(pk, pk2, KEYS_SIGN_PK_LEN) &&
 	    !eq(sk, sk2, KEYS_SIGN_SK_LEN), "keypair: pairs are distinct");
 	/* sk carries its own public half after the seed. */
-	check(eq(sk + (KEYS_SIGN_SK_LEN - KEYS_SIGN_PK_LEN), pk,
+	tally_check(eq(sk + (KEYS_SIGN_SK_LEN - KEYS_SIGN_PK_LEN), pk,
 	    KEYS_SIGN_PK_LEN), "keypair: sk embeds its pubkey");
 	/* The pair actually signs and verifies. */
 	crypto_sign(sm, &smlen, msg, sizeof(msg), sk);
-	check(crypto_sign_open(mo, &molen, sm, smlen, pk) == 0 &&
+	tally_check(crypto_sign_open(mo, &molen, sm, smlen, pk) == 0 &&
 	    molen == sizeof(msg) && eq(mo, msg, sizeof(msg)),
 	    "keypair: message verifies under its pk");
 	/* The other pair's pk must NOT verify it. */
-	check(crypto_sign_open(mo, &molen, sm, smlen, pk2) != 0,
+	tally_check(crypto_sign_open(mo, &molen, sm, smlen, pk2) != 0,
 	    "keypair: a foreign pk is rejected");
 }
 
@@ -316,14 +307,14 @@ test_image_sign(void)
 	size_t			n, i;
 
 	memset(&zero, 0, sizeof(zero));
-	check(keys_sign_keypair(pk, sk) == 0 &&
+	tally_check(keys_sign_keypair(pk, sk) == 0 &&
 	    keys_sign_keypair(pkx, skx) == 0, "image: two keypairs");
 
 	/* The key number: the first bytes of the public key's SHA-512. */
 	crypto_hash(dg, pk, sizeof(pk));
 	keys_image_keynum(pk, num);
 	keys_image_keynum(pkx, numx);
-	check(memcmp(num, dg, sizeof(num)) == 0 &&
+	tally_check(memcmp(num, dg, sizeof(num)) == 0 &&
 	    memcmp(num, numx, sizeof(num)) != 0,
 	    "image: the key number is the public key's SHA-512, cut");
 
@@ -344,7 +335,7 @@ test_image_sign(void)
 		h.image_sha512[i] = (uint8_t)(0x80 + i);
 	memset(enc, 0xa5, sizeof(enc));
 	keys_image_hdr_encode(&h, enc);
-	check(memcmp(enc, "SWMR", 4) == 0 && enc[4] == 0 && enc[5] == 1 &&
+	tally_check(memcmp(enc, "SWMR", 4) == 0 && enc[4] == 0 && enc[5] == 1 &&
 	    enc[6] == 0x0a && enc[7] == 0x0b && enc[8] == 0x0c &&
 	    enc[9] == 0x0d && enc[10] == 0 && enc[11] == 0 && enc[12] == 1 &&
 	    enc[15] == 4 && enc[16] == 1 && enc[23] == 8 && enc[24] == 0x20 &&
@@ -353,30 +344,31 @@ test_image_sign(void)
 	    enc[119] == 0xbf,
 	    "image: the header is laid big-endian where keys.h says");
 	memset(&h2, 0xa5, sizeof(h2));
-	check(keys_image_hdr_decode(enc, &h2) == 0 &&
+	tally_check(keys_image_hdr_decode(enc, &h2) == 0 &&
 	    memcmp(&h2, &h, sizeof(h)) == 0,
 	    "image: the header decodes to what was encoded");
 	enc[0] ^= 1;
 	memset(&h2, 0xa5, sizeof(h2));
-	check(keys_image_hdr_decode(enc, &h2) == -1 &&
+	tally_check(keys_image_hdr_decode(enc, &h2) == -1 &&
 	    memcmp(&h2, &zero, sizeof(h2)) == 0,
 	    "image: a wrong magic is refused, the header zeroed");
 	enc[0] ^= 1;
 	enc[5] = 2;
-	check(keys_image_hdr_decode(enc, &h2) == -1,
+	tally_check(keys_image_hdr_decode(enc, &h2) == -1,
 	    "image: an unknown format is refused");
 	enc[5] = 1;
 	enc[11] = 1;
-	check(keys_image_hdr_decode(enc, &h2) == -1,
+	tally_check(keys_image_hdr_decode(enc, &h2) == -1,
 	    "image: a reserved field not zero is refused");
 
 	/* Sign: the buffer, what it carries and fills, a fresh nonce. */
-	check(keys_image_sign(sk, &m, img, sizeof(img), sm, slen - 1) == 0,
+	tally_check(keys_image_sign(sk, &m, img, sizeof(img), sm,
+	    slen - 1) == 0,
 	    "image: a short sign buffer is refused");
 	n = keys_image_sign(sk, &m, img, sizeof(img), sm, sizeof(sm));
-	check(n == slen, "image: sign gives sig, header and image");
+	tally_check(n == slen, "image: sign gives sig, header and image");
 	crypto_hash(dg, img, sizeof(img));
-	check(keys_image_hdr_decode(sm + KEYS_SIG_LEN, &h) == 0 &&
+	tally_check(keys_image_hdr_decode(sm + KEYS_SIG_LEN, &h) == 0 &&
 	    h.format == KEYS_IMAGE_FORMAT && h.arch == m.arch &&
 	    h.handoff == m.handoff && h.version == m.version &&
 	    h.date == m.date && h.image_len == sizeof(img) &&
@@ -385,19 +377,20 @@ test_image_sign(void)
 	    memcmp(sm + KEYS_IMAGE_PREFIX_LEN, img, sizeof(img)) == 0,
 	    "image: the header carries the arch, handoff, version, date, key "
 	    "number, length and digest");
-	check(keys_image_sign(sk, &m, img, sizeof(img), sm2, sizeof(sm2)) ==
+	tally_check(keys_image_sign(sk, &m, img, sizeof(img), sm2,
+	    sizeof(sm2)) ==
 	    slen && memcmp(sm + KEYS_SIG_LEN + 24, sm2 + KEYS_SIG_LEN + 24,
 	    KEYS_IMAGE_NONCE_LEN) != 0,
 	    "image: each signing draws a fresh nonce");
 
 	/* Verify: good, then every tamper and wrong key refused. */
-	check(keys_image_verify(pk, sm, slen, &h) == 0 &&
+	tally_check(keys_image_verify(pk, sm, slen, &h) == 0 &&
 	    h.version == m.version && h.image_len == sizeof(img),
 	    "image: verify takes it and gives the header");
 #define REFUSED(w, len, what) do {					\
 	memset(&h, 0xa5, sizeof(h));					\
-	check(keys_image_verify((w), work, (len), &h) == -1 &&		\
-	    memcmp(&h, &zero, sizeof(h)) == 0, what);			\
+	tally_check(keys_image_verify((w), work, (len), &h) == -1 &&		\
+	    memcmp(&h, &zero, sizeof(h)) == 0, "%s", what);			\
 	memcpy(work, sm, sizeof(sm));					\
 } while (0)
 	memcpy(work, sm, sizeof(sm));
@@ -421,7 +414,7 @@ test_image_sign(void)
 	memcpy(h2.keynum, numx, sizeof(numx));
 	keys_image_hdr_encode(&h2, work + KEYS_SIG_LEN);
 	crypto_hash(dg, work + KEYS_SIG_LEN, KEYS_IMAGE_HDR_LEN);
-	check(crypto_sign(ds, &dslen, dg, sizeof(dg), sk) == 0 &&
+	tally_check(crypto_sign(ds, &dslen, dg, sizeof(dg), sk) == 0 &&
 	    dslen == sizeof(ds), "image: the other number's header signed");
 	memcpy(work, ds, KEYS_SIG_LEN);
 	REFUSED(pk, slen, "image: a header naming another key's number is "
@@ -438,18 +431,18 @@ test_image_sign(void)
 		uint8_t	d1[KEYS_IMAGE_SHA_LEN], d2[KEYS_IMAGE_SHA_LEN];
 
 		crypto_hash(dg, sm + KEYS_SIG_LEN, KEYS_IMAGE_HDR_LEN);
-		check(keys_image_hdr_digest(sm, slen, d1) == 0 &&
+		tally_check(keys_image_hdr_digest(sm, slen, d1) == 0 &&
 		    memcmp(d1, dg, sizeof(dg)) == 0,
 		    "image: the header digest is the header's SHA-512");
-		check(keys_image_hdr_digest(sm2, slen, d2) == 0 &&
+		tally_check(keys_image_hdr_digest(sm2, slen, d2) == 0 &&
 		    memcmp(d1, d2, sizeof(d1)) != 0,
 		    "image: another signing is another header digest");
 		memcpy(work, sm, sizeof(sm));
 		work[KEYS_IMAGE_PREFIX_LEN] ^= 1;
-		check(keys_image_hdr_digest(work, slen, d2) == 0 &&
+		tally_check(keys_image_hdr_digest(work, slen, d2) == 0 &&
 		    memcmp(d1, d2, sizeof(d1)) == 0,
 		    "image: the header digest covers the header, not the image");
-		check(keys_image_hdr_digest(sm, KEYS_IMAGE_PREFIX_LEN - 1,
+		tally_check(keys_image_hdr_digest(sm, KEYS_IMAGE_PREFIX_LEN - 1,
 		    d2) == -1 && keys_image_hdr_digest(NULL, slen, d2) == -1,
 		    "image: no header digest of less than a header");
 	}
@@ -486,31 +479,39 @@ test_data_key(void)
 	memset(m1, 0x11, sizeof(m1));
 	memset(m2, 0x22, sizeof(m2));
 
-	check(keys_data_key(m1, "work", a) == 0, "data_key: derives a key");
-	check(eq(a, kat, sizeof(a)), "data_key: matches the known-answer vector");
+	tally_check(keys_data_key(m1, "work", a) == 0,
+	    "data_key: derives a key");
+	tally_check(eq(a, kat, sizeof(a)),
+	    "data_key: matches the known-answer vector");
 	/* Deterministic: same master + id -> same key. */
-	check(keys_data_key(m1, "work", b) == 0 && eq(a, b, sizeof(a)),
+	tally_check(keys_data_key(m1, "work", b) == 0 && eq(a, b, sizeof(a)),
 	    "data_key: same master+id is deterministic");
 	/* Different id -> different key (session isolation on one disk). */
-	check(keys_data_key(m1, "browser", c) == 0 && !eq(a, c, sizeof(a)),
+	tally_check(keys_data_key(m1, "browser", c) == 0 && !eq(a, c,
+	    sizeof(a)),
 	    "data_key: a different id differs");
 	/* Different master (world) -> different key: this is the decoy wall. */
-	check(keys_data_key(m2, "work", d) == 0 && !eq(a, d, sizeof(a)),
+	tally_check(keys_data_key(m2, "work", d) == 0 && !eq(a, d, sizeof(a)),
 	    "data_key: a different world master differs");
 	/* Domain separation: never collides with the blob key (compare KEK-len). */
-	check(keys_blob_key(m1, "work", (const uint8_t *)"", 0, blobk) == 0 &&
+	tally_check(keys_blob_key(m1, "work", (const uint8_t *)"", 0,
+	    blobk) == 0 &&
 	    !eq(a, blobk, KEYS_KEK_LEN),
 	    "data_key: domain-separated from blob_key");
 	/* Boundary: exactly KEYS_DATA_ID_MAX must SUCCEED (guard is '>', not '>='). */
 	memset(maxid, 'x', KEYS_DATA_ID_MAX);
 	maxid[KEYS_DATA_ID_MAX] = '\0';
-	check(keys_data_key(m1, maxid, a) == 0, "data_key: max-length id accepted");
+	tally_check(keys_data_key(m1, maxid, a) == 0,
+	    "data_key: max-length id accepted");
 	/* Over-long / empty / NULL ids are refused, not keyed. */
 	memset(longid, 'x', KEYS_DATA_ID_MAX + 1);
 	longid[KEYS_DATA_ID_MAX + 1] = '\0';
-	check(keys_data_key(m1, longid, a) == -1, "data_key: over-long id refused");
-	check(keys_data_key(m1, "", a) == -1, "data_key: empty id refused");
-	check(keys_data_key(m1, NULL, a) == -1, "data_key: NULL id refused");
+	tally_check(keys_data_key(m1, longid, a) == -1,
+	    "data_key: over-long id refused");
+	tally_check(keys_data_key(m1, "", a) == -1,
+	    "data_key: empty id refused");
+	tally_check(keys_data_key(m1, NULL, a) == -1,
+	    "data_key: NULL id refused");
 }
 
 /*
@@ -536,24 +537,24 @@ test_tt_dir(void)
 
 	memset(m1, 0x11, sizeof(m1));
 	memset(m2, 0x22, sizeof(m2));
-	check(keys_tt_dir(m1, "marco", a) == 0 && strcmp(a, kat) == 0,
+	tally_check(keys_tt_dir(m1, "marco", a) == 0 && strcmp(a, kat) == 0,
 	    "tt_dir: matches the known-answer vector");
 	for (i = 0; a[i] != '\0'; i++)
 		hex = hex && strchr("0123456789abcdef", a[i]) != NULL;
-	check(strlen(a) == KEYS_TT_DIR_LEN && hex && strstr(a, "marco") ==
+	tally_check(strlen(a) == KEYS_TT_DIR_LEN && hex && strstr(a, "marco") ==
 	    NULL, "tt_dir: KEYS_TT_DIR_LEN hex, the session not in it");
-	check(keys_tt_dir(m1, "marco", b) == 0 && strcmp(a, b) == 0,
+	tally_check(keys_tt_dir(m1, "marco", b) == 0 && strcmp(a, b) == 0,
 	    "tt_dir: one session, one name, every time");
-	check(keys_tt_dir(m1, "marcob", b) == 0 && strcmp(a, b) != 0,
+	tally_check(keys_tt_dir(m1, "marcob", b) == 0 && strcmp(a, b) != 0,
 	    "tt_dir: another session's differs");
-	check(keys_tt_dir(m2, "marco", b) == 0 && strcmp(a, b) != 0,
+	tally_check(keys_tt_dir(m2, "marco", b) == 0 && strcmp(a, b) != 0,
 	    "tt_dir: one session name in another world differs");
-	check(keys_tt_master(m1, "marco", tm) == 0 &&
+	tally_check(keys_tt_master(m1, "marco", tm) == 0 &&
 	    memcmp(a, tm, sizeof(tm) < sizeof(a) ? sizeof(tm) : sizeof(a)) != 0,
 	    "tt_dir: not the tt master of the same name");
 	memset(longid, 'x', KEYS_DATA_ID_MAX + 1);
 	longid[KEYS_DATA_ID_MAX + 1] = '\0';
-	check(keys_tt_dir(m1, "", a) == -1 && a[0] == '\0' &&
+	tally_check(keys_tt_dir(m1, "", a) == -1 && a[0] == '\0' &&
 	    keys_tt_dir(m1, NULL, a) == -1 && a[0] == '\0' &&
 	    keys_tt_dir(m1, longid, a) == -1 && a[0] == '\0' &&
 	    keys_tt_dir(m1, "a/b", a) == -1 && a[0] == '\0',
@@ -577,18 +578,18 @@ test_tt_master(void)
 
 	memset(m1, 0x11, sizeof(m1));
 	memset(m2, 0x22, sizeof(m2));
-	check(keys_tt_master(m1, dir, a) == 0 && eq(a, kat, sizeof(a)),
+	tally_check(keys_tt_master(m1, dir, a) == 0 && eq(a, kat, sizeof(a)),
 	    "tt_master: matches the known-answer vector");
-	check(keys_tt_master(m1, "marco.0123456789abcdef0123456789abcdee",
+	tally_check(keys_tt_master(m1, "marco.0123456789abcdef0123456789abcdee",
 	    b) == 0 && !eq(a, b, sizeof(a)),
 	    "tt_master: another session's directory differs");
-	check(keys_tt_master(m2, dir, b) == 0 && !eq(a, b, sizeof(a)),
+	tally_check(keys_tt_master(m2, dir, b) == 0 && !eq(a, b, sizeof(a)),
 	    "tt_master: another world's master differs");
-	check(keys_data_key(m1, dir, dk) == 0 && !eq(a, dk, sizeof(a)),
+	tally_check(keys_data_key(m1, dir, dk) == 0 && !eq(a, dk, sizeof(a)),
 	    "tt_master: not the data key of the same name");
 	memset(longid, 'x', KEYS_DATA_ID_MAX + 1);
 	longid[KEYS_DATA_ID_MAX + 1] = '\0';
-	check(keys_tt_master(m1, "", a) == -1 &&
+	tally_check(keys_tt_master(m1, "", a) == -1 &&
 	    keys_tt_master(m1, NULL, a) == -1 &&
 	    keys_tt_master(m1, longid, a) == -1,
 	    "tt_master: an empty, NULL or over-long directory refused");
@@ -610,38 +611,39 @@ test_screen_hash(void)
 	memset(m1, 0x11, sizeof(m1));
 	memset(m2, 0x22, sizeof(m2));
 
-	check(keys_screen_hash(m1, "correct horse", h1) == 0,
+	tally_check(keys_screen_hash(m1, "correct horse", h1) == 0,
 	    "screen_hash: derives a hash");
-	check(keys_screen_verify(m1, "correct horse", h1) == 0,
+	tally_check(keys_screen_verify(m1, "correct horse", h1) == 0,
 	    "screen_verify: right password matches");
-	check(keys_screen_verify(m1, "correct hors", h1) != 0,
+	tally_check(keys_screen_verify(m1, "correct hors", h1) != 0,
 	    "screen_verify: wrong password (off by one) rejected");
-	check(keys_screen_verify(m1, "", h1) != 0,
+	tally_check(keys_screen_verify(m1, "", h1) != 0,
 	    "screen_verify: empty password rejected");
-	check(keys_screen_verify(m2, "correct horse", h1) != 0,
+	tally_check(keys_screen_verify(m2, "correct horse", h1) != 0,
 	    "screen_verify: right password, wrong master rejected");
 
 	/* Per-master and per-password separation. */
-	check(keys_screen_hash(m2, "correct horse", h2) == 0 &&
+	tally_check(keys_screen_hash(m2, "correct horse", h2) == 0 &&
 	    !eq(h1, h2, sizeof(h1)), "screen_hash: differs per master");
-	check(keys_screen_hash(m1, "other", h2) == 0 && !eq(h1, h2, sizeof(h1)),
+	tally_check(keys_screen_hash(m1, "other", h2) == 0 && !eq(h1, h2,
+	    sizeof(h1)),
 	    "screen_hash: differs per password");
 
 	/* Domain separation: not the data_key's first 32 bytes for a like id. */
-	check(keys_data_key(m1, "correct horse", dk) == 0 &&
+	tally_check(keys_data_key(m1, "correct horse", dk) == 0 &&
 	    !eq(h1, dk, KEYS_SCREEN_HASH_LEN),
 	    "screen_hash: domain-separated from data_key");
 
 	/* Bounds: exactly MAX succeeds, one over is refused; NULL refused. */
 	memset(longpass, 'x', KEYS_SCREEN_PASS_MAX);
 	longpass[KEYS_SCREEN_PASS_MAX] = '\0';
-	check(keys_screen_hash(m1, longpass, h1) == 0,
+	tally_check(keys_screen_hash(m1, longpass, h1) == 0,
 	    "screen_hash: max-length password accepted");
 	memset(longpass, 'x', KEYS_SCREEN_PASS_MAX + 1);
 	longpass[KEYS_SCREEN_PASS_MAX + 1] = '\0';
-	check(keys_screen_hash(m1, longpass, h1) == -1,
+	tally_check(keys_screen_hash(m1, longpass, h1) == -1,
 	    "screen_hash: over-long password refused");
-	check(keys_screen_hash(m1, NULL, h1) == -1,
+	tally_check(keys_screen_hash(m1, NULL, h1) == -1,
 	    "screen_hash: NULL password refused");
 }
 
@@ -667,23 +669,24 @@ test_handoff(void)
 	memset(home, 0x7a, sizeof(home));
 	memset(zero, 0, sizeof(zero));
 
-	check(KEYS_HANDOFF_LEN == 12 + 32 + 32 + 64 + 64,
+	tally_check(KEYS_HANDOFF_LEN == 12 + 32 + 32 + 64 + 64,
 	    "handoff: v3 is magic+version+flags+master+hash+disk+home key");
-	check(keys_handoff_build(master, screen, disk, home, blob) == 0,
+	tally_check(keys_handoff_build(master, screen, disk, home, blob) == 0,
 	    "handoff: build with a home key");
-	check(keys_handoff_parse(blob, sizeof(blob), mo, so, dko, hko,
+	tally_check(keys_handoff_parse(blob, sizeof(blob), mo, so, dko, hko,
 	    &hh) == 0 && hh == 1 && eq(mo, master, sizeof(mo)) &&
 	    eq(so, screen, sizeof(so)) && eq(dko, disk, sizeof(dko)) &&
 	    eq(hko, home, sizeof(hko)),
 	    "handoff: round-trips master + screen hash + disk + home key");
 
 	/* No home: the flag is clear, the field zero, the length the same. */
-	check(keys_handoff_build(master, screen, disk, NULL, blob) == 0,
+	tally_check(keys_handoff_build(master, screen, disk, NULL, blob) == 0,
 	    "handoff: build with no home key");
-	check(blob[8] == 0 && eq(blob + KEYS_HANDOFF_LEN - KEYS_HOME_KEY_LEN,
+	tally_check(blob[8] == 0 &&
+	    eq(blob + KEYS_HANDOFF_LEN - KEYS_HOME_KEY_LEN,
 	    zero, KEYS_HOME_KEY_LEN), "handoff: no home key is flag 0, zero");
 	memset(hko, 0x55, sizeof(hko));
-	check(keys_handoff_parse(blob, sizeof(blob), mo, so, dko, hko,
+	tally_check(keys_handoff_parse(blob, sizeof(blob), mo, so, dko, hko,
 	    &hh) == 0 && hh == 0 && eq(hko, zero, sizeof(hko)) &&
 	    eq(dko, disk, sizeof(dko)),
 	    "handoff: no home key parses to have_home 0, zeroed");
@@ -703,33 +706,37 @@ test_handoff(void)
 		memset(want + 44, 0xcd, 32);			/* screen */
 		memset(want + 76, 0xef, 64);			/* disk */
 		memset(want + 140, 0x7a, 64);			/* home */
-		check(keys_handoff_build(master, screen, disk, home, blob) == 0 &&
+		tally_check(keys_handoff_build(master, screen, disk, home,
+		    blob) == 0 &&
 		    eq(blob, want, sizeof(want)),
 		    "handoff: the v3 bytes as written out by hand");
 		want[8] = 0;
 		memset(want + 140, 0, 64);
-		check(keys_handoff_build(master, screen, disk, NULL, blob) == 0 &&
+		tally_check(keys_handoff_build(master, screen, disk, NULL,
+		    blob) == 0 &&
 		    eq(blob, want, sizeof(want)),
 		    "handoff: no home is flags 0 and a zero field, by hand");
 		/* A flag in the word's top byte: refused, not read as byte 8. */
 		want[8] = 1;
 		memset(want + 140, 0x7a, 64);
 		want[11] = 0x80;
-		check(keys_handoff_parse(want, sizeof(want), mo, so, dko, hko,
+		tally_check(keys_handoff_parse(want, sizeof(want), mo, so, dko,
+		    hko,
 		    &hh) == -1 && hh == 0, "handoff: a flag in byte 11 is refused");
 		/* A clear flag over a key: refused, not silently dropped. */
 		want[11] = 0;
 		want[8] = 0;
-		check(keys_handoff_parse(want, sizeof(want), mo, so, dko, hko,
+		tally_check(keys_handoff_parse(want, sizeof(want), mo, so, dko,
+		    hko,
 		    &hh) == -1 && eq(hko, zero, sizeof(hko)),
 		    "handoff: an unflagged home key is refused");
 		explicit_bzero(want, sizeof(want));
 	}
 
-	check(keys_handoff_build(master, screen, disk, home, blob) == 0,
+	tally_check(keys_handoff_build(master, screen, disk, home, blob) == 0,
 	    "handoff: rebuild with a home key");
 	/* Short/long length refused, every output zeroed. */
-	check(keys_handoff_parse(blob, sizeof(blob) - 1, mo, so, dko, hko,
+	tally_check(keys_handoff_parse(blob, sizeof(blob) - 1, mo, so, dko, hko,
 	    &hh) == -1 && hh == 0 && eq(mo, zero, sizeof(mo)) &&
 	    eq(so, zero, sizeof(so)) && eq(dko, zero, sizeof(dko)) &&
 	    eq(hko, zero, sizeof(hko)),
@@ -737,44 +744,44 @@ test_handoff(void)
 
 	/* Bad magic refused. */
 	blob[0] ^= 0xff;
-	check(keys_handoff_parse(blob, sizeof(blob), mo, so, dko, hko,
+	tally_check(keys_handoff_parse(blob, sizeof(blob), mo, so, dko, hko,
 	    &hh) == -1 && eq(mo, zero, sizeof(mo)) &&
 	    eq(hko, zero, sizeof(hko)), "handoff: bad magic refused + zeroed");
 	blob[0] ^= 0xff;
 
 	/* Bad version refused -- a v2 (no flags, no home key) included. */
 	blob[4] ^= 0xff;
-	check(keys_handoff_parse(blob, sizeof(blob), mo, so, dko, hko,
+	tally_check(keys_handoff_parse(blob, sizeof(blob), mo, so, dko, hko,
 	    &hh) == -1, "handoff: bad version refused");
 	blob[4] ^= 0xff;
 	blob[4] = 2;
-	check(keys_handoff_parse(blob, sizeof(blob), mo, so, dko, hko,
+	tally_check(keys_handoff_parse(blob, sizeof(blob), mo, so, dko, hko,
 	    &hh) == -1 && eq(dko, zero, sizeof(dko)),
 	    "handoff: a v2 handoff is refused");
 	blob[4] = (uint8_t)KEYS_HANDOFF_VERSION;
 
 	/* A flag this version does not know is refused, not ignored. */
 	blob[8] |= 0x2;
-	check(keys_handoff_parse(blob, sizeof(blob), mo, so, dko, hko,
+	tally_check(keys_handoff_parse(blob, sizeof(blob), mo, so, dko, hko,
 	    &hh) == -1 && hh == 0 && eq(hko, zero, sizeof(hko)),
 	    "handoff: an unknown flag is refused + zeroed");
 	blob[8] &= ~0x2;
 
 	/* NULL args refused. */
-	check(keys_handoff_parse(NULL, sizeof(blob), mo, so, dko, hko,
+	tally_check(keys_handoff_parse(NULL, sizeof(blob), mo, so, dko, hko,
 	    &hh) == -1, "handoff: NULL buf refused");
-	check(keys_handoff_parse(blob, sizeof(blob), mo, so, NULL, hko,
+	tally_check(keys_handoff_parse(blob, sizeof(blob), mo, so, NULL, hko,
 	    &hh) == -1 && eq(mo, zero, sizeof(mo)) &&
 	    eq(hko, zero, sizeof(hko)), "handoff: NULL disk out refused + zeroed");
-	check(keys_handoff_parse(blob, sizeof(blob), mo, so, dko, NULL,
+	tally_check(keys_handoff_parse(blob, sizeof(blob), mo, so, dko, NULL,
 	    &hh) == -1 && eq(dko, zero, sizeof(dko)),
 	    "handoff: NULL home out refused + zeroed");
-	check(keys_handoff_parse(blob, sizeof(blob), mo, so, dko, hko,
+	tally_check(keys_handoff_parse(blob, sizeof(blob), mo, so, dko, hko,
 	    NULL) == -1 && eq(mo, zero, sizeof(mo)),
 	    "handoff: NULL have_home refused + zeroed");
-	check(keys_handoff_build(master, screen, NULL, home, blob) == -1,
+	tally_check(keys_handoff_build(master, screen, NULL, home, blob) == -1,
 	    "handoff: NULL disk key refused");
-	check(keys_handoff_build(master, screen, disk, home, NULL) == -1,
+	tally_check(keys_handoff_build(master, screen, disk, home, NULL) == -1,
 	    "handoff: NULL out refused");
 	explicit_bzero(blob, sizeof(blob));
 	explicit_bzero(hko, sizeof(hko));
@@ -854,56 +861,59 @@ test_handoff_cpio(void)
 	memset(disk, 0xd1, sizeof(disk));
 	memset(home, 0x4e, sizeof(home));
 
-	check(KEYS_HANDOFF_CPIO_LEN == 452,
+	tally_check(KEYS_HANDOFF_CPIO_LEN == 452,
 	    "cpio: 124 (entry) + 204 (payload) + 124 (trailer) bytes");
-	check(KEYS_HANDOFF_CPIO_LEN % 4 == 0, "cpio: total is 4-aligned");
-	check(strcmp(KEYS_HANDOFF_PATH, "/swm-handoff") == 0,
+	tally_check(KEYS_HANDOFF_CPIO_LEN % 4 == 0, "cpio: total is 4-aligned");
+	tally_check(strcmp(KEYS_HANDOFF_PATH, "/swm-handoff") == 0,
 	    "cpio: the file lands at /swm-handoff");
 
 	memset(want, 0, sizeof(want));
 	memcpy(want, file_hdr, sizeof(file_hdr));	/* incl. name NUL */
-	check(sizeof(file_hdr) == 122, "cpio: entry header + name is 122");
-	check(keys_handoff_build(master, screen, disk, home, payload) == 0,
+	tally_check(sizeof(file_hdr) == 122,
+	    "cpio: entry header + name is 122");
+	tally_check(keys_handoff_build(master, screen, disk, home,
+	    payload) == 0,
 	    "cpio: payload built");
 	memcpy(want + 124, payload, sizeof(payload));
 	memcpy(want + 328, trl_hdr, sizeof(trl_hdr));
-	check(sizeof(trl_hdr) == 121, "cpio: trailer header + name is 121");
+	tally_check(sizeof(trl_hdr) == 121,
+	    "cpio: trailer header + name is 121");
 
 	memset(got, 0xee, sizeof(got));
-	check(keys_handoff_cpio(master, screen, disk, home, got) == 0,
+	tally_check(keys_handoff_cpio(master, screen, disk, home, got) == 0,
 	    "cpio: built");
-	check(eq(got, want, sizeof(want)), "cpio: exact bytes");
-	check(got[KEYS_HANDOFF_CPIO_LEN] == 0xee,
+	tally_check(eq(got, want, sizeof(want)), "cpio: exact bytes");
+	tally_check(got[KEYS_HANDOFF_CPIO_LEN] == 0xee,
 	    "cpio: writes no byte past KEYS_HANDOFF_CPIO_LEN");
 
 	/* Decode the file entry as the kernel does. */
-	check(memcmp(got, "070701", 6) == 0, "cpio: newc magic");
-	check(cpio_field(got, 6) == 1 && cpio_field(got, 30) == 0 &&
+	tally_check(memcmp(got, "070701", 6) == 0, "cpio: newc magic");
+	tally_check(cpio_field(got, 6) == 1 && cpio_field(got, 30) == 0 &&
 	    cpio_field(got, 38) == 1,
 	    "cpio: ino 1, gid 0, nlink 1 (no hard-link merge)");
-	check(cpio_field(got, 14) == 0100400, "cpio: mode 0100400");
-	check(cpio_field(got, 22) == 0, "cpio: uid 0");
-	check(cpio_field(got, 54) == KEYS_HANDOFF_LEN,
+	tally_check(cpio_field(got, 14) == 0100400, "cpio: mode 0100400");
+	tally_check(cpio_field(got, 22) == 0, "cpio: uid 0");
+	tally_check(cpio_field(got, 54) == KEYS_HANDOFF_LEN,
 	    "cpio: filesize is the payload size");
-	check(cpio_field(got, 94) == (long)sizeof(KEYS_HANDOFF_FILE),
+	tally_check(cpio_field(got, 94) == (long)sizeof(KEYS_HANDOFF_FILE),
 	    "cpio: namesize counts the NUL");
-	check(got[121] == '\0' && got[122] == 0 && got[123] == 0,
+	tally_check(got[121] == '\0' && got[122] == 0 && got[123] == 0,
 	    "cpio: name NUL + zero pad to 124");
-	check(keys_handoff_parse(got + 124, KEYS_HANDOFF_LEN, mo, so,
+	tally_check(keys_handoff_parse(got + 124, KEYS_HANDOFF_LEN, mo, so,
 	    dko, hko, &hh) == 0 && hh == 1 && eq(mo, master, sizeof(mo)) &&
 	    eq(so, screen, sizeof(so)) && eq(dko, disk, sizeof(dko)) &&
 	    eq(hko, home, sizeof(hko)),
 	    "cpio: the file data parses back to the four secrets");
-	check(memcmp(got + 328, "070701", 6) == 0 &&
+	tally_check(memcmp(got + 328, "070701", 6) == 0 &&
 	    cpio_field(got + 328, 54) == 0 &&
 	    memcmp(got + 328 + 110, "TRAILER!!!", 11) == 0,
 	    "cpio: trailer entry, empty, named TRAILER!!!");
-	check(got[449] == 0 && got[450] == 0 && got[451] == 0,
+	tally_check(got[449] == 0 && got[450] == 0 && got[451] == 0,
 	    "cpio: trailer zero-padded to the end");
 
 	/* NULL arguments: refused, out untouched. */
 	memset(got, 0xee, sizeof(got));
-	check(keys_handoff_cpio(NULL, screen, disk, home, got) == -1 &&
+	tally_check(keys_handoff_cpio(NULL, screen, disk, home, got) == -1 &&
 	    keys_handoff_cpio(master, NULL, disk, home, got) == -1 &&
 	    keys_handoff_cpio(master, screen, NULL, home, got) == -1 &&
 	    keys_handoff_cpio(master, screen, disk, home, NULL) == -1 &&
@@ -957,13 +967,16 @@ test_config(void)
 	size_t			 n, len, off, i;
 
 	memset(master, 0x11, sizeof(master));
-	check(keys_blob_name(master, KEYS_BLOB_CONFIG, "marco", na) == 0 &&
+	tally_check(keys_blob_name(master, KEYS_BLOB_CONFIG, "marco",
+	    na) == 0 &&
 	    strcmp(na, "e327346d51bd2756") == 0, "world config: name KAT (marco)");
-	check(keys_blob_name(master, KEYS_BLOB_CONFIG, "marcob", nb) == 0 &&
+	tally_check(keys_blob_name(master, KEYS_BLOB_CONFIG, "marcob",
+	    nb) == 0 &&
 	    strcmp(nb, "b52bec91a78136f8") == 0, "world config: name KAT (marcob)");
-	check(keys_blob_name(master, KEYS_BLOB_BOOT, "marco", boot) == 0 &&
+	tally_check(keys_blob_name(master, KEYS_BLOB_BOOT, "marco",
+	    boot) == 0 &&
 	    strcmp(boot, na) != 0, "world config: not the slot's boot name");
-	check(keys_blob_name(master, KEYS_BLOB_CONFIG, NULL, nb) == -1 &&
+	tally_check(keys_blob_name(master, KEYS_BLOB_CONFIG, NULL, nb) == -1 &&
 	    nb[0] == '\0', "world config: a NULL user is refused");
 
 	/* A held GPU's record and note: named by its identity and world. */
@@ -977,24 +990,29 @@ test_config(void)
 		char			lng[KEYS_WORLD_USER_MAX + 2];
 
 		memset(other, 0x22, sizeof(other));
-		check(keys_blob_name(master, KEYS_BLOB_GPU, ida, ga) == 0 &&
+		tally_check(keys_blob_name(master, KEYS_BLOB_GPU, ida,
+		    ga) == 0 &&
 		    keys_blob_name(master, KEYS_BLOB_GPU, idb, gb) == 0 &&
 		    strcmp(ga, gb) != 0, "gpu record: two GPUs, two names");
-		check(keys_blob_name(other, KEYS_BLOB_GPU, ida, gb) == 0 &&
+		tally_check(keys_blob_name(other, KEYS_BLOB_GPU, ida,
+		    gb) == 0 &&
 		    strcmp(ga, gb) != 0, "gpu record: two worlds, two names");
-		check(keys_blob_name(master, KEYS_BLOB_GPU_NOTE, ida, gn) ==
+		tally_check(keys_blob_name(master, KEYS_BLOB_GPU_NOTE, ida,
+		    gn) ==
 		    0 && strcmp(ga, gn) != 0 &&
 		    keys_blob_name(master, KEYS_BLOB_CONFIG, ida, gb) == 0 &&
 		    strcmp(ga, gb) != 0, "gpu record: not its note's, nor a "
 		    "config's of that user");
-		check(keys_blob_name(other, KEYS_BLOB_GPU_NOTE, ida, gb) == 0 &&
+		tally_check(keys_blob_name(other, KEYS_BLOB_GPU_NOTE, ida,
+		    gb) == 0 &&
 		    strcmp(gn, gb) != 0 &&
 		    keys_blob_name(master, KEYS_BLOB_GPU_NOTE, idb, gb) == 0 &&
 		    strcmp(gn, gb) != 0, "gpu note: two worlds, two GPUs, four "
 		    "names");
 		memset(lng, 'a', sizeof(lng) - 1);
 		lng[sizeof(lng) - 1] = '\0';
-		check(keys_blob_name(master, KEYS_BLOB_GPU, lng, gb) == -1 &&
+		tally_check(keys_blob_name(master, KEYS_BLOB_GPU, lng,
+		    gb) == -1 &&
 		    gb[0] == '\0' && keys_blob_name(master, KEYS_BLOB_GPU, NULL,
 		    gb) == -1, "gpu record: an identity of 64 bytes, or none, "
 		    "refused");
@@ -1013,33 +1031,40 @@ test_config(void)
 		int			hex = 1;
 
 		memset(other, 0x22, sizeof(other));
-		check(keys_point_name(master, lab, "20261023T14Z", pa) == 0 &&
+		tally_check(keys_point_name(master, lab, "20261023T14Z",
+		    pa) == 0 &&
 		    strlen(pa) == KEYS_POINT_NAME_LEN &&
 		    keys_point_name(master, lab, "20261023T14Z", pb) == 0 &&
 		    strcmp(pa, pb) == 0, "point: 32 hex, the same again");
 		for (k = 0; k < strlen(pa); k++)
 			hex = hex && strchr("0123456789abcdef", pa[k]) != NULL;
-		check(hex, "point: the name is lower-case hex");
-		check(keys_point_name(master, lab, "20261023T15Z", pb) == 0 &&
+		tally_check(hex, "point: the name is lower-case hex");
+		tally_check(keys_point_name(master, lab, "20261023T15Z",
+		    pb) == 0 &&
 		    strcmp(pa, pb) != 0, "point: two hours, two names");
-		check(keys_point_name(master,
+		tally_check(keys_point_name(master,
 		    "0123456789abcdef0123456789abcdee", "20261023T14Z", pb) ==
 		    0 && strcmp(pa, pb) != 0,
 		    "point: two homes, two names");
-		check(keys_point_name(other, lab, "20261023T14Z", pb) == 0 &&
+		tally_check(keys_point_name(other, lab, "20261023T14Z",
+		    pb) == 0 &&
 		    strcmp(pa, pb) != 0, "point: two worlds, two names");
-		check(keys_blob_name(master, KEYS_BLOB_CONFIG, lab, bn) == 0 &&
+		tally_check(keys_blob_name(master, KEYS_BLOB_CONFIG, lab,
+		    bn) == 0 &&
 		    strncmp(pa, bn, KEYS_BLOB_NAME_LEN) != 0,
 		    "point: not a blob's name of the same input");
 		/* 51, a space and 12: 64.  Then 50: 63, the most. */
 		memset(lng, 'a', sizeof(lng) - 1);
 		lng[KEYS_WORLD_USER_MAX - 12] = '\0';
-		check(keys_point_name(master, lng, "20261023T14Z", pb) == -1 &&
+		tally_check(keys_point_name(master, lng, "20261023T14Z",
+		    pb) == -1 &&
 		    pb[0] == '\0', "point: a label and hour past 63 refused");
 		lng[KEYS_WORLD_USER_MAX - 13] = '\0';
-		check(keys_point_name(master, lng, "20261023T14Z", pb) == 0,
+		tally_check(keys_point_name(master, lng, "20261023T14Z",
+		    pb) == 0,
 		    "point: a label and hour of 63 taken");
-		check(keys_point_name(master, "a b", "20261023T14Z", pb) ==
+		tally_check(keys_point_name(master, "a b", "20261023T14Z",
+		    pb) ==
 		    -1 &&
 		    keys_point_name(master, "", "20261023T14Z", pb) == -1 &&
 		    keys_point_name(master, lab, "", pb) == -1 &&
@@ -1051,7 +1076,7 @@ test_config(void)
 	    (big = calloc(1, KEYS_CONFIG_CONF_MAX + 1)) == NULL ||
 	    (arc = malloc(KEYS_CONFIG_CPIO_MAX + 1)) == NULL ||
 	    (env = malloc(KEYS_CONFIG_MAX + KEYS_BLOB_OVERHEAD)) == NULL) {
-		check(0, "world config: malloc");
+		tally_check(0, "world config: malloc");
 		return;
 	}
 
@@ -1070,15 +1095,16 @@ test_config(void)
 	c.len[KEYS_CONFIG_BOOT] = sizeof(bdg);
 	memset(pt, 0xee, KEYS_CONFIG_MAX + 1);
 	n = keys_config_build(&c, pt, KEYS_CONFIG_MAX);
-	check(n == sizeof(want_pt) + 4 + sizeof(bdg) &&
+	tally_check(n == sizeof(want_pt) + 4 + sizeof(bdg) &&
 	    eq(pt, want_pt, sizeof(want_pt)) &&
 	    le32_at(pt + sizeof(want_pt)) == sizeof(bdg) &&
 	    eq(pt + sizeof(want_pt) + 4, bdg, sizeof(bdg)) && pt[n] == 0xee,
 	    "world config: plaintext exact bytes, the boot digest last, none "
 	    "past the end");
-	check(keys_config_build(&c, pt, n - 1) == 0,
+	tally_check(keys_config_build(&c, pt, n - 1) == 0,
 	    "world config: a short out is refused");
-	check(keys_config_parse(pt, n, &back) == 0 && back.len[KEYS_CONFIG_CONF] == 6 &&
+	tally_check(keys_config_parse(pt, n, &back) == 0 &&
+	    back.len[KEYS_CONFIG_CONF] == 6 &&
 	    eq(back.f[KEYS_CONFIG_CONF], c.f[KEYS_CONFIG_CONF], 6) && back.len[KEYS_CONFIG_FSTAB] == 2 &&
 	    eq(back.f[KEYS_CONFIG_FSTAB], c.f[KEYS_CONFIG_FSTAB], 2) && back.len[KEYS_CONFIG_HOST] == 2 &&
 	    eq(back.f[KEYS_CONFIG_HOST], c.f[KEYS_CONFIG_HOST], 2) &&
@@ -1087,33 +1113,34 @@ test_config(void)
 	    "world config: parses back field by field");
 
 	/* The parser: every frame error refused, the fields emptied. */
-	check(keys_config_parse(pt, n - 1, &back) == -1 && back.f[KEYS_CONFIG_CONF] == NULL &&
+	tally_check(keys_config_parse(pt, n - 1, &back) == -1 &&
+	    back.f[KEYS_CONFIG_CONF] == NULL &&
 	    back.len[KEYS_CONFIG_HOST] == 0, "world config: a truncated plaintext is refused");
 	pt[n] = 0;
-	check(keys_config_parse(pt, n + 1, &back) == -1,
+	tally_check(keys_config_parse(pt, n + 1, &back) == -1,
 	    "world config: a trailing byte is refused");
 	for (off = 0; off < n; off += 4 + le32_at(pt + off)) {
 		(void)keys_config_build(&c, pt, KEYS_CONFIG_MAX);
 		i = le32_at(pt + off);
 		pt[off] = (uint8_t)(n - off - 4 + 1);
 		pt[off + 1] = pt[off + 2] = pt[off + 3] = 0;
-		check(keys_config_parse(pt, n, &back) == -1,
+		tally_check(keys_config_parse(pt, n, &back) == -1,
 		    "world config: a field length one past the end is refused");
 		pt[off] = pt[off + 1] = pt[off + 2] = pt[off + 3] = 0xff;
-		check(keys_config_parse(pt, n, &back) == -1,
+		tally_check(keys_config_parse(pt, n, &back) == -1,
 		    "world config: a field length of 2^32-1 is refused");
 		pt[off] = (uint8_t)i;
 		pt[off + 1] = pt[off + 2] = pt[off + 3] = 0;
 	}
 	(void)keys_config_build(&c, pt, KEYS_CONFIG_MAX);
 	pt[4] = '\0';
-	check(keys_config_parse(pt, n, &back) == -1,
+	tally_check(keys_config_parse(pt, n, &back) == -1,
 	    "world config: a NUL in dom0.conf is refused");
 	(void)keys_config_build(&c, pt, KEYS_CONFIG_MAX);
 	pt[sizeof(want_pt) - 1] = '/';	/* the hostname's last byte */
-	check(keys_config_parse(pt, n, &back) == -1,
+	tally_check(keys_config_parse(pt, n, &back) == -1,
 	    "world config: a '/' in the hostname is refused");
-	check(keys_config_parse(pt, 0, &back) == -1 &&
+	tally_check(keys_config_parse(pt, 0, &back) == -1 &&
 	    keys_config_parse(NULL, n, &back) == -1 &&
 	    keys_config_parse(pt, n, NULL) == -1,
 	    "world config: empty and NULL input refused");
@@ -1121,56 +1148,56 @@ test_config(void)
 	/* The field rules, at build. */
 	back = c;
 	back.len[KEYS_CONFIG_HOST] = 0;
-	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
+	tally_check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
 	    "world config: an empty hostname is refused");
 	back.f[KEYS_CONFIG_HOST] = (const uint8_t *)"-w";
 	back.len[KEYS_CONFIG_HOST] = 2;
-	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
+	tally_check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
 	    "world config: a hostname starting '-' is refused");
 	back.f[KEYS_CONFIG_HOST] = (const uint8_t *)"w1\n";
 	back.len[KEYS_CONFIG_HOST] = 3;
-	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
+	tally_check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
 	    "world config: a newline in the hostname is refused");
 	memset(host, 'h', sizeof(host));
 	back.f[KEYS_CONFIG_HOST] = host;
 	back.len[KEYS_CONFIG_HOST] = KEYS_CONFIG_HOST_MAX;
-	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) != 0,
+	tally_check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) != 0,
 	    "world config: a KEYS_CONFIG_HOST_MAX hostname is taken");
 	back.len[KEYS_CONFIG_HOST] = KEYS_CONFIG_HOST_MAX + 1;
-	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
+	tally_check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
 	    "world config: an over-long hostname is refused");
 	back = c;
 	memset(big, 'c', KEYS_CONFIG_CONF_MAX + 1);
 	back.f[KEYS_CONFIG_CONF] = big;
 	back.len[KEYS_CONFIG_CONF] = KEYS_CONFIG_CONF_MAX + 1;
-	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
+	tally_check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
 	    "world config: an over-long dom0.conf is refused");
 	back.len[KEYS_CONFIG_CONF] = 0;
-	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
+	tally_check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
 	    "world config: an empty dom0.conf is refused");
 	back = c;
 	back.len[KEYS_CONFIG_FSTAB] = 0;
-	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) ==
+	tally_check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) ==
 	    4 * 4 + 6 + 2 + KEYS_CONFIG_BOOT_LEN,
 	    "world config: an empty fstab is a field of its own");
 
 	/* The boot field: exactly its length, never absent. */
 	back = c;
 	back.len[KEYS_CONFIG_BOOT] = KEYS_CONFIG_BOOT_LEN - 1;
-	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
+	tally_check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
 	    "world config: a boot digest one short is refused");
 	back.len[KEYS_CONFIG_BOOT] = KEYS_CONFIG_BOOT_LEN + 1;
-	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
+	tally_check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
 	    "world config: a boot digest one long is refused");
 	back.len[KEYS_CONFIG_BOOT] = 0;
-	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
+	tally_check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
 	    "world config: no boot digest is refused");
 	back.f[KEYS_CONFIG_BOOT] = NULL;
 	back.len[KEYS_CONFIG_BOOT] = KEYS_CONFIG_BOOT_LEN;
-	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
+	tally_check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
 	    "world config: a boot digest with a length and no bytes is "
 	    "refused");
-	check(keys_config_build(NULL, pt, KEYS_CONFIG_MAX) == 0 &&
+	tally_check(keys_config_build(NULL, pt, KEYS_CONFIG_MAX) == 0 &&
 	    keys_config_build(&c, NULL, KEYS_CONFIG_MAX) == 0,
 	    "world config: NULL arguments refused");
 
@@ -1179,19 +1206,19 @@ test_config(void)
 	memset(big, 'f', KEYS_CONFIG_FSTAB_MAX + 1);
 	back.f[KEYS_CONFIG_FSTAB] = big;
 	back.len[KEYS_CONFIG_FSTAB] = KEYS_CONFIG_FSTAB_MAX;
-	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) != 0,
+	tally_check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) != 0,
 	    "world config: a KEYS_CONFIG_FSTAB_MAX fstab is taken");
 	back.len[KEYS_CONFIG_FSTAB] = KEYS_CONFIG_FSTAB_MAX + 1;
-	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
+	tally_check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
 	    "world config: an over-long fstab is refused");
 	back.f[KEYS_CONFIG_FSTAB] = (const uint8_t *)"a\0b";
 	back.len[KEYS_CONFIG_FSTAB] = 3;
-	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
+	tally_check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
 	    "world config: a NUL in the fstab is refused");
 	back = c;
 	back.f[KEYS_CONFIG_FSTAB] = NULL;
 	back.len[KEYS_CONFIG_FSTAB] = 2;
-	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
+	tally_check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0,
 	    "world config: a field with a length and no bytes is refused");
 
 	/* The hostname: dotted labels, a '-' inside one, never at its edge. */
@@ -1208,7 +1235,8 @@ test_config(void)
 			if (keys_config_build(&back, pt, KEYS_CONFIG_MAX) == 0)
 				i = 0;
 		}
-		check(i == 1, "world config: dotted and dashed hostnames are "
+		tally_check(i == 1,
+		    "world config: dotted and dashed hostnames are "
 		    "taken");
 		for (g = 0, i = 1; g < sizeof(bad) / sizeof(bad[0]); g++) {
 			back.f[KEYS_CONFIG_HOST] = (const uint8_t *)bad[g];
@@ -1216,7 +1244,8 @@ test_config(void)
 			if (keys_config_build(&back, pt, KEYS_CONFIG_MAX) != 0)
 				i = 0;
 		}
-		check(i == 1, "world config: an empty label or a '-' at a "
+		tally_check(i == 1,
+		    "world config: an empty label or a '-' at a "
 		    "label's edge is refused");
 	}
 
@@ -1226,11 +1255,13 @@ test_config(void)
 
 		memset(longu, 'u', KEYS_WORLD_USER_MAX);
 		longu[KEYS_WORLD_USER_MAX] = '\0';
-		check(keys_blob_name(master, KEYS_BLOB_CONFIG, longu, nb) == 0,
+		tally_check(keys_blob_name(master, KEYS_BLOB_CONFIG, longu,
+		    nb) == 0,
 		    "world config: a KEYS_WORLD_USER_MAX username is named");
 		memset(longu, 'u', KEYS_WORLD_USER_MAX + 1);
 		longu[KEYS_WORLD_USER_MAX + 1] = '\0';
-		check(keys_blob_name(master, KEYS_BLOB_CONFIG, longu, nb) ==
+		tally_check(keys_blob_name(master, KEYS_BLOB_CONFIG, longu,
+		    nb) ==
 		    -1, "world config: an over-long username is refused");
 	}
 
@@ -1240,33 +1271,35 @@ test_config(void)
 	 */
 	memset(arc, 0xee, KEYS_CONFIG_CPIO_MAX + 1);
 	len = keys_config_cpio(&c, NULL, arc, KEYS_CONFIG_CPIO_MAX);
-	check(len == 116 + 124 + 136 + 8 + 136 + 4 + 124 + 4 + 124 &&
+	tally_check(len == 116 + 124 + 136 + 8 + 136 + 4 + 124 + 4 + 124 &&
 	    len % 4 == 0, "world config cpio: 776 bytes, 4-aligned");
-	check(arc[len] == 0xee, "world config cpio: no byte past its length");
+	tally_check(arc[len] == 0xee,
+	    "world config cpio: no byte past its length");
 	for (off = 0, i = 1; off + sizeof(bdg) <= len; off++)
 		if (memcmp(arc + off, bdg, sizeof(bdg)) == 0)
 			i = 0;
-	check(i == 1, "world config cpio: the boot digest is not in it");
-	check(memcmp(arc, "070701", 6) == 0 && cpio_field(arc, 6) == 2 &&
+	tally_check(i == 1, "world config cpio: the boot digest is not in it");
+	tally_check(memcmp(arc, "070701", 6) == 0 && cpio_field(arc, 6) == 2 &&
 	    cpio_field(arc, 14) == 040755 && cpio_field(arc, 22) == 0 &&
 	    cpio_field(arc, 30) == 0 && cpio_field(arc, 54) == 0 &&
 	    strcmp((const char *)arc + 110, "etc") == 0,
 	    "world config cpio: etc, a root 0755 directory");
-	check(memcmp(arc + 116, "070701", 6) == 0 &&
+	tally_check(memcmp(arc + 116, "070701", 6) == 0 &&
 	    cpio_field(arc + 116, 6) == 3 &&
 	    cpio_field(arc + 116, 14) == 040755 &&
 	    cpio_field(arc + 116, 22) == 0 && cpio_field(arc + 116, 54) == 0 &&
 	    strcmp((const char *)arc + 116 + 110, "etc/scrotwmos") == 0,
 	    "world config cpio: etc/scrotwmos, a root 0755 directory");
 	off = 240;
-	check(sizeof(conf_hdr) == 134 && eq(arc + off,
+	tally_check(sizeof(conf_hdr) == 134 && eq(arc + off,
 	    (const uint8_t *)conf_hdr, sizeof(conf_hdr)) &&
 	    arc[off + 134] == 0 && arc[off + 135] == 0,
 	    "world config cpio: the dom0.conf entry, exact bytes");
-	check(eq(arc + off + 136, c.f[KEYS_CONFIG_CONF], 6) && arc[off + 142] == 0 &&
+	tally_check(eq(arc + off + 136, c.f[KEYS_CONFIG_CONF], 6) &&
+	    arc[off + 142] == 0 &&
 	    arc[off + 143] == 0, "world config cpio: dom0.conf data, zero-padded");
 	off += 144;
-	check(memcmp(arc + off, "070701", 6) == 0 &&
+	tally_check(memcmp(arc + off, "070701", 6) == 0 &&
 	    cpio_field(arc + off, 6) == 5 && cpio_field(arc + off, 14) ==
 	    0100644 && cpio_field(arc + off, 22) == 0 &&
 	    cpio_field(arc + off, 54) == 2 &&
@@ -1275,23 +1308,24 @@ test_config(void)
 	    eq(arc + off + 136, c.f[KEYS_CONFIG_FSTAB], 2),
 	    "world config cpio: the fstab entry, root 0644, its data");
 	off += 136 + 4;
-	check(memcmp(arc + off, "070701", 6) == 0 &&
+	tally_check(memcmp(arc + off, "070701", 6) == 0 &&
 	    cpio_field(arc + off, 6) == 6 && cpio_field(arc + off, 14) ==
 	    0100644 && cpio_field(arc + off, 54) == 2 &&
 	    strcmp((const char *)arc + off + 110, "etc/hostname") == 0 &&
 	    eq(arc + off + 124, c.f[KEYS_CONFIG_HOST], 2),
 	    "world config cpio: the hostname entry, root 0644, its data");
 	off += 124 + 4;
-	check(off + 124 == len && memcmp(arc + off, "070701", 6) == 0 &&
+	tally_check(off + 124 == len && memcmp(arc + off, "070701", 6) == 0 &&
 	    cpio_field(arc + off, 54) == 0 &&
 	    strcmp((const char *)arc + off + 110, "TRAILER!!!") == 0,
 	    "world config cpio: the trailer ends it");
 	back = c;
 	back.len[KEYS_CONFIG_HOST] = 0;
 	memset(arc, 0xee, 16);
-	check(keys_config_cpio(&back, NULL, arc, KEYS_CONFIG_CPIO_MAX) == 0 &&
+	tally_check(keys_config_cpio(&back, NULL, arc,
+	    KEYS_CONFIG_CPIO_MAX) == 0 &&
 	    arc[0] == 0xee, "world config cpio: a bad field refused, out untouched");
-	check(keys_config_cpio(&c, NULL, arc, len - 1) == 0,
+	tally_check(keys_config_cpio(&c, NULL, arc, len - 1) == 0,
 	    "world config cpio: a short out is refused");
 
 	/*
@@ -1318,11 +1352,11 @@ test_config(void)
 		memset(arc, 0xee, KEYS_CONFIG_CPIO_MAX + 1);
 		plen = keys_config_cpio(&c, g, arc, KEYS_CONFIG_CPIO_MAX);
 		off = len - 124;
-		check(len == 776 && plen == len + 140 + 40 &&
+		tally_check(len == 776 && plen == len + 140 + 40 &&
 		    arc[plen] == 0xee && eq(arc, was, off),
 		    "world config cpio + partition: 956 bytes, the archive "
 		    "without it before it");
-		check(memcmp(arc + off, "070701", 6) == 0 &&
+		tally_check(memcmp(arc + off, "070701", 6) == 0 &&
 		    cpio_field(arc + off, 6) == 7 &&
 		    cpio_field(arc + off, 14) == 0100644 &&
 		    cpio_field(arc + off, 22) == 0 &&
@@ -1335,11 +1369,11 @@ test_config(void)
 		    arc[off + 178] == 0 && arc[off + 179] == 0,
 		    "world config cpio: the boot partition, root 0644, the "
 		    "kernel's PARTUUID text");
-		check(memcmp(arc + off + 180, "070701", 6) == 0 &&
+		tally_check(memcmp(arc + off + 180, "070701", 6) == 0 &&
 		    strcmp((const char *)arc + off + 180 + 110,
 		    "TRAILER!!!") == 0 && off + 180 + 124 == plen,
 		    "world config cpio + partition: the trailer ends it");
-		check(keys_config_cpio(&c, g, arc, plen - 1) == 0,
+		tally_check(keys_config_cpio(&c, g, arc, plen - 1) == 0,
 		    "world config cpio + partition: a short out is refused");
 	}
 
@@ -1353,10 +1387,10 @@ test_config(void)
 	back.len[KEYS_CONFIG_HOST] = KEYS_CONFIG_HOST_MAX;
 	back.f[KEYS_CONFIG_FW] = bdg;
 	back.len[KEYS_CONFIG_FW] = KEYS_CONFIG_FW_LEN;
-	check(keys_config_cpio(&back, bdg, arc, KEYS_CONFIG_CPIO_MAX) ==
+	tally_check(keys_config_cpio(&back, bdg, arc, KEYS_CONFIG_CPIO_MAX) ==
 	    KEYS_CONFIG_CPIO_MAX, "world config cpio: the largest, with the "
 	    "boot partition, is CPIO_MAX");
-	check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) ==
+	tally_check(keys_config_build(&back, pt, KEYS_CONFIG_MAX) ==
 	    KEYS_CONFIG_MAX, "world config: the largest is KEYS_CONFIG_MAX");
 
 	/*
@@ -1371,23 +1405,23 @@ test_config(void)
 
 		memset(fdg, 0x7f, sizeof(fdg));
 		n4 = keys_config_build(&c, pt, KEYS_CONFIG_MAX);
-		check(n4 > 0 && keys_config_parse(pt, n4, &back) == 0 &&
+		tally_check(n4 > 0 && keys_config_parse(pt, n4, &back) == 0 &&
 		    back.len[KEYS_CONFIG_FW] == 0 &&
 		    back.f[KEYS_CONFIG_FW] == NULL,
 		    "world config: no firmware, no frame; read back none");
 		f.f[KEYS_CONFIG_FW] = fdg;
 		f.len[KEYS_CONFIG_FW] = sizeof(fdg);
 		n5 = keys_config_build(&f, pt, KEYS_CONFIG_MAX);
-		check(n5 == n4 + 4 + sizeof(fdg) &&
+		tally_check(n5 == n4 + 4 + sizeof(fdg) &&
 		    keys_config_parse(pt, n5, &back) == 0 &&
 		    back.len[KEYS_CONFIG_FW] == sizeof(fdg) &&
 		    eq(back.f[KEYS_CONFIG_FW], fdg, sizeof(fdg)),
 		    "world config: the firmware's digest, framed last, and back");
 		memset(pt + n4, 0, 4);
-		check(keys_config_parse(pt, n4 + 4, &back) == -1,
+		tally_check(keys_config_parse(pt, n4 + 4, &back) == -1,
 		    "world config: a firmware frame of no bytes is refused");
 		f.len[KEYS_CONFIG_FW] = sizeof(fdg) - 1;
-		check(keys_config_build(&f, pt, KEYS_CONFIG_MAX) == 0,
+		tally_check(keys_config_build(&f, pt, KEYS_CONFIG_MAX) == 0,
 		    "world config: a firmware digest of another length is "
 		    "refused");
 	}
@@ -1396,18 +1430,19 @@ test_config(void)
 	n = keys_config_build(&c, pt, KEYS_CONFIG_MAX);
 	len = keys_blob_seal(master, na, pt, n, env,
 	    KEYS_CONFIG_MAX + KEYS_BLOB_OVERHEAD);
-	check(len == n + KEYS_BLOB_OVERHEAD, "world config: sealed");
-	check(keys_blob_open(master, na, env, len, &opened, &i) == 0 &&
+	tally_check(len == n + KEYS_BLOB_OVERHEAD, "world config: sealed");
+	tally_check(keys_blob_open(master, na, env, len, &opened, &i) == 0 &&
 	    i == n && keys_config_parse(opened, i, &back) == 0 &&
 	    back.len[KEYS_CONFIG_HOST] == 2 && eq(back.f[KEYS_CONFIG_HOST], c.f[KEYS_CONFIG_HOST], 2),
 	    "world config: opens and parses back");
 	len = keys_blob_seal(master, na, pt, n, env,
 	    KEYS_CONFIG_MAX + KEYS_BLOB_OVERHEAD);
-	check(keys_blob_open(master, boot, env, len, &opened, &i) != 0,
+	tally_check(keys_blob_open(master, boot, env, len, &opened, &i) != 0,
 	    "world config: does not open under the boot name");
 	len = keys_blob_seal(master, na, pt, n, env,
 	    KEYS_CONFIG_MAX + KEYS_BLOB_OVERHEAD);
-	check(keys_blob_name(master, KEYS_BLOB_CONFIG, "marcob", nb) == 0 &&
+	tally_check(keys_blob_name(master, KEYS_BLOB_CONFIG, "marcob",
+	    nb) == 0 &&
 	    keys_blob_open(master, nb, env, len, &opened, &i) != 0,
 	    "world config: slot A's does not open as slot B's");
 
@@ -1438,36 +1473,37 @@ test_ab_slots(void)
 	char			longu[KEYS_WORLD_USER_MAX + 2];
 
 	memset(master, 0x11, sizeof(master));
-	check(keys_blob_name(master, KEYS_BLOB_BOOT, "marco", na) == 0 &&
+	tally_check(keys_blob_name(master, KEYS_BLOB_BOOT, "marco", na) == 0 &&
 	    strcmp(na, "2139761e5c0ee7f4") == 0,
 	    "ab: boot name KAT (marco)");
-	check(keys_blob_name(master, KEYS_BLOB_BOOT, "marcob", nb) == 0 &&
+	tally_check(keys_blob_name(master, KEYS_BLOB_BOOT, "marcob", nb) == 0 &&
 	    strcmp(nb, "497ae0a413a57ecc") == 0,
 	    "ab: boot name KAT (marcob)");
-	check(keys_blob_name(master, KEYS_BLOB_DISK, NULL, da) == 0 &&
+	tally_check(keys_blob_name(master, KEYS_BLOB_DISK, NULL, da) == 0 &&
 	    strcmp(da, "7fd2f014aa2e6061") == 0,
 	    "ab: disk name KAT (no user)");
 	/* sha512sum of 32 x 0x11 then "swm-home-blob-name", first 8 bytes. */
-	check(keys_blob_name(master, KEYS_BLOB_HOME, NULL, db) == 0 &&
+	tally_check(keys_blob_name(master, KEYS_BLOB_HOME, NULL, db) == 0 &&
 	    strcmp(db, "5122c2c559130023") == 0 && strcmp(db, da) != 0,
 	    "ab: home name KAT (no user), not the disk name");
-	check(keys_blob_name(master, KEYS_BLOB_HOME, "marco", db) == -1 &&
+	tally_check(keys_blob_name(master, KEYS_BLOB_HOME, "marco", db) == -1 &&
 	    db[0] == '\0', "ab: a user on the home name is refused");
 	/* sha512sum of 32 x 0x11 then "swm-share-blob-name", first 8. */
-	check(keys_blob_name(master, KEYS_BLOB_SHARE, NULL, nb) == 0 &&
+	tally_check(keys_blob_name(master, KEYS_BLOB_SHARE, NULL, nb) == 0 &&
 	    strcmp(nb, "8927218f35d12a56") == 0 &&
 	    keys_blob_name(master, KEYS_BLOB_HOME, NULL, db) == 0 &&
 	    strcmp(nb, db) != 0 && strcmp(nb, da) != 0,
 	    "ab: share name KAT (no user), not the home or disk name");
-	check(keys_blob_name(master, KEYS_BLOB_SHARE, "marco", db) == -1 &&
+	tally_check(keys_blob_name(master, KEYS_BLOB_SHARE, "marco",
+	    db) == -1 &&
 	    db[0] == '\0', "ab: a user on the share name is refused");
 	/* sha512sum of 32 x 0x11 then "swm-swap-blob-name", first 8. */
-	check(keys_blob_name(master, KEYS_BLOB_SWAP, NULL, db) == 0 &&
+	tally_check(keys_blob_name(master, KEYS_BLOB_SWAP, NULL, db) == 0 &&
 	    strcmp(db, "8705679f16a981bb") == 0 && strcmp(db, nb) != 0 &&
 	    keys_blob_name(master, KEYS_BLOB_SWAP, "marco", db) == -1 &&
 	    db[0] == '\0', "ab: swap name KAT (no user), not the share's");
 	/* sha512sum of 32 x 0x11 then "swm-kernel-blob-name", first 8. */
-	check(keys_blob_name(master, KEYS_BLOB_KERNELS, NULL, db) == 0 &&
+	tally_check(keys_blob_name(master, KEYS_BLOB_KERNELS, NULL, db) == 0 &&
 	    strcmp(db, "ce39b20d079e5087") == 0 && strcmp(db, nb) != 0 &&
 	    keys_blob_name(master, KEYS_BLOB_KERNELS, "marco", db) == -1 &&
 	    db[0] == '\0', "ab: kernel store name KAT (no user)");
@@ -1481,33 +1517,35 @@ test_ab_slots(void)
 		(void)keys_blob_name(master, KEYS_BLOB_HOME, NULL, db);
 		elen = keys_blob_seal(master, nb, sk, sizeof(sk), env,
 		    sizeof(env));
-		check(elen == sizeof(env) && keys_blob_open(master, db, env,
+		tally_check(elen == sizeof(env) && keys_blob_open(master, db,
+		    env,
 		    elen, &pt, &ptlen) != 0,
 		    "ab: a share blob does not open as the home blob");
 		elen = keys_blob_seal(master, nb, sk, sizeof(sk), env,
 		    sizeof(env));
-		check(keys_blob_open(master, nb, env, elen, &pt, &ptlen) ==
+		tally_check(keys_blob_open(master, nb, env, elen, &pt,
+		    &ptlen) ==
 		    0 && ptlen == sizeof(sk) && eq(pt, sk, sizeof(sk)),
 		    "ab: a share blob opens under the share name");
 	}
 
 	/* The argument contract: fail closed, out emptied. */
-	check(keys_blob_name(master, KEYS_BLOB_DISK, "marco", db) == -1 &&
+	tally_check(keys_blob_name(master, KEYS_BLOB_DISK, "marco", db) == -1 &&
 	    db[0] == '\0', "ab: a user on the disk name is refused");
-	check(keys_blob_name(master, KEYS_BLOB_BOOT, NULL, db) == -1 &&
+	tally_check(keys_blob_name(master, KEYS_BLOB_BOOT, NULL, db) == -1 &&
 	    db[0] == '\0', "ab: a NULL user on the boot name is refused");
-	check(keys_blob_name(master, 7, NULL, db) == -1 && db[0] == '\0',
+	tally_check(keys_blob_name(master, 7, NULL, db) == -1 && db[0] == '\0',
 	    "ab: an unknown kind is refused");
 	memset(longu, 'u', KEYS_WORLD_USER_MAX);
 	longu[KEYS_WORLD_USER_MAX] = '\0';
-	check(keys_blob_name(master, KEYS_BLOB_BOOT, longu, db) == 0,
+	tally_check(keys_blob_name(master, KEYS_BLOB_BOOT, longu, db) == 0,
 	    "ab: a KEYS_WORLD_USER_MAX username is named");
 	memset(longu, 'u', KEYS_WORLD_USER_MAX + 1);
 	longu[KEYS_WORLD_USER_MAX + 1] = '\0';
-	check(keys_blob_name(master, KEYS_BLOB_BOOT, longu, db) == -1,
+	tally_check(keys_blob_name(master, KEYS_BLOB_BOOT, longu, db) == -1,
 	    "ab: an over-long username is refused");
 	/* The le64 frame: "" is a name of its own, not the unframed form. */
-	check(keys_blob_name(master, KEYS_BLOB_BOOT, "", db) == 0 &&
+	tally_check(keys_blob_name(master, KEYS_BLOB_BOOT, "", db) == 0 &&
 	    strcmp(db, na) != 0 && strcmp(db, da) != 0,
 	    "ab: the empty username has its own name");
 
@@ -1515,23 +1553,23 @@ test_ab_slots(void)
 	keys_init(&kw);
 	memset(id, 0x5a, sizeof(id));
 	(void)keys_set_id(&kw, id, sizeof(id));
-	check(keys_slot_add(&kw, KEYS_SLOT_PASSWORD, master, "marco",
+	tally_check(keys_slot_add(&kw, KEYS_SLOT_PASSWORD, master, "marco",
 	    "banana", R) == 0 &&
 	    keys_slot_add(&kw, KEYS_SLOT_PASSWORD, master, "marcob",
 	    "cherry", R) == 1, "ab: two slots wrap one master");
-	check(keys_unwrap(&kw, "marco", "banana", ma) == 0 &&
+	tally_check(keys_unwrap(&kw, "marco", "banana", ma) == 0 &&
 	    keys_unwrap(&kw, "marcob", "cherry", mb) == 1 &&
 	    eq(ma, mb, sizeof(ma)), "ab: both usernames unwrap the same master");
-	check(keys_unwrap(&kw, "marco", "cherry", mb) == -1,
+	tally_check(keys_unwrap(&kw, "marco", "cherry", mb) == -1,
 	    "ab: slot A's name with slot B's password is refused");
 	(void)keys_unwrap(&kw, "marcob", "cherry", mb);
-	check(keys_blob_name(ma, KEYS_BLOB_BOOT, "marco", na) == 0 &&
+	tally_check(keys_blob_name(ma, KEYS_BLOB_BOOT, "marco", na) == 0 &&
 	    keys_blob_name(mb, KEYS_BLOB_BOOT, "marcob", nb) == 0 &&
 	    strcmp(na, nb) != 0, "ab: A and B find different boot blobs");
-	check(keys_blob_name(ma, KEYS_BLOB_DISK, NULL, da) == 0 &&
+	tally_check(keys_blob_name(ma, KEYS_BLOB_DISK, NULL, da) == 0 &&
 	    keys_blob_name(mb, KEYS_BLOB_DISK, NULL, db) == 0 &&
 	    strcmp(da, db) == 0, "ab: A and B share one disk blob");
-	check(keys_data_key(ma, "ab", ka) == 0 &&
+	tally_check(keys_data_key(ma, "ab", ka) == 0 &&
 	    keys_data_key(mb, "ab", kb) == 0 && eq(ka, kb, sizeof(ka)),
 	    "ab: A and B derive the same session data key");
 	explicit_bzero(ma, sizeof(ma));
@@ -1583,19 +1621,19 @@ test_firmware(void)
 	memset(fdg, 0x33, sizeof(fdg));
 	keys_firmware_master(disk, fdg, fwm);
 	keys_firmware_master(disk, fdg, fwm2);
-	check(memcmp(fwm, fwm2, sizeof(fwm)) == 0 &&
+	tally_check(memcmp(fwm, fwm2, sizeof(fwm)) == 0 &&
 	    memcmp(fwm, disk, sizeof(fwm)) != 0,
 	    "firmware: its master is the disk key's, not the disk key");
 	fdg[0] ^= 1;
 	keys_firmware_master(disk, fdg, fwm2);
-	check(memcmp(fwm, fwm2, sizeof(fwm)) != 0,
+	tally_check(memcmp(fwm, fwm2, sizeof(fwm)) != 0,
 	    "firmware: another digest, another master (a refresh's blob)");
 	fdg[0] ^= 1;
 	disk[0] ^= 1;
 	keys_firmware_master(disk, fdg, fwm2);
-	check(memcmp(fwm, fwm2, sizeof(fwm)) != 0,
+	tally_check(memcmp(fwm, fwm2, sizeof(fwm)) != 0,
 	    "firmware: another disk key, another master");
-	check(keys_blob_name(fwm, KEYS_BLOB_FIRMWARE, NULL, nb) == 0 &&
+	tally_check(keys_blob_name(fwm, KEYS_BLOB_FIRMWARE, NULL, nb) == 0 &&
 	    strlen(nb) == KEYS_BLOB_NAME_LEN &&
 	    keys_blob_name(fwm, KEYS_BLOB_FIRMWARE, "marco", nb) == -1,
 	    "firmware: one name, no username");
@@ -1604,10 +1642,11 @@ test_firmware(void)
 		if (keys_firmware_rec(pt, sizeof(pt), &len, names[i], data,
 		    (uint32_t)(i + 1)) != 0)
 			ok = 0;
-	check(ok && memcmp(pt, KEYS_FIRMWARE_MAGIC,
+	tally_check(ok && memcmp(pt, KEYS_FIRMWARE_MAGIC,
 	    KEYS_FIRMWARE_MAGIC_LEN) == 0, "firmware: four records, in order");
 	saved = len;
-	check(keys_firmware_rec(pt, sizeof(pt), &len, names[1], data, 1) ==
+	tally_check(keys_firmware_rec(pt, sizeof(pt), &len, names[1], data,
+	    1) ==
 	    -1 && keys_firmware_rec(pt, sizeof(pt), &len, names[3], data,
 	    1) == -1 && len == saved,
 	    "firmware: a record out of order or twice is refused");
@@ -1621,17 +1660,19 @@ test_firmware(void)
 	longn[sizeof(longn) - 1] = '\0';
 	memcpy(longn, KEYS_FIRMWARE_DIR, sizeof(KEYS_FIRMWARE_DIR) - 1);
 	k = 0;
-	check(ok && keys_firmware_rec(arc, sizeof(arc), &k, longn, data, 1) ==
+	tally_check(ok && keys_firmware_rec(arc, sizeof(arc), &k, longn, data,
+	    1) ==
 	    -1, "firmware: names outside lib/firmware, a path out, an empty "
 	    "or odd component, a name too long: refused");
 	k = 0;
-	check(keys_firmware_rec(arc, 30, &k, names[1], data, 1) == -1 &&
+	tally_check(keys_firmware_rec(arc, 30, &k, names[1], data, 1) == -1 &&
 	    k == 0, "firmware: a record with no room is refused");
 
 	need = keys_firmware_cpio(pt, len, NULL, 0);
 	memset(arc, 0xee, sizeof(arc));
 	alen = keys_firmware_cpio(pt, len, arc, sizeof(arc));
-	check(need > 0 && alen == need && alen % 4 == 0 && arc[alen] == 0xee,
+	tally_check(need > 0 && alen == need && alen % 4 == 0 &&
+	    arc[alen] == 0xee,
 	    "firmware cpio: the length it said, 4-aligned, nothing past it");
 	for (i = 0, off = 0, ok = 1; i < sizeof(want) / sizeof(want[0]);
 	    i++) {
@@ -1648,35 +1689,37 @@ test_firmware(void)
 			ok = 0;
 		off += KEYS_CPIO_ALIGN(110 + nl) + KEYS_CPIO_ALIGN(fl);
 	}
-	check(ok && off == alen, "firmware cpio: each directory once, root "
+	tally_check(ok && off == alen,
+	    "firmware cpio: each directory once, root "
 	    "0755, before its files; the files root 0644; the trailer");
-	check(keys_firmware_cpio(pt, len, arc, alen - 1) == 0,
+	tally_check(keys_firmware_cpio(pt, len, arc, alen - 1) == 0,
 	    "firmware cpio: a short out is refused");
-	check(keys_firmware_cpio(pt, len - 1, NULL, 0) == 0 &&
+	tally_check(keys_firmware_cpio(pt, len - 1, NULL, 0) == 0 &&
 	    keys_firmware_cpio(pt, KEYS_FIRMWARE_MAGIC_LEN - 1, NULL, 0) == 0,
 	    "firmware cpio: a truncated plaintext is refused");
 	pt[0] ^= 1;
-	check(keys_firmware_cpio(pt, len, NULL, 0) == 0,
+	tally_check(keys_firmware_cpio(pt, len, NULL, 0) == 0,
 	    "firmware cpio: another magic is refused");
 	pt[0] ^= 1;
 	/* A record hand-made past keys_firmware_rec: a name it would refuse. */
 	memcpy(pt + KEYS_FIRMWARE_MAGIC_LEN + 2, "kernel/x86/microcode/"
 	    "GenuineIntel.bix", sizeof(KEYS_FIRMWARE_UCODE_INTEL) - 1);
-	check(keys_firmware_cpio(pt, len, NULL, 0) == 0,
+	tally_check(keys_firmware_cpio(pt, len, NULL, 0) == 0,
 	    "firmware cpio: a name outside the set is refused");
 	memcpy(pt + KEYS_FIRMWARE_MAGIC_LEN + 2, "lib/firmware/zzzzzzzzzzzz"
 	    "zzzzzzzzzzzz", sizeof(KEYS_FIRMWARE_UCODE_INTEL) - 1);
-	check(keys_firmware_cpio(pt, len, NULL, 0) == 0,
+	tally_check(keys_firmware_cpio(pt, len, NULL, 0) == 0,
 	    "firmware cpio: names out of order are refused");
 	k = KEYS_FIRMWARE_MAGIC_LEN;
 	memcpy(pt, KEYS_FIRMWARE_MAGIC, k);
-	check(keys_firmware_cpio(pt, k, arc, sizeof(arc)) ==
+	tally_check(keys_firmware_cpio(pt, k, arc, sizeof(arc)) ==
 	    KEYS_CPIO_ALIGN(110 + sizeof("TRAILER!!!")),
 	    "firmware cpio: no records, the trailer alone");
 
 	/* A file, then a file under a directory of its name: refused. */
 	k = 0;
-	check(keys_firmware_rec(pt, sizeof(pt), &k, "lib/firmware/a", data,
+	tally_check(keys_firmware_rec(pt, sizeof(pt), &k, "lib/firmware/a",
+	    data,
 	    1) == 0 && keys_firmware_rec(pt, sizeof(pt), &k,
 	    "lib/firmware/a/b", data, 1) == -1 &&
 	    keys_firmware_rec(pt, sizeof(pt), &k, "lib/firmware/a.b", data,
@@ -1690,7 +1733,7 @@ test_firmware(void)
 		    16, 0, 'l', 'i', 'b', '/', 'f', 'i', 'r', 'm', 'w', 'a',
 		    'r', 'e', '/', 'a', '/', 'b', 0, 0, 0, 0 };
 
-		check(keys_firmware_cpio(two, sizeof(two), NULL, 0) == 0,
+		tally_check(keys_firmware_cpio(two, sizeof(two), NULL, 0) == 0,
 		    "firmware cpio: a file then a directory of its name is "
 		    "refused");
 	}
@@ -1722,7 +1765,7 @@ test_firmware(void)
 				nfile++;
 			off += KEYS_CPIO_ALIGN(110 + nl) + KEYS_CPIO_ALIGN(fl);
 		}
-		check(ok && alen > 0 && nd == 5 && nfile == 4,
+		tally_check(ok && alen > 0 && nd == 5 && nfile == 4,
 		    "firmware cpio: deep shared directories, each laid once, "
 		    "in order");
 	}
@@ -1732,18 +1775,19 @@ test_firmware(void)
 	saved = k;
 	(void)keys_firmware_rec(pt, sizeof(pt), &k, "lib/firmware/y", data, 3);
 	pt[saved - 3 - 4] = 0xff;	/* x's data length, now past the end */
-	check(keys_firmware_cpio(pt, k, NULL, 0) == 0,
+	tally_check(keys_firmware_cpio(pt, k, NULL, 0) == 0,
 	    "firmware cpio: a middle record's length past the end is refused");
 	/* The writer: only its own buffer, never past the cap. */
 	k = 3;
-	check(keys_firmware_rec(pt, sizeof(pt), &k, names[1], data, 1) == -1 &&
+	tally_check(keys_firmware_rec(pt, sizeof(pt), &k, names[1], data,
+	    1) == -1 &&
 	    k == 3, "firmware: a length the writer did not leave is refused");
 	{
 		uint8_t	*huge;
 
 		k = 0;
 		huge = calloc(1, (size_t)KEYS_FIRMWARE_MAX + 1);
-		check(huge != NULL && keys_firmware_rec(huge,
+		tally_check(huge != NULL && keys_firmware_rec(huge,
 		    (size_t)KEYS_FIRMWARE_MAX + 1, &k, names[1], huge,
 		    KEYS_FIRMWARE_MAX) == -1 && k == 0,
 		    "firmware: a record past KEYS_FIRMWARE_MAX is refused");
@@ -1778,7 +1822,8 @@ test_firmware(void)
 			    0)
 				ok = 0;
 		}
-		check(ok && k < cap && keys_firmware_cpio(many, k, NULL, 0) ==
+		tally_check(ok && k < cap && keys_firmware_cpio(many, k, NULL,
+		    0) ==
 		    0, "firmware cpio: an archive past KEYS_FIRMWARE_CPIO_MAX "
 		    "is refused");
 		free(many);
@@ -1849,57 +1894,62 @@ test_signify_damage(void)
 	memcpy(b, sec, sizeof(b));
 	b[24] ^= 1;
 	put_signify(path, b, sizeof(b));
-	check(keys_signify_seckey(path, NULL, sk, why, sizeof(why)) == -1 &&
+	tally_check(keys_signify_seckey(path, NULL, sk, why,
+	    sizeof(why)) == -1 &&
 	    strstr(why, "a damaged key") != NULL,
 	    "signify: a checksum byte changed: a damaged key");
 	memcpy(b, sec, sizeof(b));
 	b[40] ^= 1;
 	put_signify(path, b, sizeof(b));
-	check(keys_signify_seckey(path, NULL, sk, why, sizeof(why)) == -1 &&
+	tally_check(keys_signify_seckey(path, NULL, sk, why,
+	    sizeof(why)) == -1 &&
 	    strstr(why, "a damaged key") != NULL,
 	    "signify: a seed byte changed: a damaged key");
 	put_signify(path, sec, sizeof(sec) - 1);
-	check(keys_signify_seckey(path, NULL, sk, why, sizeof(why)) == -1 &&
+	tally_check(keys_signify_seckey(path, NULL, sk, why,
+	    sizeof(why)) == -1 &&
 	    strstr(why, "not a signify secret key") != NULL,
 	    "signify: a secret key a byte short: refused");
 	memcpy(b, sec, sizeof(b));
 	b[2] = 'X';
 	put_signify(path, b, sizeof(b));
-	check(keys_signify_seckey(path, NULL, sk, why, sizeof(why)) == -1 &&
+	tally_check(keys_signify_seckey(path, NULL, sk, why,
+	    sizeof(why)) == -1 &&
 	    strstr(why, "not a signify secret key") != NULL,
 	    "signify: a kdf not bcrypt's: refused");
 	memcpy(b, sec, sizeof(b));
 	b[7] = KEYS_MAX_ROUNDS + 1;
 	put_signify(path, b, sizeof(b));
-	check(keys_signify_seckey(path, "x", sk, why, sizeof(why)) == -1 &&
+	tally_check(keys_signify_seckey(path, "x", sk, why,
+	    sizeof(why)) == -1 &&
 	    strstr(why, "bcrypt rounds") != NULL,
 	    "signify: rounds past KEYS_MAX_ROUNDS: refused, none run");
 	memcpy(b, pub, sizeof(pub));
 	b[0] = 'X';
 	put_signify(path, b, sizeof(pub));
-	check(keys_signify_pubkey(path, pk, why, sizeof(why)) == -1 &&
+	tally_check(keys_signify_pubkey(path, pk, why, sizeof(why)) == -1 &&
 	    strstr(why, "not a signify public key") != NULL,
 	    "signify: a public key of another pkalg: refused");
 
 	put_file(path, "untrusted comment: x\n!!!!\n", 26);
-	check(signify_read(path, b, sizeof(b), why, sizeof(why)) == -1 &&
+	tally_check(signify_read(path, b, sizeof(b), why, sizeof(why)) == -1 &&
 	    strstr(why, "malformed base64") != NULL,
 	    "signify_read: malformed base64: refused");
 	put_file(path, "untrusted comment: x", 20);
-	check(signify_read(path, b, sizeof(b), why, sizeof(why)) == -1 &&
+	tally_check(signify_read(path, b, sizeof(b), why, sizeof(why)) == -1 &&
 	    strstr(why, "no base64 line") != NULL,
 	    "signify_read: no newline: refused");
 	put_file(path, "", 0);
-	check(signify_read(path, b, sizeof(b), why, sizeof(why)) == -1 &&
+	tally_check(signify_read(path, b, sizeof(b), why, sizeof(why)) == -1 &&
 	    strstr(why, "empty or too large") != NULL,
 	    "signify_read: an empty file: refused");
 	memset(big, 'A', sizeof(big));
 	big[10] = '\n';
 	put_file(path, big, sizeof(big));
-	check(signify_read(path, b, sizeof(b), why, sizeof(why)) == -1 &&
+	tally_check(signify_read(path, b, sizeof(b), why, sizeof(why)) == -1 &&
 	    strstr(why, "empty or too large") != NULL,
 	    "signify_read: a file past its bound: refused");
-	check(signify_read(dir, b, sizeof(b), why, sizeof(why)) == -1 &&
+	tally_check(signify_read(dir, b, sizeof(b), why, sizeof(why)) == -1 &&
 	    strstr(why, "not a regular file") != NULL,
 	    "signify_read: a directory: refused");
 
@@ -1929,38 +1979,44 @@ test_signify(void)
 	uint8_t	sk[KEYS_SIGN_SK_LEN], pk[KEYS_SIGN_PK_LEN];
 	char	why[256];
 
-	check(keys_signify_seckey("signify/test-release.sec", NULL, sk, why,
+	tally_check(keys_signify_seckey("signify/test-release.sec", NULL, sk,
+	    why,
 	    sizeof(why)) == 0 && eq(sk, want, sizeof(want)),
 	    "signify: a secret key without a passphrase: RFC 8032 test 1's");
-	check(keys_signify_seckey("signify/test-release-pass.sec", "regress",
+	tally_check(keys_signify_seckey("signify/test-release-pass.sec",
+	    "regress",
 	    sk, why, sizeof(why)) == 0 && eq(sk, want, sizeof(want)),
 	    "signify: a secret key with its passphrase: RFC 8032 test 1's");
 	memset(sk, 0xa5, sizeof(sk));
-	check(keys_signify_seckey("signify/test-release-pass.sec", "regres",
+	tally_check(keys_signify_seckey("signify/test-release-pass.sec",
+	    "regres",
 	    sk, why, sizeof(why)) == -1 && all_zero(sk, sizeof(sk)) &&
 	    strstr(why, "the wrong passphrase") != NULL,
 	    "signify: the wrong passphrase: refused, the key zeroed");
-	check(keys_signify_seckey("signify/test-release-pass.sec", "", sk,
+	tally_check(keys_signify_seckey("signify/test-release-pass.sec", "", sk,
 	    why, sizeof(why)) == -1 && all_zero(sk, sizeof(sk)) &&
 	    strstr(why, "an empty passphrase") != NULL,
 	    "signify: an empty passphrase: refused");
-	check(keys_signify_seckey("signify/test-release-pass.sec", NULL, sk,
+	tally_check(keys_signify_seckey("signify/test-release-pass.sec", NULL,
+	    sk,
 	    why, sizeof(why)) == -2 && all_zero(sk, sizeof(sk)),
 	    "signify: a key with a passphrase, none given: -2");
-	check(keys_signify_seckey("signify/test-release.sec", "regress", sk,
+	tally_check(keys_signify_seckey("signify/test-release.sec", "regress",
+	    sk,
 	    why, sizeof(why)) == -2 && all_zero(sk, sizeof(sk)),
 	    "signify: a key without one, one given: -2");
-	check(keys_signify_seckey("signify/test-release.pub", NULL, sk, why,
+	tally_check(keys_signify_seckey("signify/test-release.pub", NULL, sk,
+	    why,
 	    sizeof(why)) == -1 && strstr(why, "not a signify secret key") !=
 	    NULL, "signify: a public key is not a secret key");
-	check(keys_signify_seckey("signify/none.sec", NULL, sk, why,
+	tally_check(keys_signify_seckey("signify/none.sec", NULL, sk, why,
 	    sizeof(why)) == -1, "signify: no file: refused");
-	check(keys_signify_pubkey("signify/test-release.pub", pk, why,
+	tally_check(keys_signify_pubkey("signify/test-release.pub", pk, why,
 	    sizeof(why)) == 0 && eq(pk, want + KEYS_SIGN_SK_LEN -
 	    KEYS_SIGN_PK_LEN, KEYS_SIGN_PK_LEN),
 	    "signify: the public key: RFC 8032 test 1's");
 	memset(pk, 0xa5, sizeof(pk));
-	check(keys_signify_pubkey("signify/test-release.sec", pk, why,
+	tally_check(keys_signify_pubkey("signify/test-release.sec", pk, why,
 	    sizeof(why)) == -1 && all_zero(pk, sizeof(pk)),
 	    "signify: a secret key is not a public key, the key zeroed");
 	test_signify_damage();
@@ -1998,7 +2054,7 @@ test_image_version(void)
 			ok = 0;
 		}
 	}
-	check(ok, "image version: whole numbers and a.b.c, at and past "
+	tally_check(ok, "image version: whole numbers and a.b.c, at and past "
 	    "each bound, and what is neither");
 }
 
@@ -2071,13 +2127,16 @@ static void
 test_hash_residue(void)
 {
 	residue_point_name();
-	check(!residue_left(), "residue: a point's name leaves no master on "
+	tally_check(!residue_left(),
+	    "residue: a point's name leaves no master on "
 	    "the stack");
 	residue_blob_key();
-	check(!residue_left(), "residue: keys_blob_key leaves no master on "
+	tally_check(!residue_left(),
+	    "residue: keys_blob_key leaves no master on "
 	    "the stack");
 	residue_data_key();
-	check(!residue_left(), "residue: keys_data_key leaves no master on "
+	tally_check(!residue_left(),
+	    "residue: keys_data_key leaves no master on "
 	    "the stack");
 }
 
@@ -2091,6 +2150,7 @@ main(void)
 	uint8_t			buf[KEYS_WRAP_WIRE_LEN];
 	uint8_t			id1[KEYS_ID_LEN], id2[KEYS_ID_LEN];
 
+	tally_unplanned();
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -2131,27 +2191,33 @@ main(void)
 		memset(nonce, 0x22, sizeof(nonce));
 		memset(aad, 0x33, sizeof(aad));
 		memset(pt, 0xab, sizeof(pt));
-		check(aead_seal(key, nonce, aad, sizeof(aad), pt, sizeof(pt),
+		tally_check(aead_seal(key, nonce, aad, sizeof(aad), pt,
+		    sizeof(pt),
 		    ct, tag) == 0, "AEAD seal succeeds");
-		check(!eq(ct, pt, sizeof(pt)),
+		tally_check(!eq(ct, pt, sizeof(pt)),
 		    "AEAD ciphertext differs from plaintext");
-		check(aead_open(key, nonce, aad, sizeof(aad), ct, sizeof(ct),
+		tally_check(aead_open(key, nonce, aad, sizeof(aad), ct,
+		    sizeof(ct),
 		    tag, back) == 0 && eq(back, pt, sizeof(pt)),
 		    "AEAD open recovers the plaintext");
 		/* A different aad must fail: the binding is authenticated. */
 		aad[0] ^= 0x01;
-		check(aead_open(key, nonce, aad, sizeof(aad), ct, sizeof(ct),
+		tally_check(aead_open(key, nonce, aad, sizeof(aad), ct,
+		    sizeof(ct),
 		    tag, back) == -1, "AEAD rejects a changed aad");
 		aad[0] ^= 0x01;
 		tag[0] ^= 0x80;
-		check(aead_open(key, nonce, aad, sizeof(aad), ct, sizeof(ct),
+		tally_check(aead_open(key, nonce, aad, sizeof(aad), ct,
+		    sizeof(ct),
 		    tag, back) == -1, "AEAD rejects a flipped tag");
 		tag[0] ^= 0x80;
 		ct[3] ^= 0x01;
-		check(aead_open(key, nonce, aad, sizeof(aad), ct, sizeof(ct),
+		tally_check(aead_open(key, nonce, aad, sizeof(aad), ct,
+		    sizeof(ct),
 		    tag, back) == -1, "AEAD rejects flipped ciphertext");
 		/* An over-cap length is refused, not silently no-op'd. */
-		check(aead_seal(key, nonce, aad, sizeof(aad), pt, AEAD_MAX_PT + 1,
+		tally_check(aead_seal(key, nonce, aad, sizeof(aad), pt,
+		    AEAD_MAX_PT + 1,
 		    ct, tag) == -1, "AEAD seal refuses an over-cap length");
 	}
 
@@ -2160,49 +2226,52 @@ main(void)
 	if (keys_gen_master(master) != 0)
 		errx(1, "keys_gen_master");
 	keys_init(&kw);
-	check(keys_set_id(&kw, id1, KEYS_ID_LEN) == 0, "the container id is set");
-	check(keys_slot_add(&kw, KEYS_SLOT_PASSWORD, master, "marco",
+	tally_check(keys_set_id(&kw, id1, KEYS_ID_LEN) == 0,
+	    "the container id is set");
+	tally_check(keys_slot_add(&kw, KEYS_SLOT_PASSWORD, master, "marco",
 	    "correct horse", R) == 0, "a password slot is added at index 0");
-	check(keys_unwrap(&kw, "marco", "correct horse", out) == 0 &&
+	tally_check(keys_unwrap(&kw, "marco", "correct horse", out) == 0 &&
 	    eq(out, master, KEYS_MASTER_LEN),
 	    "the right credential unwraps the master");
 
 	/* --- wrong password, and wrong username with the right password --- */
-	check(keys_unwrap(&kw, "marco", "wrong", out) == -1,
+	tally_check(keys_unwrap(&kw, "marco", "wrong", out) == -1,
 	    "a wrong password is refused");
-	check(all_zero(out, KEYS_MASTER_LEN),
+	tally_check(all_zero(out, KEYS_MASTER_LEN),
 	    "master_out is cleared after a failed unwrap");
-	check(keys_unwrap(&kw, "eve", "correct horse", out) == -1,
+	tally_check(keys_unwrap(&kw, "eve", "correct horse", out) == -1,
 	    "the username is bound: right password, wrong user is refused");
 
 	/* --- a rescue credential is just another username on the same master
 	 *     (the family model: marco, marcob, rescue all reach M_real, so
 	 *     rescue can open every world-slot to migrate a->b) --- */
-	check(keys_slot_add(&kw, KEYS_SLOT_PASSWORD, master, "rescue",
+	tally_check(keys_slot_add(&kw, KEYS_SLOT_PASSWORD, master, "rescue",
 	    "0000-1111-2222", R) == 1, "a rescue credential is added at index 1");
-	check(keys_unwrap(&kw, "rescue", "0000-1111-2222", out) == 1 &&
+	tally_check(keys_unwrap(&kw, "rescue", "0000-1111-2222", out) == 1 &&
 	    eq(out, master, KEYS_MASTER_LEN),
 	    "the rescue credential unwraps the same real-world master (slot 1)");
 
 	/* --- password change: re-wrap, same master, old credential dies --- */
-	check(keys_rewrap(&kw, 0, master, "marco", "new passphrase", R) == 0,
+	tally_check(keys_rewrap(&kw, 0, master, "marco", "new passphrase",
+	    R) == 0,
 	    "slot 0 re-wraps under a new password");
-	check(keys_unwrap(&kw, "marco", "correct horse", out) == -1,
+	tally_check(keys_unwrap(&kw, "marco", "correct horse", out) == -1,
 	    "the old password no longer unwraps");
-	check(keys_unwrap(&kw, "marco", "new passphrase", out) == 0 &&
+	tally_check(keys_unwrap(&kw, "marco", "new passphrase", out) == 0 &&
 	    eq(out, master, KEYS_MASTER_LEN),
 	    "the new password unwraps the same master (no re-encryption)");
 
 	/* --- a second (duress) world: a different master, same file --- */
 	if (keys_gen_master(decoy) != 0)
 		errx(1, "keys_gen_master decoy");
-	check(!eq(decoy, master, KEYS_MASTER_LEN), "the duress master differs");
-	check(keys_slot_add(&kw, KEYS_SLOT_PASSWORD, decoy, "marco",
+	tally_check(!eq(decoy, master, KEYS_MASTER_LEN),
+	    "the duress master differs");
+	tally_check(keys_slot_add(&kw, KEYS_SLOT_PASSWORD, decoy, "marco",
 	    "under duress", R) == 2, "a second password world is added");
-	check(keys_unwrap(&kw, "marco", "new passphrase", out) == 0 &&
+	tally_check(keys_unwrap(&kw, "marco", "new passphrase", out) == 0 &&
 	    eq(out, master, KEYS_MASTER_LEN),
 	    "the real credential still unwraps the real master");
-	check(keys_unwrap(&kw, "marco", "under duress", out) == 2 &&
+	tally_check(keys_unwrap(&kw, "marco", "under duress", out) == 2 &&
 	    eq(out, decoy, KEYS_MASTER_LEN),
 	    "the duress credential unwraps its own master (world selector)");
 
@@ -2211,7 +2280,8 @@ main(void)
 		struct keys_wrap	t = kw;
 
 		t.slot[0].wrapped[0] ^= 0x01;
-		check(keys_unwrap(&t, "marco", "new passphrase", out) == -1,
+		tally_check(keys_unwrap(&t, "marco", "new passphrase",
+		    out) == -1,
 		    "a tampered slot is rejected by the AEAD");
 	}
 
@@ -2227,10 +2297,10 @@ main(void)
 		(void)keys_set_id(&b, id2, KEYS_ID_LEN);
 		b.slot[0] = a.slot[0];		/* paste the slot across ids */
 		b.nslots = 1;
-		check(keys_unwrap(&a, "u", "p", out) == 0 &&
+		tally_check(keys_unwrap(&a, "u", "p", out) == 0 &&
 		    eq(out, master, KEYS_MASTER_LEN),
 		    "a slot unwraps in its own container");
-		check(keys_unwrap(&b, "u", "p", out) == -1,
+		tally_check(keys_unwrap(&b, "u", "p", out) == -1,
 		    "a slot pasted into a different-id container refuses (blob binding)");
 	}
 
@@ -2239,9 +2309,10 @@ main(void)
 		struct keys_wrap	z;
 
 		keys_init(&z);		/* id left all-zero */
-		check(keys_slot_add(&z, KEYS_SLOT_PASSWORD, master, "u", "p", R)
+		tally_check(keys_slot_add(&z, KEYS_SLOT_PASSWORD, master, "u",
+		    "p", R)
 		    == -1, "a zero-id container refuses a slot (no silent unbind)");
-		check(keys_set_id(&z, id1, KEYS_ID_LEN) == 0 &&
+		tally_check(keys_set_id(&z, id1, KEYS_ID_LEN) == 0 &&
 		    keys_slot_add(&z, KEYS_SLOT_PASSWORD, master, "u", "p", R)
 		    == 0, "once the id is set, the slot is accepted");
 	}
@@ -2259,18 +2330,21 @@ main(void)
 			if (rv >= 0)
 				added++;
 		}
-		check(added == KEYS_MAX_SLOTS, "the table fills to KEYS_MAX_SLOTS");
-		check(keys_slot_add(&f, KEYS_SLOT_PASSWORD, master, "u", "p", R)
+		tally_check(added == KEYS_MAX_SLOTS,
+		    "the table fills to KEYS_MAX_SLOTS");
+		tally_check(keys_slot_add(&f, KEYS_SLOT_PASSWORD, master, "u",
+		    "p", R)
 		    == -1, "a full table refuses another slot");
 	}
 
 	/* --- serialize / deserialize round-trip (carries the id) --- */
-	check(keys_serialize(&kw, buf, sizeof(buf)) == KEYS_WRAP_WIRE_LEN,
+	tally_check(keys_serialize(&kw, buf, sizeof(buf)) == KEYS_WRAP_WIRE_LEN,
 	    "serialize writes the fixed wire length");
-	check(keys_deserialize(&kw2, buf, sizeof(buf)) == 0,
+	tally_check(keys_deserialize(&kw2, buf, sizeof(buf)) == 0,
 	    "deserialize accepts it");
-	check(eq(kw2.id, id1, KEYS_ID_LEN), "the id survives the round-trip");
-	check(keys_unwrap(&kw2, "marco", "new passphrase", out) == 0 &&
+	tally_check(eq(kw2.id, id1, KEYS_ID_LEN),
+	    "the id survives the round-trip");
+	tally_check(keys_unwrap(&kw2, "marco", "new passphrase", out) == 0 &&
 	    eq(out, master, KEYS_MASTER_LEN),
 	    "the deserialized container still unwraps");
 
@@ -2283,19 +2357,19 @@ main(void)
 		memcpy(bad, buf, sizeof(bad));
 		bad[slot0 + 1] = 0xff; bad[slot0 + 2] = 0xff;
 		bad[slot0 + 3] = 0xff; bad[slot0 + 4] = 0xff;
-		check(keys_deserialize(&kw2, bad, sizeof(bad)) == -1,
+		tally_check(keys_deserialize(&kw2, bad, sizeof(bad)) == -1,
 		    "deserialize rejects an out-of-band rounds (DoS guard)");
 
 		/* An unknown slot type. */
 		memcpy(bad, buf, sizeof(bad));
 		bad[slot0] = 0x7f;
-		check(keys_deserialize(&kw2, bad, sizeof(bad)) == -1,
+		tally_check(keys_deserialize(&kw2, bad, sizeof(bad)) == -1,
 		    "deserialize rejects an unknown slot type");
 
 		/* A bad magic. */
 		memcpy(bad, buf, sizeof(bad));
 		bad[0] ^= 0xff;
-		check(keys_deserialize(&kw2, bad, sizeof(bad)) == -1,
+		tally_check(keys_deserialize(&kw2, bad, sizeof(bad)) == -1,
 		    "deserialize rejects a bad magic");
 	}
 
@@ -2320,21 +2394,21 @@ main(void)
 		keys_blob_name(m1, KEYS_BLOB_BOOT, "marco", n1);
 		keys_blob_name(m1, KEYS_BLOB_BOOT, "marco", n1b);
 		keys_blob_name(m2, KEYS_BLOB_BOOT, "marco", n2);
-		check(strcmp(n1, n1b) == 0,
+		tally_check(strcmp(n1, n1b) == 0,
 		    "blob_name is deterministic for one master");
-		check(strcmp(n1, n2) != 0,
+		tally_check(strcmp(n1, n2) != 0,
 		    "blob_name differs for a different master");
-		check(strlen(n1) == KEYS_BLOB_NAME_LEN &&
+		tally_check(strlen(n1) == KEYS_BLOB_NAME_LEN &&
 		    strspn(n1, "0123456789abcdef") == KEYS_BLOB_NAME_LEN,
 		    "blob_name is exactly KEYS_BLOB_NAME_LEN lowercase hex");
 		/* The disk blob's own label: unlinkable to the boot blob. */
 		keys_blob_name(m1, KEYS_BLOB_DISK, NULL, n1b);
-		check(strcmp(n1, n1b) != 0 &&
+		tally_check(strcmp(n1, n1b) != 0 &&
 		    strlen(n1b) == KEYS_BLOB_NAME_LEN &&
 		    strspn(n1b, "0123456789abcdef") == KEYS_BLOB_NAME_LEN,
 		    "disk blob_name is hex and differs from the boot name");
 		keys_blob_name(m2, KEYS_BLOB_DISK, NULL, n2);
-		check(strcmp(n1b, n2) != 0,
+		tally_check(strcmp(n1b, n2) != 0,
 		    "disk blob_name differs for a different master");
 		{
 			/*
@@ -2353,7 +2427,7 @@ main(void)
 			crypto_hash(dg, in, KEYS_MASTER_LEN + ll);
 			for (j = 0; j < KEYS_BLOB_NAME_LEN / 2; j++)
 				(void)snprintf(want + 2 * j, 3, "%02x", dg[j]);
-			check(strcmp(n1b, want) == 0,
+			tally_check(strcmp(n1b, want) == 0,
 			    "disk blob_name = hex(SHA-512(master||label)[:8])");
 			ll = strlen("swmstub-blob-name");
 			memcpy(in + KEYS_MASTER_LEN, "swmstub-blob-name", ll);
@@ -2362,22 +2436,26 @@ main(void)
 			crypto_hash(dg, in, KEYS_MASTER_LEN + ll + 8 + 5);
 			for (j = 0; j < KEYS_BLOB_NAME_LEN / 2; j++)
 				(void)snprintf(want + 2 * j, 3, "%02x", dg[j]);
-			check(strcmp(n1, want) == 0, "boot blob_name = hex(SHA-512("
+			tally_check(strcmp(n1, want) == 0,
+			    "boot blob_name = hex(SHA-512("
 			    "master||label||le64(len)||user)[:8])");
 		}
 
-		check(keys_blob_key(m1, n1, salt1, sizeof(salt1), k1) == 0 &&
+		tally_check(keys_blob_key(m1, n1, salt1, sizeof(salt1),
+		    k1) == 0 &&
 		    keys_blob_key(m1, n1, salt1, sizeof(salt1), k2) == 0 &&
 		    memcmp(k1, k2, sizeof(k1)) == 0,
 		    "blob_key is deterministic for one (master, name, salt)");
-		check(keys_blob_key(m1, n1, salt2, sizeof(salt2), k3) == 0 &&
+		tally_check(keys_blob_key(m1, n1, salt2, sizeof(salt2),
+		    k3) == 0 &&
 		    memcmp(k1, k3, sizeof(k1)) != 0,
 		    "blob_key differs for a different salt");
-		check(keys_blob_key(m2, n1, salt1, sizeof(salt1), k3) == 0 &&
+		tally_check(keys_blob_key(m2, n1, salt1, sizeof(salt1),
+		    k3) == 0 &&
 		    memcmp(k1, k3, sizeof(k1)) != 0,
 		    "blob_key differs for a different master");
 		/* Domain separation: the name label and key label never collide. */
-		check(memcmp(k1, n1, KEYS_BLOB_NAME_LEN) != 0,
+		tally_check(memcmp(k1, n1, KEYS_BLOB_NAME_LEN) != 0,
 		    "blob_key and blob_name are domain-separated");
 	}
 
@@ -2401,56 +2479,66 @@ main(void)
 
 		envlen = keys_blob_seal(m1, n1, pt, sizeof(pt), sealed,
 		    sizeof(sealed));
-		check(envlen == sizeof(pt) + KEYS_BLOB_OVERHEAD,
+		tally_check(envlen == sizeof(pt) + KEYS_BLOB_OVERHEAD,
 		    "blob_seal returns the envelope length");
-		check(sealed[0] == KEYS_BLOB_VERSION,
+		tally_check(sealed[0] == KEYS_BLOB_VERSION,
 		    "blob envelope carries the version byte");
 
 		memcpy(work, sealed, envlen);
-		check(keys_blob_open(m1, n1, work, envlen, &bpt, &outlen) == 0 &&
+		tally_check(keys_blob_open(m1, n1, work, envlen, &bpt,
+		    &outlen) == 0 &&
 		    outlen == sizeof(pt) && eq(bpt, pt, sizeof(pt)),
 		    "blob round-trips (seal -> open) with the right master/name");
 
 		memcpy(work, sealed, envlen);
-		check(keys_blob_open(m2, n1, work, envlen, &bpt, &outlen) == -1 &&
+		tally_check(keys_blob_open(m2, n1, work, envlen, &bpt,
+		    &outlen) == -1 &&
 		    bpt == NULL, "blob_open rejects a wrong master");
 
 		memcpy(work, sealed, envlen);
-		check(keys_blob_open(m1, "deadbeefdeadbeef", work, envlen, &bpt,
+		tally_check(keys_blob_open(m1, "deadbeefdeadbeef", work, envlen,
+		    &bpt,
 		    &outlen) == -1, "blob_open rejects a renamed blob (filename)");
 
 		memcpy(work, sealed, envlen);
 		work[KEYS_BLOB_HDR_LEN] ^= 0x01;	/* flip a ciphertext byte */
-		check(keys_blob_open(m1, n1, work, envlen, &bpt, &outlen) == -1,
+		tally_check(keys_blob_open(m1, n1, work, envlen, &bpt,
+		    &outlen) == -1,
 		    "blob_open rejects tampered ciphertext");
 
 		memcpy(work, sealed, envlen);
 		work[envlen - 1] ^= 0x01;		/* flip a tag byte */
-		check(keys_blob_open(m1, n1, work, envlen, &bpt, &outlen) == -1,
+		tally_check(keys_blob_open(m1, n1, work, envlen, &bpt,
+		    &outlen) == -1,
 		    "blob_open rejects a tampered tag");
 
 		memcpy(work, sealed, envlen);
 		work[1] ^= 0x01;			/* flip a salt byte */
-		check(keys_blob_open(m1, n1, work, envlen, &bpt, &outlen) == -1,
+		tally_check(keys_blob_open(m1, n1, work, envlen, &bpt,
+		    &outlen) == -1,
 		    "blob_open rejects a tampered salt");
 
 		memcpy(work, sealed, envlen);
 		work[1 + KEYS_SALT_LEN] ^= 0x01;	/* flip a nonce byte */
-		check(keys_blob_open(m1, n1, work, envlen, &bpt, &outlen) == -1,
+		tally_check(keys_blob_open(m1, n1, work, envlen, &bpt,
+		    &outlen) == -1,
 		    "blob_open rejects a tampered nonce");
 
 		memcpy(work, sealed, envlen);
 		work[1 + KEYS_SALT_LEN + KEYS_NONCE_LEN] ^= 0x01; /* flip a ptlen byte */
-		check(keys_blob_open(m1, n1, work, envlen, &bpt, &outlen) == -1,
+		tally_check(keys_blob_open(m1, n1, work, envlen, &bpt,
+		    &outlen) == -1,
 		    "blob_open rejects a tampered ptlen field");
 
 		memcpy(work, sealed, envlen);
 		work[0] ^= 0xff;			/* bad version */
-		check(keys_blob_open(m1, n1, work, envlen, &bpt, &outlen) == -1,
+		tally_check(keys_blob_open(m1, n1, work, envlen, &bpt,
+		    &outlen) == -1,
 		    "blob_open rejects a bad version");
 
 		memcpy(work, sealed, envlen);
-		check(keys_blob_open(m1, n1, work, envlen - 1, &bpt, &outlen) == -1,
+		tally_check(keys_blob_open(m1, n1, work, envlen - 1, &bpt,
+		    &outlen) == -1,
 		    "blob_open rejects a size mismatch");
 	}
 
@@ -2468,9 +2556,9 @@ main(void)
 		arc4random_buf(r, sizeof(r));
 		for (i = 0; i < sizeof(r); i++)
 			nz += r[i] != 0;
-		check(nz != 0, "arc4random_buf is libc's: it gives no zeros");
+		tally_check(nz != 0,
+		    "arc4random_buf is libc's: it gives no zeros");
 	}
 
-	printf("--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures > 0 ? 1 : 0);
+	return (tally_done());
 }

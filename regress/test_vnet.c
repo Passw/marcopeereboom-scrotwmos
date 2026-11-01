@@ -51,6 +51,7 @@
 #include "vmm/vmm.h"
 #include "vmm/virtio_mmio.h"
 #include "lib/libsession/net_switch.h"
+#include "tally.h"
 
 #include <sys/ioctl.h>
 
@@ -124,18 +125,6 @@
 			    VIRTIO_S_FEATURES_OK | VIRTIO_S_DRIVER_OK)
 #define WEDGED		(reg_read(R_STATUS) & VIRTIO_S_NEEDS_RESET)
 
-static int	failures;
-static int	tests;
-
-#define CHECK(cond, name) do {						\
-	tests++;							\
-	if (!(cond)) {							\
-		fprintf(stderr, "FAIL: %s\n", (name));			\
-		failures++;						\
-	} else {							\
-		fprintf(stderr, "  ok: %s\n", (name));			\
-	}								\
-} while (0)
 
 static struct vm	vm;
 /*
@@ -596,11 +585,13 @@ test_start(void)
 {
 	int	pfd[2], sv[2], nul;
 
-	CHECK(vnet_start(&vm, -1, 0, 0) == -1, "start: refuses a negative fd");
-	CHECK(vnet_start(&vm, 999, 0, 0) == -1, "start: refuses a closed fd");
+	tally_check(vnet_start(&vm, -1, 0, 0) == -1,
+	    "start: refuses a negative fd");
+	tally_check(vnet_start(&vm, 999, 0, 0) == -1,
+	    "start: refuses a closed fd");
 	if (pipe(pfd) != 0)
 		err(1, "pipe");
-	CHECK(vnet_start(&vm, pfd[1], 0, 0) == -1,
+	tally_check(vnet_start(&vm, pfd[1], 0, 0) == -1,
 	    "start: refuses a pipe, a tap has frame boundaries");
 	(void)close(pfd[0]);
 	(void)close(pfd[1]);
@@ -609,17 +600,19 @@ test_start(void)
 	nul = open("/dev/null", O_RDWR | O_CLOEXEC);
 	if (nul < 0)
 		err(1, "open /dev/null");
-	CHECK(vnet_check_fd(nul) == 0, "start: a character device is a tap");
+	tally_check(vnet_check_fd(nul) == 0,
+	    "start: a character device is a tap");
 	(void)close(nul);
 
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "socketpair");
-	CHECK(vnet_start(&vm, sv[1], 0, 0) == 0, "start: takes a socketpair end");
-	CHECK((fcntl(sv[1], F_GETFL) & O_NONBLOCK) != 0 &&
+	tally_check(vnet_start(&vm, sv[1], 0, 0) == 0,
+	    "start: takes a socketpair end");
+	tally_check((fcntl(sv[1], F_GETFL) & O_NONBLOCK) != 0 &&
 	    (fcntl(sv[1], F_GETFD) & FD_CLOEXEC) != 0,
 	    "start: the tap is non-blocking and closed on exec");
 	vnet_stop();
-	CHECK(fcntl(sv[1], F_GETFD) == -1 && errno == EBADF,
+	tally_check(fcntl(sv[1], F_GETFD) == -1 && errno == EBADF,
 	    "stop: the tap fd is closed");
 	vnet_stop();		/* idempotent: a second stop does nothing */
 	(void)close(sv[0]);
@@ -633,28 +626,33 @@ test_probe(void)
 	uint8_t	mac[8];
 
 	dev_start(0);
-	CHECK(reg_read(R_MAGIC) == VMMIO_MAGIC, "probe: magic is \"virt\"");
-	CHECK(reg_read(R_VERSION) == VMMIO_VERSION, "probe: version 2");
-	CHECK(reg_read(R_DEVICE_ID) == VMMIO_ID_NET, "probe: device id is net");
-	CHECK(reg_read(R_VENDOR_ID) != 0, "probe: vendor id set");
+	tally_check(reg_read(R_MAGIC) == VMMIO_MAGIC,
+	    "probe: magic is \"virt\"");
+	tally_check(reg_read(R_VERSION) == VMMIO_VERSION, "probe: version 2");
+	tally_check(reg_read(R_DEVICE_ID) == VMMIO_ID_NET,
+	    "probe: device id is net");
+	tally_check(reg_read(R_VENDOR_ID) != 0, "probe: vendor id set");
 	reg_write(R_DEV_FEAT_SEL, 0);
-	CHECK(reg_read(R_DEV_FEAT) == VNET_F_MAC,
+	tally_check(reg_read(R_DEV_FEAT) == VNET_F_MAC,
 	    "probe: MAC is the only low feature offered");
 	reg_write(R_DEV_FEAT_SEL, 1);
-	CHECK(reg_read(R_DEV_FEAT) == VF_VERSION_1,
+	tally_check(reg_read(R_DEV_FEAT) == VF_VERSION_1,
 	    "probe: VERSION_1 is the only high feature offered");
 	reg_write(R_DEV_FEAT_SEL, 7);
-	CHECK(reg_read(R_DEV_FEAT) == 0, "probe: feature words above 1 are 0");
+	tally_check(reg_read(R_DEV_FEAT) == 0,
+	    "probe: feature words above 1 are 0");
 	reg_write(R_QUEUE_SEL, 0);
-	CHECK(reg_read(R_QUEUE_NUM_MAX) == QNUM, "probe: rx queue size max");
+	tally_check(reg_read(R_QUEUE_NUM_MAX) == QNUM,
+	    "probe: rx queue size max");
 	reg_write(R_QUEUE_SEL, 1);
-	CHECK(reg_read(R_QUEUE_NUM_MAX) == QNUM, "probe: tx queue size max");
+	tally_check(reg_read(R_QUEUE_NUM_MAX) == QNUM,
+	    "probe: tx queue size max");
 	reg_write(R_QUEUE_SEL, 2);
-	CHECK(reg_read(R_QUEUE_NUM_MAX) == 0, "probe: no third queue");
+	tally_check(reg_read(R_QUEUE_NUM_MAX) == 0, "probe: no third queue");
 
 	/* The MAC config, byte by byte: locally administered and unicast. */
 	memset(mac, 0, sizeof(mac));
-	CHECK(vnet_mmio(&vm, VNET_MMIO_BASE + R_CONFIG + VNET_CFG_MAC,
+	tally_check(vnet_mmio(&vm, VNET_MMIO_BASE + R_CONFIG + VNET_CFG_MAC,
 	    VNET_CFG_MAC_LEN, mac, 0) == 1 &&
 	    (mac[0] & 0x03) == 0x02 &&
 	    memcmp(mac, "\x02\x00\x00\x00\x00\x02", VNET_CFG_MAC_LEN) == 0,
@@ -662,11 +660,13 @@ test_probe(void)
 	/* A read straddling the end of the MAC: last two bytes are MAC, the
 	 * two past it read zero, in one access. */
 	memset(mac, 0xaa, sizeof(mac));
-	CHECK(vnet_mmio(&vm, VNET_MMIO_BASE + R_CONFIG + VNET_CFG_MAC_LEN - 2,
+	tally_check(vnet_mmio(&vm,
+	    VNET_MMIO_BASE + R_CONFIG + VNET_CFG_MAC_LEN - 2,
 	    4, mac, 0) == 1 &&
 	    mac[0] == 0x00 && mac[1] == 0x02 && mac[2] == 0x00 && mac[3] == 0x00,
 	    "probe: a config read across the MAC's end is MAC then zero");
-	CHECK(reg_read(R_CONFIG_GEN) == 0, "probe: config generation is zero");
+	tally_check(reg_read(R_CONFIG_GEN) == 0,
+	    "probe: config generation is zero");
 	dev_stop();
 }
 
@@ -675,19 +675,19 @@ test_negotiate(void)
 {
 	dev_start(0);
 	negotiate(VNET_F_MAC, VF_VERSION_1);
-	CHECK((reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) != 0,
+	tally_check((reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) != 0,
 	    "negotiate: FEATURES_OK sticks for MAC + VERSION_1");
 	negotiate(0, VF_VERSION_1);
-	CHECK((reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) != 0,
+	tally_check((reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) != 0,
 	    "negotiate: MAC is optional, VERSION_1 alone is accepted");
 	negotiate(VNET_F_MAC | (1U << 2), VF_VERSION_1);
-	CHECK((reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) == 0,
+	tally_check((reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) == 0,
 	    "negotiate: a low bit we did not offer is refused");
 	negotiate(VNET_F_MAC, VF_VERSION_1 | (1U << 1));
-	CHECK((reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) == 0,
+	tally_check((reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) == 0,
 	    "negotiate: a high bit we did not offer is refused");
 	negotiate(VNET_F_MAC, 0);
-	CHECK((reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) == 0,
+	tally_check((reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) == 0,
 	    "negotiate: FEATURES_OK refused without VERSION_1");
 
 	/* Feature words beyond the two we have must land nowhere. */
@@ -698,15 +698,16 @@ test_negotiate(void)
 	reg_write(R_DRV_FEAT, 0xdeadbeef);
 	reg_write(R_STATUS, VIRTIO_S_ACKNOWLEDGE | VIRTIO_S_DRIVER |
 	    VIRTIO_S_FEATURES_OK);
-	CHECK((reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) != 0,
+	tally_check((reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) != 0,
 	    "negotiate: a feature selector beyond the words writes nothing");
 
 	driver_up();
-	CHECK(reg_read(R_STATUS) == STATUS_LIVE, "probe: DRIVER_OK reads back");
+	tally_check(reg_read(R_STATUS) == STATUS_LIVE,
+	    "probe: DRIVER_OK reads back");
 	reg_write(R_QUEUE_SEL, 0);
-	CHECK(reg_read(R_QUEUE_READY) == 1, "probe: rx queue ready");
+	tally_check(reg_read(R_QUEUE_READY) == 1, "probe: rx queue ready");
 	reg_write(R_QUEUE_SEL, 1);
-	CHECK(reg_read(R_QUEUE_READY) == 1, "probe: tx queue ready");
+	tally_check(reg_read(R_QUEUE_READY) == 1, "probe: tx queue ready");
 
 	/* DRIVER_OK without FEATURES_OK is not our driver: no service. */
 	negotiate(VNET_F_MAC, VF_VERSION_1);
@@ -714,12 +715,12 @@ test_negotiate(void)
 	reg_write(R_STATUS, VIRTIO_S_ACKNOWLEDGE | VIRTIO_S_DRIVER |
 	    VIRTIO_S_DRIVER_OK);
 	tx_frame(0, (const uint8_t *)"negotiate-no-1", MINF);
-	CHECK(used_idx(VNET_TXQ) == 0 && !WEDGED,
+	tally_check(used_idx(VNET_TXQ) == 0 && !WEDGED,
 	    "negotiate: DRIVER_OK without FEATURES_OK serves nothing");
 	/* And service starts the moment the full status is set. */
 	reg_write(R_STATUS, STATUS_LIVE);
 	reg_write(R_QUEUE_NOTIFY, VNET_TXQ);
-	CHECK(used_idx(VNET_TXQ) == 1 && !WEDGED,
+	tally_check(used_idx(VNET_TXQ) == 1 && !WEDGED,
 	    "negotiate: service starts with the full status");
 	dev_stop();
 }
@@ -741,27 +742,29 @@ test_rx(int peer)
 	/* A frame lands, headed, in a posted buffer; the interrupt fires. */
 	(void)rx_post(RXBUF);
 	peer_send(peer, frame, 64);
-	CHECK(wait_used(VNET_RXQ, 1), "rx: used advances when a frame arrives");
-	CHECK(rx_check(frame, 64),
+	tally_check(wait_used(VNET_RXQ, 1),
+	    "rx: used advances when a frame arrives");
+	tally_check(rx_check(frame, 64),
 	    "rx: the frame lands behind a 12-byte header, used len is the whole");
-	CHECK(reg_read(R_INT_STATUS) == INT_VRING,
+	tally_check(reg_read(R_INT_STATUS) == INT_VRING,
 	    "rx: InterruptStatus reports a used buffer");
 	reg_write(R_INT_ACK, INT_VRING);
-	CHECK(reg_read(R_INT_STATUS) == 0, "rx: InterruptACK clears it");
+	tally_check(reg_read(R_INT_STATUS) == 0, "rx: InterruptACK clears it");
 
 	/* NO_INTERRUPT: the frame is delivered, the interrupt suppressed. */
 	avail_flags(VNET_RXQ, AVAIL_F_NO_INTERRUPT);
 	(void)rx_post(RXBUF);
 	peer_send(peer, frame, 100);
-	CHECK(wait_used(VNET_RXQ, 2), "rx: delivery with NO_INTERRUPT set");
-	CHECK(rx_check(frame, 100) && reg_read(R_INT_STATUS) == 0,
+	tally_check(wait_used(VNET_RXQ, 2),
+	    "rx: delivery with NO_INTERRUPT set");
+	tally_check(rx_check(frame, 100) && reg_read(R_INT_STATUS) == 0,
 	    "rx: NO_INTERRUPT suppresses the interrupt");
 	avail_flags(VNET_RXQ, 0);
 
 	/* A full-size frame, and one across a two-descriptor buffer. */
 	(void)rx_post(RXBUF);
 	peer_send(peer, frame, FMAX);
-	CHECK(wait_used(VNET_RXQ, 3) && rx_check(frame, FMAX),
+	tally_check(wait_used(VNET_RXQ, 3) && rx_check(frame, FMAX),
 	    "rx: a full 1518-byte frame is delivered whole");
 
 	desc_set(VNET_RXQ, 20, RX_BUF(20), 40, DESC_F_WRITE | DESC_F_NEXT, 21);
@@ -769,10 +772,11 @@ test_rx(int peer)
 	avail_push(VNET_RXQ, 20);
 	reg_write(R_QUEUE_NOTIFY, VNET_RXQ);
 	peer_send(peer, frame, 100);
-	CHECK(wait_used(VNET_RXQ, 4), "rx: a frame spans a chained buffer");
+	tally_check(wait_used(VNET_RXQ, 4),
+	    "rx: a frame spans a chained buffer");
 	used_elem(VNET_RXQ, next_used, &id, &len);
 	next_used++;
-	CHECK(id == 20 && len == HDR + 100 &&
+	tally_check(id == 20 && len == HDR + 100 &&
 	    memcmp(gpa(RX_BUF(20)) + HDR, frame, 40 - HDR) == 0 &&
 	    memcmp(gpa(RX_BUF(21)), frame + (40 - HDR), 100 - (40 - HDR)) == 0,
 	    "rx: the chain walk fills descriptor after descriptor");
@@ -784,16 +788,16 @@ test_rx(int peer)
 	 * once the driver posts and kicks.
 	 */
 	peer_send(peer, frame, 50);
-	CHECK(cpu_ms_over(SPIN_WINDOW_MS) < SPIN_CPU_MS &&
+	tally_check(cpu_ms_over(SPIN_WINDOW_MS) < SPIN_CPU_MS &&
 	    ioctl(peer, SIOCOUTQ, &outq) == 0 && outq > 0 &&
 	    used_idx(VNET_RXQ) == 4,
 	    "rx: with no buffer a frame waits in the tap, no spin");
 	peer_send(peer, frame, 51);
 	(void)rx_post(RXBUF);
-	CHECK(wait_used(VNET_RXQ, 5) && rx_check(frame, 50),
+	tally_check(wait_used(VNET_RXQ, 5) && rx_check(frame, 50),
 	    "rx: the first waiting frame lands on the driver's kick");
 	(void)rx_post(RXBUF);
-	CHECK(wait_used(VNET_RXQ, 6) && rx_check(frame, 51),
+	tally_check(wait_used(VNET_RXQ, 6) && rx_check(frame, 51),
 	    "rx: the second follows");
 
 	/*
@@ -806,12 +810,12 @@ test_rx(int peer)
 	peer_send(peer, frame, 61);
 	(void)wait_used(VNET_RXQ, 7);
 	(void)poll(NULL, 0, 50);
-	CHECK(used_idx(VNET_RXQ) == 7 && rx_check(frame, 61),
+	tally_check(used_idx(VNET_RXQ) == 7 && rx_check(frame, 61),
 	    "rx: one frame fills one of four chains, three stay posted");
 	peer_send(peer, frame, 62);
 	peer_send(peer, frame, 63);
 	peer_send(peer, frame, 64);
-	CHECK(wait_used(VNET_RXQ, 10) && rx_check(frame, 62) &&
+	tally_check(wait_used(VNET_RXQ, 10) && rx_check(frame, 62) &&
 	    rx_check(frame, 63) && rx_check(frame, 64),
 	    "rx: the three later frames land in the chains still posted");
 
@@ -824,40 +828,41 @@ test_rx(int peer)
 	avail_push(VNET_RXQ, 30);
 	reg_write(R_QUEUE_NOTIFY, VNET_RXQ);
 	peer_send(peer, frame, ETH_FRAME);
-	CHECK(wait_used(VNET_RXQ, 11),
+	tally_check(wait_used(VNET_RXQ, 11),
 	    "rx: a runt buffer is returned, not stuck");
 	used_elem(VNET_RXQ, next_used, &id, &len);
 	next_used++;
-	CHECK(id == 30 && len == 0,
+	tally_check(id == 30 && len == 0,
 	    "rx: a 1525-byte buffer returns empty, unread");
 	(void)rx_post(SPEC_RXBUF);
-	CHECK(wait_used(VNET_RXQ, 12) && rx_check(frame, ETH_FRAME),
+	tally_check(wait_used(VNET_RXQ, 12) && rx_check(frame, ETH_FRAME),
 	    "rx: the frame waited, and fills a 12 + 1514 buffer exactly");
 
 	/* A Linux buffer, 12 + GOOD_PACKET_LEN, takes the largest frame. */
 	(void)rx_post(LINUX_RXBUF);
 	peer_send(peer, frame, FMAX);
-	CHECK(wait_used(VNET_RXQ, 13) && rx_check(frame, FMAX),
+	tally_check(wait_used(VNET_RXQ, 13) && rx_check(frame, FMAX),
 	    "rx: a 1518-byte frame fills a Linux buffer, 12 + 1518");
 
 	/* A 1515-byte frame in a 12 + 1514 buffer: dropped, never cut. */
 	(void)rx_post(SPEC_RXBUF);
 	peer_send(peer, frame, ETH_FRAME + 1);
-	CHECK(wait_used(VNET_RXQ, 14),
+	tally_check(wait_used(VNET_RXQ, 14),
 	    "rx: a frame past the buffer returns it");
 	used_elem(VNET_RXQ, next_used, &id, &len);
 	next_used++;
-	CHECK(len == 0,
+	tally_check(len == 0,
 	    "rx: a frame larger than its buffer is dropped, not cut");
 
 	/* A frame past 1518 is dropped whatever the buffer holds. */
 	(void)rx_post(RXBUF);
 	peer_send(peer, frame, FMAX + 1);
-	CHECK(wait_used(VNET_RXQ, 15),
+	tally_check(wait_used(VNET_RXQ, 15),
 	    "rx: a 1519-byte frame returns the buffer");
 	used_elem(VNET_RXQ, next_used, &id, &len);
 	next_used++;
-	CHECK(len == 0, "rx: a frame past 1518 is dropped in a 2048 buffer");
+	tally_check(len == 0,
+	    "rx: a frame past 1518 is dropped in a 2048 buffer");
 
 	/* The header split 5 + 7 across descriptors, the frame in a third. */
 	desc_set(VNET_RXQ, 40, RX_BUF(40), 5, DESC_F_WRITE | DESC_F_NEXT, 41);
@@ -868,12 +873,13 @@ test_rx(int peer)
 	avail_push(VNET_RXQ, 40);
 	reg_write(R_QUEUE_NOTIFY, VNET_RXQ);
 	peer_send(peer, frame, 70);
-	CHECK(wait_used(VNET_RXQ, 16), "rx: a header split across descriptors");
+	tally_check(wait_used(VNET_RXQ, 16),
+	    "rx: a header split across descriptors");
 	used_elem(VNET_RXQ, next_used, &id, &len);
 	next_used++;
 	memset(want, 0, sizeof(want));
 	want[VNET_HDR_NUM_BUFFERS] = 1;
-	CHECK(id == 40 && len == HDR + 70 &&
+	tally_check(id == 40 && len == HDR + 70 &&
 	    memcmp(gpa(RX_BUF(40)), want, 5) == 0 &&
 	    memcmp(gpa(RX_BUF(41)), want + 5, 7) == 0 &&
 	    memcmp(gpa(RX_BUF(42)), frame, 70) == 0,
@@ -885,10 +891,11 @@ test_rx(int peer)
 	avail_push(VNET_RXQ, 43);
 	reg_write(R_QUEUE_NOTIFY, VNET_RXQ);
 	peer_send(peer, frame, ETH_FRAME);
-	CHECK(wait_used(VNET_RXQ, 17), "rx: a buffer ending at RAM's end");
+	tally_check(wait_used(VNET_RXQ, 17),
+	    "rx: a buffer ending at RAM's end");
 	used_elem(VNET_RXQ, next_used, &id, &len);
 	next_used++;
-	CHECK(id == 43 && len == HDR + ETH_FRAME && !WEDGED &&
+	tally_check(id == 43 && len == HDR + ETH_FRAME && !WEDGED &&
 	    memcmp(gpa(RAM_SIZE - ETH_FRAME), frame, ETH_FRAME) == 0,
 	    "rx: a frame fills a buffer ending at RAM's end, whole");
 }
@@ -917,12 +924,12 @@ test_rx_hangup(void)
 	peer_send(peer_fd, b, sizeof(b));
 	(void)close(peer_fd);
 	peer_fd = -1;
-	CHECK(wait_used(VNET_RXQ, 3) && rx_check(bar, sizeof(bar)) &&
+	tally_check(wait_used(VNET_RXQ, 3) && rx_check(bar, sizeof(bar)) &&
 	    rx_check(a, sizeof(a)) && rx_check(b, sizeof(b)),
 	    "rx: frames ahead of a hang-up land before the link goes down");
 	for (i = 0; i < WAIT_MS && fcntl(dev_fd, F_GETFD) != -1; i++)
 		(void)poll(NULL, 0, 1);
-	CHECK(fcntl(dev_fd, F_GETFD) == -1 && used_idx(VNET_RXQ) == 3,
+	tally_check(fcntl(dev_fd, F_GETFD) == -1 && used_idx(VNET_RXQ) == 3,
 	    "rx: EOF takes the link down and fills no chain");
 	dev_stop();
 }
@@ -944,11 +951,11 @@ test_rx_not_live(void)
 	reg_write(R_STATUS, VIRTIO_S_ACKNOWLEDGE | VIRTIO_S_DRIVER |
 	    VIRTIO_S_FEATURES_OK);
 	peer_send(peer, f, sizeof(f));
-	CHECK(cpu_ms_over(SPIN_WINDOW_MS) < SPIN_CPU_MS &&
+	tally_check(cpu_ms_over(SPIN_WINDOW_MS) < SPIN_CPU_MS &&
 	    used_idx(VNET_RXQ) == 0,
 	    "rx: a chain on a queue not live is not served, no spin");
 	reg_write(R_STATUS, STATUS_LIVE);
-	CHECK(wait_used(VNET_RXQ, 1) && rx_check(f, sizeof(f)),
+	tally_check(wait_used(VNET_RXQ, 1) && rx_check(f, sizeof(f)),
 	    "rx: DRIVER_OK again wakes the io thread; the frame lands");
 	dev_stop();
 }
@@ -970,7 +977,7 @@ test_rx_error(void)
 	peer_send(peer_fd, f, sizeof(f));
 	for (i = 0; i < WAIT_MS && fcntl(dev_fd, F_GETFD) != -1; i++)
 		(void)poll(NULL, 0, 1);
-	CHECK(fcntl(dev_fd, F_GETFD) == -1 && used_idx(VNET_RXQ) == 0 &&
+	tally_check(fcntl(dev_fd, F_GETFD) == -1 && used_idx(VNET_RXQ) == 0 &&
 	    vmm_halt == 0 && !WEDGED &&
 	    cpu_ms_over(SPIN_WINDOW_MS) < SPIN_CPU_MS,
 	    "rx: a read error is a dead link: the tap closes, no spin");
@@ -1010,10 +1017,10 @@ test_rx_reset(void)
 		__atomic_store_n(&readv_armed, 0, __ATOMIC_SEQ_CST);
 	reg_write(R_STATUS, 0);
 	done = __atomic_load_n(&readv_done, __ATOMIC_SEQ_CST);
-	CHECK(begun && done && memcmp(gpa(0), zero, CANARY_LEN) == 0,
+	tally_check(begun && done && memcmp(gpa(0), zero, CANARY_LEN) == 0,
 	    "rx: a reset waits for the read filling a chain to finish");
 	(void)poll(NULL, 0, DRAIN_QUIET_MS);
-	CHECK(reg_read(R_INT_STATUS) == 0,
+	tally_check(reg_read(R_INT_STATUS) == 0,
 	    "rx: the pass the reset cut raises no interrupt on the new device");
 	(void)sem_destroy(&readv_begun);
 
@@ -1028,7 +1035,7 @@ test_rx_reset(void)
 	peer_send(peer, frame, 20);
 	for (i = 0; i < WAIT_MS && used_idx(VNET_RXQ) == 0; i++)
 		(void)poll(NULL, 0, 1);
-	CHECK(!WEDGED && vmm_halt == 0 && used_idx(VNET_RXQ) >= 1 &&
+	tally_check(!WEDGED && vmm_halt == 0 && used_idx(VNET_RXQ) >= 1 &&
 	    memcmp(gpa(0), zero, CANARY_LEN) == 0,
 	    "rx: resets under traffic touch no dead ring, and service resumes");
 	dev_stop();
@@ -1049,22 +1056,25 @@ test_tx(int peer)
 
 	/* One chain, one descriptor: the header is stripped, the frame sent. */
 	tx_frame(0, frame, 200);
-	CHECK(used_idx(VNET_TXQ) == 1, "tx: the chain returns inside the notify");
+	tally_check(used_idx(VNET_TXQ) == 1,
+	    "tx: the chain returns inside the notify");
 	used_elem(VNET_TXQ, 0, &id, &len);
-	CHECK(id == 0 && len == 0, "tx: used len is 0 for a readable chain");
+	tally_check(id == 0 && len == 0,
+	    "tx: used len is 0 for a readable chain");
 	n = peer_recv(peer, got, sizeof(got));
-	CHECK(n == 200 && memcmp(got, frame, 200) == 0,
+	tally_check(n == 200 && memcmp(got, frame, 200) == 0,
 	    "tx: the frame reaches the tap without its header");
-	CHECK(reg_read(R_INT_STATUS) == INT_VRING, "tx: the interrupt fires");
+	tally_check(reg_read(R_INT_STATUS) == INT_VRING,
+	    "tx: the interrupt fires");
 	reg_write(R_INT_ACK, INT_VRING);
 
 	/* The driver may opt out of the tx interrupt. */
 	avail_flags(VNET_TXQ, AVAIL_F_NO_INTERRUPT);
 	tx_frame(1, frame, 60);
-	CHECK(used_idx(VNET_TXQ) == 2 && reg_read(R_INT_STATUS) == 0,
+	tally_check(used_idx(VNET_TXQ) == 2 && reg_read(R_INT_STATUS) == 0,
 	    "tx: no interrupt when the driver opted out");
 	n = peer_recv(peer, got, sizeof(got));
-	CHECK(n == 60 && memcmp(got, frame, 60) == 0,
+	tally_check(n == 60 && memcmp(got, frame, 60) == 0,
 	    "tx: the opted-out frame arrives");
 	avail_flags(VNET_TXQ, 0);
 
@@ -1075,9 +1085,10 @@ test_tx(int peer)
 	desc_set(VNET_TXQ, 3, TX_BUF(2) + HDR, 80, 0, 0);
 	avail_push(VNET_TXQ, 2);
 	reg_write(R_QUEUE_NOTIFY, VNET_TXQ);
-	CHECK(used_idx(VNET_TXQ) == 3, "tx: a header-then-frame chain returns");
+	tally_check(used_idx(VNET_TXQ) == 3,
+	    "tx: a header-then-frame chain returns");
 	n = peer_recv(peer, got, sizeof(got));
-	CHECK(n == 80 && memcmp(got, frame, 80) == 0,
+	tally_check(n == 80 && memcmp(got, frame, 80) == 0,
 	    "tx: the split header is stripped, the frame whole");
 
 	/* The header split across two descriptors, with an empty one between.
@@ -1088,10 +1099,10 @@ test_tx(int peer)
 	desc_set(VNET_TXQ, 6, TX_BUF(4) + 4, HDR - 4 + 196, 0, 0);
 	avail_push(VNET_TXQ, 4);
 	reg_write(R_QUEUE_NOTIFY, VNET_TXQ);
-	CHECK(used_idx(VNET_TXQ) == 4,
+	tally_check(used_idx(VNET_TXQ) == 4,
 	    "tx: a header split across descriptors returns");
 	n = peer_recv(peer, got, sizeof(got));
-	CHECK(n == 196 && memcmp(got, frame + HDR, 196) == 0,
+	tally_check(n == 196 && memcmp(got, frame + HDR, 196) == 0,
 	    "tx: the frame is what follows the 12th byte, wherever it falls");
 
 	/* A frame that ends exactly at the top of RAM. */
@@ -1100,22 +1111,22 @@ test_tx(int peer)
 	desc_set(VNET_TXQ, 7, RAM_SIZE - HDR - MINF, HDR + MINF, 0, 0);
 	avail_push(VNET_TXQ, 7);
 	reg_write(R_QUEUE_NOTIFY, VNET_TXQ);
-	CHECK(used_idx(VNET_TXQ) == 5 && !WEDGED,
+	tally_check(used_idx(VNET_TXQ) == 5 && !WEDGED,
 	    "tx: a frame ending at RAM's end serves");
 	n = peer_recv(peer, got, sizeof(got));
-	CHECK(n == MINF && memcmp(got, "ends-at-the-to", MINF) == 0,
+	tally_check(n == MINF && memcmp(got, "ends-at-the-to", MINF) == 0,
 	    "tx: that frame reaches the tap");
 
 	/* A chain shorter than the mandatory header: dropped, not hostile. */
 	desc_set(VNET_TXQ, 8, TX_BUF(8), HDR - 1, 0, 0);
 	avail_push(VNET_TXQ, 8);
 	reg_write(R_QUEUE_NOTIFY, VNET_TXQ);
-	CHECK(used_idx(VNET_TXQ) == 6 && !WEDGED,
+	tally_check(used_idx(VNET_TXQ) == 6 && !WEDGED,
 	    "tx: a chain too short for the header drops, returns its buffer");
 
 	/* The largest frame, 1518 bytes, is sent; one byte more is not. */
 	tx_frame(12, frame, FMAX);
-	CHECK(used_idx(VNET_TXQ) == 7 &&
+	tally_check(used_idx(VNET_TXQ) == 7 &&
 	    peer_recv(peer, got, sizeof(got)) == FMAX &&
 	    memcmp(got, frame, FMAX) == 0,
 	    "tx: a 1518-byte frame is sent whole");
@@ -1124,10 +1135,10 @@ test_tx(int peer)
 	desc_set(VNET_TXQ, 9, TX_BUF(9), HDR + FMAX + 1, 0, 0);
 	avail_push(VNET_TXQ, 9);
 	reg_write(R_QUEUE_NOTIFY, VNET_TXQ);
-	CHECK(used_idx(VNET_TXQ) == 8 && !WEDGED,
+	tally_check(used_idx(VNET_TXQ) == 8 && !WEDGED,
 	    "tx: an oversize frame drops, returns its buffer");
 	tx_frame(10, frame, MINF);
-	CHECK(used_idx(VNET_TXQ) == 9 &&
+	tally_check(used_idx(VNET_TXQ) == 9 &&
 	    peer_recv(peer, got, sizeof(got)) == MINF,
 	    "tx: the device serves the next frame after a drop");
 
@@ -1143,11 +1154,11 @@ test_tx(int peer)
 	avail_push(VNET_TXQ, 11);
 	reg_write(R_QUEUE_NOTIFY, VNET_TXQ);
 	tx_frame(12, frame, MINF - 1);
-	CHECK(used_idx(VNET_TXQ) == 11 && !WEDGED,
+	tally_check(used_idx(VNET_TXQ) == 11 && !WEDGED,
 	    "tx: an empty and a 13-byte frame drop, their buffers return");
 	tx_frame(13, frame + 1, MINF);
 	n = peer_recv(peer, got, sizeof(got));
-	CHECK(used_idx(VNET_TXQ) == 12 && n == MINF &&
+	tally_check(used_idx(VNET_TXQ) == 12 && n == MINF &&
 	    memcmp(got, frame + 1, MINF) == 0,
 	    "tx: no runt reached the wire, the next frame did");
 }
@@ -1170,7 +1181,7 @@ test_tx_limits(int peer)
 	}
 	avail_push(VNET_TXQ, 0);
 	reg_write(R_QUEUE_NOTIFY, VNET_TXQ);
-	CHECK(used_idx(VNET_TXQ) == 1 && !WEDGED &&
+	tally_check(used_idx(VNET_TXQ) == 1 && !WEDGED &&
 	    peer_recv(peer, got, sizeof(got)) == QNUM - 1,
 	    "tx: a chain exactly one ring long is legal");
 
@@ -1188,27 +1199,28 @@ test_tx_limits(int peer)
 		if (i == WRAP_CHAINS - 1)
 			break;
 	}
-	CHECK(used_idx(VNET_TXQ) == 0 && avail_idx[VNET_TXQ] == 0 && !WEDGED,
+	tally_check(used_idx(VNET_TXQ) == 0 && avail_idx[VNET_TXQ] == 0 &&
+	    !WEDGED,
 	    "tx: the used index wraps with the avail index");
 	tx_frame(0, (const uint8_t *)"wrap-wrap-wrap", MINF);
-	CHECK(used_idx(VNET_TXQ) == 1 &&
+	tally_check(used_idx(VNET_TXQ) == 1 &&
 	    peer_recv(peer, got, sizeof(got)) == MINF,
 	    "tx: service continues past the wrap");
 
 	/* The smallest ring. */
 	negotiate(VNET_F_MAC, VF_VERSION_1);
 	(void)queue_setup(0, QNUM, Q_DESC(0), Q_AVAIL(0), Q_USED(0));
-	CHECK(queue_setup(1, 1, Q_DESC(1), Q_AVAIL(1), Q_USED(1)) == 1,
+	tally_check(queue_setup(1, 1, Q_DESC(1), Q_AVAIL(1), Q_USED(1)) == 1,
 	    "tx: a ring of one is a valid size");
 	reg_write(R_STATUS, STATUS_LIVE);
 	tx_frame(0, (const uint8_t *)"ring-of-one-01", MINF);
-	CHECK(used_idx(VNET_TXQ) == 1 &&
+	tally_check(used_idx(VNET_TXQ) == 1 &&
 	    peer_recv(peer, got, sizeof(got)) == MINF,
 	    "tx: a ring of one serves");
 	desc_set(VNET_TXQ, 0, TX_BUF(0), 1, DESC_F_NEXT, 0);
 	avail_push(VNET_TXQ, 0);
 	reg_write(R_QUEUE_NOTIFY, VNET_TXQ);
-	CHECK(WEDGED && vmm_halt == VMM_HALT_HOSTILE,
+	tally_check(WEDGED && vmm_halt == VMM_HALT_HOSTILE,
 	    "tx: a chain longer than a ring of one is hostile");
 }
 
@@ -1252,7 +1264,7 @@ test_tx_overflow(void)
 	desc_set(VNET_TXQ, 1, 0, 0x40000200U, 0, 0);
 	avail_push(VNET_TXQ, 0);
 	reg_write(R_QUEUE_NOTIFY, VNET_TXQ);
-	CHECK(used_idx(VNET_TXQ) == 1 && !WEDGED && vmm_halt == 0,
+	tally_check(used_idx(VNET_TXQ) == 1 && !WEDGED && vmm_halt == 0,
 	    "tx: a chain whose lengths overflow 32 bits is dropped, not copied");
 	dev_stop();
 
@@ -1286,7 +1298,7 @@ test_tx_parked(void)
 	 */
 	for (i = 0; i < PARK_FRAMES; i++)
 		tx_frame((uint16_t)i, frame, PARK_FLEN);
-	CHECK(used_idx(VNET_TXQ) != avail_idx[VNET_TXQ] && !WEDGED,
+	tally_check(used_idx(VNET_TXQ) != avail_idx[VNET_TXQ] && !WEDGED,
 	    "tx: a full tap parks the chain and the notify returns");
 
 	/*
@@ -1304,9 +1316,10 @@ test_tx_parked(void)
 		else
 			(void)poll(NULL, 0, 1);
 	}
-	CHECK(used_idx(VNET_TXQ) == avail_idx[VNET_TXQ] && !WEDGED,
+	tally_check(used_idx(VNET_TXQ) == avail_idx[VNET_TXQ] && !WEDGED,
 	    "tx: the parked backlog drains as the tap is read");
-	CHECK(drained > 0, "tx: the parked frames actually crossed the wire");
+	tally_check(drained > 0,
+	    "tx: the parked frames actually crossed the wire");
 
 	/*
 	 * A tx queue READY drops the parked iovec.  The chains are still in
@@ -1326,7 +1339,7 @@ test_tx_parked(void)
 	    peer_recv(peer, got, sizeof(got)) > 0; drained++)
 		continue;
 	drained += peer_drain(peer, 0x5a, NULL);	/* anything extra */
-	CHECK(!WEDGED && drained == PARK_FRAMES &&
+	tally_check(!WEDGED && drained == PARK_FRAMES &&
 	    used_idx(VNET_TXQ) == avail_idx[VNET_TXQ],
 	    "tx: a READY over a parked chain: every frame crosses once");
 
@@ -1345,10 +1358,10 @@ test_tx_parked(void)
 		memset(gpa(TX_BUF(i)), 0xbb, HDR + PARK_FLEN);
 	driver_up();
 	(void)peer_drain(peer, 0xbb, &stale);
-	CHECK(stale == 0 && used_idx(VNET_TXQ) == 0,
+	tally_check(stale == 0 && used_idx(VNET_TXQ) == 0,
 	    "tx: after a reset nothing stale is sent, no old head returns");
 	tx_frame(0, (const uint8_t *)"after-a-reset!", MINF);
-	CHECK(used_idx(VNET_TXQ) == 1 &&
+	tally_check(used_idx(VNET_TXQ) == 1 &&
 	    peer_recv(peer, got, sizeof(got)) == MINF &&
 	    memcmp(got, "after-a-reset!", MINF) == 0,
 	    "tx: the new ring serves its own first frame");
@@ -1366,7 +1379,7 @@ test_tx_parked(void)
 	reg_write(R_STATUS, VIRTIO_S_ACKNOWLEDGE | VIRTIO_S_DRIVER |
 	    VIRTIO_S_FEATURES_OK);
 	(void)peer_drain(peer, 0x5a, NULL);
-	CHECK(cpu_ms_over(SPIN_WINDOW_MS) < SPIN_CPU_MS && !WEDGED,
+	tally_check(cpu_ms_over(SPIN_WINDOW_MS) < SPIN_CPU_MS && !WEDGED,
 	    "tx: a parked chain on a queue not live does not spin");
 	/* DRIVER_OK again, no kick: the status write wakes the io thread. */
 	reg_write(R_STATUS, STATUS_LIVE);
@@ -1376,7 +1389,7 @@ test_tx_parked(void)
 			continue;
 		(void)poll(NULL, 0, 1);
 	}
-	CHECK(used_idx(VNET_TXQ) == avail_idx[VNET_TXQ] && !WEDGED,
+	tally_check(used_idx(VNET_TXQ) == avail_idx[VNET_TXQ] && !WEDGED,
 	    "tx: DRIVER_OK again resumes the parked backlog, no kick");
 	dev_stop();
 }
@@ -1399,7 +1412,7 @@ test_tap_gone(void)
 	peer_fd = -1;
 	for (i = 0; i < WAIT_MS && fcntl(dev_fd, F_GETFD) != -1; i++)
 		(void)poll(NULL, 0, 1);
-	CHECK(fcntl(dev_fd, F_GETFD) == -1 && vmm_halt == 0 && !WEDGED &&
+	tally_check(fcntl(dev_fd, F_GETFD) == -1 && vmm_halt == 0 && !WEDGED &&
 	    cpu_ms_over(SPIN_WINDOW_MS) < SPIN_CPU_MS,
 	    "tap: a hang-up before the driver is up reaps the tap, no spin");
 	dev_stop();
@@ -1415,7 +1428,7 @@ test_tap_gone(void)
 		tx_frame((uint16_t)i, (const uint8_t *)big, PARK_FLEN);
 	(void)close(peer);
 	peer_fd = -1;
-	CHECK(wait_used(VNET_TXQ, avail_idx[VNET_TXQ]) && !WEDGED,
+	tally_check(wait_used(VNET_TXQ, avail_idx[VNET_TXQ]) && !WEDGED,
 	    "tap: a hang-up returns the parked chain and the backlog");
 	dev_stop();
 
@@ -1427,10 +1440,10 @@ test_tap_gone(void)
 	/* The io thread sees the hang-up and reaps the tap. */
 	for (i = 0; i < WAIT_MS && fcntl(dev_fd, F_GETFD) != -1; i++)
 		(void)poll(NULL, 0, 1);
-	CHECK(fcntl(dev_fd, F_GETFD) == -1 && vmm_halt == 0 && !WEDGED,
+	tally_check(fcntl(dev_fd, F_GETFD) == -1 && vmm_halt == 0 && !WEDGED,
 	    "tap: the tap's hang-up does not halt the guest");
 	tx_frame(0, (const uint8_t *)"void-void-void", MINF);
-	CHECK(used_idx(VNET_TXQ) == 1 && !WEDGED,
+	tally_check(used_idx(VNET_TXQ) == 1 && !WEDGED,
 	    "tap: with the tap gone a tx frame vanishes, the chain returns");
 	dev_stop();
 
@@ -1445,15 +1458,15 @@ test_tap_gone(void)
 	if (shutdown(peer, SHUT_RD) != 0)
 		err(1, "shutdown");
 	tx_frame(0, (const uint8_t *)"lost-lost-lost", MINF);
-	CHECK(used_idx(VNET_TXQ) == 1 && !WEDGED && vmm_halt == 0,
+	tally_check(used_idx(VNET_TXQ) == 1 && !WEDGED && vmm_halt == 0,
 	    "tap: a failed tx write drops the link, not the guest");
 	/* The io thread wakes on the flag and reaps the tap. */
 	for (i = 0; i < WAIT_MS && fcntl(dev_fd, F_GETFD) != -1; i++)
 		(void)poll(NULL, 0, 1);
-	CHECK(fcntl(dev_fd, F_GETFD) == -1,
+	tally_check(fcntl(dev_fd, F_GETFD) == -1,
 	    "tap: the io thread reaps a tap a failed write flagged");
 	tx_frame(1, (const uint8_t *)"more-more-more", MINF);
-	CHECK(wait_used(VNET_TXQ, 2) && !WEDGED,
+	tally_check(wait_used(VNET_TXQ, 2) && !WEDGED,
 	    "tap: after the link is down chains still return and frames vanish");
 	dev_stop();
 }
@@ -1467,40 +1480,45 @@ test_window(void)
 
 	dev_start(0);
 	memset(data, 0xaa, sizeof(data));
-	CHECK(vnet_mmio(&vm, VNET_MMIO_BASE - 4, 4, data, 0) == 0 &&
+	tally_check(vnet_mmio(&vm, VNET_MMIO_BASE - 4, 4, data, 0) == 0 &&
 	    vnet_mmio(&vm, VNET_MMIO_BASE + VNET_MMIO_SIZE, 4, data, 0) == 0 &&
 	    vnet_mmio(&vm, 0, 4, data, 1) == 0,
 	    "window: addresses outside it are not ours");
-	CHECK(vnet_mmio(&vm, VNET_MMIO_BASE + R_MAGIC, 1, data, 0) == 1 &&
+	tally_check(vnet_mmio(&vm, VNET_MMIO_BASE + R_MAGIC, 1, data, 0) == 1 &&
 	    data[0] == 0 && data[1] == 0xaa,
 	    "window: a 1-byte control read is ours and reads zero, no more");
 	memset(data, 0xaa, sizeof(data));
-	CHECK(vnet_mmio(&vm, VNET_MMIO_BASE + R_MAGIC, 8, data, 0) == 1 &&
+	tally_check(vnet_mmio(&vm, VNET_MMIO_BASE + R_MAGIC, 8, data, 0) == 1 &&
 	    data[7] == 0, "window: an 8-byte control read is ours and reads zero");
-	CHECK(vnet_mmio(&vm, VNET_MMIO_BASE + R_MAGIC, 4096, data, 0) == 1,
+	tally_check(vnet_mmio(&vm, VNET_MMIO_BASE + R_MAGIC, 4096, data,
+	    0) == 1,
 	    "window: an over-long access inside the window is ours, ignored");
 
 	driver_up();
 	memset(data, 0, sizeof(data));
-	CHECK(vnet_mmio(&vm, VNET_MMIO_BASE + R_STATUS, 1, data, 1) == 1 &&
+	tally_check(vnet_mmio(&vm, VNET_MMIO_BASE + R_STATUS, 1, data,
+	    1) == 1 &&
 	    reg_read(R_STATUS) == STATUS_LIVE,
 	    "window: a 1-byte control write is ours and changes nothing");
 
 	/* The config space is read at its natural width, and read-only. */
 	memset(data, 0xaa, sizeof(data));
-	CHECK(vnet_mmio(&vm, VNET_MMIO_BASE + R_CONFIG, 2, data, 0) == 1 &&
+	tally_check(vnet_mmio(&vm, VNET_MMIO_BASE + R_CONFIG, 2, data,
+	    0) == 1 &&
 	    (data[0] & 0x03) == 0x02,
 	    "window: a 2-byte config read returns MAC bytes");
 	memset(data, 0xaa, sizeof(data));
-	CHECK(vnet_mmio(&vm, VNET_MMIO_BASE + R_CONFIG + VNET_CFG_MAC_LEN, 4,
+	tally_check(vnet_mmio(&vm, VNET_MMIO_BASE + R_CONFIG + VNET_CFG_MAC_LEN,
+	    4,
 	    data, 0) == 1 && data[0] == 0 && data[3] == 0,
 	    "window: config past the MAC reads zero");
 	data[0] = 0xff;
-	CHECK(vnet_mmio(&vm, VNET_MMIO_BASE + R_CONFIG, 1, data, 1) == 1,
+	tally_check(vnet_mmio(&vm, VNET_MMIO_BASE + R_CONFIG, 1, data, 1) == 1,
 	    "window: a config write is accepted and ignored");
 	memset(data, 0, sizeof(data));
 	(void)vnet_mmio(&vm, VNET_MMIO_BASE + R_CONFIG, 1, data, 0);
-	CHECK((data[0] & 0x03) == 0x02, "window: the config write changed nothing");
+	tally_check((data[0] & 0x03) == 0x02,
+	    "window: the config write changed nothing");
 
 	/* Writes to a queue we lack, and a stray notify, do nothing. */
 	reg_write(R_QUEUE_SEL, 9);
@@ -1509,14 +1527,16 @@ test_window(void)
 	reg_write(R_QUEUE_READY, 1);
 	reg_write(R_QUEUE_NOTIFY, 5);
 	reg_write(R_CONFIG_GEN, 0x1);		/* an unhandled control register */
-	CHECK(reg_read(R_QUEUE_READY) == 0 && reg_read(R_STATUS) == STATUS_LIVE,
+	tally_check(reg_read(R_QUEUE_READY) == 0 &&
+	    reg_read(R_STATUS) == STATUS_LIVE,
 	    "window: geometry on a queue we lack, and a stray notify, do nothing");
 
 	memset(data, 0, sizeof(data));
-	CHECK(vnet_mmio(&vm, VNET_MMIO_BASE + R_STATUS, 4, data, 1) == 1 &&
+	tally_check(vnet_mmio(&vm, VNET_MMIO_BASE + R_STATUS, 4, data,
+	    1) == 1 &&
 	    reg_read(R_STATUS) == 0, "window: a 4-byte write of 0 resets");
 	reg_write(R_QUEUE_SEL, 0);
-	CHECK(reg_read(R_QUEUE_READY) == 0 && reg_read(R_INT_STATUS) == 0,
+	tally_check(reg_read(R_QUEUE_READY) == 0 && reg_read(R_INT_STATUS) == 0,
 	    "reset: queues not ready, no interrupt pending");
 	dev_stop();
 }
@@ -1546,25 +1566,26 @@ test_live_geometry(void)
 		reg_write(R_QUEUE_SEL, VNET_TXQ);
 		reg_write((uint64_t)regs[i].reg, 0xdead0001);
 		tx_frame((uint16_t)i, (const uint8_t *)"live-live-live", MINF);
-		CHECK(used_idx(VNET_TXQ) == i + 1 && !WEDGED &&
-		    peer_recv(peer, got, sizeof(got)) == MINF, regs[i].name);
+		tally_check(used_idx(VNET_TXQ) == i + 1 && !WEDGED &&
+		    peer_recv(peer, got, sizeof(got)) == MINF,
+		    "%s", regs[i].name);
 	}
 
 	/* READY 0 stops service; READY 1 re-checks what is stored. */
 	reg_write(R_QUEUE_SEL, VNET_TXQ);
 	reg_write(R_QUEUE_READY, 0);
 	tx_frame(10, (const uint8_t *)"off-off-off-of", MINF);
-	CHECK(used_idx(VNET_TXQ) == i && !WEDGED,
+	tally_check(used_idx(VNET_TXQ) == i && !WEDGED,
 	    "geometry: READY 0 on a live queue stops service");
 	reg_write(R_QUEUE_READY, 1);
 	reg_write(R_QUEUE_NOTIFY, VNET_TXQ);
-	CHECK(used_idx(VNET_TXQ) == i + 1 &&
+	tally_check(used_idx(VNET_TXQ) == i + 1 &&
 	    peer_recv(peer, got, sizeof(got)) == MINF,
 	    "geometry: READY 1 again re-validates and serves the backlog");
 	reg_write(R_QUEUE_READY, 0);
 	reg_write(R_QUEUE_DRV_LO, (uint32_t)Q_AVAIL(1) + 1);
 	reg_write(R_QUEUE_READY, 1);
-	CHECK(reg_read(R_QUEUE_READY) == 0 && WEDGED &&
+	tally_check(reg_read(R_QUEUE_READY) == 0 && WEDGED &&
 	    vmm_halt == VMM_HALT_HOSTILE,
 	    "geometry: READY 1 with bad geometry stored is hostile");
 	dev_stop();
@@ -1613,14 +1634,15 @@ test_hostile_geometry(void)
 	negotiate(VNET_F_MAC, VF_VERSION_1);
 	reg_write(R_STATUS, VIRTIO_S_ACKNOWLEDGE | VIRTIO_S_DRIVER |
 	    VIRTIO_S_FEATURES_OK | VIRTIO_S_NEEDS_RESET);
-	CHECK((reg_read(R_STATUS) & VIRTIO_S_NEEDS_RESET) == 0,
+	tally_check((reg_read(R_STATUS) & VIRTIO_S_NEEDS_RESET) == 0,
 	    "hostile: the driver cannot set NEEDS_RESET on itself");
 	for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
 		negotiate(VNET_F_MAC, VF_VERSION_1);
 		vmm_halt = 0;
-		CHECK(queue_setup(0, bad[i].num, bad[i].desc, bad[i].avail,
+		tally_check(queue_setup(0, bad[i].num, bad[i].desc,
+		    bad[i].avail,
 		    bad[i].used) == 0 && WEDGED &&
-		    vmm_halt == VMM_HALT_HOSTILE, bad[i].name);
+		    vmm_halt == VMM_HALT_HOSTILE, "%s", bad[i].name);
 	}
 	dev_stop();
 }
@@ -1665,7 +1687,8 @@ test_hostile_rx(void)
 		avail_push(VNET_RXQ, bad[i].head);
 		reg_write(R_QUEUE_NOTIFY, VNET_RXQ);
 		peer_send(peer, f, sizeof(f));
-		CHECK(wait_wedged() && vmm_halt == VMM_HALT_HOSTILE, bad[i].name);
+		tally_check(wait_wedged() && vmm_halt == VMM_HALT_HOSTILE,
+		    "%s", bad[i].name);
 		/*
 		 * The liar was wedged before a byte was read, so its frame
 		 * is still on the wire: an honest ring after the reset
@@ -1676,7 +1699,8 @@ test_hostile_rx(void)
 		ok = wait_used(VNET_RXQ, 1) && rx_check(f, sizeof(f));
 		(void)rx_post(RXBUF);
 		peer_send(peer, r, sizeof(r));
-		CHECK(ok && wait_used(VNET_RXQ, 2) && rx_check(r, sizeof(r)),
+		tally_check(ok && wait_used(VNET_RXQ, 2) && rx_check(r,
+		    sizeof(r)),
 		    "hostile: after a reset the waiting frame, then its own");
 	}
 
@@ -1689,11 +1713,12 @@ test_hostile_rx(void)
 	if (!wait_wedged())
 		errx(1, "could not wedge for the persistence checks");
 	reg_write(R_STATUS, STATUS_LIVE);
-	CHECK(WEDGED, "hostile: NEEDS_RESET survives a status rewrite");
+	tally_check(WEDGED, "hostile: NEEDS_RESET survives a status rewrite");
 	tx_frame(0, (const uint8_t *)"wedged-no-no-1", MINF);
-	CHECK(used_idx(VNET_TXQ) == 0, "hostile: a wedged device returns no chains");
+	tally_check(used_idx(VNET_TXQ) == 0,
+	    "hostile: a wedged device returns no chains");
 	reg_write(R_STATUS, 0);
-	CHECK(reg_read(R_STATUS) == 0, "hostile: only reset clears it");
+	tally_check(reg_read(R_STATUS) == 0, "hostile: only reset clears it");
 	dev_stop();
 }
 
@@ -1728,11 +1753,11 @@ test_hostile_tx(void)
 		    bad[i].next);
 		avail_push(VNET_TXQ, 0);
 		reg_write(R_QUEUE_NOTIFY, VNET_TXQ);
-		CHECK(WEDGED && used_idx(VNET_TXQ) == 0 &&
-		    vmm_halt == VMM_HALT_HOSTILE, bad[i].name);
+		tally_check(WEDGED && used_idx(VNET_TXQ) == 0 &&
+		    vmm_halt == VMM_HALT_HOSTILE, "%s", bad[i].name);
 		driver_up();
 		tx_frame(0, (const uint8_t *)"ok-ok-ok-ok-ok", MINF);
-		CHECK(peer_recv(peer, got, sizeof(got)) == MINF &&
+		tally_check(peer_recv(peer, got, sizeof(got)) == MINF &&
 		    memcmp(got, "ok-ok-ok-ok-ok", MINF) == 0,
 		    "hostile: nothing of the hostile chain reached the tap");
 	}
@@ -1750,7 +1775,7 @@ test_hostile_idx(void)
 	vmm_halt = 0;
 	st16(Q_AVAIL(VNET_TXQ) + VRING_AVAIL_IDX, (uint16_t)(QNUM + 1));
 	reg_write(R_QUEUE_NOTIFY, VNET_TXQ);
-	CHECK(WEDGED && vmm_halt == VMM_HALT_HOSTILE,
+	tally_check(WEDGED && vmm_halt == VMM_HALT_HOSTILE,
 	    "hostile: a tx avail index jump wedges the device");
 
 	driver_up();
@@ -1758,14 +1783,15 @@ test_hostile_idx(void)
 	tx_frame(0, (const uint8_t *)"idx-frame-0001", MINF);
 	tx_frame(1, (const uint8_t *)"idx-frame-0002", MINF);
 	tx_frame(2, (const uint8_t *)"idx-frame-0003", MINF);
-	CHECK(used_idx(VNET_TXQ) == 3 &&
+	tally_check(used_idx(VNET_TXQ) == 3 &&
 	    peer_recv(peer, got, sizeof(got)) == MINF &&
 	    peer_recv(peer, got, sizeof(got)) == MINF &&
 	    peer_recv(peer, got, sizeof(got)) == MINF,
 	    "hostile: three chains served before the index goes backwards");
 	st16(Q_AVAIL(VNET_TXQ) + VRING_AVAIL_IDX, 1);
 	reg_write(R_QUEUE_NOTIFY, VNET_TXQ);
-	CHECK(WEDGED && vmm_halt == VMM_HALT_HOSTILE && used_idx(VNET_TXQ) == 3,
+	tally_check(WEDGED && vmm_halt == VMM_HALT_HOSTILE &&
+	    used_idx(VNET_TXQ) == 3,
 	    "hostile: a tx avail index behind the served chains wedges");
 
 	/* The rx avail ring lies the same way, on its own queue. */
@@ -1776,7 +1802,7 @@ test_hostile_idx(void)
 	st16(Q_AVAIL(VNET_RXQ) + VRING_AVAIL_IDX, (uint16_t)(QNUM + 2));
 	reg_write(R_QUEUE_NOTIFY, VNET_RXQ);
 	peer_send(peer, (const uint8_t *)"rx", 2);
-	CHECK(wait_wedged() && vmm_halt == VMM_HALT_HOSTILE,
+	tally_check(wait_wedged() && vmm_halt == VMM_HALT_HOSTILE,
 	    "hostile: an rx avail index jump wedges the device");
 	dev_stop();
 }
@@ -1866,9 +1892,9 @@ real_tap(void)
 	struct sockaddr_ll	sll;
 	struct ifreq		ifr;
 	uint16_t		slot;
-	int			fd, ps, ctl, v6, one = 1;
+	int			fd, ps, ctl, v6, one = 1, fails0;
 
-	failures = 0;
+	fails0 = tally_failed();
 	(void)alarm(TAP_WATCHDOG_S);
 	if (unshare(CLONE_NEWUSER | CLONE_NEWNET) != 0)
 		return (TAP_SKIP);
@@ -1915,12 +1941,12 @@ real_tap(void)
 	/* Guest to host: a 1514- and a 1518-byte frame, by writev. */
 	tap_frame(f, ETH_FRAME, 1);
 	tx_frame(0, f, ETH_FRAME);
-	CHECK(tap_capture(ps, got, sizeof(got)) == ETH_FRAME &&
+	tally_check(tap_capture(ps, got, sizeof(got)) == ETH_FRAME &&
 	    memcmp(got, f, ETH_FRAME) == 0,
 	    "tap: a 1514-byte frame crosses a real tap whole");
 	tap_frame(f, FMAX, 6);
 	tx_frame(1, f, FMAX);
-	CHECK(tap_capture(ps, got, sizeof(got)) == FMAX &&
+	tally_check(tap_capture(ps, got, sizeof(got)) == FMAX &&
 	    memcmp(got, f, FMAX) == 0,
 	    "tap: a 1518-byte frame crosses a real tap whole");
 
@@ -1933,17 +1959,17 @@ real_tap(void)
 	tx_frame(2, f, MINF - 1);
 	slot = rx_post(LINUX_RXBUF);
 	tap_frame(f, 60, 2);
-	CHECK(tap_send_rx(ps, slot, f, 60) == HDR + 60,
+	tally_check(tap_send_rx(ps, slot, f, 60) == HDR + 60,
 	    "tap: after a 13-byte frame the link is up, host to guest");
 	tx_frame(3, f, 60);
-	CHECK(tap_capture(ps, got, sizeof(got)) == 60 &&
+	tally_check(tap_capture(ps, got, sizeof(got)) == 60 &&
 	    memcmp(got, f, 60) == 0,
 	    "tap: after a 13-byte frame the link is up, guest to host");
 
 	/* Host to guest: 1514 bytes into exactly a Linux buffer. */
 	slot = rx_post(LINUX_RXBUF);
 	tap_frame(f, ETH_FRAME, 3);
-	CHECK(tap_send_rx(ps, slot, f, ETH_FRAME) == HDR + ETH_FRAME &&
+	tally_check(tap_send_rx(ps, slot, f, ETH_FRAME) == HDR + ETH_FRAME &&
 	    memcmp(gpa(RX_BUF(slot)) + HDR, f, ETH_FRAME) == 0,
 	    "tap: a 1514-byte frame lands whole in a 12 + 1518 buffer");
 
@@ -1957,29 +1983,29 @@ real_tap(void)
 		err(1, "tap: mtu");
 	slot = rx_post(LINUX_RXBUF);
 	tap_frame(f, 1600, 4);
-	CHECK(tap_send_rx(ps, slot, f, 1600) == 0,
+	tally_check(tap_send_rx(ps, slot, f, 1600) == 0,
 	    "tap: a frame larger than the chain is dropped, not cut");
 	slot = rx_post(RXBUF);
 	tap_frame(f, 100, 5);
-	CHECK(tap_send_rx(ps, slot, f, 100) == HDR + 100 &&
+	tally_check(tap_send_rx(ps, slot, f, 100) == HDR + 100 &&
 	    memcmp(gpa(RX_BUF(slot)) + HDR, f, 100) == 0,
 	    "tap: after the drop a frame that fits lands");
 
 	/* The largest frame fills a Linux buffer; one byte more drops. */
 	slot = rx_post(LINUX_RXBUF);
 	tap_frame(f, FMAX, 7);
-	CHECK(tap_send_rx(ps, slot, f, FMAX) == HDR + FMAX &&
+	tally_check(tap_send_rx(ps, slot, f, FMAX) == HDR + FMAX &&
 	    memcmp(gpa(RX_BUF(slot)) + HDR, f, FMAX) == 0,
 	    "tap: a 1518-byte frame lands whole in a 12 + 1518 buffer");
 	slot = rx_post(RXBUF);		/* room: only the cap can drop it */
 	tap_frame(f, FMAX + 1, 8);
-	CHECK(tap_send_rx(ps, slot, f, FMAX + 1) == 0,
+	tally_check(tap_send_rx(ps, slot, f, FMAX + 1) == 0,
 	    "tap: a 1519-byte frame is dropped, not cut");
 
 	vnet_stop();
 	(void)close(ps);
 	(void)close(ctl);
-	return (failures != 0);
+	return (tally_failed() != fails0);
 }
 
 static void
@@ -2003,11 +2029,11 @@ test_real_tap(void)
 	if (WIFEXITED(status) && WEXITSTATUS(status) == TAP_SKIP) {
 		fprintf(stderr, "SKIP: the real tap leg: no user and network "
 		    "namespace, no tun, or IPv6 not settable here\n");
-		CHECK(strict == NULL || strcmp(strict, "1") != 0,
+		tally_check(strict == NULL || strcmp(strict, "1") != 0,
 		    "tap: the real tap leg ran (FAIL_ON_SKIP=1)");
 		return;
 	}
-	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	tally_check(WIFEXITED(status) && WEXITSTATUS(status) == 0,
 	    "tap: every case on the real tap passed");
 }
 
@@ -2208,9 +2234,10 @@ real_uplink(void)
 	uint16_t		slot;
 	pid_t			pid;
 	int			tap, ctl, ps, sv[2], pr[2], pg[2], st, i;
+	int			fails0;
 	char			c;
 
-	failures = 0;
+	fails0 = tally_failed();
 	(void)alarm(TAP_WATCHDOG_S);
 	if (upl_tap(&tap, &ctl, &ifr, plan_mac) != 0)
 		return (TAP_SKIP);
@@ -2219,19 +2246,19 @@ real_uplink(void)
 	 * link with a MAC of the plan's. */
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "socketpair");
-	CHECK(vnet_uplink(&vm, sv[1]) == -1,
+	tally_check(vnet_uplink(&vm, sv[1]) == -1,
 	    "uplink: refuses a descriptor that is not a packet socket");
 	(void)close(sv[0]);
 	(void)close(sv[1]);
 	ps = upl_socket(SOCK_DGRAM, 1);
-	CHECK(vnet_uplink(&vm, ps) == -1, "uplink: refuses SOCK_DGRAM");
+	tally_check(vnet_uplink(&vm, ps) == -1, "uplink: refuses SOCK_DGRAM");
 	(void)close(ps);
 	ps = upl_socket(SOCK_RAW, 0);
-	CHECK(vnet_uplink(&vm, ps) == -1,
+	tally_check(vnet_uplink(&vm, ps) == -1,
 	    "uplink: refuses a packet socket bound to no link");
 	(void)close(ps);
 	ps = upl_socket(SOCK_RAW, 1);
-	CHECK(vnet_uplink(&vm, ps) == -1,
+	tally_check(vnet_uplink(&vm, ps) == -1,
 	    "uplink: refuses a link whose MAC is the plan's (02:00)");
 	(void)close(ps);
 	memcpy(ifr.ifr_hwaddr.sa_data, upl_mac, 6);
@@ -2246,7 +2273,8 @@ real_uplink(void)
 	other.q_off = 2;
 	drv_swap(&other);
 	ps = upl_socket(SOCK_RAW, 1);
-	CHECK(vnet_uplink(&vm, ps) == 0, "uplink: takes its packet socket");
+	tally_check(vnet_uplink(&vm, ps) == 0,
+	    "uplink: takes its packet socket");
 	driver_up();
 	for (i = 0; i < 6; i++) {
 		uint8_t	d[8];
@@ -2255,27 +2283,27 @@ real_uplink(void)
 		(void)vnet_mmio(&vm, VUPL_MMIO_BASE + R_CONFIG + i, 1, d, 0);
 		mac[i] = d[0];
 	}
-	CHECK(memcmp(mac, upl_mac, 6) == 0,
+	tally_check(memcmp(mac, upl_mac, 6) == 0,
 	    "uplink: the guest reads its link's own MAC");
 
 	/* Wire to guest, and guest to wire. */
 	slot = rx_post(RXBUF);
 	upl_frame(f, 200, 1);
-	CHECK(write(tap, f, 200) == 200 && wait_used(VNET_RXQ, 1) &&
+	tally_check(write(tap, f, 200) == 200 && wait_used(VNET_RXQ, 1) &&
 	    rx_check(f, 200), "uplink: a frame from the wire lands");
 	upl_frame(f, 300, 2);
 	tx_frame(0, f, 300);
-	CHECK(upl_wire(tap, got, sizeof(got), WAIT_MS) == 300 &&
+	tally_check(upl_wire(tap, got, sizeof(got), WAIT_MS) == 300 &&
 	    memcmp(got, f, 300) == 0, "uplink: a frame from the guest "
 	    "goes out");
 
 	/* Device 0 untouched: live, its frame on its own wire only. */
 	drv_swap(&other);
-	CHECK(reg_read(R_STATUS) == STATUS_LIVE,
+	tally_check(reg_read(R_STATUS) == STATUS_LIVE,
 	    "uplink: the other device is still live");
 	tap_frame(f, 60, 3);
 	tx_frame(0, f, 60);
-	CHECK(peer_recv(peer_fd, got, sizeof(got)) == 60 &&
+	tally_check(peer_recv(peer_fd, got, sizeof(got)) == 60 &&
 	    upl_wire(tap, got, sizeof(got), 200) == 0,
 	    "uplink: the other device's frame on its own wire alone");
 
@@ -2285,7 +2313,7 @@ real_uplink(void)
 	drv_swap(&other);
 	tap_frame(f, 60, 4);
 	tx_frame(1, f, 60);
-	CHECK(reg_read(R_STATUS) == STATUS_LIVE &&
+	tally_check(reg_read(R_STATUS) == STATUS_LIVE &&
 	    peer_recv(peer_fd, got, sizeof(got)) == 60,
 	    "uplink: its reset leaves the other device live");
 	drv_swap(&other);
@@ -2297,12 +2325,12 @@ real_uplink(void)
 		err(1, "uplink: mtu");
 	upl_frame(f, 1200, 5);
 	tx_frame(0, f, 1200);
-	CHECK(wait_used(VNET_TXQ, 1) &&
+	tally_check(wait_used(VNET_TXQ, 1) &&
 	    upl_wire(tap, got, sizeof(got), 200) == 0,
 	    "uplink: a frame past the MTU is dropped, its chain returned");
 	upl_frame(f, 100, 6);
 	tx_frame(1, f, 100);
-	CHECK(upl_wire(tap, got, sizeof(got), WAIT_MS) == 100,
+	tally_check(upl_wire(tap, got, sizeof(got), WAIT_MS) == 100,
 	    "uplink: after it the link lives");
 
 	/* The link down and up: its error taken, the link lives. */
@@ -2310,7 +2338,7 @@ real_uplink(void)
 		err(1, "uplink: flap");
 	slot = rx_post(RXBUF);
 	upl_frame(f, 100, 7);
-	CHECK(write(tap, f, 100) == 100 && wait_used(VNET_RXQ, 1) &&
+	tally_check(write(tap, f, 100) == 100 && wait_used(VNET_RXQ, 1) &&
 	    rx_check(f, 100), "uplink: after the link went down and up, "
 	    "a frame lands");
 
@@ -2318,7 +2346,7 @@ real_uplink(void)
 	slot = rx_post(RXBUF);
 	__atomic_store_n(&readv_err, ENETDOWN, __ATOMIC_SEQ_CST);
 	upl_frame(f, 100, 8);
-	CHECK(write(tap, f, 100) == 100 && wait_used(VNET_RXQ, 2) &&
+	tally_check(write(tap, f, 100) == 100 && wait_used(VNET_RXQ, 2) &&
 	    rx_check(f, 100), "uplink: a read that says the link went down "
 	    "keeps the link; the frame lands on the next");
 
@@ -2326,7 +2354,7 @@ real_uplink(void)
 	slot = rx_post(RXBUF);
 	__atomic_store_n(&readv_err, EIO, __ATOMIC_SEQ_CST);
 	upl_frame(f, 100, 10);
-	CHECK(write(tap, f, 100) == 100 && wait_used(VNET_RXQ, 3) &&
+	tally_check(write(tap, f, 100) == 100 && wait_used(VNET_RXQ, 3) &&
 	    rx_check(f, 100), "uplink: a read's EIO keeps the link too; the "
 	    "frame lands on the next");
 	(void)slot;
@@ -2336,7 +2364,7 @@ real_uplink(void)
 	f[12] = 0x81;
 	f[13] = 0x00;
 	tx_frame(2, f, 100);
-	CHECK(wait_used(VNET_TXQ, 3) &&
+	tally_check(wait_used(VNET_TXQ, 3) &&
 	    upl_wire_type(tap, 0x8100, got, sizeof(got), 300) == 0,
 	    "uplink: a tagged frame from the guest is dropped");
 
@@ -2364,7 +2392,8 @@ real_uplink(void)
 			ok &= upl_wire(tap, got, sizeof(got), WAIT_MS) == 100 &&
 			    memcmp(got, f, 100) == 0;
 		}
-		CHECK(ok, "uplink: ENETDOWN, ENXIO, ENOBUFS, EMSGSIZE lose "
+		tally_check(ok,
+		    "uplink: ENETDOWN, ENXIO, ENOBUFS, EMSGSIZE lose "
 		    "one frame each; the link lives");
 		__atomic_store_n(&writev_err, EIO, __ATOMIC_SEQ_CST);
 		upl_frame(f, 100, 40);
@@ -2372,7 +2401,7 @@ real_uplink(void)
 		(void)wait_used(VNET_TXQ, ts);
 		upl_frame(f, 100, 41);
 		tx_frame(ts++, f, 100);
-		CHECK(upl_wire(tap, got, sizeof(got), 500) == 0,
+		tally_check(upl_wire(tap, got, sizeof(got), 500) == 0,
 		    "uplink: a send's EIO is a dead link");
 	}
 	dev_stop();		/* both devices */
@@ -2392,7 +2421,8 @@ real_uplink(void)
 	(void)close(pg[0]);
 	c = 'G';
 	upl_frame(f, 100, 9);
-	CHECK(read(pr[0], &c, 1) == 1 && c == 'R' && upl_updown(ctl, 0) == 0 &&
+	tally_check(read(pr[0], &c, 1) == 1 && c == 'R' && upl_updown(ctl,
+	    0) == 0 &&
 	    upl_updown(ctl, 1) == 0 && (c = 'G', write(tap, f, 100)) == 100 &&
 	    write(pg[1], &c, 1) == 1 && waitpid(pid, &st, 0) == pid &&
 	    WIFEXITED(st) && WEXITSTATUS(st) == 0,
@@ -2420,7 +2450,7 @@ real_uplink(void)
 		(void)sendto(ps, f, 60, 0, (struct sockaddr *)&to, sizeof(to));
 		_exit(0);
 	}
-	CHECK(waitpid(pid, &st, 0) == pid && WIFSIGNALED(st) &&
+	tally_check(waitpid(pid, &st, 0) == pid && WIFSIGNALED(st) &&
 	    WTERMSIG(st) == SIGSYS &&
 	    upl_wire(tap, got, sizeof(got), WAIT_MS) == 60,
 	    "uplink: under the trunk's filter send goes out, a sendto with an "
@@ -2428,7 +2458,7 @@ real_uplink(void)
 	(void)close(ps);
 	(void)close(ctl);
 	(void)close(tap);
-	return (failures != 0);
+	return (tally_failed() != fails0);
 }
 
 /*
@@ -2458,12 +2488,13 @@ upl_leg(int (*leg)(void), const char *what)
 		    "namespace, or no tun here\n", what);
 		(void)snprintf(msg, sizeof(msg), "%s: the %s leg ran "
 		    "(FAIL_ON_SKIP=1)", what, what);
-		CHECK(strict == NULL || strcmp(strict, "1") != 0, msg);
+		tally_check(strict == NULL || strcmp(strict, "1") != 0,
+		    "%s", msg);
 		return;
 	}
 	(void)snprintf(msg, sizeof(msg), "%s: every case on the %s leg "
 	    "passed", what, what);
-	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0, msg);
+	tally_check(WIFEXITED(status) && WEXITSTATUS(status) == 0, "%s", msg);
 }
 
 static void
@@ -2485,7 +2516,8 @@ test_real_uplink(void)
 
 	for (i = 0; i < sizeof(macs) / sizeof(macs[0]); i++)
 		ok &= (vnet_uplink_mac_ok(macs[i].mac) == 0) == macs[i].ok;
-	CHECK(ok, "uplink: a NIC's MAC taken; zero, multicast, a plan's and "
+	tally_check(ok,
+	    "uplink: a NIC's MAC taken; zero, multicast, a plan's and "
 	    "the trunk's refused");
 	upl_leg(real_uplink, "uplink");
 }
@@ -2632,13 +2664,13 @@ test_trunk_start(void)
 
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, st) != 0)
 		err(1, "socketpair");
-	CHECK(vnet_start(&vm, st[1], 1, 0) == -1,
+	tally_check(vnet_start(&vm, st[1], 1, 0) == -1,
 	    "trunk: refuses a stream control socket");
 	(void)close(st[0]);
 	(void)close(st[1]);
 	if (net_switch_pair(sv) != 0)
 		err(1, "net_switch_pair");
-	CHECK(vnet_start(&vm, sv[1], 1, 0) == -1,
+	tally_check(vnet_start(&vm, sv[1], 1, 0) == -1,
 	    "trunk: refuses a control socket that takes no descriptors");
 	(void)close(sv[0]);
 	(void)close(sv[1]);
@@ -2647,26 +2679,27 @@ test_trunk_start(void)
 	i = 1;
 	if (setsockopt(sv[1], SOL_SOCKET, SO_PASSCRED, &i, sizeof(i)) != 0)
 		err(1, "SO_PASSCRED");
-	CHECK(vnet_start(&vm, sv[1], 1, 0) == -1,
+	tally_check(vnet_start(&vm, sv[1], 1, 0) == -1,
 	    "trunk: refuses a control socket that takes credentials");
 	(void)close(sv[0]);
 	(void)close(sv[1]);
 
 	trunk_start();
-	CHECK((fcntl(dev_fd, F_GETFL) & O_NONBLOCK) != 0 &&
+	tally_check((fcntl(dev_fd, F_GETFL) & O_NONBLOCK) != 0 &&
 	    (fcntl(dev_fd, F_GETFD) & FD_CLOEXEC) != 0,
 	    "trunk: the control socket is non-blocking and closed on exec");
 	errno = 0;
-	CHECK(send(dev_fd, "x", 1, MSG_DONTWAIT | MSG_NOSIGNAL) == -1 &&
+	tally_check(send(dev_fd, "x", 1, MSG_DONTWAIT | MSG_NOSIGNAL) == -1 &&
 	    errno == EPIPE && recv(mon_fd, &b, 1, MSG_DONTWAIT) == 0,
 	    "trunk: its end is shut for writing; the monitor's reads EOF");
 	memset(mac, 0, sizeof(mac));
-	CHECK(vnet_mmio(&vm, VNET_MMIO_BASE + R_CONFIG + VNET_CFG_MAC,
+	tally_check(vnet_mmio(&vm, VNET_MMIO_BASE + R_CONFIG + VNET_CFG_MAC,
 	    VNET_CFG_MAC_LEN, mac, 0) == 1 &&
 	    memcmp(mac, "\x02\x00\x00\x00\x00\x01", VNET_CFG_MAC_LEN) == 0,
 	    "trunk: its own MAC, not a client's");
 	trunk_stop();
-	CHECK(fcntl(dev_fd, F_GETFD) == -1 && errno == EBADF && vmm_halt == 0,
+	tally_check(fcntl(dev_fd, F_GETFD) == -1 && errno == EBADF &&
+	    vmm_halt == 0,
 	    "trunk: stop closes the control socket and halts nothing");
 }
 
@@ -2690,15 +2723,15 @@ test_trunk_rx(void)
 	(void)rx_post(LINUX_RXBUF);
 	peer_send(a, f, sizeof(f));
 	tagged(t, f, sizeof(f), 3);
-	CHECK(wait_used(VNET_RXQ, 1) && rx_check(t, sizeof(t)),
+	tally_check(wait_used(VNET_RXQ, 1) && rx_check(t, sizeof(t)),
 	    "trunk rx: a client's frame lands in the chain, tag 3 in the gap");
 	client_frame(f, sizeof(f), 2);
 	(void)rx_post(LINUX_RXBUF);
 	peer_send(b, f, sizeof(f));
 	tagged(t, f, sizeof(f), 7);
-	CHECK(wait_used(VNET_RXQ, 2) && rx_check(t, sizeof(t)),
+	tally_check(wait_used(VNET_RXQ, 2) && rx_check(t, sizeof(t)),
 	    "trunk rx: another port's frame carries its own tag, 7");
-	CHECK((fcntl(keep, F_GETFL) & O_NONBLOCK) == 0,
+	tally_check((fcntl(keep, F_GETFL) & O_NONBLOCK) == 0,
 	    "trunk rx: the port's description stays blocking (MSG_DONTWAIT)");
 
 	/* A chain one byte short of a tagged frame: back empty, unread. */
@@ -2711,16 +2744,16 @@ test_trunk_rx(void)
 	next_used = 3;
 	(void)rx_post(HDR + NET_SWITCH_TRUNK_MAX);
 	tagged(t, f, sizeof(f), 3);
-	CHECK(ok && wait_used(VNET_RXQ, 4) && rx_check(t, sizeof(t)),
+	tally_check(ok && wait_used(VNET_RXQ, 4) && rx_check(t, sizeof(t)),
 	    "trunk rx: a chain under 12 + 1518: back empty; the frame waits");
-	CHECK(!WEDGED && vmm_halt == 0, "trunk rx: no halt, no wedge");
+	tally_check(!WEDGED && vmm_halt == 0, "trunk rx: no halt, no wedge");
 
 	/* Idle: frames waiting, no chain posted; then a chain, no frames. */
 	peer_send(a, f, sizeof(f));
-	CHECK(cpu_ms_over(SPIN_WINDOW_MS) < SPIN_CPU_MS,
+	tally_check(cpu_ms_over(SPIN_WINDOW_MS) < SPIN_CPU_MS,
 	    "trunk rx: a frame and no chain: the io thread sleeps");
 	(void)rx_post(LINUX_RXBUF);
-	CHECK(wait_used(VNET_RXQ, 5) && rx_check(t, sizeof(t)) &&
+	tally_check(wait_used(VNET_RXQ, 5) && rx_check(t, sizeof(t)) &&
 	    cpu_ms_over(SPIN_WINDOW_MS) < SPIN_CPU_MS,
 	    "trunk rx: it lands on the next chain; then no frame: it sleeps");
 	(void)close(keep);
@@ -2757,11 +2790,11 @@ test_trunk_rate(void)
 	(void)clock_gettime(CLOCK_MONOTONIC, &a1);
 	ms = (a1.tv_sec - a0.tv_sec) * 1000 +
 	    (a1.tv_nsec - a0.tv_nsec) / 1000000;
-	CHECK(used_idx(VNET_RXQ) == 2 && rx_check(t, sizeof(t)) &&
+	tally_check(used_idx(VNET_RXQ) == 2 && rx_check(t, sizeof(t)) &&
 	    rx_check(t, sizeof(t)) && ms >= 8,
 	    "trunk rate: the second frame waits for its tokens, then lands");
 	trunk_stop();
-	CHECK(peer_eof(a),
+	tally_check(peer_eof(a),
 	    "trunk: stop closes every port; its client reads EOF");
 	(void)close(a);
 }
@@ -2782,11 +2815,11 @@ test_trunk_tx(void)
 	driver_up();
 	a = trunk_port(9, NET_SWITCH_RATE_MAX, NET_SWITCH_RATE_MAX, 4096,
 	    NULL);
-	CHECK(port_live(a, 9), "trunk tx: port 9 is live");
+	tally_check(port_live(a, 9), "trunk tx: port 9 is live");
 	client_frame(f, sizeof(f), 5);
 	tagged(t, f, sizeof(f), 9);
 	tx_frame(0, t, sizeof(t));
-	CHECK(used_idx(VNET_TXQ) == 1 &&
+	tally_check(used_idx(VNET_TXQ) == 1 &&
 	    peer_recv(a, got, sizeof(got)) == (ssize_t)sizeof(f) &&
 	    memcmp(got, f, sizeof(f)) == 0,
 	    "trunk tx: a tag-9 chain reaches port 9 untagged; returned at once");
@@ -2795,7 +2828,7 @@ test_trunk_tx(void)
 	t[12] = 0x88;			/* 802.1ad, not ours */
 	t[15] = 9;
 	tx_frame(2, t, sizeof(t));
-	CHECK(used_idx(VNET_TXQ) == 3 && peer_drain(a, 0, NULL) == 0,
+	tally_check(used_idx(VNET_TXQ) == 3 && peer_drain(a, 0, NULL) == 0,
 	    "trunk tx: no port for the tag, or a bad TPID: returned, dropped");
 
 	memset(raw, 0x5a, sizeof(raw));
@@ -2803,7 +2836,7 @@ test_trunk_tx(void)
 	for (i = 0; i < PARK_FRAMES; i++)
 		tx_frame((uint16_t)(3 + i), big, sizeof(big));
 	n = peer_drain(a, 0x5a, NULL);
-	CHECK(used_idx(VNET_TXQ) == 3 + PARK_FRAMES && n > 0 &&
+	tally_check(used_idx(VNET_TXQ) == 3 + PARK_FRAMES && n > 0 &&
 	    n < PARK_FRAMES && !WEDGED && vmm_halt == 0,
 	    "trunk tx: a full port drops, never parks: every chain returns");
 	(void)close(a);
@@ -2829,49 +2862,50 @@ test_trunk_ctl(void)
 	driver_up();
 	a = trunk_port(3, NET_SWITCH_RATE_MAX, NET_SWITCH_RATE_MAX, 0, NULL);
 	ctl_send(NET_SWITCH_CTL_DEL, 3, 0, 0, -1);
-	CHECK(peer_eof(a) && vmm_halt == 0,
+	tally_check(peer_eof(a) && vmm_halt == 0,
 	    "trunk ctl: DEL closes the port; its client reads EOF");
 	(void)close(a);
 	for (i = 0; i < NET_SWITCH_PORTS; i++)
 		cl[i] = trunk_port((uint16_t)(10 + i), NET_SWITCH_RATE_MAX,
 		    NET_SWITCH_RATE_MAX, 0, NULL);
-	CHECK(port_live(cl[NET_SWITCH_PORTS - 1], 10 + NET_SWITCH_PORTS - 1),
+	tally_check(port_live(cl[NET_SWITCH_PORTS - 1],
+	    10 + NET_SWITCH_PORTS - 1),
 	    "trunk ctl: the 32nd port, in the last slot, alone, serves");
 	c = trunk_port(99, NET_SWITCH_RATE_MAX, NET_SWITCH_RATE_MAX, 0, NULL);
-	CHECK(peer_eof(c) && vmm_halt == 0,
+	tally_check(peer_eof(c) && vmm_halt == 0,
 	    "trunk ctl: a 33rd port (ENOSPC): its fd closed, no halt");
 	(void)close(c);
 	ctl_send(NET_SWITCH_CTL_DEL, 10, 0, 0, -1);
-	CHECK(peer_eof(cl[0]), "trunk ctl: DEL frees a slot");
+	tally_check(peer_eof(cl[0]), "trunk ctl: DEL frees a slot");
 	c = trunk_port(11, NET_SWITCH_RATE_MAX, NET_SWITCH_RATE_MAX, 0, NULL);
-	CHECK(peer_eof(c) && vmm_halt == 0,
+	tally_check(peer_eof(c) && vmm_halt == 0,
 	    "trunk ctl: an ADD of a tag in use (EEXIST): its fd closed");
 	(void)close(c);
-	CHECK(port_live(cl[1], 11),
+	tally_check(port_live(cl[1], 11),
 	    "trunk ctl: the first port for the tag still serves");
 	c = trunk_port(60, 0, NET_SWITCH_RATE_MAX, 0, NULL);
-	CHECK(peer_eof(c) && vmm_halt == 0,
+	tally_check(peer_eof(c) && vmm_halt == 0,
 	    "trunk ctl: an ADD of rate 0 (EINVAL): its fd closed");
 	(void)close(c);
 	ctl_send(NET_SWITCH_CTL_DEL, 98, 0, 0, -1);
 	ctl_send(NET_SWITCH_CTL_DEL, 11, 0, 0, -1);
-	CHECK(peer_eof(cl[1]) && vmm_halt == 0,
+	tally_check(peer_eof(cl[1]) && vmm_halt == 0,
 	    "trunk ctl: a DEL of a tag with no port (ENOENT): no halt");
 
 	/* An ADD, then the monitor gone at once. */
 	c = trunk_port(70, NET_SWITCH_RATE_MAX, NET_SWITCH_RATE_MAX, 0, NULL);
 	(void)close(mon_fd);
 	mon_fd = -1;
-	CHECK(wait_halt(VMM_HALT_PEER),
+	tally_check(wait_halt(VMM_HALT_PEER),
 	    "trunk ctl: the monitor gone (EOF) halts the trunk as a peer");
 	for (n = 0; n < WAIT_MS && fcntl(dev_fd, F_GETFD) != -1; n++)
 		(void)poll(NULL, 0, 1);
-	CHECK(fcntl(dev_fd, F_GETFD) == -1,
+	tally_check(fcntl(dev_fd, F_GETFD) == -1,
 	    "trunk ctl: the io thread closed the control socket");
 	client_frame(f, sizeof(f), 6);
 	tagged(t, f, sizeof(f), 70);
 	tx_frame(0, t, sizeof(t));
-	CHECK(peer_recv(c, got, sizeof(got)) == (ssize_t)sizeof(f) &&
+	tally_check(peer_recv(c, got, sizeof(got)) == (ssize_t)sizeof(f) &&
 	    memcmp(got, f, sizeof(f)) == 0,
 	    "trunk ctl: an ADD ahead of the EOF is taken before it");
 	(void)close(c);
@@ -2882,13 +2916,13 @@ test_trunk_ctl(void)
 	trunk_start();
 	memset(junk, 0, sizeof(junk));
 	peer_send(mon_fd, junk, sizeof(junk));
-	CHECK(wait_halt(VMM_HALT_BROKEN),
+	tally_check(wait_halt(VMM_HALT_BROKEN),
 	    "trunk ctl: a record of 23 bytes halts the trunk as broken");
 	trunk_stop();
 	trunk_start();
 	if (send(mon_fd, "", 0, 0) != 0)
 		err(1, "send");
-	CHECK(wait_halt(VMM_HALT_BROKEN),
+	tally_check(wait_halt(VMM_HALT_BROKEN),
 	    "trunk ctl: an empty record, the monitor there: broken, not EOF");
 	trunk_stop();
 }
@@ -2923,13 +2957,14 @@ test_trunk_efault(void)
 	ok = ok && wait_used(VNET_RXQ, (uint16_t)(next_used + 1));
 	used_elem(VNET_RXQ, next_used, &id, &len);
 	next_used++;
-	CHECK(ok && id == slot && len == 0 &&
+	tally_check(ok && id == slot && len == 0 &&
 	    cpu_ms_over(SPIN_WINDOW_MS) < SPIN_CPU_MS && !WEDGED &&
 	    vmm_halt == 0,
 	    "trunk: a chain the kernel cannot write goes back empty; no spin");
 	if (mprotect(pg, (size_t)page * 2, PROT_READ | PROT_WRITE) != 0)
 		err(1, "mprotect");
-	CHECK(port_live(a, 6), "trunk: the next chain gets the next frame");
+	tally_check(port_live(a, 6),
+	    "trunk: the next chain gets the next frame");
 	(void)close(a);
 	trunk_stop();
 }
@@ -2966,7 +3001,7 @@ test_trunk_reset(void)
 		__atomic_store_n(&recvmsg_armed, 0, __ATOMIC_SEQ_CST);
 	reg_write(R_STATUS, 0);
 	done = __atomic_load_n(&readv_done, __ATOMIC_SEQ_CST);
-	CHECK(begun && done && memcmp(gpa(0), zero, CANARY_LEN) == 0,
+	tally_check(begun && done && memcmp(gpa(0), zero, CANARY_LEN) == 0,
 	    "trunk: a reset waits for the receive filling a chain to finish");
 	(void)sem_destroy(&readv_begun);
 	driver_up();
@@ -2974,7 +3009,7 @@ test_trunk_reset(void)
 	tagged(t, f, sizeof(f), 2);
 	(void)rx_post(LINUX_RXBUF);
 	peer_send(a, f, sizeof(f));
-	CHECK(wait_used(VNET_RXQ, 1) && rx_check(t, sizeof(t)) && !WEDGED,
+	tally_check(wait_used(VNET_RXQ, 1) && rx_check(t, sizeof(t)) && !WEDGED,
 	    "trunk: the port outlives the reset; the next driver gets frames");
 	(void)close(a);
 	trunk_stop();
@@ -3006,10 +3041,10 @@ test_mac_plan(void)
 		    mac[i][2] == a >> 24 && mac[i][3] == (a >> 16 & 0xff) &&
 		    mac[i][4] == (a >> 8 & 0xff) && mac[i][5] == (a & 0xff);
 	}
-	CHECK(ok, "mac: a planned address behind 02:00, octet for octet");
+	tally_check(ok, "mac: a planned address behind 02:00, octet for octet");
 	vnet_mac_plan(0, 0, none);
 	vnet_mac_plan(0x64400006U, 1, trunk);
-	CHECK(memcmp(none, "\x02\x00\x00\x00\x00\x02", 6) == 0 &&
+	tally_check(memcmp(none, "\x02\x00\x00\x00\x00\x02", 6) == 0 &&
 	    memcmp(trunk, "\x02\x00\x00\x00\x00\x01", 6) == 0,
 	    "mac: no plan: the client MAC; the trunk: its own, plan or not");
 	memcpy(mac[3], none, sizeof(none));
@@ -3018,7 +3053,7 @@ test_mac_plan(void)
 		for (j = i + 1; j < 4; j++)
 			ok = ok && memcmp(mac[i], mac[j], sizeof(none)) != 0;
 	}
-	CHECK(ok, "mac: tags 1 and 32, a nat index, none: all distinct, "
+	tally_check(ok, "mac: tags 1 and 32, a nat index, none: all distinct, "
 	    "none the trunk's");
 }
 
@@ -3094,19 +3129,19 @@ real_link(void)
 	struct drv_state	other;
 	struct ifreq		ifr;
 	uint8_t			d[8];
-	int			tap, ctl, ps, lv;
+	int			tap, ctl, ps, lv, fails0;
 
-	failures = 0;
+	fails0 = tally_failed();
 	(void)alarm(TAP_WATCHDOG_S);
 	if (upl_tap(&tap, &ctl, &ifr, upl_mac) != 0)
 		return (TAP_SKIP);
 	trunk_start();
 	driver_up();
 	reg_write(R_DEV_FEAT_SEL, 0);
-	CHECK(reg_read(R_DEV_FEAT) == VNET_F_MAC,
+	tally_check(reg_read(R_DEV_FEAT) == VNET_F_MAC,
 	    "link: the trunk offers no STATUS");
 	negotiate(VNET_F_MAC | VNET_F_STATUS, VF_VERSION_1);
-	CHECK((reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) == 0,
+	tally_check((reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) == 0,
 	    "link: the trunk refuses STATUS");
 	driver_up();
 
@@ -3118,60 +3153,61 @@ real_link(void)
 	if (vnet_uplink(&vm, ps) != 0)
 		errx(1, "link: vnet_uplink");
 	reg_write(R_DEV_FEAT_SEL, 0);
-	CHECK(reg_read(R_DEV_FEAT) == (VNET_F_MAC | VNET_F_STATUS),
+	tally_check(reg_read(R_DEV_FEAT) == (VNET_F_MAC | VNET_F_STATUS),
 	    "link: the uplink offers MAC and STATUS");
 	negotiate(VNET_F_MAC | VNET_F_STATUS, VF_VERSION_1);
-	CHECK((reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) != 0,
+	tally_check((reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) != 0,
 	    "link: the uplink takes STATUS");
 	queues_live();
-	CHECK(!wait_config(200) && link_status() == VNET_S_LINK_UP &&
+	tally_check(!wait_config(200) && link_status() == VNET_S_LINK_UP &&
 	    reg_read(R_CONFIG_GEN) == 0 && upl_line(&lv) == 0,
 	    "link: up at the start, generation 0, no interrupt");
 
 	ctl_send(NET_SWITCH_CTL_LINK_DOWN, 0, 0, 0, -1);
-	CHECK(wait_config(WAIT_MS) && link_status() == 0 &&
+	tally_check(wait_config(WAIT_MS) && link_status() == 0 &&
 	    reg_read(R_CONFIG_GEN) == 1 && upl_line(&lv) == 1 && lv == 1,
 	    "link: LINK down is status 0, the line raised once, generation 1");
 	reg_write(R_INT_ACK, INT_CONFIG);
-	CHECK((reg_read(R_INT_STATUS) & INT_CONFIG) == 0 &&
+	tally_check((reg_read(R_INT_STATUS) & INT_CONFIG) == 0 &&
 	    upl_line(&lv) == 1 && lv == 0,
 	    "link: the ack clears the config interrupt, the line down");
 	ctl_send(NET_SWITCH_CTL_LINK_DOWN, 0, 0, 0, -1);
-	CHECK(!wait_config(200) && link_status() == 0 &&
+	tally_check(!wait_config(200) && link_status() == 0 &&
 	    reg_read(R_CONFIG_GEN) == 1 && upl_line(&lv) == 1,
 	    "link: LINK down again is no change: no interrupt, generation 1");
 	ctl_send(NET_SWITCH_CTL_LINK_UP, 0, 0, 0, -1);
-	CHECK(wait_config(WAIT_MS) && link_status() == VNET_S_LINK_UP &&
+	tally_check(wait_config(WAIT_MS) && link_status() == VNET_S_LINK_UP &&
 	    reg_read(R_CONFIG_GEN) == 2 && upl_line(&lv) == 2 && lv == 1,
 	    "link: LINK up is generation 2, the line raised again");
 	memset(d, 0, sizeof(d));
 	(void)vnet_mmio(&vm, dev_base + R_CONFIG + VNET_CFG_STATUS, 2, d, 1);
-	CHECK(link_status() == VNET_S_LINK_UP && reg_read(R_CONFIG_GEN) == 2 &&
+	tally_check(link_status() == VNET_S_LINK_UP &&
+	    reg_read(R_CONFIG_GEN) == 2 &&
 	    vmm_halt == 0, "link: a guest's write to the status changes "
 	    "nothing");
 	/* Down, not the start's up, so a reset back to up shows. */
 	reg_write(R_INT_ACK, INT_CONFIG);
 	ctl_send(NET_SWITCH_CTL_LINK_DOWN, 0, 0, 0, -1);
-	CHECK(wait_config(WAIT_MS) && link_status() == 0 &&
+	tally_check(wait_config(WAIT_MS) && link_status() == 0 &&
 	    reg_read(R_CONFIG_GEN) == 3 && upl_line(&lv) == 3 && lv == 1,
 	    "link: LINK down again after up is generation 3");
 	reg_write(R_STATUS, 0);
-	CHECK(upl_line(&lv) == 3 && lv == 0 &&
+	tally_check(upl_line(&lv) == 3 && lv == 0 &&
 	    (reg_read(R_INT_STATUS) & INT_CONFIG) == 0,
 	    "link: a driver's reset lowers the line");
 	negotiate(VNET_F_MAC | VNET_F_STATUS, VF_VERSION_1);
 	queues_live();
-	CHECK(link_status() == 0 && reg_read(R_CONFIG_GEN) == 3,
+	tally_check(link_status() == 0 && reg_read(R_CONFIG_GEN) == 3,
 	    "link: the carrier and its generation outlive the reset");
 
 	drv_swap(&other);
-	CHECK(reg_read(R_STATUS) == STATUS_LIVE && link_status() == 0 &&
+	tally_check(reg_read(R_STATUS) == STATUS_LIVE && link_status() == 0 &&
 	    (reg_read(R_INT_STATUS) & INT_CONFIG) == 0,
 	    "link: the trunk's config and interrupt untouched");
 	(void)close(ps);
 	(void)close(ctl);
 	(void)close(tap);
-	return (failures != 0);
+	return (tally_failed() != fails0);
 }
 
 static void
@@ -3188,6 +3224,7 @@ main(void)
 	long			 page;
 	int			 peer;
 
+	tally_unplanned();
 	(void)alarm(WATCHDOG_S);
 	/* The device writes to the tap raw; a real VMM ignores SIGPIPE, and
 	 * so must this test, or a tx to a dead tap kills it. */
@@ -3251,7 +3288,7 @@ main(void)
 	test_real_uplink();
 	test_real_link();
 
-	CHECK(halts > 0 && vmm_halt != 0, "halt: the recorder saw the halts");
-	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures != 0);
+	tally_check(halts > 0 && vmm_halt != 0,
+	    "halt: the recorder saw the halts");
+	return (tally_done());
 }

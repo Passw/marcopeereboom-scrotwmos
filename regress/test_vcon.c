@@ -37,6 +37,7 @@
 #include "vmm/virtio_mmio.h"
 #include "vmm/vgpu_trunk.h"
 #include "lib/libsession/net_switch.h"
+#include "tally.h"
 
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -83,18 +84,6 @@
 #define CONS_BUF	0x18000ULL	/* the console's tx buffers */
 #define WEDGED		(reg_read(R_STATUS) & VIRTIO_S_NEEDS_RESET)
 
-static int	failures;
-static int	tests;
-
-#define CHECK(cond, name) do {						\
-	tests++;							\
-	if (!(cond)) {							\
-		fprintf(stderr, "FAIL: %s\n", (name));			\
-		failures++;						\
-	} else {							\
-		fprintf(stderr, "  ok: %s\n", (name));			\
-	}								\
-} while (0)
 
 static struct vm	vm;
 static int		peer_fd = -1;	/* our end of the session's bus */
@@ -557,23 +546,26 @@ test_start(void)
 {
 	int	pfd[2], sv[2];
 
-	CHECK(vcon_start(&vm, -2, -1) == -1, "start: refuses a negative fd");
-	CHECK(vcon_start(&vm, 999, -1) == -1, "start: refuses a closed fd");
+	tally_check(vcon_start(&vm, -2, -1) == -1,
+	    "start: refuses a negative fd");
+	tally_check(vcon_start(&vm, 999, -1) == -1,
+	    "start: refuses a closed fd");
 	if (pipe(pfd) != 0)
 		err(1, "pipe");
-	CHECK(vcon_start(&vm, pfd[1], -1) == -1,
+	tally_check(vcon_start(&vm, pfd[1], -1) == -1,
 	    "start: refuses a pipe, the bus must be a socket");
 	(void)close(pfd[0]);
 	(void)close(pfd[1]);
 
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "socketpair");
-	CHECK(vcon_start(&vm, sv[1], -1) == 0, "start: takes a socketpair end");
-	CHECK((fcntl(sv[1], F_GETFL) & O_NONBLOCK) != 0 &&
+	tally_check(vcon_start(&vm, sv[1], -1) == 0,
+	    "start: takes a socketpair end");
+	tally_check((fcntl(sv[1], F_GETFL) & O_NONBLOCK) != 0 &&
 	    (fcntl(sv[1], F_GETFD) & FD_CLOEXEC) != 0,
 	    "start: the bus is non-blocking and closed on exec");
 	vcon_stop();
-	CHECK(fcntl(sv[1], F_GETFD) == -1 && errno == EBADF,
+	tally_check(fcntl(sv[1], F_GETFD) == -1 && errno == EBADF,
 	    "stop: the bus fd is closed");
 	(void)close(sv[0]);
 }
@@ -584,31 +576,35 @@ static void
 test_probe(void)
 {
 	dev_start();
-	CHECK(reg_read(R_MAGIC) == VMMIO_MAGIC, "probe: magic is \"virt\"");
-	CHECK(reg_read(R_VERSION) == VMMIO_VERSION, "probe: version 2");
-	CHECK(reg_read(R_DEVICE_ID) == VMMIO_ID_CONSOLE,
+	tally_check(reg_read(R_MAGIC) == VMMIO_MAGIC,
+	    "probe: magic is \"virt\"");
+	tally_check(reg_read(R_VERSION) == VMMIO_VERSION, "probe: version 2");
+	tally_check(reg_read(R_DEVICE_ID) == VMMIO_ID_CONSOLE,
 	    "probe: device id is console");
-	CHECK(reg_read(R_VENDOR_ID) != 0, "probe: vendor id set");
+	tally_check(reg_read(R_VENDOR_ID) != 0, "probe: vendor id set");
 	reg_write(R_DEV_FEAT_SEL, 0);
-	CHECK(reg_read(R_DEV_FEAT) == VCON_F_MULTIPORT,
+	tally_check(reg_read(R_DEV_FEAT) == VCON_F_MULTIPORT,
 	    "probe: MULTIPORT is the only low feature offered");
 	reg_write(R_DEV_FEAT_SEL, 1);
-	CHECK(reg_read(R_DEV_FEAT) == VF_VERSION_1,
+	tally_check(reg_read(R_DEV_FEAT) == VF_VERSION_1,
 	    "probe: VERSION_1 is the only high feature offered");
 	reg_write(R_DEV_FEAT_SEL, 7);
-	CHECK(reg_read(R_DEV_FEAT) == 0, "probe: feature words above 1 are 0");
+	tally_check(reg_read(R_DEV_FEAT) == 0,
+	    "probe: feature words above 1 are 0");
 	reg_write(R_QUEUE_SEL, 0);
-	CHECK(reg_read(R_QUEUE_NUM_MAX) == QNUM, "probe: rx queue size max");
+	tally_check(reg_read(R_QUEUE_NUM_MAX) == QNUM,
+	    "probe: rx queue size max");
 	reg_write(R_QUEUE_SEL, 3);
-	CHECK(reg_read(R_QUEUE_NUM_MAX) == QNUM, "probe: control queues exist");
+	tally_check(reg_read(R_QUEUE_NUM_MAX) == QNUM,
+	    "probe: control queues exist");
 	reg_write(R_QUEUE_SEL, CONS_TXQ);
-	CHECK(reg_read(R_QUEUE_NUM_MAX) == QNUM,
+	tally_check(reg_read(R_QUEUE_NUM_MAX) == QNUM,
 	    "probe: the console port's queues exist");
 	reg_write(R_QUEUE_SEL, 6);
-	CHECK(reg_read(R_QUEUE_NUM_MAX) == 0, "probe: no seventh queue");
-	CHECK(reg_read(R_CONFIG + VCON_CFG_MAX_PORTS) == 2,
+	tally_check(reg_read(R_QUEUE_NUM_MAX) == 0, "probe: no seventh queue");
+	tally_check(reg_read(R_CONFIG + VCON_CFG_MAX_PORTS) == 2,
 	    "probe: config says two ports, the bus and the console");
-	CHECK(reg_read(R_CONFIG_GEN) == 0 && reg_read(R_CONFIG) == 0 &&
+	tally_check(reg_read(R_CONFIG_GEN) == 0 && reg_read(R_CONFIG) == 0 &&
 	    reg_read(R_CONFIG + 8) == 0,
 	    "probe: the rest of the config space reads zero");
 	dev_stop();
@@ -619,19 +615,19 @@ test_negotiate(void)
 {
 	dev_start();
 	negotiate(VCON_F_MULTIPORT, VF_VERSION_1);
-	CHECK((reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) != 0,
+	tally_check((reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) != 0,
 	    "negotiate: FEATURES_OK sticks for MULTIPORT + VERSION_1");
 	negotiate(0, VF_VERSION_1);
-	CHECK((reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) == 0,
+	tally_check((reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) == 0,
 	    "negotiate: FEATURES_OK refused without MULTIPORT");
 	negotiate(VCON_F_MULTIPORT | (1U << 2), VF_VERSION_1);
-	CHECK((reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) == 0,
+	tally_check((reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) == 0,
 	    "negotiate: FEATURES_OK refused with a low bit we did not offer");
 	negotiate(VCON_F_MULTIPORT, VF_VERSION_1 | (1U << 1));
-	CHECK((reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) == 0,
+	tally_check((reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) == 0,
 	    "negotiate: FEATURES_OK refused with a high bit we did not offer");
 	negotiate(VCON_F_MULTIPORT, 0);
-	CHECK((reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) == 0,
+	tally_check((reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) == 0,
 	    "negotiate: FEATURES_OK refused without VERSION_1");
 
 	/* Feature words beyond the two we have must land nowhere. */
@@ -643,16 +639,17 @@ test_negotiate(void)
 	reg_write(R_DRV_FEAT, 0xdeadbeef);
 	reg_write(R_STATUS, VIRTIO_S_ACKNOWLEDGE | VIRTIO_S_DRIVER |
 	    VIRTIO_S_FEATURES_OK);
-	CHECK(reg_read(R_QUEUE_NUM_MAX) == QNUM &&
+	tally_check(reg_read(R_QUEUE_NUM_MAX) == QNUM &&
 	    (reg_read(R_STATUS) & VIRTIO_S_FEATURES_OK) != 0,
 	    "negotiate: feature selector beyond the words writes nothing");
 
 	driver_init();
-	CHECK(reg_read(R_STATUS) == STATUS_LIVE, "probe: DRIVER_OK reads back");
+	tally_check(reg_read(R_STATUS) == STATUS_LIVE,
+	    "probe: DRIVER_OK reads back");
 	reg_write(R_QUEUE_SEL, 0);
-	CHECK(reg_read(R_QUEUE_READY) == 1, "probe: rx queue ready");
+	tally_check(reg_read(R_QUEUE_READY) == 1, "probe: rx queue ready");
 	reg_write(R_QUEUE_SEL, 1);
-	CHECK(reg_read(R_QUEUE_READY) == 1, "probe: tx queue ready");
+	tally_check(reg_read(R_QUEUE_READY) == 1, "probe: tx queue ready");
 
 	/* DRIVER_OK without FEATURES_OK is not our driver: no service. */
 	negotiate(VCON_F_MULTIPORT, VF_VERSION_1);
@@ -660,11 +657,12 @@ test_negotiate(void)
 	reg_write(R_STATUS, VIRTIO_S_ACKNOWLEDGE | VIRTIO_S_DRIVER |
 	    VIRTIO_S_DRIVER_OK);
 	tx_one(0, "no");
-	CHECK(used_idx(1) == 0 && !WEDGED,
+	tally_check(used_idx(1) == 0 && !WEDGED,
 	    "negotiate: DRIVER_OK without FEATURES_OK serves nothing");
 	reg_write(R_STATUS, STATUS_LIVE);
 	reg_write(R_QUEUE_NOTIFY, 1);
-	CHECK(used_idx(1) == 1, "negotiate: service starts with the full status");
+	tally_check(used_idx(1) == 1,
+	    "negotiate: service starts with the full status");
 	dev_stop();
 }
 
@@ -679,22 +677,23 @@ test_rx_basic(int peer)
 	driver_init();
 	rx_post(1);
 	peer_send(peer, "hello wire", 10);
-	CHECK(wait_used(0, 1), "rx: used ring advances when the peer sends");
+	tally_check(wait_used(0, 1),
+	    "rx: used ring advances when the peer sends");
 	used_elem(0, 0, &id, &len);
-	CHECK(id == 0 && len == 10 &&
+	tally_check(id == 0 && len == 10 &&
 	    memcmp(gpa(RX_BUF(0)), "hello wire", 10) == 0,
 	    "rx: bytes land in the posted buffer, used len is the count");
-	CHECK(reg_read(R_INT_STATUS) == INT_VRING,
+	tally_check(reg_read(R_INT_STATUS) == INT_VRING,
 	    "rx: InterruptStatus reports a used buffer");
 	reg_write(R_INT_ACK, INT_VRING);
-	CHECK(reg_read(R_INT_STATUS) == 0, "rx: InterruptACK clears it");
+	tally_check(reg_read(R_INT_STATUS) == 0, "rx: InterruptACK clears it");
 
 	avail_flags(0, AVAIL_F_NO_INTERRUPT);
 	rx_post(1);
 	peer_send(peer, "quiet", 5);
-	CHECK(wait_used(0, 2) && memcmp(gpa(RX_BUF(1)), "quiet", 5) == 0,
+	tally_check(wait_used(0, 2) && memcmp(gpa(RX_BUF(1)), "quiet", 5) == 0,
 	    "rx: delivery with NO_INTERRUPT set");
-	CHECK(reg_read(R_INT_STATUS) == 0,
+	tally_check(reg_read(R_INT_STATUS) == 0,
 	    "rx: NO_INTERRUPT suppresses the interrupt");
 	avail_flags(0, 0);
 }
@@ -715,14 +714,15 @@ test_rx_layout(int peer)
 	avail_push(0, 11);
 	reg_write(R_QUEUE_NOTIFY, 0);
 	peer_send(peer, "twenty bytes exactly", 20);
-	CHECK(wait_used(0, (uint16_t)(base + 2)),
+	tally_check(wait_used(0, (uint16_t)(base + 2)),
 	    "rx: a read larger than a buffer spans two chains");
 	used_elem(0, base, &id, &len);
-	CHECK(id == 10 && len == 16 &&
+	tally_check(id == 10 && len == 16 &&
 	    memcmp(gpa(RX_BUF(10)), "twenty bytes exactly", 16) == 0,
 	    "rx: first chain holds the first 16 bytes");
 	used_elem(0, (uint16_t)(base + 1), &id, &len);
-	CHECK(id == 11 && len == 4 && memcmp(gpa(RX_BUF(11)), "ctly", 4) == 0,
+	tally_check(id == 11 && len == 4 && memcmp(gpa(RX_BUF(11)), "ctly",
+	    4) == 0,
 	    "rx: second chain holds the rest, offset kept");
 	next_used = (uint16_t)(base + 2);
 
@@ -732,10 +732,10 @@ test_rx_layout(int peer)
 	avail_push(0, 12);
 	reg_write(R_QUEUE_NOTIFY, 0);
 	peer_send(peer, "twelve chars", 12);
-	CHECK(wait_used(0, (uint16_t)(next_used + 1)),
+	tally_check(wait_used(0, (uint16_t)(next_used + 1)),
 	    "rx: a chained buffer takes one used entry");
 	used_elem(0, next_used, &id, &len);
-	CHECK(id == 12 && len == 12 &&
+	tally_check(id == 12 && len == 12 &&
 	    memcmp(gpa(RX_BUF(12)), "twelve c", 8) == 0 &&
 	    memcmp(gpa(RX_BUF(13)), "hars", 4) == 0,
 	    "rx: the chain walk fills descriptor after descriptor");
@@ -752,32 +752,35 @@ test_rx_flow(int peer)
 	driver_init();
 	rx_post(4);
 	peer_send(peer, bulk, sizeof(bulk));
-	CHECK(rx_collect(got, sizeof(got)) && memcmp(got, bulk, BULK) == 0,
+	tally_check(rx_collect(got, sizeof(got)) && memcmp(got, bulk,
+	    BULK) == 0,
 	    "rx: bulk spans buffers and reads, arrives complete and in order");
 
 	/* Nothing posted: the bytes wait in the device for a buffer. */
 	driver_init();
 	peer_send(peer, "late", 4);
-	CHECK(peer_drained(peer), "rx: the io thread takes bytes into pending");
+	tally_check(peer_drained(peer),
+	    "rx: the io thread takes bytes into pending");
 	rx_post(1);
-	CHECK(rx_collect(got, 4) && memcmp(got, "late", 4) == 0,
+	tally_check(rx_collect(got, 4) && memcmp(got, "late", 4) == 0,
 	    "rx: pending bytes leave on the driver's kick");
 
 	/* More than one read's worth with nothing posted: reads stop. */
 	driver_init();
 	peer_send(peer, bulk, RXBUF + 1);
 	rx_post(2);
-	CHECK(rx_collect(got, RXBUF + 1) && memcmp(got, bulk, RXBUF + 1) == 0,
+	tally_check(rx_collect(got, RXBUF + 1) && memcmp(got, bulk,
+	    RXBUF + 1) == 0,
 	    "rx: the socket is read only while pending is empty");
 
 	/* What the driver never took survives its reset, and comes first. */
 	driver_init();
 	peer_send(peer, "old", 3);
-	CHECK(peer_drained(peer), "rx: pending bytes before a reset");
+	tally_check(peer_drained(peer), "rx: pending bytes before a reset");
 	driver_init();
 	rx_post(1);
 	peer_send(peer, "new", 3);
-	CHECK(rx_collect(got, 6) && memcmp(got, "oldnew", 6) == 0,
+	tally_check(rx_collect(got, 6) && memcmp(got, "oldnew", 6) == 0,
 	    "rx: reset keeps pending bytes, they are delivered first");
 
 }
@@ -797,18 +800,18 @@ test_rx_early(void)
 
 	peer = dev_start();
 	peer_send(peer, "early", 5);
-	CHECK(!peer_drained(peer),
+	tally_check(!peer_drained(peer),
 	    "rx: with no driver up the socket is left unread");
 	driver_up();
 	rx_post(1);
-	CHECK(!peer_drained(peer),
+	tally_check(!peer_drained(peer),
 	    "rx: a live driver without PORT_OPEN still gates the socket");
 	ctl_rx_post();
 	ctl_tx(VCON_CTL_BAD_ID, VCON_CTL_DEVICE_READY, 1);
 	ctl_rx_post();
 	ctl_tx(0, VCON_CTL_PORT_READY, 1);
 	ctl_tx(0, VCON_CTL_PORT_OPEN, 1);
-	CHECK(rx_collect(got, 5) && memcmp(got, "early", 5) == 0,
+	tally_check(rx_collect(got, 5) && memcmp(got, "early", 5) == 0,
 	    "rx: bytes sent before the agent opened arrive once it does");
 
 	/*
@@ -830,10 +833,10 @@ test_rx_early(void)
 			break;
 		(void)poll(NULL, 0, 1);
 	}
-	CHECK(used_idx(0) == next_used,
+	tally_check(used_idx(0) == next_used,
 	    "rx: PORT_OPEN 0 closes the gate, nothing is delivered");
 	ctl_tx(0, VCON_CTL_PORT_OPEN, 1);
-	CHECK(rx_collect(got, 4) && memcmp(got, "shut", 4) == 0,
+	tally_check(rx_collect(got, 4) && memcmp(got, "shut", 4) == 0,
 	    "rx: reopening the port delivers what waited");
 
 	/*
@@ -847,26 +850,26 @@ test_rx_early(void)
 	 * the asserts that die if the gate in rx_flush() goes.
 	 */
 	peer_send(peer, "x", 1);
-	CHECK(wait_used(0, (uint16_t)(next_used + 1)),
+	tally_check(wait_used(0, (uint16_t)(next_used + 1)),
 	    "rx: first sacrificial byte takes a buffer");
 	peer_send(peer, "y", 1);
-	CHECK(wait_used(0, (uint16_t)(next_used + 2)),
+	tally_check(wait_used(0, (uint16_t)(next_used + 2)),
 	    "rx: second sacrificial byte takes the last buffer");
 	next_used = (uint16_t)(next_used + 2);
 	peer_send(peer, "keep", 4);
-	CHECK(peer_drained(peer),
+	tally_check(peer_drained(peer),
 	    "rx: bytes park in pending with no buffer to land in");
 	reg_write(R_STATUS, 0);
 	driver_up();
 	rx_post(1);
-	CHECK(used_idx(0) == next_used,
+	tally_check(used_idx(0) == next_used,
 	    "rx: after a reset, pending bytes wait for the new dance");
 	ctl_rx_post();
 	ctl_tx(VCON_CTL_BAD_ID, VCON_CTL_DEVICE_READY, 1);
 	ctl_rx_post();
 	ctl_tx(0, VCON_CTL_PORT_READY, 1);
 	ctl_tx(0, VCON_CTL_PORT_OPEN, 1);
-	CHECK(rx_collect(got, 4) && memcmp(got, "keep", 4) == 0,
+	tally_check(rx_collect(got, 4) && memcmp(got, "keep", 4) == 0,
 	    "rx: the dance's PORT_OPEN flushes what parked");
 	reg_write(R_INT_ACK, INT_VRING);
 
@@ -877,15 +880,16 @@ test_rx_early(void)
 	 * synchronous on the NOTIFY below — no waits.
 	 */
 	peer_send(peer, "zz", 2);
-	CHECK(peer_drained(peer), "rx: bytes parked before the wire dies");
+	tally_check(peer_drained(peer),
+	    "rx: bytes parked before the wire dies");
 	dev_stop();
 	peer = dev_start();
 	driver_init();
 	rx_post(1);
-	CHECK(used_idx(0) == next_used,
+	tally_check(used_idx(0) == next_used,
 	    "rx: a fresh wire does not inherit a dead session's bytes");
 	peer_send(peer, "new", 3);
-	CHECK(rx_collect(got, 3) && memcmp(got, "new", 3) == 0,
+	tally_check(rx_collect(got, 3) && memcmp(got, "new", 3) == 0,
 	    "rx: the fresh wire carries only its own bytes");
 	dev_stop();
 }
@@ -900,18 +904,18 @@ test_ctl(void)
 	driver_up();
 	ctl_rx_post();
 	ctl_tx(VCON_CTL_BAD_ID, VCON_CTL_DEVICE_READY, 1);
-	CHECK(ctl_expect(0, VCON_CTL_PORT_ADD, 1),
+	tally_check(ctl_expect(0, VCON_CTL_PORT_ADD, 1),
 	    "ctl: DEVICE_READY is answered with PORT_ADD");
 	ctl_rx_post();
-	CHECK(ctl_expect(1, VCON_CTL_PORT_ADD, 1),
+	tally_check(ctl_expect(1, VCON_CTL_PORT_ADD, 1),
 	    "ctl: ... and the console port's, after the bus's");
 	ctl_rx_post();
 	ctl_tx(0, VCON_CTL_PORT_READY, 1);
-	CHECK(ctl_expect(0, VCON_CTL_PORT_OPEN, 1),
+	tally_check(ctl_expect(0, VCON_CTL_PORT_OPEN, 1),
 	    "ctl: PORT_READY is answered with the host's PORT_OPEN");
 	ctl_rx_post();
 	ctl_tx(0, 99, 1);
-	CHECK(used_idx(2) == ctl_used && !WEDGED,
+	tally_check(used_idx(2) == ctl_used && !WEDGED,
 	    "ctl: an unknown event is ignored, not answered, not hostile");
 	/*
 	 * Three control messages went in — DEVICE_READY, PORT_READY,
@@ -919,17 +923,17 @@ test_ctl(void)
 	 * back, or the real Linux driver hangs waiting for its control
 	 * buffer.  NOTIFY is synchronous: no wait.
 	 */
-	CHECK(used_idx(3) == 3,
+	tally_check(used_idx(3) == 3,
 	    "ctl: every consumed control message is returned");
 
 	/* Answers wait for ring room; a flood is dropped, never fatal. */
 	driver_up();
 	for (i = 0; i < 12; i++)
 		ctl_tx(VCON_CTL_BAD_ID, VCON_CTL_DEVICE_READY, 1);
-	CHECK(!WEDGED, "ctl: a DEVICE_READY flood does not wedge");
+	tally_check(!WEDGED, "ctl: a DEVICE_READY flood does not wedge");
 	for (i = 0; i < 12; i++)
 		ctl_rx_post();
-	CHECK(used_idx(2) == 8 && !WEDGED,
+	tally_check(used_idx(2) == 8 && !WEDGED,
 	    "ctl: pending answers cap at the table, the flood is dropped");
 
 	/* Hostile control chains wedge like any other liar. */
@@ -938,21 +942,21 @@ test_ctl(void)
 	desc_set(3, 0, CTL_TXBUF(0), 4, 0, 0);
 	avail_push(3, 0);
 	reg_write(R_QUEUE_NOTIFY, 3);
-	CHECK(WEDGED && vmm_halt == VMM_HALT_HOSTILE,
+	tally_check(WEDGED && vmm_halt == VMM_HALT_HOSTILE,
 	    "ctl: a short control message is hostile");
 	driver_up();
 	vmm_halt = 0;
 	desc_set(3, 0, RAM_SIZE + 0x1000, 8, 0, 0);
 	avail_push(3, 0);
 	reg_write(R_QUEUE_NOTIFY, 3);
-	CHECK(WEDGED && vmm_halt == VMM_HALT_HOSTILE,
+	tally_check(WEDGED && vmm_halt == VMM_HALT_HOSTILE,
 	    "ctl: a control message past RAM is hostile");
 	driver_up();
 	vmm_halt = 0;
 	desc_set(3, 0, CTL_TXBUF(0), 8, DESC_F_WRITE, 0);
 	avail_push(3, 0);
 	reg_write(R_QUEUE_NOTIFY, 3);
-	CHECK(WEDGED && vmm_halt == VMM_HALT_HOSTILE,
+	tally_check(WEDGED && vmm_halt == VMM_HALT_HOSTILE,
 	    "ctl: a writable descriptor on the control tx ring is hostile");
 	driver_up();
 	vmm_halt = 0;
@@ -960,7 +964,7 @@ test_ctl(void)
 	avail_push(2, 0);
 	reg_write(R_QUEUE_NOTIFY, 2);
 	ctl_tx(VCON_CTL_BAD_ID, VCON_CTL_DEVICE_READY, 1);
-	CHECK(WEDGED && vmm_halt == VMM_HALT_HOSTILE,
+	tally_check(WEDGED && vmm_halt == VMM_HALT_HOSTILE,
 	    "ctl: an answer chain too small for a message is hostile");
 	dev_stop();
 }
@@ -995,33 +999,34 @@ test_tx_basic(int peer)
 	desc_set(1, 1, TX_BUF + 16, 2, 0, 0);
 	avail_push(1, 0);
 	reg_write(R_QUEUE_NOTIFY, 1);
-	CHECK(used_idx(1) == 1, "tx: chain returned inside the notify");
+	tally_check(used_idx(1) == 1, "tx: chain returned inside the notify");
 	used_elem(1, 0, &id, &len);
-	CHECK(id == 0 && len == 0, "tx: used len is 0 for a readable chain");
-	CHECK(peer_recv(peer, buf, 4) && memcmp(buf, "abcd", 4) == 0,
+	tally_check(id == 0 && len == 0,
+	    "tx: used len is 0 for a readable chain");
+	tally_check(peer_recv(peer, buf, 4) && memcmp(buf, "abcd", 4) == 0,
 	    "tx: both descriptors reach the peer, in order");
-	CHECK(reg_read(R_INT_STATUS) == 0,
+	tally_check(reg_read(R_INT_STATUS) == 0,
 	    "tx: no interrupt when the driver opted out");
 
 	avail_flags(1, 0);
 	tx_one(2, "a");
-	CHECK(reg_read(R_INT_STATUS) == INT_VRING,
+	tally_check(reg_read(R_INT_STATUS) == INT_VRING,
 	    "tx: interrupt when the driver wants one");
 	reg_write(R_INT_ACK, INT_VRING);
-	CHECK(peer_recv(peer, buf, 1) && buf[0] == 'a',
+	tally_check(peer_recv(peer, buf, 1) && buf[0] == 'a',
 	    "tx: single descriptor reaches the peer");
 
 	/* Legal oddities: empty, and flush against the end of RAM. */
 	desc_set(1, 3, TX_BUF, 0, 0, 0);
 	avail_push(1, 3);
 	reg_write(R_QUEUE_NOTIFY, 1);
-	CHECK(used_idx(1) == 3 && !WEDGED,
+	tally_check(used_idx(1) == 3 && !WEDGED,
 	    "tx: a zero-length descriptor is served, not hostile");
 	memcpy(gpa(RAM_SIZE - 2), "ok", 2);
 	desc_set(1, 4, RAM_SIZE - 2, 2, 0, 0);
 	avail_push(1, 4);
 	reg_write(R_QUEUE_NOTIFY, 1);
-	CHECK(used_idx(1) == 4 && !WEDGED && peer_recv(peer, buf, 2) &&
+	tally_check(used_idx(1) == 4 && !WEDGED && peer_recv(peer, buf, 2) &&
 	    memcmp(buf, "ok", 2) == 0,
 	    "tx: a buffer ending exactly at the end of RAM is served");
 }
@@ -1041,7 +1046,7 @@ test_tx_limits(int peer)
 	}
 	avail_push(1, 0);
 	reg_write(R_QUEUE_NOTIFY, 1);
-	CHECK(used_idx(1) == 1 && !WEDGED && peer_recv(peer, got, QNUM) &&
+	tally_check(used_idx(1) == 1 && !WEDGED && peer_recv(peer, got, QNUM) &&
 	    got[0] == 'A' && got[QNUM - 1] == (uint8_t)('A' + (QNUM - 1) % 26),
 	    "tx: a chain exactly one ring long is legal");
 
@@ -1054,24 +1059,25 @@ test_tx_limits(int peer)
 		if (i == WRAP_CHAINS - 1)
 			break;
 	}
-	CHECK(used_idx(1) == 0 && avail_idx[1] == 0 && !WEDGED,
+	tally_check(used_idx(1) == 0 && avail_idx[1] == 0 && !WEDGED,
 	    "tx: the used index wraps with the avail index");
 	tx_one(0, "wrap");
-	CHECK(used_idx(1) == 1 && peer_recv(peer, got, 4) &&
+	tally_check(used_idx(1) == 1 && peer_recv(peer, got, 4) &&
 	    memcmp(got, "wrap", 4) == 0, "tx: service continues past the wrap");
 
 	/* The smallest ring. */
 	negotiate(VCON_F_MULTIPORT, VF_VERSION_1);
-	CHECK(queue_setup(1, 1, Q_DESC(1), Q_AVAIL(1), Q_USED(1)) == 1,
+	tally_check(queue_setup(1, 1, Q_DESC(1), Q_AVAIL(1), Q_USED(1)) == 1,
 	    "tx: a ring of one is a valid size");
 	reg_write(R_STATUS, STATUS_LIVE);
 	tx_one(0, "1");
-	CHECK(used_idx(1) == 1 && peer_recv(peer, got, 1) && got[0] == '1',
+	tally_check(used_idx(1) == 1 && peer_recv(peer, got, 1) &&
+	    got[0] == '1',
 	    "tx: a ring of one serves");
 	desc_set(1, 0, TX_BUF, 1, DESC_F_NEXT, 1);
 	avail_push(1, 0);
 	reg_write(R_QUEUE_NOTIFY, 1);
-	CHECK(WEDGED && vmm_halt == VMM_HALT_HOSTILE,
+	tally_check(WEDGED && vmm_halt == VMM_HALT_HOSTILE,
 	    "tx: a chain longer than a ring of one is hostile");
 }
 
@@ -1100,7 +1106,7 @@ test_tx_parked(void)
 	desc_set(1, 1, TX_BUF + BIGTX, BIGTX, 0, 0);
 	avail_push(1, 0);
 	reg_write(R_QUEUE_NOTIFY, 1);
-	CHECK(used_idx(1) == 0 && !WEDGED,
+	tally_check(used_idx(1) == 0 && !WEDGED,
 	    "tx: a full peer parks the chain and the notify returns");
 	/*
 	 * Another queue's READY write, while the chain is parked, is
@@ -1108,11 +1114,12 @@ test_tx_parked(void)
 	 */
 	reg_write(R_QUEUE_SEL, 0);
 	reg_write(R_QUEUE_READY, 1);
-	CHECK(peer_recv(peer, got, sizeof(got)) &&
+	tally_check(peer_recv(peer, got, sizeof(got)) &&
 	    memcmp(got, gpa(TX_BUF), sizeof(got)) == 0,
 	    "tx: the parked chain drains as the peer reads");
-	CHECK(wait_used(1, 1), "tx: the io thread returns the parked chain");
-	CHECK(recv(peer, got, 1, MSG_DONTWAIT) == -1 && errno == EAGAIN,
+	tally_check(wait_used(1, 1),
+	    "tx: the io thread returns the parked chain");
+	tally_check(recv(peer, got, 1, MSG_DONTWAIT) == -1 && errno == EAGAIN,
 	    "tx: the rx queue's READY did not send the parked chain twice");
 
 	/* Park again, then hang up: the chain is released, the VM halts. */
@@ -1120,12 +1127,12 @@ test_tx_parked(void)
 	desc_set(1, 3, TX_BUF + BIGTX, BIGTX, 0, 0);
 	avail_push(1, 2);
 	reg_write(R_QUEUE_NOTIFY, 1);
-	CHECK(used_idx(1) == 1, "tx: parked again");
+	tally_check(used_idx(1) == 1, "tx: parked again");
 	(void)close(peer);
 	peer_fd = -1;
-	CHECK(wait_used(1, 2) && !WEDGED,
+	tally_check(wait_used(1, 2) && !WEDGED,
 	    "tx: hang-up releases the parked chain into the void");
-	CHECK(wait_halt(VMM_HALT_PEER),
+	tally_check(wait_halt(VMM_HALT_PEER),
 	    "wire: the peer's hang-up halts the guest, clean");
 	dev_stop();
 }
@@ -1172,36 +1179,37 @@ test_console(void)
 	int		peer;
 
 	/* A VM with no bus: the console port alone. */
-	CHECK(vcon_start(&vm, -1, -1) == 0, "console: -1 is a VM with no bus");
+	tally_check(vcon_start(&vm, -1, -1) == 0,
+	    "console: -1 is a VM with no bus");
 	vmm_halt = 0;
 	driver_up();
 	ctl_rx_post();
 	ctl_rx_post();
 	ctl_tx(VCON_CTL_BAD_ID, VCON_CTL_DEVICE_READY, 1);
-	CHECK(ctl_expect(1, VCON_CTL_PORT_ADD, 1) && used_idx(2) == 1,
+	tally_check(ctl_expect(1, VCON_CTL_PORT_ADD, 1) && used_idx(2) == 1,
 	    "console: with no bus, DEVICE_READY adds the console port alone");
 	ctl_tx(0, VCON_CTL_PORT_READY, 1);
-	CHECK(used_idx(2) == 1 && !WEDGED,
+	tally_check(used_idx(2) == 1 && !WEDGED,
 	    "console: with no bus, port 0's PORT_READY gets no answer");
 	ctl_tx(1, VCON_CTL_PORT_READY, 1);
-	CHECK(ctl_expect(1, VCON_CTL_CONSOLE_PORT, 1),
+	tally_check(ctl_expect(1, VCON_CTL_CONSOLE_PORT, 1),
 	    "console: its PORT_READY is answered with CONSOLE_PORT, hvc0");
 	ctl_rx_post();
 	ctl_tx(1, VCON_CTL_PORT_OPEN, 1);
-	CHECK(used_idx(2) == 2 && !WEDGED,
+	tally_check(used_idx(2) == 2 && !WEDGED,
 	    "console: hvc's PORT_OPEN is taken and needs no answer");
 	reg_write(R_INT_ACK, INT_VRING);
 
 	cons_len = 0;
 	cons_one(0, "[    0.000000] L");
-	CHECK(used_idx(CONS_TXQ) == 1 && cons_len == 16 &&
+	tally_check(used_idx(CONS_TXQ) == 1 && cons_len == 16 &&
 	    memcmp(cons_out, "[    0.000000] L", 16) == 0,
 	    "console: a 16-byte chain goes to serial_write whole, in the exit");
 	used_elem(CONS_TXQ, 0, &id, &len);
-	CHECK(id == 0 && len == 0 && (reg_read(R_INT_STATUS) & INT_VRING),
+	tally_check(id == 0 && len == 0 && (reg_read(R_INT_STATUS) & INT_VRING),
 	    "console: the chain comes back, nothing written, interrupt raised");
 	cons_one(1, "inux\r\n");
-	CHECK(used_idx(CONS_TXQ) == 2 && cons_len == 22 &&
+	tally_check(used_idx(CONS_TXQ) == 2 && cons_len == 22 &&
 	    memcmp(cons_out + 16, "inux\r\n", 6) == 0,
 	    "console: the next chain follows, CR and all (serial.c drops it)");
 	memcpy(gpa(CONS_BUF + 128), "ab", 2);
@@ -1210,13 +1218,13 @@ test_console(void)
 	desc_set(CONS_TXQ, 3, CONS_BUF + 192, 2, 0, 0);
 	avail_push(CONS_TXQ, 2);
 	reg_write(R_QUEUE_NOTIFY, CONS_TXQ);
-	CHECK(used_idx(CONS_TXQ) == 3 && cons_len == 26 &&
+	tally_check(used_idx(CONS_TXQ) == 3 && cons_len == 26 &&
 	    memcmp(cons_out + 22, "abcd", 4) == 0,
 	    "console: a chain of two descriptors goes out in order");
 	reg_write(R_QUEUE_NOTIFY, 4);
-	CHECK(!WEDGED && used_idx(4) == 0,
+	tally_check(!WEDGED && used_idx(4) == 0,
 	    "console: its rx queue is never served, a kick there is ignored");
-	CHECK(vmm_halt == 0 && !WEDGED, "console: nothing halted");
+	tally_check(vmm_halt == 0 && !WEDGED, "console: nothing halted");
 
 	/* The ring is hostile: a liar sends nothing and halts the guest. */
 	cons_init();
@@ -1225,14 +1233,14 @@ test_console(void)
 	desc_set(CONS_TXQ, 0, CONS_BUF, 2, DESC_F_WRITE, 0);
 	avail_push(CONS_TXQ, 0);
 	reg_write(R_QUEUE_NOTIFY, CONS_TXQ);
-	CHECK(WEDGED && vmm_halt == VMM_HALT_HOSTILE && cons_len == 0,
+	tally_check(WEDGED && vmm_halt == VMM_HALT_HOSTILE && cons_len == 0,
 	    "console: a writable descriptor is hostile, nothing printed");
 	cons_init();
 	vmm_halt = 0;
 	desc_set(CONS_TXQ, 0, RAM_SIZE - 1, 2, 0, 0);
 	avail_push(CONS_TXQ, 0);
 	reg_write(R_QUEUE_NOTIFY, CONS_TXQ);
-	CHECK(WEDGED && vmm_halt == VMM_HALT_HOSTILE && cons_len == 0,
+	tally_check(WEDGED && vmm_halt == VMM_HALT_HOSTILE && cons_len == 0,
 	    "console: a descriptor across RAM's end is hostile, no byte");
 	cons_init();
 	vmm_halt = 0;
@@ -1241,20 +1249,20 @@ test_console(void)
 	desc_set(CONS_TXQ, 1, RAM_SIZE + 0x1000, 1, 0, 0);
 	avail_push(CONS_TXQ, 0);
 	reg_write(R_QUEUE_NOTIFY, CONS_TXQ);
-	CHECK(WEDGED && vmm_halt == VMM_HALT_HOSTILE && cons_len == 0,
+	tally_check(WEDGED && vmm_halt == VMM_HALT_HOSTILE && cons_len == 0,
 	    "console: a chain whose second descriptor lies prints no byte");
 	cons_init();
 	vmm_halt = 0;
 	desc_set(CONS_TXQ, 0, CONS_BUF, 1, DESC_F_NEXT, 0);
 	avail_push(CONS_TXQ, 0);
 	reg_write(R_QUEUE_NOTIFY, CONS_TXQ);
-	CHECK(WEDGED && vmm_halt == VMM_HALT_HOSTILE && cons_len == 0,
+	tally_check(WEDGED && vmm_halt == VMM_HALT_HOSTILE && cons_len == 0,
 	    "console: a chain that loops is hostile");
 	cons_init();
 	vmm_halt = 0;
 	st16(Q_AVAIL(CONS_TXQ) + VRING_AVAIL_IDX, (uint16_t)(QNUM + 1));
 	reg_write(R_QUEUE_NOTIFY, CONS_TXQ);
-	CHECK(WEDGED && vmm_halt == VMM_HALT_HOSTILE && cons_len == 0,
+	tally_check(WEDGED && vmm_halt == VMM_HALT_HOSTILE && cons_len == 0,
 	    "console: an avail index jump is hostile");
 	dev_stop();
 
@@ -1266,20 +1274,20 @@ test_console(void)
 	peer = session_open();
 	ctl_rx_post();
 	ctl_tx(1, VCON_CTL_PORT_READY, 1);
-	CHECK(ctl_expect(1, VCON_CTL_CONSOLE_PORT, 1),
+	tally_check(ctl_expect(1, VCON_CTL_CONSOLE_PORT, 1),
 	    "console: with a bus, port 1 is still the console");
 	ctl_tx(1, VCON_CTL_PORT_OPEN, 0);
 	cons_len = 0;
 	cons_one(0, "log");
 	tx_one(0, "bus");
-	CHECK(cons_len == 3 && memcmp(cons_out, "log", 3) == 0 &&
+	tally_check(cons_len == 3 && memcmp(cons_out, "log", 3) == 0 &&
 	    peer_recv(peer, buf, 3) && memcmp(buf, "bus", 3) == 0,
 	    "console: the log goes to serial_write, the bus to the peer");
 	peer_send(peer, "in", 2);
 	rx_post(1);
-	CHECK(rx_collect((uint8_t *)buf, 2) && memcmp(buf, "in", 2) == 0,
+	tally_check(rx_collect((uint8_t *)buf, 2) && memcmp(buf, "in", 2) == 0,
 	    "console: port 1's PORT_OPEN 0 leaves the bus's gate open");
-	CHECK(!WEDGED, "console: the bus and the console share a device");
+	tally_check(!WEDGED, "console: the bus and the console share a device");
 	dev_stop();
 }
 
@@ -1296,7 +1304,8 @@ test_console_bounds(void)
 	uint16_t	i;
 	long		ms;
 
-	CHECK(vcon_start(&vm, -1, -1) == 0, "console bounds: a VM with no bus");
+	tally_check(vcon_start(&vm, -1, -1) == 0,
+	    "console bounds: a VM with no bus");
 	cons_init();
 	vmm_halt = 0;
 	memset(gpa(RAM_SIZE / 2), 0, RAM_SIZE / 2);
@@ -1305,7 +1314,7 @@ test_console_bounds(void)
 	cons_calls = 0;
 	avail_push(CONS_TXQ, 0);
 	reg_write(R_QUEUE_NOTIFY, CONS_TXQ);
-	CHECK(used_idx(CONS_TXQ) == 1 && cons_calls == 1 &&
+	tally_check(used_idx(CONS_TXQ) == 1 && cons_calls == 1 &&
 	    cons_total == VCON_CONS_MAX && !WEDGED,
 	    "console bounds: half of RAM of NULs in one descriptor: taken "
 	    "whole, a page of it written");
@@ -1325,11 +1334,11 @@ test_console_bounds(void)
 	(void)clock_gettime(CLOCK_MONOTONIC, &t1);
 	ms = (t1.tv_sec - t0.tv_sec) * 1000 +
 	    (t1.tv_nsec - t0.tv_nsec) / 1000000;
-	CHECK(used_idx(CONS_TXQ) == QNUM && cons_calls == 1 &&
+	tally_check(used_idx(CONS_TXQ) == QNUM && cons_calls == 1 &&
 	    cons_total == VCON_CONS_MAX && !WEDGED && ms < 1000,
 	    "console bounds: a full ring of the longest chains is one notify, "
 	    "a page written, under a second");
-	CHECK(vmm_halt == 0, "console bounds: nothing halted");
+	tally_check(vmm_halt == 0, "console bounds: nothing halted");
 	dev_stop();
 }
 
@@ -1364,18 +1373,18 @@ test_console_stall(void)
 	avail_push(CONS_TXQ, 0);
 	if (pthread_create(&t, NULL, cons_kick, NULL) != 0)
 		errx(1, "pthread_create");
-	CHECK(wait_used(CONS_TXQ, 1) && cons_len == 0,
+	tally_check(wait_used(CONS_TXQ, 1) && cons_len == 0,
 	    "console stalled: the chain is back, its bytes not yet written");
 	peer_send(peer, "in", 2);
 	rx_post(1);
-	CHECK(rx_collect((uint8_t *)buf, 2) && memcmp(buf, "in", 2) == 0,
+	tally_check(rx_collect((uint8_t *)buf, 2) && memcmp(buf, "in", 2) == 0,
 	    "console stalled: the bus still delivers to the guest");
 	tx_one(0, "out");
-	CHECK(peer_recv(peer, buf, 3) && memcmp(buf, "out", 3) == 0,
+	tally_check(peer_recv(peer, buf, 3) && memcmp(buf, "out", 3) == 0,
 	    "console stalled: the bus still delivers to the peer");
 	(void)close(peer);
 	peer_fd = -1;
-	CHECK(wait_halt(VMM_HALT_PEER),
+	tally_check(wait_halt(VMM_HALT_PEER),
 	    "console stalled: the peer's hang-up still ends the guest");
 	if (write(cons_stall[1], "x", 1) != 1)
 		err(1, "write");
@@ -1383,7 +1392,7 @@ test_console_stall(void)
 	(void)close(cons_stall[0]);
 	(void)close(cons_stall[1]);
 	cons_stall[0] = cons_stall[1] = -1;
-	CHECK(cons_len == 6 && memcmp(cons_out, "stall\n", 6) == 0,
+	tally_check(cons_len == 6 && memcmp(cons_out, "stall\n", 6) == 0,
 	    "console stalled: its bytes are written once stdout moves");
 	dev_stop();
 }
@@ -1398,11 +1407,12 @@ test_unplugged(void)
 	(void)close(peer);
 	peer_fd = -1;
 	tx_one(0, "gone");
-	CHECK(used_idx(1) == 1 && !WEDGED,
+	tally_check(used_idx(1) == 1 && !WEDGED,
 	    "tx: a dead peer takes the bytes, the chain returns");
-	CHECK(wait_halt(VMM_HALT_PEER), "wire: the dead peer halts the guest");
+	tally_check(wait_halt(VMM_HALT_PEER),
+	    "wire: the dead peer halts the guest");
 	tx_one(1, "void");
-	CHECK(wait_used(1, 2) && !WEDGED,
+	tally_check(wait_used(1, 2) && !WEDGED,
 	    "tx: after the peer is gone chains return and bytes vanish");
 	dev_stop();
 }
@@ -1416,23 +1426,24 @@ test_window(void)
 
 	dev_start();
 	memset(data, 0xaa, sizeof(data));
-	CHECK(vcon_mmio(&vm, VCON_MMIO_BASE - 4, 4, data, 0) == 0 &&
+	tally_check(vcon_mmio(&vm, VCON_MMIO_BASE - 4, 4, data, 0) == 0 &&
 	    vcon_mmio(&vm, VCON_MMIO_BASE + VCON_MMIO_SIZE, 4, data, 0) == 0 &&
 	    vcon_mmio(&vm, 0, 4, data, 1) == 0,
 	    "window: addresses outside it are not ours");
-	CHECK(vcon_mmio(&vm, VCON_MMIO_BASE + R_MAGIC, 1, data, 0) == 1 &&
+	tally_check(vcon_mmio(&vm, VCON_MMIO_BASE + R_MAGIC, 1, data, 0) == 1 &&
 	    data[0] == 0 && data[1] == 0xaa,
 	    "window: a 1-byte read is ours and reads zero, no more");
 	memset(data, 0xaa, sizeof(data));
-	CHECK(vcon_mmio(&vm, VCON_MMIO_BASE + R_MAGIC, 2, data, 0) == 1 &&
+	tally_check(vcon_mmio(&vm, VCON_MMIO_BASE + R_MAGIC, 2, data, 0) == 1 &&
 	    data[0] == 0 && data[1] == 0 && data[2] == 0xaa,
 	    "window: a 2-byte read is ours and reads zero");
 	memset(data, 0xaa, sizeof(data));
-	CHECK(vcon_mmio(&vm, VCON_MMIO_BASE + R_MAGIC, 8, data, 0) == 1 &&
+	tally_check(vcon_mmio(&vm, VCON_MMIO_BASE + R_MAGIC, 8, data, 0) == 1 &&
 	    data[7] == 0, "window: an 8-byte read is ours and reads zero");
 	driver_init();
 	memset(data, 0, sizeof(data));
-	CHECK(vcon_mmio(&vm, VCON_MMIO_BASE + R_STATUS, 1, data, 1) == 1 &&
+	tally_check(vcon_mmio(&vm, VCON_MMIO_BASE + R_STATUS, 1, data,
+	    1) == 1 &&
 	    reg_read(R_STATUS) == STATUS_LIVE,
 	    "window: a 1-byte write is ours and changes nothing");
 	reg_write(R_CONFIG, 0xffffffff);
@@ -1441,14 +1452,15 @@ test_window(void)
 	reg_write(R_QUEUE_NUM, 3);
 	reg_write(R_QUEUE_DESC_LO, 1);
 	reg_write(R_QUEUE_READY, 1);
-	CHECK(reg_read(R_CONFIG) == 0 && reg_read(R_QUEUE_READY) == 0 &&
+	tally_check(reg_read(R_CONFIG) == 0 && reg_read(R_QUEUE_READY) == 0 &&
 	    reg_read(R_STATUS) == STATUS_LIVE,
 	    "window: config writes, a notify and geometry on a queue we lack "
 	    "do nothing");
-	CHECK(vcon_mmio(&vm, VCON_MMIO_BASE + R_STATUS, 4, data, 1) == 1 &&
+	tally_check(vcon_mmio(&vm, VCON_MMIO_BASE + R_STATUS, 4, data,
+	    1) == 1 &&
 	    reg_read(R_STATUS) == 0, "window: a 4-byte write of 0 resets");
 	reg_write(R_QUEUE_SEL, 0);
-	CHECK(reg_read(R_QUEUE_READY) == 0 && reg_read(R_INT_STATUS) == 0,
+	tally_check(reg_read(R_QUEUE_READY) == 0 && reg_read(R_INT_STATUS) == 0,
 	    "reset: queues not ready, no interrupt pending");
 	dev_stop();
 }
@@ -1478,26 +1490,26 @@ test_live_geometry(void)
 		reg_write(R_QUEUE_SEL, 1);
 		reg_write((uint64_t)regs[i].reg, 0xdead0001);
 		tx_one((uint16_t)i, "live");
-		CHECK(used_idx(1) == i + 1 && !WEDGED &&
+		tally_check(used_idx(1) == i + 1 && !WEDGED &&
 		    peer_recv(peer, buf, 4) && memcmp(buf, "live", 4) == 0,
-		    regs[i].name);
+		    "%s", regs[i].name);
 	}
 
 	/* READY 0 stops service; READY 1 re-checks what is stored. */
 	reg_write(R_QUEUE_SEL, 1);
 	reg_write(R_QUEUE_READY, 0);
 	tx_one(10, "off");
-	CHECK(used_idx(1) == i && !WEDGED,
+	tally_check(used_idx(1) == i && !WEDGED,
 	    "geometry: READY 0 on a live queue stops service");
 	reg_write(R_QUEUE_READY, 1);
 	reg_write(R_QUEUE_NOTIFY, 1);
-	CHECK(used_idx(1) == i + 1 && peer_recv(peer, buf, 3) &&
+	tally_check(used_idx(1) == i + 1 && peer_recv(peer, buf, 3) &&
 	    memcmp(buf, "off", 3) == 0,
 	    "geometry: READY 1 again re-validates and serves the backlog");
 	reg_write(R_QUEUE_READY, 0);
 	reg_write(R_QUEUE_DRV_LO, (uint32_t)Q_AVAIL(1) + 1);
 	reg_write(R_QUEUE_READY, 1);
-	CHECK(reg_read(R_QUEUE_READY) == 0 && WEDGED &&
+	tally_check(reg_read(R_QUEUE_READY) == 0 && WEDGED &&
 	    vmm_halt == VMM_HALT_HOSTILE,
 	    "geometry: READY 1 with bad geometry stored is hostile");
 	dev_stop();
@@ -1547,14 +1559,15 @@ test_hostile_geometry(void)
 	negotiate(VCON_F_MULTIPORT, VF_VERSION_1);
 	reg_write(R_STATUS, VIRTIO_S_ACKNOWLEDGE | VIRTIO_S_DRIVER |
 	    VIRTIO_S_FEATURES_OK | VIRTIO_S_NEEDS_RESET);
-	CHECK((reg_read(R_STATUS) & VIRTIO_S_NEEDS_RESET) == 0,
+	tally_check((reg_read(R_STATUS) & VIRTIO_S_NEEDS_RESET) == 0,
 	    "hostile: the driver cannot set NEEDS_RESET on itself");
 	for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
 		negotiate(VCON_F_MULTIPORT, VF_VERSION_1);
 		vmm_halt = 0;
-		CHECK(queue_setup(0, bad[i].num, bad[i].desc, bad[i].avail,
+		tally_check(queue_setup(0, bad[i].num, bad[i].desc,
+		    bad[i].avail,
 		    bad[i].used) == 0 && WEDGED &&
-		    vmm_halt == VMM_HALT_HOSTILE, bad[i].name);
+		    vmm_halt == VMM_HALT_HOSTILE, "%s", bad[i].name);
 	}
 	dev_stop();
 }
@@ -1598,15 +1611,15 @@ test_hostile_rx(void)
 		avail_push(0, bad[i].head);
 		reg_write(R_QUEUE_NOTIFY, 0);
 		peer_send(peer, eight, bad[i].nsend);
-		CHECK(wait_wedged() && vmm_halt == VMM_HALT_HOSTILE,
-		    bad[i].name);
+		tally_check(wait_wedged() && vmm_halt == VMM_HALT_HOSTILE,
+		    "%s", bad[i].name);
 		/*
 		 * Nothing was delivered to the liar, and nothing was
 		 * lost either: after a reset an honest ring gets it all.
 		 */
 		driver_init();
 		rx_post(1);
-		CHECK(rx_collect(got, bad[i].nsend) &&
+		tally_check(rx_collect(got, bad[i].nsend) &&
 		    memcmp(got, eight, bad[i].nsend) == 0,
 		    "hostile: the bytes the liar never got survive its reset");
 	}
@@ -1620,11 +1633,12 @@ test_hostile_rx(void)
 	if (!wait_wedged())
 		errx(1, "could not wedge for the persistence checks");
 	reg_write(R_STATUS, STATUS_LIVE);
-	CHECK(WEDGED, "hostile: NEEDS_RESET survives a status rewrite");
+	tally_check(WEDGED, "hostile: NEEDS_RESET survives a status rewrite");
 	tx_one(0, "no");
-	CHECK(used_idx(1) == 0, "hostile: a wedged device returns no chains");
+	tally_check(used_idx(1) == 0,
+	    "hostile: a wedged device returns no chains");
 	reg_write(R_STATUS, 0);
-	CHECK(reg_read(R_STATUS) == 0, "hostile: only reset clears it");
+	tally_check(reg_read(R_STATUS) == 0, "hostile: only reset clears it");
 	dev_stop();
 }
 
@@ -1663,11 +1677,12 @@ test_hostile_tx(void)
 		    bad[i].next);
 		avail_push(1, 0);
 		reg_write(R_QUEUE_NOTIFY, 1);
-		CHECK(WEDGED && used_idx(1) == 0 &&
-		    vmm_halt == VMM_HALT_HOSTILE, bad[i].name);
+		tally_check(WEDGED && used_idx(1) == 0 &&
+		    vmm_halt == VMM_HALT_HOSTILE, "%s", bad[i].name);
 		driver_init();
 		tx_one(0, "ok");
-		CHECK(peer_recv(peer, buf, 2) && memcmp(buf, "ok", 2) == 0,
+		tally_check(peer_recv(peer, buf, 2) && memcmp(buf, "ok",
+		    2) == 0,
 		    "hostile: nothing of the hostile chain reached the peer");
 	}
 	dev_stop();
@@ -1684,19 +1699,19 @@ test_hostile_tx_idx(void)
 	vmm_halt = 0;
 	st16(Q_AVAIL(1) + VRING_AVAIL_IDX, (uint16_t)(QNUM + 1));
 	reg_write(R_QUEUE_NOTIFY, 1);
-	CHECK(WEDGED && vmm_halt == VMM_HALT_HOSTILE,
+	tally_check(WEDGED && vmm_halt == VMM_HALT_HOSTILE,
 	    "hostile: avail index jump wedges the device");
 	driver_init();
 	vmm_halt = 0;
 	tx_one(0, "1");
 	tx_one(1, "2");
 	tx_one(2, "3");
-	CHECK(used_idx(1) == 3 && peer_recv(peer, buf, 1) &&
+	tally_check(used_idx(1) == 3 && peer_recv(peer, buf, 1) &&
 	    peer_recv(peer, buf, 1) && peer_recv(peer, buf, 1),
 	    "hostile: three chains served before the index goes backwards");
 	st16(Q_AVAIL(1) + VRING_AVAIL_IDX, 1);
 	reg_write(R_QUEUE_NOTIFY, 1);
-	CHECK(WEDGED && vmm_halt == VMM_HALT_HOSTILE && used_idx(1) == 3,
+	tally_check(WEDGED && vmm_halt == VMM_HALT_HOSTILE && used_idx(1) == 3,
 	    "hostile: avail index behind the served chains wedges");
 	dev_stop();
 }
@@ -1841,48 +1856,48 @@ test_trunk(void)
 	/* -W must be the monitor's control socket. */
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "socketpair");
-	CHECK(vcon_start(&vm, -1, sv[1]) == -1,
+	tally_check(vcon_start(&vm, -1, sv[1]) == -1,
 	    "trunk: a stream socket is no control socket for -W");
 	(void)close(sv[0]);
 	(void)close(sv[1]);
 
 	/* No bus: the console and the trunk, port 2 last. */
 	mon = trunk_start(-1);
-	CHECK(reg_read(R_CONFIG + VCON_CFG_MAX_PORTS) == 3,
+	tally_check(reg_read(R_CONFIG + VCON_CFG_MAX_PORTS) == 3,
 	    "trunk: config says three ports");
 	reg_write(R_QUEUE_SEL, TRK_TXQ);
-	CHECK(reg_read(R_QUEUE_NUM_MAX) == QNUM,
+	tally_check(reg_read(R_QUEUE_NUM_MAX) == QNUM,
 	    "trunk: port 2's queues exist");
 	reg_write(R_QUEUE_SEL, TRK_TXQ + 1);
-	CHECK(reg_read(R_QUEUE_NUM_MAX) == 0, "trunk: no ninth queue");
+	tally_check(reg_read(R_QUEUE_NUM_MAX) == 0, "trunk: no ninth queue");
 	trunk_driver_up();
 	ctl_rx_post();
 	ctl_tx(VCON_CTL_BAD_ID, VCON_CTL_DEVICE_READY, 1);
 	ctl_rx_post();
-	CHECK(ctl_expect(1, VCON_CTL_PORT_ADD, 1) &&
+	tally_check(ctl_expect(1, VCON_CTL_PORT_ADD, 1) &&
 	    ctl_expect(2, VCON_CTL_PORT_ADD, 1),
 	    "trunk: DEVICE_READY adds the console, then port 2");
 	ctl_rx_post();
 	ctl_tx(1, VCON_CTL_PORT_READY, 1);
-	CHECK(ctl_expect(1, VCON_CTL_CONSOLE_PORT, 1),
+	tally_check(ctl_expect(1, VCON_CTL_CONSOLE_PORT, 1),
 	    "trunk: the console is still the console");
 	ctl_rx_post();
 	ctl_tx(2, VCON_CTL_PORT_READY, 1);
-	CHECK(ctl_expect(2, VCON_CTL_PORT_OPEN, 1),
+	tally_check(ctl_expect(2, VCON_CTL_PORT_OPEN, 1),
 	    "trunk: port 2 opened by the host, never made a console");
 
 	/* Until the agent's PORT_OPEN, nothing reaches the gfx VM. */
 	trk_rx_post(TRK_NBUF);
 	c = trk_add(mon, 1);
 	(void)poll(NULL, 0, 100);
-	CHECK(used_idx(TRK_RXQ) == 0,
+	tally_check(used_idx(TRK_RXQ) == 0,
 	    "trunk: before the agent's PORT_OPEN for port 2 nothing goes");
 	ctl_tx(2, VCON_CTL_PORT_OPEN, 1);
-	CHECK(trk_collect(buf, sizeof(h) + sizeof(a)),
+	tally_check(trk_collect(buf, sizeof(h) + sizeof(a)),
 	    "trunk: the agent's PORT_OPEN lets the ADD through");
 	memcpy(&h, buf, sizeof(h));
 	memcpy(&a, buf + sizeof(h), sizeof(a));
-	CHECK(h.word == VGT_WORD(VGT_CHAN_TRUNK, 0) &&
+	tally_check(h.word == VGT_WORD(VGT_CHAN_TRUNK, 0) &&
 	    vgt_check((uint8_t *)&a, sizeof(a)) == VGT_ADD && a.slot == 1,
 	    "trunk: the ADD of slot 1, tag 0");
 
@@ -1890,7 +1905,7 @@ test_trunk(void)
 	fence_msg_vcon(&f, VGW_FENCE);
 	if (send(c, &f, sizeof(f), 0) != sizeof(f))
 		err(1, "send");
-	CHECK(trk_collect(buf, sizeof(h) + sizeof(f)) &&
+	tally_check(trk_collect(buf, sizeof(h) + sizeof(f)) &&
 	    memcmp(buf + sizeof(h), &f, sizeof(f)) == 0,
 	    "trunk: a client's FENCE reaches the gfx VM");
 	memset(&s, 0, sizeof(s));
@@ -1904,7 +1919,7 @@ test_trunk(void)
 		piece[i] = (uint8_t)(i * 13);
 	if (send(c, piece, sizeof(piece), 0) != sizeof(piece))
 		err(1, "send");
-	CHECK(trk_collect(buf, sizeof(h) + sizeof(piece)) &&
+	tally_check(trk_collect(buf, sizeof(h) + sizeof(piece)) &&
 	    memcmp(buf + sizeof(h), piece, sizeof(piece)) == 0,
 	    "trunk: a 32 KiB piece reaches the gfx VM whole, over nine "
 	    "chains");
@@ -1916,7 +1931,8 @@ test_trunk(void)
 	memcpy(buf, &h, sizeof(h));
 	memcpy(buf + sizeof(h), &f, sizeof(f));
 	trk_write(buf, sizeof(h) + sizeof(f));
-	CHECK(peer_recv(c, &g, sizeof(g)) && memcmp(&f, &g, sizeof(f)) == 0,
+	tally_check(peer_recv(c, &g, sizeof(g)) && memcmp(&f, &g,
+	    sizeof(f)) == 0,
 	    "trunk: the gfx VM's FENCE_SIGNALED reaches the client");
 
 	/*
@@ -1936,7 +1952,7 @@ test_trunk(void)
 		memcpy(buf + sizeof(h), &e, sizeof(e));
 		(void)poll(NULL, 0, 50);	/* the io thread asleep */
 		trk_write(buf, sizeof(h) + sizeof(e));
-		CHECK(poll(&p, 1, 1000) == 1 &&
+		tally_check(poll(&p, 1, 1000) == 1 &&
 		    (p.revents & POLLHUP) != 0 && vmm_halt == 0,
 		    "trunk: the agent's END on an idle trunk hangs its "
 		    "client up at once");
@@ -1945,7 +1961,7 @@ test_trunk(void)
 	/* A header it cannot trust halts the gfx VM. */
 	h.len = 0;
 	trk_write(&h, sizeof(h));
-	CHECK(vmm_halt == VMM_HALT_HOSTILE,
+	tally_check(vmm_halt == VMM_HALT_HOSTILE,
 	    "trunk: a length of 0 halts the gfx VM as hostile");
 	dev_stop();
 	(void)close(c);
@@ -1957,7 +1973,7 @@ test_trunk(void)
 	h.len = sizeof(f);
 	trk_write(&h, 4);
 	reg_write(R_STATUS, 0);
-	CHECK(vmm_halt == VMM_HALT_HOSTILE,
+	tally_check(vmm_halt == VMM_HALT_HOSTILE,
 	    "trunk: a reset that cuts a record halts the gfx VM");
 	dev_stop();
 	(void)close(mon);
@@ -1972,18 +1988,18 @@ test_trunk(void)
 	ctl_tx(VCON_CTL_BAD_ID, VCON_CTL_DEVICE_READY, 1);
 	ctl_rx_post();
 	ctl_rx_post();
-	CHECK(ctl_expect(0, VCON_CTL_PORT_ADD, 1) &&
+	tally_check(ctl_expect(0, VCON_CTL_PORT_ADD, 1) &&
 	    ctl_expect(1, VCON_CTL_PORT_ADD, 1) &&
 	    ctl_expect(2, VCON_CTL_PORT_ADD, 1),
 	    "trunk: with a bus, ports 0, 1 and 2 in order");
 	ctl_rx_post();
 	ctl_tx(0, VCON_CTL_PORT_READY, 1);
-	CHECK(ctl_expect(0, VCON_CTL_PORT_OPEN, 1),
+	tally_check(ctl_expect(0, VCON_CTL_PORT_OPEN, 1),
 	    "trunk: the bus opened as before");
 	ctl_tx(0, VCON_CTL_PORT_OPEN, 1);
 	rx_post(4);
 	peer_send(peer, "bus", 3);
-	CHECK(rx_collect(buf, 3) && memcmp(buf, "bus", 3) == 0,
+	tally_check(rx_collect(buf, 3) && memcmp(buf, "bus", 3) == 0,
 	    "trunk: the bus carries its bytes beside the trunk");
 	dev_stop();
 	(void)close(peer);
@@ -1999,6 +2015,7 @@ main(void)
 	uint8_t			*base;
 	long			 page;
 
+	tally_unplanned();
 	(void)alarm(WATCHDOG_S);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
@@ -2039,7 +2056,7 @@ main(void)
 	test_hostile_tx();
 	test_hostile_tx_idx();
 
-	CHECK(halts > 0 && vmm_halt != 0, "halt: the recorder saw the halts");
-	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures != 0);
+	tally_check(halts > 0 && vmm_halt != 0,
+	    "halt: the recorder saw the halts");
+	return (tally_done());
 }

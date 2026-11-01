@@ -29,6 +29,7 @@
  */
 
 #include "config.h"
+#include "tally.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,16 +45,6 @@
 
 #define NCTX	6
 
-static int	tests, failures;
-
-static void
-check(int ok, const char *what)
-{
-	tests++;
-	if (!ok)
-		failures++;
-	printf("  %s: %s\n", ok ? "PASS" : "FAIL", what);
-}
 
 /* The driver: its creates counted, failed while fail is set. */
 static int		ninst, ndev, live_inst, live_dev, fail;
@@ -380,40 +371,40 @@ main(void)
 	VkResult		 r;
 	int			 i, got, calls;
 
+	tally_unplanned();
 	printf("vkr's VkInstances and VkDevices, the gfx VM's build:\n");
 	for (i = 0; i < NCTX; i++)
 		ctx[i] = ctx_new();
 
 	for (i = got = 0; i < NCTX; i++)
 		got += instance_create(ctx[i]) == VK_SUCCESS;
-	check(got == NCTX && live_inst == NCTX,
+	tally_check(got == NCTX && live_inst == NCTX,
 	    "6 VkInstances made in 6 contexts: no bound in the process");
 	instance_destroy(ctx[NCTX - 1]);
-	check(live_inst == NCTX - 1 && instance_create(ctx[NCTX - 1]) ==
+	tally_check(live_inst == NCTX - 1 && instance_create(ctx[NCTX - 1]) ==
 	    VK_SUCCESS, "a destroyed VkInstance made again");
 
 	got = devices(ctx[0], 4, &dev);
 	calls = ndev;
 	r = device_create(ctx[0], NULL);
-	check(got == 4 && r == VK_ERROR_INITIALIZATION_FAILED &&
+	tally_check(got == 4 && r == VK_ERROR_INITIALIZATION_FAILED &&
 	    ndev == calls,
 	    "4 VkDevices made in a context, the 5th refused before the "
 	    "driver");
-	check(devices(ctx[1], 4, NULL) == 4 && live_dev == 8,
+	tally_check(devices(ctx[1], 4, NULL) == 4 && live_dev == 8,
 	    "4 more in another context: no bound in the process");
 	device_destroy(ctx[0], dev);
-	check(device_create(ctx[0], NULL) == VK_SUCCESS &&
+	tally_check(device_create(ctx[0], NULL) == VK_SUCCESS &&
 	    device_create(ctx[0], NULL) == VK_ERROR_INITIALIZATION_FAILED,
 	    "a destroyed VkDevice's slot taken again, once");
 
 	vkr_instance_destroy(ctx[0], ctx[0]->instance, false);
 	r = instance_create(ctx[0]);
-	check(r == VK_SUCCESS && live_dev == 4 &&
+	tally_check(r == VK_SUCCESS && live_dev == 4 &&
 	    devices(ctx[0], 5, NULL) == 4,
 	    "a context's teardown gives back its 4 device slots");
 
-	printf("--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures > 0);
+	return (tally_done());
 }
 #else
 int
@@ -424,6 +415,7 @@ main(void)
 	VkResult		 r;
 	int			 i, got, calls;
 
+	tally_unplanned();
 	printf("vkr's VkInstances and VkDevices, bounded:\n");
 	for (i = 0; i < NCTX; i++)
 		ctx[i] = ctx_new();
@@ -433,18 +425,18 @@ main(void)
 		got += instance_create(ctx[i]) == VK_SUCCESS;
 	calls = ninst;
 	r = instance_create(ctx[4]);
-	check(got == 4 && r == VK_ERROR_INITIALIZATION_FAILED &&
+	tally_check(got == 4 && r == VK_ERROR_INITIALIZATION_FAILED &&
 	    ninst == calls && live_inst == 4,
 	    "4 VkInstances made, the 5th in the process refused before the "
 	    "driver");
 	instance_destroy(ctx[3]);
-	check(live_inst == 3 && instance_create(ctx[4]) == VK_SUCCESS,
+	tally_check(live_inst == 3 && instance_create(ctx[4]) == VK_SUCCESS,
 	    "a destroyed VkInstance's slot taken again");
 	instance_destroy(ctx[4]);
 	fail = 1;
 	r = instance_create(ctx[3]);
 	fail = 0;
-	check(r == VK_ERROR_OUT_OF_DEVICE_MEMORY &&
+	tally_check(r == VK_ERROR_OUT_OF_DEVICE_MEMORY &&
 	    instance_create(ctx[3]) == VK_SUCCESS &&
 	    instance_create(ctx[4]) == VK_ERROR_INITIALIZATION_FAILED,
 	    "a VkInstance the driver failed gives its slot back");
@@ -452,12 +444,12 @@ main(void)
 	got = devices(ctx[0], 4, NULL);
 	calls = ndev;
 	r = device_create(ctx[0], NULL);
-	check(got == 4 && r == VK_ERROR_INITIALIZATION_FAILED &&
+	tally_check(got == 4 && r == VK_ERROR_INITIALIZATION_FAILED &&
 	    ndev == calls && live_dev == 4,
 	    "4 VkDevices made in a context, the 5th refused before the "
 	    "driver");
 	r = device_create(ctx[1], NULL);
-	check(r == VK_ERROR_INITIALIZATION_FAILED && ndev == calls,
+	tally_check(r == VK_ERROR_INITIALIZATION_FAILED && ndev == calls,
 	    "another context's first refused: 4 in the process");
 
 	instance_destroy(ctx[0]);	/* its devices with it, vkr's way */
@@ -466,20 +458,21 @@ main(void)
 	instance_create(ctx[0]);
 	instance_create(ctx[1]);
 	got = devices(ctx[1], 4, &dev);
-	check(got == 4 && live_dev == 4,
+	tally_check(got == 4 && live_dev == 4,
 	    "the refused context's slot was given back: 4 there");
 	device_destroy(ctx[1], dev);
-	check(live_dev == 3 && device_create(ctx[0], NULL) == VK_SUCCESS &&
+	tally_check(live_dev == 3 && device_create(ctx[0],
+	    NULL) == VK_SUCCESS &&
 	    device_create(ctx[0], NULL) == VK_ERROR_INITIALIZATION_FAILED,
 	    "a destroyed VkDevice's slot taken again, once");
 
 	/* vkr_context_destroy: the instance, its devices with it. */
 	vkr_instance_destroy(ctx[1], ctx[1]->instance, false);
-	check(live_dev == 1 && live_inst == 2 && ctx[1]->instance == NULL,
+	tally_check(live_dev == 1 && live_inst == 2 && ctx[1]->instance == NULL,
 	    "a context's teardown destroys its instance and its 3 devices");
 	got = devices(ctx[0], 4, NULL);
 	r = instance_create(ctx[1]);
-	check(got == 3 && r == VK_SUCCESS && instance_create(ctx[2]) ==
+	tally_check(got == 3 && r == VK_SUCCESS && instance_create(ctx[2]) ==
 	    VK_SUCCESS && instance_create(ctx[4]) ==
 	    VK_ERROR_INITIALIZATION_FAILED,
 	    "and gives back every slot of theirs, in it and in the process");
@@ -488,11 +481,10 @@ main(void)
 	fail = 1;
 	r = device_create(ctx[1], NULL);
 	fail = 0;
-	check(r == VK_ERROR_OUT_OF_DEVICE_MEMORY && live_dev == 0 &&
+	tally_check(r == VK_ERROR_OUT_OF_DEVICE_MEMORY && live_dev == 0 &&
 	    devices(ctx[1], 5, NULL) == 4,
 	    "a VkDevice the driver failed gives its slot back");
 
-	printf("--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures > 0);
+	return (tally_done());
 }
 #endif

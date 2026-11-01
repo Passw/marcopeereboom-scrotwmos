@@ -61,18 +61,8 @@
 #include "lib/libsession/net_time.h"
 #include "lib/libsession/seccomp.h"
 #include "lib/libsession/session_caps.h"
+#include "tally.h"
 
-static int	failures, tests;
-
-#define CHECK(cond, name) do {						\
-	tests++;							\
-	if (!(cond)) {							\
-		fprintf(stderr, "FAIL: %s\n", (name));			\
-		failures++;						\
-	} else {							\
-		fprintf(stderr, "  ok: %s\n", (name));			\
-	}								\
-} while (0)
 
 #define S		NET_TIME_NS
 
@@ -367,19 +357,21 @@ test_init(void)
 	int	sv[2], c;
 
 	(void)close(SWM_NTP_TIME_FD);
-	CHECK(swm_ntp_init(4, parent) == -1, "init: no time socket: refused");
+	tally_check(swm_ntp_init(4, parent) == -1,
+	    "init: no time socket: refused");
 	(void)socketpair(AF_UNIX, SOCK_STREAM, 0, sv);
 	sv[0] = fcntl(sv[0], F_DUPFD, 10);
 	sv[1] = fcntl(sv[1], F_DUPFD, 10);
 	(void)dup2(sv[0], SWM_NTP_TIME_FD);
-	CHECK(swm_ntp_init(4, parent) == -1,
+	tally_check(swm_ntp_init(4, parent) == -1,
 	    "init: a stream on its fd: refused");
 	(void)close(sv[0]);
 	(void)close(sv[1]);
 	(void)close(SWM_NTP_TIME_FD);
-	CHECK(swm_ntp_init(4, child) == 0, "init: a child needs none");
+	tally_check(swm_ntp_init(4, child) == 0, "init: a child needs none");
 	adjtime_answer(1);
-	CHECK(compose_calls > 0, "init: a child's IMSG_ADJTIME: no record, "
+	tally_check(compose_calls > 0,
+	    "init: a child's IMSG_ADJTIME: no record, "
 	    "the message goes");
 	(void)socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv);
 	/* Both ends past the time socket's fd, which a dup2 would close. */
@@ -389,7 +381,7 @@ test_init(void)
 		(void)close(sv[0]);
 	if (sv[1] != SWM_NTP_TIME_FD)
 		(void)close(sv[1]);
-	CHECK(swm_ntp_init(4, parent) == 0 &&
+	tally_check(swm_ntp_init(4, parent) == 0 &&
 	    (fcntl(SWM_NTP_TIME_FD, F_GETFD) & FD_CLOEXEC) != 0 &&
 	    recv(SWM_NTP_TIME_FD, &c, 1, MSG_DONTWAIT) == 0,
 	    "init: the parent takes it, closed on exec, shut for reading");
@@ -410,33 +402,33 @@ test_ptp(void)
 	int	n = caps_calls, st;
 
 	fail_ptp_open = 1;
-	CHECK(swm_ntp_parent() == -1 && caps_calls == n + 1,
+	tally_check(swm_ntp_parent() == -1 && caps_calls == n + 1,
 	    "parent: no /dev/ptp0: -1, said -- no records");
-	CHECK(settime(200 * S) == 0 && taken().op == 0,
+	tally_check(settime(200 * S) == 0 && taken().op == 0,
 	    "parent: a step with no ptp: stepped, no STEP");
 	st = child(caps_fail);
-	CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 1,
+	tally_check(WIFEXITED(st) && WEXITSTATUS(st) == 1,
 	    "parent: CAP_SYS_TIME not kept alone: fatal");
-	CHECK(swm_ntp_parent() == ptp_fake && ptp_fake >= 0 &&
+	tally_check(swm_ntp_parent() == ptp_fake && ptp_fake >= 0 &&
 	    caps_calls == n + 2,
 	    "parent: /dev/ptp0 opened; CAP_SYS_TIME alone kept");
 	set_after = NET_TIME_STEP_MIN + 1;
-	CHECK(settime(200 * S) == 0 && taken().op == 0,
+	tally_check(settime(200 * S) == 0 && taken().op == 0,
 	    "parent: a step before the time socket is taken: sent nowhere "
 	    "(the branch; nothing here can see a send)");
 	set_after = -1;
 	ptp_sys = ptp_dev + 5000000;
-	CHECK(swm_ntp_ptp(ptp_fake, &d) == 0 && d == 5000000,
+	tally_check(swm_ntp_ptp(ptp_fake, &d) == 0 && d == 5000000,
 	    "ptp: the net VM 5 ms ahead: d = +5 ms (sys_realtime - device)");
 	ptp_dev = 100 * S + 7;
 	ptp_sys = 99 * S + 999999999;
-	CHECK(swm_ntp_ptp(ptp_fake, &d) == 0 && d == -8,
+	tally_check(swm_ntp_ptp(ptp_fake, &d) == 0 && d == -8,
 	    "ptp: 8 ns behind, across a second: d = -8");
 	ptp_errno = ENODEV;
-	CHECK(swm_ntp_ptp(ptp_fake, &d) == -1 && errno == ENODEV,
+	tally_check(swm_ntp_ptp(ptp_fake, &d) == -1 && errno == ENODEV,
 	    "ptp: ENODEV (not kvm-clock) handed back");
 	ptp_errno = EOPNOTSUPP;
-	CHECK(swm_ntp_ptp(ptp_fake, &d) == -1 && errno == EOPNOTSUPP,
+	tally_check(swm_ntp_ptp(ptp_fake, &d) == -1 && errno == EOPNOTSUPP,
 	    "ptp: EOPNOTSUPP (dom0 not on tsc) handed back");
 	ptp_errno = 0;
 	ptp_dev = 1000 * S;
@@ -461,28 +453,28 @@ test_offset(void)
 	fresh_socket();
 	n0 = compose_calls;
 	adjtime_answer(0);
-	CHECK(taken().op == 0 && compose_calls == n0 + 1,
+	tally_check(taken().op == 0 && compose_calls == n0 + 1,
 	    "offset: not synced: none sent; the answer still goes");
 	adjtime_answer(1);
 	r = taken();
-	CHECK(r.op == BUS_NET_TIME_OFFSET && (int64_t)r.ns == 5000000,
+	tally_check(r.op == BUS_NET_TIME_OFFSET && (int64_t)r.ns == 5000000,
 	    "offset: synced: one OFFSET, d read on /dev/ptp0");
 	boot_ns += NET_TIME_SEND - 1;
 	adjtime_answer(1);
-	CHECK(taken().op == 0, "offset: 1 ns short of 34 s: none");
+	tally_check(taken().op == 0, "offset: 1 ns short of 34 s: none");
 	boot_ns += 1;
 	adjtime_answer(1);
-	CHECK(taken().op == BUS_NET_TIME_OFFSET, "offset: at 34 s: one");
+	tally_check(taken().op == BUS_NET_TIME_OFFSET, "offset: at 34 s: one");
 	boot_ns += NET_TIME_SEND;
 	(void)__wrap_imsg_compose(NULL, IMSG_ADJTIME, 0, 0, -1, &d,
 	    sizeof(d));
 	(void)__wrap_imsg_compose(NULL, IMSG_ADJFREQ, 0, 0, -1, &n0,
 	    sizeof(n0));
-	CHECK(taken().op == 0,
+	tally_check(taken().op == 0,
 	    "offset: the engine's IMSG_ADJTIME (a double), another type: none");
 	ptp_errno = ENODEV;
 	adjtime_answer(1);
-	CHECK(taken().op == 0, "offset: /dev/ptp0 fails: none, said");
+	tally_check(taken().op == 0, "offset: /dev/ptp0 fails: none, said");
 	ptp_errno = 0;
 }
 
@@ -532,55 +524,59 @@ test_step(void)
 	fresh_socket();
 	set_after = 5000000;		/* 5 ms off dom0 after: no STEP */
 	n = set_calls;
-	CHECK(settime(NET_TIME_OFFSET_MAX) == -1 && errno == EAGAIN &&
+	tally_check(settime(NET_TIME_OFFSET_MAX) == -1 && errno == EAGAIN &&
 	    set_calls == n && taken().op == 0,
 	    "step: 128 ms: not stepped, the kernel slews it");
-	CHECK(settime(-NET_TIME_OFFSET_MAX) == -1 && set_calls == n,
+	tally_check(settime(-NET_TIME_OFFSET_MAX) == -1 && set_calls == n,
 	    "step: -128 ms: not stepped");
-	CHECK(settime(NET_TIME_OFFSET_MAX + 1000) == 0 && set_calls == n + 1 &&
+	tally_check(settime(NET_TIME_OFFSET_MAX + 1000) == 0 &&
+	    set_calls == n + 1 &&
 	    set_tv.tv_sec == now_tv.tv_sec && set_tv.tv_usec ==
 	    now_tv.tv_usec + 128001 && taken().op == 0,
 	    "step: 128 ms + 1 us: stepped to the clock asked; 5 ms off dom0 "
 	    "after: no STEP, the OFFSETs follow");
-	CHECK(settime(-NET_TIME_OFFSET_MAX - 1000) == 0 && set_calls == n + 2,
+	tally_check(settime(-NET_TIME_OFFSET_MAX - 1000) == 0 &&
+	    set_calls == n + 2,
 	    "step: -128 ms - 1 us: stepped back");
 	set_after = NET_TIME_STEP_MIN;
-	CHECK(settime(200 * S) == 0 && taken().op == 0,
+	tally_check(settime(200 * S) == 0 && taken().op == 0,
 	    "step: 128 ms off dom0 after, exactly: no STEP");
 	set_after = NET_TIME_STEP_MIN + 1;
-	CHECK(settime(200 * S) == 0 && (r = taken()).op == BUS_NET_TIME_STEP &&
+	tally_check(settime(200 * S) == 0 &&
+	    (r = taken()).op == BUS_NET_TIME_STEP &&
 	    (int64_t)r.ns == NET_TIME_STEP_MIN + 1,
 	    "step: 128 ms + 1 ns off after: one STEP, d read after the step");
 	set_after = -NET_TIME_STEP_MIN - 1;
-	CHECK(settime(-200 * S) == 0 && (r = taken()).op ==
+	tally_check(settime(-200 * S) == 0 && (r = taken()).op ==
 	    BUS_NET_TIME_STEP && (int64_t)r.ns == -NET_TIME_STEP_MIN - 1,
 	    "step: back, 128 ms + 1 ns behind dom0 after: one STEP");
 	set_rv = -1;
 	n = set_calls;
-	CHECK(settime(200 * S) == -1 && errno == EPERM && set_calls == n + 1 &&
+	tally_check(settime(200 * S) == -1 && errno == EPERM &&
+	    set_calls == n + 1 &&
 	    taken().op == 0, "step: the step fails: -1, no STEP");
 	set_rv = 0;
 	ptp_errno = ENODEV;
-	CHECK(settime(200 * S) == 0 && taken().op == 0,
+	tally_check(settime(200 * S) == 0 && taken().op == 0,
 	    "step: /dev/ptp0 fails after it: no STEP, said");
 	ptp_errno = 0;
 	ptp_fails = 2;
-	CHECK(settime(200 * S) == 0 && taken().op == BUS_NET_TIME_STEP &&
+	tally_check(settime(200 * S) == 0 && taken().op == BUS_NET_TIME_STEP &&
 	    ptp_fails == 0, "step: a read a tick crossed (EINVAL) twice: read "
 	    "again, one STEP");
 	ptp_fails = 3;
-	CHECK(settime(200 * S) == 0 && taken().op == 0 && ptp_fails == 0,
+	tally_check(settime(200 * S) == 0 && taken().op == 0 && ptp_fails == 0,
 	    "step: EINVAL three times: no STEP");
 	n = set_calls;
 	big.tv_sec = INT64_MIN;
 	big.tv_usec = 0;
-	CHECK(__wrap_settimeofday(&big, NULL) == 0 && set_calls == n + 1,
+	tally_check(__wrap_settimeofday(&big, NULL) == 0 && set_calls == n + 1,
 	    "step: a clock no subtraction reaches: stepped, no overflow");
 	big.tv_sec = now_tv.tv_sec + 2;
-	CHECK(__wrap_settimeofday(&big, NULL) == 0 && set_calls == n + 2,
+	tally_check(__wrap_settimeofday(&big, NULL) == 0 && set_calls == n + 2,
 	    "step: two seconds on: stepped, d not read for it");
 	fail_gtod = 1;
-	CHECK(settime(200 * S) == -1 && set_calls == n + 2,
+	tally_check(settime(200 * S) == -1 && set_calls == n + 2,
 	    "step: the clock not read: -1, no step");
 	set_after = -1;
 	ptp_sys = ptp_dev + 5000000;
@@ -603,14 +599,14 @@ test_send(void)
 		;
 	boot_ns += NET_TIME_SEND;
 	adjtime_answer(1);
-	CHECK(n > 0 && errno == EAGAIN,
+	tally_check(n > 0 && errno == EAGAIN,
 	    "send: a full socket: the OFFSET lost at once, never waited for");
 	(void)close(agent);
 	agent = -1;
 	boot_ns += NET_TIME_SEND;
 	adjtime_answer(1);
 	set_after = NET_TIME_STEP_MIN + 1;
-	CHECK(settime(200 * S) == 0,
+	tally_check(settime(200 * S) == 0,
 	    "send: the agent gone: EPIPE, no SIGPIPE, swm-ntp lives");
 	set_after = -1;
 	fresh_socket();
@@ -653,32 +649,33 @@ test_config(void)
 	struct sockaddr_in	*sin;
 	int			 st;
 
-	CHECK(parse_config("10.9.0.123,9.9.9.9", &c) == 0 && conf == &c &&
+	tally_check(parse_config("10.9.0.123,9.9.9.9", &c) == 0 && conf == &c &&
 	    peers() == 2 && c.settime == 1,
 	    "config: two servers, settime (OpenNTPD's -s)");
 	p = TAILQ_FIRST(&c.ntp_peers);
 	sin = (struct sockaddr_in *)&p->addr->ss;
-	CHECK(sin->sin_family == AF_INET &&
+	tally_check(sin->sin_family == AF_INET &&
 	    ntohl(sin->sin_addr.s_addr) == 0x0A09007BU &&
 	    p->state == STATE_DNS_DONE && p->addr_head.a == p->addr &&
 	    strcmp(p->addr_head.name, "10.9.0.123") == 0 && p->weight == 1,
 	    "config: the first, 10.9.0.123, numeric, as parse.y's server");
-	CHECK(parse_config("1.1.1.1,2.2.2.2,3.3.3.3,4.4.4.4", &c) == 0 &&
+	tally_check(parse_config("1.1.1.1,2.2.2.2,3.3.3.3,4.4.4.4", &c) == 0 &&
 	    peers() == SWM_NTP_SERVERS, "config: four, the most");
-	CHECK(parse_config("1.1.1.1,2.2.2.2,3.3.3.3,4.4.4.4,5.5.5.5", &c) ==
+	tally_check(parse_config("1.1.1.1,2.2.2.2,3.3.3.3,4.4.4.4,5.5.5.5",
+	    &c) ==
 	    -1, "config: five: refused");
-	CHECK(parse_config("::1", &c) == -1 &&
+	tally_check(parse_config("::1", &c) == -1 &&
 	    parse_config("pool.ntp.org", &c) == -1 &&
 	    parse_config("", &c) == -1 && parse_config("1.1.1.1,", &c) == -1,
 	    "config: IPv6, a name, empty, a trailing comma: refused");
-	CHECK(parse_config("111.111.111.111,111.111.111.111,111.111.111.111,"
+	tally_check(parse_config("111.111.111.111,111.111.111.111,111.111.111.111,"
 	    "111.111.111.111,111.111.111.111,1", &c) == -1,
 	    "config: too long: refused");
 	st = child(config_calloc);
-	CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 1,
+	tally_check(WIFEXITED(st) && WEXITSTATUS(st) == 1,
 	    "config: no memory for an address: fatal");
 	st = child(config_strdup);
-	CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 1,
+	tally_check(WIFEXITED(st) && WEXITSTATUS(st) == 1,
 	    "config: no memory for a name: fatal");
 }
 
@@ -693,49 +690,50 @@ test_compat(void)
 	size_t		 sz = sizeof(lvl);
 	char		 path[256];
 
-	CHECK(adjfreq(&f, NULL) == 0 && (adj_last.modes & ADJ_FREQUENCY) &&
+	tally_check(adjfreq(&f, NULL) == 0 &&
+	    (adj_last.modes & ADJ_FREQUENCY) &&
 	    adj_last.freq == 1L << 16, "adjfreq: 1 ppm is 65536 (ppm << 16)");
 	f = -(500000LL << 32);				/* -500 ppm */
-	CHECK(adjfreq(&f, &old) == 0 && adj_last.freq == -(500L << 16) &&
+	tally_check(adjfreq(&f, &old) == 0 && adj_last.freq == -(500L << 16) &&
 	    old == f, "adjfreq: -500 ppm, set and read back");
-	CHECK(adjfreq(NULL, &old) == 0 && adj_last.modes == 0 && old == f,
+	tally_check(adjfreq(NULL, &old) == 0 && adj_last.modes == 0 && old == f,
 	    "adjfreq: a read sets nothing");
 	fail_adjtimex = 1;
-	CHECK(adjfreq(&f, &old) == -1 && errno == EPERM,
+	tally_check(adjfreq(&f, &old) == -1 && errno == EPERM,
 	    "adjfreq: adjtimex refused: -1");
-	CHECK(sysctl(mib, 2, &lvl, &sz, NULL, 0) == 0 && lvl == 0 &&
+	tally_check(sysctl(mib, 2, &lvl, &sz, NULL, 0) == 0 && lvl == 0 &&
 	    sz == sizeof(int), "sysctl: the securelevel is 0");
 	mib[1] = 1;
 	sz = sizeof(lvl);
-	CHECK(sysctl(mib, 2, &lvl, &sz, NULL, 0) == -1 && errno == EINVAL,
+	tally_check(sysctl(mib, 2, &lvl, &sz, NULL, 0) == -1 && errno == EINVAL,
 	    "sysctl: any other: EINVAL");
 	mib[1] = KERN_SECURELVL;
 	sz = 1;
-	CHECK(sysctl(mib, 2, &lvl, &sz, NULL, 0) == -1,
+	tally_check(sysctl(mib, 2, &lvl, &sz, NULL, 0) == -1,
 	    "sysctl: a short buffer: EINVAL");
 	sz = sizeof(lvl);
-	CHECK(sysctl(mib, 3, &lvl, &sz, NULL, 0) == -1 &&
+	tally_check(sysctl(mib, 3, &lvl, &sz, NULL, 0) == -1 &&
 	    sysctl(mib, 2, &lvl, &sz, &lvl, 0) == -1 &&
 	    sysctl(mib, 2, &lvl, &sz, NULL, 1) == -1,
 	    "sysctl: three levels, a new value, a new length: EINVAL");
 	mib[0] = 2;
-	CHECK(sysctl(mib, 2, &lvl, &sz, NULL, 0) == -1,
+	tally_check(sysctl(mib, 2, &lvl, &sz, NULL, 0) == -1,
 	    "sysctl: not CTL_KERN: EINVAL");
 	mib[0] = CTL_KERN;
-	CHECK(getexecpath(path, sizeof(path)) == 0 && path[0] == '/' &&
+	tally_check(getexecpath(path, sizeof(path)) == 0 && path[0] == '/' &&
 	    getexecpath(path, 2) == -1 && errno == ENAMETOOLONG,
 	    "getexecpath: /proc/self/exe; a short buffer refused");
 	fail_readlink = 1;
-	CHECK(getexecpath(path, sizeof(path)) == -1,
+	tally_check(getexecpath(path, sizeof(path)) == -1,
 	    "getexecpath: no /proc/self/exe: -1");
 	pw = __wrap_getpwnam(NTPD_USER);
-	CHECK(pw != NULL && pw->pw_uid == SWM_NTP_UID &&
+	tally_check(pw != NULL && pw->pw_uid == SWM_NTP_UID &&
 	    pw->pw_gid == SWM_NTP_UID &&
 	    strcmp(pw->pw_dir, SWM_NTP_EMPTY) == 0 &&
 	    __wrap_getpwnam("root") == NULL,
 	    "getpwnam: _ntp alone, uid 123, /var/empty; no /etc read");
 	se = __wrap_getservbyname("ntp", "udp");
-	CHECK(se != NULL && ntohs((uint16_t)se->s_port) == 123 &&
+	tally_check(se != NULL && ntohs((uint16_t)se->s_port) == 123 &&
 	    __wrap_getservbyname("ntp", "tcp") == NULL &&
 	    __wrap_getservbyname("domain", "udp") == NULL,
 	    "getservbyname: ntp/udp alone, 123");
@@ -743,10 +741,10 @@ test_compat(void)
 	pfd.fd = control_init(NULL);
 	pfd.events = POLLIN;
 	fail_pipe2 = 1;
-	CHECK(control_init(NULL) == -1, "control: no pipe: -1");
-	CHECK(pfd.fd >= 0 && poll(&pfd, 1, 0) == 0,
+	tally_check(control_init(NULL) == -1, "control: no pipe: -1");
+	tally_check(pfd.fd >= 0 && poll(&pfd, 1, 0) == 0,
 	    "control: a descriptor that never wakes the engine");
-	CHECK(control_check(NULL) == 0 && control_listen(0) == 0 &&
+	tally_check(control_check(NULL) == 0 && control_listen(0) == 0 &&
 	    control_accept(0) == 0 && control_dispatch_msg(NULL, NULL) == 0 &&
 	    setup_listeners(NULL, NULL, (u_int *)&lvl) == 0 && lvl == 0 &&
 	    server_dispatch(0, NULL) == 0 && sensor_scan() == 0 &&
@@ -828,14 +826,16 @@ test_aborts(void)
 	int	st;
 
 	st = child(md5);
-	CHECK(WIFSIGNALED(st) && WTERMSIG(st) == SIGABRT,
+	tally_check(WIFSIGNALED(st) && WTERMSIG(st) == SIGABRT,
 	    "md5: never called; called, it aborts");
 	st = child(md5_update);
-	CHECK(WIFSIGNALED(st) && WTERMSIG(st) == SIGABRT, "md5: update too");
+	tally_check(WIFSIGNALED(st) && WTERMSIG(st) == SIGABRT,
+	    "md5: update too");
 	st = child(md5_final);
-	CHECK(WIFSIGNALED(st) && WTERMSIG(st) == SIGABRT, "md5: final too");
+	tally_check(WIFSIGNALED(st) && WTERMSIG(st) == SIGABRT,
+	    "md5: final too");
 	st = child(constraint_child);
-	CHECK(WIFEXITED(st) && WEXITSTATUS(st) != 0,
+	tally_check(WIFEXITED(st) && WEXITSTATUS(st) != 0,
 	    "constraints: no child to run: fatal");
 }
 
@@ -1031,59 +1031,63 @@ static void
 test_pledge(void)
 {
 	errno = 0;
-	CHECK(pledge("stdio rpath", NULL) == -1 && errno == EINVAL,
+	tally_check(pledge("stdio rpath", NULL) == -1 && errno == EINVAL,
 	    "pledge: an unknown promise: EINVAL");
-	CHECK(pledge("stdio inet", "stdio") == -1 && errno == EINVAL,
+	tally_check(pledge("stdio inet", "stdio") == -1 && errno == EINVAL,
 	    "pledge: execpromises: EINVAL");
-	CHECK(pledge(NULL, NULL) == -1 && errno == EINVAL,
+	tally_check(pledge(NULL, NULL) == -1 && errno == EINVAL,
 	    "pledge: no promises: EINVAL");
 #ifdef COVER
 	install_rv = -1;
-	CHECK(pledge("stdio inet", NULL) == -1 && installs == 1,
+	tally_check(pledge("stdio inet", NULL) == -1 && installs == 1,
 	    "cover: a filter that does not install: -1");
 	install_rv = 0;
 	promise = "stdio inet";
-	CHECK(lived(child(p_cover)), "cover: the engine's set, then no second");
+	tally_check(lived(child(p_cover)),
+	    "cover: the engine's set, then no second");
 	promise = "stdio dns";
-	CHECK(lived(child(p_cover)), "cover: the dns engine's set");
+	tally_check(lived(child(p_cover)), "cover: the dns engine's set");
 	promise = "stdio settime proc exec";
-	CHECK(lived(child(p_cover)), "cover: the parent's set");
+	tally_check(lived(child(p_cover)), "cover: the parent's set");
 #else
 	promise = "stdio inet";
-	CHECK(killed(child(p_open)), "engine: open() kills it");
-	CHECK(lived(child(p_inet)), "engine: an AF_INET socket lives");
-	CHECK(killed(child(p_inet6)), "engine: an AF_INET6 socket kills it");
-	CHECK(killed(child(p_unix)), "engine: an AF_UNIX socket kills it");
-	CHECK(killed(child(p_settime)) && killed(child(p_settimeofday)),
+	tally_check(killed(child(p_open)), "engine: open() kills it");
+	tally_check(lived(child(p_inet)), "engine: an AF_INET socket lives");
+	tally_check(killed(child(p_inet6)),
+	    "engine: an AF_INET6 socket kills it");
+	tally_check(killed(child(p_unix)),
+	    "engine: an AF_UNIX socket kills it");
+	tally_check(killed(child(p_settime)) && killed(child(p_settimeofday)),
 	    "engine: a clock set kills it");
-	CHECK(killed(child(p_kill)), "engine: a signal kills it");
-	CHECK(lived(child(p_adjtime)),
+	tally_check(killed(child(p_kill)), "engine: a signal kills it");
+	tally_check(lived(child(p_adjtime)),
 	    "engine: an adjtime read lives (upstream's getoffset)");
-	CHECK(killed(child(p_exec)), "engine: execve kills it");
-	CHECK(lived(child(p_again)),
+	tally_check(killed(child(p_exec)), "engine: execve kills it");
+	tally_check(lived(child(p_again)),
 	    "engine: a second pledge, even narrowing: EINVAL");
 	promise = "stdio dns";
-	CHECK(killed(child(p_open)) && lived(child(p_inet)) &&
+	tally_check(killed(child(p_open)) && lived(child(p_inet)) &&
 	    killed(child(p_inet6)) && killed(child(p_unix)) &&
 	    killed(child(p_settime)) && killed(child(p_exec)) &&
 	    killed(child(p_kill)),
 	    "dns engine: AF_INET alone; no AF_INET6, AF_UNIX, open, clock "
 	    "set, signal or exec");
 	promise = "stdio settime proc exec";
-	CHECK(lived(child(p_adjtime)) && lived(child(p_settime)) &&
+	tally_check(lived(child(p_adjtime)) && lived(child(p_settime)) &&
 	    lived(child(p_settimeofday)) && lived(child(p_wait4)),
 	    "parent: adjtimex, clock_settime, settimeofday and wait4 live");
-	CHECK(killed(child(p_kill)), "parent: a signal kills it");
-	CHECK(lived(child(p_ptp)),
+	tally_check(killed(child(p_kill)), "parent: a signal kills it");
+	tally_check(lived(child(p_ptp)),
 	    "parent: the PTP_SYS_OFFSET_PRECISE ioctl lives -- matched by its "
 	    "command, on any fd");
-	CHECK(killed(child(p_fionread)), "parent: any other ioctl kills it");
+	tally_check(killed(child(p_fionread)),
+	    "parent: any other ioctl kills it");
 	setenv("TZ", "UTC0", 1);
-	CHECK(lived(child(p_localtime)),
+	tally_check(lived(child(p_localtime)),
 	    "parent: localtime lives with TZ=UTC0, as PID 1 gives it");
 	unsetenv("TZ");
-	CHECK(killed(child(p_inet)), "parent: a socket kills it");
-	CHECK(killed(child(p_open)) && killed(child(p_exec)),
+	tally_check(killed(child(p_inet)), "parent: a socket kills it");
+	tally_check(killed(child(p_open)) && killed(child(p_exec)),
 	    "parent: open and exec kill it (its proc exec were the "
 	    "constraints')");
 #endif
@@ -1092,6 +1096,7 @@ test_pledge(void)
 int
 main(void)
 {
+	tally_unplanned();
 	(void)alarm(60);	/* a send that waits is a failure, not a hang */
 	log_init(LOG_TO_STDERR, 0, LOG_DAEMON);
 	test_ptp();
@@ -1103,7 +1108,5 @@ main(void)
 	test_compat();
 	test_aborts();
 	test_pledge();
-	fprintf(stderr, "test_swm_ntp: %d/%d passed\n", tests - failures,
-	    tests);
-	return (failures != 0);
+	return (tally_done());
 }

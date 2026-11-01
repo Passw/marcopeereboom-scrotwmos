@@ -29,19 +29,10 @@
 #include <fcntl.h>
 
 #include "intel_gem_count.h"
+#include "tally.h"
 
 #define DEVNULL	"/dev/null"
 
-static int	tests, failures;
-
-static void
-check(int ok, const char *what)
-{
-	tests++;
-	if (!ok)
-		failures++;
-	printf("  %s: %s\n", ok ? "PASS" : "FAIL", what);
-}
 
 /* n takes of what; how many were granted. */
 static int
@@ -90,6 +81,7 @@ main(void)
 	int	fd[INTEL_GEM_FILE_MAX + 4];
 	int	c, v, f;
 
+	tally_unplanned();
 	printf("anv's i915 objects, counted:\n");
 
 	/* Off, as in swm-wl and the agent: nothing refused. */
@@ -97,7 +89,8 @@ main(void)
 	v = take(INTEL_GEM_COUNT_VM, 4 * INTEL_GEM_VM_MAX);
 	f = opens(fd, INTEL_GEM_FILE_MAX + 4);
 	closes(fd, INTEL_GEM_FILE_MAX + 4);
-	check(c == 4 * INTEL_GEM_CONTEXT_MAX && v == 4 * INTEL_GEM_VM_MAX &&
+	tally_check(c == 4 * INTEL_GEM_CONTEXT_MAX &&
+	    v == 4 * INTEL_GEM_VM_MAX &&
 	    f == INTEL_GEM_FILE_MAX + 4,
 	    "off by default: every context, VM and file granted");
 	give(INTEL_GEM_COUNT_CONTEXT, c);
@@ -107,42 +100,43 @@ main(void)
 
 	c = take(INTEL_GEM_COUNT_CONTEXT, INTEL_GEM_CONTEXT_MAX);
 	errno = 0;
-	check(c == INTEL_GEM_CONTEXT_MAX &&
+	tally_check(c == INTEL_GEM_CONTEXT_MAX &&
 	    !intel_gem_count_take(INTEL_GEM_COUNT_CONTEXT) && errno == ENOSPC,
 	    "on: 16 contexts granted, the 17th refused, ENOSPC");
 	give(INTEL_GEM_COUNT_CONTEXT, 1);
-	check(intel_gem_count_take(INTEL_GEM_COUNT_CONTEXT) &&
+	tally_check(intel_gem_count_take(INTEL_GEM_COUNT_CONTEXT) &&
 	    !intel_gem_count_take(INTEL_GEM_COUNT_CONTEXT),
 	    "a destroyed context's slot taken again, once");
 	give(INTEL_GEM_COUNT_CONTEXT, INTEL_GEM_CONTEXT_MAX);
 
 	v = take(INTEL_GEM_COUNT_VM, INTEL_GEM_VM_MAX);
 	errno = 0;
-	check(v == INTEL_GEM_VM_MAX &&
+	tally_check(v == INTEL_GEM_VM_MAX &&
 	    !intel_gem_count_take(INTEL_GEM_COUNT_VM) && errno == ENOSPC,
 	    "16 VMs granted, the 17th refused, ENOSPC");
 	give(INTEL_GEM_COUNT_VM, 1);
-	check(intel_gem_count_take(INTEL_GEM_COUNT_VM) &&
+	tally_check(intel_gem_count_take(INTEL_GEM_COUNT_VM) &&
 	    !intel_gem_count_take(INTEL_GEM_COUNT_VM),
 	    "a destroyed VM's slot taken again, once");
 
 	/* Every VM held: an open gives back its file and context. */
 	errno = 0;
-	check(intel_gem_count_open(DEVNULL, O_RDONLY) == -1 &&
+	tally_check(intel_gem_count_open(DEVNULL, O_RDONLY) == -1 &&
 	    errno == ENOSPC, "an open with no VM left refused, ENOSPC");
 	give(INTEL_GEM_COUNT_VM, INTEL_GEM_VM_MAX);
-	check(intel_gem_count_open("/nonexistent/renderD128", O_RDWR) == -1 &&
+	tally_check(intel_gem_count_open("/nonexistent/renderD128",
+	    O_RDWR) == -1 &&
 	    errno == ENOENT, "an open that fails refused as it failed");
 
 	f = opens(fd, INTEL_GEM_FILE_MAX);
 	errno = 0;
 	fd[INTEL_GEM_FILE_MAX] = intel_gem_count_open(DEVNULL, O_RDONLY);
-	check(f == INTEL_GEM_FILE_MAX && fd[INTEL_GEM_FILE_MAX] == -1 &&
+	tally_check(f == INTEL_GEM_FILE_MAX && fd[INTEL_GEM_FILE_MAX] == -1 &&
 	    errno == ENOSPC,
 	    "8 files granted, the 9th refused: neither refused open held one");
 	c = take(INTEL_GEM_COUNT_CONTEXT, INTEL_GEM_CONTEXT_MAX);
 	v = take(INTEL_GEM_COUNT_VM, INTEL_GEM_VM_MAX);
-	check(c == INTEL_GEM_CONTEXT_MAX - INTEL_GEM_FILE_MAX &&
+	tally_check(c == INTEL_GEM_CONTEXT_MAX - INTEL_GEM_FILE_MAX &&
 	    v == INTEL_GEM_VM_MAX - INTEL_GEM_FILE_MAX,
 	    "each file holds its default context and VM, nothing more");
 	give(INTEL_GEM_COUNT_CONTEXT, c);
@@ -150,17 +144,16 @@ main(void)
 
 	intel_gem_count_close(fd[0]);
 	fd[0] = intel_gem_count_open(DEVNULL, O_RDONLY);
-	check(fd[0] >= 0 && intel_gem_count_open(DEVNULL, O_RDONLY) == -1,
+	tally_check(fd[0] >= 0 && intel_gem_count_open(DEVNULL, O_RDONLY) == -1,
 	    "a closed file's slot taken again, once");
 	closes(fd, INTEL_GEM_FILE_MAX);
 	f = opens(fd, INTEL_GEM_FILE_MAX);
 	closes(fd, INTEL_GEM_FILE_MAX);
 	c = take(INTEL_GEM_COUNT_CONTEXT, INTEL_GEM_CONTEXT_MAX + 1);
 	v = take(INTEL_GEM_COUNT_VM, INTEL_GEM_VM_MAX + 1);
-	check(f == INTEL_GEM_FILE_MAX && c == INTEL_GEM_CONTEXT_MAX &&
+	tally_check(f == INTEL_GEM_FILE_MAX && c == INTEL_GEM_CONTEXT_MAX &&
 	    v == INTEL_GEM_VM_MAX,
 	    "every close gave back its file, its context and its VM");
 
-	printf("--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures > 0);
+	return (tally_done());
 }

@@ -29,6 +29,7 @@
 #include "bin/swm-wl/wl_fbuf.h"
 #include "bin/swm-wl/wl_fchan.h"
 #include "vmm/vgpu_frame.h"
+#include "tally.h"
 
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -47,19 +48,6 @@
 
 int	swm_frame_clip(int *, int *, int *, int *, int, int);
 
-static int	failures, tests, skipped;
-
-static void
-check(int cond, const char *what)
-{
-	tests++;
-	if (cond)
-		printf("  PASS: %s\n", what);
-	else {
-		printf("  FAIL: %s\n", what);
-		failures++;
-	}
-}
 
 #define PAGE	4096
 #define W	64
@@ -264,46 +252,47 @@ honest(void)
 
 	start = nfds();
 	if (chan(&fc, &peer) != 0) {
-		check(0, "a channel");
+		tally_check(0, "a channel");
 		return;
 	}
 	add_new(&ba, 1, 7);
-	check(fchan_export(&fc, &ba) == 0 && fc.out &&
+	tally_check(fchan_export(&fc, &ba) == 0 && fc.out &&
 	    take_export(peer, &ex) == (ssize_t)sizeof(ex) &&
 	    ex.hdr.type == VGF_EXPORT && ex.hdr.len == sizeof(ex) &&
 	    ex.hdr.seq == 1 && ex.res == 7 && ex.pad == 0,
 	    "BUF_ADD with res 7: one EXPORT of 24 bytes, number 1, res 7, "
 	    "pad 0; the export out");
-	check(fchan_export(&fc, &ba) == -1 && take_export(peer, &ex) == -1,
+	tally_check(fchan_export(&fc, &ba) == -1 && take_export(peer,
+	    &ex) == -1,
 	    "a second EXPORT while one is out: not sent");
-	check(got(&fc, &fd, &ba, &why) == FCHAN_NONE && fc.out,
+	tally_check(got(&fc, &fd, &ba, &why) == FCHAN_NONE && fc.out,
 	    "no reply yet: nothing, the export still out");
 
 	buf = memfd();
 	(void)reply(peer, 1, VGF_OK, 7, &buf, 1);
 	(void)close(buf);
 	memset(&ba, 0, sizeof(ba));
-	check(got(&fc, &fd, &ba, &why) == FCHAN_BUF && fd >= 0 &&
+	tally_check(got(&fc, &fd, &ba, &why) == FCHAN_BUF && fd >= 0 &&
 	    !fc.out && ba.serial == 1 && ba.res == 7 && ba.epoch == EPOCH,
 	    "OK with one descriptor: the buffer, for the BUF_ADD kept; no "
 	    "export out");
-	check(fd >= 0 && (fcntl(fd, F_GETFD) & FD_CLOEXEC),
+	tally_check(fd >= 0 && (fcntl(fd, F_GETFD) & FD_CLOEXEC),
 	    "the descriptor taken close-on-exec");
 	if (fd >= 0)
 		(void)close(fd);
 
 	seq = export(&fc, peer, 2, 8);
 	(void)reply(peer, seq, VGF_UNKNOWN, 8, NULL, 0);
-	check(seq == 2 && got(&fc, &fd, &ba, &why) == FCHAN_REFUSED &&
+	tally_check(seq == 2 && got(&fc, &fd, &ba, &why) == FCHAN_REFUSED &&
 	    fd == -1 && why != NULL && !fc.out,
 	    "UNKNOWN: one refusal, no descriptor");
 	seq = export(&fc, peer, 3, 9);
 	(void)reply(peer, seq, VGF_KIND, 9, NULL, 0);
-	check(got(&fc, &fd, &ba, &why) == FCHAN_REFUSED && fd == -1,
+	tally_check(got(&fc, &fd, &ba, &why) == FCHAN_REFUSED && fd == -1,
 	    "KIND: one refusal, no descriptor");
 	seq = export(&fc, peer, 4, 10);
 	(void)reply(peer, seq, VGF_FAILED, 10, NULL, 0);
-	check(got(&fc, &fd, &ba, &why) == FCHAN_FAILED && fd == -1 &&
+	tally_check(got(&fc, &fd, &ba, &why) == FCHAN_FAILED && fd == -1 &&
 	    !fc.out, "FAILED: no refusal, no descriptor");
 
 	/* A new epoch while an export is out. */
@@ -311,24 +300,24 @@ honest(void)
 	buf = memfd();
 	(void)reply(peer, seq, VGF_OK, 11, &buf, 1);
 	(void)close(buf);
-	check(fchan_reply(&fc, EPOCH + 1, &fd, &ba, &why) == FCHAN_NONE &&
+	tally_check(fchan_reply(&fc, EPOCH + 1, &fd, &ba, &why) == FCHAN_NONE &&
 	    fd == -1 && why == NULL && !fc.out,
 	    "a new epoch with an export out: the reply's descriptor closed, "
 	    "nothing refused, the export done");
 	seq = export(&fc, peer, 6, 12);
 	(void)reply(peer, seq, VGF_UNKNOWN, 12, NULL, 0);
-	check(fchan_reply(&fc, EPOCH + 1, &fd, &ba, &why) == FCHAN_NONE &&
+	tally_check(fchan_reply(&fc, EPOCH + 1, &fd, &ba, &why) == FCHAN_NONE &&
 	    why == NULL, "UNKNOWN of an old epoch's BUF_ADD: no refusal");
 
 	/* vmm-gfx's end. */
 	(void)close(peer);
-	check(got(&fc, &fd, &ba, &why) == FCHAN_ENDED && fd == -1,
+	tally_check(got(&fc, &fd, &ba, &why) == FCHAN_ENDED && fd == -1,
 	    "the channel's hang-up: vmm-gfx's end");
 	add_new(&ba, 7, 1);
-	check(fchan_export(&fc, &ba) == -1 && !fc.out,
+	tally_check(fchan_export(&fc, &ba) == -1 && !fc.out,
 	    "an EXPORT after vmm-gfx's end: not sent, nothing out");
 	fchan_close(&fc);
-	check(fc.fd == -1 && nfds() == start,
+	tally_check(fc.fd == -1 && nfds() == start,
 	    "the channel closed: dom0's descriptor count back to its start");
 }
 
@@ -343,19 +332,20 @@ empty(void)
 
 	start = nfds();
 	if (chan(&fc, &peer) != 0) {
-		check(0, "a channel");
+		tally_check(0, "a channel");
 		return;
 	}
 	(void)export(&fc, peer, 1, 7);
 	buf = memfd();
-	check(raw(peer, "", 0, &buf, 1) == 0, "an empty message, one "
+	tally_check(raw(peer, "", 0, &buf, 1) == 0, "an empty message, one "
 	    "descriptor, sent");
 	(void)close(buf);
-	check(got(&fc, &fd, &ba, &why) == FCHAN_ENDED && fd == -1 && !fc.out,
+	tally_check(got(&fc, &fd, &ba, &why) == FCHAN_ENDED && fd == -1 &&
+	    !fc.out,
 	    "an empty message: vmm-gfx's end, nothing out");
 	fchan_close(&fc);
 	(void)close(peer);
-	check(nfds() == start, "the empty message's descriptor closed: "
+	tally_check(nfds() == start, "the empty message's descriptor closed: "
 	    "dom0's descriptor count back to its start");
 }
 
@@ -408,43 +398,43 @@ breaks(void)
 	rp.res = 7;
 
 	rp.hdr.seq = 2;
-	check(broken(&rp, sizeof(rp), 1, 0, &seq),
+	tally_check(broken(&rp, sizeof(rp), 1, 0, &seq),
 	    "a wrong sequence number: broken, its descriptor closed");
 	rp.hdr.seq = 1;
 	rp.res = 8;
-	check(broken(&rp, sizeof(rp), 1, 0, &seq),
+	tally_check(broken(&rp, sizeof(rp), 1, 0, &seq),
 	    "a wrong res: broken, its descriptor closed");
 	rp.res = 7;
-	check(broken(&rp, sizeof(rp), 2, 0, &seq),
+	tally_check(broken(&rp, sizeof(rp), 2, 0, &seq),
 	    "two descriptors: broken, both closed");
-	check(broken(&rp, sizeof(rp), 3, 0, &seq),
+	tally_check(broken(&rp, sizeof(rp), 3, 0, &seq),
 	    "three descriptors, past the room (MSG_CTRUNC): broken, what came "
 	    "closed");
-	check(broken(&rp, sizeof(rp), 0, 0, &seq),
+	tally_check(broken(&rp, sizeof(rp), 0, 0, &seq),
 	    "OK with no descriptor: broken");
 	rp.code = VGF_UNKNOWN;
-	check(broken(&rp, sizeof(rp), 1, 0, &seq),
+	tally_check(broken(&rp, sizeof(rp), 1, 0, &seq),
 	    "a descriptor on UNKNOWN: broken, closed");
 	rp.code = 9;
-	check(broken(&rp, sizeof(rp), 0, 0, &seq),
+	tally_check(broken(&rp, sizeof(rp), 0, 0, &seq),
 	    "a code of no meaning: broken");
 	rp.code = VGF_OK;
-	check(broken(&rp, 4096, 1, 0, &seq),
+	tally_check(broken(&rp, 4096, 1, 0, &seq),
 	    "4096 bytes (MSG_TRUNC past 64): broken");
 	rp.hdr.len = 23;
-	check(broken(&rp, 23, 1, 0, &seq), "23 bytes: broken");
+	tally_check(broken(&rp, 23, 1, 0, &seq), "23 bytes: broken");
 	rp.hdr.len = 25;
-	check(broken(&rp, 25, 1, 0, &seq), "25 bytes: broken");
+	tally_check(broken(&rp, 25, 1, 0, &seq), "25 bytes: broken");
 	rp.hdr.len = 33;
-	check(broken(&rp, 33, 1, 0, &seq), "33 bytes: broken");
+	tally_check(broken(&rp, 33, 1, 0, &seq), "33 bytes: broken");
 	rp.hdr.len = 24;
-	check(broken(&rp, 25, 1, 0, &seq),
+	tally_check(broken(&rp, 25, 1, 0, &seq),
 	    "25 bytes saying 24: broken, the count exact");
 	rp.hdr.type = VGF_EXPORT;
-	check(broken(&rp, sizeof(rp), 1, 0, &seq),
+	tally_check(broken(&rp, sizeof(rp), 1, 0, &seq),
 	    "an EXPORT from vmm-gfx: broken");
 	rp.hdr.type = VGF_EXPORT_REPLY;
-	check(broken(&rp, sizeof(rp), 1, 1, &seq),
+	tally_check(broken(&rp, sizeof(rp), 1, 1, &seq),
 	    "a reply with none out: broken, closed");
 }
 
@@ -461,7 +451,7 @@ late(void)
 
 	start = nfds();
 	if (chan(&a, &pa) != 0 || chan(&b, &pb) != 0) {
-		check(0, "two channels");
+		tally_check(0, "two channels");
 		return;
 	}
 	/* A never answers; B answers. */
@@ -470,7 +460,7 @@ late(void)
 	buf = memfd();
 	(void)reply(pb, 1, VGF_OK, 7, &buf, 1);
 	(void)close(buf);
-	check(got(&b, &bfd, &ba, &why) == FCHAN_BUF && bfd >= 0 &&
+	tally_check(got(&b, &bfd, &ba, &why) == FCHAN_BUF && bfd >= 0 &&
 	    got(&a, &fd, &ba, &why) == FCHAN_NONE && a.out,
 	    "two VMs, one never answering: the other's export answered, "
 	    "the first still out");
@@ -482,29 +472,30 @@ late(void)
 	for (i = 0; i < 1000; i++)
 		(void)got(&a, &fd, &ba, &why);
 	t1 = now_us();
-	check(t1 - t0 < 200000, "1000 reads of a silent channel: none waits "
+	tally_check(t1 - t0 < 200000,
+	    "1000 reads of a silent channel: none waits "
 	    "(under 200 ms in all)");
 
 	fchan_timeout(&a);
-	check(!a.out && a.late[0] == s1,
+	tally_check(!a.out && a.late[0] == s1,
 	    "the timeout: the export dropped, its number kept");
 	s2 = export(&a, pa, 2, 8);
-	check(s2 == s1 + 1 && a.out, "after it, a new EXPORT goes out");
+	tally_check(s2 == s1 + 1 && a.out, "after it, a new EXPORT goes out");
 	/* The late reply first, as vmm-gfx answers in order, then s2's. */
 	buf = memfd();
 	(void)reply(pa, s1, VGF_OK, 7, &buf, 1);
 	(void)close(buf);
-	check(got(&a, &fd, &ba, &why) == FCHAN_NONE && fd == -1 &&
+	tally_check(got(&a, &fd, &ba, &why) == FCHAN_NONE && fd == -1 &&
 	    why == NULL && a.out,
 	    "the late reply: its descriptor closed, nothing counted, the new "
 	    "export still out");
 	(void)reply(pa, s2, VGF_UNKNOWN, 8, NULL, 0);
-	check(got(&a, &fd, &ba, &why) == FCHAN_REFUSED && ba.serial == 2,
+	tally_check(got(&a, &fd, &ba, &why) == FCHAN_REFUSED && ba.serial == 2,
 	    "then the new export's reply, its own");
 	buf = memfd();
 	(void)reply(pa, s1, VGF_OK, 7, &buf, 1);
 	(void)close(buf);
-	check(got(&a, &fd, &ba, &why) == FCHAN_BROKE,
+	tally_check(got(&a, &fd, &ba, &why) == FCHAN_BROKE,
 	    "a late reply twice: broken (its number forgotten)");
 
 	/* Two timeouts kept; a third pushes the oldest out. */
@@ -518,7 +509,7 @@ late(void)
 	s3 = export(&a, pa, 3, 3);
 	fchan_timeout(&a);
 	(void)reply(pa, s1, VGF_UNKNOWN, 1, NULL, 0);
-	check(got(&a, &fd, &ba, &why) == FCHAN_BROKE,
+	tally_check(got(&a, &fd, &ba, &why) == FCHAN_BROKE,
 	    "three timeouts: the first's number gone (the third refusal "
 	    "closes the channel first)");
 	fchan_close(&a);
@@ -530,7 +521,7 @@ late(void)
 	fchan_timeout(&a);
 	(void)reply(pa, s1, VGF_UNKNOWN, 1, NULL, 0);
 	(void)reply(pa, s2, VGF_UNKNOWN, 2, NULL, 0);
-	check(got(&a, &fd, &ba, &why) == FCHAN_NONE &&
+	tally_check(got(&a, &fd, &ba, &why) == FCHAN_NONE &&
 	    got(&a, &fd, &ba, &why) == FCHAN_NONE,
 	    "two timeouts: both late replies known, nothing counted");
 	(void)s3;
@@ -538,14 +529,15 @@ late(void)
 	/* The session gone with an export out: the reply after, unread. */
 	(void)export(&a, pa, 3, 3);
 	fchan_close(&a);
-	check(reply(pa, 3, VGF_OK, 3, NULL, 0) == -1 &&
+	tally_check(reply(pa, 3, VGF_OK, 3, NULL, 0) == -1 &&
 	    got(&a, &fd, &ba, &why) == FCHAN_NONE && !a.out,
 	    "closed with an export out: nothing out, no read, the reply has "
 	    "no reader");
 	(void)close(pa);
 	fchan_close(&b);
 	(void)close(pb);
-	check(nfds() == start, "dom0's descriptor count back to its start");
+	tally_check(nfds() == start,
+	    "dom0's descriptor count back to its start");
 }
 
 /* --- a vmm-gfx taken over: what its jail holds, in OK replies ---------- */
@@ -612,13 +604,11 @@ kinds(void)
 	if (node >= 0 && (kind[n] = sync_file(node)) >= 0)
 		name[n++] = "a sync file";
 	if (node < 0) {
-		printf("  SKIP: no render node opens: a render node file and "
-		    "a sync file (2 checks)\n");
-		skipped += 2;
+		tally_skip_note(2, "no render node opens: a render node file "
+		    "and a sync file");
 	} else if (n < 5) {
-		printf("  SKIP: no sync file from the render node's syncobj "
-		    "(1 check)\n");
-		skipped++;
+		tally_skip_note(1, "no sync file from the render node's "
+		    "syncobj");
 	}
 	if (node >= 0)
 		(void)close(node);
@@ -638,11 +628,12 @@ kinds(void)
 			(void)close(fd);
 		(void)snprintf(what, sizeof(what), "%s in an OK reply: "
 		    "refused, not a dma-buf, then closed", name[i]);
-		check(refused == i + 1, what);
+		tally_check(refused == i + 1, "%s", what);
 	}
 	fchan_close(&fc);
 	(void)close(peer);
-	check(nfds() == start, "dom0's descriptor count back to its start");
+	tally_check(nfds() == start,
+	    "dom0's descriptor count back to its start");
 }
 
 /* --- a dma-buf through the channel, and check 5's upper bound --------- */
@@ -658,9 +649,8 @@ dmabufs(void)
 	int			 peer, fd, buf, start;
 
 	if ((buf = udmabuf(2)) < 0) {
-		printf("  SKIP: /dev/udmabuf does not open (%s): a dma-buf "
-		    "through the channel (2 checks)\n", strerror(errno));
-		skipped += 2;
+		tally_skip_note(2, "/dev/udmabuf does not open (%s): a dma-buf "
+		    "through the channel", strerror(errno));
 		return;
 	}
 	start = nfds() - 1;
@@ -670,7 +660,7 @@ dmabufs(void)
 	(void)reply(peer, seq, VGF_OK, 5, &buf, 1);
 	(void)close(buf);
 	fwhy = NULL;
-	check(got(&fc, &fd, &ba, &why) == FCHAN_BUF &&
+	tally_check(got(&fc, &fd, &ba, &why) == FCHAN_BUF &&
 	    fbuf_check(fd, &ba, &ep, "udmabuf", "/proc/self/fdinfo",
 	    &fwhy) == 0, "a dma-buf of the layout through the channel: "
 	    "checks 1 to 5 pass on it, the same code as a container's");
@@ -682,7 +672,7 @@ dmabufs(void)
 	if (buf >= 0)
 		(void)close(buf);
 	fwhy = NULL;
-	check(got(&fc, &fd, &ba, &why) == FCHAN_BUF &&
+	tally_check(got(&fc, &fd, &ba, &why) == FCHAN_BUF &&
 	    fbuf_check(fd, &ba, &ep, "udmabuf", "/proc/self/fdinfo",
 	    &fwhy) == -1 && fwhy != NULL &&
 	    strcmp(fwhy, "larger than its layout") == 0,
@@ -691,7 +681,8 @@ dmabufs(void)
 		(void)close(fd);
 	fchan_close(&fc);
 	(void)close(peer);
-	check(nfds() == start, "dom0's descriptor count back to its start");
+	tally_check(nfds() == start,
+	    "dom0's descriptor count back to its start");
 }
 
 /* --- the shown buffer kept when vmm-gfx ends ---------------------------- */
@@ -753,35 +744,38 @@ kept(void)
 	for (i = 0; i < 3; i++)
 		if (fbuf_admit(&fs, (uint64_t)i + 1) != 0 ||
 		    fbuf_add(&fs, (uint64_t)i + 1, W, H, &b[i]) != 0)
-			check(0, "three buffers held");
+			tally_check(0, "three buffers held");
 	(void)fbuf_frame(&fs, 1, NULL, 0, 1);
 	(void)fbuf_frame(&fs, 2, NULL, 0, 0);
 	/* vmm-gfx's end: n 0 to the VM, the state of an epoch with buffers. */
 	fbuf_epoch(&fs, EPOCH + 1, 1);
-	check(b[0].locks == 1 && !b[0].freed && b[1].freed && b[2].freed &&
+	tally_check(b[0].locks == 1 && !b[0].freed && b[1].freed &&
+	    b[2].freed &&
 	    b[1].locks == 0,
 	    "vmm-gfx's end: every buffer freed but the shown, which stays "
 	    "locked");
-	check(fbuf_frame(&fs, 1, NULL, 0, 1) == -1 && fbuf_get(&fs, 1) == NULL,
+	tally_check(fbuf_frame(&fs, 1, NULL, 0, 1) == -1 && fbuf_get(&fs,
+	    1) == NULL,
 	    "the kept buffer takes no frame: its serial is of the old epoch");
 	/* A window resized past the kept frame, and one mapped outside it. */
 	x = 10, y = 4, w = 200, h = 100;
-	check(swm_frame_clip(&x, &y, &w, &h, W, H) == 1 && x == 10 &&
+	tally_check(swm_frame_clip(&x, &y, &w, &h, W, H) == 1 && x == 10 &&
 	    y == 4 && x + w == W && y + h == H,
 	    "a window resized past the kept frame: cut to it, never outside");
 	x = W + 1, y = 0, w = 20, h = 20;
-	check(swm_frame_clip(&x, &y, &w, &h, W, H) == 0,
+	tally_check(swm_frame_clip(&x, &y, &w, &h, W, H) == 0,
 	    "a window mapped outside the kept frame: nothing of it shown");
 	fbuf_copied(&fs);
-	check(b[0].locks == 0 && b[0].freed == 1,
+	tally_check(b[0].locks == 0 && b[0].freed == 1,
 	    "a FRAME_DAMAGE then: the kept buffer replaced, unlocked, freed");
 	fbuf_gone(&fs);
-	check(b[0].freed == 1, "the VM's end: freed once");
+	tally_check(b[0].freed == 1, "the VM's end: freed once");
 }
 
 int
 main(void)
 {
+	tally_unplanned();
 	printf("=== test_vm_frames ===\n");
 	honest();
 	empty();
@@ -790,7 +784,5 @@ main(void)
 	kinds();
 	dmabufs();
 	kept();
-	printf("\n--- %d/%d passed, %d failed, %d skipped ---\n",
-	    tests - failures, tests, failures, skipped);
-	return (failures > 0);
+	return (tally_done());
 }

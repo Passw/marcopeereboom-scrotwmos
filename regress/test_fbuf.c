@@ -26,6 +26,7 @@
  */
 
 #include "bin/swm-wl/wl_fbuf.h"
+#include "tally.h"
 
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -44,19 +45,6 @@
 #include <gbm.h>
 #include <i915_drm.h>
 
-static int	failures, tests, skipped;
-
-static void
-check(int cond, const char *what)
-{
-	tests++;
-	if (cond)
-		printf("  PASS: %s\n", what);
-	else {
-		printf("  FAIL: %s\n", what);
-		failures++;
-	}
-}
 
 /* --- the checks ------------------------------------------------------ */
 
@@ -147,60 +135,62 @@ checks(void)
 	epoch_new(&ep);
 	add_new(&ba);
 
-	check(try(-1, &ba, &ep, "udmabuf", "not a dma-buf"),
+	tally_check(try(-1, &ba, &ep, "udmabuf", "not a dma-buf"),
 	    "no descriptor: not a dma-buf");
 	mfd = memfd_create("not-a-dma-buf", MFD_CLOEXEC);
 	(void)ftruncate(mfd, 2 * PAGE);
-	check(mfd >= 0 && try(mfd, &ba, &ep, "udmabuf", "not a dma-buf"),
+	tally_check(mfd >= 0 && try(mfd, &ba, &ep, "udmabuf", "not a dma-buf"),
 	    "a memfd: not a dma-buf");
-	check(pipe(p) == 0 && try(p[0], &ba, &ep, "udmabuf", "not a dma-buf"),
+	tally_check(pipe(p) == 0 && try(p[0], &ba, &ep, "udmabuf",
+	    "not a dma-buf"),
 	    "a pipe: not a dma-buf");
 	(void)close(p[0]);
 	(void)close(p[1]);
 
 	if ((fd = udmabuf(2)) < 0) {
-		printf("  SKIP: /dev/udmabuf does not open (%s): the dma-buf "
-		    "cases (14 checks)\n", strerror(errno));
-		skipped += 14;
+		tally_skip_note(14, "/dev/udmabuf does not open (%s): the "
+		    "dma-buf cases", strerror(errno));
 		(void)close(mfd);
 		return;
 	}
-	check(try(fd, &ba, &ep, "udmabuf", NULL),
+	tally_check(try(fd, &ba, &ep, "udmabuf", NULL),
 	    "a udmabuf of the layout, its exporter the driver: taken");
-	check(try(fd, &ba, &ep, "i915", "not the display GPU's buffer"),
+	tally_check(try(fd, &ba, &ep, "i915", "not the display GPU's buffer"),
 	    "exported by udmabuf, the display GPU's driver i915: refused");
-	check(try(fd, &ba, &ep, "udmabu", "not the display GPU's buffer"),
+	tally_check(try(fd, &ba, &ep, "udmabu", "not the display GPU's buffer"),
 	    "a driver name one byte short: refused, the whole field");
 
 	ba.modifier = 0x0100000000000002ULL;
-	check(try(fd, &ba, &ep, "udmabuf", "a format or modifier not offered"),
+	tally_check(try(fd, &ba, &ep, "udmabuf",
+	    "a format or modifier not offered"),
 	    "a modifier not offered");
 	ba.modifier = 0;
 	ba.format = 0x34325241;			/* AR24 */
-	check(try(fd, &ba, &ep, "udmabuf", "a format or modifier not offered"),
+	tally_check(try(fd, &ba, &ep, "udmabuf",
+	    "a format or modifier not offered"),
 	    "ARGB8888: refused");
 	ba.format = BUS_BUF_XRGB8888;
 	ba.width = W - 1;
-	check(try(fd, &ba, &ep, "udmabuf", "not the epoch's size"),
+	tally_check(try(fd, &ba, &ep, "udmabuf", "not the epoch's size"),
 	    "a size of an old epoch");
 	ba.width = W;
 	ba.stride[0] = W * 4 + 1;
-	check(try(fd, &ba, &ep, "udmabuf", "not dom0's layout"),
+	tally_check(try(fd, &ba, &ep, "udmabuf", "not dom0's layout"),
 	    "a stride off by one");
 	ba.stride[0] = W * 4;
 	ba.offset[0] = 1;
-	check(try(fd, &ba, &ep, "udmabuf", "not dom0's layout"),
+	tally_check(try(fd, &ba, &ep, "udmabuf", "not dom0's layout"),
 	    "an offset off by one");
 	ba.offset[0] = 0;
 	ep.l[0].size = 0;
-	check(try(fd, &ba, &ep, "udmabuf", "smaller than its layout"),
+	tally_check(try(fd, &ba, &ep, "udmabuf", "smaller than its layout"),
 	    "a layout with no size (its probe failed): refused");
 	ep.l[0].size = 2 * PAGE + 1;
-	check(try(fd, &ba, &ep, "udmabuf", "smaller than its layout"),
+	tally_check(try(fd, &ba, &ep, "udmabuf", "smaller than its layout"),
 	    "a buffer one byte short of dom0's");
 	ep.l[0].size = 2 * PAGE;
 	small = udmabuf(1);
-	check(small >= 0 && try(small, &ba, &ep, "udmabuf",
+	tally_check(small >= 0 && try(small, &ba, &ep, "udmabuf",
 	    "smaller than its layout"), "a buffer one page short, its layout "
 	    "valid: refused");
 	if (small >= 0)
@@ -210,13 +200,13 @@ checks(void)
 	 * the layout of 8 KiB, 2 MiB.  A container's and a VM's alike.
 	 */
 	big = udmabuf(512);
-	check(big >= 0 && try(big, &ba, &ep, "udmabuf", NULL),
+	tally_check(big >= 0 && try(big, &ba, &ep, "udmabuf", NULL),
 	    "a buffer at its bound, the layout and a third rounded up to "
 	    "2 MiB: taken");
 	if (big >= 0)
 		(void)close(big);
 	big = udmabuf(513);
-	check(big >= 0 && try(big, &ba, &ep, "udmabuf",
+	tally_check(big >= 0 && try(big, &ba, &ep, "udmabuf",
 	    "larger than its layout"), "a buffer a page past its bound: "
 	    "refused, larger than its layout");
 	if (big >= 0)
@@ -236,13 +226,14 @@ checks(void)
 			(void)fclose(f);
 		}
 		fdinfo = dir;
-		check(try(fd, &ba, &ep, "i915", "not the display GPU's buffer"),
+		tally_check(try(fd, &ba, &ep, "i915",
+		    "not the display GPU's buffer"),
 		    "a name holding a forged exp_name line: the first counts");
 		fdinfo = "/proc/self/fdinfo";
 		(void)unlink(path);
 		(void)rmdir(dir);
 	} else
-		check(0, "a forged fdinfo's directory");
+		tally_check(0, "a forged fdinfo's directory");
 	(void)close(fd);
 	(void)close(mfd);
 }
@@ -256,13 +247,14 @@ rate(void)
 	memset(&b, 0, sizeof(b));
 	for (i = n = 0; i < 20; i++)
 		n += fbuf_rate(&b, 1000);
-	check(n == FBUF_RATE, "a burst of 8 BUF_ADDs, the 9th to 20th past "
+	tally_check(n == FBUF_RATE,
+	    "a burst of 8 BUF_ADDs, the 9th to 20th past "
 	    "the rate");
-	check(fbuf_rate(&b, 1100) == 0, "100 ms later: not one yet");
-	check(fbuf_rate(&b, 1125) == 1, "125 ms later: one more");
+	tally_check(fbuf_rate(&b, 1100) == 0, "100 ms later: not one yet");
+	tally_check(fbuf_rate(&b, 1125) == 1, "125 ms later: one more");
 	for (i = n = 0; i < 20; i++)
 		n += fbuf_rate(&b, 10000);
-	check(n == FBUF_RATE, "9 s idle: a burst of 8 again, not more");
+	tally_check(n == FBUF_RATE, "9 s idle: a burst of 8 again, not more");
 }
 
 /* --- the state table ------------------------------------------------- */
@@ -392,49 +384,50 @@ states(void)
 	memset(b, 0, sizeof(b));
 	bad = 0;
 	fbuf_init(&fs, &ops, 1);
-	check(addb(&fs, 1, W, H, &b[1]) == 0 &&
+	tally_check(addb(&fs, 1, W, H, &b[1]) == 0 &&
 	    addb(&fs, 2, W, H, &b[2]) == 0 &&
 	    addb(&fs, 3, W, H, &b[3]) == 0 &&
 	    addb(&fs, 4, W, H, &b[4]) == 0, "four buffers added");
-	check(addb(&fs, 5, W, H, &b[5]) == -1, "a fifth live buffer: "
+	tally_check(addb(&fs, 5, W, H, &b[5]) == -1, "a fifth live buffer: "
 	    "refused");
-	check(addb(&fs, 4, W, H, &b[5]) == -1 &&
+	tally_check(addb(&fs, 4, W, H, &b[5]) == -1 &&
 	    addb(&fs, 2, W, H, &b[5]) == -1, "a serial not above every "
 	    "one before: refused");
 
 	/* A ready frame shows at once; the next replaces it, a release owed. */
-	check(fbuf_frame(&fs, 1, NULL, 0, 1) == 0 && b[1].shown == 1 &&
+	tally_check(fbuf_frame(&fs, 1, NULL, 0, 1) == 0 && b[1].shown == 1 &&
 	    b[1].whole && b[1].locks == 1, "frame 1 ready: shown, whole, one "
 	    "lock");
-	check(fbuf_frame(&fs, 2, &r1, 1, 1) == 0 && b[2].shown == 1 &&
+	tally_check(fbuf_frame(&fs, 2, &r1, 1, 1) == 0 && b[2].shown == 1 &&
 	    b[1].locks == 0 && owed(&fs, 1, 0), "frame 2 shown: 1's lock "
 	    "dropped, its release owed");
 
 	/* The damage union: B pending with R1, C replaces it with R2. */
-	check(fbuf_frame(&fs, 3, &r1, 1, 0) == 0 && b[3].watched == 1 &&
+	tally_check(fbuf_frame(&fs, 3, &r1, 1, 0) == 0 && b[3].watched == 1 &&
 	    b[3].locks == 1 && b[3].shown == 0, "frame 3 not ready: pending, "
 	    "watched, locked");
-	check(fbuf_frame(&fs, 4, &r2, 1, 0) == 0 && b[3].locks == 0 &&
+	tally_check(fbuf_frame(&fs, 4, &r2, 1, 0) == 0 && b[3].locks == 0 &&
 	    b[3].watched == 0 && b[4].watched == 1 && owed(&fs, 3, 0),
 	    "frame 4 replaces pending 3: 3 released unshown, unwatched");
 	fbuf_ready(&fs, &b[4]);
-	check(b[4].shown == 1 && b[4].ndmg == 2 && b[4].dmg[0].x == 0 &&
+	tally_check(b[4].shown == 1 && b[4].ndmg == 2 && b[4].dmg[0].x == 0 &&
 	    b[4].dmg[1].x == 10 && b[4].watched == 0 && b[2].locks == 0 &&
 	    owed(&fs, 2, 0), "4 shown with R1 and R2, 3's damage kept; 2 "
 	    "released");
 	fbuf_ready(&fs, &b[3]);
-	check(b[3].shown == 0, "a late readable on a released buffer: "
+	tally_check(b[3].shown == 0, "a late readable on a released buffer: "
 	    "nothing");
 
 	/* One serial framed 1000 times: one lock. */
-	check(fbuf_frame(&fs, 1, &r1, 1, 0) == 0, "frame 1 pending again");
+	tally_check(fbuf_frame(&fs, 1, &r1, 1, 0) == 0,
+	    "frame 1 pending again");
 	for (i = 0; i < 1000; i++)
 		(void)fbuf_frame(&fs, 1, &r2, 1, 0);
-	check(b[1].locks == 1 && b[1].watched == 1 && bad == 0,
+	tally_check(b[1].locks == 1 && b[1].watched == 1 && bad == 0,
 	    "1 framed 1000 times while pending: one lock, one watch");
 
 	/* BUF_FRAME of the shown serial while another is pending. */
-	check(fbuf_frame(&fs, 4, &r1, 1, 0) == 0 && b[1].locks == 0 &&
+	tally_check(fbuf_frame(&fs, 4, &r1, 1, 0) == 0 && b[1].locks == 0 &&
 	    b[1].watched == 0 && b[4].shown == 2 && b[4].locks == 1 &&
 	    owed(&fs, 1, 0), "the shown 4 framed again: pending 1 released, "
 	    "4 damaged again, no new lock");
@@ -443,36 +436,38 @@ states(void)
 	(void)fbuf_frame(&fs, 2, NULL, 0, 0);
 
 	/* BUF_REMOVE: pending freed, no release; shown kept until replaced. */
-	check(fbuf_remove(&fs, 2) == 0 && b[2].freed && owed(&fs, 0, 0),
+	tally_check(fbuf_remove(&fs, 2) == 0 && b[2].freed && owed(&fs, 0, 0),
 	    "pending 2 removed: freed, no release owed");
-	check(fbuf_remove(&fs, 4) == 0 && !b[4].freed && b[4].locks == 1,
+	tally_check(fbuf_remove(&fs, 4) == 0 && !b[4].freed && b[4].locks == 1,
 	    "shown 4 removed: kept while shown");
-	check(fbuf_frame(&fs, 4, &r1, 1, 1) == -1, "a frame of removed 4: "
+	tally_check(fbuf_frame(&fs, 4, &r1, 1, 1) == -1,
+	    "a frame of removed 4: "
 	    "dropped");
-	check(addb(&fs, 6, W, H, &b[6]) == 0 &&
+	tally_check(addb(&fs, 6, W, H, &b[6]) == 0 &&
 	    fbuf_frame(&fs, 6, NULL, 0, 1) == 0 && b[4].freed &&
 	    owed(&fs, 0, 0), "6 added and shown: removed 4 freed, no release");
-	check(fbuf_frame(&fs, 2, NULL, 0, 1) == -1, "a frame of a freed "
+	tally_check(fbuf_frame(&fs, 2, NULL, 0, 1) == -1, "a frame of a freed "
 	    "serial: dropped");
 
 	/* A new epoch, n > 0: the shown one stays to the first new frame. */
 	(void)fbuf_frame(&fs, 3, NULL, 0, 0);
 	fbuf_epoch(&fs, 2, 2);
-	check(b[3].freed && b[1].freed && !b[6].freed && b[6].locks == 1,
+	tally_check(b[3].freed && b[1].freed && !b[6].freed && b[6].locks == 1,
 	    "a new epoch: added and pending freed, shown 6 kept");
-	check(fbuf_frame(&fs, 6, NULL, 0, 1) == -1, "a frame of the old "
+	tally_check(fbuf_frame(&fs, 6, NULL, 0, 1) == -1, "a frame of the old "
 	    "epoch's 6: dropped");
-	check(addb(&fs, 7, W, H, &b[7]) == 0 &&
+	tally_check(addb(&fs, 7, W, H, &b[7]) == 0 &&
 	    fbuf_frame(&fs, 7, NULL, 0, 1) == 0 && b[6].freed &&
 	    owed(&fs, 0, 0), "the new epoch's first frame shown: 6 freed, "
 	    "no release");
 
 	/* n 0 with a pending frame; the session gone. */
 	memset(&b[0], 0, sizeof(b[0]));
-	check(addb(&fs, 8, W, H, &b[0]) == 0 &&
+	tally_check(addb(&fs, 8, W, H, &b[0]) == 0 &&
 	    fbuf_frame(&fs, 8, NULL, 0, 0) == 0, "8 pending");
 	fbuf_epoch(&fs, 3, 0);
-	check(b[0].freed && b[7].freed && bad == 0, "BUF_FORMATS n 0: the "
+	tally_check(b[0].freed && b[7].freed && bad == 0,
+	    "BUF_FORMATS n 0: the "
 	    "pending and the shown freed, every lock dropped");
 	memset(b, 0, sizeof(b));
 	fbuf_init(&fs, &ops, 1);
@@ -481,7 +476,7 @@ states(void)
 	(void)fbuf_frame(&fs, 1, NULL, 0, 1);
 	(void)fbuf_frame(&fs, 2, NULL, 0, 0);
 	fbuf_gone(&fs);
-	check(b[1].freed && b[2].freed && owed(&fs, 0, 0) && bad == 0,
+	tally_check(b[1].freed && b[2].freed && owed(&fs, 0, 0) && bad == 0,
 	    "the session gone, a frame shown and one pending: all freed");
 
 	/* Past 16 rects: the extents. */
@@ -495,10 +490,11 @@ states(void)
 	(void)fbuf_frame(&fs, 2, many, BUS_BUF_DAMAGE, 0);
 	(void)fbuf_frame(&fs, 2, &r2, 1, 0);
 	fbuf_ready(&fs, &b[2]);
-	check(b[2].ndmg == 1 && b[2].dmg[0].x == 0 && b[2].dmg[0].y == 0 &&
+	tally_check(b[2].ndmg == 1 && b[2].dmg[0].x == 0 &&
+	    b[2].dmg[0].y == 0 &&
 	    b[2].dmg[0].w == 16 && b[2].dmg[0].h == 16, "17 rects: one, "
 	    "their extents, (0, 0) to (16, 16)");
-	check(bad == 0, "no lock below 0 or above 1, no use after free");
+	tally_check(bad == 0, "no lock below 0 or above 1, no use after free");
 }
 
 
@@ -520,36 +516,38 @@ more(void)
 	(void)addb(&fs, 2, W, H, &b[2]);
 	(void)fbuf_frame(&fs, 1, NULL, 0, 1);
 	(void)fbuf_frame(&fs, 2, NULL, 0, 1);
-	check(fbuf_remove(&fs, 1) == 0 && !fbuf_take_owed(&fs, &rl),
+	tally_check(fbuf_remove(&fs, 1) == 0 && !fbuf_take_owed(&fs, &rl),
 	    "a serial owed, then removed: no longer owed");
 
-	check(fbuf_admit(&fs, 10) == 0 && fbuf_admit(&fs, 10) == -1,
+	tally_check(fbuf_admit(&fs, 10) == 0 && fbuf_admit(&fs, 10) == -1,
 	    "a serial admitted and then refused by a check is spent");
-	check(fbuf_add(&fs, 11, W, H, &b[3]) == -1, "fbuf_add without "
+	tally_check(fbuf_add(&fs, 11, W, H, &b[3]) == -1, "fbuf_add without "
 	    "fbuf_admit: not taken");
 
 	/* A new epoch: the old shown one is not live; the first frame whole. */
 	fbuf_epoch(&fs, 2, 2);
 	for (i = 3, n = 0; i < 7; i++)
 		n += addb(&fs, (uint64_t)(20 + i), W, H, &b[i]) == 0;
-	check(n == 4 && !b[2].freed, "four added in the new epoch beside the "
+	tally_check(n == 4 && !b[2].freed,
+	    "four added in the new epoch beside the "
 	    "old epoch's shown one");
-	check(fbuf_frame(&fs, 23, &r1, 1, 1) == 0 && b[3].whole &&
+	tally_check(fbuf_frame(&fs, 23, &r1, 1, 1) == 0 && b[3].whole &&
 	    b[2].freed, "the new epoch's first frame shown whole, its own "
 	    "damage partial; the old one freed");
 	fbuf_gone(&fs);
-	check(bad == 0, "no lock below 0 or above 1, no use after free");
+	tally_check(bad == 0, "no lock below 0 or above 1, no use after free");
 
 	memset(&bk, 0, sizeof(bk));
 	for (i = n = 0; i < 20; i++)
 		n += fbuf_rate(&bk, 0);
-	check(n == FBUF_RATE, "a first call at 0 ms: a burst of 8, and no "
+	tally_check(n == FBUF_RATE,
+	    "a first call at 0 ms: a burst of 8, and no "
 	    "refill at 0 after it");
 	(void)fbuf_rate(&bk, 1000);
 	for (i = 0; i < 7; i++)
 		(void)fbuf_rate(&bk, 1000);
 	(void)fbuf_rate(&bk, 1000);
-	check(fbuf_rate(&bk, 500) == 0 && fbuf_rate(&bk, 1000) == 0,
+	tally_check(fbuf_rate(&bk, 500) == 0 && fbuf_rate(&bk, 1000) == 0,
 	    "a clock that goes back credits nothing");
 }
 
@@ -567,23 +565,25 @@ copied(void)
 	(void)addb(&fs, 1, W, H, &b[1]);
 	(void)addb(&fs, 2, W, H, &b[2]);
 	(void)addb(&fs, 3, W, H, &b[3]);
-	check(fbuf_get(&fs, 2) == &b[2] && fbuf_get(&fs, 9) == NULL,
+	tally_check(fbuf_get(&fs, 2) == &b[2] && fbuf_get(&fs, 9) == NULL,
 	    "fbuf_get: a held serial's buffer, NULL for one not held");
 	(void)fbuf_frame(&fs, 1, NULL, 0, 1);
 	(void)fbuf_frame(&fs, 2, &r1, 1, 0);
 	fbuf_copied(&fs);
-	check(b[1].locks == 0 && b[2].locks == 0 && b[2].watched == 0 &&
+	tally_check(b[1].locks == 0 && b[2].locks == 0 && b[2].watched == 0 &&
 	    !b[1].freed && !b[2].freed && owed(&fs, 1, 2),
 	    "a copied frame: the shown and the pending leave, both owed, "
 	    "kept");
-	check(fbuf_frame(&fs, 3, &r1, 1, 1) == 0 && b[3].whole,
+	tally_check(fbuf_frame(&fs, 3, &r1, 1, 1) == 0 && b[3].whole,
 	    "the next frame from a buffer after a copied one is whole");
 	(void)fbuf_remove(&fs, 2);
-	check(fbuf_get(&fs, 2) == NULL, "fbuf_get: a removed serial, NULL");
+	tally_check(fbuf_get(&fs, 2) == NULL,
+	    "fbuf_get: a removed serial, NULL");
 	fbuf_epoch(&fs, 2, 1);
-	check(fbuf_get(&fs, 3) == NULL, "fbuf_get: an old epoch's, NULL");
+	tally_check(fbuf_get(&fs, 3) == NULL, "fbuf_get: an old epoch's, NULL");
 	fbuf_gone(&fs);
-	check(bad == 0, "copied: no lock below 0 or above 1, no use after "
+	tally_check(bad == 0,
+	    "copied: no lock below 0 or above 1, no use after "
 	    "free");
 }
 
@@ -629,27 +629,28 @@ given(void)
 
 	printf("\n--- the buffers dom0 gave ---\n");
 	if (mkdtemp(dir) == NULL) {
-		check(0, "a forged fdinfo's directory");
+		tally_check(0, "a forged fdinfo's directory");
 		return;
 	}
 	for (i = 0; i < FBUF_GIVEN + 4; i++)
 		if (pipe(p[i]) != 0 ||
 		    fcntl(p[i][0], F_SETFL, O_NONBLOCK) != 0) {
-			check(0, "pipes");
+			tally_check(0, "pipes");
 			return;
 		}
 	info(dir, p[0][1], "count:\t3\n");
 	info(dir, p[1][1], "");
 	info(dir, p[2][1], "count:\tx\n");
 	info(dir, p[3][1], "count:\t0\n");
-	check(fbuf_count(p[0][1], dir) == 3, "count: 3 read, the name's 1 "
+	tally_check(fbuf_count(p[0][1], dir) == 3,
+	    "count: 3 read, the name's 1 "
 	    "not");
-	check(fbuf_count(p[1][1], dir) == -1 &&
+	tally_check(fbuf_count(p[1][1], dir) == -1 &&
 	    fbuf_count(p[2][1], dir) == -1 &&
 	    fbuf_count(p[3][1], dir) == -1 &&
 	    fbuf_count(p[4][1], dir) == -1,
 	    "no count, a word, 0, no info: none read");
-	check(fbuf_count(p[0][1], "/proc/self/fdinfo") == -1,
+	tally_check(fbuf_count(p[0][1], "/proc/self/fdinfo") == -1,
 	    "a pipe's own info has no count");
 
 	memset(b, 0, sizeof(b));
@@ -664,28 +665,29 @@ given(void)
 	info(dir, p[3][1], "count:\t1\n");
 	unfile(dir, p[4][1]);
 	info(dir, p[1][1], "count:\t1\n");
-	check(ok && fbuf_live(&fs, dir) == 4 && fs.ngiven == 4,
+	tally_check(ok && fbuf_live(&fs, dir) == 4 && fs.ngiven == 4,
 	    "held by dom0, by the session, or unread: live; dom0's fd "
 	    "alone: forgotten");
-	check(read(p[3][0], b, 1) == 0, "the forgotten one's fd closed");
-	check(read(p[0][0], b, 1) == -1 && errno == EAGAIN,
+	tally_check(read(p[3][0], b, 1) == 0, "the forgotten one's fd closed");
+	tally_check(read(p[0][0], b, 1) == -1 && errno == EAGAIN,
 	    "the live ones' fds open");
 
 	/* dom0 lets go of 1 and 2: their counts decide. */
 	info(dir, p[0][1], "count:\t1\n");
 	fbuf_epoch(&fs, 2, 0);
-	check(fbuf_live(&fs, dir) == 2 && fs.ngiven == 2,
+	tally_check(fbuf_live(&fs, dir) == 2 && fs.ngiven == 2,
 	    "out of dom0's hands, 1 and 2 by their counts: 2 forgotten");
 	for (i = 5, ok = 1; i < 11; i++)
 		ok &= fbuf_give(&fs, (uint64_t)i + 1, p[i][1]) == 0;
-	check(ok && fs.ngiven == FBUF_GIVEN, "eight kept");
-	check(fbuf_give(&fs, 99, p[11][1]) == -1,
+	tally_check(ok && fs.ngiven == FBUF_GIVEN, "eight kept");
+	tally_check(fbuf_give(&fs, 99, p[11][1]) == -1,
 	    "a ninth: not taken");
 	fbuf_gone(&fs);
-	check(fs.ngiven == 0 && read(p[2][0], b, 1) == 0 &&
+	tally_check(fs.ngiven == 0 && read(p[2][0], b, 1) == 0 &&
 	    read(p[10][0], b, 1) == 0, "the session gone: "
 	    "every one closed");
-	check(bad == 0, "no lock below 0 or above 1, none on a freed buffer");
+	tally_check(bad == 0,
+	    "no lock below 0 or above 1, none on a freed buffer");
 	for (i = 0; i < FBUF_GIVEN + 4; i++) {
 		unfile(dir, p[i][1]);
 		(void)close(p[i][0]);
@@ -711,28 +713,29 @@ plane(void)
 	memset(b, 0, sizeof(b));
 	bad = 0;
 	fbuf_init(&fs, &ops, 1);
-	check(addb(&fs, 1, W, H, &b[1]) == 0 && addb(&fs, 2, W, H, &b[2]) == 0 &&
+	tally_check(addb(&fs, 1, W, H, &b[1]) == 0 && addb(&fs, 2, W, H,
+	    &b[2]) == 0 &&
 	    addb(&fs, 3, W, H, &b[3]) == 0, "three added");
 	(void)fbuf_frame(&fs, 1, NULL, 0, 1);
 	b[1].held = 1;		/* on the plane */
 	(void)fbuf_frame(&fs, 2, NULL, 0, 1);
-	check(fs.nowed == 1 && fbuf_owed_ready(&fs) == 0 &&
+	tally_check(fs.nowed == 1 && fbuf_owed_ready(&fs) == 0 &&
 	    !fbuf_take_owed(&fs, &rl) && fs.nowed == 1,
 	    "1 left, but on the plane: owed, not taken");
 	b[2].held = 1;
 	(void)fbuf_frame(&fs, 3, NULL, 0, 1);
 	b[1].held = 0;		/* the flip past it */
-	check(fbuf_owed_ready(&fs) == 1 && fbuf_take_owed(&fs, &rl) &&
+	tally_check(fbuf_owed_ready(&fs) == 1 && fbuf_take_owed(&fs, &rl) &&
 	    rl.n == 1 && rl.serial[0] == 1 && fs.nowed == 1,
 	    "1 let go: taken; 2, on the plane, still owed");
-	check(fbuf_remove(&fs, 2) == 0 && fs.nowed == 0 && b[2].freed,
+	tally_check(fbuf_remove(&fs, 2) == 0 && fs.nowed == 0 && b[2].freed,
 	    "2 removed while owed: freed, owed nothing");
 	(void)fbuf_frame(&fs, 1, NULL, 0, 1);
 	b[3].held = 1;
 	fbuf_gone(&fs);
-	check(fs.nowed == 0 && !fbuf_take_owed(&fs, &rl) && b[1].freed &&
+	tally_check(fs.nowed == 0 && !fbuf_take_owed(&fs, &rl) && b[1].freed &&
 	    b[3].freed, "the session gone: every buffer freed, nothing owed");
-	check(bad == 0, "no lock below 0 or above 1, no busy of a freed "
+	tally_check(bad == 0, "no lock below 0 or above 1, no busy of a freed "
 	    "buffer");
 }
 
@@ -780,13 +783,14 @@ layout(void)
 			ok = 0;
 		}
 	}
-	check(ok, "LINEAR 256 bytes by a row, X 512 by 8, Y and Tile4 128 by "
+	tally_check(ok,
+	    "LINEAR 256 bytes by a row, X 512 by 8, Y and Tile4 128 by "
 	    "32, the size to the page: iris's stride and least size");
 	ok = 1;
 	for (i = 0; i < sizeof(no) / sizeof(no[0]); i++)
 		ok &= fbuf_layout_of(W, H, no[i], &l) == -1;
-	check(ok, "Yf, CCS and INVALID: no layout, so never offered");
-	check(fbuf_layout_of(0, H, 0, &l) == -1 &&
+	tally_check(ok, "Yf, CCS and INVALID: no layout, so never offered");
+	tally_check(fbuf_layout_of(0, H, 0, &l) == -1 &&
 	    fbuf_layout_of(W, 0, 0, &l) == -1 &&
 	    fbuf_layout_of(FBUF_SIDE + 1, H, 0, &l) == -1 &&
 	    fbuf_layout_of(W, FBUF_SIDE + 1, 0, &l) == -1,
@@ -879,8 +883,7 @@ iris(void)
 
 	printf("\n--- iris's layout and dom0's make, on i915 ---\n");
 	if ((fd = i915_node()) < 0 || (g = gbm_create_device(fd)) == NULL) {
-		printf("  SKIP: no i915 render node: 4 modifiers\n");
-		skipped += 4;
+		tally_skip_note(4, "no i915 render node: 4 modifiers");
 		if (fd >= 0)
 			(void)close(fd);
 		return;
@@ -948,8 +951,7 @@ iris(void)
 			(void)close(dfd);
 		}
 		if (j == 0) {
-			printf("  SKIP: iris makes no %s here\n", names[i]);
-			skipped++;
+			tally_skip_note(1, "iris makes no %s here", names[i]);
 			continue;
 		}
 		made_n++;
@@ -957,10 +959,11 @@ iris(void)
 		    "own buffer passes dom0's check; dom0's, from GEM_CREATE, "
 		    "passes it, count 1, all 0, iris takes it", names[i],
 		    sizeof(sizes) / sizeof(sizes[0]));
-		check(j == sizeof(sizes) / sizeof(sizes[0]) &&
-		    made == (int)j && ours == (int)j && taken == (int)j, what);
+		tally_check(j == sizeof(sizes) / sizeof(sizes[0]) &&
+		    made == (int)j && ours == (int)j && taken == (int)j,
+		    "%s", what);
 	}
-	check(made_n >= 3, "LINEAR, X and one of Y and Tile4 made here");
+	tally_check(made_n >= 3, "LINEAR, X and one of Y and Tile4 made here");
 	gbm_device_destroy(g);
 	(void)close(fd);
 }
@@ -968,6 +971,7 @@ iris(void)
 int
 main(void)
 {
+	tally_unplanned();
 	printf("=== test_fbuf ===\n");
 	checks();
 	rate();
@@ -978,7 +982,5 @@ main(void)
 	plane();
 	layout();
 	iris();
-	printf("\n--- %d/%d passed, %d failed, %d skipped ---\n",
-	    tests - failures, tests, failures, skipped);
-	return (failures > 0);
+	return (tally_done());
 }

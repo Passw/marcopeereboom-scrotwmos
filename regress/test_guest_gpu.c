@@ -39,6 +39,7 @@
 
 #include "bin/scrotwmd/guest.h"
 #include "bin/scrotwmd/guest_gpu.h"
+#include "tally.h"
 
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -56,19 +57,6 @@
 #include <xf86drm.h>
 #include <virtgpu_drm.h>
 
-static int	failures, tests;
-
-static void
-check(int cond, const char *what)
-{
-	tests++;
-	if (cond)
-		printf("  PASS: %s\n", what);
-	else {
-		printf("  FAIL: %s\n", what);
-		failures++;
-	}
-}
 
 /* The descriptors this process holds. */
 static int
@@ -317,55 +305,60 @@ path(void)
 	fake("i915", 1U << VIRTGPU_DRM_CAPSET_DRM, 0);
 	swm_loader_driver = "stale";
 	p = ggpu_path(FAKE_DRM, line, sizeof(line));
-	check(p == GGPU_GPU && drm.getparams == 0 && line[0] == '\0' &&
+	tally_check(p == GGPU_GPU && drm.getparams == 0 && line[0] == '\0' &&
 	    drm.frees == drm.versions && drm.bad == 0,
 	    "i915: a real GPU, no capset asked, nothing said");
-	check(swm_loader_driver == NULL, "i915: Mesa's loader names its own");
+	tally_check(swm_loader_driver == NULL,
+	    "i915: Mesa's loader names its own");
 	fake("amdgpu", 0, 0);
-	check(ggpu_path(FAKE_DRM, line, sizeof(line)) == GGPU_GPU &&
+	tally_check(ggpu_path(FAKE_DRM, line, sizeof(line)) == GGPU_GPU &&
 	    drm.getparams == 0, "amdgpu: the same");
 	fake(NULL, 0, 0);
-	check(ggpu_path(FAKE_DRM, line, sizeof(line)) == GGPU_GPU &&
+	tally_check(ggpu_path(FAKE_DRM, line, sizeof(line)) == GGPU_GPU &&
 	    drm.getparams == 0 && drm.frees == 0,
 	    "no version: as a real GPU, as before, no capset asked");
 
 	fake("virtio_gpu", 1U << VIRTGPU_DRM_CAPSET_DRM, 0);
 	p = ggpu_path(FAKE_DRM, line, sizeof(line));
-	check(p == GGPU_NCTX && strcmp(line, "gpu: native context") == 0 &&
+	tally_check(p == GGPU_NCTX && strcmp(line,
+	    "gpu: native context") == 0 &&
 	    drm.getparams == 1 && drm.bad == 0,
 	    "virtio_gpu, the DRM capset (bit 6) alone: native context");
-	check(drm.dirty == 0, "the 64-bit answer zeroed before the call");
-	check(swm_loader_driver == NULL,
+	tally_check(drm.dirty == 0, "the 64-bit answer zeroed before the call");
+	tally_check(swm_loader_driver == NULL,
 	    "native context: Mesa's loader names its own (iris)");
 
 	fake("virtio_gpu", 1U << VIRTGPU_DRM_CAPSET_VENUS, 0);
 	p = ggpu_path(FAKE_DRM, line, sizeof(line));
-	check(p == GGPU_VENUS && strcmp(line, "gpu: venus") == 0 &&
+	tally_check(p == GGPU_VENUS && strcmp(line, "gpu: venus") == 0 &&
 	    drm.dirty == 0, "the VENUS capset (bit 4) alone: Venus");
-	check(swm_loader_driver != NULL &&
+	tally_check(swm_loader_driver != NULL &&
 	    strcmp(swm_loader_driver, "zink") == 0,
 	    "Venus: Mesa's loader told zink");
 
 	fake("virtio_gpu", 0, 0);
 	p = ggpu_path(FAKE_DRM, line, sizeof(line));
-	check(p == GGPU_NO3D && strncmp(line, "gpu: no 3D", 10) == 0 &&
+	tally_check(p == GGPU_NO3D && strncmp(line, "gpu: no 3D", 10) == 0 &&
 	    swm_loader_driver == NULL,
 	    "no capset (-G none): no 3D, said; the loader's zink gone");
 	fake("virtio_gpu", 1U << VIRTGPU_DRM_CAPSET_VENUS |
 	    1U << VIRTGPU_DRM_CAPSET_DRM, 0);
 	p = ggpu_path(FAKE_DRM, line, sizeof(line));
-	check(p == GGPU_NO3D && strcmp(line, "gpu: no 3D (capsets 0x50)") ==
+	tally_check(p == GGPU_NO3D && strcmp(line,
+	    "gpu: no 3D (capsets 0x50)") ==
 	    0 && swm_loader_driver == NULL,
 	    "two capsets: no 3D, the mask said");
 	fake("virtio_gpu", 1U << 2, 0);
 	swm_loader_driver = "stale";
 	p = ggpu_path(FAKE_DRM, line, sizeof(line));
-	check(p == GGPU_NO3D && strcmp(line, "gpu: no 3D (capsets 0x4)") ==
+	tally_check(p == GGPU_NO3D && strcmp(line,
+	    "gpu: no 3D (capsets 0x4)") ==
 	    0 && swm_loader_driver == NULL,
 	    "VIRGL2 alone: no 3D, the mask said");
 	fake("virtio_gpu", 0, 1);
 	p = ggpu_path(FAKE_DRM, line, sizeof(line));
-	check(p == GGPU_NO3D && strncmp(line, "gpu: no 3D (capsets: ", 21) ==
+	tally_check(p == GGPU_NO3D && strncmp(line, "gpu: no 3D (capsets: ",
+	    21) ==
 	    0 && swm_loader_driver == NULL,
 	    "the ioctl refused: no 3D, the errno said");
 }
@@ -419,12 +412,12 @@ owner(void)
 	(void)snprintf(sysdir, sizeof(sysdir), "%s/guestsys.XXXXXX", tmp);
 	if (mkdtemp(dir) == NULL ||
 	    (d = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) == -1) {
-		check(0, "a temporary /dev/dri");
+		tally_check(0, "a temporary /dev/dri");
 		return;
 	}
 	if (mkdtemp(sysdir) == NULL ||
 	    (sys = open(sysdir, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) == -1) {
-		check(0, "a temporary /sys/class/drm");
+		tally_check(0, "a temporary /sys/class/drm");
 		(void)close(d);
 		(void)rmdir(dir);
 		return;
@@ -442,7 +435,7 @@ owner(void)
 	ok &= mkdirat(sys, "renderD128", 0755) == 0;
 	ok &= fstatat(d, "renderD128", &st, AT_SYMLINK_NOFOLLOW) == 0;
 	ino = st.st_ino;
-	check(ok, "a fake /dev/dri: renderD128, card0, a link, a file, a "
+	tally_check(ok, "a fake /dev/dri: renderD128, card0, a link, a file, a "
 	    "device of major 1, one of a card minor, one past the render "
 	    "minors; renderD128 in a fake /sys/class/drm; card1 of a render "
 	    "minor, card2 of minor 64");
@@ -452,45 +445,46 @@ owner(void)
 	ch_reset();
 	start = nfds();
 	n = ggpu_nodes(d, sys, 4242, 4243);
-	check(n == 1, "one node given");
-	check(ch.chmods == 1 && ch.ino_mod == ino && ch.mode == 0600 &&
+	tally_check(n == 1, "one node given");
+	tally_check(ch.chmods == 1 && ch.ino_mod == ino && ch.mode == 0600 &&
 	    fstatat(d, "renderD128", &st, AT_SYMLINK_NOFOLLOW) == 0 &&
 	    (st.st_mode & 07777) == 0600, "renderD128: 0600, it alone");
-	check(ch.chowns == 1 && ch.ino_own == ino && ch.uid == 4242 &&
+	tally_check(ch.chowns == 1 && ch.ino_own == ino && ch.uid == 4242 &&
 	    ch.gid == 4243, "renderD128: the user's ids, it alone");
-	check(ch.chmod_at == 1 && ch.chown_at == 2, "the mode first");
-	check(ch.opath && ch.empty && ch.bad == 0,
+	tally_check(ch.chmod_at == 1 && ch.chown_at == 2, "the mode first");
+	tally_check(ch.opath && ch.empty && ch.bad == 0,
 	    "each through the node's O_PATH descriptor, \"\", AT_EMPTY_PATH");
-	check(strstr(said, "gpu: renderD128 given to uid 4242, 0600\n") !=
+	tally_check(strstr(said, "gpu: renderD128 given to uid 4242, 0600\n") !=
 	    NULL, "renderD128: said, its uid named");
-	check(strstr(said, "gpu: renderD128 in /sys/class/drm\n") != NULL,
+	tally_check(strstr(said, "gpu: renderD128 in /sys/class/drm\n") != NULL,
 	    "renderD128: found in sysfs, said");
-	check((mode_of(d, "card0") & 07777) == 0666, "card0: untouched");
-	check(S_ISLNK(mode_of(d, "renderD129")) &&
+	tally_check((mode_of(d, "card0") & 07777) == 0666, "card0: untouched");
+	tally_check(S_ISLNK(mode_of(d, "renderD129")) &&
 	    (mode_of(d, "target") & 07777) == 0666 &&
 	    strstr(said, "gpu: renderD129 left alone: not a render node\n") !=
 	    NULL, "a link in a node's place: not followed, left alone, said");
-	check((mode_of(d, "renderD130") & 07777) == 0644 &&
+	tally_check((mode_of(d, "renderD130") & 07777) == 0644 &&
 	    strstr(said, "gpu: renderD130 left alone: not a render node\n") !=
 	    NULL, "a regular file: left alone, said");
-	check((mode_of(d, "renderD131") & 07777) == 0666 &&
+	tally_check((mode_of(d, "renderD131") & 07777) == 0666 &&
 	    strstr(said, "gpu: renderD131 left alone: not a render node\n") !=
 	    NULL, "a device of another major: left alone, said");
-	check((mode_of(d, "renderD132") & 07777) == 0666 &&
+	tally_check((mode_of(d, "renderD132") & 07777) == 0666 &&
 	    strstr(said, "gpu: renderD132 left alone: not a render node\n") !=
 	    NULL, "a device of a card minor: left alone, said");
-	check((mode_of(d, "renderD133") & 07777) == 0666 &&
+	tally_check((mode_of(d, "renderD133") & 07777) == 0666 &&
 	    strstr(said, "gpu: renderD133 left alone: not a render node\n") !=
 	    NULL, "a device of minor 192, past the render ones: left alone");
-	check(strstr(said, "card0") == NULL && strstr(said, "target") ==
+	tally_check(strstr(said, "card0") == NULL && strstr(said, "target") ==
 	    NULL, "nothing said of a name that is not renderD*");
-	check(fstats == 6, "each renderD* looked at by its descriptor once");
-	check(nfds() == start, "every descriptor closed");
+	tally_check(fstats == 6,
+	    "each renderD* looked at by its descriptor once");
+	tally_check(nfds() == start, "every descriptor closed");
 
 	/* No sysfs mounted: the node given all the same, the lack said. */
 	said[0] = '\0';
 	ch_reset();
-	check(ggpu_nodes(d, -1, 4242, 4243) == 1 && strstr(said,
+	tally_check(ggpu_nodes(d, -1, 4242, 4243) == 1 && strstr(said,
 	    "gpu: renderD128 not in /sys/class/drm: errno ") != NULL,
 	    "no sysfs: the node given, not found there, said");
 
@@ -499,30 +493,30 @@ owner(void)
 	ch_reset();
 	ch.own_fails = 1;
 	n = ggpu_nodes(d, sys, 4242, 4243);
-	check(n == 0 && ch.chowns == 1 &&
+	tally_check(n == 0 && ch.chowns == 1 &&
 	    strstr(said, "gpu: renderD128 not given: errno ") != NULL &&
 	    strstr(said, "given to uid") == NULL &&
 	    strstr(said, "/sys/class/drm") == NULL,
 	    "fchownat refused: nothing given, said");
-	check(nfds() == start, "every descriptor closed, refused too");
+	tally_check(nfds() == start, "every descriptor closed, refused too");
 
 	/* NVIDIA's stack: the primary node too, card0 alone. */
 	said[0] = '\0';
 	ch_reset();
 	n = ggpu_cards(d, sys, 4242, 4243);
-	check(n == 1 && (mode_of(d, "card0") & 07777) == 0600 &&
+	tally_check(n == 1 && (mode_of(d, "card0") & 07777) == 0600 &&
 	    ch.chowns == 1 && ch.uid == 4242 && ch.gid == 4243 &&
 	    strstr(said, "gpu: card0 given to uid 4242, 0600\n") != NULL,
 	    "ggpu_cards: card0 the user's, 0600, said");
-	check((mode_of(d, "card1") & 07777) == 0666 &&
+	tally_check((mode_of(d, "card1") & 07777) == 0666 &&
 	    strstr(said, "gpu: card1 left alone: not a primary node\n") != NULL,
 	    "ggpu_cards: a card of a render minor left alone, said");
-	check((mode_of(d, "card2") & 07777) == 0666 &&
+	tally_check((mode_of(d, "card2") & 07777) == 0666 &&
 	    strstr(said, "gpu: card2 left alone: not a primary node\n") != NULL,
 	    "ggpu_cards: minor 64, past the primary ones, left alone");
-	check(strstr(said, "renderD") == NULL,
+	tally_check(strstr(said, "renderD") == NULL,
 	    "ggpu_cards: nothing said of a renderD*");
-	check(nfds() == start, "ggpu_cards: every descriptor closed");
+	tally_check(nfds() == start, "ggpu_cards: every descriptor closed");
 
 	(void)unlinkat(d, "renderD128", 0);
 	(void)unlinkat(d, "card0", 0);
@@ -541,7 +535,7 @@ owner(void)
 	(void)rmdir(sysdir);
 
 	said[0] = '\0';
-	check(ggpu_nodes(-1, -1, 0, 0) == 0 &&
+	tally_check(ggpu_nodes(-1, -1, 0, 0) == 0 &&
 	    strstr(said, "gpu: /dev/dri not read: errno ") != NULL,
 	    "no directory: nothing given, said");
 }
@@ -549,10 +543,9 @@ owner(void)
 int
 main(void)
 {
+	tally_unplanned();
 	printf("=== test_guest_gpu ===\n");
 	path();
 	owner();
-	printf("\n--- %d/%d passed, %d failed ---\n", tests - failures, tests,
-	    failures);
-	return (failures > 0);
+	return (tally_done());
 }

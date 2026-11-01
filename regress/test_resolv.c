@@ -37,6 +37,7 @@
 #define _GNU_SOURCE	/* unshare(2), O_PATH */
 
 #include "kernel/resolv.h"
+#include "tally.h"
 
 #include <sys/mount.h>
 #include <sys/stat.h>
@@ -55,19 +56,7 @@
 #include <string.h>
 #include <unistd.h>
 
-static int	failures;
-static int	tests;
 static int	skips;
-
-#define CHECK(cond, name) do {						\
-	tests++;							\
-	if (!(cond)) {							\
-		fprintf(stderr, "FAIL: %s\n", (name));			\
-		failures++;						\
-	} else {							\
-		fprintf(stderr, "  ok: %s\n", (name));			\
-	}								\
-} while (0)
 
 #define GW	0x64400009U	/* 100.64.0.9, a gateway */
 
@@ -367,7 +356,7 @@ test_bound(void)
 	int		rfd, fd;
 
 	rfd = scratch(root, sizeof(root), RUN_TMPFS);
-	CHECK(rfd != -1 && volume_file(root) == 0 &&
+	tally_check(rfd != -1 && volume_file(root) == 0 &&
 	    rbind(rfd) == 0,
 	    "a regular file of the volume: bound");
 	(void)snprintf(p, sizeof(p), "%s/etc/resolv.conf", root);
@@ -377,18 +366,19 @@ test_bound(void)
 	n = fd == -1 ? -1 : read(fd, buf, sizeof(buf) - 1);
 	if (fd != -1)
 		(void)close(fd);
-	CHECK(n > 0 && strcmp(buf, "nameserver 100.64.0.9\n") == 0,
+	tally_check(n > 0 && strcmp(buf, "nameserver 100.64.0.9\n") == 0,
 	    "bound: it names the gateway");
-	CHECK(stat(p, &a) == 0 && stat(q, &b) == 0 && a.st_ino == b.st_ino &&
+	tally_check(stat(p, &a) == 0 && stat(q, &b) == 0 &&
+	    a.st_ino == b.st_ino &&
 	    a.st_dev == b.st_dev, "bound: /run's file, not the volume's");
 	errno = 0;
-	CHECK(open(p, O_WRONLY | O_CLOEXEC) == -1 && errno == EROFS,
+	tally_check(open(p, O_WRONLY | O_CLOEXEC) == -1 && errno == EROFS,
 	    "bound: read-only");
-	CHECK(mount_opts(p, opts, sizeof(opts)) == 0 &&
+	tally_check(mount_opts(p, opts, sizeof(opts)) == 0 &&
 	    has_opt(opts, "ro") && has_opt(opts, "nosuid") &&
 	    has_opt(opts, "nodev") && has_opt(opts, "noexec"),
 	    "bound: ro, nosuid, nodev, noexec in mountinfo");
-	CHECK(stat(q, &b) == 0 && (b.st_mode & 07777) == 0444,
+	tally_check(stat(q, &b) == 0 && (b.st_mode & 07777) == 0444,
 	    "bound: its source is 0444");
 	if (rfd != -1)
 		(void)close(rfd);
@@ -408,7 +398,7 @@ test_left_alone(void)
 	rfd = scratch(root, sizeof(root), RUN_TMPFS);
 	(void)snprintf(p, sizeof(p), "%s/etc", root);
 	(void)snprintf(q, sizeof(q), "%s/target", root);
-	CHECK(rfd != -1 && mkdir(p, 0755) == 0 &&
+	tally_check(rfd != -1 && mkdir(p, 0755) == 0 &&
 	    close(open(q, O_WRONLY | O_CREAT, 0644)) == 0 &&
 	    snprintf(p, sizeof(p), "%s/etc/resolv.conf", root) > 0 &&
 	    symlink(q, p) == 0 && left_alone(rfd, root) &&
@@ -421,7 +411,8 @@ test_left_alone(void)
 	rfd = scratch(root, sizeof(root), RUN_TMPFS);
 	(void)snprintf(q, sizeof(q), "%s/real", root);
 	(void)snprintf(p, sizeof(p), "%s/etc", root);
-	CHECK(rfd != -1 && mkdir(q, 0755) == 0 && symlink("real", p) == 0 &&
+	tally_check(rfd != -1 && mkdir(q, 0755) == 0 && symlink("real",
+	    p) == 0 &&
 	    snprintf(q, sizeof(q), "%s/real/resolv.conf", root) > 0 &&
 	    close(open(q, O_WRONLY | O_CREAT, 0644)) == 0 &&
 	    left_alone(rfd, root) && mounts_at(q) == 0,
@@ -431,7 +422,7 @@ test_left_alone(void)
 
 	rfd = scratch(root, sizeof(root), RUN_TMPFS);
 	(void)snprintf(p, sizeof(p), "%s/etc", root);
-	CHECK(rfd != -1 && mkdir(p, 0755) == 0 &&
+	tally_check(rfd != -1 && mkdir(p, 0755) == 0 &&
 	    snprintf(p, sizeof(p), "%s/etc/resolv.conf", root) > 0 &&
 	    mkfifo(p, 0644) == 0 && left_alone(rfd, root),
 	    "a FIFO at resolv.conf: left alone, never opened to read");
@@ -440,7 +431,7 @@ test_left_alone(void)
 
 	rfd = scratch(root, sizeof(root), RUN_TMPFS);
 	(void)snprintf(p, sizeof(p), "%s/etc", root);
-	CHECK(rfd != -1 && mkdir(p, 0755) == 0 &&
+	tally_check(rfd != -1 && mkdir(p, 0755) == 0 &&
 	    snprintf(p, sizeof(p), "%s/etc/resolv.conf", root) > 0 &&
 	    mkdir(p, 0755) == 0 && left_alone(rfd, root),
 	    "a directory at resolv.conf: left alone");
@@ -449,20 +440,20 @@ test_left_alone(void)
 
 	rfd = scratch(root, sizeof(root), RUN_TMPFS);
 	(void)snprintf(p, sizeof(p), "%s/etc", root);
-	CHECK(rfd != -1 && mkdir(p, 0755) == 0 && left_alone(rfd, root),
+	tally_check(rfd != -1 && mkdir(p, 0755) == 0 && left_alone(rfd, root),
 	    "no resolv.conf: left alone");
 	if (rfd != -1)
 		(void)close(rfd);
 
 	rfd = scratch(root, sizeof(root), RUN_TMPFS);
-	CHECK(rfd != -1 && left_alone(rfd, root), "no /etc: left alone");
+	tally_check(rfd != -1 && left_alone(rfd, root), "no /etc: left alone");
 	if (rfd != -1)
 		(void)close(rfd);
 
 	/* etc on a tmpfs of its own: another device than the root's. */
 	rfd = scratch(root, sizeof(root), RUN_TMPFS);
 	(void)snprintf(p, sizeof(p), "%s/etc", root);
-	CHECK(rfd != -1 && mkdir(p, 0755) == 0 &&
+	tally_check(rfd != -1 && mkdir(p, 0755) == 0 &&
 	    mount("tmpfs", p, "tmpfs", 0, "mode=0755") == 0 &&
 	    snprintf(p, sizeof(p), "%s/etc/resolv.conf", root) > 0 &&
 	    close(open(p, O_WRONLY | O_CREAT, 0644)) == 0 &&
@@ -491,17 +482,17 @@ test_run(void)
 	for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
 		rfd = scratch(root, sizeof(root), t[i].run);
 		(void)snprintf(p, sizeof(p), "%s/etc/resolv.conf", root);
-		CHECK(rfd != -1 && volume_file(root) == 0 &&
+		tally_check(rfd != -1 && volume_file(root) == 0 &&
 		    (before = mounts_at(p)) >= 0 &&
 		    rbind(rfd) == -1 &&
-		    mounts_at(p) == before, t[i].name);
+		    mounts_at(p) == before, "%s", t[i].name);
 		if (rfd != -1)
 			(void)close(rfd);
 	}
 
 	rfd = scratch(root, sizeof(root), RUN_TMPFS);
 	(void)snprintf(p, sizeof(p), "%s/run/resolv.conf", root);
-	CHECK(rfd != -1 && volume_file(root) == 0 &&
+	tally_check(rfd != -1 && volume_file(root) == 0 &&
 	    close(open(p, O_WRONLY | O_CREAT, 0644)) == 0 &&
 	    rbind(rfd) == -1,
 	    "/run/resolv.conf already there: failed, never an old one taken");
@@ -556,8 +547,8 @@ test_fold(void)
 		r = resolv_fold(t[i].target, path, t[i].len);
 		(void)snprintf(name, sizeof(name), "fold \"%s\" (%zu): %s",
 		    t[i].target, t[i].len, t[i].want ? t[i].want : "none");
-		CHECK(t[i].want == NULL ? r == -1 : r == 0 &&
-		    strcmp(path, t[i].want) == 0, name);
+		tally_check(t[i].want == NULL ? r == -1 : r == 0 &&
+		    strcmp(path, t[i].want) == 0, "%s", name);
 	}
 }
 
@@ -576,19 +567,21 @@ test_link_bound(void)
 	rfd = linked(root, sizeof(root), RUN_TMPFS, "resolv.real");
 	(void)snprintf(q, sizeof(q), "%s/etc/resolv.real", root);
 	(void)snprintf(d, sizeof(d), "%s/resolv.real", root);
-	CHECK(rfd != -1 && file_at(q, "nameserver 1.1.1.1\n") == 0 &&
+	tally_check(rfd != -1 && file_at(q, "nameserver 1.1.1.1\n") == 0 &&
 	    file_at(d, "decoy\n") == 0 && rbind(rfd) == 0 &&
 	    strcmp(last_why, "bound") == 0,
 	    "a link to a sibling: 0, bound");
-	CHECK(names_gw(rfd), "bound: the link, read in the root, names the "
+	tally_check(names_gw(rfd),
+	    "bound: the link, read in the root, names the "
 	    "gateway");
-	CHECK(names_gw_nobody(rfd), "bound: nobody reads it too");
-	CHECK(mounts_at(q) == 1 && mounts_at(d) == 0 && holds(d, "decoy\n"),
+	tally_check(names_gw_nobody(rfd), "bound: nobody reads it too");
+	tally_check(mounts_at(q) == 1 && mounts_at(d) == 0 && holds(d,
+	    "decoy\n"),
 	    "bound: over the sibling, never the root's decoy");
 	(void)snprintf(p, sizeof(p), "%s/etc/resolv.conf", root);
-	CHECK(mounts_at(p) == 0, "bound: nothing mounted at the link");
+	tally_check(mounts_at(p) == 0, "bound: nothing mounted at the link");
 	errno = 0;
-	CHECK(open(q, O_WRONLY | O_CLOEXEC) == -1 && errno == EROFS &&
+	tally_check(open(q, O_WRONLY | O_CLOEXEC) == -1 && errno == EROFS &&
 	    mount_opts(q, opts, sizeof(opts)) == 0 && has_opt(opts, "ro") &&
 	    has_opt(opts, "nosuid") && has_opt(opts, "nodev") &&
 	    has_opt(opts, "noexec"),
@@ -598,7 +591,7 @@ test_link_bound(void)
 
 	rfd = linked(root, sizeof(root), RUN_TMPFS, "../elsewhere/r");
 	(void)snprintf(q, sizeof(q), "%s/elsewhere", root);
-	CHECK(rfd != -1 && mkdir(q, 0755) == 0 &&
+	tally_check(rfd != -1 && mkdir(q, 0755) == 0 &&
 	    snprintf(q, sizeof(q), "%s/elsewhere/r", root) > 0 &&
 	    file_at(q, "x\n") == 0 && rbind(rfd) == 0 && mounts_at(q) == 1 &&
 	    names_gw(rfd), "a link up and over: bound over its target");
@@ -608,7 +601,7 @@ test_link_bound(void)
 	/* ".." past the root stays at the root, as RESOLVE_IN_ROOT walks. */
 	rfd = linked(root, sizeof(root), RUN_TMPFS, "../../../../etc/real");
 	(void)snprintf(q, sizeof(q), "%s/etc/real", root);
-	CHECK(rfd != -1 && file_at(q, "x\n") == 0 && rbind(rfd) == 0 &&
+	tally_check(rfd != -1 && file_at(q, "x\n") == 0 && rbind(rfd) == 0 &&
 	    mounts_at(q) == 1 && names_gw(rfd),
 	    "a link past the root: folded at it, bound over etc/real");
 	if (rfd != -1)
@@ -624,22 +617,26 @@ test_link_made(void)
 
 	rfd = linked(root, sizeof(root), RUN_TMPFS,
 	    "../run/systemd/resolve/stub-resolv.conf");
-	CHECK(rfd != -1 && rbind(rfd) == 0 && strcmp(last_why, "made") == 0,
+	tally_check(rfd != -1 && rbind(rfd) == 0 && strcmp(last_why,
+	    "made") == 0,
 	    "systemd-resolved's link: 0, made");
-	CHECK(names_gw(rfd), "made: the link, read in the root, names the "
+	tally_check(names_gw(rfd),
+	    "made: the link, read in the root, names the "
 	    "gateway");
-	CHECK(names_gw_nobody(rfd), "made: nobody reads it too");
+	tally_check(names_gw_nobody(rfd), "made: nobody reads it too");
 	(void)snprintf(p, sizeof(p), "%s/run/systemd", root);
 	(void)snprintf(q, sizeof(q), "%s/run/systemd/resolve", root);
-	CHECK(mode_is(p, 0755, S_IFDIR) && mode_is(q, 0755, S_IFDIR),
+	tally_check(mode_is(p, 0755, S_IFDIR) && mode_is(q, 0755, S_IFDIR),
 	    "made: each directory root's, 0755 under umask 077");
 	(void)snprintf(q, sizeof(q), "%s/run/systemd/resolve/stub-resolv.conf",
 	    root);
-	CHECK(mode_is(q, 0444, S_IFREG), "made: the file root's, 0444 under "
+	tally_check(mode_is(q, 0444, S_IFREG),
+	    "made: the file root's, 0444 under "
 	    "umask 077");
 	(void)snprintf(p, sizeof(p), "%s/etc/resolv.conf", root);
-	CHECK(mounts_at(p) == 0 && mounts_at(q) == 0, "made: nothing mounted");
-	CHECK(rfd != -1 && rbind(rfd) == 1 &&
+	tally_check(mounts_at(p) == 0 && mounts_at(q) == 0,
+	    "made: nothing mounted");
+	tally_check(rfd != -1 && rbind(rfd) == 1 &&
 	    strstr(last_why, "directory already made") != NULL &&
 	    holds(q, "nameserver 100.64.0.9\n"),
 	    "made twice: the second left alone, the first as it was");
@@ -647,13 +644,13 @@ test_link_made(void)
 		(void)close(rfd);
 
 	rfd = linked(root, sizeof(root), RUN_TMPFS, "/run/x/resolv.conf");
-	CHECK(rfd != -1 && rbind(rfd) == 0 && names_gw(rfd),
+	tally_check(rfd != -1 && rbind(rfd) == 0 && names_gw(rfd),
 	    "an absolute link under /run: made");
 	if (rfd != -1)
 		(void)close(rfd);
 
 	rfd = linked(root, sizeof(root), RUN_TMPFS, "/run/resolv.conf");
-	CHECK(rfd != -1 && rbind(rfd) == 0 && names_gw(rfd),
+	tally_check(rfd != -1 && rbind(rfd) == 0 && names_gw(rfd),
 	    "a link to /run/resolv.conf, none there: made");
 	if (rfd != -1)
 		(void)close(rfd);
@@ -661,7 +658,7 @@ test_link_made(void)
 	/* O_EXCL: a file already at the name is never taken or written. */
 	rfd = linked(root, sizeof(root), RUN_TMPFS, "/run/resolv.conf");
 	(void)snprintf(q, sizeof(q), "%s/run/resolv.conf", root);
-	CHECK(rfd != -1 && file_at(q, "old\n") == 0 && rbind(rfd) == 1 &&
+	tally_check(rfd != -1 && file_at(q, "old\n") == 0 && rbind(rfd) == 1 &&
 	    strstr(last_why, "file already made") != NULL &&
 	    holds(q, "old\n"),
 	    "a link to a file already on /run: left alone, the file as it was");
@@ -673,7 +670,7 @@ test_link_made(void)
 	    "../run/systemd/resolve/stub-resolv.conf");
 	(void)snprintf(p, sizeof(p), "%s/run/systemd", root);
 	(void)snprintf(q, sizeof(q), "%s/run/systemd/resolve", root);
-	CHECK(rfd != -1 && mkdir(p, 0700) == 0 && rbind(rfd) == 1 &&
+	tally_check(rfd != -1 && mkdir(p, 0700) == 0 && rbind(rfd) == 1 &&
 	    strstr(last_why, "directory already made") != NULL && absent(q),
 	    "run/systemd already made: left alone, nothing made in it");
 	if (rfd != -1)
@@ -683,7 +680,8 @@ test_link_made(void)
 	    "../run/systemd/resolve/stub-resolv.conf");
 	(void)snprintf(p, sizeof(p), "%s/run/systemd", root);
 	(void)snprintf(q, sizeof(q), "%s/run/else", root);
-	CHECK(rfd != -1 && mkdir(q, 0755) == 0 && symlink("else", p) == 0 &&
+	tally_check(rfd != -1 && mkdir(q, 0755) == 0 && symlink("else",
+	    p) == 0 &&
 	    rbind(rfd) == 1 && strstr(last_why, "directory already made") !=
 	    NULL && snprintf(q, sizeof(q), "%s/run/else/resolve", root) > 0 &&
 	    absent(q), "run/systemd a link: left alone, never followed");
@@ -715,9 +713,9 @@ test_link_run(void)
 		rfd = linked(root, sizeof(root), t[i].run,
 		    "../run/systemd/resolve/stub-resolv.conf");
 		(void)snprintf(p, sizeof(p), "%s/%s", root, t[i].left);
-		CHECK(rfd != -1 && rbind(rfd) == -1 &&
+		tally_check(rfd != -1 && rbind(rfd) == -1 &&
 		    strcmp(last_why, "no /run of its own") == 0 && absent(p),
-		    t[i].name);
+		    "%s", t[i].name);
 		if (rfd != -1)
 			(void)close(rfd);
 	}
@@ -729,7 +727,7 @@ test_link_run(void)
 	rfd = linked(root, sizeof(root), RUN_RO,
 	    "../run/systemd/resolve/stub-resolv.conf");
 	(void)snprintf(p, sizeof(p), "%s/run/systemd", root);
-	CHECK(rfd != -1 && rbind(rfd) == -1 &&
+	tally_check(rfd != -1 && rbind(rfd) == -1 &&
 	    strcmp(last_why, "a directory of the link's") == 0 && absent(p),
 	    "a link into a read-only /run: failed, no directory made");
 	if (rfd != -1)
@@ -737,7 +735,7 @@ test_link_run(void)
 
 	rfd = linked(root, sizeof(root), RUN_RO, "/run/resolv.conf");
 	(void)snprintf(p, sizeof(p), "%s/run/resolv.conf", root);
-	CHECK(rfd != -1 && rbind(rfd) == -1 &&
+	tally_check(rfd != -1 && rbind(rfd) == -1 &&
 	    strcmp(last_why, "the link's file") == 0 && absent(p),
 	    "a link to a file on a read-only /run: failed, none made");
 	if (rfd != -1)
@@ -745,7 +743,7 @@ test_link_run(void)
 
 	rfd = linked(root, sizeof(root), RUN_FULL, "/run/resolv.conf");
 	(void)snprintf(p, sizeof(p), "%s/run/resolv.conf", root);
-	CHECK(rfd != -1 && rbind(rfd) == -1 &&
+	tally_check(rfd != -1 && rbind(rfd) == -1 &&
 	    strcmp(last_why, "the link's file") == 0 && absent(p),
 	    "a link to a file on a full /run: failed, no empty file left");
 	if (rfd != -1)
@@ -753,7 +751,7 @@ test_link_run(void)
 
 	rfd = scratch(root, sizeof(root), RUN_FULL);
 	(void)snprintf(p, sizeof(p), "%s/run/resolv.conf", root);
-	CHECK(rfd != -1 && volume_file(root) == 0 && rbind(rfd) == -1 &&
+	tally_check(rfd != -1 && volume_file(root) == 0 && rbind(rfd) == -1 &&
 	    strcmp(last_why, "no /run/resolv.conf of its own") == 0 &&
 	    absent(p), "a regular file, /run full: failed, no empty source left");
 	if (rfd != -1)
@@ -771,7 +769,7 @@ test_link_left(void)
 	rfd = linked(root, sizeof(root), RUN_TMPFS, "resolv.l2");
 	(void)snprintf(p, sizeof(p), "%s/etc/resolv.l2", root);
 	(void)snprintf(q, sizeof(q), "%s/etc/resolv.real", root);
-	CHECK(rfd != -1 && symlink("resolv.real", p) == 0 &&
+	tally_check(rfd != -1 && symlink("resolv.real", p) == 0 &&
 	    file_at(q, "x\n") == 0 && left_alone(rfd, root) &&
 	    strcmp(last_why, "a link to a link, or through one") == 0 && mounts_at(q) == 0,
 	    "a link to a link: left alone");
@@ -781,7 +779,8 @@ test_link_left(void)
 	rfd = linked(root, sizeof(root), RUN_TMPFS, "/d/resolv.conf");
 	(void)snprintf(p, sizeof(p), "%s/real", root);
 	(void)snprintf(q, sizeof(q), "%s/real/resolv.conf", root);
-	CHECK(rfd != -1 && mkdir(p, 0755) == 0 && file_at(q, "x\n") == 0 &&
+	tally_check(rfd != -1 && mkdir(p, 0755) == 0 && file_at(q,
+	    "x\n") == 0 &&
 	    snprintf(p, sizeof(p), "%s/d", root) > 0 &&
 	    symlink("real", p) == 0 && left_alone(rfd, root) &&
 	    strcmp(last_why, "a link to a link, or through one") == 0 && mounts_at(q) == 0,
@@ -790,14 +789,14 @@ test_link_left(void)
 		(void)close(rfd);
 
 	rfd = linked(root, sizeof(root), RUN_TMPFS, "resolv.conf");
-	CHECK(rfd != -1 && left_alone(rfd, root) &&
+	tally_check(rfd != -1 && left_alone(rfd, root) &&
 	    strcmp(last_why, "a link to a link, or through one") == 0,
 	    "a link to itself: left alone");
 	if (rfd != -1)
 		(void)close(rfd);
 
 	rfd = linked(root, sizeof(root), RUN_TMPFS, "/nothing");
-	CHECK(rfd != -1 && left_alone(rfd, root) &&
+	tally_check(rfd != -1 && left_alone(rfd, root) &&
 	    strcmp(last_why, "a link to nothing on the volume") == 0,
 	    "a link to nothing outside /run: left alone");
 	if (rfd != -1)
@@ -805,7 +804,7 @@ test_link_left(void)
 
 	rfd = linked(root, sizeof(root), RUN_TMPFS, "/dir");
 	(void)snprintf(p, sizeof(p), "%s/dir", root);
-	CHECK(rfd != -1 && mkdir(p, 0755) == 0 && left_alone(rfd, root) &&
+	tally_check(rfd != -1 && mkdir(p, 0755) == 0 && left_alone(rfd, root) &&
 	    strcmp(last_why, "not a regular file of the volume") == 0 && mounts_at(p) == 0,
 	    "a link to a directory: left alone");
 	if (rfd != -1)
@@ -813,7 +812,8 @@ test_link_left(void)
 
 	rfd = linked(root, sizeof(root), RUN_TMPFS, "/fifo");
 	(void)snprintf(p, sizeof(p), "%s/fifo", root);
-	CHECK(rfd != -1 && mkfifo(p, 0644) == 0 && left_alone(rfd, root) &&
+	tally_check(rfd != -1 && mkfifo(p, 0644) == 0 && left_alone(rfd,
+	    root) &&
 	    strcmp(last_why, "not a regular file of the volume") == 0,
 	    "a link to a FIFO: left alone, never opened to read");
 	if (rfd != -1)
@@ -822,7 +822,7 @@ test_link_left(void)
 	rfd = linked(root, sizeof(root), RUN_TMPFS, "/mnt/f");
 	(void)snprintf(p, sizeof(p), "%s/mnt", root);
 	(void)snprintf(q, sizeof(q), "%s/mnt/f", root);
-	CHECK(rfd != -1 && mkdir(p, 0755) == 0 &&
+	tally_check(rfd != -1 && mkdir(p, 0755) == 0 &&
 	    mount("tmpfs", p, "tmpfs", 0, "mode=0755") == 0 &&
 	    file_at(q, "x\n") == 0 && left_alone(rfd, root) &&
 	    strcmp(last_why, "a link to another device") == 0 &&
@@ -832,14 +832,14 @@ test_link_left(void)
 
 	/* To no file: run itself, a directory, or past what a path holds. */
 	rfd = linked(root, sizeof(root), RUN_TMPFS, "../run");
-	CHECK(rfd != -1 && left_alone(rfd, root) &&
+	tally_check(rfd != -1 && left_alone(rfd, root) &&
 	    strcmp(last_why, "a link to no file") == 0,
 	    "a link to ../run: left alone");
 	if (rfd != -1)
 		(void)close(rfd);
 
 	rfd = linked(root, sizeof(root), RUN_TMPFS, "../run/");
-	CHECK(rfd != -1 && left_alone(rfd, root) &&
+	tally_check(rfd != -1 && left_alone(rfd, root) &&
 	    strcmp(last_why, "a link to no file") == 0,
 	    "a link to ../run/: left alone");
 	if (rfd != -1)
@@ -849,7 +849,7 @@ test_link_left(void)
 	rfd = linked(root, sizeof(root), RUN_TMPFS, "../run/a/../resolv.conf");
 	(void)snprintf(p, sizeof(p), "%s/run/a", root);
 	(void)snprintf(q, sizeof(q), "%s/run/resolv.conf", root);
-	CHECK(rfd != -1 && left_alone(rfd, root) &&
+	tally_check(rfd != -1 && left_alone(rfd, root) &&
 	    strcmp(last_why, "a link to no file") == 0 && absent(p) &&
 	    absent(q), "a link up from a name of its own: left alone");
 	if (rfd != -1)
@@ -859,7 +859,7 @@ test_link_left(void)
 	rfd = linked(root, sizeof(root), RUN_TMPFS, "/bnd/f");
 	(void)snprintf(p, sizeof(p), "%s/src", root);
 	(void)snprintf(q, sizeof(q), "%s/bnd", root);
-	CHECK(rfd != -1 && mkdir(p, 0755) == 0 && mkdir(q, 0755) == 0 &&
+	tally_check(rfd != -1 && mkdir(p, 0755) == 0 && mkdir(q, 0755) == 0 &&
 	    mount(p, q, NULL, MS_BIND, NULL) == 0 &&
 	    snprintf(q, sizeof(q), "%s/bnd/f", root) > 0 &&
 	    file_at(q, "x\n") == 0 && left_alone(rfd, root) &&
@@ -874,7 +874,7 @@ test_link_left(void)
 	big[i++] = 'a';
 	big[i] = '\0';
 	rfd = linked(root, sizeof(root), RUN_TMPFS, big);
-	CHECK(rfd != -1 && strlen(big) == PATH_MAX - 1 &&
+	tally_check(rfd != -1 && strlen(big) == PATH_MAX - 1 &&
 	    left_alone(rfd, root) && strcmp(last_why, "a link to no file") == 0,
 	    "a link of PATH_MAX - 1 bytes, too long to fold: left alone");
 	if (rfd != -1)
@@ -887,7 +887,7 @@ test_link_left(void)
 	memcpy(big + i, "xy", sizeof("xy"));
 	rfd = linked(root, sizeof(root), RUN_TMPFS, big);
 	(void)snprintf(q, sizeof(q), "%s/xy", root);
-	CHECK(rfd != -1 && strlen(big) == PATH_MAX - 1 &&
+	tally_check(rfd != -1 && strlen(big) == PATH_MAX - 1 &&
 	    file_at(q, "x\n") == 0 && rbind(rfd) == 0 && names_gw(rfd),
 	    "a link of PATH_MAX - 1 bytes, folding short: read whole, bound");
 	if (rfd != -1)
@@ -900,9 +900,10 @@ main(void)
 	const char	*strict = getenv("FAIL_ON_SKIP");
 	char		 why[128];
 
+	tally_unplanned();
 	test_fold();
 	if (geteuid() != 0) {
-		CHECK(resolv_bind(-1, GW, why, sizeof(why)) == 1,
+		tally_check(resolv_bind(-1, GW, why, sizeof(why)) == 1,
 		    "no root: nothing to bind");
 		fprintf(stderr, "  skip: not root; the binds not run\n");
 		skips++;
@@ -932,9 +933,7 @@ main(void)
 	(void)umount2(top, MNT_DETACH);
 	(void)rmdir(top);
 done:
-	fprintf(stderr, "--- %d/%d passed, %d skipped ---\n",
-	    tests - failures, tests, skips);
 	if (skips > 0 && strict != NULL && strcmp(strict, "1") == 0)
 		return (1);
-	return (failures != 0);
+	return (tally_done());
 }

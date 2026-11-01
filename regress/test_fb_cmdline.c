@@ -24,23 +24,11 @@
  */
 
 #include "kernel/fb_cmdline.h"
+#include "tally.h"
 
 #include <stdio.h>
 #include <string.h>
 
-static int	tests, failures;
-
-static void
-check(int cond, const char *what)
-{
-	tests++;
-	if (cond)
-		printf("  PASS: %s\n", what);
-	else {
-		failures++;
-		printf("  FAIL: %s\n", what);
-	}
-}
 
 int
 main(void)
@@ -114,6 +102,7 @@ main(void)
 	size_t		i;
 	int		ok = 1;
 
+	tally_unplanned();
 	printf("--- test_fb_cmdline ---\n");
 
 	for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
@@ -125,22 +114,23 @@ main(void)
 			ok = 0;
 		}
 	}
-	check(ok, "every malformed command line is refused");
+	tally_check(ok, "every malformed command line is refused");
 
 	/* The shapes that must work, including the real one. */
 	base = size = 0;
-	check(fb_cmdline_parse("swm_fb=65536K@0xe0000000", &base, &size) == 0 &&
+	tally_check(fb_cmdline_parse("swm_fb=65536K@0xe0000000", &base,
+	    &size) == 0 &&
 	    base == 0xe0000000ULL && size == 65536ULL * 1024 &&
 	    size == BUS_SHM_REGION_SIZE,
 	    "the token alone is accepted, at exactly the region's size");
 
 	base = size = 0;
-	check(fb_cmdline_parse("console=ttyS0 panic=-1 swm_fb=65536K@0xe0000000",
+	tally_check(fb_cmdline_parse("console=ttyS0 panic=-1 swm_fb=65536K@0xe0000000",
 	    &base, &size) == 0 && base == 0xe0000000ULL,
 	    "the whole line the VMM writes today");
 
 	base = size = 0;
-	check(fb_cmdline_parse("swm_fb=4K@0x1000 console=ttyS0",
+	tally_check(fb_cmdline_parse("swm_fb=4K@0x1000 console=ttyS0",
 	    &base, &size) == 0 && size == 4096,
 	    "a parameter that is not last still parses");
 
@@ -156,16 +146,17 @@ main(void)
 			ok = 0;
 		}
 	}
-	check(ok, "every malformed user token is refused");
+	tally_check(ok, "every malformed user token is refused");
 
 	uid = gid = 0;
-	check(user_cmdline_parse("swm_user=vm1:824231:824231", user, sizeof(user),
+	tally_check(user_cmdline_parse("swm_user=vm1:824231:824231", user,
+	    sizeof(user),
 	    &uid, &gid) == 0 && strcmp(user, "vm1") == 0 &&
 	    uid == 824231 && gid == 824231,
 	    "the user token alone is accepted");
 
 	uid = gid = 0;
-	check(user_cmdline_parse("swm_user=a.b_c-9:500000:4294967294 console=ttyS0",
+	tally_check(user_cmdline_parse("swm_user=a.b_c-9:500000:4294967294 console=ttyS0",
 	    user, sizeof(user), &uid, &gid) == 0 &&
 	    strcmp(user, "a.b_c-9") == 0 && uid == SESSION_UID_FLOOR &&
 	    gid == 0xFFFFFFFEUL,
@@ -174,19 +165,20 @@ main(void)
 	/* The guest's real input: /proc/cmdline ends in a newline. */
 	base = size = 0;
 	uid = gid = 0;
-	check(fb_cmdline_parse("console=ttyS0 swm_fb=65536K@0xe0000000\n",
+	tally_check(fb_cmdline_parse("console=ttyS0 swm_fb=65536K@0xe0000000\n",
 	    &base, &size) == 0 && base == 0xe0000000ULL &&
 	    user_cmdline_parse("console=ttyS0 swm_user=vm1:824231:824231\n",
 	    user, sizeof(user), &uid, &gid) == 0 && uid == 824231,
 	    "a token last on the line, before the newline /proc/cmdline ends in");
 
 	uid = gid = 0;
-	check(user_cmdline_parse("swm_user=vm1:824231:824231", user, 4, &uid, &gid) ==
+	tally_check(user_cmdline_parse("swm_user=vm1:824231:824231", user, 4,
+	    &uid, &gid) ==
 	    -1, "a name buffer too small for any name is refused");
 
 	base = size = 0;
 	uid = gid = 0;
-	check(fb_cmdline_parse("console=ttyS0 panic=-1 "
+	tally_check(fb_cmdline_parse("console=ttyS0 panic=-1 "
 	    "swm_fb=65536K@0xe0000000 swm_user=vm1:824231:824231",
 	    &base, &size) == 0 && base == 0xe0000000ULL &&
 	    user_cmdline_parse("console=ttyS0 panic=-1 "
@@ -195,19 +187,19 @@ main(void)
 	    "the whole line the VMM writes, both tokens");
 
 	base = size = 0;
-	check(fb_cmdline_parse(
+	tally_check(fb_cmdline_parse(
 	    "console=ttyS0 virtio_mmio.device=4K@0xd0000000:5 "
 	    "virtio_mmio.device=4K@0xd0001000:6 swm_fb=65536K@0xe0000000",
 	    &base, &size) == 0 && base == 0xe0000000ULL,
 	    "it is found among other parameters");
 
 	/* The share token now carries the group id the guest joins. */
-	check(share_cmdline_gid("console=ttyS0 swm_share=500500") == 500500 &&
+	tally_check(share_cmdline_gid("console=ttyS0 swm_share=500500") == 500500 &&
 	    share_cmdline_gid("console=ttyS0 swm_share=500500\n") == 500500 &&
 	    share_cmdline_gid("swm_share=500500 swm_user=vm1:500000:500000")
 	    == 500500,
 	    "swm_share=<gid> yields the gid, whole, wherever it sits");
-	check(share_cmdline_present("console=ttyS0 swm_share=500500") == 1 &&
+	tally_check(share_cmdline_present("console=ttyS0 swm_share=500500") == 1 &&
 	    share_cmdline_present("swm_share=500001 swm_user=vm1:500000:500000")
 	    == 1,
 	    "a valid share group means the machine has a share");
@@ -217,7 +209,7 @@ main(void)
 	 * share_cmdline_gid's own (cmdline_id, >= SESSION_UID_FLOOR); the
 	 * launcher additionally refuses a gid that names a real host group.
 	 */
-	check(share_cmdline_gid("console=ttyS0 panic=-1") == 0 &&
+	tally_check(share_cmdline_gid("console=ttyS0 panic=-1") == 0 &&
 	    share_cmdline_gid("swm_share=0") == 0 &&
 	    share_cmdline_gid("swm_share=1") == 0 &&
 	    share_cmdline_gid("swm_share=12") == 0 &&
@@ -233,14 +225,14 @@ main(void)
 	{
 		char	pe[128], two[8];
 
-		check(share_cmdline_peers("console=ttyS0 swm_share=510000 "
+		tally_check(share_cmdline_peers("console=ttyS0 swm_share=510000 "
 		    "swm_share_peers=ab:500001,vm1:500002 swm_user=vm1:500002:"
 		    "500002", pe, sizeof(pe)) == 0 &&
 		    strcmp(pe, "ab:500001,vm1:500002") == 0 &&
 		    share_cmdline_peers("swm_share_peers=ab:500001\n", pe,
 		    sizeof(pe)) == 0 && strcmp(pe, "ab:500001") == 0,
 		    "swm_share_peers= is the share's sessions, whole");
-		check(share_cmdline_peers("swm_share=510000", pe,
+		tally_check(share_cmdline_peers("swm_share=510000", pe,
 		    sizeof(pe)) == -1 && pe[0] == '\0' &&
 		    share_cmdline_peers("swm_share_peers=", pe,
 		    sizeof(pe)) == -1 &&
@@ -260,22 +252,22 @@ main(void)
 		    "an absent, empty, foreign, dashed, below-floor, "
 		    "trailing, glued or too-long peer list names none");
 	}
-	check(share_cmdline_present("swm_share=1") == 0 &&
+	tally_check(share_cmdline_present("swm_share=1") == 0 &&
 	    share_cmdline_present("console=ttyS0 panic=-1") == 0 &&
 	    share_cmdline_present(NULL) == 0,
 	    "no valid group means no share");
 
 	/* The net role: only -T writes it, one closed value, whole. */
-	check(net_role_cmdline("console=ttyS0 quiet swm_net=trunk") ==
+	tally_check(net_role_cmdline("console=ttyS0 quiet swm_net=trunk") ==
 	    NET_ROLE_TRUNK &&
 	    net_role_cmdline("swm_net=trunk console=ttyS0") == NET_ROLE_TRUNK &&
 	    net_role_cmdline("panic=-1 swm_net=trunk\n") == NET_ROLE_TRUNK,
 	    "swm_net=trunk is the trunk, wherever it sits");
-	check(net_role_cmdline("console=ttyS0 panic=-1") == NET_ROLE_NONE &&
+	tally_check(net_role_cmdline("console=ttyS0 panic=-1") == NET_ROLE_NONE &&
 	    net_role_cmdline("noswm_net=trunk") == NET_ROLE_NONE &&
 	    net_role_cmdline(NULL) == NET_ROLE_NONE,
 	    "no swm_net token is no role: a client");
-	check(net_role_cmdline("swm_net=trunkX") == -1 &&
+	tally_check(net_role_cmdline("swm_net=trunkX") == -1 &&
 	    net_role_cmdline("swm_net=trunk2 x") == -1 &&
 	    net_role_cmdline("swm_net=router") == -1 &&
 	    net_role_cmdline("swm_net=") == -1 &&
@@ -285,19 +277,19 @@ main(void)
 	    "an unknown, tailed, empty or repeated role is refused (-1)");
 
 	/* The gfx VM's role: only -W writes it, alone of the roles. */
-	check(gfx_role_cmdline("console=hvc0 panic=-1 swm_gfx=trunk") ==
+	tally_check(gfx_role_cmdline("console=hvc0 panic=-1 swm_gfx=trunk") ==
 	    GFX_ROLE_TRUNK &&
 	    gfx_role_cmdline("swm_gfx=trunk\n") == GFX_ROLE_TRUNK,
 	    "swm_gfx=trunk is the gfx VM");
-	check(gfx_role_cmdline("console=hvc0 swm_net=trunk") ==
+	tally_check(gfx_role_cmdline("console=hvc0 swm_net=trunk") ==
 	    GFX_ROLE_NONE && gfx_role_cmdline("noswm_gfx=trunk") ==
 	    GFX_ROLE_NONE && gfx_role_cmdline(NULL) == GFX_ROLE_NONE,
 	    "no swm_gfx token is no gfx role");
-	check(gfx_role_cmdline("swm_gfx=trunkX") == -1 &&
+	tally_check(gfx_role_cmdline("swm_gfx=trunkX") == -1 &&
 	    gfx_role_cmdline("swm_gfx=") == -1 &&
 	    gfx_role_cmdline("swm_gfx=trunk swm_gfx=trunk") == -1,
 	    "an unknown, tailed, empty or repeated gfx role is refused");
-	check(gfx_role_cmdline("swm_gfx=trunk swm_net=trunk") == -1 &&
+	tally_check(gfx_role_cmdline("swm_gfx=trunk swm_net=trunk") == -1 &&
 	    gfx_role_cmdline("swm_dns=9.9.9.9 swm_gfx=trunk") == -1 &&
 	    gfx_role_cmdline("swm_gfx=trunk swm_ntp=1.1.1.1") == -1 &&
 	    gfx_role_cmdline("swm_gfx=trunk swm_share=600") == -1 &&
@@ -310,17 +302,18 @@ main(void)
 	{
 		uint32_t	a = 0;
 
-		check(net_dns_cmdline("console=ttyS0 swm_net=trunk", &a) == 0 &&
+		tally_check(net_dns_cmdline("console=ttyS0 swm_net=trunk",
+		    &a) == 0 &&
 		    net_dns_cmdline("noswm_dns=9.9.9.9", &a) == 0 &&
 		    net_dns_cmdline(NULL, &a) == 0,
 		    "no swm_dns token: none named");
-		check(net_dns_cmdline("quiet swm_net=trunk swm_dns=9.9.9.9", &a) ==
+		tally_check(net_dns_cmdline("quiet swm_net=trunk swm_dns=9.9.9.9", &a) ==
 		    1 && a == 0x09090909U &&
 		    net_dns_cmdline("swm_dns=192.168.1.1\n", &a) == 1 &&
 		    a == 0xC0A80101U &&
 		    net_dns_cmdline("swm_dns=0.0.0.0 x", &a) == 1 && a == 0,
 		    "one address: taken, host order, wherever it sits");
-		check(net_dns_cmdline("swm_dns=", &a) == -1 &&
+		tally_check(net_dns_cmdline("swm_dns=", &a) == -1 &&
 		    net_dns_cmdline("swm_dns=9.9.9", &a) == -1 &&
 		    net_dns_cmdline("swm_dns=9.9.9.9x", &a) == -1 &&
 		    net_dns_cmdline("swm_dns=9.9.9.256", &a) == -1 &&
@@ -337,17 +330,19 @@ main(void)
 		uint32_t	a[NET_NTP_MAX];
 		const char	*p;
 
-		check(net_ntp_cmdline("console=ttyS0 swm_net=trunk", a) == 0 &&
+		tally_check(net_ntp_cmdline("console=ttyS0 swm_net=trunk",
+		    a) == 0 &&
 		    net_ntp_cmdline("noswm_ntp=9.9.9.9", a) == 0 &&
 		    net_ntp_cmdline(NULL, a) == 0,
 		    "no swm_ntp token: none named");
-		check(net_ntp_cmdline("quiet swm_ntp=192.0.2.1 x", a) == 1 &&
+		tally_check(net_ntp_cmdline("quiet swm_ntp=192.0.2.1 x",
+		    a) == 1 &&
 		    a[0] == 0xC0000201U &&
 		    net_ntp_cmdline("swm_ntp=1.1.1.1,2.2.2.2,3.3.3.3,4.4.4.4\n",
 		    a) == 4 && a[0] == 0x01010101U && a[3] == 0x04040404U,
 		    "one and four: taken, host order, in order, to the token's "
 		    "end");
-		check(net_ntp_cmdline("swm_ntp=", a) == -1 &&
+		tally_check(net_ntp_cmdline("swm_ntp=", a) == -1 &&
 		    net_ntp_cmdline("swm_ntp=,", a) == -1 &&
 		    net_ntp_cmdline("swm_ntp=1.1.1.1,", a) == -1 &&
 		    net_ntp_cmdline("swm_ntp=1.1.1.1,,2.2.2.2", a) == -1 &&
@@ -361,21 +356,21 @@ main(void)
 		    "an empty, tailed, gapped, spaced, repeated, zero, tailed, "
 		    "five-long or twice-given list: -1");
 		p = "1.1.1.1,2.2.2.2";
-		check(net_ntp_quads(&p, a) == 2 && *p == '\0' &&
+		tally_check(net_ntp_quads(&p, a) == 2 && *p == '\0' &&
 		    (p = "3.3.3.3 x", net_ntp_quads(&p, a)) == 1 && *p == ' ',
 		    "the list alone, as the VMM's -P reads it: past it, at its "
 		    "end");
 	}
 
 	/* A client's resolver: the dns0 of its ip=. */
-	check(ip_dns0_cmdline("ip=100.64.0.10::100.64.0.9:255.255.255.252:::"
+	tally_check(ip_dns0_cmdline("ip=100.64.0.10::100.64.0.9:255.255.255.252:::"
 	    "off:100.64.0.9 quiet") == 0x64400009U &&
 	    ip_dns0_cmdline("x ip=1.2.3.6::1.2.3.5:255.255.255.252:::off:"
 	    "1.2.3.5\n") == 0x01020305U &&
 	    ip_dns0_cmdline("ip=1.2.3.6::1.2.3.5:255.255.255.252:::off:1.2.3.5:"
 	    "8.8.8.8") == 0x01020305U,
 	    "ip= with dns0: its gateway, the eighth field");
-	check(ip_dns0_cmdline("ip=100.64.0.10::100.64.0.9:255.255.255.252:::"
+	tally_check(ip_dns0_cmdline("ip=100.64.0.10::100.64.0.9:255.255.255.252:::"
 	    "off") == 0 &&
 	    ip_dns0_cmdline("ip=100.64.0.10::100.64.0.9:255.255.255.252:::"
 	    "off: quiet") == 0 &&
@@ -396,12 +391,12 @@ main(void)
 	 * by hand (a false-positive SIGKILL); pinned here.
 	 */
 	/* The field has its newline stripped by the caller, so none here. */
-	check(groups_field_ok("\t", 0) == 1 &&
+	tally_check(groups_field_ok("\t", 0) == 1 &&
 	    groups_field_ok("", 0) == 1 &&
 	    groups_field_ok("\t500500 ", 500500) == 1 &&
 	    groups_field_ok("500500", 500500) == 1,
 	    "the allowed group set passes: none without a share, share_gid with");
-	check(groups_field_ok("\t500500 ", 0) == 0 &&
+	tally_check(groups_field_ok("\t500500 ", 0) == 0 &&
 	    groups_field_ok("\t", 500500) == 0 &&
 	    groups_field_ok("\t500500 500501 ", 500500) == 0 &&
 	    groups_field_ok("\t500501 500500 ", 500500) == 0 &&
@@ -411,6 +406,5 @@ main(void)
 	    "a stray group, a wrong group, an extra group or junk is a "
 	    "botched drop");
 
-	printf("--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures > 0 ? 1 : 0);
+	return (tally_done());
 }

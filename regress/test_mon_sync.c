@@ -35,6 +35,7 @@
 #include "lib/libsession/net_time.h"
 #include "lib/libsession/session.h"
 #include "regress/fail_on.h"
+#include "tally.h"
 
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -46,17 +47,6 @@
 #include <string.h>
 #include <unistd.h>
 
-static int	failures, tests;
-
-#define CHECK(cond, name) do {						\
-	tests++;							\
-	if (!(cond)) {							\
-		fprintf(stderr, "FAIL: %s\n", (name));			\
-		failures++;						\
-	} else {							\
-		fprintf(stderr, "  ok: %s\n", (name));			\
-	}								\
-} while (0)
 
 /* A pipe's read end reads EOF: no copy of its write end is open. */
 static int
@@ -142,24 +132,24 @@ test_pair(void)
 
 	/* The floor is 6.16: a pair it cannot make is a failure. */
 	if (mon_sync_pair(sv) != 0) {
-		CHECK(0, "pair: made (SO_PASSRIGHTS, Linux 6.16)");
+		tally_check(0, "pair: made (SO_PASSRIGHTS, Linux 6.16)");
 		return;
 	}
 	nb_pipe(pv);
-	CHECK(getsockopt(sv[0], SOL_SOCKET, SO_TYPE, &type, &len) == 0 &&
+	tally_check(getsockopt(sv[0], SOL_SOCKET, SO_TYPE, &type, &len) == 0 &&
 	    type == SOCK_SEQPACKET && (fcntl(sv[0], F_GETFD) & FD_CLOEXEC) &&
 	    (fcntl(sv[1], F_GETFD) & FD_CLOEXEC),
 	    "pair: SEQPACKET, close-on-exec both ends");
 	errno = 0;
-	CHECK(send_fds(sv[1], &r, sizeof(r), &pv[1], 1) == -1 &&
+	tally_check(send_fds(sv[1], &r, sizeof(r), &pv[1], 1) == -1 &&
 	    errno == EPERM, "pair: a descriptor to the monitor's end: EPERM");
-	CHECK(net_rec_send(sv[0], &r, sizeof(r), pv[1]) == 0 &&
+	tally_check(net_rec_send(sv[0], &r, sizeof(r), pv[1]) == 0 &&
 	    net_rec_recv(sv[1], &in, sizeof(in), &fd) == 0 && fd >= 0,
 	    "pair: the compositor's end takes one (the trunk's bus)");
 	if (fd >= 0)
 		(void)close(fd);
 	(void)close(pv[1]);
-	CHECK(eof(pv[0]), "pair: and nothing of it left open");
+	tally_check(eof(pv[0]), "pair: and nothing of it left open");
 	(void)close(pv[0]);
 	(void)close(sv[0]);
 	(void)close(sv[1]);
@@ -182,32 +172,32 @@ test_transport(void)
 		exit(1);
 	}
 	errno = 0;
-	CHECK(net_rec_recv(sv[1], &in, sizeof(in), &fd) == -1 &&
+	tally_check(net_rec_recv(sv[1], &in, sizeof(in), &fd) == -1 &&
 	    errno == EAGAIN && fd == -1, "transport: none waiting: EAGAIN");
-	CHECK(net_rec_send(sv[0], &r, 24, -1) == 0 &&
+	tally_check(net_rec_send(sv[0], &r, 24, -1) == 0 &&
 	    net_rec_recv(sv[1], &in, sizeof(in), &fd) == -1 &&
 	    errno == EPROTO && in.op == MON_SYNC_ADD,
 	    "transport: a short record: EPROTO, what came kept");
 	memset(big, 0, sizeof(big));
-	CHECK(net_rec_send(sv[0], big, sizeof(big), -1) == 0 &&
+	tally_check(net_rec_send(sv[0], big, sizeof(big), -1) == 0 &&
 	    net_rec_recv(sv[1], &in, sizeof(in), &fd) == -1 &&
 	    errno == EPROTO, "transport: a long record: EPROTO");
 	nb_pipe(pv);
 	nb_pipe(qv);
 	two[0] = pv[1];
 	two[1] = qv[1];
-	CHECK(send_fds(sv[0], &r, sizeof(r), two, 2) == 0 &&
+	tally_check(send_fds(sv[0], &r, sizeof(r), two, 2) == 0 &&
 	    net_rec_recv(sv[1], &in, sizeof(in), &fd) == -1 &&
 	    errno == EPROTO && fd == -1,
 	    "transport: two descriptors: EPROTO");
 	(void)close(pv[1]);
 	(void)close(qv[1]);
-	CHECK(eof(pv[0]) && eof(qv[0]), "transport: and both closed");
-	CHECK(net_rec_send(sv[0], "", 0, -1) == 0 &&
+	tally_check(eof(pv[0]) && eof(qv[0]), "transport: and both closed");
+	tally_check(net_rec_send(sv[0], "", 0, -1) == 0 &&
 	    net_rec_recv(sv[1], &in, sizeof(in), &fd) == -1 &&
 	    errno == EPROTO, "transport: an empty record, not EOF: EPROTO");
 	(void)close(sv[0]);
-	CHECK(net_rec_recv(sv[1], &in, sizeof(in), &fd) == -1 &&
+	tally_check(net_rec_recv(sv[1], &in, sizeof(in), &fd) == -1 &&
 	    errno == ENOTCONN, "transport: the peer gone: ENOTCONN");
 	(void)close(sv[1]);
 	(void)close(pv[0]);
@@ -221,111 +211,128 @@ test_checks(void)
 	struct mon_sync_rec	r;
 
 	r = rec(MON_SYNC_TRUNK, 1, 0, 0);
-	CHECK(mon_sync_comp_valid(&r, 5) && !mon_sync_comp_valid(&r, -1),
+	tally_check(mon_sync_comp_valid(&r, 5) && !mon_sync_comp_valid(&r, -1),
 	    "comp: TRUNK with a descriptor, not without");
 	r = rec(MON_SYNC_ADD, 1, 3, plan(3));
-	CHECK(mon_sync_comp_valid(&r, -1) && !mon_sync_comp_valid(&r, 5),
+	tally_check(mon_sync_comp_valid(&r, -1) && !mon_sync_comp_valid(&r, 5),
 	    "comp: ADD at the tag's plan, never with a descriptor");
 	r = rec(MON_SYNC_ADD, 1, 3, plan(4));
-	CHECK(!mon_sync_comp_valid(&r, -1), "comp: ADD at another's plan");
+	tally_check(!mon_sync_comp_valid(&r, -1),
+	    "comp: ADD at another's plan");
 	r = rec(MON_SYNC_ADD, 1, NET_SWITCH_PORTS + 1, plan(NET_SWITCH_PORTS +
 	    1));
-	CHECK(!mon_sync_comp_valid(&r, -1), "comp: ADD a tag past the ports");
+	tally_check(!mon_sync_comp_valid(&r, -1),
+	    "comp: ADD a tag past the ports");
 	r = rec(MON_SYNC_ADD, 1, NET_TAG_BACKUP, plan(NET_TAG_BACKUP));
-	CHECK(mon_sync_comp_valid(&r, -1), "comp: ADD the backup VM's tag, "
+	tally_check(mon_sync_comp_valid(&r, -1),
+	    "comp: ADD the backup VM's tag, "
 	    "past the sessions'");
 	r = rec(MON_SYNC_ADD, 1, 3, plan(3));
 	r.reach = SESSION_REACH_LAN;
-	CHECK(mon_sync_comp_valid(&r, -1), "comp: ADD of reach lan");
+	tally_check(mon_sync_comp_valid(&r, -1), "comp: ADD of reach lan");
 	r.reach = SESSION_REACH_FULL;
-	CHECK(mon_sync_comp_valid(&r, -1), "comp: ADD of reach full");
+	tally_check(mon_sync_comp_valid(&r, -1), "comp: ADD of reach full");
 	r.reach = 0;
-	CHECK(!mon_sync_comp_valid(&r, -1), "comp: ADD of reach 0");
+	tally_check(!mon_sync_comp_valid(&r, -1), "comp: ADD of reach 0");
 	r.reach = SESSION_REACH_NONE;
-	CHECK(!mon_sync_comp_valid(&r, -1),
+	tally_check(!mon_sync_comp_valid(&r, -1),
 	    "comp: ADD of reach none: a port reaches something");
 	r.reach = SESSION_REACH_FULL + 1;
-	CHECK(!mon_sync_comp_valid(&r, -1), "comp: ADD of a reach past full");
+	tally_check(!mon_sync_comp_valid(&r, -1),
+	    "comp: ADD of a reach past full");
 	r = rec(MON_SYNC_DEL, 1, 3, 0);
 	r.reach = SESSION_REACH_GUEST;
-	CHECK(!mon_sync_comp_valid(&r, -1), "comp: DEL with a stray reach");
+	tally_check(!mon_sync_comp_valid(&r, -1),
+	    "comp: DEL with a stray reach");
 	r = rec(MON_SYNC_TRUNK, 1, 0, 0);
 	r.reach = SESSION_REACH_GUEST;
-	CHECK(!mon_sync_comp_valid(&r, 5), "comp: TRUNK with a stray reach");
+	tally_check(!mon_sync_comp_valid(&r, 5),
+	    "comp: TRUNK with a stray reach");
 	r = rec(MON_SYNC_DROPPED, 1, 3, 0);
 	r.reach = SESSION_REACH_GUEST;
-	CHECK(!mon_sync_mon_valid(&r, -1), "mon: DROPPED with a stray reach");
+	tally_check(!mon_sync_mon_valid(&r, -1),
+	    "mon: DROPPED with a stray reach");
 	r = rec(MON_SYNC_DEL, 1, 32, 0);
-	CHECK(mon_sync_comp_valid(&r, -1), "comp: DEL tag 32");
+	tally_check(mon_sync_comp_valid(&r, -1), "comp: DEL tag 32");
 	r = rec(MON_SYNC_DEL, 1, 0, 0);
-	CHECK(!mon_sync_comp_valid(&r, -1), "comp: DEL tag 0");
+	tally_check(!mon_sync_comp_valid(&r, -1), "comp: DEL tag 0");
 	r = rec(MON_SYNC_DEL, 1, 3, 7);
-	CHECK(!mon_sync_comp_valid(&r, -1), "comp: DEL with a stray addr");
+	tally_check(!mon_sync_comp_valid(&r, -1),
+	    "comp: DEL with a stray addr");
 	r = rec(MON_SYNC_TRUNK, 1, 3, 0);
-	CHECK(!mon_sync_comp_valid(&r, 5), "comp: TRUNK with a stray tag");
+	tally_check(!mon_sync_comp_valid(&r, 5),
+	    "comp: TRUNK with a stray tag");
 	r = rec(MON_SYNC_TRUNK, 1, 0, 9);
-	CHECK(!mon_sync_comp_valid(&r, 5), "comp: TRUNK with a stray addr");
+	tally_check(!mon_sync_comp_valid(&r, 5),
+	    "comp: TRUNK with a stray addr");
 	r = rec(MON_SYNC_DEL, 1, 3, 0);
-	CHECK(!mon_sync_comp_valid(&r, 5), "comp: DEL with a descriptor");
+	tally_check(!mon_sync_comp_valid(&r, 5), "comp: DEL with a descriptor");
 	r = rec(MON_SYNC_TRUNK, 0, 0, 0);
-	CHECK(!mon_sync_comp_valid(&r, 5), "comp: generation 0");
+	tally_check(!mon_sync_comp_valid(&r, 5), "comp: generation 0");
 	/* The screen's three ends (doc/design-gfx-all-vm.md). */
 	r = rec(MON_SYNC_SCREEN, 1, MON_SYNC_SCREEN_BUS, 0);
-	CHECK(mon_sync_comp_valid(&r, 5) && !mon_sync_comp_valid(&r, -1) &&
+	tally_check(mon_sync_comp_valid(&r, 5) && !mon_sync_comp_valid(&r,
+	    -1) &&
 	    !mon_sync_mon_valid(&r, 5),
 	    "comp: SCREEN with a descriptor, not without; never the monitor's");
 	r = rec(MON_SYNC_SCREEN, 1, MON_SYNC_SCREEN_IMPORT, 0);
-	CHECK(mon_sync_comp_valid(&r, 5), "comp: SCREEN, its import end");
+	tally_check(mon_sync_comp_valid(&r, 5), "comp: SCREEN, its import end");
 	r = rec(MON_SYNC_SCREEN, 1, 0, 0);
-	CHECK(!mon_sync_comp_valid(&r, 5), "comp: SCREEN of no end");
+	tally_check(!mon_sync_comp_valid(&r, 5), "comp: SCREEN of no end");
 	r = rec(MON_SYNC_SCREEN, 1, MON_SYNC_SCREEN_IMPORT + 1, 0);
-	CHECK(!mon_sync_comp_valid(&r, 5), "comp: SCREEN past its three ends");
+	tally_check(!mon_sync_comp_valid(&r, 5),
+	    "comp: SCREEN past its three ends");
 	r = rec(MON_SYNC_SCREEN, 1, MON_SYNC_SCREEN_FRAME, 9);
-	CHECK(!mon_sync_comp_valid(&r, 5), "comp: SCREEN with a stray addr");
+	tally_check(!mon_sync_comp_valid(&r, 5),
+	    "comp: SCREEN with a stray addr");
 	r = rec(MON_SYNC_SCREEN, 1, MON_SYNC_SCREEN_FRAME, 0);
 	r.reach = SESSION_REACH_GUEST;
-	CHECK(!mon_sync_comp_valid(&r, 5), "comp: SCREEN with a stray reach");
+	tally_check(!mon_sync_comp_valid(&r, 5),
+	    "comp: SCREEN with a stray reach");
 	r = rec(MON_SYNC_SCREEN, 0, MON_SYNC_SCREEN_BUS, 0);
-	CHECK(!mon_sync_comp_valid(&r, 5), "comp: SCREEN of generation 0");
+	tally_check(!mon_sync_comp_valid(&r, 5),
+	    "comp: SCREEN of generation 0");
 	r = rec(MON_SYNC_SCREEN, MON_SYNC_GEN_NONE, MON_SYNC_SCREEN_BUS, 0);
-	CHECK(!mon_sync_comp_valid(&r, 5),
+	tally_check(!mon_sync_comp_valid(&r, 5),
 	    "comp: SCREEN at MON_SYNC_GEN_NONE");
 	r = rec(0, 1, 0, 0);
-	CHECK(!mon_sync_comp_valid(&r, -1) && !mon_sync_mon_valid(&r, -1),
+	tally_check(!mon_sync_comp_valid(&r, -1) && !mon_sync_mon_valid(&r, -1),
 	    "both: op 0");
 	r = rec(MON_SYNC_READY, 1, 0, 0);
-	CHECK(!mon_sync_comp_valid(&r, -1) && mon_sync_mon_valid(&r, -1),
+	tally_check(!mon_sync_comp_valid(&r, -1) && mon_sync_mon_valid(&r, -1),
 	    "READY: the monitor's, not the compositor's");
-	CHECK(!mon_sync_mon_valid(&r, 5), "mon: never a descriptor");
+	tally_check(!mon_sync_mon_valid(&r, 5), "mon: never a descriptor");
 	r = rec(MON_SYNC_READY, 1, 2, 0);
-	CHECK(!mon_sync_mon_valid(&r, -1), "mon: READY with a stray tag");
+	tally_check(!mon_sync_mon_valid(&r, -1), "mon: READY with a stray tag");
 	r = rec(MON_SYNC_LOST, 1, 0, 0);
-	CHECK(mon_sync_mon_valid(&r, -1), "mon: LOST");
+	tally_check(mon_sync_mon_valid(&r, -1), "mon: LOST");
 	r = rec(MON_SYNC_DROPPED, 1, 32, 0);
-	CHECK(mon_sync_mon_valid(&r, -1), "mon: DROPPED tag 32");
+	tally_check(mon_sync_mon_valid(&r, -1), "mon: DROPPED tag 32");
 	r = rec(MON_SYNC_DROPPED, 1, NET_SWITCH_PORTS + 1, 0);
-	CHECK(!mon_sync_mon_valid(&r, -1), "mon: DROPPED a tag past the ports");
+	tally_check(!mon_sync_mon_valid(&r, -1),
+	    "mon: DROPPED a tag past the ports");
 	r = rec(MON_SYNC_DROPPED, 1, 3, 1);
-	CHECK(!mon_sync_mon_valid(&r, -1), "mon: DROPPED with a stray addr");
+	tally_check(!mon_sync_mon_valid(&r, -1),
+	    "mon: DROPPED with a stray addr");
 	r = rec(MON_SYNC_DROPPED, 0, 3, 0);
-	CHECK(!mon_sync_mon_valid(&r, -1), "mon: generation 0");
+	tally_check(!mon_sync_mon_valid(&r, -1), "mon: generation 0");
 	r = rec(MON_SYNC_ADD, 1, 3, plan(3));
-	CHECK(!mon_sync_mon_valid(&r, -1), "mon: an ADD is not its");
+	tally_check(!mon_sync_mon_valid(&r, -1), "mon: an ADD is not its");
 
 	/* TIME: either op, any d; the monitor judges d. */
 	r = rec(MON_SYNC_TIME, 1, NET_TIME_OFFSET, (uint64_t)-5000000LL);
-	CHECK(mon_sync_mon_valid(&r, -1) && !mon_sync_comp_valid(&r, -1),
+	tally_check(mon_sync_mon_valid(&r, -1) && !mon_sync_comp_valid(&r, -1),
 	    "TIME: the monitor's, not the compositor's, d negative");
 	r = rec(MON_SYNC_TIME, 1, NET_TIME_STEP, (uint64_t)INT64_MIN);
-	CHECK(mon_sync_mon_valid(&r, -1), "mon: TIME, a STEP, INT64_MIN");
+	tally_check(mon_sync_mon_valid(&r, -1), "mon: TIME, a STEP, INT64_MIN");
 	r = rec(MON_SYNC_TIME, 1, 0, 0);
-	CHECK(!mon_sync_mon_valid(&r, -1), "mon: TIME op 0");
+	tally_check(!mon_sync_mon_valid(&r, -1), "mon: TIME op 0");
 	r = rec(MON_SYNC_TIME, 1, 3, 0);
-	CHECK(!mon_sync_mon_valid(&r, -1), "mon: TIME op 3");
+	tally_check(!mon_sync_mon_valid(&r, -1), "mon: TIME op 3");
 	r = rec(MON_SYNC_TIME, 1, NET_TIME_OFFSET, 0);
-	CHECK(!mon_sync_mon_valid(&r, 5), "mon: TIME with a descriptor");
+	tally_check(!mon_sync_mon_valid(&r, 5), "mon: TIME with a descriptor");
 	r = rec(MON_SYNC_TIME, 0, NET_TIME_OFFSET, 0);
-	CHECK(!mon_sync_mon_valid(&r, -1), "mon: TIME of generation 0");
+	tally_check(!mon_sync_mon_valid(&r, -1), "mon: TIME of generation 0");
 }
 
 /*
@@ -424,17 +431,18 @@ test_deadend(void)
 	size_t			i;
 
 	for (i = 0; i < sizeof(t) / sizeof(t[0]); i++)
-		CHECK(mon_sync_comp_valid(&t[i].r, t[i].fd) == t[i].ok,
-		    t[i].what);
+		tally_check(mon_sync_comp_valid(&t[i].r, t[i].fd) == t[i].ok,
+		    "%s", t[i].what);
 	r = rec(MON_SYNC_ADD, 1, 3, plan(3));
 	r.gen = MON_SYNC_GEN_NONE - 1;
-	CHECK(mon_sync_comp_valid(&r, -1),
+	tally_check(mon_sync_comp_valid(&r, -1),
 	    "comp: a trunk's gen one below MON_SYNC_GEN_NONE");
 	/* ADD at its plan: refused by the gen alone. */
 	r = rec(MON_SYNC_ADD, MON_SYNC_GEN_NONE, 3, plan(3));
-	CHECK(!mon_sync_comp_valid(&r, -1), "comp: ADD at MON_SYNC_GEN_NONE");
+	tally_check(!mon_sync_comp_valid(&r, -1),
+	    "comp: ADD at MON_SYNC_GEN_NONE");
 	for (i = 0; i < sizeof(m) / sizeof(m[0]); i++)
-		CHECK(!mon_sync_mon_valid(&m[i].r, -1), m[i].what);
+		tally_check(!mon_sync_mon_valid(&m[i].r, -1), "%s", m[i].what);
 }
 
 /*
@@ -460,12 +468,13 @@ test_deadend_apart(void)
 	}
 	for (n = 0; net_rec_send(av[0], &a, sizeof(a), -1) == 0; n++)
 		;
-	CHECK(n > 0 && errno == EAGAIN,
+	tally_check(n > 0 && errno == EAGAIN,
 	    "apart: the async pair fills to EAGAIN");
 	r = rec(MON_SYNC_DEADEND, MON_SYNC_GEN_NONE, ALERT_SWMDATA_NONE, 0);
-	CHECK(net_rec_send(sv[0], &r, sizeof(r), -1) == 0,
+	tally_check(net_rec_send(sv[0], &r, sizeof(r), -1) == 0,
 	    "apart: a dead end goes on the sync pair");
-	CHECK(net_rec_recv(sv[1], &in, sizeof(in), &fd) == 0 && fd == -1 &&
+	tally_check(net_rec_recv(sv[1], &in, sizeof(in), &fd) == 0 &&
+	    fd == -1 &&
 	    memcmp(&in, &r, sizeof(r)) == 0 && mon_sync_comp_valid(&in, fd),
 	    "apart: and is read whole, and taken");
 	(void)close(av[0]);
@@ -531,72 +540,72 @@ test_relay(void)
 	bus_conn_init(&c, -1, BUS_ROLE_COMPOSITOR);
 	net_relay_trunk(&r, 3);
 	in = rec(MON_SYNC_ADD, 3, 2, plan(2));
-	CHECK(net_relay_from_mon(&r, &in, &b) == 0 && b.hdr.type == 0,
+	tally_check(net_relay_from_mon(&r, &in, &b) == 0 && b.hdr.type == 0,
 	    "relay: an ADD before READY is not sent");
 	m = ack(1);
-	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1 && !r.ready,
+	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1 && !r.ready,
 	    "relay: a minor 1 peer: close, no READY");
 	bus_conn_init(&c, -1, BUS_ROLE_COMPOSITOR);
 	net_relay_trunk(&r, 3);
 	m = ack(BUS_MINOR_NET_REACH - 1);
-	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1 && !r.ready,
+	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1 && !r.ready,
 	    "relay: a minor 7 peer, whose ADD has no reach: close, no READY");
 	bus_conn_init(&c, -1, BUS_ROLE_COMPOSITOR);
 	net_relay_trunk(&r, 3);
 	m = dropped(2);
-	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1,
+	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1,
 	    "relay: a DROPPED before the ACK: close");
 	memset(&m, 0, sizeof(m));
 	m.hdr.type = BUS_MSG_SURFACE_CREATE;
-	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1,
+	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1,
 	    "relay: a surface before the ACK: close");
 
 	ready(&r, &c);
-	CHECK(r.ready && c.handshake_done &&
+	tally_check(r.ready && c.handshake_done &&
 	    c.peer_minor == BUS_MINOR_NET_REACH,
 	    "relay: the ACK of a minor 8 peer: ready");
 	m = ack(BUS_MINOR_NET_REACH);
-	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1,
+	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1,
 	    "relay: a second ACK: close");
 	in = rec(MON_SYNC_ADD, 3, 2, plan(2));
-	CHECK(net_relay_from_mon(&r, &in, &b) == 1 &&
+	tally_check(net_relay_from_mon(&r, &in, &b) == 1 &&
 	    b.hdr.type == BUS_MSG_NET_PORT_ADD &&
 	    b.hdr.len == sizeof(b.u.net_port_add) &&
 	    b.u.net_port_add.tag == 2 && b.u.net_port_add.addr == plan(2) &&
 	    b.u.net_port_add.reach == BUS_NET_REACH_GUEST,
 	    "relay: an ADD after READY: NET_PORT_ADD, as it is");
 	in.reach = SESSION_REACH_LAN;
-	CHECK(net_relay_from_mon(&r, &in, &b) == 1 &&
+	tally_check(net_relay_from_mon(&r, &in, &b) == 1 &&
 	    b.u.net_port_add.reach == BUS_NET_REACH_LAN &&
 	    bus_msg_validate_net_port_add(&b.u.net_port_add,
 	    NET_SWITCH_PORTS) == 0,
 	    "relay: an ADD of reach lan: its reach as it is, valid");
 	in = rec(MON_SYNC_ADD, 2, 2, plan(2));
-	CHECK(net_relay_from_mon(&r, &in, &b) == 0,
+	tally_check(net_relay_from_mon(&r, &in, &b) == 0,
 	    "relay: a record of another generation is dropped");
 	in = rec(MON_SYNC_TRUNK, 3, 0, 0);
-	CHECK(net_relay_from_mon(&r, &in, &b) == 0,
+	tally_check(net_relay_from_mon(&r, &in, &b) == 0,
 	    "relay: TRUNK is not relayed");
 	m = dropped(2);
-	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1,
+	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1,
 	    "relay: a DROPPED with no DEL relayed: close");
 
 	ready(&r, &c);
 	in = rec(MON_SYNC_DEL, 3, 2, 0);
-	CHECK(net_relay_from_mon(&r, &in, &b) == 1 &&
+	tally_check(net_relay_from_mon(&r, &in, &b) == 1 &&
 	    b.hdr.type == BUS_MSG_NET_PORT_DEL && b.u.net_port_del.tag == 2 &&
 	    r.dels == 1U << 1, "relay: a DEL: NET_PORT_DEL, remembered");
 	m = dropped(3);
-	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1,
+	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1,
 	    "relay: a DROPPED of another tag: close");
 	ready(&r, &c);
 	in = rec(MON_SYNC_DEL, 3, 2, 0);
 	(void)net_relay_from_mon(&r, &in, &b);
 	m = dropped(2);
-	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == 1 &&
+	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == 1 &&
 	    out.op == MON_SYNC_DROPPED && out.gen == 3 && out.tag == 2 &&
 	    r.dels == 0, "relay: the DROPPED of the DEL: relayed, once");
-	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1,
+	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1,
 	    "relay: a second DROPPED of it: close");
 	/*
 	 * With a DEL of tag 1 waiting, so only the relay's own rules can
@@ -607,19 +616,22 @@ test_relay(void)
 	in = rec(MON_SYNC_DEL, 3, 1, 0);
 	(void)net_relay_from_mon(&r, &in, &b);
 	m = dropped(NET_SWITCH_PORTS + 1);
-	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1 && r.dels == 1,
+	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1 &&
+	    r.dels == 1,
 	    "relay: a DROPPED past the ports, a DEL waiting: close");
 	m = dropped(1);
 	m.hdr.type = BUS_MSG_FRAME_DAMAGE;
-	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1 && r.dels == 1,
+	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1 &&
+	    r.dels == 1,
 	    "relay: a frame after READY, its first field a waiting tag: "
 	    "close");
 	m.hdr.type = BUS_MSG_PONG;
-	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1 && r.dels == 1,
+	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1 &&
+	    r.dels == 1,
 	    "relay: a PONG, none asked, its first field a waiting tag: "
 	    "close");
 	net_relay_lost(&r, &out);
-	CHECK(out.op == MON_SYNC_LOST && out.gen == 3 && out.tag == 0 &&
+	tally_check(out.op == MON_SYNC_LOST && out.gen == 3 && out.tag == 0 &&
 	    out.addr == 0 && mon_sync_mon_valid(&out, -1),
 	    "relay: LOST names its generation, and the monitor takes it");
 }
@@ -656,28 +668,29 @@ test_relay_time(void)
 	bus_conn_init(&c, -1, BUS_ROLE_COMPOSITOR);
 	net_relay_trunk(&r, 3);
 	m = ntime(NET_TIME_OFFSET, 1);
-	CHECK(net_relay_from_trunk(&r, &c, &m, 1000, &out) == -1,
+	tally_check(net_relay_from_trunk(&r, &c, &m, 1000, &out) == -1,
 	    "relay time: before READY: close");
 
 	bus_conn_init(&c, -1, BUS_ROLE_COMPOSITOR);
 	net_relay_trunk(&r, 3);
 	m = ack(BUS_MINOR_NET_REACH);
-	CHECK(net_relay_from_trunk(&r, &c, &m, 0, &out) == 1 && r.ready &&
+	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == 1 && r.ready &&
 	    !r.timed, "relay time: a minor 8 peer is ready, nothing timed");
 	m = ntime(0, 1);
-	CHECK(net_relay_from_trunk(&r, &c, &m, 1000, &out) == -1,
+	tally_check(net_relay_from_trunk(&r, &c, &m, 1000, &out) == -1,
 	    "relay time: op 0: close");
 	m = ntime(NET_TIME_OFFSET, -5000000);
-	CHECK(net_relay_from_trunk(&r, &c, &m, 1000, &out) == 1 &&
+	tally_check(net_relay_from_trunk(&r, &c, &m, 1000, &out) == 1 &&
 	    out.op == MON_SYNC_TIME && out.gen == 3 &&
 	    out.tag == NET_TIME_OFFSET && (int64_t)out.addr == -5000000 &&
 	    mon_sync_mon_valid(&out, -1),
 	    "relay time: the first: TIME, d as it came, the monitor's");
 	m = ntime(NET_TIME_STEP, 200LL * 1000000000);
-	CHECK(net_relay_from_trunk(&r, &c, &m, 1000 + NET_RELAY_TIME_MS - 1,
+	tally_check(net_relay_from_trunk(&r, &c, &m,
+	    1000 + NET_RELAY_TIME_MS - 1,
 	    &out) == 0 && out.op == 0 && r.drops == 1,
 	    "relay time: 1 ms short of 32 s: dropped, counted, the bus kept");
-	CHECK(net_relay_from_trunk(&r, &c, &m, 1000 + NET_RELAY_TIME_MS,
+	tally_check(net_relay_from_trunk(&r, &c, &m, 1000 + NET_RELAY_TIME_MS,
 	    &out) == 1 && out.tag == NET_TIME_STEP &&
 	    (int64_t)out.addr == 200LL * 1000000000,
 	    "relay time: at 32 s: relayed");
@@ -685,17 +698,17 @@ test_relay_time(void)
 		if (net_relay_from_trunk(&r, &c, &m, 1000 +
 		    NET_RELAY_TIME_MS, &out) != 0)
 			n++;
-	CHECK(n == 0 && r.drops == 1 + 10000,
+	tally_check(n == 0 && r.drops == 1 + 10000,
 	    "relay time: a flood of 10000 at once: none relayed, none "
 	    "closing, each counted");
 	in = rec(MON_SYNC_DEL, 3, 2, 0);
 	(void)net_relay_from_mon(&r, &in, &b);
 	m = dropped(2);
-	CHECK(net_relay_from_trunk(&r, &c, &m, 1000 + NET_RELAY_TIME_MS,
+	tally_check(net_relay_from_trunk(&r, &c, &m, 1000 + NET_RELAY_TIME_MS,
 	    &out) == 1 && out.op == MON_SYNC_DROPPED && out.tag == 2,
 	    "relay time: after the flood, a DROPPED still relayed");
 	net_relay_trunk(&r, 4);
-	CHECK(!r.timed && r.time_ms == 0 && r.drops == 0,
+	tally_check(!r.timed && r.time_ms == 0 && r.drops == 0,
 	    "relay time: a new trunk has timed and dropped nothing");
 }
 
@@ -714,32 +727,32 @@ test_bus_pair(void)
 	memset(&cfg, 0, sizeof(cfg));
 	cfg.net = SESSION_NET_TRUNK;
 	if (session_bus_pair(&cfg, sv) != 0) {
-		CHECK(0, "bus pair: made (SO_PASSRIGHTS, Linux 6.16)");
+		tally_check(0, "bus pair: made (SO_PASSRIGHTS, Linux 6.16)");
 		return;
 	}
 	nb_pipe(pv);
 	errno = 0;
-	CHECK(send_fds(sv[0], &c, 1, &pv[1], 1) == -1 && errno == EPERM,
+	tally_check(send_fds(sv[0], &c, 1, &pv[1], 1) == -1 && errno == EPERM,
 	    "bus pair: trunk: the compositor to the VMM, no descriptor");
 	errno = 0;
-	CHECK(send_fds(sv[1], &c, 1, &pv[1], 1) == -1 && errno == EPERM,
+	tally_check(send_fds(sv[1], &c, 1, &pv[1], 1) == -1 && errno == EPERM,
 	    "bus pair: trunk: the VMM to the compositor, no descriptor");
-	CHECK((fcntl(sv[0], F_GETFD) & FD_CLOEXEC) &&
+	tally_check((fcntl(sv[0], F_GETFD) & FD_CLOEXEC) &&
 	    (fcntl(sv[1], F_GETFD) & FD_CLOEXEC), "bus pair: close-on-exec");
 	(void)close(sv[0]);
 	(void)close(sv[1]);
 	cfg.net = SESSION_NET_SWITCH;
 	cfg.kind = SESSION_KIND_VM;
-	CHECK(session_bus_pair(&cfg, sv) == 0 &&
+	tally_check(session_bus_pair(&cfg, sv) == 0 &&
 	    send_fds(sv[1], &c, 1, &pv[1], 1) == 0,
 	    "bus pair: a VM's: the compositor's end takes a descriptor");
 	errno = 0;
-	CHECK(send_fds(sv[0], &c, 1, &pv[1], 1) == -1 && errno == EPERM,
+	tally_check(send_fds(sv[0], &c, 1, &pv[1], 1) == -1 && errno == EPERM,
 	    "bus pair: a VM's: the VMM's end takes none");
 	(void)close(sv[0]);
 	(void)close(sv[1]);
 	cfg.kind = SESSION_KIND_CONTAINER;
-	CHECK(session_bus_pair(&cfg, sv) == 0 &&
+	tally_check(session_bus_pair(&cfg, sv) == 0 &&
 	    send_fds(sv[0], &c, 1, &pv[1], 1) == 0 &&
 	    send_fds(sv[1], &c, 1, &pv[1], 1) == 0,
 	    "bus pair: a container's: both ends take a descriptor (dom0 "
@@ -747,7 +760,7 @@ test_bus_pair(void)
 	(void)close(sv[0]);
 	(void)close(sv[1]);
 	(void)close(pv[1]);
-	CHECK(eof(pv[0]), "bus pair: nothing left open");
+	tally_check(eof(pv[0]), "bus pair: nothing left open");
 	(void)close(pv[0]);
 }
 
@@ -761,27 +774,28 @@ test_bus_valid(void)
 	int	sv[2], pv[2];
 
 	if (net_rights_pair(SOCK_STREAM, NET_RIGHTS_OFF_0, sv) != 0) {
-		CHECK(0, "bus valid: a pair made (SO_PASSRIGHTS, Linux 6.16)");
+		tally_check(0,
+		    "bus valid: a pair made (SO_PASSRIGHTS, Linux 6.16)");
 		return;
 	}
-	CHECK(net_relay_bus_valid(sv[0]) && !net_relay_bus_valid(sv[1]),
+	tally_check(net_relay_bus_valid(sv[0]) && !net_relay_bus_valid(sv[1]),
 	    "bus valid: a stream end that refuses rights; not one that takes");
 	(void)close(sv[0]);
 	(void)close(sv[1]);
 	if (net_rights_pair(SOCK_SEQPACKET, NET_RIGHTS_OFF_BOTH, sv) != 0)
 		exit(1);
-	CHECK(!net_relay_bus_valid(sv[0]), "bus valid: not a SEQPACKET");
+	tally_check(!net_relay_bus_valid(sv[0]), "bus valid: not a SEQPACKET");
 	(void)close(sv[0]);
 	(void)close(sv[1]);
 	if (pipe(pv) != 0)
 		exit(1);
-	CHECK(!net_relay_bus_valid(pv[0]) && !net_relay_bus_valid(-1),
+	tally_check(!net_relay_bus_valid(pv[0]) && !net_relay_bus_valid(-1),
 	    "bus valid: not a pipe, not -1");
 	(void)close(pv[0]);
 	(void)close(pv[1]);
 	if ((pv[0] = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)) == -1)
 		exit(1);
-	CHECK(!net_relay_bus_valid(pv[0]),
+	tally_check(!net_relay_bus_valid(pv[0]),
 	    "bus valid: not a stream socket that cannot say (TCP)");
 	(void)close(pv[0]);
 }
@@ -810,7 +824,7 @@ test_pair_refused(void)
 			_exit(1);
 		_exit(0);
 	}
-	CHECK(waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+	tally_check(waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
 	    WEXITSTATUS(st) == 0,
 	    "pair: the option refused: -1, ENOPROTOOPT, nothing open");
 }
@@ -818,6 +832,7 @@ test_pair_refused(void)
 int
 main(void)
 {
+	tally_unplanned();
 	fprintf(stderr, "=== mon_sync ===\n");
 	test_pair();
 	test_transport();
@@ -829,6 +844,5 @@ main(void)
 	test_bus_pair();
 	test_bus_valid();
 	test_pair_refused();
-	fprintf(stderr, "%d/%d passed\n", tests - failures, tests);
-	return (failures != 0);
+	return (tally_done());
 }

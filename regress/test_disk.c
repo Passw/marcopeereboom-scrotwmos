@@ -27,6 +27,7 @@
  */
 
 #include "installer/install.h"
+#include "tally.h"
 
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -42,21 +43,7 @@
 
 #define WATCHDOG_S	60	/* the lock legs wait out 5 s tries */
 
-static int	failures;
-static int	tests;
 static int	skipped;
-
-static void
-check(int cond, const char *what)
-{
-	tests++;
-	if (cond)
-		printf("  PASS: %s\n", what);
-	else {
-		printf("  FAIL: %s\n", what);
-		failures++;
-	}
-}
 
 static void
 fatal_handler(int sig)
@@ -237,76 +224,77 @@ claim_legs(void)
 	loop_on(claim_loop, sizeof(claim_loop));
 	(void)snprintf(part, sizeof(part), "%sp1", claim_loop);
 	seq = disk_seq(NULL, claim_loop);
-	check(seq != 0, "a disk has a sequence number (diskseq)");
+	tally_check(seq != 0, "a disk has a sequence number (diskseq)");
 
 	c = disk_claim(claim_loop, seq, 1);
-	check(c >= 0 && fstat(c, &h) == 0 && stat(claim_loop, &d) == 0 &&
+	tally_check(c >= 0 && fstat(c, &h) == 0 && stat(claim_loop, &d) == 0 &&
 	    h.st_rdev == d.st_rdev, "a free loop device is claimed: its fd");
 	if ((hold = open(claim_loop, O_RDONLY | O_CLOEXEC)) < 0)
 		err(1, "%s", claim_loop);
-	check(flock(hold, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK,
+	tally_check(flock(hold, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK,
 	    "the claim holds the disk locked");
 	(void)close(hold);
-	check(disk_claim(claim_loop, seq, 1) == -1,
+	tally_check(disk_claim(claim_loop, seq, 1) == -1,
 	    "a disk another claim holds locked is refused");
 	c2 = disk_claim(claim_loop, seq, 0);
-	check(c2 >= 0, "unlocked, the claim does not wait on the lock");
+	tally_check(c2 >= 0, "unlocked, the claim does not wait on the lock");
 	if (c2 >= 0)
 		(void)close(c2);
 
-	check(disk_part_extent(c, part, &start, &size) == 0 &&
+	tally_check(disk_part_extent(c, part, &start, &size) == 0 &&
 	    start == 2048 && size > 0 && size < 32768,
 	    "partition 1's extent: its start and size, in sectors");
-	check(disk_part_of(c, part, 1, start, size) == 1 &&
+	tally_check(disk_part_of(c, part, 1, start, size) == 1 &&
 	    disk_part_of(c, part, 1, start, 0) == 1,
 	    "its partition 1 is the held disk's, where it lies, by the kernel");
-	check(disk_part_of(c, part, 1, start + 8, size) == 0 &&
+	tally_check(disk_part_of(c, part, 1, start + 8, size) == 0 &&
 	    disk_part_of(c, part, 1, start, size - 8) == 0,
 	    "a partition 1 elsewhere, or of another size, is not the one");
-	check(disk_part_of(c, part, 2, start, 0) == 0,
+	tally_check(disk_part_of(c, part, 2, start, 0) == 0,
 	    "its partition 1 is not the held disk's partition 2");
-	check(disk_part_of(c, claim_loop, 1, 0, 0) == 0 &&
+	tally_check(disk_part_of(c, claim_loop, 1, 0, 0) == 0 &&
 	    disk_part_of(c, "/dev/null", 1, 0, 0) == 0 &&
 	    disk_part_of(c, "/dev/swm-no-such-part", 1, 0, 0) == 0,
 	    "the disk itself, a char device, nothing: not partitions of it");
 	if ((reg = open(claim_img, O_RDONLY | O_CLOEXEC)) < 0)
 		err(1, "%s", claim_img);
-	check(disk_part_of(reg, part, 1, start, 0) == 0 &&
+	tally_check(disk_part_of(reg, part, 1, start, 0) == 0 &&
 	    disk_part_extent(reg, part, &start, &size) == -1,
 	    "a disk fd that is not a block device holds no partitions");
 	(void)close(reg);
 	loop_on(other_loop, sizeof(other_loop));
 	(void)snprintf(opart, sizeof(opart), "%sp1", other_loop);
-	check(disk_part_of(c, opart, 1, 2048, 0) == 0,
+	tally_check(disk_part_of(c, opart, 1, 2048, 0) == 0,
 	    "another disk's partition 1 (the same image) is not the held one's");
-	check(disk_part_extent(c, opart, &start, &size) == -1 &&
+	tally_check(disk_part_extent(c, opart, &start, &size) == -1 &&
 	    disk_part_extent(c, claim_loop, &start, &size) == -1,
 	    "no extent for another disk's partition, or the disk itself");
-	check(disk_bytes(NULL, claim_loop) == 16 << 20,
+	tally_check(disk_bytes(NULL, claim_loop) == 16 << 20,
 	    "the disk's size, from /sys/block");
 	(void)close(c);
 
 	c = disk_claim(claim_loop, seq, 1);
-	check(c >= 0, "released, it can be claimed again");
+	tally_check(c >= 0, "released, it can be claimed again");
 	if (c >= 0)
 		(void)close(c);
 	oseq = disk_seq(NULL, other_loop);
-	check(oseq != 0 && oseq != seq &&
+	tally_check(oseq != 0 && oseq != seq &&
 	    disk_claim(claim_loop, oseq, 1) == -1 &&
 	    disk_claim(claim_loop, 0, 1) == -1,
 	    "not the disk chosen (another's diskseq, or none): refused");
 	if ((hold = open(claim_loop, O_RDONLY | O_EXCL)) < 0)
 		err(1, "hold %s", claim_loop);
-	check(disk_claim(claim_loop, seq, 1) == -1,
+	tally_check(disk_claim(claim_loop, seq, 1) == -1,
 	    "a disk the kernel holds (an exclusive claim) is refused");
 	(void)close(hold);
 	if ((hold = open(part, O_RDONLY | O_EXCL)) < 0)
 		err(1, "hold %s", part);
-	check(disk_claim(claim_loop, seq, 1) == -1,
+	tally_check(disk_claim(claim_loop, seq, 1) == -1,
 	    "a disk whose partition the kernel holds is refused");
 	(void)close(hold);
 	c2 = disk_claim(other_loop, oseq, 1);
-	check(c2 >= 0, "the second loop device on the image is its own disk");
+	tally_check(c2 >= 0,
+	    "the second loop device on the image is its own disk");
 	if (c2 >= 0)
 		(void)close(c2);
 	/* Attached again, the same image is a new disk: a new diskseq. */
@@ -314,7 +302,7 @@ claim_legs(void)
 	if (system(cmd) != 0)
 		errx(1, "losetup -d");
 	loop_on(claim_loop, sizeof(claim_loop));
-	check(disk_seq(NULL, claim_loop) > oseq &&
+	tally_check(disk_seq(NULL, claim_loop) > oseq &&
 	    disk_claim(claim_loop, seq, 1) == -1,
 	    "a loop device attached again is not the disk that was chosen");
 	claim_cleanup();
@@ -326,6 +314,7 @@ main(void)
 	struct sigaction	sa;
 	char			mpath[64];
 
+	tally_unplanned();
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -352,9 +341,9 @@ main(void)
 	mkdev("loop0",   "20000",      "0", NULL);	/* virtual */
 
 	/* --- a disk's size, read where disk_resolve read it --- */
-	check(disk_bytes(sysroot, "/dev/sda") == 2147483648ULL * 512,
+	tally_check(disk_bytes(sysroot, "/dev/sda") == 2147483648ULL * 512,
 	    "a disk's size comes from the sysfs the rule read (a fixture)");
-	check(disk_bytes(sysroot, "/dev/sdq") == 0 &&
+	tally_check(disk_bytes(sysroot, "/dev/sdq") == 0 &&
 	    disk_bytes(sysroot, "/dev/../sda") == 0 &&
 	    disk_bytes(sysroot, "sda") == 0,
 	    "no size for a disk not there, a path out of /dev, a bare name");
@@ -380,36 +369,39 @@ main(void)
 			    devs[i].removable)
 				saw_bad = 1;
 		}
-		check(n == 3, "scan sees the two disks and the USB, not the loop");
-		check(saw_usb, "the USB stick is flagged removable, the rest not");
-		check(saw_nvme, "the NVMe is tagged nvme with its byte size");
-		check(saw_sda, "the SATA disk is not tagged nvme");
-		check(!saw_bad, "the virtual device is absent");
+		tally_check(n == 3,
+		    "scan sees the two disks and the USB, not the loop");
+		tally_check(saw_usb,
+		    "the USB stick is flagged removable, the rest not");
+		tally_check(saw_nvme,
+		    "the NVMe is tagged nvme with its byte size");
+		tally_check(saw_sda, "the SATA disk is not tagged nvme");
+		tally_check(!saw_bad, "the virtual device is absent");
 	}
 
 	/* --- the rules --- */
-	check(resolves_to("largest", 0, "/dev/sda"),
+	tally_check(resolves_to("largest", 0, "/dev/sda"),
 	    "'largest' picks the 1 TiB SATA disk");
-	check(resolves_to("largest-nvme", 0, "/dev/nvme0n1"),
+	tally_check(resolves_to("largest-nvme", 0, "/dev/nvme0n1"),
 	    "'largest-nvme' picks the NVMe even though it is smaller");
-	check(resolves_to("only", 0, NULL),
+	tally_check(resolves_to("only", 0, NULL),
 	    "'only' refuses when there is more than one disk");
-	check(resolves_to("/dev/sda", 0, "/dev/sda"),
+	tally_check(resolves_to("/dev/sda", 0, "/dev/sda"),
 	    "an explicit whole disk is taken");
-	check(resolves_to("/dev/whatever", 0, NULL) &&
+	tally_check(resolves_to("/dev/whatever", 0, NULL) &&
 	    resolves_to("/dev/disk/by-label/swmdata", 0, NULL) &&
 	    resolves_to("/dev/sda1", 1, NULL) &&
 	    resolves_to("/dev/mapper/swmdata", 1, NULL),
 	    "a path that is no scanned whole disk (an alias, a partition, a "
 	    "mapper) is refused, forced or not");
-	check(resolves_to("nonsense", 0, NULL),
+	tally_check(resolves_to("nonsense", 0, NULL),
 	    "an unknown rule is refused");
 
 	/* A removable disk bigger than all: still no rule picks it. */
 	mkdev("sdc", "8589934592", "1", NULL);	/* 4 TiB, removable */
-	check(resolves_to("largest", 0, "/dev/sda"),
+	tally_check(resolves_to("largest", 0, "/dev/sda"),
 	    "'largest' passes over a bigger removable disk");
-	check(resolves_to("/dev/sdc", 0, "/dev/sdc"),
+	tally_check(resolves_to("/dev/sdc", 0, "/dev/sdc"),
 	    "a removable disk named by path is taken");
 
 	/* --- 'only' resolves with exactly one eligible disk --- */
@@ -423,29 +415,29 @@ main(void)
 		(void)unlink(dir);
 		(void)snprintf(dir, sizeof(dir), "%s/sda", sysroot);
 		(void)rmdir(dir);
-		check(resolves_to("only", 0, "/dev/nvme0n1"),
+		tally_check(resolves_to("only", 0, "/dev/nvme0n1"),
 		    "'only' resolves to the single remaining disk");
 	}
 
 	/* --- blank check: partitions (vdb is now the largest) --- */
 	mkdev("vdb", "3000000000", "0", "vdb1");	/* has a partition */
-	check(resolves_to("largest", 0, NULL),
+	tally_check(resolves_to("largest", 0, NULL),
 	    "a disk with partitions is refused by a rule");
-	check(resolves_to("largest", 1, "/dev/vdb"),
+	tally_check(resolves_to("largest", 1, "/dev/vdb"),
 	    "--force takes the disk with partitions anyway");
 
 	/* --- blank check: mounted, and the explicit-path guard (HIGH-3) --- */
 	{
 		(void)snprintf(mpath, sizeof(mpath), "%s/mounts", sysroot);
 		put(mpath, "/dev/nvme0n1p1 / xfs rw 0 0\n");
-		check(resolves_to("largest-nvme", 0, NULL),
+		tally_check(resolves_to("largest-nvme", 0, NULL),
 		    "a disk with a mounted filesystem is refused by a rule");
-		check(resolves_to("largest-nvme", 1, NULL),
+		tally_check(resolves_to("largest-nvme", 1, NULL),
 		    "--force does not take a mounted disk");
 		/* An explicit path gets the same blank check now. */
-		check(resolves_to("/dev/nvme0n1", 0, NULL),
+		tally_check(resolves_to("/dev/nvme0n1", 0, NULL),
 		    "an explicit mounted path is refused (blank check applies)");
-		check(resolves_to("/dev/nvme0n1", 1, NULL),
+		tally_check(resolves_to("/dev/nvme0n1", 1, NULL),
 		    "--force does not take an explicit mounted path");
 	}
 
@@ -454,7 +446,7 @@ main(void)
 		char	dir[512];
 
 		mkdev("sde", "30000000", "1", "sde1");	/* a USB stick in use */
-		check(resolves_to("/dev/sde", 0, NULL) &&
+		tally_check(resolves_to("/dev/sde", 0, NULL) &&
 		    resolves_to("/dev/sde", 1, "/dev/sde"),
 		    "a removable disk with partitions needs --force, like any");
 		mkdev("sdf", "4000000", "0", NULL);
@@ -465,7 +457,7 @@ main(void)
 		    sysroot);
 		if (mkdir(dir, 0755) != 0)
 			err(1, "mkdir %s", dir);
-		check(resolves_to("/dev/sdf", 1, NULL),
+		tally_check(resolves_to("/dev/sdf", 1, NULL),
 		    "a disk another device is built on is refused, even forced");
 		mkdev("sdg", "4000000", "0", "sdg1");
 		(void)snprintf(dir, sizeof(dir), "%s/sdg/sdg1/holders",
@@ -476,10 +468,10 @@ main(void)
 		    sysroot);
 		if (mkdir(dir, 0755) != 0)
 			err(1, "mkdir %s", dir);
-		check(resolves_to("/dev/sdg", 1, NULL),
+		tally_check(resolves_to("/dev/sdg", 1, NULL),
 		    "a disk with a partition in use is refused, even forced");
 		mkdev("sdh", "0", "1", NULL);		/* an empty card slot */
-		check(resolves_to("/dev/sdh", 1, NULL),
+		tally_check(resolves_to("/dev/sdh", 1, NULL),
 		    "an empty card slot (size 0) is no disk");
 	}
 
@@ -487,32 +479,35 @@ main(void)
 	{
 		/* A different disk's partition is mounted; ours is not. */
 		put(mpath, "/dev/nvme0n10p1 / xfs rw 0 0\n");
-		check(resolves_to("/dev/nvme0n1", 0, "/dev/nvme0n1"),
+		tally_check(resolves_to("/dev/nvme0n1", 0, "/dev/nvme0n1"),
 		    "nvme0n1 is not seen as mounted by nvme0n10p1 (no collision)");
 		/* sda vs sda1 boundary: a true partition still counts. */
 		put(mpath, "/dev/nvme0n1p1 / xfs rw 0 0\n");
-		check(resolves_to("/dev/nvme0n1", 0, NULL),
+		tally_check(resolves_to("/dev/nvme0n1", 0, NULL),
 		    "nvme0n1 IS seen as mounted by its own partition nvme0n1p1");
 		put(mpath, "");			/* clear for later cases */
 	}
 
 	/* --- the loop-device guard predicate --- */
-	check(disk_is_loop("/dev/loop0"), "/dev/loop0 is a loop device");
-	check(disk_is_loop("/dev/loop12"), "/dev/loop12 is a loop device");
-	check(!disk_is_loop("/dev/nvme1n1"), "a real NVMe is not a loop");
-	check(!disk_is_loop("/dev/sda"), "a real SATA disk is not a loop");
-	check(!disk_is_loop("/dev/loopcontrol"),
+	tally_check(disk_is_loop("/dev/loop0"), "/dev/loop0 is a loop device");
+	tally_check(disk_is_loop("/dev/loop12"),
+	    "/dev/loop12 is a loop device");
+	tally_check(!disk_is_loop("/dev/nvme1n1"), "a real NVMe is not a loop");
+	tally_check(!disk_is_loop("/dev/sda"),
+	    "a real SATA disk is not a loop");
+	tally_check(!disk_is_loop("/dev/loopcontrol"),
 	    "/dev/loop with no digit is not a loop device");
 
 	/* --- the loop predicate is strict; the exemption is loops only --- */
-	check(!disk_is_loop("/dev/loop0p1"),
+	tally_check(!disk_is_loop("/dev/loop0p1"),
 	    "a loop partition (/dev/loop0p1) is not a loop device");
-	check(!disk_is_loop("/dev/loop7junk"),
+	tally_check(!disk_is_loop("/dev/loop7junk"),
 	    "/dev/loop7junk is not a loop device");
-	check(!disk_is_loop("/dev/loop"), "/dev/loop alone is no loop device");
-	check(resolves_to("/dev/loop5", 0, "/dev/loop5"),
+	tally_check(!disk_is_loop("/dev/loop"),
+	    "/dev/loop alone is no loop device");
+	tally_check(resolves_to("/dev/loop5", 0, "/dev/loop5"),
 	    "a loop device named by path is taken (the tests' target)");
-	check(resolves_to("/dev/loop0p1", 1, NULL),
+	tally_check(resolves_to("/dev/loop0p1", 1, NULL),
 	    "a loop partition named by path is refused, even forced");
 
 	/* --- tie-break and empty scan, in a fresh fixture --- */
@@ -537,7 +532,7 @@ main(void)
 		free(save);
 
 		got = disk_resolve("largest", 0, tb, em);
-		check(got != NULL && strcmp(got, "/dev/sdb") == 0,
+		tally_check(got != NULL && strcmp(got, "/dev/sdb") == 0,
 		    "a size tie breaks to the smaller name (sdb < sdz)");
 		free(got);
 
@@ -546,7 +541,7 @@ main(void)
 			err(1, "mkdtemp");
 		(void)snprintf(em, sizeof(em), "%s/mounts", empty);
 		put(em, "");
-		check(disk_resolve("largest", 0, empty, em) == NULL,
+		tally_check(disk_resolve("largest", 0, empty, em) == NULL,
 		    "an empty /sys/block resolves no disk");
 
 		(void)snprintf(cmd, sizeof(cmd), "rm -rf '%s' '%s' '%s'",
@@ -608,20 +603,21 @@ main(void)
 			if (strcmp(devs[i].name, "sdv") == 0)
 				sata = i;
 		}
-		check(n == 2 && usb >= 0 && sata >= 0 && devs[usb].removable &&
+		tally_check(n == 2 && usb >= 0 && sata >= 0 &&
+		    devs[usb].removable &&
 		    !devs[sata].removable,
 		    "a disk on a USB bus is removable though its flag says 0");
-		check(sata >= 0 &&
+		tally_check(sata >= 0 &&
 		    strcmp(devs[sata].model, "Samsung SSD 870") == 0 &&
 		    usb >= 0 && devs[usb].model[0] == '\0',
 		    "the model is read and trimmed; none is \"\"");
-		check(disk_resolve("largest", 0, fx, em) != NULL &&
+		tally_check(disk_resolve("largest", 0, fx, em) != NULL &&
 		    resolves_to("largest", 0, "/dev/sdv"),
 		    "'largest' passes over a bigger USB disk to the SATA one");
-		check(resolves_to("only", 0, "/dev/sdv"),
+		tally_check(resolves_to("only", 0, "/dev/sdv"),
 		    "'only' counts the one fixed disk, not the USB one");
 		mkdev("sdw", "100000000", "0", NULL);
-		check(resolves_to("only", 0, NULL),
+		tally_check(resolves_to("only", 0, NULL),
 		    "'only' refuses two fixed disks");
 
 		/* An SD card in a native slot: removable 0, but type SD. */
@@ -637,11 +633,12 @@ main(void)
 		for (i = 0, usb = -1; i < n; i++)
 			if (strcmp(devs[i].name, "mmcblk0") == 0)
 				usb = i;
-		check(usb >= 0 && devs[usb].removable,
+		tally_check(usb >= 0 && devs[usb].removable,
 		    "an SD card (device/type SD) is removable");
-		check(usb >= 0 && strcmp(devs[usb].model, "SD?[2Jcard") == 0,
+		tally_check(usb >= 0 && strcmp(devs[usb].model,
+		    "SD?[2Jcard") == 0,
 		    "a model's control bytes are shown as '?'");
-		check(block_scan(fx, NULL, devs, 1) == 1,
+		tally_check(block_scan(fx, NULL, devs, 1) == 1,
 		    "a scan stops at its cap (and says so)");
 
 		/* An eMMC's boot area: a disk in /sys/block, read-only. */
@@ -652,7 +649,7 @@ main(void)
 		for (i = 0, usb = -1; i < n; i++)
 			if (strcmp(devs[i].name, "mmcblk1boot0") == 0)
 				usb = i;
-		check(n > 0 && usb < 0,
+		tally_check(n > 0 && usb < 0,
 		    "a read-only device (an eMMC boot area) is no disk");
 
 		/*
@@ -682,14 +679,14 @@ main(void)
 			if (strcmp(devs[i].name, "sdv") == 0)
 				sata = i;
 		}
-		check(usb >= 0 && sata >= 0 &&
+		tally_check(usb >= 0 && sata >= 0 &&
 		    strcmp(devs[usb].bus, "usb") == 0 &&
 		    strcmp(devs[sata].bus, "sata") == 0,
 		    "a disk's bus, from its link: usb, sata");
-		check(usb >= 0 && devs[usb].media && !devs[usb].install &&
+		tally_check(usb >= 0 && devs[usb].media && !devs[usb].install &&
 		    sata >= 0 && !devs[sata].media,
 		    "the install media: a partition labelled SWMINSTALL");
-		check(sata >= 0 && devs[sata].install &&
+		tally_check(sata >= 0 && devs[sata].install &&
 		    strcmp(devs[sata].esp, "sdv1") == 0 && usb >= 0 &&
 		    devs[usb].esp[0] == '\0',
 		    "an install: a partition named swmdata, its ESP by label");
@@ -697,7 +694,7 @@ main(void)
 		for (i = 0, usb = -1; i < n; i++)
 			if (strcmp(devs[i].name, "sdu") == 0)
 				usb = i;
-		check(usb >= 0 && !devs[usb].media,
+		tally_check(usb >= 0 && !devs[usb].media,
 		    "no dev directory: no label read");
 
 		/* A second stick from the same image: neither is the media. */
@@ -724,7 +721,7 @@ main(void)
 			if (strcmp(devs[i].name, "sdt") == 0)
 				sata = i;
 		}
-		check(usb >= 0 && sata >= 0 && !devs[usb].media &&
+		tally_check(usb >= 0 && sata >= 0 && !devs[usb].media &&
 		    !devs[sata].media && devs[usb].removable &&
 		    devs[sata].removable,
 		    "two sticks labelled SWMINSTALL: neither is the media");
@@ -741,13 +738,11 @@ main(void)
 		skipped++;
 	} else
 		claim_legs();
-	check(disk_claim("/dev/swm-no-such-disk", 1, 1) == -1,
+	tally_check(disk_claim("/dev/swm-no-such-disk", 1, 1) == -1,
 	    "a disk that is not there cannot be claimed");
 
-	printf("--- %d/%d passed, %d skipped ---\n", tests - failures, tests,
-	    skipped);
 	if (skipped > 0 && getenv("FAIL_ON_SKIP") != NULL &&
 	    strcmp(getenv("FAIL_ON_SKIP"), "1") == 0)
 		return (1);
-	return (failures > 0 ? 1 : 0);
+	return (tally_done());
 }

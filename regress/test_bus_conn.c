@@ -25,6 +25,7 @@
 
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
+#include "tally.h"
 
 #include <fcntl.h>
 #include <signal.h>
@@ -41,18 +42,6 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 
-static int	failures;
-static int	tests;
-
-#define CHECK(cond, name) do {						\
-	tests++;							\
-	if (!(cond)) {							\
-		fprintf(stderr, "FAIL: %s\n", (name));			\
-		failures++;						\
-	} else {							\
-		fprintf(stderr, "  ok: %s\n", (name));			\
-	}								\
-} while (0)
 
 /*
  * Server side (session role): handshake, send surface lifecycle
@@ -174,15 +163,17 @@ server_loop(int fd)
 static void
 test_handshake(struct bus_conn *conn)
 {
-	CHECK(conn->handshake_done == 1, "handshake_done flag set");
-	CHECK(conn->peer_major == BUS_VERSION_MAJOR, "peer major version");
-	CHECK(conn->peer_minor == BUS_VERSION_MINOR, "peer minor version");
+	tally_check(conn->handshake_done == 1, "handshake_done flag set");
+	tally_check(conn->peer_major == BUS_VERSION_MAJOR,
+	    "peer major version");
+	tally_check(conn->peer_minor == BUS_VERSION_MINOR,
+	    "peer minor version");
 }
 
 static void
 test_ping(struct bus_conn *conn)
 {
-	CHECK(bus_conn_ping(conn) == 0, "ping/pong round-trip");
+	tally_check(bus_conn_ping(conn) == 0, "ping/pong round-trip");
 }
 
 static void
@@ -194,21 +185,21 @@ test_surface_lifecycle(struct bus_conn *conn)
 	 * Surface messages are session → compositor.  The server
 	 * (session) sends them; we (compositor) receive them.
 	 */
-	CHECK(bus_conn_recv(conn, &msg) == 0 &&
+	tally_check(bus_conn_recv(conn, &msg) == 0 &&
 	    msg.hdr.type == BUS_MSG_SURFACE_CREATE,
 	    "recv SURFACE_CREATE");
-	CHECK(msg.u.surface_create.surface_id == 42,
+	tally_check(msg.u.surface_create.surface_id == 42,
 	    "SURFACE_CREATE surface_id");
 
-	CHECK(bus_conn_recv(conn, &msg) == 0 &&
+	tally_check(bus_conn_recv(conn, &msg) == 0 &&
 	    msg.hdr.type == BUS_MSG_SURFACE_DAMAGE,
 	    "recv SURFACE_DAMAGE");
 
-	CHECK(bus_conn_recv(conn, &msg) == 0 &&
+	tally_check(bus_conn_recv(conn, &msg) == 0 &&
 	    msg.hdr.type == BUS_MSG_SURFACE_RESIZE,
 	    "recv SURFACE_RESIZE");
 
-	CHECK(bus_conn_recv(conn, &msg) == 0 &&
+	tally_check(bus_conn_recv(conn, &msg) == 0 &&
 	    msg.hdr.type == BUS_MSG_SURFACE_DESTROY,
 	    "recv SURFACE_DESTROY");
 }
@@ -224,14 +215,14 @@ test_sequence_numbers(struct bus_conn *conn)
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_PING;
 	msg.hdr.len = 0;
-	CHECK(bus_conn_send(conn, &msg) == 0, "send PING for seq test");
+	tally_check(bus_conn_send(conn, &msg) == 0, "send PING for seq test");
 
-	CHECK(conn->send_seq == before + 1, "send_seq increments");
+	tally_check(conn->send_seq == before + 1, "send_seq increments");
 	/* send no longer mutates caller's msg — seq is stamped on copy. */
-	CHECK(msg.hdr.seq == 0, "msg.hdr.seq unchanged by send");
+	tally_check(msg.hdr.seq == 0, "msg.hdr.seq unchanged by send");
 
 	/* Recv the PONG to keep the protocol in sync. */
-	CHECK(bus_conn_recv(conn, &msg) == 0, "recv PONG for seq test");
+	tally_check(bus_conn_recv(conn, &msg) == 0, "recv PONG for seq test");
 }
 
 /*
@@ -250,15 +241,15 @@ test_e2e_close_lifecycle(struct bus_conn *conn)
 	msg.hdr.type = BUS_MSG_SURFACE_CLOSE;
 	msg.hdr.len = sizeof(msg.u.surface_close);
 	msg.u.surface_close.surface_id = 99;
-	CHECK(bus_conn_send(conn, &msg) == 0,
+	tally_check(bus_conn_send(conn, &msg) == 0,
 	    "e2e close: send SURFACE_CLOSE");
 
 	/* Session responds with SURFACE_DESTROY (session → compositor). */
-	CHECK(bus_conn_recv(conn, &msg) == 0,
+	tally_check(bus_conn_recv(conn, &msg) == 0,
 	    "e2e close: recv response");
-	CHECK(msg.hdr.type == BUS_MSG_SURFACE_DESTROY,
+	tally_check(msg.hdr.type == BUS_MSG_SURFACE_DESTROY,
 	    "e2e close: response is SURFACE_DESTROY");
-	CHECK(msg.u.surface_destroy.surface_id == 99,
+	tally_check(msg.u.surface_destroy.surface_id == 99,
 	    "e2e close: surface_id matches");
 }
 
@@ -277,13 +268,13 @@ test_e2e_spawn(struct bus_conn *conn)
 	msg.hdr.len = sizeof(msg.u.spawn);
 	strlcpy((char *)msg.u.spawn.cmd, "echo hello",
 	    sizeof(msg.u.spawn.cmd));
-	CHECK(bus_conn_send(conn, &msg) == 0,
+	tally_check(bus_conn_send(conn, &msg) == 0,
 	    "e2e spawn: send SPAWN");
 
 	/* Session acks with PONG (simple ack signal). */
-	CHECK(bus_conn_recv(conn, &msg) == 0,
+	tally_check(bus_conn_recv(conn, &msg) == 0,
 	    "e2e spawn: recv ack");
-	CHECK(msg.hdr.type == BUS_MSG_PONG,
+	tally_check(msg.hdr.type == BUS_MSG_PONG,
 	    "e2e spawn: ack is PONG");
 }
 
@@ -302,13 +293,13 @@ test_e2e_configure(struct bus_conn *conn)
 	msg.u.surface_configure.surface_id = 42;
 	msg.u.surface_configure.width = 1920;
 	msg.u.surface_configure.height = 1080;
-	CHECK(bus_conn_send(conn, &msg) == 0,
+	tally_check(bus_conn_send(conn, &msg) == 0,
 	    "e2e configure: send SURFACE_CONFIGURE");
 
 	/* Session acks with PONG. */
-	CHECK(bus_conn_recv(conn, &msg) == 0,
+	tally_check(bus_conn_recv(conn, &msg) == 0,
 	    "e2e configure: recv ack");
-	CHECK(msg.hdr.type == BUS_MSG_PONG,
+	tally_check(msg.hdr.type == BUS_MSG_PONG,
 	    "e2e configure: ack is PONG");
 }
 
@@ -322,7 +313,7 @@ test_clipboard(struct bus_conn *conn)
 	msg.hdr.type = BUS_MSG_CLIP_SYNC;
 	msg.hdr.len = sizeof(msg.u.clip_sync);
 	msg.u.clip_sync.on = 1;
-	CHECK(bus_conn_send(conn, &msg) == 0, "send CLIP_SYNC");
+	tally_check(bus_conn_send(conn, &msg) == 0, "send CLIP_SYNC");
 }
 
 static void
@@ -333,7 +324,7 @@ test_shutdown(struct bus_conn *conn)
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_SHUTDOWN;
 	msg.hdr.len = 0;
-	CHECK(bus_conn_send(conn, &msg) == 0, "send SHUTDOWN");
+	tally_check(bus_conn_send(conn, &msg) == 0, "send SHUTDOWN");
 }
 
 /*
@@ -375,7 +366,7 @@ check_direction(int role, uint64_t type, int expect, const char *name)
 	conn.handshake_done = 1;
 	raw_send_msg(sv[1], type, 0);
 	rv = bus_conn_recv(&conn, &msg);
-	CHECK(rv == expect, name);
+	tally_check(rv == expect, "%s", name);
 	close(sv[0]);
 	close(sv[1]);
 }
@@ -509,7 +500,7 @@ test_direction_recovery(void)
 	 * must reject it but drain the payload from the stream.
 	 */
 	raw_send_msg(sv[1], BUS_MSG_KEY, 0);
-	CHECK(bus_conn_recv(&conn, &msg) == -1,
+	tally_check(bus_conn_recv(&conn, &msg) == -1,
 	    "recovery: compositor rejects KEY");
 
 	/*
@@ -518,7 +509,7 @@ test_direction_recovery(void)
 	 * and recv would fail.
 	 */
 	raw_send_msg(sv[1], BUS_MSG_SURFACE_CREATE, 1);
-	CHECK(bus_conn_recv(&conn, &msg) == 0 &&
+	tally_check(bus_conn_recv(&conn, &msg) == 0 &&
 	    msg.hdr.type == BUS_MSG_SURFACE_CREATE,
 	    "recovery: next recv succeeds after rejection");
 
@@ -541,7 +532,7 @@ test_hello_replay(void)
 	bus_conn_init(&conn, sv[0], BUS_ROLE_COMPOSITOR);
 	conn.handshake_done = 1;
 	raw_send_msg(sv[1], BUS_MSG_HELLO, 0);
-	CHECK(bus_conn_recv(&conn, &msg) == -1,
+	tally_check(bus_conn_recv(&conn, &msg) == -1,
 	    "hello replay: compositor rejects post-handshake HELLO");
 	close(sv[0]);
 	close(sv[1]);
@@ -551,7 +542,7 @@ test_hello_replay(void)
 	bus_conn_init(&conn, sv[0], BUS_ROLE_SESSION);
 	conn.handshake_done = 1;
 	raw_send_msg(sv[1], BUS_MSG_HELLO_ACK, 0);
-	CHECK(bus_conn_recv(&conn, &msg) == -1,
+	tally_check(bus_conn_recv(&conn, &msg) == -1,
 	    "hello replay: session rejects post-handshake HELLO_ACK");
 	close(sv[0]);
 	close(sv[1]);
@@ -569,10 +560,11 @@ test_nb_set_nonblock(void)
 		return;
 	bus_conn_init(&conn, sv[0], BUS_ROLE_COMPOSITOR);
 
-	CHECK(bus_conn_set_nonblock(&conn) == 0, "nb: set_nonblock succeeds");
+	tally_check(bus_conn_set_nonblock(&conn) == 0,
+	    "nb: set_nonblock succeeds");
 
 	flags = fcntl(sv[0], F_GETFL);
-	CHECK((flags & O_NONBLOCK) != 0, "nb: fd has O_NONBLOCK");
+	tally_check((flags & O_NONBLOCK) != 0, "nb: fd has O_NONBLOCK");
 
 	close(sv[0]);
 	close(sv[1]);
@@ -591,7 +583,7 @@ test_nb_eagain_on_empty(void)
 	conn.handshake_done = 1;
 	bus_conn_set_nonblock(&conn);
 
-	CHECK(bus_conn_recv_nb(&conn, &msg) == 1,
+	tally_check(bus_conn_recv_nb(&conn, &msg) == 1,
 	    "nb: empty fd returns 1 (EAGAIN)");
 
 	close(sv[0]);
@@ -616,9 +608,9 @@ test_nb_complete_message(void)
 
 	raw_send_msg(sv[1], BUS_MSG_SURFACE_CREATE, 0);
 
-	CHECK(bus_conn_recv_nb(&conn, &out) == 0,
+	tally_check(bus_conn_recv_nb(&conn, &out) == 0,
 	    "nb: complete msg returns 0");
-	CHECK(out.hdr.type == BUS_MSG_SURFACE_CREATE,
+	tally_check(out.hdr.type == BUS_MSG_SURFACE_CREATE,
 	    "nb: complete msg correct type");
 
 	close(sv[0]);
@@ -651,17 +643,17 @@ test_nb_partial_header(void)
 	total = sizeof(struct bus_hdr);
 	half = total / 2;
 
-	CHECK((ssize_t)half == write(sv[1], &msg, half),
+	tally_check((ssize_t)half == write(sv[1], &msg, half),
 	    "nb: wrote partial header");
-	CHECK(bus_conn_recv_nb(&conn, &out) == 1,
+	tally_check(bus_conn_recv_nb(&conn, &out) == 1,
 	    "nb: partial header returns 1");
 
-	CHECK((ssize_t)(total - half) ==
+	tally_check((ssize_t)(total - half) ==
 	    write(sv[1], (uint8_t *)&msg + half, total - half),
 	    "nb: wrote rest of header");
-	CHECK(bus_conn_recv_nb(&conn, &out) == 0,
+	tally_check(bus_conn_recv_nb(&conn, &out) == 0,
 	    "nb: completed header returns 0");
-	CHECK(out.hdr.type == BUS_MSG_PING,
+	tally_check(out.hdr.type == BUS_MSG_PING,
 	    "nb: partial-hdr correct type");
 
 	close(sv[0]);
@@ -697,18 +689,18 @@ test_nb_partial_payload(void)
 
 	/* Header + first half of payload. */
 	split = sizeof(struct bus_hdr) + (size_t)plen / 2;
-	CHECK((ssize_t)split == write(sv[1], &msg, split),
+	tally_check((ssize_t)split == write(sv[1], &msg, split),
 	    "nb: wrote header + half payload");
-	CHECK(bus_conn_recv_nb(&conn, &out) == 1,
+	tally_check(bus_conn_recv_nb(&conn, &out) == 1,
 	    "nb: partial payload returns 1");
 
 	/* Remaining payload bytes. */
-	CHECK((ssize_t)(total - split) ==
+	tally_check((ssize_t)(total - split) ==
 	    write(sv[1], (uint8_t *)&msg + split, total - split),
 	    "nb: wrote rest of payload");
-	CHECK(bus_conn_recv_nb(&conn, &out) == 0,
+	tally_check(bus_conn_recv_nb(&conn, &out) == 0,
 	    "nb: completed payload returns 0");
-	CHECK(out.hdr.type == BUS_MSG_SURFACE_CREATE,
+	tally_check(out.hdr.type == BUS_MSG_SURFACE_CREATE,
 	    "nb: partial-payload correct type");
 
 	close(sv[0]);
@@ -730,7 +722,7 @@ test_nb_eof(void)
 
 	close(sv[1]);
 
-	CHECK(bus_conn_recv_nb(&conn, &msg) == -1,
+	tally_check(bus_conn_recv_nb(&conn, &msg) == -1,
 	    "nb: EOF returns -1");
 
 	close(sv[0]);
@@ -761,22 +753,22 @@ test_nb_keymap_inband(void)
 	receiver.handshake_done = 1;
 	bus_conn_set_nonblock(&receiver);
 
-	CHECK(bus_conn_send_keymap(&sender, km, sizeof(km)) == 0,
+	tally_check(bus_conn_send_keymap(&sender, km, sizeof(km)) == 0,
 	    "keymap: send in-band");
-	CHECK(bus_conn_recv_nb(&receiver, &out) == 0,
+	tally_check(bus_conn_recv_nb(&receiver, &out) == 0,
 	    "keymap: recv_nb returns the message");
-	CHECK(out.hdr.type == BUS_MSG_KEYMAP,
+	tally_check(out.hdr.type == BUS_MSG_KEYMAP,
 	    "keymap: type is KEYMAP");
 
 	got = bus_conn_take_keymap(&receiver, &got_len);
-	CHECK(got != NULL && got_len == sizeof(km) &&
+	tally_check(got != NULL && got_len == sizeof(km) &&
 	    memcmp(got, km, sizeof(km)) == 0,
 	    "keymap: bytes round-trip intact");
 	free(got);
 
 	/* Handed over exactly once. */
 	got = bus_conn_take_keymap(&receiver, &got_len);
-	CHECK(got == NULL && got_len == 0,
+	tally_check(got == NULL && got_len == 0,
 	    "keymap: nothing left to take");
 
 	close(sv[0]);
@@ -812,21 +804,21 @@ test_nb_keymap_partial(void)
 
 	/* Header + half the keymap, then recv_nb must want more. */
 	split = (size_t)hdr.len / 2;
-	CHECK(write(sv[1], &hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr) &&
+	tally_check(write(sv[1], &hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr) &&
 	    write(sv[1], km, split) == (ssize_t)split,
 	    "keymap: wrote header + half the text");
-	CHECK(bus_conn_recv_nb(&conn, &out) == 1,
+	tally_check(bus_conn_recv_nb(&conn, &out) == 1,
 	    "keymap: partial text returns 1");
 
 	total = sizeof(km);
-	CHECK(write(sv[1], km + split, total - split) ==
+	tally_check(write(sv[1], km + split, total - split) ==
 	    (ssize_t)(total - split),
 	    "keymap: wrote the rest of the text");
-	CHECK(bus_conn_recv_nb(&conn, &out) == 0,
+	tally_check(bus_conn_recv_nb(&conn, &out) == 0,
 	    "keymap: completed text returns 0");
 
 	got = bus_conn_take_keymap(&conn, &got_len);
-	CHECK(got != NULL && got_len == sizeof(km) &&
+	tally_check(got != NULL && got_len == sizeof(km) &&
 	    memcmp(got, km, sizeof(km)) == 0,
 	    "keymap: split text reassembles intact");
 	free(got);
@@ -860,11 +852,11 @@ test_nb_keymap_rejected_at_compositor(void)
 	hdr.len = BUS_KEYMAP_MAX;	/* a large would-be allocation */
 	hdr.seq = 0;
 
-	CHECK(write(sv[1], &hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr),
+	tally_check(write(sv[1], &hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr),
 	    "keymap: wrote a KEYMAP header at a compositor conn");
-	CHECK(bus_conn_recv_nb(&conn, &out) == -1,
+	tally_check(bus_conn_recv_nb(&conn, &out) == -1,
 	    "keymap: compositor conn rejects an inbound keymap");
-	CHECK(conn.recv_keymap == NULL,
+	tally_check(conn.recv_keymap == NULL,
 	    "keymap: rejected keymap allocated no buffer");
 
 	close(sv[0]);
@@ -889,11 +881,11 @@ test_nb_keymap_limits(void)
 		return;
 	bus_conn_init(&sender, p[0], BUS_ROLE_COMPOSITOR);
 	sender.handshake_done = 1;
-	CHECK(bus_conn_send_keymap(&sender, NULL, 1) == -1,
+	tally_check(bus_conn_send_keymap(&sender, NULL, 1) == -1,
 	    "keymap: send rejects NULL text");
-	CHECK(bus_conn_send_keymap(&sender, &one, 0) == -1,
+	tally_check(bus_conn_send_keymap(&sender, &one, 0) == -1,
 	    "keymap: send rejects zero size");
-	CHECK(bus_conn_send_keymap(&sender, &one,
+	tally_check(bus_conn_send_keymap(&sender, &one,
 	    (size_t)BUS_KEYMAP_MAX + 1) == -1,
 	    "keymap: send rejects over-limit size");
 	close(p[0]);
@@ -910,9 +902,9 @@ test_nb_keymap_limits(void)
 	hdr.type = BUS_MSG_KEYMAP;
 	hdr.len = (uint64_t)BUS_KEYMAP_MAX + 1;
 	hdr.seq = 0;
-	CHECK(write(sv[1], &hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr),
+	tally_check(write(sv[1], &hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr),
 	    "keymap: wrote over-limit header");
-	CHECK(bus_conn_recv_nb(&conn, &out) == -1,
+	tally_check(bus_conn_recv_nb(&conn, &out) == -1,
 	    "keymap: recv_nb rejects over-limit header");
 
 	close(sv[0]);
@@ -945,7 +937,7 @@ test_send_dead_peer(void)
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_PING;
 	msg.hdr.len = 0;
-	CHECK(bus_conn_send(&conn, &msg) == -1,
+	tally_check(bus_conn_send(&conn, &msg) == -1,
 	    "dead peer: send returns -1, never SIGPIPE");
 	close(sv[0]);
 }
@@ -974,7 +966,7 @@ test_send_fd_dead_peer(void)
 	msg.hdr.len = sizeof(msg.u.shm_create);
 	msg.u.shm_create.shm_id = 1;
 	msg.u.shm_create.size = 4096;
-	CHECK(bus_conn_send_fd(&conn, &msg, pv[0]) == -1,
+	tally_check(bus_conn_send_fd(&conn, &msg, pv[0]) == -1,
 	    "dead peer: send_fd returns -1, never SIGPIPE");
 	close(pv[0]);
 	close(pv[1]);
@@ -997,17 +989,17 @@ test_nb_multiple_messages(void)
 	raw_send_msg(sv[1], BUS_MSG_SURFACE_CREATE, 0);
 	raw_send_msg(sv[1], BUS_MSG_SURFACE_DESTROY, 1);
 
-	CHECK(bus_conn_recv_nb(&conn, &out) == 0,
+	tally_check(bus_conn_recv_nb(&conn, &out) == 0,
 	    "nb: first of two returns 0");
-	CHECK(out.hdr.type == BUS_MSG_SURFACE_CREATE,
+	tally_check(out.hdr.type == BUS_MSG_SURFACE_CREATE,
 	    "nb: first msg is SURFACE_CREATE");
 
-	CHECK(bus_conn_recv_nb(&conn, &out) == 0,
+	tally_check(bus_conn_recv_nb(&conn, &out) == 0,
 	    "nb: second of two returns 0");
-	CHECK(out.hdr.type == BUS_MSG_SURFACE_DESTROY,
+	tally_check(out.hdr.type == BUS_MSG_SURFACE_DESTROY,
 	    "nb: second msg is SURFACE_DESTROY");
 
-	CHECK(bus_conn_recv_nb(&conn, &out) == 1,
+	tally_check(bus_conn_recv_nb(&conn, &out) == 1,
 	    "nb: drained, returns 1");
 
 	close(sv[0]);
@@ -1033,7 +1025,7 @@ test_nb_direction_enforcement(void)
 
 	raw_send_msg(sv[1], BUS_MSG_KEY, 0);
 
-	CHECK(bus_conn_recv_nb(&conn, &out) == -1,
+	tally_check(bus_conn_recv_nb(&conn, &out) == -1,
 	    "nb: direction violation returns -1");
 
 	close(sv[0]);
@@ -1073,20 +1065,20 @@ test_send_recv_fd(void)
 	msg.u.shm_create.shm_id = 1;
 	msg.u.shm_create.size = 4096;
 
-	CHECK(bus_conn_send_fd(&sender, &msg, pv[0]) == 0,
+	tally_check(bus_conn_send_fd(&sender, &msg, pv[0]) == 0,
 	    "fd: send_fd succeeds");
 	(void)close(pv[0]);	/* close our copy of the read end */
 
-	CHECK(bus_conn_recv_fd(&receiver, &out, &recv_fd) == 0,
+	tally_check(bus_conn_recv_fd(&receiver, &out, &recv_fd) == 0,
 	    "fd: recv_fd succeeds");
-	CHECK(recv_fd >= 0, "fd: received fd is valid");
-	CHECK(out.hdr.type == BUS_MSG_SHM_CREATE, "fd: correct type");
-	CHECK(out.u.shm_create.shm_id == 1, "fd: correct shm_id");
-	CHECK(out.u.shm_create.size == 4096, "fd: correct size");
+	tally_check(recv_fd >= 0, "fd: received fd is valid");
+	tally_check(out.hdr.type == BUS_MSG_SHM_CREATE, "fd: correct type");
+	tally_check(out.u.shm_create.shm_id == 1, "fd: correct shm_id");
+	tally_check(out.u.shm_create.size == 4096, "fd: correct size");
 
 	/* Verify the fd works. */
-	CHECK(write(pv[1], "shm!", 4) == 4, "fd: wrote to pipe");
-	CHECK(read(recv_fd, buf, 4) == 4 &&
+	tally_check(write(pv[1], "shm!", 4) == 4, "fd: wrote to pipe");
+	tally_check(read(recv_fd, buf, 4) == 4 &&
 	    memcmp(buf, "shm!", 4) == 0,
 	    "fd: read from received fd matches");
 
@@ -1120,14 +1112,14 @@ test_recv_fd_no_fd(void)
 	msg.hdr.len = sizeof(msg.u.shm_destroy);
 	msg.u.shm_destroy.shm_id = 1;
 
-	CHECK(bus_conn_send_fd(&sender, &msg, -1) == 0,
+	tally_check(bus_conn_send_fd(&sender, &msg, -1) == 0,
 	    "fd: send_fd without fd succeeds");
 
-	CHECK(bus_conn_recv_fd(&receiver, &out, &recv_fd) == 0,
+	tally_check(bus_conn_recv_fd(&receiver, &out, &recv_fd) == 0,
 	    "fd: recv_fd without fd succeeds");
-	CHECK(recv_fd == -1, "fd: no fd received when none sent");
-	CHECK(out.hdr.type == BUS_MSG_SHM_DESTROY, "fd: correct type");
-	CHECK(out.u.shm_destroy.shm_id == 1, "fd: correct shm_id");
+	tally_check(recv_fd == -1, "fd: no fd received when none sent");
+	tally_check(out.hdr.type == BUS_MSG_SHM_DESTROY, "fd: correct type");
+	tally_check(out.u.shm_destroy.shm_id == 1, "fd: correct shm_id");
 
 	(void)close(sv[0]);
 	(void)close(sv[1]);
@@ -1222,22 +1214,23 @@ test_fd_extra(void)
 	for (n = 2; n <= 3; n++) {
 		if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0,
 		    sv) != 0 || send_fds(sv[1], n, rd) != 0) {
-			CHECK(0, "fd extra: setup");
+			tally_check(0, "fd extra: setup");
 			return;
 		}
 		bus_conn_init(&c, sv[0], BUS_ROLE_COMPOSITOR);
 		c.handshake_done = 1;
 		if (n == 2) {
-			CHECK(bus_conn_recv_fd(&c, &out, &fd) == 0 &&
+			tally_check(bus_conn_recv_fd(&c, &out, &fd) == 0 &&
 			    fd >= 0 && pipe_eof(rd[1]) && !pipe_eof(rd[0]),
 			    "fd extra: two fds, blocking: the first kept, the "
 			    "second closed");
 			if (fd >= 0)
 				(void)close(fd);
-			CHECK(pipe_eof(rd[0]), "fd extra: the kept one is "
+			tally_check(pipe_eof(rd[0]),
+			    "fd extra: the kept one is "
 			    "the caller's to close");
 		} else {
-			CHECK(bus_conn_recv_fd(&c, &out, &fd) == -1 &&
+			tally_check(bus_conn_recv_fd(&c, &out, &fd) == -1 &&
 			    fd == -1 && pipe_eof(rd[0]) && pipe_eof(rd[1]) &&
 			    pipe_eof(rd[2]), "fd extra: three fds, blocking: "
 			    "truncated, refused, none leaked");
@@ -1251,24 +1244,24 @@ test_fd_extra(void)
 	for (n = 2; n <= 3; n++) {
 		if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0,
 		    sv) != 0 || send_fds(sv[1], n, rd) != 0) {
-			CHECK(0, "fd extra nb: setup");
+			tally_check(0, "fd extra nb: setup");
 			return;
 		}
 		bus_conn_init(&c, sv[0], BUS_ROLE_COMPOSITOR);
 		c.handshake_done = 1;
 		(void)bus_conn_set_nonblock(&c);
 		if (n == 2) {
-			CHECK(bus_conn_recv_nb(&c, &out) == 0 &&
+			tally_check(bus_conn_recv_nb(&c, &out) == 0 &&
 			    pipe_eof(rd[1]) && !pipe_eof(rd[0]),
 			    "fd extra: two fds, nb: the first pending, the "
 			    "second closed");
 			fd = bus_conn_take_fd(&c);
-			CHECK(fd >= 0 && !pipe_eof(rd[0]),
+			tally_check(fd >= 0 && !pipe_eof(rd[0]),
 			    "fd extra: nb: the first taken");
 			if (fd >= 0)
 				(void)close(fd);
 		} else {
-			CHECK(bus_conn_recv_nb(&c, &out) == -1 &&
+			tally_check(bus_conn_recv_nb(&c, &out) == -1 &&
 			    c.recv_fd == -1 && pipe_eof(rd[0]) &&
 			    pipe_eof(rd[1]) && pipe_eof(rd[2]),
 			    "fd extra: three fds, nb: truncated, refused, "
@@ -1295,16 +1288,16 @@ test_fd_pending_on_error(void)
 
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0 ||
 	    send_fds(sv[1], 1, rd) != 0) {
-		CHECK(0, "fd pending: setup");
+		tally_check(0, "fd pending: setup");
 		return;
 	}
 	bus_conn_init(&c, sv[0], BUS_ROLE_COMPOSITOR);
 	c.handshake_done = 1;
 	(void)bus_conn_set_nonblock(&c);
-	CHECK(bus_conn_recv_nb(&c, &out) == 0 && c.recv_fd >= 0 &&
+	tally_check(bus_conn_recv_nb(&c, &out) == 0 && c.recv_fd >= 0 &&
 	    !pipe_eof(rd[0]), "fd pending: an SHM_CREATE, its fd pending");
 	(void)raw_send_msg(sv[1], BUS_MSG_KEY, 1);
-	CHECK(bus_conn_recv_nb(&c, &out) == -1 && c.recv_fd == -1 &&
+	tally_check(bus_conn_recv_nb(&c, &out) == -1 && c.recv_fd == -1 &&
 	    pipe_eof(rd[0]), "fd pending: a failed receive closes it");
 	(void)close(rd[0]);
 	(void)close(sv[0]);
@@ -1333,7 +1326,7 @@ test_recv_fd_fail_closes(void)
 	for (i = 0; i < 2; i++) {
 		if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0 ||
 		    nb_pipe(pv) != 0) {
-			CHECK(0, "recv_fd fail: setup");
+			tally_check(0, "recv_fd fail: setup");
 			return;
 		}
 		memset(&hdr, 0, sizeof(hdr));
@@ -1353,15 +1346,15 @@ test_recv_fd_fail_closes(void)
 		cp->cmsg_len = CMSG_LEN(sizeof(int));
 		memcpy(CMSG_DATA(cp), &pv[1], sizeof(int));
 		if (sendmsg(sv[1], &mh, 0) != (ssize_t)sizeof(hdr)) {
-			CHECK(0, "recv_fd fail: send");
+			tally_check(0, "recv_fd fail: send");
 			return;
 		}
 		(void)close(pv[1]);
 		(void)close(sv[1]);	/* the payload never comes */
 		bus_conn_init(&c, sv[0], BUS_ROLE_COMPOSITOR);
 		c.handshake_done = 1;
-		CHECK(bus_conn_recv_fd(&c, &out, &fd) == -1 && fd == -1 &&
-		    pipe_eof(pv[0]), i == 0 ?
+		tally_check(bus_conn_recv_fd(&c, &out, &fd) == -1 && fd == -1 &&
+		    pipe_eof(pv[0]), "%s", i == 0 ?
 		    "recv_fd fail: an unknown type, its fd closed" :
 		    "recv_fd fail: a payload cut short, its fd closed");
 		(void)close(pv[0]);
@@ -1381,7 +1374,7 @@ test_conn_close(void)
 
 	if (nb_pipe(pv) != 0 ||
 	    socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) {
-		CHECK(0, "close: setup");
+		tally_check(0, "close: setup");
 		return;
 	}
 	bus_conn_init(&c, sv[0], BUS_ROLE_COMPOSITOR);
@@ -1389,11 +1382,11 @@ test_conn_close(void)
 	c.recv_keymap = malloc(16);
 	c.recv_keymap_len = 16;
 	bus_conn_close(&c);
-	CHECK(c.recv_fd == -1 && c.recv_keymap == NULL &&
+	tally_check(c.recv_fd == -1 && c.recv_keymap == NULL &&
 	    c.recv_keymap_len == 0 && pipe_eof(pv[0]),
 	    "close: the pending fd closed, the keymap freed");
 	bus_conn_close(&c);
-	CHECK(c.recv_fd == -1 && fcntl(sv[0], F_GETFD) != -1,
+	tally_check(c.recv_fd == -1 && fcntl(sv[0], F_GETFD) != -1,
 	    "close: twice is safe, and conn->fd is the caller's");
 	(void)close(pv[0]);
 	(void)close(sv[0]);
@@ -1441,26 +1434,27 @@ test_hello_split(void)
 	char		what[64];
 
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) {
-		CHECK(0, "hello split: socketpair");
+		tally_check(0, "hello split: socketpair");
 		return;
 	}
 	bus_conn_init(&cli, sv[0], BUS_ROLE_COMPOSITOR);
 	bus_conn_init(&srv, sv[1], BUS_ROLE_SESSION);
 	(void)bus_conn_set_nonblock(&cli);
-	CHECK(bus_conn_hello_send(&cli) == 0 && bus_conn_recv(&srv, &msg) == 0 &&
+	tally_check(bus_conn_hello_send(&cli) == 0 && bus_conn_recv(&srv,
+	    &msg) == 0 &&
 	    msg.hdr.type == BUS_MSG_HELLO &&
 	    msg.u.hello.version_minor == BUS_VERSION_MINOR,
 	    "hello split: HELLO sent, our minor in it");
-	CHECK(bus_conn_recv_nb(&cli, &msg) == 1 && !cli.handshake_done,
+	tally_check(bus_conn_recv_nb(&cli, &msg) == 1 && !cli.handshake_done,
 	    "hello split: no ACK yet: the client does not wait");
 	send_ack(&srv, BUS_ENDIAN_MAGIC, 0, BUS_VERSION_MAJOR, 1);
 	while ((rc = bus_conn_recv_nb(&cli, &msg)) == 1)
 		continue;
-	CHECK(rc == 0 && bus_conn_hello_take(&cli, &msg) == 0 &&
+	tally_check(rc == 0 && bus_conn_hello_take(&cli, &msg) == 0 &&
 	    cli.handshake_done && cli.peer_minor == 1 &&
 	    cli.peer_major == BUS_VERSION_MAJOR,
 	    "hello split: the ACK taken from recv_nb, a minor 1 peer seen");
-	CHECK(bus_conn_hello_take(&cli, &msg) == 0,
+	tally_check(bus_conn_hello_take(&cli, &msg) == 0,
 	    "hello split: take is a check, not a receive");
 	(void)close(sv[0]);
 	(void)close(sv[1]);
@@ -1474,13 +1468,14 @@ test_hello_split(void)
 		bus_conn_init(&cli, -1, BUS_ROLE_COMPOSITOR);
 		(void)snprintf(what, sizeof(what), "hello split: a bad %s "
 		    "refused", bad[i].what);
-		CHECK(bus_conn_hello_take(&cli, &msg) == -1 &&
-		    !cli.handshake_done, what);
+		tally_check(bus_conn_hello_take(&cli, &msg) == -1 &&
+		    !cli.handshake_done, "%s", what);
 	}
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_PONG;
 	bus_conn_init(&cli, -1, BUS_ROLE_COMPOSITOR);
-	CHECK(bus_conn_hello_take(&cli, &msg) == -1 && !cli.handshake_done,
+	tally_check(bus_conn_hello_take(&cli, &msg) == -1 &&
+	    !cli.handshake_done,
 	    "hello split: another type is no ACK");
 }
 
@@ -1530,15 +1525,15 @@ test_nb_recovery_after_error(void)
 		(void)write(sv[1], &bad, sizeof(bad));
 	}
 
-	CHECK(bus_conn_recv_nb(&conn, &out) == -1,
+	tally_check(bus_conn_recv_nb(&conn, &out) == -1,
 	    "nb: invalid type returns -1");
 
 	/* Now send valid PING — state machine must be clean. */
 	raw_send_msg(sv[1], BUS_MSG_PING, 0);
 
-	CHECK(bus_conn_recv_nb(&conn, &out) == 0,
+	tally_check(bus_conn_recv_nb(&conn, &out) == 0,
 	    "nb: recovery after error succeeds");
-	CHECK(out.hdr.type == BUS_MSG_PING,
+	tally_check(out.hdr.type == BUS_MSG_PING,
 	    "nb: recovered msg is PING");
 
 	close(sv[0]);
@@ -1563,7 +1558,7 @@ test_nb_hello_replay(void)
 
 	raw_send_msg(sv[1], BUS_MSG_HELLO, 0);
 
-	CHECK(bus_conn_recv_nb(&conn, &out) == -1,
+	tally_check(bus_conn_recv_nb(&conn, &out) == -1,
 	    "nb: post-handshake HELLO rejected");
 
 	close(sv[0]);
@@ -1588,12 +1583,12 @@ test_nb_sequence_violation(void)
 
 	/* First message seq=0 accepted. */
 	raw_send_msg(sv[1], BUS_MSG_SURFACE_CREATE, 0);
-	CHECK(bus_conn_recv_nb(&conn, &out) == 0,
+	tally_check(bus_conn_recv_nb(&conn, &out) == 0,
 	    "nb: seq 0 accepted");
 
 	/* Skip seq=1, send seq=5 — must reject. */
 	raw_send_msg(sv[1], BUS_MSG_SURFACE_DESTROY, 5);
-	CHECK(bus_conn_recv_nb(&conn, &out) == -1,
+	tally_check(bus_conn_recv_nb(&conn, &out) == -1,
 	    "nb: seq skip rejected");
 
 	close(sv[0]);
@@ -1632,13 +1627,13 @@ test_recv_fd_direction_closes_fd(void)
 	msg.u.shm_create.shm_id = 1;
 	msg.u.shm_create.size = 4096;
 
-	CHECK(bus_conn_send_fd(&sender, &msg, pv[0]) == 0,
+	tally_check(bus_conn_send_fd(&sender, &msg, pv[0]) == 0,
 	    "fd: sent SHM_CREATE with fd to wrong role");
 	(void)close(pv[0]);
 
-	CHECK(bus_conn_recv_fd(&receiver, &out, &recv_fd) == -1,
+	tally_check(bus_conn_recv_fd(&receiver, &out, &recv_fd) == -1,
 	    "fd: direction violation returns -1");
-	CHECK(recv_fd == -1,
+	tally_check(recv_fd == -1,
 	    "fd: direction violation closed received fd");
 
 	(void)close(pv[1]);
@@ -1655,7 +1650,7 @@ test_nb_set_nonblock_bad_fd(void)
 	struct bus_conn	conn;
 
 	bus_conn_init(&conn, -1, BUS_ROLE_COMPOSITOR);
-	CHECK(bus_conn_set_nonblock(&conn) == -1,
+	tally_check(bus_conn_set_nonblock(&conn) == -1,
 	    "nb: set_nonblock on fd -1 returns -1");
 }
 
@@ -1740,21 +1735,21 @@ test_stream_pty(void)
 	int		mfd, sfd, sv[2], pv[2], status;
 
 	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) {
-		CHECK(0, "stream: socketpair");
+		tally_check(0, "stream: socketpair");
 		return;
 	}
 	bus_conn_init(&conn, sv[0], BUS_ROLE_COMPOSITOR);
-	CHECK(conn.stream == 0, "stream: a socket is not a stream");
+	tally_check(conn.stream == 0, "stream: a socket is not a stream");
 	close(sv[0]);
 	close(sv[1]);
 
 	if (pty_raw_pair(&mfd, &sfd) != 0) {
-		CHECK(0, "stream: openpty");
+		tally_check(0, "stream: openpty");
 		return;
 	}
 	pid = fork();
 	if (pid < 0) {
-		CHECK(0, "stream: fork");
+		tally_check(0, "stream: fork");
 		close(mfd);
 		close(sfd);
 		return;
@@ -1767,45 +1762,47 @@ test_stream_pty(void)
 	close(sfd);
 
 	bus_conn_init(&conn, mfd, BUS_ROLE_COMPOSITOR);
-	CHECK(conn.stream == 1, "stream: a pty is judged a stream");
+	tally_check(conn.stream == 1, "stream: a pty is judged a stream");
 	if (bus_conn_handshake_client(&conn) != 0) {
 		/*
 		 * Nothing below can be waited for: the server never saw
 		 * a HELLO and would hold every read forever.  The cases
 		 * it would have run are failures, not silence.
 		 */
-		CHECK(0, "stream: handshake over a byte stream");
-		CHECK(0, "stream: SURFACE_CREATE arrives intact");
-		CHECK(0, "stream: the lifecycle arrives in order");
-		CHECK(0, "stream: ping/pong");
-		CHECK(0, "stream: SURFACE_CLOSE answered by SURFACE_DESTROY");
-		CHECK(0, "stream: send_fd is refused with ENOTSOCK");
-		CHECK(0, "stream: send_fd without a descriptor is a send");
-		CHECK(0, "stream: server exited cleanly");
+		tally_check(0, "stream: handshake over a byte stream");
+		tally_check(0, "stream: SURFACE_CREATE arrives intact");
+		tally_check(0, "stream: the lifecycle arrives in order");
+		tally_check(0, "stream: ping/pong");
+		tally_check(0,
+		    "stream: SURFACE_CLOSE answered by SURFACE_DESTROY");
+		tally_check(0, "stream: send_fd is refused with ENOTSOCK");
+		tally_check(0,
+		    "stream: send_fd without a descriptor is a send");
+		tally_check(0, "stream: server exited cleanly");
 		kill(pid, SIGKILL);
 		close(mfd);
 		waitpid(pid, &status, 0);
 		return;
 	}
-	CHECK(1, "stream: handshake over a byte stream");
-	CHECK(bus_conn_recv(&conn, &msg) == 0 &&
+	tally_check(1, "stream: handshake over a byte stream");
+	tally_check(bus_conn_recv(&conn, &msg) == 0 &&
 	    msg.hdr.type == BUS_MSG_SURFACE_CREATE &&
 	    msg.u.surface_create.surface_id == 42,
 	    "stream: SURFACE_CREATE arrives intact");
-	CHECK(bus_conn_recv(&conn, &msg) == 0 &&
+	tally_check(bus_conn_recv(&conn, &msg) == 0 &&
 	    msg.hdr.type == BUS_MSG_SURFACE_DAMAGE &&
 	    bus_conn_recv(&conn, &msg) == 0 &&
 	    msg.hdr.type == BUS_MSG_SURFACE_RESIZE &&
 	    bus_conn_recv(&conn, &msg) == 0 &&
 	    msg.hdr.type == BUS_MSG_SURFACE_DESTROY,
 	    "stream: the lifecycle arrives in order");
-	CHECK(bus_conn_ping(&conn) == 0, "stream: ping/pong");
+	tally_check(bus_conn_ping(&conn) == 0, "stream: ping/pong");
 
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_SURFACE_CLOSE;
 	msg.hdr.len = sizeof(msg.u.surface_close);
 	msg.u.surface_close.surface_id = 7;
-	CHECK(bus_conn_send(&conn, &msg) == 0 &&
+	tally_check(bus_conn_send(&conn, &msg) == 0 &&
 	    bus_conn_recv(&conn, &msg) == 0 &&
 	    msg.hdr.type == BUS_MSG_SURFACE_DESTROY &&
 	    msg.u.surface_destroy.surface_id == 7,
@@ -1819,20 +1816,20 @@ test_stream_pty(void)
 		msg.u.shm_create.shm_id = 1;
 		msg.u.shm_create.size = 4096;
 		errno = 0;
-		CHECK(bus_conn_send_fd(&conn, &msg, pv[0]) == -1 &&
+		tally_check(bus_conn_send_fd(&conn, &msg, pv[0]) == -1 &&
 		    errno == ENOTSOCK,
 		    "stream: send_fd is refused with ENOTSOCK");
 		close(pv[0]);
 		close(pv[1]);
 	} else
-		CHECK(0, "stream: pipe");
+		tally_check(0, "stream: pipe");
 
 	/* Without a descriptor, send_fd is a plain send. */
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
 	msg.hdr.len = sizeof(msg.u.surface_configure);
 	msg.u.surface_configure.surface_id = 7;
-	CHECK(bus_conn_send_fd(&conn, &msg, -1) == 0 &&
+	tally_check(bus_conn_send_fd(&conn, &msg, -1) == 0 &&
 	    bus_conn_recv(&conn, &msg) == 0 &&
 	    msg.hdr.type == BUS_MSG_PONG,
 	    "stream: send_fd without a descriptor is a send");
@@ -1844,7 +1841,7 @@ test_stream_pty(void)
 		kill(pid, SIGKILL);	/* a server never told never leaves */
 	close(mfd);
 	waitpid(pid, &status, 0);
-	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	tally_check(WIFEXITED(status) && WEXITSTATUS(status) == 0,
 	    "stream: server exited cleanly");
 }
 
@@ -1863,7 +1860,7 @@ test_stream_nb(void)
 	size_t		half;
 
 	if (pty_raw_pair(&mfd, &sfd) != 0) {
-		CHECK(0, "stream nb: openpty");
+		tally_check(0, "stream nb: openpty");
 		return;
 	}
 	bus_conn_init(&conn, mfd, BUS_ROLE_COMPOSITOR);
@@ -1871,7 +1868,7 @@ test_stream_nb(void)
 
 	raw_send_msg(sfd, BUS_MSG_SHM_DESTROY, 0);
 	fd = 12345;
-	CHECK(bus_conn_recv_fd(&conn, &out, &fd) == 0 &&
+	tally_check(bus_conn_recv_fd(&conn, &out, &fd) == 0 &&
 	    out.hdr.type == BUS_MSG_SHM_DESTROY && fd == -1,
 	    "stream nb: recv_fd delivers the message and no descriptor");
 
@@ -1881,10 +1878,11 @@ test_stream_nb(void)
 	msg.hdr.seq = 1;
 	msg.hdr.len = 0;
 	half = sizeof(msg.hdr) / 2;
-	CHECK(write(sfd, &msg, half) == (ssize_t)half && pty_readable(mfd) &&
+	tally_check(write(sfd, &msg, half) == (ssize_t)half &&
+	    pty_readable(mfd) &&
 	    bus_conn_recv_nb(&conn, &out) == 1,
 	    "stream nb: half a header is incomplete");
-	CHECK(write(sfd, (const uint8_t *)&msg + half,
+	tally_check(write(sfd, (const uint8_t *)&msg + half,
 	    sizeof(msg.hdr) - half) == (ssize_t)(sizeof(msg.hdr) - half) &&
 	    pty_readable(mfd) &&
 	    bus_conn_recv_nb(&conn, &out) == 0 &&
@@ -1892,7 +1890,7 @@ test_stream_nb(void)
 	    "stream nb: the rest completes the PING");
 
 	close(sfd);
-	CHECK(pty_readable(mfd) && bus_conn_recv_nb(&conn, &out) == -1,
+	tally_check(pty_readable(mfd) && bus_conn_recv_nb(&conn, &out) == -1,
 	    "stream nb: a closed stream returns -1");
 	close(mfd);
 }
@@ -1912,7 +1910,7 @@ test_buf_fds(void)
 
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0 ||
 	    nb_pipe(pv) != 0) {
-		CHECK(0, "buf fds: setup");
+		tally_check(0, "buf fds: setup");
 		return;
 	}
 	bus_conn_init(&c, sv[0], BUS_ROLE_COMPOSITOR);
@@ -1923,7 +1921,7 @@ test_buf_fds(void)
 	memset(&m, 0, sizeof(m));
 	m.hdr.type = BUS_MSG_BUF_ADD;
 	m.hdr.len = sizeof(m.u.buf_add);
-	CHECK(bus_conn_send_fd(&s, &m, pv[1]) == 0 &&
+	tally_check(bus_conn_send_fd(&s, &m, pv[1]) == 0 &&
 	    bus_conn_recv_nb(&c, &out) == 0 &&
 	    out.hdr.type == BUS_MSG_BUF_ADD &&
 	    (fd = bus_conn_take_fd(&c)) >= 0, "buf fds: BUF_ADD's fd taken");
@@ -1932,7 +1930,7 @@ test_buf_fds(void)
 
 	m.hdr.type = BUS_MSG_BUF_FRAME;
 	m.hdr.len = sizeof(m.u.buf_frame);
-	CHECK(bus_conn_send_fd(&s, &m, pv[1]) == 0 &&
+	tally_check(bus_conn_send_fd(&s, &m, pv[1]) == 0 &&
 	    bus_conn_recv_nb(&c, &out) == 0 &&
 	    out.hdr.type == BUS_MSG_BUF_FRAME &&
 	    bus_conn_take_fd(&c) == -1, "buf fds: an fd beside BUF_FRAME "
@@ -1940,15 +1938,17 @@ test_buf_fds(void)
 
 	m.hdr.type = BUS_MSG_BUF_ADD;
 	m.hdr.len = sizeof(m.u.buf_add);
-	CHECK(bus_conn_send_fd(&s, &m, pv[1]) == 0 &&
+	tally_check(bus_conn_send_fd(&s, &m, pv[1]) == 0 &&
 	    bus_conn_recv_nb(&c, &out) == 0, "buf fds: a BUF_ADD, its fd "
 	    "not taken");
 	m.hdr.type = BUS_MSG_BUF_REMOVE;
 	m.hdr.len = sizeof(m.u.buf_remove);
-	CHECK(bus_conn_send(&s, &m) == 0 && bus_conn_recv_nb(&c, &out) == 0 &&
+	tally_check(bus_conn_send(&s, &m) == 0 && bus_conn_recv_nb(&c,
+	    &out) == 0 &&
 	    bus_conn_take_fd(&c) == -1, "buf fds: the next message closed it");
 	(void)close(pv[1]);
-	CHECK(pipe_eof(pv[0]), "buf fds: no copy of the write end is left");
+	tally_check(pipe_eof(pv[0]),
+	    "buf fds: no copy of the write end is left");
 	(void)close(pv[0]);
 	bus_conn_close(&c);
 	(void)close(sv[0]);
@@ -1980,7 +1980,7 @@ buf_queue_run(int wfd, int rfd, const char *what)
 	m.hdr.type = BUS_MSG_PING;
 	(void)snprintf(name, sizeof(name), "buf queue, %s: a blocking fd "
 	    "never queues", what);
-	CHECK(bus_conn_queue(&c, &m, -1) == -1, name);
+	tally_check(bus_conn_queue(&c, &m, -1) == -1, "%s", name);
 	(void)bus_conn_set_nonblock(&c);
 
 	m.hdr.type = BUS_MSG_SURFACE_CONFIGURE;
@@ -2008,14 +2008,15 @@ buf_queue_run(int wfd, int rfd, const char *what)
 	}
 	(void)snprintf(name, sizeof(name), "buf queue, %s: never waits; what "
 	    "does not fit dropped whole", what);
-	CHECK(queued >= 2 && i >= 1000 && i < 10000 && dropped > 0 &&
+	tally_check(queued >= 2 && i >= 1000 && i < 10000 && dropped > 0 &&
 	    c.out_dropped == (uint64_t)dropped && bus_conn_queued(&c) > 0 &&
-	    bus_conn_queued(&c) <= BUS_OUT_MAX, name);
+	    bus_conn_queued(&c) <= BUS_OUT_MAX, "%s", name);
 	(void)snprintf(name, sizeof(name), "buf queue, %s: a direct send "
 	    "refused while bytes wait", what);
-	CHECK(bus_conn_send(&c, &m) == -1 && errno == EBUSY, name);
+	tally_check(bus_conn_send(&c, &m) == -1 && errno == EBUSY, "%s", name);
 	if (!c.stream && pipe(pv) == 0) {
-		CHECK(bus_conn_send_fd(&c, &m, pv[1]) == -1 && errno == EBUSY,
+		tally_check(bus_conn_send_fd(&c, &m, pv[1]) == -1 &&
+		    errno == EBUSY,
 		    "buf queue: a send with an fd refused while bytes wait");
 		(void)close(pv[0]);
 		(void)close(pv[1]);
@@ -2024,7 +2025,7 @@ buf_queue_run(int wfd, int rfd, const char *what)
 	m.hdr.len = sizeof(m.u.shm_create);
 	(void)snprintf(name, sizeof(name), "buf queue, %s: an fd's message "
 	    "without its fd refused", what);
-	CHECK(bus_conn_queue(&c, &m, -1) == -1, name);
+	tally_check(bus_conn_queue(&c, &m, -1) == -1, "%s", name);
 
 	/* The peer drains; dom0 flushes as it can. */
 	for (i = 0; i < 100000 && got < queued; i++) {
@@ -2036,8 +2037,8 @@ buf_queue_run(int wfd, int rfd, const char *what)
 	}
 	(void)snprintf(name, sizeof(name), "buf queue, %s: drained, the "
 	    "stream parses whole, in order", what);
-	CHECK(got == queued && bus_conn_flush(&c) == 0 &&
-	    bus_conn_queued(&c) == 0, name);
+	tally_check(got == queued && bus_conn_flush(&c) == 0 &&
+	    bus_conn_queued(&c) == 0, "%s", name);
 	bus_conn_close(&c);
 	bus_conn_close(&s);
 }
@@ -2053,14 +2054,14 @@ test_buf_queue(void)
 	    setsockopt(sv[0], SOL_SOCKET, SO_SNDBUF, &small,
 	    sizeof(small)) != 0 || setsockopt(sv[1], SOL_SOCKET, SO_RCVBUF,
 	    &small, sizeof(small)) != 0) {
-		CHECK(0, "buf queue: setup");
+		tally_check(0, "buf queue: setup");
 		return;
 	}
 	buf_queue_run(sv[0], sv[1], "socket");
 	(void)close(sv[0]);
 	(void)close(sv[1]);
 	if (pipe(pv) != 0 || fcntl(pv[1], F_SETPIPE_SZ, small) < 0) {
-		CHECK(0, "buf queue: pipe setup");
+		tally_check(0, "buf queue: pipe setup");
 		return;
 	}
 	buf_queue_run(pv[1], pv[0], "byte stream");
@@ -2082,12 +2083,12 @@ test_src_add_queue(void)
 
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0 ||
 	    pipe(pv) != 0) {
-		CHECK(0, "src_add queue: setup");
+		tally_check(0, "src_add queue: setup");
 		return;
 	}
 	bus_conn_init(&c, sv[0], BUS_ROLE_COMPOSITOR);
 	if (bus_conn_set_nonblock(&c) != 0) {
-		CHECK(0, "src_add queue: nonblock");
+		tally_check(0, "src_add queue: nonblock");
 		return;
 	}
 	memset(&m, 0, sizeof(m));
@@ -2101,13 +2102,13 @@ test_src_add_queue(void)
 	m.u.src_add.planes = 1;
 	m.u.src_add.stride[0] = 256;
 	m.u.src_add.size = 16384;
-	CHECK(bus_conn_queue(&c, &m, -1) == 0,
+	tally_check(bus_conn_queue(&c, &m, -1) == 0,
 	    "src_add queue: an import's queues with no descriptor");
-	CHECK(bus_conn_queue(&c, &m, pv[0]) == -1,
+	tally_check(bus_conn_queue(&c, &m, pv[0]) == -1,
 	    "src_add queue: an import's with a descriptor refused");
 	m.u.src_add.kind = BUS_SRC_DMABUF;
 	m.u.src_add.size = 0;
-	CHECK(bus_conn_queue(&c, &m, -1) == -1,
+	tally_check(bus_conn_queue(&c, &m, -1) == -1,
 	    "src_add queue: a dma-buf's without its descriptor refused");
 	bus_conn_close(&c);
 	(void)close(sv[1]);
@@ -2163,7 +2164,7 @@ test_buf_give_queue(void)
 	    setsockopt(sv[0], SOL_SOCKET, SO_SNDBUF, &small,
 	    sizeof(small)) != 0 || setsockopt(sv[1], SOL_SOCKET, SO_RCVBUF,
 	    &small, sizeof(small)) != 0 || nb_pipe(xv) != 0) {
-		CHECK(0, "give queue: setup");
+		tally_check(0, "give queue: setup");
 		return;
 	}
 	bus_conn_init(&c, sv[0], BUS_ROLE_COMPOSITOR);
@@ -2175,21 +2176,22 @@ test_buf_give_queue(void)
 	memset(&m, 0, sizeof(m));
 	m.hdr.type = BUS_MSG_BUF_GIVE;
 	m.hdr.len = sizeof(m.u.buf_give);
-	CHECK(bus_conn_queue(&c, &m, -1) == -1, "give queue: BUF_GIVE "
+	tally_check(bus_conn_queue(&c, &m, -1) == -1, "give queue: BUF_GIVE "
 	    "without its fd refused");
 	m.hdr.type = BUS_MSG_PING;
 	m.hdr.len = 0;
-	CHECK(bus_conn_queue(&c, &m, xv[1]) == -1, "give queue: an fd "
+	tally_check(bus_conn_queue(&c, &m, xv[1]) == -1, "give queue: an fd "
 	    "beside PING refused");
 
 	/* The socket full, then eight gives, releases between them. */
 	queued = queue_releases(&c, 400);
-	CHECK(bus_conn_queued(&c) > 0, "give queue: the peer's socket full");
+	tally_check(bus_conn_queued(&c) > 0,
+	    "give queue: the peer's socket full");
 	m.hdr.type = BUS_MSG_BUF_GIVE;
 	m.hdr.len = sizeof(m.u.buf_give);
 	for (k = 0; k < BUS_OUT_FDS; k++) {
 		if (nb_pipe(pv[k]) != 0) {
-			CHECK(0, "give queue: pipes");
+			tally_check(0, "give queue: pipes");
 			return;
 		}
 		ino[k] = pipe_ino(pv[k][0]);
@@ -2199,9 +2201,10 @@ test_buf_give_queue(void)
 		(void)close(pv[k][1]);
 		queued += queue_releases(&c, 50);
 	}
-	CHECK(queued == 400 + BUS_OUT_FDS * 51 && c.out_nfd == BUS_OUT_FDS,
+	tally_check(queued == 400 + BUS_OUT_FDS * 51 &&
+	    c.out_nfd == BUS_OUT_FDS,
 	    "give queue: eight gives wait, each fd the queue's own");
-	CHECK(bus_conn_queue(&c, &m, xv[1]) == 1 && c.out_dropped == 1 &&
+	tally_check(bus_conn_queue(&c, &m, xv[1]) == 1 && c.out_dropped == 1 &&
 	    c.out_nfd == BUS_OUT_FDS, "give queue: a ninth dropped whole");
 
 	/* The peer drains: each give with its own fd, nothing else one. */
@@ -2226,22 +2229,23 @@ test_buf_give_queue(void)
 		if (rc == -1)
 			break;
 	}
-	CHECK(got == queued && gives == BUS_OUT_FDS && inorder &&
+	tally_check(got == queued && gives == BUS_OUT_FDS && inorder &&
 	    strays == 0 && c.out_nfd == 0 && bus_conn_queued(&c) == 0,
 	    "give queue: drained, each give with its fd, in order");
 	for (k = 0; k < BUS_OUT_FDS; k++) {
-		CHECK(pipe_eof(pv[k][0]), "give queue: no copy of a given "
+		tally_check(pipe_eof(pv[k][0]),
+		    "give queue: no copy of a given "
 		    "fd left");
 		(void)close(pv[k][0]);
 	}
 
 	/* A give still queued at close: its dup goes with the queue. */
 	(void)queue_releases(&c, 400);
-	CHECK(bus_conn_queue(&c, &m, xv[1]) == 0 && c.out_nfd == 1,
+	tally_check(bus_conn_queue(&c, &m, xv[1]) == 0 && c.out_nfd == 1,
 	    "give queue: one waits at close");
 	(void)close(xv[1]);
 	bus_conn_close(&c);
-	CHECK(c.out_nfd == 0 && pipe_eof(xv[0]), "give queue: its dup "
+	tally_check(c.out_nfd == 0 && pipe_eof(xv[0]), "give queue: its dup "
 	    "closed at bus_conn_close");
 	(void)close(xv[0]);
 	bus_conn_close(&s);
@@ -2250,13 +2254,13 @@ test_buf_give_queue(void)
 
 	/* A byte stream carries no fd. */
 	if (pipe(sv) != 0 || nb_pipe(xv) != 0) {
-		CHECK(0, "give queue: stream setup");
+		tally_check(0, "give queue: stream setup");
 		return;
 	}
 	bus_conn_init(&c, sv[1], BUS_ROLE_COMPOSITOR);
 	c.handshake_done = 1;
 	(void)bus_conn_set_nonblock(&c);
-	CHECK(c.stream && bus_conn_queue(&c, &m, xv[1]) == -1 &&
+	tally_check(c.stream && bus_conn_queue(&c, &m, xv[1]) == -1 &&
 	    c.out_nfd == 0, "give queue: no fd on a byte stream");
 	bus_conn_close(&c);
 	(void)close(xv[0]);
@@ -2273,6 +2277,7 @@ main(void)
 	int		sv[2];
 	int		status;
 
+	tally_unplanned();
 	fprintf(stderr, "--- test_bus_conn ---\n");
 	/*
 	 * A peer that answers nothing must fail the run, not hang it —
@@ -2320,7 +2325,7 @@ main(void)
 		kill(pid, SIGTERM);
 		return (1);
 	}
-	CHECK(1, "handshake succeeds");
+	tally_check(1, "handshake succeeds");
 
 	test_handshake(&conn);
 	test_surface_lifecycle(&conn);
@@ -2335,7 +2340,7 @@ main(void)
 	close(sv[0]);
 	waitpid(pid, &status, 0);
 
-	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	tally_check(WIFEXITED(status) && WEXITSTATUS(status) == 0,
 	    "server exited cleanly");
 
 	/*
@@ -2392,6 +2397,5 @@ main(void)
 	test_stream_pty();
 	test_stream_nb();
 
-	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures > 0 ? 1 : 0);
+	return (tally_done());
 }

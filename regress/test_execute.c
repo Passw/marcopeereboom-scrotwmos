@@ -26,6 +26,7 @@
  */
 
 #include "installer/install.h"
+#include "tally.h"
 
 #include <sys/stat.h>
 
@@ -40,20 +41,6 @@
 
 #define WATCHDOG_S	20
 
-static int	failures;
-static int	tests;
-
-static void
-check(int cond, const char *what)
-{
-	tests++;
-	if (cond)
-		printf("  PASS: %s\n", what);
-	else {
-		printf("  FAIL: %s\n", what);
-		failures++;
-	}
-}
 
 static void
 fatal_handler(int sig)
@@ -199,6 +186,7 @@ main(void)
 	char			fpath[64], marker[64], sink[64];
 	struct stat		st;
 
+	tally_unplanned();
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -219,9 +207,9 @@ main(void)
 	(void)umask(022);
 	memset(&p, 0, sizeof(p));
 	add_write(&p, "write hello", fpath, "hi there\n", 0666);
-	check(plan_execute(&p) == 0, "a plan of one write succeeds");
-	check(file_is(fpath, "hi there\n"), "the file has the content");
-	check(stat(fpath, &st) == 0 && (st.st_mode & 07777) == 0666,
+	tally_check(plan_execute(&p) == 0, "a plan of one write succeeds");
+	tally_check(file_is(fpath, "hi there\n"), "the file has the content");
+	tally_check(stat(fpath, &st) == 0 && (st.st_mode & 07777) == 0666,
 	    "the file is forced to its mode past the umask");
 	plan_free(&p);
 
@@ -229,13 +217,15 @@ main(void)
 	memset(&p, 0, sizeof(p));
 	add_write(&p, "write into a missing dir",
 	    "/proc/does/not/exist/file", "x\n", 0644);
-	check(plan_execute(&p) == -1, "an unwritable path fails the plan");
+	tally_check(plan_execute(&p) == -1,
+	    "an unwritable path fails the plan");
 	plan_free(&p);
 
 	/* A successful command runs; the whole plan succeeds. */
 	memset(&p, 0, sizeof(p));
 	add_cmd(&p, "true", NULL, "true", (char *)NULL);
-	check(plan_execute(&p) == 0, "a plan of one succeeding command succeeds");
+	tally_check(plan_execute(&p) == 0,
+	    "a plan of one succeeding command succeeds");
 	plan_free(&p);
 
 	/*
@@ -245,8 +235,8 @@ main(void)
 	memset(&p, 0, sizeof(p));
 	add_cmd(&p, "fail", NULL, "sh", "-c", "exit 3", (char *)NULL);
 	add_cmd(&p, "would mark", NULL, "touch", marker, (char *)NULL);
-	check(plan_execute(&p) == -1, "a failing step fails the plan");
-	check(stat(marker, &st) != 0,
+	tally_check(plan_execute(&p) == -1, "a failing step fails the plan");
+	tally_check(stat(marker, &st) != 0,
 	    "the step after the failure did not run");
 	plan_free(&p);
 
@@ -259,8 +249,8 @@ main(void)
 		add_cmd(&p, "consume stdin", "piped payload\n",
 		    "sh", "-c", cmd, (char *)NULL);
 	}
-	check(plan_execute(&p) == 0, "a command fed stdin succeeds");
-	check(file_is(sink, "piped payload\n"),
+	tally_check(plan_execute(&p) == 0, "a command fed stdin succeeds");
+	tally_check(file_is(sink, "piped payload\n"),
 	    "the command received its stdin");
 	plan_free(&p);
 
@@ -268,14 +258,14 @@ main(void)
 	memset(&p, 0, sizeof(p));
 	add_cmd(&p, "no such program", NULL,
 	    "swmtool-no-such-binary-xyz", (char *)NULL);
-	check(plan_execute(&p) == -1, "a missing program fails the plan");
+	tally_check(plan_execute(&p) == -1, "a missing program fails the plan");
 	plan_free(&p);
 
 	/* A retried command that never succeeds still fails, bounded. */
 	memset(&p, 0, sizeof(p));
 	add_cmd(&p, "always fails", NULL, "false", (char *)NULL);
 	p.step[0].retries = 2;
-	check(plan_execute(&p) == -1,
+	tally_check(plan_execute(&p) == -1,
 	    "a retried command that never succeeds still fails (bounded)");
 	plan_free(&p);
 
@@ -287,7 +277,7 @@ main(void)
 	memset(&p, 0, sizeof(p));
 	add_cmd(&p, "consume a secret", "s3kr1t", "cat", (char *)NULL);
 	p.step[0].secret = 1;
-	check(plan_execute(&p) == 0 && p.step[0].input == NULL,
+	tally_check(plan_execute(&p) == 0 && p.step[0].input == NULL,
 	    "a secret step's input is wiped and freed at point of use");
 	plan_free(&p);
 
@@ -296,14 +286,14 @@ main(void)
 	add_cmd(&p, "secret to a failing command", "s3kr1t", "false",
 	    (char *)NULL);
 	p.step[0].secret = 1;
-	check(plan_execute(&p) == -1 && p.step[0].input == NULL,
+	tally_check(plan_execute(&p) == -1 && p.step[0].input == NULL,
 	    "a secret is wiped even when its step fails");
 	plan_free(&p);
 
 	/* A non-secret step's input is NOT nulled by execute (contrast). */
 	memset(&p, 0, sizeof(p));
 	add_cmd(&p, "non-secret stdin", "plain", "cat", (char *)NULL);
-	check(plan_execute(&p) == 0 && p.step[0].input != NULL,
+	tally_check(plan_execute(&p) == 0 && p.step[0].input != NULL,
 	    "a non-secret step's input is left for plan_free");
 	plan_free(&p);
 
@@ -316,7 +306,7 @@ main(void)
 	p.step[0].ignore_fail = 1;
 	add_cmd(&p, "runs anyway", NULL, "touch", marker, (char *)NULL);
 	(void)unlink(marker);
-	check(plan_execute(&p) == 0 && stat(marker, &st) == 0,
+	tally_check(plan_execute(&p) == 0 && stat(marker, &st) == 0,
 	    "an ignore_fail step's failure is non-fatal and the plan continues");
 	(void)unlink(marker);
 	plan_free(&p);
@@ -348,7 +338,7 @@ main(void)
 		memset(&ign, 0, sizeof(ign));
 		ign.sa_handler = SIG_IGN;
 		(void)sigaction(SIGPIPE, &ign, &opipe);
-		check(plan_execute(&p) == 0, "the tool ran");
+		tally_check(plan_execute(&p) == 0, "the tool ran");
 		(void)sigaction(SIGPIPE, &opipe, NULL);
 		(void)sigprocmask(SIG_SETMASK, &omask, NULL);
 		if ((f = fopen(sink, "r")) != NULL) {
@@ -358,7 +348,7 @@ main(void)
 			}
 			(void)fclose(f);
 		}
-		check((blk & (1ULL << (SIGINT - 1))) == 0 &&
+		tally_check((blk & (1ULL << (SIGINT - 1))) == 0 &&
 		    (ignm & (1ULL << (SIGPIPE - 1))) == 0,
 		    "the tool runs with SIGINT unblocked and SIGPIPE default");
 	}
@@ -375,10 +365,10 @@ sigdone:
 	    "printf '%s' \"${SWM_CANARY-unset}\" > \"$1\"", "sh", sink,
 	    (char *)NULL);
 	p.step[0].clean = 1;
-	check(plan_execute(&p) == 0 && file_is(sink, "unset"),
+	tally_check(plan_execute(&p) == 0 && file_is(sink, "unset"),
 	    "a clean step does not inherit the installer's environment");
 	p.step[0].clean = 0;
-	check(plan_execute(&p) == 0 && file_is(sink, "inherited"),
+	tally_check(plan_execute(&p) == 0 && file_is(sink, "inherited"),
 	    "a step that is not clean does (the control)");
 	plan_free(&p);
 	(void)unsetenv("SWM_CANARY");
@@ -407,7 +397,7 @@ sigdone:
 		memset(&p, 0, sizeof(p));
 		add_cmd(&p, "a tool that talks", NULL, "sh", "-c",
 		    "echo tool-out; echo tool-err >&2", (char *)NULL);
-		check(caught_run(&p, NULL, scr) == 0 &&
+		tally_check(caught_run(&p, NULL, scr) == 0 &&
 		    file_has(logp, "tool-out\n") &&
 		    file_has(logp, "tool-err\n") &&
 		    file_has(scr, "[1/1] a tool that talks\n") &&
@@ -421,13 +411,13 @@ sigdone:
 		    "echo cap-out; echo cap-err >&2", (char *)NULL);
 		if ((p.step[0].outpath = strdup(sink)) == NULL)
 			err(1, "strdup");
-		check(caught_run(&p, NULL, scr) == 0 &&
+		tally_check(caught_run(&p, NULL, scr) == 0 &&
 		    file_is(sink, "cap-out\n") && file_has(logp, "cap-err\n") &&
 		    !file_has(logp, "cap-out") && !file_has(scr, "cap-"),
 		    "an outpath step keeps its stdout; its stderr to the log");
 		plan_free(&p);
 
-		check(caught_run(NULL, tool, scr) == 0 &&
+		tally_check(caught_run(NULL, tool, scr) == 0 &&
 		    file_has(logp, "fill-out\nfill-err\n") &&
 		    !file_has(scr, "fill-"),
 		    "a tool outside a plan (run_tool) writes to the log too");
@@ -437,7 +427,7 @@ sigdone:
 		memset(&p, 0, sizeof(p));
 		add_cmd(&p, "no log", NULL, "sh", "-c",
 		    "echo free-out; echo free-err >&2", (char *)NULL);
-		check(caught_run(&p, NULL, scr) == 0 &&
+		tally_check(caught_run(&p, NULL, scr) == 0 &&
 		    file_has(scr, "free-out\n") &&
 		    file_has(scr, "free-err\n") &&
 		    !file_has(logp, "free-"),
@@ -457,20 +447,20 @@ sigdone:
 		(void)snprintf(lnk, sizeof(lnk), "%s/lnk", dir);
 		(void)snprintf(out, sizeof(out), "%s/out", dir);
 		put(src, "the agent\n");
-		check(copy_file(src, AT_FDCWD, dst, 0755) == 0 &&
+		tally_check(copy_file(src, AT_FDCWD, dst, 0755) == 0 &&
 		    file_is(dst, "the agent\n") && stat(dst, &st) == 0 &&
 		    (st.st_mode & 07777) == 0755,
 		    "copy_file copies, with its mode");
-		check(copy_file(src, AT_FDCWD, dst, 0755) == -1 &&
+		tally_check(copy_file(src, AT_FDCWD, dst, 0755) == -1 &&
 		    file_is(dst, "the agent\n"),
 		    "copy_file refuses a file that is there, and leaves it");
 		if (symlink(out, lnk) != 0)
 			err(1, "symlink");
-		check(copy_file(src, AT_FDCWD, lnk, 0755) == -1 &&
+		tally_check(copy_file(src, AT_FDCWD, lnk, 0755) == -1 &&
 		    lstat(out, &st) != 0,
 		    "copy_file never writes through a planted link");
 		(void)unlink(dst);
-		check(copy_file(dir, AT_FDCWD, dst, 0755) == -1 &&
+		tally_check(copy_file(dir, AT_FDCWD, dst, 0755) == -1 &&
 		    lstat(dst, &st) != 0,
 		    "a copy that fails (a directory) leaves no half file");
 		(void)unlink(src);
@@ -484,14 +474,16 @@ sigdone:
 		(void)snprintf(deep, sizeof(deep), "%s/a/b/c", dir);
 		(void)snprintf(file, sizeof(file), "%s/f", dir);
 		(void)snprintf(under, sizeof(under), "%s/f/x", dir);
-		check(mkdirs(deep, 0755) == 0 && stat(deep, &st) == 0 &&
+		tally_check(mkdirs(deep, 0755) == 0 && stat(deep, &st) == 0 &&
 		    S_ISDIR(st.st_mode) && mkdirs(deep, 0755) == 0,
 		    "mkdirs makes every component, and again is a no-op");
 		put(file, "x");
-		check(mkdirs(file, 0755) == -1 && mkdirs(under, 0755) == -1,
+		tally_check(mkdirs(file, 0755) == -1 && mkdirs(under,
+		    0755) == -1,
 		    "mkdirs refuses a component that is a file");
 		(void)unlink(file);
-		check(symlink(dir, file) == 0 && mkdirs(under, 0755) == -1,
+		tally_check(symlink(dir, file) == 0 && mkdirs(under,
+		    0755) == -1,
 		    "mkdirs refuses a component that is a link");
 		(void)unlink(file);
 		(void)rmdir(deep);
@@ -505,6 +497,5 @@ sigdone:
 	(void)unlink(sink);
 	(void)rmdir(dir);
 
-	printf("--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures > 0 ? 1 : 0);
+	return (tally_done());
 }

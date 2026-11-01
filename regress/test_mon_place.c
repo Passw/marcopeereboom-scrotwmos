@@ -95,6 +95,7 @@
 #include "regress/e2e.h"
 #include "regress/netplace.h"
 #include "regress/tally.h"
+#include "tally.h"
 
 #include <sys/ioctl.h>
 #include <sys/mount.h>
@@ -138,12 +139,6 @@ static size_t		 runs_cap;	/* a job's runs_max: 0, the payload's */
 static int		 thin_wait;	/* a job's: the clock unconfirmed */
 static int		 store = -1;
 static uint8_t		*rbuf, *pbuf;
-
-static void
-check(int ok, const char *what)
-{
-	(void)tally_check(ok, "%s", what);
-}
 
 static int
 run(const char *const argv[])
@@ -573,21 +568,22 @@ legs_copies(void)
 	int			rc;
 
 	rc = copy_at(place, 0, &o);
-	check(rc == PLACE_COPIED && o.whole && rec.anchor.seq == 1 &&
+	tally_check(rc == PLACE_COPIED && o.whole && rec.anchor.seq == 1 &&
 	    faccessat(store, anchor, F_OK, 0) == 0 && copy_is(place, 0),
 	    "first: copied whole, the anchor set, the copy its point");
 
 	/* Two chunks of the home changed, one of them past its data. */
 	rc = fill(home, 3 * MIB + 100, 9000, 'q') == 0 &&
 	    fill(home, 40 * MIB, MIB, 'r') == 0 ? copy_at(place, 1, &o) : -1;
-	check(rc == PLACE_COPIED && !o.whole && !o.checked && o.written > 0 &&
+	tally_check(rc == PLACE_COPIED && !o.whole && !o.checked &&
+	    o.written > 0 &&
 	    o.written <= 2 * MIB + 9000 && rec.anchor.seq == 2 &&
 	    copy_is(place, 1) && copy_is(place, 0),
 	    "delta: only what changed written, the copy its point, the "
 	    "first as it was");
 
 	rc = copy_at(place, -1, &o);
-	check(rc == PLACE_BEHIND && rec.anchor.seq == 2,
+	tally_check(rc == PLACE_BEHIND && rec.anchor.seq == 2,
 	    "behind: the clock behind the last copy, refused");
 	/* The home changed since: a publish over the copy would show. */
 	{
@@ -598,7 +594,7 @@ legs_copies(void)
 		rc = rename(p1, old1) == 0 && fill(home, 2 * MIB, 4096, 'E') ==
 		    0 ? copy_at(place, 1, &o) : -1;
 		rc = rename(old1, p1) == 0 ? rc : -1;
-		check(rc == PLACE_EXISTS && copy_is(place, 1),
+		tally_check(rc == PLACE_EXISTS && copy_is(place, 1),
 		    "exists: this hour's copy there, the home changed since: "
 		    "refused, the copy as it was");
 	}
@@ -606,13 +602,13 @@ legs_copies(void)
 	rec.anchor.ino ^= 1;
 	rc = fill(home, 5 * MIB, 4096, 's') == 0 ? copy_at(place, 2, &o) :
 	    -1;
-	check(rc == PLACE_COPIED && o.whole && strstr(o.why,
+	tally_check(rc == PLACE_COPIED && o.whole && strstr(o.why,
 	    "the anchor is not the record's") != NULL && copy_is(place, 2),
 	    "anchor: not the record's, the copy whole");
 
 	rc = on_place(place, 2, garble) == 0 && fill(home, 6 * MIB, 4096,
 	    't') == 0 ? copy_at(place, 3, &o) : -1;
-	check(rc == PLACE_COPIED && o.whole && strstr(o.why,
+	tally_check(rc == PLACE_COPIED && o.whole && strstr(o.why,
 	    "the last copy is gone") != NULL && copy_is(place, 3),
 	    "gone: the base's manifest garbled, no base, the copy whole");
 
@@ -623,7 +619,7 @@ legs_copies(void)
 		char	h3[16];
 
 		hour(3, h3);
-		check(rc == PLACE_COPIED && o.whole &&
+		tally_check(rc == PLACE_COPIED && o.whole &&
 		    strcmp(o.bad, h3) == 0 &&
 		    (rec.flags & KEYS_PLACE_UNCLEAN) == 0 &&
 		    copy_is(place, 4),
@@ -632,7 +628,7 @@ legs_copies(void)
 	}
 
 	rc = job_merged(place, PLACE_JOB_SCRUB, -1, 4, &o);
-	check(rc == PLACE_SCRUBBED && o.clean && rec.scrubbed != 0,
+	tally_check(rc == PLACE_SCRUBBED && o.clean && rec.scrubbed != 0,
 	    "scrub: the newest copy read back whole, its time kept");
 	rc = on_place(place, 4, rot) == 0 ?
 	    job_merged(place, PLACE_JOB_SCRUB, -1, 4, &o) : -1;
@@ -640,15 +636,15 @@ legs_copies(void)
 		char	h4[16];
 
 		hour(4, h4);
-		check(rc == PLACE_DAMAGED && strcmp(o.bad, h4) == 0,
+		tally_check(rc == PLACE_DAMAGED && strcmp(o.bad, h4) == 0,
 		    "scrub: a rotted block found, its copy's hour named");
 	}
 	/* The newest is damaged: the monitor's merge drops the anchor. */
-	check(rec.anchor.copy[0] == '\0', "scrub: damaged, the anchor "
+	tally_check(rec.anchor.copy[0] == '\0', "scrub: damaged, the anchor "
 	    "dropped by the monitor's merge");
 	rc = fill(home, 8 * MIB, 4096, 'v') == 0 ? copy_at(place, 5, &o) :
 	    -1;
-	check(rc == PLACE_COPIED && o.whole && copy_is(place, 5),
+	tally_check(rc == PLACE_COPIED && o.whole && copy_is(place, 5),
 	    "scrub: the copy after a damaged one whole");
 
 	/* Killed after the publish, before the anchor moved. */
@@ -663,7 +659,7 @@ legs_copies(void)
 
 		rc = rc && fill(home, 10 * MIB, 4096, 'x') == 0 ?
 		    copy_at(place, 7, &o) : -1;
-		check(rc == PLACE_COPIED && !o.whole && !o.checked &&
+		tally_check(rc == PLACE_COPIED && !o.whole && !o.checked &&
 		    rec.anchor.seq > pub &&
 		    copy_is(place, 7) && copy_is(place, 6),
 		    "pre-move: the old pair still matches, a delta, its "
@@ -677,13 +673,13 @@ legs_copies(void)
 	rec.anchor = a;
 	rc = rc == PLACE_COPIED && fill(home, 12 * MIB, 4096, 'z') == 0 ?
 	    copy_at(place, 9, &o) : -1;
-	check(rc == PLACE_COPIED && o.whole && copy_is(place, 9),
+	tally_check(rc == PLACE_COPIED && o.whole && copy_is(place, 9),
 	    "post-move: the anchor not the record's, the next copy whole");
 
 	/* The base renamed to another hour: no copy, no base. */
 	rc = on_place(place, 9, rename_away) == 0 && fill(home, 14 * MIB,
 	    4096, '2') == 0 ? copy_at(place, 10, &o) : -1;
-	check(rc == PLACE_COPIED && o.whole && strstr(o.why,
+	tally_check(rc == PLACE_COPIED && o.whole && strstr(o.why,
 	    "the last copy is gone") != NULL && copy_is(place, 10),
 	    "renamed: the base renamed to another hour, not a copy, the "
 	    "copy whole");
@@ -692,7 +688,7 @@ legs_copies(void)
 	rec.flags |= KEYS_PLACE_UNCLEAN;
 	rc = fill(home, 15 * MIB, 4096, '3') == 0 ? copy_at(place, 11, &o) :
 	    -1;
-	check(rc == PLACE_COPIED && !o.whole && o.checked &&
+	tally_check(rc == PLACE_COPIED && !o.whole && o.checked &&
 	    (rec.flags & KEYS_PLACE_UNCLEAN) == 0 && copy_is(place, 11),
 	    "unclean: the base read back whole first, then a delta, the "
 	    "record clean");
@@ -714,7 +710,7 @@ legs_copies(void)
 			rc = fill(home, 40 * MIB + (off_t)i * 16384, 512, 'R');
 		rc = rc == 0 ? copy_at(place, 12, &o) : -1;
 		runs_cap = 0;
-		check(rc == PLACE_COPIED && o.whole && strstr(o.why,
+		tally_check(rc == PLACE_COPIED && o.whole && strstr(o.why,
 		    "too many changes") != NULL && copy_is(place, 12),
 		    "runs: more changes than a delta holds, a whole copy, the "
 		    "copy its point");
@@ -726,14 +722,14 @@ legs_copies(void)
 	 */
 	rc = on_place(place, 12, drop) == 0 ?
 	    job_merged(place, PLACE_JOB_SCRUB, -1, 12, &o) : -1;
-	check(rc == PLACE_DAMAGED && rec.anchor.copy[0] == '\0',
+	tally_check(rc == PLACE_DAMAGED && rec.anchor.copy[0] == '\0',
 	    "scrub: the record's copy gone, damaged, not a scrub of an "
 	    "older one; the anchor dropped");
 
 	/* A month on: the hourly copies of day one thinned. */
 	rc = fill(home, 13 * MIB, 4096, '1') == 0 ?
 	    copy_at(place, 24 * 30, &o) : -1;
-	check(rc == PLACE_COPIED && o.thinned >= 5 &&
+	tally_check(rc == PLACE_COPIED && o.thinned >= 5 &&
 	    on_place(place, 0, count) == 0 && ncopies >= 1 &&
 	    ncopies <= 4 && copy_is(place, 24 * 30),
 	    "thin: the keep set's, a month on, the old hours unlinked");
@@ -829,18 +825,18 @@ leg_rewrap(void)
 	memcpy(rec.place.master, p.master, sizeof(p.master));
 	rec.place.gen = g1;
 	rec.flags |= KEYS_PLACE_PENDING;
-	check(ok && g1 == g0 + 1, "rewrap: the record pending, the new "
+	tally_check(ok && g1 == g0 + 1, "rewrap: the record pending, the new "
 	    "header in it");
 
 	/* Cut after h1: h1 the new, h0 the old, each its own password's. */
 	ok = hdr_put(place, "h1", rec.hdr);
-	check(ok && hdr_opens(place, "h1", "new-pass", g1) &&
+	tally_check(ok && hdr_opens(place, "h1", "new-pass", g1) &&
 	    hdr_opens(place, "h0", "old-pass", g0) &&
 	    !hdr_opens(place, "h0", "new-pass", g1),
 	    "rewrap: cut after h1, each header opens with its own password");
 
 	rc = job(place, PLACE_JOB_SCRUB, -1, 24 * 30, 0, &o);
-	check((rc == PLACE_SCRUBBED || rc == PLACE_DAMAGED) &&
+	tally_check((rc == PLACE_SCRUBBED || rc == PLACE_DAMAGED) &&
 	    o.rewrapped == g1 && hdr_opens(place, "h1", "new-pass", g1) &&
 	    hdr_opens(place, "h0", "new-pass", g1) &&
 	    !hdr_opens(place, "h0", "old-pass", g0),
@@ -910,13 +906,14 @@ legs_net(int kind)
 	    kind == KEYS_PLACE_NFS ? "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f" :
 	    "5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b");
 	if (rec_net(&rec, kind) != 0) {
-		check(0, "net: the record");
+		tally_check(0, "net: the record");
 		goto out;
 	}
 	rc = copy_at(NULL, 100, &o);
 	(void)snprintf(what, sizeof(what), "%s: the first copy whole over "
 	    "the network, read back its point", t);
-	check(rc == PLACE_COPIED && o.whole && copy_is(NULL, 100), what);
+	tally_check(rc == PLACE_COPIED && o.whole && copy_is(NULL, 100),
+	    "%s", what);
 	if (rc != PLACE_COPIED)
 		printf("    %d: %s\n", rc, o.why);
 
@@ -926,13 +923,13 @@ legs_net(int kind)
 	(void)snprintf(what, sizeof(what), "%s: the next hour's, %s", t,
 	    o.noreflink ? "no reflink there: none that day" :
 	    "a delta, its point");
-	check(o.noreflink ? rc == PLACE_SKIPPED : rc == PLACE_COPIED &&
-	    !o.whole && copy_is(NULL, 101), what);
+	tally_check(o.noreflink ? rc == PLACE_SKIPPED : rc == PLACE_COPIED &&
+	    !o.whole && copy_is(NULL, 101), "%s", what);
 
 	rc = job(NULL, PLACE_JOB_SCRUB, -1, 101, 0, &o);
 	(void)snprintf(what, sizeof(what), "%s: the scrub reads the newest "
 	    "copy whole", t);
-	check(rc == PLACE_SCRUBBED, what);
+	tally_check(rc == PLACE_SCRUBBED, "%s", what);
 
 	if (kind != KEYS_PLACE_NFS)
 		goto out;
@@ -946,7 +943,7 @@ legs_net(int kind)
 		}
 		backup_vm_kill(&a);
 	}
-	check(rc == BACKUP_OK && rc2 == BACKUP_LOCKED,
+	tally_check(rc == BACKUP_OK && rc2 == BACKUP_LOCKED,
 	    "nfs: two writers on one place, the second locked out");
 
 	/* The server gone mid-copy: nothing published, the rest whole. */
@@ -961,7 +958,7 @@ legs_net(int kind)
 	}
 	rc2 = netplace_start(&np) == 0 ? job(NULL, PLACE_JOB_SCRUB, -1, 102, 0, &o) :
 	    -1;
-	check(rc != PLACE_COPIED && rc2 == PLACE_SCRUBBED &&
+	tally_check(rc != PLACE_COPIED && rc2 == PLACE_SCRUBBED &&
 	    strcmp(o.last, (hour(101, what), what)) == 0,
 	    "nfs: the server gone mid-copy: nothing published, the newest "
 	    "copy whole after");
@@ -986,7 +983,7 @@ leg_progress(void)
 		rc = job(bigplace, PLACE_JOB_COPY, pfd, 0, 2500, &o);
 		(void)close(pfd);
 	}
-	check(rc == PLACE_COPIED && o.whole && o.written >= BIG_SIZE / 2,
+	tally_check(rc == PLACE_COPIED && o.whole && o.written >= BIG_SIZE / 2,
 	    "progress: a copy longer than the reply limit, kept alive");
 	if (rc != PLACE_COPIED)
 		printf("    %d: %s\n", rc, o.why);
@@ -1011,7 +1008,7 @@ leg_noreflink(void)
 		rc2 = rc == PLACE_COPIED && o.noreflink && o.whole ?
 		    copy_at(extplace, 1, &o) : -1;
 	}
-	check(rc == PLACE_COPIED && rc2 == PLACE_SKIPPED,
+	tally_check(rc == PLACE_COPIED && rc2 == PLACE_SKIPPED,
 	    "noreflink: an ext4 place, a whole copy, the next that day "
 	    "skipped");
 	(void)unlinkat(store, anchor, 0);
@@ -1139,7 +1136,7 @@ leg_big_home(void)
 		    MIB, 'O') == 0)
 			rc2 = copy_at(img, 1, &o);
 	}
-	check(rc == PLACE_COPIED && copy_is_sparse(img, 0) &&
+	tally_check(rc == PLACE_COPIED && copy_is_sparse(img, 0) &&
 	    rc2 == PLACE_COPIED && !o.whole && copy_is_sparse(img, 1),
 	    "bighome: a 1.5 TiB home, 40 MiB of data: copied whole, then a "
 	    "delta, each its point's bytes");
@@ -1197,7 +1194,7 @@ leg_unwritten(void)
 			    '\0' ? ": " : "", o.why);
 		}
 	}
-	check(rc == PLACE_COPIED && rc2 == PLACE_COPIED &&
+	tally_check(rc == PLACE_COPIED && rc2 == PLACE_COPIED &&
 	    rc3 == PLACE_SCRUBBED, "unwritten: a home's range unwritten, "
 	    "read through its point: the point holds a hole, the copy "
 	    "scrubs whole");
@@ -1241,7 +1238,7 @@ leg_ahead(void)
 		    place_code_name(rc) : "the rig", o.why[0] != '\0' ? ": " :
 		    "", o.why);
 	}
-	check(rc2 == PLACE_BEHIND && rc == PLACE_COPIED &&
+	tally_check(rc2 == PLACE_BEHIND && rc == PLACE_COPIED &&
 	    rec.anchor.seq > seq0 && copy_is(img, 2),
 	    "ahead: a base 400 days ahead, the clock put right: behind while "
 	    "unconfirmed, copied once confirmed, its sequence past the base's");
@@ -1284,7 +1281,8 @@ leg_full(void)
 		    place_code_name(rc) : "the rig", o.why[0] != '\0' ? ": " :
 		    "", o.why, o.thinned);
 	}
-	check(before >= 20 && rc == PLACE_COPIED && on_place(img, 0, count) ==
+	tally_check(before >= 20 && rc == PLACE_COPIED && on_place(img, 0,
+	    count) ==
 	    0 && ncopies < before && copy_is(img, 29 + 48),
 	    "full: the place at its margin, the job thins what the keep set "
 	    "no longer holds first, and copies");
@@ -1344,7 +1342,8 @@ leg_lying_disk(void)
 	if (!have_dm) {
 		tally_skip_note(1, "lying: no dm-flakey target here");
 	} else
-		check(rc == PLACE_DAMAGED && strstr(o.why, "did not read back") !=
+		tally_check(rc == PLACE_DAMAGED && strstr(o.why,
+		    "did not read back") !=
 		    NULL, "lying: a disk that drops writes and acknowledges "
 		    "the flush: the read-back reaches it, failed, nothing "
 		    "published");
@@ -1409,7 +1408,8 @@ leg_silent(void)
 	if (!have_dm) {
 		tally_skip_note(1, "silent: no dm-delay flush delay here");
 	} else
-		check(rc == PLACE_COPIED, "silent: flushes of 4 s, a limit of "
+		tally_check(rc == PLACE_COPIED,
+		    "silent: flushes of 4 s, a limit of "
 		    "2.5 s: the PROGRESS beat through the fsync and the "
 		    "publish, copied");
 	if (have_dm)
@@ -1502,7 +1502,7 @@ leg_suspend(int past)
 		    "dmsetup", "create", name, "--table", tbl, NULL }) == 0;
 	}
 	if (!have_dm || (pfd = point_of(big, 0)) < 0 || pipe(ch) != 0) {
-		check(0, "suspend: the rig (dm-linear, the big point)");
+		tally_check(0, "suspend: the rig (dm-linear, the big point)");
 		goto out;
 	}
 	u0 = stat(img, &st) == 0 ? (long long)st.st_blocks * 512 : 0;
@@ -1563,10 +1563,12 @@ leg_suspend(int past)
 	    "the rig", res[1], sawd ? ", the VMM's disk thread seen in D" :
 	    "");
 	if (past)
-		check(rc == PLACE_LATE, "suspend-late: the place held past the "
+		tally_check(rc == PLACE_LATE,
+		    "suspend-late: the place held past the "
 		    "job's end: took too long, no hang");
 	else
-		check(sawd && rc == PLACE_COPIED && res[1] >= 5, "suspend: the "
+		tally_check(sawd && rc == PLACE_COPIED && res[1] >= 5,
+		    "suspend: the "
 		    "place held 7.5 s mid-copy, the limit 2.5 s: the beats "
 		    "went on, copied after the resume");
 out:
@@ -1641,7 +1643,7 @@ suite(int argc, char **argv)
 	if (make_fs(place, PLACE_SIZE, 0) != 0 ||
 	    make_fs(bigplace, BIGPLACE_SIZE, 0) != 0 ||
 	    make_fs(extplace, PLACE_SIZE, 1) != 0 || rec_for(&rec, place) != 0) {
-		check(0, "rig: the places' file systems, the record");
+		tally_check(0, "rig: the places' file systems, the record");
 		goto clean;
 	}
 	/* MON_PLACE_ONLY=lying: that leg alone, the rig as ever. */
@@ -1685,7 +1687,7 @@ suite(int argc, char **argv)
 		tally_skip_note(8, "no NFS and Samba server VM (make -C "
 		    "regress netplace-vm)");
 	} else if (k < 0)
-		check(0, "net: the test's network and its server up");
+		tally_check(0, "net: the test's network and its server up");
 	else {
 		legs_net(KEYS_PLACE_NFS);
 		legs_net(KEYS_PLACE_SMB);

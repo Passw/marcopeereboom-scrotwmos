@@ -54,6 +54,7 @@
 #include "vmm/acpi.h"
 #include "vmm/bzimage.h"
 #include "lib/libdigest/sha256.h"
+#include "tally.h"
 
 #include <sys/mman.h>
 
@@ -72,18 +73,6 @@
 #define PAYLOAD		(IMAGE_SIZE - (SETUP_SECTS + 1) * 512)
 #define WATCHDOG_S	60
 
-static int	failures;
-static int	tests;
-
-#define CHECK(cond, name) do {						\
-	tests++;							\
-	if (!(cond)) {							\
-		fprintf(stderr, "FAIL: %s\n", (name));			\
-		failures++;						\
-	} else {							\
-		fprintf(stderr, "  ok: %s\n", (name));			\
-	}								\
-} while (0)
 
 /* The VMM core's side the loader's file links against, without KVM. */
 volatile sig_atomic_t	vmm_stop;
@@ -351,59 +340,60 @@ main(void)
 	char		 hex[SHA256_HEX], line[128];
 	int		 fd, big;
 
+	tally_unplanned();
 	signal(SIGALRM, fatal_handler);
 	alarm(WATCHDOG_S);
 	ram_for(&vm, RAM_SIZE);
 
 	fprintf(stderr, "--- test_vmm_load ---\n");
 
-	CHECK(load_fds(&vm, -1, -1, "x", ACPI_DEV_CONSOLE, NULL) == -1,
+	tally_check(load_fds(&vm, -1, -1, "x", ACPI_DEV_CONSOLE, NULL) == -1,
 	    "load: no descriptor is refused");
-	CHECK(load_fds(&vm, 1000, -1, "x", ACPI_DEV_CONSOLE, NULL) == -1,
+	tally_check(load_fds(&vm, 1000, -1, "x", ACPI_DEV_CONSOLE, NULL) == -1,
 	    "load: a descriptor that is not open is refused");
 
 	fd = open("/dev/null", O_RDONLY);
-	CHECK(fd >= 0 &&
+	tally_check(fd >= 0 &&
 	    load_fds(&vm, fd, -1, "x", ACPI_DEV_CONSOLE, NULL) == -1 &&
 	    says("kernel fd") && says("not a regular file"),
 	    "load: a device is refused for being no regular file");
 	(void)close(fd);
 	fd = open("/", O_RDONLY);
-	CHECK(fd >= 0 &&
+	tally_check(fd >= 0 &&
 	    load_fds(&vm, fd, -1, "x", ACPI_DEV_CONSOLE, NULL) == -1 &&
 	    says("not a regular file"),
 	    "load: a directory is refused for being no regular file");
 	(void)close(fd);
 
 	good(img);
-	CHECK(load(img, SH_END - 1, "x", ACPI_DEV_CONSOLE) == -1,
+	tally_check(load(img, SH_END - 1, "x", ACPI_DEV_CONSOLE) == -1,
 	    "load: a file shorter than a setup sector is refused");
 
 	big = hole((off_t)RAM_SIZE + 1);
-	CHECK(load_fds(&vm, big, -1, "x", ACPI_DEV_CONSOLE, NULL) == -1 &&
+	tally_check(load_fds(&vm, big, -1, "x", ACPI_DEV_CONSOLE, NULL) == -1 &&
 	    says("kernel: ") && says("wanted") && !says("sha256="),
 	    "load: a kernel larger than RAM is refused by its size, unread");
 	(void)close(big);
 
 	good(img);
 	wr16(img, SH_BOOT_FLAG, 0x1234);
-	CHECK(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1,
+	tally_check(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1,
 	    "load: a wrong boot flag is refused");
 
 	good(img);
 	wr32(img, SH_HEADER, 0x11223344);
-	CHECK(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1,
+	tally_check(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1,
 	    "load: a wrong header magic is refused");
 
 	good(img);
 	wr16(img, SH_VERSION, SH_MIN_VERSION - 1);
-	CHECK(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1,
+	tally_check(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1,
 	    "load: a boot protocol older than we speak is refused");
 
 	/* 102912 setup bytes in a 4096-byte file. */
 	good(img);
 	img[SH_SETUP_SECTS] = 200;
-	CHECK(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1,
+	tally_check(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1,
 	    "load: a setup claiming more sectors than the file has is refused");
 
 	/*
@@ -413,107 +403,109 @@ main(void)
 	 * appended, and is taken.
 	 */
 	good(img);
-	CHECK(load(img, IMAGE_SIZE - 512, "x", ACPI_DEV_CONSOLE) == -1 &&
+	tally_check(load(img, IMAGE_SIZE - 512, "x", ACPI_DEV_CONSOLE) == -1 &&
 	    says("shorter than its header says"),
 	    "load: a payload 512 bytes short of its header's count is refused");
 	good(img);
-	CHECK(load(img, IMAGE_SIZE - 1, "x", ACPI_DEV_CONSOLE) == -1 &&
+	tally_check(load(img, IMAGE_SIZE - 1, "x", ACPI_DEV_CONSOLE) == -1 &&
 	    says("shorter than its header says"),
 	    "load: a payload one byte short of its header's count is refused");
 	good(img);
 	memset(img + IMAGE_SIZE, 0x5a, 16);
-	CHECK(load(img, IMAGE_SIZE + 16, "x", ACPI_DEV_CONSOLE) == 0,
+	tally_check(load(img, IMAGE_SIZE + 16, "x", ACPI_DEV_CONSOLE) == 0,
 	    "load: a payload a paragraph longer than its count is taken");
 
 	/* Headers no build makes. */
 	good(img);
 	img[SH_RELOCATABLE] = 1;
 	wr32(img, SH_KERNEL_ALIGN, 0);
-	CHECK(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1 &&
+	tally_check(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1 &&
 	    says("kernel_alignment"),
 	    "load: a relocatable kernel with alignment 0 is refused");
 	good(img);
 	img[SH_RELOCATABLE] = 1;
 	wr32(img, SH_KERNEL_ALIGN, 3 << 20);
-	CHECK(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1 &&
+	tally_check(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1 &&
 	    says("kernel_alignment"),
 	    "load: an alignment that is not a power of two is refused");
 	good(img);
 	img[SH_RELOCATABLE] = 1;
 	img[SH_MIN_ALIGN] = 21;
 	wr32(img, SH_KERNEL_ALIGN, 1 << 20);
-	CHECK(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1 &&
+	tally_check(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1 &&
 	    says("kernel_alignment"),
 	    "load: an alignment below the least the kernel names is refused");
 	good(img);
 	wr32(img, SH_INIT_SIZE, 0);
-	CHECK(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1 &&
+	tally_check(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1 &&
 	    says("init_size 0"),
 	    "load: init_size 0 is refused");
 	good(img);
 	wr64(img, SH_PREF_ADDRESS, 1ULL << 30);
-	CHECK(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1 &&
+	tally_check(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1 &&
 	    says("unpacks past the end of RAM"),
 	    "load: a kernel that would run past RAM is refused, initrd or not");
 	good(img);
 	wr32(img, SH_INIT_SIZE, 500 << 20);
-	CHECK(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1 &&
+	tally_check(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1 &&
 	    says("unpacks past the end of RAM"),
 	    "load: a kernel that would unpack past RAM is refused, initrd or "
 	    "not");
 	good(img);
 	wr64(img, SH_PREF_ADDRESS, UINT64_MAX - 100);
 	wr32(img, SH_INIT_SIZE, 200);
-	CHECK(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1 &&
+	tally_check(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1 &&
 	    says("unpacks past the end of RAM"),
 	    "load: an unpack area past the end of the address space is "
 	    "refused");
 
 	good(img);
-	CHECK(load(img, IMAGE_SIZE, "console=ttyS0 quiet",
+	tally_check(load(img, IMAGE_SIZE, "console=ttyS0 quiet",
 	    ACPI_DEV_CONSOLE) == 0, "load: the minimal image is taken");
 	sha256_hex(img, IMAGE_SIZE, hex);
 	snprintf(line, sizeof(line), "kernel %d bytes sha256=%s", IMAGE_SIZE,
 	    hex);
-	CHECK(says(line),
+	tally_check(says(line),
 	    "load: the record names the file's length and its digest");
 	bp = vm.ram + BOOT_PARAMS_GPA;
 	cmd = vm.ram + CMDLINE_GPA;
 	payload = vm.ram + KERNEL_GPA;
-	CHECK(rd16(bp, SH_BOOT_FLAG) == SH_BOOT_MAGIC &&
+	tally_check(rd16(bp, SH_BOOT_FLAG) == SH_BOOT_MAGIC &&
 	    rd32(bp, SH_HEADER) == SH_HEADER_MAGIC &&
 	    rd16(bp, SH_VERSION) == SH_MIN_VERSION,
 	    "load: the setup header is copied into the zero page");
-	CHECK(bp[SH_TYPE_LOADER] == 0xff && (bp[SH_LOADFLAGS] & 0x80) != 0 &&
+	tally_check(bp[SH_TYPE_LOADER] == 0xff &&
+	    (bp[SH_LOADFLAGS] & 0x80) != 0 &&
 	    rd32(bp, SH_CMDLINE_PTR) == (uint32_t)CMDLINE_GPA &&
 	    rd32(bp, SH_RAMDISK) == 0 && rd32(bp, SH_RAMDISK_SZ) == 0,
 	    "load: the loader's own header fields are set");
-	CHECK(strcmp((const char *)cmd, "console=ttyS0 quiet") == 0,
+	tally_check(strcmp((const char *)cmd, "console=ttyS0 quiet") == 0,
 	    "load: the command line is where the header points");
-	CHECK(payload[0] == 0x90 && payload[PAYLOAD - 1] == 0x90 &&
+	tally_check(payload[0] == 0x90 && payload[PAYLOAD - 1] == 0x90 &&
 	    payload[PAYLOAD] == 0,
 	    "load: the payload lands at 1M, exactly as long as it is");
-	CHECK(bp[BP_E820_ENTRIES] == 3,
+	tally_check(bp[BP_E820_ENTRIES] == 3,
 	    "load: three e820 entries without a pixel window");
-	CHECK(rd64(bp, BP_ACPI_RSDP) == ACPI_GPA &&
+	tally_check(rd64(bp, BP_ACPI_RSDP) == ACPI_GPA &&
 	    memcmp(vm.ram + ACPI_GPA, "RSD PTR ", 8) == 0 &&
 	    rd64(bp, BP_E820_TABLE + 20) == ACPI_GPA &&
 	    rd32(bp, BP_E820_TABLE + 36) == E820_ACPI,
 	    "load: the RSDP is where the zero page says, in ACPI-typed memory");
-	CHECK(in_tables("VR00") && !in_tables("VR01"),
+	tally_check(in_tables("VR00") && !in_tables("VR01"),
 	    "load: the DSDT declares the console and not the disk, as asked");
 	good(img);
-	CHECK(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE | ACPI_DEV_DISK) == 0
+	tally_check(load(img, IMAGE_SIZE, "x",
+	    ACPI_DEV_CONSOLE | ACPI_DEV_DISK) == 0
 	    && in_tables("VR00") && in_tables("VR01"),
 	    "load: asked for both, the DSDT declares both");
 
 	/* The blob: its digest is held against the index's. */
 	good(img);
 	fd = image(img, IMAGE_SIZE);
-	CHECK(load_fds(&vm, fd, -1, "x", ACPI_DEV_CONSOLE, hex) == 0 &&
+	tally_check(load_fds(&vm, fd, -1, "x", ACPI_DEV_CONSOLE, hex) == 0 &&
 	    says(line),
 	    "load: a kernel whose digest is the index's is taken");
-	CHECK(load_fds(&vm, fd, -1, "x", ACPI_DEV_CONSOLE,
+	tally_check(load_fds(&vm, fd, -1, "x", ACPI_DEV_CONSOLE,
 	    "0000000000000000000000000000000000000000000000000000000000000000")
 	    == -1 && says("is not the expected") && !says("sha256="),
 	    "load: a kernel whose digest is not the index's is refused, "
@@ -532,12 +524,14 @@ main(void)
 		wr16(img, SH_BOOT_FLAG, 0x1234);
 		sha256_hex(img, IMAGE_SIZE, badhex);
 		bad = image(img, IMAGE_SIZE);
-		CHECK(load_fds(&vm, bad, -1, "x", ACPI_DEV_CONSOLE, hex) == -1 &&
+		tally_check(load_fds(&vm, bad, -1, "x", ACPI_DEV_CONSOLE,
+		    hex) == -1 &&
 		    says("kernel: sha256") && says("is not the expected") &&
 		    !says("bad magic"),
 		    "load: a kernel neither the index's nor a bzImage is "
 		    "refused for its digest, before its magic is read");
-		CHECK(load_fds(&vm, bad, -1, "x", ACPI_DEV_CONSOLE, badhex) ==
+		tally_check(load_fds(&vm, bad, -1, "x", ACPI_DEV_CONSOLE,
+		    badhex) ==
 		    -1 && says("bad magic") && !says("is not the expected") &&
 		    !says("sha256="),
 		    "load: a kernel that is the index's but no bzImage is "
@@ -558,10 +552,10 @@ main(void)
 		memset(rdbuf, 0xa5, sizeof(rdbuf));
 		sha256_hex(rdbuf, sizeof(rdbuf), rdhex);
 		rdfd = image(rdbuf, sizeof(rdbuf));
-		CHECK(load_held(&vm, fd, rdfd, rdhex) == 0 &&
+		tally_check(load_held(&vm, fd, rdfd, rdhex) == 0 &&
 		    says("initrd 4096 bytes sha256="),
 		    "load: an initrd whose digest is the launcher's is taken");
-		CHECK(load_held(&vm, fd, rdfd,
+		tally_check(load_held(&vm, fd, rdfd,
 		    "0000000000000000000000000000000000000000000000000000000000000000")
 		    == -1 && says("initrd: sha256") &&
 		    says("is not the expected") && !says("initrd 4096 bytes"),
@@ -576,12 +570,12 @@ main(void)
 		good(img);
 		wr32(img, SH_INITRD_MAX, (uint32_t)(4 << 20));
 		low = image(img, IMAGE_SIZE);
-		CHECK(load_held(&vm, low, rdfd,
+		tally_check(load_held(&vm, low, rdfd,
 		    "0000000000000000000000000000000000000000000000000000000000000000")
 		    == -1 && says("initrd: sha256") && !says("does not fit"),
 		    "load: an initrd neither the launcher's nor placeable is "
 		    "refused for its digest");
-		CHECK(load_held(&vm, low, rdfd, rdhex) == -1 &&
+		tally_check(load_held(&vm, low, rdfd, rdhex) == -1 &&
 		    says("does not fit") && !says("initrd: sha256") &&
 		    !says("initrd 4096 bytes"),
 		    "load: an initrd that is the launcher's but not placeable "
@@ -597,7 +591,7 @@ main(void)
 	 */
 	good(img);
 	fd = image(img, IMAGE_SIZE);
-	CHECK(lseek(fd, 0, SEEK_END) == IMAGE_SIZE &&
+	tally_check(lseek(fd, 0, SEEK_END) == IMAGE_SIZE &&
 	    load_fds(&vm, fd, -1, "x", ACPI_DEV_CONSOLE, NULL) == 0 &&
 	    payload[0] == 0x90,
 	    "load: a descriptor at end of file still yields the whole image");
@@ -605,9 +599,9 @@ main(void)
 
 	/* An initrd lands at the top of RAM, page-aligned, and is named. */
 	good(img);
-	CHECK(load_rd(img, IMAGE_SIZE, 100000) == 0,
+	tally_check(load_rd(img, IMAGE_SIZE, 100000) == 0,
 	    "load: the image with an initrd is taken");
-	CHECK(rd32(bp, SH_RAMDISK_SZ) == 100000 &&
+	tally_check(rd32(bp, SH_RAMDISK_SZ) == 100000 &&
 	    rd32(bp, SH_RAMDISK) == ((RAM_SIZE - 100000) & GPA_PAGE_MASK) &&
 	    vm.ram[rd32(bp, SH_RAMDISK)] == 0xa5 &&
 	    vm.ram[rd32(bp, SH_RAMDISK) + 99999] == 0xa5,
@@ -622,7 +616,7 @@ main(void)
 		free(a5);
 	}
 	snprintf(line, sizeof(line), "initrd 100000 bytes sha256=%s", hex);
-	CHECK(says(line),
+	tally_check(says(line),
 	    "load: the record names the initrd's length and digest");
 
 	/*
@@ -635,7 +629,7 @@ main(void)
 	 */
 	good(img);
 	wr32(img, SH_INITRD_MAX, (uint32_t)(RAM_SIZE / 2));
-	CHECK(load_rd(img, IMAGE_SIZE, 4096) == 0 &&
+	tally_check(load_rd(img, IMAGE_SIZE, 4096) == 0 &&
 	    rd32(bp, SH_RAMDISK) ==
 	    (((RAM_SIZE / 2) + 1 - 4096) & GPA_PAGE_MASK) &&
 	    (uint64_t)rd32(bp, SH_RAMDISK) + 4096 - 1 <= RAM_SIZE / 2,
@@ -650,11 +644,12 @@ main(void)
 	 */
 	good(img);
 	wr32(img, SH_INITRD_MAX, (uint32_t)(4 << 20));
-	CHECK(load_rd(img, IMAGE_SIZE, 4096) == -1 && says("does not fit"),
+	tally_check(load_rd(img, IMAGE_SIZE, 4096) == -1 &&
+	    says("does not fit"),
 	    "load: an initrd_addr_max below the kernel's own end is refused");
 	good(img);
 	wr32(img, SH_INITRD_MAX, (uint32_t)(12 << 20));
-	CHECK(load_rd(img, IMAGE_SIZE, 4096) == 0 &&
+	tally_check(load_rd(img, IMAGE_SIZE, 4096) == 0 &&
 	    rd32(bp, SH_RAMDISK) == (((12U << 20) + 1 - 4096) & GPA_PAGE_MASK),
 	    "load: a cap just above the kernel's end takes the initrd, clamped "
 	    "down to it");
@@ -667,10 +662,10 @@ main(void)
 	 */
 	good(img);
 	wr64(img, SH_PREF_ADDRESS, 48 << 20);
-	CHECK(load_rd(img, IMAGE_SIZE, 9 << 20) == -1,
+	tally_check(load_rd(img, IMAGE_SIZE, 9 << 20) == -1,
 	    "load: an initrd inside the unpack area of a kernel run at its "
 	    "preferred address is refused");
-	CHECK(load_rd(img, IMAGE_SIZE, 7 << 20) == 0 &&
+	tally_check(load_rd(img, IMAGE_SIZE, 7 << 20) == 0 &&
 	    rd32(bp, SH_RAMDISK) == (57 << 20),
 	    "load: one just above that area is taken");
 	/*
@@ -682,10 +677,10 @@ main(void)
 	img[SH_RELOCATABLE] = 1;
 	wr32(img, SH_KERNEL_ALIGN, 32 << 20);
 	wr32(img, SH_INIT_SIZE, 24 << 20);
-	CHECK(load_rd(img, IMAGE_SIZE, 9 << 20) == -1,
+	tally_check(load_rd(img, IMAGE_SIZE, 9 << 20) == -1,
 	    "load: a relocatable kernel unpacks from its aligned run address, "
 	    "and an initrd there is refused");
-	CHECK(load_rd(img, IMAGE_SIZE, 7 << 20) == 0,
+	tally_check(load_rd(img, IMAGE_SIZE, 7 << 20) == 0,
 	    "load: one above the aligned area is taken");
 
 	/*
@@ -695,24 +690,26 @@ main(void)
 	 * larger than RAM.
 	 */
 	good(img);
-	CHECK(load_hole(img, IMAGE_SIZE, (off_t)(RAM_SIZE - (9 << 20)) + 4096)
+	tally_check(load_hole(img, IMAGE_SIZE,
+	    (off_t)(RAM_SIZE - (9 << 20)) + 4096)
 	    == -1 && says("initrd: ") && says("wanted 1 to") &&
 	    !says("initrd "),
 	    "load: an initrd larger than the room above the kernel is "
 	    "refused by its size, unread");
 	good(img);
-	CHECK(load_hole(img, IMAGE_SIZE, (off_t)RAM_SIZE + 1) == -1 &&
+	tally_check(load_hole(img, IMAGE_SIZE, (off_t)RAM_SIZE + 1) == -1 &&
 	    says("wanted 1 to") && !says("initrd "),
 	    "load: an initrd larger than RAM is refused by its size, unread");
 	good(img);
-	CHECK(load_hole(img, IMAGE_SIZE, (off_t)(RAM_SIZE - (9 << 20))) == 0,
+	tally_check(load_hole(img, IMAGE_SIZE,
+	    (off_t)(RAM_SIZE - (9 << 20))) == 0,
 	    "load: one that exactly fills the room is taken");
 
 	/* An initrd that is not a regular file. */
 	good(img);
 	fd = image(img, IMAGE_SIZE);
 	big = open("/dev/null", O_RDONLY);
-	CHECK(big >= 0 &&
+	tally_check(big >= 0 &&
 	    load_fds(&vm, fd, big, "x", ACPI_DEV_CONSOLE, NULL) == -1 &&
 	    says("initrd fd") && says("not a regular file"),
 	    "load: an initrd that is a device is refused");
@@ -734,7 +731,8 @@ main(void)
 	wr32(img, SH_INIT_SIZE, 0x39cc000);
 	fd = image(img, IMAGE_SIZE);
 	big = hole(40 << 20);
-	CHECK(load_fds(&big_vm, fd, big, "x", ACPI_DEV_CONSOLE, NULL) == 0 &&
+	tally_check(load_fds(&big_vm, fd, big, "x", ACPI_DEV_CONSOLE,
+	    NULL) == 0 &&
 	    rd32(big_vm.ram + BOOT_PARAMS_GPA, SH_RAMDISK) ==
 	    BIG_RAM - (40 << 20) &&
 	    rd32(big_vm.ram + BOOT_PARAMS_GPA, SH_RAMDISK) >= 0x4cc0000,
@@ -757,7 +755,7 @@ main(void)
 		vm.fb = vm.ram;		/* a pixel window, for its entry */
 		vm.fb_size = BUS_SHM_REGION_SIZE;
 		vm.mem64_end = PCI_MEM64_END;
-		CHECK(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE |
+		tally_check(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE |
 		    ACPI_DEV_PCI) == 0 && bp[BP_E820_ENTRIES] == 5 &&
 		    rd64(bp, BP_E820_TABLE + 60) == PCI_ECAM_BASE &&
 		    rd64(bp, BP_E820_TABLE + 68) == PCI_ECAM_SIZE &&
@@ -773,7 +771,8 @@ main(void)
 			ok = s != 0 && a >= end;
 			end = a + s;
 		}
-		CHECK(ok, "load: e820 is in address order, no two entries "
+		tally_check(ok,
+		    "load: e820 is in address order, no two entries "
 		    "overlapping");
 		for (i = 0, ok = 1; i < 5; i++) {
 			a = rd64(bp, BP_E820_TABLE + i * 20);
@@ -784,14 +783,14 @@ main(void)
 			if (a < PCI_MEM64_END && PCI_MEM64_BASE < a + s)
 				ok = 0;
 		}
-		CHECK(ok, "load: no e820 entry lies in a BAR window");
-		CHECK(in_tables("PCI0") && in_tables("MRES") &&
+		tally_check(ok, "load: no e820 entry lies in a BAR window");
+		tally_check(in_tables("PCI0") && in_tables("MRES") &&
 		    in_tables("MCFG"),
 		    "load: asked for the bus, the tables declare it");
 		vm.fb = MAP_FAILED;
 		vm.mem64_end = 0;
 		good(img);
-		CHECK(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE |
+		tally_check(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE |
 		    ACPI_DEV_PCI) == 0 && bp[BP_E820_ENTRIES] == 4 &&
 		    rd64(bp, BP_E820_TABLE + 60) == PCI_ECAM_BASE,
 		    "load: with the bus and no pixel window, four entries");
@@ -826,7 +825,7 @@ main(void)
 			ok = ok && arch_handle_exit(&v) == 0 &&
 			    rd32(run.mmio.data, 0) == 0xffffffffU;
 		}
-		CHECK(ok, "ECAM: bus 0 and bus 1 read all ones, writes "
+		tally_check(ok, "ECAM: bus 0 and bus 1 read all ones, writes "
 		    "vanish: an empty bus");
 	}
 
@@ -835,26 +834,27 @@ main(void)
 	 * of bits 0 to 7 and 16 to 23, bits 0 to 7 alone when 16 to 23
 	 * are 0, cut at 512 GiB; nothing at 64 GiB or less.
 	 */
-	CHECK(pci_mem64_end(36 | 36 << 16) == 0,
+	tally_check(pci_mem64_end(36 | 36 << 16) == 0,
 	    "64-bit window: a width of 36 bits leaves none");
-	CHECK(pci_mem64_end(38 | 38 << 16) == 256ULL << 30,
+	tally_check(pci_mem64_end(38 | 38 << 16) == 256ULL << 30,
 	    "64-bit window: 38 bits end it at 256 GiB");
-	CHECK(pci_mem64_end(39 | 39 << 16) == PCI_MEM64_END,
+	tally_check(pci_mem64_end(39 | 39 << 16) == PCI_MEM64_END,
 	    "64-bit window: 39 bits end it at 512 GiB");
-	CHECK(pci_mem64_end(46 | 46 << 16) == PCI_MEM64_END,
+	tally_check(pci_mem64_end(46 | 46 << 16) == PCI_MEM64_END,
 	    "64-bit window: 46 bits keep it at 512 GiB");
-	CHECK(pci_mem64_end(38) == 256ULL << 30 &&
+	tally_check(pci_mem64_end(38) == 256ULL << 30 &&
 	    pci_mem64_end(36) == 0 && pci_mem64_end(46) == PCI_MEM64_END,
 	    "64-bit window: bits 16 to 23 of 0, bits 0 to 7 alone");
-	CHECK(pci_mem64_end(38 | 48 << 16) == 256ULL << 30 &&
+	tally_check(pci_mem64_end(38 | 48 << 16) == 256ULL << 30 &&
 	    pci_mem64_end(52 | 38 << 16) == 256ULL << 30 &&
 	    pci_mem64_end(52 | 48 << 16) == PCI_MEM64_END,
 	    "64-bit window: bits 16 to 23 of 48, the lesser of the two");
-	CHECK(pci_mem64_end(0) == 0 && pci_mem64_end(255) == PCI_MEM64_END,
+	tally_check(pci_mem64_end(0) == 0 &&
+	    pci_mem64_end(255) == PCI_MEM64_END,
 	    "64-bit window: no leaf, none; a width past 63, 512 GiB");
 
 	good(img);
-	CHECK(load(img, IMAGE_SIZE,
+	tally_check(load(img, IMAGE_SIZE,
 	    "0123456789012345678901234567890123456789012345678901234567890123"
 	    "0123456789012345678901234567890123456789012345678901234567890123"
 	    "0123456789012345678901234567890123456789012345678901234567890123"
@@ -866,6 +866,5 @@ main(void)
 	    "x", ACPI_DEV_CONSOLE) == -1,
 	    "load: a command line longer than its slot is refused");
 
-	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures != 0);
+	return (tally_done());
 }

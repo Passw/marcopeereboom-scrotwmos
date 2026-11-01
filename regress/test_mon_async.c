@@ -26,6 +26,7 @@
 
 #include "lib/libsession/alert.h"
 #include "lib/libsession/mon_async.h"
+#include "tally.h"
 #include "lib/libsession/net_trunk.h"	/* NET_TRUNK_NAME */
 #include "lib/libsession/net_switch.h"
 #include "lib/libsession/privsep.h"	/* MONITOR_MAX_SESSIONS */
@@ -44,17 +45,6 @@
 #include <string.h>
 #include <unistd.h>
 
-static int	failures, tests;
-
-#define CHECK(cond, name) do {						\
-	tests++;							\
-	if (!(cond)) {							\
-		fprintf(stderr, "FAIL: %s\n", (name));			\
-		failures++;						\
-	} else {							\
-		fprintf(stderr, "  ok: %s\n", (name));			\
-	}								\
-} while (0)
 
 /* A time well past the monitor's start, in milliseconds. */
 #define T0	100000
@@ -125,27 +115,30 @@ test_pair(void)
 	if (pipe(pv) != 0)
 		err(1, "pipe");
 	(void)pack(&r, ALERT_END_CRASH, 2, 1, "work");
-	CHECK(getsockopt(sv[0], SOL_SOCKET, SO_TYPE, &type, &len) == 0 &&
+	tally_check(getsockopt(sv[0], SOL_SOCKET, SO_TYPE, &type, &len) == 0 &&
 	    type == SOCK_SEQPACKET && (fcntl(sv[0], F_GETFD) & FD_CLOEXEC) &&
 	    (fcntl(sv[1], F_GETFD) & FD_CLOEXEC),
 	    "pair: SEQPACKET, close-on-exec both ends");
 	errno = 0;
-	CHECK(net_rec_send(sv[1], &r, sizeof(r), -1) == -1 && errno == EPIPE,
+	tally_check(net_rec_send(sv[1], &r, sizeof(r), -1) == -1 &&
+	    errno == EPIPE,
 	    "pair: the compositor's end cannot send: EPIPE");
 	errno = 0;
-	CHECK(net_rec_send(sv[1], &r, sizeof(r), pv[1]) == -1 && errno == EPIPE,
+	tally_check(net_rec_send(sv[1], &r, sizeof(r), pv[1]) == -1 &&
+	    errno == EPIPE,
 	    "pair: nor a descriptor: EPIPE");
 	errno = 0;
-	CHECK(net_rec_send(sv[0], &r, sizeof(r), pv[1]) == -1 && errno == EPERM,
+	tally_check(net_rec_send(sv[0], &r, sizeof(r), pv[1]) == -1 &&
+	    errno == EPERM,
 	    "pair: the monitor's end sends no descriptor: EPERM");
-	CHECK(net_rec_send(sv[0], &r, sizeof(r), -1) == 0 &&
+	tally_check(net_rec_send(sv[0], &r, sizeof(r), -1) == 0 &&
 	    read(sv[1], &r, sizeof(r)) == (ssize_t)sizeof(r),
 	    "pair: the monitor's end sends a record, the compositor's "
 	    "reads it");
 	pfd.fd = sv[0];
 	pfd.events = POLLIN;
 	pfd.revents = 0;
-	CHECK(poll(&pfd, 1, 0) == 1 && (pfd.revents & POLLIN) &&
+	tally_check(poll(&pfd, 1, 0) == 1 && (pfd.revents & POLLIN) &&
 	    recv(sv[0], &c, 1, MSG_DONTWAIT) == 0,
 	    "pair: the monitor's end, shut, polls readable and reads EOF");
 	(void)close(sv[0]);
@@ -208,18 +201,18 @@ test_record(void)
 	char			why[MON_ASYNC_WHY];
 	char			longname[SESSION_NAME_MAX + 1];
 
-	CHECK(pack(&g, ALERT_END_CRASH, 2, 1, "work") == 0 &&
+	tally_check(pack(&g, ALERT_END_CRASH, 2, 1, "work") == 0 &&
 	    g.code == ALERT_END_CRASH && g.object == 2 && g.count == 1 &&
 	    strcmp(g.name, "work") == 0 &&
 	    mon_async_check(&g, why, sizeof(why)) == 0,
 	    "record: a session's alert packs and checks");
-	CHECK(pack(&r, ALERT_DISK_LINE, ALERT_OBJ_NONE, 1,
+	tally_check(pack(&r, ALERT_DISK_LINE, ALERT_OBJ_NONE, 1,
 	    NULL) == 0 && strcmp(r.name, MON_ASYNC_NAME_NONE) == 0 &&
 	    r.object == ALERT_OBJ_NONE,
 	    "record: no session, no object: the named none, never 0");
-	CHECK(pack(&r, ALERT_LOST, ALERT_END_HOSTILE, 7, NULL) == 0,
+	tally_check(pack(&r, ALERT_LOST, ALERT_END_HOSTILE, 7, NULL) == 0,
 	    "record: ALERT_LOST carries a count above 1");
-	CHECK(pack(&r, ALERT_NET_KILL, ALERT_OBJ_NONE, 1,
+	tally_check(pack(&r, ALERT_NET_KILL, ALERT_OBJ_NONE, 1,
 	    MON_ASYNC_NAME_NONE) == 0 &&
 	    mon_async_check(&r, why, sizeof(why)) == 0 &&
 	    pack(&r, ALERT_NET_BACKOFF, ALERT_OBJ_NONE, 1,
@@ -231,96 +224,102 @@ test_record(void)
 	    "trunk's own name, with a dot, never");
 	memset(longname, 'a', SESSION_NAME_MAX);
 	longname[SESSION_NAME_MAX] = '\0';
-	CHECK(pack(&r, ALERT_END_CRASH, 2, 1, longname) == -1 &&
+	tally_check(pack(&r, ALERT_END_CRASH, 2, 1, longname) == -1 &&
 	    strncmp(said, "name too long", strlen("name too long")) == 0,
 	    "record: a long name refused, and said");
-	CHECK(pack(&r, ALERT_END_CRASH, 2, 1, "a/b") == -1 &&
+	tally_check(pack(&r, ALERT_END_CRASH, 2, 1, "a/b") == -1 &&
 	    pack(&r, ALERT_SWMDATA_TWO, 2, 1, "work") == -1,
 	    "record: the packer refuses a bad name, a dead end");
 
 	r = g; r.code = 0;
-	CHECK(fails_check(&r, "code"), "refused: code 0");
+	tally_check(fails_check(&r, "code"), "refused: code 0");
 	r = g; r.code = 0x05010001;
-	CHECK(fails_check(&r, "code"),
+	tally_check(fails_check(&r, "code"),
 	    "refused: a code the table does not have");
 	r = g; r.code = ALERT_SWMDATA_NONE;
-	CHECK(fails_check(&r, "code a dead end"),
+	tally_check(fails_check(&r, "code a dead end"),
 	    "refused: a dead end: it goes on the sync channel");
 	r = g; r.object = 0;
-	CHECK(fails_check(&r, "object"), "refused: object 0");
+	tally_check(fails_check(&r, "object"), "refused: object 0");
 	r = g; r.object = MONITOR_MAX_SESSIONS + 1;
-	CHECK(fails_check(&r, "object"), "refused: a slot past the last");
+	tally_check(fails_check(&r, "object"), "refused: a slot past the last");
 	r = g; r.object = MONITOR_MAX_SESSIONS;
-	CHECK(mon_async_check(&r, why, sizeof(why)) == 0,
+	tally_check(mon_async_check(&r, why, sizeof(why)) == 0,
 	    "record: the last slot taken");
 	r = g; r.code = ALERT_LOST; r.object = ALERT_OBJ_NONE;
-	CHECK(fails_check(&r, "object"), "refused: ALERT_LOST about none");
+	tally_check(fails_check(&r, "object"),
+	    "refused: ALERT_LOST about none");
 	r = g; r.code = ALERT_LOST; r.object = 3;
-	CHECK(fails_check(&r, "object"),
+	tally_check(fails_check(&r, "object"),
 	    "refused: ALERT_LOST whose object is a slot, not a code");
 	r = g; r.code = ALERT_LOST; r.object = ALERT_SWMDATA_KEY;
-	CHECK(fails_check(&r, "object"),
+	tally_check(fails_check(&r, "object"),
 	    "refused: ALERT_LOST whose worst is a dead end");
 	r = g; r.code = ALERT_GPU_RESET; r.object = 0;
-	CHECK(fails_check(&r, "object"), "refused: a GPU alert about object 0");
+	tally_check(fails_check(&r, "object"),
+	    "refused: a GPU alert about object 0");
 	r = g; r.code = ALERT_GPU_RESET; r.object = ALERT_OBJ_NONE;
-	CHECK(fails_check(&r, "object"), "refused: a GPU alert about none");
+	tally_check(fails_check(&r, "object"),
+	    "refused: a GPU alert about none");
 	r = g; r.code = ALERT_GPU_RESET;
 	r.object = alert_gpu_obj("0000:01:00.0", 1);
-	CHECK(mon_async_check(&r, why, sizeof(why)) == 0 &&
+	tally_check(mon_async_check(&r, why, sizeof(why)) == 0 &&
 	    r.object == 0x00000100U, "record: a GPU alert about an address");
 	r.object = alert_gpu_obj("10000:e1:00.0", 2);
-	CHECK(mon_async_check(&r, why, sizeof(why)) == 0 &&
+	tally_check(mon_async_check(&r, why, sizeof(why)) == 0 &&
 	    r.object == (ALERT_GPU_OBJ_INDEX | 3),
 	    "record: a GPU in a VMD domain, by its index");
 	r.count = 0;
-	CHECK(fails_check(&r, "count"), "refused: a GPU alert counted 0");
+	tally_check(fails_check(&r, "count"), "refused: a GPU alert counted 0");
 	r.count = 1; memset(r.name, 'a', sizeof(r.name));
-	CHECK(fails_check(&r, "name unterminated"),
+	tally_check(fails_check(&r, "name unterminated"),
 	    "refused: a GPU alert whose name has no NUL");
 	r = g; r.code = ALERT_GPU_LEFT;
 	r.object = alert_gpu_obj("0000:01:00.0", 1);
-	CHECK(mon_async_check(&r, why, sizeof(why)) == 0,
+	tally_check(mon_async_check(&r, why, sizeof(why)) == 0,
 	    "record: a hand-off alert about its GPU");
 	r.object = ALERT_OBJ_NONE;
-	CHECK(fails_check(&r, "object"),
+	tally_check(fails_check(&r, "object"),
 	    "refused: a hand-off alert about no GPU");
 	r = g; r.code = ALERT_GPU_ROM_NEW;
 	r.object = alert_gpu_obj("0000:01:00.0", 1);
-	CHECK(mon_async_check(&r, why, sizeof(why)) == 0,
+	tally_check(mon_async_check(&r, why, sizeof(why)) == 0,
 	    "record: a hand-off alert about its GPU");
 	r = g; r.code = ALERT_GPU_RESET; r.object = ALERT_GPU_OBJ_INDEX | 17;
-	CHECK(fails_check(&r, "object"),
+	tally_check(fails_check(&r, "object"),
 	    "refused: a GPU index past the box's GPU_MAX");
 	r = g; r.code = ALERT_GPU_NOT_GIVEN; r.object = 1;
-	CHECK(mon_async_check(&r, why, sizeof(why)) == 0,
+	tally_check(mon_async_check(&r, why, sizeof(why)) == 0,
 	    "record: a VM's GPU not given, about its slot");
 	r = g; r.code = ALERT_GPU_NOT_GIVEN;
 	r.object = MONITOR_MAX_SESSIONS + 1;
-	CHECK(fails_check(&r, "object"),
+	tally_check(fails_check(&r, "object"),
 	    "refused: a VM's GPU alert about a slot past the last");
 	r = g; r.code = ALERT_GPU_LOST; r.object = ALERT_GPU_OBJ_INDEX | 1;
-	CHECK(fails_check(&r, "object"),
+	tally_check(fails_check(&r, "object"),
 	    "refused: a VM's GPU alert about a GPU, not a slot");
 	r = g; r.count = 0;
-	CHECK(fails_check(&r, "count"), "refused: count 0");
+	tally_check(fails_check(&r, "count"), "refused: count 0");
 	r = g; r.count = 2;
-	CHECK(fails_check(&r, "count"), "refused: a count above 1 but for "
+	tally_check(fails_check(&r, "count"),
+	    "refused: a count above 1 but for "
 	    "ALERT_LOST");
 	r = g; memset(r.name, 'a', sizeof(r.name));
-	CHECK(fails_check(&r, "name unterminated"),
+	tally_check(fails_check(&r, "name unterminated"),
 	    "refused: no NUL in the name");
 	r = g; memset(r.name, 0, sizeof(r.name));
-	CHECK(fails_check(&r, "name"), "refused: an empty name: none is \".\"");
+	tally_check(fails_check(&r, "name"),
+	    "refused: an empty name: none is \".\"");
 	r = g; r.name[0] = '.'; r.name[1] = '.';
-	CHECK(fails_check(&r, "name"),
+	tally_check(fails_check(&r, "name"),
 	    "refused: not a session's name, not none");
 	r = g; r.name[sizeof(r.name) - 1] = 'x';
-	CHECK(fails_check(&r, "name padding"), "refused: a byte after the NUL");
+	tally_check(fails_check(&r, "name padding"),
+	    "refused: a byte after the NUL");
 	memset(&r, 0, sizeof(r));
-	CHECK(fails_check(&r, "code"), "refused: a zeroed record");
+	tally_check(fails_check(&r, "code"), "refused: a zeroed record");
 	r = g; r.code = 0; r.name[0] = '\x1b';
-	CHECK(mon_async_check(&r, why, sizeof(why)) == -1 &&
+	tally_check(mon_async_check(&r, why, sizeof(why)) == -1 &&
 	    strchr(why, '\x1b') == NULL && strstr(why, "#00000000") != NULL,
 	    "refused: the reason names the check and fields, never the name");
 }
@@ -347,57 +346,59 @@ test_raise(void)
 	monitor(&m, &comp);
 	mon_async_raise(&m, ALERT_END_CRASH, 3, "work", T0);
 	n = take(comp, out, MON_ASYNC_BURST, &refused, &ended);
-	CHECK(n == 1 && out[0].code == ALERT_END_CRASH &&
+	tally_check(n == 1 && out[0].code == ALERT_END_CRASH &&
 	    out[0].object == 3 && out[0].count == 1 &&
 	    strcmp(out[0].name, "work") == 0 && m.lost == 0,
 	    "raise: one alert, read as sent");
 	mon_async_raise(&m, ALERT_GPU_RESET, alert_gpu_obj("0000:01:00.0", 1),
 	    NULL, T0);
 	n = take(comp, out, MON_ASYNC_BURST, &refused, &ended);
-	CHECK(n == 1 && refused == 0 && out[0].code == ALERT_GPU_RESET &&
+	tally_check(n == 1 && refused == 0 && out[0].code == ALERT_GPU_RESET &&
 	    out[0].object == 0x00000100U &&
 	    strcmp(out[0].name, MON_ASYNC_NAME_NONE) == 0,
 	    "raise: a GPU's alert, its address the object, read as sent");
-	CHECK(take(comp, out, MON_ASYNC_BURST, &refused, &ended) == 0 &&
+	tally_check(take(comp, out, MON_ASYNC_BURST, &refused, &ended) == 0 &&
 	    ended == 0 && refused == 0,
 	    "read: none waiting ends the burst, the channel open");
 
 	/* Fill the socket: however many it takes, not a count assumed. */
 	for (sent = 0; sent < 1000000 && m.lost == 0; sent++)
 		mon_async_raise(&m, ALERT_END_CRASH, 3, "work", T0);
-	CHECK(m.lost == 1 && m.worst == ALERT_END_CRASH && m.fd != -1 &&
+	tally_check(m.lost == 1 && m.worst == ALERT_END_CRASH && m.fd != -1 &&
 	    m.unsaid == 0 && m.said_ms == T0,
 	    "raise: a full socket drops, counts, and logs by its code");
 	mon_async_raise(&m, ALERT_END_HOSTILE, 3, "work", T0 + 10);
 	mon_async_raise(&m, ALERT_END_CRASH, 3, "work", T0 + 20);
-	CHECK(m.lost == 3 && m.worst == ALERT_END_HOSTILE && m.unsaid == 2 &&
+	tally_check(m.lost == 3 && m.worst == ALERT_END_HOSTILE &&
+	    m.unsaid == 2 &&
 	    m.said_ms == T0,
 	    "raise: drops summed, the worst kept, their lines held a second");
 	mon_async_pass(&m, T0 + 999);
-	CHECK(m.lost == 3 && m.unsaid == 2,
+	tally_check(m.lost == 3 && m.unsaid == 2,
 	    "pass: still full, the count kept and not yet said");
 	mon_async_pass(&m, T0 + 1000);
-	CHECK(m.lost == 3 && m.unsaid == 0 && m.said_ms == T0 + 1000,
+	tally_check(m.lost == 3 && m.unsaid == 0 && m.said_ms == T0 + 1000,
 	    "pass: a second on, the held drops are said");
 
 	/* Room again: one ALERT_LOST says them all. */
-	CHECK(drain(comp) == sent - 1, "read: every alert that went, taken");
+	tally_check(drain(comp) == sent - 1,
+	    "read: every alert that went, taken");
 	mon_async_pass(&m, T0 + 1100);
 	ended = 0;
 	n = take(comp, out, MON_ASYNC_BURST, &refused, &ended);
-	CHECK(m.lost == 0 && n == 1 &&
+	tally_check(m.lost == 0 && n == 1 &&
 	    out[0].code == ALERT_LOST && out[0].count == 3 &&
 	    out[0].object == ALERT_END_HOSTILE &&
 	    strcmp(out[0].name, MON_ASYNC_NAME_NONE) == 0,
 	    "pass: room, and ALERT_LOST tells the count and the worst lost");
 	mon_async_pass(&m, T0 + 1200);
-	CHECK(take(comp, out, MON_ASYNC_BURST, &refused, &ended) == 0,
+	tally_check(take(comp, out, MON_ASYNC_BURST, &refused, &ended) == 0,
 	    "pass: nothing lost, nothing sent");
 
 	/* Told, the worst starts again: the next loss names its own. */
 	for (sent = 0; sent < 1000000 && m.lost == 0; sent++)
 		mon_async_raise(&m, ALERT_END_CRASH, 3, "work", T0 + 1300);
-	CHECK(m.lost == 1 && m.worst == ALERT_END_CRASH,
+	tally_check(m.lost == 1 && m.worst == ALERT_END_CRASH,
 	    "raise: after an ALERT_LOST, a lesser loss is the worst");
 	(void)drain(comp);
 	mon_async_pass(&m, T0 + 1400);
@@ -409,13 +410,14 @@ test_raise(void)
 	(void)close(comp);
 	for (i = 0; i < 3; i++)
 		mon_async_raise(&m, ALERT_END_CRASH, 3, "work", T0 + 1300);
-	CHECK(m.fd == -1 && fcntl(fd, F_GETFD) == -1 && m.lost == UINT32_MAX &&
+	tally_check(m.fd == -1 && fcntl(fd, F_GETFD) == -1 &&
+	    m.lost == UINT32_MAX &&
 	    m.unsaid == UINT32_MAX,
 	    "raise: the compositor gone closes the end; counts saturate");
 	mon_async_pass(&m, T0 + 1400);
-	CHECK(m.lost == UINT32_MAX, "pass: a closed end sends nothing");
+	tally_check(m.lost == UINT32_MAX, "pass: a closed end sends nothing");
 	mon_async_pass(&m, T0 + 2400);
-	CHECK(m.unsaid == 0, "pass: and still says what it dropped");
+	tally_check(m.unsaid == 0, "pass: and still says what it dropped");
 }
 
 /* stderr into a temporary file, until captured() reads it back. */
@@ -485,7 +487,7 @@ test_raise_edges(void)
 	monitor(&m, &comp);
 	mon_async_raise(&m, ALERT_END_CRASH, 3, "a/b", T0);
 	mon_async_raise(&m, ALERT_SWMDATA_TWO, 3, NULL, T0);
-	CHECK(take(comp, out, 1, &refused, &ended) == 0 && refused == 0 &&
+	tally_check(take(comp, out, 1, &refused, &ended) == 0 && refused == 0 &&
 	    m.lost == 0, "raise: a bad name, a dead end: refused, not sent");
 
 	/* The compositor gone while alerts wait: the pass closes the end. */
@@ -494,7 +496,7 @@ test_raise_edges(void)
 	(void)close(comp);
 	fd = m.fd;
 	mon_async_pass(&m, T0);
-	CHECK(m.fd == -1 && fcntl(fd, F_GETFD) == -1 && m.lost == 1,
+	tally_check(m.fd == -1 && fcntl(fd, F_GETFD) == -1 && m.lost == 1,
 	    "pass: the compositor gone closes the end, the count kept");
 
 	/* A worst that is no code (the invariant broken) is not sent. */
@@ -502,7 +504,7 @@ test_raise_edges(void)
 	m.lost = 1;
 	m.worst = 0;
 	mon_async_pass(&m, T0);
-	CHECK(take(comp, out, 1, &refused, &ended) == 0 && m.lost == 0,
+	tally_check(take(comp, out, 1, &refused, &ended) == 0 && m.lost == 0,
 	    "pass: an ALERT_LOST that does not pack is not sent, said once, "
 	    "the count cleared");
 	(void)close(comp);
@@ -517,7 +519,7 @@ test_raise_edges(void)
 	(void)close(comp);
 	memset(out, 0, sizeof(out));
 	errno = 0;
-	CHECK(net_rec_send(m.fd, out, sizeof(out[0]), -1) == -1 &&
+	tally_check(net_rec_send(m.fd, out, sizeof(out[0]), -1) == -1 &&
 	    errno == ECONNRESET, "the kernel: unread alerts, a reset first");
 	(void)close(m.fd);
 	monitor(&m, &comp);
@@ -525,7 +527,7 @@ test_raise_edges(void)
 	(void)close(comp);
 	fd = m.fd;
 	mon_async_raise(&m, ALERT_END_CRASH, 3, "work", T0);
-	CHECK(m.fd == -1 && fcntl(fd, F_GETFD) == -1 && m.lost == 1,
+	tally_check(m.fd == -1 && fcntl(fd, F_GETFD) == -1 && m.lost == 1,
 	    "raise: a reset closes the end, and counts the alert");
 
 	/* An end never connected (ENOTCONN) is one gone, too. */
@@ -533,7 +535,7 @@ test_raise_edges(void)
 		err(1, "socket");
 	mon_async_init(&m, fd);
 	mon_async_raise(&m, ALERT_END_CRASH, 3, "work", T0);
-	CHECK(m.fd == -1 && fcntl(fd, F_GETFD) == -1 && m.lost == 1,
+	tally_check(m.fd == -1 && fcntl(fd, F_GETFD) == -1 && m.lost == 1,
 	    "raise: an end not connected closes, and counts the alert");
 
 	/* Another failure (not a socket) drops and counts, and goes on. */
@@ -542,30 +544,31 @@ test_raise_edges(void)
 	mon_async_init(&m, pv[1]);
 	mon_async_raise(&m, ALERT_END_CRASH, 3, "work", T0);
 	mon_async_pass(&m, T0 + 1);
-	CHECK(m.fd == pv[1] && m.lost == 1,
+	tally_check(m.fd == pv[1] && m.lost == 1,
 	    "raise: any other failure drops and counts; the end stays");
 
 	/* A drop's line at most once a second, and by its code. */
 	mon_async_raise(&m, ALERT_END_CRASH, 3, "work", T0 + 999);
-	CHECK(m.unsaid == 1 && m.said_ms == T0,
+	tally_check(m.unsaid == 1 && m.said_ms == T0,
 	    "raise: a drop within the second is held");
 	capture();
 	mon_async_raise(&m, ALERT_END_REBOOT, 3, "work", T0 + 1000);
 	captured(line, sizeof(line));
-	CHECK(m.unsaid == 0 && m.said_ms == T0 + 1000 && m.worst ==
+	tally_check(m.unsaid == 0 && m.said_ms == T0 + 1000 && m.worst ==
 	    ALERT_END_CRASH && strstr(line, "alert #02010004.00000003 dropped") != NULL,
 	    "raise: a second on, the drop is said, by its own code");
 	mon_async_pass(&m, T0 + 5000);
-	CHECK(m.said_ms == T0 + 1000,
+	tally_check(m.said_ms == T0 + 1000,
 	    "pass: nothing held, no line, and the clock not moved");
 	capture();
 	mon_async_raise(&m, ALERT_END_CRASH, 3, "a/b", T0 + 5000);
 	captured(line, sizeof(line));
-	CHECK(strstr(line, "alert refused: name (#02010003.00000003") != NULL,
+	tally_check(strstr(line,
+	    "alert refused: name (#02010003.00000003") != NULL,
 	    "raise: a refusal is said with its reason");
 	(void)close(pv[0]);
 	(void)close(pv[1]);
-	CHECK(enobufs_drops(), "raise: ENOBUFS drops and counts; the end "
+	tally_check(enobufs_drops(), "raise: ENOBUFS drops and counts; the end "
 	    "stays");
 }
 
@@ -606,27 +609,28 @@ test_read(void)
 	(void)net_rec_send(sv[0], shortrec, sizeof(shortrec), -1);
 	(void)net_rec_send(sv[0], &good, sizeof(good), -1);
 	n = take(sv[1], out, MON_ASYNC_BURST, &refused, &ended);
-	CHECK(n == 2 && refused == 2 && ended == 0,
+	tally_check(n == 2 && refused == 2 && ended == 0,
 	    "read: a bad record and a short one refused, counted, held "
 	    "within the second, the good taken");
 	(void)net_rec_send(sv[0], shortrec, sizeof(shortrec), -1);
 	n = take_said(sv[1], 0, T0, out, MON_ASYNC_BURST, &ended, line,
 	    sizeof(line));
-	CHECK(n == 0 && strstr(line, "alerts: a record refused: not one "
+	tally_check(n == 0 && strstr(line, "alerts: a record refused: not one "
 	    "alert: its length or a control message; 1 since the last "
 	    "line") != NULL,
 	    "read: a refusal a second on is said, with its reason");
 	(void)net_rec_send(sv[0], &bad, sizeof(bad), -1);
 	n = take_said(sv[1], 0, T0, out, MON_ASYNC_BURST, &ended, line,
 	    sizeof(line));
-	CHECK(n == 0 && strstr(line, "refused: object (#02010003.00000000 "
+	tally_check(n == 0 && strstr(line,
+	    "refused: object (#02010003.00000000 "
 	    "count 1)") != NULL,
 	    "read: the check's reason, by its fields, never the name");
 	for (i = 0; i < MON_ASYNC_BURST + 1; i++)
 		(void)net_rec_send(sv[0], &good, sizeof(good), -1);
 	ended = 1;
 	n = take(sv[1], out, MON_ASYNC_BURST, &refused, &ended);
-	CHECK(n == MON_ASYNC_BURST && ended == 0,
+	tally_check(n == MON_ASYNC_BURST && ended == 0,
 	    "read: at most a burst a wakeup; the channel open says so");
 
 	/* The monitor's end gone: what waits is read, then ours closed. */
@@ -637,14 +641,15 @@ test_read(void)
 	capture();
 	n = mon_async_read(&c, out, MON_ASYNC_BURST, T0, &ended);
 	captured(line, sizeof(line));
-	CHECK(n == 1 && ended == 1 && c.fd == -1 && c.unsaid == 0 &&
+	tally_check(n == 1 && ended == 1 && c.fd == -1 && c.unsaid == 0 &&
 	    fcntl(sv[1], F_GETFD) == -1,
 	    "read: what waits is read, then the monitor's end is gone, and "
 	    "ours closed");
-	CHECK(strstr(line, "alerts: 1 held since the last line") != NULL &&
+	tally_check(strstr(line,
+	    "alerts: 1 held since the last line") != NULL &&
 	    strstr(line, "alerts: the monitor's end is gone") != NULL,
 	    "read: the held refusal is said before the end, and the end once");
-	CHECK(mon_async_read(&c, out, MON_ASYNC_BURST, T0, &ended) == 0 &&
+	tally_check(mon_async_read(&c, out, MON_ASYNC_BURST, T0, &ended) == 0 &&
 	    ended == 0, "read: a closed end reads nothing");
 
 	/* On a pair that takes one, a descriptor is closed and refused. */
@@ -660,7 +665,7 @@ test_read(void)
 	(void)close(pv[1]);
 	n = take_said(sv[1], 0, T0, out, MON_ASYNC_BURST, &ended, line,
 	    sizeof(line));
-	CHECK(n == 0 && read(pv[0], &c1, 1) == 0 &&
+	tally_check(n == 0 && read(pv[0], &c1, 1) == 0 &&
 	    strstr(line, "alerts: a record refused: a descriptor") != NULL,
 	    "read: a record with a descriptor refused, the descriptor closed");
 	(void)close(pv[0]);
@@ -670,7 +675,7 @@ test_read(void)
 	/* A read that fails otherwise (not a socket) ends it too. */
 	if (pipe(sv) != 0)
 		err(1, "pipe");
-	CHECK(take(sv[0], out, 1, &refused, &ended) == 0 && ended == 1 &&
+	tally_check(take(sv[0], out, 1, &refused, &ended) == 0 && ended == 1 &&
 	    fcntl(sv[0], F_GETFD) == -1,
 	    "read: any other failure ends it, and closes ours");
 	(void)close(sv[1]);
@@ -679,16 +684,18 @@ test_read(void)
 int
 main(void)
 {
+	tally_unplanned();
 	fprintf(stderr, "=== mon_async ===\n");
 	test_pair();
-	CHECK(pair_refused(0), "pair: the option refused: -1, ENOPROTOOPT, "
+	tally_check(pair_refused(0),
+	    "pair: the option refused: -1, ENOPROTOOPT, "
 	    "nothing open");
-	CHECK(pair_refused(1), "pair: the shutdown refused: -1, its errno, "
+	tally_check(pair_refused(1),
+	    "pair: the shutdown refused: -1, its errno, "
 	    "nothing open");
 	test_record();
 	test_raise();
 	test_raise_edges();
 	test_read();
-	fprintf(stderr, "%d/%d passed\n", tests - failures, tests);
-	return (failures != 0);
+	return (tally_done());
 }

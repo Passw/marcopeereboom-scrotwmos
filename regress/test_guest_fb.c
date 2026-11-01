@@ -29,6 +29,7 @@
 #include "bin/scrotwmd/guest.h"		/* guest_say */
 #include "bin/scrotwmd/guest_gpu.h"
 #include "bin/scrotwmd/guest_kms.h"
+#include "tally.h"
 
 #include <errno.h>
 #include <stdint.h>
@@ -37,16 +38,6 @@
 
 #include <xf86drm.h>
 
-static int	failures, tests;
-
-#define CHECK(cond, name) do {						\
-	tests++;							\
-	if (!(cond)) {							\
-		fprintf(stderr, "FAIL: %s\n", (name));			\
-		failures++;						\
-	} else								\
-		fprintf(stderr, "  PASS: %s\n", (name));		\
-} while (0)
 
 #define FAKE_CARD	42
 
@@ -124,34 +115,34 @@ main(void)
 	char	line[GGPU_LINE], small[24];
 	char	longname[] = "a-very-long-driver-name-past-thirty-two-bytes";
 
+	tally_unplanned();
 	fprintf(stderr, "=== guest fb ===\n");
-	CHECK(ask("nvidia-drm", 1, line, sizeof(line)) == 0 &&
+	tally_check(ask("nvidia-drm", 1, line, sizeof(line)) == 0 &&
 	    strcmp(line, "pixel window: card0 is nvidia-drm, not a frame "
 	    "device") == 0 && card.probes == 0 && card.frees == 1,
 	    "a real GPU's card0 with a connected connector: closed, the "
 	    "window mapped, its line, no probe");
-	CHECK(ask("i915", 0, line, sizeof(line)) == 0 &&
+	tally_check(ask("i915", 0, line, sizeof(line)) == 0 &&
 	    strcmp(line, "pixel window: card0 is i915, not a frame device") ==
 	    0 && strstr(line, "no scanout") == NULL,
 	    "not virtio_gpu with no connector: the same, not the no-scanout "
 	    "line");
-	CHECK(ask("virtio_gpu", 1, line, sizeof(line)) == 1 &&
+	tally_check(ask("virtio_gpu", 1, line, sizeof(line)) == 1 &&
 	    line[0] == '\0' && card.probes == 1,
 	    "virtio_gpu with a scanout: the card kept");
-	CHECK(ask("virtio_gpu", 0, line, sizeof(line)) == 0 &&
+	tally_check(ask("virtio_gpu", 0, line, sizeof(line)) == 0 &&
 	    strcmp(line, "GPU device has no scanout, the window used") == 0,
 	    "virtio_gpu with no scanout: closed, the window used");
-	CHECK(ask(NULL, 1, line, sizeof(line)) == 0 &&
+	tally_check(ask(NULL, 1, line, sizeof(line)) == 0 &&
 	    strcmp(line, "pixel window: card0 is unknown, not a frame "
 	    "device") == 0 && card.probes == 0,
 	    "a card whose version is not read: not kept");
-	CHECK(ask(longname, 1, line, sizeof(line)) == 0 &&
+	tally_check(ask(longname, 1, line, sizeof(line)) == 0 &&
 	    strlen(line) < sizeof(line) &&
 	    strstr(line, "past-thirty-two-bytes") == NULL,
 	    "a long driver name cut, never past the line");
-	CHECK(ask("i915", 1, small, sizeof(small)) == 0 &&
+	tally_check(ask("i915", 1, small, sizeof(small)) == 0 &&
 	    strlen(small) == sizeof(small) - 1,
 	    "a short line buffer: cut, ended");
-	fprintf(stderr, "%d/%d passed\n", tests - failures, tests);
-	return (failures != 0);
+	return (tally_done());
 }

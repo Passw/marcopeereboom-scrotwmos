@@ -27,6 +27,7 @@
 #include "lib/libsession/mon_scrub.h"
 #include "lib/libsession/alert.h"
 #include "lib/libsession/helper.h"
+#include "tally.h"
 
 #include <sys/ioctl.h>
 #include <sys/socket.h>
@@ -51,20 +52,16 @@
 
 #include <linux/vfio.h>
 
-static int	tests, failures;
 
 static void	dump_lines(void);
 static void	fds_note(void);
 
+/* An assert, the leg's captured lines after a failed one. */
 static void
 check(int ok, const char *what)
 {
-	tests++;
-	if (!ok) {
-		failures++;
+	if (!tally_check(ok, "%s", what))
 		dump_lines();
-	}
-	printf("  %s: %s\n", ok ? "PASS" : "FAIL", what);
 }
 
 #define GPU0	"0000:01:00.0"
@@ -1806,12 +1803,12 @@ test_f9(void)
 int
 main(void)
 {
+	tally_unplanned();
 	printf("the monitor's GPU hand-off:\n");
 	test_routine();
 	test_probe();
 	test_pick();
 	test_hand();
 	test_f9();
-	printf("--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures > 0);
+	return (tally_done());
 }

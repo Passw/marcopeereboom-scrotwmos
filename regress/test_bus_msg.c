@@ -21,24 +21,13 @@
  */
 
 #include "lib/libbus/bus_msg.h"
+#include "tally.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "lib/libcompat/strl.h"
 
-static int	failures;
-static int	tests;
-
-#define CHECK(cond, name) do {						\
-	tests++;							\
-	if (!(cond)) {							\
-		fprintf(stderr, "FAIL: %s\n", (name));			\
-		failures++;						\
-	} else {							\
-		fprintf(stderr, "  ok: %s\n", (name));			\
-	}								\
-} while (0)
 
 /* --- payload_len tests --------------------------------------------------- */
 
@@ -47,54 +36,55 @@ test_payload_len_known(void)
 {
 	int	valid;
 
-	CHECK(bus_msg_payload_len(BUS_MSG_HELLO, NULL) ==
+	tally_check(bus_msg_payload_len(BUS_MSG_HELLO, NULL) ==
 	    sizeof(struct bus_hello),
 	    "payload_len HELLO");
-	CHECK(bus_msg_payload_len(BUS_MSG_HELLO_ACK, NULL) ==
+	tally_check(bus_msg_payload_len(BUS_MSG_HELLO_ACK, NULL) ==
 	    sizeof(struct bus_hello_ack),
 	    "payload_len HELLO_ACK");
 
 	valid = -1;
-	CHECK(bus_msg_payload_len(BUS_MSG_PING, &valid) == 0 && valid == 1,
+	tally_check(bus_msg_payload_len(BUS_MSG_PING, &valid) == 0 &&
+	    valid == 1,
 	    "payload_len PING (valid)");
-	CHECK(bus_msg_payload_len(BUS_MSG_PONG, NULL) == 0,
+	tally_check(bus_msg_payload_len(BUS_MSG_PONG, NULL) == 0,
 	    "payload_len PONG");
-	CHECK(bus_msg_payload_len(BUS_MSG_SHUTDOWN, NULL) == 0,
+	tally_check(bus_msg_payload_len(BUS_MSG_SHUTDOWN, NULL) == 0,
 	    "payload_len SHUTDOWN");
-	CHECK(bus_msg_payload_len(BUS_MSG_SURFACE_CREATE, NULL) ==
+	tally_check(bus_msg_payload_len(BUS_MSG_SURFACE_CREATE, NULL) ==
 	    sizeof(struct bus_surface_create),
 	    "payload_len SURFACE_CREATE");
-	CHECK(bus_msg_payload_len(BUS_MSG_SURFACE_DAMAGE, NULL) ==
+	tally_check(bus_msg_payload_len(BUS_MSG_SURFACE_DAMAGE, NULL) ==
 	    sizeof(struct bus_surface_damage),
 	    "payload_len SURFACE_DAMAGE");
-	CHECK(bus_msg_payload_len(BUS_MSG_SURFACE_RESIZE, NULL) ==
+	tally_check(bus_msg_payload_len(BUS_MSG_SURFACE_RESIZE, NULL) ==
 	    sizeof(struct bus_surface_resize),
 	    "payload_len SURFACE_RESIZE");
-	CHECK(bus_msg_payload_len(BUS_MSG_SURFACE_DESTROY, NULL) ==
+	tally_check(bus_msg_payload_len(BUS_MSG_SURFACE_DESTROY, NULL) ==
 	    sizeof(struct bus_surface_destroy),
 	    "payload_len SURFACE_DESTROY");
-	CHECK(bus_msg_payload_len(BUS_MSG_SURFACE_CLOSE, NULL) ==
+	tally_check(bus_msg_payload_len(BUS_MSG_SURFACE_CLOSE, NULL) ==
 	    sizeof(struct bus_surface_close),
 	    "payload_len SURFACE_CLOSE");
-	CHECK(bus_msg_payload_len(BUS_MSG_KEY, NULL) ==
+	tally_check(bus_msg_payload_len(BUS_MSG_KEY, NULL) ==
 	    sizeof(struct bus_key),
 	    "payload_len KEY");
-	CHECK(bus_msg_payload_len(BUS_MSG_POINTER, NULL) ==
+	tally_check(bus_msg_payload_len(BUS_MSG_POINTER, NULL) ==
 	    sizeof(struct bus_pointer),
 	    "payload_len POINTER");
-	CHECK(bus_msg_payload_len(BUS_MSG_ENTER, NULL) ==
+	tally_check(bus_msg_payload_len(BUS_MSG_ENTER, NULL) ==
 	    sizeof(struct bus_enter_leave),
 	    "payload_len ENTER");
-	CHECK(bus_msg_payload_len(BUS_MSG_LEAVE, NULL) ==
+	tally_check(bus_msg_payload_len(BUS_MSG_LEAVE, NULL) ==
 	    sizeof(struct bus_enter_leave),
 	    "payload_len LEAVE");
-	CHECK(bus_msg_payload_len(BUS_MSG_SCROLL, NULL) ==
+	tally_check(bus_msg_payload_len(BUS_MSG_SCROLL, NULL) ==
 	    sizeof(struct bus_scroll),
 	    "payload_len SCROLL");
-	CHECK(bus_msg_payload_len(BUS_MSG_SURFACE_CONFIGURE, NULL) ==
+	tally_check(bus_msg_payload_len(BUS_MSG_SURFACE_CONFIGURE, NULL) ==
 	    sizeof(struct bus_surface_configure),
 	    "payload_len SURFACE_CONFIGURE");
-	CHECK(bus_msg_payload_len(BUS_MSG_SPAWN, NULL) ==
+	tally_check(bus_msg_payload_len(BUS_MSG_SPAWN, NULL) ==
 	    sizeof(struct bus_spawn),
 	    "payload_len SPAWN");
 }
@@ -102,13 +92,13 @@ test_payload_len_known(void)
 static void
 test_payload_len_clipboard(void)
 {
-	CHECK(bus_msg_payload_len(BUS_MSG_CLIP_SYNC, NULL) ==
+	tally_check(bus_msg_payload_len(BUS_MSG_CLIP_SYNC, NULL) ==
 	    sizeof(struct bus_clip_sync),
 	    "payload_len CLIP_SYNC");
-	CHECK(bus_msg_payload_len(BUS_MSG_SHM_CREATE, NULL) ==
+	tally_check(bus_msg_payload_len(BUS_MSG_SHM_CREATE, NULL) ==
 	    sizeof(struct bus_shm_create),
 	    "payload_len SHM_CREATE");
-	CHECK(bus_msg_payload_len(BUS_MSG_SHM_DESTROY, NULL) ==
+	tally_check(bus_msg_payload_len(BUS_MSG_SHM_DESTROY, NULL) ==
 	    sizeof(struct bus_shm_destroy),
 	    "payload_len SHM_DESTROY");
 }
@@ -119,15 +109,15 @@ test_payload_len_unknown(void)
 	int	valid;
 
 	valid = -1;
-	CHECK(bus_msg_payload_len(0, &valid) == 0 && valid == 0,
+	tally_check(bus_msg_payload_len(0, &valid) == 0 && valid == 0,
 	    "payload_len unknown type 0");
 	valid = -1;
-	CHECK(bus_msg_payload_len(0xDEAD, &valid) == 0 && valid == 0,
+	tally_check(bus_msg_payload_len(0xDEAD, &valid) == 0 && valid == 0,
 	    "payload_len unknown type 0xDEAD");
 	valid = -1;
-	CHECK(bus_msg_payload_len(UINT64_MAX, &valid) == 0 && valid == 0,
+	tally_check(bus_msg_payload_len(UINT64_MAX, &valid) == 0 && valid == 0,
 	    "payload_len unknown type UINT64_MAX");
-	CHECK(bus_msg_payload_len(0xDEAD, NULL) == 0,
+	tally_check(bus_msg_payload_len(0xDEAD, NULL) == 0,
 	    "payload_len unknown type, no valid out");
 }
 
@@ -136,26 +126,29 @@ test_payload_len_unknown(void)
 static void
 test_type_name(void)
 {
-	CHECK(strcmp(bus_msg_type_name(BUS_MSG_HELLO), "HELLO") == 0,
+	tally_check(strcmp(bus_msg_type_name(BUS_MSG_HELLO), "HELLO") == 0,
 	    "type_name HELLO");
-	CHECK(strcmp(bus_msg_type_name(BUS_MSG_SURFACE_DAMAGE),
+	tally_check(strcmp(bus_msg_type_name(BUS_MSG_SURFACE_DAMAGE),
 	    "SURFACE_DAMAGE") == 0,
 	    "type_name SURFACE_DAMAGE");
-	CHECK(strcmp(bus_msg_type_name(BUS_MSG_CLIP_SYNC), "CLIP_SYNC") == 0,
+	tally_check(strcmp(bus_msg_type_name(BUS_MSG_CLIP_SYNC),
+	    "CLIP_SYNC") == 0,
 	    "type_name CLIP_SYNC");
-	CHECK(strcmp(bus_msg_type_name(BUS_MSG_SHM_CREATE), "SHM_CREATE") == 0,
+	tally_check(strcmp(bus_msg_type_name(BUS_MSG_SHM_CREATE),
+	    "SHM_CREATE") == 0,
 	    "type_name SHM_CREATE");
-	CHECK(strcmp(bus_msg_type_name(BUS_MSG_SHM_DESTROY), "SHM_DESTROY") == 0,
+	tally_check(strcmp(bus_msg_type_name(BUS_MSG_SHM_DESTROY),
+	    "SHM_DESTROY") == 0,
 	    "type_name SHM_DESTROY");
-	CHECK(strcmp(bus_msg_type_name(BUS_MSG_SURFACE_CLOSE),
+	tally_check(strcmp(bus_msg_type_name(BUS_MSG_SURFACE_CLOSE),
 	    "SURFACE_CLOSE") == 0,
 	    "type_name SURFACE_CLOSE");
-	CHECK(strcmp(bus_msg_type_name(BUS_MSG_SURFACE_CONFIGURE),
+	tally_check(strcmp(bus_msg_type_name(BUS_MSG_SURFACE_CONFIGURE),
 	    "SURFACE_CONFIGURE") == 0,
 	    "type_name SURFACE_CONFIGURE");
-	CHECK(strcmp(bus_msg_type_name(BUS_MSG_SPAWN), "SPAWN") == 0,
+	tally_check(strcmp(bus_msg_type_name(BUS_MSG_SPAWN), "SPAWN") == 0,
 	    "type_name SPAWN");
-	CHECK(strcmp(bus_msg_type_name(0xDEAD), "UNKNOWN") == 0,
+	tally_check(strcmp(bus_msg_type_name(0xDEAD), "UNKNOWN") == 0,
 	    "type_name unknown");
 }
 
@@ -171,7 +164,7 @@ test_validate_good(void)
 	hdr.type = BUS_MSG_HELLO;
 	hdr.len = sizeof(struct bus_hello);
 	hdr.seq = 1;
-	CHECK(bus_msg_validate(&hdr, 64 * 1024) == 0,
+	tally_check(bus_msg_validate(&hdr, 64 * 1024) == 0,
 	    "validate valid HELLO");
 
 	/* Valid PING (zero-length payload). */
@@ -179,7 +172,7 @@ test_validate_good(void)
 	hdr.type = BUS_MSG_PING;
 	hdr.len = 0;
 	hdr.seq = 2;
-	CHECK(bus_msg_validate(&hdr, 64 * 1024) == 0,
+	tally_check(bus_msg_validate(&hdr, 64 * 1024) == 0,
 	    "validate valid PING");
 
 	/* Valid SURFACE_DAMAGE. */
@@ -187,7 +180,7 @@ test_validate_good(void)
 	hdr.type = BUS_MSG_SURFACE_DAMAGE;
 	hdr.len = sizeof(struct bus_surface_damage);
 	hdr.seq = 7;
-	CHECK(bus_msg_validate(&hdr, 64 * 1024) == 0,
+	tally_check(bus_msg_validate(&hdr, 64 * 1024) == 0,
 	    "validate valid SURFACE_DAMAGE");
 
 	/* Valid SURFACE_CLOSE */
@@ -195,7 +188,7 @@ test_validate_good(void)
 	hdr.type = BUS_MSG_SURFACE_CLOSE;
 	hdr.len = sizeof(struct bus_surface_close);
 	hdr.seq = 8;
-	CHECK(bus_msg_validate(&hdr, 64 * 1024) == 0,
+	tally_check(bus_msg_validate(&hdr, 64 * 1024) == 0,
 	    "validate valid SURFACE_CLOSE");
 
 	/* Valid SURFACE_CONFIGURE. */
@@ -203,7 +196,7 @@ test_validate_good(void)
 	hdr.type = BUS_MSG_SURFACE_CONFIGURE;
 	hdr.len = sizeof(struct bus_surface_configure);
 	hdr.seq = 9;
-	CHECK(bus_msg_validate(&hdr, 64 * 1024) == 0,
+	tally_check(bus_msg_validate(&hdr, 64 * 1024) == 0,
 	    "validate valid SURFACE_CONFIGURE");
 
 	/* Valid SPAWN. */
@@ -211,7 +204,7 @@ test_validate_good(void)
 	hdr.type = BUS_MSG_SPAWN;
 	hdr.len = sizeof(struct bus_spawn);
 	hdr.seq = 10;
-	CHECK(bus_msg_validate(&hdr, 64 * 1024) == 0,
+	tally_check(bus_msg_validate(&hdr, 64 * 1024) == 0,
 	    "validate valid SPAWN");
 }
 
@@ -225,7 +218,7 @@ test_validate_bad(void)
 	hdr.type = BUS_MSG_HELLO;
 	hdr.len = 1;	/* wrong */
 	hdr.seq = 3;
-	CHECK(bus_msg_validate(&hdr, 64 * 1024) == -1,
+	tally_check(bus_msg_validate(&hdr, 64 * 1024) == -1,
 	    "validate wrong len HELLO");
 
 	/* Zero len for a message that needs payload. */
@@ -233,7 +226,7 @@ test_validate_bad(void)
 	hdr.type = BUS_MSG_KEY;
 	hdr.len = 0;
 	hdr.seq = 4;
-	CHECK(bus_msg_validate(&hdr, 64 * 1024) == -1,
+	tally_check(bus_msg_validate(&hdr, 64 * 1024) == -1,
 	    "validate zero len KEY");
 
 	/* Unknown type. */
@@ -241,7 +234,7 @@ test_validate_bad(void)
 	hdr.type = 0xDEAD;
 	hdr.len = 0;
 	hdr.seq = 5;
-	CHECK(bus_msg_validate(&hdr, 64 * 1024) == -1,
+	tally_check(bus_msg_validate(&hdr, 64 * 1024) == -1,
 	    "validate unknown type");
 
 	/* Payload exceeds max_len. */
@@ -249,11 +242,11 @@ test_validate_bad(void)
 	hdr.type = BUS_MSG_SURFACE_DAMAGE;
 	hdr.len = sizeof(struct bus_surface_damage);
 	hdr.seq = 6;
-	CHECK(bus_msg_validate(&hdr, 1) == -1,
+	tally_check(bus_msg_validate(&hdr, 1) == -1,
 	    "validate exceeds max_len");
 
 	/* NULL header. */
-	CHECK(bus_msg_validate(NULL, 64 * 1024) == -1,
+	tally_check(bus_msg_validate(NULL, 64 * 1024) == -1,
 	    "validate NULL hdr");
 
 	/* Non-zero len for PING (should fail — PING has 0-len payload). */
@@ -261,7 +254,7 @@ test_validate_bad(void)
 	hdr.type = BUS_MSG_PING;
 	hdr.len = 8;
 	hdr.seq = 8;
-	CHECK(bus_msg_validate(&hdr, 64 * 1024) == -1,
+	tally_check(bus_msg_validate(&hdr, 64 * 1024) == -1,
 	    "validate PING with payload");
 }
 
@@ -271,47 +264,47 @@ static void
 test_struct_sanity(void)
 {
 	/* All payload fields are uint64_t, so sizes must be multiples of 8. */
-	CHECK(sizeof(struct bus_hello) % 8 == 0,
+	tally_check(sizeof(struct bus_hello) % 8 == 0,
 	    "sizeof bus_hello aligned");
-	CHECK(sizeof(struct bus_hello_ack) % 8 == 0,
+	tally_check(sizeof(struct bus_hello_ack) % 8 == 0,
 	    "sizeof bus_hello_ack aligned");
-	CHECK(sizeof(struct bus_surface_create) % 8 == 0,
+	tally_check(sizeof(struct bus_surface_create) % 8 == 0,
 	    "sizeof bus_surface_create aligned");
-	CHECK(sizeof(struct bus_surface_damage) % 8 == 0,
+	tally_check(sizeof(struct bus_surface_damage) % 8 == 0,
 	    "sizeof bus_surface_damage aligned");
-	CHECK(sizeof(struct bus_surface_resize) % 8 == 0,
+	tally_check(sizeof(struct bus_surface_resize) % 8 == 0,
 	    "sizeof bus_surface_resize aligned");
-	CHECK(sizeof(struct bus_surface_destroy) % 8 == 0,
+	tally_check(sizeof(struct bus_surface_destroy) % 8 == 0,
 	    "sizeof bus_surface_destroy aligned");
-	CHECK(sizeof(struct bus_key) % 8 == 0,
+	tally_check(sizeof(struct bus_key) % 8 == 0,
 	    "sizeof bus_key aligned");
-	CHECK(sizeof(struct bus_pointer) % 8 == 0,
+	tally_check(sizeof(struct bus_pointer) % 8 == 0,
 	    "sizeof bus_pointer aligned");
-	CHECK(sizeof(struct bus_enter_leave) % 8 == 0,
+	tally_check(sizeof(struct bus_enter_leave) % 8 == 0,
 	    "sizeof bus_enter_leave aligned");
-	CHECK(sizeof(struct bus_clip_sync) % 8 == 0,
+	tally_check(sizeof(struct bus_clip_sync) % 8 == 0,
 	    "sizeof bus_clip_sync aligned");
-	CHECK(sizeof(struct bus_shm_create) % 8 == 0,
+	tally_check(sizeof(struct bus_shm_create) % 8 == 0,
 	    "sizeof bus_shm_create aligned");
-	CHECK(sizeof(struct bus_shm_destroy) % 8 == 0,
+	tally_check(sizeof(struct bus_shm_destroy) % 8 == 0,
 	    "sizeof bus_shm_destroy aligned");
-	CHECK(sizeof(struct bus_surface_close) % 8 == 0,
+	tally_check(sizeof(struct bus_surface_close) % 8 == 0,
 	    "sizeof bus_surface_close aligned");
-	CHECK(sizeof(struct bus_spawn) % 8 == 0,
+	tally_check(sizeof(struct bus_spawn) % 8 == 0,
 	    "sizeof bus_spawn aligned");
 	/* ws field + command buffer. */
-	CHECK(sizeof(struct bus_spawn) ==
+	tally_check(sizeof(struct bus_spawn) ==
 	    sizeof(uint64_t) + BUS_SPAWN_CMD_MAX,
 	    "sizeof bus_spawn == ws + BUS_SPAWN_CMD_MAX");
-	CHECK(sizeof(struct bus_surface_configure) % 8 == 0,
+	tally_check(sizeof(struct bus_surface_configure) % 8 == 0,
 	    "sizeof bus_surface_configure aligned");
 
 	/* Header is exactly 3 uint64_t. */
-	CHECK(sizeof(struct bus_hdr) == 24,
+	tally_check(sizeof(struct bus_hdr) == 24,
 	    "sizeof bus_hdr == 24");
 
 	/* Endian magic is self-describing. */
-	CHECK(BUS_ENDIAN_MAGIC == 0x0102030405060708ULL,
+	tally_check(BUS_ENDIAN_MAGIC == 0x0102030405060708ULL,
 	    "endian magic value");
 }
 
@@ -332,11 +325,11 @@ test_msg_union(void)
 	msg.u.surface_create.height = 1080;
 	msg.u.surface_create.format = BUS_FMT_ARGB8888;
 
-	CHECK(msg.hdr.type == BUS_MSG_SURFACE_CREATE,
+	tally_check(msg.hdr.type == BUS_MSG_SURFACE_CREATE,
 	    "msg union type preserved");
-	CHECK(msg.u.surface_create.width == 1920,
+	tally_check(msg.u.surface_create.width == 1920,
 	    "msg union field preserved");
-	CHECK(bus_msg_validate(&msg.hdr, 64 * 1024) == 0,
+	tally_check(bus_msg_validate(&msg.hdr, 64 * 1024) == 0,
 	    "msg union validates");
 
 	/* SURFACE_CREATE with a layer surface's flags. */
@@ -350,9 +343,9 @@ test_msg_union(void)
 	msg.u.surface_create.format = BUS_FMT_ARGB8888;
 	msg.u.surface_create.flags = BUS_CREATE_LAYER_SET(2);
 
-	CHECK(BUS_CREATE_LAYER_OF(msg.u.surface_create.flags) == 2,
+	tally_check(BUS_CREATE_LAYER_OF(msg.u.surface_create.flags) == 2,
 	    "msg union layer preserved");
-	CHECK(bus_msg_validate(&msg.hdr, 64 * 1024) == 0,
+	tally_check(bus_msg_validate(&msg.hdr, 64 * 1024) == 0,
 	    "msg union layer surface validates");
 
 	/* SURFACE_CLOSE round-trip. */
@@ -361,9 +354,9 @@ test_msg_union(void)
 	msg.hdr.len = sizeof(msg.u.surface_close);
 	msg.hdr.seq = 43;
 	msg.u.surface_close.surface_id = 7;
-	CHECK(msg.u.surface_close.surface_id == 7,
+	tally_check(msg.u.surface_close.surface_id == 7,
 	    "msg union SURFACE_CLOSE id preserved");
-	CHECK(bus_msg_validate(&msg.hdr, 64 * 1024) == 0,
+	tally_check(bus_msg_validate(&msg.hdr, 64 * 1024) == 0,
 	    "msg union SURFACE_CLOSE validates");
 
 	/* SURFACE_CONFIGURE round-trip. */
@@ -375,16 +368,16 @@ test_msg_union(void)
 	msg.u.surface_configure.width = 800;
 	msg.u.surface_configure.height = 600;
 	msg.u.surface_configure.states = BUS_STATE_FULLSCREEN | BUS_STATE_ACTIVATED;
-	CHECK(msg.u.surface_configure.surface_id == 3,
+	tally_check(msg.u.surface_configure.surface_id == 3,
 	    "msg union SURFACE_CONFIGURE id preserved");
-	CHECK(msg.u.surface_configure.width == 800,
+	tally_check(msg.u.surface_configure.width == 800,
 	    "msg union SURFACE_CONFIGURE width preserved");
-	CHECK(msg.u.surface_configure.height == 600,
+	tally_check(msg.u.surface_configure.height == 600,
 	    "msg union SURFACE_CONFIGURE height preserved");
-	CHECK(msg.u.surface_configure.states ==
+	tally_check(msg.u.surface_configure.states ==
 	    (BUS_STATE_FULLSCREEN | BUS_STATE_ACTIVATED),
 	    "msg union SURFACE_CONFIGURE states preserved");
-	CHECK(bus_msg_validate(&msg.hdr, 64 * 1024) == 0,
+	tally_check(bus_msg_validate(&msg.hdr, 64 * 1024) == 0,
 	    "msg union SURFACE_CONFIGURE validates");
 
 	/* SPAWN round-trip. */
@@ -394,10 +387,10 @@ test_msg_union(void)
 	msg.hdr.seq = 45;
 	strlcpy((char *)msg.u.spawn.cmd, "/bin/sh -c 'echo hello'",
 	    sizeof(msg.u.spawn.cmd));
-	CHECK(strcmp((const char *)msg.u.spawn.cmd,
+	tally_check(strcmp((const char *)msg.u.spawn.cmd,
 	    "/bin/sh -c 'echo hello'") == 0,
 	    "msg union SPAWN cmd preserved");
-	CHECK(bus_msg_validate(&msg.hdr, 64 * 1024) == 0,
+	tally_check(bus_msg_validate(&msg.hdr, 64 * 1024) == 0,
 	    "msg union SPAWN validates");
 
 	/* SPAWN strlcpy truncation — verify NUL at boundary. */
@@ -407,9 +400,9 @@ test_msg_union(void)
 	msg.hdr.seq = 46;
 	memset(msg.u.spawn.cmd, 'A', sizeof(msg.u.spawn.cmd));
 	strlcpy((char *)msg.u.spawn.cmd, "short", sizeof(msg.u.spawn.cmd));
-	CHECK(((char *)msg.u.spawn.cmd)[5] == '\0',
+	tally_check(((char *)msg.u.spawn.cmd)[5] == '\0',
 	    "msg union SPAWN strlcpy NUL terminated");
-	CHECK(((char *)msg.u.spawn.cmd)[4] == 't',
+	tally_check(((char *)msg.u.spawn.cmd)[4] == 't',
 	    "msg union SPAWN strlcpy last char preserved");
 
 	/* SPAWN strlcpy with overlong input — verify truncation. */
@@ -424,9 +417,9 @@ test_msg_union(void)
 		msg.hdr.seq = 47;
 		strlcpy((char *)msg.u.spawn.cmd, longcmd,
 		    sizeof(msg.u.spawn.cmd));
-		CHECK(((char *)msg.u.spawn.cmd)[BUS_SPAWN_CMD_MAX - 1] == '\0',
+		tally_check(((char *)msg.u.spawn.cmd)[BUS_SPAWN_CMD_MAX - 1] == '\0',
 		    "msg union SPAWN truncation NUL at boundary");
-		CHECK(((char *)msg.u.spawn.cmd)[BUS_SPAWN_CMD_MAX - 2] == 'B',
+		tally_check(((char *)msg.u.spawn.cmd)[BUS_SPAWN_CMD_MAX - 2] == 'B',
 		    "msg union SPAWN truncation preserves data");
 	}
 }
@@ -439,63 +432,63 @@ test_direction(void)
 	/* Every row in msg_table must be tested — it's a security table. */
 
 	/* Control — BIDIR */
-	CHECK(bus_msg_direction(BUS_MSG_HELLO) == BUS_DIR_BIDIR,
+	tally_check(bus_msg_direction(BUS_MSG_HELLO) == BUS_DIR_BIDIR,
 	    "direction HELLO is BIDIR");
-	CHECK(bus_msg_direction(BUS_MSG_HELLO_ACK) == BUS_DIR_BIDIR,
+	tally_check(bus_msg_direction(BUS_MSG_HELLO_ACK) == BUS_DIR_BIDIR,
 	    "direction HELLO_ACK is BIDIR");
-	CHECK(bus_msg_direction(BUS_MSG_PING) == BUS_DIR_BIDIR,
+	tally_check(bus_msg_direction(BUS_MSG_PING) == BUS_DIR_BIDIR,
 	    "direction PING is BIDIR");
-	CHECK(bus_msg_direction(BUS_MSG_PONG) == BUS_DIR_BIDIR,
+	tally_check(bus_msg_direction(BUS_MSG_PONG) == BUS_DIR_BIDIR,
 	    "direction PONG is BIDIR");
 
 	/* Control — TO_SESSION */
-	CHECK(bus_msg_direction(BUS_MSG_SHUTDOWN) == BUS_DIR_TO_SESSION,
+	tally_check(bus_msg_direction(BUS_MSG_SHUTDOWN) == BUS_DIR_TO_SESSION,
 	    "direction SHUTDOWN is TO_SESSION");
 
 	/* Surface — TO_COMPOSITOR */
-	CHECK(bus_msg_direction(BUS_MSG_SURFACE_CREATE) == BUS_DIR_TO_COMPOSITOR,
+	tally_check(bus_msg_direction(BUS_MSG_SURFACE_CREATE) == BUS_DIR_TO_COMPOSITOR,
 	    "direction SURFACE_CREATE is TO_COMPOSITOR");
-	CHECK(bus_msg_direction(BUS_MSG_SURFACE_DAMAGE) == BUS_DIR_TO_COMPOSITOR,
+	tally_check(bus_msg_direction(BUS_MSG_SURFACE_DAMAGE) == BUS_DIR_TO_COMPOSITOR,
 	    "direction SURFACE_DAMAGE is TO_COMPOSITOR");
-	CHECK(bus_msg_direction(BUS_MSG_SURFACE_RESIZE) == BUS_DIR_TO_COMPOSITOR,
+	tally_check(bus_msg_direction(BUS_MSG_SURFACE_RESIZE) == BUS_DIR_TO_COMPOSITOR,
 	    "direction SURFACE_RESIZE is TO_COMPOSITOR");
-	CHECK(bus_msg_direction(BUS_MSG_SURFACE_DESTROY) == BUS_DIR_TO_COMPOSITOR,
+	tally_check(bus_msg_direction(BUS_MSG_SURFACE_DESTROY) == BUS_DIR_TO_COMPOSITOR,
 	    "direction SURFACE_DESTROY is TO_COMPOSITOR");
-	CHECK(bus_msg_direction(BUS_MSG_SURFACE_CLOSE) == BUS_DIR_TO_SESSION,
+	tally_check(bus_msg_direction(BUS_MSG_SURFACE_CLOSE) == BUS_DIR_TO_SESSION,
 	    "direction SURFACE_CLOSE is TO_SESSION");
 
 	/* Input — TO_SESSION */
-	CHECK(bus_msg_direction(BUS_MSG_KEY) == BUS_DIR_TO_SESSION,
+	tally_check(bus_msg_direction(BUS_MSG_KEY) == BUS_DIR_TO_SESSION,
 	    "direction KEY is TO_SESSION");
-	CHECK(bus_msg_direction(BUS_MSG_POINTER) == BUS_DIR_TO_SESSION,
+	tally_check(bus_msg_direction(BUS_MSG_POINTER) == BUS_DIR_TO_SESSION,
 	    "direction POINTER is TO_SESSION");
-	CHECK(bus_msg_direction(BUS_MSG_ENTER) == BUS_DIR_TO_SESSION,
+	tally_check(bus_msg_direction(BUS_MSG_ENTER) == BUS_DIR_TO_SESSION,
 	    "direction ENTER is TO_SESSION");
-	CHECK(bus_msg_direction(BUS_MSG_LEAVE) == BUS_DIR_TO_SESSION,
+	tally_check(bus_msg_direction(BUS_MSG_LEAVE) == BUS_DIR_TO_SESSION,
 	    "direction LEAVE is TO_SESSION");
-	CHECK(bus_msg_direction(BUS_MSG_SCROLL) == BUS_DIR_TO_SESSION,
+	tally_check(bus_msg_direction(BUS_MSG_SCROLL) == BUS_DIR_TO_SESSION,
 	    "direction SCROLL is TO_SESSION");
 
 	/* Clipboard — TO_SESSION */
-	CHECK(bus_msg_direction(BUS_MSG_CLIP_SYNC) == BUS_DIR_TO_SESSION,
+	tally_check(bus_msg_direction(BUS_MSG_CLIP_SYNC) == BUS_DIR_TO_SESSION,
 	    "direction CLIP_SYNC is TO_SESSION");
 
 	/* Surface — TO_SESSION */
-	CHECK(bus_msg_direction(BUS_MSG_SURFACE_CONFIGURE) == BUS_DIR_TO_SESSION,
+	tally_check(bus_msg_direction(BUS_MSG_SURFACE_CONFIGURE) == BUS_DIR_TO_SESSION,
 	    "direction SURFACE_CONFIGURE is TO_SESSION");
 
 	/* Shared memory — TO_COMPOSITOR */
-	CHECK(bus_msg_direction(BUS_MSG_SHM_CREATE) == BUS_DIR_TO_COMPOSITOR,
+	tally_check(bus_msg_direction(BUS_MSG_SHM_CREATE) == BUS_DIR_TO_COMPOSITOR,
 	    "direction SHM_CREATE is TO_COMPOSITOR");
-	CHECK(bus_msg_direction(BUS_MSG_SHM_DESTROY) == BUS_DIR_TO_COMPOSITOR,
+	tally_check(bus_msg_direction(BUS_MSG_SHM_DESTROY) == BUS_DIR_TO_COMPOSITOR,
 	    "direction SHM_DESTROY is TO_COMPOSITOR");
 
 	/* Process control — TO_SESSION */
-	CHECK(bus_msg_direction(BUS_MSG_SPAWN) == BUS_DIR_TO_SESSION,
+	tally_check(bus_msg_direction(BUS_MSG_SPAWN) == BUS_DIR_TO_SESSION,
 	    "direction SPAWN is TO_SESSION");
 
 	/* Unknown */
-	CHECK(bus_msg_direction(0xDEAD) == 0,
+	tally_check(bus_msg_direction(0xDEAD) == 0,
 	    "direction unknown type is 0");
 }
 
@@ -513,75 +506,75 @@ test_validate_surface_create(void)
 	sc.width = 1920;
 	sc.height = 1080;
 	sc.format = BUS_FMT_ARGB8888;
-	CHECK(bus_msg_validate_surface_create(&sc) == 0,
+	tally_check(bus_msg_validate_surface_create(&sc) == 0,
 	    "validate_surface_create good");
 
 	/* Zero width. */
 	sc.width = 0;
-	CHECK(bus_msg_validate_surface_create(&sc) == -1,
+	tally_check(bus_msg_validate_surface_create(&sc) == -1,
 	    "validate_surface_create zero width");
 	sc.width = 1920;
 
 	/* Huge width. */
 	sc.width = 100000;
-	CHECK(bus_msg_validate_surface_create(&sc) == -1,
+	tally_check(bus_msg_validate_surface_create(&sc) == -1,
 	    "validate_surface_create huge width");
 	sc.width = 1920;
 
 	/* Zero height. */
 	sc.height = 0;
-	CHECK(bus_msg_validate_surface_create(&sc) == -1,
+	tally_check(bus_msg_validate_surface_create(&sc) == -1,
 	    "validate_surface_create zero height");
 	sc.height = 1080;
 
 	/* Bad format. */
 	sc.format = 99;
-	CHECK(bus_msg_validate_surface_create(&sc) == -1,
+	tally_check(bus_msg_validate_surface_create(&sc) == -1,
 	    "validate_surface_create bad format");
 	sc.format = BUS_FMT_ARGB8888;
 
 	/* Zero surface_id. */
 	sc.surface_id = 0;
-	CHECK(bus_msg_validate_surface_create(&sc) == -1,
+	tally_check(bus_msg_validate_surface_create(&sc) == -1,
 	    "validate_surface_create zero id");
 	sc.surface_id = 1;
 
 	/* Min valid dimensions (width=1, height=1). */
 	sc.width = 1;
 	sc.height = 1;
-	CHECK(bus_msg_validate_surface_create(&sc) == 0,
+	tally_check(bus_msg_validate_surface_create(&sc) == 0,
 	    "validate_surface_create min dims");
 
 	/* Max valid dimensions. */
 	sc.width = BUS_SURFACE_MAX_DIM;
 	sc.height = BUS_SURFACE_MAX_DIM;
-	CHECK(bus_msg_validate_surface_create(&sc) == 0,
+	tally_check(bus_msg_validate_surface_create(&sc) == 0,
 	    "validate_surface_create max dims");
 
 	/* One past max (boundary + 1). */
 	sc.width = BUS_SURFACE_MAX_DIM + 1;
 	sc.height = 1080;
-	CHECK(bus_msg_validate_surface_create(&sc) == -1,
+	tally_check(bus_msg_validate_surface_create(&sc) == -1,
 	    "validate_surface_create width max+1");
 	sc.width = 1920;
 	sc.height = BUS_SURFACE_MAX_DIM + 1;
-	CHECK(bus_msg_validate_surface_create(&sc) == -1,
+	tally_check(bus_msg_validate_surface_create(&sc) == -1,
 	    "validate_surface_create height max+1");
 	sc.height = 1080;
 
 	/* Format zero (uninitialized). */
 	sc.format = 0;
-	CHECK(bus_msg_validate_surface_create(&sc) == -1,
+	tally_check(bus_msg_validate_surface_create(&sc) == -1,
 	    "validate_surface_create format zero");
 
 	/* Second valid format. */
 	sc.format = BUS_FMT_XRGB8888;
-	CHECK(bus_msg_validate_surface_create(&sc) == 0,
+	tally_check(bus_msg_validate_surface_create(&sc) == 0,
 	    "validate_surface_create XRGB8888");
 	sc.format = BUS_FMT_ARGB8888;
 
 	/* NULL pointer. */
-	CHECK(bus_msg_validate_surface_create(NULL) == -1,
+	tally_check(bus_msg_validate_surface_create(NULL) == -1,
 	    "validate_surface_create NULL");
 
 	/* Every layer a layer surface may name is accepted, and kept. */
@@ -591,15 +584,15 @@ test_validate_surface_create(void)
 	sc.format = BUS_FMT_ARGB8888;
 	for (unsigned int l = 0; l < 4; l++) {
 		sc.flags = BUS_CREATE_LAYER_SET(l);
-		CHECK(bus_msg_validate_surface_create(&sc) == 0,
+		tally_check(bus_msg_validate_surface_create(&sc) == 0,
 		    "validate_surface_create layer accepted");
-		CHECK(BUS_CREATE_LAYER_OF(sc.flags) == l,
+		tally_check(BUS_CREATE_LAYER_OF(sc.flags) == l,
 		    "validate_surface_create layer round-trips");
 	}
 
 	/* No flags (regular surface). */
 	sc.flags = 0;
-	CHECK(bus_msg_validate_surface_create(&sc) == 0,
+	tally_check(bus_msg_validate_surface_create(&sc) == 0,
 	    "validate_surface_create no flags");
 
 	/*
@@ -607,10 +600,10 @@ test_validate_surface_create(void)
 	 * for; the compositor would index a scene tree off them.
 	 */
 	sc.flags = BUS_CREATE_LAYER_MASK;
-	CHECK(bus_msg_validate_surface_create(&sc) == -1,
+	tally_check(bus_msg_validate_surface_create(&sc) == -1,
 	    "validate_surface_create layer bits without the flag");
 	sc.flags = 1ULL << BUS_CREATE_LAYER_SHIFT;
-	CHECK(bus_msg_validate_surface_create(&sc) == -1,
+	tally_check(bus_msg_validate_surface_create(&sc) == -1,
 	    "validate_surface_create one layer bit without the flag");
 
 	/*
@@ -619,15 +612,15 @@ test_validate_surface_create(void)
 	 * toplevel always says yes, a wallpaper says no.
 	 */
 	sc.flags = BUS_CREATE_KBD_SET(BUS_CREATE_KBD_EXCLUSIVE);
-	CHECK(bus_msg_validate_surface_create(&sc) == 0,
+	tally_check(bus_msg_validate_surface_create(&sc) == 0,
 	    "validate_surface_create keyboard on a toplevel");
 	sc.flags = BUS_CREATE_LAYER_SET(3) |
 	    BUS_CREATE_KBD_SET(BUS_CREATE_KBD_EXCLUSIVE);
-	CHECK(bus_msg_validate_surface_create(&sc) == 0,
+	tally_check(bus_msg_validate_surface_create(&sc) == 0,
 	    "validate_surface_create keyboard on a layer surface");
-	CHECK(BUS_CREATE_LAYER_OF(sc.flags) == 3,
+	tally_check(BUS_CREATE_LAYER_OF(sc.flags) == 3,
 	    "the keyboard field does not disturb the layer");
-	CHECK(BUS_CREATE_KBD_OF(sc.flags) == BUS_CREATE_KBD_EXCLUSIVE,
+	tally_check(BUS_CREATE_KBD_OF(sc.flags) == BUS_CREATE_KBD_EXCLUSIVE,
 	    "the layer does not disturb the keyboard field");
 
 	/*
@@ -637,27 +630,27 @@ test_validate_surface_create(void)
 	 */
 	sc.flags = BUS_CREATE_LAYER_SET(0) |
 	    BUS_CREATE_KBD_SET(BUS_CREATE_KBD_NONE);
-	CHECK(bus_msg_validate_surface_create(&sc) == 0,
+	tally_check(bus_msg_validate_surface_create(&sc) == 0,
 	    "validate_surface_create a layer surface that takes no keyboard");
-	CHECK(BUS_CREATE_KBD_OF(sc.flags) == BUS_CREATE_KBD_NONE,
+	tally_check(BUS_CREATE_KBD_OF(sc.flags) == BUS_CREATE_KBD_NONE,
 	    "a surface that takes no keyboard says so");
 
 	sc.flags = BUS_CREATE_LAYER_SET(2) |
 	    BUS_CREATE_KBD_SET(BUS_CREATE_KBD_ONDEMAND);
-	CHECK(bus_msg_validate_surface_create(&sc) == 0,
+	tally_check(bus_msg_validate_surface_create(&sc) == 0,
 	    "validate_surface_create on-demand keyboard");
 
 	/* Three interactivity values are defined; the fourth is not. */
 	sc.flags = BUS_CREATE_LAYER | BUS_CREATE_KBD_MASK;
-	CHECK(bus_msg_validate_surface_create(&sc) == -1,
+	tally_check(bus_msg_validate_surface_create(&sc) == -1,
 	    "validate_surface_create undefined interactivity");
 
 	/* Nothing above the keyboard field is defined. */
 	sc.flags = BUS_CREATE_LAYER | (1ULL << 5);
-	CHECK(bus_msg_validate_surface_create(&sc) == -1,
+	tally_check(bus_msg_validate_surface_create(&sc) == -1,
 	    "validate_surface_create undefined flag bit");
 	sc.flags = 1ULL << 63;
-	CHECK(bus_msg_validate_surface_create(&sc) == -1,
+	tally_check(bus_msg_validate_surface_create(&sc) == -1,
 	    "validate_surface_create high flag bit");
 }
 
@@ -715,37 +708,38 @@ test_net_time_record(void)
 	struct bus_hdr	hdr;
 	int		valid = -1;
 
-	CHECK(bus_msg_payload_len(BUS_MSG_NET_TIME, &valid) ==
+	tally_check(bus_msg_payload_len(BUS_MSG_NET_TIME, &valid) ==
 	    2 * sizeof(uint64_t) && valid == 1,
 	    "net time: two fields, op and ns");
-	CHECK(strcmp(bus_msg_type_name(BUS_MSG_NET_TIME), "NET_TIME") == 0,
+	tally_check(strcmp(bus_msg_type_name(BUS_MSG_NET_TIME),
+	    "NET_TIME") == 0,
 	    "net time: the name");
-	CHECK(bus_msg_direction(BUS_MSG_NET_TIME) == BUS_DIR_TO_COMPOSITOR,
+	tally_check(bus_msg_direction(BUS_MSG_NET_TIME) == BUS_DIR_TO_COMPOSITOR,
 	    "net time: session to compositor");
-	CHECK(BUS_VERSION_MINOR >= BUS_MINOR_NET_TIME &&
+	tally_check(BUS_VERSION_MINOR >= BUS_MINOR_NET_TIME &&
 	    BUS_MINOR_NET_TIME == 3,
 	    "net time: minor 3, and the minor says so");
 	memset(&hdr, 0, sizeof(hdr));
 	hdr.type = BUS_MSG_NET_TIME;
 	hdr.len = 2 * sizeof(uint64_t);
-	CHECK(bus_msg_validate(&hdr, 4096) == 0, "net time: header");
+	tally_check(bus_msg_validate(&hdr, 4096) == 0, "net time: header");
 	hdr.len -= 8;
-	CHECK(bus_msg_validate(&hdr, 4096) == -1, "net time: short");
+	tally_check(bus_msg_validate(&hdr, 4096) == -1, "net time: short");
 	hdr.len += 16;
-	CHECK(bus_msg_validate(&hdr, 4096) == -1, "net time: long");
-	CHECK(net_time(BUS_NET_TIME_OFFSET, 0) == 0 &&
+	tally_check(bus_msg_validate(&hdr, 4096) == -1, "net time: long");
+	tally_check(net_time(BUS_NET_TIME_OFFSET, 0) == 0 &&
 	    net_time(BUS_NET_TIME_STEP, 0) == 0, "net time: both ops");
-	CHECK(net_time(BUS_NET_TIME_OFFSET, (uint64_t)INT64_MIN) == 0 &&
+	tally_check(net_time(BUS_NET_TIME_OFFSET, (uint64_t)INT64_MIN) == 0 &&
 	    net_time(BUS_NET_TIME_STEP, (uint64_t)INT64_MAX) == 0,
 	    "net time: any ns, the int64 bounds among them");
-	CHECK(net_time(0, 0) == -1 && net_time(3, 0) == -1 &&
+	tally_check(net_time(0, 0) == -1 && net_time(3, 0) == -1 &&
 	    net_time(UINT64_MAX, 0) == -1, "net time: no other op");
-	CHECK(bus_msg_validate_net_time(NULL) == -1, "net time: NULL");
-	CHECK(bus_msg_net_vm_only(BUS_MSG_NET_TIME) &&
+	tally_check(bus_msg_validate_net_time(NULL) == -1, "net time: NULL");
+	tally_check(bus_msg_net_vm_only(BUS_MSG_NET_TIME) &&
 	    bus_msg_net_vm_only(BUS_MSG_NET_PORT_DROPPED),
 	    "net vm only: TIME and DROPPED -- a session sending one loses "
 	    "its bus");
-	CHECK(!bus_msg_net_vm_only(BUS_MSG_NET_PORT_ADD) &&
+	tally_check(!bus_msg_net_vm_only(BUS_MSG_NET_PORT_ADD) &&
 	    !bus_msg_net_vm_only(BUS_MSG_NET_PORT_DEL) &&
 	    !bus_msg_net_vm_only(BUS_MSG_SURFACE_CREATE) &&
 	    !bus_msg_net_vm_only(0), "net vm only: nothing else");
@@ -757,42 +751,42 @@ test_net_port_records(void)
 	struct bus_hdr	hdr;
 	int		valid = -1;
 
-	CHECK(bus_msg_payload_len(BUS_MSG_NET_PORT_ADD, &valid) ==
+	tally_check(bus_msg_payload_len(BUS_MSG_NET_PORT_ADD, &valid) ==
 	    3 * sizeof(uint64_t) && valid == 1,
 	    "net port: ADD is three fields, tag, addr and reach");
-	CHECK(BUS_VERSION_MINOR >= BUS_MINOR_NET_REACH &&
+	tally_check(BUS_VERSION_MINOR >= BUS_MINOR_NET_REACH &&
 	    BUS_MINOR_NET_REACH == 8,
 	    "net port: the ADD's reach is minor 8, and the minor says so");
-	CHECK(bus_msg_payload_len(BUS_MSG_NET_PORT_DEL, NULL) ==
+	tally_check(bus_msg_payload_len(BUS_MSG_NET_PORT_DEL, NULL) ==
 	    sizeof(uint64_t) && bus_msg_payload_len(BUS_MSG_NET_PORT_DROPPED,
 	    NULL) == sizeof(uint64_t), "net port: DEL and DROPPED, one field");
-	CHECK(strcmp(bus_msg_type_name(BUS_MSG_NET_PORT_ADD),
+	tally_check(strcmp(bus_msg_type_name(BUS_MSG_NET_PORT_ADD),
 	    "NET_PORT_ADD") == 0 && strcmp(bus_msg_type_name(
 	    BUS_MSG_NET_PORT_DEL), "NET_PORT_DEL") == 0 &&
 	    strcmp(bus_msg_type_name(BUS_MSG_NET_PORT_DROPPED),
 	    "NET_PORT_DROPPED") == 0, "net port: the names");
-	CHECK(bus_msg_direction(BUS_MSG_NET_PORT_ADD) == BUS_DIR_TO_SESSION &&
+	tally_check(bus_msg_direction(BUS_MSG_NET_PORT_ADD) == BUS_DIR_TO_SESSION &&
 	    bus_msg_direction(BUS_MSG_NET_PORT_DEL) == BUS_DIR_TO_SESSION,
 	    "net port: ADD and DEL, compositor to session");
-	CHECK(bus_msg_direction(BUS_MSG_NET_PORT_DROPPED) ==
+	tally_check(bus_msg_direction(BUS_MSG_NET_PORT_DROPPED) ==
 	    BUS_DIR_TO_COMPOSITOR, "net port: DROPPED, session to compositor");
-	CHECK(BUS_VERSION_MINOR >= 2,
+	tally_check(BUS_VERSION_MINOR >= 2,
 	    "net port: DROPPED is minor 2, and the minor says so");
 	memset(&hdr, 0, sizeof(hdr));
 	hdr.type = BUS_MSG_NET_PORT_ADD;
 	hdr.len = 3 * sizeof(uint64_t);
-	CHECK(bus_msg_validate(&hdr, 4096) == 0, "net port: ADD header");
+	tally_check(bus_msg_validate(&hdr, 4096) == 0, "net port: ADD header");
 	hdr.len -= 8;
-	CHECK(bus_msg_validate(&hdr, 4096) == -1, "net port: ADD short");
+	tally_check(bus_msg_validate(&hdr, 4096) == -1, "net port: ADD short");
 	hdr.len += 16;
-	CHECK(bus_msg_validate(&hdr, 4096) == -1, "net port: ADD long");
+	tally_check(bus_msg_validate(&hdr, 4096) == -1, "net port: ADD long");
 
 	/* The plan's /30s: the client is each one's .2. */
-	CHECK(port_add(1, IP(100, 64, 0, 2)) == 0,
+	tally_check(port_add(1, IP(100, 64, 0, 2)) == 0,
 	    "net port: 100.64.0.2, the block's first client");
-	CHECK(port_add(1, IP(100, 127, 255, 254)) == 0,
+	tally_check(port_add(1, IP(100, 127, 255, 254)) == 0,
 	    "net port: 100.127.255.254, its last");
-	CHECK(bus_msg_validate_net_port_add(NULL, BUS_NET_TAG_MAX) == -1,
+	tally_check(bus_msg_validate_net_port_add(NULL, BUS_NET_TAG_MAX) == -1,
 	    "net port: NULL");
 	{
 		struct bus_net_port_add	pa;
@@ -809,7 +803,7 @@ test_net_port_records(void)
 				bad |= 1ULL << r;
 		}
 		pa.reach = UINT64_MAX;
-		CHECK(ok == (1ULL << BUS_NET_REACH_GUEST |
+		tally_check(ok == (1ULL << BUS_NET_REACH_GUEST |
 		    1ULL << BUS_NET_REACH_LAN | 1ULL << BUS_NET_REACH_FULL) &&
 		    bad == (1ULL << 0 | 1ULL << 1 | 1ULL << 5) &&
 		    bus_msg_validate_net_port_add(&pa, BUS_NET_TAG_MAX) == -1,
@@ -817,45 +811,45 @@ test_net_port_records(void)
 		    "past full refused");
 	}
 
-	CHECK(port_add(0, IP(100, 64, 0, 2)) == -1, "net port: tag 0");
-	CHECK(port_add(BUS_NET_TAG_MIN, IP(100, 64, 0, 2)) == 0 &&
+	tally_check(port_add(0, IP(100, 64, 0, 2)) == -1, "net port: tag 0");
+	tally_check(port_add(BUS_NET_TAG_MIN, IP(100, 64, 0, 2)) == 0 &&
 	    port_add(BUS_NET_TAG_MAX, IP(100, 64, 0, 2)) == 0,
 	    "net port: tags 1 and 4094");
-	CHECK(port_add(BUS_NET_TAG_MAX + 1, IP(100, 64, 0, 2)) == -1,
+	tally_check(port_add(BUS_NET_TAG_MAX + 1, IP(100, 64, 0, 2)) == -1,
 	    "net port: tag 4095");
-	CHECK(port_add(UINT64_MAX, IP(100, 64, 0, 2)) == -1,
+	tally_check(port_add(UINT64_MAX, IP(100, 64, 0, 2)) == -1,
 	    "net port: tag UINT64_MAX");
 
 	/* Not the client's host of its /30. */
-	CHECK(port_add(7, IP(100, 64, 0, 0)) == -1,
+	tally_check(port_add(7, IP(100, 64, 0, 0)) == -1,
 	    "net port: the /30's network");
-	CHECK(port_add(7, IP(100, 64, 0, 1)) == -1,
+	tally_check(port_add(7, IP(100, 64, 0, 1)) == -1,
 	    "net port: the /30's .1, the net VM's own");
-	CHECK(port_add(7, IP(100, 64, 0, 3)) == -1,
+	tally_check(port_add(7, IP(100, 64, 0, 3)) == -1,
 	    "net port: the /30's broadcast");
 
 	/* Only the client block: its edges, beyond, and past 32 bits. */
-	CHECK(port_add(7, IP(100, 63, 255, 254)) == -1,
+	tally_check(port_add(7, IP(100, 63, 255, 254)) == -1,
 	    "net port: 100.63.255.254, just below the block");
-	CHECK(port_add(7, IP(100, 128, 0, 2)) == -1,
+	tally_check(port_add(7, IP(100, 128, 0, 2)) == -1,
 	    "net port: 100.128.0.2, just above it");
-	CHECK(port_add(7, IP(8, 8, 8, 2)) == -1 &&
+	tally_check(port_add(7, IP(8, 8, 8, 2)) == -1 &&
 	    port_add(7, IP(10, 0, 0, 2)) == -1 &&
 	    port_add(7, IP(127, 0, 0, 2)) == -1 &&
 	    port_add(7, IP(0, 0, 0, 2)) == -1,
 	    "net port: 8.8.8.2, 10.0.0.2, 127.0.0.2, 0.0.0.2");
-	CHECK(port_add(7, IP(100, 64, 0, 2) | 1ULL << 32) == -1,
+	tally_check(port_add(7, IP(100, 64, 0, 2) | 1ULL << 32) == -1,
 	    "net port: the block's .2 with bit 32 set");
-	CHECK(port_add(7, IP(100, 64, 0, 2) | 1ULL << 63) == -1,
+	tally_check(port_add(7, IP(100, 64, 0, 2) | 1ULL << 63) == -1,
 	    "net port: and with bit 63 set");
 
-	CHECK(port_del(BUS_NET_TAG_MIN, BUS_NET_TAG_MAX) == 0 &&
+	tally_check(port_del(BUS_NET_TAG_MIN, BUS_NET_TAG_MAX) == 0 &&
 	    port_del(BUS_NET_TAG_MAX, BUS_NET_TAG_MAX) == 0,
 	    "net port: DEL tags 1 and 4094");
-	CHECK(port_del(0, BUS_NET_TAG_MAX) == -1, "net port: DEL tag 0");
-	CHECK(port_del(BUS_NET_TAG_MAX + 1, BUS_NET_TAG_MAX) == -1,
+	tally_check(port_del(0, BUS_NET_TAG_MAX) == -1, "net port: DEL tag 0");
+	tally_check(port_del(BUS_NET_TAG_MAX + 1, BUS_NET_TAG_MAX) == -1,
 	    "net port: DEL tag 4095");
-	CHECK(bus_msg_validate_net_port_del(NULL, BUS_NET_TAG_MAX) == -1,
+	tally_check(bus_msg_validate_net_port_del(NULL, BUS_NET_TAG_MAX) == -1,
 	    "net port: DEL NULL");
 
 	/*
@@ -869,23 +863,23 @@ test_net_port_records(void)
 		pa.tag = 33;
 		pa.addr = IP(100, 64, 0, 134);
 		pa.reach = BUS_NET_REACH_FULL;
-		CHECK(bus_msg_validate_net_port_add(&pa, 32) == -1 &&
+		tally_check(bus_msg_validate_net_port_add(&pa, 32) == -1 &&
 		    (pa.tag = 32, bus_msg_validate_net_port_add(&pa, 32)) == 0,
 		    "net port: ADD, bound 32: tag 33 refused, 32 taken");
 	}
-	CHECK(port_del(32, 32) == 0 && port_del(33, 32) == -1 &&
+	tally_check(port_del(32, 32) == 0 && port_del(33, 32) == -1 &&
 	    port_del(1, 32) == 0 && port_del(0, 32) == -1,
 	    "net port: DEL, bound 32: 1 and 32 taken, 0 and 33 refused");
-	CHECK(port_del(1, BUS_NET_TAG_MAX + 1) == -1 &&
+	tally_check(port_del(1, BUS_NET_TAG_MAX + 1) == -1 &&
 	    port_add(1, IP(100, 64, 0, 2)) == 0,
 	    "net port: a bound past the wire's own passes nothing");
-	CHECK(port_dropped(1, 32) == 0 && port_dropped(32, 32) == 0,
+	tally_check(port_dropped(1, 32) == 0 && port_dropped(32, 32) == 0,
 	    "net port: DROPPED tags 1 and 32");
-	CHECK(port_dropped(0, 32) == -1 && port_dropped(33, 32) == -1 &&
+	tally_check(port_dropped(0, 32) == -1 && port_dropped(33, 32) == -1 &&
 	    port_dropped(1ULL << 32 | 1, 32) == -1 &&
 	    port_dropped(UINT64_MAX, 32) == -1,
 	    "net port: DROPPED tags 0, 33, a high bit, UINT64_MAX refused");
-	CHECK(bus_msg_validate_net_port_dropped(NULL, 32) == -1,
+	tally_check(bus_msg_validate_net_port_dropped(NULL, 32) == -1,
 	    "net port: DROPPED NULL");
 }
 
@@ -893,35 +887,36 @@ static void
 test_validate_buf_range(void)
 {
 	/* Valid range. */
-	CHECK(bus_msg_validate_buf_range(0, 100, 1000) == 0,
+	tally_check(bus_msg_validate_buf_range(0, 100, 1000) == 0,
 	    "validate_buf_range good");
 
 	/* Exactly at boundary. */
-	CHECK(bus_msg_validate_buf_range(900, 100, 1000) == 0,
+	tally_check(bus_msg_validate_buf_range(900, 100, 1000) == 0,
 	    "validate_buf_range exact boundary");
 
 	/* Exceeds region. */
-	CHECK(bus_msg_validate_buf_range(500, 600, 1000) == -1,
+	tally_check(bus_msg_validate_buf_range(500, 600, 1000) == -1,
 	    "validate_buf_range exceeds");
 
 	/* Zero length. */
-	CHECK(bus_msg_validate_buf_range(0, 0, 1000) == -1,
+	tally_check(bus_msg_validate_buf_range(0, 0, 1000) == -1,
 	    "validate_buf_range zero len");
 
 	/* Overflow. */
-	CHECK(bus_msg_validate_buf_range(UINT64_MAX, 1, UINT64_MAX) == -1,
+	tally_check(bus_msg_validate_buf_range(UINT64_MAX, 1, UINT64_MAX) == -1,
 	    "validate_buf_range overflow");
 
 	/* Offset at end. */
-	CHECK(bus_msg_validate_buf_range(1000, 1, 1000) == -1,
+	tally_check(bus_msg_validate_buf_range(1000, 1, 1000) == -1,
 	    "validate_buf_range offset at end");
 
 	/* Region size zero. */
-	CHECK(bus_msg_validate_buf_range(0, 1, 0) == -1,
+	tally_check(bus_msg_validate_buf_range(0, 1, 0) == -1,
 	    "validate_buf_range region zero");
 
 	/* Both at UINT64_MAX. */
-	CHECK(bus_msg_validate_buf_range(UINT64_MAX, UINT64_MAX, UINT64_MAX) == -1,
+	tally_check(bus_msg_validate_buf_range(UINT64_MAX, UINT64_MAX,
+	    UINT64_MAX) == -1,
 	    "validate_buf_range both max");
 }
 
@@ -934,35 +929,35 @@ test_validate_surface_meta(void)
 
 	/* Valid: empty strings are NUL-terminated. */
 	sm.surface_id = 1;
-	CHECK(bus_msg_validate_surface_meta(&sm) == 0,
+	tally_check(bus_msg_validate_surface_meta(&sm) == 0,
 	    "validate_surface_meta good empty");
 
 	/* Valid: normal strings. */
 	snprintf(sm.title, sizeof(sm.title), "gvim: file.c");
 	snprintf(sm.app_id, sizeof(sm.app_id), "gvim");
-	CHECK(bus_msg_validate_surface_meta(&sm) == 0,
+	tally_check(bus_msg_validate_surface_meta(&sm) == 0,
 	    "validate_surface_meta good strings");
 
 	/* Zero surface id. */
 	sm.surface_id = 0;
-	CHECK(bus_msg_validate_surface_meta(&sm) == -1,
+	tally_check(bus_msg_validate_surface_meta(&sm) == -1,
 	    "validate_surface_meta zero id");
 	sm.surface_id = 1;
 
 	/* Unterminated title. */
 	memset(sm.title, 'A', sizeof(sm.title));
-	CHECK(bus_msg_validate_surface_meta(&sm) == -1,
+	tally_check(bus_msg_validate_surface_meta(&sm) == -1,
 	    "validate_surface_meta unterminated title");
 	memset(sm.title, 0, sizeof(sm.title));
 
 	/* Unterminated app_id. */
 	memset(sm.app_id, 'B', sizeof(sm.app_id));
-	CHECK(bus_msg_validate_surface_meta(&sm) == -1,
+	tally_check(bus_msg_validate_surface_meta(&sm) == -1,
 	    "validate_surface_meta unterminated app_id");
 	memset(sm.app_id, 0, sizeof(sm.app_id));
 
 	/* NULL. */
-	CHECK(bus_msg_validate_surface_meta(NULL) == -1,
+	tally_check(bus_msg_validate_surface_meta(NULL) == -1,
 	    "validate_surface_meta NULL");
 }
 
@@ -976,27 +971,27 @@ test_validate_surface_request(void)
 	sr.surface_id = 1;
 	sr.request = BUS_REQ_FULLSCREEN;
 	sr.value = 1;
-	CHECK(bus_msg_validate_surface_request(&sr) == 0,
+	tally_check(bus_msg_validate_surface_request(&sr) == 0,
 	    "validate_surface_request good");
 
 	sr.surface_id = 0;
-	CHECK(bus_msg_validate_surface_request(&sr) == -1,
+	tally_check(bus_msg_validate_surface_request(&sr) == -1,
 	    "validate_surface_request zero id");
 	sr.surface_id = 1;
 
 	sr.request = BUS_REQ_MINIMIZE + 1;
-	CHECK(bus_msg_validate_surface_request(&sr) == -1,
+	tally_check(bus_msg_validate_surface_request(&sr) == -1,
 	    "validate_surface_request bad request");
 	sr.request = BUS_REQ_MAXIMIZE;
 
 	sr.value = 2;
-	CHECK(bus_msg_validate_surface_request(&sr) == -1,
+	tally_check(bus_msg_validate_surface_request(&sr) == -1,
 	    "validate_surface_request bad value");
 	sr.value = 0;
-	CHECK(bus_msg_validate_surface_request(&sr) == 0,
+	tally_check(bus_msg_validate_surface_request(&sr) == 0,
 	    "validate_surface_request unset value");
 
-	CHECK(bus_msg_validate_surface_request(NULL) == -1,
+	tally_check(bus_msg_validate_surface_request(NULL) == -1,
 	    "validate_surface_request NULL");
 }
 
@@ -1007,25 +1002,25 @@ test_validate_output_size(void)
 
 	os.width = 2560;
 	os.height = 1600;
-	CHECK(bus_msg_validate_output_size(&os) == 0,
+	tally_check(bus_msg_validate_output_size(&os) == 0,
 	    "validate_output_size good");
 
 	os.width = 0;
-	CHECK(bus_msg_validate_output_size(&os) == -1,
+	tally_check(bus_msg_validate_output_size(&os) == -1,
 	    "validate_output_size zero width");
 	os.width = BUS_SURFACE_MAX_DIM + 1;
-	CHECK(bus_msg_validate_output_size(&os) == -1,
+	tally_check(bus_msg_validate_output_size(&os) == -1,
 	    "validate_output_size oversized width");
 	os.width = 2560;
 
 	os.height = 0;
-	CHECK(bus_msg_validate_output_size(&os) == -1,
+	tally_check(bus_msg_validate_output_size(&os) == -1,
 	    "validate_output_size zero height");
 	os.height = BUS_SURFACE_MAX_DIM + 1;
-	CHECK(bus_msg_validate_output_size(&os) == -1,
+	tally_check(bus_msg_validate_output_size(&os) == -1,
 	    "validate_output_size oversized height");
 
-	CHECK(bus_msg_validate_output_size(NULL) == -1,
+	tally_check(bus_msg_validate_output_size(NULL) == -1,
 	    "validate_output_size NULL");
 }
 
@@ -1035,13 +1030,15 @@ test_validate_clip_sync(void)
 	struct bus_clip_sync	cs;
 
 	cs.on = 0;
-	CHECK(bus_msg_validate_clip_sync(&cs) == 0, "validate_clip_sync 0");
+	tally_check(bus_msg_validate_clip_sync(&cs) == 0,
+	    "validate_clip_sync 0");
 	cs.on = 1;
-	CHECK(bus_msg_validate_clip_sync(&cs) == 0, "validate_clip_sync 1");
+	tally_check(bus_msg_validate_clip_sync(&cs) == 0,
+	    "validate_clip_sync 1");
 	cs.on = 2;
-	CHECK(bus_msg_validate_clip_sync(&cs) == -1,
+	tally_check(bus_msg_validate_clip_sync(&cs) == -1,
 	    "validate_clip_sync 2 refused");
-	CHECK(bus_msg_validate_clip_sync(NULL) == -1,
+	tally_check(bus_msg_validate_clip_sync(NULL) == -1,
 	    "validate_clip_sync NULL");
 }
 
@@ -1051,19 +1048,21 @@ test_validate_keymap(void)
 	struct bus_keymap	km;
 
 	km.size = 1434;
-	CHECK(bus_msg_validate_keymap(&km) == 0, "validate_keymap good");
+	tally_check(bus_msg_validate_keymap(&km) == 0, "validate_keymap good");
 
 	km.size = 0;
-	CHECK(bus_msg_validate_keymap(&km) == -1, "validate_keymap zero");
+	tally_check(bus_msg_validate_keymap(&km) == -1, "validate_keymap zero");
 
 	km.size = BUS_KEYMAP_MAX;
-	CHECK(bus_msg_validate_keymap(&km) == 0, "validate_keymap at max");
+	tally_check(bus_msg_validate_keymap(&km) == 0,
+	    "validate_keymap at max");
 
 	km.size = BUS_KEYMAP_MAX + 1;
-	CHECK(bus_msg_validate_keymap(&km) == -1,
+	tally_check(bus_msg_validate_keymap(&km) == -1,
 	    "validate_keymap oversized");
 
-	CHECK(bus_msg_validate_keymap(NULL) == -1, "validate_keymap NULL");
+	tally_check(bus_msg_validate_keymap(NULL) == -1,
+	    "validate_keymap NULL");
 }
 
 static void
@@ -1075,39 +1074,39 @@ test_validate_shm_create(void)
 	/* Valid. */
 	sc.shm_id = 1;
 	sc.size = 4096;
-	CHECK(bus_msg_validate_shm_create(&sc) == 0,
+	tally_check(bus_msg_validate_shm_create(&sc) == 0,
 	    "validate_shm_create good");
 
 	/* Zero id. */
 	sc.shm_id = 0;
-	CHECK(bus_msg_validate_shm_create(&sc) == -1,
+	tally_check(bus_msg_validate_shm_create(&sc) == -1,
 	    "validate_shm_create zero id");
 	sc.shm_id = 1;
 
 	/* Zero size. */
 	sc.size = 0;
-	CHECK(bus_msg_validate_shm_create(&sc) == -1,
+	tally_check(bus_msg_validate_shm_create(&sc) == -1,
 	    "validate_shm_create zero size");
 
 	/* Size exceeds cap. */
 	sc.size = BUS_SHM_MAX_SIZE + 1;
-	CHECK(bus_msg_validate_shm_create(&sc) == -1,
+	tally_check(bus_msg_validate_shm_create(&sc) == -1,
 	    "validate_shm_create exceeds max");
 
 	/* Exactly at cap. */
 	sc.size = BUS_SHM_MAX_SIZE;
-	CHECK(bus_msg_validate_shm_create(&sc) == 0,
+	tally_check(bus_msg_validate_shm_create(&sc) == 0,
 	    "validate_shm_create at max");
 
 	/* NULL. */
-	CHECK(bus_msg_validate_shm_create(NULL) == -1,
+	tally_check(bus_msg_validate_shm_create(NULL) == -1,
 	    "validate_shm_create NULL");
 
 	/* Wrong payload len for SHM_CREATE. */
 	memset(&hdr, 0, sizeof(hdr));
 	hdr.type = BUS_MSG_SHM_CREATE;
 	hdr.len = 0;
-	CHECK(bus_msg_validate(&hdr, 64 * 1024) == -1,
+	tally_check(bus_msg_validate(&hdr, 64 * 1024) == -1,
 	    "validate zero len SHM_CREATE");
 }
 
@@ -1122,26 +1121,28 @@ test_buf_records(void)
 	struct bus_buf_remove	br;
 	struct bus_buf_release	rl;
 
-	CHECK(BUS_VERSION_MINOR >= BUS_MINOR_GPU_BUF && BUS_MINOR_GPU_BUF == 5,
+	tally_check(BUS_VERSION_MINOR >= BUS_MINOR_GPU_BUF &&
+	    BUS_MINOR_GPU_BUF == 5,
 	    "buf: minor 5");
-	CHECK(bus_msg_payload_len(BUS_MSG_BUF_FORMATS, NULL) == sizeof(bf) &&
+	tally_check(bus_msg_payload_len(BUS_MSG_BUF_FORMATS,
+	    NULL) == sizeof(bf) &&
 	    bus_msg_payload_len(BUS_MSG_BUF_ADD, NULL) == sizeof(ba) &&
 	    bus_msg_payload_len(BUS_MSG_BUF_FRAME, NULL) == sizeof(fr) &&
 	    bus_msg_payload_len(BUS_MSG_BUF_REMOVE, NULL) == sizeof(br) &&
 	    bus_msg_payload_len(BUS_MSG_BUF_RELEASE, NULL) == sizeof(rl),
 	    "buf: each payload's length");
-	CHECK(bus_msg_direction(BUS_MSG_BUF_FORMATS) == BUS_DIR_TO_SESSION &&
+	tally_check(bus_msg_direction(BUS_MSG_BUF_FORMATS) == BUS_DIR_TO_SESSION &&
 	    bus_msg_direction(BUS_MSG_BUF_RELEASE) == BUS_DIR_TO_SESSION &&
 	    bus_msg_direction(BUS_MSG_BUF_ADD) == BUS_DIR_TO_COMPOSITOR &&
 	    bus_msg_direction(BUS_MSG_BUF_FRAME) == BUS_DIR_TO_COMPOSITOR &&
 	    bus_msg_direction(BUS_MSG_BUF_REMOVE) == BUS_DIR_TO_COMPOSITOR,
 	    "buf: each direction");
-	CHECK(bus_msg_carries_fd(BUS_MSG_BUF_ADD) &&
+	tally_check(bus_msg_carries_fd(BUS_MSG_BUF_ADD) &&
 	    bus_msg_carries_fd(BUS_MSG_SHM_CREATE) &&
 	    !bus_msg_carries_fd(BUS_MSG_BUF_FRAME) &&
 	    !bus_msg_carries_fd(BUS_MSG_PING), "buf: only BUF_ADD and "
 	    "SHM_CREATE carry an fd");
-	CHECK(strcmp(bus_msg_type_name(BUS_MSG_BUF_ADD), "BUF_ADD") == 0,
+	tally_check(strcmp(bus_msg_type_name(BUS_MSG_BUF_ADD), "BUF_ADD") == 0,
 	    "buf: names");
 
 	memset(&bf, 0, sizeof(bf));
@@ -1151,24 +1152,26 @@ test_buf_records(void)
 	bf.format = BUS_BUF_XRGB8888;
 	bf.n = 2;
 	bf.modifier[0] = 0x0100000000000006ULL;
-	CHECK(bus_msg_validate_buf_formats(&bf) == 0, "formats: good");
+	tally_check(bus_msg_validate_buf_formats(&bf) == 0, "formats: good");
 	bf.n = 0;
-	CHECK(bus_msg_validate_buf_formats(&bf) == -1,
+	tally_check(bus_msg_validate_buf_formats(&bf) == -1,
 	    "formats: a modifier past n refused");
 	bf.modifier[0] = 0;
-	CHECK(bus_msg_validate_buf_formats(&bf) == 0, "formats: n 0, copy");
+	tally_check(bus_msg_validate_buf_formats(&bf) == 0,
+	    "formats: n 0, copy");
 	bf.n = BUS_BUF_MODIFIERS + 1;
-	CHECK(bus_msg_validate_buf_formats(&bf) == -1, "formats: n 17");
+	tally_check(bus_msg_validate_buf_formats(&bf) == -1, "formats: n 17");
 	bf.n = 0;
 	bf.width = BUS_SURFACE_MAX_DIM + 1;
-	CHECK(bus_msg_validate_buf_formats(&bf) == -1,
+	tally_check(bus_msg_validate_buf_formats(&bf) == -1,
 	    "formats: width past 16384");
 	bf.width = 3840;
 	bf.epoch = 0;
-	CHECK(bus_msg_validate_buf_formats(&bf) == -1, "formats: epoch 0");
+	tally_check(bus_msg_validate_buf_formats(&bf) == -1,
+	    "formats: epoch 0");
 	bf.epoch = 1;
 	bf.format = 0x34325241;
-	CHECK(bus_msg_validate_buf_formats(&bf) == -1,
+	tally_check(bus_msg_validate_buf_formats(&bf) == -1,
 	    "formats: not XRGB8888");
 
 	memset(&ba, 0, sizeof(ba));
@@ -1182,86 +1185,89 @@ test_buf_records(void)
 	ba.stride[1] = 1920;
 	ba.stride[2] = 64;
 	ba.offset[1] = 33177600;
-	CHECK(bus_msg_validate_buf_add(&ba) == 0, "add: three planes");
+	tally_check(bus_msg_validate_buf_add(&ba) == 0, "add: three planes");
 	ba.planes = 0;
-	CHECK(bus_msg_validate_buf_add(&ba) == -1, "add: planes 0");
+	tally_check(bus_msg_validate_buf_add(&ba) == -1, "add: planes 0");
 	ba.planes = 5;
-	CHECK(bus_msg_validate_buf_add(&ba) == -1, "add: planes 5");
+	tally_check(bus_msg_validate_buf_add(&ba) == -1, "add: planes 5");
 	ba.planes = 1;
-	CHECK(bus_msg_validate_buf_add(&ba) == -1,
+	tally_check(bus_msg_validate_buf_add(&ba) == -1,
 	    "add: a stride past planes refused");
 	ba.planes = 4;
-	CHECK(bus_msg_validate_buf_add(&ba) == -1,
+	tally_check(bus_msg_validate_buf_add(&ba) == -1,
 	    "add: a plane with no stride refused");
 	ba.planes = 3;
 	ba.res = 1;
-	CHECK(bus_msg_validate_buf_add(&ba) == 0, "add: res 1, a VM's, taken");
+	tally_check(bus_msg_validate_buf_add(&ba) == 0,
+	    "add: res 1, a VM's, taken");
 	ba.res = UINT32_MAX;
-	CHECK(bus_msg_validate_buf_add(&ba) == 0,
+	tally_check(bus_msg_validate_buf_add(&ba) == 0,
 	    "add: res 2^32-1, virtio-gpu's last, taken");
 	ba.res = (uint64_t)UINT32_MAX + 1;
-	CHECK(bus_msg_validate_buf_add(&ba) == -1, "add: res 2^32 refused");
+	tally_check(bus_msg_validate_buf_add(&ba) == -1,
+	    "add: res 2^32 refused");
 	ba.res = UINT64_MAX;
-	CHECK(bus_msg_validate_buf_add(&ba) == -1, "add: res 2^64-1 refused");
+	tally_check(bus_msg_validate_buf_add(&ba) == -1,
+	    "add: res 2^64-1 refused");
 	ba.res = 0;
 	ba.serial = 0;
-	CHECK(bus_msg_validate_buf_add(&ba) == -1, "add: serial 0");
+	tally_check(bus_msg_validate_buf_add(&ba) == -1, "add: serial 0");
 
 	memset(&fr, 0, sizeof(fr));
 	fr.serial = 7;
-	CHECK(bus_msg_validate_buf_frame(&fr, 3840, 2160) == 0,
+	tally_check(bus_msg_validate_buf_frame(&fr, 3840, 2160) == 0,
 	    "frame: n 0, the whole frame");
 	fr.n = 1;
 	fr.damage[0].x = 3839;
 	fr.damage[0].y = 2159;
 	fr.damage[0].w = 1;
 	fr.damage[0].h = 1;
-	CHECK(bus_msg_validate_buf_frame(&fr, 3840, 2160) == 0,
+	tally_check(bus_msg_validate_buf_frame(&fr, 3840, 2160) == 0,
 	    "frame: the last pixel");
 	fr.damage[0].w = 2;
-	CHECK(bus_msg_validate_buf_frame(&fr, 3840, 2160) == -1,
+	tally_check(bus_msg_validate_buf_frame(&fr, 3840, 2160) == -1,
 	    "frame: a rect past the right edge");
 	fr.damage[0].x = UINT64_MAX;
 	fr.damage[0].w = 2;
-	CHECK(bus_msg_validate_buf_frame(&fr, 3840, 2160) == -1,
+	tally_check(bus_msg_validate_buf_frame(&fr, 3840, 2160) == -1,
 	    "frame: x + w wrapping");
 	fr.damage[0].x = 1;
 	fr.damage[0].w = UINT64_MAX;
-	CHECK(bus_msg_validate_buf_frame(&fr, 3840, 2160) == -1,
+	tally_check(bus_msg_validate_buf_frame(&fr, 3840, 2160) == -1,
 	    "frame: w wrapping past x");
 	fr.damage[0].x = 0;
 	fr.damage[0].w = 0;
-	CHECK(bus_msg_validate_buf_frame(&fr, 3840, 2160) == -1,
+	tally_check(bus_msg_validate_buf_frame(&fr, 3840, 2160) == -1,
 	    "frame: an empty rect");
 	fr.damage[0].w = 1;
 	fr.damage[1].w = 1;
-	CHECK(bus_msg_validate_buf_frame(&fr, 3840, 2160) == -1,
+	tally_check(bus_msg_validate_buf_frame(&fr, 3840, 2160) == -1,
 	    "frame: a rect past n refused");
 	fr.damage[1].w = 0;
 	fr.n = BUS_BUF_DAMAGE + 1;
-	CHECK(bus_msg_validate_buf_frame(&fr, 3840, 2160) == -1,
+	tally_check(bus_msg_validate_buf_frame(&fr, 3840, 2160) == -1,
 	    "frame: n 17");
 
 	br.serial = 0;
-	CHECK(bus_msg_validate_buf_remove(&br) == -1, "remove: serial 0");
+	tally_check(bus_msg_validate_buf_remove(&br) == -1, "remove: serial 0");
 	br.serial = 1;
-	CHECK(bus_msg_validate_buf_remove(&br) == 0, "remove: good");
+	tally_check(bus_msg_validate_buf_remove(&br) == 0, "remove: good");
 
 	memset(&rl, 0, sizeof(rl));
-	CHECK(bus_msg_validate_buf_release(&rl) == -1, "release: n 0");
+	tally_check(bus_msg_validate_buf_release(&rl) == -1, "release: n 0");
 	rl.n = 2;
 	rl.serial[0] = 5;
 	rl.serial[1] = 6;
-	CHECK(bus_msg_validate_buf_release(&rl) == 0, "release: two");
+	tally_check(bus_msg_validate_buf_release(&rl) == 0, "release: two");
 	rl.serial[1] = 0;
-	CHECK(bus_msg_validate_buf_release(&rl) == -1,
+	tally_check(bus_msg_validate_buf_release(&rl) == -1,
 	    "release: a serial 0 inside n");
 	rl.serial[1] = 6;
 	rl.serial[2] = 9;
-	CHECK(bus_msg_validate_buf_release(&rl) == -1,
+	tally_check(bus_msg_validate_buf_release(&rl) == -1,
 	    "release: a serial past n");
 	rl.n = BUS_BUF_LIVE + 1;
-	CHECK(bus_msg_validate_buf_release(&rl) == -1, "release: n 5");
+	tally_check(bus_msg_validate_buf_release(&rl) == -1, "release: n 5");
 }
 
 /* Minor 7: BUF_PICK to dom0, BUF_GIVE to the session with its fd. */
@@ -1270,40 +1276,45 @@ test_buf_give_records(void)
 {
 	struct bus_buf_pick	bp;
 
-	CHECK(BUS_VERSION_MINOR >= BUS_MINOR_GPU_GIVE &&
+	tally_check(BUS_VERSION_MINOR >= BUS_MINOR_GPU_GIVE &&
 	    BUS_MINOR_GPU_GIVE == 7, "give: minor 7");
-	CHECK(bus_msg_payload_len(BUS_MSG_BUF_PICK, NULL) == sizeof(bp) &&
+	tally_check(bus_msg_payload_len(BUS_MSG_BUF_PICK, NULL) == sizeof(bp) &&
 	    bus_msg_payload_len(BUS_MSG_BUF_GIVE, NULL) ==
 	    sizeof(struct bus_buf_add), "give: each payload's length");
-	CHECK(bus_msg_direction(BUS_MSG_BUF_PICK) == BUS_DIR_TO_COMPOSITOR &&
+	tally_check(bus_msg_direction(BUS_MSG_BUF_PICK) == BUS_DIR_TO_COMPOSITOR &&
 	    bus_msg_direction(BUS_MSG_BUF_GIVE) == BUS_DIR_TO_SESSION,
 	    "give: each direction");
-	CHECK(bus_msg_carries_fd(BUS_MSG_BUF_GIVE) &&
+	tally_check(bus_msg_carries_fd(BUS_MSG_BUF_GIVE) &&
 	    !bus_msg_carries_fd(BUS_MSG_BUF_PICK), "give: BUF_GIVE carries "
 	    "an fd, BUF_PICK none");
-	CHECK(strcmp(bus_msg_type_name(BUS_MSG_BUF_PICK), "BUF_PICK") == 0 &&
+	tally_check(strcmp(bus_msg_type_name(BUS_MSG_BUF_PICK),
+	    "BUF_PICK") == 0 &&
 	    strcmp(bus_msg_type_name(BUS_MSG_BUF_GIVE), "BUF_GIVE") == 0,
 	    "give: names");
 
-	CHECK(bus_msg_validate_buf_pick(NULL) == -1, "pick: NULL refused");
+	tally_check(bus_msg_validate_buf_pick(NULL) == -1,
+	    "pick: NULL refused");
 	memset(&bp, 0, sizeof(bp));
 	bp.epoch = 1;
 	bp.n = 1;
-	CHECK(bus_msg_validate_buf_pick(&bp) == 0, "pick: LINEAR, 0, taken");
+	tally_check(bus_msg_validate_buf_pick(&bp) == 0,
+	    "pick: LINEAR, 0, taken");
 	bp.modifier = 0x0100000000000006ULL;
-	CHECK(bus_msg_validate_buf_pick(&bp) == 0, "pick: a tiled one");
+	tally_check(bus_msg_validate_buf_pick(&bp) == 0, "pick: a tiled one");
 	bp.n = 0;
-	CHECK(bus_msg_validate_buf_pick(&bp) == -1,
+	tally_check(bus_msg_validate_buf_pick(&bp) == -1,
 	    "pick: a modifier with n 0 refused");
 	bp.modifier = 0;
-	CHECK(bus_msg_validate_buf_pick(&bp) == 0, "pick: none, n 0");
+	tally_check(bus_msg_validate_buf_pick(&bp) == 0, "pick: none, n 0");
 	bp.n = 2;
-	CHECK(bus_msg_validate_buf_pick(&bp) == -1, "pick: n 2 refused");
+	tally_check(bus_msg_validate_buf_pick(&bp) == -1, "pick: n 2 refused");
 	bp.n = UINT64_MAX;
-	CHECK(bus_msg_validate_buf_pick(&bp) == -1, "pick: n 2^64-1 refused");
+	tally_check(bus_msg_validate_buf_pick(&bp) == -1,
+	    "pick: n 2^64-1 refused");
 	bp.n = 1;
 	bp.epoch = 0;
-	CHECK(bus_msg_validate_buf_pick(&bp) == -1, "pick: epoch 0 refused");
+	tally_check(bus_msg_validate_buf_pick(&bp) == -1,
+	    "pick: epoch 0 refused");
 }
 
 /* A source item of id at x, y, w by h, its whole source of w by h. */
@@ -1337,27 +1348,30 @@ test_scene(void)
 	struct bus_scene		sc;
 	int				ok;
 
-	CHECK(BUS_VERSION_MINOR >= BUS_MINOR_SCENE && BUS_MINOR_SCENE == 9,
+	tally_check(BUS_VERSION_MINOR >= BUS_MINOR_SCENE &&
+	    BUS_MINOR_SCENE == 9,
 	    "scene: minor 9");
-	CHECK(bus_msg_payload_len(BUS_MSG_SCREEN_OUTPUT, NULL) == sizeof(so) &&
+	tally_check(bus_msg_payload_len(BUS_MSG_SCREEN_OUTPUT,
+	    NULL) == sizeof(so) &&
 	    bus_msg_payload_len(BUS_MSG_SRC_ADD, NULL) == sizeof(sa) &&
 	    bus_msg_payload_len(BUS_MSG_SRC_DROP, NULL) == sizeof(sd) &&
 	    bus_msg_payload_len(BUS_MSG_SCENE_ITEMS, NULL) == sizeof(si) &&
 	    bus_msg_payload_len(BUS_MSG_SCENE, NULL) == sizeof(sc),
 	    "scene: each payload's length");
-	CHECK(bus_msg_direction(BUS_MSG_SCREEN_OUTPUT) == BUS_DIR_TO_SESSION &&
+	tally_check(bus_msg_direction(BUS_MSG_SCREEN_OUTPUT) == BUS_DIR_TO_SESSION &&
 	    bus_msg_direction(BUS_MSG_SRC_ADD) == BUS_DIR_TO_SESSION &&
 	    bus_msg_direction(BUS_MSG_SRC_DROP) == BUS_DIR_TO_SESSION &&
 	    bus_msg_direction(BUS_MSG_SCENE_ITEMS) == BUS_DIR_TO_SESSION &&
 	    bus_msg_direction(BUS_MSG_SCENE) == BUS_DIR_TO_SESSION,
 	    "scene: every one dom0's to send");
-	CHECK(bus_msg_carries_fd(BUS_MSG_SRC_ADD) &&
+	tally_check(bus_msg_carries_fd(BUS_MSG_SRC_ADD) &&
 	    !bus_msg_carries_fd(BUS_MSG_SCENE), "scene: SRC_ADD alone of them "
 	    "carries an fd");
-	CHECK(strcmp(bus_msg_type_name(BUS_MSG_SCENE_ITEMS), "SCENE_ITEMS") ==
+	tally_check(strcmp(bus_msg_type_name(BUS_MSG_SCENE_ITEMS),
+	    "SCENE_ITEMS") ==
 	    0 && strcmp(bus_msg_type_name(BUS_MSG_SCENE), "SCENE") == 0,
 	    "scene: names");
-	CHECK(bus_msg_validate_screen_output(NULL) == -1 &&
+	tally_check(bus_msg_validate_screen_output(NULL) == -1 &&
 	    bus_msg_validate_src_add(NULL) == -1 &&
 	    bus_msg_validate_src_drop(NULL) == -1 &&
 	    bus_msg_validate_scene_items(NULL, 1, 1) == -1 &&
@@ -1390,7 +1404,8 @@ test_scene(void)
 	so.modifier[1] = 0;
 	so.epoch = 0;
 	ok &= bus_msg_validate_screen_output(&so) == -1;
-	CHECK(ok, "screen output: good; output 0 and 17, transform 8, scale 0 "
+	tally_check(ok,
+	    "screen output: good; output 0 and 17, transform 8, scale 0 "
 	    "and past 8000, a modifier past n, epoch 0 refused");
 
 	memset(&sa, 0, sizeof(sa));
@@ -1429,7 +1444,7 @@ test_scene(void)
 	sa.id = BUS_SCENE_SRC_MAX - 1;
 	sa.format = 0x36314752;		/* RG16 */
 	ok &= bus_msg_validate_src_add(&sa) == -1;
-	CHECK(ok, "src add: shared memory and dma-buf; a short stride, a "
+	tally_check(ok, "src add: shared memory and dma-buf; a short stride, a "
 	    "modifier of shared memory, a plane's stride 0, an offset past "
 	    "planes, kind 4, a size beside a descriptor, id 2^32, another "
 	    "format refused");
@@ -1456,7 +1471,8 @@ test_scene(void)
 	sa.size = 3 * 4096;
 	sa.offset[0] = UINT64_MAX - 100;
 	ok &= bus_msg_validate_src_add(&sa) == -1;
-	CHECK(ok, "src add: an import, id 2^31 - 1, its rows in its size; id "
+	tally_check(ok,
+	    "src add: an import, id 2^31 - 1, its rows in its size; id "
 	    "2^31, no size, a size off the page, short of its rows, an offset "
 	    "that overflows refused");
 	sd.id = 0;
@@ -1464,7 +1480,8 @@ test_scene(void)
 	sd.id = BUS_SCENE_SRC_MAX;
 	ok &= bus_msg_validate_src_drop(&sd) == -1;
 	sd.id = 7;
-	CHECK(ok && bus_msg_validate_src_drop(&sd) == 0, "src drop: 0 and "
+	tally_check(ok && bus_msg_validate_src_drop(&sd) == 0,
+	    "src drop: 0 and "
 	    "2^32 refused");
 
 	memset(&si, 0, sizeof(si));
@@ -1506,7 +1523,7 @@ test_scene(void)
 	si.first = 0;
 	si.n = BUS_SCENE_CHUNK + 1;
 	ok &= bus_msg_validate_scene_items(&si, 1920, 1080) == -1;
-	CHECK(ok, "scene items: a source and a rectangle; a box past the "
+	tally_check(ok, "scene items: a source and a rectangle; a box past the "
 	    "frame, an x that wraps, a rectangle's transform, a source box "
 	    "past 32 bits, a source's color, kind 3, an item past n, past "
 	    "256 items, past 16 a chunk refused");
@@ -1533,7 +1550,7 @@ test_scene(void)
 	ok &= bus_msg_validate_scene(&sc, 1920, 1080) == 0;
 	sc.seq = 0;
 	ok &= bus_msg_validate_scene(&sc, 1920, 1080) == -1;
-	CHECK(ok, "scene: 256 items; 257, damage past the frame, past 32 "
+	tally_check(ok, "scene: 256 items; 257, damage past the frame, past 32 "
 	    "boxes, a box past n, seq 0 refused");
 }
 
@@ -1646,7 +1663,7 @@ test_scene_bounds(void)
 	SC(sc.damage[1].h = 1);
 	BAD(sc = sc0, bus_msg_validate_scene(&sc, 640, 0), (void)0);
 
-	CHECK(ok && bus_msg_validate_screen_output(&so0) == 0 &&
+	tally_check(ok && bus_msg_validate_screen_output(&so0) == 0 &&
 	    bus_msg_validate_src_add(&sa0) == 0 &&
 	    bus_msg_validate_scene_items(&si0, 640, 480) == 0 &&
 	    bus_msg_validate_scene(&sc0, 640, 480) == 0,
@@ -1671,7 +1688,7 @@ test_buf_bounds(void)
 	struct bus_buf_release	rl;
 	int			ok = 1;
 
-	CHECK(bus_msg_validate_buf_formats(NULL) == -1 &&
+	tally_check(bus_msg_validate_buf_formats(NULL) == -1 &&
 	    bus_msg_validate_buf_add(NULL) == -1 &&
 	    bus_msg_validate_buf_frame(NULL, 1, 1) == -1 &&
 	    bus_msg_validate_buf_remove(NULL) == -1 &&
@@ -1690,7 +1707,7 @@ test_buf_bounds(void)
 	ok &= bus_msg_validate_buf_formats(&bf) == -1;
 	bf.height = BUS_SURFACE_MAX_DIM;
 	ok &= bus_msg_validate_buf_formats(&bf) == 0;
-	CHECK(ok, "formats: each size bound");
+	tally_check(ok, "formats: each size bound");
 
 	memset(&ba, 0, sizeof(ba));
 	ba.serial = 1;
@@ -1713,7 +1730,7 @@ test_buf_bounds(void)
 	ok &= bus_msg_validate_buf_add(&ba) == -1;
 	ba.stride[3] = 0;
 	ok &= bus_msg_validate_buf_add(&ba) == 0;
-	CHECK(ok, "add: epoch 0, a size 0, a format, an offset or a "
+	tally_check(ok, "add: epoch 0, a size 0, a format, an offset or a "
 	    "stride past planes");
 
 	memset(&fr, 0, sizeof(fr));
@@ -1743,18 +1760,20 @@ test_buf_bounds(void)
 	ok &= bus_msg_validate_buf_frame(&fr, 8, 8) == -1;	/* h past */
 	fr.damage[0].h = 8;
 	ok &= bus_msg_validate_buf_frame(&fr, 8, 8) == 0;
-	CHECK(ok, "frame: serial 0, no size, each field past n, each edge");
+	tally_check(ok,
+	    "frame: serial 0, no size, each field past n, each edge");
 
-	CHECK(bus_msg_validate_buf_remove(&br) == 0, "remove: serial 1");
+	tally_check(bus_msg_validate_buf_remove(&br) == 0, "remove: serial 1");
 	memset(&rl, 0, sizeof(rl));
 	rl.n = 1;
-	CHECK(bus_msg_validate_buf_release(&rl) == -1,
+	tally_check(bus_msg_validate_buf_release(&rl) == -1,
 	    "release: n 1, its serial 0");
 }
 
 int
 main(void)
 {
+	tally_unplanned();
 	fprintf(stderr, "--- test_bus_msg ---\n");
 
 	test_payload_len_known();
@@ -1782,7 +1801,6 @@ main(void)
 	test_scene_bounds();
 	test_buf_bounds();
 
-	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
 
-	return (failures > 0 ? 1 : 0);
+	return (tally_done());
 }

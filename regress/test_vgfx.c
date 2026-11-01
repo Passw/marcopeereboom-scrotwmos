@@ -39,6 +39,7 @@
 #include "vmm/vgpu_frame.h"
 #include "vmm/vgpu_wire.h"
 #include "vmm/virtio_mmio.h"
+#include "tally.h"
 
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -98,17 +99,6 @@
 #define CENSUS_LINES	0
 #endif
 
-static int	tests_run, tests_passed;
-
-#define CHECK(cond, name) do {						\
-	tests_run++;							\
-	if (cond) {							\
-		tests_passed++;						\
-		printf("  ok: %s\n", (name));				\
-	} else {							\
-		printf("  FAIL: %s\n", (name));				\
-	}								\
-} while (0)
 
 static struct vfake	*vf;		/* shared with the server's child */
 static int		 vmm = -1;	/* the VMM's end */
@@ -528,58 +518,62 @@ test_order(void)
 	printf("--- every message to its call, in order ---\n");
 	fake_reset();
 	if (start(NULL, 0) != 0) {
-		printf("  FAIL: the server would not start\n");
-		tests_run++;
+		tally_fail("the server would not start");
 		return;
 	}
-	CHECK(hello(VGPU_CAPSET_DRM, &mode),
+	tally_check(hello(VGPU_CAPSET_DRM, &mode),
 	    "HELLO: CAPSET of native context, i915's");
-	CHECK(mode == 2,
+	tally_check(mode == 2,
 	    "the list is in when CAPSET comes (no CAPSET leaves without it)");
-	CHECK(call_is(0, VF_INIT, VIRGL_RENDERER_NO_VIRGL | VIRGL_RENDERER_DRM |
+	tally_check(call_is(0, VF_INIT,
+	    VIRGL_RENDERER_NO_VIRGL | VIRGL_RENDERER_DRM |
 	    VIRGL_RENDERER_ASYNC_FENCE_CB, 3) &&
 	    call_is(1, VF_CAPSET, VGPU_CAPSET_DRM, 0) &&
 	    call_is(2, VF_FILL, VGPU_CAPSET_DRM, 0),
 	    "HELLO: init with NO_VIRGL, DRM, ASYNC_FENCE_CB, then the capset");
-	CHECK(ctx_create(H0, VGPU_CAPSET_DRM, "abc") == VGPU_RESP_OK_NODATA,
+	tally_check(ctx_create(H0, VGPU_CAPSET_DRM,
+	    "abc") == VGPU_RESP_OK_NODATA,
 	    "CTX_CREATE: OK");
-	CHECK(blob_create(H0, 7, 9, 8192, VGPU_BLOB_FLAG_MAPPABLE) ==
+	tally_check(blob_create(H0, 7, 9, 8192, VGPU_BLOB_FLAG_MAPPABLE) ==
 	    VGPU_RESP_OK_NODATA, "BLOB_CREATE: OK");
 	ctx_res(H0, 7, 1);
 	piece(H0, sizeof(cmd), 0, cmd, sizeof(cmd));
 	fence(H0, 3, 5);
-	CHECK(signaled(H0, 3, 5), "FENCE on ring 3: signaled");
+	tally_check(signaled(H0, 3, 5), "FENCE on ring 3: signaled");
 	ctx_res(H0, 7, 0);
 	res_unref(7);
 	ctx_destroy(H0);
-	CHECK(sync_point(), "the device's FENCE: signaled after them");
+	tally_check(sync_point(), "the device's FENCE: signaled after them");
 	i = 3;
-	CHECK(call_is(i, VF_CTX_CREATE, H0, VGPU_CAPSET_DRM) &&
+	tally_check(call_is(i, VF_CTX_CREATE, H0, VGPU_CAPSET_DRM) &&
 	    vf->call[i].c == 3 && memcmp(&vf->call[i].d, "abc", 3) == 0,
 	    "CTX_CREATE: the handle as virglrenderer's id, the capset, name");
 	i++;
-	CHECK(call_is(i, VF_BLOB, 7, H0) && vf->call[i].c ==
+	tally_check(call_is(i, VF_BLOB, 7, H0) && vf->call[i].c ==
 	    (VIRGL_RENDERER_BLOB_MEM_HOST3D | VGPU_BLOB_FLAG_MAPPABLE << 16) &&
 	    vf->call[i].d == 9 && vf->call[i].e == 8192,
 	    "BLOB_CREATE: HOST3D, its flags, id and size, no entries");
 	i++;
-	CHECK(call_is(i, VF_ATTACH, H0, 7), "CTX_RES attach");
+	tally_check(call_is(i, VF_ATTACH, H0, 7), "CTX_RES attach");
 	i++;
-	CHECK(call_is(i, VF_SUBMIT, H0, sizeof(cmd) / 4) &&
+	tally_check(call_is(i, VF_SUBMIT, H0, sizeof(cmd) / 4) &&
 	    vf->call[i].c == 0 && vf->call[i].sum == fnv(cmd, sizeof(cmd)),
 	    "SUBMIT: its words, whole, 8-byte aligned");
 	i++;
-	CHECK(call_is(i, VF_FENCE, H0, VIRGL_RENDERER_FENCE_FLAG_MERGEABLE) &&
+	tally_check(call_is(i, VF_FENCE, H0,
+	    VIRGL_RENDERER_FENCE_FLAG_MERGEABLE) &&
 	    vf->call[i].c == 3 && vf->call[i].d == 5,
 	    "FENCE: MERGEABLE, its ring and id");
 	i++;
-	CHECK(call_is(i, VF_DETACH, H0, 7) && call_is(i + 1, VF_UNREF, 7, 0) &&
+	tally_check(call_is(i, VF_DETACH, H0, 7) && call_is(i + 1, VF_UNREF, 7,
+	    0) &&
 	    call_is(i + 2, VF_CTX_DESTROY, H0, 0) && vf->ncalls == i + 3,
 	    "CTX_RES detach, RES_UNREF, CTX_DESTROY; nothing else");
-	CHECK(calls_of(0, VF_VK_INSTANCE) == 0 && calls_of(0, VKR_INIT) == 0 &&
+	tally_check(calls_of(0, VF_VK_INSTANCE) == 0 && calls_of(0,
+	    VKR_INIT) == 0 &&
 	    calls_of(0, VKR_CTX_CREATE) == 0,
 	    "native context never starts vkr nor makes an anv instance");
-	CHECK(ended(stop(), 0) && strstr(log_text(),
+	tally_check(ended(stop(), 0) && strstr(log_text(),
 	    "ended: the VMM hung up") != NULL,
 	    "the VMM hangs up: it ends 0, and says so");
 	(void)close(logfd);
@@ -596,7 +590,8 @@ test_never(void)
 	fake_reset();
 	if (start(NULL, 0) == 0 && hello(VGPU_CAPSET_DRM, NULL)) {
 		ctx_res(999, 1, 1);
-		CHECK(ended(stop(), 1) && log_lines() == 2 + CENSUS_LINES &&
+		tally_check(ended(stop(), 1) &&
+		    log_lines() == 2 + CENSUS_LINES &&
 		    strstr(log_text(), "never named") != NULL,
 		    "an id never named: it ends 1, with one line");
 		(void)close(logfd);
@@ -606,7 +601,8 @@ test_never(void)
 		memset(&f, 0, sizeof(f));
 		f.ring = VGW_RING_DEVICE;
 		(void)send_msg(VGW_FENCE, &f, sizeof(f));
-		CHECK(ended(stop(), 1) && strstr(log_text(), "before HELLO") !=
+		tally_check(ended(stop(), 1) && strstr(log_text(),
+		    "before HELLO") !=
 		    NULL, "a message before HELLO: it ends 1");
 		(void)close(logfd);
 	}
@@ -614,7 +610,8 @@ test_never(void)
 	if (start(NULL, 0) == 0 && hello(VGPU_CAPSET_DRM, NULL)) {
 		memset(junk, 0, sizeof(junk));
 		(void)send_msg(VGW_FENCE, junk, sizeof(junk));
-		CHECK(ended(stop(), 1) && strstr(log_text(), "not its type") !=
+		tally_check(ended(stop(), 1) && strstr(log_text(),
+		    "not its type") !=
 		    NULL, "a message not its type's length: it ends 1");
 		(void)close(logfd);
 	}
@@ -622,7 +619,7 @@ test_never(void)
 	if (start(NULL, 0) == 0 && hello(VGPU_CAPSET_DRM, NULL)) {
 		memset(&f, 0, sizeof(f));
 		(void)send_msg(VGW_FENCE_SIGNALED, &f, sizeof(f));
-		CHECK(ended(stop(), 1),
+		tally_check(ended(stop(), 1),
 		    "a message the VMM does not send: it ends 1");
 		(void)close(logfd);
 	}
@@ -638,46 +635,47 @@ test_tombstones(void)
 	printf("--- a refused context or blob: a tombstone ---\n");
 	fake_reset();
 	if (start(NULL, 0) != 0 || !hello(VGPU_CAPSET_DRM, NULL)) {
-		printf("  FAIL: the server would not start\n");
-		tests_run++;
+		tally_fail("the server would not start");
 		return;
 	}
-	CHECK(ctx_create(H2, VGPU_CAPSET_DRM, "live") == VGPU_RESP_OK_NODATA &&
+	tally_check(ctx_create(H2, VGPU_CAPSET_DRM,
+	    "live") == VGPU_RESP_OK_NODATA &&
 	    blob_create(H2, 5, 1, 4096, 0) == VGPU_RESP_OK_NODATA,
 	    "a live context and blob");
 	vf->ctx_err = EINVAL;
-	CHECK(ctx_create(H1, VGPU_CAPSET_DRM, "no") == VGPU_RESP_ERR_UNSPEC,
+	tally_check(ctx_create(H1, VGPU_CAPSET_DRM,
+	    "no") == VGPU_RESP_ERR_UNSPEC,
 	    "CTX_CREATE refused by virglrenderer: ERR_UNSPEC");
 	n = vf->ncalls;
 	ctx_res(H1, 5, 1);
 	piece(H1, sizeof(cmd), 0, cmd, sizeof(cmd));
 	fence(H1, 0, 1);
-	CHECK(signaled(H1, 0, 1), "a FENCE on it: signaled at once");
-	CHECK(blob_create(H1, 6, 2, 4096, 0) == VGPU_RESP_ERR_UNSPEC,
+	tally_check(signaled(H1, 0, 1), "a FENCE on it: signaled at once");
+	tally_check(blob_create(H1, 6, 2, 4096, 0) == VGPU_RESP_ERR_UNSPEC,
 	    "a BLOB_CREATE in it: refused, ERR_UNSPEC");
 	ctx_destroy(H1);
-	CHECK(sync_point() && vf->ncalls == n,
+	tally_check(sync_point() && vf->ncalls == n,
 	    "a CTX_RES, SUBMIT, FENCE, BLOB_CREATE and CTX_DESTROY on it: "
 	    "dropped, no call");
 	vf->ctx_err = ENOMEM;
-	CHECK(ctx_create(H1 + 256, VGPU_CAPSET_DRM, "x") ==
+	tally_check(ctx_create(H1 + 256, VGPU_CAPSET_DRM, "x") ==
 	    VGPU_RESP_ERR_OUT_OF_MEMORY,
 	    "its slot made again, refused ENOMEM: ERR_OUT_OF_MEMORY");
-	CHECK(ctx_create(H1 + 512, VGPU_CAPSET_DRM, "x") ==
+	tally_check(ctx_create(H1 + 512, VGPU_CAPSET_DRM, "x") ==
 	    VGPU_RESP_OK_NODATA, "and again: OK, the tombstone gone");
-	CHECK(ctx_create(H0, VGPU_CAPSET_VENUS, "venus") ==
+	tally_check(ctx_create(H0, VGPU_CAPSET_VENUS, "venus") ==
 	    VGPU_RESP_ERR_INVALID_PARAMETER &&
 	    calls_of(n, VF_CTX_CREATE) == 2,
 	    "CTX_CREATE of another capset: refused, no call");
 
 	vf->blob_err = -EINVAL;
-	CHECK(blob_create(H2, 8, 3, 4096, VGPU_BLOB_FLAG_MAPPABLE) ==
+	tally_check(blob_create(H2, 8, 3, 4096, VGPU_BLOB_FLAG_MAPPABLE) ==
 	    VGPU_RESP_ERR_UNSPEC, "BLOB_CREATE refused by virglrenderer");
 	n = vf->ncalls;
 	ctx_res(H2, 8, 1);
-	CHECK(sync_point() && vf->ncalls == n,
+	tally_check(sync_point() && vf->ncalls == n,
 	    "then an attach to it: dropped, no call");
-	CHECK(blob_create(H2, 9, 4, VGW_BLOB_MAX + 4096, 0) ==
+	tally_check(blob_create(H2, 9, 4, VGW_BLOB_MAX + 4096, 0) ==
 	    VGPU_RESP_ERR_INVALID_PARAMETER && blob_create(H2, 10, 5, 100, 0) ==
 	    VGPU_RESP_ERR_INVALID_PARAMETER &&
 	    blob_create(H2, 11, 5, 4096, 4) ==
@@ -685,11 +683,11 @@ test_tombstones(void)
 	    "a blob past VGW_BLOB_MAX, not whole pages, or of other flags: "
 	    "refused here");
 	res_unref(8);
-	CHECK(sync_point() && vf->ncalls == n,
+	tally_check(sync_point() && vf->ncalls == n,
 	    "RES_UNREF of a refused blob: no call");
-	CHECK(blob_create(H2, 8, 3, 4096, 0) == VGPU_RESP_OK_NODATA,
+	tally_check(blob_create(H2, 8, 3, 4096, 0) == VGPU_RESP_OK_NODATA,
 	    "its id made again: OK");
-	CHECK(blob_create(H2, 8, 3, 4096, 0) == 0 && ended(stop(), 1),
+	tally_check(blob_create(H2, 8, 3, 4096, 0) == 0 && ended(stop(), 1),
 	    "a BLOB_CREATE of a live blob's id: a broken VMM, it ends");
 	(void)close(logfd);
 }
@@ -705,8 +703,7 @@ test_submit(void)
 	fake_reset();
 	if (start(NULL, 0) != 0 || !hello(VGPU_CAPSET_DRM, NULL) ||
 	    ctx_create(H0, VGPU_CAPSET_DRM, "s") != VGPU_RESP_OK_NODATA) {
-		printf("  FAIL: the server would not start\n");
-		tests_run++;
+		tally_fail("the server would not start");
 		return;
 	}
 	for (i = 0; i < sizeof(big); i++)
@@ -715,30 +712,31 @@ test_submit(void)
 	for (i = 0; i < 32; i++)
 		piece(H0, sizeof(big), i * VGW_PIECE_MAX, big + i *
 		    VGW_PIECE_MAX, VGW_PIECE_MAX);
-	CHECK(sync_point() && call_is(n, VF_SUBMIT, H0, sizeof(big) / 4) &&
+	tally_check(sync_point() && call_is(n, VF_SUBMIT, H0,
+	    sizeof(big) / 4) &&
 	    vf->call[n].sum == fnv(big, sizeof(big)) && vf->call[n].c == 0,
 	    "1 MiB in 32 pieces: put together whole, one call");
 	n = vf->ncalls;
 	piece(H0, 3 * 64, 0, big, 64);
 	piece(H0, 3 * 64, 128, big, 64);
 	piece(H0, 3 * 64, 64, big, 64);
-	CHECK(sync_point() && calls_of(n, VF_SUBMIT) == 0,
+	tally_check(sync_point() && calls_of(n, VF_SUBMIT) == 0,
 	    "pieces out of order: dropped");
 	piece(H0, 64, 0, big, 32);
 	piece(H0, 64, 32, big, 40);
-	CHECK(sync_point() && calls_of(n, VF_SUBMIT) == 0,
+	tally_check(sync_point() && calls_of(n, VF_SUBMIT) == 0,
 	    "a piece past its total: dropped");
 	piece(H0, 6, 0, big, 6);
-	CHECK(sync_point() && calls_of(n, VF_SUBMIT) == 0,
+	tally_check(sync_point() && calls_of(n, VF_SUBMIT) == 0,
 	    "a total not whole words: dropped");
 	piece(H0, 8, 0, big, 8);
-	CHECK(sync_point() && calls_of(n, VF_SUBMIT) == 1,
+	tally_check(sync_point() && calls_of(n, VF_SUBMIT) == 1,
 	    "then a SUBMIT whole: served");
 	vf->submit_err = 22;
 	piece(H0, 8, 0, big, 8);
-	CHECK(sync_point() && calls_of(n, VF_SUBMIT) == 2,
+	tally_check(sync_point() && calls_of(n, VF_SUBMIT) == 2,
 	    "one virglrenderer refuses: the server goes on");
-	CHECK(ended(stop(), 0) && strstr(log_text(), "3 submits dropped, "
+	tally_check(ended(stop(), 0) && strstr(log_text(), "3 submits dropped, "
 	    "1 submits failed") != NULL, "each drop counted, said at the end");
 	(void)close(logfd);
 }
@@ -753,8 +751,7 @@ test_device_fence(void)
 	printf("--- the device's FENCE, and a fence not made ---\n");
 	fake_reset();
 	if (start(NULL, 0) != 0 || !hello(VGPU_CAPSET_DRM, NULL)) {
-		printf("  FAIL: the server would not start\n");
-		tests_run++;
+		tally_fail("the server would not start");
 		return;
 	}
 	n = vf->ncalls;
@@ -774,7 +771,7 @@ test_device_fence(void)
 		(void)send_msg(VGW_BLOB_CREATE, &b, sizeof(b));
 		piece(H0, sizeof(cmd), 0, cmd, sizeof(cmd));
 		fence(0, VGW_RING_DEVICE, 77);
-		CHECK(expect(VGW_REPLY, &r1, sizeof(r1)) == sizeof(r1) &&
+		tally_check(expect(VGW_REPLY, &r1, sizeof(r1)) == sizeof(r1) &&
 		    expect(VGW_REPLY, &r2, sizeof(r2)) == sizeof(r2) &&
 		    signaled(0, VGW_RING_DEVICE, 77) &&
 		    calls_of(n, VF_CTX_CREATE) == 1 &&
@@ -785,13 +782,13 @@ test_device_fence(void)
 	}
 	vf->fence_err = -EINVAL;
 	fence(H0, 63, 4);
-	CHECK(signaled(H0, 63, 4),
+	tally_check(signaled(H0, 63, 4),
 	    "a fence virglrenderer would not make: signaled at once");
 	vf->fence_err = 0;
 	fence(H0, 63, 5);
-	CHECK(signaled(H0, 63, 5), "and the next made and signaled");
+	tally_check(signaled(H0, 63, 5), "and the next made and signaled");
 	fence(H0, 64, 1);
-	CHECK(ended(stop(), 1), "a FENCE past the 64 rings: it ends");
+	tally_check(ended(stop(), 1), "a FENCE past the 64 rings: it ends");
 	(void)close(logfd);
 }
 
@@ -805,8 +802,7 @@ test_ctx_end(void)
 	fake_reset();
 	if (start(NULL, 0) != 0 || !hello(VGPU_CAPSET_DRM, NULL) ||
 	    ctx_create(H0, VGPU_CAPSET_DRM, "e") != VGPU_RESP_OK_NODATA) {
-		printf("  FAIL: the server would not start\n");
-		tests_run++;
+		tally_fail("the server would not start");
 		return;
 	}
 	/* Fences made, none signaled by virglrenderer (no storm thread). */
@@ -814,19 +810,21 @@ test_ctx_end(void)
 	fence(H0, 2, 6);
 	fence(H0, 2, 7);
 	fence(H0, 5, 3);
-	CHECK(sync_point(), "three FENCEs on two rings: none signaled yet");
+	tally_check(sync_point(),
+	    "three FENCEs on two rings: none signaled yet");
 	n = vf->ncalls;
 	ctx_destroy(H0);
-	CHECK(signaled(H0, 2, 7) && signaled(H0, 5, 3) && sync_point() &&
+	tally_check(signaled(H0, 2, 7) && signaled(H0, 5, 3) && sync_point() &&
 	    calls_of(n, VF_CTX_DESTROY) == 1,
 	    "CTX_DESTROY: each ring's last FENCE signaled, then nothing more");
 	n = vf->ncalls;
 	ctx_destroy(H0);
-	CHECK(sync_point() && vf->ncalls == n,
+	tally_check(sync_point() && vf->ncalls == n,
 	    "a second CTX_DESTROY of it: nothing sent, no call");
 	fence(H0, 2, 8);
-	CHECK(signaled(H0, 2, 8), "a FENCE on it after: signaled at once");
-	CHECK(ended(stop(), 0), "the server ends clean");
+	tally_check(signaled(H0, 2, 8),
+	    "a FENCE on it after: signaled at once");
+	tally_check(ended(stop(), 0), "the server ends clean");
 	(void)close(logfd);
 }
 
@@ -844,8 +842,7 @@ test_bounds(void)
 	fake_reset();
 	if (start(NULL, 0) != 0 || !hello(VGPU_CAPSET_DRM, NULL) ||
 	    ctx_create(H0, VGPU_CAPSET_DRM, "b") != VGPU_RESP_OK_NODATA) {
-		printf("  FAIL: the server would not start\n");
-		tests_run++;
+		tally_fail("the server would not start");
 		return;
 	}
 	n = vf->ncalls;
@@ -854,9 +851,9 @@ test_bounds(void)
 		if (blob_create(H0, id, id, 100, 0) !=
 		    VGPU_RESP_ERR_INVALID_PARAMETER)
 			bad++;
-	CHECK(bad == 0 && vf->ncalls == n,
+	tally_check(bad == 0 && vf->ncalls == n,
 	    "65536 BLOB_CREATEs refused: the tombstones' table full");
-	CHECK(blob_create(H0, id, id, 100, 0) ==
+	tally_check(blob_create(H0, id, id, 100, 0) ==
 	    VGPU_RESP_ERR_INVALID_PARAMETER && sync_point(),
 	    "one more refused: the server goes on");
 	/*
@@ -866,32 +863,33 @@ test_bounds(void)
 	ctx_res(H0, VGW_BLOBS_MAX + 1 - VGW_HOLD_MAX, 1);
 	ctx_res(H0, VGW_BLOBS_MAX, 1);
 	ctx_res(H0, id, 1);
-	CHECK(sync_point() && vf->ncalls == n,
+	tally_check(sync_point() && vf->ncalls == n,
 	    "a CTX_RES of a tombstone VGW_HOLD_MAX creates old: dropped");
 	ctx_res(H0, VGW_BLOBS_MAX - VGW_HOLD_MAX, 1);
-	CHECK(ended(stop(), 1) && strstr(log_text(), "never named") != NULL,
+	tally_check(ended(stop(), 1) && strstr(log_text(),
+	    "never named") != NULL,
 	    "a CTX_RES of one older, purged: never named, it ends 1");
 	(void)close(logfd);
 
 	fake_reset();
 	if (start(NULL, 0) != 0 || !hello(VGPU_CAPSET_DRM, NULL) ||
 	    ctx_create(H0, VGPU_CAPSET_DRM, "b") != VGPU_RESP_OK_NODATA) {
-		printf("  FAIL: the server would not start\n");
-		tests_run++;
+		tally_fail("the server would not start");
 		return;
 	}
 	for (id = 1, bad = 0; id <= VGW_BLOBS_MAX; id++)
 		if (blob_create(H0, id, id, 4096, 0) != VGPU_RESP_OK_NODATA)
 			bad++;
-	CHECK(bad == 0, "65536 live blobs");
+	tally_check(bad == 0, "65536 live blobs");
 	n = vf->ncalls;
-	CHECK(blob_create(H0, id, id, 4096, 0) ==
+	tally_check(blob_create(H0, id, id, 4096, 0) ==
 	    VGPU_RESP_ERR_OUT_OF_MEMORY && vf->ncalls == n,
 	    "the next BLOB_CREATE: ERR_OUT_OF_MEMORY, no call");
 	res_unref(1);
-	CHECK(blob_create(H0, id + 1, id + 1, 4096, 0) == VGPU_RESP_OK_NODATA,
+	tally_check(blob_create(H0, id + 1, id + 1, 4096,
+	    0) == VGPU_RESP_OK_NODATA,
 	    "one unreferenced: the next made");
-	CHECK(ended(stop(), 0), "the server ends clean");
+	tally_check(ended(stop(), 0), "the server ends clean");
 	(void)close(logfd);
 }
 
@@ -920,8 +918,7 @@ test_storm(void)
 		}
 	/* The server's send buffer at its least: it blocks at once. */
 	if (start(NULL, 1) != 0 || !hello(VGPU_CAPSET_DRM, NULL)) {
-		printf("  FAIL: the server would not start\n");
-		tests_run++;
+		tally_fail("the server would not start");
 		return;
 	}
 	for (c = 0; c < STORM_CTX; c++)
@@ -931,18 +928,18 @@ test_storm(void)
 	for (c = 0; c < STORM_CTX; c++)
 		for (r = 0; r < 64; r++)
 			fence(H0 + c, r, STORM_SENT);
-	CHECK(bad == 0 && sync_point(), "256 timelines, a fence on each");
+	tally_check(bad == 0 && sync_point(), "256 timelines, a fence on each");
 	piece(H0, 4, 0, "STRM", 4);
 	for (i = 0; i < 3000 && __atomic_load_n(&vf->storm_done,
 	    __ATOMIC_ACQUIRE) < VFAKE_STORM; i++)
 		(void)nanosleep(&ts, NULL);
-	CHECK(vf->storm_done == VFAKE_STORM && vf->storm_calls ==
+	tally_check(vf->storm_done == VFAKE_STORM && vf->storm_calls ==
 	    (uint64_t)STORM_FENCES * vf->storm_n,
 	    "8 threads made every callback, the socket unread");
 	printf("  (%llu callbacks, the longest %llu us)\n",
 	    (unsigned long long)vf->storm_calls,
 	    (unsigned long long)vf->storm_max_ns / 1000);
-	CHECK(vf->storm_max_ns < 100ULL * 1000 * 1000,
+	tally_check(vf->storm_max_ns < 100ULL * 1000 * 1000,
 	    "no callback waited on the socket (each under 100 ms)");
 	memset(last, 0, sizeof(last));
 	for (left = vf->storm_n; left > 0; ) {
@@ -963,10 +960,10 @@ test_storm(void)
 			left--;
 	}
 	printf("  (%u FENCE_SIGNALED for %u timelines)\n", msgs, vf->storm_n);
-	CHECK(bad == 0 && left == 0,
+	tally_check(bad == 0 && left == 0,
 	    "each timeline's fences rise to its latest, each once");
 	ws = stop();
-	CHECK(ended(ws, 0), "the server ends clean");
+	tally_check(ended(ws, 0), "the server ends clean");
 	if (!ended(ws, 0))
 		printf("%s", log_text());
 	(void)close(logfd);
@@ -1004,32 +1001,32 @@ test_map(void)
 	    !hello(VGPU_CAPSET_DRM, NULL) || ctx_create(H0, VGPU_CAPSET_DRM,
 	    "m") != VGPU_RESP_OK_NODATA || blob_create(H0, 1, 1, big,
 	    VGPU_BLOB_FLAG_MAPPABLE) != VGPU_RESP_OK_NODATA) {
-		printf("  FAIL: the server would not start\n");
-		tests_run++;
+		tally_fail("the server would not start");
 		return;
 	}
 	vf->export_fd = mfd;
 	vf->fd_type = VIRGL_RENDERER_BLOB_FD_TYPE_SHM;
 	ok = map(1, big, &mr, &fd);
-	CHECK(ok && mr.code == VGPU_RESP_OK_NODATA && mr.cache ==
+	tally_check(ok && mr.code == VGPU_RESP_OK_NODATA && mr.cache ==
 	    VGW_CACHE_CACHED && mr.size == big && fd >= 0,
 	    "MAP of a memfd blob: OK, its cache type and size, one descriptor");
-	CHECK(fd >= 0 && fstatfs(fd, &sfs) == 0 && sfs.f_type == TMPFS_MAGIC &&
+	tally_check(fd >= 0 && fstatfs(fd, &sfs) == 0 &&
+	    sfs.f_type == TMPFS_MAGIC &&
 	    fstat(fd, &st) == 0 && st.st_size == (off_t)big &&
 	    (uint64_t)st.st_blocks * 512 == big,
 	    "the memfd, every page of it faulted in before the reply");
 	if (fd >= 0)
 		(void)close(fd);
 
-	CHECK(map(1, big - 4096, &mr, &fd) && mr.code ==
+	tally_check(map(1, big - 4096, &mr, &fd) && mr.code ==
 	    VGPU_RESP_ERR_INVALID_PARAMETER && fd == -1,
 	    "MAP of a size not the one kept: refused, no descriptor");
 	vf->map_info = 0;
-	CHECK(map(1, big, &mr, &fd) && mr.code == VGPU_RESP_ERR_UNSPEC &&
+	tally_check(map(1, big, &mr, &fd) && mr.code == VGPU_RESP_ERR_UNSPEC &&
 	    fd == -1, "MAP of a blob with no cache type: refused");
 	vf->map_info = VIRGL_RENDERER_MAP_CACHE_CACHED;
 	vf->fd_type = VIRGL_RENDERER_BLOB_FD_TYPE_OPAQUE;
-	CHECK(map(1, big, &mr, &fd) && mr.code == VGPU_RESP_ERR_UNSPEC &&
+	tally_check(map(1, big, &mr, &fd) && mr.code == VGPU_RESP_ERR_UNSPEC &&
 	    fd == -1, "MAP of an opaque blob: ERR_UNSPEC, no descriptor");
 
 	/*
@@ -1048,13 +1045,14 @@ test_map(void)
 		(void)close(ufd);
 	}
 	if (dfd >= 0) {
-		CHECK(blob_create(H0, 2, 2, 1 << 20, VGPU_BLOB_FLAG_MAPPABLE |
+		tally_check(blob_create(H0, 2, 2, 1 << 20,
+		    VGPU_BLOB_FLAG_MAPPABLE |
 		    VGPU_BLOB_FLAG_SHAREABLE) == VGPU_RESP_OK_NODATA,
 		    "a second blob");
 		vf->export_fd = dfd;
 		vf->fd_type = VIRGL_RENDERER_BLOB_FD_TYPE_DMABUF;
 		vf->map_info = VIRGL_RENDERER_MAP_CACHE_WC;
-		CHECK(map(2, 1 << 20, &mr, &fd) && mr.code ==
+		tally_check(map(2, 1 << 20, &mr, &fd) && mr.code ==
 		    VGPU_RESP_ERR_UNSPEC && fd == -1,
 		    "MAP of a dma-buf whose pages cannot be faulted in (a "
 		    "udmabuf's, PFN-mapped): refused, no descriptor");
@@ -1063,7 +1061,7 @@ test_map(void)
 		(void)close(dfd);
 	} else
 		printf("SKIP: no /dev/udmabuf here: the dma-buf leg\n");
-	CHECK(ended(stop(), 0) && strstr(log_text(), "maps") != NULL,
+	tally_check(ended(stop(), 0) && strstr(log_text(), "maps") != NULL,
 	    "the server ends clean");
 	(void)close(logfd);
 	(void)close(mfd);
@@ -1194,7 +1192,7 @@ test_no_venus(void)
 	gpath = VGPU_CAPSET_VENUS;
 	ws = start(NULL, 0) == 0 ? stop() : -1;
 	gpath = VGPU_CAPSET_DRM;
-	CHECK(ended(ws, 1) && vf->ncalls == 0 &&
+	tally_check(ended(ws, 1) && vf->ncalls == 0 &&
 	    strstr(log_text(), "serves native context alone") != NULL,
 	    "-G venus: the server does not start, nothing called, said");
 	(void)close(logfd);
@@ -1222,54 +1220,55 @@ test_export(void)
 	    !hello(VGPU_CAPSET_DRM, NULL) || ctx_create(H0, VGPU_CAPSET_DRM,
 	    "f") != VGPU_RESP_OK_NODATA) {
 		frames = 0;
-		printf("  FAIL: the server would not start\n");
-		tests_run++;
+		tally_fail("the server would not start");
 		return;
 	}
 	frames = 0;
-	CHECK(export_is(7, VGF_UNKNOWN) && sync_point(),
+	tally_check(export_is(7, VGF_UNKNOWN) && sync_point(),
 	    "an id whose BLOB_CREATE has not come: UNKNOWN, the wire served "
 	    "on");
-	CHECK(blob_create(H0, 7, 7, 1 << 20, VGPU_BLOB_FLAG_MAPPABLE |
+	tally_check(blob_create(H0, 7, 7, 1 << 20, VGPU_BLOB_FLAG_MAPPABLE |
 	    VGPU_BLOB_FLAG_SHAREABLE) == VGPU_RESP_OK_NODATA &&
 	    blob_create(H0, 8, 8, 1 << 20, VGPU_BLOB_FLAG_MAPPABLE) ==
 	    VGPU_RESP_OK_NODATA, "a SHAREABLE blob and one not");
 	vf->export_fd = efd;
 	vf->fd_type = VIRGL_RENDERER_BLOB_FD_TYPE_DMABUF;
 	n = vf->ncalls;
-	CHECK(resident(efd) == 0 && export(7, &fd) == VGF_OK && fd >= 0,
+	tally_check(resident(efd) == 0 && export(7, &fd) == VGF_OK && fd >= 0,
 	    "EXPORT of a live SHAREABLE dma-buf blob: OK, its sequence "
 	    "number and res, one descriptor");
-	CHECK(fd >= 0 && resident(fd) == 2 << 20 && call_is(n, VF_EXPORT, 7,
+	tally_check(fd >= 0 && resident(fd) == 2 << 20 && call_is(n, VF_EXPORT,
+	    7,
 	    0), "its pages faulted in over the dma-buf's lseek size before "
 	    "the reply, virglrenderer's export of it");
 	if (fd >= 0)
 		(void)close(fd);
 	n = vf->ncalls;
-	CHECK(export_is(8, VGF_KIND) && vf->ncalls == n,
+	tally_check(export_is(8, VGF_KIND) && vf->ncalls == n,
 	    "of a blob not SHAREABLE: KIND, no descriptor, no export");
 	vf->export_fd = sfd;
 	vf->fd_type = VIRGL_RENDERER_BLOB_FD_TYPE_SHM;
-	CHECK(export_is(7, VGF_KIND),
+	tally_check(export_is(7, VGF_KIND),
 	    "of native context's shared page, a memfd: KIND, no descriptor");
 	vf->export_fd = wfd;
 	vf->fd_type = VIRGL_RENDERER_BLOB_FD_TYPE_DMABUF;
-	CHECK(export_is(7, VGF_FAILED),
+	tally_check(export_is(7, VGF_FAILED),
 	    "a fault-in that fails (the pages cannot be written): FAILED, "
 	    "no descriptor");
 	vf->export_fd = -1;
-	CHECK(export_is(7, VGF_FAILED), "an export that fails: FAILED");
-	CHECK(export_is(99, VGF_UNKNOWN) && export_is(0, VGF_UNKNOWN),
+	tally_check(export_is(7, VGF_FAILED), "an export that fails: FAILED");
+	tally_check(export_is(99, VGF_UNKNOWN) && export_is(0, VGF_UNKNOWN),
 	    "of an id never named, and of 0: UNKNOWN");
 	vf->blob_err = -EINVAL;
-	CHECK(blob_create(H0, 9, 9, 4096, VGPU_BLOB_FLAG_SHAREABLE) ==
+	tally_check(blob_create(H0, 9, 9, 4096, VGPU_BLOB_FLAG_SHAREABLE) ==
 	    VGPU_RESP_ERR_UNSPEC && export_is(9, VGF_UNKNOWN),
 	    "of a tombstone: UNKNOWN");
 	res_unref(7);
-	CHECK(sync_point() && export_is(7, VGF_UNKNOWN),
+	tally_check(sync_point() && export_is(7, VGF_UNKNOWN),
 	    "of a blob unreffed: UNKNOWN");
-	CHECK(sync_point(), "vmm-gfx runs on: the wire still answered");
-	CHECK(ended(stop(), 0) && strstr(log_text(), "1 exports, 9 exports "
+	tally_check(sync_point(), "vmm-gfx runs on: the wire still answered");
+	tally_check(ended(stop(), 0) && strstr(log_text(),
+	    "1 exports, 9 exports "
 	    "refused") != NULL, "it ends 0; the exports counted, said at the "
 	    "end");
 	(void)close(logfd);
@@ -1386,14 +1385,13 @@ test_mapx(void)
 	    !hello(VGPU_CAPSET_DRM, NULL) || ctx_create(H0, VGPU_CAPSET_DRM,
 	    "s") != VGPU_RESP_OK_NODATA) {
 		frames = 0;
-		printf("  FAIL: the server would not start\n");
-		tests_run++;
+		tally_fail("the server would not start");
 		return;
 	}
 	frames = 0;
-	CHECK(mapx_is(7, 1 << 20, VGF_UNKNOWN) && sync_point(),
+	tally_check(mapx_is(7, 1 << 20, VGF_UNKNOWN) && sync_point(),
 	    "MAPX of an id whose BLOB_CREATE has not come: UNKNOWN");
-	CHECK(blob_create(H0, 7, 7, 1 << 20, VGPU_BLOB_FLAG_MAPPABLE) ==
+	tally_check(blob_create(H0, 7, 7, 1 << 20, VGPU_BLOB_FLAG_MAPPABLE) ==
 	    VGPU_RESP_OK_NODATA && blob_create(H0, 8, 8, 1 << 20,
 	    VGPU_BLOB_FLAG_SHAREABLE) == VGPU_RESP_OK_NODATA,
 	    "a MAPPABLE blob and one not");
@@ -1401,12 +1399,12 @@ test_mapx(void)
 	vf->fd_type = VIRGL_RENDERER_BLOB_FD_TYPE_DMABUF;
 	vf->map_info = VIRGL_RENDERER_MAP_CACHE_WC;
 	n = vf->ncalls;
-	CHECK(resident(efd) == 0 && mapx(7, 1 << 20, &r, &fd) == VGF_OK &&
+	tally_check(resident(efd) == 0 && mapx(7, 1 << 20, &r, &fd) == VGF_OK &&
 	    fd >= 0 && r.cache == VGW_CACHE_WC && r.size == 1 << 20 &&
 	    calls_of(n, VF_EXPORT) == 1,
 	    "MAPX of a live MAPPABLE dma-buf blob of its size: OK, its "
 	    "cache type and size, one descriptor");
-	CHECK(fd >= 0 && resident(fd) == 1 << 20,
+	tally_check(fd >= 0 && resident(fd) == 1 << 20,
 	    "its pages faulted in before the reply");
 	if (fd >= 0)
 		(void)close(fd);
@@ -1416,52 +1414,57 @@ test_mapx(void)
 	 * write-combined: MAPX still says the MAP's (decision 52).
 	 */
 	vf->map_info = VIRGL_RENDERER_MAP_CACHE_CACHED;
-	CHECK(map(7, 1 << 20, &mr, &fd) && mr.code == VGPU_RESP_OK_NODATA &&
+	tally_check(map(7, 1 << 20, &mr, &fd) &&
+	    mr.code == VGPU_RESP_OK_NODATA &&
 	    mr.cache == VGW_CACHE_CACHED && fd >= 0,
 	    "its VM's own MAP of it: cached");
 	if (fd >= 0)
 		(void)close(fd);
 	fd = -1;
 	vf->map_info = VIRGL_RENDERER_MAP_CACHE_WC;
-	CHECK(mapx(7, 1 << 20, &r, &fd) == VGF_OK && r.cache == VGW_CACHE_CACHED,
+	tally_check(mapx(7, 1 << 20, &r, &fd) == VGF_OK &&
+	    r.cache == VGW_CACHE_CACHED,
 	    "the guest's mode changed after: MAPX says its own MAP's type");
 	if (fd >= 0)
 		(void)close(fd);
-	CHECK(mapx(7, 1 << 19, &r, &fd) == VGF_OK && fd >= 0 &&
+	tally_check(mapx(7, 1 << 19, &r, &fd) == VGF_OK && fd >= 0 &&
 	    r.size == 1 << 19,
 	    "of less than the blob's size, anv's compression data behind "
 	    "the memory: OK, of the MAPX's size");
 	if (fd >= 0)
 		(void)close(fd);
 	fd = -1;
-	CHECK(mapx_is(7, 2 << 20, VGF_KIND) && mapx_is(7, 0, VGF_KIND),
+	tally_check(mapx_is(7, 2 << 20, VGF_KIND) && mapx_is(7, 0, VGF_KIND),
 	    "of more than the blob's size, or none: KIND");
-	CHECK(mapx_is(8, 1 << 20, VGF_KIND), "of a blob not MAPPABLE: KIND");
+	tally_check(mapx_is(8, 1 << 20, VGF_KIND),
+	    "of a blob not MAPPABLE: KIND");
 	vf->export_fd = sfd;
 	vf->fd_type = VIRGL_RENDERER_BLOB_FD_TYPE_SHM;
-	CHECK(mapx_is(7, 1 << 20, VGF_KIND),
+	tally_check(mapx_is(7, 1 << 20, VGF_KIND),
 	    "of native context's shared page, a memfd: KIND");
 	vf->export_fd = wfd;
 	vf->fd_type = VIRGL_RENDERER_BLOB_FD_TYPE_DMABUF;
-	CHECK(mapx_is(7, 1 << 20, VGF_FAILED),
+	tally_check(mapx_is(7, 1 << 20, VGF_FAILED),
 	    "a fault-in that fails: FAILED");
 	vf->export_fd = -1;
-	CHECK(mapx_is(7, 1 << 20, VGF_FAILED), "an export that fails: FAILED");
+	tally_check(mapx_is(7, 1 << 20, VGF_FAILED),
+	    "an export that fails: FAILED");
 	/* EXPORTX, a slot's EXPORT (decision 55): a SHAREABLE blob's. */
 	vf->export_fd = efd;
-	CHECK(exportx(8, &fd) == VGF_OK && fd >= 0 && resident(fd) == 1 << 20,
+	tally_check(exportx(8, &fd) == VGF_OK && fd >= 0 &&
+	    resident(fd) == 1 << 20,
 	    "EXPORTX of a live SHAREABLE dma-buf blob: OK, its pages faulted "
 	    "in, one descriptor");
 	if (fd >= 0)
 		(void)close(fd);
-	CHECK(exportx(7, &fd) == VGF_KIND && fd == -1 &&
+	tally_check(exportx(7, &fd) == VGF_KIND && fd == -1 &&
 	    exportx(9, &fd) == VGF_UNKNOWN && fd == -1,
 	    "EXPORTX of a blob not SHAREABLE: KIND; of an id never named: "
 	    "UNKNOWN");
 	vf->export_fd = -1;
-	CHECK(export_is(7, 0) && chan_closed() && sync_point(),
+	tally_check(export_is(7, 0) && chan_closed() && sync_point(),
 	    "an EXPORT on a slot's channel: closed, the wire served on");
-	CHECK(ended(stop(), 0) && strstr(log_text(), "3 mapxs, 7 mapxs "
+	tally_check(ended(stop(), 0) && strstr(log_text(), "3 mapxs, 7 mapxs "
 	    "refused") != NULL, "it ends 0; the MAPXs counted, said");
 	(void)close(logfd);
 
@@ -1469,28 +1472,26 @@ test_mapx(void)
 	frames = 1;
 	if (start(NULL, 0) != 0 || !hello(VGPU_CAPSET_DRM, NULL)) {
 		frames = 0;
-		printf("  FAIL: the server would not start\n");
-		tests_run++;
+		tally_fail("the server would not start");
 		return;
 	}
 	frames = 0;
-	CHECK(mapx_is(7, 1 << 20, 0) && chan_closed() && sync_point(),
+	tally_check(mapx_is(7, 1 << 20, 0) && chan_closed() && sync_point(),
 	    "a MAPX on a channel not a slot's: closed, the wire served on");
-	CHECK(ended(stop(), 0), "it ends 0");
+	tally_check(ended(stop(), 0), "it ends 0");
 	(void)close(logfd);
 	fake_reset();
 	frames = 1;
 	if (start(NULL, 0) != 0 || !hello(VGPU_CAPSET_DRM, NULL)) {
 		frames = 0;
-		printf("  FAIL: the server would not start\n");
-		tests_run++;
+		tally_fail("the server would not start");
 		return;
 	}
 	frames = 0;
-	CHECK(exportx(7, &fd) == 0 && chan_closed() && sync_point(),
+	tally_check(exportx(7, &fd) == 0 && chan_closed() && sync_point(),
 	    "an EXPORTX on a channel not a slot's: closed, the wire served "
 	    "on");
-	CHECK(ended(stop(), 0), "it ends 0");
+	tally_check(ended(stop(), 0), "it ends 0");
 	(void)close(logfd);
 	(void)close(efd);
 	(void)close(sfd);
@@ -1544,8 +1545,7 @@ test_export_bad(void)
 		    ctx_create(H0, VGPU_CAPSET_DRM, "b") !=
 		    VGPU_RESP_OK_NODATA) {
 			frames = 0;
-			printf("  FAIL: the server would not start\n");
-			tests_run++;
+			tally_fail("the server would not start");
 			return;
 		}
 		frames = 0;
@@ -1560,11 +1560,11 @@ test_export_bad(void)
 		fence(H0, 1, 3);
 		(void)snprintf(name, sizeof(name), "a message %s: the channel "
 		    "closed, a later SUBMIT and FENCE answered", bad[i].what);
-		CHECK(chan_closed() && signaled(H0, 1, 3) &&
+		tally_check(chan_closed() && signaled(H0, 1, 3) &&
 		    calls_of(n, VF_SUBMIT) == 1 && strstr(log_text(),
 		    "the frame channel closed: a message not an EXPORT") !=
-		    NULL, name);
-		CHECK(ended(stop(), 0), "and the server ends clean");
+		    NULL, "%s", name);
+		tally_check(ended(stop(), 0), "and the server ends clean");
 		(void)close(logfd);
 	}
 
@@ -1573,8 +1573,7 @@ test_export_bad(void)
 	frames = 1;
 	if (start(NULL, 0) != 0 || !hello(VGPU_CAPSET_DRM, NULL)) {
 		frames = 0;
-		printf("  FAIL: the server would not start\n");
-		tests_run++;
+		tally_fail("the server would not start");
 		return;
 	}
 	frames = 0;
@@ -1596,12 +1595,12 @@ test_export_bad(void)
 	cp->cmsg_type = SCM_RIGHTS;
 	cp->cmsg_len = CMSG_LEN(sizeof(int));
 	memcpy(CMSG_DATA(cp), &fd, sizeof(int));
-	CHECK(sendmsg(chan, &mh, MSG_DONTWAIT) == -1,
+	tally_check(sendmsg(chan, &mh, MSG_DONTWAIT) == -1,
 	    "an EXPORT with a descriptor: refused at the sender, vmm-gfx's "
 	    "end takes none");
-	CHECK(export_is(1, VGF_UNKNOWN) && sync_point(),
+	tally_check(export_is(1, VGF_UNKNOWN) && sync_point(),
 	    "the channel still served, and the wire");
-	CHECK(ended(stop(), 0), "the server ends clean");
+	tally_check(ended(stop(), 0), "the server ends clean");
 	(void)close(logfd);
 }
 
@@ -1627,8 +1626,7 @@ test_export_order(void)
 	    blob_create(H0, 1, 1, 65536, VGPU_BLOB_FLAG_SHAREABLE) !=
 	    VGPU_RESP_OK_NODATA) {
 		frames = 0;
-		printf("  FAIL: the server would not start\n");
-		tests_run++;
+		tally_fail("the server would not start");
 		return;
 	}
 	frames = 0;
@@ -1646,9 +1644,10 @@ test_export_order(void)
 	}
 	piece(H0, sizeof(cmd), VGW_PIECE_MAX, cmd + VGW_PIECE_MAX,
 	    VGW_PIECE_MAX);
-	CHECK(bad == 0, "100 EXPORTs between two pieces of a SUBMIT: each "
+	tally_check(bad == 0,
+	    "100 EXPORTs between two pieces of a SUBMIT: each "
 	    "answered, in order");
-	CHECK(sync_point() && calls_of(n, VF_SUBMIT) == 1 &&
+	tally_check(sync_point() && calls_of(n, VF_SUBMIT) == 1 &&
 	    call_is(vf->ncalls - 1, VF_SUBMIT, H0, sizeof(cmd) / 4) &&
 	    vf->call[vf->ncalls - 1].sum == fnv(cmd, sizeof(cmd)),
 	    "the SUBMIT put together whole");
@@ -1659,7 +1658,7 @@ test_export_order(void)
 		if (fd >= 0)
 			(void)close(fd);
 	}
-	CHECK(bad == 0 && sync_point() && srv_fds() == before,
+	tally_check(bad == 0 && sync_point() && srv_fds() == before,
 	    "1000 EXPORTs: vmm-gfx's descriptor count as it was");
 	(void)close(chan);
 	chan = -1;
@@ -1667,11 +1666,11 @@ test_export_order(void)
 	 * The hang-up is there before the FENCE is sent, so one turn of the
 	 * loop takes both, the wire's first: the second FENCE comes after.
 	 */
-	CHECK(sync_point() && sync_point() && srv_fds() == before - 1 &&
+	tally_check(sync_point() && sync_point() && srv_fds() == before - 1 &&
 	    strstr(log_text(),
 	    "the frame channel closed: the compositor hung up") != NULL,
 	    "a hang-up on the channel: closed, the wire served on");
-	CHECK(ended(stop(), 0), "the server ends clean");
+	tally_check(ended(stop(), 0), "the server ends clean");
 	(void)close(logfd);
 	(void)close(efd);
 }
@@ -1823,70 +1822,76 @@ test_import(void)
 		return;
 	}
 	if (start_screen() != 0) {
-		printf("  FAIL: the server would not start\n");
-		tests_run++;
+		tally_fail("the server would not start");
 		(void)close(d);
 		return;
 	}
-	CHECK(call_is(1, VF_SCREEN, 0, 0) || calls_of(0, VF_SCREEN) == 1,
+	tally_check(call_is(1, VF_SCREEN, 0, 0) || calls_of(0, VF_SCREEN) == 1,
 	    "the screen role set in virglrenderer before its init");
-	CHECK(seccomp_mode() == 2, "its list installed, the screen's more "
+	tally_check(seccomp_mode() == 2,
+	    "its list installed, the screen's more "
 	    "in it");
 	before = srv_fds();
-	CHECK(import(5, 1 << 20, d) == VGF_OK && srv_fds() == before + 1,
+	tally_check(import(5, 1 << 20, d) == VGF_OK && srv_fds() == before + 1,
 	    "IMPORT of a udmabuf of its size: OK, its descriptor held");
-	CHECK(import(5, 1 << 20, d) == VGF_INUSE && srv_fds() == before + 1,
+	tally_check(import(5, 1 << 20, d) == VGF_INUSE &&
+	    srv_fds() == before + 1,
 	    "the same id again: INUSE, the second descriptor closed");
-	CHECK(ctx_create(H1, VGPU_CAPSET_DRM, "second") ==
+	tally_check(ctx_create(H1, VGPU_CAPSET_DRM, "second") ==
 	    VGPU_RESP_ERR_UNSPEC, "a second guest context: refused");
 	n = vf->ncalls;
-	CHECK(blob_create(H0, 40, B | 5, 1 << 20, 0) == VGPU_RESP_OK_NODATA &&
+	tally_check(blob_create(H0, 40, B | 5, 1 << 20,
+	    0) == VGPU_RESP_OK_NODATA &&
 	    vf->takes == 1 && vf->take_size == 1 << 20,
 	    "a blob of id 5's half: made, the dma-buf taken once, its size "
 	    "the blob's");
-	CHECK(blob_create(H0, 41, B | 5, 1 << 20, 0) == VGPU_RESP_ERR_UNSPEC &&
+	tally_check(blob_create(H0, 41, B | 5, 1 << 20,
+	    0) == VGPU_RESP_ERR_UNSPEC &&
 	    vf->takes == 1, "a second blob of the same id: refused, nothing "
 	    "taken");
-	CHECK(blob_create(H0, 42, B | 6, 1 << 20, 0) == VGPU_RESP_ERR_UNSPEC,
+	tally_check(blob_create(H0, 42, B | 6, 1 << 20,
+	    0) == VGPU_RESP_ERR_UNSPEC,
 	    "a blob of an id not imported: refused (ENOENT)");
 	vf->export_fd = d;
 	vf->fd_type = VIRGL_RENDERER_BLOB_FD_TYPE_DMABUF;
 	frames = 0;
-	CHECK(export_is(40, VGF_KIND), "EXPORT of the import: KIND, no "
+	tally_check(export_is(40, VGF_KIND), "EXPORT of the import: KIND, no "
 	    "descriptor");
-	CHECK(map(40, 1 << 20, &mr, &fd) && mr.code == VGPU_RESP_ERR_UNSPEC &&
+	tally_check(map(40, 1 << 20, &mr, &fd) &&
+	    mr.code == VGPU_RESP_ERR_UNSPEC &&
 	    fd == -1, "MAP of the import: refused, no descriptor");
 	vf->export_fd = -1;
 	n = vf->ncalls;
 	before = srv_fds();
 	drop(5);
-	CHECK(sync_point() && calls_of(n, VF_UNREF) == 1 &&
+	tally_check(sync_point() && calls_of(n, VF_UNREF) == 1 &&
 	    call_is(n, VF_UNREF, 40, 0) && srv_fds() == before - 1,
 	    "DROP: the blob unreferenced, its object gone from the guest's "
 	    "context, the descriptor closed");
 	n = vf->ncalls;
 	res_unref(40);
-	CHECK(sync_point() && calls_of(n, VF_UNREF) == 0,
+	tally_check(sync_point() && calls_of(n, VF_UNREF) == 0,
 	    "the guest's RES_UNREF after DROP: a tombstone's, no call");
-	CHECK(import(5, 1 << 20, d) == VGF_OK, "the id free again after DROP");
+	tally_check(import(5, 1 << 20, d) == VGF_OK,
+	    "the id free again after DROP");
 	drop(5);
-	CHECK(sync_point(), "a DROP of an import no blob took");
+	tally_check(sync_point(), "a DROP of an import no blob took");
 
 	/* The bound: VGF_IMPORTS_MAX, then FULL. */
 	for (i = 1, code = VGF_OK; i <= VGF_IMPORTS_MAX && code == VGF_OK; i++)
 		code = import(100 + i, 1 << 20, d);
-	CHECK(code == VGF_OK && import(99, 1 << 20, d) == VGF_FULL,
+	tally_check(code == VGF_OK && import(99, 1 << 20, d) == VGF_FULL,
 	    "VGF_IMPORTS_MAX imports held, one more: FULL");
 	for (i = 1; i <= VGF_IMPORTS_MAX; i++)
 		drop(100 + i);
-	CHECK(sync_point() && import(99, 1 << 20, d) == VGF_OK,
+	tally_check(sync_point() && import(99, 1 << 20, d) == VGF_OK,
 	    "all dropped: room again");
 
 	/* Each malformed IMPORT closes the channel alone. */
-	CHECK(import(7, 4096, d) == 0 && ichan_closed() && sync_point(),
+	tally_check(import(7, 4096, d) == 0 && ichan_closed() && sync_point(),
 	    "a size other than lseek's: the import channel closed, the wire "
 	    "served on");
-	CHECK(ended(stop(), 0) && strstr(log_text(), "the import channel "
+	tally_check(ended(stop(), 0) && strstr(log_text(), "the import channel "
 	    "closed") != NULL, "it ends 0, the close said");
 	(void)close(logfd);
 
@@ -1895,19 +1900,21 @@ test_import(void)
 	two[0] = d;
 	two[1] = d2;
 	if (start_screen() == 0) {
-		CHECK(import_n(7, 1 << 20, two, 2) == 0 && ichan_closed() &&
+		tally_check(import_n(7, 1 << 20, two, 2) == 0 &&
+		    ichan_closed() &&
 		    sync_point(), "two descriptors: closed");
 		(void)stop();
 		(void)close(logfd);
 	}
 	if (start_screen() == 0) {
-		CHECK(import_n(7, 1 << 20, NULL, 0) == 0 && ichan_closed(),
+		tally_check(import_n(7, 1 << 20, NULL, 0) == 0 &&
+		    ichan_closed(),
 		    "no descriptor: closed");
 		(void)stop();
 		(void)close(logfd);
 	}
 	if (start_screen() == 0) {
-		CHECK(import(7, 1 << 20, mfd) == 0 && ichan_closed(),
+		tally_check(import(7, 1 << 20, mfd) == 0 && ichan_closed(),
 		    "a memfd: closed");
 		(void)stop();
 		(void)close(logfd);
@@ -1916,7 +1923,8 @@ test_import(void)
 		int	p[2];
 
 		if (pipe2(p, O_CLOEXEC) == 0) {
-			CHECK(import(7, 1 << 20, p[0]) == 0 && ichan_closed(),
+			tally_check(import(7, 1 << 20, p[0]) == 0 &&
+			    ichan_closed(),
 			    "a pipe: closed");
 			(void)close(p[0]);
 			(void)close(p[1]);
@@ -1925,20 +1933,20 @@ test_import(void)
 		(void)close(logfd);
 	}
 	if (start_screen() == 0) {
-		CHECK(import(0, 1 << 20, d) == 0 && ichan_closed(),
+		tally_check(import(0, 1 << 20, d) == 0 && ichan_closed(),
 		    "id 0: closed");
 		(void)stop();
 		(void)close(logfd);
 	}
 	if (start_screen() == 0) {
-		CHECK(import(B, 1 << 20, d) == 0 && ichan_closed(),
+		tally_check(import(B, 1 << 20, d) == 0 && ichan_closed(),
 		    "an id with bit 31: closed");
 		(void)stop();
 		(void)close(logfd);
 	}
 	if (start_screen() == 0) {
 		drop(9);
-		CHECK(ichan_closed() && sync_point(),
+		tally_check(ichan_closed() && sync_point(),
 		    "a DROP of an id not held: closed");
 		(void)stop();
 		(void)close(logfd);
@@ -1949,7 +1957,7 @@ test_import(void)
 		memset(&m, 0, sizeof(m));
 		m.hdr.type = VGF_EXPORT;
 		m.hdr.len = sizeof(m);
-		CHECK(imp_send(&m, sizeof(m), NULL, 0) == 0 &&
+		tally_check(imp_send(&m, sizeof(m), NULL, 0) == 0 &&
 		    ichan_closed(), "an EXPORT on it: closed");
 		(void)stop();
 		(void)close(logfd);
@@ -1988,7 +1996,7 @@ test_import(void)
 		cp->cmsg_len = CMSG_LEN(sizeof(many));
 		memcpy(CMSG_DATA(cp), many, sizeof(many));
 		before = srv_fds();
-		CHECK(sendmsg(ichan, &mh, 0) == (ssize_t)sizeof(m) &&
+		tally_check(sendmsg(ichan, &mh, 0) == (ssize_t)sizeof(m) &&
 		    ichan_closed() && sync_point() && srv_fds() == before - 1,
 		    "control data cut (MSG_CTRUNC): closed, nothing held");
 		(void)stop();
@@ -1998,10 +2006,11 @@ test_import(void)
 	fake_reset();
 	if (start(NULL, 0) == 0 && hello(VGPU_CAPSET_DRM, NULL) &&
 	    ctx_create(H0, VGPU_CAPSET_DRM, "x") == VGPU_RESP_OK_NODATA) {
-		CHECK(calls_of(0, VF_SCREEN) == 0 && blob_create(H0, 1, B | 1,
+		tally_check(calls_of(0, VF_SCREEN) == 0 && blob_create(H0, 1,
+		    B | 1,
 		    1 << 20, 0) == VGPU_RESP_ERR_UNSPEC && vf->takes == 0,
 		    "no -I: no screen role, a blob of the half refused");
-		CHECK(ctx_create(H1, VGPU_CAPSET_DRM, "y") ==
+		tally_check(ctx_create(H1, VGPU_CAPSET_DRM, "y") ==
 		    VGPU_RESP_OK_NODATA, "no -I: a second context taken");
 		(void)stop();
 		(void)close(logfd);
@@ -2031,23 +2040,22 @@ test_screen_venus(void)
 	frames = imports = 1;
 	if (start(NULL, 0) != 0 || !hello(VGPU_CAPSET_DRM, NULL)) {
 		frames = imports = 0;
-		printf("  FAIL: the server would not start\n");
-		tests_run++;
+		tally_fail("the server would not start");
 		return;
 	}
 	frames = imports = 0;
 	n = vf->ncalls;
-	CHECK(ctx_create(H0, VGPU_CAPSET_VENUS, "venus") ==
+	tally_check(ctx_create(H0, VGPU_CAPSET_VENUS, "venus") ==
 	    VGPU_RESP_ERR_INVALID_PARAMETER && vf->ncalls == n &&
 	    strstr(log_text(), "native context's alone") != NULL,
 	    "a Venus context as the screen's first: refused, no call, said");
-	CHECK(ctx_create(H1, VGPU_CAPSET_DRM, "screen") ==
+	tally_check(ctx_create(H1, VGPU_CAPSET_DRM, "screen") ==
 	    VGPU_RESP_OK_NODATA, "then i915's native context: taken");
 	n = vf->ncalls;
-	CHECK(ctx_create(H2, VGPU_CAPSET_VENUS, "venus") ==
+	tally_check(ctx_create(H2, VGPU_CAPSET_VENUS, "venus") ==
 	    VGPU_RESP_ERR_INVALID_PARAMETER && vf->ncalls == n,
 	    "a Venus context beside it: refused, no call");
-	CHECK(ended(stop(), 0), "it ends 0 when the VMM hangs up");
+	tally_check(ended(stop(), 0), "it ends 0 when the VMM hangs up");
 	(void)close(logfd);
 
 	fake_reset();
@@ -2056,7 +2064,7 @@ test_screen_venus(void)
 	ws = start(NULL, 0) == 0 ? stop() : -1;
 	frames = imports = 0;
 	gpath = VGPU_CAPSET_DRM;
-	CHECK(ended(ws, 1) && vf->ncalls == 0 &&
+	tally_check(ended(ws, 1) && vf->ncalls == 0 &&
 	    strstr(log_text(), "serves native context alone") != NULL,
 	    "a screen's vmm-gfx on Venus: it does not start, nothing "
 	    "called, said");
@@ -2099,7 +2107,7 @@ test_rights(void)
 	cp->cmsg_len = CMSG_LEN(sizeof(int));
 	memcpy(CMSG_DATA(cp), &fd, sizeof(int));
 	n = sendmsg(sv[0], &mh, MSG_DONTWAIT);
-	CHECK(n == -1, "a descriptor to its end: refused at the sender");
+	tally_check(n == -1, "a descriptor to its end: refused at the sender");
 	(void)close(sv[0]);
 	(void)close(sv[1]);
 }
@@ -2115,7 +2123,8 @@ test_probe(void)
 	fake_reset();
 	vf->lmem = 1;
 	if (start(NULL, 0) == 0) {
-		CHECK(!hello(VGPU_CAPSET_DRM, NULL) && recv_msg(b, sizeof(b),
+		tally_check(!hello(VGPU_CAPSET_DRM, NULL) && recv_msg(b,
+		    sizeof(b),
 		    1000, &fd) <= 0 && ended(stop(), 1) &&
 		    strstr(log_text(), "LMEM") != NULL && vf->ncalls == 0,
 		    "a GPU with LMEM: refused before virglrenderer, no CAPSET");
@@ -2124,13 +2133,13 @@ test_probe(void)
 	fake_reset();
 	vf->node = -1;
 	if (start(NULL, 0) == 0) {
-		CHECK(!hello(VGPU_CAPSET_DRM, NULL) && ended(stop(), 1),
+		tally_check(!hello(VGPU_CAPSET_DRM, NULL) && ended(stop(), 1),
 		    "a root without its one render node: no CAPSET");
 		(void)close(logfd);
 	}
 	fake_reset();
 	if (start(NULL, 0) == 0) {
-		CHECK(!hello(VGPU_CAPSET_VENUS, NULL) && ended(stop(), 1),
+		tally_check(!hello(VGPU_CAPSET_VENUS, NULL) && ended(stop(), 1),
 		    "HELLO of another capset than -G's: no CAPSET");
 		(void)close(logfd);
 	}
@@ -2153,11 +2162,10 @@ test_list_first(void)
 	printf("--- no CAPSET without the list ---\n");
 	fake_reset();
 	if (start(no_seccomp, 0) != 0) {
-		printf("  FAIL: the server would not start\n");
-		tests_run++;
+		tally_fail("the server would not start");
 		return;
 	}
-	CHECK(!hello(VGPU_CAPSET_DRM, NULL) && ended(stop(), 1) &&
+	tally_check(!hello(VGPU_CAPSET_DRM, NULL) && ended(stop(), 1) &&
 	    strstr(log_text(), "seccomp") != NULL,
 	    "a list that cannot go in: no CAPSET, it ends 1");
 	(void)close(logfd);
@@ -2269,19 +2277,19 @@ test_list(void)
 	(void)name;
 	(void)i;
 #else
-	CHECK(killed(under_list(0, 0, VGPU_CAPSET_DRM)),
+	tally_check(killed(under_list(0, 0, VGPU_CAPSET_DRM)),
 	    "a call off the list kills the process");
-	CHECK(killed(under_list(0, 1, VGPU_CAPSET_DRM)),
+	tally_check(killed(under_list(0, 1, VGPU_CAPSET_DRM)),
 	    "a call off the list from another thread kills the process");
-	CHECK(ended(under_list(0, 0, VGPU_CAPSET_VENUS), 125),
+	tally_check(ended(under_list(0, 0, VGPU_CAPSET_VENUS), 125),
 	    "Venus's list: none in dom0's build, the install refused");
 	for (i = 0; i < sizeof(never) / sizeof(never[0]); i++) {
 		(void)snprintf(name, sizeof(name), "%s: kills, never listed",
 		    never[i].name);
-		CHECK(killed(under_list(GFX_IOC(never[i].req), 0,
-		    VGPU_CAPSET_DRM)), name);
+		tally_check(killed(under_list(GFX_IOC(never[i].req), 0,
+		    VGPU_CAPSET_DRM)), "%s", name);
 	}
-	CHECK(ended(under_list(GFX_IOC(DRM_IOCTL_GEM_CLOSE), 0,
+	tally_check(ended(under_list(GFX_IOC(DRM_IOCTL_GEM_CLOSE), 0,
 	    VGPU_CAPSET_DRM), 0),
 	    "a listed ioctl, as musl passes it: let through (EBADF)");
 #endif
@@ -2331,13 +2339,14 @@ test_screen_refused(void)
 	for (i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
 		(void)snprintf(name, sizeof(name), "%s: EPERM, the screen's "
 		    "vmm-gfx alive", calls[i].name);
-		CHECK(ended(under_screen(calls[i].nr, calls[i].a, calls[i].b,
-		    1), 0), name);
+		tally_check(ended(under_screen(calls[i].nr, calls[i].a,
+		    calls[i].b,
+		    1), 0), "%s", name);
 	}
-	CHECK(killed(under_screen(SYS_setpriority, PRIO_PROCESS, 0, 0)) &&
+	tally_check(killed(under_screen(SYS_setpriority, PRIO_PROCESS, 0, 0)) &&
 	    killed(under_screen(SYS_pidfd_open, 1, 0, 0)),
 	    "a VM's vmm-gfx: the same calls kill it");
-	CHECK(killed(under_screen(SYS_getppid, 0, 0, 1)),
+	tally_check(killed(under_screen(SYS_getppid, 0, 0, 1)),
 	    "the screen's list: a call off it still kills");
 #endif
 }
@@ -2345,6 +2354,7 @@ test_screen_refused(void)
 int
 main(void)
 {
+	tally_unplanned();
 	unsetenv("LD_PRELOAD");
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	(void)signal(SIGPIPE, SIG_IGN);
@@ -2376,6 +2386,5 @@ main(void)
 	test_list_first();
 	test_list();
 	test_screen_refused();
-	printf("\n--- %d/%d passed ---\n", tests_passed, tests_run);
-	return (tests_passed != tests_run);
+	return (tally_done());
 }

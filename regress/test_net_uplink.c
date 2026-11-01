@@ -33,6 +33,7 @@
 #include "lib/libsession/net_tap.h"
 #include "lib/libsession/net_trunk.h"
 #include "lib/libsession/net_uplink.h"
+#include "tally.h"
 
 #include <sys/ioctl.h>
 #include <sys/mount.h>
@@ -61,24 +62,10 @@
 #include <string.h>
 #include <unistd.h>
 
-static int	failures, tests, skips;
 static int	nl;			/* NETLINK_ROUTE, this netns */
 static uint32_t	seq = 1;
 
-#define CHECK(cond, name) do {						\
-	tests++;							\
-	if (!(cond)) {							\
-		fprintf(stderr, "FAIL: %s\n", (name));			\
-		failures++;						\
-	} else {							\
-		fprintf(stderr, "  ok: %s\n", (name));			\
-	}								\
-} while (0)
-
-#define SKIP(why) do {							\
-	fprintf(stderr, "  skip: %s\n", (why));				\
-	skips++;							\
-} while (0)
+#define SKIP(why)	tally_skip_note(1, "%s", (why))
 
 #define ETH_EXP	0x88b5		/* IEEE local experimental ethertype */
 
@@ -257,26 +244,26 @@ test_check(void)
 	char		name[IFNAMSIZ];
 	int		tap, tun;
 
-	CHECK(refused("", "not a link name") &&
+	tally_check(refused("", "not a link name") &&
 	    refused("a/b", "not a link name") &&
 	    refused(".x", "not a link name") &&
 	    refused("abcdefghijklmnop", "not a link name"),
 	    "check: empty, a slash, a dot first, IFNAMSIZ: not a name");
-	CHECK(refused("upnone", "does not exist"),
+	tally_check(refused("upnone", "does not exist"),
 	    "check: a link that does not exist");
-	CHECK(refused("lo", "not a wired NIC or a veth"),
+	tally_check(refused("lo", "not a wired NIC or a veth"),
 	    "check: lo is not a wired NIC or a veth");
 	if ((tap = tun_add("foo0", IFF_TAP)) == -1) {
 		SKIP("no tap here: the tap row not run");
 	} else {
-		CHECK(refused("foo0", "a tun or tap"),
+		tally_check(refused("foo0", "a tun or tap"),
 		    "check: a tap not named swmt is a tap");
 		(void)close(tap);
 	}
 	if ((tun = tun_add("upt0", IFF_TUN)) == -1) {
 		SKIP("no tun here: the tun row not run");
 	} else {
-		CHECK(refused("upt0", "a tun or tap"),
+		tally_check(refused("upt0", "a tun or tap"),
 		    "check: a tun is a tun or tap");
 		(void)close(tun);
 	}
@@ -285,38 +272,39 @@ test_check(void)
 	    link_master("upb0", "upbr") != 0) {
 		SKIP("no bridge here: the bridge port row not run");
 	} else {
-		CHECK(refused("upb0", "bridge or bond port"),
+		tally_check(refused("upb0", "bridge or bond port"),
 		    "check: a bridge port");
 	}
 	if (link_add("updum", "dummy", NULL) != 0) {
 		SKIP("no dummy here: its row not run");
 	} else {
-		CHECK(refused("updum", "not a wired NIC or a veth"),
+		tally_check(refused("updum", "not a wired NIC or a veth"),
 		    "check: a dummy is not a wired NIC or a veth");
 	}
 	(void)link_add("upu0", "veth", "upu1");
 	(void)if_up("upu0");
-	CHECK(refused("upu0", "is up"), "check: a link up is in use");
+	tally_check(refused("upu0", "is up"), "check: a link up is in use");
 	(void)link_add("upa0", "veth", "upa1");
 	net_ifr_addr(&ifr, "upa0", 0x0a090807);
-	CHECK(if_ioctl(SIOCSIFADDR, &ifr) == 0 &&
+	tally_check(if_ioctl(SIOCSIFADDR, &ifr) == 0 &&
 	    if_ioctl(SIOCGIFFLAGS, &ifr) == 0 && (ifr.ifr_flags & IFF_UP) == 0 &&
 	    refused("upa0", "holds an address"),
 	    "check: a link down with an IPv4 address");
 	(void)link_add("up60", "veth", "up61");
-	CHECK(addr6_add("up60") == 0 && refused("up60", "holds an address"),
+	tally_check(addr6_add("up60") == 0 && refused("up60",
+	    "holds an address"),
 	    "check: a link down with an IPv6 address only");
-	CHECK(net_uplink_check("upv0", (char [160]){ 0 }, 160) == 0,
+	tally_check(net_uplink_check("upv0", (char [160]){ 0 }, 160) == 0,
 	    "check: a veth end, down, with no address: taken");
 	if (link_add(NET_UPLINK_AUTO, "veth", "upauto") != 0) {
 		SKIP("no veth named auto: its row not run");
 	} else {
-		CHECK(refused(NET_UPLINK_AUTO, "reserved name"),
+		tally_check(refused(NET_UPLINK_AUTO, "reserved name"),
 		    "check: a link named auto: a reserved name");
 	}
 	/* net_uplink = auto's pick: veths, a dummy and lo, no wired NIC. */
 	net_ifr(&ifr, "upv0");
-	CHECK(net_if_pick(name, sizeof(name), 0, 0) == -1 &&
+	tally_check(net_if_pick(name, sizeof(name), 0, 0) == -1 &&
 	    if_ioctl(SIOCGIFFLAGS, &ifr) == 0 && (ifr.ifr_flags & IFF_UP) == 0,
 	    "check: auto with no wired NIC: none, and no link brought up");
 }
@@ -475,7 +463,7 @@ test_open(void)
 	int			fd, ps, i, rc, on = 0;
 
 	why[0] = '\0';
-	CHECK(take_name("upu0", why, sizeof(why)) == -1 &&
+	tally_check(take_name("upu0", why, sizeof(why)) == -1 &&
 	    strstr(why, "is up") != NULL,
 	    "open: a refused link: -1, and why");
 	memset(&ev, 0, sizeof(ev));
@@ -486,30 +474,31 @@ test_open(void)
 	(void)if_ioctl(SIOCETHTOOL, &ifr);
 	ev.cmd = ETHTOOL_GGRO;
 	ev.data = 0;
-	CHECK(if_ioctl(SIOCETHTOOL, &ifr) == 0 && ev.data == 1,
+	tally_check(if_ioctl(SIOCETHTOOL, &ifr) == 0 && ev.data == 1,
 	    "open: GRO on before, for the maker to turn off");
 	fd = take_name("upv0", why, sizeof(why));
 	if (fd == -1)
 		fprintf(stderr, "    open: %s\n", why);
-	CHECK(fd >= 0 && fcntl(fd, F_GETFD) == FD_CLOEXEC,
+	tally_check(fd >= 0 && fcntl(fd, F_GETFD) == FD_CLOEXEC,
 	    "open: a socket, close-on-exec");
 	if (fd == -1)
 		return;
 	len = sizeof(on);
-	CHECK(getsockopt(fd, SOL_PACKET, PACKET_IGNORE_OUTGOING, &on,
+	tally_check(getsockopt(fd, SOL_PACKET, PACKET_IGNORE_OUTGOING, &on,
 	    &len) == 0 && on == 1, "open: what it sends is not copied back");
 	len = sizeof(sll);
-	CHECK(if_nametoindex("upv0") == 0,
+	tally_check(if_nametoindex("upv0") == 0,
 	    "open: the link is gone from this netns");
 	memset(&sll, 0, sizeof(sll));
-	CHECK(getsockname(fd, (struct sockaddr *)&sll, &len) == 0 &&
+	tally_check(getsockname(fd, (struct sockaddr *)&sll, &len) == 0 &&
 	    sll.sll_family == AF_PACKET && sll.sll_ifindex > 0 &&
 	    sll.sll_halen == 6 && memcmp(sll.sll_addr, mac_up, 6) == 0,
 	    "open: bound to the link; its MAC read from the socket");
 	rc = in_uplink_ns(fd, 0);
 	if (rc != 0)
 		fprintf(stderr, "    its netns: step %d\n", rc);
-	CHECK(rc == 0, "open: its netns holds lo, down, and the link: up, "
+	tally_check(rc == 0,
+	    "open: its netns holds lo, down, and the link: up, "
 	    "MTU 1500, IPv6 and GRO off");
 
 	if (net_if_sysctl("ipv6", "upv1", "disable_ipv6", "1\n", 1) != 0 ||
@@ -519,11 +508,11 @@ test_open(void)
 		return;
 	}
 	(void)frame_next(fd, 200);	/* what the link said coming up */
-	CHECK(frame_send(ps, mac_bcast, ETH_EXP, 60, 'A') == 0 &&
+	tally_check(frame_send(ps, mac_bcast, ETH_EXP, 60, 'A') == 0 &&
 	    frame_next(fd, 1000) == 'A', "filter: a broadcast passes");
-	CHECK(frame_send(ps, mac_mcast, ETH_EXP, 60, 'M') == 0 &&
+	tally_check(frame_send(ps, mac_mcast, ETH_EXP, 60, 'M') == 0 &&
 	    frame_next(fd, 1000) == 'M', "filter: a multicast passes");
-	CHECK(frame_send(ps, mac_other, ETH_EXP, 60, 'B') == 0 &&
+	tally_check(frame_send(ps, mac_other, ETH_EXP, 60, 'B') == 0 &&
 	    frame_send_tagged(ps, 0x8100, 'C') == 0 &&
 	    frame_send_tagged(ps, 0x88a8, 'c') == 0 &&
 	    frame_send(ps, mac_up, ETH_EXP, 1000, 'D') == 0 &&
@@ -531,7 +520,7 @@ test_open(void)
 	    "filter: another host's frame, 802.1Q and 802.1ad dropped; "
 	    "one to this host passes");
 	rc = in_uplink_ns(fd, 9000);
-	CHECK(rc == 0 && if_mtu("upv1", 9000) == 0 &&
+	tally_check(rc == 0 && if_mtu("upv1", 9000) == 0 &&
 	    frame_send(ps, mac_up, ETH_EXP, 4000, 'E') == 0 &&
 	    frame_send(ps, mac_up, ETH_EXP, 1000, 'F') == 0 &&
 	    frame_next(fd, 1000) == 'F',
@@ -546,7 +535,7 @@ test_open(void)
 		memcpy(f + 6, mac_up, 6);
 		f[12] = ETH_EXP >> 8;
 		f[13] = ETH_EXP & 0xff;
-		CHECK(send(fd, f, sizeof(f), 0) == (ssize_t)sizeof(f) &&
+		tally_check(send(fd, f, sizeof(f), 0) == (ssize_t)sizeof(f) &&
 		    frame_next(ps, 1000) == 'G' && frame_next(fd, 300) == 0,
 		    "filter: its own frame goes out and is not read back");
 	}
@@ -554,7 +543,7 @@ test_open(void)
 	(void)close(fd);
 	for (i = 0; i < 600 && if_nametoindex("upv1") != 0; i++)
 		(void)poll(NULL, 0, 50);
-	CHECK(if_nametoindex("upv1") == 0,
+	tally_check(if_nametoindex("upv1") == 0,
 	    "close: the netns goes with the socket, the veth with it");
 }
 
@@ -623,7 +612,8 @@ test_host_perm(void)
 		SKIP("host: no NIC with a permanent MAC: the row not run");
 		return;
 	}
-	CHECK(ok, "host: a real NIC's permanent MAC, read as the pin reads "
+	tally_check(ok,
+	    "host: a real NIC's permanent MAC, read as the pin reads "
 	    "it, is ethtool's");
 }
 
@@ -646,11 +636,11 @@ test_take(void)
 
 	if (link_add("upk0", "veth", "upk1") != 0 ||
 	    if_mac("upk0", mac_up) != 0) {
-		CHECK(0, "take: a veth to take");
+		tally_check(0, "take: a veth to take");
 		return;
 	}
 	memset(&l, 0xa5, sizeof(l));
-	CHECK(nl_link_get("upk0", 0, &l) == 0 &&
+	tally_check(nl_link_get("upk0", 0, &l) == 0 &&
 	    l.index == (int)if_nametoindex("upk0") &&
 	    strcmp(l.name, "upk0") == 0 && l.type == ARPHRD_ETHER &&
 	    memcmp(l.own, mac_up, 6) == 0 && l.perm[0] == 0 &&
@@ -658,34 +648,35 @@ test_take(void)
 	    "take: a veth read: its index, name, Ethernet, its MAC, none "
 	    "permanent");
 	memset(&l, 0xa5, sizeof(l));
-	CHECK(nl_link_get(NULL, (int)if_nametoindex("upk1"), &l) == 0 &&
+	tally_check(nl_link_get(NULL, (int)if_nametoindex("upk1"), &l) == 0 &&
 	    strcmp(l.name, "upk1") == 0 && nl_link_get("upnone", 0, &l) == -1,
 	    "take: read by index; a name with no link: -1");
 	n = nl_link_all(all, 64, NULL, NULL);
 	for (i = 0, found = 0; i < n; i++)
 		found += all[i].index == (int)if_nametoindex("upk0") &&
 		    memcmp(all[i].own, mac_up, 6) == 0;
-	CHECK(n >= 3 && found == 1, "take: every link, the veth among them");
-	CHECK(nl_link_all(all, 64, keep_upk0, NULL) == 1 &&
+	tally_check(n >= 3 && found == 1,
+	    "take: every link, the veth among them");
+	tally_check(nl_link_all(all, 64, keep_upk0, NULL) == 1 &&
 	    strcmp(all[0].name, "upk0") == 0,
 	    "take: the links a keep takes, alone");
 	memset(&all[1], 0xa5, sizeof(all[1]));
 	l = all[1];
-	CHECK(nl_link_all(all, 1, NULL, NULL) == -1 &&
+	tally_check(nl_link_all(all, 1, NULL, NULL) == -1 &&
 	    memcmp(&all[1], &l, sizeof(l)) == 0,
 	    "take: more links than fit: -1, none dropped unsaid, none past");
-	CHECK(nl_link_all(all, 1, keep_upk0, NULL) == 1,
+	tally_check(nl_link_all(all, 1, keep_upk0, NULL) == 1,
 	    "take: exactly as many kept as fit: all of them");
 	if (link_add("upbr0", "bridge", NULL) == 0 &&
 	    link_master("upk1", "upbr0") == 0) {
-		CHECK(nl_link_get("upk1", 0, &l) == 0 &&
+		tally_check(nl_link_get("upk1", 0, &l) == 0 &&
 		    l.master == (int)if_nametoindex("upbr0"),
 		    "take: a port read: its master's index");
 		(void)link_del("upbr0");
 	} else
 		SKIP("take: no bridge here: the master row not run");
 	if ((tun = tun_add("upt0", IFF_TUN)) != -1) {
-		CHECK(nl_link_get("upt0", 0, &l) == 0 &&
+		tally_check(nl_link_get("upt0", 0, &l) == 0 &&
 		    l.type != ARPHRD_ETHER && l.own[0] == 0 && l.own[5] == 0,
 		    "take: a tun: not Ethernet, no MAC");
 		(void)close(tun);
@@ -693,7 +684,8 @@ test_take(void)
 		SKIP("take: no tun here: the non-Ethernet row not run");
 
 	why[0] = '\0';
-	CHECK(net_uplink_open("upk0", (int)if_nametoindex("upk1"), NULL, why,
+	tally_check(net_uplink_open("upk0", (int)if_nametoindex("upk1"), NULL,
+	    why,
 	    sizeof(why)) == -1 && strstr(why, "index") != NULL &&
 	    if_nametoindex("upk0") != 0,
 	    "take: the name at another link's index: refused, left here");
@@ -701,7 +693,7 @@ test_take(void)
 	net_trunk_pin_of(&l, "veth", &pin);
 	pin.mac[5] ^= 1;
 	why[0] = '\0';
-	CHECK(net_uplink_open("upk0", l.index, &pin, why, sizeof(why)) ==
+	tally_check(net_uplink_open("upk0", l.index, &pin, why, sizeof(why)) ==
 	    -1 && strstr(why, "not the pinned NIC") != NULL &&
 	    if_nametoindex("upk0") != 0,
 	    "take: not the pinned NIC: refused in the child, left here");
@@ -716,7 +708,8 @@ test_take(void)
 		(void)poll(&pfd, 1, NET_UPLINK_WAIT_MS);
 		fd = net_uplink_open_end(ch, pid, why, sizeof(why));
 	}
-	CHECK(fd >= 0 && net_uplink_bound(fd) && if_nametoindex("upk0") == 0,
+	tally_check(fd >= 0 && net_uplink_bound(fd) &&
+	    if_nametoindex("upk0") == 0,
 	    "take: not waited for: its end through poll, the socket, the "
 	    "link gone from here");
 	if (fd >= 0)
@@ -735,14 +728,15 @@ test_bound(void)
 
 	if (link_add("upw0", "veth", "upw1") != 0 ||
 	    (fd = take_name("upw0", why, sizeof(why))) == -1) {
-		CHECK(0, "bound: an uplink to delete");
+		tally_check(0, "bound: an uplink to delete");
 		return;
 	}
-	CHECK(net_uplink_bound(fd), "bound: while its link is there");
-	CHECK(link_del("upw1") == 0, "bound: its veth deleted, by its peer");
+	tally_check(net_uplink_bound(fd), "bound: while its link is there");
+	tally_check(link_del("upw1") == 0,
+	    "bound: its veth deleted, by its peer");
 	for (i = 0; i < 100 && (bound = net_uplink_bound(fd)); i++)
 		(void)poll(NULL, 0, 50);
-	CHECK(!bound, "bound: unbound for good once its link is gone");
+	tally_check(!bound, "bound: unbound for good once its link is gone");
 	(void)close(fd);
 }
 
@@ -770,26 +764,26 @@ test_running(void)
 
 	if (link_add("upc0", "veth", "upc1") != 0 ||
 	    (fd = take_name("upc0", why, sizeof(why))) == -1) {
-		CHECK(0, "running: an uplink to watch");
+		tally_check(0, "running: an uplink to watch");
 		return;
 	}
-	CHECK(if_up("upc1") == 0 && running_wait(fd, 1) == 1,
+	tally_check(if_up("upc1") == 0 && running_wait(fd, 1) == 1,
 	    "running: its peer up: carrier");
-	CHECK(if_down("upc1") == 0 && running_wait(fd, 0) == 0,
+	tally_check(if_down("upc1") == 0 && running_wait(fd, 0) == 0,
 	    "running: its peer down: no carrier");
-	CHECK(if_up("upc1") == 0 && running_wait(fd, 1) == 1,
+	tally_check(if_up("upc1") == 0 && running_wait(fd, 1) == 1,
 	    "running: its peer up again: carrier");
 	s = socket(AF_PACKET, SOCK_RAW | SOCK_CLOEXEC, 0);
-	CHECK(s != -1 && net_uplink_running(s) == -1,
+	tally_check(s != -1 && net_uplink_running(s) == -1,
 	    "running: a packet socket bound to no link: -1");
 	if (s != -1)
 		(void)close(s);
 	s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-	CHECK(s != -1 && net_uplink_running(s) == -1,
+	tally_check(s != -1 && net_uplink_running(s) == -1,
 	    "running: not a packet socket: -1");
 	if (s != -1)
 		(void)close(s);
-	CHECK(link_del("upc1") == 0 && running_wait(fd, -1) == -1,
+	tally_check(link_del("upc1") == 0 && running_wait(fd, -1) == -1,
 	    "running: its link gone: -1");
 	(void)close(fd);
 }
@@ -828,29 +822,29 @@ test_allowed(void)
 	f.ino = st.st_ino;
 	f.operator = getuid();
 	f.trunk = 1;
-	CHECK(net_uplink_allowed(&f, why, sizeof(why)) == 0,
+	tally_check(net_uplink_allowed(&f, why, sizeof(why)) == 0,
 	    "allowed: off PID 1, the operator's config, the file read");
 	f.dhcp = 1;
-	CHECK(net_uplink_allowed(&f, why, sizeof(why)) == -1 &&
+	tally_check(net_uplink_allowed(&f, why, sizeof(why)) == -1 &&
 	    strstr(why, "dom0_net = dhcp") != NULL,
 	    "allowed: never beside dom0_net = dhcp");
 	f.dhcp = 0;
 	f.trunk = 0;
-	CHECK(net_uplink_allowed(&f, why, sizeof(why)) == -1 &&
+	tally_check(net_uplink_allowed(&f, why, sizeof(why)) == -1 &&
 	    strstr(why, "no net trunk") != NULL,
 	    "allowed: never without a trunk");
 	f.trunk = 1;
 	f.pid1 = 1;
 	f.conf = NULL;
-	CHECK(net_uplink_allowed(&f, why, sizeof(why)) == 0,
+	tally_check(net_uplink_allowed(&f, why, sizeof(why)) == 0,
 	    "allowed: as PID 1, the endorsed config");
 	f.pid1 = 0;
-	CHECK(net_uplink_allowed(&f, why, sizeof(why)) == -1 &&
+	tally_check(net_uplink_allowed(&f, why, sizeof(why)) == -1 &&
 	    strstr(why, "cannot be found") != NULL,
 	    "allowed: off PID 1 with no config: refused");
 	f.conf = conf;
 	(void)chmod(conf, 0666);
-	CHECK(net_uplink_allowed(&f, why, sizeof(why)) == -1 &&
+	tally_check(net_uplink_allowed(&f, why, sizeof(why)) == -1 &&
 	    strstr(why, "only root or the operator") != NULL,
 	    "allowed: a config others can write: refused");
 	(void)chmod(conf, 0644);
@@ -859,7 +853,7 @@ test_allowed(void)
 		(void)chown(conf, 1, 1);
 	else
 		f.operator = getuid() + 1;
-	CHECK(net_uplink_allowed(&f, why, sizeof(why)) == -1 &&
+	tally_check(net_uplink_allowed(&f, why, sizeof(why)) == -1 &&
 	    strstr(why, "only root or the operator") != NULL,
 	    "allowed: a config of another's: refused");
 	(void)chown(conf, getuid(), getgid());
@@ -867,12 +861,12 @@ test_allowed(void)
 	if ((fd = open(other, O_WRONLY | O_CREAT | O_EXCL, 0644)) == -1)
 		err(1, "the other file");
 	(void)close(fd);
-	CHECK(rename(other, conf) == 0 &&
+	tally_check(rename(other, conf) == 0 &&
 	    net_uplink_allowed(&f, why, sizeof(why)) == -1 &&
 	    strstr(why, "not the file it was read from") != NULL,
 	    "allowed: another file where the config was read: refused");
 	(void)unlink(conf);
-	CHECK(symlink("/etc/hostname", conf) == 0 &&
+	tally_check(symlink("/etc/hostname", conf) == 0 &&
 	    net_uplink_allowed(&f, why, sizeof(why)) == -1 &&
 	    strstr(why, "not the file it was read from") != NULL,
 	    "allowed: a link to a root file where it was: refused");
@@ -913,7 +907,7 @@ own_ns(void)
 int
 main(void)
 {
-	const char	*strict = getenv("FAIL_ON_SKIP");
+	tally_unplanned();
 
 	setvbuf(stderr, NULL, _IOLBF, 0);
 	test_allowed();
@@ -923,14 +917,12 @@ main(void)
 	    mount("sysfs", "/sys", "sysfs", 0, NULL) != 0 ||
 	    (nl = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
 	    NETLINK_ROUTE)) == -1) {
-		fprintf(stderr, "  skip: no namespaces of our own (%s); "
-		    "nothing run\n", strerror(errno));
-		skips++;
+		tally_skip_note(1, "no namespaces of our own (%s); nothing run",
+		    strerror(errno));
 	} else if (link_add("upv0", "veth", "upv1") != 0 ||
 	    if_mac("upv0", mac_up) != 0) {
-		fprintf(stderr, "  skip: no veth (%s); nothing run\n",
+		tally_skip_note(1, "no veth (%s); nothing run",
 		    strerror(errno));
-		skips++;
 	} else {
 		test_check();
 		test_open();
@@ -938,9 +930,5 @@ main(void)
 		test_running();
 		test_take();
 	}
-	fprintf(stderr, "--- %d/%d passed, %d skipped ---\n",
-	    tests - failures, tests, skips);
-	if (skips > 0 && strict != NULL && strcmp(strict, "1") == 0)
-		return (1);
-	return (failures > 0);
+	return (tally_done());
 }

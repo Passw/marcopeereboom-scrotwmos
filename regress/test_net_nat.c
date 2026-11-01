@@ -36,6 +36,7 @@
 #include "lib/libsession/net_nl.h"
 #include "lib/libsession/net_ntp.h"
 #include "lib/libsession/net_tap.h"
+#include "tally.h"
 #include "lib/libsession/session.h"	/* SESSION_REACH_* */
 
 #include <sys/socket.h>
@@ -57,18 +58,6 @@
 #include <string.h>
 #include <unistd.h>
 
-static int	failures;
-static int	tests;
-
-#define CHECK(cond, name) do {						\
-	tests++;							\
-	if (!(cond)) {							\
-		fprintf(stderr, "FAIL: %s\n", (name));			\
-		failures++;						\
-	} else {							\
-		fprintf(stderr, "  ok: %s\n", (name));			\
-	}								\
-} while (0)
 
 /*
  * Ask the kernel whether table ip swm-nat exists: 1 present, 0 absent or
@@ -484,34 +473,36 @@ test_dns(void)
 	struct seen	s;
 	uint32_t	a = htonl(0xC0A80035U), b = htonl(0xAC100035U);
 
-	CHECK(net_nat_dns("tr0.", "up0", 0xC0A80035U) == 0,
+	tally_check(net_nat_dns("tr0.", "up0", 0xC0A80035U) == 0,
 	    "dns: 192.168.0.53 committed");
 	memset(&s, 0, sizeof(s));
-	CHECK(rule_walk("dns", &s) == 2 && s.proto[1] == 17 &&
+	tally_check(rule_walk("dns", &s) == 2 && s.proto[1] == 17 &&
 	    s.proto[2] == 6 && s.imm[1] == a && s.imm[2] == a && s.dnat[1] &&
 	    s.dnat[2] && strcmp(s.first[1], "meta") == 0 && s.dport[1] == 53 &&
 	    s.dport[2] == 53, "dns: from a port, UDP and TCP to 53, DNAT'd to the "
 	    "resolver");
 	memset(&s, 0, sizeof(s));
-	CHECK(rule_walk("dns-fwd", &s) == 2 && s.ct[1] && s.ct[2] &&
+	tally_check(rule_walk("dns-fwd", &s) == 2 && s.ct[1] && s.ct[2] &&
 	    s.proto[1] == 17 && s.proto[2] == 6 && s.verdict[1] == NF_ACCEPT &&
 	    s.verdict[2] == NF_ACCEPT && strcmp(s.oif, "up0") == 0 &&
 	    s.oif_len == (int)sizeof("up0") && s.dport[1] == 53 &&
 	    s.dport[2] == 53,
 	    "dns-fwd: a DNAT'd flow to its 53, UDP and TCP, out up0 by its "
 	    "whole name: accepted");
-	CHECK(net_nat_dns("tr0.", "up0", 0xC0A80035U) == 0 &&
+	tally_check(net_nat_dns("tr0.", "up0", 0xC0A80035U) == 0 &&
 	    rule_count("dns") == 2 && rule_count("dns-fwd") == 2,
 	    "dns: the same again, still one pair each");
 	memset(&s, 0, sizeof(s));
-	CHECK(net_nat_dns("tr0.", "up0", 0xAC100035U) == 0 &&
+	tally_check(net_nat_dns("tr0.", "up0", 0xAC100035U) == 0 &&
 	    rule_walk("dns", &s) == 2 && s.imm[1] == b && s.imm[2] == b &&
 	    rule_count("dns-fwd") == 2,
 	    "dns: another resolver, the pair rebuilt for it");
-	CHECK(net_nat_ensure("tr0.", "up0") == 0 && rule_count("dns") == 2 &&
+	tally_check(net_nat_ensure("tr0.", "up0") == 0 &&
+	    rule_count("dns") == 2 &&
 	    rule_count("dns-fwd") == 2,
 	    "dns: ensure again leaves the resolver's rules");
-	CHECK(net_nat_dns("tr0.", "up0", 0) == 0 && rule_count("dns") == 0 &&
+	tally_check(net_nat_dns("tr0.", "up0", 0) == 0 &&
+	    rule_count("dns") == 0 &&
 	    rule_count("dns-fwd") == 0,
 	    "dns: 0 empties both, the chains kept");
 }
@@ -588,18 +579,18 @@ test_ct_flush(void)
 
 	(void)net_tap_plan(2, &t2);
 	(void)net_tap_plan(3, &t3);
-	CHECK(ct_msg(IPCTNL_MSG_CT_NEW, t2.guest_addr) == 0 &&
+	tally_check(ct_msg(IPCTNL_MSG_CT_NEW, t2.guest_addr) == 0 &&
 	    ct_msg(IPCTNL_MSG_CT_NEW, t3.guest_addr) == 0,
 	    "flush: the two entries made");
-	CHECK(ct_msg(IPCTNL_MSG_CT_GET, t2.guest_addr) == 0 &&
+	tally_check(ct_msg(IPCTNL_MSG_CT_GET, t2.guest_addr) == 0 &&
 	    ct_msg(IPCTNL_MSG_CT_GET, t3.guest_addr) == 0,
 	    "flush: an entry from tag 2's address and one from tag 3's");
-	CHECK(net_nat_ct_flush(3) == 0, "flush: tag 3 flushed");
-	CHECK(ct_msg(IPCTNL_MSG_CT_GET, t3.guest_addr) == -1 &&
+	tally_check(net_nat_ct_flush(3) == 0, "flush: tag 3 flushed");
+	tally_check(ct_msg(IPCTNL_MSG_CT_GET, t3.guest_addr) == -1 &&
 	    errno == ENOENT, "flush: tag 3's entry is gone");
-	CHECK(ct_msg(IPCTNL_MSG_CT_GET, t2.guest_addr) == 0,
+	tally_check(ct_msg(IPCTNL_MSG_CT_GET, t2.guest_addr) == 0,
 	    "flush: tag 2's entry is kept -- by source, not the whole table");
-	CHECK(net_nat_ct_flush(0) == -1 && errno == EINVAL,
+	tally_check(net_nat_ct_flush(0) == -1 && errno == EINVAL,
 	    "flush: tag 0 is no tag");
 }
 
@@ -612,16 +603,16 @@ test_ct_want(void)
 {
 	const uint32_t	need = NET_NAT_CT_NEED;
 
-	CHECK(need == 57344 && net_nat_ct_want(0) == need &&
+	tally_check(need == 57344 && net_nat_ct_want(0) == need &&
 	    net_nat_ct_want(1024) == need,
 	    "ct size: below the need (a small VM's 1024), the need: 32 "
 	    "clients' cap, burst and 30 s of their rate, and 1024");
-	CHECK(net_nat_tw_want(120) == 30 && net_nat_tw_want(30) == 30 &&
+	tally_check(net_nat_tw_want(120) == 30 && net_nat_tw_want(30) == 30 &&
 	    net_nat_tw_want(10) == 10,
 	    "ct size: TIME_WAIT at most 30 s, never raised");
-	CHECK(net_nat_ct_want(need) == need,
+	tally_check(net_nat_ct_want(need) == need,
 	    "ct size: at the need, the need");
-	CHECK(net_nat_ct_want(262144) == 262144 &&
+	tally_check(net_nat_ct_want(262144) == 262144 &&
 	    net_nat_ct_want(UINT32_MAX) == UINT32_MAX,
 	    "ct size: above it (a Docker host's 262144), kept -- never "
 	    "lowered");
@@ -639,47 +630,47 @@ test_lease(void)
 	struct seen	s;
 
 	memset(&s, 0, sizeof(s));
-	CHECK(net_nat_lease(NET_TAP_PREFIX, NULL, 0, 0, 0, 0) == 0 &&
+	tally_check(net_nat_lease(NET_TAP_PREFIX, NULL, 0, 0, 0, 0) == 0 &&
 	    rule_walk("masq", &s) == 1 && s.masq &&
 	    s.masq_flags == NF_NAT_RANGE_PROTO_RANDOM_FULLY &&
 	    s.oif[0] == '\0' && rule_count("lease") == 0,
 	    "lease: none held (a dev run): the masquerade out any device, "
 	    "nothing in lease");
 	memset(&s, 0, sizeof(s));
-	CHECK(net_nat_lease(NET_TAP_PREFIX, "", 0, 0, 0, 0) == 0 &&
+	tally_check(net_nat_lease(NET_TAP_PREFIX, "", 0, 0, 0, 0) == 0 &&
 	    rule_count("masq") == 0 && rule_walk("lease", &s) == 1 &&
 	    s.oif_len == 1 && s.verdict[1] == NF_DROP,
 	    "lease: none yet (\"\"): no masquerade, a port's every packet out "
 	    "dropped");
 	memset(&s, 0, sizeof(s));
-	CHECK(net_nat_lease(NET_TAP_PREFIX, "eth0", 0x0A090000U,
+	tally_check(net_nat_lease(NET_TAP_PREFIX, "eth0", 0x0A090000U,
 	    0xFFFFFF00U, 0, 0) == 0 && rule_walk("masq", &s) == 1 &&
 	    strcmp(s.oif, "eth0") == 0 && s.oif_len == (int)sizeof("eth0"),
 	    "lease: the masquerade out the lease's NIC alone");
 	memset(&s, 0, sizeof(s));
-	CHECK(rule_walk("lease", &s) == 2 && strcmp(s.oif, "eth0") == 0 &&
+	tally_check(rule_walk("lease", &s) == 2 && strcmp(s.oif, "eth0") == 0 &&
 	    s.daddr[2] == 0x0A090000U && s.verdict[1] == NF_DROP &&
 	    s.verdict[2] == NF_DROP && s.lookup[1] == 0 &&
 	    s.lookup[2] == 1 && s.lookup_flags[2] == NFT_LOOKUP_F_INV,
 	    "lease: a port's packet out any other device, and to the lease's "
 	    "subnet from a source not in lan, dropped");
 	memset(&s, 0, sizeof(s));
-	CHECK(rule_walk("nowan-lease", &s) == 1 &&
+	tally_check(rule_walk("nowan-lease", &s) == 1 &&
 	    s.daddr[1] == 0x0A090000U && s.verdict[1] == NF_ACCEPT,
 	    "lease: nowan-lease accepts the lease's subnet");
 	memset(&s, 0, sizeof(s));
-	CHECK(net_nat_lease(NET_TAP_PREFIX, "eth0", 0xC0000200U,
+	tally_check(net_nat_lease(NET_TAP_PREFIX, "eth0", 0xC0000200U,
 	    0xFFFFFF00U, 0x0A090000U, 0xFFFFFF00U) == 0 &&
 	    rule_walk("lease", &s) == 3 && s.daddr[2] == 0xC0000200U &&
 	    s.daddr[3] == 0x0A090000U && rule_count("nowan-lease") == 1,
 	    "lease: a new subnet dropped, and the old one till the next; "
 	    "nowan-lease accepts the new alone");
-	CHECK(net_nat_lease(NET_TAP_PREFIX, "eth0", 0xC0000200U,
+	tally_check(net_nat_lease(NET_TAP_PREFIX, "eth0", 0xC0000200U,
 	    0xFFFFFF00U, 0xC0000200U, 0xFFFFFF00U) == 0 &&
 	    rule_count("lease") == 2 && rule_count("nowan-lease") == 1,
 	    "lease: the same subnet again, dropped once, accepted once");
 	memset(&s, 0, sizeof(s));
-	CHECK(net_nat_ensure(NET_TAP_PREFIX, NULL) == 0 &&
+	tally_check(net_nat_ensure(NET_TAP_PREFIX, NULL) == 0 &&
 	    rule_walk("masq", &s) == 1 && strcmp(s.oif, "eth0") == 0 &&
 	    rule_count("lease") == 2 && rule_count("nowan-lease") == 1,
 	    "lease: a launch's ensure leaves masq, lease and nowan-lease as "
@@ -703,18 +694,18 @@ test_lease_nets(void)
 	l.addr = htonl(0x0A090032U);		/* 10.9.0.50/24 */
 	l.mask = htonl(0xFFFFFF00U);
 	net_nat_lease_nets(&nd, &l, &n, &m, &on, &om);
-	CHECK(n == 0x0A090000U && m == 0xFFFFFF00U && on == 0 && om == 0,
+	tally_check(n == 0x0A090000U && m == 0xFFFFFF00U && on == 0 && om == 0,
 	    "lease nets: none held: the new subnet, no old one");
 	nd.bound = 1;
 	nd.lease.addr = htonl(0x0A09004DU);	/* 10.9.0.77/24 */
 	nd.lease.mask = htonl(0xFFFFFF00U);
 	net_nat_lease_nets(&nd, &l, &n, &m, &on, &om);
-	CHECK(n == 0x0A090000U && on == 0x0A090000U && om == 0xFFFFFF00U,
+	tally_check(n == 0x0A090000U && on == 0x0A090000U && om == 0xFFFFFF00U,
 	    "lease nets: the same subnet held: old and new the same");
 	nd.lease.addr = htonl(0xC0000205U);	/* 192.0.2.5/25 */
 	nd.lease.mask = htonl(0xFFFFFF80U);
 	net_nat_lease_nets(&nd, &l, &n, &m, &on, &om);
-	CHECK(n == 0x0A090000U && m == 0xFFFFFF00U && on == 0xC0000200U &&
+	tally_check(n == 0x0A090000U && m == 0xFFFFFF00U && on == 0xC0000200U &&
 	    om == 0xFFFFFF80U,
 	    "lease nets: another held: its own subnet and mask");
 }
@@ -725,10 +716,11 @@ main(void)
 	struct seen	 s;
 	uint32_t	 srv[2] = { 0x0A09007BU, 0x09090909U };
 
+	tally_unplanned();
 	test_ct_want();
 	test_lease_nets();
 	if (geteuid() != 0) {
-		CHECK(net_nat_ensure(NET_TAP_PREFIX, NULL) == -1,
+		tally_check(net_nat_ensure(NET_TAP_PREFIX, NULL) == -1,
 		    "ensure: without CAP_NET_ADMIN the kernel refuses it");
 		fprintf(stderr, "  note: not root; live rule not run\n");
 		goto done;
@@ -739,20 +731,21 @@ main(void)
 		goto done;
 	}
 
-	CHECK(!table_present(), "ensure: the table does not exist beforehand");
-	CHECK(net_nat_ensure(NET_TAP_PREFIX, NULL) == 0,
+	tally_check(!table_present(),
+	    "ensure: the table does not exist beforehand");
+	tally_check(net_nat_ensure(NET_TAP_PREFIX, NULL) == 0,
 	    "ensure: the ruleset is committed");
-	CHECK(table_present(), "ensure: the table is present afterwards");
+	tally_check(table_present(), "ensure: the table is present afterwards");
 	memset(&s, 0, sizeof(s));
-	CHECK(rule_walk("postrouting", &s) == 1 && !s.masq &&
+	tally_check(rule_walk("postrouting", &s) == 1 && !s.masq &&
 	    s.verdict[1] == NFT_JUMP && strcmp(s.chain[1], "masq") == 0 &&
 	    rule_count("masq") == 0 && rule_count("lease") == 0,
 	    "ensure: postrouting jumps to masq; masq and lease empty till "
 	    "net_nat_lease");
-	CHECK(rule_count("input") == 1,
+	tally_check(rule_count("input") == 1,
 	    "ensure: the input chain drops client -> router");
 	memset(&s, 0, sizeof(s));
-	CHECK(rule_walk("forward", &s) == 15 && s.ct[1] && !s.ct[2] &&
+	tally_check(rule_walk("forward", &s) == 15 && s.ct[1] && !s.ct[2] &&
 	    s.mask[1] == (NF_CT_STATE_INVALID_BIT |
 	    NF_CT_STATE_UNTRACKED_BIT) &&
 	    strcmp(s.first[14], "payload") == 0 && s.verdict[7] == NFT_JUMP &&
@@ -761,7 +754,7 @@ main(void)
 	    "ensure: fifteen forward rules, in the order written: invalid or "
 	    "untracked first; after the cap the jump to dns-fwd, uplink or "
 	    "none -- dom0's lease fills it too -- then to lease");
-	CHECK(s.lookup[9] == 0 && s.daddr[10] == 0x0A000000U &&
+	tally_check(s.lookup[9] == 0 && s.daddr[10] == 0x0A000000U &&
 	    s.daddr[11] == 0xAC100000U && s.daddr[12] == 0xC0A80000U &&
 	    s.daddr[13] == 0xA9FE0000U && s.lookup[10] == 1 &&
 	    s.lookup[11] == 1 && s.lookup[12] == 1 && s.lookup[13] == 1 &&
@@ -770,28 +763,28 @@ main(void)
 	    s.verdict[10] == NF_DROP && s.verdict[13] == NF_DROP,
 	    "ensure: client to client dropped, every source; the four LAN "
 	    "ranges dropped from a source not in lan");
-	CHECK(s.lookup[15] == 2 && s.lookup_flags[15] == 0 &&
+	tally_check(s.lookup[15] == 2 && s.lookup_flags[15] == 0 &&
 	    s.verdict[15] == NFT_JUMP && strcmp(s.chain[15], "nowan") == 0,
 	    "ensure: last, a source in nowan jumps to nowan");
-	CHECK(s.ct[4] && s.mask[4] == NF_CT_STATE_BIT(IP_CT_RELATED) &&
+	tally_check(s.ct[4] && s.mask[4] == NF_CT_STATE_BIT(IP_CT_RELATED) &&
 	    s.proto[4] == IPPROTO_ICMP && s.verdict[4] == NF_DROP &&
 	    !s.dynset[4],
 	    "ensure: fourth, after the source drops, a related ICMP error's "
 	    "drop (its quote not to its sender)");
-	CHECK(s.dynset[5] == 2 && s.ct[5] && s.verdict[5] == NF_DROP &&
+	tally_check(s.dynset[5] == 2 && s.ct[5] && s.verdict[5] == NF_DROP &&
 	    s.rate == NET_NAT_RATE && s.unit == 1 &&
 	    s.burst == NET_NAT_BURST && s.rate_type == NFT_LIMIT_PKTS &&
 	    s.rate_flags == NFT_LIMIT_F_INV && !s.dynset[4],
 	    "ensure: the rate fifth -- after the source drops -- a new flow's "
 	    "source added to rate, dropped over NET_NAT_RATE a second past a "
 	    "burst of NET_NAT_BURST");
-	CHECK(s.dynset[6] == 1 && s.ct[6] && s.verdict[6] == NF_DROP &&
+	tally_check(s.dynset[6] == 1 && s.ct[6] && s.verdict[6] == NF_DROP &&
 	    s.cap_count == NET_NAT_CAP &&
 	    s.cap_flags == NFT_CONNLIMIT_F_INV && !s.dynset[7],
 	    "ensure: the cap sixth, a new flow's source added to cap, dropped "
 	    "over NET_NAT_CAP");
 	memset(&s, 0, sizeof(s));
-	CHECK(rule_walk("nowan", &s) == 6 && s.daddr[1] == 0x0A000000U &&
+	tally_check(rule_walk("nowan", &s) == 6 && s.daddr[1] == 0x0A000000U &&
 	    s.daddr[2] == 0xAC100000U && s.daddr[3] == 0xC0A80000U &&
 	    s.daddr[4] == 0xA9FE0000U && s.verdict[1] == NF_ACCEPT &&
 	    s.verdict[4] == NF_ACCEPT && s.verdict[5] == NFT_JUMP &&
@@ -799,19 +792,20 @@ main(void)
 	    s.verdict[6] == NF_DROP && rule_count("nowan-lease") == 0,
 	    "ensure: nowan accepts the four LAN ranges, then jumps to "
 	    "nowan-lease, empty till net_nat_lease, and drops the rest");
-	CHECK(net_nat_reach(3, SESSION_REACH_LAN) == 0 &&
+	tally_check(net_nat_reach(3, SESSION_REACH_LAN) == 0 &&
 	    net_nat_reach(3, SESSION_REACH_FULL) == 0 &&
 	    net_nat_reach(3, SESSION_REACH_GUEST) == 0 &&
 	    net_nat_reach(3, SESSION_REACH_GUEST) == 0,
 	    "reach: each set, again and again, commits (a guest's twice: "
 	    "out of a set it is not in)");
 	errno = 0;
-	CHECK(net_nat_reach(3, SESSION_REACH_NONE) == -1 && errno == EINVAL &&
+	tally_check(net_nat_reach(3, SESSION_REACH_NONE) == -1 &&
+	    errno == EINVAL &&
 	    net_nat_reach(3, SESSION_REACH_FULL + 1) == -1 &&
 	    net_nat_reach(NET_TAP_MAX_INDEX, SESSION_REACH_LAN) == -1,
 	    "reach: none, past full, an index past the plan: EINVAL");
 	memset(&s, 0, sizeof(s));
-	CHECK(rule_walk("source", &s) == 2 &&
+	tally_check(rule_walk("source", &s) == 2 &&
 	    strcmp(s.first[1], "meta") == 0 &&
 	    strcmp(s.first[2], "meta") == 0 && s.daddr[2] == 0 &&
 	    s.fib[1] == (NFTA_FIB_F_SADDR | NFTA_FIB_F_IIF) &&
@@ -820,17 +814,18 @@ main(void)
 	    s.verdict[1] == NF_DROP && s.verdict[2] == NF_DROP,
 	    "ensure: the source chain: from a port, then a block source from "
 	    "any other device, each dropped with no route back out its device");
-	CHECK(rule_count("ntp-out") <= 0,
+	tally_check(rule_count("ntp-out") <= 0,
 	    "ensure: no uplink, no ntp-out rule");
 	test_lease();
-	CHECK(net_nat_ensure("tr0.", "up0") == 0,
+	tally_check(net_nat_ensure("tr0.", "up0") == 0,
 	    "ensure: a second call, the net VM's ports and uplink, commits");
 	memset(&s, 0, sizeof(s));
-	CHECK(rule_walk("postrouting", &s) == 1 && !s.masq &&
+	tally_check(rule_walk("postrouting", &s) == 1 && !s.masq &&
 	    s.verdict[1] == NFT_JUMP,
 	    "ensure: with an uplink too, postrouting only jumps to masq");
 	memset(&s, 0, sizeof(s));
-	CHECK(rule_count("input") == 1 && rule_walk("forward", &s) == 15 &&
+	tally_check(rule_count("input") == 1 && rule_walk("forward",
+	    &s) == 15 &&
 	    s.ct[1] && s.proto[4] == IPPROTO_ICMP && s.dynset[5] == 2 &&
 	    s.dynset[6] == 1 &&
 	    s.verdict[7] == NFT_JUMP && strcmp(s.chain[7], "dns-fwd") == 0 &&
@@ -839,18 +834,18 @@ main(void)
 	    "ensure: one input; fifteen forward: after the source drops the "
 	    "quote's drop, the rate and the cap, then the jump to dns-fwd -- "
 	    "DNS flows counted -- and then to lease");
-	CHECK(rule_count("source") == 2,
+	tally_check(rule_count("source") == 2,
 	    "ensure: a second call rebuilds the source chain, no more");
 	memset(&s, 0, sizeof(s));
-	CHECK(rule_walk("ntp-out", &s) == 1 && s.uid[1] == NET_NTP_UID &&
+	tally_check(rule_walk("ntp-out", &s) == 1 && s.uid[1] == NET_NTP_UID &&
 	    s.verdict[1] == NF_DROP,
 	    "ensure: ntp-out: every packet of _ntp (uid 123) dropped, "
 	    "until its servers are named");
-	CHECK(net_nat_ntp("up0", NULL, 0) == -1 &&
+	tally_check(net_nat_ntp("up0", NULL, 0) == -1 &&
 	    rule_count("ntp-out") == 1, "ntp: no servers: refused, nothing "
 	    "written");
 	memset(&s, 0, sizeof(s));
-	CHECK(net_nat_ntp("up0", srv, 2) == 0 &&
+	tally_check(net_nat_ntp("up0", srv, 2) == 0 &&
 	    rule_walk("ntp-out", &s) == 3 && s.uid[1] == NET_NTP_UID &&
 	    s.uid[2] == NET_NTP_UID && s.uid[3] == NET_NTP_UID &&
 	    s.daddr[1] == srv[0] && s.daddr[2] == srv[1] &&
@@ -861,13 +856,12 @@ main(void)
 	    "ntp: _ntp's udp to each server's 123 out up0 by its whole name "
 	    "accepted, the rest of _ntp dropped");
 	memset(&s, 0, sizeof(s));
-	CHECK(net_nat_ntp("up0", srv + 1, 1) == 0 &&
+	tally_check(net_nat_ntp("up0", srv + 1, 1) == 0 &&
 	    rule_walk("ntp-out", &s) == 2 && s.daddr[1] == srv[1],
 	    "ntp: a new list rewrites the chain whole");
 	test_dns();
 	test_ct_flush();
 
 done:
-	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures != 0);
+	return (tally_done());
 }

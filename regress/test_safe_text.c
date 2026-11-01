@@ -22,6 +22,7 @@
  */
 
 #include "lib/libswm/safe_text.h"
+#include "tally.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -79,16 +80,13 @@ main(void)
 {
 	char	buf[64];
 	size_t	i;
-	int	failures = 0;
 
+	tally_unplanned();
 	for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
 		memset(buf, 'Z', sizeof(buf));
-		if (safe_text(buf, rows[i].dstsz, rows[i].src) != buf ||
-		    strcmp(buf, rows[i].want) != 0) {
-			printf("  FAIL: %s: got \"%s\"\n", rows[i].why, buf);
-			failures++;
-		} else
-			printf("  PASS: %s\n", rows[i].why);
+		if (!tally_check(safe_text(buf, rows[i].dstsz, rows[i].src) ==
+		    buf && strcmp(buf, rows[i].want) == 0, "%s", rows[i].why))
+			tally_detail("got \"%s\"", buf);
 	}
 
 	/* The longest: far more than fits, cut at the last byte that does. */
@@ -99,22 +97,14 @@ main(void)
 		src[sizeof(src) - 1] = '\0';
 		memset(want, 'a', sizeof(want) - 1);
 		want[sizeof(want) - 1] = '\0';
-		if (strcmp(safe_text(buf, sizeof(buf), src), want) != 0) {
-			printf("  FAIL: the longest is cut to fit\n");
-			failures++;
-		} else
-			printf("  PASS: the longest is cut to fit\n");
+		tally_check(strcmp(safe_text(buf, sizeof(buf), src), want) == 0,
+		    "the longest is cut to fit");
 	}
 
 	/* A dstsz of 0 leaves dst untouched. */
 	memset(buf, 'Z', sizeof(buf));
-	if (safe_text(buf, 0, "abc") != buf || buf[0] != 'Z') {
-		printf("  FAIL: a dstsz of 0 wrote into dst\n");
-		failures++;
-	} else
-		printf("  PASS: a dstsz of 0 leaves dst untouched\n");
+	tally_check(safe_text(buf, 0, "abc") == buf && buf[0] == 'Z',
+	    "a dstsz of 0 leaves dst untouched");
 
-	printf("--- %zu cases, %d failed ---\n",
-	    sizeof(rows) / sizeof(rows[0]) + 2, failures);
-	return (failures != 0);
+	return (tally_done());
 }

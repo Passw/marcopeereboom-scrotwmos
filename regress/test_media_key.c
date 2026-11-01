@@ -42,6 +42,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "tally.h"
+
 #define MEDIA_INIT	"../scripts/appliance/media-init"
 #define WAIT_MS		5000
 #define POLL_NS		5000000L	/* 5 ms */
@@ -49,20 +51,6 @@
 static const char	script[] =
     "eval \"$(sed -n '/^key() {/,/^}/p' \"$1\")\"; key";
 
-static int	failures;
-static int	tests;
-
-static void
-check(int cond, const char *what)
-{
-	tests++;
-	if (cond) {
-		printf("  PASS: %s\n", what);
-	} else {
-		printf("  FAIL: %s\n", what);
-		failures++;
-	}
-}
 
 static long long
 now_ms(void)
@@ -206,21 +194,23 @@ main(void)
 	size_t	i;
 	int	sane, rc;
 
+	tally_unplanned();
 	if (access(MEDIA_INIT, R_OK) != 0)
 		err(1, "%s", MEDIA_INIT);
 	printf("=== media-init key(): Esc reboots, Enter powers off ===\n");
-	check(tty_opened_once(), "key() opens the tty once: a virtual console's "
+	tally_check(tty_opened_once(),
+	    "key() opens the tty once: a virtual console's "
 	    "settings go back to cooked at its last close");
 	for (i = 0; i < sizeof(legs) / sizeof(legs[0]); i++) {
 		rc = run_key(legs[i].before, legs[i].after, out, sizeof(out),
 		    &sane);
 		(void)snprintf(what, sizeof(what), "%s (said \"%s\")",
 		    legs[i].what, out);
-		check(rc == 0 && strcmp(out, legs[i].want) == 0, what);
+		tally_check(rc == 0 && strcmp(out, legs[i].want) == 0,
+		    "%s", what);
 		(void)snprintf(what, sizeof(what), "the tty is sane after: "
 		    "%s", legs[i].what);
-		check(rc == 0 && sane, what);
+		tally_check(rc == 0 && sane, "%s", what);
 	}
-	printf("test_media_key: %d tests, %d failed\n", tests, failures);
-	return (failures != 0);
+	return (tally_done());
 }

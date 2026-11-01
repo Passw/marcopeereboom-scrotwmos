@@ -43,6 +43,7 @@
 #define _GNU_SOURCE
 
 #include "vmm/virtio_pci.h"
+#include "tally.h"
 
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -82,17 +83,6 @@
 
 int	vmm_halt;
 
-static int	tests_run, tests_passed;
-
-#define CHECK(cond, name) do {						\
-	tests_run++;							\
-	if (cond) {							\
-		tests_passed++;						\
-		printf("  ok: %s\n", (name));				\
-	} else {							\
-		printf("  FAIL: %s\n", (name));				\
-	}								\
-} while (0)
 
 static struct vm	vm;
 static uint16_t		avail_idx;
@@ -432,7 +422,7 @@ test_function(void)
 	int		n, ok = 1;
 
 	printf("the function\n");
-	CHECK(cfg_rd(PCI_VENDOR_ID, 2) == 0x1af4 &&
+	tally_check(cfg_rd(PCI_VENDOR_ID, 2) == 0x1af4 &&
 	    cfg_rd(PCI_DEVICE_ID, 2) == 0x1044 &&
 	    cfg_rd(PCI_REVISION_ID, 1) == 1 &&
 	    cfg_rd(PCI_SUBSYSTEM_VENDOR_ID, 2) == 0x1af4 &&
@@ -441,12 +431,14 @@ test_function(void)
 	    cfg_rd(PCI_INTERRUPT_PIN, 1) == 0,
 	    "ids: 1af4:1044, revision 1, subsystem 1af4:0004, class 00ff00, "
 	    "no pin");
-	CHECK(bar0 == PCI_MEM32_BASE && bar2 == PCI_MEM32_BASE + VPCI_BAR_SIZE,
+	tally_check(bar0 == PCI_MEM32_BASE &&
+	    bar2 == PCI_MEM32_BASE + VPCI_BAR_SIZE,
 	    "BARs: 0 and 2 placed in the 32-bit window, in order");
 	command(0);			/* sized as Linux does, decode off */
 	cfg_wr(PCI_BASE_ADDRESS_0, 4, 0xffffffff);
 	cfg_wr(PCI_BASE_ADDRESS_2, 4, 0xffffffff);
-	CHECK(cfg_rd(PCI_BASE_ADDRESS_0, 4) == (uint32_t)~(VPCI_BAR_SIZE - 1) &&
+	tally_check(cfg_rd(PCI_BASE_ADDRESS_0,
+	    4) == (uint32_t)~(VPCI_BAR_SIZE - 1) &&
 	    cfg_rd(PCI_BASE_ADDRESS_2, 4) == (uint32_t)~(PCI_MSIX_BAR - 1) &&
 	    cfg_rd(PCI_BASE_ADDRESS_1, 4) == 0,
 	    "BARs: 16 KiB and 4 KiB, 32-bit, and no other");
@@ -455,7 +447,7 @@ test_function(void)
 	command(PCI_COMMAND_MEMORY);
 
 	at = cfg_rd(PCI_CAPABILITY_LIST, 1);
-	CHECK((cfg_rd(PCI_STATUS, 2) & PCI_STATUS_CAP_LIST) && at == 0x40,
+	tally_check((cfg_rd(PCI_STATUS, 2) & PCI_STATUS_CAP_LIST) && at == 0x40,
 	    "caps: the list from 0x40");
 	for (n = 0; n < 3; n++, at = cfg_rd(at + PCI_CAP_LIST_NEXT, 1)) {
 		if (at == 0 || (at & 3) != 0 ||
@@ -489,20 +481,21 @@ test_function(void)
 			ok = 0;
 		}
 	}
-	CHECK(ok && mult == 4 && seen == (1U << VIRTIO_PCI_CAP_COMMON_CFG |
+	tally_check(ok && mult == 4 &&
+	    seen == (1U << VIRTIO_PCI_CAP_COMMON_CFG |
 	    1U << VIRTIO_PCI_CAP_NOTIFY_CFG | 1U << VIRTIO_PCI_CAP_ISR_CFG),
 	    "caps: common at 0x0, notify at 0x3000 (multiplier 4), ISR at "
 	    "0x1000, all in BAR 0");
-	CHECK(at != 0 && at == msix_cap() &&
+	tally_check(at != 0 && at == msix_cap() &&
 	    cfg_rd(at + PCI_CAP_LIST_NEXT, 1) == 0 &&
 	    cfg_rd(at + PCI_MSIX_FLAGS, 2) == VPCI_NVEC - 1 &&
 	    cfg_rd(at + PCI_MSIX_TABLE, 4) == VPCI_MSIX_BAR &&
 	    cfg_rd(at + PCI_MSIX_PBA, 4) == (PCI_MSIX_PBA_OFF | VPCI_MSIX_BAR),
 	    "caps: then MSI-X, last, two vectors, the table and PBA in BAR 2");
 	cfg_wr(0x40 + VIRTIO_PCI_CAP_OFFSET, 4, 0x2000);
-	CHECK(cfg_rd(0x40 + VIRTIO_PCI_CAP_OFFSET, 4) == 0,
+	tally_check(cfg_rd(0x40 + VIRTIO_PCI_CAP_OFFSET, 4) == 0,
 	    "caps: read-only");
-	CHECK(kvm.nirqfd == VPCI_NVEC && kvm.commits == 0,
+	tally_check(kvm.nirqfd == VPCI_NVEC && kvm.commits == 0,
 	    "vectors: an irqfd each, nothing routed yet");
 }
 
@@ -514,13 +507,15 @@ test_features(void)
 	printf("features\n");
 	command(PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER);
 	com_wr(VIRTIO_PCI_COMMON_DFSELECT, 4, 0);
-	CHECK(com_rd(VIRTIO_PCI_COMMON_DF, 4) == 0, "offered: no low bit");
+	tally_check(com_rd(VIRTIO_PCI_COMMON_DF, 4) == 0,
+	    "offered: no low bit");
 	com_wr(VIRTIO_PCI_COMMON_DFSELECT, 4, 1);
-	CHECK(com_rd(VIRTIO_PCI_COMMON_DF, 4) == VF_VERSION_1,
+	tally_check(com_rd(VIRTIO_PCI_COMMON_DF, 4) == VF_VERSION_1,
 	    "offered: VERSION_1");
 	com_wr(VIRTIO_PCI_COMMON_DFSELECT, 4, 2);
-	CHECK(com_rd(VIRTIO_PCI_COMMON_DF, 4) == 0, "offered: nothing above");
-	CHECK(com_rd(VIRTIO_PCI_COMMON_NUMQ, 2) == 1, "one queue");
+	tally_check(com_rd(VIRTIO_PCI_COMMON_DF, 4) == 0,
+	    "offered: nothing above");
+	tally_check(com_rd(VIRTIO_PCI_COMMON_NUMQ, 2) == 1, "one queue");
 
 	com_wr(VIRTIO_PCI_COMMON_STATUS, 1, 0);
 	com_wr(VIRTIO_PCI_COMMON_STATUS, 1, st);
@@ -529,24 +524,24 @@ test_features(void)
 	com_wr(VIRTIO_PCI_COMMON_GFSELECT, 4, 1);
 	com_wr(VIRTIO_PCI_COMMON_GF, 4, VF_VERSION_1);
 	com_wr(VIRTIO_PCI_COMMON_STATUS, 1, st | VIRTIO_S_FEATURES_OK);
-	CHECK(com_rd(VIRTIO_PCI_COMMON_STATUS, 1) == st,
+	tally_check(com_rd(VIRTIO_PCI_COMMON_STATUS, 1) == st,
 	    "accepted: a bit not offered, no FEATURES_OK");
 	com_wr(VIRTIO_PCI_COMMON_GFSELECT, 4, 0);
 	com_wr(VIRTIO_PCI_COMMON_GF, 4, 0);
 	com_wr(VIRTIO_PCI_COMMON_GFSELECT, 4, 1);
 	com_wr(VIRTIO_PCI_COMMON_GF, 4, 0);
 	com_wr(VIRTIO_PCI_COMMON_STATUS, 1, st | VIRTIO_S_FEATURES_OK);
-	CHECK(com_rd(VIRTIO_PCI_COMMON_STATUS, 1) == st,
+	tally_check(com_rd(VIRTIO_PCI_COMMON_STATUS, 1) == st,
 	    "accepted: no VERSION_1, no FEATURES_OK");
 	com_wr(VIRTIO_PCI_COMMON_GF, 4, VF_VERSION_1);
 	com_wr(VIRTIO_PCI_COMMON_STATUS, 1, st | VIRTIO_S_FEATURES_OK);
-	CHECK(com_rd(VIRTIO_PCI_COMMON_STATUS, 1) ==
+	tally_check(com_rd(VIRTIO_PCI_COMMON_STATUS, 1) ==
 	    (st | VIRTIO_S_FEATURES_OK),
 	    "accepted: VERSION_1 alone, FEATURES_OK");
-	CHECK(com_rd(VIRTIO_PCI_COMMON_STATUS, 2) == 0 &&
+	tally_check(com_rd(VIRTIO_PCI_COMMON_STATUS, 2) == 0 &&
 	    com_rd(VIRTIO_PCI_COMMON_GF, 2) == 0,
 	    "a field at another width: 0");
-	CHECK(mm_rd(bar0 + VPCI_ISR, 1) == 0, "the ISR: 0, no INTx");
+	tally_check(mm_rd(bar0 + VPCI_ISR, 1) == 0, "the ISR: 0, no INTx");
 }
 
 static void
@@ -554,27 +549,27 @@ test_vectors(void)
 {
 	printf("the driver's vectors\n");
 	com_wr(VIRTIO_PCI_COMMON_STATUS, 1, 0);
-	CHECK(com_rd(VIRTIO_PCI_COMMON_MSIX, 2) == NOVEC &&
+	tally_check(com_rd(VIRTIO_PCI_COMMON_MSIX, 2) == NOVEC &&
 	    com_rd(VIRTIO_PCI_COMMON_Q_MSIX, 2) == NOVEC,
 	    "after a reset: no vector chosen");
 	com_wr(VIRTIO_PCI_COMMON_MSIX, 2, 1);
 	com_wr(VIRTIO_PCI_COMMON_Q_SELECT, 2, 0);
 	com_wr(VIRTIO_PCI_COMMON_Q_MSIX, 2, 0);
-	CHECK(com_rd(VIRTIO_PCI_COMMON_MSIX, 2) == 1 &&
+	tally_check(com_rd(VIRTIO_PCI_COMMON_MSIX, 2) == 1 &&
 	    com_rd(VIRTIO_PCI_COMMON_Q_MSIX, 2) == 0,
 	    "msix_config and queue_msix_vector read back");
 	com_wr(VIRTIO_PCI_COMMON_MSIX, 2, 2);
 	com_wr(VIRTIO_PCI_COMMON_Q_MSIX, 2, 2);
-	CHECK(com_rd(VIRTIO_PCI_COMMON_MSIX, 2) == NOVEC &&
+	tally_check(com_rd(VIRTIO_PCI_COMMON_MSIX, 2) == NOVEC &&
 	    com_rd(VIRTIO_PCI_COMMON_Q_MSIX, 2) == NOVEC,
 	    "a number at the table's size: 0xffff, refused");
 	com_wr(VIRTIO_PCI_COMMON_Q_MSIX, 2, 1);
 	com_wr(VIRTIO_PCI_COMMON_Q_SELECT, 2, 1);
-	CHECK(com_rd(VIRTIO_PCI_COMMON_Q_MSIX, 2) == NOVEC &&
+	tally_check(com_rd(VIRTIO_PCI_COMMON_Q_MSIX, 2) == NOVEC &&
 	    com_rd(VIRTIO_PCI_COMMON_Q_SIZE, 2) == 0,
 	    "a queue past the one: no size, no vector");
 	com_wr(VIRTIO_PCI_COMMON_Q_SELECT, 2, 0);
-	CHECK(com_rd(VIRTIO_PCI_COMMON_Q_SIZE, 2) == QNUM,
+	tally_check(com_rd(VIRTIO_PCI_COMMON_Q_SIZE, 2) == QNUM,
 	    "the queue's size: 64");
 }
 
@@ -586,42 +581,43 @@ test_serve(void)
 	printf("requests\n");
 	bring_up(0, 1);
 	u = one(4096);
-	CHECK(used_idx() == (uint16_t)(u + 1) && used_len(u) == 4096 &&
+	tally_check(used_idx() == (uint16_t)(u + 1) && used_len(u) == 4096 &&
 	    all(BUF, 4096, RANDOM) && gpa(BUF)[4096] == SENTINEL,
 	    "a chain of 4096 bytes: filled whole, its length said");
-	CHECK(fired(1) == 1 && fired(0) == 0,
+	tally_check(fired(1) == 1 && fired(0) == 0,
 	    "a vector each: the queue's fired once, msix_config's not "
 	    "(no configuration interrupt exists)");
 	u = one(8192);
-	CHECK(used_idx() == (uint16_t)(u + 1) && used_len(u) == 4096 &&
+	tally_check(used_idx() == (uint16_t)(u + 1) && used_len(u) == 4096 &&
 	    all(BUF, 4096, RANDOM) && all(BUF + 4096, 4096, SENTINEL),
 	    "a chain of 8192: filled to 4096, that length said");
-	CHECK(fired(1) == 1, "and fired once");
+	tally_check(fired(1) == 1, "and fired once");
 
 	rnd.short_max = 100;
 	u = one(4096);
-	CHECK(used_len(u) == 4096 && all(BUF, 4096, RANDOM),
+	tally_check(used_len(u) == 4096 && all(BUF, 4096, RANDOM),
 	    "getrandom short: the chain filled whole all the same");
 	rnd.short_max = 0;
 	rnd.eintr = 1;
 	rnd.calls = 0;
 	rnd.fails = 0;
 	u = one(4096);
-	CHECK(rnd.fails > 0 && used_len(u) == 4096 && all(BUF, 4096, RANDOM),
+	tally_check(rnd.fails > 0 && used_len(u) == 4096 && all(BUF, 4096,
+	    RANDOM),
 	    "getrandom EINTR: called again, the chain filled whole");
 	rnd.eintr = 0;
 	(void)fired(1);
 
 	bring_up(0, 0);
 	u = one(512);
-	CHECK(used_idx() == (uint16_t)(u + 1) && used_len(u) == 512 &&
+	tally_check(used_idx() == (uint16_t)(u + 1) && used_len(u) == 512 &&
 	    fired(0) == 1 && fired(1) == 0,
 	    "one vector shared: the queue fires it, once");
 	bring_up(0, NOVEC);
 	u = one(512);
-	CHECK(used_idx() == (uint16_t)(u + 1) && fired(0) == 0 &&
+	tally_check(used_idx() == (uint16_t)(u + 1) && fired(0) == 0 &&
 	    fired(1) == 0, "the queue's 0xffff: answered, nothing fired");
-	CHECK(halts == 0, "nothing hostile so far");
+	tally_check(halts == 0, "nothing hostile so far");
 }
 
 static void
@@ -633,21 +629,23 @@ test_master(void)
 	bring_up(0, 1);
 	command(PCI_COMMAND_MEMORY);
 	u = one(4096);
-	CHECK(used_idx() == u && all(BUF, 8192, SENTINEL) && fired(1) == 0,
+	tally_check(used_idx() == u && all(BUF, 8192, SENTINEL) &&
+	    fired(1) == 0,
 	    "cleared, a chain notified: nothing written, nothing fired");
-	CHECK(com_rd(VIRTIO_PCI_COMMON_STATUS, 1) == STATUS_LIVE &&
+	tally_check(com_rd(VIRTIO_PCI_COMMON_STATUS, 1) == STATUS_LIVE &&
 	    com_rd(VIRTIO_PCI_COMMON_Q_ENABLE, 2) == 1 &&
 	    com_rd(VIRTIO_PCI_COMMON_Q_MSIX, 2) == 1,
 	    "cleared: not a reset, the queue and status kept");
 	command(PCI_COMMAND_MEMORY);
-	CHECK(used_idx() == u, "a write that leaves it clear serves nothing");
+	tally_check(used_idx() == u,
+	    "a write that leaves it clear serves nothing");
 	command(PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER);
-	CHECK(used_idx() == (uint16_t)(u + 1) && used_len(u) == 4096 &&
+	tally_check(used_idx() == (uint16_t)(u + 1) && used_len(u) == 4096 &&
 	    all(BUF, 4096, RANDOM) && fired(1) == 1,
 	    "set again: the held chain served, fired once");
 	command(PCI_COMMAND_MEMORY);
 	command(PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER);
-	CHECK(used_idx() == (uint16_t)(u + 1) && fired(1) == 0,
+	tally_check(used_idx() == (uint16_t)(u + 1) && fired(1) == 0,
 	    "set again with nothing held: nothing");
 }
 
@@ -659,14 +657,15 @@ test_reset(void)
 	printf("reset\n");
 	bring_up(0, 1);
 	com_wr(VIRTIO_PCI_COMMON_STATUS, 1, 0);
-	CHECK(com_rd(VIRTIO_PCI_COMMON_STATUS, 1) == 0 &&
+	tally_check(com_rd(VIRTIO_PCI_COMMON_STATUS, 1) == 0 &&
 	    com_rd(VIRTIO_PCI_COMMON_Q_ENABLE, 2) == 0 &&
 	    com_rd(VIRTIO_PCI_COMMON_Q_DESCLO, 4) == 0 &&
 	    com_rd(VIRTIO_PCI_COMMON_Q_SIZE, 2) == QNUM &&
 	    com_rd(VIRTIO_PCI_COMMON_Q_MSIX, 2) == NOVEC,
 	    "status 0: the queue dropped, its size the most again");
 	u = one(4096);
-	CHECK(used_idx() == u && all(BUF, 4096, SENTINEL) && fired(1) == 0,
+	tally_check(used_idx() == u && all(BUF, 4096, SENTINEL) &&
+	    fired(1) == 0,
 	    "status 0: a notify serves nothing");
 }
 
@@ -683,7 +682,8 @@ test_hostile(void)
 	desc_set(1, BUF + 4096, 4096, DESC_F_WRITE, 0);
 	avail_push(0);
 	notify();
-	CHECK(halts == 1 && halt_why == VMM_HALT_HOSTILE && used_idx() == u &&
+	tally_check(halts == 1 && halt_why == VMM_HALT_HOSTILE &&
+	    used_idx() == u &&
 	    all(BUF, 8192, SENTINEL) && fired(1) == 0 &&
 	    (com_rd(VIRTIO_PCI_COMMON_STATUS, 1) & VIRTIO_S_NEEDS_RESET),
 	    "a chain with a buffer to read: hostile, nothing written");
@@ -692,7 +692,8 @@ test_hostile(void)
 	desc_set(0, RAM_SIZE - 100, 4096, DESC_F_WRITE, 0);
 	avail_push(0);
 	notify();
-	CHECK(halts == 2 && halt_why == VMM_HALT_HOSTILE && used_idx() == u &&
+	tally_check(halts == 2 && halt_why == VMM_HALT_HOSTILE &&
+	    used_idx() == u &&
 	    fired(1) == 0, "a buffer outside RAM: hostile");
 	bring_up(0, 1);
 	com_wr(VIRTIO_PCI_COMMON_STATUS, 1, 0);
@@ -700,7 +701,7 @@ test_hostile(void)
 	com_wr(VIRTIO_PCI_COMMON_Q_SIZE, 2, QNUM);
 	com_wr(VIRTIO_PCI_COMMON_Q_DESCLO, 4, (uint32_t)Q_DESC + 1);
 	com_wr(VIRTIO_PCI_COMMON_Q_ENABLE, 2, 1);
-	CHECK(halts == 3 && com_rd(VIRTIO_PCI_COMMON_Q_ENABLE, 2) == 0,
+	tally_check(halts == 3 && com_rd(VIRTIO_PCI_COMMON_Q_ENABLE, 2) == 0,
 	    "a ring misaligned at enable: hostile, the queue not enabled");
 }
 
@@ -717,6 +718,7 @@ main(void)
 	long	 pg = sysconf(_SC_PAGESIZE);
 	uint8_t	*map;
 
+	tally_unplanned();
 	(void)signal(SIGSEGV, fatal_handler);
 	(void)signal(SIGBUS, fatal_handler);
 	(void)signal(SIGALRM, fatal_handler);
@@ -747,9 +749,8 @@ main(void)
 	test_master();
 	test_reset();
 	test_hostile();
-	CHECK(pci_msix() == 1, "the filter gets the route rule");
+	tally_check(pci_msix() == 1, "the filter gets the route rule");
 	pci_stop();
 
-	printf("--- %d/%d passed ---\n", tests_passed, tests_run);
-	return (tests_passed == tests_run ? 0 : 1);
+	return (tally_done());
 }

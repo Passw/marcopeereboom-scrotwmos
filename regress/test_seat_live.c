@@ -20,6 +20,7 @@
  * that the code wlroots links accepts what we send.
  */
 #include "lib/libsession/seat.h"
+#include "tally.h"
 
 #include <sys/wait.h>
 #include <libseat.h>
@@ -55,43 +56,27 @@ int
 main(void)
 {
 	struct libseat	*seat;
-	int		 fd = -1, id, rc = 0;
+	int		 fd = -1, id;
 
+	tally_unplanned();
 	seat = libseat_open_seat(&listener, NULL);
-	if (seat == NULL) {
-		printf("  FAIL: libseat_open_seat: %s\n", strerror(errno));
-		return (1);
-	}
-	printf("  PASS: real libseat opened our seat\n");
+	if (!tally_check(seat != NULL, "real libseat opened our seat (%s)",
+	    seat != NULL ? "ok" : strerror(errno)))
+		return (tally_done());
 
 	if (libseat_dispatch(seat, 1000) < 0)
 		printf("  note: dispatch returned <0\n");
-	printf("  %s: seat enabled by our ENABLE_SEAT\n",
-	    enabled ? "PASS" : "FAIL");
-	if (!enabled)
-		rc = 1;
+	tally_check(enabled, "seat enabled by our ENABLE_SEAT");
 
 	id = libseat_open_device(seat, "/dev/dri/card0", &fd);
-	if (id < 0) {
-		printf("  FAIL: open_device(/dev/dri/card0): %s\n",
-		    strerror(errno));
-		rc = 1;
-	} else {
-		printf("  PASS: got DRM fd %d via SCM_RIGHTS (id %d)\n",
-		    fd, id);
-		if (libseat_close_device(seat, id) < 0) {
-			printf("  FAIL: close_device\n");
-			rc = 1;
-		} else
-			printf("  PASS: close_device accepted\n");
-	}
+	if (tally_check(id >= 0, "got DRM fd %d via SCM_RIGHTS (id %d): %s", fd,
+	    id, id >= 0 ? "ok" : strerror(errno)))
+		tally_check(libseat_close_device(seat, id) >= 0,
+		    "close_device accepted");
 
-	if (libseat_open_device(seat, "/etc/shadow", &fd) >= 0) {
-		printf("  FAIL: server handed out /etc/shadow\n");
-		rc = 1;
-	} else
-		printf("  PASS: /etc/shadow refused through the protocol\n");
+	tally_check(libseat_open_device(seat, "/etc/shadow", &fd) < 0,
+	    "/etc/shadow refused through the protocol");
 
 	libseat_close_seat(seat);
-	return (rc);
+	return (tally_done());
 }

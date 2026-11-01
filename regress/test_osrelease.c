@@ -25,6 +25,7 @@
  */
 
 #include "kernel/osrelease.h"
+#include "tally.h"
 
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -41,20 +42,6 @@
 
 #define WATCHDOG_S	20
 
-static int	failures;
-static int	tests;
-
-static void
-check(int cond, const char *what)
-{
-	tests++;
-	if (cond) {
-		printf("  PASS: %s\n", what);
-	} else {
-		printf("  FAIL: %s\n", what);
-		failures++;
-	}
-}
 
 static void
 fatal_handler(int sig)
@@ -135,6 +122,7 @@ main(void)
 	char	path[PATH_MAX], other[PATH_MAX];
 	size_t	i;
 
+	tally_unplanned();
 	signal(SIGALRM, fatal_handler);
 	alarm(WATCHDOG_S);
 	if (mkdtemp(dir) == NULL)
@@ -143,24 +131,24 @@ main(void)
 	snprintf(other, sizeof(other), "%s/other", dir);
 
 	printf("--- test_osrelease ---\n");
-	check(reads(path, NULL), "a missing file is nothing");
+	tally_check(reads(path, NULL), "a missing file is nothing");
 	for (i = 0; i < sizeof(texts) / sizeof(texts[0]); i++) {
 		put(path, texts[i].text);
-		check(reads(path, texts[i].want), texts[i].what);
+		tally_check(reads(path, texts[i].want), "%s", texts[i].what);
 	}
 	unlink(path);
 
 	/* The shapes a hostile disk can put at the path. */
 	if (mkfifo(path, 0644) != 0)
 		err(1, "mkfifo");
-	check(reads(path, NULL), "a fifo is nothing, and does not block");
+	tally_check(reads(path, NULL), "a fifo is nothing, and does not block");
 	unlink(path);
 
 	/* /etc/os-release is a link on Void, as os-release(5) has it. */
 	put(other, "ID=void\n");
 	if (symlink(other, path) != 0)
 		err(1, "symlink");
-	check(reads(path, "void"), "a link to a plain file is that file");
+	tally_check(reads(path, "void"), "a link to a plain file is that file");
 	unlink(path);
 	unlink(other);
 
@@ -180,7 +168,7 @@ main(void)
 		fputs("ID=void\n", f);	/* bytes 65532..65539: cut at 65536 */
 		if (fclose(f) != 0)
 			err(1, "write %s", path);
-		check(reads(path, NULL),
+		tally_check(reads(path, NULL),
 		    "an ID line cut by the cap is nothing");
 		f = fopen(path, "w");
 		if (f == NULL)
@@ -190,21 +178,21 @@ main(void)
 			fputs("NAME=x\n", f);
 		if (fclose(f) != 0)
 			err(1, "write %s", path);
-		check(reads(path, "void"),
+		tally_check(reads(path, "void"),
 		    "an ID line before the cap is read whatever follows");
 		unlink(path);
 	}
 
 	if (mkdir(path, 0755) != 0)
 		err(1, "mkdir");
-	check(reads(path, NULL), "a directory is nothing");
+	tally_check(reads(path, NULL), "a directory is nothing");
 	rmdir(path);
 
 	{
 		char	small[4];
 
 		put(path, "ID=void\n");
-		check(osrelease_id(path, small, sizeof(small)) == -1 &&
+		tally_check(osrelease_id(path, small, sizeof(small)) == -1 &&
 		    small[0] == '\0', "a name that does not fit is nothing");
 		unlink(path);
 	}
@@ -218,10 +206,10 @@ main(void)
 		char	v[65];
 
 		put(path, "LC_ALL=C\nLANG=en_US.UTF-8\n");
-		check(conf_value(path, "LANG=", v, sizeof(v)) == 0 &&
+		tally_check(conf_value(path, "LANG=", v, sizeof(v)) == 0 &&
 		    strcmp(v, "en_US.UTF-8") == 0,
 		    "a locale name, with its case and its territory");
-		check(conf_value(path, "LC_ALL=", v, sizeof(v)) == 0 &&
+		tally_check(conf_value(path, "LC_ALL=", v, sizeof(v)) == 0 &&
 		    strcmp(v, "C") == 0, "any key, not just ID");
 		unlink(path);
 
@@ -252,7 +240,7 @@ main(void)
 			fputs("LANG=smuggled\n", f);
 			fclose(f);
 		}
-		check(conf_value(path, "LANG=", v, sizeof(v)) == -1,
+		tally_check(conf_value(path, "LANG=", v, sizeof(v)) == -1,
 		    "a long line is one line, and cannot smuggle a key");
 		unlink(path);
 
@@ -277,19 +265,19 @@ main(void)
 			if (fclose(f) != 0)
 				err(1, "write %s", path);
 		}
-		check(conf_value(path, "LANG=", v, sizeof(v)) == -1,
+		tally_check(conf_value(path, "LANG=", v, sizeof(v)) == -1,
 		    "a locale line the cap cuts is nothing, not its first half");
 		unlink(path);
 
 		/* A fifo is not a file, and is not waited on. */
 		if (mkfifo(path, 0644) != 0)
 			err(1, "mkfifo");
-		check(conf_value(path, "LANG=", v, sizeof(v)) == -1,
+		tally_check(conf_value(path, "LANG=", v, sizeof(v)) == -1,
 		    "a fifo where the locale should be does not block");
 		unlink(path);
 
 		put(path, "LANG=en_US.UTF-8; rm -rf /\n");
-		check(conf_value(path, "LANG=", v, sizeof(v)) == -1,
+		tally_check(conf_value(path, "LANG=", v, sizeof(v)) == -1,
 		    "a locale that is not a name is nothing");
 		unlink(path);
 
@@ -311,14 +299,16 @@ main(void)
 			line[5 + CONF_LOCALE_MAX] = '\n';
 			line[6 + CONF_LOCALE_MAX] = '\0';
 			put(path, line);
-			check(conf_value(path, "LANG=", v, sizeof(v)) == 0 &&
+			tally_check(conf_value(path, "LANG=", v,
+			    sizeof(v)) == 0 &&
 			    strlen(v) == CONF_LOCALE_MAX,
 			    "a locale of exactly the longest length is read");
 			line[5 + CONF_LOCALE_MAX] = 'a';
 			line[6 + CONF_LOCALE_MAX] = '\n';
 			line[7 + CONF_LOCALE_MAX] = '\0';
 			put(path, line);
-			check(conf_value(path, "LANG=", v, sizeof(v)) == -1,
+			tally_check(conf_value(path, "LANG=", v,
+			    sizeof(v)) == -1,
 			    "one character longer is refused, not shortened");
 			unlink(path);
 		}
@@ -329,7 +319,7 @@ main(void)
 		 * caller runs with no LANG rather than with something
 		 * made up.
 		 */
-		check(conf_value(path, "LANG=", v, sizeof(v)) == -1,
+		tally_check(conf_value(path, "LANG=", v, sizeof(v)) == -1,
 		    "no locale file at all is nothing, not a default");
 
 		/*
@@ -339,9 +329,11 @@ main(void)
 		 * name can be a link into /dev.  Nothing may be opened
 		 * for reading until it is known to be a regular file.
 		 */
-		check(conf_value("/dev/zero", "LANG=", v, sizeof(v)) == -1,
+		tally_check(conf_value("/dev/zero", "LANG=", v,
+		    sizeof(v)) == -1,
 		    "a device where the locale should be is nothing");
-		check(conf_value("/dev/null", "LANG=", v, sizeof(v)) == -1,
+		tally_check(conf_value("/dev/null", "LANG=", v,
+		    sizeof(v)) == -1,
 		    "an empty device is nothing either");
 
 		/*
@@ -374,7 +366,7 @@ main(void)
 			usleep(200000);	/* let it reach the open */
 			(void)conf_value(path, "LANG=", v, sizeof(v));
 			usleep(200000);	/* and let it return if it did */
-			check(waitpid(p, &st, WNOHANG) == 0,
+			tally_check(waitpid(p, &st, WNOHANG) == 0,
 			    "the name is resolved without opening it");
 			(void)kill(p, SIGKILL);
 			(void)waitpid(p, &st, 0);
@@ -383,6 +375,5 @@ main(void)
 	}
 
 	rmdir(dir);
-	printf("--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures != 0);
+	return (tally_done());
 }

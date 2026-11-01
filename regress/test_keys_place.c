@@ -27,6 +27,7 @@
  */
 
 #include "lib/libkeys/keys.h"
+#include "tally.h"
 
 #include <signal.h>
 #include <stddef.h>
@@ -40,16 +41,6 @@
 #define REC_HDR		(KEYS_PLACE_REC_LEN - KEYS_SETTINGS_LEN - \
 			    KEYS_PLACE_HDR_LEN)
 
-static int	tests, failures;
-
-static void
-check(int ok, const char *what)
-{
-	tests++;
-	if (!ok)
-		failures++;
-	printf("  %s: %s\n", ok ? "PASS" : "FAIL", what);
-}
 
 static uint8_t	home[KEYS_HOME_KEY_LEN];
 
@@ -87,65 +78,66 @@ test_header(void)
 	uint8_t			mkey[KEYS_PLACE_KEY_LEN];
 
 	memset(home, 0x5a, sizeof(home));
-	check(keys_place_new(&p, home, "home-marco") == 0 && p.gen == 1,
+	tally_check(keys_place_new(&p, home, "home-marco") == 0 && p.gen == 1,
 	    "header: a new place, generation 1");
-	check(keys_place_header(&p, "pw", hdr, sizeof(hdr)) ==
+	tally_check(keys_place_header(&p, "pw", hdr, sizeof(hdr)) ==
 	    KEYS_PLACE_HDR_LEN, "header: made");
-	check(keys_place_open(hdr, sizeof(hdr), "pw", NULL, &q) == 0 &&
+	tally_check(keys_place_open(hdr, sizeof(hdr), "pw", NULL, &q) == 0 &&
 	    same_place(&p, &q), "header: opened by the password, all of it");
-	check(keys_place_open(hdr, sizeof(hdr), "nope", NULL, &q) == -1 &&
+	tally_check(keys_place_open(hdr, sizeof(hdr), "nope", NULL, &q) == -1 &&
 	    is_zero(&q, sizeof(q)), "header: a wrong password, nothing out");
-	check(keys_place_open(hdr, sizeof(hdr), NULL, p.master, &q) == 0 &&
+	tally_check(keys_place_open(hdr, sizeof(hdr), NULL, p.master,
+	    &q) == 0 &&
 	    same_place(&p, &q), "header: opened by the record's place master");
 	memset(master, 1, sizeof(master));
-	check(keys_place_open(hdr, sizeof(hdr), NULL, master, &q) == -1,
+	tally_check(keys_place_open(hdr, sizeof(hdr), NULL, master, &q) == -1,
 	    "header: a wrong place master, refused");
-	check(keys_place_open(hdr, sizeof(hdr) - 1, "pw", NULL, &q) == -1,
+	tally_check(keys_place_open(hdr, sizeof(hdr) - 1, "pw", NULL, &q) == -1,
 	    "header: short, refused");
 
 	/* A header the place shaped: a second slot, other rounds. */
 	memcpy(bad, hdr, sizeof(bad));
-	check(keys_deserialize(&kw, bad + 16, KEYS_WRAP_WIRE_LEN) == 0 &&
+	tally_check(keys_deserialize(&kw, bad + 16, KEYS_WRAP_WIRE_LEN) == 0 &&
 	    keys_slot_add(&kw, KEYS_SLOT_PASSWORD, p.master, "", "x", 8) == 1 &&
 	    keys_serialize(&kw, bad + 16, KEYS_WRAP_WIRE_LEN) ==
 	    KEYS_WRAP_WIRE_LEN && keys_place_open(bad, sizeof(bad), "pw", NULL,
 	    &q) == -1, "header: two slots, refused");
 	memcpy(bad, hdr, sizeof(bad));
-	check(keys_deserialize(&kw, bad + 16, KEYS_WRAP_WIRE_LEN) == 0 &&
+	tally_check(keys_deserialize(&kw, bad + 16, KEYS_WRAP_WIRE_LEN) == 0 &&
 	    keys_rewrap(&kw, 0, p.master, "", "pw", 8) == 0 &&
 	    keys_serialize(&kw, bad + 16, KEYS_WRAP_WIRE_LEN) ==
 	    KEYS_WRAP_WIRE_LEN && keys_place_open(bad, sizeof(bad), "pw", NULL,
 	    &q) == -1, "header: 8 rounds, not the place's, refused");
-	check(keys_place_verify(bad, sizeof(bad), &p) == -1,
+	tally_check(keys_place_verify(bad, sizeof(bad), &p) == -1,
 	    "verify: its sealed part whole, its container of 8 rounds: "
 	    "refused");
 	memcpy(bad, hdr, sizeof(bad));
 	bad[sizeof(bad) - 20] ^= 1;
-	check(keys_place_open(bad, sizeof(bad), "pw", NULL, &q) == -1,
+	tally_check(keys_place_open(bad, sizeof(bad), "pw", NULL, &q) == -1,
 	    "header: a byte of its sealed part changed, refused");
-	check(keys_place_verify(bad, sizeof(bad), &p) == -1,
+	tally_check(keys_place_verify(bad, sizeof(bad), &p) == -1,
 	    "verify: a byte of its sealed part changed, refused");
 
 	/* The monitor's check, no password: the record's master and gen. */
-	check(keys_place_verify(hdr, sizeof(hdr), &p) == 0,
+	tally_check(keys_place_verify(hdr, sizeof(hdr), &p) == 0,
 	    "verify: the header the record's, no password");
-	check(keys_place_verify(hdr, sizeof(hdr) - 1, &p) == -1,
+	tally_check(keys_place_verify(hdr, sizeof(hdr) - 1, &p) == -1,
 	    "verify: short, refused");
 	q = p;
 	q.gen = 5;
-	check(keys_place_header(&q, "pw", bad, sizeof(bad)) ==
+	tally_check(keys_place_header(&q, "pw", bad, sizeof(bad)) ==
 	    KEYS_PLACE_HDR_LEN && keys_place_verify(bad, sizeof(bad), &p) == -1,
 	    "verify: the record's master, another generation: refused");
 	q = p;
 	q.names[0] ^= 1;
-	check(keys_place_verify(hdr, sizeof(hdr), &q) == -1,
+	tally_check(keys_place_verify(hdr, sizeof(hdr), &q) == -1,
 	    "verify: a names key not the record's, refused");
 
 	/* A password change: a new place master, one more generation. */
 	memcpy(old, hdr, sizeof(old));
 	memcpy(master, p.master, sizeof(master));
 	memcpy(mkey, p.manifest, sizeof(mkey));
-	check(keys_place_rekey(&p) == 0 && p.gen == 2 &&
+	tally_check(keys_place_rekey(&p) == 0 && p.gen == 2 &&
 	    memcmp(master, p.master, sizeof(master)) != 0 &&
 	    memcmp(mkey, p.manifest, sizeof(mkey)) == 0 &&
 	    keys_place_header(&p, "new", hdr, sizeof(hdr)) ==
@@ -153,7 +145,7 @@ test_header(void)
 	    NULL, &q) == 0 && same_place(&p, &q),
 	    "rekey: a new master and generation, the manifest key kept, the "
 	    "new header opens");
-	check(keys_place_open(old, sizeof(old), "pw", NULL, &q) == 0 &&
+	tally_check(keys_place_open(old, sizeof(old), "pw", NULL, &q) == 0 &&
 	    q.gen == 1 && keys_place_open(old, sizeof(old), NULL, p.master,
 	    &q) == -1, "rekey: the old header the old one's, generation 1");
 	explicit_bzero(&p, sizeof(p));
@@ -169,30 +161,31 @@ test_record(void)
 	struct keys_place	q;
 
 	memset(&r, 0, sizeof(r));
-	check(keys_place_rec_build(&r, buf) == 0 &&
+	tally_check(keys_place_rec_build(&r, buf) == 0 &&
 	    is_zero(buf, sizeof(buf)) &&
 	    keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
 	    s.kind == KEYS_PLACE_NONE, "record: none, all zeros");
 	r.flags = KEYS_PLACE_TM_SET | KEYS_PLACE_TM_ON;
-	check(keys_place_rec_build(&r, buf) == 0 &&
+	tally_check(keys_place_rec_build(&r, buf) == 0 &&
 	    !is_zero(buf, sizeof(buf)) &&
 	    keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
 	    s.kind == KEYS_PLACE_NONE && s.flags == r.flags,
 	    "record: none, the switch set on, back as it was");
 	r.flags = KEYS_PLACE_TM_ON;
-	check(keys_place_rec_build(&r, buf) == -1,
+	tally_check(keys_place_rec_build(&r, buf) == -1,
 	    "record: none, the switch on but not set, refused");
 	r.flags = KEYS_PLACE_UNCLEAN;
-	check(keys_place_rec_build(&r, buf) == -1,
+	tally_check(keys_place_rec_build(&r, buf) == -1,
 	    "record: none, a flag of a place's, refused");
 	r.flags = KEYS_PLACE_TM_SET;
 	(void)keys_place_rec_build(&r, buf);
 	buf[100] = 1;
-	check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1 && s.flags == 0,
+	tally_check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1 &&
+	    s.flags == 0,
 	    "record: none, a byte past its flags not zero, refused");
 	memset(buf, 0, sizeof(buf));
 	buf[0] = 1;
-	check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1,
+	tally_check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1,
 	    "record: none, a version and no flag, refused");
 	r.flags = 0;
 	r.kind = KEYS_PLACE_SMB;
@@ -204,7 +197,7 @@ test_record(void)
 	r.flags = KEYS_PLACE_PENDING | KEYS_PLACE_UNCLEAN;
 	memset(r.old, 4, sizeof(r.old));
 	(void)keys_place_header(&r.place, "pw", r.hdr, sizeof(r.hdr));
-	check(keys_place_rec_build(&r, buf) == 0 &&
+	tally_check(keys_place_rec_build(&r, buf) == 0 &&
 	    keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
 	    s.kind == r.kind &&
 	    strcmp(s.addr, r.addr) == 0 && strcmp(s.pass, r.pass) == 0 &&
@@ -218,82 +211,85 @@ test_record(void)
 	    "record: an SMB place, a change pending, unclean, back as it was");
 	memcpy(other, r.hdr, sizeof(other));
 	memset(r.hdr, 0, sizeof(r.hdr));
-	check(keys_place_rec_build(&r, buf) == -1,
+	tally_check(keys_place_rec_build(&r, buf) == -1,
 	    "record: pending with no header, refused");
 	r.flags = 0;
 	memcpy(r.hdr, other, sizeof(r.hdr));
-	check(keys_place_rec_build(&r, buf) == 0 &&
+	tally_check(keys_place_rec_build(&r, buf) == 0 &&
 	    keys_place_rec_parse(buf, sizeof(buf), &s) == 0 && s.flags == 0 &&
 	    memcmp(s.hdr, r.hdr, sizeof(r.hdr)) == 0,
 	    "record: no change pending, the current header kept, back as it "
 	    "was");
 	memset(r.hdr, 0x33, sizeof(r.hdr));
-	check(keys_place_rec_build(&r, buf) == -1,
+	tally_check(keys_place_rec_build(&r, buf) == -1,
 	    "record: a header of no place, refused");
 	q = r.place;
 	(void)keys_place_rekey(&q);
 	(void)keys_place_header(&q, "pw", r.hdr, sizeof(r.hdr));
-	check(keys_place_rec_build(&r, buf) == -1,
+	tally_check(keys_place_rec_build(&r, buf) == -1,
 	    "record: a header of another generation, refused");
 	memcpy(r.hdr, other, sizeof(r.hdr));
 	r.flags = KEYS_PLACE_PENDING;
 	(void)keys_place_rec_build(&r, buf);
 	memset(buf + REC_HDR, 0, KEYS_PLACE_HDR_LEN);
-	check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1,
+	tally_check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1,
 	    "record: pending, its header gone, refused");
 	r.flags = 0;
 	(void)keys_place_rec_build(&r, buf);
 	memset(buf + REC_HDR, 0, KEYS_PLACE_HDR_LEN);
-	check(keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
+	tally_check(keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
 	    keys_place_hdr_none(s.hdr), "record: made before it kept the "
 	    "header (none, not pending): read, its header none");
 	memset(r.hdr, 0, sizeof(r.hdr));
 	r.flags = 0x10;
-	check(keys_place_rec_build(&r, buf) == -1,
+	tally_check(keys_place_rec_build(&r, buf) == -1,
 	    "record: a flag not one, refused");
 	r.flags = KEYS_PLACE_TM_ON;
-	check(keys_place_rec_build(&r, buf) == -1,
+	tally_check(keys_place_rec_build(&r, buf) == -1,
 	    "record: the switch on but not set, refused");
 	r.flags = KEYS_PLACE_TM_SET;
-	check(keys_place_rec_build(&r, buf) == 0 &&
+	tally_check(keys_place_rec_build(&r, buf) == 0 &&
 	    keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
 	    s.flags == KEYS_PLACE_TM_SET && s.kind == KEYS_PLACE_SMB,
 	    "record: a place with the switch set off, back as it was");
 	r.flags = 0;
 	(void)keys_place_rec_build(&r, buf);
 	buf[4] = 9;
-	check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1 && s.kind == 0,
+	tally_check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1 &&
+	    s.kind == 0,
 	    "record: a kind not one, refused, nothing out");
 	(void)keys_place_rec_build(&r, buf);
 	buf[12] = 1;
-	check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1 && s.kind == 0,
+	tally_check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1 &&
+	    s.kind == 0,
 	    "record: its zero word not zero, refused");
 	/* The address at 16, the flags and the zero word before it intact. */
 	(void)keys_place_rec_build(&r, buf);
 	memset(buf + 16, 'a', KEYS_PLACE_ADDR_MAX);
-	check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1 && s.kind == 0,
+	tally_check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1 &&
+	    s.kind == 0,
 	    "record: an address with no NUL, refused");
 	memset(r.addr, 'a', sizeof(r.addr) - 1);
 	r.addr[sizeof(r.addr) - 1] = '\0';
-	check(keys_place_rec_build(&r, buf) == 0 &&
+	tally_check(keys_place_rec_build(&r, buf) == 0 &&
 	    keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
 	    strcmp(s.addr, r.addr) == 0,
 	    "record: the longest address, back whole");
 
 	/* The last scrub's time: kept, and never before the epoch. */
 	r.scrubbed = 1792900000;
-	check(keys_place_rec_build(&r, buf) == 0 &&
+	tally_check(keys_place_rec_build(&r, buf) == 0 &&
 	    keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
 	    s.scrubbed == r.scrubbed,
 	    "record: the last scrub's time, back as it was");
 	r.scrubbed = -1;
-	check(keys_place_rec_build(&r, buf) == -1,
+	tally_check(keys_place_rec_build(&r, buf) == -1,
 	    "record: a scrub before the epoch, refused");
 	r.scrubbed = 0;
 	(void)keys_place_rec_build(&r, buf);
 	buf[REC_HDR -
 	    KEYS_PLACE_ANCHOR_LEN - 1] = 0x80;
-	check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1,
+	tally_check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1,
 	    "record: a scrub time with its sign bit set, refused");
 
 	/* The anchor's fields (D21). */
@@ -307,24 +303,24 @@ test_record(void)
 	r.anchor.size = 1ULL << 34;
 	r.anchor.btime = 1792900000;
 	r.anchor.btime_ns = 999999999;
-	check(keys_place_rec_build(&r, buf) == 0 &&
+	tally_check(keys_place_rec_build(&r, buf) == 0 &&
 	    keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
 	    memcmp(&s.anchor, &r.anchor, sizeof(r.anchor)) == 0,
 	    "record: the anchor's fields, back as they were");
 	r.anchor.copy[3] = 'G';
-	check(keys_place_rec_build(&r, buf) == -1,
+	tally_check(keys_place_rec_build(&r, buf) == -1,
 	    "record: an anchor's copy name not hex, refused");
 	r.anchor.copy[3] = 'a';
 	r.anchor.seq = 0;
-	check(keys_place_rec_build(&r, buf) == -1,
+	tally_check(keys_place_rec_build(&r, buf) == -1,
 	    "record: an anchor of sequence 0, refused");
 	r.anchor.seq = 7;
 	(void)keys_place_rec_build(&r, buf);
 	buf[REC_HDR - 1] = 1;
-	check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1,
+	tally_check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1,
 	    "record: the anchor's zero word not zero, refused");
 	memset(&r.anchor, 0, sizeof(r.anchor));
-	check(keys_place_rec_build(&r, buf) == 0 &&
+	tally_check(keys_place_rec_build(&r, buf) == 0 &&
 	    keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
 	    s.anchor.copy[0] == '\0',
 	    "record: no anchor yet, back none");
@@ -342,7 +338,7 @@ test_anchor_name(void)
 
 	memset(m, 1, sizeof(m));
 	memset(o, 2, sizeof(o));
-	check(keys_anchor_name(m, "home-marco", a) == 0 &&
+	tally_check(keys_anchor_name(m, "home-marco", a) == 0 &&
 	    strlen(a) == KEYS_POINT_NAME_LEN &&
 	    keys_anchor_name(m, "home-marco", b) == 0 && strcmp(a, b) == 0 &&
 	    keys_anchor_name(m, "home-ab", c) == 0 && strcmp(a, c) != 0 &&
@@ -350,7 +346,7 @@ test_anchor_name(void)
 	    keys_point_name(m, "home-marco", "anchor", b) == 0 &&
 	    strcmp(a, b) != 0,
 	    "anchor name: a point's length, its own, per home and master");
-	check(keys_anchor_name(m, "", a) == -1 && a[0] == '\0' &&
+	tally_check(keys_anchor_name(m, "", a) == -1 && a[0] == '\0' &&
 	    keys_anchor_name(m, "a b", a) == -1,
 	    "anchor name: no label, or one with a space, refused");
 }
@@ -375,17 +371,17 @@ test_walk(void)
 		for (k = 0; k < 8; k++)
 			le[8 * i + k] = (uint8_t)(host[i] >> (8 * k));
 	keys_manifest_run(le, 3, &off, &len);
-	check(off == 3 << 20 && len == 8192, "walk: a run decoded, le64");
+	tally_check(off == 3 << 20 && len == 8192, "walk: a run decoded, le64");
 	keys_chunk_walk_init(&w, le, 4, 20);
 	while (n < 8 && keys_chunk_walk_next(&w, &c, &k)) {
 		got[n++] = c;
 		got[n++] = k;
 	}
-	check(n == 6 && got[0] == 0 && got[1] == 0 && got[2] == 1 &&
+	tally_check(n == 6 && got[0] == 0 && got[1] == 0 && got[2] == 1 &&
 	    got[3] == 1 && got[4] == 3 && got[5] == 2 &&
 	    !keys_chunk_walk_next(&w, &c, &k), "walk: chunks 0, 1 and 3, "
 	    "hashes 0, 1 and 2: the shared chunk and the one inside it once");
-	check(keys_manifest_touched(host, 4, 20) == 3,
+	tally_check(keys_manifest_touched(host, 4, 20) == 3,
 	    "walk: the build's count, host order, the same");
 }
 
@@ -412,11 +408,12 @@ test_manifest(void)
 	keys_chunk_hash("def", 3, chunks + 3 * KEYS_CHUNK_HASH_LEN);
 	len = keys_manifest_len(m.nruns, m.size, m.shift,
 	    keys_manifest_touched(runs, m.nruns, m.shift));
-	check(m.shift == 20 && len == 64 + 2 * 16 + 2 * KEYS_CHUNK_HASH_LEN,
+	tally_check(m.shift == 20 &&
+	    len == 64 + 2 * 16 + 2 * KEYS_CHUNK_HASH_LEN,
 	    "manifest: its length, the runs and a hash a chunk they touch");
 	pt = malloc(len);
 	sealed = malloc(len + KEYS_BLOB_OVERHEAD);
-	check(pt != NULL && sealed != NULL &&
+	tally_check(pt != NULL && sealed != NULL &&
 	    keys_manifest_build(&m, runs, chunks, pt, len) == len &&
 	    keys_manifest_parse(pt, len, &n, &r, &c) == 0 && n.seq == 3 &&
 	    n.size == m.size && n.nruns == 2 && n.shift == 20 &&
@@ -427,7 +424,7 @@ test_manifest(void)
 	{
 		uint8_t	dense[4 * KEYS_CHUNK_HASH_LEN];
 
-		check(keys_manifest_expand(&n, r, c, dense) == 0 &&
+		tally_check(keys_manifest_expand(&n, r, c, dense) == 0 &&
 		    memcmp(dense, chunks, sizeof(dense)) == 0,
 		    "manifest: expanded, a hash a chunk, zeros for the holes");
 	}
@@ -436,35 +433,36 @@ test_manifest(void)
 	(void)keys_copy_name(key, "20261024T20Z", cname);
 	slen = keys_blob_seal(key, cname, pt, len, sealed,
 	    len + KEYS_BLOB_OVERHEAD);
-	check(slen == len + KEYS_BLOB_OVERHEAD,
+	tally_check(slen == len + KEYS_BLOB_OVERHEAD,
 	    "manifest: sealed for its copy");
 	open = malloc(slen);
 	memcpy(open, sealed, slen);
-	check(keys_blob_open(key, "beef", open, slen, &got, &olen) == -1,
+	tally_check(keys_blob_open(key, "beef", open, slen, &got, &olen) == -1,
 	    "manifest: under another copy's name, refused");
 	memcpy(open, sealed, slen);
-	check(keys_blob_open(key, cname, open, slen, &got, &olen) == 0 &&
+	tally_check(keys_blob_open(key, cname, open, slen, &got, &olen) == 0 &&
 	    olen == len, "manifest: under its own, opened");
 	runs[2] = 2048;			/* the second before the first ends */
 	{
 		size_t	l2 = keys_manifest_build(&m, runs, chunks, pt, len);
 
-		check(l2 != 0 && keys_manifest_parse(pt, l2, &n, &r, &c) == -1,
+		tally_check(l2 != 0 && keys_manifest_parse(pt, l2, &n, &r,
+		    &c) == -1,
 		    "manifest: runs out of order, refused");
 	}
 	runs[2] = 3 << 20;
 	runs[3] = m.size;		/* past the size */
-	check(keys_manifest_build(&m, runs, chunks, pt, len) == 0,
+	tally_check(keys_manifest_build(&m, runs, chunks, pt, len) == 0,
 	    "manifest: a run past the size, refused");
 	runs[3] = 8192;
 	(void)keys_manifest_build(&m, runs, chunks, pt, len);
 	pt[48] = 19;			/* a chunk under 1 MiB */
-	check(keys_manifest_parse(pt, len, &n, &r, &c) == -1,
+	tally_check(keys_manifest_parse(pt, len, &n, &r, &c) == -1,
 	    "manifest: a shift not one, refused");
 	pt[48] = 21;			/* not the size's own chunk */
-	check(keys_manifest_parse(pt, len, &n, &r, &c) == -1,
+	tally_check(keys_manifest_parse(pt, len, &n, &r, &c) == -1,
 	    "manifest: a shift not the size's, refused");
-	check(keys_manifest_build(&m, runs, chunks, pt, len) == len &&
+	tally_check(keys_manifest_build(&m, runs, chunks, pt, len) == len &&
 	    keys_manifest_parse(pt, len - 1, &n, &r, &c) == -1,
 	    "manifest: a length not its own, refused");
 	free(pt);
@@ -493,7 +491,7 @@ test_manifest(void)
 		dense = calloc((size_t)nch, KEYS_CHUNK_HASH_LEN);
 		blen = keys_manifest_len(m.nruns, m.size, m.shift,
 		    keys_manifest_touched(big, m.nruns, m.shift));
-		check(m.shift == 21 && nch == 1ULL << 20 && blen == 64 +
+		tally_check(m.shift == 21 && nch == 1ULL << 20 && blen == 64 +
 		    3 * 16 + 4 * KEYS_CHUNK_HASH_LEN,
 		    "manifest: 2 TiB, 2 MiB chunks, four touched, a small one");
 		ok = dense != NULL && (bpt = malloc(blen)) != NULL;
@@ -520,9 +518,10 @@ test_manifest(void)
 			}
 			free(bpt);
 		}
-		check(ok, "manifest: 2 TiB built, parsed, expanded back whole");
+		tally_check(ok,
+		    "manifest: 2 TiB built, parsed, expanded back whole");
 		free(dense);
-		check(keys_manifest_shift(16ULL << 40) == 24 &&
+		tally_check(keys_manifest_shift(16ULL << 40) == 24 &&
 		    keys_manifest_shift((16ULL << 40) + 1) == 0,
 		    "manifest: 16 TiB the most, past it refused");
 	}
@@ -539,17 +538,18 @@ test_names(void)
 
 	memset(k1, 1, sizeof(k1));
 	memset(k2, 2, sizeof(k2));
-	check(keys_copy_name(k1, "20261024T20Z", a) == 0 &&
+	tally_check(keys_copy_name(k1, "20261024T20Z", a) == 0 &&
 	    strlen(a) == KEYS_COPY_NAME_LEN && keys_copy_name(k1,
 	    "20261024T20Z", b) == 0 && strcmp(a, b) == 0,
 	    "names: a copy's name, the same each time");
-	check(keys_copy_name(k1, "20261024T21Z", b) == 0 && strcmp(a, b) != 0 &&
+	tally_check(keys_copy_name(k1, "20261024T21Z", b) == 0 && strcmp(a,
+	    b) != 0 &&
 	    keys_copy_name(k2, "20261024T20Z", c) == 0 && strcmp(a, c) != 0,
 	    "names: another hour's, another key's, not it");
-	check(keys_copy_name(k1, "", b) == -1 && b[0] == '\0',
+	tally_check(keys_copy_name(k1, "", b) == -1 && b[0] == '\0',
 	    "names: no hour, refused");
 	memset(master, 9, sizeof(master));
-	check(keys_blob_name(master, KEYS_BLOB_PLACE, NULL, d) == 0 &&
+	tally_check(keys_blob_name(master, KEYS_BLOB_PLACE, NULL, d) == 0 &&
 	    keys_blob_name(master, KEYS_BLOB_SHARE, NULL, e) == 0 &&
 	    strcmp(d, e) != 0 && keys_blob_name(master, KEYS_BLOB_PLACE, "u",
 	    e) == -1, "names: the record's blob, one per master, its own");
@@ -596,14 +596,14 @@ test_settings(void)
 	set.cursor = KEYS_SET_CURSOR_MIN;
 	memset(&r, 0, sizeof(r));
 	r.settings = set;
-	check(keys_place_rec_build(&r, buf) == 0 &&
+	tally_check(keys_place_rec_build(&r, buf) == 0 &&
 	    !is_zero(buf, sizeof(buf)) &&
 	    keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
 	    s.kind == KEYS_PLACE_NONE && s.flags == 0 &&
 	    memcmp(&s.settings, &set, sizeof(set)) == 0,
 	    "settings: none, a setting set, back as it was");
 	r.flags = KEYS_PLACE_TM_SET;
-	check(keys_place_rec_build(&r, buf) == 0 &&
+	tally_check(keys_place_rec_build(&r, buf) == 0 &&
 	    keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
 	    s.flags == r.flags &&
 	    memcmp(&s.settings, &set, sizeof(set)) == 0,
@@ -611,22 +611,22 @@ test_settings(void)
 	r.flags = 0;
 	(void)keys_place_rec_build(&r, buf);
 	buf[100] = 1;
-	check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1,
+	tally_check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1,
 	    "settings: none, a byte before the settings not zero, refused");
 	(void)keys_place_rec_build(&r, buf);
 	buf[KEYS_PLACE_REC_LEN - 1] = 1;
-	check(keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
+	tally_check(keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
 	    s.kind == KEYS_PLACE_NONE && is_zero(&s.settings,
 	    sizeof(s.settings)), "settings: the block's last byte not zero, "
 	    "none read, its settings the defaults");
 	(void)keys_place_rec_build(&r, buf);
 	buf[0] = 1;
-	check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1,
+	tally_check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1,
 	    "settings: version 1 at version 2's length, refused");
 	r.flags = KEYS_PLACE_TM_SET;
 	(void)keys_place_rec_build(&r, buf);
 	buf[KEYS_PLACE_REC_LEN - KEYS_SETTINGS_LEN] = KEYS_SET_SPEED_MAX + 1;
-	check(keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
+	tally_check(keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
 	    s.flags == KEYS_PLACE_TM_SET && is_zero(&s.settings,
 	    sizeof(s.settings)), "settings: a speed past the most, the "
 	    "settings the defaults, the switch kept");
@@ -639,52 +639,53 @@ test_settings(void)
 		    (void *)&v8 : (void *)&v16, bad[i].len);
 		(void)snprintf(what, sizeof(what), "settings: %s, refused",
 		    bad[i].what);
-		check(keys_settings_ok(&r.settings) == 0 &&
-		    keys_place_rec_build(&r, buf) == -1, what);
+		tally_check(keys_settings_ok(&r.settings) == 0 &&
+		    keys_place_rec_build(&r, buf) == -1, "%s", what);
 	}
 	r.settings = set;
 	r.kind = KEYS_PLACE_USB;
 	(void)snprintf(r.addr, sizeof(r.addr), "usb:1234/backups");
 	(void)keys_place_new(&r.place, home, "home-marco");
 	(void)keys_place_header(&r.place, "pw", r.hdr, sizeof(r.hdr));
-	check(keys_place_rec_build(&r, buf) == 0 &&
+	tally_check(keys_place_rec_build(&r, buf) == 0 &&
 	    keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
 	    s.kind == KEYS_PLACE_USB &&
 	    memcmp(&s.settings, &set, sizeof(set)) == 0 &&
 	    memcmp(s.hdr, r.hdr, sizeof(r.hdr)) == 0,
 	    "settings: a place's, its header and settings both back");
 	buf[KEYS_PLACE_REC_LEN - KEYS_SETTINGS_LEN + 7] = 0xff;	/* the delay */
-	check(keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
+	tally_check(keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
 	    s.kind == KEYS_PLACE_USB && is_zero(&s.settings,
 	    sizeof(s.settings)) && memcmp(s.hdr, r.hdr, sizeof(r.hdr)) == 0,
 	    "settings: a place's that do not read, the defaults, the place "
 	    "kept");
 	(void)keys_place_rec_build(&r, buf);
 	buf[0] = 1;
-	check(keys_place_rec_parse(buf, KEYS_PLACE_REC_V1_LEN, &s) == 0 &&
+	tally_check(keys_place_rec_parse(buf, KEYS_PLACE_REC_V1_LEN, &s) == 0 &&
 	    s.kind == KEYS_PLACE_USB && is_zero(&s.settings,
 	    sizeof(s.settings)) && memcmp(s.hdr, r.hdr, sizeof(r.hdr)) == 0,
 	    "settings: a version 1 place, read with the defaults");
 	buf[0] = KEYS_PLACE_REC_VERSION;
-	check(keys_place_rec_parse(buf, KEYS_PLACE_REC_V1_LEN, &s) == -1,
+	tally_check(keys_place_rec_parse(buf, KEYS_PLACE_REC_V1_LEN, &s) == -1,
 	    "settings: version 2 at version 1's length, refused");
-	check(keys_place_rec_parse(buf, KEYS_PLACE_REC_V1_LEN + 1, &s) == -1,
+	tally_check(keys_place_rec_parse(buf, KEYS_PLACE_REC_V1_LEN + 1,
+	    &s) == -1,
 	    "settings: a record of neither length, refused");
 	memset(buf, 0, sizeof(buf));
 	buf[0] = 1;
 	buf[8] = KEYS_PLACE_TM_SET;
-	check(keys_place_rec_parse(buf, KEYS_PLACE_REC_V1_LEN, &s) == 0 &&
+	tally_check(keys_place_rec_parse(buf, KEYS_PLACE_REC_V1_LEN, &s) == 0 &&
 	    s.kind == KEYS_PLACE_NONE && s.flags == KEYS_PLACE_TM_SET,
 	    "settings: a version 1 none, the switch set, read");
 	buf[8] = 0;
-	check(keys_place_rec_parse(buf, KEYS_PLACE_REC_V1_LEN, &s) == -1,
+	tally_check(keys_place_rec_parse(buf, KEYS_PLACE_REC_V1_LEN, &s) == -1,
 	    "settings: a version 1 none, a version and no flag, refused");
 	buf[0] = 0;
-	check(keys_place_rec_parse(buf, KEYS_PLACE_REC_V1_LEN, &s) == 0 &&
+	tally_check(keys_place_rec_parse(buf, KEYS_PLACE_REC_V1_LEN, &s) == 0 &&
 	    s.kind == KEYS_PLACE_NONE, "settings: a version 1 none, all "
 	    "zeros, read");
 	memset(&r.settings, 0, sizeof(r.settings));
-	check(keys_place_rec_build(&r, buf) == 0 &&
+	tally_check(keys_place_rec_build(&r, buf) == 0 &&
 	    is_zero(buf + KEYS_PLACE_REC_LEN - KEYS_SETTINGS_LEN,
 	    KEYS_SETTINGS_LEN), "settings: none set, the block zeros");
 	explicit_bzero(&r, sizeof(r));
@@ -694,6 +695,7 @@ test_settings(void)
 int
 main(void)
 {
+	tally_unplanned();
 	(void)signal(SIGALRM, SIG_DFL);
 	(void)alarm(WATCHDOG_S);
 	printf("a backup place's keys:\n");
@@ -704,6 +706,5 @@ main(void)
 	test_walk();
 	test_names();
 	test_anchor_name();
-	printf("--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures > 0);
+	return (tally_done());
 }

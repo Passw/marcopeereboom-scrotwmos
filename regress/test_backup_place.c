@@ -63,12 +63,6 @@
 
 static int	no_part(void);
 
-static void
-check(int ok, const char *what)
-{
-	(void)tally_check(ok, "%s", what);
-}
-
 /*
  * A place whose file system refuses O_DIRECT, while refuse_direct: every
  * openat of place.c here, the rest as the kernel answers.
@@ -231,19 +225,22 @@ test_wire(void)
 	struct backup_hdr	h;
 	char			long_name[BACKUP_NAME_MAX + 1];
 
-	check(backup_name_ok("0a1b.m") && backup_name_ok("h0") &&
+	tally_check(backup_name_ok("0a1b.m") && backup_name_ok("h0") &&
 	    !backup_name_ok("") && !backup_name_ok(".x") &&
 	    !backup_name_ok("..") && !backup_name_ok("a/b") &&
 	    !backup_name_ok("A"), "wire: a place name, [0-9a-z.] only");
 	memset(long_name, 'a', sizeof(long_name));
-	check(!backup_name_ok(long_name), "wire: a name with no NUL inside");
+	tally_check(!backup_name_ok(long_name),
+	    "wire: a name with no NUL inside");
 	backup_hdr_set(&h, BACKUP_REPLY, sizeof(struct backup_reply) + 5);
-	check(backup_reply_ok(&h, 5) && !backup_reply_ok(&h, 4) &&
+	tally_check(backup_reply_ok(&h, 5) && !backup_reply_ok(&h, 4) &&
 	    !backup_hdr_ok(&h, BACKUP_COPY), "wire: a reply, held to its max");
 	h.len = sizeof(struct backup_reply) - 1;
-	check(!backup_reply_ok(&h, 100), "wire: a reply shorter than its part");
+	tally_check(!backup_reply_ok(&h, 100),
+	    "wire: a reply shorter than its part");
 	backup_hdr_set(&h, BACKUP_COPY, BACKUP_PAYLOAD_MAX + 1);
-	check(!backup_hdr_ok(&h, BACKUP_COPY), "wire: a payload past the max");
+	tally_check(!backup_hdr_ok(&h, BACKUP_COPY),
+	    "wire: a payload past the max");
 }
 
 static void
@@ -253,28 +250,29 @@ test_small(void)
 	size_t	len;
 	int	fd, l1, l2;
 
-	check(place_put(dfd, "h0", "header", 6) == BACKUP_OK &&
+	tally_check(place_put(dfd, "h0", "header", 6) == BACKUP_OK &&
 	    place_get(dfd, "h0", buf, sizeof(buf), &len) == BACKUP_OK &&
 	    len == 6 && memcmp(buf, "header", 6) == 0 && !there("h0.part"),
 	    "small: put, then got, no .part left");
-	check(place_put(dfd, "h0", "two", 3) == BACKUP_OK &&
+	tally_check(place_put(dfd, "h0", "two", 3) == BACKUP_OK &&
 	    place_get(dfd, "h0", buf, sizeof(buf), &len) == BACKUP_OK &&
 	    len == 3, "small: put again, replaced whole");
-	check(place_get(dfd, "h0", buf, 2, &len) == BACKUP_IO,
+	tally_check(place_get(dfd, "h0", buf, 2, &len) == BACKUP_IO,
 	    "small: a file longer than the caller takes, refused");
-	check(place_get(dfd, "nope", buf, sizeof(buf), &len) ==
+	tally_check(place_get(dfd, "nope", buf, sizeof(buf), &len) ==
 	    BACKUP_ENOENT, "small: no such name");
-	check(place_get(dfd, "../x", buf, sizeof(buf), &len) == BACKUP_BAD &&
+	tally_check(place_get(dfd, "../x", buf, sizeof(buf),
+	    &len) == BACKUP_BAD &&
 	    place_put(dfd, "a/b", "x", 1) == BACKUP_BAD,
 	    "small: a name with a slash, refused");
 	fd = openat(dfd, "Upper", O_CREAT | O_WRONLY, 0600);
 	(void)close(fd);
-	check(place_list(dfd, buf, sizeof(buf), &len) == BACKUP_OK &&
+	tally_check(place_list(dfd, buf, sizeof(buf), &len) == BACKUP_OK &&
 	    memmem(buf, len, "h0", 3) != NULL &&
 	    memmem(buf, len, "Upper", 6) == NULL,
 	    "small: listed, a name not the place's left out");
 	(void)unlinkat(dfd, "Upper", 0);
-	check(place_unlink(dfd, "h0") == BACKUP_OK &&
+	tally_check(place_unlink(dfd, "h0") == BACKUP_OK &&
 	    place_unlink(dfd, "h0") == BACKUP_ENOENT, "small: unlinked");
 
 	{
@@ -300,32 +298,33 @@ test_small(void)
 		place_sweep(dfd);
 		for (i = 0; i < sizeof(ours) / sizeof(ours[0]); i++)
 			ok = ok && !there(ours[i]);
-		check(ok && there("keep"), "sweep: the agent's own .part "
+		tally_check(ok && there("keep"), "sweep: the agent's own .part "
 		    "files gone, a file kept");
 		ok = 1;
 		for (i = 0; i < sizeof(theirs) / sizeof(theirs[0]); i++) {
 			ok = ok && there(theirs[i]);
 			(void)unlinkat(dfd, theirs[i], 0);
 		}
-		check(ok, "sweep: a .part not the agent's (the owner's own "
+		tally_check(ok,
+		    "sweep: a .part not the agent's (the owner's own "
 		    "in the place's directory) kept");
 	}
 	(void)unlinkat(dfd, "keep", 0);
 
 	l1 = place_lock(dfd);
 	l2 = place_lock(dfd);
-	check(l1 >= 0 && l2 < 0, "lock: one writer, the second refused");
+	tally_check(l1 >= 0 && l2 < 0, "lock: one writer, the second refused");
 	if (l1 >= 0)
 		(void)close(l1);
 	l2 = place_lock(dfd);
-	check(l2 >= 0, "lock: free once the first is gone");
+	tally_check(l2 >= 0, "lock: free once the first is gone");
 	if (l2 >= 0)
 		(void)close(l2);
 
-	check(place_fits(10, 100, 100) && !place_fits(10, 14, 100) &&
+	tally_check(place_fits(10, 100, 100) && !place_fits(10, 14, 100) &&
 	    !place_fits(200, 100, 1000) && place_fits(1, 70ULL << 30,
 	    10ULL << 40) && !place_fits(1, 63ULL << 30, 10ULL << 40),
-	    "fit: the smaller of 5% and 64 GiB kept free");
+	    "fit: the smaller of 5%% and 64 GiB kept free");
 }
 
 /* A file of the place made, empty. */
@@ -352,25 +351,26 @@ test_stat_errors(void)
 	stat_fail = C8 ".m";
 	place_sweep(dfd);
 	stat_fail = NULL;
-	check(there(C8) && there(C8 ".m"), "sweep: a manifest's stat EIO, "
+	tally_check(there(C8) && there(C8 ".m"),
+	    "sweep: a manifest's stat EIO, "
 	    "its copy's data kept");
 	stat_fail = C8;
 	place_sweep(dfd);
 	stat_fail = NULL;
-	check(there(C8) && there(C8 ".m") && !there(C9), "sweep: a data "
+	tally_check(there(C8) && there(C8 ".m") && !there(C9), "sweep: a data "
 	    "file's stat EIO, its manifest kept; an orphan swept");
 	stat_fail = C8 ".m";
-	check(place_copies(dfd, lst, sizeof(lst), &ll) == BACKUP_IO,
+	tally_check(place_copies(dfd, lst, sizeof(lst), &ll) == BACKUP_IO,
 	    "copies: a half's stat EIO, the listing failed");
 	stat_fail = NULL;
-	check(place_copies(dfd, lst, sizeof(lst), &ll) == BACKUP_OK &&
+	tally_check(place_copies(dfd, lst, sizeof(lst), &ll) == BACKUP_OK &&
 	    ll == BACKUP_COPY_NAME + 1 && strcmp(lst, C8) == 0,
 	    "copies: answered, the copy listed");
 	readdir_fail = 2;
-	check(place_copies(dfd, lst, sizeof(lst), &ll) == BACKUP_IO,
+	tally_check(place_copies(dfd, lst, sizeof(lst), &ll) == BACKUP_IO,
 	    "copies: readdir failed mid-listing, IO, not a shorter list");
 	readdir_fail = 2;
-	check(place_list(dfd, lst, sizeof(lst), &ll) == BACKUP_IO,
+	tally_check(place_list(dfd, lst, sizeof(lst), &ll) == BACKUP_IO,
 	    "list: readdir failed mid-listing, IO, not a shorter list");
 	readdir_fail = 0;
 	(void)unlinkat(dfd, C8, 0);
@@ -387,29 +387,31 @@ test_open(void)
 	struct stat	st, sm;
 	int		fd;
 
-	check((fd = place_open(dfd, "pa/pb", 0)) < 0 && errno == ENOENT &&
+	tally_check((fd = place_open(dfd, "pa/pb", 0)) < 0 && errno == ENOENT &&
 	    !there("pa"), "open: a path not there, not made");
-	check((fd = place_open(dfd, "pa/pb", 1)) >= 0 && fstat(fd, &st) == 0 &&
+	tally_check((fd = place_open(dfd, "pa/pb", 1)) >= 0 && fstat(fd,
+	    &st) == 0 &&
 	    S_ISDIR(st.st_mode) && (st.st_mode & 07777) == 0700 &&
 	    there("pa/pb"), "open: made, each part, mode 0700");
 	if (fd >= 0)
 		(void)close(fd);
-	check((fd = place_open(dfd, "/pa//pb/", 0)) >= 0 && fstat(fd,
+	tally_check((fd = place_open(dfd, "/pa//pb/", 0)) >= 0 && fstat(fd,
 	    &sm) == 0 && sm.st_ino == st.st_ino, "open: a leading \"/\" the "
 	    "mount's root, slashes doubled");
 	if (fd >= 0)
 		(void)close(fd);
-	check((fd = place_open(dfd, "/", 0)) >= 0 && fstat(fd, &sm) == 0 &&
+	tally_check((fd = place_open(dfd, "/", 0)) >= 0 && fstat(fd,
+	    &sm) == 0 &&
 	    fstat(dfd, &st) == 0 && sm.st_ino == st.st_ino &&
 	    (close(fd), (fd = place_open(dfd, "", 0)) >= 0),
 	    "open: \"/\" and \"\" the mount itself");
 	if (fd >= 0)
 		(void)close(fd);
-	check(place_open(dfd, "..", 1) < 0 && place_open(dfd, "pa/../pa",
+	tally_check(place_open(dfd, "..", 1) < 0 && place_open(dfd, "pa/../pa",
 	    0) < 0 && place_open(dfd, "pa/../px", 1) < 0 && !there("px"),
 	    "open: \"..\" refused, made or not");
 	(void)symlinkat("pa", dfd, "pl");
-	check(place_open(dfd, "pl/pb", 0) < 0 && place_open(dfd, "pl/pc",
+	tally_check(place_open(dfd, "pl/pb", 0) < 0 && place_open(dfd, "pl/pc",
 	    1) < 0 && !there("pa/pc") && place_open(dfd, "pl", 1) < 0,
 	    "open: a link refused, nothing made through it");
 	(void)unlinkat(dfd, "pl", 0);
@@ -437,13 +439,14 @@ test_fifo(void)
 		return;
 	}
 	(void)alarm(10);
-	check(place_get(dfd, "h0", buf, sizeof(buf), &len) == BACKUP_IO,
+	tally_check(place_get(dfd, "h0", buf, sizeof(buf), &len) == BACKUP_IO,
 	    "fifo: GET of a FIFO, IO at once");
-	check(place_read(dfd, "h0", 0, 512, 0, buf, &got) == BACKUP_IO,
+	tally_check(place_read(dfd, "h0", 0, 512, 0, buf, &got) == BACKUP_IO,
 	    "fifo: READ of a FIFO, IO at once");
 	src = openat(dfd, "point2", O_CREAT | O_RDWR, 0600);
 	copy_set(&c, C3, C7, 0, 0);
-	check(src >= 0 && ftruncate(src, SIZE) == 0 && place_write(dfd, src,
+	tally_check(src >= 0 && ftruncate(src, SIZE) == 0 && place_write(dfd,
+	    src,
 	    &c, NULL, "", part, &w) == BACKUP_IO && !there(C3) && no_part(),
 	    "fifo: a base that is a FIFO, IO at once, nothing left");
 	(void)alarm(0);
@@ -499,7 +502,8 @@ test_copies(void)
 	int			pt, anchor, fd, rc;
 
 	p = place_probe(dfd);
-	check((p & BACKUP_P_NEED) == BACKUP_P_NEED && !there("probe.part"),
+	tally_check((p & BACKUP_P_NEED) == BACKUP_P_NEED &&
+	    !there("probe.part"),
 	    "probe: holes, a punch, SEEK_DATA and a link, nothing left");
 	if ((p & BACKUP_P_CLONE) == 0) {
 		tally_skip_note(25, "copies: no reflink here");
@@ -508,59 +512,64 @@ test_copies(void)
 
 	/* The point: data at 0 and at 2 MiB, a hole between and after. */
 	pt = openat(dfd, "point", O_CREAT | O_RDWR, 0600);
-	check(pt >= 0 && ftruncate(pt, SIZE) == 0 && fill(pt, 0, 64 * 1024,
+	tally_check(pt >= 0 && ftruncate(pt, SIZE) == 0 && fill(pt, 0,
+	    64 * 1024,
 	    'a') == 0 && fill(pt, 2 * MIB, BLK, 'b') == 0, "copies: the rig");
 	memset(&s, 0, sizeof(s));
-	check(points_ranges(-1, pt, runs_add, &s) == 0 && s.n == 2,
+	tally_check(points_ranges(-1, pt, runs_add, &s) == 0 && s.n == 2,
 	    "copies: a whole copy's runs, two");
 	copy_set(&c, C1, "", s.n, 4);
-	check(place_write(dfd, pt, &c, s.r, "man1", part, &w) == BACKUP_OK &&
+	tally_check(place_write(dfd, pt, &c, s.r, "man1", part,
+	    &w) == BACKUP_OK &&
 	    strlen(part) == 8 && !there(C1) && !there(C1 ".m") && !no_part(),
 	    "copies: written, nothing published, its .part files there");
-	check(place_publish(dfd, C1, part, 0) == BACKUP_OK &&
+	tally_check(place_publish(dfd, C1, part, 0) == BACKUP_OK &&
 	    w == 64 * 1024 + BLK && same(pt, C1) && no_part(),
 	    "copies: published whole, the point byte for byte, no .part left");
-	check(data_at(C1, 64 * 1024) == 2 * MIB,
+	tally_check(data_at(C1, 64 * 1024) == 2 * MIB,
 	    "copies: the hole between kept");
-	check(place_get(dfd, C1 ".m", m, sizeof(m), &ml) == BACKUP_OK &&
+	tally_check(place_get(dfd, C1 ".m", m, sizeof(m), &ml) == BACKUP_OK &&
 	    ml == 4 && memcmp(m, "man1", 4) == 0,
 	    "copies: its manifest beside it");
-	check(place_read(dfd, C1, 0, MIB, 1, rb, &got) == BACKUP_OK &&
+	tally_check(place_read(dfd, C1, 0, MIB, 1, rb, &got) == BACKUP_OK &&
 	    got == MIB && rb[0] == 'a' && rb[64 * 1024 - 1] == 'a' &&
 	    rb[64 * 1024] == 0 && rb[MIB - 1] == 0,
 	    "read: a chunk back, O_DIRECT, the hole as zeros");
-	check(place_read(dfd, C1, SIZE - BLK, MIB, 0, rb, &got) == BACKUP_OK &&
+	tally_check(place_read(dfd, C1, SIZE - BLK, MIB, 0, rb,
+	    &got) == BACKUP_OK &&
 	    got == BLK, "read: past the end, only what is there");
-	check(place_read(dfd, C1, 1, 512, 1, rb, &got) == BACKUP_BAD,
+	tally_check(place_read(dfd, C1, 1, 512, 1, rb, &got) == BACKUP_BAD,
 	    "read: O_DIRECT off a sector, refused");
 	refuse_direct = 1;
-	check(place_read(dfd, C1, 0, MIB, 1, rb, &got) == BACKUP_IO,
+	tally_check(place_read(dfd, C1, 0, MIB, 1, rb, &got) == BACKUP_IO,
 	    "read: a place that refuses O_DIRECT, IO: never a buffered read "
 	    "(this guest's cache) answering for the place");
 	refuse_direct = 0;
 
 	/* The anchor: a clone of the point as copied, then the point moves. */
 	anchor = openat(dfd, "anchor", O_CREAT | O_RDWR, 0600);
-	check(anchor >= 0 && ioctl(anchor, FICLONE, pt) == 0 &&
+	tally_check(anchor >= 0 && ioctl(anchor, FICLONE, pt) == 0 &&
 	    fill(pt, 32 * 1024, BLK, 'x') == 0 &&
 	    fallocate(pt, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
 	    2 * MIB, BLK) == 0, "copies: a block written, one punched");
 	memset(&s, 0, sizeof(s));
-	check(points_ranges(anchor, pt, runs_add, &s) == 0 && s.n == 2 &&
+	tally_check(points_ranges(anchor, pt, runs_add, &s) == 0 && s.n == 2 &&
 	    s.r[0].data && !s.r[1].data, "copies: a delta's runs, a write and "
 	    "a punch");
 	copy_set(&c, C2, C1, s.n, 4);
 	rc = copy(pt, &c, s.r, "man2", 0, &w);
-	check(rc == BACKUP_OK && w <= 64 * 1024 && same(pt, C2),
+	tally_check(rc == BACKUP_OK && w <= 64 * 1024 && same(pt, C2),
 	    "copies: the delta, the point byte for byte");
 	/* Past the copy-on-write preallocation around the block written. */
-	check(data_at(C2, MIB) == -1, "copies: the delta's punch kept");
-	check(same(anchor, C1), "copies: the first copy as it was");
+	tally_check(data_at(C2, MIB) == -1, "copies: the delta's punch kept");
+	tally_check(same(anchor, C1), "copies: the first copy as it was");
 
-	check(place_write(dfd, pt, &c, s.r, "man2", part, &w) == BACKUP_OK &&
+	tally_check(place_write(dfd, pt, &c, s.r, "man2", part,
+	    &w) == BACKUP_OK &&
 	    place_publish(dfd, C2, part, 0) == BACKUP_EXISTS && no_part() &&
 	    same(pt, C2), "copies: a name taken, EXISTS, nothing left");
-	check(place_write(dfd, pt, &c, s.r, "man2", part, &w) == BACKUP_OK &&
+	tally_check(place_write(dfd, pt, &c, s.r, "man2", part,
+	    &w) == BACKUP_OK &&
 	    (place_abort(dfd, C2, part), no_part()),
 	    "copies: a copy written, abandoned, nothing left");
 	copy_set(&c, C3, C1, 1, 0);
@@ -568,23 +577,24 @@ test_copies(void)
 	bad.off = SIZE - BLK;
 	bad.len = 2 * BLK;
 	bad.data = 1;
-	check(copy(pt, &c, &bad, "", 0, &w) == BACKUP_BAD && !there(C3) &&
+	tally_check(copy(pt, &c, &bad, "", 0, &w) == BACKUP_BAD && !there(C3) &&
 	    no_part(), "copies: a run past the point's end, refused");
 	copy_set(&c, C3, C1, 0, 0);
 	c.size = SIZE + BLK;
-	check(copy(pt, &c, NULL, "", 0, &w) == BACKUP_BAD,
+	tally_check(copy(pt, &c, NULL, "", 0, &w) == BACKUP_BAD,
 	    "copies: a size not the point's, refused");
 	copy_set(&c, C3, C9, 0, 0);
-	check(copy(pt, &c, NULL, "", 0, &w) == BACKUP_ENOENT && no_part(),
+	tally_check(copy(pt, &c, NULL, "", 0, &w) == BACKUP_ENOENT && no_part(),
 	    "copies: no such base");
 	copy_set(&c, "c3", C1, 0, 0);
-	check(copy(pt, &c, NULL, "", 0, &w) == BACKUP_BAD,
+	tally_check(copy(pt, &c, NULL, "", 0, &w) == BACKUP_BAD,
 	    "copies: a name not a copy's, refused");
 	copy_set(&c, C3, C2, 0, 4);
-	check(copy(pt, &c, NULL, "man3", 1, &w) == BACKUP_OK &&
+	tally_check(copy(pt, &c, NULL, "man3", 1, &w) == BACKUP_OK &&
 	    same(pt, C3) && there(C3 ".m") && no_part(),
 	    "copies: published by link, as on NFS and SMB");
-	check(copy(pt, &c, NULL, "man3", 1, &w) == BACKUP_EXISTS && no_part(),
+	tally_check(copy(pt, &c, NULL, "man3", 1, &w) == BACKUP_EXISTS &&
+	    no_part(),
 	    "copies: by link, a name taken, EXISTS");
 
 	/* Orphans: a copy's data with no manifest, a manifest with none. */
@@ -592,11 +602,12 @@ test_copies(void)
 	(void)close(fd);
 	fd = openat(dfd, C8 ".m", O_CREAT | O_WRONLY, 0600);
 	(void)close(fd);
-	check(place_copies(dfd, lst, sizeof(lst), &ll) == BACKUP_OK &&
+	tally_check(place_copies(dfd, lst, sizeof(lst), &ll) == BACKUP_OK &&
 	    ll == 3 * (BACKUP_COPY_NAME + 1) && memmem(lst, ll, C9,
 	    sizeof(C9)) == NULL, "copies: listed, three, no orphan among them");
 	place_sweep(dfd);
-	check(!there(C9) && !there(C8 ".m") && there(C1) && there(C1 ".m") &&
+	tally_check(!there(C9) && !there(C8 ".m") && there(C1) &&
+	    there(C1 ".m") &&
 	    there(C3), "sweep: the orphans gone, every copy kept");
 
 	(void)close(anchor);

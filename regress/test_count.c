@@ -24,6 +24,7 @@
  */
 
 #include "kernel/count.h"
+#include "tally.h"
 
 #include <sys/stat.h>
 
@@ -38,20 +39,6 @@
 
 #define WATCHDOG_S	20
 
-static int	failures;
-static int	tests;
-
-static void
-check(int cond, const char *what)
-{
-	tests++;
-	if (cond) {
-		printf("  PASS: %s\n", what);
-	} else {
-		printf("  FAIL: %s\n", what);
-		failures++;
-	}
-}
 
 static void
 fatal_handler(int sig)
@@ -116,6 +103,7 @@ main(void)
 	char	path[PATH_MAX], other[PATH_MAX];
 	size_t	i;
 
+	tally_unplanned();
 	signal(SIGALRM, fatal_handler);
 	alarm(WATCHDOG_S);
 	if (mkdtemp(dir) == NULL)
@@ -124,44 +112,45 @@ main(void)
 	snprintf(other, sizeof(other), "%s/other", dir);
 
 	printf("--- test_count ---\n");
-	check(count_read(path) == 0, "a missing file is nothing");
+	tally_check(count_read(path) == 0, "a missing file is nothing");
 	for (i = 0; i < sizeof(texts) / sizeof(texts[0]); i++) {
 		put(path, texts[i].text);
-		check(count_read(path) == texts[i].want, texts[i].what);
+		tally_check(count_read(path) == texts[i].want,
+		    "%s", texts[i].what);
 	}
 	unlink(path);
 
 	/* The shapes a hostile disk can put at the path. */
 	if (mkfifo(path, 0644) != 0)
 		err(1, "mkfifo");
-	check(count_read(path) == 0, "a fifo is nothing, and does not block");
-	check(count_write(path, 1) == -1, "a fifo is not written");
+	tally_check(count_read(path) == 0,
+	    "a fifo is nothing, and does not block");
+	tally_check(count_write(path, 1) == -1, "a fifo is not written");
 	unlink(path);
 
 	put(other, "7\n");
 	if (symlink(other, path) != 0)
 		err(1, "symlink");
-	check(count_read(path) == 0, "a link to a file is nothing");
-	check(count_write(path, 9) == -1 && holds(other, "7\n"),
+	tally_check(count_read(path) == 0, "a link to a file is nothing");
+	tally_check(count_write(path, 9) == -1 && holds(other, "7\n"),
 	    "a link is not followed on write, its target untouched");
 	unlink(path);
 
 	if (mkdir(path, 0755) != 0)
 		err(1, "mkdir");
-	check(count_read(path) == 0, "a directory is nothing");
-	check(count_write(path, 1) == -1, "a directory is not written");
+	tally_check(count_read(path) == 0, "a directory is nothing");
+	tally_check(count_write(path, 1) == -1, "a directory is not written");
 	rmdir(path);
 
 	/* The round trip the guest makes on every boot. */
-	check(count_write(path, 41) == 0 && holds(path, "41\n"),
+	tally_check(count_write(path, 41) == 0 && holds(path, "41\n"),
 	    "a count is written as its number and a newline");
-	check(count_read(path) == 41, "and read back");
-	check(count_write(path, count_read(path) + 1) == 0 &&
+	tally_check(count_read(path) == 41, "and read back");
+	tally_check(count_write(path, count_read(path) + 1) == 0 &&
 	    count_read(path) == 42, "and bumped");
 	unlink(path);
 	unlink(other);
 	rmdir(dir);
 
-	printf("--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures > 0 ? 1 : 0);
+	return (tally_done());
 }

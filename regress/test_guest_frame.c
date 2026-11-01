@@ -30,6 +30,7 @@
  */
 
 #include "bin/scrotwmd/guest_frame.h"
+#include "tally.h"
 
 #include <sys/stat.h>
 
@@ -44,19 +45,6 @@
 #include <xf86drm.h>
 #include <virtgpu_drm.h>
 
-static int	failures, tests;
-
-static void
-check(int cond, const char *what)
-{
-	tests++;
-	if (cond)
-		printf("  PASS: %s\n", what);
-	else {
-		printf("  FAIL: %s\n", what);
-		failures++;
-	}
-}
 
 /* The descriptors this process holds. */
 static int
@@ -157,15 +145,15 @@ static void
 why(void)
 {
 	printf("\n-- dma-buf mode --\n");
-	check(gfr_why(&nctx_fenced, 0) == NULL,
+	tally_check(gfr_why(&nctx_fenced, 0) == NULL,
 	    "native context with native fences, rdev 0: dma-buf mode");
-	check(gfr_why(&nctx, 0) == NULL,
+	tally_check(gfr_why(&nctx, 0) == NULL,
 	    "native context with no native fence, rdev 0: dma-buf mode");
-	check(gfr_why(&venus_fenced, 0) == NULL,
+	tally_check(gfr_why(&venus_fenced, 0) == NULL,
 	    "Venus with native fences, rdev 0: dma-buf mode");
-	check(gfr_why(&venus, 0) != NULL,
+	tally_check(gfr_why(&venus, 0) != NULL,
 	    "Venus with no native fence: copies");
-	check(gfr_why(&nctx_fenced, 0xe280) != NULL &&
+	tally_check(gfr_why(&nctx_fenced, 0xe280) != NULL &&
 	    gfr_why(&venus_fenced, 1) != NULL,
 	    "a render node named (rdev not 0): copies");
 }
@@ -178,28 +166,28 @@ res(void)
 
 	printf("\n-- the resource id --\n");
 	if (pipe2(p, O_CLOEXEC) != 0) {
-		check(0, "pipe");
+		tally_check(0, "pipe");
 		return;
 	}
 	memset(&drm, 0, sizeof(drm));
 	drm.res = 0xfffffffe;
 	r = 0;
-	check(gfr_res(FAKE_DRM, p[0], &r) == 0 && r == 0xfffffffe &&
+	tally_check(gfr_res(FAKE_DRM, p[0], &r) == 0 && r == 0xfffffffe &&
 	    drm.dmabuf == p[0] && drm.infos == 1,
 	    "VIRTGPU_RESOURCE_INFO on the dma-buf's handle gives its id");
-	check(fake_open() == 0 && drm.bad == 0,
+	tally_check(fake_open() == 0 && drm.bad == 0,
 	    "the handle imported for it closed, every call on that file");
 	drm.res = 0;
 	r = 7;
-	check(gfr_res(FAKE_DRM, p[0], &r) == -1 && r == 7 &&
+	tally_check(gfr_res(FAKE_DRM, p[0], &r) == -1 && r == 7 &&
 	    fake_open() == 0, "id 0, no resource: none, the handle closed");
 	drm.res = 5;
 	drm.info_fails = 1;
-	check(gfr_res(FAKE_DRM, p[0], &r) == -1 && r == 7 &&
+	tally_check(gfr_res(FAKE_DRM, p[0], &r) == -1 && r == 7 &&
 	    fake_open() == 0, "RESOURCE_INFO refused: none, the handle closed");
 	drm.info_fails = 0;
 	drm.prime_fails = 1;
-	check(gfr_res(FAKE_DRM, p[0], &r) == -1 && r == 7 &&
+	tally_check(gfr_res(FAKE_DRM, p[0], &r) == -1 && r == 7 &&
 	    fake_open() == 0 && drm.bad == 0,
 	    "no handle for the dma-buf: none, nothing to close");
 	(void)close(p[0]);
@@ -214,25 +202,25 @@ wait_fd(void)
 
 	printf("\n-- what a frame waits on --\n");
 	if (pipe2(p, O_CLOEXEC) != 0) {
-		check(0, "pipe");
+		tally_check(0, "pipe");
 		return;
 	}
-	check(gfr_wait_fd(&nctx_fenced, p[1], p[0]) == p[1] &&
+	tally_check(gfr_wait_fd(&nctx_fenced, p[1], p[0]) == p[1] &&
 	    gfr_wait_fd(&venus_fenced, p[1], p[0]) == p[1],
 	    "a native fence: the frame waits on it");
 	fd = gfr_wait_fd(&nctx, -1, p[0]);
-	check(fd >= 0 && fd != p[0] && fstat(fd, &a) == 0 &&
+	tally_check(fd >= 0 && fd != p[0] && fstat(fd, &a) == 0 &&
 	    fstat(p[0], &b) == 0 && a.st_ino == b.st_ino &&
 	    a.st_dev == b.st_dev && (fcntl(fd, F_GETFD) & FD_CLOEXEC),
 	    "native context, no native fence: a copy of its dma-buf, "
 	    "close-on-exec");
 	if (fd >= 0)
 		(void)close(fd);
-	check(gfr_wait_fd(&venus, -1, p[0]) == -1,
+	tally_check(gfr_wait_fd(&venus, -1, p[0]) == -1,
 	    "Venus, no native fence: nothing to wait on");
 	(void)close(p[0]);
 	(void)close(p[1]);
-	check(nfds() == start, "descriptors back to the start");
+	tally_check(nfds() == start, "descriptors back to the start");
 }
 
 /* A fence: [0] waited on, [1] written when it signals. */
@@ -279,36 +267,38 @@ order(void)
 
 	printf("\n-- frames named once their fences signal --\n");
 	memset(&q, 0, sizeof(q));
-	check(gfr_head(&q) == -1 && gfr_ready(&q, &got) == 0,
+	tally_check(gfr_head(&q) == -1 && gfr_ready(&q, &got) == 0,
 	    "nothing waits: nothing to watch, nothing ready");
 	if (fence(fa) != 0 || fence(fb) != 0) {
-		check(0, "pipe");
+		tally_check(0, "pipe");
 		return;
 	}
 	f = frame(&a, fa[0], 1);
-	check(gfr_push(&q, &f) == 0, "the first frame waits on its fence");
+	tally_check(gfr_push(&q, &f) == 0,
+	    "the first frame waits on its fence");
 	f = frame(&b, fb[0], 2);
-	check(gfr_push(&q, &f) == 0, "the second waits behind it");
-	check(gfr_head(&q) == fa[0], "the oldest frame's fence is watched");
-	check(gfr_ready(&q, &got) == 0, "no fence signaled: none named");
+	tally_check(gfr_push(&q, &f) == 0, "the second waits behind it");
+	tally_check(gfr_head(&q) == fa[0],
+	    "the oldest frame's fence is watched");
+	tally_check(gfr_ready(&q, &got) == 0, "no fence signaled: none named");
 	signal_fence(fb);
-	check(gfr_ready(&q, &got) == 0 && gfr_head(&q) == fa[0],
+	tally_check(gfr_ready(&q, &got) == 0 && gfr_head(&q) == fa[0],
 	    "the second's fence first: still none, it never passes the "
 	    "first");
 	signal_fence(fa);
 	r1 = gfr_ready(&q, &got);
-	check(r1 == 1 && got.b == &a && got.bf.n == 1 && got.fd == -1,
+	tally_check(r1 == 1 && got.b == &a && got.bf.n == 1 && got.fd == -1,
 	    "both signaled: the first named first, its damage kept");
-	check(gfr_head(&q) == fb[0], "then the second's fence watched");
+	tally_check(gfr_head(&q) == fb[0], "then the second's fence watched");
 	r2 = gfr_ready(&q, &got);
-	check(r2 == 1 && got.b == &b && got.bf.n == 2,
+	tally_check(r2 == 1 && got.b == &b && got.bf.n == 2,
 	    "then the second");
 	r3 = gfr_ready(&q, &got);
-	check(r3 == 0 && gfr_head(&q) == -1 && q.n == 0,
+	tally_check(r3 == 0 && gfr_head(&q) == -1 && q.n == 0,
 	    "then none waits");
 	(void)close(fa[1]);
 	(void)close(fb[1]);
-	check(nfds() == start,
+	tally_check(nfds() == start,
 	    "each fence closed once its frame is named");
 }
 
@@ -327,7 +317,7 @@ never(void)
 	for (i = 0; i <= GFR_FRAMES; i++) {
 		bufs[i] = i + 10;
 		if (fence(fs[i]) != 0) {
-			check(0, "pipe");
+			tally_check(0, "pipe");
 			return;
 		}
 	}
@@ -337,9 +327,9 @@ never(void)
 		if (i > 0)
 			signal_fence(fs[i]);
 	}
-	check(ok, "a frame waits on each of the swapchain's buffers");
+	tally_check(ok, "a frame waits on each of the swapchain's buffers");
 	f = frame(&bufs[GFR_FRAMES], fs[GFR_FRAMES][0], 0);
-	check(gfr_push(&q, &f) == -1 && q.n == GFR_FRAMES,
+	tally_check(gfr_push(&q, &f) == -1 && q.n == GFR_FRAMES,
 	    "none past them: the queue takes no more than GFR_FRAMES");
 	(void)clock_gettime(CLOCK_MONOTONIC, &t0);
 	for (i = 0; i < 1000; i++)
@@ -348,19 +338,19 @@ never(void)
 	ms = (t1.tv_sec - t0.tv_sec) * 1000 +
 	    (t1.tv_nsec - t0.tv_nsec) / 1000000;
 	printf("    1000 looks in %ld ms\n", ms);
-	check(none, "the first's fence never signals: no frame named, "
+	tally_check(none, "the first's fence never signals: no frame named, "
 	    "the later ones' signaled behind it");
-	check(ms < 500, "1000 looks, none waiting");
+	tally_check(ms < 500, "1000 looks, none waiting");
 	ndropped = 0;
 	gfr_clear(&q, drop);
-	check(ndropped == GFR_FRAMES && dropped[0] == 10 &&
+	tally_check(ndropped == GFR_FRAMES && dropped[0] == 10 &&
 	    dropped[GFR_FRAMES - 1] == 10 + GFR_FRAMES - 1 &&
 	    q.n == 0 && gfr_head(&q) == -1,
 	    "dropped (a new epoch), oldest first, each buffer let go");
 	for (i = 0; i <= GFR_FRAMES; i++)
 		(void)close(fs[i][1]);
 	(void)close(fs[GFR_FRAMES][0]);
-	check(nfds() == start, "every fence closed");
+	tally_check(nfds() == start, "every fence closed");
 }
 
 static void
@@ -374,26 +364,28 @@ dmabuf_poll(void)
 	memset(&q, 0, sizeof(q));
 	/* The dma-buf: readable once the guest kernel's fence on it is. */
 	if (fence(buf) != 0) {
-		check(0, "pipe");
+		tally_check(0, "pipe");
 		return;
 	}
 	fd = gfr_wait_fd(&nctx, -1, buf[0]);
 	f = frame(&b, fd, 0);
-	check(fd >= 0 && gfr_push(&q, &f) == 0,
+	tally_check(fd >= 0 && gfr_push(&q, &f) == 0,
 	    "the frame waits on its dma-buf");
-	check(gfr_ready(&q, &got) == 0,
+	tally_check(gfr_ready(&q, &got) == 0,
 	    "the submit's fence on it not signaled: not named");
 	signal_fence(buf);
-	check(gfr_ready(&q, &got) == 1 && got.b == &b,
+	tally_check(gfr_ready(&q, &got) == 1 && got.b == &b,
 	    "signaled: named");
 	(void)close(buf[0]);
 	(void)close(buf[1]);
-	check(nfds() == start, "the copy closed, the dma-buf the caller's");
+	tally_check(nfds() == start,
+	    "the copy closed, the dma-buf the caller's");
 }
 
 int
 main(void)
 {
+	tally_unplanned();
 	printf("=== test_guest_frame ===\n");
 	why();
 	res();
@@ -401,7 +393,5 @@ main(void)
 	order();
 	never();
 	dmabuf_poll();
-	printf("\n--- %d/%d passed, %d failed ---\n", tests - failures, tests,
-	    failures);
-	return (failures > 0);
+	return (tally_done());
 }

@@ -42,6 +42,7 @@
 #include "lib/libsession/seccomp.h"
 #include "lib/libsession/seccomp_app.h"
 #include "lib/libsession/seccomp_dom0.h"
+#include "tally.h"
 
 #include <drm/drm.h>
 #include <drm/i915_drm.h>
@@ -62,18 +63,6 @@
 #include <string.h>
 #include <unistd.h>
 
-static int	failures;
-static int	tests;
-
-#define CHECK(cond, name) do {						\
-	tests++;							\
-	if (!(cond)) {							\
-		fprintf(stderr, "FAIL: %s\n", (name));			\
-		failures++;						\
-	} else {							\
-		fprintf(stderr, "  ok: %s\n", (name));			\
-	}								\
-} while (0)
 
 /* KVM_RUN's request with a high word: the kernel reads the low one alone. */
 #define KVM_RUN_HIGH	(((uint64_t)1 << 32) | KVM_RUN)
@@ -419,68 +408,71 @@ main(void)
 	const char		*r;
 	int			i;
 
+	tally_unplanned();
 	fprintf(stderr, "--- test_seccomp ---\n");
 
 	r = run(probe_rules, buf, sizeof(buf));
-	CHECK(strlen(r) == 7,
+	tally_check(strlen(r) == 7,
 	    "the filtered child ran every probe and reported");
-	CHECK(strlen(r) == 7 && r[0] == '1',
+	tally_check(strlen(r) == 7 && r[0] == '1',
 	    "an argument rule lets ioctl through for the request it names");
-	CHECK(strlen(r) == 7 && r[1] == '1',
+	tally_check(strlen(r) == 7 && r[1] == '1',
 	    "the same syscall with another request is denied");
-	CHECK(strlen(r) == 7 && r[2] == '1' && r[3] == '1',
+	tally_check(strlen(r) == 7 && r[2] == '1' && r[3] == '1',
 	    "an _IOR request matched on its low word: sign-extended as musl "
 	    "sends it, or not as glibc does");
-	CHECK(strlen(r) == 7 && r[4] == '1',
+	tally_check(strlen(r) == 7 && r[4] == '1',
 	    "a request's high word lets no other request through");
-	CHECK(strlen(r) == 7 && r[5] == '1',
+	tally_check(strlen(r) == 7 && r[5] == '1',
 	    "a plain rule lets its syscall through");
-	CHECK(strlen(r) == 7 && r[6] == '1',
+	tally_check(strlen(r) == 7 && r[6] == '1',
 	    "an unlisted syscall gets the deny action");
 
 	r = run(probe_two, buf, sizeof(buf));
-	CHECK(strlen(r) == 8, "the two-argument child ran every probe");
-	CHECK(strlen(r) == 8 && r[0] == '1',
+	tally_check(strlen(r) == 8, "the two-argument child ran every probe");
+	tally_check(strlen(r) == 8 && r[0] == '1',
 	    "a two-argument rule lets recvmsg through on its fd and flags");
-	CHECK(strlen(r) == 8 && r[1] == '1' && r[2] == '1',
+	tally_check(strlen(r) == 8 && r[1] == '1' && r[2] == '1',
 	    "a two-argument rule matches only both: recvmsg on another fd, "
 	    "or with other flags, denied");
-	CHECK(strlen(r) == 8 && r[3] == '1',
+	tally_check(strlen(r) == 8 && r[3] == '1',
 	    "the second argument is matched whole, high word included");
-	CHECK(strlen(r) == 8 && r[4] == '1' && r[5] == '1' &&
+	tally_check(strlen(r) == 8 && r[4] == '1' && r[5] == '1' &&
 	    r[6] == '1' && r[7] == '1', "mmap held to its prot and "
 	    "flags: PROT_EXEC, MAP_FIXED and anonymous memory denied");
 
 	r = run(probe_deny, buf, sizeof(buf));
-	CHECK(strlen(r) == 3 && r[0] == '1',
+	tally_check(strlen(r) == 3 && r[0] == '1',
 	    "seccomp_install_deny refuses an exec by path with EPERM");
-	CHECK(strlen(r) == 3 && r[1] == '1',
+	tally_check(strlen(r) == 3 && r[1] == '1',
 	    "seccomp_install_deny refuses an ELF exec'd from a memfd");
-	CHECK(strlen(r) == 3 && r[2] == '1',
+	tally_check(strlen(r) == 3 && r[2] == '1',
 	    "seccomp_install_deny lets an unlisted syscall through");
 
 	r = run(probe_list, buf, sizeof(buf));
-	CHECK(strlen(r) == 2 && r[0] == '1' && r[1] == '1',
+	tally_check(strlen(r) == 2 && r[0] == '1' && r[1] == '1',
 	    "the plain-list wrapper builds the same filter");
 
 	{
 		char	dbuf[32];
 
 		r = run(probe_dom0, dbuf, sizeof(dbuf));
-		CHECK(strlen(r) == 22, "the dom0 filter's child reported");
-		CHECK(strspn(r, "1") >= 13, "the dom0 filter refuses exec, "
+		tally_check(strlen(r) == 22,
+		    "the dom0 filter's child reported");
+		tally_check(strspn(r, "1") >= 13,
+		    "the dom0 filter refuses exec, "
 		    "ptrace, process_vm_readv, bpf, keyctl, mount, fsopen, "
 		    "open_tree, chroot, unshare, setns, clone3, io_uring");
-		CHECK(strlen(r) == 22 && strspn(r + 13, "1") >= 7,
+		tally_check(strlen(r) == 22 && strspn(r + 13, "1") >= 7,
 		    "the dom0 filter refuses clone with each namespace flag");
-		CHECK(strlen(r) == 22 && r[20] == '1',
+		tally_check(strlen(r) == 22 && r[20] == '1',
 		    "the dom0 filter lets a plain clone through");
-		CHECK(strlen(r) == 22 && r[21] == '1',
+		tally_check(strlen(r) == 22 && r[21] == '1',
 		    "the dom0 filter lets an unlisted call through");
 		if (strlen(r) == 22 && strspn(r, "1") != 22)
 			fprintf(stderr, "    dom0 probes: %s\n", r);
 
-		CHECK(!drm_killed(0, dbuf, sizeof(dbuf)) &&
+		tally_check(!drm_killed(0, dbuf, sizeof(dbuf)) &&
 		    strcmp(dbuf, "11111111111!") == 0,
 		    "the dom0 filter's DRM call list: KMS, a dumb buffer, "
 		    "PRIME, a timeline, a handle's close, i915's GEM_CREATE "
@@ -488,24 +480,25 @@ main(void)
 		    "list with another struct size");
 		if (strcmp(dbuf, "11111111111!") != 0)
 			fprintf(stderr, "    DRM probes: %s\n", dbuf);
-		CHECK(drm_killed(DRM_IOCTL_I915_GEM_CONTEXT_CREATE, dbuf,
+		tally_check(drm_killed(DRM_IOCTL_I915_GEM_CONTEXT_CREATE, dbuf,
 		    sizeof(dbuf)) && strchr(dbuf, '!') == NULL,
 		    "the dom0 filter kills i915's GPU context create");
-		CHECK(drm_killed(DRM_IOCTL_I915_GEM_EXECBUFFER2_WR, dbuf,
+		tally_check(drm_killed(DRM_IOCTL_I915_GEM_EXECBUFFER2_WR, dbuf,
 		    sizeof(dbuf)) && strchr(dbuf, '!') == NULL,
 		    "the dom0 filter kills i915's execbuffer");
-		CHECK(drm_killed(DRM_IOCTL_GEM_OPEN, dbuf, sizeof(dbuf)) &&
+		tally_check(drm_killed(DRM_IOCTL_GEM_OPEN, dbuf,
+		    sizeof(dbuf)) &&
 		    strchr(dbuf, '!') == NULL,
 		    "the dom0 filter kills a DRM ioctl off its list (GEM_OPEN)");
-		CHECK(drm_killed(DRM_IOCTL_I915_GEM_MMAP_OFFSET, dbuf,
+		tally_check(drm_killed(DRM_IOCTL_I915_GEM_MMAP_OFFSET, dbuf,
 		    sizeof(dbuf)) && strchr(dbuf, '!') == NULL,
 		    "the dom0 filter kills another i915 ioctl (MMAP_OFFSET)");
 	}
 
 	r = run(probe_app, buf, sizeof(buf));
-	CHECK(strlen(r) == 2 && r[0] == '1',
+	tally_check(strlen(r) == 2 && r[0] == '1',
 	    "seccomp_app_install lets a listed syscall through");
-	CHECK(strlen(r) == 2 && r[1] == '1',
+	tally_check(strlen(r) == 2 && r[1] == '1',
 	    "seccomp_app_install denies an unlisted syscall with EPERM");
 
 	/* Refused before anything is installed: this process stays free. */
@@ -516,29 +509,33 @@ main(void)
 		rules[i].arg2 = 0;
 		rules[i].value2 = 0;
 	}
-	CHECK(seccomp_install_rules(rules, SECCOMP_MAX_RULES + 1,
+	tally_check(seccomp_install_rules(rules, SECCOMP_MAX_RULES + 1,
 	    SECCOMP_RET_ERRNO | EPERM) == -1,
 	    "a list over the cap is refused");
-	CHECK(seccomp_install_rules(rules, 0, SECCOMP_RET_ERRNO | EPERM) == -1,
+	tally_check(seccomp_install_rules(rules, 0,
+	    SECCOMP_RET_ERRNO | EPERM) == -1,
 	    "an empty list is refused");
 	rules[0].arg = 6;
-	CHECK(seccomp_install_rules(rules, 1, SECCOMP_RET_ERRNO | EPERM) == -1,
+	tally_check(seccomp_install_rules(rules, 1,
+	    SECCOMP_RET_ERRNO | EPERM) == -1,
 	    "an argument index past the sixth is refused");
 	rules[0].arg = 2;
 	rules[0].arg2 = 2;
-	CHECK(seccomp_install_rules(rules, 1, SECCOMP_RET_ERRNO | EPERM) == -1,
+	tally_check(seccomp_install_rules(rules, 1,
+	    SECCOMP_RET_ERRNO | EPERM) == -1,
 	    "a second argument not after the first is refused");
 	rules[0].arg = SECCOMP_ARG_ANY;
 	rules[0].arg2 = 3;
-	CHECK(seccomp_install_rules(rules, 1, SECCOMP_RET_ERRNO | EPERM) == -1,
+	tally_check(seccomp_install_rules(rules, 1,
+	    SECCOMP_RET_ERRNO | EPERM) == -1,
 	    "a second argument with no first is refused");
 	rules[0].arg = 2;
 	rules[0].arg2 = 6;
-	CHECK(seccomp_install_rules(rules, 1, SECCOMP_RET_ERRNO | EPERM) == -1,
+	tally_check(seccomp_install_rules(rules, 1,
+	    SECCOMP_RET_ERRNO | EPERM) == -1,
 	    "a second argument past the sixth is refused");
-	CHECK(syscall(SYS_getppid) > 0,
+	tally_check(syscall(SYS_getppid) > 0,
 	    "and none of those refusals installed a filter here");
 
-	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures != 0);
+	return (tally_done());
 }

@@ -36,6 +36,7 @@
 
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
+#include "tally.h"
 
 #include <linux/dma-buf.h>
 #include <linux/magic.h>
@@ -71,9 +72,6 @@
 
 /* --- test harness -------------------------------------------------------- */
 
-static int	pass_count;
-static int	skip_count;
-static int	fail_count;
 
 /*
  * ASSERT calls cleanup_all() before returning so orphaned processes
@@ -81,19 +79,15 @@ static int	fail_count;
  */
 #define ASSERT(cond, msg) do {						\
 	if (!(cond)) {							\
-		fprintf(stderr, "FAIL %s:%d: %s (errno=%d %s)\n",	\
-		    __func__, __LINE__, msg, errno, strerror(errno));	\
-		fail_count++;						\
+		tally_fail("%s:%d: %s (errno=%d %s)", __func__,		\
+		    __LINE__, msg, errno, strerror(errno));		\
 		dump_scrotwmd_log();					\
 		cleanup_all();						\
 		return;							\
 	}								\
 } while (0)
 
-#define PASS(name) do {							\
-	printf("  PASS  %s\n", name);					\
-	pass_count++;							\
-} while (0)
+#define PASS(name)	tally_pass("%s", name)
 
 /* --- shared state -------------------------------------------------------- */
 
@@ -1583,8 +1577,7 @@ test_spawn_grim(void)
 	int			 rv, i, nall, nwin;
 
 	if (access("/usr/bin/grim", X_OK) != 0) {
-		printf("  SKIP  spawn_grim (not installed)\n");
-		skip_count++;
+		tally_skip_note(1, "spawn_grim (not installed)");
 		return;
 	}
 	rv = setup_tmpdir();
@@ -2953,8 +2946,7 @@ static void
 test_spawn_foot(void)
 {
 	if (access("/usr/bin/foot", X_OK) != 0) {
-		printf("  SKIP  spawn_foot (not installed)\n");
-		skip_count++;
+		tally_skip_note(1, "spawn_foot (not installed)");
 		return;
 	}
 	spawn_app_and_verify("spawn_foot",
@@ -2973,8 +2965,7 @@ static void
 test_spawn_gvim(void)
 {
 	if (access("/usr/bin/gvim", X_OK) != 0) {
-		printf("  SKIP  spawn_gvim (not installed)\n");
-		skip_count++;
+		tally_skip_note(1, "spawn_gvim (not installed)");
 		return;
 	}
 	spawn_app_and_verify("spawn_gvim",
@@ -3075,8 +3066,7 @@ test_client_fullscreen_request(void)
 	bus_fd = -1;
 	cleanup_tmpdir();
 
-	printf("  PASS  client_fullscreen_request\n");
-	pass_count++;
+	tally_pass("client_fullscreen_request");
 }
 
 /*
@@ -3161,8 +3151,7 @@ test_transient_dialog(void)
 	bus_fd = -1;
 	cleanup_tmpdir();
 
-	printf("  PASS  transient_dialog\n");
-	pass_count++;
+	tally_pass("transient_dialog");
 }
 
 static long long
@@ -3288,8 +3277,7 @@ test_idle_sends_nothing(void)
 	bus_fd = -1;
 	cleanup_tmpdir();
 
-	printf("  PASS  idle_sends_nothing\n");
-	pass_count++;
+	tally_pass("idle_sends_nothing");
 }
 
 /*
@@ -3483,8 +3471,7 @@ test_close_clears_frame(void)
 	bus_fd = -1;
 	cleanup_tmpdir();
 
-	printf("  PASS  close_clears_frame\n");
-	pass_count++;
+	tally_pass("close_clears_frame");
 }
 
 /*
@@ -3866,8 +3853,7 @@ static void
 test_spawn_chromium(void)
 {
 	if (access("/usr/bin/chromium", X_OK) != 0) {
-		printf("  SKIP  spawn_chromium (not installed)\n");
-		skip_count++;
+		tally_skip_note(1, "spawn_chromium (not installed)");
 		return;
 	}
 	spawn_app_and_verify("spawn_chromium",
@@ -3876,18 +3862,6 @@ test_spawn_chromium(void)
 	    "chromium --ozone-platform=wayland --disable-gpu "
 	    "--no-first-run about:blank; rm -rf \"$p\"",
 	    0, 29, 1920, 1051, BROWSER_TIMEOUT_MS);
-}
-
-/*
- * The gate's own rule, as tally.sh states it: with FAIL_ON_SKIP set
- * to 1, an announced skip is the failure.
- */
-static int
-fail_on_skip(void)
-{
-	const char	*v = getenv("FAIL_ON_SKIP");
-
-	return (v != NULL && strcmp(v, "1") == 0);
 }
 
 /*
@@ -3901,11 +3875,7 @@ fail_on_skip(void)
 static int
 skip_all(const char *why)
 {
-	fprintf(stderr, "SKIP all: %s\n", why);
-	if (fail_on_skip())
-		fprintf(stderr,
-		    "FAIL_ON_SKIP: this suite did not run at all\n");
-	return (fail_on_skip());
+	tally_skip("all: %s", why);
 }
 
 /*
@@ -4202,15 +4172,13 @@ test_copy_read(void)
 	char	gl[PATH_MAX];
 
 	if (render_rdev() == 0) {
-		printf("  SKIP  copy_read (no render node)\n");
-		skip_count++;
+		tally_skip_note(1, "copy_read (no render node)");
 		return;
 	}
 	test_copy_read_one(scrotwmd_path, "native", "copy_read");
 	(void)snprintf(gl, sizeof(gl), "%s-glsync", scrotwmd_path);
 	if (access(gl, X_OK) != 0) {
-		printf("  SKIP  copy_read_glsync (no %s)\n", gl);
-		skip_count++;
+		tally_skip_note(1, "copy_read_glsync (no %s)", gl);
 		return;
 	}
 	test_copy_read_one(gl, "gl", "copy_read_glsync");
@@ -4311,8 +4279,7 @@ test_dmabuf_frames(void)
 	int		copied = 0, nheld = 0, removed = 0, framed = 0, adds;
 
 	if ((rdev = render_rdev()) == 0) {
-		printf("  SKIP  dmabuf_frames (no render node)\n");
-		skip_count++;
+		tally_skip_note(1, "dmabuf_frames (no render node)");
 		return;
 	}
 	for (i = 0; i < 8; i++)
@@ -4467,8 +4434,7 @@ test_dmabuf_frames(void)
 	(void)close(bus_fd);
 	bus_fd = -1;
 	cleanup_tmpdir();
-	printf("  PASS  dmabuf_frames\n");
-	pass_count++;
+	tally_pass("dmabuf_frames");
 }
 
 /*
@@ -4509,8 +4475,8 @@ test_dmabuf_capture(void)
 	int		 bad = -1, blank = -1, wide = 1;
 
 	if ((rdev = render_rdev()) == 0 || access("/usr/bin/grim", X_OK) != 0) {
-		printf("  SKIP  dmabuf_capture (no render node or no grim)\n");
-		skip_count++;
+		tally_skip_note(1,
+		    "dmabuf_capture (no render node or no grim)");
 		return;
 	}
 	for (i = 0; i < 8; i++) {
@@ -4641,8 +4607,7 @@ test_dmabuf_capture(void)
 	(void)close(bus_fd);
 	bus_fd = -1;
 	cleanup_tmpdir();
-	printf("  PASS  dmabuf_capture\n");
-	pass_count++;
+	tally_pass("dmabuf_capture");
 }
 
 /* A buffer the test, as dom0, made and gave. */
@@ -4785,8 +4750,7 @@ test_dmabuf_given(void)
 	int			 rv, i, j, flags, nheld, dri = -1, framed;
 
 	if ((rdev = render_rdev()) == 0) {
-		printf("  SKIP  dmabuf_given (no render node)\n");
-		skip_count++;
+		tally_skip_note(1, "dmabuf_given (no render node)");
 		return;
 	}
 	for (i = 128; i < 192 && dri < 0; i++) {
@@ -4795,8 +4759,7 @@ test_dmabuf_given(void)
 			dri = open(node, O_RDWR | O_CLOEXEC);
 	}
 	if (dri < 0 || (dev = gbm_create_device(dri)) == NULL) {
-		printf("  SKIP  dmabuf_given (no GBM on %s)\n", node);
-		skip_count++;
+		tally_skip_note(1, "dmabuf_given (no GBM on %s)", node);
 		if (dri >= 0)
 			(void)close(dri);
 		return;
@@ -4929,8 +4892,7 @@ test_dmabuf_given(void)
 	(void)close(bus_fd);
 	bus_fd = -1;
 	cleanup_tmpdir();
-	printf("  PASS  dmabuf_given\n");
-	pass_count++;
+	tally_pass("dmabuf_given");
 }
 
 /* The messages in the next ms, *frames BUF_FRAMEs, each released at once. */
@@ -4975,8 +4937,7 @@ test_dmabuf_hidden(void)
 	int		rv, i, flags, n, frames;
 
 	if ((rdev = render_rdev()) == 0) {
-		printf("  SKIP  dmabuf_hidden (no render node)\n");
-		skip_count++;
+		tally_skip_note(1, "dmabuf_hidden (no render node)");
 		return;
 	}
 	rv = setup_tmpdir();
@@ -5048,8 +5009,7 @@ test_dmabuf_hidden(void)
 	(void)close(bus_fd);
 	bus_fd = -1;
 	cleanup_tmpdir();
-	printf("  PASS  dmabuf_hidden\n");
-	pass_count++;
+	tally_pass("dmabuf_hidden");
 }
 
 
@@ -5074,9 +5034,8 @@ test_firefox_frames(void)
 
 	if (getenv("E2E_FIREFOX") == NULL ||
 	    access("/usr/bin/firefox", X_OK) != 0) {
-		printf("  SKIP  firefox_frames (E2E_FIREFOX unset, or no "
-		    "firefox)\n");
-		skip_count++;
+		tally_skip_note(1, "firefox_frames (E2E_FIREFOX unset, or no "
+		    "firefox)");
 		return;
 	}
 	rv = setup_tmpdir();
@@ -5162,8 +5121,7 @@ test_firefox_frames(void)
 	bus_fd = -1;
 	cleanup_tmpdir();
 
-	printf("  PASS  firefox_frames\n");
-	pass_count++;
+	tally_pass("firefox_frames");
 }
 
 /* --- main ---------------------------------------------------------------- */
@@ -5171,6 +5129,7 @@ test_firefox_frames(void)
 int
 main(void)
 {
+	tally_unplanned();
 	/* Find binaries. */
 	scrotwmd_path = find_binary("scrotwmd");
 	if (scrotwmd_path == NULL)
@@ -5237,8 +5196,6 @@ main(void)
 	test_copy_read();
 	test_firefox_frames();
 
-	printf("\n%d passed, %d failed, %d skipped\n", pass_count,
-	    fail_count, skip_count);
 
 	/*
 	 * Half of the contract tally.sh gives every shell suite: an
@@ -5253,12 +5210,5 @@ main(void)
 	 * reconcile, so the failure mode a C suite of hand-called
 	 * cases is most exposed to is the one still uncovered here.
 	 */
-	if (fail_count > 0)
-		return (1);
-	if (skip_count > 0 && fail_on_skip()) {
-		printf("FAIL_ON_SKIP: %d case(s) did not run; "
-		    "that is the failure\n", skip_count);
-		return (1);
-	}
-	return (0);
+	return (tally_done());
 }

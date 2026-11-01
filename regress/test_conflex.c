@@ -30,6 +30,7 @@
  */
 
 #include "lib/libswm/conflex.h"
+#include "tally.h"
 
 #include <err.h>
 #include <signal.h>
@@ -40,20 +41,6 @@
 
 #define WATCHDOG_S	20
 
-static int	failures;
-static int	tests;
-
-static void
-check(int cond, const char *what)
-{
-	tests++;
-	if (cond)
-		printf("  PASS: %s\n", what);
-	else {
-		printf("  FAIL: %s\n", what);
-		failures++;
-	}
-}
 
 static void
 fatal_handler(int sig)
@@ -239,6 +226,7 @@ main(void)
 {
 	struct sigaction	sa;
 
+	tally_unplanned();
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -246,80 +234,84 @@ main(void)
 	(void)alarm(WATCHDOG_S);
 
 	/* A bare option. */
-	check(run("bar = 1\n") == 0 && nrec == 1 &&
+	tally_check(run("bar = 1\n") == 0 && nrec == 1 &&
 	    rec_is(0, "bar", NULL, CONF_ASOP_BASIC, "1"),
 	    "a bare option is name, no selector, basic op, value");
 
 	/* Blank lines and comments are not options. */
-	check(run("\n# a comment\n\n   \nbar = 1\n") == 0 && nrec == 1 &&
+	tally_check(run("\n# a comment\n\n   \nbar = 1\n") == 0 && nrec == 1 &&
 	    rec_is(0, "bar", NULL, CONF_ASOP_BASIC, "1"),
 	    "blank and comment lines carry no option");
 
 	/* A selector is the text between the brackets. */
-	check(run("program[term] = foot\n") == 0 && nrec == 1 &&
+	tally_check(run("program[term] = foot\n") == 0 && nrec == 1 &&
 	    rec_is(0, "program", "term", CONF_ASOP_BASIC, "foot"),
 	    "a [selector] is handed across, brackets stripped");
 
 	/* The three operators. */
-	check(run("k += v\n") == 0 && rec_is(0, "k", NULL, CONF_ASOP_ADD, "v"),
+	tally_check(run("k += v\n") == 0 && rec_is(0, "k", NULL, CONF_ASOP_ADD,
+	    "v"),
 	    "+= is the add operator");
-	check(run("k -= v\n") == 0 &&
+	tally_check(run("k -= v\n") == 0 &&
 	    rec_is(0, "k", NULL, CONF_ASOP_SUBTRACT, "v"),
 	    "-= is the subtract operator");
 
 	/* Whitespace around the value is trimmed on both ends. */
-	check(run("k =    spaced   \n") == 0 &&
+	tally_check(run("k =    spaced   \n") == 0 &&
 	    rec_is(0, "k", NULL, CONF_ASOP_BASIC, "spaced"),
 	    "the value is trimmed of surrounding whitespace");
 
 	/* No space is required around the operator or the selector. */
-	check(run("k=v\n") == 0 && rec_is(0, "k", NULL, CONF_ASOP_BASIC, "v"),
+	tally_check(run("k=v\n") == 0 && rec_is(0, "k", NULL, CONF_ASOP_BASIC,
+	    "v"),
 	    "name and value need no space around '='");
-	check(run("k[s]=v\n") == 0 && rec_is(0, "k", "s", CONF_ASOP_BASIC, "v"),
+	tally_check(run("k[s]=v\n") == 0 && rec_is(0, "k", "s", CONF_ASOP_BASIC,
+	    "v"),
 	    "name, selector and value need no spaces");
 
 	/* A trailing backslash continues onto the next line. */
-	check(run("k = foo\\\nbar\n") == 0 &&
+	tally_check(run("k = foo\\\nbar\n") == 0 &&
 	    rec_is(0, "k", NULL, CONF_ASOP_BASIC, "foobar"),
 	    "a trailing backslash joins the next line");
 
 	/* spectrwm's comments: a '#' anywhere, "\#" a '#' of the value. */
-	check(run("k = v # a note\n") == 0 && nrec == 1 &&
+	tally_check(run("k = v # a note\n") == 0 && nrec == 1 &&
 	    rec_is(0, "k", NULL, CONF_ASOP_BASIC, "v"),
 	    "a '#' after the value starts a comment");
-	check(run("k = #2e8bc0\n") == 0 && nrec == 1 &&
+	tally_check(run("k = #2e8bc0\n") == 0 && nrec == 1 &&
 	    rec_is(0, "k", NULL, CONF_ASOP_BASIC, ""),
 	    "a value that starts with '#' is a comment: empty");
-	check(run("k = a\\#b\n") == 0 && nrec == 1 &&
+	tally_check(run("k = a\\#b\n") == 0 && nrec == 1 &&
 	    rec_is(0, "k", NULL, CONF_ASOP_BASIC, "a#b"),
 	    "\"\\#\" is a '#' of the value");
-	check(run("k = foo\\\nbar # a note\n") == 0 && nrec == 1 &&
+	tally_check(run("k = foo\\\nbar # a note\n") == 0 && nrec == 1 &&
 	    rec_is(0, "k", NULL, CONF_ASOP_BASIC, "foobar"),
 	    "a comment ends a continued line");
-	check(run("# a note \\\nk = v\n") == 0 && nrec == 1 &&
+	tally_check(run("# a note \\\nk = v\n") == 0 && nrec == 1 &&
 	    rec_is(0, "k", NULL, CONF_ASOP_BASIC, "v"),
 	    "a '\\' inside a comment does not continue the line");
-	check(run("k = a\\\\b\n") == 0 && nrec == 1 &&
+	tally_check(run("k = a\\\\b\n") == 0 && nrec == 1 &&
 	    rec_is(0, "k", NULL, CONF_ASOP_BASIC, "a\\b"),
 	    "\"\\\\\" is one '\\' of the value (spectrwm's)");
-	check(run("k[a#b] = v\n") == -1 && nrec == 0,
+	tally_check(run("k[a#b] = v\n") == -1 && nrec == 0,
 	    "a '#' in a selector starts a comment: unterminated");
 	{
 		char	errbuf[256];
 
-		check(run_capture("a = 1\n# c\nk = foo\\\nbar\nbad\n", errbuf,
+		tally_check(run_capture("a = 1\n# c\nk = foo\\\nbar\nbad\n",
+		    errbuf,
 		    sizeof(errbuf)) == -1 && strstr(errbuf, "line 5:") != NULL,
 		    "an error names the file's line, comments and "
 		    "continuations counted");
 	}
 
 	/* An escaped bracket does not close the selector. */
-	check(run("k[a\\]b] = v\n") == 0 &&
+	tally_check(run("k[a\\]b] = v\n") == 0 &&
 	    rec_is(0, "k", "a\\]b", CONF_ASOP_BASIC, "v"),
 	    "an escaped ']' stays inside the selector");
 
 	/* Several options come back in order. */
-	check(run("a = 1\nb = 2\nc = 3\n") == 0 && nrec == 3 &&
+	tally_check(run("a = 1\nb = 2\nc = 3\n") == 0 && nrec == 3 &&
 	    rec_is(0, "a", NULL, CONF_ASOP_BASIC, "1") &&
 	    rec_is(1, "b", NULL, CONF_ASOP_BASIC, "2") &&
 	    rec_is(2, "c", NULL, CONF_ASOP_BASIC, "3"),
@@ -327,15 +319,15 @@ main(void)
 
 	/* --- the shapes the grammar forbids --- */
 
-	check(run("= 1\n") == -1 && nrec == 0,
+	tally_check(run("= 1\n") == -1 && nrec == 0,
 	    "a line with no name is a lex error");
-	check(run("k v\n") == -1 && nrec == 0,
+	tally_check(run("k v\n") == -1 && nrec == 0,
 	    "a line with no '=' is a lex error");
-	check(run("k[s = v\n") == -1 && nrec == 0,
+	tally_check(run("k[s = v\n") == -1 && nrec == 0,
 	    "an unterminated selector is a lex error");
 
 	/* An empty value is the empty string, not undefined behavior. */
-	check(run("k =\n") == 0 && nrec == 1 &&
+	tally_check(run("k =\n") == 0 && nrec == 1 &&
 	    rec_is(0, "k", NULL, CONF_ASOP_BASIC, ""),
 	    "an empty value is accepted as the empty string");
 
@@ -346,7 +338,7 @@ main(void)
 		memset(expect, 'x', 300);
 		expect[300] = '\0';
 		(void)snprintf(line, sizeof(line), "%s = v\n", expect);
-		check(run(line) == 0 && nrec == 1 &&
+		tally_check(run(line) == 0 && nrec == 1 &&
 		    rec_is(0, expect, NULL, CONF_ASOP_BASIC, "v"),
 		    "a 300-char name is delivered whole (no length cap)");
 	}
@@ -359,11 +351,12 @@ main(void)
 		reject_name = "reject";
 		rv = run_capture("accept = 1\nreject = 2\nnever = 3\n",
 		    errbuf, sizeof(errbuf));
-		check(rv == -1, "a known refusal fails the parse");
-		check(nrec == 1 && rec_is(0, "accept", NULL, CONF_ASOP_BASIC,
+		tally_check(rv == -1, "a known refusal fails the parse");
+		tally_check(nrec == 1 && rec_is(0, "accept", NULL,
+		    CONF_ASOP_BASIC,
 		    "1"), "the line before the refusal took, the one after "
 		    "never ran");
-		check(strstr(errbuf, "refused: reject") != NULL,
+		tally_check(strstr(errbuf, "refused: reject") != NULL,
 		    "the refusal message is the one reported");
 
 		/*
@@ -374,20 +367,21 @@ main(void)
 		reject_name = "reject";
 		rv = run_capture("reject value-without-equals\n",
 		    errbuf, sizeof(errbuf));
-		check(rv == -1 && strstr(errbuf, "refused: reject") != NULL &&
+		tally_check(rv == -1 && strstr(errbuf,
+		    "refused: reject") != NULL &&
 		    strstr(errbuf, "expected '='") == NULL,
 		    "an unknown name is reported before the '=' grammar error");
 
 		reject_name = "reject";
 		rv = run_capture("reject[unterminated\n",
 		    errbuf, sizeof(errbuf));
-		check(rv == -1 && strstr(errbuf, "refused: reject") != NULL &&
+		tally_check(rv == -1 && strstr(errbuf,
+		    "refused: reject") != NULL &&
 		    strstr(errbuf, "unterminated selector") == NULL,
 		    "an unknown name is reported before the selector error");
 		reject_name = NULL;
 	}
 
 	free_recs();
-	printf("--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures > 0 ? 1 : 0);
+	return (tally_done());
 }

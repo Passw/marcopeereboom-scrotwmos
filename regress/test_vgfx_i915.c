@@ -25,6 +25,7 @@
  */
 
 #include "config.h"
+#include "tally.h"
 
 #include <errno.h>
 #include <stdarg.h>
@@ -41,16 +42,6 @@
 #include "i915_proto.h"
 #include "i915_renderer.h"
 
-static int	tests, failures;
-
-static void
-check(int ok, const char *what)
-{
-	tests++;
-	if (!ok)
-		failures++;
-	printf("  %s: %s\n", ok ? "PASS" : "FAIL", what);
-}
 
 /* What the last execbuffer would have given i915. */
 static struct drm_i915_gem_exec_object2	seen[4];
@@ -223,24 +214,25 @@ main(void)
 	};
 	int					rc;
 
+	tally_unplanned();
 	printf("virglrenderer's i915 backend on a fake drmIoctl:\n");
 	memset(&ictx, 0, sizeof(ictx));
 	ictx.base.fd = -1;
 	rc = execbuf(&ictx, 3, f, sent);
-	check(rc == 0 && nexec == 1 && nseen == 3 &&
+	tally_check(rc == 0 && nexec == 1 && nseen == 3 &&
 	    ((struct i915_ccmd_gem_execbuffer2_rsp *)rspbuf)->ret == 0,
 	    "an execbuffer of three buffers reaches i915 once");
-	check(nseen == 3 && seen[0].flags == EXEC_OBJECT_WRITE &&
+	tally_check(nseen == 3 && seen[0].flags == EXEC_OBJECT_WRITE &&
 	    seen[1].flags == (EXEC_OBJECT_ASYNC |
 	    EXEC_OBJECT_SUPPORTS_48B_ADDRESS),
 	    "EXEC_OBJECT_CAPTURE cleared, each other flag kept");
-	check(nseen == 3 && seen[2].flags == EXEC_OBJECT_WRITE,
+	tally_check(nseen == 3 && seen[2].flags == EXEC_OBJECT_WRITE,
 	    "a buffer without it reaches i915 unchanged");
-	check(nseen == 3 && seen[0].handle == 101 && seen[2].handle == 103,
+	tally_check(nseen == 3 && seen[0].handle == 101 &&
+	    seen[2].handle == 103,
 	    "each res_id translated to its GEM handle");
-	check(sent[0].flags == f[0] && sent[1].flags == f[1] &&
+	tally_check(sent[0].flags == f[0] && sent[1].flags == f[1] &&
 	    sent[0].handle == 1,
 	    "the guest's request not written: the backend's own copy");
-	printf("--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures > 0);
+	return (tally_done());
 }

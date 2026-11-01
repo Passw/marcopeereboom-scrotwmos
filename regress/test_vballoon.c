@@ -31,6 +31,7 @@
 #include "vmm/vmm.h"
 #include "vmm/virtio_mmio.h"
 #include "vmm/virtqueue.h"
+#include "tally.h"
 
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -62,17 +63,6 @@
 			 VIRTIO_S_FEATURES_OK | VIRTIO_S_DRIVER_OK)
 #define WEDGED		(reg_read(R_STATUS) & VIRTIO_S_NEEDS_RESET)
 
-static int	tests_run, tests_passed;
-
-#define CHECK(cond, name) do {						\
-	tests_run++;							\
-	if (cond) {							\
-		tests_passed++;						\
-		printf("  ok: %s\n", (name));				\
-	} else {							\
-		printf("  FAIL: %s\n", (name));				\
-	}								\
-} while (0)
 
 static struct vm	vm;
 static uint16_t		avail_idx;
@@ -309,7 +299,7 @@ test_two_vcpus(void)
 {
 	desc_set(0, REPORT_BUF, (uint32_t)sysconf(_SC_PAGESIZE), DESC_F_WRITE,
 	    0);
-	CHECK(two_vcpus(),
+	tally_check(two_vcpus(),
 	    "two vcpus at the device at once, every chain served");
 	next_used = used_idx();
 }
@@ -321,6 +311,7 @@ main(void)
 	uint8_t	*map;
 	int	fd;
 
+	tally_unplanned();
 	(void)signal(SIGSEGV, fatal_handler);
 	(void)signal(SIGALRM, fatal_handler);
 	alarm(WATCHDOG_S);
@@ -350,44 +341,46 @@ main(void)
 		errx(1, "vbal_start");
 
 	/* Identity: the registers the driver reads to know what we are. */
-	CHECK(reg_read(R_MAGIC) == VMMIO_MAGIC, "magic is 'virt'");
-	CHECK(reg_read(R_VERSION) == VMMIO_VERSION, "version is 2");
-	CHECK(reg_read(R_DEVICE_ID) == VMMIO_ID_BALLOON,
+	tally_check(reg_read(R_MAGIC) == VMMIO_MAGIC, "magic is 'virt'");
+	tally_check(reg_read(R_VERSION) == VMMIO_VERSION, "version is 2");
+	tally_check(reg_read(R_DEVICE_ID) == VMMIO_ID_BALLOON,
 	    "device id is the balloon's (5)");
 
 	/* Features: page reporting in the low word, VERSION_1 in the high. */
-	CHECK(dev_feat(0) == VBAL_F_PAGE_REPORTING,
+	tally_check(dev_feat(0) == VBAL_F_PAGE_REPORTING,
 	    "offers page reporting, and only that, in the low word");
-	CHECK(dev_feat(1) == VF_VERSION_1, "offers VERSION_1 in the high word");
+	tally_check(dev_feat(1) == VF_VERSION_1,
+	    "offers VERSION_1 in the high word");
 
 	/* FEATURES_OK only when the driver takes exactly what we offered. */
-	CHECK((negotiate(VBAL_F_PAGE_REPORTING, VF_VERSION_1) &
+	tally_check((negotiate(VBAL_F_PAGE_REPORTING, VF_VERSION_1) &
 	    VIRTIO_S_FEATURES_OK) != 0,
 	    "FEATURES_OK when the driver accepts page reporting and VERSION_1");
-	CHECK((negotiate(0, VF_VERSION_1) & VIRTIO_S_FEATURES_OK) == 0,
+	tally_check((negotiate(0, VF_VERSION_1) & VIRTIO_S_FEATURES_OK) == 0,
 	    "no FEATURES_OK when the driver drops page reporting");
-	CHECK((negotiate(VBAL_F_PAGE_REPORTING, 0) & VIRTIO_S_FEATURES_OK) == 0,
+	tally_check((negotiate(VBAL_F_PAGE_REPORTING,
+	    0) & VIRTIO_S_FEATURES_OK) == 0,
 	    "no FEATURES_OK when the driver drops VERSION_1");
 
 	/* The whole point: a reported range is discarded -- reads as zero. */
 	driver_up();
 	memset(gpa(REPORT_BUF), 0xa5, 2 * (uint32_t)pg);
 	desc_set(0, REPORT_BUF, 2 * (uint32_t)pg, DESC_F_WRITE, 0);
-	CHECK(report(2) == 1 && !WEDGED && halts == 0,
+	tally_check(report(2) == 1 && !WEDGED && halts == 0,
 	    "a report on the reporting queue is consumed and answered");
-	CHECK(all_bytes(REPORT_BUF, 2 * (uint32_t)pg, 0x00),
+	tally_check(all_bytes(REPORT_BUF, 2 * (uint32_t)pg, 0x00),
 	    "the reported range is discarded: it reads back as zero");
 	test_two_vcpus();
-	CHECK(line == 1, "the used-buffer interrupt is raised");
+	tally_check(line == 1, "the used-buffer interrupt is raised");
 
 	/* A two-descriptor chain: both ranges discarded. */
 	memset(gpa(REPORT_BUF), 0xa5, (uint32_t)pg);
 	memset(gpa(REPORT_BUF2), 0xa5, (uint32_t)pg);
 	desc_set(0, REPORT_BUF, (uint32_t)pg, DESC_F_WRITE | DESC_F_NEXT, 1);
 	desc_set(1, REPORT_BUF2, (uint32_t)pg, DESC_F_WRITE, 0);
-	CHECK(report(2) == 1 && !WEDGED,
+	tally_check(report(2) == 1 && !WEDGED,
 	    "a chained report of two ranges is consumed");
-	CHECK(all_bytes(REPORT_BUF, (uint32_t)pg, 0x00) &&
+	tally_check(all_bytes(REPORT_BUF, (uint32_t)pg, 0x00) &&
 	    all_bytes(REPORT_BUF2, (uint32_t)pg, 0x00),
 	    "both ranges in the chain are discarded");
 
@@ -396,14 +389,16 @@ main(void)
 	desc_set(0, RAM_SIZE, (uint32_t)pg, DESC_F_WRITE, 0);
 	avail_push(0);
 	reg_write(R_QUEUE_NOTIFY, 2);
-	CHECK(WEDGED, "a reported range past the end of RAM wedges the guest");
+	tally_check(WEDGED,
+	    "a reported range past the end of RAM wedges the guest");
 
 	/* A range that straddles the end of RAM is refused too. */
 	driver_up();
 	desc_set(0, RAM_SIZE - (uint32_t)pg, 2 * (uint32_t)pg, DESC_F_WRITE, 0);
 	avail_push(0);
 	reg_write(R_QUEUE_NOTIFY, 2);
-	CHECK(WEDGED, "a reported range straddling the end of RAM wedges too");
+	tally_check(WEDGED,
+	    "a reported range straddling the end of RAM wedges too");
 
 	/* Notify on the idle inflate/deflate queues does nothing. */
 	driver_up();
@@ -411,10 +406,12 @@ main(void)
 	desc_set(0, REPORT_BUF, (uint32_t)pg, DESC_F_WRITE, 0);
 	avail_push(0);
 	reg_write(R_QUEUE_NOTIFY, 0);
-	CHECK(used_idx() == 0 && all_bytes(REPORT_BUF, (uint32_t)pg, 0xa5) &&
+	tally_check(used_idx() == 0 && all_bytes(REPORT_BUF, (uint32_t)pg,
+	    0xa5) &&
 	    !WEDGED, "a notify on the inflate queue does nothing");
 	reg_write(R_QUEUE_NOTIFY, 1);
-	CHECK(used_idx() == 0 && all_bytes(REPORT_BUF, (uint32_t)pg, 0xa5),
+	tally_check(used_idx() == 0 && all_bytes(REPORT_BUF, (uint32_t)pg,
+	    0xa5),
 	    "a notify on the deflate queue does nothing");
 
 	/* Out of our window is not ours; an odd width is handled but inert. */
@@ -422,15 +419,15 @@ main(void)
 		uint8_t	d[4];
 
 		memset(d, 0, sizeof(d));
-		CHECK(vbal_mmio(&vm, VBAL_MMIO_BASE - 1, 4, d, 0) == 0,
+		tally_check(vbal_mmio(&vm, VBAL_MMIO_BASE - 1, 4, d, 0) == 0,
 		    "an access below the window is not ours");
-		CHECK(vbal_mmio(&vm, VBAL_MMIO_BASE + VBAL_MMIO_SIZE, 4, d, 0)
+		tally_check(vbal_mmio(&vm, VBAL_MMIO_BASE + VBAL_MMIO_SIZE, 4,
+		    d, 0)
 		    == 0, "an access past the window is not ours");
-		CHECK(reg_read_len(R_MAGIC, 2) == 0,
+		tally_check(reg_read_len(R_MAGIC, 2) == 0,
 		    "a two-byte read reads as zero (32-bit registers only)");
 	}
 
 	vbal_stop();
-	printf("--- %d/%d passed ---\n", tests_passed, tests_run);
-	return (tests_passed == tests_run ? 0 : 1);
+	return (tally_done());
 }

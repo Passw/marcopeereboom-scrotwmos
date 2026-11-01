@@ -24,25 +24,13 @@
 
 #include "installer/firmware.h"
 #include "lib/libkeys/keys.h"
+#include "tally.h"
 
 #include <err.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-static int	tests, failures;
-
-static void
-check(int cond, const char *what)
-{
-	tests++;
-	if (cond)
-		fprintf(stderr, "  PASS: %s\n", what);
-	else {
-		fprintf(stderr, "  FAIL: %s\n", what);
-		failures++;
-	}
-}
 
 /*
  * The table the tests pick by, firmware.c's firmware_map: r8169 claims one
@@ -97,7 +85,7 @@ test_names(void)
 	if (mkdtemp(sys) == NULL)
 		err(1, "mkdtemp");
 	n = firmware_names(&firmware_map, sys, names, 8);
-	check(n == 2 && strcmp(names[0], "regulatory.db") == 0 &&
+	tally_check(n == 2 && strcmp(names[0], "regulatory.db") == 0 &&
 	    strcmp(names[1], "regulatory.db.p7s") == 0,
 	    "names: no devices, only the drivers that claim none");
 	for (i = 0; i < n; i++)
@@ -109,7 +97,7 @@ test_names(void)
 	mkdev(sys, "usb", "1-1", "usb:v0BDAp8153d3100dc00dsc00dp00ic02");
 	mkdev(sys, "pci", "0000:00:1f.0", NULL);	/* no modalias */
 	n = firmware_names(&firmware_map, sys, names, 8);
-	check(n == 4 && strcmp(names[0], "regulatory.db") == 0 &&
+	tally_check(n == 4 && strcmp(names[0], "regulatory.db") == 0 &&
 	    strcmp(names[1], "regulatory.db.p7s") == 0 &&
 	    strcmp(names[2], "i915/adlp_dmc.bin") == 0 &&
 	    strcmp(names[3], "rtl_nic/rtl8168h-2.fw") == 0,
@@ -125,12 +113,12 @@ test_names(void)
 	if (system(cmd) != 0)
 		errx(1, "%s", cmd);
 	n = firmware_names(&firmware_map, sys, names, 8);
-	check(n == 4 && strcmp(names[3], "rtl_nic/rtl8168h-2.fw") == 0,
+	tally_check(n == 4 && strcmp(names[3], "rtl_nic/rtl8168h-2.fw") == 0,
 	    "names: a device the boot holds (pci-stub) wants none");
 	for (i = 0; i < n; i++)
 		free(names[i]);
 	n = firmware_names(&firmware_map, sys, names, 3);
-	check(n == 3, "names: at most max");
+	tally_check(n == 3, "names: at most max");
 	for (i = 0; i < n; i++)
 		free(names[i]);
 	(void)snprintf(cmd, sizeof(cmd), "rm -rf %s", sys);
@@ -141,7 +129,8 @@ test_names(void)
 static void
 test_pkg(void)
 {
-	check(strcmp(firmware_pkg("regulatory.db"), "wireless-regdb") == 0 &&
+	tally_check(strcmp(firmware_pkg("regulatory.db"),
+	    "wireless-regdb") == 0 &&
 	    strcmp(firmware_pkg("i915/adlp_dmc.bin"),
 	    "linux-firmware-intel") == 0 &&
 	    strcmp(firmware_pkg("amdgpu/x.bin"), "linux-firmware-amd") == 0 &&
@@ -172,21 +161,21 @@ test_ucode(void)
 	const char		*pkg, *rec;
 	char			 f[64];
 
-	check(firmware_ucode(intel, &pkg, f, sizeof(f), &rec) == 0 &&
+	tally_check(firmware_ucode(intel, &pkg, f, sizeof(f), &rec) == 0 &&
 	    strcmp(pkg, "intel-ucode") == 0 &&
 	    strcmp(f, "intel-ucode/06-a7-01") == 0 &&
 	    strcmp(rec, KEYS_FIRMWARE_UCODE_INTEL) == 0,
 	    "ucode: Intel family-model-stepping, its own file; not the model "
 	    "name's line");
-	check(firmware_ucode(amd, &pkg, f, sizeof(f), &rec) == 0 &&
+	tally_check(firmware_ucode(amd, &pkg, f, sizeof(f), &rec) == 0 &&
 	    strcmp(pkg, "linux-firmware-amd") == 0 &&
 	    strcmp(f, "amd-ucode/microcode_amd_fam19h.bin") == 0 &&
 	    strcmp(rec, KEYS_FIRMWARE_UCODE_AMD) == 0,
 	    "ucode: AMD family 19h, its family's file");
-	check(firmware_ucode(oldamd, &pkg, f, sizeof(f), &rec) == 0 &&
+	tally_check(firmware_ucode(oldamd, &pkg, f, sizeof(f), &rec) == 0 &&
 	    strcmp(f, "amd-ucode/microcode_amd.bin") == 0,
 	    "ucode: AMD before family 15h, the common file");
-	check(firmware_ucode(other, &pkg, f, sizeof(f), &rec) == -1 &&
+	tally_check(firmware_ucode(other, &pkg, f, sizeof(f), &rec) == -1 &&
 	    firmware_ucode(torn, &pkg, f, sizeof(f), &rec) == -1 &&
 	    firmware_ucode("", &pkg, f, sizeof(f), &rec) == -1,
 	    "ucode: another vendor, a torn number, nothing: none");
@@ -195,9 +184,9 @@ test_ucode(void)
 int
 main(void)
 {
+	tally_unplanned();
 	test_names();
 	test_pkg();
 	test_ucode();
-	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures != 0);
+	return (tally_done());
 }

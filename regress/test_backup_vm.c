@@ -57,6 +57,7 @@
 #include "lib/libsession/mon_points.h"
 #include "regress/e2e.h"
 #include "regress/tally.h"
+#include "tally.h"
 
 #include <sys/ioctl.h>
 #include <sys/mount.h>
@@ -94,12 +95,6 @@ vm_end(struct backup_vm *vm)
 	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
 	vm->by_ms = (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec /
 	    1000000 + VM_JOB_MS;
-}
-
-static void
-check(int ok, const char *what)
-{
-	(void)tally_check(ok, "%s", what);
 }
 
 #define MIB		(1024 * 1024)
@@ -422,64 +417,65 @@ leg_copies(void)
 	uint64_t		w;
 	int			pt, an;
 
-	check(ranges_of(NULL, point, &ru) == 0 && ru.n == 2,
+	tally_check(ranges_of(NULL, point, &ru) == 0 && ru.n == 2,
 	    "copies: the point's data, two runs");
 	if (boot(place, point) != 0) {
-		check(0, "copies: swm-vmm started");
+		tally_check(0, "copies: swm-vmm started");
 		return;
 	}
-	check(mount_place(place, &r) == BACKUP_OK &&
+	tally_check(mount_place(place, &r) == BACKUP_OK &&
 	    (r.flags & BACKUP_P_NEED) == BACKUP_P_NEED &&
 	    (r.flags & BACKUP_P_CLONE) != 0 && r.a > 0 && r.b > r.a,
 	    "copies: the place mounted by UUID, the probe all, reflink");
-	check(copy_write(C1, "", &ru, "manifest1", PT_SIZE, part, &w) ==
+	tally_check(copy_write(C1, "", &ru, "manifest1", PT_SIZE, part, &w) ==
 	    BACKUP_OK && w == MIB + 4096 && listed(C1) == 0,
 	    "copies: a whole copy written, not yet published");
 	(void)snprintf(pn, sizeof(pn), "%s.%s.part", C1, part);
-	check(read_is(pn, point, PT_SIZE),
+	tally_check(read_is(pn, point, PT_SIZE),
 	    "copies: read back O_DIRECT, the point byte for byte");
-	check(backup_vm_publish(&vm, C1, part) == BACKUP_OK && listed(C1) == 1 &&
+	tally_check(backup_vm_publish(&vm, C1, part) == BACKUP_OK &&
+	    listed(C1) == 1 &&
 	    listed(C1 ".m") == 1 && no_part(),
 	    "copies: published, the copy and its manifest, no .part left");
-	check(read_is(C1, point, PT_SIZE),
+	tally_check(read_is(C1, point, PT_SIZE),
 	    "copies: the published copy, the point byte for byte");
-	check(name_cmd(BACKUP_GET, "owner", NULL, 0, &r, &extra) ==
+	tally_check(name_cmd(BACKUP_GET, "owner", NULL, 0, &r, &extra) ==
 	    BACKUP_OK && extra == 5 && memcmp(vm.buf, "mine\n", 5) == 0,
 	    "copies: the owner's file as it was");
-	check(done(), "copies: DONE, the VM off");
+	tally_check(done(), "copies: DONE, the VM off");
 
 	/* The anchor: the point as C1 has it; then the point moves. */
 	pt = open(point, O_RDWR);
 	an = open(anchor, O_CREAT | O_TRUNC | O_RDWR, 0600);
-	check(pt >= 0 && an >= 0 && ioctl(an, FICLONE, pt) == 0 &&
+	tally_check(pt >= 0 && an >= 0 && ioctl(an, FICLONE, pt) == 0 &&
 	    fill(pt, 4 * MIB, 4096, 'z') == 0 && fallocate(pt,
 	    FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, 8 * MIB, 4096) == 0,
 	    "copies: the point moved, a write and a punch since");
 	(void)close(pt);
 	(void)close(an);
-	check(ranges_of(anchor, point, &ru) == 0 && ru.n == 2,
+	tally_check(ranges_of(anchor, point, &ru) == 0 && ru.n == 2,
 	    "copies: the delta's runs, a write and a punch");
 	if (boot(place, point) != 0) {
-		check(0, "copies: swm-vmm started again");
+		tally_check(0, "copies: swm-vmm started again");
 		return;
 	}
-	check(mount_place(place, &r) == BACKUP_OK,
+	tally_check(mount_place(place, &r) == BACKUP_OK,
 	    "copies: the place again");
-	check(copy_write(C2, C1, &ru, "manifest2", PT_SIZE, part, &w) ==
+	tally_check(copy_write(C2, C1, &ru, "manifest2", PT_SIZE, part, &w) ==
 	    BACKUP_OK && w == 4096 && backup_vm_publish(&vm, C2, part) == BACKUP_OK,
 	    "copies: a delta from the first, 4 KiB written, published");
-	check(read_is(C2, point, PT_SIZE),
+	tally_check(read_is(C2, point, PT_SIZE),
 	    "copies: the delta, the point byte for byte");
-	check(read_is(C1, anchor, PT_SIZE),
+	tally_check(read_is(C1, anchor, PT_SIZE),
 	    "copies: the first copy as it was");
-	check(copy_write(C2, C1, &ru, "manifest2", PT_SIZE, part, &w) ==
+	tally_check(copy_write(C2, C1, &ru, "manifest2", PT_SIZE, part, &w) ==
 	    BACKUP_OK && backup_vm_publish(&vm, C2, part) == BACKUP_EXISTS && no_part(),
 	    "copies: a name taken, EXISTS, nothing left");
-	check(name_cmd(BACKUP_GET, "../" C1, NULL, 0, &r, &extra) ==
+	tally_check(name_cmd(BACKUP_GET, "../" C1, NULL, 0, &r, &extra) ==
 	    BACKUP_BAD, "copies: a name not the place's, BAD");
 
 	/* Another writer: a copy appears while one is written. */
-	check(copy_write(C3, C2, &ru, "manifest3", PT_SIZE, part, &w) ==
+	tally_check(copy_write(C3, C2, &ru, "manifest3", PT_SIZE, part, &w) ==
 	    BACKUP_OK && name_cmd(BACKUP_PUT, C8, "x", 1, &r, &extra) ==
 	    BACKUP_OK && name_cmd(BACKUP_PUT, C8 ".m", "x", 1, &r,
 	    &extra) == BACKUP_OK && backup_vm_publish(&vm, C3, part) == BACKUP_OTHER &&
@@ -487,20 +483,20 @@ leg_copies(void)
 	    "writer: a copy appeared mid-copy: OTHER, nothing published");
 
 	/* An orphan: a copy's data with no manifest, as a crash leaves. */
-	check(name_cmd(BACKUP_PUT, C9, "x", 1, &r, &extra) == BACKUP_OK,
+	tally_check(name_cmd(BACKUP_PUT, C9, "x", 1, &r, &extra) == BACKUP_OK,
 	    "orphans: a copy's data alone on the place");
-	check(done(), "copies: DONE, the VM off");
+	tally_check(done(), "copies: DONE, the VM off");
 	if (boot(place, point) != 0) {
-		check(0, "orphans: swm-vmm started");
+		tally_check(0, "orphans: swm-vmm started");
 		return;
 	}
-	check(mount_place(place, &r) == BACKUP_OK && listed(C9) == 0 &&
+	tally_check(mount_place(place, &r) == BACKUP_OK && listed(C9) == 0 &&
 	    listed(C8) == 1 && listed(C1) == 1,
 	    "orphans: swept at the mount, every copy kept");
-	check(name_cmd(BACKUP_UNLINK, C8, NULL, 0, &r, &extra) ==
+	tally_check(name_cmd(BACKUP_UNLINK, C8, NULL, 0, &r, &extra) ==
 	    BACKUP_OK && name_cmd(BACKUP_UNLINK, C8 ".m", NULL, 0, &r,
 	    &extra) == BACKUP_OK, "orphans: the other writer's copy gone");
-	check(done(), "orphans: DONE, the VM off");
+	tally_check(done(), "orphans: DONE, the VM off");
 }
 
 /* The VM killed while it writes a copy of the big point. */
@@ -513,30 +509,30 @@ leg_killed(void)
 	int			rc;
 	uint64_t		w;
 
-	check(ranges_of(NULL, big, &ru) == 0 && ru.n >= 1,
+	tally_check(ranges_of(NULL, big, &ru) == 0 && ru.n >= 1,
 	    "killed: the big point's runs");
 	if (boot(place, big) != 0) {
-		check(0, "killed: swm-vmm started");
+		tally_check(0, "killed: swm-vmm started");
 		return;
 	}
 	/*
 	 * Killed 300 ms into the copy, or, on a disk fast enough, with its
 	 * .part files written and not published: either way before PUBLISH.
 	 */
-	check(mount_place(place, &r) == BACKUP_OK &&
+	tally_check(mount_place(place, &r) == BACKUP_OK &&
 	    ((rc = (vm.ms = 300, copy_write(C4, "", &ru, "manifest4",
 	    BIG_SIZE, part, &w))) == -1 || rc == BACKUP_OK),
 	    "killed: a copy of 512 MiB under way, the VM killed");
 	backup_vm_kill(&vm);
 	if (boot(place, point) != 0) {
-		check(0, "killed: swm-vmm started again");
+		tally_check(0, "killed: swm-vmm started again");
 		return;
 	}
-	check(mount_place(place, &r) == BACKUP_OK && listed(C4) == 0 &&
+	tally_check(mount_place(place, &r) == BACKUP_OK && listed(C4) == 0 &&
 	    no_part(), "killed: nothing published, the .part swept");
-	check(read_is(C1, anchor, PT_SIZE) && read_is(C2, point,
+	tally_check(read_is(C1, anchor, PT_SIZE) && read_is(C2, point,
 	    PT_SIZE), "killed: every earlier copy byte for byte");
-	check(done(), "killed: DONE, the VM off");
+	tally_check(done(), "killed: DONE, the VM off");
 }
 
 /*
@@ -571,18 +567,19 @@ leg_rot(void)
 {
 	struct backup_reply	r;
 
-	check(spoil() == 0, "rot: a block of one copy changed, a chunk of "
+	tally_check(spoil() == 0,
+	    "rot: a block of one copy changed, a chunk of "
 	    "another made a hole, on the place");
 	if (boot(place, point) != 0) {
-		check(0, "rot: swm-vmm started");
+		tally_check(0, "rot: swm-vmm started");
 		return;
 	}
-	check(mount_place(place, &r) == BACKUP_OK &&
+	tally_check(mount_place(place, &r) == BACKUP_OK &&
 	    !read_is(C1, anchor, PT_SIZE),
 	    "rot: the changed block, read back, is not the copy's");
-	check(!read_is(C2, point, PT_SIZE),
+	tally_check(!read_is(C2, point, PT_SIZE),
 	    "rot: the hole, read back as zeros, is not the copy's");
-	check(done(), "rot: DONE, the VM off");
+	tally_check(done(), "rot: DONE, the VM off");
 }
 
 /* dmsetup op name, table on its stdin when there is one; its status. */
@@ -628,44 +625,45 @@ leg_ioerr(void)
 	(void)snprintf(name, sizeof(name), "ttbk-ioerr-%d", (int)getpid());
 	(void)snprintf(node, sizeof(node), "/dev/mapper/%s", name);
 	if ((lfd = loop_on(place, dev, sizeof(dev))) < 0) {
-		check(0, "ioerr: the place on a loop device");
+		tally_check(0, "ioerr: the place on a loop device");
 		return;
 	}
 	(void)snprintf(lin, sizeof(lin), "0 %lld linear %s 0\n",
 	    PLACE_SIZE / 512, dev);
 	(void)snprintf(err, sizeof(err), "0 %lld error\n", PLACE_SIZE / 512);
 	if (dm("create", name, lin) != 0) {
-		check(0, "ioerr: the place under device-mapper");
+		tally_check(0, "ioerr: the place under device-mapper");
 		loop_off(lfd);
 		return;
 	}
 	(void)ranges_of(NULL, big, &ru);
 	if (boot(node, big) != 0) {
-		check(0, "ioerr: swm-vmm started");
+		tally_check(0, "ioerr: swm-vmm started");
 		goto out;
 	}
-	check(mount_place(place, &r) == BACKUP_OK,
+	tally_check(mount_place(place, &r) == BACKUP_OK,
 	    "ioerr: the place mounted through device-mapper");
 	/* Every write of the place's disk an error from here on. */
-	check(dm("suspend", name, NULL) == 0 && dm("load", name, err) == 0 &&
+	tally_check(dm("suspend", name, NULL) == 0 && dm("load", name,
+	    err) == 0 &&
 	    dm("resume", name, NULL) == 0, "ioerr: the disk fails writes now");
 	rc = copy_write(C5, "", &ru, "manifest5", BIG_SIZE, part, &w);
-	check(rc != BACKUP_OK && rc != -1,
+	tally_check(rc != BACKUP_OK && rc != -1,
 	    "ioerr: the copy ends with an error, said");
 	backup_vm_kill(&vm);
 out:
 	(void)dm("remove", name, NULL);
 	loop_off(lfd);
 	if (boot(place, point) != 0) {
-		check(0, "ioerr: swm-vmm started again");
+		tally_check(0, "ioerr: swm-vmm started again");
 		return;
 	}
-	check(mount_place(place, &r) == BACKUP_OK && listed(C5) == 0 &&
+	tally_check(mount_place(place, &r) == BACKUP_OK && listed(C5) == 0 &&
 	    no_part(), "ioerr: nothing published, the .part swept");
-	check(listed(C1) == 1 && listed(C2) == 1 &&
+	tally_check(listed(C1) == 1 && listed(C2) == 1 &&
 	    listed(C1 ".m") == 1 && listed(C2 ".m") == 1,
 	    "ioerr: the place opens after, every earlier copy there");
-	check(done(), "ioerr: DONE, the VM off");
+	tally_check(done(), "ioerr: DONE, the VM off");
 }
 
 /* A place too small for the copy. */
@@ -678,19 +676,19 @@ leg_full(void)
 	uint64_t		w;
 
 	if (make_place(small, SMALL_SIZE) != 0) {
-		check(0, "full: a small place");
+		tally_check(0, "full: a small place");
 		return;
 	}
 	(void)ranges_of(NULL, big, &ru);
 	if (boot(small, big) != 0) {
-		check(0, "full: swm-vmm started");
+		tally_check(0, "full: swm-vmm started");
 		return;
 	}
-	check(mount_place(small, &r) == BACKUP_OK &&
+	tally_check(mount_place(small, &r) == BACKUP_OK &&
 	    copy_write(C1, "", &ru, "m", BIG_SIZE, part, &w) ==
 	    BACKUP_FULL && listed(C1) == 0 && no_part(),
 	    "full: FULL, nothing written");
-	check(done(), "full: DONE, the VM off");
+	tally_check(done(), "full: DONE, the VM off");
 }
 
 /* A place whose file system is garbled past its superblock. */
@@ -706,17 +704,17 @@ leg_garbled(void)
 	    (fd = open(garbled, O_WRONLY)) < 0 ||
 	    pwrite(fd, z, sizeof(z) - 4096, 4096) !=
 	    (ssize_t)sizeof(z) - 4096 || close(fd) != 0) {
-		check(0, "garbled: a place garbled");
+		tally_check(0, "garbled: a place garbled");
 		return;
 	}
 	if (boot(garbled, point) != 0) {
-		check(0, "garbled: swm-vmm started");
+		tally_check(0, "garbled: swm-vmm started");
 		return;
 	}
 	rc = mount_place(garbled, &r);
-	check(rc != BACKUP_OK && rc != -1,
+	tally_check(rc != BACKUP_OK && rc != -1,
 	    "garbled: the mount refused, said, the VM answering");
-	check(done(), "garbled: DONE, the VM off");
+	tally_check(done(), "garbled: DONE, the VM off");
 }
 
 static int
@@ -755,7 +753,7 @@ suite(int argc, char **argv)
 	(void)snprintf(vmlog, sizeof(vmlog), "%s/vm.log", dir);
 	(void)snprintf(mnt, sizeof(mnt), "%s/mnt", dir);
 	if (mkdir(mnt, 0700) != 0 || make_place(place, PLACE_SIZE) != 0) {
-		check(0, "rig: the place's XFS, the owner's file on it");
+		tally_check(0, "rig: the place's XFS, the owner's file on it");
 		goto clean;
 	}
 	/* The points: data at 0 and 8 MiB; 512 MiB of data in 768. */
@@ -765,7 +763,7 @@ suite(int argc, char **argv)
 	    (fd = open(big, O_CREAT | O_RDWR, 0600)) < 0 ||
 	    ftruncate(fd, BIG_SIZE) != 0 ||
 	    fill(fd, 0, 512 * MIB, 'g') != 0 || close(fd) != 0) {
-		check(0, "rig: the points");
+		tally_check(0, "rig: the points");
 		goto clean;
 	}
 	leg_copies();

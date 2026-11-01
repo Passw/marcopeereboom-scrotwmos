@@ -34,6 +34,9 @@ fail_on_skip(void)
 	return (s != NULL && strcmp(s, "1") == 0);
 }
 
+static void	line(const char *, const char *, va_list)
+	    __attribute__((format(printf, 2, 0)));
+
 static void
 line(const char *tag, const char *fmt, va_list ap)
 {

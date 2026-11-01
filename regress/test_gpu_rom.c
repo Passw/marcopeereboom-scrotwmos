@@ -31,6 +31,7 @@
 #define _GNU_SOURCE	/* mkdtemp */
 
 #include "lib/libsession/gpu_rom.h"
+#include "tally.h"
 
 #include <sys/stat.h>
 
@@ -40,16 +41,6 @@
 #include <string.h>
 #include <unistd.h>
 
-static int	tests, failures;
-
-static void
-check(int ok, const char *what)
-{
-	tests++;
-	if (!ok)
-		failures++;
-	printf("  %s: %s\n", ok ? "PASS" : "FAIL", what);
-}
 
 static const struct gpu_rom_id	ada = {
 	"0000:01:00.0", 0x10de, 0x28b8, 0x1458, 0x4108
@@ -84,45 +75,45 @@ test_format(void)
 	char			id[GPU_ROM_ID_LEN];
 
 	printf("the plaintexts:\n");
-	check(gpu_rom_ident(&ada, id, sizeof(id)) == 0 &&
+	tally_check(gpu_rom_ident(&ada, id, sizeof(id)) == 0 &&
 	    strcmp(id, "0000:01:00.0 10de:28b8 1458:4108") == 0,
 	    "the identity string");
 	r.id = ada;
 	(void)strlcpy(r.id.addr, "::::::::::::", sizeof(r.id.addr));
-	check(gpu_rom_ident(&r.id, id, sizeof(id)) == -1,
+	tally_check(gpu_rom_ident(&r.id, id, sizeof(id)) == -1,
 	    "an address that is not one: no identity");
 	rec_of(&r, GPU_ROM_SRC_CARD);
 	gpu_rom_rec_pack(&r, b);
-	check(gpu_rom_rec_parse(b, GPU_ROM_REC_LEN, &p) == 0 &&
+	tally_check(gpu_rom_rec_parse(b, GPU_ROM_REC_LEN, &p) == 0 &&
 	    memcmp(&p.id, &r.id, sizeof(r.id)) == 0 && p.src == r.src &&
 	    p.len == r.len && p.watched == r.watched &&
 	    memcmp(p.sha, r.sha, GPU_ROM_SHA) == 0 && p.when == r.when,
 	    "a record: 104 bytes, built and parsed back");
-	check(gpu_rom_rec_parse(b, GPU_ROM_REC_LEN - 1, &p) == -1,
+	tally_check(gpu_rom_rec_parse(b, GPU_ROM_REC_LEN - 1, &p) == -1,
 	    "a record one byte short: refused");
 	b[0] ^= 1;
-	check(gpu_rom_rec_parse(b, GPU_ROM_REC_LEN, &p) == -1,
+	tally_check(gpu_rom_rec_parse(b, GPU_ROM_REC_LEN, &p) == -1,
 	    "another magic: refused");
 	b[0] ^= 1;
 	b[4] = 2;
-	check(gpu_rom_rec_parse(b, GPU_ROM_REC_LEN, &p) == -1,
+	tally_check(gpu_rom_rec_parse(b, GPU_ROM_REC_LEN, &p) == -1,
 	    "another version: refused");
 	b[4] = 1;
 	b[103] = 1;
-	check(gpu_rom_rec_parse(b, GPU_ROM_REC_LEN, &p) == -1,
+	tally_check(gpu_rom_rec_parse(b, GPU_ROM_REC_LEN, &p) == -1,
 	    "a pad byte set: refused");
 	b[103] = 0;
 	b[40] = 3;
-	check(gpu_rom_rec_parse(b, GPU_ROM_REC_LEN, &p) == -1,
+	tally_check(gpu_rom_rec_parse(b, GPU_ROM_REC_LEN, &p) == -1,
 	    "an unknown source: refused");
 	r.watched = r.len + 1;
 	gpu_rom_rec_pack(&r, b);
-	check(gpu_rom_rec_parse(b, GPU_ROM_REC_LEN, &p) == -1,
+	tally_check(gpu_rom_rec_parse(b, GPU_ROM_REC_LEN, &p) == -1,
 	    "a watched length past the length: refused");
 	rec_of(&r, GPU_ROM_SRC_CARD);
 	gpu_rom_rec_pack(&r, b);
 	memset(b + 8, 'x', 16);
-	check(gpu_rom_rec_parse(b, GPU_ROM_REC_LEN, &p) == -1,
+	tally_check(gpu_rom_rec_parse(b, GPU_ROM_REC_LEN, &p) == -1,
 	    "an address with no NUL: refused");
 
 	memset(&n, 0, sizeof(n));
@@ -132,16 +123,16 @@ test_format(void)
 	n.changed = 1;
 	memset(n.sha, 0xab, sizeof(n.sha));
 	gpu_rom_note_pack(&n, b);
-	check(gpu_rom_note_parse(b, GPU_ROM_NOTE_LEN, &q) == 0 &&
+	tally_check(gpu_rom_note_parse(b, GPU_ROM_NOTE_LEN, &q) == 0 &&
 	    strcmp(q.session, "work") == 0 && q.changed == 1 &&
 	    q.when == n.when && q.sha[31] == 0xab,
 	    "a note: 128 bytes, built and parsed back");
 	b[40] = '\0';
-	check(gpu_rom_note_parse(b, GPU_ROM_NOTE_LEN, &q) == -1,
+	tally_check(gpu_rom_note_parse(b, GPU_ROM_NOTE_LEN, &q) == -1,
 	    "a note with no session: refused");
 	gpu_rom_note_pack(&n, b);
 	b[127] = 1;
-	check(gpu_rom_note_parse(b, GPU_ROM_NOTE_LEN, &q) == -1,
+	tally_check(gpu_rom_note_parse(b, GPU_ROM_NOTE_LEN, &q) == -1,
 	    "a note's pad byte set: refused");
 }
 
@@ -176,48 +167,48 @@ test_reader(void)
 	printf("the reader:\n");
 	if (mkdtemp(dir) == NULL || (dfd = open(dir, O_RDONLY |
 	    O_DIRECTORY)) < 0) {
-		check(0, "a scratch directory");
+		tally_check(0, "a scratch directory");
 		return;
 	}
 	memset(master, 0x5a, sizeof(master));
 	memset(world2, 0x5b, sizeof(world2));
 	rec_of(&r, GPU_ROM_SRC_CARD);
-	check(gpu_rom_rec_read(dfd, master, &ada, &got) == 1,
+	tally_check(gpu_rom_rec_read(dfd, master, &ada, &got) == 1,
 	    "no file: \"no recorded ROM\"");
 	len = gpu_rom_rec_seal(master, &r, name, env, sizeof(env));
-	check(len == GPU_ROM_REC_LEN + KEYS_BLOB_OVERHEAD &&
+	tally_check(len == GPU_ROM_REC_LEN + KEYS_BLOB_OVERHEAD &&
 	    put_file(dfd, name, env, len) == 0, "a record sealed with a test "
 	    "master");
-	check(gpu_rom_rec_read(dfd, master, &ada, &got) == 0 &&
+	tally_check(gpu_rom_rec_read(dfd, master, &ada, &got) == 0 &&
 	    got.watched == r.watched && memcmp(got.sha, r.sha,
 	    GPU_ROM_SHA) == 0, "it opens, its fields back");
-	check(gpu_rom_rec_read(dfd, world2, &ada, &got) == 1,
+	tally_check(gpu_rom_rec_read(dfd, world2, &ada, &got) == 1,
 	    "another world: its own name, no record");
 	(void)keys_blob_name(world2, KEYS_BLOB_GPU, "0000:01:00.0 10de:28b8 "
 	    "1458:4108", oname);
-	check(put_file(dfd, oname, env, len) == 0 &&
+	tally_check(put_file(dfd, oname, env, len) == 0 &&
 	    gpu_rom_rec_read(dfd, world2, &ada, &got) == -1,
 	    "this world's record under another world's name: does not open");
-	check(put_file(dfd, name, env, len - 1) == 0 &&
+	tally_check(put_file(dfd, name, env, len - 1) == 0 &&
 	    gpu_rom_rec_read(dfd, master, &ada, &got) == -1,
 	    "a short file: does not open");
 	env[len - 1] ^= 1;
-	check(put_file(dfd, name, env, len) == 0 &&
+	tally_check(put_file(dfd, name, env, len) == 0 &&
 	    gpu_rom_rec_read(dfd, master, &ada, &got) == -1,
 	    "a changed byte: does not open");
 	/* Another GPU's plaintext sealed under this GPU's name. */
 	r.id = other_gpu;
 	gpu_rom_rec_pack(&r, pt);
 	len = keys_blob_seal(master, name, pt, sizeof(pt), env, sizeof(env));
-	check(len != 0 && put_file(dfd, name, env, len) == 0 &&
+	tally_check(len != 0 && put_file(dfd, name, env, len) == 0 &&
 	    gpu_rom_rec_read(dfd, master, &ada, &got) == -1,
 	    "another GPU's identity inside: does not open");
 	(void)unlinkat(dfd, name, 0);
-	check(mkfifoat(dfd, name, 0600) == 0 &&
+	tally_check(mkfifoat(dfd, name, 0600) == 0 &&
 	    gpu_rom_rec_read(dfd, master, &ada, &got) == -1,
 	    "a FIFO at the name: no block, does not open");
 	(void)unlinkat(dfd, name, 0);
-	check(symlinkat("/etc/passwd", dfd, name) == 0 &&
+	tally_check(symlinkat("/etc/passwd", dfd, name) == 0 &&
 	    gpu_rom_rec_read(dfd, master, &ada, &got) == -1,
 	    "a link at the name: not followed");
 	(void)unlinkat(dfd, name, 0);
@@ -225,14 +216,14 @@ test_reader(void)
 	memset(&n, 0, sizeof(n));
 	n.id = ada;
 	(void)strlcpy(n.session, "work", sizeof(n.session));
-	check(gpu_rom_note_read(dfd, master, &ada, &ngot) == 1,
+	tally_check(gpu_rom_note_read(dfd, master, &ada, &ngot) == 1,
 	    "no note: none");
 	len = gpu_rom_note_seal(master, &n, name, env, sizeof(env));
-	check(len == GPU_ROM_NOTE_LEN + KEYS_BLOB_OVERHEAD &&
+	tally_check(len == GPU_ROM_NOTE_LEN + KEYS_BLOB_OVERHEAD &&
 	    put_file(dfd, name, env, len) == 0 &&
 	    gpu_rom_note_read(dfd, master, &ada, &ngot) == 0 &&
 	    strcmp(ngot.session, "work") == 0, "a note sealed and read back");
-	check(gpu_rom_rec_read(dfd, master, &ada, &got) == 1,
+	tally_check(gpu_rom_rec_read(dfd, master, &ada, &got) == 1,
 	    "a note is no record");
 	(void)unlinkat(dfd, name, 0);
 	(void)gpu_rom_ident(&ada, id, sizeof(id));
@@ -252,29 +243,29 @@ test_judge(void)
 	rec_of(&r, GPU_ROM_SRC_CARD);
 	s = r;
 	memset(&n, 0, sizeof(n));
-	check(GPU_ROM_UNJUDGED == 0 && GPU_ROM_APPROVED != 0,
+	tally_check(GPU_ROM_UNJUDGED == 0 && GPU_ROM_APPROVED != 0,
 	    "0 is no answer, never approved");
 	s.id = other_gpu;
-	check(gpu_rom_judge(0, &r, &s, NULL) == GPU_ROM_RECORD_BAD,
+	tally_check(gpu_rom_judge(0, &r, &s, NULL) == GPU_ROM_RECORD_BAD,
 	    "another GPU's reading against this record: not approved");
 	s = r;
-	check(gpu_rom_judge(1, &r, &s, NULL) == GPU_ROM_NO_RECORD &&
+	tally_check(gpu_rom_judge(1, &r, &s, NULL) == GPU_ROM_NO_RECORD &&
 	    gpu_rom_judge(-1, &r, &s, NULL) == GPU_ROM_RECORD_BAD,
 	    "no record; a record that does not open, apart");
-	check(gpu_rom_judge(0, &r, &s, NULL) == GPU_ROM_APPROVED,
+	tally_check(gpu_rom_judge(0, &r, &s, NULL) == GPU_ROM_APPROVED,
 	    "all equal: approved");
 	s.sha[17] ^= 0x10;
-	check(gpu_rom_judge(0, &r, &s, NULL) == GPU_ROM_CHANGED,
+	tally_check(gpu_rom_judge(0, &r, &s, NULL) == GPU_ROM_CHANGED,
 	    "a digest one bit off: \"ROM changed\"");
-	check(gpu_rom_judge(0, &r, &s, &n) == GPU_ROM_CHANGED_VM,
+	tally_check(gpu_rom_judge(0, &r, &s, &n) == GPU_ROM_CHANGED_VM,
 	    "with a note: \"ROM changed after\" its guest");
 	s = r;
 	s.len++;
-	check(gpu_rom_judge(0, &r, &s, NULL) == GPU_ROM_CHANGED,
+	tally_check(gpu_rom_judge(0, &r, &s, NULL) == GPU_ROM_CHANGED,
 	    "a length one off: changed");
 	s = r;
 	s.watched--;
-	check(gpu_rom_judge(0, &r, &s, NULL) == GPU_ROM_CHANGED,
+	tally_check(gpu_rom_judge(0, &r, &s, NULL) == GPU_ROM_CHANGED,
 	    "a watched length one off: changed");
 	for (ok = 1, a = 0; a <= GPU_ROM_SRC_BOOT; a++)
 		for (b = 0; b <= GPU_ROM_SRC_BOOT; b++) {
@@ -284,8 +275,9 @@ test_judge(void)
 			    GPU_ROM_APPROVED) != (a == b))
 				ok = 0;
 		}
-	check(ok, "each source matches only itself");
-	check(strcmp(gpu_rom_words(GPU_ROM_NO_RECORD), "no recorded ROM") ==
+	tally_check(ok, "each source matches only itself");
+	tally_check(strcmp(gpu_rom_words(GPU_ROM_NO_RECORD),
+	    "no recorded ROM") ==
 	    0 && strcmp(gpu_rom_words(GPU_ROM_RECORD_BAD),
 	    "record does not open") == 0 && strcmp(gpu_rom_src_words(
 	    GPU_ROM_SRC_BOOT), "boot copy") == 0, "their words");
@@ -317,45 +309,48 @@ test_walk(void)
 	printf("the walk:\n");
 	memset(rom, 0xff, sizeof(rom));
 	image(rom, 0, 4, 1);
-	check(gpu_rom_walk(rom, sizeof(rom)) == 2048,
+	tally_check(gpu_rom_walk(rom, sizeof(rom)) == 2048,
 	    "one image, the last: its 4 sectors");
 	memset(rom, 0xff, sizeof(rom));
 	image(rom, 0, 4, 1);
 	image(rom, 2048, 2, 0);
 	image(rom, 3072, 2, 1);
-	check(gpu_rom_walk(rom, sizeof(rom)) == 2048,
+	tally_check(gpu_rom_walk(rom, sizeof(rom)) == 2048,
 	    "three, the first saying last: the first alone (NVIDIA's)");
 	memset(rom, 0xff, sizeof(rom));
 	image(rom, 0, 4, 0);
 	image(rom, 2048, 2, 0);
 	image(rom, 3072, 2, 1);
-	check(gpu_rom_walk(rom, sizeof(rom)) == 4096, "three, chained: all");
+	tally_check(gpu_rom_walk(rom, sizeof(rom)) == 4096,
+	    "three, chained: all");
 	memset(rom, 0xff, sizeof(rom));
-	check(gpu_rom_walk(rom, sizeof(rom)) == 0, "no 0x55 0xAA at 0: none");
+	tally_check(gpu_rom_walk(rom, sizeof(rom)) == 0,
+	    "no 0x55 0xAA at 0: none");
 	memcpy(rom, "NVGI", 4);
 	image(rom, 512, 4, 1);
-	check(gpu_rom_walk(rom, sizeof(rom)) == 0,
+	tally_check(gpu_rom_walk(rom, sizeof(rom)) == 0,
 	    "an IFR header first: none, as the kernel finds");
 	memset(rom, 0xff, sizeof(rom));
 	image(rom, 0, 200, 1);
-	check(gpu_rom_walk(rom, sizeof(rom)) == sizeof(rom),
+	tally_check(gpu_rom_walk(rom, sizeof(rom)) == sizeof(rom),
 	    "a length past the bytes: the bytes read");
 	memset(rom, 0xff, sizeof(rom));
 	image(rom, 0, 0, 0);
-	check(gpu_rom_walk(rom, sizeof(rom)) == 0, "a zero length: none");
+	tally_check(gpu_rom_walk(rom, sizeof(rom)) == 0, "a zero length: none");
 	memset(rom, 0xff, sizeof(rom));
 	image(rom, 0, 4, 0);
-	check(gpu_rom_walk(rom, sizeof(rom)) == 2048,
+	tally_check(gpu_rom_walk(rom, sizeof(rom)) == 2048,
 	    "a next image with no header: the walk ends after the first");
 	image(rom, 0, 4, 1);
-	check(gpu_rom_walk(rom, 20) == 0, "fewer bytes than a header: none");
+	tally_check(gpu_rom_walk(rom, 20) == 0,
+	    "fewer bytes than a header: none");
 	rom[0x18] = 0xf8;
 	rom[0x19] = 0xff;
-	check(gpu_rom_walk(rom, sizeof(rom)) == 0,
+	tally_check(gpu_rom_walk(rom, sizeof(rom)) == 0,
 	    "a PCIR with too few bytes left: none");
 	image(rom, 0, 4, 1);
 	rom[0x1c + 0x0b] = 0x10;		/* 4120: past 4096 read */
-	check(gpu_rom_walk(rom, 4096) == 0,
+	tally_check(gpu_rom_walk(rom, 4096) == 0,
 	    "a PCIR length past the bytes: none");
 }
 
@@ -369,7 +364,7 @@ test_no_write(const char *src)
 
 	printf("no record written:\n");
 	if ((f = fopen(src, "r")) == NULL) {
-		check(0, "gpu_rom.c opens");
+		tally_check(0, "gpu_rom.c opens");
 		return;
 	}
 	while (fgets(line, sizeof(line), f) != NULL)
@@ -380,18 +375,18 @@ test_no_write(const char *src)
 		    strstr(line, "rename") != NULL)
 			hits++;
 	(void)fclose(f);
-	check(hits == 0, "gpu_rom.c has no open for writing, no write");
+	tally_check(hits == 0, "gpu_rom.c has no open for writing, no write");
 }
 
 int
 main(int argc, char *argv[])
 {
+	tally_unplanned();
 	printf("a held GPU's ROM record:\n");
 	test_format();
 	test_reader();
 	test_judge();
 	test_walk();
 	test_no_write(argc > 1 ? argv[1] : "../lib/libsession/gpu_rom.c");
-	printf("--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures > 0);
+	return (tally_done());
 }

@@ -32,6 +32,7 @@
 #include "vmm/vgpu_trunk.h"
 #include "vmm/virtio_mmio.h"
 #include "lib/libsession/net_switch.h"
+#include "tally.h"
 
 #include <sys/ioctl.h>
 #include <sys/socket.h>
@@ -50,18 +51,6 @@
 #define SEG		16384		/* an rx segment: three hold a record */
 #define NS		1000000000ULL
 
-static int	failures;
-static int	tests;
-
-#define CHECK(cond, name) do {						\
-	tests++;							\
-	if (!(cond)) {							\
-		fprintf(stderr, "FAIL: %s\n", (name));			\
-		failures++;						\
-	} else {							\
-		fprintf(stderr, "  ok: %s\n", (name));			\
-	}								\
-} while (0)
 
 static struct vgt_trunk	t;
 static int		mon = -1, ctl = -1;	/* -W: monitor's, VMM's */
@@ -255,11 +244,11 @@ test_add(void)
 	/* A seqpacket end that takes none: the port; the ADD owed first. */
 	add_cpu = 150;
 	port_pair(sv);
-	CHECK(add(1, 1ULL << 30, sv[0], -1, &e) == 0 && vgt_pending(&t),
+	tally_check(add(1, 1ULL << 30, sv[0], -1, &e) == 0 && vgt_pending(&t),
 	    "add: a seqpacket end that takes none is a port, its ADD owed");
 	n = turn(1, NULL);
 	rec_hdr(&h, &a, sizeof(a));
-	CHECK(n == (ssize_t)(sizeof(h) + sizeof(a)) &&
+	tally_check(n == (ssize_t)(sizeof(h) + sizeof(a)) &&
 	    h.word == VGT_WORD(VGT_CHAN_TRUNK, 0) && h.len == sizeof(a) &&
 	    vgt_check((uint8_t *)&a, sizeof(a)) == VGT_ADD && a.slot == 1 &&
 	    a.ram == 1ULL << 30 && a.cpu == 150 && !vgt_pending(&t),
@@ -271,25 +260,26 @@ test_add(void)
 	/* An end that takes descriptors: refused, closed. */
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "socketpair");
-	CHECK(add(2, 1, sv[0], -1, &e) == -1 && e == EINVAL && hung(sv[1]),
+	tally_check(add(2, 1, sv[0], -1, &e) == -1 && e == EINVAL &&
+	    hung(sv[1]),
 	    "add: an end that takes descriptors is refused and closed");
 	(void)close(sv[1]);
 
 	/* A stream socket, a pipe: refused. */
 	if (net_rights_pair(SOCK_STREAM, NET_RIGHTS_OFF_BOTH, sv) != 0)
 		err(1, "net_rights_pair");
-	CHECK(add(2, 1, sv[0], -1, &e) == -1 && e == EINVAL,
+	tally_check(add(2, 1, sv[0], -1, &e) == -1 && e == EINVAL,
 	    "add: a stream socket is refused");
 	(void)close(sv[1]);
 	if (pipe(p) != 0)
 		err(1, "pipe");
-	CHECK(add(2, 1, p[0], -1, &e) == -1 && e == EINVAL,
+	tally_check(add(2, 1, p[0], -1, &e) == -1 && e == EINVAL,
 	    "add: a pipe is refused");
 	(void)close(p[1]);
 
 	/* Two copies of one socket, wire and frame: refused, both closed. */
 	port_pair(sv);
-	CHECK(add(2, 1, sv[0], dup(sv[0]), &e) == -1 && e == EINVAL &&
+	tally_check(add(2, 1, sv[0], dup(sv[0]), &e) == -1 && e == EINVAL &&
 	    hung(sv[1]),
 	    "add: two copies of one socket are refused, both closed");
 	(void)close(sv[1]);
@@ -300,7 +290,7 @@ test_add(void)
 	 */
 	port_pair(sv);
 	port_pair(sv2);
-	CHECK(add(2, 1, sv[0], sv2[0], &e) == 0 && t.port[1].live &&
+	tally_check(add(2, 1, sv[0], sv2[0], &e) == 0 && t.port[1].live &&
 	    t.port[1].cfd != -1 && del(2, &e) == 0 && t.port[1].cfd == -1 &&
 	    hung(sv[1]) && hung(sv2[1]),
 	    "add: a frame channel end taken with its port, closed at its DEL");
@@ -311,7 +301,7 @@ test_add(void)
 
 	/* A socket that is a port already, by another descriptor. */
 	port_pair(sv);
-	CHECK(add(2, 1, dup(t.port[0].fd), -1, &e) == -1 && e == EINVAL,
+	tally_check(add(2, 1, dup(t.port[0].fd), -1, &e) == -1 && e == EINVAL,
 	    "add: a port's socket, dup'd, is refused for a second slot");
 	(void)close(sv[0]);
 	(void)close(sv[1]);
@@ -352,7 +342,8 @@ test_add(void)
 		for (cnt = 0; cnt < 3; cnt++)
 			(void)close(fds[cnt]);
 		errno = 0;
-		CHECK(vgt_ctl(&t, ctl, now, &slot) == -1 && errno == EINVAL &&
+		tally_check(vgt_ctl(&t, ctl, now, &slot) == -1 &&
+		    errno == EINVAL &&
 		    hung(sv[1]) && !t.port[1].live,
 		    "add: three descriptors are refused, none kept");
 	}
@@ -360,21 +351,21 @@ test_add(void)
 
 	/* The record's fields. */
 	port_pair(sv);
-	CHECK(add(0, 1, dup(sv[0]), -1, &e) == -1 && e == EINVAL,
+	tally_check(add(0, 1, dup(sv[0]), -1, &e) == -1 && e == EINVAL,
 	    "add: slot 0 is refused");
-	CHECK(add(GFXVM_SLOTS + 1, 1, dup(sv[0]), -1, &e) == -1 &&
+	tally_check(add(GFXVM_SLOTS + 1, 1, dup(sv[0]), -1, &e) == -1 &&
 	    e == EINVAL, "add: a slot past GFXVM_SLOTS is refused");
-	CHECK(add(2, 0, dup(sv[0]), -1, &e) == -1 && e == EINVAL,
+	tally_check(add(2, 0, dup(sv[0]), -1, &e) == -1 && e == EINVAL,
 	    "add: a RAM of 0 is refused");
 	add_cpu = GFXVM_CPU_MAX_PCT + 1;
-	CHECK(add(2, 1, dup(sv[0]), -1, &e) == -1 && e == EINVAL,
+	tally_check(add(2, 1, dup(sv[0]), -1, &e) == -1 && e == EINVAL,
 	    "add: a cpu.max past GFXVM_CPU_MAX_PCT is refused");
 	add_cpu = 0;
-	CHECK(add(1, 1, dup(sv[0]), -1, &e) == -1 && e == EEXIST,
+	tally_check(add(1, 1, dup(sv[0]), -1, &e) == -1 && e == EEXIST,
 	    "add: a slot in use is refused");
-	CHECK(add(2, 1, -1, -1, &e) == -1 && e == EPROTO,
+	tally_check(add(2, 1, -1, -1, &e) == -1 && e == EPROTO,
 	    "add: an ADD with no descriptor is another shape");
-	CHECK(del(3, &e) == -1 && e == ENOENT,
+	tally_check(del(3, &e) == -1 && e == ENOENT,
 	    "del: a slot not in use is refused");
 	{
 		struct vgt_ctl	rec;
@@ -386,27 +377,31 @@ test_add(void)
 		if (vgt_ctl_send(mon, &rec, dup(sv[0]), -1) != 0)
 			err(1, "vgt_ctl_send");
 		errno = 0;
-		CHECK(vgt_ctl(&t, ctl, now, &slot) == -1 && errno == EPROTO &&
+		tally_check(vgt_ctl(&t, ctl, now, &slot) == -1 &&
+		    errno == EPROTO &&
 		    t.port[0].live,
 		    "del: a DEL with a descriptor is another shape");
 		if (send(mon, &rec, sizeof(rec) - 1, 0) == -1)
 			err(1, "send");
 		errno = 0;
-		CHECK(vgt_ctl(&t, ctl, now, &slot) == -1 && errno == EPROTO,
+		tally_check(vgt_ctl(&t, ctl, now, &slot) == -1 &&
+		    errno == EPROTO,
 		    "ctl: a record of another length is another shape");
 		rec.op = 9;
 		if (send(mon, &rec, sizeof(rec), 0) == -1)
 			err(1, "send");
 		errno = 0;
-		CHECK(vgt_ctl(&t, ctl, now, &slot) == -1 && errno == EPROTO,
+		tally_check(vgt_ctl(&t, ctl, now, &slot) == -1 &&
+		    errno == EPROTO,
 		    "ctl: an op unknown is another shape");
 		errno = 0;
-		CHECK(vgt_ctl(&t, ctl, now, &slot) == -1 && errno == EAGAIN,
+		tally_check(vgt_ctl(&t, ctl, now, &slot) == -1 &&
+		    errno == EAGAIN,
 		    "ctl: none waiting is EAGAIN");
 		(void)close(mon);
 		mon = open("/dev/null", O_RDONLY);
 		errno = 0;
-		CHECK(vgt_ctl(&t, ctl, now, &slot) == -1 &&
+		tally_check(vgt_ctl(&t, ctl, now, &slot) == -1 &&
 		    errno == ENOTCONN, "ctl: the monitor gone is ENOTCONN");
 	}
 	(void)close(sv[0]);
@@ -434,7 +429,7 @@ test_records(void)
 		err(1, "send");
 	n = turn(1, NULL);
 	rec_hdr(&h, &g, sizeof(g));
-	CHECK(n == (ssize_t)(sizeof(h) + sizeof(f)) &&
+	tally_check(n == (ssize_t)(sizeof(h) + sizeof(f)) &&
 	    h.word == VGT_WORD(VGT_CHAN_WIRE, 0) && h.len == sizeof(f) &&
 	    memcmp(&f, &g, sizeof(f)) == 0,
 	    "up: a client's FENCE goes on the trunk whole, with its tag");
@@ -453,14 +448,14 @@ test_records(void)
 		err(1, "send");
 	n = turn(1, NULL);
 	memcpy(&h, rx, sizeof(h));
-	CHECK(n == (ssize_t)(sizeof(h) + sizeof(piece)) &&
+	tally_check(n == (ssize_t)(sizeof(h) + sizeof(piece)) &&
 	    h.word == VGT_WORD(VGT_CHAN_WIRE, 1) &&
 	    memcmp(rx + sizeof(h), piece, sizeof(piece)) == 0,
 	    "up: a SUBMIT piece of slot 2, across the chains, whole");
 
 	/* Down: to its tag's client alone. */
 	fence_msg(&f, VGW_FENCE_SIGNALED, 7);
-	CHECK(down(VGT_CHAN_WIRE, 1, &f, sizeof(f)) == 0 &&
+	tally_check(down(VGT_CHAN_WIRE, 1, &f, sizeof(f)) == 0 &&
 	    recv(c2, &g, sizeof(g), MSG_DONTWAIT) == sizeof(g) &&
 	    memcmp(&f, &g, sizeof(f)) == 0 && queued(c1) == 0,
 	    "down: FENCE_SIGNALED of tag 1 reaches slot 2's client alone");
@@ -476,7 +471,8 @@ test_records(void)
 		memcpy(buf + sizeof(h), &f, sizeof(f));
 		for (i = 0; i < sizeof(buf); i++)
 			(void)vgt_down(&t, buf + i, 1, 0);
-		CHECK(recv(c1, &g, sizeof(g), MSG_DONTWAIT) == sizeof(g) &&
+		tally_check(recv(c1, &g, sizeof(g),
+		    MSG_DONTWAIT) == sizeof(g) &&
 		    memcmp(&f, &g, sizeof(f)) == 0,
 		    "down: a record a byte at a time reaches its client");
 	}
@@ -485,7 +481,7 @@ test_records(void)
 	fence_msg(&f, VGW_FENCE_SIGNALED, 1);
 	if (send(c1, &f, sizeof(f), 0) != sizeof(f))
 		err(1, "send");
-	CHECK(turn(1, NULL) == 0 && hung(c1) && t.port[0].live &&
+	tally_check(turn(1, NULL) == 0 && hung(c1) && t.port[0].live &&
 	    t.strikes == 0,
 	    "up: a client sending what vmm-gfx sends is closed, no strike");
 	(void)close(c1);
@@ -493,7 +489,7 @@ test_records(void)
 	/* A client's message cut, or empty: closed. */
 	if (send(c2, piece, 10, 0) != 10)
 		err(1, "send");
-	CHECK(turn(1, NULL) == 0 && hung(c2),
+	tally_check(turn(1, NULL) == 0 && hung(c2),
 	    "up: a client's short message closes its port");
 	(void)close(c2);
 }
@@ -510,28 +506,29 @@ test_header(void)
 	fence_msg(&f, VGW_FENCE_SIGNALED, 1);
 	h.word = VGT_WORD(VGT_CHAN_WIRE, 0);
 	h.len = 0;
-	CHECK(vgt_down(&t, (uint8_t *)&h, sizeof(h), 0) == -1 && t.ended,
+	tally_check(vgt_down(&t, (uint8_t *)&h, sizeof(h), 0) == -1 && t.ended,
 	    "header: a length of 0 ends the trunk at once");
-	CHECK(down(VGT_CHAN_WIRE, 0, &f, sizeof(f)) == -1 && queued(c) == 0,
+	tally_check(down(VGT_CHAN_WIRE, 0, &f, sizeof(f)) == -1 &&
+	    queued(c) == 0,
 	    "header: past it nothing is read");
 	(void)close(c);
 
 	fresh(GFXVM_PORT_RATE, GFXVM_PORT_BURST);
 	h.len = VGT_MSG_MAX + 1;
-	CHECK(vgt_down(&t, (uint8_t *)&h, sizeof(h), 0) == -1 && t.ended,
+	tally_check(vgt_down(&t, (uint8_t *)&h, sizeof(h), 0) == -1 && t.ended,
 	    "header: a length over the longest message ends the trunk");
 
 	fresh(GFXVM_PORT_RATE, GFXVM_PORT_BURST);
 	h.len = sizeof(f);
-	CHECK(vgt_down(&t, (uint8_t *)&h, 5, 0) == 0 &&
+	tally_check(vgt_down(&t, (uint8_t *)&h, 5, 0) == 0 &&
 	    vgt_down_reset(&t) == -1,
 	    "header: one cut short by a reset ends the trunk");
 	fresh(GFXVM_PORT_RATE, GFXVM_PORT_BURST);
-	CHECK(vgt_down(&t, (uint8_t *)&h, sizeof(h), 0) == 0 &&
+	tally_check(vgt_down(&t, (uint8_t *)&h, sizeof(h), 0) == 0 &&
 	    vgt_down(&t, (uint8_t *)&f, 3, 0) == 0 && vgt_down_reset(&t) == -1,
 	    "header: a message cut short by a reset ends the trunk");
 	fresh(GFXVM_PORT_RATE, GFXVM_PORT_BURST);
-	CHECK(vgt_down_reset(&t) == 0 && !t.ended,
+	tally_check(vgt_down_reset(&t) == 0 && !t.ended,
 	    "header: a reset between records is no end");
 }
 
@@ -554,7 +551,7 @@ test_content(void)
 
 	/* A tag never given: a strike, no port touched. */
 	fence_msg(&f, VGW_FENCE_SIGNALED, 1);
-	CHECK(down(VGT_CHAN_WIRE, 4, &f, sizeof(f)) == 0 &&
+	tally_check(down(VGT_CHAN_WIRE, 4, &f, sizeof(f)) == 0 &&
 	    t.strikes == 1 && !hung(c1),
 	    "content: a tag never given is a strike, every port open");
 
@@ -563,7 +560,7 @@ test_content(void)
 	r.hdr.type = VGW_MAP_REPLY;
 	r.hdr.len = sizeof(r);
 	r.code = VGPU_RESP_ERR_UNSPEC;
-	CHECK(down(VGT_CHAN_WIRE, 0, &r, sizeof(r)) == 0 && hung(c1) &&
+	tally_check(down(VGT_CHAN_WIRE, 0, &r, sizeof(r)) == 0 && hung(c1) &&
 	    t.strikes == 2 && !hung(c2),
 	    "content: a MAP_REPLY with no MAP open closes its port alone");
 
@@ -576,7 +573,7 @@ test_content(void)
 	if (send(c2, &m, sizeof(m), 0) != sizeof(m))
 		err(1, "send");
 	(void)turn(1, NULL);
-	CHECK(t.port[1].nopen == 1 &&
+	tally_check(t.port[1].nopen == 1 &&
 	    down(VGT_CHAN_WIRE, 1, &r, sizeof(r)) == 0 &&
 	    recv(c2, &r, sizeof(r), MSG_DONTWAIT) == sizeof(r) &&
 	    t.port[1].nopen == 0 && t.strikes == 2,
@@ -585,7 +582,7 @@ test_content(void)
 		err(1, "send");
 	(void)turn(1, NULL);
 	r.code = VGPU_RESP_OK_NODATA;
-	CHECK(down(VGT_CHAN_WIRE, 1, &r, sizeof(r)) == -1 && hung(c2) &&
+	tally_check(down(VGT_CHAN_WIRE, 1, &r, sizeof(r)) == -1 && hung(c2) &&
 	    t.strikes == 3 && t.ended,
 	    "content: an OK wire MAP_REPLY is a strike, the third ends it");
 	(void)close(c1);
@@ -600,17 +597,17 @@ test_content(void)
 	while (turn(1, NULL) > 0)
 		continue;
 	fence_msg(&f, VGW_FENCE, 1);
-	CHECK(down(VGT_CHAN_WIRE, 0, &f, sizeof(f)) == 0 && hung(c1) &&
+	tally_check(down(VGT_CHAN_WIRE, 0, &f, sizeof(f)) == 0 && hung(c1) &&
 	    t.strikes == 1, "content: a type vmm-gfx never sends: a strike");
 	memset(&k, 0, sizeof(k));
 	k.hdr.type = VGT_MAP_REPLY;
 	k.hdr.len = sizeof(k);
 	k.kind = 1;
-	CHECK(down(VGT_CHAN_TRUNK, 1, &k, sizeof(k)) == 0 && hung(c2) &&
+	tally_check(down(VGT_CHAN_TRUNK, 1, &k, sizeof(k)) == 0 && hung(c2) &&
 	    t.strikes == 2,
 	    "content: a trunk MAP_REPLY of a kind unknown: a strike");
 	fence_msg(&f, VGW_FENCE_SIGNALED, 1);
-	CHECK(down(VGT_CHAN_BAD, 2, &f, sizeof(f)) == -1 && hung(c3) &&
+	tally_check(down(VGT_CHAN_BAD, 2, &f, sizeof(f)) == -1 && hung(c3) &&
 	    t.ended, "content: channel 3 is the third strike: the end");
 	(void)close(c1);
 	(void)close(c2);
@@ -621,12 +618,12 @@ test_content(void)
 	c2 = client(2);
 	while (turn(1, NULL) > 0)
 		continue;
-	CHECK(down(VGT_CHAN_FRAME, 0, &f, sizeof(f)) == 0 && hung(c1) &&
+	tally_check(down(VGT_CHAN_FRAME, 0, &f, sizeof(f)) == 0 && hung(c1) &&
 	    t.strikes == 1, "content: the frame channel: a strike");
 	memset(&e, 0, sizeof(e));
 	e.hdr.type = VGT_ADD;
 	e.hdr.len = sizeof(e);
-	CHECK(down(VGT_CHAN_TRUNK, 1, &e, sizeof(e)) == 0 && hung(c2) &&
+	tally_check(down(VGT_CHAN_TRUNK, 1, &e, sizeof(e)) == 0 && hung(c2) &&
 	    t.strikes == 2, "content: a trunk message of the VMM's: a strike");
 	(void)close(c1);
 	(void)close(c2);
@@ -651,22 +648,24 @@ test_races(void)
 	/* The client hangs up: its records dropped until DEL, no strike. */
 	(void)close(c1);
 	(void)turn(1, NULL);
-	CHECK(t.port[0].fd == -1 && t.port[0].live &&
+	tally_check(t.port[0].fd == -1 && t.port[0].live &&
 	    down(VGT_CHAN_WIRE, 0, &f, sizeof(f)) == 0 && t.strikes == 0 &&
 	    t.port[0].st.dropped == 1,
 	    "race: a client's hang-up closes its port alone; its records "
 	    "dropped, no strike");
-	CHECK(t.port[1].fd != -1, "race: the other port lives on");
+	tally_check(t.port[1].fd != -1, "race: the other port lives on");
 
 	/* DEL: the DEL owed, then the old tag's records dropped. */
-	CHECK(del(1, &er) == 0 && vgt_pending(&t), "race: DEL owes a DEL");
+	tally_check(del(1, &er) == 0 && vgt_pending(&t),
+	    "race: DEL owes a DEL");
 	(void)turn(1, NULL);
 	memcpy(&h, rx, sizeof(h));
 	memcpy(&e, rx + sizeof(h), sizeof(e));
-	CHECK(h.word == VGT_WORD(VGT_CHAN_TRUNK, 0) &&
+	tally_check(h.word == VGT_WORD(VGT_CHAN_TRUNK, 0) &&
 	    vgt_check((uint8_t *)&e, sizeof(e)) == VGT_DEL,
 	    "race: the DEL goes to the gfx VM with the tag");
-	CHECK(down(VGT_CHAN_WIRE, 0, &f, sizeof(f)) == 0 && t.strikes == 0,
+	tally_check(down(VGT_CHAN_WIRE, 0, &f, sizeof(f)) == 0 &&
+	    t.strikes == 0,
 	    "race: a record of a deleted tag is dropped, no strike");
 
 	/* The slot again: a new tag; the old tag's records reach no one. */
@@ -674,12 +673,14 @@ test_races(void)
 	(void)turn(1, NULL);
 	memcpy(&h, rx, sizeof(h));
 	memcpy(&a, rx + sizeof(h), sizeof(a));
-	CHECK(h.word == VGT_WORD(VGT_CHAN_TRUNK, GFXVM_SLOTS) && a.slot == 1,
+	tally_check(h.word == VGT_WORD(VGT_CHAN_TRUNK, GFXVM_SLOTS) &&
+	    a.slot == 1,
 	    "race: the slot's next ADD has the next generation's tag");
-	CHECK(down(VGT_CHAN_WIRE, 0, &f, sizeof(f)) == 0 && t.strikes == 0 &&
+	tally_check(down(VGT_CHAN_WIRE, 0, &f, sizeof(f)) == 0 &&
+	    t.strikes == 0 &&
 	    queued(c1) == 0,
 	    "race: the old tag's record never reaches the new client");
-	CHECK(down(VGT_CHAN_WIRE, GFXVM_SLOTS, &f, sizeof(f)) == 0 &&
+	tally_check(down(VGT_CHAN_WIRE, GFXVM_SLOTS, &f, sizeof(f)) == 0 &&
 	    recv(c1, &g, sizeof(g), MSG_DONTWAIT) == sizeof(g),
 	    "race: the new tag's reaches it");
 
@@ -687,16 +688,16 @@ test_races(void)
 	memset(&e, 0, sizeof(e));
 	e.hdr.type = VGT_END;
 	e.hdr.len = sizeof(e);
-	CHECK(down(VGT_CHAN_TRUNK, 0, &e, sizeof(e)) == 0 && !hung(c1) &&
+	tally_check(down(VGT_CHAN_TRUNK, 0, &e, sizeof(e)) == 0 && !hung(c1) &&
 	    t.strikes == 0, "race: an older tag's END is dropped");
-	CHECK(down(VGT_CHAN_TRUNK, 1, &e, sizeof(e)) == 0 && hung(c2) &&
+	tally_check(down(VGT_CHAN_TRUNK, 1, &e, sizeof(e)) == 0 && hung(c2) &&
 	    t.strikes == 0, "race: END closes its port, no strike");
 
 	/* A DEL before its ADD went takes the ADD back. */
 	(void)del(1, &er);
 	(void)turn(1, NULL);
 	c3 = client(3);
-	CHECK(c3 != -1 && del(3, &er) == 0 && !vgt_pending(&t),
+	tally_check(c3 != -1 && del(3, &er) == 0 && !vgt_pending(&t),
 	    "race: a DEL takes back its ADD not yet sent");
 	(void)close(c3);
 	(void)close(c1);
@@ -742,7 +743,7 @@ test_fair(void)
 		memcpy(&h, rx, sizeof(h));
 		order[i] = n > 0 ? (int)(h.word & VGT_TAG_MASK) : -1;
 	}
-	CHECK(order[0] == 0 && order[1] == 1 && order[2] == 0 &&
+	tally_check(order[0] == 0 && order[1] == 1 && order[2] == 0 &&
 	    order[3] == 1, "fair: the ports take turns, a message each");
 
 	/*
@@ -751,28 +752,29 @@ test_fair(void)
 	 */
 	n = turn(1, &to);
 	memcpy(&h, rx, sizeof(h));
-	CHECK(n > 0 && (h.word & VGT_TAG_MASK) == 1 && to > 0 &&
+	tally_check(n > 0 && (h.word & VGT_TAG_MASK) == 1 && to > 0 &&
 	    queued(t.port[0].fd) == 2 * (int)sizeof(piece),
 	    "fair: A past its bucket waits in its socket, B goes on");
 	n = turn(1, &to);
 	memcpy(&h, rx, sizeof(h));
-	CHECK(n > 0 && (h.word & VGT_TAG_MASK) == 1, "fair: B's last");
+	tally_check(n > 0 && (h.word & VGT_TAG_MASK) == 1, "fair: B's last");
 	n = turn(1, &to);
-	CHECK(n == 0 && to == 257, "fair: A's wait is its debt at the rate, "
+	tally_check(n == 0 && to == 257,
+	    "fair: A's wait is its debt at the rate, "
 	    "rounded up to the ms");
 	now += (uint64_t)to * 1000000ULL;
 	n = turn(1, &to);
 	memcpy(&h, rx, sizeof(h));
-	CHECK(n > 0 && (h.word & VGT_TAG_MASK) == 0,
+	tally_check(n > 0 && (h.word & VGT_TAG_MASK) == 0,
 	    "fair: A goes again once a token is back");
 
 	/* No room in the trunk: no port polled, the message stays. */
 	ok = queued(t.port[0].fd) == (int)sizeof(piece);
 	now += 10 * NS;
-	CHECK(ok && turn(0, &to) == 0 &&
+	tally_check(ok && turn(0, &to) == 0 &&
 	    queued(t.port[0].fd) == (int)sizeof(piece),
 	    "fair: with no room in the trunk a message stays in its socket");
-	CHECK(vgt_up(&t, (struct pollfd [GFXVM_SLOTS]){ { 0 } }, dst, 1,
+	tally_check(vgt_up(&t, (struct pollfd [GFXVM_SLOTS]){ { 0 } }, dst, 1,
 	    now) == -1 && errno == EINVAL,
 	    "fair: room under a record is refused, nothing read");
 	(void)close(a);
@@ -811,13 +813,13 @@ test_sndbuf(void)
 	fence_msg(&f, VGW_FENCE_SIGNALED, 1);
 	for (i = 0; i < VGW_HOLD_MAX; i++)
 		(void)down(VGT_CHAN_WIRE, 0, &f, sizeof(f));
-	CHECK(!hung(c) && t.port[0].fd != -1 &&
+	tally_check(!hung(c) && t.port[0].fd != -1 &&
 	    t.port[0].st.down_msgs == VGW_HOLD_MAX + 1,
 	    "sndbuf: a port never read holds a CAPSET and VGW_HOLD_MAX "
 	    "replies, open");
 	for (i = 0; i < 100000 && t.port[0].fd != -1; i++)
 		(void)down(VGT_CHAN_WIRE, 0, &f, sizeof(f));
-	CHECK(t.port[0].fd == -1 && hung(c) && t.strikes == 0,
+	tally_check(t.port[0].fd == -1 && hung(c) && t.strikes == 0,
 	    "sndbuf: past its buffer the port is closed, no strike");
 	(void)close(c);
 }
@@ -844,7 +846,7 @@ test_filter(void)
 		    sizeof(off));
 		_exit(0);
 	}
-	CHECK(waitpid(pid, &st, 0) == pid && WIFSIGNALED(st) &&
+	tally_check(waitpid(pid, &st, 0) == pid && WIFSIGNALED(st) &&
 	    WTERMSIG(st) == SIGSYS,
 	    "filter: under the gfx VM's list getsockopt passes, setsockopt "
 	    "kills");
@@ -876,7 +878,7 @@ test_filter_end(void)
 			_exit(3);
 		_exit(vgt_ctl(&t, ctl, now, &slot) == -1 ? 0 : 5);
 	}
-	CHECK(waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+	tally_check(waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
 	    WEXITSTATUS(st) == 0,
 	    "filter: the monitor's end of -W read under the gfx VM's list: "
 	    "said, the VMM alive");
@@ -885,6 +887,7 @@ test_filter_end(void)
 int
 main(void)
 {
+	tally_unplanned();
 	(void)signal(SIGPIPE, SIG_IGN);
 	(void)alarm(60);
 	test_add();
@@ -896,7 +899,5 @@ main(void)
 	test_sndbuf();
 	test_filter();
 	test_filter_end();
-	fprintf(stderr, "test_vgfx_trunk: %d/%d passed\n", tests - failures,
-	    tests);
-	return (failures != 0);
+	return (tally_done());
 }

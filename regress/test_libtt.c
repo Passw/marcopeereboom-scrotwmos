@@ -31,6 +31,7 @@
  */
 
 #include "lib/libtt/tt.h"
+#include "tally.h"
 #include "lib/libsession/mon_place.h"	/* PLACE_REC */
 #include "lib/libsession/mon_points.h"
 
@@ -48,18 +49,7 @@
 
 #include "libtt_host.h"
 
-static int	tests, failures;
 static char	store[] = "/var/tmp/test_libtt.XXXXXX";
-
-static void
-check(int ok, const char *what)
-{
-	tests++;
-	if (!ok)
-		failures++;
-	printf("  %s: %s\n", ok ? "PASS" : "FAIL", what);
-	fflush(stdout);
-}
 
 static struct dmcrypt	dcs[TT_HOMES];
 
@@ -167,57 +157,63 @@ main(void)
 	const char			*why;
 	char				 pass[8] = "";
 
+	tally_unplanned();
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	fh_store = store;
 	if (mkdtemp(store) == NULL || (t = tt_new(&fh, 1)) == NULL) {
-		check(0, "a scratch store and a tt");
+		tally_check(0, "a scratch store and a tt");
 		return (1);
 	}
-	check(home_add(t, 0, "a") == 0 && home_add(t, 1, "b") == 0 &&
+	tally_check(home_add(t, 0, "a") == 0 && home_add(t, 1, "b") == 0 &&
 	    home_add(t, 2, "c") == 0, "three homes added, each a directory");
-	check(points_make("a", 3) == 0 && points_make("b", 1) == 0,
+	tally_check(points_make("a", 3) == 0 && points_make("b", 1) == 0,
 	    "a has 3 points, b has 1, c none");
 	tt_tick(t);
 
 	/* Each status its own home's alone. */
 	tt_status(t, "a", &s);
-	check(s.home == 1 && s.npoints == 3 && s.on == 1 &&
+	tally_check(s.home == 1 && s.npoints == 3 && s.on == 1 &&
 	    s.src == HELPER_TM_SRC_CONF, "a's status: its 3 points, on");
 	tt_status(t, "b", &s);
-	check(s.home == 1 && s.npoints == 1, "b's status: its 1 point");
+	tally_check(s.home == 1 && s.npoints == 1, "b's status: its 1 point");
 	tt_status(t, "c", &s);
-	check(s.home == 1 && s.npoints == 0, "c's status: none");
+	tally_check(s.home == 1 && s.npoints == 0, "c's status: none");
 	tt_status(t, "zz", &s);
-	check(s.home == 0 && s.npoints == 0,
+	tally_check(s.home == 0 && s.npoints == 0,
 	    "a session with no home: home 0, nothing else");
 	tt_place_status(t, "zz", &p);
-	check(p.state == HELPER_PLACE_NONE && p.kind == 0,
+	tally_check(p.state == HELPER_PLACE_NONE && p.kind == 0,
 	    "a session with no home: no place");
 
 	/* The switch: b's record alone. */
-	check(tt_set(t, "b", HELPER_TM_OFF, 0, 0, 0, "", pass, &why) == 0,
+	tally_check(tt_set(t, "b", HELPER_TM_OFF, 0, 0, 0, "", pass, &why) == 0,
 	    "b's points off");
 	tt_status(t, "b", &s);
-	check(s.on == 0 && s.src == HELPER_TM_SRC_F11, "b: off, set in F11");
+	tally_check(s.on == 0 && s.src == HELPER_TM_SRC_F11,
+	    "b: off, set in F11");
 	tt_status(t, "a", &s);
-	check(s.on == 1 && s.src == HELPER_TM_SRC_CONF,
+	tally_check(s.on == 1 && s.src == HELPER_TM_SRC_CONF,
 	    "a: still on, dom0.conf's");
-	check(dir_count("b", PLACE_REC) == 1 && dir_count("a", PLACE_REC) ==
+	tally_check(dir_count("b", PLACE_REC) == 1 && dir_count("a",
+	    PLACE_REC) ==
 	    0 && dir_count("c", PLACE_REC) == 0,
 	    "the switch written to b's record alone");
-	check(tt_set(t, "zz", HELPER_TM_ON, 0, 0, 0, "", pass, &why) == -1 &&
+	tally_check(tt_set(t, "zz", HELPER_TM_ON, 0, 0, 0, "", pass,
+	    &why) == -1 &&
 	    strcmp(why, "this session has no home image: no points") == 0,
 	    "a session with no home: refused");
 
 	/* An open: refused before any child, each why said. */
-	check(tt_set(t, "a", HELPER_TM_OPEN, 0, 0, 1, "", pass, &why) == -1 &&
+	tally_check(tt_set(t, "a", HELPER_TM_OPEN, 0, 0, 1, "", pass,
+	    &why) == -1 &&
 	    strcmp(why, "that point is not there any more") == 0,
 	    "an open of an hour with no point: refused");
-	check(tt_set(t, "a", HELPER_TM_CLOSE, 0, 0, 0, "", pass, &why) == -1 &&
+	tally_check(tt_set(t, "a", HELPER_TM_CLOSE, 0, 0, 0, "", pass,
+	    &why) == -1 &&
 	    strcmp(why, "no point is open") == 0,
 	    "a close with none open: refused");
 	tt_status(t, "a", &s);
-	check(tt_set(t, "a", HELPER_TM_OPEN, 0, 0, (time_t)s.hours[0], "",
+	tally_check(tt_set(t, "a", HELPER_TM_OPEN, 0, 0, (time_t)s.hours[0], "",
 	    pass, &why) == -1 && strcmp(why, "the session's namespace does "
 	    "not open") == 0 && s.open_hour == 0 && s.open == HELPER_TM_OPEN_NONE,
 	    "an open with no session's namespace: refused, none open");
@@ -232,67 +228,71 @@ main(void)
 		for (i = 0; bad[i] != NULL; i++)
 			ok = ok && tt_list(t, "a", bad[i], 0, &r, &why) == -1 &&
 			    strcmp(why, "not a path F11 asks for") == 0;
-		check(ok, "a page: an absolute path, a .. or . part, an "
+		tally_check(ok, "a page: an absolute path, a .. or . part, an "
 		    "empty part, a trailing /: each refused");
-		check(tt_list(t, "a", "Documents/x", 0, &r, &why) == -1 &&
+		tally_check(tt_list(t, "a", "Documents/x", 0, &r, &why) == -1 &&
 		    strcmp(why, "no point is open") == 0 && r.n == 0,
 		    "a page with no point open: refused, nothing");
-		check(tt_list(t, "zz", "", 0, &r, &why) == -1 &&
+		tally_check(tt_list(t, "zz", "", 0, &r, &why) == -1 &&
 		    strcmp(why, "this session has no home image: no points") ==
 		    0, "a page of a session with no home: refused");
 	}
 
 	/* A look: a path refused, none of c's points, no key held. */
-	check(tt_set(t, "a", HELPER_TM_LOOK, 0, 0, 0, "", pass, &why) == -1 &&
+	tally_check(tt_set(t, "a", HELPER_TM_LOOK, 0, 0, 0, "", pass,
+	    &why) == -1 &&
 	    strcmp(why, "not a path F11 asks for") == 0 &&
 	    tt_set(t, "a", HELPER_TM_LOOK, 0, 0, 0, "x/../y", pass, &why) ==
 	    -1 && strcmp(why, "not a path F11 asks for") == 0,
 	    "a look with no path, or a .. in it: refused");
-	check(tt_set(t, "c", HELPER_TM_LOOK, 0, 0, 0, "plan.txt", pass,
+	tally_check(tt_set(t, "c", HELPER_TM_LOOK, 0, 0, 0, "plan.txt", pass,
 	    &why) == -1 && strcmp(why, "no points to look in") == 0,
 	    "a look in a home with no points: refused");
-	check(tt_set(t, "a", HELPER_TM_LOOK, 0, 0, 0, "plan.txt", pass,
+	tally_check(tt_set(t, "a", HELPER_TM_LOOK, 0, 0, 0, "plan.txt", pass,
 	    &why) == -1 && strcmp(why, "the home's key is not held") == 0,
 	    "a look with no home key held: refused, no child");
 	tt_status(t, "a", &s);
-	check(s.look == HELPER_TM_OPEN_NONE && s.nversions == 0,
+	tally_check(s.look == HELPER_TM_OPEN_NONE && s.nversions == 0,
 	    "no look: none said, no versions");
 
 	/* A delete: a's points alone, every other request waits on it. */
-	check(tt_set(t, "a", HELPER_TM_DELETE, 2, 0, 0, "", pass, &why) == -1 &&
+	tally_check(tt_set(t, "a", HELPER_TM_DELETE, 2, 0, 0, "", pass,
+	    &why) == -1 &&
 	    strcmp(why, "the points changed: look again") == 0,
 	    "a's delete with another count: refused");
-	check(tt_set(t, "a", HELPER_TM_DELETE, 3, 0, 0, "", pass, &why) == 0,
+	tally_check(tt_set(t, "a", HELPER_TM_DELETE, 3, 0, 0, "", pass,
+	    &why) == 0,
 	    "a's 3 points deleted");
-	check(tt_set(t, "c", HELPER_TM_ON, 0, 0, 0, "", pass, &why) == -1 &&
+	tally_check(tt_set(t, "c", HELPER_TM_ON, 0, 0, 0, "", pass,
+	    &why) == -1 &&
 	    strncmp(why, "busy", 4) == 0, "c waits while a's child runs");
-	check(child_end(t) == 0, "a's child reaped, its end taken");
+	tally_check(child_end(t) == 0, "a's child reaped, its end taken");
 	tt_status(t, "a", &s);
-	check(dir_count("a", NULL) == 0 && s.npoints == 0 &&
+	tally_check(dir_count("a", NULL) == 0 && s.npoints == 0 &&
 	    s.last == POINTS_THINNED + 1, "a: its points gone, said");
 	tt_status(t, "b", &s);
-	check(dir_count("b", NULL) == 1 && s.npoints == 1 && s.last == 0,
+	tally_check(dir_count("b", NULL) == 1 && s.npoints == 1 && s.last == 0,
 	    "b: its point kept, a's end not its");
 
 	/*
 	 * b's delete; b goes while its child runs and d takes its slot:
 	 * the job ends in b's directory, d is handed nothing of it.
 	 */
-	check(tt_set(t, "b", HELPER_TM_DELETE, 1, 0, 0, "", pass, &why) == 0,
+	tally_check(tt_set(t, "b", HELPER_TM_DELETE, 1, 0, 0, "", pass,
+	    &why) == 0,
 	    "b's point deleted");
-	check(tt_home_gone(t, 1) == 0 && home_add(t, 1, "d") == 0,
+	tally_check(tt_home_gone(t, 1) == 0 && home_add(t, 1, "d") == 0,
 	    "b gone mid-job, d in its slot");
-	check(child_end(t) == 0, "b's child reaped");
+	tally_check(child_end(t) == 0, "b's child reaped");
 	tt_tick(t);
 	tt_status(t, "d", &s);
-	check(dir_count("b", NULL) == 0 && s.home == 1 && s.last == 0 &&
+	tally_check(dir_count("b", NULL) == 0 && s.home == 1 && s.last == 0 &&
 	    s.npoints == 0, "b's point gone; d: no end of b's");
 	tt_status(t, "b", &s);
-	check(s.home == 0, "b gone: no status");
+	tally_check(s.home == 0, "b gone: no status");
 
 	tt_stop(t);
 	tt_free(t);
 	cleanup();
-	printf("--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures != 0);
+	return (tally_done());
 }

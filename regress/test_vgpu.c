@@ -62,6 +62,7 @@
 #include "vmm/vgpu_wire.h"
 #include "vmm/pci.h"
 #include "regress/vgfx_fake.h"
+#include "tally.h"
 
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -105,17 +106,6 @@
 #define STATUS_LIVE	(VIRTIO_S_ACKNOWLEDGE | VIRTIO_S_DRIVER | \
 			 VIRTIO_S_FEATURES_OK | VIRTIO_S_DRIVER_OK)
 
-static int	tests_run, tests_passed;
-
-#define CHECK(cond, name) do {						\
-	tests_run++;							\
-	if (cond) {							\
-		tests_passed++;						\
-		printf("  ok: %s\n", (name));				\
-	} else {							\
-		printf("  FAIL: %s\n", (name));				\
-	}								\
-} while (0)
 
 static struct vm	vm;
 static uint16_t		avail_idx;
@@ -1046,38 +1036,39 @@ test_broken(void)
 	int			ok, t, mfd, k;
 
 	(void)arm();
-	CHECK(vgfx_reply(gfx, 9999, OK) == 0 && ended(all, 3),
+	tally_check(vgfx_reply(gfx, 9999, OK) == 0 && ended(all, 3),
 	    "vmm-gfx: a REPLY never asked: the device ends, every held chain "
 	    "ERR_UNSPEC, the socket closed, the VM runs");
 	(void)arm();
-	CHECK(vgfx_map_gem(gfx, 1, 23, 8192) == 0 && ended(all, 3),
+	tally_check(vgfx_map_gem(gfx, 1, 23, 8192) == 0 && ended(all, 3),
 	    "vmm-gfx: a MAP_GEM, the gfx VM's alone (decision 39): the device "
 	    "ends");
 	seq = arm();
-	CHECK(vgfx_reply(gfx, seq, VGPU_RESP_OK_DISPLAY_INFO) == 0 &&
+	tally_check(vgfx_reply(gfx, seq, VGPU_RESP_OK_DISPLAY_INFO) == 0 &&
 	    ended(all, 3), "vmm-gfx: a REPLY with a code it may not give: "
 	    "the device ends");
 	(void)arm();
-	CHECK(vgfx_signal(gfx, 0, VGW_RING_DEVICE, 2) == 0 && ended(all, 3),
+	tally_check(vgfx_signal(gfx, 0, VGW_RING_DEVICE, 2) == 0 && ended(all,
+	    3),
 	    "vmm-gfx: a FENCE_SIGNALED above the highest sent: the device "
 	    "ends");
 	(void)arm();
-	CHECK(vgfx_signal(gfx, 0, VGW_RING_DEVICE, 1) == 0 &&
+	tally_check(vgfx_signal(gfx, 0, VGW_RING_DEVICE, 1) == 0 &&
 	    wait_got(2, 1000) && resp_of(2).type == OK &&
 	    vgfx_signal(gfx, 0, VGW_RING_DEVICE, 0) == 0 && ended(two, 2),
 	    "vmm-gfx: a FENCE_SIGNALED below the last signaled: the device "
 	    "ends");
 	(void)arm();
-	CHECK(vgfx_signal(gfx, hd(1), 5, 1) == 0 && ended(all, 3),
+	tally_check(vgfx_signal(gfx, hd(1), 5, 1) == 0 && ended(all, 3),
 	    "vmm-gfx: a FENCE_SIGNALED on a timeline never sent one: the "
 	    "device ends");
 	(void)arm();
-	CHECK(vgfx_signal(gfx, 9, 0, 1) == 0 && ended(all, 3),
+	tally_check(vgfx_signal(gfx, 9, 0, 1) == 0 && ended(all, 3),
 	    "vmm-gfx: a FENCE_SIGNALED of a context never made: the device "
 	    "ends");
 	(void)arm();
 	memset(junk, 0, sizeof(junk));
-	CHECK(send_raw(junk, 1) && ended(all, 3),
+	tally_check(send_raw(junk, 1) && ended(all, 3),
 	    "vmm-gfx: a message one byte long: the device ends");
 	(void)arm();
 	memset(&f, 0, sizeof(f));
@@ -1085,7 +1076,7 @@ test_broken(void)
 	f.hdr.len = sizeof(f) - 1;
 	f.ring = VGW_RING_DEVICE;
 	f.fence = 1;
-	CHECK(send_raw(&f, sizeof(f) - 1) && ended(all, 3),
+	tally_check(send_raw(&f, sizeof(f) - 1) && ended(all, 3),
 	    "vmm-gfx: a FENCE_SIGNALED one byte short: the device ends");
 	seq = arm();
 	memset(junk, 0, sizeof(junk));
@@ -1094,20 +1085,20 @@ test_broken(void)
 	r.hdr.len = sizeof(r) + 1;
 	r.hdr.seq = seq;
 	memcpy(junk, &r, sizeof(r));
-	CHECK(send_raw(junk, sizeof(r) + 1) && ended(all, 3),
+	tally_check(send_raw(junk, sizeof(r) + 1) && ended(all, 3),
 	    "vmm-gfx: a REPLY one byte long: the device ends");
 	(void)arm();
 	memset(junk, 0, sizeof(junk));
 	f.hdr.len = VGW_READ_VMM;
 	memcpy(junk, &f, sizeof(f));
-	CHECK(send_raw(junk, VGW_READ_VMM) && ended(all, 3),
+	tally_check(send_raw(junk, VGW_READ_VMM) && ended(all, 3),
 	    "vmm-gfx: a message of 33 bytes, past the longest it may send: "
 	    "the device ends");
 	(void)arm();
 	memset(&r, 0, sizeof(r));
 	r.hdr.type = VGW_CTX_DESTROY;
 	r.hdr.len = sizeof(r);
-	CHECK(send_raw(&r, sizeof(r)) && ended(all, 3),
+	tally_check(send_raw(&r, sizeof(r)) && ended(all, 3),
 	    "vmm-gfx: a message the VMM does not take: the device ends");
 
 	/*
@@ -1122,7 +1113,7 @@ test_broken(void)
 	f.fence = 1;
 	mfd = mfd_of(4096, 1);
 	k = copies(mfd);
-	CHECK(send_fds(&f, sizeof(f), &mfd, 1, 0) && ended(all, 3) &&
+	tally_check(send_fds(&f, sizeof(f), &mfd, 1, 0) && ended(all, 3) &&
 	    copies(mfd) == k, "vmm-gfx: a descriptor with a FENCE_SIGNALED: "
 	    "the device ends, the descriptor closed");
 	seq = arm();
@@ -1130,14 +1121,15 @@ test_broken(void)
 	r.hdr.type = VGW_REPLY;
 	r.hdr.len = sizeof(r);
 	r.hdr.seq = seq;
-	CHECK(send_fds(&r, sizeof(r), &mfd, 1, 0) && ended(all, 3) &&
+	tally_check(send_fds(&r, sizeof(r), &mfd, 1, 0) && ended(all, 3) &&
 	    copies(mfd) == k, "vmm-gfx: a descriptor with a REPLY: the "
 	    "device ends, the descriptor closed");
 	(void)close(mfd);
 	(void)arm();
 	(void)close(gfx);
 	gfx = -1;
-	CHECK(ended(all, 3), "vmm-gfx hangs up: the device ends, every held "
+	tally_check(ended(all, 3),
+	    "vmm-gfx hangs up: the device ends, every held "
 	    "chain ERR_UNSPEC, the VM runs");
 
 	/*
@@ -1154,7 +1146,7 @@ test_broken(void)
 		    resp_of(4).flags == (i % 2 ? 0 : VGPU_FLAG_FENCE) &&
 		    resp_of(4).fence_id == (i % 2 ? 0 : 900 + i);
 	}
-	CHECK(ok && (reg_read(R_STATUS) & VIRTIO_S_NEEDS_RESET) &&
+	tally_check(ok && (reg_read(R_STATUS) & VIRTIO_S_NEEDS_RESET) &&
 	    halted() == 0, "an ended device answers each chain ERR_UNSPEC at "
 	    "once, a fence echoed, NEEDS_RESET still read");
 
@@ -1163,7 +1155,7 @@ test_broken(void)
 	log_on();
 	t = ended(all, 3);
 	log_off();
-	CHECK(t && log_has("vmm-gfx broke protocol: a chain held") == 1,
+	tally_check(t && log_has("vmm-gfx broke protocol: a chain held") == 1,
 	    "vmm-gfx holds a chain past the timer: the device ends, every held "
 	    "chain ERR_UNSPEC, said once");
 	(void)fclose(log_f);
@@ -1176,7 +1168,7 @@ test_broken(void)
 	notify();
 	t = t && ended(all, 3);
 	log_off();
-	CHECK(t && log_has("vmm-gfx broke protocol: a send failed") == 1,
+	tally_check(t && log_has("vmm-gfx broke protocol: a send failed") == 1,
 	    "vmm-gfx takes no more (EPIPE): the device ends, every held chain "
 	    "ERR_UNSPEC, said once");
 	(void)fclose(log_f);
@@ -1193,7 +1185,7 @@ test_broken(void)
 	gfx = -1;
 	t = t && ended(all, 3);
 	log_off();
-	CHECK(t && log_has("vmm-gfx broke protocol: hung up") == 1,
+	tally_check(t && log_has("vmm-gfx broke protocol: hung up") == 1,
 	    "vmm-gfx hangs up with the VMM's messages unread: the device "
 	    "ends, said a hang-up, not a failed read");
 	(void)fclose(log_f);
@@ -1262,32 +1254,34 @@ test_setup(void)
 	c.id = DRM_CAP;
 	c.size = VGW_CAPSET_MAX + 1;
 	memcpy(big, &c, sizeof(c));
-	CHECK(start_raw(big, sizeof(c) + VGW_CAPSET_MAX + 1) == 0 && fell(),
+	tally_check(start_raw(big, sizeof(c) + VGW_CAPSET_MAX + 1) == 0 &&
+	    fell(),
 	    "setup: a CAPSET of 4097 bytes: the no-GPU path, -R closed");
-	CHECK(start3d("nctx", VENUS_CAP, drm_cap, sizeof(drm_cap), 0) == 1 &&
+	tally_check(start3d("nctx", VENUS_CAP, drm_cap, sizeof(drm_cap),
+	    0) == 1 &&
 	    fell(), "setup: a CAPSET of another id: the no-GPU path");
 	c.hdr.len = sizeof(c) + sizeof(drm_cap) + 1;
 	c.size = sizeof(drm_cap);
 	memcpy(big, &c, sizeof(c));
 	memcpy(big + sizeof(c), drm_cap, sizeof(drm_cap));
-	CHECK(start_raw(big, sizeof(c) + sizeof(drm_cap)) == 0 && fell(),
+	tally_check(start_raw(big, sizeof(c) + sizeof(drm_cap)) == 0 && fell(),
 	    "setup: a CAPSET whose length field is one more than its bytes: "
 	    "the no-GPU path");
 	c.hdr.len = sizeof(c) + sizeof(drm_cap) - 1;
 	memcpy(big, &c, sizeof(c));
-	CHECK(start_raw(big, sizeof(c) + sizeof(drm_cap)) == 0 && fell(),
+	tally_check(start_raw(big, sizeof(c) + sizeof(drm_cap)) == 0 && fell(),
 	    "setup: a CAPSET whose length field is one less: the no-GPU path");
 
 	/* A hang-up, -E given: both closed before the guest runs. */
 	if (pipe(ep) != 0)
 		err(1, "pipe");
 	start_efd = ep[1];
-	CHECK(start3d("nctx", DRM_CAP, NULL, 0, 0) == 1 && fell(),
+	tally_check(start3d("nctx", DRM_CAP, NULL, 0, 0) == 1 && fell(),
 	    "setup: a vmm-gfx that hangs up before its CAPSET: the no-GPU "
 	    "path");
 	pfd.fd = ep[0];
 	pfd.events = POLLIN;
-	CHECK(poll(&pfd, 1, 0) == 1 && (pfd.revents & POLLHUP),
+	tally_check(poll(&pfd, 1, 0) == 1 && (pfd.revents & POLLHUP),
 	    "setup: the end pipe closed with -R");
 	(void)close(ep[0]);
 	/* No CAPSET in time: 5 seconds, then the same. */
@@ -1297,7 +1291,8 @@ test_setup(void)
 		err(1, "socketpair");
 	gfx = sv[1];
 	t0 = now();
-	CHECK(vgpu_start(&vm, "nctx", sv[0], -1) == 0 && now() - t0 >= 4900 &&
+	tally_check(vgpu_start(&vm, "nctx", sv[0], -1) == 0 &&
+	    now() - t0 >= 4900 &&
 	    fell(), "setup: no CAPSET in 5 seconds: the no-GPU path, -R "
 	    "closed");
 
@@ -1309,27 +1304,27 @@ test_setup(void)
 	 */
 	memset(venus, 0, sizeof(venus));
 	venus[156] = 1;
-	CHECK(start3d("venus", VENUS_CAP, venus, sizeof(venus), 0) == 1 &&
+	tally_check(start3d("venus", VENUS_CAP, venus, sizeof(venus), 0) == 1 &&
 	    fell(), "setup: a Venus capset with use_guest_vram set: the "
 	    "no-GPU path");
-	CHECK(start3d("venus", VENUS_CAP, venus, 157, 0) == 1 &&
+	tally_check(start3d("venus", VENUS_CAP, venus, 157, 0) == 1 &&
 	    start3d("venus", VENUS_CAP, venus, 159, 0) == 1,
 	    "setup: a Venus capset of 157 or 159 bytes, use_guest_vram's "
 	    "first byte set: the no-GPU path");
 	venus[156] = 0;
 	venus[158] = 1;
-	CHECK(start3d("venus", VENUS_CAP, venus, 159, 0) == 1,
+	tally_check(start3d("venus", VENUS_CAP, venus, 159, 0) == 1,
 	    "setup: a Venus capset of 159 bytes, its third byte set: the "
 	    "no-GPU path");
-	CHECK(start3d("venus", VENUS_CAP, venus, 158, 0) == 0 &&
+	tally_check(start3d("venus", VENUS_CAP, venus, 158, 0) == 0 &&
 	    next_msg(1000) == VGW_HELLO, "setup: a Venus capset of 158 bytes, "
 	    "the byte past it set: taken");
 	venus[156] = 1;
-	CHECK(start3d("venus", VENUS_CAP, venus, 156, 0) == 0 &&
+	tally_check(start3d("venus", VENUS_CAP, venus, 156, 0) == 0 &&
 	    next_msg(1000) == VGW_HELLO,
 	    "setup: a Venus capset of 156 bytes, too short to hold it, taken");
 	venus[156] = venus[158] = 0;
-	CHECK(start3d("venus", VENUS_CAP, venus, sizeof(venus), 0) == 0 &&
+	tally_check(start3d("venus", VENUS_CAP, venus, sizeof(venus), 0) == 0 &&
 	    next_msg(1000) == VGW_HELLO,
 	    "setup: a Venus capset with use_guest_vram 0 taken");
 
@@ -1341,34 +1336,35 @@ test_setup(void)
 	vgpu_stop();
 	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
 		err(1, "socketpair");
-	CHECK(vgpu_start(&vm, "nctx", sv[0], -1) == -1,
+	tally_check(vgpu_start(&vm, "nctx", sv[0], -1) == -1,
 	    "setup: a stream socket refused");
 	(void)close(sv[0]);
 	(void)close(sv[1]);
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) != 0)
 		err(1, "socketpair");
-	CHECK(setsockopt(sv[0], SOL_SOCKET, SO_PASSRIGHTS, &off,
+	tally_check(setsockopt(sv[0], SOL_SOCKET, SO_PASSRIGHTS, &off,
 	    sizeof(off)) == 0 && vgpu_start(&vm, "nctx", sv[0], -1) == -1,
 	    "setup: a socket that takes no descriptor refused");
 	(void)close(sv[0]);
 	(void)close(sv[1]);
 	if ((sv[0] = socket(AF_UNIX, SOCK_SEQPACKET, 0)) == -1)
 		err(1, "socket");
-	CHECK(vgpu_start(&vm, "nctx", sv[0], -1) == -1,
+	tally_check(vgpu_start(&vm, "nctx", sv[0], -1) == -1,
 	    "setup: a socket connected to nothing refused");
 	(void)close(sv[0]);
 	if (pipe(ep) != 0)
 		err(1, "pipe");
-	CHECK(vgpu_start(&vm, "none", -1, ep[1]) == -1,
+	tally_check(vgpu_start(&vm, "none", -1, ep[1]) == -1,
 	    "-G none with -E refused");
 	(void)close(ep[0]);
 	(void)close(ep[1]);
 
-	CHECK(start3d("nctx", DRM_CAP, drm_cap, sizeof(drm_cap), 0) == 0 &&
+	tally_check(start3d("nctx", DRM_CAP, drm_cap, sizeof(drm_cap),
+	    0) == 0 &&
 	    next_msg(1000) == VGW_HELLO, "setup: HELLO, CAPSET: the device "
 	    "starts");
 	memcpy(&hl, rbuf, sizeof(hl));
-	CHECK(hl.hdr.len == sizeof(hl) && hl.version == VGW_VERSION &&
+	tally_check(hl.hdr.len == sizeof(hl) && hl.version == VGW_VERSION &&
 	    hl.capset == DRM_CAP, "HELLO: version 2, the path's capset");
 }
 
@@ -1384,21 +1380,23 @@ test_offer(void)
 	reg_write(R_DEV_FEAT_SEL, 0);
 	t = reg_read(R_DEV_FEAT);
 	reg_write(R_DEV_FEAT_SEL, 1);
-	CHECK(t == F3D && reg_read(R_DEV_FEAT) == VF_VERSION_1,
+	tally_check(t == F3D && reg_read(R_DEV_FEAT) == VF_VERSION_1,
 	    "nctx: VIRGL, RESOURCE_BLOB, CONTEXT_INIT and VERSION_1 offered");
-	CHECK(reg_read(R_CONFIG + VGPU_CFG_NUM_SCANOUTS) == 0 &&
+	tally_check(reg_read(R_CONFIG + VGPU_CFG_NUM_SCANOUTS) == 0 &&
 	    reg_read(R_CONFIG + VGPU_CFG_NUM_CAPSETS) == 1,
 	    "nctx: no scanout, one capset");
 	reg_write(R_SHM_SEL, VGPU_SHM_HOST_VISIBLE);
-	CHECK(reg_read(R_SHM_LEN_LO) == 0 && reg_read(R_SHM_LEN_HI) == 2 &&
+	tally_check(reg_read(R_SHM_LEN_LO) == 0 &&
+	    reg_read(R_SHM_LEN_HI) == 2 &&
 	    reg_read(R_SHM_BASE_LO) == (uint32_t)HVB &&
 	    reg_read(R_SHM_BASE_HI) == (uint32_t)(HVB >> 32),
 	    "nctx: the host-visible region, 8 GiB at 32 GiB, the instance's 8 "
 	    "GiB after");
 	reg_write(R_SHM_SEL, 0);
-	CHECK(reg_read(R_SHM_LEN_LO) == 0xffffffffU &&
+	tally_check(reg_read(R_SHM_LEN_LO) == 0xffffffffU &&
 	    reg_read(R_SHM_LEN_HI) == 0xffffffffU, "nctx: no region 0");
-	CHECK(!(negotiate(VGPU_F_VIRGL | VGPU_F_CONTEXT_INIT, VF_VERSION_1) &
+	tally_check(!(negotiate(VGPU_F_VIRGL | VGPU_F_CONTEXT_INIT,
+	    VF_VERSION_1) &
 	    VIRTIO_S_FEATURES_OK) && !(negotiate(F3D | VGPU_F_EDID,
 	    VF_VERSION_1) & VIRTIO_S_FEATURES_OK) &&
 	    (negotiate(F3D, VF_VERSION_1) & VIRTIO_S_FEATURES_OK),
@@ -1409,31 +1407,31 @@ test_offer(void)
 	hdr3(&gi.hdr, VGPU_CMD_GET_CAPSET_INFO, 0);
 	t = cmd3(&gi, sizeof(gi), sizeof(ri));
 	memcpy(&ri, gpa(SLOT_RESP(0)), sizeof(ri));
-	CHECK(t == VGPU_RESP_OK_CAPSET_INFO && ri.capset_id == DRM_CAP &&
+	tally_check(t == VGPU_RESP_OK_CAPSET_INFO && ri.capset_id == DRM_CAP &&
 	    ri.capset_max_size == sizeof(drm_cap) && none_sent(),
 	    "GET_CAPSET_INFO: index 0, from the cache, nothing sent");
 	gi.capset_index = 1;
-	CHECK(cmd3(&gi, sizeof(gi), sizeof(ri)) ==
+	tally_check(cmd3(&gi, sizeof(gi), sizeof(ri)) ==
 	    VGPU_RESP_ERR_INVALID_PARAMETER,
 	    "GET_CAPSET_INFO: index 1 refused");
 	memset(&gc, 0, sizeof(gc));
 	hdr3(&gc.hdr, VGPU_CMD_GET_CAPSET, 0);
 	gc.capset_id = DRM_CAP;
 	t = cmd3(&gc, sizeof(gc), 24 + sizeof(drm_cap));
-	CHECK(t == VGPU_RESP_OK_CAPSET && memcmp(gpa(SLOT_RESP(0) + 24),
+	tally_check(t == VGPU_RESP_OK_CAPSET && memcmp(gpa(SLOT_RESP(0) + 24),
 	    drm_cap, sizeof(drm_cap)) == 0 && none_sent(),
 	    "GET_CAPSET: the cached block, nothing sent");
 	gc.capset_id = VENUS_CAP;
-	CHECK(cmd3(&gc, sizeof(gc), 24 + sizeof(drm_cap)) ==
+	tally_check(cmd3(&gc, sizeof(gc), 24 + sizeof(drm_cap)) ==
 	    VGPU_RESP_ERR_INVALID_PARAMETER,
 	    "GET_CAPSET of another id refused");
 	gc.capset_id = DRM_CAP;
 	gc.capset_version = 1;
-	CHECK(cmd3(&gc, sizeof(gc), 24 + sizeof(drm_cap)) ==
+	tally_check(cmd3(&gc, sizeof(gc), 24 + sizeof(drm_cap)) ==
 	    VGPU_RESP_ERR_INVALID_PARAMETER,
 	    "GET_CAPSET of a version above the capset's refused");
 	gc.capset_version = 0;
-	CHECK(cmd3(&gc, sizeof(gc), 24) == VGPU_RESP_ERR_UNSPEC,
+	tally_check(cmd3(&gc, sizeof(gc), 24) == VGPU_RESP_ERR_UNSPEC,
 	    "GET_CAPSET with no room for the capset: ERR_UNSPEC");
 }
 
@@ -1465,17 +1463,19 @@ test_blob_mem(void)
 	uint32_t			 i, n = sizeof(kind) / sizeof(kind[0]);
 	uint64_t			 f;
 
-	CHECK(nctx_up(0) && ctx_make(0, 5), "a context for blobs of guest "
+	tally_check(nctx_up(0) && ctx_make(0, 5),
+	    "a context for blobs of guest "
 	    "memory");
 	log_on();
 	for (i = 0; i < n; i++) {
 		(void)snprintf(what, sizeof(what), "a blob of %s: "
 		    "ERR_INVALID_PARAMETER, nothing sent, not hostile",
 		    kind[i].what);
-		CHECK(blob3(0, 5, 10, kind[i].mem, 0, 4096, kind[i].nent) ==
+		tally_check(blob3(0, 5, 10, kind[i].mem, 0, 4096,
+		    kind[i].nent) ==
 		    VGPU_RESP_ERR_INVALID_PARAMETER && none_sent() &&
 		    halted() == 0 &&
-		    !(reg_read(R_STATUS) & VIRTIO_S_NEEDS_RESET), what);
+		    !(reg_read(R_STATUS) & VIRTIO_S_NEEDS_RESET), "%s", what);
 	}
 	/*
 	 * Fenced, on the device's timeline: held behind its FENCE, which
@@ -1498,12 +1498,12 @@ test_blob_mem(void)
 		(void)snprintf(what, sizeof(what), "a fenced blob of %s: "
 		    "its FENCE alone sent, then ERR_INVALID_PARAMETER, the "
 		    "fence echoed", kind[i].what);
-		CHECK(read_fence(0, VGW_RING_DEVICE, f) && none_sent() &&
+		tally_check(read_fence(0, VGW_RING_DEVICE, f) && none_sent() &&
 		    (reap(), !got[1]) &&
 		    vgfx_signal(gfx, 0, VGW_RING_DEVICE, f) == 0 &&
 		    wait_got(1, 1000) &&
 		    resp_of(1).type == VGPU_RESP_ERR_INVALID_PARAMETER &&
-		    resp_of(1).fence_id == f && halted() == 0, what);
+		    resp_of(1).fence_id == f && halted() == 0, "%s", what);
 	}
 	vgpu_stop();
 	log_off();
@@ -1513,9 +1513,10 @@ test_blob_mem(void)
 	else
 		(void)snprintf(all, sizeof(all), "vgpu: %u refused in all",
 		    2 * n);
-	CHECK(log_has("refused a blob of guest memory") == 1,
+	tally_check(log_has("refused a blob of guest memory") == 1,
 	    "the blobs of guest memory said once");
-	CHECK(log_has(all) == 1, "each counted: the device's stop says how "
+	tally_check(log_has(all) == 1,
+	    "each counted: the device's stop says how "
 	    "many");
 	(void)fclose(log_f);
 }
@@ -1543,9 +1544,10 @@ test_ctx_blob(void)
 		    VGPU_RESP_ERR_INVALID_PARAMETER;
 	}
 	log_off();
-	CHECK(ok && none_sent(), "CTX_CREATE naming any capset 0 to 255 but "
+	tally_check(ok && none_sent(),
+	    "CTX_CREATE naming any capset 0 to 255 but "
 	    "DRM: refused, nothing sent");
-	CHECK(log_has("refused a context of a capset not the path's") == 1,
+	tally_check(log_has("refused a context of a capset not the path's") == 1,
 	    "said once, after a GET_CAPSET of another id was");
 	(void)fclose(log_f);
 	ctx_post(1, 5, VENUS_CAP);
@@ -1553,7 +1555,7 @@ test_ctx_blob(void)
 	fence3(&h, 1, ~0U);
 	memcpy(gpa(SLOT_CMD(1)), &h, sizeof(h));
 	notify();
-	CHECK(read_fence(0, VGW_RING_DEVICE, 1) && none_sent() &&
+	tally_check(read_fence(0, VGW_RING_DEVICE, 1) && none_sent() &&
 	    (reap(), !got[1]) && vgfx_signal(gfx, 0, VGW_RING_DEVICE, 1) == 0 &&
 	    wait_got(1, 1000) &&
 	    resp_of(1).type == VGPU_RESP_ERR_INVALID_PARAMETER &&
@@ -1562,22 +1564,26 @@ test_ctx_blob(void)
 	ctx_post(0, 5, 0x100 | DRM_CAP);
 	notify();
 	reap();
-	CHECK(got[0] && resp_of(0).type == VGPU_RESP_ERR_INVALID_PARAMETER &&
+	tally_check(got[0] &&
+	    resp_of(0).type == VGPU_RESP_ERR_INVALID_PARAMETER &&
 	    none_sent(), "CTX_CREATE with bits above the capset id: refused");
-	CHECK(ctx_make(0, 5), "CTX_CREATE of DRM: sent, held, answered with "
+	tally_check(ctx_make(0, 5),
+	    "CTX_CREATE of DRM: sent, held, answered with "
 	    "vmm-gfx's REPLY");
 	ctx_post(0, 5, DRM_CAP);
 	notify();
 	reap();
-	CHECK(got[0] && resp_of(0).type == VGPU_RESP_ERR_INVALID_CONTEXT_ID &&
+	tally_check(got[0] &&
+	    resp_of(0).type == VGPU_RESP_ERR_INVALID_CONTEXT_ID &&
 	    none_sent(), "CTX_CREATE of a live id: refused");
 	ctx_post(0, 0, DRM_CAP);
 	notify();
 	reap();
-	CHECK(got[0] && resp_of(0).type == VGPU_RESP_ERR_INVALID_CONTEXT_ID,
+	tally_check(got[0] &&
+	    resp_of(0).type == VGPU_RESP_ERR_INVALID_CONTEXT_ID,
 	    "CTX_CREATE of id 0: refused");
 
-	CHECK(blob3(0, 5, 10, VGPU_BLOB_MEM_HOST3D,
+	tally_check(blob3(0, 5, 10, VGPU_BLOB_MEM_HOST3D,
 	    VGPU_BLOB_FLAG_CROSS_DEVICE, 4096, 0) ==
 	    VGPU_RESP_ERR_INVALID_PARAMETER && blob3(0, 5, 10,
 	    VGPU_BLOB_MEM_HOST3D, 0, 4095, 0) ==
@@ -1588,35 +1594,41 @@ test_ctx_blob(void)
 	    VGPU_RESP_ERR_INVALID_PARAMETER && none_sent(),
 	    "a host blob CROSS_DEVICE, of 4095 bytes, past 1 GiB, not whole "
 	    "pages: refused");
-	CHECK(blob3(0, 6, 10, VGPU_BLOB_MEM_HOST3D, 0, 4096, 0) ==
+	tally_check(blob3(0, 6, 10, VGPU_BLOB_MEM_HOST3D, 0, 4096, 0) ==
 	    VGPU_RESP_ERR_INVALID_CONTEXT_ID && none_sent(),
 	    "a host blob of a context not live refused");
-	CHECK(blob3(0, 5, 10, VGPU_BLOB_MEM_HOST3D, VGPU_BLOB_FLAG_SHAREABLE,
+	tally_check(blob3(0, 5, 10, VGPU_BLOB_MEM_HOST3D,
+	    VGPU_BLOB_FLAG_SHAREABLE,
 	    4096, 0) == OK, "a host blob: BLOB_CREATE sent, held for its "
 	    "REPLY, answered");
-	CHECK(blob3(0, 5, 10, VGPU_BLOB_MEM_HOST3D, 0, 4096, 0) ==
+	tally_check(blob3(0, 5, 10, VGPU_BLOB_MEM_HOST3D, 0, 4096, 0) ==
 	    VGPU_RESP_ERR_INVALID_RESOURCE_ID && none_sent(),
 	    "a host blob of a live id refused");
-	CHECK(blob3(0, 5, 11, VGPU_BLOB_MEM_HOST3D, VGPU_BLOB_FLAG_MAPPABLE,
+	tally_check(blob3(0, 5, 11, VGPU_BLOB_MEM_HOST3D,
+	    VGPU_BLOB_FLAG_MAPPABLE,
 	    1ULL << 30, 0) == OK, "a mappable host blob of 1 GiB");
 
 	memset(&a, 0, sizeof(a));
 	hdr3(&a.hdr, VGPU_CMD_CTX_ATTACH_RESOURCE, 5);
 	a.resource_id = 10;
-	CHECK(cmd3(&a, sizeof(a), 24) == OK && next_msg(1000) == VGW_CTX_RES,
+	tally_check(cmd3(&a, sizeof(a), 24) == OK &&
+	    next_msg(1000) == VGW_CTX_RES,
 	    "CTX_ATTACH_RESOURCE: sent");
-	CHECK(cmd3(&a, sizeof(a), 24) == VGPU_RESP_ERR_INVALID_PARAMETER &&
+	tally_check(cmd3(&a, sizeof(a),
+	    24) == VGPU_RESP_ERR_INVALID_PARAMETER &&
 	    none_sent(), "CTX_ATTACH_RESOURCE again: refused");
 	a.resource_id = 99;
-	CHECK(cmd3(&a, sizeof(a), 24) == VGPU_RESP_ERR_INVALID_RESOURCE_ID,
+	tally_check(cmd3(&a, sizeof(a),
+	    24) == VGPU_RESP_ERR_INVALID_RESOURCE_ID,
 	    "CTX_ATTACH_RESOURCE of a resource not live: refused");
 	a.hdr.ctx_id = 6;
 	a.resource_id = 10;
-	CHECK(cmd3(&a, sizeof(a), 24) == VGPU_RESP_ERR_INVALID_CONTEXT_ID,
+	tally_check(cmd3(&a, sizeof(a), 24) == VGPU_RESP_ERR_INVALID_CONTEXT_ID,
 	    "CTX_ATTACH_RESOURCE to a context not live: refused");
 	a.hdr.type = VGPU_CMD_CTX_DETACH_RESOURCE;
 	a.hdr.ctx_id = 5;
-	CHECK(cmd3(&a, sizeof(a), 24) == OK && next_msg(1000) == VGW_CTX_RES &&
+	tally_check(cmd3(&a, sizeof(a), 24) == OK &&
+	    next_msg(1000) == VGW_CTX_RES &&
 	    cmd3(&a, sizeof(a), 24) == VGPU_RESP_ERR_INVALID_PARAMETER,
 	    "CTX_DETACH_RESOURCE once, then refused");
 
@@ -1624,19 +1636,24 @@ test_ctx_blob(void)
 	memset(&mb, 0, sizeof(mb));
 	hdr3(&mb.hdr, VGPU_CMD_RESOURCE_MAP_BLOB, 5);
 	mb.resource_id = 10;
-	CHECK(cmd3(&mb, sizeof(mb), 32) == VGPU_RESP_ERR_INVALID_PARAMETER,
+	tally_check(cmd3(&mb, sizeof(mb),
+	    32) == VGPU_RESP_ERR_INVALID_PARAMETER,
 	    "MAP_BLOB of a blob not MAPPABLE: refused");
 	mb.resource_id = 11;
 	mb.offset = 4095;
-	CHECK(cmd3(&mb, sizeof(mb), 32) == VGPU_RESP_ERR_INVALID_PARAMETER,
+	tally_check(cmd3(&mb, sizeof(mb),
+	    32) == VGPU_RESP_ERR_INVALID_PARAMETER,
 	    "MAP_BLOB at an offset not whole pages: refused");
 	mb.offset = (8ULL << 30) - (1ULL << 30) + 4096;
-	CHECK(cmd3(&mb, sizeof(mb), 32) == VGPU_RESP_ERR_INVALID_PARAMETER,
+	tally_check(cmd3(&mb, sizeof(mb),
+	    32) == VGPU_RESP_ERR_INVALID_PARAMETER,
 	    "MAP_BLOB past the host-visible region: refused");
 	mb.offset = (8ULL << 30) - (1ULL << 30);
-	CHECK(cmd3(&mb, sizeof(mb), 24) == VGPU_RESP_ERR_UNSPEC && none_sent(),
+	tally_check(cmd3(&mb, sizeof(mb), 24) == VGPU_RESP_ERR_UNSPEC &&
+	    none_sent(),
 	    "MAP_BLOB with no room for the map info: ERR_UNSPEC, nothing sent");
-	CHECK(cmd3(&mb, sizeof(mb), 32) == 0 && next_msg(1000) == VGW_MAP &&
+	tally_check(cmd3(&mb, sizeof(mb), 32) == 0 &&
+	    next_msg(1000) == VGW_MAP &&
 	    (memcpy(&mm, rbuf, sizeof(mm)), mm.res == 11) &&
 	    mm.size == 1ULL << 30 && vgfx_map_reply(gfx, mm.hdr.seq,
 	    VGPU_RESP_ERR_OUT_OF_MEMORY, 0, 0, -1) == 0 && wait_got(0, 1000) &&
@@ -1644,11 +1661,12 @@ test_ctx_blob(void)
 	    "MAP_BLOB that passes every check: MAP of the blob's id and size "
 	    "sent, held, vmm-gfx's code to the guest");
 	mb.resource_id = 12;
-	CHECK(cmd3(&mb, sizeof(mb), 32) == VGPU_RESP_ERR_INVALID_RESOURCE_ID,
+	tally_check(cmd3(&mb, sizeof(mb),
+	    32) == VGPU_RESP_ERR_INVALID_RESOURCE_ID,
 	    "MAP_BLOB of a resource not live: refused");
 	mb.hdr.type = VGPU_CMD_RESOURCE_UNMAP_BLOB;
 	mb.resource_id = 11;
-	CHECK(cmd3(&mb, 32, 24) == VGPU_RESP_ERR_INVALID_PARAMETER &&
+	tally_check(cmd3(&mb, 32, 24) == VGPU_RESP_ERR_INVALID_PARAMETER &&
 	    none_sent(), "UNMAP_BLOB of a blob not mapped: refused, nothing "
 	    "sent");
 
@@ -1656,26 +1674,27 @@ test_ctx_blob(void)
 	hdr3(&h, VGPU_CMD_RESOURCE_CREATE_2D, 0);
 	memset(line, 0, sizeof(line));
 	memcpy(line, &h, sizeof(h));
-	CHECK(cmd3(line, 40, 24) == VGPU_RESP_ERR_UNSPEC &&
+	tally_check(cmd3(line, 40, 24) == VGPU_RESP_ERR_UNSPEC &&
 	    cmd3(line, 24, 24) == VGPU_RESP_ERR_UNSPEC && none_sent(),
 	    "a 2D command on a 3D path: ERR_UNSPEC, nothing sent");
 	hdr3(&h, VGPU_CMD_RESOURCE_CREATE_3D, 5);
 	memcpy(line, &h, sizeof(h));
-	CHECK(cmd3(line, 72, 24) == VGPU_RESP_ERR_UNSPEC && none_sent(),
+	tally_check(cmd3(line, 72, 24) == VGPU_RESP_ERR_UNSPEC && none_sent(),
 	    "virgl's RESOURCE_CREATE_3D: ERR_UNSPEC, nothing sent");
 
 	hdr3(&h, VGPU_CMD_RESOURCE_UNREF, 0);
 	memcpy(line, &h, sizeof(h));
 	memcpy(line + 24, &(uint32_t){ 10 }, 4);
-	CHECK(cmd3(line, 32, 24) == OK && next_msg(1000) == VGW_RES_UNREF &&
+	tally_check(cmd3(line, 32, 24) == OK &&
+	    next_msg(1000) == VGW_RES_UNREF &&
 	    cmd3(line, 32, 24) == VGPU_RESP_ERR_INVALID_RESOURCE_ID &&
 	    none_sent(), "RESOURCE_UNREF of a blob: sent once, then refused");
 	hdr3(&h, VGPU_CMD_CTX_DESTROY, 5);
-	CHECK(cmd3(&h, sizeof(h), 24) == OK &&
+	tally_check(cmd3(&h, sizeof(h), 24) == OK &&
 	    next_msg(1000) == VGW_CTX_DESTROY &&
 	    cmd3(&h, sizeof(h), 24) == VGPU_RESP_ERR_INVALID_CONTEXT_ID,
 	    "CTX_DESTROY: sent once, then refused");
-	CHECK(halted() == 0, "no refusal above halted the guest");
+	tally_check(halted() == 0, "no refusal above halted the guest");
 }
 
 /* SUBMIT_3D: pieces, its bound, the copy of the take, full buffers. */
@@ -1684,31 +1703,36 @@ test_submit(void)
 {
 	uint32_t	i, ok;
 
-	CHECK(nctx_up(64 << 10) && ctx_make(0, 1), "a context for SUBMIT_3D");
+	tally_check(nctx_up(64 << 10) && ctx_make(0, 1),
+	    "a context for SUBMIT_3D");
 	submit_post(0, BIG_CMD(0), 1, SUB_MAX, 0x5a, 0, 0);
 	notify();
 	reap();
-	CHECK(got[0] && resp_of(0).type == OK,
+	tally_check(got[0] && resp_of(0).type == OK,
 	    "a SUBMIT_3D of 1 MiB answered at once, the socket full: the "
 	    "vcpu returns");
-	CHECK(read_submit(SUB_MAX, 0x5a), "its 1 MiB in pieces of 32 KiB at "
+	tally_check(read_submit(SUB_MAX, 0x5a),
+	    "its 1 MiB in pieces of 32 KiB at "
 	    "most, in order, sent on POLLOUT as the socket drains");
-	CHECK(none_sent(), "nothing more sent");
+	tally_check(none_sent(), "nothing more sent");
 	submit_post(0, BIG_CMD(0), 1, SUB_MAX + 1, 0x5a, 0, 0);
 	notify();
 	reap();
-	CHECK(got[0] && resp_of(0).type == VGPU_RESP_ERR_INVALID_PARAMETER &&
+	tally_check(got[0] &&
+	    resp_of(0).type == VGPU_RESP_ERR_INVALID_PARAMETER &&
 	    none_sent(), "a SUBMIT_3D of 1 MiB and one byte refused, nothing "
 	    "sent");
 	submit_post(0, BIG_CMD(0), 1, 0, 0x5a, 0, 0);
 	notify();
 	reap();
-	CHECK(got[0] && resp_of(0).type == VGPU_RESP_ERR_INVALID_PARAMETER,
+	tally_check(got[0] &&
+	    resp_of(0).type == VGPU_RESP_ERR_INVALID_PARAMETER,
 	    "a SUBMIT_3D of no bytes refused");
 	submit_post(0, BIG_CMD(0), 2, 64, 0x5a, 0, 0);
 	notify();
 	reap();
-	CHECK(got[0] && resp_of(0).type == VGPU_RESP_ERR_INVALID_CONTEXT_ID &&
+	tally_check(got[0] &&
+	    resp_of(0).type == VGPU_RESP_ERR_INVALID_CONTEXT_ID &&
 	    none_sent(), "a SUBMIT_3D of a context not live refused");
 
 	/*
@@ -1723,8 +1747,8 @@ test_submit(void)
 	desc_set(2, BIG_CMD(0), 4096 + 32, DESC_F_NEXT, 3);
 	(void)reg_read(R_STATUS);	/* the mutex: before the io thread */
 	reap();
-	CHECK(got[0] && got[1], "two SUBMIT_3D taken, the socket full");
-	CHECK(read_submit(SUB_MAX, 0x11) && read_submit(4096, 0x22) &&
+	tally_check(got[0] && got[1], "two SUBMIT_3D taken, the socket full");
+	tally_check(read_submit(SUB_MAX, 0x11) && read_submit(4096, 0x22) &&
 	    none_sent(), "a guest that rewrites a taken chain's bytes and "
 	    "descriptors: vmm-gfx gets the bytes of the take, in order, "
 	    "nothing between");
@@ -1735,17 +1759,19 @@ test_submit(void)
 	submit_post(2, BIG_CMD(2), 1, SUB_MAX, 0x43, 0, 0);
 	notify();
 	reap();
-	CHECK(got[0] && got[1] && !got[2], "the send buffer full: the third "
+	tally_check(got[0] && got[1] && !got[2],
+	    "the send buffer full: the third "
 	    "SUBMIT_3D left on the ring, untaken");
 	memset(gpa(BIG_CMD(2) + 32), 0x44, SUB_MAX);
 	(void)reg_read(R_STATUS);
-	CHECK(read_submit(SUB_MAX, 0x41) && read_submit(SUB_MAX, 0x42) &&
+	tally_check(read_submit(SUB_MAX, 0x41) && read_submit(SUB_MAX, 0x42) &&
 	    read_submit(SUB_MAX, 0x44) && wait_got(2, 1000) &&
 	    resp_of(2).type == OK, "taken when the socket drained, read then: "
 	    "the bytes as they were at its take");
 	for (ok = 1, i = 0; i < 3; i++)
 		ok = ok && got[i] == 1;
-	CHECK(ok && halted() == 0, "each answered once, the guest running");
+	tally_check(ok && halted() == 0,
+	    "each answered once, the guest running");
 }
 
 /* Fences: per timeline, in id order, held behind earlier ones. */
@@ -1755,56 +1781,61 @@ test_fences(void)
 	struct vgpu_get_capset_info	gi;
 	uint32_t			i;
 
-	CHECK(nctx_up(0) && ctx_make(0, 1), "a context for the fences");
+	tally_check(nctx_up(0) && ctx_make(0, 1), "a context for the fences");
 	submit_post(1, SLOT_CMD(1), 1, 64, 1, 20, 0);
 	submit_post(2, SLOT_CMD(2), 1, 64, 2, 21, 0);
 	submit_post(3, SLOT_CMD(3), 1, 64, 3, 22, 0);
 	submit_post(4, SLOT_CMD(4), 1, 64, 4, 23, 1);
 	submit_post(5, SLOT_CMD(5), 1, 64, 5, 24, ~0U);
 	notify();
-	CHECK(read_submit(64, 1) && read_fence(hd(1), 0, 20) &&
+	tally_check(read_submit(64, 1) && read_fence(hd(1), 0, 20) &&
 	    read_submit(64, 2) && read_fence(hd(1), 0, 21) &&
 	    read_submit(64, 3) && read_fence(hd(1), 0, 22) &&
 	    read_submit(64, 4) && read_fence(hd(1), 1, 23) &&
 	    read_submit(64, 5) && read_fence(0, VGW_RING_DEVICE, 24),
 	    "fenced SUBMIT_3D on three timelines: each sent, then its FENCE");
 	reap();
-	CHECK(!got[1] && !got[2] && !got[3] && !got[4] && !got[5],
+	tally_check(!got[1] && !got[2] && !got[3] && !got[4] && !got[5],
 	    "every fenced chain held");
 	norder = 0;
-	CHECK(vgfx_signal(gfx, 0, VGW_RING_DEVICE, 24) == 0 &&
+	tally_check(vgfx_signal(gfx, 0, VGW_RING_DEVICE, 24) == 0 &&
 	    wait_got(5, 1000) && !got[4] && !got[1], "the device's fence 24 "
 	    "signaled: its chain answered, the rings' still held");
-	CHECK(vgfx_signal(gfx, hd(1), 1, 23) == 0 && wait_got(4, 1000) &&
+	tally_check(vgfx_signal(gfx, hd(1), 1, 23) == 0 && wait_got(4, 1000) &&
 	    !got[1], "ring 1's fence 23: answered, out of order across "
 	    "timelines");
-	CHECK(vgfx_signal(gfx, hd(1), 0, 22) == 0 && wait_got(3, 1000) &&
+	tally_check(vgfx_signal(gfx, hd(1), 0, 22) == 0 && wait_got(3, 1000) &&
 	    got[1] && got[2] && norder == 5 && order[2] == 1 &&
 	    order[3] == 2 && order[4] == 3, "ring 0's fence 22: 20, 21 and 22 "
 	    "answered, in id order");
-	CHECK(resp_of(1).flags == VGPU_FLAG_FENCE && resp_of(1).fence_id ==
+	tally_check(resp_of(1).flags == VGPU_FLAG_FENCE &&
+	    resp_of(1).fence_id ==
 	    20 && resp_of(3).fence_id == 22, "each answer echoes its fence");
 
 	submit_post(1, SLOT_CMD(1), 1, 64, 1, 22, 0);
 	notify();
 	reap();
-	CHECK(got[1] && resp_of(1).type == VGPU_RESP_ERR_INVALID_PARAMETER &&
+	tally_check(got[1] &&
+	    resp_of(1).type == VGPU_RESP_ERR_INVALID_PARAMETER &&
 	    resp_of(1).flags == 0 && none_sent(), "a fence equal to its "
 	    "timeline's last: refused at once, its fence clear, nothing sent");
 	submit_post(1, SLOT_CMD(1), 1, 64, 1, 5, 0);
 	notify();
 	reap();
-	CHECK(got[1] && resp_of(1).type == VGPU_RESP_ERR_INVALID_PARAMETER &&
+	tally_check(got[1] &&
+	    resp_of(1).type == VGPU_RESP_ERR_INVALID_PARAMETER &&
 	    none_sent(), "a fence below its timeline's last: refused");
 	submit_post(1, SLOT_CMD(1), 1, 64, 1, 30, 64);
 	notify();
 	reap();
-	CHECK(got[1] && resp_of(1).type == VGPU_RESP_ERR_INVALID_PARAMETER &&
+	tally_check(got[1] &&
+	    resp_of(1).type == VGPU_RESP_ERR_INVALID_PARAMETER &&
 	    none_sent(), "a fence on ring 64: refused");
 	submit_post(1, SLOT_CMD(1), 7, 64, 1, 30, 0);
 	notify();
 	reap();
-	CHECK(got[1] && resp_of(1).type == VGPU_RESP_ERR_INVALID_CONTEXT_ID &&
+	tally_check(got[1] &&
+	    resp_of(1).type == VGPU_RESP_ERR_INVALID_CONTEXT_ID &&
 	    resp_of(1).flags == VGPU_FLAG_FENCE && resp_of(1).fence_id == 30 &&
 	    none_sent(), "a fence on a ring of a context not live: "
 	    "ERR_INVALID_CONTEXT_ID at once, the fence echoed for the guest's "
@@ -1817,15 +1848,15 @@ test_fences(void)
 	fence3(&gi.hdr, 31, ~0U);
 	post(2, &gi, sizeof(gi), 40);
 	notify();
-	CHECK(read_submit(64, 9) && read_fence(0, VGW_RING_DEVICE, 30) &&
+	tally_check(read_submit(64, 9) && read_fence(0, VGW_RING_DEVICE, 30) &&
 	    read_fence(0, VGW_RING_DEVICE, 31), "a fenced capset query: held "
 	    "behind a FENCE of its own");
 	reap();
-	CHECK(!got[1] && !got[2], "both held");
-	CHECK(vgfx_signal(gfx, 0, VGW_RING_DEVICE, 30) == 0 &&
+	tally_check(!got[1] && !got[2], "both held");
+	tally_check(vgfx_signal(gfx, 0, VGW_RING_DEVICE, 30) == 0 &&
 	    wait_got(1, 1000) && (ms_sleep(20), reap(), !got[2]),
 	    "the SUBMIT's fence: it answered, the query still held");
-	CHECK(vgfx_signal(gfx, 0, VGW_RING_DEVICE, 31) == 0 &&
+	tally_check(vgfx_signal(gfx, 0, VGW_RING_DEVICE, 31) == 0 &&
 	    wait_got(2, 1000) && resp_of(2).type == VGPU_RESP_OK_CAPSET_INFO &&
 	    ((struct vgpu_resp_capset_info *)gpa(SLOT_RESP(2)))->capset_id ==
 	    DRM_CAP, "the query's fence: answered, from the cache");
@@ -1845,7 +1876,8 @@ test_fences(void)
 		struct vgw_hdr	h;
 
 		memcpy(&h, rbuf, sizeof(h));
-		CHECK(i == VGW_CTX_CREATE && read_fence(0, VGW_RING_DEVICE,
+		tally_check(i == VGW_CTX_CREATE && read_fence(0,
+		    VGW_RING_DEVICE,
 		    40) && vgfx_signal(gfx, 0, VGW_RING_DEVICE, 40) == 0 &&
 		    (ms_sleep(20), reap(), !got[3]) &&
 		    vgfx_reply(gfx, h.seq, VGPU_RESP_ERR_OUT_OF_MEMORY) == 0 &&
@@ -1861,13 +1893,15 @@ test_fences(void)
 	submit_post(5, SLOT_CMD(5), 2, 64, 1, 0, 0);
 	notify();
 	reap();
-	CHECK(got[5] && resp_of(5).type == VGPU_RESP_ERR_INVALID_CONTEXT_ID &&
+	tally_check(got[5] &&
+	    resp_of(5).type == VGPU_RESP_ERR_INVALID_CONTEXT_ID &&
 	    none_sent(), "a SUBMIT_3D on a context vmm-gfx refused: "
 	    "ERR_INVALID_CONTEXT_ID, nothing sent");
 	submit_post(5, SLOT_CMD(5), 2, 64, 1, 41, 0);
 	notify();
 	reap();
-	CHECK(got[5] && resp_of(5).type == VGPU_RESP_ERR_INVALID_CONTEXT_ID &&
+	tally_check(got[5] &&
+	    resp_of(5).type == VGPU_RESP_ERR_INVALID_CONTEXT_ID &&
 	    resp_of(5).fence_id == 41 && none_sent(), "a fenced one on its "
 	    "ring: the same at once, the fence echoed");
 	{
@@ -1885,7 +1919,7 @@ test_fences(void)
 		notify();
 		i = next_msg(1000);
 		memcpy(&m, rbuf, sizeof(m));
-		CHECK(i == VGW_BLOB_CREATE && vgfx_reply(gfx, m.seq,
+		tally_check(i == VGW_BLOB_CREATE && vgfx_reply(gfx, m.seq,
 		    VGPU_RESP_ERR_OUT_OF_MEMORY) == 0 && wait_got(6, 1000) &&
 		    resp_of(6).type == VGPU_RESP_ERR_OUT_OF_MEMORY,
 		    "a blob vmm-gfx refused: its code to the guest");
@@ -1898,15 +1932,17 @@ test_fences(void)
 		post(7, NULL, 32, 24);
 		notify();
 		reap();
-		CHECK(cmd3(&a, sizeof(a), 24) ==
+		tally_check(cmd3(&a, sizeof(a), 24) ==
 		    VGPU_RESP_ERR_INVALID_RESOURCE_ID && got[7] &&
 		    resp_of(7).type == VGPU_RESP_ERR_INVALID_RESOURCE_ID &&
 		    none_sent(), "then its ATTACH and UNREF: "
 		    "ERR_INVALID_RESOURCE_ID, nothing sent");
-		CHECK(blob3(6, 1, 20, VGPU_BLOB_MEM_HOST3D, 0, 4096, 0) == OK,
+		tally_check(blob3(6, 1, 20, VGPU_BLOB_MEM_HOST3D, 0, 4096,
+		    0) == OK,
 		    "and its id may be made again");
 	}
-	CHECK(ctx_make(3, 2), "context 2 made again: the refused one's id "
+	tally_check(ctx_make(3, 2),
+	    "context 2 made again: the refused one's id "
 	    "free");
 	/*
 	 * A CTX_DESTROY fenced on its own context's ring: the context stays,
@@ -1914,7 +1950,7 @@ test_fences(void)
 	 * signal finds it -- vmm-gfx signals a FENCE on a context it has
 	 * destroyed (vgpu_wire.h); then its id is free again.
 	 */
-	CHECK(ctx_make(4, 3), "context 3");
+	tally_check(ctx_make(4, 3), "context 3");
 	{
 		struct vgpu_ctrl_hdr	h;
 
@@ -1923,10 +1959,11 @@ test_fences(void)
 		post(4, &h, sizeof(h), 24);
 	}
 	notify();
-	CHECK(next_msg(1000) == VGW_CTX_DESTROY && read_fence(hd(3), 2, 50) &&
+	tally_check(next_msg(1000) == VGW_CTX_DESTROY && read_fence(hd(3), 2,
+	    50) &&
 	    (reap(), !got[4]), "a CTX_DESTROY fenced on its own ring: sent, "
 	    "its FENCE naming the context, held");
-	CHECK(vgfx_signal(gfx, hd(3), 2, 50) == 0 && wait_got(4, 1000) &&
+	tally_check(vgfx_signal(gfx, hd(3), 2, 50) == 0 && wait_got(4, 1000) &&
 	    resp_of(4).type == OK && ctx_make(4, 3), "its fence: answered; "
 	    "the context gone, its id free again");
 	/*
@@ -1942,23 +1979,25 @@ test_fences(void)
 		hdr3(&h, VGPU_CMD_CTX_DESTROY, 3);
 		post(6, &h, sizeof(h), 24);
 		notify();
-		CHECK(read_submit(64, 7) && read_fence(old, 0, 60) &&
+		tally_check(read_submit(64, 7) && read_fence(old, 0, 60) &&
 		    next_msg(1000) == VGW_CTX_DESTROY && wait_got(6, 1000) &&
 		    resp_of(6).type == OK && (reap(), !got[5]),
 		    "context 3 destroyed, a fence still held on its ring");
-		CHECK(ctx_make(7, 3) && hd(3) != old, "context 3 made again "
+		tally_check(ctx_make(7, 3) && hd(3) != old,
+		    "context 3 made again "
 		    "while the old one dies: OK, a new handle");
 		submit_post(1, SLOT_CMD(1), 3, 64, 8, 1, 0);
 		notify();
-		CHECK(read_submit(64, 8) && read_fence(hd(3), 0, 1) &&
+		tally_check(read_submit(64, 8) && read_fence(hd(3), 0, 1) &&
 		    vgfx_signal(gfx, hd(3), 0, 1) == 0 && wait_got(1, 1000) &&
 		    (reap(), !got[5]), "the new one's fence 1: its chain "
 		    "answered, the old one's fence 60 still held");
-		CHECK(vgfx_signal(gfx, old, 0, 60) == 0 && wait_got(5, 1000) &&
+		tally_check(vgfx_signal(gfx, old, 0, 60) == 0 && wait_got(5,
+		    1000) &&
 		    resp_of(5).type == OK && resp_of(5).fence_id == 60,
 		    "the old one's fence: answered, each timeline its own");
 	}
-	CHECK(halted() == 0 &&
+	tally_check(halted() == 0 &&
 	    !(reg_read(R_STATUS) & VIRTIO_S_NEEDS_RESET), "the device runs");
 }
 
@@ -1980,16 +2019,17 @@ test_refused(void)
 	struct vgw_ctx_create		c;
 	struct vgw_hdr			m;
 
-	CHECK(nctx_up(0) && ctx_make(0, 1), "a context, for a blob");
+	tally_check(nctx_up(0) && ctx_make(0, 1), "a context, for a blob");
 	ctx_post(1, 2, DRM_CAP);
 	submit_post(2, SLOT_CMD(2), 2, 64, 0x33, 1, 0);
 	notify();
-	CHECK(next_msg(1000) == VGW_CTX_CREATE &&
+	tally_check(next_msg(1000) == VGW_CTX_CREATE &&
 	    (memcpy(&c, rbuf, sizeof(c)), read_submit(64, 0x33)) &&
 	    read_fence(c.ctx, 0, 1) && (reap(), !got[1] && !got[2]),
 	    "CTX_CREATE of 2, a SUBMIT fenced on its ring behind it: both "
 	    "sent, both held");
-	CHECK(vgfx_reply(gfx, c.hdr.seq, VGPU_RESP_ERR_OUT_OF_MEMORY) == 0 &&
+	tally_check(vgfx_reply(gfx, c.hdr.seq,
+	    VGPU_RESP_ERR_OUT_OF_MEMORY) == 0 &&
 	    wait_got(1, 1000) &&
 	    resp_of(1).type == VGPU_RESP_ERR_OUT_OF_MEMORY &&
 	    (ms_sleep(20), reap(), !got[2]), "vmm-gfx refuses context 2: "
@@ -1997,29 +2037,33 @@ test_refused(void)
 	submit_post(3, SLOT_CMD(3), 2, 64, 0x44, 0, 0);
 	notify();
 	reap();
-	CHECK(got[3] && resp_of(3).type == VGPU_RESP_ERR_INVALID_CONTEXT_ID &&
+	tally_check(got[3] &&
+	    resp_of(3).type == VGPU_RESP_ERR_INVALID_CONTEXT_ID &&
 	    none_sent(), "a SUBMIT_3D on it: ERR_INVALID_CONTEXT_ID, "
 	    "nothing sent");
 	submit_post(3, SLOT_CMD(3), 2, 64, 0x44, 2, 0);
 	notify();
 	reap();
-	CHECK(got[3] && resp_of(3).type == VGPU_RESP_ERR_INVALID_CONTEXT_ID &&
+	tally_check(got[3] &&
+	    resp_of(3).type == VGPU_RESP_ERR_INVALID_CONTEXT_ID &&
 	    resp_of(3).flags == VGPU_FLAG_FENCE && resp_of(3).fence_id == 2 &&
 	    none_sent(), "a fenced one on its ring: the same, the fence "
 	    "echoed");
 	hdr3(&h, VGPU_CMD_CTX_DESTROY, 2);
-	CHECK(cmd3(&h, sizeof(h), 24) == VGPU_RESP_ERR_INVALID_CONTEXT_ID &&
+	tally_check(cmd3(&h, sizeof(h),
+	    24) == VGPU_RESP_ERR_INVALID_CONTEXT_ID &&
 	    none_sent(), "its CTX_DESTROY: ERR_INVALID_CONTEXT_ID, nothing "
 	    "sent");
-	CHECK(ctx_make(4, 2) && hd(2) != c.ctx, "context 2 made again while "
+	tally_check(ctx_make(4, 2) && hd(2) != c.ctx,
+	    "context 2 made again while "
 	    "the refused one dies: OK, a new handle");
 	submit_post(5, SLOT_CMD(5), 2, 64, 0x55, 1, 0);
 	notify();
-	CHECK(read_submit(64, 0x55) && read_fence(hd(2), 0, 1) &&
+	tally_check(read_submit(64, 0x55) && read_fence(hd(2), 0, 1) &&
 	    vgfx_signal(gfx, hd(2), 0, 1) == 0 && wait_got(5, 1000) &&
 	    resp_of(5).type == OK && (reap(), !got[2]), "it works: its "
 	    "SUBMIT sent by its own handle, its fence answered");
-	CHECK(vgfx_signal(gfx, c.ctx, 0, 1) == 0 && wait_got(2, 1000) &&
+	tally_check(vgfx_signal(gfx, c.ctx, 0, 1) == 0 && wait_got(2, 1000) &&
 	    resp_of(2).fence_id == 1, "the refused one's fence, signaled by "
 	    "its handle: its chain answered, the context gone");
 
@@ -2037,11 +2081,11 @@ test_refused(void)
 	memset(&a, 0, sizeof(a));
 	hdr3(&a.hdr, VGPU_CMD_CTX_ATTACH_RESOURCE, 1);
 	a.resource_id = 20;
-	CHECK(next_msg(1000) == VGW_BLOB_CREATE &&
+	tally_check(next_msg(1000) == VGW_BLOB_CREATE &&
 	    (memcpy(&m, rbuf, sizeof(m)), cmd3(&a, sizeof(a), 24) == OK) &&
 	    next_msg(1000) == VGW_CTX_RES && (reap(), !got[6]),
 	    "BLOB_CREATE of 20 held, its ATTACH behind it: both sent");
-	CHECK(vgfx_reply(gfx, m.seq, VGPU_RESP_ERR_OUT_OF_MEMORY) == 0 &&
+	tally_check(vgfx_reply(gfx, m.seq, VGPU_RESP_ERR_OUT_OF_MEMORY) == 0 &&
 	    wait_got(6, 1000) &&
 	    resp_of(6).type == VGPU_RESP_ERR_OUT_OF_MEMORY,
 	    "vmm-gfx refuses blob 20: its code to the guest");
@@ -2049,26 +2093,27 @@ test_refused(void)
 	hdr3(&u.hdr, VGPU_CMD_RESOURCE_UNREF, 0);
 	u.resource_id = 20;
 	hdr3(&a.hdr, VGPU_CMD_CTX_DETACH_RESOURCE, 1);
-	CHECK(cmd3(&a, sizeof(a), 24) == VGPU_RESP_ERR_INVALID_RESOURCE_ID &&
+	tally_check(cmd3(&a, sizeof(a),
+	    24) == VGPU_RESP_ERR_INVALID_RESOURCE_ID &&
 	    (hdr3(&a.hdr, VGPU_CMD_CTX_ATTACH_RESOURCE, 1),
 	    cmd3(&a, sizeof(a), 24) == VGPU_RESP_ERR_INVALID_RESOURCE_ID) &&
 	    cmd3(&u, sizeof(u), 24) == VGPU_RESP_ERR_INVALID_RESOURCE_ID &&
 	    none_sent(), "then its DETACH, ATTACH and UNREF: "
 	    "ERR_INVALID_RESOURCE_ID, nothing sent");
-	CHECK(blob3(6, 1, 20, VGPU_BLOB_MEM_HOST3D, 0, 4096, 0) == OK &&
+	tally_check(blob3(6, 1, 20, VGPU_BLOB_MEM_HOST3D, 0, 4096, 0) == OK &&
 	    cmd3(&a, sizeof(a), 24) == OK && next_msg(1000) == VGW_CTX_RES &&
 	    cmd3(&u, sizeof(u), 24) == OK && next_msg(1000) == VGW_RES_UNREF,
 	    "blob 20 made again: attached and unref'd, each sent");
 
 	hdr3(&h, VGPU_CMD_CTX_DESTROY, 1);
-	CHECK(cmd3(&h, sizeof(h), 24) == OK &&
+	tally_check(cmd3(&h, sizeof(h), 24) == OK &&
 	    next_msg(1000) == VGW_CTX_DESTROY &&
 	    (hdr3(&h, VGPU_CMD_CTX_DESTROY, 2), cmd3(&h, sizeof(h), 24)) ==
 	    OK && next_msg(1000) == VGW_CTX_DESTROY, "contexts 1 and 2 "
 	    "destroyed");
 	reg_write(R_STATUS, 0);
 	driver_up3d();
-	CHECK(reg_read(R_STATUS) == STATUS_LIVE && halted() == 0,
+	tally_check(reg_read(R_STATUS) == STATUS_LIVE && halted() == 0,
 	    "then a reset the device runs on: no context, blob or held chain "
 	    "left of what vmm-gfx refused");
 }
@@ -2101,7 +2146,7 @@ test_recv_rights(void)
 	f.hdr.len = sizeof(f);
 	f.ring = VGW_RING_DEVICE;
 	f.fence = 1;
-	CHECK(write(sv[0], &f, sizeof(f)) == (ssize_t)sizeof(f) &&
+	tally_check(write(sv[0], &f, sizeof(f)) == (ssize_t)sizeof(f) &&
 	    vgfx_recv(sv[1], rbuf, 1000) == (ssize_t)sizeof(f),
 	    "vgfx_recv: a FENCE alone: taken");
 	iov.iov_base = &f;
@@ -2121,7 +2166,7 @@ test_recv_rights(void)
 	if ((low = dup(fd)) == -1)
 		err(1, "dup");
 	(void)close(low);
-	CHECK(sendmsg(sv[0], &mh, 0) == (ssize_t)sizeof(f) &&
+	tally_check(sendmsg(sv[0], &mh, 0) == (ssize_t)sizeof(f) &&
 	    vgfx_recv(sv[1], rbuf, 1000) == -2 &&
 	    fcntl(low, F_GETFD) == -1 && errno == EBADF,
 	    "vgfx_recv: the same FENCE with a descriptor: caught, and the "
@@ -2276,26 +2321,28 @@ test_map(void)
 	int			mfd, fd2, k, ep[2], two[2];
 
 	memset(memslot, 0, sizeof(memslot));
-	CHECK(nctx_up(0) && ctx_make(0, 1) &&
+	tally_check(nctx_up(0) && ctx_make(0, 1) &&
 	    blob3(0, 1, 20, VGPU_BLOB_MEM_HOST3D, VGPU_BLOB_FLAG_MAPPABLE,
 	    8192, 0) == OK && blob3(0, 1, 21, VGPU_BLOB_MEM_HOST3D,
 	    VGPU_BLOB_FLAG_MAPPABLE, 4096, 0) == OK &&
 	    blob3(0, 1, 22, VGPU_BLOB_MEM_HOST3D, VGPU_BLOB_FLAG_MAPPABLE,
 	    4096, 0) == OK, "three mappable blobs");
 	seq = map_post(1, 20, 0, 8192);
-	CHECK(seq != 0 && (reap(), !got[1]), "MAP_BLOB: MAP of its id and "
+	tally_check(seq != 0 && (reap(), !got[1]),
+	    "MAP_BLOB: MAP of its id and "
 	    "size sent, the chain held");
 	mfd = mfd_of(8192, 1);
 	k = copies(mfd);
-	CHECK(vgfx_map_reply(gfx, seq, OK, VGW_CACHE_WC, 8192, mfd) == 0 &&
+	tally_check(vgfx_map_reply(gfx, seq, OK, VGW_CACHE_WC, 8192,
+	    mfd) == 0 &&
 	    mapped(1, VGW_CACHE_WC, 0, 0, 8192) && copies(mfd) == k,
 	    "a sealed memfd of the blob's size: mapped, memslot 2 at the "
 	    "region's base, WC to the guest, the VMM's descriptor closed");
 	hv = MSL(0).userspace_addr;
-	CHECK(pwrite(mfd, "swm!", 4, 4096) == 4 &&
+	tally_check(pwrite(mfd, "swm!", 4, 4096) == 4 &&
 	    memcmp((void *)(uintptr_t)(hv + 4096), "swm!", 4) == 0,
 	    "the mapping is the memfd's pages");
-	CHECK(((hv ^ MSL(0).guest_phys_addr) & (VGPU_HV_ALIGN - 1)) == 0,
+	tally_check(((hv ^ MSL(0).guest_phys_addr) & (VGPU_HV_ALIGN - 1)) == 0,
 	    "the memslot's host and guest addresses agree modulo 2 MiB: KVM "
 	    "may map it with large pages");
 	(void)close(mfd);
@@ -2308,20 +2355,21 @@ test_map(void)
 		hdr3(&mb.hdr, VGPU_CMD_RESOURCE_MAP_BLOB, 1);
 		mb.resource_id = 21;
 		mb.offset = 4096;
-		CHECK(cmd3(&mb, sizeof(mb), 32) ==
+		tally_check(cmd3(&mb, sizeof(mb), 32) ==
 		    VGPU_RESP_ERR_INVALID_PARAMETER && none_sent(),
 		    "a MAP_BLOB overlapping the guest's own mapping: "
 		    "ERR_INVALID_PARAMETER, nothing sent");
 		mb.resource_id = 20;
 		mb.offset = 1ULL << 30;
-		CHECK(cmd3(&mb, sizeof(mb), 32) ==
+		tally_check(cmd3(&mb, sizeof(mb), 32) ==
 		    VGPU_RESP_ERR_INVALID_PARAMETER && none_sent(),
 		    "a MAP_BLOB of a blob mapped already: refused, nothing "
 		    "sent");
 	}
 	seq = map_post(1, 21, 8192, 4096);
 	mfd = mfd_of(4096, 1);
-	CHECK(seq != 0 && vgfx_map_reply(gfx, seq, OK, VGW_CACHE_CACHED, 4096,
+	tally_check(seq != 0 && vgfx_map_reply(gfx, seq, OK, VGW_CACHE_CACHED,
+	    4096,
 	    mfd) == 0 && mapped(1, VGW_CACHE_CACHED, 1, 8192, 4096),
 	    "a second blob next to it: memslot 3, CACHED to the guest");
 	(void)close(mfd);
@@ -2341,7 +2389,7 @@ test_map(void)
 		    mapped(1, VGW_CACHE_UNCACHED, 2, 12288, 4096);
 		(void)close(fd2);
 	}
-	CHECK(ok, "a third, a dma-buf where one can be made: memslot 4, "
+	tally_check(ok, "a third, a dma-buf where one can be made: memslot 4, "
 	    "UNCACHED to the guest");
 
 	{
@@ -2350,27 +2398,28 @@ test_map(void)
 		memset(&ub, 0, sizeof(ub));
 		hdr3(&ub.hdr, VGPU_CMD_RESOURCE_UNMAP_BLOB, 1);
 		ub.resource_id = 21;
-		CHECK(cmd3(&ub, sizeof(ub), 24) == OK && none_sent() &&
+		tally_check(cmd3(&ub, sizeof(ub), 24) == OK && none_sent() &&
 		    unmapped(1, hv + 8192), "UNMAP_BLOB: memslot 3 deleted, "
 		    "its range unmapped, nothing sent");
-		CHECK(cmd3(&ub, sizeof(ub), 24) ==
+		tally_check(cmd3(&ub, sizeof(ub), 24) ==
 		    VGPU_RESP_ERR_INVALID_PARAMETER, "UNMAP_BLOB again: "
 		    "refused");
 	}
 	seq = map_post(1, 21, 8192, 4096);
 	mfd = mfd_of(4096, 1);
-	CHECK(seq != 0 && vgfx_map_reply(gfx, seq, OK, VGW_CACHE_CACHED, 4096,
+	tally_check(seq != 0 && vgfx_map_reply(gfx, seq, OK, VGW_CACHE_CACHED,
+	    4096,
 	    mfd) == 0 && mapped(1, VGW_CACHE_CACHED, 1, 8192, 4096) &&
 	    MSL(1).userspace_addr == hv + 8192,
 	    "the same blob mapped again at the same offset: it lands");
 	(void)close(mfd);
 	blob_unref(22);
-	CHECK(got[2] && resp_of(2).type == OK &&
+	tally_check(got[2] && resp_of(2).type == OK &&
 	    next_msg(1000) == VGW_RES_UNREF && unmapped(2, hv + 12288),
 	    "RESOURCE_UNREF of a mapped blob: memslot 4 deleted, its range "
 	    "unmapped, then RES_UNREF sent");
 	reg_write(R_STATUS, 0);
-	CHECK((reg_read(R_STATUS) & VIRTIO_S_NEEDS_RESET) &&
+	tally_check((reg_read(R_STATUS) & VIRTIO_S_NEEDS_RESET) &&
 	    unmapped(0, hv) && unmapped(1, hv + 8192),
 	    "a reset with mappings live: the device ends, every memslot "
 	    "deleted, every range unmapped");
@@ -2378,7 +2427,8 @@ test_map(void)
 	/* vmm-gfx gone: the guest's programs still write what they mapped. */
 	seq = map_armed();
 	mfd = mfd_of(8192, 1);
-	CHECK(vgfx_map_reply(gfx, seq, OK, VGW_CACHE_WC, 8192, mfd) == 0 &&
+	tally_check(vgfx_map_reply(gfx, seq, OK, VGW_CACHE_WC, 8192,
+	    mfd) == 0 &&
 	    mapped(1, VGW_CACHE_WC, 0, 0, 8192) &&
 	    blob3(0, 1, 24, VGPU_BLOB_MEM_HOST3D, VGPU_BLOB_FLAG_MAPPABLE,
 	    4096, 0) == OK && map_post(2, 24, 8192, 4096) != 0,
@@ -2386,76 +2436,77 @@ test_map(void)
 	hv = MSL(0).userspace_addr;
 	(void)close(gfx);
 	gfx = -1;
-	CHECK(ended(held2, 1) && MSL(0).memory_size == 8192 &&
+	tally_check(ended(held2, 1) && MSL(0).memory_size == 8192 &&
 	    pwrite(mfd, "swm!", 4, 4096) == 4 &&
 	    memcmp((void *)(uintptr_t)(hv + 4096), "swm!", 4) == 0,
 	    "vmm-gfx hangs up with a mapping live: the device ends, the "
 	    "memslot kept, the memfd's pages still mapped");
 	(void)close(mfd);
 	reg_write(R_STATUS, 0);
-	CHECK(unmapped(0, hv), "then a reset: the memslot deleted, the "
+	tally_check(unmapped(0, hv), "then a reset: the memslot deleted, the "
 	    "range unmapped");
 
 	/* Each MAP_REPLY the VMM refuses: the device ends, closed. */
 	mfd = mfd_of(8192, 0);
-	CHECK(map_refused(OK, VGW_CACHE_WC, 8192, &mfd, 1, 0),
+	tally_check(map_refused(OK, VGW_CACHE_WC, 8192, &mfd, 1, 0),
 	    "a memfd not sealed: the device ends, the descriptor closed");
 	(void)close(mfd);
 	mfd = mfd_of(4096, 1);
-	CHECK(map_refused(OK, VGW_CACHE_WC, 8192, &mfd, 1, 0),
+	tally_check(map_refused(OK, VGW_CACHE_WC, 8192, &mfd, 1, 0),
 	    "a sealed memfd a page short: the device ends, closed");
 	(void)close(mfd);
 	if ((fd2 = udmabuf_of(4096)) == -1)
 		printf("  skip: a dma-buf a page short: /dev/udmabuf does not "
 		    "open here\n");
 	else {
-		CHECK(map_refused(OK, VGW_CACHE_WC, 8192, &fd2, 1, 0),
+		tally_check(map_refused(OK, VGW_CACHE_WC, 8192, &fd2, 1, 0),
 		    "a dma-buf a page short: the device ends, closed");
 		(void)close(fd2);
 	}
 	if (pipe(two) != 0)
 		err(1, "pipe");
-	CHECK(map_refused(OK, VGW_CACHE_WC, 8192, &two[0], 1, 0),
+	tally_check(map_refused(OK, VGW_CACHE_WC, 8192, &two[0], 1, 0),
 	    "a pipe: the device ends, closed");
 	(void)close(two[0]);
 	(void)close(two[1]);
 	if (socketpair(AF_UNIX, SOCK_STREAM, 0, two) != 0)
 		err(1, "socketpair");
-	CHECK(map_refused(OK, VGW_CACHE_WC, 8192, &two[0], 1, 0),
+	tally_check(map_refused(OK, VGW_CACHE_WC, 8192, &two[0], 1, 0),
 	    "a socket: the device ends, closed");
 	(void)close(two[0]);
 	(void)close(two[1]);
 	if ((fd2 = open("/dev/zero", O_RDWR | O_CLOEXEC)) == -1)
 		err(1, "/dev/zero");
-	CHECK(map_refused(OK, VGW_CACHE_WC, 8192, &fd2, 1, 0),
+	tally_check(map_refused(OK, VGW_CACHE_WC, 8192, &fd2, 1, 0),
 	    "a device file on devtmpfs, which reads as tmpfs: the device "
 	    "ends, closed");
 	(void)close(fd2);
 	two[0] = mfd_of(8192, 1);
 	two[1] = mfd_of(8192, 1);
-	CHECK(map_refused(OK, VGW_CACHE_WC, 8192, two, 2, 0),
+	tally_check(map_refused(OK, VGW_CACHE_WC, 8192, two, 2, 0),
 	    "two descriptors in one control message, cut short: the device "
 	    "ends, each closed");
-	CHECK(map_refused(OK, VGW_CACHE_WC, 8192, two, 2, 1),
+	tally_check(map_refused(OK, VGW_CACHE_WC, 8192, two, 2, 1),
 	    "two descriptors in two control messages: the device ends, each "
 	    "closed");
-	CHECK(map_refused(OK, VGW_CACHE_WC, 4096, two, 1, 0),
+	tally_check(map_refused(OK, VGW_CACHE_WC, 4096, two, 1, 0),
 	    "a MAP_REPLY whose size is not the kept one: the device ends, "
 	    "closed");
-	CHECK(map_refused(OK, 0, 8192, two, 1, 0) &&
+	tally_check(map_refused(OK, 0, 8192, two, 1, 0) &&
 	    map_refused(OK, 4, 8192, two, 1, 0),
 	    "cache types 0 and 4: the device ends, closed");
-	CHECK(map_refused(OK, VGW_CACHE_WC, 8192, NULL, 0, 0),
+	tally_check(map_refused(OK, VGW_CACHE_WC, 8192, NULL, 0, 0),
 	    "an OK MAP_REPLY with no descriptor: the device ends");
-	CHECK(map_refused(VGPU_RESP_ERR_UNSPEC, 0, 0, two, 1, 0),
+	tally_check(map_refused(VGPU_RESP_ERR_UNSPEC, 0, 0, two, 1, 0),
 	    "a descriptor with a MAP_REPLY not OK: the device ends, closed");
 	(void)close(two[0]);
 	(void)close(two[1]);
 	seq = map_armed();
-	CHECK(vgfx_reply(gfx, seq, OK) == 0 && ended(held, 1),
+	tally_check(vgfx_reply(gfx, seq, OK) == 0 && ended(held, 1),
 	    "a REPLY to a MAP: the device ends");
 	seq = map_armed();
-	CHECK(vgfx_map_reply(gfx, seq, VGPU_RESP_ERR_INVALID_PARAMETER, 0, 0,
+	tally_check(vgfx_map_reply(gfx, seq, VGPU_RESP_ERR_INVALID_PARAMETER, 0,
+	    0,
 	    -1) == 0 && wait_got(1, 1000) &&
 	    resp_of(1).type == VGPU_RESP_ERR_INVALID_PARAMETER &&
 	    !(reg_read(R_STATUS) & VIRTIO_S_NEEDS_RESET),
@@ -2463,7 +2514,7 @@ test_map(void)
 	    "runs on");
 	seq = map_post(1, 23, 0, 8192);
 	mfd = mfd_of(8192, 1);
-	CHECK(seq != 0 && vgfx_map_reply(gfx, seq, OK, VGW_CACHE_WC, 8192,
+	tally_check(seq != 0 && vgfx_map_reply(gfx, seq, OK, VGW_CACHE_WC, 8192,
 	    mfd) == 0 && mapped(1, VGW_CACHE_WC, 0, 0, 8192),
 	    "and the range free again: the next MAP of it lands");
 	(void)close(mfd);
@@ -2472,14 +2523,14 @@ test_map(void)
 	if (pipe(ep) != 0)
 		err(1, "pipe");
 	start_efd = ep[1];
-	CHECK(nctx_up(0) && ctx_make(0, 1), "a device with -E");
+	tally_check(nctx_up(0) && ctx_make(0, 1), "a device with -E");
 	pfd.fd = ep[0];
 	pfd.events = POLLIN;
-	CHECK(poll(&pfd, 1, 0) == 0, "the end pipe open while the device "
+	tally_check(poll(&pfd, 1, 0) == 0, "the end pipe open while the device "
 	    "runs");
 	(void)close(gfx);
 	gfx = -1;
-	CHECK(poll(&pfd, 1, 2000) == 1 && (pfd.revents & POLLHUP) &&
+	tally_check(poll(&pfd, 1, 2000) == 1 && (pfd.revents & POLLHUP) &&
 	    ended(NULL, 0), "vmm-gfx hangs up: the device ends, "
 	    "the end pipe closed");
 	(void)close(ep[0]);
@@ -2513,16 +2564,16 @@ test_map_brk(void)
 	ub.resource_id = 23;
 	ok = ok && cmd3(&ub, sizeof(ub), 24) == OK;
 	cur = (uintptr_t)sbrk(0);
-	CHECK(ok && hv > cur && hv - cur < (128UL << 20),
+	tally_check(ok && hv > cur && hv - cur < (128UL << 20),
 	    "the region, mapped once, 64 MiB above brk");
 	grow = hv - pg - pg - cur;
-	CHECK(sbrk((intptr_t)grow) != (void *)-1 &&
+	tally_check(sbrk((intptr_t)grow) != (void *)-1 &&
 	    (uintptr_t)sbrk(0) == hv - 2 * pg,
 	    "brk grows to a page below the region's low guard");
-	CHECK(sbrk((intptr_t)pg) == (void *)-1 && errno == ENOMEM,
+	tally_check(sbrk((intptr_t)pg) == (void *)-1 && errno == ENOMEM,
 	    "brk pushed into the guard: refused, the guard stops it");
 	seq = map_post(1, 23, 0, 8192);
-	CHECK(seq != 0 && vgfx_map_reply(gfx, seq, OK, VGW_CACHE_WC, 8192,
+	tally_check(seq != 0 && vgfx_map_reply(gfx, seq, OK, VGW_CACHE_WC, 8192,
 	    mfd) == 0 && mapped(1, VGW_CACHE_WC, 0, 0, 8192) &&
 	    MSL(0).userspace_addr == hv,
 	    "and the next MAP lands at the region's base");
@@ -2677,19 +2728,22 @@ test_map_filter(void)
 	int	killed;
 
 	killed = filter_run(FLT_3D, r, sizeof(r));
-	CHECK(strcmp(r, "11") == 0 && killed, "a served 3D path's filter: "
+	tally_check(strcmp(r, "11") == 0 && killed,
+	    "a served 3D path's filter: "
 	    "recvmsg on -R and the map's mmap taken, recvmsg on another "
 	    "descriptor kills");
 	killed = filter_run(FLT_FELL, r, sizeof(r));
-	CHECK(strcmp(r, "1") == 0 && killed, "fallen through at setup: no "
+	tally_check(strcmp(r, "1") == 0 && killed,
+	    "fallen through at setup: no "
 	    "tail, a recvmsg kills");
 	if (slots)
 		return;
 	killed = filter_run(FLT_NONE, r, sizeof(r));
-	CHECK(strcmp(r, "1") == 0 && killed, "-G none: its list "
+	tally_check(strcmp(r, "1") == 0 && killed, "-G none: the first list "
 	    "unchanged, the map's mmap kills");
 	killed = filter_run(FLT_DEAD, r, sizeof(r));
-	CHECK(strcmp(r, "1") == 0 && killed, "ended by vmm-gfx after setup, "
+	tally_check(strcmp(r, "1") == 0 && killed,
+	    "ended by vmm-gfx after setup, "
 	    "before the filter: no -R number, no tail, a recvmsg on -R's old "
 	    "number kills");
 #endif
@@ -2699,16 +2753,16 @@ test_map_filter(void)
 static void
 test_reset(void)
 {
-	CHECK(nctx_up(0) && ctx_make(0, 1), "a context, then a reset");
+	tally_check(nctx_up(0) && ctx_make(0, 1), "a context, then a reset");
 	reg_write(R_STATUS, 0);
-	CHECK(reg_read(R_STATUS) & VIRTIO_S_NEEDS_RESET,
+	tally_check(reg_read(R_STATUS) & VIRTIO_S_NEEDS_RESET,
 	    "a reset with a context live: the device ends");
-	CHECK(next_msg(1000) == 0 && vgfx_recv(gfx, rbuf, 0) == 0,
+	tally_check(next_msg(1000) == 0 && vgfx_recv(gfx, rbuf, 0) == 0,
 	    "its socket closed");
-	CHECK(nctx_up(0), "a fresh device");
+	tally_check(nctx_up(0), "a fresh device");
 	reg_write(R_STATUS, 0);
 	driver_up3d();
-	CHECK(reg_read(R_STATUS) == STATUS_LIVE && ctx_make(0, 1),
+	tally_check(reg_read(R_STATUS) == STATUS_LIVE && ctx_make(0, 1),
 	    "a reset with nothing live: the device runs on");
 }
 
@@ -2775,7 +2829,7 @@ test_four(void)
 	uint32_t	i, s;
 	int		n, k;
 
-	CHECK(nctx_up(0) && ctx_make(0, 1), "a context for four vcpus");
+	tally_check(nctx_up(0) && ctx_make(0, 1), "a context for four vcpus");
 	memset(four_busy, 0, sizeof(four_busy));
 	memset(&four_st, 0, sizeof(four_st));
 	four_fence = 0;
@@ -2800,13 +2854,14 @@ test_four(void)
 	}
 	__atomic_store_n(&four_stop, 1, __ATOMIC_RELEASE);
 	(void)pthread_join(g, NULL);
-	CHECK(n == FOUR_T && total == NSLOT && norder > 0,
+	tally_check(n == FOUR_T && total == NSLOT && norder > 0,
 	    "four vcpus, the io thread and vmm-gfx at once: every chain "
 	    "answered");
-	CHECK(four_st.bad == 0 && four_st.fence == FOUR_T * FOUR_N &&
+	tally_check(four_st.bad == 0 && four_st.fence == FOUR_T * FOUR_N &&
 	    four_st.submit == FOUR_T * FOUR_N, "vmm-gfx got every SUBMIT and "
 	    "FENCE, each in order, none with a descriptor");
-	CHECK(halted() == 0 && !(reg_read(R_STATUS) & VIRTIO_S_NEEDS_RESET),
+	tally_check(halted() == 0 &&
+	    !(reg_read(R_STATUS) & VIRTIO_S_NEEDS_RESET),
 	    "the device and the guest run on");
 }
 
@@ -2827,7 +2882,8 @@ test_drain_race(void)
 	pthread_t	g;
 	uint32_t	r, s, lost = 0;
 
-	CHECK(nctx_up(64 << 10) && ctx_make(0, 1), "a context, the socket "
+	tally_check(nctx_up(64 << 10) && ctx_make(0, 1),
+	    "a context, the socket "
 	    "small");
 	memset(&four_st, 0, sizeof(four_st));
 	four_stop = 0;
@@ -2843,7 +2899,7 @@ test_drain_race(void)
 	}
 	__atomic_store_n(&four_stop, 1, __ATOMIC_RELEASE);
 	(void)pthread_join(g, NULL);
-	CHECK(lost == 0 && four_st.bad == 0 &&
+	tally_check(lost == 0 && four_st.bad == 0 &&
 	    four_st.submit_bytes == 3ULL * RACE_N * SUB_MAX &&
 	    four_st.fence == RACE_N,
 	    "vmm-gfx draining as a pass ends: every chain taken and answered, "
@@ -2867,7 +2923,8 @@ test_3d(void)
 	test_map();
 	test_map_brk();
 	test_map_filter();
-	CHECK(nmsgs > 0 && nbad == 0, "every message the VMM sent read with "
+	tally_check(nmsgs > 0 && nbad == 0,
+	    "every message the VMM sent read with "
 	    "recvmsg and room for a descriptor: none carried control data, "
 	    "none was cut short");
 	test_four();
@@ -2895,20 +2952,21 @@ test_slot_setup(void)
 
 	slots = 0;
 	inst = 0;
-	CHECK(nctx_up(0) && vgpu_mmio(&vm, VGPU_N_MMIO(1), 4, data, 0) == 0 &&
+	tally_check(nctx_up(0) && vgpu_mmio(&vm, VGPU_N_MMIO(1), 4, data,
+	    0) == 0 &&
 	    vgpu_mmio(&vm, VGPU_N_MMIO(VGPU_DEVS) - 4, 4, data, 0) == 0,
 	    "a client's device alone: the slots' windows are not its");
 
 	slots = 1;
 	inst = 2;
-	CHECK(start3d("nctx", DRM_CAP, NULL, 0, 0) == 1 &&
+	tally_check(start3d("nctx", DRM_CAP, NULL, 0, 0) == 1 &&
 	    (reg_read(R_STATUS) & VIRTIO_S_NEEDS_RESET) &&
 	    reg_read(R_CONFIG + VGPU_CFG_NUM_SCANOUTS) == 0 &&
 	    vgpu_region(g) == VGPU_DEVS - 1,
 	    "-Y: slot 3's vmm-gfx hangs up at setup: its device dead, no "
 	    "scanout, never the no-GPU path; the other three served");
 	inst = 1;
-	CHECK(reg_read(R_DEVICE_ID) == VMMIO_ID_GPU &&
+	tally_check(reg_read(R_DEVICE_ID) == VMMIO_ID_GPU &&
 	    !(reg_read(R_STATUS) & VIRTIO_S_NEEDS_RESET) &&
 	    reg_read(R_CONFIG + VGPU_CFG_NUM_CAPSETS) == 1,
 	    "and slot 2's device, beside it, on the native context path");
@@ -2928,7 +2986,7 @@ test_slot_setup(void)
 		inst = n;
 		ok = ok && (reg_read(R_STATUS) & VIRTIO_S_NEEDS_RESET);
 	}
-	CHECK(ok && dt >= 4900 && dt < 7000 && vgpu_region(g) == 0,
+	tally_check(ok && dt >= 4900 && dt < 7000 && vgpu_region(g) == 0,
 	    "-Y: four vmm-gfx that give no CAPSET: one 5-second deadline for "
 	    "all four, every device dead, no region");
 	vgpu_stop();
@@ -2945,7 +3003,7 @@ test_slot_setup(void)
 		err(1, "pipe");
 	(void)close(ffd[3]);
 	ffd[3] = p[0];
-	CHECK(vgpu_slots_start(&vm, rfd, ffd, efd) == -1,
+	tally_check(vgpu_slots_start(&vm, rfd, ffd, efd) == -1,
 	    "-Y: a frame channel that is a pipe: refused");
 	(void)close(p[0]);
 	(void)close(p[1]);
@@ -2996,15 +3054,15 @@ test_slot_made(void)
 		errx(1, "slot made: no answer");
 	after = ops->gem(s, 901, 8192, mark, &cache);
 	afterx = ops->exp(s, 901, mark);
-	CHECK(before == 1 && beforex == 1 && after == 0 && afterx == 0,
+	tally_check(before == 1 && beforex == 1 && after == 0 && afterx == 0,
 	    "a slot's blob: 1 to the trunk while its BLOB_CREATE waits for "
 	    "vmm-gfx's REPLY, 0 once it came OK");
-	CHECK(ops->gem(s, 901, 4096, mark, &cache) == 0 &&
+	tally_check(ops->gem(s, 901, 4096, mark, &cache) == 0 &&
 	    ops->gem(s, 901, 12288, mark, &cache) == -1,
 	    "a MAP smaller than its G, anv's compression data behind the "
 	    "memory: 0; one larger: -1");
 	blob_unref(901);
-	CHECK(next_msg(1000) == VGW_RES_UNREF &&
+	tally_check(next_msg(1000) == VGW_RES_UNREF &&
 	    ops->gem(s, 901, 8192, mark, &cache) == -1,
 	    "and gone at its unref");
 }
@@ -3023,14 +3081,15 @@ test_slots(void)
 	slots = 1;
 	for (inst = 0; inst < VGPU_DEVS; inst++) {
 		printf("-- slot %d's device --\n", inst + 1);
-		CHECK(start3d("nctx", DRM_CAP, drm_cap, sizeof(drm_cap), 0) ==
+		tally_check(start3d("nctx", DRM_CAP, drm_cap, sizeof(drm_cap),
+		    0) ==
 		    0 && next_msg(1000) == VGW_HELLO, "-Y: the four devices "
 		    "start, HELLO on this one's socket");
 		irq_up = 0;
 		test_offer();
 		(void)snprintf(name, sizeof(name), "its interrupts on line "
 		    "%d alone", VGPU_N_IRQ(inst));
-		CHECK(irq_up == 1U << VGPU_N_IRQ(inst), name);
+		tally_check(irq_up == 1U << VGPU_N_IRQ(inst), "%s", name);
 		test_ctx_blob();
 		test_blob_mem();
 		test_submit();
@@ -3062,6 +3121,7 @@ main(void)
 	uint32_t			 x, y, ok, half, t;
 	uint8_t				 big[64];
 
+	tally_unplanned();
 	printf("=== test_vgpu ===\n");
 	if ((vm.ram = calloc(1, RAM_SIZE)) == NULL ||
 	    (vm.fb = calloc(1, FB_SIZE)) == NULL)
@@ -3070,16 +3130,16 @@ main(void)
 	vm.fb_size = FB_SIZE;
 	vm.vm_fd = -1;
 
-	CHECK(vgpu_start(&vm, "nctx", -1, -1) == -1 &&
+	tally_check(vgpu_start(&vm, "nctx", -1, -1) == -1 &&
 	    vgpu_start(&vm, "venus", -1, -1) == -1,
 	    "-G nctx and venus with no -R: refused");
-	CHECK(vgpu_start(&vm, "none", 3, -1) == -1 &&
+	tally_check(vgpu_start(&vm, "none", 3, -1) == -1 &&
 	    vgpu_start(&vm, "x", -1, -1) == -1,
 	    "-G none with -R, and a path not known: refused");
-	CHECK(vgpu_start(&vm, "none", -1, -1) == 0,
+	tally_check(vgpu_start(&vm, "none", -1, -1) == 0,
 	    "-G none: the device starts");
 
-	CHECK(reg_read(R_DEVICE_ID) == VMMIO_ID_GPU &&
+	tally_check(reg_read(R_DEVICE_ID) == VMMIO_ID_GPU &&
 	    reg_read(R_CONFIG + VGPU_CFG_NUM_SCANOUTS) == 1 &&
 	    reg_read(R_CONFIG + VGPU_CFG_NUM_CAPSETS) == 0 &&
 	    reg_read(R_CONFIG + VGPU_CFG_EVENTS_READ) == 0,
@@ -3087,38 +3147,40 @@ main(void)
 	reg_write(R_DEV_FEAT_SEL, 0);
 	t = reg_read(R_DEV_FEAT);
 	reg_write(R_DEV_FEAT_SEL, 1);
-	CHECK(t == 0 && reg_read(R_DEV_FEAT) == VF_VERSION_1,
+	tally_check(t == 0 && reg_read(R_DEV_FEAT) == VF_VERSION_1,
 	    "features offered: VERSION_1 alone");
 	reg_write(R_SHM_SEL, 0);
-	CHECK(reg_read(R_SHM_LEN_LO) == 0xffffffffU &&
+	tally_check(reg_read(R_SHM_LEN_LO) == 0xffffffffU &&
 	    reg_read(R_SHM_LEN_HI) == 0xffffffffU,
 	    "no shared memory region: its length reads ~0, as the spec says");
-	CHECK(!(negotiate(VGPU_F_VIRGL, VF_VERSION_1) & VIRTIO_S_FEATURES_OK),
+	tally_check(!(negotiate(VGPU_F_VIRGL,
+	    VF_VERSION_1) & VIRTIO_S_FEATURES_OK),
 	    "a guest that accepts VIRGL: no FEATURES_OK");
-	CHECK(negotiate(0, VF_VERSION_1) & VIRTIO_S_FEATURES_OK,
+	tally_check(negotiate(0, VF_VERSION_1) & VIRTIO_S_FEATURES_OK,
 	    "VERSION_1 alone: FEATURES_OK");
 
 	driver_up(VGPU_CONTROL_VQ);
-	CHECK(hdr_only(VGPU_CMD_GET_DISPLAY_INFO) == VGPU_RESP_ERR_UNSPEC,
+	tally_check(hdr_only(VGPU_CMD_GET_DISPLAY_INFO) == VGPU_RESP_ERR_UNSPEC,
 	    "a response too short for the display info: ERR_UNSPEC");
 	memset(&h, 0, sizeof(h));
 	h.type = VGPU_CMD_GET_DISPLAY_INFO;
 	t = send_cmd(VGPU_CONTROL_VQ, &h, sizeof(h),
 	    sizeof(struct vgpu_resp_display_info));
 	di = (void *)gpa(RESP_BUF);
-	CHECK(t == VGPU_RESP_OK_DISPLAY_INFO && di->pmodes[0].enabled == 1 &&
+	tally_check(t == VGPU_RESP_OK_DISPLAY_INFO &&
+	    di->pmodes[0].enabled == 1 &&
 	    di->pmodes[0].r.width == 1920 && di->pmodes[0].r.height == 1080 &&
 	    di->pmodes[1].enabled == 0,
 	    "GET_DISPLAY_INFO: one scanout, enabled, 1920x1080");
 
-	CHECK(create(1, VGPU_FORMAT_B8G8R8X8, IMG_W, IMG_H) ==
+	tally_check(create(1, VGPU_FORMAT_B8G8R8X8, IMG_W, IMG_H) ==
 	    VGPU_RESP_OK_NODATA, "CREATE_2D 64x32 XRGB8888");
-	CHECK(create(1, VGPU_FORMAT_B8G8R8X8, 8, 8) ==
+	tally_check(create(1, VGPU_FORMAT_B8G8R8X8, 8, 8) ==
 	    VGPU_RESP_ERR_INVALID_RESOURCE_ID &&
 	    create(0, VGPU_FORMAT_B8G8R8X8, 8, 8) ==
 	    VGPU_RESP_ERR_INVALID_RESOURCE_ID,
 	    "CREATE_2D of a live id or of id 0: refused");
-	CHECK(create(2, 67, 8, 8) == VGPU_RESP_ERR_INVALID_PARAMETER &&
+	tally_check(create(2, 67, 8, 8) == VGPU_RESP_ERR_INVALID_PARAMETER &&
 	    create(2, VGPU_FORMAT_B8G8R8X8, 0, 8) ==
 	    VGPU_RESP_ERR_INVALID_PARAMETER &&
 	    create(2, VGPU_FORMAT_B8G8R8X8, 8193, 8) ==
@@ -3128,12 +3190,12 @@ main(void)
 	    "CREATE_2D: another format, 0, 8193, past 64 MiB: refused");
 
 	half = IMG_W * 4 * IMG_H / 2;
-	CHECK(attach(1, IMG, half, IMG + 0x10000, half - 4) ==
+	tally_check(attach(1, IMG, half, IMG + 0x10000, half - 4) ==
 	    VGPU_RESP_ERR_INVALID_PARAMETER,
 	    "ATTACH_BACKING smaller than the image: refused");
-	CHECK(attach(1, IMG, half, IMG + 0x10000, half) ==
+	tally_check(attach(1, IMG, half, IMG + 0x10000, half) ==
 	    VGPU_RESP_OK_NODATA, "ATTACH_BACKING, two entries");
-	CHECK(attach(1, IMG, half, IMG + 0x10000, half) ==
+	tally_check(attach(1, IMG, half, IMG + 0x10000, half) ==
 	    VGPU_RESP_ERR_INVALID_PARAMETER,
 	    "ATTACH_BACKING again on a resource with backing: refused");
 	for (y = 0; y < IMG_H; y++)
@@ -3145,12 +3207,12 @@ main(void)
 			    (o - half)), &p, 4);
 		}
 
-	CHECK(rect_cmd(VGPU_CMD_SET_SCANOUT, 1, 0, 0, IMG_W + 1, IMG_H) ==
+	tally_check(rect_cmd(VGPU_CMD_SET_SCANOUT, 1, 0, 0, IMG_W + 1, IMG_H) ==
 	    VGPU_RESP_ERR_INVALID_PARAMETER,
 	    "SET_SCANOUT, a rectangle past the image: refused");
-	CHECK(rect_cmd(VGPU_CMD_SET_SCANOUT, 1, 0, 0, IMG_W, IMG_H) ==
+	tally_check(rect_cmd(VGPU_CMD_SET_SCANOUT, 1, 0, 0, IMG_W, IMG_H) ==
 	    VGPU_RESP_OK_NODATA, "SET_SCANOUT of the image");
-	CHECK(rect_cmd(VGPU_CMD_RESOURCE_FLUSH, 1, 3, 2, 10, 5) ==
+	tally_check(rect_cmd(VGPU_CMD_RESOURCE_FLUSH, 1, 3, 2, 10, 5) ==
 	    VGPU_RESP_OK_NODATA, "RESOURCE_FLUSH of a 10x5 rectangle at 3,2");
 	for (ok = 1, y = 0; y < IMG_H; y++)
 		for (x = 0; x < IMG_W; x++) {
@@ -3162,33 +3224,35 @@ main(void)
 			if (in ? p != pat(x, y) : p != 0)
 				ok = 0;
 		}
-	CHECK(ok, "the window holds the flushed rectangle at y*stride+x*4, "
+	tally_check(ok,
+	    "the window holds the flushed rectangle at y*stride+x*4, "
 	    "across the entries, and nothing else");
-	CHECK(rect_cmd(VGPU_CMD_RESOURCE_FLUSH, 1, 60, 0, 8, 1) ==
+	tally_check(rect_cmd(VGPU_CMD_RESOURCE_FLUSH, 1, 60, 0, 8, 1) ==
 	    VGPU_RESP_ERR_INVALID_PARAMETER,
 	    "RESOURCE_FLUSH past the image: refused");
 
-	CHECK(create(2, VGPU_FORMAT_B8G8R8A8, 64, 32) == VGPU_RESP_OK_NODATA &&
+	tally_check(create(2, VGPU_FORMAT_B8G8R8A8, 64,
+	    32) == VGPU_RESP_OK_NODATA &&
 	    attach(2, IMG + 0x30000, 4096, IMG + 0x32000, 4096) ==
 	    VGPU_RESP_OK_NODATA, "a second resource");
 	memset(vm.fb, 0, FB_SIZE);
-	CHECK(rect_cmd(VGPU_CMD_RESOURCE_FLUSH, 2, 0, 0, 64, 32) ==
+	tally_check(rect_cmd(VGPU_CMD_RESOURCE_FLUSH, 2, 0, 0, 64, 32) ==
 	    VGPU_RESP_OK_NODATA && vm.fb[0] == 0,
 	    "a flush of a resource not on the scanout: OK, nothing copied");
 
 	memset(&h, 0, sizeof(h));
 	h.type = VGPU_CMD_SUBMIT_3D;
-	CHECK(send_cmd(VGPU_CONTROL_VQ, &h, sizeof(h), 24) ==
+	tally_check(send_cmd(VGPU_CONTROL_VQ, &h, sizeof(h), 24) ==
 	    VGPU_RESP_ERR_UNSPEC &&
 	    hdr_only(VGPU_CMD_CTX_CREATE) == VGPU_RESP_ERR_UNSPEC,
 	    "3D commands on the no-GPU path: ERR_UNSPEC");
-	CHECK(hdr_only(VGPU_CMD_GET_CAPSET) == VGPU_RESP_ERR_UNSPEC &&
+	tally_check(hdr_only(VGPU_CMD_GET_CAPSET) == VGPU_RESP_ERR_UNSPEC &&
 	    hdr_only(0x0999) == VGPU_RESP_ERR_UNSPEC,
 	    "GET_CAPSET and an unknown command: ERR_UNSPEC");
 
 	memset(big, 0, sizeof(big));
 	((struct vgpu_ctrl_hdr *)big)->type = VGPU_CMD_RESOURCE_UNREF;
-	CHECK(send_cmd(VGPU_CONTROL_VQ, big, 40, 24) ==
+	tally_check(send_cmd(VGPU_CONTROL_VQ, big, 40, 24) ==
 	    VGPU_RESP_ERR_INVALID_PARAMETER,
 	    "a command longer than its type: refused");
 
@@ -3200,16 +3264,16 @@ main(void)
 	((struct vgpu_resource_unref *)big)->resource_id = 1;
 	t = send_cmd(VGPU_CONTROL_VQ, big, 32, 24);
 	memcpy(&h, gpa(RESP_BUF), sizeof(h));
-	CHECK(t == VGPU_RESP_OK_NODATA && h.flags == VGPU_FLAG_FENCE &&
+	tally_check(t == VGPU_RESP_OK_NODATA && h.flags == VGPU_FLAG_FENCE &&
 	    h.fence_id == 77, "UNREF with a fence: answered, the fence echoed");
-	CHECK(rect_cmd(VGPU_CMD_RESOURCE_FLUSH, 1, 0, 0, 1, 1) ==
+	tally_check(rect_cmd(VGPU_CMD_RESOURCE_FLUSH, 1, 0, 0, 1, 1) ==
 	    VGPU_RESP_ERR_INVALID_RESOURCE_ID,
 	    "a flush of an unref'd resource: refused");
 
 	for (ok = 1, x = 10; x < 10 + 63; x++)
 		ok = ok && create(x, VGPU_FORMAT_B8G8R8X8, 1, 1) ==
 		    VGPU_RESP_OK_NODATA;
-	CHECK(ok && create(200, VGPU_FORMAT_B8G8R8X8, 1, 1) ==
+	tally_check(ok && create(200, VGPU_FORMAT_B8G8R8X8, 1, 1) ==
 	    VGPU_RESP_ERR_OUT_OF_MEMORY, "64 resources, the 65th refused");
 
 	/* The cursor queue, on a fresh device: answered, nothing done. */
@@ -3222,7 +3286,8 @@ main(void)
 	avail_idx = 1;
 	*(uint16_t *)gpa(Q_AVAIL + VRING_AVAIL_IDX) = 1;
 	reg_write(R_QUEUE_NOTIFY, VGPU_CURSOR_VQ);
-	CHECK(*(uint16_t *)gpa(Q_USED + VRING_USED_IDX) == 1 && vmm_halt == 0,
+	tally_check(*(uint16_t *)gpa(Q_USED + VRING_USED_IDX) == 1 &&
+	    vmm_halt == 0,
 	    "the cursor queue, no writable part as Linux sends it: taken, "
 	    "the guest runs on");
 
@@ -3230,21 +3295,21 @@ main(void)
 	driver_up(VGPU_CONTROL_VQ);
 	memset(big, 0, sizeof(big));
 	((struct vgpu_ctrl_hdr *)big)->type = VGPU_CMD_RESOURCE_CREATE_2D;
-	CHECK(send_cmd(VGPU_CONTROL_VQ, big, 39, 24) ==
+	tally_check(send_cmd(VGPU_CONTROL_VQ, big, 39, 24) ==
 	    VGPU_RESP_ERR_INVALID_PARAMETER,
 	    "a command one byte short: refused");
 	(void)create(4, VGPU_FORMAT_B8G8R8X8, 64, 32);
-	CHECK(attach(4, IMG, 0, IMG + 0x2000, 8192) ==
+	tally_check(attach(4, IMG, 0, IMG + 0x2000, 8192) ==
 	    VGPU_RESP_ERR_INVALID_PARAMETER && vmm_halt == 0,
 	    "a scatter entry of length 0: refused, the guest runs on");
 	driver_up(VGPU_CONTROL_VQ);
 	(void)create(4, VGPU_FORMAT_B8G8R8X8, 64, 32);
-	CHECK(attach(4, IMG, 4096, UINT64_MAX - 63, 4096) == 0 &&
+	tally_check(attach(4, IMG, 4096, UINT64_MAX - 63, 4096) == 0 &&
 	    vmm_halt == VMM_HALT_HOSTILE,
 	    "a scatter entry wrapping 64 bits: the guest halts");
 	driver_up(VGPU_CONTROL_VQ);
 	(void)create(4, VGPU_FORMAT_B8G8R8X8, 64, 32);
-	CHECK(attach(4, IMG, 4096, VMM_FB_BASE, 4096) == 0 &&
+	tally_check(attach(4, IMG, 4096, VMM_FB_BASE, 4096) == 0 &&
 	    vmm_halt == VMM_HALT_HOSTILE,
 	    "a scatter entry on the window's address: the guest halts");
 	driver_up(VGPU_CONTROL_VQ);
@@ -3256,18 +3321,19 @@ main(void)
 		a.hdr.type = VGPU_CMD_RESOURCE_ATTACH_BACKING;
 		a.resource_id = 4;
 		a.nr_entries = 16385;
-		CHECK(send_cmd(VGPU_CONTROL_VQ, &a, sizeof(a), 24) ==
+		tally_check(send_cmd(VGPU_CONTROL_VQ, &a, sizeof(a), 24) ==
 		    VGPU_RESP_ERR_INVALID_PARAMETER && vmm_halt == 0,
 		    "16385 entries: refused, the guest runs on");
 	}
 	(void)attach(4, IMG, 4096, IMG + 0x2000, 4096);
 	(void)rect_cmd(VGPU_CMD_SET_SCANOUT, 4, 0, 0, 64, 32);
-	CHECK(rect_cmd(VGPU_CMD_RESOURCE_FLUSH, 4, 0xfffffff8U, 0, 16, 1) ==
+	tally_check(rect_cmd(VGPU_CMD_RESOURCE_FLUSH, 4, 0xfffffff8U, 0, 16,
+	    1) ==
 	    VGPU_RESP_ERR_INVALID_PARAMETER &&
 	    rect_cmd(VGPU_CMD_RESOURCE_FLUSH, 4, 0, 0, 65, 1) ==
 	    VGPU_RESP_ERR_INVALID_PARAMETER,
 	    "a flush with x + w wrapping 32 bits, or one pixel out: refused");
-	CHECK(create(5, VGPU_FORMAT_B8G8R8X8, 4096, 4097) ==
+	tally_check(create(5, VGPU_FORMAT_B8G8R8X8, 4096, 4097) ==
 	    VGPU_RESP_ERR_INVALID_PARAMETER,
 	    "a resource one row past 64 MiB: refused");
 
@@ -3305,14 +3371,15 @@ main(void)
 		*(uint16_t *)gpa(Q_AVAIL + VRING_AVAIL_IDX) = 1;
 		reg_write(R_QUEUE_NOTIFY, VGPU_CONTROL_VQ);
 		memcpy(&h, gpa(RESP_BUF), sizeof(h));
-		CHECK(vmm_halt == 0 && h.type == VGPU_RESP_OK_NODATA,
+		tally_check(vmm_halt == 0 && h.type == VGPU_RESP_OK_NODATA,
 		    "an attach over 17 descriptors: taken whole");
 	}
 	(void)create(7, VGPU_FORMAT_B8G8R8X8, 64, 32);
-	CHECK(attach(7, IMG, 4096, IMG + 0x2000, 4096) == VGPU_RESP_OK_NODATA,
+	tally_check(attach(7, IMG, 4096, IMG + 0x2000,
+	    4096) == VGPU_RESP_OK_NODATA,
 	    "an attach of two pages for a two-page image");
 	(void)create(8, VGPU_FORMAT_B8G8R8X8, 32, 32);
-	CHECK(attach(8, IMG, 2048, IMG + 0x2000, 2048) ==
+	tally_check(attach(8, IMG, 2048, IMG + 0x2000, 2048) ==
 	    VGPU_RESP_ERR_INVALID_PARAMETER,
 	    "two entries for a one-page image: refused");
 	{
@@ -3324,7 +3391,7 @@ main(void)
 		tr.r.width = 64;
 		tr.r.height = 1;
 		tr.offset = UINT64_MAX - 3;
-		CHECK(send_cmd(VGPU_CONTROL_VQ, &tr, sizeof(tr), 24) ==
+		tally_check(send_cmd(VGPU_CONTROL_VQ, &tr, sizeof(tr), 24) ==
 		    VGPU_RESP_ERR_INVALID_PARAMETER,
 		    "a transfer whose offset wraps 64 bits: refused");
 	}
@@ -3339,19 +3406,18 @@ main(void)
 	avail_idx = 1;
 	*(uint16_t *)gpa(Q_AVAIL + VRING_AVAIL_IDX) = 1;
 	reg_write(R_QUEUE_NOTIFY, VGPU_CONTROL_VQ);
-	CHECK(vmm_halt == VMM_HALT_HOSTILE,
+	tally_check(vmm_halt == VMM_HALT_HOSTILE,
 	    "a command with no room for its response: the guest halts");
 
 	/* A scatter entry outside guest RAM: the guest lied. */
 	driver_up(VGPU_CONTROL_VQ);
 	(void)create(3, VGPU_FORMAT_B8G8R8X8, 64, 32);
-	CHECK(attach(3, IMG, 4096, RAM_SIZE - 64, 4096) == 0 &&
+	tally_check(attach(3, IMG, 4096, RAM_SIZE - 64, 4096) == 0 &&
 	    vmm_halt == VMM_HALT_HOSTILE &&
 	    (reg_read(R_STATUS) & VIRTIO_S_NEEDS_RESET),
 	    "a scatter entry past guest RAM: the guest halts, no answer");
 
 	test_3d();
 	test_slots();
-	printf("\n--- %d/%d passed ---\n", tests_passed, tests_run);
-	return (tests_passed != tests_run);
+	return (tally_done());
 }

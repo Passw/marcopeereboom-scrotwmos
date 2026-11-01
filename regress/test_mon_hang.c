@@ -37,6 +37,7 @@
 #define _GNU_SOURCE	/* pipe2(2) */
 
 #include "lib/libsession/mon_hang.h"
+#include "tally.h"
 
 #include <sys/stat.h>
 
@@ -57,16 +58,6 @@
 #define PFX		"i915 " ADDR ": [drm] "
 #define REC_MAX		8192
 
-static int	failures, tests;
-
-#define CHECK(cond, name) do {						\
-	tests++;							\
-	if (!(cond)) {							\
-		fprintf(stderr, "FAIL: %s\n", (name));			\
-		failures++;						\
-	} else								\
-		fprintf(stderr, "  PASS: %s\n", (name));		\
-} while (0)
 
 /*
  * A fixture's record: regress/mon_hang/<name>, its '#' header lines
@@ -131,30 +122,30 @@ test_fixtures(void)
 	size_t			n;
 
 	n = fixture("h_pid.kmsg", buf, sizeof(buf));
-	CHECK(mon_hang_kernel(buf, n) &&
+	tally_check(mon_hang_kernel(buf, n) &&
 	    mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_H &&
 	    r.pid == 4321 && r.usec == 41200345, "fixture: an H, in pid 4321");
 	n = fixture("h_nopid.kmsg", buf, sizeof(buf));
-	CHECK(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_H &&
+	tally_check(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_H &&
 	    r.pid == 0 && r.usec == 41200400, "fixture: an H with no pid");
 	n = fixture("n.kmsg", buf, sizeof(buf));
-	CHECK(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_N &&
+	tally_check(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_N &&
 	    r.pid == 4321 && r.usec == 41100123, "fixture: an N of pid 4321");
 	n = fixture("n0.kmsg", buf, sizeof(buf));
-	CHECK(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_N0 &&
+	tally_check(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_N0 &&
 	    r.pid == 0, "fixture: an N0");
 	n = fixture("f.kmsg", buf, sizeof(buf));
-	CHECK(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_F &&
+	tally_check(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_F &&
 	    r.pid == 0, "fixture: an F, its reason not read");
 	n = fixture("w.kmsg", buf, sizeof(buf));
-	CHECK(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_W,
+	tally_check(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_W,
 	    "fixture: a W");
 	n = fixture("engine.kmsg", buf, sizeof(buf));
-	CHECK(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
+	tally_check(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
 	    "fixture: an engine reset's line is no hang record");
 	/* The dictionary's last newline is the reader's to keep or not. */
 	n = fixture("n.kmsg", buf, sizeof(buf));
-	CHECK(mon_hang_parse(buf, n - 1, ADDR, "i915", &r) == MON_HANG_N,
+	tally_check(mon_hang_parse(buf, n - 1, ADDR, "i915", &r) == MON_HANG_N,
 	    "fixture: an N with no newline after its dictionary");
 }
 
@@ -174,14 +165,15 @@ test_facility(void)
 		    mon_hang_parse(buf, n, ADDR, "i915", &r) != MON_HANG_NONE)
 			ok = 0;
 	}
-	CHECK(ok, "facility 1, 8, 23, 32, 64, 128 and 255: no hang record");
+	tally_check(ok,
+	    "facility 1, 8, 23, 32, 64, 128 and 255: no hang record");
 	n = rec(buf, sizeof(buf), 256, 1,
 	    PFX "vmm-gfx[4321] context reset due to GPU hang", DICT);
-	CHECK(!mon_hang_kernel(buf, n) &&
+	tally_check(!mon_hang_kernel(buf, n) &&
 	    mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
 	    "a pri of 256 (facility 32, level 0): no hang record");
 	/* The first-byte filter: a user's record is skipped before a parse. */
-	CHECK(!mon_hang_kernel("14,1,2,-;x\n", 11) &&
+	tally_check(!mon_hang_kernel("14,1,2,-;x\n", 11) &&
 	    !mon_hang_kernel("8,1,2,-;x\n", 10) &&
 	    mon_hang_kernel("0,1,2,-;x\n", 10) &&
 	    mon_hang_kernel("7,1,2,-;x\n", 10) && !mon_hang_kernel("7", 1),
@@ -198,48 +190,48 @@ test_device(void)
 				    "GPU hang";
 
 	n = rec(buf, sizeof(buf), 5, 1, t, NULL);
-	CHECK(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
+	tally_check(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
 	    "no dictionary: no hang record");
 	n = rec(buf, sizeof(buf), 5, 1, t,
 	    " SUBSYSTEM=pci\n DEVICE=+pci:0000:00:03.0\n");
-	CHECK(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
+	tally_check(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
 	    "DEVICE= of another address: no hang record");
 	n = rec(buf, sizeof(buf), 5, 1, t,
 	    " SUBSYSTEM=pci\n DEVICE=+pci:" ADDR "x\n");
-	CHECK(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
+	tally_check(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
 	    "DEVICE=+pci: with a trailing byte: no hang record");
 	n = rec(buf, sizeof(buf), 5, 1, t,
 	    " SUBSYSTEM=usb\n DEVICE=+pci:" ADDR "\n");
-	CHECK(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
+	tally_check(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
 	    "SUBSYSTEM= other than pci: no hang record");
 	n = rec(buf, sizeof(buf), 5, 1, t, DICT " EXTRA=1\n");
-	CHECK(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
+	tally_check(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
 	    "a dictionary line more: no hang record");
 	n = rec(buf, sizeof(buf), 5, 1,
 	    "xe " ADDR ": [drm] vmm-gfx[4321] context reset due to GPU hang",
 	    DICT);
-	CHECK(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
+	tally_check(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
 	    "text of xe: no hang record");
 	n = rec(buf, sizeof(buf), 5, 1,
 	    "amdgpu " ADDR ": [drm] vmm-gfx[4321] context reset due to GPU "
 	    "hang", DICT);
-	CHECK(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
+	tally_check(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
 	    "text of amdgpu: no hang record");
 	n = rec(buf, sizeof(buf), 5, 1, t, DICT);
-	CHECK(mon_hang_parse(buf, n, ADDR, "xe", &r) == MON_HANG_NONE,
+	tally_check(mon_hang_parse(buf, n, ADDR, "xe", &r) == MON_HANG_NONE,
 	    "a display GPU on xe: no form known (decision 11)");
 	n = rec(buf, sizeof(buf), 5, 1,
 	    "i915 0000:00:03.0: [drm] vmm-gfx[4321] context reset due to GPU "
 	    "hang", DICT);
-	CHECK(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
+	tally_check(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
 	    "text of another address: no hang record");
 	n = rec(buf, sizeof(buf), 5, 1,
 	    "i915 " ADDR ": vmm-gfx[4321] context reset due to GPU hang", DICT);
-	CHECK(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
+	tally_check(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
 	    "\"[drm] \" missing: no hang record");
 	n = rec(buf, sizeof(buf), 5, 1, PFX "Resetting rcs0 for preemption "
 	    "time out", DICT);
-	CHECK(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
+	tally_check(mon_hang_parse(buf, n, ADDR, "i915", &r) == MON_HANG_NONE,
 	    "an engine reset's line: no hang record");
 }
 
@@ -248,33 +240,40 @@ test_forms(void)
 {
 	struct mon_hang_rec	r;
 
-	CHECK(kind_of(6, PFX "device wedged, needs recovery!", &r) ==
+	tally_check(kind_of(6, PFX "device wedged, needs recovery!", &r) ==
 	    MON_HANG_NONE, "a W with text after recovery: no hang record");
-	CHECK(kind_of(6, PFX "device wedged, but no recovery needed", &r) ==
+	tally_check(kind_of(6, PFX "device wedged, but no recovery needed",
+	    &r) ==
 	    MON_HANG_NONE, "a wedge that needs no recovery: no hang record");
-	CHECK(kind_of(6, PFX "GPU HANG: ecode 1a:1:85dffffb", &r) ==
+	tally_check(kind_of(6, PFX "GPU HANG: ecode 1a:1:85dffffb", &r) ==
 	    MON_HANG_BAD, "an H whose ecode has a letter for a digit: "
 	    "not understood");
-	CHECK(kind_of(6, PFX "GPU HANG: ecode 12:1:85dffffb, in x [4321] ",
+	tally_check(kind_of(6,
+	    PFX "GPU HANG: ecode 12:1:85dffffb, in x [4321] ",
 	    &r) == MON_HANG_BAD, "an H with text after ']': not understood");
-	CHECK(kind_of(6, PFX "GPU HANG: ecode 12:1:85dffff", &r) ==
+	tally_check(kind_of(6, PFX "GPU HANG: ecode 12:1:85dffff", &r) ==
 	    MON_HANG_BAD, "an H with seven digits for eight: not understood");
-	CHECK(kind_of(6, PFX "GPU HANG: ecode 12:1:85DFFFFB", &r) ==
+	tally_check(kind_of(6, PFX "GPU HANG: ecode 12:1:85DFFFFB", &r) ==
 	    MON_HANG_BAD, "an H in upper case hex: not understood");
-	CHECK(kind_of(5, PFX "vmm-gfx[4321] context reset due to GPU hang!",
+	tally_check(kind_of(5,
+	    PFX "vmm-gfx[4321] context reset due to GPU hang!",
 	    &r) == MON_HANG_NONE, "an N with text after hang: no hang record");
-	CHECK(kind_of(6, PFX "GPU HANG: ecod 1:1:85dffffb", &r) ==
+	tally_check(kind_of(6, PFX "GPU HANG: ecod 1:1:85dffffb", &r) ==
 	    MON_HANG_BAD, "a \"GPU HANG:\" record that does not parse: "
 	    "not understood");
-	CHECK(kind_of(5, PFX "a-long-comm-nam[1234567 context reset due to "
+	tally_check(kind_of(5,
+	    PFX "a-long-comm-nam[1234567 context reset due to "
 	    "GPU hang", &r) == MON_HANG_BAD,
 	    "an N cut before its ']': not understood");
-	CHECK(kind_of(5, PFX "GT0: Resetting chip for x[4321] context reset "
+	tally_check(kind_of(5,
+	    PFX "GT0: Resetting chip for x[4321] context reset "
 	    "due to GPU hang", &r) == MON_HANG_N && r.pid == 4321,
 	    "an F's words as a comm: the N, pid 4321");
-	CHECK(kind_of(5, PFX "GT12: Resetting chip for anything [1]", &r) ==
+	tally_check(kind_of(5, PFX "GT12: Resetting chip for anything [1]",
+	    &r) ==
 	    MON_HANG_F && r.pid == 0, "an F with any reason: no pid");
-	CHECK(kind_of(5, PFX "GT: Resetting chip for x", &r) == MON_HANG_NONE,
+	tally_check(kind_of(5, PFX "GT: Resetting chip for x",
+	    &r) == MON_HANG_NONE,
 	    "an F with no GT number: no hang record");
 }
 
@@ -306,8 +305,8 @@ test_comms(void)
 			okh = 0;
 		}
 	}
-	CHECK(okn, "N: every comm a process can set gives its own pid");
-	CHECK(okh, "H: every comm a process can set gives its own pid");
+	tally_check(okn, "N: every comm a process can set gives its own pid");
+	tally_check(okh, "H: every comm a process can set gives its own pid");
 }
 
 static void
@@ -332,8 +331,9 @@ test_pids(void)
 		if (kind_of(6, text, &r) != MON_HANG_BAD || r.pid != 0)
 			ok = 0;
 	}
-	CHECK(ok, "pid 0, 4194305, -1, 01, 20 digits: not understood");
-	CHECK(kind_of(5, PFX "x[4194304] context reset due to GPU hang", &r) ==
+	tally_check(ok, "pid 0, 4194305, -1, 01, 20 digits: not understood");
+	tally_check(kind_of(5, PFX "x[4194304] context reset due to GPU hang",
+	    &r) ==
 	    MON_HANG_N && r.pid == 4194304 &&
 	    kind_of(5, PFX "x[1] context reset due to GPU hang", &r) ==
 	    MON_HANG_N && r.pid == 1, "pid 1 and 4194304 parse");
@@ -391,45 +391,47 @@ test_join(void)
 		const struct leg l[] = { { MON_HANG_N, 50, S },
 		    { MON_HANG_H, 50, S + 300000 } };
 		n = join(l, NL(l), ev, 32, &w);
-		CHECK(n == 1 && ev[0].pid == 50 && ev[0].usec == S &&
+		tally_check(n == 1 && ev[0].pid == 50 && ev[0].usec == S &&
 		    ev[0].kind == MON_HANG_N, "join: N then H, one hang at N");
 	}
 	{
 		const struct leg l[] = { { MON_HANG_H, 50, S },
 		    { MON_HANG_N, 50, S + 300000 } };
 		n = join(l, NL(l), ev, 32, &w);
-		CHECK(n == 1 && ev[0].pid == 50 && ev[0].usec == S,
+		tally_check(n == 1 && ev[0].pid == 50 && ev[0].usec == S,
 		    "join: H then N, one hang at H");
 	}
 	{
 		const struct leg l[] = { { MON_HANG_N, 50, S } };
 		n = join(l, NL(l), ev, 32, &w);
-		CHECK(n == 1 && ev[0].pid == 50, "join: an N alone, one hang");
+		tally_check(n == 1 && ev[0].pid == 50,
+		    "join: an N alone, one hang");
 	}
 	{
 		const struct leg l[] = { { MON_HANG_H, 50, S } };
 		n = join(l, NL(l), ev, 32, &w);
-		CHECK(n == 1 && ev[0].pid == 50, "join: an H alone, one hang");
+		tally_check(n == 1 && ev[0].pid == 50,
+		    "join: an H alone, one hang");
 	}
 	{
 		const struct leg l[] = { { MON_HANG_N0, 0, S },
 		    { MON_HANG_H, 0, S + 200000 } };
 		n = join(l, NL(l), ev, 32, &w);
-		CHECK(n == 1 && ev[0].pid == 0,
+		tally_check(n == 1 && ev[0].pid == 0,
 		    "join: an N0 and an H with no pid, one hang of no one");
 	}
 	{
 		const struct leg l[] = { { MON_HANG_H, 0, S },
 		    { MON_HANG_N, 50, S + 200000 } };
 		n = join(l, NL(l), ev, 32, &w);
-		CHECK(n == 1 && ev[0].pid == 50 && ev[0].usec == S,
+		tally_check(n == 1 && ev[0].pid == 50 && ev[0].usec == S,
 		    "join: an H with no pid and a VM's N, the VM's hang");
 	}
 	{
 		const struct leg l[] = { { MON_HANG_N, 50, S },
 		    { MON_HANG_H, 0, S + 200000 } };
 		n = join(l, NL(l), ev, 32, &w);
-		CHECK(n == 1 && ev[0].pid == 50,
+		tally_check(n == 1 && ev[0].pid == 50,
 		    "join: a VM's N and an H with no pid, the VM's hang");
 	}
 	{
@@ -438,7 +440,7 @@ test_join(void)
 		    { MON_HANG_H, 60, S + 300000 },
 		    { MON_HANG_H, 50, S + 400000 } };
 		n = join(l, NL(l), ev, 32, &w);
-		CHECK(n == 2 && ev[0].pid == 50 && ev[1].pid == 60,
+		tally_check(n == 2 && ev[0].pid == 50 && ev[1].pid == 60,
 		    "join: two VMs' records interleaved in one second, two "
 		    "hangs");
 	}
@@ -446,7 +448,7 @@ test_join(void)
 		const struct leg l[] = { { MON_HANG_H, 50, S },
 		    { MON_HANG_N, 50, S + 1001000 } };
 		n = join(l, NL(l), ev, 32, &w);
-		CHECK(n == 2 && ev[0].pid == 50 && ev[1].pid == 50,
+		tally_check(n == 2 && ev[0].pid == 50 && ev[1].pid == 50,
 		    "join: an H and an N 1.001 s apart, two hangs of that "
 		    "owner, none of no one");
 	}
@@ -454,7 +456,7 @@ test_join(void)
 		const struct leg l[] = { { MON_HANG_N, 50, S },
 		    { MON_HANG_H, 0, 3 * S + 100 } };
 		n = join(l, NL(l), ev, 32, &w);
-		CHECK(n == 2 && ev[0].pid == 50 && ev[1].pid == 0 &&
+		tally_check(n == 2 && ev[0].pid == 50 && ev[1].pid == 0 &&
 		    ev[1].usec == 3 * S + 100, "join: an H with no pid 2 s "
 		    "after the window, one hang of no one");
 	}
@@ -469,25 +471,29 @@ test_join(void)
 		n = join(l, NL(l), ev, 32, &w);
 		for (ok = n == 10, i = 0; i < n; i++)
 			ok = ok && ev[i].pid == 50;
-		CHECK(ok, "join: ten Ns of one VM in one second, ten hangs");
+		tally_check(ok,
+		    "join: ten Ns of one VM in one second, ten hangs");
 	}
 	{
 		const struct leg l[] = { { MON_HANG_F, 0, S },
 		    { MON_HANG_N, 50, S + 100 } };
 		n = join(l, NL(l), ev, 32, &w);
-		CHECK(n == 2 && ev[0].kind == MON_HANG_F && ev[0].pid == 0 &&
+		tally_check(n == 2 && ev[0].kind == MON_HANG_F &&
+		    ev[0].pid == 0 &&
 		    ev[1].pid == 50, "join: an F beside an N, two hangs");
 	}
 	{
 		const struct leg l[] = { { MON_HANG_W, 0, S } };
 		n = join(l, NL(l), ev, 32, &w);
-		CHECK(n == 0 && w == 1, "join: a W is the wedge, no hang");
+		tally_check(n == 0 && w == 1,
+		    "join: a W is the wedge, no hang");
 	}
 	{
 		const struct leg l[] = { { MON_HANG_BAD, 0, S },
 		    { MON_HANG_NONE, 0, S + 1 } };
 		n = join(l, NL(l), ev, 32, &w);
-		CHECK(n == 1 && ev[0].kind == MON_HANG_BAD && ev[0].pid == 0,
+		tally_check(n == 1 && ev[0].kind == MON_HANG_BAD &&
+		    ev[0].pid == 0,
 		    "join: a record not understood, a hang of no one at once");
 	}
 	{
@@ -500,7 +506,8 @@ test_join(void)
 			l[i].usec = S + i;
 		}
 		n = join(l, NL(l), ev, 32, &w);
-		CHECK(n == 9, "join: nine waiting H with no pid, nine hangs "
+		tally_check(n == 9,
+		    "join: nine waiting H with no pid, nine hangs "
 		    "of no one, the eighth kept waiting");
 	}
 	{
@@ -508,7 +515,8 @@ test_join(void)
 		const struct leg l[] = { { MON_HANG_N, 50, S },
 		    { MON_HANG_H, 50, S + 1 }, { MON_HANG_H, 50, S + 2 } };
 		n = join(l, NL(l), ev, 32, &w);
-		CHECK(n == 2, "join: an N and two H of one pid, two hangs");
+		tally_check(n == 2,
+		    "join: an N and two H of one pid, two hangs");
 	}
 }
 
@@ -587,26 +595,27 @@ test_owner(void)
 		exit(1);
 	}
 	memset(&g, 0, sizeof(g));
-	CHECK(who(1000, s, ns, &g, t, &o) == MON_HANG_VM && o.slot == 0 &&
+	tally_check(who(1000, s, ns, &g, t, &o) == MON_HANG_VM && o.slot == 0 &&
 	    strcmp(o.name, "vm1") == 0 && !o.grace,
 	    "owner: a held vmm-gfx pid, no proc entry (a zombie): that VM");
 	mkproc(1001, "0::/scrotwm-gfx/vm1\n", 1000);
-	CHECK(who(1001, s, ns, &g, t, &o) == MON_HANG_VM && o.slot == 0,
+	tally_check(who(1001, s, ns, &g, t, &o) == MON_HANG_VM && o.slot == 0,
 	    "owner: scrotwm-gfx/vm1, Tgid: vm1's vmm-gfx pid: vm1");
 	mkproc(1002, "0::/scrotwm-gfx/vm1\n", 1500);
-	CHECK(who(1002, s, ns, &g, t, &o) == MON_HANG_NOONE && o.slot == -1,
+	tally_check(who(1002, s, ns, &g, t, &o) == MON_HANG_NOONE &&
+	    o.slot == -1,
 	    "owner: scrotwm-gfx/vm1 with another Tgid: no one");
 	mkproc(1003, "0::/scrotwm-gfx/vm2\n", 1003);
-	CHECK(who(1003, s, ns, &g, t, &o) == MON_HANG_NOONE,
+	tally_check(who(1003, s, ns, &g, t, &o) == MON_HANG_NOONE,
 	    "owner: scrotwm-gfx/vm2, its vmm-gfx not live: no one");
 	mkproc(1013, "0::/scrotwm-gfx/vm1/x\n", 1000);
-	CHECK(who(1013, s, ns, &g, t, &o) == MON_HANG_NOONE,
+	tally_check(who(1013, s, ns, &g, t, &o) == MON_HANG_NOONE,
 	    "owner: a path below scrotwm-gfx/vm1: no one");
-	CHECK(who(4000, s, ns, &g, t, &o) == MON_HANG_VM && o.slot == 5 &&
+	tally_check(who(4000, s, ns, &g, t, &o) == MON_HANG_VM && o.slot == 5 &&
 	    strcmp(o.name, "vm3") == 0,
 	    "owner: slot 2's vmm-gfx pid, no proc entry: its client vm3");
 	mkproc(1020, "0::/scrotwm-gfxvm/gfxvm-slot2\n", 4000);
-	CHECK(who(1020, s, ns, &g, t, &o) == MON_HANG_VM && o.slot == 5 &&
+	tally_check(who(1020, s, ns, &g, t, &o) == MON_HANG_VM && o.slot == 5 &&
 	    strcmp(o.name, "vm3") == 0,
 	    "owner: scrotwm-gfxvm/gfxvm-slot2, Tgid: its vmm-gfx: its client "
 	    "vm3");
@@ -615,7 +624,7 @@ test_owner(void)
 	mkproc(1023, "0::/scrotwm-gfxvm/gfxvm-slot2/x\n", 4000);
 	mkproc(1024, "0::/scrotwm-gfxvm/gfx.vm\n", 1024);
 	mkproc(1025, "0::/scrotwm-gfxvm/gfxvm-slot5\n", 1025);
-	CHECK(who(1021, s, ns, &g, t, &o) == MON_HANG_NOONE &&
+	tally_check(who(1021, s, ns, &g, t, &o) == MON_HANG_NOONE &&
 	    who(1022, s, ns, &g, t, &o) == MON_HANG_NOONE &&
 	    who(1023, s, ns, &g, t, &o) == MON_HANG_NOONE &&
 	    who(1024, s, ns, &g, t, &o) == MON_HANG_NOONE &&
@@ -624,18 +633,18 @@ test_owner(void)
 	    "slot 2, the gfx VM's VMM, slot 5: no one");
 	mkproc(1004, "0::/scrotwm/c1\n", 0);
 	mkproc(1005, "0::/scrotwm/c1/sub\n", 0);
-	CHECK(who(1004, s, ns, &g, t, &o) == MON_HANG_CONTAINER &&
+	tally_check(who(1004, s, ns, &g, t, &o) == MON_HANG_CONTAINER &&
 	    o.slot == 1 && strcmp(o.name, "c1") == 0 &&
 	    who(1005, s, ns, &g, t, &o) == MON_HANG_CONTAINER && o.slot == 1,
 	    "owner: scrotwm/c1 and scrotwm/c1/sub, a live container: c1");
 	mkproc(1014, "0::/scrotwm/c2\n", 0);
-	CHECK(who(1014, s, ns, &g, t, &o) == MON_HANG_NOONE,
+	tally_check(who(1014, s, ns, &g, t, &o) == MON_HANG_NOONE,
 	    "owner: scrotwm/c2, a container that ended: no one");
 	mkproc(1006, "0::/scrotwm/vm1\n", 0);
-	CHECK(who(1006, s, ns, &g, t, &o) == MON_HANG_NOONE,
+	tally_check(who(1006, s, ns, &g, t, &o) == MON_HANG_NOONE,
 	    "owner: scrotwm/vm1, a VM's own cgroup: no one");
 	mkproc(1007, "0::/\n", 0);
-	CHECK(who(1007, s, ns, &g, t, &o) == MON_HANG_DOM0,
+	tally_check(who(1007, s, ns, &g, t, &o) == MON_HANG_DOM0,
 	    "owner: the root cgroup: dom0");
 	mkproc(1008, "0::/other\n", 0);
 	mkproc(1009, "", 0);
@@ -643,7 +652,7 @@ test_owner(void)
 	mkproc(1011, "1:cpu:/x\n", 0);
 	mkproc(1015, "0::/\n0::/scrotwm/c1\n", 0);
 	mkproc(1016, "0::/scrotwm/c1", 0);
-	CHECK(who(1008, s, ns, &g, t, &o) == MON_HANG_NOONE &&
+	tally_check(who(1008, s, ns, &g, t, &o) == MON_HANG_NOONE &&
 	    who(1009, s, ns, &g, t, &o) == MON_HANG_NOONE &&
 	    who(1010, s, ns, &g, t, &o) == MON_HANG_NOONE &&
 	    who(1011, s, ns, &g, t, &o) == MON_HANG_NOONE &&
@@ -656,25 +665,26 @@ test_owner(void)
 	big[4095] = '\n';
 	big[4096] = '\0';
 	mkproc(1012, big, 0);
-	CHECK(who(1012, s, ns, &g, t, &o) == MON_HANG_NOONE,
+	tally_check(who(1012, s, ns, &g, t, &o) == MON_HANG_NOONE,
 	    "owner: a cgroup line of 4096 bytes: no one, no overrun");
-	CHECK(who(0, s, ns, &g, t, &o) == MON_HANG_NOONE,
+	tally_check(who(0, s, ns, &g, t, &o) == MON_HANG_NOONE,
 	    "owner: no pid: no one");
 
 	/* The grace table: a reaped vmm-gfx's number, for 10 s. */
 	mon_hang_grace_add(&g, 2000, "vm9", t);
-	CHECK(who(2000, s, ns, &g, t + 9900, &o) == MON_HANG_VM && o.grace &&
+	tally_check(who(2000, s, ns, &g, t + 9900, &o) == MON_HANG_VM &&
+	    o.grace &&
 	    o.slot == -1 && strcmp(o.name, "vm9") == 0,
 	    "grace: a reaped vmm-gfx's pid, no proc entry, at 9.9 s: vm9");
-	CHECK(who(2000, s, ns, &g, t + 10100, &o) == MON_HANG_NOONE,
+	tally_check(who(2000, s, ns, &g, t + 10100, &o) == MON_HANG_NOONE,
 	    "grace: at 10.1 s: no one");
 	mon_hang_grace_add(&g, 1004, "vm9", t);
-	CHECK(who(1004, s, ns, &g, t + 100, &o) == MON_HANG_CONTAINER &&
+	tally_check(who(1004, s, ns, &g, t + 100, &o) == MON_HANG_CONTAINER &&
 	    !o.grace, "grace: the number in /proc under scrotwm/c1: c1");
 	memset(&g, 0, sizeof(g));
 	for (p = 3000; p < 3065; p++)
 		mon_hang_grace_add(&g, p, "vm8", t);
-	CHECK(who(3000, s, ns, &g, t + 1, &o) == MON_HANG_NOONE &&
+	tally_check(who(3000, s, ns, &g, t + 1, &o) == MON_HANG_NOONE &&
 	    who(3001, s, ns, &g, t + 1, &o) == MON_HANG_VM &&
 	    who(3064, s, ns, &g, t + 1, &o) == MON_HANG_VM,
 	    "grace: 65 reaps, the oldest gone");
@@ -685,23 +695,24 @@ test_owner(void)
 	 */
 	memset(&g, 0, sizeof(g));
 	screen_gfx = 5000;
-	CHECK(who(5000, s, ns, &g, t, &o) == MON_HANG_SCREEN &&
+	tally_check(who(5000, s, ns, &g, t, &o) == MON_HANG_SCREEN &&
 	    o.slot == -1 && strcmp(o.name, SCREEN_NAME) == 0 && !o.grace,
 	    "screen: its vmm-gfx's pid, no proc entry: the screen");
 	mkproc(5001, "0::/scrotwm-gfx/" SCREEN_GFX_NAME "\n", 5000);
 	mkproc(5002, "0::/scrotwm-gfx/" SCREEN_GFX_NAME "\n", 1500);
 	mkproc(5003, "0::/scrotwm-gfx/" SCREEN_GFX_NAME "/x\n", 5000);
-	CHECK(who(5001, s, ns, &g, t, &o) == MON_HANG_SCREEN &&
+	tally_check(who(5001, s, ns, &g, t, &o) == MON_HANG_SCREEN &&
 	    who(5002, s, ns, &g, t, &o) == MON_HANG_NOONE &&
 	    who(5003, s, ns, &g, t, &o) == MON_HANG_NOONE,
 	    "screen: scrotwm-gfx/screen-gfx with its Tgid: the screen; "
 	    "another Tgid, or below it: no one");
 	screen_gfx = 0;
-	CHECK(who(5000, s, ns, &g, t, &o) == MON_HANG_NOONE &&
+	tally_check(who(5000, s, ns, &g, t, &o) == MON_HANG_NOONE &&
 	    who(5001, s, ns, &g, t, &o) == MON_HANG_NOONE,
 	    "screen: none running: its pid and its cgroup are no one's");
 	mon_hang_grace_add(&g, 5004, SCREEN_NAME, t);
-	CHECK(who(5004, s, ns, &g, t + 100, &o) == MON_HANG_SCREEN && o.grace,
+	tally_check(who(5004, s, ns, &g, t + 100, &o) == MON_HANG_SCREEN &&
+	    o.grace,
 	    "screen: its reaped vmm-gfx's pid in the grace: the screen");
 
 	(void)snprintf(cmd, sizeof(cmd), "rm -rf %s", proc_root);
@@ -722,16 +733,17 @@ test_counts(void)
 	a = mon_hang_count_vm(&t, 0 * S + 5, &m);
 	b = mon_hang_count_vm(&t, 30 * S + 5, &m);
 	c = mon_hang_count_vm(&t, 59900000 + 5, &m);
-	CHECK(a == MON_HANG_DO_BAND && b == 0 && c == MON_HANG_DO_TAKE &&
+	tally_check(a == MON_HANG_DO_BAND && b == 0 && c == MON_HANG_DO_TAKE &&
 	    m == 3, "counts: a VM's hangs at 0, 30 and 59.9 s: the band at "
 	    "the first, the take at the third");
 	d = mon_hang_count_vm(&t, 60 * S, &m);
-	CHECK(d == 0 && t.taken, "counts: a fourth after the take: nothing");
+	tally_check(d == 0 && t.taken,
+	    "counts: a fourth after the take: nothing");
 	memset(&t, 0, sizeof(t));
 	a = mon_hang_count_vm(&t, 0 * S + 5, &m);
 	b = mon_hang_count_vm(&t, 30 * S + 5, &m);
 	c = mon_hang_count_vm(&t, 60100000 + 5, &m);
-	CHECK(a == MON_HANG_DO_BAND && b == 0 && c == 0 && m == 2,
+	tally_check(a == MON_HANG_DO_BAND && b == 0 && c == 0 && m == 2,
 	    "counts: at 0, 30 and 60.1 s: no take");
 	memset(&t, 0, sizeof(t));
 	for (ok = 1, i = 0; i < 6; i++) {
@@ -740,13 +752,14 @@ test_counts(void)
 		    MON_HANG_DO_TAKE : 0))
 			ok = 0;
 	}
-	CHECK(ok, "counts: six at 0, 100, ..., 500 s: the take at the sixth");
+	tally_check(ok,
+	    "counts: six at 0, 100, ..., 500 s: the take at the sixth");
 
 	memset(&t, 0, sizeof(t));
 	a = mon_hang_count_container(&t, 1 * S, &m);
 	b = mon_hang_count_container(&t, 2 * S, &m);
 	c = mon_hang_count_container(&t, 3 * S, &m);
-	CHECK(a == MON_HANG_DO_BAND && b == 0 && c == 0 && m == 3 &&
+	tally_check(a == MON_HANG_DO_BAND && b == 0 && c == 0 && m == 3 &&
 	    !t.taken, "counts: a container's three in a minute: lines and "
 	    "one band, no take");
 
@@ -755,17 +768,17 @@ test_counts(void)
 	b = mon_hang_count_noone(&tr, 20 * S, &m);
 	c = mon_hang_count_noone(&tr, 60 * S, &m);
 	d = mon_hang_count_noone(&tr, 61 * S, &m);
-	CHECK(a == 0 && b == 0 && c == MON_HANG_DO_TRIP && d == 0 &&
+	tally_check(a == 0 && b == 0 && c == MON_HANG_DO_TRIP && d == 0 &&
 	    tr.tripped, "counts: dom0's and no one's three in 60 s: the trip "
 	    "once");
 	memset(&tr, 0, sizeof(tr));
 	a = mon_hang_count_noone(&tr, 1 * S, &m);
 	b = mon_hang_count_noone(&tr, 30 * S, &m);
 	c = mon_hang_count_noone(&tr, 61 * S + 1, &m);
-	CHECK(a == 0 && b == 0 && c == 0 && !tr.tripped && m == 2,
+	tally_check(a == 0 && b == 0 && c == 0 && !tr.tripped && m == 2,
 	    "counts: three of no one over 60 s: no trip");
 	memset(&tr, 0, sizeof(tr));
-	CHECK(mon_hang_count_wedge(&tr) == MON_HANG_DO_TRIP &&
+	tally_check(mon_hang_count_wedge(&tr) == MON_HANG_DO_TRIP &&
 	    mon_hang_count_wedge(&tr) == 0 &&
 	    mon_hang_count_noone(&tr, 1, &m) == 0 && tr.tripped,
 	    "counts: a W, the trip at once; the flag never cleared");
@@ -773,16 +786,16 @@ test_counts(void)
 	memset(&t, 0, sizeof(t));
 	(void)mon_hang_count_vm(&t, 900000 * S, &m);
 	(void)mon_hang_count_vm(&t, 900001 * S, &m);
-	CHECK(mon_hang_count_vm(&t, 900002 * S, &m) == MON_HANG_DO_TAKE,
+	tally_check(mon_hang_count_vm(&t, 900002 * S, &m) == MON_HANG_DO_TAKE,
 	    "counts: the windows on the records' time, not the read's");
 
 	memset(&e, 0, sizeof(e));
 	mon_hang_end_add(&e, 50000);
-	CHECK(mon_hang_end_take(&e, 53000) == 1 &&
+	tally_check(mon_hang_end_take(&e, 53000) == 1 &&
 	    mon_hang_end_take(&e, 53001) == 0,
 	    "ends: an H with no pid 3 s after a take: excused, once");
 	mon_hang_end_add(&e, 50000);
-	CHECK(mon_hang_end_take(&e, 60001) == 0,
+	tally_check(mon_hang_end_take(&e, 60001) == 0,
 	    "ends: 10.001 s after: not excused");
 }
 
@@ -852,7 +865,8 @@ test_drain(void)
 	a = mon_hang_drain(sv[0], pipe_read, count_rec, &got, &lost);
 	b = mon_hang_drain(sv[0], pipe_read, count_rec, &got, &lost);
 	c = mon_hang_drain(sv[0], pipe_read, count_rec, &got, &lost);
-	CHECK(ok && a == 256 && b == 44 && c == 0 && got == 300 && lost == 0,
+	tally_check(ok && a == 256 && b == 44 && c == 0 && got == 300 &&
+	    lost == 0,
 	    "drain: 300 records give 256 in one pass, 44 in the next");
 	(void)close(sv[0]);
 	(void)close(sv[1]);
@@ -868,7 +882,7 @@ test_drain(void)
 		got = 0;
 		lost = 0;
 		a = mon_hang_drain(3, fake_read, count_rec, &got, &lost);
-		CHECK(a == 2 && got == 2 && lost == 1,
+		tally_check(a == 2 && got == 2 && lost == 1,
 		    "drain: EPIPE counts once, and reads on");
 	}
 	{
@@ -880,7 +894,7 @@ test_drain(void)
 		got = 0;
 		lost = 0;
 		a = mon_hang_drain(3, fake_read, count_rec, &got, &lost);
-		CHECK(a == 3 && got == 3 && lost == 0,
+		tally_check(a == 3 && got == 3 && lost == 0,
 		    "drain: EINVAL skips one record and reads on; EINTR again");
 	}
 	{
@@ -891,7 +905,8 @@ test_drain(void)
 		script_at = 0;
 		got = 0;
 		a = mon_hang_drain(3, fake_read, count_rec, &got, &lost);
-		CHECK(a == -1 && got == 1, "drain: an end closes the reader");
+		tally_check(a == -1 && got == 1,
+		    "drain: an end closes the reader");
 	}
 	{
 		static const int	s[] = { -EIO };
@@ -900,7 +915,7 @@ test_drain(void)
 		script_n = NL(s);
 		script_at = 0;
 		a = mon_hang_drain(3, fake_read, count_rec, &got, &lost);
-		CHECK(a == -1, "drain: another error closes the reader");
+		tally_check(a == -1, "drain: another error closes the reader");
 	}
 }
 
@@ -922,12 +937,13 @@ test_bench(void)
 	ns = ((double)(b.tv_sec - a.tv_sec) * 1e9 +
 	    (double)(b.tv_nsec - a.tv_nsec)) / (double)loops;
 	fprintf(stderr, "  bench: mon_hang_parse %.0f ns a record\n", ns);
-	CHECK(ns < 20000, "bench: a record parses in under 20 us");
+	tally_check(ns < 20000, "bench: a record parses in under 20 us");
 }
 
 int
 main(void)
 {
+	tally_unplanned();
 	fprintf(stderr, "=== mon_hang ===\n");
 	test_fixtures();
 	test_facility();
@@ -940,6 +956,5 @@ main(void)
 	test_counts();
 	test_drain();
 	test_bench();
-	fprintf(stderr, "%d/%d passed\n", tests - failures, tests);
-	return (failures != 0);
+	return (tally_done());
 }

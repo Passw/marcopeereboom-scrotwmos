@@ -29,21 +29,12 @@
  */
 
 #include "bin/scrotwmd/frame_copy.h"
+#include "tally.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-static int	failures, tests;
-
-#define CHECK(cond, name) do {						\
-	tests++;							\
-	if (!(cond)) {							\
-		fprintf(stderr, "FAIL: %s\n", (name));			\
-		failures++;						\
-	} else								\
-		fprintf(stderr, "  PASS: %s\n", (name));		\
-} while (0)
 
 #define W	64
 #define H	48
@@ -240,42 +231,42 @@ test_bands(void)
 	r[0] = (struct fc_rect){ 3, 5, 10, 4 };
 	fc_damage(&fc, r, 1, 0, H);
 	n = fc_take(&fc, H, b);
-	CHECK(n == 1 && b[0].y == 5 && b[0].h == 4,
+	tally_check(n == 1 && b[0].y == 5 && b[0].h == 4,
 	    "bands: one rect, its rows full width");
 	r[0] = (struct fc_rect){ 0, 5, 1, 4 };
 	r[1] = (struct fc_rect){ 0, 9, 1, 2 };
 	fc_damage(&fc, r, 2, 0, H);
 	n = fc_take(&fc, H, b);
-	CHECK(n == 1 && b[0].y == 5 && b[0].h == 6,
+	tally_check(n == 1 && b[0].y == 5 && b[0].h == 6,
 	    "bands: two that touch merge");
 	r[0] = (struct fc_rect){ 0, 5, 1, 10 };
 	r[1] = (struct fc_rect){ 0, 8, 1, 3 };
 	r[2] = (struct fc_rect){ 0, 20, 1, 2 };
 	fc_damage(&fc, r, 3, 0, H);
 	n = fc_take(&fc, H, b);
-	CHECK(n == 2 && b[0].y == 5 && b[0].h == 10 && b[1].y == 20 &&
+	tally_check(n == 2 && b[0].y == 5 && b[0].h == 10 && b[1].y == 20 &&
 	    b[1].h == 2, "bands: overlapping merge, apart kept apart, in "
 	    "order");
 	for (i = 0; i < 17; i++)
 		r[i] = (struct fc_rect){ 0, (int32_t)(i * 2), 1, 1 };
 	fc_damage(&fc, r, 17, 0, H);
 	n = fc_take(&fc, H, b);
-	CHECK(n == 1 && b[0].y == 0 && b[0].h == 33,
+	tally_check(n == 1 && b[0].y == 0 && b[0].h == 33,
 	    "bands: 17 rects apart become one band, their extents");
 	r[0] = (struct fc_rect){ 0, 0, 1, 1 };
 	r[1] = (struct fc_rect){ 0, H - 1, 1, 5 };
 	r[2] = (struct fc_rect){ 0, -3, 1, 2 };
 	fc_damage(&fc, r, 3, 0, H);
 	n = fc_take(&fc, H, b);
-	CHECK(n == 2 && b[0].y == 0 && b[0].h == 1 && b[1].y == H - 1 &&
+	tally_check(n == 2 && b[0].y == 0 && b[0].h == 1 && b[1].y == H - 1 &&
 	    b[1].h == 1, "bands: the first row and the last row, clipped to "
 	    "the frame");
 	fc_damage(&fc, r, 0, 0, H);
 	n = fc_take(&fc, H, b);
-	CHECK(n == 1 && b[0].y == 0 && b[0].h == H,
+	tally_check(n == 1 && b[0].y == 0 && b[0].h == H,
 	    "bands: a state with no damage reads whole");
 	n = fc_take(&fc, H, b);
-	CHECK(n == 0, "bands: taken, the damage cleared");
+	tally_check(n == 0, "bands: taken, the damage cleared");
 }
 
 /* One frame: damage of rows y0..y1-1 marked m, then its read issued. */
@@ -295,28 +286,30 @@ test_whole_and_kept(void)
 	struct fc_band	b[FC_BANDS];
 
 	reset(1);
-	CHECK(frame(1, 4, 6) == 0 && fc.slot[0].nb == 1 &&
+	tally_check(frame(1, 4, 6) == 0 && fc.slot[0].nb == 1 &&
 	    fc.slot[0].b[0].h == H, "whole: the first frame is read whole");
 	g.signaled[0] = 1;
-	CHECK(fc_poll(&fc) == 1 && g.sends == 1 && rows_are(0, H, 1),
+	tally_check(fc_poll(&fc) == 1 && g.sends == 1 && rows_are(0, H, 1),
 	    "whole: copied, FRAME_DAMAGE sent after the copy");
-	CHECK(frame(2, 4, 6) == 0 && fc.slot[1].nb == 1 &&
+	tally_check(frame(2, 4, 6) == 0 && fc.slot[1].nb == 1 &&
 	    fc.slot[1].b[0].y == 4 && fc.slot[1].b[0].h == 2,
 	    "kept: the next reads its bands alone");
 	g.signaled[1] = 1;
-	CHECK(fc_poll(&fc) == 1 && rows_are(0, 4, 1) && rows_are(4, 6, 2) &&
+	tally_check(fc_poll(&fc) == 1 && rows_are(0, 4, 1) && rows_are(4, 6,
+	    2) &&
 	    rows_are(6, H, 1), "kept: only the bands' rows copied");
 
 	/* A new size, OUTPUT_SIZE and a loss drop the slots, read whole. */
 	g.mark = 3;
 	(void)frame(3, 0, 1);
 	fc_drop(&fc);
-	CHECK(fc.n == 0 && fc_take(&fc, H, b) == 1 && b[0].h == H,
+	tally_check(fc.n == 0 && fc_take(&fc, H, b) == 1 && b[0].h == H,
 	    "whole: OUTPUT_SIZE or a loss drops every slot, reads whole");
 	fc_whole(&fc);
-	CHECK(fc_take(&fc, H, b) == 1 && b[0].h == H,
+	tally_check(fc_take(&fc, H, b) == 1 && b[0].h == H,
 	    "whole: a BUF_FORMATS reads whole");
-	CHECK(frame(3, 0, 1) == 0 && fc_issue(&fc, W / 2, H, 0, WIN) == 0 &&
+	tally_check(frame(3, 0, 1) == 0 && fc_issue(&fc, W / 2, H, 0,
+	    WIN) == 0 &&
 	    fc.n == 1 && fc.slot[fc.head].b[0].h == H,
 	    "whole: a new size drops the slots out and reads whole");
 
@@ -324,28 +317,28 @@ test_whole_and_kept(void)
 	reset(1);
 	(void)frame(1, 0, H);
 	(void)frame(2, 0, 1);
-	CHECK(frame(3, 10, 12) == 1 && fc.st.not_read == 1,
+	tally_check(frame(3, 10, 12) == 1 && fc.st.not_read == 1,
 	    "two slots: the third frame not read");
 	g.signaled[0] = g.signaled[1] = 1;
-	CHECK(fc_poll(&fc) == 2 && g.sends == 2,
+	tally_check(fc_poll(&fc) == 2 && g.sends == 2,
 	    "two slots: both copied in one turn, in issue order");
-	CHECK(frame(4, 20, 21) == 0 && fc.slot[fc.head].nb == 2 &&
+	tally_check(frame(4, 20, 21) == 0 && fc.slot[fc.head].nb == 2 &&
 	    fc.slot[fc.head].b[0].y == 10 && fc.slot[fc.head].b[1].y == 20,
 	    "kept: the frame not read is in the next read");
 	g.signaled[fc.head] = 1;
 	(void)fc_poll(&fc);
 	/* A frame built with no mapped window, or not committed: no issue. */
 	fc_damage(&fc, &(struct fc_rect){ 0, 30, W, 2 }, 1, 0, H);
-	CHECK(frame(5, 40, 41) == 0 && fc.slot[fc.head].nb == 2 &&
+	tally_check(frame(5, 40, 41) == 0 && fc.slot[fc.head].nb == 2 &&
 	    fc.slot[fc.head].b[0].y == 30, "kept: a frame not issued (no "
 	    "window, a failed commit) adds its damage to the next read");
 	g.signaled[fc.head] = 1;
 	(void)fc_poll(&fc);
-	CHECK(fc_issue(&fc, 4096, 4096, 0, WIN) == 1 &&
+	tally_check(fc_issue(&fc, 4096, 4096, 0, WIN) == 1 &&
 	    fc_issue(&fc, 0x40000000U, 0x40000000U, 0, WIN) == 1,
 	    "window: a frame larger than the window not read, in 64 bits");
 	(void)frame(6, 2, 3);
-	CHECK(fc.slot[fc.head].nb == 1 && fc.slot[fc.head].b[0].y == 2,
+	tally_check(fc.slot[fc.head].nb == 1 && fc.slot[fc.head].b[0].y == 2,
 	    "window: its damage kept for the next frame that fits");
 }
 
@@ -355,21 +348,23 @@ test_fences(void)
 	reset(0);
 	g.need_flush = 1;
 	(void)frame(1, 0, H);
-	CHECK(fc_watch_fd(&fc) == -1 && fc_wants_timer(&fc) &&
+	tally_check(fc_watch_fd(&fc) == -1 && fc_wants_timer(&fc) &&
 	    !g.order_bad && g.flushed && !g.begun,
 	    "gl sync: flushed right after its fence, the state put back, the "
 	    "2 ms timer wanted");
 	g.signaled[0] = 1;
-	CHECK(fc_poll(&fc) == 1 && g.sends == 1,
+	tally_check(fc_poll(&fc) == 1 && g.sends == 1,
 	    "gl sync: a fence that signals only once flushed: copied");
-	CHECK(!fc_wants_timer(&fc), "gl sync: none out, no timer: an idle "
+	tally_check(!fc_wants_timer(&fc),
+	    "gl sync: none out, no timer: an idle "
 	    "session's last frame copied by the timer alone");
 
 	reset(1);
 	(void)frame(1, 0, H);
-	CHECK(fc_watch_fd(&fc) == 100 && !fc_wants_timer(&fc) && !g.flushed,
+	tally_check(fc_watch_fd(&fc) == 100 && !fc_wants_timer(&fc) &&
+	    !g.flushed,
 	    "sync file: watched, no flush, no timer");
-	CHECK(fc_poll(&fc) == 0 && g.sends == 0,
+	tally_check(fc_poll(&fc) == 0 && g.sends == 0,
 	    "sync file: not signaled, nothing copied, nothing waited on");
 
 	/* An error, a reset, a map that fails: all dropped, nothing sent. */
@@ -378,29 +373,29 @@ test_fences(void)
 	(void)frame(2, 0, 1);
 	g.signaled[0] = g.signaled[1] = 1;
 	g.ready_err = 1;
-	CHECK(fc_poll(&fc) == 0 && g.sends == 0 && fc.n == 0 &&
+	tally_check(fc_poll(&fc) == 0 && g.sends == 0 && fc.n == 0 &&
 	    g.releases == 2 && fc.whole, "lost: a fence ended in error or a "
 	    "reset: every slot dropped, no FRAME_DAMAGE, the next read whole");
 	reset(1);
 	(void)frame(1, 0, H);
 	g.signaled[0] = 1;
 	g.map_null = 1;
-	CHECK(fc_poll(&fc) == 0 && g.sends == 0 && fc.n == 0 && fc.whole,
+	tally_check(fc_poll(&fc) == 0 && g.sends == 0 && fc.n == 0 && fc.whole,
 	    "lost: a map that fails: dropped, nothing sent, read whole");
 
 	/* A fence that never signals: no wait, later frames not read. */
 	reset(1);
 	(void)frame(1, 0, H);
 	(void)frame(2, 0, 1);
-	CHECK(frame(3, 0, 1) == 1 && frame(4, 0, 1) == 1 &&
+	tally_check(frame(3, 0, 1) == 1 && frame(4, 0, 1) == 1 &&
 	    fc.st.not_read == 2, "late: every later frame not read");
 	g.now += FC_LATE_US - 1;
 	(void)fc_poll(&fc);
-	CHECK(g.nsaid == 0, "late: nothing said before 1 s");
+	tally_check(g.nsaid == 0, "late: nothing said before 1 s");
 	g.now += 1;
 	(void)fc_poll(&fc);
 	(void)fc_poll(&fc);
-	CHECK(g.nsaid == 1 && strcmp(g.said[0],
+	tally_check(g.nsaid == 1 && strcmp(g.said[0],
 	    "copy-out: a read 1 s late") == 0, "late: said once at 1 s");
 }
 
@@ -417,7 +412,7 @@ test_bytes_and_line(void)
 	(void)frame(2, 40, 41);
 	g.signaled[fc.head] = 1;
 	(void)fc_poll(&fc);
-	CHECK(fc.st.bytes == (uint64_t)(H + 2) * W * 4,
+	tally_check(fc.st.bytes == (uint64_t)(H + 2) * W * 4,
 	    "bytes: the rows copied counted, not the 38 rows between mapped");
 	reset(1);
 	for (i = 0; i < 600; i++) {
@@ -430,7 +425,8 @@ test_bytes_and_line(void)
 		if (i < 599 && g.nsaid != 0)
 			ok = 0;
 	}
-	CHECK(ok && g.nsaid == 1 && strncmp(g.said[0], "copy-out: 600 frames,"
+	tally_check(ok && g.nsaid == 1 && strncmp(g.said[0],
+	    "copy-out: 600 frames,"
 	    " issue p99 ", 32) == 0 && strstr(g.said[0], ", fence native") !=
 	    NULL && fc.st.ncopy == 0, "line: once at 600 copies, the "
 	    "samples started again");
@@ -440,11 +436,11 @@ test_bytes_and_line(void)
 int
 main(void)
 {
+	tally_unplanned();
 	fprintf(stderr, "=== frame_copy ===\n");
 	test_bands();
 	test_whole_and_kept();
 	test_fences();
 	test_bytes_and_line();
-	fprintf(stderr, "%d/%d passed\n", tests - failures, tests);
-	return (failures != 0);
+	return (tally_done());
 }

@@ -47,6 +47,7 @@
 #include "lib/libsession/net_switch.h"
 #include "lib/libsession/session.h"
 #include "lib/libsession/session_uid.h"
+#include "tally.h"
 
 #include <sys/wait.h>
 
@@ -60,16 +61,6 @@
 #include <string.h>
 #include <unistd.h>
 
-static int	failures, tests;
-
-#define CHECK(cond, name) do {						\
-	tests++;							\
-	if (!(cond)) {							\
-		fprintf(stderr, "FAIL: %s\n", (name));			\
-		failures++;						\
-	} else								\
-		fprintf(stderr, "ok: %s\n", (name));			\
-} while (0)
 
 /* argv as one string, each word after a space. */
 static void
@@ -95,7 +86,8 @@ test_config(void)
 	int			keep[SESSION_KEEP_MAX], n;
 
 	fprintf(stderr, "--- the configs ---\n");
-	CHECK(mon_screen_config(&cfg, "/bin/true", err, sizeof(err)) == 0 &&
+	tally_check(mon_screen_config(&cfg, "/bin/true", err,
+	    sizeof(err)) == 0 &&
 	    strcmp(cfg.name, SCREEN_NAME) == 0 && cfg.screen &&
 	    cfg.session_uid == SCREEN_UID && cfg.run_uid == SCREEN_UID &&
 	    cfg.run_gid == SCREEN_UID && cfg.kind == SESSION_KIND_VM &&
@@ -110,10 +102,10 @@ test_config(void)
 	cfg.gfx_fd = 5;
 	cfg.gfx_end = 6;
 	cfg.bus_fd = 4;
-	CHECK(session_bus_argv(&cfg, av, buf, sizeof(buf)) == 0,
+	tally_check(session_bus_argv(&cfg, av, buf, sizeof(buf)) == 0,
 	    "config: its argv");
 	joined(av, all, sizeof(all));
-	CHECK(strstr(all, " -f 4") != NULL &&
+	tally_check(strstr(all, " -f 4") != NULL &&
 	    strstr(all, " -G nctx -R 5 -E 6") != NULL &&
 	    strstr(all, " -m 536870912") != NULL &&
 	    strstr(all, " -c 2") != NULL && strstr(all, " -u ") == NULL &&
@@ -122,42 +114,42 @@ test_config(void)
 	    "socket and end pipe, its RAM and vCPUs; no user, no network, no "
 	    "gfx VM");
 	n = session_bus_fds(&cfg, keep);
-	CHECK(n == 3 && keep[0] == 4 && keep[1] == 5 && keep[2] == 6,
+	tally_check(n == 3 && keep[0] == 4 && keep[1] == 5 && keep[2] == 6,
 	    "config: it keeps its bus, -R and -E, no more");
 	cfg.gfx_import = 9;
-	CHECK(session_bus_fds(&cfg, keep) == 3,
+	tally_check(session_bus_fds(&cfg, keep) == 3,
 	    "config: the compositor's import end, kept in its config after "
 	    "the launch, is never the VMM's");
 
 	(void)mon_screen_config(&cfg, "/bin/true", err, sizeof(err));
 	cfg.vm_gpu = "venus";
-	CHECK(session_config_validate(&cfg, err, sizeof(err)) == -1,
+	tally_check(session_config_validate(&cfg, err, sizeof(err)) == -1,
 	    "config: the screen on Venus: refused");
 	(void)mon_screen_config(&cfg, "/bin/true", err, sizeof(err));
 	cfg.net = SESSION_NET_NAT;
-	CHECK(session_config_validate(&cfg, err, sizeof(err)) == -1,
+	tally_check(session_config_validate(&cfg, err, sizeof(err)) == -1,
 	    "config: the screen with a network: refused");
 	(void)mon_screen_config(&cfg, "/bin/true", err, sizeof(err));
 	cfg.disk_path = "/x.img";
-	CHECK(session_config_validate(&cfg, err, sizeof(err)) == -1,
+	tally_check(session_config_validate(&cfg, err, sizeof(err)) == -1,
 	    "config: the screen with a disk: refused");
 	(void)mon_screen_config(&cfg, "/bin/true", err, sizeof(err));
 	cfg.screen = 0;
-	CHECK(session_config_validate(&cfg, err, sizeof(err)) == -1,
+	tally_check(session_config_validate(&cfg, err, sizeof(err)) == -1,
 	    "config: its name and uid without the role: refused");
 	(void)mon_screen_config(&cfg, "/bin/true", err, sizeof(err));
 	cfg.session_uid = cfg.run_uid = cfg.run_gid = SCREEN_GFX_UID;
-	CHECK(session_config_validate(&cfg, err, sizeof(err)) == -1,
+	tally_check(session_config_validate(&cfg, err, sizeof(err)) == -1,
 	    "config: the VMM with its vmm-gfx's uid: refused");
 	(void)mon_screen_config(&cfg, "/bin/true", err, sizeof(err));
 	cfg.gfxvm = 1;
-	CHECK(session_config_validate(&cfg, err, sizeof(err)) == -1,
+	tally_check(session_config_validate(&cfg, err, sizeof(err)) == -1,
 	    "config: the screen and the gfx VM's role at once: refused");
 
 	/* Its vmm-gfx, in dom0. */
 	(void)mon_screen_config(&vm, "/bin/true", err, sizeof(err));
 	vm.gfx_import = 9;
-	CHECK(mon_gfx_config(&gcfg, &vm, 0, &gpu, 5, 6, err,
+	tally_check(mon_gfx_config(&gcfg, &vm, 0, &gpu, 5, 6, err,
 	    sizeof(err)) == 0 && strcmp(gcfg.name, SCREEN_GFX_NAME) == 0 &&
 	    gcfg.screen && gcfg.session_uid == SCREEN_GFX_UID &&
 	    gcfg.run_uid == SCREEN_GFX_UID && gcfg.kind == SESSION_KIND_GFX &&
@@ -168,31 +160,32 @@ test_config(void)
 	    session_name_valid(SCREEN_GFX_NAME),
 	    "config: its vmm-gfx: its name and uid, native context, its "
 	    "import channel's end, the vmm-gfx cgroups, a name -n takes");
-	CHECK(session_bus_argv(&gcfg, av, buf, sizeof(buf)) == 0,
+	tally_check(session_bus_argv(&gcfg, av, buf, sizeof(buf)) == 0,
 	    "config: its vmm-gfx's argv");
 	joined(av, all, sizeof(all));
-	CHECK(strcmp(all, " /bin/true -G nctx -R 5 -F 6 -I 9 -n screen-gfx") ==
+	tally_check(strcmp(all,
+	    " /bin/true -G nctx -R 5 -F 6 -I 9 -n screen-gfx") ==
 	    0, "config: -G nctx, its socket, frame channel and import "
 	    "channel");
 	n = session_bus_fds(&gcfg, keep);
-	CHECK(n == 3 && keep[0] == 5 && keep[1] == 6 && keep[2] == 9,
+	tally_check(n == 3 && keep[0] == 5 && keep[1] == 6 && keep[2] == 9,
 	    "config: its vmm-gfx keeps -R, -F and -I");
-	CHECK(mon_gfx_config(&gcfg, &vm, 0, &gpu, 5, 0, err,
+	tally_check(mon_gfx_config(&gcfg, &vm, 0, &gpu, 5, 0, err,
 	    sizeof(err)) == -1, "config: its vmm-gfx with no frame channel: "
 	    "refused");
 	vm.gfx_import = 2;
-	CHECK(mon_gfx_config(&gcfg, &vm, 0, &gpu, 5, 6, err,
+	tally_check(mon_gfx_config(&gcfg, &vm, 0, &gpu, 5, 6, err,
 	    sizeof(err)) == -1, "config: -I on stdio: refused");
 	vm.gfx_import = 6;
-	CHECK(mon_gfx_config(&gcfg, &vm, 0, &gpu, 5, 6, err,
+	tally_check(mon_gfx_config(&gcfg, &vm, 0, &gpu, 5, 6, err,
 	    sizeof(err)) == -1, "config: -I the frame channel's: refused");
 	vm.gfx_import = 0;
-	CHECK(mon_gfx_config(&gcfg, &vm, 0, &gpu, 5, 6, err,
+	tally_check(mon_gfx_config(&gcfg, &vm, 0, &gpu, 5, 6, err,
 	    sizeof(err)) == -1, "config: its vmm-gfx with no import channel: "
 	    "refused");
 	vm.gfx_import = 9;
 	vm.vm_gpu = "venus";
-	CHECK(mon_gfx_config(&gcfg, &vm, 0, &gpu, 5, 6, err,
+	tally_check(mon_gfx_config(&gcfg, &vm, 0, &gpu, 5, 6, err,
 	    sizeof(err)) == -1, "config: its vmm-gfx on Venus: refused");
 
 	/* A VM's vmm-gfx: no -I, no screen's name or uid. */
@@ -200,21 +193,22 @@ test_config(void)
 	vm.name = "w1";
 	vm.kind = SESSION_KIND_VM;
 	vm.vm_gpu = "nctx";
-	CHECK(mon_gfx_config(&gcfg, &vm, 3, &gpu, 5, 6, err,
+	tally_check(mon_gfx_config(&gcfg, &vm, 3, &gpu, 5, 6, err,
 	    sizeof(err)) == 0 && gcfg.gfx_import == 0 && !gcfg.screen,
 	    "config: a VM's vmm-gfx has no import channel");
 	gcfg.gfx_import = 9;
-	CHECK(session_config_validate(&gcfg, err, sizeof(err)) == -1,
+	tally_check(session_config_validate(&gcfg, err, sizeof(err)) == -1,
 	    "config: a VM's vmm-gfx with -I: refused");
 	(void)mon_gfx_config(&gcfg, &vm, 3, &gpu, 5, 6, err, sizeof(err));
 	gcfg.name = SCREEN_GFX_NAME;
-	CHECK(session_config_validate(&gcfg, err, sizeof(err)) == -1,
+	tally_check(session_config_validate(&gcfg, err, sizeof(err)) == -1,
 	    "config: a VM's vmm-gfx named the screen's: refused");
 	(void)mon_gfx_config(&gcfg, &vm, 3, &gpu, 5, 6, err, sizeof(err));
 	gcfg.session_uid = gcfg.run_uid = gcfg.run_gid = SCREEN_GFX_UID;
-	CHECK(session_config_validate(&gcfg, err, sizeof(err)) == -1,
+	tally_check(session_config_validate(&gcfg, err, sizeof(err)) == -1,
 	    "config: a VM's vmm-gfx with the screen's uid: refused");
-	CHECK(SCREEN_UID < SESSION_UID_FLOOR && SCREEN_GFX_UID != SCREEN_UID &&
+	tally_check(SCREEN_UID < SESSION_UID_FLOOR &&
+	    SCREEN_GFX_UID != SCREEN_UID &&
 	    SCREEN_UID != GFXVM_VMM_UID &&
 	    SCREEN_UID != NET_TRUNK_UID,
 	    "config: the screen's uids below the floor, each its own");
@@ -230,16 +224,17 @@ test_book(void)
 
 	fprintf(stderr, "--- the book ---\n");
 	mon_screen_init(&s);
-	CHECK(mon_screen_due_ms(&s, 0, now) == MON_SCREEN_NOT_DUE &&
+	tally_check(mon_screen_due_ms(&s, 0, now) == MON_SCREEN_NOT_DUE &&
 	    mon_screen_due_ms(&s, 1, now) == 0 && !mon_screen_running(&s),
 	    "book: due at once when on, never when off");
 	mon_screen_started(&s, 4242, now);
-	CHECK(mon_screen_running(&s) &&
+	tally_check(mon_screen_running(&s) &&
 	    mon_screen_due_ms(&s, 1, now) == MON_SCREEN_NOT_DUE,
 	    "book: running, not due again");
-	CHECK(mon_screen_reaped(&s, 4243, now) == 0 && mon_screen_running(&s),
+	tally_check(mon_screen_reaped(&s, 4243, now) == 0 &&
+	    mon_screen_running(&s),
 	    "book: another pid is not its");
-	CHECK(mon_screen_reaped(&s, 4242, now + 10) == 1 &&
+	tally_check(mon_screen_reaped(&s, 4242, now + 10) == 1 &&
 	    !mon_screen_running(&s) &&
 	    mon_screen_due_ms(&s, 1, now + 10) == SCREEN_RETRY_MS,
 	    "book: an end waits SCREEN_RETRY_MS");
@@ -251,15 +246,15 @@ test_book(void)
 		if (mon_screen_due_ms(&s, 1, now + 10) != w)
 			break;
 	}
-	CHECK(i == 8 && w == SCREEN_BACKOFF_MS,
+	tally_check(i == 8 && w == SCREEN_BACKOFF_MS,
 	    "book: each end in a row doubles the wait, up to "
 	    "SCREEN_BACKOFF_MS");
-	CHECK(mon_screen_capped(&s) == 1 && mon_screen_capped(&s) == 0,
+	tally_check(mon_screen_capped(&s) == 1 && mon_screen_capped(&s) == 0,
 	    "book: the longest wait said once");
 	now += 100000;
 	mon_screen_started(&s, 4242, now);
 	(void)mon_screen_reaped(&s, 4242, now + SCREEN_STABLE_MS);
-	CHECK(mon_screen_due_ms(&s, 1, now + SCREEN_STABLE_MS) ==
+	tally_check(mon_screen_due_ms(&s, 1, now + SCREEN_STABLE_MS) ==
 	    SCREEN_RETRY_MS && mon_screen_capped(&s) == 0,
 	    "book: a run of SCREEN_STABLE_MS resets the wait");
 
@@ -274,11 +269,11 @@ test_book(void)
 	}
 	mon_screen_started(&s, gfx, now);
 	mon_screen_take(&s);
-	CHECK(s.killed && !mon_screen_running(&s) &&
+	tally_check(s.killed && !mon_screen_running(&s) &&
 	    waitpid(gfx, &i, 0) == gfx && WIFSIGNALED(i) &&
 	    WTERMSIG(i) == SIGKILL, "book: a take kills its VMM");
 	(void)mon_screen_reaped(&s, gfx, now + 2 * SCREEN_STABLE_MS);
-	CHECK(mon_screen_due_ms(&s, 1, now + 2 * SCREEN_STABLE_MS) ==
+	tally_check(mon_screen_due_ms(&s, 1, now + 2 * SCREEN_STABLE_MS) ==
 	    8 * SCREEN_RETRY_MS, "book: a take's end after a long run "
 	    "resets nothing; the wait doubles on");
 
@@ -300,17 +295,17 @@ test_book(void)
 	}
 	(void)kill(gfx, SIGKILL);
 	(void)waitpid(gfx, NULL, 0);
-	CHECK(mon_screen_gfx_reaped(&s, gfx, now) == 1 && s.killed &&
+	tally_check(mon_screen_gfx_reaped(&s, gfx, now) == 1 && s.killed &&
 	    waitpid(s.pid, &i, 0) == s.pid && WIFSIGNALED(i),
 	    "book: its vmm-gfx's end kills its VMM");
-	CHECK(mon_screen_gfx_reaped(&s, gfx + 1, now) == 0,
+	tally_check(mon_screen_gfx_reaped(&s, gfx + 1, now) == 0,
 	    "book: another pid is not its vmm-gfx");
-	CHECK(mon_screen_reaped(&s, s.pid, now) == 1 &&
+	tally_check(mon_screen_reaped(&s, s.pid, now) == 1 &&
 	    mon_screen_due_ms(&s, 1, now) == SCREEN_RETRY_MS,
 	    "book: then its VMM's reap, and the wait");
 	s.gfx.gone = 0;
 	s.gfx.pid = 77;
-	CHECK(mon_screen_due_ms(&s, 1, now + SCREEN_BACKOFF_MS) ==
+	tally_check(mon_screen_due_ms(&s, 1, now + SCREEN_BACKOFF_MS) ==
 	    MON_SCREEN_NOT_DUE, "book: not due while the last vmm-gfx is "
 	    "still to reap");
 }
@@ -323,25 +318,29 @@ test_named(void)
 
 	fprintf(stderr, "--- the named ---\n");
 	mon_screen_init(&s);
-	CHECK(mon_screen_ended(&s, a | b) == 0 &&
+	tally_check(mon_screen_ended(&s, a | b) == 0 &&
 	    mon_screen_ended(&s, a | b) == 0,
 	    "named: two ends with its sources up: no one yet");
-	CHECK(mon_screen_ended(&s, a | b) == (a | b),
+	tally_check(mon_screen_ended(&s, a | b) == (a | b),
 	    "named: the third in a row names each");
-	CHECK(mon_screen_ended(&s, a) == 0 && mon_screen_ended(&s, a) == 0 &&
+	tally_check(mon_screen_ended(&s, a) == 0 && mon_screen_ended(&s,
+	    a) == 0 &&
 	    mon_screen_ended(&s, a) == a, "named: named again only after "
 	    "three more");
 	(void)mon_screen_ended(&s, a | b);
 	(void)mon_screen_ended(&s, a | b);
-	CHECK(mon_screen_ended(&s, 0) == 0 && mon_screen_ended(&s, a | b) == 0,
+	tally_check(mon_screen_ended(&s, 0) == 0 && mon_screen_ended(&s,
+	    a | b) == 0,
 	    "named: an end without its sources starts its count over");
 	(void)mon_screen_ended(&s, a);
 	mon_screen_forget(&s, 3);
-	CHECK(mon_screen_ended(&s, a) == 0, "named: a session's end forgets "
+	tally_check(mon_screen_ended(&s, a) == 0,
+	    "named: a session's end forgets "
 	    "its count");
 	mon_screen_forget(&s, -1);
 	mon_screen_forget(&s, MONITOR_MAX_SESSIONS);
-	CHECK(mon_screen_ended(&s, 1ULL << (MONITOR_MAX_SESSIONS - 1)) == 0,
+	tally_check(mon_screen_ended(&s,
+	    1ULL << (MONITOR_MAX_SESSIONS - 1)) == 0,
 	    "named: the last index counts; out of range forgets nothing");
 }
 
@@ -372,45 +371,46 @@ test_off(void)
 	box.g[0].fi = 0;
 	box.g[0].row[gpu_path_slot(GPU_NCTX)] = &row;
 	box.box = GPU_BOX_READ;
-	CHECK(mon_screen_off(&box, 1, 1, "", 0, why, sizeof(why)) == 0,
+	tally_check(mon_screen_off(&box, 1, 1, "", 0, why, sizeof(why)) == 0,
 	    "off: i915 with its render node, the gate, no trip: it starts");
 	box.box = GPU_BOX_NOT_PID1;
-	CHECK(mon_screen_off(&box, 1, 1, "", 0, why, sizeof(why)) ==
+	tally_check(mon_screen_off(&box, 1, 1, "", 0, why, sizeof(why)) ==
 	    MON_SCREEN_OFF_DEV && strstr(why, "dev run") != NULL,
 	    "off: a dev run: no start, no band");
 	box.box = GPU_BOX_NO_DISPLAY;
-	CHECK(mon_screen_off(&box, 1, 1, "", 0, why, sizeof(why)) ==
+	tally_check(mon_screen_off(&box, 1, 1, "", 0, why, sizeof(why)) ==
 	    ALERT_SCREEN_OFF_GPU, "off: no display GPU: its band");
 	box.box = GPU_BOX_READ;
 	box.disp = -1;
-	CHECK(mon_screen_off(&box, 1, 1, "", 0, why, sizeof(why)) ==
+	tally_check(mon_screen_off(&box, 1, 1, "", 0, why, sizeof(why)) ==
 	    ALERT_SCREEN_OFF_GPU, "off: none found as the display: its band");
 	box.disp = 0;
 	(void)strlcpy(fn[0].drv, "amdgpu", sizeof(fn[0].drv));
-	CHECK(mon_screen_off(&box, 1, 1, "", 0, why, sizeof(why)) ==
+	tally_check(mon_screen_off(&box, 1, 1, "", 0, why, sizeof(why)) ==
 	    ALERT_SCREEN_OFF_GPU && strstr(why, "i915") != NULL,
 	    "off: a display GPU on another driver: its band, i915 named");
 	(void)strlcpy(fn[0].drv, "i915", sizeof(fn[0].drv));
-	CHECK(mon_screen_off(&box, 0, 1, "", 0, why, sizeof(why)) ==
+	tally_check(mon_screen_off(&box, 0, 1, "", 0, why, sizeof(why)) ==
 	    ALERT_SCREEN_OFF_GPU, "off: i915 with no render node: its band");
 	row.state = GPU_UNMEASURED;
-	CHECK(mon_screen_off(&box, 1, 1, "", 0, why, sizeof(why)) ==
+	tally_check(mon_screen_off(&box, 1, 1, "", 0, why, sizeof(why)) ==
 	    ALERT_SCREEN_OFF_GPU, "off: i915 whose row does not allow native "
 	    "context (not generation 12): its band");
 	box.g[0].row[gpu_path_slot(GPU_NCTX)] = NULL;
-	CHECK(mon_screen_off(&box, 1, 1, "", 0, why, sizeof(why)) ==
+	tally_check(mon_screen_off(&box, 1, 1, "", 0, why, sizeof(why)) ==
 	    ALERT_SCREEN_OFF_GPU, "off: i915 with no native-context row: "
 	    "its band");
 	row.state = GPU_ALLOWED;
 	box.g[0].row[gpu_path_slot(GPU_NCTX)] = &row;
-	CHECK(mon_screen_off(&box, 0, 0, "x", 1, why, sizeof(why)) ==
+	tally_check(mon_screen_off(&box, 0, 0, "x", 1, why, sizeof(why)) ==
 	    ALERT_SCREEN_OFF_GPU, "off: the GPU named before the gate and "
 	    "the trip");
-	CHECK(mon_screen_off(&box, 1, 0, "i915's hang check is off", 1, why,
+	tally_check(mon_screen_off(&box, 1, 0, "i915's hang check is off", 1,
+	    why,
 	    sizeof(why)) == ALERT_SCREEN_OFF_GATE &&
 	    strstr(why, "i915's hang check is off") != NULL,
 	    "off: the gate fails: its band, the gate's reason in the line");
-	CHECK(mon_screen_off(&box, 1, 1, "", 1, why, sizeof(why)) ==
+	tally_check(mon_screen_off(&box, 1, 1, "", 1, why, sizeof(why)) ==
 	    ALERT_GPU_HANGS_OFF && strstr(why, "until reboot") != NULL,
 	    "off: the trip: the trip's band, said until reboot");
 }
@@ -429,7 +429,7 @@ test_ends(void)
 	mon_screen_started(&s, 4242, 1000);
 	gen = s.gen;
 	mon_screen_started(&s, 4243, 2000);
-	CHECK(gen != 0 && s.gen == gen + 1, "ends: each start a new gen");
+	tally_check(gen != 0 && s.gen == gen + 1, "ends: each start a new gen");
 	if (mon_sync_pair(ch) != 0) {
 		perror("mon_sync_pair");
 		exit(1);
@@ -438,7 +438,7 @@ test_ends(void)
 		if ((fd[i] = open("/dev/null", O_RDONLY | O_CLOEXEC)) < 0 ||
 		    fstat(fd[i], &st[i]) != 0)
 			exit(1);
-	CHECK(mon_screen_ends(&s, ch[0], fd) == 0 && fd[0] == -1 &&
+	tally_check(mon_screen_ends(&s, ch[0], fd) == 0 && fd[0] == -1 &&
 	    fd[1] == -1 && fd[2] == -1, "ends: sent, each closed here");
 	for (i = 0; i < 3; i++) {
 		rfd = -1;
@@ -451,17 +451,18 @@ test_ends(void)
 		if (rfd >= 0)
 			(void)close(rfd);
 	}
-	CHECK(ok, "ends: three SCREEN records, bus, frame, import, in order, "
+	tally_check(ok,
+	    "ends: three SCREEN records, bus, frame, import, in order, "
 	    "each with its descriptor, each one the compositor takes");
 	for (i = 0; i < 3; i++)
 		fd[i] = open("/dev/null", O_RDONLY | O_CLOEXEC);
 	(void)close(ch[1]);
-	CHECK(mon_screen_ends(&s, ch[0], fd) == -1 && fd[0] == -1 &&
+	tally_check(mon_screen_ends(&s, ch[0], fd) == -1 && fd[0] == -1 &&
 	    fd[1] == -1 && fd[2] == -1, "ends: the compositor's end gone: "
 	    "-1, each closed still");
 	for (i = 0; i < 3; i++)
 		fd[i] = open("/dev/null", O_RDONLY | O_CLOEXEC);
-	CHECK(mon_screen_ends(&s, -1, fd) == -1 && fd[2] == -1,
+	tally_check(mon_screen_ends(&s, -1, fd) == -1 && fd[2] == -1,
 	    "ends: no channel: -1, each closed");
 	(void)close(ch[0]);
 }
@@ -469,11 +470,11 @@ test_ends(void)
 int
 main(void)
 {
+	tally_unplanned();
 	test_config();
 	test_book();
 	test_named();
 	test_off();
 	test_ends();
-	fprintf(stderr, "%d of %d passed\n", tests - failures, tests);
-	return (failures != 0);
+	return (tally_done());
 }

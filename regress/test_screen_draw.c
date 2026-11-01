@@ -28,6 +28,7 @@
  */
 
 #include "bin/scrotwmd/screen_draw.h"
+#include "tally.h"
 
 #include <sys/mman.h>
 
@@ -47,19 +48,6 @@
 #define XRGB	0x34325258
 #define ARGB	0x34325241
 
-static int	failures, tests;
-
-static void
-check(int cond, const char *what)
-{
-	tests++;
-	if (cond)
-		printf("  PASS: %s\n", what);
-	else {
-		printf("  FAIL: %s\n", what);
-		failures++;
-	}
-}
 
 /* A frame buffer in memory, XRGB8888, the renderer's to write. */
 struct tbuf {
@@ -263,14 +251,15 @@ test_rects(struct scr *s)
 	scr_frame_init(&f, 8, 8);
 	it[0] = item_rect(0, 0, 4, 4, RED);
 	it[1] = item_rect(2, 2, 4, 4, GREEN);
-	check(scene(s, &f, 1, it, 2, NULL, 0) == NULL, "a SCENE of two "
+	tally_check(scene(s, &f, 1, it, 2, NULL, 0) == NULL, "a SCENE of two "
 	    "rectangles taken");
-	check(draw(s, &f, b) == NULL, "drawn");
-	check(px(b, 0, 0) == 0xff0000 && px(b, 3, 1) == 0xff0000,
+	tally_check(draw(s, &f, b) == NULL, "drawn");
+	tally_check(px(b, 0, 0) == 0xff0000 && px(b, 3, 1) == 0xff0000,
 	    "the first rectangle red");
-	check(px(b, 2, 2) == 0x00ff00 && px(b, 5, 5) == 0x00ff00,
+	tally_check(px(b, 2, 2) == 0x00ff00 && px(b, 5, 5) == 0x00ff00,
 	    "the second over it, green");
-	check(px(b, 7, 7) == 0 && px(b, 6, 0) == 0, "black where none is");
+	tally_check(px(b, 7, 7) == 0 && px(b, 6, 0) == 0,
+	    "black where none is");
 	wlr_buffer_drop(&b->base);
 	scr_frame_fini(&f);
 }
@@ -293,7 +282,7 @@ test_transforms(struct scr *s)
 	int			 t, u, ok;
 
 	printf("transforms\n");
-	check(src_add(s, 10, 2, 2, XRGB, p, 0, NULL) == NULL,
+	tally_check(src_add(s, 10, 2, 2, XRGB, p, 0, NULL) == NULL,
 	    "a source of four colors held");
 	scr_frame_init(&f, 2, 2);
 	for (t = 0; t < 8; t++) {
@@ -312,7 +301,7 @@ test_transforms(struct scr *s)
 		}
 		(void)snprintf(what, sizeof(what), "transform %d: each pixel "
 		    "where its inverse puts it", t);
-		check(ok, what);
+		tally_check(ok, "%s", what);
 	}
 	scr_frame_fini(&f);
 	wlr_buffer_drop(&b->base);
@@ -353,14 +342,14 @@ test_item_damage(void)
 		e = pixman_region32_extents(&d);
 		(void)snprintf(what, sizeof(what), "transform %d: source "
 		    "pixel (5, 1) and its neighbours alone", t);
-		check(pixman_region32_contains_point(&d, 5, 1, NULL) &&
-		    e->x1 >= 4 && e->x2 <= 7 && e->y1 >= 0 && e->y2 <= 3, what);
+		tally_check(pixman_region32_contains_point(&d, 5, 1, NULL) &&
+		    e->x1 >= 4 && e->x2 <= 7 && e->y1 >= 0 && e->y2 <= 3, "%s", what);
 	}
 	pixman_region32_clear(&chg);
 	pixman_region32_union_rect(&chg, &chg, 0, 0, 2, 2);
 	it = item_src(1, 8, 4, 3, 5, 16, 8);
 	scr_item_damage(&it, &chg, &d);
-	check(!pixman_region32_not_empty(&d), "damage outside the item: "
+	tally_check(!pixman_region32_not_empty(&d), "damage outside the item: "
 	    "nothing");
 	pixman_region32_fini(&chg);
 	pixman_region32_fini(&d);
@@ -385,40 +374,40 @@ test_modes(struct scr *s)
 
 	printf("opacity, filter, opaque, source box\n");
 	scr_frame_init(&f, 4, 1);
-	check(src_add(s, 20, 1, 1, XRGB, white, 0, NULL) == NULL &&
+	tally_check(src_add(s, 20, 1, 1, XRGB, white, 0, NULL) == NULL &&
 	    src_add(s, 21, 2, 1, XRGB, two, 0, NULL) == NULL &&
 	    src_add(s, 22, 1, 1, ARGB, half, 0, NULL) == NULL,
 	    "three sources held");
 	it[0] = item_src(20, 1, 1, 0, 0, 4, 1);
 	it[0].alpha = 32768;
-	check(scene(s, &f, 1, it, 1, NULL, 0) == NULL &&
+	tally_check(scene(s, &f, 1, it, 1, NULL, 0) == NULL &&
 	    draw(s, &f, b) == NULL, "white at half opacity drawn");
 	g = px(b, 1, 0);
-	check((g & 0xff) >= 0x7e && (g & 0xff) <= 0x81 &&
+	tally_check((g & 0xff) >= 0x7e && (g & 0xff) <= 0x81 &&
 	    g == ((g & 0xff) * 0x010101), "grey, about half");
 	it[0] = item_src(21, 2, 1, 0, 0, 4, 1);
-	check(scene(s, &f, 2, it, 1, NULL, 0) == NULL &&
+	tally_check(scene(s, &f, 2, it, 1, NULL, 0) == NULL &&
 	    draw(s, &f, b) == NULL && px(b, 0, 0) == 0xff0000 &&
 	    px(b, 1, 0) == 0xff0000 && px(b, 2, 0) == 0x0000ff &&
 	    px(b, 3, 0) == 0x0000ff, "nearest: each pixel twice");
 	it[0].filter = 0;
-	check(scene(s, &f, 3, it, 1, NULL, 0) == NULL &&
+	tally_check(scene(s, &f, 3, it, 1, NULL, 0) == NULL &&
 	    draw(s, &f, b) == NULL && px(b, 1, 0) != 0xff0000 &&
 	    px(b, 1, 0) != 0x0000ff, "bilinear: blended between them");
 	it[0] = item_rect(0, 0, 4, 1, RED);
 	it[1] = item_src(22, 1, 1, 0, 0, 4, 1);
-	check(scene(s, &f, 4, it, 2, NULL, 0) == NULL &&
+	tally_check(scene(s, &f, 4, it, 2, NULL, 0) == NULL &&
 	    draw(s, &f, b) == NULL, "half-transparent over red drawn");
 	g = px(b, 0, 0);
-	check((g >> 16) >= 0xbe && (g >> 16) <= 0xc1 &&
+	tally_check((g >> 16) >= 0xbe && (g >> 16) <= 0xc1 &&
 	    (g & 0xffff) == 0x4040, "blended: red under it");
 	it[1].opaque = 1;
-	check(scene(s, &f, 5, it, 2, NULL, 0) == NULL &&
+	tally_check(scene(s, &f, 5, it, 2, NULL, 0) == NULL &&
 	    draw(s, &f, b) == NULL && px(b, 0, 0) == 0x404040,
 	    "opaque: the pixel alone, nothing under it");
 	it[0] = item_src(21, 1, 1, 0, 0, 4, 1);
 	it[0].sx = 1;
-	check(scene(s, &f, 6, it, 1, NULL, 0) == NULL &&
+	tally_check(scene(s, &f, 6, it, 1, NULL, 0) == NULL &&
 	    draw(s, &f, b) == NULL && px(b, 0, 0) == 0x0000ff &&
 	    px(b, 3, 0) == 0x0000ff, "the source box: its right half alone");
 	scr_frame_fini(&f);
@@ -446,14 +435,14 @@ test_age(struct scr *s)
 	printf("damage by buffer age\n");
 	for (i = 0; i < 16; i++)
 		p[i] = 0x101010;
-	check(src_add(s, 30, 4, 4, XRGB, p, 4096, &m) == NULL,
+	tally_check(src_add(s, 30, 4, 4, XRGB, p, 4096, &m) == NULL,
 	    "a source in a window of its memfd held");
 	scr_frame_init(&f, 4, 4);
 	it[0] = item_src(30, 4, 4, 0, 0, 4, 4);
-	check(scene(s, &f, 1, it, 1, NULL, 0) == NULL &&
+	tally_check(scene(s, &f, 1, it, 1, NULL, 0) == NULL &&
 	    draw(s, &f, a) == NULL && draw(s, &f, b) == NULL,
 	    "frame 1 whole into A and B");
-	check(px(a, 1, 1) == 0x101010 && px(b, 1, 1) == 0x101010,
+	tally_check(px(a, 1, 1) == 0x101010 && px(b, 1, 1) == 0x101010,
 	    "the source's pixels in both");
 	b->px[1 * 4 + 1] = 0xabcdef;
 	b->px[2 * 4 + 2] = 0xabcdef;
@@ -462,16 +451,16 @@ test_age(struct scr *s)
 	d.y = 0;
 	d.width = 1;
 	d.height = 4;
-	check(scene(s, &f, 2, it, 2, &d, 1) == NULL &&
+	tally_check(scene(s, &f, 2, it, 2, &d, 1) == NULL &&
 	    draw(s, &f, a) == NULL && px(a, 0, 0) == 0xff0000,
 	    "frame 2 into A: its left column red");
 	it[2] = item_rect(3, 0, 1, 4, GREEN);
 	d.x = 3;
-	check(scene(s, &f, 3, it, 3, &d, 1) == NULL &&
+	tally_check(scene(s, &f, 3, it, 3, &d, 1) == NULL &&
 	    draw(s, &f, b) == NULL, "frame 3 into B");
-	check(px(b, 0, 2) == 0xff0000 && px(b, 3, 2) == 0x00ff00,
+	tally_check(px(b, 0, 2) == 0xff0000 && px(b, 3, 2) == 0x00ff00,
 	    "B: frame 2's damage and frame 3's both drawn");
-	check(px(b, 1, 1) == 0xabcdef && px(b, 2, 2) == 0xabcdef,
+	tally_check(px(b, 1, 1) == 0xabcdef && px(b, 2, 2) == 0xabcdef,
 	    "B: where neither changed, not drawn");
 	m[1 * 4 + 1] = 0x202020;
 	m[1 * 4 + 2] = 0x303030;
@@ -479,7 +468,7 @@ test_age(struct scr *s)
 	d.y = 1;
 	d.width = 1;
 	d.height = 1;
-	check(scene(s, &f, 4, it, 3, &d, 1) == NULL &&
+	tally_check(scene(s, &f, 4, it, 3, &d, 1) == NULL &&
 	    draw(s, &f, a) == NULL && px(a, 1, 1) == 0x202020,
 	    "the source's new pixel drawn at its damage");
 	scr_frame_fini(&f);
@@ -506,19 +495,21 @@ test_refused(struct scr *s)
 	printf("refused SCENEs\n");
 	scr_frame_init(&f, 4, 4);
 	it[0] = item_rect(0, 0, 4, 4, RED);
-	check(scene(s, &f, 1, it, 1, NULL, 0) == NULL &&
+	tally_check(scene(s, &f, 1, it, 1, NULL, 0) == NULL &&
 	    draw(s, &f, b) == NULL && px(b, 1, 1) == 0xff0000,
 	    "a good frame: red");
 	it[0] = item_src(99, 1, 1, 0, 0, 4, 4);
-	check(scene(s, &f, 2, it, 1, NULL, 0) != NULL, "an id not held: "
+	tally_check(scene(s, &f, 2, it, 1, NULL, 0) != NULL, "an id not held: "
 	    "refused");
 	it[0] = item_src(10, 3, 1, 0, 0, 4, 4);
-	check(scene(s, &f, 3, it, 1, NULL, 0) != NULL, "a box outside its "
+	tally_check(scene(s, &f, 3, it, 1, NULL, 0) != NULL,
+	    "a box outside its "
 	    "source: refused");
 	it[0] = item_rect(0, 0, 5, 4, GREEN);
-	check(scene(s, &f, 4, it, 1, NULL, 0) != NULL, "a box outside the "
+	tally_check(scene(s, &f, 4, it, 1, NULL, 0) != NULL,
+	    "a box outside the "
 	    "frame: refused");
-	check(draw(s, &f, b) == NULL && px(b, 1, 1) == 0xff0000,
+	tally_check(draw(s, &f, b) == NULL && px(b, 1, 1) == 0xff0000,
 	    "the last good frame drawn again");
 	for (i = 0; i <= BUS_SCENE_CHUNK; i++)
 		it[i] = item_rect(0, 0, 4, 4, GREEN);
@@ -528,39 +519,42 @@ test_refused(struct scr *s)
 	si.first = BUS_SCENE_CHUNK;
 	si.n = 1;
 	si.item[0] = it[0];
-	check(scr_items(&f, &si) != NULL, "items out of order: refused");
+	tally_check(scr_items(&f, &si) != NULL, "items out of order: refused");
 	si.first = 0;
-	check(scr_items(&f, &si) != NULL, "the rest of that frame refused");
+	tally_check(scr_items(&f, &si) != NULL,
+	    "the rest of that frame refused");
 	memset(&sc, 0, sizeof(sc));
 	sc.output = 1;
 	sc.seq = 5;
 	sc.items = 1;
-	check(scr_scene(s, &f, &sc) != NULL, "its SCENE refused");
+	tally_check(scr_scene(s, &f, &sc) != NULL, "its SCENE refused");
 	si.seq = 6;
-	check(scr_items(&f, &si) == NULL, "a new frame's first item taken");
+	tally_check(scr_items(&f, &si) == NULL,
+	    "a new frame's first item taken");
 	sc.seq = 6;
 	sc.items = 2;
-	check(scr_scene(s, &f, &sc) != NULL, "a SCENE with an item missing: "
+	tally_check(scr_scene(s, &f, &sc) != NULL,
+	    "a SCENE with an item missing: "
 	    "refused");
 	sc.seq = 7;
 	sc.items = 0;
 	si.seq = 8;
-	check(scr_items(&f, &si) == NULL && scr_scene(s, &f, &sc) != NULL,
+	tally_check(scr_items(&f, &si) == NULL && scr_scene(s, &f, &sc) != NULL,
 	    "a SCENE of another frame's number: refused");
 	b->px[0] = 0xabcdef;
 	it[0] = item_rect(1, 1, 1, 1, BLUE);
 	d.x = 1;
 	d.y = 1;
 	d.width = d.height = 1;
-	check(scene(s, &f, 9, it, 1, &d, 1) == NULL &&
+	tally_check(scene(s, &f, 9, it, 1, &d, 1) == NULL &&
 	    draw(s, &f, b) == NULL && px(b, 0, 0) == 0 &&
 	    px(b, 1, 1) == 0x0000ff, "after a refusal: drawn whole");
 	sd.id = 10;
 	it[0] = item_src(10, 2, 2, 0, 0, 4, 4);
-	check(scene(s, &f, 10, it, 1, NULL, 0) == NULL &&
+	tally_check(scene(s, &f, 10, it, 1, NULL, 0) == NULL &&
 	    scr_src_drop(s, &sd) == NULL && draw(s, &f, b) != NULL,
 	    "a source dropped after its SCENE: that frame not drawn");
-	check(scr_src_drop(s, &sd) != NULL, "an id not held: no drop");
+	tally_check(scr_src_drop(s, &sd) != NULL, "an id not held: no drop");
 	scr_frame_fini(&f);
 	wlr_buffer_drop(&b->base);
 }
@@ -575,7 +569,8 @@ test_sources(struct scr *s)
 	int			 fd, i, ok;
 
 	printf("sources\n");
-	check(src_add(s, 20, 1, 1, XRGB, p, 0, NULL) != NULL, "an id held: "
+	tally_check(src_add(s, 20, 1, 1, XRGB, p, 0, NULL) != NULL,
+	    "an id held: "
 	    "refused");
 	memset(&sa, 0, sizeof(sa));
 	sa.id = 40;
@@ -586,7 +581,7 @@ test_sources(struct scr *s)
 	sa.stride[0] = 4;
 	if ((fd = memfd_create("rw", MFD_CLOEXEC)) < 0 || ftruncate(fd, 4))
 		abort();
-	check(scr_src_add(s, &sa, fd) != NULL, "a memfd that can write: "
+	tally_check(scr_src_add(s, &sa, fd) != NULL, "a memfd that can write: "
 	    "refused");
 	if ((fd = memfd_create("short", MFD_CLOEXEC)) < 0 ||
 	    ftruncate(fd, 4) != 0)
@@ -599,19 +594,21 @@ test_sources(struct scr *s)
 		ro = open(path, O_RDONLY | O_CLOEXEC);
 		(void)close(fd);
 		sa.offset[0] = 1;
-		check(scr_src_add(s, &sa, ro) != NULL, "a window past its "
+		tally_check(scr_src_add(s, &sa, ro) != NULL,
+		    "a window past its "
 		    "memfd: refused");
 	}
-	check(scr_src_add(s, &sa, -1) != NULL, "no descriptor: refused");
+	tally_check(scr_src_add(s, &sa, -1) != NULL, "no descriptor: refused");
 	/* Sources 20, 21, 22, 30 are held. */
 	for (i = 0, ok = 1; i < SCR_SRC_MAX - 4; i++)
 		ok &= src_add(s, 100 + (uint64_t)i, 1, 1, XRGB, p, 0, NULL) ==
 		    NULL;
-	check(ok, "sources up to SCR_SRC_MAX held");
-	check(src_add(s, 1000, 1, 1, XRGB, p, 0, NULL) != NULL, "one more: "
+	tally_check(ok, "sources up to SCR_SRC_MAX held");
+	tally_check(src_add(s, 1000, 1, 1, XRGB, p, 0, NULL) != NULL,
+	    "one more: "
 	    "refused");
 	sd.id = 100;
-	check(scr_src_drop(s, &sd) == NULL &&
+	tally_check(scr_src_drop(s, &sd) == NULL &&
 	    src_add(s, 1000, 1, 1, XRGB, p, 0, NULL) == NULL,
 	    "one dropped, one more held");
 }
@@ -622,6 +619,7 @@ main(void)
 	struct wlr_renderer	*r;
 	struct scr		*s;
 
+	tally_unplanned();
 	wlr_log_init(WLR_SILENT, NULL);
 	if ((r = wlr_pixman_renderer_create()) == NULL ||
 	    (s = calloc(1, sizeof(*s))) == NULL) {
@@ -639,7 +637,5 @@ main(void)
 	scr_fini(s);
 	wlr_renderer_destroy(r);
 	free(s);
-	printf("\n--- %d/%d passed, %d failed ---\n", tests - failures, tests,
-	    failures);
-	return (failures != 0);
+	return (tally_done());
 }

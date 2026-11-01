@@ -26,24 +26,12 @@
 
 #include "lib/libsession/alert.h"
 #include "vmm/vmm_exit.h"
+#include "tally.h"
 
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
 
-static int	failures, tests;
-
-static void
-check(int cond, const char *what)
-{
-	tests++;
-	if (cond) {
-		printf("  PASS: %s\n", what);
-	} else {
-		printf("  FAIL: %s\n", what);
-		failures++;
-	}
-}
 
 /*
  * This test's cap on a line's length, in characters.  The band draws
@@ -69,7 +57,7 @@ table_legs(void)
 	int				 fields = 1, named = 1;
 
 	t = alert_table(&n);
-	check(n > 0, "the table has codes");
+	tally_check(n > 0, "the table has codes");
 	for (i = 0; i < n; i++) {
 		if (t[i].code == 0 || (i > 0 && t[i - 1].code >= t[i].code))
 			order = 0;
@@ -95,15 +83,17 @@ table_legs(void)
 		if (strcmp(alert_sub_name(t[i].code), "?") == 0)
 			named = 0;
 	}
-	check(named, "each code's subsystem has a word (F4 says it)");
-	check(strcmp(alert_sub_name(ALERT_CODE(0, ALERT_S_GPU, 2, 2)),
+	tally_check(named, "each code's subsystem has a word (F4 says it)");
+	tally_check(strcmp(alert_sub_name(ALERT_CODE(0, ALERT_S_GPU, 2, 2)),
 	    "gpu") == 0 && strcmp(alert_sub_name(ALERT_CODE(0, 0xf, 1, 1)),
 	    "?") == 0, "subsystem 8 is the gpu's; one with no word is ?");
-	check(order, "in code order, each code once, none 0, each found by "
+	tally_check(order,
+	    "in code order, each code once, none 0, each found by "
 	    "its code");
-	check(lines, "three lines each, none empty, none over 64 columns");
-	check(dead, "a dead end is swmdata's, and only swmdata's");
-	check(alert_rank(ALERT_SWMDATA_TWO) == 3 &&
+	tally_check(lines,
+	    "three lines each, none empty, none over 64 columns");
+	tally_check(dead, "a dead end is swmdata's, and only swmdata's");
+	tally_check(alert_rank(ALERT_SWMDATA_TWO) == 3 &&
 	    alert_rank(ALERT_END_HOSTILE) == 2 &&
 	    alert_rank(ALERT_END_FILTER) == 2 &&
 	    alert_rank(ALERT_NET_HOSTILE) == 2 &&
@@ -123,12 +113,14 @@ table_legs(void)
 	    alert_rank(0) == 0 && alert_rank(0x05010001) == 0,
 	    "rank: a dead end, then a hostile or filtered VM, then the rest; "
 	    "none for no code");
-	check(strcmp(alert_name_kind(ALERT_CURSOR_PLANE), "Output") == 0 &&
+	tally_check(strcmp(alert_name_kind(ALERT_CURSOR_PLANE),
+	    "Output") == 0 &&
 	    strcmp(alert_name_kind(ALERT_BUF_REFUSED), "Session") == 0 &&
 	    strcmp(alert_name_kind(ALERT_SCREEN_NAMED), "Session") == 0,
 	    "a name: an output's for the cursor plane, else a session's");
-	check(fields, "each code's D is 0 or 8, and S, CC and EEEE none 0");
-	check(alert_words(0) == NULL && alert_words(0xffffffffU) == NULL,
+	tally_check(fields,
+	    "each code's D is 0 or 8, and S, CC and EEEE none 0");
+	tally_check(alert_words(0) == NULL && alert_words(0xffffffffU) == NULL,
 	    "a code the table does not have has no words");
 }
 
@@ -186,7 +178,7 @@ defined_legs(void)
 	if (n != sizeof(defined) / sizeof(defined[0]))
 		printf("    the table has %zu codes, alert.h %zu\n", n,
 		    sizeof(defined) / sizeof(defined[0]));
-	check(all && n == sizeof(defined) / sizeof(defined[0]),
+	tally_check(all && n == sizeof(defined) / sizeof(defined[0]),
 	    "every code alert.h defines has words, and the table no more");
 }
 
@@ -196,86 +188,93 @@ id_legs(void)
 	char	id[ALERT_ID_LEN];
 
 	alert_id(id, ALERT_SWMDATA_TWO, 1);
-	check(strcmp(id, "#81010001.00000001") == 0,
+	tally_check(strcmp(id, "#81010001.00000001") == 0,
 	    "the id: #DSCCEEEE.OOOOOOOO, dead end first");
 	alert_id(id, ALERT_END_CRASH, 0xabcdef12U);
-	check(strcmp(id, "#02010003.ABCDEF12") == 0,
+	tally_check(strcmp(id, "#02010003.ABCDEF12") == 0,
 	    "the id: a recoverable code and its object");
-	check(alert_gpu_obj("0000:01:00.0", 0) == 0x00000100U &&
+	tally_check(alert_gpu_obj("0000:01:00.0", 0) == 0x00000100U &&
 	    alert_gpu_obj("0001:ff:1f.7", 0) == 0x0001ffffU,
 	    "a GPU's object: its address packed");
-	check(alert_gpu_obj("10000:e1:00.0", 4) == (ALERT_GPU_OBJ_INDEX | 5) &&
+	tally_check(alert_gpu_obj("10000:e1:00.0",
+	    4) == (ALERT_GPU_OBJ_INDEX | 5) &&
 	    alert_gpu_obj("ffff:ff:1f.7", 0) == (ALERT_GPU_OBJ_INDEX | 1) &&
 	    alert_gpu_obj("0000:00:00.0", 2) == (ALERT_GPU_OBJ_INDEX | 3) &&
 	    alert_gpu_obj("bogus", 0) == (ALERT_GPU_OBJ_INDEX | 1),
 	    "a GPU's object: past domain fffe, at 0, or no address, its "
 	    "index + 1, never none");
-	check(alert_gpu_obj("0000:100:00.0", 0) == (ALERT_GPU_OBJ_INDEX | 1) &&
+	tally_check(alert_gpu_obj("0000:100:00.0",
+	    0) == (ALERT_GPU_OBJ_INDEX | 1) &&
 	    alert_gpu_obj("0000:01:20.0", 0) == (ALERT_GPU_OBJ_INDEX | 1) &&
 	    alert_gpu_obj("0000:01:00.8", 0) == (ALERT_GPU_OBJ_INDEX | 1) &&
 	    alert_gpu_obj("0000:01:00.0/", 0) == (ALERT_GPU_OBJ_INDEX | 1),
 	    "a GPU's object: a bus, device or function out of range, or more "
 	    "after it: not an address");
-	check(alert_gpu_obj("0000:01:00.0", 0xffff) == 0x00000100U &&
+	tally_check(alert_gpu_obj("0000:01:00.0", 0xffff) == 0x00000100U &&
 	    alert_gpu_obj("10000:e1:00.0", 15) == (ALERT_GPU_OBJ_INDEX | 16) &&
 	    alert_gpu_obj("10000:e1:00.0", 16) == 0,
 	    "a GPU's object: an index past the form is no object");
-	check(alert_gpu_obj_ok(0x00000100U) && alert_gpu_obj_ok(
+	tally_check(alert_gpu_obj_ok(0x00000100U) && alert_gpu_obj_ok(
 	    ALERT_GPU_OBJ_INDEX | 1) && !alert_gpu_obj_ok(0) &&
 	    !alert_gpu_obj_ok(ALERT_OBJ_NONE) &&
 	    !alert_gpu_obj_ok(ALERT_GPU_OBJ_INDEX | 17) &&
 	    !alert_gpu_obj_ok(ALERT_GPU_OBJ_INDEX),
 	    "a GPU's object: either form, never 0 or none");
 	alert_object(id, sizeof(id), ALERT_GPU_RESET, 0x00000100U);
-	check(strcmp(id, "gpu 0000:01:00.0") == 0, "its words: the address");
+	tally_check(strcmp(id, "gpu 0000:01:00.0") == 0,
+	    "its words: the address");
 	alert_object(id, sizeof(id), ALERT_GPU_RESET, ALERT_GPU_OBJ_INDEX | 5);
-	check(strcmp(id, "gpu 5, see F9") == 0, "its words: F9's line");
+	tally_check(strcmp(id, "gpu 5, see F9") == 0, "its words: F9's line");
 	alert_object(id, sizeof(id), ALERT_GPU_WEDGED,
 	    0x00000100U);
-	check(strcmp(id, "gpu 0000:01:00.0") == 0,
+	tally_check(strcmp(id, "gpu 0000:01:00.0") == 0,
 	    "a hand-off alert: the GPU's address");
 	alert_object(id, sizeof(id), ALERT_GPU_ROM_NEW, 0x00000100U);
-	check(strcmp(id, "gpu 0000:01:00.0") == 0,
+	tally_check(strcmp(id, "gpu 0000:01:00.0") == 0,
 	    "a hand-off alert: the GPU's address");
 	alert_object(id, sizeof(id), ALERT_GPU_NOT_GIVEN, 3);
-	check(strcmp(id, "object 00000003") == 0,
+	tally_check(strcmp(id, "object 00000003") == 0,
 	    "a VM's GPU not given: the session's object, not a GPU");
 	alert_object(id, sizeof(id), ALERT_GPU_LOST, 0x00000100U);
-	check(strcmp(id, "object 00000100") == 0,
+	tally_check(strcmp(id, "object 00000100") == 0,
 	    "a VM's GPU lost: the session's object, not a GPU");
 	alert_object(id, sizeof(id), ALERT_END_CRASH, 3);
-	check(strcmp(id, "object 00000003") == 0, "another's object: hex");
+	tally_check(strcmp(id, "object 00000003") == 0,
+	    "another's object: hex");
 	alert_object(id, sizeof(id), ALERT_END_CRASH, ALERT_OBJ_NONE);
-	check(strcmp(id, "no object") == 0, "none: no object");
+	tally_check(strcmp(id, "no object") == 0, "none: no object");
 }
 
 static void
 end_legs(void)
 {
-	check(alert_for_end(1, EXITED(0)) == 0 &&
+	tally_check(alert_for_end(1, EXITED(0)) == 0 &&
 	    alert_for_end(0, EXITED(0)) == 0, "a clean end raises nothing");
-	check(alert_for_end(1, EXITED(VMM_EXIT_HOSTILE)) == ALERT_END_HOSTILE &&
+	tally_check(alert_for_end(1,
+	    EXITED(VMM_EXIT_HOSTILE)) == ALERT_END_HOSTILE &&
 	    alert_for_end(1, EXITED(VMM_EXIT_CRASH)) == ALERT_END_CRASH &&
 	    alert_for_end(1, EXITED(VMM_EXIT_REBOOT)) == ALERT_END_REBOOT,
 	    "a VM's hostile, crash and reboot are named");
-	check(alert_for_end(1, EXITED(VMM_EXIT_FAILURE)) == ALERT_END_FAILED &&
+	tally_check(alert_for_end(1,
+	    EXITED(VMM_EXIT_FAILURE)) == ALERT_END_FAILED &&
 	    alert_for_end(0, EXITED(3)) == ALERT_END_FAILED,
 	    "any other error, and a container's 3, is an error");
-	check(alert_for_end(0, EXITED(VMM_EXIT_HOSTILE)) == ALERT_END_FAILED,
+	tally_check(alert_for_end(0,
+	    EXITED(VMM_EXIT_HOSTILE)) == ALERT_END_FAILED,
 	    "a container that exits as a hostile VM would is an error: only "
 	    "a VMM names a hostile end");
-	check(alert_for_end(0, SIGNALED(SIGKILL)) == ALERT_END_KILLED &&
+	tally_check(alert_for_end(0, SIGNALED(SIGKILL)) == ALERT_END_KILLED &&
 	    alert_for_end(1, SIGNALED(SIGSEGV)) == ALERT_END_KILLED,
 	    "a signal is a kill");
-	check(alert_for_end(1, SIGNALED(SIGSYS)) == ALERT_END_FILTER &&
+	tally_check(alert_for_end(1, SIGNALED(SIGSYS)) == ALERT_END_FILTER &&
 	    alert_for_end(1, CORED(SIGSYS)) == ALERT_END_FILTER,
 	    "a VM's VMM killed by its filter (SIGSYS, core or not) is named");
-	check(alert_for_end(0, SIGNALED(SIGSYS)) == ALERT_END_KILLED,
+	tally_check(alert_for_end(0, SIGNALED(SIGSYS)) == ALERT_END_KILLED,
 	    "a container's SIGSYS is a kill: only a VMM's filter is named");
-	check(alert_for_end(0, STOPPED(SIGSTOP)) == 0 &&
+	tally_check(alert_for_end(0, STOPPED(SIGSTOP)) == 0 &&
 	    alert_for_end(1, STOPPED(SIGSTOP)) == 0,
 	    "a stopped child is no end");
-	check(alert_for_end(0, CONTINUED) == 0 &&
+	tally_check(alert_for_end(0, CONTINUED) == 0 &&
 	    alert_for_end(1, CONTINUED) == 0,
 	    "a continued child is no end");
 }
@@ -284,17 +283,18 @@ end_legs(void)
 static void
 trunk_end_legs(void)
 {
-	check(alert_for_trunk_end(1, SIGNALED(SIGKILL)) == ALERT_NET_KILL,
+	tally_check(alert_for_trunk_end(1, SIGNALED(SIGKILL)) == ALERT_NET_KILL,
 	    "net: the monitor's kill, which ended it, is its own");
-	check(alert_for_trunk_end(1, EXITED(VMM_EXIT_CRASH)) ==
+	tally_check(alert_for_trunk_end(1, EXITED(VMM_EXIT_CRASH)) ==
 	    ALERT_NET_CRASH &&
 	    alert_for_trunk_end(1, SIGNALED(SIGSYS)) == ALERT_NET_FILTER,
 	    "net: a kill of a VMM already dead of its own: that end, first");
-	check(alert_for_trunk_end(0, SIGNALED(SIGKILL)) == ALERT_NET_KILLED,
+	tally_check(alert_for_trunk_end(0,
+	    SIGNALED(SIGKILL)) == ALERT_NET_KILLED,
 	    "net: a SIGKILL not the monitor's (the OOM killer) is a kill");
-	check(alert_for_trunk_end(0, EXITED(0)) == ALERT_NET_STOPPED,
+	tally_check(alert_for_trunk_end(0, EXITED(0)) == ALERT_NET_STOPPED,
 	    "net: an exit 0 is no clean end: the net VM stopped");
-	check(alert_for_trunk_end(0, EXITED(VMM_EXIT_HOSTILE)) ==
+	tally_check(alert_for_trunk_end(0, EXITED(VMM_EXIT_HOSTILE)) ==
 	    ALERT_NET_HOSTILE &&
 	    alert_for_trunk_end(0, EXITED(VMM_EXIT_CRASH)) == ALERT_NET_CRASH &&
 	    alert_for_trunk_end(0, EXITED(VMM_EXIT_REBOOT)) ==
@@ -302,7 +302,8 @@ trunk_end_legs(void)
 	    alert_for_trunk_end(0, EXITED(VMM_EXIT_FAILURE)) ==
 	    ALERT_NET_FAILED,
 	    "net: its hostile, crash, reboot and error, as a VM's are named");
-	check(alert_for_trunk_end(0, SIGNALED(SIGSYS)) == ALERT_NET_FILTER &&
+	tally_check(alert_for_trunk_end(0,
+	    SIGNALED(SIGSYS)) == ALERT_NET_FILTER &&
 	    alert_for_trunk_end(0, SIGNALED(SIGSEGV)) == ALERT_NET_KILLED,
 	    "net: its filter's SIGSYS named, another signal a kill");
 }
@@ -348,7 +349,7 @@ doc_legs(const char *path)
 
 	t = alert_table(&n);
 	if ((f = fopen(path, "r")) == NULL) {
-		check(0, "doc/installing.md opens");
+		tally_check(0, "doc/installing.md opens");
 		return;
 	}
 	while (fgets(line, sizeof(line), f) != NULL) {
@@ -378,12 +379,14 @@ doc_legs(const char *path)
 	(void)fclose(f);
 	if (same && i != n)
 		printf("    the doc has %zu rows, the C table %zu\n", i, n);
-	check(same && i == n, "doc/installing.md's alert table is the C table");
+	tally_check(same && i == n,
+	    "doc/installing.md's alert table is the C table");
 }
 
 int
 main(int argc, char *argv[])
 {
+	tally_unplanned();
 	printf("dom0 alerts: the code table, the id, a session's end, "
 	    "the docs:\n");
 	table_legs();
@@ -392,6 +395,5 @@ main(int argc, char *argv[])
 	end_legs();
 	trunk_end_legs();
 	doc_legs(argc > 1 ? argv[1] : "../doc/installing.md");
-	printf("--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures > 0);
+	return (tally_done());
 }

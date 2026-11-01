@@ -34,19 +34,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "lib/libcompat/strl.h"
+#include "tally.h"
 
-static int	pass_count;
-static int	fail_count;
-
-#define	ok(cond, name) do {					\
-	if (cond) {						\
-		printf("  ok: %s\n", (name));			\
-		pass_count++;					\
-	} else {						\
-		printf("  FAIL: %s (line %d)\n", (name), __LINE__); \
-		fail_count++;					\
-	}							\
-} while (0)
 
 /* --- Reimplemented allocator (mirrors scrotwmd/main.c logic) ------------- */
 
@@ -154,15 +143,15 @@ test_bump_basic(void)
 	test_reset();
 
 	a = shm_alloc(100);
-	ok(a == 0, "first alloc at offset 0");
+	tally_check(a == 0, "first alloc at offset 0");
 
 	b = shm_alloc(200);
-	ok(b == 100, "second alloc at offset 100");
+	tally_check(b == 100, "second alloc at offset 100");
 
 	c = shm_alloc(50);
-	ok(c == 300, "third alloc at offset 300");
+	tally_check(c == 300, "third alloc at offset 300");
 
-	ok(alloc_off == 350, "bump pointer at 350");
+	tally_check(alloc_off == 350, "bump pointer at 350");
 }
 
 static void
@@ -176,12 +165,12 @@ test_bump_exhaustion(void)
 
 	/* Use add_surface so the allocation is tracked as mapped. */
 	s = add_surface(1, TEST_REGION_SIZE);
-	ok(s != NULL, "alloc entire region succeeds");
-	ok(alloc_off == TEST_REGION_SIZE, "bump at region end");
+	tally_check(s != NULL, "alloc entire region succeeds");
+	tally_check(alloc_off == TEST_REGION_SIZE, "bump at region end");
 
 	/* Compact can't help — the mapped surface fills the region. */
 	b = shm_alloc(1);
-	ok(b == UINT64_MAX, "alloc 1 more byte fails");
+	tally_check(b == UINT64_MAX, "alloc 1 more byte fails");
 }
 
 static void
@@ -193,8 +182,8 @@ test_bump_zero(void)
 	test_reset();
 
 	a = shm_alloc(0);
-	ok(a == UINT64_MAX, "zero-length alloc returns UINT64_MAX");
-	ok(alloc_off == 0, "bump pointer unchanged");
+	tally_check(a == UINT64_MAX, "zero-length alloc returns UINT64_MAX");
+	tally_check(alloc_off == 0, "bump pointer unchanged");
 }
 
 static void
@@ -207,19 +196,19 @@ test_compact_basic(void)
 
 	/* Allocate two surfaces. */
 	s1 = add_surface(1, 200);
-	ok(s1 != NULL, "surface 1 allocated");
+	tally_check(s1 != NULL, "surface 1 allocated");
 	s2 = add_surface(2, 200);
-	ok(s2 != NULL, "surface 2 allocated");
+	tally_check(s2 != NULL, "surface 2 allocated");
 
-	ok(alloc_off == 400, "bump at 400 after two allocs");
+	tally_check(alloc_off == 400, "bump at 400 after two allocs");
 
 	/* Unmap surface 1 (simulate destroy). */
 	s1->mapped = 0;
 
 	/* Compact should reclaim s1's space. */
 	shm_compact();
-	ok(alloc_off == 200, "bump at 200 after compact");
-	ok(s2->offset == 0, "surface 2 moved to offset 0");
+	tally_check(alloc_off == 200, "bump at 200 after compact");
+	tally_check(s2->offset == 0, "surface 2 moved to offset 0");
 }
 
 static void
@@ -244,15 +233,15 @@ test_compact_preserves_data(void)
 
 	shm_compact();
 
-	ok(alloc_off == 200, "compacted to 200 bytes");
-	ok(s1->offset == 0, "s1 still at 0");
-	ok(s3->offset == 100, "s3 moved to 100");
+	tally_check(alloc_off == 200, "compacted to 200 bytes");
+	tally_check(s1->offset == 0, "s1 still at 0");
+	tally_check(s3->offset == 100, "s3 moved to 100");
 
 	/* Verify data integrity. */
-	ok(region[0] == 0xAA, "s1 data intact (byte 0)");
-	ok(region[99] == 0xAA, "s1 data intact (byte 99)");
-	ok(region[100] == 0xCC, "s3 data intact (byte 0)");
-	ok(region[199] == 0xCC, "s3 data intact (byte 99)");
+	tally_check(region[0] == 0xAA, "s1 data intact (byte 0)");
+	tally_check(region[99] == 0xAA, "s1 data intact (byte 99)");
+	tally_check(region[100] == 0xCC, "s3 data intact (byte 0)");
+	tally_check(region[199] == 0xCC, "s3 data intact (byte 99)");
 }
 
 static void
@@ -268,7 +257,7 @@ test_compact_enables_alloc(void)
 	s1 = add_surface(1, 400);
 	(void)add_surface(2, 400);
 	(void)add_surface(3, 200);
-	ok(alloc_off == 1000, "region nearly full at 1000");
+	tally_check(alloc_off == 1000, "region nearly full at 1000");
 
 	/* Can't fit 100 more. */
 	off = shm_alloc(100);
@@ -277,15 +266,17 @@ test_compact_enables_alloc(void)
 	 * all three surfaces are still mapped, so compact does nothing,
 	 * and 24 bytes remain.  100 > 24, so it fails.
 	 */
-	ok(off == UINT64_MAX, "100 bytes with all mapped fails (24 free)");
+	tally_check(off == UINT64_MAX,
+	    "100 bytes with all mapped fails (24 free)");
 
 	/* Unmap s1 (400 bytes freed). */
 	s1->mapped = 0;
 
 	/* Now alloc 100 — compact should reclaim s1's space. */
 	off = shm_alloc(100);
-	ok(off != UINT64_MAX, "100 bytes after unmap+compact succeeds");
-	ok(alloc_off == 700, "bump at 700 (600 live + 100 new)");
+	tally_check(off != UINT64_MAX,
+	    "100 bytes after unmap+compact succeeds");
+	tally_check(alloc_off == 700, "bump at 700 (600 live + 100 new)");
 }
 
 static void
@@ -302,12 +293,12 @@ test_compact_resize_pattern(void)
 	 * each time abandoning old allocation.
 	 */
 	s = add_surface(1, 100);
-	ok(s != NULL, "initial 100-byte alloc");
+	tally_check(s != NULL, "initial 100-byte alloc");
 	memset(region + s->offset, 0x11, 100);
 
 	/* "Resize" to 200: allocate new, abandon old by updating offset. */
 	off = shm_alloc(200);
-	ok(off != UINT64_MAX, "resize to 200");
+	tally_check(off != UINT64_MAX, "resize to 200");
 	memcpy(region + off, region + s->offset, 100);  /* copy old pixels */
 	memset(region + off + 100, 0x22, 100);  /* new pixels */
 	s->offset = off;
@@ -315,7 +306,7 @@ test_compact_resize_pattern(void)
 
 	/* "Resize" to 300. */
 	off = shm_alloc(300);
-	ok(off != UINT64_MAX, "resize to 300");
+	tally_check(off != UINT64_MAX, "resize to 300");
 	memcpy(region + off, region + s->offset, 200);
 	memset(region + off + 200, 0x33, 100);
 	s->offset = off;
@@ -328,12 +319,12 @@ test_compact_resize_pattern(void)
 	 * is mapped.  Compact moves it to offset 0, leaving 724 free.
 	 * 500 <= 724, so it succeeds.
 	 */
-	ok(off != UINT64_MAX, "resize to 500 after compact succeeds");
+	tally_check(off != UINT64_MAX, "resize to 500 after compact succeeds");
 
 	/* Verify the old data survived compaction. */
-	ok(region[0] == 0x11, "original pixels survived compact");
-	ok(region[100] == 0x22, "resize 1 pixels survived compact");
-	ok(region[200] == 0x33, "resize 2 pixels survived compact");
+	tally_check(region[0] == 0x11, "original pixels survived compact");
+	tally_check(region[100] == 0x22, "resize 1 pixels survived compact");
+	tally_check(region[200] == 0x33, "resize 2 pixels survived compact");
 }
 
 static void
@@ -345,7 +336,7 @@ test_compact_all_unmapped(void)
 	add_surface(1, 300);
 	add_surface(2, 300);
 	add_surface(3, 300);
-	ok(alloc_off == 900, "900 bytes used");
+	tally_check(alloc_off == 900, "900 bytes used");
 
 	/* Unmap all. */
 	surfaces[0].mapped = 0;
@@ -353,7 +344,7 @@ test_compact_all_unmapped(void)
 	surfaces[2].mapped = 0;
 
 	shm_compact();
-	ok(alloc_off == 0, "everything reclaimed");
+	tally_check(alloc_off == 0, "everything reclaimed");
 }
 
 static void
@@ -363,7 +354,7 @@ test_compact_empty(void)
 	test_reset();
 
 	shm_compact();
-	ok(alloc_off == 0, "compact on empty is no-op");
+	tally_check(alloc_off == 0, "compact on empty is no-op");
 }
 
 static void
@@ -378,9 +369,9 @@ test_compact_no_gaps(void)
 	s2 = add_surface(2, 200);
 
 	shm_compact();
-	ok(alloc_off == 400, "no change when contiguous");
-	ok(s1->offset == 0, "s1 unchanged");
-	ok(s2->offset == 200, "s2 unchanged");
+	tally_check(alloc_off == 400, "no change when contiguous");
+	tally_check(s1->offset == 0, "s1 unchanged");
+	tally_check(s2->offset == 200, "s2 unchanged");
 }
 
 static void
@@ -408,12 +399,12 @@ test_compact_adjacent_overlap(void)
 	s1->mapped = 0;
 	shm_compact();
 
-	ok(s2->offset == 0, "s2 at 0");
-	ok(s3->offset == 100, "s3 at 100");
-	ok(region[0] == 0xBB, "s2 data correct after overlap move");
-	ok(region[50] == 0xBB, "s2 data correct mid-range");
-	ok(region[100] == 0xCC, "s3 data correct after overlap move");
-	ok(region[150] == 0xCC, "s3 data correct mid-range");
+	tally_check(s2->offset == 0, "s2 at 0");
+	tally_check(s3->offset == 100, "s3 at 100");
+	tally_check(region[0] == 0xBB, "s2 data correct after overlap move");
+	tally_check(region[50] == 0xBB, "s2 data correct mid-range");
+	tally_check(region[100] == 0xCC, "s3 data correct after overlap move");
+	tally_check(region[150] == 0xCC, "s3 data correct mid-range");
 }
 
 static void
@@ -426,11 +417,11 @@ test_genuinely_full(void)
 
 	/* Fill with one mapped surface. */
 	add_surface(1, TEST_REGION_SIZE);
-	ok(alloc_off == TEST_REGION_SIZE, "region completely full");
+	tally_check(alloc_off == TEST_REGION_SIZE, "region completely full");
 
 	/* Try to alloc 1 byte — compact runs but can't free anything. */
 	off = shm_alloc(1);
-	ok(off == UINT64_MAX, "alloc fails when truly full");
+	tally_check(off == UINT64_MAX, "alloc fails when truly full");
 }
 
 /* --- spawn tracking ------------------------------------------------------ */
@@ -498,7 +489,7 @@ test_track_find_empty(void)
 	printf("\n-- spawn track: find in empty table --\n");
 	track_count = 0;
 
-	ok(track_find(42) == NULL, "find in empty returns NULL");
+	tally_check(track_find(42) == NULL, "find in empty returns NULL");
 }
 
 static void
@@ -513,9 +504,9 @@ test_track_find_present(void)
 	track_add(300, "firefox");
 
 	t = track_find(200);
-	ok(t != NULL, "find 200 succeeds");
-	ok(t->pid == 200, "correct pid");
-	ok(strcmp(t->cmd, "chromium") == 0, "correct cmd");
+	tally_check(t != NULL, "find 200 succeeds");
+	tally_check(t->pid == 200, "correct pid");
+	tally_check(strcmp(t->cmd, "chromium") == 0, "correct cmd");
 }
 
 static void
@@ -525,7 +516,7 @@ test_track_find_absent(void)
 	track_count = 0;
 	track_add(100, "foot");
 
-	ok(track_find(999) == NULL, "find absent returns NULL");
+	tally_check(track_find(999) == NULL, "find absent returns NULL");
 }
 
 static void
@@ -538,10 +529,10 @@ test_track_remove_middle(void)
 	track_add(300, "firefox");
 
 	track_remove(200);
-	ok(track_count == 2, "count decremented");
-	ok(track_find(200) == NULL, "removed entry gone");
-	ok(track_find(100) != NULL, "entry 100 still present");
-	ok(track_find(300) != NULL, "entry 300 still present");
+	tally_check(track_count == 2, "count decremented");
+	tally_check(track_find(200) == NULL, "removed entry gone");
+	tally_check(track_find(100) != NULL, "entry 100 still present");
+	tally_check(track_find(300) != NULL, "entry 300 still present");
 }
 
 static void
@@ -553,9 +544,9 @@ test_track_remove_last(void)
 	track_add(200, "chromium");
 
 	track_remove(200);
-	ok(track_count == 1, "count decremented");
-	ok(track_find(200) == NULL, "removed entry gone");
-	ok(track_find(100) != NULL, "entry 100 still present");
+	tally_check(track_count == 1, "count decremented");
+	tally_check(track_find(200) == NULL, "removed entry gone");
+	tally_check(track_find(100) != NULL, "entry 100 still present");
 }
 
 static void
@@ -566,8 +557,8 @@ test_track_remove_only(void)
 	track_add(100, "foot");
 
 	track_remove(100);
-	ok(track_count == 0, "table empty");
-	ok(track_find(100) == NULL, "removed entry gone");
+	tally_check(track_count == 0, "table empty");
+	tally_check(track_find(100) == NULL, "removed entry gone");
 }
 
 static void
@@ -578,8 +569,8 @@ test_track_remove_absent(void)
 	track_add(100, "foot");
 
 	track_remove(999);
-	ok(track_count == 1, "count unchanged");
-	ok(track_find(100) != NULL, "existing entry unaffected");
+	tally_check(track_count == 1, "count unchanged");
+	tally_check(track_find(100) != NULL, "existing entry unaffected");
 }
 
 static void
@@ -592,12 +583,12 @@ test_track_full(void)
 	for (i = 0; i < TRACK_MAX; i++)
 		track_add(i + 1, "app");
 
-	ok(track_count == TRACK_MAX, "table full");
+	tally_check(track_count == TRACK_MAX, "table full");
 
 	/* Adding one more should be silently ignored. */
 	track_add(999, "overflow");
-	ok(track_count == TRACK_MAX, "count unchanged after overflow");
-	ok(track_find(999) == NULL, "overflow entry not present");
+	tally_check(track_count == TRACK_MAX, "count unchanged after overflow");
+	tally_check(track_find(999) == NULL, "overflow entry not present");
 }
 
 /* --- line buffer --------------------------------------------------------- */
@@ -682,9 +673,10 @@ test_line_complete(void)
 	linebuf_reset();
 
 	feed_data("hello world\n", 12);
-	ok(logged_count == 1, "one line logged");
-	ok(strcmp(logged_lines[0], "hello world") == 0, "correct content");
-	ok(linebuf_len == 0, "buffer empty after complete line");
+	tally_check(logged_count == 1, "one line logged");
+	tally_check(strcmp(logged_lines[0], "hello world") == 0,
+	    "correct content");
+	tally_check(linebuf_len == 0, "buffer empty after complete line");
 }
 
 static void
@@ -694,10 +686,10 @@ test_line_multiple(void)
 	linebuf_reset();
 
 	feed_data("line1\nline2\nline3\n", 18);
-	ok(logged_count == 3, "three lines logged");
-	ok(strcmp(logged_lines[0], "line1") == 0, "line 1 correct");
-	ok(strcmp(logged_lines[1], "line2") == 0, "line 2 correct");
-	ok(strcmp(logged_lines[2], "line3") == 0, "line 3 correct");
+	tally_check(logged_count == 3, "three lines logged");
+	tally_check(strcmp(logged_lines[0], "line1") == 0, "line 1 correct");
+	tally_check(strcmp(logged_lines[1], "line2") == 0, "line 2 correct");
+	tally_check(strcmp(logged_lines[2], "line3") == 0, "line 3 correct");
 }
 
 static void
@@ -707,13 +699,14 @@ test_line_partial(void)
 	linebuf_reset();
 
 	feed_data("partial", 7);
-	ok(logged_count == 0, "nothing logged yet");
-	ok(linebuf_len == 7, "7 bytes buffered");
+	tally_check(logged_count == 0, "nothing logged yet");
+	tally_check(linebuf_len == 7, "7 bytes buffered");
 
 	feed_data(" data\n", 6);
-	ok(logged_count == 1, "line completed");
-	ok(strcmp(logged_lines[0], "partial data") == 0, "assembled correctly");
-	ok(linebuf_len == 0, "buffer drained");
+	tally_check(logged_count == 1, "line completed");
+	tally_check(strcmp(logged_lines[0], "partial data") == 0,
+	    "assembled correctly");
+	tally_check(linebuf_len == 0, "buffer drained");
 }
 
 static void
@@ -723,12 +716,13 @@ test_line_split_across_reads(void)
 	linebuf_reset();
 
 	feed_data("he", 2);
-	ok(logged_count == 0, "nothing after 'he'");
+	tally_check(logged_count == 0, "nothing after 'he'");
 	feed_data("ll", 2);
-	ok(logged_count == 0, "nothing after 'hell'");
+	tally_check(logged_count == 0, "nothing after 'hell'");
 	feed_data("o\n", 2);
-	ok(logged_count == 1, "line complete after newline");
-	ok(strcmp(logged_lines[0], "hello") == 0, "reassembled correctly");
+	tally_check(logged_count == 1, "line complete after newline");
+	tally_check(strcmp(logged_lines[0], "hello") == 0,
+	    "reassembled correctly");
 }
 
 static void
@@ -738,10 +732,11 @@ test_line_trailing_partial(void)
 	linebuf_reset();
 
 	feed_data("done\nleft", 9);
-	ok(logged_count == 1, "one complete line");
-	ok(strcmp(logged_lines[0], "done") == 0, "complete line correct");
-	ok(linebuf_len == 4, "4 bytes remaining");
-	ok(memcmp(linebuf, "left", 4) == 0, "remainder is 'left'");
+	tally_check(logged_count == 1, "one complete line");
+	tally_check(strcmp(logged_lines[0], "done") == 0,
+	    "complete line correct");
+	tally_check(linebuf_len == 4, "4 bytes remaining");
+	tally_check(memcmp(linebuf, "left", 4) == 0, "remainder is 'left'");
 }
 
 static void
@@ -751,11 +746,12 @@ test_line_empty_lines(void)
 	linebuf_reset();
 
 	feed_data("\n\ndata\n\n", 8);
-	ok(logged_count == 4, "four lines (two empty, one data, one empty)");
-	ok(strcmp(logged_lines[0], "") == 0, "first empty");
-	ok(strcmp(logged_lines[1], "") == 0, "second empty");
-	ok(strcmp(logged_lines[2], "data") == 0, "data line");
-	ok(strcmp(logged_lines[3], "") == 0, "trailing empty");
+	tally_check(logged_count == 4,
+	    "four lines (two empty, one data, one empty)");
+	tally_check(strcmp(logged_lines[0], "") == 0, "first empty");
+	tally_check(strcmp(logged_lines[1], "") == 0, "second empty");
+	tally_check(strcmp(logged_lines[2], "data") == 0, "data line");
+	tally_check(strcmp(logged_lines[3], "") == 0, "trailing empty");
 }
 
 /* --- main ---------------------------------------------------------------- */
@@ -763,6 +759,7 @@ test_line_empty_lines(void)
 int
 main(void)
 {
+	tally_unplanned();
 	printf("--- test_shm_alloc ---\n");
 
 	/* SHM allocator tests. */
@@ -797,8 +794,5 @@ main(void)
 	test_line_trailing_partial();
 	test_line_empty_lines();
 
-	printf("\n--- %d/%d passed ---\n",
-	    pass_count, pass_count + fail_count);
-
-	return (fail_count > 0 ? 1 : 0);
+	return (tally_done());
 }

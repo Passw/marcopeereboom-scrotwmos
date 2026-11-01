@@ -30,6 +30,7 @@
 #include "lib/libbus/bus_msg.h"
 #include "lib/libcompat/strl.h"
 #include "lib/libsession/net_agent.h"
+#include "tally.h"
 #include "lib/libsession/net_switch.h"	/* NET_SWITCH_PORTS */
 #include "lib/libsession/net_tap.h"
 
@@ -58,19 +59,7 @@
 #include <string.h>
 #include <unistd.h>
 
-static int	failures;
 static int	skips;
-static int	tests;
-
-#define CHECK(cond, name) do {						\
-	tests++;							\
-	if (!(cond)) {							\
-		fprintf(stderr, "FAIL: %s\n", (name));			\
-		failures++;						\
-	} else {							\
-		fprintf(stderr, "  ok: %s\n", (name));			\
-	}								\
-} while (0)
 
 /* 100.64.0.0 + index * 4, the base of the guest's /30. */
 #define BASE	0x64400000U
@@ -103,18 +92,18 @@ test_plan(void)
 {
 	struct net_tap	nt;
 
-	CHECK(net_tap_plan(0, &nt) == 0 && nt.fd == -1 &&
+	tally_check(net_tap_plan(0, &nt) == 0 && nt.fd == -1 &&
 	    nt.host_addr == BASE + 1 && nt.guest_addr == BASE + 2 &&
 	    nt.netmask == 0xFFFFFFFCU && strcmp(nt.ifname, "swmt0") == 0,
 	    "plan: index 0 is 100.64.0.1/30, guest .2, named swmt0");
 
-	CHECK(net_tap_plan(1, &nt) == 0 &&
+	tally_check(net_tap_plan(1, &nt) == 0 &&
 	    nt.host_addr == BASE + 5 && nt.guest_addr == BASE + 6 &&
 	    strcmp(nt.ifname, "swmt1") == 0,
 	    "plan: index 1 is the next /30 up");
 
 	/* The last /30 in the block, still inside 100.64.0.0/10. */
-	CHECK(net_tap_plan(NET_TAP_MAX_INDEX - 1, &nt) == 0 &&
+	tally_check(net_tap_plan(NET_TAP_MAX_INDEX - 1, &nt) == 0 &&
 	    nt.host_addr == BASE + (NET_TAP_MAX_INDEX - 1) * 4 + 1 &&
 	    (nt.host_addr & 0xFFC00000U) == BASE &&
 	    strcmp(nt.ifname, "swmt1048575") == 0,
@@ -122,18 +111,18 @@ test_plan(void)
 
 	/* host and guest share the /30; the network is host & mask. */
 	(void)net_tap_plan(42, &nt);
-	CHECK(nt.guest_addr == nt.host_addr + 1 &&
+	tally_check(nt.guest_addr == nt.host_addr + 1 &&
 	    (nt.host_addr & nt.netmask) == (nt.guest_addr & nt.netmask) &&
 	    (nt.host_addr & nt.netmask) == nt.host_addr - 1,
 	    "plan: host and guest sit in one /30, host is address 1");
 
-	CHECK(plan_is_a_port(0) && plan_is_a_port(1) &&
+	tally_check(plan_is_a_port(0) && plan_is_a_port(1) &&
 	    plan_is_a_port(NET_TAP_MAX_INDEX - 1),
 	    "plan: every plan is a port record the net VM accepts");
 
-	CHECK(net_tap_plan(NET_TAP_MAX_INDEX, &nt) == -1,
+	tally_check(net_tap_plan(NET_TAP_MAX_INDEX, &nt) == -1,
 	    "plan: an index past the block is refused");
-	CHECK(net_tap_plan(0xFFFFFFFFU, &nt) == -1,
+	tally_check(net_tap_plan(0xFFFFFFFFU, &nt) == -1,
 	    "plan: a wild index is refused");
 }
 
@@ -235,40 +224,41 @@ test_port_serve_refused(void)
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "socketpair");
 	flushed = 0;
-	CHECK(serve(sv[1], -1, "swmnone", &op, &tag) == 0 && flushed == 0,
+	tally_check(serve(sv[1], -1, "swmnone", &op, &tag) == 0 && flushed == 0,
 	    "port serve: nothing to read: 0, no flush");
-	CHECK(refused(sv, &t, sizeof(t)),
+	tally_check(refused(sv, &t, sizeof(t)),
 	    "port serve: a 4-byte record: refused");
-	CHECK(refused(sv, big, sizeof(big)),
+	tally_check(refused(sv, big, sizeof(big)),
 	    "port serve: a 16-byte record: refused, not cut to its 12");
 	rec[0] = 0;
 	rec[1] = 3;
 	rec[2] = 0;
-	CHECK(refused(sv, rec, sizeof(rec)), "port serve: op 0: refused");
+	tally_check(refused(sv, rec, sizeof(rec)), "port serve: op 0: refused");
 	rec[0] = NET_AGENT_DEL + 1;
-	CHECK(refused(sv, rec, sizeof(rec)), "port serve: op 3: refused");
+	tally_check(refused(sv, rec, sizeof(rec)), "port serve: op 3: refused");
 	rec[0] = NET_AGENT_DEL;
 	rec[1] = 0;
-	CHECK(refused(sv, rec, sizeof(rec)), "port serve: tag 0: refused");
+	tally_check(refused(sv, rec, sizeof(rec)),
+	    "port serve: tag 0: refused");
 	rec[1] = NET_SWITCH_PORTS + 1;
-	CHECK(refused(sv, rec, sizeof(rec)),
+	tally_check(refused(sv, rec, sizeof(rec)),
 	    "port serve: a tag past the ports: refused");
 	rec[1] = 3;
 	rec[2] = BUS_NET_REACH_GUEST;
-	CHECK(refused(sv, rec, sizeof(rec)),
+	tally_check(refused(sv, rec, sizeof(rec)),
 	    "port serve: a DEL with a reach: refused");
 	rec[0] = NET_AGENT_ADD;
 	rec[2] = 0;
-	CHECK(refused(sv, rec, sizeof(rec)),
+	tally_check(refused(sv, rec, sizeof(rec)),
 	    "port serve: an ADD of reach 0: refused");
 	rec[2] = BUS_NET_REACH_GUEST - 1;
-	CHECK(refused(sv, rec, sizeof(rec)),
+	tally_check(refused(sv, rec, sizeof(rec)),
 	    "port serve: an ADD of reach none: refused, a port reaches some");
 	rec[2] = BUS_NET_REACH_FULL + 1;
-	CHECK(refused(sv, rec, sizeof(rec)),
+	tally_check(refused(sv, rec, sizeof(rec)),
 	    "port serve: an ADD of a reach past full: refused");
 	flushed = 0;
-	CHECK(port_ask(sv, NET_AGENT_DEL, 3) == 0 &&
+	tally_check(port_ask(sv, NET_AGENT_DEL, 3) == 0 &&
 	    serve(sv[1], -1, "swmnone", &op, &tag) == -1 && errno == EBADF &&
 	    flushed == 0 && no_answer(sv),
 	    "port serve: a DEL whose device does not go: -1, no flush, no "
@@ -276,21 +266,21 @@ test_port_serve_refused(void)
 	reach_fails = 1;
 	reached = 0;
 	errno = 0;
-	CHECK(port_ask(sv, NET_AGENT_ADD, 3) == 0 &&
+	tally_check(port_ask(sv, NET_AGENT_ADD, 3) == 0 &&
 	    serve(sv[1], -1, "swmnone", &op, &tag) == -1 && reached == 3 &&
 	    errno != EBADF && no_answer(sv),
 	    "port serve: an ADD whose reach is not set: -1, no answer, never "
 	    "up");
 	reach_fails = 0;
 	reached = 0;
-	CHECK(port_ask(sv, NET_AGENT_ADD, 3) == 0 &&
+	tally_check(port_ask(sv, NET_AGENT_ADD, 3) == 0 &&
 	    serve(sv[1], -1, "swmnone", &op, &tag) == -1 && reached == 3 &&
 	    reached_as == BUS_NET_REACH_GUEST && flushed == 0 &&
 	    no_answer(sv),
 	    "port serve: an ADD that does not come up: its reach set first, "
 	    "-1, no answer");
 	(void)close(sv[0]);
-	CHECK(serve(sv[1], -1, "swmnone", &op,
+	tally_check(serve(sv[1], -1, "swmnone", &op,
 	    &tag) == 0, "port serve: the agent gone (EOF): 0");
 	(void)close(sv[1]);
 }
@@ -483,7 +473,7 @@ test_port_down(int s, const char *lower)
 	(void)snprintf(name, sizeof(name), "%s.9", lower);
 	(void)net_tap_plan(9, &p);
 	if (net_port_up(s, lower, 9) != 0) {
-		CHECK(0, "down: port 9 up first");
+		tally_check(0, "down: port 9 up first");
 		return;
 	}
 	memset(&ar, 0, sizeof(ar));
@@ -494,19 +484,20 @@ test_port_down(int s, const char *lower)
 	memcpy(ar.arp_ha.sa_data, "\x02\x00\x64\x40\x00\x26", 6);
 	ar.arp_flags = ATF_COM | ATF_PERM;
 	(void)strlcpy(ar.arp_dev, name, sizeof(ar.arp_dev));
-	CHECK(ioctl(s, SIOCSARP, &ar) == 0 &&
+	tally_check(ioctl(s, SIOCSARP, &ar) == 0 &&
 	    proc_net_has("arp", "100.64.0.38", name) &&
 	    proc_net_has("route", name, "240040"),
 	    "down: port 9 with its /30's route and a neighbour");
-	CHECK(net_port_down(s, lower, 9) == 0 && if_nametoindex(name) == 0 &&
+	tally_check(net_port_down(s, lower, 9) == 0 &&
+	    if_nametoindex(name) == 0 &&
 	    !vlan_is(name, 9, lower) && !proc_net_has("arp", "100.64.0.38",
 	    name) && !proc_net_has("route", name, "240040"),
 	    "down: the device, its address, route and neighbour all gone");
 	errno = 0;
-	CHECK(net_port_down(s, lower, 9) == -1 && errno == ENODEV,
+	tally_check(net_port_down(s, lower, 9) == -1 && errno == ENODEV,
 	    "down: again: ENODEV, nothing held");
 	errno = 0;
-	CHECK(net_port_down(s, lower, 0) == -1 && errno == EINVAL &&
+	tally_check(net_port_down(s, lower, 0) == -1 && errno == EINVAL &&
 	    net_port_down(s, lower, BUS_NET_TAG_MAX + 1) == -1,
 	    "down: tag 0 or 4095: EINVAL");
 }
@@ -520,20 +511,20 @@ test_add_ok(void)
 	(void)net_tap_plan(1, &p1);
 	(void)net_tap_plan(32, &p32);
 	(void)net_tap_plan(33, &p33);
-	CHECK(net_port_add_valid(1, p1.guest_addr, 0, 32) &&
+	tally_check(net_port_add_valid(1, p1.guest_addr, 0, 32) &&
 	    net_port_add_valid(32, p32.guest_addr, 0, 32),
 	    "add ok: tags 1 and 32 at their plans");
-	CHECK(!net_port_add_valid(0, p1.guest_addr, 0, 32) &&
+	tally_check(!net_port_add_valid(0, p1.guest_addr, 0, 32) &&
 	    !net_port_add_valid(33, p33.guest_addr, 0, 32),
 	    "add ok: tag 0 and 33, past the ports, refused");
-	CHECK(!net_port_add_valid(1, p1.guest_addr, 1, 32) &&
+	tally_check(!net_port_add_valid(1, p1.guest_addr, 1, 32) &&
 	    net_port_add_valid(2, p1.guest_addr + 4, 1, 32),
 	    "add ok: a held tag refused, the next taken");
-	CHECK(!net_port_add_valid(1, p1.host_addr, 0, 32) &&
+	tally_check(!net_port_add_valid(1, p1.host_addr, 0, 32) &&
 	    !net_port_add_valid(1, p32.guest_addr, 0, 32) &&
 	    !net_port_add_valid(1, p1.guest_addr | 1ULL << 32, 0, 32),
 	    "add ok: not the tag's plan (its .1, another's, bit 32) refused");
-	CHECK(!net_port_add_valid(1, p1.guest_addr, 0, 65) &&
+	tally_check(!net_port_add_valid(1, p1.guest_addr, 0, 65) &&
 	    net_port_add_valid(64, p1.guest_addr + 63 * 4, 0, 64),
 	    "add ok: a bound past 64 passes nothing; 64 is held's width");
 }
@@ -614,7 +605,7 @@ test_agent_pid1(void)
 	}
 	(void)close(sv[0]);
 	a.pid1 = sv[1];
-	CHECK(agent(&a, BUS_MSG_NET_PORT_DEL, 5, 0, &r) == -1 &&
+	tally_check(agent(&a, BUS_MSG_NET_PORT_DEL, 5, 0, &r) == -1 &&
 	    r.hdr.type == 0 && waitpid(pid, &st, 0) == pid &&
 	    WIFEXITED(st) && WEXITSTATUS(st) == 0,
 	    "agent: PID 1 took the DEL and went (EOF): stopped, no DROPPED");
@@ -624,28 +615,29 @@ test_agent_pid1(void)
 		err(1, "socketpair");
 	a.pid1 = sv[1];
 	b = 1;
-	CHECK(write(sv[0], &b, 1) == 1 &&
+	tally_check(write(sv[0], &b, 1) == 1 &&
 	    agent(&a, BUS_MSG_NET_PORT_ADD, 4, p4.guest_addr, &r) == -1 &&
 	    a.held == 0 && asked(sv, NET_AGENT_ADD, 4),
 	    "agent: an ADD PID 1 did not do: stopped, not held");
 	b = 0;
-	CHECK(write(sv[0], &b, 1) == 1 &&
+	tally_check(write(sv[0], &b, 1) == 1 &&
 	    agent(&a, BUS_MSG_NET_PORT_ADD, 4, p4.guest_addr, &r) == 0 &&
 	    a.held == 1ULL << 3 && asked(sv, NET_AGENT_ADD, 4) &&
 	    strstr(said, ".4 up") != NULL,
 	    "agent: an ADD asks PID 1 for { ADD, 4 }, then held");
-	CHECK(write(sv[0], &b, 1) == 1 &&
+	tally_check(write(sv[0], &b, 1) == 1 &&
 	    agent(&a, BUS_MSG_NET_PORT_DEL, 5, 0, &r) == 1 &&
 	    r.u.net_port_dropped.tag == 5 && asked(sv, NET_AGENT_DEL, 5),
 	    "agent: a DEL asks PID 1 for { DEL, 5 }, then DROPPED");
 	b = 1;
-	CHECK(write(sv[0], &b, 1) == 1 &&
+	tally_check(write(sv[0], &b, 1) == 1 &&
 	    agent(&a, BUS_MSG_NET_PORT_DEL, 4, 0, &r) == -1 &&
 	    r.hdr.type == 0 && a.held == 1ULL << 3,
 	    "agent: a DEL PID 1 did not do: stopped, no DROPPED, still held");
 	(void)read(sv[0], rec, sizeof(rec));
 	(void)close(sv[0]);
-	CHECK(agent(&a, BUS_MSG_NET_PORT_DEL, 5, 0, &r) == -1 && r.hdr.type == 0,
+	tally_check(agent(&a, BUS_MSG_NET_PORT_DEL, 5, 0, &r) == -1 &&
+	    r.hdr.type == 0,
 	    "agent: PID 1 gone before the DEL (EPIPE): stopped, no DROPPED");
 	(void)close(sv[1]);
 }
@@ -723,7 +715,7 @@ test_port_serve(int s, const char *lower)
 	reached = 0;
 	(void)strlcpy(reach_dev, name, sizeof(reach_dev));
 	reach_saw_dev = 1;
-	CHECK(port_ask(sv, NET_AGENT_ADD, 3) == 0 &&
+	tally_check(port_ask(sv, NET_AGENT_ADD, 3) == 0 &&
 	    serve(sv[1], s, lower, &op, &tag) == 1 && op == NET_AGENT_ADD &&
 	    tag == 3 && reached == 3 && reached_as == BUS_NET_REACH_GUEST &&
 	    !reach_saw_dev && vlan_is(name, 3, lower) &&
@@ -732,7 +724,7 @@ test_port_serve(int s, const char *lower)
 	    "port serve: ADD 3: its reach set before lower.3 is there, then "
 	    "lower.3 at its plan, up, no flush, 0 sent");
 	reach_dev[0] = '\0';
-	CHECK(port_ask(sv, NET_AGENT_ADD, 3) == 0 &&
+	tally_check(port_ask(sv, NET_AGENT_ADD, 3) == 0 &&
 	    serve(sv[1], s, lower, &op,
 	    &tag) == -1 && errno == EEXIST && no_answer(sv) &&
 	    vlan_is(name, 3, lower),
@@ -740,7 +732,7 @@ test_port_serve(int s, const char *lower)
 	(void)strlcpy(flush_dev, name, sizeof(flush_dev));
 	flush_saw_dev = 1;
 	b = 1;
-	CHECK(port_ask(sv, NET_AGENT_DEL, 3) == 0 &&
+	tally_check(port_ask(sv, NET_AGENT_DEL, 3) == 0 &&
 	    serve(sv[1], s, lower, &op,
 	    &tag) == 1 && op == NET_AGENT_DEL && tag == 3 &&
 	    if_nametoindex(name) == 0 && flushed == 3 && !flush_saw_dev &&
@@ -749,12 +741,12 @@ test_port_serve(int s, const char *lower)
 	flush_dev[0] = '\0';
 	flushed = 0;
 	b = 1;
-	CHECK(port_ask(sv, NET_AGENT_DEL, 5) == 0 &&
+	tally_check(port_ask(sv, NET_AGENT_DEL, 5) == 0 &&
 	    serve(sv[1], s, lower, &op,
 	    &tag) == 1 && flushed == 5 && read(sv[0], &b, 1) == 1 && b == 0,
 	    "port serve: DEL 5, never up (ENODEV): flushed all the same");
 	flush_fails = 1;
-	CHECK(port_ask(sv, NET_AGENT_DEL, 5) == 0 &&
+	tally_check(port_ask(sv, NET_AGENT_DEL, 5) == 0 &&
 	    serve(sv[1], s, lower, &op,
 	    &tag) == -1 && no_answer(sv),
 	    "port serve: a failed flush: -1, no answer");
@@ -765,11 +757,11 @@ test_port_serve(int s, const char *lower)
 		if ((r = serve(sv[1], s, lower, &op, &tag)) != 1)
 			break;
 	}
-	CHECK(r == -1 && errno == EAGAIN && i > 0 && i < 100000,
+	tally_check(r == -1 && errno == EAGAIN && i > 0 && i < 100000,
 	    "port serve: an agent that reads no answer: EAGAIN, no wait");
 	/* Gone with answers unread, the agent leaves ECONNRESET: -1. */
 	(void)close(sv[0]);
-	CHECK(serve(sv[1], s, lower, &op,
+	tally_check(serve(sv[1], s, lower, &op,
 	    &tag) == -1 && errno == ECONNRESET,
 	    "port serve: the agent gone, answers unread: -1");
 	(void)close(sv[1]);
@@ -801,38 +793,43 @@ test_agent(int s, const char *lower)
 	(void)net_tap_plan(4, &p4);
 	(void)snprintf(name, sizeof(name), "%s.3", lower);
 
-	CHECK(agent(&a, BUS_MSG_NET_PORT_ADD, 3, p3.guest_addr, &r) == 0 &&
+	tally_check(agent(&a, BUS_MSG_NET_PORT_ADD, 3, p3.guest_addr,
+	    &r) == 0 &&
 	    a.held == 1ULL << 2 && vlan_is(name, 3, lower) &&
 	    strstr(said, ".3 up") != NULL && r.hdr.type == 0,
 	    "agent: ADD tag 3 at its plan: up, held, said, no reply");
-	CHECK(agent(&a, BUS_MSG_NET_PORT_ADD, 3, p3.guest_addr, &r) == 0 &&
+	tally_check(agent(&a, BUS_MSG_NET_PORT_ADD, 3, p3.guest_addr,
+	    &r) == 0 &&
 	    strstr(said, "refused") != NULL && r.hdr.type == 0,
 	    "agent: ADD tag 3 again: refused, said");
-	CHECK(agent(&a, BUS_MSG_NET_PORT_ADD, 4, p3.guest_addr, &r) == 0 &&
+	tally_check(agent(&a, BUS_MSG_NET_PORT_ADD, 4, p3.guest_addr,
+	    &r) == 0 &&
 	    strstr(said, "refused") != NULL && a.held == 1ULL << 2,
 	    "agent: ADD tag 4 at tag 3's address: refused");
-	CHECK(agent(&a, BUS_MSG_NET_PORT_ADD, NET_SWITCH_PORTS + 1,
+	tally_check(agent(&a, BUS_MSG_NET_PORT_ADD, NET_SWITCH_PORTS + 1,
 	    p4.guest_addr, &r) == 0 && strstr(said, "refused") != NULL,
 	    "agent: ADD a tag past the ports: refused");
-	CHECK(agent(&a, BUS_MSG_NET_PORT_DEL, 3, 0, &r) == 1 &&
+	tally_check(agent(&a, BUS_MSG_NET_PORT_DEL, 3, 0, &r) == 1 &&
 	    r.hdr.type == BUS_MSG_NET_PORT_DROPPED &&
 	    r.hdr.len == sizeof(r.u.net_port_dropped) &&
 	    r.u.net_port_dropped.tag == 3 && a.held == 0 &&
 	    if_nametoindex(name) == 0 && strstr(said, ".3 down") != NULL,
 	    "agent: DEL tag 3: down, not held, DROPPED 3");
-	CHECK(agent(&a, BUS_MSG_NET_PORT_DEL, 5, 0, &r) == 1 &&
+	tally_check(agent(&a, BUS_MSG_NET_PORT_DEL, 5, 0, &r) == 1 &&
 	    r.u.net_port_dropped.tag == 5,
 	    "agent: DEL tag 5, never up: DROPPED all the same");
-	CHECK(agent(&a, BUS_MSG_NET_PORT_DEL, NET_SWITCH_PORTS + 1, 0, &r) ==
+	tally_check(agent(&a, BUS_MSG_NET_PORT_DEL, NET_SWITCH_PORTS + 1, 0,
+	    &r) ==
 	    0 && r.hdr.type == 0 && strstr(said, "refused") != NULL,
 	    "agent: DEL a tag past the ports: refused, no reply");
 	a.peer_minor = 1;
-	CHECK(agent(&a, BUS_MSG_NET_PORT_DEL, 5, 0, &r) == 0 &&
+	tally_check(agent(&a, BUS_MSG_NET_PORT_DEL, 5, 0, &r) == 0 &&
 	    r.hdr.type == 0, "agent: DEL to a minor 1 peer: no DROPPED");
 	a.peer_minor = 2;
-	CHECK(agent(&a, BUS_MSG_PING, 0, 0, &r) == 0 && r.hdr.type == 0 &&
+	tally_check(agent(&a, BUS_MSG_PING, 0, 0, &r) == 0 && r.hdr.type == 0 &&
 	    strstr(said, "PING") != NULL, "agent: a PING: said, dropped");
-	CHECK(pid1_stop(pid, a.pid1), "agent: PID 1 served every port asked");
+	tally_check(pid1_stop(pid, a.pid1),
+	    "agent: PID 1 served every port asked");
 }
 
 /* The cage's log: a write, which the cage lets through. */
@@ -965,7 +962,7 @@ test_cage(int s, const char *lower)
 		    WIFSIGNALED(st) && WTERMSIG(st) == SIGSYS);
 		if (i == 0)
 			ok = pid1_stop(p1, fd) && ok;
-		CHECK(ok, what[i]);
+		tally_check(ok, "%s", what[i]);
 		fd = -1;
 	}
 	if (pipe(pv) != 0 || (pid = fork()) == -1)
@@ -975,7 +972,7 @@ test_cage(int s, const char *lower)
 	(void)close(pv[0]);
 	for (i = 0; i < 100 && status_hex(pid, "Seccomp:\t") != 2; i++)
 		(void)poll(NULL, 0, 10);
-	CHECK(status_hex(pid, "CapEff:\t") == 0 &&
+	tally_check(status_hex(pid, "CapEff:\t") == 0 &&
 	    status_hex(pid, "CapPrm:\t") == 0 &&
 	    status_hex(pid, "CapBnd:\t") == 0 &&
 	    status_hex(pid, "CapInh:\t") == 0 &&
@@ -1002,7 +999,7 @@ test_ports(const char *lower)
 	size_t			 i;
 	int			 s, ok;
 
-	CHECK(net_port_policy() == 0 && forward_reads('0'),
+	tally_check(net_port_policy() == 0 && forward_reads('0'),
 	    "port policy: forwarding off");
 	for (i = 0, ok = 1; i < sizeof(dev) / sizeof(dev[0]); i++)
 		ok = ok && if_sysctl("ipv4", dev[i], "rp_filter") == '1' &&
@@ -1010,12 +1007,12 @@ test_ports(const char *lower)
 		    if_sysctl("ipv4", dev[i], "arp_announce") == '2' &&
 		    if_sysctl("ipv4", dev[i], "accept_redirects") == '0' &&
 		    if_sysctl("ipv4", dev[i], "send_redirects") == '0';
-	CHECK(ok, "port policy: strict rp, ARP on the device asked, no "
+	tally_check(ok, "port policy: strict rp, ARP on the device asked, no "
 	    "redirects, on all and default");
 
 	s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 	if (s == -1) {
-		CHECK(0, "ports: a socket");
+		tally_check(0, "ports: a socket");
 		return;
 	}
 	/*
@@ -1033,33 +1030,33 @@ test_ports(const char *lower)
 	}
 	(void)snprintf(name, sizeof(name), "%s.1", lower);
 	(void)net_tap_plan(1, &p);
-	CHECK(vlan_is(name, 1, lower) && if_addr(name) == p.host_addr &&
+	tally_check(vlan_is(name, 1, lower) && if_addr(name) == p.host_addr &&
 	    if_mask(name) == p.netmask && if_is_up(name),
 	    "port 1: lower.1, VID 1 on the lower, the tag's gateway /30, up");
-	CHECK(if_rpfilter(name) == '1' &&
+	tally_check(if_rpfilter(name) == '1' &&
 	    if_sysctl("ipv4", name, "arp_ignore") == '1',
 	    "port 1: the new device took default's policy");
 	(void)snprintf(name, sizeof(name), "%s.%u", lower,
 	    (unsigned)BUS_NET_TAG_MAX);
 	(void)net_tap_plan(BUS_NET_TAG_MAX, &p);
-	CHECK(net_port_up(s, lower, BUS_NET_TAG_MAX) == 0 &&
+	tally_check(net_port_up(s, lower, BUS_NET_TAG_MAX) == 0 &&
 	    vlan_is(name, BUS_NET_TAG_MAX, lower) &&
 	    if_addr(name) == p.host_addr,
 	    "port 4094: the highest tag is a port");
 	errno = 0;
-	CHECK(net_port_up(s, lower, 0) == -1 && errno == EINVAL,
+	tally_check(net_port_up(s, lower, 0) == -1 && errno == EINVAL,
 	    "port 0: refused (EINVAL), though the kernel would take VID 0");
 	errno = 0;
-	CHECK(net_port_up(s, lower, BUS_NET_TAG_MAX + 1) == -1 &&
+	tally_check(net_port_up(s, lower, BUS_NET_TAG_MAX + 1) == -1 &&
 	    errno == EINVAL, "port 4095: refused (EINVAL)");
 	errno = 0;
-	CHECK(net_port_up(s, "swmlower15bytes", 1) == -1 &&
+	tally_check(net_port_up(s, "swmlower15bytes", 1) == -1 &&
 	    errno == ENAMETOOLONG &&
 	    net_port_down(s, "swmlower15bytes", 1) == -1 &&
 	    errno == ENAMETOOLONG,
 	    "port 1 on a lower of 15 bytes: no name fits (ENAMETOOLONG)");
 	(void)snprintf(name, sizeof(name), "%s.1", lower);
-	CHECK(net_port_up(s, lower, 1) == -1 && vlan_is(name, 1, lower),
+	tally_check(net_port_up(s, lower, 1) == -1 && vlan_is(name, 1, lower),
 	    "port 1 again: refused, the device exists and is kept");
 	/*
 	 * All or nothing: a VLAN device cannot come up on a lower device
@@ -1068,18 +1065,18 @@ test_ports(const char *lower)
 	 */
 	(void)snprintf(name, sizeof(name), "%s.2", lower);
 	errno = 0;
-	CHECK(if_down(s, lower) == 0 && net_port_up(s, lower, 2) == -1 &&
+	tally_check(if_down(s, lower) == 0 && net_port_up(s, lower, 2) == -1 &&
 	    errno == ENETDOWN && !vlan_is(name, 2, lower) &&
 	    if_nametoindex(name) == 0,
 	    "port 2, the lower down: refused, and no device left");
-	CHECK(net_if_up(s, lower) == 0 && net_port_up(s, lower, 2) == 0 &&
+	tally_check(net_if_up(s, lower) == 0 && net_port_up(s, lower, 2) == 0 &&
 	    vlan_is(name, 2, lower),
 	    "port 2, the lower up again: a port");
 	test_port_down(s, lower);
 	test_port_serve(s, lower);
 	test_agent(s, lower);
 	test_cage(s, lower);
-	CHECK(net_port_up(s, "swmnone", 2) == -1,
+	tally_check(net_port_up(s, "swmnone", 2) == -1,
 	    "a port on a lower device that is not there: refused");
 	(void)close(s);
 }
@@ -1139,7 +1136,7 @@ test_privileged(void)
 		 * CAP_NET_ADMIN is ours: a user, not root, runs it all.
 		 */
 		(void)net_tap_plan(3, &nt);
-		CHECK(net_tap_open(&nt) == -1 && nt.fd == -1,
+		tally_check(net_tap_open(&nt) == -1 && nt.fd == -1,
 		    "open: a tap without CAP_NET_ADMIN is refused");
 		if (unshare(CLONE_NEWUSER | CLONE_NEWNET) != 0) {
 			fprintf(stderr, "  skip: no user namespace (%s); live "
@@ -1155,27 +1152,28 @@ test_privileged(void)
 	}
 
 	(void)net_tap_plan(7, &nt);
-	CHECK(net_tap_open(&nt) == 0 && nt.fd >= 0,
+	tally_check(net_tap_open(&nt) == 0 && nt.fd >= 0,
 	    "open: the tap is created");
-	CHECK(if_nametoindex(nt.ifname) != 0, "open: the interface exists");
-	CHECK(if_addr(nt.ifname) == nt.host_addr,
+	tally_check(if_nametoindex(nt.ifname) != 0,
+	    "open: the interface exists");
+	tally_check(if_addr(nt.ifname) == nt.host_addr,
 	    "open: the host end carries its /30 address");
-	CHECK(if_is_up(nt.ifname), "open: the host end is up");
-	CHECK(if_rpfilter(nt.ifname) == '1',
+	tally_check(if_is_up(nt.ifname), "open: the host end is up");
+	tally_check(if_rpfilter(nt.ifname) == '1',
 	    "open: strict rp_filter is set on the tap (anti-spoof)");
-	CHECK(if_disable_ipv6(nt.ifname) != '0',
+	tally_check(if_disable_ipv6(nt.ifname) != '0',
 	    "open: IPv6 is disabled on the tap (no unfiltered v6 path)");
-	CHECK(tap_open_busy(8),
+	tally_check(tap_open_busy(8),
 	    "open: a tap of that name left persistent: EBUSY, never attached "
 	    "to (IFF_TUN_EXCL)");
 
-	CHECK(net_ip_forward(1) == 0 && forward_reads('1'),
+	tally_check(net_ip_forward(1) == 0 && forward_reads('1'),
 	    "forward: ip_forward is enabled");
 
 	test_ports(nt.ifname);
 
 	net_tap_close(&nt);
-	CHECK(nt.fd == -1 && if_nametoindex(nt.ifname) == 0,
+	tally_check(nt.fd == -1 && if_nametoindex(nt.ifname) == 0,
 	    "close: the interface is gone");
 	net_tap_close(&nt);		/* idempotent */
 }
@@ -1201,7 +1199,7 @@ test_agent_time(void)
 	a.peer_minor = BUS_MINOR_NET_TIME;
 	r.op = BUS_NET_TIME_STEP;
 	r.ns = (uint64_t)-181000000000LL;
-	CHECK(net_agent_time(&a, &r, sizeof(r), &out) == 1 &&
+	tally_check(net_agent_time(&a, &r, sizeof(r), &out) == 1 &&
 	    out.hdr.type == BUS_MSG_NET_TIME &&
 	    out.hdr.len == sizeof(out.u.net_time) &&
 	    out.u.net_time.op == BUS_NET_TIME_STEP &&
@@ -1210,43 +1208,43 @@ test_agent_time(void)
 	memset(big, 0, sizeof(big));
 	memcpy(big, &r, sizeof(r));
 	said[0] = '\0';
-	CHECK(net_agent_time(&a, big, sizeof(big), &out) == 0 &&
+	tally_check(net_agent_time(&a, big, sizeof(big), &out) == 0 &&
 	    out.hdr.type == 0 && strstr(said, "another length") != NULL,
 	    "time: a record a byte long: none sent, said");
-	CHECK(net_agent_time(&a, big, sizeof(r) - 1, &out) == 0,
+	tally_check(net_agent_time(&a, big, sizeof(r) - 1, &out) == 0,
 	    "time: a record a byte short: none sent");
 	r.op = 3;
 	said[0] = '\0';
-	CHECK(net_agent_time(&a, &r, sizeof(r), &out) == 0 &&
+	tally_check(net_agent_time(&a, &r, sizeof(r), &out) == 0 &&
 	    strstr(said, "another op") != NULL, "time: op 3: none, said");
 	r.op = BUS_NET_TIME_OFFSET;
 	a.peer_minor = BUS_MINOR_NET_TIME - 1;
 	said[0] = '\0';
-	CHECK(net_agent_time(&a, &r, sizeof(r), &out) == 0 &&
+	tally_check(net_agent_time(&a, &r, sizeof(r), &out) == 0 &&
 	    strstr(said, "takes none") != NULL,
 	    "time: a compositor at minor 2: none sent, said");
 	said[0] = '\0';
-	CHECK(net_agent_time(&a, &r, 0, &out) == 0 &&
+	tally_check(net_agent_time(&a, &r, 0, &out) == 0 &&
 	    strstr(said, "another length") != NULL,
 	    "time: a record of no bytes: none sent, said -- never taken for "
 	    "EOF, which is POLLHUP");
 	errno = EBADF;
-	CHECK(net_agent_time(&a, &r, -1, &out) == -1,
+	tally_check(net_agent_time(&a, &r, -1, &out) == -1,
 	    "time: a failed read: the net VM stops");
 	errno = EINTR;
-	CHECK(net_agent_time(&a, &r, -1, &out) == 0,
+	tally_check(net_agent_time(&a, &r, -1, &out) == 0,
 	    "time: EINTR: nothing, and on");
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) != 0) {
-		CHECK(0, "time: socketpair");
+		tally_check(0, "time: socketpair");
 		return;
 	}
 	(void)shutdown(sv[0], SHUT_RD);		/* swm-ntp's */
 	(void)shutdown(sv[1], SHUT_WR);		/* the agent's */
-	CHECK(send(sv[1], &c, 1, MSG_DONTWAIT | MSG_NOSIGNAL) == -1 &&
+	tally_check(send(sv[1], &c, 1, MSG_DONTWAIT | MSG_NOSIGNAL) == -1 &&
 	    errno == EPIPE, "time: the agent's end writes nothing");
-	CHECK(recv(sv[0], &c, 1, MSG_DONTWAIT) == 0,
+	tally_check(recv(sv[0], &c, 1, MSG_DONTWAIT) == 0,
 	    "time: swm-ntp's end reads nothing");
-	CHECK(send(sv[0], &r, sizeof(r), MSG_DONTWAIT) ==
+	tally_check(send(sv[0], &r, sizeof(r), MSG_DONTWAIT) ==
 	    (ssize_t)sizeof(r) && recv(sv[1], big, sizeof(big), 0) ==
 	    (ssize_t)sizeof(r), "time: swm-ntp to the agent, a record");
 	(void)close(sv[0]);
@@ -1267,22 +1265,23 @@ test_carrier(void)
 	uint64_t		q = C0 + NET_CARRIER_LINE_MS;
 
 	net_carrier_line_init(&c);
-	CHECK(c.state == NET_CARRIER_NONE && c.changes == 0,
+	tally_check(c.state == NET_CARRIER_NONE && c.changes == 0,
 	    "carrier: init: no reading, no change");
-	CHECK(net_carrier_line(&c, 1, C0) == 1 && c.state == 1 &&
+	tally_check(net_carrier_line(&c, 1, C0) == 1 && c.state == 1 &&
 	    c.changes == 0, "carrier: the first reading: said, no change");
-	CHECK(net_carrier_line(&c, 1, C0 + 1000) == 0,
+	tally_check(net_carrier_line(&c, 1, C0 + 1000) == 0,
 	    "carrier: the same reading: nothing said");
-	CHECK(net_carrier_line(&c, 0, C0 + 2000) == 0 &&
+	tally_check(net_carrier_line(&c, 0, C0 + 2000) == 0 &&
 	    net_carrier_line(&c, 1, C0 + 3000) == 0 &&
 	    net_carrier_line(&c, 0, q - 1) == 0 && c.changes == 3,
 	    "carrier: flaps inside the quiet: counted, not said");
-	CHECK(net_carrier_line(&c, 0, q) == 1 && c.state == 0 &&
+	tally_check(net_carrier_line(&c, 0, q) == 1 && c.state == 0 &&
 	    c.changes == 3,
 	    "carrier: the quiet's end: one line, the state then");
-	CHECK(net_carrier_line(&c, 0, q + 2 * NET_CARRIER_LINE_MS) == 0,
+	tally_check(net_carrier_line(&c, 0, q + 2 * NET_CARRIER_LINE_MS) == 0,
 	    "carrier: no change since: nothing said");
-	CHECK(net_carrier_line(&c, -1, q + 2 * NET_CARRIER_LINE_MS) == 1 &&
+	tally_check(net_carrier_line(&c, -1,
+	    q + 2 * NET_CARRIER_LINE_MS) == 1 &&
 	    c.state == -1 && c.changes == 4,
 	    "carrier: a change past the quiet: said at once, a link gone too");
 }
@@ -1290,6 +1289,7 @@ test_carrier(void)
 int
 main(void)
 {
+	tally_unplanned();
 	test_plan();
 	test_add_ok();
 	test_port_serve_refused();
@@ -1297,9 +1297,8 @@ main(void)
 	test_agent_time();
 	test_privileged();
 	test_carrier();
-	fprintf(stderr, "--- %d/%d passed ---\n", tests - failures, tests);
 	if (skips > 0 && getenv("FAIL_ON_SKIP") != NULL &&
 	    strcmp(getenv("FAIL_ON_SKIP"), "1") == 0)
 		return (1);
-	return (failures != 0);
+	return (tally_done());
 }

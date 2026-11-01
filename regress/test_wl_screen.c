@@ -92,6 +92,7 @@
 #include "lib/libsession/privsep.h"
 #include "lib/libbus/bus_conn.h"
 #include "vmm/vgpu_frame.h"
+#include "tally.h"
 
 /* What wl_screen.c needs of swm-wl. */
 struct wl_display	*wl_dpy;
@@ -155,19 +156,6 @@ bus_buffer_given(struct wlr_buffer *b)
 	    NULL);
 }
 
-static int	failures, tests;
-
-static void
-check(int cond, const char *what)
-{
-	tests++;
-	if (cond)
-		printf("  PASS: %s\n", what);
-	else {
-		printf("  FAIL: %s\n", what);
-		failures++;
-	}
-}
 
 /* --- A backend that is only a DRM device's descriptor -------------------- */
 
@@ -792,11 +780,12 @@ test_sources(int card)
 	int			 n, nfd;
 	float			 red[4] = { 1, 0, 0, 1 };
 
-	check(link_up(1) == 0, "the three ends and the handshake: the link");
+	tally_check(link_up(1) == 0,
+	    "the three ends and the handshake: the link");
 	r = wlr_scene_rect_create(desktop_tree, 50, 40, red);
 	frame();
 	n = scr_drain(t, 64, &last);
-	check(n == 3 && t[0] == BUS_MSG_SCREEN_OUTPUT && nmods == 2 &&
+	tally_check(n == 3 && t[0] == BUS_MSG_SCREEN_OUTPUT && nmods == 2 &&
 	    t[1] == BUS_MSG_SCENE_ITEMS && t[2] == BUS_MSG_SCENE &&
 	    last.u.scene.items == 1 && last.u.scene.n == 0,
 	    "the output's epoch first, the plane's two modifiers; then its "
@@ -813,22 +802,23 @@ test_sources(int card)
 	wlr_buffer_drop(&db->base);
 	wlr_scene_node_set_position(&sb->node, 100, 60);
 	frame();
-	check(scr_drain(t, 64, NULL) == 0,
+	tally_check(scr_drain(t, 64, NULL) == 0,
 	    "one SCENE in flight: the next waits for its BUF_FRAME");
 	if (held == 0)
 		goto out;
 	settle();
 	frame();
 	type = imp_recv(&id, &seq, &nfd, &size);
-	check(type == VGF_IMPORT && id == 1 && nfd == 1 && size >= 64 * 48 * 4,
+	tally_check(type == VGF_IMPORT && id == 1 && nfd == 1 &&
+	    size >= 64 * 48 * 4,
 	    "a session's dma-buf: IMPORT, id 1, the buffer beside it, its "
 	    "size");
-	check(scr_drain(t, 64, NULL) == 0,
+	tally_check(scr_drain(t, 64, NULL) == 0,
 	    "its item out until vmm-gfx holds it: nothing else changed, "
 	    "no SCENE");
 	imp_answer(seq, id, VGF_OK);
 	n = scr_drain(t, 64, &last);
-	check(n == 1 && last.hdr.type == BUS_MSG_SRC_ADD &&
+	tally_check(n == 1 && last.hdr.type == BUS_MSG_SRC_ADD &&
 	    last.u.src_add.id == 1 && last.u.src_add.kind == BUS_SRC_IMPORT &&
 	    last.u.src_add.width == 64 && last.u.src_add.size == size,
 	    "held: SRC_ADD by id, an import, no descriptor");
@@ -836,15 +826,16 @@ test_sources(int card)
 	told_calls = 0;
 	frame();
 	n = scr_drain(t, 64, &last);
-	check(n == 2 && last.u.scene.items == 2 && last.u.scene.n == 1 &&
+	tally_check(n == 2 && last.u.scene.items == 2 && last.u.scene.n == 1 &&
 	    last.u.scene.damage[0].x == 100 && last.u.scene.damage[0].w == 65,
 	    "then in the SCENE, its buffer's damage whole: its box and a "
 	    "pixel");
-	check(told_calls == 1 && told_n == 1 && strcmp(told_name, "work") == 0,
+	tally_check(told_calls == 1 && told_n == 1 && strcmp(told_name,
+	    "work") == 0,
 	    "the monitor told the session whose source the SCENE holds");
 	settle();
 	frame();
-	check(scr_drain(t, 64, NULL) == 0 && told_calls == 1,
+	tally_check(scr_drain(t, 64, NULL) == 0 && told_calls == 1,
 	    "nothing changed: no SCENE, the monitor not told again");
 
 	/*
@@ -857,18 +848,18 @@ test_sources(int card)
 	gone_calls = 0;
 	fo2_add();
 	screen_frame(&fo2);
-	check(gone_calls == 0, "another output's SCENE after a buffer is "
+	tally_check(gone_calls == 0, "another output's SCENE after a buffer is "
 	    "gone: no node of the last SCENE read");
 	wlr_output_destroy(&fo2);
 	gone_sb = NULL;
 	n = scr_drain(t, 64, NULL);
 	type = imp_recv(&id2, &seq2, &nfd, NULL);
-	check(has(t, n, BUS_MSG_SRC_DROP) == 1 && type == VGF_DROP &&
+	tally_check(has(t, n, BUS_MSG_SRC_DROP) == 1 && type == VGF_DROP &&
 	    id2 == 1 && nfd == 0, "a buffer gone: SRC_DROP and DROP");
 	named_sb = NULL;
 
 	frame();
-	check(told_calls == 2 && told_n == 0,
+	tally_check(told_calls == 2 && told_n == 0,
 	    "its SCENE without it: the monitor told no session");
 	settle();
 	db2 = dbuf_new(32, 32);
@@ -877,13 +868,14 @@ test_sources(int card)
 	frame();
 	type = imp_recv(&id2, &seq2, &nfd, NULL);
 	wlr_scene_node_destroy(&sb2->node);
-	check(type == VGF_IMPORT && id2 == 2 &&
+	tally_check(type == VGF_IMPORT && id2 == 2 &&
 	    imp_recv(&id, &seq, &nfd, NULL) == 0,
 	    "a buffer gone while its IMPORT is out: no DROP yet");
 	imp_answer(seq2, id2, VGF_OK);
 	type = imp_recv(&id, &seq, &nfd, NULL);
 	n = scr_drain(t, 64, NULL);
-	check(type == VGF_DROP && id == 2 && has(t, n, BUS_MSG_SRC_ADD) == 0,
+	tally_check(type == VGF_DROP && id == 2 && has(t, n,
+	    BUS_MSG_SRC_ADD) == 0,
 	    "its DROP at the reply, and no SRC_ADD");
 
 	settle();
@@ -897,7 +889,7 @@ test_sources(int card)
 	wlr_scene_node_set_position(&sb2->node, 5, 5);
 	frame();
 	n = scr_drain(t, 64, &last);
-	check(type == VGF_IMPORT && id2 == 3 &&
+	tally_check(type == VGF_IMPORT && id2 == 3 &&
 	    imp_recv(&id, &seq, &nfd, NULL) == 0 &&
 	    has(t, n, BUS_MSG_SRC_ADD) == 0 && has(t, n, BUS_MSG_SCENE) == 0,
 	    "a refused IMPORT: its item stays out, moved or not; asked no "
@@ -921,7 +913,8 @@ test_sources(int card)
 		px = type == VGF_IMPORT && last.hdr.type == BUS_MSG_SRC_ADD ?
 		    mmap(NULL, (size_t)size, PROT_READ, MAP_SHARED, imp_keep,
 		    0) : MAP_FAILED;
-		check(type == VGF_IMPORT && nfd == 1 && size >= 40 * 20 * 4 &&
+		tally_check(type == VGF_IMPORT && nfd == 1 &&
+		    size >= 40 * 20 * 4 &&
 		    px != MAP_FAILED && pitch >= 160 && px[0] == 0xff00ff00 &&
 		    px[(19 * pitch + 39 * 4) / 4] == 0xff00ff00 &&
 		    last.u.src_add.format == BUS_BUF_ARGB8888,
@@ -940,7 +933,7 @@ test_sources(int card)
 		screen_redrawn(sb2, &pb->base);
 		frame();
 		(void)scr_drain(t, 64, NULL);
-		check(px != MAP_FAILED && px[0] == 0xff0000ff,
+		tally_check(px != MAP_FAILED && px[0] == 0xff0000ff,
 		    "a frame in the same buffer: its dumb copy has it");
 		if (px != MAP_FAILED)
 			(void)munmap(px, (size_t)size);
@@ -966,7 +959,7 @@ test_frames(void)
 		printf("  SKIP: no i915 render node: the frame legs\n");
 		return;
 	}
-	check(link_up(2) == 0, "a new start: the link again");
+	tally_check(link_up(2) == 0, "a new start: the link again");
 	r = wlr_scene_rect_create(desktop_tree, 50, 40, red);
 	frame();
 	(void)scr_drain(t, 64, NULL);
@@ -974,22 +967,22 @@ test_frames(void)
 		fo_flip();
 	fo_tests = fo_commits = fo_waited = 0;
 	calls = offer_calls;
-	check(!screen_draws(), "up, no frame yet: the sessions copy "
+	tally_check(!screen_draws(), "up, no frame yet: the sessions copy "
 	    "(decision 19)");
 
 	/* The first frame: tested, committed at once, its wait signaled. */
 	s1 = scr_add(DRM_FORMAT_MOD_LINEAR, &k1);
-	check(screen_draws() && offer_calls == calls + 1,
+	tally_check(screen_draws() && offer_calls == calls + 1,
 	    "its first BUF_ADD: it draws, the sessions told once");
-	check(screen_modifiers(mod, 8) == 2 && mod[0] ==
+	tally_check(screen_modifiers(mod, 8) == 2 && mod[0] ==
 	    DRM_FORMAT_MOD_LINEAR && mod[1] == I915_FORMAT_MOD_X_TILED,
 	    "the sessions' modifiers: the output's, LINEAR and X");
 	scr_frame(s1);
-	check(fo_tests == 1 && fo_commits == 1 &&
+	tally_check(fo_tests == 1 && fo_commits == 1 &&
 	    buf_ino(fo_committed) == fd_ino(k1) && screen_shows(&fo),
 	    "a frame, ready, committed at once, its modifier's first "
 	    "commit tested");
-	check(fo_waited == 1, "its wait: a point of dom0's own timeline, "
+	tally_check(fo_waited == 1, "its wait: a point of dom0's own timeline, "
 	    "signaled before the commit");
 
 	/* Shown while the flip is pending: latched, committed at the flip. */
@@ -998,16 +991,17 @@ test_frames(void)
 	(void)scr_drain(t, 64, NULL);
 	s2 = scr_add(DRM_FORMAT_MOD_LINEAR, &k2);
 	scr_frame(s2);
-	check(fo_commits == 1, "a frame shown while a flip is pending waits");
+	tally_check(fo_commits == 1,
+	    "a frame shown while a flip is pending waits");
 	fo_flip();
 	screen_flip(&fo, false);
 	pump();
-	check(fo_commits == 2 && fo_tests == 1 &&
+	tally_check(fo_commits == 2 && fo_tests == 1 &&
 	    buf_ino(fo_committed) == fd_ino(k2),
 	    "at the flip it is committed, the modifier not tested again");
 	fo_flip();
 	n = scr_drain(t, 64, &last);
-	check(has(t, n, BUS_MSG_BUF_RELEASE) == 1 &&
+	tally_check(has(t, n, BUS_MSG_BUF_RELEASE) == 1 &&
 	    last.u.buf_release.serial[0] == s1,
 	    "the buffer the flip left is released");
 
@@ -1017,11 +1011,11 @@ test_frames(void)
 	 */
 	fo_bare = 0;
 	screen_flip(&fo, false);
-	check(fo_bare == 0 && fo_commits == 2,
+	tally_check(fo_bare == 0 && fo_commits == 2,
 	    "no new frame, nothing wanted: no commit");
 	wlr_output_update_needs_frame(&fo);
 	screen_flip(&fo, false);
-	check(fo_bare == 1 && fo_commits == 2 &&
+	tally_check(fo_bare == 1 && fo_commits == 2 &&
 	    buf_ino(fo_committed) == fd_ino(k2) && screen_shows(&fo),
 	    "the cursor moved, no new frame: a commit with no buffer, "
 	    "the screen's frame kept on");
@@ -1032,11 +1026,11 @@ test_frames(void)
 	wlr_scene_rect_set_size(r, 70, 40);
 	frame();
 	n = scr_drain(t, 64, NULL);
-	check(n == 0 && !screen_shows(&fo),
+	tally_check(n == 0 && !screen_shows(&fo),
 	    "dom0's frame up: no SCENE, the screen's frame not shown");
 	dom0_up = 0;
 	screen_flip(&fo, true);
-	check(fo_commits == 3 && buf_ino(fo_committed) == fd_ino(k2),
+	tally_check(fo_commits == 3 && buf_ino(fo_committed) == fd_ino(k2),
 	    "dom0's frame down: the last frame committed again");
 	fo_flip();
 	frame();
@@ -1046,11 +1040,11 @@ test_frames(void)
 	fo_refuse[0] = I915_FORMAT_MOD_X_TILED;
 	s3 = scr_add(I915_FORMAT_MOD_X_TILED, NULL);
 	scr_frame(s3);
-	check(fo_commits == 3 && fo_tests == 2,
+	tally_check(fo_commits == 3 && fo_tests == 2,
 	    "a modifier whose test fails: not committed");
 	frame();
 	n = scr_drain(t, 64, NULL);
-	check(has(t, n, BUS_MSG_SCREEN_OUTPUT) == 1 && nmods == 1,
+	tally_check(has(t, n, BUS_MSG_SCREEN_OUTPUT) == 1 && nmods == 1,
 	    "a new epoch, without it: LINEAR alone");
 
 	/* A frame by resource id: EXPORTed by vmm-gfx. */
@@ -1062,7 +1056,7 @@ test_frames(void)
 	m.u.buf_add.res = 77;
 	scr_send(&m, -1);
 	type = vg_recv(frame_fd, &res, &seq, &nfd, NULL);
-	check(type == VGF_EXPORT && res == 77,
+	tally_check(type == VGF_EXPORT && res == 77,
 	    "a BUF_ADD by resource id: its EXPORT");
 	export_answer(seq, res, buf);
 	(void)close(buf);
@@ -1070,7 +1064,7 @@ test_frames(void)
 	if (fo.frame_pending)
 		fo_flip();
 	screen_flip(&fo, false);
-	check(fo_commits == 4, "its buffer, from vmm-gfx, committed");
+	tally_check(fo_commits == 4, "its buffer, from vmm-gfx, committed");
 	fo_flip();
 
 	/* LINEAR refused too: the screen has ended for the output. */
@@ -1083,9 +1077,9 @@ test_frames(void)
 	wlr_scene_rect_set_size(r, 80, 40);
 	frame();
 	n = scr_drain(t, 64, NULL);
-	check(!screen_shows(&fo) && has(t, n, BUS_MSG_SCENE) == 0,
+	tally_check(!screen_shows(&fo) && has(t, n, BUS_MSG_SCENE) == 0,
 	    "LINEAR refused too: the scene draws the output, no SCENE");
-	check(!screen_draws() && offer_calls == calls + 2,
+	tally_check(!screen_draws() && offer_calls == calls + 2,
 	    "ended for the output: every session copies, told once");
 	fo_refuse[0] = fo_refuse[1] = DRM_FORMAT_MOD_INVALID;
 	wlr_scene_node_destroy(&r->node);
@@ -1126,7 +1120,7 @@ test_modeset(void)
 		    "legs\n");
 		return;
 	}
-	check(link_up(6) == 0, "a new start");
+	tally_check(link_up(6) == 0, "a new start");
 	r = wlr_scene_rect_create(desktop_tree, 50, 40, red);
 	frame();
 	(void)scr_drain(t, 64, NULL);
@@ -1135,9 +1129,9 @@ test_modeset(void)
 	s1 = scr_add(DRM_FORMAT_MOD_LINEAR, NULL);
 	scr_frame(s1);
 	fo_flip();
-	check(screen_shows(&fo) && screen_hold_modeset(&fo),
+	tally_check(screen_shows(&fo) && screen_hold_modeset(&fo),
 	    "the screen's frame on the output: a modeset is held");
-	check(!screen_shows(&fo), "held: the scene draws the output");
+	tally_check(!screen_shows(&fo), "held: the scene draws the output");
 	/* The scene's frame, as main.c commits it. */
 	wlr_output_state_init(&st);
 	wlr_output_state_set_buffer(&st, &db->base);
@@ -1147,17 +1141,17 @@ test_modeset(void)
 	held1 = screen_hold_modeset(&fo);
 	fo_flip();
 	held2 = screen_hold_modeset(&fo);
-	check(held1 && !held2,
+	tally_check(held1 && !held2,
 	    "dom0's frame committed: held till its flip, then the modeset");
 	wlr_buffer_drop(&db->base);
-	check(!screen_hold_modeset(&fo),
+	tally_check(!screen_hold_modeset(&fo),
 	    "the scene's frame on the output: a modeset at once");
 
 	/* A mode change: a new epoch, the last epoch's frames dropped. */
 	fo_mode(240, 160);
 	frame();
 	n = scr_drain(t, 64, NULL);
-	check(has(t, n, BUS_MSG_SCREEN_OUTPUT) == 1 && !screen_shows(&fo),
+	tally_check(has(t, n, BUS_MSG_SCREEN_OUTPUT) == 1 && !screen_shows(&fo),
 	    "another mode: a new epoch, its last frames not shown");
 	/* No frame within a second: the scene draws it, no more SCENEs. */
 	for (i = 0; i < 40; i++)
@@ -1165,7 +1159,7 @@ test_modeset(void)
 	wlr_scene_rect_set_size(r, 60, 40);
 	frame();
 	n = scr_drain(t, 64, NULL);
-	check(!screen_shows(&fo) && has(t, n, BUS_MSG_SCENE) == 0,
+	tally_check(!screen_shows(&fo) && has(t, n, BUS_MSG_SCENE) == 0,
 	    "no frame in a second of its epoch: the scene draws the output");
 	fo_mode(200, 160);
 	wlr_scene_node_destroy(&r->node);
@@ -1207,7 +1201,7 @@ test_direct(void)
 		printf("  SKIP: no i915 render node: the given buffer legs\n");
 		return;
 	}
-	check(link_up(7) == 0, "a new start");
+	tally_check(link_up(7) == 0, "a new start");
 	frame();
 	(void)scr_drain(t, 64, NULL);
 	held = s1 = scr_add(DRM_FORMAT_MOD_LINEAR, NULL);
@@ -1223,7 +1217,7 @@ test_direct(void)
 	c0 = fo_commits;
 	frame();
 	n = scr_drain(t, 64, NULL);
-	check(has(t, n, BUS_MSG_SCENE) == 0 && fo_commits == c0 + 1 &&
+	tally_check(has(t, n, BUS_MSG_SCENE) == 0 && fo_commits == c0 + 1 &&
 	    buf_ino(fo_committed) == fd_ino(gb->fd) && screen_shows(&fo),
 	    "a given buffer over the output whole: committed by dom0, no "
 	    "SCENE");
@@ -1233,7 +1227,7 @@ test_direct(void)
 	wlr_scene_node_set_position(&sb->node, 10, 0);
 	frame();
 	n = scr_drain(t, 64, NULL);
-	check(has(t, n, BUS_MSG_SCENE) == 1,
+	tally_check(has(t, n, BUS_MSG_SCENE) == 1,
 	    "moved off the output's corner: in the SCENE again");
 	settle();
 
@@ -1242,7 +1236,7 @@ test_direct(void)
 	given = NULL;
 	frame();
 	n = scr_drain(t, 64, NULL);
-	check(has(t, n, BUS_MSG_SCENE) == 1,
+	tally_check(has(t, n, BUS_MSG_SCENE) == 1,
 	    "a buffer dom0 did not give: in the SCENE");
 	settle();
 
@@ -1259,7 +1253,7 @@ test_direct(void)
 	screen_damage(sb, NULL);
 	frame();
 	n += scr_drain(t + n, 64 - n, NULL);
-	check(buf_ino(fo_committed) != fd_ino(gb->fd) &&
+	tally_check(buf_ino(fo_committed) != fd_ino(gb->fd) &&
 	    has(t, n, BUS_MSG_SCENE) >= 1,
 	    "its modifier refused by the plane: in the SCENE from then on");
 	fo_refuse[0] = DRM_FORMAT_MOD_INVALID;
@@ -1282,11 +1276,11 @@ test_ends(void)
 	float			 red[4] = { 1, 0, 0, 1 };
 
 	/* No prologue from the VMM: its first message is no window. */
-	check(link_open(8, 0) == 0 && bus_conn_recv_nb(&scr, &m) == -1,
+	tally_check(link_open(8, 0) == 0 && bus_conn_recv_nb(&scr, &m) == -1,
 	    "a bus whose first message is not the VMM's window closes");
 
 	/* A frame that fails fbuf_check: a udmabuf is not i915's. */
-	check(link_up(3) == 0, "a new start");
+	tally_check(link_up(3) == 0, "a new start");
 	frame();
 	(void)scr_drain(t, 64, NULL);
 	if ((fd = udmabuf(200 * 160 * 4)) >= 0) {
@@ -1302,17 +1296,17 @@ test_ends(void)
 		m.u.buf_add.stride[0] = 1024;
 		scr_send(&m, fd);
 		(void)close(fd);
-		check(bus_conn_recv_nb(&scr, &m) == -1,
+		tally_check(bus_conn_recv_nb(&scr, &m) == -1,
 		    "a frame that is not i915's closes the link");
 	}
 
 	/* A BUF_FRAME of no buffer held: dropped, the link stays. */
-	check(link_up(4) == 0, "a new start");
+	tally_check(link_up(4) == 0, "a new start");
 	(void)wlr_scene_rect_create(desktop_tree, 10, 10, red);
 	frame();
 	(void)scr_drain(t, 64, NULL);
 	scr_frame(9999);
-	check(bus_conn_recv_nb(&scr, &m) == 1,
+	tally_check(bus_conn_recv_nb(&scr, &m) == 1,
 	    "a BUF_FRAME of no buffer held is dropped");
 	/* One with no SCENE in flight: closed. */
 	if ((s = scr_add(DRM_FORMAT_MOD_LINEAR, NULL)) != 0) {
@@ -1321,22 +1315,22 @@ test_ends(void)
 			fo_flip();
 		scr_frame(s);
 		(void)scr_drain(t, 64, NULL);
-		check(bus_conn_recv_nb(&scr, &m) == -1,
+		tally_check(bus_conn_recv_nb(&scr, &m) == -1,
 		    "a BUF_FRAME with no SCENE in flight closes the link");
 	}
 
-	check(link_up(5) == 0, "a new start");
+	tally_check(link_up(5) == 0, "a new start");
 	if ((db = dbuf_new(16, 16)) == NULL)
 		return;
 	sb = wlr_scene_buffer_create(desktop_tree, &db->base);
 	wlr_buffer_drop(&db->base);
 	frame();
 	type = imp_recv(&id, &seq, &nfd, NULL);
-	check(type == VGF_IMPORT && id == 1,
+	tally_check(type == VGF_IMPORT && id == 1,
 	    "a new start's ids start over at 1");
 	imp_answer(seq + 7, id, VGF_OK);
 	(void)scr_drain(t, 64, NULL);
-	check(bus_conn_recv_nb(&scr, &m) == -1,
+	tally_check(bus_conn_recv_nb(&scr, &m) == -1,
 	    "a reply to no IMPORT closes the link");
 	wlr_scene_node_destroy(&sb->node);
 }
@@ -1358,7 +1352,7 @@ test_hold(void)
 	int			 i, n, nfd;
 	float			 red[4] = { 1, 0, 0, 1 };
 
-	check(link_up(6) == 0, "a new start");
+	tally_check(link_up(6) == 0, "a new start");
 	r = wlr_scene_rect_create(desktop_tree, 50, 40, red);
 	frame();
 	(void)scr_drain(t, 64, NULL);
@@ -1378,7 +1372,7 @@ test_hold(void)
 	(void)scr_drain(t, 64, NULL);
 	frame();
 	n = scr_drain(t, 64, &last);
-	check(type == VGF_IMPORT && has(t, n, BUS_MSG_SCENE) == 1 &&
+	tally_check(type == VGF_IMPORT && has(t, n, BUS_MSG_SCENE) == 1 &&
 	    last.u.scene.items == 2, "a window held: in the SCENE");
 	settle();
 
@@ -1396,14 +1390,14 @@ test_hold(void)
 			iseq = seq;
 		}
 	n = scr_drain(t, 64, NULL);
-	check(iid == 2 && has(t, n, BUS_MSG_SCENE) == 0,
+	tally_check(iid == 2 && has(t, n, BUS_MSG_SCENE) == 0,
 	    "its new buffer's IMPORT out: no SCENE without the window");
 	imp_answer(iseq, iid, VGF_OK);
 	n = scr_drain(t, 64, &last);
-	check(has(t, n, BUS_MSG_SRC_ADD) == 1, "held: SRC_ADD");
+	tally_check(has(t, n, BUS_MSG_SRC_ADD) == 1, "held: SRC_ADD");
 	frame();
 	n = scr_drain(t, 64, &last);
-	check(has(t, n, BUS_MSG_SCENE) == 1 && last.u.scene.items == 2 &&
+	tally_check(has(t, n, BUS_MSG_SCENE) == 1 && last.u.scene.items == 2 &&
 	    last.u.scene.n == 1 && last.u.scene.damage[0].x == 100 &&
 	    last.u.scene.damage[0].w == 65,
 	    "then the SCENE with it, its buffer's damage whole");
@@ -1421,7 +1415,7 @@ test_hold(void)
 		pump();
 	for (i = 0; i < 64 && bus_conn_recv_nb(&scr, &m) == 1; i++)
 		;
-	check(bus_conn_recv_nb(&scr, &m) == -1,
+	tally_check(bus_conn_recv_nb(&scr, &m) == -1,
 	    "an IMPORT unanswered in a second ends the screen");
 	wlr_scene_node_destroy(&sb->node);
 	wlr_scene_node_destroy(&r->node);
@@ -1435,6 +1429,7 @@ main(int argc, char **argv)
 	drmVersionPtr		 v;
 	int			 card = argc > 1 && strcmp(argv[1], "-c") == 0;
 
+	tally_unplanned();
 	wlr_log_init(WLR_SILENT, NULL);
 	memset(&scr, 0, sizeof(scr));
 	scr.fd = -1;
@@ -1486,7 +1481,5 @@ main(int argc, char **argv)
 	test_ends();
 	test_hold();
 	screen_close(NULL);
-	printf("\n--- %d/%d passed, %d failed ---\n", tests - failures, tests,
-	    failures);
-	return (failures != 0);
+	return (tally_done());
 }

@@ -36,6 +36,7 @@
 
 #include "lib/libsession/session.h"
 #include "regress/root_store.h"
+#include "tally.h"
 
 #include <errno.h>
 #include <sched.h>
@@ -50,18 +51,6 @@
 #define READ_BUF_SIZE		4096
 #define MAX_CHECKS		32
 
-static int	failures;
-static int	tests;
-
-#define CHECK(cond, name) do {						\
-	tests++;							\
-	if (!(cond)) {							\
-		fprintf(stderr, "FAIL: %s\n", (name));			\
-		failures++;						\
-	} else {							\
-		fprintf(stderr, "  ok: %s\n", (name));			\
-	}								\
-} while (0)
 
 static int
 have_cap_sys_admin(void)
@@ -115,18 +104,18 @@ parse_results(const char *buf, size_t len)
 		linebuf[llen] = '\0';
 
 		if (strncmp(linebuf, "PASS: ", 6) == 0) {
-			CHECK(1, linebuf + 6);
+			tally_check(1, "%s", linebuf + 6);
 		} else if (strncmp(linebuf, "FAIL: ", 6) == 0) {
-			CHECK(0, linebuf + 6);
+			tally_check(0, "%s", linebuf + 6);
 		} else if (strncmp(linebuf, "DONE: ", 6) == 0) {
 			verifier_fail_count = atoi(linebuf + 6);
 		}
 	}
 
 	if (verifier_fail_count < 0) {
-		CHECK(0, "verifier produced DONE summary");
+		tally_check(0, "verifier produced DONE summary");
 	} else {
-		CHECK(verifier_fail_count == 0,
+		tally_check(verifier_fail_count == 0,
 		    "verifier reports 0 failures");
 	}
 }
@@ -142,6 +131,7 @@ main(int argc, char *argv[])
 	int			status;
 	char			buf[READ_BUF_SIZE];
 
+	tally_unplanned();
 	if (argc < 2) {
 		fprintf(stderr, "usage: %s <rootfs_path>\n", argv[0]);
 		return (1);
@@ -212,17 +202,15 @@ main(int argc, char *argv[])
 	/* Wait for session to exit. */
 	status = session_wait(pid);
 	if (status < 0) {
-		CHECK(0, "session_wait");
+		tally_check(0, "session_wait");
 	} else if (WIFEXITED(status)) {
-		CHECK(WEXITSTATUS(status) == 0,
+		tally_check(WEXITSTATUS(status) == 0,
 		    "verifier exited 0 (all checks passed)");
 	} else {
-		CHECK(0, "verifier killed by signal");
+		tally_check(0, "verifier killed by signal");
 	}
 
 	(void)session_cleanup("nstest");
 
-	fprintf(stderr, "\n--- %d/%d passed ---\n",
-	    tests - failures, tests);
-	return (failures > 0 ? 1 : 0);
+	return (tally_done());
 }

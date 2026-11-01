@@ -23,6 +23,7 @@
 
 #include "lib/libsession/gpu.h"
 #include "lib/libsession/helper.h"
+#include "tally.h"
 
 #include <sys/stat.h>
 
@@ -33,23 +34,10 @@
 #include <string.h>
 #include <unistd.h>
 
-static int	failures, tests;
 /* The reader's preads, counted at the read (-Wl,--wrap=pread). */
 static size_t	preads;
 static int	short_at = -1;	/* the offset a pread comes back short */
 static char	dir[] = "/tmp/test_gpu_cfg.XXXXXX";
-
-static void
-check(int cond, const char *what)
-{
-	tests++;
-	if (cond)
-		printf("  PASS: %s\n", what);
-	else {
-		printf("  FAIL: %s\n", what);
-		failures++;
-	}
-}
 
 ssize_t	__real_pread(int, void *, size_t, off_t);
 ssize_t	__wrap_pread(int, void *, size_t, off_t);
@@ -132,23 +120,26 @@ reader_legs(void)
 	cfg_new(0x40);
 	cfg_pcie(0x40, 0, 0, 1);
 	preads = 0;
-	check(cfg_run(4096, &reads) == 0, "a root port, no slot: nothing");
-	check(reads == 5 && preads == 5,
+	tally_check(cfg_run(4096, &reads) == 0,
+	    "a root port, no slot: nothing");
+	tally_check(reads == 5 && preads == 5,
 	    "each dword read once: status, pointer, the "
 	    "capability, Slot Capabilities, the extended header");
 	cfg_pcie(0x40, 0, 1, 1);
-	check(cfg_run(4096, NULL) == GPU_CFG_HOTPLUG,
+	tally_check(cfg_run(4096, NULL) == GPU_CFG_HOTPLUG,
 	    "a slot, hot-plug capable: hot-plug");
 	cfg_pcie(0x40, 0, 1, 0);
-	check(cfg_run(4096, NULL) == 0, "a slot, not hot-plug capable: "
+	tally_check(cfg_run(4096, NULL) == 0, "a slot, not hot-plug capable: "
 	    "nothing");
 	cfg_pcie(0x40, 0x48, 0, 1);
 	put8(0x48, 0x0c);
 	preads = 0;
-	check(cfg_run(4096, NULL) == GPU_CFG_SHPC, "the SHPC capability");
-	check(preads == 6, "status, pointer, PCIe (id, next, flags), Slot "
+	tally_check(cfg_run(4096, NULL) == GPU_CFG_SHPC, "the SHPC capability");
+	tally_check(preads == 6,
+	    "status, pointer, PCIe (id, next, flags), Slot "
 	    "Capabilities, SHPC (id, next), the extended header: six preads");
-	check(cfg_run(256, NULL) == GPU_CFG_SHPC, "the same in 256 bytes");
+	tally_check(cfg_run(256, NULL) == GPU_CFG_SHPC,
+	    "the same in 256 bytes");
 
 	/* The Thunderbolt VSEC, and another. */
 	cfg_new(0);
@@ -156,67 +147,68 @@ reader_legs(void)
 	put32(0x104, 0x0010U << 20 | 1U << 16 | 0x1235);
 	put32(0x140, 0x000b | 1U << 16);
 	put32(0x144, 0x0010U << 20 | 1U << 16 | 0x1234);
-	check(cfg_run(4096, NULL) == GPU_CFG_TBT,
+	tally_check(cfg_run(4096, NULL) == GPU_CFG_TBT,
 	    "VSEC 0x1234 behind VSEC 0x1235: Thunderbolt");
 	put32(0x144, 0x0010U << 20 | 1U << 16 | 0x1236);
-	check(cfg_run(4096, NULL) == 0, "no VSEC 0x1234: nothing");
-	check(cfg_run(256, NULL) == 0, "256 bytes: no extended list read");
+	tally_check(cfg_run(4096, NULL) == 0, "no VSEC 0x1234: nothing");
+	tally_check(cfg_run(256, NULL) == 0,
+	    "256 bytes: no extended list read");
 
 	/* ATS: the capability, enabled or not, first or behind a VSEC. */
 	cfg_new(0);
 	put32(0x100, 0x000f | 1U << 16);
-	check(cfg_run(4096, NULL) == GPU_CFG_ATS, "ATS, not enabled");
+	tally_check(cfg_run(4096, NULL) == GPU_CFG_ATS, "ATS, not enabled");
 	put16(0x106, 0x8000);
-	check(cfg_run(4096, NULL) == (GPU_CFG_ATS | GPU_CFG_ATS_ON),
+	tally_check(cfg_run(4096, NULL) == (GPU_CFG_ATS | GPU_CFG_ATS_ON),
 	    "ATS, enabled (ATS Control bit 15)");
 	put16(0x106, 0x7fff);
-	check(cfg_run(4096, NULL) == GPU_CFG_ATS,
+	tally_check(cfg_run(4096, NULL) == GPU_CFG_ATS,
 	    "ATS Control without bit 15: not enabled");
 	cfg_new(0);
 	put32(0x100, 0x000b | 1U << 16 | 0x140U << 20);
 	put32(0x104, 0x0010U << 20 | 1U << 16 | 0x1234);
 	put32(0x140, 0x000f | 1U << 16);
 	put16(0x146, 0x8000);
-	check(cfg_run(4096, NULL) == (GPU_CFG_TBT | GPU_CFG_ATS |
+	tally_check(cfg_run(4096, NULL) == (GPU_CFG_TBT | GPU_CFG_ATS |
 	    GPU_CFG_ATS_ON), "ATS enabled behind the Thunderbolt VSEC");
-	check(cfg_run(256, NULL) == 0, "256 bytes: no ATS read");
+	tally_check(cfg_run(256, NULL) == 0, "256 bytes: no ATS read");
 
 	/* Each bad list fails, and fails closed. */
 	cfg_new(0x40);
 	cfg_pcie(0x40, 0x40, 0, 0);
-	check(cfg_run(4096, NULL) & GPU_CFG_BAD, "a capability cycle");
+	tally_check(cfg_run(4096, NULL) & GPU_CFG_BAD, "a capability cycle");
 	cfg_new(0);
 	put32(0x100, 0x000b | 0x100U << 20);
-	check(cfg_run(4096, NULL) & GPU_CFG_BAD, "an extended cycle");
+	tally_check(cfg_run(4096, NULL) & GPU_CFG_BAD, "an extended cycle");
 	cfg_new(0x41);
-	check(cfg_run(4096, NULL) & GPU_CFG_BAD, "an unaligned pointer");
+	tally_check(cfg_run(4096, NULL) & GPU_CFG_BAD, "an unaligned pointer");
 	cfg_new(0x30);
-	check(cfg_run(4096, NULL) & GPU_CFG_BAD, "a pointer below 0x40");
+	tally_check(cfg_run(4096, NULL) & GPU_CFG_BAD, "a pointer below 0x40");
 	cfg_new(0);
 	put32(0x100, 0x0001 | 0x0f0U << 20);
-	check(cfg_run(4096, NULL) & GPU_CFG_BAD, "a pointer below 0x100");
+	tally_check(cfg_run(4096, NULL) & GPU_CFG_BAD, "a pointer below 0x100");
 	cfg_new(0);
 	put32(0x100, 0x0001 | 0x102U << 20);
-	check(cfg_run(4096, NULL) & GPU_CFG_BAD,
+	tally_check(cfg_run(4096, NULL) & GPU_CFG_BAD,
 	    "an unaligned extended pointer");
 	cfg_new(0xfc);
 	cfg_pcie(0xfc, 0, 1, 1);
-	check(cfg_run(256, NULL) & GPU_CFG_BAD,
+	tally_check(cfg_run(256, NULL) & GPU_CFG_BAD,
 	    "PCIe at 0xFC in 256 bytes: Slot Capabilities past the end");
 	cfg_new(0);
 	put32(0x100, 0x0001 | 0xffcU << 20);
 	put32(0xffc, 0x000b);
-	check(cfg_run(4096, NULL) & GPU_CFG_BAD,
+	tally_check(cfg_run(4096, NULL) & GPU_CFG_BAD,
 	    "a VSEC at 0xFFC: its header past the end");
 	cfg_new(0x40);
 	cfg_pcie(0x40, 0, 0, 0);
-	check(cfg_run(200, NULL) & GPU_CFG_BAD, "a config of 200 bytes");
+	tally_check(cfg_run(200, NULL) & GPU_CFG_BAD, "a config of 200 bytes");
 	short_at = 0x40;
-	check(cfg_run(4096, NULL) & GPU_CFG_BAD,
+	tally_check(cfg_run(4096, NULL) & GPU_CFG_BAD,
 	    "a short read of a capability");
 	short_at = -1;
-	check(cfg_run(64, NULL) & GPU_CFG_BAD, "a 64-byte config");
-	check(gpu_cfg_bridge("/nonexistent/config", NULL) == GPU_CFG_BAD,
+	tally_check(cfg_run(64, NULL) & GPU_CFG_BAD, "a 64-byte config");
+	tally_check(gpu_cfg_bridge("/nonexistent/config", NULL) == GPU_CFG_BAD,
 	    "no config: bad");
 }
 
@@ -238,15 +230,17 @@ noats(const char *line)
 static void
 cmdline_legs(void)
 {
-	check(noats("ro pci=realloc,noats quiet") == 1, "pci=realloc,noats");
-	check(noats("pci=noats") == 1, "pci=noats");
-	check(noats("nopci=noats") == 0, "nopci=noats: not a pci= word");
-	check(noats("pci=realloc noats") == 0, "noats as its own word");
-	check(noats("ro quiet") == 0, "no pci= word");
-	check(noats("x=\"a pci=noats\"") == 0 && noats("pci=\"noats\"") == 0,
+	tally_check(noats("ro pci=realloc,noats quiet") == 1,
+	    "pci=realloc,noats");
+	tally_check(noats("pci=noats") == 1, "pci=noats");
+	tally_check(noats("nopci=noats") == 0, "nopci=noats: not a pci= word");
+	tally_check(noats("pci=realloc noats") == 0, "noats as its own word");
+	tally_check(noats("ro quiet") == 0, "no pci= word");
+	tally_check(noats("x=\"a pci=noats\"") == 0 &&
+	    noats("pci=\"noats\"") == 0,
 	    "a quoted word: never a pass");
-	check(noats("ro\tpci=noats") == 1, "a tab between words");
-	check(gpu_cmdline_noats(NULL) == 0, "no command line");
+	tally_check(noats("ro\tpci=noats") == 1, "a tab between words");
+	tally_check(gpu_cmdline_noats(NULL) == 0, "no command line");
 }
 
 /*
@@ -277,26 +271,27 @@ status_legs(void)
 	if ((fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600)) < 0 ||
 	    write(fd, cfg, sizeof(cfg)) != (ssize_t)sizeof(cfg) ||
 	    close(fd) != 0)
-		check(0, "the fake config written");
+		tally_check(0, "the fake config written");
 	box.ng = 1;
 	box.g[0].ats = GPU_CFG_BAD;
 	s.n = 1;
 	(void)strlcpy(s.g[0].addr, "0000:01:00.0", sizeof(s.g[0].addr));
 	gpu_status_ats(dir, &box, 0, &s);
-	check(s.g[0].ats == (HELPER_ATS_CAP | HELPER_ATS_ON),
+	tally_check(s.g[0].ats == (HELPER_ATS_CAP | HELPER_ATS_ON),
 	    "GPU_STATUS: ATS read, capable and on");
 	cfg_new(0);
 	if ((fd = open(path, O_WRONLY | O_TRUNC)) < 0 ||
 	    write(fd, cfg, sizeof(cfg)) != (ssize_t)sizeof(cfg) ||
 	    close(fd) != 0)
-		check(0, "the fake config written again, no ATS");
+		tally_check(0, "the fake config written again, no ATS");
 	preads = 0;
 	s.g[0].ats = 0;
 	gpu_status_ats(dir, &box, 1u << 0, &s);
-	check(preads == 0 && s.g[0].ats == (HELPER_ATS_CAP | HELPER_ATS_ON),
+	tally_check(preads == 0 &&
+	    s.g[0].ats == (HELPER_ATS_CAP | HELPER_ATS_ON),
 	    "a GPU a reset may hold: its config not read, its last ATS");
 	gpu_status_ats(dir, &box, 0, &s);
-	check(preads > 0 && s.g[0].ats == 0,
+	tally_check(preads > 0 && s.g[0].ats == 0,
 	    "out of the reset: read again, its ATS as it is now");
 	(void)unlink(path);
 	for (i = sizeof(sub) / sizeof(sub[0]); i > 0; i--) {
@@ -310,6 +305,7 @@ main(void)
 {
 	char	path[64];
 
+	tally_unplanned();
 	/* Unbuffered: a trap stops the test after its last line. */
 	(void)setvbuf(stdout, NULL, _IONBF, 0);
 	if (mkdtemp(dir) == NULL) {
@@ -325,6 +321,5 @@ main(void)
 	(void)snprintf(path, sizeof(path), "%s/cmdline", dir);
 	(void)unlink(path);
 	(void)rmdir(dir);
-	printf("--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures > 0);
+	return (tally_done());
 }

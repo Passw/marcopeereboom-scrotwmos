@@ -36,6 +36,7 @@
 #include "bin/swm-backup/place.h"
 #include "bin/swm-backup/serve.h"
 #include "lib/libsession/backup_vm.h"
+#include "tally.h"
 
 #include <sys/resource.h>
 #include <sys/socket.h>
@@ -59,17 +60,6 @@
 #define WAIT_MS	5000
 #define UUID	"0123abcd-0000-4000-8000-00000000c0de"
 
-static int	tests, failures;
-
-static void
-check(int ok, const char *what)
-{
-	tests++;
-	if (!ok)
-		failures++;
-	printf("  %s: %s\n", ok ? "PASS" : "FAIL", what);
-	fflush(stdout);
-}
 
 /* The scratch directory: the "file system" this test's mount gives. */
 static int	root_fd = -1;
@@ -263,25 +253,25 @@ test_headers(void)
 		h.zero = bad[i].zero;
 		(void)snprintf(what, sizeof(what), "guest: %s: the bus "
 		    "ended, nothing answered", bad[i].what);
-		check(send_hdr(fd, &h, NULL, 0, &r, NULL, 0, NULL) == -1,
-		    what);
+		tally_check(send_hdr(fd, &h, NULL, 0, &r, NULL, 0, NULL) == -1,
+		    "%s", what);
 		agent_end(fd, pid);
 	}
 
 	/* Unterminated: a header for 100 bytes, 10 sent, then the end. */
 	fd = agent(&pid);
 	backup_hdr_set(&h, BACKUP_GET, 100);
-	check(write(fd, &h, sizeof(h)) == (ssize_t)sizeof(h) &&
+	tally_check(write(fd, &h, sizeof(h)) == (ssize_t)sizeof(h) &&
 	    write(fd, what, 10) == 10 && shutdown(fd, SHUT_WR) == 0 &&
 	    ended(fd), "guest: a record cut off: the bus ended, nothing "
 	    "answered");
 	agent_end(fd, pid);
 
 	fd = agent(&pid);
-	check(cmd(fd, 99, NULL, 0) == BACKUP_BAD &&
+	tally_check(cmd(fd, 99, NULL, 0) == BACKUP_BAD &&
 	    cmd(fd, BACKUP_REPLY, NULL, 0) == BACKUP_BAD,
 	    "guest: a type it does not take (99, a REPLY): BAD, the bus kept");
-	check(cmd(fd, BACKUP_DONE, NULL, 0) == BACKUP_OK && ended(fd),
+	tally_check(cmd(fd, BACKUP_DONE, NULL, 0) == BACKUP_OK && ended(fd),
 	    "guest: DONE answered, then the end");
 	agent_end(fd, pid);
 }
@@ -304,7 +294,7 @@ test_commands(void)
 	(void)snprintf(name, sizeof(name), "h0");
 	memset(&rd, 0, sizeof(rd));
 	(void)snprintf(rd.name, sizeof(rd.name), "h0");
-	check(cmd(fd, BACKUP_GET, name, sizeof(name)) == BACKUP_BAD &&
+	tally_check(cmd(fd, BACKUP_GET, name, sizeof(name)) == BACKUP_BAD &&
 	    cmd(fd, BACKUP_LIST, NULL, 0) == BACKUP_BAD &&
 	    cmd(fd, BACKUP_PUT, name, sizeof(name)) == BACKUP_BAD &&
 	    cmd(fd, BACKUP_UNLINK, name, sizeof(name)) == BACKUP_BAD &&
@@ -314,83 +304,84 @@ test_commands(void)
 	mount_set(&m, BACKUP_USB, "");
 	memset(big, 0, sizeof(big));
 	memcpy(big, &m, sizeof(m));
-	check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m) - 1) == BACKUP_BAD &&
+	tally_check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m) - 1) == BACKUP_BAD &&
 	    cmd(fd, BACKUP_MOUNT, big, sizeof(big)) == BACKUP_BAD &&
 	    cmd(fd, BACKUP_MOUNT, NULL, 0) == BACKUP_BAD,
 	    "guest: a MOUNT short, long or empty: BAD");
 	m.kind = 7;
-	check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_BAD,
+	tally_check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_BAD,
 	    "guest: a MOUNT of no known kind: BAD");
 	mount_set(&m, BACKUP_USB, "");
 	memset(m.uuid, 'a', sizeof(m.uuid));
-	check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_BAD,
+	tally_check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_BAD,
 	    "guest: a MOUNT whose UUID does not end: BAD, not ABSENT");
 	mount_set(&m, BACKUP_USB, "");
 	memset(m.path, 'a', sizeof(m.path));
-	check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_BAD,
+	tally_check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_BAD,
 	    "guest: a MOUNT whose path does not end: BAD");
 	mount_set(&m, BACKUP_SMB, "");
 	(void)snprintf(m.addr, sizeof(m.addr), "//10.0.0.1/share");
 	memset(m.pass, 'p', sizeof(m.pass));
-	check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_BAD,
+	tally_check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_BAD,
 	    "guest: a MOUNT whose password does not end: BAD");
 	mount_set(&m, BACKUP_USB, "");
 	m.flags = 0x80;
-	check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_BAD,
+	tally_check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_BAD,
 	    "guest: a MOUNT with a bit it does not know: BAD");
 
 	mount_set(&m, BACKUP_USB, "");
-	check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_OK,
+	tally_check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_OK,
 	    "guest: a MOUNT in shape, mounted");
-	check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_BAD,
+	tally_check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_BAD,
 	    "guest: a second MOUNT: BAD");
 
 	memset(name, 'a', sizeof(name));
-	check(cmd(fd, BACKUP_GET, name, sizeof(name)) == BACKUP_BAD &&
+	tally_check(cmd(fd, BACKUP_GET, name, sizeof(name)) == BACKUP_BAD &&
 	    cmd(fd, BACKUP_GET, name, sizeof(name) - 1) == BACKUP_BAD,
 	    "guest: a GET whose name does not end, or short: BAD");
 	memset(name, 0, sizeof(name));
 	(void)snprintf(name, sizeof(name), "../x");
-	check(cmd(fd, BACKUP_GET, name, sizeof(name)) == BACKUP_BAD,
+	tally_check(cmd(fd, BACKUP_GET, name, sizeof(name)) == BACKUP_BAD,
 	    "guest: a GET of ../x: BAD");
-	check(cmd(fd, BACKUP_LIST, name, 1) == BACKUP_BAD,
+	tally_check(cmd(fd, BACKUP_LIST, name, 1) == BACKUP_BAD,
 	    "guest: a LIST with a payload: BAD");
-	check(cmd(fd, BACKUP_PUT, name, sizeof(name) - 1) == BACKUP_BAD,
+	tally_check(cmd(fd, BACKUP_PUT, name, sizeof(name) - 1) == BACKUP_BAD,
 	    "guest: a PUT shorter than its name: BAD");
 	memset(two, 0, sizeof(two));
-	check(cmd(fd, BACKUP_UNLINK, two, 0) == BACKUP_BAD &&
+	tally_check(cmd(fd, BACKUP_UNLINK, two, 0) == BACKUP_BAD &&
 	    cmd(fd, BACKUP_UNLINK, two, sizeof(two) - 1) == BACKUP_BAD,
 	    "guest: an UNLINK empty, or not whole names: BAD");
 	memset(two, 'a', sizeof(two));
-	check(cmd(fd, BACKUP_UNLINK, two, sizeof(two)) == BACKUP_BAD,
+	tally_check(cmd(fd, BACKUP_UNLINK, two, sizeof(two)) == BACKUP_BAD,
 	    "guest: an UNLINK whose names do not end: BAD");
 	memset(&c, 0, sizeof(c));
-	check(cmd(fd, BACKUP_COPY, &c, sizeof(c) - 1) == BACKUP_BAD &&
+	tally_check(cmd(fd, BACKUP_COPY, &c, sizeof(c) - 1) == BACKUP_BAD &&
 	    cmd(fd, BACKUP_COPY, &c, sizeof(c)) == BACKUP_BAD,
 	    "guest: a COPY short, or with no point: BAD");
-	check(cmd(fd, BACKUP_READ, &rd, sizeof(rd) - 1) == BACKUP_BAD,
+	tally_check(cmd(fd, BACKUP_READ, &rd, sizeof(rd) - 1) == BACKUP_BAD,
 	    "guest: a READ short: BAD");
 	rd.flags = 0x80;
-	check(cmd(fd, BACKUP_READ, &rd, sizeof(rd)) == BACKUP_BAD,
+	tally_check(cmd(fd, BACKUP_READ, &rd, sizeof(rd)) == BACKUP_BAD,
 	    "guest: a READ with a flag it does not know: BAD");
 	rd.flags = 0;
 	rd.len = BACKUP_READ_MAX + 1;
-	check(cmd(fd, BACKUP_READ, &rd, sizeof(rd)) == BACKUP_BAD,
+	tally_check(cmd(fd, BACKUP_READ, &rd, sizeof(rd)) == BACKUP_BAD,
 	    "guest: a READ past its max: BAD");
 	memset(rd.name, 'a', sizeof(rd.name));
 	rd.len = 1;
-	check(cmd(fd, BACKUP_READ, &rd, sizeof(rd)) == BACKUP_BAD,
+	tally_check(cmd(fd, BACKUP_READ, &rd, sizeof(rd)) == BACKUP_BAD,
 	    "guest: a READ whose name does not end: BAD");
 	memset(&pb, 0, sizeof(pb));
 	(void)snprintf(pb.name, sizeof(pb.name), "h0");
-	check(cmd(fd, BACKUP_PUBLISH, &pb, sizeof(pb) - 1) == BACKUP_BAD &&
+	tally_check(cmd(fd, BACKUP_PUBLISH, &pb,
+	    sizeof(pb) - 1) == BACKUP_BAD &&
 	    cmd(fd, BACKUP_PUBLISH, &pb, sizeof(pb)) == BACKUP_BAD,
 	    "guest: a PUBLISH short, or not a copy's name: BAD");
 	memset(pb.part, 'a', sizeof(pb.part));
 	(void)snprintf(pb.name, sizeof(pb.name), "%s", C1);
-	check(cmd(fd, BACKUP_PUBLISH, &pb, sizeof(pb)) == BACKUP_BAD,
+	tally_check(cmd(fd, BACKUP_PUBLISH, &pb, sizeof(pb)) == BACKUP_BAD,
 	    "guest: a PUBLISH whose part does not end: BAD");
-	check(cmd(fd, BACKUP_DONE, NULL, 0) == BACKUP_OK && ended(fd),
+	tally_check(cmd(fd, BACKUP_DONE, NULL, 0) == BACKUP_OK && ended(fd),
 	    "guest: still served after each, DONE the end");
 	agent_end(fd, pid);
 	(void)unlinkat(root_fd, "lock", 0);
@@ -416,14 +407,14 @@ test_mount_failed(void)
 	mount_set(&m, BACKUP_USB, "");
 	memset(name, 0, sizeof(name));
 	(void)snprintf(name, sizeof(name), "h0");
-	check(held >= 0 && cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) ==
+	tally_check(held >= 0 && cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) ==
 	    BACKUP_LOCKED, "guest: a MOUNT whose lock another holds: LOCKED");
-	check(cmd(fd, BACKUP_GET, name, sizeof(name)) == BACKUP_BAD &&
+	tally_check(cmd(fd, BACKUP_GET, name, sizeof(name)) == BACKUP_BAD &&
 	    cmd(fd, BACKUP_LIST, NULL, 0) == BACKUP_BAD,
 	    "guest: after it, GET and LIST: BAD, the place let go");
 	if (held >= 0)
 		(void)close(held);
-	check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_OK,
+	tally_check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_OK,
 	    "guest: the lock free, a MOUNT again: mounted");
 	(void)cmd(fd, BACKUP_DONE, NULL, 0);
 	agent_end(fd, pid);
@@ -501,17 +492,18 @@ test_mount_ro(void)
 	mount_set(&m, BACKUP_USB, "ro");
 	m.flags = BACKUP_MOUNT_RO;
 	backup_hdr_set(&h, BACKUP_MOUNT, sizeof(m));
-	check(send_hdr(fd, &h, &m, sizeof(m), &r, x, sizeof(x), &xl) ==
+	tally_check(send_hdr(fd, &h, &m, sizeof(m), &r, x, sizeof(x), &xl) ==
 	    BACKUP_OK && r.flags == 0 && xl == BACKUP_UUID_TEXT &&
 	    mounted_flags() == BACKUP_MOUNT_RO,
 	    "ro: MOUNT read-only: mounted so, no probe's flags");
-	check(!exists("ro/lock") && !exists("ro/probe.part") &&
+	tally_check(!exists("ro/lock") && !exists("ro/probe.part") &&
 	    exists("ro/" C1), "ro: no lock made, no probe, the orphan kept "
 	    "(no sweep)");
 	memset(name, 0, sizeof(name));
 	(void)snprintf(name, sizeof(name), "h0");
 	backup_hdr_set(&h, BACKUP_GET, sizeof(name));
-	check(send_hdr(fd, &h, name, sizeof(name), &r, x, sizeof(x), &xl) ==
+	tally_check(send_hdr(fd, &h, name, sizeof(name), &r, x, sizeof(x),
+	    &xl) ==
 	    BACKUP_OK && xl == 6 && memcmp(x, "header", 6) == 0 &&
 	    cmd(fd, BACKUP_LIST, NULL, 0) == BACKUP_OK,
 	    "ro: GET and LIST served");
@@ -521,7 +513,7 @@ test_mount_ro(void)
 	memset(&pb, 0, sizeof(pb));
 	(void)snprintf(pb.name, sizeof(pb.name), "%s", C1);
 	(void)snprintf(pb.part, sizeof(pb.part), "0123abcd");
-	check(cmd(fd, BACKUP_PUT, put, sizeof(put)) == BACKUP_BAD &&
+	tally_check(cmd(fd, BACKUP_PUT, put, sizeof(put)) == BACKUP_BAD &&
 	    cmd(fd, BACKUP_UNLINK, name, sizeof(name)) == BACKUP_BAD &&
 	    cmd(fd, BACKUP_COPY, &c, sizeof(c)) == BACKUP_BAD &&
 	    cmd(fd, BACKUP_PUBLISH, &pb, sizeof(pb)) == BACKUP_BAD &&
@@ -534,10 +526,11 @@ test_mount_ro(void)
 	if (geteuid() != 0 && fchmodat(root_fd, "ro", 0500, 0) == 0) {
 		fd = agent(&pid);
 		mount_set(&m, BACKUP_USB, "ro");
-		check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_REFUSED,
+		tally_check(cmd(fd, BACKUP_MOUNT, &m,
+		    sizeof(m)) == BACKUP_REFUSED,
 		    "ro: a place not writable, a copy's MOUNT: REFUSED");
 		m.flags = BACKUP_MOUNT_RO;
-		check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_OK &&
+		tally_check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_OK &&
 		    cmd(fd, BACKUP_LIST, NULL, 0) == BACKUP_OK,
 		    "ro: a place not writable, a read-only MOUNT: mounted, "
 		    "listed");
@@ -567,19 +560,19 @@ test_mount_make(void)
 
 	fd = agent(&pid);
 	mount_set(&m, BACKUP_USB, "absent");
-	check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_ABSENT &&
+	tally_check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_ABSENT &&
 	    !exists("absent"), "make: a copy's MOUNT of a path not there: "
 	    "ABSENT, nothing made");
 	m.flags = BACKUP_MOUNT_RO;
-	check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_ABSENT &&
+	tally_check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_ABSENT &&
 	    !exists("absent"), "make: a read-only MOUNT of it: ABSENT, "
 	    "nothing made");
 	m.flags = BACKUP_MOUNT_RO | BACKUP_MOUNT_MAKE;
-	check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_BAD &&
+	tally_check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_BAD &&
 	    !exists("absent"), "make: read-only and make at once: BAD");
 	mount_set(&m, BACKUP_USB, "/made/backups");
 	m.flags = BACKUP_MOUNT_MAKE;
-	check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_OK &&
+	tally_check(cmd(fd, BACKUP_MOUNT, &m, sizeof(m)) == BACKUP_OK &&
 	    exists("made/backups/lock"), "make: place init's MOUNT of "
 	    "/made/backups: made below the root, mounted");
 	(void)cmd(fd, BACKUP_DONE, NULL, 0);
@@ -600,51 +593,51 @@ test_net(void)
 
 	mount_set(&m, BACKUP_NFS, "");
 	(void)snprintf(m.addr, sizeof(m.addr), "10.0.0.1:/export");
-	check(net_args(&m, src, sizeof(src), &type, opts, sizeof(opts)) ==
+	tally_check(net_args(&m, src, sizeof(src), &type, opts, sizeof(opts)) ==
 	    BACKUP_OK && strcmp(type, "nfs4") == 0 &&
 	    strcmp(src, "10.0.0.1:/export") == 0 && strcmp(opts,
 	    "vers=4.2,addr=10.0.0.1,soft,timeo=100,retrans=3") == 0,
 	    "net: NFS, its source and options");
 	(void)snprintf(m.addr, sizeof(m.addr), "[fd00::1]:/export");
-	check(net_args(&m, src, sizeof(src), &type, opts, sizeof(opts)) ==
+	tally_check(net_args(&m, src, sizeof(src), &type, opts, sizeof(opts)) ==
 	    BACKUP_OK && strstr(opts, "addr=fd00::1,") != NULL,
 	    "net: NFS over v6, the address out of its brackets");
 	(void)snprintf(m.addr, sizeof(m.addr), "nas.lan:/export");
-	check(net_args(&m, src, sizeof(src), &type, opts, sizeof(opts)) ==
+	tally_check(net_args(&m, src, sizeof(src), &type, opts, sizeof(opts)) ==
 	    BACKUP_BAD, "net: NFS by a name, not an address: BAD");
 	(void)snprintf(m.addr, sizeof(m.addr), "10.0.0.1/export");
-	check(net_args(&m, src, sizeof(src), &type, opts, sizeof(opts)) ==
+	tally_check(net_args(&m, src, sizeof(src), &type, opts, sizeof(opts)) ==
 	    BACKUP_BAD, "net: NFS with no \":/\": BAD");
 
 	mount_set(&m, BACKUP_SMB, "");
 	(void)snprintf(m.addr, sizeof(m.addr), "//10.0.0.1/share/dir");
 	(void)snprintf(m.user, sizeof(m.user), "u");
 	(void)snprintf(m.pass, sizeof(m.pass), "p");
-	check(net_args(&m, src, sizeof(src), &type, opts, sizeof(opts)) ==
+	tally_check(net_args(&m, src, sizeof(src), &type, opts, sizeof(opts)) ==
 	    BACKUP_OK && strcmp(type, "cifs") == 0 &&
 	    strcmp(src, "//10.0.0.1/share") == 0 &&
 	    strstr(opts, ",prefixpath=dir") != NULL &&
 	    strstr(opts, "username=u,password=p,") != NULL,
 	    "net: SMB, the share its source, the directory below it");
 	(void)snprintf(m.user, sizeof(m.user), "u,uid=0");
-	check(net_args(&m, src, sizeof(src), &type, opts, sizeof(opts)) ==
+	tally_check(net_args(&m, src, sizeof(src), &type, opts, sizeof(opts)) ==
 	    BACKUP_BAD, "net: SMB, a comma in the user: BAD");
 	(void)snprintf(m.user, sizeof(m.user), "u");
 	(void)snprintf(m.pass, sizeof(m.pass), "p,uid=0");
-	check(net_args(&m, src, sizeof(src), &type, opts, sizeof(opts)) ==
+	tally_check(net_args(&m, src, sizeof(src), &type, opts, sizeof(opts)) ==
 	    BACKUP_BAD, "net: SMB, a comma in the password: BAD");
 	(void)snprintf(m.pass, sizeof(m.pass), "p");
 	(void)snprintf(m.addr, sizeof(m.addr), "//10.0.0.1/sh,uid=0");
-	check(net_args(&m, src, sizeof(src), &type, opts, sizeof(opts)) ==
+	tally_check(net_args(&m, src, sizeof(src), &type, opts, sizeof(opts)) ==
 	    BACKUP_BAD, "net: SMB, a comma in the share (unc=): BAD");
 	(void)snprintf(m.addr, sizeof(m.addr), "//10.0.0.1/share/d,uid=0");
-	check(net_args(&m, src, sizeof(src), &type, opts, sizeof(opts)) ==
+	tally_check(net_args(&m, src, sizeof(src), &type, opts, sizeof(opts)) ==
 	    BACKUP_BAD, "net: SMB, a comma in the directory: BAD");
 	(void)snprintf(m.addr, sizeof(m.addr), "//10.0.0.1//x");
-	check(net_args(&m, src, sizeof(src), &type, opts, sizeof(opts)) ==
+	tally_check(net_args(&m, src, sizeof(src), &type, opts, sizeof(opts)) ==
 	    BACKUP_BAD, "net: SMB with no share: BAD");
 	m.kind = BACKUP_USB;
-	check(net_args(&m, src, sizeof(src), &type, opts, sizeof(opts)) ==
+	tally_check(net_args(&m, src, sizeof(src), &type, opts, sizeof(opts)) ==
 	    BACKUP_BAD, "net: not a network kind: BAD");
 }
 
@@ -774,12 +767,12 @@ test_progress(void)
 	ans_hdr(BACKUP_PROGRESS, 0);
 	ans_hdr(BACKUP_PROGRESS, 0);
 	ans_reply(BACKUP_OK, 0);
-	check(dom0_list(&beats) == BACKUP_OK && beats == 2,
+	tally_check(dom0_list(&beats) == BACKUP_OK && beats == 2,
 	    "dom0: two PROGRESS then the REPLY: two beats, OK");
 	ans_hdr(BACKUP_PROGRESS, sizeof(n));
 	ans_put(&n, sizeof(n));
 	ans_reply(BACKUP_OK, 0);
-	check(dom0_list(&beats) == -1 && beats == 0,
+	tally_check(dom0_list(&beats) == -1 && beats == 0,
 	    "dom0: a PROGRESS with a payload: -1, out of shape");
 }
 
@@ -889,87 +882,98 @@ test_dom0_replies(void)
 
 	ans_raw(0x12345678, BACKUP_REPLY, BACKUP_VERSION, sizeof(r), 0);
 	ans_put(&r, sizeof(r));
-	check(dom0(call_list) == -1, "dom0: a reply's magic not BKUP: -1");
+	tally_check(dom0(call_list) == -1,
+	    "dom0: a reply's magic not BKUP: -1");
 	ans_raw(BACKUP_MAGIC, BACKUP_LIST, BACKUP_VERSION, sizeof(r), 0);
 	memset(&r, 0, sizeof(r));
 	ans_put(&r, sizeof(r));
-	check(dom0(call_list) == -1, "dom0: a record not a REPLY: -1");
+	tally_check(dom0(call_list) == -1, "dom0: a record not a REPLY: -1");
 	ans_raw(BACKUP_MAGIC, BACKUP_REPLY, BACKUP_VERSION + 1, sizeof(r),
 	    0);
 	ans_put(&r, sizeof(r));
-	check(dom0(call_list) == -1, "dom0: a reply of another version: -1");
+	tally_check(dom0(call_list) == -1,
+	    "dom0: a reply of another version: -1");
 	ans_raw(BACKUP_MAGIC, BACKUP_REPLY, BACKUP_VERSION, sizeof(r), 1);
 	ans_put(&r, sizeof(r));
-	check(dom0(call_list) == -1, "dom0: a reply's zero word set: -1");
+	tally_check(dom0(call_list) == -1, "dom0: a reply's zero word set: -1");
 	ans_raw(BACKUP_MAGIC, BACKUP_REPLY, BACKUP_VERSION, sizeof(r) - 1,
 	    0);
 	ans_put(&r, sizeof(r) - 1);
-	check(dom0(call_list) == -1,
+	tally_check(dom0(call_list) == -1,
 	    "dom0: a reply shorter than its fixed part: -1");
 	ans_reply(BACKUP_OK, 8);
 	ans_put("12345678", 8);
-	check(dom0(call_get) == -1,
+	tally_check(dom0(call_get) == -1,
 	    "dom0: a GET's file longer than the caller takes: -1");
 	ans_reply(BACKUP_OK, 10);
 	ans_put("abc", 3);
-	check(dom0(call_list) == -1, "dom0: a reply cut mid-payload: -1");
+	tally_check(dom0(call_list) == -1, "dom0: a reply cut mid-payload: -1");
 	ans_reply(BACKUP_OK, 0);
 	nans -= sizeof(r) / 2;
-	check(dom0(call_list) == -1, "dom0: a reply cut in its fixed part: "
+	tally_check(dom0(call_list) == -1,
+	    "dom0: a reply cut in its fixed part: "
 	    "-1");
-	check(dom0(call_list) == -1, "dom0: no reply at all, the bus "
+	tally_check(dom0(call_list) == -1, "dom0: no reply at all, the bus "
 	    "closed: -1");
 	ans_reply(BACKUP_OTHER + 1, 0);
-	check(dom0(call_list) == -1, "dom0: a code past the last: -1");
+	tally_check(dom0(call_list) == -1, "dom0: a code past the last: -1");
 	ans_reply(BACKUP_OK, 4);
 	ans_put("a\0bc", 4);
-	check(dom0(call_list) == -1, "dom0: a LIST whose last name does not "
+	tally_check(dom0(call_list) == -1,
+	    "dom0: a LIST whose last name does not "
 	    "end: -1");
 	ans_reply(BACKUP_OK, 4);
 	ans_put("a\0b\0", 4);
-	check(dom0(call_list) == BACKUP_OK, "dom0: a LIST in shape: OK");
+	tally_check(dom0(call_list) == BACKUP_OK, "dom0: a LIST in shape: OK");
 
 	ans_reply(BACKUP_OK, 0);
-	check(dom0(call_mount) == -1, "dom0: a MOUNT's reply with no UUID: "
+	tally_check(dom0(call_mount) == -1,
+	    "dom0: a MOUNT's reply with no UUID: "
 	    "-1");
 	memset(x, 'a', sizeof(x));
 	ans_reply(BACKUP_OK, BACKUP_UUID_TEXT);
 	ans_put(x, BACKUP_UUID_TEXT);
-	check(dom0(call_mount) == -1, "dom0: a MOUNT's UUID that does not "
+	tally_check(dom0(call_mount) == -1,
+	    "dom0: a MOUNT's UUID that does not "
 	    "end: -1");
 	ans_uuid("", 0);
-	check(dom0(call_mount) == -1 && got_uuid[0] == '\0',
+	tally_check(dom0(call_mount) == -1 && got_uuid[0] == '\0',
 	    "dom0: an empty UUID: -1 (usb:/ a dead record)");
 	ans_uuid("a/b", 3);
-	check(dom0(call_mount) == -1 && got_uuid[0] == '\0',
+	tally_check(dom0(call_mount) == -1 && got_uuid[0] == '\0',
 	    "dom0: a UUID with a slash: -1, not used");
 	ans_uuid("\x1b[2J", 4);
-	check(dom0(call_mount) == -1 && got_uuid[0] == '\0',
+	tally_check(dom0(call_mount) == -1 && got_uuid[0] == '\0',
 	    "dom0: a UUID with a terminal escape: -1, not used");
 	ans_uuid("0123456789abcdef0123456789abcdef01234", 37);
-	check(dom0(call_mount) == -1, "dom0: a UUID of 37 bytes: -1");
+	tally_check(dom0(call_mount) == -1, "dom0: a UUID of 37 bytes: -1");
 	ans_uuid(UUID, strlen(UUID));
-	check(dom0(call_mount) == BACKUP_OK && strcmp(got_uuid, UUID) == 0,
+	tally_check(dom0(call_mount) == BACKUP_OK && strcmp(got_uuid,
+	    UUID) == 0,
 	    "dom0: a UUID in shape: OK, taken");
 	ans_uuid("ABCD-1234", 9);
-	check(dom0(call_mount) == BACKUP_OK && strcmp(got_uuid, "ABCD-1234") ==
+	tally_check(dom0(call_mount) == BACKUP_OK && strcmp(got_uuid,
+	    "ABCD-1234") ==
 	    0, "dom0: an upper-case UUID: OK");
 
 	memset(x, 'a', sizeof(x));
 	ans_reply(BACKUP_OK, BACKUP_PART_LEN);
 	ans_put(x, BACKUP_PART_LEN);
-	check(dom0(call_copy) == -1, "dom0: a COPY's part that does not end: "
+	tally_check(dom0(call_copy) == -1,
+	    "dom0: a COPY's part that does not end: "
 	    "-1");
 	ans_reply(BACKUP_OK, 0);
-	check(dom0(call_copy) == -1, "dom0: a COPY's reply with no part: -1");
+	tally_check(dom0(call_copy) == -1,
+	    "dom0: a COPY's reply with no part: -1");
 	ans_reply(BACKUP_OK, 600);
-	check(dom0(call_read) == -1, "dom0: a READ's bytes past its length: "
+	tally_check(dom0(call_read) == -1,
+	    "dom0: a READ's bytes past its length: "
 	    "-1");
 	ans_reply(BACKUP_OK, 100);
 	memset(x, 'r', sizeof(x));
 	ans_put(x, 64);
 	ans_put(x, 36);
-	check(dom0(call_read) == BACKUP_OK && got_read == 100,
+	tally_check(dom0(call_read) == BACKUP_OK && got_read == 100,
 	    "dom0: a short READ (the file's end): OK, its length");
 }
 
@@ -993,7 +997,7 @@ test_dom0_mount_ro(void)
 	    &r, out);
 	fake_end(&vm, pid);
 	nans = 0;
-	check(rc == BACKUP_OK && seen(&m, sizeof(m)) == sizeof(m) &&
+	tally_check(rc == BACKUP_OK && seen(&m, sizeof(m)) == sizeof(m) &&
 	    m.kind == BACKUP_USB && m.flags == BACKUP_MOUNT_RO &&
 	    strcmp(m.path, "backups") == 0 && strcmp(out, UUID) == 0,
 	    "dom0: a read-only USB MOUNT: BACKUP_MOUNT_RO on the wire");
@@ -1003,7 +1007,7 @@ test_dom0_mount_ro(void)
 	    "10.0.0.1:/x", "backups/ab", "", "", &r);
 	fake_end(&vm, pid);
 	nans = 0;
-	check(rc == BACKUP_OK && seen(&m, sizeof(m)) == sizeof(m) &&
+	tally_check(rc == BACKUP_OK && seen(&m, sizeof(m)) == sizeof(m) &&
 	    m.kind == BACKUP_NFS && m.flags == BACKUP_MOUNT_RO &&
 	    strcmp(m.path, "backups/ab") == 0,
 	    "dom0: a read-only NFS MOUNT: BACKUP_MOUNT_RO and its path on the "
@@ -1175,7 +1179,7 @@ test_dom0_start(const char *scratch)
 	}
 	memset(said, 0, sizeof(said));
 	if (pipe(pp) != 0 || (saved = dup(0)) < 0 || dup2(pp[0], 0) < 0) {
-		check(0, "start: a pipe as this test's stdin");
+		tally_check(0, "start: a pipe as this test's stdin");
 		return;
 	}
 	rc = backup_vm_start_tree(&vm, tree, -1, -1, -1, err, sizeof(err));
@@ -1190,12 +1194,12 @@ test_dom0_start(const char *scratch)
 			n = read(vm.bus, said, sizeof(said) - 1);
 		backup_vm_kill(&vm);
 	}
-	check(rc == 0 && n > 0 && strcmp(said, "/dev/null\n") == 0,
+	tally_check(rc == 0 && n > 0 && strcmp(said, "/dev/null\n") == 0,
 	    "start: swm-vmm's stdin /dev/null, not the caller's");
 
 	/* One fd left: the kernel's open takes it, the socket pair fails. */
 	if ((k = dup(0)) < 0 || getrlimit(RLIMIT_NOFILE, &rl) != 0) {
-		check(0, "start: the fd limit");
+		tally_check(0, "start: the fd limit");
 		return;
 	}
 	(void)close(k);
@@ -1206,7 +1210,7 @@ test_dom0_start(const char *scratch)
 	rc = setrlimit(RLIMIT_NOFILE, &low) == 0 ? backup_vm_start_tree(&vm,
 	    tree, -1, -1, -1, err, sizeof(err)) : 0;
 	(void)setrlimit(RLIMIT_NOFILE, &rl);
-	check(rc == -1 && vm.buf == NULL && mallinfo2().hblkhd == before,
+	tally_check(rc == -1 && vm.buf == NULL && mallinfo2().hblkhd == before,
 	    "start: no socket pair: -1, the reply's buffer freed");
 	tree_rm();
 }
@@ -1216,6 +1220,7 @@ main(int argc, char **argv)
 {
 	char	d[PATH_MAX], b[PATH_MAX];
 
+	tally_unplanned();
 	(void)argc;
 	(void)snprintf(b, sizeof(b), "%s", argv[0]);
 	if (strcmp(basename(b), "swm-vmm") == 0)
@@ -1242,6 +1247,5 @@ main(int argc, char **argv)
 	(void)close(root_fd);
 	if (rmdir(d) != 0)
 		perror(d);
-	printf("--- %d/%d passed ---\n", tests - failures, tests);
-	return (failures > 0);
+	return (tally_done());
 }

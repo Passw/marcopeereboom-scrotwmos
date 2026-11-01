@@ -36,6 +36,7 @@
 #include "bin/scrotwmd/guest.h"
 #include "bin/scrotwmd/guest_nv.h"
 #include "lib/libcompat/strl.h"
+#include "tally.h"
 
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
@@ -49,22 +50,7 @@
 
 #define VER	"595.112.07"
 
-static int	failures, tests, skips;
 static char	said[4096], top[64];
-
-static void
-check(int cond, const char *what)
-{
-	tests++;
-	if (cond)
-		printf("  PASS: %s\n", what);
-	else {
-		failures++;
-		printf("  FAIL: %s\n", what);
-		if (said[0] != '\0')
-			printf("    said: %s", said);
-	}
-}
 
 void
 guest_say(const char *s)
@@ -132,19 +118,19 @@ take(void)
 	mk("old");
 	old = dir("old");
 	said[0] = '\0';
-	check(gnv_take(old) == -1 && said[0] == '\0',
+	tally_check(gnv_take(old) == -1 && said[0] == '\0',
 	    "take: no compositor: none, nothing said");
 	mk("old/gpu-compositor");
 	mk("old/gpu-compositor/scrotwmd");
 	said[0] = '\0';
-	check(gnv_take(old) == -1 && lines() == 1,
+	tally_check(gnv_take(old) == -1 && lines() == 1,
 	    "take: a directory in its place: none, one line");
 	(void)snprintf(p, sizeof(p), "%s/old/gpu-compositor/scrotwmd", top);
 	(void)rmdir(p);
 	put("old/gpu-compositor/scrotwmd", "ELF");
 	said[0] = '\0';
 	fd = gnv_take(old);
-	check(fd >= 0 && said[0] == '\0', "take: the compositor held");
+	tally_check(fd >= 0 && said[0] == '\0', "take: the compositor held");
 	if (fd >= 0)
 		(void)close(fd);
 	(void)close(old);
@@ -168,14 +154,15 @@ versions(void)
 	proc = dir("proc");
 	root = dir("root");
 	said[0] = '\0';
-	check(gnv_check(proc, root, ver, sizeof(ver)) == 0 &&
+	tally_check(gnv_check(proc, root, ver, sizeof(ver)) == 0 &&
 	    strcmp(ver, VER) == 0 && said[0] == '\0',
 	    "check: the driver, the libraries and the firmware one version");
 
 	(void)snprintf(p, sizeof(p), "%s/root/lib/firmware/nvidia/" VER, top);
 	(void)rmdir(p);
 	said[0] = '\0';
-	check(gnv_check(proc, root, ver, sizeof(ver)) == -1 && lines() == 1 &&
+	tally_check(gnv_check(proc, root, ver, sizeof(ver)) == -1 &&
+	    lines() == 1 &&
 	    strstr(said, "no firmware of the driver's version") != NULL,
 	    "check: the firmware missing: refused, one line");
 	mk("root/lib/firmware/nvidia/" VER);
@@ -185,14 +172,16 @@ versions(void)
 	(void)unlink(p);
 	put("root/usr/lib/libEGL_nvidia.so.580.1.1", "ELF");
 	said[0] = '\0';
-	check(gnv_check(proc, root, ver, sizeof(ver)) == -1 && lines() == 1 &&
+	tally_check(gnv_check(proc, root, ver, sizeof(ver)) == -1 &&
+	    lines() == 1 &&
 	    strstr(said, "not the driver's") != NULL,
 	    "check: the libraries of another version: refused, one line");
 
 	/* The library a link: looked up by no link, refused. */
 	(void)symlink("libEGL_nvidia.so.580.1.1", p);
 	said[0] = '\0';
-	check(gnv_check(proc, root, ver, sizeof(ver)) == -1 && lines() == 1 &&
+	tally_check(gnv_check(proc, root, ver, sizeof(ver)) == -1 &&
+	    lines() == 1 &&
 	    strstr(said, "not the driver's") != NULL,
 	    "check: the library behind a link: refused, one line");
 	(void)unlink(p);
@@ -204,7 +193,8 @@ versions(void)
 	(void)rename(p, q);
 	(void)symlink("realusr", p);
 	said[0] = '\0';
-	check(gnv_check(proc, root, ver, sizeof(ver)) == -1 && lines() == 1,
+	tally_check(gnv_check(proc, root, ver, sizeof(ver)) == -1 &&
+	    lines() == 1,
 	    "check: a link on the library's path: refused, one line");
 	(void)unlink(p);
 	(void)rename(q, p);
@@ -212,16 +202,19 @@ versions(void)
 	(void)snprintf(p, sizeof(p), "%s/proc/driver/nvidia/version", top);
 	(void)unlink(p);
 	said[0] = '\0';
-	check(gnv_check(proc, root, ver, sizeof(ver)) == -1 && lines() == 1 &&
+	tally_check(gnv_check(proc, root, ver, sizeof(ver)) == -1 &&
+	    lines() == 1 &&
 	    strstr(said, "no NVIDIA driver") != NULL,
 	    "check: no driver: refused, one line");
 	put("proc/driver/nvidia/version", "NVRM version:\r\v\f 1.2.3x\r\n");
 	said[0] = '\0';
-	check(gnv_check(proc, root, ver, sizeof(ver)) == -1 && lines() == 1,
+	tally_check(gnv_check(proc, root, ver, sizeof(ver)) == -1 &&
+	    lines() == 1,
 	    "check: odd whitespace and no version: refused, no loop");
 	put("proc/driver/nvidia/version", "NVRM version: no number here\n");
 	said[0] = '\0';
-	check(gnv_check(proc, root, ver, sizeof(ver)) == -1 && lines() == 1 &&
+	tally_check(gnv_check(proc, root, ver, sizeof(ver)) == -1 &&
+	    lines() == 1 &&
 	    strstr(said, "version unreadable") != NULL,
 	    "check: a version line with no version: refused, one line");
 	(void)close(proc);
@@ -242,12 +235,13 @@ devices(void)
 	mk("proc/driver/nvidia/gpus");
 	proc = dir("proc");
 	said[0] = '\0';
-	check(gnv_devices(proc, nodes, GNV_NODES_MAX) == -1 && lines() == 1,
+	tally_check(gnv_devices(proc, nodes, GNV_NODES_MAX) == -1 &&
+	    lines() == 1,
 	    "devices: no GPU listed: refused, one line");
 	mk("proc/driver/nvidia/gpus/0000:00:02.0");
 	said[0] = '\0';
 	n = gnv_devices(proc, nodes, GNV_NODES_MAX);
-	check(n == 3 && strcmp(nodes[0].name, "nvidiactl") == 0 &&
+	tally_check(n == 3 && strcmp(nodes[0].name, "nvidiactl") == 0 &&
 	    nodes[0].major == 195 && nodes[0].minor == 255 &&
 	    strcmp(nodes[1].name, "nvidia-modeset") == 0 &&
 	    nodes[1].minor == 254 && strcmp(nodes[2].name, "nvidia0") == 0 &&
@@ -256,30 +250,30 @@ devices(void)
 	put("proc/devices", "Character devices:\n  1 mem\n\nBlock devices:\n"
 	    "195 nvidia\n");
 	said[0] = '\0';
-	check(gnv_devices(proc, nodes, GNV_NODES_MAX) == -1 && lines() == 1,
+	tally_check(gnv_devices(proc, nodes, GNV_NODES_MAX) == -1 &&
+	    lines() == 1,
 	    "devices: nvidia only a block device's name: refused, one line");
 	(void)close(proc);
 
 	if (geteuid() != 0) {
-		printf("  SKIP: the nodes made: mknod needs root\n");
-		skips++;
+		tally_skip_note(1, "the nodes made: mknod needs root");
 		return;
 	}
 	mk("dev");
 	dev = dir("dev");
 	said[0] = '\0';
-	check(gnv_nodes(dev, nodes, n, 1000, 1000) == 0 &&
+	tally_check(gnv_nodes(dev, nodes, n, 1000, 1000) == 0 &&
 	    gnv_nodes(dev, nodes, n, 1000, 1000) == 0,
 	    "nodes: made, and kept when made again");
 	(void)snprintf(p, sizeof(p), "%s/dev/nvidia0", top);
-	check(stat(p, &st) == 0 && S_ISCHR(st.st_mode) &&
+	tally_check(stat(p, &st) == 0 && S_ISCHR(st.st_mode) &&
 	    st.st_rdev == makedev(195, 0) && (st.st_mode & 07777) == 0600 &&
 	    st.st_uid == 1000 && st.st_gid == 1000,
 	    "nodes: nvidia0 is 195,0, 0600, the user's");
 	(void)unlink(p);
 	(void)mknod(p, S_IFCHR | 0666, makedev(1, 3));
 	said[0] = '\0';
-	check(gnv_nodes(dev, nodes, n, 1000, 1000) == -1 && lines() == 1,
+	tally_check(gnv_nodes(dev, nodes, n, 1000, 1000) == -1 && lines() == 1,
 	    "nodes: another device in the name's place: refused, one line");
 	(void)close(dev);
 }
@@ -338,14 +332,15 @@ nouveau(void)
 	proc = dir("proc2");
 	root = dir("root2");
 	said[0] = '\0';
-	check(gnv_libs(proc, root, ver, sizeof(ver)) == -1 && lines() == 1,
+	tally_check(gnv_libs(proc, root, ver, sizeof(ver)) == -1 &&
+	    lines() == 1,
 	    "a root without NVIDIA's libraries has not the stack");
 	said[0] = '\0';
-	check(gnv_nvk(root) == -1 && lines() == 1 &&
+	tally_check(gnv_nvk(root) == -1 && lines() == 1 &&
 	    strstr(said, GNV_NVK) != NULL, "no NVK: said");
 	put("root2/" GNV_NVK, "{}");
 	said[0] = '\0';
-	check(gnv_nvk(root) == 0 && said[0] == '\0', "NVK found");
+	tally_check(gnv_nvk(root) == 0 && said[0] == '\0', "NVK found");
 
 	put("s/bus/pci/drivers/nvidia/unbind", "");
 	put("s/bus/pci/drivers_probe", "");
@@ -353,26 +348,28 @@ nouveau(void)
 	pcidev("0000:00:02.0", "0x10de", "0x030200", "nouveau");
 	sys = dir("s");
 	said[0] = '\0';
-	check(gnv_nouveau(sys) == 0 && said[0] == '\0' &&
+	tally_check(gnv_nouveau(sys) == 0 && said[0] == '\0' &&
 	    got("s/bus/pci/drivers_probe")[0] == '\0' &&
 	    got("s/bus/pci/devices/0000:00:01.0/driver_override")[0] == '\0',
 	    "on nouveau already: nothing written, another vendor's untouched");
 
 	pcidev("0000:00:02.0", "0x10de", "0x030200", "nvidia");
 	said[0] = '\0';
-	check(gnv_nouveau(sys) == -1 && lines() == 1 &&
+	tally_check(gnv_nouveau(sys) == -1 && lines() == 1 &&
 	    strstr(said, "0000:00:02.0") != NULL,
 	    "a GPU that stays on nvidia: said");
-	check(strcmp(got("s/bus/pci/devices/0000:00:02.0/driver_override"),
+	tally_check(strcmp(
+	    got("s/bus/pci/devices/0000:00:02.0/driver_override"),
 	    "nouveau") == 0, "its override is nouveau");
-	check(strcmp(got("s/bus/pci/drivers/nvidia/unbind"), "0000:00:02.0") ==
+	tally_check(strcmp(got("s/bus/pci/drivers/nvidia/unbind"),
+	    "0000:00:02.0") ==
 	    0, "it was unbound from nvidia");
-	check(strcmp(got("s/bus/pci/drivers_probe"), "0000:00:02.0") == 0,
+	tally_check(strcmp(got("s/bus/pci/drivers_probe"), "0000:00:02.0") == 0,
 	    "and probed");
 
 	pcidev("0000:00:02.0", "0x1002", "0x030000", "amdgpu");
 	said[0] = '\0';
-	check(gnv_nouveau(sys) == -1 && lines() == 1,
+	tally_check(gnv_nouveau(sys) == -1 && lines() == 1,
 	    "no NVIDIA GPU: said");
 	(void)close(sys);
 	(void)close(proc);
@@ -416,13 +413,13 @@ loads(void)
 	printf("the compositor's libraries\n");
 	fd = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
 	said[0] = '\0';
-	check(gnv_loads(fd) == 0 && said[0] == '\0',
+	tally_check(gnv_loads(fd) == 0 && said[0] == '\0',
 	    "a compositor whose libraries are there loads, nothing said");
 	(void)close(fd);
 	fd = copy_needing("libq.so.6");
-	check(fd >= 0, "a copy that needs a library no root has");
+	tally_check(fd >= 0, "a copy that needs a library no root has");
 	said[0] = '\0';
-	check(gnv_loads(fd) == -1 && lines() == 1 &&
+	tally_check(gnv_loads(fd) == -1 && lines() == 1 &&
 	    strstr(said, "libq.so.6") != NULL,
 	    "one that needs a missing library does not, and names it");
 	(void)close(fd);
@@ -433,6 +430,7 @@ main(void)
 {
 	char	cmd[128];
 
+	tally_unplanned();
 	printf("=== test_guest_nvver ===\n");
 	(void)snprintf(top, sizeof(top), "%s/swmnv.XXXXXX",
 	    getenv("TMPDIR") != NULL ? getenv("TMPDIR") : "/tmp");
@@ -447,7 +445,5 @@ main(void)
 	nouveau();
 	(void)snprintf(cmd, sizeof(cmd), "rm -rf '%s'", top);
 	(void)system(cmd);
-	printf("\n--- %d/%d passed, %d failed, %d skipped ---\n",
-	    tests - failures, tests, failures, skips);
-	return (failures > 0);
+	return (tally_done());
 }
