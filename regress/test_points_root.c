@@ -63,25 +63,6 @@ static char	simg[2 * PATH_MAX], hnode[64], pnode[64];
 static uint8_t	key[64];
 
 /* Run argv, its output away; its exit status, or -1. */
-static int
-run(const char *const argv[])
-{
-	pid_t	pid;
-	int	st, fd;
-
-	if ((pid = fork()) == 0) {
-		if ((fd = open("/dev/null", O_WRONLY)) >= 0) {
-			(void)dup2(fd, 1);
-			(void)dup2(fd, 2);
-		}
-		execvp(argv[0], (char *const *)(uintptr_t)argv);
-		_exit(127);
-	}
-	if (pid < 0 || waitpid(pid, &st, 0) != pid || !WIFEXITED(st))
-		return (-1);
-	return (WEXITSTATUS(st));
-}
-
 /* path to a free loop device; its fd (held), its name in dev. */
 static int
 loop_on(const char *path, char *dev, size_t len)
@@ -220,7 +201,7 @@ suite(int argc, char **argv)
 	printf("a home's point, for real:\n");
 	tally_unplanned();
 	if (geteuid() != 0 || access("/dev/mapper/control", F_OK) != 0 ||
-	    run((const char *[]){ "mkfs.xfs", "-V", NULL }) != 0)
+	    e2e_run((const char *[]){ "mkfs.xfs", "-V", NULL }) != 0)
 		tally_skip("needs root, device-mapper and mkfs.xfs");
 	memset(key, 0xc3, sizeof(key));
 	(void)snprintf(self, sizeof(self), "%s", argv[0]);
@@ -246,7 +227,7 @@ suite(int argc, char **argv)
 	}
 	mk[0] = "mkfs.xfs"; mk[1] = "-q"; mk[2] = "-f"; mk[3] = "-m";
 	mk[4] = "reflink=1"; mk[5] = simg; mk[6] = NULL;
-	if (run(mk) != 0 || (lfd = loop_on(simg, ldev, sizeof(ldev))) < 0 ||
+	if (e2e_run(mk) != 0 || (lfd = loop_on(simg, ldev, sizeof(ldev))) < 0 ||
 	    sscanf(ldev, "/dev/loop%d", &lnr) != 1 ||
 	    mount(ldev, store, "xfs", 0, NULL) != 0) {
 		tally_skip_note(RIG_ASSERTS, "no XFS with reflink on a loop "
@@ -266,7 +247,7 @@ suite(int argc, char **argv)
 	}
 	mk[3] = "-m"; mk[4] = "reflink=1"; mk[5] = hnode;
 	/* Mapped, not mounted: no point until the home mounts. */
-	tally_check(run(mk) == 0 && dmcrypt_mounted(hnode) == 0,
+	tally_check(e2e_run(mk) == 0 && dmcrypt_mounted(hnode) == 0,
 	    "mounted: a home mapped and not mounted says so");
 	if (mount(hnode, home, "xfs", 0, NULL) != 0) {
 		tally_check(0, "rig: the home's XFS");

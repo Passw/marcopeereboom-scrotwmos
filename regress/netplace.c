@@ -19,6 +19,7 @@
 #endif
 
 #include "regress/netplace.h"
+#include "e2e.h"
 
 #include <sys/ioctl.h>
 #include <sys/wait.h>
@@ -40,25 +41,6 @@
 			"s d--777 0 0\n$\n$\n"
 #define EXPORT_SIZE	(4096LL * 1024 * 1024)
 
-static int
-run(const char *const argv[])
-{
-	pid_t	pid;
-	int	st, fd;
-
-	if ((pid = fork()) == 0) {
-		if ((fd = open("/dev/null", O_WRONLY)) >= 0) {
-			(void)dup2(fd, 1);
-			(void)dup2(fd, 2);
-		}
-		execvp(argv[0], (char *const *)(uintptr_t)argv);
-		_exit(127);
-	}
-	if (pid < 0 || waitpid(pid, &st, 0) != pid || !WIFEXITED(st))
-		return (-1);
-	return (WEXITSTATUS(st));
-}
-
 /* A bridge, the server's tap and two VMs'. */
 static int
 net_up(void)
@@ -68,16 +50,19 @@ net_up(void)
 	size_t				i;
 
 	if (unshare(CLONE_NEWNET) != 0 ||
-	    run((const char *[]){ "ip", "link", "set", "lo", "up", NULL }) !=
-	    0 || run((const char *[]){ "ip", "link", "add", "br0", "type",
-	    "bridge", NULL }) != 0 || run((const char *[]){ "ip", "addr",
+	    e2e_run((const char *[]){
+	    "ip", "link", "set", "lo", "up", NULL }) !=
+	    0 || e2e_run((const char *[]){ "ip", "link", "add", "br0", "type",
+	    "bridge", NULL }) != 0 || e2e_run((const char *[]){ "ip", "addr",
 	    "add", "100.127.250.1/24", "dev", "br0", NULL }) != 0 ||
-	    run((const char *[]){ "ip", "link", "set", "br0", "up", NULL }) !=
+	    e2e_run((const char *[]){
+	    "ip", "link", "set", "br0", "up", NULL }) !=
 	    0)
 		return (-1);
 	for (i = 0; i < sizeof(taps) / sizeof(taps[0]); i++)
-		if (run((const char *[]){ "ip", "tuntap", "add", taps[i],
-		    "mode", "tap", NULL }) != 0 || run((const char *[]){ "ip",
+		if (e2e_run((const char *[]){ "ip", "tuntap", "add", taps[i],
+		    "mode", "tap", NULL }) != 0 || e2e_run((const char *[]){
+		    "ip",
 		    "link", "set", taps[i], "master", "br0", "up", NULL }) != 0)
 			return (-1);
 	return (0);
@@ -103,8 +88,8 @@ netplace_up(struct netplace *np, const char *dir, const char *tree)
 	    (ssize_t)strlen(EXPORT_PROTO) || close(fd) != 0 ||
 	    (fd = open(np->exp, O_CREAT | O_TRUNC | O_RDWR, 0600)) < 0 ||
 	    ftruncate(fd, EXPORT_SIZE) != 0 || close(fd) != 0 ||
-	    run((const char *[]){ "mkfs.xfs", "-q", "-f", "-m", "reflink=1",
-	    "-p", proto, np->exp, NULL }) != 0 || run((const char *[]){
+	    e2e_run((const char *[]){ "mkfs.xfs", "-q", "-f", "-m", "reflink=1",
+	    "-p", proto, np->exp, NULL }) != 0 || e2e_run((const char *[]){
 	    "qemu-img", "create", "-q", "-f", "qcow2", "-b", base, "-F",
 	    "qcow2", np->img, NULL }) != 0 || net_up() != 0) {
 		(void)unlink(proto);

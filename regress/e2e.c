@@ -66,6 +66,7 @@
 #include <sched.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2746,4 +2747,23 @@ e2e_syn_count(int fd, uint32_t src, uint32_t dst, uint16_t dport)
 		    ntohs(th->dest) == dport && th->syn && !th->ack)
 			hits++;
 	}
+}
+
+int
+e2e_run(const char *const argv[])
+{
+	pid_t	pid;
+	int	st, fd;
+
+	if ((pid = fork()) == 0) {
+		if ((fd = open("/dev/null", O_WRONLY)) >= 0) {
+			(void)dup2(fd, 1);
+			(void)dup2(fd, 2);
+		}
+		execvp(argv[0], (char *const *)(uintptr_t)argv);
+		_exit(127);
+	}
+	if (pid < 0 || waitpid(pid, &st, 0) != pid || !WIFEXITED(st))
+		return (-1);
+	return (WEXITSTATUS(st));
 }

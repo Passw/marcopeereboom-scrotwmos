@@ -285,6 +285,12 @@ void	e2e_state_rig(const char *);
  * name.state; argv[1] "-s" sweeps a run left alone.  Not root, suite
  * runs bare.  Its exit status.
  */
+/*
+ * A program run quiet, its output to /dev/null: its exit status, or -1
+ * when it could not be run or did not exit.
+ */
+int	e2e_run(const char *const argv[]);
+
 #define E2E_WATCH_DIR	"/run/scrotwmos-regress"
 int	e2e_watch(const char *, int, int (*)(int, char **), int, char **);
 

@@ -108,25 +108,6 @@ host_ns(void *arg, const char *session)
 }
 
 /* Run argv, its output away; its exit status, or -1. */
-static int
-run(const char *const argv[])
-{
-	pid_t	pid;
-	int	st, fd;
-
-	if ((pid = fork()) == 0) {
-		if ((fd = open("/dev/null", O_WRONLY)) >= 0) {
-			(void)dup2(fd, 1);
-			(void)dup2(fd, 2);
-		}
-		execvp(argv[0], (char *const *)(uintptr_t)argv);
-		_exit(127);
-	}
-	if (pid < 0 || waitpid(pid, &st, 0) != pid || !WIFEXITED(st))
-		return (-1);
-	return (WEXITSTATUS(st));
-}
-
 /* path to a free loop device; its fd (held), its name in dev. */
 static int
 loop_on(const char *path, char *dev, size_t len)
@@ -236,7 +217,7 @@ home_up(struct home *h)
 	    h->node, NULL, &h->dc) != 0)
 		return (-1);
 	h->mapped = 1;
-	if (run(mk) != 0 || mount(h->node, h->mnt, "xfs", 0, NULL) != 0)
+	if (e2e_run(mk) != 0 || mount(h->node, h->mnt, "xfs", 0, NULL) != 0)
 		return (-1);
 	h->mounted = 1;
 	return ((h->holder = holder(h)) > 0 ? 0 : -1);
@@ -512,7 +493,7 @@ suite(int argc, char **argv)
 	printf("libtt's homes, for real:\n");
 	tally_unplanned();
 	if (geteuid() != 0 || access("/dev/mapper/control", F_OK) != 0 ||
-	    run((const char *[]){ "mkfs.xfs", "-V", NULL }) != 0)
+	    e2e_run((const char *[]){ "mkfs.xfs", "-V", NULL }) != 0)
 		tally_skip("needs root, device-mapper and mkfs.xfs");
 	if (unshare(CLONE_NEWNS) != 0 ||
 	    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0) {
@@ -535,7 +516,7 @@ suite(int argc, char **argv)
 		perror("the rig");
 		return (1);
 	}
-	if (run(mk) != 0 || (lfd = loop_on(simg, ldev, sizeof(ldev))) < 0 ||
+	if (e2e_run(mk) != 0 || (lfd = loop_on(simg, ldev, sizeof(ldev))) < 0 ||
 	    mount(ldev, store, "xfs", 0, NULL) != 0) {
 		tally_skip_note(RIG_ASSERTS, "no XFS with reflink on a loop "
 		    "here");

@@ -89,6 +89,7 @@
 #endif
 
 #include "lib/libsession/backup_vm.h"
+#include "e2e.h"
 #include "lib/libsession/mon_place.h"
 #include "lib/libsession/mon_points.h"
 #include "lib/libsession/mon_tm.h"
@@ -139,25 +140,6 @@ static size_t		 runs_cap;	/* a job's runs_max: 0, the payload's */
 static int		 thin_wait;	/* a job's: the clock unconfirmed */
 static int		 store = -1;
 static uint8_t		*rbuf, *pbuf;
-
-static int
-run(const char *const argv[])
-{
-	pid_t	pid;
-	int	st, fd;
-
-	if ((pid = fork()) == 0) {
-		if ((fd = open("/dev/null", O_WRONLY)) >= 0) {
-			(void)dup2(fd, 1);
-			(void)dup2(fd, 2);
-		}
-		execvp(argv[0], (char *const *)(uintptr_t)argv);
-		_exit(127);
-	}
-	if (pid < 0 || waitpid(pid, &st, 0) != pid || !WIFEXITED(st))
-		return (-1);
-	return (WEXITSTATUS(st));
-}
 
 /* len bytes of c at off in path. */
 static int
@@ -217,9 +199,9 @@ make_fs(const char *path, long long size, int ext4)
 	    ftruncate(fd, size) != 0 || close(fd) != 0)
 		return (-1);
 	if (ext4)
-		return (run((const char *[]){ "mkfs.ext4", "-q", "-F", path,
+		return (e2e_run((const char *[]){ "mkfs.ext4", "-q", "-F", path,
 		    NULL }) == 0 ? 0 : -1);
-	return (run((const char *[]){ "mkfs.xfs", "-q", "-f", "-m",
+	return (e2e_run((const char *[]){ "mkfs.xfs", "-q", "-f", "-m",
 	    "reflink=1", path, NULL }) == 0 ? 0 : -1);
 }
 
@@ -1330,7 +1312,7 @@ leg_lying_disk(void)
 		loopdev[strcspn(loopdev, "\n")] = '\0';
 		(void)snprintf(tbl, sizeof(tbl), "0 %lld flakey %s 0 0 "
 		    "1000000 1 drop_writes", sectors, loopdev);
-		have_dm = loopdev[0] != '\0' && run((const char *[]){
+		have_dm = loopdev[0] != '\0' && e2e_run((const char *[]){
 		    "dmsetup", "create", name, "--table", tbl, NULL }) == 0;
 		if (have_dm) {
 			rc = copy_at(node, 0, &o);
@@ -1348,9 +1330,11 @@ leg_lying_disk(void)
 		    "the flush: the read-back reaches it, failed, nothing "
 		    "published");
 	if (have_dm)
-		(void)run((const char *[]){ "dmsetup", "remove", name, NULL });
+		(void)e2e_run((const char *[]){
+		    "dmsetup", "remove", name, NULL });
 	if (loopdev[0] != '\0')
-		(void)run((const char *[]){ "losetup", "-d", loopdev, NULL });
+		(void)e2e_run((const char *[]){
+		    "losetup", "-d", loopdev, NULL });
 	(void)unlink(img);
 	(void)unlinkat(store, anchor, 0);
 	memcpy(anchor, keep, sizeof(keep));
@@ -1395,7 +1379,7 @@ leg_silent(void)
 		loopdev[strcspn(loopdev, "\n")] = '\0';
 		(void)snprintf(tbl, sizeof(tbl), "0 %lld delay %s 0 0 %s 0 0 "
 		    "%s 0 4000", sectors, loopdev, loopdev, loopdev);
-		have_dm = loopdev[0] != '\0' && run((const char *[]){
+		have_dm = loopdev[0] != '\0' && e2e_run((const char *[]){
 		    "dmsetup", "create", name, "--table", tbl, NULL }) == 0;
 		if (have_dm && (pfd = point_of(home, 0)) >= 0) {
 			rc = job(node, PLACE_JOB_COPY, pfd, 0, 2500, &o);
@@ -1413,9 +1397,11 @@ leg_silent(void)
 		    "2.5 s: the PROGRESS beat through the fsync and the "
 		    "publish, copied");
 	if (have_dm)
-		(void)run((const char *[]){ "dmsetup", "remove", name, NULL });
+		(void)e2e_run((const char *[]){
+		    "dmsetup", "remove", name, NULL });
 	if (loopdev[0] != '\0')
-		(void)run((const char *[]){ "losetup", "-d", loopdev, NULL });
+		(void)e2e_run((const char *[]){
+		    "losetup", "-d", loopdev, NULL });
 	(void)unlink(img);
 	(void)unlinkat(store, anchor, 0);
 	memcpy(anchor, keep, sizeof(keep));
@@ -1498,7 +1484,7 @@ leg_suspend(int past)
 		loopdev[strcspn(loopdev, "\n")] = '\0';
 		(void)snprintf(tbl, sizeof(tbl), "0 %lld linear %s 0", sectors,
 		    loopdev);
-		have_dm = loopdev[0] != '\0' && run((const char *[]){
+		have_dm = loopdev[0] != '\0' && e2e_run((const char *[]){
 		    "dmsetup", "create", name, "--table", tbl, NULL }) == 0;
 	}
 	if (!have_dm || (pfd = point_of(big, 0)) < 0 || pipe(ch) != 0) {
@@ -1543,20 +1529,22 @@ leg_suspend(int past)
 	for (i = 0; i < 600 && stat(img, &st) == 0 && (long long)st.st_blocks *
 	    512 - u0 < 64 * MIB; i++)
 		(void)usleep(100000);
-	held = i < 600 && run((const char *[]){ "dmsetup", "suspend", name,
+	held = i < 600 && e2e_run((const char *[]){ "dmsetup", "suspend", name,
 	    NULL }) == 0;
 	if (held && !past) {
 		for (i = 0; i < 75; i++) {
 			sawd |= in_d(vmm);
 			(void)usleep(100000);
 		}
-		(void)run((const char *[]){ "dmsetup", "resume", name, NULL });
+		(void)e2e_run((const char *[]){
+		    "dmsetup", "resume", name, NULL });
 		held = 0;
 	}
 	if (read(ch[0], res, sizeof(res)) != (ssize_t)sizeof(res))
 		res[0] = (uint32_t)-1;
 	if (held)
-		(void)run((const char *[]){ "dmsetup", "resume", name, NULL });
+		(void)e2e_run((const char *[]){
+		    "dmsetup", "resume", name, NULL });
 	held = 0;
 	rc = (int)res[0];
 	printf("    %s: %s, %u beats%s\n", what, rc >= 0 ? place_code_name(rc) :
@@ -1573,7 +1561,8 @@ leg_suspend(int past)
 		    "went on, copied after the resume");
 out:
 	if (held)
-		(void)run((const char *[]){ "dmsetup", "resume", name, NULL });
+		(void)e2e_run((const char *[]){
+		    "dmsetup", "resume", name, NULL });
 	if (pid > 0)
 		(void)waitpid(pid, &st2, 0);
 	if (ch[0] >= 0)
@@ -1581,9 +1570,11 @@ out:
 	if (pfd >= 0)
 		(void)close(pfd);
 	if (have_dm)
-		(void)run((const char *[]){ "dmsetup", "remove", name, NULL });
+		(void)e2e_run((const char *[]){
+		    "dmsetup", "remove", name, NULL });
 	if (loopdev[0] != '\0')
-		(void)run((const char *[]){ "losetup", "-d", loopdev, NULL });
+		(void)e2e_run((const char *[]){
+		    "losetup", "-d", loopdev, NULL });
 	(void)unlink(img);
 	(void)unlinkat(store, anchor, 0);
 	memcpy(anchor, keep, sizeof(keep));
@@ -1608,8 +1599,8 @@ suite(int argc, char **argv)
 	(void)snprintf(self, sizeof(self), "%s", argv[0]);
 	(void)snprintf(dir, sizeof(dir), "%s/mon-place.XXXXXX", dirname(self));
 	if (geteuid() != 0 || access("/dev/kvm", R_OK | W_OK) != 0 ||
-	    run((const char *[]){ "mkfs.xfs", "-V", NULL }) != 0 ||
-	    run((const char *[]){ "mkfs.ext4", "-V", NULL }) != 0 ||
+	    e2e_run((const char *[]){ "mkfs.xfs", "-V", NULL }) != 0 ||
+	    e2e_run((const char *[]){ "mkfs.ext4", "-V", NULL }) != 0 ||
 	    mkdtemp(dir) == NULL)
 		tally_skip("needs root, /dev/kvm, mkfs.xfs and mkfs.ext4");
 	e2e_state_rig(dir);
@@ -1711,7 +1702,8 @@ clean:
 		char	cmd[3 * PATH_MAX];
 
 		(void)snprintf(cmd, sizeof(cmd), "%s", dir);
-		(void)run((const char *[]){ "rm", "-rf", "--one-file-system",
+		(void)e2e_run((const char *[]){
+		    "rm", "-rf", "--one-file-system",
 		    cmd, NULL });
 	}
 	explicit_bzero(&rec, sizeof(rec));

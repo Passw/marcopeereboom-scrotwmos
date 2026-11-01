@@ -54,6 +54,7 @@
 #endif
 
 #include "lib/libsession/backup_vm.h"
+#include "e2e.h"
 #include "lib/libsession/mon_points.h"
 #include "regress/e2e.h"
 #include "regress/tally.h"
@@ -119,25 +120,6 @@ static char	big[2 * PATH_MAX], anchor[2 * PATH_MAX], vmlog[2 * PATH_MAX];
 static char	small[2 * PATH_MAX], garbled[2 * PATH_MAX];
 static char	mnt[2 * PATH_MAX];
 static char	*buf;			/* a reply's payload */
-
-static int
-run(const char *const argv[])
-{
-	pid_t	pid;
-	int	st, fd;
-
-	if ((pid = fork()) == 0) {
-		if ((fd = open("/dev/null", O_WRONLY)) >= 0) {
-			(void)dup2(fd, 1);
-			(void)dup2(fd, 2);
-		}
-		execvp(argv[0], (char *const *)(uintptr_t)argv);
-		_exit(127);
-	}
-	if (pid < 0 || waitpid(pid, &st, 0) != pid || !WIFEXITED(st))
-		return (-1);
-	return (WEXITSTATUS(st));
-}
 
 static int
 fill(int fd, off_t off, size_t len, int c)
@@ -399,7 +381,7 @@ make_place(const char *path, long long size)
 	    write(fd, spec, strlen(spec)) == (ssize_t)strlen(spec) &&
 	    close(fd) == 0 && (fd = open(path, O_CREAT | O_TRUNC | O_RDWR,
 	    0600)) >= 0 && ftruncate(fd, size) == 0 && close(fd) == 0 &&
-	    run((const char *[]){ "mkfs.xfs", "-q", "-f", "-m", "reflink=1",
+	    e2e_run((const char *[]){ "mkfs.xfs", "-q", "-f", "-m", "reflink=1",
 	    "-p", proto, path, NULL }) == 0;
 	(void)unlink(own);
 	(void)unlink(proto);
@@ -732,7 +714,7 @@ suite(int argc, char **argv)
 	}
 	tree = argv[1];
 	if (geteuid() != 0 || access("/dev/kvm", R_OK | W_OK) != 0 ||
-	    run((const char *[]){ "mkfs.xfs", "-V", NULL }) != 0 ||
+	    e2e_run((const char *[]){ "mkfs.xfs", "-V", NULL }) != 0 ||
 	    access("/dev/mapper/control", F_OK) != 0)
 		tally_skip("needs root, /dev/kvm, device-mapper and mkfs.xfs");
 	if ((buf = malloc(BACKUP_PAYLOAD_MAX)) == NULL)
