@@ -125,7 +125,7 @@ fh_dir(void *arg, const char *session, char *out)
 	size_t		i;
 
 	memset(b, 0, sizeof(b));
-	(void)strncpy((char *)b, session, sizeof(b));
+	memcpy(b, session, strnlen(session, sizeof(b)));
 	for (i = 0; i < sizeof(b); i++)
 		(void)snprintf(out + 2 * i, 3, "%02x", b[i]);
 	return (0);

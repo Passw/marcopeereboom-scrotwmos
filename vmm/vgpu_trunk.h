@@ -503,7 +503,7 @@ int	vgt_ctl(struct vgt_trunk *t, int ctl, uint64_t now, uint32_t *slot);
 static inline int
 vgt_ctl_send(int ctl, const struct vgt_ctl *rec, int wire, int frame)
 {
-	int	fds[2], nfd = 0;
+	int	fds[2] = { -1, -1 }, nfd = 0;
 
 	if (wire != -1)
 		fds[nfd++] = wire;

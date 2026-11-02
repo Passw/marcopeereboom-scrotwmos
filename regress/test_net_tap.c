@@ -399,6 +399,14 @@ if_mask(const char *name)
 	return (m);
 }
 
+/* The port's name as the product names it, or the rig is wrong. */
+static void
+vlan_name(char name[IFNAMSIZ], const char *lower, unsigned tag)
+{
+	if (net_port_name(name, IFNAMSIZ, lower, tag) != 0)
+		err(1, "%s.%u", lower, tag);
+}
+
 /*
  * Whether dev is a VLAN device of VID vid on lower, as the kernel says
  * (SIOCGIFVLAN): /proc/net/vlan/config is root's alone, and a user in a
@@ -470,7 +478,7 @@ test_port_down(int s, const char *lower)
 	struct net_tap		 p;
 	char			 name[IFNAMSIZ];
 
-	(void)snprintf(name, sizeof(name), "%s.9", lower);
+	vlan_name(name, lower, 9);
 	(void)net_tap_plan(9, &p);
 	if (net_port_up(s, lower, 9) != 0) {
 		tally_check(0, "down: port 9 up first");
@@ -710,7 +718,7 @@ test_port_serve(int s, const char *lower)
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "socketpair");
 	(void)net_tap_plan(3, &p);
-	(void)snprintf(name, sizeof(name), "%s.3", lower);
+	vlan_name(name, lower, 3);
 	flushed = 0;
 	reached = 0;
 	(void)strlcpy(reach_dev, name, sizeof(reach_dev));
@@ -791,7 +799,7 @@ test_agent(int s, const char *lower)
 	pid = pid1_start(s, lower, &a.pid1);
 	(void)net_tap_plan(3, &p3);
 	(void)net_tap_plan(4, &p4);
-	(void)snprintf(name, sizeof(name), "%s.3", lower);
+	vlan_name(name, lower, 3);
 
 	tally_check(agent(&a, BUS_MSG_NET_PORT_ADD, 3, p3.guest_addr,
 	    &r) == 0 &&
@@ -1028,7 +1036,7 @@ test_ports(const char *lower)
 		(void)close(s);
 		return;
 	}
-	(void)snprintf(name, sizeof(name), "%s.1", lower);
+	vlan_name(name, lower, 1);
 	(void)net_tap_plan(1, &p);
 	tally_check(vlan_is(name, 1, lower) && if_addr(name) == p.host_addr &&
 	    if_mask(name) == p.netmask && if_is_up(name),
@@ -1036,8 +1044,7 @@ test_ports(const char *lower)
 	tally_check(if_rpfilter(name) == '1' &&
 	    if_sysctl("ipv4", name, "arp_ignore") == '1',
 	    "port 1: the new device took default's policy");
-	(void)snprintf(name, sizeof(name), "%s.%u", lower,
-	    (unsigned)BUS_NET_TAG_MAX);
+	vlan_name(name, lower, BUS_NET_TAG_MAX);
 	(void)net_tap_plan(BUS_NET_TAG_MAX, &p);
 	tally_check(net_port_up(s, lower, BUS_NET_TAG_MAX) == 0 &&
 	    vlan_is(name, BUS_NET_TAG_MAX, lower) &&
@@ -1055,7 +1062,7 @@ test_ports(const char *lower)
 	    net_port_down(s, "swmlower15bytes", 1) == -1 &&
 	    errno == ENAMETOOLONG,
 	    "port 1 on a lower of 15 bytes: no name fits (ENAMETOOLONG)");
-	(void)snprintf(name, sizeof(name), "%s.1", lower);
+	vlan_name(name, lower, 1);
 	tally_check(net_port_up(s, lower, 1) == -1 && vlan_is(name, 1, lower),
 	    "port 1 again: refused, the device exists and is kept");
 	/*
@@ -1063,7 +1070,7 @@ test_ports(const char *lower)
 	 * that is down (ENETDOWN), the last step; the device made before it
 	 * is removed.
 	 */
-	(void)snprintf(name, sizeof(name), "%s.2", lower);
+	vlan_name(name, lower, 2);
 	errno = 0;
 	tally_check(if_down(s, lower) == 0 && net_port_up(s, lower, 2) == -1 &&
 	    errno == ENETDOWN && !vlan_is(name, 2, lower) &&

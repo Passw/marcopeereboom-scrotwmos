@@ -372,7 +372,8 @@ slurp(const char *path, size_t *len)
 static void
 at(const char *name, char *out, size_t cap)
 {
-	(void)snprintf(out, cap, "%s/%s", dir, name);
+	if ((size_t)snprintf(out, cap, "%s/%s", dir, name) >= cap)
+		errx(1, "%s/%s: too long", dir, name);
 }
 
 /* The version and date release_at signs its image with. */
@@ -2584,10 +2585,11 @@ loop_disk(const char *name, unsigned ss, char *dev, size_t cap)
 static void
 loop_free(const char *dev)
 {
-	char	cmd[256];
+	char	cmd[sizeof(loops[0]) + sizeof("losetup -d ''")];
 	size_t	i;
 
-	(void)snprintf(cmd, sizeof(cmd), "losetup -d '%s'", dev);
+	(void)snprintf(cmd, sizeof(cmd), "losetup -d '%.*s'",
+	    (int)sizeof(loops[0]) - 1, dev);
 	(void)system(cmd);
 	for (i = 0; i < LOOPS_MAX; i++)
 		if (strcmp(loops[i], dev) == 0)
@@ -6253,7 +6255,7 @@ session_change(char *espdev, const char *efi, const char *store,
     char lab[2][2][64])
 {
 	char		 pf[600], lines[160], *sv[7], c0[2][4096], c1[2][4096];
-	char		 p[600];
+	char		 p[PATH_MAX];
 	uint8_t		 b0[2][KEYS_CONFIG_BOOT_LEN], b1[2][KEYS_CONFIG_BOOT_LEN];
 	struct stat	 sb;
 	struct timespec	 t;
@@ -10579,7 +10581,7 @@ main(int argc, char **argv)
 			    "orchid shell  nohome\n" };
 			static const int		rw[4] = { 0, 0, 1, 2 };
 			DIR				*d;
-			struct timespec			 at, mt;
+			struct timespec			 at = { 0 }, mt = { 0 };
 			struct dirent			*de;
 
 			/*

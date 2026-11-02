@@ -1157,7 +1157,7 @@ static void
 test_export(void)
 {
 	struct vgf_mapx	mx;
-	uint64_t	seq;
+	uint64_t	seq = 0;
 	uint32_t	code;
 	int		c1, c2, comp1, comp2, fd, got;
 

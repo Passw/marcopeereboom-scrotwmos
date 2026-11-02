@@ -110,7 +110,7 @@ read_index(int dfd, const char *dir, char *buf, size_t len, char *errbuf,
     size_t errlen)
 {
 	struct stat	st;
-	char		path[PATH_MAX];
+	char		path[PATH_MAX + sizeof("/index")];
 	ssize_t		n;
 	size_t		got;
 	int		fd;

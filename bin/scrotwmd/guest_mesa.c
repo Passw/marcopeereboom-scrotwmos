@@ -70,7 +70,7 @@ static const char *const	gmesa_bound[] = {
 static void
 gmesa_say(const char *what, const char *why, int e)
 {
-	char	line[GMESA_LINE];
+	char	line[2 * GMESA_LINE];
 
 	if (e != 0)
 		(void)snprintf(line, sizeof(line), "mesa: %s: %s: errno %d\n",

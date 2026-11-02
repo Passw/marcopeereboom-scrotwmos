@@ -1917,7 +1917,7 @@ ntp_start(struct ntp_run *r, const uint32_t *srv, int n)
 	 * an open (bin/swm-ntp/pledge.c).  The net VM has no zones.
 	 */
 	char		*envp[] = { (char *)"TZ=UTC0", NULL, NULL };
-	char		 line[sizeof(list) + 32];
+	char		 line[LOG_LINE_MAX];
 	pid_t		 pid;
 	int		 lp[2], t, w, nul;
 

@@ -2020,6 +2020,7 @@ test_refused(void)
 	struct vgw_hdr			m;
 
 	tally_check(nctx_up(0) && ctx_make(0, 1), "a context, for a blob");
+	memset(&c, 0, sizeof(c));
 	ctx_post(1, 2, DRM_CAP);
 	submit_post(2, SLOT_CMD(2), 2, 64, 0x33, 1, 0);
 	notify();

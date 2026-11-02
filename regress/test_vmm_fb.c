@@ -369,7 +369,7 @@ main(int argc, char **argv)
 	{
 		ssize_t	w;
 
-		w = write(sv[0], &msg.hdr, sizeof(msg.hdr) + msg.hdr.len);
+		w = write(sv[0], &msg, sizeof(msg.hdr) + msg.hdr.len);
 		tally_check(w == (ssize_t)(sizeof(msg.hdr) + msg.hdr.len),
 		    "a message that is not a HELLO but would pass every "
 		    "check after the type opens the wire");

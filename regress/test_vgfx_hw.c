@@ -227,7 +227,7 @@ spawn(const char *bin, int flags, int *log)
 		    NULL, NULL, NULL, NULL, NULL };
 	char	*envp[] = { NULL };
 	int	 sv[2], fv[2] = { -1, -1 }, iv[2] = { -1, -1 }, off = 0, ok[2];
-	int	 a, f, i;
+	int	 a, f = -1, i;
 	pid_t	 pid;
 	char	 b;
 

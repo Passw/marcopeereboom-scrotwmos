@@ -546,7 +546,9 @@ bar_print_layout(struct swm_region *r)
 	XGCValues		gcvd;
 	uint32_t		gcv[2];
 	int			xpos, i, j, numsect;
-	int			bd_type, bg, bg_type, fg, fg_type, fn;
+	int			bd_type = SWM_S_COLOR_BAR_BORDER, bg;
+	int			bg_type = SWM_S_COLOR_BAR, fg;
+	int			fg_type = SWM_S_COLOR_BAR_FONT, fn;
 
 	bsect = bar_get_sections(&numsect);
 
@@ -576,15 +578,15 @@ bar_print_layout(struct swm_region *r)
 		bg_type = SWM_S_COLOR_BAR_FREE;
 		bd_type = SWM_S_COLOR_BAR_BORDER_FREE;
 		break;
-	case BAR_FOCUS_NORMAL:
-		fg_type = SWM_S_COLOR_BAR_FONT;
-		bg_type = SWM_S_COLOR_BAR;
-		bd_type = SWM_S_COLOR_BAR_BORDER;
-		break;
 	case BAR_FOCUS_UNFOCUSED:
 		fg_type = SWM_S_COLOR_BAR_FONT_UNFOCUS;
 		bg_type = SWM_S_COLOR_BAR_UNFOCUS;
 		bd_type = SWM_S_COLOR_BAR_BORDER_UNFOCUS;
+		break;
+	case BAR_FOCUS_NORMAL:
+		fg_type = SWM_S_COLOR_BAR_FONT;
+		bg_type = SWM_S_COLOR_BAR;
+		bd_type = SWM_S_COLOR_BAR_BORDER;
 		break;
 	}
 

@@ -4073,7 +4073,7 @@ panel_uniconify(bool real)
 
 static const uint16_t	f12_cursors[] = { 16, 24, 32, 48 };
 static int		f12_sel;
-static char		f12_msg[HELPER_ERR_MAX + 32];
+static char		f12_msg[PANEL_RAW - 2];	/* a row's, less its indent */
 
 static const char *
 f12_on(uint8_t v)
@@ -4230,8 +4230,9 @@ f12_key(xkb_keysym_t sym, enum key_trust key)
 	f12_step(&s, f12_sel, dir);
 	f12_msg[0] = '\0';
 	if (settings_set(&s, err, sizeof(err)) != 0) {
-		(void)snprintf(f12_msg, sizeof(f12_msg), "Not saved: %s", err);
-		warnx("panel 12: %s", f12_msg);
+		warnx("panel 12: not saved: %s", err);
+		(void)snprintf(f12_msg, sizeof(f12_msg), "Not saved: %.*s",
+		    (int)(sizeof(f12_msg) - sizeof("Not saved: ")), err);
 	}
 	panel_draw();
 }

@@ -69,7 +69,21 @@ enum points_room	points_room(uint64_t avail, uint64_t total);
  */
 #define POINTS_AHEAD		(400LL * 86400)
 #define POINTS_DAILY		(7 * 24 * 3600)
-size_t	points_keep(const time_t *t, size_t n, time_t now, int *keep);
+/*
+ * Reads t[0..n) and no more: a caller fills that far, not the array, and
+ * -O2's analysis is told so rather than reporting the tail uninitialised
+ * (gcc's attribute; another compiler is told nothing).
+ */
+#ifdef __has_attribute
+#if __has_attribute(access)
+#define POINTS_READS(p, n)	__attribute__((access(read_only, p, n)))
+#endif
+#endif
+#ifndef POINTS_READS
+#define POINTS_READS(p, n)
+#endif
+size_t	points_keep(const time_t *t, size_t n, time_t now, int *keep)
+	    POINTS_READS(1, 2);
 
 /*
  * A session's directory in the store's tt/ (doc/design-libtt.md) holds

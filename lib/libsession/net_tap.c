@@ -220,14 +220,8 @@ net_port_policy(void)
 	return (0);
 }
 
-/*
- * A port's device name, <lower>.<tag>: the kernel takes VID 0 and names
- * the device lower.tag in a fresh namespace
- * (VLAN_NAME_TYPE_RAW_PLUS_VID_NO_PAD), so the range is checked here.
- * 0, or -1 with errno.
- */
-static int
-port_name(char *name, size_t len, const char *lower, uint32_t tag)
+int
+net_port_name(char *name, size_t len, const char *lower, uint32_t tag)
 {
 	int	r;
 
@@ -255,7 +249,7 @@ net_port_up(int s, const char *lower, uint32_t tag)
 	char			name[IFNAMSIZ];
 	int			saved;
 
-	if (port_name(name, sizeof(name), lower, tag) != 0)
+	if (net_port_name(name, sizeof(name), lower, tag) != 0)
 		return (-1);
 	(void)net_tap_plan(tag, &nt);	/* a tag in range plans */
 	memset(&va, 0, sizeof(va));
@@ -283,7 +277,7 @@ net_port_down(int s, const char *lower, uint32_t tag)
 	struct vlan_ioctl_args	va;
 	char			name[IFNAMSIZ];
 
-	if (port_name(name, sizeof(name), lower, tag) != 0)
+	if (net_port_name(name, sizeof(name), lower, tag) != 0)
 		return (-1);
 	memset(&va, 0, sizeof(va));
 	va.cmd = DEL_VLAN_CMD;

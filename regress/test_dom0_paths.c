@@ -203,11 +203,11 @@ gpt_up(int i, const char *esp, int kind, const char *lab)
 static void
 loop_down(int i)
 {
-	char	cmd[128];
+	char	cmd[sizeof(loop_dev[0]) + sizeof("losetup -d ''")];
 
 	if (loop_dev[i][0] != '\0') {
-		(void)snprintf(cmd, sizeof(cmd), "losetup -d '%s'",
-		    loop_dev[i]);
+		(void)snprintf(cmd, sizeof(cmd), "losetup -d '%.*s'",
+		    (int)sizeof(loop_dev[0]) - 1, loop_dev[i]);
 		if (system(cmd) != 0)
 			warnx("losetup -d %s", loop_dev[i]);
 		loop_dev[i][0] = '\0';

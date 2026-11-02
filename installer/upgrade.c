@@ -595,7 +595,7 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	struct timespec		 ts[2];
 	const char		*why;
 	uint8_t			 dg[KEYS_IMAGE_SHA_LEN];
-	size_t			 n[UPGRADE_SLOTS];
+	size_t			 n[UPGRADE_SLOTS] = { 0 };
 	int			 s, bruns, wrote = 0, rc = -1;
 
 	memset(&aboot, 0, sizeof(aboot));
@@ -4230,6 +4230,9 @@ upgrade_fill_jail(const char *mnt, const char *const *av)
 static const char *const	add_part[ADD_PARTS] = { "root", "home",
     "point", "place" };
 #define ADD_PLACE	3		/* swmtool place open's, not open's */
+/* top, which is PATH_MAX, and beside it a part's name, its node's
+ * dot-name or .store, the longest. */
+#define ADD_PATH_MAX	(PATH_MAX + sizeof("/.store"))
 
 /*
  * Part k of the world open at top closed: unmounted, never lazily (one
@@ -4241,7 +4244,7 @@ close_part(const char *top, int k)
 {
 	struct dmcrypt	 dc;
 	struct stat	 sb, ds, ts;
-	char		 d[PATH_MAX], s[PATH_MAX];
+	char		 d[ADD_PATH_MAX], s[PATH_MAX];
 	ssize_t		 n = -1;
 	int		 fd, here, seen;
 
@@ -4292,7 +4295,7 @@ close_part(const char *top, int k)
 static int
 add_close(const char *top)
 {
-	char	d[PATH_MAX], s[PATH_MAX];
+	char	d[ADD_PATH_MAX], s[PATH_MAX];
 	ssize_t	n;
 	int	k, fd, rc = 0;
 
@@ -4323,7 +4326,7 @@ add_open(struct add_in *in, const char *esp, const char *efi,
 {
 	struct dmcrypt	 dc;
 	const char	*img;
-	char		 d[PATH_MAX], n[PATH_MAX];
+	char		 d[ADD_PATH_MAX], n[ADD_PATH_MAX];
 	int		 k, pt, fd, ns, made, rc;
 
 	if ((in->keys = provision_pages(2 * KEYS_DATA_KEY_LEN, "the keys")) ==
@@ -5515,8 +5518,8 @@ place_open(const char *tree, const struct place_at *at, const char *hour,
 	uint64_t		 need = 0, l;
 	char			 uuid[BACKUP_UUID_TEXT];
 	char			 name[KEYS_COPY_NAME_LEN + 1];
-	char			 part[KEYS_COPY_NAME_LEN + 16], d[PATH_MAX];
-	char			 n[PATH_MAX];
+	char			 part[KEYS_COPY_NAME_LEN + 16], d[ADD_PATH_MAX];
+	char			 n[ADD_PATH_MAX];
 	size_t			 ptlen;
 	uint32_t		 i;
 	int			 dfd = -1, sfd = -1, fd = -1, made = 0, rc = 1;

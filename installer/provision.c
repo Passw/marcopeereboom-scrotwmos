@@ -642,7 +642,7 @@ static int
 luks_make(struct prov_keys *k, const char *dev, const char *label,
     const char *name, char *held)
 {
-	char	 mapper[sizeof("/dev/mapper/") + PROVISION_MAPNAME_MAX];
+	char	 mapper[sizeof("/dev/mapper/") - 1 + PROVISION_MAPNAME_MAX];
 	struct secret	 vk = { -1, NULL, 0, "" };
 	int	 rc = -1, fmt;
 
@@ -1555,7 +1555,7 @@ make_image(struct prov_keys *k, const struct prov_install *in, size_t idx)
 	const struct prov_image	*im = &in->images[idx];
 	const char		*label = image_name(k, in, idx);
 	char			 name[PROVISION_MAPNAME_MAX];
-	char			 mapper[sizeof("/dev/mapper/") +
+	char			 mapper[sizeof("/dev/mapper/") - 1 +
 				    PROVISION_MAPNAME_MAX];
 	char			*path;
 	int			 rc = -1;
@@ -1659,7 +1659,7 @@ provision_image_open(int fd, const uint8_t master[KEYS_MASTER_LEN],
 	static const uint8_t	 none[KEYS_DATA_KEY_LEN];
 	struct secret		 vk = { -1, NULL, 0, "" };
 	char			 path[sizeof("/proc//fd/") + 2 * 20];
-	char			 mapper[sizeof("/dev/mapper/") +
+	char			 mapper[sizeof("/dev/mapper/") - 1 +
 				    PROVISION_MAPNAME_MAX];
 	int			 rc;
 
@@ -1685,8 +1685,8 @@ provision_image_open(int fd, const uint8_t master[KEYS_MASTER_LEN],
 	secret_close(&vk);
 	if (rc != 0)
 		return (-1);
-	(void)snprintf(map, PROVISION_MAPNAME_MAX, "%s",
-	    mapper + sizeof("/dev/mapper/") - 1);
+	(void)strlcpy(map, mapper + sizeof("/dev/mapper/") - 1,
+	    PROVISION_MAPNAME_MAX);
 	return (mount_private(mapper, MS_NOSUID | MS_NODEV, mnt));
 }
 
@@ -1724,7 +1724,7 @@ static int
 swmdata_make(struct prov_keys *k)
 {
 	char	name[PROVISION_MAPNAME_MAX];
-	char	mapper[sizeof("/dev/mapper/") + PROVISION_MAPNAME_MAX];
+	char	mapper[sizeof("/dev/mapper/") - 1 + PROVISION_MAPNAME_MAX];
 	char	path[sizeof("/proc//fd/") + 2 * 20];
 	int	dfd;
 

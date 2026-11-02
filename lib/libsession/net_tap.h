@@ -98,6 +98,14 @@ int	net_tap_plan(uint32_t index, struct net_tap *nt);
  */
 int	net_tap_open(struct net_tap *nt);
 
+/*
+ * A port's device name, <lower>.<tag>: the kernel takes VID 0 and names
+ * the device lower.tag in a fresh namespace
+ * (VLAN_NAME_TYPE_RAW_PLUS_VID_NO_PAD), so the range is checked here.
+ * 0, or -1 with errno (EINVAL, ENAMETOOLONG).
+ */
+int	net_port_name(char *name, size_t len, const char *lower, uint32_t tag);
+
 /* IPv4 forwarding on (the dom0, nat) or off (the net VM).  -1 on failure. */
 int	net_ip_forward(int on);
 

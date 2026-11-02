@@ -52,7 +52,7 @@
 static void
 gnv_say(const char *what, const char *why, int e)
 {
-	char	line[GNV_LINE];
+	char	line[2 * GNV_LINE];
 
 	if (e != 0)
 		(void)snprintf(line, sizeof(line), "gpu: %s: %s: errno %d\n",

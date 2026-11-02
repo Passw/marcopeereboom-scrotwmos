@@ -32,6 +32,8 @@
 #include <string.h>
 
 #define F11_BOX		76	/* a question's box, inside its edges */
+/* The longest sentence a box line is made from, before its cut to the box. */
+#define F11_SENTENCE	(F11_BOX + 32)
 
 const char *
 panel_gib(char *buf, size_t len, long long mib)
@@ -357,7 +359,7 @@ static void
 f11_box(const struct f11 *f, int k, char *raw, size_t len)
 {
 	const struct helper_tm_status	*s = &f->st;
-	char				 w[F11_BOX + 1], a[32], b[32];
+	char				 w[F11_SENTENCE], a[32], b[32];
 	uint64_t			 low, full;
 	int				 n = 0;
 
@@ -453,7 +455,8 @@ f11_box(const struct f11 *f, int k, char *raw, size_t len)
 		w[F11_BOX] = '\0';
 		(void)snprintf(raw, len, "  +%s+", w);
 	} else
-		(void)snprintf(raw, len, "  | %-*s |", F11_BOX - 2, w);
+		(void)snprintf(raw, len, "  | %-*.*s |", F11_BOX - 2,
+		    F11_BOX - 2, w);
 }
 
 /* The list's header, its position at the right end. */

@@ -430,7 +430,7 @@ test_proc(void)
 	unsigned long	 ino[8];
 	pid_t		 pids[64], pid, zpid;
 	struct stat	 st, st2;
-	int		 sv[2], dupfd, n, fd, pfd, i, ok, st2i, hold;
+	int		 sv[2], dupfd, n, fd, pfd, i, ok, st2i, hold = -1;
 
 	tally_check(e2e_ppid(getpid()) == getppid() &&
 	    e2e_comm(getpid(), buf, sizeof(buf)) == 0 &&

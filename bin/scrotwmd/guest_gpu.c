@@ -121,7 +121,7 @@ ggpu_render(int dri)
 static void
 node_say(const char *name, const char *what, int e)
 {
-	char	line[GGPU_LINE];
+	char	line[2 * GGPU_LINE];
 
 	if (e != 0)
 		(void)snprintf(line, sizeof(line), "gpu: %.32s %s: errno %d\n",

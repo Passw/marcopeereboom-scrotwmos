@@ -81,6 +81,7 @@ _Static_assert(SESSION_HASH_MAX == SHA256_HEX, "a hash is a sha256 in hex");
 
 /* Prefix for host-side paths accessed before umount of old root. */
 #define OLD_ROOT		"/.old_root"
+#define SRC_SAID		"%.128s"	/* of a mount source, said */
 #define SESSION_XDG_DIR		"/tmp/xdg"	/* owned runtime dir */
 
 /* Polling interval for session_kill(), milliseconds. */
@@ -570,17 +571,18 @@ mount_src_open(const char *src, int flags, const struct session_config *cfg,
 {
 	struct as_session	as;
 	struct stat		st;
+	const char		*p = src + sizeof(OLD_ROOT) - 1;
 	int			fd, mode, rv, e;
 
 	if (cfg->run_uid == 0) {
 		if ((fd = open(src, O_PATH | O_CLOEXEC)) == -1)
-			snprintf(errbuf, errlen, "session_mount src %s: %s",
-			    src + sizeof(OLD_ROOT) - 1, strerror(errno));
+			snprintf(errbuf, errlen, "session_mount src " SRC_SAID
+			    ": %s", p, strerror(errno));
 		return (fd);
 	}
 	if (as_session_begin(cfg, &as) != 0) {
-		snprintf(errbuf, errlen, "session_mount src %s: cannot drop to "
-		    "uid %u: %s", src + sizeof(OLD_ROOT) - 1,
+		snprintf(errbuf, errlen, "session_mount src " SRC_SAID
+		    ": cannot drop to uid %u: %s", p,
 		    (unsigned)cfg->run_uid, strerror(errno));
 		as_session_end(&as);
 		return (-1);
@@ -599,13 +601,13 @@ mount_src_open(const char *src, int flags, const struct session_config *cfg,
 	}
 	as_session_end(&as);
 	if (fd == -1) {
-		snprintf(errbuf, errlen, "session_mount src %s: %s",
-		    src + sizeof(OLD_ROOT) - 1, strerror(e));
+		snprintf(errbuf, errlen, "session_mount src " SRC_SAID ": %s",
+		    p, strerror(e));
 		return (-1);
 	}
 	if (rv != 0) {
-		snprintf(errbuf, errlen, "session_mount src %s: the session's "
-		    "uid %u cannot %s it", src + sizeof(OLD_ROOT) - 1,
+		snprintf(errbuf, errlen, "session_mount src " SRC_SAID ": the "
+		    "session's uid %u cannot %s it", p,
 		    (unsigned)cfg->run_uid, flags == SESSION_MOUNT_RO ?
 		    "read" : "write");
 		(void)close(fd);

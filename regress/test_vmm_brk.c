@@ -302,7 +302,8 @@ leg_churn(void)
 		say("    churn: step %ld lost its bytes or its memory\n", bad);
 
 	for (al = 16; al <= 65536; al *= 2) {
-		if (posix_memalign(&a, al, 1000 + al) != 0 ||
+		a = NULL;
+		if (posix_memalign(&a, al, 1000 + al) != 0 || a == NULL ||
 		    ((uintptr_t)a & (al - 1)) != 0)
 			ok = 0;
 		free(a);

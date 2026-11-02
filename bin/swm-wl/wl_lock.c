@@ -907,7 +907,7 @@ lock_new_output(struct wlr_output *output)
 static const char *
 dom0_hostname(void)
 {
-	static char	host[256];
+	static char	host[64 + 1];	/* the kernel's cap, __NEW_UTS_LEN */
 
 	if (host[0] != '\0')
 		return (host);

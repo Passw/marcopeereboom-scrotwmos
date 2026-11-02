@@ -366,7 +366,7 @@ part_named(const char *dev, const char *name, char *out, size_t len)
 			if (line_of((const char *[]){ "blkid", "-p", "-o",
 			    "value", "-s", "PART_ENTRY_NAME", p, NULL }, got,
 			    sizeof(got)) == 0 && strcmp(got, name) == 0) {
-				(void)snprintf(out, len, "%s", p);
+				(void)strlcpy(out, p, len);
 				return (0);
 			}
 		}

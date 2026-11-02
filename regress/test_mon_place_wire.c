@@ -140,15 +140,26 @@ progress(int fd)
 	return (write(fd, &h, sizeof(h)) == (ssize_t)sizeof(h) ? 0 : -1);
 }
 
-/* The LIST's reply one byte a second. */
+/* len bytes of p one a second. */
+static void
+trickle(int fd, const void *p, size_t len)
+{
+	const uint8_t	*b = p;
+	size_t		 i;
+
+	for (i = 0; i < len; i++) {
+		if (write(fd, b + i, 1) != 1)
+			_exit(0);
+		(void)sleep(1);
+	}
+}
+
+/* The LIST's reply one byte a second: its header, its reply, then p. */
 static void
 drip(int fd, const void *p, size_t len)
 {
-	static uint8_t		b[sizeof(struct backup_hdr) +
-				    sizeof(struct backup_reply) + 64];
 	struct backup_hdr	h;
 	struct backup_reply	r;
-	size_t			i, n;
 
 	memset(&h, 0, sizeof(h));
 	h.magic = BACKUP_MAGIC;
@@ -157,15 +168,9 @@ drip(int fd, const void *p, size_t len)
 	h.len = (uint32_t)(sizeof(r) + len);
 	memset(&r, 0, sizeof(r));
 	r.code = BACKUP_OK;
-	memcpy(b, &h, sizeof(h));
-	memcpy(b + sizeof(h), &r, sizeof(r));
-	memcpy(b + sizeof(h) + sizeof(r), p, len);
-	n = sizeof(h) + sizeof(r) + len;
-	for (i = 0; i < n; i++) {
-		if (write(fd, b + i, 1) != 1)
-			_exit(0);
-		(void)sleep(1);
-	}
+	trickle(fd, &h, sizeof(h));
+	trickle(fd, &r, sizeof(r));
+	trickle(fd, p, len);
 }
 
 /* The scripted agent's place's header, h0 and h1 both: rec0's. */
@@ -295,7 +300,7 @@ fault_of(struct fault *f, uint16_t type, const char *name)
 static void
 flip_man(int dfd, const char *name, const char *part)
 {
-	char	mp[BACKUP_NAME_MAX];
+	char	mp[BACKUP_NAME_MAX + BACKUP_PART_LEN + sizeof(".m.part")];
 	uint8_t	b;
 	off_t	end;
 	int	fd;
