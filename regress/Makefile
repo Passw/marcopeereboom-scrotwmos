@@ -1301,91 +1301,53 @@ $(B)/bench_vnet: bench_vnet.c ../vmm/virtio_net.c $(RO)/virtqueue.o ../lib/libse
 	$(CC) $(CFLAGS) -O2 $(LDFLAGS) -pthread -o $@ bench_vnet.c \
 		../vmm/virtio_net.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c
 
+# One measured run: $(2), the suite, with the tally and $(3), the sources
+# measured, built with coverage as $(COVER)/$(1) -- $(6) its own flags,
+# $(4) what else it links -- and run with $(5); then each of $(3) read
+# and held to the gate.
+define nl
+
+
+endef
+define cover_run
+$(CC) $(CFLAGS) $(6) -O0 --coverage -o $(COVER)/$(1) $(2) tally.c $(3) $(4)
+$(COVER)/$(1) $(5)
+gcov -n -b -c $(foreach s,$(3),$(COVER)/$(1)-$(notdir $(s:.c=)).gcda) > $(COVER)/$(1).txt 2>&1
+$(foreach s,$(3),@$(call COVER_GATE,$(notdir $(s)),$(COVER)/$(1).txt)$(nl))
+endef
+SESSION = -L$(BUILDDIR)/lib/libsession -lsession
+BUS = -L$(BUILDDIR)/lib/libbus -lbus
+# swm-ntp's own C (make swm-ntp first): -DCOVER records pledge's
+# filter rather than install it, as a child the filter kills writes
+# no coverage; the kill rows are the plain build's.
+COVER_NTP_FLAGS = -DCOVER -Wno-unused-function $(NTP_CFLAGS) $(NTP_WRAP) \
+	-Wl,--wrap=seccomp_install_rules
 cover: | $(B)
 	rm -rf $(COVER) && mkdir -p $(COVER)
-	$(CC) $(CFLAGS) -O0 --coverage -o $(COVER)/switch test_net_switch.c tally.c \
-		../lib/libsession/net_switch.c ../lib/libsession/net_rec.c
-	$(COVER)/switch
-	gcov -n -b -c $(COVER)/switch-net_switch.gcda \
-		$(COVER)/switch-net_rec.gcda > $(COVER)/switch.txt 2>&1
-	@$(call COVER_GATE,net_switch.c,$(COVER)/switch.txt)
-	@$(call COVER_GATE,net_rec.c,$(COVER)/switch.txt)
-	$(CC) $(CFLAGS) -O0 --coverage -o $(COVER)/bus test_bus_msg.c tally.c \
-		../lib/libbus/bus_msg.c
-	$(COVER)/bus
-	gcov -n -b -c $(COVER)/bus-bus_msg.gcda > $(COVER)/bus.txt 2>&1
-	@$(call COVER_GATE,bus_msg.c,$(COVER)/bus.txt)
-	$(CC) $(CFLAGS) -O0 --coverage -o $(COVER)/safe test_safe_text.c tally.c \
-		../lib/libswm/safe_text.c
-	$(COVER)/safe
-	gcov -n -b -c $(COVER)/safe-safe_text.gcda > $(COVER)/safe.txt 2>&1
-	@$(call COVER_GATE,safe_text.c,$(COVER)/safe.txt)
-	$(CC) $(CFLAGS) -O0 --coverage -o $(COVER)/alert test_alert.c tally.c \
-		../lib/libsession/alert.c
-	$(COVER)/alert ../doc/installing.md
-	gcov -n -b -c $(COVER)/alert-alert.gcda > $(COVER)/alert.txt 2>&1
-	@$(call COVER_GATE,alert.c,$(COVER)/alert.txt)
-	$(CC) $(CFLAGS) -O0 --coverage -o $(COVER)/guru test_guru_set.c tally.c \
-		../bin/swm-wl/guru_set.c ../lib/libsession/alert.c $(COMPAT)
-	$(COVER)/guru
-	gcov -n -b -c $(COVER)/guru-guru_set.gcda > $(COVER)/guru.txt 2>&1
-	@$(call COVER_GATE,guru_set.c,$(COVER)/guru.txt)
-	$(CC) $(CFLAGS) -O0 --coverage -o $(COVER)/chan test_mon_sync.c tally.c \
-		../lib/libsession/mon_sync.c ../lib/libsession/net_relay.c \
-		-L$(BUILDDIR)/lib/libsession -lsession \
-		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
-	$(COVER)/chan
-	gcov -n -b -c $(COVER)/chan-mon_sync.gcda \
-		$(COVER)/chan-net_relay.gcda > $(COVER)/chan.txt 2>&1
-	@$(call COVER_GATE,mon_sync.c,$(COVER)/chan.txt)
-	@$(call COVER_GATE,net_relay.c,$(COVER)/chan.txt)
-	$(CC) $(CFLAGS) -O0 --coverage -o $(COVER)/async test_mon_async.c tally.c \
-		../lib/libsession/mon_async.c \
-		-L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
-	$(COVER)/async
-	gcov -n -b -c $(COVER)/async-mon_async.gcda > $(COVER)/async.txt 2>&1
-	@$(call COVER_GATE,mon_async.c,$(COVER)/async.txt)
-	$(CC) $(CFLAGS) -O0 --coverage -o $(COVER)/gfx test_mon_gfx.c tally.c \
-		../lib/libsession/mon_gfx.c \
-		-L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
-	$(COVER)/gfx
-	gcov -n -b -c $(COVER)/gfx-mon_gfx.gcda > $(COVER)/gfx.txt 2>&1
-	@$(call COVER_GATE,mon_gfx.c,$(COVER)/gfx.txt)
-	$(CC) $(CFLAGS) -O0 --coverage -o $(COVER)/trunk test_net_trunk.c tally.c \
-		../lib/libsession/net_trunk.c \
-		-L$(BUILDDIR)/lib/libsession -lsession \
-		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
-	$(COVER)/trunk
-	gcov -n -b -c $(COVER)/trunk-net_trunk.gcda > $(COVER)/trunk.txt 2>&1
-	@$(call COVER_GATE,net_trunk.c,$(COVER)/trunk.txt)
-	$(CC) $(CFLAGS) -O0 --coverage $(TIME_WRAP) -o $(COVER)/time \
-		test_net_time.c tally.c ../lib/libsession/net_time.c ../lib/libsession/beneath.c
-	$(COVER)/time
-	gcov -n -b -c $(COVER)/time-net_time.gcda > $(COVER)/time.txt 2>&1
-	@$(call COVER_GATE,net_time.c,$(COVER)/time.txt)
-	$(CC) $(CFLAGS) -O0 --coverage -o $(COVER)/ntpdns test_net_dns.c tally.c \
-		../lib/libsession/net_ntp.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
-	$(COVER)/ntpdns
-	gcov -n -b -c $(COVER)/ntpdns-net_ntp.gcda > $(COVER)/ntpdns.txt 2>&1
-	@$(call COVER_GATE,net_ntp.c,$(COVER)/ntpdns.txt)
-	# swm-ntp's own C (make swm-ntp first): -DCOVER records pledge's
-	# filter rather than install it, as a child the filter kills writes
-	# no coverage; the kill rows are the plain build's.
-	$(CC) $(CFLAGS) -DCOVER -Wno-unused-function $(NTP_CFLAGS) -O0 --coverage \
-		$(NTP_WRAP) -Wl,--wrap=seccomp_install_rules -o $(COVER)/ntp \
-		test_swm_ntp.c tally.c ../bin/swm-ntp/swm_ntp.c ../bin/swm-ntp/compat.c \
-		../bin/swm-ntp/pledge.c $(NTP_OBJ)/v_config.o $(NTP_OBJ)/v_log.o \
-		$(NTP_OBJ)/v_imsg.o $(NTP_OBJ)/v_imsg-buffer.o \
-		-L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
-	$(COVER)/ntp
-	gcov -n -b -c $(COVER)/ntp-swm_ntp.gcda $(COVER)/ntp-compat.gcda \
-		$(COVER)/ntp-pledge.gcda > $(COVER)/ntp.txt 2>&1
-	@$(call COVER_GATE,swm_ntp.c,$(COVER)/ntp.txt)
-	@$(call COVER_GATE,compat.c,$(COVER)/ntp.txt)
-	@$(call COVER_GATE,pledge.c,$(COVER)/ntp.txt)
-
-# The guest's half of test_vm_gpu.sh, its /init: static, alone in its
-# initramfs.
+	$(call cover_run,switch,test_net_switch.c,../lib/libsession/net_switch.c \
+	    ../lib/libsession/net_rec.c)
+	$(call cover_run,bus,test_bus_msg.c,../lib/libbus/bus_msg.c)
+	$(call cover_run,safe,test_safe_text.c,../lib/libswm/safe_text.c)
+	$(call cover_run,alert,test_alert.c,../lib/libsession/alert.c,, \
+	    ../doc/installing.md)
+	$(call cover_run,guru,test_guru_set.c,../bin/swm-wl/guru_set.c, \
+	    ../lib/libsession/alert.c $(COMPAT))
+	$(call cover_run,chan,test_mon_sync.c,../lib/libsession/mon_sync.c \
+	    ../lib/libsession/net_relay.c,$(SESSION) $(BUS) $(COMPAT))
+	$(call cover_run,async,test_mon_async.c,../lib/libsession/mon_async.c, \
+	    $(SESSION) $(COMPAT))
+	$(call cover_run,gfx,test_mon_gfx.c,../lib/libsession/mon_gfx.c, \
+	    $(SESSION) $(LIBKEYS) $(COMPAT))
+	$(call cover_run,trunk,test_net_trunk.c,../lib/libsession/net_trunk.c, \
+	    $(SESSION) $(BUS) $(COMPAT))
+	$(call cover_run,time,test_net_time.c,../lib/libsession/net_time.c, \
+	    ../lib/libsession/beneath.c,,$(TIME_WRAP))
+	$(call cover_run,ntpdns,test_net_dns.c,../lib/libsession/net_ntp.c, \
+	    $(SESSION) $(COMPAT))
+	$(call cover_run,ntp,test_swm_ntp.c,../bin/swm-ntp/swm_ntp.c \
+	    ../bin/swm-ntp/compat.c ../bin/swm-ntp/pledge.c, \
+	    $(NTP_OBJ)/v_config.o $(NTP_OBJ)/v_log.o $(NTP_OBJ)/v_imsg.o \
+	    $(NTP_OBJ)/v_imsg-buffer.o $(SESSION) $(COMPAT),,$(COVER_NTP_FLAGS))
 $(B)/vgpu_client: vgpu_client.c vn_cs.h | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ vgpu_client.c
 

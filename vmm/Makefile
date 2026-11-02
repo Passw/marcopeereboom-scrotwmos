@@ -124,27 +124,6 @@ $(PROG): $(OBJS) | $(B)
 $(B)/digest_sha256.o: ../lib/libdigest/sha256.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
-$(B)/seccomp.o: ../lib/libsession/seccomp.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
-
-$(B)/net_switch.o: ../lib/libsession/net_switch.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
-
-$(B)/net_rec.o: ../lib/libsession/net_rec.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
-
-$(B)/fb_cmdline.o: ../kernel/fb_cmdline.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
-
-$(B)/session_uid.o: ../lib/libsession/session_uid.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
-
-$(B)/beneath.o: ../lib/libsession/beneath.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
-
-$(B)/kernel_blob.o: ../lib/libsession/kernel_blob.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
-
 $(B)/verify.o: $(SIGDIR)/verify.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -I$(SIGDIR) -MMD -MP -c -o $@ $<
 
@@ -153,9 +132,6 @@ $(B)/sigfile.o: $(SIGDIR)/file.c $(MK) | $(B)
 
 $(B)/sig_%.o: $(SIGDIR)/%.c $(MK) | $(B)
 	$(CC) $(SIGVCFLAGS) -MMD -MP -c -o $@ $<
-
-$(B)/timingsafe.o: ../lib/libcompat/timingsafe.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 # The footer check value is ours, never time()'s (brk_malloc.h).
 NM ?= nm
@@ -182,6 +158,15 @@ $(PCITEST_STAMP): | $(B)
 $(B)/main.o: $(PCITEST_STAMP)
 
 $(B)/%.o: %.c $(MK) | $(B)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+
+$(B)/%.o: ../lib/libsession/%.c $(MK) | $(B)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+
+$(B)/%.o: ../kernel/%.c $(MK) | $(B)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+
+$(B)/%.o: ../lib/libcompat/%.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 -include $(OBJS:.o=.d)

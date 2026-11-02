@@ -56,14 +56,7 @@ $(SCREEN): $(SCREEN_OBJS) $(BUILDDIR)/lib/libbus/libbus.a \
 	$(CC) $(LDFLAGS) -o $@ $(SCREEN_OBJS) -lbus -lcompat \
 	    $$(pkg-config --libs wlroots-0.20 wayland-server egl gbm libdrm pixman-1)
 
-$(B)/screen.o: screen.c $(MK) | $(B)
-	$(CC) $(CFLAGS) $$(pkg-config --cflags gbm) -MMD -MP -c -o $@ screen.c
-
-$(B)/screen_draw.o: screen_draw.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ screen_draw.c
-
-$(B)/bufs.o: bufs.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ bufs.c
+$(B)/screen.o: private CFLAGS += $$(pkg-config --cflags gbm)
 
 -include $(SCREEN_OBJS:.o=.d)
 
@@ -108,8 +101,7 @@ OBJS = $(B)/main.o $(B)/bufs.o $(B)/frame_copy.o $(B)/frame_give.o \
 $(PROG): $(OBJS) $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a | $(B)
 	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LDLIBS)
 
-$(B)/main.o: main.c $(PROTO_HDR) $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ main.c
+$(B)/main.o: $(PROTO_HDR)
 
 $(B)/main-glsync.o: main.c $(PROTO_HDR) $(MK) | $(B)
 	$(CC) $(CFLAGS) -DSWD_COPY_GL_SYNC -MMD -MP -c -o $@ main.c
@@ -123,29 +115,8 @@ $(B)/main-noread.o: main.c $(PROTO_HDR) $(MK) | $(B)
 $(NOREAD): $(NOREAD_OBJS) $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a | $(B)
 	$(CC) $(LDFLAGS) -o $@ $(NOREAD_OBJS) $(LDLIBS)
 
-$(B)/frame_copy.o: frame_copy.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ frame_copy.c
-
-$(B)/frame_give.o: frame_give.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ frame_give.c
-
-$(B)/guest.o: guest.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ guest.c
-
-$(B)/guest_frame.o: guest_frame.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ guest_frame.c
-
-$(B)/guest_gpu.o: guest_gpu.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ guest_gpu.c
-
-$(B)/guest_kms.o: guest_kms.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ guest_kms.c
-
-$(B)/guest_mesa.o: guest_mesa.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ guest_mesa.c
-
-$(B)/guest_nv.o: guest_nv.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ guest_nv.c
+$(B)/%.o: %.c $(MK) | $(B)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 $(B)/%.o: ../../kernel/%.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
