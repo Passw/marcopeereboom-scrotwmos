@@ -521,7 +521,7 @@ add(uint32_t slot)
 		uint64_t	m;
 		int		fp[2];
 
-		if (mon_gfxvm_slot_mem(1ULL << 30, &m) != 0 ||
+		if (mon_gfx_mem(1ULL << 30, &m) != 0 ||
 		    mon_gfxvm_slot_max((int)slot, m) != 0 ||
 		    !max_is((int)slot, m))
 			max_ok = 0;
