@@ -85,11 +85,7 @@ for v in "$VMM" "$TVMM" "$CVMM"; do
 done
 [ -x "$CLIENT" ] || skip "no pci_client"
 command -v cpio > /dev/null 2>&1 || skip "no cpio (the client's initramfs)"
-[ -f "$ROOT/build/kernel/index" ] || skip "no kernel artifacts (make kernel)"
-BLOB=$(awk '$1 == "guest-std" { print $4; exit }' "$ROOT/build/kernel/index")
-BLOBFILE="$ROOT/build/kernel/$BLOB"
-[ -n "$BLOB" ] && [ -f "$BLOBFILE" ] ||
-    skip "no guest-std blob in the index (make kernel)"
+guest_blob
 [ "$ROOT/kernel/guest-std.fragment" -nt \
     "$ROOT/build/kernel/.indexed-guest-std" ] &&
     skip "the blob is older than kernel/guest-std.fragment (make kernel)"

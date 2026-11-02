@@ -59,11 +59,7 @@ echo "=== The gfx VM's trunk ==="
 [ -x "$ECHO" ] && [ -x "$BENCH" ] && [ -x "$WIRE" ] && [ -x "$CLIENT" ] ||
     skip "no trunk_echo, trunk_bench, vm_wire_test or vgpu_client"
 command -v cpio > /dev/null 2>&1 || skip "no cpio (the initramfs)"
-[ -f "$ROOT/build/kernel/index" ] || skip "no kernel artifacts (make kernel)"
-BLOB=$(awk '$1 == "guest-std" { print $4; exit }' "$ROOT/build/kernel/index")
-BLOBFILE="$ROOT/build/kernel/$BLOB"
-[ -n "$BLOB" ] && [ -f "$BLOBFILE" ] ||
-    skip "no guest-std blob in the index (make kernel)"
+guest_blob
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/vmtrunk.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
@@ -91,7 +87,7 @@ verdict() {
 	esac
 }
 
-echo "    host $(uname -r), guest $BLOB"
+echo "    host $(uname -r), guest $(basename "$BLOBFILE")"
 
 # 1. The microbench.
 L="$WORK/bench.log"

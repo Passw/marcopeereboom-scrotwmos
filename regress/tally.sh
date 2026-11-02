@@ -299,6 +299,58 @@ guest_probe() {
 }
 guest_said() { grep -qa "] $1" "$SERIAL"; }
 
+# guest_blob: BLOBFILE, the guest-std kernel blob $ROOT/build/kernel's
+# index names; the suite skipped without one.
+guest_blob() {
+	[ -f "$ROOT/build/kernel/index" ] ||
+	    skip "no kernel artifacts (make kernel)"
+	_gb=$(awk '$1 == "guest-std" { print $4; exit }' \
+	    "$ROOT/build/kernel/index")
+	BLOBFILE="$ROOT/build/kernel/$_gb"
+	[ -n "$_gb" ] && [ -f "$BLOBFILE" ] ||
+	    skip "no guest-std blob in the index (make kernel)"
+}
+
+# guest_disk <name> <uid>: DISK, a guest's disk made once from $ROOTFS
+# by the volume tool in VOLDIR, a fresh build/regress/<name>.XXXXXX.
+# A flipped VM runs as its session_uid and the monitor opens the disk as
+# that uid, so the disk is uid's and VOLDIR (mktemp makes it 0700) and
+# every directory above it up to / must let others through: a 0700
+# home is a skip, not a confusing boot failure.  (Not sudo -u: a box's
+# sudoers may forbid an arbitrary uid.)  $WORKDIR keeps the tool's log.
+guest_disk() {
+	mkdir -p "$ROOT/build/regress"
+	VOLDIR=$(mktemp -d "$ROOT/build/regress/$1.XXXXXX")
+	DISK="$VOLDIR/disk.img"
+	sudo -n sh "$ROOT/scripts/mkvolume.sh" "$ROOTFS" "$DISK" 4G \
+	    > "$WORKDIR/mkvolume.log" 2>&1 || {
+		sed 's/^/    /' "$WORKDIR/mkvolume.log"
+		skip "the volume tool failed"
+	}
+	sudo -n chown "$2:$2" "$DISK" || skip "cannot own the disk"
+	chmod 0755 "$VOLDIR"
+	_gp="$DISK"
+	while :; do
+		_gp=$(dirname "$_gp")
+		_gm=$(stat -c %a "$_gp" 2>/dev/null) || break
+		case "$_gm" in
+		*[1357])	;;
+		*)		skip "an ancestor of the disk ($_gp, mode $_gm) lacks o+x for the session uid" ;;
+		esac
+		[ "$_gp" = / ] && break
+	done
+}
+
+# vm_launch: swm-wl as root, the privsep monitor, headless on pixman,
+# on $WORKDIR/swm.conf: its stdout, the guest's serial, to $SERIAL, its
+# log to $LOG, its pid WM_ROOT.
+vm_launch() {
+	sudo -n env WLR_BACKENDS=headless WLR_RENDERER=pixman \
+	    XDG_RUNTIME_DIR="$WORKDIR" HOME="$HOME" \
+	    "$SWM_WL" -f "$WORKDIR/swm.conf" > "$SERIAL" 2> "$LOG" &
+	WM_ROOT=$!
+}
+
 tally_done() {
 	_ran=$((PASS + FAIL + SKIPPED))
 	echo ""

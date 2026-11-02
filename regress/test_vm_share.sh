@@ -81,10 +81,7 @@ cgroup_guard
 [ -d "$ROOTFS/usr/share/X11/xkb" ] || skip "no xkb data in $ROOTFS"
 getent group "$SHGID" >/dev/null 2>&1 && skip "gid $SHGID is a real host group"
 
-BLOB=$(awk '$1 == "guest-std" { print $4; exit }' "$ROOT/build/kernel/index" \
-    2>/dev/null)
-BLOBFILE="$ROOT/build/kernel/$BLOB"
-[ -n "$BLOB" ] && [ -f "$BLOBFILE" ] || skip "no guest-std blob (make kernel)"
+guest_blob
 
 # Sweep what a SIGKILL'd prior run (the trap cannot fire on -9) may have
 # stranded: a mounted root tmpfs and its dir, and old volume dirs.  Do it
@@ -156,36 +153,7 @@ sudo -n chmod 0755 "$SHARE/ro" || skip "cannot mode the ro dir"
 sudo -n install -m 0755 -o 0 -g "$SHGID" "$ROOT/build/regress/wl_testapp" \
     "$SHARE/wl_testapp" || skip "cannot stage wl_testapp in the share"
 
-# The guest's disk, made once from the rootfs by the volume tool.  A
-# flipped VM runs as its session_uid and the monitor opens the disk as
-# that uid, so give the disk to the session and make the enclosing dir
-# (mktemp makes it 0700) traversable by it.
-mkdir -p "$ROOT/build/regress"
-VOLDIR=$(mktemp -d "$ROOT/build/regress/swm-vmshare.XXXXXX")
-DISK="$VOLDIR/disk.img"
-sudo -n sh "$ROOT/scripts/mkvolume.sh" "$ROOTFS" "$DISK" 4G \
-    > "$WORKDIR/mkvolume.log" 2>&1 || {
-	sed 's/^/    /' "$WORKDIR/mkvolume.log"
-	skip "the volume tool failed"
-}
-sudo -n chown "$VMUID:$VMUID" "$DISK" || skip "cannot own the disk"
-chmod 0755 "$VOLDIR"
-# The monitor opens the disk as the session_uid, which owns the disk but
-# is neither owner nor group of any ancestor, so it needs o+x on every
-# directory from the disk up to / -- not just VOLDIR but $HOME and above.
-# Check the other-execute bit (the low bit of the last octal digit) on
-# each ancestor so a 0700 home is a clean skip, not a confusing boot
-# failure.  (Not sudo -u: this box's sudoers may forbid an arbitrary uid.)
-_p="$DISK"
-while :; do
-	_p=$(dirname "$_p")
-	_mode=$(stat -c %a "$_p" 2>/dev/null) || break
-	case "$_mode" in
-	*[1357])	;;			# o+x set
-	*)		skip "an ancestor of the disk ($_p, mode $_mode) lacks o+x for the session uid" ;;
-	esac
-	[ "$_p" = / ] && break
-done
+guest_disk swm-vmshare "$VMUID"
 
 # One VM session on workspace 2 with the share bound, and six probes on
 # six keys: mnt (m) drives the mount-readiness poll; the other five drive
@@ -237,10 +205,7 @@ program[alive]	= sh -c 'echo ZAL=up; echo ZALEND'
 bind[alive]	= MOD+Shift+a
 EOF
 
-sudo -n env WLR_BACKENDS=headless WLR_RENDERER=pixman \
-    XDG_RUNTIME_DIR="$WORKDIR" HOME="$HOME" \
-    "$SWM_WL" -f "$WORKDIR/swm.conf" > "$SERIAL" 2> "$LOG" &
-WM_ROOT=$!
+vm_launch
 
 # A1: the session launches (the share bound, the guest booting).
 if wait_log 'session vm: launched (pid' "$LOG" 1200; then

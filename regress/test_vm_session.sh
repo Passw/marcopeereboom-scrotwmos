@@ -76,9 +76,7 @@ echo "=== VM session tests ==="
 # The blob, by the file name the signed index gives it: the config
 # names it as the VM's kernel, so the launcher opens and hashes it
 # and the VMM holds the bytes it maps to that digest.
-BLOB=$(awk '$1 == "guest-std" { print $4; exit }' "$ROOT/build/kernel/index")
-BLOBFILE="$ROOT/build/kernel/$BLOB"
-[ -n "$BLOB" ] && [ -f "$BLOBFILE" ] || skip "no guest-std blob in the index (make kernel)"
+guest_blob
 BLOB_SUM=$(sha256sum "$BLOBFILE" | cut -d' ' -f1)
 BLOB_LEN=$(wc -c < "$BLOBFILE" | tr -d ' ')
 command -v mkfs.xfs > /dev/null 2>&1 || skip "no mkfs.xfs (the guest's root needs a filesystem)"

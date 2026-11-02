@@ -53,11 +53,7 @@ echo "=== VM panic tests ==="
 [ -x "$VMM" ] || skip "no $VMM (make vmm)"
 [ -x "$CLIENT" ] || skip "no panic_client"
 command -v cpio > /dev/null 2>&1 || skip "no cpio (the client's initramfs)"
-[ -f "$ROOT/build/kernel/index" ] || skip "no kernel artifacts (make kernel)"
-BLOB=$(awk '$1 == "guest-std" { print $4; exit }' "$ROOT/build/kernel/index")
-BLOBFILE="$ROOT/build/kernel/$BLOB"
-[ -n "$BLOB" ] && [ -f "$BLOBFILE" ] ||
-    skip "no guest-std blob in the index (make kernel)"
+guest_blob
 for _p in "$ROOT"/kernel/patches/*.patch; do
 	[ "$_p" -nt "$ROOT/build/kernel/.indexed-guest-std" ] &&
 	    skip "the blob is older than $(basename "$_p") (make kernel)"

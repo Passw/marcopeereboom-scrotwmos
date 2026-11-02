@@ -198,11 +198,7 @@ echo "=== VM GPU tests ==="
 [ -x "$WIRE" ] && [ -x "$CLIENT" ] && [ -x "$VGFX" ] && [ -x "$COLORC" ] ||
     skip "no vm_wire_test, vgpu_client, vgfx_fake or vm_color_client"
 command -v cpio > /dev/null 2>&1 || skip "no cpio (the client's initramfs)"
-[ -f "$ROOT/build/kernel/index" ] || skip "no kernel artifacts (make kernel)"
-BLOB=$(awk '$1 == "guest-std" { print $4; exit }' "$ROOT/build/kernel/index")
-BLOBFILE="$ROOT/build/kernel/$BLOB"
-[ -n "$BLOB" ] && [ -f "$BLOBFILE" ] ||
-    skip "no guest-std blob in the index (make kernel)"
+guest_blob
 # A blob from before DRM was in the guest's config has no driver.
 [ "$ROOT/kernel/guest-std.fragment" -nt \
     "$ROOT/build/kernel/.indexed-guest-std" ] &&

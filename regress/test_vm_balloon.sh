@@ -89,10 +89,7 @@ sudo -n true 2>/dev/null || skip "no passwordless sudo (privsep)"
 cgroup_guard
 [ -d "$ROOTFS/usr/share/X11/xkb" ] || skip "no xkb data in $ROOTFS"
 
-BLOB=$(awk '$1 == "guest-std" { print $4; exit }' "$ROOT/build/kernel/index" \
-    2>/dev/null)
-BLOBFILE="$ROOT/build/kernel/$BLOB"
-[ -n "$BLOB" ] && [ -f "$BLOBFILE" ] || skip "no guest-std blob (make kernel)"
+guest_blob
 
 # A SIGKILL'd prior run (the trap cannot fire on -9) leaves a root-owned
 # WORKDIR; sweep with sudo so a root subdir cannot be stranded.
@@ -124,29 +121,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 
-# The guest's disk, given to the session uid (the monitor opens it as
-# that uid), its enclosing dir made traversable, and every ancestor
-# checked for o+x so a 0700 home is a clean skip, not a boot failure.
-mkdir -p "$ROOT/build/regress"
-VOLDIR=$(mktemp -d "$ROOT/build/regress/swm-vmballoon.XXXXXX")
-DISK="$VOLDIR/disk.img"
-sudo -n sh "$ROOT/scripts/mkvolume.sh" "$ROOTFS" "$DISK" 4G \
-    > "$WORKDIR/mkvolume.log" 2>&1 || {
-	sed 's/^/    /' "$WORKDIR/mkvolume.log"
-	skip "the volume tool failed"
-}
-sudo -n chown "$VMUID:$VMUID" "$DISK" || skip "cannot own the disk"
-chmod 0755 "$VOLDIR"
-_p="$DISK"
-while :; do
-	_p=$(dirname "$_p")
-	_mode=$(stat -c %a "$_p" 2>/dev/null) || break
-	case "$_mode" in
-	*[1357])	;;			# o+x set
-	*)		skip "an ancestor of the disk ($_p, mode $_mode) lacks o+x for the session uid" ;;
-	esac
-	[ "$_p" = / ] && break
-done
+guest_disk swm-vmballoon "$VMUID"
 
 # A VM session on workspace 2, sized so the hog fits with headroom (no
 # session_mem_max: a cgroup cap would fight the balloon, which is the
@@ -176,10 +151,7 @@ EOF
 # sessions); ours is the one that appears after launch.
 _before=$(pgrep -x swm-vmm 2>/dev/null | tr '\n' ' ')
 
-sudo -n env WLR_BACKENDS=headless WLR_RENDERER=pixman \
-    XDG_RUNTIME_DIR="$WORKDIR" HOME="$HOME" \
-    "$SWM_WL" -f "$WORKDIR/swm.conf" > "$SERIAL" 2> "$LOG" &
-WM_ROOT=$!
+vm_launch
 
 # A1: the session launches.
 if wait_log 'session vm: launched (pid' "$LOG" 1200; then
