@@ -118,6 +118,7 @@
 #define _GNU_SOURCE	/* ppoll(2) */
 
 #include "vmm/pci.h"
+#include "lib/libcompat/le.h"
 
 #include <sys/eventfd.h>
 #include <sys/ioctl.h>
@@ -275,36 +276,6 @@ static struct {
 	.rmtx = PTHREAD_MUTEX_INITIALIZER,
 };
 
-static void
-put16(uint8_t *p, uint32_t off, uint16_t v)
-{
-	memcpy(p + off, &v, sizeof(v));
-}
-
-static void
-put32(uint8_t *p, uint32_t off, uint32_t v)
-{
-	memcpy(p + off, &v, sizeof(v));
-}
-
-static uint16_t
-get16(const uint8_t *p, uint32_t off)
-{
-	uint16_t	v;
-
-	memcpy(&v, p + off, sizeof(v));
-	return (v);
-}
-
-static uint32_t
-get32(const uint8_t *p, uint32_t off)
-{
-	uint32_t	v;
-
-	memcpy(&v, p + off, sizeof(v));
-	return (v);
-}
-
 static int
 pow2(uint64_t n)
 {
@@ -353,9 +324,9 @@ bar_base(const struct pci_fn *f, int i)
 {
 	uint64_t	base;
 
-	base = get32(f->cfg, PCI_BAR_REG(i)) & PCI_BASE_ADDRESS_MEM_MASK;
+	base = le_get32(f->cfg + PCI_BAR_REG(i)) & PCI_BASE_ADDRESS_MEM_MASK;
 	if (f->bar[i].is64)
-		base |= (uint64_t)get32(f->cfg, PCI_BAR_REG(i + 1)) << 32;
+		base |= (uint64_t)le_get32(f->cfg + PCI_BAR_REG(i + 1)) << 32;
 	return (base);
 }
 
@@ -854,10 +825,10 @@ msi_arm(struct vm *vm, struct pci_fn *f, int i)
 	struct pci_msix	*m = &f->m;
 	uint32_t	 lo, hi = 0, data;
 
-	lo = get32(f->cfg, m->msi + PCI_MSI_ADDRESS_LO);
+	lo = le_get32(f->cfg + m->msi + PCI_MSI_ADDRESS_LO);
 	if (m->msi_flags & PCI_MSI_FLAGS_64BIT)
-		hi = get32(f->cfg, m->msi + PCI_MSI_ADDRESS_HI);
-	data = get16(f->cfg, msi_reg(m, PCI_MSI_DATA_32, PCI_MSI_DATA_64));
+		hi = le_get32(f->cfg + m->msi + PCI_MSI_ADDRESS_HI);
+	data = le_get16(f->cfg + msi_reg(m, PCI_MSI_DATA_32, PCI_MSI_DATA_64));
 	data = (data & ~(uint32_t)(m->msi_n - 1)) | (uint32_t)i;
 	commit(vm, f, &m->mv[i], i, lo, hi, data);
 	irqfd(vm, f, &m->mv[i], 1);
@@ -886,9 +857,9 @@ mirror(struct vm *vm, struct pci_fn *f, int datawr)
 	int		 was_master, changed, on, v, mode, n, nomask;
 
 	if (m->nvec != 0)
-		ctl = get16(f->cfg, m->cap + PCI_MSIX_FLAGS);
+		ctl = le_get16(f->cfg + m->cap + PCI_MSIX_FLAGS);
 	if (m->nmsi != 0)
-		mf = get16(f->cfg, m->msi + PCI_MSI_FLAGS);
+		mf = le_get16(f->cfg + m->msi + PCI_MSI_FLAGS);
 	nomask = !(m->msi_flags & PCI_MSI_FLAGS_MASKBIT);
 	if (m->dev != NULL)
 		(void)pthread_mutex_lock(m->dev);
@@ -910,7 +881,7 @@ mirror(struct vm *vm, struct pci_fn *f, int datawr)
 		}
 		m->msi_on = (mf & PCI_MSI_FLAGS_ENABLE) != 0;
 		if (!nomask)
-			m->msi_mask = get32(f->cfg, msi_reg(m,
+			m->msi_mask = le_get32(f->cfg + msi_reg(m,
 			    PCI_MSI_MASK_32, PCI_MSI_MASK_64));
 	}
 	for (v = 0; v < m->nvec; v++)
@@ -994,7 +965,7 @@ msi_pending(struct pci_fn *f)
 		idle[i] = (uint8_t)!msi_deliverable(m, i);
 	polled(m->mv, idle, m->nmsi, &bits);
 	(void)pthread_mutex_unlock(&m->mtx);
-	put32(f->cfg, msi_reg(m, PCI_MSI_PENDING_32, PCI_MSI_PENDING_64),
+	le_put32(f->cfg + msi_reg(m, PCI_MSI_PENDING_32, PCI_MSI_PENDING_64),
 	    (uint32_t)bits);
 }
 
@@ -1214,17 +1185,19 @@ msi_add(struct vm *vm, struct pci_fn *f, const struct pci_func *pf,
 	m->msi_flags = flags;
 
 	f->cfg[link] = (uint8_t)at;
-	put16(f->cfg, PCI_STATUS, PCI_STATUS_CAP_LIST);
+	le_put16(f->cfg + PCI_STATUS, PCI_STATUS_CAP_LIST);
 	f->cfg[at] = PCI_CAP_ID_MSI;
-	put16(f->cfg, at + PCI_MSI_FLAGS, flags);
-	put16(f->wmask, at + PCI_MSI_FLAGS, PCI_MSI_FLAGS_ENABLE |
+	le_put16(f->cfg + at + PCI_MSI_FLAGS, flags);
+	le_put16(f->wmask + at + PCI_MSI_FLAGS, PCI_MSI_FLAGS_ENABLE |
 	    PCI_MSI_FLAGS_QSIZE);
-	put32(f->wmask, at + PCI_MSI_ADDRESS_LO, 0xfffffffc);
+	le_put32(f->wmask + at + PCI_MSI_ADDRESS_LO, 0xfffffffc);
 	if (pf->msi64)
-		put32(f->wmask, at + PCI_MSI_ADDRESS_HI, 0xffffffff);
-	put16(f->wmask, msi_reg(m, PCI_MSI_DATA_32, PCI_MSI_DATA_64), 0xffff);
+		le_put32(f->wmask + at + PCI_MSI_ADDRESS_HI, 0xffffffff);
+	le_put16(f->wmask + msi_reg(m, PCI_MSI_DATA_32, PCI_MSI_DATA_64),
+	    0xffff);
 	if (pf->msi_mask)
-		put32(f->wmask, msi_reg(m, PCI_MSI_MASK_32, PCI_MSI_MASK_64),
+		le_put32(f->wmask + msi_reg(m, PCI_MSI_MASK_32,
+		    PCI_MSI_MASK_64),
 		    pf->msi == PCI_MSI_MAX ? 0xffffffffU :
 		    (1U << pf->msi) - 1);
 	return (0);
@@ -1262,14 +1235,14 @@ msix_add(struct vm *vm, struct pci_fn *f, const struct pci_func *pf,
 	m->cap = at;
 
 	f->cfg[link] = (uint8_t)at;
-	put16(f->cfg, PCI_STATUS, PCI_STATUS_CAP_LIST);
+	le_put16(f->cfg + PCI_STATUS, PCI_STATUS_CAP_LIST);
 	f->cfg[at] = PCI_CAP_ID_MSIX;
-	put16(f->cfg, at + PCI_MSIX_FLAGS, (uint16_t)(pf->nvec - 1));
-	put16(f->wmask, at + PCI_MSIX_FLAGS, PCI_MSIX_FLAGS_ENABLE |
+	le_put16(f->cfg + at + PCI_MSIX_FLAGS, (uint16_t)(pf->nvec - 1));
+	le_put16(f->wmask + at + PCI_MSIX_FLAGS, PCI_MSIX_FLAGS_ENABLE |
 	    PCI_MSIX_FLAGS_MASKALL);
-	put32(f->cfg, at + PCI_MSIX_TABLE, (uint32_t)m->tab_off |
+	le_put32(f->cfg + at + PCI_MSIX_TABLE, (uint32_t)m->tab_off |
 	    (uint32_t)m->bar);
-	put32(f->cfg, at + PCI_MSIX_PBA, (uint32_t)m->pba_off |
+	le_put32(f->cfg + at + PCI_MSIX_PBA, (uint32_t)m->pba_off |
 	    (uint32_t)m->pba_bar);
 	return (0);
 }
@@ -1346,7 +1319,7 @@ cfg_access(struct vm *vm, uint64_t off, uint32_t len, uint8_t *data,
 		if (s)
 			return (1);
 	}
-	was = get16(f->cfg, PCI_COMMAND) & PCI_CMD_WRITABLE;
+	was = le_get16(f->cfg + PCI_COMMAND) & PCI_CMD_WRITABLE;
 	for (k = 0; k < len; k++)
 		f->cfg[reg + k] = (f->cfg[reg + k] & ~f->wmask[reg + k]) |
 		    (data[k] & f->wmask[reg + k]);
@@ -1355,7 +1328,7 @@ cfg_access(struct vm *vm, uint64_t off, uint32_t len, uint8_t *data,
 	 * Space Enable set reaches it before its memslots come, cleared
 	 * after they go.
 	 */
-	now = get16(f->cfg, PCI_COMMAND) & PCI_CMD_WRITABLE;
+	now = le_get16(f->cfg + PCI_COMMAND) & PCI_CMD_WRITABLE;
 	if (f->cmd != NULL && now != was && (now & PCI_COMMAND_MEMORY))
 		f->cmd(vm, f->arg, now);
 	if (reg < PCI_BAR_REG(PCI_BAR_MAX) && reg + len > PCI_COMMAND)
@@ -1616,15 +1589,15 @@ pci_add(struct vm *vm, const struct pci_func *pf)
 	f->arg = pf->arg;
 	f->gsi = -1;
 	memcpy(f->bar, pf->bar, sizeof(f->bar));
-	put16(f->cfg, PCI_VENDOR_ID, pf->vendor);
-	put16(f->cfg, PCI_DEVICE_ID, pf->device);
-	put32(f->cfg, PCI_CLASS_REVISION, pf->class << 8 | pf->revision);
+	le_put16(f->cfg + PCI_VENDOR_ID, pf->vendor);
+	le_put16(f->cfg + PCI_DEVICE_ID, pf->device);
+	le_put32(f->cfg + PCI_CLASS_REVISION, pf->class << 8 | pf->revision);
 	f->cfg[PCI_HEADER_TYPE] = PCI_HEADER_TYPE_NORMAL |
 	    (pf->multi ? PCI_HEADER_TYPE_MFD : 0);
-	put16(f->cfg, PCI_SUBSYSTEM_VENDOR_ID, pf->subvendor);
-	put16(f->cfg, PCI_SUBSYSTEM_ID, pf->subdevice);
+	le_put16(f->cfg + PCI_SUBSYSTEM_VENDOR_ID, pf->subvendor);
+	le_put16(f->cfg + PCI_SUBSYSTEM_ID, pf->subdevice);
 	f->cfg[PCI_INTERRUPT_PIN] = (uint8_t)pin;
-	put16(f->wmask, PCI_COMMAND, PCI_CMD_WRITABLE);
+	le_put16(f->wmask + PCI_COMMAND, PCI_CMD_WRITABLE);
 	f->wmask[PCI_CACHE_LINE_SIZE] = 0xff;
 	f->wmask[PCI_LATENCY_TIMER] = 0xff;
 	f->wmask[PCI_INTERRUPT_LINE] = 0xff;
@@ -1665,12 +1638,13 @@ pci_add(struct vm *vm, const struct pci_func *pf)
 		lo = (uint32_t)a | (f->bar[i].is64 ?
 		    PCI_BASE_ADDRESS_MEM_TYPE_64 : 0) |
 		    (f->bar[i].prefetch ? PCI_BASE_ADDRESS_MEM_PREFETCH : 0);
-		put32(f->cfg, PCI_BAR_REG(i), lo);
-		put32(f->wmask, PCI_BAR_REG(i),
+		le_put32(f->cfg + PCI_BAR_REG(i), lo);
+		le_put32(f->wmask + PCI_BAR_REG(i),
 		    (uint32_t)mask & PCI_BASE_ADDRESS_MEM_MASK);
 		if (f->bar[i].is64) {
-			put32(f->cfg, PCI_BAR_REG(i + 1), (uint32_t)(a >> 32));
-			put32(f->wmask, PCI_BAR_REG(i + 1),
+			le_put32(f->cfg + PCI_BAR_REG(i + 1),
+			    (uint32_t)(a >> 32));
+			le_put32(f->wmask + PCI_BAR_REG(i + 1),
 			    (uint32_t)(mask >> 32));
 		}
 	}
@@ -1709,7 +1683,7 @@ pci_add(struct vm *vm, const struct pci_func *pf)
 		at = PCI_CAP_NEXT(at, pf->cap[i].len);
 	}
 	if (pf->ncap != 0)
-		put16(f->cfg, PCI_STATUS, PCI_STATUS_CAP_LIST);
+		le_put16(f->cfg + PCI_STATUS, PCI_STATUS_CAP_LIST);
 	if (pf->msi != 0) {
 		if (msi_add(vm, f, pf, at, link) != 0) {
 			(void)pthread_mutex_destroy(&f->m.mtx);

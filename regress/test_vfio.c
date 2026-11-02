@@ -77,6 +77,7 @@
 
 #include "vmm/pci.h"
 #include "tally.h"
+#include "lib/libcompat/le.h"
 
 #include <linux/pci_regs.h>
 #include <linux/vfio.h>
@@ -241,18 +242,6 @@ dev_of(int fd)
 	return (NULL);
 }
 
-static void
-put16(uint8_t *p, size_t off, uint16_t v)
-{
-	memcpy(p + off, &v, sizeof(v));
-}
-
-static void
-put32(uint8_t *p, size_t off, uint32_t v)
-{
-	memcpy(p + off, &v, sizeof(v));
-}
-
 /*
  * A function's config space, written into its memfd: the Ada's ids and
  * BAR types, a pin, power management at 0x60, MSI at 0x68, PCI Express
@@ -270,47 +259,49 @@ cfg_write(struct fdev *d, int ats)
 	int		i;
 
 	memset(cfg, 0, sizeof(cfg));
-	put16(cfg, PCI_VENDOR_ID, 0x10de);
-	put16(cfg, PCI_DEVICE_ID, 0x28b8);
-	put16(cfg, PCI_COMMAND, DEV_CMD);
-	put16(cfg, PCI_STATUS, PCI_STATUS_CAP_LIST |
+	le_put16(cfg + PCI_VENDOR_ID, 0x10de);
+	le_put16(cfg + PCI_DEVICE_ID, 0x28b8);
+	le_put16(cfg + PCI_COMMAND, DEV_CMD);
+	le_put16(cfg + PCI_STATUS, PCI_STATUS_CAP_LIST |
 	    PCI_STATUS_REC_MASTER_ABORT);
-	put32(cfg, PCI_CLASS_REVISION, 0x030200a1);
+	le_put32(cfg + PCI_CLASS_REVISION, 0x030200a1);
 	cfg[PCI_HEADER_TYPE] = fk.ndev > 1 ? PCI_HEADER_TYPE_MFD : 0;
 	for (i = 0; i < PCI_BAR_MAX; i++)
-		put32(cfg, PCI_BASE_ADDRESS_0 + 4 * i, fk.bar[i].type);
-	put16(cfg, PCI_SUBSYSTEM_VENDOR_ID, 0x17aa);
-	put16(cfg, PCI_SUBSYSTEM_ID, 0x22e9);
-	put32(cfg, PCI_ROM_ADDRESS, 0xfff00001);
+		le_put32(cfg + PCI_BASE_ADDRESS_0 + 4 * i, fk.bar[i].type);
+	le_put16(cfg + PCI_SUBSYSTEM_VENDOR_ID, 0x17aa);
+	le_put16(cfg + PCI_SUBSYSTEM_ID, 0x22e9);
+	le_put32(cfg + PCI_ROM_ADDRESS, 0xfff00001);
 	cfg[PCI_CAPABILITY_LIST] = 0x60;
 	cfg[PCI_INTERRUPT_LINE] = 0xff;
 	cfg[PCI_INTERRUPT_PIN] = 1;
 	cfg[0x60] = PCI_CAP_ID_PM;
 	cfg[0x61] = 0x68;
-	put16(cfg, 0x62, 0x0003);
+	le_put16(cfg + 0x62, 0x0003);
 	cfg[0x68] = PCI_CAP_ID_MSI;
 	cfg[0x69] = PCIE_AT;
-	put16(cfg, 0x6a, (uint16_t)(PCI_MSI_FLAGS_64BIT |
+	le_put16(cfg + 0x6a, (uint16_t)(PCI_MSI_FLAGS_64BIT |
 	    __builtin_ctz((unsigned)fk.msi_n) << 1 |
 	    (fk.msi_mask ? PCI_MSI_FLAGS_MASKBIT : 0)));
 	cfg[PCIE_AT] = PCI_CAP_ID_EXP;
 	cfg[PCIE_AT + 1] = 0xb4;
-	put16(cfg, PCIE_AT + PCI_EXP_FLAGS, 2 | PCI_EXP_TYPE_ENDPOINT << 4 |
+	le_put16(cfg + PCIE_AT + PCI_EXP_FLAGS, 2 | PCI_EXP_TYPE_ENDPOINT << 4 |
 	    PCI_EXP_FLAGS_SLOT);
-	put32(cfg, PCIE_AT + PCI_EXP_DEVCAP, 0x00008fe1 | PCI_EXP_DEVCAP_FLR);
-	put16(cfg, PCIE_AT + PCI_EXP_DEVCTL, 0x2810);
-	put16(cfg, PCIE_AT + PCI_EXP_DEVSTA, 0x0004);
-	put32(cfg, PCIE_AT + PCI_EXP_LNKCAP, 0x00411c43);
-	put16(cfg, PCIE_AT + PCI_EXP_LNKSTA, 0x1043);
-	put32(cfg, PCIE_AT + PCI_EXP_DEVCAP2, 0x00000802);
+	le_put32(cfg + PCIE_AT + PCI_EXP_DEVCAP,
+	    0x00008fe1 | PCI_EXP_DEVCAP_FLR);
+	le_put16(cfg + PCIE_AT + PCI_EXP_DEVCTL, 0x2810);
+	le_put16(cfg + PCIE_AT + PCI_EXP_DEVSTA, 0x0004);
+	le_put32(cfg + PCIE_AT + PCI_EXP_LNKCAP, 0x00411c43);
+	le_put16(cfg + PCIE_AT + PCI_EXP_LNKSTA, 0x1043);
+	le_put32(cfg + PCIE_AT + PCI_EXP_DEVCAP2, 0x00000802);
 	cfg[0xb4] = PCI_CAP_ID_VNDR;
 	cfg[0xb5] = fk.msix ? MSIX_AT : 0;
 	cfg[0xb6] = 0x14;
 	if (fk.msix) {
 		cfg[MSIX_AT] = PCI_CAP_ID_MSIX;
-		put16(cfg, MSIX_AT + PCI_MSIX_FLAGS, (uint16_t)(fk.msix - 1));
-		put32(cfg, MSIX_AT + PCI_MSIX_TABLE, 0x2000);
-		put32(cfg, MSIX_AT + PCI_MSIX_PBA, 0x8000);
+		le_put16(cfg + MSIX_AT + PCI_MSIX_FLAGS,
+		    (uint16_t)(fk.msix - 1));
+		le_put32(cfg + MSIX_AT + PCI_MSIX_TABLE, 0x2000);
+		le_put32(cfg + MSIX_AT + PCI_MSIX_PBA, 0x8000);
 	}
 	/* A vendor capability first, then ATS, the list's end. */
 	hdr = PCI_EXT_CAP_ID_VNDR | 1 << 16 | (uint32_t)ATS_AT << 20;

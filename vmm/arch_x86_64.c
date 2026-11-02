@@ -54,41 +54,7 @@
 #include "vmm/acpi.h"
 #include "vmm/bzimage.h"
 #include "lib/libdigest/sha256.h"
-
-static void
-wr8(uint8_t *p, uint64_t off, uint8_t v) { p[off] = v; }
-static void
-wr16(uint8_t *p, uint64_t off, uint16_t v) { memcpy(p + off, &v, 2); }
-static void
-wr32(uint8_t *p, uint64_t off, uint32_t v) { memcpy(p + off, &v, 4); }
-static void
-wr64(uint8_t *p, uint64_t off, uint64_t v) { memcpy(p + off, &v, 8); }
-static uint16_t
-rd16(const uint8_t *p, uint64_t off)
-{
-	uint16_t	v;
-
-	memcpy(&v, p + off, sizeof(v));
-	return (v);
-}
-
-static uint32_t
-rd32(const uint8_t *p, uint64_t off)
-{
-	uint32_t	v;
-
-	memcpy(&v, p + off, sizeof(v));
-	return (v);
-}
-
-static uint64_t
-rd64(const uint8_t *p, uint64_t off)
-{
-	uint64_t	v;
-
-	memcpy(&v, p + off, sizeof(v));
-	return (v);
-}
+#include "lib/libcompat/le.h"
 
 /*
  * A 3D GPU path maps host blobs into the guest (virtio_gpu.c), and two
@@ -329,18 +295,18 @@ unpack_end(const uint8_t *img)
 {
 	uint64_t	run, align, up;
 
-	run = rd64(img, SH_PREF_ADDRESS);
+	run = le_get64(img + SH_PREF_ADDRESS);
 	if (img[SH_RELOCATABLE] != 0) {
 		/* A power of two, checked by the caller before this. */
-		align = rd32(img, SH_KERNEL_ALIGN);
+		align = le_get32(img + SH_KERNEL_ALIGN);
 		up = (KERNEL_GPA + align - 1) & ~(align - 1);
 		if (up > run)
 			run = up;
 	}
 	/* Past the end of the address space is past the end of RAM. */
-	if (rd32(img, SH_INIT_SIZE) > UINT64_MAX - run)
+	if (le_get32(img + SH_INIT_SIZE) > UINT64_MAX - run)
 		return (UINT64_MAX);
-	return (run + rd32(img, SH_INIT_SIZE));
+	return (run + le_get32(img + SH_INIT_SIZE));
 }
 
 /*
@@ -361,8 +327,8 @@ place_initrd(const struct vm *vm, const uint8_t *img, size_t plen,
 	if (rd_len == 0 || rd_len >= vm->ram_size)
 		return (0);
 	top = vm->ram_size;
-	if ((uint64_t)rd32(img, SH_INITRD_MAX) + 1 < top)
-		top = (uint64_t)rd32(img, SH_INITRD_MAX) + 1;
+	if ((uint64_t)le_get32(img + SH_INITRD_MAX) + 1 < top)
+		top = (uint64_t)le_get32(img + SH_INITRD_MAX) + 1;
 	if (rd_len > top)
 		return (0);
 	gpa = (top - rd_len) & GPA_PAGE_MASK;
@@ -371,7 +337,7 @@ place_initrd(const struct vm *vm, const uint8_t *img, size_t plen,
 		need = KERNEL_GPA + plen;
 	if (gpa < need)
 		return (0);
-	if (gpa + rd_len - 1 > rd32(img, SH_INITRD_MAX))
+	if (gpa + rd_len - 1 > le_get32(img + SH_INITRD_MAX))
 		return (0);
 	return (gpa);
 }
@@ -380,9 +346,9 @@ place_initrd(const struct vm *vm, const uint8_t *img, size_t plen,
 static void
 e820(uint8_t *bp, int i, uint64_t addr, uint64_t size, uint32_t type)
 {
-	wr64(bp, BP_E820_TABLE + i * 20, addr);
-	wr64(bp, BP_E820_TABLE + i * 20 + 8, size);
-	wr32(bp, BP_E820_TABLE + i * 20 + 16, type);
+	le_put64(bp + BP_E820_TABLE + i * 20, addr);
+	le_put64(bp + BP_E820_TABLE + i * 20 + 8, size);
+	le_put32(bp + BP_E820_TABLE + i * 20 + 16, type);
 }
 
 int
@@ -417,13 +383,13 @@ arch_load_kernel(struct vm *vm, int kernel, int initrd, const char *cmdline,
 		return (-1);
 	}
 
-	if (rd16(img, SH_BOOT_FLAG) != SH_BOOT_MAGIC ||
-	    rd32(img, SH_HEADER) != SH_HEADER_MAGIC) {
+	if (le_get16(img + SH_BOOT_FLAG) != SH_BOOT_MAGIC ||
+	    le_get32(img + SH_HEADER) != SH_HEADER_MAGIC) {
 		warnx("kernel: not a bzImage (bad magic)");
 		free(img);
 		return (-1);
 	}
-	if (rd16(img, SH_VERSION) < SH_MIN_VERSION) {
+	if (le_get16(img + SH_VERSION) < SH_MIN_VERSION) {
 		warnx("kernel: boot protocol too old");
 		free(img);
 		return (-1);
@@ -437,7 +403,7 @@ arch_load_kernel(struct vm *vm, int kernel, int initrd, const char *cmdline,
 	 * A header outside that is corrupt, not a shape to model.
 	 */
 	if (img[SH_RELOCATABLE] != 0) {
-		align = rd32(img, SH_KERNEL_ALIGN);
+		align = le_get32(img + SH_KERNEL_ALIGN);
 		if (align == 0 || (align & (align - 1)) != 0 ||
 		    img[SH_MIN_ALIGN] >= 32 ||
 		    align < (1U << img[SH_MIN_ALIGN])) {
@@ -447,7 +413,7 @@ arch_load_kernel(struct vm *vm, int kernel, int initrd, const char *cmdline,
 			return (-1);
 		}
 	}
-	if (rd32(img, SH_INIT_SIZE) == 0) {
+	if (le_get32(img + SH_INIT_SIZE) == 0) {
 		warnx("kernel: init_size 0 is not one a build makes");
 		free(img);
 		return (-1);
@@ -474,7 +440,7 @@ arch_load_kernel(struct vm *vm, int kernel, int initrd, const char *cmdline,
 	 * before that is a truncated kernel, which boots to a triple
 	 * fault or worse and is refused here instead.
 	 */
-	if (plen < (size_t)rd32(img, SH_SYSSIZE) * 16) {
+	if (plen < (size_t)le_get32(img + SH_SYSSIZE) * 16) {
 		warnx("kernel: payload shorter than its header says");
 		free(img);
 		return (-1);
@@ -538,14 +504,14 @@ arch_load_kernel(struct vm *vm, int kernel, int initrd, const char *cmdline,
 
 		warnx("image: size=%zu setup_sects=%u setup_len=%zu "
 		    "plen=%zu ver=0x%04x initrd=0x%llx+%zu",
-		    img_len, sects, setup_len, plen, rd16(img, SH_VERSION),
+		    img_len, sects, setup_len, plen, le_get16(img + SH_VERSION),
 		    (unsigned long long)rd_gpa, rd_len);
 		warnx("hdr: xloadflags=0x%04x relocatable=%u "
 		    "kernel_align=0x%x pref_address=0x%llx init_size=0x%x",
-		    rd16(img, SH_XLOADFLAGS), img[SH_RELOCATABLE],
-		    rd32(img, SH_KERNEL_ALIGN),
-		    (unsigned long long)rd64(img, SH_PREF_ADDRESS),
-		    rd32(img, SH_INIT_SIZE));
+		    le_get16(img + SH_XLOADFLAGS), img[SH_RELOCATABLE],
+		    le_get32(img + SH_KERNEL_ALIGN),
+		    (unsigned long long)le_get64(img + SH_PREF_ADDRESS),
+		    le_get32(img + SH_INIT_SIZE));
 		warnx("entry bytes: %02x %02x %02x %02x %02x %02x %02x %02x",
 		    e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7]);
 	}
@@ -554,12 +520,12 @@ arch_load_kernel(struct vm *vm, int kernel, int initrd, const char *cmdline,
 	bp = vm->ram + BOOT_PARAMS_GPA;
 	memset(bp, 0, BP_SIZE);
 	memcpy(bp + BP_HDR, img + BP_HDR, SH_END - BP_HDR);
-	wr8(bp, SH_TYPE_LOADER, 0xff);
-	wr8(bp, SH_LOADFLAGS, (uint8_t)(bp[SH_LOADFLAGS] | 0x80));
-	wr16(bp, SH_HEAP_END, 0xde00);
-	wr32(bp, SH_CMDLINE_PTR, (uint32_t)CMDLINE_GPA);
-	wr32(bp, SH_RAMDISK, (uint32_t)rd_gpa);
-	wr32(bp, SH_RAMDISK_SZ, (uint32_t)rd_len);
+	bp[SH_TYPE_LOADER] = 0xff;
+	bp[SH_LOADFLAGS] = (uint8_t)(bp[SH_LOADFLAGS] | 0x80);
+	le_put16(bp + SH_HEAP_END, 0xde00);
+	le_put32(bp + SH_CMDLINE_PTR, (uint32_t)CMDLINE_GPA);
+	le_put32(bp + SH_RAMDISK, (uint32_t)rd_gpa);
+	le_put32(bp + SH_RAMDISK_SZ, (uint32_t)rd_len);
 
 	/*
 	 * The ACPI tables that name our devices, and where they are:
@@ -574,7 +540,7 @@ arch_load_kernel(struct vm *vm, int kernel, int initrd, const char *cmdline,
 		free(img);
 		return (-1);
 	}
-	wr64(bp, BP_ACPI_RSDP, ACPI_GPA);
+	le_put64(bp + BP_ACPI_RSDP, ACPI_GPA);
 
 	/*
 	 * e820, in address order: low RAM below EBDA, the ACPI block in
@@ -599,7 +565,7 @@ arch_load_kernel(struct vm *vm, int kernel, int initrd, const char *cmdline,
 		e820(bp, n++, PCI_ECAM_BASE, PCI_ECAM_SIZE, E820_RESERVED);
 	if (vm->fb != MAP_FAILED)
 		e820(bp, n++, VMM_FB_BASE, vm->fb_size, E820_RESERVED);
-	wr8(bp, BP_E820_ENTRIES, (uint8_t)n);
+	bp[BP_E820_ENTRIES] = (uint8_t)n;
 
 	free(img);
 	return (0);

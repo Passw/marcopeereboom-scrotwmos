@@ -48,6 +48,7 @@
 
 #include "vmm/acpi.h"
 #include "vmm/vmm.h"
+#include "lib/libcompat/le.h"
 
 #include <string.h>
 
@@ -206,30 +207,6 @@ _Static_assert(OFF_MCFG + MCFG_LEN <= OFF_MADT,
 /* The sleep type _S5_ names; the kernel writes it with SLP_EN set. */
 #define S5_TYPE		5
 
-static void
-wr8(uint8_t *p, size_t off, uint8_t v)
-{
-	p[off] = v;
-}
-
-static void
-wr16(uint8_t *p, size_t off, uint16_t v)
-{
-	memcpy(p + off, &v, sizeof(v));
-}
-
-static void
-wr32(uint8_t *p, size_t off, uint32_t v)
-{
-	memcpy(p + off, &v, sizeof(v));
-}
-
-static void
-wr64(uint8_t *p, size_t off, uint64_t v)
-{
-	memcpy(p + off, &v, sizeof(v));
-}
-
 /* Every table's bytes sum to zero, mod 256. */
 static void
 checksum(uint8_t *t, size_t len, size_t at)
@@ -249,24 +226,24 @@ header(uint8_t *t, const char *sig, uint32_t len, uint8_t rev)
 {
 	memset(t, 0, HDR_LEN);
 	memcpy(t, sig, 4);
-	wr32(t, HDR_LENGTH, len);
-	wr8(t, HDR_REVISION, rev);
+	le_put32(t + HDR_LENGTH, len);
+	t[HDR_REVISION] = rev;
 	memcpy(t + HDR_OEMID, "SWM   ", 6);
 	memcpy(t + HDR_OEMTABLE, "SWMVMM  ", 8);
-	wr32(t, HDR_OEMREV, 1);
+	le_put32(t + HDR_OEMREV, 1);
 	memcpy(t + HDR_CREATOR, "SWM ", 4);
-	wr32(t, HDR_CREATORREV, 1);
+	le_put32(t + HDR_CREATORREV, 1);
 }
 
 /* A generic address: a byte-wide register in I/O port space. */
 static void
 gas_io(uint8_t *t, size_t off, uint16_t port)
 {
-	wr8(t, off + 0, GAS_SYSTEM_IO);
-	wr8(t, off + 1, 8);		/* bit width */
-	wr8(t, off + 2, 0);		/* bit offset */
-	wr8(t, off + 3, GAS_ACCESS_BYTE);
-	wr64(t, off + 4, port);
+	t[off + 0] = GAS_SYSTEM_IO;
+	t[off + 1] = 8;		/* bit width */
+	t[off + 2] = 0;		/* bit offset */
+	t[off + 3] = GAS_ACCESS_BYTE;
+	le_put64(t + off + 4, port);
 }
 
 /*
@@ -416,7 +393,7 @@ addr_space(uint8_t *res, uint8_t tag, size_t w, uint8_t type,
 	size_t		i;
 
 	res[0] = tag;
-	wr16(res, 1, (uint16_t)(ADDR_LEN(w) - 3));
+	le_put16(res + 1, (uint16_t)(ADDR_LEN(w) - 3));
 	res[3] = type;
 	res[4] = ADDR_PRODUCER;
 	res[5] = flags;
@@ -731,13 +708,13 @@ acpi_build(uint8_t *buf, size_t len, uint64_t base, unsigned devs, int nvcpu,
 	 */
 	t = buf + OFF_FADT;
 	header(t, "FACP", FADT_LEN, FADT_REV);
-	wr32(t, FADT_DSDT, (uint32_t)(base + OFF_DSDT));
-	wr16(t, FADT_BOOT_ARCH, BOOT_ARCH_NO_VGA | BOOT_ARCH_NO_CMOS_RTC);
-	wr32(t, FADT_FLAGS, HW_REDUCED_ACPI | RESET_REG_SUP);
+	le_put32(t + FADT_DSDT, (uint32_t)(base + OFF_DSDT));
+	le_put16(t + FADT_BOOT_ARCH, BOOT_ARCH_NO_VGA | BOOT_ARCH_NO_CMOS_RTC);
+	le_put32(t + FADT_FLAGS, HW_REDUCED_ACPI | RESET_REG_SUP);
 	gas_io(t, FADT_RESET_REG, ACPI_RESET_PORT);
-	wr8(t, FADT_RESET_VALUE, ACPI_RESET_VALUE);
-	wr8(t, FADT_MINOR, 0);
-	wr64(t, FADT_XDSDT, base + OFF_DSDT);
+	t[FADT_RESET_VALUE] = ACPI_RESET_VALUE;
+	t[FADT_MINOR] = 0;
+	le_put64(t + FADT_XDSDT, base + OFF_DSDT);
 	gas_io(t, FADT_SLEEP_CTL, ACPI_SLEEP_CTL_PORT);
 	gas_io(t, FADT_SLEEP_STS, ACPI_SLEEP_STS_PORT);
 	checksum(t, FADT_LEN, HDR_CHECKSUM);
@@ -748,23 +725,23 @@ acpi_build(uint8_t *buf, size_t len, uint64_t base, unsigned devs, int nvcpu,
 	 */
 	t = buf + OFF_MADT;
 	header(t, "APIC", MADT_LEN(nvcpu), MADT_REV);
-	wr32(t, MADT_LAPIC_ADDR, LAPIC_ADDR);
-	wr32(t, MADT_FLAGS, MADT_PCAT_COMPAT);
+	le_put32(t + MADT_LAPIC_ADDR, LAPIC_ADDR);
+	le_put32(t + MADT_FLAGS, MADT_PCAT_COMPAT);
 	for (i = 0; i < nvcpu; i++) {
 		e = t + MADT_ENTRIES + i * MADT_LAPIC_LEN;
-		wr8(e, 0, MADT_TYPE_LAPIC);
-		wr8(e, 1, MADT_LAPIC_LEN);
-		wr8(e, 2, (uint8_t)i);		/* ACPI processor id */
-		wr8(e, 3, (uint8_t)i);		/* APIC id */
-		wr32(e, 4, LAPIC_ENABLED);
+		e[0] = MADT_TYPE_LAPIC;
+		e[1] = MADT_LAPIC_LEN;
+		e[2] = (uint8_t)i;		/* ACPI processor id */
+		e[3] = (uint8_t)i;		/* APIC id */
+		le_put32(e + 4, LAPIC_ENABLED);
 	}
 	e = t + MADT_ENTRIES + nvcpu * MADT_LAPIC_LEN;
-	wr8(e, 0, MADT_TYPE_IOAPIC);
-	wr8(e, 1, MADT_IOAPIC_LEN);
-	wr8(e, 2, 0);				/* IOAPIC id */
-	wr8(e, 3, 0);
-	wr32(e, 4, IOAPIC_ADDR);
-	wr32(e, 8, 0);				/* GSI base */
+	e[0] = MADT_TYPE_IOAPIC;
+	e[1] = MADT_IOAPIC_LEN;
+	e[2] = 0;				/* IOAPIC id */
+	e[3] = 0;
+	le_put32(e + 4, IOAPIC_ADDR);
+	le_put32(e + 8, 0);				/* GSI base */
 	checksum(t, MADT_LEN(nvcpu), HDR_CHECKSUM);
 
 	/*
@@ -775,10 +752,10 @@ acpi_build(uint8_t *buf, size_t len, uint64_t base, unsigned devs, int nvcpu,
 	if (devs & ACPI_DEV_PCI) {
 		t = buf + OFF_MCFG;
 		header(t, "MCFG", MCFG_LEN, MCFG_REV);
-		wr64(t, MCFG_ENTRY, PCI_ECAM_BASE);
-		wr16(t, MCFG_ENTRY + 8, 0);		/* segment */
-		wr8(t, MCFG_ENTRY + 10, 0);		/* first bus */
-		wr8(t, MCFG_ENTRY + 11, 0);		/* last bus */
+		le_put64(t + MCFG_ENTRY, PCI_ECAM_BASE);
+		le_put16(t + MCFG_ENTRY + 8, 0);		/* segment */
+		t[MCFG_ENTRY + 10] = 0;		/* first bus */
+		t[MCFG_ENTRY + 11] = 0;		/* last bus */
 		checksum(t, MCFG_LEN, HDR_CHECKSUM);
 		nx = 3;
 	}
@@ -786,20 +763,20 @@ acpi_build(uint8_t *buf, size_t len, uint64_t base, unsigned devs, int nvcpu,
 	/* XSDT: the FADT, the MADT and the MCFG. */
 	t = buf + OFF_XSDT;
 	header(t, "XSDT", (uint32_t)(HDR_LEN + nx * 8), 1);
-	wr64(t, HDR_LEN, base + OFF_FADT);
-	wr64(t, HDR_LEN + 8, base + OFF_MADT);
+	le_put64(t + HDR_LEN, base + OFF_FADT);
+	le_put64(t + HDR_LEN + 8, base + OFF_MADT);
 	if (nx == 3)
-		wr64(t, HDR_LEN + 16, base + OFF_MCFG);
+		le_put64(t + HDR_LEN + 16, base + OFF_MCFG);
 	checksum(t, HDR_LEN + nx * 8, HDR_CHECKSUM);
 
 	/* RSDP, revision 2: the XSDT, two checksums. */
 	t = buf + OFF_RSDP;
 	memcpy(t, "RSD PTR ", 8);
 	memcpy(t + RSDP_OEMID, "SWM   ", 6);
-	wr8(t, RSDP_REVISION, 2);
-	wr32(t, RSDP_RSDT, 0);
-	wr32(t, RSDP_LENGTH, RSDP_LEN);
-	wr64(t, RSDP_XSDT, base + OFF_XSDT);
+	t[RSDP_REVISION] = 2;
+	le_put32(t + RSDP_RSDT, 0);
+	le_put32(t + RSDP_LENGTH, RSDP_LEN);
+	le_put64(t + RSDP_XSDT, base + OFF_XSDT);
 	checksum(t, 20, RSDP_CHECKSUM);
 	checksum(t, RSDP_LEN, RSDP_EXTSUM);
 

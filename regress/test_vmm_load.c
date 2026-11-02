@@ -55,6 +55,7 @@
 #include "vmm/bzimage.h"
 #include "lib/libdigest/sha256.h"
 #include "tally.h"
+#include "lib/libcompat/le.h"
 
 #include <sys/mman.h>
 
@@ -84,51 +85,6 @@ fatal_handler(int sig)
 {
 	(void)signal(sig, SIG_DFL);
 	(void)raise(sig);
-}
-
-static uint16_t
-rd16(const uint8_t *p, uint64_t off)
-{
-	uint16_t	v;
-
-	memcpy(&v, p + off, sizeof(v));
-	return (v);
-}
-
-static uint32_t
-rd32(const uint8_t *p, uint64_t off)
-{
-	uint32_t	v;
-
-	memcpy(&v, p + off, sizeof(v));
-	return (v);
-}
-
-static uint64_t
-rd64(const uint8_t *p, uint64_t off)
-{
-	uint64_t	v;
-
-	memcpy(&v, p + off, sizeof(v));
-	return (v);
-}
-
-static void
-wr16(uint8_t *p, uint64_t off, uint16_t v)
-{
-	memcpy(p + off, &v, sizeof(v));
-}
-
-static void
-wr32(uint8_t *p, uint64_t off, uint32_t v)
-{
-	memcpy(p + off, &v, sizeof(v));
-}
-
-static void
-wr64(uint8_t *p, uint64_t off, uint64_t v)
-{
-	memcpy(p + off, &v, sizeof(v));
 }
 
 /*
@@ -250,13 +206,13 @@ good(uint8_t *img)
 {
 	memset(img, 0, IMAGE_SIZE);
 	img[SH_SETUP_SECTS] = SETUP_SECTS;
-	wr32(img, SH_SYSSIZE, PAYLOAD / 16);
-	wr16(img, SH_BOOT_FLAG, SH_BOOT_MAGIC);
-	wr32(img, SH_HEADER, SH_HEADER_MAGIC);
-	wr16(img, SH_VERSION, SH_MIN_VERSION);
-	wr32(img, SH_INITRD_MAX, 0x7fffffff);
-	wr64(img, SH_PREF_ADDRESS, KERNEL_GPA);
-	wr32(img, SH_INIT_SIZE, 8 << 20);
+	le_put32(img + SH_SYSSIZE, PAYLOAD / 16);
+	le_put16(img + SH_BOOT_FLAG, SH_BOOT_MAGIC);
+	le_put32(img + SH_HEADER, SH_HEADER_MAGIC);
+	le_put16(img + SH_VERSION, SH_MIN_VERSION);
+	le_put32(img + SH_INITRD_MAX, 0x7fffffff);
+	le_put64(img + SH_PREF_ADDRESS, KERNEL_GPA);
+	le_put32(img + SH_INIT_SIZE, 8 << 20);
 	/* The payload: nops. */
 	memset(img + (SETUP_SECTS + 1) * 512, 0x90, PAYLOAD);
 }
@@ -376,17 +332,17 @@ main(void)
 	(void)close(big);
 
 	good(img);
-	wr16(img, SH_BOOT_FLAG, 0x1234);
+	le_put16(img + SH_BOOT_FLAG, 0x1234);
 	tally_check(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1,
 	    "load: a wrong boot flag is refused");
 
 	good(img);
-	wr32(img, SH_HEADER, 0x11223344);
+	le_put32(img + SH_HEADER, 0x11223344);
 	tally_check(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1,
 	    "load: a wrong header magic is refused");
 
 	good(img);
-	wr16(img, SH_VERSION, SH_MIN_VERSION - 1);
+	le_put16(img + SH_VERSION, SH_MIN_VERSION - 1);
 	tally_check(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1,
 	    "load: a boot protocol older than we speak is refused");
 
@@ -418,42 +374,42 @@ main(void)
 	/* Headers no build makes. */
 	good(img);
 	img[SH_RELOCATABLE] = 1;
-	wr32(img, SH_KERNEL_ALIGN, 0);
+	le_put32(img + SH_KERNEL_ALIGN, 0);
 	tally_check(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1 &&
 	    says("kernel_alignment"),
 	    "load: a relocatable kernel with alignment 0 is refused");
 	good(img);
 	img[SH_RELOCATABLE] = 1;
-	wr32(img, SH_KERNEL_ALIGN, 3 << 20);
+	le_put32(img + SH_KERNEL_ALIGN, 3 << 20);
 	tally_check(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1 &&
 	    says("kernel_alignment"),
 	    "load: an alignment that is not a power of two is refused");
 	good(img);
 	img[SH_RELOCATABLE] = 1;
 	img[SH_MIN_ALIGN] = 21;
-	wr32(img, SH_KERNEL_ALIGN, 1 << 20);
+	le_put32(img + SH_KERNEL_ALIGN, 1 << 20);
 	tally_check(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1 &&
 	    says("kernel_alignment"),
 	    "load: an alignment below the least the kernel names is refused");
 	good(img);
-	wr32(img, SH_INIT_SIZE, 0);
+	le_put32(img + SH_INIT_SIZE, 0);
 	tally_check(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1 &&
 	    says("init_size 0"),
 	    "load: init_size 0 is refused");
 	good(img);
-	wr64(img, SH_PREF_ADDRESS, 1ULL << 30);
+	le_put64(img + SH_PREF_ADDRESS, 1ULL << 30);
 	tally_check(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1 &&
 	    says("unpacks past the end of RAM"),
 	    "load: a kernel that would run past RAM is refused, initrd or not");
 	good(img);
-	wr32(img, SH_INIT_SIZE, 500 << 20);
+	le_put32(img + SH_INIT_SIZE, 500 << 20);
 	tally_check(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1 &&
 	    says("unpacks past the end of RAM"),
 	    "load: a kernel that would unpack past RAM is refused, initrd or "
 	    "not");
 	good(img);
-	wr64(img, SH_PREF_ADDRESS, UINT64_MAX - 100);
-	wr32(img, SH_INIT_SIZE, 200);
+	le_put64(img + SH_PREF_ADDRESS, UINT64_MAX - 100);
+	le_put32(img + SH_INIT_SIZE, 200);
 	tally_check(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE) == -1 &&
 	    says("unpacks past the end of RAM"),
 	    "load: an unpack area past the end of the address space is "
@@ -470,14 +426,14 @@ main(void)
 	bp = vm.ram + BOOT_PARAMS_GPA;
 	cmd = vm.ram + CMDLINE_GPA;
 	payload = vm.ram + KERNEL_GPA;
-	tally_check(rd16(bp, SH_BOOT_FLAG) == SH_BOOT_MAGIC &&
-	    rd32(bp, SH_HEADER) == SH_HEADER_MAGIC &&
-	    rd16(bp, SH_VERSION) == SH_MIN_VERSION,
+	tally_check(le_get16(bp + SH_BOOT_FLAG) == SH_BOOT_MAGIC &&
+	    le_get32(bp + SH_HEADER) == SH_HEADER_MAGIC &&
+	    le_get16(bp + SH_VERSION) == SH_MIN_VERSION,
 	    "load: the setup header is copied into the zero page");
 	tally_check(bp[SH_TYPE_LOADER] == 0xff &&
 	    (bp[SH_LOADFLAGS] & 0x80) != 0 &&
-	    rd32(bp, SH_CMDLINE_PTR) == (uint32_t)CMDLINE_GPA &&
-	    rd32(bp, SH_RAMDISK) == 0 && rd32(bp, SH_RAMDISK_SZ) == 0,
+	    le_get32(bp + SH_CMDLINE_PTR) == (uint32_t)CMDLINE_GPA &&
+	    le_get32(bp + SH_RAMDISK) == 0 && le_get32(bp + SH_RAMDISK_SZ) == 0,
 	    "load: the loader's own header fields are set");
 	tally_check(strcmp((const char *)cmd, "console=ttyS0 quiet") == 0,
 	    "load: the command line is where the header points");
@@ -486,10 +442,10 @@ main(void)
 	    "load: the payload lands at 1M, exactly as long as it is");
 	tally_check(bp[BP_E820_ENTRIES] == 3,
 	    "load: three e820 entries without a pixel window");
-	tally_check(rd64(bp, BP_ACPI_RSDP) == ACPI_GPA &&
+	tally_check(le_get64(bp + BP_ACPI_RSDP) == ACPI_GPA &&
 	    memcmp(vm.ram + ACPI_GPA, "RSD PTR ", 8) == 0 &&
-	    rd64(bp, BP_E820_TABLE + 20) == ACPI_GPA &&
-	    rd32(bp, BP_E820_TABLE + 36) == E820_ACPI,
+	    le_get64(bp + BP_E820_TABLE + 20) == ACPI_GPA &&
+	    le_get32(bp + BP_E820_TABLE + 36) == E820_ACPI,
 	    "load: the RSDP is where the zero page says, in ACPI-typed memory");
 	tally_check(in_tables("VR00") && !in_tables("VR01"),
 	    "load: the DSDT declares the console and not the disk, as asked");
@@ -521,7 +477,7 @@ main(void)
 		int	bad;
 
 		good(img);
-		wr16(img, SH_BOOT_FLAG, 0x1234);
+		le_put16(img + SH_BOOT_FLAG, 0x1234);
 		sha256_hex(img, IMAGE_SIZE, badhex);
 		bad = image(img, IMAGE_SIZE);
 		tally_check(load_fds(&vm, bad, -1, "x", ACPI_DEV_CONSOLE,
@@ -568,7 +524,7 @@ main(void)
 		 * that is for its place, without a record.
 		 */
 		good(img);
-		wr32(img, SH_INITRD_MAX, (uint32_t)(4 << 20));
+		le_put32(img + SH_INITRD_MAX, (uint32_t)(4 << 20));
 		low = image(img, IMAGE_SIZE);
 		tally_check(load_held(&vm, low, rdfd,
 		    "0000000000000000000000000000000000000000000000000000000000000000")
@@ -601,10 +557,11 @@ main(void)
 	good(img);
 	tally_check(load_rd(img, IMAGE_SIZE, 100000) == 0,
 	    "load: the image with an initrd is taken");
-	tally_check(rd32(bp, SH_RAMDISK_SZ) == 100000 &&
-	    rd32(bp, SH_RAMDISK) == ((RAM_SIZE - 100000) & GPA_PAGE_MASK) &&
-	    vm.ram[rd32(bp, SH_RAMDISK)] == 0xa5 &&
-	    vm.ram[rd32(bp, SH_RAMDISK) + 99999] == 0xa5,
+	tally_check(le_get32(bp + SH_RAMDISK_SZ) == 100000 &&
+	    le_get32(bp + SH_RAMDISK) ==
+	    ((RAM_SIZE - 100000) & GPA_PAGE_MASK) &&
+	    vm.ram[le_get32(bp + SH_RAMDISK)] == 0xa5 &&
+	    vm.ram[le_get32(bp + SH_RAMDISK) + 99999] == 0xa5,
 	    "load: the initrd is at the top of RAM, page-aligned, whole");
 	{
 		uint8_t	*a5 = malloc(100000);
@@ -628,11 +585,11 @@ main(void)
 	 * refused.
 	 */
 	good(img);
-	wr32(img, SH_INITRD_MAX, (uint32_t)(RAM_SIZE / 2));
+	le_put32(img + SH_INITRD_MAX, (uint32_t)(RAM_SIZE / 2));
 	tally_check(load_rd(img, IMAGE_SIZE, 4096) == 0 &&
-	    rd32(bp, SH_RAMDISK) ==
+	    le_get32(bp + SH_RAMDISK) ==
 	    (((RAM_SIZE / 2) + 1 - 4096) & GPA_PAGE_MASK) &&
-	    (uint64_t)rd32(bp, SH_RAMDISK) + 4096 - 1 <= RAM_SIZE / 2,
+	    (uint64_t)le_get32(bp + SH_RAMDISK) + 4096 - 1 <= RAM_SIZE / 2,
 	    "load: an initrd is clamped down to initrd_addr_max, not the top "
 	    "of RAM, and taken there");
 	/*
@@ -643,14 +600,15 @@ main(void)
 	 * kernel's end takes the initrd, clamped down to sit under the cap.
 	 */
 	good(img);
-	wr32(img, SH_INITRD_MAX, (uint32_t)(4 << 20));
+	le_put32(img + SH_INITRD_MAX, (uint32_t)(4 << 20));
 	tally_check(load_rd(img, IMAGE_SIZE, 4096) == -1 &&
 	    says("does not fit"),
 	    "load: an initrd_addr_max below the kernel's own end is refused");
 	good(img);
-	wr32(img, SH_INITRD_MAX, (uint32_t)(12 << 20));
+	le_put32(img + SH_INITRD_MAX, (uint32_t)(12 << 20));
 	tally_check(load_rd(img, IMAGE_SIZE, 4096) == 0 &&
-	    rd32(bp, SH_RAMDISK) == (((12U << 20) + 1 - 4096) & GPA_PAGE_MASK),
+	    le_get32(bp + SH_RAMDISK) ==
+	    (((12U << 20) + 1 - 4096) & GPA_PAGE_MASK),
 	    "load: a cap just above the kernel's end takes the initrd, clamped "
 	    "down to it");
 
@@ -661,12 +619,12 @@ main(void)
 	 * address it would end at 9M and the initrd would be accepted.
 	 */
 	good(img);
-	wr64(img, SH_PREF_ADDRESS, 48 << 20);
+	le_put64(img + SH_PREF_ADDRESS, 48 << 20);
 	tally_check(load_rd(img, IMAGE_SIZE, 9 << 20) == -1,
 	    "load: an initrd inside the unpack area of a kernel run at its "
 	    "preferred address is refused");
 	tally_check(load_rd(img, IMAGE_SIZE, 7 << 20) == 0 &&
-	    rd32(bp, SH_RAMDISK) == (57 << 20),
+	    le_get32(bp + SH_RAMDISK) == (57 << 20),
 	    "load: one just above that area is taken");
 	/*
 	 * Relocatable, preferring the load address but aligned to 32M:
@@ -675,8 +633,8 @@ main(void)
 	 */
 	good(img);
 	img[SH_RELOCATABLE] = 1;
-	wr32(img, SH_KERNEL_ALIGN, 32 << 20);
-	wr32(img, SH_INIT_SIZE, 24 << 20);
+	le_put32(img + SH_KERNEL_ALIGN, 32 << 20);
+	le_put32(img + SH_INIT_SIZE, 24 << 20);
 	tally_check(load_rd(img, IMAGE_SIZE, 9 << 20) == -1,
 	    "load: a relocatable kernel unpacks from its aligned run address, "
 	    "and an initrd there is refused");
@@ -726,16 +684,16 @@ main(void)
 	good(img);
 	img[SH_RELOCATABLE] = 1;
 	img[SH_MIN_ALIGN] = 21;
-	wr32(img, SH_KERNEL_ALIGN, 16 << 20);
-	wr64(img, SH_PREF_ADDRESS, 16 << 20);
-	wr32(img, SH_INIT_SIZE, 0x39cc000);
+	le_put32(img + SH_KERNEL_ALIGN, 16 << 20);
+	le_put64(img + SH_PREF_ADDRESS, 16 << 20);
+	le_put32(img + SH_INIT_SIZE, 0x39cc000);
 	fd = image(img, IMAGE_SIZE);
 	big = hole(40 << 20);
 	tally_check(load_fds(&big_vm, fd, big, "x", ACPI_DEV_CONSOLE,
 	    NULL) == 0 &&
-	    rd32(big_vm.ram + BOOT_PARAMS_GPA, SH_RAMDISK) ==
+	    le_get32((big_vm.ram + BOOT_PARAMS_GPA) + SH_RAMDISK) ==
 	    BIG_RAM - (40 << 20) &&
-	    rd32(big_vm.ram + BOOT_PARAMS_GPA, SH_RAMDISK) >= 0x4cc0000,
+	    le_get32((big_vm.ram + BOOT_PARAMS_GPA) + SH_RAMDISK) >= 0x4cc0000,
 	    "load: the host kernel's shape takes a 40M initrd at the top of "
 	    "512M, above its unpack area");
 	(void)close(fd);
@@ -757,17 +715,17 @@ main(void)
 		vm.mem64_end = PCI_MEM64_END;
 		tally_check(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE |
 		    ACPI_DEV_PCI) == 0 && bp[BP_E820_ENTRIES] == 5 &&
-		    rd64(bp, BP_E820_TABLE + 60) == PCI_ECAM_BASE &&
-		    rd64(bp, BP_E820_TABLE + 68) == PCI_ECAM_SIZE &&
-		    rd32(bp, BP_E820_TABLE + 76) == E820_RESERVED &&
-		    rd64(bp, BP_E820_TABLE + 80) == VMM_FB_BASE &&
-		    rd32(bp, BP_E820_TABLE + 96) == E820_RESERVED,
+		    le_get64(bp + BP_E820_TABLE + 60) == PCI_ECAM_BASE &&
+		    le_get64(bp + BP_E820_TABLE + 68) == PCI_ECAM_SIZE &&
+		    le_get32(bp + BP_E820_TABLE + 76) == E820_RESERVED &&
+		    le_get64(bp + BP_E820_TABLE + 80) == VMM_FB_BASE &&
+		    le_get32(bp + BP_E820_TABLE + 96) == E820_RESERVED,
 		    "load: with the bus, the ECAM is reserved in e820, before "
 		    "the pixel window");
 		ok = bp[BP_E820_ENTRIES] == 5;
 		for (i = 0, end = 0; ok && i < 5; i++) {
-			a = rd64(bp, BP_E820_TABLE + i * 20);
-			s = rd64(bp, BP_E820_TABLE + i * 20 + 8);
+			a = le_get64(bp + BP_E820_TABLE + i * 20);
+			s = le_get64(bp + BP_E820_TABLE + i * 20 + 8);
 			ok = s != 0 && a >= end;
 			end = a + s;
 		}
@@ -775,8 +733,8 @@ main(void)
 		    "load: e820 is in address order, no two entries "
 		    "overlapping");
 		for (i = 0, ok = 1; i < 5; i++) {
-			a = rd64(bp, BP_E820_TABLE + i * 20);
-			s = rd64(bp, BP_E820_TABLE + i * 20 + 8);
+			a = le_get64(bp + BP_E820_TABLE + i * 20);
+			s = le_get64(bp + BP_E820_TABLE + i * 20 + 8);
 			if (a < PCI_MEM32_BASE + PCI_MEM32_SIZE &&
 			    PCI_MEM32_BASE < a + s)
 				ok = 0;
@@ -792,7 +750,7 @@ main(void)
 		good(img);
 		tally_check(load(img, IMAGE_SIZE, "x", ACPI_DEV_CONSOLE |
 		    ACPI_DEV_PCI) == 0 && bp[BP_E820_ENTRIES] == 4 &&
-		    rd64(bp, BP_E820_TABLE + 60) == PCI_ECAM_BASE,
+		    le_get64(bp + BP_E820_TABLE + 60) == PCI_ECAM_BASE,
 		    "load: with the bus and no pixel window, four entries");
 	}
 
@@ -823,7 +781,7 @@ main(void)
 			ok = ok && arch_handle_exit(&v) == 0;
 			run.mmio.is_write = 0;
 			ok = ok && arch_handle_exit(&v) == 0 &&
-			    rd32(run.mmio.data, 0) == 0xffffffffU;
+			    le_get32(run.mmio.data + 0) == 0xffffffffU;
 		}
 		tally_check(ok, "ECAM: bus 0 and bus 1 read all ones, writes "
 		    "vanish: an empty bus");

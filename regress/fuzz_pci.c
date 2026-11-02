@@ -166,6 +166,7 @@
 #include "vmm/pci.h"
 #include "vmm/acpi.h"
 #include "vmm/virtio_pci.h"
+#include "lib/libcompat/le.h"
 
 #include <linux/vfio.h>
 
@@ -841,36 +842,12 @@ vserve(struct vm *v, struct vpci *t)
 	}
 }
 
-static uint32_t
-get32(const uint8_t *p, uint32_t off)
-{
-	uint32_t	v;
-
-	memcpy(&v, p + off, sizeof(v));
-	return (v);
-}
-
-static void
-put32(uint8_t *p, uint32_t off, uint32_t v)
-{
-	memcpy(p + off, &v, sizeof(v));
-}
-
-static uint16_t
-get16(const uint8_t *p, uint32_t off)
-{
-	uint16_t	v;
-
-	memcpy(&v, p + off, sizeof(v));
-	return (v);
-}
-
 /* Enable set and the Function Mask clear, in the model's config space. */
 static int
 mon(const struct mfn *m)
 {
-	return ((get16(m->cfg, MSIX_CTL(m)) & (MSIX_ENABLE | MSIX_MASKALL)) ==
-	    MSIX_ENABLE);
+	return ((le_get16(m->cfg + MSIX_CTL(m)) &
+	    (MSIX_ENABLE | MSIX_MASKALL)) == MSIX_ENABLE);
 }
 
 static int
@@ -887,9 +864,10 @@ static int
 mmsi_deliverable(const struct mfn *m, int i)
 {
 	return (m->nmsi != 0 &&
-	    (get16(m->cfg, m->mcap + PCI_MSI_FLAGS) & PCI_MSI_FLAGS_ENABLE) &&
-	    !(get16(m->cfg, MSIX_CTL(m)) & MSIX_ENABLE) && i < m->msi_n &&
-	    !(get32(m->cfg, m->mcap + PCI_MSI_MASK_64) >> i & 1));
+	    (le_get16(m->cfg + m->mcap + PCI_MSI_FLAGS) &
+	    PCI_MSI_FLAGS_ENABLE) &&
+	    !(le_get16(m->cfg + MSIX_CTL(m)) & MSIX_ENABLE) && i < m->msi_n &&
+	    !(le_get32(m->cfg + m->mcap + PCI_MSI_MASK_64) >> i & 1));
 }
 
 /* Vector v raised, as the design says the device's fire goes. */
@@ -897,7 +875,7 @@ static void
 mfire(struct mfn *m, int v)
 {
 	if (!(m->cfg[PCI_COMMAND] & PCI_COMMAND_MASTER) ||
-	    !(get16(m->cfg, MSIX_CTL(m)) & MSIX_ENABLE))
+	    !(le_get16(m->cfg + MSIX_CTL(m)) & MSIX_ENABLE))
 		return;
 	if (!mdeliverable(m, v)) {
 		m->pba[v / 64] |= 1ULL << (v % 64);
@@ -955,10 +933,10 @@ msi_marm(struct mfn *m, int i)
 {
 	uint32_t	data;
 
-	data = get16(m->cfg, m->mcap + PCI_MSI_DATA_64);
+	data = le_get16(m->cfg + m->mcap + PCI_MSI_DATA_64);
 	data = (data & ~(uint32_t)(m->msi_n - 1)) | (uint32_t)i;
-	mcommit(&m->mv[i], get32(m->cfg, m->mcap + PCI_MSI_ADDRESS_LO),
-	    get32(m->cfg, m->mcap + PCI_MSI_ADDRESS_HI), data);
+	mcommit(&m->mv[i], le_get32(m->cfg + m->mcap + PCI_MSI_ADDRESS_LO),
+	    le_get32(m->cfg + m->mcap + PCI_MSI_ADDRESS_HI), data);
 }
 
 static uint64_t
@@ -1090,9 +1068,9 @@ mbase(const struct mfn *m, int i)
 {
 	uint64_t	base;
 
-	base = get32(m->cfg, BAR_REG(i)) & PCI_BASE_ADDRESS_MEM_MASK;
+	base = le_get32(m->cfg + BAR_REG(i)) & PCI_BASE_ADDRESS_MEM_MASK;
 	if (m->bar[i].is64)
-		base |= (uint64_t)get32(m->cfg, BAR_REG(i + 1)) << 32;
+		base |= (uint64_t)le_get32(m->cfg + BAR_REG(i + 1)) << 32;
 	return (base);
 }
 
@@ -1219,25 +1197,19 @@ caps(const struct mfn *m, int i)
 	uint32_t	 at = MSIX_CAP, k;
 
 	if (m->cfg[PCI_CAPABILITY_LIST] != MSIX_CAP ||
-	    !(get16(m->cfg, PCI_STATUS) & PCI_STATUS_CAP_LIST))
+	    !(le_get16(m->cfg + PCI_STATUS) & PCI_STATUS_CAP_LIST))
 		return (0);
 	for (k = 0; i == VFN && k < V_NCAP; k++) {
 		c = m->cfg + at;
 		if (c[0] != PCI_CAP_ID_VNDR || c[2] != vcap_len[k] ||
 		    c[3] != vcap_type[k] || c[4] != 0 ||
-		    get32(c, 8) != vcap_off[k])
+		    le_get32(c + 8) != vcap_off[k])
 			return (0);
 		at = (at + vcap_len[k] + 3) & ~3U;
 		if (c[1] != at)
 			return (0);
 	}
 	return (at);
-}
-
-static void
-put16(uint8_t *p, uint32_t off, uint16_t v)
-{
-	memcpy(p + off, &v, sizeof(v));
 }
 
 /*
@@ -1253,31 +1225,31 @@ pstart(struct pci_func *f)
 	uint8_t	*c = pk.cfg;
 
 	memset(c, 0, sizeof(pk.cfg));
-	put16(c, PCI_VENDOR_ID, 0x10de);
-	put16(c, PCI_DEVICE_ID, 0x28b8);
-	put16(c, PCI_COMMAND, P_CMD);
-	put16(c, PCI_STATUS, PCI_STATUS_CAP_LIST);
-	put32(c, PCI_CLASS_REVISION, 0x030200a1);
-	put32(c, PCI_BASE_ADDRESS_2, PCI_BASE_ADDRESS_MEM_TYPE_64 |
+	le_put16(c + PCI_VENDOR_ID, 0x10de);
+	le_put16(c + PCI_DEVICE_ID, 0x28b8);
+	le_put16(c + PCI_COMMAND, P_CMD);
+	le_put16(c + PCI_STATUS, PCI_STATUS_CAP_LIST);
+	le_put32(c + PCI_CLASS_REVISION, 0x030200a1);
+	le_put32(c + PCI_BASE_ADDRESS_2, PCI_BASE_ADDRESS_MEM_TYPE_64 |
 	    PCI_BASE_ADDRESS_MEM_PREFETCH);
-	put32(c, PCI_BASE_ADDRESS_4, PCI_BASE_ADDRESS_SPACE_IO);
+	le_put32(c + PCI_BASE_ADDRESS_4, PCI_BASE_ADDRESS_SPACE_IO);
 	c[PCI_CAPABILITY_LIST] = 0x40;
 	c[PCI_INTERRUPT_PIN] = 1;
 	c[0x40] = PCI_CAP_ID_PM;
 	c[0x41] = P_EXP;
 	c[P_EXP] = PCI_CAP_ID_EXP;
 	c[P_EXP + 1] = P_MSIX;
-	put16(c, P_EXP + PCI_EXP_FLAGS, 2 | PCI_EXP_TYPE_ENDPOINT << 4);
-	put32(c, P_EXP + PCI_EXP_DEVCAP, 0x8fe1 | PCI_EXP_DEVCAP_FLR);
-	put16(c, P_EXP + PCI_EXP_DEVCTL, 0x2810);
-	put32(c, P_EXP + PCI_EXP_LNKCAP, 0x00411c43);
+	le_put16(c + P_EXP + PCI_EXP_FLAGS, 2 | PCI_EXP_TYPE_ENDPOINT << 4);
+	le_put32(c + P_EXP + PCI_EXP_DEVCAP, 0x8fe1 | PCI_EXP_DEVCAP_FLR);
+	le_put16(c + P_EXP + PCI_EXP_DEVCTL, 0x2810);
+	le_put32(c + P_EXP + PCI_EXP_LNKCAP, 0x00411c43);
 	c[P_MSIX] = PCI_CAP_ID_MSIX;
 	c[P_MSIX + 1] = P_MSI;
-	put16(c, P_MSIX + PCI_MSIX_FLAGS, P_NMSIX - 1);
-	put32(c, P_MSIX + PCI_MSIX_TABLE, P_TAB);
-	put32(c, P_MSIX + PCI_MSIX_PBA, P_PBA);
+	le_put16(c + P_MSIX + PCI_MSIX_FLAGS, P_NMSIX - 1);
+	le_put32(c + P_MSIX + PCI_MSIX_TABLE, P_TAB);
+	le_put32(c + P_MSIX + PCI_MSIX_PBA, P_PBA);
 	c[P_MSI] = PCI_CAP_ID_MSI;
-	put16(c, P_MSI + PCI_MSI_FLAGS, (uint16_t)(PCI_MSI_FLAGS_64BIT |
+	le_put16(c + P_MSI + PCI_MSI_FLAGS, (uint16_t)(PCI_MSI_FLAGS_64BIT |
 	    PCI_MSI_FLAGS_MASKBIT | __builtin_ctz(P_NMSI) << 1));
 	if ((pk.dev = memfd_create("fuzz-p", MFD_CLOEXEC)) == -1 ||
 	    ftruncate(pk.dev, (off_t)P_BAR_OFF(PCI_BAR_MAX)) != 0 ||
@@ -1328,10 +1300,10 @@ check_pirq(const struct mfn *m)
 			BUG("an irqfd of P's MSI not as the model has it");
 	kind = VFIO_PCI_INTX_IRQ_INDEX;
 	n = 1;
-	if (get16(m->cfg, MSIX_CTL(m)) & MSIX_ENABLE) {
+	if (le_get16(m->cfg + MSIX_CTL(m)) & MSIX_ENABLE) {
 		kind = VFIO_PCI_MSIX_IRQ_INDEX;
 		n = m->nvec;
-	} else if (get16(m->cfg, m->mcap + PCI_MSI_FLAGS) &
+	} else if (le_get16(m->cfg + m->mcap + PCI_MSI_FLAGS) &
 	    PCI_MSI_FLAGS_ENABLE) {
 		kind = VFIO_PCI_MSI_IRQ_INDEX;
 		n = m->msi_n;
@@ -1377,8 +1349,8 @@ check_p(void)
 	    memcmp(cfg + PCI_COMMAND + 2, pk.cfg + PCI_COMMAND + 2,
 	    sizeof(cfg) - PCI_COMMAND - 2) != 0)
 		BUG("a config write reached P's device past its command");
-	if (get16(cfg, PCI_COMMAND) != (P_CMD | (get16(m->cfg, PCI_COMMAND) &
-	    P_FWD)))
+	if (le_get16(cfg + PCI_COMMAND) !=
+	    (P_CMD | (le_get16(m->cfg + PCI_COMMAND) & P_FWD)))
 		BUG("P's device's command not the model's three bits");
 	for (i = 0; i < nmdec; i++) {
 		if (mdec[i].fn != PFN)
@@ -1423,33 +1395,33 @@ pcaps(struct mfn *m)
 	xc = m->cfg[mc + 1];
 	if (m->cfg[PCI_CAPABILITY_LIST] != P_GUEST_EXP ||
 	    c[0] != PCI_CAP_ID_EXP ||
-	    (get16(c, PCI_EXP_FLAGS) & PCI_EXP_FLAGS_TYPE) >> 4 !=
+	    (le_get16(c + PCI_EXP_FLAGS) & PCI_EXP_FLAGS_TYPE) >> 4 !=
 	    PCI_EXP_TYPE_RC_END ||
-	    (get32(c, PCI_EXP_DEVCAP) & PCI_EXP_DEVCAP_FLR) ||
-	    get32(c, PCI_EXP_LNKCAP) != 0 ||
+	    (le_get32(c + PCI_EXP_DEVCAP) & PCI_EXP_DEVCAP_FLR) ||
+	    le_get32(c + PCI_EXP_LNKCAP) != 0 ||
 	    m->cfg[PCI_INTERRUPT_PIN] != 1)
 		BUG("P's capabilities or pin not the design's");
 	if (mc <= P_GUEST_EXP || (mc & 3) != 0 || xc < mc + 0x18 ||
 	    (xc & 3) != 0 || xc + 12 > CFG_OWN ||
 	    m->cfg[mc] != PCI_CAP_ID_MSI ||
-	    get16(m->cfg, mc + PCI_MSI_FLAGS) != (PCI_MSI_FLAGS_64BIT |
+	    le_get16(m->cfg + mc + PCI_MSI_FLAGS) != (PCI_MSI_FLAGS_64BIT |
 	    PCI_MSI_FLAGS_MASKBIT | __builtin_ctz(P_NMSI) << 1) ||
 	    m->cfg[xc] != PCI_CAP_ID_MSIX || m->cfg[xc + 1] != 0 ||
-	    get16(m->cfg, xc + PCI_MSIX_FLAGS) != P_NMSIX - 1 ||
-	    get32(m->cfg, xc + PCI_MSIX_TABLE) != P_TAB ||
-	    get32(m->cfg, xc + PCI_MSIX_PBA) != P_PBA)
+	    le_get16(m->cfg + xc + PCI_MSIX_FLAGS) != P_NMSIX - 1 ||
+	    le_get32(m->cfg + xc + PCI_MSIX_TABLE) != P_TAB ||
+	    le_get32(m->cfg + xc + PCI_MSIX_PBA) != P_PBA)
 		BUG("P's MSI or MSI-X not the design's");
 	m->mcap = mc;
 	m->xcap = xc;
-	put16(m->wmask, P_GUEST_EXP + PCI_EXP_DEVCTL,
+	le_put16(m->wmask + P_GUEST_EXP + PCI_EXP_DEVCTL,
 	    (uint16_t)~PCI_EXP_DEVCTL_BCR_FLR);
-	put16(m->wmask, P_GUEST_EXP + PCI_EXP_DEVCTL2, 0xffff);
-	put16(m->wmask, mc + PCI_MSI_FLAGS, PCI_MSI_FLAGS_ENABLE |
+	le_put16(m->wmask + P_GUEST_EXP + PCI_EXP_DEVCTL2, 0xffff);
+	le_put16(m->wmask + mc + PCI_MSI_FLAGS, PCI_MSI_FLAGS_ENABLE |
 	    PCI_MSI_FLAGS_QSIZE);
-	put32(m->wmask, mc + PCI_MSI_ADDRESS_LO, 0xfffffffc);
-	put32(m->wmask, mc + PCI_MSI_ADDRESS_HI, 0xffffffff);
-	put16(m->wmask, mc + PCI_MSI_DATA_64, 0xffff);
-	put32(m->wmask, mc + PCI_MSI_MASK_64, (1U << P_NMSI) - 1);
+	le_put32(m->wmask + mc + PCI_MSI_ADDRESS_LO, 0xfffffffc);
+	le_put32(m->wmask + mc + PCI_MSI_ADDRESS_HI, 0xffffffff);
+	le_put16(m->wmask + mc + PCI_MSI_DATA_64, 0xffff);
+	le_put32(m->wmask + mc + PCI_MSI_MASK_64, (1U << P_NMSI) - 1);
 }
 
 /*
@@ -1530,26 +1502,26 @@ model_init(void)
 		m->wmask[MSIX_CTL(m) + 1] = (MSIX_ENABLE | MSIX_MASKALL) >> 8;
 		if (i != PFN && (m->cfg[m->xcap] != PCI_CAP_ID_MSIX ||
 		    m->cfg[m->xcap + 1] != 0 ||
-		    get16(m->cfg, MSIX_CTL(m)) != m->nvec - 1 ||
-		    get32(m->cfg, m->xcap + 4) != (uint32_t)m->xbar ||
-		    get32(m->cfg, m->xcap + 8) !=
+		    le_get16(m->cfg + MSIX_CTL(m)) != m->nvec - 1 ||
+		    le_get32(m->cfg + m->xcap + 4) != (uint32_t)m->xbar ||
+		    le_get32(m->cfg + m->xcap + 8) !=
 		    (uint32_t)(PBA_OFF | m->xbar)))
 			BUG("the MSI-X capability not the design's");
 		for (j = 0; j < PCI_BAR_MAX; j++) {
 			size = m->bar[j].size;
 			if (size == 0)
 				continue;
-			put32(m->wmask, BAR_REG(j), (uint32_t)~(size - 1) &
+			le_put32(m->wmask + BAR_REG(j), (uint32_t)~(size - 1) &
 			    PCI_BASE_ADDRESS_MEM_MASK);
 			if (m->bar[j].is64)
-				put32(m->wmask, BAR_REG(j + 1),
+				le_put32(m->wmask + BAR_REG(j + 1),
 				    (uint32_t)(~(size - 1) >> 32));
 			base = mbase(m, j);
 			if ((base & (size - 1)) != 0 ||
 			    !in_window(base, size, m->bar[j].is64))
 				BUG("a BAR placed unaligned or outside a "
 				    "window");
-			if ((get32(m->cfg, BAR_REG(j)) &
+			if ((le_get32(m->cfg + BAR_REG(j)) &
 			    ~PCI_BASE_ADDRESS_MEM_MASK) != ((m->bar[j].is64 ?
 			    PCI_BASE_ADDRESS_MEM_TYPE_64 : 0) |
 			    (m->bar[j].prefetch ?
@@ -1667,12 +1639,12 @@ config(uint64_t off, uint32_t len, uint8_t *data, int is_write)
 	for (v = 0; v < m->nmsi; v++)
 		mwas[v] = (uint8_t)mmsi_deliverable(m, v);
 	was = m->nmsi != 0 &&
-	    (get16(m->cfg, m->mcap + PCI_MSI_FLAGS) & PCI_MSI_FLAGS_ENABLE);
+	    (le_get16(m->cfg + m->mcap + PCI_MSI_FLAGS) & PCI_MSI_FLAGS_ENABLE);
 	for (k = 0; k < len; k++)
 		m->cfg[reg + k] = (m->cfg[reg + k] & ~m->wmask[reg + k]) |
 		    (data[k] & m->wmask[reg + k]);
 	/* MSI's vectors are fixed at Enable: as many as asked, if offered. */
-	if (m->nmsi != 0 && !was && ((mf = get16(m->cfg, m->mcap +
+	if (m->nmsi != 0 && !was && ((mf = le_get16(m->cfg + m->mcap +
 	    PCI_MSI_FLAGS)) & PCI_MSI_FLAGS_ENABLE)) {
 		m->msi_n = 1 << ((mf & PCI_MSI_FLAGS_QSIZE) >> 4);
 		if (m->msi_n > m->nmsi)

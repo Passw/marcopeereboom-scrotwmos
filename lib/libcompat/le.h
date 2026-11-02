@@ -25,6 +25,13 @@
 #include <stdint.h>
 
 static inline void
+le_put16(uint8_t *p, uint16_t v)
+{
+	p[0] = (uint8_t)v;
+	p[1] = (uint8_t)(v >> 8);
+}
+
+static inline void
 le_put32(uint8_t *p, uint32_t v)
 {
 	p[0] = (uint8_t)v;
