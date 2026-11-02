@@ -36,8 +36,6 @@
  *   bar_cleanup()        5578   destroy bar resources
  *   bar_draw()           5003   render formatted text to pixmap
  *   bar_update()         (thin wrapper around bar_draw for all screens)
- *   bar_extra_setup()    5145   fork external bar script
- *   bar_extra_stop()     4072   kill external bar script
  *   bar_extra_update()   5055   read the script's pipe into bar_ext
  *   update_bars()        4994   per-screen bar update
  */
@@ -71,10 +69,6 @@ extern XFontSet		 bar_fs;
 extern int			 num_xftfonts;
 extern int			 font_pua_index;
 extern char			*startup_exception;
-
-/* The bar script: its pid, and the pipe end main's loop polls. */
-static pid_t	bar_pid = 0;
-int		bar_extra_fd = -1;
 
 /* --- bar_setup ----------------------------------------------------------- */
 
@@ -151,7 +145,7 @@ bar_setup(struct swm_region *r)
 	DNPRINTF(SWM_D_BAR, "win %#x, (%d,%d) %dx%d\n",
 	    bar->id, bar->g.x, bar->g.y, bar->g.w, bar->g.h);
 
-	bar_extra_setup();
+	(void)bar_script_start(NULL);
 }
 
 /* --- bar_cleanup --------------------------------------------------------- */
@@ -763,39 +757,6 @@ bar_update(void)
 
 /* --- bar_extra ----------------------------------------------------------- */
 
-static void
-kill_bar_extra_atexit(void)
-{
-	if (bar_pid)
-		kill(bar_pid, SIGTERM);
-}
-
-void
-bar_extra_setup(void)
-{
-	/* Do this here because the conf file is in memory. */
-	if (bar_extra)
-		return;
-	bar_pid = bar_script_start(&bar_extra_fd, NULL);
-	if (bar_pid < 0) {
-		bar_pid = 0;
-		return;
-	}
-	bar_extra = true;
-	atexit(kill_bar_extra_atexit);
-}
-
-void
-bar_extra_stop(void)
-{
-	bar_script_stop(bar_pid);
-	bar_pid = 0;
-	if (bar_extra_fd >= 0)
-		(void)close(bar_extra_fd);
-	bar_extra_fd = -1;
-	bar_extra = false;
-}
-
 /*
  * bar_extra_update: the script's lines read, main's loop having seen
  * the pipe ready.  1 with bar_ext changed, 0 without; a script gone is
@@ -806,11 +767,11 @@ bar_extra_update(void)
 {
 	int	rc;
 
-	if (!bar_extra)
+	if (bar_script_fd < 0)
 		return (0);
-	if ((rc = bar_script_read(bar_extra_fd)) < 0) {
+	if ((rc = bar_script_read()) < 0) {
 		warnx("bar_action ended");
-		bar_extra_stop();
+		bar_script_stop();
 		return (1);
 	}
 	return (rc);

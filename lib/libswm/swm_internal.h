@@ -690,20 +690,24 @@ int	swm_apply_unfocus(struct swm_workspace *, struct swm_win *,
 
 /* bar_script.c */
 /*
- * The bar script forked, its lines' pipe end in *fd, nonblocking and
- * close-on-exec; env runs in the child before the exec, for a display
- * the child is to see (NULL: none).  Its pid, or -1 with nothing
- * started: no bar_action, or a pipe or fork that failed.
+ * The bar script forked, the pipe end of its lines in bar_script_fd,
+ * nonblocking and close-on-exec, for a backend's loop to watch; env
+ * runs in the child before the exec, for a display the child is to see
+ * (NULL: none).  The fd, a script already running's as it is, or -1
+ * with nothing started: no bar_action, or a pipe or fork that failed.
  */
-pid_t	bar_script_start(int *, void (*)(void));
+int	bar_script_start(void (*)(void));
+extern int	bar_script_fd;
 /*
- * The script's lines read from fd, bar_ext its last complete one: 1
- * with bar_ext changed, 0 with nothing to read yet, -1 with the script
- * gone (its end closed, or an error) and bar_ext cleared.
+ * The script's lines read, bar_ext its last complete one: 1 with
+ * bar_ext changed, 0 with nothing to read yet, -1 with the script gone
+ * (its end closed, or an error) and bar_ext cleared.
  */
-int	bar_script_read(int);
-/* The script ended: SIGTERM, and bar_ext cleared. */
-void	bar_script_stop(pid_t);
+int	bar_script_read(void);
+/* The script ended: SIGTERM, its pipe closed, bar_ext cleared. */
+void	bar_script_stop(void);
+/* A reaper's word that pid is gone: the script's is not signaled again. */
+void	bar_script_reaped(pid_t);
 
 /* layout.c */
 int	swm_switch_layout(struct swm_workspace *, struct swm_layout *,
@@ -815,6 +819,7 @@ char		*unescape_value(const char *);
 void		 spawn_insert(const char *, const char *, unsigned int);
 void		 spawn_remove(struct spawn_prog *);
 void		 spawn_exec(char **, unsigned int) __attribute__((noreturn));
+unsigned int	 spawn_child_flags(unsigned int);
 void		 clear_spawns(void);
 struct spawn_prog *spawn_find(const char *);
 int		 spawn_expand(struct swm_region *, struct spawn_prog *,

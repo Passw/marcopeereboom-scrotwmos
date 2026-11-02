@@ -269,12 +269,6 @@ static void	focus_ws_target(struct swm_workspace *, struct wl_win *);
 static struct wl_event_source	*search_event_source;
 static struct wl_event_source	*search_timer;
 
-/*
- * Forward declaration: sigchld_handler needs to clear stale PIDs from
- * bar_extra and search subsystems.
- */
-static pid_t			 bar_extra_pid;
-
 static struct wl_event_source	*privsep_watch_source;
 
 #ifdef SWM_DOM0
@@ -348,8 +342,7 @@ sigchld_handler(int signal, void *data)
 	(void)data;
 
 	while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
-		if (pid == bar_extra_pid)
-			bar_extra_pid = 0;
+		bar_script_reaped(pid);
 		if (pid == search_pid)
 			search_pid = -1;
 		spawn_pid_reaped(pid);
@@ -436,12 +429,7 @@ out:
 
 /* --- Bar external script (bar_action) ------------------------------------ */
 
-/*
- * bar_extra: fork an external script and pipe its stdout into bar_ext[],
- * which libswm's bar_replace() uses for the +A format escape.
- * Matches the X11 backend's bar_extra_setup/bar_extra_update mechanism.
- */
-static int			 bar_extra_fd = -1;
+/* The bar script (libswm bar_script.c): its pipe in the event loop. */
 static struct wl_event_source	*bar_extra_source;
 static void			 bar_extra_stop(void);
 
@@ -476,54 +464,15 @@ spawn_export_display(void)
 	}
 }
 
-/*
- * A forked child's start: a session of its own, the signals the event
- * loop blocks unblocked, the compositor's descriptors closed, the
- * display in its environment.
- */
-static void
-child_begin(void)
-{
-	sigset_t	set;
-
-	setsid();
-	sigemptyset(&set);
-	sigaddset(&set, SIGCHLD);
-	sigaddset(&set, SIGINT);
-	sigaddset(&set, SIGTERM);
-	sigaddset(&set, SIGHUP);
-	sigprocmask(SIG_UNBLOCK, &set, NULL);
-	closefrom(STDERR_FILENO + 1);
-	spawn_export_display();
-}
-
-/*
- * Tear down the pipe event source, fd, and pid after the bar-extra script
- * exits or the pipe errors out.  Shared by bar_extra_read() and
- * bar_extra_stop() to avoid three copies of the same cleanup.
- */
-static void
-bar_extra_drain(void)
-{
-	if (bar_extra_source != NULL) {
-		wl_event_source_remove(bar_extra_source);
-		bar_extra_source = NULL;
-	}
-	if (bar_extra_fd != -1) {
-		close(bar_extra_fd);
-		bar_extra_fd = -1;
-	}
-	bar_extra_pid = 0;
-}
-
 static int
 bar_extra_read(int fd, uint32_t mask, void *data)
 {
 	int	rc = 0;
 
+	(void)fd;
 	(void)data;
 	if (mask & WL_EVENT_READABLE)
-		rc = bar_script_read(fd);
+		rc = bar_script_read();
 	if (rc < 0 || (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR))) {
 		bar_extra_stop();	/* gone, hung up, or broke */
 		bar_update();
@@ -535,8 +484,11 @@ bar_extra_read(int fd, uint32_t mask, void *data)
 static void
 bar_extra_stop(void)
 {
-	bar_script_stop(bar_extra_pid);
-	bar_extra_drain();
+	bar_script_stop();
+	if (bar_extra_source != NULL) {
+		wl_event_source_remove(bar_extra_source);
+		bar_extra_source = NULL;
+	}
 }
 
 static void
@@ -555,23 +507,15 @@ bar_extra_setup(void)
 	}
 #endif
 
-	bar_extra_pid = bar_script_start(&bar_extra_fd, spawn_export_display);
-	if (bar_extra_pid < 0) {
-		bar_extra_pid = 0;
+	if (bar_script_start(spawn_export_display) < 0)
 		return;
-	}
-
-	/* Monitor the read end of the pipe in the Wayland event loop. */
 	bar_extra_source = wl_event_loop_add_fd(
-	    wl_display_get_event_loop(wl_dpy), bar_extra_fd,
+	    wl_display_get_event_loop(wl_dpy), bar_script_fd,
 	    WL_EVENT_READABLE | WL_EVENT_HANGUP | WL_EVENT_ERROR,
 	    bar_extra_read, NULL);
 	if (bar_extra_source == NULL) {
 		warnx("bar_extra_setup: wl_event_loop_add_fd failed");
-		close(bar_extra_fd);
-		bar_extra_fd = -1;
-		kill(bar_extra_pid, SIGTERM);
-		bar_extra_pid = 0;
+		bar_extra_stop();
 	}
 }
 
@@ -3397,9 +3341,7 @@ action_spawn_custom(const char *name)
 	struct swm_region	*sr;
 	struct swm_session	*cs;
 	char			**real_args;
-	char			 tokbuf[128];
 	int			 argc, i;
-	pid_t			 pid;
 
 #ifdef SWM_DOM0
 	/*
@@ -3593,44 +3535,7 @@ toolong:
 	 */
 	argc = spawn_expand(wscr.base.r_focus, sp, &real_args);
 
-	/*
-	 * Mint the spawn-workspace activation token in the parent —
-	 * the token object must live in the compositor.  The child
-	 * only exports the string.
-	 */
-	tokbuf[0] = '\0';
-	if (wscr.base.r_focus != NULL && wscr.base.r_focus->ws != NULL)
-		(void)spawn_ws_token(wscr.base.r_focus->ws->idx, tokbuf,
-		    sizeof(tokbuf));
-
-	if ((pid = fork()) == 0) {
-		struct swm_screen	*s = &wscr.base;
-		char			wsbuf[16];
-
-		child_begin();
-
-		/* Set _SWM_WS so spawned apps land on the current ws. */
-		if (s->r_focus != NULL && s->r_focus->ws != NULL) {
-			snprintf(wsbuf, sizeof(wsbuf), "%d",
-			    s->r_focus->ws->idx);
-			setenv("_SWM_WS", wsbuf, 1);
-		}
-
-		/* Spawn-workspace token (spectrwm _SWM_WS, Wayland). */
-		if (tokbuf[0] != '\0')
-			setenv("XDG_ACTIVATION_TOKEN", tokbuf, 1);
-
-		if (signal(SIGPIPE, SIG_DFL) == SIG_ERR)
-			warn("spawn_custom: SIGPIPE");
-
-		execvp(real_args[0], real_args);
-		warn("spawn_custom: exec '%s'", real_args[0]);
-		_exit(1);
-	}
-	if (pid < 0)
-		warn("spawn_custom: fork");
-	else
-		spawn_pid_register(pid);
+	spawn_host(sr->ws->idx, real_args, spawn_child_flags(sp->flags));
 
 	/* Free expanded args in the parent. */
 	for (i = 0; i < argc; i++)

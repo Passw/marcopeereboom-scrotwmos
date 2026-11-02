@@ -361,10 +361,6 @@ extern char			**start_argv;
 extern char			*conf_file;
 extern bool			conf_file_user;
 
-extern bool			bar_extra;
-extern int			bar_extra_fd;
-
-
 extern bool			debug_enabled;
 extern int			search_resp_action;
 extern pid_t			searchpid;
@@ -473,8 +469,6 @@ void		 bar_setup(struct swm_region *);
 void		 bar_cleanup(struct swm_region *);
 void		 bar_draw(struct x11_bar *);
 void		 bar_update(void);
-void		 bar_extra_setup(void);
-void		 bar_extra_stop(void);
 int		 bar_extra_update(void);
 
 /* x11_hid.c */

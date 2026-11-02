@@ -2307,22 +2307,22 @@ TEST(get_boundary_with_region)
 TEST(bar_script)
 {
 	struct pollfd	pfd;
-	pid_t		pid;
-	int		fd, rc, saw_two = 0, saw_three = 0, status;
+	int		rc, saw_two = 0, saw_three = 0, status;
 
 	free(bar_argv[0]);
 	bar_argv[0] = strdup("printf 'one\\ntwo\\n'; sleep 0.2; "
 	    "printf 'three\\nfour'");
 	ASSERT(bar_argv[0] != NULL);
-	pid = bar_script_start(&fd, NULL);
-	ASSERT(pid > 0);
-	ASSERT(fd >= 0);
-	ASSERT(fcntl(fd, F_GETFL) & O_NONBLOCK);
-	pfd.fd = fd;
+	ASSERT(bar_script_start(NULL) >= 0);
+	ASSERT(bar_script_fd >= 0);
+	ASSERT(fcntl(bar_script_fd, F_GETFL) & O_NONBLOCK);
+	/* Started again while it runs: the one running, as it is. */
+	ASSERT_EQ(bar_script_start(NULL), bar_script_fd);
+	pfd.fd = bar_script_fd;
 	pfd.events = POLLIN;
 	for (;;) {
 		ASSERT(poll(&pfd, 1, 5000) > 0);
-		rc = bar_script_read(fd);
+		rc = bar_script_read();
 		if (rc < 0)
 			break;
 		if (rc == 1 && strcmp(bar_ext, "two") == 0)
@@ -2333,9 +2333,9 @@ TEST(bar_script)
 	ASSERT(saw_two);
 	ASSERT(saw_three);
 	ASSERT_STR_EQ(bar_ext, "");
-	bar_script_stop(pid);
-	(void)close(fd);
-	ASSERT_EQ(waitpid(pid, &status, 0), pid);
+	bar_script_stop();
+	ASSERT_EQ(bar_script_fd, -1);
+	ASSERT(wait(&status) > 0);
 	free(bar_argv[0]);
 	bar_argv[0] = NULL;
 }

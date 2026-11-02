@@ -1508,16 +1508,7 @@ spawn_custom(struct swm_screen *s, union swm_arg *args, const char *spawn_name)
 
 	a.argv = real_args;
 
-	/*
-	 * Matches spectrwm.c spawn_custom() (~line 11852): always close the
-	 * child's stdin/stdout (SWM_SPAWN_CLOSE_FD), and export the target
-	 * workspace as an env var (SWM_SPAWN_WS) unless the program's own
-	 * flags asked to opt out via SWM_SPAWN_NOSPAWNWS.
-	 */
-	flags = prog->flags | SWM_SPAWN_CLOSE_FD;
-	if (!(flags & SWM_SPAWN_NOSPAWNWS))
-		flags |= SWM_SPAWN_WS;
-
+	flags = spawn_child_flags(prog->flags);
 	{
 		pid_t	pid;
 

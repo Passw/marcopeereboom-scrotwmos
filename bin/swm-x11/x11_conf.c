@@ -198,23 +198,18 @@ swm_started(void)
 
 /*
  * An autorun's command, spectrwm's way: spawn() with the spawn_flags in
- * force, the workspace and pid stamped unless they say nospawnws.
+ * force.
  */
 void
 autorun_spawn(int ws_id, char **argv)
 {
 	union swm_arg	a;
-	unsigned int	sf;
 	pid_t		pid;
-
-	sf = spawn_flags | SWM_SPAWN_CLOSE_FD;
-	if (!(sf & SWM_SPAWN_NOSPAWNWS))
-		sf |= SWM_SPAWN_WS;
 
 	memset(&a, 0, sizeof(a));
 	a.argv = argv;
 	if ((pid = fork()) == 0) {
-		spawn(ws_id, &a, sf);
+		spawn(ws_id, &a, spawn_child_flags(spawn_flags));
 		/* NOTREACHED */
 		_exit(1);
 	}

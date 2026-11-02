@@ -183,9 +183,6 @@ char			**start_argv;
 char			*conf_file = NULL;
 bool			conf_file_user = false;
 
-/* Config globals live in libswm/swm.c — see extern decls in x11.h. */
-bool			bar_extra = false;
-
 /* Debug/search globals. */
 bool			debug_enabled = false;
 volatile sig_atomic_t	search_resp = 0;
@@ -261,6 +258,7 @@ sighdlr(int sig)
 			}
 			if (pid == searchpid)
 				search_resp = 1;
+			bar_script_reaped(pid);
 
 			if (WIFEXITED(status)) {
 				if (WEXITSTATUS(status) != 0)
@@ -679,6 +677,8 @@ main(int argc, char *argv[])
 	for (i = 0; i < num_screens; i++)
 		TAILQ_FOREACH(r, &screens[i].base.rl, entry)
 			bar_setup(r);
+	if (atexit(bar_script_stop) != 0)
+		err(1, "atexit");
 
 #ifdef __OpenBSD__
 	if (unveil("/", "rx") == -1)
@@ -736,13 +736,14 @@ main(int argc, char *argv[])
 			continue;
 		}
 
-		pfd[1].fd = bar_extra_fd;
-		num_readable = poll(pfd, bar_extra ? 2 : 1, 1000);
+		pfd[1].fd = bar_script_fd;
+		num_readable = poll(pfd, bar_script_fd >= 0 ? 2 : 1, 1000);
 		if (num_readable > 0) {
 			if (pfd[0].revents & POLLHUP)
 				goto done;
 
-			if (bar_extra && pfd[1].revents & (POLLIN | POLLHUP))
+			if (bar_script_fd >= 0 &&
+			    pfd[1].revents & (POLLIN | POLLHUP))
 				bar_ready = true;
 		} else if (num_readable == -1) {
 			DNPRINTF(SWM_D_MISC, "poll: %s\n", strerror(errno));
@@ -2296,7 +2297,7 @@ shutdown_cleanup(void)
 	if (signal(SIGALRM, SIG_IGN) == SIG_ERR)
 		err(1, "can't disable alarm");
 
-	bar_extra_stop();
+	bar_script_stop();
 	cursors_cleanup();
 
 	clear_quirks();
@@ -2933,7 +2934,7 @@ reload(struct swm_screen *s, union swm_arg *a, int n)
 	}
 
 	/* Cleanup what will be restored to default. */
-	bar_extra_stop();
+	bar_script_stop();
 	clear_quirks();
 	clear_spawns();
 	clear_bindings();

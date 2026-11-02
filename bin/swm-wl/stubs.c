@@ -90,10 +90,29 @@ spawn_pid_killall(void)
 }
 
 /*
- * spawn: set up child environment and exec.
- * Called in the child after fork — does not return.
- * Mirrors spectrwm spawn() exactly.  token is the spawn-workspace
- * activation token minted in the parent (NULL/empty = none).
+ * A forked child's start: the signals the event loop blocks unblocked,
+ * the compositor's descriptors closed, the display in its environment.
+ * A session of its own is spawn_exec's.
+ */
+void
+child_begin(void)
+{
+	sigset_t	set;
+
+	sigemptyset(&set);
+	sigaddset(&set, SIGCHLD);
+	sigaddset(&set, SIGINT);
+	sigaddset(&set, SIGTERM);
+	sigaddset(&set, SIGHUP);
+	sigprocmask(SIG_UNBLOCK, &set, NULL);
+	closefrom(STDERR_FILENO + 1);
+	spawn_export_display();
+}
+
+/*
+ * spawn: the child's environment, then spawn_exec; spectrwm's spawn(),
+ * with token the spawn-workspace activation token minted in the parent
+ * (NULL or empty: none).  Never returns.
  */
 static void
 spawn(int ws_idx, char **argv, unsigned int flags, const char *token)
@@ -109,7 +128,7 @@ spawn(int ws_idx, char **argv, unsigned int flags, const char *token)
 	 * client connects to whatever wayland-0 is, the outer compositor
 	 * when this one is nested.  Before _SWM_WS and the token, which win.
 	 */
-	spawn_export_display();
+	child_begin();
 
 	if (flags & SWM_SPAWN_WS) {
 		if (asprintf(&ret, "%d", ws_idx) == -1) {
@@ -129,16 +148,37 @@ spawn(int ws_idx, char **argv, unsigned int flags, const char *token)
 }
 
 /*
+ * A program forked on the host for a workspace: its spawn-workspace
+ * token minted here, where the token's object lives, and its pid kept
+ * for the end.
+ */
+void
+spawn_host(int ws, char **argv, unsigned int flags)
+{
+	pid_t	pid;
+	char	tokbuf[128];
+
+	tokbuf[0] = '\0';
+	if (ws >= 0)
+		(void)spawn_ws_token(ws, tokbuf, sizeof(tokbuf));
+	if ((pid = fork()) == 0) {
+		spawn(ws, argv, flags, tokbuf);
+		/* NOTREACHED */
+		_exit(1);
+	}
+	if (pid < 0)
+		warn("spawn: fork");
+	else
+		spawn_pid_register(pid);
+}
+
+/*
  * An autorun's command (autorun_run), once a child can reach the display:
  * after XWayland is up, so an X client in it finds its server.
  */
 void
 autorun_spawn(int ws, char **argv)
 {
-	unsigned int	sf;
-	pid_t		pid;
-	char		tokbuf[128];
-
 #ifdef SWM_DOM0
 	if (swm_is_pid1) {
 		warnx("autorun: " DOM0_RUNS_NOTHING);
@@ -147,24 +187,7 @@ autorun_spawn(int ws, char **argv)
 		return;
 	}
 #endif
-	sf = spawn_flags | SWM_SPAWN_CLOSE_FD;
-	if (!(sf & SWM_SPAWN_NOSPAWNWS))
-		sf |= SWM_SPAWN_WS;
-
-	/* Token minted in the parent; child exports it. */
-	tokbuf[0] = '\0';
-	if (ws >= 0)
-		(void)spawn_ws_token(ws, tokbuf, sizeof(tokbuf));
-
-	if ((pid = fork()) == 0) {
-		spawn(ws, argv, sf, tokbuf);
-		/* NOTREACHED */
-		_exit(1);
-	}
-	if (pid < 0)
-		warn("autorun: fork");
-	else
-		spawn_pid_register(pid);
+	spawn_host(ws, argv, spawn_child_flags(spawn_flags));
 }
 
 /* --- Session config ------------------------------------------------------ */

@@ -285,6 +285,19 @@ spawn_remove(struct spawn_prog *sp)
 }
 
 /*
+ * What a program is spawned with: its own flags, its stdin and stdout
+ * closed, and the workspace told unless they say nospawnws.
+ */
+unsigned int
+spawn_child_flags(unsigned int flags)
+{
+	flags |= SWM_SPAWN_CLOSE_FD;
+	if (!(flags & SWM_SPAWN_NOSPAWNWS))
+		flags |= SWM_SPAWN_WS;
+	return (flags);
+}
+
+/*
  * The spawned child's end, after its environment: a session of its own,
  * stdin and stdout on /dev/null when SWM_SPAWN_CLOSE_FD says (no app
  * talks to the baraction script; stderr stays, for errors), SIGPIPE back

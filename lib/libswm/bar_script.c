@@ -44,19 +44,23 @@
 #include "lib/libswm/swm.h"
 #include "lib/libswm/swm_internal.h"
 
+/* The script's pid, and the pipe end a backend's loop watches. */
+static pid_t	bar_script_pid;
+int		bar_script_fd = -1;
+
 /* The lines read so far and not yet complete. */
 static char	bar_script_buf[SWM_BAR_MAX];
 static size_t	bar_script_have;
 
-pid_t
-bar_script_start(int *fd, void (*env)(void))
+int
+bar_script_start(void (*env)(void))
 {
 	sigset_t	set;
 	int		pfd[2], null;
 	pid_t		pid;
 
-	*fd = -1;
-	bar_script_have = 0;
+	if (bar_script_fd >= 0)
+		return (bar_script_fd);
 	if (bar_argv[0] == NULL || bar_argv[0][0] == '\0')
 		return (-1);
 	if (pipe2(pfd, O_CLOEXEC) == -1) {
@@ -91,19 +95,20 @@ bar_script_start(int *fd, void (*env)(void))
 	}
 	/* The loop's read never waits on the script. */
 	(void)fcntl(pfd[0], F_SETFL, fcntl(pfd[0], F_GETFL) | O_NONBLOCK);
-	*fd = pfd[0];
-	return (pid);
+	bar_script_pid = pid;
+	bar_script_fd = pfd[0];
+	return (bar_script_fd);
 }
 
 int
-bar_script_read(int fd)
+bar_script_read(void)
 {
 	char	*nl;
 	ssize_t	 n;
 	int	 changed = 0;
 
 	for (;;) {
-		n = read(fd, bar_script_buf + bar_script_have,
+		n = read(bar_script_fd, bar_script_buf + bar_script_have,
 		    sizeof(bar_script_buf) - 1 - bar_script_have);
 		if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
 			return (changed);
@@ -147,10 +152,21 @@ bar_script_read(int fd)
 }
 
 void
-bar_script_stop(pid_t pid)
+bar_script_stop(void)
 {
-	if (pid > 0)
-		(void)kill(pid, SIGTERM);
+	if (bar_script_pid > 0)
+		(void)kill(bar_script_pid, SIGTERM);
+	bar_script_pid = 0;
+	if (bar_script_fd >= 0)
+		(void)close(bar_script_fd);
+	bar_script_fd = -1;
 	bar_ext[0] = '\0';
 	bar_script_have = 0;
+}
+
+void
+bar_script_reaped(pid_t pid)
+{
+	if (pid == bar_script_pid)
+		bar_script_pid = 0;
 }

@@ -29,7 +29,8 @@
 # with the call it sweeps with; "-" with the reason where the child
 # sweeps nothing.  A new fork in bin/swm-wl, lib/libswm, lib/libsession
 # or lib/libtt fails here until it is in the table, a fork gone fails it
-# too, and a sweep the table names must be in its function.
+# too, and a sweep the table names must be in its function, in the
+# fork's file or one beside it.
 #
 # usage: test_fork_sites.sh
 
@@ -40,9 +41,8 @@ PLAN=3
 
 # file|function|forks|the child|sweeping function|its call|why, when none
 TABLE="lib/libswm/bar_script.c|bar_script_start|1|the bar script|bar_script_start|closefrom|
-bin/swm-wl/main.c|action_spawn_custom|1|a spawn|child_begin|closefrom|
 bin/swm-wl/main.c|search_start|1|the search program, on pipes|child_begin|closefrom|
-bin/swm-wl/stubs.c|autorun_spawn|1|an autorun|-|-|close-on-exec only; dom0 as PID 1 runs no autorun
+bin/swm-wl/stubs.c|spawn_host|1|a spawn, an autorun among them|child_begin|closefrom|
 lib/libsession/driver_none.c|none_create|1|the session daemon, on the host|-|-|close-on-exec only
 lib/libsession/dbus.c|session_dbus_system_start|1|dbus-daemon|session_dbus_system_start|closefrom|
 lib/libsession/net_uplink.c|net_uplink_open_start|1|the uplink child|uplink_child|closefrom|
@@ -79,11 +79,11 @@ sites() {
 	done | sort | uniq -c | awk '{ print $2 "|" $1 }'
 }
 
-# The body of function $2 in file $1.
+# The body of function $2 in file $1 or one beside it.
 body() {
 	awk -v F="$2" '$0 ~ "^" F "\\(" && $0 !~ /;[ \t]*$/ { on = 1 }
 	    on { print }
-	    on && /^}/ { exit }' "$ROOT/$1"
+	    on && /^}/ { exit }' "$ROOT/$(dirname "$1")"/*.c
 }
 
 _got=$(sites)
