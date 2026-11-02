@@ -489,7 +489,7 @@ net_args(const struct backup_mount *m, char *src, size_t slen,
 {
 	struct in6_addr	 a6;
 	char		 ip[INET6_ADDRSTRLEN + 1];
-	const char	*p, *e, *sub = "";
+	const char	*p, *e;
 	size_t		 n;
 	int		 rc;
 
@@ -508,8 +508,6 @@ net_args(const struct backup_mount *m, char *src, size_t slen,
 		if ((e = strchr(p, '/')) == NULL || e[1] == '\0' ||
 		    e[1] == '/')
 			return (BACKUP_BAD);
-		if ((sub = strchr(e + 1, '/')) == NULL)
-			sub = "";
 	} else
 		return (BACKUP_BAD);
 	if ((n = (size_t)(e - p)) == 0 || n >= sizeof(ip))
@@ -528,18 +526,16 @@ net_args(const struct backup_mount *m, char *src, size_t slen,
 		    "retrans=3", ip);
 	} else {
 		*type = "cifs";
-		rc = snprintf(src, slen, "%.*s", (int)(sub[0] != '\0' ?
-		    (size_t)(sub - m->addr) : strlen(m->addr)), m->addr);
+		/* The share and the directory below it, in the source. */
+		rc = snprintf(src, slen, "%s", m->addr);
 		if (rc < 0 || (size_t)rc >= slen)
 			return (BACKUP_BAD);
 		/* No comma in a field: it would be another option. */
 		if (strchr(m->user, ',') != NULL ||
 		    strchr(m->pass, ',') != NULL || strchr(m->addr, ',') != NULL)
 			return (BACKUP_BAD);
-		rc = snprintf(opts, olen, "ip=%s,unc=%s,username=%s,"
-		    "password=%s,vers=3.1.1,cache=none,actimeo=0%s%s", ip,
-		    src, m->user, m->pass, sub[0] != '\0' ? ",prefixpath=" :
-		    "", sub[0] != '\0' ? sub + 1 : "");
+		rc = snprintf(opts, olen, "ip=%s,username=%s,password=%s,"
+		    "vers=3.1.1,cache=none,actimeo=0", ip, m->user, m->pass);
 	}
 	if (rc < 0 || (size_t)rc >= olen) {
 		explicit_bzero(opts, olen);

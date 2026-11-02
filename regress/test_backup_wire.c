@@ -615,8 +615,8 @@ test_net(void)
 	(void)snprintf(m.pass, sizeof(m.pass), "p");
 	tally_check(net_args(&m, src, sizeof(src), &type, opts, sizeof(opts)) ==
 	    BACKUP_OK && strcmp(type, "cifs") == 0 &&
-	    strcmp(src, "//10.0.0.1/share") == 0 &&
-	    strstr(opts, ",prefixpath=dir") != NULL &&
+	    strcmp(src, "//10.0.0.1/share/dir") == 0 &&
+	    strstr(opts, "prefixpath") == NULL && strstr(opts, "unc=") == NULL &&
 	    strstr(opts, "username=u,password=p,") != NULL,
 	    "net: SMB, the share its source, the directory below it");
 	(void)snprintf(m.user, sizeof(m.user), "u,uid=0");

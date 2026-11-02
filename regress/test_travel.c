@@ -83,6 +83,13 @@
  *             each read back by rescue, its point's travel.log
  *   nonet     boot 19 with no uplink: "no network for the backup VM",
  *             never "not there", no backup VM
+ *   smb       the same rig and a disk of its own, the place SMB_ADDR,
+ *             the share's account on rescue's line.  Boot 20 presses;
+ *             21 copies whole through the net VM; 22, the same day, has
+ *             today's copy (Samba here cannot reflink, so one whole copy
+ *             a day); 23, the next day, copies whole again.  Rescue
+ *             reads 21's and 23's back, its point's travel.log, and
+ *             finds no copy of 22's
  *
  * Every boot is checked by its exit, its log's wanted lines and its
  * forbidden ones; a leg not reached is a failure (tally's fixed plan),
@@ -99,7 +106,7 @@
  *        SWM_WPASS3  the decoy's
  *        SWM_WPASS4  rescue's
  *        OVMF, OVMF_VARS  the firmware and its vars template
- *        TRAVEL_ONLY=nfs  the nfs and nonet legs alone
+ *        TRAVEL_ONLY=nfs  the nfs, nonet and smb legs alone
  */
 
 #ifndef _GNU_SOURCE
@@ -127,8 +134,9 @@
 #include <time.h>
 #include <unistd.h>
 
-#define PLAN		12
-#define BOOTS		20
+#define PLAN		13
+#define BOOTS		24
+#define SMB_BOOT	20		/* the smb leg's first */
 #define BOOT_S		900	/* a boot's deadline: qemu_console's own is 300 */
 #define CMD_S		600	/* a host tool's: a restore reads the copy */
 #define PLACE_SIZE	(4LL * 1024 * 1024 * 1024)
@@ -145,6 +153,7 @@ static char		 driver[PATH_MAX + 32], keys_open[PATH_MAX + 32];
 static char		 swmtool[PATH_MAX + 32], tree[PATH_MAX];
 static char		 hours[BOOTS][16];
 static char		 nfsimg[PATH_MAX + 32];	/* nfs's disk: no place */
+static char		 smbimg[PATH_MAX + 32];	/* smb's disk: no place */
 static time_t		 t0;
 static int		 nokvm;
 static int		 only_nfs;	/* TRAVEL_ONLY=nfs */
@@ -522,6 +531,8 @@ place_init(void)
  */
 #define NFS_ADDR	"nfs:198.51.100.2:/"
 #define NFS_PATH	"n"		/* the export's NFS directory */
+#define SMB_ADDR	"smb://" NETPLACE_SMB_USER "@198.51.100.2/place"
+#define SMB_PATH	"s"		/* the share's directory */
 static struct netplace	np;
 static pid_t		dhcp_pid = -1;
 
@@ -583,49 +594,126 @@ nfs_rig_down(void)
 	netplace_stop(&np, 0);
 }
 
-/* The NFS place made the world's by rescue, its backup VM on tap2. */
+/* A network place, as rescue's line names it. */
+struct netleg {
+	const char	*name;		/* in the out files' names */
+	const char	*addr, *path;
+	int		 smb;		/* the share's account too */
+};
+static const struct netleg	nfs_leg_of = { "nfs", NFS_ADDR, NFS_PATH, 0 };
+static const struct netleg	smb_leg_of = { "smb", SMB_ADDR, SMB_PATH, 1 };
+
+/* --account's file, the share's account, root's: 0; -1. */
 static int
-place_init_nfs(void)
+acct_file(char *path, size_t len)
+{
+	int	fd;
+
+	(void)snprintf(path, len, "%s/account", w);
+	if ((fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600)) < 0)
+		return (-1);
+	if (dprintf(fd, "%s %s\n", NETPLACE_SMB_USER, NETPLACE_SMB_PASS) < 0) {
+		(void)close(fd);
+		return (-1);
+	}
+	return (close(fd));
+}
+
+/* The network place made the world's by rescue, its backup VM on tap2. */
+static int
+place_init_net(const struct netleg *l)
 {
 	struct disk	 d;
 	char		 out[PATH_MAX + 32], st[PATH_MAX + 64];
 	char		 efi[PATH_MAX + 64];
-	char		 vl[PATH_MAX + 64];
-	int		 rc;
+	char		 vl[PATH_MAX + 64], ac[PATH_MAX + 32], made[32];
+	const char	*av[24];
+	int		 rc, n = 0;
 
-	(void)snprintf(out, sizeof(out), "%s/place-init-nfs.out", outdir);
+	(void)snprintf(out, sizeof(out), "%s/place-init-%s.out", outdir,
+	    l->name);
 	(void)snprintf(st, sizeof(st), "SWM_STORE=%s/sd/images", w);
 	(void)snprintf(efi, sizeof(efi), "SWM_EFI=%s/efi", w);
 	(void)snprintf(vl, sizeof(vl), "%s/vm.log", w);
+	(void)snprintf(made, sizeof(made), "place: made at %s", l->smb ?
+	    "smb:" : "nfs:");
+	if (l->smb && acct_file(ac, sizeof(ac)) != 0)
+		return (-1);
 	if (disk_open(&d, 1, 0, out) != 0)
 		return (-1);
-	rc = cmd((const char *[]){ swmtool, "place", "init", "--tree", tree,
-	    "--vmlog", vl, "--passwords", pwf, "--esp", d.esp, "--tap",
-	    NETPLACE_TAP2, "--ip", NETPLACE_IP2, WORLD, NFS_ADDR, NFS_PATH,
-	    NULL }, (const char *[]){ st, efi, NULL }, out, CMD_S) == 0 &&
-	    has(out, "place: made at nfs:") ? 0 : -1;
+	av[n++] = swmtool;
+	av[n++] = "place";
+	av[n++] = "init";
+	av[n++] = "--tree";
+	av[n++] = tree;
+	av[n++] = "--vmlog";
+	av[n++] = vl;
+	av[n++] = "--passwords";
+	av[n++] = pwf;
+	av[n++] = "--esp";
+	av[n++] = d.esp;
+	av[n++] = "--tap";
+	av[n++] = NETPLACE_TAP2;
+	av[n++] = "--ip";
+	av[n++] = NETPLACE_IP2;
+	if (l->smb) {
+		av[n++] = "--account";
+		av[n++] = ac;
+	}
+	av[n++] = WORLD;
+	av[n++] = l->addr;
+	av[n++] = l->path;
+	av[n] = NULL;
+	rc = cmd(av, (const char *[]){ st, efi, NULL }, out, CMD_S) == 0 &&
+	    has(out, made) ? 0 : -1;
 	disk_close(&d);
 	return (rc);
 }
 
-/* Hour h's copy off the NFS place, rescue's way (--tap tap2). */
+/* Hour h's copy off the network place, rescue's way (--tap tap2). */
 static int
-place_read_nfs(const char *h, char **text)
+place_read_net(const struct netleg *l, const char *h, char **text)
 {
-	char	out[PATH_MAX + 32], st[PATH_MAX + 32];
-	char	vl[PATH_MAX + 64], tl[PATH_MAX];
-	int	rc;
+	char		 out[PATH_MAX + 32], st[PATH_MAX + 32];
+	char		 vl[PATH_MAX + 64], tl[PATH_MAX], ac[PATH_MAX + 32];
+	const char	*av[28];
+	int		 rc, n = 0;
 
 	*text = NULL;
-	(void)snprintf(out, sizeof(out), "%s/place-read-nfs-%s.out", outdir,
-	    h);
+	(void)snprintf(out, sizeof(out), "%s/place-read-%s-%s.out", outdir,
+	    l->name, h);
 	(void)snprintf(st, sizeof(st), "%s/store", w);
 	(void)snprintf(vl, sizeof(vl), "%s/vm.log", w);
 	(void)snprintf(tl, sizeof(tl), "/mnt/%s/place/travel.log", WORLD);
-	rc = cmd((const char *[]){ swmtool, "place", "open", "--tree", tree,
-	    "--vmlog", vl, "--passwords", pwf, "--store", st, "--tap",
-	    NETPLACE_TAP2, "--ip", NETPLACE_IP2, "--session", SESSION, h,
-	    NFS_ADDR, NFS_PATH, WORLD, NULL }, NULL, out, CMD_S);
+	if (l->smb && acct_file(ac, sizeof(ac)) != 0)
+		return (-1);
+	av[n++] = swmtool;
+	av[n++] = "place";
+	av[n++] = "open";
+	av[n++] = "--tree";
+	av[n++] = tree;
+	av[n++] = "--vmlog";
+	av[n++] = vl;
+	av[n++] = "--passwords";
+	av[n++] = pwf;
+	av[n++] = "--store";
+	av[n++] = st;
+	av[n++] = "--tap";
+	av[n++] = NETPLACE_TAP2;
+	av[n++] = "--ip";
+	av[n++] = NETPLACE_IP2;
+	if (l->smb) {
+		av[n++] = "--account";
+		av[n++] = ac;
+	}
+	av[n++] = "--session";
+	av[n++] = SESSION;
+	av[n++] = h;
+	av[n++] = l->addr;
+	av[n++] = l->path;
+	av[n++] = WORLD;
+	av[n] = NULL;
+	rc = cmd(av, NULL, out, CMD_S);
 	if (rc == 0) {
 		if ((*text = slurp(tl)) == NULL)
 			*text = strdup("none\n");
@@ -867,6 +955,23 @@ place_read(const char *h, char **text)
 }
 
 /*
+ * Boot k's hour.  The smb leg's are days past the others, whatever hour
+ * this runs: its press on a day of its own, its next two on the day
+ * after, its last on the next, as its one copy a day needs.
+ */
+static time_t
+hour_of(int k)
+{
+	static const int	day[] = { 0, 1, 1, 2 }, hr[] = { 1, 1, 2, 1 };
+	time_t			d = (t0 / 86400 + 2) * 86400;
+
+	if (k < SMB_BOOT)
+		return (t0 + (time_t)k * 3600);
+	return (d + (time_t)day[k - SMB_BOOT] * 86400 +
+	    (time_t)hr[k - SMB_BOOT] * 3600);
+}
+
+/*
  * Boot k of user (pass), to done, the place in (out: its controller
  * alone), the extra options and steps after; its log boots[k].log.
  * want: lines the log must hold; never: lines it must not.
@@ -879,7 +984,7 @@ boot(int k, const char *user, const char *pass, const char *done,
 	struct boot	*b = &boots[k];
 	const char	*av[96];
 	char		 vars[PATH_MAX + 32], rtc[32], penv[160], *t;
-	time_t		 h = t0 + (time_t)k * 3600 + 300;
+	time_t		 h = hour_of(k) + 300;
 	struct tm	 tm;
 	int		 n = 0, rc, fd, vfd;
 	ssize_t		 r;
@@ -1163,6 +1268,62 @@ boot_why(int b)
 	    "run");
 }
 
+/*
+ * The smb leg's boots and reads: *why empty when each did as it should.
+ * No reflink on the share: a whole copy a day.
+ */
+static void
+smb_why(char *why, size_t len)
+{
+	static const char *const never[] = { "no network for the backup VM",
+	    "not there", "the copy child died", NULL };
+	const char *const	*steps = (const char *[]){ "--tap",
+	    NETPLACE_TAP1, "--until", "session vm3: launched", "--key",
+	    "meta_l shift f6", "--wait", "5", "--until", "monitor: place: ",
+	    "--powerdown", NULL };
+	const char	*t;
+	char		*c;
+	int		 k, r;
+
+	why[0] = '\0';
+	/* 20: a press, so 21 has a point; its own copy whatever. */
+	boot(SMB_BOOT, WORLD, pass1, "session ab: launched", 0,
+	    (const char *[]){ "--tap", NETPLACE_TAP1, "--until",
+	    "session vm3: launched", "--key", "meta_l shift f6", "--wait", "5",
+	    "--powerdown", NULL }, NULL, never);
+	boot(21, WORLD, pass1, "session ab: launched", 0, steps,
+	    (const char *[]){ "monitor: points: a point taken",
+	    "monitor: place: copied", "copied, whole", NULL }, never);
+	boot(22, WORLD, pass1, "session ab: launched", 0, steps,
+	    (const char *[]){ "monitor: points: a point taken",
+	    "today's copy is there (no reflink)", NULL }, never);
+	boot(23, WORLD, pass1, "session ab: launched", 0, steps,
+	    (const char *[]){ "monitor: points: a point taken",
+	    "monitor: place: copied", "copied, whole", NULL }, never);
+	for (k = SMB_BOOT; k < BOOTS && why[0] == '\0'; k++)
+		(void)snprintf(why, len, "%s", boot_why(k));
+	npts = 0;
+	if (why[0] == '\0' && read_back() != 0)
+		(void)snprintf(why, len, "the disk read back (see read.out)");
+	for (k = 21; k < BOOTS && why[0] == '\0'; k++) {
+		c = NULL;
+		r = place_read_net(&smb_leg_of, hours[k], &c);
+		if (k == 22) {
+			if (r != 1)
+				(void)snprintf(why, len, "a second copy on "
+				    "the day of %s", hours[k]);
+		} else if ((t = point_text(hours[k])) == NULL)
+			(void)snprintf(why, len, "no point of %s", hours[k]);
+		else if (r != 0)
+			(void)snprintf(why, len, "the SMB copy of %s: %s",
+			    hours[k], r > 0 ? "none" : "the open failed");
+		else if (strcmp(c, t) != 0)
+			(void)snprintf(why, len, "the SMB copy of %s is not "
+			    "its point", hours[k]);
+		free(c);
+	}
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1179,7 +1340,7 @@ main(int argc, char *argv[])
 	/* TRAVEL_ONLY=nfs: the network legs alone, on the disk as given. */
 	only_nfs = getenv("TRAVEL_ONLY") != NULL &&
 	    strcmp(getenv("TRAVEL_ONLY"), "nfs") == 0;
-	tally_plan(only_nfs ? 2 : PLAN);
+	tally_plan(only_nfs ? 3 : PLAN);
 	e2e_signals();
 	if (argc != 3) {
 		fprintf(stderr, "usage: test_travel IMG OUTDIR\n");
@@ -1252,7 +1413,7 @@ main(int argc, char *argv[])
 	/* Two hours past now: the copy's points and floor are now's. */
 	t0 = (time(NULL) / 3600 + 2) * 3600;
 	for (k = 0; k < BOOTS; k++) {
-		time_t	h = t0 + (time_t)k * 3600;
+		time_t	h = hour_of(k);
 
 		(void)gmtime_r(&h, &tm);
 		(void)strftime(hours[k], sizeof(hours[k]), "%Y%m%dT%HZ", &tm);
@@ -1266,6 +1427,10 @@ main(int argc, char *argv[])
 	if (cmd((const char *[]){ "cp", "--reflink=auto", "--sparse=always",
 	    img, nfsimg, NULL }, NULL, NULL, CMD_S) != 0)
 		nfsimg[0] = '\0';
+	(void)snprintf(smbimg, sizeof(smbimg), "%s/smb.img", w);
+	if (cmd((const char *[]){ "cp", "--reflink=auto", "--sparse=always",
+	    img, smbimg, NULL }, NULL, NULL, CMD_S) != 0)
+		smbimg[0] = '\0';
 	/* The boots' USB disk, blank: no USB place made in this mode. */
 	if (only_nfs) {
 		int	pf;
@@ -1591,7 +1756,7 @@ nfs_leg:
 		(void)snprintf(why, sizeof(why), "the rig: %s", k > 0 ?
 		    "no NFS server image (make -C regress netplace-vm)" :
 		    "not up (see nfs-rig.out)");
-	else if (place_init_nfs() != 0)
+	else if (place_init_net(&nfs_leg_of) != 0)
 		(void)snprintf(why, sizeof(why), "the NFS place not made the "
 		    "world's (see place-init-nfs.out)");
 	else {
@@ -1641,7 +1806,7 @@ nfs_leg:
 			if (t == NULL)
 				(void)snprintf(why, sizeof(why), "no point of "
 				    "%s", hours[k]);
-			else if ((r = place_read_nfs(hours[k], &c)) != 0)
+			else if ((r = place_read_net(&nfs_leg_of, hours[k], &c)) != 0)
 				(void)snprintf(why, sizeof(why), "the NFS copy "
 				    "of %s: %s", hours[k], r > 0 ? "none" :
 				    "the open failed");
@@ -1671,6 +1836,20 @@ nfs_leg:
 	(void)snprintf(why, sizeof(why), "%s", boot_why(19));
 	tally_check(why[0] == '\0', "nonet: an NFS place and no uplink: no "
 	    "network for the backup VM, never absent, no VM%s%s",
+	    why[0] != '\0' ? ": " : "", why);
+	/* smb: the place over SMB through the net VM, the same rig. */
+	if (smbimg[0] == '\0')
+		(void)snprintf(why, sizeof(why), "no copy of the disk for it");
+	else if (dhcp_pid <= 0)
+		(void)snprintf(why, sizeof(why), "not reached: the rig not up");
+	else if ((img = smbimg, place_init_net(&smb_leg_of)) != 0)
+		(void)snprintf(why, sizeof(why), "the SMB place not made the "
+		    "world's (see place-init-smb.out)");
+	else
+		smb_why(why, sizeof(why));
+	tally_check(why[0] == '\0', "smb: the place over SMB through the net "
+	    "VM: a whole copy, none more that day, a whole copy the next, "
+	    "each read back by rescue, its point's travel.log%s%s",
 	    why[0] != '\0' ? ": " : "", why);
 	nfs_rig_down();
 done:
