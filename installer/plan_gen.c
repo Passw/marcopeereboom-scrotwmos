@@ -870,13 +870,29 @@ quiet(const char *const av[])
 	return (0);
 }
 
+/* name, a mkstemp template, under $TMPDIR, or /tmp.  -1 too long, said. */
+int
+tmp_path(char *tmp, size_t cap, const char *name)
+{
+	const char	*d = getenv("TMPDIR");
+	int		 r;
+
+	r = snprintf(tmp, cap, "%s/%s", d != NULL && d[0] == '/' ? d : "/tmp",
+	    name);
+	if (r < 0 || (size_t)r >= cap) {
+		warnx("temp path too long");
+		return (-1);
+	}
+	return (0);
+}
+
 /*
  * The URL repo whose index was fetched, and where: kept for the run, so
  * each package typed asks the index already here, not a fetch of its
  * own.  repo_done removes it.
  */
-#define RH_TEMPLATE	"/tmp/swmrepo.XXXXXX"
-static char	 rh_dir[sizeof(RH_TEMPLATE)], *rh_repo;
+#define RH_TEMPLATE	"swmrepo.XXXXXX"
+static char	 rh_dir[PATH_MAX], *rh_repo;
 
 static void
 repo_done(void)
@@ -909,8 +925,8 @@ repo_has(const char *fetch, const char *query, const char *repo, char *arch,
 {
 	struct utsname	 u;
 	struct stat	 sb;
-	char		 dir[] = RH_TEMPLATE, out[PATH_MAX];
-	char		 url[PATH_MAX], at[PATH_MAX];
+	char		 dir[PATH_MAX], out[PATH_MAX + 64];
+	char		 url[PATH_MAX], at[PATH_MAX + 32];
 	const char	*fv[] = { fetch, "-o", out, url, NULL };
 	const char	*qv[] = { query, "-r", dir, at, "-R", NULL, NULL };
 	int		 ok, fetched = 0;
@@ -924,7 +940,8 @@ repo_has(const char *fetch, const char *query, const char *repo, char *arch,
 	if (repo[0] != '/' && rh_repo != NULL && strcmp(rh_repo, repo) == 0) {
 		(void)snprintf(dir, sizeof(dir), "%s", rh_dir);
 		fetched = 1;
-	} else if (mkdtemp(dir) == NULL) {
+	} else if (tmp_path(dir, sizeof(dir), RH_TEMPLATE) != 0 ||
+	    mkdtemp(dir) == NULL) {
 		warn("mkdtemp");
 		return (0);
 	}
@@ -1031,7 +1048,7 @@ plan_write(const char *out, const char *plan, size_t len)
 {
 	struct install_answer	 chk;
 	char			 tmp[PATH_MAX];
-	const char		*slash, *tdir;
+	const char		*slash;
 	ssize_t			 w;
 	int			 fd, r;
 
@@ -1041,9 +1058,7 @@ plan_write(const char *out, const char *plan, size_t len)
 		    ".swmplan.XXXXXX") : snprintf(tmp, sizeof(tmp),
 		    "%.*s/.swmplan.XXXXXX", (int)(slash - out), out);
 	} else {
-		tdir = getenv("TMPDIR");
-		r = snprintf(tmp, sizeof(tmp), "%s/swmplan.XXXXXX",
-		    tdir != NULL && tdir[0] == '/' ? tdir : "/tmp");
+		r = tmp_path(tmp, sizeof(tmp), "swmplan.XXXXXX") == 0 ? 0 : -1;
 	}
 	if (r < 0 || (size_t)r >= sizeof(tmp)) {
 		warnx("plan path too long");

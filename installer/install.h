@@ -151,6 +151,8 @@ int	answer_valid(const char *key, const char *value);
  * Caller frees; NULL if /proc cannot say.
  */
 char	*exe_near(const char *rel);
+int	tmp_path(char *tmp, size_t cap, const char *name);
+
 /* Read a secret from stdin, echo off on a terminal (plan_gen.c); NULL: EOF. */
 char	*ask_secret(const char *prompt);
 /* A line asked, def on an empty one, NULL at EOF; the caller frees. */

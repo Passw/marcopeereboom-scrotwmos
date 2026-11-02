@@ -122,7 +122,7 @@
 /* Where rescue mounts the ESP for the update (fill.c makes it). */
 #define UPGRADE_EFI		"/efi"
 /* A fetched release, until it is read. */
-#define UPGRADE_FETCH_TEMPLATE	"/tmp/.swmrelXXXXXX"
+#define UPGRADE_FETCH_TEMPLATE	".swmrelXXXXXX"
 /* A device path: "/dev/" and a 255-byte name. */
 #define UPGRADE_DEV_MAX		300
 /* A loop device's name, before its number. */
@@ -930,7 +930,7 @@ creds(const char *file, int lo, int hi, char *user[UPGRADE_SLOTS],
 static uint8_t *
 release_read(const char *rel, const char *what, size_t *len)
 {
-	char		 tmp[] = UPGRADE_FETCH_TEMPLATE, max[32], fetch[64];
+	char		 tmp[PATH_MAX], max[32], fetch[64];
 	uint8_t		*img;
 	int		 fd;
 
@@ -940,6 +940,8 @@ release_read(const char *rel, const char *what, size_t *len)
 		    KEYS_IMAGE_PREFIX_LEN + 1, KEYS_BOOT_BLOB_MAX -
 		    KEYS_BLOB_OVERHEAD, len));
 	(void)snprintf(fetch, sizeof(fetch), "fetch %s", what);
+	if (tmp_path(tmp, sizeof(tmp), UPGRADE_FETCH_TEMPLATE) != 0)
+		return (NULL);
 	if ((fd = mkstemp(tmp)) < 0) {
 		warn("mkstemp");
 		return (NULL);
@@ -1187,7 +1189,7 @@ own_repo(const char *esp, int kernels, char **p)
 
 /*
  * update's VM kernels: given, an http(s) URL fetched into a private
- * directory made in tmp (sizeof(UPGRADE_FETCH_TEMPLATE); "" when none,
+ * directory made in tmp (PATH_MAX; "" when none,
  * else the caller removes it), or a path; none given, own_repo's.  The
  * directory, or NULL said.
  */
@@ -1199,8 +1201,10 @@ kernels_src(const char *esp, const char *given, char **p, char *tmp)
 		return (own_repo(esp, 1, p));
 	if (strncmp(given, "https://", 8) == 0 ||
 	    strncmp(given, "http://", 7) == 0) {
-		(void)strlcpy(tmp, UPGRADE_FETCH_TEMPLATE,
-		    sizeof(UPGRADE_FETCH_TEMPLATE));
+		if (tmp_path(tmp, PATH_MAX, UPGRADE_FETCH_TEMPLATE) != 0) {
+			tmp[0] = '\0';
+			return (NULL);
+		}
 		if (mkdtemp(tmp) == NULL) {
 			warn("mkdtemp");
 			tmp[0] = '\0';
@@ -1349,7 +1353,7 @@ cmd_upgrade(int argc, char **argv)
 	struct keys_image_hdr	 hs;
 	uint8_t			*stub = NULL;
 	size_t			 stublen = 0;
-	char			 ktmp[sizeof(UPGRADE_FETCH_TEMPLATE)] = "";
+	char			 ktmp[PATH_MAX] = "";
 	char			*rk[4] = { NULL, NULL, NULL, NULL };
 	size_t			 rklen[4] = { 0, 0, 0, 0 };
 	uint8_t			*img = NULL;
@@ -5946,7 +5950,7 @@ cmd_add(int argc, char **argv)
 	char		*end;
 	char		 dev[UPGRADE_DEV_MAX], *p;
 	char		 top[PATH_MAX], *ownp = NULL, *asked = NULL;
-	char		*kernp = NULL, ktmp[sizeof(UPGRADE_FETCH_TEMPLATE)] = "";
+	char		*kernp = NULL, ktmp[PATH_MAX] = "";
 	const char	*passfile = NULL, *esp = NULL, *efi, *kgiven = NULL;
 	size_t		 ulen = 0, plen = 0;
 	int		 i, n, rc = 1, shut = strcmp(argv[0], "close") == 0;

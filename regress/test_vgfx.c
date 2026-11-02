@@ -1864,7 +1864,9 @@ test_import(void)
 	n = vf->ncalls;
 	before = srv_fds();
 	drop(5);
-	tally_check(sync_point() && calls_of(n, VF_UNREF) == 1 &&
+	/* The fence goes out before the same pass reads the DROP: a second. */
+	tally_check(sync_point() && sync_point() &&
+	    calls_of(n, VF_UNREF) == 1 &&
 	    call_is(n, VF_UNREF, 40, 0) && srv_fds() == before - 1,
 	    "DROP: the blob unreferenced, its object gone from the guest's "
 	    "context, the descriptor closed");

@@ -63,6 +63,7 @@ PLAN=59
 [ -x "$SWMTOOL" ] || skip "swmtool not built (make -C installer)"
 
 W=$(mktemp -d "${TMPDIR:-/tmp}/plangen.XXXXXX")
+export TMPDIR="$W"
 trap 'rm -rf "$W"' EXIT
 trap 'exit 1' INT TERM HUP
 # One blank 64 GiB fixed disk, sdz, with its model.
@@ -138,7 +139,7 @@ printf '%s\n' \
     "" "" rescue "" "" \
     decoy "" orchid guest "" mpv "" \
     "" > "$W/dom0.in"
-_ls0=$(ls -d /tmp/swmrepo.* 2>/dev/null)
+_ls0=$(ls -d "$W"/swmrepo.* 2>/dev/null)
 wizard "$W/dom0.in" "$W/dom0.out" "$W/dom0.plan"
 [ "$_rc" = 0 ] && grep -qx "The plan is valid." "$W/dom0.out" &&
     pass "dom0: the wizard writes a plan that validates" ||
@@ -217,7 +218,7 @@ grep -q "'htop mpv' will not do: a package name" "$W/dom0.out" &&
     grep -qx "world_apps\[ab\]	= htop,mpv" "$W/dom0.plan" &&
     grep -qx "world_apps\[rescue\]	= " "$W/dom0.plan" &&
     grep -qx "world_apps\[orchid\]	= mpv" "$W/dom0.plan" &&
-    [ "$(ls -d /tmp/swmrepo.* 2>/dev/null)" = "$_ls0" ] &&
+    [ "$(ls -d "$W"/swmrepo.* 2>/dev/null)" = "$_ls0" ] &&
     pass "dom0: a package not in the repo is asked again; empty is none" ||
     { show "$W/dom0.out"; fail "dom0: the other packages are wrong"; }
 grep -q "does not say what it is" "$W/dom0.out" &&

@@ -2467,7 +2467,6 @@ $(OK)/cover: $(BUILD_TREE) $(SRC_TREE) | $(OK)
 
 check: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(X86_TESTS) $(B)/mkkeys $(B)/keys_open_disk swmtool-test $(OKS)
 
-.NOTPARALLEL: check
 
 check-clean:
 	rm -rf $(OK)

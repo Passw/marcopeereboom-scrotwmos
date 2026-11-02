@@ -81,7 +81,7 @@ cflags:
 	@echo $(TREE_LEVEL) $(TREE_CFLAGS)
 
 test: $(BUILDDIR)/man.lint libswm libbus libsession libcompat libkeys swmtool swm-ntp scrotwmd
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check
+	cd regress && $(MAKE) -Otarget BUILDDIR=$(BUILDDIR) check
 
 # The man pages: mandoc's lint, warnings and up, fails the build; run
 # again when a page changes.

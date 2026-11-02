@@ -2488,7 +2488,7 @@ stall_dumpable(const char *log, char *uv[])
 	    WEXITSTATUS(st) == 1 && logged(log, "fetch the release failed"));
 }
 
-/* How many fetched releases /tmp holds (swmtool update-boot's temp files). */
+/* How many fetched releases the run's TMPDIR holds (update-boot's). */
 static int
 fetched_left(void)
 {
@@ -2496,7 +2496,7 @@ fetched_left(void)
 	DIR		*d;
 	int		 n = 0;
 
-	if ((d = opendir("/tmp")) == NULL)
+	if ((d = opendir(dir)) == NULL)
 		return (-1);
 	while ((de = readdir(d)) != NULL)
 		if (strncmp(de->d_name, ".swmrel", 7) == 0)
@@ -6863,6 +6863,8 @@ main(int argc, char **argv)
 	if (mkdtemp(dir) == NULL)
 		err(1, "mkdtemp");
 	(void)chmod(dir, 0755);
+	if (setenv("TMPDIR", dir, 1) != 0)
+		err(1, "setenv");
 	fw_fixture();
 	if (atexit(cleanup) != 0)
 		err(1, "atexit");
