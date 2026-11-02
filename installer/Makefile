@@ -70,7 +70,7 @@ PROGDIR = $(patsubst %/,%,$(dir $(PROG)))
 # where libc has closefrom) rather than linking the libcompat archive, as
 # are dom0_fstab.c, session_caps.c and dmcrypt.c rather than the
 # libsession archive.
-SRCS = swmtool.c install.c answer.c plan.c plan_gen.c disk.c execute.c provision.c appliance.c fill.c kernels.c firmware.c upgrade.c release.c ../lib/libdigest/sha256.c ../lib/libsignify/verify.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c ../lib/libcompat/closefrom.c ../lib/libcompat/timingsafe.c ../lib/libsession/beneath.c ../lib/libsession/session_rw.c ../lib/libsession/kernel_blob.c ../lib/libsession/dmcrypt.c ../lib/libsession/dom0_fstab.c ../lib/libsession/session_caps.c ../lib/libsession/gpu.c ../lib/libsession/sysfs.c ../lib/libsession/mon_points.c ../lib/libsession/backup_vm.c ../lib/libsession/mon_place.c ../lib/libsession/seccomp.c ../lib/libsession/mon_tm.c
+SRCS = swmtool.c install.c answer.c plan.c plan_gen.c disk.c execute.c provision.c appliance.c fill.c kernels.c firmware.c upgrade.c release.c ../lib/libdigest/sha256.c ../lib/libsignify/verify.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c ../lib/libcompat/closefrom.c ../lib/libcompat/timingsafe.c ../lib/libcompat/rw.c ../lib/libsession/beneath.c ../lib/libsession/session_rw.c ../lib/libsession/kernel_blob.c ../lib/libsession/dmcrypt.c ../lib/libsession/dom0_fstab.c ../lib/libsession/session_caps.c ../lib/libsession/gpu.c ../lib/libsession/sysfs.c ../lib/libsession/mon_points.c ../lib/libsession/backup_vm.c ../lib/libsession/mon_place.c ../lib/libsession/seccomp.c ../lib/libsession/mon_tm.c
 
 # libkeys: the keys.wrap / keys_data_key hierarchy provision.c derives the
 # world master and image volume keys from.  Its own Makefile builds the

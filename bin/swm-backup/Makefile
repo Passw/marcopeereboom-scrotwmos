@@ -26,11 +26,12 @@ CFLAGS += -MMD -MP
 LDFLAGS += -static -pthread -Wl,--gc-sections
 
 # The bus's port, the agent's scan (lib/libbus/bus_port.c), the one
-# beneath rule and the whole read and write (lib/libsession).
+# beneath rule (lib/libsession) and the whole read and write
+# (lib/libcompat).
 vpath bus_port.c ../../lib/libbus
 vpath beneath.c ../../lib/libsession
-vpath session_rw.c ../../lib/libsession
-SRCS = main.c serve.c place.c bus_port.c beneath.c session_rw.c
+vpath rw.c ../../lib/libcompat
+SRCS = main.c serve.c place.c bus_port.c beneath.c rw.c
 OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
 
 PROG = $(B)/swm-backup

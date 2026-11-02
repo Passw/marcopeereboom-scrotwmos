@@ -4198,7 +4198,7 @@ add_nvidia_conf(const char *mnt)
 	    O_CLOEXEC)) >= 0 && mkdir_beneath(root, "etc/xbps.d", 0755) == 0 &&
 	    (fd = openat_beneath(root, "etc/xbps.d/" ROOT_NVIDIA_FILE,
 	    O_WRONLY | O_CREAT | O_TRUNC, 0644, 0)) >= 0 &&
-	    session_writen(fd, conf, strlen(conf), NULL) == 0)
+	    write_exact(fd, conf, strlen(conf), NULL) == 0)
 		rc = 0;
 	if (rc != 0)
 		warn("the root's xbps config");

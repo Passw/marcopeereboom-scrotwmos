@@ -248,8 +248,7 @@ $(B)/test_disk: private CFLAGS += -D_GNU_SOURCE
 # The plan executor's mechanics (write, exec, stop-on-fail, stdin), no
 # disk.  Links execute.c (and plan.c for plan_free).
 $(B)/test_execute: ../installer/execute.c ../installer/plan.c \
-    ../lib/libsession/session_rw.c ../lib/libsession/beneath.c $(LIBCOMPAT) \
-    ../installer/install.h
+    ../lib/libsession/beneath.c $(LIBCOMPAT) ../installer/install.h
 $(B)/test_execute: private CFLAGS += -D_GNU_SOURCE
 
 # The keys.wrap boot-crypto core, against libkeys (OpenBSD crypto).
@@ -293,7 +292,8 @@ $(B)/test_wl_screen: ../bin/swm-wl/wl_screen.c ../bin/swm-wl/wl_scene.c \
     ../bin/swm-wl/wl_import.c ../bin/swm-wl/wl_fbuf.c \
     ../bin/swm-wl/wl_fchan.c ../bin/swm-wl/wl_log.c \
     ../bin/swm-wl/wl_dmabuf.c ../lib/libsession/net_rec.c \
-    ../lib/libsession/session_rw.c $(LIBBUS) ../bin/swm-wl/wl_screen.h ../bin/swm-wl/wl_scene.h \
+    ../lib/libsession/session_rw.c $(LIBBUS) $(LIBCOMPAT) \
+    ../bin/swm-wl/wl_screen.h ../bin/swm-wl/wl_scene.h \
     ../bin/swm-wl/wl_import.h ../bin/swm-wl/wl_fbuf.h \
     ../bin/swm-wl/wl_fchan.h ../bin/swm-wl/wl_dmabuf.h ../vmm/vgpu_frame.h
 $(B)/test_wl_screen: private CFLAGS += $(WLR_CFLAGS) $$(pkg-config --cflags \
@@ -544,7 +544,7 @@ $(B)/test_appliance: test_appliance.c $(RO)/tally.o $(APPLIANCE_SRCS) ../install
 	$(CC) $(CFLAGS) $(APPLIANCE_TEST_KEY) -DREGRESS_DIR=\"$(CURDIR)\" -D_GNU_SOURCE $(LDFLAGS) -o $@ test_appliance.c $(RO)/tally.o $(APPLIANCE_SRCS) $(APPLIANCE_SIG) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
 
 $(B)/test_firmware: ../installer/firmware.c ../lib/libsession/beneath.c \
-    ../lib/libsession/session_rw.c ../installer/execute.c $(LIBKEYS) \
+    ../installer/execute.c $(LIBKEYS) \
     $(LIBCOMPAT) ../installer/firmware.h ../installer/install.h
 $(B)/test_firmware: private CFLAGS += -D_GNU_SOURCE
 
@@ -2765,9 +2765,8 @@ check-install: $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/swm-wl/swm-wl
 # encrypted-boot test (LUKS passphrase at GRUB/dracut) and the swmstub
 # test (username/password at the stub).  C, so the regress tree needs no
 # interpreter.
-$(B)/qemu_console: qemu_console.c ../lib/libsession/session_rw.c | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ qemu_console.c \
-	    ../lib/libsession/session_rw.c
+$(B)/qemu_console: qemu_console.c ../lib/libcompat/rw.c | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ qemu_console.c ../lib/libcompat/rw.c
 
 # Boots the installed image under qemu/OVMF and reads the serial console.
 # Test box only (root, kvm, edk2, a repo); skips cleanly otherwise.
@@ -2779,8 +2778,8 @@ check-boot: $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/scrotwmd/scrotwmd \
 # mkkeys lays a test ESP through the installer's provisioner (provision.c)
 # and reads back what a harness needs the way the stub does: the stub
 # unwraps what the installer writes, and the round trip is the test.
-$(B)/mkkeys: mkkeys.c ../installer/provision.c ../installer/execute.c ../lib/libsession/session_rw.c ../lib/libsession/beneath.c ../installer/install.h ../installer/provision.h ../lib/libkeys/keys.h ../lib/libsession/session.h $(LIBKEYS) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ mkkeys.c ../installer/provision.c ../installer/execute.c ../lib/libsession/session_rw.c ../lib/libsession/beneath.c $(LIBKEYS) $(COMPAT)
+$(B)/mkkeys: mkkeys.c ../installer/provision.c ../installer/execute.c ../lib/libsession/beneath.c ../installer/install.h ../installer/provision.h ../lib/libkeys/keys.h ../lib/libsession/session.h $(LIBKEYS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ mkkeys.c ../installer/provision.c ../installer/execute.c ../lib/libsession/beneath.c $(LIBKEYS) $(COMPAT)
 
 # The host tools the appliance proof drives (make check-appliance): the
 # serial console driver, the RAM scan, the stub-way key reader, and the

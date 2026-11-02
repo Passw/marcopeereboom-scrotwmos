@@ -1,4 +1,4 @@
-# libcompat — what a libc may lack; empty objects where it does not
+# libcompat — what a libc may lack, and the few helpers every program links
 #
 # Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
 #
@@ -21,7 +21,7 @@ CFLAGS += $(TREE_CFLAGS)
 
 B = $(BUILDDIR)/lib/libcompat
 
-SRCS = strl.c timingsafe.c closefrom.c mount_api.c fparseln.c
+SRCS = strl.c timingsafe.c closefrom.c mount_api.c fparseln.c rw.c
 OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
 LIB = $(B)/libcompat.a
 

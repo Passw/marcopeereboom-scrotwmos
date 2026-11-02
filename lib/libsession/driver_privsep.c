@@ -139,9 +139,9 @@ privsep_call(uint32_t op, const void *body, size_t blen, void *reply,
 	cmd.magic = HELPER_MAGIC_REQ;
 	cmd.version = HELPER_VERSION;
 	cmd.op = op;
-	if (session_writen(privsep_monitor_fd, &cmd, sizeof(cmd), NULL) != 0 ||
+	if (write_exact(privsep_monitor_fd, &cmd, sizeof(cmd), NULL) != 0 ||
 	    (blen > 0 &&
-	    session_writen(privsep_monitor_fd, body, blen, NULL) != 0) ||
+	    write_exact(privsep_monitor_fd, body, blen, NULL) != 0) ||
 	    recv_resp(privsep_monitor_fd, &resp, &fd, NULL) != 0) {
 		(void)snprintf(err, errlen, "the monitor did not answer");
 		return (-1);
@@ -154,9 +154,9 @@ privsep_call(uint32_t op, const void *body, size_t blen, void *reply,
 	}
 	/* Its words or its record cut short: it went away mid-answer. */
 	if ((resp.errlen > 0 &&
-	    session_readn(privsep_monitor_fd, msg, resp.errlen, NULL) != 0) ||
+	    read_exact(privsep_monitor_fd, msg, resp.errlen, NULL) != 0) ||
 	    (resp.status == 0 && resp.errlen == 0 && rlen > 0 &&
-	    session_readn(privsep_monitor_fd, reply, rlen, NULL) != 0)) {
+	    read_exact(privsep_monitor_fd, reply, rlen, NULL) != 0)) {
 		(void)snprintf(err, errlen, "the monitor did not answer");
 		return (-1);
 	}
@@ -223,10 +223,10 @@ privsep_create(struct session_config *cfg)
 	cmd.version = HELPER_VERSION;
 	cmd.op = HELPER_OP_CREATE;
 
-	if (session_writen(privsep_monitor_fd, &cmd, sizeof(cmd), NULL) != 0 ||
-	    session_writen(privsep_monitor_fd, &hdr, sizeof(hdr), NULL) != 0 ||
+	if (write_exact(privsep_monitor_fd, &cmd, sizeof(cmd), NULL) != 0 ||
+	    write_exact(privsep_monitor_fd, &hdr, sizeof(hdr), NULL) != 0 ||
 	    (strtab_len > 0 &&
-	    session_writen(privsep_monitor_fd, strtab, strtab_len,
+	    write_exact(privsep_monitor_fd, strtab, strtab_len,
 	    NULL) != 0)) {
 		warnx("driver-privsep: failed to send create request");
 		free(strtab);
@@ -276,7 +276,7 @@ privsep_create(struct session_config *cfg)
 		}
 		errbuf[0] = '\0';
 		if (resp.errlen > 0)
-			(void)session_readn(privsep_monitor_fd, errbuf,
+			(void)read_exact(privsep_monitor_fd, errbuf,
 			    resp.errlen, NULL);
 		errbuf[resp.errlen] = '\0';
 		warnx("driver-privsep: monitor error: %s", errbuf);
@@ -390,8 +390,8 @@ privsep_screen_verify(const char *pass)
 		return (-1);
 	}
 
-	if (session_writen(privsep_monitor_fd, &cmd, sizeof(cmd), NULL) != 0 ||
-	    session_writen(privsep_monitor_fd, &body, sizeof(body),
+	if (write_exact(privsep_monitor_fd, &cmd, sizeof(cmd), NULL) != 0 ||
+	    write_exact(privsep_monitor_fd, &body, sizeof(body),
 	    NULL) != 0) {
 		explicit_bzero(&body, sizeof(body));
 		warnx("driver-privsep: failed to send screen-verify request");

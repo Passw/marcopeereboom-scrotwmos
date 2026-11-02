@@ -2460,7 +2460,7 @@ gfx_close(void *ctx, int fd)
 static void
 gfx_put(int fd, const uint8_t *p, size_t n)
 {
-	if (session_writen(fd, p, n, NULL) != 0)
+	if (write_exact(fd, p, n, NULL) != 0)
 		_exit(1);
 }
 

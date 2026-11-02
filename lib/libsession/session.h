@@ -40,6 +40,7 @@
 #include <string.h>	/* strlen */
 
 #include "lib/libsession/session_uid.h"	/* SESSION_SHARE_PEERS_MAX */
+#include "lib/libcompat/rw.h"	/* read_exact, write_exact */
 
 /*
  * Where a session's network comes from, the monitor's to pick.  0 is
@@ -1111,18 +1112,6 @@ int	session_rootfs_pin(const char *path, const char *store, int *pin,
 	    char *errbuf, size_t errlen);
 /* A container may root on "/": a dev build that allows it. */
 int	session_host_rootfs_ok(void);
-
-/*
- * Exactly n bytes read into buf, or written from it: EINTR is retried,
- * unless *quit (NULL for never) says the process is ending -- the
- * monitor's shutdown deadline is not parked by a peer wedged
- * mid-message.  A short read is EOF, a timeout's EAGAIN the hangup it
- * is.  0, or -1.
- */
-int	session_readn(int fd, void *buf, size_t n,
-	    const volatile sig_atomic_t *quit);
-int	session_writen(int fd, const void *buf, size_t n,
-	    const volatile sig_atomic_t *quit);
 
 /*
  * The pinned root's tree, for cfg, a check only (nothing is made): the

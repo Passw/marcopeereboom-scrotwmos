@@ -241,7 +241,7 @@ write_new_at(int dirfd, const char *name, const uint8_t *buf, size_t len)
 		warn("create %s", name);
 		return (-1);
 	}
-	if (session_writen(fd, buf, len, NULL) != 0 || fsync(fd) != 0) {
+	if (write_exact(fd, buf, len, NULL) != 0 || fsync(fd) != 0) {
 		warn("write %s", name);
 		(void)close(fd);
 		(void)unlinkat(dirfd, name, 0);
@@ -277,7 +277,7 @@ provision_read(int dirfd, const char *path, const char *what, size_t min,
 		warn("malloc");
 		goto fail;
 	}
-	if (session_readn(fd, buf, (size_t)sb.st_size, NULL) != 0) {
+	if (read_exact(fd, buf, (size_t)sb.st_size, NULL) != 0) {
 		warnx("%s: short read", what);
 		goto fail;
 	}
@@ -320,7 +320,7 @@ provision_replace_at(int dirfd, const char *name, const uint8_t *buf,
 		warn("create a blob");
 		return (-1);
 	}
-	if (session_writen(fd, buf, len, NULL) != 0 || fsync(fd) != 0) {
+	if (write_exact(fd, buf, len, NULL) != 0 || fsync(fd) != 0) {
 		warn("write a blob");
 		goto fail;
 	}

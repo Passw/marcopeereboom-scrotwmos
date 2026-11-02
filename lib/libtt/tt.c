@@ -1224,7 +1224,7 @@ monitor_place_fork(struct place_job *j, int ch, int bus)
 		_exit(PLACE_FAILED);
 	(void)place_run(&vm, j, &o);
 	explicit_bzero(j, sizeof(*j));
-	(void)session_writen(PLACE_FD_CH, &o, sizeof(o), NULL);
+	(void)write_exact(PLACE_FD_CH, &o, sizeof(o), NULL);
 	_exit(o.code);
 }
 
@@ -1561,7 +1561,7 @@ monitor_anchor_fork(struct tt *t, int ch, int sfd, int pfd,
 	closefrom(6);
 	if (place_anchor_move(4, POINTS_ANCHOR, 5, &na) != 0)
 		_exit(1);
-	_exit(session_writen(3, &na, sizeof(na), NULL) == 0 ? 0 : 1);
+	_exit(write_exact(3, &na, sizeof(na), NULL) == 0 ? 0 : 1);
 }
 
 /* The copy's point file closed: its job's end. */
@@ -1771,7 +1771,7 @@ monitor_rewrap_fork(struct keys_place *p, const char *pass, int ch)
 	memcpy(o.master, p->master, sizeof(o.master));
 	o.gen = p->gen;
 	explicit_bzero(p, sizeof(*p));
-	(void)session_writen(PLACE_FD_CH, &o, sizeof(o), NULL);
+	(void)write_exact(PLACE_FD_CH, &o, sizeof(o), NULL);
 	explicit_bzero(&o, sizeof(o));
 	_exit(0);
 }
@@ -2239,7 +2239,7 @@ monitor_open_fork(int ch, int dfd, int nsfd, const char *name,
 			o.code = 0;
 	}
 	explicit_bzero(key, KEYS_HOME_KEY_LEN);
-	(void)session_writen(OPEN_FD_CH, &o, sizeof(o), NULL);
+	(void)write_exact(OPEN_FD_CH, &o, sizeof(o), NULL);
 	_exit(0);
 }
 
@@ -2499,8 +2499,8 @@ monitor_list_fork(int ch, int nsfd, const char *path, uint32_t off)
 			o.row[o.n++] = r[i];
 		code = 0;
 	}
-	(void)session_writen(LIST_FD_CH, &code, sizeof(code), NULL);
-	(void)session_writen(LIST_FD_CH, code == 0 ? (void *)&o : (void *)why,
+	(void)write_exact(LIST_FD_CH, &code, sizeof(code), NULL);
+	(void)write_exact(LIST_FD_CH, code == 0 ? (void *)&o : (void *)why,
 	    code == 0 ? sizeof(o) : sizeof(why), NULL);
 	_exit(0);
 }

@@ -38,7 +38,7 @@
 #include "installer/appliance.h"
 #include "installer/install.h"
 #include "installer/provision.h"
-#include "lib/libsession/session.h"	/* session_writen */
+#include "lib/libsession/session.h"	/* write_exact */
 #include "lib/libkeys/keys.h"
 
 #include <sys/stat.h>
@@ -131,7 +131,7 @@ release_write(const char *path, const uint8_t *buf, size_t len)
 		free(tmp);
 		return (-1);
 	}
-	if (fchmod(fd, 0644) != 0 || session_writen(fd, buf, len, NULL) != 0 ||
+	if (fchmod(fd, 0644) != 0 || write_exact(fd, buf, len, NULL) != 0 ||
 	    fsync(fd) != 0)
 		warn("%s", tmp);
 	else if (link(tmp, path) != 0)

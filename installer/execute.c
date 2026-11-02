@@ -25,7 +25,7 @@
 
 #include "installer/install.h"
 #include "lib/libsession/beneath.h"
-#include "lib/libsession/session.h"	/* session_writen */
+#include "lib/libsession/session.h"	/* write_exact */
 #include "lib/libcompat/closefrom.h"
 
 #include <sys/mman.h>
@@ -190,7 +190,7 @@ run_cmd(const struct step *s, char *const envp[])
 	/* Parent: feed input, then reap. */
 	if (s->input != NULL) {
 		(void)close(pfd[0]);
-		if (session_writen(pfd[1], s->input, strlen(s->input),
+		if (write_exact(pfd[1], s->input, strlen(s->input),
 		    NULL) != 0)
 			warn("write to %s", s->argv[0]);
 		(void)close(pfd[1]);
@@ -222,7 +222,7 @@ write_file(const struct step *s)
 		warn("open %s", s->path);
 		return (-1);
 	}
-	if (session_writen(fd, s->content, strlen(s->content), NULL) != 0) {
+	if (write_exact(fd, s->content, strlen(s->content), NULL) != 0) {
 		warn("write %s", s->path);
 		(void)close(fd);
 		return (-1);

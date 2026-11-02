@@ -506,13 +506,13 @@ static volatile sig_atomic_t	monitor_quit;
 static int
 readn(int fd, void *buf, size_t n)
 {
-	return (session_readn(fd, buf, n, &monitor_quit));
+	return (read_exact(fd, buf, n, &monitor_quit));
 }
 
 static int
 writen(int fd, const void *buf, size_t n)
 {
-	return (session_writen(fd, buf, n, &monitor_quit));
+	return (write_exact(fd, buf, n, &monitor_quit));
 }
 
 /*

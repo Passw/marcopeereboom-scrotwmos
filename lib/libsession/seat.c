@@ -27,7 +27,7 @@
 #define _GNU_SOURCE		/* struct ucred, SO_PEERCRED */
 
 #include "lib/libsession/seat.h"
-#include "lib/libsession/session.h"	/* session_readn, session_writen */
+#include "lib/libsession/session.h"	/* read_exact, write_exact */
 #include "lib/libsession/seat_proto.h"
 #include "lib/libsession/net_rec.h"
 
@@ -271,7 +271,7 @@ seat_send_bare(int fd, uint16_t opcode)
 
 	hdr.opcode = opcode;
 	hdr.size = 0;
-	return (session_writen(fd, &hdr, sizeof(hdr), NULL));
+	return (write_exact(fd, &hdr, sizeof(hdr), NULL));
 }
 
 static int
@@ -283,9 +283,9 @@ seat_send_error(int fd, int code)
 	hdr.opcode = SEAT_SERVER_ERROR;
 	hdr.size = sizeof(body);
 	body.error_code = code;
-	if (session_writen(fd, &hdr, sizeof(hdr), NULL) != 0)
+	if (write_exact(fd, &hdr, sizeof(hdr), NULL) != 0)
 		return (-1);
-	return (session_writen(fd, &body, sizeof(body), NULL));
+	return (write_exact(fd, &body, sizeof(body), NULL));
 }
 
 /*
@@ -330,9 +330,9 @@ seat_send_opened(int fd)
 	hdr.opcode = SEAT_SERVER_SEAT_OPENED;
 	hdr.size = (uint16_t)(sizeof(body) + sizeof(name));
 
-	if (session_writen(fd, &hdr, sizeof(hdr), NULL) != 0 ||
-	    session_writen(fd, &body, sizeof(body), NULL) != 0 ||
-	    session_writen(fd, name, sizeof(name), NULL) != 0)
+	if (write_exact(fd, &hdr, sizeof(hdr), NULL) != 0 ||
+	    write_exact(fd, &body, sizeof(body), NULL) != 0 ||
+	    write_exact(fd, name, sizeof(name), NULL) != 0)
 		return (-1);
 	return (0);
 }
@@ -346,12 +346,12 @@ seat_handle_open_device(int fd, uint16_t size)
 
 	if (size < sizeof(req) || size - sizeof(req) > sizeof(path))
 		return (-1);
-	if (session_readn(fd, &req, sizeof(req), NULL) != 0)
+	if (read_exact(fd, &req, sizeof(req), NULL) != 0)
 		return (-1);
 	if (req.path_len != size - sizeof(req) ||
 	    req.path_len == 0 || req.path_len > sizeof(path))
 		return (-1);
-	if (session_readn(fd, path, req.path_len, NULL) != 0)
+	if (read_exact(fd, path, req.path_len, NULL) != 0)
 		return (-1);
 
 	/* The client declares a length; we insist on the terminator. */
@@ -381,7 +381,7 @@ seat_handle_close_device(int fd, uint16_t size)
 	struct seat_proto_close_device	req;
 
 	if (size != sizeof(req) ||
-	    session_readn(fd, &req, sizeof(req), NULL) != 0)
+	    read_exact(fd, &req, sizeof(req), NULL) != 0)
 		return (-1);
 	if (seat_device_del(req.device_id) != 0)
 		return (seat_send_error(fd, ENOENT));
@@ -397,7 +397,7 @@ seat_drain(int fd, uint16_t size)
 
 	while (size > 0) {
 		n = size > sizeof(buf) ? sizeof(buf) : size;
-		if (session_readn(fd, buf, n, NULL) != 0)
+		if (read_exact(fd, buf, n, NULL) != 0)
 			return (-1);
 		size -= (uint16_t)n;
 	}
@@ -506,7 +506,7 @@ seat_server_dispatch(int client_fd)
 {
 	struct seat_proto_header	hdr;
 
-	if (session_readn(client_fd, &hdr, sizeof(hdr), NULL) != 0)
+	if (read_exact(client_fd, &hdr, sizeof(hdr), NULL) != 0)
 		return (-1);
 
 	switch (hdr.opcode) {
@@ -542,7 +542,7 @@ seat_server_dispatch(int client_fd)
 		struct seat_proto_switch_session	req;
 
 		if (hdr.size != sizeof(req) ||
-		    session_readn(client_fd, &req, sizeof(req), NULL) != 0)
+		    read_exact(client_fd, &req, sizeof(req), NULL) != 0)
 			return (-1);
 		/*
 		 * Without a VT there is nothing to switch to, and

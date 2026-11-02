@@ -28,7 +28,7 @@
 #include "installer/appliance.h"
 #include "lib/libdigest/sha256.h"
 #include "lib/libsession/kernel_blob.h"
-#include "lib/libsession/session.h"	/* session_writen */
+#include "lib/libsession/session.h"	/* write_exact */
 #include "lib/libsignify/verify.h"
 
 #include <sys/stat.h>
@@ -287,7 +287,7 @@ unzstd(int zfd, int fd, uint64_t size, char hex[SHA256_HEX],
 				    "bytes", what, (unsigned long long)size);
 				goto out;
 			}
-			if (session_writen(fd, obuf, out.pos, NULL) != 0) {
+			if (write_exact(fd, obuf, out.pos, NULL) != 0) {
 				warn("kernels: %s", what);
 				goto out;
 			}

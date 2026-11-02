@@ -15,6 +15,7 @@
  */
 
 #include "lib/libbus/bus_conn.h"
+#include "lib/libcompat/rw.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -28,33 +29,6 @@
 
 /* Timeout for poll() when EAGAIN on a nonblocking write (ms). */
 #define WRITE_POLL_TIMEOUT_MS	1000
-
-/*
- * Read exactly len bytes.  Returns 0 on success, -1 on error/EOF.
- */
-static int
-readn(int fd, void *buf, size_t len)
-{
-	uint8_t		*p;
-	size_t		 left;
-	ssize_t		 n;
-
-	p = buf;
-	left = len;
-	while (left > 0) {
-		n = read(fd, p, left);
-		if (n < 0) {
-			if (errno == EINTR)
-				continue;
-			return (-1);
-		}
-		if (n == 0)
-			return (-1);	/* EOF */
-		p += n;
-		left -= (size_t)n;
-	}
-	return (0);
-}
 
 /*
  * A nonblocking socket waited on, up to WRITE_POLL_TIMEOUT_MS, until it
@@ -308,7 +282,7 @@ bus_conn_recv(struct bus_conn *conn, struct bus_msg *msg)
 {
 	memset(msg, 0, sizeof(*msg));
 
-	if (readn(conn->fd, &msg->hdr, sizeof(msg->hdr)) != 0)
+	if (read_exact(conn->fd, &msg->hdr, sizeof(msg->hdr), NULL) != 0)
 		return (-1);
 
 	if (bus_msg_validate(&msg->hdr, BUS_MAX_PAYLOAD) != 0)
@@ -322,7 +296,8 @@ bus_conn_recv(struct bus_conn *conn, struct bus_msg *msg)
 	 * — a stream desync that an attacker can exploit.
 	 */
 	if (msg->hdr.len > 0) {
-		if (readn(conn->fd, &msg->u, (size_t)msg->hdr.len) != 0)
+		if (read_exact(conn->fd, &msg->u, (size_t)msg->hdr.len,
+		    NULL) != 0)
 			return (-1);
 	}
 
@@ -599,9 +574,9 @@ bus_conn_recv_fd(struct bus_conn *conn, struct bus_msg *msg, int *fd)
 
 		nread = (size_t)n;
 		if (nread < sizeof(msg->hdr)) {
-			if (readn(conn->fd,
+			if (read_exact(conn->fd,
 			    (uint8_t *)&msg->hdr + nread,
-			    sizeof(msg->hdr) - nread) != 0)
+			    sizeof(msg->hdr) - nread, NULL) != 0)
 				goto fail;
 		}
 	}
@@ -611,7 +586,8 @@ bus_conn_recv_fd(struct bus_conn *conn, struct bus_msg *msg, int *fd)
 
 	/* Read payload. */
 	if (msg->hdr.len > 0) {
-		if (readn(conn->fd, &msg->u, (size_t)msg->hdr.len) != 0)
+		if (read_exact(conn->fd, &msg->u, (size_t)msg->hdr.len,
+		    NULL) != 0)
 			goto fail;
 	}
 

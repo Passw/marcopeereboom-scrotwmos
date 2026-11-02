@@ -169,7 +169,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "lib/libsession/session.h"
+#include "lib/libcompat/rw.h"
 
 #define READ_CHUNK	4096
 /* 27 fixed (kvm+qmp) + 6 usb + 4 usb disk (or 2 nvme disk) + 12 viommu +
@@ -1295,9 +1295,9 @@ main(int argc, char **argv)
 					    rules[r].val : getenv(rules[r].env);
 					if (reply == NULL)
 						reply = "";
-					if (session_writen(inpipe[1], reply,
+					if (write_exact(inpipe[1], reply,
 					    strlen(reply), NULL) != 0 ||
-					    session_writen(inpipe[1], "\r", 1,
+					    write_exact(inpipe[1], "\r", 1,
 					    NULL) != 0)
 						break;
 					answers++;

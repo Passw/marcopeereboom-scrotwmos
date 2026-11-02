@@ -64,7 +64,7 @@ progress_send(void)
 	struct backup_hdr	h;
 
 	backup_hdr_set(&h, BACKUP_PROGRESS, 0);
-	(void)session_writen(port_fd, &h, sizeof(h), NULL);
+	(void)write_exact(port_fd, &h, sizeof(h), NULL);
 }
 
 static void *
@@ -114,9 +114,9 @@ reply(unsigned code, unsigned flags, uint64_t a, uint64_t b,
 	r.flags = flags;
 	r.a = a;
 	r.b = b;
-	if (session_writen(port_fd, &h, sizeof(h), NULL) != 0 ||
-	    session_writen(port_fd, &r, sizeof(r), NULL) != 0 ||
-	    (elen > 0 && session_writen(port_fd, extra, elen, NULL) != 0))
+	if (write_exact(port_fd, &h, sizeof(h), NULL) != 0 ||
+	    write_exact(port_fd, &r, sizeof(r), NULL) != 0 ||
+	    (elen > 0 && write_exact(port_fd, extra, elen, NULL) != 0))
 		return (-1);
 	return (0);
 }
@@ -424,10 +424,10 @@ serve(int port)
 	if ((pl = malloc(BACKUP_PAYLOAD_MAX)) == NULL)
 		return;
 	for (;;) {
-		if (session_readn(port_fd, &h, sizeof(h), NULL) != 0 ||
+		if (read_exact(port_fd, &h, sizeof(h), NULL) != 0 ||
 		    h.magic != BACKUP_MAGIC || h.version != BACKUP_VERSION ||
 		    h.zero != 0 || h.len > BACKUP_PAYLOAD_MAX ||
-		    session_readn(port_fd, pl, h.len, NULL) != 0)
+		    read_exact(port_fd, pl, h.len, NULL) != 0)
 			break;
 		beat_start();
 		/* A read-only place: no command that writes. */
