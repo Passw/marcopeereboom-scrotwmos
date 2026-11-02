@@ -56,3 +56,47 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 	(void)emsg;
 	return (0);
 }
+
+/* libswm's backend functions: no layer cache, no EWMH, libswm's forms. */
+void
+update_win_layer(struct swm_win *w)
+{
+	(void)w;
+}
+
+void
+update_workspaces(struct swm_screen *s)
+{
+	(void)s;
+}
+
+int
+color_lookup(struct swm_screen *s, const char *name, struct swm_color *c)
+{
+	(void)s;
+	return (color_name_lookup(name, c));
+}
+
+int
+color_pixel(struct swm_screen *s, struct swm_color *c)
+{
+	(void)s;
+	(void)c;
+	return (0);
+}
+
+char *
+spawn_color(struct swm_screen *s, int c)
+{
+	return (getcolorrgb(s, c, 0));
+}
+
+char *
+spawn_font(void)
+{
+	char	*f;
+
+	if ((f = strdup(bar_fonts)) == NULL)
+		err(1, "spawn_font: strdup");
+	return (f);
+}

@@ -148,7 +148,7 @@ TEST(swm_init_returns_context)
 {
 	struct swm_ctx	*c;
 
-	c = swm_init(NULL, NULL, NULL);
+	c = swm_init();
 	ASSERT(c != NULL);
 	swm_shutdown(c);
 }
@@ -159,7 +159,7 @@ TEST(swm_init_installs_default_keybindings)
 	struct swm_binding	*bp;
 	int			 count = 0;
 
-	c = swm_init(NULL, NULL, NULL);
+	c = swm_init();
 	RB_FOREACH(bp, swm_binding_tree, &bindings)
 		count++;
 	ASSERT(count > 0);
@@ -198,7 +198,7 @@ TEST(every_default_chord_parses_back)
 	char			 chord[128], *emsg = NULL;
 	int			 n = 0;
 
-	c = swm_init(NULL, NULL, NULL);
+	c = swm_init();
 	RB_FOREACH(bp, swm_binding_tree, &bindings) {
 		ASSERT(binding_chord(bp, chord, sizeof(chord)) == 0);
 		ASSERT(parsebinding(chord, &mod, &type, &val, &flags,
@@ -218,7 +218,7 @@ TEST(swm_init_installs_default_quirks)
 	struct swm_quirk	*qp;
 	int			 count = 0;
 
-	c = swm_init(NULL, NULL, NULL);
+	c = swm_init();
 	TAILQ_FOREACH(qp, &quirks, entry)
 		count++;
 	ASSERT(count > 0);
@@ -231,7 +231,7 @@ TEST(swm_shutdown_frees_cleanly)
 	struct swm_binding	*bp;
 	struct swm_quirk	*qp;
 
-	c = swm_init(NULL, NULL, NULL);
+	c = swm_init();
 	swm_shutdown(c);
 
 	bp = RB_ROOT(&bindings);
@@ -244,12 +244,12 @@ TEST(swm_init_double_init_shutdown)
 {
 	struct swm_ctx	*c1, *c2;
 
-	c1 = swm_init(NULL, NULL, NULL);
+	c1 = swm_init();
 	ASSERT(c1 != NULL);
 	swm_shutdown(c1);
 
 	/* Second init after shutdown must work. */
-	c2 = swm_init(NULL, NULL, NULL);
+	c2 = swm_init();
 	ASSERT(c2 != NULL);
 	swm_shutdown(c2);
 }
@@ -262,7 +262,7 @@ TEST(reload_clears_and_reinstalls_defaults)
 	struct swm_binding	*bp;
 	int			 before = 0, after = 0;
 
-	c = swm_init(NULL, NULL, NULL);
+	c = swm_init();
 
 	RB_FOREACH(bp, swm_binding_tree, &bindings)
 		before++;
@@ -282,7 +282,7 @@ TEST(reload_restores_default_quirks)
 	struct swm_quirk	*qp;
 	int			 before = 0, after = 0;
 
-	c = swm_init(NULL, NULL, NULL);
+	c = swm_init();
 
 	TAILQ_FOREACH(qp, &quirks, entry)
 		before++;
@@ -343,7 +343,7 @@ conf_parse(const char *body)
 
 TEST(conf_clean_file_parses)
 {
-	struct swm_ctx	*c = swm_init(NULL, NULL, NULL);
+	struct swm_ctx	*c = swm_init();
 
 	ASSERT_EQ(conf_parse("bar_enabled = 0\nborder_width = 2\n"), 0);
 	swm_shutdown(c);
@@ -351,7 +351,7 @@ TEST(conf_clean_file_parses)
 
 TEST(conf_unknown_option_stops_the_parse)
 {
-	struct swm_ctx	*c = swm_init(NULL, NULL, NULL);
+	struct swm_ctx	*c = swm_init();
 
 	ASSERT_EQ(conf_parse("bogus_key = 1\n"), -1);
 	swm_shutdown(c);
@@ -359,7 +359,7 @@ TEST(conf_unknown_option_stops_the_parse)
 
 TEST(conf_missing_equals_stops_the_parse)
 {
-	struct swm_ctx	*c = swm_init(NULL, NULL, NULL);
+	struct swm_ctx	*c = swm_init();
 
 	ASSERT_EQ(conf_parse("bar_enabled 0\n"), -1);
 	swm_shutdown(c);
@@ -367,7 +367,7 @@ TEST(conf_missing_equals_stops_the_parse)
 
 TEST(conf_unterminated_selector_stops_the_parse)
 {
-	struct swm_ctx	*c = swm_init(NULL, NULL, NULL);
+	struct swm_ctx	*c = swm_init();
 
 	ASSERT_EQ(conf_parse("program[term = foot\n"), -1);
 	swm_shutdown(c);
@@ -375,7 +375,7 @@ TEST(conf_unterminated_selector_stops_the_parse)
 
 TEST(conf_leading_equals_stops_the_parse)
 {
-	struct swm_ctx	*c = swm_init(NULL, NULL, NULL);
+	struct swm_ctx	*c = swm_init();
 
 	/* The empty-first-token branch: a line with no option name. */
 	ASSERT_EQ(conf_parse("= 1\n"), -1);
@@ -384,7 +384,7 @@ TEST(conf_leading_equals_stops_the_parse)
 
 TEST(conf_refused_value_stops_the_parse)
 {
-	struct swm_ctx	*c = swm_init(NULL, NULL, NULL);
+	struct swm_ctx	*c = swm_init();
 
 	/*
 	 * A known option whose handler refuses the value.  Not every
@@ -398,7 +398,7 @@ TEST(conf_refused_value_stops_the_parse)
 
 TEST(conf_clipboard)
 {
-	struct swm_ctx	*c = swm_init(NULL, NULL, NULL);
+	struct swm_ctx	*c = swm_init();
 
 
 	/* The two selections one by default; a line keeps them apart. */
@@ -406,7 +406,7 @@ TEST(conf_clipboard)
 	ASSERT_EQ(conf_parse("wayland_clipboard_sync = 0\n"), 0);
 	ASSERT_EQ(wayland_clipboard_sync, 0);
 	swm_shutdown(c);
-	c = swm_init(NULL, NULL, NULL);
+	c = swm_init();
 	ASSERT_EQ(wayland_clipboard_sync, 1);
 	/* The clipboard never leaves its session: the old policy is gone. */
 	ASSERT_EQ(conf_parse("session_clipboard[work] = allow\n"), -1);
@@ -420,7 +420,7 @@ TEST(conf_clipboard)
  */
 TEST(conf_wayland_setenv)
 {
-	struct swm_ctx	*c = swm_init(NULL, NULL, NULL);
+	struct swm_ctx	*c = swm_init();
 	pid_t		 pid;
 	int		 st;
 
@@ -452,7 +452,7 @@ TEST(conf_wayland_setenv)
 
 TEST(conf_stops_at_the_first_bad_line)
 {
-	struct swm_ctx	*c = swm_init(NULL, NULL, NULL);
+	struct swm_ctx	*c = swm_init();
 
 
 	/*
@@ -472,7 +472,7 @@ TEST(conf_stops_at_the_first_bad_line)
 
 TEST(conf_blank_and_comment_lines_are_not_errors)
 {
-	struct swm_ctx	*c = swm_init(NULL, NULL, NULL);
+	struct swm_ctx	*c = swm_init();
 
 	ASSERT_EQ(conf_parse("\n# a comment\n\n   \nbar_enabled = 0\n"), 0);
 	swm_shutdown(c);
@@ -480,7 +480,7 @@ TEST(conf_blank_and_comment_lines_are_not_errors)
 
 TEST(conf_absent_file_is_not_a_broken_file)
 {
-	struct swm_ctx	*c = swm_init(NULL, NULL, NULL);
+	struct swm_ctx	*c = swm_init();
 
 	/*
 	 * 1 for could not open, -1 for opened and did not parse.  A
@@ -495,7 +495,7 @@ TEST(conf_absent_file_is_not_a_broken_file)
 
 TEST(conf_dom0_net_values)
 {
-	struct swm_ctx	*c = swm_init(NULL, NULL, NULL);
+	struct swm_ctx	*c = swm_init();
 
 	ASSERT_EQ(dom0_net, DOM0_NET_NONE);	/* the default */
 	ASSERT_EQ(conf_parse("dom0_net = dhcp\n"), 0);
@@ -582,7 +582,7 @@ TEST(conf_early_agrees_with_the_full_parse)
 		{ "dhcpx = 1\n", 0, 0, -1 },
 		{ "dom0_netx = dhcp\n", 0, 0, -1 },
 	};
-	struct swm_ctx		*c = swm_init(NULL, NULL, NULL);
+	struct swm_ctx		*c = swm_init();
 	struct dom0_net_early	 d;
 	char			 path[64];
 	size_t			 i;
@@ -627,7 +627,7 @@ TEST(conf_early_bool_agrees_with_the_full_parse)
 		{ "allow_hotplug += 1\n", 0, -1 },
 		{ "", 0, 0 },
 	};
-	struct swm_ctx	*c = swm_init(NULL, NULL, NULL);
+	struct swm_ctx	*c = swm_init();
 	char		 path[64];
 	size_t		 i;
 	int		 on;
@@ -767,14 +767,13 @@ two_publish(struct swm_screen *s)
 	two_published[s->idx]++;
 }
 
-static struct swm_backend_ops	two_ops = {
-	.update_workspaces = two_publish,
-};
+extern void	(*stub_workspaces)(struct swm_screen *);
+extern void	(*stub_win_layer)(struct swm_win *);
 
 static struct swm_ctx *
 two_ctx(void)
 {
-	struct swm_ctx	*c = swm_init(&two_ops, NULL, NULL);
+	struct swm_ctx	*c = swm_init();
 	int		 i;
 
 	memset(two_screen, 0, sizeof(two_screen));
@@ -788,6 +787,7 @@ two_ctx(void)
 	c->screens = two_screens;
 	c->num_screens = 2;
 	ctx = c;
+	stub_workspaces = two_publish;
 	return (c);
 }
 
@@ -805,6 +805,7 @@ two_done(struct swm_ctx *c)
 	c->screens = NULL;
 	c->num_screens = 0;
 	ctx = NULL;
+	stub_workspaces = NULL;
 	swm_shutdown(c);
 }
 
@@ -1044,7 +1045,7 @@ TEST(color_rgb_for_a_program)
 /* A check of the file has no screen: colors are checked, not set. */
 TEST(color_without_a_screen)
 {
-	struct swm_ctx	*c = swm_init(NULL, NULL, NULL);
+	struct swm_ctx	*c = swm_init();
 
 	ASSERT_EQ(conf_parse("color_focus[5] = red\n"
 	    "bar_color = black, rgb:00/ff/00\n"), 0);
@@ -1660,7 +1661,7 @@ TEST(binding_lookup_default_return)
 	struct swm_ctx		*c;
 	struct swm_binding	*bp;
 
-	c = swm_init(NULL, NULL, NULL);
+	c = swm_init();
 
 	/* Mod+Return = swap_main by default. */
 	bp = binding_lookup(SWM_MOD_DEFAULT, KEYBIND, SWM_XK_Return);
@@ -1675,7 +1676,7 @@ TEST(binding_lookup_missing)
 	struct swm_ctx		*c;
 	struct swm_binding	*bp;
 
-	c = swm_init(NULL, NULL, NULL);
+	c = swm_init();
 
 	/* Random keysym that shouldn't be bound. */
 	bp = binding_lookup(SWM_MOD_DEFAULT, KEYBIND, 0xdead);
@@ -1689,7 +1690,7 @@ TEST(binding_remove_clears_entry)
 	struct swm_ctx		*c;
 	struct swm_binding	*bp;
 
-	c = swm_init(NULL, NULL, NULL);
+	c = swm_init();
 
 	bp = binding_lookup(SWM_MOD_DEFAULT, KEYBIND, SWM_XK_Return);
 	ASSERT(bp != NULL);
@@ -1707,7 +1708,7 @@ TEST(binding_insert_custom)
 	struct swm_ctx		*c;
 	struct swm_binding	*bp;
 
-	c = swm_init(NULL, NULL, NULL);
+	c = swm_init();
 
 	/* Insert a custom binding: (mod, type, val, flags, action, num, name) */
 	binding_insert(SWM_MOD_4, KEYBIND, SWM_XK_F12, 0, FN_QUIT, 0, NULL);
@@ -1724,7 +1725,7 @@ TEST(binding_count_default_keys)
 	struct swm_binding	*bp;
 	int			 keys = 0, btns = 0;
 
-	c = swm_init(NULL, NULL, NULL);
+	c = swm_init();
 
 	RB_FOREACH(bp, swm_binding_tree, &bindings) {
 		if (bp->type == KEYBIND)
@@ -1745,7 +1746,7 @@ TEST(binding_modkey_update)
 	struct swm_ctx		*c;
 	struct swm_binding	*bp;
 
-	c = swm_init(NULL, NULL, NULL);
+	c = swm_init();
 
 	/* Switch mod key from Mod1 to Mod4. */
 	update_modkey(SWM_MOD_4);
@@ -1767,7 +1768,7 @@ TEST(binding_modkey_control_exhaustive)
 	struct swm_binding	*bp;
 	int			 found_ctrl, found_alt, total;
 
-	c = swm_init(NULL, NULL, NULL);
+	c = swm_init();
 
 	/*
 	 * Replicate the user's scenario: default modkey is Mod1 (Alt),
@@ -1866,7 +1867,7 @@ TEST(binding_number_row_ws)
 	struct swm_binding	*bp;
 	int			 i, ws = 0, mv = 0;
 
-	c = swm_init(NULL, NULL, NULL);
+	c = swm_init();
 	for (i = 0; i < 12; i++) {
 		bp = binding_lookup(SWM_MOD_1 | SWM_MOD_CONTROL, KEYBIND,
 		    keys[i]);
@@ -1892,7 +1893,7 @@ TEST(binding_modkey_control_folds)
 	struct swm_ctx		*c;
 	struct swm_binding	*bp;
 
-	c = swm_init(NULL, NULL, NULL);
+	c = swm_init();
 	update_modkey(SWM_MOD_CONTROL);
 	bp = binding_lookup(SWM_MOD_CONTROL, KEYBIND, SWM_XK_1);
 	ASSERT(bp != NULL && bp->action == FN_WS_N && bp->num == 1);
@@ -1909,7 +1910,7 @@ TEST(binding_panel_parses)
 	struct swm_binding	*bp;
 	char			*emsg = NULL;
 
-	c = swm_init(NULL, NULL, NULL);
+	c = swm_init();
 	ASSERT_EQ(setconfbinding(SWM_ASOP_BASIC, "panel_3", "MOD+F3", 0,
 	    &emsg), 0);
 	bp = binding_lookup(SWM_MOD_1, KEYBIND, SWM_XK_F3);
@@ -2072,7 +2073,7 @@ TEST(quirk_default_count)
 	struct swm_quirk	*qp;
 	int			 count = 0;
 
-	c = swm_init(NULL, NULL, NULL);
+	c = swm_init();
 
 	TAILQ_FOREACH(qp, &quirks, entry)
 		count++;
@@ -2087,7 +2088,7 @@ TEST(quirk_insert_and_free)
 	struct swm_quirk	*qp;
 	int			 before = 0, after = 0;
 
-	c = swm_init(NULL, NULL, NULL);
+	c = swm_init();
 
 	TAILQ_FOREACH(qp, &quirks, entry)
 		before++;
@@ -2107,7 +2108,7 @@ TEST(quirk_clear)
 	struct swm_ctx		*c;
 	struct swm_quirk	*qp;
 
-	c = swm_init(NULL, NULL, NULL);
+	c = swm_init();
 	clear_quirks();
 
 	qp = TAILQ_FIRST(&quirks);
@@ -2154,7 +2155,7 @@ TEST(layout_order_reset_populates)
 {
 	struct swm_ctx	*c;
 
-	c = swm_init(NULL, NULL, NULL);
+	c = swm_init();
 
 	ASSERT(layout_order_count > 0);
 	ASSERT(layout_order[0] != NULL);
@@ -2166,7 +2167,7 @@ TEST(layout_order_default_count)
 {
 	struct swm_ctx	*c;
 
-	c = swm_init(NULL, NULL, NULL);
+	c = swm_init();
 
 	/* Default: v-stack, h-stack, max, floating = 4 */
 	ASSERT_EQ(layout_order_count, SWM_STACK_COUNT);
@@ -2441,7 +2442,7 @@ TEST(spawn_find_returns_null_for_unknown)
 	struct swm_ctx		*c;
 	struct spawn_prog	*sp;
 
-	c = swm_init(NULL, NULL, NULL);
+	c = swm_init();
 	sp = spawn_find("nonexistent_program_xyz");
 	ASSERT(sp == NULL);
 	swm_shutdown(c);
@@ -2452,7 +2453,7 @@ TEST(spawn_find_after_insert)
 	struct swm_ctx		*c;
 	struct spawn_prog	*sp;
 
-	c = swm_init(NULL, NULL, NULL);
+	c = swm_init();
 
 	/* swm_init does NOT install default spawns (backend does). */
 	sp = spawn_find("term");
@@ -2472,7 +2473,7 @@ TEST(spawn_insert_and_find)
 	struct swm_ctx		*c;
 	struct spawn_prog	*sp;
 
-	c = swm_init(NULL, NULL, NULL);
+	c = swm_init();
 
 	spawn_insert("test_spawn", "echo hello", 0);
 	sp = spawn_find("test_spawn");
@@ -2487,7 +2488,7 @@ TEST(spawn_clear)
 	struct swm_ctx		*c;
 	struct spawn_prog	*sp;
 
-	c = swm_init(NULL, NULL, NULL);
+	c = swm_init();
 
 	spawn_insert("term", "xterm", 0);
 	sp = spawn_find("term");
@@ -2508,7 +2509,7 @@ TEST(workspace_lookup_exists)
 	struct swm_ctx		*c;
 	struct swm_workspace	*ws;
 
-	c = swm_init(NULL, NULL, NULL);
+	c = swm_init();
 
 	/* No screens allocated by swm_init in library-only mode. */
 	init_test_env();
@@ -2527,7 +2528,7 @@ TEST(workspace_lookup_missing)
 	struct swm_ctx		*c;
 	struct swm_workspace	*ws;
 
-	c = swm_init(NULL, NULL, NULL);
+	c = swm_init();
 
 	init_test_env();
 	ws = workspace_lookup(&test_screen, 99);
@@ -2593,24 +2594,19 @@ layer_cb(struct swm_win *w)
  * spectrwm's set_ws_focus: the old focus's layer again, and the new
  * one's when the workspace keeps its focus raised, each once the focus
  * is the new window's (the layer reads it); nothing when the focus does
- * not change, with no op, or with no context.  Through the backend's op
- * (swm-x11 caches layers).  ctx is put back before anything is asserted.
+ * not change.  Through the backend's update_win_layer (swm-x11 caches
+ * layers).
  */
 TEST(set_ws_focus_layers)
 {
-	struct swm_backend_ops	 ops = { .update_win_layer = layer_cb };
-	struct swm_backend_ops	 noop = { .update_win_layer = NULL };
-	struct swm_ctx		 tctx, *saved = ctx;
 	struct swm_win		 a, b;
-	int			 n1, n2, n3, n4, n5;
+	int			 n1, n2, n3;
 	bool			 ok1, ok2;
 
 	init_test_env();
 	init_test_win(&a);
 	init_test_win(&b);
-	memset(&tctx, 0, sizeof(tctx));
-	tctx.ops = &ops;
-	ctx = &tctx;
+	stub_win_layer = layer_cb;
 
 	nlayer_asked = 0;
 	test_ws.focus = &a;
@@ -2630,23 +2626,13 @@ TEST(set_ws_focus_layers)
 	nlayer_asked = 0;
 	set_ws_focus(&test_ws, &a);
 	n3 = nlayer_asked;
-
-	tctx.ops = &noop;
-	set_ws_focus(&test_ws, &b);
-	n4 = nlayer_asked;
-
-	ctx = NULL;
-	set_ws_focus(&test_ws, &a);
-	n5 = nlayer_asked;
-	ctx = saved;
+	stub_win_layer = NULL;
 
 	ASSERT_EQ(n1, 1);
 	ASSERT(ok1);
 	ASSERT_EQ(n2, 2);
 	ASSERT(ok2);
 	ASSERT_EQ(n3, 0);
-	ASSERT_EQ(n4, 0);
-	ASSERT_EQ(n5, 0);
 	ASSERT(test_ws.focus == &a);
 }
 
@@ -2776,7 +2762,7 @@ TEST(regression_mark_globals_not_literals)
 	 * Previously they were string literals, and free() on them
 	 * was UB (crash on some implementations).
 	 */
-	c = swm_init(NULL, NULL, NULL);
+	c = swm_init();
 	swm_shutdown(c);
 
 	ASSERT(focus_mark_none == NULL);

@@ -637,44 +637,9 @@ enum {
 #define LENGTH(x)		(int)(sizeof (x) / sizeof (x)[0])
 #define YESNO(x)		((x) ? "yes" : "no")
 
-/* --- Backend ops (grows as extraction reveals needs) --------------------- */
-
-/*
- * What libswm asks of the backend as it changes state; a NULL op is one
- * the backend has no need of.
- */
-struct swm_backend_ops {
-	/* A window's stacking layer may have changed (swm-x11 caches it). */
-	void	(*update_win_layer)(struct swm_win *);
-	/*
-	 * workspace_limit or a workspace's name changed: swm-x11 publishes
-	 * the count and the names (EWMH), which spectrwm's handlers for
-	 * the two keys publish.
-	 */
-	void	(*update_workspaces)(struct swm_screen *);
-	/*
-	 * A color name, from the backend's own database (swm-x11: the
-	 * server's); without the op libswm's table answers.  Nonzero when
-	 * the name is unknown.
-	 */
-	int	(*color_lookup)(struct swm_screen *, const char *,
-		    struct swm_color *);
-	/* The screen's pixel for a color; nonzero when it has none. */
-	int	(*color_pixel)(struct swm_screen *, struct swm_color *);
-	/*
-	 * A color slot as the backend's menu program takes it on its
-	 * command line (swm-wl: RRGGBB for wmenu), malloc'd; without the
-	 * op, rgb:rrrr/gggg/bbbb.  And the bar's font the same way; without
-	 * the op, bar_fonts as configured.
-	 */
-	char	*(*spawn_color)(struct swm_screen *, int);
-	char	*(*spawn_font)(void);
-};
-
 /* --- Public API ---------------------------------------------------------- */
 
-struct swm_ctx	*swm_init(struct swm_backend_ops *ops, void *backend_ctx,
-		    const char *config_path);
+struct swm_ctx	*swm_init(void);
 void		 swm_shutdown(struct swm_ctx *ctx);
 int		 swm_reload_config(struct swm_ctx *ctx, const char *config_path);
 

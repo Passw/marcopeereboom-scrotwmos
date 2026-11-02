@@ -222,14 +222,6 @@ struct swm_ctx	*ctx;
 /* libswmhack is where the build put it (SWM_LIB): checked once at start. */
 static bool	swmhack_ok;
 
-/* What libswm asks of this backend as it changes state. */
-static struct swm_backend_ops	x11_ops = {
-	.update_win_layer = update_win_layer,
-	.update_workspaces = ewmh_update_workspaces,
-	.color_lookup = x11_color_lookup,
-	.color_pixel = x11_color_pixel,
-};
-
 /* --- Signal handler ------------------------------------------------------ */
 
 static void
@@ -599,7 +591,7 @@ main(int argc, char *argv[])
 	 * swm_init() sets config defaults, installs default keybindings,
 	 * button bindings, and quirks via the library.
 	 */
-	ctx = swm_init(&x11_ops, NULL, NULL);
+	ctx = swm_init();
 
 	/*
 	 * Not there, a preload of it fails in every program and their
@@ -3008,7 +3000,7 @@ reload(struct swm_screen *s, union swm_arg *a, int n)
 			if (ws->r == NULL)
 				unmap_workspace(ws);
 
-		ewmh_update_workspaces(&screens[i].base);
+		update_workspaces(&screens[i].base);
 		update_bars(&screens[i].base);
 	}
 

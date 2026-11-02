@@ -378,23 +378,15 @@ setup_defaults(struct swm_ctx *c)
  * binding tree and quirk list, and installs default keybindings,
  * button bindings, and quirks.
  *
- * The backend passes its ops table and an opaque context pointer.
- * config_path is reserved for future use (config loading is a
- * backend responsibility since it involves file I/O).
+ * The backend loads its configuration itself: it is file I/O.
  */
 struct swm_ctx *
-swm_init(struct swm_backend_ops *ops, void *backend_ctx,
-    const char *config_path)
+swm_init(void)
 {
 	struct swm_ctx	*c;
 
-	(void)config_path;	/* reserved — conf_load() is in the backend */
-
 	if ((c = calloc(1, sizeof(struct swm_ctx))) == NULL)
 		err(1, "swm_init: calloc");
-
-	c->ops = ops;
-	c->backend_ctx = backend_ctx;
 
 	time_started = time(NULL);
 

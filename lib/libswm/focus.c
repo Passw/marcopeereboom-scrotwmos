@@ -406,13 +406,10 @@ set_ws_focus(struct swm_workspace *ws, struct swm_win *win)
 		 * The old focus's layer, and an always-raised new one's, once
 		 * the focus is the new one's: win_raised reads it.
 		 */
-		if (ctx != NULL && ctx->ops != NULL &&
-		    ctx->ops->update_win_layer != NULL) {
-			if (w != NULL)
-				ctx->ops->update_win_layer(w);
-			if (win->ws->always_raise)
-				ctx->ops->update_win_layer(win);
-		}
+		if (w != NULL)
+			update_win_layer(w);
+		if (win->ws->always_raise)
+			update_win_layer(win);
 	}
 	set_focus_redirect(win);
 }

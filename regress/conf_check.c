@@ -42,7 +42,7 @@ main(int argc, char **argv)
 		return (2);
 	}
 	for (i = 1; i < argc; i++) {
-		c = swm_init(NULL, NULL, NULL);
+		c = swm_init();
 		rv = conf_load(argv[i]);
 		swm_shutdown(c);
 		if (rv != 0) {

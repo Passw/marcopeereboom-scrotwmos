@@ -395,7 +395,6 @@ void		ewmh_update_client_list(struct swm_screen *);
 void		ewmh_update_client_list_stacking(struct swm_screen *);
 void		ewmh_update_current_desktop(struct swm_screen *);
 void		ewmh_update_desktop_names(struct swm_screen *);
-void		ewmh_update_workspaces(struct swm_screen *);
 void		ewmh_get_desktop_names(struct swm_screen *);
 void		ewmh_get_wm_state(struct swm_win *);
 uint32_t	ewmh_apply_flags(struct swm_win *, uint32_t);
@@ -581,9 +580,6 @@ void		 quit(struct swm_screen *, union swm_arg *, int);
 void		 restart(struct swm_screen *, union swm_arg *, int);
 void		 reload(struct swm_screen *, union swm_arg *, int);
 /* x11_conf.c: the color ops libswm asks of the backend */
-int		 x11_color_lookup(struct swm_screen *, const char *,
-		     struct swm_color *);
-int		 x11_color_pixel(struct swm_screen *, struct swm_color *);
 
 /* Backend config handlers (resolve libswm extern refs) */
 int		 setconfregion(uint8_t, const char *, const char *, int, char **);

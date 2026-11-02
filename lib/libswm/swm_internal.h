@@ -205,7 +205,7 @@ enum {
 /*
  * A color as the config gave it, 16 bits a channel as X has them; a is
  * 0xffff unless rgba: said otherwise.  pixel is the backend's for the
- * screen (swm_backend_ops.color_pixel); swm-wl reads the channels.
+ * screen (color_pixel); swm-wl reads the channels.
  */
 struct swm_color {
 	uint16_t	r;
@@ -605,8 +605,6 @@ struct swm_screen {
 /* --- Context ------------------------------------------------------------- */
 
 struct swm_ctx {
-	struct swm_backend_ops	*ops;
-	void			*backend_ctx;
 	/*
 	 * Each backend's screens, by pointer: a backend's screen embeds
 	 * struct swm_screen first and is bigger, so an array of them is
@@ -1053,6 +1051,36 @@ void		autorun_run(void (*)(int, char **));
  * flag and never writes its environment.
  */
 int		swm_started(void);
+
+/*
+ * The backend's: what libswm asks of the display as it changes state,
+ * each defined by every program that links libswm (doc/arch.html).
+ */
+/* A window's stacking layer may have changed (swm-x11 caches it). */
+void	update_win_layer(struct swm_win *);
+/*
+ * workspace_limit or a workspace's name changed: swm-x11 publishes the
+ * count and the names (EWMH), which spectrwm's handlers for the two
+ * keys publish.
+ */
+void	update_workspaces(struct swm_screen *);
+/*
+ * A color name, from the backend's own database (swm-x11: the
+ * server's), or color_name_lookup's, libswm's table.  Nonzero when the
+ * name is unknown.
+ */
+int	color_lookup(struct swm_screen *, const char *, struct swm_color *);
+int	color_name_lookup(const char *, struct swm_color *);
+/* The screen's pixel for a color; nonzero when it has none. */
+int	color_pixel(struct swm_screen *, struct swm_color *);
+/*
+ * A color slot as the backend's menu program takes it on its command
+ * line (swm-wl: RRGGBB for wmenu; getcolorrgb's rgb:rrrr/gggg/bbbb
+ * otherwise), and the bar's font the same way (bar_fonts as configured
+ * otherwise); malloc'd.
+ */
+char	*spawn_color(struct swm_screen *, int);
+char	*spawn_font(void);
 
 /* session_cfg.c — session config helpers. */
 struct swm_session	*session_lookup(struct swm_screen *, const char *);

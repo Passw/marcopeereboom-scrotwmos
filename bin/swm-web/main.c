@@ -2319,7 +2319,7 @@ main(int argc, char **argv)
 	signal(SIGPIPE, SIG_IGN);
 
 	/* Initialize libswm. */
-	ctx = swm_init(NULL, NULL, NULL);
+	ctx = swm_init();
 	if (ctx == NULL)
 		errx(1, "swm_init failed");
 

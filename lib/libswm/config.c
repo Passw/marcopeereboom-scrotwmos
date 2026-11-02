@@ -383,9 +383,8 @@ static const struct {
 
 /*
  * prog's arguments for a spawn on region r, their $variables filled in:
- * a color slot as the backend's menu program takes it (ops->spawn_color,
- * else rgb:rrrr/gggg/bbbb), the bar's font the same way (ops->spawn_font,
- * else bar_fonts), the region's and the workspace's number, the focused
+ * a color slot as the backend's menu program takes it (spawn_color),
+ * the bar's font the same way (spawn_font), the region's and the workspace's number, the focused
  * window's place as grim -g takes it (the region's with none focused),
  * and -b when the bar is at the bottom.  Returns argc; the caller frees
  * the strings and the array.
@@ -393,7 +392,6 @@ static const struct {
 int
 spawn_expand(struct swm_region *r, struct spawn_prog *prog, char ***ret_args)
 {
-	struct swm_backend_ops	*ops = ctx != NULL ? ctx->ops : NULL;
 	struct swm_geometry	g;
 	char			**args, *ap, *s;
 	size_t			k;
@@ -409,12 +407,9 @@ spawn_expand(struct swm_region *r, struct spawn_prog *prog, char ***ret_args)
 			if (strcasecmp(ap, spawn_colors[k].name) == 0)
 				break;
 		if (k < sizeof(spawn_colors) / sizeof(spawn_colors[0])) {
-			s = ops != NULL && ops->spawn_color != NULL ?
-			    ops->spawn_color(r->s, spawn_colors[k].slot) :
-			    getcolorrgb(r->s, spawn_colors[k].slot, 0);
+			s = spawn_color(r->s, spawn_colors[k].slot);
 		} else if (strcasecmp(ap, "$bar_font") == 0) {
-			s = ops != NULL && ops->spawn_font != NULL ?
-			    ops->spawn_font() : strdup(bar_fonts);
+			s = spawn_font();
 		} else if (strcasecmp(ap, "$region_index") == 0) {
 			if (asprintf(&s, "%d", get_region_index(r)) == -1)
 				s = NULL;
@@ -1430,9 +1425,9 @@ setconfvalue(uint8_t asop, const char *selector, const char *value, int flags,
 			workspace_limit = SWM_WS_MAX;
 		else if (workspace_limit < 1)
 			workspace_limit = 1;
-		if (ctx && ctx->ops && ctx->ops->update_workspaces)
+		if (ctx)
 			for (i = 0; i < ctx->num_screens; i++)
-				ctx->ops->update_workspaces(ctx->screens[i]);
+				update_workspaces(ctx->screens[i]);
 		break;
 	case SWM_S_WORKSPACE_INDICATOR:
 		if (parse_workspace_indicator(value, &workspace_indicator,
@@ -1465,9 +1460,8 @@ setconfvalue(uint8_t asop, const char *selector, const char *value, int flags,
 						err(1, "setconfvalue: "
 						    "name strdup");
 				}
-				if (ws && ctx->ops && ctx->ops->update_workspaces)
-					ctx->ops->update_workspaces(
-					    ctx->screens[i]);
+				if (ws)
+					update_workspaces(ctx->screens[i]);
 			}
 		}
 		break;

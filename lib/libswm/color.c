@@ -32,7 +32,7 @@
  * for the rest), as spectrwm's screen does.  A slot left unset falls
  * back to another (getcolor), and setup_colors() gives the defaults,
  * spectrwm's both.  A backend reads a color's channels, or the pixel
- * it made for it (swm_backend_ops.color_pixel); it keeps no colors of
+ * it made for it (color_pixel); it keeps no colors of
  * its own.
  *
  * Extracted from spectrwm.c: setscreencolor, freecolortype, getcolor,
@@ -186,9 +186,15 @@ color_parse(struct swm_screen *s, const char *val, struct swm_color *c)
 		return (0);
 	}
 
-	if (s != NULL && ctx != NULL && ctx->ops != NULL &&
-	    ctx->ops->color_lookup != NULL)
-		return (ctx->ops->color_lookup(s, val, c));
+	return (s != NULL ? color_lookup(s, val, c) :
+	    color_name_lookup(val, c));
+}
+
+/* A color name from libswm's table; nonzero when it has none. */
+int
+color_name_lookup(const char *val, struct swm_color *c)
+{
+	size_t	i;
 
 	for (i = 0; i < LENGTH(color_names); i++)
 		if (strcasecmp(val, color_names[i].name) == 0) {
@@ -220,9 +226,7 @@ setscreencolor(struct swm_screen *s, const char *val, int c, int i)
 	    i < 0)
 		return;
 
-	if (color_parse(s, val, &parsed) ||
-	    (ctx != NULL && ctx->ops != NULL && ctx->ops->color_pixel != NULL &&
-	    ctx->ops->color_pixel(s, &parsed))) {
+	if (color_parse(s, val, &parsed) || color_pixel(s, &parsed)) {
 		warnx("color '%s' not found", val);
 		return;
 	}

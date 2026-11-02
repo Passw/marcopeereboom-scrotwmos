@@ -47,11 +47,11 @@ uint32_t		cancel_keycode = 0;
 /* --- Colors -------------------------------------------------------------- */
 
 /*
- * x11_color_lookup: a color name from the server's database, as
+ * color_lookup: a color name from the server's database, as
  * spectrwm's parse_color() asks it: the color the screen's visual shows.
  */
 int
-x11_color_lookup(struct swm_screen *s, const char *name, struct swm_color *c)
+color_lookup(struct swm_screen *s, const char *name, struct swm_color *c)
 {
 	xcb_lookup_color_reply_t	*lcr;
 
@@ -67,12 +67,12 @@ x11_color_lookup(struct swm_screen *s, const char *name, struct swm_color *c)
 }
 
 /*
- * x11_color_pixel: the screen's pixel for a color, from spectrwm's
+ * color_pixel: the screen's pixel for a color, from spectrwm's
  * setscreencolor().  Only a TrueColor visual with bits beyond its RGB
  * has an alpha; on any other the color is opaque.
  */
 int
-x11_color_pixel(struct swm_screen *s, struct swm_color *c)
+color_pixel(struct swm_screen *s, struct swm_color *c)
 {
 	struct x11_screen		*xs = X11_SCREEN(s);
 	xcb_screen_t			*scr;
@@ -234,4 +234,22 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 	(void)flags;
 	(void)emsg;
 	return (0);
+}
+
+/* Slot c's first color as rgb:rrrr/gggg/bbbb, libswm's form. */
+char *
+spawn_color(struct swm_screen *s, int c)
+{
+	return (getcolorrgb(s, c, 0));
+}
+
+/* The bar's font as configured. */
+char *
+spawn_font(void)
+{
+	char	*f;
+
+	if ((f = strdup(bar_fonts)) == NULL)
+		err(1, "spawn_font: strdup");
+	return (f);
 }

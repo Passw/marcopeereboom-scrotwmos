@@ -3296,8 +3296,8 @@ action_reload(void)
  * Slot c's first color as wmenu takes it, RRGGBB; the caller frees it.
  * No color is black, as color_float() has it.
  */
-static char *
-wmenu_color(struct swm_screen *s, int c)
+char *
+spawn_color(struct swm_screen *s, int c)
 {
 	struct swm_color	*color;
 	char			*str;
@@ -3305,7 +3305,7 @@ wmenu_color(struct swm_screen *s, int c)
 	color = getcolor(s, c, 0);
 	if (asprintf(&str, "%02x%02x%02x", color ? color->r >> 8 : 0,
 	    color ? color->g >> 8 : 0, color ? color->b >> 8 : 0) == -1)
-		err(1, "wmenu_color: asprintf");
+		err(1, "spawn_color: asprintf");
 	return (str);
 }
 
@@ -3314,8 +3314,8 @@ wmenu_color(struct swm_screen *s, int c)
  * fontconfig resolved (try_load_font) at the bar's pixel size
  * (bar_font_init); the caller frees it.
  */
-static char *
-wmenu_font(void)
+char *
+spawn_font(void)
 {
 	extern int	bar_font_pixel_size;
 	extern char	bar_font_family[];
@@ -3324,14 +3324,37 @@ wmenu_font(void)
 	if (asprintf(&str, "%s %dpx", bar_font_family[0] != '\0' ?
 	    bar_font_family : "monospace", bar_font_pixel_size < 8 ? 8 :
 	    bar_font_pixel_size) == -1)
-		err(1, "wmenu_font: asprintf");
+		err(1, "spawn_font: asprintf");
 	return (str);
 }
 
-static struct swm_backend_ops	wl_ops = {
-	.spawn_color = wmenu_color,
-	.spawn_font = wmenu_font,
-};
+/* No layer cache, no EWMH, libswm's color names, no pixel. */
+void
+update_win_layer(struct swm_win *w)
+{
+	(void)w;
+}
+
+void
+update_workspaces(struct swm_screen *s)
+{
+	(void)s;
+}
+
+int
+color_lookup(struct swm_screen *s, const char *name, struct swm_color *c)
+{
+	(void)s;
+	return (color_name_lookup(name, c));
+}
+
+int
+color_pixel(struct swm_screen *s, struct swm_color *c)
+{
+	(void)s;
+	(void)c;
+	return (0);
+}
 
 static void
 action_spawn_custom(const char *name)
@@ -9904,7 +9927,7 @@ main(int argc, char **argv)
 	wlr_log_init(WLR_ERROR, swm_wlr_log);
 
 	/* Initialize libswm. */
-	ctx = swm_init(&wl_ops, NULL, NULL);
+	ctx = swm_init();
 	if (ctx == NULL)
 		errx(1, "swm_init failed");
 
