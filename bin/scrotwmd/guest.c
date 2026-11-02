@@ -172,6 +172,8 @@
  * outlast that scan or PID 1 kills a compositor that is merely early.
  */
 #define TICK_MS		100
+#define DISK_SAY_MS	5000
+#define DISK_SAY_END_MS	120000
 #define DROP_TIMEOUT_MS	(4 * VPORT_TRIES * TICK_MS)
 
 struct guest_user {
@@ -1322,6 +1324,36 @@ now_ms(void)
  * else is a reboot, exit 4 at the VMM: a userland that died is not a
  * guest that chose to end, and the serial carries the status.
  */
+
+/*
+ * The root disk's kernel counters for the session's first two minutes,
+ * every DISK_SAY_MS: a cold start's reads, for the log.  Sectors read
+ * are the third field, its ms the fourth.
+ */
+static void
+disk_say(long born, long *last)
+{
+	char	buf[160], line[200];
+	ssize_t	n;
+	long	t = now_ms();
+	int	fd;
+
+	if (t - born > DISK_SAY_END_MS || t - *last < DISK_SAY_MS)
+		return;
+	*last = t;
+	if ((fd = open("/sys/block/vda/stat", O_RDONLY | O_CLOEXEC)) < 0)
+		return;
+	n = read(fd, buf, sizeof(buf) - 1);
+	(void)close(fd);
+	if (n <= 0)
+		return;
+	buf[n] = '\0';
+	buf[strcspn(buf, "\n")] = '\0';
+	(void)snprintf(line, sizeof(line), "disk: at %ld ms: %s\n", t - born,
+	    buf);
+	guest_say(line);
+}
+
 /*
  * What is left of the guest once its compositor is gone: everything
  * else swept, the root left clean, and the end the compositor's
@@ -1388,7 +1420,7 @@ guest_serve(pid_t child, int logfd, const struct guest_user *u)
 	unsigned long	budget = LOG_BUDGET;
 	size_t		have = 0;
 	ssize_t		r;
-	long		born;
+	long		born, disk_last = 0;
 	pid_t		p;
 	int		status = -1, st, seen = 0, eof = 0, reaped = 0;
 
@@ -1396,6 +1428,7 @@ guest_serve(pid_t child, int logfd, const struct guest_user *u)
 	(void)fcntl(logfd, F_SETFL, O_NONBLOCK);
 	born = now_ms();
 	while (!eof) {
+		disk_say(born, &disk_last);
 		if (!seen) {
 			seen = identity_report(child, u);
 			if (!seen && now_ms() - born > DROP_TIMEOUT_MS) {

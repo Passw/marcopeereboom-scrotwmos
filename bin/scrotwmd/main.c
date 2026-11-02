@@ -395,11 +395,24 @@ send_shm_create(void)
 
 /* --- bus message sending ------------------------------------------------- */
 
+/*
+ * The last spawn's workspace, until a toplevel takes it.  A window that
+ * brings no activation token (an X11 app, through xwayland-satellite)
+ * has only this to say where it was launched; the toplevel that does
+ * bring one ended that spawn.
+ */
+static uint64_t		spawn_ws_left;
+
 static int
 send_surface_create(struct swd_surface *ss)
 {
 	struct bus_msg	msg;
 
+	if (ss->type == SWD_SURFACE_XDG && ss->toplevel->parent == NULL) {
+		if (ss->ws_hint == 0)
+			ss->ws_hint = spawn_ws_left;
+		spawn_ws_left = 0;
+	}
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_SURFACE_CREATE;
 	msg.hdr.len = sizeof(msg.u.surface_create);
@@ -2023,6 +2036,7 @@ bus_handle_spawn(struct bus_msg *msg)
 	/* Mint the spawn-workspace token in the parent (compositor
 	 * side owns the token object; the child only exports it). */
 	spawn_ws_token_mint(msg->u.spawn.ws, tokbuf, sizeof(tokbuf));
+	spawn_ws_left = msg->u.spawn.ws;
 
 	pid = fork();
 	if (pid < 0) {

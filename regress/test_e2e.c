@@ -1763,6 +1763,61 @@ test_spawn_wayland_surface(void)
 }
 
 /*
+ * A window with no activation token, as an X11 app's through
+ * xwayland-satellite: the first after a spawn goes to the spawn's
+ * workspace, however late, and the next has no hint: Chromium launched
+ * from wmenu on workspace 4 opened on the session's first, unseen one.
+ */
+static void
+test_spawn_no_token(void)
+{
+	struct bus_msg	msg;
+	uint64_t	hint[2];
+	char		cmd[512];
+	int		rv, i, n = 0;
+
+	if (scene_up(0, 0, 1) != 0)
+		return;
+	(void)snprintf(cmd, sizeof(cmd),
+	    "unset XDG_ACTIVATION_TOKEN; %s -t a -d 3000 & sleep 0.5; "
+	    "exec %s -t b -d 3000", client_path, client_path);
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SPAWN;
+	msg.hdr.len = sizeof(msg.u.spawn);
+	msg.u.spawn.ws = 4;
+	strlcpy((char *)msg.u.spawn.cmd, cmd, sizeof(msg.u.spawn.cmd));
+	ASSERT(bus_conn_send(&bus, &msg) == 0, "send SPAWN");
+	for (i = 0; i < 60 && n < 2; i++) {
+		rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
+		if (rv != 0)
+			break;
+		if (msg.hdr.type == BUS_MSG_SURFACE_CREATE)
+			hint[n++] = msg.u.surface_create.ws_hint;
+	}
+	ASSERT(n == 2, "both windows created");
+	ASSERT(hint[0] == 4, "the first takes the spawn's workspace");
+	ASSERT(hint[1] == 0, "the next has no hint");
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	msg.hdr.len = 0;
+	(void)bus_conn_send(&bus, &msg);
+	rv = wait_scrotwmd_exit();
+	ASSERT(rv == 0, "scrotwmd exited after SHUTDOWN");
+
+	if (shm_base != MAP_FAILED)
+		munmap(shm_base, shm_size);
+	shm_base = MAP_FAILED;
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+
+	PASS("spawn_no_token");
+}
+
+/*
  * Negative tests — verify scrotwmd handles invalid inputs gracefully.
  *
  * Each sends a malformed or edge-case message, then verifies scrotwmd
@@ -4806,6 +4861,7 @@ main(void)
 	test_spawn_grim();
 	test_spawn_grandchild();
 	test_spawn_wayland_surface();
+	test_spawn_no_token();
 	test_rapid_create_destroy();
 	test_spawn_empty_command();
 	test_close_nonexistent_surface();
