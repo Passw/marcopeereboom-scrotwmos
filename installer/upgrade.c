@@ -1088,6 +1088,25 @@ swmdata_open(const char *mnt)
 }
 
 /*
+ * The swmdata a command opened at mnt, closed, done or not; dc's node
+ * empty, none.  0, or -1 said.
+ */
+static int
+swmdata_shut(const char *mnt, struct dmcrypt *dc)
+{
+	if (dc->node[0] == '\0')
+		return (0);
+	if (umount2(mnt, UMOUNT_NOFOLLOW) != 0)
+		warn("umount %s", mnt);
+	if (dmcrypt_close(dc) != 0) {
+		warnx("swmdata is not closed: power off");
+		return (-1);
+	}
+	printf("swmtool: swmdata closed\n");
+	return (0);
+}
+
+/*
  * The disk of the partition that holds the file system store is on,
  * through its mapping (swmdata is a crypt line: one slave), into disk
  * (PATH_MAX).  0, or -1.
@@ -1498,16 +1517,8 @@ cmd_upgrade(int argc, char **argv)
 	ok_said(img, &h);
 	rc = 0;
 out:
-	/* The swmdata update opened, closed, done or not. */
-	if (dc.node[0] != '\0') {
-		if (umount2(mnt, UMOUNT_NOFOLLOW) != 0)
-			warn("umount %s", mnt);
-		if (dmcrypt_close(&dc) != 0) {
-			warnx("update: swmdata is not closed: power off");
-			rc = 1;
-		} else
-			printf("swmtool: swmdata closed\n");
-	}
+	if (swmdata_shut(mnt, &dc) != 0)
+		rc = 1;
 	for (s = 0; s < UPGRADE_SLOTS; s++) {
 		cred_free(user[s], ulen[s]);
 		cred_free(pass[s], plen[s]);
@@ -2798,6 +2809,10 @@ early:
 	return (rc);
 }
 
+static int	update_roots(const char *, const char *, const char *,
+		    const char *, const char *, char *, char *,
+		    struct dmcrypt *);
+
 int
 cmd_session(int argc, char **argv)
 {
@@ -2805,8 +2820,10 @@ cmd_session(int argc, char **argv)
 	char		 dev[UPGRADE_DEV_MAX];
 	char		*user[UPGRADE_SLOTS] = { NULL, NULL };
 	char		*pass[UPGRADE_SLOTS] = { NULL, NULL };
-	const char	*passfile = NULL, *esp = NULL, *efi;
-	char		*self = NULL;
+	const char	*passfile = NULL, *esp = NULL, *efi, *store;
+	const char	*mnt = NULL;
+	struct dmcrypt	 dc;
+	char		*self = NULL, *ou = NULL, *op = NULL;
 	char		*ownp = NULL, *kernp = NULL, *kept = NULL, *cp;
 	size_t		 ulen[UPGRADE_SLOTS], plen[UPGRADE_SLOTS], n, klen = 0;
 	int		 i, s, rc = 1;
@@ -2814,6 +2831,7 @@ cmd_session(int argc, char **argv)
 	memset(&in, 0, sizeof(in));
 	memset(ulen, 0, sizeof(ulen));
 	memset(plen, 0, sizeof(plen));
+	memset(&dc, 0, sizeof(dc));
 	in.repo = INSTALL_REPO_DEFAULT;
 	for (i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--passwords") == 0 && i + 1 < argc)
@@ -2837,7 +2855,9 @@ cmd_session(int argc, char **argv)
 		return (1);
 	if ((esp = esp_of("session", esp, dev, &efi)) == NULL)
 		goto out;
-	if (in.mode == 0 && (in.store = store_on(esp)) == NULL)
+	store = hook(esp, "SWM_STORE", SESSION_IMAGE_ROOT, "the store is");
+	if (in.mode == 0 && access(store, F_OK) == 0 &&
+	    (in.store = store_on(esp)) == NULL)
 		goto out;
 	/*
 	 * A new session's images, filled by this swmtool's fill jail from
@@ -2857,6 +2877,22 @@ cmd_session(int argc, char **argv)
 		in.user[s] = user[s];
 		in.pass[s] = pass[s];
 	}
+	/*
+	 * A change with swmdata shut, as on the stick: opened by slot A's
+	 * credentials, as update opens it, and closed at the end.
+	 */
+	if (in.mode == 0 && in.store == NULL) {
+		if ((ou = strdup(user[UPGRADE_A])) == NULL ||
+		    (op = strdup(pass[UPGRADE_A])) == NULL) {
+			warn("strdup");
+			goto out;
+		}
+		mnt = hook(esp, "SWM_SWMDATA", SESSION_SWMDATA_ROOT,
+		    "swmdata mounts at");
+		if (update_roots(esp, efi, NULL, NULL, NULL, ou, op, &dc) != 0 ||
+		    (in.store = store_on(esp)) == NULL)
+			goto out;
+	}
 	/* session_on wipes the passwords; a VM's root needs A's after it. */
 	if (in.gpu == PLAN_GPU_NVIDIA && in.mode == 0 && ((cp =
 	    strdup(pass[UPGRADE_A])) == NULL || (kept = cred_keep(cp,
@@ -2875,11 +2911,15 @@ cmd_session(int argc, char **argv)
 			rc = 1;
 		}
 out:
+	if (swmdata_shut(mnt, &dc) != 0)
+		rc = 1;
 	for (s = 0; s < UPGRADE_SLOTS; s++) {
 		cred_free(user[s], ulen[s]);
 		cred_free(pass[s], plen[s]);
 	}
 	cred_free(kept, klen);
+	free(ou);
+	free(op);
 	free(self);
 	free(ownp);
 	free(kernp);

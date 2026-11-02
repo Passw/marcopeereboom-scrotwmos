@@ -6203,8 +6203,7 @@ session_one_slot(char *espdev, const char *efi)
 
 /*
  * swmtool session with swmdata shut, as on the stick after an update:
- * list and dump read the config alone; a change names the unlock, and
- * asks for nothing first.
+ * list and dump read the config alone.  A change is unlock_leg's.
  */
 static void
 session_shut(const char *store, char *const sv[])
@@ -6212,7 +6211,7 @@ session_shut(const char *store, char *const sv[])
 	char	gone[600], *lv[8];
 	int	i, ok;
 
-	TEST("swmtool session: swmdata shut: list and dump, a change refused");
+	TEST("swmtool session: swmdata shut: list and dump");
 	at("nostore", gone, sizeof(gone));
 	(void)setenv("SWM_STORE", gone, 1);
 	for (i = 0; i < 6; i++)
@@ -6223,13 +6222,11 @@ session_shut(const char *store, char *const sv[])
 	lv[6] = (char *)"dump";
 	ok = ok && session_run("sh2", "", lv) == 0 &&
 	    logged("sh2", "--- slot A's dom0.conf");
-	ok = ok && session_run("sh3", "", sv) != 0 &&
-	    logged("sh3", "swmdata is not open: swmtool unlock first");
 	(void)setenv("SWM_STORE", store, 1);
 	if (ok)
 		PASS();
 	else
-		FAILM("session needs swmdata to read, or does not say unlock");
+		FAILM("session needs swmdata to read");
 }
 
 /*
@@ -6514,13 +6511,13 @@ static void
 unlock_leg(char *espdev, const char *efi, const char *dev)
 {
 	char		 pf[600], top[600], p[700], user[] = "marco", *uv[8];
-	char		 rel[600], *upv[10], *rv[10];
+	char		 rel[600], *upv[10], *rv[10], *sv[7];
 	char		 odev[64] = "", oesp[80], cmd[256];
 	const char	*o;
 	uint8_t		*lg;
 	struct stat	 sb;
 	size_t		 len;
-	int		 ok;
+	int		 ok, ok2;
 
 	/*
 	 * swmtool update with swmdata not open: both slots' credentials
@@ -6566,6 +6563,19 @@ unlock_leg(char *espdev, const char *efi, const char *dev)
 	    "swmtool: swmdata open at")) != NULL &&
 	    strstr(o, "swmtool: slot A ") != NULL;
 	free(lg);
+	/* session, as after an update on the stick: no unlock first. */
+	sv[0] = swmtool;
+	sv[1] = w_session;
+	sv[2] = w_passwords;
+	sv[3] = pf;
+	sv[4] = w_esp;
+	sv[5] = espdev;
+	sv[6] = NULL;
+	ok2 = session_run("luns", "done\n", sv) == 0 &&
+	    logged("luns", "swmtool: swmdata open at") &&
+	    logged("luns", "nothing changed") &&
+	    logged("luns", "swmtool: swmdata closed\n") &&
+	    lstat("/dev/.swo-swmdata", &sb) != 0 && !mounted_under(top);
 	(void)unsetenv("SWM_XBPS");
 	(void)unsetenv("SWM_STORE");
 	(void)umount(top);
@@ -6577,6 +6587,13 @@ unlock_leg(char *espdev, const char *efi, const char *dev)
 		show_log("lunu");
 		FAILM("update did not open swmdata first, or not the roots, or "
 		    "left it open");
+	}
+	TEST("swmtool session: opens swmdata itself, closes it");
+	if (ok2)
+		PASS();
+	else {
+		show_log("luns");
+		FAILM("session needs an unlock, or left swmdata open");
 	}
 
 	TEST("swmtool unlock: swmdata opens by a world's credential, once");
