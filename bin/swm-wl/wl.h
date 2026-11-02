@@ -478,9 +478,6 @@ void	settings_now(struct keys_settings *s);
 int	settings_set(const struct keys_settings *s, char *err, size_t len);
 
 /* What F9 says: the compositor's name, version and build (main.c). */
-#ifndef SWM_NAME
-#define SWM_NAME	"scrotwmos"
-#endif
 #ifndef SWM_VERSION
 #error "SWM_VERSION: the Makefile sets it from release/VERSION"
 #endif

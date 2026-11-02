@@ -1249,8 +1249,8 @@ reparent_window(struct swm_win *win)
 /* --- PID / workspace-override lookups ------------------------------------ */
 
 /*
- * SWM_PROPLEN: max bytes read back for the string-valued _SWM_PID/_SWM_WS
- * properties.  Matches spectrwm.c's SWM_PROPLEN (spectrwm.c:283).
+ * SWM_PROPLEN: max bytes read back for the string-valued _SWM_WS
+ * property.  Matches spectrwm.c's SWM_PROPLEN (spectrwm.c:283).
  */
 #define SWM_PROPLEN		(16)
 

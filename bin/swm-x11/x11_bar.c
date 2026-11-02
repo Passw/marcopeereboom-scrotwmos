@@ -55,14 +55,6 @@
 #define SWM_WM_CLASS_INSTANCE	"scrotwmos"
 #endif
 
-/* Legacy (XFontSet) vs. UTF-8 string drawing/measuring. */
-#ifdef X_HAVE_UTF8_STRING
-#define DRAWSTRING(x...)	Xutf8DrawString(x)
-#define TEXTEXTENTS(x...)	Xutf8TextExtents(x)
-#else
-#define DRAWSTRING(x...)	XmbDrawString(x)
-#define TEXTEXTENTS(x...)	XmbTextExtents(x)
-#endif
 
 /* Bar font / config globals defined in main.c or libswm, not yet in x11.h. */
 extern XFontSet		 bar_fs;

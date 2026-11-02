@@ -49,12 +49,6 @@
 #include <errno.h>
 #include <xcb/xtest.h>
 
-#ifndef SWM_NAME
-#define SWM_NAME	"scrotwmos"
-#endif
-#ifndef SWM_VERSION
-#error "SWM_VERSION: the Makefile sets it from release/VERSION"
-#endif
 
 /* TAILQ_FOREACH_SAFE — not in all queue.h implementations. */
 #ifndef TAILQ_FOREACH_SAFE
@@ -103,14 +97,6 @@ extern bool			 bar_font_legacy;
 extern XFontSet			 bar_fs;
 extern XFontSetExtents		*bar_fs_extents;
 
-#ifdef X_HAVE_UTF8_STRING
-#define DRAWSTRING(x...)	Xutf8DrawString(x)
-#define TEXTEXTENTS(x...)	Xutf8TextExtents(x)
-#else
-#define DRAWSTRING(x...)	XmbDrawString(x)
-#define TEXTEXTENTS(x...)	XmbTextExtents(x)
-#endif
-
 /* Rotation lookup for rotatews(). */
 #define SWM_MODE_VFLIP		(1 << 0)
 #define SWM_MODE_HFLIP		(1 << 1)
@@ -134,8 +120,6 @@ static struct rotation_mode {
 /* event_handle(), clientmessage(): prototyped in x11.h (main.c). */
 
 /* Button/pointer grab event mask for move/resize (spectrwm.c ~line 278). */
-#define BUTTONMASK		(XCB_EVENT_MASK_BUTTON_PRESS |		\
-				    XCB_EVENT_MASK_BUTTON_RELEASE)
 #define MOUSEMASK		(BUTTONMASK|XCB_EVENT_MASK_POINTER_MOTION)
 
 /* Resize direction bits (spectrwm.c ~line 1184). */

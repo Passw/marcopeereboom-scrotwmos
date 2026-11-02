@@ -54,12 +54,6 @@
 #define XCB_EVENT_SENT(e)		(((e)->response_type & 0x80) != 0)
 #endif
 
-#ifndef SWM_NAME
-#define SWM_NAME	"scrotwmos"
-#endif
-#ifndef SWM_VERSION
-#error "SWM_VERSION: the Makefile sets it from release/VERSION"
-#endif
 
 #ifdef SWM_BUILDSTR
 const char	*buildstr = SWM_BUILDSTR;

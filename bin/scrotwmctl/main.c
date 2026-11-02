@@ -44,7 +44,6 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 
-#define DEFAULT_SOCK_PATH	"/tmp/scrotwmd.sock"
 
 static int
 connect_unix(const char *path)
@@ -227,7 +226,7 @@ int
 main(int argc, char *argv[])
 {
 	struct bus_conn		conn;
-	const char		*sock_path = DEFAULT_SOCK_PATH;
+	const char		*sock_path = BUS_SOCK_PATH;
 	const char		*cmd;
 	int			fd, ch, rv;
 

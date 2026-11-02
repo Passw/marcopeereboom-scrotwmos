@@ -116,7 +116,6 @@
 
 /* --- constants ----------------------------------------------------------- */
 
-#define DEFAULT_SOCK_PATH	"/tmp/scrotwmd.sock"
 #define DEFAULT_WIDTH		1920
 #define DEFAULT_HEIGHT		1080
 
@@ -4560,7 +4559,7 @@ xwl_stop(void)
 int
 main(int argc, char *argv[])
 {
-	const char		*sock_path = DEFAULT_SOCK_PATH;
+	const char		*sock_path = BUS_SOCK_PATH;
 	const char		*wl_socket;
 	char			*endptr;
 	long			 lval;

@@ -100,9 +100,6 @@
 #include <string.h>
 #include <time.h>
 
-#ifndef SECCOMP_RET_KILL_PROCESS
-#define SECCOMP_RET_KILL_PROCESS	0x80000000U
-#endif
 
 /* SYS_fchmodat2's fallback number lives in seccomp.h, shared. */
 

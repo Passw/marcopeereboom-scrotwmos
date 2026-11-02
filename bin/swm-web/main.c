@@ -29,9 +29,6 @@
 
 #include "web.h"
 
-#ifndef SWM_NAME
-#define SWM_NAME	"scrotwmos"
-#endif
 #ifndef SWM_VERSION
 #error "SWM_VERSION: the Makefile sets it from release/VERSION"
 #endif

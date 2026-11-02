@@ -27,6 +27,9 @@
 #ifndef _SWM_H_
 #define _SWM_H_
 
+/* The product, as every backend says it. */
+#define SWM_NAME	"scrotwmos"
+
 /*
  * libswm — platform-agnostic tiling window manager library.
  *

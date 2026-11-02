@@ -34,6 +34,13 @@
 #include <stdint.h>
 #include <sys/syscall.h>
 
+#include <linux/seccomp.h>
+
+/* Older kernel headers lack it. */
+#ifndef SECCOMP_RET_KILL_PROCESS
+#define SECCOMP_RET_KILL_PROCESS	0x80000000U
+#endif
+
 /*
  * fchmodat2(2) is kernel 6.6; a build header may predate it while the
  * running kernel has it, and glibc's fchmodat(AT_EMPTY_PATH) uses it.

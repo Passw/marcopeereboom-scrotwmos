@@ -41,9 +41,6 @@
 #include <drm/drm.h>
 #include <drm/i915_drm.h>
 
-#ifndef SECCOMP_RET_KILL_PROCESS
-#define SECCOMP_RET_KILL_PROCESS	0x80000000U
-#endif
 
 #ifndef CLONE_NEWTIME
 #define CLONE_NEWTIME	0x00000080

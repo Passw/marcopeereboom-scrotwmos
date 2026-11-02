@@ -35,6 +35,9 @@
 
 #include <stddef.h>
 
+/* scrotwmd's socket, where scrotwmctl finds it unless told. */
+#define BUS_SOCK_PATH	"/tmp/scrotwmd.sock"
+
 /* Maximum payload accepted on recv. */
 #define BUS_MAX_PAYLOAD		(64 * 1024)
 /* The most bytes a connection's outbound queue holds (bus_conn_queue). */

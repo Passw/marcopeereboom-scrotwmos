@@ -76,9 +76,6 @@
 #include <string.h>
 #include <unistd.h>			/* SEEK_* */
 
-#ifndef SECCOMP_RET_KILL_PROCESS
-#define SECCOMP_RET_KILL_PROCESS	0x80000000U
-#endif
 
 /*
  * An ioctl request as the kernel sees it from musl, whose ioctl takes

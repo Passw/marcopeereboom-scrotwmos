@@ -38,6 +38,22 @@
 
 #include "lib/libswm/swm_internal.h"
 
+#ifndef SWM_VERSION
+#error "SWM_VERSION: the Makefile sets it from release/VERSION"
+#endif
+
+/* Legacy (XFontSet) vs. UTF-8 string drawing/measuring. */
+#ifdef X_HAVE_UTF8_STRING
+#define DRAWSTRING(x...)	Xutf8DrawString(x)
+#define TEXTEXTENTS(x...)	Xutf8TextExtents(x)
+#else
+#define DRAWSTRING(x...)	XmbDrawString(x)
+#define TEXTEXTENTS(x...)	XmbTextExtents(x)
+#endif
+
+#define BUTTONMASK	(XCB_EVENT_MASK_BUTTON_PRESS |			\
+			    XCB_EVENT_MASK_BUTTON_RELEASE)
+
 #include <signal.h>
 #include <unistd.h>
 
