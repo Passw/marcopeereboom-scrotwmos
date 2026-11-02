@@ -60,11 +60,6 @@
 
 static xcb_window_t	 get_top_level_window(xcb_window_t);
 
-/* find_main_window() is defined below (transient-chain resolution) but
- * kill_refs() -- earlier in this file -- needs it too; matches spectrwm.c
- * kill_refs()'s "w->main = find_main_window(w)" (spectrwm.c:6740). */
-static struct swm_win	*find_main_window(struct swm_win *);
-
 /* focus_window_region, get_pointer_region, etc.:
  * defined later in this file, prototyped in x11.h. */
 
@@ -492,42 +487,6 @@ validate_ws(struct swm_workspace *testws)
 	return (1);
 }
 
-/* --- Reference cleanup --------------------------------------------------- */
-
-void
-kill_refs(struct swm_win *win)
-{
-	struct swm_workspace	*ws;
-	struct swm_win		*w;
-	int			i;
-
-	if (win == NULL)
-		return;
-
-	for (i = 0; i < num_screens; i++) {
-		if (screens[i].base.focus == win)
-			screens[i].base.focus = NULL;
-
-		RB_FOREACH(ws, swm_workspace_tree,
-		    &screens[i].base.workspaces) {
-			if (win == ws->focus)
-				ws->focus = NULL;
-			if (win == ws->focus_raise)
-				ws->focus_raise = NULL;
-		}
-		TAILQ_FOREACH(w, &screens[i].base.managed, manage_entry) {
-			if (win == w->focus_redirect)
-				w->focus_redirect = NULL;
-			if (win == w->parent) {
-				w->parent = NULL;
-				w->main = w;
-			}
-			if (win == w->main)
-				w->main = find_main_window(w);
-		}
-	}
-}
-
 /* --- Free window --------------------------------------------------------- */
 
 void
@@ -714,35 +673,6 @@ unparent_window(struct swm_win *win)
 
 	xcb_destroy_window(conn, xw->frame);
 	xw->frame = XCB_WINDOW_NONE;
-}
-
-/* --- Transient chain resolution ------------------------------------------ */
-
-static struct swm_win *
-find_main_window(struct swm_win *win)
-{
-	struct swm_win	*w;
-	int		i;
-
-	if (win == NULL || win->parent == NULL)
-		return (win);
-
-	/* Resolve TRANSIENT_FOR as far as possible. */
-	w = win;
-	for (i = 0; w && w->parent && i < win->s->managed_count; i++) {
-		w = w->parent;
-		if (w == win)
-			/* Transient loop; shouldn't occur. */
-			break;
-	}
-
-	if (w == NULL)
-		w = win;
-
-	DNPRINTF(SWM_D_MISC, "win %#lx, count: %d, main: %#lx\n",
-	    WINID(win), win->s->managed_count, WINID(w));
-
-	return (w);
 }
 
 void

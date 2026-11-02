@@ -7904,7 +7904,6 @@ xdg_toplevel_map(struct wl_listener *listener, void *data)
 
 	ws = s->r_focus->ws;
 	ww->w.ws = ws;
-	ww->w.s = s;
 	ww->w.mapped = true;
 	ww->w.type = SWM_WT_NORMAL;
 	ww->w.accepts_focus = true;
@@ -8114,12 +8113,12 @@ wl_win_leave(struct wl_win *ww)
 {
 	struct swm_screen	*s = &wscr.base;
 
-	kill_refs(&ww->w);
 	if (HIDDEN(&ww->w)) {
 		TAILQ_REMOVE(&s->iconified, &ww->w, iconify_entry);
 		ww->w.ewmh_flags &= ~SWM_F_HIDDEN;
 	}
 	seat_off_gone(ww);
+	kill_refs(&ww->w);
 	win_remove(&ww->w);
 	ww->w.ws = NULL;
 	do_stack();
@@ -8196,9 +8195,8 @@ wl_win_gone(struct wl_win *ww)
 
 	/* Destroyed with no unmap first: a shutdown, a client's crash. */
 	if (ww->w.ws != NULL) {
-		kill_refs(&ww->w);
-
 		seat_off_gone(ww);
+		kill_refs(&ww->w);
 		win_remove(&ww->w);
 	}
 
@@ -8339,78 +8337,23 @@ xdg_toplevel_set_app_id(struct wl_listener *listener, void *data)
 }
 
 /*
- * Resolve w.parent and w.main for an XDG toplevel.
- * Finds the managed wl_win that matches toplevel->parent,
- * then walks the parent chain to find the root ancestor (main).
- * Matches spectrwm's find_main_window / WM_TRANSIENT_FOR lookup.
+ * An XDG toplevel's parent, the managed window its toplevel's parent
+ * is, and its main, the top of that chain.
  */
 static void
 resolve_parent(struct wl_win *ww)
 {
 	struct swm_screen	*s = &wscr.base;
-	struct swm_win		*w, *m;
-	int			 i;
+	struct swm_win		*w;
 
 	ww->w.parent = NULL;
-	ww->w.main = &ww->w;
-
-	if (ww->toplevel->parent == NULL)
-		return;
-
-	TAILQ_FOREACH(w, &s->managed, manage_entry) {
-		if (WL_WIN(w)->toplevel == ww->toplevel->parent) {
-			ww->w.parent = w;
-			break;
-		}
-	}
-
-	if (ww->w.parent == NULL)
-		return;
-
-	/* Walk to root ancestor; bounded to prevent cycles. */
-	m = &ww->w;
-	for (i = 0; m->parent != NULL && i < s->managed_count; i++) {
-		m = m->parent;
-		if (m == &ww->w)
-			break;
-	}
-	ww->w.main = m;
-}
-
-/*
- * Clear stale parent/main pointers in other windows that reference w.
- * Matches spectrwm's kill_refs.
- */
-void
-kill_refs(struct swm_win *target)
-{
-	struct swm_screen	*s = &wscr.base;
-	struct swm_win		*w;
-	struct swm_workspace	*ws;
-
-	TAILQ_FOREACH(w, &s->managed, manage_entry) {
-		if (w->parent == target)
-			w->parent = NULL;
-		if (w->main == target)
-			w->main = w;
-		if (w->focus_redirect == target)
-			w->focus_redirect = NULL;
-	}
-
-	/*
-	 * Clear per-workspace pointers that reference the target.  The
-	 * tree, not an index range: the root workspace is -1 and a
-	 * free window lives on it, so a range from 0 would leave a
-	 * freed window in its focus.  get_workspace also creates the
-	 * workspaces it does not find, which is a second reason not to
-	 * walk it with one.
-	 */
-	RB_FOREACH(ws, swm_workspace_tree, &s->workspaces) {
-		if (ws->focus == target)
-			ws->focus = NULL;
-		if (ws->focus_raise == target)
-			ws->focus_raise = NULL;
-	}
+	if (ww->toplevel->parent != NULL)
+		TAILQ_FOREACH(w, &s->managed, manage_entry)
+			if (WL_WIN(w)->toplevel == ww->toplevel->parent) {
+				ww->w.parent = w;
+				break;
+			}
+	ww->w.main = find_main_window(&ww->w);
 }
 
 /*
@@ -8458,6 +8401,7 @@ new_toplevel_handler(struct wl_listener *listener, void *data)
 	ww = calloc(1, sizeof(*ww));
 	if (ww == NULL)
 		err(1, "calloc wl_win");
+	ww->w.s = &wscr.base;
 	ww->spawn_ws = -1;
 
 	ww->toplevel = toplevel;

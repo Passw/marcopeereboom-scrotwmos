@@ -140,6 +140,62 @@ kill_refs_region(struct swm_region *r)
 }
 
 /*
+ * The top of win's transient chain, win itself with no parent.  The
+ * walk ends at the managed count: a loop in the chain is not a reason
+ * to spin.
+ */
+struct swm_win *
+find_main_window(struct swm_win *win)
+{
+	struct swm_win	*w;
+	int		i;
+
+	if (win == NULL || win->parent == NULL)
+		return (win);
+	w = win;
+	for (i = 0; w->parent != NULL && i < win->s->managed_count; i++) {
+		w = w->parent;
+		if (w == win)
+			break;
+	}
+	return (w);
+}
+
+/*
+ * Every pointer at win gone before it is: the screen's and each
+ * workspace's focus, a redirect, a child's parent and main.  The
+ * workspace tree, because workspace -1 is in it and an index loop
+ * from 0 is not.
+ */
+void
+kill_refs(struct swm_win *win)
+{
+	struct swm_workspace	*ws;
+	struct swm_win		*w;
+
+	if (win == NULL)
+		return;
+	if (win->s->focus == win)
+		win->s->focus = NULL;
+	RB_FOREACH(ws, swm_workspace_tree, &win->s->workspaces) {
+		if (win == ws->focus)
+			ws->focus = NULL;
+		if (win == ws->focus_raise)
+			ws->focus_raise = NULL;
+	}
+	TAILQ_FOREACH(w, &win->s->managed, manage_entry) {
+		if (win == w->focus_redirect)
+			w->focus_redirect = NULL;
+		if (win == w->parent) {
+			w->parent = NULL;
+			w->main = w;
+		}
+		if (win == w->main)
+			w->main = find_main_window(w);
+	}
+}
+
+/*
  * The monitor under a point, or NULL: both backends' focus follows the
  * pointer onto a region with no window under it, as spectrwm's does.
  */

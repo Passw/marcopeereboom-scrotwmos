@@ -459,7 +459,6 @@ uint32_t	 getcolorpixel(struct swm_screen *, int, int);
 XftColor	*getcolorxft(struct swm_screen *, int, int, XftColor *);
 xcb_window_t	 get_input_focus(void);
 void		 set_input_focus(xcb_window_t, bool);
-void		 kill_refs(struct swm_win *);
 void		 append_descendants(struct swm_win *, struct swm_win_list *,
 		     struct swm_win_list *, struct swm_win *, int, int);
 const char	*get_win_input_model_label(struct swm_win *);

@@ -296,7 +296,6 @@ void	unfocus_current(void);
 void	seat_take(const char *);
 void	seat_give_back(void);
 void	recheck_pointer_focus(void);
-void	kill_refs(struct swm_win *);
 void	border_create(struct wl_win *);
 void	border_update(struct wl_win *, bool);
 void	end_interactive(void);

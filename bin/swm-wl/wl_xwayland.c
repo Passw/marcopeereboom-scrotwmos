@@ -228,6 +228,7 @@ xwayland_new_surface_handler(struct wl_listener *listener, void *data)
 	ww = calloc(1, sizeof(*ww));
 	if (ww == NULL)
 		err(1, "calloc wl_win (xwayland)");
+	ww->w.s = &wscr.base;
 	ww->spawn_ws = -1;
 
 	ww->xwayland_surface = xsurface;
@@ -442,7 +443,6 @@ xwayland_surface_map(struct wl_listener *listener, void *data)
 
 	ws = s->r_focus->ws;
 	ww->w.ws = ws;
-	ww->w.s = s;
 
 	win_insert(&ww->w);
 
@@ -830,7 +830,6 @@ xwayland_surface_set_override_redirect(struct wl_listener *listener, void *data)
 
 		win_remove(&ww->w);
 		ww->w.ws = NULL;
-		ww->w.s = NULL;
 
 		/* Reparent scene tree to or_tree (above overlay, below lock). */
 		if (ww->scene_tree != NULL) {
@@ -867,7 +866,6 @@ xwayland_surface_set_override_redirect(struct wl_listener *listener, void *data)
 
 		ws = s->r_focus->ws;
 		ww->w.ws = ws;
-		ww->w.s = s;
 
 		/* Refresh type, input model, and quirks from current state. */
 		ww->w.type = xwayland_win_type(xsurface);

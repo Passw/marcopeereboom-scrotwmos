@@ -715,6 +715,8 @@ int	swm_switch_layout(struct swm_workspace *, struct swm_layout *,
 struct swm_region *get_region(struct swm_screen *, int);
 struct swm_region *region_under(struct swm_screen *, int, int);
 void	kill_refs_region(struct swm_region *);
+struct swm_win *find_main_window(struct swm_win *);
+void	kill_refs(struct swm_win *);
 int	get_region_index(struct swm_region *);
 void	update_gravity(struct swm_win *);
 int	count_win(struct swm_workspace *, int);

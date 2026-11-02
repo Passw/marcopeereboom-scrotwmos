@@ -535,7 +535,7 @@ send_surface_configure(struct bus_session *bs, struct wl_win *ww)
 	 */
 	if (!win_floating(&ww->w) && !FULLSCREEN(&ww->w))
 		msg.u.surface_configure.states |= BUS_STATE_TILED;
-	if (ww->w.s != NULL && ww->w.s->focus == &ww->w)
+	if (ww->w.s->focus == &ww->w)
 		msg.u.surface_configure.states |= BUS_STATE_ACTIVATED;
 	/* Scene tree disabled → surface on invisible workspace. */
 	if (ww->scene_tree != NULL && !ww->scene_tree->node.enabled)
@@ -2104,8 +2104,6 @@ bus_surface_teardown(struct wl_win *ww)
 	    (unsigned long long)ww->bus_surface_id);
 
 	ww->w.mapped = false;
-	kill_refs(&ww->w);
-
 	if (grab_win == ww)
 		end_interactive();
 
@@ -2143,7 +2141,7 @@ bus_surface_teardown(struct wl_win *ww)
 			unfocus_current();
 		}
 	}
-
+	kill_refs(&ww->w);
 	win_remove(&ww->w);
 	bs->surface_count--;
 
