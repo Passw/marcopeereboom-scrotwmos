@@ -5329,13 +5329,10 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 	    event->state == WL_KEYBOARD_KEY_STATE_PRESSED &&
 	    !key_is_pressed(wlkb, event->keycode)) {
 		struct swm_binding	*bp;
-		const xkb_keysym_t	*base;
-		xkb_keysym_t		 sym = syms[0];
+		xkb_keysym_t		 sym;
 
 		/* The base keysym, as the dispatch below: MOD+Shift+w, not W. */
-		if (xkb_keymap_key_get_syms_by_level(kb->keymap,
-		    event->keycode + EVDEV_XKB_OFFSET, 0, 0, &base) == 1)
-			sym = xkb_keysym_to_lower(base[0]);
+		sym = key_base_sym(kb, event->keycode, syms, nsyms);
 		bp = binding_lookup(mods, KEYBIND, (uint32_t)sym);
 		if (bp == NULL)
 			bp = binding_lookup(SWM_MOD_ANY, KEYBIND,
@@ -5902,22 +5899,29 @@ cursor_moved(uint32_t time_msec)
 	process_cursor_motion(time_msec);
 }
 
+/*
+ * The cursor moved by dx, dy at time, relative or absolute: the seat
+ * is awake, a pointer constraint holds, and the move takes effect.
+ */
+static void
+cursor_motion_done(double dx, double dy, uint32_t time)
+{
+	if (idle_notifier != NULL)
+		wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
+	if (active_constraint != NULL)
+		apply_pointer_constraint(dx, dy);
+	cursor_moved(time);
+}
+
 static void
 cursor_motion_handler(struct wl_listener *listener, void *data)
 {
 	struct wlr_pointer_motion_event	*event = data;
 
 	(void)listener;
-	if (idle_notifier != NULL)
-		wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
 	wlr_cursor_move(cursor, &event->pointer->base,
 	    event->delta_x, event->delta_y);
-
-	/* Enforce pointer constraint after cursor moves. */
-	if (active_constraint != NULL)
-		apply_pointer_constraint(event->delta_x, event->delta_y);
-
-	cursor_moved(event->time_msec);
+	cursor_motion_done(event->delta_x, event->delta_y, event->time_msec);
 }
 
 static void
@@ -5927,20 +5931,12 @@ cursor_motion_abs_handler(struct wl_listener *listener, void *data)
 	double						 old_cx, old_cy;
 
 	(void)listener;
-	if (idle_notifier != NULL)
-		wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
-
 	old_cx = cursor->x;
 	old_cy = cursor->y;
 	wlr_cursor_warp_absolute(cursor, &event->pointer->base,
 	    event->x, event->y);
-
-	/* Enforce pointer constraint after absolute warp. */
-	if (active_constraint != NULL)
-		apply_pointer_constraint(cursor->x - old_cx,
-		    cursor->y - old_cy);
-
-	cursor_moved(event->time_msec);
+	cursor_motion_done(cursor->x - old_cx, cursor->y - old_cy,
+	    event->time_msec);
 }
 
 /*

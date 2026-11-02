@@ -57,6 +57,25 @@ readn(int fd, void *buf, size_t len)
 }
 
 /*
+ * A nonblocking socket waited on, up to WRITE_POLL_TIMEOUT_MS, until it
+ * takes more: 0, or -1 when it did not in time, or the wait failed.
+ * EINTR is not a failure, the wait starts over.
+ */
+static int
+wait_writable(int fd)
+{
+	struct pollfd	pfd;
+	int		pret;
+
+	pfd.fd = fd;
+	pfd.events = POLLOUT;
+	do
+		pret = poll(&pfd, 1, WRITE_POLL_TIMEOUT_MS);
+	while (pret < 0 && errno == EINTR);
+	return (pret > 0 ? 0 : -1);
+}
+
+/*
  * Write exactly len bytes.  Returns 0 on success, -1 on error.
  *
  * Handles EAGAIN on nonblocking fds by polling for writability
@@ -67,7 +86,6 @@ static int
 writen(const struct bus_conn *conn, const void *buf, size_t len)
 {
 	const uint8_t	*p;
-	struct pollfd	 pfd;
 	size_t		 left;
 	ssize_t		 n;
 	int		 fd;
@@ -91,14 +109,7 @@ writen(const struct bus_conn *conn, const void *buf, size_t len)
 			if (errno == EINTR)
 				continue;
 			if (errno == EAGAIN || errno == EWOULDBLOCK) {
-				int	pret;
-
-				pfd.fd = fd;
-				pfd.events = POLLOUT;
-				pret = poll(&pfd, 1, WRITE_POLL_TIMEOUT_MS);
-				if (pret < 0 && errno == EINTR)
-					continue;
-				if (pret <= 0)
+				if (wait_writable(fd) != 0)
 					return (-1);
 				continue;
 			}
@@ -215,11 +226,7 @@ conn_send_iov(struct bus_conn *conn, const struct bus_hdr *hdr,
 		if (errno == EINTR)
 			continue;
 		if (errno == EAGAIN || errno == EWOULDBLOCK) {
-			struct pollfd	pfd;
-
-			pfd.fd = conn->fd;
-			pfd.events = POLLOUT;
-			if (poll(&pfd, 1, WRITE_POLL_TIMEOUT_MS) <= 0)
+			if (wait_writable(conn->fd) != 0)
 				return (-1);
 			continue;
 		}

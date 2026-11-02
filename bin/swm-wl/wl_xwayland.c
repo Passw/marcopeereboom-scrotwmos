@@ -61,6 +61,7 @@ static uint64_t			 xw_next_handle = 0x80000000;
 static void	xwayland_surface_associate(struct wl_listener *, void *);
 static void	xwayland_surface_dissociate(struct wl_listener *, void *);
 static void	xwayland_surface_destroy(struct wl_listener *, void *);
+static void	xwayland_take_class(struct wl_win *);
 static void	xwayland_surface_map(struct wl_listener *, void *);
 static void	xwayland_surface_unmap(struct wl_listener *, void *);
 static void	xwayland_surface_request_configure(struct wl_listener *, void *);
@@ -357,10 +358,7 @@ xwayland_surface_map(struct wl_listener *listener, void *data)
 	xwayland_set_input_model(ww, xsurface);
 
 	/* Fill class/instance/title from X11 properties. */
-	free(ww->w.class_name);
-	ww->w.class_name = strdupsafe(xsurface->class);
-	free(ww->w.instance_name);
-	ww->w.instance_name = strdupsafe(xsurface->instance);
+	xwayland_take_class(ww);
 	free(ww->w.win_name);
 	ww->w.win_name = strdupsafe(xsurface->title);
 
@@ -577,6 +575,16 @@ xwayland_surface_request_configure(struct wl_listener *listener, void *data)
 	}
 }
 
+/* The window's class and instance, from its X11 surface's WM_CLASS. */
+static void
+xwayland_take_class(struct wl_win *ww)
+{
+	free(ww->w.class_name);
+	ww->w.class_name = strdupsafe(ww->xwayland_surface->class);
+	free(ww->w.instance_name);
+	ww->w.instance_name = strdupsafe(ww->xwayland_surface->instance);
+}
+
 /* --- Property changes ---------------------------------------------------- */
 
 static void
@@ -600,11 +608,7 @@ xwayland_surface_set_class(struct wl_listener *listener, void *data)
 
 	(void)data;
 	ww = wl_container_of(listener, ww, set_class);
-
-	free(ww->w.class_name);
-	ww->w.class_name = strdupsafe(ww->xwayland_surface->class);
-	free(ww->w.instance_name);
-	ww->w.instance_name = strdupsafe(ww->xwayland_surface->instance);
+	xwayland_take_class(ww);
 	ftl_update_app_id(ww);
 	bar_update();
 }
