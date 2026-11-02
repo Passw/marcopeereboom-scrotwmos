@@ -311,6 +311,13 @@ static struct mon_log		monitor_trunk_out;	/* the VMM's stderr */
  */
 static int			monitor_out_main = -1, monitor_out_gfx = -1;
 /*
+ * The box device_gpu_hold read, kept for the monitor: PID 1 is the
+ * monitor after the fork on dom0, so it needs no second scan.  A dev run
+ * never holds: GPU_BOX_NOT_PID1.
+ */
+static struct gpu_box	gpu_box = { .disp = -1 };
+
+/*
  * The held GPUs' hand-off (mon_scrub.h, doc/design-gpu-handoff.md): one
  * GPU at a time.
  */
@@ -2338,11 +2345,19 @@ static int
 handle_sleep(int ctl_fd)
 {
 	char			 err[HELPER_ERR_MAX];
-	int			 fd;
+	int			 fd, g;
 
 	if (!monitor_time_init) {
 		warnx("monitor: sleep refused: not the box's init");
 		send_error(ctl_fd, "sleep is the appliance's");
+		return (0);
+	}
+	if ((g = mon_scrub_sleep_kills(&gpu_box, "/sys")) >= 0) {
+		(void)snprintf(err, sizeof(err), "sleep refused: this box's "
+		    "sleep cuts the power of %s, in a VM",
+		    gpu_box.fn[gpu_box.g[g].fi].addr);
+		warnx("monitor: %s", err);
+		send_error(ctl_fd, err);
 		return (0);
 	}
 	if (uevent_fd < 0)
@@ -2511,13 +2526,6 @@ gpu_hold_slots(const char *sysroot, struct gpu_fn *fn, size_t n)
 		}
 	}
 }
-
-/*
- * The box device_gpu_hold read, kept for the monitor: PID 1 is the
- * monitor after the fork on dom0, so it needs no second scan.  A dev run
- * never holds: GPU_BOX_NOT_PID1.
- */
-static struct gpu_box	gpu_box = { .disp = -1 };
 
 const struct gpu_box *
 device_gpu_box(void)

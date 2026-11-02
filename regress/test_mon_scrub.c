@@ -1589,6 +1589,19 @@ test_pick(void)
 	    !mon_scrub_hand_ok(GPU_HAND_HELD, 0),
 	    "a guest VM only on \"ready\", refused on \"to check\" and "
 	    "\"probing\"; the take only to check");
+	world();
+	box.g[0].hand = GPU_HAND_READY;
+	check(mon_scrub_sleep_kills(&box, sysr) == -1,
+	    "sleep: no GPU in a guest, nothing to lose");
+	box.g[0].hand = GPU_HAND_IN_USE;
+	check(mon_scrub_sleep_kills(&box, sysr) == 0,
+	    "sleep: a GPU in a guest, the kind unread: refused");
+	(void)mkfile(sysr, "power/mem_sleep", "s2idle [deep]\n");
+	check(mon_scrub_sleep_kills(&box, sysr) == 0,
+	    "sleep: a GPU in a guest, deep: refused");
+	(void)mkfile(sysr, "power/mem_sleep", "[s2idle] deep\n");
+	check(mon_scrub_sleep_kills(&box, sysr) == -1,
+	    "sleep: a GPU in a guest, s2idle: it stays powered");
 	memset(&o, 0, sizeof(o));
 	o.hand = GPU_HAND_PROBING;
 	world();
@@ -1803,7 +1816,7 @@ test_f9(void)
 int
 main(void)
 {
-	tally_plan(115);
+	tally_plan(119);
 	printf("the monitor's GPU hand-off:\n");
 	test_routine();
 	test_probe();

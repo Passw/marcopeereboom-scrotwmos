@@ -1,0 +1,55 @@
+vfio-pci: a held device stays in D0 through suspend-to-idle
+
+vfio-pci has no system sleep ops, so the PCI core saves a held device's
+state and puts it in D3 at suspend.  A GPU's firmware does not survive
+that, and the guest that holds the card is never told: an RTX
+2000 Ada in a VM came back with its registers reading 0xbadf5620, its
+GSP dead, and Xid 119 then 154, "GPU Reset Required", about 7 s after
+the wake.
+
+Suspend-to-idle needs no device off: a driver that saves the state
+itself keeps the core off the device, and a device left in D0 keeps its
+bridge in D0 and is skipped on the way back.  So a device a user holds
+stays as it is, and the guest finds it as it left it.  A sleep the
+platform takes part in removes power whatever the kernel does, so this
+is for suspend-to-idle alone.
+
+Check: drivers/vfio/pci/vfio_pci_core.c 	.suspend_noirq = vfio_pci_core_suspend_noirq,
+
+--- a/drivers/vfio/pci/vfio_pci_core.c
++++ b/drivers/vfio/pci/vfio_pci_core.c
+@@ -23,6 +23,7 @@
+ #include <linux/pagemap.h>
+ #include <linux/pci.h>
+ #include <linux/pm_runtime.h>
++#include <linux/suspend.h>
+ #include <linux/slab.h>
+ #include <linux/types.h>
+ #include <linux/uaccess.h>
+@@ -582,10 +583,26 @@
+  * state with only with runtime PM ops, then no explicit handling is needed
+  * for the devices which have NoSoftRst-.
+  */
++static int vfio_pci_core_suspend_noirq(struct device *dev)
++{
++	struct vfio_pci_core_device *vdev = dev_get_drvdata(dev);
++
++	/*
++	 * A device a user holds stays in D0 through suspend-to-idle: the
++	 * state saved here keeps the PCI core from putting it in D3, which
++	 * a GPU's firmware does not survive, and from touching its bridge.
++	 * The user cannot be told, and it finds its device as it left it.
++	 */
++	if (pm_suspend_no_platform() && vdev->vdev.open_count)
++		pci_save_state(vdev->pdev);
++	return 0;
++}
++
+ static const struct dev_pm_ops vfio_pci_core_pm_ops = {
+ 	SET_RUNTIME_PM_OPS(vfio_pci_core_runtime_suspend,
+ 			   vfio_pci_core_runtime_resume,
+ 			   NULL)
++	.suspend_noirq = vfio_pci_core_suspend_noirq,
+ };
+ 
+ int vfio_pci_core_enable(struct vfio_pci_core_device *vdev)

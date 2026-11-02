@@ -147,6 +147,14 @@ void	mon_scrub_init(struct mon_scrub *, const struct mon_scrub_ops *,
 int	mon_scrub_hand_ok(uint8_t state, int guest);
 
 /*
+ * The GPU a sleep would kill, or -1.  Suspend-to-idle leaves a card in a
+ * guest powered (kernel/patches/0013); any other sleep cuts it, and the
+ * guest cannot be told.  So a GPU in use counts unless <sysroot>/power/
+ * mem_sleep has s2idle selected.
+ */
+int	mon_scrub_sleep_kills(const struct gpu_box *, const char *sysroot);
+
+/*
  * Whether GPU g goes round the cycle at all: held, its gate run at boot
  * with no check failed, its VFIO row allowed, not the display GPU.  1 or
  * 0; 0 on a box not read.
