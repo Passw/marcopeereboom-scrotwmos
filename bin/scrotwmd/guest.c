@@ -1304,15 +1304,6 @@ relay_lines(char *buf, size_t *have, unsigned long *budget)
 	*have = len;
 }
 
-static long
-now_ms(void)
-{
-	struct timespec	ts;
-
-	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
-	return (ts.tv_sec * 1000L + ts.tv_nsec / 1000000L);
-}
-
 /*
  * Root PID 1, after the fork: the console is its alone.  It relays the
  * compositor's lines under the prefix, says the child's identity once
@@ -1331,11 +1322,11 @@ now_ms(void)
  * are the third field, its ms the fourth.
  */
 static void
-disk_say(long born, long *last)
+disk_say(uint64_t born, uint64_t *last)
 {
 	char	buf[160], line[200];
 	ssize_t	n;
-	long	t = now_ms();
+	uint64_t	t = session_now_ms();
 	int	fd;
 
 	if (t - born > DISK_SAY_END_MS || t - *last < DISK_SAY_MS)
@@ -1420,18 +1411,18 @@ guest_serve(pid_t child, int logfd, const struct guest_user *u)
 	unsigned long	budget = LOG_BUDGET;
 	size_t		have = 0;
 	ssize_t		r;
-	long		born, disk_last = 0;
+	uint64_t	born, disk_last = 0;
 	pid_t		p;
 	int		status = -1, st, seen = 0, eof = 0, reaped = 0;
 
 	init_report();
 	(void)fcntl(logfd, F_SETFL, O_NONBLOCK);
-	born = now_ms();
+	born = session_now_ms();
 	while (!eof) {
 		disk_say(born, &disk_last);
 		if (!seen) {
 			seen = identity_report(child, u);
-			if (!seen && now_ms() - born > DROP_TIMEOUT_MS) {
+			if (!seen && session_now_ms() - born > DROP_TIMEOUT_MS) {
 				guest_say("compositor did not drop "
 				    "its privileges in time: ended\n");
 				(void)kill(child, SIGKILL);
@@ -1881,10 +1872,10 @@ struct ntp_run {
 	int		tfd;		/* the time socket, PID 1's end */
 	pid_t		pid;		/* swm-ntp; -1: none */
 	int		started;	/* one ran this boot: no step now */
-	long		stopping;	/* SIGTERM'd then, not reaped; 0 */
+	uint64_t	stopping;	/* SIGTERM'd then, not reaped; 0 */
 	int		n;		/* its servers, host order */
 	uint32_t	srv[NET_DHCP_NTP_MAX];
-	long		next;		/* no start before */
+	uint64_t	next;		/* no start before */
 	int		said;		/* which "none" said: 1 no servers,
 					 * 2 all refused; 0 neither */
 	int		nconf;		/* net_ntp's servers; 0 none */
@@ -1929,14 +1920,14 @@ ntp_start(struct ntp_run *r, const uint32_t *srv, int n)
 	(void)mkdir(SWM_NTP_EMPTY, 0755);
 	if (pipe2(lp, O_CLOEXEC) != 0) {
 		say_err("net: ntp: pipe", errno);
-		r->next = now_ms() + GUEST_NTP_RETRY_MS;
+		r->next = session_now_ms() + GUEST_NTP_RETRY_MS;
 		return;
 	}
 	if ((pid = fork()) < 0) {
 		say_err("net: ntp: fork", errno);
 		(void)close(lp[0]);
 		(void)close(lp[1]);
-		r->next = now_ms() + GUEST_NTP_RETRY_MS;
+		r->next = session_now_ms() + GUEST_NTP_RETRY_MS;
 		return;
 	}
 	if (pid == 0) {
@@ -2016,9 +2007,9 @@ ntp_tick(struct ntp_run *r, const struct net_dhcp *nd,
 			guest_say("net: ntp: the servers changed; swm-ntp "
 			    "stopped\n");
 			(void)kill(r->pid, SIGTERM);
-			r->stopping = now_ms();
+			r->stopping = session_now_ms();
 		} else if (r->stopping != 0 &&
-		    now_ms() - r->stopping > GUEST_NTP_RETRY_MS)
+		    session_now_ms() - r->stopping > GUEST_NTP_RETRY_MS)
 			(void)kill(r->pid, SIGKILL);
 		return (0);
 	}
@@ -2033,7 +2024,7 @@ ntp_tick(struct ntp_run *r, const struct net_dhcp *nd,
 		return (0);
 	}
 	r->said = 0;
-	if (now_ms() < r->next)
+	if (session_now_ms() < r->next)
 		return (0);
 	if (net_nat_ntp(rules->uplink, want, n) != 0) {
 		say_err("net: ntp: the rules", errno);
@@ -2058,7 +2049,7 @@ ntp_reaped(struct ntp_run *r, int st)
 	guest_say(line);
 	r->pid = -1;
 	r->stopping = 0;
-	r->next = now_ms() + GUEST_NTP_RETRY_MS;
+	r->next = session_now_ms() + GUEST_NTP_RETRY_MS;
 }
 
 /*
@@ -2088,7 +2079,7 @@ uplink_tick(struct net_dhcp *nd, const char *uplink,
 		lim->state = (int)nd->ups;	/* the baseline: no line */
 		return;
 	}
-	if (net_carrier_line(lim, (int)nd->ups, (uint64_t)now_ms())) {
+	if (net_carrier_line(lim, (int)nd->ups, session_now_ms())) {
 		(void)snprintf(line, sizeof(line), "net: uplink carrier up "
 		    "again (%u, count %ld)\n", lim->changes, nd->ups);
 		guest_say(line);
@@ -2116,7 +2107,7 @@ net_watch(pid_t agent, int s, const char *trunk, const char *uplink,
 	struct net_dhcp		nd;
 	struct net_carrier_line	lim;
 	struct pollfd		pfd[3];
-	long			next = 0, tick = 0;
+	uint64_t		next = 0, tick = 0;
 	uint32_t		in_force = 0;
 	pid_t			p;
 	int			st;
@@ -2133,8 +2124,8 @@ net_watch(pid_t agent, int s, const char *trunk, const char *uplink,
 			return (-1);
 		if (uplink[0] != '\0' && ntp_tick(ntp, &nd, rules) != 0)
 			return (-1);
-		if (uplink[0] != '\0' && now_ms() >= tick) {
-			tick = now_ms() + GUEST_UPLINK_TICK_MS;
+		if (uplink[0] != '\0' && session_now_ms() >= tick) {
+			tick = session_now_ms() + GUEST_UPLINK_TICK_MS;
 			uplink_tick(&nd, uplink, &lim);
 		}
 		pfd[1].fd = nd.fd;		/* -1: poll ignores it */
@@ -2149,7 +2140,7 @@ net_watch(pid_t agent, int s, const char *trunk, const char *uplink,
 			return (-1);
 		if (pfd[1].revents != 0 && net_dhcp_dispatch(&nd) != 0) {
 			net_dhcp_stop(&nd);
-			next = now_ms() + GUEST_DHCP_RETRY_MS;
+			next = session_now_ms() + GUEST_DHCP_RETRY_MS;
 		}
 		while ((p = waitpid(-1, &st, WNOHANG)) > 0 && p != agent) {
 			if (p == ntp->pid)
@@ -2166,10 +2157,10 @@ net_watch(pid_t agent, int s, const char *trunk, const char *uplink,
 		 * can be read): with the cable out, a lapsed lease forks no
 		 * engine a minute; the cable back, the next pass starts one.
 		 */
-		if (uplink[0] != '\0' && nd.fd == -1 && now_ms() >= next &&
+		if (uplink[0] != '\0' && nd.fd == -1 && session_now_ms() >= next &&
 		    net_dhcp_carrier(uplink) != 0 &&
 		    net_dhcp_start(&nd, uplink, 0) != 0)
-			next = now_ms() + GUEST_DHCP_RETRY_MS;
+			next = session_now_ms() + GUEST_DHCP_RETRY_MS;
 	}
 }
 

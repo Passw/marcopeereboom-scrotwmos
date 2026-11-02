@@ -25,6 +25,7 @@
 
 #include "lib/libsession/gfxvm_jail.h"
 #include "lib/libsession/mon_gfx.h"		/* GFX_PIDS_MAX */
+#include "lib/libsession/session.h"		/* session_now_ms */
 #include "lib/libsession/session_caps.h"
 #include "lib/libsession/sysfs.h"		/* sys_gfx_subset */
 #include "lib/libcompat/closefrom.h"
@@ -321,15 +322,6 @@ gfxvm_jail_start(const char *root, int slot, uint64_t ram, uint32_t cpu,
 	return (pid);
 }
 
-static uint64_t
-now_ms(void)
-{
-	struct timespec	ts;
-
-	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
-}
-
 int
 gfxvm_jail_kill(const char *root, int slot)
 {
@@ -377,12 +369,12 @@ gfxvm_jail_stop(const char *root, int slot)
 		return (-1);
 	if (cg_path(path, sizeof(path), root, slot, "cgroup.events") != 0)
 		return (-1);
-	for (end = now_ms() + GFXVM_KILL_MS;;) {
+	for (end = session_now_ms() + GFXVM_KILL_MS;;) {
 		if (get(path, ev, sizeof(ev)) < 0)
 			return (-1);
 		if (strstr(ev, "populated 0") != NULL)
 			break;
-		if (now_ms() >= end)
+		if (session_now_ms() >= end)
 			return (-1);
 		(void)poll(NULL, 0, 10);
 	}

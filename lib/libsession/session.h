@@ -993,7 +993,7 @@ int	session_monitor_vm_config(struct session_config *cfg, const char *name,
 	    const char *daemon, uid_t uid, const char *who, uint64_t ram,
 	    uint64_t vmm_mem, char *errbuf, size_t errlen);
 
-/* The monitor's clock: CLOCK_MONOTONIC, milliseconds. */
+/* The clock: CLOCK_MONOTONIC, milliseconds (session_rw.c). */
 uint64_t	session_now_ms(void);
 
 /* SIGKILL to pid, once: *killed says it was sent, and it is not again. */

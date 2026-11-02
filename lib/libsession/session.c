@@ -1088,15 +1088,6 @@ session_monitor_vm_config(struct session_config *cfg, const char *name,
 	return (0);
 }
 
-uint64_t
-session_now_ms(void)
-{
-	struct timespec	ts;
-
-	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
-}
-
 void
 session_kill_once(pid_t pid, int *killed)
 {

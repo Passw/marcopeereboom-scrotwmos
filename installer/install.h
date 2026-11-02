@@ -19,9 +19,11 @@
 
 #include <sys/types.h>	/* mode_t */
 
+#include <err.h>	/* xstrdup */
 #include <stddef.h>	/* size_t */
 #include <stdint.h>	/* uint64_t */
 #include <stdio.h>	/* FILE */
+#include <string.h>	/* xstrdup */
 
 /*
  * swmtool install -- the disk half of a Void install, packaged as
@@ -517,5 +519,16 @@ int	cmd_install(int argc, char **argv);
 
 /* swmtool plan: interactively write an answer file. */
 int	cmd_plan(int argc, char **argv);
+
+/* A copy of s, or the installer ends. */
+static inline char *
+xstrdup(const char *s)
+{
+	char	*p = strdup(s);
+
+	if (p == NULL)
+		err(1, "strdup");
+	return (p);
+}
 
 #endif /* SWMTOOL_INSTALL_H */

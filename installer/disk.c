@@ -55,16 +55,6 @@
 #define DISK_LOCK_TRIES		50
 #define DISK_LOCK_WAIT_NS	100000000L
 
-static char *
-xstrdup(const char *s)
-{
-	char	*p = strdup(s);
-
-	if (p == NULL)
-		err(1, "strdup");
-	return (p);
-}
-
 /* Devices that are not real disks we would install onto. */
 static int
 is_virtual(const char *name)

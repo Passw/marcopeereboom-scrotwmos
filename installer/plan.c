@@ -48,16 +48,6 @@ xasprintf(const char *fmt, ...)
 	return (s);
 }
 
-static char *
-xstrdup(const char *s)
-{
-	char	*p = strdup(s);
-
-	if (p == NULL)
-		err(1, "strdup");
-	return (p);
-}
-
 static struct step *
 plan_push(struct plan *p)
 {

@@ -15,12 +15,16 @@
  */
 
 
-/* Exactly n bytes on a descriptor, read or written: see session.h. */
+/*
+ * Exactly n bytes on a descriptor, read or written, and the clock: see
+ * session.h.  What every process of the tree links.
+ */
 
 #include "lib/libsession/session.h"
 
 #include <errno.h>
 #include <stdint.h>
+#include <time.h>
 #include <unistd.h>
 
 int
@@ -58,4 +62,13 @@ session_writen(int fd, const void *buf, size_t n,
 		n -= (size_t)w;
 	}
 	return (0);
+}
+
+uint64_t
+session_now_ms(void)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
 }

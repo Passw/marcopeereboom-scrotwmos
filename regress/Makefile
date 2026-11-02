@@ -682,7 +682,8 @@ $(B)/test_gfxvm_agent: ../lib/libsession/gfxvm_agent.c \
 # as root by check-root on jail_probe, static: the jail's root is empty.
 $(B)/test_gfxvm_jail: ../lib/libsession/gfxvm_jail.c \
     ../lib/libsession/session_caps.c ../lib/libsession/sysfs.c \
-    ../lib/libsession/beneath.c $(LIBCOMPAT) ../lib/libsession/gfxvm_jail.h
+    ../lib/libsession/beneath.c ../lib/libsession/session_rw.c \
+    $(LIBCOMPAT) ../lib/libsession/gfxvm_jail.h
 $(B)/test_gfxvm_jail: private CFLAGS += -D_GNU_SOURCE
 
 $(B)/jail_probe: jail_probe.c | $(B)

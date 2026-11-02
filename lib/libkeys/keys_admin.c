@@ -29,6 +29,7 @@
 #include "lib/libkeys/keys_internal.h"
 #include "lib/libkeys/aead.h"
 #include "lib/libkeys/secretbox.h"
+#include "lib/libcompat/le.h"
 #include "lib/libkeys/VENDOR/tweetnacl.h"	/* crypto_sign (Ed25519) */
 #include "lib/libsignify/file.h"
 
@@ -40,15 +41,6 @@
 
 /* TweetNaCl's entropy hook; we supply it (see the definition below). */
 void	randombytes(unsigned char *, unsigned long long);
-
-static void
-store_le32(uint8_t out[4], uint32_t v)
-{
-	out[0] = (uint8_t)v;
-	out[1] = (uint8_t)(v >> 8);
-	out[2] = (uint8_t)(v >> 16);
-	out[3] = (uint8_t)(v >> 24);
-}
 
 /*
  * v as a big-endian number of n bytes (n <= 8): the boot-blob envelope's
@@ -277,9 +269,9 @@ keys_serialize(const struct keys_wrap *kw, uint8_t *buf, size_t buflen)
 		return (0);
 	memcpy(p, KEYS_MAGIC, 8);
 	p += 8;
-	store_le32(p, kw->version);
+	le_put32(p, kw->version);
 	p += 4;
-	store_le32(p, kw->nslots);
+	le_put32(p, kw->nslots);
 	p += 4;
 	memcpy(p, kw->id, KEYS_ID_LEN);
 	p += KEYS_ID_LEN;
@@ -287,7 +279,7 @@ keys_serialize(const struct keys_wrap *kw, uint8_t *buf, size_t buflen)
 		const struct keys_slot	*s = &kw->slot[i];
 
 		*p++ = s->type;
-		store_le32(p, s->rounds);
+		le_put32(p, s->rounds);
 		p += 4;
 		memcpy(p, s->salt, KEYS_SALT_LEN);
 		p += KEYS_SALT_LEN;

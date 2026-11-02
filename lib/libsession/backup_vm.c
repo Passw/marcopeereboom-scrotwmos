@@ -53,20 +53,11 @@
 #define BACKUP_VM_RAM	"536870912"	/* 512 MiB */
 #define BACKUP_VM_FD	20		/* the fds' floor before the exec */
 
-static uint64_t
-now_ms(void)
-{
-	struct timespec	ts;
-
-	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
-}
-
 /* A message's end: vm->ms from now, never past the job's. */
 static uint64_t
 msg_end(const struct backup_vm *vm)
 {
-	uint64_t	e = now_ms() + (uint64_t)vm->ms;
+	uint64_t	e = session_now_ms() + (uint64_t)vm->ms;
 
 	return (vm->by_ms != 0 && vm->by_ms < e ? vm->by_ms : e);
 }
@@ -82,7 +73,7 @@ io_full(struct backup_vm *vm, void *p, size_t len, int wr, uint64_t end)
 	int		 rv;
 
 	while (len > 0) {
-		if ((t = now_ms()) >= end) {
+		if ((t = session_now_ms()) >= end) {
 			if (vm->by_ms != 0 && t >= vm->by_ms)
 				vm->late = 1;
 			return (-1);

@@ -102,22 +102,6 @@ static const char screen_salt_label[] = "swm-screen-salt";
 
 #define KEYS_CRED_MAX	1024	/* username + NUL + password, bounded */
 
-static uint32_t
-load_le32(const uint8_t in[4])
-{
-	return ((uint32_t)in[0] | ((uint32_t)in[1] << 8) |
-	    ((uint32_t)in[2] << 16) | ((uint32_t)in[3] << 24));
-}
-
-static void
-store_le32(uint8_t out[4], uint32_t v)
-{
-	out[0] = (uint8_t)v;
-	out[1] = (uint8_t)(v >> 8);
-	out[2] = (uint8_t)(v >> 16);
-	out[3] = (uint8_t)(v >> 24);
-}
-
 /*
  * A big-endian number of n bytes (n <= 8): the boot-blob envelope's one
  * wire length and the image header's fields (see keys.h).
@@ -595,9 +579,9 @@ keys_handoff_build(const uint8_t master[KEYS_MASTER_LEN],
 	if (master == NULL || screen_hash == NULL || disk_key == NULL ||
 	    buf == NULL)
 		return (-1);
-	store_le32(buf, KEYS_HANDOFF_MAGIC);
-	store_le32(buf + 4, KEYS_HANDOFF_VERSION);
-	store_le32(buf + KEYS_HANDOFF_OFF_FLAGS,
+	le_put32(buf, KEYS_HANDOFF_MAGIC);
+	le_put32(buf + 4, KEYS_HANDOFF_VERSION);
+	le_put32(buf + KEYS_HANDOFF_OFF_FLAGS,
 	    home_key != NULL ? KEYS_HANDOFF_HOME : 0);
 	p = buf + KEYS_HANDOFF_OFF_MASTER;
 	memcpy(p, master, KEYS_MASTER_LEN);
@@ -768,7 +752,7 @@ keys_config_build(const struct keys_config *c, uint8_t *out, size_t outcap)
 	if (outcap < need)
 		return (0);
 	for (i = 0; i < nf; i++) {
-		store_le32(out + n, (uint32_t)c->len[i]);
+		le_put32(out + n, (uint32_t)c->len[i]);
 		n += 4;
 		if (c->len[i] > 0)
 			memcpy(out + n, c->f[i], c->len[i]);
@@ -794,7 +778,7 @@ keys_config_parse(const uint8_t *pt, size_t len, struct keys_config *c)
 			break;
 		if (len - n < 4)
 			goto bad;
-		l = load_le32(pt + n);
+		l = le_get32(pt + n);
 		n += 4;
 		if (l > len - n || (i == KEYS_CONFIG_FW && l == 0))
 			goto bad;
@@ -1134,9 +1118,9 @@ keys_handoff_parse(const uint8_t *buf, size_t len,
 		return (-1);
 	if (len != KEYS_HANDOFF_LEN)
 		return (-1);
-	flags = load_le32(buf + KEYS_HANDOFF_OFF_FLAGS);
-	if (load_le32(buf) != KEYS_HANDOFF_MAGIC ||
-	    load_le32(buf + 4) != KEYS_HANDOFF_VERSION ||
+	flags = le_get32(buf + KEYS_HANDOFF_OFF_FLAGS);
+	if (le_get32(buf) != KEYS_HANDOFF_MAGIC ||
+	    le_get32(buf + 4) != KEYS_HANDOFF_VERSION ||
 	    (flags & ~KEYS_HANDOFF_HOME) != 0)
 		return (-1);
 	/* No home: the field must be zero, or a key rode in unflagged. */
@@ -1394,11 +1378,11 @@ keys_deserialize(struct keys_wrap *kw, const uint8_t *buf, size_t buflen)
 		return (-1);
 	p += 8;
 	memset(kw, 0, sizeof(*kw));
-	kw->version = load_le32(p);
+	kw->version = le_get32(p);
 	p += 4;
 	if (kw->version != KEYS_VERSION)
 		return (-1);
-	kw->nslots = load_le32(p);
+	kw->nslots = le_get32(p);
 	p += 4;
 	if (kw->nslots > KEYS_MAX_SLOTS)
 		return (-1);
@@ -1408,7 +1392,7 @@ keys_deserialize(struct keys_wrap *kw, const uint8_t *buf, size_t buflen)
 		struct keys_slot	*s = &kw->slot[i];
 
 		s->type = *p++;
-		s->rounds = load_le32(p);
+		s->rounds = le_get32(p);
 		p += 4;
 		memcpy(s->salt, p, KEYS_SALT_LEN);
 		p += KEYS_SALT_LEN;

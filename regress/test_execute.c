@@ -49,16 +49,6 @@ fatal_handler(int sig)
 	(void)raise(sig);
 }
 
-static char *
-xstrdup(const char *s)
-{
-	char	*p = strdup(s);
-
-	if (p == NULL)
-		err(1, "strdup");
-	return (p);
-}
-
 /* Append a command step (a NULL-terminated argv) to p. */
 static void
 add_cmd(struct plan *p, const char *desc, const char *input, ...)
