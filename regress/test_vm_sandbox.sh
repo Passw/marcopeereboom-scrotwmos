@@ -117,10 +117,7 @@ EOF
 
 unset LD_PRELOAD
 
-sudo env WLR_BACKENDS=headless WLR_RENDERER=pixman XDG_RUNTIME_DIR="$WORK" \
-    "$SWM_WL" -f "$WORK/swm.conf" > "$LOG" 2>&1 &
-wait_log 'Running on Wayland display' "$LOG" 300
-WM_PID=$(pgrep -f "swm-wl -f $WORK/swm.conf" | head -1)
+wl_root_start
 SOCK=$(sed -n 's/.*Running on Wayland display //p' "$LOG" | head -1 | tr -d '\n')
 if [ -z "$SOCK" ]; then
 	tail -5 "$LOG" | sed 's/^/    /'

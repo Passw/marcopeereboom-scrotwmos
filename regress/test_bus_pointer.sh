@@ -91,8 +91,7 @@ kill_wm() {
 	[ -n "$WM_PID" ] || return
 	kill_bounded "$WM_PID" 30 sudo -n
 	WM_PID=""
-	sudo -n rmdir /sys/fs/cgroup/scrotwm/* 2>/dev/null || true
-	sudo -n rmdir /sys/fs/cgroup/scrotwm 2>/dev/null || true
+	cgroup_sweep
 }
 cleanup() {
 	# A second signal ends what cleanup runs, never cleanup: the signal

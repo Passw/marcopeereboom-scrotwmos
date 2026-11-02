@@ -151,14 +151,7 @@ cleanup() {
 	fi
 	if [ -n "$SUDO_RAN" ]; then
 		sudo -n rm -rf "$WORKDIR" 2>/dev/null || rm -rf "$WORKDIR"
-		# The children first: rmdir is not recursive, and with
-		# two VMs there are two of them.  A leftover child left
-		# the parent behind for the next run to trip over.
-		for _cg in /sys/fs/cgroup/scrotwm/*; do
-			[ -d "$_cg" ] || continue
-			sudo -n rmdir "$_cg" 2> /dev/null || true
-		done
-		sudo -n rmdir /sys/fs/cgroup/scrotwm 2>/dev/null || true
+		cgroup_sweep
 	else
 		rm -rf "$WORKDIR"
 	fi

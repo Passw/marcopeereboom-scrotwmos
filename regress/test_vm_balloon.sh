@@ -113,10 +113,7 @@ cleanup() {
 	kill_bounded "$WM_ROOT" 50
 	[ -n "$VOLDIR" ] && rm -rf "$VOLDIR"
 	sudo -n rm -rf "$WORKDIR" 2>/dev/null || rm -rf "$WORKDIR"
-	for _cg in /sys/fs/cgroup/scrotwm/*; do
-		[ -d "$_cg" ] && sudo -n rmdir "$_cg" 2>/dev/null || true
-	done
-	sudo -n rmdir /sys/fs/cgroup/scrotwm 2>/dev/null || true
+	cgroup_sweep
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP

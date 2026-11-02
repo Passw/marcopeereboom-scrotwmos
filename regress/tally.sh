@@ -100,6 +100,19 @@ cgroup_guard() {
 	return 0
 }
 
+# cgroup_sweep: the session cgroups the suite's compositor made under
+# /sys/fs/cgroup/scrotwm, then the root when it is empty -- the
+# children first, since rmdir is not recursive and a leftover child
+# leaves the root for the next run to trip over.  cgroup_guard has
+# proven no live session owns the tree.
+cgroup_sweep() {
+	for _cg in /sys/fs/cgroup/scrotwm/*; do
+		[ -d "$_cg" ] || continue
+		sudo -n rmdir "$_cg" 2>/dev/null || true
+	done
+	sudo -n rmdir /sys/fs/cgroup/scrotwm 2>/dev/null || true
+}
+
 # Run the command every tenth of a second until it succeeds, for at
 # most tenths of them: 0 when it did, 1 when time ran out.  A wait on
 # the thing itself, never a sleep standing in for it.
@@ -349,6 +362,17 @@ vm_launch() {
 	    XDG_RUNTIME_DIR="$WORKDIR" HOME="$HOME" \
 	    "$SWM_WL" -f "$WORKDIR/swm.conf" > "$SERIAL" 2> "$LOG" &
 	WM_ROOT=$!
+}
+
+# wl_root_start: swm-wl as root on $WORK/swm.conf, headless on pixman,
+# its output to $LOG; once it runs a display, WM_PID the compositor's
+# own pid, not sudo's.
+wl_root_start() {
+	sudo env WLR_BACKENDS=headless WLR_RENDERER=pixman \
+	    XDG_RUNTIME_DIR="$WORK" "$SWM_WL" -f "$WORK/swm.conf" \
+	    > "$LOG" 2>&1 &
+	wait_log 'Running on Wayland display' "$LOG" 300
+	WM_PID=$(pgrep -f "swm-wl -f $WORK/swm.conf" | head -1)
 }
 
 tally_done() {
