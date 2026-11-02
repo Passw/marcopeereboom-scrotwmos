@@ -610,23 +610,6 @@ find_bitmap_font(const char *family, int pixel_size)
 
 static void	bar_font_cleanup(void);
 
-/*
- * isxlfd: return true if the string looks like an X Logical Font
- * Description (14 hyphens, e.g. "-misc-fixed-medium-r-*-*-12-*-*-*-*-*-*-*").
- * XLFD strings require X11's font infrastructure and cannot be used with
- * fontconfig/FreeType directly.
- */
-static bool
-isxlfd(const char *s)
-{
-	int	count = 0;
-
-	while ((s = strchr(s, '-')) != NULL) {
-		count++;
-		s++;
-	}
-	return (count == 14);
-}
 
 /*
  * Try to load a single font pattern via fontconfig, then FreeType.

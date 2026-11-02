@@ -2529,14 +2529,14 @@ search_list(struct swm_region *r, union swm_arg *args, int action)
 	return (lfile);
 }
 
-/* One line of uniconify's list: the window's name, then its id. */
+/* One line of uniconify's list on the stream: the window's name.id. */
 static void
-iconified_line(FILE *lfile, struct swm_win *win)
+iconified_put(struct swm_win *win, void *arg)
 {
 	char	*name;
 
 	name = get_win_name(X11_WIN(win)->id);
-	fprintf(lfile, "%s.%u\n", name, X11_WIN(win)->id);
+	fprintf(arg, "%s.%u\n", name, X11_WIN(win)->id);
 	free(name);
 }
 
@@ -2570,34 +2570,7 @@ uniconify(struct swm_screen *s, union swm_arg *args, int flags)
 	if ((lfile = search_list(r, args, SWM_SEARCH_UNICONIFY)) == NULL)
 		return;
 
-	switch (uniconify_order) {
-	case SWM_ORDER_WORKSPACE:
-		/* Current workspace wins. */
-		TAILQ_FOREACH(win, &r->ws->winlist, entry)
-			if (HIDDEN(win))
-				iconified_line(lfile, win);
-		/* Tack on 'free' wins. */
-		TAILQ_FOREACH(win, &s->r->ws->winlist, entry)
-			if (HIDDEN(win))
-				iconified_line(lfile, win);
-		break;
-	case SWM_ORDER_EARLIEST:
-		TAILQ_FOREACH_REVERSE(win, &s->iconified, swm_win_list,
-		    iconify_entry)
-			if (win_free(win) || win->ws == r->ws)
-				iconified_line(lfile, win);
-		break;
-	case SWM_ORDER_LATEST:
-		TAILQ_FOREACH(win, &s->iconified, iconify_entry)
-			if (win_free(win) || win->ws == r->ws)
-				iconified_line(lfile, win);
-		break;
-	default:
-		DNPRINTF(SWM_D_MISC, "uniconify order invalid: %d\n",
-		    uniconify_order);
-		break;
-	}
-
+	win_iconified_each(r, iconified_put, lfile);
 	fclose(lfile);
 }
 

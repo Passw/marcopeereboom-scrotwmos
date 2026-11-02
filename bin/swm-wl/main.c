@@ -264,6 +264,7 @@ static int			 search_resp_fd = -1;
 static pid_t			 search_pid = -1;
 static void	search_cleanup(void);
 static int	search_start(const char *, int [2], int [2]);
+static FILE	*search_list(enum search_action);
 static struct wl_event_source	*search_event_source;
 static struct wl_event_source	*search_timer;
 
@@ -3082,7 +3083,6 @@ action_uniconify(void)
 	struct swm_screen	*s = &wscr.base;
 	struct swm_region	*r;
 	struct swm_win		*w;
-	int			 stdin_pipe[2], stdout_pipe[2];
 	FILE			*f;
 	int			 count = 0;
 
@@ -3096,20 +3096,8 @@ action_uniconify(void)
 	if (count == 0)
 		return;
 
-	search_resp_action = SEARCH_UNICONIFY;
-	if (search_start("search", stdin_pipe, stdout_pipe) < 0)
+	if ((f = search_list(SEARCH_UNICONIFY)) == NULL)
 		return;
-
-	f = fdopen(stdin_pipe[1], "w");
-	if (f == NULL) {
-		warn("uniconify: fdopen");
-		close(stdin_pipe[1]);
-		if (search_pid > 0)
-			kill(search_pid, SIGTERM);
-		search_cleanup();
-		return;
-	}
-
 	win_iconified_each(r, uniconify_put, f);
 	fclose(f);
 }

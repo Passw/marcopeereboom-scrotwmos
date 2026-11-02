@@ -1915,18 +1915,6 @@ setup_spawn(void)
 	setconfspawnflags(SWM_ASOP_BASIC, "initscr", "optional", 0, NULL);
 }
 
-static bool
-isxlfd(const char *s)
-{
-	int	count = 0;
-
-	while ((s = strchr(s, '-'))) {
-		++count;
-		++s;
-	}
-
-	return (count == 14);
-}
 
 static int
 fontset_init(void)

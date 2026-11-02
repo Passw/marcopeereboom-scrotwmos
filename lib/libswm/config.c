@@ -955,6 +955,23 @@ dom0_net_early(const char *path, struct dom0_net_early *d)
 	}
 }
 
+/*
+ * Whether s is an X Logical Font Description, by its 14 hyphens
+ * ("-misc-fixed-medium-r-*-*-12-*-*-*-*-*-*-*"): a font X11's own
+ * machinery draws, which fontconfig and FreeType cannot take.
+ */
+bool
+isxlfd(const char *s)
+{
+	int	count = 0;
+
+	while ((s = strchr(s, '-')) != NULL) {
+		count++;
+		s++;
+	}
+	return (count == 14);
+}
+
 /* --- Config handlers ----------------------------------------------------- */
 
 int

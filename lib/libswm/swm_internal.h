@@ -779,6 +779,7 @@ void		 setup_colors(struct swm_screen *);
 void		 clear_colors(struct swm_screen *);
 
 /* config.c */
+bool		 isxlfd(const char *);
 char		*argsep(char **);
 char		*expand_tilde(const char *);
 char		*unescape_value(const char *);
