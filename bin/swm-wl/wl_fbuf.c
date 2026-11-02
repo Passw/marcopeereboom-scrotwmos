@@ -229,15 +229,6 @@ fbuf_make(int fd, const struct fbuf_layout *l)
 	return (dfd);
 }
 
-uint64_t
-fbuf_now_ms(void)
-{
-	struct timespec	ts;
-
-	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
-}
-
 int
 fbuf_rate(struct fbuf_bucket *b, uint64_t now_ms)
 {

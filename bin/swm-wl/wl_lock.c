@@ -39,6 +39,7 @@
 #include "lib/libsession/helper.h"	/* HELPER_ERR_MAX */
 #include "lib/libsession/privsep.h"
 #include "lib/libsession/world_mark.h"
+#include "lib/libsession/session.h"	/* session_now_ms */
 #include "lib/libswm/safe_text.h"
 #include "lib/libkeys/keys.h"		/* KEYS_SCREEN_PASS_MAX */
 
@@ -1474,15 +1475,6 @@ dom0_lock_cleanup(void)
 #define SLEEP_QUIET_MS	5000
 #define SLEEP_AGAIN_MS	15000
 
-static uint64_t
-sleep_now_ms(void)
-{
-	struct timespec	ts;
-
-	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
-}
-
 /*
  * A sleep not yet asked, ended: its listeners and its timer, and a wake's
  * sleep again, so an unlock keeps the machine up with its lid shut.
@@ -1535,7 +1527,7 @@ sleep_go(void)
 	}
 	sleep_asked = false;
 	sleep_woke = true;
-	sleep_woke_ms = sleep_now_ms();
+	sleep_woke_ms = session_now_ms();
 	warnx("sleep: awake");
 	wl_list_for_each(lo, &lock_outputs, link)
 		wlr_output_schedule_frame(lo->output);
@@ -1552,7 +1544,7 @@ bool
 dom0_sleep_quiet(void)
 {
 	return (sleep_pending || sleep_asked || (sleep_woke &&
-	    sleep_now_ms() - sleep_woke_ms < SLEEP_QUIET_MS));
+	    session_now_ms() - sleep_woke_ms < SLEEP_QUIET_MS));
 }
 
 static void

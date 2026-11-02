@@ -94,8 +94,6 @@ int	fbuf_check(int fd, const struct bus_buf_add *ba,
  * full at its first call; a clock that goes back credits nothing.
  */
 int	fbuf_rate(struct fbuf_bucket *b, uint64_t now_ms);
-/* CLOCK_MONOTONIC in ms: the bucket's clock, and the frames' timers'. */
-uint64_t fbuf_now_ms(void);
 
 /* A serial's state in dom0. */
 #define FBUF_ADDED	1

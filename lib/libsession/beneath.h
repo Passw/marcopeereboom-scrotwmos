@@ -19,6 +19,8 @@
 
 #include <sys/types.h>
 
+#include <dirent.h>
+
 #include <stdint.h>
 
 /*
@@ -38,5 +40,11 @@ int	openat_beneath(int dirfd, const char *rel, int flags, mode_t mode,
  * directory is wanted, ENOTDIR a file there, EINVAL ".." or no path.
  */
 int	mkdir_beneath(int dirfd, const char *path, mode_t mode);
+/*
+ * The directory dirfd as a stream of its own, from its start, for one
+ * listing; closedir ends it, and dirfd stays the caller's at its
+ * offset.  NULL with errno.
+ */
+DIR	*opendir_at(int dirfd);
 
 #endif /* SWM_BENEATH_H */

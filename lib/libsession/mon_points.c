@@ -197,7 +197,7 @@ points_list(int dir_fd, time_t to, struct points_found *found, size_t max)
 	time_t		 t;
 	size_t		 n = 0, k;
 
-	if (max == 0 || (d = points_dir(dir_fd)) == NULL)
+	if (max == 0 || (d = opendir_at(dir_fd)) == NULL)
 		return (-1);
 	while ((de = readdir(d)) != NULL) {
 		if (points_hour_parse(de->d_name, &t) != 0 || t > to ||
@@ -261,19 +261,6 @@ points_top(time_t now)
 	return ((time_t)((long long)now + POINTS_AHEAD + POINTS_HOURLY));
 }
 
-DIR *
-points_dir(int dfd)
-{
-	DIR	*d;
-	int	 fd;
-
-	if ((fd = openat(dfd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
-		return (NULL);
-	if ((d = fdopendir(fd)) == NULL)
-		(void)close(fd);
-	return (d);
-}
-
 int
 points_is_part(const char *name)
 {
@@ -289,7 +276,7 @@ points_oldest(int store_fd, struct timespec *ts)
 	struct stat	 st;
 	DIR		*d;
 
-	if (fstat(store_fd, &st) != 0 || (d = points_dir(store_fd)) == NULL)
+	if (fstat(store_fd, &st) != 0 || (d = opendir_at(store_fd)) == NULL)
 		return (-1);
 	*ts = st.st_mtim;
 	while ((de = readdir(d)) != NULL) {

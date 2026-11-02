@@ -40,6 +40,7 @@
 #include "lib/libsession/session_uid.h"
 #include "lib/libsession/privsep.h"
 #include "lib/libsession/world_mark.h"
+#include "lib/libsession/session.h"	/* session_now_ms */
 
 #include <err.h>
 #include <errno.h>
@@ -1609,7 +1610,7 @@ handle_buf_add(struct bus_session *bs, struct bus_msg *msg, int fd)
 	}
 	/* Check 0: closed, not counted. */
 	if (fbuf_admit(&bs->fbuf, ba->serial) != 0 ||
-	    !fbuf_rate(&bs->buf_rate, fbuf_now_ms())) {
+	    !fbuf_rate(&bs->buf_rate, session_now_ms())) {
 		if (fd >= 0)
 			close(fd);
 		warnx("session %s: a buffer closed: an old serial, past %d "

@@ -156,12 +156,6 @@ int	points_oldest(int store_fd, struct timespec *ts);
  */
 int	points_clone(int sfd, const char *point);
 
-/*
- * The directory dfd as a stream of its own, from its start, for one
- * listing; closedir ends it, and dfd stays the caller's at its offset.
- * NULL with errno.
- */
-DIR	*points_dir(int dfd);
 /* Whether name is a point still being written, its .part.  1 or 0. */
 int	points_is_part(const char *name);
 

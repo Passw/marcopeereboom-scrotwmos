@@ -292,8 +292,8 @@ $(B)/test_wl_scene: private LDLIBS += $(WLR_LIBS) $$(pkg-config --libs \
 $(B)/test_wl_screen: ../bin/swm-wl/wl_screen.c ../bin/swm-wl/wl_scene.c \
     ../bin/swm-wl/wl_import.c ../bin/swm-wl/wl_fbuf.c \
     ../bin/swm-wl/wl_fchan.c ../bin/swm-wl/wl_log.c \
-    ../bin/swm-wl/wl_dmabuf.c ../lib/libsession/net_rec.c $(LIBBUS) \
-    ../bin/swm-wl/wl_screen.h ../bin/swm-wl/wl_scene.h \
+    ../bin/swm-wl/wl_dmabuf.c ../lib/libsession/net_rec.c \
+    ../lib/libsession/session_rw.c $(LIBBUS) ../bin/swm-wl/wl_screen.h ../bin/swm-wl/wl_scene.h \
     ../bin/swm-wl/wl_import.h ../bin/swm-wl/wl_fbuf.h \
     ../bin/swm-wl/wl_fchan.h ../bin/swm-wl/wl_dmabuf.h ../vmm/vgpu_frame.h
 $(B)/test_wl_screen: private CFLAGS += $(WLR_CFLAGS) $$(pkg-config --cflags \
@@ -384,7 +384,8 @@ $(B)/test_mon_tm: ../lib/libsession/mon_tm.c ../lib/libsession/mon_points.c \
 $(B)/test_mon_tm: private CFLAGS += $(UBSAN)
 
 $(B)/test_mon_points: ../lib/libsession/mon_points.c \
-    ../lib/libsession/dmcrypt.c $(LIBCOMPAT) ../lib/libsession/mon_points.h
+    ../lib/libsession/dmcrypt.c ../lib/libsession/beneath.c $(LIBCOMPAT) \
+    ../lib/libsession/mon_points.h
 $(B)/test_mon_points: private CFLAGS += $(UBSAN)
 
 # The backup VM's place work, on the host (bin/swm-backup/place.c).
@@ -479,8 +480,8 @@ $(B)/keys_data_key_file: keys_data_key_file.c $(LIBKEYS) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ keys_data_key_file.c $(LIBKEYS)
 
 # Recovers a test stick's swmdata disk key the stub's way (read-boot-log.sh).
-$(B)/keys_open_disk: keys_open_disk.c ../lib/libsession/mon_points.c ../lib/libsession/mon_points.h ../lib/libsession/dmcrypt.c $(LIBKEYS) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ keys_open_disk.c ../lib/libsession/mon_points.c ../lib/libsession/dmcrypt.c $(LIBKEYS) $(COMPAT)
+$(B)/keys_open_disk: keys_open_disk.c ../lib/libsession/mon_points.c ../lib/libsession/mon_points.h ../lib/libsession/dmcrypt.c ../lib/libsession/beneath.c $(LIBKEYS) $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ keys_open_disk.c ../lib/libsession/mon_points.c ../lib/libsession/dmcrypt.c ../lib/libsession/beneath.c $(LIBKEYS) $(COMPAT)
 
 # Counts the boot handoff's secrets in a qemu dump of guest RAM (the host
 # boot test and verify-appliance-usb.sh).

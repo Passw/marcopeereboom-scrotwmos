@@ -491,7 +491,7 @@ session_store_stamp(int dirfd)
 	 * every lister.
 	 */
 	if (points_oldest(dirfd, &ts[0]) != 0 ||
-	    (d = points_dir(dirfd)) == NULL)
+	    (d = opendir_at(dirfd)) == NULL)
 		return (-1);
 	ts[1] = ts[0];
 	while ((de = readdir(d)) != NULL) {

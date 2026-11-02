@@ -16,6 +16,7 @@
 
 /* mon_tm -- time travel's decisions (mon_tm.h). */
 
+#include "lib/libsession/beneath.h"	/* opendir_at */
 #include "lib/libsession/mon_tm.h"
 #include "lib/libsession/session.h"	/* SESSION_REACH_* */
 #include "lib/libsession/sysfs.h"	/* sys_uevent_field */
@@ -390,7 +391,7 @@ tm_parts_sweep(int store_fd)
 	DIR		*d;
 	int		 n = 0;
 
-	if ((d = points_dir(store_fd)) == NULL)
+	if ((d = opendir_at(store_fd)) == NULL)
 		return (0);
 	while ((de = readdir(d)) != NULL) {
 		if (!points_is_part(de->d_name) &&

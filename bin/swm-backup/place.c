@@ -219,20 +219,6 @@ there(int dfd, const char *name)
 	return (errno == ENOENT ? 0 : -1);
 }
 
-/* The place's directory for a listing, or NULL. */
-static DIR *
-dir_open(int dfd)
-{
-	DIR	*d;
-	int	 fd;
-
-	if ((fd = openat(dfd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
-		return (NULL);
-	if ((d = fdopendir(fd)) == NULL)
-		(void)close(fd);
-	return (d);
-}
-
 /*
  * d's next entry into *de: 1, 0 at its end, -1 when readdir failed (a
  * listing cut short, never taken for the whole).
@@ -302,7 +288,7 @@ place_sweep(int dfd)
 	size_t		 n;
 	int		 man;
 
-	if ((d = dir_open(dfd)) == NULL)
+	if ((d = opendir_at(dfd)) == NULL)
 		return;
 	while (dir_next(d, &de) == 1) {
 		n = strlen(de->d_name);
@@ -334,7 +320,7 @@ place_copies(int dfd, char *buf, size_t max, size_t *len)
 	int		 man, h, t, rv = BACKUP_OK;
 
 	*len = 0;
-	if ((d = dir_open(dfd)) == NULL)
+	if ((d = opendir_at(dfd)) == NULL)
 		return (BACKUP_IO);
 	while ((t = dir_next(d, &de)) == 1) {
 		if (copy_of(de->d_name, base, &man) != 0 || man)
@@ -474,7 +460,7 @@ place_list(int dfd, char *buf, size_t max, size_t *len)
 	int		 t, rv = BACKUP_OK;
 
 	*len = 0;
-	if ((d = dir_open(dfd)) == NULL)
+	if ((d = opendir_at(dfd)) == NULL)
 		return (BACKUP_IO);
 	while ((t = dir_next(d, &de)) == 1) {
 		n = strlen(de->d_name) + 1;

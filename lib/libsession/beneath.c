@@ -20,6 +20,7 @@
 
 #include <linux/openat2.h>
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -80,4 +81,17 @@ mkdir_beneath(int dirfd, const char *path, mode_t mode)
 	(void)close(fd);
 	errno = saved;
 	return (c == NULL ? 0 : -1);
+}
+
+DIR *
+opendir_at(int dirfd)
+{
+	DIR	*d;
+	int	 fd;
+
+	if ((fd = openat(dirfd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
+		return (NULL);
+	if ((d = fdopendir(fd)) == NULL)
+		(void)close(fd);
+	return (d);
 }

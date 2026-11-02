@@ -118,6 +118,7 @@
 #include "lib/libbus/bus_conn.h"
 #include "lib/libsession/helper.h"	/* HELPER_SCENE_NAMES */
 #include "lib/libsession/privsep.h"
+#include "lib/libsession/session.h"	/* session_now_ms */
 
 /* A source's state: its IMPORT out; held and named; gone while out. */
 #define SRC_OUT		1
@@ -1473,7 +1474,7 @@ screen_msg(struct bus_msg *m, int fd)
 				goto bad;
 			break;
 		}
-		if (!fbuf_rate(&screen.bucket, fbuf_now_ms()) ||
+		if (!fbuf_rate(&screen.bucket, session_now_ms()) ||
 		    fbuf_admit(&so->fs, m->u.buf_add.serial) != 0)
 			goto bad;
 		if (fd >= 0)

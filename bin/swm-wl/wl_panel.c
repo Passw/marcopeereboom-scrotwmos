@@ -183,15 +183,6 @@ f2_counter(const char *name, const char *file, const char *key)
 	return (v);
 }
 
-static uint64_t
-f2_now_ms(void)
-{
-	struct timespec	ts;
-
-	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
-}
-
 /*
  * Sample every session the config names (not the host, not a name only
  * a workspace gave): up or not, its kind and uid, memory, tasks, and the
@@ -204,7 +195,7 @@ f2_sample(void)
 {
 	struct swm_session	*ss;
 	struct f2_row		 old[F2_ROWS];
-	uint64_t		 now = f2_now_ms(), dt;
+	uint64_t		 now = session_now_ms(), dt;
 	long long		 mem;
 	int			 i, j, m, oldn = f2_n;
 
@@ -316,7 +307,7 @@ f2_line(char *raw, size_t len, int idx)
 	if (!r->up || r->up_ms == 0)
 		(void)snprintf(up, sizeof(up), "-");
 	else {
-		s = (long long)((f2_now_ms() - r->up_ms) / 1000);
+		s = (long long)((session_now_ms() - r->up_ms) / 1000);
 		(void)snprintf(up, sizeof(up), "%lldd %02lld:%02lld",
 		    s / 86400, s % 86400 / 3600, s % 3600 / 60);
 	}
@@ -411,7 +402,7 @@ static void
 f2_proc_sample(void)
 {
 	char		 path[PATH_MAX], line[32];
-	uint64_t	 now = f2_now_ms(), dt;
+	uint64_t	 now = session_now_ms(), dt;
 	long		 hz = sysconf(_SC_CLK_TCK), page = sysconf(_SC_PAGESIZE);
 	double		 up = 0;
 	FILE		*f;
@@ -758,7 +749,7 @@ static void
 f6_ring(void)
 {
 	char		 path[PATH_MAX];
-	uint64_t	 now = f2_now_ms(), dt;
+	uint64_t	 now = session_now_ms(), dt;
 	int		 i, n, kib[2];
 
 	if (!f6_looked)
@@ -899,7 +890,7 @@ f6_images(void)
 
 	memcpy(old, f6i, sizeof(old));
 	oldn = f6i_n;
-	now = f2_now_ms();
+	now = session_now_ms();
 	was = f6i_ms;
 	f6i_ms = now;
 	f6i_n = f6i_more = 0;
@@ -1238,7 +1229,7 @@ static int		f7u_wait, f7_sel;	/* waiting rows, the marked */
 static char		f7_mark[NAME_MAX + 1];	/* the marked one's port */
 static char		f7_gone[F7_USBS][HELPER_DEVICE_NAME]; /* removed */
 static int		f7_ngone;
-static uint64_t		f7_scan_until;		/* f2_now_ms; 0 for none */
+static uint64_t		f7_scan_until;		/* session_now_ms; 0 for none */
 #define F7_SCAN_MS	30000			/* the monitor's window */
 static struct f7_out	f7o[F7_OUTS];
 static int		f7o_n, f7o_more;
@@ -1496,7 +1487,7 @@ f7_line(char *raw, size_t len, int idx)
 	uint64_t		 s, now;
 	int			 i;
 
-	now = f2_now_ms();
+	now = session_now_ms();
 	if (idx == 0 && now < f7_scan_until)
 		(void)snprintf(raw, len, "scanning, %" PRIu64 " s left    "
 		    "Up Down mark    Enter accepts the device marked    Esc "
@@ -4780,7 +4771,7 @@ f2_tick(void *data)
 		f6_images();
 	else if (panel_open == 5)
 		f5_sample();
-	else if (panel_open == 7 && f2_now_ms() < f7_scan_until)
+	else if (panel_open == 7 && session_now_ms() < f7_scan_until)
 		f7_sample();	/* the scan's devices, as they come */
 	else if (panel_open == 8)
 		f8_sample();
@@ -4861,7 +4852,7 @@ f2_key(xkb_keysym_t sym, enum key_trust key)
 		(void)strlcpy(f2_open, f2[f2_sel].name, sizeof(f2_open));
 		warnx("panel 2: opening session %s", f2_open);
 		f2p_n = f2p_sel = 0;
-		f2p_ms = f2_now_ms();
+		f2p_ms = session_now_ms();
 		f2_proc_sample();
 		break;
 	case XKB_KEY_Up:
@@ -4945,7 +4936,7 @@ f6_key(xkb_keysym_t sym, bool real)
 static void
 f7_key(xkb_keysym_t sym, bool real)
 {
-	uint64_t	now = f2_now_ms();
+	uint64_t	now = session_now_ms();
 	uint32_t	id = 0;
 
 	if (!real || !panel_real) {
@@ -5016,7 +5007,7 @@ f7_key(xkb_keysym_t sym, bool real)
 static void
 f7_scan_end(void)
 {
-	if (f2_now_ms() < f7_scan_until &&
+	if (session_now_ms() < f7_scan_until &&
 	    privsep_device("", HELPER_DEVICE_END, 0) != 0)
 		warnx("panel 7: the monitor did not end the scan");
 	f7_scan_until = 0;
@@ -5104,7 +5095,7 @@ eye_draw(float a, float white)
 static int
 eye_tick(void *data)
 {
-	uint64_t	now = f2_now_ms(), t = now - eye_t0;
+	uint64_t	now = session_now_ms(), t = now - eye_t0;
 	float		f, s;
 	int		left = session_bus_left();
 
@@ -5168,7 +5159,7 @@ panel_the_end(void)
 		    box.y + (box.height - side) / 2);
 		eye_n++;
 	}
-	eye_t0 = f2_now_ms();
+	eye_t0 = session_now_ms();
 	if ((eye_timer = wl_event_loop_add_timer(
 	    wl_display_get_event_loop(wl_dpy), eye_tick, NULL)) == NULL) {
 		wl_display_terminate(wl_dpy);
@@ -5365,7 +5356,7 @@ panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 			panel_draw();
 			return;
 		}
-		if (panel_open == 7 && f2_now_ms() < f7_scan_until) {
+		if (panel_open == 7 && session_now_ms() < f7_scan_until) {
 			warnx("panel 7: the scan ended");
 			f7_scan_end();
 			panel_draw();
