@@ -2984,8 +2984,7 @@ switchlayout(struct swm_screen *s, union swm_arg *args, int flags)
 	struct swm_region	*r;
 	struct swm_workspace	*ws;
 	struct swm_win		*w;
-	uint32_t		changed = 0;
-	int			i;
+	int			changed, i;
 
 	(void)flags;
 
@@ -3028,47 +3027,9 @@ switchlayout(struct swm_screen *s, union swm_arg *args, int flags)
 		goto out;
 	}
 
-	if (new_layout == NULL || new_layout == ws->cur_layout)
+	if ((changed = swm_switch_layout(ws, new_layout, unfocus_apply)) < 0)
 		goto out;
-
-	ws->prev_layout = ws->cur_layout;
-	ws->cur_layout = new_layout;
-
-	if (max_layout_maximize) {
-		if (!ws_maxstack_prior(ws) && ws_maxstack(ws)) {
-			/* Enter max layout. */
-			TAILQ_FOREACH(w, &ws->winlist, entry) {
-				if (win_notile(w) || WINDOCK(w) ||
-				    WINDESKTOP(w))
-					continue;
-				w->normalmax = MAXIMIZED(w);
-				if (!MAXIMIZED(w) && w->maxstackmax) {
-					changed |= ewmh_apply_flags(w,
-					    w->ewmh_flags |
-					    SWM_F_MAXIMIZED);
-					ewmh_update_wm_state(w);
-					ewmh_update_actions(w);
-				}
-			}
-		} else if (ws_maxstack_prior(ws) && !ws_maxstack(ws)) {
-			/* Leave max layout. */
-			TAILQ_FOREACH(w, &ws->winlist, entry) {
-				if (win_notile(w) || WINDOCK(w) ||
-				    WINDESKTOP(w))
-					continue;
-				w->maxstackmax = MAXIMIZED(w);
-				if (MAXIMIZED(w) && !w->normalmax) {
-					changed |= ewmh_apply_flags(w,
-					    w->ewmh_flags &
-					    ~SWM_F_MAXIMIZED);
-					ewmh_update_wm_state(w);
-					ewmh_update_actions(w);
-				}
-			}
-		}
-	}
-
-	changed |= apply_unfocus(ws, NULL);
+	changed += apply_unfocus(ws, NULL);
 	if (changed || ws->prev_layout->flags & SWM_L_NOTILE ||
 	    ws->cur_layout->flags & SWM_L_NOTILE) {
 		TAILQ_FOREACH(w, &ws->winlist, entry)

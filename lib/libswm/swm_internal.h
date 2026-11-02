@@ -690,6 +690,8 @@ int	swm_apply_unfocus(struct swm_workspace *, struct swm_win *,
 	    void (*)(struct swm_win *, uint32_t));
 
 /* layout.c */
+int	swm_switch_layout(struct swm_workspace *, struct swm_layout *,
+	    void (*)(struct swm_win *, uint32_t));
 struct swm_region *get_region(struct swm_screen *, int);
 struct swm_region *region_under(struct swm_screen *, int, int);
 void	kill_refs_region(struct swm_region *);

@@ -1004,6 +1004,53 @@ floating_stack(struct swm_workspace *ws, struct swm_geometry *g)
 }
 
 /*
+ * The workspace's layout switched to new, the one before kept as its
+ * prior.  Entering the max layout with max_layout_maximize, each tiled
+ * window remembers whether it was maximized and takes the maximized it
+ * had in max before; leaving, the other way round.  Each window whose
+ * flags change gets them through apply, or assigned when apply is NULL.
+ * Returns how many changed, or -1 for no switch: no layout, or the one
+ * it is in.
+ */
+int
+swm_switch_layout(struct swm_workspace *ws, struct swm_layout *new,
+    void (*apply)(struct swm_win *, uint32_t))
+{
+	struct swm_win	*w;
+	uint32_t	newf;
+	int		count = 0;
+
+	if (new == NULL || new == ws->cur_layout)
+		return (-1);
+	ws->prev_layout = ws->cur_layout;
+	ws->cur_layout = new;
+	if (!max_layout_maximize || ws_maxstack_prior(ws) == ws_maxstack(ws))
+		return (0);
+	TAILQ_FOREACH(w, &ws->winlist, entry) {
+		if (win_notile(w) || WINDOCK(w) || WINDESKTOP(w))
+			continue;
+		newf = w->ewmh_flags;
+		if (ws_maxstack(ws)) {
+			w->normalmax = MAXIMIZED(w);
+			if (!MAXIMIZED(w) && w->maxstackmax)
+				newf |= SWM_F_MAXIMIZED;
+		} else {
+			w->maxstackmax = MAXIMIZED(w);
+			if (MAXIMIZED(w) && !w->normalmax)
+				newf &= ~SWM_F_MAXIMIZED;
+		}
+		if (newf == w->ewmh_flags)
+			continue;
+		if (apply != NULL)
+			apply(w, newf);
+		else
+			w->ewmh_flags = newf;
+		count++;
+	}
+	return (count);
+}
+
+/*
  * max_config: configure max layout.
  *
  * The original calls ewmh_apply_flags(), ewmh_update_wm_state(),

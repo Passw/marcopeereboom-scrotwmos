@@ -2064,47 +2064,12 @@ action_swap_prev(void)
 	action_swap(false);
 }
 
-/*
- * switch_layout: shared layout-switch logic.
- *
- * Saves prev_layout, applies max_layout_maximize flag policy, calls
- * swm_apply_unfocus(), and restacks.  All layout actions route here.
- */
+/* The layout switched (swm_switch_layout), unfocused, restacked. */
 static void
 switch_layout(struct swm_workspace *ws, struct swm_layout *new_layout)
 {
-	struct swm_win		*w;
-
-	if (new_layout == NULL || new_layout == ws->cur_layout)
+	if (swm_switch_layout(ws, new_layout, NULL) < 0)
 		return;
-
-	ws->prev_layout = ws->cur_layout;
-	ws->cur_layout = new_layout;
-
-	if (max_layout_maximize) {
-		if (!ws_maxstack_prior(ws) && ws_maxstack(ws)) {
-			/* Entering max layout. */
-			TAILQ_FOREACH(w, &ws->winlist, entry) {
-				if (win_notile(w) || WINDOCK(w) ||
-				    WINDESKTOP(w))
-					continue;
-				w->normalmax = MAXIMIZED(w);
-				if (!MAXIMIZED(w) && w->maxstackmax)
-					w->ewmh_flags |= SWM_F_MAXIMIZED;
-			}
-		} else if (ws_maxstack_prior(ws) && !ws_maxstack(ws)) {
-			/* Leaving max layout. */
-			TAILQ_FOREACH(w, &ws->winlist, entry) {
-				if (win_notile(w) || WINDOCK(w) ||
-				    WINDESKTOP(w))
-					continue;
-				w->maxstackmax = MAXIMIZED(w);
-				if (MAXIMIZED(w) && !w->normalmax)
-					w->ewmh_flags &= ~SWM_F_MAXIMIZED;
-			}
-		}
-	}
-
 	swm_apply_unfocus(ws, NULL, NULL);
 	do_stack();
 }
