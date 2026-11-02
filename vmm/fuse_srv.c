@@ -717,19 +717,56 @@ named_req(struct vfs_server *s, const struct fuse_in_header *h,
 	return (name);
 }
 
-static void
-op_lookup(struct vfs_server *s, const struct fuse_in_header *h,
-    const void *body, size_t blen, struct reply *r)
+/*
+ * A request on an open handle, whose fh leads every such body (fuse.h):
+ * the handle, after insize bytes of body.  NULL with the error replied:
+ * EINVAL for a body too short, EBADF for no such handle.
+ */
+static struct vh *
+handle_req(struct vfs_server *s, const struct fuse_in_header *h,
+    const void *body, size_t blen, size_t insize, struct reply *r)
 {
-	struct vino		*p;
-	struct fuse_entry_out	 out;
-	const char		*name;
-	int			 fd, rc;
+	struct vh	*hd;
+	uint64_t	 fh;
 
-	if ((name = named_req(s, h, body, blen, 0, r, &p)) == NULL)
-		return;
-	fd = child_open(p->fd, name, O_PATH, 0);
-	if (fd < 0) {
+	if (blen < insize) {
+		reply_error(r, h->unique, EINVAL);
+		return (NULL);
+	}
+	memcpy(&fh, body, sizeof(fh));
+	if ((hd = fh_at(s, fh)) == NULL) {
+		reply_error(r, h->unique, EBADF);
+		return (NULL);
+	}
+	return (hd);
+}
+
+/* The attributes of fd replied. */
+static void
+reply_attr(const struct fuse_in_header *h, int fd, struct reply *r)
+{
+	struct fuse_attr_out	out;
+	int			rc;
+
+	memset(&out, 0, sizeof(out));
+	if ((rc = attr_from_fd(fd, &out.attr)) != 0)
+		reply_error(r, h->unique, -rc);
+	else
+		reply_ok(r, h->unique, &out, sizeof(out));
+}
+
+/*
+ * The child name of p opened by path (O_PATH, and oflags) and its entry
+ * replied, the node interned (entry_of).
+ */
+static void
+reply_child(struct vfs_server *s, const struct fuse_in_header *h,
+    struct vino *p, const char *name, uint64_t oflags, struct reply *r)
+{
+	struct fuse_entry_out	out;
+	int			fd, rc;
+
+	if ((fd = child_open(p->fd, name, O_PATH | oflags, 0)) < 0) {
 		reply_error(r, h->unique, errno);
 		return;
 	}
@@ -737,6 +774,18 @@ op_lookup(struct vfs_server *s, const struct fuse_in_header *h,
 		reply_error(r, h->unique, -rc);
 	else
 		reply_ok(r, h->unique, &out, sizeof(out));
+}
+
+static void
+op_lookup(struct vfs_server *s, const struct fuse_in_header *h,
+    const void *body, size_t blen, struct reply *r)
+{
+	struct vino	*p;
+	const char	*name;
+
+	if ((name = named_req(s, h, body, blen, 0, r, &p)) == NULL)
+		return;
+	reply_child(s, h, p, name, 0, r);
 }
 
 static void
@@ -754,23 +803,14 @@ static void
 op_getattr(struct vfs_server *s, const struct fuse_in_header *h,
     const void *body, size_t blen, struct reply *r)
 {
-	struct vino		*v = ino_at(s, h->nodeid);
-	struct fuse_attr_out	 out;
-	int			 rc;
+	struct vino	*v = ino_at(s, h->nodeid);
 
 	(void)body;
 	(void)blen;
-	if (v == NULL) {
+	if (v == NULL)
 		reply_error(r, h->unique, ENOENT);
-		return;
-	}
-	memset(&out, 0, sizeof(out));
-	rc = attr_from_fd(v->fd, &out.attr);
-	if (rc != 0) {
-		reply_error(r, h->unique, -rc);
-		return;
-	}
-	reply_ok(r, h->unique, &out, sizeof(out));
+	else
+		reply_attr(h, v->fd, r);
 }
 
 /*
@@ -802,9 +842,7 @@ op_mkdir(struct vfs_server *s, const struct fuse_in_header *h,
 {
 	const struct fuse_mkdir_in	*in = body;
 	struct vino			*p;
-	struct fuse_entry_out		 out;
 	const char			*name;
-	int				 fd, rc;
 
 	if ((name = named_req(s, h, body, blen, sizeof(*in), r, &p)) ==
 	    NULL)
@@ -816,15 +854,7 @@ op_mkdir(struct vfs_server *s, const struct fuse_in_header *h,
 		reply_error(r, h->unique, errno);
 		return;
 	}
-	fd = child_open(p->fd, name, O_PATH | O_DIRECTORY, 0);
-	if (fd < 0) {
-		reply_error(r, h->unique, errno);
-		return;
-	}
-	if ((rc = entry_of(s, fd, &out)) != 0)
-		reply_error(r, h->unique, -rc);
-	else
-		reply_ok(r, h->unique, &out, sizeof(out));
+	reply_child(s, h, p, name, O_DIRECTORY, r);
 }
 
 static void
@@ -1046,15 +1076,8 @@ op_read(struct vfs_server *s, const struct fuse_in_header *h,
 	ssize_t				 n;
 	uint32_t			 size;
 
-	if (blen < sizeof(*in)) {
-		reply_error(r, h->unique, EINVAL);
+	if ((hd = handle_req(s, h, body, blen, sizeof(*in), r)) == NULL)
 		return;
-	}
-	hd = fh_at(s, in->fh);
-	if (hd == NULL) {
-		reply_error(r, h->unique, EBADF);
-		return;
-	}
 	size = in->size;
 	if (size > FUSE_MAX_WRITE)
 		size = FUSE_MAX_WRITE;
@@ -1096,15 +1119,8 @@ op_write(struct vfs_server *s, const struct fuse_in_header *h,
 	const uint8_t			*data;
 	ssize_t				 n;
 
-	if (blen < sizeof(*in)) {
-		reply_error(r, h->unique, EINVAL);
+	if ((hd = handle_req(s, h, body, blen, sizeof(*in), r)) == NULL)
 		return;
-	}
-	hd = fh_at(s, in->fh);
-	if (hd == NULL) {
-		reply_error(r, h->unique, EBADF);
-		return;
-	}
 	if (blen - sizeof(*in) < in->size) {	/* body must carry the data */
 		reply_error(r, h->unique, EINVAL);
 		return;
@@ -1142,15 +1158,8 @@ op_fsync(struct vfs_server *s, const struct fuse_in_header *h,
 	struct vh			*hd;
 	int				 rc;
 
-	if (blen < sizeof(*in)) {
-		reply_error(r, h->unique, EINVAL);
+	if ((hd = handle_req(s, h, body, blen, sizeof(*in), r)) == NULL)
 		return;
-	}
-	hd = fh_at(s, in->fh);
-	if (hd == NULL) {
-		reply_error(r, h->unique, EBADF);
-		return;
-	}
 	rc = (in->fsync_flags & 1) ? fdatasync(hd->fd) : fsync(hd->fd);
 	reply_error(r, h->unique, rc != 0 ? errno : 0);
 }
@@ -1161,11 +1170,8 @@ op_flush(struct vfs_server *s, const struct fuse_in_header *h,
 {
 	const struct fuse_flush_in	*in = body;
 
-	if (blen < sizeof(*in) || fh_at(s, in->fh) == NULL) {
-		reply_error(r, h->unique, blen < sizeof(*in) ? EINVAL : EBADF);
-		return;
-	}
-	reply_error(r, h->unique, 0);
+	if (handle_req(s, h, body, blen, sizeof(*in), r) != NULL)
+		reply_error(r, h->unique, 0);
 }
 
 static void
@@ -1178,12 +1184,9 @@ op_readdir(struct vfs_server *s, const struct fuse_in_header *h,
 	uint8_t				*p;
 	size_t				 room, used = 0, size;
 
-	if (blen < sizeof(*in)) {
-		reply_error(r, h->unique, EINVAL);
+	if ((hd = handle_req(s, h, body, blen, sizeof(*in), r)) == NULL)
 		return;
-	}
-	hd = fh_at(s, in->fh);
-	if (hd == NULL || hd->dir == NULL) {
+	if (hd->dir == NULL) {
 		reply_error(r, h->unique, EBADF);
 		return;
 	}
@@ -1250,8 +1253,7 @@ op_setattr(struct vfs_server *s, const struct fuse_in_header *h,
 {
 	const struct fuse_setattr_in	*in = body;
 	struct vino			*v = ino_at(s, h->nodeid);
-	struct fuse_attr_out		 out;
-	int				 wfd = -1, rc;
+	int				 wfd = -1;
 
 	if (v == NULL) {
 		reply_error(r, h->unique, ENOENT);
@@ -1368,13 +1370,7 @@ op_setattr(struct vfs_server *s, const struct fuse_in_header *h,
 	}
 	if (wfd >= 0)
 		(void)close(wfd);
-	memset(&out, 0, sizeof(out));
-	rc = attr_from_fd(v->fd, &out.attr);
-	if (rc != 0) {
-		reply_error(r, h->unique, -rc);
-		return;
-	}
-	reply_ok(r, h->unique, &out, sizeof(out));
+	reply_attr(h, v->fd, r);
 }
 
 static void
@@ -1415,15 +1411,8 @@ op_lock(struct vfs_server *s, const struct fuse_in_header *h,
 	struct flock		 fl;
 	int			 rc;
 
-	if (blen < sizeof(*in)) {
-		reply_error(r, h->unique, EINVAL);
+	if ((hd = handle_req(s, h, body, blen, sizeof(*in), r)) == NULL)
 		return;
-	}
-	hd = fh_at(s, in->fh);
-	if (hd == NULL) {
-		reply_error(r, h->unique, EBADF);
-		return;
-	}
 	/* flock(2)-style whole-file locks. */
 	if (in->lk_flags & FUSE_LK_FLOCK) {
 		int	op;

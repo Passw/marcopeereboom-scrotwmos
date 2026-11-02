@@ -1408,27 +1408,54 @@ provision_reclaim(int espfd, int storefd)
 }
 
 /*
- * provision_seal as a new file under k->espfd, recorded so a failure
- * removes it.  0, or -1.
+ * provision_seal as a new file under dirfd, named as it names it.  0,
+ * or -1.
+ */
+static int
+seal_into(int dirfd, char name[KEYS_BLOB_NAME_LEN + 1],
+    const uint8_t master[KEYS_MASTER_LEN], int kind, const char *user,
+    const uint8_t *pt, size_t ptlen)
+{
+	uint8_t	*env;
+	size_t	 envlen;
+	int	 rc;
+
+	if ((env = provision_seal(master, kind, user, pt, ptlen, name,
+	    &envlen)) == NULL)
+		return (-1);
+	rc = write_new_at(dirfd, name, env, envlen);
+	free(env);
+	return (rc);
+}
+
+/*
+ * A blob sealed into the ESP, the next of k's blobs there, recorded so
+ * a failure removes it.  0, or -1.
  */
 static int
 seal_blob(struct prov_keys *k, const uint8_t master[KEYS_MASTER_LEN],
     int kind, const char *user, const uint8_t *pt, size_t ptlen)
 {
-	char	*name = k->blob[k->nblob];
-	uint8_t	*env;
-	size_t	 envlen;
-	int	 rc = -1;
-
-	if ((env = provision_seal(master, kind, user, pt, ptlen, name,
-	    &envlen)) == NULL)
+	if (seal_into(k->espfd, k->blob[k->nblob], master, kind, user, pt,
+	    ptlen) != 0)
 		return (-1);
-	if (write_new_at(k->espfd, name, env, envlen) == 0) {
-		k->nblob++;
-		rc = 0;
-	}
-	free(env);
-	return (rc);
+	k->nblob++;
+	return (0);
+}
+
+/*
+ * A blob of kind, pt sealed under world w's master, into the store as
+ * the next of k's blobs there: 0, or -1.
+ */
+static int
+sblob_put(struct prov_keys *k, size_t w, int kind, const uint8_t *pt,
+    size_t ptlen)
+{
+	if (seal_into(k->storefd, k->sblob[k->nsblob], k->master[w], kind,
+	    NULL, pt, ptlen) != 0)
+		return (-1);
+	k->nsblob++;
+	return (0);
 }
 
 /*
@@ -1443,9 +1470,7 @@ static int
 share_blobs(struct prov_keys *k, const struct prov_install *in)
 {
 	static const uint8_t	 none[KEYS_SHARE_BLOB_LEN];
-	uint8_t			*env;
-	size_t			 w, i, envlen;
-	int			 rc;
+	size_t			 w, i;
 
 	for (i = 0; i < in->nimage; i++)
 		if (in->images[i].share) {
@@ -1457,18 +1482,11 @@ share_blobs(struct prov_keys *k, const struct prov_install *in)
 			memcpy(k->share[w] + KEYS_SHARE_KEY_LEN,
 			    in->images[i].label, strlen(in->images[i].label));
 		}
-	for (w = 0; w < in->nworld; w++) {
-		if ((env = provision_seal(k->master[w], KEYS_BLOB_SHARE, NULL,
+	for (w = 0; w < in->nworld; w++)
+		if (sblob_put(k, w, KEYS_BLOB_SHARE,
 		    in->worlds[w].share ? k->share[w] : none,
-		    KEYS_SHARE_BLOB_LEN, k->sblob[k->nsblob], &envlen)) == NULL)
+		    KEYS_SHARE_BLOB_LEN) != 0)
 			return (-1);
-		rc = write_new_at(k->storefd, k->sblob[k->nsblob], env,
-		    envlen);
-		free(env);
-		if (rc != 0)
-			return (-1);
-		k->nsblob++;
-	}
 	return (0);
 }
 
@@ -1482,22 +1500,11 @@ static int
 place_blobs(struct prov_keys *k, const struct prov_install *in)
 {
 	static const uint8_t	 none[KEYS_PLACE_REC_LEN];
-	uint8_t			*env;
-	size_t			 w, envlen;
-	int			 rc;
+	size_t			 w;
 
-	for (w = 0; w < in->nworld; w++) {
-		if ((env = provision_seal(k->master[w], KEYS_BLOB_PLACE, NULL,
-		    none, sizeof(none), k->sblob[k->nsblob], &envlen)) ==
-		    NULL)
+	for (w = 0; w < in->nworld; w++)
+		if (sblob_put(k, w, KEYS_BLOB_PLACE, none, sizeof(none)) != 0)
 			return (-1);
-		rc = write_new_at(k->storefd, k->sblob[k->nsblob], env,
-		    envlen);
-		free(env);
-		if (rc != 0)
-			return (-1);
-		k->nsblob++;
-	}
 	return (0);
 }
 
@@ -1513,9 +1520,8 @@ place_blobs(struct prov_keys *k, const struct prov_install *in)
 static int
 swap_blobs(struct prov_keys *k, const struct prov_install *in)
 {
-	uint8_t		*env;
-	size_t		 w, envlen;
-	int		 rc = 0;
+	size_t	 w;
+	int	 rc = 0;
 
 	if (in->swap_key != NULL)
 		memcpy(k->swap, in->swap_key, sizeof(k->swap));
@@ -1523,23 +1529,12 @@ swap_blobs(struct prov_keys *k, const struct prov_install *in)
 		warnx("keys_random (swap key)");
 		return (-1);
 	}
-	for (w = 0; rc == 0 && w < in->nworld; w++) {
-		if (!in->worlds[w].swap)
-			continue;
-		if ((env = provision_seal(k->master[w], KEYS_BLOB_SWAP, NULL,
-		    k->swap, sizeof(k->swap), k->sblob[k->nsblob],
-		    &envlen)) == NULL) {
-			rc = -1;
-			break;
-		}
-		rc = write_new_at(k->storefd, k->sblob[k->nsblob], env,
-		    envlen);
-		free(env);
-		if (rc == 0)
-			k->nsblob++;
-	}
+	for (w = 0; rc == 0 && w < in->nworld; w++)
+		if (in->worlds[w].swap)
+			rc = sblob_put(k, w, KEYS_BLOB_SWAP, k->swap,
+			    sizeof(k->swap));
 	explicit_bzero(k->swap, sizeof(k->swap));	/* its last use */
-	return (rc != 0 ? -1 : 0);
+	return (rc);
 }
 
 /*
@@ -1603,6 +1598,26 @@ fail:
 	return (-1);
 }
 
+/*
+ * The one image in says made in the store with k's keys, which are
+ * done with after; and gone again when it was not made.  make_image's
+ * status.
+ */
+static int
+image_one(struct prov_keys *k, int storefd, const struct prov_install *in,
+    const char *label)
+{
+	int	rc;
+
+	k->storefd = storefd;
+	rc = make_image(k, in, 0);
+	k->storefd = -1;	/* the caller's */
+	keys_done(k, rc != 0);
+	if (rc != 0)
+		(void)unlinkat(storefd, label, 0);	/* a random name */
+	return (rc);
+}
+
 int
 provision_share(int storefd, const char *label, uint64_t bytes,
     uint8_t pt[KEYS_SHARE_BLOB_LEN], const char *const *fill)
@@ -1611,19 +1626,12 @@ provision_share(int storefd, const char *label, uint64_t bytes,
 	    PROVISION_SECTOR_BYTES * PROVISION_SECTOR_BYTES, fill, 0 };
 	struct prov_install	 in = { .images = &im, .nimage = 1 };
 	struct prov_keys	*k;
-	int			 rc;
 
 	if ((k = keys_pages()) == NULL)
 		return (-1);
-	k->storefd = storefd;
 	memcpy(pt + KEYS_SHARE_KEY_LEN, label, strlen(label));
 	memcpy(k->share[0], pt, KEYS_SHARE_KEY_LEN);	/* im is world 0 */
-	rc = make_image(k, &in, 0);
-	k->storefd = -1;	/* the caller's */
-	keys_done(k, rc != 0);
-	if (rc != 0)
-		(void)unlinkat(storefd, label, 0);	/* a random name */
-	return (rc);
+	return (image_one(k, storefd, &in, label));
 }
 
 int
@@ -1635,20 +1643,13 @@ provision_image_make(int storefd, const uint8_t master[KEYS_MASTER_LEN],
 	    PROVISION_SECTOR_BYTES * PROVISION_SECTOR_BYTES, fill, 0 };
 	struct prov_install	 in = { .images = &im, .nimage = 1 };
 	struct prov_keys	*k;
-	int			 rc;
 
 	if ((k = keys_pages()) == NULL)
 		return (-1);
-	k->storefd = storefd;
 	memcpy(k->master[0], master, KEYS_MASTER_LEN);
 	if (home != NULL)
 		memcpy(k->home[0], home, KEYS_HOME_KEY_LEN);
-	rc = make_image(k, &in, 0);
-	k->storefd = -1;	/* the caller's */
-	keys_done(k, rc != 0);
-	if (rc != 0)
-		(void)unlinkat(storefd, label, 0);	/* a random name */
-	return (rc);
+	return (image_one(k, storefd, &in, label));
 }
 
 int

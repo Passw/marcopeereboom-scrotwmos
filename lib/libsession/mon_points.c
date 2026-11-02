@@ -441,6 +441,26 @@ points_map_seg(struct points_map *m, uint64_t *end, int *data,
 	}
 }
 
+/*
+ * The map of fd's size bytes, zeroed by its caller, with its first
+ * extents fetched; an empty file is at its end already (FIEMAP takes no
+ * empty range).  0, or -1 with the map's extents still to free.
+ */
+static int
+points_map_open(struct points_map *m, int fd, uint64_t size)
+{
+	m->fd = fd;
+	m->size = size;
+	if ((m->fm = calloc(1, sizeof(struct fiemap) +
+	    POINTS_FIEMAP_N * sizeof(struct fiemap_extent))) == NULL)
+		return (-1);
+	if (size == 0)
+		m->last = 1;
+	else if (points_map_fetch(m) != 0)
+		return (-1);
+	return (0);
+}
+
 int
 points_same(int a, int b)
 {
@@ -455,15 +475,10 @@ points_same(int a, int b)
 	if (st[0].st_size != st[1].st_size)
 		return (0);
 	memset(m, 0, sizeof(m));
-	for (k = 0; k < 2; k++) {
-		m[k].fd = k == 0 ? a : b;
-		m[k].size = (uint64_t)st[k].st_size;
-		if ((m[k].fm = calloc(1, sizeof(struct fiemap) +
-		    POINTS_FIEMAP_N * sizeof(struct fiemap_extent))) == NULL)
+	for (k = 0; k < 2; k++)
+		if (points_map_open(&m[k], k == 0 ? a : b,
+		    (uint64_t)st[k].st_size) != 0)
 			goto out;
-		if (points_map_fetch(&m[k]) != 0)
-			goto out;
-	}
 	rv = 1;
 	while (rv == 1 && m[0].off < m[0].size) {
 		for (k = 0; k < 2; k++)
@@ -552,17 +567,10 @@ points_ranges(int a, int b, points_range_fn fn, void *arg)
 		return (points_ranges_whole(b, (uint64_t)st[1].st_size,
 		    &s) != 0 ? -1 : points_span_flush(&s));
 	memset(m, 0, sizeof(m));
-	for (k = 0; k < 2; k++) {
-		m[k].fd = k == 0 ? a : b;
-		m[k].size = (uint64_t)st[k].st_size;
-		if ((m[k].fm = calloc(1, sizeof(struct fiemap) +
-		    POINTS_FIEMAP_N * sizeof(struct fiemap_extent))) == NULL)
+	for (k = 0; k < 2; k++)
+		if (points_map_open(&m[k], k == 0 ? a : b,
+		    (uint64_t)st[k].st_size) != 0)
 			goto out;
-		if (m[k].size == 0)
-			m[k].last = 1;		/* FIEMAP takes no empty range */
-		else if (points_map_fetch(&m[k]) != 0)
-			goto out;
-	}
 	while (m[1].off < m[1].size) {
 		if (m[0].off >= m[0].size) {
 			end[0] = m[1].size;	/* past a's end: a hole */

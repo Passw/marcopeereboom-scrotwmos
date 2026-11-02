@@ -471,15 +471,43 @@ out:
 	return (rc);
 }
 
+/*
+ * The index in dirfd read, into l, and its signature there verified
+ * with the key: 1, or 0 with the reason said, the index as what names
+ * it.  Nothing of the index is believed before this.
+ */
+static int
+index_read(int dirfd, struct kernels_lay *l, const uint8_t *pub,
+    size_t publen, const char *what)
+{
+	struct stat	st;
+	char		why[256];
+	int		sigfd, good;
+
+	l->index = provision_read(dirfd, "index", "kernels: the index", 1,
+	    KERNELS_INDEX_MAX, &l->ilen);
+	sigfd = blob_openat(dirfd, "index.sig", "index.sig", O_RDONLY,
+	    KERNELS_SIG_MAX, &st, why, sizeof(why));
+	if (l->index == NULL || sigfd < 0) {
+		if (sigfd >= 0)
+			(void)close(sigfd);
+		return (0);
+	}
+	good = signify_verify_key(pub, publen, sigfd, "index.sig", l->index,
+	    l->ilen, why, sizeof(why)) == 0;
+	(void)close(sigfd);
+	if (!good)
+		warnx("kernels: %s: %s", what, why);
+	return (good);
+}
+
 int
 kernels_lay(const char *src, const char *mnt, int host, const uint8_t *pub,
     size_t publen)
 {
 	struct kernels_lay	 l;
-	struct stat		 st;
 	char			 path[PATH_MAX], next[PATH_MAX];
-	char			 why[256];
-	int			 srcfd, sigfd, good, rc = -1;
+	int			 srcfd, good, rc = -1;
 
 	memset(&l, 0, sizeof(l));
 	if (pub == NULL)
@@ -500,25 +528,12 @@ kernels_lay(const char *src, const char *mnt, int host, const uint8_t *pub,
 		warn("kernels: %s", src);
 		return (-1);
 	}
-	l.index = provision_read(srcfd, "index", "kernels: the index", 1,
-	    KERNELS_INDEX_MAX, &l.ilen);
+	good = index_read(srcfd, &l, pub, publen, "the index");
 	l.sig = provision_read(srcfd, "index.sig", "kernels: its signature",
 	    1, KERNELS_SIG_MAX, &l.slen);
-	sigfd = blob_openat(srcfd, "index.sig", "index.sig", O_RDONLY,
-	    KERNELS_SIG_MAX, &st, why, sizeof(why));
 	(void)close(srcfd);
-	if (l.index == NULL || l.sig == NULL || sigfd < 0) {
-		if (sigfd >= 0)
-			(void)close(sigfd);
+	if (!good || l.sig == NULL)
 		goto out;
-	}
-	good = signify_verify_key(pub, publen, sigfd, "index.sig", l.index,
-	    l.ilen, why, sizeof(why)) == 0;
-	(void)close(sigfd);
-	if (!good) {
-		warnx("kernels: the index: %s", why);
-		goto out;
-	}
 	if (index_parse(&l) != 0)
 		goto out;
 	rc = fill_dir_replace(path, next, lay_make, &l);
@@ -571,11 +586,10 @@ int
 kernels_fetch(const char *url, const char *dir)
 {
 	struct kernels_lay	 l;
-	struct stat		 st;
 	const uint8_t		*pub;
-	char			 zst[SHA256_HEX + sizeof(".zst")], why[256];
+	char			 zst[SHA256_HEX + sizeof(".zst")], what[PATH_MAX];
 	size_t			 publen, i;
-	int			 dirfd, sigfd, good, rc = -1;
+	int			 dirfd, good, rc = -1;
 
 	memset(&l, 0, sizeof(l));
 	if ((pub = appliance_kernel_key(&publen)) == NULL ||
@@ -586,25 +600,11 @@ kernels_fetch(const char *url, const char *dir)
 		warn("kernels: %s", dir);
 		return (-1);
 	}
-	l.index = provision_read(dirfd, "index", "kernels: the index", 1,
-	    KERNELS_INDEX_MAX, &l.ilen);
-	sigfd = blob_openat(dirfd, "index.sig", "index.sig", O_RDONLY,
-	    KERNELS_SIG_MAX, &st, why, sizeof(why));
-	(void)close(dirfd);
-	if (l.index == NULL || sigfd < 0) {
-		if (sigfd >= 0)
-			(void)close(sigfd);
-		goto out;
-	}
 	/* The index checked before a blob is asked for by its name. */
-	good = signify_verify_key(pub, publen, sigfd, "index.sig", l.index,
-	    l.ilen, why, sizeof(why)) == 0;
-	(void)close(sigfd);
-	if (!good) {
-		warnx("kernels: %s/index: %s", url, why);
-		goto out;
-	}
-	if (index_parse(&l) != 0)
+	(void)snprintf(what, sizeof(what), "%s/index", url);
+	good = index_read(dirfd, &l, pub, publen, what);
+	(void)close(dirfd);
+	if (!good || index_parse(&l) != 0)
 		goto out;
 	for (i = 0; i < l.nent; i++) {
 		(void)snprintf(zst, sizeof(zst), "%s.zst", l.ent[i].sha);
