@@ -242,7 +242,9 @@ _src="$BUILDDIR/kernel/src/linux-$_ver"
 if [ ! -f "$_src/Makefile" ] ||
     [ "$(cat "$BUILDDIR/kernel/src/.pin" 2>/dev/null)" != "$_pin" ]; then
 	_why="no source extracted at this pin and these patches: make kernel"
-	skip_note "$_why" 15
+	# One assert a named patch, then BLAME's other lines, the graft's
+	# version and its patches: what the else branch asserts.
+	skip_note "$_why" $(($(set -- $NAMED; echo $#) + 3))
 else
 	for _n in $NAMED; do
 		_f=$(sed -n 's/^Check: \([^ ]*\) .*/\1/p' "$ROOT/kernel/patches/$_n")
