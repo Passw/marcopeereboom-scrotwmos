@@ -127,6 +127,20 @@ do_lookup(struct vfs_server *s, uint64_t parent, const char *name,
 	return (err);
 }
 
+/*
+ * The stack a handler's frame will take, filled with ones: a reply field
+ * the handler leaves unset then carries them, not a zero left by chance.
+ */
+static void __attribute__((noinline))
+stack_dirty(void)
+{
+	volatile unsigned char	b[64 * 1024];
+	size_t			i;
+
+	for (i = 0; i < sizeof(b); i++)
+		b[i] = 0xff;
+}
+
 /* Create a regular file under the root and release its handle, leaving it. */
 static void
 mk_reg(struct vfs_server *s, const char *name)
@@ -181,7 +195,7 @@ main(void)
 	uint64_t		 sub = 0, f = 0, fh = 0, dh = 0;
 	int			 rootfd, err, extfd;
 
-	tally_plan(121);
+	tally_plan(122);
 	printf("--- test_vfs_fuse ---\n");
 
 	root = mkdtemp(tmpl);
@@ -280,6 +294,7 @@ main(void)
 	ci->mode = 0644;
 	memcpy(buf + sizeof(*ci), "file", 5);
 	rl = mkreq(FUSE_CREATE, 1, buf, sizeof(*ci) + 5);
+	stack_dirty();
 	err = serve(s, rl, &b, &bl);
 	eo = b;
 	oo = (void *)((uint8_t *)b + sizeof(*eo));
@@ -287,6 +302,12 @@ main(void)
 	fh = (err == 0) ? oo->fh : 0;
 	tally_check(err == 0 && f != 0 && fh != 0,
 	    "CREATE makes a file and returns a nodeid and handle");
+	/*
+	 * FOPEN_STREAM among them would have the guest write every byte at
+	 * offset 0, each write over the last.
+	 */
+	tally_check(err == 0 && oo->open_flags == 0,
+	    "CREATE's open flags are none, whatever its stack held");
 
 	/*
 	 * A real guest's kernel sends the whole st_mode.  Two things must be

@@ -1008,6 +1008,7 @@ op_create(struct vfs_server *s, const struct fuse_in_header *h,
 	if ((name = named_req(s, h, body, blen, sizeof(*in), r, &p)) ==
 	    NULL)
 		return;
+	memset(&out, 0, sizeof(out));
 	/*
 	 * Create the file exclusively, so a success means we made a fresh
 	 * regular file.  If it already exists and the guest did not demand
