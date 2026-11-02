@@ -30,13 +30,8 @@
 /* Firmware entry; no C caller, so declare it for -Wmissing-prototypes. */
 EFI_STATUS EFIAPI efi_main(EFI_HANDLE, EFI_SYSTEM_TABLE *);
 
-static const EFI_INITRD_DEVICE_PATH	initrd_dp = {
-	{ { MEDIA_DEVICE_PATH, MEDIA_VENDOR_DP,
-	    { sizeof(VENDOR_DEVICE_PATH), 0 } },
-	    LINUX_EFI_INITRD_MEDIA_GUID },
-	{ END_DEVICE_PATH_TYPE, END_ENTIRE_DEVICE_PATH_SUBTYPE,
-	    { sizeof(EFI_DEVICE_PATH_PROTOCOL), 0 } }
-};
+static const EFI_INITRD_DEVICE_PATH	initrd_dp =
+    EFI_INITRD_DEVICE_PATH_INIT;
 
 static EFI_GUID			dp_guid = EFI_DEVICE_PATH_PROTOCOL_GUID;
 static EFI_GUID			lf2_guid = EFI_LOAD_FILE2_PROTOCOL_GUID;

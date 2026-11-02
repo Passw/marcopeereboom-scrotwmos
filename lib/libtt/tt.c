@@ -2263,6 +2263,27 @@ monitor_open_fork(int ch, int dfd, int nsfd, const char *name,
 }
 
 /*
+ * The helper child pid, started for h on the socketpair cv, as the
+ * monitor's one opener: its end ms from now, its mode and hour.  cv's
+ * near end is the opener's from here.
+ */
+static void
+tt_op_started(struct tt *t, struct tt_home *h, pid_t pid, int cv[2],
+    uint64_t ms, uint32_t mode, time_t hour)
+{
+	struct tt_opener	*op = &t->opener;
+
+	tt_owner_set(t, &op->owner, h);
+	op->pid = pid;
+	op->ch = cv[0];
+	cv[0] = -1;
+	op->reaped = op->killed = 0;
+	op->by_ms = tt_now_ms(t) + ms;
+	op->mode = mode;
+	op->hour = hour;
+}
+
+/*
  * F11's open of h's point of hour in its session, or its close (mode
  * HELPER_TM_CLOSE): checked, then its child started with the home key
  * (wiped here after the fork), h's directory and the session's mount
@@ -2272,7 +2293,6 @@ static const char *
 monitor_open_start(struct tt *t, struct tt_home *h, uint32_t mode,
     time_t hour)
 {
-	struct tt_opener	*op = &t->opener;
 	uint8_t			 key[KEYS_HOME_KEY_LEN];
 	char			 name[POINTS_HOUR_LEN + 1], node[sizeof(h->dc.node)];
 	const char		*why = NULL;
@@ -2302,14 +2322,7 @@ monitor_open_start(struct tt *t, struct tt_home *h, uint32_t mode,
 		why = "no child for it";
 	explicit_bzero(key, sizeof(key));
 	if (why == NULL) {
-		tt_owner_set(t, &op->owner, h);
-		op->pid = pid;
-		op->ch = cv[0];
-		cv[0] = -1;
-		op->reaped = op->killed = 0;
-		op->by_ms = tt_now_ms(t) + MONITOR_OPEN_MS;
-		op->mode = mode;
-		op->hour = hour;
+		tt_op_started(t, h, pid, cv, MONITOR_OPEN_MS, mode, hour);
 		h->open.state = HELPER_TM_OPEN_RUNNING;
 		h->open.why[0] = '\0';
 	}
@@ -2727,7 +2740,6 @@ static const char *
 monitor_look_start(struct tt *t, struct tt_home *h, const char *path)
 {
 	static char		 names[POINTS_MAX][POINTS_HOUR_LEN + 1];
-	struct tt_opener	*op = &t->opener;
 	struct tt_look		*lk = &h->look;
 	uint8_t			 key[KEYS_HOME_KEY_LEN];
 	char			 node[sizeof(h->dc.node)];
@@ -2758,14 +2770,7 @@ monitor_look_start(struct tt *t, struct tt_home *h, const char *path)
 		why = "no child for it";
 	explicit_bzero(key, sizeof(key));
 	if (why == NULL) {
-		tt_owner_set(t, &op->owner, h);
-		op->pid = pid;
-		op->ch = cv[0];
-		cv[0] = -1;
-		op->reaped = op->killed = 0;
-		op->by_ms = tt_now_ms(t) + MONITOR_LOOK_MS;
-		op->mode = HELPER_TM_LOOK;
-		op->hour = 0;
+		tt_op_started(t, h, pid, cv, MONITOR_LOOK_MS, HELPER_TM_LOOK, 0);
 		memset(lk, 0, sizeof(*lk));
 		lk->state = HELPER_TM_OPEN_RUNNING;
 		lk->m.of = n;

@@ -99,13 +99,8 @@ stub_holds(EFI_SYSTEM_TABLE *st, EFI_HANDLE image, const UINT8 *payload)
 }
 
 /* The Linux initrd device path, as the kernel's EFI stub spells it. */
-static const EFI_INITRD_DEVICE_PATH	initrd_dp = {
-	{ { MEDIA_DEVICE_PATH, MEDIA_VENDOR_DP,
-	    { sizeof(VENDOR_DEVICE_PATH), 0 } },
-	    LINUX_EFI_INITRD_MEDIA_GUID },
-	{ END_DEVICE_PATH_TYPE, END_ENTIRE_DEVICE_PATH_SUBTYPE,
-	    { sizeof(EFI_DEVICE_PATH_PROTOCOL), 0 } }
-};
+static const EFI_INITRD_DEVICE_PATH	initrd_dp =
+    EFI_INITRD_DEVICE_PATH_INIT;
 
 /* The newc file entry up to nlink: magic, ino 1, 0100400, uid 0, gid 0, 1. */
 static const char	entry_head[] = "070701" "00000001" "00008100"

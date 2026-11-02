@@ -170,6 +170,24 @@ autorun_spawn(int ws, char **argv)
 /* --- Session config ------------------------------------------------------ */
 
 /*
+ * A decimal in value, lo to hi: 0 with it in *v, or -1 for anything
+ * else -- a sign, a space, a letter after it, out of range.
+ */
+static int
+conf_ulong(const char *value, unsigned long lo, unsigned long hi,
+    unsigned long *v)
+{
+	char	*end;
+
+	errno = 0;
+	*v = strtoul(value, &end, 10);
+	if (!isdigit((unsigned char)value[0]) || errno != 0 || end == value ||
+	    *end != '\0' || *v < lo || *v > hi)
+		return (-1);
+	return (0);
+}
+
+/*
  * Parse a size value: plain bytes or with a binary K/M/G suffix.
  * Returns 0 on success, -1 on malformed input or overflow.
  */
@@ -476,15 +494,13 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 			}
 			break;
 		case SWM_S_SESSION_VCPUS: {
-			char		*end;
 			unsigned long	 v;
 
-			/* The authoritative range check re-runs at launch. */
-			errno = 0;
-			v = strtoul(value, &end, 10);
-			if (!isdigit((unsigned char)value[0]) ||
-			    errno != 0 || end == value || *end != '\0' ||
-			    v == 0 || v > 64) {	/* SESSION_VCPUS_MAX */
+			/*
+			 * 64 is SESSION_VCPUS_MAX; the authoritative range
+			 * check re-runs at launch.
+			 */
+			if (conf_ulong(value, 1, 64, &v) != 0) {
 				ALLOCSTR(emsg,
 				    "invalid session_vcpus: %s (1-64)",
 				    value);
@@ -518,14 +534,9 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 			}
 			break;
 		case SWM_S_SESSION_PIDS_MAX: {
-			char		*end;
 			unsigned long	 v;
 
-			errno = 0;
-			v = strtoul(value, &end, 10);
-			if (!isdigit((unsigned char)value[0]) ||
-			    errno != 0 || end == value || *end != '\0' ||
-			    v == 0 || v > UINT32_MAX) {
+			if (conf_ulong(value, 1, UINT32_MAX, &v) != 0) {
 				ALLOCSTR(emsg, "invalid pids limit: %s",
 				    value);
 				return (1);
@@ -534,7 +545,6 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 			break;
 		}
 		case SWM_S_SESSION_CPU_WEIGHT: {
-			char		*end;
 			unsigned long	 v;
 
 			/*
@@ -542,11 +552,7 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 			 * check re-runs in session_config_validate at
 			 * launch.
 			 */
-			errno = 0;
-			v = strtoul(value, &end, 10);
-			if (!isdigit((unsigned char)value[0]) ||
-			    errno != 0 || end == value || *end != '\0' ||
-			    v == 0 || v > 10000) {
+			if (conf_ulong(value, 1, 10000, &v) != 0) {
 				ALLOCSTR(emsg,
 				    "invalid cpu weight: %s (1-10000)",
 				    value);
@@ -556,7 +562,6 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 			break;
 		}
 		case SWM_S_SESSION_CPU_MAX: {
-			char		*end;
 			unsigned long	 v;
 
 			/*
@@ -564,11 +569,7 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 			 * The authoritative check re-runs in
 			 * session_config_validate at launch.
 			 */
-			errno = 0;
-			v = strtoul(value, &end, 10);
-			if (!isdigit((unsigned char)value[0]) ||
-			    errno != 0 || end == value || *end != '\0' ||
-			    v == 0 || v > 10000) {
+			if (conf_ulong(value, 1, 10000, &v) != 0) {
 				ALLOCSTR(emsg,
 				    "invalid cpu max: %s (1-10000 %%)",
 				    value);
@@ -578,7 +579,6 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 			break;
 		}
 		case SWM_S_SESSION_UID: {
-			char		*end;
 			unsigned long	 v;
 
 			/*
@@ -590,11 +590,8 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 			 * re-checks it authoritatively (unique, absent from
 			 * passwd).
 			 */
-			errno = 0;
-			v = strtoul(value, &end, 10);
-			if (!isdigit((unsigned char)value[0]) ||
-			    errno != 0 || end == value || *end != '\0' ||
-			    v < SESSION_UID_FLOOR || v >= UINT32_MAX) {
+			if (conf_ulong(value, SESSION_UID_FLOOR, UINT32_MAX - 1,
+			    &v) != 0) {
 				ALLOCSTR(emsg, "invalid session_uid: %s "
 				    "(a number from %u to %u)", value,
 				    SESSION_UID_FLOOR, (unsigned)(UINT32_MAX - 1));

@@ -183,6 +183,14 @@ typedef struct {
 	EFI_DEVICE_PATH_PROTOCOL	End;
 } __attribute__((packed)) EFI_INITRD_DEVICE_PATH;
 
+/* The one such path, as the kernel's EFI stub spells it. */
+#define EFI_INITRD_DEVICE_PATH_INIT \
+	{ { { MEDIA_DEVICE_PATH, MEDIA_VENDOR_DP, \
+	    { sizeof(VENDOR_DEVICE_PATH), 0 } }, \
+	    LINUX_EFI_INITRD_MEDIA_GUID }, \
+	{ END_DEVICE_PATH_TYPE, END_ENTIRE_DEVICE_PATH_SUBTYPE, \
+	    { sizeof(EFI_DEVICE_PATH_PROTOCOL), 0 } } }
+
 #define EFI_DEVICE_PATH_PROTOCOL_GUID \
 	{ 0x09576e91, 0x6d3f, 0x11d2, \
 	    { 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b } }

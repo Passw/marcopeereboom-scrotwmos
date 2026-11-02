@@ -118,6 +118,38 @@ arg_clause(struct sock_filter *filter, int off, int *left, int nr, int arg,
 	return (off);
 }
 
+/* The off instructions of filter installed on every thread: 0, or -1. */
+static int
+filter_install(struct sock_filter *filter, int off)
+{
+	struct sock_fprog	prog;
+	long			rv;
+
+	prog.len = (unsigned short)off;
+	prog.filter = filter;
+	/*
+	 * seccomp(2) with TSYNC, not prctl: a filter attaches to the
+	 * calling thread alone, and the VMM installs its own with the
+	 * console's io thread already running — the thread that reads
+	 * the peer.  TSYNC gives every thread of the process the filter
+	 * and no_new_privs; a thread that cannot take it is returned as
+	 * its tid, so anything but zero is a failure.
+	 */
+	rv = syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER,
+	    SECCOMP_FILTER_FLAG_TSYNC, &prog);
+	if (rv != 0) {
+		/*
+		 * A positive return is the tid TSYNC could not sync;
+		 * syscall(2) sets errno only on -1, so set one the
+		 * caller's warn() can print instead of a stale value.
+		 */
+		if (rv > 0)
+			errno = EAGAIN;
+		return (-1);
+	}
+	return (0);
+}
+
 /*
  * Install a filter.  Every clause returns match when its rule matches
  * and falls through when it does not, and no jump reaches past its
@@ -131,9 +163,7 @@ static int
 install(const struct seccomp_rule *rules, int nrules, uint32_t match,
     uint32_t other)
 {
-	long			rv;
 	struct sock_filter	filter[PROG_MAX];
-	struct sock_fprog	prog;
 	int			i, off, left, acc_nr;
 
 	if (nrules <= 0 || nrules > SECCOMP_MAX_RULES)
@@ -184,29 +214,7 @@ install(const struct seccomp_rule *rules, int nrules, uint32_t match,
 	}
 	filter[off++] = RET(other);
 
-	prog.len = (unsigned short)off;
-	prog.filter = filter;
-	/*
-	 * seccomp(2) with TSYNC, not prctl: a filter attaches to the
-	 * calling thread alone, and the VMM installs its own with the
-	 * console's io thread already running — the thread that reads
-	 * the peer.  TSYNC gives every thread of the process the filter
-	 * and no_new_privs; a thread that cannot take it is returned as
-	 * its tid, so anything but zero is a failure.
-	 */
-	rv = syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER,
-	    SECCOMP_FILTER_FLAG_TSYNC, &prog);
-	if (rv != 0) {
-		/*
-		 * A positive return is the tid TSYNC could not sync;
-		 * syscall(2) sets errno only on -1, so set one the
-		 * caller's warn() can print instead of a stale value.
-		 */
-		if (rv > 0)
-			errno = EAGAIN;
-		return (-1);
-	}
-	return (0);
+	return (filter_install(filter, off));
 }
 
 /*
@@ -232,8 +240,6 @@ seccomp_install_deny_masked(const int *denylist, int ndeny,
 	struct sock_filter	filter[PREAMBLE_MAX + SECCOMP_MAX_RULES * 2 +
 				    SECCOMP_MAX_RULES * MASK_CLAUSE +
 				    SECCOMP_IOCTLS_MAX + IOCTL_CLAUSE + 1];
-	struct sock_fprog	prog;
-	long			rv;
 	int			i, off;
 
 	if (ndeny < 0 || nmasks < 0 || ndeny + nmasks == 0 ||
@@ -289,16 +295,7 @@ seccomp_install_deny_masked(const int *denylist, int ndeny,
 	}
 	filter[off++] = RET(SECCOMP_RET_ALLOW);
 
-	prog.len = (unsigned short)off;
-	prog.filter = filter;
-	rv = syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER,
-	    SECCOMP_FILTER_FLAG_TSYNC, &prog);
-	if (rv != 0) {
-		if (rv > 0)
-			errno = EAGAIN;
-		return (-1);
-	}
-	return (0);
+	return (filter_install(filter, off));
 }
 
 int

@@ -41,6 +41,38 @@
 #define FBUF_PAGE		4096ULL		/* GEM_CREATE rounds up to it */
 
 /*
+ * The first line of fd's info under fdinfo that begins with key: its
+ * value, in buf (FBUF_FDINFO_MAX + 1 bytes), *end the line's end, NULL
+ * when the file ends with it.  NULL for no such line, or none read.
+ */
+static char *
+fdinfo_field(int fd, const char *fdinfo, const char *key, char *buf,
+    char **end)
+{
+	char	 path[64], *p, *e;
+	size_t	 klen = strlen(key);
+	ssize_t	 n;
+	int	 f;
+
+	if (snprintf(path, sizeof(path), "%s/%d", fdinfo, fd) >=
+	    (int)sizeof(path) || (f = open(path, O_RDONLY | O_CLOEXEC)) < 0)
+		return (NULL);
+	n = read(f, buf, FBUF_FDINFO_MAX);
+	(void)close(f);
+	if (n <= 0)
+		return (NULL);
+	buf[n] = '\0';
+	for (p = buf; p != NULL && *p != '\0'; p = e != NULL ? e + 1 : NULL) {
+		e = strchr(p, '\n');
+		if (strncmp(p, key, klen) != 0)
+			continue;
+		*end = e;
+		return (p + klen);
+	}
+	return (NULL);
+}
+
+/*
  * Check 2: the first line of fd's info that begins "exp_name:\t", its
  * whole field equal to driver.  The holder names the buffer with any
  * bytes, newlines too, but that line comes after exp_name
@@ -49,28 +81,12 @@
 static int
 fbuf_exporter(int fd, const char *driver, const char *fdinfo)
 {
-	char	 path[64], buf[FBUF_FDINFO_MAX + 1], *p, *e;
-	ssize_t	 n;
-	int	 f, ok = 0;
+	char	 buf[FBUF_FDINFO_MAX + 1], *p, *e;
 
-	if (snprintf(path, sizeof(path), "%s/%d", fdinfo, fd) >=
-	    (int)sizeof(path) || (f = open(path, O_RDONLY | O_CLOEXEC)) < 0)
+	if ((p = fdinfo_field(fd, fdinfo, FBUF_EXP_NAME, buf, &e)) == NULL)
 		return (0);
-	n = read(f, buf, FBUF_FDINFO_MAX);
-	(void)close(f);
-	if (n <= 0)
-		return (0);
-	buf[n] = '\0';
-	for (p = buf; p != NULL && *p != '\0'; p = e != NULL ? e + 1 : NULL) {
-		e = strchr(p, '\n');
-		if (strncmp(p, FBUF_EXP_NAME, sizeof(FBUF_EXP_NAME) - 1) != 0)
-			continue;
-		p += sizeof(FBUF_EXP_NAME) - 1;
-		ok = e != NULL && (size_t)(e - p) == strlen(driver) &&
-		    strncmp(p, driver, (size_t)(e - p)) == 0;
-		break;
-	}
-	return (ok);
+	return (e != NULL && (size_t)(e - p) == strlen(driver) &&
+	    strncmp(p, driver, (size_t)(e - p)) == 0);
 }
 
 /*
@@ -81,30 +97,16 @@ fbuf_exporter(int fd, const char *driver, const char *fdinfo)
 int
 fbuf_count(int fd, const char *fdinfo)
 {
-	char	 path[64], buf[FBUF_FDINFO_MAX + 1], *p, *e;
-	ssize_t	 n;
+	char	 buf[FBUF_FDINFO_MAX + 1], *p, *e, *q;
 	long	 v;
-	int	 f;
 
-	if (snprintf(path, sizeof(path), "%s/%d", fdinfo, fd) >=
-	    (int)sizeof(path) || (f = open(path, O_RDONLY | O_CLOEXEC)) < 0)
+	if ((p = fdinfo_field(fd, fdinfo, FBUF_COUNT, buf, &e)) == NULL)
 		return (-1);
-	n = read(f, buf, FBUF_FDINFO_MAX);
-	(void)close(f);
-	if (n <= 0)
+	errno = 0;
+	v = strtol(p, &q, 10);
+	if (errno != 0 || q != e || v < 1 || v > INT_MAX)
 		return (-1);
-	buf[n] = '\0';
-	for (p = buf; p != NULL && *p != '\0'; p = e != NULL ? e + 1 : NULL) {
-		e = strchr(p, '\n');
-		if (strncmp(p, FBUF_COUNT, sizeof(FBUF_COUNT) - 1) != 0)
-			continue;
-		errno = 0;
-		v = strtol(p + sizeof(FBUF_COUNT) - 1, &p, 10);
-		if (errno != 0 || p != e || v < 1 || v > INT_MAX)
-			return (-1);
-		return ((int)v);
-	}
-	return (-1);
+	return ((int)v);
 }
 
 int
