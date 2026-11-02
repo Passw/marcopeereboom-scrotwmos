@@ -2519,6 +2519,8 @@ tt_list(struct tt *t, const char *session, const char *path, uint32_t off,
 	struct pollfd		 pfd;
 	int			 nsfd, cv[2] = { -1, -1 }, code = -1, st;
 	pid_t			 pid = -1;
+	uint64_t		 by, now;
+	int			 pr;
 
 	memset(o, 0, sizeof(*o));
 	*why = NULL;
@@ -2541,16 +2543,23 @@ tt_list(struct tt *t, const char *session, const char *path, uint32_t off,
 		cv[1] = -1;
 		pfd.fd = cv[0];
 		pfd.events = POLLIN;
-		/* The answer whole once the child closes its end. */
-		if (poll(&pfd, 1, LIST_MS) == 1 &&
-		    recv(cv[0], &code, sizeof(code), MSG_WAITALL) ==
-		    (ssize_t)sizeof(code)) {
-			if (code == 0 && recv(cv[0], o, sizeof(*o),
-			    MSG_WAITALL) == (ssize_t)sizeof(*o) &&
-			    o->n <= HELPER_TM_ROWS)
+		/*
+		 * The answer whole once the child closes its end.  The
+		 * monitor's SIGCHLD interrupts the wait, any child's: the
+		 * time left, again.
+		 */
+		by = tt_now_ms(t) + LIST_MS;
+		do {
+			now = tt_now_ms(t);
+			pr = poll(&pfd, 1, now < by ? (int)(by - now) : 0);
+		} while (pr < 0 && errno == EINTR);
+		if (pr == 1 && read_exact(cv[0], &code, sizeof(code),
+		    NULL) == 0) {
+			if (code == 0 && read_exact(cv[0], o, sizeof(*o),
+			    NULL) == 0 && o->n <= HELPER_TM_ROWS)
 				*why = NULL;
-			else if (code != 0 && recv(cv[0], w, sizeof(w),
-			    MSG_WAITALL) == (ssize_t)sizeof(w)) {
+			else if (code != 0 && read_exact(cv[0], w, sizeof(w),
+			    NULL) == 0) {
 				w[sizeof(w) - 1] = '\0';
 				*why = w;
 			}

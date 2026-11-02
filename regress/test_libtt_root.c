@@ -23,9 +23,10 @@
  * point, in its directory alone, its blocks the home's; a point opens in
  * its own session and no other, both open at once, each read-only with
  * its own files, the point's bytes as they were; a second open replaces
- * the first, its mapping gone; a page and a look read the session's own;
- * a close takes one and leaves the other; a delete takes one home's
- * points and leaves the other's.  At the end no mapping, mount or loop.
+ * the first, its mapping gone; a page (signals landing in its wait)
+ * and a look read the session's own; a close takes one and leaves the
+ * other; a delete takes one home's points and leaves the other's.  At
+ * the end no mapping, mount or loop.
  * Root, mkfs.xfs and the dm-crypt target, or SKIP (FAIL_ON_SKIP=1 in
  * check-root).  As root it runs under e2e_watch.
  */
@@ -38,6 +39,7 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 
 #include <linux/fs.h>
@@ -428,6 +430,36 @@ page_has(struct tt *t, const char *session, const char *name)
 	return (0);
 }
 
+static void
+tick(int sig)
+{
+	(void)sig;
+}
+
+/*
+ * Fifty pages, each page_has, with a signal every 20 us, its handler
+ * without SA_RESTART: the monitor's SIGCHLD, a child of any kind ended,
+ * lands in a page's wait the same way.  1 if every page has name.
+ */
+static int
+page_has_signalled(struct tt *t, const char *session, const char *name)
+{
+	struct sigaction	sa, was;
+	struct itimerval	it = { { 0, 20 }, { 0, 20 } }, off = { 0 };
+	int			r = 1, i;
+
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = tick;
+	if (sigaction(SIGALRM, &sa, &was) != 0 ||
+	    setitimer(ITIMER_REAL, &it, NULL) != 0)
+		return (0);
+	for (i = 0; i < 50 && r; i++)
+		r = page_has(t, session, name);
+	(void)setitimer(ITIMER_REAL, &off, NULL);
+	(void)sigaction(SIGALRM, &was, NULL);
+	return (r);
+}
+
 /* The versions of path a look of session finds; -1 refused. */
 static int
 look(struct tt *t, const char *session, const char *path)
@@ -590,6 +622,8 @@ suite(int argc, char **argv)
 	tally_check(page_has(t, "a", "only-a") && !page_has(t, "a", "only-b") &&
 	    page_has(t, "b", "plan.txt") && !page_has(t, "b", "only-a"),
 	    "a page: each session's own");
+	tally_check(page_has_signalled(t, "a", "only-a"),
+	    "fifty pages while signals land in their wait: each the page");
 
 	/* A look, each home's points alone. */
 	tally_check(look(t, "a", "plan.txt") == 2,
