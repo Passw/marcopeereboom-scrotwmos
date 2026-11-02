@@ -2886,15 +2886,7 @@ action_iconify(void)
 	w = s->focus;
 	ww = WL_WIN(w);
 
-	w->ewmh_flags |= SWM_F_HIDDEN;
-	if (ww->scene_tree == NULL)
-		return;
-	wlr_scene_node_set_enabled(&ww->scene_tree->node, false);
-	/* Tell scrotwmd to exclude this surface from the frame. */
-	if (wl_win_is_bus(ww))
-		send_surface_configure(ww->bus_session, ww);
-	TAILQ_INSERT_TAIL(&s->iconified, w, iconify_entry);
-
+	ewmh_apply_flags(w, w->ewmh_flags | SWM_F_HIDDEN);
 	if (ww->ftl_handle != NULL)
 		wlr_foreign_toplevel_handle_v1_set_minimized(
 		    ww->ftl_handle, true);
@@ -2928,11 +2920,7 @@ uniconify_win(struct swm_win *w)
 
 	ww = WL_WIN(w);
 
-	w->ewmh_flags &= ~SWM_F_HIDDEN;
-	TAILQ_REMOVE(&w->s->iconified, w, iconify_entry);
-	if (ww->scene_tree != NULL)
-		wlr_scene_node_set_enabled(&ww->scene_tree->node, true);
-
+	ewmh_apply_flags(w, w->ewmh_flags & ~SWM_F_HIDDEN);
 	if (ww->ftl_handle != NULL)
 		wlr_foreign_toplevel_handle_v1_set_minimized(
 		    ww->ftl_handle, false);
@@ -3333,6 +3321,26 @@ void
 update_win_layer(struct swm_win *w)
 {
 	(void)w;
+}
+
+/* Off the glass, and out of scrotwmd's frame for a bus window. */
+bool
+unmap_window(struct swm_win *w)
+{
+	struct wl_win	*ww = WL_WIN(w);
+
+	if (ww->scene_tree == NULL)
+		return (false);
+	wlr_scene_node_set_enabled(&ww->scene_tree->node, false);
+	if (wl_win_is_bus(ww))
+		send_surface_configure(ww->bus_session, ww);
+	return (true);
+}
+
+void
+draw_frame(struct swm_win *w)
+{
+	border_update(WL_WIN(w), w == w->s->focus);
 }
 
 void
@@ -7764,12 +7772,8 @@ request_win_state(struct wl_win *ww, enum win_req which, bool value)
 	case WIN_REQ_MINIMIZE:
 		if (value && !HIDDEN(&ww->w)) {
 			/* Iconify. */
-			ww->w.ewmh_flags |= SWM_F_HIDDEN;
-			if (ww->scene_tree != NULL)
-				wlr_scene_node_set_enabled(
-				    &ww->scene_tree->node, false);
-			TAILQ_INSERT_TAIL(&s->iconified, &ww->w,
-			    iconify_entry);
+			ewmh_apply_flags(&ww->w,
+			    ww->w.ewmh_flags | SWM_F_HIDDEN);
 			if (ww->ftl_handle != NULL)
 				wlr_foreign_toplevel_handle_v1_set_minimized(
 				    ww->ftl_handle, true);
@@ -8134,12 +8138,6 @@ wl_win_unmapped(struct wl_win *ww)
 void
 wl_win_leave(struct wl_win *ww)
 {
-	struct swm_screen	*s = &wscr.base;
-
-	if (HIDDEN(&ww->w)) {
-		TAILQ_REMOVE(&s->iconified, &ww->w, iconify_entry);
-		ww->w.ewmh_flags &= ~SWM_F_HIDDEN;
-	}
 	seat_off_gone(ww);
 	kill_refs(&ww->w);
 	win_remove(&ww->w);

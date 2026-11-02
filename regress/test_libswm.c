@@ -3307,8 +3307,7 @@ TEST(iconified_each_filter_and_order)
 		TAILQ_INSERT_TAIL(&w[i].ws->winlist, &w[i], entry);
 		if (i == 3)
 			continue;
-		w[i].ewmh_flags |= SWM_F_HIDDEN;
-		TAILQ_INSERT_TAIL(&s.iconified, &w[i], iconify_entry);
+		ewmh_apply_flags(&w[i], w[i].ewmh_flags | SWM_F_HIDDEN);
 	}
 
 	/* By workspace: ws1's in its order, then the free one. */
@@ -3321,9 +3320,8 @@ TEST(iconified_each_filter_and_order)
 	uniconify_order = SWM_ORDER_EARLIEST;
 	memset(e, 0, sizeof(e));
 	win_iconified_each(&r, iconified_put, e);
-	for (n = 0; e[n] != 0; n++)
-		ASSERT(e[n] == 1 || e[n] == 3 || e[n] == 5);
-	ASSERT(n == 3);
+	ASSERT(e[0] == 1 && e[1] == 3 && e[2] == 5 && e[3] == 0);
+	n = 3;
 
 	/* Earliest and latest: one order, each the other's reverse. */
 	uniconify_order = SWM_ORDER_LATEST;
@@ -3333,6 +3331,40 @@ TEST(iconified_each_filter_and_order)
 		ASSERT(h[i] == e[n - 1 - i]);
 	ASSERT(h[n] == 0);
 	uniconify_order = SWM_ORDER_WORKSPACE;
+}
+
+/*
+ * maximized_unfocus iconify with no apply given: the maximized window
+ * hidden and on the iconified list, the focused one left as it was.
+ */
+TEST(unfocus_iconify_lists)
+{
+	struct swm_screen	 s;
+	struct swm_workspace	 ws;
+	struct swm_win		 w[2];
+	int			 i, saved, n;
+
+	memset(&s, 0, sizeof(s));
+	memset(&ws, 0, sizeof(ws));
+	memset(w, 0, sizeof(w));
+	TAILQ_INIT(&ws.winlist);
+	TAILQ_INIT(&s.iconified);
+	for (i = 0; i < 2; i++) {
+		w[i].s = &s;
+		w[i].ws = &ws;
+		w[i].main = &w[i];
+		TAILQ_INSERT_TAIL(&ws.winlist, &w[i], entry);
+	}
+	w[0].ewmh_flags = SWM_F_MAXIMIZED;
+
+	saved = maximized_unfocus;
+	maximized_unfocus = SWM_UNFOCUS_ICONIFY;
+	n = swm_apply_unfocus(&ws, &w[1], NULL);
+	maximized_unfocus = saved;
+
+	ASSERT_EQ(n, 1);
+	ASSERT(HIDDEN(&w[0]) && TAILQ_FIRST(&s.iconified) == &w[0]);
+	ASSERT(TAILQ_NEXT(&w[0], iconify_entry) == NULL && !HIDDEN(&w[1]));
 }
 
 /* --- Main ----------------------------------------------------------------- */
@@ -3585,6 +3617,7 @@ main(void)
 
 	printf("\nwin_iconified_each:\n");
 	run_iconified_each_filter_and_order();
+	run_unfocus_iconify_lists();
 
 	return (tally_done());
 }

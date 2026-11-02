@@ -2108,12 +2108,6 @@ bus_surface_teardown(struct wl_win *ww)
 	if (grab_win == ww)
 		end_interactive();
 
-	/* Remove from iconified list if present. */
-	if (HIDDEN(&ww->w)) {
-		TAILQ_REMOVE(&s->iconified, &ww->w, iconify_entry);
-		ww->w.ewmh_flags &= ~SWM_F_HIDDEN;
-	}
-
 	/* Destroy scene nodes. */
 	if (ww->bus_buffer != NULL) {
 		wlr_buffer_drop(ww->bus_buffer);

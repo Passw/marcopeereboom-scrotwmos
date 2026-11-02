@@ -75,6 +75,19 @@ update_win_layer(struct swm_win *w)
 		stub_win_layer(w);
 }
 
+bool
+unmap_window(struct swm_win *w)
+{
+	(void)w;
+	return (false);
+}
+
+void
+draw_frame(struct swm_win *w)
+{
+	(void)w;
+}
+
 void
 update_workspaces(struct swm_screen *s)
 {

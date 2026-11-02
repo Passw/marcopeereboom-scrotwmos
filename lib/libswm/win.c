@@ -294,9 +294,73 @@ get_main_window(struct swm_workspace *ws)
 }
 
 /*
+ * win's EWMH state flags set to pending, and what follows from each
+ * that changed: the iconified list and the backend's unmap, the float
+ * geometry, the frame.  Returns the flags that changed.
+ */
+uint32_t
+ewmh_apply_flags(struct swm_win *win, uint32_t pending)
+{
+	uint32_t		changed;
+
+	changed = win->ewmh_flags ^ pending;
+	if (changed == 0)
+		return (changed);
+
+	DNPRINTF(SWM_D_PROP, "pending: %u\n", pending);
+
+	win->ewmh_flags = pending;
+
+	if (changed & SWM_F_HIDDEN) {
+		if (HIDDEN(win)) {
+			TAILQ_INSERT_HEAD(&win->s->iconified, win,
+			    iconify_entry);
+			unmap_window(win);
+		} else {
+			TAILQ_REMOVE(&win->s->iconified, win, iconify_entry);
+			/* Reload floating geometry in case region changed. */
+			if (win_floating(win))
+				load_float_geom(win);
+		}
+	}
+
+	if (changed & SWM_F_ABOVE || changed & SWM_F_BELOW) {
+		if (ABOVE(win) || BELOW(win))
+			load_float_geom(win);
+		else if (!MAXIMIZED(win))
+			store_float_geom(win);
+	}
+
+	if (changed & SWM_F_DEMANDS_ATTENTION)
+		draw_frame(win);
+
+	if (changed & SWM_F_MAXIMIZED) {
+		/* VERT and/or HORZ changed. */
+		if (ABOVE(win) || BELOW(win)) {
+			if (!MAXIMIZED(win))
+				load_float_geom(win);
+			else
+				store_float_geom(win);
+		}
+
+		draw_frame(win);
+	}
+
+	if (changed & SWM_F_FULLSCREEN) {
+		if (!FULLSCREEN(win))
+			load_float_geom(win);
+
+		win->ewmh_flags &= ~SWM_F_MAXIMIZED;
+	}
+
+	DNPRINTF(SWM_D_PROP, "changed: %#x\n", changed);
+	return (changed);
+}
+
+/*
  * The unfocus policy (maximized_unfocus, fullscreen_unfocus) on the
  * windows of ws not related to win.  Each window it changes gets its
- * new flags through apply, or assigned when apply is NULL; a
+ * new flags through apply, or ewmh_apply_flags when apply is NULL; a
  * quick_below counts as changed with its flags as they were, for the
  * restack.  Returns how many changed.
  */
@@ -374,7 +438,7 @@ swm_apply_unfocus(struct swm_workspace *ws, struct swm_win *win,
 			if (apply != NULL)
 				apply(w, newf);
 			else
-				w->ewmh_flags = newf;
+				ewmh_apply_flags(w, newf);
 			count++;
 		}
 	}

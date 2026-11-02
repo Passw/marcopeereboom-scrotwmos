@@ -685,6 +685,7 @@ bool	ws_floating(struct swm_workspace *);
 struct swm_win	*get_main_window(struct swm_workspace *);
 int	swm_apply_unfocus(struct swm_workspace *, struct swm_win *,
 	    void (*)(struct swm_win *, uint32_t));
+uint32_t	ewmh_apply_flags(struct swm_win *, uint32_t);
 
 /* bar_script.c */
 /*
@@ -1058,6 +1059,10 @@ int		swm_started(void);
  */
 /* A window's stacking layer may have changed (swm-x11 caches it). */
 void	update_win_layer(struct swm_win *);
+/* A window iconified: off the screen; true when it was on it. */
+bool	unmap_window(struct swm_win *);
+/* A window's frame drawn again: its border's color is its state's. */
+void	draw_frame(struct swm_win *);
 /*
  * workspace_limit or a workspace's name changed: swm-x11 publishes the
  * count and the names (EWMH), which spectrwm's handlers for the two

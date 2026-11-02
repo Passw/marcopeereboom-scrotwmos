@@ -723,11 +723,7 @@ xw_request_minimize_handler(struct wl_listener *listener, void *data)
 		return;
 
 	if (ev->minimize && !HIDDEN(&ww->w)) {
-		ww->w.ewmh_flags |= SWM_F_HIDDEN;
-		if (ww->scene_tree != NULL)
-			wlr_scene_node_set_enabled(
-			    &ww->scene_tree->node, false);
-		TAILQ_INSERT_TAIL(&s->iconified, &ww->w, iconify_entry);
+		ewmh_apply_flags(&ww->w, ww->w.ewmh_flags | SWM_F_HIDDEN);
 		if (ww->ftl_handle != NULL)
 			wlr_foreign_toplevel_handle_v1_set_minimized(
 			    ww->ftl_handle, true);
@@ -738,11 +734,7 @@ xw_request_minimize_handler(struct wl_listener *listener, void *data)
 				unfocus_current();
 		}
 	} else if (!ev->minimize && HIDDEN(&ww->w)) {
-		ww->w.ewmh_flags &= ~SWM_F_HIDDEN;
-		TAILQ_REMOVE(&s->iconified, &ww->w, iconify_entry);
-		if (ww->scene_tree != NULL)
-			wlr_scene_node_set_enabled(
-			    &ww->scene_tree->node, true);
+		ewmh_apply_flags(&ww->w, ww->w.ewmh_flags & ~SWM_F_HIDDEN);
 		if (ww->ftl_handle != NULL)
 			wlr_foreign_toplevel_handle_v1_set_minimized(
 			    ww->ftl_handle, false);
@@ -816,11 +808,6 @@ xwayland_surface_set_override_redirect(struct wl_listener *listener, void *data)
 		 */
 		ftl_destroy_handle(ww);
 		ww->w.ewmh_flags &= ~(SWM_F_FULLSCREEN | SWM_F_MAXIMIZED);
-
-		if (HIDDEN(&ww->w)) {
-			TAILQ_REMOVE(&s->iconified, &ww->w, iconify_entry);
-			ww->w.ewmh_flags &= ~SWM_F_HIDDEN;
-		}
 
 		if (s->focus == &ww->w) {
 			next = get_focus_other(&ww->w);
