@@ -284,7 +284,8 @@ reap(pid_t pid)
 static int
 shot(const char *output, const char *name, char *path, size_t len)
 {
-	(void)snprintf(path, len, "%s/%s.ppm", work, name);
+	if ((size_t)snprintf(path, len, "%s/%s.ppm", work, name) >= len)
+		return (-1);
 	return (run((const char *[]){ "grim", "-t", "ppm", "-o", output, path,
 	    NULL }));
 }
