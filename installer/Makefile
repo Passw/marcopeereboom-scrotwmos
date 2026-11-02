@@ -85,8 +85,8 @@ KEYSLIB = $(BUILDDIR)/lib/libkeys/libkeys.a
 SIGDIR = ../lib/libsignify
 SIGVENDOR = crypto_api fe25519 sc25519 mod_ge25519 mod_ed25519 sha512
 SIG_OBJS = $(addprefix $(OBJDIR)/sig_, $(addsuffix .o, $(SIGVENDOR)))
-SIGVCFLAGS = -I.. -I$(SIGDIR) -include $(SIGDIR)/compat.h \
-    -DSHA512_SMALL -DVERIFYONLY -ffunction-sections -fdata-sections -g -w
+SIGVCFLAGS = -w $(TREE_BASE) -I$(SIGDIR) -include $(SIGDIR)/compat.h \
+    -DSHA512_SMALL -DVERIFYONLY
 LDLIBS += -l:libzstd.a
 
 # crypt(3) for `swmtool plan`'s byol password hash: libcrypt on glibc, in

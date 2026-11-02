@@ -61,7 +61,8 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
-cc -Wall -Wextra -Werror -o "$W/qmp" "$REPO/scripts/appliance/qmp.c" ||
+CFLAGS=$(make -s -C "$REPO" cflags) || die "no flags from make"
+cc $CFLAGS -o "$W/qmp" "$REPO/scripts/appliance/qmp.c" ||
     die "cannot build qmp"
 truncate -s 16G "$W/disk.img"
 

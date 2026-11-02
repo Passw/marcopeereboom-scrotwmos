@@ -8,7 +8,7 @@ include ../../mk/cc.mk
 AR ?= ar
 
 # Our own code: the strict scrotwmos warning set.
-OWN_CFLAGS = $(TREE_CFLAGS) -IVENDOR -I../libsignify -D_GNU_SOURCE
+OWN_CFLAGS = $(TREE_LEVEL) $(TREE_CFLAGS) -IVENDOR -I../libsignify -D_GNU_SOURCE
 # compat.h shims the OpenBSD __bounded__/DEF_WEAK attributes the vendored
 # blowfish header (blf.h) carries.
 OWN_CFLAGS += -include ../libsignify/compat.h

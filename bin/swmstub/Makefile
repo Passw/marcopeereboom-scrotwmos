@@ -46,7 +46,7 @@ LD ?= ld
 # absolute relocs), no loop-idiom rewrite (our memset/memcpy must not
 # become calls to themselves), and none of the toolchain note/unwind/
 # comment sections in a to-be-signed image.
-EFI_BASE  = -std=c11 -O2 -g
+EFI_BASE  = -std=c11 $(TREE_LEVEL)
 EFI_BASE += -ffreestanding -fPIC -fshort-wchar -mno-red-zone
 EFI_BASE += -fno-stack-protector -fno-stack-check
 EFI_BASE += -fno-tree-loop-distribute-patterns

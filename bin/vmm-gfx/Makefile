@@ -42,7 +42,7 @@ MESA_INC =	$(DOM0)/src/mesa-$(MESA_VER)/include
 HOST_PC_PATH =	$(shell pkg-config --variable=pc_path pkg-config 2>/dev/null)
 DOM0_PKG =	PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR=$(L)/pkgconfig:$(DOM0_PREFIX)/share/pkgconfig:$(HOST_PC_PATH) pkg-config
 
-CFLAGS =	$(TREE_CFLAGS) -fPIE -D_GNU_SOURCE \
+CFLAGS +=	$(TREE_CFLAGS) -fPIE -D_GNU_SOURCE \
 		$(shell $(DOM0_PKG) --cflags virglrenderer) -I$(MESA_INC)
 
 SRCS =		vmm-gfx.c gfx.c gfx_node.c seccomp_gfx.c

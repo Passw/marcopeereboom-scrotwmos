@@ -177,8 +177,9 @@ fi
 # its initramfs, and the storm's, which holds /storm too.
 rm -rf "$OUT/rd" "$OUT/l2rd"
 mkdir -p "$OUT/rd/l2" "$OUT/l2rd"
+CFLAGS=$(make -s -C "$ROOT" cflags) || exit 1
 for p in vfio_init pci_client; do
-	cc -static -O2 -Wall -Wextra -Werror -o "$OUT/$p" \
+	cc $CFLAGS -static -o "$OUT/$p" \
 	    "$ROOT/regress/$p.c" 2> "$OUT/$p.log" ||
 	    { cat "$OUT/$p.log"; exit 1; }
 done

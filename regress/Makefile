@@ -945,11 +945,13 @@ $(B)/test_session_ns: test_session_ns.c root_store.h $(LIBSESSION) $(LIBBUS) $(L
 
 # A fuzzer is its own source, built with the sources it names on a line
 # of its own and FUZZ_CFLAGS, its own flags as a private variable there.
-# One with a link of its own keeps its own recipe.
-FUZZ_FLAGS = -g -O1 -fsanitize=fuzzer,address,undefined \
+# One with a link of its own keeps its own recipe.  On the tree's base,
+# then -O1, the sanitizers' level; not STRICT: LLVMFuzzerTestOneInput is
+# libFuzzer's, with no prototype.
+FUZZ_FLAGS = $(TREE_BASE) -O1 -fsanitize=fuzzer,address,undefined \
 	-fno-sanitize-recover=undefined -pthread
 $(B)/fuzz_%: fuzz_%.c | $(B)
-	clang $(FUZZ_FLAGS) $(FUZZ_CFLAGS) -I.. -o $@ $(filter %.c %.o,$^)
+	clang $(FUZZ_FLAGS) $(FUZZ_CFLAGS) -o $@ $(filter %.c %.o,$^)
 
 # libFuzzer harness, needs clang.
 # bus_msg.c built in from source, so the fuzzer sees the validators'
@@ -1089,7 +1091,7 @@ $(B)/fuzz_vkr_cs_stubs.h: $(VKR_STAMP) | $(B)
 	    " *d)\n{"; for (i = 1; i <= k; i++) print "\td->dispatch_" \
 	    c[i] " = stub_" c[i] ";"; print "}" }' \
 	    $(VKR_SRC)/venus/venus-protocol/vn_protocol_renderer_defines.h > $@
-$(B)/vkr_%.o: $(VKR_STAMP) vkr/config.h vkr/virgl-version.h | $(B)
+$(B)/vkr_%.o: $(VKR_STAMP) vkr/config.h vkr/virgl-version.h $(MK) | $(B)
 	clang $(subst =fuzzer,=fuzzer-no-link,$(FUZZ_FLAGS)) -std=gnu11 -w \
 		-D_GNU_SOURCE -DNDEBUG $(VKR_INC) -c -o $@ \
 		$(VKR_SRC)/venus/vkr_$*.c
@@ -1108,8 +1110,9 @@ I915_INC = -Ivkr -isystem $(VKR_SRC) -isystem $(VKR_SRC)/drm \
 	-isystem $(VKR_SRC)/mesa/util -isystem $(VKR_SRC)/mesa/pipe \
 	-isystem $(VKR_SRC)/gallium/include \
 	$(patsubst -I%,-isystem %,$(shell pkg-config --cflags libdrm))
-$(B)/i915_ccmd.o: $(VKR_STAMP) vkr/config.h vkr/virgl-version.h | $(B)
-	$(CC) -std=gnu11 -w -D_GNU_SOURCE -DENABLE_DRM -DENABLE_DRM_I915 \
+$(B)/i915_ccmd.o: $(VKR_STAMP) vkr/config.h vkr/virgl-version.h $(MK) | $(B)
+	$(CC) -w $(TREE_BASE) -std=gnu11 -D_GNU_SOURCE -DENABLE_DRM \
+	    -DENABLE_DRM_I915 \
 		$(I915_INC) -c -o $@ $(VKR_SRC)/drm/i915/i915_ccmd.c
 $(B)/test_vgfx_i915: $(B)/i915_ccmd.o
 $(B)/test_vgfx_i915: private CFLAGS += -std=gnu11 -D_GNU_SOURCE \
@@ -1120,16 +1123,17 @@ $(B)/test_vgfx_i915: private CFLAGS += -std=gnu11 -D_GNU_SOURCE \
 # driver and stubs of the rest of vkr (test_vgfx_vkr.c).
 VKRC_OBJS = $(B)/vkrc_instance.o $(B)/vkrc_device.o \
 	$(B)/vkrc_physical_device.o
-$(B)/vkrc_%.o: $(VKR_STAMP) vkr/config.h vkr/virgl-version.h | $(B)
-	$(CC) -std=gnu11 -w -D_GNU_SOURCE $(VKR_INC) -c -o $@ \
+$(B)/vkrc_%.o: $(VKR_STAMP) vkr/config.h vkr/virgl-version.h $(MK) | $(B)
+	$(CC) -w $(TREE_BASE) -std=gnu11 -D_GNU_SOURCE $(VKR_INC) -c -o $@ \
 		$(VKR_SRC)/venus/vkr_$*.c
 $(B)/test_vgfx_vkr: $(VKRC_OBJS)
 $(B)/test_vgfx_vkr: private CFLAGS += -std=gnu11 -D_GNU_SOURCE $(VKR_INC)
 $(B)/test_vgfx_vkr: private LDLIBS += -pthread
 # The same, as the gfx VM's virglrenderer compiles them (SWM_GFXVM).
 VKRG_OBJS = $(VKRC_OBJS:$(B)/vkrc_%=$(B)/vkrg_%)
-$(B)/vkrg_%.o: $(VKR_STAMP) vkr/config.h vkr/virgl-version.h | $(B)
-	$(CC) -std=gnu11 -w -D_GNU_SOURCE -DSWM_GFXVM $(VKR_INC) -c -o $@ \
+$(B)/vkrg_%.o: $(VKR_STAMP) vkr/config.h vkr/virgl-version.h $(MK) | $(B)
+	$(CC) -w $(TREE_BASE) -std=gnu11 -D_GNU_SOURCE -DSWM_GFXVM $(VKR_INC) \
+	    -c -o $@ \
 		$(VKR_SRC)/venus/vkr_$*.c
 $(B)/test_vgfx_vkr_gfxvm: test_vgfx_vkr.c $(RO)/tally.o $(VKRG_OBJS) | $(B)
 	$(CC) $(CFLAGS) -std=gnu11 -D_GNU_SOURCE -DSWM_GFXVM $(VKR_INC) \

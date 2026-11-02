@@ -46,7 +46,7 @@ AGENT_MK := $(lastword $(MAKEFILE_LIST))
 .DEFAULT_GOAL := all
 TOP := $(abspath $(dir $(AGENT_MK))..)
 BUILDDIR ?= $(TOP)/build
-override BUILDDIR := $(abspath $(BUILDDIR))
+include $(TOP)/mk/cc.mk
 PINS = $(TOP)/bin/swm-wl/upstream
 OUT = $(BUILDDIR)/dom0
 # The tarballs under the agent's old name: CI caches this path.
@@ -827,13 +827,14 @@ endef
 RECIPE_SUM := $(shell printf '%s' '$(subst ','\'',$(value LIB_SRC) \
 	$(value LIB_BUILD))' | sha256sum | cut -c1-16)
 
-# What a library is built from, by content: rewritten only when it changes.
+# What a library is built from, by content, the level among it: rewritten
+# only when it changes.
 define lib_want
 $(OUT)/$(1).want: agent-want
 	@mkdir -p $$(@D)
-	@printf '%s\n' '$(VER_$(1)) $(SHA_$(1)) $(OPT_$(1)) $(COMMON) $(RECIPE_SUM) $(PSUM_$(1)) $(WANT_$(1))' | \
+	@printf '%s\n' '$(VER_$(1)) $(SHA_$(1)) $(OPT_$(1)) $(COMMON) $(CFLAGS) $(RECIPE_SUM) $(PSUM_$(1)) $(WANT_$(1))' | \
 	    cmp -s - $$@ 2>/dev/null || printf '%s\n' \
-	    '$(VER_$(1)) $(SHA_$(1)) $(OPT_$(1)) $(COMMON) $(RECIPE_SUM) $(PSUM_$(1)) $(WANT_$(1))' > $$@
+	    '$(VER_$(1)) $(SHA_$(1)) $(OPT_$(1)) $(COMMON) $(CFLAGS) $(RECIPE_SUM) $(PSUM_$(1)) $(WANT_$(1))' > $$@
 endef
 
 # The build: its stamp needs its tarball, its want and the library before
@@ -1031,7 +1032,7 @@ define FUZZ_BUILD
 		    >&2; exit 1; }; \
 	fi
 	@echo "agent: building virglrenderer for fuzz_vgfx_race ($(1))"
-	@CC=clang CFLAGS='$(CFLAGS) $(FUZZ_CFLAGS_$(1)) -g \
+	@CC=clang CFLAGS='$(CFLAGS) $(FUZZ_CFLAGS_$(1)) \
 	    -fsanitize=fuzzer-no-link -fno-sanitize-recover=undefined' \
 	    meson setup $(FUZZ_V)/$(1) $(if $(FUZZ_FILE_$(1)), \
 	    $(FUZZ_V)/src-$(1),$(FUZZ_SRC)) --default-library=static \

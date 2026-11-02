@@ -27,7 +27,7 @@
 
 include ../../mk/cc.mk
 # Vendored verbatim (VENDOR): -w and the tree's base, as mk/cc.mk says.
-CFLAGS += -w $(TREE_BASE) -std=c99 -D_GNU_SOURCE -fPIC
+CFLAGS = -w $(TREE_BASE) -std=c99 -D_GNU_SOURCE -fPIC
 CFLAGS += $(shell pkg-config --cflags x11 xt xcb)
 
 B = $(BUILDDIR)/lib/libswmhack

@@ -9,7 +9,7 @@ endif
 BUILDDATE :=	$(shell ../../scripts/version.sh -d)
 # The release, as F9 says it: release/VERSION, the one place it is set.
 SWM_VERSION :=	$(shell cat ../../release/VERSION)
-CFLAGS	= $(TREE_CFLAGS) -D_GNU_SOURCE -DWLR_USE_UNSTABLE \
+CFLAGS	+= $(TREE_CFLAGS) -D_GNU_SOURCE -DWLR_USE_UNSTABLE \
 	  $(shell pkg-config --cflags wlroots-0.20 xkbcommon wayland-server freetype2 fontconfig gbm libdrm libinput)
 CFLAGS +=	-DSWM_VERSION=\"$(SWM_VERSION)\"
 # The host's root as a container's (--rootfsislash-is-ok-with-me): this
@@ -99,7 +99,8 @@ D =		$(BUILDDIR)/bin/swm-wl/dom0
 HOST_PC_PATH =	$(shell pkg-config --variable=pc_path pkg-config 2>/dev/null)
 DOM0_PKG =	PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR=$(DOM0_WLR)/lib/pkgconfig:$(DOM0_PREFIX)/lib/pkgconfig:$(DOM0_PREFIX)/share/pkgconfig:$(HOST_PC_PATH) pkg-config
 DOM0_LIBS =	wlroots-0.20 xkbcommon wayland-server pixman-1 freetype2 libdrm libinput
-DOM0_CFLAGS =	$(TREE_CFLAGS) -D_GNU_SOURCE -DWLR_USE_UNSTABLE -DSWM_DOM0 \
+DOM0_CFLAGS =	$(TREE_LEVEL) $(TREE_CFLAGS) -D_GNU_SOURCE -DWLR_USE_UNSTABLE \
+		-DSWM_DOM0 \
 		-I$(B) \
 		$(shell $(DOM0_PKG) --cflags $(DOM0_LIBS))
 DOM0_CFLAGS +=	-DSWM_VERSION=\"$(SWM_VERSION)\"

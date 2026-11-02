@@ -76,8 +76,9 @@ fail=0
 
 mkdir -p "$OUT/obj"
 OUT=$(cd "$OUT" && pwd)
-cc -static -O2 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
-    -I"$TREE" -o "$OUT/init" "$TREE/regress/gpu_hold_init.c" \
+CFLAGS=$(make -s -C "$TREE" cflags) || exit 1
+cc $CFLAGS -static -o "$OUT/init" \
+    "$TREE/regress/gpu_hold_init.c" \
     -Wl,--gc-sections -L"$BUILD/lib/libsession" -lsession \
     "$BUILD/lib/libkeys/libkeys.a" -L"$BUILD/lib/libcompat" -lcompat \
     2>"$OUT/link.log" || { cat "$OUT/link.log"; exit 1; }

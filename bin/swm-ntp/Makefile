@@ -28,8 +28,8 @@ CFLAGS += -MMD -MP
 # The vendored files, byte-identical to upstream (VENDOR/CREDITS), are
 # compiled as they are -- upstream's warnings, not ours -- with the shim
 # forced in.  ntpd.c's main is ntpd_main: swm_ntp.c's main calls it.
-VCFLAGS = -g -D_GNU_SOURCE -ffunction-sections -fdata-sections \
-	-Icompat -IVENDOR -include compat/compat.h -w
+VCFLAGS = -w $(TREE_BASE) -D_GNU_SOURCE -Icompat -IVENDOR \
+	-include compat/compat.h
 VENDOR = ntpd ntp client ntp_msg util ntp_dns log config imsg imsg-buffer
 OURS = main swm_ntp compat pledge
 VCFLAGS += -MMD -MP

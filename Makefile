@@ -1,7 +1,8 @@
 BUILDDIR := $(CURDIR)/build
-# Every core by default (mk/jobs.mk): this level stays serial (.NOTPARALLEL
-# below), its sub-makes share the jobs.
-include mk/jobs.mk
+# The tree's C flags and every core by default (mk/cc.mk, mk/jobs.mk
+# through it); the sub-makes share the jobs.  A goal that is not a plain
+# build keeps this level serial (PARALLEL, .NOTPARALLEL below).
+include $(CURDIR)/mk/cc.mk
 # Rootfs for the container/ns suites; override for a nonstandard path.
 ROOTFS ?= $(HOME)/scrotwmos-root
 
@@ -74,6 +75,10 @@ clean:
 MANPAGES = lib/libswm/scrotwmos.conf.5 installer/swmtool.8 \
 	installer/swmtool-answer.5 doc/scrotwmos.7 bin/swm-wl/swm-wl.1 \
 	bin/swm-x11/swm-x11.1 bin/scrotwmd/scrotwmd.8 vmm/swm-vmm.8
+
+# The tree's C flags, for a script that compiles outside make.
+cflags:
+	@echo $(TREE_LEVEL) $(TREE_CFLAGS)
 
 test: $(BUILDDIR)/man.lint libswm libbus libsession libcompat libkeys swmtool swm-ntp scrotwmd
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check
@@ -441,10 +446,10 @@ kernel-lists:
 # identity, PID 1's mount points, kvm the group /dev/kvm gets; /init the
 # static compositor.  Held to the dom0's three programs (dom0-payload.sh)
 # as it will be packed.  Remade when the package or the layout changes.
-# A host tool, on the host's cc: this Makefile reads no mk/cc.mk.
-$(KOUT)/mkkeymap: regress/mkkeymap.c
+$(KOUT)/mkkeymap: regress/mkkeymap.c $(MK)
 	mkdir -p $(@D)
-	cc -O2 -o $@ $< $$(pkg-config --cflags --libs xkbcommon) || \
+	$(CC) $(TREE_LEVEL) $(TREE_CFLAGS) -o $@ $< \
+	    $$(pkg-config --cflags --libs xkbcommon) || \
 	    { echo "kernel: cannot build mkkeymap (host libxkbcommon" \
 	    "needed)" >&2; exit 1; }
 $(KOUT)/keymap-layout: kernel-layout
@@ -749,8 +754,7 @@ check-handoff: $(NEST_L1) nest-l2 vmm libsession libkeys libcompat
 # kernel's source only, no kernel build.
 check-gpu-ids: $(KSRC)/Makefile libsession libcompat
 	mkdir -p $(BUILDDIR)/regress
-	$(CC) -Wall -Wextra -Werror -Wshadow -Wstrict-prototypes \
-	    -Wmissing-prototypes -I. \
+	$(CC) $(TREE_LEVEL) $(TREE_CFLAGS) \
 	    -DPCIIDS='"$(KSRC)/include/drm/intel/pciids.h"' \
 	    -o $(BUILDDIR)/regress/check_gpu_ids \
 	    regress/check_gpu_ids.c $(BUILDDIR)/lib/libsession/libsession.a \
@@ -920,7 +924,7 @@ MUSL_GFXVM = $(MUSLTREE)/bin/vmm-gfx/gfxvm/vmm-gfx
 # own directory in the root, made its own first.
 # LD_PRELOAD off: spectrwm's libswmhack must not ride into the build.
 BUILD_UID = 400000
-root_chroot = sudo -n sh -euc ' \
+root_chroot = sudo -n env TREE_LEVEL='$(TREE_LEVEL)' sh -euc ' \
 	mounted=; \
 	cleanup() { for m in $$mounted; do umount "$$m" 2>/dev/null || \
 	    umount -l "$$m" 2>/dev/null || :; done; }; \
@@ -2536,11 +2540,20 @@ regress: swm-x11
 # seat manager, check-vm and check-container share one rootfs and both
 # take sudo, and the X and Wayland suites fight over displays.  Running
 # them at once produces failures that cost an afternoon to disbelieve.
-# The kernel targets share build/kernel's index and source tree as well.
-# Only this level is serial: each sub-make runs -j when make is given it.
+# The kernel targets share build/kernel's index and source tree as well,
+# and a root is one root under sudo.  So only a run whose every goal is
+# a plain build (PARALLEL) runs its sub-makes at once; any other goal,
+# a recipe's own $(MAKE) of one and a path among them, is serial at this
+# level, each sub-make still -j.  clean is not a build: make clean all
+# would run the two at once.
 #
+PARALLEL = all libcompat libswm libbus libsession libkeys libswmhack \
+	swm-x11 swm-wl swm-web scrotwmd scrotwmctl swmtool swm-ntp swm-backup \
+	stub vmm cflags lint-man
+ifneq ($(filter-out $(PARALLEL),$(MAKECMDGOALS)),)
 .NOTPARALLEL:
+endif
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: agent-swap swmtool-static check-fuzz check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-install check-boot check-stub check-backup-vm check-months check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp swm-backup
+.PHONY: cflags agent-swap swmtool-static check-fuzz check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-install check-boot check-stub check-backup-vm check-months check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp swm-backup
