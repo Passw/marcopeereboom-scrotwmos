@@ -2297,6 +2297,58 @@ TEST(get_boundary_with_region)
 
 /* --- Config default tests ------------------------------------------------- */
 
+/* The keys that take a word: each word sets its value; a stray is refused. */
+TEST(config_words)
+{
+	static const struct {
+		const char		*key;
+		const struct conf_word	*words;
+		size_t			 n;
+		int			*var;
+		const char		*dflt;
+	} keys[] = {
+		{ "bar_justify", CONF_WORDS(conf_bar_justify), &bar_justify,
+		    "left" },
+		{ "focus_close", CONF_WORDS(conf_focus_close), &focus_close,
+		    "previous" },
+		{ "focus_default", CONF_WORDS(conf_focus_default),
+		    &focus_default, "last" },
+		{ "fullscreen_unfocus", CONF_WORDS(conf_fullscreen_unfocus),
+		    &fullscreen_unfocus, "none" },
+		{ "maximized_unfocus", CONF_WORDS(conf_maximized_unfocus),
+		    &maximized_unfocus, "restore" },
+		{ "spawn_position", CONF_WORDS(conf_spawn_position),
+		    &spawn_position, "last" },
+		{ "uniconify_order", CONF_WORDS(conf_uniconify_order),
+		    &uniconify_order, "workspace" },
+	};
+	char	*emsg;
+	size_t	 i, j;
+	int	 v;
+
+	for (i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+		for (j = 0; j < keys[i].n; j++) {
+			emsg = NULL;
+			ASSERT_EQ(conf_set(keys[i].key, NULL, SWM_ASOP_BASIC,
+			    keys[i].words[j].word, &emsg), 0);
+			ASSERT_EQ(*keys[i].var, keys[i].words[j].value);
+			/* The value's name is a word of its own. */
+			ASSERT_EQ(conf_word_value(keys[i].words, keys[i].n,
+			    conf_word_name(keys[i].words, keys[i].n,
+			    keys[i].words[j].value), &v, &emsg), 0);
+			ASSERT_EQ(v, keys[i].words[j].value);
+		}
+		emsg = NULL;
+		ASSERT_EQ(conf_set(keys[i].key, NULL, SWM_ASOP_BASIC, "stray",
+		    &emsg), -1);
+		ASSERT(emsg != NULL);
+		free(emsg);
+		emsg = NULL;
+		ASSERT_EQ(conf_set(keys[i].key, NULL, SWM_ASOP_BASIC,
+		    keys[i].dflt, &emsg), 0);
+	}
+}
+
 TEST(config_defaults)
 {
 	ASSERT_EQ(border_width, 1);
@@ -3430,6 +3482,7 @@ main(void)
 
 	printf("\nConfig defaults:\n");
 	run_config_defaults();
+	run_config_words();
 	run_mark_globals_are_null();
 	run_bar_argv_is_array_with_null();
 

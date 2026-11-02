@@ -779,6 +779,19 @@ void		 setup_colors(struct swm_screen *);
 void		 clear_colors(struct swm_screen *);
 
 /* config.c */
+/* A key's vocabulary: the config file's words and their values. */
+struct conf_word {
+	const char	*word;
+	int		 value;
+};
+#define CONF_WORDS(t)	(t), sizeof(t) / sizeof((t)[0])
+extern const struct conf_word conf_bar_justify[3], conf_focus_close[5],
+    conf_focus_default[2], conf_fullscreen_unfocus[7],
+    conf_maximized_unfocus[7], conf_spawn_position[4],
+    conf_uniconify_order[3];
+int		 conf_word_value(const struct conf_word *, size_t,
+		    const char *, int *, char **);
+const char	*conf_word_name(const struct conf_word *, size_t, int);
 bool		 isxlfd(const char *);
 char		*argsep(char **);
 char		*expand_tilde(const char *);

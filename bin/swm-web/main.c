@@ -768,14 +768,16 @@ handle_config_dump(void)
 	json_kv(&p, &rem, "max_layout_maximize", esc);
 	snprintf(esc, sizeof(esc), "%d", fullscreen_hide_other ? 1 : 0);
 	json_kv(&p, &rem, "fullscreen_hide_other", esc);
-	snprintf(esc, sizeof(esc), "%d", fullscreen_unfocus);
-	json_kv(&p, &rem, "fullscreen_unfocus", esc);
-	snprintf(esc, sizeof(esc), "%d", maximized_unfocus);
-	json_kv(&p, &rem, "maximized_unfocus", esc);
+	json_kv(&p, &rem, "fullscreen_unfocus",
+	    conf_word_name(CONF_WORDS(conf_fullscreen_unfocus),
+	    fullscreen_unfocus));
+	json_kv(&p, &rem, "maximized_unfocus",
+	    conf_word_name(CONF_WORDS(conf_maximized_unfocus),
+	    maximized_unfocus));
 	snprintf(esc, sizeof(esc), "%.2f", dialog_ratio);
 	json_kv(&p, &rem, "dialog_ratio", esc);
-	snprintf(esc, sizeof(esc), "%d", spawn_position);
-	json_kv(&p, &rem, "spawn_position", esc);
+	json_kv(&p, &rem, "spawn_position",
+	    conf_word_name(CONF_WORDS(conf_spawn_position), spawn_position));
 
 	/* Center layout. */
 	snprintf(esc, sizeof(esc), "%d", center_adaptive ? 1 : 0);
@@ -794,8 +796,8 @@ handle_config_dump(void)
 	json_kv(&p, &rem, "bar_at_bottom", esc);
 	snprintf(esc, sizeof(esc), "%d", bar_border_width);
 	json_kv(&p, &rem, "bar_border_width", esc);
-	snprintf(esc, sizeof(esc), "%d", bar_justify);
-	json_kv(&p, &rem, "bar_justify", esc);
+	json_kv(&p, &rem, "bar_justify",
+	    conf_word_name(CONF_WORDS(conf_bar_justify), bar_justify));
 	snprintf(esc, sizeof(esc), "%d", bar_padding_horizontal);
 	json_kv(&p, &rem, "bar_padding_horizontal", esc);
 	snprintf(esc, sizeof(esc), "%d", bar_padding_vertical);
@@ -827,14 +829,14 @@ handle_config_dump(void)
 	json_kv(&p, &rem, "window_name_enabled", esc);
 
 	/* Focus. */
-	snprintf(esc, sizeof(esc), "%d", focus_close);
-	json_kv(&p, &rem, "focus_close", esc);
+	json_kv(&p, &rem, "focus_close",
+	    conf_word_name(CONF_WORDS(conf_focus_close), focus_close));
 	snprintf(esc, sizeof(esc), "%d", focus_close_wrap ? 1 : 0);
 	json_kv(&p, &rem, "focus_close_wrap", esc);
-	snprintf(esc, sizeof(esc), "%d", focus_default);
-	json_kv(&p, &rem, "focus_default", esc);
-	snprintf(esc, sizeof(esc), "%d", uniconify_order);
-	json_kv(&p, &rem, "uniconify_order", esc);
+	json_kv(&p, &rem, "focus_default",
+	    conf_word_name(CONF_WORDS(conf_focus_default), focus_default));
+	json_kv(&p, &rem, "uniconify_order",
+	    conf_word_name(CONF_WORDS(conf_uniconify_order), uniconify_order));
 
 	/* Workspaces. */
 	snprintf(esc, sizeof(esc), "%d", workspace_limit);
@@ -901,32 +903,11 @@ bar_fit(void)
 }
 
 /*
- * The browser's number for a key libswm takes as a word (the enum's
- * value, CONFIG_PROTOCOL.md), within its range.  1, or 0 with the error
- * sent.
- */
-static int
-set_int(const char *key, const char *value, int *var, int min, int max)
-{
-	char	*ep, msg[64];
-	long	 val;
-
-	val = strtol(value, &ep, 10);
-	if (ep == value || *ep != '\0' || val < min || val > max) {
-		snprintf(msg, sizeof(msg), "must be %d-%d", min, max);
-		send_config_error(key, msg);
-		return (0);
-	}
-	*var = (int)val;
-	return (1);
-}
-
-/*
  * One key from the browser, or from the file in the browser's words.
  * The colors and the modifier are this backend's: CSS takes a color as
- * written, and only Mod1, Mod4 and Control reach it as key events.  The
- * keys the browser numbers are set from its number.  Every other key is
- * libswm's, through conf_set, which refuses an unknown one.
+ * written, and only Mod1, Mod4 and Control reach it as key events.
+ * Every other key is libswm's, through conf_set, which refuses an
+ * unknown one, and a word a key has not.
  */
 static void
 handle_config_set(const char *key, const char *value)
@@ -941,19 +922,6 @@ handle_config_set(const char *key, const char *value)
 		{ "bar_font_color",	cfg_bar_font_color },
 		{ "bar_border_color",	cfg_bar_border_color },
 	};
-	static const struct {
-		const char	*key;
-		int		*var;
-		int		 min, max;
-	} nums[] = {
-		{ "fullscreen_unfocus",	&fullscreen_unfocus,	0, 5 },
-		{ "maximized_unfocus",	&maximized_unfocus,	0, 5 },
-		{ "spawn_position",	&spawn_position,	0, 3 },
-		{ "bar_justify",	&bar_justify,		0, 2 },
-		{ "focus_close",	&focus_close,		0, 4 },
-		{ "focus_default",	&focus_default,		0, 1 },
-		{ "uniconify_order",	&uniconify_order,	0, 2 },
-	};
 	char	*emsg = NULL, *ep;
 	size_t	 i;
 
@@ -966,14 +934,6 @@ handle_config_set(const char *key, const char *value)
 			return;
 		}
 		strlcpy(colors[i].str, value, sizeof(cfg_color_focus));
-		goto done;
-	}
-	for (i = 0; i < sizeof(nums) / sizeof(nums[0]); i++)
-		if (strcmp(key, nums[i].key) == 0)
-			break;
-	if (i < sizeof(nums) / sizeof(nums[0])) {
-		if (!set_int(key, value, nums[i].var, nums[i].min, nums[i].max))
-			return;
 		goto done;
 	}
 	if (strcmp(key, "workspace_indicator") == 0) {

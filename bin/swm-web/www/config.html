@@ -174,7 +174,8 @@ button.danger:hover {
 }
 
 .config-value input[type="text"],
-.config-value input[type="number"] {
+.config-value input[type="number"],
+.config-value select {
 	background: #111;
 	color: #a0a0a0;
 	border: 1px solid #333;
@@ -351,10 +352,10 @@ var CONFIG_SCHEMA = [
 	{ key: 'maximize_hide_other',   type: 'bool',   dflt: '0',       cat: 'layout', desc: 'Hide other windows when maximized.' },
 	{ key: 'max_layout_maximize',   type: 'bool',   dflt: '1',       cat: 'layout', desc: 'Windows in max layout are maximized.' },
 	{ key: 'fullscreen_hide_other', type: 'bool',   dflt: '0',       cat: 'layout', desc: 'Hide other windows in fullscreen.' },
-	{ key: 'fullscreen_unfocus',    type: 'int',    dflt: '0',       cat: 'layout', desc: 'Unfocus action (0=none, 1=restore, 2=iconify, 3=float, 4=below, 5=quick_below).' },
-	{ key: 'maximized_unfocus',     type: 'int',    dflt: '1',       cat: 'layout', desc: 'Unfocus action (0=none, 1=restore, 2=iconify, 3=float, 4=below, 5=quick_below).' },
+	{ key: 'fullscreen_unfocus',     type: 'word',   dflt: 'none',       cat: 'layout', desc: 'What a fullscreen window does when it loses focus.', words: ['none','restore','iconify','float','below','quick_below'] },
+	{ key: 'maximized_unfocus',      type: 'word',   dflt: 'restore',    cat: 'layout', desc: 'What a maximized window does when it loses focus.', words: ['none','restore','iconify','float','below','quick_below'] },
 	{ key: 'dialog_ratio',          type: 'string', dflt: '0.60',    cat: 'layout', desc: 'Default dialog size ratio (>0.3 and <=1.0).' },
-	{ key: 'spawn_position',        type: 'int',    dflt: '0',       cat: 'layout', desc: 'Where new windows appear (0=top, 1=bottom, 2=above, 3=below).' },
+	{ key: 'spawn_position',         type: 'word',   dflt: 'last',       cat: 'layout', desc: 'Where a new window goes in the stack.', words: ['first','last','next','previous'] },
 
 	/* Center layout */
 	{ key: 'center_adaptive',       type: 'bool',   dflt: '0',       cat: 'center', desc: 'Adapt center column width to content.' },
@@ -366,7 +367,7 @@ var CONFIG_SCHEMA = [
 	{ key: 'bar_enabled',           type: 'bool',   dflt: '1',       cat: 'bar', desc: 'Show status bar.' },
 	{ key: 'bar_at_bottom',         type: 'bool',   dflt: '0',       cat: 'bar', desc: 'Place bar at bottom of screen.' },
 	{ key: 'bar_border_width',      type: 'int',    dflt: '1',       cat: 'bar', desc: 'Bar border width in pixels.' },
-	{ key: 'bar_justify',           type: 'int',    dflt: '0',       cat: 'bar', desc: 'Bar text alignment (0=left, 1=center, 2=right).' },
+	{ key: 'bar_justify',            type: 'word',   dflt: 'left',       cat: 'bar', desc: 'Bar text alignment.', words: ['left','center','right'] },
 	{ key: 'bar_padding_horizontal',type: 'int',    dflt: '0',       cat: 'bar', desc: 'Bar horizontal padding in pixels.' },
 	{ key: 'bar_padding_vertical',  type: 'int',    dflt: '0',       cat: 'bar', desc: 'Bar vertical padding in pixels.' },
 	{ key: 'bar_workspace_limit',   type: 'int',    dflt: '0',       cat: 'bar', desc: 'Max workspaces shown in bar (0=all).' },
@@ -385,10 +386,10 @@ var CONFIG_SCHEMA = [
 	{ key: 'window_name_enabled',   type: 'bool',   dflt: '0',       cat: 'bar', desc: 'Show window name in the status bar.' },
 
 	/* Focus */
-	{ key: 'focus_close',           type: 'int',    dflt: '3',       cat: 'focus', desc: 'Focus target on close (0=top, 1=next, 2=prev, 3=below, 4=bottom).' },
+	{ key: 'focus_close',            type: 'word',   dflt: 'previous',   cat: 'focus', desc: 'Which window takes the focus when the focused one closes.', words: ['first','last','next','previous','prior'] },
 	{ key: 'focus_close_wrap',      type: 'bool',   dflt: '1',       cat: 'focus', desc: 'Wrap focus on close.' },
-	{ key: 'focus_default',         type: 'int',    dflt: '0',       cat: 'focus', desc: 'Default focus target (0=last, 1=first).' },
-	{ key: 'uniconify_order',       type: 'int',    dflt: '0',       cat: 'focus', desc: 'Order for uniconify (0=workspace, 1=oldest, 2=newest).' },
+	{ key: 'focus_default',          type: 'word',   dflt: 'last',       cat: 'focus', desc: 'Which window takes the focus on a workspace with none.', words: ['last','first'] },
+	{ key: 'uniconify_order',        type: 'word',   dflt: 'workspace',  cat: 'focus', desc: 'The order uniconify lists windows in.', words: ['workspace','earliest','latest'] },
 
 	/* Workspaces */
 	{ key: 'workspace_limit',       type: 'int',    dflt: '10',      cat: 'workspaces', desc: 'Number of workspaces (1-22).' },
@@ -531,6 +532,21 @@ function buildRow(schema) {
 		lbl.appendChild(input);
 		lbl.appendChild(lblText);
 		valEl.appendChild(lbl);
+	} else if (schema.type === 'word') {
+		/* The key's words, the config file's, on a menu. */
+		input = document.createElement('select');
+		input.id = 'input-' + schema.key;
+		schema.words.forEach(function(w) {
+			var opt = document.createElement('option');
+			opt.value = w;
+			opt.textContent = w;
+			input.appendChild(opt);
+		});
+		input.value = schema.dflt;
+		input.addEventListener('change', (function(key) {
+			return function() { markModified(key); };
+		})(schema.key));
+		valEl.appendChild(input);
 	} else {
 		input = document.createElement('input');
 		input.type = (schema.type === 'int') ? 'number' : 'text';

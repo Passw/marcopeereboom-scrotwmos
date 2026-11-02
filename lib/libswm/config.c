@@ -972,6 +972,88 @@ isxlfd(const char *s)
 	return (count == 14);
 }
 
+/*
+ * The keys that take a word: each one's vocabulary, the config file's,
+ * its first word for a value the one the value is named by (a later one
+ * an alias).
+ */
+const struct conf_word conf_bar_justify[3] = {
+	{ "left", SWM_BAR_JUSTIFY_LEFT },
+	{ "center", SWM_BAR_JUSTIFY_CENTER },
+	{ "right", SWM_BAR_JUSTIFY_RIGHT },
+};
+const struct conf_word conf_focus_close[5] = {
+	{ "first", SWM_STACK_BOTTOM },
+	{ "last", SWM_STACK_TOP },
+	{ "next", SWM_STACK_ABOVE },
+	{ "previous", SWM_STACK_BELOW },
+	{ "prior", SWM_STACK_PRIOR },
+};
+const struct conf_word conf_focus_default[2] = {
+	{ "last", SWM_STACK_TOP },
+	{ "first", SWM_STACK_BOTTOM },
+};
+const struct conf_word conf_fullscreen_unfocus[7] = {
+	{ "none", SWM_UNFOCUS_NONE },
+	{ "restore", SWM_UNFOCUS_RESTORE },
+	{ "iconify", SWM_UNFOCUS_ICONIFY },
+	{ "float", SWM_UNFOCUS_FLOAT },
+	{ "below", SWM_UNFOCUS_BELOW },
+	{ "quick_below", SWM_UNFOCUS_QUICK_BELOW },
+	{ "default", SWM_UNFOCUS_NONE },
+};
+const struct conf_word conf_maximized_unfocus[7] = {
+	{ "none", SWM_UNFOCUS_NONE },
+	{ "restore", SWM_UNFOCUS_RESTORE },
+	{ "iconify", SWM_UNFOCUS_ICONIFY },
+	{ "float", SWM_UNFOCUS_FLOAT },
+	{ "below", SWM_UNFOCUS_BELOW },
+	{ "quick_below", SWM_UNFOCUS_QUICK_BELOW },
+	{ "default", SWM_UNFOCUS_RESTORE },
+};
+const struct conf_word conf_spawn_position[4] = {
+	{ "first", SWM_STACK_BOTTOM },
+	{ "last", SWM_STACK_TOP },
+	{ "next", SWM_STACK_ABOVE },
+	{ "previous", SWM_STACK_BELOW },
+};
+const struct conf_word conf_uniconify_order[3] = {
+	{ "workspace", SWM_ORDER_WORKSPACE },
+	{ "earliest", SWM_ORDER_EARLIEST },
+	{ "latest", SWM_ORDER_LATEST },
+};
+
+/*
+ * The value of word in a key's vocabulary of n words: 0; or 1 with
+ * *emsg, as every setter says it, for a word the key has not.
+ */
+int
+conf_word_value(const struct conf_word *t, size_t n, const char *word,
+    int *value, char **emsg)
+{
+	size_t	i;
+
+	for (i = 0; i < n; i++)
+		if (strcmp(word, t[i].word) == 0) {
+			*value = t[i].value;
+			return (0);
+		}
+	ALLOCSTR(emsg, "invalid value: %s", word);
+	return (1);
+}
+
+/* The word a key's vocabulary of n names value by; NULL for none. */
+const char *
+conf_word_name(const struct conf_word *t, size_t n, int value)
+{
+	size_t	i;
+
+	for (i = 0; i < n; i++)
+		if (t[i].value == value)
+			return (t[i].word);
+	return (NULL);
+}
+
 /* --- Config handlers ----------------------------------------------------- */
 
 int
@@ -1075,16 +1157,8 @@ setconfvalue(uint8_t asop, const char *selector, const char *value, int flags,
 			err(1, "setconfvalue: bar_format strdup");
 		break;
 	case SWM_S_BAR_JUSTIFY:
-		if (strcmp(value, "left") == 0)
-			bar_justify = SWM_BAR_JUSTIFY_LEFT;
-		else if (strcmp(value, "center") == 0)
-			bar_justify = SWM_BAR_JUSTIFY_CENTER;
-		else if (strcmp(value, "right") == 0)
-			bar_justify = SWM_BAR_JUSTIFY_RIGHT;
-		else {
-			ALLOCSTR(emsg, "invalid value: %s", value);
+		if (conf_word_value(CONF_WORDS(conf_bar_justify), value, &bar_justify, emsg))
 			return (1);
-		}
 		break;
 	case SWM_S_BAR_PADDING_HORIZONTAL:
 		bar_padding_horizontal = conf_atoi(value, 0);
@@ -1167,54 +1241,22 @@ setconfvalue(uint8_t asop, const char *selector, const char *value, int flags,
 		disable_padding = (conf_atoi(value, 0) != 0) || disable_padding_always;
 		break;
 	case SWM_S_FOCUS_CLOSE:
-		if (strcmp(value, "first") == 0)
-			focus_close = SWM_STACK_BOTTOM;
-		else if (strcmp(value, "last") == 0)
-			focus_close = SWM_STACK_TOP;
-		else if (strcmp(value, "next") == 0)
-			focus_close = SWM_STACK_ABOVE;
-		else if (strcmp(value, "previous") == 0)
-			focus_close = SWM_STACK_BELOW;
-		else if (strcmp(value, "prior") == 0)
-			focus_close = SWM_STACK_PRIOR;
-		else {
-			ALLOCSTR(emsg, "invalid value: %s", value);
+		if (conf_word_value(CONF_WORDS(conf_focus_close), value, &focus_close, emsg))
 			return (1);
-		}
 		break;
 	case SWM_S_FOCUS_CLOSE_WRAP:
 		focus_close_wrap = (conf_atoi(value, 0) != 0);
 		break;
 	case SWM_S_FOCUS_DEFAULT:
-		if (strcmp(value, "last") == 0)
-			focus_default = SWM_STACK_TOP;
-		else if (strcmp(value, "first") == 0)
-			focus_default = SWM_STACK_BOTTOM;
-		else {
-			ALLOCSTR(emsg, "invalid value: %s", value);
+		if (conf_word_value(CONF_WORDS(conf_focus_default), value, &focus_default, emsg))
 			return (1);
-		}
 		break;
 	case SWM_S_FULLSCREEN_HIDE_OTHER:
 		fullscreen_hide_other = conf_atoi(value, 0);
 		break;
 	case SWM_S_FULLSCREEN_UNFOCUS:
-		if (strcmp(value, "none") == 0 || strcmp(value, "default") == 0)
-			fullscreen_unfocus = SWM_UNFOCUS_NONE;
-		else if (strcmp(value, "restore") == 0)
-			fullscreen_unfocus = SWM_UNFOCUS_RESTORE;
-		else if (strcmp(value, "iconify") == 0)
-			fullscreen_unfocus = SWM_UNFOCUS_ICONIFY;
-		else if (strcmp(value, "float") == 0)
-			fullscreen_unfocus = SWM_UNFOCUS_FLOAT;
-		else if (strcmp(value, "below") == 0)
-			fullscreen_unfocus = SWM_UNFOCUS_BELOW;
-		else if (strcmp(value, "quick_below") == 0)
-			fullscreen_unfocus = SWM_UNFOCUS_QUICK_BELOW;
-		else {
-			ALLOCSTR(emsg, "invalid value: %s", value);
+		if (conf_word_value(CONF_WORDS(conf_fullscreen_unfocus), value, &fullscreen_unfocus, emsg))
 			return (1);
-		}
 		break;
 	case SWM_S_ICONIC_ENABLED:
 		iconic_enabled = (conf_atoi(value, 0) != 0);
@@ -1235,23 +1277,8 @@ setconfvalue(uint8_t asop, const char *selector, const char *value, int flags,
 		maximize_hide_other = conf_atoi(value, 0);
 		break;
 	case SWM_S_MAXIMIZED_UNFOCUS:
-		if (strcmp(value, "none") == 0)
-			maximized_unfocus = SWM_UNFOCUS_NONE;
-		else if (strcmp(value, "restore") == 0 ||
-		    strcmp(value, "default") == 0)
-			maximized_unfocus = SWM_UNFOCUS_RESTORE;
-		else if (strcmp(value, "iconify") == 0)
-			maximized_unfocus = SWM_UNFOCUS_ICONIFY;
-		else if (strcmp(value, "float") == 0)
-			maximized_unfocus = SWM_UNFOCUS_FLOAT;
-		else if (strcmp(value, "below") == 0)
-			maximized_unfocus = SWM_UNFOCUS_BELOW;
-		else if (strcmp(value, "quick_below") == 0)
-			maximized_unfocus = SWM_UNFOCUS_QUICK_BELOW;
-		else {
-			ALLOCSTR(emsg, "invalid value: %s", value);
+		if (conf_word_value(CONF_WORDS(conf_maximized_unfocus), value, &maximized_unfocus, emsg))
 			return (1);
-		}
 		break;
 	case SWM_S_MOVE_STEP:
 		move_step = conf_atoi(value, 0);
@@ -1295,18 +1322,8 @@ setconfvalue(uint8_t asop, const char *selector, const char *value, int flags,
 			snap_range = 0;
 		break;
 	case SWM_S_SPAWN_ORDER:
-		if (strcmp(value, "first") == 0)
-			spawn_position = SWM_STACK_BOTTOM;
-		else if (strcmp(value, "last") == 0)
-			spawn_position = SWM_STACK_TOP;
-		else if (strcmp(value, "next") == 0)
-			spawn_position = SWM_STACK_ABOVE;
-		else if (strcmp(value, "previous") == 0)
-			spawn_position = SWM_STACK_BELOW;
-		else {
-			ALLOCSTR(emsg, "invalid value: %s", value);
+		if (conf_word_value(CONF_WORDS(conf_spawn_position), value, &spawn_position, emsg))
 			return (1);
-		}
 		break;
 	case SWM_S_SPAWN_TERM:
 		if (setconfspawn(asop, "term", value, 0, emsg))
@@ -1326,16 +1343,8 @@ setconfvalue(uint8_t asop, const char *selector, const char *value, int flags,
 		tile_gap = conf_atoi(value, 0);
 		break;
 	case SWM_S_UNICONIFY_ORDER:
-		if (strcmp(value, "workspace") == 0)
-			uniconify_order = SWM_ORDER_WORKSPACE;
-		else if (strcmp(value, "earliest") == 0)
-			uniconify_order = SWM_ORDER_EARLIEST;
-		else if (strcmp(value, "latest") == 0)
-			uniconify_order = SWM_ORDER_LATEST;
-		else {
-			ALLOCSTR(emsg, "invalid value: %s", value);
+		if (conf_word_value(CONF_WORDS(conf_uniconify_order), value, &uniconify_order, emsg))
 			return (1);
-		}
 		break;
 	case SWM_S_URGENT_COLLAPSE:
 		urgent_collapse = (conf_atoi(value, 0) != 0);
