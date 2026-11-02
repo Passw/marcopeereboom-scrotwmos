@@ -110,17 +110,20 @@ OPT_libseat = -Dserver=disabled -Dlibseat-builtin=disabled \
 	-Dlibseat-seatd=enabled -Dlibseat-logind=disabled \
 	-Dexamples=disabled -Dman-pages=disabled
 OPT_libdisplay-info =
+# What no Mesa of ours builds -- its config file, compression, shader
+# cache, profiling, video and tools -- and the clc every one takes from
+# the host's build (CLC_OPTS).
+MESA_OFF = -Dxmlconfig=disabled -Dexpat=disabled -Dzstd=disabled \
+	-Dzlib=disabled -Dshader-cache=disabled -Dvalgrind=disabled \
+	-Dlibunwind=disabled -Dlmsensors=disabled -Dgallium-va=disabled \
+	-Dvideo-codecs=[] -Dintel-rt=disabled -Dspirv-tools=disabled \
+	-Dtools=[] -Ddisplay-info=disabled -Dmesa-clc=system \
+	--native-file $(CLC_NATIVE)
 OPT_mesa = -Dgallium-drivers=iris,zink -Dvulkan-drivers=intel,virtio \
 	-Dintel-virtio-experimental=true -Dllvm=disabled \
 	-Dplatforms=[] -Degl=enabled -Dgbm=enabled -Dgles2=enabled \
 	-Dopengl=true -Dgles1=disabled -Dglx=disabled -Dglvnd=disabled \
-	-Dxmlconfig=disabled -Dexpat=disabled -Dzstd=disabled -Dzlib=disabled \
-	-Dshader-cache=disabled -Dvalgrind=disabled -Dlibunwind=disabled \
-	-Dlmsensors=disabled -Dgallium-va=disabled -Dvideo-codecs=[] \
-	-Dintel-rt=disabled -Dspirv-tools=disabled -Dtools=[] \
-	-Ddisplay-info=disabled \
-	-Dmesa-clc=system \
-	--native-file $(CLC_NATIVE)
+	$(MESA_OFF)
 OPT_mtdev =
 OPT_libepoxy = -Ddocs=false -Dglx=no -Degl=no -Dx11=false -Dtests=false
 # dom0's vmm-gfx's: native context alone, no Venus
@@ -448,11 +451,7 @@ NCTX_OPTS = --prefix=/usr --libdir=lib --default-library=shared \
 	-Dintel-virtio-experimental=true -Dllvm=disabled \
 	-Dplatforms=x11,wayland -Dglx=dri -Dglvnd=enabled -Degl=enabled \
 	-Dgbm=enabled -Dgles2=enabled -Dopengl=true -Dgles1=disabled \
-	-Dxmlconfig=disabled -Dexpat=disabled -Dzstd=disabled -Dzlib=disabled \
-	-Dshader-cache=disabled -Dvalgrind=disabled -Dlibunwind=disabled \
-	-Dlmsensors=disabled -Dgallium-va=disabled -Dvideo-codecs=[] \
-	-Dintel-rt=disabled -Dspirv-tools=disabled -Dtools=[] \
-	-Ddisplay-info=disabled -Dmesa-clc=system --native-file $(CLC_NATIVE)
+	$(MESA_OFF)
 
 # The DT_NEEDED sonames of the overlay's libraries in the directory $(1)
 # that none of them is, sorted; then, for each soname of the list $(2),

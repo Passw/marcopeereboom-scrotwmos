@@ -942,6 +942,14 @@ $(B)/test_session_ns: test_session_ns.c root_store.h $(LIBSESSION) $(LIBBUS) $(L
 		-L$(BUILDDIR)/lib/libsession -lsession \
 		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
 
+# A fuzzer is its own source, built with the sources it names on a line
+# of its own and FUZZ_CFLAGS, its own flags as a private variable there.
+# One with a link of its own keeps its own recipe.
+FUZZ_FLAGS = -g -O1 -fsanitize=fuzzer,address,undefined \
+	-fno-sanitize-recover=undefined -pthread
+$(B)/fuzz_%: fuzz_%.c | $(B)
+	clang $(FUZZ_FLAGS) $(FUZZ_CFLAGS) -I.. -o $@ $(filter %.c %.o,$^)
+
 # libFuzzer harness, needs clang.
 # bus_msg.c built in from source, so the fuzzer sees the validators'
 # branches and steers into them; undefined behavior aborts the run.  It
@@ -954,76 +962,55 @@ $(B)/test_session_ns: test_session_ns.c root_store.h $(LIBSESSION) $(LIBBUS) $(L
 # directory it empties first.  `make fuzz` searches on, a minute at a
 # time; an input it fails on, once fixed, is copied into the tree's
 # corpus, and fuzz-check replays it from then on.
-$(B)/fuzz_bus_msg: fuzz_bus_msg.c ../lib/libbus/bus_msg.c \
-    ../lib/libbus/bus_msg.h | $(B)
-	clang -g -O1 -fsanitize=fuzzer,address,undefined \
-		-fno-sanitize-recover=undefined -I.. -o $@ fuzz_bus_msg.c \
-		../lib/libbus/bus_msg.c
+$(B)/fuzz_bus_msg: ../lib/libbus/bus_msg.c ../lib/libbus/bus_msg.h
 
 # The GPU device the same way (doc/design-vm-gpu.md):
 # virtio_gpu.c and virtqueue.c built in from source, on guest RAM and a
 # pixel window between guard pages, the 3D paths' peer the fake vmm-gfx;
 # its corpus one good chain of each command.  An input may hold the
 # largest command the device takes (-max_len).
-$(B)/fuzz_vgpu: fuzz_vgpu.c vgfx_fake.c vgfx_fake.h ../vmm/virtio_gpu.c \
-    ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/pci.h ../vmm/virtio_mmio.h \
-    ../vmm/virtqueue.h ../vmm/vgpu_wire.h ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c \
-    ../lib/libsession/net_switch.h | $(B)
-	clang -g -O1 -fsanitize=fuzzer,address,undefined \
-		-fno-sanitize-recover=undefined -pthread -I.. -o $@ \
-		fuzz_vgpu.c vgfx_fake.c ../vmm/virtio_gpu.c ../vmm/virtqueue.c \
-		../lib/libsession/net_switch.c ../lib/libsession/net_rec.c
+$(B)/fuzz_vgpu: vgfx_fake.c ../vmm/virtio_gpu.c ../vmm/virtqueue.c \
+    ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c vgfx_fake.h \
+    ../vmm/vmm.h ../vmm/pci.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h \
+    ../vmm/vgpu_wire.h ../lib/libsession/net_switch.h
 
 # The same device from its other side: vmm-gfx's bytes on the -R socket,
 # at setup and with chains held, to the VMM's reader.  Its corpus
 # one good answer of each kind and one of each refusal.
-$(B)/fuzz_vgfx: fuzz_vgfx.c vgfx_fake.c vgfx_fake.h ../vmm/virtio_gpu.c \
-    ../vmm/virtqueue.c ../vmm/vmm.h ../vmm/pci.h ../vmm/virtio_mmio.h \
-    ../vmm/virtqueue.h ../vmm/vgpu_wire.h ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c \
-    ../lib/libsession/net_switch.h | $(B)
-	clang -g -O1 -fsanitize=fuzzer,address,undefined \
-		-fno-sanitize-recover=undefined -pthread -I.. -o $@ \
-		fuzz_vgfx.c vgfx_fake.c ../vmm/virtio_gpu.c ../vmm/virtqueue.c \
-		../lib/libsession/net_switch.c ../lib/libsession/net_rec.c
+$(B)/fuzz_vgfx: vgfx_fake.c ../vmm/virtio_gpu.c ../vmm/virtqueue.c \
+    ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c vgfx_fake.h \
+    ../vmm/vmm.h ../vmm/pci.h ../vmm/virtio_mmio.h ../vmm/virtqueue.h \
+    ../vmm/vgpu_wire.h ../lib/libsession/net_switch.h
 
 # vmm-gfx's reader (doc/design-vmm-gfx.md): the VMM's bytes to
 # bin/vmm-gfx/gfx.c on the fake virglrenderer of test_vgfx.  Its corpus
 # one good run of each message and the refusals the fake gives.
-$(B)/fuzz_vgfx_wire: fuzz_vgfx_wire.c vgfx_virgl.c vgfx_virgl.h \
-    virgl/virglrenderer.h ../bin/vmm-gfx/gfx.c ../lib/libsession/net_rec.c \
-    ../bin/vmm-gfx/gfx.h \
-    ../vmm/vgpu_wire.h ../vmm/vgpu_frame.h ../vmm/virtio_mmio.h | $(B)
-	clang -g -O1 -fsanitize=fuzzer,address,undefined \
-		-fno-sanitize-recover=undefined -pthread -D_GNU_SOURCE -I.. \
-		-Ivirgl -o $@ fuzz_vgfx_wire.c vgfx_virgl.c ../bin/vmm-gfx/gfx.c \
-		../lib/libsession/net_rec.c
+$(B)/fuzz_vgfx_wire: vgfx_virgl.c ../bin/vmm-gfx/gfx.c \
+    ../lib/libsession/net_rec.c vgfx_virgl.h virgl/virglrenderer.h \
+    ../bin/vmm-gfx/gfx.h ../vmm/vgpu_wire.h ../vmm/vgpu_frame.h \
+    ../vmm/virtio_mmio.h
+$(B)/fuzz_vgfx_wire: private FUZZ_CFLAGS += -D_GNU_SOURCE -Ivirgl
 
 # vmm-gfx's frame channel (doc/design-vm-frames.md): vgf_check and
 # the compositor's bytes to the export, between the VMM's creates and
 # unrefs, on the same fakes.  Its corpus one good EXPORT of each answer,
 # on both paths, and one message of each kind the channel closes on.
-$(B)/fuzz_vgfx_frame: fuzz_vgfx_frame.c vgfx_virgl.c vgfx_virgl.h \
-    virgl/virglrenderer.h ../bin/vmm-gfx/gfx.c ../lib/libsession/net_rec.c \
-    ../bin/vmm-gfx/gfx.h \
-    ../vmm/vgpu_wire.h ../vmm/vgpu_frame.h ../vmm/virtio_mmio.h | $(B)
-	clang -g -O1 -fsanitize=fuzzer,address,undefined \
-		-fno-sanitize-recover=undefined -pthread -D_GNU_SOURCE -I.. \
-		-Ivirgl -o $@ fuzz_vgfx_frame.c vgfx_virgl.c ../bin/vmm-gfx/gfx.c \
-		../lib/libsession/net_rec.c
+$(B)/fuzz_vgfx_frame: vgfx_virgl.c ../bin/vmm-gfx/gfx.c \
+    ../lib/libsession/net_rec.c vgfx_virgl.h virgl/virglrenderer.h \
+    ../bin/vmm-gfx/gfx.h ../vmm/vgpu_wire.h ../vmm/vgpu_frame.h \
+    ../vmm/virtio_mmio.h
+$(B)/fuzz_vgfx_frame: private FUZZ_CFLAGS += -D_GNU_SOURCE -Ivirgl
 
 # The screen's import channel (doc/design-gfx-all-vm.md): swm-wl's
 # IMPORT and DROP and raw bytes with descriptors, between the guest's
 # blobs of the import half, on the same fakes.  Its corpus one good
 # IMPORT, blob, EXPORT and DROP, and one message of each kind the
 # channel closes on.
-$(B)/fuzz_vgfx_import: fuzz_vgfx_import.c vgfx_virgl.c vgfx_virgl.h \
-    virgl/virglrenderer.h ../bin/vmm-gfx/gfx.c ../lib/libsession/net_rec.c \
-    ../bin/vmm-gfx/gfx.h \
-    ../vmm/vgpu_wire.h ../vmm/vgpu_frame.h ../vmm/virtio_mmio.h | $(B)
-	clang -g -O1 -fsanitize=fuzzer,address,undefined \
-		-fno-sanitize-recover=undefined -pthread -D_GNU_SOURCE -I.. \
-		-Ivirgl -o $@ fuzz_vgfx_import.c vgfx_virgl.c \
-		../bin/vmm-gfx/gfx.c ../lib/libsession/net_rec.c
+$(B)/fuzz_vgfx_import: vgfx_virgl.c ../bin/vmm-gfx/gfx.c \
+    ../lib/libsession/net_rec.c vgfx_virgl.h virgl/virglrenderer.h \
+    ../bin/vmm-gfx/gfx.h ../vmm/vgpu_wire.h ../vmm/vgpu_frame.h \
+    ../vmm/virtio_mmio.h
+$(B)/fuzz_vgfx_import: private FUZZ_CFLAGS += -D_GNU_SOURCE -Ivirgl
 
 # The PCI bus's config space and BARs (doc/design-vm-pci.md):
 # pci.c built in from source, on two fake functions and the virtio-pci
@@ -1041,41 +1028,30 @@ $(B)/fuzz_vgfx_import: fuzz_vgfx_import.c vgfx_virgl.c vgfx_virgl.h \
 # function passed through (doc/design-vm-vfio.md), vfio.c
 # built in from source on the harness's fake VFIO, takes the same
 # records, its MSI and MSI-X with them.
-$(B)/fuzz_pci: fuzz_pci.c ../vmm/pci.c ../vmm/virtio_pci.c ../vmm/virtqueue.c \
+$(B)/fuzz_pci: ../vmm/pci.c ../vmm/virtio_pci.c ../vmm/virtqueue.c \
     ../vmm/vfio.c ../vmm/pci.h ../vmm/vmm.h ../vmm/acpi.h \
-    ../vmm/virtio_pci.h ../vmm/virtqueue.h ../vmm/virtio_mmio.h | $(B)
-	clang -g -O1 -fsanitize=fuzzer,address,undefined \
-		-fno-sanitize-recover=undefined -Wall -Wextra -Werror \
-		-pthread -I.. -o $@ fuzz_pci.c ../vmm/pci.c \
-		../vmm/virtio_pci.c ../vmm/virtqueue.c ../vmm/vfio.c
+    ../vmm/virtio_pci.h ../vmm/virtqueue.h ../vmm/virtio_mmio.h
+$(B)/fuzz_pci: private FUZZ_CFLAGS += -Wall -Wextra -Werror
 
 # The gfx VM's trunk on the VMM's side (doc/design-gfx-vm.md): the
 # gfx VM's stream down, or clients' messages up, to four real ports;
 # or the GEM leg's stream and the slots' frame channels' replies.
-$(B)/fuzz_vgfx_trunk: fuzz_vgfx_trunk.c ../vmm/vgfx_trunk.c \
-    ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c ../vmm/vgpu_trunk.h ../vmm/vgpu_wire.h \
-    ../vmm/vgpu_frame.h | $(B)
-	clang -g -O1 -fsanitize=fuzzer,address,undefined \
-		-fno-sanitize-recover=undefined -Wall -Wextra -Werror -I.. \
-		-o $@ fuzz_vgfx_trunk.c ../vmm/vgfx_trunk.c \
-		../lib/libsession/net_switch.c ../lib/libsession/net_rec.c
+$(B)/fuzz_vgfx_trunk: ../vmm/vgfx_trunk.c ../lib/libsession/net_switch.c \
+    ../lib/libsession/net_rec.c ../vmm/vgpu_trunk.h ../vmm/vgpu_wire.h \
+    ../vmm/vgpu_frame.h
+$(B)/fuzz_vgfx_trunk: private FUZZ_CFLAGS += -Wall -Wextra -Werror
 
 # The gfx VM's reader of its trunk (doc/design-gfx-vm.md): the
 # trunk as read, in chunks.
-$(B)/fuzz_gfxvm_agent: fuzz_gfxvm_agent.c ../lib/libsession/gfxvm_agent.c \
-    ../lib/libsession/gfxvm_agent.h ../vmm/vgpu_trunk.h | $(B)
-	clang -g -O1 -fsanitize=fuzzer,address,undefined \
-		-fno-sanitize-recover=undefined -Wall -Wextra -Werror -I.. \
-		-o $@ fuzz_gfxvm_agent.c ../lib/libsession/gfxvm_agent.c
+$(B)/fuzz_gfxvm_agent: ../lib/libsession/gfxvm_agent.c \
+    ../lib/libsession/gfxvm_agent.h ../vmm/vgpu_trunk.h
+$(B)/fuzz_gfxvm_agent: private FUZZ_CFLAGS += -Wall -Wextra -Werror
 
 # GPU hang blame's parser and join (doc/design-gpu-blame.md): records
 # split at NUL bytes, each parsed and joined; its corpus the fixture
 # records of mon_hang/.
-$(B)/fuzz_mon_hang: fuzz_mon_hang.c ../lib/libsession/mon_hang.c \
-    ../lib/libsession/mon_hang.h | $(B)
-	clang -g -O1 -fsanitize=fuzzer,address,undefined \
-		-fno-sanitize-recover=undefined -Wall -Wextra -Werror -I.. \
-		-o $@ fuzz_mon_hang.c ../lib/libsession/mon_hang.c
+$(B)/fuzz_mon_hang: ../lib/libsession/mon_hang.c ../lib/libsession/mon_hang.h
+$(B)/fuzz_mon_hang: private FUZZ_CFLAGS += -Wall -Wextra -Werror
 
 # vkr's decoder, Venus's in virglrenderer (doc/design-vmm-gfx.md):
 # vkr_cs.c and vkr_transport.c from the pinned source as
@@ -1097,8 +1073,6 @@ VKR_INC = -Ivkr -isystem $(VKR_SRC) -isystem $(VKR_SRC)/venus \
 	-isystem $(VKR_SRC)/mesa/pipe -isystem $(VKR_SRC)/mesa/util \
 	-isystem $(VKR_SRC)/gallium/include \
 	-isystem $(VKR_SRC)/gallium/auxiliary -isystem $(VKR_SRC)/drm
-FUZZ_FLAGS = -g -O1 -fsanitize=fuzzer,address,undefined \
-	-fno-sanitize-recover=undefined -pthread
 $(VKR_STAMP): ../mk/agent.mk ../bin/swm-wl/upstream \
     ../bin/swm-wl/virglrenderer.patch ../bin/swm-wl/virglrenderer.audit \
     ../doc/design-vmm-gfx.md

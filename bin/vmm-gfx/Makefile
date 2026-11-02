@@ -176,15 +176,7 @@ $(FB):
 $(FB)/%.o: %.c $(MK) | $(FB)
 	$(FUZZ_CC) $(FUZZ_CFLAGS) -MMD -MP -c -o $@ $<
 
-$(FB)/sysfs.o: ../../lib/libsession/sysfs.c $(MK) | $(FB)
-	$(FUZZ_CC) $(filter-out -D_GNU_SOURCE,$(FUZZ_CFLAGS)) -MMD -MP -c \
-	    -o $@ $<
-
-$(FB)/beneath.o: ../../lib/libsession/beneath.c $(MK) | $(FB)
-	$(FUZZ_CC) $(filter-out -D_GNU_SOURCE,$(FUZZ_CFLAGS)) -MMD -MP -c \
-	    -o $@ $<
-
-$(FB)/net_rec.o: ../../lib/libsession/net_rec.c $(MK) | $(FB)
+$(FB)/%.o: ../../lib/libsession/%.c $(MK) | $(FB)
 	$(FUZZ_CC) $(filter-out -D_GNU_SOURCE,$(FUZZ_CFLAGS)) -MMD -MP -c \
 	    -o $@ $<
 
@@ -223,15 +215,7 @@ $(GFB):
 $(GFB)/%.o: %.c $(MK) | $(GFB)
 	$(FUZZ_CC) $(FUZZ_CFLAGS) -DGFXVM -MMD -MP -c -o $@ $<
 
-$(GFB)/sysfs.o: ../../lib/libsession/sysfs.c $(MK) | $(GFB)
-	$(FUZZ_CC) $(filter-out -D_GNU_SOURCE,$(FUZZ_CFLAGS)) -MMD -MP -c \
-	    -o $@ $<
-
-$(GFB)/beneath.o: ../../lib/libsession/beneath.c $(MK) | $(GFB)
-	$(FUZZ_CC) $(filter-out -D_GNU_SOURCE,$(FUZZ_CFLAGS)) -MMD -MP -c \
-	    -o $@ $<
-
-$(GFB)/net_rec.o: ../../lib/libsession/net_rec.c $(MK) | $(GFB)
+$(GFB)/%.o: ../../lib/libsession/%.c $(MK) | $(GFB)
 	$(FUZZ_CC) $(filter-out -D_GNU_SOURCE,$(FUZZ_CFLAGS)) -MMD -MP -c \
 	    -o $@ $<
 

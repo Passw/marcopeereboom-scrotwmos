@@ -379,33 +379,33 @@ $(KBASE): | $(KSRC)/Makefile
 	make -C $(KSRC) O=$(KOBJ)/defconfig ARCH=$(KARCH) defconfig >/dev/null
 	cp $(KOBJ)/defconfig/.config $@
 
-# A guest's /init and the net VM's swm-ntp: static,
-# copied only when they change (mtime kept), so an unchanged agent is an
-# unchanged initramfs.  The lists are written only when their lines
-# change: kbuild names them as the cpio's prerequisites.
+# A program into the kernel's tree, a guest's /init or the net VM's
+# swm-ntp: static, and copied only when it changes (mtime kept), so an
+# unchanged agent is an unchanged initramfs.  The lists are written only
+# when their lines change: kbuild names them as the cpio's prerequisites.
+define static_check
+@! readelf -l $< | grep -q INTERP || \
+    { echo "kernel: $< is not static" >&2; exit 1; }
+endef
+define copy_changed
+mkdir -p $(@D)
+cmp -s $< $@ || cp -p $< $@
+endef
 $(KOUT)/init: $(BUILDDIR)/agent/scrotwmd
-	@! readelf -l $< | grep -q INTERP || \
-	    { echo "kernel: $< is not static" >&2; exit 1; }
-	mkdir -p $(@D)
-	cmp -s $< $@ || cp -p $< $@
+	$(static_check)
+	$(copy_changed)
 $(KOUT)/swm-ntp: $(BUILDDIR)/bin/swm-ntp/swm-ntp
-	@! readelf -l $< | grep -q INTERP || \
-	    { echo "kernel: $< is not static" >&2; exit 1; }
+	$(static_check)
 	@$(call b1_no_mesa,$<,swm-ntp)
-	mkdir -p $(@D)
-	cmp -s $< $@ || cp -p $< $@
+	$(copy_changed)
 # The screen VM's /init: the agent build's swm-screen, its checks passed
 # there (bin/scrotwmd/Makefile).
 $(KOUT)/swm-screen: $(BUILDDIR)/agent/swm-screen
-	@! readelf -l $< | grep -q INTERP || \
-	    { echo "kernel: $< is not static" >&2; exit 1; }
-	mkdir -p $(@D)
-	cmp -s $< $@ || cp -p $< $@
+	$(static_check)
+	$(copy_changed)
 $(KOUT)/swm-backup: $(BUILDDIR)/bin/swm-backup/swm-backup
-	@! readelf -l $< | grep -q INTERP || \
-	    { echo "kernel: $< is not static" >&2; exit 1; }
-	mkdir -p $(@D)
-	cmp -s $< $@ || cp -p $< $@
+	$(static_check)
+	$(copy_changed)
 # A guest's list, with $(1) as its /init after /dev, its console and /proc.
 kdevs = dir /dev 0755 0 0\nnod /dev/console 0600 0 0 c 5 1\ndir /proc 0755 0 0\n
 klist = $(kdevs)file /init $(1) 0755 0 0\n
@@ -1984,10 +1984,8 @@ musl-gfxvm: $(MUSL_GFXVM)
 # The gfx VM's image takes it (kernel's initramfs-gfxvm.list), copied only
 # when it changes, as the agent is.
 $(KOUT)/vmm-gfx: $(MUSL_GFXVM)
-	@! readelf -l $< | grep -q INTERP || \
-	    { echo "kernel: $< is not static" >&2; exit 1; }
-	mkdir -p $(@D)
-	cmp -s $< $@ || cp -p $< $@
+	$(static_check)
+	$(copy_changed)
 
 # vmm-gfx on this box's Intel display GPU, on i915 (regress/test_vgfx_hw.c,
 # built beside it): the real binary in a root of the render node alone,
