@@ -110,6 +110,14 @@ bar_script_read(int fd)
 		if (n < 0 && errno == EINTR)
 			continue;
 		if (n <= 0) {
+			/*
+			 * The end, or an error.  A line this call read
+			 * stands first, and the end is read again next
+			 * call: a script's last line and its exit arrive
+			 * together, and the line is what it said.
+			 */
+			if (changed)
+				return (changed);
 			bar_ext[0] = '\0';
 			bar_script_have = 0;
 			return (-1);
