@@ -15,23 +15,14 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 
-include ../../mk/jobs.mk
-CC ?= cc
+include ../../mk/cc.mk
 
-# Absolute, as the top Makefile passes it: a dependency file (-MMD)
-# names its target as make names it, run from here or from the top.
-BUILDDIR ?= ../../build
-override BUILDDIR := $(abspath $(BUILDDIR))
 B = $(BUILDDIR)/bin/swm-ntp
 
 # Ours: the project's warnings.  ntpd.h is read by ours too, so the shim
 # is forced into every file.
-CFLAGS += -Wall -Wextra -Werror
-CFLAGS += -Wshadow -Wstrict-prototypes -Wmissing-prototypes
-CFLAGS += -Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings
-CFLAGS += -ffunction-sections -fdata-sections
-CFLAGS += -g -fno-omit-frame-pointer
-CFLAGS += -D_GNU_SOURCE -I../.. -Icompat -IVENDOR -include compat/compat.h
+CFLAGS += $(TREE_CFLAGS)
+CFLAGS += -D_GNU_SOURCE -Icompat -IVENDOR -include compat/compat.h
 CFLAGS += -MMD -MP
 
 # The vendored files, byte-identical to upstream (VENDOR/CREDITS), are
@@ -61,13 +52,13 @@ all: $(PROG)
 $(B):
 	mkdir -p $(B)
 
-$(B)/v_ntpd.o: VENDOR/ntpd.c $(HDRS) Makefile | $(B)
+$(B)/v_ntpd.o: VENDOR/ntpd.c $(HDRS) $(MK) | $(B)
 	$(CC) $(VCFLAGS) -Dmain=ntpd_main -c -o $@ VENDOR/ntpd.c
 
-$(B)/v_%.o: VENDOR/%.c $(HDRS) Makefile | $(B)
+$(B)/v_%.o: VENDOR/%.c $(HDRS) $(MK) | $(B)
 	$(CC) $(VCFLAGS) -c -o $@ $<
 
-$(B)/%.o: %.c $(HDRS) Makefile | $(B)
+$(B)/%.o: %.c $(HDRS) $(MK) | $(B)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 $(PROG): $(OBJS)

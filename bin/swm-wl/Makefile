@@ -1,4 +1,4 @@
-include ../../mk/jobs.mk
+include ../../mk/cc.mk
 SCANNER	= wayland-scanner
 # The build's version (scripts/version.sh): VERSION on a release, else
 # VERSION+g<commit>; a tag that disagrees with VERSION stops the build.
@@ -9,13 +9,7 @@ endif
 BUILDDATE :=	$(shell ../../scripts/version.sh -d)
 # The release, as F9 says it: release/VERSION, the one place it is set.
 SWM_VERSION :=	$(shell cat ../../release/VERSION)
-CFLAGS	= -Wall -Wextra -Werror -I../.. \
-	  -Wshadow -Wstrict-prototypes -Wmissing-prototypes \
-	  -Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings \
-	  -Wno-unused-parameter \
-	  -ffunction-sections -fdata-sections \
-	  -g -fno-omit-frame-pointer \
-	  -D_GNU_SOURCE -DWLR_USE_UNSTABLE \
+CFLAGS	= $(TREE_CFLAGS) -D_GNU_SOURCE -DWLR_USE_UNSTABLE \
 	  $(shell pkg-config --cflags wlroots-0.20 xkbcommon wayland-server freetype2 fontconfig gbm libdrm libinput)
 CFLAGS +=	-DSWM_VERSION=\"$(SWM_VERSION)\"
 # The host's root as a container's (--rootfsislash-is-ok-with-me): this
@@ -26,10 +20,6 @@ CFLAGS +=	-DSWM_BUILDSTR=\"$(BUILDVERSION)\"
 endif
 CFLAGS +=	-DSWM_BUILDDATE=\"$(BUILDDATE)\"
 
-# Absolute, as the top Makefile passes it: a dependency file (-MMD)
-# names its target as make names it, run from here or from the top.
-BUILDDIR ?=	../../build
-override BUILDDIR := $(abspath $(BUILDDIR))
 B =		$(BUILDDIR)/bin/swm-wl
 CFLAGS +=	-I$(B)
 LDFLAGS	=	-L$(BUILDDIR)/lib/libswm -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libsession -L$(BUILDDIR)/lib/libkeys -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections -Wl,-z,now
@@ -58,7 +48,7 @@ $(OBJS): $(PROTO_HDR)
 
 DEPS	= $(OBJS:.o=.d)
 
-$(B)/%.o: %.c ../../release/VERSION Makefile | $(B)
+$(B)/%.o: %.c ../../release/VERSION $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 -include $(DEPS)
@@ -109,11 +99,8 @@ D =		$(BUILDDIR)/bin/swm-wl/dom0
 HOST_PC_PATH =	$(shell pkg-config --variable=pc_path pkg-config 2>/dev/null)
 DOM0_PKG =	PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR=$(DOM0_WLR)/lib/pkgconfig:$(DOM0_PREFIX)/lib/pkgconfig:$(DOM0_PREFIX)/share/pkgconfig:$(HOST_PC_PATH) pkg-config
 DOM0_LIBS =	wlroots-0.20 xkbcommon wayland-server pixman-1 freetype2 libdrm libinput
-DOM0_CFLAGS =	-Wall -Wextra -Werror -I../.. -Wshadow -Wstrict-prototypes \
-		-Wmissing-prototypes -Wold-style-definition -Wformat=2 -Wundef \
-		-Wwrite-strings -Wno-unused-parameter -ffunction-sections \
-		-fdata-sections -g -fno-omit-frame-pointer -D_GNU_SOURCE \
-		-DWLR_USE_UNSTABLE -DSWM_DOM0 -I$(B) \
+DOM0_CFLAGS =	$(TREE_CFLAGS) -D_GNU_SOURCE -DWLR_USE_UNSTABLE -DSWM_DOM0 \
+		-I$(B) \
 		$(shell $(DOM0_PKG) --cflags $(DOM0_LIBS))
 DOM0_CFLAGS +=	-DSWM_VERSION=\"$(SWM_VERSION)\"
 ifneq ("$(BUILDVERSION)", "")
@@ -145,7 +132,7 @@ $(DOM0_OBJS): $(PROTO_HDR) $(PREFIX_DONE)
 # The stamp above, here: D is set only now.
 $(D)/main.o $(D)/wl_panel.o: $(BUILD_STAMP)
 
-$(D)/%.o: %.c $(PROTO_HDR) ../../release/VERSION Makefile | $(D)
+$(D)/%.o: %.c $(PROTO_HDR) ../../release/VERSION $(MK) | $(D)
 	$(CC) $(DOM0_CFLAGS) -MMD -MP -c -o $@ $<
 
 -include $(wildcard $(D)/*.d)

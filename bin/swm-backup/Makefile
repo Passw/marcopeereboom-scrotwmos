@@ -16,21 +16,13 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 
-include ../../mk/jobs.mk
-CC ?= cc
+include ../../mk/cc.mk
 
-# Absolute, as the top Makefile passes it: a dependency file (-MMD)
-# names its target as make names it, run from here or from the top.
-BUILDDIR ?= ../../build
-override BUILDDIR := $(abspath $(BUILDDIR))
 B = $(BUILDDIR)/bin/swm-backup
 
-CFLAGS += -Wall -Wextra -Werror
-CFLAGS += -Wshadow -Wstrict-prototypes -Wmissing-prototypes
-CFLAGS += -Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings
-CFLAGS += -ffunction-sections -fdata-sections
-CFLAGS += -O2 -g -fno-omit-frame-pointer
-CFLAGS += -D_GNU_SOURCE -pthread -I../..
+CFLAGS += $(TREE_CFLAGS)
+CFLAGS += -O2
+CFLAGS += -D_GNU_SOURCE -pthread
 CFLAGS += -MMD -MP
 LDFLAGS += -static -pthread -Wl,--gc-sections
 
@@ -49,7 +41,7 @@ all: $(PROG)
 $(B):
 	mkdir -p $(B)
 
-$(B)/%.o: %.c Makefile | $(B)
+$(B)/%.o: %.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 $(PROG): $(OBJS)

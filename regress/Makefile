@@ -15,15 +15,8 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 
-include ../mk/jobs.mk
-CC ?= cc
-CFLAGS += -Wall -Wextra -Werror
-CFLAGS += -Wshadow -Wstrict-prototypes -Wmissing-prototypes
-CFLAGS += -Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings
-CFLAGS += -Wno-unused-parameter
-CFLAGS += -ffunction-sections -fdata-sections
-CFLAGS += -g -fno-omit-frame-pointer
-CFLAGS += -I..
+include ../mk/cc.mk
+CFLAGS += $(TREE_CFLAGS)
 LDFLAGS += -Wl,--gc-sections -Wl,-z,now
 
 # The invoking desktop's spectrwm variables must not reach a test: with
@@ -35,10 +28,6 @@ LDFLAGS += -Wl,--gc-sections -Wl,-z,now
 # prove it.
 unexport SWM_STARTED SWM_RESTART LD_PRELOAD
 
-# Absolute, as the top Makefile passes it: a dependency file (-MMD)
-# names its target as make names it, run from here or from the top.
-BUILDDIR ?= ../build
-override BUILDDIR := $(abspath $(BUILDDIR))
 B = $(BUILDDIR)/regress
 RO = $(B)/obj
 
@@ -111,28 +100,28 @@ all: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS)
 # compositor's own lookup (bin/swm-wl/keysym.c), not a stub.
 KEYSYM =	../bin/swm-wl/keysym.c $(shell pkg-config --cflags --libs xkbcommon)
 $(B)/test_safe_text: test_safe_text.c $(RO)/tally.o ../lib/libswm/safe_text.c ../lib/libswm/safe_text.h | $(B)
-	$(CC) $(CFLAGS) -I.. -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_safe_text.c $(RO)/tally.o ../lib/libswm/safe_text.c
+	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_safe_text.c $(RO)/tally.o ../lib/libswm/safe_text.c
 
 # The dom0's alert codes, against doc/installing.md's table.
 $(B)/test_alert: test_alert.c $(RO)/tally.o ../lib/libsession/alert.c ../lib/libsession/alert.h | $(B)
-	$(CC) $(CFLAGS) -I.. -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_alert.c $(RO)/tally.o ../lib/libsession/alert.c
+	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_alert.c $(RO)/tally.o ../lib/libsession/alert.c
 
 # Copy mode's read that never waits (bin/scrotwmd/frame_copy.c), on
 # fake GL: no GL, no wlroots.
 $(B)/test_frame_copy: test_frame_copy.c $(RO)/tally.o ../bin/scrotwmd/frame_copy.c \
     ../bin/scrotwmd/frame_copy.h | $(B)
-	$(CC) $(CFLAGS) -I.. -fsanitize=undefined -fsanitize-trap=undefined \
+	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined \
 		$(LDFLAGS) -o $@ test_frame_copy.c $(RO)/tally.o ../bin/scrotwmd/frame_copy.c
 
 # A held GPU's ROM record and note (doc/design-gpu-handoff.md).
 $(B)/test_gpu_rom: test_gpu_rom.c $(RO)/tally.o $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) -I.. $(LDFLAGS) -o $@ test_gpu_rom.c $(RO)/tally.o \
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_gpu_rom.c $(RO)/tally.o \
 		-L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 
 # The monitor's hand-off of a held GPU (doc/design-gpu-handoff.md): its
 # cycle on a fake sysroot, clock and children.
 $(B)/test_mon_scrub: test_mon_scrub.c $(RO)/tally.o $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) -I.. $(LDFLAGS) -o $@ test_mon_scrub.c $(RO)/tally.o \
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_mon_scrub.c $(RO)/tally.o \
 		-L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 
 # GPU hang blame's parser and join on the fixture records in mon_hang/,
@@ -140,7 +129,7 @@ $(B)/test_mon_scrub: test_mon_scrub.c $(RO)/tally.o $(LIBSESSION) $(LIBKEYS) $(L
 $(B)/test_mon_hang: test_mon_hang.c $(RO)/tally.o ../lib/libsession/mon_hang.c \
     ../lib/libsession/session.h \
     ../lib/libsession/mon_hang.h | $(B)
-	$(CC) $(CFLAGS) -I.. -DREGRESS_DIR=\"$(CURDIR)\" -fsanitize=undefined \
+	$(CC) $(CFLAGS) -DREGRESS_DIR=\"$(CURDIR)\" -fsanitize=undefined \
 		-fsanitize-trap=undefined $(LDFLAGS) -o $@ test_mon_hang.c $(RO)/tally.o \
 		../lib/libsession/mon_hang.c
 
@@ -148,25 +137,25 @@ $(B)/test_mon_hang: test_mon_hang.c $(RO)/tally.o ../lib/libsession/mon_hang.c \
 # rate, the state table; dom0's layout and its make, against
 # iris's through GBM on this box's i915; under UBSan, trapping.
 $(B)/test_fbuf: test_fbuf.c $(RO)/tally.o ../bin/swm-wl/wl_fbuf.c ../bin/swm-wl/wl_fbuf.h | $(B)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -I.. $$(pkg-config --cflags libdrm gbm) \
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $$(pkg-config --cflags libdrm gbm) \
 	    -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ \
 	    test_fbuf.c $(RO)/tally.o ../bin/swm-wl/wl_fbuf.c $$(pkg-config --libs gbm libdrm)
 
 # dom0's end of a VM's frame channel (wl_fchan.c), on a fake channel;
 # swm_frame_clip from libswm.
 $(B)/test_vm_frames: test_vm_frames.c $(RO)/tally.o ../bin/swm-wl/wl_fchan.c ../lib/libsession/net_rec.c ../bin/swm-wl/wl_fchan.h ../bin/swm-wl/wl_fbuf.c ../bin/swm-wl/wl_fbuf.h ../vmm/vgpu_frame.h $(LIBSWM) | $(B)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -I.. $$(pkg-config --cflags libdrm) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_vm_frames.c $(RO)/tally.o ../bin/swm-wl/wl_fchan.c ../lib/libsession/net_rec.c ../bin/swm-wl/wl_fbuf.c $(LIBSWM) $$(pkg-config --libs libdrm)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $$(pkg-config --cflags libdrm) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_vm_frames.c $(RO)/tally.o ../bin/swm-wl/wl_fchan.c ../lib/libsession/net_rec.c ../bin/swm-wl/wl_fbuf.c $(LIBSWM) $$(pkg-config --libs libdrm)
 
 # What a container's scrotwmd keeps of the buffers dom0 gives
 # (frame_give.c), each buffer a pipe.
 $(B)/test_frame_give: test_frame_give.c $(RO)/tally.o ../bin/scrotwmd/frame_give.c ../bin/scrotwmd/frame_give.h $(LIBBUS) | $(B)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -I.. -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_frame_give.c $(RO)/tally.o ../bin/scrotwmd/frame_give.c -L$(BUILDDIR)/lib/libbus -lbus
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_frame_give.c $(RO)/tally.o ../bin/scrotwmd/frame_give.c -L$(BUILDDIR)/lib/libbus -lbus
 
 # A VM's scrotwmd sending its frames as dma-bufs (guest_frame.c), on
 # fakes of the guest's DRM: libdrm's calls are the test's own, so no
 # -ldrm.
 $(B)/test_guest_frame: test_guest_frame.c $(RO)/tally.o ../bin/scrotwmd/guest_frame.c ../bin/scrotwmd/guest_frame.h | $(B)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -I.. $(shell pkg-config --cflags libdrm) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_guest_frame.c $(RO)/tally.o ../bin/scrotwmd/guest_frame.c
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(shell pkg-config --cflags libdrm) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_guest_frame.c $(RO)/tally.o ../bin/scrotwmd/guest_frame.c
 
 # A VM's GPU path and PID 1's render node (guest_gpu.c), on fakes of
 # the guest's DRM, of fstat, which says a file of the fake /dev/dri is
@@ -179,11 +168,11 @@ $(B)/test_vm_d0: test_vm_d0.c $(RO)/tally.o vm_d0_strip.c vm_d0.h | $(B)
 	    vm_d0_strip.c
 
 $(B)/test_guest_gpu: test_guest_gpu.c $(RO)/tally.o ../bin/scrotwmd/guest_gpu.c ../bin/scrotwmd/guest_gpu.h | $(B)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -I.. $(shell pkg-config --cflags libdrm) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ -Wl,--wrap=fstat,--wrap=syscall,--wrap=fchownat test_guest_gpu.c $(RO)/tally.o ../bin/scrotwmd/guest_gpu.c
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(shell pkg-config --cflags libdrm) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ -Wl,--wrap=fstat,--wrap=syscall,--wrap=fchownat test_guest_gpu.c $(RO)/tally.o ../bin/scrotwmd/guest_gpu.c
 
 # Which card0 takes PID 1's frames (ggpu_fb_card), on a fake DRM.
 $(B)/test_guest_fb: test_guest_fb.c $(RO)/tally.o ../bin/scrotwmd/guest_gpu.c ../bin/scrotwmd/guest_gpu.h | $(B)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -I.. $(shell pkg-config --cflags libdrm) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_guest_fb.c $(RO)/tally.o ../bin/scrotwmd/guest_gpu.c
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(shell pkg-config --cflags libdrm) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_guest_fb.c $(RO)/tally.o ../bin/scrotwmd/guest_gpu.c
 
 # PID 1's overlay of the guest's Mesa (guest_mesa.c), on a fake initramfs
 # and fake roots, each a tmpfs of a user and mount namespace of the
@@ -191,7 +180,7 @@ $(B)/test_guest_fb: test_guest_fb.c $(RO)/tally.o ../bin/scrotwmd/guest_gpu.c ..
 $(B)/test_guest_mesa: test_guest_mesa.c $(RO)/tally.o ../bin/scrotwmd/guest_mesa.c \
     ../bin/scrotwmd/guest_mesa.h ../bin/scrotwmd/guest_gpu.c \
     ../bin/scrotwmd/guest_gpu.h | $(B)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -I.. $(shell pkg-config --cflags libdrm) \
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(shell pkg-config --cflags libdrm) \
 	    -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ \
 	    test_guest_mesa.c $(RO)/tally.o ../bin/scrotwmd/guest_mesa.c \
 	    ../bin/scrotwmd/guest_gpu.c
@@ -200,13 +189,13 @@ $(B)/test_guest_mesa: test_guest_mesa.c $(RO)/tally.o ../bin/scrotwmd/guest_mesa
 # and fake roots; its device files made only as root.
 $(B)/test_guest_nvver: test_guest_nvver.c $(RO)/tally.o ../bin/scrotwmd/guest_nv.c \
     ../bin/scrotwmd/guest_nv.h $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) -D_GNU_SOURCE -I.. -fsanitize=undefined \
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -fsanitize=undefined \
 	    -fsanitize-trap=undefined $(LDFLAGS) -o $@ test_guest_nvver.c $(RO)/tally.o \
 	    ../bin/scrotwmd/guest_nv.c $(COMPAT)
 
 # The gate's config reader under UBSan, trapping: no read past its buffer.
 $(B)/test_gpu_cfg: test_gpu_cfg.c $(RO)/tally.o ../lib/libsession/gpu.c ../lib/libsession/gpu.h ../lib/libsession/sysfs.c ../lib/libsession/beneath.c $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) -I.. -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ -Wl,--wrap=pread test_gpu_cfg.c $(RO)/tally.o ../lib/libsession/gpu.c ../lib/libsession/sysfs.c ../lib/libsession/beneath.c $(COMPAT)
+	$(CC) $(CFLAGS) -fsanitize=undefined -fsanitize-trap=undefined $(LDFLAGS) -o $@ -Wl,--wrap=pread test_gpu_cfg.c $(RO)/tally.o ../lib/libsession/gpu.c ../lib/libsession/sysfs.c ../lib/libsession/beneath.c $(COMPAT)
 
 
 # The guru's set: what waits to be shown, what goes when it is full.
@@ -698,7 +687,7 @@ $(B)/jail_probe: jail_probe.c | $(B)
 # The gfx VM's /init for check-gfx-fuzz's gfx VM leg (test_gfxvm_fuzz.sh;
 # doc/design-gfx-vm.md), static: alone in an initramfs with the
 # fuzzer, its loader and libraries.
-$(B)/gfxvm_fuzz: gfxvm_fuzz.c Makefile | $(B)
+$(B)/gfxvm_fuzz: gfxvm_fuzz.c $(MK) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ gfxvm_fuzz.c
 
 $(B)/test_vfs_fuse: test_vfs_fuse.c $(RO)/tally.o ../vmm/fuse_srv.c ../vmm/fuse_srv.h | $(B)
@@ -756,9 +745,9 @@ $(B)/test_osrelease: test_osrelease.c $(RO)/tally.o ../kernel/osrelease.c ../ker
 # test's own copy): the C tally, the e2e library, the virtqueue.
 $(RO):
 	mkdir -p $@
-$(RO)/tally.o: tally.c Makefile | $(RO)
+$(RO)/tally.o: tally.c $(MK) | $(RO)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
-$(RO)/e2e.o: e2e.c Makefile | $(RO)
+$(RO)/e2e.o: e2e.c $(MK) | $(RO)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 # The device models under clang's ThreadSanitizer: two vcpus at a
 # register block at once (test_two_vcpus) is a
@@ -827,7 +816,7 @@ tsan-run: $(TS)/test_vblk $(TS)/test_vballoon $(TS)/test_virtio_fs $(TS)/test_vg
 		grep -h 'passed' $(TS)/$$t.log; \
 	done
 
-$(RO)/virtqueue.o: ../vmm/virtqueue.c Makefile | $(RO)
+$(RO)/virtqueue.o: ../vmm/virtqueue.c $(MK) | $(RO)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 -include $(wildcard $(RO)/*.d)
 
@@ -852,7 +841,7 @@ $(B)/test_panel_gate: test_panel_gate.c ../bin/swm-wl/wl_gate.h $(RO)/tally.o | 
 
 # F11's screen in every state (doc/design-timemachine.md, "The screen").
 $(B)/test_f11_screen: test_f11_screen.c ../bin/swm-wl/wl_f11.c ../bin/swm-wl/wl_f11.h $(RO)/tally.o $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) -I.. $(LDFLAGS) -o $@ test_f11_screen.c ../bin/swm-wl/wl_f11.c \
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_f11_screen.c ../bin/swm-wl/wl_f11.c \
 		$(RO)/tally.o -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 
 $(B)/test_vmm_serial: test_vmm_serial.c ../vmm/serial.c ../vmm/vmm.h $(RO)/tally.o | $(B)
@@ -917,16 +906,16 @@ $(B)/secprobe: secprobe.c | $(B)
 # Static: test_session's vm_pdeathsig runs it as a VMM, in a VMM's empty
 # root, where there is no loader (and remade when this rule changes: a
 # dynamic copy fails there only at exec).
-$(B)/ignore_term: ignore_term.c Makefile | $(B)
+$(B)/ignore_term: ignore_term.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -fPIE $(LDFLAGS) -static-pie -o $@ ignore_term.c
 
 # A VMM's jail seen from inside (test_session's vm_jail): run as a VMM, in
 # a VMM's empty root, so static too.
-$(B)/vmjail_probe: vmjail_probe.c Makefile | $(B)
+$(B)/vmjail_probe: vmjail_probe.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -fPIE $(LDFLAGS) -static-pie -o $@ vmjail_probe.c
 
 # A vmm-gfx's jail seen from inside (test_session's gfx_jail), the same.
-$(B)/gfxjail_probe: gfxjail_probe.c Makefile | $(B)
+$(B)/gfxjail_probe: gfxjail_probe.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -fPIE $(LDFLAGS) -static-pie -o $@ gfxjail_probe.c
 
 # A daemon that handshakes then writes junk: drives the compositor's
@@ -1331,12 +1320,12 @@ cover: | $(B)
 	$(COVER)/bus
 	gcov -n -b -c $(COVER)/bus-bus_msg.gcda > $(COVER)/bus.txt 2>&1
 	@$(call COVER_GATE,bus_msg.c,$(COVER)/bus.txt)
-	$(CC) $(CFLAGS) -I.. -O0 --coverage -o $(COVER)/safe test_safe_text.c tally.c \
+	$(CC) $(CFLAGS) -O0 --coverage -o $(COVER)/safe test_safe_text.c tally.c \
 		../lib/libswm/safe_text.c
 	$(COVER)/safe
 	gcov -n -b -c $(COVER)/safe-safe_text.gcda > $(COVER)/safe.txt 2>&1
 	@$(call COVER_GATE,safe_text.c,$(COVER)/safe.txt)
-	$(CC) $(CFLAGS) -I.. -O0 --coverage -o $(COVER)/alert test_alert.c tally.c \
+	$(CC) $(CFLAGS) -O0 --coverage -o $(COVER)/alert test_alert.c tally.c \
 		../lib/libsession/alert.c
 	$(COVER)/alert ../doc/installing.md
 	gcov -n -b -c $(COVER)/alert-alert.gcda > $(COVER)/alert.txt 2>&1
@@ -1346,7 +1335,7 @@ cover: | $(B)
 	$(COVER)/guru
 	gcov -n -b -c $(COVER)/guru-guru_set.gcda > $(COVER)/guru.txt 2>&1
 	@$(call COVER_GATE,guru_set.c,$(COVER)/guru.txt)
-	$(CC) $(CFLAGS) -I.. -O0 --coverage -o $(COVER)/chan test_mon_sync.c tally.c \
+	$(CC) $(CFLAGS) -O0 --coverage -o $(COVER)/chan test_mon_sync.c tally.c \
 		../lib/libsession/mon_sync.c ../lib/libsession/net_relay.c \
 		-L$(BUILDDIR)/lib/libsession -lsession \
 		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
@@ -1355,31 +1344,31 @@ cover: | $(B)
 		$(COVER)/chan-net_relay.gcda > $(COVER)/chan.txt 2>&1
 	@$(call COVER_GATE,mon_sync.c,$(COVER)/chan.txt)
 	@$(call COVER_GATE,net_relay.c,$(COVER)/chan.txt)
-	$(CC) $(CFLAGS) -I.. -O0 --coverage -o $(COVER)/async test_mon_async.c tally.c \
+	$(CC) $(CFLAGS) -O0 --coverage -o $(COVER)/async test_mon_async.c tally.c \
 		../lib/libsession/mon_async.c \
 		-L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 	$(COVER)/async
 	gcov -n -b -c $(COVER)/async-mon_async.gcda > $(COVER)/async.txt 2>&1
 	@$(call COVER_GATE,mon_async.c,$(COVER)/async.txt)
-	$(CC) $(CFLAGS) -I.. -O0 --coverage -o $(COVER)/gfx test_mon_gfx.c tally.c \
+	$(CC) $(CFLAGS) -O0 --coverage -o $(COVER)/gfx test_mon_gfx.c tally.c \
 		../lib/libsession/mon_gfx.c \
 		-L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 	$(COVER)/gfx
 	gcov -n -b -c $(COVER)/gfx-mon_gfx.gcda > $(COVER)/gfx.txt 2>&1
 	@$(call COVER_GATE,mon_gfx.c,$(COVER)/gfx.txt)
-	$(CC) $(CFLAGS) -I.. -O0 --coverage -o $(COVER)/trunk test_net_trunk.c tally.c \
+	$(CC) $(CFLAGS) -O0 --coverage -o $(COVER)/trunk test_net_trunk.c tally.c \
 		../lib/libsession/net_trunk.c \
 		-L$(BUILDDIR)/lib/libsession -lsession \
 		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
 	$(COVER)/trunk
 	gcov -n -b -c $(COVER)/trunk-net_trunk.gcda > $(COVER)/trunk.txt 2>&1
 	@$(call COVER_GATE,net_trunk.c,$(COVER)/trunk.txt)
-	$(CC) $(CFLAGS) -I.. -O0 --coverage $(TIME_WRAP) -o $(COVER)/time \
+	$(CC) $(CFLAGS) -O0 --coverage $(TIME_WRAP) -o $(COVER)/time \
 		test_net_time.c tally.c ../lib/libsession/net_time.c ../lib/libsession/beneath.c
 	$(COVER)/time
 	gcov -n -b -c $(COVER)/time-net_time.gcda > $(COVER)/time.txt 2>&1
 	@$(call COVER_GATE,net_time.c,$(COVER)/time.txt)
-	$(CC) $(CFLAGS) -I.. -O0 --coverage -o $(COVER)/ntpdns test_net_dns.c tally.c \
+	$(CC) $(CFLAGS) -O0 --coverage -o $(COVER)/ntpdns test_net_dns.c tally.c \
 		../lib/libsession/net_ntp.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 	$(COVER)/ntpdns
 	gcov -n -b -c $(COVER)/ntpdns-net_ntp.gcda > $(COVER)/ntpdns.txt 2>&1
@@ -1423,7 +1412,7 @@ $(B)/vm_color_client: vm_color_client.c | $(B)
 # The window's copy against RAM's, as /init in test_vm_gpu.sh (a VM with
 # no GPU device maps the window through /dev/mem as fb_open does).
 $(B)/win_copy: win_copy.c ../kernel/fb_cmdline.c ../kernel/fb_cmdline.h | $(B)
-	$(CC) $(CFLAGS) -I.. $(LDFLAGS) -static -o $@ win_copy.c \
+	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ win_copy.c \
 		../kernel/fb_cmdline.c
 
 # The probe of the kernel's rule for a raised GPU context, run on
@@ -1536,7 +1525,7 @@ $(B)/vgfx_fake_static: vgfx_fake.c vgfx_fake.h ../vmm/vgpu_wire.h ../vmm/virtio_
 $(B)/vm_wire_test: vm_wire_test.c screen_d0.c screen_d0.h \
     ../bin/swm-wl/wl_import.c ../bin/swm-wl/wl_fchan.c $(LIBBUS) \
     $(LIBSESSION) $(LIBCOMPAT) | $(B)
-	$(CC) $(CFLAGS) -DSCREEN_D0 -I.. $$(pkg-config --cflags gbm libdrm) \
+	$(CC) $(CFLAGS) -DSCREEN_D0 $$(pkg-config --cflags gbm libdrm) \
 		$(LDFLAGS) -o $@ vm_wire_test.c screen_d0.c \
 		../bin/swm-wl/wl_import.c ../bin/swm-wl/wl_fchan.c \
 		-L$(BUILDDIR)/lib/libsession -lsession \

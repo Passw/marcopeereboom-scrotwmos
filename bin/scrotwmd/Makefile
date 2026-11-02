@@ -15,22 +15,12 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 
-include ../../mk/jobs.mk
-CC ?= cc
-CFLAGS += -Wall -Wextra -Werror
-CFLAGS += -Wshadow -Wstrict-prototypes -Wmissing-prototypes
-CFLAGS += -Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings
-CFLAGS += -Wno-unused-parameter
-CFLAGS += -ffunction-sections -fdata-sections
-CFLAGS += -g -fno-omit-frame-pointer
+include ../../mk/cc.mk
+CFLAGS += $(TREE_CFLAGS)
 CFLAGS += -D_GNU_SOURCE -DWLR_USE_UNSTABLE
-CFLAGS += -I../.. -I$(B)
+CFLAGS += -I$(B)
 CFLAGS += $(shell pkg-config --cflags wlroots-0.20 xkbcommon wayland-server libdrm pixman-1 egl)
 
-# Absolute, as the top Makefile passes it: a dependency file (-MMD)
-# names its target as make names it, run from here or from the top.
-BUILDDIR ?= ../../build
-override BUILDDIR := $(abspath $(BUILDDIR))
 B = $(BUILDDIR)/bin/scrotwmd
 LDFLAGS += -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections
 LDLIBS += -lbus -lcompat
@@ -66,13 +56,13 @@ $(SCREEN): $(SCREEN_OBJS) $(BUILDDIR)/lib/libbus/libbus.a \
 	$(CC) $(LDFLAGS) -o $@ $(SCREEN_OBJS) -lbus -lcompat \
 	    $$(pkg-config --libs wlroots-0.20 wayland-server egl gbm libdrm pixman-1)
 
-$(B)/screen.o: screen.c Makefile | $(B)
+$(B)/screen.o: screen.c $(MK) | $(B)
 	$(CC) $(CFLAGS) $$(pkg-config --cflags gbm) -MMD -MP -c -o $@ screen.c
 
-$(B)/screen_draw.o: screen_draw.c Makefile | $(B)
+$(B)/screen_draw.o: screen_draw.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ screen_draw.c
 
-$(B)/bufs.o: bufs.c Makefile | $(B)
+$(B)/bufs.o: bufs.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ bufs.c
 
 -include $(SCREEN_OBJS:.o=.d)
@@ -118,52 +108,52 @@ OBJS = $(B)/main.o $(B)/bufs.o $(B)/frame_copy.o $(B)/frame_give.o \
 $(PROG): $(OBJS) $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a | $(B)
 	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LDLIBS)
 
-$(B)/main.o: main.c $(PROTO_HDR) Makefile | $(B)
+$(B)/main.o: main.c $(PROTO_HDR) $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ main.c
 
-$(B)/main-glsync.o: main.c $(PROTO_HDR) Makefile | $(B)
+$(B)/main-glsync.o: main.c $(PROTO_HDR) $(MK) | $(B)
 	$(CC) $(CFLAGS) -DSWD_COPY_GL_SYNC -MMD -MP -c -o $@ main.c
 
 $(GLSYNC): $(GLSYNC_OBJS) $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a | $(B)
 	$(CC) $(LDFLAGS) -o $@ $(GLSYNC_OBJS) $(LDLIBS)
 
-$(B)/main-noread.o: main.c $(PROTO_HDR) Makefile | $(B)
+$(B)/main-noread.o: main.c $(PROTO_HDR) $(MK) | $(B)
 	$(CC) $(CFLAGS) -DSWD_COPY_NO_READ -MMD -MP -c -o $@ main.c
 
 $(NOREAD): $(NOREAD_OBJS) $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a | $(B)
 	$(CC) $(LDFLAGS) -o $@ $(NOREAD_OBJS) $(LDLIBS)
 
-$(B)/frame_copy.o: frame_copy.c Makefile | $(B)
+$(B)/frame_copy.o: frame_copy.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ frame_copy.c
 
-$(B)/frame_give.o: frame_give.c Makefile | $(B)
+$(B)/frame_give.o: frame_give.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ frame_give.c
 
-$(B)/guest.o: guest.c Makefile | $(B)
+$(B)/guest.o: guest.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ guest.c
 
-$(B)/guest_frame.o: guest_frame.c Makefile | $(B)
+$(B)/guest_frame.o: guest_frame.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ guest_frame.c
 
-$(B)/guest_gpu.o: guest_gpu.c Makefile | $(B)
+$(B)/guest_gpu.o: guest_gpu.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ guest_gpu.c
 
-$(B)/guest_kms.o: guest_kms.c Makefile | $(B)
+$(B)/guest_kms.o: guest_kms.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ guest_kms.c
 
-$(B)/guest_mesa.o: guest_mesa.c Makefile | $(B)
+$(B)/guest_mesa.o: guest_mesa.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ guest_mesa.c
 
-$(B)/guest_nv.o: guest_nv.c Makefile | $(B)
+$(B)/guest_nv.o: guest_nv.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ guest_nv.c
 
-$(B)/%.o: ../../kernel/%.c Makefile | $(B)
+$(B)/%.o: ../../kernel/%.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
-$(B)/%.o: ../swm-wl/%.c Makefile | $(B)
+$(B)/%.o: ../swm-wl/%.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
-$(B)/%.o: ../../lib/libsession/%.c Makefile | $(B)
+$(B)/%.o: ../../lib/libsession/%.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 -include $(OBJS:.o=.d)
@@ -288,7 +278,7 @@ SWAP_OBJS = $(filter-out $(A)/obj/gfxvm_agent.o,$(AGENT_OBJS)) \
 	$(A)/obj/gfxvm_agent_swap.o
 static-swap: $(A)/scrotwmd-swap.full
 
-$(A)/obj/gfxvm_agent_swap.o: ../../lib/libsession/gfxvm_agent.c Makefile \
+$(A)/obj/gfxvm_agent_swap.o: ../../lib/libsession/gfxvm_agent.c $(MK) \
     $(PREFIX_DONE) | $(A)/obj
 	$(CC) $(AGENT_CFLAGS) -DGFXVM_SWAP -MMD -MP -c -o $@ $<
 
@@ -302,11 +292,11 @@ $(A)/scrotwmd-swap.full: $(SWAP_OBJS) $(VENUS) $(PREFIX_DONE) \
 
 include ../../mk/part.mk
 
-$(VENUS): $(AGENT_PREFIX)/lib/libvulkan_virtio.a $(PREFIX_DONE) Makefile \
+$(VENUS): $(AGENT_PREFIX)/lib/libvulkan_virtio.a $(PREFIX_DONE) $(MK) \
     ../../mk/part.mk | $(A)/obj
 	$(PART)
 
-$(AGENT_OBJS) $(A)/obj/test_vdrm.o: Makefile $(PREFIX_DONE)
+$(AGENT_OBJS) $(A)/obj/test_vdrm.o: $(MK) $(PREFIX_DONE)
 
 $(AGENT_PROTO_HDR): ../swm-wl/wlr-layer-shell-unstable-v1.xml | $(A)/obj
 	$(AGENT_SCANNER) server-header $< $@.tmp && mv $@.tmp $@

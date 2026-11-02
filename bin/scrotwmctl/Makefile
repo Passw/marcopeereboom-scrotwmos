@@ -15,20 +15,9 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 
-include ../../mk/jobs.mk
-CC ?= cc
-CFLAGS += -Wall -Wextra -Werror
-CFLAGS += -Wshadow -Wstrict-prototypes -Wmissing-prototypes
-CFLAGS += -Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings
-CFLAGS += -Wno-unused-parameter
-CFLAGS += -ffunction-sections -fdata-sections
-CFLAGS += -g -fno-omit-frame-pointer
-CFLAGS += -I../..
+include ../../mk/cc.mk
+CFLAGS += $(TREE_CFLAGS)
 
-# Absolute, as the top Makefile passes it: a dependency file (-MMD)
-# names its target as make names it, run from here or from the top.
-BUILDDIR ?= ../../build
-override BUILDDIR := $(abspath $(BUILDDIR))
 B = $(BUILDDIR)/bin/scrotwmctl
 LDFLAGS += -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections
 LDLIBS += -lbus -lcompat
@@ -40,7 +29,7 @@ all: $(PROG)
 $(PROG): $(B)/main.o $(BUILDDIR)/lib/libbus/libbus.a | $(B)
 	$(CC) $(LDFLAGS) -o $@ $(B)/main.o $(LDLIBS)
 
-$(B)/main.o: main.c Makefile | $(B)
+$(B)/main.o: main.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ main.c
 
 -include $(B)/main.d

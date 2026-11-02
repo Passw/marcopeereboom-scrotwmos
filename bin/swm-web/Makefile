@@ -1,21 +1,10 @@
-include ../../mk/jobs.mk
-CC ?=		cc
-CFLAGS +=	-Wall -Wextra -Werror
-CFLAGS +=	-Wshadow -Wstrict-prototypes -Wmissing-prototypes
-CFLAGS +=	-Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings
-CFLAGS +=	-Wno-unused-parameter
-CFLAGS +=	-ffunction-sections -fdata-sections
-CFLAGS +=	-g -fno-omit-frame-pointer
-CFLAGS +=	-I../..
+include ../../mk/cc.mk
+CFLAGS +=	$(TREE_CFLAGS)
 # asprintf(3) behind ALLOCSTR in swm_internal.h; see lib/libswm/Makefile.
 CFLAGS +=	-D_GNU_SOURCE
 # The release: release/VERSION, the one place it is set.
 CFLAGS +=	-DSWM_VERSION=\"$(shell cat ../../release/VERSION)\"
 
-# Absolute, as the top Makefile passes it: a dependency file (-MMD)
-# names its target as make names it, run from here or from the top.
-BUILDDIR ?=	../../build
-override BUILDDIR := $(abspath $(BUILDDIR))
 B =		$(BUILDDIR)/bin/swm-web
 LDFLAGS +=	-L$(BUILDDIR)/lib/libswm -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections
 LDLIBS +=	-lswm -lcompat -lwebsockets -lutil
@@ -54,7 +43,7 @@ $(B)/www/.synced: $(shell find www -type f) | $(B)
 
 DEPS =		$(OBJS:.o=.d)
 
-$(B)/%.o: %.c ../../release/VERSION Makefile | $(B)
+$(B)/%.o: %.c ../../release/VERSION $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 -include $(DEPS)

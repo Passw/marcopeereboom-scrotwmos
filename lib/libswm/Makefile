@@ -25,24 +25,13 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 
-include ../../mk/jobs.mk
-CC ?= cc
+include ../../mk/cc.mk
 AR ?= ar
-CFLAGS += -Wall -Wextra -Werror
-CFLAGS += -Wshadow -Wstrict-prototypes -Wmissing-prototypes
-CFLAGS += -Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings
-CFLAGS += -Wno-unused-parameter
-CFLAGS += -ffunction-sections -fdata-sections
-CFLAGS += -g -fno-omit-frame-pointer
-CFLAGS += -I../..
+CFLAGS += $(TREE_CFLAGS)
 # asprintf(3) behind ALLOCSTR in swm_internal.h: glibc declares it only
 # under _GNU_SOURCE (2.34 refuses without; 2.41 happens to allow).
 CFLAGS += -D_GNU_SOURCE
 
-# Absolute, as the top Makefile passes it: a dependency file (-MMD)
-# names its target as make names it, run from here or from the top.
-BUILDDIR ?= ../../build
-override BUILDDIR := $(abspath $(BUILDDIR))
 B = $(BUILDDIR)/lib/libswm
 
 SRCS = swm.c win.c layout.c rules.c keybind.c focus.c workspace.c config.c conflex.c bar_fmt.c session_cfg.c safe_text.c color.c
@@ -57,7 +46,7 @@ $(LIB): $(OBJS)
 
 DEPS = $(OBJS:.o=.d)
 
-$(B)/%.o: %.c Makefile | $(B)
+$(B)/%.o: %.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 -include $(DEPS)

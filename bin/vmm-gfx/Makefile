@@ -20,15 +20,11 @@
 # VM's build alone); the top Makefile's musl-dom0 makes it, beside swm-wl
 # and swm-vmm.
 
-include ../../mk/jobs.mk
-CC ?=		cc
+include ../../mk/cc.mk
 LD ?=		ld
 OBJCOPY ?=	objcopy
 NM ?=		nm
 
-# Absolute: a part's members are taken out after a cd.
-BUILDDIR ?=	../../build
-override BUILDDIR := $(abspath $(BUILDDIR))
 B =		$(BUILDDIR)/bin/vmm-gfx
 # The prefix is DOM0's, the root's, every tree's (the top Makefile
 # passes DOM0).  Its stamp, written last by each build of it, is a
@@ -46,10 +42,7 @@ MESA_INC =	$(DOM0)/src/mesa-$(MESA_VER)/include
 HOST_PC_PATH =	$(shell pkg-config --variable=pc_path pkg-config 2>/dev/null)
 DOM0_PKG =	PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR=$(L)/pkgconfig:$(DOM0_PREFIX)/share/pkgconfig:$(HOST_PC_PATH) pkg-config
 
-CFLAGS =	-Wall -Wextra -Werror -I../.. -Wshadow -Wstrict-prototypes \
-		-Wmissing-prototypes -Wold-style-definition -Wformat=2 -Wundef \
-		-Wwrite-strings -ffunction-sections -fdata-sections -fPIE \
-		-g -fno-omit-frame-pointer -D_GNU_SOURCE \
+CFLAGS =	$(TREE_CFLAGS) -fPIE -D_GNU_SOURCE \
 		$(shell $(DOM0_PKG) --cflags virglrenderer) -I$(MESA_INC)
 
 SRCS =		vmm-gfx.c gfx.c gfx_node.c seccomp_gfx.c
@@ -136,7 +129,7 @@ gfxvm: $(GBIN)
 TEST =		$(B)/test_vgfx_hw
 test: $(TEST)
 
-$(B)/%.o: ../../regress/%.c Makefile | $(B)
+$(B)/%.o: ../../regress/%.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 TEST_OBJS =	$(B)/test_vgfx_hw.o $(B)/gfx_hw.o $(B)/gfx_node.o \
@@ -180,25 +173,25 @@ fuzz: $(FUZZ)
 $(FB):
 	mkdir -p $@
 
-$(FB)/%.o: %.c Makefile | $(FB)
+$(FB)/%.o: %.c $(MK) | $(FB)
 	$(FUZZ_CC) $(FUZZ_CFLAGS) -MMD -MP -c -o $@ $<
 
-$(FB)/sysfs.o: ../../lib/libsession/sysfs.c Makefile | $(FB)
+$(FB)/sysfs.o: ../../lib/libsession/sysfs.c $(MK) | $(FB)
 	$(FUZZ_CC) $(filter-out -D_GNU_SOURCE,$(FUZZ_CFLAGS)) -MMD -MP -c \
 	    -o $@ $<
 
-$(FB)/beneath.o: ../../lib/libsession/beneath.c Makefile | $(FB)
+$(FB)/beneath.o: ../../lib/libsession/beneath.c $(MK) | $(FB)
 	$(FUZZ_CC) $(filter-out -D_GNU_SOURCE,$(FUZZ_CFLAGS)) -MMD -MP -c \
 	    -o $@ $<
 
-$(FB)/net_rec.o: ../../lib/libsession/net_rec.c Makefile | $(FB)
+$(FB)/net_rec.o: ../../lib/libsession/net_rec.c $(MK) | $(FB)
 	$(FUZZ_CC) $(filter-out -D_GNU_SOURCE,$(FUZZ_CFLAGS)) -MMD -MP -c \
 	    -o $@ $<
 
-$(FB)/%.o: ../../regress/%.c Makefile | $(FB)
+$(FB)/%.o: ../../regress/%.c $(MK) | $(FB)
 	$(FUZZ_CC) $(FUZZ_CFLAGS) -MMD -MP -c -o $@ $<
 
-$(B)/virgl-%.o: $(FUZZ_V)/%/src/libvirglrenderer.a Makefile \
+$(B)/virgl-%.o: $(FUZZ_V)/%/src/libvirglrenderer.a $(MK) \
     ../../mk/part.mk | $(B)
 	$(PART)
 
@@ -227,22 +220,22 @@ fuzz-gfxvm: $(GFUZZ)
 $(GFB):
 	mkdir -p $@
 
-$(GFB)/%.o: %.c Makefile | $(GFB)
+$(GFB)/%.o: %.c $(MK) | $(GFB)
 	$(FUZZ_CC) $(FUZZ_CFLAGS) -DGFXVM -MMD -MP -c -o $@ $<
 
-$(GFB)/sysfs.o: ../../lib/libsession/sysfs.c Makefile | $(GFB)
+$(GFB)/sysfs.o: ../../lib/libsession/sysfs.c $(MK) | $(GFB)
 	$(FUZZ_CC) $(filter-out -D_GNU_SOURCE,$(FUZZ_CFLAGS)) -MMD -MP -c \
 	    -o $@ $<
 
-$(GFB)/beneath.o: ../../lib/libsession/beneath.c Makefile | $(GFB)
+$(GFB)/beneath.o: ../../lib/libsession/beneath.c $(MK) | $(GFB)
 	$(FUZZ_CC) $(filter-out -D_GNU_SOURCE,$(FUZZ_CFLAGS)) -MMD -MP -c \
 	    -o $@ $<
 
-$(GFB)/net_rec.o: ../../lib/libsession/net_rec.c Makefile | $(GFB)
+$(GFB)/net_rec.o: ../../lib/libsession/net_rec.c $(MK) | $(GFB)
 	$(FUZZ_CC) $(filter-out -D_GNU_SOURCE,$(FUZZ_CFLAGS)) -MMD -MP -c \
 	    -o $@ $<
 
-$(GFB)/%.o: ../../regress/%.c Makefile | $(GFB)
+$(GFB)/%.o: ../../regress/%.c $(MK) | $(GFB)
 	$(FUZZ_CC) $(FUZZ_CFLAGS) -DGFXVM -MMD -MP -c -o $@ $<
 
 $(GFUZZ): $(GFUZZ_OBJS) $(B)/virgl-gfxvm.o $(B)/anv.o $(GFX_ARCHIVES)
@@ -255,20 +248,20 @@ $(GFUZZ): $(GFUZZ_OBJS) $(B)/virgl-gfxvm.o $(B)/anv.o $(GFX_ARCHIVES)
 $(B):
 	mkdir -p $@
 
-$(B)/%.o: %.c Makefile | $(B)
+$(B)/%.o: %.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 $(GB):
 	mkdir -p $@
 
-$(GB)/%.o: %.c Makefile | $(GB)
+$(GB)/%.o: %.c $(MK) | $(GB)
 	$(CC) $(CFLAGS) -DGFXVM -MMD -MP -c -o $@ $<
 
 -include $(wildcard $(GB)/*.d)
 
 # Built as their own Makefile builds them, with no _GNU_SOURCE:
 # net_switch.c defines its own.
-$(B)/%.o: ../../lib/libsession/%.c Makefile | $(B)
+$(B)/%.o: ../../lib/libsession/%.c $(MK) | $(B)
 	$(CC) $(filter-out -D_GNU_SOURCE,$(CFLAGS)) -MMD -MP -c -o $@ $<
 
 $(CENSUS_STAMP): | $(B)
@@ -283,15 +276,15 @@ $(OBJS) $(GOBJS) $(TEST_OBJS) $(FUZZ_OBJS) $(GFUZZ_OBJS): $(PREFIX_DONE)
 # (mk/part.mk).
 include ../../mk/part.mk
 
-$(B)/virglrenderer.o: $(L)/libvirglrenderer.a $(PREFIX_DONE) Makefile \
+$(B)/virglrenderer.o: $(L)/libvirglrenderer.a $(PREFIX_DONE) $(MK) \
     ../../mk/part.mk | $(B)
 	$(PART)
 
-$(B)/anv.o: $(L)/libvulkan_intel.a $(PREFIX_DONE) Makefile \
+$(B)/anv.o: $(L)/libvulkan_intel.a $(PREFIX_DONE) $(MK) \
     ../../mk/part.mk | $(B)
 	$(PART)
 
-$(GB)/virglrenderer.o: $(GVIRGL) $(PREFIX_DONE) Makefile ../../mk/part.mk | \
+$(GB)/virglrenderer.o: $(GVIRGL) $(PREFIX_DONE) $(MK) ../../mk/part.mk | \
     $(GB)
 	$(PART)
 

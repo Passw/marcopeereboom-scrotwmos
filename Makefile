@@ -1593,6 +1593,7 @@ MUSL_AGENT_FULL = $(MUSLTREE)/agent/scrotwmd.full
 # swm-screen, the screen role's link, made and checked by the same build.
 MUSL_SCREEN_FULL = $(MUSLTREE)/agent/swm-screen.full
 AGENT_SRCS := Makefile bin/swm-wl/wlr-layer-shell-unstable-v1.xml mk/part.mk \
+	mk/cc.mk \
 	regress/test_vdrm.c \
 	$(shell find bin/scrotwmd bin/swm-wl/wl_clip.[ch] bin/swm-wl/wl_log.[ch] kernel \
 	lib/libbus lib/libcompat lib/libsession -maxdepth 1 -type f \
@@ -1740,7 +1741,7 @@ swmtool-static: | musl-root-mirror
 DOM0_DHCP ?= 1
 DOM0_TEST = $(if $(filter test,$(RELEASE_KEY)),1,0)
 MUSL_MALLOC = __libc_malloc_impl|__libc_malloc|__simple_malloc|__malloc_context
-DOM0_SRCS := Makefile $(shell find bin/swm-wl lib vmm -type f \( \
+DOM0_SRCS := Makefile mk/cc.mk $(shell find bin/swm-wl lib vmm -type f \( \
 	-name '*.[ch]' -o -name Makefile -o -name '*.xml' -o -name '*.data' \
 	-o -name '*.mk' \))
 DOM0_STAMP = $(BUILDDIR)/dom0-flags

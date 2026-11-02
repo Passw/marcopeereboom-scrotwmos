@@ -25,14 +25,12 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 
-include ../../mk/jobs.mk
-CC ?= cc
+include ../../mk/cc.mk
 # spectrwm's own flags for this file (linux/Makefile), not the tree's.
 CFLAGS += -std=c99 -Wmissing-prototypes -Wall -Wextra -Wshadow -g
 CFLAGS += -D_GNU_SOURCE -fPIC
 CFLAGS += $(shell pkg-config --cflags x11 xt xcb)
 
-BUILDDIR ?= ../../build
 B = $(BUILDDIR)/lib/libswmhack
 LIB = $(B)/libswmhack.so
 

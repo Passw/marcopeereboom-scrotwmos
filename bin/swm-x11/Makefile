@@ -1,5 +1,4 @@
-include ../../mk/jobs.mk
-CC ?=		cc
+include ../../mk/cc.mk
 # The build's version (scripts/version.sh): VERSION on a release, else
 # VERSION+g<commit>; a tag that disagrees with VERSION stops the build.
 BUILDVERSION :=	$(shell ../../scripts/version.sh)
@@ -8,17 +7,12 @@ $(error scripts/version.sh: no version)
 endif
 # The release, as F9 says it: release/VERSION, the one place it is set.
 SWM_VERSION :=	$(shell cat ../../release/VERSION)
-CFLAGS +=	-Wall -Wextra -Werror -DHAVE_XCB_UTIL -DHAVE_XFT
-CFLAGS +=	-Wshadow -Wstrict-prototypes -Wmissing-prototypes
-CFLAGS +=	-Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings
-CFLAGS +=	-Wno-unused-parameter
-CFLAGS +=	-ffunction-sections -fdata-sections
-CFLAGS +=	-g -fno-omit-frame-pointer
+CFLAGS +=	$(TREE_CFLAGS)
+CFLAGS +=	-DHAVE_XCB_UTIL -DHAVE_XFT
 CFLAGS +=	-DSWM_VERSION=\"$(SWM_VERSION)\"
 ifneq ("$(BUILDVERSION)", "")
 CFLAGS +=	-DSWM_BUILDSTR=\"$(BUILDVERSION)\"
 endif
-CFLAGS +=	-I../..
 # The preload spawn() puts in a program's LD_PRELOAD (lib/libswmhack).
 CFLAGS +=	-DSWM_LIB=\"$(abspath $(BUILDDIR))/lib/libswmhack/libswmhack.so\"
 # asprintf(3) behind ALLOCSTR from swm_internal.h; see lib/libswm/Makefile.
@@ -26,10 +20,6 @@ CFLAGS +=	-D_GNU_SOURCE
 CFLAGS +=	$(shell pkg-config --cflags xcb xcb-icccm xcb-randr xcb-keysyms \
 		    xcb-event xcb-xtest x11 x11-xcb xcursor xft fontconfig)
 
-# Absolute, as the top Makefile passes it: a dependency file (-MMD)
-# names its target as make names it, run from here or from the top.
-BUILDDIR ?=	../../build
-override BUILDDIR := $(abspath $(BUILDDIR))
 B =		$(BUILDDIR)/bin/swm-x11
 LDFLAGS +=	-L$(BUILDDIR)/lib/libswm -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections
 LDLIBS +=	-lswm -lcompat
@@ -57,7 +47,7 @@ $(PROG): $(OBJS) $(BUILDDIR)/lib/libswm/libswm.a
 
 DEPS =		$(OBJS:.o=.d)
 
-$(B)/%.o: %.c ../../release/VERSION Makefile | $(B)
+$(B)/%.o: %.c ../../release/VERSION $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 -include $(DEPS)

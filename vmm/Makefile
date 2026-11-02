@@ -15,14 +15,8 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 
-include ../mk/jobs.mk
-CC ?= cc
-CFLAGS += -Wall -Wextra -Werror
-CFLAGS += -Wshadow -Wstrict-prototypes -Wmissing-prototypes
-CFLAGS += -Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings
-CFLAGS += -Wno-unused-parameter
-CFLAGS += -g -fno-omit-frame-pointer
-CFLAGS += -I..
+include ../mk/cc.mk
+CFLAGS += $(TREE_CFLAGS)
 CFLAGS += -pthread
 LDFLAGS += -pthread
 # The seccomp census build (seccomp_vmm.c): make vmm VMM_CENSUS=1.  The
@@ -42,10 +36,6 @@ ifdef VMM_PCI_TEST
 CFLAGS += -DSWM_VMM_PCI_TEST
 endif
 
-# Absolute, as the top Makefile passes it: a dependency file (-MMD)
-# names its target as make names it, run from here or from the top.
-BUILDDIR ?= ../build
-override BUILDDIR := $(abspath $(BUILDDIR))
 B = $(BUILDDIR)/vmm
 
 ARCH := $(shell uname -m)
@@ -131,40 +121,40 @@ $(PROG): $(OBJS) | $(B)
 	    { echo "vmm: $@ is not static-pie" >&2; rm -f $@.tmp; exit 1; }
 	mv $@.tmp $@
 
-$(B)/digest_sha256.o: ../lib/libdigest/sha256.c Makefile | $(B)
+$(B)/digest_sha256.o: ../lib/libdigest/sha256.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
-$(B)/seccomp.o: ../lib/libsession/seccomp.c Makefile | $(B)
+$(B)/seccomp.o: ../lib/libsession/seccomp.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
-$(B)/net_switch.o: ../lib/libsession/net_switch.c Makefile | $(B)
+$(B)/net_switch.o: ../lib/libsession/net_switch.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
-$(B)/net_rec.o: ../lib/libsession/net_rec.c Makefile | $(B)
+$(B)/net_rec.o: ../lib/libsession/net_rec.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
-$(B)/fb_cmdline.o: ../kernel/fb_cmdline.c Makefile | $(B)
+$(B)/fb_cmdline.o: ../kernel/fb_cmdline.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
-$(B)/session_uid.o: ../lib/libsession/session_uid.c Makefile | $(B)
+$(B)/session_uid.o: ../lib/libsession/session_uid.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
-$(B)/beneath.o: ../lib/libsession/beneath.c Makefile | $(B)
+$(B)/beneath.o: ../lib/libsession/beneath.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
-$(B)/kernel_blob.o: ../lib/libsession/kernel_blob.c Makefile | $(B)
+$(B)/kernel_blob.o: ../lib/libsession/kernel_blob.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
-$(B)/verify.o: $(SIGDIR)/verify.c Makefile | $(B)
+$(B)/verify.o: $(SIGDIR)/verify.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -I$(SIGDIR) -MMD -MP -c -o $@ $<
 
-$(B)/sigfile.o: $(SIGDIR)/file.c Makefile | $(B)
+$(B)/sigfile.o: $(SIGDIR)/file.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -I$(SIGDIR) -MMD -MP -c -o $@ $<
 
-$(B)/sig_%.o: $(SIGDIR)/%.c Makefile | $(B)
+$(B)/sig_%.o: $(SIGDIR)/%.c $(MK) | $(B)
 	$(CC) $(SIGVCFLAGS) -MMD -MP -c -o $@ $<
 
-$(B)/timingsafe.o: ../lib/libcompat/timingsafe.c Makefile | $(B)
+$(B)/timingsafe.o: ../lib/libcompat/timingsafe.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 # The footer check value is ours, never time()'s (brk_malloc.h).
@@ -191,7 +181,7 @@ $(PCITEST_STAMP): | $(B)
 	touch $@
 $(B)/main.o: $(PCITEST_STAMP)
 
-$(B)/%.o: %.c Makefile | $(B)
+$(B)/%.o: %.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 -include $(OBJS:.o=.d)

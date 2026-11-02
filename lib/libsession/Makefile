@@ -15,16 +15,9 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 
-include ../../mk/jobs.mk
-CC ?= cc
+include ../../mk/cc.mk
 AR ?= ar
-CFLAGS += -Wall -Wextra -Werror
-CFLAGS += -Wshadow -Wstrict-prototypes -Wmissing-prototypes
-CFLAGS += -Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings
-CFLAGS += -Wno-unused-parameter
-CFLAGS += -ffunction-sections -fdata-sections
-CFLAGS += -g -fno-omit-frame-pointer
-CFLAGS += -I../..
+CFLAGS += $(TREE_CFLAGS)
 
 # The dom0 DHCP client (net_dhcp.c) is compiled in only with DOM0_DHCP=1,
 # which the dom0 build (make musl-dom0) sets.  Without it net_dhcp.c is
@@ -50,10 +43,6 @@ ifneq ($(NET_TIME_EPOCH),)
 CFLAGS += -DNET_TIME_FLOOR_MIN=$(NET_TIME_EPOCH)LL
 endif
 
-# Absolute, as the top Makefile passes it: a dependency file (-MMD)
-# names its target as make names it, run from here or from the top.
-BUILDDIR ?= ../../build
-override BUILDDIR := $(abspath $(BUILDDIR))
 B = $(BUILDDIR)/lib/libsession
 
 
@@ -92,19 +81,19 @@ $(LIB): $(OBJS)
 
 DEPS = $(OBJS:.o=.d)
 
-$(B)/sha256.o: ../libdigest/sha256.c Makefile | $(B)
+$(B)/sha256.o: ../libdigest/sha256.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
-$(B)/verify.o: $(SIGDIR)/verify.c Makefile | $(B)
+$(B)/verify.o: $(SIGDIR)/verify.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -I$(SIGDIR) -MMD -MP -c -o $@ $<
 
-$(B)/sigfile.o: $(SIGDIR)/file.c Makefile | $(B)
+$(B)/sigfile.o: $(SIGDIR)/file.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -I$(SIGDIR) -MMD -MP -c -o $@ $<
 
-$(B)/sig_%.o: $(SIGDIR)/%.c Makefile | $(B)
+$(B)/sig_%.o: $(SIGDIR)/%.c $(MK) | $(B)
 	$(CC) $(SIGVCFLAGS) -MMD -MP -c -o $@ $<
 
-$(B)/%.o: %.c Makefile | $(B)
+$(B)/%.o: %.c $(MK) | $(B)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 -include $(DEPS)

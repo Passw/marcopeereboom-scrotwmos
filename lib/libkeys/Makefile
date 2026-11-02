@@ -2,16 +2,11 @@
 # are NaCl (TweetNaCl); the password KDF is OpenBSD (bcrypt_pbkdf).
 # ISC License (Marco Peereboom).
 
-include ../../mk/jobs.mk
-CC ?= cc
+include ../../mk/cc.mk
 AR ?= ar
 
 # Our own code: the strict scrotwmos warning set.
-OWN_CFLAGS = -Wall -Wextra -Werror -Wshadow -Wstrict-prototypes \
-	-Wmissing-prototypes -Wold-style-definition -Wformat=2 -Wundef \
-	-Wwrite-strings -Wno-unused-parameter
-OWN_CFLAGS += -ffunction-sections -fdata-sections -g -fno-omit-frame-pointer
-OWN_CFLAGS += -I../.. -IVENDOR -I../libsignify -D_GNU_SOURCE
+OWN_CFLAGS = $(TREE_CFLAGS) -IVENDOR -I../libsignify -D_GNU_SOURCE
 # compat.h shims the OpenBSD __bounded__/DEF_WEAK attributes the vendored
 # blowfish header (blf.h) carries.
 OWN_CFLAGS += -include ../libsignify/compat.h
@@ -21,14 +16,10 @@ OWN_CFLAGS += -MMD -MP
 # warning-free (third-party, upstream but for the local modifications
 # VENDOR/CREDITS lists).
 VEND_CFLAGS = -w -ffunction-sections -fdata-sections -g \
-	-I../.. -IVENDOR -I../libsignify -D_GNU_SOURCE
+	-I$(TOP) -IVENDOR -I../libsignify -D_GNU_SOURCE
 VEND_CFLAGS += -include ../libsignify/compat.h
 VEND_CFLAGS += -MMD -MP
 
-# Absolute, as the top Makefile passes it: a dependency file (-MMD)
-# names its target as make names it, run from here or from the top.
-BUILDDIR ?= ../../build
-override BUILDDIR := $(abspath $(BUILDDIR))
 B = $(BUILDDIR)/lib/libkeys
 LIB = $(B)/libkeys.a
 
@@ -51,7 +42,7 @@ $(LIB): $(OBJS)
 	$(AR) rcs $@ $(OBJS)
 
 # The flags live here: a change to them rebuilds every object.
-$(OBJS): Makefile
+$(OBJS): $(MK)
 
 $(B)/keys.o: keys.c keys.h keys_internal.h aead.h VENDOR/tweetnacl.h | $(B)
 	$(CC) $(OWN_CFLAGS) -c -o $@ keys.c

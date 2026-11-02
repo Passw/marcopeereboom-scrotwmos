@@ -15,17 +15,11 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 
-include ../mk/jobs.mk
-CC ?= cc
-CFLAGS += -Wall -Wextra -Werror
-CFLAGS += -Wshadow -Wstrict-prototypes -Wmissing-prototypes
-CFLAGS += -Wold-style-definition -Wformat=2 -Wundef -Wwrite-strings
-CFLAGS += -Wno-unused-parameter
-CFLAGS += -ffunction-sections -fdata-sections
-CFLAGS += -g -fno-omit-frame-pointer
+include ../mk/cc.mk
+CFLAGS += $(TREE_CFLAGS)
 # Repo-root includes ("installer/install.h", "lib/libswm/conflex.h") and
 # getline(3)/asprintf(3) under _GNU_SOURCE, as libswm builds them.
-CFLAGS += -I.. -D_GNU_SOURCE
+CFLAGS += -D_GNU_SOURCE
 # Bound at load: lib/libkeys/keys.c hash_stack_wipe.
 LDFLAGS += -Wl,-z,now
 
@@ -58,10 +52,6 @@ endif
 KEY_CFLAGS += -DAPPLIANCE_KERNEL_PK='$(KERNEL_PK)'
 RELEASE_STAMP += $(KERNEL_PK)
 
-# Absolute, as the top Makefile passes it: a dependency file (-MMD)
-# names its target as make names it, run from here or from the top.
-BUILDDIR ?= ../build
-override BUILDDIR := $(abspath $(BUILDDIR))
 B = $(BUILDDIR)/installer
 PROG = $(B)/swmtool
 # The product's directory: $(B), or wherever PROG names (regress builds
@@ -118,14 +108,14 @@ APP_OBJ = $(PROG).appliance.o
 vpath %.c ../lib/libswm ../lib/libcompat ../lib/libsession ../lib/libdigest \
 	../lib/libsignify
 
-$(OBJDIR)/%.o: %.c Makefile | $(OBJDIR)
+$(OBJDIR)/%.o: %.c $(MK) | $(OBJDIR)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
-$(APP_OBJ): appliance.c $(PROG).release Makefile | $(PROGDIR)
+$(APP_OBJ): appliance.c $(PROG).release $(MK) | $(PROGDIR)
 	$(CC) $(CFLAGS) $(KEY_CFLAGS) -MMD -MP -c -o $@ appliance.c
 $(PROG): $(COMMON_OBJS) $(APP_OBJ) $(KEYSLIB) | $(PROGDIR)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(COMMON_OBJS) $(APP_OBJ) $(KEYSLIB) \
 	    $(LDLIBS)
-$(OBJDIR)/sig_%.o: $(SIGDIR)/%.c Makefile | $(OBJDIR)
+$(OBJDIR)/sig_%.o: $(SIGDIR)/%.c $(MK) | $(OBJDIR)
 	$(CC) $(SIGVCFLAGS) -c -o $@ $<
 -include $(wildcard $(OBJDIR)/*.d $(PROG).appliance.d)
 
