@@ -61,7 +61,7 @@ pass "Xvfb up on $DPY"
 
 # ── swm-x11 ─────────────────────────────────────────────────────────
 # An autorun program says what it was given: libswmhack first in its
-# LD_PRELOAD, its workspace, its own pid.
+# LD_PRELOAD, its workspace, and no pid.
 cat > "$WORK/env.sh" <<'EOF'
 #!/bin/sh
 printf '%s|%s|%s|%s\n' "${LD_PRELOAD:-}" "${_SWM_WS:-}" "${_SWM_PID:-}" "$$" \
@@ -314,7 +314,8 @@ fi
 #
 # autorun ws[3] (2 s to its window) ran at the start, on ws 1: it is on
 # ws 3, never on ws 1.  The ws[4] script was given libswmhack first in
-# LD_PRELOAD, _SWM_WS 3 (ws 4, from 0) and its own pid as _SWM_PID.
+# LD_PRELOAD and _SWM_WS 3 (ws 4, from 0), and no _SWM_PID: the window
+# is placed by the property, never by a pid.
 _a=ok
 "$PPM" -c 44ccaa "$WORK/shot.ppm" 20 20 1260 780 0.1 > "$WORK/a.txt" 2>&1 && _a=bad
 key alt+3
@@ -329,9 +330,8 @@ fi
 key alt+1
 _lib=$(cd "$(dirname "$SWM_X11")/../../lib/libswmhack" && pwd)/libswmhack.so
 IFS='|' read -r _pre _ws _pid _self < "$WORK/env.txt" 2>/dev/null || true
-if [ "${_pre%%:*}" = "$_lib" ] && [ "$_ws" = 3 ] && [ -n "$_pid" ] && \
-    [ "$_pid" = "$_self" ]; then
-	pass "autorun's environment: libswmhack, its workspace, its pid"
+if [ "${_pre%%:*}" = "$_lib" ] && [ "$_ws" = 3 ] && [ -z "$_pid" ]; then
+	pass "autorun's environment: libswmhack, its workspace, no pid"
 else
 	echo "    got: LD_PRELOAD=$_pre _SWM_WS=$_ws _SWM_PID=$_pid pid=$_self"
 	fail "autorun's environment is not spawn()'s"

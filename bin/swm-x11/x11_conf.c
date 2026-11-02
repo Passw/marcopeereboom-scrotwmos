@@ -203,14 +203,13 @@ swm_started(void)
 void
 autorun_spawn(int ws_id, char **argv)
 {
-	struct pid_e	*p;
 	union swm_arg	a;
 	unsigned int	sf;
 	pid_t		pid;
 
 	sf = spawn_flags | SWM_SPAWN_CLOSE_FD;
 	if (!(sf & SWM_SPAWN_NOSPAWNWS))
-		sf |= SWM_SPAWN_WS | SWM_SPAWN_PID;
+		sf |= SWM_SPAWN_WS;
 
 	memset(&a, 0, sizeof(a));
 	a.argv = argv;
@@ -219,19 +218,8 @@ autorun_spawn(int ws_id, char **argv)
 		/* NOTREACHED */
 		_exit(1);
 	}
-	if (pid < 0) {
+	if (pid < 0)
 		warn("autorun: fork");
-		return;
-	}
-	if (sf & SWM_SPAWN_PID) {
-		if ((p = find_pid(pid)) == NULL) {
-			if ((p = calloc(1, sizeof(*p))) == NULL)
-				err(1, "autorun: calloc");
-			TAILQ_INSERT_TAIL(&pidlist, p, entry);
-		}
-		p->pid = pid;
-		p->ws = ws_id;
-	}
 }
 
 /* Session config is Wayland-only; stub for X11 backend. */

@@ -281,15 +281,6 @@ struct ewmh_hint {
 	xcb_atom_t	atom;
 };
 
-/* --- PID tracking -------------------------------------------------------- */
-
-struct pid_e {
-	TAILQ_ENTRY(pid_e)	entry;
-	pid_t			pid;
-	int			ws;
-};
-TAILQ_HEAD(pid_list, pid_e);
-
 /* --- Search (dmenu integration) ------------------------------------------ */
 
 struct search_window {
@@ -325,7 +316,6 @@ extern xcb_atom_t		a_net_wm_pid;
 extern xcb_atom_t		a_net_supported;
 extern xcb_atom_t		a_takefocus;
 extern xcb_atom_t		a_utf8_string;
-extern xcb_atom_t		a_swm_pid;
 extern xcb_atom_t		a_swm_ws;
 
 extern xcb_timestamp_t		event_time;
@@ -362,7 +352,6 @@ extern int			num_screens;
 extern struct x11_screen	*screens;
 
 extern struct ewmh_hint		ewmh[];
-extern struct pid_list		pidlist;
 extern struct search_winlist	search_wl;
 extern struct swm_region	*search_r;
 
@@ -578,7 +567,6 @@ void		 update_bars(struct swm_screen *);
 void		 update_layout(struct swm_screen *);
 int		 refresh_strut(struct swm_screen *);
 void		 spawn(int, union swm_arg *, unsigned int);
-struct pid_e	*find_pid(pid_t);
 void		 quit(struct swm_screen *, union swm_arg *, int);
 void		 restart(struct swm_screen *, union swm_arg *, int);
 void		 reload(struct swm_screen *, union swm_arg *, int);

@@ -94,7 +94,6 @@ xcb_atom_t		a_net_wm_pid;
 xcb_atom_t		a_net_supported;
 xcb_atom_t		a_takefocus;
 xcb_atom_t		a_utf8_string;
-xcb_atom_t		a_swm_pid;
 xcb_atom_t		a_swm_ws;
 
 xcb_timestamp_t		event_time = 0;
@@ -177,7 +176,6 @@ struct ewmh_hint	ewmh[SWM_EWMH_HINT_MAX] = {
 	{"_SWM_WM_STATE_MANUAL", XCB_ATOM_NONE},
 };
 
-struct pid_list		pidlist = TAILQ_HEAD_INITIALIZER(pidlist);
 struct search_winlist	search_wl = TAILQ_HEAD_INITIALIZER(search_wl);
 struct swm_region	*search_r;
 
@@ -1867,7 +1865,6 @@ setup_globals(void)
 	a_net_wm_pid = get_atom_from_string("_NET_WM_PID");
 	a_takefocus = get_atom_from_string("WM_TAKE_FOCUS");
 	a_utf8_string = get_atom_from_string("UTF8_STRING");
-	a_swm_pid = get_atom_from_string("_SWM_PID");
 	a_swm_ws = get_atom_from_string("_SWM_WS");
 }
 
@@ -2803,10 +2800,9 @@ spawn(int ws_idx, union swm_arg *a, unsigned int flags)
 	/*
 	 * spectrwm's: libswmhack preloaded, and what it stamps on the
 	 * program's windows in its environment -- the workspace it was
-	 * started on, its pid, an xterm's font keys let through.
+	 * started on, an xterm's font keys let through.
 	 */
-	if (swmhack_ok &&
-	    (flags & (SWM_SPAWN_WS | SWM_SPAWN_PID | SWM_SPAWN_XTERM_FONTADJ))) {
+	if (swmhack_ok && (flags & (SWM_SPAWN_WS | SWM_SPAWN_XTERM_FONTADJ))) {
 		if ((ret = getenv("LD_PRELOAD"))) {
 			if (asprintf(&ret, "%s:%s", SWM_LIB, ret) == -1) {
 				warn("spawn: asprintf LD_PRELOAD");
@@ -2825,16 +2821,6 @@ spawn(int ws_idx, union swm_arg *a, unsigned int flags)
 				_exit(1);
 			}
 			setenv("_SWM_WS", ret, 1);
-			free(ret);
-			ret = NULL;
-		}
-
-		if (flags & SWM_SPAWN_PID) {
-			if (asprintf(&ret, "%d", getpid()) == -1) {
-				warn("spawn: asprintf _SWM_PID");
-				_exit(1);
-			}
-			setenv("_SWM_PID", ret, 1);
 			free(ret);
 			ret = NULL;
 		}

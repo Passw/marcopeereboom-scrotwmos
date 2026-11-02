@@ -1325,71 +1325,6 @@ reparent_window(struct swm_win *win)
 #define SWM_PROPLEN		(16)
 
 /*
- * find_pid: look up a previously-spawned PID in pidlist, returning the
- * pid_e entry (which records the workspace the process was spawned onto)
- * or NULL if untracked.  Extracted from spectrwm.c find_pid() (~line 3393).
- */
-struct pid_e *
-find_pid(pid_t pid)
-{
-	struct pid_e	*p;
-
-	DNPRINTF(SWM_D_MISC, "pid: %d\n", pid);
-
-	if (pid == 0)
-		return (NULL);
-
-	TAILQ_FOREACH(p, &pidlist, entry)
-		if (p->pid == pid)
-			return (p);
-
-	return (NULL);
-}
-
-/*
- * window_get_pid: read the PID that owns a window, preferring the
- * standard _NET_WM_PID (CARDINAL) property and falling back to the
- * spectrwm-specific _SWM_PID (STRING) property some launchers set.
- * Extracted from spectrwm.c window_get_pid() (~line 15169).
- */
-static pid_t
-window_get_pid(xcb_window_t id)
-{
-	pid_t				ret = 0;
-	long				l;
-	char				*endptr, *val;
-	xcb_get_property_reply_t	*pr;
-
-	pr = xcb_get_property_reply(conn, xcb_get_property(conn, 0, id,
-	    a_net_wm_pid, XCB_ATOM_CARDINAL, 0, 1), NULL);
-	if (pr && pr->type == XCB_ATOM_CARDINAL && pr->format == 32 &&
-	    xcb_get_property_value_length(pr) >= (int)sizeof(uint32_t)) {
-		ret = (pid_t)*((uint32_t *)xcb_get_property_value(pr));
-	} else {
-		free(pr);
-		pr = xcb_get_property_reply(conn, xcb_get_property(conn, 0,
-		    id, a_swm_pid, XCB_ATOM_STRING, 0, SWM_PROPLEN), NULL);
-		if (pr && pr->type == XCB_ATOM_STRING && pr->format == 8 &&
-		    xcb_get_property_value_length(pr) > 0) {
-			val = strndup(xcb_get_property_value(pr),
-			    (size_t)xcb_get_property_value_length(pr));
-			if (val) {
-				errno = 0;
-				l = strtol(val, &endptr, 10);
-				if (endptr != val && *endptr == '\0' &&
-				    errno == 0 && l > 0 && l <= INT32_MAX)
-					ret = (pid_t)l;
-				free(val);
-			}
-		}
-	}
-	free(pr);
-
-	DNPRINTF(SWM_D_PROP, "pid: %d\n", ret);
-	return (ret);
-}
-
-/*
  * get_swm_ws: read the client-set _SWM_WS string property (used by
  * launchers to request a workspace before the window is mapped).
  * Extracted from spectrwm.c get_swm_ws() (~line 15197).
@@ -1472,7 +1407,6 @@ manage_window(xcb_window_t id, struct swm_screen *s_hint, bool mapping)
 	struct x11_win				*xw;
 	struct swm_screen			*s;
 	struct swm_workspace			*ws;
-	struct pid_e				*p;
 	xcb_get_geometry_reply_t		*gr;
 	xcb_get_window_attributes_reply_t	*war = NULL;
 	xcb_window_t				wid;
@@ -1670,21 +1604,16 @@ manage_window(xcb_window_t id, struct swm_screen *s_hint, bool mapping)
 
 	/* --- Workspace assignment --- */
 	/*
-	 * Priority order, matching spectrwm.c manage_window() (~line 15550):
-	 * inherit from the transient parent; else PID-based placement via
-	 * find_pid()/window_get_pid() (autorun "ws[n]:" and the spawn-time
-	 * pidlist); else a client-set _SWM_WS property via get_ws_id(); else
-	 * the focused region's workspace; else workspace 0.  A quirk-forced
-	 * workspace (force_ws, from the SWM_ASOP_* matching above) always
-	 * wins last.
+	 * Priority order, matching spectrwm.c manage_window() (~line 15550)
+	 * less its PID list: inherit from the transient parent; else the
+	 * _SWM_WS property libswmhack put on the window from the spawn's
+	 * environment (get_ws_id), which follows a program through its
+	 * forks as a PID does not; else the focused region's workspace;
+	 * else workspace 0.  A quirk-forced workspace (force_ws, from the
+	 * SWM_ASOP_* matching above) always wins last.
 	 */
 	if (!win_main(win) && win->main->ws) {
 		win->ws = win->main->ws;
-	} else if (!(win->quirks & SWM_Q_IGNOREPID) &&
-	    (p = find_pid(window_get_pid(xw->id))) != NULL) {
-		win->ws = get_workspace(s, p->ws);
-		TAILQ_REMOVE(&pidlist, p, entry);
-		free(p);
 	} else if ((ws_idx = get_ws_id(win)) != -2 && !win_transient(win)) {
 		/* _SWM_WS is set; use that. */
 		win->ws = get_workspace(s, ws_idx);

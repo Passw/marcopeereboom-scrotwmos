@@ -52,7 +52,7 @@
 #include <X11/Intrinsic.h>
 #include <xcb/xcb.h>
 
-static xcb_atom_t	swmws = XCB_ATOM_NONE, swmpid = XCB_ATOM_NONE;
+static xcb_atom_t	swmws = XCB_ATOM_NONE;
 static bool		xterm = false;
 
 static xcb_atom_t	get_atom_from_string_xcb(xcb_connection_t *, char *);
@@ -221,8 +221,6 @@ preload_atoms_xcb(xcb_connection_t *c)
 
 	if (swmws == XCB_ATOM_NONE)
 		swmws = get_atom_from_string_xcb(c, "_SWM_WS");
-	if (swmpid == XCB_ATOM_NONE)
-		swmpid = get_atom_from_string_xcb(c, "_SWM_PID");
 }
 
 static void
@@ -233,8 +231,6 @@ preload_atoms_xlib(Display *dpy)
 
 	if (swmws == XCB_ATOM_NONE)
 		swmws = get_atom_from_string_xlib(dpy, "_SWM_WS");
-	if (swmpid == XCB_ATOM_NONE)
-		swmpid = get_atom_from_string_xlib(dpy, "_SWM_PID");
 }
 
 typedef void (XDF)(xcb_connection_t *);
@@ -333,8 +329,6 @@ prepare_window_xcb(xcb_connection_t *c, xcb_window_t window)
 
 	if ((env = getenv("_SWM_WS")) != NULL)
 		set_property_xcb(c, window, swmws, env);
-	if ((env = getenv("_SWM_PID")) != NULL)
-		set_property_xcb(c, window, swmpid, env);
 	if (getenv("_SWM_XTERM_FONTADJ") != NULL) {
 		unsetenv("_SWM_XTERM_FONTADJ");
 		xterm = true;
@@ -351,8 +345,6 @@ prepare_window_xlib(Display *dpy, Window window)
 
 	if ((env = getenv("_SWM_WS")) != NULL)
 		set_property_xlib(dpy, window, (Atom)swmws, env);
-	if ((env = getenv("_SWM_PID")) != NULL)
-		set_property_xlib(dpy, window, (Atom)swmpid, env);
 	if (getenv("_SWM_XTERM_FONTADJ") != NULL) {
 		unsetenv("_SWM_XTERM_FONTADJ");
 		xterm = true;
