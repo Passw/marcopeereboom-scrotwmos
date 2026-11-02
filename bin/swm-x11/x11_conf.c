@@ -234,41 +234,6 @@ autorun_spawn(int ws_id, char **argv)
 	}
 }
 
-/* --- get_string_keysym --------------------------------------------------- */
-
-/*
- * get_string_keysym: resolve a keysym name string to a keysym value.
- *
- * This uses XStringToKeysym which requires Xlib — hence it lives
- * in the backend.
- */
-uint32_t
-get_string_keysym(const char *name)
-{
-	KeySym	ks;
-
-	ks = XStringToKeysym(name);
-	if (ks == NoSymbol)
-		return (SWM_NO_SYMBOL);
-	return ((uint32_t)ks);
-}
-
-/* The inverse, for the chords: XKeysymToString's name, or -1. */
-int
-get_keysym_string(uint32_t ks, char *buf, size_t len)
-{
-	const char	*s;
-
-	if (len == 0 || ks == SWM_NO_SYMBOL ||
-	    (s = XKeysymToString((KeySym)ks)) == NULL ||
-	    strlcpy(buf, s, len) >= len) {
-		if (len > 0)
-			buf[0] = '\0';
-		return (-1);
-	}
-	return (0);
-}
-
 /* Session config is Wayland-only; stub for X11 backend. */
 int
 setconfsession(uint8_t asop, const char *selector, const char *value,

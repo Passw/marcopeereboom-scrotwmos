@@ -106,9 +106,9 @@ $(B)/test_%: test_%.c $(RO)/tally.o | $(B)
 	    $(LDLIBS)
 
 # -D_GNU_SOURCE: asprintf(3) behind ALLOCSTR in swm_internal.h, which
-# these include; see lib/libswm/Makefile.  A key name resolves through the
-# compositor's own lookup (bin/swm-wl/keysym.c), not a stub.
-KEYSYM =	../bin/swm-wl/keysym.c $(shell pkg-config --cflags --libs xkbcommon)
+# these include; see lib/libswm/Makefile.  A key name resolves through
+# libswm's keysym.c, which is xkbcommon's.
+KEYSYM =	$(shell pkg-config --libs xkbcommon)
 $(B)/test_safe_text: ../lib/libswm/safe_text.c ../lib/libswm/safe_text.h
 $(B)/test_safe_text: private CFLAGS += $(UBSAN)
 
@@ -212,11 +212,11 @@ $(B)/test_guru_set: ../bin/swm-wl/guru_set.c ../lib/libsession/alert.c \
     $(LIBCOMPAT) ../bin/swm-wl/guru_set.h
 $(B)/test_guru_set: private CFLAGS += $(UBSAN)
 
-$(B)/test_libswm: test_libswm.c $(RO)/tally.o stubs.c ../bin/swm-wl/keysym.c $(LIBSWM) $(LIBCOMPAT) | $(B)
+$(B)/test_libswm: test_libswm.c $(RO)/tally.o stubs.c $(LIBSWM) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_libswm.c $(RO)/tally.o stubs.c $(LIBSWM) $(COMPAT) $(KEYSYM)
 
 # Loads a configuration the way the compositor does (test_appliance).
-$(B)/conf_check: conf_check.c stubs.c ../bin/swm-wl/keysym.c $(LIBSWM) $(LIBCOMPAT) | $(B)
+$(B)/conf_check: conf_check.c stubs.c $(LIBSWM) $(LIBCOMPAT) | $(B)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ conf_check.c stubs.c $(LIBSWM) $(COMPAT) $(KEYSYM)
 
 # The config-idiom lexer, linked against conflex.c alone — no libswm, no

@@ -1,5 +1,15 @@
 /*
- * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ * Copyright (c) 2009-2026 Marco Peereboom <marco@peereboom.us>
+ * Copyright (c) 2009-2011 Ryan McBride <mcbride@countersiege.com>
+ * Copyright (c) 2009 Darrin Chandler <dwchandler@stilyagin.com>
+ * Copyright (c) 2009 Pierre-Yves Ritschard <pyr@spootnik.org>
+ * Copyright (c) 2010 Tuukka Kataja <stuge@xor.fi>
+ * Copyright (c) 2011 Jason L. Wright <jason@thought.net>
+ * Copyright (c) 2011-2026 Reginald Kennedy <rk@rejii.com>
+ * Copyright (c) 2011-2012 Lawrence Teo <lteo@lteo.net>
+ * Copyright (c) 2011-2012 Tiago Cunha <tcunha@gmx.com>
+ * Copyright (c) 2012-2015 David Hill <dhill@mindcry.org>
+ * Copyright (c) 2014-2015 Yuri D'Elia <yuri.delia@eurac.edu>
  *
  * Permission to use, copy, modify, and distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -15,13 +25,10 @@
  */
 
 /*
- * Keysym resolution for the Wayland backend, on its own so that what
- * loads a configuration without the compositor (regress: conf_check,
- * test_libswm) resolves a key name exactly as swm-wl does.
- *
- * Uses xkb_keysym_from_name() which handles all standard X11 keysym
- * names (Return, Tab, F1, j, space, etc.) — the same namespace as
- * XStringToKeysym() but without Xlib.
+ * A key's name and its keysym, for every backend and for what loads a
+ * configuration without one (regress: conf_check, test_libswm), through
+ * xkbcommon: the X11 keysym names (Return, Tab, F1, j, space) and
+ * numbers, without Xlib.
  */
 
 #include "lib/libswm/swm.h"

@@ -492,7 +492,6 @@ void		 fake_keypress(struct swm_win *, xcb_keysym_t, uint16_t);
 void		 grabkeys(struct swm_screen *);
 void		 grabbuttons(struct swm_screen *);
 void		 updatenumlockmask(void);
-uint32_t	 get_string_keysym(const char *);
 bool		 button_has_binding(uint32_t);
 void		 grab_buttons_win(xcb_window_t);
 void		 center_pointer(struct swm_region *);

@@ -31,10 +31,12 @@ CFLAGS += $(TREE_CFLAGS)
 # asprintf(3) behind ALLOCSTR in swm_internal.h: glibc declares it only
 # under _GNU_SOURCE (2.34 refuses without; 2.41 happens to allow).
 CFLAGS += -D_GNU_SOURCE
+# keysym.c: the key names are xkbcommon's.
+CFLAGS += $(shell pkg-config --cflags xkbcommon)
 
 B = $(BUILDDIR)/lib/libswm
 
-SRCS = swm.c win.c layout.c rules.c keybind.c focus.c workspace.c config.c conflex.c bar_fmt.c session_cfg.c safe_text.c color.c
+SRCS = swm.c win.c layout.c rules.c keybind.c focus.c workspace.c config.c conflex.c bar_fmt.c session_cfg.c safe_text.c color.c keysym.c
 OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
 LIB = $(B)/libswm.a
 

@@ -7,7 +7,7 @@ CFLAGS +=	-DSWM_VERSION=\"$(shell cat ../../release/VERSION)\"
 
 B =		$(BUILDDIR)/bin/swm-web
 LDFLAGS +=	-L$(BUILDDIR)/lib/libswm -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections
-LDLIBS +=	-lswm -lcompat -lwebsockets -lutil
+LDLIBS +=	-lswm -lcompat -lwebsockets -lutil $(shell pkg-config --libs xkbcommon)
 
 PROG =		$(B)/swm-web
 
