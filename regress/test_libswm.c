@@ -40,6 +40,8 @@
 #include <err.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <poll.h>
+#include <fcntl.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -2295,6 +2297,49 @@ TEST(get_boundary_with_region)
 	ASSERT_EQ(b.h, 1080);
 }
 
+/* --- The bar script -------------------------------------------------------- */
+
+/*
+ * A script's lines reach bar_ext one complete line at a time, the last
+ * of a read; a tail with no newline waits, and is dropped when the
+ * script ends; the end clears the bar.
+ */
+TEST(bar_script)
+{
+	struct pollfd	pfd;
+	pid_t		pid;
+	int		fd, rc, saw_two = 0, saw_three = 0, status;
+
+	free(bar_argv[0]);
+	bar_argv[0] = strdup("printf 'one\\ntwo\\n'; sleep 0.2; "
+	    "printf 'three\\nfour'");
+	ASSERT(bar_argv[0] != NULL);
+	pid = bar_script_start(&fd, NULL);
+	ASSERT(pid > 0);
+	ASSERT(fd >= 0);
+	ASSERT(fcntl(fd, F_GETFL) & O_NONBLOCK);
+	pfd.fd = fd;
+	pfd.events = POLLIN;
+	for (;;) {
+		ASSERT(poll(&pfd, 1, 5000) > 0);
+		rc = bar_script_read(fd);
+		if (rc < 0)
+			break;
+		if (rc == 1 && strcmp(bar_ext, "two") == 0)
+			saw_two = 1;
+		if (rc == 1 && strcmp(bar_ext, "three") == 0)
+			saw_three = 1;
+	}
+	ASSERT(saw_two);
+	ASSERT(saw_three);
+	ASSERT_STR_EQ(bar_ext, "");
+	bar_script_stop(pid);
+	(void)close(fd);
+	ASSERT_EQ(waitpid(pid, &status, 0), pid);
+	free(bar_argv[0]);
+	bar_argv[0] = NULL;
+}
+
 /* --- Config default tests ------------------------------------------------- */
 
 /* The keys that take a word: each word sets its value; a stray is refused. */
@@ -3481,6 +3526,7 @@ main(void)
 	run_get_boundary_with_region();
 
 	printf("\nConfig defaults:\n");
+	run_bar_script();
 	run_config_defaults();
 	run_config_words();
 	run_mark_globals_are_null();

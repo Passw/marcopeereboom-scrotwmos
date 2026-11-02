@@ -36,7 +36,7 @@ CFLAGS += $(shell pkg-config --cflags xkbcommon)
 
 B = $(BUILDDIR)/lib/libswm
 
-SRCS = swm.c win.c layout.c rules.c keybind.c focus.c workspace.c config.c conflex.c bar_fmt.c session_cfg.c safe_text.c color.c keysym.c
+SRCS = swm.c win.c layout.c rules.c keybind.c focus.c workspace.c config.c conflex.c bar_fmt.c session_cfg.c safe_text.c color.c keysym.c bar_script.c
 OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
 LIB = $(B)/libswm.a
 

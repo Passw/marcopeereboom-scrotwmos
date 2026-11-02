@@ -38,7 +38,7 @@
  *   bar_update()         (thin wrapper around bar_draw for all screens)
  *   bar_extra_setup()    5145   fork external bar script
  *   bar_extra_stop()     4072   kill external bar script
- *   bar_extra_update()   5055   read stdin into bar_ext
+ *   bar_extra_update()   5055   read the script's pipe into bar_ext
  *   update_bars()        4994   per-screen bar update
  */
 
@@ -72,22 +72,9 @@ extern int			 num_xftfonts;
 extern int			 font_pua_index;
 extern char			*startup_exception;
 
-/* Bar external script state. */
+/* The bar script: its pid, and the pipe end main's loop polls. */
 static pid_t	bar_pid = 0;
-
-/*
- * Socket helper to set non-blocking mode.
- */
-static void
-socket_setnonblock(int fd)
-{
-	int	flags;
-
-	if ((flags = fcntl(fd, F_GETFL, 0)) == -1)
-		err(1, "fcntl F_GETFL");
-	if (fcntl(fd, F_SETFL, flags | O_NONBLOCK) == -1)
-		err(1, "fcntl F_SETFL");
-}
+int		bar_extra_fd = -1;
 
 /* --- bar_setup ----------------------------------------------------------- */
 
@@ -786,122 +773,45 @@ kill_bar_extra_atexit(void)
 void
 bar_extra_setup(void)
 {
-	int	fd, bar_pipe[2];
-
 	/* Do this here because the conf file is in memory. */
-	if (!bar_extra && bar_argv[0]) {
-		/* Launch external status app. */
-		bar_extra = true;
-		if (pipe(bar_pipe) == -1)
-			err(1, "pipe error");
-		/* Read must not block or the WM will hang. */
-		socket_setnonblock(bar_pipe[0]);
-
-		if (signal(SIGPIPE, SIG_IGN) == SIG_ERR)
-			err(1, "could not disable SIGPIPE");
-
-		switch (bar_pid = fork()) {
-		case -1:
-			warn("cannot fork");
-			close(bar_pipe[0]);
-			close(bar_pipe[1]);
-			return;
-		case 0: /* child */
-			close(bar_pipe[0]);
-
-			/* Isolate stdin. */
-			if ((fd = open(_PATH_DEVNULL, O_RDONLY, 0)) == -1) {
-				warn("open /dev/null");
-				_exit(1);
-			}
-			if (dup2(fd, STDIN_FILENO) == -1) {
-				warn("dup2 stdin");
-				_exit(1);
-			}
-			if (fd > STDERR_FILENO)
-				close(fd);
-
-			/* Reassign stdout to write end of pipe. */
-			if (dup2(bar_pipe[1], STDOUT_FILENO) == -1) {
-				warn("dup2 stdout");
-				_exit(1);
-			}
-			if (bar_pipe[1] > STDERR_FILENO)
-				close(bar_pipe[1]);
-
-			setsid();
-			signal(SIGPIPE, SIG_DFL);
-			{
-				sigset_t	set;
-				sigemptyset(&set);
-				sigprocmask(SIG_SETMASK, &set, NULL);
-			}
-			closefrom(STDERR_FILENO + 1);
-
-			execvp(bar_argv[0], bar_argv);
-			warn("%s external app failed", bar_argv[0]);
-			_exit(1);
-			break;
-		default: /* parent */
-			close(bar_pipe[1]);
-
-			/* Reassign stdin to read end of pipe. */
-			if (dup2(bar_pipe[0], STDIN_FILENO) == -1)
-				err(1, "dup2");
-			if (bar_pipe[0] > STDERR_FILENO)
-				close(bar_pipe[0]);
-			break;
-		}
-
-		atexit(kill_bar_extra_atexit);
+	if (bar_extra)
+		return;
+	bar_pid = bar_script_start(&bar_extra_fd, NULL);
+	if (bar_pid < 0) {
+		bar_pid = 0;
+		return;
 	}
+	bar_extra = true;
+	atexit(kill_bar_extra_atexit);
 }
 
 void
 bar_extra_stop(void)
 {
-	if (bar_pid) {
-		kill(bar_pid, SIGTERM);
-		bar_pid = 0;
-	}
-	bar_ext[0] = '\0';
+	bar_script_stop(bar_pid);
+	bar_pid = 0;
+	if (bar_extra_fd >= 0)
+		(void)close(bar_extra_fd);
+	bar_extra_fd = -1;
 	bar_extra = false;
 }
 
 /*
- * bar_extra_update: Read external script output from stdin.
- *
- * Returns 1 if bar_ext was updated; otherwise 0.
+ * bar_extra_update: the script's lines read, main's loop having seen
+ * the pipe ready.  1 with bar_ext changed, 0 without; a script gone is
+ * stopped, its text cleared.
  */
 int
 bar_extra_update(void)
 {
-	size_t	len;
-	char	b[SWM_BAR_MAX];
-	bool	changed = false;
+	int	rc;
 
 	if (!bar_extra)
-		return (changed);
-
-	while (fgets(b, sizeof(b), stdin) != NULL) {
-		if (bar_enabled) {
-			len = strlen(b);
-			if (len > 0 && b[len - 1] == '\n') {
-				b[--len] = '\0';
-
-				/* Clear and update bar_ext. */
-				bar_ext[0] = '\0';
-				strlcat(bar_ext, b, SWM_BAR_MAX);
-				changed = true;
-			}
-		}
-	}
-
-	if (errno != EAGAIN) {
-		warn("bar_action failed");
+		return (0);
+	if ((rc = bar_script_read(bar_extra_fd)) < 0) {
+		warnx("bar_action ended");
 		bar_extra_stop();
-		changed = true;
+		return (1);
 	}
-
-	return (changed);
+	return (rc);
 }

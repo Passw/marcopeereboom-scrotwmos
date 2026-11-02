@@ -362,6 +362,7 @@ extern char			*conf_file;
 extern bool			conf_file_user;
 
 extern bool			bar_extra;
+extern int			bar_extra_fd;
 
 
 extern bool			debug_enabled;

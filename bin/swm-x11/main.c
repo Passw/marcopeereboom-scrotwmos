@@ -518,7 +518,7 @@ main(int argc, char *argv[])
 	xcb_generic_event_t	*evt;
 	xcb_mapping_notify_event_t *mne;
 	int			ch, i, num_readable;
-	bool			stdin_ready = false;
+	bool			bar_ready = false;
 
 	while ((ch = getopt(argc, argv, "c:dhv")) != -1) {
 		switch (ch) {
@@ -718,7 +718,6 @@ main(int argc, char *argv[])
 	memset(&pfd, 0, sizeof(pfd));
 	pfd[0].fd = xcb_get_file_descriptor(conn);
 	pfd[0].events = POLLIN;
-	pfd[1].fd = STDIN_FILENO;
 	pfd[1].events = POLLIN;
 
 	while (running) {
@@ -737,17 +736,14 @@ main(int argc, char *argv[])
 			continue;
 		}
 
+		pfd[1].fd = bar_extra_fd;
 		num_readable = poll(pfd, bar_extra ? 2 : 1, 1000);
 		if (num_readable > 0) {
 			if (pfd[0].revents & POLLHUP)
 				goto done;
 
-			if (bar_extra) {
-				if (pfd[1].revents & POLLIN)
-					stdin_ready = true;
-				if (pfd[1].revents & POLLHUP)
-					bar_extra = false;
-			}
+			if (bar_extra && pfd[1].revents & (POLLIN | POLLHUP))
+				bar_ready = true;
 		} else if (num_readable == -1) {
 			DNPRINTF(SWM_D_MISC, "poll: %s\n", strerror(errno));
 		}
@@ -762,8 +758,8 @@ main(int argc, char *argv[])
 		if (!running)
 			goto done;
 
-		if (stdin_ready) {
-			stdin_ready = false;
+		if (bar_ready) {
+			bar_ready = false;
 			if (bar_extra_update() == 0)
 				continue;
 		}

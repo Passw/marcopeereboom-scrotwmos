@@ -688,6 +688,23 @@ struct swm_win	*get_main_window(struct swm_workspace *);
 int	swm_apply_unfocus(struct swm_workspace *, struct swm_win *,
 	    void (*)(struct swm_win *, uint32_t));
 
+/* bar_script.c */
+/*
+ * The bar script forked, its lines' pipe end in *fd, nonblocking and
+ * close-on-exec; env runs in the child before the exec, for a display
+ * the child is to see (NULL: none).  Its pid, or -1 with nothing
+ * started: no bar_action, or a pipe or fork that failed.
+ */
+pid_t	bar_script_start(int *, void (*)(void));
+/*
+ * The script's lines read from fd, bar_ext its last complete one: 1
+ * with bar_ext changed, 0 with nothing to read yet, -1 with the script
+ * gone (its end closed, or an error) and bar_ext cleared.
+ */
+int	bar_script_read(int);
+/* The script ended: SIGTERM, and bar_ext cleared. */
+void	bar_script_stop(pid_t);
+
 /* layout.c */
 int	swm_switch_layout(struct swm_workspace *, struct swm_layout *,
 	    void (*)(struct swm_win *, uint32_t));

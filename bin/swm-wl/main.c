@@ -442,6 +442,7 @@ out:
  */
 static int			 bar_extra_fd = -1;
 static struct wl_event_source	*bar_extra_source;
+static void			 bar_extra_stop(void);
 
 /*
  * The names of the two display sockets this compositor owns: its
@@ -517,68 +518,29 @@ bar_extra_drain(void)
 static int
 bar_extra_read(int fd, uint32_t mask, void *data)
 {
-	char		*p;
-	ssize_t		n;
+	int	rc = 0;
 
 	(void)data;
-
-	if (mask & WL_EVENT_READABLE) {
-		n = read(fd, bar_ext, SWM_BAR_MAX - 1);
-		if (n < 0) {
-			if (errno == EAGAIN || errno == EWOULDBLOCK)
-				return (0);
-			/* Unrecoverable read error; clean up like HUP. */
-			warn("bar_extra_read");
-			bar_ext[0] = '\0';
-			bar_extra_drain();
-			bar_update();
-			return (0);
-		} else if (n == 0) {
-			/* EOF: script closed its stdout. */
-			bar_ext[0] = '\0';
-			bar_extra_drain();
-			bar_update();
-			return (0);
-		} else {
-			bar_ext[n] = '\0';
-			/* Keep only the last complete newline-terminated line. */
-			if (n > 0 && bar_ext[n - 1] == '\n')
-				bar_ext[--n] = '\0';
-			p = strrchr(bar_ext, '\n');
-			if (p != NULL)
-				memmove(bar_ext, p + 1, strlen(p + 1) + 1);
-		}
+	if (mask & WL_EVENT_READABLE)
+		rc = bar_script_read(fd);
+	if (rc < 0 || (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR))) {
+		bar_extra_stop();	/* gone, hung up, or broke */
 		bar_update();
-		return (0);	/* Let HANGUP fire on next iteration. */
-	}
-
-	if (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) {
-		/* Script exited or pipe broke. */
-		bar_ext[0] = '\0';
-		bar_extra_drain();
+	} else if (rc > 0)
 		bar_update();
-		return (0);
-	}
-
 	return (0);
 }
 
 static void
 bar_extra_stop(void)
 {
-
-	if (bar_extra_pid > 0)
-		kill(bar_extra_pid, SIGTERM);
+	bar_script_stop(bar_extra_pid);
 	bar_extra_drain();
-	bar_ext[0] = '\0';
 }
 
 static void
 bar_extra_setup(void)
 {
-	int		 devnull, pfd[2];
-	pid_t		 pid;
-
 	bar_extra_stop();
 
 	if (bar_argv[0] == NULL || bar_argv[0][0] == '\0')
@@ -592,53 +554,11 @@ bar_extra_setup(void)
 	}
 #endif
 
-	if (pipe2(pfd, O_CLOEXEC | O_NONBLOCK) == -1) {
-		warn("bar_extra_setup: pipe2");
+	bar_extra_pid = bar_script_start(&bar_extra_fd, spawn_export_display);
+	if (bar_extra_pid < 0) {
+		bar_extra_pid = 0;
 		return;
 	}
-
-	if ((pid = fork()) == 0) {
-		/* Child: redirect stdout to the pipe, exec the script. */
-		close(pfd[0]);
-		if (dup2(pfd[1], STDOUT_FILENO) == -1)
-			_exit(1);
-		close(pfd[1]);
-
-		/* Clear O_NONBLOCK so the script gets blocking stdout. */
-		{
-			int	fl;
-
-			fl = fcntl(STDOUT_FILENO, F_GETFL);
-			if (fl == -1 ||
-			    fcntl(STDOUT_FILENO, F_SETFL,
-			    fl & ~O_NONBLOCK) == -1)
-				_exit(1);
-		}
-
-		/* Redirect stdin from /dev/null. */
-		devnull = open("/dev/null", O_RDONLY);
-		if (devnull != -1) {
-			dup2(devnull, STDIN_FILENO);
-			if (devnull > STDERR_FILENO)
-				close(devnull);
-		}
-
-		child_begin();
-		execl("/bin/sh", "sh", "-c", bar_argv[0], (char *)NULL);
-		warn("bar_action: exec");
-		_exit(1);
-	}
-
-	close(pfd[1]);
-
-	if (pid < 0) {
-		warn("bar_extra_setup: fork");
-		close(pfd[0]);
-		return;
-	}
-
-	bar_extra_pid = pid;
-	bar_extra_fd = pfd[0];
 
 	/* Monitor the read end of the pipe in the Wayland event loop. */
 	bar_extra_source = wl_event_loop_add_fd(

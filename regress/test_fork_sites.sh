@@ -27,9 +27,9 @@
 # by its file and function (a line number drifts), how many that function
 # has, what the child is, and the function whose sweep the child runs,
 # with the call it sweeps with; "-" with the reason where the child
-# sweeps nothing.  A new fork in bin/swm-wl, lib/libsession or lib/libtt
-# fails here until it is in the table, a fork gone fails it too, and a
-# sweep the table names must be in its function.
+# sweeps nothing.  A new fork in bin/swm-wl, lib/libswm, lib/libsession
+# or lib/libtt fails here until it is in the table, a fork gone fails it
+# too, and a sweep the table names must be in its function.
 #
 # usage: test_fork_sites.sh
 
@@ -39,7 +39,7 @@ export LC_ALL=C
 PLAN=3
 
 # file|function|forks|the child|sweeping function|its call|why, when none
-TABLE="bin/swm-wl/main.c|bar_extra_setup|1|the bar script|child_begin|closefrom|
+TABLE="lib/libswm/bar_script.c|bar_script_start|1|the bar script|bar_script_start|closefrom|
 bin/swm-wl/main.c|action_spawn_custom|1|a spawn|child_begin|closefrom|
 bin/swm-wl/main.c|search_start|1|the search program, on pipes|child_begin|closefrom|
 bin/swm-wl/stubs.c|autorun_spawn|1|an autorun|-|-|close-on-exec only; dom0 as PID 1 runs no autorun
@@ -68,11 +68,12 @@ lib/libsession/backup_vm.c|start|1|the backup VM's swm-vmm|start|closefrom|"
 
 # Each code line's fork, as file|function: comments are not code.
 sites() {
-	for _f in "$ROOT"/bin/swm-wl/*.c "$ROOT"/lib/libsession/*.c \
-	    "$ROOT"/lib/libtt/*.c; do
+	for _f in "$ROOT"/bin/swm-wl/*.c "$ROOT"/lib/libswm/*.c \
+	    "$ROOT"/lib/libsession/*.c "$ROOT"/lib/libtt/*.c; do
 		awk -v F="${_f#"$ROOT"/}" '
 		/^[a-z_][a-z0-9_]*\(/ { fn = $0; sub(/\(.*/, "", fn) }
 		/^[ \t]*\/?\*/ { next }
+		{ sub(/\/\*.*\*\//, "") }
 		/[^a-z0-9_](fork|vfork)[ \t]*\(/ { print F "|" fn }
 		' "$_f"
 	done | sort | uniq -c | awk '{ print $2 "|" $1 }'
