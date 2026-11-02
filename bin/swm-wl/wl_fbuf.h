@@ -52,9 +52,8 @@ struct fbuf_epoch {
 /* Check 0's bucket: FBUF_RATE BUF_ADDs a second, a burst of as many. */
 #define FBUF_RATE	8
 struct fbuf_bucket {
-	uint64_t	ms;		/* when tokens was last filled */
-	uint64_t	tokens;		/* in thousandths of a BUF_ADD */
-	int		primed;		/* 0: full at the first call */
+	int64_t		tokens;		/* BUF_ADDs (bucket.h) */
+	uint64_t	stamp;		/* filled to here, ns; 0 is long ago */
 };
 
 /*

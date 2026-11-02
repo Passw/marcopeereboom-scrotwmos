@@ -538,16 +538,15 @@ more(void)
 	tally_check(bad == 0, "no lock below 0 or above 1, no use after free");
 
 	memset(&bk, 0, sizeof(bk));
+	tally_check(fbuf_rate(&bk, 0) == 0,
+	    "a zeroed bucket fills from the clock's 0: none at 0 ms");
 	for (i = n = 0; i < 20; i++)
-		n += fbuf_rate(&bk, 0);
+		n += fbuf_rate(&bk, 1000);
 	tally_check(n == FBUF_RATE,
-	    "a first call at 0 ms: a burst of 8, and no "
-	    "refill at 0 after it");
-	(void)fbuf_rate(&bk, 1000);
-	for (i = 0; i < 7; i++)
-		(void)fbuf_rate(&bk, 1000);
-	(void)fbuf_rate(&bk, 1000);
-	tally_check(fbuf_rate(&bk, 500) == 0 && fbuf_rate(&bk, 1000) == 0,
+	    "a burst of 8 by 1 s, and no refill at 1 s after it");
+	for (i = 0; i < FBUF_RATE; i++)
+		(void)fbuf_rate(&bk, 2000);
+	tally_check(fbuf_rate(&bk, 500) == 0 && fbuf_rate(&bk, 2000) == 0,
 	    "a clock that goes back credits nothing");
 }
 
@@ -971,7 +970,7 @@ iris(void)
 int
 main(void)
 {
-	tally_plan(85);
+	tally_plan(86);
 	printf("=== test_fbuf ===\n");
 	checks();
 	rate();

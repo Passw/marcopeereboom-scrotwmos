@@ -128,10 +128,15 @@ test_budget(void)
 	(void)mon_log_feed(&l, line, sizeof(line), 1249, record, &g);
 	tally_check(g.lines == 0,
 	    "0.249 s on: 1019 bytes back, a 1 KiB line not");
-	(void)mon_log_feed(&l, line, sizeof(line), 1250, record, &g);
+	/*
+	 * The bucket never credits ahead of the clock: an ask in between
+	 * leaves its fraction of a byte's time banked, rounded up, so the
+	 * line is out a millisecond past the exact 0.25 s.
+	 */
+	(void)mon_log_feed(&l, line, sizeof(line), 1251, record, &g);
 	tally_check(g.lines == 1 && g.spells == 0 && g.bytes == 1024,
-	    "0.25 s on: 1 KiB back (4 KiB a second), the line out");
-	(void)mon_log_feed(&l, line, sizeof(line), 1250, record, &g);
+	    "0.251 s on: 1 KiB back (4 KiB a second), the line out");
+	(void)mon_log_feed(&l, line, sizeof(line), 1251, record, &g);
 	tally_check(g.lines == 2 && g.spells == 1,
 	    "spent again: a second spell, said once more");
 	memset(&g, 0, sizeof(g));
@@ -162,8 +167,8 @@ test_wants(void)
 		(void)mon_log_feed(&l, line, sizeof(line), 0, record, &g);
 	tally_check(!mon_log_wants(&l, 0) && !mon_log_wants(&l, 999),
 	    "spent: not polled, nor 0.999 s on (under a line's worth)");
-	tally_check(mon_log_wants(&l, 1000),
-	    "1 s on: a line's worth back (4 KiB), polled again");
+	tally_check(mon_log_wants(&l, 1001),
+	    "1.001 s on: a line's worth back (4 KiB), polled again");
 	(void)close(p[1]);
 	mon_log_close(&l, 1000, record, &g);
 }

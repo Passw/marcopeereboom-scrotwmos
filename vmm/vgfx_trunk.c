@@ -74,7 +74,7 @@
 #include "vmm/vgpu_frame.h"
 #include "lib/libsession/net_rec.h"
 #include "vmm/virtio_mmio.h"			/* VGPU_RESP_OK_NODATA */
-#include "lib/libsession/net_switch.h"	/* net_sock_ok, net_bucket_*, net_iov_* */
+#include "lib/libsession/net_switch.h"	/* net_sock_ok, bucket_*, net_iov_* */
 
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -378,10 +378,10 @@ vgt_poll(struct vgt_trunk *t, struct pollfd *pfd, int up_ready, uint64_t now)
 		pfd[i].revents = 0;
 		if (!up_ready || p->fd == -1)
 			continue;
-		net_bucket_refill(&p->tokens, &p->stamp, t->rate, t->burst,
+		bucket_refill(&p->tokens, &p->stamp, t->rate, t->burst,
 		    VGT_REC_MAX, now);
 		if (p->tokens <= 0) {
-			wait = net_bucket_wait(p->tokens, p->stamp, t->rate,
+			wait = bucket_wait(p->tokens, p->stamp, t->rate,
 			    now);
 			if (soonest == 0 || wait < soonest)
 				soonest = wait;
@@ -467,7 +467,7 @@ up_port(struct vgt_trunk *t, struct vgt_port *p, struct pollfd *pfd,
 	pfd->revents = 0;
 	if (!p->polled || p->fd == -1)
 		return (0);	/* closed since the poll */
-	net_bucket_refill(&p->tokens, &p->stamp, t->rate, t->burst,
+	bucket_refill(&p->tokens, &p->stamp, t->rate, t->burst,
 	    VGT_REC_MAX, now);
 	if (p->tokens <= 0)
 		return (0);	/* spent since the poll */

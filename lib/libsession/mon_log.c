@@ -31,6 +31,7 @@
 #include <unistd.h>
 
 #include "lib/libcompat/strl.h"
+#include "lib/libsession/bucket.h"
 
 /* The spell's line, at most: "log: " the name ": output past ..." */
 #define MON_LOG_SPELL	(MON_LOG_NAME + 48)
@@ -48,19 +49,8 @@ mon_log_init(struct mon_log *l)
 static void
 refill(struct mon_log *l, uint64_t now_ms)
 {
-	uint64_t	add;
-
-	if (now_ms <= l->at_ms)
-		return;
-	add = (now_ms - l->at_ms) * MON_LOG_REFILL / 1000;
-	if (l->budget + add >= MON_LOG_BUDGET) {
-		l->budget = MON_LOG_BUDGET;
-		l->at_ms = now_ms;
-		return;
-	}
-	/* Only the whole bytes: the rest of the time stays unspent. */
-	l->budget += add;
-	l->at_ms += add * 1000 / MON_LOG_REFILL;
+	bucket_refill(&l->budget, &l->stamp, MON_LOG_REFILL, MON_LOG_BUDGET,
+	    0, now_ms * (BUCKET_NS / 1000));
 }
 
 /* The held line out, if the budget has room; its bytes, or 0. */
@@ -75,8 +65,8 @@ emit(struct mon_log *l, uint64_t now_ms, mon_log_out_fn *out, void *arg)
 	if (n == 0)
 		return (0);
 	refill(l, now_ms);
-	if (n <= l->budget) {
-		l->budget -= n;
+	if ((int64_t)n <= l->budget) {
+		l->budget -= (int64_t)n;
 		l->spent = 0;
 		out(arg, l->line, n);
 		return (n);
@@ -167,7 +157,7 @@ mon_log_wants(struct mon_log *l, uint64_t now_ms)
 	if (l->fd < 0)
 		return (0);
 	refill(l, now_ms);
-	return (!l->spent || l->budget >= MON_LOG_LINE);
+	return (!l->spent || l->budget >= (int64_t)MON_LOG_LINE);
 }
 
 void
@@ -178,7 +168,7 @@ mon_log_open(struct mon_log *l, int fd, const char *name, uint64_t now_ms,
 	l->fd = fd;
 	(void)strlcpy(l->name, name, sizeof(l->name));
 	l->budget = MON_LOG_BUDGET;
-	l->at_ms = now_ms;
+	l->stamp = now_ms * (BUCKET_NS / 1000);
 	l->spent = 0;
 }
 

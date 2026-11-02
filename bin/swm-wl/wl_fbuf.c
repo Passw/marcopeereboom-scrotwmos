@@ -15,6 +15,7 @@
  */
 
 #include "bin/swm-wl/wl_fbuf.h"
+#include "lib/libsession/bucket.h"
 
 #include <sys/types.h>
 #include <sys/vfs.h>
@@ -232,22 +233,11 @@ fbuf_make(int fd, const struct fbuf_layout *l)
 int
 fbuf_rate(struct fbuf_bucket *b, uint64_t now_ms)
 {
-	const uint64_t	full = FBUF_RATE * 1000;
-
-	if (!b->primed) {
-		b->primed = 1;
-		b->tokens = full;
-		b->ms = now_ms;
-	} else if (now_ms > b->ms) {
-		/* FBUF_RATE a second: FBUF_RATE thousandths a ms. */
-		b->tokens += (now_ms - b->ms) * FBUF_RATE;
-		if (b->tokens > full)
-			b->tokens = full;
-		b->ms = now_ms;
-	}
-	if (b->tokens < 1000)
+	bucket_refill(&b->tokens, &b->stamp, FBUF_RATE, FBUF_RATE, 0,
+	    now_ms * (BUCKET_NS / 1000));
+	if (b->tokens < 1)
 		return (0);
-	b->tokens -= 1000;
+	b->tokens--;
 	return (1);
 }
 

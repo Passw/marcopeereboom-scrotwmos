@@ -122,59 +122,11 @@ tag_in(const struct iovec *v, int cnt, const uint8_t tag[NET_SWITCH_TAGLEN])
 	}
 }
 
-/*
- * Top a bucket up for the time since its stamp.  The stamp moves only by
- * the time the tokens added took, so the fraction of a token left over
- * carries to the next refill: how often the caller asks does not change
- * the rate.
- */
-void
-net_bucket_refill(int64_t *tokens, uint64_t *stamp, uint64_t rate,
-    uint64_t burst, uint64_t debt, uint64_t now)
-{
-	uint64_t	dt, add;
-
-	if (now <= *stamp)
-		return;		/* a clock that did not move on */
-	dt = now - *stamp;
-	/*
-	 * Past the time a full refill from the deepest debt takes, the
-	 * bucket is full; the clamp also keeps rate * dt inside 64 bits
-	 * (burst + debt bytes of ns is under 2^63).
-	 */
-	if (dt > (burst + debt) * NS / rate) {
-		*tokens = (int64_t)burst;
-		*stamp = now;
-		return;
-	}
-	add = rate * dt / NS;
-	*tokens += (int64_t)add;
-	if (*tokens >= (int64_t)burst) {
-		*tokens = (int64_t)burst;
-		*stamp = now;		/* a full bucket banks no time */
-		return;
-	}
-	*stamp += (add * NS + rate - 1) / rate;
-}
-
-/*
- * One token is back need ns after the stamp; a refill leaves less than a
- * token's time since it, so the wait is never 0.
- */
-uint64_t
-net_bucket_wait(int64_t tokens, uint64_t stamp, uint64_t rate, uint64_t now)
-{
-	uint64_t	need;
-
-	need = ((uint64_t)(1 - tokens) * NS + rate - 1) / rate;
-	return (need - (now > stamp ? now - stamp : 0));
-}
-
 /* A port's bucket, its deepest debt a frame. */
 static void
 refill(struct net_switch_port *p, uint64_t now)
 {
-	net_bucket_refill(&p->tokens, &p->stamp, p->rate, p->burst,
+	bucket_refill(&p->tokens, &p->stamp, p->rate, p->burst,
 	    ETH_FRAME_LEN, now);
 }
 
@@ -494,7 +446,7 @@ net_switch_poll(struct net_switch *sw, struct pollfd *pfd, int up_ready,
 			continue;
 		refill(p, now);
 		if (p->tokens <= 0) {
-			wait = net_bucket_wait(p->tokens, p->stamp, p->rate,
+			wait = bucket_wait(p->tokens, p->stamp, p->rate,
 			    now);
 			if (soonest == 0 || wait < soonest)
 				soonest = wait;

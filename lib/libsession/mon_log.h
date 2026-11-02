@@ -53,8 +53,8 @@ struct mon_log {
 	char		name[MON_LOG_NAME];
 	char		line[MON_LOG_LINE];
 	size_t		len;		/* held, no newline yet */
-	uint64_t	budget;		/* bytes left */
-	uint64_t	at_ms;		/* the budget refilled to here */
+	int64_t		budget;		/* bytes left (bucket.h) */
+	uint64_t	stamp;		/* the budget refilled to here, ns */
 	int		spent;		/* this spell's line said */
 };
 
