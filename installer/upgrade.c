@@ -3612,7 +3612,8 @@ struct add_in {
 	int		 lex, sfd;	/* the store */
 	int		 open, rw;	/* swmtool open, --rw */
 	int		 points;	/* swmtool points: the list */
-	int		 place;		/* swmtool place: 'i'nit, 's'how */
+	int		 place;		/* swmtool place: 'i'nit, 's'how, 'r'estore */
+	const char	*hour;		/* place restore's */
 	const char	*esp, *tree;	/* place init's */
 	const struct place_at *at;	/* place init's: the place */
 	long		 ptn;		/* open --point's: swmtool points' row, 0 none */
@@ -5221,9 +5222,13 @@ place_hdr_opened(struct backup_vm *vm, const char *pass, struct keys_place *p)
 	return (h < 0 ? -1 : h);
 }
 
+static int	place_home_take(struct add_in *, int, const uint8_t *,
+		    struct backup_vm *, const struct keys_place *, int, int,
+		    const char *, int);
+
 /*
- * place init and show, on the ESP (add_on): the world's master, its
- * config and home read; in->pass still whole.  0, or -1 said.
+ * place init, show and restore, on the ESP (add_on): the world's master,
+ * its config and home read; in->pass still whole.  0, or -1 said.
  */
 static int
 add_place(struct add_in *in, int espfd, const uint8_t *master)
@@ -5235,12 +5240,14 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 	uint8_t			 hdr[KEYS_PLACE_HDR_LEN];
 	char			 uuid[BACKUP_UUID_TEXT], why[160];
 	char			 sp[KEYS_PLACE_ADDR_MAX];
+	char			 plabel[KEYS_DATA_ID_MAX + 1];
 	struct place_at		 at;
 	size_t			 al;
 	const char		*label;
 	uint32_t		 tm;
 	uint8_t			 m[KEYS_MASTER_LEN];
 	int			 sfd, tfd, dfd = -1, h, rc = -1, adopted = 0;
+	int			 had, newkey = 0;
 
 	memset(&hk, 0, sizeof(hk));
 	memset(&vm, 0, sizeof(vm));
@@ -5262,10 +5269,15 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 		rc = h < 0 ? -1 : 0;
 		goto out;
 	}
-	if (h != 0) {
-		if (h > 0)
-			warnx("place init: the session has a place: %s",
-			    rec.addr);
+	had = h > 0;
+	if (h < 0 || (had && in->place != 'r')) {
+		if (had)
+			warnx("place: the session has a place: %s", rec.addr);
+		goto out;
+	}
+	if (had && (rec.flags & KEYS_PLACE_PENDING) != 0) {
+		warnx("place restore: a password change is under way: boot the "
+		    "world with the place there first");
 		goto out;
 	}
 	if (in->home[0] == '\0') {
@@ -5298,15 +5310,37 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 		goto out;
 	}
 	at.path = sp;
-	if (place_vm(&vm, in->tree, &at, BACKUP_MOUNT_MAKE, uuid, &dfd) != 0)
+	if (place_vm(&vm, in->tree, &at, in->place == 'r' ? BACKUP_MOUNT_RO :
+	    BACKUP_MOUNT_MAKE, uuid, &dfd) != 0)
 		goto out;
+	/* Restore: the place's home key and label are the home's now. */
+	if (in->place == 'r') {
+		if ((h = place_hdr_opened(&vm, in->pass, &p)) == 0)
+			warnx("place restore: no place there: no header");
+		if (h <= 0)
+			goto vm;
+		/* A world's own place, or none: never a second one. */
+		if (had && timingsafe_bcmp(rec.place.names, p.names,
+		    sizeof(p.names)) != 0) {
+			warnx("place restore: the session has a place: %s",
+			    rec.addr);
+			goto vm;
+		}
+		newkey = timingsafe_bcmp(hk.pt, p.home, KEYS_HOME_KEY_LEN) != 0;
+		memcpy(hk.pt, p.home, KEYS_HOME_KEY_LEN);
+		(void)strlcpy(plabel, p.label, sizeof(plabel));
+	}
 	/* A place with this home's header already: adopted, never written. */
-	if ((h = place_make(&vm, in->pass, hk.pt, label, &p, hdr, why,
-	    sizeof(why))) < 0) {
-		warnx("place init: %s: refused", why);
+	if ((h = place_make(&vm, in->pass, hk.pt, in->place == 'r' ? plabel :
+	    label, &p, hdr, why, sizeof(why))) < 0) {
+		warnx("place %s: %s: refused", in->place == 'r' ? "restore" :
+		    "init", why);
 		goto vm;
 	}
 	adopted = h > 0;
+	if (in->place == 'r' && place_home_take(in, espfd, master, &vm, &p,
+	    sfd, tfd, label, newkey) != 0)
+		goto vm;
 	/* F11's switch, which a none record keeps, kept. */
 	tm = rec.flags & KEYS_PLACE_TM;
 	memset(&rec, 0, sizeof(rec));
@@ -5542,6 +5576,135 @@ place_restore(struct backup_vm *vm, const char *name, int fd,
 	return (0);
 }
 
+/* A copy's restore in the store: <its name>.open.part. */
+#define PLACE_PART_LEN	(KEYS_COPY_NAME_LEN + 16)
+
+/*
+ * The copy of hour off the open place into the store sfd, as part, a .part
+ * as points_clone's clone is, so a boot's sweep takes what a crash left:
+ * checked whole against its manifest.  Its fd, or -1 said, no part left.
+ */
+static int
+place_copy_in(struct backup_vm *vm, const struct keys_place *p,
+    const char *hour, int sfd, char part[PLACE_PART_LEN])
+{
+	struct keys_manifest	 m;
+	struct statvfs		 sv;
+	const uint8_t		*runs, *chunks;
+	uint8_t			*man, *pt;
+	uint64_t		 need = 0, l;
+	char			 name[KEYS_COPY_NAME_LEN + 1];
+	size_t			 ptlen;
+	uint32_t		 i;
+	int			 fd = -1;
+
+	if (keys_copy_name(p->names, hour, name) != 0 ||
+	    (man = malloc(BACKUP_PAYLOAD_MAX)) == NULL)
+		return (-1);
+	if (place_manifest(vm, p, name, man, BACKUP_PAYLOAD_MAX, &m, &pt,
+	    &ptlen, &runs, &chunks) != 0 || strcmp(m.hour, hour) != 0) {
+		warnx("place: no copy of %s whose manifest opens", hour);
+		goto out;
+	}
+	for (i = 0; i < m.nruns; i++) {
+		memcpy(&l, runs + 16 * (size_t)i + 8, 8);
+		need += le64toh(l);
+	}
+	/* Its data and the store's 1% (POINTS_FULL_PCT) left, or nothing. */
+	if (fstatvfs(sfd, &sv) != 0 || need / sv.f_frsize +
+	    sv.f_blocks / 100 * POINTS_FULL_PCT > sv.f_bavail) {
+		warnx("place: the store has no room for the copy's %llu MiB",
+		    (unsigned long long)(need >> 20));
+		goto out;
+	}
+	/* The restore's end, from the bytes it reads. */
+	place_by(vm, need);
+	(void)snprintf(part, PLACE_PART_LEN, "%s.open.part", name);
+	(void)unlinkat(sfd, part, 0);
+	if ((fd = openat(sfd, part, O_CREAT | O_EXCL | O_RDWR | O_NOFOLLOW |
+	    O_CLOEXEC, 0600)) < 0 || ftruncate(fd, (off_t)m.size) != 0 ||
+	    place_restore(vm, name, fd, &m, runs, chunks) != 0) {
+		warnx("place: the copy of %s is not restored", hour);
+		if (fd >= 0)
+			(void)close(fd);
+		fd = -1;
+		(void)unlinkat(sfd, part, 0);
+	}
+out:
+	free(man);
+	return (fd);
+}
+
+/*
+ * place restore: the copy of in->hour of the open place p in place of the
+ * world's home, the file label in the store sfd.  A new box (newkey): the
+ * home is under p's home key from here on, and the world's points in tfd
+ * go, of the home it had under the key it had.  The same home: its points
+ * stay, a way back.  The anchor goes either way: the home is no longer
+ * the one it was cloned from.  A crash at any step is redone whole: the
+ * place's record, the caller's and written last, says it is done.  0, or
+ * -1 said.
+ */
+static int
+place_home_take(struct add_in *in, int espfd, const uint8_t *master,
+    struct backup_vm *vm, const struct keys_place *p, int sfd, int tfd,
+    const char *label, int newkey)
+{
+	struct points_found	*f = NULL;
+	struct stat		 st;
+	char			 part[PLACE_PART_LEN];
+	char			 an[KEYS_POINT_NAME_LEN + 1];
+	long			 n, i;
+	int			 fd, nfd = -1, rc = -1;
+
+	if ((fd = openat(sfd, label, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0 ||
+	    fstat(fd, &st) != 0 || flock(fd, LOCK_EX | LOCK_NB) != 0) {
+		warn("place restore: the home: not in the store, or in use");
+		goto out;
+	}
+	if ((nfd = place_copy_in(vm, p, in->hour, sfd, part)) < 0)
+		goto out;
+	if (fchown(nfd, st.st_uid, st.st_gid) != 0 || fchmod(nfd,
+	    st.st_mode & 07777) != 0 || fsync(nfd) != 0 || renameat(sfd, part,
+	    sfd, label) != 0 || fsync(sfd) != 0) {
+		warn("place restore: the home");
+		(void)unlinkat(sfd, part, 0);
+		goto out;
+	}
+	if (keys_anchor_name(master, label, an) != 0 ||
+	    (unlinkat(tfd, an, 0) != 0 && errno != ENOENT)) {
+		warnx("place restore: the anchor");
+		goto out;
+	}
+	if (!newkey) {
+		rc = 0;
+		goto out;
+	}
+	if (blob_write(espfd, master, KEYS_BLOB_HOME, NULL, p->home,
+	    KEYS_HOME_KEY_LEN) != 0) {
+		warnx("place restore: the home's key is not sealed");
+		goto out;
+	}
+	if ((f = calloc(POINTS_MAX, sizeof(*f))) == NULL ||
+	    (n = points_list(tfd, points_top(time(NULL)), f, POINTS_MAX)) < 0) {
+		warn("place restore: the points");
+		goto out;
+	}
+	for (i = 0; i < n; i++)
+		if (unlinkat(tfd, f[i].name, 0) != 0 && errno != ENOENT) {
+			warn("place restore: a point");
+			goto out;
+		}
+	rc = 0;
+out:
+	free(f);
+	if (nfd >= 0)
+		(void)close(nfd);
+	if (fd >= 0)
+		(void)close(fd);
+	return (rc);
+}
+
 /*
  * swmtool place open: the copy of hour restored into the store, checked
  * whole against its manifest, mapped under the home key the place's
@@ -5554,18 +5717,10 @@ place_open(const char *tree, const struct place_at *at, const char *hour,
 {
 	struct backup_vm	 vm;
 	struct keys_place	 p;
-	struct keys_manifest	 m;
-	struct statvfs		 sv;
 	struct dmcrypt		 dc;
-	const uint8_t		*runs, *chunks;
-	uint8_t			*man = NULL, *pt;
-	uint64_t		 need = 0, l;
 	char			 uuid[BACKUP_UUID_TEXT];
-	char			 name[KEYS_COPY_NAME_LEN + 1];
-	char			 part[KEYS_COPY_NAME_LEN + 16], d[ADD_PATH_MAX];
+	char			 part[PLACE_PART_LEN], d[ADD_PATH_MAX];
 	char			 n[ADD_PATH_MAX];
-	size_t			 ptlen;
-	uint32_t		 i;
 	int			 dfd = -1, sfd = -1, fd = -1, made = 0, rc = 1;
 	int			 placed = 0, mapped, h;
 
@@ -5589,40 +5744,8 @@ place_open(const char *tree, const struct place_at *at, const char *hour,
 		goto out;
 	if ((h = place_hdr_opened(&vm, pass, &p)) == 0)
 		warnx("place open: no place there: no header");
-	if (h <= 0 || keys_copy_name(p.names, hour, name) != 0 ||
-	    (man = malloc(BACKUP_PAYLOAD_MAX)) == NULL)
+	if (h <= 0 || (fd = place_copy_in(&vm, &p, hour, sfd, part)) < 0)
 		goto out;
-	if (place_manifest(&vm, &p, name, man, BACKUP_PAYLOAD_MAX, &m, &pt,
-	    &ptlen, &runs, &chunks) != 0 || strcmp(m.hour, hour) != 0) {
-		warnx("place open: no copy of %s whose manifest opens", hour);
-		goto out;
-	}
-	for (i = 0; i < m.nruns; i++) {
-		memcpy(&l, runs + 16 * (size_t)i + 8, 8);
-		need += le64toh(l);
-	}
-	/* Its data and the store's 1% (POINTS_FULL_PCT) left, or nothing. */
-	if (fstatvfs(sfd, &sv) != 0 || need / sv.f_frsize +
-	    sv.f_blocks / 100 * POINTS_FULL_PCT > sv.f_bavail) {
-		warnx("place open: the store has no room for the copy's %llu "
-		    "MiB", (unsigned long long)(need >> 20));
-		goto out;
-	}
-	/* The restore's end, from the bytes it reads. */
-	place_by(&vm, need);
-	/*
-	 * Into <name>.open.part, as points_clone's clone: a .part, so a boot's
-	 * sweep takes what a crash left; unlinked once mapped below, so the
-	 * mapping holds the last of it and nothing outlives the open.
-	 */
-	(void)snprintf(part, sizeof(part), "%s.open.part", name);
-	(void)unlinkat(sfd, part, 0);
-	if ((fd = openat(sfd, part, O_CREAT | O_EXCL | O_RDWR | O_NOFOLLOW |
-	    O_CLOEXEC, 0600)) < 0 || ftruncate(fd, (off_t)m.size) != 0 ||
-	    place_restore(&vm, name, fd, &m, runs, chunks) != 0) {
-		warnx("place open: the copy of %s is not restored", hour);
-		goto gone;
-	}
 	if (place_vm_done(&vm, &dfd) != 0)
 		goto gone;
 	(void)snprintf(n, sizeof(n), "%s/.store", top);
@@ -5659,7 +5782,6 @@ out:
 		(void)close(fd);
 	(void)place_vm_done(&vm, &dfd);
 	explicit_bzero(&p, sizeof(p));
-	free(man);
 	if (made)
 		(void)add_close(top);
 	else if (placed)
@@ -5777,6 +5899,9 @@ usage_place(void)
 	    "       swmtool place open [--passwords <file>] [--store <dir>] "
 	    "[--session <name>]\n"
 	    "                          [<at>] <hour> <place> <path> <user>\n"
+	    "       swmtool place restore [--passwords <file>] [--esp <dev>] "
+	    "[--session <name>]\n"
+	    "                          [<at>] <hour> <place> <path> <user>\n"
 	    "  <place>: a disk, nfs:<IP>:/<export> or "
 	    "smb://<account>@<IP>/<share>\n"
 	    "  <at>: a disk's: [--uuid <uuid>]; a network place's: --tap <tap> "
@@ -5813,7 +5938,7 @@ cmd_place(int argc, char **argv)
 	const char	*tree = SESSION_TREE_ROOT, *vmlog = NULL, *uuid = NULL;
 	size_t		 ulen = 0, plen = 0;
 	time_t		 t;
-	int		 i, n, test = 0, rc = 1;
+	int		 i, n, restore, test = 0, rc = 1;
 
 	if (argc < 2) {
 		usage_place();
@@ -5847,12 +5972,14 @@ cmd_place(int argc, char **argv)
 			break;
 	memset(&at, 0, sizeof(at));
 	n = strcmp(verb, "init") == 0 ? 3 : strcmp(verb, "show") == 0 ? 1 :
-	    strcmp(verb, "list") == 0 ? 3 : strcmp(verb, "open") == 0 ? 4 : 0;
+	    strcmp(verb, "list") == 0 ? 3 : strcmp(verb, "open") == 0 ||
+	    strcmp(verb, "restore") == 0 ? 4 : 0;
+	restore = strcmp(verb, "restore") == 0;
 	if (n == 0 || i + n != argc || (store != NULL &&
 	    strcmp(verb, "open") != 0) || (esp != NULL &&
 	    (strcmp(verb, "list") == 0 || strcmp(verb, "open") == 0)) ||
 	    (sess != NULL && strcmp(verb, "list") != 0 &&
-	    strcmp(verb, "open") != 0) ||
+	    strcmp(verb, "open") != 0 && !restore) ||
 	    (strcmp(verb, "show") == 0 && (tap != NULL || ip != NULL ||
 	    acct != NULL || uuid != NULL))) {
 		usage_place();
@@ -5862,18 +5989,19 @@ cmd_place(int argc, char **argv)
 	user = argv[strcmp(verb, "init") == 0 || strcmp(verb, "show") == 0 ?
 	    i : argc - 1];
 	if (user[0] == '.' || user[0] == '\0' || strchr(user, '/') != NULL ||
-	    (strcmp(verb, "open") == 0 && points_hour_parse(argv[i], &t) !=
-	    0)) {
+	    ((strcmp(verb, "open") == 0 || restore) &&
+	    points_hour_parse(argv[i], &t) != 0)) {
 		warnx("place: %s: not a world's name%s", user,
-		    strcmp(verb, "open") == 0 ? ", or not an hour" : "");
+		    strcmp(verb, "open") == 0 || restore ? ", or not an hour" :
+		    "");
 		return (2);
 	}
 	if (as_root("place", "the place's disk, the store") != 0)
 		return (1);
 	/* The place: init's after the world, list's first, open's after HOUR. */
 	if (strcmp(verb, "show") != 0) {
-		n = strcmp(verb, "init") == 0 || strcmp(verb, "open") == 0 ?
-		    i + 1 : i;
+		n = strcmp(verb, "init") == 0 || strcmp(verb, "open") == 0 ||
+		    restore ? i + 1 : i;
 		if (place_at_parse(&at, argv[n], argv[n + 1], uuid, tap,
 		    ip) != 0)
 			goto out;
@@ -5929,6 +6057,8 @@ cmd_place(int argc, char **argv)
 		in.user = user;
 		in.pass = pass;
 		in.at = &at;
+		in.sess = sess;
+		in.hour = restore ? argv[i] : NULL;
 		if ((in.store = store_on(esp)) != NULL)
 			rc = upgrade_mounted(esp, efi, add_on, &in) != 0;
 		user = in.user;

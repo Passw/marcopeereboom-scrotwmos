@@ -201,7 +201,9 @@ truncate -s "${DISK_GB}G" "$DISK"
 # A byol takes no passwords file: it has no worlds.
 PWCFG="name=opt/swmpass,file=$W/pw"
 [ "$BASE" = dom0 ] || PWCFG=
-echo "run-install-proof: phase 1 -- install a $BASE onto a blank ${DISK_GB} GiB NVMe disk"
+# The plan installed onto the blank disk $1, its serial log $2.
+install_disk() {
+	DISK=$1 SERIAL=$2
 # The install fetches the worlds' packages: allow it an hour.
 timeout 3600 qemu-system-x86_64 -enable-kvm -machine q35 -cpu host -smp 4 \
     -m 6G \
@@ -249,6 +251,9 @@ grep -aq 'swm-install: INSTALL OK' "$SERIAL" ||
     die "phase 1: INSTALL OK, but qemu exited $_rc (see $SERIAL)"
 grep -aq 'reboot: Power down' "$SERIAL" ||
     die "phase 1: INSTALL OK, but the kernel did not power down (see $SERIAL)"
+}
+echo "run-install-proof: phase 1 -- install a $BASE onto a blank ${DISK_GB} GiB NVMe disk"
+install_disk "$DISK" "$SERIAL"
 echo "run-install-proof: phase 1 PASS -- installed"
 
 if [ "$BASE" = byol ]; then
@@ -367,17 +372,26 @@ rm -f "$OTHER"
 # -- its clock runs ahead, and the floor it leaves would carry the disk's later
 # boots ahead too.  The copy is a reflink where the disk's file system
 # has them.  The passwords go by the environment, never sudo's argv.
+# A new box for the time travel leg's dead-box restore: the same plan
+# installed again, so the same world and password under keys of its own.
+echo "run-install-proof: phase 2 -- a second install, the time travel leg's new box"
+NEWBOX=$W/newbox.img
+truncate -s "${DISK_GB}G" "$NEWBOX"
+cp "$OVMF_VARS" "$W/vars.fd"
+_disk=$DISK _serial=$SERIAL
+install_disk "$NEWBOX" "$OUTDIR/newbox-install.log"
+DISK=$_disk SERIAL=$_serial
 echo "run-install-proof: phase 2 -- time travel, on a copy of the disk"
 cp --reflink=auto --sparse=always "$DISK" "$W/travel.img" ||
     die "phase 2: could not copy the disk for the time travel leg"
 mkdir -p "$OUTDIR/travel"
 # FAIL_ON_SKIP: a leg that cannot run (no root, a password not passed)
 # fails the proof, never passes it.
-FAIL_ON_SKIP=1 OVMF=$OVMF OVMF_VARS=$OVMF_VARS sudo -n \
-    --preserve-env=SWM_WPASS1,SWM_WPASS3,SWM_WPASS4,OVMF,OVMF_VARS,FAIL_ON_SKIP \
+FAIL_ON_SKIP=1 OVMF=$OVMF OVMF_VARS=$OVMF_VARS TRAVEL_NEWBOX=$NEWBOX sudo -n \
+    --preserve-env=SWM_WPASS1,SWM_WPASS3,SWM_WPASS4,OVMF,OVMF_VARS,FAIL_ON_SKIP,TRAVEL_NEWBOX \
     "$BUILD/regress/test_travel" "$W/travel.img" "$OUTDIR/travel" ||
     die "phase 2: time travel failed (see $OUTDIR/travel)"
-rm -f "$W/travel.img"
+rm -f "$W/travel.img" "$NEWBOX"
 [ "${UPDATE:-0}" = 1 ] ||
     { echo "run-install-proof: PASS -- the media installs, and every world opens"
       exit 0; }

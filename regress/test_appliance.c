@@ -3729,6 +3729,24 @@ place_legs(const char *espdev, const char *pf, const char *store,
 	    run_log("lp14", NULL, NULL, av) == 0 &&
 	    logged("lp14", "adopted, its copies kept");
 	/*
+	 * place restore, on the world's own place: past its record, to the
+	 * copy, of which there is none: refused, the record kept.  A copy
+	 * really taken back is test_travel's.
+	 */
+	{
+		char	*ar[] = { swmtool, (char *)"place", (char *)"restore",
+		    (char *)"--tree", (char *)REGRESS_DIR "/..",
+		    (char *)"--vmlog", vlog, w_esp, (char *)espdev,
+		    w_passwords, (char *)pf, (char *)"--session", (char *)"ab",
+		    (char *)"20261025T09Z", img, (char *)"backups",
+		    (char *)users[0], NULL };
+
+		ok = ok && run_log("lp1r", NULL, NULL, ar) == 1 &&
+		    logged("lp1r", "no copy of") &&
+		    run_log("lp1s", NULL, NULL, av) == 1 &&
+		    logged("lp1s", "the session has a place");
+	}
+	/*
 	 * place open beside an open of the world (rescue's dead-box story):
 	 * past /mnt/marco to the place, which has no copy yet, the world's
 	 * open kept; close takes it all.  The session's directory is
