@@ -22,13 +22,14 @@
 # raises GPU priority for whoever holds it, and dom0's render node file
 # makes GPU objects, so a child holds them only until its sweep or its
 # close-on-exec execve, and
-# runs only the tree's code in between.  The table names each fork by its
-# file and function (a line number drifts), how many that function has,
-# and the function whose sweep the child runs, with the call it sweeps
-# with; "-" with the reason where the child sweeps nothing.  A new fork in
-# bin/swm-wl, lib/libsession or lib/libtt fails here until it is in the
-# table, a fork gone fails it too, and a sweep the table names must be in
-# its function.
+# runs only the tree's code in between.  The table, the one record of
+# the sites (doc/design-dom0-priority.md points here), names each fork
+# by its file and function (a line number drifts), how many that function
+# has, what the child is, and the function whose sweep the child runs,
+# with the call it sweeps with; "-" with the reason where the child
+# sweeps nothing.  A new fork in bin/swm-wl, lib/libsession or lib/libtt
+# fails here until it is in the table, a fork gone fails it too, and a
+# sweep the table names must be in its function.
 #
 # usage: test_fork_sites.sh
 
@@ -37,33 +38,33 @@ export LC_ALL=C
 . "$ROOT/regress/tally.sh"
 PLAN=3
 
-# file|function|forks|sweeping function|its call|why, when none
-TABLE="bin/swm-wl/main.c|bar_extra_setup|1|child_begin|closefrom|
-bin/swm-wl/main.c|action_spawn_custom|1|child_begin|closefrom|
-bin/swm-wl/main.c|search_start|1|child_begin|closefrom|
-bin/swm-wl/stubs.c|autorun_spawn|1|-|-|close-on-exec only; dom0 as PID 1 runs no autorun
-lib/libsession/driver_none.c|none_create|1|-|-|the session daemon on the host, close-on-exec only
-lib/libsession/dbus.c|session_dbus_system_start|1|session_dbus_system_start|closefrom|
-lib/libsession/net_uplink.c|net_uplink_open_start|1|uplink_child|closefrom|
-lib/libsession/mon_scrub.c|hand_fork|1|hand_fork|closefrom|
-lib/libsession/privsep.c|monitor_gpu_note|1|monitor_gpu_note|closefrom|
-lib/libsession/gfxvm_jail.c|gfxvm_jail_start|1|jail_outer|closefrom|
-lib/libsession/gfxvm_jail.c|jail_outer|1|-|-|the jail's vmm-gfx, after jail_outer's sweep
-lib/libsession/driver_container.c|have_cap_sys_admin|1|-|-|a probe: unshare, _exit; no other code, no execve
-lib/libsession/net_dhcp.c|net_dhcp_start|1|engine_exec|closefrom|
-lib/libsession/session.c|reaper_exec|1|-|-|the session's program, forked by its PID 1 after the relay's sweep
-lib/libsession/session.c|child_setup|1|child_setup|close_all_but|
-lib/libsession/session.c|session_launch|1|child_exec|close_all_but|
-lib/libsession/privsep.c|privsep_init|1|-|-|the compositor: holds the seat's files by design
-lib/libtt/tt.c|monitor_points_fork|1|monitor_points_fork|closefrom|
-lib/libtt/tt.c|monitor_place_fork|1|monitor_place_fork|closefrom|
-lib/libtt/tt.c|monitor_anchor_fork|1|monitor_anchor_fork|closefrom|
-lib/libtt/tt.c|monitor_open_fork|1|monitor_open_fork|closefrom|
-lib/libtt/tt.c|monitor_list_fork|1|monitor_list_fork|closefrom|
-lib/libtt/tt.c|monitor_look_fork|1|monitor_look_fork|closefrom|
-lib/libtt/tt.c|monitor_rewrap_fork|1|monitor_rewrap_fork|closefrom|
-lib/libtt/tt.c|monitor_place_keys_fork|1|monitor_place_keys_fork|closefrom|
-lib/libsession/backup_vm.c|start|1|start|closefrom|"
+# file|function|forks|the child|sweeping function|its call|why, when none
+TABLE="bin/swm-wl/main.c|bar_extra_setup|1|the bar script|child_begin|closefrom|
+bin/swm-wl/main.c|action_spawn_custom|1|a spawn|child_begin|closefrom|
+bin/swm-wl/main.c|search_start|1|the search program, on pipes|child_begin|closefrom|
+bin/swm-wl/stubs.c|autorun_spawn|1|an autorun|-|-|close-on-exec only; dom0 as PID 1 runs no autorun
+lib/libsession/driver_none.c|none_create|1|the session daemon, on the host|-|-|close-on-exec only
+lib/libsession/dbus.c|session_dbus_system_start|1|dbus-daemon|session_dbus_system_start|closefrom|
+lib/libsession/net_uplink.c|net_uplink_open_start|1|the uplink child|uplink_child|closefrom|
+lib/libsession/mon_scrub.c|hand_fork|1|the hand-off's work|hand_fork|closefrom|
+lib/libsession/privsep.c|monitor_gpu_note|1|a GPU note's writer|monitor_gpu_note|closefrom|
+lib/libsession/gfxvm_jail.c|gfxvm_jail_start|1|the jail's outer process|jail_outer|closefrom|
+lib/libsession/gfxvm_jail.c|jail_outer|1|the jail's vmm-gfx|-|-|after jail_outer's sweep
+lib/libsession/driver_container.c|have_cap_sys_admin|1|a probe|-|-|unshare, _exit: no other code, no execve
+lib/libsession/net_dhcp.c|net_dhcp_start|1|the DHCP engine|engine_exec|closefrom|
+lib/libsession/session.c|reaper_exec|1|the session's program|-|-|forked by its PID 1, after the relay's sweep
+lib/libsession/session.c|child_setup|1|a session child, vmm-gfx's among them|child_setup|close_all_but|
+lib/libsession/session.c|session_launch|1|the relay, into the session's PID namespace|child_exec|close_all_but|
+lib/libsession/privsep.c|privsep_init|1|the compositor|-|-|holds the seat's files by design
+lib/libtt/tt.c|monitor_points_fork|1|the point child|monitor_points_fork|closefrom|
+lib/libtt/tt.c|monitor_place_fork|1|the copy child|monitor_place_fork|closefrom|
+lib/libtt/tt.c|monitor_anchor_fork|1|the anchor child|monitor_anchor_fork|closefrom|
+lib/libtt/tt.c|monitor_open_fork|1|the open child|monitor_open_fork|closefrom|
+lib/libtt/tt.c|monitor_list_fork|1|the list child|monitor_list_fork|closefrom|
+lib/libtt/tt.c|monitor_look_fork|1|the look child|monitor_look_fork|closefrom|
+lib/libtt/tt.c|monitor_rewrap_fork|1|the re-wrap child|monitor_rewrap_fork|closefrom|
+lib/libtt/tt.c|monitor_place_keys_fork|1|the make's key child|monitor_place_keys_fork|closefrom|
+lib/libsession/backup_vm.c|start|1|the backup VM's swm-vmm|start|closefrom|"
 
 # Each code line's fork, as file|function: comments are not code.
 sites() {
@@ -106,7 +107,7 @@ _IFS=$IFS
 IFS='
 '
 for _row in $TABLE; do
-	IFS='|' read -r _f _fn _c _sw _call _why <<EOF
+	IFS='|' read -r _f _fn _c _child _sw _call _why <<EOF
 $_row
 EOF
 	if [ "$_sw" = - ]; then
