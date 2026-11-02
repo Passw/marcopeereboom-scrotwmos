@@ -227,6 +227,62 @@ render_node() {
 	done
 }
 
+# chord_args <keysym> [modifier...]: wtype's words for a chord, _k the
+# key, _press and _release the modifiers -- wtype takes its arguments
+# in order, so the modifiers go down before the key and up after it.
+chord_args() {
+	_k="$1"; shift
+	_press=""
+	_release=""
+	for _m in "$@"; do
+		_press="$_press -M $_m"
+		_release="-m $_m $_release"
+	done
+}
+
+# leg_spawn <runtime dir> <display> <command...>, for "&" only: it
+# execs, so $! is the command itself and a stop stops what it means
+# to, not a subshell that would leave the command running.
+leg_spawn() {
+	_ls_dir="$1"; _ls_sock="$2"; shift 2
+	exec env -u DISPLAY WAYLAND_DISPLAY="$_ls_sock" \
+	    XDG_RUNTIME_DIR="$_ls_dir" "$@" 2>> "$_ls_dir/wm.log"
+}
+
+# shot <name> [<x0> <y0> <x1> <y1> [minpct]]: the suite's capture_png
+# <name>, for a person to look at; with a region, its capture_ppm into
+# $WORKDIR/shot.ppm until $PPM_REGION says the region renders (a
+# client needs time to map and draw), then the assert.  minpct
+# defaults to 50 (solid windows); terminal text on black needs ~1.
+shot() {
+	_name="$1"
+	shift
+	if [ $# -lt 4 ]; then
+		capture_png "$_name"
+		echo "  shot: $_name.png"
+		return 0
+	fi
+	_ok=0
+	_tries=0
+	while [ "$_tries" -lt 15 ]; do
+		capture_ppm
+		if "$PPM_REGION" "$WORKDIR/shot.ppm" "$@" \
+		    > "$WORKDIR/shot.txt" 2>&1; then
+			_ok=1
+			break
+		fi
+		_tries=$((_tries + 1))
+		sleep 1
+	done
+	capture_png "$_name"
+	if [ "$_ok" -eq 1 ]; then
+		pass "$_name renders"
+	else
+		cat "$WORKDIR/shot.txt" 2>/dev/null || true
+		fail "$_name region ($1,$2)-($3,$4) not as expected"
+	fi
+}
+
 tally_done() {
 	_ran=$((PASS + FAIL + SKIPPED))
 	echo ""

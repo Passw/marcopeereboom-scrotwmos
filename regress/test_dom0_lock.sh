@@ -112,14 +112,6 @@ wenv() {
 	    "$@" 2>> "$WORK/wm.log"
 }
 
-# leg_spawn <runtime dir> <display> <command...>, for "&" only: it
-# execs, so $! is the command itself and cleanup stops what it means
-# to, not a subshell that would leave the command running.
-leg_spawn() {
-	_ls_dir="$1"; _ls_sock="$2"; shift 2
-	exec env -u DISPLAY WAYLAND_DISPLAY="$_ls_sock" \
-	    XDG_RUNTIME_DIR="$_ls_dir" "$@" 2>> "$_ls_dir/wm.log"
-}
 # Does the compositor still answer, with no crash in its log?  A crash on
 # the event would pass a "nothing reached the window" assert by itself.
 answers() {

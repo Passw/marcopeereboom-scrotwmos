@@ -427,15 +427,9 @@ fi
 
 WL_SOCKET=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
 
+# key <keysym> [modifier...]: a chord, through the virtual keyboard.
 key() {
-	_k="$1"
-	shift
-	_press=""
-	_release=""
-	for _m in "$@"; do
-		_press="$_press -M $_m"
-		_release="-m $_m $_release"
-	done
+	chord_args "$@"
 	# shellcheck disable=SC2086 — deliberate word splitting.
 	# A dropped key is a setup failure, not an assert: fail() counts
 	# against a plan that has no slot for it, and an unbudgeted
@@ -457,35 +451,6 @@ capture_png() {
 	sudo env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$WL_SOCKET" \
 	    "$GRIM" -t png "$SHOTS/$1.png" 2>>"$LOG" || true
 	sudo chown "$(id -un)" "$SHOTS/$1.png" 2>/dev/null || true
-}
-
-shot() {
-	_name="$1"
-	shift
-	if [ $# -lt 4 ]; then
-		capture_png "$_name"
-		echo "  shot: $_name.png"
-		return 0
-	fi
-	_ok=0
-	_tries=0
-	while [ "$_tries" -lt 15 ]; do
-		capture_ppm
-		if "$PPM_REGION" "$WORKDIR/shot.ppm" "$@" \
-		    > "$WORKDIR/shot.txt" 2>&1; then
-			_ok=1
-			break
-		fi
-		_tries=$((_tries + 1))
-		sleep 1
-	done
-	capture_png "$_name"
-	if [ "$_ok" -eq 1 ]; then
-		pass "$_name renders"
-	else
-		cat "$WORKDIR/shot.txt" 2>/dev/null || true
-		fail "$_name region ($1,$2)-($3,$4) not as expected"
-	fi
 }
 
 # Poll the log for a marker; spawns land asynchronously.

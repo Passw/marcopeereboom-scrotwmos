@@ -189,12 +189,7 @@ SOCK=$(wl_socket "$WORK/wm.log" "$WORK" 100)
 
 # key <keysym> [modifier...]: a chord, through the virtual keyboard.
 key() {
-	_k="$1"; shift
-	_press=""; _release=""
-	for _m in "$@"; do
-		_press="$_press -M $_m"
-		_release="-m $_m $_release"
-	done
+	chord_args "$@"
 	# shellcheck disable=SC2086 -- the chord's words.
 	env -u DISPLAY WAYLAND_DISPLAY="$SOCK" XDG_RUNTIME_DIR="$WORK" \
 	    "$WTYPE" $_press -P "$_k" -p "$_k" $_release 2>> "$WORK/wtype.err"

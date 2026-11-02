@@ -81,14 +81,6 @@ leg_stop() {
 		LEG_PIDS=$(echo " $LEG_PIDS " | sed "s/ $_lp / /; s/^ *//; s/ *$//")
 	done
 }
-# leg_spawn <runtime dir> <display> <command...>, for "&" only: it
-# execs, so $! is the command itself and leg_stop stops what it means
-# to, not a subshell that would leave the command running.
-leg_spawn() {
-	_ls_dir="$1"; _ls_sock="$2"; shift 2
-	exec env -u DISPLAY WAYLAND_DISPLAY="$_ls_sock" \
-	    XDG_RUNTIME_DIR="$_ls_dir" "$@" 2>> "$_ls_dir/wm.log"
-}
 # leg_conf <dir>: the config a leg's own compositor runs on.
 leg_conf() {
 	cat > "$1/swm.conf" <<EOF2
@@ -110,18 +102,9 @@ fail() {
 	printf "  --- end log ---\n"
 }
 
-# Inject a key chord into the compositor via zwp_virtual_keyboard_v1.
-# key <keysym> [modifier...] — wtype processes arguments in order, so
-# modifiers must be pressed before the key and released after it.
+# key <keysym> [modifier...]: a chord, through the virtual keyboard.
 key() {
-	_k="$1"
-	shift
-	_press=""
-	_release=""
-	for _m in "$@"; do
-		_press="$_press -M $_m"
-		_release="-m $_m $_release"
-	done
+	chord_args "$@"
 	# shellcheck disable=SC2086 — deliberate word splitting.
 	env -u DISPLAY \
 	WAYLAND_DISPLAY="$WL_SOCKET" \
@@ -143,42 +126,6 @@ capture_png() {
 	WAYLAND_DISPLAY="$WL_SOCKET" \
 	XDG_RUNTIME_DIR="$WORKDIR" \
 	"$GRIM" -t png "$SHOTS/$1.png" 2>>"$WORKDIR/wm.log" || true
-}
-
-# Capture the rendered output.  Saves a PNG for human review and,
-# when a region is given, polls until the region renders (clients
-# need time to map and draw) before asserting.
-#   shot <name>                              capture only
-#   shot <name> <x0> <y0> <x1> <y1> [minpct] capture + assert region
-# minpct defaults to 50 (solid windows); terminal text on a black
-# background needs ~1.
-shot() {
-	_name="$1"
-	shift
-	if [ $# -lt 4 ]; then
-		capture_png "$_name"
-		echo "  shot: $_name.png"
-		return 0
-	fi
-	_ok=0
-	_tries=0
-	while [ "$_tries" -lt 15 ]; do
-		capture_ppm
-		if "$PPM_REGION" "$WORKDIR/shot.ppm" "$@" \
-		    > "$WORKDIR/shot.txt" 2>&1; then
-			_ok=1
-			break
-		fi
-		_tries=$((_tries + 1))
-		sleep 1
-	done
-	capture_png "$_name"
-	if [ "$_ok" -eq 1 ]; then
-		pass "$_name renders"
-	else
-		cat "$WORKDIR/shot.txt" 2>/dev/null || true
-		fail "$_name region ($1,$2)-($3,$4) not as expected"
-	fi
 }
 
 # ── Resolve absolute paths (driver-none requires absolute) ──────────
