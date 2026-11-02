@@ -38,9 +38,9 @@ export LC_ALL=C
 PLAN=3
 
 # file|function|forks|sweeping function|its call|why, when none
-TABLE="bin/swm-wl/main.c|bar_extra_setup|1|bar_extra_setup|closefrom|
-bin/swm-wl/main.c|action_spawn_custom|1|action_spawn_custom|closefrom|
-bin/swm-wl/main.c|search_start|1|search_start|closefrom|
+TABLE="bin/swm-wl/main.c|bar_extra_setup|1|child_begin|closefrom|
+bin/swm-wl/main.c|action_spawn_custom|1|child_begin|closefrom|
+bin/swm-wl/main.c|search_start|1|child_begin|closefrom|
 bin/swm-wl/stubs.c|autorun_spawn|1|-|-|close-on-exec only; dom0 as PID 1 runs no autorun
 lib/libsession/driver_none.c|none_create|1|-|-|the session daemon on the host, close-on-exec only
 lib/libsession/dbus.c|session_dbus_system_start|1|session_dbus_system_start|closefrom|

@@ -637,6 +637,56 @@ keybindreleased(struct swm_binding *bp, xcb_key_release_event_t *kre)
 }
 
 /*
+ * Whether a grabbed event is to reach the client once its binding has
+ * run: the binding says replay, and its action does not refuse it.
+ */
+static bool
+binding_replays(const struct swm_binding *bp)
+{
+	return ((bp->flags & BINDING_F_REPLAY) && bp->action < FN_INVALID &&
+	    !(actions[bp->action].flags & FN_F_NOREPLAY));
+}
+
+/*
+ * The binding's action run on screen s, the binding active while it
+ * runs: whether the event is then to reach the client.
+ */
+static bool
+binding_run(struct swm_binding *bp, struct swm_screen *s)
+{
+	struct swm_action	*ap = &actions[bp->action];
+
+	active_binding = bp;
+	if (bp->action == FN_SPAWN_CUSTOM)
+		spawn_custom(s, &ap->args, bp->spawn_name);
+	else if (action_funcs[bp->action])
+		action_funcs[bp->action](s, &ap->args, bp->num);
+	active_binding = NULL;
+	return (binding_replays(bp));
+}
+
+/*
+ * The grab that froze an event released, at the event's time: the event
+ * replayed to the client, or the queue unfrozen with it consumed.
+ */
+static void
+grab_allow(bool replay, bool pointer, xcb_timestamp_t when)
+{
+	uint8_t	mode;
+
+	if (replay) {
+		DNPRINTF(SWM_D_EVENT, "replaying\n");
+		mode = pointer ? XCB_ALLOW_REPLAY_POINTER :
+		    XCB_ALLOW_REPLAY_KEYBOARD;
+	} else {
+		DNPRINTF(SWM_D_EVENT, "unfreezing\n");
+		mode = pointer ? XCB_ALLOW_SYNC_POINTER :
+		    XCB_ALLOW_SYNC_KEYBOARD;
+	}
+	xcb_allow_events(conn, mode, when);
+}
+
+/*
  * keypress: handle XCB_KEY_PRESS events.
  *
  * Translates the keycode to a keysym, looks up the matching binding
@@ -646,7 +696,6 @@ keybindreleased(struct swm_binding *bp, xcb_key_release_event_t *kre)
 void
 keypress(xcb_key_press_event_t *e)
 {
-	struct swm_action	*ap;
 	struct swm_binding	*bp;
 	xcb_keysym_t		keysym;
 	bool			replay = true;
@@ -668,30 +717,10 @@ keypress(xcb_key_press_event_t *e)
 			goto out;
 	}
 
-	replay = bp->flags & BINDING_F_REPLAY;
-
-	ap = &actions[bp->action];
-
-	active_binding = bp;
-	if (bp->action == FN_SPAWN_CUSTOM)
-		spawn_custom(find_screen(e->root), &ap->args, bp->spawn_name);
-	else if (action_funcs[bp->action])
-		action_funcs[bp->action](find_screen(e->root), &ap->args,
-		    bp->num);
-	active_binding = NULL;
-
-	replay = replay && !(ap->flags & FN_F_NOREPLAY);
+	replay = binding_run(bp, find_screen(e->root));
 
 out:
-	if (replay) {
-		/* Replay event to event window. */
-		DNPRINTF(SWM_D_EVENT, "replaying\n");
-		xcb_allow_events(conn, XCB_ALLOW_REPLAY_KEYBOARD, e->time);
-	} else {
-		/* Unfreeze grab events. */
-		DNPRINTF(SWM_D_EVENT, "unfreezing\n");
-		xcb_allow_events(conn, XCB_ALLOW_SYNC_KEYBOARD, e->time);
-	}
+	grab_allow(replay, false, e->time);
 	xcb_flush(conn);
 
 	DNPRINTF(SWM_D_EVENT, "done\n");
@@ -706,7 +735,6 @@ out:
 void
 keyrelease(xcb_key_release_event_t *e)
 {
-	struct swm_action	*ap;
 	struct swm_binding	*bp;
 	xcb_keysym_t		keysym;
 
@@ -725,18 +753,7 @@ keyrelease(xcb_key_release_event_t *e)
 		/* Look for catch-all. */
 		bp = binding_lookup(SWM_MOD_ANY, KEYBIND, keysym);
 
-	if (bp && (ap = &actions[bp->action]) &&
-	    !(ap->flags & FN_F_NOREPLAY) &&
-	    bp->flags & BINDING_F_REPLAY) {
-		/* Replay event to event window. */
-		DNPRINTF(SWM_D_EVENT, "replaying\n");
-		xcb_allow_events(conn, XCB_ALLOW_REPLAY_KEYBOARD, e->time);
-	} else {
-		/* Unfreeze grab events. */
-		DNPRINTF(SWM_D_EVENT, "unfreezing\n");
-		xcb_allow_events(conn, XCB_ALLOW_SYNC_KEYBOARD, e->time);
-	}
-
+	grab_allow(bp != NULL && binding_replays(bp), false, e->time);
 	xcb_flush(conn);
 
 	DNPRINTF(SWM_D_EVENT, "done\n");
@@ -751,7 +768,6 @@ keyrelease(xcb_key_release_event_t *e)
 void
 buttonpress(xcb_button_press_event_t *e)
 {
-	struct swm_action	*ap;
 	struct swm_binding	*bp;
 	struct swm_win		*w;
 	xcb_window_t		winid;
@@ -785,31 +801,12 @@ buttonpress(xcb_button_press_event_t *e)
 
 	click_focus(find_screen(e->root), winid, e->root_x, e->root_y);
 
-	replay = bp->flags & BINDING_F_REPLAY;
-
-	ap = &actions[bp->action];
-
-	active_binding = bp;
-	if (bp->action == FN_SPAWN_CUSTOM)
-		spawn_custom(find_screen(e->root), &ap->args, bp->spawn_name);
-	else if (action_funcs[bp->action])
-		action_funcs[bp->action](find_screen(e->root), &ap->args,
-		    bp->num);
-	active_binding = NULL;
-
-	replay = replay && !(ap->flags & FN_F_NOREPLAY);
+	replay = binding_run(bp, find_screen(e->root));
 out:
 	/* Only release grabs on windows with grabs. */
 	if ((xinput2_raw && e->event == e->root) ||
 	    ((w = find_window(winid)) && X11_WIN(w)->id == e->event)) {
-		if (replay) {
-			DNPRINTF(SWM_D_EVENT, "replaying\n");
-			xcb_allow_events(conn, XCB_ALLOW_REPLAY_POINTER,
-			    e->time);
-		} else {
-			DNPRINTF(SWM_D_EVENT, "unfreezing\n");
-			xcb_allow_events(conn, XCB_ALLOW_SYNC_POINTER, e->time);
-		}
+		grab_allow(replay, true, e->time);
 	}
 
 	flush();
@@ -843,17 +840,7 @@ buttonrelease(xcb_button_release_event_t *e)
 			/* Look for catch-all. */
 			bp = binding_lookup(SWM_MOD_ANY, BTNBIND, e->detail);
 
-		if (bp && bp->flags & BINDING_F_REPLAY &&
-		    bp->action < FN_INVALID &&
-		    !(actions[bp->action].flags & FN_F_NOREPLAY)) {
-			DNPRINTF(SWM_D_EVENT, "replaying\n");
-			xcb_allow_events(conn, XCB_ALLOW_REPLAY_POINTER,
-			    e->time);
-		} else {
-			DNPRINTF(SWM_D_EVENT, "unfreezing\n");
-			xcb_allow_events(conn, XCB_ALLOW_SYNC_POINTER, e->time);
-		}
-
+		grab_allow(bp != NULL && binding_replays(bp), true, e->time);
 		xcb_flush(conn);
 	}
 

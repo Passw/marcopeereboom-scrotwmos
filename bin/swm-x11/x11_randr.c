@@ -179,6 +179,22 @@ get_randr_rotation_label(int rot)
 	return (label);
 }
 
+/*
+ * A region retired: its stack, bar and window gone, and it on the old
+ * region list for a later output to take back.
+ */
+static void
+region_retire(struct swm_screen *s, struct swm_region *r)
+{
+	free_stackable(X11_REGION(r)->st);
+	X11_REGION(r)->st = NULL;
+	bar_cleanup(r);
+	xcb_destroy_window(conn, X11_REGION(r)->id);
+	X11_REGION(r)->id = XCB_WINDOW_NONE;
+	TAILQ_REMOVE(&s->rl, r, entry);
+	TAILQ_INSERT_TAIL(&s->orl, r, entry);
+}
+
 void
 new_region(struct swm_screen *s, int16_t x, int16_t y, uint16_t w, uint16_t h,
     uint16_t rot)
@@ -203,13 +219,7 @@ new_region(struct swm_screen *s, int16_t x, int16_t y, uint16_t w, uint16_t h,
 			if (r->ws->r != NULL)
 				r->ws->old_r = r->ws->r;
 			r->ws->r = NULL;
-			free_stackable(X11_REGION(r)->st);
-			X11_REGION(r)->st = NULL;
-			bar_cleanup(r);
-			xcb_destroy_window(conn, X11_REGION(r)->id);
-			X11_REGION(r)->id = XCB_WINDOW_NONE;
-			TAILQ_REMOVE(&s->rl, r, entry);
-			TAILQ_INSERT_TAIL(&s->orl, r, entry);
+			region_retire(s, r);
 		}
 	}
 
@@ -332,13 +342,7 @@ scan_randr(struct swm_screen *s)
 	/* remove any old regions */
 	while ((r = TAILQ_FIRST(&s->rl)) != NULL) {
 		r->ws->old_r = r->ws->r = NULL;
-		free_stackable(X11_REGION(r)->st);
-		X11_REGION(r)->st = NULL;
-		bar_cleanup(r);
-		xcb_destroy_window(conn, X11_REGION(r)->id);
-		X11_REGION(r)->id = XCB_WINDOW_NONE;
-		TAILQ_REMOVE(&s->rl, r, entry);
-		TAILQ_INSERT_TAIL(&s->orl, r, entry);
+		region_retire(s, r);
 	}
 	outputs = 0;
 

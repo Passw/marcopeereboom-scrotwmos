@@ -483,29 +483,7 @@ xwayland_surface_unmap(struct wl_listener *listener, void *data)
 	(void)data;
 	ww = wl_container_of(listener, ww, unmap);
 
-	ww->w.mapped = false;
-
-	ftl_destroy_handle(ww);
-
-	/* Cancel interactive move/resize if this window is being grabbed. */
-	if (grab_win == ww)
-		end_interactive();
-
-	/* Tear down scene tree (borders are children, so NULL them). */
-	if (ww->scene_tree != NULL) {
-		int	i;
-		for (i = 0; i < 4; i++)
-			ww->border[i] = NULL;
-		wlr_scene_node_destroy(&ww->scene_tree->node);
-		ww->scene_tree = NULL;
-	}
-
-	/*
-	 * Reset cursor to default.  The exiting client may have set a
-	 * custom cursor surface via request_set_cursor; that surface is
-	 * destroyed with the client, leaving the cursor invisible.
-	 */
-	cursor_shape("default");
+	wl_win_unmapped(ww);
 
 	/*
 	 * Override-redirect: not in any lists.
@@ -536,20 +514,7 @@ xwayland_surface_unmap(struct wl_listener *listener, void *data)
 		return;
 	}
 
-	kill_refs(&ww->w);
-
-	/* Remove from iconified list if present. */
-	if (HIDDEN(&ww->w)) {
-		TAILQ_REMOVE(&s->iconified, &ww->w, iconify_entry);
-		ww->w.ewmh_flags &= ~SWM_F_HIDDEN;
-	}
-
-	seat_off_gone(ww);
-
-	win_remove(&ww->w);
-	ww->w.ws = NULL;
-
-	do_stack();
+	wl_win_leave(ww);
 }
 
 /* --- Surface destroy ----------------------------------------------------- */

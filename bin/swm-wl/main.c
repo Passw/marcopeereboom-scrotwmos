@@ -474,6 +474,27 @@ spawn_export_display(void)
 }
 
 /*
+ * A forked child's start: a session of its own, the signals the event
+ * loop blocks unblocked, the compositor's descriptors closed, the
+ * display in its environment.
+ */
+static void
+child_begin(void)
+{
+	sigset_t	set;
+
+	setsid();
+	sigemptyset(&set);
+	sigaddset(&set, SIGCHLD);
+	sigaddset(&set, SIGINT);
+	sigaddset(&set, SIGTERM);
+	sigaddset(&set, SIGHUP);
+	sigprocmask(SIG_UNBLOCK, &set, NULL);
+	closefrom(STDERR_FILENO + 1);
+	spawn_export_display();
+}
+
+/*
  * Tear down the pipe event source, fd, and pid after the bar-extra script
  * exits or the pipe errors out.  Shared by bar_extra_read() and
  * bar_extra_stop() to avoid three copies of the same cleanup.
@@ -554,7 +575,6 @@ bar_extra_stop(void)
 static void
 bar_extra_setup(void)
 {
-	sigset_t	 set;
 	int		 devnull, pfd[2];
 	pid_t		 pid;
 
@@ -602,19 +622,7 @@ bar_extra_setup(void)
 				close(devnull);
 		}
 
-		setsid();
-
-		/* Unblock signals inherited from the event loop. */
-		sigemptyset(&set);
-		sigaddset(&set, SIGCHLD);
-		sigaddset(&set, SIGINT);
-		sigaddset(&set, SIGTERM);
-		sigaddset(&set, SIGHUP);
-		sigprocmask(SIG_UNBLOCK, &set, NULL);
-
-		closefrom(STDERR_FILENO + 1);
-
-		spawn_export_display();
+		child_begin();
 		execl("/bin/sh", "sh", "-c", bar_argv[0], (char *)NULL);
 		warn("bar_action: exec");
 		_exit(1);
@@ -2004,8 +2012,12 @@ action_swap_main(void)
 	focus_view(WL_WIN(s->focus));
 }
 
+/*
+ * The focused window's main swapped with the next (or previous) main
+ * on its workspace, or to the list's head (or tail) past the last.
+ */
 static void
-action_swap_next(void)
+action_swap(bool next)
 {
 	struct swm_screen	*s = &wscr.base;
 	struct swm_win		*sw, *w;
@@ -2021,49 +2033,35 @@ action_swap_next(void)
 	swm_apply_unfocus(s->focus->ws, NULL, NULL);
 
 	w = sw = s->focus->main;
-	while ((w = TAILQ_NEXT(w, entry)) != NULL)
+	while ((w = next ? TAILQ_NEXT(w, entry) :
+	    TAILQ_PREV(w, swm_win_list, entry)) != NULL)
 		if (!HIDDEN(w) && win_main(w))
 			break;
 
 	TAILQ_REMOVE(&sw->ws->winlist, sw, entry);
-	if (w == NULL)
+	if (w == NULL && next)
 		TAILQ_INSERT_HEAD(&sw->ws->winlist, sw, entry);
-	else
+	else if (w == NULL)
+		TAILQ_INSERT_TAIL(&sw->ws->winlist, sw, entry);
+	else if (next)
 		TAILQ_INSERT_AFTER(&sw->ws->winlist, w, sw, entry);
+	else
+		TAILQ_INSERT_BEFORE(w, sw, entry);
 
 	do_stack();
 	focus_view(WL_WIN(s->focus));
 }
 
 static void
+action_swap_next(void)
+{
+	action_swap(true);
+}
+
+static void
 action_swap_prev(void)
 {
-	struct swm_screen	*s = &wscr.base;
-	struct swm_win		*sw, *w;
-
-	if (focused_win() == NULL)
-		return;
-
-	if (FULLSCREEN(s->focus))
-		return;
-	if (ws_maxstack(s->focus->ws))
-		return;
-
-	swm_apply_unfocus(s->focus->ws, NULL, NULL);
-
-	w = sw = s->focus->main;
-	while ((w = TAILQ_PREV(w, swm_win_list, entry)) != NULL)
-		if (!HIDDEN(w) && win_main(w))
-			break;
-
-	TAILQ_REMOVE(&sw->ws->winlist, sw, entry);
-	if (w == NULL)
-		TAILQ_INSERT_TAIL(&sw->ws->winlist, sw, entry);
-	else
-		TAILQ_INSERT_BEFORE(w, sw, entry);
-
-	do_stack();
-	focus_view(WL_WIN(s->focus));
+	action_swap(false);
 }
 
 /*
@@ -3714,20 +3712,9 @@ toolong:
 
 	if ((pid = fork()) == 0) {
 		struct swm_screen	*s = &wscr.base;
-		sigset_t		set;
 		char			wsbuf[16];
 
-		setsid();
-
-		sigemptyset(&set);
-		sigaddset(&set, SIGCHLD);
-		sigaddset(&set, SIGINT);
-		sigaddset(&set, SIGTERM);
-		sigaddset(&set, SIGHUP);
-		sigprocmask(SIG_UNBLOCK, &set, NULL);
-
-		closefrom(STDERR_FILENO + 1);
-		spawn_export_display();
+		child_begin();
 
 		/* Set _SWM_WS so spawned apps land on the current ws. */
 		if (s->r_focus != NULL && s->r_focus->ws != NULL) {
@@ -4286,9 +4273,6 @@ search_start(const char *spawn_name, int stdin_pipe[2], int stdout_pipe[2])
 
 	if (pid == 0) {
 		/* Child. */
-		sigset_t	set;
-
-		setsid();
 		if (dup2(stdin_pipe[0], STDIN_FILENO) == -1)
 			_exit(1);
 		if (dup2(stdout_pipe[1], STDOUT_FILENO) == -1)
@@ -4309,16 +4293,7 @@ search_start(const char *spawn_name, int stdin_pipe[2], int stdout_pipe[2])
 				_exit(1);
 		}
 
-		sigemptyset(&set);
-		sigaddset(&set, SIGCHLD);
-		sigaddset(&set, SIGINT);
-		sigaddset(&set, SIGTERM);
-		sigaddset(&set, SIGHUP);
-		sigprocmask(SIG_UNBLOCK, &set, NULL);
-
-		closefrom(STDERR_FILENO + 1);
-
-		spawn_export_display();
+		child_begin();
 		execvp(real_args[0], real_args);
 		/*
 		 * Said, the way spawn_custom says it.  A search that
@@ -4392,6 +4367,29 @@ action_name_workspace(void)
 }
 
 /*
+ * The list a search of kind action reads, as a stream to write it on:
+ * NULL with no search started.
+ */
+static FILE *
+search_list(enum search_action action)
+{
+	FILE	*f;
+	int	 stdin_pipe[2], stdout_pipe[2];
+
+	search_resp_action = action;
+	if (search_start("search", stdin_pipe, stdout_pipe) < 0)
+		return (NULL);
+	if ((f = fdopen(stdin_pipe[1], "w")) == NULL) {
+		warn("search: fdopen");
+		close(stdin_pipe[1]);
+		if (search_pid > 0)
+			kill(search_pid, SIGTERM);
+		search_cleanup();
+	}
+	return (f);
+}
+
+/*
  * action_search_win: list all managed windows via dmenu and focus the
  * one selected.
  */
@@ -4400,23 +4398,11 @@ action_search_win(void)
 {
 	struct swm_screen	*s = &wscr.base;
 	struct swm_win		*w;
-	int			 stdin_pipe[2], stdout_pipe[2];
 	FILE			*f;
 	int			 idx = 0;
 
-	search_resp_action = SEARCH_WIN;
-	if (search_start("search", stdin_pipe, stdout_pipe) < 0)
+	if ((f = search_list(SEARCH_WIN)) == NULL)
 		return;
-
-	f = fdopen(stdin_pipe[1], "w");
-	if (f == NULL) {
-		warn("search: fdopen");
-		close(stdin_pipe[1]);
-		if (search_pid > 0)
-			kill(search_pid, SIGTERM);
-		search_cleanup();
-		return;
-	}
 
 	TAILQ_FOREACH(w, &s->managed, manage_entry) {
 		if (HIDDEN(w))
@@ -4438,23 +4424,11 @@ action_search_workspace(void)
 {
 	struct swm_screen	*s = &wscr.base;
 	struct swm_workspace	*ws;
-	int			 stdin_pipe[2], stdout_pipe[2];
 	FILE			*f;
 	int			 i;
 
-	search_resp_action = SEARCH_WORKSPACE;
-	if (search_start("search", stdin_pipe, stdout_pipe) < 0)
+	if ((f = search_list(SEARCH_WORKSPACE)) == NULL)
 		return;
-
-	f = fdopen(stdin_pipe[1], "w");
-	if (f == NULL) {
-		warn("search: fdopen");
-		close(stdin_pipe[1]);
-		if (search_pid > 0)
-			kill(search_pid, SIGTERM);
-		search_cleanup();
-		return;
-	}
 
 	for (i = 0; i < workspace_limit; i++) {
 		ws = workspace_lookup(s, i);
@@ -4809,6 +4783,24 @@ relay_handle_focus_change(struct wlr_surface *new_focus)
 	}
 }
 
+/* The client's content type and surrounding text, to the input method. */
+static void
+text_input_relay(struct text_input *ti)
+{
+	if (ti->wlr_ti->current.features &
+	    WLR_TEXT_INPUT_V3_FEATURE_CONTENT_TYPE)
+		wlr_input_method_v2_send_content_type(active_input_method,
+		    ti->wlr_ti->current.content_type.hint,
+		    ti->wlr_ti->current.content_type.purpose);
+	if (ti->wlr_ti->current.features &
+	    WLR_TEXT_INPUT_V3_FEATURE_SURROUNDING_TEXT)
+		wlr_input_method_v2_send_surrounding_text(active_input_method,
+		    ti->wlr_ti->current.surrounding.text != NULL ?
+		    ti->wlr_ti->current.surrounding.text : "",
+		    ti->wlr_ti->current.surrounding.cursor,
+		    ti->wlr_ti->current.surrounding.anchor);
+}
+
 /*
  * text_input_v3 enable: client wants to start text input.
  * Forward to the input method if one is connected.
@@ -4826,20 +4818,7 @@ text_input_enable_handler(struct wl_listener *listener, void *data)
 
 	wlr_input_method_v2_send_activate(active_input_method);
 
-	/* Forward content type and surrounding text. */
-	if (ti->wlr_ti->current.features &
-	    WLR_TEXT_INPUT_V3_FEATURE_CONTENT_TYPE)
-		wlr_input_method_v2_send_content_type(active_input_method,
-		    ti->wlr_ti->current.content_type.hint,
-		    ti->wlr_ti->current.content_type.purpose);
-
-	if (ti->wlr_ti->current.features &
-	    WLR_TEXT_INPUT_V3_FEATURE_SURROUNDING_TEXT)
-		wlr_input_method_v2_send_surrounding_text(active_input_method,
-		    ti->wlr_ti->current.surrounding.text != NULL ?
-		    ti->wlr_ti->current.surrounding.text : "",
-		    ti->wlr_ti->current.surrounding.cursor,
-		    ti->wlr_ti->current.surrounding.anchor);
+	text_input_relay(ti);
 
 	wlr_input_method_v2_send_done(active_input_method);
 }
@@ -4861,22 +4840,10 @@ text_input_commit_handler(struct wl_listener *listener, void *data)
 	if (!ti->wlr_ti->current_enabled)
 		return;
 
-	if (ti->wlr_ti->current.features &
-	    WLR_TEXT_INPUT_V3_FEATURE_SURROUNDING_TEXT)
-		wlr_input_method_v2_send_surrounding_text(active_input_method,
-		    ti->wlr_ti->current.surrounding.text != NULL ?
-		    ti->wlr_ti->current.surrounding.text : "",
-		    ti->wlr_ti->current.surrounding.cursor,
-		    ti->wlr_ti->current.surrounding.anchor);
+	text_input_relay(ti);
 
 	wlr_input_method_v2_send_text_change_cause(active_input_method,
 	    ti->wlr_ti->current.text_change_cause);
-
-	if (ti->wlr_ti->current.features &
-	    WLR_TEXT_INPUT_V3_FEATURE_CONTENT_TYPE)
-		wlr_input_method_v2_send_content_type(active_input_method,
-		    ti->wlr_ti->current.content_type.hint,
-		    ti->wlr_ti->current.content_type.purpose);
 
 	/* Position the IM popup via cursor rectangle. */
 	if ((ti->wlr_ti->current.features &
@@ -8227,31 +8194,19 @@ seat_off_gone(struct wl_win *ww)
 	}
 }
 
-static void
-xdg_toplevel_unmap(struct wl_listener *listener, void *data)
+/*
+ * A window unmapped: its foreign-toplevel handle and any grab on it
+ * gone, its scene tree destroyed with the borders in it, and the
+ * cursor back to default -- the client may have set its own, and that
+ * surface dies with the client, which would leave the cursor invisible.
+ */
+void
+wl_win_unmapped(struct wl_win *ww)
 {
-	struct wl_win		*ww;
-	struct swm_screen	*s = &wscr.base;
-
-	(void)data;
-	ww = wl_container_of(listener, ww, unmap);
-
 	ww->w.mapped = false;
-
-	kill_refs(&ww->w);
 	ftl_destroy_handle(ww);
-
-	/* Cancel interactive move/resize if this window is being grabbed. */
 	if (grab_win == ww)
 		end_interactive();
-
-	/* Remove from iconified list if present. */
-	if (HIDDEN(&ww->w)) {
-		TAILQ_REMOVE(&s->iconified, &ww->w, iconify_entry);
-		ww->w.ewmh_flags &= ~SWM_F_HIDDEN;
-	}
-
-	/* Destroy scene tree (borders are children, so NULL them). */
 	if (ww->scene_tree != NULL) {
 		int	i;
 		for (i = 0; i < 4; i++)
@@ -8259,20 +8214,38 @@ xdg_toplevel_unmap(struct wl_listener *listener, void *data)
 		wlr_scene_node_destroy(&ww->scene_tree->node);
 		ww->scene_tree = NULL;
 	}
-
-	/*
-	 * Reset cursor to default.  The exiting client may have set a
-	 * custom cursor surface via request_set_cursor; that surface is
-	 * destroyed with the client, leaving the cursor invisible.
-	 */
 	cursor_shape("default");
+}
 
+/*
+ * A managed window off its workspace: every reference to it dropped,
+ * the iconified list without it, the seat moved on, the layout redone.
+ */
+void
+wl_win_leave(struct wl_win *ww)
+{
+	struct swm_screen	*s = &wscr.base;
+
+	kill_refs(&ww->w);
+	if (HIDDEN(&ww->w)) {
+		TAILQ_REMOVE(&s->iconified, &ww->w, iconify_entry);
+		ww->w.ewmh_flags &= ~SWM_F_HIDDEN;
+	}
 	seat_off_gone(ww);
-
 	win_remove(&ww->w);
 	ww->w.ws = NULL;
-
 	do_stack();
+}
+
+static void
+xdg_toplevel_unmap(struct wl_listener *listener, void *data)
+{
+	struct wl_win	*ww;
+
+	(void)data;
+	ww = wl_container_of(listener, ww, unmap);
+	wl_win_unmapped(ww);
+	wl_win_leave(ww);
 }
 
 static void

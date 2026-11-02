@@ -304,6 +304,8 @@ void	end_interactive(void);
 void	wl_win_gone(struct wl_win *);
 void	wl_win_free(struct wl_win *);
 void	seat_off_gone(struct wl_win *);
+void	wl_win_unmapped(struct wl_win *);
+void	wl_win_leave(struct wl_win *);
 void	ftl_create_handle(struct wl_win *);
 void	ftl_destroy_handle(struct wl_win *);
 void	ftl_update_title(struct wl_win *);

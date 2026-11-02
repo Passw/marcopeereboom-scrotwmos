@@ -72,10 +72,6 @@ extern const char	*buildstr;
 /* ---- Globals from the X11 backend -------------------------------------- */
 
 extern bool		debug_enabled;
-extern int		search_resp_action;
-extern pid_t		searchpid;
-extern int		select_list_pipe[2];
-extern int		select_resp_pipe[2];
 
 /* Layout table and order. */
 
@@ -2294,21 +2290,14 @@ free_toggle(struct swm_screen *s, union swm_arg *args, int flags)
 }
 
 /*
- * below_toggle — toggle below state (BELOW flag).
+ * The window's EWMH state flag toggled, and everything that follows
+ * from it: its state and actions told to it, its layer, the stack, the
+ * layout, the mapping, its focus kept, the pointer on it.
  */
-void
-below_toggle(struct swm_screen *s, union swm_arg *args, int flags)
+static void
+state_toggle(struct swm_screen *s, struct swm_win *win, uint32_t flag)
 {
-	struct swm_win		*win;
-
-	(void)args;
-	(void)flags;
-
-	win = s->focus;
-	if (win == NULL)
-		return;
-
-	ewmh_apply_flags(win, win->ewmh_flags ^ SWM_F_BELOW);
+	ewmh_apply_flags(win, win->ewmh_flags ^ flag);
 	ewmh_update_wm_state(win);
 	ewmh_update_actions(win);
 	update_win_layer_related(win);
@@ -2323,6 +2312,24 @@ below_toggle(struct swm_screen *s, union swm_arg *args, int flags)
 
 	center_pointer(win->ws->r);
 	flush();
+}
+
+/*
+ * below_toggle — toggle below state (BELOW flag).
+ */
+void
+below_toggle(struct swm_screen *s, union swm_arg *args, int flags)
+{
+	struct swm_win		*win;
+
+	(void)args;
+	(void)flags;
+
+	win = s->focus;
+	if (win == NULL)
+		return;
+
+	state_toggle(s, win, SWM_F_BELOW);
 	DNPRINTF(SWM_D_MISC, "done\n");
 }
 
@@ -2346,21 +2353,7 @@ fullscreen_toggle(struct swm_screen *s, union swm_arg *args, int flags)
 	if (WINDOCK(win) || WINDESKTOP(win))
 		return;
 
-	ewmh_apply_flags(win, win->ewmh_flags ^ SWM_F_FULLSCREEN);
-	ewmh_update_wm_state(win);
-	ewmh_update_actions(win);
-	update_win_layer_related(win);
-
-	refresh_stack(s);
-	update_stacking(s);
-	stack(win->ws->r);
-	update_mapping(s);
-
-	if (win == win->ws->focus)
-		focus_win(s, win);
-
-	center_pointer(win->ws->r);
-	flush();
+	state_toggle(s, win, SWM_F_FULLSCREEN);
 	DNPRINTF(SWM_D_MISC, "done\n");
 }
 
@@ -2515,6 +2508,39 @@ iconify(struct swm_screen *s, union swm_arg *args, int flags)
 }
 
 /*
+ * The list a search of kind action reads, as a stream to write it on:
+ * the search program started on region r, or NULL with none started.
+ */
+static FILE *
+search_list(struct swm_region *r, union swm_arg *args, int action)
+{
+	FILE	*lfile;
+
+	search_r = r;
+	search_resp_action = action;
+	spawn_select(r, args, "search", &searchpid);
+	if ((lfile = fdopen(select_list_pipe[1], "w")) == NULL) {
+		close(select_list_pipe[1]);
+		if (searchpid > 0)
+			kill(searchpid, SIGTERM);
+		searchpid = 0;
+		search_resp_action = SWM_SEARCH_NONE;
+	}
+	return (lfile);
+}
+
+/* One line of uniconify's list: the window's name, then its id. */
+static void
+iconified_line(FILE *lfile, struct swm_win *win)
+{
+	char	*name;
+
+	name = get_win_name(X11_WIN(win)->id);
+	fprintf(lfile, "%s.%u\n", name, X11_WIN(win)->id);
+	free(name);
+}
+
+/*
  * uniconify — uniconify via dmenu selection.
  */
 void
@@ -2523,7 +2549,6 @@ uniconify(struct swm_screen *s, union swm_arg *args, int flags)
 	struct swm_region	*r;
 	struct swm_win		*win;
 	FILE			*lfile;
-	char			*name;
 	int			count = 0;
 
 	(void)flags;
@@ -2542,57 +2567,30 @@ uniconify(struct swm_screen *s, union swm_arg *args, int flags)
 	if (count == 0)
 		return;
 
-	search_r = r;
-	search_resp_action = SWM_SEARCH_UNICONIFY;
-
-	spawn_select(r, args, "search", &searchpid);
-
-	if ((lfile = fdopen(select_list_pipe[1], "w")) == NULL) {
-		close(select_list_pipe[1]);
-		if (searchpid > 0)
-			kill(searchpid, SIGTERM);
-		searchpid = 0;
-		search_resp_action = SWM_SEARCH_NONE;
+	if ((lfile = search_list(r, args, SWM_SEARCH_UNICONIFY)) == NULL)
 		return;
-	}
 
 	switch (uniconify_order) {
 	case SWM_ORDER_WORKSPACE:
 		/* Current workspace wins. */
 		TAILQ_FOREACH(win, &r->ws->winlist, entry)
-			if (HIDDEN(win)) {
-				name = get_win_name(X11_WIN(win)->id);
-				fprintf(lfile, "%s.%u\n", name,
-				    X11_WIN(win)->id);
-				free(name);
-			}
+			if (HIDDEN(win))
+				iconified_line(lfile, win);
 		/* Tack on 'free' wins. */
 		TAILQ_FOREACH(win, &s->r->ws->winlist, entry)
-			if (HIDDEN(win)) {
-				name = get_win_name(X11_WIN(win)->id);
-				fprintf(lfile, "%s.%u\n", name,
-				    X11_WIN(win)->id);
-				free(name);
-			}
+			if (HIDDEN(win))
+				iconified_line(lfile, win);
 		break;
 	case SWM_ORDER_EARLIEST:
 		TAILQ_FOREACH_REVERSE(win, &s->iconified, swm_win_list,
 		    iconify_entry)
-			if (win_free(win) || win->ws == r->ws) {
-				name = get_win_name(X11_WIN(win)->id);
-				fprintf(lfile, "%s.%u\n", name,
-				    X11_WIN(win)->id);
-				free(name);
-			}
+			if (win_free(win) || win->ws == r->ws)
+				iconified_line(lfile, win);
 		break;
 	case SWM_ORDER_LATEST:
 		TAILQ_FOREACH(win, &s->iconified, iconify_entry)
-			if (win_free(win) || win->ws == r->ws) {
-				name = get_win_name(X11_WIN(win)->id);
-				fprintf(lfile, "%s.%u\n", name,
-				    X11_WIN(win)->id);
-				free(name);
-			}
+			if (win_free(win) || win->ws == r->ws)
+				iconified_line(lfile, win);
 		break;
 	default:
 		DNPRINTF(SWM_D_MISC, "uniconify order invalid: %d\n",
@@ -3242,19 +3240,8 @@ search_workspace(struct swm_screen *s, union swm_arg *args, int flags)
 	if ((r = get_current_region(s)) == NULL)
 		return;
 
-	search_r = r;
-	search_resp_action = SWM_SEARCH_SEARCH_WORKSPACE;
-
-	spawn_select(r, args, "search", &searchpid);
-
-	if ((lfile = fdopen(select_list_pipe[1], "w")) == NULL) {
-		close(select_list_pipe[1]);
-		if (searchpid > 0)
-			kill(searchpid, SIGTERM);
-		searchpid = 0;
-		search_resp_action = SWM_SEARCH_NONE;
+	if ((lfile = search_list(r, args, SWM_SEARCH_SEARCH_WORKSPACE)) == NULL)
 		return;
-	}
 
 	for (i = 0; i < workspace_limit; ++i) {
 		ws = workspace_lookup(s, i);
@@ -3430,19 +3417,8 @@ search_win(struct swm_screen *s, union swm_arg *args, int flags)
 	if ((r = get_current_region(s)) == NULL)
 		return;
 
-	search_r = r;
-	search_resp_action = SWM_SEARCH_SEARCH_WINDOW;
-
-	spawn_select(r, args, "search", &searchpid);
-
-	if ((lfile = fdopen(select_list_pipe[1], "w")) == NULL) {
-		close(select_list_pipe[1]);
-		if (searchpid > 0)
-			kill(searchpid, SIGTERM);
-		searchpid = 0;
-		search_resp_action = SWM_SEARCH_NONE;
+	if ((lfile = search_list(r, args, SWM_SEARCH_SEARCH_WINDOW)) == NULL)
 		return;
-	}
 
 	i = 1;
 	if (!search_win_list(lfile, r->ws, &i) ||

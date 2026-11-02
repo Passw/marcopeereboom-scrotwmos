@@ -474,13 +474,37 @@ print_strut(struct swm_strut *st)
 	    st->bottom_end_x);
 }
 
+/*
+ * The window's strut from the atom's property of n cardinals, or NULL:
+ * the struct's fields lie in the property's order (x11.h), the four
+ * edges, then the partial's eight extents.
+ */
+static struct swm_strut *
+strut_read(struct swm_win *win, int atom, uint32_t n)
+{
+	xcb_get_property_reply_t	*r;
+	struct swm_strut		*srt = NULL;
+
+	r = xcb_get_property_reply(conn, xcb_get_property(conn, 0,
+	    X11_WIN(win)->id, ewmh[atom].atom, XCB_ATOM_CARDINAL, 0, n),
+	    NULL);
+	if (r != NULL && r->format == 32 && r->length == n) {
+		if ((srt = calloc(1, sizeof(*srt))) == NULL)
+			err(1, "ewmh_get_strut: calloc");
+		memcpy(&srt->left, xcb_get_property_value(r),
+		    n * sizeof(uint32_t));
+		srt->win = win;
+		if (swm_debug)
+			print_strut(srt);
+	}
+	free(r);
+	return (srt);
+}
+
 void
 ewmh_get_strut(struct swm_win *win)
 {
-	xcb_get_property_cookie_t	c;
-	xcb_get_property_reply_t	*r;
-	struct swm_strut		*srt = NULL;
-	uint32_t			*pv;
+	struct swm_strut		*srt;
 
 	if (win == NULL)
 		return;
@@ -492,59 +516,13 @@ ewmh_get_strut(struct swm_win *win)
 		X11_WIN(win)->strut = NULL;
 	}
 
-	/* _NET_WM_STRUT_PARTIAL: CARDINAL[12]/32 */
-	c = xcb_get_property(conn, 0, X11_WIN(win)->id,
-	    ewmh[_NET_WM_STRUT_PARTIAL].atom, XCB_ATOM_CARDINAL, 0, 12);
-	r = xcb_get_property_reply(conn, c, NULL);
-	if (r && r->format == 32 && r->length == 12) {
-		if ((srt = calloc(1, sizeof(*srt))) == NULL)
-			err(1, "ewmh_get_strut: calloc");
-
-		pv = xcb_get_property_value(r);
-		srt->left = pv[0];
-		srt->right = pv[1];
-		srt->top = pv[2];
-		srt->bottom = pv[3];
-		srt->left_start_y = pv[4];
-		srt->left_end_y = pv[5];
-		srt->right_start_y = pv[6];
-		srt->right_end_y = pv[7];
-		srt->top_start_x = pv[8];
-		srt->top_end_x = pv[9];
-		srt->bottom_start_x = pv[10];
-		srt->bottom_end_x = pv[11];
-		srt->win = win;
-
-		if (swm_debug)
-			print_strut(srt);
-	} else {
-		free(r);
-		/* _NET_WM_STRUT: CARDINAL[4]/32 */
-		c = xcb_get_property(conn, 0, X11_WIN(win)->id,
-		    ewmh[_NET_WM_STRUT].atom, XCB_ATOM_CARDINAL, 0, 4);
-		r = xcb_get_property_reply(conn, c, NULL);
-		if (r && r->format == 32 && r->length == 4) {
-			if ((srt = calloc(1, sizeof(*srt))) == NULL)
-				err(1, "ewmh_get_strut: calloc");
-
-			pv = xcb_get_property_value(r);
-			srt->left = pv[0];
-			srt->right = pv[1];
-			srt->top = pv[2];
-			srt->bottom = pv[3];
-			srt->win = win;
-
-			if (swm_debug)
-				print_strut(srt);
-		}
-	}
-
+	/* _NET_WM_STRUT_PARTIAL: CARDINAL[12]/32, else _NET_WM_STRUT: [4]. */
+	if ((srt = strut_read(win, _NET_WM_STRUT_PARTIAL, 12)) == NULL)
+		srt = strut_read(win, _NET_WM_STRUT, 4);
 	if (srt) {
 		X11_WIN(win)->strut = srt;
 		SLIST_INSERT_HEAD(&X11_SCREEN(win->s)->struts, srt, entry);
 	}
-
-	free(r);
 }
 
 /*
