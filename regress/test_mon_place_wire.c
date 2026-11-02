@@ -262,6 +262,7 @@ agent(int fd, int get, int how, int log)
 #define FAULT_FLIP	1000
 #define FAULT_DROP	1001
 #define FAULT_CACHE	1002
+#define FAULT_CARRIED	1003	/* a COPY's data .part, byte 0 changed after */
 #define FAULTS_MAX	4
 struct fault {
 	uint16_t	 type;
@@ -294,6 +295,25 @@ fault_of(struct fault *f, uint16_t type, const char *name)
 		    f[i].name[0] == '\0' || strcmp(f[i].name, name) == 0))
 			return (&f[i]);
 	return (NULL);
+}
+
+/* A COPY's data .part, its first byte changed. */
+static void
+flip_data(int dfd, const char *name, const char *part)
+{
+	char	n[BACKUP_NAME_MAX + BACKUP_PART_LEN + 16];
+	uint8_t	b;
+	int	fd;
+
+	(void)snprintf(n, sizeof(n), "%s.%s.part", name, part);
+	if ((fd = openat(dfd, n, O_RDWR)) < 0)
+		return;
+	if (pread(fd, &b, 1, 0) == 1) {
+		b ^= 0xff;
+		(void)pwrite(fd, &b, 1, 0);
+	}
+	(void)fsync(fd);
+	(void)close(fd);
 }
 
 /* A COPY's manifest .part, its last byte changed: a write the disk lost. */
@@ -367,8 +387,10 @@ pagent_cmd(int fd, int dfd, int src, int *lock, uint16_t type, uint8_t *pl,
 		code = place_write(dfd, src, &c, (const void *)(pl + sizeof(c)),
 		    pl + sizeof(c) + (size_t)c.nranges *
 		    sizeof(struct backup_range), part, &written);
-		if (code == BACKUP_OK && flip)
+		if (code == BACKUP_OK && flip == 1)
 			flip_man(dfd, c.name, part);
+		if (code == BACKUP_OK && flip == 2)
+			flip_data(dfd, c.name, part);
 		(void)reply(fd, code, 0, written, part, code == BACKUP_OK ?
 		    sizeof(part) : 0);
 		break;
@@ -430,11 +452,12 @@ pagent(int fd, int dfd, int src, struct fault *f, int log)
 				    clen);
 				continue;
 			}
-			if (hit->code != FAULT_FLIP) {
+			if (hit->code != FAULT_FLIP &&
+			    hit->code != FAULT_CARRIED) {
 				(void)reply(fd, hit->code, 0, 0, NULL, 0);
 				continue;
 			}
-			flip = 1;
+			flip = hit->code == FAULT_FLIP ? 1 : 2;
 		}
 		pagent_cmd(fd, dfd, src, &lock, h.type, pl, h.len, buf, flip);
 	}
@@ -1327,6 +1350,23 @@ place_rows(void)
 	hdr_rows();
 	make_rows();
 
+	/*
+	 * A delta's file, byte 0 not the base's and no run of the copy there,
+	 * as a VM that reflinked something else leaves it: found, unpublished.
+	 */
+	(void)pwrite(hfd, "c", 1, 3 << 20);
+	rig_init(&r, PLACE_JOB_COPY, -1);
+	r.f[0] = (struct fault){ BACKUP_COPY, "", FAULT_CARRIED, 1 };
+	rc = pjob(&r, PLACE_JOB_COPY, 38);
+	tally_check(rc == PLACE_DAMAGED && !r.o.whole && strstr(r.o.why,
+	    "did not read back") != NULL && !sent_has(r.sent, r.nsent,
+	    BACKUP_PUBLISH), "carried: a chunk the delta carried is not the "
+	    "base's: found, nothing published");
+	rig_init(&r, PLACE_JOB_COPY, -1);
+	rc = pjob(&r, PLACE_JOB_COPY, 39);
+	tally_check(rc == PLACE_COPIED && copy_is(39),
+	    "carried: the next copy made");
+
 	/* The manifest's .part read back before the publish. */
 	rig_init(&r, PLACE_JOB_COPY, -1);
 	r.f[0] = (struct fault){ BACKUP_COPY, "", FAULT_FLIP, 1 };
@@ -1559,7 +1599,7 @@ main(void)
 	time_t		t0;
 	int		rc, pfd;
 
-	tally_plan(64);
+	tally_plan(66);
 	printf("the copy child against an agent of the test's own:\n");
 	(void)signal(SIGPIPE, SIG_IGN);
 	cage_test();

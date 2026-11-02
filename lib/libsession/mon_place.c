@@ -93,7 +93,7 @@ struct work {
 	size_t			 nruns, runcap;
 	int			 coarse;	/* the runs at chunk grain */
 	uint8_t			*chunks;	/* the new hashes, dense */
-	uint8_t			*touched;	/* a chunk the copy rewrote */
+	uint8_t			*touched;	/* a chunk to read back */
 	/* The new manifest: its plaintext, parsed back, and sealed. */
 	uint8_t			*pt, *sealed;
 	size_t			 ptlen, slen;
@@ -647,6 +647,42 @@ ranges_whole(struct work *w)
 	for (i = 0; i < w->nruns; i++)
 		if (range_add(w, w->runs[2 * i], w->runs[2 * i + 1], 1) != 0)
 			return (-1);
+	return (0);
+}
+
+/*
+ * A delta's carried chunks drawn at random into w->touched, so the read
+ * back before publish holds some to the manifest too: the rest of the
+ * file is what the agent reflinked as the base, and a VM that reflinked
+ * something else would otherwise publish a copy the manifest does not
+ * describe.  It cannot tell which it will be asked for.  All of them when
+ * there are PLACE_CARRIED_READ or fewer.  0, or -1: no randomness.
+ */
+#define PLACE_CARRIED_READ	16
+static int
+carried_draw(struct work *w)
+{
+	static const uint8_t	 hole[KEYS_CHUNK_HASH_LEN];
+	uint64_t		 c, n = 0, left, r;
+	int			 i;
+
+	if (!w->have_base)
+		return (0);
+#define CARRIED(c) (!w->touched[c] && memcmp(w->chunks + (c) * \
+	    KEYS_CHUNK_HASH_LEN, hole, sizeof(hole)) != 0)
+	for (c = 0; c < w->nchunks; c++)
+		if (CARRIED(c))
+			n++;
+	for (i = 0; i < PLACE_CARRIED_READ && n > 0; i++, n--) {
+		if (getentropy(&r, sizeof(r)) != 0)
+			return (-1);
+		left = r % n;
+		for (c = 0; c < w->nchunks; c++)
+			if (CARRIED(c) && left-- == 0)
+				break;
+		w->touched[c] = 1;
+	}
+#undef CARRIED
 	return (0);
 }
 
@@ -1281,6 +1317,8 @@ copy(struct work *w)
 	    NULL || (w->touched = calloc((size_t)w->nchunks + 1, 1)) == NULL ||
 	    hash_chunks(w) != 0)
 		return (end(w, PLACE_FAILED, "the point's chunks"));
+	if (carried_draw(w) != 0)
+		return (end(w, PLACE_FAILED, "the point's chunks"));
 	if (manifest_make(w, name) != 0 || (uint64_t)w->nr * sizeof(*w->r) +
 	    w->slen + sizeof(bc) > BACKUP_PAYLOAD_MAX)
 		return (end(w, PLACE_FAILED, "the manifest"));
@@ -1298,8 +1336,9 @@ copy(struct work *w)
 		return (end(w, code_of(rc), NULL));
 	/*
 	 * What it wrote, off the place, nothing cached: each chunk it
-	 * rewrote, against the new manifest; then the sealed manifest,
-	 * byte for byte, which every later copy and restore opens.
+	 * rewrote and the carried ones drawn, against the new manifest;
+	 * then the sealed manifest, byte for byte, which every later copy
+	 * and restore opens.
 	 */
 	(void)snprintf(pn, sizeof(pn), "%s.%s.part", name, part);
 	if ((bad = check_chunks(w, pn, &w->nm, w->nruns_le, w->nhashes,
