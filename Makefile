@@ -1995,11 +1995,14 @@ $(MUSL_GFXVM): $(MUSL_PREFIX_DONE) $(GFX_SRCS) Makefile \
 
 musl-gfxvm: $(MUSL_GFXVM)
 
-# The gfx VM's image takes it (kernel's initramfs-gfxvm.list), copied only
-# when it changes, as the agent is.
+# The gfx VM's image takes it (kernel's initramfs-gfxvm.list), stripped and
+# written only when it changes, as the agent is: its libraries are built
+# with the tree's -g, and 139 MB of debug info is no part of the image.
 $(KOUT)/vmm-gfx: $(MUSL_GFXVM)
 	$(static_check)
-	$(copy_changed)
+	mkdir -p $(@D)
+	objcopy --strip-all $< $@.tmp
+	if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv $@.tmp $@; fi
 
 # vmm-gfx on this box's Intel display GPU, on i915 (regress/test_vgfx_hw.c,
 # built beside it): the real binary in a root of the render node alone,

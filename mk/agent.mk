@@ -550,6 +550,8 @@ define NCTX_BUILD
 	mkdir -p $(NCTX)/tree/nctx-mesa/lib/gbm $(NCTX)/tree/nctx-mesa/lib/dri
 	for f in $(NCTX_LIBS); do \
 		install -m 0755 $(NCTX)/dest/usr/lib/$$f \
+		    $(NCTX)/tree/nctx-mesa/lib/$$f && \
+		strip --strip-unneeded \
 		    $(NCTX)/tree/nctx-mesa/lib/$$f || exit 1; \
 	done
 	install -m 0644 $(NCTX_NEEDED) $(NCTX)/tree/nctx-mesa/needed
