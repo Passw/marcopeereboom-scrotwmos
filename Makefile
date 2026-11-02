@@ -543,8 +543,13 @@ $(KOUT)/Image-%-$(KVER).sig: $(KOUT)/Image-%-$(KVER)
 # and an index of the same lines be signed again.  Any other line goes on
 # top, as the first line of a name is the one the launcher and
 # kernel-verify.sh take.
+# The file a line goes in: the installer's is its own.  The byol tree on the
+# installer's media holds the index, so with the installer's line in it each
+# installer would remake the next.
+KINDEX = index
+$(KOUT)/.indexed-installer: KINDEX = installer-index
 define index_line
-	sha=$$(sha256sum $(3) | cut -d' ' -f1); i=$(KOUT)/index; \
+	sha=$$(sha256sum $(3) | cut -d' ' -f1); i=$(KOUT)/$(KINDEX); \
 	l="$(1) $(2) $$sha $(notdir $(3))"; \
 	[ -f $$i ] || : > $$i; \
 	{ printf '%s\n' "$$l"; grep -v '^$(1) $(2) ' $$i || :; } > $$i.tmp; \
@@ -591,7 +596,7 @@ $(KOUT)/.indexed-%: $(KOUT)/Image-%-$(KVER) $(KOUT)/Image-%-$(KVER).sig \
 	    "bytes, more than $(SCREEN_MAX) (SCREEN_MAX): read what is" \
 	    "new" >&2; exit 1; } ;; esac
 	$(call index_line,$*,$(KVER),$<)
-	sh scripts/kernel-verify.sh $* $(KOUT)
+	sh scripts/kernel-verify.sh $* $(KOUT) $(KOUT)/$(KINDEX)
 	@echo "kernel: done -- $* $(KVER) $(KHOSTARCH)" \
 	    "($$(du -h $< | cut -f1)) signed, indexed"
 	touch $@
@@ -1658,6 +1663,7 @@ $(MUSL_AGENT_FULL): $(MUSL_PREFIX_DONE) $(AGENT_SRCS) scripts/mesa-links.sh
 	$(call musl_chroot,$(AGENT_BUILD))
 	@( $(AGENT_CHECKS) ) || { sudo -n rm -f $@; exit 1; }
 	sudo -n chmod 0755 $@
+	sudo -n touch $@
 	@size $@ | sed 1d | { read t d b rest; echo "scrotwmd: $$(wc -c \
 	    < $@) bytes, text $$t data $$d bss $$b"; }
 $(MUSL_SCREEN_FULL): $(MUSL_AGENT_FULL)
@@ -1880,6 +1886,7 @@ $(MUSL_WL) $(MUSL_VMM) &: $(MUSL_PREFIX_DONE) $(DOM0_SRCS) $(DOM0_STAMP) \
 	$(call musl_chroot,$(DOM0_BUILD))
 	@( $(DOM0_CHECKS) ) || { sudo -n rm -f $(MUSL_WL) $(MUSL_VMM); exit 1; }
 	sudo -n chmod 0755 $(MUSL_WL) $(MUSL_VMM)
+	sudo -n touch $(MUSL_WL) $(MUSL_VMM)
 	@size $(MUSL_WL) | sed 1d | { read t d b rest; echo "swm-wl: $$(wc -c \
 	    < $(MUSL_WL)) bytes, text $$t data $$d bss $$b"; }
 
@@ -2173,8 +2180,9 @@ $(KOBJ)/host/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/dom0root.done \
 # refusal naming the command that mends it (CLC_SAME).  The package
 # needs both, and a stale or mixed pair failed only after the kernels.
 MEDIA_KEY = $(or $(RELEASE_KEY),test)
-media: $(CLC_SAME) .WAIT all vmm swmtool kernel
-	$(MAKE) pkg
+media: $(CLC_SAME)
+	$(MAKE) RELEASE_KEY=$(MEDIA_KEY) all vmm swmtool kernel
+	$(MAKE) RELEASE_KEY=$(MEDIA_KEY) pkg
 	$(MAKE) RELEASE_KEY=$(MEDIA_KEY) release
 	$(MAKE) RELEASE_KEY=$(MEDIA_KEY) install-media
 
@@ -2521,7 +2529,7 @@ release-stamps:
 # fail and write no loader.
 # swmtool and swm-vmm on the host: the time travel leg makes its backup
 # place there, as rescue does, and reads each hour back off it.
-check-appliance: media swmtool vmm
+check-appliance: media
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) appliance-tools netplace-vm
 	timeout 1200 sh scripts/appliance/shot-install-media.sh
 	env -u DISPLAY MIRROR="$(MIRROR)" sh scripts/appliance/run-install-proof.sh

@@ -253,17 +253,19 @@ OUT="${2:-$ROOT/build/kernel}"
 INDEX="${3:-$OUT/index}"
 PUB="$ROOT/kernel/keys/kernel.pub"
 
+SIG="$INDEX.sig"
 if [ "$INDEX" = - ]; then
 	INDEX=$(mktemp) || die "cannot make a temporary file"
 	trap 'rm -f "$INDEX"' EXIT
 	cat > "$INDEX"
+	SIG="$OUT/index.sig"
 fi
 
 [ -f "$PUB" ] || die "no tree pubkey at $PUB"
 [ -f "$INDEX" ] || die "no index at $INDEX"
-[ -f "$OUT/index.sig" ] || die "no index signature"
+[ -f "$SIG" ] || die "no index signature"
 
-signify -V -q -p "$PUB" -x "$OUT/index.sig" -m "$INDEX" || \
+signify -V -q -p "$PUB" -x "$SIG" -m "$INDEX" || \
     die "index signature INVALID"
 
 LINE=$(grep "^$FLAVOR " "$INDEX" | head -1) || true
