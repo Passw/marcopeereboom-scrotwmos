@@ -230,19 +230,6 @@ if [ -z "$_sock" ]; then
 	tally_done
 fi
 
-# The compositor logs a child's output prefixed with the command string,
-# so match "] <marker>", never the bare marker (it is in the prefix too).
-key() {
-	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
-	    "$WTYPE" -M logo -k 2 -m logo 2>>"$LOG" || true
-	sleep 1
-	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
-	    "$WTYPE" -M logo -M shift -k "$1" -m shift -m logo 2>>"$LOG" || true
-	wait_log "] $2" "$SERIAL" 600
-}
-# Did the guest print this line (as real output, not the command echo)?
-said() { grep -qa "] $1" "$SERIAL"; }
-
 # Baseline: sample until VmRSS is stable across two reads (a fixed sleep
 # can catch userland still faulting in, which inflates GREW and, worse,
 # keeps climbing during the free and hides the drop).
@@ -266,7 +253,7 @@ R0=$(reclaimed_kib)		# the balloon's reclaim total before the hog
 # measure-anyway; require /tmp to be tmpfs and the file to have actually
 # filled, so a short/ENOSPC hog is distinct from a dead balloon.
 HOG_OK=0
-if key h 'ZHOG=' && said 'ZHFS=tmpfs'; then
+if guest_probe h 'ZHOG=' 600 && guest_said 'ZHFS=tmpfs'; then
 	_sz=$(grep -a '] ZHOG=' "$SERIAL" | tail -1 |
 	    sed -n 's/.*ZHOG=\([0-9]*\).*/\1/p')
 	[ -n "$_sz" ] && [ "$_sz" -ge $((HOG_MB * 1024 * 1024 * 9 / 10)) ] &&
@@ -292,7 +279,7 @@ fi
 
 # Free it and poll VmRSS down; free page reporting is async, so a bounded
 # window and the low-water mark.
-key r ZFRE || true
+guest_probe r ZFRE 600 || true
 SETTLED="$PEAK"
 _j=0
 while [ "$_j" -lt 40 ]; do

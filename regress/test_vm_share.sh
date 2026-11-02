@@ -273,43 +273,27 @@ if [ -z "$_sock" ]; then
 	tally_done
 fi
 
-# The guest compositor logs each spawned child's output PREFIXED with the
-# whole command string, so the markers ("ZN=deny", "ZPEND", ...) appear
-# literally in every prefix.  A child's actual output is the text after
-# the "...]" that closes that prefix, so match "] <marker>", never the
-# bare marker, or an assert would pass on the command echo alone.
-key() {	# spawn a probe: switch to ws2, send MOD+Shift+<key>, await its END
-	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
-	    "$WTYPE" -M logo -k 2 -m logo 2>>"$LOG" || true
-	sleep 1
-	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
-	    "$WTYPE" -M logo -M shift -k "$1" -m shift -m logo 2>>"$LOG" || true
-	wait_log "] $2" "$SERIAL" 200
-}
-# Did the guest print this line (as real output, not command echo)?
-said() { grep -qa "] $1" "$SERIAL"; }
-
 # The virtio-fs mount comes up around boot but is not guaranteed usable
 # the instant the compositor's event loop starts; poll it from the guest
 # so the write-through probe cannot race an unmounted /share.  (Its own
-# counter, _m: wait_log inside key() drives the global _n.)
+# counter, _m: wait_log inside guest_probe drives the global _n.)
 _m=0
 while [ "$_m" -lt 20 ]; do
-	key m ZMEND || true
-	said 'ZM=fuseblk' && break
+	guest_probe m ZMEND 200 || true
+	guest_said 'ZM=fuseblk' && break
 	sleep 1
 	_m=$((_m + 1))
 done
 
 # --- F1 positive: mount type, seeded read, write-through ---
-key f ZPEND || true
-if said 'ZP=fuseblk'; then
+guest_probe f ZPEND 200 || true
+if guest_said 'ZP=fuseblk'; then
 	pass "/share in the guest is the virtio-fs mount"
 else
 	grep -a '] ZP=' "$SERIAL" | sed 's/^/    /'
 	fail "/share is not the virtio-fs mount"
 fi
-if said "$SEED"; then
+if guest_said "$SEED"; then
 	pass "a host-seeded share file reads back in the guest"
 else
 	fail "the guest could not read the host-seeded file"
@@ -331,8 +315,8 @@ fi
 # --- F2 negative, guest-side: a directory the guest may not write into
 # is refused, and nothing reaches the host.  The probe gates on the dir
 # existing (else "nodir"), so "deny" is a refusal, not an absent path. ---
-key n ZNEND || true
-if said 'ZN=deny' && ! sudo -n test -e "$SHARE/ro/x"; then
+guest_probe n ZNEND 200 || true
+if guest_said 'ZN=deny' && ! sudo -n test -e "$SHARE/ro/x"; then
 	pass "a write the guest may not make is denied, nothing on the host"
 else
 	fail "a forbidden write was not denied, or created a file"
@@ -340,8 +324,8 @@ fi
 
 # --- F2 host-side: a write the guest cannot foresee (the store is full)
 # fails at the host server, which logs it for the operator ---
-key b ZBEND || true
-if said 'ZB=' && ! said 'ZB=0$'; then
+guest_probe b ZBEND 200 || true
+if guest_said 'ZB=' && ! guest_said 'ZB=0$'; then
 	pass "a guest write past the share's capacity fails"
 else
 	grep -a '] ZB=' "$SERIAL" | sed 's/^/    /'
@@ -361,8 +345,8 @@ fi
 # what is tried.  The probe
 # gates on wf existing (else "nofile"), so "deny" is the server's refusal,
 # not a missing file. ---
-key g ZCEND || true
-if said 'ZC=deny'; then
+guest_probe g ZCEND 200 || true
+if guest_said 'ZC=deny'; then
 	pass "a guest chgrp to group 0 is refused"
 else
 	fail "a guest chgrp to group 0 was not refused"
@@ -376,8 +360,8 @@ fi
 # --- F3 escape: a symlink into the share, and /share/.. ---
 # The probe gates on the mount (else "nomount"), so "deny" means the
 # server refused SYMLINK, not that /share was down.
-key e ZEEND || true
-if said 'ZL=deny' && ! sudo -n test -e "$SHARE/evil"; then
+guest_probe e ZEEND 200 || true
+if guest_said 'ZL=deny' && ! sudo -n test -e "$SHARE/evil"; then
 	pass "a guest cannot plant a symlink in the share"
 else
 	fail "a guest planted a symlink in the share"
@@ -395,8 +379,8 @@ fi
 # --- F4: the guest lists the share.  OPENDIR is fdopendir in the server;
 # a VMM killed there leaves the listing unanswered and every probe after
 # it dead, so the session is asked once more after the listing. ---
-key l ZDEND || true
-if said 'ZD=0' && said 'ZDS=ok'; then
+guest_probe l ZDEND 200 || true
+if guest_said 'ZD=0' && guest_said 'ZDS=ok'; then
 	pass "a guest ls of the share names its seed file and its directory"
 else
 	grep -a '] ZD' "$SERIAL" | sed 's/^/    /'
@@ -426,8 +410,8 @@ else
 	grep -a 'clipboard:' "$SERIAL" "$LOG" | sed 's/^/    /'
 	fail "the guest compositor is told: one (CLIP_SYNC)"
 fi
-key c 'OK copy' || true
-key v 'PPASTE ' || true
+guest_probe c 'OK copy' 200 || true
+guest_probe v 'PPASTE ' 200 || true
 vwait vcb 'PPASTE ' || true
 if vsaid vcb 'PASTE vm-clip$' && vsaid vcb 'PPASTE vm-clip$'; then
 	pass "in a VM session, a copy pastes in its next window"
@@ -435,8 +419,8 @@ else
 	grep -a "'-t' 'vc[ab]'" "$SERIAL" | sed 's/^/    /'
 	fail "in a VM session, a copy pastes in its next window"
 fi
-key p 'OK pcopy' || true
-key o 'PPASTE ' || true
+guest_probe p 'OK pcopy' 200 || true
+guest_probe o 'PPASTE ' 200 || true
 vwait vcd 'PPASTE ' || true
 if vsaid vcd 'PASTE vm-prim$'; then
 	pass "in a VM session, a primary copy pastes as the clipboard"
@@ -444,8 +428,8 @@ else
 	grep -a "'-t' 'vc[pd]'" "$SERIAL" | sed 's/^/    /'
 	fail "in a VM session, a primary copy pastes as the clipboard"
 fi
-key a ZALEND || true
-if said 'ZAL=up'; then
+guest_probe a ZALEND 200 || true
+if guest_said 'ZAL=up'; then
 	pass "the session still answers after the listing and the clipboard"
 else
 	grep -a 'session vm:' "$LOG" | tail -3 | sed 's/^/    /'

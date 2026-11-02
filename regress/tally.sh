@@ -283,6 +283,22 @@ shot() {
 	fi
 }
 
+# guest_probe <key> <end marker> <tenths>: a guest's probe, run the way
+# the VM suites bind theirs -- workspace 2 shown, MOD+Shift+<key> sent
+# through $WTYPE to the compositor on $_sock in $WORKDIR -- and its end
+# marker awaited on $SERIAL.  guest_said <marker>: the guest printed it.
+# The compositor logs a child's output prefixed with the command string,
+# so a marker is "] <marker>", never the bare one: it is in the prefix.
+guest_probe() {
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -k 2 -m logo 2>>"$LOG" || true
+	sleep 1
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -M shift -k "$1" -m shift -m logo 2>>"$LOG" || true
+	wait_log "] $2" "$SERIAL" "$3"
+}
+guest_said() { grep -qa "] $1" "$SERIAL"; }
+
 tally_done() {
 	_ran=$((PASS + FAIL + SKIPPED))
 	echo ""
