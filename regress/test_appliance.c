@@ -6210,6 +6210,37 @@ session_one_slot(char *espdev, const char *efi)
 }
 
 /*
+ * swmtool session with swmdata shut, as on the stick after an update:
+ * list and dump read the config alone; a change names the unlock, and
+ * asks for nothing first.
+ */
+static void
+session_shut(const char *store, char *const sv[])
+{
+	char	gone[600], *lv[8];
+	int	i, ok;
+
+	TEST("swmtool session: swmdata shut: list and dump, a change refused");
+	at("nostore", gone, sizeof(gone));
+	(void)setenv("SWM_STORE", gone, 1);
+	for (i = 0; i < 6; i++)
+		lv[i] = sv[i];
+	lv[6] = (char *)"list";
+	lv[7] = NULL;
+	ok = session_run("sh1", "", lv) == 0 && logged("sh1", "ab: ");
+	lv[6] = (char *)"dump";
+	ok = ok && session_run("sh2", "", lv) == 0 &&
+	    logged("sh2", "--- slot A's dom0.conf");
+	ok = ok && session_run("sh3", "", sv) != 0 &&
+	    logged("sh3", "swmdata is not open: swmtool unlock first");
+	(void)setenv("SWM_STORE", store, 1);
+	if (ok)
+		PASS();
+	else
+		FAILM("session needs swmdata to read, or does not say unlock");
+}
+
+/*
  * swmtool session on the install with ab's VM sessions vm1 and vm2 (its
  * ESP espdev mounted by the command at efi, the store store): vm1
  * removed, vm2's network nat, ab's network (host, off the menu beside the
@@ -6297,6 +6328,7 @@ session_change(char *espdev, const char *efi, const char *store,
 		FAILM("a session change is wrong, or not in both slots");
 	}
 	session_add_legs(espdev, efi, store, sv);
+	session_shut(store, sv);
 	session_one_slot(espdev, efi);
 	world_legs(espdev, efi, store);
 	firmware_legs(espdev, efi);

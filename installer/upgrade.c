@@ -2617,8 +2617,9 @@ session_on(int espfd, void *arg)
 	if (stamp_bad(&in->stamp) || update_lock(espfd) != 0 ||
 	    provision_hold(&sig) != 0)
 		goto early;
-	if ((sfd = open(in->store, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
-	    O_CLOEXEC)) < 0) {
+	/* list and dump read the config alone: swmdata may be shut. */
+	if (in->mode == 0 && (sfd = open(in->store, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0) {
 		warn("%s", in->store);
 		goto out;
 	}
@@ -2836,7 +2837,8 @@ cmd_session(int argc, char **argv)
 		return (1);
 	if ((esp = esp_of("session", esp, dev, &efi)) == NULL)
 		goto out;
-	in.store = hook(esp, "SWM_STORE", SESSION_IMAGE_ROOT, "the store is");
+	if (in.mode == 0 && (in.store = store_on(esp)) == NULL)
+		goto out;
 	/*
 	 * A new session's images, filled by this swmtool's fill jail from
 	 * the worlds' repo and the VM kernels; list and dump fill nothing.
