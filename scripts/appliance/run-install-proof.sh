@@ -204,8 +204,11 @@ PWCFG="name=opt/swmpass,file=$W/pw"
 # The plan installed onto the blank disk $1, its serial log $2.
 install_disk() {
 	DISK=$1 SERIAL=$2
-# The install fetches the worlds' packages: allow it an hour.
-timeout 3600 qemu-system-x86_64 -enable-kvm -machine q35 -cpu host -smp 4 \
+	rm -f "$SERIAL"
+# The install fetches the worlds' packages: allow it an hour, in a
+# machine slot (slot.sh).
+sh "$REPO/scripts/appliance/slot.sh" \
+    timeout 3600 qemu-system-x86_64 -enable-kvm -machine q35 -cpu host -smp 4 \
     -m 6G \
     -drive if=pflash,format=raw,readonly=on,file="$OVMF" \
     -drive if=pflash,format=raw,file="$W/vars.fd" \
@@ -222,8 +225,10 @@ QPID=$!
 # A failure is said at once, and the installer then waits at a shell: stop
 # there.  The plan must be taken by fw_cfg within five minutes, or the
 # media fell into the metal path (the wizard), which no one answers.
+# The five minutes start when qemu opens its serial, past a slot's wait.
 _t=0
 while kill -0 "$QPID" 2>/dev/null; do
+	[ -e "$SERIAL" ] || { sleep 5; continue; }
 	if grep -aq 'swm-install: INSTALL FAILED' "$SERIAL" 2>/dev/null; then
 		tail -30 "$SERIAL"
 		die "phase 1: INSTALL FAILED (see $SERIAL)"
@@ -334,17 +339,30 @@ if [ "$BASE" = byol ]; then
 	exit 0
 fi
 
-echo "run-install-proof: phase 2 -- the full verifier on the installed disk"
-DISK_BUS=nvme sh "$REPO/scripts/appliance/verify-appliance-usb.sh" "$DISK" \
-    "$OUTDIR" ||
-    die "phase 2: the verifier failed (see $OUTDIR)"
-
-# The same disk written to a stick and booted beside another install's
-# disk, as on a box whose own disk holds a scrotwmos: that disk is there
-# at power-on, the stick only after USB has found it.  Its swmdata (GPT
-# partition 2, LUKS2 labelled swmdata, its own key) must be named and
-# left, and every world of the stick open on the stick's own.
-echo "run-install-proof: phase 2 -- the disk as a USB stick, another install's disk beside it"
+# Phase 2 is four legs, each on its own copy of the installed disk (a
+# reflink where the disk's file system has them), at once, each holding
+# a machine slot (slot.sh) while it boots:
+#   disk        the full verifier on the installed disk
+#   stick       the same disk written to a stick and booted beside another
+#               install's disk, as on a box whose own disk holds a
+#               scrotwmos: that disk is there at power-on, the stick only
+#               after USB has found it.  Its swmdata (GPT partition 2,
+#               LUKS2 labelled swmdata, its own key) must be named and
+#               left, and every world of the stick open on the stick's own.
+#   travel      time travel (doc/design-timemachine.md,
+#               doc/design-timemachine-place.md): the home's points and a
+#               USB backup place over fifteen boots an hour apart by the
+#               guest's clock (regress/test_travel.c: the place plugged in,
+#               cut off mid-copy, booted by the decoy, let in by F7) -- its
+#               clock runs ahead, and the floor it leaves would carry the
+#               disk's later boots ahead too
+#   travel-net  time travel's network legs, NFS and SMB through the net VM,
+#               and the dead box's home back on a second install, made
+#               first (TRAVEL_ONLY=nfs; the travel leg is the rest, =local)
+# Each from the install as it left the disk, so none takes another's
+# boots: the stick's was the disk's after the verifier, the travel's after
+# both.  The passwords go by the environment, never sudo's argv.  A leg's
+# output is its <leg>.log in OUTDIR, said here when it ends.
 OTHER=$W/other.img
 truncate -s 64M "$OTHER" "$W/other.luks"
 printf 'label: gpt\nstart=2048, size=32768, type=%s\nstart=34816, size=65536, type=%s, name=swmdata\n' \
@@ -358,40 +376,70 @@ printf 'label: gpt\nstart=2048, size=32768, type=%s\nstart=34816, size=65536, ty
     conv=notrunc status=none ||
     die "phase 2: could not make the other install's disk"
 rm -f "$W/other.luks" "$W/other.key"
-mkdir -p "$OUTDIR/stick"
-DISK_BUS=usb OTHER_DISK=$OTHER sh \
-    "$REPO/scripts/appliance/verify-appliance-usb.sh" "$DISK" \
-    "$OUTDIR/stick" ||
-    die "phase 2: the stick beside another install failed (see $OUTDIR/stick)"
-rm -f "$OTHER"
-
-# Time travel (doc/design-timemachine.md, doc/design-timemachine-place.md):
-# the home's points and a USB backup place over fifteen boots an hour apart
-# by the guest's clock (regress/test_travel.c: the place plugged in, cut
-# off mid-copy, booted by the decoy, let in by F7), on a copy of the disk
-# -- its clock runs ahead, and the floor it leaves would carry the disk's later
-# boots ahead too.  The copy is a reflink where the disk's file system
-# has them.  The passwords go by the environment, never sudo's argv.
-# A new box for the time travel leg's dead-box restore: the same plan
-# installed again, so the same world and password under keys of its own.
-echo "run-install-proof: phase 2 -- a second install, the time travel leg's new box"
-NEWBOX=$W/newbox.img
-truncate -s "${DISK_GB}G" "$NEWBOX"
-cp "$OVMF_VARS" "$W/vars.fd"
-_disk=$DISK _serial=$SERIAL
-install_disk "$NEWBOX" "$OUTDIR/newbox-install.log"
-DISK=$_disk SERIAL=$_serial
-echo "run-install-proof: phase 2 -- time travel, on a copy of the disk"
-cp --reflink=auto --sparse=always "$DISK" "$W/travel.img" ||
-    die "phase 2: could not copy the disk for the time travel leg"
-mkdir -p "$OUTDIR/travel"
+for _l in disk stick travel travel-net; do
+	cp --reflink=auto --sparse=always "$DISK" "$W/$_l.img" ||
+	    die "phase 2: could not copy the disk for the $_l leg"
+	rm -f "$W/$_l.rc"
+done
+mkdir -p "$OUTDIR/stick" "$OUTDIR/travel" "$OUTDIR/travel-net"
+# leg <name> <command ...>: in the background; its status (the command
+# in a subshell of its own: a die or set -e would end the leg unsaid) and
+# its seconds beside it in W, its pid in LEGS: the log's tee is a child
+# too, and ends only with the script.
+LEGS=
+leg() {
+	_n=$1
+	shift
+	( _s=$(date +%s) _rc=0
+	  ( "$@" ) > "$OUTDIR/$_n.log" 2>&1 || _rc=$?
+	  echo "$_rc" > "$W/$_n.rc"
+	  echo $(( $(date +%s) - _s )) > "$W/$_n.secs" ) &
+	LEGS="$LEGS $!"
+}
+# travel <local|nfs> <leg>: test_travel's half on the leg's copy.
 # FAIL_ON_SKIP: a leg that cannot run (no root, a password not passed)
 # fails the proof, never passes it.
-FAIL_ON_SKIP=1 OVMF=$OVMF OVMF_VARS=$OVMF_VARS TRAVEL_NEWBOX=$NEWBOX sudo -n \
-    --preserve-env=SWM_WPASS1,SWM_WPASS3,SWM_WPASS4,OVMF,OVMF_VARS,FAIL_ON_SKIP,TRAVEL_NEWBOX \
-    "$BUILD/regress/test_travel" "$W/travel.img" "$OUTDIR/travel" ||
-    die "phase 2: time travel failed (see $OUTDIR/travel)"
-rm -f "$W/travel.img" "$NEWBOX"
+travel() {
+	FAIL_ON_SKIP=1 OVMF=$OVMF OVMF_VARS=$OVMF_VARS TRAVEL_ONLY=$1 \
+	    TRAVEL_NEWBOX=${NEWBOX:-} sh "$REPO/scripts/appliance/slot.sh" \
+	    sudo -n --preserve-env=SWM_WPASS1,SWM_WPASS3,SWM_WPASS4,OVMF,OVMF_VARS,FAIL_ON_SKIP,TRAVEL_ONLY,TRAVEL_NEWBOX \
+	    "$BUILD/regress/test_travel" "$W/$2.img" "$OUTDIR/$2"
+}
+# The network half's newbox leg, the dead-box restore, takes a new box:
+# the same plan installed again, so the same world and password under
+# keys of its own.
+travel_net() {
+	echo "run-install-proof: phase 2 -- a second install, the time travel leg's new box"
+	NEWBOX=$W/newbox.img
+	truncate -s "${DISK_GB}G" "$NEWBOX"
+	cp "$OVMF_VARS" "$W/vars.fd"
+	install_disk "$NEWBOX" "$OUTDIR/newbox-install.log"
+	travel nfs travel-net
+}
+echo "run-install-proof: phase 2 -- disk, stick, travel and travel-net at once, each on a copy of the disk"
+leg disk sh "$REPO/scripts/appliance/slot.sh" env DISK_BUS=nvme \
+    sh "$REPO/scripts/appliance/verify-appliance-usb.sh" "$W/disk.img" \
+    "$OUTDIR"
+leg stick sh "$REPO/scripts/appliance/slot.sh" env DISK_BUS=usb \
+    OTHER_DISK="$OTHER" sh "$REPO/scripts/appliance/verify-appliance-usb.sh" \
+    "$W/stick.img" "$OUTDIR/stick"
+leg travel travel local travel
+leg travel-net travel_net
+wait $LEGS
+_bad=
+for _l in disk stick travel travel-net; do
+	_rc=$(cat "$W/$_l.rc" 2>/dev/null || echo 1)
+	cat "$OUTDIR/$_l.log"
+	if [ "$_rc" -eq 0 ]; then
+		echo "run-install-proof: phase 2 $_l PASS in $(cat "$W/$_l.secs") s"
+	else
+		echo "run-install-proof: phase 2 $_l FAILED in $(cat "$W/$_l.secs" 2>/dev/null) s (see $OUTDIR/$_l.log)"
+		_bad="$_bad $_l"
+	fi
+done
+rm -f "$OTHER" "$W/stick.img" "$W/travel.img" "$W/travel-net.img" \
+    "$W/newbox.img"
+[ -z "$_bad" ] || die "phase 2: failed:$_bad"
 [ "${UPDATE:-0}" = 1 ] ||
     { echo "run-install-proof: PASS -- the media installs, and every world opens"
       exit 0; }

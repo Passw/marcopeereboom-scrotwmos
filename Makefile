@@ -934,13 +934,15 @@ root_chroot = sudo -n env TREE_LEVEL='$(TREE_LEVEL)' sh -euc ' \
 	cleanup() { for m in $$mounted; do umount "$$m" 2>/dev/null || \
 	    umount -l "$$m" 2>/dev/null || :; done; }; \
 	trap cleanup EXIT INT TERM; \
+	exec 9> "$$1.build-lock"; \
+	flock -n 9 || { echo "$$1: another build is in this root:" \
+	    "waiting for it" >&2; flock 9; }; \
 	for p in "$$2:/scrotwmos" /dev:/dev /proc:/proc /sys:/sys; do \
 		d="$$1$${p\#*:}"; \
 		mkdir -p "$$d"; \
-		! mountpoint -q "$$d" || { echo "$$d is mounted: a" \
-		    "build runs in this root, wait for it; with none" \
-		    "running, a killed build left it: unmount it" >&2; \
-		    exit 1; }; \
+		! mountpoint -q "$$d" || { echo "$$d is mounted, and" \
+		    "no build holds the root: a killed build left it:" \
+		    "unmount it" >&2; exit 1; }; \
 		mount --bind "$${p%:*}" "$$d"; \
 		mounted="$$d $$mounted"; \
 		mount --make-private "$$d"; \
@@ -2528,15 +2530,15 @@ $(REL)/repo/x86_64-repodata: scripts/appliance/mk-world-repo.sh \
 release-stamps:
 
 # The media proven in qemu: its screens, an install onto a disk and every
-# world booted off it (verify-appliance-usb), then the installs that must
-# fail and write no loader.
+# world booted off it (verify-appliance-usb), and the installs that must
+# fail and write no loader, at once, and the install's own legs at once
+# on copies of its disk (scripts/appliance/check-appliance.sh), each
+# booting in one of the box's machine slots (slot.sh, PROOF_SLOTS).
 # swmtool and swm-vmm on the host: the time travel leg makes its backup
 # place there, as rescue does, and reads each hour back off it.
 check-appliance: media
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) appliance-tools netplace-vm
-	timeout 1200 sh scripts/appliance/shot-install-media.sh
-	env -u DISPLAY MIRROR="$(MIRROR)" sh scripts/appliance/run-install-proof.sh
-	sh scripts/appliance/run-install-negative.sh
+	MIRROR="$(MIRROR)" sh scripts/appliance/check-appliance.sh
 
 # The whole ladder in one word: build everything, then every suite
 # this box can run, in the order the failures are cheapest to read.

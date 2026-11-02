@@ -147,7 +147,7 @@ fi
 cryptsetup open --readonly --type luks2 --volume-key-file "$W/disk.key" \
     "$P2" "$MAP"
 shred -u "$W/disk.key" 2>/dev/null || rm -f "$W/disk.key"
-mount -o ro,norecovery,nosymfollow,nodev,nosuid,noexec "/dev/mapper/$MAP" \
+mount -o ro,norecovery,nouuid,nosymfollow,nodev,nosuid,noexec "/dev/mapper/$MAP" \
     "$W/swm"
 mkdir -p "$OUTDIR"
 chown "${SUDO_USER:-root}" "$OUTDIR" 2>/dev/null || true

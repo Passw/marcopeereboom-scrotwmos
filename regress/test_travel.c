@@ -117,6 +117,8 @@
  *        OVMF, OVMF_VARS  the firmware and its vars template
  *        TRAVEL_NEWBOX  the second install's disk, written by the leg
  *        TRAVEL_ONLY=nfs  the nfs, nonet, smb and newbox legs alone
+ *        TRAVEL_ONLY=local  every leg but those, the two halves
+ *                         apart run at once on copies of one disk
  */
 
 #ifndef _GNU_SOURCE
@@ -168,6 +170,7 @@ static char		 smbimg[PATH_MAX + 32];	/* smb's disk: no place */
 static time_t		 t0;
 static int		 nokvm;
 static int		 only_nfs;	/* TRAVEL_ONLY=nfs */
+static int		 only_local;	/* TRAVEL_ONLY=local */
 
 /* What a boot leaves: its log's path and whether it ran clean. */
 struct boot {
@@ -476,7 +479,7 @@ disk_open(struct disk *d, int rw, int home, const char *out)
 	(void)unlink(key);
 	(void)snprintf(dm, sizeof(dm), "/dev/mapper/%s", d->map);
 	if (mount(dm, sd, "xfs", (rw ? 0 : MS_RDONLY) | MS_NODEV | MS_NOSUID |
-	    MS_NOEXEC | MS_NOSYMFOLLOW, rw ? NULL : "norecovery") != 0) {
+	    MS_NOEXEC | MS_NOSYMFOLLOW, rw ? "nouuid" : "norecovery,nouuid") != 0) {
 		printf("    swmdata's mount: %s\n", strerror(errno));
 		goto fail;
 	}
@@ -1479,10 +1482,16 @@ main(int argc, char *argv[])
 	const char		*e;
 	int			 k, fd;
 
-	/* TRAVEL_ONLY=nfs: the network legs alone, on the disk as given. */
+	/*
+	 * TRAVEL_ONLY=nfs: the network legs alone, on the disk as given;
+	 * =local: the others.  The network legs copy the disk before the
+	 * others boot it, so the two halves are the whole apart.
+	 */
 	only_nfs = getenv("TRAVEL_ONLY") != NULL &&
 	    strcmp(getenv("TRAVEL_ONLY"), "nfs") == 0;
-	tally_plan(only_nfs ? 5 : PLAN);
+	only_local = getenv("TRAVEL_ONLY") != NULL &&
+	    strcmp(getenv("TRAVEL_ONLY"), "local") == 0;
+	tally_plan(only_nfs ? 5 : only_local ? PLAN - 5 : PLAN);
 	e2e_signals();
 	if (argc != 3) {
 		fprintf(stderr, "usage: test_travel IMG OUTDIR\n");
@@ -1888,6 +1897,9 @@ main(int argc, char *argv[])
 	    "plugged past the boot's window waited for F7, its scan and "
 	    "accept let it in, the hour copied and read back%s%s",
 	    why[0] != '\0' ? ": " : "", why);
+
+	if (only_local)
+		goto done;
 
 	/* nfs: the place over the network, through the net VM. */
 nfs_leg:

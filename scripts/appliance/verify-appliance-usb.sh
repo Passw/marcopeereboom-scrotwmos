@@ -125,7 +125,7 @@ PEERS=$(echo "$SHARED" | awk '{ for (i = 1; i <= NF; i++) {
 	printf "%s%s:%s", (i > 1 ? "," : ""), p[2], p[1] } }')
 # username:session:isolation -- as run-install-proof.sh
 # plans them and the installer lays them down.
-SLOTS="marco:ab:container marcob:ab:container decoy:decoy:vm rescue:rescue:container"
+SLOTS=${SLOTS:-marco:ab:container marcob:ab:container decoy:decoy:vm rescue:rescue:container}
 OPEN="$BUILD/regress/keys_open_disk"
 # The release's kernel index, the one every world's store holds.
 KINDEX=${RELEASE_OUT:-$BUILD/release}/kernels/index
