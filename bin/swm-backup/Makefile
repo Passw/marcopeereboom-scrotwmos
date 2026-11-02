@@ -21,7 +21,6 @@ include ../../mk/cc.mk
 B = $(BUILDDIR)/bin/swm-backup
 
 CFLAGS += $(TREE_CFLAGS)
-CFLAGS += -O2
 CFLAGS += -D_GNU_SOURCE -pthread
 CFLAGS += -MMD -MP
 LDFLAGS += -static -pthread -Wl,--gc-sections

@@ -26,9 +26,8 @@
 #
 
 include ../../mk/cc.mk
-# spectrwm's own flags for this file (linux/Makefile), not the tree's.
-CFLAGS += -std=c99 -Wmissing-prototypes -Wall -Wextra -Wshadow -g
-CFLAGS += -D_GNU_SOURCE -fPIC
+# Vendored verbatim (VENDOR): -w and the tree's base, as mk/cc.mk says.
+CFLAGS += -w $(TREE_BASE) -std=c99 -D_GNU_SOURCE -fPIC
 CFLAGS += $(shell pkg-config --cflags x11 xt xcb)
 
 B = $(BUILDDIR)/lib/libswmhack
@@ -36,7 +35,7 @@ LIB = $(B)/libswmhack.so
 
 all: $(LIB)
 
-$(LIB): swm_hack.c VENDOR | $(B)
+$(LIB): swm_hack.c VENDOR $(MK) | $(B)
 	$(CC) $(CFLAGS) -shared -Wl,-soname,libswmhack.so -o $@ swm_hack.c -ldl
 
 $(B):

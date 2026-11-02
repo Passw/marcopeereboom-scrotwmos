@@ -18,9 +18,10 @@
 # mk/cc.mk -- the tree's C build, said once, for every Makefile that
 # compiles a file of ours: the compiler; STRICT, the warning set that
 # file is held to (a vendored file is built with -w instead, where its
-# Makefile says so); TREE_CFLAGS, STRICT with the sections a final
-# link's gc drops, the debug info, and the tree's root as the include
-# root; BUILDDIR, absolute as the top Makefile passes it, since a
+# Makefile says so); TREE_BASE, -O2 with the sections a final link's
+# gc drops, the debug info, and the tree's root as the include root,
+# what a vendored file is built with beside its -w; TREE_CFLAGS, STRICT
+# and TREE_BASE; BUILDDIR, absolute as the top Makefile passes it, since a
 # dependency file (-MMD) names its target as make names it, run from
 # the directory or from the top; and MK, what an object is to be made
 # again after: its Makefile, and this.  TOP is the tree's root from
@@ -32,8 +33,9 @@ CC ?= cc
 STRICT = -Wall -Wextra -Werror -Wshadow -Wstrict-prototypes \
 	-Wmissing-prototypes -Wold-style-definition -Wformat=2 -Wundef \
 	-Wwrite-strings -Wno-unused-parameter
-TREE_CFLAGS = $(STRICT) -ffunction-sections -fdata-sections \
-	-g -fno-omit-frame-pointer -I$(TOP)
+TREE_BASE = -O2 -ffunction-sections -fdata-sections -g \
+	-fno-omit-frame-pointer -I$(TOP)
+TREE_CFLAGS = $(STRICT) $(TREE_BASE)
 BUILDDIR ?= $(TOP)/build
 override BUILDDIR := $(abspath $(BUILDDIR))
 include $(TOP)/mk/jobs.mk

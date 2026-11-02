@@ -75,9 +75,8 @@ OBJS += $(B)/timingsafe.o
 # -DVERIFYONLY drops the vendored sign/keypair code (and its arc4random_buf
 # dependency) at the preprocessor: the VMM links no archive and does not
 # gc-sections, so without this it would carry dead signing code.
-SIGVCFLAGS = -I.. -I$(SIGDIR) -include $(SIGDIR)/compat.h \
-    -DSHA512_SMALL -DVERIFYONLY -ffunction-sections -fdata-sections -g -w \
-    -fPIE
+SIGVCFLAGS = -w $(TREE_BASE) -I$(SIGDIR) -include $(SIGDIR)/compat.h \
+    -DSHA512_SMALL -DVERIFYONLY -fPIE
 PROG = $(B)/swm-vmm
 
 # Static and position independent on every libc: under the monitor the
@@ -100,8 +99,8 @@ $(B)/virtio_fs.o $(B)/virtio_gpu.o: CFLAGS += -include brk_malloc.h
 endif
 # -fno-builtin: this file IS malloc; gcc -O2 would turn its calloc into
 # a call to calloc, that is, to itself.
-BRKVCFLAGS = -I.. -include brk_malloc.h -DBRK_DLMALLOC_TU -fno-builtin -g -O2 -w \
-    -fPIE
+BRKVCFLAGS = -w $(TREE_BASE) -include brk_malloc.h -DBRK_DLMALLOC_TU \
+    -fno-builtin -fPIE
 
 ifeq ($(ARCH),x86_64)
 all: $(PROG)

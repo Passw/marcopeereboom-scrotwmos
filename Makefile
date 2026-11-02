@@ -441,6 +441,7 @@ kernel-lists:
 # identity, PID 1's mount points, kvm the group /dev/kvm gets; /init the
 # static compositor.  Held to the dom0's three programs (dom0-payload.sh)
 # as it will be packed.  Remade when the package or the layout changes.
+# A host tool, on the host's cc: this Makefile reads no mk/cc.mk.
 $(KOUT)/mkkeymap: regress/mkkeymap.c
 	mkdir -p $(@D)
 	cc -O2 -o $@ $< $$(pkg-config --cflags --libs xkbcommon) || \
@@ -1891,8 +1892,8 @@ $(MUSL_WL) $(MUSL_VMM) &: $(MUSL_PREFIX_DONE) $(DOM0_SRCS) $(DOM0_STAMP) \
 # printed.  The binary's time is when its checks last passed: the make
 # inside relinks only for its own inputs.
 GFX_SRCS := $(shell find bin/vmm-gfx -type f \( -name '*.[ch]' -o \
-	-name Makefile \)) mk/part.mk vmm/vgpu_wire.h vmm/vgpu_frame.h \
-	vmm/virtio_mmio.h \
+	-name Makefile \)) mk/part.mk mk/cc.mk vmm/vgpu_wire.h \
+	vmm/vgpu_frame.h vmm/virtio_mmio.h \
 	lib/libsession/seccomp.c lib/libsession/seccomp.h \
 	lib/libsession/net_switch.c lib/libsession/net_switch.h \
 	lib/libsession/session.h lib/libsession/sysfs.c lib/libsession/sysfs.h \
@@ -1930,9 +1931,10 @@ gfx_checks = $(call dom0_static,$(1),$(2)) && \
 	$(MESA_LINKS) vmm-gfx $(1)
 GFX_CHECKS = $(call gfx_checks,$(MUSL_GFX),vmm-gfx,$(GFX_INIT_MAX), \
 	GFX_INIT_MAX) \
-	&& { nm $(MUSL_GFX) | grep -qE ' [Tt] frame_mapx$$' || \
-	    { echo "vmm-gfx has no frame_mapx: is it the gfx VM's?" >&2; \
-	    exit 1; }; } \
+	&& { grep -qa 'a message not a MAPX or EXPORTX' $(MUSL_GFX) && \
+	    ! grep -qa "the gfx VM's vmm-gfx takes none" $(MUSL_GFX) || \
+	    { echo "vmm-gfx has no frame channel, or the gfx VM's refusal:" \
+	    "is it the gfx VM's?" >&2; exit 1; }; } \
 	&& { ! nm $(MUSL_GFX) | grep -qE ' [TtDdBbRr] (vkr_[a-z_]+|anv_[a-z_]+|vk_icdGetInstanceProcAddr)$$' || \
 	    { echo "vmm-gfx has Venus or anv in it: the gfx VM's alone" \
 	    >&2; exit 1; }; }
@@ -1962,7 +1964,8 @@ GFXVM_CHECKS = $(call gfx_checks,$(MUSL_GFXVM),vmm-gfx (gfx VM), \
 	    grep -qE " [Tt] pthread_mutexattr_$$f$$" || \
 	    { echo "vmm-gfx (gfx VM): Mesa's weak pthread_mutexattr_$$f" \
 	    "is null" >&2; exit 1; }; done && \
-	{ ! nm $(MUSL_GFXVM) | grep -qE ' [Tt] (frame_mapx|frame_export)$$' || \
+	{ grep -qa "the gfx VM's vmm-gfx takes none" $(MUSL_GFXVM) && \
+	    ! grep -qa 'a message not a MAPX or EXPORTX' $(MUSL_GFXVM) || \
 	    { echo "the gfx VM's vmm-gfx has a frame channel" >&2; \
 	    exit 1; }; } && \
 	{ ! nm $(MUSL_GFXVM) | grep -qE ' [Tt] i915_renderer_create$$' || \

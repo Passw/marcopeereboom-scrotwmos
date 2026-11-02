@@ -69,8 +69,8 @@ OBJS += $(B)/verify.o $(B)/sigfile.o
 OBJS += $(addprefix $(B)/sig_, $(addsuffix .o, $(SIGVENDOR)))
 # -DVERIFYONLY drops the vendored sign/keypair code (and its arc4random_buf
 # dependency) at the preprocessor, so the verifier carries verify only.
-SIGVCFLAGS = -I../.. -I$(SIGDIR) -include $(SIGDIR)/compat.h \
-    -DSHA512_SMALL -DVERIFYONLY -ffunction-sections -fdata-sections -g -w
+SIGVCFLAGS = -w $(TREE_BASE) -I$(SIGDIR) -include $(SIGDIR)/compat.h \
+    -DSHA512_SMALL -DVERIFYONLY
 LIB = $(B)/libsession.a
 
 all: $(LIB)

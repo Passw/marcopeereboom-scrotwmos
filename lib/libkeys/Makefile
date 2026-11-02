@@ -17,8 +17,7 @@ OWN_CFLAGS += -MMD -MP
 # Vendored crypto (OpenBSD bcrypt_pbkdf/blowfish + TweetNaCl): built
 # warning-free (third-party, upstream but for the local modifications
 # VENDOR/CREDITS lists).
-VEND_CFLAGS = -w -ffunction-sections -fdata-sections -g \
-	-I$(TOP) -IVENDOR -I../libsignify -D_GNU_SOURCE
+VEND_CFLAGS = -w $(TREE_BASE) -IVENDOR -I../libsignify -D_GNU_SOURCE
 VEND_CFLAGS += -include ../libsignify/compat.h
 VEND_CFLAGS += -MMD -MP
 
@@ -79,15 +78,14 @@ $(B)/tweetnacl.o: VENDOR/tweetnacl.c VENDOR/tweetnacl.h | $(B)
 # keys_hash (keys.c): OpenBSD's SHA-512, the signify one, at some
 # 450 MB/s where TweetNaCl's is 177 -- the stub hashes the whole dom0
 # image with it at every boot, and a copy's chunks and manifest
-# (keys_place.c) go through it at disk speed.  -O2: unoptimised it is
-# 57 MB/s, under the disk.  Its names its own (SHA512_OWN), so
-# libsession's unoptimised verifier copy, which a link may pull first,
-# never stands in for it.  The stub builds its own sha512.o
+# (keys_place.c) go through it at disk speed.  Its names its own
+# (SHA512_OWN): libsession builds the same file for its verifier
+# (SIGVCFLAGS), and one link holds both.  The stub builds its own sha512.o
 # (bin/swmstub/Makefile).
 SHA512_OWN = -DSHA512Init=keys_sha512_init -DSHA512Update=keys_sha512_update \
 	-DSHA512Final=keys_sha512_final -D__sha512_block=keys_sha512_block
 $(B)/sha512.o: ../libsignify/sha512.c ../libsignify/sha2.h | $(B)
-	$(CC) $(VEND_CFLAGS) -O2 -DSHA512_SMALL $(SHA512_OWN) -c -o $@ \
+	$(CC) $(VEND_CFLAGS) -DSHA512_SMALL $(SHA512_OWN) -c -o $@ \
 	    ../libsignify/sha512.c
 
 $(B):

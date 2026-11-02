@@ -2,8 +2,8 @@ spectrwm's libswmhack, vendored verbatim.
 source: spectrwm 3.7.0, lib/swm_hack.c
 sha256 (verbatim upstream bytes):
   9e218d1d344374c806614ad6f54bbea397be91760022b401f60e57f016454722  swm_hack.c
-built:  with spectrwm's warnings (linux/Makefile), not this tree's
-        -Werror set: -fPIC, a shared object, -ldl; here also the x11, xt
+built:  as the tree's vendored files are, -w and TREE_BASE (mk/cc.mk),
+        not its -Werror set: -fPIC, a shared object, -ldl; here also the x11, xt
         and xcb cflags, and an unversioned soname (spectrwm's is
         libswmhack.so.0.0).
 why:    swm-x11 preloads it into the programs it spawns (spawn(),

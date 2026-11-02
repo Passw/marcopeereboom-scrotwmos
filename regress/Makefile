@@ -99,7 +99,8 @@ all: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS)
 # it compiles, the objects and archives it links and what it waits for,
 # each on a line of its own; a flag of its own is a private variable
 # there, kept from its prerequisites.  A suite with a link of its own
-# keeps its own recipe.
+# keeps its own recipe.  A flag change (mk/cc.mk, in $(MK)) rebuilds every
+# suite through tally.o's prerequisites.
 UBSAN = -fsanitize=undefined -fsanitize-trap=undefined
 $(B)/test_%: test_%.c $(RO)/tally.o | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c %.o,$^) $(filter %.a,$^) \
@@ -494,14 +495,14 @@ NESTED_LIBS = $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT)
 $(NB):
 	mkdir -p $@
 $(NB)/l2_idle: l2_idle.c | $(NB)
-	$(CC) $(CFLAGS) -O2 $(LDFLAGS) -static -o $@ l2_idle.c
+	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ l2_idle.c
 $(NB)/handoff_drive: handoff_drive.c ../lib/libsession/gpu.c $(NESTED_LIBS) \
     | $(NB)
-	$(CC) $(CFLAGS) -O2 -DGPU_TEST_ROWS -DSWM_TEST_BUILD $(LDFLAGS) \
+	$(CC) $(CFLAGS) -DGPU_TEST_ROWS -DSWM_TEST_BUILD $(LDFLAGS) \
 	    -static -o $@ handoff_drive.c ../lib/libsession/gpu.c \
 	    $(NESTED_LIBS)
 $(NB)/mkrom: mkrom.c | $(NB)
-	$(CC) $(CFLAGS) -O2 $(LDFLAGS) -o $@ mkrom.c
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ mkrom.c
 nested-handoff: $(NB)/handoff_drive $(NB)/mkrom $(NB)/l2_idle
 
 $(B)/handoff_scan: handoff_scan.c $(LIBKEYS) | $(B)
@@ -1272,7 +1273,7 @@ bench-trunk: $(B)/vm_wire_test
 	$(B)/vm_wire_test -B 1000
 
 $(B)/bench_vnet: bench_vnet.c ../vmm/virtio_net.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c ../vmm/vmm.h ../lib/libsession/net_switch.h | $(B)
-	$(CC) $(CFLAGS) -O2 $(LDFLAGS) -pthread -o $@ bench_vnet.c \
+	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ bench_vnet.c \
 		../vmm/virtio_net.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c
 
 # One measured run: $(2), the suite, with the tally and $(3), the sources

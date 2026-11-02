@@ -1991,6 +1991,7 @@ gfx_frame(const uint8_t *buf, size_t n)
 	/* The gfx VM's vmm-gfx has no channel (vmm-gfx.c refuses -F). */
 	(void)buf;
 	(void)n;
+	/* The top Makefile's vmm-gfx proofs grep the binaries for this line. */
 	frame_close("the gfx VM's vmm-gfx takes none");
 	return (-1);
 #else
@@ -2003,6 +2004,7 @@ gfx_frame(const uint8_t *buf, size_t n)
 			rv = frame_export(buf, VGF_EXPORTX_REPLY);
 			break;
 		default:
+			/* The Makefile's proofs grep for this line too. */
 			frame_close("a message not a MAPX or EXPORTX of its "
 			    "length");
 			return (-1);
