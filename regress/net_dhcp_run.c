@@ -28,6 +28,7 @@
 
 #define _GNU_SOURCE
 
+#include "tally.h"
 #include "lib/libsession/net_dhcp.h"
 #include "lib/libsession/net_dns.h"
 
@@ -104,15 +105,6 @@ say_dns(const struct net_dhcp *nd)
 	(void)inet_ntop(AF_INET, &in, a, sizeof(a));
 	printf("run: dns %s refused %s\n", want != 0 ? a : "none",
 	    refused != 0 ? r : "none");
-}
-
-static long long
-now_ms(void)
-{
-	struct timespec	ts;
-
-	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ((long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
 }
 
 int

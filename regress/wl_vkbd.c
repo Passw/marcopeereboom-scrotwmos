@@ -40,6 +40,7 @@
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>
 
+#include "tally.h"
 #include "virtual-keyboard-unstable-v1-client.h"
 
 static struct wl_seat				*seat;
@@ -86,15 +87,6 @@ keycode_of(struct xkb_keymap *map, xkb_keysym_t sym)
 				return ((int)kc - 8);
 	}
 	return (-1);
-}
-
-static uint32_t
-now_ms(void)
-{
-	struct timespec	ts;
-
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ((uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000));
 }
 
 int
@@ -170,9 +162,9 @@ main(void)
 			fflush(stdout);
 			continue;
 		}
-		zwp_virtual_keyboard_v1_key(kbd, now_ms(), (uint32_t)kc,
+		zwp_virtual_keyboard_v1_key(kbd, (uint32_t)now_ms(), (uint32_t)kc,
 		    WL_KEYBOARD_KEY_STATE_PRESSED);
-		zwp_virtual_keyboard_v1_key(kbd, now_ms(), (uint32_t)kc,
+		zwp_virtual_keyboard_v1_key(kbd, (uint32_t)now_ms(), (uint32_t)kc,
 		    WL_KEYBOARD_KEY_STATE_RELEASED);
 		if (wl_display_roundtrip(display) == -1) {
 			warnx("wl_vkbd: compositor gone after key %s", name);

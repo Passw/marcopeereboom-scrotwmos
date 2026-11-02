@@ -70,6 +70,7 @@
  * Bare ioctls, no libdrm: it is static and alone in its initramfs.
  */
 
+#include "tally.h"
 #include "regress/vn_cs.h"
 
 #include <sys/ioctl.h>
@@ -405,15 +406,6 @@ open_port(void)
 	return (fd);
 }
 
-static uint64_t
-now_ms(void)
-{
-	struct timespec	ts;
-
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
-}
-
 /*
  * dom0 not reading the bus (doc/design-vm-frames.md: its bus paused while
  * a VM's EXPORT is out): a child writes VC_CON_BYTES of a pattern to the
@@ -438,7 +430,8 @@ console(int card, uint32_t crtc)
 	struct drm_mode_cursor		 cur;
 	uint8_t				 buf[4096];
 	struct timespec			 ts = { 0, VC_TICK_MS * 1000 * 1000 };
-	uint64_t			 t0, t, last, gap = 0, ans = 0, ms;
+	int64_t				 t0, t, last, gap = 0, ans = 0;
+	uint64_t			 ms;
 	ssize_t				 n;
 	size_t				 off, i;
 	pid_t				 pid;
@@ -472,7 +465,7 @@ console(int card, uint32_t crtc)
 			if (n <= 0)
 				_exit(1);
 		}
-		ms = now_ms() - t0;
+		ms = (uint64_t)(now_ms() - t0);
 		_exit(write(p[1], &ms, sizeof(ms)) == sizeof(ms) ? 0 : 1);
 	}
 	(void)close(p[1]);

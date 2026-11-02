@@ -29,6 +29,18 @@
  */
 
 #include <stdarg.h>
+#include <stdint.h>
+#include <time.h>
+
+/* The monotonic clock in milliseconds: every regress program's. */
+static inline int64_t
+now_ms(void)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+}
 
 void	tally_plan(int);
 void	tally_unplanned(void);

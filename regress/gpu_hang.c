@@ -43,6 +43,7 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
+#include "tally.h"
 
 #ifndef GL_GUILTY_CONTEXT_RESET
 #define GL_GUILTY_CONTEXT_RESET		0x8253
@@ -55,15 +56,6 @@
 #define SIZE		1024	/* the hang's target, square */
 
 static GLenum	(*reset_status)(void);
-
-static double
-now_ms(void)
-{
-	struct timespec	ts;
-
-	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ((double)ts.tv_sec * 1e3 + (double)ts.tv_nsec / 1e6);
-}
 
 static const char *
 reset_name(GLenum r)

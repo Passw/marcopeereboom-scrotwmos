@@ -46,6 +46,7 @@
 #include <unistd.h>
 
 #include <xcb/xcb.h>
+#include "tally.h"
 
 static xcb_connection_t	*conn;
 static xcb_screen_t	*screen;
@@ -85,15 +86,6 @@ win_name(xcb_window_t w)
 	if (w == dlg_win)
 		return ("dialog");
 	return ("other");
-}
-
-static long
-now_ms(void)
-{
-	struct timespec	ts;
-
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ((long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
 }
 
 static xcb_atom_t

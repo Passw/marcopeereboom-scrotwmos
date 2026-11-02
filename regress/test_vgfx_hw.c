@@ -59,6 +59,7 @@
  * or no user namespaces, says so and skips.
  */
 
+#include "tally.h"
 #include "bin/vmm-gfx/gfx.h"
 #include "regress/gfx_hw.h"
 #include "vmm/vgpu_frame.h"
@@ -196,15 +197,6 @@ gfx_log(const char *fmt, ...)
 	va_end(ap);
 }
 
-static uint64_t
-now_ms(void)
-{
-	struct timespec	ts;
-
-	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
-}
-
 /*
  * vmm-gfx on a fresh pair, its log into the memfd *log; the VMM's end in
  * vmm, and with SP_FRAMES the compositor's end of the frame channel, -F
@@ -300,7 +292,7 @@ spawn(const char *bin, int flags, int *log)
 static int
 reap(pid_t pid, int ms)
 {
-	uint64_t	end = now_ms() + (uint64_t)ms;
+	int64_t		end = now_ms() + ms;
 	int		ws;
 
 	while (now_ms() < end) {
@@ -502,7 +494,7 @@ ccmd_send(void)
 		uint8_t			b[VGW_PIECE_MAX];
 	} m;
 	struct vgw_fence	f;
-	uint64_t		end;
+	int64_t			end;
 	int			fd;
 	static uint64_t		fence;
 
@@ -857,7 +849,7 @@ test_wire(const char *bin)
 	struct stat		 st;
 	char			 path[64], line[256];
 	FILE			*sf;
-	uint64_t		 t0;
+	int64_t			 t0;
 	ssize_t			 n;
 	pid_t			 pid;
 	int			 log, fd, ws, seals, secc = -1;

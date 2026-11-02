@@ -56,6 +56,7 @@
 #include <unistd.h>
 #include <wayland-client.h>
 
+#include "tally.h"
 #include "xdg-shell-protocol.h"
 #include "wlr-layer-shell-unstable-v1-client.h"
 #include "xdg-activation-v1-client.h"
@@ -803,15 +804,6 @@ static const struct wl_registry_listener registry_listener = {
 };
 
 /* --- Main ---------------------------------------------------------------- */
-
-static long
-now_ms(void)
-{
-	struct timespec	ts;
-
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ((long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
-}
 
 int
 main(int argc, char **argv)

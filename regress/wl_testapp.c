@@ -84,6 +84,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "tally.h"
 #include "lib/libcompat/strl.h"
 #include <time.h>
 #include <unistd.h>
@@ -193,7 +194,6 @@ static size_t		 paste_len;
 static long		 paste_deadline;
 
 static void	run_startup_cmds(void);
-static long	now_ms(void);
 
 /* --- Event output (stdout + socket client) -------------------------------- */
 
@@ -1617,15 +1617,6 @@ run_startup_cmds(void)
 }
 
 /* --- Main ------------------------------------------------------------------ */
-
-static long
-now_ms(void)
-{
-	struct timespec	ts;
-
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ((long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
-}
 
 int
 main(int argc, char **argv)

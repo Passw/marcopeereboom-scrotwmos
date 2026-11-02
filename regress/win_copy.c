@@ -28,6 +28,7 @@
  * and powers the VM off.  Static, as /init.
  */
 
+#include "tally.h"
 #include "kernel/fb_cmdline.h"
 
 #include <sys/mman.h>
@@ -45,15 +46,6 @@
 
 #define FRAME	33177600UL	/* 3840 x 2160 x 4 */
 #define RUNS	9
-
-static double
-now_ms(void)
-{
-	struct timespec	ts;
-
-	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ((double)ts.tv_sec * 1e3 + (double)ts.tv_nsec / 1e6);
-}
 
 static int
 cmp_d(const void *a, const void *b)

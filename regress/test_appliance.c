@@ -910,16 +910,6 @@ struct tty_leg {
 };
 
 /* Monotonic milliseconds. */
-static long long
-now_ms(void)
-{
-	struct timespec	ts;
-
-	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
-		err(1, "clock_gettime");
-	return ((long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
-}
-
 /* How many times what is in s. */
 static size_t
 count_of(const char *s, const char *what)

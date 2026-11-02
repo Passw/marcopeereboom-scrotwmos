@@ -49,6 +49,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include "tally.h"
 
 #define VS_UID		1000		/* the VMM's user */
 #define VS_RUNS_MAX	32
@@ -63,15 +64,6 @@ struct start {
 	long	vmlck_kb;
 	int	ok;
 };
-
-static long
-now_ms(void)
-{
-	struct timespec	ts;
-
-	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ((long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
-}
 
 /* VmLck of pid, in kB; -1 when not found. */
 static long

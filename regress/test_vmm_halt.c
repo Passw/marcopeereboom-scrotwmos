@@ -89,16 +89,6 @@ __wrap_pthread_kill(pthread_t t, int sig)
  * that did not land — the watchdog rescued a regression. */
 static long long	last_ms;
 
-static long long
-now_ms(void)
-{
-	struct timespec	t;
-
-	if (clock_gettime(CLOCK_MONOTONIC, &t) != 0)
-		err(1, "clock_gettime");
-	return ((long long)t.tv_sec * 1000 + t.tv_nsec / 1000000);
-}
-
 struct kick {
 	struct vm	*vm;
 	int		 why;
