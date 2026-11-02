@@ -101,17 +101,9 @@ done
 [ -n "$SOCK" ] || { tail -5 "$WORK/wm.log" | sed 's/^/    /';
     fail "dom0 served no socket"; tally_done; }
 
-wait_log() {
-	_i=0
-	while [ $_i -lt "$2" ]; do
-		grep -q "$1" "$WORK/wm.log" && return 0
-		sleep 0.1
-		_i=$((_i + 1))
-	done
-	return 1
-}
-
-if wait_log 'dom0: sessions copy their frames (no screen VM draws the desktop)' 50 &&
+if wait_log \
+    'dom0: sessions copy their frames (no screen VM draws the desktop)' \
+    "$WORK/wm.log" 50 &&
     ! grep -q 'frames as dma-bufs\|frames may come as dma-bufs' \
     "$WORK/wm.log"; then
 	pass "no screen VM: dom0 offers no modifier, and says why"
@@ -129,7 +121,7 @@ fi
 env -u DISPLAY XDG_RUNTIME_DIR="$WORK" WAYLAND_DISPLAY="$SOCK" \
     wtype -M alt -M shift -P Return -p Return -m shift -m alt \
     2> "$WORK/wtype.err"
-wait_log 'session test: surface 1 created' 50 &&
+wait_log 'session test: surface 1 created' "$WORK/wm.log" 50 &&
     pass "a window in the session" ||
     fail "no window in the session"
 
@@ -171,8 +163,8 @@ while [ $_i -lt 100 ] && [ ! -S "$WORK/wayland-0" ]; do sleep 0.1; _i=$((_i + 1)
 env -u DISPLAY XDG_RUNTIME_DIR="$WORK" WAYLAND_DISPLAY=wayland-0 \
     wtype -M alt -M shift -P Return -p Return -m shift -m alt \
     2>> "$WORK/wtype.err"
-if wait_log 'session test: surface 1 created' 50 &&
-    wait_log 'session test: first frame' 50; then
+if wait_log 'session test: surface 1 created' "$WORK/wm.log" 50 &&
+    wait_log 'session test: first frame' "$WORK/wm.log" 50; then
 	pass "on pixman: a window in the session, its frames copied"
 else
 	fail "on pixman: no copied window"
@@ -205,7 +197,7 @@ sleep 1
 env -u DISPLAY XDG_RUNTIME_DIR="$WORK" WAYLAND_DISPLAY=wayland-0 \
     wtype -M alt -M shift -P Return -p Return -m shift -m alt \
     2>> "$WORK/wtype.err"
-wait_log "session test: surface 1 created" 50 &&
+wait_log "session test: surface 1 created" "$WORK/wm.log" 50 &&
     pass "two outputs: a window on the right one" ||
     fail "two outputs: no window"
 sleep 2

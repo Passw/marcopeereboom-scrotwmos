@@ -372,15 +372,15 @@ f9_ok "$WORK/f9.ppm" 208 212 && [ -n "$_y" ] &&
 # the world's mark, which the monitor derived from the master it holds,
 # in one of the mark's eight colors (lib/libsession/world_mark.c), a
 # color the lock has nowhere else; the password typed at it unlocks.
-has() {
+said() {
 	grep -aqF "$1" "$LOG" 2>/dev/null
 }
 count() {
 	grep -acF "$1" "$LOG" 2>/dev/null
 }
-has "panel 10: locking the screen" &&
+said "panel 10: locking the screen" &&
     [ "$(count "lock: the screen is unlocked")" -ge 1 ] &&
-    ! has "lock: the password was refused" \
+    ! said "lock: the password was refused" \
 	&& pass "F10's lock takes the world's password at once" \
 	|| fail "F10's lock: the password typed at it did not unlock"
 [ "$(count "spawn_custom: lock: the dom0's own lock")" = 2 ] &&
@@ -389,8 +389,8 @@ has "panel 10: locking the screen" &&
 	|| fail "the lock key did not lock, or locked twice"
 # The cursor's tag goes on the cursor plane (wl_cursor.c): virtio-gpu
 # has one, and once the mouse moved the arrow is on it, with no band.
-has "cursor: output Virtual-1 takes the cursor plane" &&
-    ! has "refused the cursor plane" \
+said "cursor: output Virtual-1 takes the cursor plane" &&
+    ! said "refused the cursor plane" \
 	&& pass "virtio-gpu: the cursor on its cursor plane, no band" \
 	|| fail "virtio-gpu: the cursor not on its plane, or a band"
 _mark=
@@ -398,7 +398,7 @@ for _c in ff4040 ff9933 ffee44 44eeff 5588ff bb66ff ff66cc ffffff; do
 	[ "$("$PPM" -f -c "$_c" "$WORK/lock.ppm" 2>/dev/null)" != "-1 -1" ] &&
 	    [ -f "$WORK/lock.ppm" ] && _mark=$_c
 done
-has "monitor: the world's mark sent" && has "lock: the world's mark came" &&
+said "monitor: the world's mark sent" && said "lock: the world's mark came" &&
     [ -n "$_mark" ] \
 	&& pass "the lock shows the world's mark, from the monitor" \
 	|| fail "the lock shows no world's mark (lock.ppm)"

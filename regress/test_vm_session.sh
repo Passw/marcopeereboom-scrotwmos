@@ -30,64 +30,6 @@ SWM_WL="${1:?usage: $0 <swm-wl>}"
 PLAN=124
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
-wait_log() {
-	_n=0
-	while [ "$_n" -lt "$3" ]; do
-		grep -q "$1" "$2" 2>/dev/null && return 0
-		sleep 0.1
-		_n=$((_n + 1))
-	done
-	return 1
-}
-
-# Wait for a line that was not there before.  wait_log asks whether a
-# thing has ever been said, and the log is cumulative: the second case
-# to wait for "workspace 2 shown" is answered by the first case's line,
-# minutes earlier, and waits for nothing.  An assert that cannot fail
-# is not an assert.  So take the count first and wait for it to grow.
-# $1 pattern, $2 file, $3 the count before, $4 tenths of a second.
-wait_more() {
-	_n=0
-	while [ "$_n" -lt "$4" ]; do
-		[ "$(nlog "$1" "$2")" -gt "$3" ] && return 0
-		sleep 0.1
-		_n=$((_n + 1))
-	done
-	return 1
-}
-
-# Has this pid exited?  A child that has exited and has not been
-# reaped is a zombie, and "kill -0" succeeds on a zombie under ksh and
-# loksh; dash reaps it first and answers no.  A poll built on kill -0
-# therefore cannot tell "it went on TERM" from "it will never go",
-# which is the only thing the poll is for.  The kernel's own state
-# field is the same answer in every shell.  comm can hold spaces and
-# parentheses, so the state is read after the last ')'.
-exited() {
-	_s=$(sed 's/.*) //' "/proc/$1/stat" 2> /dev/null | cut -d' ' -f1)
-	case "$_s" in
-	"" | Z)	return 0 ;;
-	esac
-	return 1
-}
-
-# TERM, a bounded wait for it to go, then KILL, then reap.  $2 is the
-# deadline in tenths of a second.  One copy: cleanup ends two pids and
-# each leg ends more, and a loop this delicate written out four times
-# is four chances to write it differently.
-kill_bounded() {
-	[ -n "$1" ] || return 0
-	kill "$1" 2> /dev/null || true
-	_i=0
-	while [ "$_i" -lt "$2" ]; do
-		exited "$1" && break
-		sleep 0.1
-		_i=$((_i + 1))
-	done
-	kill -9 "$1" 2> /dev/null || true
-	wait "$1" 2> /dev/null || true
-}
-
 set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -401,14 +343,14 @@ vm_pixels() {
 	# The VM's workspace: the spawn key goes to the VM's session, and
 	# the guest's compositor logs the command it was handed and runs
 	# it from the volume.
-	_wsn=$(nlog 'workspace 2 shown' "$LOG")
+	_wsn=$(lines_matching "$LOG" 'workspace 2 shown')
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -k 2 -m logo 2>>"$LOG" || true
 	# Wait for the switch, never sleep through it: the spawn below
 	# goes wherever the focused workspace is, and losing this race
 	# runs the guest's program on the host.  For a line that was not
 	# already there — this workspace has been shown before.
-	wait_more 'workspace 2 shown' "$LOG" "$_wsn" 100 || true
+	wait_lines_above "$LOG" 'workspace 2 shown' "$_wsn" 100 || true
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -M shift -k f -m shift -m logo 2>>"$LOG" || true
 	if wait_log "spawn: .*foot" "$SERIAL" 300; then
@@ -550,10 +492,10 @@ vm_pixels() {
 	# VM's: none of its color anywhere in a capture, within a few
 	# frames.  ppm_region answers 1 when the color's share is outside
 	# the band, below one percent here; 0 is foot still on screen.
-	_wsn=$(nlog 'workspace 1 shown' "$LOG")
+	_wsn=$(lines_matching "$LOG" 'workspace 1 shown')
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -k 1 -m logo 2>>"$LOG" || true
-	wait_more 'workspace 1 shown' "$LOG" "$_wsn" 100 || true
+	wait_lines_above "$LOG" 'workspace 1 shown' "$_wsn" 100 || true
 	_hidden=0
 	_i=0
 	while [ $_i -lt 10 ]; do
@@ -575,10 +517,10 @@ vm_pixels() {
 	# the guest — the guest has no $WORKDIR, so the host's own file
 	# keeps the mtime the host's spawn left it.  Back to ws 2 first:
 	# the hide test above left the focus on ws 1.
-	_wsn=$(nlog 'workspace 2 shown' "$LOG")
+	_wsn=$(lines_matching "$LOG" 'workspace 2 shown')
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -k 2 -m logo 2>>"$LOG" || true
-	wait_more 'workspace 2 shown' "$LOG" "$_wsn" 100 || true
+	wait_lines_above "$LOG" 'workspace 2 shown' "$_wsn" 100 || true
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -M shift -k Return -m shift -m logo 2>>"$LOG" || true
 	if wait_log "spawn: .*touch" "$SERIAL" 100 && sleep 1 && \
@@ -632,10 +574,10 @@ vm_app() {
 		mousepad)	_key=m ;;
 		*)		_key=g ;;
 		esac
-		_wsn=$(nlog "workspace $_ws shown" "$LOG")
+		_wsn=$(lines_matching "$LOG" "workspace $_ws shown")
 		env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 		    "$WTYPE" -M logo -k "$_ws" -m logo 2>>"$LOG" || true
-		if ! wait_more "workspace $_ws shown" "$LOG" "$_wsn" 100; then
+		if ! wait_lines_above "$LOG" "workspace $_ws shown" "$_wsn" 100; then
 			fail "the compositor never showed ws $_ws for $_bin ($_leg)"
 			fail "$_bin never reached the host ($_leg)"
 			fail "$_bin painted nothing ($_leg)"
@@ -706,15 +648,6 @@ vm_app() {
 # guest is never asked.  foot joins gvim on one workspace so there are
 # two tiles to reorder, the master swaps, and then the window is sent
 # where it may go and refused where it may not.  $1 names the leg.
-# How many times a pattern has appeared in a file so far.  grep -c
-# prints 0 and exits 1 when it matches nothing, so the status is
-# swallowed on its own line: "|| echo 0" after it appends a second
-# line and the count stops being a number a test can compare.
-nlog() {
-	_c=$(grep -c "$1" "$2" 2> /dev/null || true)
-	[ -n "$_c" ] || _c=0
-	echo "$_c"
-}
 
 #
 # The id of the newest layer surface a session created.  Counting
@@ -733,18 +666,9 @@ last_layer_id() {
 # within $4 tenths of a second.
 #
 wait_layer_id() {
-	_wi=0
-	while [ "$_wi" -lt "$4" ]; do
-		if [ "$(nlog "session $1: surface .* created (layer" "$2")" \
-		    -gt "$3" ]; then
-			last_layer_id "$1" "$2"
-			return 0
-		fi
-		sleep 0.1
-		_wi=$((_wi + 1))
-	done
-	echo ""
-	return 1
+	wait_lines_above "$2" "session $1: surface .* created \(layer" "$3" \
+	    "$4" || return 1
+	last_layer_id "$1" "$2"
 }
 
 #
@@ -781,14 +705,14 @@ vm_menu() {
 	# first: which one the case before left showing is that case's
 	# business (vm_pixels leaves 2, vm_tiles 3, and either may skip),
 	# and a switch to the workspace already shown says nothing.
-	_wsn=$(nlog 'workspace 1 shown' "$LOG")
+	_wsn=$(lines_matching "$LOG" 'workspace 1 shown')
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -k 1 -m logo 2>> "$LOG" || true
-	wait_more 'workspace 1 shown' "$LOG" "$_wsn" 100 || true
-	_wsn=$(nlog 'workspace 2 shown' "$LOG")
+	wait_lines_above "$LOG" 'workspace 1 shown' "$_wsn" 100 || true
+	_wsn=$(lines_matching "$LOG" 'workspace 2 shown')
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -k 2 -m logo 2>> "$LOG" || true
-	if ! wait_more 'workspace 2 shown' "$LOG" "$_wsn" 100; then
+	if ! wait_lines_above "$LOG" 'workspace 2 shown' "$_wsn" 100; then
 		fail "the compositor never showed the VM's workspace ($1)"
 		fail "the guest execs the launcher ($1)"
 		fail "the launcher's window reaches the host ($1)"
@@ -799,7 +723,7 @@ vm_menu() {
 	pass "the compositor shows the VM's workspace for the launcher ($1)"
 
 	rm -f "$WORKDIR/menuspawn"
-	_surf=$(nlog "session vm1: surface .* created (layer" "$LOG")
+	_surf=$(lines_matching "$LOG" "session vm1: surface .* created \(layer")
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -k p -m logo 2>> "$LOG" || true
 
@@ -827,14 +751,9 @@ vm_menu() {
 	# own workspace, because a dock is a window.  That is the surface kind a session
 	# can hand the compositor to read a workspace that is not there,
 	# and the guest's own menu is what produces one.
-	_i=0
 	_got=0
-	while [ $_i -lt 300 ]; do
-		[ "$(nlog "session vm1: surface .* created (layer" \
-		    "$LOG")" -gt "$_surf" ] && _got=1 && break
-		sleep 0.1
-		_i=$((_i + 1))
-	done
+	wait_lines_above "$LOG" "session vm1: surface .* created \(layer" \
+	    "$_surf" 300 && _got=1
 	if [ "$_got" -eq 1 ]; then
 		pass "the launcher's overlay reaches the host from the guest ($1)"
 	else
@@ -857,13 +776,13 @@ vm_menu() {
 	# BUS_STATE_HIDDEN is 0x08 and the guest's own compositor logs
 	# the configure it receives, so the serial says whether the host
 	# hid it — the guest's word for what the host did to it.
-	_hid=$(nlog "configure .* states=0x[0-9a-f]*[89a-f]$" "$SERIAL")
-	_wsn=$(nlog 'workspace 3 shown' "$LOG")
+	_hid=$(lines_matching "$SERIAL" "configure .* states=0x[0-9a-f]*[89a-f]$")
+	_wsn=$(lines_matching "$LOG" 'workspace 3 shown')
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -k 3 -m logo 2>> "$LOG" || true
-	if ! wait_more 'workspace 3 shown' "$LOG" "$_wsn" 100; then
+	if ! wait_lines_above "$LOG" 'workspace 3 shown' "$_wsn" 100; then
 		fail "the compositor never showed the VM's other workspace ($1)"
-	elif wait_more "configure .* states=0x[0-9a-f]*[89a-f]$" "$SERIAL" \
+	elif wait_lines_above "$SERIAL" "configure .* states=0x[0-9a-f]*[89a-f]$" \
 	    "$_hid" 100; then
 		pass "the launcher hides with the workspace it was opened on ($1)"
 	else
@@ -871,10 +790,10 @@ vm_menu() {
 		    sed 's/^/    /'
 		fail "the launcher stayed up after its workspace left ($1)"
 	fi
-	_wsn=$(nlog 'workspace 2 shown' "$LOG")
+	_wsn=$(lines_matching "$LOG" 'workspace 2 shown')
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -k 2 -m logo 2>> "$LOG" || true
-	wait_more 'workspace 2 shown' "$LOG" "$_wsn" 100 || true
+	wait_lines_above "$LOG" 'workspace 2 shown' "$_wsn" 100 || true
 
 	# The guest's programs run with the guest's environment.  A VM
 	# takes no session_env — the key would reach the VMM on the
@@ -896,13 +815,13 @@ vm_menu() {
 	# A guest without a launcher is not silent.  sh says the command
 	# was not found and the compositor's reaper says the status, both
 	# relayed under the guest's prefix.
-	_127=$(nlog "exited with status 127" "$SERIAL")
+	_127=$(lines_matching "$SERIAL" "exited with status 127")
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -M shift -k p -m shift -m logo 2>> "$LOG" || true
 	_i=0
 	_gone=0
 	while [ $_i -lt 300 ]; do
-		[ "$(nlog "exited with status 127" "$SERIAL")" -gt "$_127" ] &&
+		[ "$(lines_matching "$SERIAL" "exited with status 127")" -gt "$_127" ] &&
 		    _gone=1 && break
 		sleep 0.1
 		_i=$((_i + 1))
@@ -983,11 +902,11 @@ vm_two() {
 	# handed the command, says the pid it forked, and the child's
 	# own exec line comes back up the log pipe with the command in
 	# its prefix.  Only the middle one is once per spawn.
-	_n1=$(nlog "spawn: child pid [0-9]*: .*wmenu-run" "$SERIAL")
-	_wsn=$(nlog 'workspace 6 shown' "$LOG")
+	_n1=$(lines_matching "$SERIAL" "spawn: child pid [0-9]*: .*wmenu-run")
+	_wsn=$(lines_matching "$LOG" 'workspace 6 shown')
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -k 6 -m logo 2>> "$LOG" || true
-	if ! wait_more 'workspace 6 shown' "$LOG" "$_wsn" 100; then
+	if ! wait_lines_above "$LOG" 'workspace 6 shown' "$_wsn" 100; then
 		fail "the compositor never showed the second VM's workspace ($1)"
 		fail "a spawn reaches one guest and not the other ($1)"
 		fail "an overlay from a guest not on screen is refused ($1)"
@@ -995,20 +914,15 @@ vm_two() {
 	fi
 	pass "the compositor shows the second VM's workspace ($1)"
 
-	_o2=$(nlog "session vm2: surface .* created (layer" "$LOG")
+	_o2=$(lines_matching "$LOG" "session vm2: surface .* created \(layer")
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -k p -m logo 2>> "$LOG" || true
-	_i=0
 	_got=0
-	while [ $_i -lt 300 ]; do
-		[ "$(nlog "session vm2: surface .* created (layer" \
-		    "$LOG")" -gt "$_o2" ] && _got=1 && break
-		sleep 0.1
-		_i=$((_i + 1))
-	done
+	wait_lines_above "$LOG" "session vm2: surface .* created \(layer" \
+	    "$_o2" 300 && _got=1
 	# One more launcher on the serial, not two: the guest that was
 	# not showing was not asked.
-	_n2=$(nlog "spawn: child pid [0-9]*: .*wmenu-run" "$SERIAL")
+	_n2=$(lines_matching "$SERIAL" "spawn: child pid [0-9]*: .*wmenu-run")
 	if [ "$_got" -eq 1 ] && [ "$_n2" -eq $((_n1 + 1)) ]; then
 		pass "a spawn reaches the guest whose workspace is showing, and no other ($1)"
 	else
@@ -1029,13 +943,13 @@ vm_two() {
 	# created after the user has looked away — which is the shape of
 	# the thing, and the only way to ask a guest for a surface at a
 	# moment its workspace is not showing.
-	_ov=$(nlog "session vm2: surface .* created (layer" "$LOG")
+	_ov=$(lines_matching "$LOG" "session vm2: surface .* created \(layer")
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -M shift -k o -m shift -m logo 2>> "$LOG" || true
-	_wsn=$(nlog 'workspace 2 shown' "$LOG")
+	_wsn=$(lines_matching "$LOG" 'workspace 2 shown')
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -k 2 -m logo 2>> "$LOG" || true
-	if ! wait_more 'workspace 2 shown' "$LOG" "$_wsn" 100; then
+	if ! wait_lines_above "$LOG" 'workspace 2 shown' "$_wsn" 100; then
 		fail "the compositor never returned to the first VM's workspace ($1)"
 		return
 	fi
@@ -1066,17 +980,17 @@ vm_two() {
 	# where its session's windows go, so vm2's lands on vm2's
 	# workspace whatever is on screen, and takes no seat while that
 	# workspace is off it.
-	_ov=$(nlog "session vm2: surface .* created (layer" "$LOG")
-	_wsn=$(nlog 'workspace 6 shown' "$LOG")
+	_ov=$(lines_matching "$LOG" "session vm2: surface .* created \(layer")
+	_wsn=$(lines_matching "$LOG" 'workspace 6 shown')
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -k 6 -m logo 2>> "$LOG" || true
-	wait_more 'workspace 6 shown' "$LOG" "$_wsn" 100 || true
+	wait_lines_above "$LOG" 'workspace 6 shown' "$_wsn" 100 || true
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -M shift -k o -m shift -m logo 2>> "$LOG" || true
-	_wsn=$(nlog 'workspace 1 shown' "$LOG")
+	_wsn=$(lines_matching "$LOG" 'workspace 1 shown')
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -k 1 -m logo 2>> "$LOG" || true
-	if ! wait_more 'workspace 1 shown' "$LOG" "$_wsn" 100; then
+	if ! wait_lines_above "$LOG" 'workspace 1 shown' "$_wsn" 100; then
 		fail "the compositor never showed the host's own workspace ($1)"
 		fail "a guest takes no seat while the user is on a workspace no session owns ($1)"
 		fail "an overlay on its own workspace leaves with it ($1)"
@@ -1104,14 +1018,14 @@ vm_two() {
 	# a window it was in no list, so nothing could take it down, and
 	# it stayed topmost over every other workspace for the life of
 	# the compositor, reading the pointer over whatever came next.
-	_wsn=$(nlog 'workspace 6 shown' "$LOG")
+	_wsn=$(lines_matching "$LOG" 'workspace 6 shown')
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -k 6 -m logo 2>> "$LOG" || true
-	if ! wait_more 'workspace 6 shown' "$LOG" "$_wsn" 100; then
+	if ! wait_lines_above "$LOG" 'workspace 6 shown' "$_wsn" 100; then
 		fail "an overlay on its own workspace leaves with it ($1)"
 		return
 	fi
-	_ov=$(nlog "session vm2: surface .* created (layer" "$LOG")
+	_ov=$(lines_matching "$LOG" "session vm2: surface .* created \(layer")
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -k p -m logo 2>> "$LOG" || true
 	_oid=$(wait_layer_id vm2 "$LOG" "$_ov" 300)
@@ -1127,10 +1041,10 @@ vm_two() {
 		sleep 0.1
 		_i=$((_i + 1))
 	done
-	_wsn=$(nlog 'workspace 1 shown' "$LOG")
+	_wsn=$(lines_matching "$LOG" 'workspace 1 shown')
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -k 1 -m logo 2>> "$LOG" || true
-	wait_more 'workspace 1 shown' "$LOG" "$_wsn" 100 || true
+	wait_lines_above "$LOG" 'workspace 1 shown' "$_wsn" 100 || true
 	sleep 1
 	# The overlay went with workspace 6, and was told so.  This
 	# reads that surface losing the seat, not a count of somebody
@@ -1168,9 +1082,9 @@ vm_tiles() {
 
 	# foot is on the VM's first workspace; send it to gvim's.  Both
 	# belong to the same session, so this one is allowed.
-	_wsn=$(nlog 'workspace 2 shown' "$LOG")
+	_wsn=$(lines_matching "$LOG" 'workspace 2 shown')
 	_k -M logo -k 2 -m logo
-	wait_more 'workspace 2 shown' "$LOG" "$_wsn" 100 || true
+	wait_lines_above "$LOG" 'workspace 2 shown' "$_wsn" 100 || true
 	_k -M logo -M shift -k 3 -m shift -m logo
 	if wait_log 'window moved from workspace 2 to workspace 3' "$LOG" 100; then
 		pass "a window moves between two workspaces of the same session ($1)"
@@ -1191,9 +1105,9 @@ vm_tiles() {
 	# ppm_region answers 0 when the share is inside the band and 1
 	# when it is outside, so absence is the 1 — and 2, which is a
 	# capture that failed, is neither and must not read as absence.
-	_wsn=$(nlog 'workspace 2 shown' "$LOG")
+	_wsn=$(lines_matching "$LOG" 'workspace 2 shown')
 	_k -M logo -k 2 -m logo
-	wait_more 'workspace 2 shown' "$LOG" "$_wsn" 100 || true
+	wait_lines_above "$LOG" 'workspace 2 shown' "$_wsn" 100 || true
 	_left=0
 	_i=0
 	while [ $_i -lt 20 ]; do
@@ -1214,9 +1128,9 @@ vm_tiles() {
 
 	# It arrived, beside gvim, and the two are tiled side by side:
 	# one half carries foot's color and the other does not.
-	_wsn=$(nlog 'workspace 3 shown' "$LOG")
+	_wsn=$(lines_matching "$LOG" 'workspace 3 shown')
 	_k -M logo -k 3 -m logo
-	wait_more 'workspace 3 shown' "$LOG" "$_wsn" 100 || true
+	wait_lines_above "$LOG" 'workspace 3 shown' "$_wsn" 100 || true
 	_arrived=0
 	_i=0
 	while [ $_i -lt 20 ]; do
@@ -1577,10 +1491,10 @@ else
 	wait_log 'SIGHUP received, reloading config' "$LOG" 50 && _reloaded=1
 	_m2=$(stat -c %y "$WORKDIR/spawned" 2>/dev/null || true)
 	_sock=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
-	_wsn=$(nlog 'workspace 2 shown' "$LOG")
+	_wsn=$(lines_matching "$LOG" 'workspace 2 shown')
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -k 2 -m logo 2>>"$LOG" || true
-	wait_more 'workspace 2 shown' "$LOG" "$_wsn" 100 || true
+	wait_lines_above "$LOG" 'workspace 2 shown' "$_wsn" 100 || true
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -M shift -k Return -m shift -m logo 2>>"$LOG" || true
 	if [ "$_reloaded" -eq 1 ] && \
@@ -1603,14 +1517,14 @@ else
 	_kept=0
 	wait_log 'keeping the running config' "$LOG" 50 && _kept=1
 	_m3=$(stat -c %y "$WORKDIR/spawned" 2>/dev/null || true)
-	_before=$(nlog 'refusing host-side spawn' "$LOG")
+	_before=$(lines_matching "$LOG" 'refusing host-side spawn')
 	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 	    "$WTYPE" -M logo -M shift -k Return -m shift -m logo 2>> "$LOG" ||
 	    true
 	_i=0
 	_refused=0
 	while [ $_i -lt 50 ]; do
-		[ "$(nlog 'refusing host-side spawn' "$LOG")" -gt \
+		[ "$(lines_matching "$LOG" 'refusing host-side spawn')" -gt \
 		    "$_before" ] && _refused=1 && break
 		sleep 0.2
 		_i=$((_i + 1))

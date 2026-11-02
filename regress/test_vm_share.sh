@@ -61,41 +61,6 @@ SWM_WL="${1:?usage: $0 <swm-wl>}"
 PLAN=18
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
-wait_log() {
-	_n=0
-	while [ "$_n" -lt "$3" ]; do
-		grep -qa "$1" "$2" 2>/dev/null && return 0
-		sleep 0.1
-		_n=$((_n + 1))
-	done
-	return 1
-}
-
-# Has this pid exited?  kill -0 succeeds on a zombie under loksh, so it
-# cannot tell "went on TERM" from "never will"; the kernel's state field
-# is shell-independent.  (Same shape as test_vm_session.sh.)
-exited() {
-	_s=$(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f1)
-	case "$_s" in
-	"" | Z)	return 0 ;;
-	esac
-	return 1
-}
-
-# TERM, a bounded wait ($2 tenths of a second), then KILL, then reap.
-kill_bounded() {
-	[ -n "$1" ] || return 0
-	kill "$1" 2>/dev/null || true
-	_i=0
-	while [ "$_i" -lt "$2" ]; do
-		exited "$1" && break
-		sleep 0.1
-		_i=$((_i + 1))
-	done
-	kill -9 "$1" 2>/dev/null || true
-	wait "$1" 2>/dev/null || true
-}
-
 set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

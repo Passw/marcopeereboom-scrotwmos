@@ -89,6 +89,16 @@ leg_spawn() {
 	exec env -u DISPLAY WAYLAND_DISPLAY="$_ls_sock" \
 	    XDG_RUNTIME_DIR="$_ls_dir" "$@" 2>> "$_ls_dir/wm.log"
 }
+# leg_conf <dir>: the config a leg's own compositor runs on.
+leg_conf() {
+	cat > "$1/swm.conf" <<EOF2
+modkey			= Mod1
+bar_enabled		= 0
+session_default		= host
+wayland_output_width	= 1280
+wayland_output_height	= 800
+EOF2
+}
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 
@@ -98,32 +108,6 @@ fail() {
 	printf "  --- compositor log (last 30 lines) ---\n"
 	tail -30 "$WORKDIR/wm.log" 2>/dev/null || true
 	printf "  --- end log ---\n"
-}
-
-# Wait for a pattern in a log file.
-# $1 = file, $2 = pattern, $3 = timeout (tenths of seconds)
-wait_for_log() {
-	_file="$1"
-	_pat="$2"
-	_max="$3"
-	_tries=0
-	while [ "$_tries" -lt "$_max" ]; do
-		if grep -qE "$_pat" "$_file" 2>/dev/null; then
-			return 0
-		fi
-		_tries=$((_tries + 1))
-		sleep 0.1
-	done
-	return 1
-}
-
-# Count log lines matching a pattern.  Always prints one number:
-# `grep -c` prints 0 AND exits 1 on no match, so `|| echo 0` would
-# produce two lines and break -gt comparisons.
-count_log() {
-	_c=$(grep -cE "$1" "$WORKDIR/wm.log" 2>/dev/null || true)
-	[ -n "$_c" ] || _c=0
-	echo "$_c"
 }
 
 # Inject a key chord into the compositor via zwp_virtual_keyboard_v1.
@@ -280,29 +264,11 @@ XDG_RUNTIME_DIR="$WORKDIR" \
 "$SWM_WL" -f "$WORKDIR/swm.conf" > "$WORKDIR/wm.stdout" 2>"$WORKDIR/wm.log" &
 WM_PID=$!
 
-# Wait for compositor's wayland socket.
-WL_SOCKET=""
-_tries=0
-while [ -z "$WL_SOCKET" ]; do
-	_tries=$((_tries + 1))
-	if [ "$_tries" -gt 50 ]; then
-		echo "ERROR: compositor failed to start (no socket after 5s)"
-		cat "$WORKDIR/wm.log"
-		exit 1
-	fi
-	if ! kill -0 "$WM_PID" 2>/dev/null; then
-		echo "ERROR: compositor exited early"
-		cat "$WORKDIR/wm.log"
-		exit 1
-	fi
-	WL_SOCKET=$(grep "Running on Wayland display" "$WORKDIR/wm.log" 2>/dev/null \
-	    | sed 's/.*Running on Wayland display //' | tr -d '\n' || true)
-	if [ -n "$WL_SOCKET" ] && [ -S "$WORKDIR/$WL_SOCKET" ]; then
-		break
-	fi
-	WL_SOCKET=""
-	sleep 0.1
-done
+WL_SOCKET=$(wl_socket "$WORKDIR/wm.log" "$WORKDIR" 50 "$WM_PID") || {
+	echo "ERROR: compositor failed to start (no socket after 5s)"
+	cat "$WORKDIR/wm.log"
+	exit 1
+}
 
 echo "compositor started (PID $WM_PID, socket $WL_SOCKET)"
 
@@ -312,7 +278,7 @@ echo ""
 echo "--- test 1: scrotwmd session launches ---"
 
 # The compositor should launch scrotwmd on startup and log the handshake.
-if wait_for_log "$WORKDIR/wm.log" "session test: launched" 80; then
+if wait_log "session test: launched" "$WORKDIR/wm.log" 80; then
 	pass "scrotwmd session launched"
 else
 	fail "scrotwmd session did not launch (no 'session test: launched' in log)"
@@ -320,7 +286,7 @@ else
 fi
 
 # scrotwmd should create its wayland socket.
-if wait_for_log "$WORKDIR/wm.log" "wayland socket:" 30; then
+if wait_log "wayland socket:" "$WORKDIR/wm.log" 30; then
 	pass "scrotwmd created wayland socket"
 else
 	fail "scrotwmd did not create wayland socket"
@@ -353,7 +319,7 @@ XDG_RUNTIME_DIR="$WORKDIR" \
 CLIENT_PID=$!
 
 # Wait for the compositor to log that it received the surface via bus.
-if wait_for_log "$WORKDIR/wm.log" "session test: surface.*created" 80; then
+if wait_log "session test: surface.*created" "$WORKDIR/wm.log" 80; then
 	pass "compositor received bus surface"
 else
 	fail "compositor did not receive bus surface"
@@ -364,7 +330,7 @@ fi
 
 # The client should get a CONFIGURED event back through the full pipeline:
 # compositor tiles → scrotwmd configures client at the tiled geometry.
-if wait_for_log "$WORKDIR/wm.log" "surface.*mapped" 30; then
+if wait_log "surface.*mapped" "$WORKDIR/wm.log" 30; then
 	pass "scrotwmd mapped client surface"
 else
 	fail "scrotwmd did not map client surface"
@@ -373,7 +339,7 @@ fi
 # The cursor's tag (doc/design-gfx-all-vm.md, "The trusted path"): the
 # window with the keyboard is session test's, the first configured, so
 # the tag beside the arrow names it: its first letters, slot 0.
-if wait_for_log "$WORKDIR/wm.log" "cursor: tag TE, slot 0" 30; then
+if wait_log "cursor: tag TE, slot 0" "$WORKDIR/wm.log" 30; then
 	pass "the cursor's tag names the session with the keyboard"
 else
 	fail "the cursor's tag does not name session test"
@@ -475,7 +441,8 @@ if [ -z "$WTYPE" ]; then
 	skip_note "wtype not found (install wtype for keystroke tests)" 2
 else
 	# Count surfaces before the keystroke.
-	_before=$(count_log "session test: surface.*created")
+	_before=$(lines_matching "$WORKDIR/wm.log" \
+	    "session test: surface.*created")
 
 	# The keystroke triggers: compositor keybind → spawn_custom("term")
 	# → bus_session_send_spawn → scrotwmd forks wl_test_client →
@@ -485,7 +452,8 @@ else
 	_after="$_before"
 	_tries=0
 	while [ "$_tries" -lt 80 ]; do
-		_after=$(count_log "session test: surface.*created")
+		_after=$(lines_matching "$WORKDIR/wm.log" \
+		    "session test: surface.*created")
 		if [ "$_after" -gt "$_before" ]; then
 			break
 		fi
@@ -909,12 +877,9 @@ EOF2
 		env -u DISPLAY WAYLAND_DISPLAY="$_ss" XDG_RUNTIME_DIR="$SWORK" \
 		    "$@" 2>> "$SWORK/wm.log" || true
 	}
-	SSOCK=""
 	BSOCK=""
-	wait_for_log "$SWORK/wm.log" 'Running on Wayland display' 100 &&
-	    SSOCK=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' \
-	    "$SWORK/wm.log" | head -1)
-	wait_for_log "$SWORK/wm.log" 'wayland socket: ' 100 &&
+	SSOCK=$(wl_socket "$SWORK/wm.log" "$SWORK" 100) || true
+	wait_log 'wayland socket: ' "$SWORK/wm.log" 100 &&
 	    BSOCK=$(sed -n 's/.*wayland socket: //p' "$SWORK/wm.log" | head -1)
 	SAPP=""
 	SCLI=""
@@ -945,8 +910,8 @@ EOF2
 		    "$TEST_CLIENT" -t unhinted -d 8000 > "$SWORK/cli.log" 2>&1 &
 		SCLI=$!
 		leg_started "$SCLI"
-		if wait_for_log "$SWORK/wm.log" \
-		    'session bound: surface [0-9]+ created' 100 &&
+		if wait_log 'session bound: surface [0-9][0-9]* created' \
+		    "$SWORK/wm.log" 100 &&
 		    grep -qE 'session bound: surface [0-9]+ created .* on ws 3$' \
 		    "$SWORK/wm.log"; then
 			pass "9p: an unhinted window lands on ws 3, its session's on screen"
@@ -982,16 +947,7 @@ XDG_RUNTIME_DIR="$LWORK" \
 "$SWM_WL" -f "$LWORK/swm.conf" > "$LWORK/wm.log" 2>&1 &
 LWM=$!
 
-_i=0
-LSOCK=""
-while [ $_i -lt 100 ]; do
-	LSOCK=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' \
-	    "$LWORK/wm.log" | head -1)
-	[ -n "$LSOCK" ] && [ -S "$LWORK/$LSOCK" ] && break
-	LSOCK=""
-	sleep 0.1
-	_i=$((_i + 1))
-done
+LSOCK=$(wl_socket "$LWORK/wm.log" "$LWORK" 100) || true
 
 LVICTIM=""
 LLOCK=""
@@ -1118,11 +1074,8 @@ XDG_RUNTIME_DIR="$UWORK" \
 "$SWM_WL" -f "$UWORK/swm.conf" > "$UWORK/wm.log" 2>&1 &
 UWM=$!
 leg_started "$UWM"
-USOCK=""
-wait_for_log "$UWORK/wm.log" 'Running on Wayland display' 100 &&
-    USOCK=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' \
-    "$UWORK/wm.log" | head -1)
-if [ -z "$USOCK" ] || [ ! -S "$UWORK/$USOCK" ]; then
+USOCK=$(wl_socket "$UWORK/wm.log" "$UWORK" 100) || true
+if [ -z "$USOCK" ]; then
 	tail -5 "$UWORK/wm.log" | sed 's/^/    /'
 	fail "a locker unlocks and is told unlocked, not refused"
 	fail "the compositor outlives a clean unlock"
@@ -1178,13 +1131,7 @@ if [ -z "$WLRCTL" ] || [ ! -x "$TESTAPP" ] || [ ! -x "$LOCK_CLIENT" ]; then
 else
 	PWORK=$(mktemp -d /tmp/swmptr.XXXXXX)
 	leg_dir "$PWORK"
-	cat > "$PWORK/swm.conf" <<EOF2
-modkey			= Mod1
-bar_enabled		= 0
-session_default		= host
-wayland_output_width	= 1280
-wayland_output_height	= 800
-EOF2
+	leg_conf "$PWORK"
 	WLR_BACKENDS=headless \
 	WLR_RENDERER="${WLR_RENDERER:-pixman}" \
 	XDG_RUNTIME_DIR="$PWORK" \
@@ -1198,11 +1145,8 @@ EOF2
 		    XDG_RUNTIME_DIR="$PWORK" "$@" 2>> "$PWORK/wm.log"
 	}
 
-	PSOCK=""
-	wait_for_log "$PWORK/wm.log" 'Running on Wayland display' 100 &&
-	    PSOCK=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' \
-	    "$PWORK/wm.log" | head -1)
-	if [ -z "$PSOCK" ] || [ ! -S "$PWORK/$PSOCK" ]; then
+	PSOCK=$(wl_socket "$PWORK/wm.log" "$PWORK" 100) || true
+	if [ -z "$PSOCK" ]; then
 		tail -5 "$PWORK/wm.log" | sed 's/^/    /'
 		fail "a click reaches the window before the lock"
 		fail "a scroll reaches the window before the lock"
@@ -1216,12 +1160,12 @@ EOF2
 		    > "$PWORK/app.log" &
 		PAPP=$!
 		leg_started "$PAPP"
-		wait_for_log "$PWORK/app.log" '^MAPPED' 50 || true
+		wait_log '^MAPPED' "$PWORK/app.log" 50 || true
 
 		# Into a corner, then onto the window's middle, once.
 		penv "$WLRCTL" pointer move -9000 -9000 || true
 		penv "$WLRCTL" pointer move 640 400 || true
-		wait_for_log "$PWORK/app.log" '^POINTER_ENTER' 50 || true
+		wait_log '^POINTER_ENTER' "$PWORK/app.log" 50 || true
 
 		_b=$(lines_matching "$PWORK/app.log" '^BUTTON ')
 		penv "$WLRCTL" pointer click left || true
@@ -1246,8 +1190,8 @@ EOF2
 		    "$LOCK_CLIENT" -u -d 8000 > "$PWORK/lock.log" &
 		PLOCK=$!
 		leg_started "$PLOCK"
-		if wait_for_log "$PWORK/lock.log" '^LOCKED' 100 &&
-		    wait_for_log "$PWORK/lock.log" '^PTR_ENTER' 100; then
+		if wait_log '^LOCKED' "$PWORK/lock.log" 100 &&
+		    wait_log '^PTR_ENTER' "$PWORK/lock.log" 100; then
 			pass "the session locks with the pointer still"
 		else
 			sed 's/^/    /' "$PWORK/lock.log" | tail -4
@@ -1299,7 +1243,7 @@ EOF2
 		fi
 
 		# Unlocked, the window has the pointer back without a move.
-		wait_for_log "$PWORK/lock.log" '^UNLOCKED' 150 || true
+		wait_log '^UNLOCKED' "$PWORK/lock.log" 150 || true
 		_b=$(lines_matching "$PWORK/app.log" '^BUTTON ')
 		penv "$WLRCTL" pointer click left || true
 		if grep -q '^UNLOCKED' "$PWORK/lock.log" &&
@@ -1332,13 +1276,7 @@ if [ -z "$WLRCTL" ] || [ -z "$WTYPE" ] || [ ! -x "$TESTAPP" ] ||
 else
 	MWORK=$(mktemp -d /tmp/swmmenu.XXXXXX)
 	leg_dir "$MWORK"
-	cat > "$MWORK/swm.conf" <<EOF2
-modkey			= Mod1
-bar_enabled		= 0
-session_default		= host
-wayland_output_width	= 1280
-wayland_output_height	= 800
-EOF2
+	leg_conf "$MWORK"
 	WLR_BACKENDS=headless \
 	WLR_RENDERER="${WLR_RENDERER:-pixman}" \
 	XDG_RUNTIME_DIR="$MWORK" \
@@ -1351,11 +1289,8 @@ EOF2
 		env -u DISPLAY WAYLAND_DISPLAY="$MSOCK" \
 		    XDG_RUNTIME_DIR="$MWORK" "$@" 2>> "$MWORK/wm.log"
 	}
-	MSOCK=""
-	wait_for_log "$MWORK/wm.log" 'Running on Wayland display' 100 &&
-	    MSOCK=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' \
-	    "$MWORK/wm.log" | head -1)
-	if [ -z "$MSOCK" ] || [ ! -S "$MWORK/$MSOCK" ]; then
+	MSOCK=$(wl_socket "$MWORK/wm.log" "$MWORK" 100) || true
+	if [ -z "$MSOCK" ]; then
 		tail -5 "$MWORK/wm.log" | sed 's/^/    /'
 		fail "an open menu holds the keyboard before the lock"
 		fail "the session locks with the menu open"
@@ -1372,13 +1307,13 @@ EOF2
 		    < "$MWORK/cmd" > "$MWORK/app.log" &
 		MAPP=$!
 		leg_started "$MAPP"
-		wait_for_log "$MWORK/app.log" '^FOCUS_IN' 50 || true
+		wait_log '^FOCUS_IN' "$MWORK/app.log" 50 || true
 		menv "$WLRCTL" pointer move -9000 -9000 || true
 		menv "$WLRCTL" pointer move 640 400 || true
 		menv "$WLRCTL" pointer click left || true
-		wait_for_log "$MWORK/app.log" '^BUTTON' 50 || true
+		wait_log '^BUTTON' "$MWORK/app.log" 50 || true
 		echo popup >&7
-		wait_for_log "$MWORK/app.log" '^POPUP_MAPPED' 50 || true
+		wait_log '^POPUP_MAPPED' "$MWORK/app.log" 50 || true
 
 		_k=$(lines_matching "$MWORK/app.log" '^KEY press')
 		menv "$WTYPE" -k x || true
@@ -1395,14 +1330,14 @@ EOF2
 		    "$LOCK_CLIENT" -d 8000 > "$MWORK/lock.log" &
 		MLOCK=$!
 		leg_started "$MLOCK"
-		if wait_for_log "$MWORK/lock.log" '^LOCKED' 100; then
+		if wait_log '^LOCKED' "$MWORK/lock.log" 100; then
 			pass "the session locks with the menu open"
 		else
 			fail "the session locks with the menu open"
 		fi
 		# Told, and said: the compositor names the grab it ended, the
 		# window's app_id escaped, and no raw ESC reaches its log.
-		if wait_for_log "$MWORK/app.log" '^POPUP_DONE' 50 &&
+		if wait_log '^POPUP_DONE' "$MWORK/app.log" 50 &&
 		    grep -qE 'lock coming up: ending a seat grab held by menu\\x1b\[2J \(pid [1-9][0-9]*\)' \
 		    "$MWORK/wm.log" &&
 		    ! grep -q "$(printf '\033')" "$MWORK/wm.log"; then
@@ -1436,7 +1371,7 @@ EOF2
 			    "$(lines_matching "$MWORK/lock.log" '^KEY ')"
 			fail "a key typed at the lock reaches the lock, not the menu"
 		fi
-		if wait_for_log "$MWORK/lock.log" '^PTR_ENTER' 50; then
+		if wait_log '^PTR_ENTER' "$MWORK/lock.log" 50; then
 			pass "the lock surface gets the pointer with a menu open"
 		else
 			fail "the lock surface gets the pointer with a menu open"
@@ -1464,13 +1399,7 @@ if [ -z "$WLRCTL" ] || [ -z "$GRIM" ] || [ ! -x "$TESTAPP" ] ||
 else
 	KWORK=$(mktemp -d /tmp/swmcur.XXXXXX)
 	leg_dir "$KWORK"
-	cat > "$KWORK/swm.conf" <<EOF2
-modkey			= Mod1
-bar_enabled		= 0
-session_default		= host
-wayland_output_width	= 1280
-wayland_output_height	= 800
-EOF2
+	leg_conf "$KWORK"
 	WLR_BACKENDS=headless \
 	WLR_RENDERER="${WLR_RENDERER:-pixman}" \
 	XDG_RUNTIME_DIR="$KWORK" \
@@ -1483,11 +1412,8 @@ EOF2
 		env -u DISPLAY WAYLAND_DISPLAY="$KSOCK" \
 		    XDG_RUNTIME_DIR="$KWORK" "$@" 2>> "$KWORK/wm.log"
 	}
-	KSOCK=""
-	wait_for_log "$KWORK/wm.log" 'Running on Wayland display' 100 &&
-	    KSOCK=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' \
-	    "$KWORK/wm.log" | head -1)
-	if [ -z "$KSOCK" ] || [ ! -S "$KWORK/$KSOCK" ]; then
+	KSOCK=$(wl_socket "$KWORK/wm.log" "$KWORK" 100) || true
+	if [ -z "$KSOCK" ]; then
 		fail "a window's own cursor is drawn over it"
 		fail "under the lock, no window's cursor is drawn"
 	else
@@ -1498,10 +1424,10 @@ EOF2
 		    < "$KWORK/cmd" > "$KWORK/app.log" &
 		KAPP=$!
 		leg_started "$KAPP"
-		wait_for_log "$KWORK/app.log" '^FOCUS_IN' 50 || true
+		wait_log '^FOCUS_IN' "$KWORK/app.log" 50 || true
 		kenv "$WLRCTL" pointer move -9000 -9000 || true
 		kenv "$WLRCTL" pointer move 640 400 || true
-		wait_for_log "$KWORK/app.log" '^POINTER_ENTER' 50 || true
+		wait_log '^POINTER_ENTER' "$KWORK/app.log" 50 || true
 
 		# The cursor's hotspot is its top left: the square is below
 		# and to the right of the pointer.
@@ -1525,9 +1451,9 @@ EOF2
 		    "$LOCK_CLIENT" -d 8000 > "$KWORK/lock.log" &
 		KLOCK=$!
 		leg_started "$KLOCK"
-		wait_for_log "$KWORK/lock.log" '^LOCKED' 100 || true
+		wait_log '^LOCKED' "$KWORK/lock.log" 100 || true
 		echo cursor >&6
-		wait_for_log "$KWORK/app.log" '^OK cursor' 50 || true
+		wait_log '^OK cursor' "$KWORK/app.log" 50 || true
 		# The lock surface's own pixels are there: then the shot
 		# shows what the lock shows.
 		_gone=0
@@ -1586,13 +1512,7 @@ grab_leg() {
 	_how="$1"
 	GWORK=$(mktemp -d /tmp/swmgrab.XXXXXX)
 	leg_dir "$GWORK"
-	cat > "$GWORK/swm.conf" <<EOF2
-modkey			= Mod1
-bar_enabled		= 0
-session_default		= host
-wayland_output_width	= 1280
-wayland_output_height	= 800
-EOF2
+	leg_conf "$GWORK"
 	WLR_BACKENDS=headless \
 	WLR_RENDERER="${WLR_RENDERER:-pixman}" \
 	XDG_RUNTIME_DIR="$GWORK" \
@@ -1602,11 +1522,8 @@ EOF2
 	GAPP=""
 	GLOCK=""
 	GKBD=""
-	GSOCK=""
-	wait_for_log "$GWORK/wm.log" 'Running on Wayland display' 100 &&
-	    GSOCK=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' \
-	    "$GWORK/wm.log" | head -1)
-	if [ -z "$GSOCK" ] || [ ! -S "$GWORK/$GSOCK" ]; then
+	GSOCK=$(wl_socket "$GWORK/wm.log" "$GWORK" 100) || true
+	if [ -z "$GSOCK" ]; then
 		tail -5 "$GWORK/wm.log" | sed 's/^/    /'
 		fail "$_how: the session locks"
 		fail "$_how: a hidden window opens a menu under the lock"
@@ -1628,11 +1545,11 @@ EOF2
 	    < "$GWORK/app.cmd" > "$GWORK/app.log" &
 	GAPP=$!
 	leg_started "$GAPP"
-	wait_for_log "$GWORK/app.log" '^MAPPED' 50 || true
+	wait_log '^MAPPED' "$GWORK/app.log" 50 || true
 	genv "$WLRCTL" pointer move -9000 -9000 || true
 	genv "$WLRCTL" pointer move 640 400 || true
 	genv "$WLRCTL" pointer click left || true
-	wait_for_log "$GWORK/app.log" '^BUTTON' 50 || true
+	wait_log '^BUTTON' "$GWORK/app.log" 50 || true
 
 	# map: the keyboard is there before the lock and stays.
 	if [ "$_how" = map ]; then
@@ -1640,7 +1557,7 @@ EOF2
 		    "$VKBD" < "$GWORK/kbd.cmd" > "$GWORK/kbd.log" &
 		GKBD=$!
 		leg_started "$GKBD"
-		wait_for_log "$GWORK/kbd.log" '^READY' 50 || true
+		wait_log '^READY' "$GWORK/kbd.log" 50 || true
 		leg_spawn "$GWORK" "$GSOCK" \
 		    "$LOCK_CLIENT" -w -d 30000 < "$GWORK/lock.cmd" \
 		    > "$GWORK/lock.log" &
@@ -1654,11 +1571,11 @@ EOF2
 	# map: locked, not yet drawn.  keyboard: locked and drawn.
 	_ok=0
 	if [ "$_how" = map ]; then
-		if wait_for_log "$GWORK/lock.log" '^LOCKED' 100 &&
+		if wait_log '^LOCKED' "$GWORK/lock.log" 100 &&
 		    ! grep -q '^DRAWN' "$GWORK/lock.log"; then
 			_ok=1
 		fi
-	elif wait_for_log "$GWORK/lock.log" '^DRAWN' 100 &&
+	elif wait_log '^DRAWN' "$GWORK/lock.log" 100 &&
 	    grep -q '^LOCKED' "$GWORK/lock.log"; then
 		_ok=1
 	fi
@@ -1670,7 +1587,7 @@ EOF2
 	fi
 
 	echo popup >&5
-	if wait_for_log "$GWORK/app.log" '^POPUP_MAPPED' 50 &&
+	if wait_log '^POPUP_MAPPED' "$GWORK/app.log" 50 &&
 	    { [ "$_how" = keyboard ] ||
 	    ! grep -q '^DRAWN' "$GWORK/lock.log"; }; then
 		pass "$_how: a hidden window opens a menu under the lock"
@@ -1682,17 +1599,17 @@ EOF2
 	if [ "$_how" = map ]; then
 		# The lock surface maps now, after the menu.
 		echo draw >&3
-		wait_for_log "$GWORK/lock.log" '^DRAWN' 100 || true
+		wait_log '^DRAWN' "$GWORK/lock.log" 100 || true
 	else
 		# The first keyboard the compositor sees, after the menu.
 		leg_spawn "$GWORK" "$GSOCK" \
 		    "$VKBD" < "$GWORK/kbd.cmd" > "$GWORK/kbd.log" &
 		GKBD=$!
 		leg_started "$GKBD"
-		wait_for_log "$GWORK/kbd.log" '^READY' 50 || true
+		wait_log '^READY' "$GWORK/kbd.log" 50 || true
 	fi
 	echo "key z" >&4
-	if wait_for_log "$GWORK/kbd.log" '^SENT z' 50 &&
+	if wait_log '^SENT z' "$GWORK/kbd.log" 50 &&
 	    wait_lines_above "$GWORK/lock.log" '^KEY ' 0 50; then
 		pass "$_how: the lock screen takes a key"
 	else
@@ -1705,7 +1622,7 @@ EOF2
 	else
 		_site='keyboard added'
 	fi
-	if wait_for_log "$GWORK/app.log" '^POPUP_DONE' 50 &&
+	if wait_log '^POPUP_DONE' "$GWORK/app.log" 50 &&
 	    grep -qE "lock $_site: ending a seat grab held by .* \(pid [1-9][0-9]*\)" \
 	    "$GWORK/wm.log"; then
 		pass "$_how: the menu is told it is done"
@@ -1743,13 +1660,7 @@ if [ ! -x "$XCLIENT" ] || [ ! -x "$VKBD" ] || [ ! -x "$LOCK_CLIENT" ] ||
 else
 	XWORK=$(mktemp -d /tmp/swmxor.XXXXXX)
 	leg_dir "$XWORK"
-	cat > "$XWORK/swm.conf" <<EOF2
-modkey			= Mod1
-bar_enabled		= 0
-session_default		= host
-wayland_output_width	= 1280
-wayland_output_height	= 800
-EOF2
+	leg_conf "$XWORK"
 	WLR_BACKENDS=headless \
 	WLR_RENDERER="${WLR_RENDERER:-pixman}" \
 	XDG_RUNTIME_DIR="$XWORK" \
@@ -1759,12 +1670,9 @@ EOF2
 	XAPP=""
 	XLOCK=""
 	XKBD=""
-	XSOCK=""
 	XDISP=""
-	wait_for_log "$XWORK/wm.log" 'Running on Wayland display' 100 &&
-	    XSOCK=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' \
-	    "$XWORK/wm.log" | head -1)
-	wait_for_log "$XWORK/wm.log" 'XWayland ready on :' 100 &&
+	XSOCK=$(wl_socket "$XWORK/wm.log" "$XWORK" 100) || true
+	wait_log 'XWayland ready on :' "$XWORK/wm.log" 100 &&
 	    XDISP=$(sed -n 's/.*XWayland ready on \(:[0-9]*\).*/\1/p' \
 	    "$XWORK/wm.log" | head -1)
 	if [ -z "$XSOCK" ] || [ -z "$XDISP" ]; then
@@ -1786,12 +1694,12 @@ EOF2
 		    "$VKBD" < "$XWORK/kbd.cmd" > "$XWORK/kbd.log" &
 		XKBD=$!
 		leg_started "$XKBD"
-		wait_for_log "$XWORK/kbd.log" '^READY' 50 || true
-		wait_for_log "$XWORK/app.log" '^FOCUS_IN main' 100 || true
+		wait_log '^READY' "$XWORK/kbd.log" 50 || true
+		wait_log '^FOCUS_IN main' "$XWORK/app.log" 100 || true
 
 		_k=$(lines_matching "$XWORK/app.log" '^KEY ')
 		echo "key a" >&4
-		if wait_for_log "$XWORK/kbd.log" '^SENT a' 50 &&
+		if wait_log '^SENT a' "$XWORK/kbd.log" 50 &&
 		    wait_lines_above "$XWORK/app.log" '^KEY ' "$_k" 50; then
 			pass "an X window takes keys before the lock"
 		else
@@ -1803,8 +1711,8 @@ EOF2
 		    "$LOCK_CLIENT" -d 30000 > "$XWORK/lock.log" &
 		XLOCK=$!
 		leg_started "$XLOCK"
-		if wait_for_log "$XWORK/lock.log" '^DRAWN' 100 &&
-		    wait_for_log "$XWORK/lock.log" '^KBD_ENTER' 50; then
+		if wait_log '^DRAWN' "$XWORK/lock.log" 100 &&
+		    wait_log '^KBD_ENTER' "$XWORK/lock.log" 50; then
 			pass "the session locks over the X window"
 		else
 			sed 's/^/    /' "$XWORK/lock.log" | tail -4
@@ -1812,9 +1720,9 @@ EOF2
 		fi
 
 		echo or_map >&3
-		wait_for_log "$XWORK/app.log" '^OR_MAPPED' 50 || true
+		wait_log '^OR_MAPPED' "$XWORK/app.log" 50 || true
 		echo or_unmap >&3
-		if wait_for_log "$XWORK/app.log" '^OR_UNMAPPED' 50; then
+		if wait_log '^OR_UNMAPPED' "$XWORK/app.log" 50; then
 			pass "the X window maps and unmaps a tooltip under the lock"
 		else
 			sed 's/^/    /' "$XWORK/app.log" | tail -4
@@ -1828,7 +1736,7 @@ EOF2
 		_k=$(lines_matching "$XWORK/app.log" '^KEY ')
 		_l=$(lines_matching "$XWORK/lock.log" '^KEY ')
 		echo "key b" >&4
-		if wait_for_log "$XWORK/kbd.log" '^SENT b' 50 &&
+		if wait_log '^SENT b' "$XWORK/kbd.log" 50 &&
 		    wait_lines_above "$XWORK/lock.log" '^KEY ' "$_l" 50 &&
 		    [ "$(lines_matching "$XWORK/app.log" '^KEY ')" -eq "$_k" ]
 		then
@@ -1860,13 +1768,7 @@ if [ ! -x "$TESTAPP" ] || [ ! -x "$LOCK_CLIENT" ]; then
 else
 	OWORK2=$(mktemp -d /tmp/swmtwo.XXXXXX)
 	leg_dir "$OWORK2"
-	cat > "$OWORK2/swm.conf" <<EOF2
-modkey			= Mod1
-bar_enabled		= 0
-session_default		= host
-wayland_output_width	= 1280
-wayland_output_height	= 800
-EOF2
+	leg_conf "$OWORK2"
 	WLR_BACKENDS=headless \
 	WLR_RENDERER="${WLR_RENDERER:-pixman}" \
 	XDG_RUNTIME_DIR="$OWORK2" \
@@ -1876,11 +1778,8 @@ EOF2
 	TAPA=""
 	TAPB=""
 	TLOCK=""
-	TSOCK=""
-	wait_for_log "$OWORK2/wm.log" 'Running on Wayland display' 100 &&
-	    TSOCK=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' \
-	    "$OWORK2/wm.log" | head -1)
-	if [ -z "$TSOCK" ] || [ ! -S "$OWORK2/$TSOCK" ]; then
+	TSOCK=$(wl_socket "$OWORK2/wm.log" "$OWORK2" 100) || true
+	if [ -z "$TSOCK" ]; then
 		tail -5 "$OWORK2/wm.log" | sed 's/^/    /'
 		fail "two windows open menus and the second leaves"
 		fail "the lock names the menu left, by its own pid"
@@ -1898,13 +1797,13 @@ EOF2
 		    < "$OWORK2/b.cmd" > "$OWORK2/b.log" &
 		TAPB=$!
 		leg_started "$TAPB"
-		wait_for_log "$OWORK2/a.log" '^MAPPED' 50 || true
-		wait_for_log "$OWORK2/b.log" '^MAPPED' 50 || true
+		wait_log '^MAPPED' "$OWORK2/a.log" 50 || true
+		wait_log '^MAPPED' "$OWORK2/b.log" 50 || true
 
 		echo popup >&3
-		wait_for_log "$OWORK2/a.log" '^POPUP_MAPPED' 50 || true
+		wait_log '^POPUP_MAPPED' "$OWORK2/a.log" 50 || true
 		echo popup >&4
-		wait_for_log "$OWORK2/b.log" '^POPUP_MAPPED' 50 || true
+		wait_log '^POPUP_MAPPED' "$OWORK2/b.log" 50 || true
 		echo quit >&4
 		_gone=0
 		_i=0
@@ -1930,8 +1829,8 @@ EOF2
 		    "$LOCK_CLIENT" -d 10000 > "$OWORK2/lock.log" &
 		TLOCK=$!
 		leg_started "$TLOCK"
-		wait_for_log "$OWORK2/lock.log" '^LOCKED' 100 || true
-		if wait_for_log "$OWORK2/a.log" '^POPUP_DONE' 50 &&
+		wait_log '^LOCKED' "$OWORK2/lock.log" 100 || true
+		if wait_log '^POPUP_DONE' "$OWORK2/a.log" 50 &&
 		    grep -q "lock coming up: ending a seat grab held by menu-a (pid $TAPA)" \
 		    "$OWORK2/wm.log" &&
 		    kill -0 "$TWM" 2> /dev/null; then
@@ -2094,7 +1993,8 @@ echo "--- test 10: surface cleanup on client exit ---"
 
 # Earlier windows may already have logged destroys — count, then
 # poll for an increase rather than matching any occurrence.
-_before=$(count_log "surface.*destroy|surface.*unmapped")
+_before=$(lines_matching "$WORKDIR/wm.log" \
+    "surface.*destroy|surface.*unmapped")
 
 # Kill the test client.
 kill "$CLIENT_PID" 2>/dev/null || true
@@ -2106,7 +2006,8 @@ CLIENT_PID=""
 _after="$_before"
 _tries=0
 while [ "$_tries" -lt 50 ]; do
-	_after=$(count_log "surface.*destroy|surface.*unmapped")
+	_after=$(lines_matching "$WORKDIR/wm.log" \
+	    "surface.*destroy|surface.*unmapped")
 	if [ "$_after" -gt "$_before" ]; then
 		break
 	fi
@@ -2137,8 +2038,9 @@ fi
 echo ""
 echo "--- test 10b: desynced session dropped ---"
 
-if wait_for_log "$WORKDIR/wm.log" "session junk: bus recv error, session gone" 50 && \
-    wait_for_log "$WORKDIR/wm.log" "session junk: destroying" 50; then
+if wait_log "session junk: bus recv error, session gone" "$WORKDIR/wm.log" 50 \
+    && \
+    wait_log "session junk: destroying" "$WORKDIR/wm.log" 50; then
 	pass "desynced session funneled into teardown"
 else
 	grep 'session junk' "$WORKDIR/wm.log" | tail -3 | sed 's/^/    /'
@@ -2167,7 +2069,7 @@ echo "--- test 10c: session death, sweep-first ---"
 # with no hangup, so only the sweep can have reaped it.  (A plain
 # kill -9 closes the fd first and the destroy's own waitpid wins the
 # race legitimately; both orders are correct, only this one stamps.)
-if wait_for_log "$WORKDIR/wm.log" "session linger: pid [0-9]* exited 7" 50; then
+if wait_log "session linger: pid [0-9]* exited 7" "$WORKDIR/wm.log" 50; then
 	pass "sweep reaped the session pid and stamped it"
 else
 	grep 'session linger' "$WORKDIR/wm.log" | tail -3 | sed 's/^/    /'
@@ -2182,8 +2084,9 @@ if [ -z "$TEST_SPID" ]; then
 	fail "session test pid not found in log"
 else
 	kill -9 "$TEST_SPID" 2>/dev/null
-	if wait_for_log "$WORKDIR/wm.log" "session test: bus hangup/error, session gone" 40 && \
-	    wait_for_log "$WORKDIR/wm.log" "session test: destroying" 40; then
+	if wait_log "session test: bus hangup/error, session gone" \
+	    "$WORKDIR/wm.log" 40 && \
+	    wait_log "session test: destroying" "$WORKDIR/wm.log" 40; then
 		pass "killed session torn down without a stall"
 	else
 		grep 'session test' "$WORKDIR/wm.log" | tail -5 |

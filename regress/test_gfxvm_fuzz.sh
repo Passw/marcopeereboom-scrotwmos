@@ -63,13 +63,7 @@ BLOB=$(awk '$1 == "gfxvm" { print $4; exit }' "$ROOT/build/kernel/index")
 BLOBFILE="$ROOT/build/kernel/$BLOB"
 [ -n "$BLOB" ] && [ -f "$BLOBFILE" ] ||
     skip "no gfxvm blob in the index (make kernel)"
-NODE=
-for d in /sys/class/drm/renderD*; do
-	[ "$(basename "$(readlink -f "$d/device/driver" 2>/dev/null)" \
-	    2>/dev/null)" = i915 ] || continue
-	NODE=/dev/dri/$(basename "$d")
-	break
-done
+NODE=$(render_node i915)
 [ -n "$NODE" ] || skip "no Intel render node on i915"
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/gfxvmfuzz.XXXXXX")

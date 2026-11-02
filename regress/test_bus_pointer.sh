@@ -89,14 +89,7 @@ WM_PID=""
 
 kill_wm() {
 	[ -n "$WM_PID" ] || return
-	sudo -n kill "$WM_PID" 2>/dev/null || true
-	_i=0
-	while [ $_i -lt 30 ]; do
-		sudo -n kill -0 "$WM_PID" 2>/dev/null || break
-		sleep 0.1
-		_i=$((_i + 1))
-	done
-	sudo -n kill -9 "$WM_PID" 2>/dev/null || true
+	kill_bounded "$WM_PID" 30 sudo -n
 	WM_PID=""
 	sudo -n rmdir /sys/fs/cgroup/scrotwm/* 2>/dev/null || true
 	sudo -n rmdir /sys/fs/cgroup/scrotwm 2>/dev/null || true
@@ -149,15 +142,8 @@ EOF
 		WLR_HEADLESS_OUTPUTS=1 XDG_RUNTIME_DIR="$2" "$3" -f "$4"' \
 	    _ "$ROOTFS" "$WORK" "$SWM_WL" "$WORK/swm.conf" \
 	    > "$WORK/wm.log" 2>&1 &
-	_i=0
-	while [ $_i -lt 200 ]; do
-		WM_PID=$(pgrep -f "swm-wl -f $WORK/swm.conf" | head -1)
-		[ -n "$WM_PID" ] &&
-		    grep -q 'Running on Wayland display' "$WORK/wm.log" \
-		    2>/dev/null && break
-		sleep 0.1
-		_i=$((_i + 1))
-	done
+	wait_log 'Running on Wayland display' "$WORK/wm.log" 200
+	WM_PID=$(pgrep -f "swm-wl -f $WORK/swm.conf" | head -1)
 	SOCK=$(sed -n 's/.*Running on Wayland display //p' "$WORK/wm.log" |
 	    head -1 | tr -d '\n')
 	if [ -z "$SOCK" ]; then

@@ -16,17 +16,6 @@ VERIFY="$ROOT/scripts/kernel-verify.sh"
 
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
-# Poll a log for a pattern, up to $3 tenths of a second.
-wait_log() {
-	_n=0
-	while [ $_n -lt "$3" ]; do
-		grep -q "$1" "$2" 2>/dev/null && return 0
-		sleep 0.1
-		_n=$((_n + 1))
-	done
-	return 1
-}
-
 ARCH="$(uname -m)"
 case "$ARCH" in
 aarch64)

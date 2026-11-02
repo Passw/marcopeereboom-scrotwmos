@@ -79,22 +79,9 @@ LOG="$WORKDIR/wm.log"
 WM_PID=""
 SUDO_PID=""
 
-# alive <pid>: pid runs, read as root (the monitor is root's).
-alive() {
-	[ -n "$1" ] && sudo -n kill -0 "$1" 2> /dev/null
-}
-
 cleanup() {
 	trap : INT TERM HUP
-	if [ -n "$WM_PID" ]; then
-		sudo -n kill "$WM_PID" 2> /dev/null
-		_i=0
-		while alive "$WM_PID" && [ $_i -lt 50 ]; do
-			sleep 0.1
-			_i=$((_i + 1))
-		done
-		alive "$WM_PID" && sudo -n kill -9 "$WM_PID" 2> /dev/null
-	fi
+	kill_bounded "$WM_PID" 50 sudo -n
 	[ -n "$SUDO_PID" ] && wait "$SUDO_PID" 2> /dev/null
 	sudo -n rm -rf "$WORKDIR" 2> /dev/null || rm -rf "$WORKDIR"
 	sudo -n rmdir /sys/fs/cgroup/scrotwm/flood 2> /dev/null || true
@@ -211,7 +198,7 @@ if [ -n "$T0" ] && [ -n "$T1" ]; then
 else
 	fail "the monitor's CPU at most 5% of one CPU" "its stat not read"
 fi
-if alive "$WM_PID" && compositor_alive; then
+if ! exited "$WM_PID" && compositor_alive; then
 	pass "the monitor and the compositor alive at the end"
 else
 	fail "the monitor and the compositor alive at the end"

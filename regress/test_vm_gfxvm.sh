@@ -130,16 +130,6 @@ BLOBFILE="$ROOT/build/kernel/$BLOB"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/vmgfxvm.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 
-# has <log> <fixed string> <what>
-has() {
-	if grep -qF -- "$2" "$1"; then
-		pass "$3"
-	else
-		fail "$3" "no \"$2\" in $(basename "$1")"
-		tail -15 "$1" | sed 's/^/    /'
-	fi
-}
-
 # verdict <log> <leg>: trunk_bench's line for the leg, and its PASS.
 verdict() {
 	_v=$(grep -F "trunk_bench: $2" "$1")
@@ -282,13 +272,7 @@ else
 fi
 
 # 8. The real stack: dom0's slot vmm-gfx, the image's vmm-gfx, Venus.
-NODE=
-for d in /sys/class/drm/renderD*; do
-	[ "$(basename "$(readlink -f "$d/device/driver" 2>/dev/null)" \
-	    2>/dev/null)" = i915 ] || continue
-	NODE=/dev/dri/$(basename "$d")
-	break
-done
+NODE=$(render_node i915)
 if [ -z "$GFX" ] || [ ! -x "$GFX" ] || [ ! -x "$CLIENT" ] ||
     [ ! -x "$WIRE" ] || [ ! -x "$YFAKE" ]; then
 	skip_note "no vmm-gfx given, or no vgpu_client, vm_wire_test or \

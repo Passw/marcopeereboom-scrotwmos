@@ -99,16 +99,7 @@ cleanup() {
 	# Preserve the captured guest console before the work dir goes: it
 	# carries the renderer stderr that is the whole point of the run.
 	cp "$LOG" "$KEEP" 2>/dev/null || true
-	if [ -n "$WM_PID" ]; then
-		sudo -n kill "$WM_PID" 2>/dev/null || true
-		_i=0
-		while [ $_i -lt 40 ]; do
-			sudo -n kill -0 "$WM_PID" 2>/dev/null || break
-			sleep 0.1
-			_i=$((_i + 1))
-		done
-		sudo -n kill -9 "$WM_PID" 2>/dev/null || true
-	fi
+	kill_bounded "$WM_PID" 40 sudo -n
 	# Only the one cgroup this suite's session made -- never the glob,
 	# which is what reaches a live session's cgroups.  cgroup_guard has
 	# already proven no live session owns the tree.
@@ -170,14 +161,8 @@ unset LD_PRELOAD
 
 sudo env WLR_BACKENDS=headless WLR_RENDERER=pixman XDG_RUNTIME_DIR="$WORK" \
     "$SWM_WL" -f "$WORK/swm.conf" > "$LOG" 2>&1 &
-_i=0
-while [ $_i -lt 300 ]; do
-	WM_PID=$(pgrep -f "swm-wl -f $WORK/swm.conf" | head -1)
-	[ -n "$WM_PID" ] &&
-	    grep -q 'Running on Wayland display' "$LOG" 2>/dev/null && break
-	sleep 0.1
-	_i=$((_i + 1))
-done
+wait_log 'Running on Wayland display' "$LOG" 300
+WM_PID=$(pgrep -f "swm-wl -f $WORK/swm.conf" | head -1)
 SOCK=$(sed -n 's/.*Running on Wayland display //p' "$LOG" | head -1 | tr -d '\n')
 if [ -z "$SOCK" ]; then
 	tail -5 "$LOG" | sed 's/^/    /'

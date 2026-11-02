@@ -72,17 +72,7 @@ env -i PATH=/usr/bin:/bin HOME="$WORK" WLR_BACKENDS=headless \
     "$SWM_WL" -f "$WORK/c.conf" > "$WORK/wm.log" 2>&1 &
 WM_PID=$!
 
-SOCK=""
-_i=0
-while [ $_i -lt 100 ]; do
-	SOCK=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' \
-	    "$WORK/wm.log" | head -1)
-	[ -n "$SOCK" ] && [ -S "$WORK/$SOCK" ] && break
-	SOCK=""
-	kill -0 "$WM_PID" 2> /dev/null || break
-	sleep 0.1
-	_i=$((_i + 1))
-done
+SOCK=$(wl_socket "$WORK/wm.log" "$WORK" 100 "$WM_PID")
 if [ -z "$SOCK" ]; then
 	tail -4 "$WORK/wm.log" | sed 's/^/    /'
 	fail "the compositor is up"
@@ -195,16 +185,7 @@ env -i PATH=/usr/bin:/bin HOME="$WORK" WLR_BACKENDS=headless \
     WLR_RENDERER=pixman XDG_RUNTIME_DIR="$WORK" \
     "$SWM_WL" -f "$WORK/s.conf" > "$WORK/wm.log" 2>&1 &
 WM_PID=$!
-SOCK=""
-_i=0
-while [ $_i -lt 100 ]; do
-	SOCK=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' \
-	    "$WORK/wm.log" | head -1)
-	[ -n "$SOCK" ] && [ -S "$WORK/$SOCK" ] && break
-	SOCK=""
-	sleep 0.1
-	_i=$((_i + 1))
-done
+SOCK=$(wl_socket "$WORK/wm.log" "$WORK" 100)
 
 # key <keysym> [modifier...]: a chord, through the virtual keyboard.
 key() {

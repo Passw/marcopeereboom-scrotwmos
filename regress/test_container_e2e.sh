@@ -40,16 +40,7 @@ cleanup() {
 	# trap's exit would end the shell here.  Caught, not ignored, so the
 	# commands below still take a signal.
 	trap : INT TERM HUP
-	if [ -n "$WM_PID" ]; then
-		sudo -n kill "$WM_PID" 2>/dev/null || true
-		_i=0
-		while [ $_i -lt 50 ]; do
-			sudo -n kill -0 "$WM_PID" 2>/dev/null || break
-			sleep 0.1
-			_i=$((_i + 1))
-		done
-		sudo -n kill -9 "$WM_PID" 2>/dev/null || true
-	fi
+	kill_bounded "$WM_PID" 50 sudo -n
 	# Keep the compositor log for postmortem next to the shots.
 	cp "$LOG" "$SHOTS/ct_last.log" 2>/dev/null || true
 	# On the skip path nothing ran as root; never prompt for a

@@ -301,16 +301,6 @@ boot() {
 	tr -d '\r' < "$_log" > "$_log.t" && mv "$_log.t" "$_log"
 }
 
-# has <log> <fixed string> <what>
-has() {
-	if grep -qF -- "$2" "$1"; then
-		pass "$3"
-	else
-		fail "$3" "no \"$2\" in $(basename "$1")"
-		tail -15 "$1" | sed 's/^/    /'
-	fi
-}
-
 PROBE_F="[drm] features: -virgl -edid -resource_blob -host_visible"
 PROBE_S="[drm] number of scanouts: 1"
 PROBE_C="[drm] number of cap sets: 0"
@@ -619,13 +609,7 @@ for p in nctx venus; do
 done
 
 # 7. The real vmm-gfx, on this host's Intel display GPU.
-NODE=
-for d in /sys/class/drm/renderD*; do
-	[ "$(basename "$(readlink -f "$d/device/driver" 2>/dev/null)" \
-	    2>/dev/null)" = i915 ] || continue
-	NODE=/dev/dri/$(basename "$d")
-	break
-done
+NODE=$(render_node i915)
 if [ -z "$GFX" ] || [ ! -x "$GFX" ]; then
 	skip_note "no vmm-gfx given (make musl-dom0)" 54
 elif [ -z "$NODE" ]; then

@@ -33,6 +33,13 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/mkvolume.XXXXXX")
 MKPID=""
 
 MNT=""
+# The volume unmounted and its mount point gone.
+mnt_done() {
+	sudo -n umount "$MNT" 2> /dev/null || true
+	rmdir "$MNT" 2> /dev/null || true
+	MNT=""
+}
+
 cleanup() {
 	# A second signal ends what cleanup runs, never cleanup: the signal
 	# trap's exit would end the shell here.  Caught, not ignored, so the
@@ -44,10 +51,7 @@ cleanup() {
 		sudo -n kill "$MKPID" 2> /dev/null || true
 		wait "$MKPID" 2> /dev/null || true
 	fi
-	if [ -n "$MNT" ]; then
-		sudo -n umount "$MNT" 2> /dev/null || true
-		rmdir "$MNT" 2> /dev/null || true
-	fi
+	[ -n "$MNT" ] && mnt_done
 	sudo -n rm -rf "$WORK" 2> /dev/null || rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -109,9 +113,7 @@ if sudo -n sh "$MK" "$WORK/rootfs" "$VOL" 512M > "$WORK/mk.log" 2>&1 && \
 		sed 's/^/    /' "$WORK/mount.log"
 		fail "the volume does not carry the rootfs"
 	fi
-	sudo -n umount "$MNT" 2> /dev/null
-	rmdir "$MNT"
-	MNT=""
+	mnt_done
 else
 	sed 's/^/    /' "$WORK/mk.log"
 	ls -lA "$WORK" 2> /dev/null | sed 's/^/    /'
@@ -137,9 +139,7 @@ if sudo -n env VOLUME_LANG=xx_YY.UTF-8 sh "$MK" "$WORK/rootfs" "$VOL3" \
 		    sed 's/^/    /'
 		fail "the volume does not carry the locale"
 	fi
-	sudo -n umount "$MNT" 2> /dev/null
-	rmdir "$MNT"
-	MNT=""
+	mnt_done
 else
 	sed 's/^/    /' "$WORK/mk-lang.log"
 	fail "the volume tool refused a locale"
@@ -186,9 +186,7 @@ if sudo -n env VOLUME_LANG=xx_YY.UTF-8 sh "$MK" "$WORK/rootfs" "$VOL5" \
 		sudo -n cat "$MNT/etc/locale.conf" 2> /dev/null | sed 's/^/    /'
 		fail "root wrote through the rootfs's link, or the volume has no locale"
 	fi
-	sudo -n umount "$MNT" 2> /dev/null
-	rmdir "$MNT"
-	MNT=""
+	mnt_done
 else
 	sed 's/^/    /' "$WORK/mk-link.log"
 	fail "the volume tool refused a rootfs whose locale is a link"
@@ -239,9 +237,7 @@ else
 		sed 's/^/    /' "$WORK/mk-fifo.log"
 		fail "the fifo was not replaced by a plain locale file"
 	fi
-	sudo -n umount "$MNT" 2> /dev/null
-	rmdir "$MNT"
-	MNT=""
+	mnt_done
 fi
 rm -f "$WORK/rootfs/etc/locale.conf"
 printf 'LANG=zz_ZZ.UTF-8\n' > "$WORK/rootfs/etc/locale.conf"
@@ -269,9 +265,7 @@ if sudo -n sh "$MK" "$WORK/rootfs" "$VOLM" 512M > "$WORK/mk-mid.log" 2>&1; then
 		echo "    rootfs said aaaa..., volume says '$_mid'"
 		fail "the volume carries the rootfs's machine-id, or none"
 	fi
-	sudo -n umount "$MNT" 2> /dev/null
-	rmdir "$MNT"
-	MNT=""
+	mnt_done
 	# And a second volume is a second machine.
 	VOLM2="$WORK/vol-mid2.img"
 	if sudo -n sh "$MK" "$WORK/rootfs" "$VOLM2" 512M \
@@ -285,9 +279,7 @@ if sudo -n sh "$MK" "$WORK/rootfs" "$VOLM" 512M > "$WORK/mk-mid.log" 2>&1; then
 		else
 			fail "two volumes share one machine-id"
 		fi
-		sudo -n umount "$MNT" 2> /dev/null
-		rmdir "$MNT"
-		MNT=""
+		mnt_done
 	else
 		sed 's/^/    /' "$WORK/mk-mid2.log"
 		fail "the second volume was refused"
@@ -361,9 +353,7 @@ if sudo -n env LANG=qq_QQ.UTF-8 sh "$MK" "$WORK/rootfs" "$VOL9" 512M \
 		sudo -n cat "$MNT/etc/locale.conf" 2> /dev/null | sed 's/^/    /'
 		fail "the volume took the host's locale"
 	fi
-	sudo -n umount "$MNT" 2> /dev/null
-	rmdir "$MNT"
-	MNT=""
+	mnt_done
 else
 	sed 's/^/    /' "$WORK/mk-deflang.log"
 	fail "the volume tool refused to build with the default locale"
@@ -415,9 +405,7 @@ if sudo -n env MKVOLUME_REBUILD=1 VOLUME_LANG=rb_RB.UTF-8 sh "$MK" \
 		sudo -n cat "$MNT/etc/locale.conf" 2> /dev/null | sed 's/^/    /'
 		fail "the rebuilt volume kept the old content"
 	fi
-	sudo -n umount "$MNT" 2> /dev/null
-	rmdir "$MNT"
-	MNT=""
+	mnt_done
 else
 	sed 's/^/    /' "$WORK/mk-rebuild.log"
 	fail "MKVOLUME_REBUILD did not replace the existing volume"

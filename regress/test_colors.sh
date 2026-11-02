@@ -142,15 +142,7 @@ EOF
 	    WLR_HEADLESS_OUTPUTS=1 XDG_RUNTIME_DIR="$WORK" \
 	    "$SWM_WL" -f "$WORK/wl.conf" > "$WORK/wl.log" 2>&1 &
 	WM_PID=$!
-	SOCK=""
-	_i=0
-	while [ $_i -lt 100 ]; do
-		SOCK=$(sed -n 's/.*Running on Wayland display //p' \
-		    "$WORK/wl.log" 2> /dev/null | tr -d '\n')
-		[ -n "$SOCK" ] && break
-		sleep 0.1
-		_i=$((_i + 1))
-	done
+	SOCK=$(wl_socket "$WORK/wl.log" "$WORK" 100)
 	if [ -z "$SOCK" ]; then
 		tail -3 "$WORK/wl.log" | sed 's/^/    /'
 		skip_note "swm-wl did not start" 3
@@ -212,22 +204,10 @@ if [ ! -x "$SWM_X11" ] || [ ! -x "$CLIENT" ] || [ ! -x "$PPM" ] ||
 	tally_done
 fi
 
-Xvfb -displayfd 3 -screen 0 ${OUT_W}x${OUT_H}x24 3> "$WORK/displaynum" \
-    > "$WORK/xvfb.log" 2>&1 &
-XVFB_PID=$!
-_i=0
-DPY=""
-while [ $_i -lt 50 ]; do
-	DPY=$(head -1 "$WORK/displaynum" 2> /dev/null || true)
-	[ -n "$DPY" ] && break
-	sleep 0.1
-	_i=$((_i + 1))
-done
-if [ -z "$DPY" ]; then
+if ! xvfb_start ${OUT_W}x${OUT_H}x24 "$WORK"; then
 	skip_note "Xvfb did not start" 3
 	tally_done
 fi
-DPY=":$DPY"
 
 printf '%s\n' "$CONF" > "$WORK/x11.conf"
 env -u WAYLAND_DISPLAY DISPLAY="$DPY" \

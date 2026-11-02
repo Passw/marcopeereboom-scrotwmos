@@ -80,23 +80,11 @@ echo "=== swm-x11 two-region tests ==="
 
 # Xvfb picks a display nobody is serving, so this can never land on
 # the session the person running the tests is looking at.
-Xvfb -displayfd 3 -screen 0 ${SCR_W}x${SCR_H}x24 3> "$WORK/displaynum" \
-    > "$WORK/xvfb.log" 2>&1 &
-XVFB_PID=$!
-_i=0
-DPY=""
-while [ $_i -lt 50 ]; do
-	DPY=$(head -1 "$WORK/displaynum" 2> /dev/null || true)
-	[ -n "$DPY" ] && break
-	sleep 0.1
-	_i=$((_i + 1))
-done
-if [ -z "$DPY" ]; then
+if ! xvfb_start ${SCR_W}x${SCR_H}x24 "$WORK"; then
 	fail "Xvfb did not start"
 	skip_note "no X server to test against" 8
 	tally_done
 fi
-DPY=":$DPY"
 pass "Xvfb up on $DPY"
 
 cat > "$WORK/swm.conf" <<EOF

@@ -100,6 +100,25 @@ cgroup_guard() {
 	return 0
 }
 
+# Run the command every tenth of a second until it succeeds, for at
+# most tenths of them: 0 when it did, 1 when time ran out.  A wait on
+# the thing itself, never a sleep standing in for it.
+poll() {
+	_pt="$1"; shift; _pn=0
+	while [ "$_pn" -lt "$_pt" ]; do
+		"$@" && return 0
+		sleep 0.1
+		_pn=$((_pn + 1))
+	done
+	return 1
+}
+
+# wait_log <pattern> <file> <tenths>: until the file has a line matching
+# the (basic regular expression) pattern.  -a: a serial log is not text.
+wait_log() {
+	poll "$3" grep -qas -- "$1" "$2"
+}
+
 # The lines of file that match the extended regex pattern; 0 for none,
 # or for no file yet.
 lines_matching() {
@@ -108,17 +127,104 @@ lines_matching() {
 	echo "$_lm"
 }
 
-# Poll until file has more lines matching pattern than before, for at
-# most max tenths of a second: 0 when it has, 1 when time ran out.  A
-# wait on the thing itself, never a sleep standing in for it.
+# wait_lines_above <file> <pattern> <before> <tenths>: until file has
+# more lines matching pattern than before.  wait_log asks whether a
+# thing has ever been said, and a log is cumulative: the second case to
+# wait for "workspace 2 shown" is answered by the first case's line.
+# So take the count first and wait for it to grow.
+lines_above() {
+	[ "$(lines_matching "$1" "$2")" -gt "$3" ]
+}
 wait_lines_above() {
-	_wf="$1"; _wp="$2"; _wb="$3"; _wm="$4"; _wt=0
-	while [ "$_wt" -lt "$_wm" ]; do
-		[ "$(lines_matching "$_wf" "$_wp")" -gt "$_wb" ] && return 0
-		_wt=$((_wt + 1))
+	poll "$4" lines_above "$1" "$2" "$3"
+}
+
+# Whether pid is gone, or a zombie no one has reaped.  "kill -0"
+# succeeds on a zombie under ksh and loksh and fails under dash, which
+# reaps first, so a poll on it cannot tell "went on TERM" from "never
+# will"; the kernel's state field answers the same in every shell, and
+# any user may read it, root's processes included.  comm can hold
+# spaces and parentheses, so the state is read after the last ')'.
+exited() {
+	_s=$(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f1)
+	case "$_s" in
+	"" | Z)	return 0 ;;
+	esac
+	return 1
+}
+
+# kill_bounded <pid> <tenths> [command...]: TERM, up to tenths of a
+# second for it to go, then KILL, then reap; the kills run through
+# command (sudo -n for root's process).  Nothing for an empty pid.  A
+# loop this delicate written out in every suite is that many chances
+# to write it differently.
+kill_bounded() {
+	[ -n "$1" ] || return 0
+	_kp="$1"; _kt="$2"; shift 2
+	"$@" kill "$_kp" 2>/dev/null || true
+	poll "$_kt" exited "$_kp"
+	"$@" kill -9 "$_kp" 2>/dev/null || true
+	wait "$_kp" 2>/dev/null || true
+}
+
+# has <log> <fixed string> <what>: the assert that the log says it,
+# its tail shown when it does not.  hasnt: that it does not, the lines
+# that do shown when it does.
+has() {
+	if grep -qF -- "$2" "$1"; then
+		pass "$3"
+	else
+		fail "$3" "no \"$2\" in $(basename "$1")"
+		tail -15 "$1" | sed 's/^/    /'
+	fi
+}
+hasnt() {
+	if grep -qF -- "$2" "$1"; then
+		fail "$3" "$(grep -F -- "$2" "$1" | head -3)"
+	else
+		pass "$3"
+	fi
+}
+
+# wl_socket <log> <runtime dir> <tenths> [pid]: the Wayland socket a
+# compositor's log names, once it is there to connect to -- its name,
+# or nothing after tenths of a second, or once pid is gone.
+wl_socket() {
+	_wl="$1"; _wd="$2"; _wt="$3"; _wp="${4:-}"; _wn=0
+	while [ "$_wn" -lt "$_wt" ]; do
+		_ws=$(sed -n 's/.*Running on Wayland display //p' "$_wl" \
+		    2>/dev/null | head -1)
+		if [ -n "$_ws" ] && [ -S "$_wd/$_ws" ]; then
+			echo "$_ws"
+			return 0
+		fi
+		[ -n "$_wp" ] && exited "$_wp" && break
 		sleep 0.1
+		_wn=$((_wn + 1))
 	done
 	return 1
+}
+
+# xvfb_start <WxHxD> <dir>: an Xvfb on a display nobody serves, so a
+# test can never land on the one the person running it is looking at.
+# XVFB_PID, and DPY its display; 1 with none in five seconds.
+xvfb_start() {
+	Xvfb -displayfd 3 -screen 0 "$1" 3> "$2/displaynum" \
+	    > "$2/xvfb.log" 2>&1 &
+	XVFB_PID=$!
+	poll 50 test -s "$2/displaynum" || return 1
+	DPY=":$(head -1 "$2/displaynum")"
+}
+
+# render_node <driver>: the first DRM render node on that driver, as
+# /dev/dri/renderD<n>; nothing without one.
+render_node() {
+	for _rn in /sys/class/drm/renderD*; do
+		[ "$(basename "$(readlink -f "$_rn/device/driver" \
+		    2>/dev/null)" 2>/dev/null)" = "$1" ] || continue
+		echo "/dev/dri/$(basename "$_rn")"
+		return
+	done
 }
 
 tally_done() {

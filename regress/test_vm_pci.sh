@@ -117,16 +117,6 @@ boot() {
 	    "$WORK/$1.out"
 }
 
-# has <log> <fixed string> <what>
-has() {
-	if grep -qF -- "$2" "$1"; then
-		pass "$3"
-	else
-		fail "$3" "no \"$2\" in $(basename "$1")"
-		tail -15 "$1" | sed 's/^/    /'
-	fi
-}
-
 # rose <log> <sed pattern with two counts> <what>: the second above the
 # first.
 rose() {

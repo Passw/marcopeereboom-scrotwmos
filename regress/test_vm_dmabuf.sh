@@ -197,10 +197,6 @@ gfx_ns() {
 		END { if (n > 0) printf "%.0f\n", s }'
 }
 
-alive() {
-	[ -n "$1" ] && sudo -n kill -0 "$1" 2> /dev/null
-}
-
 # The time since boot in hundredths of a second, the clock a step's
 # limit is read on.
 now_cs() {
@@ -227,7 +223,7 @@ if [ -n "$VMMPID" ] && echo "$_vargv" | grep -q ' -G none ' &&
 	_w="it reads the GPUs only as PID 1, on a kernel with pci-stub"
 	skip "the monitor gave vm1 no GPU (-G none): $_w (gpu.h, GPU_BOX_*)"
 fi
-if grep -q 'session vm1: handshake ok' "$LOG" && alive "$GFXPID" &&
+if grep -q 'session vm1: handshake ok' "$LOG" && ! exited "$GFXPID" &&
     sudo -n cat "/proc/$GFXPID/cmdline" | tr '\0' ' ' |
     grep -q ' -F [0-9]'; then
 	pass "the VM launched through the monitor, its vmm-gfx given -F"
@@ -318,11 +314,11 @@ while [ $(($(now_cs) - _t0)) -lt 200 ]; do
 	[ "$_a" = "$_p" ] && break
 done
 _up=0
-alive "$GFXPID" && _up=1
+! exited "$GFXPID" && _up=1
 sleep 10
 _b=$(gfx_ns "$GFXPID")
 echo "    vmm-gfx's GPU time hidden 10 s: $(((${_b:-0} - ${_a:-0}) / 1000)) us"
-if [ -n "$_a" ] && [ -n "$_b" ] && [ "$_up" = 1 ] && alive "$GFXPID" &&
+if [ -n "$_a" ] && [ -n "$_b" ] && [ "$_up" = 1 ] && ! exited "$GFXPID" &&
     [ $((_b - _a)) -le 10000000 ]; then
 	pass "a hidden VM uses at most 10 ms of GPU in 10 s"
 else
@@ -375,7 +371,7 @@ while [ $(($(now_cs) - _t0)) -lt 200 ] && [ $(($(now_cs) - _s)) -lt 50 ]; do
 done
 _n=$(wc -l < "$LOG")
 ENDED=0
-if alive "$VMMPID" && alive "$GFXPID" &&
+if ! exited "$VMMPID" && ! exited "$GFXPID" &&
     sudo -n kill -STOP "$VMMPID" && sudo -n kill -9 "$GFXPID" &&
     wait_lines_above "$LOG" \
     'session vm1: vmm-gfx ended; its frames are copied' 0 100; then

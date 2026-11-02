@@ -116,15 +116,7 @@ unset LD_PRELOAD
     WLR_HEADLESS_OUTPUTS=2 XDG_RUNTIME_DIR="$WORK" \
     exec "$SWM_WL" -f "$WORK/swm.conf" ) > "$WORK/wm.log" 2>&1 &
 WM_PID=$!
-SOCK=""
-_i=0
-while [ $_i -lt 100 ]; do
-	SOCK=$(sed -n 's/.*Running on Wayland display //p' "$WORK/wm.log" \
-	    2> /dev/null | tr -d '\n')
-	[ -n "$SOCK" ] && break
-	sleep 0.1
-	_i=$((_i + 1))
-done
+SOCK=$(wl_socket "$WORK/wm.log" "$WORK" 100)
 if [ -z "$SOCK" ]; then
 	tail -5 "$WORK/wm.log" | sed 's/^/    /'
 	skip_note "the compositor did not start" 5

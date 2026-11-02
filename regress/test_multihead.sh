@@ -101,13 +101,7 @@ run_with() {
 	    WLR_HEADLESS_OUTPUTS="$1" XDG_RUNTIME_DIR="$WORK" \
 	    exec "$SWM_WL" -f "$WORK/swm.conf" ) > "$WORK/wm$1.log" 2>&1 &
 	WM_PID=$!
-	_i=0
-	while [ $_i -lt 100 ]; do
-		grep -q 'Running on Wayland display' "$WORK/wm$1.log" \
-		    2> /dev/null && break
-		sleep 0.1
-		_i=$((_i + 1))
-	done
+	wait_log 'Running on Wayland display' "$WORK/wm$1.log" 100
 	kill -TERM "$WM_PID" 2> /dev/null
 	wait "$WM_PID" 2> /dev/null
 	_rc=$?

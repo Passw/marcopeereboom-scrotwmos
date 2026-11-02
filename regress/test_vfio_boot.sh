@@ -226,20 +226,10 @@ leg() {
 	    "$OUT/$1.log" > "$OUT/${3:-$2}.leg"
 }
 
-# has <leg> <fixed string> <what>
-has() {
-	if grep -qF -- "$2" "$OUT/$1.leg"; then
-		pass "$3"
-	else
-		fail "$3" "no \"$2\" in $1's lines"
-		tail -8 "$OUT/$1.leg" | sed 's/^/    /'
-	fi
-}
-
-# hasnt <leg> <extended pattern> <what>
-hasnt() {
-	if grep -qE -- "$2" "$OUT/$1.leg"; then
-		fail "$3" "$(grep -E -- "$2" "$OUT/$1.leg" | head -2)"
+# hasnt_re <log> <extended pattern> <what>: hasnt, on a pattern.
+hasnt_re() {
+	if grep -qE -- "$2" "$1"; then
+		fail "$3" "$(grep -E -- "$2" "$1" | head -2)"
 	else
 		pass "$3"
 	fi
@@ -293,39 +283,44 @@ if ! grep -q '^vfioinit: done' "$OUT/main.log"; then
 fi
 
 leg main setup
-has setup "vfioinit: setup type1v2 1" \
+has "$OUT/setup.leg" "vfioinit: setup type1v2 1" \
     "setup: the container answers VFIO_CHECK_EXTENSION(TYPE1v2)"
-has setup "vfioinit: setup reset_method flr" "setup: reset_method flr"
-has setup "vfio: 0000:01:00.0 VFIO_DEVICE_RESET ok, " \
+has "$OUT/setup.leg" "vfioinit: setup reset_method flr" \
+    "setup: reset_method flr"
+has "$OUT/setup.leg" "vfio: 0000:01:00.0 VFIO_DEVICE_RESET ok, " \
     "setup: the VMM's reset line names VFIO_DEVICE_RESET"
-hasnt setup 'vfio: .*(FLR|flr|bus reset|function-level)' \
+hasnt_re "$OUT/setup.leg" 'vfio: .*(FLR|flr|bus reset|function-level)' \
     "setup: the VMM names no reset method"
-has setup "vfio: guest RAM mapped for DMA, IOVA 0 to 0xfffffff, 256 MiB, \
+has "$OUT/setup.leg" "vfio: guest RAM mapped for DMA, IOVA 0 to 0xfffffff, 256 MiB, \
 pinned in " "setup: the map's line, its size and time"
-has setup "vfio: the group and the container closed; 1 device descriptor \
+has "$OUT/setup.leg" "vfio: the group and the container closed; 1 device descriptor \
 kept" "setup: the group and the container closed"
-has setup "vfioinit: setup vmlck $RAM_KB kB" "setup: VmLck is guest RAM"
-has setup "vfioinit: setup fds: no container or group, 1 device" \
+has "$OUT/setup.leg" "vfioinit: setup vmlck $RAM_KB kB" \
+    "setup: VmLck is guest RAM"
+has "$OUT/setup.leg" "vfioinit: setup fds: no container or group, 1 device" \
     "setup: while L2 runs the VMM holds its device alone"
-has setup "vfio: 0000:01:00.0 is 00:02.0, INTx on its own GSI" \
+has "$OUT/setup.leg" "vfio: 0000:01:00.0 is 00:02.0, INTx on its own GSI" \
     "setup: the VMM puts the device at 00:02.0, on a line of its own"
-has setup "pci_client: function 0000:00:02.0 1af4:1044 driver none" \
+has "$OUT/setup.leg" "pci_client: function 0000:00:02.0 1af4:1044 driver none" \
     "setup: L2 finds the device at 00:02.0, no driver for it"
-hasnt setup 'pci_client: virtio .* device 0x0005' "setup: L2 has no balloon"
-has setup "pci_client: done" "setup: L2 ran to its end"
-has setup "vfioinit: setup exit 0" "setup: the VMM ends clean"
+hasnt_re "$OUT/setup.leg" 'pci_client: virtio .* device 0x0005' \
+    "setup: L2 has no balloon"
+has "$OUT/setup.leg" "pci_client: done" "setup: L2 ran to its end"
+has "$OUT/setup.leg" "vfioinit: setup exit 0" "setup: the VMM ends clean"
 
 leg main limit
-has limit "vfio: RLIMIT_MEMLOCK 268431360 is below guest RAM 268435456" \
+has "$OUT/limit.leg" \
+    "vfio: RLIMIT_MEMLOCK 268431360 is below guest RAM 268435456" \
     "limit: one page short is named"
-has limit "vfioinit: limit exit 5" "limit: one page short: exit 5"
+has "$OUT/limit.leg" "vfioinit: limit exit 5" "limit: one page short: exit 5"
 
 leg main hot
-has hot "vfioinit: hot reset_method (empty)" "hot: reset_method emptied"
-has hot "vfio: VFIO_DEVICE_PCI_HOT_RESET ok, 1 device, " \
+has "$OUT/hot.leg" "vfioinit: hot reset_method (empty)" \
+    "hot: reset_method emptied"
+has "$OUT/hot.leg" "vfio: VFIO_DEVICE_PCI_HOT_RESET ok, 1 device, " \
     "hot: the VMM's line names VFIO_DEVICE_PCI_HOT_RESET"
-has hot "pci_client: done" "hot: L2 ran to its end"
-has hot "vfioinit: hot exit 0" "hot: the VMM ends clean"
+has "$OUT/hot.leg" "pci_client: done" "hot: L2 ran to its end"
+has "$OUT/hot.leg" "vfioinit: hot exit 0" "hot: the VMM ends clean"
 
 if grep -q "^vfioinit: 0000:02:00.1 driver e1000e\$" "$OUT/main.log"; then
 	pass "group: the second function on its host driver"
@@ -334,15 +329,16 @@ else
 	    "$(grep 'vfioinit: 0000:02:00.1' "$OUT/main.log")"
 fi
 leg main group
-has group "vfio: the group is not viable" "group: not viable, said"
-has group "vfioinit: group exit 5" "group: exit 5"
+has "$OUT/group.leg" "vfio: the group is not viable" "group: not viable, said"
+has "$OUT/group.leg" "vfioinit: group exit 5" "group: exit 5"
 
 leg main unbind
-has unbind "vfioinit: unbind unbind asked" "unbind: asked while L2 runs"
-has unbind "vfio: 0000:01:00.0: the host asks for the device back" \
+has "$OUT/unbind.leg" "vfioinit: unbind unbind asked" \
+    "unbind: asked while L2 runs"
+has "$OUT/unbind.leg" "vfio: 0000:01:00.0: the host asks for the device back" \
     "unbind: the VMM names the request"
-has unbind "vfioinit: unbind exit 10" "unbind: exit 10"
-has unbind "vfioinit: unbind unbind returned, driver none" \
+has "$OUT/unbind.leg" "vfioinit: unbind exit 10" "unbind: exit 10"
+has "$OUT/unbind.leg" "vfioinit: unbind unbind returned, driver none" \
     "unbind: the unbind returns"
 
 # disk <leg> <dev> <cksum> <chip> <what>: L2 read 1 MiB of dev by DMA,
@@ -363,16 +359,17 @@ disk() {
 
 # The MSI leg: the AHCI disk, its MSI shown.
 leg main msi
-has msi "vfioinit: msi 0000:03:00.0 msi Count=1/1 Maskable- 64bit+" \
+has "$OUT/msi.leg" "vfioinit: msi 0000:03:00.0 msi Count=1/1 Maskable- 64bit+" \
     "msi: L1 reads the disk's MSI as Count=1/1, Maskable-, 64bit+"
-has msi "vfio: 0000:03:00.0 is 00:02.0, INTx on its own GSI, MSI 1, \
+has "$OUT/msi.leg" "vfio: 0000:03:00.0 is 00:02.0, INTx on its own GSI, MSI 1, \
 MSI-X 0" "msi: the VMM offers its INTx line and one MSI vector"
-has msi "pci_client: function 0000:00:02.0 8086:2922 driver ahci" \
+has "$OUT/msi.leg" "pci_client: function 0000:00:02.0 8086:2922 driver ahci" \
     "msi: L2 binds ahci to it"
 disk msi sda "$CK_ahci" "PCI-MSI-0000:00:02.0 0-edge" \
     "msi: 1 MiB read by DMA, the bytes written, on an MSI that rises"
-hasnt msi 'DMAR.*[Ff]ault|AER:' "msi: no DMAR fault or AER line in L1"
-has msi "vfioinit: msi exit 0" "msi: the VMM ends clean"
+hasnt_re "$OUT/msi.leg" 'DMAR.*[Ff]ault|AER:' \
+    "msi: no DMAR fault or AER line in L1"
+has "$OUT/msi.leg" "vfioinit: msi exit 0" "msi: the VMM ends clean"
 
 # The storm: L2 points the AHCI disk's commands at an IOVA L1 never
 # mapped, for 10 s; L1 counts its IOMMU's fault interrupts and the CPU
@@ -390,31 +387,32 @@ else
 	fail "storm: commands at an unmapped IOVA, L1's faults counted" \
 	    "$(grep 'pci_client: storm\|storm cost\|FAIL' "$OUT/storm.leg")"
 fi
-has storm "DMAR" "storm: L1's kernel logs the faults"
-has storm "vfioinit: storm exit 0" "storm: the VMM ends clean"
+has "$OUT/storm.leg" "DMAR" "storm: L1's kernel logs the faults"
+has "$OUT/storm.leg" "vfioinit: storm exit 0" "storm: the VMM ends clean"
 
 # The MSI-X leg: the NVMe disk.
 leg main msix
-has msix "vfio: 0000:04:00.0 is 00:02.0, INTx on its own GSI, MSI 0, \
+has "$OUT/msix.leg" "vfio: 0000:04:00.0 is 00:02.0, INTx on its own GSI, MSI 0, \
 MSI-X 65" "msix: the VMM offers its INTx line and its 65 MSI-X vectors"
-has msix "pci_client: function 0000:00:02.0 1b36:0010 driver nvme" \
+has "$OUT/msix.leg" "pci_client: function 0000:00:02.0 1b36:0010 driver nvme" \
     "msix: L2 binds nvme to it"
 disk msix nvme0n1 "$CK_nvme" "PCI-MSIX-0000:00:02.0 0-edge" \
     "msix: 1 MiB read by DMA, the bytes written, on MSI-X that rises"
-hasnt msix 'DMAR.*[Ff]ault|AER:' "msix: no DMAR fault or AER line in L1"
-has msix "vfioinit: msix exit 0" "msix: the VMM ends clean"
+hasnt_re "$OUT/msix.leg" 'DMAR.*[Ff]ault|AER:' \
+    "msix: no DMAR fault or AER line in L1"
+has "$OUT/msix.leg" "vfioinit: msix exit 0" "msix: the VMM ends clean"
 
 # Two functions on one slot, one group: one hot reset for both, each a
 # pin and an IRQ of its own (decision 22).
 leg main pair
-has pair "vfio: VFIO_DEVICE_PCI_HOT_RESET ok, 2 devices, " \
+has "$OUT/pair.leg" "vfio: VFIO_DEVICE_PCI_HOT_RESET ok, 2 devices, " \
     "pair: one hot reset reaches both"
-has pair "pci_client: function 0000:00:02.0 8086:2922 driver ahci" \
+has "$OUT/pair.leg" "pci_client: function 0000:00:02.0 8086:2922 driver ahci" \
     "pair: L2 binds ahci to 00:02.0"
-has pair "pci_client: function 0000:00:02.1 1b36:0010 driver nvme" \
+has "$OUT/pair.leg" "pci_client: function 0000:00:02.1 1b36:0010 driver nvme" \
     "pair: L2 binds nvme to 00:02.1"
-has pair "pci_client: 0000:00:02.0 pin A" "pair: 00:02.0 reads INTA"
-has pair "pci_client: 0000:00:02.1 pin B" "pair: 00:02.1 reads INTB"
+has "$OUT/pair.leg" "pci_client: 0000:00:02.0 pin A" "pair: 00:02.0 reads INTA"
+has "$OUT/pair.leg" "pci_client: 0000:00:02.1 pin B" "pair: 00:02.1 reads INTB"
 disk pair sda "$CK_ahci2" "PCI-MSI-0000:00:02.0 0-edge" \
     "pair: the AHCI disk read on its MSI"
 I0=$IRQ
@@ -425,21 +423,24 @@ if [ -n "$I0" ] && [ -n "$IRQ" ] && [ "$I0" != "$IRQ" ]; then
 else
 	fail "pair: two IRQs in L2" "ahci's ${I0:-none}, nvme's ${IRQ:-none}"
 fi
-has pair "vfioinit: pair exit 0" "pair: the VMM ends clean"
+has "$OUT/pair.leg" "vfioinit: pair exit 0" "pair: the VMM ends clean"
 
 # INTx alone: an SD card's host has no MSI capability, so its driver
 # takes the line (pci=nomsi cannot be had: the VMM writes L2's command
 # line).
 leg main intx
-has intx "vfioinit: intx 0000:06:00.0 msi none" "intx: the host has no MSI"
-has intx "vfio: 0000:06:00.0 is 00:02.0, INTx on its own GSI, MSI 0, \
+has "$OUT/intx.leg" "vfioinit: intx 0000:06:00.0 msi none" \
+    "intx: the host has no MSI"
+has "$OUT/intx.leg" "vfio: 0000:06:00.0 is 00:02.0, INTx on its own GSI, MSI 0, \
 MSI-X 0" "intx: the VMM puts it at 00:02.0, on a line of its own"
-has intx "pci_client: function 0000:00:02.0 1b36:0007 driver sdhci-pci" \
+has "$OUT/intx.leg" \
+    "pci_client: function 0000:00:02.0 1b36:0007 driver sdhci-pci" \
     "intx: L2 binds sdhci-pci to it"
 disk intx mmcblk0 "$CK_sd" "IO-APIC 16-fasteoi" \
     "intx: 1 MiB read by DMA, the bytes written, on line 16, which rises"
-hasnt intx 'DMAR.*[Ff]ault|AER:' "intx: no DMAR fault or AER line in L1"
-has intx "vfioinit: intx exit 0" "intx: the VMM ends clean"
+hasnt_re "$OUT/intx.leg" 'DMAR.*[Ff]ault|AER:' \
+    "intx: no DMAR fault or AER line in L1"
+has "$OUT/intx.leg" "vfioinit: intx exit 0" "intx: the VMM ends clean"
 
 # The census build under every leg: the same legs, the VMM's filter
 # logging what it would refuse, the kernel's audit lines (type=1326)
@@ -476,13 +477,15 @@ done
 # Interrupt remapping off.
 boot ir off -device "$RNG,bus=rp1,addr=0x0"
 leg ir ir
-has ir "no interrupt remapping (the gate's check 3)" "ir: check 3, said"
-has ir "vfioinit: ir exit 6" "ir: exit 6"
+has "$OUT/ir.leg" "no interrupt remapping (the gate's check 3)" \
+    "ir: check 3, said"
+has "$OUT/ir.leg" "vfioinit: ir exit 6" "ir: exit 6"
 
 # A device with ATS behind an IOMMU with a device TLB.
 boot ats "on,device-iotlb=on" -device "$RNG,bus=rp1,addr=0x0,ats=on"
 leg ats ats
-has ats "ATS is on after the attach (the gate's check 8)" "ats: check 8, said"
-has ats "vfioinit: ats exit 8" "ats: exit 8"
+has "$OUT/ats.leg" "ATS is on after the attach (the gate's check 8)" \
+    "ats: check 8, said"
+has "$OUT/ats.leg" "vfioinit: ats exit 8" "ats: exit 8"
 
 tally_done

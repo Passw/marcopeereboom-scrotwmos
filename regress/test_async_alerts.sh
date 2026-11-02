@@ -32,32 +32,10 @@
 #
 # usage: sh test_async_alerts.sh [swm-wl [scrotwmd]]   (root: check-root)
 
-exited() {
-	_s=$(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f1)
-	case "$_s" in
-	"" | Z)	return 0 ;;
-	esac
-	return 1
-}
-
 # When pid $1 started (/proc stat field 22), or '': a pid seen again
 # is the same process only if this is the same.
 started() {
 	sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20
-}
-
-# TERM, a bounded wait ($2 tenths of a second), then KILL, then reap.
-kill_bounded() {
-	[ -n "$1" ] || return 0
-	kill "$1" 2>/dev/null || true
-	_i=0
-	while [ "$_i" -lt "$2" ]; do
-		exited "$1" && break
-		sleep 0.1
-		_i=$((_i + 1))
-	done
-	kill -9 "$1" 2>/dev/null || true
-	wait "$1" 2>/dev/null || true
 }
 
 set -u

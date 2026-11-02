@@ -81,25 +81,6 @@ KSUM=$(sha256sum "$BLOBFILE" | cut -d' ' -f1)
 ESUM=$(sha256sum "$WORK/echo.cpio" | cut -d' ' -f1)
 CSUM=$(sha256sum "$WORK/client.cpio" | cut -d' ' -f1)
 
-# has <log> <fixed string> <what>
-has() {
-	if grep -qF -- "$2" "$1"; then
-		pass "$3"
-	else
-		fail "$3" "no \"$2\" in $(basename "$1")"
-		tail -15 "$1" | sed 's/^/    /'
-	fi
-}
-
-# hasnt <log> <fixed string> <what>
-hasnt() {
-	if grep -qF -- "$2" "$1"; then
-		fail "$3" "$(grep -F -- "$2" "$1" | head -3)"
-	else
-		pass "$3"
-	fi
-}
-
 # verdict <log> <leg>: trunk_bench's line for the leg, and its PASS.
 verdict() {
 	_v=$(grep -F "trunk_bench: $2:" "$1")

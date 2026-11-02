@@ -77,16 +77,7 @@ cleanup() {
 	# trap's exit would end the shell here.  Caught, not ignored, so the
 	# commands below still take a signal.
 	trap : INT TERM HUP
-	if [ -n "$WM_PID" ]; then
-		sudo -n kill "$WM_PID" 2>/dev/null || true
-		_i=0
-		while [ $_i -lt 40 ]; do
-			sudo -n kill -0 "$WM_PID" 2>/dev/null || break
-			sleep 0.1
-			_i=$((_i + 1))
-		done
-		sudo -n kill -9 "$WM_PID" 2>/dev/null || true
-	fi
+	kill_bounded "$WM_PID" 40 sudo -n
 	# Only this suite's own session cgroup -- never the /scrotwm/* glob,
 	# which is what reaches a live session (cgroup_guard has proven none
 	# is here, but the scoped teardown is the discipline the sibling
@@ -131,14 +122,8 @@ unset LD_PRELOAD
 
 sudo env WLR_BACKENDS=headless WLR_RENDERER=pixman XDG_RUNTIME_DIR="$WORK" \
     "$SWM_WL" -f "$WORK/swm.conf" > "$LOG" 2>&1 &
-_i=0
-while [ $_i -lt 300 ]; do
-	WM_PID=$(pgrep -f "swm-wl -f $WORK/swm.conf" | head -1)
-	[ -n "$WM_PID" ] &&
-	    grep -q 'Running on Wayland display' "$LOG" 2>/dev/null && break
-	sleep 0.1
-	_i=$((_i + 1))
-done
+wait_log 'Running on Wayland display' "$LOG" 300
+WM_PID=$(pgrep -f "swm-wl -f $WORK/swm.conf" | head -1)
 SOCK=$(sed -n 's/.*Running on Wayland display //p' "$LOG" | head -1 | tr -d '\n')
 if [ -z "$SOCK" ]; then
 	tail -5 "$LOG" | sed 's/^/    /'

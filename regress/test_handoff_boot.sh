@@ -162,22 +162,6 @@ drive() {
 	echo "-drive file=$OUT/$1.img,if=virtio,format=raw"
 }
 
-# has <leg> <fixed string> <what>; hasnt the same, absent.
-has() {
-	if grep -qF -- "$2" "$OUT/$1.log"; then
-		pass "$3"
-	else
-		fail "$3" "no \"$2\" in $1's log"
-	fi
-}
-hasnt() {
-	if grep -qF -- "$2" "$OUT/$1.log"; then
-		fail "$3" "$(grep -F -- "$2" "$OUT/$1.log" | head -2)"
-	else
-		pass "$3"
-	fi
-}
-
 disk swmdata
 boot first intremap=on $(drive swmdata) \
     -device "$RP,id=rp1,chassis=1,slot=1,addr=0x4" \
@@ -213,13 +197,13 @@ boot busy intremap=on $(drive busy) \
     -device "$RP,id=rp1,chassis=1,slot=1,addr=0x4" \
     -device "$CARD,bus=rp1,addr=0x0"
 
-has first "gpu: $GPU gate not proven; reset not proven: bus only" \
+has "$OUT/first.log" "gpu: $GPU gate not proven; reset not proven: bus only" \
     "first: the card held; check 5 \"bus only\" at boot"
-has first "hand-off: taken: " "first: taken"
-has first "hot reset: 1 devices, the card alone" \
+has "$OUT/first.log" "hand-off: taken: " "first: taken"
+has "$OUT/first.log" "hot reset: 1 devices, the card alone" \
     "first: the hot-reset probe reaches the card alone"
-has first "rom: card, " "first: its ROM read from the card"
-has first "the ROM: no recorded ROM" "first: no record"
+has "$OUT/first.log" "rom: card, " "first: its ROM read from the card"
+has "$OUT/first.log" "the ROM: no recorded ROM" "first: no record"
 if [ "$(grep -c '^handoffinit: alert #08050001 ' "$OUT/first.log")" -eq 1 ]
 then
 	pass "first: its alert, once"
@@ -227,21 +211,25 @@ else
 	fail "first: its alert, once" "$(grep -c '^handoffinit: alert #08050001 ' \
 	    "$OUT/first.log") lines"
 fi
-has first "handoffinit: approve $GPU: 0" \
+has "$OUT/first.log" "handoffinit: approve $GPU: 0" \
     "first: approved, as F9's y approves it"
-has first "handoffinit: record written" "first: its record sealed and written"
-has first "ready: the monitor holds its container and group" \
+has "$OUT/first.log" "handoffinit: record written" \
+    "first: its record sealed and written"
+has "$OUT/first.log" "ready: the monitor holds its container and group" \
     "first: the cycle after the approval: the record found, ready"
-has first "handoffinit: gpu $GPU hand 5 why 0 " "first: \"ready\" at the end"
-has first "proven 0x028 refused 0x000" "first: checks 3 and 5 proven"
+has "$OUT/first.log" "handoffinit: gpu $GPU hand 5 why 0 " "first: \" ready\" \
+    at the end"
+has "$OUT/first.log" "proven 0x028 refused 0x000" "first: checks 3 and 5 proven"
 SHA1=$(sed -n 's/.*hand-off: probed: .*rom: card, [0-9]* bytes, [0-9]* watched, \([0-9a-f]\{16\}\);.*/\1/p' \
     "$OUT/first.log" | head -1)
 
-has second "handoffinit: record read" "second: the record across the boot"
-has second "the ROM: approved" "second: the probe matches"
-has second "ready: the monitor holds its container and group" \
+has "$OUT/second.log" "handoffinit: record read" \
+    "second: the record across the boot"
+has "$OUT/second.log" "the ROM: approved" "second: the probe matches"
+has "$OUT/second.log" "ready: the monitor holds its container and group" \
     "second: ready"
-has second "handoffinit: gpu $GPU hand 5 why 0 " "second: \"ready\" kept"
+has "$OUT/second.log" "handoffinit: gpu $GPU hand 5 why 0 " "second: \" \
+    ready\" kept"
 SHA2=$(sed -n 's/.*hand-off: probed: .*watched, \([0-9a-f]\{16\}\);.*/\1/p' \
     "$OUT/second.log" | head -1)
 if [ -n "$SHA1" ] && [ "$SHA1" = "$SHA2" ]; then
@@ -250,31 +238,34 @@ else
 	fail "the same digest over two boots" "${SHA1:-none} ${SHA2:-none}"
 fi
 
-has norom "rom: no ROM image" "norom: rombar=0: \"no ROM image\""
-has norom "handoffinit: gpu $GPU hand 7 why 1 " \
+has "$OUT/norom.log" "rom: no ROM image" "norom: rombar=0: \"no ROM image\""
+has "$OUT/norom.log" "handoffinit: gpu $GPU hand 7 why 1 " \
     "norom: held, no record of none"
 
-has noir "3: interrupts not fenced" "noir: no remapping: check 3 fails at boot"
-has noir "handoffinit: boot alert #08010003" "noir: its alert"
-hasnt noir "hand-off: taken: " "noir: never taken"
+has "$OUT/noir.log" "3: interrupts not fenced" \
+    "noir: no remapping: check 3 fails at boot"
+has "$OUT/noir.log" "handoffinit: boot alert #08010003" "noir: its alert"
+hasnt "$OUT/noir.log" "hand-off: taken: " "noir: never taken"
 
-has ats "8: ATS capable; root port $ATSRP" \
+has "$OUT/ats.log" "8: ATS capable; root port $ATSRP" \
     "ats: check 8 fails at boot, its root port in the line"
-has ats "handoffinit: boot alert #08010008" "ats: its alert"
-hasnt ats "hand-off: taken: " "ats: never taken"
-hasnt ats "reset not proven" "ats: check 5 passes by FLR"
+has "$OUT/ats.log" "handoffinit: boot alert #08010008" "ats: its alert"
+hasnt "$OUT/ats.log" "hand-off: taken: " "ats: never taken"
+hasnt "$OUT/ats.log" "reset not proven" "ats: check 5 passes by FLR"
 
-has unsafe "allow_unsafe_interrupts Y written" "unsafe: written after boot"
-has unsafe "the gate before the take: 3: " \
+has "$OUT/unsafe.log" "allow_unsafe_interrupts Y written" \
+    "unsafe: written after boot"
+has "$OUT/unsafe.log" "the gate before the take: 3: " \
     "unsafe: check 3 fails at the gate before the take"
-hasnt unsafe "hand-off: taken: " "unsafe: never taken"
+hasnt "$OUT/unsafe.log" "hand-off: taken: " "unsafe: never taken"
 
-has guest "handoffinit: guest named $GPU; net -1 gfx -1" \
+has "$OUT/guest.log" "handoffinit: guest named $GPU; net -1 gfx -1" \
     "guest: the ready GPU named for a guest, for no other role"
-has guest "handoffinit: guest gate fails 0x000" \
+has "$OUT/guest.log" "handoffinit: guest gate fails 0x000" \
     "guest: the gate again at its start, vfio-pci expected: passed"
-has guest "handoffinit: guest given $GPU" "guest: given"
-has guest "handoffinit: note written work" "guest: its note, the guest's name"
+has "$OUT/guest.log" "handoffinit: guest given $GPU" "guest: given"
+has "$OUT/guest.log" "handoffinit: note written work" \
+    "guest: its note, the guest's name"
 if sed -n '/^handoffinit: guest launched/,/^handoffinit: guest ended/p' \
     "$OUT/guest.log" | grep -qF "vfio: KVM's VFIO device has the group"; then
 	pass "guest: its VMM attaches the card on the given descriptors"
@@ -282,11 +273,11 @@ else
 	fail "guest: its VMM attaches the card on the given descriptors" \
 	    "no attach between the guest's launch and its end"
 fi
-has guest "handoffinit: guest ended " "guest: it ends, reaped"
-has guest "the hold after work" "guest: the hold after it"
-has guest "reset_subordinate <- 1" "guest: the bus reset (no FLR)"
-has guest "$GPU errors " "guest: the card's error bits read"
-has guest "handoffinit: gpu $GPU hand 7 why 17 " \
+has "$OUT/guest.log" "handoffinit: guest ended " "guest: it ends, reaped"
+has "$OUT/guest.log" "the hold after work" "guest: the hold after it"
+has "$OUT/guest.log" "reset_subordinate <- 1" "guest: the bus reset (no FLR)"
+has "$OUT/guest.log" "$GPU errors " "guest: the card's error bits read"
+has "$OUT/guest.log" "handoffinit: gpu $GPU hand 7 why 17 " \
     "guest: held as used for the rest of the boot"
 if [ "$(grep -c 'hand-off: taken: ' "$OUT/guest.log")" -eq 1 ]; then
 	pass "guest: never taken again after its guest"
@@ -294,16 +285,19 @@ else
 	fail "guest: never taken again after its guest" "$(grep -c \
 	    'hand-off: taken: ' "$OUT/guest.log") takes"
 fi
-hasnt guest "handoffinit: note removed" "guest: its note kept this boot"
+hasnt "$OUT/guest.log" "handoffinit: note removed" \
+    "guest: its note kept this boot"
 
-has after "handoffinit: note read" "after: the guest's note kept on the disk"
-has after "the ROM: approved" "after: the next boot's probe matches"
-has after "handoffinit: note removed" "after: its note removed"
-has after "handoffinit: gpu $GPU hand 5 why 0 " "after: \"ready\""
+has "$OUT/after.log" "handoffinit: note read" \
+    "after: the guest's note kept on the disk"
+has "$OUT/after.log" "the ROM: approved" "after: the next boot's probe matches"
+has "$OUT/after.log" "handoffinit: note removed" "after: its note removed"
+has "$OUT/after.log" "handoffinit: gpu $GPU hand 5 why 0 " "after: \"ready\""
 
-has busy "busy: a descriptor lives" "busy: the hold finds the group open"
-has busy "handoffinit: gpu $GPU hand 7 why 15 " \
+has "$OUT/busy.log" "busy: a descriptor lives" \
+    "busy: the hold finds the group open"
+has "$OUT/busy.log" "handoffinit: gpu $GPU hand 7 why 15 " \
     "busy: held, \"a descriptor outlives its VM\""
-has busy "handoffinit: alert #08050009 " "busy: its alert"
+has "$OUT/busy.log" "handoffinit: alert #08050009 " "busy: its alert"
 
 tally_done
