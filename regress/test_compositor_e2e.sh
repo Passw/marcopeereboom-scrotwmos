@@ -27,7 +27,7 @@ LOCK_CLIENT="$(dirname "$TEST_CLIENT")/wl_lock_client"
 VKBD="$(dirname "$TEST_CLIENT")/wl_vkbd"
 XCLIENT="$(dirname "$TEST_CLIENT")/x11_test_client"
 
-PLAN=85
+PLAN=91
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 CLIENT_PID=""
@@ -2543,6 +2543,90 @@ EOF
 	done
 	wait "$AWM" 2>/dev/null || true
 	rm -rf "$AWORK"
+fi
+
+# ── focus_mode in a workspace switch, as spectrwm's ─────────────────
+#
+# Two windows on ws 1 with the pointer on the master, two on ws 2 with
+# the pointer moved to the stack, back to ws 1.  spectrwm, run on this
+# scenario (its source built here, in an Xvfb), keeps the master
+# focused under default, hands the stack the focus under follow, and
+# under manual never let the pointer focus the master at all, so the
+# stack, the last window opened, holds it.  Then a motion on the stack:
+# default and follow focus it, manual does not.  Two asserts a mode.
+echo ""
+echo "--- test 9q: focus_mode in a workspace switch, as spectrwm's ---"
+
+if [ -z "$WLRCTL" ] || [ -z "$WTYPE" ]; then
+	skip_note "need wlrctl and wtype" 6
+else
+	fenv() {
+		env -u DISPLAY WAYLAND_DISPLAY="$FSOCK" XDG_RUNTIME_DIR="$FWORK" \
+		    "$@" 2>> "$FWORK/wm.log"
+	}
+	# fwin <name>: a test client of that name, mapped before this returns.
+	fwin() {
+		leg_spawn "$FWORK" "$FSOCK" "$TEST_CLIENT" -t "$1" -d 60000 \
+		    > "$FWORK/$1.log" &
+		leg_started "$!"
+		wait_log '^MAPPED' "$FWORK/$1.log" 50 || true
+	}
+	flast() { grep -E '^FOCUS_(IN|OUT)' "$FWORK/$1.log" | tail -1; }
+	# fptr <x> <y>: the pointer there, from the corner (moves are relative).
+	fptr() {
+		fenv "$WLRCTL" pointer move -9000 -9000
+		fenv "$WLRCTL" pointer move "$1" "$2"
+	}
+	# fsettle: the focus events of a step have been written, or none come.
+	fsettle() { sleep 0.5; }
+	for _mode in default follow manual; do
+		FWORK=$(mktemp -d /tmp/swmfocus.XXXXXX)
+		leg_dir "$FWORK"
+		leg_conf "$FWORK"
+		printf 'focus_mode\t\t= %s\n' "$_mode" >> "$FWORK/swm.conf"
+		WLR_BACKENDS=headless \
+		WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+		XDG_RUNTIME_DIR="$FWORK" \
+		"$SWM_WL" -f "$FWORK/swm.conf" > "$FWORK/wm.log" 2>&1 &
+		FWM=$!
+		leg_started "$FWM"
+		FSOCK=$(wl_socket "$FWORK/wm.log" "$FWORK" 100) || true
+		if [ -z "$FSOCK" ]; then
+			tail -5 "$FWORK/wm.log" | sed 's/^/    /'
+			fail "$_mode: back on ws 1, the focus is where spectrwm's is"
+			fail "$_mode: a motion on the stack does what spectrwm's does"
+			continue
+		fi
+		fwin m1; fwin s1
+		fptr 300 400; fsettle
+		fenv "$WTYPE" -M alt -k 2 -m alt
+		wait_log 'workspace 2 shown' "$FWORK/wm.log" 50 || true
+		fwin m2; fwin s2
+		fptr 1000 400; fsettle
+		_n=$(lines_matching "$FWORK/wm.log" 'workspace 1 shown')
+		fenv "$WTYPE" -M alt -k 1 -m alt
+		wait_lines_above "$FWORK/wm.log" 'workspace 1 shown' "$_n" 50 || true
+		fsettle
+		case "$_mode" in
+		default)	_want="FOCUS_IN FOCUS_OUT" ;;	# m1 s1
+		follow|manual)	_want="FOCUS_OUT FOCUS_IN" ;;
+		esac
+		if [ "$(flast m1) $(flast s1)" = "$_want" ]; then
+			pass "$_mode: back on ws 1, the focus is where spectrwm's is"
+		else
+			echo "    m1: $(flast m1), s1: $(flast s1), want $_want" \
+			    | sed 's/^/    /'
+			fail "$_mode: back on ws 1, the focus is where spectrwm's is"
+		fi
+		fenv "$WLRCTL" pointer move 2 0; fsettle
+		if [ "$(flast m1) $(flast s1)" = "FOCUS_OUT FOCUS_IN" ]; then
+			pass "$_mode: a motion on the stack does what spectrwm's does"
+		else
+			echo "    m1: $(flast m1), s1: $(flast s1)" | sed 's/^/    /'
+			fail "$_mode: a motion on the stack does what spectrwm's does"
+		fi
+		leg_stop $LEG_PIDS
+	done
 fi
 
 # ── Summary ─────────────────────────────────────────────────────────

@@ -265,6 +265,7 @@ static pid_t			 search_pid = -1;
 static void	search_cleanup(void);
 static int	search_start(const char *, int [2], int [2]);
 static FILE	*search_list(enum search_action);
+static void	focus_ws_target(struct swm_workspace *, struct wl_win *);
 static struct wl_event_source	*search_event_source;
 static struct wl_event_source	*search_timer;
 
@@ -1993,6 +1994,8 @@ switch_layout(struct swm_workspace *ws, struct swm_layout *new_layout)
 		return;
 	swm_apply_unfocus(ws, NULL, NULL);
 	do_stack();
+	if (follow_mode(SWM_FOCUS_TYPE_LAYOUT))
+		focus_follow(NULL);
 }
 
 static void
@@ -2357,6 +2360,19 @@ action_reboot(void)
 }
 #endif
 
+/*
+ * The focus once a workspace is shown: the pointer's window when
+ * focus_mode says follow for a switch, else the workspace's own.
+ */
+static void
+ws_shown(struct swm_workspace *ws)
+{
+	if (follow_mode(SWM_FOCUS_TYPE_WORKSPACE))
+		focus_follow(NULL);
+	else
+		focus_ws_target(ws, NULL);
+}
+
 static void
 action_ws(int idx)
 {
@@ -2380,9 +2396,7 @@ action_ws(int idx)
 	 */
 	if (workspace_clamp && ws->r != NULL && ws->r != s->r_focus) {
 		/* Warp focus to the other region's workspace. */
-		w = ws_focus_target(ws);
-		if (w == NULL || !focus_view(WL_WIN(w)))
-			unfocus_current();
+		focus_ws_target(ws, NULL);
 		return;
 	}
 
@@ -2420,10 +2434,7 @@ action_ws(int idx)
 
 		do_stack();
 
-		/* MRU focus restoration; a launcher on the workspace wins. */
-		w = ws_focus_target(ws);
-		if (w == NULL || !focus_view(WL_WIN(w)))
-			unfocus_current();
+		ws_shown(ws);
 		return;
 	}
 
@@ -2452,11 +2463,7 @@ action_ws(int idx)
 	warnx("workspace %d shown", ws->idx + 1);
 
 	do_stack();
-
-	/* MRU focus restoration; a launcher on the workspace wins. */
-	w = ws_focus_target(ws);
-	if (w == NULL || !focus_view(WL_WIN(w)))
-		unfocus_current();
+	ws_shown(ws);
 }
 
 /*
@@ -2555,7 +2562,9 @@ action_mvws(int idx)
 	    ows->idx + 1, ws->idx + 1);
 
 	/* Re-focus and retile. */
-	if (nfw == NULL || nfw == w || nfw->ws != ows ||
+	if (follow_pointer(SWM_FOCUS_TYPE_MOVE))
+		focus_follow(NULL);
+	else if (nfw == NULL || nfw == w || nfw->ws != ows ||
 	    !focus_view(WL_WIN(nfw))) {
 		if (s->r_focus->ws != NULL) {
 			s->r_focus->ws->focus = NULL;
@@ -2742,6 +2751,8 @@ action_float_toggle(void)
 
 	do_stack();
 	focus_view(ww);
+	if (follow_mode(SWM_FOCUS_TYPE_CONFIGURE))
+		focus_follow(NULL);
 }
 
 static void
@@ -2844,6 +2855,8 @@ action_fullscreen_toggle(void)
 	if (s->focus == NULL)
 		return;
 	win_fullscreen_toggle(s->focus);
+	if (follow_mode(SWM_FOCUS_TYPE_CONFIGURE))
+		focus_follow(NULL);
 }
 
 static void
@@ -2912,6 +2925,8 @@ action_maximize_toggle(void)
 	if (s->focus == NULL)
 		return;
 	win_maximize_toggle(s->focus);
+	if (follow_mode(SWM_FOCUS_TYPE_CONFIGURE))
+		focus_follow(NULL);
 }
 
 static void
@@ -2945,7 +2960,9 @@ action_iconify(void)
 		w->ws->focus_raise = NULL;
 
 	next = get_focus_other(w);
-	if (next == NULL || !focus_view(WL_WIN(next))) {
+	if (follow_mode(SWM_FOCUS_TYPE_ICONIFY))
+		focus_follow(next != NULL ? WL_WIN(next) : NULL);
+	else if (next == NULL || !focus_view(WL_WIN(next))) {
 		w->ws->focus = NULL;
 		unfocus_current();
 	}
@@ -2980,7 +2997,10 @@ uniconify_win(struct swm_win *w)
 	/* And scrotwmd to draw it again, a free window too. */
 	if (wl_win_is_bus(ww))
 		send_surface_configure(ww->bus_session, ww);
-	focus_view(ww);
+	if (follow_mode(SWM_FOCUS_TYPE_UNICONIFY))
+		focus_follow(ww);
+	else
+		focus_view(ww);
 }
 
 /*
@@ -5595,13 +5615,97 @@ recheck_pointer_focus(void)
 /* --- Pointer events ------------------------------------------------------ */
 
 /*
+ * The window under the pointer that is on a workspace: none for the
+ * bar, a gap, a wallpaper, or a menu on no workspace.
+ */
+static struct wl_win *
+win_under_cursor(void)
+{
+	struct wlr_scene_node	*node;
+	struct wl_win		*ww;
+	double			 sx, sy;
+
+	node = wlr_scene_node_at(&scene->tree.node, cursor->x, cursor->y,
+	    &sx, &sy);
+	if (node == NULL || node->type != WLR_SCENE_NODE_BUFFER)
+		return (NULL);
+	if ((ww = wl_win_from_node(node)) == NULL || ww->w.ws == NULL)
+		return (NULL);
+	return (ww);
+}
+
+/*
+ * The workspace's own focus restored: w when given, else the
+ * workspace's MRU (a launcher on it wins, ws_focus_target); none to
+ * take it unfocuses.
+ */
+static void
+focus_ws_target(struct swm_workspace *ws, struct wl_win *w)
+{
+	struct swm_win	*t;
+
+	if (w == NULL && ws != NULL && (t = ws_focus_target(ws)) != NULL)
+		w = WL_WIN(t);
+	if (w == NULL || !focus_view(w))
+		unfocus_current();
+}
+
+/*
+ * spectrwm's follow_pointer: in a situation of type (SWM_FOCUS_TYPE_*),
+ * whether the pointer's window is the one to focus -- focus_mode says
+ * follow for it, and the pointer is on the focused region, whose
+ * workspace does not map on focus.
+ */
+bool
+follow_pointer(unsigned int type)
+{
+	struct swm_screen	*s = &wscr.base;
+
+	return (follow_mode(type) && s->r_focus != NULL &&
+	    !ws_maponfocus(s->r_focus->ws) &&
+	    region_under(s, (int)cursor->x, (int)cursor->y) == s->r_focus);
+}
+
+/*
+ * spectrwm's focus_follow, after a situation focus_mode says to follow
+ * the pointer in: with the pointer on the focused region (or the root
+ * region) and its workspace not mapping on focus, the window under the
+ * pointer takes the focus, and one that refuses the pointer
+ * (NOFOCUSPOINTER, no input) leaves it where it is; with none under
+ * it, or the pointer elsewhere, w takes it when it is on the region,
+ * else the workspace's own focus does.
+ */
+void
+focus_follow(struct wl_win *w)
+{
+	struct swm_screen	*s = &wscr.base;
+	struct swm_region	*r = s->r_focus, *rr;
+	struct wl_win		*pw;
+
+	if (r == NULL)
+		return;
+	if (w != NULL && (w->w.ws == NULL || w->w.ws->r != r))
+		w = NULL;
+	rr = region_under(s, (int)cursor->x, (int)cursor->y);
+	if (!ws_maponfocus(r->ws) && rr != NULL && (rr == r || rr == s->r) &&
+	    (pw = win_under_cursor()) != NULL) {
+		if (!(pw->w.quirks & SWM_Q_NOFOCUSPOINTER) &&
+		    !win_noinput(&pw->w))
+			focus_view(pw);
+		return;
+	}
+	focus_ws_target(r->ws, w);
+}
+
+/*
  * Focus-follows-pointer: the window under the pointer, or, when there
  * is none that takes the keyboard -- an empty workspace, the bar, a
  * gap, a wallpaper -- the region under it, as swm-x11's motionnotify
  * and spectrwm's do.  The region is where a spawn goes (r_focus), so
  * a terminal opened on an empty monitor opens where the pointer is.
- * Not a window on no workspace (an override-redirect menu), and not
- * while dom0 holds the seat.
+ * Not a window on no workspace (an override-redirect menu), not
+ * while dom0 holds the seat, and not at all when focus_mode says
+ * manual: then only a binding moves the focus.
  */
 static void
 pointer_focus(struct wl_win *ww)
@@ -5609,7 +5713,7 @@ pointer_focus(struct wl_win *ww)
 	struct swm_screen	*s = &wscr.base;
 	struct swm_region	*r;
 
-	if (dom0_owns_input())
+	if (dom0_owns_input() || !follow_mode(SWM_FOCUS_TYPE_BORDER))
 		return;
 	if (ww != NULL) {
 		if (ww->w.ws == NULL || (ww->w.quirks & SWM_Q_NOFOCUSPOINTER))
@@ -8021,8 +8125,12 @@ xdg_toplevel_map(struct wl_listener *listener, void *data)
 	}
 
 	do_stack();
-	if (!session_locked() && win_focus_on_map(&ww->w))
-		focus_view(ww);
+	if (!session_locked()) {
+		if (follow_pointer(SWM_FOCUS_TYPE_MAP))
+			focus_follow(NULL);
+		else if (win_focus_on_map(&ww->w))
+			focus_view(ww);
+	}
 
 	/* SWM_Q_ICONIFY: minimize on map through the normal path. */
 	if (ww->w.quirks & SWM_Q_ICONIFY)
@@ -8056,6 +8164,12 @@ seat_off_gone(struct wl_win *ww)
 	if (wscr.base.focus != &ww->w)
 		return;
 	next = get_focus_other(&ww->w);
+	if (follow_pointer(SWM_FOCUS_TYPE_UNMAP)) {
+		ww->w.ws->focus = next;
+		focus_follow(next != NULL ? WL_WIN(next) : NULL);
+		if (wscr.base.focus != &ww->w)
+			return;
+	}
 	if (next == NULL || !focus_view(WL_WIN(next))) {
 		ww->w.ws->focus = NULL;
 		ww->w.ws->focus_raise = NULL;

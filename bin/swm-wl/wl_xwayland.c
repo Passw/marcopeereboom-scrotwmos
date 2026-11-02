@@ -461,9 +461,12 @@ xwayland_surface_map(struct wl_listener *listener, void *data)
 	ftl_create_handle(ww);
 
 	do_stack();
-	if (!session_locked() && ww->w.accepts_focus &&
-	    win_focus_on_map(&ww->w))
-		focus_view(ww);
+	if (!session_locked() && ww->w.accepts_focus) {
+		if (follow_pointer(SWM_FOCUS_TYPE_MAP))
+			focus_follow(NULL);
+		else if (win_focus_on_map(&ww->w))
+			focus_view(ww);
+	}
 
 	/* SWM_Q_ICONIFY: minimize on map through the normal path. */
 	if (ww->w.quirks & SWM_Q_ICONIFY)
