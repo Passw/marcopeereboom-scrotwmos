@@ -1756,7 +1756,7 @@ DOM0_VER := $(shell scripts/version.sh)
 DOM0_DATE := $(shell scripts/version.sh -d)
 DOM0_VER_STAMP = $(BUILDDIR)/dom0-version
 DOM0_BUILD = for l in libcompat libswm libbus libsession libkeys; do \
-		make -C lib/$$l BUILDDIR=$(MUSL_TBD) DOM0_DHCP=$(DOM0_DHCP) \
+		make -C lib/$$l $(MUSL_DOM0) DOM0_DHCP=$(DOM0_DHCP) \
 		    HOST_ROOTFS=0; \
 	done; \
 	make -C bin/swm-wl static $(MUSL_DOM0) \

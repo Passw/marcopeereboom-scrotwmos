@@ -23,7 +23,11 @@
 # TREE_FLAGS, together TREE_CFLAGS; a vendored file is -w and TREE_BASE,
 # the level and TREE_FLAGS.  BUILDDIR is absolute: a dependency file
 # (-MMD) names its target as make names it, from the directory or from
-# the top.  MK is what an object is remade after.  TOP is the tree's root
+# the top.  MK is what an object is remade after.  PKG_CONFIG is the
+# pkg-config a build asks about a library: the host's, or with DOM0 set
+# (the top Makefile's musl build passes it) the dom0's, which answers
+# from that dom0's prefixes first, its wlroots, then the prefix, and from
+# the host's paths only for what no prefix has.  TOP is the tree's root
 # from the including Makefile's directory.
 #
 TOP := $(patsubst %/mk/cc.mk,%,$(lastword $(MAKEFILE_LIST)))
@@ -46,4 +50,7 @@ TREE_CFLAGS = $(STRICT) $(TREE_FLAGS)
 TREE_BASE = $(TREE_LEVEL) $(TREE_FLAGS)
 BUILDDIR ?= $(TOP)/build
 override BUILDDIR := $(abspath $(BUILDDIR))
+HOST_PC_PATH := $(shell pkg-config --variable=pc_path pkg-config 2>/dev/null)
+dom0_pkg = PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR=$(1)/wlr-pixman/prefix/lib/pkgconfig:$(1)/prefix/lib/pkgconfig:$(1)/prefix/share/pkgconfig:$(HOST_PC_PATH) pkg-config
+PKG_CONFIG = $(if $(DOM0),$(call dom0_pkg,$(DOM0)),pkg-config)
 include $(TOP)/mk/jobs.mk

@@ -152,8 +152,7 @@ COMMON = --prefix=$(PREFIX) --libdir=lib --default-library=static \
 export CFLAGS := $(CFLAGS) -ffunction-sections -fdata-sections
 export CXXFLAGS := $(CXXFLAGS) -ffunction-sections -fdata-sections
 # pkg-config finds what the prefix built first, then the host's
-# (wayland-protocols, the build tools).
-HOST_PC_PATH := $(shell pkg-config --variable=pc_path pkg-config 2>/dev/null)
+# (wayland-protocols, the build tools; HOST_PC_PATH is mk/cc.mk's).
 export PKG_CONFIG_LIBDIR := $(PREFIX)/lib/pkgconfig:$(PREFIX)/share/pkgconfig:$(HOST_PC_PATH)
 unexport PKG_CONFIG_PATH
 

@@ -96,8 +96,7 @@ DOM0_PREFIX =	$(DOM0)/prefix
 DOM0_WLR =	$(DOM0)/wlr-pixman/prefix
 PREFIX_DONE =	$(DOM0)/.prefix-done
 D =		$(BUILDDIR)/bin/swm-wl/dom0
-HOST_PC_PATH =	$(shell pkg-config --variable=pc_path pkg-config 2>/dev/null)
-DOM0_PKG =	PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR=$(DOM0_WLR)/lib/pkgconfig:$(DOM0_PREFIX)/lib/pkgconfig:$(DOM0_PREFIX)/share/pkgconfig:$(HOST_PC_PATH) pkg-config
+DOM0_PKG =	$(call dom0_pkg,$(DOM0))
 DOM0_LIBS =	wlroots-0.20 xkbcommon wayland-server pixman-1 freetype2 libdrm libinput
 DOM0_CFLAGS =	$(TREE_LEVEL) $(TREE_CFLAGS) -D_GNU_SOURCE -DWLR_USE_UNSTABLE \
 		-DSWM_DOM0 \

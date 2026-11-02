@@ -31,8 +31,8 @@ CFLAGS += $(TREE_CFLAGS)
 # asprintf(3) behind ALLOCSTR in swm_internal.h: glibc declares it only
 # under _GNU_SOURCE (2.34 refuses without; 2.41 happens to allow).
 CFLAGS += -D_GNU_SOURCE
-# keysym.c: the key names are xkbcommon's.
-CFLAGS += $(shell pkg-config --cflags xkbcommon)
+# keysym.c: the key names are xkbcommon's -- the dom0's, in its build.
+CFLAGS += $(shell $(PKG_CONFIG) --cflags xkbcommon)
 
 B = $(BUILDDIR)/lib/libswm
 
