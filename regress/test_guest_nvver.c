@@ -377,6 +377,40 @@ nouveau(void)
 }
 
 /* This test's bytes in a file of top's, with library's name changed. */
+/* The compositor's NVIDIA libraries out of its maps, each once, sized. */
+static void
+maps(void)
+{
+	char	path[256];
+	int	proc, n;
+
+	(void)snprintf(path, sizeof(path), "%s/root/usr/lib/libnvidia-eglcore"
+	    ".so." VER, top);
+	put("maps/123/maps",
+	    "7f00-7f10 r--p 00000000 fd:00 1 /usr/lib/libc.so.6\n"
+	    "7f10-7f20 r-xp 00001000 fd:00 1 /usr/lib/libc.so.6\n"
+	    "7f20-7f30 r--p 00000000 fd:00 2 /usr/lib/libEGL_nvidia.so." VER "\n"
+	    "7f30-7f40 r-xp 00010000 fd:00 2 /usr/lib/libEGL_nvidia.so." VER "\n"
+	    "7f40-7f50 rw-p 00000000 00:00 0 \n"
+	    "7f50-7f60 r--p 00000000 fd:00 3 /usr/lib/libnvidia-eglcore.so." VER "\n"
+	    "7f60-7f70 rw-p 00000000 00:00 0 [heap]\n");
+	proc = dir("maps");
+	said[0] = '\0';
+	n = gnv_maps(proc, 123);
+	tally_check(n == 2 && lines() == 2 &&
+	    strstr(said, "gpu: the compositor maps /usr/lib/libEGL_nvidia.so."
+	    VER ", -1 KiB\n") != NULL &&
+	    strstr(said, "gpu: the compositor maps /usr/lib/libnvidia-eglcore"
+	    ".so." VER ", -1 KiB\n") != NULL,
+	    "maps: the two NVIDIA libraries said once each, libc not (%d)", n);
+	said[0] = '\0';
+	n = gnv_maps(proc, 124);
+	tally_check(n == -1 && lines() == 1 &&
+	    strstr(said, "the compositor's maps unread") != NULL,
+	    "maps: no such pid: -1, said (%d)", n);
+	(void)close(proc);
+}
+
 static int
 copy_needing(const char *name)
 {
@@ -430,7 +464,7 @@ main(void)
 {
 	char	cmd[128];
 
-	tally_plan(29);
+	tally_plan(31);
 	printf("=== test_guest_nvver ===\n");
 	(void)snprintf(top, sizeof(top), "%s/swmnv.XXXXXX",
 	    getenv("TMPDIR") != NULL ? getenv("TMPDIR") : "/tmp");
@@ -442,6 +476,7 @@ main(void)
 	versions();
 	devices();
 	loads();
+	maps();
 	nouveau();
 	(void)snprintf(cmd, sizeof(cmd), "rm -rf '%s'", top);
 	(void)system(cmd);

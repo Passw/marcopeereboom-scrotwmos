@@ -165,6 +165,44 @@ gnv_libs(int proc, int root, char *ver, size_t len)
 }
 
 int
+gnv_maps(int proc, pid_t pid)
+{
+	static char	seen[32][GNV_LINE];
+	struct stat	st;
+	FILE		*f;
+	char		 name[32], line[512], *path, *nl;
+	int		 fd, i, n = 0;
+
+	(void)snprintf(name, sizeof(name), "%d/maps", (int)pid);
+	if ((fd = openat(proc, name, O_RDONLY | O_CLOEXEC)) == -1 ||
+	    (f = fdopen(fd, "r")) == NULL) {
+		gnv_say("the compositor's maps unread", name, errno);
+		if (fd != -1)
+			(void)close(fd);
+		return (-1);
+	}
+	while (fgets(line, sizeof(line), f) != NULL) {
+		if ((nl = strchr(line, '\n')) != NULL)
+			*nl = '\0';
+		if ((path = strchr(line, '/')) == NULL ||
+		    strstr(path, "nvidia") == NULL)
+			continue;
+		for (i = 0; i < n; i++)
+			if (strcmp(seen[i], path) == 0)
+				break;
+		if (i < n || n >= 32 || strlen(path) >= GNV_LINE)
+			continue;
+		(void)strlcpy(seen[n++], path, GNV_LINE);
+		(void)snprintf(line, sizeof(line), "gpu: the compositor maps "
+		    "%s, %lld KiB\n", path, stat(path, &st) == 0 ?
+		    (long long)(st.st_size >> 10) : -1LL);
+		guest_say(line);
+	}
+	(void)fclose(f);
+	return (n);
+}
+
+int
 gnv_check(int proc, int root, char *ver, size_t len)
 {
 	char	path[GNV_LINE];

@@ -115,6 +115,13 @@
 #define VPORT_TRIES	50	/* x TICK_MS */
 
 #define DISK_DEV	"/dev/vda"
+#define DISK_NAME	"vda"
+/*
+ * The root disk's read-ahead window (ggpu_readahead): 4 MiB, the size
+ * at which a USB stick reads at its sequential rate (one stick: 37.7 MB/s
+ * at 4 MiB, 33 at 128 KiB, 6.9 at 4 KiB, measured on glass).
+ */
+#define DISK_READAHEAD_KB	4096
 #define DISK_MNT	"/mnt"
 #define DISK_COUNT	"/swm-boot"	/* on the root, once the disk is it */
 #define ROOT_OSRELEASE	"/etc/os-release"
@@ -174,6 +181,8 @@
 #define TICK_MS		100
 #define DISK_SAY_MS	5000
 #define DISK_SAY_END_MS	120000
+/* When the compositor's NVIDIA libraries are listed from its maps. */
+#define MAPS_SAY_MS	30000
 #define DROP_TIMEOUT_MS	(4 * VPORT_TRIES * TICK_MS)
 
 struct guest_user {
@@ -872,24 +881,29 @@ user_places(struct guest_user *u)
 static void
 gpu_node(const struct guest_user *u)
 {
-	int	dri, sys;
+	int	dri, sys, drm = -1;
 
+	/* sysfs first: the disk's read-ahead is set there, GPU or none. */
+	sys = mount_one("sysfs", "/sys", "sysfs", MS_NOSUID | MS_NODEV |
+	    MS_NOEXEC, NULL, 0555) == 0 ? open("/sys", O_RDONLY |
+	    O_DIRECTORY | O_CLOEXEC) : -1;
+	if (sys >= 0) {
+		(void)ggpu_readahead(sys, DISK_NAME, DISK_READAHEAD_KB);
+		drm = openat(sys, "class/drm", O_RDONLY | O_DIRECTORY |
+		    O_CLOEXEC);
+		(void)close(sys);
+	}
 	dri = open("/dev/dri", O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
 	    O_CLOEXEC);
 	if (dri < 0) {
 		if (errno != ENOENT)
 			say_err("gpu: /dev/dri", errno);
-		return;
+	} else {
+		(void)ggpu_nodes(dri, drm, u->uid, u->gid);
+		(void)close(dri);
 	}
-	sys = -1;
-	if (mount_one("sysfs", "/sys", "sysfs", MS_NOSUID | MS_NODEV |
-	    MS_NOEXEC, NULL, 0555) == 0)
-		sys = open("/sys/class/drm", O_RDONLY | O_DIRECTORY |
-		    O_CLOEXEC);
-	(void)ggpu_nodes(dri, sys, u->uid, u->gid);
-	if (sys >= 0)
-		(void)close(sys);
-	(void)close(dri);
+	if (drm >= 0)
+		(void)close(drm);
 }
 
 /*
@@ -1414,12 +1428,22 @@ guest_serve(pid_t child, int logfd, const struct guest_user *u)
 	uint64_t	born, disk_last = 0;
 	pid_t		p;
 	int		status = -1, st, seen = 0, eof = 0, reaped = 0;
+	int		maps_said = 0, proc;
 
 	init_report();
 	(void)fcntl(logfd, F_SETFL, O_NONBLOCK);
 	born = session_now_ms();
 	while (!eof) {
 		disk_say(born, &disk_last);
+		/* Once, when it draws: what a warm of its libraries would read. */
+		if (!maps_said && session_now_ms() - born > MAPS_SAY_MS) {
+			maps_said = 1;
+			if ((proc = open("/proc", O_RDONLY | O_DIRECTORY |
+			    O_CLOEXEC)) >= 0) {
+				(void)gnv_maps(proc, child);
+				(void)close(proc);
+			}
+		}
 		if (!seen) {
 			seen = identity_report(child, u);
 			if (!seen && session_now_ms() - born > DROP_TIMEOUT_MS) {

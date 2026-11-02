@@ -77,6 +77,15 @@ int	ggpu_render(int dri);
 int	ggpu_nodes(int dri, int sys, uint32_t uid, uint32_t gid);
 
 /*
+ * The root disk's read-ahead window, block/<disk>/queue/read_ahead_kb
+ * under sys, set to kb: a GPU's user libraries are faulted in page by
+ * page off the disk, and the kernel reads this much around each miss;
+ * the default 128 KiB is a stick at a third of its rate (261 MB of
+ * NVIDIA's at 25 MB/s, measured).  0, or -1 said.
+ */
+int	ggpu_readahead(int sys, const char *disk, unsigned int kb);
+
+/*
  * The same for each card* in dri, a primary node (a minor under
  * GGPU_CARD_MAX), under NVIDIA's stack alone (guest_nv.h): its EGL on a
  * Wayland display opens the GPU's primary node to match the device the

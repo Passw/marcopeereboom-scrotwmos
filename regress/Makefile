@@ -42,7 +42,7 @@ LIBKEYS = $(BUILDDIR)/lib/libkeys/libkeys.a
 COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
 TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_gate $(B)/test_f11_screen \
-	$(B)/test_alert $(B)/test_mon_hang $(B)/test_mon_scrub \
+	$(B)/test_alert $(B)/test_mon_hang $(B)/test_mon_scrub $(B)/test_mon_warm \
 	$(B)/test_gpu_rom \
 	$(B)/test_frame_copy \
 	$(B)/test_vm_d0 \
@@ -129,6 +129,11 @@ $(B)/test_gpu_rom: $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT)
 # The monitor's hand-off of a held GPU (doc/design-gpu-handoff.md): its
 # cycle on a fake sysroot, clock and children.
 $(B)/test_mon_scrub: $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT)
+
+# The VMs' blobs warmed into the page cache: the launch's order out of an
+# index, a blob read by no link, the child on a fake store.
+$(B)/test_mon_warm: ../lib/libsession/mon_warm.c ../lib/libsession/mon_warm.h $(LIBCOMPAT)
+$(B)/test_mon_warm: private CFLAGS += $(UBSAN)
 
 # GPU hang blame's parser and join on the fixture records in mon_hang/,
 # and its owner map on a fake proc tree.
@@ -1628,6 +1633,7 @@ SUITES = test_tally \
 	test_alert \
 	test_mon_hang \
 	test_mon_scrub \
+	test_mon_warm \
 	test_gpu_rom \
 	test_frame_copy \
 	test_vm_d0 \
@@ -1799,6 +1805,12 @@ $(OK)/test_gpu_rom: $(B)/test_gpu_rom ../lib/libsession/gpu_rom.c | $(OK)
 $(OK)/test_mon_scrub: $(B)/test_mon_scrub | $(OK)
 	@echo "=== Running the monitor's GPU hand-off: its cycle ==="
 	@$(B)/test_mon_scrub
+	@echo ""
+	@touch $@
+
+$(OK)/test_mon_warm: $(B)/test_mon_warm | $(OK)
+	@echo "=== Running the VMs' blobs warmed ==="
+	@$(B)/test_mon_warm
 	@echo ""
 	@touch $@
 
