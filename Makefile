@@ -2017,9 +2017,10 @@ swmtool-static: $(SWMTOOL_STATIC)
 # changes.  Each sub-make keeps its own objects and redoes only what
 # changed (their -MMD, the flags' stamp, swm-wl and vmm-gfx relinked on
 # the prefix's stamp).  DOM0_TEST: 1 for a TEST release (RELEASE_KEY=test)
-# builds swm-wl's crash key in (SWM_TEST_CRASH), the crash proof's; a real
-# release's swm-wl has none.  The chroot has no wayland-scanner on PATH;
-# the prefix's is named.
+# builds swm-wl's crash key in (SWM_TEST_CRASH), the crash proof's, and
+# qemu's e1000e row (GPU_TEST_NIC), the appliance proofs' network; a
+# real release's swm-wl has neither.  The chroot has no wayland-scanner
+# on PATH; the prefix's is named.
 DOM0_DHCP ?= 1
 DOM0_TEST = $(if $(filter test,$(RELEASE_KEY)),1,0)
 MUSL_MALLOC = __libc_malloc_impl|__libc_malloc|__simple_malloc|__malloc_context
@@ -2034,7 +2035,7 @@ DOM0_DATE := $(shell scripts/version.sh -d)
 DOM0_VER_STAMP = $(BUILDDIR)/dom0-version
 DOM0_BUILD = for l in libcompat libswm libbus libsession libkeys; do \
 		make -C lib/$$l $(MUSL_DOM0) DOM0_DHCP=$(DOM0_DHCP) \
-		    HOST_ROOTFS=0; \
+		    HOST_ROOTFS=0 TEST_NIC=$(DOM0_TEST); \
 	done; \
 	make -C bin/swm-wl static $(MUSL_DOM0) \
 	    SCANNER=$(MUSL_PBD)/dom0/prefix/bin/wayland-scanner \
@@ -2103,6 +2104,9 @@ DOM0_CHECKS = $(call dom0_static,$(MUSL_WL),swm-wl) && \
 	    t=1; } && \
 	{ [ $$t = $(DOM0_TEST) ] || { echo "swm-wl has the crash key:" \
 	    "$$t, DOM0_TEST=$(DOM0_TEST)" >&2; exit 1; }; } && \
+	t=0 && { ! grep -qa 'test: e1000e' $(MUSL_WL) || t=1; } && \
+	{ [ $$t = $(DOM0_TEST) ] || { echo "swm-wl gives qemu's e1000e:" \
+	    "$$t, DOM0_TEST=$(DOM0_TEST)" >&2; exit 1; }; } && \
 	$(call b1_no_mesa,$(MUSL_WL),swm-wl) && \
 	$(call b1_no_mesa,$(MUSL_VMM),swm-vmm) && \
 	{ ! nm $(MUSL_WL) | grep -qE ' [A-Za-z] (gbm_[a-z]|egl[A-Z]|gl[A-Z])' || \
@@ -2143,8 +2147,9 @@ DOM0_CHECKS = $(call dom0_static,$(MUSL_WL),swm-wl) && \
 # is extern only in a DHCP build); nm must read its symbols, or an absence
 # would prove nothing.  The host-root flag is a dev build's
 # (SWM_HOST_ROOTFS): the dom0's swm-wl has not its words.  The crash
-# key's words are in swm-wl exactly when DOM0_TEST says.  swm-wl and
-# swm-vmm hold no Mesa:
+# key's words and the e1000e row are in swm-wl exactly when DOM0_TEST
+# says.  swm-wl and swm-vmm hold no Mesa (B1; doc/design-gfx-all-vm.md,
+# decision 19):
 # swm-wl draws with pixman alone, on the wlroots built with no renderer
 # named (mk/agent.mk, wlr-pixman), and calls no GBM, EGL or GL; nor does
 # it define the hooks Mesa's iris reads (bin/swm-wl/mesa.patch), which

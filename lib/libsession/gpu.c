@@ -305,13 +305,19 @@ static const uint16_t	ids_xe2[] = {
 };
 /* The measured card, read back from its sysfs: the RTX 2000 Ada. */
 static const uint16_t	ids_ada[] = { 0x28b8 };
-#if defined(GPU_TEST_ROWS) && !defined(SWM_TEST_BUILD)
+#if (defined(GPU_TEST_ROWS) || defined(GPU_TEST_NIC)) && \
+    !defined(SWM_TEST_BUILD)
 #error "GPU_TEST_ROWS gives emulated cards whole: a test build's alone"
+#endif
+#ifdef GPU_TEST_NIC
+#pragma message "gpu: qemu's e1000e given whole -- a TEST release's, never ship"
 #endif
 #ifdef GPU_TEST_ROWS
 /* check-handoff's cards, a test build's alone (regress/test_handoff_boot.sh). */
 static const uint16_t	ids_test_bochs[] = { 0x1111 };	/* bochs-display */
 static const uint16_t	ids_test_virtio[] = { 0x1050 };	/* virtio-gpu-pci */
+#endif
+#if defined(GPU_TEST_ROWS) || defined(GPU_TEST_NIC)
 static const uint16_t	ids_test_e1000e[] = { 0x10d3 };	/* qemu's e1000e */
 #endif
 static const uint16_t	ids_rtl8168[] = { 0x8168 };	/* RTL8111/8168 */
@@ -358,6 +364,13 @@ const struct gpu_row	gpu_rows[] = {
 	    GPU_ALLOWED, "test: bochs-display", "check-handoff only", NULL },
 	{ 0x1af4, IDS(ids_test_virtio), GPU_SECOND, GPU_DRV_HELD, GPU_VFIO,
 	    GPU_ALLOWED, "test: virtio-gpu-pci", "check-handoff only", NULL },
+#endif
+#if defined(GPU_TEST_ROWS) || defined(GPU_TEST_NIC)
+	/*
+	 * qemu's e1000e, the net VM's proof: check-handoff's, and a TEST
+	 * release's (GPU_TEST_NIC, the top Makefile's DOM0_TEST), so the
+	 * appliance proofs' qemu has a network.  No real release has it.
+	 */
 	{ PCI_VENDOR_INTEL, IDS(ids_test_e1000e), GPU_NET, GPU_DRV_HELD,
 	    GPU_VFIO, GPU_ALLOWED, "test: e1000e", "the net VM's proof only",
 	    NULL },

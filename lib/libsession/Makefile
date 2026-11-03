@@ -34,6 +34,11 @@ ifeq ($(HOST_ROOTFS),1)
 CFLAGS += -DSWM_HOST_ROOTFS
 endif
 
+# qemu's e1000e given whole (gpu.c's test row): a TEST release's
+# alone, TEST_NIC=1 from the top Makefile's DOM0_TEST, so the appliance
+# proofs' qemu has a network.  The default and a real release: none.
+TEST_NIC ?= 0
+
 # The clock's least floor (net_time.h): the build's own time, so a box
 # whose RTC died boots no further back than its build -- within a STEP's
 # year.  SOURCE_DATE_EPOCH first, as a reproducible build sets it, else
@@ -111,6 +116,12 @@ $(DHCP_STAMP): dhcp-stamp | $(B)
 	    printf '%s\n' '$(DOM0_DHCP)' > $@
 dhcp-stamp:
 $(B)/net_dhcp.o: $(DHCP_STAMP)
+
+# TEST_NIC, qemu's e1000e row (gpu.c): its flag on gpu.o's command, which
+# if_changed remakes it for.
+ifeq ($(TEST_NIC),1)
+$(B)/gpu.o: CFLAGS += -DGPU_TEST_NIC -DSWM_TEST_BUILD
+endif
 
 
 $(B):
