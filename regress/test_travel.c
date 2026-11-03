@@ -767,15 +767,21 @@ place_blank(const char *path)
 	return (0);
 }
 
-/* A point's or the home's file name, the image under the home key. */
+/*
+ * A point's or the home's file name, the image under the home key, mapped
+ * as swm-travel-<role>-<pid>: the travel and travel-net legs of one proof
+ * run at once, each its own.
+ */
 static char *
-file_of(const char *image, const char *map, const char *name)
+file_of(const char *image, const char *role, const char *name)
 {
 	char	hkey[PATH_MAX + 32], pt[PATH_MAX + 32], f[PATH_MAX + 64];
-	char	dm[128], *t;
+	char	map[64], dm[128], *t;
 
 	(void)snprintf(hkey, sizeof(hkey), "%s/home.key", w);
 	(void)snprintf(pt, sizeof(pt), "%s/pt", w);
+	(void)snprintf(map, sizeof(map), "swm-travel-%s-%d", role,
+	    (int)getpid());
 	(void)snprintf(dm, sizeof(dm), "/dev/mapper/%s", map);
 	if (cmd((const char *[]){ "cryptsetup", "open", "--readonly",
 	    "--type", "luks2", "--volume-key-file", hkey, image, map, NULL },
@@ -795,9 +801,9 @@ file_of(const char *image, const char *map, const char *name)
 }
 
 static char *
-travel_of(const char *image, const char *map)
+travel_of(const char *image, const char *role)
 {
-	return (file_of(image, map, "travel.log"));
+	return (file_of(image, role, "travel.log"));
 }
 
 /*
@@ -816,8 +822,8 @@ opened_why(void)
 	(void)snprintf(out, sizeof(out), "%s/opened.out", outdir);
 	if (home_img[0] == '\0' || disk_open(&d, 0, 1, out) != 0)
 		return ("the disk does not open");
-	p = file_of(home_img, "swm-travel-home", "opened.probe");
-	h = travel_of(home_img, "swm-travel-home");
+	p = file_of(home_img, "home", "opened.probe");
+	h = travel_of(home_img, "home");
 	disk_close(&d);
 	why[0] = '\0';
 	/* The home's last line is boot 12's hour: what came before it. */
@@ -904,14 +910,14 @@ read_back(void)
 		(void)snprintf(pts[npts].hour, sizeof(pts[npts].hour), "%.12s",
 		    l);
 		(void)snprintf(im, sizeof(im), "%s/%s", imgs, l + 13);
-		if ((pts[npts].text = travel_of(im, "swm-travel-pt")) == NULL)
+		if ((pts[npts].text = travel_of(im, "pt")) == NULL)
 			pts[npts].text = strdup("(does not open)\n");
 		npts++;
 	}
 	free(c);
 	(void)snprintf(im, sizeof(im), "%s/%s", imgs, hm);
 	(void)snprintf(home_img, sizeof(home_img), "%s", im);
-	if ((home_text = travel_of(im, "swm-travel-home")) != NULL)
+	if ((home_text = travel_of(im, "home")) != NULL)
 		rc = 0;
 out:
 	explicit_bzero(penv, sizeof(penv));
