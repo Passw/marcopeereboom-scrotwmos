@@ -724,6 +724,12 @@ suite(int argc, char **argv)
 	    !point_there(a, prev), "a's points deleted");
 	tally_check(point_there(b, hour) && point_there(b, prev),
 	    "b's points kept");
+	tt_status(t, "a", &s);
+	tally_check(s.look == HELPER_TM_OPEN_NONE && s.nversions == 0,
+	    "a's look, of points gone: ended, no versions");
+	tt_status(t, "b", &s);
+	tally_check(s.look == HELPER_TM_OPEN_DONE && s.nversions == 1,
+	    "b's look, its points kept: kept");
 
 clean:
 	if (t != NULL)

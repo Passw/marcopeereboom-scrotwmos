@@ -500,6 +500,33 @@ struct place_out;
 static void	monitor_place_made(struct tt *t, struct place_out *o);
 
 /*
+ * A look done stays while every point it looked in is there: one
+ * thinned or deleted since, and its versions name points gone, their
+ * hours past the oldest F11 is told of.  Then the look ends, to be
+ * asked again.
+ */
+static void
+monitor_look_held(struct tt_home *h)
+{
+	struct tt_look	*lk = &h->look;
+	uint32_t	 i;
+	long		 k;
+
+	if (lk->state != HELPER_TM_OPEN_DONE)
+		return;
+	for (i = 0; i < lk->m.of; i++) {
+		for (k = 0; k < h->tm.npoints; k++)
+			if (h->tm.hours[k] == lk->m.hours[i])
+				break;
+		if (k == h->tm.npoints) {
+			memset(lk, 0, sizeof(*lk));
+			lk->state = HELPER_TM_OPEN_NONE;
+			return;
+		}
+	}
+}
+
+/*
  * h's points into its switch, newest first: at its record's read and
  * after each point child of its, never each ask.
  */
@@ -513,6 +540,7 @@ monitor_tm_list(struct tt *t, struct tt_home *h)
 	for (i = 0; i < n; i++)
 		h->tm.hours[i] = f[i].hour;
 	h->tm.npoints = n;
+	monitor_look_held(h);
 }
 
 /*

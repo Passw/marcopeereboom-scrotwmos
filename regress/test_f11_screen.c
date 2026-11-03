@@ -496,6 +496,11 @@ main(void)
 	f11_listed(&f, 0, "");
 	ok = ok && f.rows_off == f.top && press(XKB_KEY_d) == F11_NONE &&
 	    press(XKB_KEY_o) == F11_NONE;
+	/* Back up from the last page: the first asked for again. */
+	ok = ok && press(XKB_KEY_Home) == F11_PAGE && f.top == 0 &&
+	    f11_wants_list(&f);
+	f11_listed(&f, 0, "");
+	ok = ok && f.rows_off == 0 && press(XKB_KEY_End) == F11_PAGE;
 	f11_listed(&f, -1, "no such directory in the point");
 	line(F11_LIST, raw, sizeof(raw));
 	ok = ok && strstr(raw, "no such directory in the point") != NULL;
@@ -508,7 +513,8 @@ main(void)
 	ok = ok && f.level == F11_TOP && strstr(f.msg, "does not map") != NULL;
 	tally_check(ok, "browse: the open's top directory once done, its "
 	    "rows and line 1; Enter in, Backspace up, a page past the first "
-	    "asked for; Esc to the points; an open refused, back, said%s%s",
+	    "asked for and the first again from the last; Esc to the points; "
+	    "an open refused, back, said%s%s",
 	    ok ? "" : ": ", why);
 
 	/* versions: v, the look, the movie. */
@@ -548,6 +554,11 @@ main(void)
 	    any_line("versions of plan.txt") && any_line("Version   1 of 3") &&
 	    any_line("/points/open/plan.txt") && any_line("[*]") &&
 	    any_line("added") && keys_say("Left older");
+	/* A version of a point thinned since: on the timeline's edge. */
+	f.st.versions[2].hour = f.st.hours[39] - 40 * 3600;
+	line(5, raw, sizeof(raw));
+	ok = ok && strstr(raw, "oldest |-*") != NULL;
+	f.st.versions[2].hour = f.st.hours[8];
 	ok = ok && press(XKB_KEY_Right) == F11_NONE &&
 	    f.sel == 0;
 	ok = ok && press(XKB_KEY_Left) == F11_POINT && f.ask == HELPER_TM_OPEN &&

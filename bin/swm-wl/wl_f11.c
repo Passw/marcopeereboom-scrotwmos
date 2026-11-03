@@ -628,6 +628,11 @@ f11_timeline(const struct f11 *f, char *raw, size_t len)
 	for (i = 0; i < s->nversions; i++) {
 		x = hi > lo ? (int)((s->versions[i].hour - lo) * (w - 3) /
 		    (hi - lo)) + 1 : w / 2;
+		/* A version of a point thinned since: at the edge, in l. */
+		if (x < 1)
+			x = 1;
+		if (x > w - 2)
+			x = w - 2;
 		l[x] = '*';
 		if ((int)i == f->sel)
 			sx = x;
@@ -802,7 +807,7 @@ f11_line(const struct f11 *f, time_t now, int idx, char *raw, size_t len)
 static enum f11_do
 f11_move(struct f11 *f, int d)
 {
-	int	n = f11_nrows(f), sel = f->sel + d;
+	int	n = f11_nrows(f), sel = f->sel + d, end;
 
 	if (n == 0)
 		return (F11_NONE);
@@ -815,10 +820,10 @@ f11_move(struct f11 *f, int d)
 		f->top = f->sel;
 	else if (f->sel >= f->top + F11_ROWS)
 		f->top = f->sel - F11_ROWS + 1;
-	/* A browse page that no longer holds what shows: the next one. */
+	/* A browse page that no longer holds what shows: the one that does. */
+	end = f->top + F11_ROWS < n ? f->top + F11_ROWS : n;
 	if (f->level == F11_BROWSE && (f->top < f->rows_off ||
-	    f->top + F11_ROWS > f->rows_off + (int)f->rows.n) &&
-	    f->rows_off + (int)f->rows.n < n) {
+	    end > f->rows_off + (int)f->rows.n)) {
 		f->rows_state = F11_ROWS_NEED;
 		return (F11_PAGE);
 	}
