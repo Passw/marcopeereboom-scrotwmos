@@ -139,9 +139,18 @@ static const struct seccomp_rule vmm_rules[] = {
 	SECCOMP_ALLOW(SYS_poll),
 #endif
 	SECCOMP_ALLOW(SYS_ppoll),		/* poll(2) on aarch64 */
-	/* The disk: positional I/O per request, fdatasync on FLUSH. */
+	/*
+	 * Positional I/O: the disk's per request, fdatasync on FLUSH, and a
+	 * whole device's BARs and config space (vfio.c), the share's WRITE.
+	 * musl's pwritev and pwrite are pwritev2 with RWF_NOAPPEND, which
+	 * only says to write at the offset given even on an O_APPEND file --
+	 * what they mean.  The flags word is held to exactly that or none;
+	 * every other flag (sync, nowait, append, atomic) is refused.
+	 */
 	SECCOMP_ALLOW(SYS_preadv),
 	SECCOMP_ALLOW(SYS_pwritev),
+	SECCOMP_ALLOW_ARG(SYS_pwritev2, 5, 0),
+	SECCOMP_ALLOW_ARG(SYS_pwritev2, 5, RWF_NOAPPEND),
 	SECCOMP_ALLOW(SYS_fdatasync),
 	/*
 	 * fstat of a descriptor already open: fdopendir (OPENDIR) checks
@@ -228,15 +237,6 @@ static const struct seccomp_rule share_rules[] = {
 	SECCOMP_ALLOW(SYS_lseek),		/* seekdir/rewinddir */
 	SECCOMP_ALLOW(SYS_pread64),		/* READ */
 	SECCOMP_ALLOW(SYS_pwrite64),		/* WRITE */
-	/*
-	 * WRITE on musl: its pwrite is pwritev2 with RWF_NOAPPEND, which
-	 * only says to write at the offset given even on an O_APPEND
-	 * file -- what pwrite means.  The flags word is held to exactly
-	 * that or none; every other flag (sync, nowait, append, atomic)
-	 * is refused.  An open descriptor, as pwrite64.
-	 */
-	SECCOMP_ALLOW_ARG(SYS_pwritev2, 5, 0),
-	SECCOMP_ALLOW_ARG(SYS_pwritev2, 5, RWF_NOAPPEND),
 	SECCOMP_ALLOW(SYS_ftruncate),		/* SETATTR size */
 	SECCOMP_ALLOW(SYS_fsync),		/* FSYNC (fdatasync above) */
 	SECCOMP_ALLOW(SYS_utimensat),		/* SETATTR times */
