@@ -40,7 +40,7 @@ FOCUS_COLOR=00ff00		# color_focus: what a tiled window gets
 FREE_COLOR=ff00ff		# color_focus_free: what it must not get
 APP_COLOR=3366cc
 
-PLAN=3
+PLAN=4
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/winfree.XXXXXX")
@@ -82,6 +82,25 @@ _border_is() {
 	"$PPM" -c "$_c" "$_shot" $((OUT_W - BORDER)) 0 \
 	    $OUT_W $OUT_H 95 >> "$WORK/border.txt" 2>&1
 }
+# <wtype args>: keys typed at the running swm-wl.
+_wl_keys() {
+	env -u DISPLAY WAYLAND_DISPLAY="$SOCK" XDG_RUNTIME_DIR="$WORK" \
+	    "$WTYPE" "$@" 2>> "$WORK/wl.log" || true
+}
+# <color>: swm-wl's screen shot until the window's border is color,
+# 15 seconds at most.
+_wl_border() {
+	_j=0
+	while [ $_j -lt 30 ]; do
+		env -u DISPLAY WAYLAND_DISPLAY="$SOCK" \
+		    XDG_RUNTIME_DIR="$WORK" "$GRIM" -t ppm \
+		    "$WORK/wl.ppm" 2>> "$WORK/wl.log" || true
+		_border_is "$WORK/wl.ppm" "$1" && return 0
+		sleep 0.5
+		_j=$((_j + 1))
+	done
+	return 1
+}
 # <backend> <shot>: the border of the one tiled window.
 _verdict() {
 	if _border_is "$2" "$FOCUS_COLOR"; then
@@ -105,7 +124,7 @@ GRIM="$(command -v grim 2> /dev/null || true)"
 WTYPE="$(command -v wtype 2> /dev/null || true)"
 if [ ! -x "$SWM_WL" ] || [ ! -x "$TESTAPP" ] || [ ! -x "$PPM" ] ||
     [ -z "$GRIM" ] || [ -z "$WTYPE" ]; then
-	skip_note "swm-wl, wl_testapp, ppm_region, grim or wtype missing" 2
+	skip_note "swm-wl, wl_testapp, ppm_region, grim or wtype missing" 3
 else
 	cat > "$WORK/wl.conf" <<EOF
 $CONF
@@ -126,7 +145,7 @@ EOF
 	SOCK=$(wl_socket "$WORK/wl.log" "$WORK" 100)
 	if [ -z "$SOCK" ]; then
 		tail -3 "$WORK/wl.log" | sed 's/^/    /'
-		skip_note "swm-wl did not start" 2
+		skip_note "swm-wl did not start" 3
 	else
 		# Wait for the client's own pixels, then read the frame
 		# around them.
@@ -151,25 +170,26 @@ EOF
 		# the root workspace, where win_free() is true.  A
 		# predicate that can only ever say "no" is as wrong as
 		# one that can only say "yes".
-		env -u DISPLAY WAYLAND_DISPLAY="$SOCK" \
-		    XDG_RUNTIME_DIR="$WORK" "$WTYPE" -M logo -M shift \
-		    -k grave -m shift -m logo 2>> "$WORK/wl.log" || true
-		_j=0
-		_free=0
-		while [ $_j -lt 30 ]; do
-			env -u DISPLAY WAYLAND_DISPLAY="$SOCK" \
-			    XDG_RUNTIME_DIR="$WORK" "$GRIM" -t ppm \
-			    "$WORK/wl.ppm" 2>> "$WORK/wl.log" || true
-			_border_is "$WORK/wl.ppm" "$FREE_COLOR" && _free=1 &&
-			    break
-			sleep 0.5
-			_j=$((_j + 1))
-		done
-		if [ "$_free" -eq 1 ]; then
+		_wl_keys -M logo -M shift -k grave -m shift -m logo
+		if _wl_border "$FREE_COLOR"; then
 			pass "swm-wl paints a freed window with color_focus_free"
 		else
 			sed 's/^/    /' "$WORK/border.txt" 2> /dev/null
 			fail "swm-wl did not paint the freed window as free"
+		fi
+
+		# Back on ws1, then floated and freed again.  free_toggle
+		# asks win_free(), as spectrwm's does, so a floating
+		# window goes free too and does not drop into the tiling.
+		_wl_keys -M logo -M shift -k grave -m shift -m logo
+		_wl_border "$FOCUS_COLOR" &&
+		    _wl_keys -M logo -k t -m logo &&
+		    _wl_keys -M logo -M shift -k grave -m shift -m logo
+		if _wl_border "$FREE_COLOR"; then
+			pass "swm-wl frees a floating window"
+		else
+			sed 's/^/    /' "$WORK/border.txt" 2> /dev/null
+			fail "swm-wl did not free the floating window"
 		fi
 	fi
 	kill "$WM_PID" 2> /dev/null

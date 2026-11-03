@@ -2176,6 +2176,18 @@ action_kill_win(void)
 	}
 }
 
+/*
+ * spectrwm's keyboard move and resize: a floating window, a notile one
+ * or one on a floating workspace (the root's, a free window's), never
+ * a fullscreen one.
+ */
+static bool
+win_keymove(struct swm_win *w)
+{
+	return ((ABOVE(w) || win_notile(w) || ws_floating(w->ws)) &&
+	    !FULLSCREEN(w));
+}
+
 static void
 action_move_step(int dx, int dy)
 {
@@ -2188,7 +2200,7 @@ action_move_step(int dx, int dy)
 		return;
 
 	w = s->focus;
-	if (!ABOVE(w) || FULLSCREEN(w))
+	if (!win_keymove(w))
 		return;
 
 	ww = WL_WIN(w);
@@ -2220,7 +2232,7 @@ action_resize_step(int dw, int dh)
 		return;
 
 	w = s->focus;
-	if (!ABOVE(w) || FULLSCREEN(w))
+	if (!win_keymove(w))
 		return;
 
 	ww = WL_WIN(w);
@@ -3131,29 +3143,24 @@ action_free_toggle(void)
 	ww = WL_WIN(w);
 
 	/*
-	 * A free window is one on the screen's root workspace: off
-	 * every monitor's workspace, laid out floating, and what
-	 * win_free() has always meant.  spectrwm's free_toggle moves
-	 * the window between r->ws and s->r->ws; this does the same
-	 * now that swm-wl has a root region to move it to.  The ABOVE
-	 * flag rides along because a free window floats.
+	 * spectrwm's free_toggle: a free window is one on the screen's
+	 * root workspace, which lays out floating, and the toggle moves
+	 * the window between it and the focused region's.  Its flags
+	 * stay its own, so a floating window freed and brought back
+	 * still floats.
 	 */
 	swm_apply_unfocus(w->ws, w, NULL);
 
-	if (ABOVE(w)) {
-		w->ewmh_flags &= ~SWM_F_ABOVE;
-		if (win_free(w) && s->r_focus != NULL &&
-		    s->r_focus->ws != NULL)
+	if (win_free(w)) {
+		if (s->r_focus != NULL && s->r_focus->ws != NULL)
 			move_win_to_ws(s, w, s->r_focus->ws);
 	} else {
-		if (!win_free(w))
-			move_win_to_ws(s, w, s->r->ws);
+		move_win_to_ws(s, w, s->r->ws);
 		/* Save float geometry before going free. */
-		if (win_floating(w) && !FULLSCREEN(w) && !MAXIMIZED(w)) {
+		if (!FULLSCREEN(w) && !MAXIMIZED(w)) {
 			w->g_float = w->g;
 			w->g_float_xy_valid = true;
 		}
-		w->ewmh_flags |= SWM_F_ABOVE;
 		if (!ww->is_xwayland && ww->toplevel != NULL &&
 		    ww->toplevel->base != NULL &&
 		    ww->toplevel->base->initialized)
