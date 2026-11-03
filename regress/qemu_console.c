@@ -144,10 +144,11 @@
  * status must turn "running" in SLEEP_POLL_SECS.  It needs --s3.  A status
  * that does not turn ends the steps: exit 5.
  *
- * --powershot F: --powerdown, and a screendump to F one second into the
- * end -- after the dom0 says it began (END_LINE, swm-wl's panel_the_end),
- * waited for END_SECS from the press -- while the dom0 is ending: what the
- * end draws.  A dom0 busy at the press takes the button late.
+ * --powershot F: --powerdown, and the end as it draws: a screendump every
+ * END_LOOK_MS from the press, F.1, F.2, ..., until qemu is gone or for
+ * END_SECS.  When the end draws is the dom0's: a dom0 busy at the press
+ * takes the button late, and the serial says its end late, behind what it
+ * printed before; the caller finds the frame it wants among them.
  *
  * --memdump F: QMP dump-guest-memory (paging off) to F, an ELF core of every
  * byte of guest RAM, for a test to scan for secrets.  qemu stops the guest
@@ -176,8 +177,8 @@
 #include "lib/libcompat/rw.h"
 
 #define READ_CHUNK	4096
-#define END_LINE	"the end: "	/* the dom0's end begun (--powershot) */
-#define END_SECS	10	/* the press to END_LINE, at most */
+#define END_LOOK_MS	250	/* --powershot: a frame of the end this often */
+#define END_SECS	10	/* --powershot: frames for at most this long */
 #define WANT_SECS	30	/* the --want lines not yet shown, past the steps */
 /* 27 fixed (kvm+qmp) + 6 usb + 4 usb disk (or 2 nvme disk) + 12 viommu +
  * 4 net + 2 s3 + 4 gpu2 + 2*8 --disk + 6 place + NULL */
@@ -505,6 +506,34 @@ mono_ms(void)
 	return ((int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
 }
 
+/*
+ * The serial read into the log for ms milliseconds.  1 when qemu closed
+ * it (it exited), else 0.
+ */
+static int
+drain_ms(int fd, int ms)
+{
+	char		hb[READ_CHUNK];
+	int64_t		end = mono_ms() + ms, now;
+	fd_set		rfds;
+	struct timeval	tv;
+	ssize_t		n;
+
+	while ((now = mono_ms()) < end) {
+		FD_ZERO(&rfds);
+		FD_SET(fd, &rfds);
+		tv.tv_sec = 0;
+		tv.tv_usec = (suseconds_t)(end - now) * 1000;
+		if (select(fd + 1, &rfds, NULL, NULL, &tv) > 0 &&
+		    FD_ISSET(fd, &rfds)) {
+			if ((n = read(fd, hb, sizeof(hb))) <= 0)
+				return (1);
+			log_append(hb, (size_t)n);
+		}
+	}
+	return (0);
+}
+
 /* FNV-1a of the file f, 0 when it does not read. */
 static uint64_t
 file_hash(const char *f)
@@ -710,6 +739,7 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd,
 {
 	const char	*v, *c, *q;
 	char		 k[2], cmd[PATH_MAX + 128];
+	int		 i;
 
 	switch (s->kind) {
 	case STEP_KEY:
@@ -746,14 +776,14 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd,
 		(void)qmp_command(qmpsock,
 		    "{\"execute\":\"system_powerdown\"}\n", "powerdown", NULL,
 		    0);
-		/* --powershot: the screen a second into the end. */
-		if (s->arg != NULL) {
-			if (drain_serial(serial_fd, END_SECS, END_LINE) != 0 ||
-			    drain_serial(serial_fd, 1, NULL) != 0)
+		/* --powershot: the end's frames, until qemu is gone. */
+		for (i = 1; s->arg != NULL && i <= END_SECS * 1000 / END_LOOK_MS;
+		    i++) {
+			if (snprintf(cmd, sizeof(cmd), "%s.%d", s->arg, i) >=
+			    (int)sizeof(cmd) || qmp_screendump(qmpsock, cmd) != 0)
+				break;
+			if (drain_ms(serial_fd, END_LOOK_MS) != 0)
 				return (1);
-			if (qmp_screendump(qmpsock, s->arg) != 0)
-				fprintf(stderr, "qemu_console: screendump to %s "
-				    "failed\n", s->arg);
 		}
 		break;
 	case STEP_TYPE:

@@ -559,16 +559,40 @@ probe_why() {
 	    echo "the home is not rw,nosuid,nodev at /home/$2"
 }
 
-# The end (the power button), a second in: the eye's screen, black over the
-# desktop (its bar gone from the top) and lit at its centre.
-end_why() {
-	[ -s "$1" ] || { echo "no shot of the end"; return; }
+# The end (the power button): the eye's screen, black over the desktop
+# (its bar gone from the top) and lit at its centre.
+end_frame_why() {
 	set -- "$1" $(sed -n 2p "$1")
 	! "$PPM" "$1" 0 0 "$2" $(( $3 / 20 )) 1 >/dev/null ||
 	    { echo "the end's shot is not black at its top"; return; }
 	"$PPM" "$1" $(( $2 / 2 - 8 )) $(( $3 / 2 - 8 )) $(( $2 / 2 + 8 )) \
 	    $(( $3 / 2 + 8 )) 50 >/dev/null ||
 	    echo "the end's shot has no eye at its centre"
+}
+
+# The end's frames, F.1, F.2, ... (qemu_console --powershot), gone.
+end_frames_gone() {
+	_ej=1
+	while [ -e "${1:?}.$_ej" ]; do
+		rm -f -- "$1.$_ej"
+		_ej=$(( _ej + 1 ))
+	done
+}
+
+# The end among its frames: the first that shows it kept as F, or the
+# last, to be looked at, and the frames gone.
+end_why() {
+	_ew="no shot of the end"
+	_ei=1
+	while [ -s "${1:?}.$_ei" ]; do
+		_ew=$(end_frame_why "$1.$_ei")
+		[ -n "$_ew" ] || break
+		_ei=$(( _ei + 1 ))
+	done
+	[ -s "$1.$_ei" ] || _ei=$(( _ei - 1 ))
+	[ "$_ei" -lt 1 ] || cp -- "$1.$_ei" "$1"
+	end_frames_gone "$1"
+	[ -z "$_ew" ] || echo "$_ew"
 }
 
 # Iconify in a container: two terminals at the right, the lower one full
@@ -721,6 +745,7 @@ boot_world() {
 	_f12a="$OUTDIR/$_u-f12a.ppm"; _f12b="$OUTDIR/$_u-f12b.ppm"
 	_f12c=
 	[ "$_ss" != ab ] || [ -n "$_pd" ] || _f12c="$OUTDIR/$_u-f12.ppm"
+	end_frames_gone "$_endshot"
 	rm -f "$_desk" "$_lock" "$_deny" "$_shot" "$_endshot" "$_f8" "$_f7" \
 	    "$_f1" "$_f9" "$_icon" "$_unic" "$_f12a" "$_f12b" ${_f12c:+"$_f12c"}
 	cp "$OVMF_VARS" "$W/vars.fd"
