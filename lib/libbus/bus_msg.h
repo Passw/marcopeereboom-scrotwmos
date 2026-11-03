@@ -37,13 +37,16 @@
 
 /* Protocol version.  Bump major on breaking changes. */
 #define BUS_VERSION_MAJOR	3
-#define BUS_VERSION_MINOR	9	/* 1: NET_PORT_ADD, _DEL; 2:
+#define BUS_VERSION_MINOR	10	/* 1: NET_PORT_ADD, _DEL; 2:
 					 * NET_PORT_DROPPED, every DEL
 					 * answered; 3: NET_TIME; 4:
 					 * CLIP_SYNC; 5: BUF_*; 6: frames
 					 * as BUF_*; 7: BUF_PICK,
 					 * BUF_GIVE; 8: NET_PORT_ADD's
-					 * reach; 9: the scene */
+					 * reach; 9: the scene; 10:
+					 * NET_WIFI_* */
+/* The minor the net VM's Wi-Fi types need, both ways (see below). */
+#define BUS_MINOR_NET_WIFI	10
 /* The minor the net VM's port types need, both ways (see below). */
 #define BUS_MINOR_NET_PORT	2
 /*
@@ -235,6 +238,19 @@
  * one loses its bus.
  */
 #define BUS_MSG_NET_TIME	0x0603	/* net VM -> compositor: d */
+
+/*
+ * The net VM's Wi-Fi: its agent
+ * alone sends SCAN, the networks a scan found, and LINK, its link's
+ * state; the compositor alone sends it JOIN, the one network the dom0
+ * chose from the world's list, with its key, or none.  At minor
+ * BUS_MINOR_NET_WIFI or more, both ways.  Each is fixed and padded, and
+ * none is ever logged past its type: an SSID, a scan and a key each say
+ * where a person is.
+ */
+#define BUS_MSG_NET_WIFI_SCAN	0x0604	/* net VM -> compositor */
+#define BUS_MSG_NET_WIFI_LINK	0x0605	/* net VM -> compositor */
+#define BUS_MSG_NET_WIFI_JOIN	0x0606	/* compositor -> net VM */
 
 /* --- Pixel formats ------------------------------------------------------- */
 
@@ -703,6 +719,68 @@ struct bus_net_time {
 	uint64_t	ns;
 };
 
+/*
+ * A Wi-Fi network as a scan saw it: its SSID, 1 to BUS_WIFI_SSID_MAX
+ * bytes, any bytes, the rest zeros (ssid_len 0: one that hides its
+ * name); its security, BUS_WIFI_SEC_* or'd, never 0; its signal in dBm,
+ * -127 to 0; the pad zeros.
+ */
+#define BUS_WIFI_SSID_MAX	32
+#define BUS_WIFI_SEC_OPEN	0x1
+#define BUS_WIFI_SEC_PSK	0x2	/* WPA2-PSK */
+#define BUS_WIFI_SEC_SAE	0x4	/* WPA3-SAE */
+#define BUS_WIFI_SEC_OTHER	0x8	/* enterprise, WEP: never joined */
+#define BUS_WIFI_SEC_ALL	0xf
+struct bus_wifi_net {
+	uint8_t		ssid[BUS_WIFI_SSID_MAX];
+	uint8_t		ssid_len;
+	uint8_t		sec;
+	int8_t		signal;
+	uint8_t		pad[5];
+};
+
+/* BUS_MSG_NET_WIFI_SCAN — n networks, the strongest first; past n zeros. */
+#define BUS_WIFI_SCAN_MAX	32
+struct bus_net_wifi_scan {
+	uint64_t		n;
+	struct bus_wifi_net	net[BUS_WIFI_SCAN_MAX];
+};
+
+/*
+ * BUS_MSG_NET_WIFI_LINK — the link's state, and the network it joins or
+ * joined; zeros for OFF.
+ */
+#define BUS_WIFI_LINK_OFF	1	/* no card, or none to join */
+#define BUS_WIFI_LINK_JOINING	2
+#define BUS_WIFI_LINK_UP	3
+#define BUS_WIFI_LINK_FAILED	4	/* the key refused, or no answer */
+struct bus_net_wifi_link {
+	uint64_t		state;
+	struct bus_wifi_net	net;
+};
+
+/*
+ * BUS_MSG_NET_WIFI_JOIN — the network to join and its key: NONE, leave
+ * and join none, every field 0; PSK, the 32-byte PMK; SAE, the password,
+ * 8 to BUS_WIFI_KEY_MAX printable bytes.  ssid 1 to 32 bytes;
+ * BUS_WIFI_HIDDEN asks for it by name.  The key past key_len zeros.
+ */
+#define BUS_WIFI_JOIN_NONE	0
+#define BUS_WIFI_JOIN_PSK	1
+#define BUS_WIFI_JOIN_SAE	2
+#define BUS_WIFI_PMK_LEN	32
+#define BUS_WIFI_KEY_MIN	8
+#define BUS_WIFI_KEY_MAX	96
+#define BUS_WIFI_HIDDEN		0x1
+struct bus_net_wifi_join {
+	uint64_t	kind;
+	uint64_t	flags;
+	uint64_t	ssid_len;
+	uint64_t	key_len;
+	uint8_t		ssid[BUS_WIFI_SSID_MAX];
+	uint8_t		key[BUS_WIFI_KEY_MAX];
+};
+
 /* --- Union for dispatch -------------------------------------------------- */
 
 struct bus_msg {
@@ -745,8 +823,16 @@ struct bus_msg {
 		struct bus_net_port_del		net_port_del;
 		struct bus_net_port_dropped	net_port_dropped;
 		struct bus_net_time		net_time;
+		struct bus_net_wifi_scan	net_wifi_scan;
+		struct bus_net_wifi_link	net_wifi_link;
+		struct bus_net_wifi_join	net_wifi_join;
 	} u;
 };
+_Static_assert(sizeof(struct bus_wifi_net) == 40 &&
+    sizeof(struct bus_net_wifi_scan) == 8 + BUS_WIFI_SCAN_MAX * 40 &&
+    sizeof(struct bus_net_wifi_link) == 48 &&
+    sizeof(struct bus_net_wifi_join) == 4 * 8 + BUS_WIFI_SSID_MAX +
+    BUS_WIFI_KEY_MAX, "the Wi-Fi messages are packed");
 
 /* Compile-time check: union must hold the largest payload. */
 _Static_assert(sizeof(((struct bus_msg *)0)->u) >=
@@ -908,6 +994,19 @@ int		bus_msg_validate_net_port_dropped(
 int		bus_msg_validate_net_time(const struct bus_net_time *nt);
 
 /*
+ * Validate the Wi-Fi messages, each field's bounds as above: SCAN, n
+ * 0..BUS_WIFI_SCAN_MAX and each network of n one, past n zeros; LINK, a
+ * state, its network one, or zeros for OFF; JOIN, by its kind.  0 if
+ * valid, -1 otherwise.
+ */
+int		bus_msg_validate_net_wifi_scan(
+		    const struct bus_net_wifi_scan *ws);
+int		bus_msg_validate_net_wifi_link(
+		    const struct bus_net_wifi_link *wl);
+int		bus_msg_validate_net_wifi_join(
+		    const struct bus_net_wifi_join *wj);
+
+/*
  * Validate the GPU buffer messages, each field's bounds alone (what the
  * receiver holds -- the epoch, the live serials -- is its own check):
  * BUF_FORMATS: epoch not 0; width and height 1..BUS_SURFACE_MAX_DIM;
@@ -970,7 +1069,8 @@ int		bus_msg_carries_fd(uint64_t type);
 
 /*
  * Whether type is one only the net VM's agent sends: NET_PORT_DROPPED,
- * NET_TIME.  Any other session that sends one loses its bus.  1 or 0.
+ * NET_TIME, NET_WIFI_SCAN, NET_WIFI_LINK.  Any other session that sends
+ * one loses its bus.  1 or 0.
  */
 int		bus_msg_net_vm_only(uint64_t type);
 

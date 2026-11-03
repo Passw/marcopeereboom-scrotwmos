@@ -745,6 +745,173 @@ test_net_time_record(void)
 	    !bus_msg_net_vm_only(0), "net vm only: nothing else");
 }
 
+/*
+ * The Wi-Fi records: SCAN and LINK the net VM's alone,
+ * JOIN to it; each field's bounds; a byte past a length, refused.
+ */
+static void
+test_net_wifi_records(void)
+{
+	struct bus_net_wifi_scan	ws;
+	struct bus_net_wifi_link	wl;
+	struct bus_net_wifi_join	wj;
+
+	tally_check(BUS_VERSION_MINOR >= BUS_MINOR_NET_WIFI &&
+	    bus_msg_direction(BUS_MSG_NET_WIFI_SCAN) == BUS_DIR_TO_COMPOSITOR &&
+	    bus_msg_direction(BUS_MSG_NET_WIFI_LINK) == BUS_DIR_TO_COMPOSITOR &&
+	    bus_msg_direction(BUS_MSG_NET_WIFI_JOIN) == BUS_DIR_TO_SESSION &&
+	    bus_msg_net_vm_only(BUS_MSG_NET_WIFI_SCAN) &&
+	    bus_msg_net_vm_only(BUS_MSG_NET_WIFI_LINK) &&
+	    !bus_msg_net_vm_only(BUS_MSG_NET_WIFI_JOIN),
+	    "wifi: SCAN and LINK the net VM's alone, JOIN to it");
+
+	memset(&ws, 0, sizeof(ws));
+	tally_check(bus_msg_validate_net_wifi_scan(&ws) == 0,
+	    "wifi scan: none found");
+	ws.n = 2;
+	memcpy(ws.net[0].ssid, "home", 4);
+	ws.net[0].ssid_len = 4;
+	ws.net[0].sec = BUS_WIFI_SEC_PSK | BUS_WIFI_SEC_SAE;
+	ws.net[0].signal = -40;
+	ws.net[1].sec = BUS_WIFI_SEC_OPEN;
+	ws.net[1].signal = -90;
+	tally_check(bus_msg_validate_net_wifi_scan(&ws) == 0,
+	    "wifi scan: a named network and a hidden one");
+	ws.net[0].ssid[4] = 'x';
+	tally_check(bus_msg_validate_net_wifi_scan(&ws) == -1,
+	    "wifi scan: a byte past the SSID, refused");
+	ws.net[0].ssid[4] = 0;
+	ws.net[2].sec = BUS_WIFI_SEC_OPEN;
+	tally_check(bus_msg_validate_net_wifi_scan(&ws) == -1,
+	    "wifi scan: a network past n, refused");
+	ws.net[2].sec = 0;
+	ws.net[0].signal = 1;
+	tally_check(bus_msg_validate_net_wifi_scan(&ws) == -1,
+	    "wifi scan: a signal above 0 dBm, refused");
+	ws.net[0].signal = -40;
+	ws.net[0].sec = 0x10;
+	tally_check(bus_msg_validate_net_wifi_scan(&ws) == -1,
+	    "wifi scan: a security not one, refused");
+	ws.n = BUS_WIFI_SCAN_MAX + 1;
+	tally_check(bus_msg_validate_net_wifi_scan(&ws) == -1,
+	    "wifi scan: past the most, refused");
+
+	memset(&wl, 0, sizeof(wl));
+	wl.state = BUS_WIFI_LINK_OFF;
+	tally_check(bus_msg_validate_net_wifi_link(&wl) == 0,
+	    "wifi link: off, no network");
+	wl.state = BUS_WIFI_LINK_UP;
+	tally_check(bus_msg_validate_net_wifi_link(&wl) == -1,
+	    "wifi link: up with no network, refused");
+	memcpy(wl.net.ssid, "home", 4);
+	wl.net.ssid_len = 4;
+	wl.net.sec = BUS_WIFI_SEC_SAE;
+	wl.net.signal = -50;
+	tally_check(bus_msg_validate_net_wifi_link(&wl) == 0,
+	    "wifi link: up on its network");
+	wl.state = 5;
+	tally_check(bus_msg_validate_net_wifi_link(&wl) == -1,
+	    "wifi link: a state not one, refused");
+
+	memset(&wj, 0, sizeof(wj));
+	tally_check(bus_msg_validate_net_wifi_join(&wj) == 0,
+	    "wifi join: none, all zeros");
+	wj.flags = BUS_WIFI_HIDDEN;
+	tally_check(bus_msg_validate_net_wifi_join(&wj) == -1,
+	    "wifi join: none with a field set, refused");
+	wj.kind = BUS_WIFI_JOIN_PSK;
+	wj.ssid_len = 4;
+	memcpy(wj.ssid, "home", 4);
+	wj.key_len = BUS_WIFI_PMK_LEN;
+	memset(wj.key, 0xa5, BUS_WIFI_PMK_LEN);
+	tally_check(bus_msg_validate_net_wifi_join(&wj) == 0,
+	    "wifi join: WPA2, its PMK, hidden");
+	wj.key_len = 31;
+	tally_check(bus_msg_validate_net_wifi_join(&wj) == -1,
+	    "wifi join: a PMK not 32 bytes, refused");
+	memset(wj.key, 0, sizeof(wj.key));
+	wj.kind = BUS_WIFI_JOIN_SAE;
+	wj.key_len = 8;
+	memcpy(wj.key, "password", 8);
+	tally_check(bus_msg_validate_net_wifi_join(&wj) == 0,
+	    "wifi join: WPA3, its password");
+	wj.key[3] = '\t';
+	tally_check(bus_msg_validate_net_wifi_join(&wj) == -1,
+	    "wifi join: a password not printable, refused");
+	wj.key[3] = 's';
+	wj.key[8] = 'x';
+	tally_check(bus_msg_validate_net_wifi_join(&wj) == -1,
+	    "wifi join: a byte past the key, refused");
+	wj.key[8] = 0;
+	wj.ssid_len = 0;
+	tally_check(bus_msg_validate_net_wifi_join(&wj) == -1,
+	    "wifi join: no SSID, refused");
+	wj.ssid_len = 4;
+	wj.ssid[5] = 'x';
+	tally_check(bus_msg_validate_net_wifi_join(&wj) == -1,
+	    "wifi join: a byte past the SSID, refused");
+	wj.ssid[5] = 0;
+	wj.kind = 3;
+	tally_check(bus_msg_validate_net_wifi_join(&wj) == -1,
+	    "wifi join: a kind not one, refused");
+	wj.kind = BUS_WIFI_JOIN_SAE;
+	wj.flags = 0x2;
+	tally_check(bus_msg_validate_net_wifi_join(&wj) == -1,
+	    "wifi join: a flag not one, refused");
+	ws.n = 1;
+	memset(&ws.net[1], 0, sizeof(ws.net[1]));
+	ws.net[0].sec = BUS_WIFI_SEC_PSK;
+	tally_check(bus_msg_validate_net_wifi_scan(&ws) == 0,
+	    "wifi scan: one network again");
+	ws.net[0].pad[2] = 1;
+	tally_check(bus_msg_validate_net_wifi_scan(&ws) == -1,
+	    "wifi scan: a pad byte set, refused");
+	ws.net[0].pad[2] = 0;
+	ws.net[0].ssid_len = BUS_WIFI_SSID_MAX + 1;
+	tally_check(bus_msg_validate_net_wifi_scan(&ws) == -1,
+	    "wifi scan: an SSID past 32, refused");
+	ws.net[0].ssid_len = 0;
+	ws.net[0].sec = 0;
+	memset(ws.net[0].ssid, 0, sizeof(ws.net[0].ssid));
+	ws.net[0].signal = 0;
+	tally_check(bus_msg_validate_net_wifi_scan(&ws) == -1,
+	    "wifi scan: an empty network inside n, refused");
+	ws.net[0].ssid_len = 1;
+	ws.net[0].ssid[0] = 'a';
+	tally_check(bus_msg_validate_net_wifi_scan(&ws) == -1,
+	    "wifi scan: a named network with no security, refused");
+	ws.net[0].sec = BUS_WIFI_SEC_OPEN;
+	ws.net[0].signal = -128;
+	tally_check(bus_msg_validate_net_wifi_scan(&ws) == -1,
+	    "wifi scan: a signal under -127 dBm, refused");
+	wl.state = 0;
+	tally_check(bus_msg_validate_net_wifi_link(&wl) == -1,
+	    "wifi link: state 0, refused");
+	wl.state = BUS_WIFI_LINK_UP;
+	wl.net.sec = 0;
+	tally_check(bus_msg_validate_net_wifi_link(&wl) == -1,
+	    "wifi link: its network not one, refused");
+	wj.flags = 0;
+	wj.ssid_len = BUS_WIFI_SSID_MAX + 1;
+	tally_check(bus_msg_validate_net_wifi_join(&wj) == -1,
+	    "wifi join: an SSID past 32, refused");
+	wj.ssid_len = 4;
+	wj.key_len = BUS_WIFI_KEY_MIN - 1;
+	tally_check(bus_msg_validate_net_wifi_join(&wj) == -1,
+	    "wifi join: a password under 8, refused");
+	wj.key_len = BUS_WIFI_KEY_MAX + 1;
+	tally_check(bus_msg_validate_net_wifi_join(&wj) == -1,
+	    "wifi join: a password past 96, refused");
+	wj.key_len = 8;
+	wj.key[0] = 0x7f;
+	tally_check(bus_msg_validate_net_wifi_join(&wj) == -1,
+	    "wifi join: a password byte past ASCII, refused");
+	tally_check(bus_msg_validate_net_wifi_scan(NULL) == -1 &&
+	    bus_msg_validate_net_wifi_link(NULL) == -1 &&
+	    bus_msg_validate_net_wifi_join(NULL) == -1, "wifi: NULL");
+	explicit_bzero(&wj, sizeof(wj));
+}
+
 static void
 test_net_port_records(void)
 {
@@ -1773,7 +1940,7 @@ test_buf_bounds(void)
 int
 main(void)
 {
-	tally_plan(296);
+	tally_plan(332);
 	fprintf(stderr, "--- test_bus_msg ---\n");
 
 	test_payload_len_known();
@@ -1795,6 +1962,7 @@ main(void)
 	test_validate_buf_range();
 	test_net_port_records();
 	test_net_time_record();
+	test_net_wifi_records();
 	test_buf_records();
 	test_buf_give_records();
 	test_scene();

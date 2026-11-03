@@ -109,6 +109,12 @@ static const struct msg_info msg_table[] = {
 	    "NET_PORT_DROPPED",	BUS_DIR_TO_COMPOSITOR },
 	{ BUS_MSG_NET_TIME,		sizeof(struct bus_net_time),
 	    "NET_TIME",		BUS_DIR_TO_COMPOSITOR },
+	{ BUS_MSG_NET_WIFI_SCAN,	sizeof(struct bus_net_wifi_scan),
+	    "NET_WIFI_SCAN",	BUS_DIR_TO_COMPOSITOR },
+	{ BUS_MSG_NET_WIFI_LINK,	sizeof(struct bus_net_wifi_link),
+	    "NET_WIFI_LINK",	BUS_DIR_TO_COMPOSITOR },
+	{ BUS_MSG_NET_WIFI_JOIN,	sizeof(struct bus_net_wifi_join),
+	    "NET_WIFI_JOIN",	BUS_DIR_TO_SESSION },
 };
 
 #define MSG_TABLE_LEN	(sizeof(msg_table) / sizeof(msg_table[0]))
@@ -334,10 +340,88 @@ bus_msg_validate_net_time(const struct bus_net_time *nt)
 	return (0);
 }
 
+/* Whether n is all zeros, or a network as a scan saw it. */
+static int
+wifi_net(const struct bus_wifi_net *n)
+{
+	static const struct bus_wifi_net	zero;
+	size_t					i;
+
+	if (memcmp(n, &zero, sizeof(zero)) == 0)
+		return (1);
+	if (n->ssid_len > BUS_WIFI_SSID_MAX || n->sec == 0 ||
+	    (n->sec & ~BUS_WIFI_SEC_ALL) != 0 || n->signal > 0 ||
+	    n->signal < -127)
+		return (0);
+	for (i = n->ssid_len; i < BUS_WIFI_SSID_MAX; i++)
+		if (n->ssid[i] != 0)
+			return (0);
+	for (i = 0; i < sizeof(n->pad); i++)
+		if (n->pad[i] != 0)
+			return (0);
+	return (1);
+}
+
+int
+bus_msg_validate_net_wifi_scan(const struct bus_net_wifi_scan *ws)
+{
+	static const struct bus_wifi_net	zero;
+	uint64_t				i;
+
+	if (ws == NULL || ws->n > BUS_WIFI_SCAN_MAX)
+		return (-1);
+	for (i = 0; i < BUS_WIFI_SCAN_MAX; i++)
+		if (i < ws->n ? memcmp(&ws->net[i], &zero, sizeof(zero)) ==
+		    0 || !wifi_net(&ws->net[i]) : memcmp(&ws->net[i], &zero,
+		    sizeof(zero)) != 0)
+			return (-1);
+	return (0);
+}
+
+int
+bus_msg_validate_net_wifi_link(const struct bus_net_wifi_link *wl)
+{
+	static const struct bus_wifi_net	zero;
+
+	if (wl == NULL || wl->state < BUS_WIFI_LINK_OFF ||
+	    wl->state > BUS_WIFI_LINK_FAILED || !wifi_net(&wl->net) ||
+	    (wl->state == BUS_WIFI_LINK_OFF) !=
+	    (memcmp(&wl->net, &zero, sizeof(zero)) == 0))
+		return (-1);
+	return (0);
+}
+
+int
+bus_msg_validate_net_wifi_join(const struct bus_net_wifi_join *wj)
+{
+	static const struct bus_net_wifi_join	zero;
+	uint64_t				i;
+
+	if (wj == NULL)
+		return (-1);
+	if (wj->kind == BUS_WIFI_JOIN_NONE)
+		return (memcmp(wj, &zero, sizeof(zero)) == 0 ? 0 : -1);
+	if (wj->kind > BUS_WIFI_JOIN_SAE || (wj->flags & ~BUS_WIFI_HIDDEN) ||
+	    wj->ssid_len < 1 || wj->ssid_len > BUS_WIFI_SSID_MAX ||
+	    (wj->kind == BUS_WIFI_JOIN_PSK ? wj->key_len != BUS_WIFI_PMK_LEN :
+	    wj->key_len < BUS_WIFI_KEY_MIN || wj->key_len > BUS_WIFI_KEY_MAX))
+		return (-1);
+	for (i = wj->ssid_len; i < BUS_WIFI_SSID_MAX; i++)
+		if (wj->ssid[i] != 0)
+			return (-1);
+	for (i = 0; i < BUS_WIFI_KEY_MAX; i++)
+		if (i >= wj->key_len ? wj->key[i] != 0 :
+		    wj->kind == BUS_WIFI_JOIN_SAE &&
+		    (wj->key[i] < 0x20 || wj->key[i] > 0x7e))
+			return (-1);
+	return (0);
+}
+
 int
 bus_msg_net_vm_only(uint64_t type)
 {
-	return (type == BUS_MSG_NET_PORT_DROPPED || type == BUS_MSG_NET_TIME);
+	return (type == BUS_MSG_NET_PORT_DROPPED || type == BUS_MSG_NET_TIME ||
+	    type == BUS_MSG_NET_WIFI_SCAN || type == BUS_MSG_NET_WIFI_LINK);
 }
 
 int
