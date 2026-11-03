@@ -718,7 +718,7 @@ _Static_assert(sizeof(struct helper_fw_status) ==
 struct helper_gpu {
 	char		addr[HELPER_GPU_ADDR];	/* dddd:bb:dd.f */
 	uint16_t	vendor, device;
-	uint8_t		where;		/* GPU_EXTERNAL ... GPU_SECOND */
+	uint8_t		where;		/* GPU_EXTERNAL ... GPU_NET */
 	uint8_t		held;		/* read back: 0 or 1 */
 	uint8_t		first;		/* 0, 1-8, GPU_GATE_NOT_RUN */
 	uint8_t		paths;		/* GPU_NCTX | GPU_GFXVM | GPU_VFIO */

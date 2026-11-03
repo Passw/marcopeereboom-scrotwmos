@@ -496,11 +496,13 @@ where_words(int where)
 		return ("onboard");
 	case GPU_SECOND:
 		return ("second");
+	case GPU_NET:
+		return ("network");
 	}
 	return ("?");
 }
 
-/* Each GPU's rows by id: what the table says of it, not a verdict. */
+/* Each GPU's and NIC's rows by id: what the table says, not a verdict. */
 static void
 render_gpus(void)
 {
@@ -511,7 +513,7 @@ render_gpus(void)
 	size_t			 i, p;
 	int			 s;
 
-	printf("  GPU            : %zu present; rows by id, display by "
+	printf("  GPU and NIC    : %zu present; rows by id, display by "
 	    "boot_vga;\n                   Thunderbolt and gate: on the "
 	    "dom0's F9\n", box.ng + box.more);
 	for (i = 0; i < box.ng; i++) {

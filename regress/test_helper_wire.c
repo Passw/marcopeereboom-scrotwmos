@@ -2517,7 +2517,7 @@ test_device(void)
 int
 main(void)
 {
-	tally_plan(69);
+	tally_plan(70);
 	printf("=== helper_wire round-trip tests ===\n");
 
 	test_bus_mode_minimal();
@@ -3768,7 +3768,7 @@ mem_box(struct gpu_box *b, struct gpu_fn *fn, size_t n, int disp)
 	b->disp = disp;
 	b->box = disp >= 0 ? GPU_BOX_READ : GPU_BOX_NO_DISPLAY;
 	for (i = 0; i < n && b->ng < GPU_MAX; i++)
-		if (gpu_is_gpu(&fn[i])) {
+		if (gpu_is_gpu(&fn[i]) || gpu_is_net(&fn[i])) {
 			b->g[b->ng].fi = i;
 			b->g[b->ng++].first = GPU_GATE_NOT_RUN;
 		}
@@ -4530,6 +4530,56 @@ first_bit(unsigned int v)
 		gpu_box_free(&b);					\
 	} while (0)
 
+/*
+ * A network function's unit is its IOMMU group, but the port in it and
+ * a member whose class did not read; a GPU row never matches it, nor a
+ * network row on Thunderbolt; GPU_STATUS carries it.
+ */
+static void
+unit_cases(void)
+{
+	static struct helper_gpu_status	 s;
+	struct gpu_fn			 fn[5];
+	struct gpu_box			 b;
+
+	mem_fn(&fn[0], "0000:00:02.0", 0x8086, 0x9a49, "i915",
+	    GPU_PARENT_ROOT, 0);
+	mem_fn(&fn[1], "0000:03:00.0", 0x10ec, 0x8168, "", 2, 1);
+	mem_fn(&fn[2], "0000:00:1c.0", 0x8086, 0x43b8, "pcieport",
+	    GPU_PARENT_ROOT, 0);
+	mem_fn(&fn[3], "0000:03:00.1", 0x10ec, 0x816a, "", 2, 1);
+	mem_fn(&fn[4], "0000:04:00.0", 0x10ec, 0x8168, "r8169", 2, 0);
+	fn[1].cls = fn[4].cls = 0x020000;
+	fn[2].cls = 0x060400;
+	fn[3].cls = 0x070002;
+	fn[1].group = fn[2].group = fn[3].group = 10;
+	fn[4].group = 11;
+	mem_box(&b, fn, 5, 0);
+	ASSERT(b.ng == 3 && b.g[1].fi == 1 && b.g[1].where == GPU_NET &&
+	    b.g[2].fi == 4 && b.g[2].where == GPU_NET,
+	    "both NICs in the box, where GPU_NET");
+	ASSERT(gpu_of_card(&b, 1, 1) && gpu_of_card(&b, 1, 3) &&
+	    !gpu_of_card(&b, 1, 2) && !gpu_of_card(&b, 1, 4) &&
+	    !gpu_of_card(&b, 1, 0), "a NIC's unit: its group, not the port");
+	fn[3].cls_ok = 0;
+	ASSERT(!gpu_of_card(&b, 1, 3), "a member's class unread: not its");
+	fn[3].cls_ok = 1;
+	ASSERT(row_of(&b, 1, GPU_VFIO) != NULL &&
+	    row_of(&b, 1, GPU_VFIO)->where == GPU_NET &&
+	    row_of(&b, 1, GPU_VFIO)->state == GPU_UNMEASURED &&
+	    row_of(&b, 2, GPU_VFIO) == NULL,
+	    "held: the network row, not measured; on r8169: no row");
+	gpu_status_pack(&b, &s);
+	ASSERT(gpu_status_check(&s) == 0 && s.n == 3 &&
+	    s.g[1].cls == GPU_CLASS_NETWORK && s.g[1].where == GPU_NET &&
+	    s.g[1].paths == 0, "GPU_STATUS carries the NIC, no path");
+	b.g[1].where = GPU_EXTERNAL;
+	gpu_box_rows(&b);
+	ASSERT(row_of(&b, 1, GPU_VFIO) == NULL,
+	    "a NIC on Thunderbolt: no row, not a GPU's");
+	PASS("gpu: a NIC's unit is its group; its row is its own");
+}
+
 /* One tree per check, each failing that check alone. */
 static void
 gate_cases(void)
@@ -4897,7 +4947,7 @@ swmtool_cases(void)
 
 	ASSERT(survey_tree(r, io, sizeof(r)) == 0, "a survey tree");
 	ASSERT(survey_of(r, "--json", out, sizeof(out)) == 0, "survey --json");
-	ASSERT(gpu_box_read(r, NULL, &b) == 0 && b.ng == 3, "its box");
+	ASSERT(gpu_box_read(r, NULL, &b) == 0 && b.ng == 4, "its box");
 	gpu_box_rows_by_id(&b);
 	for (i = 0; i < b.ng; i++) {
 		k = (size_t)snprintf(want, sizeof(want), "{\"addr\": \"%s\", "
@@ -4922,6 +4972,14 @@ swmtool_cases(void)
 	ASSERT(i < b.ng && b.g[i].row[gpu_path_slot(GPU_VFIO)] != NULL &&
 	    b.g[i].row[gpu_path_slot(GPU_VFIO)]->state == GPU_ALLOWED,
 	    "the Ada on nvidia: its VFIO row by id, as the dom0 would hold it");
+	for (i = 0; i < b.ng && strcmp(b.fn[b.g[i].fi].addr, "0000:00:1f.6");
+	    i++)
+		;
+	ASSERT(i < b.ng && b.g[i].where == GPU_NET &&
+	    b.g[i].row[gpu_path_slot(GPU_VFIO)] != NULL &&
+	    b.g[i].row[gpu_path_slot(GPU_VFIO)]->where == GPU_NET &&
+	    b.g[i].row[gpu_path_slot(GPU_VFIO)]->state == GPU_UNMEASURED,
+	    "the NIC: in the box, its network row by id, not measured");
 	gpu_box_free(&b);
 	ASSERT(strstr(out, "assignable") == NULL &&
 	    strstr(out, "\"addr\": \"0000:00:1f.6\"") != NULL &&
@@ -5322,6 +5380,7 @@ test_gpu_hold(void)
 	code_cases();
 	table_doc_cases("../doc/gpu.md");
 	gate_cases();
+	unit_cases();
 	swmtool_cases();
 	test_gpu_status();
 	test_gpu_approve();

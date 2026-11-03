@@ -38,6 +38,8 @@
 /* A GPU's PCI base class: a display, or a processing accelerator. */
 #define GPU_CLASS_DISPLAY	0x03
 #define GPU_CLASS_ACCEL		0x12
+/* A network function's: its unit is its IOMMU group, not a card. */
+#define GPU_CLASS_NETWORK	0x02
 
 /* A PCI function. */
 struct gpu_fn {
@@ -55,6 +57,8 @@ struct gpu_fn {
 
 /* A display or accelerator function (cls 0, none, when not read). */
 int	gpu_is_gpu(const struct gpu_fn *f);
+/* A network function (cls 0, none, when not read). */
+int	gpu_is_net(const struct gpu_fn *f);
 /* A function of gpu's card: its vendor's audio, USB-C or UCSI. */
 int	gpu_is_card_fn(const struct gpu_fn *gpu, const struct gpu_fn *f);
 /* Whether a is a PCI address as sysfs names one: "dddd:bb:dd.f". */
@@ -96,6 +100,7 @@ int	gpu_is_held(const char *sysroot, const struct gpu_fn *f);
 #define GPU_DISPLAY		2	/* the display GPU */
 #define GPU_ONBOARD		3	/* held, on a root bus */
 #define GPU_SECOND		4	/* held, behind a bridge */
+#define GPU_NET			5	/* a network function, not on Thunderbolt */
 
 /* The paths, a set in a row; one in a pick. */
 #define GPU_NONE		0x00	/* the guest draws with its CPU */
@@ -400,7 +405,7 @@ struct gpu_attach {
 #define GPU_ROLE_NET		1
 #define GPU_ROLE_GFX		3
 
-/* One GPU of the box. */
+/* One GPU or network function of the box. */
 struct gpu_one {
 	size_t			 fi;		/* its index in box->fn[] */
 	uint8_t			 where;		/* GPU_EXTERNAL, ... */
@@ -427,7 +432,7 @@ struct gpu_one {
 	uint8_t			 ats;	/* GPU_CFG_*, GPU_STATUS's */
 };
 
-/* The box's GPUs. */
+/* The box's GPUs and network functions. */
 struct gpu_box {
 	struct gpu_fn	*fn;
 	size_t		 n;
@@ -442,9 +447,9 @@ struct gpu_box {
 
 /*
  * The box under sysroot: the scan, the display GPU (iomem's framebuffer,
- * or boot_vga's when iomem is NULL), and each GPU, the display first,
- * GPU_EXTERNAL when its removable reads "removable".  0, or -1 with
- * box->box GPU_BOX_SCAN_FAILED.  Plain attributes only.
+ * or boot_vga's when iomem is NULL), and each GPU and network function,
+ * the display first, GPU_EXTERNAL when its removable reads "removable".
+ * 0, or -1 with box->box GPU_BOX_SCAN_FAILED.  Plain attributes only.
  */
 int	gpu_box_read(const char *sysroot, const char *iomem,
 	    struct gpu_box *box);
@@ -458,7 +463,8 @@ void	gpu_box_rows(struct gpu_box *box);
 void	gpu_box_rows_by_id(struct gpu_box *box);
 void	gpu_box_free(struct gpu_box *box);
 /*
- * Whether fn[j] is one of GPU g's card: g itself, or in its slot one of
+ * Whether fn[j] is in GPU g's unit: g itself; for a network function,
+ * every member of its IOMMU group but a port; else in its slot one of
  * its vendor's card functions (the hold's rule, gpu_hold_slots).
  */
 int	gpu_of_card(const struct gpu_box *box, size_t g, size_t j);

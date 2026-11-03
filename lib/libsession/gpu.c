@@ -57,6 +57,12 @@ gpu_is_gpu(const struct gpu_fn *f)
 }
 
 int
+gpu_is_net(const struct gpu_fn *f)
+{
+	return ((f->cls >> 16) == GPU_CLASS_NETWORK);
+}
+
+int
 gpu_is_card_fn(const struct gpu_fn *gpu, const struct gpu_fn *f)
 {
 	return (f->vendor == gpu->vendor &&
@@ -415,6 +421,9 @@ const struct gpu_row	gpu_rows[] = {
 	{ GPU_VENDOR_ANY, ANYID, GPU_SECOND, GPU_DRV_HELD, GPU_VFIO,
 	    GPU_UNMEASURED, "Any other discrete GPU (AMD, Intel Arc)",
 	    "not measured; firmware signing not checked", NULL },
+	{ GPU_VENDOR_ANY, ANYID, GPU_NET, GPU_DRV_HELD, GPU_VFIO, GPU_UNMEASURED,
+	    "Any PCI network function", "not measured; the net VM's, its "
+	    "IOMMU group whole (open-questions.html, open-devroute)", NULL },
 };
 const size_t	gpu_nrows = sizeof(gpu_rows) / sizeof(gpu_rows[0]);
 
@@ -471,8 +480,8 @@ gpu_row_match(const struct gpu_row *r, const struct gpu_fn *f, int where)
 	size_t	i;
 	int	id = 0;
 
-	if (r->where != where || (r->vendor != GPU_VENDOR_ANY &&
-	    r->vendor != f->vendor))
+	if (r->where != where || (where == GPU_NET) != gpu_is_net(f) ||
+	    (r->vendor != GPU_VENDOR_ANY && r->vendor != f->vendor))
 		return (0);
 	if (r->ids != NULL) {
 		for (i = 0; i < r->nids && !id; i++)
@@ -526,7 +535,8 @@ gpu_box_read(const char *sysroot, const char *iomem, struct gpu_box *box)
 	if (box->disp >= 0)
 		gpu_box_keep(sysroot, box, (size_t)box->disp);
 	for (i = 0; i < box->n; i++)
-		if (gpu_is_gpu(&box->fn[i]) && (int)i != box->disp)
+		if ((gpu_is_gpu(&box->fn[i]) || gpu_is_net(&box->fn[i])) &&
+		    (int)i != box->disp)
 			gpu_box_keep(sysroot, box, i);
 	return (0);
 }
@@ -546,6 +556,7 @@ gpu_box_rows(struct gpu_box *box)
 		f = &box->fn[g->fi];
 		if (g->where != GPU_EXTERNAL)
 			g->where = (int)g->fi == box->disp ? GPU_DISPLAY :
+			    gpu_is_net(f) ? GPU_NET :
 			    f->parent == GPU_PARENT_ROOT ? GPU_ONBOARD :
 			    GPU_SECOND;
 		for (p = 0; p < GPU_PATHS; p++) {
@@ -1013,6 +1024,14 @@ gpu_members(const char *sysroot, int grp, struct gpu_facts *fa)
 	(void)closedir(d);
 }
 
+/* Whether f is in gf's IOMMU group, its class read, and not a port. */
+static int
+gpu_group_fn(const struct gpu_fn *gf, const struct gpu_fn *f)
+{
+	return (gf->group >= 0 && f->group == gf->group && f->cls_ok &&
+	    (f->cls >> 8) != PCI_CLASS_BRIDGE_PCI);
+}
+
 /*
  * Check 8's facts: the ATS capability of each of GPU g's card functions,
  * the card's slot's and the group's members that are not bridges, read
@@ -1028,9 +1047,7 @@ gpu_card_ats(const char *sysroot, const struct gpu_box *box, size_t g,
 
 	for (j = 0; j < box->n; j++) {
 		f = &box->fn[j];
-		if (!gpu_of_card(box, g, j) && (gf->group < 0 ||
-		    f->group != gf->group || !f->cls_ok ||
-		    (f->cls >> 8) == PCI_CLASS_BRIDGE_PCI))
+		if (!gpu_of_card(box, g, j) && !gpu_group_fn(gf, f))
 			continue;
 		fa->ats |= snprintf(p, sizeof(p),
 		    "%s/bus/pci/devices/%s/config", sysroot, f->addr) >=
@@ -1093,8 +1110,12 @@ gpu_of_card(const struct gpu_box *box, size_t g, size_t j)
 	const struct gpu_fn	*gf = &box->fn[box->g[g].fi];
 	const struct gpu_fn	*f = &box->fn[j];
 
-	return (j == box->g[g].fi || (gpu_same_slot(gf->addr, f->addr) &&
-	    !gpu_is_gpu(f) && gpu_is_card_fn(gf, f)));
+	if (j == box->g[g].fi)
+		return (1);
+	if (gpu_is_net(gf))
+		return (gpu_group_fn(gf, f));
+	return (gpu_same_slot(gf->addr, f->addr) && !gpu_is_gpu(f) &&
+	    gpu_is_card_fn(gf, f));
 }
 
 /*
@@ -1872,8 +1893,9 @@ gpu_status_check(struct helper_gpu_status *s)
 		h->drv[sizeof(h->drv) - 1] = '\0';
 		if (memchr(h->addr, '\0', sizeof(h->addr)) == NULL ||
 		    !gpu_addr_ok(h->addr) || (h->cls != GPU_CLASS_DISPLAY &&
-		    h->cls != GPU_CLASS_ACCEL) || h->where < GPU_EXTERNAL ||
-		    h->where > GPU_SECOND || h->held > 1 ||
+		    h->cls != GPU_CLASS_ACCEL && h->cls != GPU_CLASS_NETWORK) ||
+		    h->where < GPU_EXTERNAL || h->where > GPU_NET ||
+		    h->held > 1 ||
 		    (h->first > GPU_GATE_ATS && h->first != GPU_GATE_NOT_RUN) ||
 		    (h->paths & ~(GPU_NCTX | GPU_GFXVM | GPU_VFIO)) != 0 ||
 		    (h->fails & ~GPU_CHECKS) != 0 ||
