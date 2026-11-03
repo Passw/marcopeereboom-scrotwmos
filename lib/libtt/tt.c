@@ -50,7 +50,6 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
-#include <poll.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdint.h>
@@ -263,6 +262,30 @@ struct tt_opener {
 	time_t		hour;
 };
 #define MONITOR_LOOK_MS		60000	/* a point's, in a look */
+/*
+ * The box's one list child (tt_list), its owner's: a page of the point
+ * open in the session, read in a child the loop never waits on.  The
+ * ask is answered "being read" until the page is here, or why not;
+ * either is given once, to the ask it was for.
+ */
+#define LIST_MS		3000	/* a page's child, killed past it */
+#define LIST_NONE	0
+#define LIST_RUNNING	1
+#define LIST_DONE	2
+#define LIST_REFUSED	3
+struct tt_lister {
+	struct tt_owner		owner;
+	pid_t			pid;		/* -1: none */
+	int			ch;
+	int			reaped;
+	int			killed;
+	uint64_t		by_ms;
+	char			path[PATH_MAX];
+	uint32_t		off;
+	int			state;		/* LIST_* */
+	struct helper_tm_rows	rows;
+	char			why[96];
+};
 struct tt_open_out {
 	int		code;		/* 0 done */
 	char		name[128];	/* mapped: "" none */
@@ -290,6 +313,7 @@ struct tt {
 	struct tt_rewrap	rewrap[TT_HOMES];
 	struct tt_point		point;
 	struct tt_opener	opener;
+	struct tt_lister	lister;
 	struct points_job	point_job;
 	struct points_found	point_found[POINTS_MAX];
 	uint64_t		point_room_ms;
@@ -2506,7 +2530,6 @@ bad:
 	return (NULL);
 }
 
-#define LIST_MS		3000	/* a page's child, waited for at most */
 #define LIST_FD_CH	3
 #define LIST_FD_NS	4
 /*
@@ -2560,21 +2583,20 @@ monitor_list_fork(int ch, int nsfd, const char *path, uint32_t off)
 }
 
 /*
- * TM_LIST: a page of path beneath session's open point, from row off,
- * into *o, read by the list child within LIST_MS, then the child killed
- * and reaped here.  0, or -1 with *why.
+ * TM_LIST: a page of path beneath session's open point, from row off.
+ * The page asked for before and read: into *o, 0, or why not, -1, once;
+ * being read still, 1; else its child started, the one list child, and
+ * 1: F11 asks again each tick.  Another page's child running: 1 too,
+ * this one's after it.  Refused before a child, -1 with *why.
  */
 int
 tt_list(struct tt *t, const char *session, const char *path, uint32_t off,
     struct helper_tm_rows *o, const char **why)
 {
-	static char		 w[96];
+	struct tt_lister	*l;
 	struct tt_home		*h;
-	struct pollfd		 pfd;
-	int			 nsfd, cv[2] = { -1, -1 }, code = -1, st;
-	pid_t			 pid = -1;
-	uint64_t		 by, now;
-	int			 pr;
+	int			 nsfd, cv[2] = { -1, -1 }, rc;
+	pid_t			 pid;
 
 	memset(o, 0, sizeof(*o));
 	*why = NULL;
@@ -2586,52 +2608,91 @@ tt_list(struct tt *t, const char *session, const char *path, uint32_t off,
 		*why = "no point is open";
 	if (*why != NULL)
 		return (-1);
+	l = &t->lister;
+	if (l->state != LIST_NONE && tt_owner_home(t, &l->owner) == h &&
+	    strcmp(l->path, path) == 0 && l->off == off) {
+		if (l->state == LIST_RUNNING)
+			return (1);
+		if (l->state == LIST_DONE)
+			*o = l->rows;
+		else
+			*why = l->why;
+		rc = l->state == LIST_DONE ? 0 : -1;
+		l->state = LIST_NONE;
+		return (rc);
+	}
+	if (l->state == LIST_RUNNING)
+		return (1);
+	l->state = LIST_NONE;
 	if ((nsfd = t->host.session_ns(t->host.arg, h->session)) < 0) {
 		*why = "the session's namespace does not open";
 		return (-1);
 	}
-	*why = "the point's directory did not answer";
-	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, cv) == 0 &&
-	    (pid = monitor_list_fork(cv[1], nsfd, path, off)) > 0) {
-		(void)close(cv[1]);
-		cv[1] = -1;
-		pfd.fd = cv[0];
-		pfd.events = POLLIN;
-		/*
-		 * The answer whole once the child closes its end.  The
-		 * monitor's SIGCHLD interrupts the wait, any child's: the
-		 * time left, again.
-		 */
-		by = tt_now_ms(t) + LIST_MS;
-		do {
-			now = tt_now_ms(t);
-			pr = poll(&pfd, 1, now < by ? (int)(by - now) : 0);
-		} while (pr < 0 && errno == EINTR);
-		if (pr == 1 && read_exact(cv[0], &code, sizeof(code),
-		    NULL) == 0) {
-			if (code == 0 && read_exact(cv[0], o, sizeof(*o),
-			    NULL) == 0 && o->n <= HELPER_TM_ROWS)
-				*why = NULL;
-			else if (code != 0 && read_exact(cv[0], w, sizeof(w),
-			    NULL) == 0) {
-				w[sizeof(w) - 1] = '\0';
-				*why = w;
-			}
-		}
-		(void)kill(pid, SIGKILL);
-		while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
-			;
-	}
-	if (cv[0] >= 0)
-		(void)close(cv[0]);
-	if (cv[1] >= 0)
-		(void)close(cv[1]);
-	(void)close(nsfd);
-	if (*why != NULL) {
-		memset(o, 0, sizeof(*o));
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, cv) != 0 ||
+	    (pid = monitor_list_fork(cv[1], nsfd, path, off)) < 0) {
+		if (cv[0] >= 0)
+			(void)close(cv[0]);
+		if (cv[1] >= 0)
+			(void)close(cv[1]);
+		(void)close(nsfd);
+		*why = "no child for the page";
 		return (-1);
 	}
-	return (0);
+	(void)close(cv[1]);
+	(void)close(nsfd);
+	tt_owner_set(t, &l->owner, h);
+	l->pid = pid;
+	l->ch = cv[0];
+	l->reaped = l->killed = 0;
+	l->by_ms = tt_now_ms(t) + LIST_MS;
+	(void)strlcpy(l->path, path, sizeof(l->path));
+	l->off = off;
+	l->state = LIST_RUNNING;
+	return (1);
+}
+
+/*
+ * The list child reaped: its page, or its why, kept for the ask it was
+ * for; a child killed or dead said so.  Its home gone: nothing kept.
+ */
+static void
+monitor_list_finish(struct tt *t)
+{
+	struct tt_lister	*l = &t->lister;
+	int			 code = -1;
+
+	l->state = LIST_REFUSED;
+	(void)strlcpy(l->why, l->killed ? "the point's directory did not "
+	    "answer" : "the page's child died", sizeof(l->why));
+	if (read_exact(l->ch, &code, sizeof(code), NULL) == 0) {
+		if (code == 0 && read_exact(l->ch, &l->rows, sizeof(l->rows),
+		    NULL) == 0 && l->rows.n <= HELPER_TM_ROWS)
+			l->state = LIST_DONE;
+		else if (code != 0 && read_exact(l->ch, l->why, sizeof(l->why),
+		    NULL) == 0)
+			l->why[sizeof(l->why) - 1] = '\0';
+	}
+	(void)close(l->ch);
+	l->ch = -1;
+	l->pid = -1;
+	if (tt_owner_home(t, &l->owner) == NULL)
+		l->state = LIST_NONE;
+}
+
+/* The list child's turn: reaped, finished; past its time, killed. */
+static void
+monitor_list_tick(struct tt *t)
+{
+	struct tt_lister	*l = &t->lister;
+
+	if (l->pid == -1)
+		return;
+	if (l->reaped)
+		monitor_list_finish(t);
+	else if (!l->killed && tt_now_ms(t) >= l->by_ms) {
+		(void)kill(l->pid, SIGKILL);
+		l->killed = 1;
+	}
 }
 
 static uint32_t
@@ -3274,6 +3335,8 @@ tt_new(const struct tt_host *host, int points)
 	tt_owner_set(t, &t->point.owner, NULL);
 	t->opener.pid = t->opener.ch = -1;
 	tt_owner_set(t, &t->opener.owner, NULL);
+	t->lister.pid = t->lister.ch = -1;
+	tt_owner_set(t, &t->lister.owner, NULL);
 	for (i = 0; i < TT_HOMES; i++) {
 		t->homes[i].dfd = -1;
 		t->rewrap[i].pid = t->rewrap[i].ch = t->rewrap[i].dfd = -1;
@@ -3343,6 +3406,13 @@ tt_home_gone(struct tt *t, int slot)
 	h = &t->homes[slot];
 	h->active = 0;
 	tt_open_drop(h);	/* its namespace goes with it: the mount too */
+	if (t->lister.owner.slot == slot) {	/* its page: no one asks */
+		if (t->lister.pid != -1 && !t->lister.killed) {
+			(void)kill(t->lister.pid, SIGKILL);
+			t->lister.killed = 1;
+		}
+		t->lister.state = LIST_NONE;
+	}
 	(void)close(h->dfd);	/* its point child has its own */
 	h->dfd = -1;
 	if (t->point.pid == -1 || t->point.slot != slot)
@@ -3363,6 +3433,7 @@ tt_tick(struct tt *t)
 	if (t == NULL)
 		return;
 	(void)monitor_open_tick(t);	/* a point opened in its session */
+	monitor_list_tick(t);	/* a page of an open point */
 	monitor_points_tick(t);	/* a home's points */
 	monitor_place_tick(t);	/* their copies to its place */
 }
@@ -3382,6 +3453,10 @@ tt_reaped(struct tt *t, pid_t pid, int status)
 	}
 	if (pid == t->opener.pid) {
 		t->opener.reaped = 1;
+		return (1);
+	}
+	if (pid == t->lister.pid) {
+		t->lister.reaped = 1;
 		return (1);
 	}
 	/* The copy child and its VM: the tick merges the result. */
@@ -3471,6 +3546,12 @@ tt_stop(struct tt *t)
 		(void)close(t->opener.ch);
 		t->opener.pid = t->opener.ch = -1;
 	}
+	if (t->lister.pid != -1) {
+		(void)session_kill(t->lister.pid, 0, 5000, NULL);
+		(void)close(t->lister.ch);
+		t->lister.pid = t->lister.ch = -1;
+	}
+	t->lister.state = LIST_NONE;
 	for (i = 0; i < TT_HOMES; i++)
 		tt_open_drop(&t->homes[i]);
 	tt_open_reap(t);

@@ -559,8 +559,10 @@ _Static_assert(sizeof(struct helper_tm_set) == SESSION_NAME_MAX + 32 +
  * it zero, no empty part, no "." or ".."; "" the point's top.  The
  * reply a status, then count (the directory's rows) and n rows from
  * off, directories first, each by name: its kind, size and modify time,
- * the name NUL-terminated.  Refused, an error string: none open, no
- * such directory.
+ * the name NUL-terminated; or reading 1 and no rows: the monitor's child
+ * reads the page, and F11 asks again each tick until it is there.
+ * Refused, an error string: none open, no such directory, the child did
+ * not answer.
  */
 #define HELPER_TM_ROWS		32
 #define HELPER_TM_KIND_FILE	1
@@ -583,13 +585,15 @@ struct helper_tm_row {
 struct helper_tm_rows {
 	uint32_t		count;
 	uint32_t		n;	/* <= HELPER_TM_ROWS */
+	uint32_t		reading;	/* 1: not yet, ask again */
+	uint32_t		pad;
 	struct helper_tm_row	row[HELPER_TM_ROWS];
 };
 _Static_assert(sizeof(struct helper_tm_list) == SESSION_NAME_MAX + 8 +
     PATH_MAX, "helper_tm_list is packed");
 _Static_assert(sizeof(struct helper_tm_row) == NAME_MAX + 1 + 24,
     "helper_tm_row is packed");
-_Static_assert(sizeof(struct helper_tm_rows) == 8 + HELPER_TM_ROWS *
+_Static_assert(sizeof(struct helper_tm_rows) == 16 + HELPER_TM_ROWS *
     sizeof(struct helper_tm_row), "helper_tm_rows is packed");
 
 /*

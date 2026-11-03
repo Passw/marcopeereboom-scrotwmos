@@ -714,6 +714,12 @@ privsep_tm_list(const char *session, const char *path, uint32_t off,
 	if (privsep_call(HELPER_OP_TM_LIST, &b, sizeof(b), r, sizeof(*r), err,
 	    errlen) != 0)
 		return (-1);
+	/* Being read: nothing in it yet, asked again the next tick. */
+	if (r->reading != 0) {
+		memset(r, 0, sizeof(*r));
+		r->reading = 1;
+		return (1);
+	}
 	if (r->n > HELPER_TM_ROWS || r->n > r->count) {
 		memset(r, 0, sizeof(*r));
 		(void)snprintf(err, errlen, "a bad answer from the monitor");

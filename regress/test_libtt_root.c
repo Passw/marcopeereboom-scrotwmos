@@ -415,50 +415,53 @@ point_open(struct tt *t, const struct home *h, time_t hour)
 	return (s.open == HELPER_TM_OPEN_DONE ? 0 : -1);
 }
 
+/* One pass of the loop. */
+static int
+once(struct tt *t, const void *arg)
+{
+	(void)t;
+	(void)arg;
+	return (1);
+}
+
+/*
+ * The top page of the session's open point, asked for each pass of the
+ * loop until it is here (0) or refused (-1); *asked the first ask's
+ * answer.
+ */
+static int
+page(struct tt *t, const char *session, struct helper_tm_rows *r,
+    int *asked)
+{
+	const char	*why = NULL;
+	int		 i, rc = 1;
+
+	for (i = 0; i < WAIT_MS / 10 && rc == 1; i++) {
+		rc = tt_list(t, session, "", 0, r, &why);
+		if (i == 0)
+			*asked = rc;
+		if (rc == 1) {
+			(void)drive(t, once, NULL);
+			(void)usleep(10000);
+		}
+	}
+	return (rc == 1 ? -1 : rc);
+}
+
 /* A page of the session's open point has name. */
 static int
 page_has(struct tt *t, const char *session, const char *name)
 {
 	static struct helper_tm_rows	r;
-	const char			*why = NULL;
 	uint32_t			i;
+	int				asked;
 
-	if (tt_list(t, session, "", 0, &r, &why) != 0)
+	if (page(t, session, &r, &asked) != 0)
 		return (0);
 	for (i = 0; i < r.n; i++)
 		if (strcmp(r.row[i].name, name) == 0)
 			return (1);
 	return (0);
-}
-
-static void
-tick(int sig)
-{
-	(void)sig;
-}
-
-/*
- * Fifty pages, each page_has, with a signal every 20 us, its handler
- * without SA_RESTART: the monitor's SIGCHLD, a child of any kind ended,
- * lands in a page's wait the same way.  1 if every page has name.
- */
-static int
-page_has_signalled(struct tt *t, const char *session, const char *name)
-{
-	struct sigaction	sa, was;
-	struct itimerval	it = { { 0, 20 }, { 0, 20 } }, off = { 0 };
-	int			r = 1, i;
-
-	memset(&sa, 0, sizeof(sa));
-	sa.sa_handler = tick;
-	if (sigaction(SIGALRM, &sa, &was) != 0 ||
-	    setitimer(ITIMER_REAL, &it, NULL) != 0)
-		return (0);
-	for (i = 0; i < 50 && r; i++)
-		r = page_has(t, session, name);
-	(void)setitimer(ITIMER_REAL, &off, NULL);
-	(void)sigaction(SIGALRM, &was, NULL);
-	return (r);
 }
 
 /* The versions of path a look of session finds; -1 refused. */
@@ -682,8 +685,15 @@ suite(int argc, char **argv)
 	tally_check(page_has(t, "a", "only-a") && !page_has(t, "a", "only-b") &&
 	    page_has(t, "b", "plan.txt") && !page_has(t, "b", "only-a"),
 	    "a page: each session's own");
-	tally_check(page_has_signalled(t, "a", "only-a"),
-	    "fifty pages while signals land in their wait: each the page");
+	{
+		static struct helper_tm_rows	r;
+		int				asked = 0, rc;
+
+		rc = page(t, "a", &r, &asked);
+		tally_check(asked == 1 && rc == 0 && r.n > 0,
+		    "a page: its ask answered at once, being read, the loop "
+		    "on; the page a pass later");
+	}
 
 	/* A look, each home's points alone. */
 	tally_check(look(t, "a", "plan.txt") == 2,

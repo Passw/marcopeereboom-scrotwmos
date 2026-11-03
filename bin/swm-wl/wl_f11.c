@@ -1125,10 +1125,15 @@ f11_wants_list(const struct f11 *f)
 	    f->st.open_hour == (int64_t)f->hour);
 }
 
-/* TM_LIST's answer: the page from top, or why there is none. */
+/*
+ * TM_LIST's answer: the page from top, or why there is none; being
+ * read (1), still wanted, asked again the next tick.
+ */
 void
 f11_listed(struct f11 *f, int rc, const char *err)
 {
+	if (rc > 0)
+		return;
 	if (rc != 0) {
 		f->rows_state = F11_ROWS_BAD;
 		(void)snprintf(f->rows_why, sizeof(f->rows_why), "%s", err);

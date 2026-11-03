@@ -3254,6 +3254,7 @@ handle_tm_list(int ctl_fd)
 	static struct helper_tm_list	 b;
 	static struct helper_tm_rows	 out;
 	const char			*why = NULL, *e;
+	int				 rc;
 
 	if (readn(ctl_fd, &b, sizeof(b)) != 0)
 		return (-1);	/* the stream is dead */
@@ -3264,12 +3265,16 @@ handle_tm_list(int ctl_fd)
 		while (why == NULL && ++e < b.path + sizeof(b.path))
 			if (*e != '\0')
 				why = "a request F11 does not make";
-	if (why == NULL && tt_list(monitor_tt, b.session, b.path, b.off, &out,
-	    &why) != 0 && why == NULL)
+	if (why == NULL && (rc = tt_list(monitor_tt, b.session, b.path, b.off,
+	    &out, &why)) < 0 && why == NULL)
 		why = "the point's directory did not answer";
 	if (why != NULL) {
 		send_error(ctl_fd, why);
 		return (0);
+	}
+	if (rc > 0) {	/* its child reads: F11 asks again */
+		memset(&out, 0, sizeof(out));
+		out.reading = 1;
 	}
 	return (send_record(ctl_fd, &out, sizeof(out)));
 }

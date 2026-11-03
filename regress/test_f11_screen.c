@@ -455,6 +455,9 @@ main(void)
 	ok = ok && f.level == F11_BROWSE && f11_wants_list(&f);
 	line(F11_LIST, raw, sizeof(raw));
 	ok = ok && strstr(raw, "working") != NULL;
+	/* Being read: still wanted, asked again the next tick. */
+	f11_listed(&f, 1, "");
+	ok = ok && f11_wants_list(&f) && f.rows_state == F11_ROWS_NEED;
 	memset(&f.rows, 0, sizeof(f.rows));
 	f.rows.count = 40;
 	f.rows.n = HELPER_TM_ROWS;

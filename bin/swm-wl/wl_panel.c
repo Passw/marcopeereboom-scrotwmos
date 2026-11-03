@@ -3782,7 +3782,7 @@ f11_page(void)
 	rc = privsep_tm_list(f11.session, f11.path, (uint32_t)f11.top,
 	    &f11.rows, err, sizeof(err));
 	f11_listed(&f11, rc, err);
-	if (rc != 0)
+	if (rc < 0)
 		warnx("panel 11: the point's directory: %s", err);
 }
 

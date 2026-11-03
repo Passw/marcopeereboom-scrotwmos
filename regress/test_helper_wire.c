@@ -1700,7 +1700,8 @@ test_tm(void)
  * TM_LIST against a fake monitor: the body (the session, off, the path,
  * zeros after each); a good page whole, its names cut; a page past its
  * bound, more rows than the count, a kind out of range: refused,
- * zeroed; a refusal, its words.  A path past the field: not sent.
+ * zeroed; a refusal, its words; being read, 1 and nothing.  A path past
+ * the field: not sent.
  */
 static void
 test_tm_list(void)
@@ -1716,7 +1717,7 @@ test_tm_list(void)
 	size_t				k;
 	int				sv[2], i, status, rv, z;
 
-	for (i = 0; i < 5; i++) {
+	for (i = 0; i < 6; i++) {
 		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
 			ASSERT(0, "socketpair");
 		if ((pid = fork()) == 0) {
@@ -1752,6 +1753,10 @@ test_tm_list(void)
 				resp.status = 1;
 				resp.errlen = (uint32_t)strlen(why);
 			}
+			if (i == 5) {
+				sent.count = sent.n = 0;
+				sent.reading = 1;
+			}
 			if (write(sv[1], &resp, sizeof(resp)) !=
 			    (ssize_t)sizeof(resp) || (i == 4 ? write(sv[1], why,
 			    strlen(why)) != (ssize_t)strlen(why) :
@@ -1779,10 +1784,12 @@ test_tm_list(void)
 			ASSERT(rv == -1 && r.n == 0 && r.count == 0,
 			    "TM_LIST: a page past its bound or its count, a kind "
 			    "out of range: refused, zeroed");
-		else {
+		else if (i == 4) {
 			ASSERT(rv == -1 && r.n == 0, "TM_LIST: refused");
 			ASSERT_STR(err, why, "TM_LIST: the monitor's reason");
-		}
+		} else
+			ASSERT(rv == 1 && r.n == 0 && r.count == 0 &&
+			    r.reading == 1, "TM_LIST: being read: 1, nothing");
 	}
 	memset(lng, 'a', sizeof(lng) - 1);
 	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
