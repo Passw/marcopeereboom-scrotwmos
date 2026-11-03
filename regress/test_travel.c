@@ -157,6 +157,13 @@
 #define SESSION		"ab"	/* marco's own session: its place's directory */
 #define DECOY		"decoy"
 #define RESCUE		"rescue"
+/*
+ * The session's spawn of MOD+Shift+F6's program (the hour added to
+ * travel.log) and MOD+Shift+F5's (the open point's travel.log copied to
+ * opened.probe), as its compositor logs the spawn: a press taken.
+ */
+#define F6_SPAWNED	"'date -u +%Y%m%dT%HZ >> \"$HOME/travel.log\"'"
+#define F5_SPAWNED	"'cat /points/open/travel.log > "
 
 static const char	*img, *outdir, *pass1, *pass3, *pass4, *ovmf;
 static const char	*ovmf_vars, *bplace;	/* bplace: the boot's place */
@@ -1295,7 +1302,8 @@ smb_why(char *why, size_t len)
 	    "not there", "the copy child died", NULL };
 	const char *const	*steps = (const char *[]){ "--tap",
 	    NETPLACE_TAP1, "--until", "session vm3: launched", "--key",
-	    "meta_l shift f6", "--wait", "5", "--until", "monitor: place: ",
+	    "meta_l shift f6", "--until", F6_SPAWNED, "--until",
+	    "monitor: place: ",
 	    "--powerdown", NULL };
 	const char	*t;
 	char		*c;
@@ -1305,8 +1313,8 @@ smb_why(char *why, size_t len)
 	/* 20: a press, so 21 has a point; its own copy whatever. */
 	boot(SMB_BOOT, WORLD, pass1, "session ab: launched", 0,
 	    (const char *[]){ "--tap", NETPLACE_TAP1, "--until",
-	    "session vm3: launched", "--key", "meta_l shift f6", "--wait", "5",
-	    "--powerdown", NULL }, NULL, never);
+	    "session vm3: launched", "--key", "meta_l shift f6", "--until",
+	    F6_SPAWNED, "--powerdown", NULL }, NULL, never);
 	boot(21, WORLD, pass1, "session ab: launched", 0, steps,
 	    (const char *[]){ "monitor: points: a point taken",
 	    "monitor: place: copied", "copied, whole", NULL }, never);
@@ -1370,7 +1378,8 @@ newbox_why(char *why, size_t len)
 	}
 	boot(24, WORLD, pass1, "session ab: launched", 0,
 	    (const char *[]){ "--tap", NETPLACE_TAP1, "--until",
-	    "session vm3: launched", "--key", "meta_l shift f6", "--wait", "5",
+	    "session vm3: launched", "--key", "meta_l shift f6", "--until",
+	    F6_SPAWNED,
 	    "--until", "monitor: place: copied", "--powerdown", NULL },
 	    (const char *[]){ "monitor: points: a point taken",
 	    "monitor: place: copied", NULL },
@@ -1439,7 +1448,8 @@ sameback_why(char *why, size_t len)
 	}
 	boot(25, WORLD, pass1, "session ab: launched", 0,
 	    (const char *[]){ "--tap", NETPLACE_TAP1, "--until",
-	    "session vm3: launched", "--key", "meta_l shift f6", "--wait", "5",
+	    "session vm3: launched", "--key", "meta_l shift f6", "--until",
+	    F6_SPAWNED,
 	    "--until", "monitor: place: copied", "--powerdown", NULL },
 	    (const char *[]){ "monitor: points: a point taken",
 	    "monitor: place: copied", NULL },
@@ -1608,11 +1618,12 @@ main(int argc, char *argv[])
 		boot(k, WORLD, pass1, "session ab: launched", 0,
 		    k == 0 ? (const char *[]){ "--until",
 		    "session vm3: launched", "--key", "meta_l shift f6",
-		    "--wait", "5", "--until", "monitor: place: scrubbed",
+		    "--until", F6_SPAWNED, "--until",
+		    "monitor: place: scrubbed",
 		    "--powerdown", NULL } :
 		    (const char *[]){ "--until", "session vm3: launched",
-		    "--key", "meta_l shift f6", "--wait", "5", "--until",
-		    "monitor: place: copied", "--powerdown", NULL },
+		    "--key", "meta_l shift f6", "--until", F6_SPAWNED,
+		    "--until", "monitor: place: copied", "--powerdown", NULL },
 		    k == 0 ? (const char *[]){
 		    "monitor: points: a point taken",
 		    "monitor: place: copied, whole",
@@ -1647,14 +1658,15 @@ main(int argc, char *argv[])
 	boot(5, WORLD, pass1, "session ab: launched", 0, (const char *[]){
 	    "--place-slow", "--until", "session place.backup: kernel",
 	    "--unplug", "--until", "the place's disk was pulled", "--until",
-	    "session vm3: launched", "--key", "meta_l shift f6", "--wait", "5",
-	    "--powerdown", NULL }, (const char *[]){
+	    "session vm3: launched", "--key", "meta_l shift f6", "--until",
+	    F6_SPAWNED, "--powerdown", NULL }, (const char *[]){
 	    "monitor: points: a point taken", "qemu_console: the place pulled",
 	    "the place's disk was pulled", NULL },
 	    (const char *[]){ "monitor: place: copied", NULL });
 	boot(6, WORLD, pass1, "session ab: launched", 0, (const char *[]){
 	    "--until", "session vm3: launched", "--key", "meta_l shift f6",
-	    "--wait", "5", "--until", "monitor: place: copied", "--powerdown",
+	    "--until", F6_SPAWNED, "--until", "monitor: place: copied",
+	    "--powerdown",
 	    NULL }, (const char *[]){ "monitor: points: a point taken",
 	    "monitor: place: copied, its base read back whole first",
 	    NULL }, (const char *[]){ "monitor: place: copied, whole",
@@ -1674,7 +1686,8 @@ main(int argc, char *argv[])
 	}
 	boot(8, WORLD, pass1, "session ab: launched", 0, (const char *[]){
 	    "--until", "session vm3: launched", "--key", "meta_l shift f6",
-	    "--wait", "5", "--until", "monitor: place: copied", "--powerdown",
+	    "--until", F6_SPAWNED, "--until", "monitor: place: copied",
+	    "--powerdown",
 	    NULL }, (const char *[]){ "monitor: points: a point taken",
 	    "monitor: place: copied, its base read back whole first",
 	    NULL }, (const char *[]){ "monitor: points: unchanged: no point",
@@ -1779,20 +1792,20 @@ main(int argc, char *argv[])
 	boot(10, WORLD, pass1, "session ab: launched", 0, (const char *[]){
 	    "--until", "session vm3: launched", "--until",
 	    "monitor: place: copied", "--key", "meta_l f11",
-	    "--wait", "3", "--key", "o", "--wait", "2", "--key", "y",
+	    "--key", "o", "--key", "y",
 	    "--until", "monitor: points: off, set in F11", "--key", "esc",
-	    "--wait", "2", "--powerdown", NULL }, (const char *[]){
+	    "--powerdown", NULL }, (const char *[]){
 	    "panel 11: open", "panel 11: asking",
 	    "monitor: points: off, set in F11", NULL }, (const char *[]){
 	    "F11 refused", "the copy child died", NULL });
 	boot(11, WORLD, pass1, "session ab: launched", 0, (const char *[]){
 	    "--until", "session vm3: launched", "--wait", "10", "--key",
-	    "meta_l f11", "--wait", "3", "--key", "d", "--wait", "2",
+	    "meta_l f11", "--key", "d",
 	    "--key", "y", "--until", "deleted in F11: every point goes",
 	    "--until", "monitor: points: points thinned", "--key", "o",
-	    "--wait", "2", "--key", "y",
+	    "--key", "y",
 	    "--until", "monitor: points: on, set in F11", "--key", "esc",
-	    "--wait", "2", "--powerdown", NULL }, (const char *[]){
+	    "--powerdown", NULL }, (const char *[]){
 	    "monitor: points: off, set in F11",
 	    "deleted in F11: every point goes",
 	    "monitor: points: on, set in F11", NULL }, (const char *[]){
@@ -1800,16 +1813,16 @@ main(int argc, char *argv[])
 	/* f11 open: the hour's point opened in the session, read, closed. */
 	boot(12, WORLD, pass1, "session ab: launched", 0, (const char *[]){
 	    "--until", "session vm3: launched", "--key", "meta_l shift f6",
-	    "--wait", "5", "--until", "monitor: place: copied",
-	    "--key", "meta_l f11", "--wait", "3", "--key", "ret",
+	    "--until", F6_SPAWNED, "--until", "monitor: place: copied",
+	    "--key", "meta_l f11", "--key", "ret",
 	    "--until", "monitor: points: a point opened in its session",
 	    "--wait", "3", "--key", "v", "--until",
-	    "monitor: points: a look done", "--wait", "2", "--key", "esc",
-	    "--wait", "1", "--key", "esc", "--wait", "1", "--key", "esc",
-	    "--wait", "2", "--key", "meta_l shift f5",
-	    "--wait", "5", "--key", "meta_l f11", "--wait", "3", "--key", "c",
+	    "monitor: points: a look done", "--key", "esc",
+	    "--key", "esc", "--key", "esc",
+	    "--key", "meta_l shift f5",
+	    "--until", F5_SPAWNED, "--key", "meta_l f11", "--key", "c",
 	    "--until", "monitor: points: the point closed", "--key", "esc",
-	    "--wait", "2", "--powerdown", NULL }, (const char *[]){
+	    "--powerdown", NULL }, (const char *[]){
 	    "monitor: points: on, set in F11",
 	    "monitor: points: a point taken",
 	    "monitor: place: copied, whole",
@@ -1845,11 +1858,10 @@ main(int argc, char *argv[])
 		bplace = place2;
 		boot(13, RESCUE, pass4, "session rescue: launched", 0,
 		    (const char *[]){ "--wait", "10", "--key", "meta_l f11",
-		    "--wait", "3", "--key", "p", "--wait", "2", "--key",
+		    "--key", "p", "--wait", "2", "--key",
 		    "ret", "--wait", "2", "--type-env", "SWM_TEST_PASS",
 		    "--until", "monitor: place: F11: the place is made",
-		    "--until",
-		    "monitor: place: copied", "--key", "esc", "--wait", "2",
+		    "--until", "monitor: place: copied", "--key", "esc",
 		    "--powerdown", NULL }, (const char *[]){
 		    "panel 11: asking for a place",
 		    "monitor: place: F11: the place is made",
@@ -1882,7 +1894,7 @@ main(int argc, char *argv[])
 		    "--wait", "10", "--plug", "--wait", "20", "--key",
 		    "meta_l f7", "--wait", "3", "--key", "r", "--wait", "3",
 		    "--key", "ret", "--until", "monitor: place: copied",
-		    "--key", "esc", "--wait", "2", "--powerdown", NULL },
+		    "--key", "esc", "--powerdown", NULL },
 		    (const char *[]){ "monitor: points: a point taken",
 		    "qemu_console: the place plugged", "panel 7: scanning",
 		    ": accept: yes", "monitor: place: copied", NULL },
@@ -1918,14 +1930,15 @@ nfs_leg:
 		boot(15, WORLD, pass1, "session ab: launched", 0,
 		    (const char *[]){ "--tap", NETPLACE_TAP1, "--until",
 		    "session vm3: launched", "--key", "meta_l shift f6",
-		    "--wait", "5", "--powerdown", NULL }, NULL,
+		    "--until", F6_SPAWNED, "--powerdown", NULL }, NULL,
 		    (const char *[]){ "no network for the backup VM",
 		    "not there", NULL });
 		for (k = 16; k < 19; k++)
 			boot(k, WORLD, pass1, "session ab: launched", 0,
 			    (const char *[]){ "--tap", NETPLACE_TAP1, "--until",
 			    "session vm3: launched", "--key", "meta_l shift f6",
-			    "--wait", "5", "--until", "monitor: place: copied",
+			    "--until", F6_SPAWNED, "--until",
+			    "monitor: place: copied",
 			    "--powerdown", NULL }, (const char *[]){
 			    "monitor: points: a point taken",
 			    "monitor: place: copied", NULL }, k == 16 ?
@@ -1976,11 +1989,17 @@ nfs_leg:
 	    "", why);
 	/* nonet: no uplink, so no path for the backup VM. */
 	if (dhcp_pid > 0)
+		/*
+		 * No NIC raises the uplink's band beside the screen VM's:
+		 * boot's Esc continues one, a second Esc the other, or the
+		 * band keeps the press.
+		 */
 		boot(19, WORLD, pass1, "session ab: launched", 0,
 		    (const char *[]){ "--no-nic", "--until",
-		    "session vm3: launched",
-		    "--key", "meta_l shift f6", "--wait", "5", "--until",
-		    "no network for the backup VM", "--powerdown", NULL },
+		    "session vm3: launched", "--key", "esc",
+		    "--key", "meta_l shift f6", "--until", F6_SPAWNED,
+		    "--until", "no network for the backup VM", "--powerdown",
+		    NULL },
 		    (const char *[]){ "monitor: points: a point taken",
 		    "monitor: place: no network for the backup VM", NULL },
 		    (const char *[]){ "not there", "session place.backup:",
