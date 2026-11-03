@@ -661,6 +661,7 @@ test_wifi(void)
 	static uint8_t			buf[KEYS_PLACE_REC_LEN];
 	static struct keys_place_rec	r, s;
 	struct keys_wifi		*w = &r.wifi[3];
+	uint8_t				pmk[KEYS_WIFI_PMK_LEN];
 
 	memset(&r, 0, sizeof(r));
 	memcpy(w->ssid, "home\0net", 8);
@@ -709,6 +710,20 @@ test_wifi(void)
 	tally_check(keys_place_rec_parse(buf, KEYS_PLACE_REC_V2_LEN, &s) ==
 	    0 && s.settings.speed == 1 && s.wifi[3].ssid_len == 0,
 	    "wifi: a version 2 record reads with no network");
+	/* IEEE 802.11i, H.4: "password" on "IEEE". */
+	memset(&r, 0, sizeof(r));
+	memcpy(r.wifi[0].ssid, "IEEE", 4);
+	r.wifi[0].ssid_len = 4;
+	(void)strlcpy(r.wifi[0].pass, "password", sizeof(r.wifi[0].pass));
+	tally_check(keys_wifi_pmk(&r.wifi[0], pmk) == 0 &&
+	    memcmp(pmk, "\xf4\x2c\x6f\xc5\x2d\xf0\xeb\xef\x9e\xbb\x4b\x90"
+	    "\xb3\x8a\x5f\x90\x2e\x83\xfe\x1b\x13\x5a\x70\xe2\x3a\xed\x76\x2e"
+	    "\x97\x10\xa1\x2e", KEYS_WIFI_PMK_LEN) == 0,
+	    "wifi: the PMK of IEEE 802.11i's vector");
+	r.wifi[0].ssid_len = 0;
+	tally_check(keys_wifi_pmk(&r.wifi[0], pmk) == -1,
+	    "wifi: no PMK of an empty slot");
+	explicit_bzero(pmk, sizeof(pmk));
 	explicit_bzero(&r, sizeof(r));
 	explicit_bzero(&s, sizeof(s));
 }
@@ -854,7 +869,7 @@ test_settings(void)
 int
 main(void)
 {
-	tally_plan(110);
+	tally_plan(112);
 	(void)signal(SIGALRM, SIG_DFL);
 	(void)alarm(WATCHDOG_S);
 	printf("a backup place's keys:\n");

@@ -65,6 +65,22 @@ tweetnacl.c, tweetnacl.h
       - crypto_secretbox — the reference for secretbox.c.
     See tweetnacl.PROVENANCE for the fetch source and integrity hash.
 
+sha1.c, sha1.h
+    sha1.c: Copyright (c) 2024, 2026 Joel Sing <jsing@openbsd.org>, ISC
+    license (see the file header); sha1.h: Steve Reid's SHA-1 in C,
+    public domain.  OpenBSD libc's SHA-1 ($OpenBSD$ tags unchanged), for
+    WPA2's PMK alone (keys_wifi_pmk).  Unmodified; built -DSHA1_SMALL,
+    its C block rather than the assembly OpenBSD links beside it, with
+    openbsd_shim.h force-included (lib/libkeys/Makefile): the block's
+    prototype, an empty DEF_WEAK.
+
+pkcs5_pbkdf2.c
+    Copyright (c) 2008 Damien Bergamini <damien.bergamini@free.fr>
+    ISC license (see the file header).  OpenBSD libutil's PBKDF2 over
+    HMAC-SHA1, WPA2's KDF (IEEE 802.11i, 4096 rounds).  Unmodified; its
+    <util.h> is util.h here, our one prototype, and its freezero
+    openbsd_shim.h's.
+
 Elsewhere in the tree, from OpenBSD
 -----------------------------------
 
@@ -78,8 +94,8 @@ Our own code
 ------------
 
 keys.c, keys_admin.c, aead.c, secretbox.c, keys.h, aead.h, secretbox.h,
-keys_internal.h and the shims (includes.h, ../libsignify/compat.h) are
-ours (ISC, Marco Peereboom).  aead.c composes TweetNaCl's XSalsa20
+keys_internal.h and the shims (includes.h, util.h, openbsd_shim.h,
+../libsignify/compat.h) are ours (ISC, Marco Peereboom).  aead.c composes TweetNaCl's XSalsa20
 keystream and Poly1305 one-time authenticator into an AEAD-with-AAD (the
 NaCl secretbox construction, extended with associated data); the
 boot-blob name/key derivations in keys.c are SHA-512 (keys_hash,

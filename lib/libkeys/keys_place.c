@@ -29,6 +29,7 @@
 #include "lib/libkeys/keys.h"
 #include "lib/libcompat/le.h"
 #include "lib/libkeys/VENDOR/tweetnacl.h"
+#include "lib/libkeys/VENDOR/util.h"	/* pkcs5_pbkdf2, OpenBSD's */
 
 /* The header's sealed part: the blob's name, and its plaintext's layout. */
 #define HDR_BLOB	"swm-place-header"
@@ -1012,4 +1013,13 @@ keys_manifest_expand(const struct keys_manifest *m, const uint8_t *runs,
 		    chunks + k * KEYS_CHUNK_HASH_LEN, KEYS_CHUNK_HASH_LEN);
 	}
 	return (0);
+}
+
+int
+keys_wifi_pmk(const struct keys_wifi *w, uint8_t out[KEYS_WIFI_PMK_LEN])
+{
+	if (w->ssid_len == 0 || !wifi_ok(w))
+		return (-1);
+	return (pkcs5_pbkdf2(w->pass, strlen(w->pass), w->ssid, w->ssid_len,
+	    out, KEYS_WIFI_PMK_LEN, 4096) == 0 ? 0 : -1);
 }

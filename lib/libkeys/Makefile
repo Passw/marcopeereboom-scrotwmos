@@ -33,7 +33,7 @@ LIB = $(B)/libkeys.a
 OWN_OBJS = $(B)/keys.o $(B)/keys_admin.o $(B)/keys_place.o $(B)/aead.o \
 	$(B)/secretbox.o $(B)/sigfile.o
 VEND_OBJS = $(B)/bcrypt_pbkdf.o $(B)/blowfish.o $(B)/tweetnacl.o \
-	$(B)/sha512.o
+	$(B)/sha512.o $(B)/sha1.o $(B)/pkcs5_pbkdf2.o
 OBJS = $(OWN_OBJS) $(VEND_OBJS)
 
 all: $(LIB)
@@ -56,7 +56,7 @@ $(B)/keys_admin.o: cmd_cc = $(CC) $(OWN_CFLAGS) -c -o $@ keys_admin.c
 $(B)/keys_admin.o: keys_admin.c keys.h keys_internal.h aead.h secretbox.h \
     VENDOR/tweetnacl.h ../libsignify/file.h | $(B)
 $(B)/keys_place.o: cmd_cc = $(CC) $(OWN_CFLAGS) -c -o $@ keys_place.c
-$(B)/keys_place.o: keys_place.c keys.h VENDOR/tweetnacl.h | $(B)
+$(B)/keys_place.o: keys_place.c keys.h VENDOR/tweetnacl.h VENDOR/util.h | $(B)
 $(B)/aead.o: cmd_cc = $(CC) $(OWN_CFLAGS) -c -o $@ aead.c
 $(B)/aead.o: aead.c aead.h VENDOR/tweetnacl.h | $(B)
 $(B)/secretbox.o: cmd_cc = $(CC) $(OWN_CFLAGS) -c -o $@ secretbox.c
@@ -75,6 +75,16 @@ $(B)/bcrypt_pbkdf.o: cmd_cc = $(CC) $(VEND_CFLAGS) \
 $(B)/bcrypt_pbkdf.o: VENDOR/bcrypt_pbkdf.c | $(B)
 $(B)/blowfish.o: cmd_cc = $(CC) $(VEND_CFLAGS) -c -o $@ VENDOR/blowfish.c
 $(B)/blowfish.o: VENDOR/blowfish.c | $(B)
+# WPA2's PMK (keys_wifi_pmk): OpenBSD's SHA-1 and PBKDF2, unchanged;
+# what OpenBSD's libc gives them and glibc does not, openbsd_shim.h.
+# SHA1_SMALL: its C block, not the assembly OpenBSD links beside it.
+$(B)/sha1.o: cmd_cc = $(CC) $(VEND_CFLAGS) -DSHA1_SMALL \
+	-include VENDOR/openbsd_shim.h -c -o $@ VENDOR/sha1.c
+$(B)/sha1.o: VENDOR/sha1.c VENDOR/sha1.h VENDOR/openbsd_shim.h | $(B)
+$(B)/pkcs5_pbkdf2.o: cmd_cc = $(CC) $(VEND_CFLAGS) \
+	-include VENDOR/openbsd_shim.h -c -o $@ VENDOR/pkcs5_pbkdf2.c
+$(B)/pkcs5_pbkdf2.o: VENDOR/pkcs5_pbkdf2.c VENDOR/sha1.h VENDOR/util.h \
+    VENDOR/openbsd_shim.h | $(B)
 $(B)/tweetnacl.o: cmd_cc = $(CC) $(VEND_CFLAGS) -c -o $@ VENDOR/tweetnacl.c
 $(B)/tweetnacl.o: VENDOR/tweetnacl.c VENDOR/tweetnacl.h | $(B)
 # keys_hash (keys.c): OpenBSD's SHA-512, the signify one, at some

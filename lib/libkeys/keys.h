@@ -1067,6 +1067,14 @@ struct keys_wifi {
 	uint8_t		flags;		/* KEYS_WIFI_HIDDEN */
 	char		pass[KEYS_WIFI_PASS_MAX + 1];
 };
+/*
+ * WPA2's PMK for w, its SSID and passphrase: PBKDF2-HMAC-SHA1, 4096
+ * rounds, 32 bytes (IEEE 802.11i, H.4), OpenBSD's pkcs5_pbkdf2.  0, or -1
+ * for a slot that is no network.  The caller wipes out.
+ */
+#define KEYS_WIFI_PMK_LEN	32
+int	keys_wifi_pmk(const struct keys_wifi *w,
+	    uint8_t out[KEYS_WIFI_PMK_LEN]);
 #define KEYS_PLACE_REC_V2_LEN	(16 + KEYS_PLACE_ADDR_MAX + \
 				    KEYS_PLACE_USER_MAX + KEYS_PLACE_PASS_MAX + \
 				    4 * KEYS_PLACE_KEY_LEN + 8 + \
