@@ -51,29 +51,45 @@ f11_gib(char *buf, size_t len, uint64_t b)
 	return (panel_gib(buf, len, (long long)(b >> 20)));
 }
 
+/* t as the clock says it: the hour alone (brief), or its day too. */
+static const char *
+f11_clock(char *buf, size_t len, time_t t, bool brief)
+{
+	struct tm	tm;
+
+	buf[0] = '\0';
+	if (localtime_r(&t, &tm) != NULL)
+		(void)strftime(buf, len, brief ? "%H:%M" : "%a %d %b %H:%M",
+		    &tm);
+	return (buf);
+}
+
+/* t's distance back from now, in words. */
+static const char *
+f11_ago(char *buf, size_t len, time_t t, time_t now)
+{
+	time_t	d = now > t ? now - t : 0;
+
+	if (d < 60)
+		(void)snprintf(buf, len, "just now");
+	else if (d < 3600)
+		(void)snprintf(buf, len, "%lld min ago", (long long)(d / 60));
+	else if (d < 48 * 3600)
+		(void)snprintf(buf, len, "%lld h ago", (long long)(d / 3600));
+	else
+		(void)snprintf(buf, len, "%lld days ago",
+		    (long long)(d / 86400));
+	return (buf);
+}
+
 /* t as the clock says it, then its distance back from now. */
 static const char *
 f11_when(char *buf, size_t len, time_t t, time_t now)
 {
-	struct tm	 tm;
-	char		 c[32];
-	time_t		 d = now > t ? now - t : 0;
+	char	c[32], a[24];
 
-	c[0] = '\0';
-	if (localtime_r(&t, &tm) != NULL)
-		(void)strftime(c, sizeof(c), d < 20 * 3600 ? "%H:%M" :
-		    "%a %d %b %H:%M", &tm);
-	if (d < 60)
-		(void)snprintf(buf, len, "%s (just now)", c);
-	else if (d < 3600)
-		(void)snprintf(buf, len, "%s (%lld min ago)", c,
-		    (long long)(d / 60));
-	else if (d < 48 * 3600)
-		(void)snprintf(buf, len, "%s (%lld h ago)", c,
-		    (long long)(d / 3600));
-	else
-		(void)snprintf(buf, len, "%s (%lld days ago)", c,
-		    (long long)(d / 86400));
+	(void)snprintf(buf, len, "%s (%s)", f11_clock(c, sizeof(c), t, now - t <
+	    20 * 3600), f11_ago(a, sizeof(a), t, now));
 	return (buf);
 }
 
@@ -250,13 +266,11 @@ f11_keys(const struct f11 *f, char *raw, size_t len)
 static void
 f11_title(const struct f11 *f, char *raw, size_t len)
 {
-	struct tm	tm;
-	char		c[32];
-	time_t		t = f->hour;
+	char	c[32];
 
 	c[0] = '\0';
-	if (f->level == F11_BROWSE && localtime_r(&t, &tm) != NULL)
-		(void)strftime(c, sizeof(c), "%a %d %b %H:%M", &tm);
+	if (f->level == F11_BROWSE)
+		(void)f11_clock(c, sizeof(c), f->hour, false);
 	if (f->level == F11_VERSIONS)
 		(void)snprintf(raw, len, "Session %s > versions of %s",
 		    f->session, f->look_path);
@@ -282,9 +296,10 @@ f11_open(const struct f11 *f, time_t now, char *raw, size_t len)
 		(void)snprintf(raw, len, "  Open      not done: %s",
 		    s->open_why);
 	else if (s->open_hour != 0)
-		(void)snprintf(raw, len, "  Open      %s at %s    c closes it",
-		    f11_when(a, sizeof(a), (time_t)s->open_hour, now),
-		    SESSION_POINTS_OPEN);
+		(void)snprintf(raw, len, "  Open      %s at %s%s%s    c closes "
+		    "it", f11_when(a, sizeof(a), (time_t)s->open_hour, now),
+		    SESSION_POINTS_OPEN, f->level == F11_VERSIONS ? "/" : "",
+		    f->level == F11_VERSIONS ? f->look_path : "");
 }
 
 /* The last point child's end, as the Points field says it. */
@@ -484,9 +499,8 @@ f11_header(const struct f11 *f, char *raw, size_t len)
 		    F11_WIDTH - 40, pos);
 }
 
-/* A size in bytes as a person reads it. */
-static const char *
-f11_bytes(char *buf, size_t len, uint64_t b)
+const char *
+panel_bytes(char *buf, size_t len, uint64_t b)
 {
 	static const char *const	u[] = { "B", "KiB", "MiB", "GiB",
 					    "TiB" };
@@ -536,13 +550,12 @@ f11_brow_line(const struct f11 *f, int k, char *raw, size_t len)
 	    HELPER_TM_KIND_DIR ? "/" : "");
 	sz[0] = m[0] = '\0';
 	if (r->kind == HELPER_TM_KIND_FILE)
-		(void)f11_bytes(sz, sizeof(sz), r->size);
+		(void)panel_bytes(sz, sizeof(sz), r->size);
 	t = (time_t)r->mtime;
 	if (localtime_r(&t, &tm) != NULL)
 		(void)strftime(m, sizeof(m), "%a %d %b %Y %H:%M", &tm);
 	(void)snprintf(raw, len, "%c %-34.34s %-10s %10s  %s", k == f->sel ?
-	    '>' : ' ', n, kind[r->kind <= HELPER_TM_KIND_OTHER ? r->kind : 0],
-	    sz, m);
+	    '>' : ' ', n, kind[r->kind], sz, m);
 }
 
 /* A version's What: from the one before it. */
@@ -570,8 +583,7 @@ f11_version_line(const struct f11 *f, time_t now, int k, char *raw,
 {
 	const struct helper_tm_status	*s = &f->st;
 	const struct helper_tm_version	*v;
-	struct tm			 tm;
-	char				 c[32], a[48], sz[32], w[48], *p;
+	char				 c[32], a[48], sz[32], w[48];
 	time_t				 t;
 
 	if (k == f->top && s->look == HELPER_TM_OPEN_RUNNING) {
@@ -591,16 +603,11 @@ f11_version_line(const struct f11 *f, time_t now, int k, char *raw,
 		return;
 	v = &s->versions[k];
 	t = (time_t)v->hour;
-	c[0] = sz[0] = '\0';
-	if (localtime_r(&t, &tm) != NULL)
-		(void)strftime(c, sizeof(c), "%a %d %b %H:%M", &tm);
-	(void)f11_when(a, sizeof(a), t, now);
-	if ((p = strchr(a, '(')) != NULL) {
-		memmove(a, p + 1, strlen(p + 1) + 1);
-		a[strcspn(a, ")")] = '\0';
-	}
+	sz[0] = '\0';
+	(void)f11_clock(c, sizeof(c), t, false);
+	(void)f11_ago(a, sizeof(a), t, now);
 	if (v->kind == HELPER_TM_KIND_FILE)
-		(void)f11_bytes(sz, sizeof(sz), v->size);
+		(void)panel_bytes(sz, sizeof(sz), v->size);
 	f11_what(v, w, sizeof(w));
 	(void)snprintf(raw, len, "%c %-20s %-14s %10s  %s%s", k == f->sel ?
 	    '>' : ' ', c, a, sz, w, v->hour == s->open_hour ? "    open" : "");
@@ -658,11 +665,8 @@ f11_version_head(const struct f11 *f, time_t now, int idx, char *raw,
 		(void)snprintf(raw, len, "  Version   %d of %d    %s", f->sel +
 		    1, f11_nrows(f), f11_when(a, sizeof(a),
 		    (time_t)s->versions[f->sel].hour, now));
-	else if (idx == 4 && s->open_hour == s->versions[f->sel].hour)
-		(void)snprintf(raw, len, "  Open      %s/%s", SESSION_POINTS_OPEN,
-		    f->look_path);
 	else if (idx == 4)
-		(void)snprintf(raw, len, "  Open      working...");
+		f11_open(f, now, raw, len);
 	else if (idx == 5)
 		f11_timeline(f, raw, len);
 }
@@ -672,9 +676,7 @@ static void
 f11_row(const struct f11 *f, time_t now, int k, char *raw, size_t len)
 {
 	const struct helper_tm_status	*s = &f->st;
-	struct tm			 tm;
 	char				 a[48], c[32];
-	char				*p;
 	time_t				 t;
 
 	if (f->level == F11_BROWSE) {
@@ -704,15 +706,8 @@ f11_row(const struct f11 *f, time_t now, int k, char *raw, size_t len)
 	if (k >= (int)s->npoints)
 		return;
 	t = (time_t)s->hours[k];
-	c[0] = '\0';
-	if (localtime_r(&t, &tm) != NULL)
-		(void)strftime(c, sizeof(c), "%a %d %b %H:%M", &tm);
-	(void)f11_when(a, sizeof(a), t, now);
-	/* The distance alone, out of its brackets. */
-	if ((p = strchr(a, '(')) != NULL) {
-		memmove(a, p + 1, strlen(p + 1) + 1);
-		a[strcspn(a, ")")] = '\0';
-	}
+	(void)f11_clock(c, sizeof(c), t, false);
+	(void)f11_ago(a, sizeof(a), t, now);
 	(void)snprintf(raw, len, "%c %-20s %-16s %s", k == f->sel ? '>' : ' ',
 	    c, a, s->hours[k] == s->open_hour ? "open" : "");
 }
@@ -823,33 +818,45 @@ f11_move(struct f11 *f, int d)
 	/* A browse page that no longer holds what shows: the one that does. */
 	end = f->top + F11_ROWS < n ? f->top + F11_ROWS : n;
 	if (f->level == F11_BROWSE && (f->top < f->rows_off ||
-	    end > f->rows_off + (int)f->rows.n)) {
+	    end > f->rows_off + (int)f->rows.n))
 		f->rows_state = F11_ROWS_NEED;
-		return (F11_PAGE);
-	}
 	return (F11_DRAW);
+}
+
+/* path's parent: its last part off, "" the top's. */
+static void
+f11_path_up(char *path)
+{
+	char	*sl;
+
+	*((sl = strrchr(path, '/')) != NULL ? sl : path) = '\0';
+}
+
+/* path/name into dst; -1 when it does not fit. */
+static int
+f11_path_join(char *dst, size_t len, const char *path, const char *name)
+{
+	return ((size_t)snprintf(dst, len, "%s%s%s", path, path[0] != '\0' ?
+	    "/" : "", name) < len ? 0 : -1);
 }
 
 /* The looked path's directory, the browse list's path. */
 static void
 f11_look_dir(struct f11 *f)
 {
-	char	*sl;
-
 	(void)strlcpy(f->path, f->look_path, sizeof(f->path));
-	if ((sl = strrchr(f->path, '/')) != NULL)
-		*sl = '\0';
-	else
-		f->path[0] = '\0';
+	f11_path_up(f->path);
 }
 
-/* The browse list at path anew: its first page asked for. */
-static enum f11_do
+/*
+ * The browse list at path anew: its first page wanted, asked for by
+ * the panel (f11_wants_list) as every page is.
+ */
+static void
 f11_browse(struct f11 *f)
 {
 	f->sel = f->top = f->rows_off = 0;
 	f->rows_state = F11_ROWS_NEED;
-	return (F11_PAGE);
 }
 
 /*
@@ -881,7 +888,8 @@ f11_version_key(struct f11 *f, xkb_keysym_t sym, f11_gate *may, void *arg)
 			return (F11_DRAW);
 		f->level = F11_BROWSE;
 		f11_look_dir(f);
-		return (f11_browse(f));
+		f11_browse(f);
+		return (F11_DRAW);
 	}
 	f->ask = HELPER_TM_OPEN;
 	return (F11_POINT);
@@ -949,6 +957,7 @@ f11_press(struct f11 *f, xkb_keysym_t sym, const char *utf8,
     size_t utf8_len, f11_gate *may, void *arg)
 {
 	const struct helper_tm_status	*s = &f->st;
+	char				 p[sizeof(f->path)];
 	uint32_t			 mode;
 
 	if (f->ask == HELPER_TM_PLACE) {
@@ -995,27 +1004,24 @@ f11_press(struct f11 *f, xkb_keysym_t sym, const char *utf8,
 	}
 	if (f->level == F11_BROWSE && (sym == XKB_KEY_Return ||
 	    sym == XKB_KEY_KP_Enter)) {
-		if (!f11_brow_dir(f) || strlen(f->path) + 1 +
-		    strlen(f11_brow(f, f->sel)->name) >= sizeof(f->path))
+		if (!f11_brow_dir(f) || f11_path_join(p, sizeof(p), f->path,
+		    f11_brow(f, f->sel)->name) != 0)
 			return (F11_NONE);
-		if (f->path[0] != '\0')
-			(void)strlcat(f->path, "/", sizeof(f->path));
-		(void)strlcat(f->path, f11_brow(f, f->sel)->name,
-		    sizeof(f->path));
-		return (f11_browse(f));
+		memcpy(f->path, p, sizeof(f->path));
+		f11_browse(f);
+		return (F11_DRAW);
 	}
 	if (f->level == F11_BROWSE && sym == XKB_KEY_BackSpace) {
 		if (f->path[0] == '\0')
 			return (F11_NONE);
-		*(strrchr(f->path, '/') != NULL ? strrchr(f->path, '/') :
-		    f->path) = '\0';
-		return (f11_browse(f));
+		f11_path_up(f->path);
+		f11_browse(f);
+		return (F11_DRAW);
 	}
 	if (f->level == F11_BROWSE && sym == XKB_KEY_v &&
 	    f11_brow(f, f->sel) != NULL) {
-		if ((size_t)snprintf(f->look_path, sizeof(f->look_path), "%s%s%s",
-		    f->path, f->path[0] != '\0' ? "/" : "",
-		    f11_brow(f, f->sel)->name) >= sizeof(f->look_path))
+		if (f11_path_join(f->look_path, sizeof(f->look_path), f->path,
+		    f11_brow(f, f->sel)->name) != 0)
 			return (F11_NONE);
 		return (F11_LOOK);
 	}
@@ -1069,7 +1075,7 @@ f11_back(struct f11 *f)
 		f->level = F11_BROWSE;
 		f->hour = (time_t)f->st.open_hour;
 		f11_look_dir(f);
-		(void)f11_browse(f);
+		f11_browse(f);
 		return (true);
 	}
 	return (false);
@@ -1106,7 +1112,7 @@ f11_answer(struct f11 *f, uint32_t mode, int rc, const char *err)
 		else
 			f->path[0] = '\0';
 		f->level = F11_BROWSE;
-		(void)f11_browse(f);
+		f11_browse(f);
 	} else if (rc == 0 && mode == HELPER_TM_LOOK) {
 		f->level = F11_VERSIONS;
 		f->sel = f->top = 0;

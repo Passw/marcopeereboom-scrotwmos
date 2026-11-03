@@ -77,7 +77,6 @@ enum f11_do {
 	F11_SET,	/* privsep_tm_set(session, ask, count), f11_answer */
 	F11_MAKE,	/* privsep_tm_place(session, dev, pass), f11_answer */
 	F11_POINT,	/* privsep_tm_point(session, ask, hour), f11_answer */
-	F11_PAGE,	/* privsep_tm_list(session, path, top), f11_listed */
 	F11_LOOK	/* privsep_tm_look(session, look_path), f11_answer */
 };
 
@@ -99,6 +98,8 @@ void		f11_listed(struct f11 *, int rc, const char *err);
 
 /* F6's words too: MiB as GiB ("-" for none), the backup place's state. */
 const char	*panel_gib(char *buf, size_t len, long long mib);
+/* A size in bytes as a person reads it: B, KiB, MiB, GiB or TiB. */
+const char	*panel_bytes(char *buf, size_t len, uint64_t b);
 void		 panel_place(char *raw, size_t len,
 		    const struct helper_disk_place *p, time_t now);
 

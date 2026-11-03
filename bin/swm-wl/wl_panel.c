@@ -522,15 +522,7 @@ f2_detail_line(char *raw, size_t len, int idx)
 		if (i >= f2p_n)
 			return;
 		p = &f2p[i];
-		if (p->rss >= 1024 * 1024)
-			(void)snprintf(mem, sizeof(mem), "%lld.%lld GiB",
-			    p->rss / (1024 * 1024), p->rss % (1024 * 1024) *
-			    10 / (1024 * 1024));
-		else if (p->rss >= 1024)
-			(void)snprintf(mem, sizeof(mem), "%lld MiB",
-			    p->rss / 1024);
-		else
-			(void)snprintf(mem, sizeof(mem), "%lld KiB", p->rss);
+		(void)panel_bytes(mem, sizeof(mem), (uint64_t)p->rss << 10);
 		(void)snprintf(age, sizeof(age), "%lldd %02lld:%02lld",
 		    p->age / 86400, p->age % 86400 / 3600, p->age % 3600 / 60);
 		if (p->cpu == F2_NONE)
@@ -3840,6 +3832,8 @@ f11_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 			    "asking for a place" : "asking");
 		else if (asked != 0 && f11.ask == 0)
 			warnx("panel 11: kept as it is");
+		if (f11_wants_list(&f11))
+			f11_page();
 		break;
 	case F11_SET:
 		panel_draw();
@@ -3848,9 +3842,6 @@ f11_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 		f11_answer(&f11, asked, rc, err);
 		warnx("panel 11: %s", f11.msg);
 		f11_sample();
-		break;
-	case F11_PAGE:
-		f11_page();
 		break;
 	case F11_LOOK:
 		panel_draw();
@@ -5364,6 +5355,8 @@ panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 		}
 		if (panel_open == 11 && f11_back(&f11)) {
 			warnx("panel 11: back");
+			if (f11_wants_list(&f11))
+				f11_page();
 			panel_draw();
 			return;
 		}

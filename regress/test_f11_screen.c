@@ -480,30 +480,30 @@ main(void)
 	ok = ok && strstr(raw, "file02.txt") != NULL &&
 	    strstr(raw, "4.0 KiB") != NULL && strstr(raw, "Tue 27 Oct") != NULL;
 	ok = ok && keys_say("Enter open directory") && !keys_say("Backspace");
-	ok = ok && press(XKB_KEY_Return) == F11_PAGE &&
+	ok = ok && press(XKB_KEY_Return) == F11_DRAW &&
 	    strcmp(f.path, "dir0") == 0 && f.sel == 0 && f11_wants_list(&f);
 	f11_listed(&f, 0, "");
 	line(1, raw, sizeof(raw));
 	ok = ok && strstr(raw, "> dir0/") != NULL && keys_say("Backspace up");
-	ok = ok && press(XKB_KEY_Return) == F11_PAGE &&
+	ok = ok && press(XKB_KEY_Return) == F11_DRAW &&
 	    strcmp(f.path, "dir0/dir0") == 0;
 	f11_listed(&f, 0, "");
-	ok = ok && press(XKB_KEY_BackSpace) == F11_PAGE &&
+	ok = ok && press(XKB_KEY_BackSpace) == F11_DRAW &&
 	    strcmp(f.path, "dir0") == 0;
 	f11_listed(&f, 0, "");
-	ok = ok && press(XKB_KEY_BackSpace) == F11_PAGE && f.path[0] == '\0';
+	ok = ok && press(XKB_KEY_BackSpace) == F11_DRAW && f.path[0] == '\0';
 	f11_listed(&f, 0, "");
 	/* Past the page: the next one asked for. */
-	ok = ok && press(XKB_KEY_End) == F11_PAGE && f.sel == 39 &&
+	ok = ok && press(XKB_KEY_End) == F11_DRAW && f.sel == 39 &&
 	    f.top == 39 - F11_ROWS + 1;
 	f11_listed(&f, 0, "");
 	ok = ok && f.rows_off == f.top && press(XKB_KEY_d) == F11_NONE &&
 	    press(XKB_KEY_o) == F11_NONE;
 	/* Back up from the last page: the first asked for again. */
-	ok = ok && press(XKB_KEY_Home) == F11_PAGE && f.top == 0 &&
+	ok = ok && press(XKB_KEY_Home) == F11_DRAW && f.top == 0 &&
 	    f11_wants_list(&f);
 	f11_listed(&f, 0, "");
-	ok = ok && f.rows_off == 0 && press(XKB_KEY_End) == F11_PAGE;
+	ok = ok && f.rows_off == 0 && press(XKB_KEY_End) == F11_DRAW;
 	f11_listed(&f, -1, "no such directory in the point");
 	line(F11_LIST, raw, sizeof(raw));
 	ok = ok && strstr(raw, "no such directory in the point") != NULL;
@@ -569,7 +569,7 @@ main(void)
 	f11_answer(&f, HELPER_TM_OPEN, 0, "");
 	ok = ok && f.level == F11_VERSIONS && any_line("Version   2 of 3");
 	f.st.open_hour = f.st.versions[1].hour;
-	ok = ok && press(XKB_KEY_Return) == F11_PAGE &&
+	ok = ok && press(XKB_KEY_Return) == F11_DRAW &&
 	    f.level == F11_BROWSE && f.path[0] == '\0';
 	f11_answer(&f, HELPER_TM_LOOK, 0, "");
 	f11_sampled(&f);
