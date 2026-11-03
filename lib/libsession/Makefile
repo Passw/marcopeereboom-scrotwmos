@@ -48,7 +48,7 @@ $(addprefix $(B)/,net_time.o privsep.o mon_sync.o net_relay.o): \
     CFLAGS += $(EPOCH_FLAGS)
 
 
-SRCS = alert.c beneath.c session.c session_rw.c session_uid.c session_caps.c seccomp.c seccomp_app.c seccomp_dom0.c dbus.c driver.c driver_none.c driver_container.c driver_privsep.c helper_wire.c privsep.c seat.c kernel_blob.c net_tap.c net_nat.c net_nl.c net_switch.c net_rec.c net_trunk.c net_agent.c gfxvm_agent.c gfxvm_jail.c mon_async.c mon_sync.c world_mark.c mon_gfx.c mon_gfxvm.c mon_screen.c mon_hang.c gpu_rom.c mon_probe.c mon_scrub.c mon_warm.c mon_netfw.c mon_log.c net_relay.c dmcrypt.c monitor_keys.c dom0_fstab.c gpu.c swap_part.c sysfs.c net_dhcp.c net_dns.c net_ntp.c net_time.c mon_points.c backup_vm.c mon_place.c mon_tm.c
+SRCS = alert.c beneath.c session.c session_rw.c session_uid.c session_caps.c seccomp.c seccomp_app.c seccomp_dom0.c dbus.c driver.c driver_none.c driver_container.c driver_privsep.c helper_wire.c privsep.c seat.c kernel_blob.c net_tap.c net_nat.c net_nl.c net_switch.c net_rec.c net_trunk.c net_agent.c gfxvm_agent.c gfxvm_jail.c mon_async.c mon_sync.c world_mark.c mon_gfx.c mon_gfxvm.c mon_screen.c mon_hang.c gpu_rom.c mon_probe.c mon_scrub.c mon_warm.c mon_netfw.c mon_log.c net_relay.c net_wifi.c dmcrypt.c monitor_keys.c dom0_fstab.c gpu.c swap_part.c sysfs.c net_dhcp.c net_dns.c net_ntp.c net_time.c mon_points.c backup_vm.c mon_place.c mon_tm.c
 # Time travel (lib/libtt, doc/design-libtt.md), in this archive until its
 # helpers above (mon_points, mon_place, mon_tm, backup_vm) move with it:
 # privsep.c is its host and it calls them, so two archives would need each
