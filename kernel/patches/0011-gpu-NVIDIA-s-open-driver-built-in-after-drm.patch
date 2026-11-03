@@ -1,12 +1,14 @@
-gpu: NVIDIA's open driver, built in, after drm
+gpu: NVIDIA's open driver in the kernel's tree, after drm
 
 A guest given a whole NVIDIA GPU runs NVIDIA's own driver
 (doc/design-vfio-copyout.md, decision 1): its open kernel driver,
 grafted at drivers/gpu/nvidia-open from the source kernel/nvidia/
-upstream pins and kernel/nvidia/patches (the tree's Makefile),
-built into the kernel, which has no modules.  DRM_NVIDIA_OPEN builds
-it; it links after drm/, so its initcalls run after drm_core_init's,
-in the order nvidia, nvidia-modeset, nvidia-drm.  nouveau links after
+upstream pins and kernel/nvidia/patches (the tree's Makefile).
+DRM_NVIDIA_OPEN builds it: built in (the gfx VM's kernel, with no
+modules) or as the kernel's own modules (a session VM's,
+doc/design-gpu-compute.md decision 2).  Built in, it links after
+drm/, so its initcalls run after drm_core_init's, in the order
+nvidia, nvidia-modeset, nvidia-drm.  nouveau links after
 it, out of drm/: the PCI core offers it only what nvidia left, and a
 guest moves a GPU to nouveau on purpose, with the root's firmware.  A
 first probe with no firmware would leave the second refused (EEXIST).
@@ -21,15 +23,15 @@ Check: drivers/gpu/Makefile obj-$(CONFIG_DRM_NVIDIA_OPEN)	+= nvidia-open/
           KUnit tests for the GPU buddy allocator.
 +
 +config DRM_NVIDIA_OPEN
-+	bool "NVIDIA's open GPU kernel driver, built in (Turing and newer)"
-+	depends on X86_64 && PCI && DRM && !MODULES
++	tristate "NVIDIA's open GPU kernel driver (Turing and newer)"
++	depends on X86_64 && PCI && DRM
 +	select DRM_KMS_HELPER
 +	select DRM_TTM_HELPER
 +	help
 +	  NVIDIA's open-gpu-kernel-modules at the version
 +	  kernel/nvidia/upstream pins, grafted at nvidia-open/ by
-+	  the tree's Makefile and built into the kernel: nvidia,
-+	  nvidia-modeset and nvidia-drm, linked in that order after drm/.
++	  the tree's Makefile: nvidia, nvidia-modeset and nvidia-drm,
++	  built in and linked in that order after drm/, or modules.
 --- a/drivers/gpu/Makefile
 +++ b/drivers/gpu/Makefile
 @@ -5,6 +5,8 @@

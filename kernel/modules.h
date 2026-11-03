@@ -36,4 +36,12 @@
  */
 int	modules_parse(char *buf, char **path, int max, int *over);
 
+/*
+ * The loader shut for the life of the kernel: kernel.modules_disabled
+ * under proc (an open directory file of /proc) written 1, which no
+ * write undoes.  0; or -1 with errno: ENOENT when the kernel has no
+ * loader to shut, which is no failure.
+ */
+int	modules_seal(int proc);
+
 #endif

@@ -1235,11 +1235,14 @@ else
 		# The GSP firmware (doc/design-vfio-copyout.md): the
 		# signed blob with the indexed gpu-fw archive as -i, on a
 		# root of Void's layout, /lib a link to usr/lib with a
-		# usr/lib/firmware of its own.  PID 1 holds the firmware
-		# across the switch, binds it over the root's /lib/firmware
-		# and the delete keeps it; with no NVIDIA GPU the driver says
-		# so, PID 1 keeps the agent in place of the archive's glibc
-		# compositor, and the guest powers off.
+		# usr/lib/firmware of its own.  The archive is the whole
+		# GPU's sign: PID 1 inserts NVIDIA's modules on it
+		# (doc/design-gpu-compute.md, decision 2), and with no
+		# NVIDIA GPU the driver says so and is gone, so no driver
+		# version is found, the root's own firmware stays (the bind
+		# over /lib/firmware is glass's proof, its line in the boot
+		# log), PID 1 keeps the agent in place of the archive's glibc
+		# compositor, shuts the loader, and the guest powers off.
 		_fwl=$(grep '^gpu-fw ' "$OUT/index" | head -1 || true)
 		set -- $_fwl
 		if [ $# -ne 4 ] || [ ! -f "$OUT/$4" ]; then
@@ -1261,16 +1264,19 @@ else
 			    9<> "$WORK/fwdisk.img" < /dev/null \
 			    > "$WORK/vmm-fw.log" 2>&1
 			tr -d '\r' < "$WORK/vmm-fw.log" > "$WORK/vmm-fw.txt"
-			if grep -q '| guest-std nobody firmware: bound over /lib/firmware' "$WORK/vmm-fw.txt" && \
+			if grep -q 'NVRM: No NVIDIA GPU found' "$WORK/vmm-fw.txt" && \
+			    grep -q '| guest-std nobody /lib/modules/[^ ]*/nvidia.ko errno=19' "$WORK/vmm-fw.txt" && \
+			    grep -q '| guest-std nobody modules 0 loaded for ' "$WORK/vmm-fw.txt" && \
+			    grep -q '| guest-std nobody modules: the loader shut' "$WORK/vmm-fw.txt" && \
+			    grep -q '| guest-std nobody gpu: no NVIDIA driver: /proc/driver/nvidia/version: errno 2' "$WORK/vmm-fw.txt" && \
 			    grep -q '| guest-std nobody initramfs deleted: [1-9][0-9]* entries' "$WORK/vmm-fw.txt" && \
-			    grep -q 'NVRM: No NVIDIA GPU found' "$WORK/vmm-fw.txt" && \
-			    grep -q '| guest-std nobody gpu: no compositor on NVIDIA'"'"'s stack: the agent, with pixman' "$WORK/vmm-fw.txt" && \
+			    grep -q '| guest-std nobody gpu: no compositor on nouveau: the agent, with pixman' "$WORK/vmm-fw.txt" && \
 			    grep -q 'guest powered off' "$WORK/vmm-fw.txt"; then
-				pass "gpu-fw: the firmware held, bound over the root's /lib/firmware, kept by the delete; no NVIDIA driver, the agent draws"
+				pass "gpu-fw: the archive given, NVIDIA's modules tried: no GPU, the driver gone, the loader shut, the agent draws"
 			else
-				grep -E 'guest-std|firmware|initrd|NVRM|panic' \
-				    "$WORK/vmm-fw.txt" | tail -8 | sed 's/^/    /'
-				fail "gpu-fw: the firmware was not bound over /lib/firmware"
+				grep -E 'guest-std|firmware|initrd|NVRM|modules|panic' \
+				    "$WORK/vmm-fw.txt" | tail -12 | sed 's/^/    /'
+				fail "gpu-fw: the archive did not bring NVIDIA's modules, or the loader stayed open"
 			fi
 		fi
 	fi

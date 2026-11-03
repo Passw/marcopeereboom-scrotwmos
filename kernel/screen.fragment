@@ -36,8 +36,13 @@ CONFIG_DRM_VIRTIO_GPU=y
 # CONFIG_STRICT_DEVMEM is not set
 # CONFIG_IO_STRICT_DEVMEM is not set
 
-# No modules, as guest-std: the kernel is the signed blob, whole.
+# No modules: the kernel is the signed blob, whole.  guest-std's are
+# NVIDIA's driver alone, which this kernel has not.
 # CONFIG_MODULES is not set
+# What guest-std states for its modules goes with them: no loader, no
+# module text to protect, no modprobe path to empty.
+# CONFIG_STRICT_MODULE_RWX is not set
+# CONFIG_MODPROBE_PATH is not set
 
 # What it rests on, stated so a base or guest-std change cannot drop it:
 # the virtio console for the bus and the kernel's console; devtmpfs,

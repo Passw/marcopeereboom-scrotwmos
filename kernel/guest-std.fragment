@@ -1,11 +1,24 @@
 # guest-std — kconfig fragment over config.base.<arch>.
 #
-# Monolithic: no module loading surface, nothing to ship beside the
-# one Image.  Virtio built in so direct kernel load needs no initrd
-# driver dance.  The base (defconfig) already carries serial console,
-# PSCI, cgroup2, and namespaces for systemd-distro userspace.
-
-# CONFIG_MODULES is not set
+# Modules, for NVIDIA's driver alone (doc/design-gpu-compute.md,
+# decision 2): built by this kernel's own build and carried in its own
+# initramfs, so the store's signature over the one Image covers them;
+# inserted by PID 1 before the root switch, which then shuts the loader
+# for good (kernel.modules_disabled).  Every other =m of the base is
+# made =y by make's config rule: a module not in the initramfs would be
+# a driver absent at boot.  Nothing unloads, nothing is signed twice or
+# compressed, and no modprobe: the kernel asks no user program for a
+# module.  Virtio built in so direct kernel load needs no initrd driver
+# dance.  The base (defconfig) already carries serial console, PSCI,
+# cgroup2, and namespaces for systemd-distro userspace.
+CONFIG_MODULES=y
+# CONFIG_MODULE_UNLOAD is not set
+# CONFIG_MODULE_FORCE_LOAD is not set
+# CONFIG_MODULE_SIG is not set
+# CONFIG_MODULE_COMPRESS is not set
+# CONFIG_MODVERSIONS is not set
+CONFIG_STRICT_MODULE_RWX=y
+CONFIG_MODPROBE_PATH=""
 
 CONFIG_VIRTIO=y
 CONFIG_VIRTIO_PCI=y

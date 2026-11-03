@@ -3,13 +3,15 @@
 # does the shared one: a line that did not take stops the build.  The
 # net VM's overlay (netvm.fragment) states each line here off again.
 #
-# NVIDIA's open driver, built in (kernel/patches/0011, grafted by the
-# Makefile): a guest given a whole NVIDIA GPU runs
-# NVIDIA's own driver.  Every
-# VM's kernel carries it, the gfx VM's too; with no NVIDIA GPU each of
-# its three parts says so in one line and stops.  x86_64 only: the graft
-# is made there alone.
-CONFIG_DRM_NVIDIA_OPEN=y
+# NVIDIA's open driver (kernel/patches/0011, grafted by the Makefile):
+# a guest given a whole NVIDIA GPU runs NVIDIA's own driver
+# (doc/design-vfio-copyout.md, decision 1).  A session VM's kernel
+# carries it as its modules, nvidia, nvidia-modeset and nvidia-drm in
+# the initramfs, inserted by PID 1 (doc/design-gpu-compute.md, decision
+# 2); the gfx VM's builds it in (gfxvm.fragment).  With no NVIDIA GPU
+# each of its three parts says so in one line and stops.  x86_64 only:
+# the graft is made there alone.
+CONFIG_DRM_NVIDIA_OPEN=m
 #
 # nouveau, built in behind it for a root without NVIDIA's stack: PID 1
 # moves the GPU to it once the root is the root (bin/scrotwmd/guest_nv.h)

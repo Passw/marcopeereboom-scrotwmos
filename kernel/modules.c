@@ -16,7 +16,10 @@
 
 #include "kernel/modules.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <string.h>
+#include <unistd.h>
 
 /*
  * Two jobs that one pointer cannot do at once: end each line, and
@@ -46,4 +49,23 @@ modules_parse(char *buf, char **path, int max, int *over)
 			(*over)++;
 	}
 	return (n);
+}
+
+int
+modules_seal(int proc)
+{
+	int	fd, e;
+
+	fd = openat(proc, "sys/kernel/modules_disabled", O_WRONLY |
+	    O_CLOEXEC);
+	if (fd < 0)
+		return (-1);
+	if (write(fd, "1\n", 2) != 2) {
+		e = errno;
+		(void)close(fd);
+		errno = e;
+		return (-1);
+	}
+	(void)close(fd);
+	return (0);
 }

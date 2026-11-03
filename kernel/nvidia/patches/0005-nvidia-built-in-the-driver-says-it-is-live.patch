@@ -4,17 +4,19 @@ NVIDIA's libraries read /sys/module/nvidia/initstate before they open
 /dev/nvidiactl.  The module loader makes that file, and a driver built
 into the kernel has none, so EGL failed with "Failed to allocate device
 list", no ioctl made, and a VM with a whole GPU drew with the CPU.  The
-driver makes the file itself, once it has come up.
+driver makes the file itself, once it has come up; built as a module
+(CONFIG_DRM_NVIDIA_OPEN=m) it leaves that to the loader.
 
 Check: kernel-open/nvidia/nv.c late_initcall_sync(nv_initstate_init);
 
 --- a/kernel-open/nvidia/nv.c
 +++ b/kernel-open/nvidia/nv.c
-@@ -6611,3 +6611,35 @@
+@@ -6611,3 +6611,37 @@
  
  module_init(nvidia_init_module);
  module_exit(nvidia_exit_module);
 +
++#ifndef MODULE
 +/*
 + * NVIDIA's libraries read /sys/module/nvidia/initstate before they open
 + * the driver, and call a driver with no such file not loaded.  A module
@@ -46,3 +48,4 @@ Check: kernel-open/nvidia/nv.c late_initcall_sync(nv_initstate_init);
 +    return rc;
 +}
 +late_initcall_sync(nv_initstate_init);
++#endif /* !MODULE */

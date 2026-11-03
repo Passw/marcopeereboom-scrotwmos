@@ -64,5 +64,12 @@ CONFIG_DRM_VIRTIO_GPU=y
 # CONFIG_STRICT_DEVMEM is not set
 # CONFIG_IO_STRICT_DEVMEM is not set
 
-# No modules, as guest-std: the kernel is the signed blob, whole.
+# No modules: the kernel is the signed blob, whole.  guest-std's are
+# NVIDIA's driver alone, built into this kernel instead: the gfx VM
+# takes a whole NVIDIA GPU on one of its paths (doc/design-gfx-vm.md).
 # CONFIG_MODULES is not set
+CONFIG_DRM_NVIDIA_OPEN=y
+# What guest-std states for its modules goes with them: no loader, no
+# module text to protect, no modprobe path to empty.
+# CONFIG_STRICT_MODULE_RWX is not set
+# CONFIG_MODPROBE_PATH is not set

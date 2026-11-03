@@ -306,8 +306,10 @@ done
 # built by NVIDIA's own makefiles, stamped as the kernel is (no user,
 # host or clock), so two grafts are byte for byte one; kernel-open copied
 # to drivers/gpu/nvidia-open with every link resolved, without its module
-# makefile, dkms.conf, nvidia-uvm (CUDA's unified memory) or
-# nvidia-peermem (InfiniBand).  In nv-modeset-kernel.o the globals it
+# makefile, dkms.conf or nvidia-peermem (InfiniBand); nvidia-uvm
+# (CUDA's unified memory) stays, a module for a kernel that inserts it
+# on the session's word (doc/design-gpu-compute.md).  In
+# nv-modeset-kernel.o the globals it
 # shares with nv-kernel.o, and its own xz decoder (lib/xz's names), are
 # made local: linked once into vmlinux they would be defined twice.
 # Module.symvers beside it: every EXPORT_SYMBOL* of the source, for
@@ -333,8 +335,7 @@ define nv_graft
 	    > $(NVG)/core.log 2>&1 || { tail -20 $(NVG)/core.log >&2; \
 	    echo "kernel: NVIDIA's core objects did not build" >&2; exit 1; }
 	cp -RL $(NVSRC)/kernel-open $(NVDST)
-	rm -rf $(addprefix $(NVDST)/,Makefile dkms.conf nvidia-uvm \
-	    nvidia-peermem)
+	rm -rf $(addprefix $(NVDST)/,Makefile dkms.conf nvidia-peermem)
 	nm $(NVDST)/nvidia/nv-kernel.o_binary | $(nv_defined) > $(NVG)/k.syms
 	nm $(NVDST)/nvidia-modeset/nv-modeset-kernel.o_binary | \
 	    $(nv_defined) > $(NVG)/m.syms
@@ -415,8 +416,58 @@ $(KOUT)/swm-backup: $(BUILDDIR)/bin/swm-backup/swm-backup
 kdevs = dir /dev 0755 0 0\nnod /dev/console 0600 0 0 c 5 1\ndir /proc 0755 0 0\n
 klist = $(kdevs)file /init $(1) 0755 0 0\n
 KLIST = $(call klist,$(KOUT)/init)
-$(KOUT)/initramfs.list: $(KOUT)/init kernel-lists
-	@printf '$(KLIST)' | cmp -s - $@ 2>/dev/null || printf '$(KLIST)' > $@
+# guest-std's modules: NVIDIA's driver (doc/design-gpu-compute.md,
+# see there), built by its kernel's own build and carried in its
+# initramfs under /lib/modules/<release>/, with /modules.gpu, the load
+# order PID 1 reads when the VMM gave it the gpu-fw archive, the whole
+# GPU's sign (bin/scrotwmd/guest.c modules_load), /modules.compute, the
+# one it reads on the session's word (nvidia-uvm, decision 1), and
+# /modules.kernel, the release.
+# The list names them once they are built: the kernel is linked first,
+# with the list as it is (a bare one when there is none yet), so that
+# vmlinux.symvers, what it exports, is there for the driver's conftest
+# and modpost (a stale vmlinux.o would show the driver built in); then
+# the modules, then the list with them in, and the Image is linked again.
+# A build that makes no module stops: a kernel without them draws with
+# the CPU.
+KMODS_GPU = nvidia nvidia-modeset nvidia-drm
+KMODS_COMPUTE = nvidia-uvm
+KMODS = $(KMODS_GPU) $(KMODS_COMPUTE)
+KMODDIR = $(KOUT)/modules
+KMODREL = $(KOBJ)/guest-std/include/config/kernel.release
+kmod_rel = $(shell cat $(KMODREL) 2>/dev/null)
+kmod_lines = $(if $(shell test -s $(KMODDIR)/modules.gpu && echo y),dir /lib 0755 0 0\ndir /lib/modules 0755 0 0\ndir /lib/modules/$(kmod_rel) 0755 0 0\n$(foreach m,$(KMODS),file /lib/modules/$(kmod_rel)/$(m).ko $(KMODDIR)/$(m).ko 0644 0 0\n)file /modules.gpu $(KMODDIR)/modules.gpu 0644 0 0\nfile /modules.compute $(KMODDIR)/modules.compute 0644 0 0\nfile /modules.kernel $(KMODDIR)/modules.kernel 0644 0 0\n)
+KLIST_STD = $(KLIST)$(subst \n file,\nfile,$(kmod_lines))
+$(KOUT)/initramfs.list: $(KOUT)/init $(KMODDIR)/modules.gpu kernel-lists
+	@printf '$(KLIST_STD)' | cmp -s - $@ 2>/dev/null || \
+	    printf '$(KLIST_STD)' > $@
+$(KMODDIR)/modules.gpu: $(KOBJ)/guest-std/.config $(KOUT)/init kernel-modules
+	@[ -s $(KOUT)/initramfs.list ] || printf '$(KLIST)' > $(KOUT)/initramfs.list
+	@echo "kernel: building guest-std's modules: $(KMODS)"
+	@env $(KBUILD_ENV) make -C $(KSRC) O=$(KOBJ)/guest-std ARCH=$(KARCH) \
+	    -j$$(nproc) $(KIMAGE) > $(KOBJ)/guest-std/modules.log 2>&1 && \
+	    env $(KBUILD_ENV) make -C $(KSRC) O=$(KOBJ)/guest-std ARCH=$(KARCH) \
+	    -j$$(nproc) modules >> $(KOBJ)/guest-std/modules.log 2>&1 || \
+	    { tail -20 $(KOBJ)/guest-std/modules.log >&2; echo "kernel:" \
+	    "guest-std's modules did not build (full log:" \
+	    "$(KOBJ)/guest-std/modules.log)" >&2; exit 1; }
+	@mkdir -p $(KMODDIR); for m in $(KMODS); do \
+	    f=$(KOBJ)/guest-std/drivers/gpu/nvidia-open/$$m.ko; \
+	    [ -s $$f ] || { echo "kernel: guest-std built no $$m.ko" >&2; \
+	    exit 1; }; cmp -s $$f $(KMODDIR)/$$m.ko || cp -p $$f \
+	    $(KMODDIR)/$$m.ko; done
+	@r=$$(cat $(KMODREL)); [ -n "$$r" ] || { echo "kernel: guest-std" \
+	    "has no release" >&2; exit 1; }; \
+	    printf '%s\n' "$$r" | cmp -s - $(KMODDIR)/modules.kernel \
+	    2>/dev/null || printf '%s\n' "$$r" > $(KMODDIR)/modules.kernel; \
+	    for m in $(KMODS_COMPUTE); do echo /lib/modules/$$r/$$m.ko; done | \
+	    cmp -s - $(KMODDIR)/modules.compute 2>/dev/null || \
+	    for m in $(KMODS_COMPUTE); do echo /lib/modules/$$r/$$m.ko; done > \
+	    $(KMODDIR)/modules.compute; \
+	    for m in $(KMODS_GPU); do echo /lib/modules/$$r/$$m.ko; done > $@.new; \
+	    if cmp -s $@.new $@ 2>/dev/null; then rm -f $@.new; \
+	    else mv $@.new $@; fi
+kernel-modules:
 $(KOUT)/initramfs-netvm.list: $(KOUT)/init $(KOUT)/swm-ntp kernel-lists
 	@printf '$(KLIST)file /swm-ntp $(KOUT)/swm-ntp 0755 0 0\n' | \
 	    cmp -s - $@ 2>/dev/null || \
@@ -478,7 +529,11 @@ kernel-inputs:
 # The config: the base, the fragments merged over it, the initramfs lines
 # last, olddefconfig, and every line the fragments state read back.  A
 # line that did not take is a hardening claim that is not true, and no
-# config is left for the build to use.
+# config is left for the build to use.  In a kernel with modules
+# (guest-std's, for NVIDIA's driver: doc/design-gpu-compute.md, decision
+# 2) every =m of the base that no fragment states becomes =y, as a kernel
+# with no modules takes it: a module not in the initramfs would be a
+# driver absent at boot.
 $(KOBJ)/%/.config: $(KOBJ)/%/inputs $(KSRC)/Makefile | $(KBASE)
 	@[ -f $(call kfrag,$*) ] || { echo "kernel: no fragment at" \
 	    "$(call kfrag,$*)" >&2; exit 1; }
@@ -490,6 +545,12 @@ $(KOBJ)/%/.config: $(KOBJ)/%/inputs $(KSRC)/Makefile | $(KBASE)
 	    $(abspath $(call kfrag,$*) $(call karch,$*) $(call kover,$*)) \
 	    $(@D)/local.fragment >/dev/null
 	make -C $(KSRC) O=$(@D) ARCH=$(KARCH) olddefconfig >/dev/null
+	@if grep -q '^CONFIG_MODULES=y' $@; then \
+	    make -C $(KSRC) O=$(@D) ARCH=$(KARCH) mod2yesconfig >/dev/null && \
+	    for s in $$(cat $(call kfrag,$*) $(call karch,$*) $(call kover,$*) | \
+	    sed -n 's/^CONFIG_\([A-Z0-9_]*\)=m$$/\1/p'); do \
+	        $(KSRC)/scripts/config --file $@ --module $$s || exit 1; done && \
+	    make -C $(KSRC) O=$(@D) ARCH=$(KARCH) olddefconfig >/dev/null; fi
 	sh scripts/kconfig-check.sh $(if $(call kover,$*),-o $(call kover,$*)) \
 	    $@ $(call kfrag,$*) $(call karch,$*) || { rm -f $@; exit 1; }
 

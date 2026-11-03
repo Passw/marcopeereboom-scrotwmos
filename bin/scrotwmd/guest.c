@@ -121,6 +121,7 @@
 #define DISK_TRIES	50	/* x 100ms */
 
 #define MODULES_LIST	"/modules.list"
+#define MODULES_GPU	"/modules.gpu"	/* NVIDIA's, with the archive */
 #define MODULES_KERNEL	"/modules.kernel"
 #define MODULES_BUF	4096
 #define MODULE_PASSES	4
@@ -307,18 +308,20 @@ read_line(const char *file, char *buf, size_t len)
 }
 
 /*
- * The modules the initramfs brought, when it brought any: a host
- * kernel is modular, and our devices are files under /lib/modules
- * until they are inserted.  The list is in load order, but a module
- * refused for a symbol it needs is tried again once the rest are in,
- * so the order need only be roughly right.  The archive was built for
- * one kernel version and says which; a different kernel running is
- * said before the first insert, since every one will fail on its
- * version magic.  Our own blob has every driver built in and no list,
- * and nothing happens.
+ * The modules the initramfs brought, when it brought any, from one of
+ * its lists: a host kernel is modular, and our devices are files
+ * under /lib/modules until they are inserted (MODULES_LIST,
+ * mkguestrd's); our own blob has every driver built in but NVIDIA's,
+ * its modules for a VM with a whole NVIDIA GPU (MODULES_GPU, read when
+ * the VMM gave the gpu-fw archive, that GPU's sign), and nothing else
+ * happens.  The list is in load order, but a module refused for a
+ * symbol it needs is tried again once the rest are in, so the order
+ * need only be roughly right.  The archive was built for one kernel
+ * version and says which; a different kernel running is said before
+ * the first insert, since every one will fail on its version magic.
  */
 static void
-modules_load(void)
+modules_load(const char *list)
 {
 	static char	buf[MODULES_BUF];
 	struct utsname	u;
@@ -327,7 +330,7 @@ modules_load(void)
 	int		 err[MODULES_MAX];
 	int		 fd, n, i, pass, pending, loaded, e, flags, over;
 
-	fd = open(MODULES_LIST, O_RDONLY | O_CLOEXEC);
+	fd = open(list, O_RDONLY | O_CLOEXEC);
 	if (fd < 0)
 		return;
 	nr = read(fd, buf, sizeof(buf) - 1);
@@ -401,6 +404,30 @@ modules_load(void)
 	(void)snprintf(line, sizeof(line),
 	    "modules %d loaded for %s\n", loaded, u.release);
 	guest_say(line);
+}
+
+/*
+ * The loader shut behind the modules, for good: nothing that runs after
+ * this, PID 1 or the root's programs, inserts a module (kernel/
+ * modules.h).  A kernel with no loader has no knob, and that is said
+ * nothing of; any other refusal is said, as it would be a kernel with a
+ * loader left open.
+ */
+static void
+modules_shut(void)
+{
+	int	proc;
+
+	proc = open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (proc < 0) {
+		say_err("modules: /proc", errno);
+		return;
+	}
+	if (modules_seal(proc) == 0)
+		guest_say("modules: the loader shut\n");
+	else if (errno != ENOENT)
+		say_err("modules: the loader not shut", errno);
+	(void)close(proc);
 }
 
 /*
@@ -2924,14 +2951,15 @@ guest_init(void)
 
 	/*
 	 * Needs devtmpfs for /dev/vda and /dev/mem, procfs for the
-	 * cmdline; modules first, since under a host kernel /dev/vda
-	 * exists only once they are in.  The root switch moves both
-	 * along; the window and the wire are opened on the moved ones.
-	 * A namespace half-switched is not served on.
+	 * cmdline; modules before the root switch, since under a host
+	 * kernel /dev/vda exists only once they are in, and NVIDIA's
+	 * once the archive that goes with the GPU is seen.  The root
+	 * switch moves both along; the window and the wire are opened on
+	 * the moved ones.  A namespace half-switched is not served on.
 	 */
 	(void)mount("proc", "/proc", "proc", 0, NULL);
 	guest_debug_knobs();
-	modules_load();
+	modules_load(MODULES_LIST);
 	cmdline_read(cmdline, sizeof(cmdline));
 	memset(&u, 0, sizeof(u));
 	user_parse(cmdline, &u, 1);
@@ -2965,6 +2993,10 @@ guest_init(void)
 	fw = oldroot >= 0 && mesa < 0 ? gfw_take(oldroot) : -1;
 	/* With it, the compositor on NVIDIA's stack, held as the firmware. */
 	gnv = fw >= 0 ? gnv_take(oldroot) : -1;
+	/* And NVIDIA's kernel driver, the blob's modules; then no more. */
+	if (fw >= 0)
+		modules_load(MODULES_GPU);
+	modules_shut();
 	switched = gfx == GFX_ROLE_NONE ? root_switch() : 0;
 	if (switched < 0)
 		guest_halt(RB_POWER_OFF);
