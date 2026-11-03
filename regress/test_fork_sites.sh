@@ -47,6 +47,7 @@ lib/libsession/driver_none.c|none_create|1|the session daemon, on the host|-|-|c
 lib/libsession/dbus.c|session_dbus_system_start|1|dbus-daemon|session_dbus_system_start|closefrom|
 lib/libsession/net_uplink.c|net_uplink_open_start|1|the uplink child|uplink_child|closefrom|
 lib/libsession/mon_scrub.c|hand_fork|1|the hand-off's work|hand_fork|closefrom|
+lib/libsession/mon_warm.c|mon_warm_start|1|the VMs' blobs' warm|mon_warm_start|closefrom|
 lib/libsession/privsep.c|monitor_gpu_note|1|a GPU note's writer|monitor_gpu_note|closefrom|
 lib/libsession/gfxvm_jail.c|gfxvm_jail_start|1|the jail's outer process|jail_outer|closefrom|
 lib/libsession/gfxvm_jail.c|jail_outer|1|the jail's vmm-gfx|-|-|after jail_outer's sweep
