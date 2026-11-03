@@ -1175,14 +1175,19 @@ main(int argc, char **argv)
 		    (char *)"user,id=n0,guestfwd=tcp:10.0.2.100:80-"
 		    "cmd:printf 'HTTP/1.0 200 OK\\r\\n\\r\\nswm-net-ok\\n'");
 		/*
-		 * No option ROM, as a NIC metal has, at one slot, the install
-		 * proof's (run-install-proof.sh): the install's record of its
-		 * "no ROM image" holds at every boot.  On a tap: a MAC of its
-		 * own, not qemu's default, which the other VMs on the caller's
+		 * As a NIC metal has: no option ROM, behind a root port of its
+		 * own, at slot 0x10 (bus 1, 0000:01:00.0), as the install
+		 * proof's (run-install-proof.sh), so the install's record of
+		 * its "no ROM image" holds at every boot, and a bus reset its
+		 * own (qemu's e1000e has no FLR).  On a tap: a MAC of its own,
+		 * not qemu's default, which the other VMs on the caller's
 		 * bridge have too (the bridge would send their frames here).
 		 */
+		qadd(qargv, &qn, (char *)"-device");
+		qadd(qargv, &qn, (char *)"pcie-root-port,id=rpn,chassis=8,"
+		    "slot=8,hotplug=off,addr=0x10");
 		if (snprintf(nicarg, sizeof(nicarg),
-		    "%s,netdev=n0,rombar=0,addr=0x10%s", nic,
+		    "%s,netdev=n0,rombar=0,bus=rpn,addr=0x0%s", nic,
 		    tapif == NULL ? "" : ",mac=52:54:00:5a:4e:01") >=
 		    (int)sizeof(nicarg))
 			errx(2, "nic too long");
@@ -1280,7 +1285,7 @@ main(int argc, char **argv)
 	if (gpu2) {
 		qadd(qargv, &qn, (char *)"-device");
 		qadd(qargv, &qn, (char *)"pcie-root-port,id=rpg,chassis=9,"
-		    "slot=9,hotplug=off");
+		    "slot=9,hotplug=off,addr=0x11");
 		qadd(qargv, &qn, (char *)"-device");
 		qadd(qargv, &qn, (char *)"bochs-display,bus=rpg,addr=0x0");
 	}

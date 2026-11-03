@@ -77,7 +77,7 @@
 #define RE_AWAKE	"monitor: awake"
 #define RE_RESUME	"monitor: a resume"
 #define RE_ENDS		"trunk: pid [0-9]+ ends for the sleep"
-#define RE_GIVEN	"trunk: 0000:00:10\\.0 given whole"
+#define RE_GIVEN	"trunk: 0000:01:00\\.0 given whole"
 #define RE_LEASE	"net: dhcp: [a-z0-9]+ 10\\.0\\.2\\.15/24"
 #define RE_TRUNK	"trunk: started"
 #define RE_STALL	"detected (expedited )?stalls? on CPUs|self-detected stall|" \

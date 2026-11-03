@@ -84,11 +84,13 @@ KEEP_DISK="${KEEP_DISK:-0}"
 DISK_GB="${DISK_GB:-24}"
 OVMF=${OVMF:-/usr/share/qemu/edk2-x86_64-code.fd}
 OVMF_VARS=${OVMF_VARS:-/usr/share/qemu/edk2-i386-vars.fd}
-# The machine's NIC, the one every boot of its disk has: qemu's e1000e
-# with no option ROM, at the slot qemu_console --net gives it, so the
+# The machine's NIC, the one every boot of its disk has, as qemu_console
+# --net gives it: qemu's e1000e with no option ROM, behind a root port of
+# its own at slot 0x10 (0000:01:00.0, a bus reset its own), so the
 # install's record of its "no ROM image" holds when the verifier boots
 # the disk and the TEST release gives it whole to the net VM.
-NIC="e1000e,netdev=n0,rombar=0,addr=0x10"
+NIC="-device pcie-root-port,id=rpn,chassis=8,slot=8,hotplug=off,addr=0x10
+    -device e1000e,netdev=n0,rombar=0,bus=rpn,addr=0x0"
 BASE="${BASE:-dom0}"
 # The test passwords, in the verifier's slot order.
 export SWM_WPASS1=banana12 SWM_WPASS2=cherry12 SWM_WPASS3=decoy123 \
@@ -234,7 +236,7 @@ sh "$REPO/scripts/appliance/slot.sh" \
     -device usb-storage,drive=media,removable=on,bootindex=0 \
     -drive if=none,id=target,format=raw,file="$DISK" \
     -device nvme,drive=target,serial=swmtarget \
-    -netdev user,id=n0 -device "$NIC" \
+    -netdev user,id=n0 $NIC \
     -fw_cfg name=opt/swmplan,file="$W/plan" \
     ${PWCFG:+-fw_cfg} ${PWCFG:+"$PWCFG"} \
     -display none -serial file:"$SERIAL" -no-reboot &
@@ -304,7 +306,7 @@ if [ "$BASE" = byol ]; then
 	    -drive if=pflash,format=raw,file="$W/vars.fd" \
 	    -drive if=none,id=target,format=raw,file="$DISK" \
 	    -device nvme,drive=target,serial=swmtarget \
-	    -netdev user,id=n0 -device "$NIC" \
+	    -netdev user,id=n0 $NIC \
 	    -vga std -display none -serial file:"$BSERIAL" -no-reboot &
 	QPID=$!
 	# The lease on the console (runit's dhcpcd), then a minute and a
@@ -527,7 +529,7 @@ timeout 3600 qemu-system-x86_64 -enable-kvm -machine q35 -cpu host -smp 4 \
     -device usb-storage,drive=media,removable=on,bootindex=0 \
     -drive if=none,id=target,format=raw,file="$DISK" \
     -device nvme,drive=target,serial=swmtarget \
-    -netdev user,id=n0 -device "$NIC" \
+    -netdev user,id=n0 $NIC \
     -fw_cfg name=opt/swmupdate,file="$W/upd" \
     -display none -serial file:"$USERIAL" -no-reboot &
 QPID=$!

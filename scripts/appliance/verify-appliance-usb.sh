@@ -127,10 +127,11 @@ PEERS=$(echo "$SHARED" | awk '{ for (i = 1; i <= NF; i++) {
 # username:session:isolation -- as run-install-proof.sh
 # plans them and the installer lays them down.
 SLOTS=${SLOTS:-marco:ab:container marcob:ab:container decoy:decoy:vm rescue:rescue:container}
-# qemu's NIC (qemu_console --net --nic e1000e): no ROM image, at the slot
-# the install saw it in (run-install-proof.sh), so the install's record of
-# it holds; the TEST release gives it whole (gpu.c's test row).
-NICADDR=0000:00:10.0
+# qemu's NIC (qemu_console --net --nic e1000e): no ROM image, behind a
+# root port of its own at the slot the install saw it in
+# (run-install-proof.sh), so the install's record of it holds; the TEST
+# release gives it whole (gpu.c's test row).
+NICADDR=0000:01:00.0
 OPEN="$BUILD/regress/keys_open_disk"
 # The release's kernel index, the one every world's store holds.
 KINDEX=${RELEASE_OUT:-$BUILD/release}/kernels/index
