@@ -36,7 +36,7 @@ OUT="$ROOT/build/kernel"
 AOUT="$ROOT/build/agent"
 
 . "$ROOT/regress/tally.sh"
-PLAN=92
+PLAN=94
 
 ARCH=$(uname -m)
 [ "$ARCH" = "x86_64" ] || skip "the guest blob is x86_64 only (this is $ARCH)"
@@ -1643,7 +1643,8 @@ else
 		fail "a build that makes one iris shader fewer was taken"
 	fi
 	mkdir -p "$WORK/t/mk" "$WORK/t/bin/swm-wl" "$WORK/t/doc" &&
-	    cp "$ROOT/mk/agent.mk" "$WORK/t/mk/" &&
+	    cp "$ROOT/mk/agent.mk" "$ROOT/mk/cc.mk" "$ROOT/mk/jobs.mk" \
+	    "$WORK/t/mk/" &&
 	    cp "$ROOT/doc/design-vmm-gfx.md" "$WORK/t/doc/" &&
 	    (cd "$ROOT/bin/swm-wl" && cp upstream mesa.patch \
 	    virglrenderer.audit nctx-mesa.shaders "$WORK/t/bin/swm-wl/") &&
@@ -1827,9 +1828,12 @@ else
 	fi
 	# The VM kernels are the world's kernel store's, not the package's:
 	# it carries an empty usr/local/build/, the store's mount point.
-	if [ -n "$_pkg" ] && zstd -dcq "$_pkg" | tar -tf - |
-	    grep -qx "./usr/local/build/" && ! zstd -dcq "$_pkg" |
-	    tar -tf - | grep -q "^\./usr/local/build/."; then
+	# The archive has no entry for a directory; xbps names it in
+	# files.plist's dirs, and a file under it would be in files.
+	if [ -n "$_pkg" ] && zstd -dcq "$_pkg" | tar -xOf - ./files.plist |
+	    grep -qx "[[:space:]]*<string>/usr/local/build</string>" &&
+	    ! zstd -dcq "$_pkg" | tar -xOf - ./files.plist |
+	    grep -q "<string>/usr/local/build/"; then
 		pass "the package carries no VM kernel, an empty build/"
 	else
 		fail "the package carries a VM kernel, or no build/"

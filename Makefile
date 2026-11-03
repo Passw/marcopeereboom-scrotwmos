@@ -2148,6 +2148,9 @@ pkg: $(PKG_STAMP)
 
 # The host kernel's initramfs is the dom0's root, made from the package
 # (the kernels above); here, after the package's rule, so make knows it.
+# The archive has no entry for an empty directory (xbps names one in
+# files.plist's dirs), so the mount points are made here, the kernel
+# store's usr/local/build/ among them.
 $(KOUT)/dom0root.done: $(PKG_STAMP) $(KOUT)/mkkeymap $(KOUT)/keymap-layout \
     scripts/appliance/dom0-payload.sh
 	rm -f $@
@@ -2163,7 +2166,8 @@ $(KOUT)/dom0root.done: $(PKG_STAMP) $(KOUT)/mkkeymap $(KOUT)/keymap-layout \
 	printf 'root:x:0:0:root:/root:/bin/false\n_swm:x:989:989:scrotwm compositor:/home/_swm:/bin/false\n' > $$r/etc/passwd && \
 	printf 'root:x:0:\n_swm:x:989:\nkvm:x:990:\n_gpu:x:988:_swm\n' > $$r/etc/group && \
 	install -d -m 0700 $$r/home/_swm && \
-	for d in proc sys dev run tmp dev/pts dev/shm run/scrotwmos; do \
+	for d in proc sys dev run tmp dev/pts dev/shm run/scrotwmos \
+	    usr/local/build; do \
 		install -d $$r/$$d || exit 1; \
 	done && \
 	ln -sf usr/local/bin/swm-wl $$r/init && \
