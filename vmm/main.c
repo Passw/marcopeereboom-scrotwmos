@@ -523,7 +523,8 @@ parse_user(const char *s, const char *what, struct guest_user *u)
 static void
 build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
     const char *peers, const struct guest_user *user, const char *ipcfg,
-    int trunk, int gfx, uint32_t dns, const uint32_t *ntp, int nntp, int hvc)
+    int trunk, int gfx, uint32_t dns, const uint32_t *ntp, int nntp, int hvc,
+    int compute)
 {
 	struct in_addr	in;
 	char		a[INET_ADDRSTRLEN];
@@ -663,15 +664,17 @@ build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
 	 *
 	 * The gfx VM is told its role the same way, and only -W tells it
 	 * (doc/design-gfx-vm.md, decision 25); none of the words above but
-	 * the console's goes beside it.
+	 * the console's goes beside it.  swm_gpu=compute (-U, with the whole
+	 * GPU): the guest inserts nvidia-uvm and makes its nodes
+	 * (doc/design-gpu-compute.md, decision 1).
 	 */
 	n = snprintf(buf, len,
-	    "console=%s panic=-1 reboot=acpi%s%s%s%s%s%s%s%s",
+	    "console=%s panic=-1 reboot=acpi%s%s%s%s%s%s%s%s%s",
 	    hvc ? "hvc0" : "ttyS0", fbarg, usrarg, sharearg, iparg, trunk ?
 	    " quiet clocksource=kvm-clock initramfs_options=size=100% "
 	    NET_ROLE_KEY NET_ROLE_TRUNK_WORD :
 	    "", gfx ? " " GFX_ROLE_KEY GFX_ROLE_TRUNK_WORD : "", dnsarg,
-	    ntparg);
+	    ntparg, compute ? " swm_gpu=compute" : "");
 	if (n < 0 || n >= (int)len)
 		errx(VMM_EXIT_FAILURE, "cmdline too long");
 }
@@ -712,6 +715,7 @@ main(int argc, char **argv)
 	int			 i;
 	int			 vfc = -1;	/* -C: the VFIO container */
 	int			 vfg = -1;	/* -V: the GPU's group */
+	int			 compute = 0;	/* -U: and for computing */
 	int			 place = 0;	/* -p: the backup VM */
 	const char		*vfa = NULL;	/* -A: its functions */
 	int			 vfd[VFIO_FN_MAX], nvfd = 0;
@@ -765,7 +769,7 @@ main(int argc, char **argv)
 	for (i = 0; i < VGPU_DEVS; i++)
 		yrfd[i] = yffd[i] = yefd[i] = -1;
 	while ((ch = getopt(argc, argv,
-	    "A:Bb:C:c:D:d:E:F:f:G:g:I:i:K:k:L:M:m:N:n:P:pR:r:S:s:T:t:u:V:W:Y:"))
+	    "A:Bb:C:c:D:d:E:F:f:G:g:I:i:K:k:L:M:m:N:n:P:pR:r:S:s:T:t:Uu:V:W:Y:"))
 	    != -1) {
 		switch (ch) {
 		case 'A':
@@ -779,6 +783,9 @@ main(int argc, char **argv)
 			break;
 		case 'V':
 			vfg = parse_num(optarg, 0, "V");
+			break;
+		case 'U':
+			compute = 1;
 			break;
 		case 'D':
 			if (inet_pton(AF_INET, optarg, &dns) != 1 ||
@@ -901,7 +908,7 @@ main(int argc, char **argv)
 			    " [-m bytes]"
 			    " [-c vcpus] [-G path [-R fd [-E fd]]]"
 			    " [-u name:uid:gid]"
-			    " [-C fd -V fd -A addr[,addr...]]"
+			    " [-C fd -V fd -A addr[,addr...] [-U]]"
 			    " [[-f fd] [-s fd -g gid] [-n fd [-N ip]] |"
 			    " -T fd [-L fd [-D resolver] [-P servers]] |"
 			    " -W fd [-Y n:fd:fd:fd ...]]");
@@ -967,6 +974,8 @@ main(int argc, char **argv)
 		errx(VMM_EXIT_FAILURE,
 		    "-C, -V and -A go together: a container, a group, its "
 		    "functions");
+	if (compute && vfg < 0)
+		errx(VMM_EXIT_FAILURE, "-U needs the GPU: -C, -V and -A");
 	/*
 	 * No GPU device at all beside a whole GPU, -G none too: the guest
 	 * copies its frames into the window itself (doc/design-vfio-copyout.md,
@@ -1225,7 +1234,7 @@ main(int argc, char **argv)
 		errx(VMM_EXIT_FAILURE, "GPU device setup failed");
 	build_cmdline(cmdline, sizeof(cmdline), fb, share, share_gid, peers,
 	    user, netip, ctl >= 0, wct >= 0, ntohl(dns.s_addr), ntp, nntp,
-	    !as_is || signed_blob);
+	    !as_is || signed_blob, compute);
 	/* Part of the record: what the guest was told, on our stream. */
 	warnx("cmdline: %s", cmdline);
 	devs = ACPI_DEV_CONSOLE;	/* hvc0; port 0 is the bus, if any */

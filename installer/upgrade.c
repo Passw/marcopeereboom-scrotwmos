@@ -2296,9 +2296,10 @@ sess_ask(struct sess_in *in, char *conf[UPGRADE_SLOTS], const char *s, int vm)
 		return (0);
 	cur = conf_get(conf[UPGRADE_A], "session_gpu", s, "", "none", buf,
 	    sizeof(buf));
-	plan_ask_gpu(in->gpu, strcmp(cur, "graphics") == 0, &v, NULL);
+	plan_ask_gpu(in->gpu, strcmp(cur, "compute") == 0 ? "compute" :
+	    strcmp(cur, "graphics") == 0 ? "graphics" : "none", &v, NULL);
 	sess_stack(in, s, in->gpu == PLAN_GPU_NVIDIA &&
-	    strcmp(v, "graphics") == 0);
+	    strcmp(v, "none") != 0);
 	for (t = 0; t < UPGRADE_SLOTS; t++)
 		if (conf[t] != NULL && (conf[t] = conf_edit(conf[t],
 		    "session_gpu", s, "", v)) == NULL) {
@@ -2478,7 +2479,8 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 	plan_pkgs("shell", in->repo, &pk, &ap);
 	if (vm && in->gpu != PLAN_GPU_NONE)
 		plan_ask_gpu(in->gpu, strstr(conf[UPGRADE_A], "= graphics\n") ==
-		    NULL, &gpu, &pk);
+		    NULL && strstr(conf[UPGRADE_A], "= compute\n") == NULL ?
+		    "graphics" : "none", &gpu, &pk);
 	/* In the world's share only as asked; swmtool share join, later. */
 	share = conf_get(conf[UPGRADE_A], "share_dir", NULL, "", NULL, probe,
 	    sizeof(probe)) != NULL;

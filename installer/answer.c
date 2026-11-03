@@ -442,7 +442,8 @@ static const char *const	net_menu[] = { "guest", "lan", "full", "none",
     NULL };
 static const char *const	net_none[] = { "none", NULL };
 static const char *const	pids[] = { "4096", "8192", "16384", NULL };
-const char *const	answer_gpu_menu[] = { "none", "graphics", NULL };
+const char *const	answer_gpu_menu[] = { "none", "graphics", "compute",
+    NULL };
 #define NET_SAY	"guest: the internet only; lan: the LAN only; full: both; " \
 		"none: no network."
 static const struct world_menu	menus[] = {

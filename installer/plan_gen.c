@@ -614,17 +614,17 @@ plan_gpu(const char *sys)
 }
 
 void
-plan_ask_gpu(int box, int on, char **v, char **pk)
+plan_ask_gpu(int box, const char *def, char **v, char **pk)
 {
 	char	*p;
 
 	printf("graphics: the box's held GPU, given whole to this VM for its "
-	    "desktop, one VM a boot; none: never.\n");
-	if ((*v = ask_choice("Held GPU", answer_gpu_menu, on ? "graphics" :
-	    "none")) == NULL)
+	    "desktop, one VM a boot; compute: that, and CUDA on it; none: "
+	    "never.\n");
+	if ((*v = ask_choice("Held GPU", answer_gpu_menu, def)) == NULL)
 		err(1, "ask_choice");
 	if (pk == NULL || box != PLAN_GPU_NVIDIA ||
-	    strcmp(*v, "graphics") != 0 || answer_has_set(*pk, "nvidia"))
+	    strcmp(*v, "none") == 0 || answer_has_set(*pk, "nvidia"))
 		return;
 	if (asprintf(&p, "%s%snvidia", *pk, **pk != '\0' ? "," : "") < 0)
 		err(1, "asprintf");
@@ -701,9 +701,9 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 	ask_pkgs(rescue ? "shell,rescue" : "shell,firefox", fetch, query,
 	    repo, &pk, &apps);
 	if (ab && box_gpu != PLAN_GPU_NONE && strcmp(iso, "vm") == 0) {
-		plan_ask_gpu(box_gpu, 1, &g, &pk);
+		plan_ask_gpu(box_gpu, "graphics", &g, &pk);
 		fprintf(f, "world_gpu[%s]\t= %s\n", name, g);
-		onit = strcmp(g, "graphics") == 0;
+		onit = strcmp(g, "none") != 0;
 		free(g);
 	}
 	fprintf(f, "world_packages[%s]\t= %s\n", name, pk);
@@ -746,9 +746,10 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 		cp = ask_choice(m->ask, m->v, m->def);
 		ask_pkgs(pk, fetch, query, repo, &spk, &sap);
 		if (box_gpu != PLAN_GPU_NONE && strcmp(sk, "vm") == 0) {
-			plan_ask_gpu(box_gpu, !onit, &g, &spk);
+			plan_ask_gpu(box_gpu, onit ? "none" : "graphics", &g,
+			    &spk);
 			fprintf(f, "world_session_gpu[%s]\t= %s\n", vs, g);
-			onit |= strcmp(g, "graphics") == 0;
+			onit |= strcmp(g, "none") != 0;
 			free(g);
 		}
 		(void)snprintf(sq, sizeof(sq), "Join %s to the share", vs);

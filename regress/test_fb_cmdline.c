@@ -102,7 +102,7 @@ main(void)
 	size_t		i;
 	int		ok = 1;
 
-	tally_plan(35);
+	tally_plan(36);
 	printf("--- test_fb_cmdline ---\n");
 
 	for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
@@ -222,6 +222,17 @@ main(void)
 	    share_cmdline_gid(NULL) == 0,
 	    "a below-floor, off, malformed, empty, spaced or absent token "
 	    "is no share");
+	tally_check(gpu_cmdline_compute("console=hvc0 swm_gpu=compute") == 1 &&
+	    gpu_cmdline_compute("swm_gpu=compute swm_user=vm1:500002:500002")
+	    == 1 && gpu_cmdline_compute("swm_gpu=compute\n") == 1 &&
+	    gpu_cmdline_compute("console=hvc0 swm_gpu=graphics") == 0 &&
+	    gpu_cmdline_compute("swm_gpu=computer") == 0 &&
+	    gpu_cmdline_compute("swm_gpu=") == 0 &&
+	    gpu_cmdline_compute("noswm_gpu=compute") == 0 &&
+	    gpu_cmdline_compute("console=hvc0") == 0 &&
+	    gpu_cmdline_compute(NULL) == 0,
+	    "swm_gpu=compute, whole, is compute; another value, a longer "
+	    "word, a suffix or no token is not");
 	{
 		char	pe[128], two[8];
 

@@ -52,13 +52,19 @@
 #define GNV_GPUS_MAX	8
 #define GNV_LINE	192
 
-/* The driver's character devices: the control, modeset, each GPU's. */
+/*
+ * The driver's character devices: the control, modeset, each GPU's;
+ * for computing, uvm's two (nvidia-uvm, nvidia-uvm-tools), their major
+ * uvm's own.
+ */
 #define GNV_CTL_MINOR		255
 #define GNV_MODESET_MINOR	254
-#define GNV_NODES_MAX		(2 + GNV_GPUS_MAX)
+#define GNV_UVM_MINOR		0
+#define GNV_UVM_TOOLS_MINOR	1
+#define GNV_NODES_MAX		(4 + GNV_GPUS_MAX)
 
 struct gnv_node {
-	char		name[16];	/* under /dev */
+	char		name[24];	/* under /dev: nvidia-uvm-tools the longest */
 	unsigned int	major;
 	unsigned int	minor;
 };
@@ -115,10 +121,15 @@ int	gnv_loads(int gnv);
 /*
  * The driver's device files, from proc: the major of the character
  * device "nvidia" in GNV_DEVICES, and one node for each GPU under
- * GNV_GPUS, minor 0 up, beside the control and modeset nodes.  The
- * count into nodes, or -1 with one line said.
+ * GNV_GPUS, minor 0 up, beside the control and modeset nodes; with
+ * compute, uvm's two after them, the major of "nvidia-uvm", or, with no
+ * such device (the module not in), one line said and none.  The count
+ * into nodes, or -1 with one line said.
  */
-int	gnv_devices(int proc, struct gnv_node *nodes, size_t max);
+int	gnv_devices(int proc, struct gnv_node *nodes, size_t max, int compute);
+
+/* How many of n nodes are uvm's. */
+int	gnv_uvm_nodes(const struct gnv_node *nodes, int n);
 
 /*
  * Each of the n nodes made under dev, a character device of its major

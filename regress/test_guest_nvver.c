@@ -235,22 +235,39 @@ devices(void)
 	mk("proc/driver/nvidia/gpus");
 	proc = dir("proc");
 	said[0] = '\0';
-	tally_check(gnv_devices(proc, nodes, GNV_NODES_MAX) == -1 &&
+	tally_check(gnv_devices(proc, nodes, GNV_NODES_MAX, 0) == -1 &&
 	    lines() == 1,
 	    "devices: no GPU listed: refused, one line");
 	mk("proc/driver/nvidia/gpus/0000:00:02.0");
 	said[0] = '\0';
-	n = gnv_devices(proc, nodes, GNV_NODES_MAX);
+	n = gnv_devices(proc, nodes, GNV_NODES_MAX, 0);
 	tally_check(n == 3 && strcmp(nodes[0].name, "nvidiactl") == 0 &&
 	    nodes[0].major == 195 && nodes[0].minor == 255 &&
 	    strcmp(nodes[1].name, "nvidia-modeset") == 0 &&
 	    nodes[1].minor == 254 && strcmp(nodes[2].name, "nvidia0") == 0 &&
 	    nodes[2].major == 195 && nodes[2].minor == 0 && said[0] == '\0',
 	    "devices: the control, modeset and one GPU's, major 195");
+	said[0] = '\0';
+	tally_check(gnv_devices(proc, nodes, GNV_NODES_MAX, 1) == 3 &&
+	    lines() == 1 && strstr(said, "no uvm device files") != NULL &&
+	    gnv_uvm_nodes(nodes, 3) == 0,
+	    "devices: compute with no nvidia-uvm device: the three, one line");
+	put("proc/devices", "Character devices:\n  1 mem\n195 nvidia-modeset\n"
+	    "195 nvidia\n195 nvidiactl\n235 nvidia-nvlink\n510 nvidia-uvm\n"
+	    "\nBlock devices:\n  7 nvidia\n");
+	said[0] = '\0';
+	n = gnv_devices(proc, nodes, GNV_NODES_MAX, 1);
+	tally_check(n == 5 && strcmp(nodes[3].name, "nvidia-uvm") == 0 &&
+	    nodes[3].major == 510 && nodes[3].minor == 0 &&
+	    strcmp(nodes[4].name, "nvidia-uvm-tools") == 0 &&
+	    nodes[4].major == 510 && nodes[4].minor == 1 &&
+	    gnv_uvm_nodes(nodes, n) == 2 && said[0] == '\0',
+	    "devices: compute: uvm's two after them, major 510, minors 0 and 1");
+	n = gnv_devices(proc, nodes, GNV_NODES_MAX, 0);
 	put("proc/devices", "Character devices:\n  1 mem\n\nBlock devices:\n"
 	    "195 nvidia\n");
 	said[0] = '\0';
-	tally_check(gnv_devices(proc, nodes, GNV_NODES_MAX) == -1 &&
+	tally_check(gnv_devices(proc, nodes, GNV_NODES_MAX, 0) == -1 &&
 	    lines() == 1,
 	    "devices: nvidia only a block device's name: refused, one line");
 	(void)close(proc);
@@ -464,7 +481,7 @@ main(void)
 {
 	char	cmd[128];
 
-	tally_plan(31);
+	tally_plan(33);
 	printf("=== test_guest_nvver ===\n");
 	(void)snprintf(top, sizeof(top), "%s/swmnv.XXXXXX",
 	    getenv("TMPDIR") != NULL ? getenv("TMPDIR") : "/tmp");

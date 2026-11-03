@@ -233,10 +233,12 @@ struct swm_color {
 
 /*
  * What a VM takes a held GPU for, session_gpu (match SESSION_GPU_* in
- * session.h): none, or its desktop drawn on it.  Compute is refused.
+ * session.h): none, its desktop drawn on it, or that and computing on it
+ * (doc/design-gpu-compute.md, decision 1).
  */
 #define SWM_SESSION_GPU_NONE		0
 #define SWM_SESSION_GPU_GRAPHICS	1
+#define SWM_SESSION_GPU_COMPUTE		2
 
 /* What a session reaches, session_net (match SESSION_REACH_* in session.h). */
 #define SWM_SESSION_NET_NONE		1

@@ -195,6 +195,25 @@ share_cmdline_gid(const char *line)
 }
 
 /*
+ * The GPU for computing: the token "swm_gpu=compute", whole, at the line
+ * start or after a space; any other value of the token, or none, is
+ * graphics alone.  1 or 0.
+ */
+int
+gpu_cmdline_compute(const char *line)
+{
+	const char	*p;
+
+	if (line == NULL)
+		return (0);
+	p = cmdline_token(line, "swm_gpu=");
+	if (p == NULL || strncmp(p, "compute", 7) != 0)
+		return (0);
+	p += 7;
+	return (*p == '\0' || *p == ' ' || *p == '\n');
+}
+
+/*
  * The share's sessions: the token "swm_share_peers=<name:uid,...>",
  * whole, at the line start or after a space, shorter than len and a list
  * session_peers_ok takes, copied to out.  0, or -1 with out "" when

@@ -3534,7 +3534,8 @@ session_bus_launch(struct swm_session *ss)
 		bs->cfg.sclass = SESSION_CLASS_NONE;
 	bs->cfg.resume = ss->resume;
 	bs->cfg.gpu_use = ss->gpu == SWM_SESSION_GPU_GRAPHICS ?
-	    SESSION_GPU_GRAPHICS : SESSION_GPU_NONE;
+	    SESSION_GPU_GRAPHICS : ss->gpu == SWM_SESSION_GPU_COMPUTE ?
+	    SESSION_GPU_COMPUTE : SESSION_GPU_NONE;
 	/*
 	 * Translate the reach explicitly.  SWM_SESSION_NET_* and
 	 * SESSION_REACH_* agree numerically today, but so did the mount

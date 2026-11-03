@@ -122,6 +122,7 @@
 
 #define MODULES_LIST	"/modules.list"
 #define MODULES_GPU	"/modules.gpu"	/* NVIDIA's, with the archive */
+#define MODULES_COMPUTE	"/modules.compute"	/* uvm, on the word */
 #define MODULES_KERNEL	"/modules.kernel"
 #define MODULES_BUF	4096
 #define MODULE_PASSES	4
@@ -947,12 +948,12 @@ mesa_bind(int mesa)
  * firmware the kernel driver's version, the compositor's libraries in
  * the root, then the driver's device files the user's, and the GPU's
  * primary node, which NVIDIA's EGL opens for a Wayland client
- * (ggpu_cards).  gnv, the archive's compositor, back when
- * all of it holds; else closed, said, and -1: the agent draws, with
- * pixman.
+ * (ggpu_cards); with compute, uvm's two device files too, said.  gnv,
+ * the archive's compositor, back when all of it holds; else closed,
+ * said, and -1: the agent draws, with pixman.
  */
 static int
-nv_ready(int gnv, const struct guest_user *u)
+nv_ready(int gnv, const struct guest_user *u, int compute)
 {
 	struct gnv_node	nodes[GNV_NODES_MAX];
 	char		ver[GNV_VERSION_MAX], line[GNV_LINE];
@@ -964,7 +965,7 @@ nv_ready(int gnv, const struct guest_user *u)
 	if (proc >= 0 && root >= 0 && dev >= 0 &&
 	    gnv_check(proc, root, ver, sizeof(ver)) == 0 &&
 	    gnv_loads(gnv) == 0 &&
-	    (n = gnv_devices(proc, nodes, GNV_NODES_MAX)) > 0 &&
+	    (n = gnv_devices(proc, nodes, GNV_NODES_MAX, compute)) > 0 &&
 	    gnv_nodes(dev, nodes, n, (uid_t)u->uid, (gid_t)u->gid) == 0)
 		ok = 0;
 	if (ok == 0 && (dri = open("/dev/dri", O_RDONLY | O_DIRECTORY |
@@ -995,6 +996,11 @@ nv_ready(int gnv, const struct guest_user *u)
 	(void)snprintf(line, sizeof(line), "gpu: NVIDIA's stack %s: %d "
 	    "device files, the compositor the archive's\n", ver, n);
 	guest_say(line);
+	if (compute && gnv_uvm_nodes(nodes, n) > 0) {
+		(void)snprintf(line, sizeof(line), "gpu: compute: uvm, %d "
+		    "device files\n", gnv_uvm_nodes(nodes, n));
+		guest_say(line);
+	}
 	return (gnv);
 }
 
@@ -2931,7 +2937,7 @@ guest_init(void)
 	uint32_t		dns, ntp[NET_NTP_MAX];
 	pid_t			pid;
 	int			oldroot, switched, logp[2], fd, mesa, dri, gfx;
-	int			fw, fwkept = 0, newroot, gnv, nv = 1;
+	int			fw, fwkept = 0, newroot, gnv, nv = 1, compute;
 
 	(void)mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
 	/*
@@ -2993,9 +2999,15 @@ guest_init(void)
 	fw = oldroot >= 0 && mesa < 0 ? gfw_take(oldroot) : -1;
 	/* With it, the compositor on NVIDIA's stack, held as the firmware. */
 	gnv = fw >= 0 ? gnv_take(oldroot) : -1;
-	/* And NVIDIA's kernel driver, the blob's modules; then no more. */
+	/*
+	 * And NVIDIA's kernel driver, the blob's modules, uvm's with it on
+	 * the session's word; then no more.
+	 */
+	compute = fw >= 0 && gpu_cmdline_compute(cmdline);
 	if (fw >= 0)
 		modules_load(MODULES_GPU);
+	if (compute)
+		modules_load(MODULES_COMPUTE);
 	modules_shut();
 	switched = gfx == GFX_ROLE_NONE ? root_switch() : 0;
 	if (switched < 0)
@@ -3064,7 +3076,7 @@ guest_init(void)
 	if (mesa >= 0)
 		mesa_bind(mesa);
 	if (gnv >= 0 && nv)
-		gnv = nv_ready(gnv, &u);
+		gnv = nv_ready(gnv, &u, compute);
 
 	/* Lift the fd/process ceilings before the compositor and its apps
 	 * are forked, so they inherit an init's headroom, not PID 1's floor. */

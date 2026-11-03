@@ -470,10 +470,12 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 				ss->gpu = SWM_SESSION_GPU_NONE;
 			else if (strcasecmp(value, "graphics") == 0)
 				ss->gpu = SWM_SESSION_GPU_GRAPHICS;
+			else if (strcasecmp(value, "compute") == 0)
+				ss->gpu = SWM_SESSION_GPU_COMPUTE;
 			else {
 				ALLOCSTR(emsg,
-				    "invalid gpu: %s (none|graphics; "
-				    "compute not yet)", value);
+				    "invalid gpu: %s (none|graphics|compute)",
+				    value);
 				return (1);
 			}
 			break;

@@ -38,7 +38,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=28
+PLAN=29
 
 [ $# -eq 1 ] || { echo "usage: test_vmm_args.sh swm-vmm" >&2; exit 1; }
 VMM=$1
@@ -73,6 +73,7 @@ refused() {
 : > "$WORK/c"
 TOGETHER="-C, -V and -A go together"
 refused "-V without -C or -A" "$TOGETHER" -V 8
+refused "-U without the GPU" "-U needs the GPU" -U
 refused "-C and -V without -A" "$TOGETHER" -C 7 -V 8
 refused "-A alone" "$TOGETHER" -A "$FN"
 refused "-A with nine functions" "-A $NINE: more than 8 functions" \

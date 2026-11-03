@@ -430,7 +430,8 @@ test_world_sessions(void)
 	    streq(ans.world[0].gpu, "graphics") &&
 	    streq(ans.world[1].gpu, "none") && streq(ans.vm[0].gpu, "none") &&
 	    streq(ans.vm[1].gpu, "graphics") &&
-	    !parses(D W4 V1 "world_session_gpu[vm1] = compute\n") &&
+	    parses(D W4 V1 "world_session_gpu[vm1] = compute\n") &&
+	    !parses(D W4 V1 "world_session_gpu[vm1] = cuda\n") &&
 	    !parses(D W4 V1 "world_session_kind[vm1] = container\n"
 	    "world_session_gpu[vm1] = graphics\n") &&
 	    !parses(D W4 "world_gpu[ab] = graphics\n") &&

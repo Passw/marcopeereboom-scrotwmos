@@ -3224,6 +3224,14 @@ test_bus_argv(void)
 		    strcmp(argv[i], "-R") != 0 && strcmp(argv[i], "-E") != 0,
 		    "bus argv: a VM with a whole GPU is given no -G, -R or -E");
 	ASSERT(i == 37, "bus argv: a whole GPU's argv checked to its end");
+	/* For computing too: -U after the functions, the one more. */
+	cfg.gpu_use = SESSION_GPU_COMPUTE;
+	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
+	    strcmp(argv[19], "-A") == 0 && strcmp(argv[21], "-U") == 0 &&
+	    strcmp(argv[22], "-s") == 0 && strcmp(argv[36], "-c") == 0 &&
+	    argv[38] == NULL,
+	    "bus argv: compute adds -U after -A, within the argv");
+	cfg.gpu_use = SESSION_GPU_NONE;
 	ASSERT(session_bus_fds(&cfg, keep) == 9 &&
 	    keep[5] == 16 && keep[6] == 17,
 	    "bus fds: the bus, three files, /dev/kvm, a container and a "
@@ -3886,11 +3894,22 @@ test_template(void)
 	    strstr(errbuf, "session_gpu is only for a vm") != NULL,
 	    "session_gpu: refused on a container");
 	default_config(&cfg);
+	cfg.kind = SESSION_KIND_CONTAINER;
+	cfg.gpu_use = SESSION_GPU_COMPUTE;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "session_gpu is only for a vm") != NULL,
+	    "session_gpu: compute refused on a container");
+	default_config(&cfg);
 	cfg.kind = SESSION_KIND_VM;
-	cfg.gpu_use = SESSION_GPU_GRAPHICS + 1;
+	cfg.gpu_use = SESSION_GPU_COMPUTE;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == 0,
+	    "session_gpu: compute on a vm validates");
+	default_config(&cfg);
+	cfg.kind = SESSION_KIND_VM;
+	cfg.gpu_use = SESSION_GPU_COMPUTE + 1;
 	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1 &&
 	    strstr(errbuf, "unsupported session_gpu") != NULL,
-	    "session_gpu: a value past graphics (compute) refused");
+	    "session_gpu: a value past compute refused");
 
 	default_config(&cfg);
 	cfg.kind = SESSION_KIND_VM;

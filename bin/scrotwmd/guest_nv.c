@@ -415,15 +415,15 @@ gnv_major(int proc, const char *name)
 }
 
 int
-gnv_devices(int proc, struct gnv_node *nodes, size_t max)
+gnv_devices(int proc, struct gnv_node *nodes, size_t max, int compute)
 {
 	DIR		*d;
 	struct dirent	*e;
-	unsigned int	 major;
+	unsigned int	 major, uvm;
 	size_t		 n = 0, gpus = 0;
 	int		 fd;
 
-	if (max < 2 || (major = gnv_major(proc, "nvidia")) == 0) {
+	if (max < 4 || (major = gnv_major(proc, "nvidia")) == 0) {
 		gnv_say("no NVIDIA device files", "no nvidia in /proc/"
 		    GNV_DEVICES, 0);
 		return (-1);
@@ -439,7 +439,7 @@ gnv_devices(int proc, struct gnv_node *nodes, size_t max)
 		if (e->d_name[0] != '.')
 			gpus++;
 	(void)closedir(d);
-	if (gpus == 0 || gpus > GNV_GPUS_MAX || gpus + 2 > max) {
+	if (gpus == 0 || gpus > GNV_GPUS_MAX || gpus + 4 > max) {
 		gnv_say("no NVIDIA device files", gpus == 0 ? "no GPU in /proc/"
 		    GNV_GPUS : "more GPUs than GNV_GPUS_MAX", 0);
 		return (-1);
@@ -456,7 +456,31 @@ gnv_devices(int proc, struct gnv_node *nodes, size_t max)
 		nodes[n].major = major;
 		nodes[n].minor = (unsigned int)(n - 2);
 	}
+	if (!compute)
+		return ((int)n);
+	if ((uvm = gnv_major(proc, "nvidia-uvm")) == 0) {
+		gnv_say("no uvm device files", "compute asked, no nvidia-uvm "
+		    "in /proc/" GNV_DEVICES, 0);
+		return ((int)n);
+	}
+	(void)strlcpy(nodes[n].name, "nvidia-uvm", sizeof(nodes[n].name));
+	nodes[n].major = uvm;
+	nodes[n++].minor = GNV_UVM_MINOR;
+	(void)strlcpy(nodes[n].name, "nvidia-uvm-tools", sizeof(nodes[n].name));
+	nodes[n].major = uvm;
+	nodes[n++].minor = GNV_UVM_TOOLS_MINOR;
 	return ((int)n);
+}
+
+int
+gnv_uvm_nodes(const struct gnv_node *nodes, int n)
+{
+	int	i, c = 0;
+
+	for (i = 0; i < n; i++)
+		if (strncmp(nodes[i].name, "nvidia-uvm", 10) == 0)
+			c++;
+	return (c);
 }
 
 int

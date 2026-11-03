@@ -191,9 +191,13 @@ session_reach_net(int reach)
 #define SESSION_CLASS_NONE	0
 #define SESSION_CLASS_TEMPLATE	1
 
-/* What a VM takes a held GPU for (session_gpu): none, or its desktop. */
+/*
+ * What a VM takes a held GPU for (session_gpu): none, its desktop, or
+ * that and computing (uvm and its nodes, doc/design-gpu-compute.md).
+ */
 #define SESSION_GPU_NONE	0
 #define SESSION_GPU_GRAPHICS	1
+#define SESSION_GPU_COMPUTE	2
 
 /* Mount flags.  0 is invalid (catches uninitialized). */
 #define SESSION_MOUNT_RW	1

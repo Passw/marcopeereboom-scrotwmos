@@ -68,6 +68,13 @@ int	share_cmdline_peers(const char *line, char *out, size_t len);
 int	share_cmdline_present(const char *line);
 
 /*
+ * Whether the machine's GPU is for computing too: the token
+ * swm_gpu=compute, whole (doc/design-gpu-compute.md, decision 1).  The
+ * guest inserts nvidia-uvm and makes its nodes only when this is set.
+ */
+int	gpu_cmdline_compute(const char *line);
+
+/*
  * The machine's net role, from swm_net=<role>, which only the trunk's
  * VMM (-T) writes: NET_ROLE_NONE when absent, NET_ROLE_TRUNK for
  * "trunk", -1 for anything else (the guest powers off).  The words are

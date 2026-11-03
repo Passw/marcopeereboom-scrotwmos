@@ -178,11 +178,12 @@ void	plan_pkgs(const char *pdef, const char *repo, char **pk, char **apps);
 #define PLAN_GPU_NVIDIA	2	/* NVIDIA's among them */
 int	plan_gpu(const char *sys);
 /*
- * Whether a VM takes the held GPU of a box plan_gpu calls box, on the
+ * Whether a VM takes the held GPU of a box plan_gpu calls box, and for
+ * what (none, graphics, compute; def the choice offered), on the
  * answer: into *v (the caller frees), with the nvidia set added to *pk
  * (pk NULL: a root already filled) where the box needs it.
  */
-void	plan_ask_gpu(int box, int on, char **v, char **pk);
+void	plan_ask_gpu(int box, const char *def, char **v, char **pk);
 /* A held GPU's menu. */
 extern const char *const	answer_gpu_menu[];
 /*

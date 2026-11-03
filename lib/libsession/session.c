@@ -1837,11 +1837,13 @@ session_config_validate(const struct session_config *cfg,
 	}
 	/* A held GPU goes only to a VM that asks for it (session_gpu). */
 	if (cfg->gpu_use != SESSION_GPU_NONE &&
-	    (cfg->gpu_use != SESSION_GPU_GRAPHICS ||
+	    ((cfg->gpu_use != SESSION_GPU_GRAPHICS &&
+	    cfg->gpu_use != SESSION_GPU_COMPUTE) ||
 	    cfg->kind != SESSION_KIND_VM)) {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen,
-			    cfg->gpu_use == SESSION_GPU_GRAPHICS ?
+			    cfg->gpu_use == SESSION_GPU_GRAPHICS ||
+			    cfg->gpu_use == SESSION_GPU_COMPUTE ?
 			    "session_gpu is only for a vm session" :
 			    "unsupported session_gpu %d", cfg->gpu_use);
 		return (-1);
@@ -3945,6 +3947,9 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 			return (-1);
 		argv[ac++] = (char *)"-A";
 		argv[ac++] = (char *)cfg->vfio_fns;
+		/* For computing too: the guest hears it and makes uvm's nodes. */
+		if (cfg->gpu_use == SESSION_GPU_COMPUTE)
+			argv[ac++] = (char *)"-U";
 	}
 	/*
 	 * The pinned share dirfd the VMM roots its FUSE server on, and the
