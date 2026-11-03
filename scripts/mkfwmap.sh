@@ -15,16 +15,19 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 # mkfwmap.sh -- the device table swmtool picks firmware by (firmware.h):
-# from the host kernel's modules.builtin.modinfo, every built-in driver
-# that declares firmware (MODULE_FIRMWARE), its firmware names and the
-# device ids it claims (MODULE_DEVICE_TABLE's aliases), as C.  The host
-# kernel has no modules, so its drivers are all there; the installer's
-# kernel is the host's config and adds none that ask for firmware.  Only
+# from the host kernel's and the net VM kernel's modules.builtin.modinfo,
+# every built-in driver that declares firmware (MODULE_FIRMWARE), its
+# firmware names and the device ids it claims (MODULE_DEVICE_TABLE's
+# aliases), as C.  Neither kernel has modules, so their drivers are all
+# there; the net VM's carry the NICs it is given whole
+# while the installer's are the host's
+# and the net VM's.  Only
 # device ids are kept ("<bus>:...", acpi*: and dmi*: too): a driver that
 # claims no device is one every machine takes (none since cfg80211,
 # which asked regulatory.db, left the dom0).
 #
 # usage: sh scripts/mkfwmap.sh <modules.builtin.modinfo> <release> <out.c>
+#            [<modules.builtin.modinfo> ...]
 #        sh scripts/mkfwmap.sh -e <out.c>     an empty table: swmtool
 #                                             built without the kernel
 set -eu
@@ -56,9 +59,12 @@ if [ "${1:-}" = -e ]; then
 	emit "" "$T" "$2"
 	exit 0
 fi
-[ $# -eq 3 ] || die "usage: mkfwmap.sh <modules.builtin.modinfo> <release> <out.c>"
+[ $# -ge 3 ] || die "usage: mkfwmap.sh <modules.builtin.modinfo> <release> <out.c> [<modules.builtin.modinfo> ...]"
 IN=$1 REL=$2 OUT=$3
-[ -s "$IN" ] || die "no $IN (make kernel-host)"
+shift 3
+for _f in "$IN" "$@"; do
+	[ -s "$_f" ] || die "no $_f (make kernel)"
+done
 case $REL in '' | *[!A-Za-z0-9._+-]*) die "release '$REL'" ;; esac
 
 T=$(mktemp)
@@ -66,7 +72,7 @@ trap 'rm -f "$T"' EXIT
 # "mod.key=value", NUL-separated.  Keep the firmware drivers' firmware and
 # alias lines; a value with anything C or the matcher would read
 # otherwise is refused, not escaped.
-tr '\0' '\n' < "$IN" | awk -F= '
+cat "$IN" "$@" | tr '\0' '\n' | awk -F= '
 	{ dot = index($1, "."); if (dot == 0) next
 	  mod = substr($1, 1, dot - 1); key = substr($1, dot + 1)
 	  val = substr($0, length($1) + 2) }
@@ -81,7 +87,7 @@ if grep -q -v -E '^[af] [A-Za-z0-9_]+ [][A-Za-z0-9_.*?:/+,-]+$' "$T"; then
 	grep -v -E '^[af] [A-Za-z0-9_]+ [][A-Za-z0-9_.*?:/+,-]+$' "$T" | head -3 >&2
 	die "a name or alias it will not put in C"
 fi
-[ "$(grep -c '^f ' "$T")" -gt 0 ] || die "no driver declares firmware in $IN"
+[ "$(grep -c '^f ' "$T")" -gt 0 ] || die "no driver declares firmware in $IN $*"
 emit "$REL" "$T" "$OUT"
 echo "mkfwmap: $(grep -c '^f ' "$T") firmware names," \
     "$(grep -c '^a ' "$T") device ids, kernel $REL -> $OUT"

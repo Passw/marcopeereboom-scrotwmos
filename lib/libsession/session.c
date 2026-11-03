@@ -33,6 +33,7 @@
 #include "lib/libsession/net_ntp.h"
 #include "lib/libsession/sysfs.h"
 #include "lib/libdigest/sha256.h"
+#include "lib/libkeys/keys.h"		/* KEYS_FIRMWARE_CPIO_MAX */
 #include "vmm/vgpu_wire.h"			/* GFX_NOFILE */
 
 #include <arpa/inet.h>
@@ -3725,8 +3726,9 @@ session_rootfs_ok(int pin, const struct session_config *cfg, char *errbuf,
  * bound: the guest's kernel unpacks it into the guest's RAM before PID
  * 1 could refuse it.  The native-context overlay only on native context,
  * within NCTX_MESA_MAX; the GSP firmware only to a VM with a whole GPU
- * (vfio_group, which has no -G), within GPU_FW_MAX.  Venus and no GPU
- * get neither.
+ * (vfio_group, which has no -G), within GPU_FW_MAX; the machine's
+ * firmware to the trunk with its NICs, within KEYS_FIRMWARE_CPIO_MAX.
+ * Venus and no GPU get neither.
  */
 static int
 archive_given(const struct session_config *cfg)
@@ -3735,6 +3737,10 @@ archive_given(const struct session_config *cfg)
 
 	if (fstat(cfg->initrd_fd, &st) != 0 || !S_ISREG(st.st_mode))
 		return (0);
+	/* The trunk's: its NICs' firmware (mon_netfw.h), beside its NICs. */
+	if (cfg->net == SESSION_NET_TRUNK)
+		return (cfg->vfio_group[0] > 0 &&
+		    st.st_size <= (off_t)KEYS_FIRMWARE_CPIO_MAX);
 	if (cfg->kind == SESSION_KIND_VM && cfg->net != SESSION_NET_TRUNK &&
 	    cfg->vfio_group[0] > 0)
 		return (st.st_size <= (off_t)GPU_FW_MAX);

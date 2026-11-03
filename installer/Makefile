@@ -127,20 +127,23 @@ $(OBJDIR):
 	mkdir -p $@
 
 # The device table firmware.c picks by (firmware.h), from the host
-# kernel's build (scripts/mkfwmap.sh): made again every make, replaced only
+# kernel's build and the net VM kernel's (scripts/mkfwmap.sh): made again every make, replaced only
 # when its bytes change.  No host build: an empty table, and swmtool says
 # so -- unless FWMAP_REQUIRE (the release's and the media's swmtool), which
 # must have it.
 FWMAP_KOBJ = $(BUILDDIR)/kernel/obj/host
+FWMAP_NETVM = $(BUILDDIR)/kernel/obj/netvm
 FWMAP_C = $(B)/fwmap.c
 $(FWMAP_C): fwmap-stamp | $(OBJDIR)
-	@if [ -s $(FWMAP_KOBJ)/modules.builtin.modinfo ]; then \
+	@if [ -s $(FWMAP_KOBJ)/modules.builtin.modinfo ] && \
+	    [ -s $(FWMAP_NETVM)/modules.builtin.modinfo ]; then \
 		sh ../scripts/mkfwmap.sh $(FWMAP_KOBJ)/modules.builtin.modinfo \
 		    "$$(cat $(FWMAP_KOBJ)/include/config/kernel.release)" \
-		    $@.new >/dev/null; \
+		    $@.new $(FWMAP_NETVM)/modules.builtin.modinfo >/dev/null; \
 	elif [ -n "$(FWMAP_REQUIRE)" ]; then \
-		echo "swmtool: no $(FWMAP_KOBJ)/modules.builtin.modinfo" \
-		    "(make kernel-host): no device table" >&2; exit 1; \
+		echo "swmtool: no $(FWMAP_KOBJ) or $(FWMAP_NETVM)" \
+		    "modules.builtin.modinfo (make kernel kernel-host): no" \
+		    "device table" >&2; exit 1; \
 	else \
 		sh ../scripts/mkfwmap.sh -e $@.new; \
 	fi

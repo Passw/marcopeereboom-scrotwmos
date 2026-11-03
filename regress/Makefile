@@ -62,7 +62,7 @@ TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_ga
 	$(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_keys_place $(B)/test_firmware \
 	$(B)/test_media_key
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
-SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_net_dns $(B)/test_net_time $(B)/test_swap_part $(B)/test_swm_ntp $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_mon_gfx $(B)/test_mon_gfxvm $(B)/test_mon_screen $(B)/test_mon_log $(B)/test_mon_points $(B)/test_mon_tm $(B)/test_libtt $(B)/test_mon_place_wire $(B)/test_backup_place $(B)/test_backup_wire $(B)/test_points_root $(B)/test_libtt_root $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
+SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_net_dns $(B)/test_net_time $(B)/test_swap_part $(B)/test_swm_ntp $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_mon_gfx $(B)/test_mon_gfxvm $(B)/test_mon_screen $(B)/test_mon_log $(B)/test_mon_netfw $(B)/test_mon_points $(B)/test_mon_tm $(B)/test_libtt $(B)/test_mon_place_wire $(B)/test_backup_place $(B)/test_backup_wire $(B)/test_points_root $(B)/test_libtt_root $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
 NET_DHCP = $(B)/net_dhcp_run $(B)/dhcp_serve $(B)/ntp_serve $(B)/ntp_launch $(B)/test_dhcp_link $(B)/test_net_dhcp_wire
 SCROTWMD_TESTS = $(B)/test_shm_alloc $(B)/test_gkms
 ISOLATION_TESTS = $(B)/test_isolation
@@ -383,6 +383,11 @@ $(B)/test_mon_sync: private CFLAGS += $(UBSAN)
 $(B)/test_mon_log: ../lib/libsession/mon_log.c $(LIBCOMPAT) \
     ../lib/libsession/mon_log.h
 $(B)/test_mon_log: private CFLAGS += $(UBSAN)
+
+# The trunk's firmware archive: a tree's files as the stub lays them.
+$(B)/test_mon_netfw: ../lib/libsession/mon_netfw.c ../lib/libdigest/sha256.c \
+    ../lib/libsession/mon_netfw.h $(LIBKEYS) $(LIBCOMPAT)
+$(B)/test_mon_netfw: private CFLAGS += $(UBSAN)
 
 $(B)/test_mon_tm: ../lib/libsession/mon_tm.c ../lib/libsession/mon_points.c \
     ../lib/libsession/dmcrypt.c ../lib/libsession/sysfs.c \
@@ -1791,6 +1796,7 @@ SUITES = test_tally \
 	test_mon_gfxvm \
 	test_mon_screen \
 	test_mon_log \
+	test_mon_netfw \
 	test_mon_points \
 	test_panel_gate \
 	test_f11_screen \
@@ -2264,6 +2270,12 @@ $(OK)/test_mon_screen: $(B)/test_mon_screen | $(OK)
 $(OK)/test_mon_log: $(B)/test_mon_log | $(OK)
 	@echo "=== Running test_mon_log ==="
 	@$(B)/test_mon_log
+	@echo ""
+	@touch $@
+
+$(OK)/test_mon_netfw: $(B)/test_mon_netfw | $(OK)
+	@echo "=== Running the trunk's firmware archive tests ==="
+	@$(B)/test_mon_netfw
 	@echo ""
 	@touch $@
 

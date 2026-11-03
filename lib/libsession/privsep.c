@@ -48,6 +48,7 @@
 #include "lib/libsession/mon_place.h"
 #include "lib/libsession/mon_tm.h"
 #include "lib/libsession/mon_scrub.h"
+#include "lib/libsession/mon_netfw.h"
 #include "lib/libsession/mon_warm.h"
 #include "lib/libsession/mon_sync.h"
 #include "lib/libsession/monitor_keys.h"
@@ -6825,6 +6826,10 @@ monitor_trunk_tick(void)
 		} else {
 			monitor_trunk_nics(&cfg);
 			if (cfg.vfio_group[0] > 0) {
+				/* Their firmware, the machine's (mon_netfw.h). */
+				if (mon_netfw_open("/lib/firmware", &cfg, errbuf,
+				    sizeof(errbuf)) == 0 && errbuf[0] != '\0')
+					warnx("trunk: no firmware: %s", errbuf);
 				cfg.net_dns = privsep_dns;
 				memcpy(cfg.net_ntp, privsep_ntp.a,
 				    sizeof(cfg.net_ntp));

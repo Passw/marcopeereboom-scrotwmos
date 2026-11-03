@@ -8267,6 +8267,24 @@ test_vfio_config(void)
 		k += keep[i] == 9 || keep[i] == 10 || keep[i] == 12;
 	ASSERT(ok && k == 3, "vfio config: the trunk's -C 9 -V 10 -V 12 -A, "
 	    "the three kept");
+	/* Its NICs' firmware (mon_netfw.h): -i and -I, only with them. */
+	g = b;
+	ASSERT((g.initrd_fd = memfd_create("netfw", MFD_CLOEXEC)) > 2 &&
+	    write(g.initrd_fd, "070701", 6) == 6, "a firmware archive");
+	(void)strlcpy(g.initrd_hash, "ab", sizeof(g.initrd_hash));
+	ASSERT(session_bus_argv(&g, argv, buf, sizeof(buf)) == 0,
+	    "vfio config: the trunk's argv with its firmware");
+	for (i = 0, k = 0; argv[i] != NULL; i++)
+		k += (strcmp(argv[i], "-i") == 0) +
+		    (strcmp(argv[i], "-I") == 0 && argv[i + 1] == g.initrd_hash);
+	g.vfio_container = g.vfio_group[0] = g.vfio_group[1] = 0;
+	g.vfio_fns = NULL;
+	ASSERT(k == 2 && session_bus_argv(&g, argv, buf, sizeof(buf)) == 0,
+	    "vfio config: the trunk's firmware archive, -i and -I");
+	for (i = 0, k = 0; argv[i] != NULL; i++)
+		k += strcmp(argv[i], "-i") == 0;
+	ASSERT(k == 0, "vfio config: no NIC, no firmware archive");
+	(void)close(g.initrd_fd);
 	g = b;
 	g.vfio_group[1] = 10;
 	ok = vfio_refused(&g);
