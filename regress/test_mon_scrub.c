@@ -1631,6 +1631,14 @@ test_pick(void)
 	(void)mkfile(sysr, "power/mem_sleep", "[s2idle] deep\n");
 	check(mon_scrub_sleep_kills(&box, sysr) == -1,
 	    "sleep: a GPU in a guest, s2idle: it stays powered");
+	ok = !mon_scrub_sleep_cuts(sysr);
+	(void)mkfile(sysr, "power/mem_sleep", "s2idle [deep]\n");
+	ok = ok && mon_scrub_sleep_cuts(sysr);
+	fn[0].cls = 0x020000;
+	check(ok && mon_scrub_sleep_kills(&box, sysr) == -1,
+	    "sleep: deep cuts a card's power, s2idle not; a NIC in use is "
+	    "the trunk's, which the monitor ends first: never a refusal");
+	fn[0].cls = 0x030000;
 	memset(&o, 0, sizeof(o));
 	o.hand = GPU_HAND_PROBING;
 	world();
@@ -1845,7 +1853,7 @@ test_f9(void)
 int
 main(void)
 {
-	tally_plan(123);
+	tally_plan(124);
 	printf("the monitor's GPU hand-off:\n");
 	test_routine();
 	test_probe();

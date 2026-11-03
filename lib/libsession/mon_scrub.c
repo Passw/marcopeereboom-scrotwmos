@@ -505,17 +505,12 @@ mon_scrub_hand_ok(uint8_t state, int guest)
 }
 
 int
-mon_scrub_sleep_kills(const struct dev_box *box, const char *sysroot)
+mon_scrub_sleep_cuts(const char *sysroot)
 {
 	char	path[PATH_MAX], buf[64];
-	size_t	g;
 	ssize_t	n = -1;
 	int	fd;
 
-	for (g = 0; g < box->ng && box->g[g].hand != GPU_HAND_IN_USE; g++)
-		;
-	if (g == box->ng)
-		return (-1);
 	(void)snprintf(path, sizeof(path), "%s/power/mem_sleep", sysroot);
 	if ((fd = open(path, O_RDONLY | O_CLOEXEC)) >= 0) {
 		n = read(fd, buf, sizeof(buf) - 1);
@@ -524,8 +519,21 @@ mon_scrub_sleep_kills(const struct dev_box *box, const char *sysroot)
 	if (n > 0) {
 		buf[n] = '\0';
 		if (strstr(buf, "[s2idle]") != NULL)
-			return (-1);
+			return (0);
 	}
+	return (1);
+}
+
+int
+mon_scrub_sleep_kills(const struct dev_box *box, const char *sysroot)
+{
+	size_t	g;
+
+	for (g = 0; g < box->ng && (box->g[g].hand != GPU_HAND_IN_USE ||
+	    gpu_is_net(&box->fn[box->g[g].fi])); g++)
+		;
+	if (g == box->ng || !mon_scrub_sleep_cuts(sysroot))
+		return (-1);
 	return ((int)g);
 }
 

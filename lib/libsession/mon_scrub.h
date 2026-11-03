@@ -148,10 +148,16 @@ void	mon_scrub_init(struct mon_scrub *, const struct mon_scrub_ops *,
 int	mon_scrub_hand_ok(uint8_t state, int guest);
 
 /*
- * The GPU a sleep would kill, or -1.  Suspend-to-idle leaves a card in a
+ * Whether a sleep cuts a card's power: suspend-to-idle leaves a card in a
  * guest powered (kernel/patches/0013); any other sleep cuts it, and the
- * guest cannot be told.  So a GPU in use counts unless <sysroot>/power/
- * mem_sleep has s2idle selected.
+ * guest cannot be told.  1 unless <sysroot>/power/mem_sleep has s2idle
+ * selected.
+ */
+int	mon_scrub_sleep_cuts(const char *sysroot);
+/*
+ * The GPU a sleep would kill, or -1: one in use in a guest, when the
+ * sleep cuts its power.  A NIC in use is the trunk's, which the monitor
+ * ends before such a sleep and starts again after it.
  */
 int	mon_scrub_sleep_kills(const struct dev_box *, const char *sysroot);
 

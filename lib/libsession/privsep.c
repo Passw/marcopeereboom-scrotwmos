@@ -409,6 +409,7 @@ static void	monitor_gfxvm_end(const char *why);
 static int	monitor_trunk_can_run(void);
 static void	monitor_gfx_find(void);
 static void	monitor_trunk_nics_end(int status);
+static void	monitor_trunk_gone(int status, uint32_t code, int raise);
 
 /*
  * The trunk's VMM, or a VM's vmm-gfx, is a file the operator's tree may
@@ -2403,6 +2404,45 @@ handle_device(int ctl_fd)
 	return (send_status(ctl_fd, no ? 1 : 0));
 }
 
+/* How long the trunk's end may take before a sleep that cuts its NICs. */
+#define MONITOR_SLEEP_TRUNK_MS	10000
+
+/*
+ * Before a sleep that cuts a card's power (mon_scrub_sleep_cuts): the
+ * trunk, if it holds NICs, ended and reaped here, by its pid -- its NICs
+ * to the hold, none in use across the sleep -- and raised to no glass, as
+ * the sleep is the user's.  The tick starts the next after the wake, once
+ * its NICs are at rest again, and the plan is replayed.  0, or -1 when it
+ * was not reaped in MONITOR_SLEEP_TRUNK_MS (its end left to the loop).
+ */
+static int
+monitor_trunk_sleep_end(void)
+{
+	struct timespec	 ts = { 0, 10 * 1000 * 1000 };
+	pid_t		 pid = monitor_trunk.pid, w = 0;
+	uint32_t	 code;
+	int		 status, ms;
+
+	if (pid == -1 || monitor_trunk_nic[0] < 0)
+		return (0);
+	monitor_trunk_kill("ends for the sleep, which cuts its NICs' power");
+	for (ms = 0; ms < MONITOR_SLEEP_TRUNK_MS; ms += 10) {
+		if ((w = waitpid(pid, &status, WNOHANG)) == pid ||
+		    (w == -1 && errno != EINTR))
+			break;
+		(void)nanosleep(&ts, NULL);
+	}
+	if (w != pid) {
+		warnx("trunk: pid %d not reaped in %d ms", (int)pid,
+		    MONITOR_SLEEP_TRUNK_MS);
+		return (-1);
+	}
+	code = net_trunk_reaped(&monitor_trunk, pid, status,
+	    (uint64_t)monitor_now_ms());
+	monitor_trunk_gone(status, code, 0);
+	return (0);
+}
+
 /*
  * SLEEP: "mem" to
  * /sys/power/state, which returns on the wake; the machine chooses what
@@ -2412,7 +2452,9 @@ handle_device(int ctl_fd)
  * never sleeps the host it runs on.  No body; the reply is a status, or
  * the error.  The relay is bound before the write, so what the kernel
  * says of a resume's devices while userspace is frozen waits in its
- * socket, and runs MONITOR_WAKE_MS after the wake.
+ * socket, and runs MONITOR_WAKE_MS after the wake.  A GPU
+ * in a guest refuses a sleep that cuts its power; the trunk's NICs end
+ * with the trunk first (monitor_trunk_sleep_end).
  */
 static int
 handle_sleep(int ctl_fd)
@@ -2429,6 +2471,13 @@ handle_sleep(int ctl_fd)
 		(void)snprintf(err, sizeof(err), "sleep refused: this box's "
 		    "sleep cuts the power of %s, in a VM",
 		    devs.fn[devs.g[g].fi].addr);
+		warnx("monitor: %s", err);
+		send_error(ctl_fd, err);
+		return (0);
+	}
+	if (mon_scrub_sleep_cuts("/sys") && monitor_trunk_sleep_end() != 0) {
+		(void)strlcpy(err, "sleep refused: the net VM did not end",
+		    sizeof(err));
 		warnx("monitor: %s", err);
 		send_error(ctl_fd, err);
 		return (0);
@@ -3695,6 +3744,32 @@ monitor_trunk_capped(void)
 		    (uint64_t)monitor_now_ms());
 }
 
+/*
+ * The trunk reaped, its VMM's raw wait status, code its end's alert
+ * (net_trunk_reaped): said; raised to the glass when raise -- at the
+ * longest wait, said once, only a hostile or filtered end still -- and
+ * its restarts come to the longest wait; its NICs to the hold, its
+ * cgroup gone, every slot freed.  The tick starts the next.
+ */
+static void
+monitor_trunk_gone(int status, uint32_t code, int raise)
+{
+	if (WIFSIGNALED(status))
+		warnx("trunk: killed by signal %d", WTERMSIG(status));
+	else
+		warnx("trunk: exited %d", WEXITSTATUS(status));
+	if (raise && (!monitor_trunk.rs.cap_said || alert_rank(code) >= 2))
+		mon_async_raise(&monitor_alerts, code, ALERT_OBJ_NONE,
+		    MON_ASYNC_NAME_NONE, (uint64_t)monitor_now_ms());
+	monitor_out_close(&monitor_trunk_out);
+	monitor_trunk_nics_end(status);
+	if (raise)
+		monitor_trunk_capped();
+	(void)session_cleanup(NET_TRUNK_NAME);
+	/* A fresh net VM holds nothing: no slot waits. */
+	monitor_held_free_all();
+}
+
 /* Reap dead session children, clean up their cgroups. */
 static void
 reap_sessions(void)
@@ -3724,27 +3799,7 @@ reap_sessions(void)
 			continue;
 		if ((code = net_trunk_reaped(&monitor_trunk, pid, status,
 		    (uint64_t)monitor_now_ms())) != 0) {
-			if (WIFSIGNALED(status))
-				warnx("trunk: killed by signal %d",
-				    WTERMSIG(status));
-			else
-				warnx("trunk: exited %d", WEXITSTATUS(status));
-			/*
-			 * Its end to the glass -- at the longest wait,
-			 * said once, only a hostile or filtered end still --
-			 * and its restarts come to the longest wait.
-			 */
-			if (!monitor_trunk.rs.cap_said ||
-			    alert_rank(code) >= 2)
-				mon_async_raise(&monitor_alerts, code,
-				    ALERT_OBJ_NONE, MON_ASYNC_NAME_NONE,
-				    (uint64_t)monitor_now_ms());
-			monitor_out_close(&monitor_trunk_out);
-			monitor_trunk_nics_end(status);
-			monitor_trunk_capped();
-			(void)session_cleanup(NET_TRUNK_NAME);
-			/* A fresh net VM holds nothing: no slot waits. */
-			monitor_held_free_all();
+			monitor_trunk_gone(status, code, 1);
 			continue;	/* the tick starts the next */
 		}
 		/* The gfx VM's VMM or a slot's vmm-gfx (monitor_gfxvm_reaped). */

@@ -24,13 +24,15 @@
  *   A  the monitor sleeps, the kernel enters S3, wakes from S3, and the
  *      monitor is awake (4 rows);
  *   B  the monitor's resume, after the wake, exactly once;
- *   C  the net VM's carrier up again, its count one past the count
- *      before the sleep, then the lease holds (2 rows);
- *   D  one "trunk: started" in the whole log: the trunk lived through it;
+ *   C  a new trunk given qemu's NIC whole after the resume (S3 cut its
+ *      power: the old trunk ended first, its NIC through the hold), then
+ *      the net VM's lease (2 rows);
+ *   D  the trunk ended for the sleep, before the monitor sleeps, and two
+ *      "trunk: started" in the log, one each side of it;
  *   E  qemu_console's exit 0, and a keyshot after the wake that is not
  *      one color (2 rows);
  *   F  after the wake, no RCU stall and no soft lockup, in the dom0 or
- *      the net VM, whose carrier line (C) proves its log is there: a
+ *      the net VM, whose lease line (C) proves its log is there: a
  *      sleep of SLEEP_S, past the stall timeout, with a clock that must
  *      not jump (kvm-clock: the host KVM marks each vCPU stopped).
  *
@@ -74,8 +76,9 @@
 #define RE_WAKING	"Waking up from system sleep state S3"
 #define RE_AWAKE	"monitor: awake"
 #define RE_RESUME	"monitor: a resume"
-#define RE_CARRIER	"carrier up again \\([0-9]+, count [0-9]+\\)"
-#define RE_LEASE	"the lease holds"
+#define RE_ENDS		"trunk: pid [0-9]+ ends for the sleep"
+#define RE_GIVEN	"trunk: 0000:00:10\\.0 given whole"
+#define RE_LEASE	"net: dhcp: [a-z0-9]+ 10\\.0\\.2\\.15/24"
 #define RE_TRUNK	"trunk: started"
 #define RE_STALL	"detected (expedited )?stalls? on CPUs|self-detected stall|" \
 			"soft lockup"
@@ -185,21 +188,6 @@ ppm_varied(const char *path)
 	return (rv);
 }
 
-/* The count in a carrier line at offset at, or -1. */
-static long
-carrier_count(struct e2e_log *l, long at)
-{
-	char		 line[512];
-	const char	*p;
-
-	if (at < 0)
-		return (-1);
-	e2e_log_line(l, at, line, sizeof(line));
-	if ((p = strstr(line, "count ")) == NULL)
-		return (-1);
-	return (strtol(p + 6, NULL, 10));
-}
-
 /* The first match past the line at prev, or -1 when prev is none. */
 static long
 after(struct e2e_log *l, const char *re, long prev)
@@ -227,8 +215,8 @@ run(const char *qc, const char *img, const char *user, const char *pass,
 	static char	 pathenv[4096], passenv[256];
 	char		*envp[] = { pathenv, passenv, NULL };
 	const char	*argv[] = {
-		qc, "--img", img, "--nvme-disk", "--net",
-		"--ovmf", ovmf, "--vars", varsp, "--s3",
+		qc, "--img", img, "--nvme-disk", "--net", "--nic", "e1000e",
+		"--viommu", "--ovmf", ovmf, "--vars", varsp, "--s3",
 		"--mem", "3072",
 		"--expect", "username: ", "--send", user,
 		"--expect", "password: ", "--send-env", "SWM_TEST_PASS",
@@ -238,8 +226,8 @@ run(const char *qc, const char *img, const char *user, const char *pass,
 		"--want", "PM: suspend entry (deep)",
 		"--want", "monitor: awake",
 		"--want", "monitor: a resume",
-		"--want", "carrier up again",
-		"--want", "the lease holds",
+		"--want", "ends for the sleep",
+		"--want", "given whole",
 		NULL
 	};
 	struct e2e_child	 c;
@@ -309,8 +297,8 @@ main(int argc, char *argv[])
 {
 	struct e2e_log	 l;
 	const char	*qc, *img, *user, *pass, *ovmf, *vars;
-	long		 s, p, w, a, r, c, h, at, before, m;
-	int		 rc, v, ok;
+	long		 s, p, w, a, r, c, h, at;
+	int		 rc, v;
 
 	tally_plan(PLAN);
 	e2e_signals();
@@ -384,26 +372,22 @@ main(int argc, char *argv[])
 		tally_detail("%s after it, %d in the log",
 		    r >= 0 ? "one" : "none", v);
 
-	/* C: the carrier's count one past the sleep's, then the lease. */
-	before = -1;
-	for (at = e2e_log_find(&l, RE_CARRIER, 0); at >= 0 &&
-	    (s < 0 || at < s); at = after(&l, RE_CARRIER, at))
-		before = carrier_count(&l, at);
-	if (s < 0)
-		before = -1;
-	c = after(&l, RE_CARRIER, r);
-	m = carrier_count(&l, c);
-	ok = c >= 0 && m >= 0 && (before < 0 || m == before + 1);
-	if (!tally_check(ok, "C: the net VM's carrier up again after the "
-	    "resume, count %ld (%ld before the sleep)", m, before))
-		show(&l, c);
+	/* C: after the wake, a trunk given its NIC again, then its lease. */
+	c = after(&l, RE_GIVEN, r);
+	if (!tally_check(c >= 0, "C: a new trunk given its NIC after the "
+	    "resume"))
+		tally_detail("no \"%s\" after it", RE_GIVEN);
 	h = after(&l, RE_LEASE, c);
-	if (!tally_check(h >= 0, "C: then the lease holds"))
+	if (!tally_check(h >= 0, "C: then the net VM's lease"))
 		tally_detail("no \"%s\" after it", RE_LEASE);
 
-	/* D: the trunk was never started again. */
+	/* D: the trunk ended before the sleep; two in the log, one each. */
+	at = e2e_log_find(&l, RE_ENDS, 0);
 	v = e2e_log_count(&l, RE_TRUNK, 0);
-	tally_check(v == 1, "D: one \"trunk: started\" in the log (%d)", v);
+	if (!tally_check(at >= 0 && s >= 0 && at < s && v == 2, "D: the "
+	    "trunk ended for the sleep, before it; two \"trunk: started\" "
+	    "(%d)", v))
+		show(&l, at);
 
 	/* E: qemu_console's verdict and the screen after the wake. */
 	if (!tally_check(rc == 0, "E: qemu_console exits 0 (%d)", rc))
@@ -412,9 +396,9 @@ main(int argc, char *argv[])
 	tally_check(v == 1, "E: the keyshot after the wake is not one color"
 	    " (%s)", v == 1 ? "varied" : v == 0 ? "one color" : "unreadable");
 
-	/* F: no stall after the wake; C's line proves the net VM's log. */
+	/* F: no stall after the wake; C's lease proves the net VM's log. */
 	at = w < 0 ? -1 : e2e_log_find(&l, RE_STALL, (size_t)w);
-	if (!tally_check(w >= 0 && c >= 0 && at < 0, "F: no RCU stall or "
+	if (!tally_check(w >= 0 && h >= 0 && at < 0, "F: no RCU stall or "
 	    "soft lockup after a %s s sleep", SLEEP_S))
 		show(&l, at);
 
