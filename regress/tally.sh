@@ -331,9 +331,37 @@ guest_blob() {
 # every directory above it up to / must let others through: a 0700
 # home is a skip, not a confusing boot failure.  (Not sudo -u: a box's
 # sudoers may forbid an arbitrary uid.)  $WORKDIR keeps the tool's log.
+# A scratch directory of this run's, $1.<pid>.XXXXXX, the pid the
+# script's: sweep_dead takes one only once its run is gone.
+run_dir() {
+	mktemp -d "$1.$$.XXXXXX"
+}
+
+# What a run killed outright (no trap fires on -9) left at $1.<pid>.*,
+# each its mount gone first, by sudo as a root run's may be root's; a
+# live run's never, another checkout's or this one's.  One named without
+# a pid, as before run_dir, only a day old.
+sweep_dead() {
+	for _sd in "$1".*; do
+		[ -e "$_sd" ] || continue
+		_sp=${_sd#"$1".}
+		_sp=${_sp%%.*}
+		case $_sp in
+		'' | *[!0-9]*)
+			[ -n "$(find "$_sd" -maxdepth 0 -mmin +1440)" ] ||
+			    continue ;;
+		*)
+			[ ! -d "/proc/$_sp" ] || continue ;;
+		esac
+		sudo -n umount "$_sd" 2>/dev/null ||
+		    sudo -n umount -l "$_sd" 2>/dev/null
+		sudo -n rm -rf -- "$_sd" 2>/dev/null
+	done
+}
+
 guest_disk() {
 	mkdir -p "$ROOT/build/regress"
-	VOLDIR=$(mktemp -d "$ROOT/build/regress/$1.XXXXXX")
+	VOLDIR=$(run_dir "$ROOT/build/regress/$1")
 	DISK="$VOLDIR/disk.img"
 	sudo -n sh "$ROOT/scripts/mkvolume.sh" "$ROOTFS" "$DISK" 4G \
 	    > "$WORKDIR/mkvolume.log" 2>&1 || {

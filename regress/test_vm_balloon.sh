@@ -92,13 +92,11 @@ cgroup_guard
 guest_blob
 
 # A SIGKILL'd prior run (the trap cannot fire on -9) leaves a root-owned
-# WORKDIR; sweep with sudo so a root subdir cannot be stranded.
-for _d in /tmp/swm-vmballoon.*; do
-	[ -e "$_d" ] && sudo -n rm -rf "$_d" 2>/dev/null
-done
-rm -rf "$ROOT"/build/regress/swm-vmballoon.* 2>/dev/null || true
+# WORKDIR; a live run's kept.
+sweep_dead /tmp/swm-vmballoon
+sweep_dead "$ROOT/build/regress/swm-vmballoon"
 
-WORKDIR=$(mktemp -d /tmp/swm-vmballoon.XXXXXX)
+WORKDIR=$(run_dir /tmp/swm-vmballoon)
 [ -n "$WORKDIR" ] && [ -d "$WORKDIR" ] || exit 1
 LOG="$WORKDIR/wm.log"
 SERIAL="$WORKDIR/serial.log"

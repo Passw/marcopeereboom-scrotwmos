@@ -168,9 +168,10 @@ trap 'exit 1' INT TERM HUP
 # on (the sockets stay there: sun_path is short).  Both legs boot it,
 # so the count leg 2 reads is the one leg 1 wrote.
 mkdir -p "$ROOT/build/regress"
-# A run killed outright leaves its four gigabytes behind; sweep them.
-rm -rf "$ROOT"/build/regress/swm-vm.*
-VOLDIR=$(mktemp -d "$ROOT/build/regress/swm-vm.XXXXXX")
+# A run killed outright leaves its four gigabytes behind; sweep them,
+# never a live run's.
+sweep_dead "$ROOT/build/regress/swm-vm"
+VOLDIR=$(run_dir "$ROOT/build/regress/swm-vm")
 DISK="$VOLDIR/disk.img"
 DISK2="$VOLDIR/disk2.img"
 SUDO_RAN=1

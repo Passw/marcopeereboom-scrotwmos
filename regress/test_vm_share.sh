@@ -83,21 +83,17 @@ getent group "$SHGID" >/dev/null 2>&1 && skip "gid $SHGID is a real host group"
 
 guest_blob
 
-# Sweep what a SIGKILL'd prior run (the trap cannot fire on -9) may have
-# stranded: a mounted root tmpfs and its dir, and old volume dirs.  Do it
-# before making new ones so a leak cannot accumulate across crashes.
-for _d in /tmp/swm-srv-share.*; do
-	[ -d "$_d" ] || continue
-	sudo -n umount "$_d" 2>/dev/null || sudo -n umount -l "$_d" 2>/dev/null
-	sudo -n rm -rf "$_d" 2>/dev/null
-done
-rm -rf /tmp/swm-vmshare.* 2>/dev/null || true
-rm -rf "$ROOT"/build/regress/swm-vmshare.* 2>/dev/null || true
+# What a SIGKILL'd prior run (the trap cannot fire on -9) stranded: a
+# mounted root tmpfs and its dir, and old volume dirs; a live run's
+# kept.  Before making new ones, so a leak cannot accumulate.
+sweep_dead /tmp/swm-srv-share
+sweep_dead /tmp/swm-vmshare
+sweep_dead "$ROOT/build/regress/swm-vmshare"
 
 # Short runtime dir (AF_UNIX sun_path is 108 bytes); the disk on a real
 # fs under build/, the share on a small tmpfs so a guest write can
 # overflow it and earn a host-side ENOSPC the guest could not foresee.
-WORKDIR=$(mktemp -d /tmp/swm-vmshare.XXXXXX)
+WORKDIR=$(run_dir /tmp/swm-vmshare)
 [ -n "$WORKDIR" ] && [ -d "$WORKDIR" ] || exit 1
 LOG="$WORKDIR/wm.log"
 SERIAL="$WORKDIR/serial.log"
@@ -133,7 +129,7 @@ trap 'exit 1' INT TERM HUP
 # before the chmod), group == share_gid -- what the monitor demands.  A
 # host-seeded file the guest must read; a directory the guest cannot
 # write into (root-owned, not group-writable) for the guest-side denial.
-SHARE=$(sudo -n mktemp -d /tmp/swm-srv-share.XXXXXX) || skip "cannot make share dir"
+SHARE=$(sudo -n mktemp -d /tmp/swm-srv-share.$$.XXXXXX) || skip "cannot make share dir"
 sudo -n mount -t tmpfs -o size=1M,mode=2775,gid="$SHGID" tmpfs "$SHARE" ||
     skip "cannot mount tmpfs share"
 MOUNTED=1
