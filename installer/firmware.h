@@ -21,14 +21,14 @@
  * modalias under /sys/bus/ is matched against the device table
  * (firmware_map, mkfwmap.sh), the dom0 kernel's built-in drivers that
  * declare firmware, with the ids they claim; a driver that claims none
- * (cfg80211) is every machine's.  Each such driver's names are taken, as
- * its package ships them; with them, this CPU's early microcode.  They come
- * from Void's packages on the install's repo (signatures checked by
- * xbps), installed into an empty scratch root that has no shell, so no
- * package script runs, and only the files named are read out.  The
- * result is keys_firmware_rec's plaintext, which provision seals as
- * KEYS_BLOB_FIRMWARE.  v0.0.1: what the install can fetch; an offline
- * image that ships firmware is v0.0.2.
+ * is every machine's (the dom0 has none since cfg80211 left it).  Each
+ * such driver's names are taken, as its package ships them; with them,
+ * this CPU's early microcode.  They come from Void's packages on the
+ * install's repo (signatures checked by xbps), installed into an empty
+ * scratch root that has no shell, so no package script runs, and only the
+ * files named are read out.  The result is keys_firmware_rec's
+ * plaintext, which provision seals as KEYS_BLOB_FIRMWARE.  v0.0.1: what
+ * the install can fetch; an offline image that ships firmware is v0.0.2.
  */
 
 #ifndef _FIRMWARE_H_

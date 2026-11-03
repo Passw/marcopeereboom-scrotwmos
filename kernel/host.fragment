@@ -361,6 +361,15 @@ CONFIG_USB_NET_AX88179_178A=y
 CONFIG_USB_NET_CDCETHER=y
 CONFIG_USB_NET_CDC_NCM=y
 
+# No radio.  The base's Wi-Fi core (cfg80211, mac80211) carries no card
+# driver here and no firmware, so it drives nothing; it is a parser
+# every transmitter in range reaches before any key, in the TCB.  Wi-Fi
+# is the net VM's, card and stack.
+# WLAN selects WIRELESS, so both go.  The installer is this kernel and has
+# no Wi-Fi either; a Wi-Fi step on the stick states its own.
+# CONFIG_WLAN is not set
+# CONFIG_WIRELESS is not set
+
 # The machine's firmware (KEYS_BLOB_FIRMWARE, served by the stub as an
 # initrd): Void ships it zstd'd (name.fw.zst), and the installer lays it
 # down as shipped; the loader takes the .zst when the plain name is not

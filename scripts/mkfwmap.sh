@@ -21,8 +21,8 @@
 # kernel has no modules, so its drivers are all there; the installer's
 # kernel is the host's config and adds none that ask for firmware.  Only
 # device ids are kept ("<bus>:...", acpi*: and dmi*: too): a driver that
-# claims no device (cfg80211, for regulatory.db) is one every machine
-# takes.
+# claims no device is one every machine takes (none since cfg80211,
+# which asked regulatory.db, left the dom0).
 #
 # usage: sh scripts/mkfwmap.sh <modules.builtin.modinfo> <release> <out.c>
 #        sh scripts/mkfwmap.sh -e <out.c>     an empty table: swmtool

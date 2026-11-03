@@ -320,19 +320,18 @@ decoy_ram_why() {
 # the engine ended under a running dom0: a death.
 # <boot log>: the machine's firmware, fetched at the install and served by
 # the stub first in the initrd: every world's config names it, so the stub
-# says nothing, and the dom0's kernel finds what qemu's devices ask for --
-# cfg80211's regulatory.db, always asked, and its signature, which takes
-# it.  The dom0's lines only: a VM's guest kernel ("vmm <pid>| ") has its
-# own, and no firmware.
+# says nothing, and the dom0's kernel finds whatever a device asks for.
+# qemu's devices ask for none since the dom0 lost cfg80211 (its
+# regulatory.db was every machine's), so on qemu this proves no firmware
+# missing, not one served; a served name is metal's to show.  The dom0's
+# lines only: a VM's guest kernel ("vmm <pid>| ") has its own.
 fw_why() {
 	grep -aq 'FIRMWARE FAILED' "$1" &&
 	    { echo "the stub refused the firmware"; return; }
 	tr -d '\r' < "$1" | grep -avE '^(\[[ 0-9.]*\] )?vmm [0-9]+\| ' > "$W/fw.log"
-	grep -aqE 'Direct firmware load for regulatory\.db(\.p7s)? failed' \
-	    "$W/fw.log" &&
-	    { echo "the dom0 has no firmware (regulatory.db)"; return; }
-	grep -aq 'cfg80211: loaded regulatory.db is malformed' "$W/fw.log" &&
-	    echo "the dom0's regulatory.db did not check"
+	_m=$(grep -aoE 'Direct firmware load for [^ ]+ failed' "$W/fw.log" |
+	    head -1)
+	[ -z "$_m" ] || echo "the dom0 has no firmware: $_m"
 }
 
 # <boot log>: the stub named the image's ESP as the boot partition, and
@@ -1038,7 +1037,7 @@ boot_world() {
 			magick "$_s" "${_s%.ppm}.png" 2>/dev/null
 		done
 	fi
-	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, $_net, the firmware served, ${_swp:-swap on}, lock denied then granted, IOMMU strict, swmdata from the boot disk${OTHER_DISK:+, another install's left}${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network, ab's container and two VMs share /share by name, chmod and chgrp as Unix over both, vm3 not in it has no route, a point of the home taken as it mounts and read back, the end drawn, F9 shows a held second GPU by doc/gpu.md's row, F12's change saved, no value logged}${_f12c:+, F12's setting back after the first slot's power off}"
+	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, $_net, no firmware missing, ${_swp:-swap on}, lock denied then granted, IOMMU strict, swmdata from the boot disk${OTHER_DISK:+, another install's left}${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network, ab's container and two VMs share /share by name, chmod and chgrp as Unix over both, vm3 not in it has no route, a point of the home taken as it mounts and read back, the end drawn, F9 shows a held second GPU by doc/gpu.md's row, F12's change saved, no value logged}${_f12c:+, F12's setting back after the first slot's power off}"
 }
 
 esp_small || { echo "verify-appliance-usb: cannot copy the ESP keys" >&2; exit 1; }
