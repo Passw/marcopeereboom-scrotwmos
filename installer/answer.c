@@ -408,6 +408,11 @@ const char *const	answer_essentials[] = {
 	"grim",
 	/* the software GL runtime apps need, and TLS roots */
 	"mesa-dri", "ca-certificates",
+	/*
+	 * base-container's tar has gzip alone; a .zst, which is what the
+	 * world hands around, needs the zstd it execs.
+	 */
+	"zstd",
 	NULL
 };
 

@@ -195,11 +195,12 @@ void_session() {
 	# the X server the session's own scrotwmd starts for X11 clients:
 	# chromium and other apps default to X11 and expect a $DISPLAY, so
 	# without it they die with "Missing X server".  Wayland stays the
-	# native path; this is the pinch X11 falls back to.
+	# native path; this is the pinch X11 falls back to.  zstd: base-
+	# container's tar has gzip alone, and a .zst needs the zstd it execs.
 	# shellcheck disable=SC2086
 	xbps-install -S $HOST_REPOS -r "$TARGET" -y \
 	    bash loksh foot wmenu dbus wlroots0.20 terminus-font dejavu-fonts-ttf \
-	    xorg-server-xwayland xwayland-satellite
+	    xorg-server-xwayland xwayland-satellite zstd
 }
 
 void_apps() {
@@ -374,7 +375,7 @@ ubuntu_session() {
 	# so the menu and the shell for an ubuntu guest are the operator's
 	# to supply (the ubuntu session config uses /bin/bash).  Best-effort.
 	chroot "$TARGET" env DEBIAN_FRONTEND=noninteractive \
-	    apt-get -y install foot fonts-terminus fonts-dejavu-core dbus || \
+	    apt-get -y install foot fonts-terminus fonts-dejavu-core dbus zstd || \
 	    echo "mkrootfs: warn: some ubuntu session essentials missing"
 }
 

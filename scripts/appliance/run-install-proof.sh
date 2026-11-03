@@ -339,8 +339,8 @@ if [ "$BASE" = byol ]; then
 	    'ls "$1"/var/db/dhcpcd/*.lease' sh "$R"
 	check "the login is marco, with bash" grep -q "^marco:.*:/bin/bash$" \
 	    "$R/etc/passwd"
-	check "the session essentials: bash, loksh, foot, wmenu, grim" \
-	    has bash ksh foot wmenu grim
+	check "the session essentials: bash, loksh, foot, wmenu, grim, zstd" \
+	    has bash ksh foot wmenu grim zstd
 	check "the shell set: tmux, vim, git, rg" has tmux vim git rg
 	check "the rescue set: cryptsetup, ddrescue, nvme, parted" \
 	    has cryptsetup ddrescue nvme parted
