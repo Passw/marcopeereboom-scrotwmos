@@ -387,11 +387,14 @@ static const struct {
 	    "jq zip unzip psmisc procps-ng pciutils usbutils tree ripgrep" },
 	/*
 	 * A VM given a whole NVIDIA GPU: NVIDIA's user side (nvidia, its
-	 * kernel side kept out by ROOT_NVIDIA_IGNORE), nouveau's if that is
-	 * not the guest kernel's version, and what the compositor links.
+	 * kernel side kept out by ROOT_NVIDIA_IGNORE; nvidia-smi and
+	 * libcuda are its), nouveau's if that is not the guest kernel's
+	 * version, what the compositor links, and nvtop, the card watched
+	 * (doc/design-gpu-compute.md, decision 3: 212 KB; the OpenCL ICD,
+	 * 83 MB, and the toolkit stay out, a home's if wanted).
 	 */
 	{ "nvidia",		"nvidia mesa-vulkan-nouveau linux-firmware-nvidia "
-	    "wlroots0.20 fontconfig xkeyboard-config" },
+	    "wlroots0.20 fontconfig xkeyboard-config nvtop" },
 };
 
 /* The session essentials (install.h): world roots and byol both. */

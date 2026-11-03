@@ -231,7 +231,9 @@ void_apps() {
 	# kernel headers, and the firmware, which the VM gets signed beside
 	# its kernel (gpu-fw).  It is in nonfree, which the host's
 	# repositories must name; on a VM with no NVIDIA GPU it is unused.
-	# golang is deliberately not here.
+	# nvtop watches the card;
+	# nvidia-smi, the nvidia package's, is extracted with its JSON
+	# files below.  golang is deliberately not here.
 	#
 	# Chromium runs with NO flags -- `chromium` bare.  It defaults to X11
 	# and the session's own Xwayland (scrotwmd starts it; see the
@@ -263,13 +265,14 @@ void_apps() {
 	xbps-install -S $HOST_REPOS -r "$TARGET" -y \
 	    chromium firefox gvim tmux mesa-dri mesa vulkan-loader \
 	    ca-certificates galculator mousepad \
-	    iputils curl vim binutils nvidia-libs
+	    iputils curl vim binutils nvidia-libs nvtop
 	# NVIDIA's JSON files: glvnd's EGL vendor, EGL's GBM and Wayland
-	# external platforms, Vulkan's ICD and layer.  Void ships them only
-	# in the nvidia meta-package, beside nvidia-dkms (above), so that
-	# package is downloaded, not installed, at nvidia-libs' own version,
-	# and its JSON files alone extracted into the root.  Without them
-	# glvnd finds no NVIDIA EGL, GBM no NVIDIA backend, Vulkan no ICD.
+	# external platforms, Vulkan's ICD and layer; and nvidia-smi.  Void
+	# ships them only in the nvidia meta-package, beside nvidia-dkms
+	# (above), so that package is downloaded, not installed, at
+	# nvidia-libs' own version, and those files alone extracted into the
+	# root.  Without them glvnd finds no NVIDIA EGL, GBM no NVIDIA
+	# backend, Vulkan no ICD.
 	_nvv=$(xbps-query -r "$TARGET" -p pkgver nvidia-libs) ||
 	    die "nvidia-libs not installed"
 	_nvv=${_nvv#nvidia-libs-}
@@ -286,8 +289,9 @@ void_apps() {
 	    ./usr/share/egl/egl_external_platform.d/10_nvidia_wayland.json \
 	    ./usr/share/egl/egl_external_platform.d/15_nvidia_gbm.json \
 	    ./usr/share/vulkan/icd.d/nvidia_icd.json \
-	    ./usr/share/vulkan/implicit_layer.d/nvidia_layers.json ||
-	    die "nvidia-$_nvv: its JSON files not extracted"
+	    ./usr/share/vulkan/implicit_layer.d/nvidia_layers.json \
+	    ./usr/bin/nvidia-smi ||
+	    die "nvidia-$_nvv: its JSON files and nvidia-smi not extracted"
 	rm -rf "$_nvc"
 }
 

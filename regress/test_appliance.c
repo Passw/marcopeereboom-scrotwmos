@@ -5654,7 +5654,7 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		    INSTALL_REPO_DEFAULT " -R " INSTALL_REPO_DEFAULT
 		    "/nonfree nvidia mesa-vulkan-nouveau "
 		    "linux-firmware-nvidia wlroots0.20 fontconfig "
-		    "xkeyboard-config\n";
+		    "xkeyboard-config nvtop\n";
 
 		(void)strlcpy(smnt, store, sizeof(smnt));
 		if ((sl = strrchr(smnt, '/')) != NULL)
