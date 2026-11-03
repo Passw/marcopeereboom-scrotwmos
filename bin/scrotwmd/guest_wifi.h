@@ -20,10 +20,11 @@
 /*
  * guest_wifi -- the net VM's supplicant, its PID 1's
  * #open-devroute): started on the Wi-Fi card when the net VM has one,
- * chrooted to an empty directory with NET_ADMIN and NET_RAW alone, its
- * output never read (it names networks); its control socket asked to
- * scan, its scans and its link sent to the agent (net_agent_wifi), the
- * dom0's one choice from the agent made its network.  Nothing here logs
+ * chrooted to an empty directory as _wpa with NET_ADMIN and NET_RAW
+ * alone, its output never read (it names networks); its control socket
+ * asked to scan, its scans and its link sent to the agent
+ * (net_agent_wifi), the dom0's one choice from the agent made its
+ * network.  Nothing here logs
  * an SSID, a scan or a key.
  */
 
@@ -39,6 +40,7 @@
 #define GUEST_WPA_CTRL		"/c"		/* its control dir, in it */
 #define GUEST_WPA_SCAN_MS	30000		/* a scan this often */
 #define GUEST_WPA_RETRY_MS	5000		/* a start after its end */
+#define GUEST_WPA_UID		124		/* _wpa, uid and gid; _ntp 123 */
 
 struct guest_wifi {
 	char			 ifname[IFNAMSIZ];	/* "": no card */

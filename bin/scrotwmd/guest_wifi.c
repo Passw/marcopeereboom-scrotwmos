@@ -57,8 +57,8 @@ guest_wifi_init(struct guest_wifi *w, const char *ifname, int afd)
 
 /*
  * The supplicant, forked and exec'd from the file opened before its
- * chroot: stdio /dev/null, no other descriptor, NET_ADMIN and NET_RAW
- * alone.  In the child, nothing returns.
+ * chroot: stdio /dev/null, no other descriptor, as _wpa (GUEST_WPA_UID)
+ * with NET_ADMIN and NET_RAW alone, held into its exec.  In the child, nothing returns.
  */
 static void
 wpa_start(struct guest_wifi *w, uint64_t now)
@@ -72,8 +72,13 @@ wpa_start(struct guest_wifi *w, uint64_t now)
 
 	w->next = now + GUEST_WPA_RETRY_MS;
 	(void)mkdir("/var", 0755);
-	(void)mkdir(GUEST_WPA_ROOT, 0700);
+	/* Its root: _wpa reaches its directory through it. */
+	(void)mkdir(GUEST_WPA_ROOT, 0755);
+	(void)chmod(GUEST_WPA_ROOT, 0755);
 	(void)mkdir(GUEST_WPA_ROOT GUEST_WPA_CTRL, 0700);
+	/* Its control socket made in its own directory, as _wpa. */
+	(void)chown(GUEST_WPA_ROOT GUEST_WPA_CTRL, GUEST_WPA_UID,
+	    GUEST_WPA_UID);
 	if ((prog = open(GUEST_WPA_PROG, O_RDONLY | O_CLOEXEC)) < 0) {
 		guest_say("net: wifi: no supplicant\n");
 		return;
@@ -91,8 +96,8 @@ wpa_start(struct guest_wifi *w, uint64_t now)
 		    syscall(SYS_close_range, (unsigned int)prog + 1, ~0U,
 		    0U) != 0 || chroot(GUEST_WPA_ROOT) != 0 ||
 		    chdir("/") != 0 ||
-		    session_caps_drop_phase1(WPA_CAPS) != 0 ||
-		    session_caps_drop_phase2(WPA_CAPS) != 0)
+		    session_caps_become(GUEST_WPA_UID, GUEST_WPA_UID, NULL, 0,
+		    WPA_CAPS) != 0)
 			_exit(126);
 		(void)fexecve(prog, argv, envp);
 		_exit(127);
@@ -119,7 +124,10 @@ wpa_socket(const struct guest_wifi *w, const char *name)
 	(void)unlink(me.sun_path);
 	if ((fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0)) == -1)
 		return (-1);
+	/* Its answers come to this socket: _wpa's group may write it. */
 	if (bind(fd, (struct sockaddr *)&me, sizeof(me)) != 0 ||
+	    chown(me.sun_path, 0, GUEST_WPA_UID) != 0 ||
+	    chmod(me.sun_path, 0660) != 0 ||
 	    connect(fd, (struct sockaddr *)&it, sizeof(it)) != 0) {
 		(void)close(fd);
 		return (-1);
