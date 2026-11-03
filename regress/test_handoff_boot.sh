@@ -324,7 +324,8 @@ else
 fi
 has "$OUT/nic.log" "the hold after its guest: to check again" \
     "nic: to check again after its VM, never used for the boot"
-if [ "$(grep -c 'hand-off: taken: ' "$OUT/nic.log")" -eq 2 ]; then
+# Three takes: held for its approval, approved, and again after its VM.
+if [ "$(grep -c 'hand-off: taken: ' "$OUT/nic.log")" -eq 3 ]; then
 	pass "nic: taken again after its VM"
 else
 	fail "nic: taken again after its VM" "$(grep -c \
