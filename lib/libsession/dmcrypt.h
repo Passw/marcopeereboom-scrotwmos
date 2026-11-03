@@ -105,10 +105,12 @@ int	dmcrypt_open(int ifd, const uint8_t *key, size_t keylen,
 	    uint64_t data_offset, const char *node_path, const char *prefix,
 	    struct dmcrypt *dc);
 /*
- * prefix: the name's 4 bytes before its hex, NULL the monitor's "swm-".
- * swmtool open's, in rescue, the monitor reaps as rescue ends: every
- * mapping named so removed, deferred, said, but one keep (non-NULL)
- * answers 1 for, given its name and arg.  0, or -1 said.
+ * prefix: the name's 4 bytes before its tag and hex, NULL the monitor's
+ * "swm-".  swmtool open's, in rescue, the monitor reaps as rescue ends:
+ * every mapping named so with this process tree's tag removed, deferred,
+ * said, but one keep (non-NULL) answers 1 for, given its name and arg.
+ * Another tree's (another monitor's, a test's on the same box) is never
+ * touched.  0, or -1 said.
  */
 #define DMCRYPT_OPEN_PREFIX	"swo-"
 /*
@@ -116,6 +118,14 @@ int	dmcrypt_open(int ifd, const uint8_t *key, size_t keylen,
  * monitor's to remove, a killed child's too.
  */
 #define DMCRYPT_POINT_PREFIX	"swp-"
+/*
+ * The process tree's tag, DMCRYPT_TAG_LEN hex digits in every name it
+ * maps, the one its reap takes: from SWM_DM_TAG when it holds one (the
+ * monitor gives rescue its own, for swmtool open), else random, made at
+ * the first call and kept, so a child forked after has it.  NULL said.
+ */
+#define DMCRYPT_TAG_LEN		8
+const char	*dmcrypt_tag(void);
 int	dmcrypt_reap(const char *prefix, int (*keep)(const char *, void *),
 	    void *arg);
 

@@ -67,6 +67,7 @@
 #define DMCRYPT_KEY_MAX		64	/* aes-256-xts: 512-bit		*/
 #define DMCRYPT_LOOP_MAJOR	7
 #define DMCRYPT_NAME_RND	8	/* random bytes in the dm name	*/
+#define DMCRYPT_TAG_ENV		"SWM_DM_TAG"
 #define DMCRYPT_DEVPATH_MAX	64	/* "/dev/loopN", "/dev/mapper/.."*/
 /* Fixed text of the crypt table around the key + loopdev: cipher, spaces,
  * iv_offset, a 20-digit device offset, and " 1 sector_size:4096", with slack. */
@@ -109,26 +110,61 @@ dm_hdr(struct dm_ioctl *di, uint32_t data_size, uint32_t flags,
 	(void)snprintf(di->name, sizeof(di->name), "%s", name);
 }
 
-/* Fill dc->name with an OPAQUE random device name ("swm-<hex>").  Random so it
- * never collides, and opaque so `dmsetup ls` (any root) learns nothing about
- * which world is mounted. */
-static int
-dmcrypt_name(struct dmcrypt *dc, const char *prefix)
-{
-	static const char	hex[] = "0123456789abcdef";
-	unsigned char		rnd[DMCRYPT_NAME_RND];
-	size_t			i;
+static const char	dmcrypt_hex[] = "0123456789abcdef";
 
-	if (getentropy(rnd, sizeof(rnd)) != 0) {
+/* n random bytes as 2n hex digits at out, no NUL.  0, or -1 said. */
+static int
+dmcrypt_rnd_hex(char *out, size_t n)
+{
+	unsigned char	rnd[DMCRYPT_NAME_RND];
+	size_t		i;
+
+	if (n > sizeof(rnd) || getentropy(rnd, n) != 0) {
 		warn("dmcrypt: getentropy");
 		return (-1);
 	}
-	memcpy(dc->name, prefix != NULL ? prefix : "swm-", 4);
-	for (i = 0; i < sizeof(rnd); i++) {
-		dc->name[4 + 2 * i] = hex[rnd[i] >> 4];
-		dc->name[4 + 2 * i + 1] = hex[rnd[i] & 0x0f];
+	for (i = 0; i < n; i++) {
+		out[2 * i] = dmcrypt_hex[rnd[i] >> 4];
+		out[2 * i + 1] = dmcrypt_hex[rnd[i] & 0x0f];
 	}
-	dc->name[4 + 2 * sizeof(rnd)] = '\0';
+	return (0);
+}
+
+const char *
+dmcrypt_tag(void)
+{
+	static char	tag[DMCRYPT_TAG_LEN + 1];
+	const char	*e;
+
+	if (tag[0] != '\0')
+		return (tag);
+	if ((e = getenv(DMCRYPT_TAG_ENV)) != NULL &&
+	    strlen(e) == DMCRYPT_TAG_LEN &&
+	    strspn(e, dmcrypt_hex) == DMCRYPT_TAG_LEN)
+		memcpy(tag, e, DMCRYPT_TAG_LEN);
+	else if (dmcrypt_rnd_hex(tag, DMCRYPT_TAG_LEN / 2) != 0)
+		return (NULL);
+	tag[DMCRYPT_TAG_LEN] = '\0';
+	return (tag);
+}
+
+/* Fill dc->name with an OPAQUE random device name ("swm-<tag><hex>").  Random
+ * so it never collides, and opaque so `dmsetup ls` (any root) learns nothing
+ * about which world is mounted -- the same leak that sank multi-slot keys.wrap.
+ * The tag is the process tree's (dmcrypt_tag): its reap takes its own. */
+static int
+dmcrypt_name(struct dmcrypt *dc, const char *prefix)
+{
+	const char	*tag;
+
+	if ((tag = dmcrypt_tag()) == NULL)
+		return (-1);
+	memcpy(dc->name, prefix != NULL ? prefix : "swm-", 4);
+	memcpy(dc->name + 4, tag, DMCRYPT_TAG_LEN);
+	if (dmcrypt_rnd_hex(dc->name + 4 + DMCRYPT_TAG_LEN,
+	    DMCRYPT_NAME_RND) != 0)
+		return (-1);
+	dc->name[4 + DMCRYPT_TAG_LEN + 2 * DMCRYPT_NAME_RND] = '\0';
 	return (0);
 }
 
@@ -675,10 +711,13 @@ dmcrypt_reap(const char *prefix, int (*keep)(const char *, void *),
 {
 	struct dirent	*de;
 	DIR		*d;
+	const char	*tag;
 	char		 p[300], name[DM_NAME_LEN];
 	ssize_t		 n;
 	int		 fd, cfd;
 
+	if ((tag = dmcrypt_tag()) == NULL)
+		return (-1);
 	if ((cfd = open("/dev/mapper/control", O_RDWR | O_CLOEXEC)) < 0 ||
 	    (d = opendir("/sys/block")) == NULL) {
 		warn("dmcrypt: reap %s", prefix);
@@ -694,7 +733,8 @@ dmcrypt_reap(const char *prefix, int (*keep)(const char *, void *),
 		n = read(fd, name, sizeof(name) - 1);
 		(void)close(fd);
 		if (n > 0 && (name[n - 1] = '\0', strncmp(name, prefix, 4)) ==
-		    0 && (keep == NULL || !keep(name, arg)) &&
+		    0 && strncmp(name + 4, tag, DMCRYPT_TAG_LEN) == 0 &&
+		    (keep == NULL || !keep(name, arg)) &&
 		    !dm_removing(cfd, name) &&
 		    dm_remove(cfd, name, DM_DEFERRED_REMOVE) == 0)
 			warnx("dmcrypt: %s, left mapped, removed", name);

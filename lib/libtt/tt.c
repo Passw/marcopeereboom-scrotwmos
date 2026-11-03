@@ -3282,7 +3282,9 @@ tt_new(const struct tt_host *host, int points)
 	struct tt	*t;
 	size_t		 i;
 
-	if ((t = calloc(1, sizeof(*t))) == NULL)
+	/* Its mappings' tag, before a child that maps one is forked. */
+	if (dmcrypt_tag() == NULL ||
+	    (t = calloc(1, sizeof(*t))) == NULL)
 		return (NULL);
 	t->host = *host;
 	t->points_conf = points;

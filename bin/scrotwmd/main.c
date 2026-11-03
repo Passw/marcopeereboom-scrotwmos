@@ -1829,6 +1829,8 @@ static const char *env_allowlist[] = {
 	 * cannot leak in from the environment.
 	 */
 	"DBUS_SESSION_BUS_ADDRESS=",
+	/* The monitor's mappings' tag, for rescue's swmtool (dmcrypt_tag). */
+	"SWM_DM_TAG=",
 	/* GPU debug/override (safe — control output, not loading). */
 	"MESA_DEBUG=",
 	"MESA_NO_ERROR=",

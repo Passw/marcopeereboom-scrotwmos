@@ -529,6 +529,7 @@ main(void)
 		(void)snprintf(sys, sizeof(sys), "/sys/dev/block/%u:%u",
 		    major(dc.dev), minor(dc.dev));
 		ok2 = strncmp(dc.name, DMCRYPT_OPEN_PREFIX, 4) == 0 &&
+		    strncmp(dc.name + 4, dmcrypt_tag(), DMCRYPT_TAG_LEN) == 0 &&
 		    dmcrypt_open(open_img_fd(img2), key_a, sizeof(key_a), 0,
 		    node2, NULL, &dc2) == 0;
 		/* The fds go as swmtool's did: the loop keeps the flock. */
@@ -564,6 +565,39 @@ main(void)
 			FAILM("taken the other, or left its own");
 	} else
 		FAILM("the open under the prefix failed");
+
+	/*
+	 * Another process tree's mapping, another monitor's or a test's on
+	 * the same box: its prefix this one's, its tag another.  The reap
+	 * leaves it be.  A zero target, as no key or loop is needed for it.
+	 */
+	TEST("the reap takes its own tag's mappings, never another tree's");
+	{
+		const char	*tag = dmcrypt_tag();
+		char		 other[64], cmd[160], otag[DMCRYPT_TAG_LEN + 1];
+		int		 ok3 = tag != NULL;
+
+		if (ok3) {
+			memcpy(otag, tag, sizeof(otag));
+			otag[0] = otag[0] == 'f' ? '0' : 'f';
+		}
+		(void)snprintf(other, sizeof(other), "%s%s0123456789abcdef",
+		    DMCRYPT_OPEN_PREFIX, ok3 ? otag : "");
+		(void)snprintf(cmd, sizeof(cmd), "dmsetup create %s --table "
+		    "'0 8 zero' >/dev/null 2>&1", other);
+		ok3 = ok3 && system(cmd) == 0 &&
+		    dmcrypt_reap(DMCRYPT_OPEN_PREFIX, NULL, NULL) == 0;
+		(void)snprintf(cmd, sizeof(cmd), "dmsetup info %s >/dev/null "
+		    "2>&1", other);
+		ok3 = ok3 && system(cmd) == 0;
+		(void)snprintf(cmd, sizeof(cmd), "dmsetup remove %s >/dev/null "
+		    "2>&1", other);
+		(void)system(cmd);
+		if (ok3)
+			PASS();
+		else
+			FAILM("another tag's mapping was taken");
+	}
 
 	/*
 	 * A point is mapped from an O_RDONLY fd: it must read as the image

@@ -5105,6 +5105,25 @@ handle_create(int ctl_fd)
 		send_error(ctl_fd, errbuf);
 		goto out_free;
 	}
+	/*
+	 * Rescue's swmtool open maps with this monitor's tag, so the reap as
+	 * rescue ends takes its mappings and no other monitor's: the tag in
+	 * its environment (dmcrypt_tag), after the check, as the monitor's.
+	 */
+	if (privsep_rescue[0] != '\0' && cfg.name != NULL &&
+	    strcmp(cfg.name, privsep_rescue) == 0) {
+		static char	tagenv[sizeof("SWM_DM_TAG=") + DMCRYPT_TAG_LEN];
+		const char	*tag;
+
+		if ((tag = dmcrypt_tag()) == NULL ||
+		    cfg.nenvp >= SESSION_ENV_MAX) {
+			send_error(ctl_fd,
+			    "rescue: no room for its mappings' tag");
+			goto out_free;
+		}
+		(void)snprintf(tagenv, sizeof(tagenv), "SWM_DM_TAG=%s", tag);
+		cfg.envp[cfg.nenvp++] = tagenv;
+	}
 
 	/*
 	 * Reject duplicate session names: a slot holds its name until its
@@ -7696,6 +7715,9 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	/* The hand-off, on the box's held GPUs. */
 	mon_scrub_init(&monitor_scrub, &monitor_scrub_ops, "/sys", "/dev");
 	mon_log_init(&monitor_place_out);
+	/* Its mappings' tag, before a child that maps one is forked. */
+	if (dmcrypt_tag() == NULL)
+		warnx("monitor: no tag for its mappings");
 	if ((monitor_tt = tt_new(&monitor_tt_host, privsep_points)) == NULL)
 		warn("monitor: time travel off");
 	monitor_uplink_open();
