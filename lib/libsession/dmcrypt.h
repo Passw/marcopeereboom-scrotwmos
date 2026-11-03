@@ -29,14 +29,16 @@
  * no libcryptsetup, no libdevmapper).  Cipher is aes-xts-plain64 with the
  * caller's raw key (keys_data_key -> 64 bytes = 512-bit XTS).
  */
+#define DMCRYPT_NAME_MAX	128	/* DM_NAME_LEN */
+#define DMCRYPT_NODE_MAX	1024
 struct dmcrypt {
-	char	name[128];	/* DM device name (DM_NAME_LEN)		*/
+	char	name[DMCRYPT_NAME_MAX];	/* DM device name		*/
 	int	img_fd;		/* the backing image, held for the	*/
 				/* one-writer LOCK_EX flock's life; -1	*/
 	int	loop_fd;	/* held open for the mapping's life; -1	*/
 	int	loop_nr;	/* /dev/loop<nr>, -1 if none		*/
 	dev_t	dev;		/* the dm block device			*/
-	char	node[1024];	/* the block node dmcrypt_open mknod'd	*/
+	char	node[DMCRYPT_NODE_MAX];	/* the block node dmcrypt_open mknod'd	*/
 };
 
 /*

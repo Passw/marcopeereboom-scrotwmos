@@ -237,11 +237,11 @@ struct tt_point {
 	int		killed;
 	uint64_t	by_ms;
 	int		slot;		/* the home it suspends; -1 none */
-	char		dm[128];	/* struct dmcrypt's name */
+	char		dm[DMCRYPT_NAME_MAX];	/* struct dmcrypt's name */
 	char		name[POINTS_NAME_LEN + 1];
 	struct dmcrypt	held;		/* released during the point */
 	int		have_held;
-	char		unresumed[128];	/* a home a resume left suspended */
+	char		unresumed[DMCRYPT_NAME_MAX]; /* a home a resume left suspended */
 	int		dfd;		/* its home's directory, a dup; -1 */
 };
 
@@ -288,8 +288,8 @@ struct tt_lister {
 };
 struct tt_open_out {
 	int		code;		/* 0 done */
-	char		name[128];	/* mapped: "" none */
-	char		node[1024];
+	char		name[DMCRYPT_NAME_MAX];	/* mapped: "" none */
+	char		node[DMCRYPT_NODE_MAX];
 	char		why[96];
 };
 
@@ -435,6 +435,25 @@ tt_owner_set(const struct tt *t, struct tt_owner *o, const struct tt_home *h)
 	o->slot = h != NULL ? (int)(h - t->homes) : -1;
 	(void)strlcpy(o->session, h != NULL ? h->session : "",
 	    sizeof(o->session));
+}
+
+/*
+ * A child's fds: src's n, each dup'd past the monitor's first, then at
+ * 3 to 3 + n - 1 in src's order, every other fd closed.  0, or -1.
+ */
+static int
+tt_fds_place(const int *src, int n)
+{
+	int	h[8], i;
+
+	for (i = 0; i < n; i++)
+		if ((h[i] = fcntl(src[i], F_DUPFD_CLOEXEC, 10)) < 0)
+			return (-1);
+	for (i = 0; i < n; i++)
+		if (dup3(h[i], 3 + i, O_CLOEXEC) != 3 + i)
+			return (-1);
+	closefrom(3 + n);
+	return (0);
 }
 
 /* A job's owner's home, while it is still that session's; NULL else. */
@@ -1596,7 +1615,7 @@ monitor_anchor_fork(struct tt *t, int ch, int sfd, int pfd,
     const struct keys_place_anchor *a)
 {
 	struct keys_place_anchor	na = *a;
-	int				src[3], h[3], i;
+	int				src[3];
 	pid_t				pid;
 
 	if ((pid = fork()) != 0)
@@ -1604,13 +1623,8 @@ monitor_anchor_fork(struct tt *t, int ch, int sfd, int pfd,
 	src[0] = ch;
 	src[1] = sfd;
 	src[2] = pfd;
-	for (i = 0; i < 3; i++)
-		if ((h[i] = fcntl(src[i], F_DUPFD_CLOEXEC, 10)) < 0)
-			_exit(1);
-	for (i = 0; i < 3; i++)
-		if (dup3(h[i], 3 + i, O_CLOEXEC) != 3 + i)
-			_exit(1);
-	closefrom(6);
+	if (tt_fds_place(src, 3) != 0)
+		_exit(1);
 	if (place_anchor_move(4, POINTS_ANCHOR, 5, &na) != 0)
 		_exit(1);
 	_exit(write_exact(3, &na, sizeof(na), NULL) == 0 ? 0 : 1);
@@ -1808,14 +1822,11 @@ monitor_rewrap_fork(struct keys_place *p, const char *pass, int ch)
 {
 	struct monitor_rewrap_out	o;
 	pid_t				pid;
-	int				h;
 
 	if ((pid = fork()) != 0)
 		return (pid);
-	if ((h = fcntl(ch, F_DUPFD_CLOEXEC, 10)) < 0 ||
-	    dup3(h, PLACE_FD_CH, O_CLOEXEC) != PLACE_FD_CH)
+	if (tt_fds_place(&ch, 1) != 0)
 		_exit(1);
-	closefrom(PLACE_FD_CH + 1);
 	memset(&o, 0, sizeof(o));
 	if (keys_place_rekey(p) != 0 ||
 	    keys_place_header(p, pass, o.hdr, sizeof(o.hdr)) != sizeof(o.hdr))
@@ -2276,18 +2287,15 @@ monitor_open_fork(int ch, int dfd, int nsfd, const char *name,
 {
 	struct tt_open_out	o;
 	struct dmcrypt		dc;
-	int			src[3] = { ch, dfd, nsfd }, h[3], i, fd, mfd;
+	int			src[3] = { ch, dfd, nsfd }, fd, mfd;
 	pid_t			pid;
 
 	if ((pid = fork()) != 0)
 		return (pid);
-	for (i = 0; i < 3; i++)
-		if ((h[i] = fcntl(src[i], F_DUPFD_CLOEXEC, 10)) < 0)
-			_exit(1);
-	for (i = 0; i < 3; i++)
-		if (dup3(h[i], OPEN_FD_CH + i, O_CLOEXEC) != OPEN_FD_CH + i)
-			_exit(1);
-	closefrom(OPEN_FD_NS + 1);
+	if (tt_fds_place(src, 3) != 0) {
+		explicit_bzero(key, KEYS_HOME_KEY_LEN);
+		_exit(1);
+	}
 	memset(&o, 0, sizeof(o));
 	o.code = 1;
 	if (name[0] == '\0') {
@@ -2451,20 +2459,8 @@ monitor_open_finish(struct tt *t)
 static int
 tt_path_ok(const char *p)
 {
-	const char	*e;
-	size_t		 n;
-
-	if (strlen(p) >= PATH_MAX || p[0] == '/')
-		return (0);
-	for (; *p != '\0'; p = *e != '\0' ? e + 1 : e) {
-		e = p + strcspn(p, "/");
-		n = (size_t)(e - p);
-		if (n == 0 || (n == 1 && p[0] == '.') ||
-		    (n == 2 && p[0] == '.' && p[1] == '.') ||
-		    (*e == '/' && e[1] == '\0'))
-			return (0);
-	}
-	return (1);
+	return (p[0] == '\0' || (strlen(p) < PATH_MAX &&
+	    session_path_parts_ok(p)));
 }
 
 /* Directories first, then by name. */
@@ -2481,53 +2477,35 @@ tt_row_cmp(const void *a, const void *b)
 	return (strcmp(x->name, y->name));
 }
 
-/*
- * The directory dfd's rows, sorted, into a list the caller frees: each
- * name's kind, size and modify time, by lstat (a link is a link).  Its
- * count in *n.  NULL on no memory or a read that fails.
- */
-static struct helper_tm_row *
-tt_rows_read(int dfd, uint32_t *n)
-{
-	struct helper_tm_row	*r = NULL, *nr;
-	struct dirent		*de;
-	struct stat		 st;
-	size_t			 cap = 0, k = 0;
-	DIR			*d;
+static struct tm_look_row	*tt_look_rows(DIR *, size_t *);
 
-	if ((d = fdopendir(dfd)) == NULL)
-		return (NULL);
-	while ((de = readdir(d)) != NULL) {
-		if (strcmp(de->d_name, ".") == 0 ||
-		    strcmp(de->d_name, "..") == 0 ||
-		    fstatat(dirfd(d), de->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0)
-			continue;
-		if (k == cap) {
-			cap = cap != 0 ? cap * 2 : 64;
-			if (cap > UINT32_MAX || (nr = reallocarray(r, cap,
-			    sizeof(*r))) == NULL)
-				goto bad;
-			r = nr;
-		}
-		memset(&r[k], 0, sizeof(r[k]));
-		(void)strlcpy(r[k].name, de->d_name, sizeof(r[k].name));
-		r[k].kind = S_ISDIR(st.st_mode) ? HELPER_TM_KIND_DIR :
-		    S_ISREG(st.st_mode) ? HELPER_TM_KIND_FILE :
-		    S_ISLNK(st.st_mode) ? HELPER_TM_KIND_LINK :
-		    HELPER_TM_KIND_OTHER;
-		r[k].size = (uint64_t)st.st_size;
-		r[k].mtime = (int64_t)st.st_mtime;
-		k++;
+/*
+ * The page from off of a directory's rows (tt_look_rows) into *o, the
+ * rows directories first then by name, each its kind, size and modify
+ * time in seconds.  0, or -1: no memory, or more rows than a count.
+ */
+static int
+tt_rows_page(const struct tm_look_row *rows, size_t nr, uint32_t off,
+    struct helper_tm_rows *o)
+{
+	struct helper_tm_row	*r;
+	size_t			 i;
+
+	if (nr > UINT32_MAX || (r = calloc(nr > 0 ? nr : 1,
+	    sizeof(*r))) == NULL)
+		return (-1);
+	for (i = 0; i < nr; i++) {
+		(void)strlcpy(r[i].name, rows[i].name, sizeof(r[i].name));
+		r[i].kind = rows[i].kind;
+		r[i].size = rows[i].size;
+		r[i].mtime = rows[i].mtime / 1000000000;
 	}
-	(void)closedir(d);
-	if (k > 0)
-		qsort(r, k, sizeof(*r), tt_row_cmp);
-	*n = (uint32_t)k;
-	return (r != NULL ? r : calloc(1, sizeof(*r)));
-bad:
+	qsort(r, nr, sizeof(*r), tt_row_cmp);
+	o->count = (uint32_t)nr;
+	for (i = off; i < nr && o->n < HELPER_TM_ROWS; i++)
+		o->row[o->n++] = r[i];
 	free(r);
-	(void)closedir(d);
-	return (NULL);
+	return (0);
 }
 
 #define LIST_FD_CH	3
@@ -2542,21 +2520,17 @@ static pid_t
 monitor_list_fork(int ch, int nsfd, const char *path, uint32_t off)
 {
 	struct helper_tm_rows	 o;
-	struct helper_tm_row	*r;
+	struct tm_look_row	*r;
+	DIR			*d;
 	char			 why[96];
-	uint32_t		 n = 0, i;
-	int			 src[2] = { ch, nsfd }, h[2], k, top, dfd, code = 1;
+	size_t			 nr;
+	int			 src[2] = { ch, nsfd }, top, dfd, code = 1;
 	pid_t			 pid;
 
 	if ((pid = fork()) != 0)
 		return (pid);
-	for (k = 0; k < 2; k++)
-		if ((h[k] = fcntl(src[k], F_DUPFD_CLOEXEC, 10)) < 0)
-			_exit(1);
-	for (k = 0; k < 2; k++)
-		if (dup3(h[k], LIST_FD_CH + k, O_CLOEXEC) != LIST_FD_CH + k)
-			_exit(1);
-	closefrom(LIST_FD_NS + 1);
+	if (tt_fds_place(src, 2) != 0)
+		_exit(1);
 	memset(&o, 0, sizeof(o));
 	(void)strlcpy(why, "no such directory in the point", sizeof(why));
 	if (setns(LIST_FD_NS, CLONE_NEWNS) != 0 || chdir("/") != 0 ||
@@ -2567,15 +2541,13 @@ monitor_list_fork(int ch, int nsfd, const char *path, uint32_t off)
 	else if ((dfd = path[0] == '\0' ? top : openat_beneath(top, path,
 	    O_RDONLY | O_DIRECTORY, 0, 0)) < 0)
 		;
-	else if ((r = tt_rows_read(dfd, &n)) == NULL)
+	else if ((d = fdopendir(dfd)) == NULL ||
+	    (r = tt_look_rows(d, &nr)) == NULL ||
+	    tt_rows_page(r, nr, off, &o) != 0)
 		(void)strlcpy(why, "the directory does not read",
 		    sizeof(why));
-	else {
-		o.count = n;
-		for (i = off; i < n && o.n < HELPER_TM_ROWS; i++)
-			o.row[o.n++] = r[i];
+	else
 		code = 0;
-	}
 	(void)write_exact(LIST_FD_CH, &code, sizeof(code), NULL);
 	(void)write_exact(LIST_FD_CH, code == 0 ? (void *)&o : (void *)why,
 	    code == 0 ? sizeof(o) : sizeof(why), NULL);
@@ -2710,23 +2682,18 @@ tt_ns(const struct timespec *ts)
 }
 
 /*
- * The directory dfd's rows by name (lstat: a link is a link), a list the
- * caller frees, its count in *n; dfd is closed.  NULL on no memory.
+ * The directory d's rows by name (lstat: a link is a link), a list the
+ * caller frees, its count in *n; d is closed.  NULL on no memory.
  */
 static struct tm_look_row *
-tt_look_rows(int dfd, size_t *n)
+tt_look_rows(DIR *d, size_t *n)
 {
 	struct tm_look_row	*r = NULL, *nr;
 	struct dirent		*de;
 	struct stat		 st;
 	size_t			 cap = 0, k = 0;
-	DIR			*d;
 
 	*n = 0;
-	if ((d = fdopendir(dfd)) == NULL) {
-		(void)close(dfd);
-		return (NULL);
-	}
 	while ((de = readdir(d)) != NULL) {
 		if (strcmp(de->d_name, ".") == 0 ||
 		    strcmp(de->d_name, "..") == 0 ||
@@ -2777,20 +2744,18 @@ monitor_look_fork(int ch, int dfd, const char *path, uint8_t *key,
 	struct tm_look_row	*prev = NULL, *rows;
 	struct dmcrypt		 dc;
 	struct stat		 st;
+	DIR			*d;
 	size_t			 np = 0, nr;
 	uint32_t		 i;
-	int			 src[2] = { ch, dfd }, h[2], k, fd, mfd, pfd;
+	int			 src[2] = { ch, dfd }, fd, mfd, pfd;
 	pid_t			 pid;
 
 	if ((pid = fork()) != 0)
 		return (pid);
-	for (k = 0; k < 2; k++)
-		if ((h[k] = fcntl(src[k], F_DUPFD_CLOEXEC, 10)) < 0)
-			_exit(1);
-	for (k = 0; k < 2; k++)
-		if (dup3(h[k], LOOK_FD_CH + k, O_CLOEXEC) != LOOK_FD_CH + k)
-			_exit(1);
-	closefrom(LOOK_FD_DIR + 1);
+	if (tt_fds_place(src, 2) != 0) {
+		explicit_bzero(key, KEYS_HOME_KEY_LEN);
+		_exit(1);
+	}
 	for (i = 0; i < n; i++) {
 		memset(&rec, 0, sizeof(rec));
 		rec.idx = i;
@@ -2811,9 +2776,8 @@ monitor_look_fork(int ch, int dfd, const char *path, uint8_t *key,
 					rec.mtime = tt_ns(&st.st_mtim);
 					rec.ctime = tt_ns(&st.st_ctim);
 					if (rec.kind == HELPER_TM_KIND_DIR &&
-					    (fd = openat(pfd, ".", O_RDONLY |
-					    O_DIRECTORY | O_CLOEXEC)) >= 0 &&
-					    (rows = tt_look_rows(fd, &nr)) !=
+					    (d = opendir_at(pfd)) != NULL &&
+					    (rows = tt_look_rows(d, &nr)) !=
 					    NULL)
 						tm_look_dir(prev, np, rows, nr,
 						    &rec);
@@ -2828,8 +2792,10 @@ monitor_look_fork(int ch, int dfd, const char *path, uint8_t *key,
 			(void)dmcrypt_close(&dc);
 		}
 		if (send(LOOK_FD_CH, &rec, sizeof(rec), 0) !=
-		    (ssize_t)sizeof(rec))
+		    (ssize_t)sizeof(rec)) {
+			explicit_bzero(key, KEYS_HOME_KEY_LEN);
 			_exit(1);
+		}
 	}
 	explicit_bzero(key, KEYS_HOME_KEY_LEN);
 	free(prev);
@@ -2987,16 +2953,12 @@ monitor_place_keys_fork(const char *pass, const uint8_t *home,
 {
 	struct place_made	m;
 	pid_t			pid;
-	int			h[2];
+	int			src[2] = { ch, kfd };
 
 	if ((pid = fork()) != 0)
 		return (pid);
-	if ((h[0] = fcntl(ch, F_DUPFD_CLOEXEC, 10)) < 0 ||
-	    (h[1] = fcntl(kfd, F_DUPFD_CLOEXEC, 10)) < 0 ||
-	    dup3(h[0], PLACE_FD_CH, O_CLOEXEC) != PLACE_FD_CH ||
-	    dup3(h[1], PLACE_FD_BUS, O_CLOEXEC) != PLACE_FD_BUS)
+	if (tt_fds_place(src, 2) != 0)
 		_exit(1);
-	closefrom(PLACE_FD_BUS + 1);
 	(void)place_make_child(PLACE_FD_BUS, PLACE_FD_CH, pass, home, label,
 	    &m);
 	explicit_bzero(&m, sizeof(m));

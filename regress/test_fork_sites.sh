@@ -59,12 +59,12 @@ lib/libsession/session.c|session_launch|1|the relay, into the session's PID name
 lib/libsession/privsep.c|privsep_init|1|the compositor|-|-|holds the seat's files by design
 lib/libtt/tt.c|monitor_points_fork|1|the point child|monitor_points_fork|closefrom|
 lib/libtt/tt.c|monitor_place_fork|1|the copy child|monitor_place_fork|closefrom|
-lib/libtt/tt.c|monitor_anchor_fork|1|the anchor child|monitor_anchor_fork|closefrom|
-lib/libtt/tt.c|monitor_open_fork|1|the open child|monitor_open_fork|closefrom|
-lib/libtt/tt.c|monitor_list_fork|1|the list child|monitor_list_fork|closefrom|
-lib/libtt/tt.c|monitor_look_fork|1|the look child|monitor_look_fork|closefrom|
-lib/libtt/tt.c|monitor_rewrap_fork|1|the re-wrap child|monitor_rewrap_fork|closefrom|
-lib/libtt/tt.c|monitor_place_keys_fork|1|the make's key child|monitor_place_keys_fork|closefrom|
+lib/libtt/tt.c|monitor_anchor_fork|1|the anchor child|tt_fds_place|closefrom|
+lib/libtt/tt.c|monitor_open_fork|1|the open child|tt_fds_place|closefrom|
+lib/libtt/tt.c|monitor_list_fork|1|the list child|tt_fds_place|closefrom|
+lib/libtt/tt.c|monitor_look_fork|1|the look child|tt_fds_place|closefrom|
+lib/libtt/tt.c|monitor_rewrap_fork|1|the re-wrap child|tt_fds_place|closefrom|
+lib/libtt/tt.c|monitor_place_keys_fork|1|the make's key child|tt_fds_place|closefrom|
 lib/libsession/backup_vm.c|start|1|the backup VM's swm-vmm|start|closefrom|"
 
 # Each code line's fork, as file|function: comments are not code.

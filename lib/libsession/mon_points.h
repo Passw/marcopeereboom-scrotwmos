@@ -29,6 +29,7 @@
 #include <stdint.h>
 #include <time.h>
 #include "lib/libkeys/keys.h"	/* KEYS_TT_DIR_LEN */
+#include "lib/libsession/dmcrypt.h"	/* DMCRYPT_NAME_MAX */
 
 /* "YYYYMMDDTHHZ": a point's hour, UTC, in its name and on swmtool's line. */
 #define POINTS_HOUR_LEN		12
@@ -209,7 +210,7 @@ struct points_job {
 	int		img_fd;
 	int		store_fd;
 	int		dev_fd;		/* the home's mapped device: synced */
-	char		dm[128];
+	char		dm[DMCRYPT_NAME_MAX];
 	char		name[POINTS_NAME_LEN + 1];	/* "": thin only */
 	char		newest[POINTS_NAME_LEN + 1];	/* "": none */
 	size_t		nthin;
