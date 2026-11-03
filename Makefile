@@ -168,12 +168,20 @@ agent: $(BUILDDIR)/agent/scrotwmd
 # made there on first use, and must match the tree's kernel/keys/
 # kernel.pub.  KERNEL_FRAGMENT names another fragment to build against
 # (test_build.sh's copy, so a suite never edits the tree's).
+#
+# KCACHE (default ~/.cache/scrotwmos/kernel) is every checkout's: the
+# tarballs, the source by its pin, and each flavor's build tree by what
+# makes its objects (kcache_key), so a checkout's first make takes a
+# flavor another built and kbuild redoes only its initramfs and the
+# link.  What it holds stays on the file system of the build, as a
+# reflink copy where that has them.
+KCACHE ?= $(HOME)/.cache/scrotwmos/kernel
 KUPSTREAM := $(shell cat kernel/upstream 2>/dev/null)
 KVER = $(word 1,$(KUPSTREAM))
 KSHA = $(word 2,$(KUPSTREAM))
 KOUT = $(BUILDDIR)/kernel
-KTAR = $(KOUT)/dl/linux-$(KVER).tar.xz
-KSRC = $(KOUT)/src/linux-$(KVER)
+KTAR = $(KCACHE)/dl/linux-$(KVER).tar.xz
+KSRC = $(KCACHE)/src/$(KSRCKEY)/linux-$(KVER)
 KOBJ = $(KOUT)/obj
 KHOSTARCH := $(shell uname -m)
 KARCH = $(if $(filter aarch64,$(KHOSTARCH)),arm64,$(KHOSTARCH))
@@ -201,6 +209,15 @@ kigid = $(if $(filter guest-std netvm gfxvm screen backup,$(1)),0,$(shell \
 	id -g))
 KBLOB = $(KOUT)/Image-$(1)-$(KVER)
 KDONE = $(KOUT)/.indexed-$(1)
+# A flavor's build tree in KCACHE, by what makes its objects: the source,
+# the base, its fragments, the check, the compiler and the linker.  Not its
+# initramfs lines, a checkout's own paths, which remake only usr/ and the
+# link.
+kcache_key = $(shell { printf '%s %s\n' $(KSRCKEY) $(KARCH); cat $(KBASE) \
+	$(call kfrag,$(1)) $(call karch,$(1)) $(call kover,$(1)) \
+	scripts/kconfig-check.sh; gcc --version; ld --version; } 2>/dev/null | \
+	sha256sum | cut -c1-16)
+kcache_obj = $(KCACHE)/obj/$(1)-$(call kcache_key,$(1))
 
 # The source, held to its pin.  What a failed fetch left is removed, or
 # the next make would hash it again.
@@ -210,10 +227,10 @@ $(KTAR):
 	@case $(KHOSTARCH) in x86_64|aarch64) ;; *) echo "kernel: unsupported" \
 	    "arch: $(KHOSTARCH)" >&2; exit 1 ;; esac
 	mkdir -p $(@D)
-	curl -fsSL --proto '=https' --max-time 1800 -o $@.tmp \
-	    https://cdn.kernel.org/pub/linux/kernel/v$(firstword $(subst ., ,$(KVER))).x/linux-$(KVER).tar.xz || \
-	    { rm -f $@.tmp; echo "kernel: fetching linux-$(KVER) failed" >&2; exit 1; }
-	mv $@.tmp $@
+	curl -fsSL --proto '=https' --max-time 1800 -o $@.$$$$ \
+	    https://cdn.kernel.org/pub/linux/kernel/v$(firstword $(subst ., ,$(KVER))).x/linux-$(KVER).tar.xz && \
+	    mv $@.$$$$ $@ || \
+	    { rm -f $@.$$$$; echo "kernel: fetching linux-$(KVER) failed" >&2; exit 1; }
 
 # The patches to the pinned source, kernel/patches/*.patch, applied in
 # name order.  Each names exactly one line it adds, "Check: <file>
@@ -233,7 +250,7 @@ KPATCHES := $(sort $(wildcard kernel/patches/*.patch))
 NVUPSTREAM := $(shell cat kernel/nvidia/upstream 2>/dev/null)
 NVVER = $(word 1,$(NVUPSTREAM))
 NVSHA = $(word 2,$(NVUPSTREAM))
-NVTAR = $(KOUT)/dl/open-gpu-kernel-modules-$(NVVER).tar.gz
+NVTAR = $(KCACHE)/dl/open-gpu-kernel-modules-$(NVVER).tar.gz
 NVPATCHES := $(sort $(wildcard kernel/nvidia/patches/*.patch))
 NVGRAFT = $(filter x86_64,$(KHOSTARCH))
 # The patch loop's and the graft's own text (patches_apply, nv_graft,
@@ -251,11 +268,11 @@ $(NVTAR):
 	@[ -n "$(NVVER)" ] && [ -n "$(NVSHA)" ] || \
 	    { echo "kernel: kernel/nvidia/upstream malformed" >&2; exit 1; }
 	mkdir -p $(@D)
-	curl -fsSL --proto '=https' --max-time 1800 -o $@.tmp \
-	    https://github.com/NVIDIA/open-gpu-kernel-modules/archive/refs/tags/$(NVVER).tar.gz || \
-	    { rm -f $@.tmp; echo "kernel: fetching open-gpu-kernel-modules" \
+	curl -fsSL --proto '=https' --max-time 1800 -o $@.$$$$ \
+	    https://github.com/NVIDIA/open-gpu-kernel-modules/archive/refs/tags/$(NVVER).tar.gz && \
+	    mv $@.$$$$ $@ || \
+	    { rm -f $@.$$$$; echo "kernel: fetching open-gpu-kernel-modules" \
 	    "$(NVVER) failed" >&2; exit 1; }
-	mv $@.tmp $@
 
 # MIRROR's nvidia, given or the default: the graft's version, or the
 # build stops.  Its line when it is.  MIRROR's index is synced into a
@@ -272,14 +289,10 @@ nvidia_pin_said = @r=$(KOUT)/nvpin; rm -rf $$r && install -d \
 	"'$$v', the graft is nvidia $(NVVER) (kernel/nvidia/upstream)" >&2; \
 	exit 1; }; echo "kernel: nvidia $(NVVER) is $(MIRROR)'s ($$v)"
 
-# The pin by content, the patches' digests in it: a checkout's new mtime
-# on kernel/upstream is not a new kernel, and a cached source tree stays.
-KPIN = $(KOUT)/src/.pin
-$(KPIN): kernel-pin
-	@mkdir -p $(@D)
-	@printf '%s\n' '$(KPIN_LINE)' | cmp -s - $@ 2>/dev/null || \
-	    printf '%s\n' '$(KPIN_LINE)' > $@
-kernel-pin:
+# The pin by content, the patches' digests in it, is the source's name in
+# KCACHE: a checkout's new mtime on kernel/upstream is not a new kernel,
+# and another pin is another tree, never this one remade.
+KSRCKEY := $(shell printf '%s\n' '$(KPIN_LINE)' | sha256sum | cut -c1-16)
 
 # Extracted once its digest is the pin's (a cached tarball is checked as
 # a fetched one is), then patched and each patch's line checked, in a
@@ -287,8 +300,11 @@ kernel-pin:
 # build cut short leaves no tree for the next make to trust.  The files
 # take the time of extraction (tar -m), not the tarball's: kbuild goes by
 # mtime, and a file a removed patch had changed would otherwise go back
-# to an old time and keep its patched object.
-KTMP = $(KOUT)/src/.extract
+# to an old time and keep its patched object.  One checkout extracts at a
+# time, under KCACHE's lock; a tree there is whole and its pin's, so it is
+# never made again, and every checkout's objects go by its one set of
+# mtimes.
+KTMP = $(KCACHE)/src/$(KSRCKEY).extract
 
 # A patch series applied to a source: $(1) the patches, $(2) the tree,
 # $(3) its name.  Each in name order, with no fuzz, and exactly one
@@ -365,7 +381,12 @@ define nv_graft
 	    "($$(wc -l < $(NVDST)/Module.symvers) exported symbols listed)"
 	rm -rf $(NVG)
 endef
-$(KSRC)/Makefile: $(KTAR) $(KPIN) $(if $(NVGRAFT),$(NVTAR))
+ifeq ($(KSRC_LOCKED),)
+$(KSRC)/Makefile: | $(KTAR) $(if $(NVGRAFT),$(NVTAR))
+	@mkdir -p $(KCACHE)/src
+	@flock $(KCACHE)/src/.lock $(MAKE) --no-print-directory KSRC_LOCKED=1 $@
+else
+$(KSRC)/Makefile: | $(KTAR) $(if $(NVGRAFT),$(NVTAR))
 	@got=$$(sha256sum $(KTAR) | cut -d' ' -f1); [ "$$got" = "$(KSHA)" ] || \
 	    { rm -f $(KTAR); echo "kernel: linux-$(KVER).tar.xz hash" \
 	    "mismatch: $$got" >&2; exit 1; }
@@ -375,14 +396,19 @@ ifneq ($(NVGRAFT),)
 	    "$(NVVER) hash mismatch: $$got" >&2; exit 1; }
 	$(nvidia_pin_said)
 endif
-	rm -rf $(KSRC) $(KTMP) && mkdir -p $(KTMP)
+	rm -rf $(KTMP) && mkdir -p $(KTMP)
 	tar -C $(KTMP) -xmf $(KTAR)
 	$(call patches_apply,$(KPATCHES),$(KTMP)/linux-$(KVER),linux-$(KVER))
 ifneq ($(NVGRAFT),)
 	$(nv_graft)
 endif
-	mv $(KTMP)/linux-$(KVER) $(KSRC) && rmdir $(KTMP)
+	mkdir -p $(dir $(KSRC)) && mv -T $(KTMP)/linux-$(KVER) $(KSRC) && \
+	    rmdir $(KTMP)
 	touch $@
+	@ls -dt $(KCACHE)/src/???????????????? 2>/dev/null | tail -n +3 | \
+	    while read -r d; do [ -z "$$(find "$$d" -maxdepth 0 -mtime +0)" ] \
+	    || rm -rf -- "$$d"; done
+endif
 
 # The base: on an arch with none, the kernel's defconfig, kept in the tree
 # so later builds are deterministic.
@@ -523,6 +549,11 @@ kernel-layout:
 # still remakes the config, and a checkout's new mtimes on unchanged files
 # do not (a cached build tree stays built).
 $(KOBJ)/%/inputs: kernel-inputs
+	@[ -e $(@D) ] || [ ! -d $(call kcache_obj,$*) ] || \
+	    { mkdir -p $(KOBJ) && \
+	    cp -a --reflink=auto $(call kcache_obj,$*) $(@D).seed && \
+	    mv -T $(@D).seed $(@D) && \
+	    echo "kernel: $* from $(call kcache_obj,$*)"; }
 	@mkdir -p $(@D)
 	@{ cat $(KBASE) $(call kfrag,$*) $(call karch,$*) $(call kover,$*) \
 	    scripts/kconfig-check.sh; printf 'CONFIG_INITRAMFS_SOURCE="$(call kisrc,$*)"\nCONFIG_INITRAMFS_ROOT_UID=$(call kiuid,$*)\nCONFIG_INITRAMFS_ROOT_GID=$(call kigid,$*)\n'; \
@@ -560,19 +591,52 @@ $(KOBJ)/%/.config: $(KOBJ)/%/inputs $(KSRC)/Makefile | $(KBASE)
 	sh scripts/kconfig-check.sh $(if $(call kover,$*),-o $(call kover,$*)) \
 	    $@ $(call kfrag,$*) $(call karch,$*) || { rm -f $@; exit 1; }
 
-# The image: kbuild every time, which finds nothing to do when nothing
-# changed.  Identical inputs give identical bytes (the blob is signed and
-# its digest is the index's): no clock, user, host or link count in
-# UTS_VERSION.
+# The image: kbuild when its config or its initramfs changed, the only
+# inputs that can, as the source is KCACHE's tree by its pin and never
+# changes; the initramfs by its list and each file it names, or each entry
+# of its trees, by name, size, mode, owner and mtime.  kbuild finds no work
+# in an unchanged tree too, but each pass over one costs seconds, and a
+# make media asks for each flavor three or four times.  Identical inputs
+# give identical bytes (the blob is signed and its digest is the
+# index's): no clock, user, host or link count in UTS_VERSION.
+kimage_inputs = for s in $(call kisrc,$(1)); do if [ -d $$s ]; then \
+	find $$s -printf '%p %s %m %U %G %T@ %l\n' | LC_ALL=C sort; else \
+	cat $$s; awk '$$1 == "file" { print $$3 }' $$s | \
+	xargs -r stat -c '%n %s %a %u %g %Y'; fi; done
 KBUILD_ENV = KBUILD_BUILD_TIMESTAMP='Thu, 1 Jan 1970 00:00:00 +0000' \
 	KBUILD_BUILD_USER=swm KBUILD_BUILD_HOST=scrotwmos KBUILD_BUILD_VERSION=1
 $(KOBJ)/%/arch/$(KARCH)/boot/$(KIMAGE): $(KOBJ)/%/.config kernel-image
-	@echo "kernel: building $* $(KVER) ($(KHOSTARCH), $$(nproc) jobs)"
-	@env $(KBUILD_ENV) make -C $(KSRC) O=$(KOBJ)/$* ARCH=$(KARCH) \
+	@h=$$({ cat $(KOBJ)/$*/.config; $(call kimage_inputs,$*); } | \
+	    sha256sum); [ -f $@ ] && \
+	    [ "$$h" = "$$(cat $(KOBJ)/$*/image.inputs 2>/dev/null)" ] || { \
+	    echo "kernel: building $* $(KVER) ($(KHOSTARCH), $$(nproc) jobs)"; \
+	    rm -f $(KOBJ)/$*/image.inputs; \
+	    env $(KBUILD_ENV) make -C $(KSRC) O=$(KOBJ)/$* ARCH=$(KARCH) \
 	    -j$$(nproc) $(KIMAGE) > $(KOBJ)/$*/build.log 2>&1 || \
 	    { tail -20 $(KOBJ)/$*/build.log >&2; echo "kernel: build failed" \
-	    "(full log: $(KOBJ)/$*/build.log)" >&2; exit 1; }
+	    "(full log: $(KOBJ)/$*/build.log)" >&2; exit 1; }; \
+	    printf '%s\n' "$$h" > $(KOBJ)/$*/image.inputs; }
+	$(if $(KERNEL_FRAGMENT),,$(call kcache_keep,$*))
 kernel-image:
+
+# A flavor's tree into KCACHE when it has none by its key, taking its name
+# only when whole, without what its link made (the images, vmlinux and
+# its passes, the initramfs): a checkout's own initramfs links them again,
+# and they are most of a tree.  Each flavor's three newest kept, and none
+# a day old removed, so no checkout copying one loses it.  A suite's
+# KERNEL_FRAGMENT build is its own, and none is kept.
+KCACHE_LINKED = vmlinux vmlinux.o vmlinux.unstripped System.map .tmp_vmlinux* \
+	arch/$(KARCH)/boot \
+	arch/$(if $(filter aarch64,$(KHOSTARCH)),arm64,x86)/boot usr/initramfs_*
+define kcache_keep
+@k=$(call kcache_obj,$(1)); [ -d $$k ] || { mkdir -p $(KCACHE)/obj && \
+    cp -a --reflink=auto $(KOBJ)/$(1) $$k.$$$$ && \
+    (cd $$k.$$$$ && rm -rf -- $(KCACHE_LINKED)) && mv -T $$k.$$$$ $$k && \
+    echo "kernel: $(1) kept in $$k" || rm -rf -- "$$k.$$$$"; }
+@ls -dt $(KCACHE)/obj/$(1)-???????????????? 2>/dev/null | tail -n +4 | \
+    while read -r d; do [ -z "$$(find "$$d" -maxdepth 0 -mtime +0)" ] || \
+    rm -rf -- "$$d"; done
+endef
 # Each flavor's initramfs, there before kbuild packs it.
 $(KOBJ)/guest-std/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs.list
 $(KOBJ)/netvm/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs-netvm.list
@@ -2650,4 +2714,4 @@ endif
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: cflags agent-swap swmtool-static check-fuzz check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-install check-boot check-stub check-backup-vm check-months check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build kernel-pin media-files media-stamps release-files release-stamps pkg-font-stamp swm-backup
+.PHONY: cflags agent-swap swmtool-static check-fuzz check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-install check-boot check-stub check-backup-vm check-months check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build media-files media-stamps release-files release-stamps pkg-font-stamp swm-backup

@@ -229,18 +229,16 @@ else
 fi
 
 # The source a kernel was built from, when it is this tree's pin and
-# patches (build/kernel/src/.pin): every checked line is in it.  The pin
-# is the Makefile's own KPIN_LINE, read from make: the source's pin, the
-# patches' digests, the patch loop's and the graft's recipe text, and on
-# x86_64 NVIDIA's pin and patches.
-_pin=$(make -s -C "$ROOT" BUILDDIR="$BUILDDIR" \
-    --eval 'tkp_kpin: ; @echo "tkp-pin $(KPIN_LINE)"' tkp_kpin 2>/dev/null |
-    sed -n 's/^tkp-pin //p')
+# patches: every checked line is in it.  The tree is the Makefile's own
+# KSRC, read from make, in KCACHE under the digest of its pin (the
+# source's, the patches' digests, the patch loop's and the graft's recipe
+# text, and on x86_64 NVIDIA's pin and patches), so one there is this
+# pin's.
+_src=$(make -s -C "$ROOT" BUILDDIR="$BUILDDIR" \
+    --eval 'tkp_ksrc: ; @echo "tkp-src $(KSRC)"' tkp_ksrc 2>/dev/null |
+    sed -n 's/^tkp-src //p')
 _nvver=$(cut -d' ' -f1 "$ROOT/kernel/nvidia/upstream")
-_ver=$(cut -d' ' -f1 "$ROOT/kernel/upstream")
-_src="$BUILDDIR/kernel/src/linux-$_ver"
-if [ ! -f "$_src/Makefile" ] ||
-    [ "$(cat "$BUILDDIR/kernel/src/.pin" 2>/dev/null)" != "$_pin" ]; then
+if [ -z "$_src" ] || [ ! -f "$_src/Makefile" ]; then
 	_why="no source extracted at this pin and these patches: make kernel"
 	# One assert a named patch, then BLAME's other lines, the graft's
 	# version and its patches: what the else branch asserts.

@@ -46,7 +46,7 @@ ARCH=$(uname -m)
 _ver=$(awk '$1 == "guest-std" { print $2 }' "$OUT/index" 2> /dev/null)
 [ -n "$_ver" ] || skip "no guest-std entry in $OUT/index (build: make kernel)"
 BLOB="$OUT/Image-guest-std-$_ver"
-SRCDIR="$OUT/src/linux-$_ver"
+OBJ="$OUT/obj/guest-std"
 [ -f "$BLOB" ] || skip "no blob at $BLOB (build: make kernel)"
 [ -x "$AOUT/scrotwmd" ] || skip "no agent (build: make agent)"
 
@@ -121,13 +121,20 @@ fi
 # And when a relink really is forced, the bytes still land the same:
 # without KBUILD_BUILD_TIMESTAMP and KBUILD_BUILD_VERSION the kernel
 # stamps the wall clock and an incrementing link counter into
-# UTS_VERSION, so no two builds of one commit ever agree.
+# UTS_VERSION, so no two builds of one commit ever agree.  The relink is
+# forced in this tree's own objects: init/version.o gone, and the image's
+# recorded inputs with it, so make kernel runs kbuild, which builds it
+# again and links.  The source is KCACHE's, every checkout's: not touched.
+relink() {
+	[ -f "${OBJ:?}/init/version.o" ] &&
+	    rm -f -- "${OBJ:?}/init/version.o" "${OBJ:?}/image.inputs"
+}
 _touched=0
-touch "$SRCDIR/init/version.c" 2> /dev/null && _touched=1
+relink && _touched=1
 if [ "$_touched" -eq 1 ] &&
     (cd "$ROOT" && make kernel) > "$WORK/relink1.log" 2>&1; then
 	_d3=$(sha256sum "$BLOB" | cut -d' ' -f1)
-	touch "$SRCDIR/init/version.c" 2> /dev/null || _touched=0
+	relink || _touched=0
 	if [ "$_touched" -eq 1 ] &&
 	    (cd "$ROOT" && make kernel) > "$WORK/relink2.log" 2>&1; then
 		_d4=$(sha256sum "$BLOB" | cut -d' ' -f1)
