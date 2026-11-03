@@ -1175,11 +1175,14 @@ main(int argc, char **argv)
 		    (char *)"user,id=n0,guestfwd=tcp:10.0.2.100:80-"
 		    "cmd:printf 'HTTP/1.0 200 OK\\r\\n\\r\\nswm-net-ok\\n'");
 		/*
-		 * On a tap: a MAC of its own, not qemu's default, which the
-		 * other VMs on the caller's bridge have too (the bridge
-		 * would send their frames here).
+		 * No option ROM, as a NIC metal has, at one slot, the install
+		 * proof's (run-install-proof.sh): the install's record of its
+		 * "no ROM image" holds at every boot.  On a tap: a MAC of its
+		 * own, not qemu's default, which the other VMs on the caller's
+		 * bridge have too (the bridge would send their frames here).
 		 */
-		if (snprintf(nicarg, sizeof(nicarg), "%s,netdev=n0%s", nic,
+		if (snprintf(nicarg, sizeof(nicarg),
+		    "%s,netdev=n0,rombar=0,addr=0x10%s", nic,
 		    tapif == NULL ? "" : ",mac=52:54:00:5a:4e:01") >=
 		    (int)sizeof(nicarg))
 			errx(2, "nic too long");

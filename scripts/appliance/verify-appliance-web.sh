@@ -20,23 +20,22 @@
 # box online, and the proof must not.  The first slot (marco) boots as the
 # proof boots it, on qemu's user network (qemu_console --net), which NATs
 # out through this box.  In the session:
-#   MOD+Shift+F11 looks up en.wikipedia.org through the dom0's resolver
-#     file (qemu's 10.0.2.3, which asks this box's resolver) and fetches
-#     the Main Page over TLS, into ~/web.probe;
+#   MOD+Shift+F11 looks up en.wikipedia.org through its gateway, the net
+#     VM's resolver (which asks qemu's 10.0.2.3, which asks this box's),
+#     and fetches the Main Page over TLS, into ~/web.probe;
 #   MOD+Shift+F12 opens the page in firefox, and the screen is kept for
 #     the eye ($OUTDIR/wikipedia.png).
 # Then the power button, and ~/web.probe is read back off the world's home
 # (read-boot-log.sh).  QEMU's display GPU has no native context: the
 # screen VM's band comes up and has the keys, so Esc continues it first,
 # as verify-appliance-usb.sh does.  The keys wait for the lease first
-# (--until the clients' resolver line: the net VM's, which takes the NIC
-# for an A/B world on net_uplink = auto, or the dom0's for the decoy): a
-# NIC metal has (--nic e1000e) takes its lease some seconds after the
-# session starts.  Then the decoy, a nat VM: in its foot,
-# `xbps-fetch` of a page over TLS, and on success a second foot -- a
+# (--until the clients' resolver line, the net VM's: the TEST release
+# gives it qemu's e1000e whole, which takes its lease some seconds after
+# the session starts).  Then the decoy, a nat VM on the switch too: in its
+# foot, `xbps-fetch` of a page over TLS, and on success a second foot -- a
 # window the dom0 logs after the typed line, one alone before it -- the
-# guest's resolver (its gateway), the dom0's DNAT to the lease's name
-# server and the masquerade, all in one window.  It passes on
+# guest's resolver (its gateway), the net VM's resolver and NAT, all in
+# one window.  It passes on
 # a name that resolved and an HTTP 200 in marco, and that window.
 #
 # An offline box is a SKIP, said so, never a pass (FAIL_ON_SKIP=1 makes it
@@ -49,7 +48,8 @@
 #   env: SWM_WPASS1  the marco slot's password, [a-z0-9]
 #        SWM_WPASS3  the decoy slot's password, [a-z0-9]
 #        DISK_BUS    usb (default) or nvme: the image is a stick or a disk
-#        NIC         the NIC model (qemu_console --nic; default virtio)
+#        NIC         the NIC model (qemu_console --nic; default e1000e,
+#                    which the TEST release gives the net VM whole)
 #        LAN=1       qemu's user network addressed as a home LAN (--lan)
 set -u
 
@@ -61,7 +61,7 @@ OVMF=${OVMF:-/usr/share/qemu/edk2-x86_64-code.fd}
 OVMF_VARS=${OVMF_VARS:-/usr/share/qemu/edk2-i386-vars.fd}
 DRIVER="$BUILD/regress/qemu_console"
 DISK_BUS=${DISK_BUS:-usb}
-NIC=${NIC:-virtio-net-pci}
+NIC=${NIC:-e1000e}
 LAN=${LAN:-0}
 export LD_PRELOAD=
 
@@ -123,8 +123,8 @@ _rc=$?
 _why=""
 [ "$_rc" = 0 ] || _why="boot rc=$_rc"
 [ -n "$_why" ] || tr -d '\r' < "$_log" |
-    grep -aqE "(monitor|net): dhcp: [a-z0-9]+ $_lease" ||
-    _why="no DHCP lease, the dom0's or the net VM's"
+    grep -aqE "net: dhcp: [a-z0-9]+ $_lease" ||
+    _why="no DHCP lease in the net VM"
 if [ -z "$_why" ]; then
 	# The password rides the environment through sudo, never its argv.
 	SWM_WPASS="$SWM_WPASS1" READ_HOME=1 \
@@ -169,7 +169,7 @@ SWM_TEST_PASS="$SWM_WPASS3" SWM_TEST_FETCH="$_fetch && foot" \
     --expect "password: " --send-env SWM_TEST_PASS \
     --done "session decoy: launched" --nogo "launch failed" --timeout 300 \
     --until "No screen VM this boot" --key esc \
-    --until "monitor: dhcp: nat clients' resolver" \
+    --until "net: dns: clients to " \
     --key "meta_l shift ret" --wait 8 --type-env SWM_TEST_FETCH --wait 30 \
     --keyshot "$_dshot" --powerdown > "$_dlog" 2>&1
 _rc=$?
@@ -189,7 +189,7 @@ if [ -n "$_why" ]; then
 	echo "verify-appliance-web: FAIL ($_why); log $_dlog"
 	exit 1
 fi
-echo "verify-appliance-web: PASS -- the dom0's lease, en.wikipedia.org" \
+echo "verify-appliance-web: PASS -- the net VM's lease, en.wikipedia.org" \
     "resolved through its resolver file, the Main Page over TLS (200);" \
     "firefox on it in $OUTDIR; the decoy VM resolved through its" \
     "gateway and fetched a page over TLS"

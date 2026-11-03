@@ -36,13 +36,14 @@
 #     slot's own root image with keys_data_key(master, <root>), the name
 #     its config gives, which the monitor's log names -- and the world's
 #     home with its own key: marco and marcob hold one master's home key;
-#   the network (qemu_console --net: 10.0.2.15/24, router 10.0.2.2): on
-#     decoy and rescue the dom0's DHCP client takes the lease; on the A/B
-#     slots the monitor takes the NIC (net_uplink = auto) into a netns of
-#     its own and the session is on the switch (the net VM drops its
-#     on-link 10.0.2.0/24, so the reach is check-vm-switch's to prove:
-#     the first slot's MOD+Shift+F10 probe, read back off the home, need
-#     only have run);
+#   the network (qemu_console --net --nic e1000e: 10.0.2.15/24, router
+#     10.0.2.2): on A/B and the decoy the net VM is given qemu's NIC
+#     whole (the TEST release's row), the install's record of its "no
+#     ROM image" approved, and takes the lease; the session is on the
+#     switch (the net VM drops its on-link 10.0.2.0/24, so the reach is
+#     check-vm-switch's to prove: the first slot's MOD+Shift+F10 probe,
+#     read back off the home, need only have run); rescue says it has no
+#     network (the dom0 drives no PCI NIC);
 #   the session launches from the decrypted image -- a container, or for the
 #     decoy a VM whose disk is the mapped image, booted on the packaged
 #     guest-std blob the launcher verified, its guest answering the bus;
@@ -126,6 +127,10 @@ PEERS=$(echo "$SHARED" | awk '{ for (i = 1; i <= NF; i++) {
 # username:session:isolation -- as run-install-proof.sh
 # plans them and the installer lays them down.
 SLOTS=${SLOTS:-marco:ab:container marcob:ab:container decoy:decoy:vm rescue:rescue:container}
+# qemu's NIC (qemu_console --net --nic e1000e): no ROM image, at the slot
+# the install saw it in (run-install-proof.sh), so the install's record of
+# it holds; the TEST release gives it whole (gpu.c's test row).
+NICADDR=0000:00:10.0
 OPEN="$BUILD/regress/keys_open_disk"
 # The release's kernel index, the one every world's store holds.
 KINDEX=${RELEASE_OUT:-$BUILD/release}/kernels/index
@@ -312,12 +317,6 @@ decoy_ram_why() {
 	done
 }
 
-# <boot log>: the dom0's DHCP client bound qemu's user network (--net):
-# one engine started, the lease applied, and no engine died.  Why not.
-# Exit 0 (the monitor hung up) is no death only at power-off: then it is
-# the last DHCP line, after the last session's teardown began ("session
-# <name>: destroying") and before the kernel powers down.  Anywhere else
-# the engine ended under a running dom0: a death.
 # <boot log>: the machine's firmware, fetched at the install and served by
 # the stub first in the initrd: every world's config names it, so the stub
 # says nothing, and the dom0's kernel finds whatever a device asks for.
@@ -345,27 +344,24 @@ boot_disk_why() {
 	    echo "the other install's swmdata was not named and left"
 }
 
-dhcp_why() {
-	tr -d '\r' < "$1" > "$W/dhcp.log"
-	grep -aqE 'monitor: dhcp: [a-z0-9]+ 10\.0\.2\.15/24, router 10\.0\.2\.2, 1 name server$' "$W/dhcp.log" ||
-	    { echo "the dom0 took no DHCP address"; return; }
-	[ "$(grep -acE 'monitor: dhcp: [a-z0-9]+$' "$W/dhcp.log")" = 1 ] ||
-	    { echo "the DHCP engine was started more than once"; return; }
-	grep -aE 'monitor: dhcp: .*(engine (exited|killed)|refused)' "$W/dhcp.log" |
-	    grep -avq 'engine exited 0: the monitor hung up$' &&
-	    { echo "the DHCP engine died or was refused"; return; }
-	# Line numbers: every exit 0, the last DHCP line, the last teardown.
-	_z=$(grep -anE 'monitor: dhcp: [a-z0-9]+: engine exited 0: the' \
-	    "$W/dhcp.log" | cut -d: -f1)
-	[ -n "$_z" ] || return
-	_last=$(grep -an 'monitor: dhcp: ' "$W/dhcp.log" | tail -1 | cut -d: -f1)
-	_down=$(grep -anE 'init: session [^ ]+: destroying$' "$W/dhcp.log" |
-	    tail -1 | cut -d: -f1)
-	if [ "$_z" != "$_last" ] || [ -z "$_down" ] || [ "$_down" -gt "$_z" ] ||
-	    ! sed -n "$_z,\$p" "$W/dhcp.log" |
-	    grep -aq 'reboot: Power down$'; then
-		echo "the DHCP engine exited 0 before the power-off"
+# <boot log> <session>: the network (open-questions.html #open-devroute).
+# ab and the decoy: the net VM was given qemu's NIC whole, the install's
+# record of it approved, and its DHCP client bound qemu's user network
+# (--net); the session on the switch.  rescue: the dom0 drives no PCI
+# NIC, and says so: no network, the stick updates.  Why not.
+net_why() {
+	tr -d '\r' < "$1" > "$W/net.log"
+	if [ "$2" = rescue ]; then
+		grep -aq 'monitor: dhcp: no NIC the dom0 drives: no network here' \
+		    "$W/net.log" || echo "rescue did not say it has no network"
+		return
 	fi
+	grep -aq "trunk: $NICADDR given whole" "$W/net.log" ||
+	    { echo "the net VM was not given qemu's NIC $NICADDR"; return; }
+	grep -aqE 'net: dhcp: [a-z0-9]+ 10\.0\.2\.15/24, router 10\.0\.2\.2, ' \
+	    "$W/net.log" || { echo "the net VM took no DHCP address"; return; }
+	grep -aq "session $2: guest, on the switch: the net VM routes it" \
+	    "$W/net.log" || echo "session $2 is not on the switch"
 }
 
 # <net probe> <mountinfo probe> <session>: the session reads the dom0's
@@ -647,7 +643,8 @@ panel_why() {
 # boot has a second GPU (qemu_console --gpu2, a bochs-display on a root
 # port of its own) beside its display GPU; MOD+F9's shot taken.  The
 # second GPU held, and every row the monitor said for a GPU ("gpu: <addr>
-# row '<gpu>': <path> <state>") is a row of doc/gpu.md's table: its GPU
+# row '<gpu>': <path> <state>") is a row of doc/gpu.md's table, the TEST
+# release's "test: " rows (qemu's e1000e) aside: its GPU
 # column, its path (the table's "any" for every path, "any shared" for
 # native context and Venus) and its state; a held GPU among them; and
 # the panel said its GPU part ("panel 9: gpu part N lines").
@@ -655,7 +652,7 @@ gpu_f9_why() {
 	[ -s "$2" ] || { echo "no F9 shot $2"; return; }
 	tr -d '\r' < "$1" > "$1.gpu"
 	_held=$(sed -n 's/.*init: gpu: \([0-9a-f:.]*\) held$/\1/p' \
-	    "$1.gpu" | head -1)
+	    "$1.gpu" | grep -vxF "$NICADDR" | head -1)
 	if [ -z "$_held" ]; then
 		echo "no GPU held"
 	elif ! grep -aq "gpu: $_held row '" "$1.gpu"; then
@@ -684,6 +681,9 @@ gpu_f9_why() {
 			sub(/, gate not run$/, "", p)
 			st = p; sub(/.* /, "", st)
 			sub(/ [a-z]*$/, "", p)
+			# A TEST release row (gpu.c test:), never the table
+			if (g ~ /^test: /)
+				next
 			if (!(g "|" p "|" st in row) &&
 			    !(g "|any|" st in row) &&
 			    !((p == "native context" || p == "Venus") &&
@@ -707,17 +707,19 @@ boot_world() {
 	_u=$1; _ss=$2; _iso=$3; _root=$4; _pv=$5; _pd=${6:-}
 	_done="session $_ss: launched"
 	[ "$_iso" = vm ] && _done="session $_ss: handshake ok"
-	# ab: the monitor takes the NIC (net_uplink = auto) and the net VM
-	# routes the session.  decoy and rescue: the dom0's DHCP lease.
-	_net="a DHCP address"
+	# ab and the decoy: the net VM takes qemu's NIC whole and routes the
+	# session (net_why); its lease before the keys.  rescue: no network.
+	_net="no network: the stick's"
 	set --
+	if [ "$_ss" != rescue ]; then
+		_net="the NIC whole in the net VM, its lease, the session on the switch"
+		set -- --want "trunk: $NICADDR given whole" \
+		    --want "session $_ss: guest, on the switch: the net VM routes it" \
+		    --nogo "trunk: no NIC can go to the net VM" \
+		    --until "net: dhcp: "
+	fi
 	if [ "$_ss" = ab ]; then
-		_net="the uplink in its own netns, the session on the switch"
-		set -- --want "monitor: uplink auto is " \
-		    --want ", in a netns of its own" \
-		    --want "session ab: guest, on the switch: the net VM routes it" \
-		    --nogo "uplink auto: no wired NIC" \
-		    --until "session vm3: launched"
+		set -- "$@" --until "session vm3: launched"
 		# The compositor launches ab, vm1, vm2, vm3 in turn, each VM
 		# to its handshake, before its event loop runs: no key before.
 	fi
@@ -755,7 +757,7 @@ boot_world() {
 	_t0=$(date +%s)
 	SWM_TEST_PASS="$SWM_TEST_PASS" SWM_TEST_WRONG="wrong${SWM_TEST_PASS}x" \
 	    SWM_TEST_SEQ="seq 9999" \
-	    timeout 600 "$DRIVER" --img "$IMG" --$DISK_BUS-disk --net \
+	    timeout 600 "$DRIVER" --img "$IMG" --$DISK_BUS-disk --net --nic e1000e \
 	    --ovmf "$OVMF" --vars "$W/vars.fd" $KVM --viommu --mem 6144 \
 	    ${OTHER_DISK:+--disk} ${OTHER_DISK:+"$OTHER_DISK"} \
 	    --expect "username: " --send "$_u" \
@@ -829,7 +831,7 @@ boot_world() {
 	[ -n "$_why" ] || [ "$_iso" = vm ] ||
 	    tr -d '\r' < "$_log" | grep -aqE "monitor: session $_ss: root image $_root(,|\$)" ||
 	    _why="the monitor did not map root image $_root"
-	[ -n "$_why" ] || [ "$_ss" = ab ] || _why=$(dhcp_why "$_log")
+	[ -n "$_why" ] || _why=$(net_why "$_log" "$_ss")
 	[ -n "$_why" ] || _why=$(points_why "$_log" "$_pd")
 	[ -n "$_why" ] || _why=$(fw_why "$_log")
 	# QEMU's display GPU has no native context: the screen VM's band,
