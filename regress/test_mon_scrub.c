@@ -1544,6 +1544,7 @@ test_pick(void)
 	struct mon_scrub_job	j;
 	struct mon_scrub	s;
 	struct dev_one		o;
+	int			ok;
 
 	printf("which GPU, and who may have it:\n");
 	faults_off();
@@ -1567,6 +1568,34 @@ test_pick(void)
 	box.g[2].hand = GPU_HAND_HELD;
 	box.box = GPU_BOX_NO_STUB;
 	check(mon_scrub_pick(&box) == -1, "a box not read: none");
+
+	/* The trunk waits on its NICs, never on a GPU. */
+	box_of(&box, fn, 2);
+	fn[1].cls = 0x020000;
+	box.g[1].where = GPU_NET;
+	box.g[0].hand = GPU_HAND_PROBING;
+	box.g[1].hand = GPU_HAND_READY;
+	check(mon_scrub_net_settled(&box), "a GPU mid-cycle: the NICs at rest");
+	box.g[1].hand = GPU_HAND_TAKING;
+	ok = !mon_scrub_net_settled(&box);
+	box.g[1].hand = GPU_HAND_PROBING;
+	ok = ok && !mon_scrub_net_settled(&box);
+	box.g[1].hand = GPU_HAND_CHECK;
+	ok = ok && !mon_scrub_net_settled(&box);
+	box.g[1].hand = GPU_HAND_ENDED;
+	ok = ok && !mon_scrub_net_settled(&box);
+	check(ok, "a NIC to check, taken, probed or ended: not at rest");
+	box.g[1].hand = GPU_HAND_READY;
+	ok = mon_scrub_net_settled(&box);
+	box.g[1].hand = GPU_HAND_HELD;
+	ok = ok && mon_scrub_net_settled(&box);
+	box.g[1].hand = GPU_HAND_IN_USE;
+	ok = ok && mon_scrub_net_settled(&box);
+	check(ok, "a NIC ready, held or in use: at rest");
+	box.g[1].hand = GPU_HAND_TAKING;
+	box.g[1].first = GPU_GATE_IRQ;
+	check(mon_scrub_net_settled(&box), "a NIC that goes round no cycle: "
+	    "nothing to wait on");
 
 	box_of(&box, fn, 1);
 	check(mon_scrub_job_of(&box, 0, &j) == 0 && j.nfn == 1 &&
@@ -1816,7 +1845,7 @@ test_f9(void)
 int
 main(void)
 {
-	tally_plan(119);
+	tally_plan(123);
 	printf("the monitor's GPU hand-off:\n");
 	test_routine();
 	test_probe();

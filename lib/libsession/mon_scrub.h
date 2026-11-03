@@ -163,6 +163,13 @@ int	mon_scrub_sleep_kills(const struct dev_box *, const char *sysroot);
 int	mon_scrub_cycles(const struct dev_box *, size_t g);
 
 /*
+ * Whether every NIC that goes round the cycle has come to rest: ready,
+ * held or in use, none taken, probed or held mid-way.  The trunk starts
+ * only then, as it takes its NICs once, at its start.  1 or 0.
+ */
+int	mon_scrub_net_settled(const struct dev_box *);
+
+/*
  * The GPU the cycle takes next: held, its gate run at boot with no check
  * failed, its VFIO row allowed, to check, or its guest ended; the first,
  * or -1.  None on a box not read.

@@ -541,6 +541,24 @@ mon_scrub_cycles(const struct dev_box *box, size_t g)
 }
 
 int
+mon_scrub_net_settled(const struct dev_box *box)
+{
+	size_t	g;
+	uint8_t	h;
+
+	for (g = 0; g < box->ng; g++) {
+		if (!gpu_is_net(&box->fn[box->g[g].fi]) ||
+		    !mon_scrub_cycles(box, g))
+			continue;
+		h = box->g[g].hand;
+		if (h != GPU_HAND_READY && h != GPU_HAND_HELD &&
+		    h != GPU_HAND_IN_USE)
+			return (0);
+	}
+	return (1);
+}
+
+int
 mon_scrub_pick(const struct dev_box *box)
 {
 	size_t	g;

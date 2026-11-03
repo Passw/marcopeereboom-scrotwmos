@@ -6875,11 +6875,12 @@ monitor_trunk_can_run(void)
 
 /*
  * The trunk, each pass of the loop: read what the compositor relayed and
- * judge the relay's deadlines; start one when a switch port is live and
- * the wait is over, and hand the compositor its bus; then send every live
- * port it was not sent, on the control socket and, once READY, on the
- * sync channel (net_trunk.c).  A CREATE of a switch session never waits on
- * it.  The poll's wait: 1 s for SIGCHLD, sooner when a start comes due.
+ * judge the relay's deadlines; start one when a switch port is live, its
+ * NICs are at rest (mon_scrub_net_settled) and the wait is over, and
+ * hand the compositor its bus; then send every live port it was not
+ * sent, on the control socket and, once READY, on the sync channel
+ * (net_trunk.c).  A CREATE of a switch session never waits on it.  The
+ * poll's wait: 1 s for SIGCHLD, sooner when a start comes due.
  */
 static int
 monitor_trunk_tick(void)
@@ -6917,7 +6918,7 @@ monitor_trunk_tick(void)
 	reach[NET_TAG_BACKUP - 1] = monitor_backup.reach;
 	if (ports[NET_TAG_BACKUP - 1] >= 0)
 		live++;
-	startable = monitor_trunk_can_run();
+	startable = monitor_trunk_can_run() && mon_scrub_net_settled(&devs);
 	if (startable && net_trunk_due_ms(&monitor_trunk, live, now) == 0) {
 		pid = -1;
 		if (!monitor_tree_bin_ok(monitor_trunk_vmm, bad, sizeof(bad))) {
