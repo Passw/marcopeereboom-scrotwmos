@@ -1,0 +1,311 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+
+#include "bin/scrotwmd/guest_wifi.h"
+#include "bin/scrotwmd/guest.h"
+#include "lib/libsession/net_agent.h"
+#include "lib/libsession/net_wifi.h"
+#include "lib/libsession/session_caps.h"
+
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/un.h>
+
+#include <linux/capability.h>
+
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "lib/libcompat/strl.h"
+
+#define WPA_CAPS	((1ULL << CAP_NET_ADMIN) | (1ULL << CAP_NET_RAW))
+#define WPA_REPLY	8192	/* a scan's text, at most */
+#define WPA_WAIT_MS	2000	/* a command's answer */
+
+
+void
+guest_wifi_init(struct guest_wifi *w, const char *ifname, int afd)
+{
+	memset(w, 0, sizeof(*w));
+	(void)strlcpy(w->ifname, ifname, sizeof(w->ifname));
+	w->afd = afd;
+	w->pid = -1;
+	w->cmd = w->ev = w->id = -1;
+	w->link.state = BUS_WIFI_LINK_OFF;
+}
+
+/*
+ * The supplicant, forked and exec'd from the file opened before its
+ * chroot: stdio /dev/null, no other descriptor, NET_ADMIN and NET_RAW
+ * alone.  In the child, nothing returns.
+ */
+static void
+wpa_start(struct guest_wifi *w, uint64_t now)
+{
+	char	*argv[] = { (char *)"wpa_supplicant", (char *)"-qq",
+		    (char *)"-D", (char *)"nl80211", (char *)"-C",
+		    (char *)GUEST_WPA_CTRL, (char *)"-i", w->ifname, NULL };
+	char	*envp[] = { NULL };
+	pid_t	 pid;
+	int	 prog, nul;
+
+	w->next = now + GUEST_WPA_RETRY_MS;
+	(void)mkdir("/var", 0755);
+	(void)mkdir(GUEST_WPA_ROOT, 0700);
+	(void)mkdir(GUEST_WPA_ROOT GUEST_WPA_CTRL, 0700);
+	if ((prog = open(GUEST_WPA_PROG, O_RDONLY | O_CLOEXEC)) < 0) {
+		guest_say("net: wifi: no supplicant\n");
+		return;
+	}
+	if ((pid = fork()) < 0) {
+		(void)close(prog);
+		return;
+	}
+	if (pid == 0) {
+		if ((nul = open("/dev/null", O_RDWR | O_CLOEXEC)) == -1 ||
+		    dup2(nul, STDIN_FILENO) != STDIN_FILENO ||
+		    dup2(nul, STDOUT_FILENO) != STDOUT_FILENO ||
+		    dup2(nul, STDERR_FILENO) != STDERR_FILENO ||
+		    (prog = fcntl(prog, F_DUPFD_CLOEXEC, 3)) == -1 ||
+		    syscall(SYS_close_range, (unsigned int)prog + 1, ~0U,
+		    0U) != 0 || chroot(GUEST_WPA_ROOT) != 0 ||
+		    chdir("/") != 0 ||
+		    session_caps_drop_phase1(WPA_CAPS) != 0 ||
+		    session_caps_drop_phase2(WPA_CAPS) != 0)
+			_exit(126);
+		(void)fexecve(prog, argv, envp);
+		_exit(127);
+	}
+	(void)close(prog);
+	w->pid = pid;
+	guest_say("net: wifi: the supplicant started\n");
+}
+
+/* A socket bound at name in its chroot, connected to the card's. */
+static int
+wpa_socket(const struct guest_wifi *w, const char *name)
+{
+	struct sockaddr_un	 me, it;
+	int			 fd;
+
+	memset(&me, 0, sizeof(me));
+	memset(&it, 0, sizeof(it));
+	me.sun_family = it.sun_family = AF_UNIX;
+	(void)snprintf(me.sun_path, sizeof(me.sun_path), "%s/%s",
+	    GUEST_WPA_ROOT, name);
+	(void)snprintf(it.sun_path, sizeof(it.sun_path), "%s%s/%s",
+	    GUEST_WPA_ROOT, GUEST_WPA_CTRL, w->ifname);
+	(void)unlink(me.sun_path);
+	if ((fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0)) == -1)
+		return (-1);
+	if (bind(fd, (struct sockaddr *)&me, sizeof(me)) != 0 ||
+	    connect(fd, (struct sockaddr *)&it, sizeof(it)) != 0) {
+		(void)close(fd);
+		return (-1);
+	}
+	return (fd);
+}
+
+/*
+ * req on fd and its answer into reply, NUL-terminated, the events a
+ * socket attached gets passed by: its length, or -1.
+ */
+static ssize_t
+wpa_ask(int fd, const char *req, char *reply, size_t len)
+{
+	struct pollfd	p;
+	ssize_t		n;
+
+	if (send(fd, req, strlen(req), 0) != (ssize_t)strlen(req))
+		return (-1);
+	p.fd = fd;
+	p.events = POLLIN;
+	for (;;) {
+		if (poll(&p, 1, WPA_WAIT_MS) != 1 ||
+		    (n = recv(fd, reply, len - 1, 0)) <= 0)
+			return (-1);
+		reply[n] = '\0';
+		if (reply[0] != '<')	/* not an event */
+			return (n);
+	}
+}
+
+/* The link, sent to the agent when it changes. */
+static void
+link_say(struct guest_wifi *w, uint64_t state)
+{
+	struct net_agent_wifi	r;
+
+	memset(&r, 0, sizeof(r));
+	r.type = BUS_MSG_NET_WIFI_LINK;
+	r.u.link.state = state;
+	if (state != BUS_WIFI_LINK_OFF)
+		r.u.link.net = w->want;
+	if (memcmp(&r.u.link, &w->link, sizeof(w->link)) == 0)
+		return;
+	w->link = r.u.link;
+	(void)send(w->afd, &r, sizeof(r), MSG_DONTWAIT | MSG_NOSIGNAL);
+}
+
+/* The sockets closed; the network gone with them. */
+static void
+wpa_close(struct guest_wifi *w)
+{
+	if (w->cmd != -1)
+		(void)close(w->cmd);
+	if (w->ev != -1)
+		(void)close(w->ev);
+	w->cmd = w->ev = w->id = -1;
+}
+
+void
+guest_wifi_tick(struct guest_wifi *w, uint64_t now)
+{
+	char	r[64];
+
+	if (w->ifname[0] == '\0' || now < w->next)
+		return;
+	if (w->pid == -1) {
+		wpa_start(w, now);
+		return;
+	}
+	if (w->cmd == -1) {
+		/* Its socket comes once it is up: tried each tick. */
+		w->cmd = wpa_socket(w, "cmd");
+		w->ev = wpa_socket(w, "ev");
+		if (w->cmd == -1 || w->ev == -1 ||
+		    wpa_ask(w->ev, "ATTACH", r, sizeof(r)) < 0 ||
+		    strncmp(r, "OK", 2) != 0) {
+			wpa_close(w);
+			w->next = now + 1000;
+			return;
+		}
+	}
+	/* A scan now and then: FAIL-BUSY while joining is no failure. */
+	(void)wpa_ask(w->cmd, "SCAN", r, sizeof(r));
+	w->next = now + GUEST_WPA_SCAN_MS;
+}
+
+/* A scan's results, read and sent on: none said. */
+static void
+scan_say(struct guest_wifi *w)
+{
+	static char		text[WPA_REPLY];
+	struct net_agent_wifi	r;
+
+	if (wpa_ask(w->cmd, "SCAN_RESULTS", text, sizeof(text)) < 0)
+		return;
+	memset(&r, 0, sizeof(r));
+	r.type = BUS_MSG_NET_WIFI_SCAN;
+	if (net_wifi_scan_parse(text, &r.u.scan) == 0)
+		(void)send(w->afd, &r, sizeof(r), MSG_DONTWAIT |
+		    MSG_NOSIGNAL);
+	explicit_bzero(text, sizeof(text));
+}
+
+void
+guest_wifi_event(struct guest_wifi *w)
+{
+	char	ev[512];
+	ssize_t	n;
+
+	if ((n = recv(w->ev, ev, sizeof(ev) - 1, MSG_DONTWAIT)) <= 0)
+		return;
+	ev[n] = '\0';
+	if (strstr(ev, "CTRL-EVENT-SCAN-RESULTS") != NULL)
+		scan_say(w);
+	else if (w->id != -1 && strstr(ev, "CTRL-EVENT-CONNECTED") != NULL)
+		link_say(w, BUS_WIFI_LINK_UP);
+	else if (w->id != -1 && (strstr(ev, "CTRL-EVENT-SSID-TEMP-DISABLED") !=
+	    NULL || strstr(ev, "CTRL-EVENT-AUTH-REJECT") != NULL))
+		link_say(w, BUS_WIFI_LINK_FAILED);
+	else if (w->id != -1 &&
+	    strstr(ev, "CTRL-EVENT-DISCONNECTED") != NULL)
+		link_say(w, BUS_WIFI_LINK_JOINING);
+	explicit_bzero(ev, sizeof(ev));
+}
+
+/*
+ * The dom0's choice made the supplicant's one network: any before it
+ * removed, then added, said and selected; none, removed alone.  The key
+ * in every buffer it passed through wiped.
+ */
+void
+guest_wifi_agent(struct guest_wifi *w)
+{
+	static struct net_agent_wifi	 r;
+	char				 cmd[NET_WIFI_CMDS][NET_WIFI_CMD];
+	char				 re[32];
+	size_t				 i, n = 0;
+	ssize_t				 got;
+	int				 ok, id;
+
+	got = recv(w->afd, &r, sizeof(r), MSG_DONTWAIT);
+	if (got != (ssize_t)sizeof(r) || r.type != BUS_MSG_NET_WIFI_JOIN ||
+	    bus_msg_validate_net_wifi_join(&r.u.join) != 0 || w->cmd == -1)
+		goto out;
+	(void)wpa_ask(w->cmd, "REMOVE_NETWORK all", re, sizeof(re));
+	w->id = -1;
+	if (r.u.join.kind == BUS_WIFI_JOIN_NONE) {
+		link_say(w, BUS_WIFI_LINK_OFF);
+		goto out;
+	}
+	/* Its answer is the network's id, a number. */
+	if (wpa_ask(w->cmd, "ADD_NETWORK", re, sizeof(re)) < 0 ||
+	    re[0] < '0' || re[0] > '9' ||
+	    net_wifi_join_cmds(&r.u.join, id = atoi(re), cmd, &n) != 0)
+		goto out;
+	for (ok = 1, i = 0; ok && i < n; i++)
+		ok = wpa_ask(w->cmd, cmd[i], re, sizeof(re)) > 0 &&
+		    strncmp(re, "OK", 2) == 0;
+	(void)snprintf(re, sizeof(re), "SELECT_NETWORK %d", id);
+	if (ok && wpa_ask(w->cmd, re, re, sizeof(re)) > 0 &&
+	    strncmp(re, "OK", 2) == 0) {
+		w->id = id;
+		memset(&w->want, 0, sizeof(w->want));
+		memcpy(w->want.ssid, r.u.join.ssid, r.u.join.ssid_len);
+		w->want.ssid_len = (uint8_t)r.u.join.ssid_len;
+		w->want.sec = r.u.join.kind == BUS_WIFI_JOIN_SAE ?
+		    BUS_WIFI_SEC_SAE : BUS_WIFI_SEC_PSK;
+		w->want.signal = -127;
+		link_say(w, BUS_WIFI_LINK_JOINING);
+	} else
+		link_say(w, BUS_WIFI_LINK_FAILED);
+out:
+	explicit_bzero(cmd, sizeof(cmd));
+	explicit_bzero(&r, sizeof(r));
+}
+
+int
+guest_wifi_reaped(struct guest_wifi *w, pid_t pid, uint64_t now)
+{
+	if (pid == -1 || pid != w->pid)
+		return (0);
+	w->pid = -1;
+	wpa_close(w);
+	w->next = now + GUEST_WPA_RETRY_MS;
+	link_say(w, BUS_WIFI_LINK_OFF);
+	guest_say("net: wifi: the supplicant ended\n");
+	return (1);
+}

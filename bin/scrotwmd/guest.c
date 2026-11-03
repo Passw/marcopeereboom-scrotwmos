@@ -52,6 +52,7 @@
 #include "lib/libsession/net_rec.h"
 #include "bin/scrotwmd/guest_mesa.h"
 #include "bin/scrotwmd/guest_nv.h"
+#include "bin/scrotwmd/guest_wifi.h"
 #include "bin/swm-ntp/swm_ntp.h"
 
 #include "kernel/count.h"
@@ -1812,16 +1813,19 @@ guest_debug_knobs(void)
  * decided to tag each line when PID 1 said "hello", before this fork --
  * it would ask getpid, which the cage does not let through, only on a
  * first call.  The time socket, shut for writing, carries swm-ntp's
- * records, each relayed as NET_TIME (net_agent_time).  Any end is its
- * exit, and PID 1 powers off on it.
+ * records, each relayed as NET_TIME (net_agent_time).  The Wi-Fi socket,
+ * with a card (-1 none), PID 1's supplicant's scans and link up
+ * (net_agent_wifi), the dom0's choice down.  Any end is its exit, and
+ * PID 1 powers off on it.
  */
 static void __attribute__((__noreturn__))
-guest_net_agent(const char *lower, int pid1, int tfd)
+guest_net_agent(const char *lower, int pid1, int tfd, int wfd)
 {
 	struct net_agent	a;
 	struct bus_conn		bus;
 	struct bus_msg		in, reply;
-	struct pollfd		pfd[2];
+	struct pollfd		pfd[3];
+	static struct net_agent_wifi	wr;
 	uint8_t			buf[sizeof(struct bus_net_time) + 1];
 	ssize_t			n;
 	int			fd, rc;
@@ -1850,12 +1854,14 @@ guest_net_agent(const char *lower, int pid1, int tfd)
 	a.peer_minor = bus.peer_minor;
 	a.say = guest_say;
 	a.pid1 = pid1;
+	a.wifi = wfd;
 	guest_say("net: the agent is on the bus\n");
 	pfd[0].fd = fd;
 	pfd[1].fd = tfd;
-	pfd[0].events = pfd[1].events = POLLIN;
+	pfd[2].fd = wfd;		/* -1: poll ignores it */
+	pfd[0].events = pfd[1].events = pfd[2].events = POLLIN;
 	for (;;) {
-		if (ppoll(pfd, 2, NULL, NULL) < 0) {
+		if (ppoll(pfd, 3, NULL, NULL) < 0) {
 			if (errno == EINTR)
 				continue;
 			_exit(1);
@@ -1869,12 +1875,25 @@ guest_net_agent(const char *lower, int pid1, int tfd)
 			if (rc == 1 && bus_conn_send(&bus, &reply) != 0)
 				_exit(1);
 		}
+		if (pfd[2].revents & (POLLHUP | POLLERR | POLLNVAL))
+			_exit(1);
+		if (pfd[2].revents != 0) {
+			n = read(wfd, &wr, sizeof(wr));
+			if ((rc = net_agent_wifi(&a, &wr, n, &reply)) < 0)
+				_exit(1);
+			if (rc == 1 && bus_conn_send(&bus, &reply) != 0)
+				_exit(1);
+		}
 		if (pfd[0].revents == 0)
 			continue;
 		/* The vport gives no EOF: the VMM halts on a hang-up. */
 		if (bus_conn_recv(&bus, &in) != 0)
 			_exit(1);
-		if ((rc = net_agent_msg(&a, &in, &reply)) < 0)
+		rc = net_agent_msg(&a, &in, &reply);
+		/* A JOIN holds the key: gone once it is down. */
+		if (in.hdr.type == BUS_MSG_NET_WIFI_JOIN)
+			explicit_bzero(&in, sizeof(in));
+		if (rc < 0)
 			_exit(1);
 		if (rc == 1 && bus_conn_send(&bus, &reply) != 0)
 			_exit(1);
@@ -1882,19 +1901,22 @@ guest_net_agent(const char *lower, int pid1, int tfd)
 }
 
 /*
- * The net VM's devices, known by their MACs, not by the names the kernel
- * gave in probe order: the trunk's is NET_TRUNK_MAC; the uplink, when
- * the monitor gave one (swm-vmm -L), is the other Ethernet device.  0
- * with trunk named and uplink named or "", or -1: no trunk.
+ * The net VM's devices, the trunk's known by its MAC, NET_TRUNK_MAC, not
+ * by the name the kernel gave in probe order; the NICs passed in whole
+ * by theirs: a radio is the kernel's "wlan", a wired one any other.  The
+ * uplink is a wired NIC when there is one; with none, the radio, which
+ * wifi names -- Wi-Fi is off beside a wired NIC
+ * #open-devroute).  0 with trunk named and uplink and wifi
+ * named or "", or -1: no trunk.
  */
 static int
-net_links(int s, char *trunk, char *uplink)
+net_links(int s, char *trunk, char *uplink, char *wifi)
 {
 	static const uint8_t	 tmac[] = NET_TRUNK_MAC;
 	struct if_nameindex	*ifs, *p;
 	struct ifreq		 ifr;
 
-	trunk[0] = uplink[0] = '\0';
+	trunk[0] = uplink[0] = wifi[0] = '\0';
 	if ((ifs = if_nameindex()) == NULL)
 		return (-1);
 	for (p = ifs; p->if_index != 0; p++) {
@@ -1904,10 +1926,17 @@ net_links(int s, char *trunk, char *uplink)
 			continue;
 		if (memcmp(ifr.ifr_hwaddr.sa_data, tmac, sizeof(tmac)) == 0)
 			(void)strlcpy(trunk, p->if_name, IFNAMSIZ);
-		else if (uplink[0] == '\0')
+		else if (strncmp(p->if_name, "wlan", 4) == 0) {
+			if (wifi[0] == '\0')
+				(void)strlcpy(wifi, p->if_name, IFNAMSIZ);
+		} else if (uplink[0] == '\0')
 			(void)strlcpy(uplink, p->if_name, IFNAMSIZ);
 	}
 	if_freenameindex(ifs);
+	if (uplink[0] != '\0')
+		wifi[0] = '\0';
+	else
+		(void)strlcpy(uplink, wifi, IFNAMSIZ);
 	return (trunk[0] == '\0' ? -1 : 0);
 }
 
@@ -2268,11 +2297,11 @@ uplink_tick(struct net_dhcp *nd, const char *uplink,
 static int
 net_watch(pid_t agent, int s, const char *trunk, const char *uplink,
     int pid1, const struct dns_rules *rules, uint32_t conf,
-    struct ntp_run *ntp)
+    struct ntp_run *ntp, struct guest_wifi *wf)
 {
 	struct net_dhcp		nd;
 	struct net_carrier_line	lim;
-	struct pollfd		pfd[3];
+	struct pollfd		pfd[5];
 	uint64_t		next = 0, tick = 0;
 	uint32_t		in_force = 0;
 	pid_t			p;
@@ -2298,10 +2327,21 @@ net_watch(pid_t agent, int s, const char *trunk, const char *uplink,
 		pfd[1].events = POLLIN;
 		pfd[2].fd = ntp->logfd;		/* -1 too */
 		pfd[2].events = POLLIN;
+		/* The supplicant's events and the agent's choices. */
+		guest_wifi_tick(wf, session_now_ms());
+		pfd[3].fd = wf->ev;
+		pfd[3].events = POLLIN;
+		pfd[4].fd = wf->ifname[0] != '\0' ? wf->afd : -1;
+		pfd[4].events = POLLIN;
 		pfd[0].revents = pfd[1].revents = pfd[2].revents = 0;
-		(void)poll(pfd, 3, 1000);
+		pfd[3].revents = pfd[4].revents = 0;
+		(void)poll(pfd, 5, 1000);
 		if (pfd[2].revents != 0)
 			ntp_log(ntp);
+		if (pfd[3].revents != 0)
+			guest_wifi_event(wf);
+		if (pfd[4].revents != 0)
+			guest_wifi_agent(wf);
 		if (pfd[0].revents != 0 && port_serve(pid1, s, trunk) != 0)
 			return (-1);
 		if (pfd[1].revents != 0 && net_dhcp_dispatch(&nd) != 0) {
@@ -2311,7 +2351,7 @@ net_watch(pid_t agent, int s, const char *trunk, const char *uplink,
 		while ((p = waitpid(-1, &st, WNOHANG)) > 0 && p != agent) {
 			if (p == ntp->pid)
 				ntp_reaped(ntp, st);
-			else
+			else if (!guest_wifi_reaped(wf, p, session_now_ms()))
 				(void)net_dhcp_reaped(&nd, p, st);
 		}
 		if (p == agent)
@@ -2436,10 +2476,12 @@ guest_net_trunk(const char *cmdline)
 {
 	struct dns_rules	rules;
 	struct ntp_run		ntp;
-	char			trunk[IFNAMSIZ], uplink[IFNAMSIZ], line[64];
+	struct guest_wifi	wf;
+	char			trunk[IFNAMSIZ], uplink[IFNAMSIZ], wifi[IFNAMSIZ];
+	char			line[64];
 	uint32_t		conf = 0, ntpconf[NET_NTP_MAX];
 	pid_t			pid;
-	int			s, st, fl[2], tm[2], named, nntp, i, bad;
+	int			s, st, fl[2], tm[2], wp[2], named, nntp, i, bad;
 
 	memset(&rules, 0, sizeof(rules));
 	if ((named = net_dns_cmdline(cmdline, &conf)) == -1 ||
@@ -2456,11 +2498,12 @@ guest_net_trunk(const char *cmdline)
 	}
 	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) == -1 ||
 	    socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, fl) != 0 ||
-	    socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, tm) != 0) {
+	    socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, tm) != 0 ||
+	    socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, wp) != 0) {
 		say_err("net: socket", errno);
 		guest_halt(RB_POWER_OFF);
 	}
-	if (net_links(s, trunk, uplink) != 0) {
+	if (net_links(s, trunk, uplink, wifi) != 0) {
 		guest_say("net: no trunk device\n");
 		guest_halt(RB_POWER_OFF);
 	}
@@ -2480,10 +2523,14 @@ guest_net_trunk(const char *cmdline)
 		(void)close(s);
 		(void)close(fl[0]);
 		(void)close(tm[0]);
-		guest_net_agent(trunk, fl[1], tm[1]);
+		(void)close(wp[0]);
+		guest_net_agent(trunk, fl[1], tm[1], wifi[0] != '\0' ? wp[1] :
+		    -1);
 	}
 	(void)close(fl[1]);
 	(void)close(tm[1]);
+	(void)close(wp[1]);
+	guest_wifi_init(&wf, wifi, wp[0]);
 	memset(&ntp, 0, sizeof(ntp));
 	ntp.tfd = tm[0];
 	ntp.pid = -1;
@@ -2493,7 +2540,7 @@ guest_net_trunk(const char *cmdline)
 	memcpy(ntp.conf, ntpconf, sizeof(*ntpconf) * (size_t)nntp);
 	(void)strlcpy(log_prefix, "[swm-ntp] ", sizeof(log_prefix));
 	log_prefix_len = strlen(log_prefix);
-	st = net_watch(pid, s, trunk, uplink, fl[0], &rules, conf, &ntp);
+	st = net_watch(pid, s, trunk, uplink, fl[0], &rules, conf, &ntp, &wf);
 	if (st == -1)
 		(void)strlcpy(line, "net: the agent ended, unreaped, or a "
 		    "port or rule failed\n", sizeof(line));

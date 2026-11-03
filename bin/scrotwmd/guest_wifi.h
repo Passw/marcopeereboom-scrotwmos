@@ -1,0 +1,70 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#ifndef _GUEST_WIFI_H_
+#define _GUEST_WIFI_H_
+
+/*
+ * guest_wifi -- the net VM's supplicant, its PID 1's
+ * #open-devroute): started on the Wi-Fi card when the net VM has one,
+ * chrooted to an empty directory with NET_ADMIN and NET_RAW alone, its
+ * output never read (it names networks); its control socket asked to
+ * scan, its scans and its link sent to the agent (net_agent_wifi), the
+ * dom0's one choice from the agent made its network.  Nothing here logs
+ * an SSID, a scan or a key.
+ */
+
+#include <sys/types.h>
+
+#include <net/if.h>
+#include <stdint.h>
+
+#include "lib/libbus/bus_msg.h"
+
+#define GUEST_WPA_PROG		"/wpa_supplicant"
+#define GUEST_WPA_ROOT		"/var/wpa"	/* its chroot */
+#define GUEST_WPA_CTRL		"/c"		/* its control dir, in it */
+#define GUEST_WPA_SCAN_MS	30000		/* a scan this often */
+#define GUEST_WPA_RETRY_MS	5000		/* a start after its end */
+
+struct guest_wifi {
+	char			 ifname[IFNAMSIZ];	/* "": no card */
+	int			 afd;		/* the agent's Wi-Fi socket */
+	pid_t			 pid;		/* the supplicant; -1 none */
+	int			 cmd;		/* its control socket; -1 */
+	int			 ev;		/* its events, attached; -1 */
+	int			 id;		/* the network made; -1 */
+	uint64_t		 next;		/* the next start or scan, ms */
+	struct bus_net_wifi_link link;		/* the state last sent */
+	struct bus_wifi_net	 want;		/* the network chosen */
+};
+
+/* For the card ifname ("" none) and the agent's socket afd. */
+void	guest_wifi_init(struct guest_wifi *w, const char *ifname, int afd);
+/*
+ * On PID 1's tick, at now (ms): the supplicant started, after a
+ * GUEST_WPA_RETRY_MS pause past its end; its sockets opened once it
+ * serves them; a scan asked each GUEST_WPA_SCAN_MS.
+ */
+void	guest_wifi_tick(struct guest_wifi *w, uint64_t now);
+/* Its events readable on ev: a scan's results or the link sent on. */
+void	guest_wifi_event(struct guest_wifi *w);
+/* The agent's record readable on afd: the dom0's choice made, or none. */
+void	guest_wifi_agent(struct guest_wifi *w);
+/* Whether pid, reaped at now, was the supplicant's: its sockets closed. */
+int	guest_wifi_reaped(struct guest_wifi *w, pid_t pid, uint64_t now);
+
+#endif
