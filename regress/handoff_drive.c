@@ -226,7 +226,7 @@ guest(struct mon_scrub *s, struct dev_box *box, int busy, int *keep)
 	cfg.cg_mem_max = 2 * HD_GUEST_RAM;
 	cfg.bus_fd = -1;
 	cfg.vfio_container = c;
-	cfg.vfio_group = gr;
+	cfg.vfio_group[0] = gr;
 	cfg.vfio_fns = fns;
 	if (session_vm_files_open(&cfg, err, sizeof(err)) != 0) {
 		printf("handoffinit: guest FAIL files: %s\n", err);

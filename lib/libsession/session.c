@@ -1425,7 +1425,7 @@ gfxvm_role_bad(const struct session_config *cfg)
 	    cfg->net != SESSION_NET_NONE || cfg->kernel_path != NULL ||
 	    cfg->initrd_path != NULL || cfg->disk_path != NULL ||
 	    cfg->image != NULL || cfg->share || cfg->vm_gpu != NULL ||
-	    cfg->gfx_fd != 0 || cfg->gfx_end != 0 || cfg->vfio_group != 0 ||
+	    cfg->gfx_fd != 0 || cfg->gfx_end != 0 || cfg->vfio_group[0] != 0 ||
 	    cfg->vfio_container != 0 || cfg->backup || cfg->rescue);
 }
 
@@ -1459,15 +1459,40 @@ screen_role_bad(const struct session_config *cfg)
 	    strcmp(cfg->vm_gpu, "nctx") != 0 ||
 	    cfg->net != SESSION_NET_NONE || cfg->kernel_path != NULL ||
 	    cfg->initrd_path != NULL || cfg->disk_path != NULL ||
-	    cfg->image != NULL || cfg->share || cfg->vfio_group != 0 ||
+	    cfg->image != NULL || cfg->share || cfg->vfio_group[0] != 0 ||
 	    cfg->vfio_container != 0);
+}
+
+/*
+ * The VFIO groups in cfg, packed from the first: each above stdio and
+ * none the container or another.  Their count, or -1.
+ */
+static int
+vfio_groups(const struct session_config *cfg)
+{
+	int	i, j, n;
+
+	for (n = 0; n < SESSION_VFIO_GROUPS && cfg->vfio_group[n] != 0; n++)
+		;
+	for (i = n; i < SESSION_VFIO_GROUPS; i++)
+		if (cfg->vfio_group[i] != 0)
+			return (-1);
+	for (i = 0; i < n; i++) {
+		if (cfg->vfio_group[i] <= STDERR_FILENO ||
+		    cfg->vfio_group[i] == cfg->vfio_container)
+			return (-1);
+		for (j = 0; j < i; j++)
+			if (cfg->vfio_group[j] == cfg->vfio_group[i])
+				return (-1);
+	}
+	return (n);
 }
 
 int
 session_config_validate(const struct session_config *cfg,
     char *errbuf, size_t errlen)
 {
-	int	rm, image;
+	int	rm, image, ng;
 
 	if (cfg == NULL) {
 		if (errbuf != NULL)
@@ -1937,25 +1962,25 @@ session_config_validate(const struct session_config *cfg,
 	}
 
 	/*
-	 * A whole GPU's descriptors and functions, all or none, are a plain
-	 * VM's alone: not a container's, vmm-gfx's or a daemon's, not the
-	 * net VM's (the trunk, the uplink), and on no 3D path, by its name or
-	 * its socket, as a VM with a whole GPU has no host-visible region
-	 * to give.  Each descriptor above stdio,
-	 * the two not one.
+	 * Whole devices' descriptors and functions, all or none, are a VM's
+	 * alone: not a container's, vmm-gfx's or a daemon's.  A plain VM's
+	 * GPU is one group, on no 3D path, by its name or its socket, as a VM
+	 * with a whole GPU has no host-visible region (doc/design-vm-vfio.md,
+	 * decision 3).  The net VM's NICs are up to SESSION_VFIO_GROUPS, and
+	 * no uplink socket beside them.  Each descriptor above stdio, no two
+	 * one.
 	 */
-	if ((cfg->vfio_container != 0 || cfg->vfio_group != 0 ||
+	if ((cfg->vfio_container != 0 || cfg->vfio_group[0] != 0 ||
 	    cfg->vfio_fns != NULL) && (cfg->kind != SESSION_KIND_VM ||
-	    cfg->net == SESSION_NET_TRUNK || cfg->net_uplink != 0 ||
-	    mon_gfx_path(cfg->vm_gpu) || cfg->gfx_fd != 0 ||
-	    cfg->vfio_container <= STDERR_FILENO ||
-	    cfg->vfio_group <= STDERR_FILENO ||
-	    cfg->vfio_container == cfg->vfio_group ||
+	    cfg->net_uplink != 0 || mon_gfx_path(cfg->vm_gpu) ||
+	    cfg->gfx_fd != 0 || cfg->vfio_container <= STDERR_FILENO ||
+	    (ng = vfio_groups(cfg)) < 1 ||
+	    (ng > 1 && cfg->net != SESSION_NET_TRUNK) ||
 	    cfg->vfio_fns == NULL || cfg->vfio_fns[0] == '\0')) {
 		if (errbuf != NULL)
-			snprintf(errbuf, errlen, "a whole GPU (a VFIO "
-			    "container, group and functions) is a plain "
-			    "VM's, all three");
+			snprintf(errbuf, errlen, "whole devices (a VFIO "
+			    "container, groups and functions) are a plain "
+			    "VM's GPU or the net VM's NICs, all three");
 		return (-1);
 	}
 
@@ -1974,7 +1999,7 @@ session_config_validate(const struct session_config *cfg,
 	    cfg->net_tag != NET_TAG_BACKUP)) || cfg->kernel_path != NULL ||
 	    cfg->initrd_path != NULL || cfg->disk_path != NULL ||
 	    cfg->image != NULL || cfg->share || cfg->vm_gpu != NULL ||
-	    cfg->vfio_group != 0 || cfg->vfio_container != 0 ||
+	    cfg->vfio_group[0] != 0 || cfg->vfio_container != 0 ||
 	    cfg->rescue || cfg->backup_place < 0 || cfg->backup_point < 0 ||
 	    (cfg->backup_place > 0 && cfg->backup_place <= STDERR_FILENO) ||
 	    (cfg->backup_point > 0 && cfg->backup_point <= STDERR_FILENO) ||
@@ -2466,7 +2491,7 @@ session_nctx_open(const char *root, struct session_config *cfg, char *line,
     size_t len)
 {
 	line[0] = '\0';
-	if (!vm_archive_may(cfg) || cfg->vfio_group > 0)
+	if (!vm_archive_may(cfg) || cfg->vfio_group[0] > 0)
 		return (0);
 	return (vm_archive_open(root, cfg, "nctx-mesa", NCTX_MESA_MAX,
 	    "mesa: no native context", line, len));
@@ -2479,7 +2504,7 @@ session_gpufw_open(const char *root, struct session_config *cfg,
 	char	flavor[32];
 
 	line[0] = '\0';
-	if (!vm_archive_may(cfg) || cfg->vfio_group <= 0)
+	if (!vm_archive_may(cfg) || cfg->vfio_group[0] <= 0)
 		return (0);
 	/* The card's family names the archive (gpu_row.fw, decision 7). */
 	if (fw == NULL || snprintf(flavor, sizeof(flavor), "gpu-fw-%s", fw) >=
@@ -2670,6 +2695,8 @@ out:
 void
 session_vm_files_close(struct session_config *cfg)
 {
+	int	i;
+
 	if (cfg->kernel_fd > 0)
 		(void)close(cfg->kernel_fd);
 	if (cfg->initrd_fd > 0)
@@ -2680,15 +2707,18 @@ session_vm_files_close(struct session_config *cfg)
 		(void)close(cfg->kvm_fd);
 	cfg->kernel_fd = cfg->initrd_fd = cfg->disk_fd = cfg->kvm_fd = 0;
 	/*
-	 * A whole GPU's container and group: a group opens once only
+	 * Whole devices' container and groups: a group opens once only
 	 * (drivers/vfio/group.c, vfio_group_fops_open), so a copy left here
 	 * would keep it from the next VM.
 	 */
 	if (cfg->vfio_container > 0)
 		(void)close(cfg->vfio_container);
-	if (cfg->vfio_group > 0)
-		(void)close(cfg->vfio_group);
-	cfg->vfio_container = cfg->vfio_group = 0;
+	for (i = 0; i < SESSION_VFIO_GROUPS; i++) {
+		if (cfg->vfio_group[i] > 0)
+			(void)close(cfg->vfio_group[i]);
+		cfg->vfio_group[i] = 0;
+	}
+	cfg->vfio_container = 0;
 }
 
 int
@@ -3706,7 +3736,8 @@ archive_given(const struct session_config *cfg)
 
 	if (fstat(cfg->initrd_fd, &st) != 0 || !S_ISREG(st.st_mode))
 		return (0);
-	if (cfg->kind == SESSION_KIND_VM && cfg->vfio_group > 0)
+	if (cfg->kind == SESSION_KIND_VM && cfg->net != SESSION_NET_TRUNK &&
+	    cfg->vfio_group[0] > 0)
 		return (st.st_size <= (off_t)GPU_FW_MAX);
 	return (cfg->vm_gpu != NULL && strcmp(cfg->vm_gpu, "nctx") == 0 &&
 	    st.st_size <= (off_t)NCTX_MESA_MAX);
@@ -3717,9 +3748,8 @@ session_bus_fds(const struct session_config *cfg, int *keep)
 {
 	int	n = 0, whole, s, k;
 
-	/* A whole GPU: -C and -V, and no -G, so no -R or -E. */
-	whole = cfg->kind == SESSION_KIND_VM && cfg->net != SESSION_NET_TRUNK &&
-	    cfg->vfio_group > 0;
+	/* Whole devices: -C and each -V, and no -G, so no -R or -E. */
+	whole = cfg->kind == SESSION_KIND_VM && cfg->vfio_group[0] > 0;
 
 	if (cfg->bus_fd >= 0)
 		keep[n++] = cfg->bus_fd;
@@ -3746,7 +3776,9 @@ session_bus_fds(const struct session_config *cfg, int *keep)
 		keep[n++] = cfg->gfx_end;	/* -E: the end pipe */
 	if (whole) {
 		keep[n++] = cfg->vfio_container;	/* -C */
-		keep[n++] = cfg->vfio_group;		/* -V */
+		for (k = 0; k < SESSION_VFIO_GROUPS &&
+		    cfg->vfio_group[k] > 0; k++)
+			keep[n++] = cfg->vfio_group[k];	/* -V */
 	}
 	if (cfg->share && cfg->share_fd > 0)
 		keep[n++] = cfg->share_fd;	/* the pinned share dirfd */
@@ -3848,7 +3880,7 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
     size_t len)
 {
 	size_t	off = 0;
-	int	ac = 0;
+	int	ac = 0, i;
 
 	argv[ac++] = (char *)cfg->daemon_path;
 	/*
@@ -3950,7 +3982,7 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 	 * VMM refuses every -G beside -V.
 	 */
 	if (cfg->kind == SESSION_KIND_VM && cfg->net != SESSION_NET_TRUNK &&
-	    cfg->vfio_group <= 0 &&
+	    cfg->vfio_group[0] <= 0 &&
 	    cfg->vm_gpu != NULL && cfg->vm_gpu[0] != '\0') {
 		argv[ac++] = (char *)"-G";
 		argv[ac++] = (char *)cfg->vm_gpu;
@@ -3969,19 +4001,22 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 		}
 	}
 	/*
-	 * A whole GPU, the monitor's after the gate: the container, the
-	 * group and the card's functions, as the uplink is the net VM's.
+	 * Whole devices, the monitor's after the gate: the container, each
+	 * group and the devices' functions -- a plain VM's GPU, or the net
+	 * VM's NICs.
 	 */
-	if (cfg->kind == SESSION_KIND_VM && cfg->net != SESSION_NET_TRUNK &&
-	    cfg->vfio_group > 0) {
+	if (cfg->kind == SESSION_KIND_VM && cfg->vfio_group[0] > 0) {
 		argv[ac++] = (char *)"-C";
 		if ((argv[ac++] = argnum(cfg->vfio_container, buf, len,
 		    &off)) == NULL)
 			return (-1);
-		argv[ac++] = (char *)"-V";
-		if ((argv[ac++] = argnum(cfg->vfio_group, buf, len, &off)) ==
-		    NULL)
-			return (-1);
+		for (i = 0; i < SESSION_VFIO_GROUPS &&
+		    cfg->vfio_group[i] > 0; i++) {
+			argv[ac++] = (char *)"-V";
+			if ((argv[ac++] = argnum(cfg->vfio_group[i], buf, len,
+			    &off)) == NULL)
+				return (-1);
+		}
 		argv[ac++] = (char *)"-A";
 		argv[ac++] = (char *)cfg->vfio_fns;
 		/* For computing too: the guest hears it and makes uvm's nodes. */
@@ -5502,7 +5537,7 @@ child_exec(const struct session_config *cfg, pid_t launcher, int exefd)
 	 * limit is the bound (doc/design-vm-vfio.md, "DMA mapping and
 	 * pinning").
 	 */
-	if (cfg->kind == SESSION_KIND_VM && cfg->vfio_group > 0) {
+	if (cfg->kind == SESSION_KIND_VM && cfg->vfio_group[0] > 0) {
 		struct rlimit	memlock;
 
 		memlock.rlim_cur = memlock.rlim_max = cfg->vm_ram != 0 ?

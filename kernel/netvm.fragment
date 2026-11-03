@@ -95,3 +95,25 @@ CONFIG_NFT_LIMIT=y
 # CONFIG_BRIDGE_NETFILTER is not set
 # CONFIG_NETFILTER_INGRESS is not set
 # CONFIG_NETFILTER_EGRESS is not set
+
+# The NICs the monitor passes whole:
+# their drivers are here, never in the dom0's kernel.  Intel's wired
+# parts (e1000e for the I219 and qemu's e1000e, igb, igc) and Realtek's
+# r8169 with its PHY; the base's other drivers that =y would take on
+# are named off, as no box here has one.  guest-std has ETHERNET off.
+CONFIG_ETHERNET=y
+CONFIG_NET_VENDOR_INTEL=y
+CONFIG_E1000E=y
+CONFIG_IGB=y
+CONFIG_IGC=y
+CONFIG_NET_VENDOR_REALTEK=y
+CONFIG_R8169=y
+CONFIG_PHYLIB=y
+CONFIG_REALTEK_PHY=y
+# CONFIG_E100 is not set
+# CONFIG_E1000 is not set
+# CONFIG_8139TOO is not set
+# CONFIG_TIGON3 is not set
+# CONFIG_NET_TULIP is not set
+# CONFIG_SKY2 is not set
+# CONFIG_FORCEDETH is not set

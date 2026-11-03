@@ -422,6 +422,8 @@ int	session_store_stamp(int dirfd);
  * the build if they ever drift.
  */
 #define SESSION_VM_RAM_DEFAULT	(3ULL << 30)
+/* The most VFIO groups a VM is given: vmm.h VFIO_GROUP_MAX. */
+#define SESSION_VFIO_GROUPS	4
 /*
  * A VM's vcpus: at most the guest kernel's NR_CPUS (swm-vmm's
  * VMM_NVCPU_MAX); with session_vcpus unset, the smallest of
@@ -598,14 +600,15 @@ struct session_config {
 	 */
 	int			 gfx_frame;
 	/*
-	 * A whole GPU (doc/design-vm-vfio.md): the VFIO container and the
-	 * GPU's group, opened by root, and the card's functions,
-	 * "0000:bb:dd.f[,...]" (-C, -V, -A), all or none, a plain VM's
-	 * alone.  0 and NULL none.  No config file, command line or bus
-	 * message sets them: the monitor, after the gate.
+	 * Whole devices (doc/design-vm-vfio.md): the VFIO container, the
+	 * devices' groups, 0 past the last, opened by root, and their
+	 * functions, "0000:bb:dd.f[,...]" (-C, -V, -A), all or none: a
+	 * plain VM's GPU, one group, or the net VM's NICs.  0 and NULL
+	 * none.  No config file, command line or bus message sets them: the
+	 * monitor, after the gate.
 	 */
 	int			 vfio_container;
-	int			 vfio_group;
+	int			 vfio_group[SESSION_VFIO_GROUPS];
 	const char		*vfio_fns;
 	/*
 	 * The backup VM: the

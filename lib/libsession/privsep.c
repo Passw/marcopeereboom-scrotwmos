@@ -4761,7 +4761,7 @@ monitor_vm_whole(struct session_config *cfg, struct gpu_pick *pick,
 		return;
 	}
 	cfg->vfio_container = c;
-	cfg->vfio_group = gr;
+	cfg->vfio_group[0] = gr;
 	cfg->vfio_fns = monitor_vm_fns;
 	*given = g;
 	return;
@@ -4883,9 +4883,9 @@ monitor_vm_gpu(struct session_config *cfg, char *line, size_t len,
 		if (session_launcher_tree(root, sizeof(root), NULL, line,
 		    len) != 0)
 			(void)snprintf(why, sizeof(why), "%s: %s",
-			    cfg->vfio_group > 0 ? "gpu: no firmware" :
+			    cfg->vfio_group[0] > 0 ? "gpu: no firmware" :
 			    "mesa: no native context", line);
-		else if (cfg->vfio_group > 0)
+		else if (cfg->vfio_group[0] > 0)
 			(void)session_gpufw_open(root, cfg, *given >= 0 ?
 			    gpu_fw_family(&devs, (size_t)*given) : NULL,
 			    why, sizeof(why));

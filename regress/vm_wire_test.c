@@ -571,7 +571,7 @@ run_session(int kill9, int hold, int window, const char *kpath,
 	}
 	if (vfio != NULL) {
 		cfg.vfio_container = open("/dev/vfio/vfio", O_RDWR | O_CLOEXEC);
-		cfg.vfio_group = vfio_group_open(vfio);
+		cfg.vfio_group[0] = vfio_group_open(vfio);
 		cfg.vfio_fns = vfio;
 		/*
 		 * The pin of guest RAM for the device's DMA, as the
@@ -581,7 +581,7 @@ run_session(int kill9, int hold, int window, const char *kpath,
 		memlock.rlim_cur = memlock.rlim_max = SESSION_VM_RAM_DEFAULT;
 		if (setrlimit(RLIMIT_MEMLOCK, &memlock) != 0)
 			err(1, "-V %s: RLIMIT_MEMLOCK", vfio);
-		if (cfg.vfio_container < 0 || cfg.vfio_group < 0)
+		if (cfg.vfio_container < 0 || cfg.vfio_group[0] < 0)
 			err(1, "-V %s: /dev/vfio", vfio);
 	}
 	if (window)
