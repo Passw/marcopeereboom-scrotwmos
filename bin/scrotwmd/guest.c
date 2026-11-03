@@ -56,6 +56,7 @@
 
 #include "kernel/count.h"
 #include "kernel/fb_cmdline.h"
+#include "lib/libcompat/closefrom.h"
 #include "kernel/resolv.h"
 #include "kernel/modules.h"
 #include "kernel/osrelease.h"
@@ -125,6 +126,7 @@
 #define MODULES_COMPUTE	"/modules.compute"	/* uvm, on the word */
 #define MODULES_KERNEL	"/modules.kernel"
 #define MODULES_BUF	4096
+#define PROBE_FD	3	/* the compute proof's own file, in its child */
 #define MODULE_PASSES	4
 
 /* A bound of our own on the command line, above any arch's. */
@@ -403,8 +405,119 @@ modules_load(const char *list)
 		if (path[i] != NULL)
 			say_err(path[i], err[i]);
 	(void)snprintf(line, sizeof(line),
-	    "modules %d loaded for %s\n", loaded, u.release);
+	    "modules %d loaded for %s from %s\n", loaded, u.release, list);
 	guest_say(line);
+}
+
+/*
+ * This process the session's user, for good: the compositor's own, and
+ * the compute proof's child.  The same two phases the host's launcher
+ * runs around its own identity change, and for the same reasons: the
+ * halves have to straddle the setuid, and one implementation is the
+ * only way the reasoning in session_caps.h can be true of both.  Phase
+ * 1 takes no_new_privs, the ambient set and the bounding set while this
+ * is still root; the one supplementary group kept is the shared group,
+ * when the machine has a share, so the setgid /share directory the host
+ * serves is writable, else none; then the gid and uid; phase 2 after it,
+ * as setuid emptied the permitted, effective and ambient sets and this
+ * empties the inheritable one, which setuid does not touch; and not
+ * dumpable, so nothing at the same uid reads this process's memory or
+ * descriptors.  0, or -1 said.
+ */
+static int
+user_become(const struct guest_user *u)
+{
+	gid_t	sg = (gid_t)u->share_gid;
+
+	if (session_caps_drop_phase1(0) != 0) {
+		say_err("capability bounding set", errno);
+		return (-1);
+	}
+	if ((u->share_gid != 0 ? setgroups(1, &sg) : setgroups(0, NULL)) !=
+	    0 || setgid((gid_t)u->gid) != 0 || setuid((uid_t)u->uid) != 0 ||
+	    getuid() != (uid_t)u->uid || geteuid() != (uid_t)u->uid ||
+	    getgid() != (gid_t)u->gid) {
+		say_err("the identity drop failed", errno);
+		return (-1);
+	}
+	if (session_caps_drop_phase2(0) != 0) {
+		say_err("capability sets", errno);
+		return (-1);
+	}
+	if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0) {
+		say_err("not dumpable", errno);
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * The compute proof (doc/design-gpu-compute.md, decision 4): the
+ * archive's gpu-probe, run once as the session's user, never as PID 1
+ * (NVIDIA's closed library runs as the user or not at all), its lines
+ * said as PID 1's, its exit when it is not 0.  Takes probe.  About two
+ * seconds, CUDA's start the most of it, in the serve loop after the
+ * compositor is long up.
+ */
+static void
+probe_run(int probe, const struct guest_user *u)
+{
+	static char	 name[] = "gpu-probe", home[sizeof("HOME=") +
+			    sizeof(u->home)];
+	char		*argv[] = { name, NULL }, *envp[] = { home, NULL };
+	FILE		*f;
+	char		 line[LOG_LINE_MAX - 16], said[LOG_LINE_MAX];
+	pid_t		 pid;
+	int		 p[2], st = -1, nullfd;
+
+	(void)snprintf(home, sizeof(home), "HOME=%s", u->home);
+	if (pipe2(p, O_CLOEXEC) != 0) {
+		say_err("gpu: probe: pipe", errno);
+		(void)close(probe);
+		return;
+	}
+	if ((pid = fork()) == -1) {
+		say_err("gpu: probe: fork", errno);
+		(void)close(p[0]);
+		(void)close(p[1]);
+		(void)close(probe);
+		return;
+	}
+	if (pid == 0) {
+		if (user_become(u) != 0)
+			_exit(1);
+		/*
+		 * Its stdio, the proof as PROBE_FD, and nothing else of PID
+		 * 1's: swept, not left to close-on-exec alone.
+		 */
+		nullfd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+		if (nullfd < 0 || dup2(nullfd, STDIN_FILENO) != STDIN_FILENO ||
+		    dup2(p[1], STDOUT_FILENO) != STDOUT_FILENO ||
+		    dup2(p[1], STDERR_FILENO) != STDERR_FILENO ||
+		    dup2(probe, PROBE_FD) != PROBE_FD ||
+		    fcntl(PROBE_FD, F_SETFD, FD_CLOEXEC) != 0)
+			_exit(1);
+		closefrom(PROBE_FD + 1);
+		(void)fexecve(PROBE_FD, argv, envp);
+		_exit(127);
+	}
+	(void)close(p[1]);
+	(void)close(probe);
+	if ((f = fdopen(p[0], "r")) == NULL)
+		(void)close(p[0]);
+	while (f != NULL && fgets(line, sizeof(line), f) != NULL) {
+		line[strcspn(line, "\n")] = '\0';
+		(void)snprintf(said, sizeof(said), "gpu: probe: %s\n", line);
+		guest_say(said);
+	}
+	if (f != NULL)
+		(void)fclose(f);
+	if (waitpid(pid, &st, 0) == pid && (!WIFEXITED(st) ||
+	    WEXITSTATUS(st) != 0)) {
+		(void)snprintf(said, sizeof(said), "gpu: probe: exit %d\n",
+		    WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+		guest_say(said);
+	}
 }
 
 /*
@@ -957,7 +1070,7 @@ nv_ready(int gnv, const struct guest_user *u, int compute)
 {
 	struct gnv_node	nodes[GNV_NODES_MAX];
 	char		ver[GNV_VERSION_MAX], line[GNV_LINE];
-	int		proc, root, dev, dri, sys, n = -1, ok = -1;
+	int		proc, root, dev, dri, sys, n = -1, ok = -1, uvm;
 
 	proc = open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	root = open("/", O_PATH | O_DIRECTORY | O_CLOEXEC);
@@ -996,9 +1109,9 @@ nv_ready(int gnv, const struct guest_user *u, int compute)
 	(void)snprintf(line, sizeof(line), "gpu: NVIDIA's stack %s: %d "
 	    "device files, the compositor the archive's\n", ver, n);
 	guest_say(line);
-	if (compute && gnv_uvm_nodes(nodes, n) > 0) {
+	if (compute && (uvm = gnv_uvm_nodes(nodes, n)) > 0) {
 		(void)snprintf(line, sizeof(line), "gpu: compute: uvm, %d "
-		    "device files\n", gnv_uvm_nodes(nodes, n));
+		    "device files\n", uvm);
 		guest_say(line);
 	}
 	return (gnv);
@@ -1439,7 +1552,7 @@ guest_end(int status)
 }
 
 static void __attribute__((__noreturn__))
-guest_serve(pid_t child, int logfd, const struct guest_user *u)
+guest_serve(pid_t child, int logfd, const struct guest_user *u, int probe)
 {
 	struct pollfd	pfd;
 	static char	buf[LOG_LINE_MAX];
@@ -1456,13 +1569,20 @@ guest_serve(pid_t child, int logfd, const struct guest_user *u)
 	born = session_now_ms();
 	while (!eof) {
 		disk_say(born, &disk_last);
-		/* Once, when it draws: what a warm of its libraries would read. */
+		/*
+		 * Once, when it draws: what a warm of its libraries would
+		 * read; and the compute proof, when this is a compute session.
+		 */
 		if (!maps_said && session_now_ms() - born > MAPS_SAY_MS) {
 			maps_said = 1;
 			if ((proc = open("/proc", O_RDONLY | O_DIRECTORY |
 			    O_CLOEXEC)) >= 0) {
 				(void)gnv_maps(proc, child);
 				(void)close(proc);
+			}
+			if (probe >= 0) {
+				probe_run(probe, u);
+				probe = -1;
 			}
 		}
 		if (!seen) {
@@ -2938,6 +3058,7 @@ guest_init(void)
 	pid_t			pid;
 	int			oldroot, switched, logp[2], fd, mesa, dri, gfx;
 	int			fw, fwkept = 0, newroot, gnv, nv = 1, compute;
+	int			probe = -1;
 
 	(void)mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
 	/*
@@ -3006,8 +3127,11 @@ guest_init(void)
 	compute = fw >= 0 && gpu_cmdline_compute(cmdline);
 	if (fw >= 0)
 		modules_load(MODULES_GPU);
-	if (compute)
+	if (compute) {
 		modules_load(MODULES_COMPUTE);
+		/* The compute proof, held as the compositor is. */
+		probe = gnv_probe_take(oldroot);
+	}
 	modules_shut();
 	switched = gfx == GFX_ROLE_NONE ? root_switch() : 0;
 	if (switched < 0)
@@ -3116,7 +3240,12 @@ guest_init(void)
 	(void)close(logp[1]);
 	if (gnv >= 0)
 		(void)close(gnv);
-	guest_serve(pid, logp[0], &u);
+	/* A probe with no compositor on NVIDIA's stack has no driver to probe. */
+	if (gnv < 0 && probe >= 0) {
+		(void)close(probe);
+		probe = -1;
+	}
+	guest_serve(pid, logp[0], &u, probe);
 }
 
 /*
@@ -3163,53 +3292,8 @@ guest_compositor(struct guest_wire *gw)
 	 * kernel does that on a uid change already; said here so it
 	 * stays true whatever a distro kernel or a later change does.
 	 */
-	/*
-	 * The same two phases the host's launcher runs around its own
-	 * identity change, and for the same reasons: the halves have to
-	 * straddle the setuid, and one implementation is the only way
-	 * the reasoning in session_caps.h can be true of both.  Phase 1
-	 * takes no_new_privs, the ambient set and the bounding set while
-	 * this is still root.
-	 */
-	if (session_caps_drop_phase1(0) != 0) {
-		say_err("capability bounding set", errno);
+	if (user_become(&u) != 0)
 		_exit(1);
-	}
-	/*
-	 * The one supplementary group the guest keeps: the shared group,
-	 * when the machine has a share, so the setgid /share directory the
-	 * host serves is writable.  Without a share, none -- as before.
-	 */
-	if (u.share_gid != 0) {
-		gid_t	sg = (gid_t)u.share_gid;
-
-		if (setgroups(1, &sg) != 0) {
-			say_err("the identity drop failed", errno);
-			_exit(1);
-		}
-	} else if (setgroups(0, NULL) != 0) {
-		say_err("the identity drop failed", errno);
-		_exit(1);
-	}
-	if (setgid((gid_t)u.gid) != 0 || setuid((uid_t)u.uid) != 0 ||
-	    getuid() != (uid_t)u.uid || geteuid() != (uid_t)u.uid ||
-	    getgid() != (gid_t)u.gid) {
-		say_err("the identity drop failed", errno);
-		_exit(1);
-	}
-	/*
-	 * And phase 2 after it: setuid emptied the permitted, effective
-	 * and ambient sets, and this is what empties the inheritable
-	 * one, which setuid does not touch.
-	 */
-	if (session_caps_drop_phase2(0) != 0) {
-		say_err("capability sets", errno);
-		_exit(1);
-	}
-	if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0) {
-		say_err("not dumpable", errno);
-		_exit(1);
-	}
 
 	bus_port_wait(fd, VPORT_TRIES, TICK_MS);
 	guest_say("wire ready\n");

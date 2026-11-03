@@ -45,8 +45,9 @@
 # bound.  nctx-mesa: its first entry the directory nctx-mesa and every
 # other under it, each a regular file or a directory, never a link,
 # within NCTX_MESA_MAX.  gpu-fw: the directories gpu-compositor, lib and
-# lib/firmware, the compositor on NVIDIA's stack as the regular file
-# gpu-compositor/scrotwmd, every other entry under lib/firmware/; a link
+# lib/firmware, the compositor on NVIDIA's stack and the compute proof
+# as the regular files gpu-compositor/scrotwmd and gpu-compositor/
+# gpu-probe, every other entry under lib/firmware/; a link
 # only when it is relative and, from its own directory, stays under
 # lib/firmware/nvidia/, as linux-firmware's links between chips are, and
 # no name of the archive, and no link's target, runs through a link on
@@ -183,9 +184,10 @@ archive_why() {
 		    name == "lib/firmware") {
 			if (t != "d")
 				bad("not a directory: " name)
-		} else if (name == "gpu-compositor/scrotwmd") {
+		} else if (name == "gpu-compositor/scrotwmd" ||
+		    name == "gpu-compositor/gpu-probe") {
 			if (t != "-")
-				bad("the compositor not a file: " name)
+				bad("the compositor or the probe not a file: " name)
 		} else {
 			if (index(name, "lib/firmware/") != 1)
 				bad("not under lib/firmware/: " name)

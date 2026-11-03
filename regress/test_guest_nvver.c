@@ -133,6 +133,21 @@ take(void)
 	tally_check(fd >= 0 && said[0] == '\0', "take: the compositor held");
 	if (fd >= 0)
 		(void)close(fd);
+	said[0] = '\0';
+	tally_check(gnv_probe_take(old) == -1 && said[0] == '\0',
+	    "take: no compute proof: none, nothing said");
+	(void)snprintf(p, sizeof(p), "%s/old/gpu-compositor/gpu-probe", top);
+	(void)symlink("scrotwmd", p);
+	said[0] = '\0';
+	tally_check(gnv_probe_take(old) == -1 && lines() == 1,
+	    "take: a link in the proof's place: none, one line");
+	(void)unlink(p);
+	put("old/gpu-compositor/gpu-probe", "ELF");
+	said[0] = '\0';
+	fd = gnv_probe_take(old);
+	tally_check(fd >= 0 && said[0] == '\0', "take: the compute proof held");
+	if (fd >= 0)
+		(void)close(fd);
 	(void)close(old);
 }
 
@@ -481,7 +496,7 @@ main(void)
 {
 	char	cmd[128];
 
-	tally_plan(33);
+	tally_plan(36);
 	printf("=== test_guest_nvver ===\n");
 	(void)snprintf(top, sizeof(top), "%s/swmnv.XXXXXX",
 	    getenv("TMPDIR") != NULL ? getenv("TMPDIR") : "/tmp");

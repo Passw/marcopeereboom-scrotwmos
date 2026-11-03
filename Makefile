@@ -39,6 +39,12 @@ swm-wl: libswm libbus libsession libkeys libcompat
 scrotwmd: libbus libcompat
 	cd bin/scrotwmd && $(MAKE) BUILDDIR=$(BUILDDIR)
 
+# The compute proof of a VM with a whole NVIDIA GPU (doc/design-gpu-
+# compute.md, decision 4): built for glibc in the glibc root, with the
+# compositor on NVIDIA's stack (gpu-compositor, below).
+gpu-probe:
+	cd bin/gpu-probe && $(MAKE) BUILDDIR=$(BUILDDIR)
+
 # The net VM's ntpd: OpenBSD's, vendored, static, for its initramfs.
 swm-ntp: libsession libcompat
 	cd bin/swm-ntp && $(MAKE) BUILDDIR=$(BUILDDIR)
@@ -1532,7 +1538,8 @@ nctx-mesa: $(KOUT)/.indexed-nctx-mesa
 # newc archive that zstd packs; listed as kernel-verify.sh lists a
 # gpu-fw archive before it is signed, then put beside the kernel blobs
 # with its line in the signed index.  Beside it the compositor on
-# NVIDIA's stack, gpu-compositor/scrotwmd (below).  dom0 only carries
+# NVIDIA's stack, gpu-compositor/scrotwmd, and the compute proof,
+# gpu-compositor/gpu-probe (below).  dom0 only carries
 # them: the launcher gives the archive to a VM with a whole GPU alone
 # (lib/libsession, -i).
 GPUFW_DIR = $(BUILDDIR)/gpu-fw
@@ -1561,21 +1568,27 @@ $(GPUFW_XBPS): $(GPUFW_DIR)/mirror kernel/nvidia/upstream
 # libraries it builds against are the guest root's packages; its make
 # decides what to redo, so this runs each time.  The archive carries it
 # stripped, as gpu-compositor/scrotwmd; PID 1 runs it with fexecve
-# (bin/scrotwmd/guest_nv.h), its ld.so and libraries the root's.
+# (bin/scrotwmd/guest_nv.h), its ld.so and libraries the root's.  And
+# beside it the compute proof, gpu-probe, built the same way and run
+# the same way, as the session's user (doc/design-gpu-compute.md,
+# decision 4).
 GPUCOMP_BD = $(GLIBC_TBD)/compositor
 GPUCOMP = $(GLIBCROOT)$(GPUCOMP_BD)/bin/scrotwmd/scrotwmd
+GPUPROBE = $(GLIBCROOT)$(GPUCOMP_BD)/bin/gpu-probe/gpu-probe
 gpu-compositor: $(GLIBC_ROOT_DONE)
 	$(call root_chroot,$(GLIBCROOT),make BUILDDIR=$(GPUCOMP_BD) \
-	    scrotwmd,$(GLIBC_TBD))
-	test -x $(GPUCOMP)
+	    scrotwmd gpu-probe,$(GLIBC_TBD))
+	test -x $(GPUCOMP) && test -x $(GPUPROBE)
 	mkdir -p $(GPUFW_DIR)
 	cmp -s $(GPUCOMP) $(GPUFW_DIR)/scrotwmd || \
 	    cp $(GPUCOMP) $(GPUFW_DIR)/scrotwmd
-$(GPUFW_DIR)/scrotwmd: gpu-compositor ;
+	cmp -s $(GPUPROBE) $(GPUFW_DIR)/gpu-probe || \
+	    cp $(GPUPROBE) $(GPUFW_DIR)/gpu-probe
+$(GPUFW_DIR)/scrotwmd $(GPUFW_DIR)/gpu-probe: gpu-compositor ;
 .PHONY: gpu-compositor
 
 $(KOUT)/.indexed-gpu-fw: $(GPUFW_XBPS) $(GPUFW_DIR)/scrotwmd \
-    scripts/kernel-verify.sh \
+    $(GPUFW_DIR)/gpu-probe scripts/kernel-verify.sh \
     kernel/keys/kernel.pub
 	rm -rf $@ $(GPUFW_DIR)/tree $(GPUFW_DIR)/x
 	mkdir -p $(GPUFW_DIR)/x $(GPUFW_DIR)/tree/lib/firmware/nvidia/$(NVVER)
@@ -1591,7 +1604,10 @@ $(KOUT)/.indexed-gpu-fw: $(GPUFW_XBPS) $(GPUFW_DIR)/scrotwmd \
 	    $(GPUFW_DIR)/tree/lib/firmware/nvidia/$(NVVER)/
 	install -D -m 0755 $(GPUFW_DIR)/scrotwmd \
 	    $(GPUFW_DIR)/tree/gpu-compositor/scrotwmd
-	strip --strip-all $(GPUFW_DIR)/tree/gpu-compositor/scrotwmd
+	install -D -m 0755 $(GPUFW_DIR)/gpu-probe \
+	    $(GPUFW_DIR)/tree/gpu-compositor/gpu-probe
+	strip --strip-all $(GPUFW_DIR)/tree/gpu-compositor/scrotwmd \
+	    $(GPUFW_DIR)/tree/gpu-compositor/gpu-probe
 	find $(GPUFW_DIR)/tree -type d -exec chmod 0755 {} +
 	find $(GPUFW_DIR)/tree/lib -type f -exec chmod 0644 {} +
 	find $(GPUFW_DIR)/tree -exec touch -h -d @0 {} +

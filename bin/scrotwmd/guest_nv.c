@@ -62,27 +62,40 @@ gnv_say(const char *what, const char *why, int e)
 	guest_say(line);
 }
 
-int
-gnv_take(int oldroot)
+/* path in oldroot held, by no link, when it is a regular file. */
+static int
+take_file(int oldroot, const char *path, const char *what)
 {
 	struct stat	st;
+	char		why[GNV_LINE];
 	int		fd;
 
-	fd = openat(oldroot, GNV_COMPOSITOR, O_RDONLY | O_NOFOLLOW |
-	    O_CLOEXEC);
+	fd = openat(oldroot, path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
 	if (fd == -1) {
 		if (errno != ENOENT)
-			gnv_say("no compositor on NVIDIA's stack",
-			    GNV_COMPOSITOR, errno);
+			gnv_say(what, path, errno);
 		return (-1);
 	}
 	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
-		gnv_say("no compositor on NVIDIA's stack", GNV_COMPOSITOR
-		    " is not a file", 0);
+		(void)snprintf(why, sizeof(why), "%s is not a file", path);
+		gnv_say(what, why, 0);
 		(void)close(fd);
 		return (-1);
 	}
 	return (fd);
+}
+
+int
+gnv_take(int oldroot)
+{
+	return (take_file(oldroot, GNV_COMPOSITOR,
+	    "no compositor on NVIDIA's stack"));
+}
+
+int
+gnv_probe_take(int oldroot)
+{
+	return (take_file(oldroot, GNV_PROBE, "no compute proof"));
 }
 
 /* path under root, by openat2 in the root with how's resolve. */

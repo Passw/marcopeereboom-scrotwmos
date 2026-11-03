@@ -33,8 +33,9 @@
  * pixman.  Everything is by descriptor, so a test runs it on fakes.
  */
 
-/* The compositor's file in the initramfs. */
+/* The compositor's file in the initramfs, and the compute proof's. */
 #define GNV_COMPOSITOR	"gpu-compositor/scrotwmd"
+#define GNV_PROBE	"gpu-compositor/gpu-probe"
 
 /* What PID 1 reads of the driver, under /proc. */
 #define GNV_VERSION	"driver/nvidia/version"
@@ -75,6 +76,12 @@ struct gnv_node {
  * when it is not a regular file, said.
  */
 int	gnv_take(int oldroot);
+
+/*
+ * The same for GNV_PROBE, the compute proof (doc/design-gpu-compute.md,
+ * decision 4), taken in a compute session alone.
+ */
+int	gnv_probe_take(int oldroot);
 
 /*
  * The kernel driver's version, read from proc's GNV_VERSION into ver;

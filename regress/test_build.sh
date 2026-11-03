@@ -1438,12 +1438,13 @@ frefused() {
 }
 { newc gpu-compositor 040755 ""
     newc gpu-compositor/scrotwmd 0100755 "ELF"
+    newc gpu-compositor/gpu-probe 0100755 "ELF"
     fhead; newc lib/firmware/nvidia/ad107 040755 ""
     newc lib/firmware/nvidia/ad107/gsp.bin 0120777 "../1.0/gsp_ga10x.bin"
     ntrail; pad 512; } | zstd -q > "$WORK/fok.zst"
 if sh "$KV" -c "$WORK/fok.zst" gpu-fw > /dev/null 2>&1; then
-	pass "gpu-fw: the listing takes the compositor, the firmware and a" \
-	    "relative link in it"
+	pass "gpu-fw: the listing takes the compositor, the probe, the" \
+	    "firmware and a relative link in it"
 else
 	fail "gpu-fw: the listing refused a good firmware archive"
 fi
