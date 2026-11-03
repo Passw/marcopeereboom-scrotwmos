@@ -900,6 +900,14 @@ $(B)/ns_verifier: ns_verifier.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ ns_verifier.c
 
 # Network truth probe — static so it runs on any distro root.
+# A root suite's own box: its cgroup, network, /run and /tmp (runbox.c).
+# BOX runs a root suite in one, as root; BOXU as the user, a suite that
+# calls sudo itself.  Two runs of a suite, one checkout's or two, at once.
+BOX = sudo -n --preserve-env $(B)/runbox
+BOXU = $(BOX) -u
+$(B)/runbox: runbox.c $(LIBCOMPAT) | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ runbox.c $(COMPAT)
+
 $(B)/netprobe: netprobe.c | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ netprobe.c
 
@@ -2590,15 +2598,15 @@ check-x11-e2e: $(B)/x11_test_client $(B)/ppm_region $(BUILDDIR)/bin/swm-x11/swm-
 # Container e2e — the real deployment path: privsep launch, container
 # session, real apps, rendered-pixel verification.  Needs passwordless
 # sudo + a rootfs; skips cleanly otherwise.
-check-container: $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/x11_test_client $(B)/netprobe $(B)/secprobe $(B)/test_launch_app $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrotwmd/scrotwmd
+check-container: $(B)/runbox $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/x11_test_client $(B)/netprobe $(B)/secprobe $(B)/test_launch_app $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrotwmd/scrotwmd
 	@echo "=== Running container e2e tests ==="
-	@sh test_container_e2e.sh \
+	@$(BOXU) sh test_container_e2e.sh \
 		$(BUILDDIR)/bin/swm-wl/swm-wl \
 		$(BUILDDIR)/bin/scrotwmd/scrotwmd \
 		$(B)/wl_test_client
 	@echo ""
 	@echo "=== Running guest pointer-coordinate tests ==="
-	@sh test_bus_pointer.sh \
+	@$(BOXU) sh test_bus_pointer.sh \
 		$(BUILDDIR)/bin/swm-wl/swm-wl \
 		$(BUILDDIR)/bin/scrotwmd/scrotwmd \
 		$(B)/wl_test_client
@@ -2613,8 +2621,8 @@ ROOTFS ?= $(HOME)/scrotwmos-root
 # The monitor under a container that floods its standard error for 60 s
 # (doc/design-gpu-blame.md): needs passwordless sudo, wtype and
 # the rootfs.
-check-mon-flood: $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrotwmd/scrotwmd
-	@ROOTFS=$(ROOTFS) sh test_mon_flood.sh $(BUILDDIR)/bin/swm-wl/swm-wl \
+check-mon-flood: $(B)/runbox $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrotwmd/scrotwmd
+	@ROOTFS=$(ROOTFS) $(BOXU) sh test_mon_flood.sh $(BUILDDIR)/bin/swm-wl/swm-wl \
 	    $(BUILDDIR)/bin/scrotwmd/scrotwmd
 
 # The switch suite alone: the one a stage's e2e run is, on the musl
@@ -2630,11 +2638,11 @@ MUSLTREE = $(MUSL_ROOTDIR)/muslbuild/tree$(abspath $(CURDIR)/..)
 check-gfxvm-fuzz: $(B)/gfxvm_fuzz $(B)/trunk_bench
 	@FAIL_ON_SKIP=1 sh test_gfxvm_fuzz.sh $(MUSL_ROOTDIR) \
 	    $(MUSLTREE)/bin/vmm-gfx $(MUSLTREE)/bin/vmm-gfx/vmm-gfx
-check-vm-switch: $(BUILDDIR)/bin/scrotwmd/scrotwmd $(B)/dhcp_serve \
+check-vm-switch: $(B)/runbox $(BUILDDIR)/bin/scrotwmd/scrotwmd $(B)/dhcp_serve \
     $(B)/dns_serve $(B)/bulk_serve $(B)/ntp_serve $(B)/vm_wire_test \
     $(B)/test_vm_switch
 	@echo "=== Running VM switch port tests ==="
-	@sudo -n env FAIL_ON_SKIP=1 ROOTFS=$(ROOTFS) $(B)/test_vm_switch \
+	@$(BOX) env FAIL_ON_SKIP=1 ROOTFS=$(ROOTFS) $(B)/test_vm_switch \
 	    $(MUSLTREE)/bin/swm-wl/dom0/swm-wl $(MUSLTREE)/vmm/swm-vmm
 
 # The backup VM booted on its signed image, and the corners that can
@@ -2676,25 +2684,25 @@ $(NP)/base.qcow2: $(NP)/alpine.qcow2 netplace.user-data
 netplace-vm: $(NP)/base.qcow2
 
 # TM_DAYS (92), TM_STEP_S (0) and TM_SEED (1) through the environment.
-check-months: $(B)/test_months swmtool-test
+check-months: $(B)/runbox $(B)/test_months swmtool-test
 	@echo "=== Running test_months ==="
-	@unset LD_PRELOAD; sudo -n env FAIL_ON_SKIP=1 TM_DAYS=$${TM_DAYS:-92} \
+	@unset LD_PRELOAD; $(BOX) env FAIL_ON_SKIP=1 TM_DAYS=$${TM_DAYS:-92} \
 	    TM_STEP_S=$${TM_STEP_S:-0} TM_SEED=$${TM_SEED:-1} $(B)/test_months \
 	    $(abspath ..)
 
-check-backup-vm: $(B)/test_backup_vm $(B)/test_place_tool $(B)/test_mon_place \
+check-backup-vm: $(B)/runbox $(B)/test_backup_vm $(B)/test_place_tool $(B)/test_mon_place \
     $(NP)/base.qcow2 swmtool-test swmtool-nokey
 	@echo "=== Running test_backup_vm ==="
-	@unset LD_PRELOAD; sudo -n env FAIL_ON_SKIP=1 $(B)/test_backup_vm \
+	@unset LD_PRELOAD; $(BOX) env FAIL_ON_SKIP=1 $(B)/test_backup_vm \
 	    $(abspath ..)
 	@echo "=== Running test_place_tool ==="
-	@unset LD_PRELOAD; sudo -n env FAIL_ON_SKIP=1 $(B)/test_place_tool \
+	@unset LD_PRELOAD; $(BOX) env FAIL_ON_SKIP=1 $(B)/test_place_tool \
 	    $(abspath ..)
 	@echo "=== Running test_mon_place ==="
-	@unset LD_PRELOAD; sudo -n env FAIL_ON_SKIP=1 $(B)/test_mon_place \
+	@unset LD_PRELOAD; $(BOX) env FAIL_ON_SKIP=1 $(B)/test_mon_place \
 	    $(abspath ..)
 
-check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
+check-vm: $(B)/runbox $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
     $(B)/dns_serve $(BUILDDIR)/bin/scrotwmd/scrotwmd \
     $(B)/bulk_serve $(B)/ntp_serve $(B)/vm_wire_test $(B)/test_vm_switch \
     $(B)/test_template_end $(B)/vgpu_client $(B)/vgfx_fake \
@@ -2702,48 +2710,48 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
     vmm-pcitest $(B)/trunk_echo $(B)/trunk_bench \
     $(B)/vgfx_fake_static $(B)/jail_probe
 	@echo "=== Running volume tool tests ==="
-	@sh test_mkvolume.sh
+	@$(BOXU) sh test_mkvolume.sh
 	@echo ""
 	@echo "=== Running VM session tests ==="
-	@ROOTFS=$(ROOTFS) sh test_vm_session.sh $(BUILDDIR)/bin/swm-wl/swm-wl
+	@ROOTFS=$(ROOTFS) $(BOXU) sh test_vm_session.sh $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo ""
 	@echo "=== Running VM share tests ==="
-	@ROOTFS=$(ROOTFS) sh test_vm_share.sh $(BUILDDIR)/bin/swm-wl/swm-wl
+	@ROOTFS=$(ROOTFS) $(BOXU) sh test_vm_share.sh $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo ""
 	@echo "=== Running VM balloon tests ==="
-	@ROOTFS=$(ROOTFS) sh test_vm_balloon.sh $(BUILDDIR)/bin/swm-wl/swm-wl
+	@ROOTFS=$(ROOTFS) $(BOXU) sh test_vm_balloon.sh $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo ""
 	@echo "=== Running VM sandbox (browser) tests ==="
-	@ROOTFS=$(ROOTFS) sh test_vm_sandbox.sh $(BUILDDIR)/bin/swm-wl/swm-wl
+	@ROOTFS=$(ROOTFS) $(BOXU) sh test_vm_sandbox.sh $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo ""
 	@echo "=== Running VM limits tests ==="
-	@ROOTFS=$(ROOTFS) sh test_vm_limits.sh $(BUILDDIR)/bin/swm-wl/swm-wl
+	@ROOTFS=$(ROOTFS) $(BOXU) sh test_vm_limits.sh $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo ""
 	@echo "=== Running VM GPU tests ==="
-	@sh test_vm_gpu.sh $(MUSLTREE)/bin/vmm-gfx/vmm-gfx
+	@$(BOXU) sh test_vm_gpu.sh $(MUSLTREE)/bin/vmm-gfx/vmm-gfx
 	@echo ""
 	@echo "=== Running VM PCI bus tests ==="
-	@sh test_vm_pci.sh $(PCITEST)/vmm/swm-vmm $(PCICENSUS)/vmm/swm-vmm
+	@$(BOXU) sh test_vm_pci.sh $(PCITEST)/vmm/swm-vmm $(PCICENSUS)/vmm/swm-vmm
 	@echo ""
 	@echo "=== Running VM panic tests ==="
-	@sh test_vm_panic.sh
+	@$(BOXU) sh test_vm_panic.sh
 	@echo ""
 	@echo "=== Running the gfx VM's trunk tests ==="
-	@sh test_vm_trunk.sh
+	@$(BOXU) sh test_vm_trunk.sh
 	@echo ""
 	@echo "=== Running the gfx VM's image tests ==="
-	@sh test_vm_gfxvm.sh $(MUSLTREE)/bin/vmm-gfx/vmm-gfx \
+	@$(BOXU) sh test_vm_gfxvm.sh $(MUSLTREE)/bin/vmm-gfx/vmm-gfx \
 	    $(BUILDDIR)/agent/scrotwmd-swap
 	@echo ""
 	@echo "=== Running VM switch port tests ==="
-	@sudo -n env FAIL_ON_SKIP=1 ROOTFS=$(ROOTFS) $(B)/test_vm_switch \
+	@$(BOX) env FAIL_ON_SKIP=1 ROOTFS=$(ROOTFS) $(B)/test_vm_switch \
 	    $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/vmm/swm-vmm
 	@echo ""
 	@echo "=== Running VM browser tab tests ==="
-	@ROOTFS=$(ROOTFS) sh test_vm_browser_tabs.sh $(BUILDDIR)/bin/swm-wl/swm-wl
+	@ROOTFS=$(ROOTFS) $(BOXU) sh test_vm_browser_tabs.sh $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo ""
 	@echo "=== Running a template's own end ==="
-	@sudo -n env FAIL_ON_SKIP=1 ROOTFS=$(ROOTFS) $(B)/test_template_end \
+	@$(BOX) env FAIL_ON_SKIP=1 ROOTFS=$(ROOTFS) $(B)/test_template_end \
 	    $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/vmm/swm-vmm
 	@echo ""
 
@@ -2753,13 +2761,13 @@ check-vm: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
 # pci-stub (lib/libsession/gpu.h, GPU_BOX_READ): from a checkout the VM
 # gets -G none.  So not in check-vm, where it could only skip, and run
 # here with FAIL_ON_SKIP=1: a run that cannot reach the path fails.
-check-vm-dmabuf: $(B)/ppm_region
+check-vm-dmabuf: $(B)/runbox $(B)/ppm_region
 	@echo "=== Running a VM's frames as dma-bufs ==="
 	@# vmm-gfx where the monitor finds it in a checkout (privsep.c,
 	@# monitor_gfx_find): the musl one, when built.
 	@[ ! -x $(MUSLTREE)/bin/vmm-gfx/vmm-gfx ] || install -D -m 0755 \
 	    $(MUSLTREE)/bin/vmm-gfx/vmm-gfx $(BUILDDIR)/vmm-gfx/vmm-gfx
-	@FAIL_ON_SKIP=1 ROOTFS=$(ROOTFS) sh test_vm_dmabuf.sh \
+	@FAIL_ON_SKIP=1 ROOTFS=$(ROOTFS) $(BOXU) sh test_vm_dmabuf.sh \
 	    $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region
 	@echo ""
 
@@ -2767,9 +2775,9 @@ check-vm-dmabuf: $(B)/ppm_region
 # the Void install tools and a reachable xbps repo; it skips cleanly when
 # any is absent, so it is safe to leave in the ladder on a plain box but
 # only really runs on the test box.
-check-install: $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/swm-wl/swm-wl
+check-install: $(B)/runbox $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo "=== Running swmtool install integration test ==="
-	@sh test_install.sh
+	@$(BOXU) sh test_install.sh
 
 # The serial console driver: a small C expect-alike that watches the
 # guest serial and types a reply when a prompt appears.  Shared by the
@@ -2781,10 +2789,10 @@ $(B)/qemu_console: qemu_console.c ../lib/libcompat/rw.c | $(B)
 
 # Boots the installed image under qemu/OVMF and reads the serial console.
 # Test box only (root, kvm, edk2, a repo); skips cleanly otherwise.
-check-boot: $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/scrotwmd/scrotwmd \
+check-boot: $(B)/runbox $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/scrotwmd/scrotwmd \
     $(B)/qemu_console
 	@echo "=== Running swmtool install boot test (qemu/OVMF) ==="
-	@sh test_boot.sh
+	@$(BOXU) sh test_boot.sh
 
 # mkkeys lays a test ESP through the installer's provisioner (provision.c)
 # and reads back what a harness needs the way the stub does: the stub
@@ -2831,9 +2839,9 @@ check-power-off: $(B)/qemu_console $(B)/test_power_off
 # A template's own end, as root on this host: one VM with no network, its
 # image's mark read while it runs and after the compositor ends.  Nothing
 # on the host is changed.  In check-vm too.
-check-template-end: $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/test_template_end
+check-template-end: $(B)/runbox $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/test_template_end
 	@echo "=== Running a template's own end ==="
-	@sudo -n env FAIL_ON_SKIP=1 ROOTFS=$(ROOTFS) $(B)/test_template_end \
+	@$(BOX) env FAIL_ON_SKIP=1 ROOTFS=$(ROOTFS) $(B)/test_template_end \
 	    $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/vmm/swm-vmm
 
 # The keys tests alone, for a libkeys change: minutes, not make test's hours.
@@ -2843,15 +2851,15 @@ check-keys: $(B)/test_keys
 
 # The session launcher's tests alone, the dom0 fstab's, and the
 # monitor's keys and share, as root.
-check-session: $(B)/test_session $(B)/test_dom0_paths $(B)/test_monitor_keys $(B)/test_dmcrypt
+check-session: $(B)/runbox $(B)/test_session $(B)/test_dom0_paths $(B)/test_monitor_keys $(B)/test_dmcrypt
 	@echo "=== Running session unit tests as root ==="
-	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_session
+	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_session
 	@echo "=== Running dom0 path rules as root (LABEL= lines on loop devices) ==="
-	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_dom0_paths
+	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_dom0_paths
 	@echo "=== Running monitor_keys tests as root (the share mounted) ==="
-	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_monitor_keys
+	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_monitor_keys
 	@echo "=== Running dm-crypt tests as root (open's reaped) ==="
-	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_dmcrypt
+	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_dmcrypt
 
 # The installer's tests alone: the answer file, the wizard, the lay-down.
 check-installer: $(B)/test_answer $(B)/test_appliance $(B)/test_appliance_release $(B)/test_provision $(B)/test_media_key
@@ -2908,81 +2916,82 @@ swmtool-test: $(LIBKEYS)
 swmtool-nokey: $(LIBKEYS) swmtool-test
 	cd ../installer && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR)) RELEASE_KEY= PROG=$(abspath $(B))/swmtool-nokey
 
-check-root: $(SESSION_TESTS) $(B)/test_gfxvm_jail $(B)/jail_probe $(B)/test_e2elib $(NET_DHCP) $(B)/test_disk $(B)/test_vnet $(B)/test_resolv swmtool-test $(B)/test_session_ns $(B)/ppm_region $(B)/test_guru_band $(B)/wl_test_client $(B)/wl_lock_client
+check-root: $(B)/runbox $(SESSION_TESTS) $(B)/test_gfxvm_jail $(B)/jail_probe $(B)/test_e2elib $(NET_DHCP) $(B)/test_disk $(B)/test_vnet $(B)/test_resolv swmtool-test $(B)/test_session_ns $(B)/ppm_region $(B)/test_guru_band $(B)/wl_test_client $(B)/wl_lock_client
 	@echo "=== Running the e2e library as root (the drop, dumpable, netns) ==="
-	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_e2elib
+	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_e2elib
 	@echo ""
 	@echo "=== Running the gfx VM's book as root (its ports' send buffer) ==="
-	@sudo -n $(B)/test_mon_gfxvm
+	@$(BOX) $(B)/test_mon_gfxvm
 	@echo ""
 	@echo "=== Running the gfx VM's jail of a vmm-gfx as root (decision 26) ==="
-	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_gfxvm_jail $(B)/jail_probe
+	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_gfxvm_jail $(B)/jail_probe
 	@echo ""
 	@echo "=== Running the net device on a real tap, which must run ==="
-	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_vnet
+	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_vnet
 	@echo ""
 	@echo "=== Running disk selection tests as root (the kernel claim) ==="
-	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_disk
+	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_disk
 	@echo ""
 	@echo "=== Running session unit tests as root ==="
-	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_session
+	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_session
 	@echo ""
 	@echo "=== Running net tap tests as root (the live tap) ==="
-	@sudo -n $(B)/test_net_tap
+	@$(BOX) $(B)/test_net_tap
 	@echo ""
 	@echo "=== Running a home's point as root (a loop XFS with reflink) ==="
-	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_points_root
+	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_points_root
 	@echo ""
 	@echo "=== Running libtt's homes as root (a loop XFS, each session's namespace) ==="
-	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_libtt_root
+	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_libtt_root
 	@echo ""
 	@echo "=== Running a home's local points and a place's work, every clone (the build tree's reflink) ==="
-	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_mon_points
-	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_backup_place
+	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_mon_points
+	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_backup_place
 	@echo ""
 	@echo "=== Running net nat tests as root (the live rule) ==="
-	@sudo -n $(B)/test_net_nat
+	@$(BOX) $(B)/test_net_nat
+	@# Not boxed: it reads the host's NICs, and makes its own namespaces.
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_net_uplink
 	@echo ""
 	@echo "=== Running net router rules as root (a client's source, rate and cap; the lease's rules) ==="
-	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_net_router
+	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_net_router
 	@echo ""
 	@echo "=== Running a switch client's resolver bind as root (the binds) ==="
-	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_resolv
+	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_resolv
 	@echo ""
 	@echo "=== Running net isolation dataplane test as root ==="
-	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_net_isolation
+	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_net_isolation
 	@echo ""
 	@echo "=== Running net dhcp wire test as root (veth, scripted server) ==="
-	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_net_dhcp_wire $(B)
+	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_net_dhcp_wire $(B)
 	@echo ""
 	@echo "=== Running the DHCP engine told its link came up ==="
-	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_dhcp_link $(B)/dhcp_serve
+	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_dhcp_link $(B)/dhcp_serve
 	@echo ""
 	@echo "=== Running swm-ntp live as root (its sandbox, namespaces) ==="
-	@sudo -n env FAIL_ON_SKIP=1 sh test_swm_ntp_live.sh $(B)
+	@$(BOX) env FAIL_ON_SKIP=1 sh test_swm_ntp_live.sh $(B)
 	@echo ""
 	@echo "=== Running dmcrypt dataplane test as root (real mapping) ==="
-	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_dmcrypt
+	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_dmcrypt
 	@echo ""
 	@echo "=== Running dom0 path rules as root (LABEL= lines on loop devices) ==="
-	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_dom0_paths
+	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_dom0_paths
 	@echo ""
 	@echo "=== Running provision dataplane test as root (real LUKS2) ==="
-	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_provision
+	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_provision
 	@echo ""
 	@echo "=== Running appliance lay-down test as root (swmtool install, loop) ==="
-	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_appliance
+	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_appliance
 	@echo ""
 	@echo "=== Running monitor_keys tests as root (a foreign owner) ==="
-	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_monitor_keys
+	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_monitor_keys
 	@echo ""
 	@echo "=== Running the async channel end to end as root ==="
-	@FAIL_ON_SKIP=1 sh test_async_alerts.sh $(BUILDDIR)/bin/swm-wl/swm-wl \
+	@FAIL_ON_SKIP=1 $(BOXU) sh test_async_alerts.sh $(BUILDDIR)/bin/swm-wl/swm-wl \
 	    $(BUILDDIR)/bin/scrotwmd/scrotwmd
 	@echo ""
 	@echo "=== Running the guru's dead end as root (a test fstab) ==="
-	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_guru_band \
+	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_guru_band \
 	    $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region -r
 	@echo ""
 	@# Last: these run the musl dom0 swm-wl (top-level check-root
@@ -2993,16 +3002,16 @@ check-root: $(SESSION_TESTS) $(B)/test_gfxvm_jail $(B)/jail_probe $(B)/test_e2el
 	    -p $(MUSLTREE)/bin/swm-wl/dom0/swm-wl
 	@echo ""
 	@echo "=== Running the dom0 panels as root (the musl dom0 swm-wl, its monitor) ==="
-	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_guru_band \
+	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_guru_band \
 	    $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region \
 	    -P $(MUSLTREE)/bin/swm-wl/dom0/swm-wl
 	@echo ""
 	@echo "=== Running dom0 noexec as root (a container on a noexec disk) ==="
-	@sudo -n env FAIL_ON_SKIP=1 $(if $(MUSLROOT),MUSLROOT=$(MUSLROOT)) \
+	@$(BOX) env FAIL_ON_SKIP=1 $(if $(MUSLROOT),MUSLROOT=$(MUSLROOT)) \
 	    sh test_dom0_noexec.sh $(B)/test_session_ns
 	@echo ""
 	@echo "=== Running the dom0 as PID 1, headless (it runs no program) ==="
-	@sudo -n env FAIL_ON_SKIP=1 $(if $(MUSLROOT),MUSLROOT=$(MUSLROOT)) \
+	@$(BOX) env FAIL_ON_SKIP=1 $(if $(MUSLROOT),MUSLROOT=$(MUSLROOT)) \
 	    sh test_dom0_pid1.sh
 	@echo ""
 
