@@ -242,29 +242,3 @@ ggpu_fb_card(int card, char *line, size_t len)
 	}
 	return (1);
 }
-
-int
-ggpu_readahead(int sys, const char *disk, unsigned int kb)
-{
-	char	path[GGPU_LINE], line[GGPU_LINE];
-	int	fd, n, err;
-
-	(void)snprintf(path, sizeof(path), "block/%s/queue/read_ahead_kb",
-	    disk);
-	n = snprintf(line, sizeof(line), "%u\n", kb);
-	if ((fd = openat(sys, path, O_WRONLY | O_NOFOLLOW | O_CLOEXEC)) ==
-	    -1 || write(fd, line, (size_t)n) != n) {
-		err = errno;
-		if (fd != -1)
-			(void)close(fd);
-		(void)snprintf(line, sizeof(line), "disk: %s read-ahead not "
-		    "set: errno %d\n", disk, err);
-		guest_say(line);
-		return (-1);
-	}
-	(void)close(fd);
-	(void)snprintf(line, sizeof(line), "disk: %s read-ahead %u KiB\n",
-	    disk, kb);
-	guest_say(line);
-	return (0);
-}

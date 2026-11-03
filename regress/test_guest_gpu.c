@@ -540,69 +540,12 @@ owner(void)
 	    "no directory: nothing given, said");
 }
 
-/* The root disk's read-ahead window written under a fake sysfs. */
-static void
-window(void)
-{
-	const char	*tmp;
-	char		 sysdir[256], path[320], got[32];
-	ssize_t		 n;
-	int		 sys, fd;
-
-	printf("\n-- the root disk's read-ahead --\n");
-	if ((tmp = getenv("TMPDIR")) == NULL || *tmp == '\0')
-		tmp = "/tmp";
-	(void)snprintf(sysdir, sizeof(sysdir), "%s/guestra.XXXXXX", tmp);
-	if (mkdtemp(sysdir) == NULL ||
-	    (sys = open(sysdir, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) == -1) {
-		tally_check(0, "a temporary /sys");
-		return;
-	}
-	(void)snprintf(path, sizeof(path), "%s/block", sysdir);
-	(void)mkdir(path, 0755);
-	(void)snprintf(path, sizeof(path), "%s/block/vda", sysdir);
-	(void)mkdir(path, 0755);
-	(void)snprintf(path, sizeof(path), "%s/block/vda/queue", sysdir);
-	(void)mkdir(path, 0755);
-	said[0] = '\0';
-	tally_check(ggpu_readahead(sys, "vda", 4096) == -1 &&
-	    strstr(said, "disk: vda read-ahead not set: errno ") != NULL,
-	    "no read_ahead_kb: -1, said");
-	(void)snprintf(path, sizeof(path), "%s/block/vda/queue/read_ahead_kb",
-	    sysdir);
-	if ((fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644)) != -1) {
-		(void)write(fd, "128\n", 4);
-		(void)close(fd);
-	}
-	said[0] = '\0';
-	n = -1;
-	if (ggpu_readahead(sys, "vda", 4096) == 0 &&
-	    (fd = open(path, O_RDONLY)) != -1) {
-		n = read(fd, got, sizeof(got) - 1);
-		(void)close(fd);
-	}
-	tally_check(n == 5 && memcmp(got, "4096\n", 5) == 0 &&
-	    strstr(said, "disk: vda read-ahead 4096 KiB\n") != NULL,
-	    "read_ahead_kb written 4096, said");
-	(void)unlink(path);
-	(void)symlink("/dev/null", path);
-	said[0] = '\0';
-	tally_check(ggpu_readahead(sys, "vda", 4096) == -1 &&
-	    strstr(said, "read-ahead not set") != NULL,
-	    "a link in sysfs's place is not followed");
-	(void)unlink(path);
-	(void)close(sys);
-	(void)snprintf(path, sizeof(path), "rm -rf '%s'", sysdir);
-	(void)system(path);
-}
-
 int
 main(void)
 {
-	tally_plan(42);
+	tally_plan(39);
 	printf("=== test_guest_gpu ===\n");
 	path();
 	owner();
-	window();
 	return (tally_done());
 }
