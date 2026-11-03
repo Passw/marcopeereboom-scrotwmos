@@ -7,10 +7,9 @@
 # a guest given a whole NVIDIA GPU runs NVIDIA's own driver
 # (doc/design-vfio-copyout.md, decision 1).  A session VM's kernel
 # carries it as its modules, nvidia, nvidia-modeset and nvidia-drm in
-# the initramfs, inserted by PID 1 (doc/design-gpu-compute.md, decision
-# 2); the gfx VM's builds it in (gfxvm.fragment).  With no NVIDIA GPU
-# each of its three parts says so in one line and stops.  x86_64 only:
-# the graft is made there alone.
+# the initramfs, inserted by PID 1 when the VMM gave the gpu-fw archive
+# (doc/design-gpu-compute.md, decision 2); the other VM kernels state it
+# off.  x86_64 only: the graft is made there alone.
 CONFIG_DRM_NVIDIA_OPEN=m
 #
 # nouveau, built in behind it for a root without NVIDIA's stack: PID 1

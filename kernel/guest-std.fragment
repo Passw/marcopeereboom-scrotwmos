@@ -65,6 +65,11 @@ CONFIG_DRM=y
 CONFIG_DRM_VIRTIO_GPU=y
 CONFIG_DRM_VIRTIO_GPU_KMS=y
 # CONFIG_DRM_FBDEV_EMULATION is not set
+# No Intel driver: no VM is given the display GPU whole on any path
+# (doc/gpu.md, the matrix: SR-IOV impossible, the display GPU never
+# VFIO's), so the base's i915 would bind nothing and cost 0.8 MB of each
+# Image (doc/design-gpu-compute.md, "What a box carries").
+# CONFIG_DRM_I915 is not set
 # What the guest's GPU stack rests on (doc/design-vm-guest-gpu.md): a
 # buffer as a descriptor, a fence as one, and kcmp, Mesa's second way to
 # tell two descriptors apart.  DRM selects all three today; stated so a
