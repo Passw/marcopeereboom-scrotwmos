@@ -78,11 +78,15 @@ $(B)/blowfish.o: VENDOR/blowfish.c | $(B)
 # WPA2's PMK (keys_wifi_pmk): OpenBSD's SHA-1 and PBKDF2, unchanged;
 # what OpenBSD's libc gives them and glibc does not, openbsd_shim.h.
 # SHA1_SMALL: its C block, not the assembly OpenBSD links beside it.
+# PBKDF2's arc4random_buf scrubs its output on bad arguments, as
+# bcrypt_pbkdf's does: explicit_bzero, for the same reason (musl has
+# none, and none of ours is linked).
 $(B)/sha1.o: cmd_cc = $(CC) $(VEND_CFLAGS) -DSHA1_SMALL \
 	-include VENDOR/openbsd_shim.h -c -o $@ VENDOR/sha1.c
 $(B)/sha1.o: VENDOR/sha1.c VENDOR/sha1.h VENDOR/openbsd_shim.h | $(B)
 $(B)/pkcs5_pbkdf2.o: cmd_cc = $(CC) $(VEND_CFLAGS) \
-	-include VENDOR/openbsd_shim.h -c -o $@ VENDOR/pkcs5_pbkdf2.c
+	-include VENDOR/openbsd_shim.h -Darc4random_buf=explicit_bzero \
+	-c -o $@ VENDOR/pkcs5_pbkdf2.c
 $(B)/pkcs5_pbkdf2.o: VENDOR/pkcs5_pbkdf2.c VENDOR/sha1.h VENDOR/util.h \
     VENDOR/openbsd_shim.h | $(B)
 $(B)/tweetnacl.o: cmd_cc = $(CC) $(VEND_CFLAGS) -c -o $@ VENDOR/tweetnacl.c
