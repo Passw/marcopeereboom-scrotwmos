@@ -178,7 +178,8 @@ static const struct mon_scrub_ops	hd_ops = {
 #define HD_GUEST_S	20
 #define HD_GUEST_RAM	(128ULL << 20)
 static int
-guest(struct mon_scrub *s, struct dev_box *box, int busy, int *keep)
+guest(struct mon_scrub *s, struct dev_box *box, int busy, int role,
+    int *keep)
 {
 	struct session_config	 cfg;
 	struct gpu_pick		 pick;
@@ -191,13 +192,17 @@ guest(struct mon_scrub *s, struct dev_box *box, int busy, int *keep)
 	int			 g, c, gr, st = 0, why, check;
 
 	*keep = -1;
-	if ((g = gpu_name(box, GPU_ROLE_GUEST)) < 0) {
-		printf("handoffinit: guest FAIL no ready GPU\n");
+	if ((g = gpu_name(box, role)) < 0) {
+		printf("handoffinit: guest FAIL nothing ready\n");
 		return (-1);
 	}
-	printf("handoffinit: guest named %s; net %d gfx %d\n",
-	    box->fn[box->g[g].fi].addr, gpu_name(box, GPU_ROLE_NET),
-	    gpu_name(box, GPU_ROLE_GFX));
+	if (role == GPU_ROLE_NET)
+		printf("handoffinit: nic named %s; guest %d\n",
+		    box->fn[box->g[g].fi].addr, gpu_name(box, GPU_ROLE_GUEST));
+	else
+		printf("handoffinit: guest named %s; net %d gfx %d\n",
+		    box->fn[box->g[g].fi].addr, gpu_name(box, GPU_ROLE_NET),
+		    gpu_name(box, GPU_ROLE_GFX));
 	gpu_gate("/sys", box, (size_t)g, GPU_EXPECT_VFIO);
 	printf("handoffinit: guest gate fails 0x%03x\n", box->g[g].fails);
 	vm.gpu = box->fn[box->g[g].fi].addr;
@@ -209,7 +214,8 @@ guest(struct mon_scrub *s, struct dev_box *box, int busy, int *keep)
 		    "%#x)\n", pick.path, pick.fell);
 		return (-1);
 	}
-	printf("handoffinit: guest given %s\n", fns);
+	printf("handoffinit: %s given %s\n", role == GPU_ROLE_NET ? "nic" :
+	    "guest", fns);
 	if (busy && (*keep = dup(gr)) < 0)
 		printf("handoffinit: guest FAIL no copy kept\n");
 	/* A guest VM's config, a guest's identity (session_uid's rule). */
@@ -452,7 +458,8 @@ main(void)
 		 * The first boot: the GPU held for no record, approved as
 		 * F9's y approves it (mon_scrub_approve); the cycle goes on.
 		 */
-		for (g = 0; !wrote && strcmp(leg, "first") == 0 &&
+		for (g = 0; !wrote && (strcmp(leg, "first") == 0 ||
+		    strcmp(leg, "nic") == 0) &&
 		    s.phase == MON_SCRUB_IDLE && g < box->ng; g++)
 			if (box->g[g].hand == GPU_HAND_HELD &&
 			    box->g[g].hand_why == GPU_HELD_NO_RECORD) {
@@ -466,9 +473,11 @@ main(void)
 		/* The guest legs: a guest takes the ready GPU, once. */
 		if (s.phase == MON_SCRUB_IDLE && mon_scrub_pick(box) < 0 &&
 		    !gave && (strcmp(leg, "guest") == 0 ||
-		    strcmp(leg, "busy") == 0)) {
+		    strcmp(leg, "busy") == 0 || strcmp(leg, "nic") == 0)) {
 			gave = 1;
-			(void)guest(&s, box, strcmp(leg, "busy") == 0, &keep);
+			(void)guest(&s, box, strcmp(leg, "busy") == 0,
+			    strcmp(leg, "nic") == 0 ? GPU_ROLE_NET :
+			    GPU_ROLE_GUEST, &keep);
 			continue;
 		}
 		if (s.phase == MON_SCRUB_IDLE && mon_scrub_pick(box) < 0)

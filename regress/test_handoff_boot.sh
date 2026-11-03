@@ -52,6 +52,11 @@
 #      removed, "ready";
 #   busy: the guest's, the init keeping a copy of the group: the hold
 #      finds a descriptor alive, no reset, held, its alert.
+#   nic: an e1000e behind its own root port, no ROM, the test build's
+#      network row: its group held, approved as the first boot's card,
+#      named for the net VM and never a guest, given; a VMM attaches it
+#      and ends; to check again, never used for the boot; taken again and
+#      "ready" for the next trunk.
 #
 # Needs QEMU, nested KVM, cpio, signify and swm-vmm.  make check-handoff
 # builds first what it boots (the top Makefile's nested builds): L1's
@@ -65,7 +70,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=47
+PLAN=55
 
 [ $# -eq 3 ] || { echo "usage: test_handoff_boot.sh <nested dir>" \
     "<out dir> <build dir>" >&2; exit 1; }
@@ -196,6 +201,10 @@ cp "$OUT/swmdata.img" "$OUT/busy.img" || die "no busy disk"
 boot busy intremap=on $(drive busy) \
     -device "$RP,id=rp1,chassis=1,slot=1,addr=0x4" \
     -device "$CARD,bus=rp1,addr=0x0"
+disk nic
+boot nic intremap=on $(drive nic) \
+    -device "$RP,id=rp1,chassis=1,slot=1,addr=0x4" \
+    -netdev user,id=n0 -device "e1000e,rombar=0,netdev=n0,bus=rp1,addr=0x0"
 
 has "$OUT/first.log" "gpu: $GPU gate not proven; reset not proven: bus only" \
     "first: the card held; check 5 \"bus only\" at boot"
@@ -299,5 +308,29 @@ has "$OUT/busy.log" "busy: a descriptor lives" \
 has "$OUT/busy.log" "handoffinit: gpu $GPU hand 7 why 15 " \
     "busy: held, \"a descriptor outlives its VM\""
 has "$OUT/busy.log" "handoffinit: alert #08050009 " "busy: its alert"
+
+has "$OUT/nic.log" "gpu: $GPU row 'test: e1000e': VFIO allowed" \
+    "nic: in the box, the network test row"
+has "$OUT/nic.log" "gpu: $GPU held" "nic: its group held, all NIC"
+has "$OUT/nic.log" "handoffinit: nic named $GPU; guest -1" \
+    "nic: named for the net VM, never a guest"
+has "$OUT/nic.log" "handoffinit: nic given $GPU" "nic: given"
+if sed -n '/^handoffinit: guest launched/,/^handoffinit: guest ended/p' \
+    "$OUT/nic.log" | grep -qF "vfio: KVM's VFIO device has the group"; then
+	pass "nic: its VMM attaches the NIC on the given descriptors"
+else
+	fail "nic: its VMM attaches the NIC on the given descriptors" \
+	    "no attach between the launch and its end"
+fi
+has "$OUT/nic.log" "the hold after its guest: to check again" \
+    "nic: to check again after its VM, never used for the boot"
+if [ "$(grep -c 'hand-off: taken: ' "$OUT/nic.log")" -eq 2 ]; then
+	pass "nic: taken again after its VM"
+else
+	fail "nic: taken again after its VM" "$(grep -c \
+	    'hand-off: taken: ' "$OUT/nic.log") takes"
+fi
+has "$OUT/nic.log" "handoffinit: gpu $GPU hand 5 why 0 " \
+    "nic: \"ready\" again for the next trunk"
 
 tally_done
