@@ -1,0 +1,98 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * test_mon_wifi -- the dom0's one Wi-Fi choice (mon_wifi.h): the world's
+ * list against a scan, and the JOIN it makes.
+ */
+
+#include "lib/libsession/mon_wifi.h"
+#include "lib/libcompat/strl.h"
+#include "tally.h"
+
+#include <string.h>
+
+static void
+slot(struct keys_wifi *w, const char *ssid, const char *pass, int hidden)
+{
+	memset(w, 0, sizeof(*w));
+	w->ssid_len = (uint8_t)strlen(ssid);
+	memcpy(w->ssid, ssid, w->ssid_len);
+	(void)strlcpy(w->pass, pass, sizeof(w->pass));
+	w->flags = hidden ? KEYS_WIFI_HIDDEN : 0;
+}
+
+static void
+seen(struct bus_net_wifi_scan *s, const char *ssid, uint8_t sec, int sig)
+{
+	struct bus_wifi_net	*n = &s->net[s->n++];
+
+	n->ssid_len = (uint8_t)strlen(ssid);
+	memcpy(n->ssid, ssid, n->ssid_len);
+	n->sec = sec;
+	n->signal = (int8_t)sig;
+}
+
+int
+main(void)
+{
+	static struct keys_wifi		list[KEYS_WIFI_SLOTS];
+	static struct bus_net_wifi_scan	scan;
+	static struct bus_net_wifi_join	j;
+	uint8_t				pmk[KEYS_WIFI_PMK_LEN];
+
+	tally_plan(6);
+	slot(&list[2], "home", "correct horse", 0);
+	slot(&list[5], "cafe", "espresso!", 0);
+	seen(&scan, "neighbor", BUS_WIFI_SEC_SAE, -30);
+	seen(&scan, "cafe", BUS_WIFI_SEC_PSK, -50);
+	seen(&scan, "home", BUS_WIFI_SEC_PSK | BUS_WIFI_SEC_SAE, -60);
+	tally_check(mon_wifi_choose(list, &scan, &j) == 0 &&
+	    j.kind == BUS_WIFI_JOIN_PSK && j.ssid_len == 4 &&
+	    memcmp(j.ssid, "cafe", 4) == 0 && j.key_len == BUS_WIFI_PMK_LEN &&
+	    keys_wifi_pmk(&list[5], pmk) == 0 &&
+	    memcmp(j.key, pmk, sizeof(pmk)) == 0 &&
+	    bus_msg_validate_net_wifi_join(&j) == 0,
+	    "choose: the strongest the list names, WPA2: its PMK, never the "
+	    "passphrase; the unknown stronger one passed by");
+	scan.net[1].sec = BUS_WIFI_SEC_OPEN;
+	tally_check(mon_wifi_choose(list, &scan, &j) == 0 &&
+	    j.kind == BUS_WIFI_JOIN_SAE && memcmp(j.ssid, "home", 4) == 0 &&
+	    j.key_len == 13 && memcmp(j.key, "correct horse", 13) == 0 &&
+	    bus_msg_validate_net_wifi_join(&j) == 0,
+	    "choose: an open network of the list passed by; WPA3 offered: its "
+	    "password");
+	memset(&scan, 0, sizeof(scan));
+	tally_check(mon_wifi_choose(list, &scan, &j) == 0 &&
+	    j.kind == BUS_WIFI_JOIN_NONE,
+	    "choose: none seen and none hidden: NONE");
+	slot(&list[9], "attic", "up the stairs", 1);
+	tally_check(mon_wifi_choose(list, &scan, &j) == 0 &&
+	    j.kind == BUS_WIFI_JOIN_PSK && (j.flags & BUS_WIFI_HIDDEN) &&
+	    memcmp(j.ssid, "attic", 5) == 0,
+	    "choose: none seen: the hidden one, asked for by name");
+	seen(&scan, "home", BUS_WIFI_SEC_SAE, -80);
+	tally_check(mon_wifi_choose(list, &scan, &j) == 0 &&
+	    j.kind == BUS_WIFI_JOIN_SAE && !(j.flags & BUS_WIFI_HIDDEN) &&
+	    memcmp(j.ssid, "home", 4) == 0,
+	    "choose: one seen beats a hidden one");
+	memset(list, 0, sizeof(list));
+	tally_check(mon_wifi_choose(list, &scan, &j) == 0 &&
+	    j.kind == BUS_WIFI_JOIN_NONE, "choose: an empty list: NONE");
+	explicit_bzero(&j, sizeof(j));
+	explicit_bzero(pmk, sizeof(pmk));
+	return (tally_done());
+}
