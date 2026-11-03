@@ -212,7 +212,8 @@ refused(int sv[2], const void *rec, size_t len)
  * 0: refused.  A DEL whose device does not go: -1, no flush, no answer
  * -- the flush is after the device.  An ADD whose reach is not set: -1,
  * no answer, never up.  An ADD that does not come up: its reach set
- * first, -1, no answer.  The agent gone: 0.
+ * first, -1, no answer.  With no router (reach NULL), an ADD goes
+ * straight to its port.  The agent gone: 0.
  */
 static void
 test_port_serve_refused(void)
@@ -279,6 +280,13 @@ test_port_serve_refused(void)
 	    no_answer(sv),
 	    "port serve: an ADD that does not come up: its reach set first, "
 	    "-1, no answer");
+	reached = 0;
+	errno = 0;
+	tally_check(port_ask(sv, NET_AGENT_ADD, 3) == 0 &&
+	    net_agent_port_serve(sv[1], -1, "swmnone", stub_flush, NULL, &op,
+	    &tag) == -1 && errno == EBADF && reached == 0 && no_answer(sv),
+	    "port serve: no router (no uplink): an ADD sets no reach, and its "
+	    "port comes up");
 	(void)close(sv[0]);
 	tally_check(serve(sv[1], -1, "swmnone", &op,
 	    &tag) == 0, "port serve: the agent gone (EOF): 0");

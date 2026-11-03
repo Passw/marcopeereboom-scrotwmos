@@ -1983,18 +1983,19 @@ reach_said(uint32_t tag, uint32_t reach)
 
 /*
  * A port asked by the agent (net_agent_port_serve), on s and trunk,
- * PID 1's: an ADD's reach set (reach_said) and the port up, a DEL down
+ * PID 1's: an ADD's reach set (reach_said) when routed, the router's
+ * sets there (net_router: an uplink), and the port up, a DEL down
  * and its conntrack flushed (flush_said).  0, or -1: a bad record, a
  * reach not set, a port not up or down, a failed flush or an answer
  * that did not go, and the net VM stops.
  */
 static int
-port_serve(int fd, int s, const char *trunk)
+port_serve(int fd, int s, const char *trunk, int routed)
 {
 	uint32_t	op, tag;
 
-	if (net_agent_port_serve(fd, s, trunk, flush_said, reach_said, &op,
-	    &tag) >= 0)
+	if (net_agent_port_serve(fd, s, trunk, flush_said, routed ?
+	    reach_said : NULL, &op, &tag) >= 0)
 		return (0);
 	say_err("net: a port the agent asked", errno);
 	return (-1);
@@ -2342,7 +2343,8 @@ net_watch(pid_t agent, int s, const char *trunk, const char *uplink,
 			guest_wifi_event(wf);
 		if (pfd[4].revents != 0)
 			guest_wifi_agent(wf);
-		if (pfd[0].revents != 0 && port_serve(pid1, s, trunk) != 0)
+		if (pfd[0].revents != 0 && port_serve(pid1, s, trunk,
+		    uplink[0] != '\0') != 0)
 			return (-1);
 		if (pfd[1].revents != 0 && net_dhcp_dispatch(&nd) != 0) {
 			net_dhcp_stop(&nd);

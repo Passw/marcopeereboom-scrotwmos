@@ -95,7 +95,8 @@ int	net_agent_msg(struct net_agent *a, const struct bus_msg *in,
  * PID 1's side of a port: one record from the agent's socket on fd,
  * taken without a wait -- a record of another length, an op not ADD or
  * DEL, a tag past the switch's ports, or a reach not the op's is the
- * agent's failure.  ADD: the tag's reach set by reach (net_nat_reach),
+ * agent's failure.  ADD: the tag's reach set by reach (net_nat_reach;
+ * NULL with no router, no uplink: it reaches nothing past its gateway),
  * then net_port_up on lower, the trunk PID 1 found, with the tag's plan.
  * DEL: net_port_down, ENODEV too -- a tag never up has no device --
  * then the tag flushed by flush (net_nat_ct_flush) all the same.  The

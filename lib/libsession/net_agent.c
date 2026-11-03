@@ -120,7 +120,7 @@ net_agent_port_serve(int fd, int s, const char *lower,
 	*tag = rec[1];
 	if (*op == NET_AGENT_ADD) {
 		/* What it reaches, before it carries a packet. */
-		if (reach(*tag, rec[2]) != 0 ||
+		if ((reach != NULL && reach(*tag, rec[2]) != 0) ||
 		    net_port_up(s, lower, *tag) != 0)
 			return (-1);
 	} else {
