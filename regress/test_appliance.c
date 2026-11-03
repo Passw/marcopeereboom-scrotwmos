@@ -1436,7 +1436,7 @@ static char	w_install[] = "install", w_batch[] = "--batch",
 		w_add[] = "add", w_update[] = "update-root",
 		w_repo[] = "--repo",
 		w_rw[] = "--rw", w_open[] = "open", w_point[] = "--point",
-		w_points[] = "points",
+		w_points[] = "points", w_back[] = "--back",
 		w_session[] = "session", w_world[] = "world", w_new[] = "--new",
 		w_unlock[] = "unlock", w_firmware[] = "firmware",
 		w_refresh[] = "refresh";
@@ -3573,19 +3573,20 @@ static const char *const	open_leg[OPEN_LEGS] = {
 	"swmtool open refused: a wrong password, a root in use",
 	"swmtool open: a VM world, its one image at root",
 	"swmtool close: a node not open's removed alone, its mapping kept",
-	"swmtool points, open --point: the hour's point, read-only, closed",
+	"swmtool points, open --point: the hour's point, read-only, closed; "
+	"points --back: the home rolled back, the anchor first, undone",
 	"swmtool place: none; made on a disk, shown; again refused; adopted; "
 	"open beside an open",
 	"swmtool open --esp: a name alone is under /dev; one not there refused",
 };
 
 /*
- * swmtool open --point at hour h (NULL: swmtool points) of user, its
- * credential (user, pass) written to pf first, as open_run's; its output
- * to dir/<log>; its exit status.
+ * swmtool open --point h, or points --back h (opt w_point or w_back), or
+ * swmtool points (opt NULL), of user, its credential (user, pass) written
+ * to pf first, as open_run's; its output to dir/<log>; its exit status.
  */
 static int
-point_run(const char *log, const char *espdev, const char *pf,
+point_run(const char *log, const char *espdev, const char *pf, char *opt,
     const char *h, const char *user, const char *pass, int rw)
 {
 	char	 line[128], *av[12];
@@ -3595,11 +3596,11 @@ point_run(const char *log, const char *espdev, const char *pf,
 	(void)snprintf(line, sizeof(line), "%s %s\n", user, pass);
 	puts_to(pf, line, 0600);
 	av[n++] = swmtool;
-	av[n++] = h != NULL ? w_open : w_points;
+	av[n++] = opt == w_point ? w_open : w_points;
 	if (rw)
 		av[n++] = w_rw;
-	if (h != NULL) {
-		av[n++] = w_point;
+	if (opt != NULL) {
+		av[n++] = opt;
 		av[n++] = (char *)h;
 	}
 	av[n++] = w_esp;
@@ -3623,6 +3624,28 @@ point_run(const char *log, const char *espdev, const char *pf,
  * number past the list opens nothing and says so; a word, or an hour,
  * not a number is refused.  The point removed after.  0, or -1.
  */
+/* from copied to a new file to, both beneath dfd.  0, or -1. */
+static int
+file_copy(int dfd, const char *from, const char *to)
+{
+	struct stat	sb;
+	off_t		left;
+	ssize_t		n;
+	int		in, out, ok;
+
+	in = openat(dfd, from, O_RDONLY | O_CLOEXEC);
+	out = openat(dfd, to, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	ok = in >= 0 && out >= 0 && fstat(in, &sb) == 0;
+	for (left = ok ? sb.st_size : 0; ok && left > 0; left -= n)
+		ok = (n = copy_file_range(in, NULL, out, NULL, (size_t)left,
+		    0)) > 0;
+	if (in >= 0)
+		(void)close(in);
+	if (out >= 0)
+		ok = close(out) == 0 && ok;
+	return (ok ? 0 : -1);
+}
+
 /* A file's bytes summed (FNV-1a): the same bytes, the same sum. */
 static int
 file_sum(int dfd, const char *name, uint64_t *sum)
@@ -3667,39 +3690,27 @@ point_legs(const char *espdev, const char *store, const char *pf,
 {
 	struct stat	sb;
 	char		h[POINTS_HOUR_LEN + 1], pn[KEYS_POINT_NAME_LEN + 1];
-	char		pp[PATH_MAX] = "";
-	off_t		left;
-	ssize_t		n;
-	int		in = -1, out = -1, fd, ok;
+	char		ho[POINTS_HOUR_LEN + 1];
+	char		pp[PATH_MAX] = "", po[PATH_MAX] = "";
+	int		in = -1, fd, ok;
 
-	ok = points_hour(time(NULL), h) == 0 && keys_point_name(master,
-	    home, h, pn) == 0 && (in = openat(AT_FDCWD, store, O_RDONLY |
-	    O_DIRECTORY)) >= 0;
-	if (ok) {
-		fd = openat(in, home, O_RDONLY | O_CLOEXEC);
-		out = openat(in, pn, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
-		    0600);
-		ok = fd >= 0 && out >= 0 && fstat(fd, &sb) == 0;
-		for (left = ok ? sb.st_size : 0; ok && left > 0; left -= n)
-			ok = (n = copy_file_range(fd, NULL, out, NULL,
-			    (size_t)left, 0)) > 0;
-		if (fd >= 0)
-			(void)close(fd);
-		if (out >= 0)
-			ok = close(out) == 0 && ok;
-	}
+	ok = points_hour(time(NULL), h) == 0 && points_hour(time(NULL) -
+	    3600, ho) == 0 && keys_point_name(master, home, h, pn) == 0 &&
+	    (in = openat(AT_FDCWD, store, O_RDONLY | O_DIRECTORY)) >= 0 &&
+	    file_copy(in, home, pn) == 0;
 	ok = ok && open_run("lp0", espdev, pf, "open", users[0], passes[0],
 	    1) == 0 && (fd = open("/mnt/marco/home/after-point", O_WRONLY |
 	    O_CREAT | O_CLOEXEC, 0644)) >= 0 && close(fd) == 0 &&
 	    open_run("lp1", espdev, pf, "close", users[0], "", 0) == 0;
 	/* A flat point of parts 1 and 2: moved into its session's directory. */
-	ok = ok && point_run("lp2", espdev, pf, NULL, users[0], passes[0],
-	    0) == 0 && logged("lp2", "   1  ") && logged("lp2", "(0 h ago)") &&
+	ok = ok && point_run("lp2", espdev, pf, NULL, NULL, users[0],
+	    passes[0], 0) == 0 && logged("lp2", "   1  ") &&
+	    logged("lp2", "(0 h ago)") &&
 	    !logged("lp2", h) && faccessat(in, pn, F_OK, 0) != 0 &&
 	    point_path(master, h, pp, sizeof(pp)) == 0 &&
 	    faccessat(in, pp, F_OK, 0) == 0;
-	ok = ok && point_run("lp3", espdev, pf, "1", users[0], passes[0],
-	    0) == 0 &&
+	ok = ok && point_run("lp3", espdev, pf, w_point, "1", users[0],
+	    passes[0], 0) == 0 &&
 	    logged("lp3", "its point of") &&
 	    stat("/mnt/marco/point", &sb) == 0 &&
 	    stat("/mnt/marco/home/after-point", &sb) == 0 &&
@@ -3708,13 +3719,63 @@ point_legs(const char *espdev, const char *store, const char *pf,
 	    0644) < 0 && errno == EROFS &&
 	    open_run("lp4", espdev, pf, "close", users[0], "", 0) == 0 &&
 	    stat("/mnt/marco", &sb) != 0 && count_maps() == maps;
-	ok = ok && point_run("lp5", espdev, pf, "2", users[0], passes[0],
-	    0) == 1 && logged("lp5", "no point 2: swmtool points lists 1") &&
+	ok = ok && point_run("lp5", espdev, pf, w_point, "2", users[0],
+	    passes[0], 0) == 1 &&
+	    logged("lp5", "no point 2: swmtool points lists 1") &&
 	    stat("/mnt/marco", &sb) != 0 && count_maps() == maps;
-	ok = ok && point_run("lp6", espdev, pf, "today", users[0], passes[0],
-	    0) == 2 && logged("lp6", "not a number") && point_run("lp7",
-	    espdev, pf, h, users[0], passes[0], 0) == 2 &&
+	ok = ok && point_run("lp6", espdev, pf, w_point, "today", users[0],
+	    passes[0], 0) == 2 && logged("lp6", "not a number") &&
+	    point_run("lp7",
+	    espdev, pf, w_point, h, users[0], passes[0], 0) == 2 &&
 	    logged("lp7", "not a number");
+	/*
+	 * points --back (the rollback), with point 2 the hour before's, the
+	 * home without the file as point 1 is.  A fault between the anchor
+	 * and the home leaves the anchor gone, the home as it was; --back 2
+	 * then puts point 2 in place of the home, the home without the file,
+	 * the home as it was this hour's point, point 1, with it; a number
+	 * past the list refused; --back 1 trades point 1 and the home, the
+	 * home with the file again.  Run in one hour, as lp2's "(0 h ago)".
+	 */
+	if (ok) {
+		char	an[PATH_MAX];
+
+		ok = point_path(master, POINTS_ANCHOR, an, sizeof(an)) == 0 &&
+		    point_path(master, ho, po, sizeof(po)) == 0 &&
+		    file_copy(in, pp, po) == 0 &&
+		    (fd = openat(in, an, O_WRONLY | O_CREAT | O_EXCL |
+		    O_CLOEXEC, 0600)) >= 0 && close(fd) == 0;
+		(void)setenv("SWM_FAULT", "home-mid", 1);
+		ok = ok && point_run("lr0", espdev, pf, w_back, "2", users[0],
+		    passes[0], 0) == 1 && logged("lr0", "stopped between the "
+		    "anchor and the home") && faccessat(in, an, F_OK, 0) != 0;
+		(void)unsetenv("SWM_FAULT");
+		ok = ok && open_run("lr1", espdev, pf, "open", users[0],
+		    passes[0], 0) == 0 &&
+		    stat("/mnt/marco/home/after-point", &sb) == 0 &&
+		    open_run("lr2", espdev, pf, "close", users[0], "", 0) == 0;
+		ok = ok && point_run("lr3", espdev, pf, w_back, "2", users[0],
+		    passes[0], 0) == 0 &&
+		    logged("lr3", "the home is point 2's") &&
+		    open_run("lr4", espdev, pf, "open", users[0], passes[0],
+		    0) == 0 && stat("/mnt/marco/home/after-point", &sb) != 0 &&
+		    open_run("lr5", espdev, pf, "close", users[0], "", 0) == 0;
+		ok = ok && point_run("lr6", espdev, pf, w_point, "1", users[0],
+		    passes[0], 0) == 0 &&
+		    stat("/mnt/marco/point/after-point", &sb) == 0 &&
+		    open_run("lr7", espdev, pf, "close", users[0], "", 0) == 0;
+		ok = ok && point_run("lr8", espdev, pf, w_back, "9", users[0],
+		    passes[0], 0) == 1 && logged("lr8", "no point 9");
+		ok = ok && point_run("lr9", espdev, pf, w_back, "1", users[0],
+		    passes[0], 0) == 0 && open_run("lr10", espdev, pf, "open",
+		    users[0], passes[0], 0) == 0 &&
+		    stat("/mnt/marco/home/after-point", &sb) == 0 &&
+		    open_run("lr11", espdev, pf, "close", users[0], "",
+		    0) == 0 &&
+		    count_maps() == maps;
+		if (!ok)
+			printf("    points --back: no\n");
+	}
 	/*
 	 * A point whose log was never replayed: a file written
 	 * in the home, the file system shut down hard (the file in its log
@@ -3736,23 +3797,10 @@ point_legs(const char *espdev, const char *store, const char *pf,
 		    (char *)"-x", (char *)"-c", (char *)"shutdown -f",
 		    (char *)"/mnt/marco/home", NULL }) == 0 &&
 		    open_run("lpd2", espdev, pf, "close", users[0], "", 0) == 0;
-		if (ok) {
-			fd = openat(in, home, O_RDONLY | O_CLOEXEC);
-			out = openat(in, pp, O_WRONLY | O_CREAT | O_EXCL |
-			    O_CLOEXEC, 0600);
-			ok = fd >= 0 && out >= 0 && fstat(fd, &sb) == 0;
-			for (left = ok ? sb.st_size : 0; ok && left > 0;
-			    left -= n)
-				ok = (n = copy_file_range(fd, NULL, out, NULL,
-				    (size_t)left, 0)) > 0;
-			if (fd >= 0)
-				(void)close(fd);
-			if (out >= 0)
-				ok = close(out) == 0 && ok;
-		}
+		ok = ok && file_copy(in, home, pp) == 0;
 		ok = ok && file_sum(in, pp, &s0) == 0 &&
-		    point_run("lpd3", espdev, pf, "1", users[0], passes[0],
-		    0) == 0 &&
+		    point_run("lpd3", espdev, pf, w_point, "1", users[0],
+		    passes[0], 0) == 0 &&
 		    stat("/mnt/marco/point/in-the-log", &sb) == 0 &&
 		    open_run("lpd4", espdev, pf, "close", users[0], "", 0) ==
 		    0 && store_one_time(store) &&
@@ -3765,6 +3813,8 @@ point_legs(const char *espdev, const char *store, const char *pf,
 		(void)unlinkat(in, pn, 0);
 		if (pp[0] != '\0')
 			(void)unlinkat(in, pp, 0);
+		if (po[0] != '\0')
+			(void)unlinkat(in, po, 0);
 		(void)close(in);
 	}
 	return (ok ? 0 : -1);

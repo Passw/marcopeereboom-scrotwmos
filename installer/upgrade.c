@@ -3838,31 +3838,195 @@ add_points(struct add_in *in, const uint8_t *master)
 }
 
 /*
- * open --point's row: its hour from the list, its name, its words in
- * in->pt.  0, or -1 said.
+ * open --point's row, or points --back's (what, said): its hour from the
+ * list, its name, its words in in->pt.  0, or -1 said.
  */
 static int
-add_point_at(struct add_in *in, const uint8_t *master)
+add_point_at(struct add_in *in, const uint8_t *master, const char *what)
 {
 	static struct points_found	 f[POINTS_MAX];
 	char				 h[POINTS_HOUR_LEN + 1];
 	long				 n;
 
-	if ((n = add_points_find(in, master, f, "open")) < 0)
+	if ((n = add_points_find(in, master, f, what)) < 0)
 		return (-1);
 	if (in->ptn > n) {
-		warnx("open: no point %ld: swmtool points lists %ld", in->ptn,
-		    n);
+		warnx("%s: no point %ld: swmtool points lists %ld", what,
+		    in->ptn, n);
 		return (-1);
 	}
 	if (points_hour(f[in->ptn - 1].hour, h) != 0 ||
 	    add_point_when(f[in->ptn - 1].hour, in->pt, sizeof(in->pt)) != 0 ||
 	    snprintf(in->ptname, sizeof(in->ptname), "%s/%s/%s",
 	    POINTS_STORE_DIR, in->ttdir, h) >= (int)sizeof(in->ptname)) {
-		warnx("open: point %ld's name", in->ptn);
+		warnx("%s: point %ld's name", what, in->ptn);
 		return (-1);
 	}
 	return (0);
+}
+
+/*
+ * The home label's anchor gone, before the home is another: the
+ * session's in tfd (POINTS_ANCHOR and its .new) and a flat one in the
+ * store sfd not moved yet, synced, so a crash after it leaves no anchor
+ * of another home beside the home and the next copy is whole.  what: the
+ * verb, said.  0, or -1 said.
+ */
+static int
+home_anchor_drop(const char *what, struct add_in *in, const uint8_t *master,
+    int sfd, int tfd, const char *label)
+{
+	char	an[KEYS_POINT_NAME_LEN + 1];
+	char	an_new[KEYS_POINT_NAME_LEN + sizeof(".new")];
+
+	if (keys_anchor_name(master, label, an) != 0 ||
+	    snprintf(an_new, sizeof(an_new), "%s.new", an) >=
+	    (int)sizeof(an_new) ||
+	    (unlinkat(tfd, POINTS_ANCHOR, 0) != 0 && errno != ENOENT) ||
+	    (unlinkat(tfd, POINTS_ANCHOR ".new", 0) != 0 && errno != ENOENT) ||
+	    (unlinkat(sfd, an, 0) != 0 && errno != ENOENT) ||
+	    (unlinkat(sfd, an_new, 0) != 0 && errno != ENOENT) ||
+	    fsync(tfd) != 0 || fsync(sfd) != 0) {
+		warnx("%s: the anchor", what);
+		return (-1);
+	}
+	if (strcmp(hook(in->esp, "SWM_FAULT", "", "the fault"),
+	    "home-mid") == 0) {
+		warnx("%s: a test hook: stopped between the anchor and the "
+		    "home", what);
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * The file part, open as pfd, in the store sfd in place of the home
+ * label (st its stat): the anchor first (home_anchor_drop), then part
+ * takes the home's owner and mode, synced, renamed over it.  what: the
+ * verb, said.  0, or -1 said, part gone.
+ */
+static int
+home_put(const char *what, struct add_in *in, const uint8_t *master,
+    int sfd, int tfd, const char *label, int pfd, const char *part,
+    const struct stat *st)
+{
+	if (home_anchor_drop(what, in, master, sfd, tfd, label) != 0) {
+		(void)unlinkat(sfd, part, 0);
+		return (-1);
+	}
+	if (fchown(pfd, st->st_uid, st->st_gid) != 0 || fchmod(pfd,
+	    st->st_mode & 07777) != 0 || fsync(pfd) != 0 || renameat(sfd, part,
+	    sfd, label) != 0 || fsync(sfd) != 0) {
+		warn("%s: the home", what);
+		(void)unlinkat(sfd, part, 0);
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * swmtool points --back n: the home rolled back to point n, in rescue,
+ * the home unmapped (its flock).  Nothing is lost: the home as it is
+ * becomes this hour's point, in place of one this hour had (points are
+ * one an hour), and every other point stays, so a second --back 1 undoes
+ * the first.  This hour's own point and the home trade places in one
+ * rename (RENAME_EXCHANGE); an older point is cloned into the store
+ * (FICLONE: no data copied), the home kept as this hour's point first,
+ * the clone put in place of the home last (home_put).  The anchor goes
+ * before the home changes either way.  A crash at any step leaves the
+ * home whole, the old or the point's, every point there, and at most one
+ * point more.  0, or -1 said.
+ */
+static int
+add_rollback(struct add_in *in, const uint8_t *master)
+{
+	struct stat	 st;
+	char		 h[POINTS_HOUR_LEN + 1], hp[POINTS_HOUR_LEN + 8];
+	char		 part[PATH_MAX];
+	const char	*label, *pt;
+	int		 sfd = -1, tfd = -1, fd = -1, src = -1, pfd = -1;
+	int		 kfd = -1, rc = -1;
+
+	if (in->home[0] == '\0') {
+		warnx("points: the world has no home");
+		return (-1);
+	}
+	label = in->home + sizeof(SESSION_IMAGE_ROOT);
+	if (add_point_at(in, master, "points") != 0 ||
+	    (tfd = add_tt_dir(in, master, "points")) < 0)
+		goto out;
+	pt = strrchr(in->ptname, '/') + 1;
+	if ((sfd = open(in->store, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0 || (fd = openat(sfd, label, O_RDONLY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0 || fstat(fd, &st) != 0 ||
+	    flock(fd, LOCK_EX | LOCK_NB) != 0) {
+		warn("points: the home: not in the store, or in use");
+		goto out;
+	}
+	if ((src = openat_beneath(tfd, pt, O_RDONLY, 0, 0)) < 0 ||
+	    points_hour(time(NULL), h) != 0) {
+		warn("points: point %ld", in->ptn);
+		goto out;
+	}
+	/* This hour's: it takes the home's owner, then the two trade. */
+	if (strcmp(pt, h) == 0) {
+		if (fchown(src, st.st_uid, st.st_gid) != 0 || fchmod(src,
+		    st.st_mode & 07777) != 0 || fsync(src) != 0) {
+			warn("points: point %ld", in->ptn);
+			goto out;
+		}
+		if (home_anchor_drop("points", in, master, sfd, tfd,
+		    label) != 0)
+			goto out;
+		if (syscall(SYS_renameat2, tfd, pt, sfd, label,
+		    RENAME_EXCHANGE) != 0 || fsync(sfd) != 0 ||
+		    fsync(tfd) != 0) {
+			warn("points: the home and point %ld", in->ptn);
+			goto out;
+		}
+	} else {
+		/* Older: cloned; the home this hour's; the clone the home. */
+		if (points_open_part(label, part, sizeof(part)) != 0 ||
+		    ((void)unlinkat(sfd, part, 0), (pfd = openat(sfd, part,
+		    O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+		    0600)) < 0) || ioctl(pfd, FICLONE, src) != 0) {
+			warn("points: point %ld does not clone", in->ptn);
+			if (pfd >= 0)
+				(void)unlinkat(sfd, part, 0);
+			goto out;
+		}
+		if (snprintf(hp, sizeof(hp), "%s.part", h) >= (int)sizeof(hp) ||
+		    ((void)unlinkat(tfd, hp, 0), (kfd = openat(tfd, hp, O_RDWR |
+		    O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600)) < 0) ||
+		    ioctl(kfd, FICLONE, fd) != 0 || fsync(kfd) != 0 ||
+		    renameat(tfd, hp, tfd, h) != 0 || fsync(tfd) != 0) {
+			warn("points: the home is not kept as a point");
+			if (kfd >= 0)
+				(void)unlinkat(tfd, hp, 0);
+			(void)unlinkat(sfd, part, 0);
+			goto out;
+		}
+		if (home_put("points", in, master, sfd, tfd, label, pfd, part,
+		    &st) != 0)
+			goto out;
+	}
+	printf("points: the home is point %ld's, %s; the home as it was is "
+	    "this hour's point, 1 in swmtool points\n", in->ptn, in->pt);
+	rc = 0;
+out:
+	if (kfd >= 0)
+		(void)close(kfd);
+	if (pfd >= 0)
+		(void)close(pfd);
+	if (src >= 0)
+		(void)close(src);
+	if (fd >= 0)
+		(void)close(fd);
+	if (sfd >= 0)
+		(void)close(sfd);
+	if (tfd >= 0)
+		(void)close(tfd);
+	return (rc);
 }
 
 static int	add_place(struct add_in *, int, const uint8_t *);
@@ -3947,7 +4111,8 @@ add_on(int espfd, void *arg)
 		goto out;
 	}
 	if (in->points) {
-		rc = add_points(in, master);
+		rc = in->ptn != 0 ? add_rollback(in, master) :
+		    add_points(in, master);
 		goto out;
 	}
 	if (in->place) {
@@ -3956,7 +4121,7 @@ add_on(int espfd, void *arg)
 	}
 	/* open's keys: the root's from the master, the home's sealed. */
 	if (in->open) {
-		if (in->ptn != 0 && add_point_at(in, master) != 0)
+		if (in->ptn != 0 && add_point_at(in, master, "open") != 0)
 			goto out;
 		if (keys_data_key(master, label, in->keys) != 0 ||
 		    (in->home[0] != '\0' && (blob_open(espfd, master,
@@ -5658,9 +5823,9 @@ out:
  * the key still the old one, so the points go on the retry; the other
  * way round the retry took the sealed key for the same home and kept
  * points that open under no key.  The same home: its points stay, a way
- * back.  The anchor goes either way, the session's (POINTS_ANCHOR in
- * tfd) and a flat one not moved yet: the home is no longer the one it
- * was cloned from.  A crash at any step is redone whole: the place's
+ * back.  The anchor goes either way, before the home (home_put): the
+ * home is no longer the one it was cloned from.  A crash at any step is
+ * redone whole: the place's
  * record, the caller's and written last, says it is done.  0, or -1
  * said.
  */
@@ -5672,8 +5837,6 @@ place_home_take(struct add_in *in, int espfd, const uint8_t *master,
 	struct points_found	*f = NULL;
 	struct stat		 st;
 	char			 part[PLACE_PART_LEN];
-	char			 an[KEYS_POINT_NAME_LEN + 1];
-	char			 an_new[KEYS_POINT_NAME_LEN + sizeof(".new")];
 	time_t			 to;
 	long			 n, i;
 	int			 fd, nfd = -1, rc = -1;
@@ -5683,25 +5846,10 @@ place_home_take(struct add_in *in, int espfd, const uint8_t *master,
 		warn("place restore: the home: not in the store, or in use");
 		goto out;
 	}
-	if ((nfd = place_copy_in(vm, p, in->hour, sfd, part)) < 0)
+	if ((nfd = place_copy_in(vm, p, in->hour, sfd, part)) < 0 ||
+	    home_put("place restore", in, master, sfd, tfd, label, nfd, part,
+	    &st) != 0)
 		goto out;
-	if (fchown(nfd, st.st_uid, st.st_gid) != 0 || fchmod(nfd,
-	    st.st_mode & 07777) != 0 || fsync(nfd) != 0 || renameat(sfd, part,
-	    sfd, label) != 0 || fsync(sfd) != 0) {
-		warn("place restore: the home");
-		(void)unlinkat(sfd, part, 0);
-		goto out;
-	}
-	if (keys_anchor_name(master, label, an) != 0 ||
-	    snprintf(an_new, sizeof(an_new), "%s.new", an) >=
-	    (int)sizeof(an_new) ||
-	    (unlinkat(tfd, POINTS_ANCHOR, 0) != 0 && errno != ENOENT) ||
-	    (unlinkat(tfd, POINTS_ANCHOR ".new", 0) != 0 && errno != ENOENT) ||
-	    (unlinkat(sfd, an, 0) != 0 && errno != ENOENT) ||
-	    (unlinkat(sfd, an_new, 0) != 0 && errno != ENOENT)) {
-		warnx("place restore: the anchor");
-		goto out;
-	}
 	if (!newkey) {
 		rc = 0;
 		goto out;
@@ -6145,13 +6293,17 @@ cmd_add(int argc, char **argv)
 		argc--;
 		argv++;
 	}
-	/* open --point's row of swmtool points, 1 the newest: read-only. */
-	if (in.open && argc > 3 && strcmp(argv[1], "--point") == 0) {
+	/*
+	 * open --point's row of swmtool points, 1 the newest: read-only;
+	 * points --back's, the home rolled back to it.
+	 */
+	if (argc > 3 && ((in.open && strcmp(argv[1], "--point") == 0) ||
+	    (in.points && strcmp(argv[1], "--back") == 0))) {
 		in.ptn = strtol(argv[2], &end, 10);
 		if (argv[2][0] < '1' || argv[2][0] > '9' || *end != '\0' ||
 		    in.ptn > POINTS_MAX) {
-			warnx("open: --point %s: not a number swmtool points "
-			    "gives", argv[2]);
+			warnx("%s: %s %s: not a number swmtool points gives",
+			    argv[0], argv[1], argv[2]);
 			return (2);
 		}
 		argc -= 2;
@@ -6195,8 +6347,8 @@ cmd_add(int argc, char **argv)
 		    "[--passwords <file>]\n"
 		    "                    [--esp <dev>] <user>\n"
 		    "       swmtool close <user>\n"
-		    "       swmtool points [--passwords <file>] [--esp <dev>] "
-		    "<user>\n"
+		    "       swmtool points [--back <n>] [--passwords <file>] "
+		    "[--esp <dev>] <user>\n"
 		    "       swmtool unlock [--passwords <file>] [--esp <dev>] "
 		    "<user>\n"
 		    "       swmtool share [--passwords <file>] [--esp <dev>] "
@@ -6224,6 +6376,7 @@ cmd_add(int argc, char **argv)
 		return (rc);
 	if ((esp = esp_of(argv[0], esp, dev, &efi)) == NULL)
 		return (1);
+	in.esp = esp;		/* its test hooks, as place's */
 	/* unlock's store is not there yet: the others', on the ESP's disk. */
 	if (!in.unlock && (in.store = store_on(esp)) == NULL)
 		return (1);
