@@ -2586,8 +2586,12 @@ f5_line(char *raw, size_t len, int idx)
 			    "own");
 			break;
 		case HELPER_NET_DOM0_WAIT:
-			(void)snprintf(raw, len, "  dom0      %s, asking DHCP "
-			    "for an address", f5.dom0_if);
+			if (f5.dom0_if[0] == '\0')
+				(void)snprintf(raw, len, "  dom0      no NIC it "
+				    "drives: no network; the stick updates");
+			else
+				(void)snprintf(raw, len, "  dom0      %s, asking "
+				    "DHCP for an address", f5.dom0_if);
 			break;
 		default:
 			bits = __builtin_popcount(ntohl(f5.mask));

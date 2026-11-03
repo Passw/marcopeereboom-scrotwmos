@@ -296,6 +296,7 @@ static struct net_dhcp		monitor_dhcp = { .fd = -1, .pid = -1 };
 static int			monitor_dhcp_on;	/* dom0_net dhcp, PID 1 */
 static int			monitor_nat_nic;	/* a nat VM gets a tap */
 static int			monitor_dhcp_closed;	/* uplink closed */
+static int			monitor_dhcp_nonic;	/* "no NIC" said */
 static int			monitor_dhcp_maxidx;	/* 0: any NIC */
 static unsigned int		monitor_dhcp_fails;	/* ends, no lease */
 static long long		monitor_dhcp_start_ms, monitor_dhcp_next_ms;
@@ -6094,9 +6095,23 @@ monitor_dhcp_tick(void)
 		}
 		monitor_dhcp_closed = 1;
 	}
-	/* No NIC to take (-2) is quiet; a failure on one backs off. */
-	if (net_dhcp_start(&monitor_dhcp, NULL, monitor_dhcp_maxidx) == -1)
+	/*
+	 * No NIC to take (-2) is said once: the dom0 drives no PCI NIC, the
+	 * net VM's, so here, rescue's,
+	 * only a USB adapter gives a network; the stick updates.  A failure
+	 * on one backs off.
+	 */
+	switch (net_dhcp_start(&monitor_dhcp, NULL, monitor_dhcp_maxidx)) {
+	case -1:
 		monitor_dhcp_backoff();
+		break;
+	case -2:
+		if (!monitor_dhcp_nonic)
+			warnx("monitor: dhcp: no NIC the dom0 drives: no "
+			    "network here; a USB adapter, or update by stick");
+		monitor_dhcp_nonic = 1;
+		break;
+	}
 }
 
 /*
