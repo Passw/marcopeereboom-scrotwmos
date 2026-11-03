@@ -945,7 +945,7 @@ static void
 base_rows(void)
 {
 	struct rig	r;
-	char		h[16], name[KEYS_COPY_NAME_LEN + 3];
+	char		h[16], h1[16], name[KEYS_COPY_NAME_LEN + 3];
 	int		rc;
 
 	/* A READ the place fails (an NFS timeout): no verdict, kept. */
@@ -977,6 +977,13 @@ base_rows(void)
 	    strstr(r.o.why, "chunk 0") != NULL && prec.anchor.copy[0] == '\0',
 	    "base: the record's copy rotted: the scrub damaged, its chunk and "
 	    "hour named, the anchor dropped");
+	/* Copy 1 has the same chunk 0 (the delta wrote at 3 MiB): named. */
+	hour(1, h1);
+	tally_check(rc == PLACE_DAMAGED && strstr(r.o.why,
+	    "the same chunk in 1 more") != NULL && strstr(r.o.why, h1) != NULL,
+	    "shared: the scrub names the other copy with the bad chunk's "
+	    "hash at its index");
+	hour(2, h);
 	rig_init(&r, PLACE_JOB_COPY, -1);
 	rc = pjob(&r, PLACE_JOB_COPY, 21);
 	tally_check(rc == PLACE_COPIED && r.o.whole && copy_is(21),
@@ -1599,7 +1606,7 @@ main(void)
 	time_t		t0;
 	int		rc, pfd;
 
-	tally_plan(66);
+	tally_plan(67);
 	printf("the copy child against an agent of the test's own:\n");
 	(void)signal(SIGPIPE, SIG_IGN);
 	cage_test();

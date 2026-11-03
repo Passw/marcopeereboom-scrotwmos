@@ -101,12 +101,14 @@
 
 #include <linux/capability.h>	/* CAP_* */
 #include <linux/fs.h>		/* FICLONE: a point's clone */
+#include <linux/fiemap.h>
 #include <linux/if_tun.h>	/* swmtool place's tap */
 #include <net/if.h>
 
 #include <arpa/inet.h>
 
 #include <dirent.h>
+#include <ftw.h>
 #include <endian.h>
 #include <err.h>
 #include <errno.h>
@@ -5640,10 +5642,121 @@ out:
 }
 
 /* A copy on the place, as its manifest says. */
+/* A copy's bad chunks, as place_chunks finds them: the first few kept. */
+#define PLACE_BAD_KEPT	64
+struct place_bad {
+	uint64_t	c[PLACE_BAD_KEPT];	/* their indexes */
+	uint64_t	n;			/* how many, all told */
+	uint64_t	chunk;			/* their size */
+};
+
+/*
+ * The copy name's chunks off the place, each read whole (its runs' bytes,
+ * the holes between zeros) and held to its manifest hash; with fd >= 0,
+ * the runs' bytes written there at their offsets, holes left holes.  A
+ * chunk not its hash: with bad NULL, said, and -1; else counted into
+ * bad, and with fd left a hole, its bytes never written.  0, or -1 said.
+ */
+static int
+place_chunks(struct backup_vm *vm, const char *name, int fd,
+    const struct keys_manifest *m, const uint8_t *runs, const uint8_t *chunks,
+    struct place_bad *bad)
+{
+	struct keys_chunk_walk	 cw;
+	uint8_t			 h[KEYS_CHUNK_HASH_LEN], *b;
+	uint64_t		 ch = 1ULL << m->shift, c, k, cs, ce, off, end;
+	uint64_t		 s, e, done = 0, said = 0;
+	uint32_t		 ri = 0, j, n, got;
+	int			 rc = -1;
+
+	if (bad != NULL) {
+		memset(bad, 0, sizeof(*bad));
+		bad->chunk = ch;
+	}
+	if ((b = malloc(ch)) == NULL)
+		return (-1);
+#define RUN(i, o, l) do {						\
+	memcpy(&(o), runs + 16 * (size_t)(i), 8);			\
+	memcpy(&(l), runs + 16 * (size_t)(i) + 8, 8);			\
+	(o) = le64toh(o);						\
+	(l) = (o) + le64toh(l);						\
+} while (0)
+	keys_chunk_walk_init(&cw, runs, m->nruns, m->shift);
+	while (keys_chunk_walk_next(&cw, &c, &k)) {
+		cs = c * ch;
+		ce = cs + ch < m->size ? cs + ch : m->size;
+		memset(b, 0, (size_t)(ce - cs));
+		/* Every run's bytes inside the chunk; ri the first not past. */
+		for (j = ri; j < m->nruns; j++) {
+			RUN(j, off, end);
+			if (off >= ce)
+				break;
+			if (end <= cs) {
+				ri = j + 1;
+				continue;
+			}
+			for (s = off > cs ? off : cs, e = end < ce ? end : ce;
+			    s < e; s += n) {
+				n = e - s < BACKUP_READ_MAX ? (uint32_t)(e - s) :
+				    BACKUP_READ_MAX;
+				if (backup_vm_read(vm, name, s, n, b + (s - cs),
+				    &got) != BACKUP_OK || got != n) {
+					warnx("place: the copy does not read "
+					    "back whole");
+					goto out;
+				}
+				done += n;
+			}
+		}
+		keys_chunk_hash(b, (size_t)(ce - cs), h);
+		if (memcmp(h, chunks + k * KEYS_CHUNK_HASH_LEN,
+		    sizeof(h)) != 0) {
+			if (bad == NULL) {
+				warnx("place: the copy is damaged: its chunk "
+				    "%llu (byte %llu) is not its manifest's",
+				    (unsigned long long)c,
+				    (unsigned long long)cs);
+				goto out;
+			}
+			if (bad->n < PLACE_BAD_KEPT)
+				bad->c[bad->n] = c;
+			bad->n++;
+			continue;	/* a hole: never its bytes */
+		}
+		for (j = ri; fd >= 0 && j < m->nruns; j++) {
+			RUN(j, off, end);
+			if (off >= ce)
+				break;
+			s = off > cs ? off : cs;
+			e = end < ce ? end : ce;
+			if (s < e && pwrite(fd, b + (s - cs), (size_t)(e - s),
+			    (off_t)s) != (ssize_t)(e - s)) {
+				warn("place: the copy's write");
+				goto out;
+			}
+		}
+		if (done >= said + (1ULL << 30)) {
+			said = done;
+			printf("place: %llu GiB\n",
+			    (unsigned long long)(done >> 30));
+			(void)fflush(stdout);
+		}
+	}
+#undef RUN
+	if (fd >= 0 && fsync(fd) != 0)
+		warn("place: the copy's fsync");
+	else
+		rc = 0;
+out:
+	free(b);
+	return (rc);
+}
+
 struct place_copy {
 	char		name[KEYS_COPY_NAME_LEN + 1];
 	char		hour[16];
 	uint64_t	seq, size;
+	uint64_t	nbad, badat;	/* --check's: bad chunks, the first's byte */
 	int		damaged;
 };
 
@@ -5687,8 +5800,10 @@ place_seq_cmp(const void *a, const void *b)
  * no copy, and never listed: read-only, no sweep took it.  0, or 1 said.
  */
 static int
-place_list(const char *tree, const struct place_at *at, const char *pass)
+place_list(const char *tree, const struct place_at *at, const char *pass,
+    int check)
 {
+	struct place_bad	 bad;
 	struct backup_vm	 vm;
 	struct keys_place	 p;
 	struct keys_manifest	 m;
@@ -5729,6 +5844,15 @@ place_list(const char *tree, const struct place_at *at, const char *pass)
 			    m.hour);
 			c[n].seq = m.seq;
 			c[n].size = m.size;
+			/* --check: every chunk against the manifest. */
+			if (check && place_chunks(&vm, c[n].name, -1, &m,
+			    runs, chunks, &bad) != 0) {
+				warnx("place list: %s: not checked", m.hour);
+				goto out;
+			}
+			c[n].nbad = check ? bad.n : 0;
+			c[n].badat = check && bad.n > 0 ? bad.c[0] * bad.chunk :
+			    0;
 		}
 		n++;
 	}
@@ -5746,8 +5870,15 @@ place_list(const char *tree, const struct place_at *at, const char *pass)
 		    localtime_r(&t, &tm) != NULL)
 			(void)strftime(loc, sizeof(loc), "%Y-%m-%d %H:%M %Z",
 			    &tm);
-		printf("%s  %s  %llu MiB\n", c[i].hour, loc,
+		printf("%s  %s  %llu MiB", c[i].hour, loc,
 		    (unsigned long long)(c[i].size >> 20));
+		if (c[i].nbad > 0)
+			printf("  damaged: %llu chunks not their manifest's, "
+			    "the first at byte %llu", (unsigned long long)
+			    c[i].nbad, (unsigned long long)c[i].badat);
+		else if (check)
+			printf("  checked");
+		printf("\n");
 	}
 	rc = 0;
 out:
@@ -5760,80 +5891,92 @@ out:
 	return (rc);
 }
 
-/*
- * The copy's data runs from the place into the file fd (sized already),
- * then every chunk the runs touch read back and checked against its
- * manifest hash: 0, or -1 said, the first bad chunk named.
- */
-static int
-place_restore(struct backup_vm *vm, const char *name, int fd,
-    const struct keys_manifest *m, const uint8_t *runs,
-    const uint8_t *chunks)
-{
-	static uint8_t	 b[BACKUP_READ_MAX];
-	uint8_t		 h[KEYS_CHUNK_HASH_LEN];
-	uint64_t	 off, end, done = 0, said = 0, c, ce, last = UINT64_MAX;
-	uint64_t	 ch = 1ULL << m->shift, k = 0;
-	uint32_t	 n, got, i;
+/* A copy's restore in the store: <its name>.open.part. */
+#define PLACE_PART_LEN	(KEYS_COPY_NAME_LEN + 16)
 
-	for (i = 0; i < m->nruns; i++) {
-		memcpy(&off, runs + 16 * (size_t)i, 8);
-		memcpy(&end, runs + 16 * (size_t)i + 8, 8);
-		off = le64toh(off);
-		end = off + le64toh(end);
-		for (; off < end; off += n) {
-			n = end - off < sizeof(b) ? (uint32_t)(end - off) :
-			    (uint32_t)sizeof(b);
-			if (backup_vm_read(vm, name, off, n, b, &got) !=
-			    BACKUP_OK || got != n || pwrite(fd, b, n,
-			    (off_t)off) != (ssize_t)n) {
-				warnx("place open: the copy does not read "
-				    "back whole");
-				return (-1);
+/* place open --damaged-ok: the bad chunks said, each a hole now. */
+static void
+place_bad_say(const struct place_bad *bad)
+{
+	uint64_t	i;
+
+	printf("place: %llu chunks damaged, zeros in the open copy:",
+	    (unsigned long long)bad->n);
+	for (i = 0; i < bad->n && i < PLACE_BAD_KEPT; i++)
+		printf(" %llu", (unsigned long long)(bad->c[i] * bad->chunk));
+	printf("%s\n", bad->n > PLACE_BAD_KEPT ? " ..." : "");
+}
+
+/* nftw's: the bad chunks, as the home's file system's byte ranges. */
+static const struct place_bad	*bad_of;
+static uint64_t			 bad_fs0;	/* the file system at */
+static uint64_t			 bad_hit;
+
+static int
+place_bad_file(const char *path, const struct stat *st, int type,
+    struct FTW *ftw)
+{
+	struct {
+		struct fiemap		fm;
+		struct fiemap_extent	fe[64];
+	}		 x;
+	uint64_t	 i, start = 0, ps, pe, bs, be;
+	uint32_t	 e;
+	int		 fd, hit = 0, last = 0;
+
+	(void)ftw;
+	if (type != FTW_F || !S_ISREG(st->st_mode) ||
+	    (fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0)
+		return (0);
+	while (!hit && !last) {
+		memset(&x, 0, sizeof(x));
+		x.fm.fm_start = start;
+		x.fm.fm_length = FIEMAP_MAX_OFFSET;
+		x.fm.fm_extent_count = 64;
+		if (ioctl(fd, FS_IOC_FIEMAP, &x.fm) != 0 ||
+		    x.fm.fm_mapped_extents == 0)
+			break;
+		for (e = 0; e < x.fm.fm_mapped_extents && !hit; e++) {
+			ps = bad_fs0 + x.fe[e].fe_physical;
+			pe = ps + x.fe[e].fe_length;
+			for (i = 0; i < bad_of->n && i < PLACE_BAD_KEPT; i++) {
+				bs = bad_of->c[i] * bad_of->chunk;
+				be = bs + bad_of->chunk;
+				if (ps < be && bs < pe)
+					hit = 1;
 			}
-			if ((done += n) >= said + (1ULL << 30)) {
-				said = done;
-				printf("place open: %llu GiB\n",
-				    (unsigned long long)(done >> 30));
-				(void)fflush(stdout);
-			}
+			last = (x.fe[e].fe_flags & FIEMAP_EXTENT_LAST) != 0;
+			start = x.fe[e].fe_logical + x.fe[e].fe_length;
 		}
 	}
-	if (fsync(fd) != 0) {
-		warn("place open: the copy's fsync");
-		return (-1);
-	}
-	/* Each chunk the runs touch, as it now is on this disk. */
-	for (i = 0; i < m->nruns; i++) {
-		memcpy(&off, runs + 16 * (size_t)i, 8);
-		memcpy(&end, runs + 16 * (size_t)i + 8, 8);
-		off = le64toh(off);
-		end = off + le64toh(end);
-		/* The hashes are the touched chunks', in order. */
-		for (c = off / ch; c * ch < end; c++) {
-			if (c == last)
-				continue;
-			last = c;
-			ce = (c + 1) * ch < m->size ? (c + 1) * ch : m->size;
-			if (pread(fd, b, (size_t)(ce - c * ch),
-			    (off_t)(c * ch)) != (ssize_t)(ce - c * ch))
-				return (-1);
-			keys_chunk_hash(b, (size_t)(ce - c * ch), h);
-			if (memcmp(h, chunks + k++ * KEYS_CHUNK_HASH_LEN,
-			    sizeof(h)) != 0) {
-				warnx("place open: the copy is damaged: its "
-				    "chunk %llu (byte %llu) is not its "
-				    "manifest's", (unsigned long long)c,
-				    (unsigned long long)(c * ch));
-				return (-1);
-			}
-		}
+	(void)close(fd);
+	if (hit) {
+		printf("place: damaged: %s\n", path);
+		bad_hit++;
 	}
 	return (0);
 }
 
-/* A copy's restore in the store: <its name>.open.part. */
-#define PLACE_PART_LEN	(KEYS_COPY_NAME_LEN + 16)
+/*
+ * The files of the copy open at d that hold a bad chunk's bytes, each
+ * said: by FIEMAP, the file system's offsets, which sit the LUKS2 data
+ * offset into the copy.  Bytes no file holds (the file system's own, or
+ * free space) are said as such.
+ */
+static void
+place_bad_files(const struct place_bad *bad, const char *d)
+{
+	bad_of = bad;
+	bad_fs0 = (uint64_t)DMCRYPT_LUKS2_OFFSET_SECTORS * 512;
+	bad_hit = 0;
+	(void)nftw(d, place_bad_file, 16, FTW_PHYS | FTW_MOUNT);
+	if (bad->n > PLACE_BAD_KEPT)
+		printf("place: only the first %d damaged chunks' files said\n",
+		    PLACE_BAD_KEPT);
+	if (bad_hit == 0)
+		printf("place: no file holds a damaged chunk: the file "
+		    "system's own blocks, or free space\n");
+}
 
 /*
  * The copy of hour off the open place into the store sfd, as part, a .part
@@ -5842,7 +5985,8 @@ place_restore(struct backup_vm *vm, const char *name, int fd,
  */
 static int
 place_copy_in(struct backup_vm *vm, const struct keys_place *p,
-    const char *hour, int sfd, char part[PLACE_PART_LEN])
+    const char *hour, int sfd, char part[PLACE_PART_LEN],
+    struct place_bad *bad)
 {
 	struct keys_manifest	 m;
 	struct statvfs		 sv;
@@ -5881,7 +6025,7 @@ place_copy_in(struct backup_vm *vm, const struct keys_place *p,
 	(void)unlinkat(sfd, part, 0);
 	if ((fd = openat(sfd, part, O_CREAT | O_EXCL | O_RDWR | O_NOFOLLOW |
 	    O_CLOEXEC, 0600)) < 0 || ftruncate(fd, (off_t)m.size) != 0 ||
-	    place_restore(vm, name, fd, &m, runs, chunks) != 0) {
+	    place_chunks(vm, name, fd, &m, runs, chunks, bad) != 0) {
 		warnx("place: the copy of %s is not restored", hour);
 		if (fd >= 0)
 			(void)close(fd);
@@ -6063,7 +6207,7 @@ place_home_take(struct add_in *in, int espfd, const uint8_t *master,
 		warn("place restore: the home: not in the store, or in use");
 		goto out;
 	}
-	if ((nfd = place_copy_in(vm, p, in->hour, sfd, part)) < 0)
+	if ((nfd = place_copy_in(vm, p, in->hour, sfd, part, NULL)) < 0)
 		goto out;
 	if (!home_opens(nfd, p->home)) {
 		warnx("place restore: the copy does not open as a home under "
@@ -6119,8 +6263,9 @@ out:
  */
 static int
 place_open(const char *tree, const struct place_at *at, const char *hour,
-    const char *store, const char *top, const char *pass)
+    const char *store, const char *top, const char *pass, int damaged_ok)
 {
+	struct place_bad	 bad;
 	struct backup_vm	 vm;
 	struct keys_place	 p;
 	struct dmcrypt		 dc;
@@ -6150,8 +6295,11 @@ place_open(const char *tree, const struct place_at *at, const char *hour,
 		goto out;
 	if ((h = place_hdr_opened(&vm, pass, &p, NULL)) == 0)
 		warnx("place open: no place there: no header");
-	if (h <= 0 || (fd = place_copy_in(&vm, &p, hour, sfd, part)) < 0)
+	if (h <= 0 || (fd = place_copy_in(&vm, &p, hour, sfd, part,
+	    damaged_ok ? &bad : NULL)) < 0)
 		goto out;
+	if (damaged_ok && bad.n > 0)
+		place_bad_say(&bad);
 	if (place_vm_done(&vm, &dfd) != 0)
 		goto gone;
 	(void)snprintf(n, sizeof(n), "%s/.store", top);
@@ -6180,6 +6328,8 @@ place_open(const char *tree, const struct place_at *at, const char *hour,
 	placed = made = 0;
 	rc = 0;
 	printf("place: the copy of %s is open, read-only, at %s\n", hour, d);
+	if (damaged_ok && bad.n > 0)
+		place_bad_files(&bad, d);
 	goto out;
 gone:
 	(void)unlinkat(sfd, part, 0);
@@ -6300,10 +6450,10 @@ usage_place(void)
 	    "       swmtool place show [--passwords <file>] [--esp <dev>] "
 	    "<user>\n"
 	    "       swmtool place list [--passwords <file>] [--session <name>] "
-	    "[<at>] <place>\n"
+	    "[--check] [<at>] <place>\n"
 	    "                          <path> <user>\n"
 	    "       swmtool place open [--passwords <file>] [--store <dir>] "
-	    "[--session <name>]\n"
+	    "[--session <name>] [--damaged-ok]\n"
 	    "                          [<at>] <hour> <place> <path> <user>\n"
 	    "       swmtool place restore [--passwords <file>] [--esp <dev>] "
 	    "[--session <name>]\n"
@@ -6347,6 +6497,7 @@ cmd_place(int argc, char **argv)
 	size_t		 ulen = 0, plen = 0;
 	time_t		 t;
 	int		 i, n, restore, remake = 0, test = 0, rc = 1;
+	int		 damaged_ok = 0, check = 0;
 
 	if (argc < 2) {
 		usage_place();
@@ -6374,6 +6525,10 @@ cmd_place(int argc, char **argv)
 			sess = argv[++i];
 		else if (strcmp(argv[i], "--remake-homes") == 0)
 			remake = 1;
+		else if (strcmp(argv[i], "--damaged-ok") == 0)
+			damaged_ok = 1;
+		else if (strcmp(argv[i], "--check") == 0)
+			check = 1;
 		else if (strcmp(argv[i], "--tree") == 0 && test)
 			tree = argv[++i];
 		else if (strcmp(argv[i], "--vmlog") == 0 && test)
@@ -6385,7 +6540,8 @@ cmd_place(int argc, char **argv)
 	    strcmp(verb, "list") == 0 ? 3 : strcmp(verb, "open") == 0 ||
 	    strcmp(verb, "restore") == 0 ? 4 : 0;
 	restore = strcmp(verb, "restore") == 0;
-	if (n == 0 || i + n != argc || (store != NULL &&
+	if (n == 0 || (damaged_ok && strcmp(verb, "open") != 0) ||
+	    (check && strcmp(verb, "list") != 0) || i + n != argc || (store != NULL &&
 	    strcmp(verb, "open") != 0) || (esp != NULL &&
 	    (strcmp(verb, "list") == 0 || strcmp(verb, "open") == 0)) ||
 	    (sess != NULL && strcmp(verb, "list") != 0 &&
@@ -6451,11 +6607,12 @@ cmd_place(int argc, char **argv)
 	} else if (strcmp(verb, "list") == 0 || strcmp(verb, "open") == 0)
 		at.path = sp;
 	if (strcmp(verb, "list") == 0)
-		rc = place_list(tree, &at, pass);
+		rc = place_list(tree, &at, pass, check);
 	else if (strcmp(verb, "open") == 0) {
 		(void)snprintf(top, sizeof(top), "/mnt/%s", user);
 		rc = place_open(tree, &at, argv[i],
-		    store != NULL ? store : SESSION_IMAGE_ROOT, top, pass);
+		    store != NULL ? store : SESSION_IMAGE_ROOT, top, pass,
+		    damaged_ok);
 	} else if ((esp = esp_of("place", esp, dev, &efi)) != NULL) {
 		memset(&in, 0, sizeof(in));
 		in.sfd = -1;

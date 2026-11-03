@@ -79,6 +79,8 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 
+#include <linux/fiemap.h>
+#include <linux/fs.h>
 #include <linux/if_tun.h>
 #include <net/if.h>
 
@@ -116,6 +118,7 @@ static uint8_t	homekey[KEYS_HOME_KEY_LEN];
 static int	jailed;		/* the copy's VMM: vmm_jailed's */
 static char	place_uuid[BACKUP_UUID_TEXT];	/* the place's XFS */
 static char	two[2 * PATH_MAX];	/* a disk with it and an ext4 */
+static long long big_at = -1;	/* 4 MiB into big, in the home's XFS */
 
 static int
 run(const char *const argv[], const char *log)
@@ -186,6 +189,47 @@ make_place(void)
  * home key past the LUKS data offset, its file "hello" saying text, in
  * the file system's log alone (shut down hard, not replayed).
  */
+/*
+ * hm/big: 8 MiB of B, fsynced; where its fifth MiB is in the file system
+ * into big_at (FIEMAP), so a damaged chunk can be put in a file's data
+ * alone, the file system's own blocks left whole.  0, or -1.
+ */
+static int
+big_put(const char *hm)
+{
+	struct {
+		struct fiemap		fm;
+		struct fiemap_extent	fe[16];
+	}		 x;
+	static char	 b[1 << 20];
+	char		 f[4 * PATH_MAX];
+	uint32_t	 e;
+	int		 fd, i, ok;
+
+	memset(b, 'B', sizeof(b));
+	(void)snprintf(f, sizeof(f), "%s/big", hm);
+	if ((fd = open(f, O_WRONLY | O_CREAT | O_TRUNC, 0644)) < 0)
+		return (-1);
+	for (ok = 1, i = 0; i < 8 && ok; i++)
+		ok = write(fd, b, sizeof(b)) == (ssize_t)sizeof(b);
+	ok = ok && fsync(fd) == 0;
+	(void)close(fd);
+	memset(&x, 0, sizeof(x));
+	x.fm.fm_length = FIEMAP_MAX_OFFSET;
+	x.fm.fm_flags = FIEMAP_FLAG_SYNC;
+	x.fm.fm_extent_count = 16;
+	if (!ok || (fd = open(f, O_RDONLY)) < 0)
+		return (-1);
+	ok = ioctl(fd, FS_IOC_FIEMAP, &x.fm) == 0;
+	(void)close(fd);
+	for (e = 0; ok && e < x.fm.fm_mapped_extents; e++)
+		if (x.fe[e].fe_logical <= (4 << 20) && (4 << 20) <
+		    x.fe[e].fe_logical + x.fe[e].fe_length)
+			big_at = (long long)(x.fe[e].fe_physical + (4 << 20) -
+			    x.fe[e].fe_logical);
+	return (big_at < 0 ? -1 : 0);
+}
+
 static int
 make_home(const char *text)
 {
@@ -218,6 +262,7 @@ make_home(const char *text)
 		    fsync(hf) == 0;
 		if (hf >= 0)
 			ok = close(hf) == 0 && ok;
+		ok = ok && big_put(hm) == 0;
 		ok = ok && run((const char *[]){ "xfs_io", "-x", "-c",
 		    "shutdown -f", hm, NULL }, NULL) == 0;
 		ok = umount(hm) == 0 && ok;
@@ -405,14 +450,14 @@ place_sh(const char *cmd)
  * one file of 32 hex digits in backups/marco.
  */
 static int
-spoil(void)
+spoil(long long at)
 {
 	char	cmd[PATH_MAX];
 
 	(void)snprintf(cmd, sizeof(cmd), "b=\"$0\"/backups/marco && "
 	    "f=$(ls \"$b\" | grep -E '^[0-9a-f]{32}$') && printf X | "
 	    "dd of=\"$b/$f\" bs=1 seek=%lld conv=notrunc status=none",
-	    (long long)(DMCRYPT_LUKS2_OFFSET_SECTORS * 512LL + 4096));
+	    (long long)(DMCRYPT_LUKS2_OFFSET_SECTORS * 512LL + at));
 	return (place_sh(cmd));
 }
 
@@ -715,12 +760,37 @@ legs(void)
 	    "list", PLACE_T, "--uuid", place_uuid, "--passwords", pf, two,
 	    "backups", "marco", NULL }, out) != 0 || !logged(out, HOUR))
 		bad |= 1 << 7;
-	if (spoil() != 0 || run((const char *[]){ swmtool, "place", "open",
-	    PLACE_T, "--passwords", pf, "--store", store, HOUR, place,
-	    "backups", "marco", NULL }, out) != 1 ||
+	/* --check before any damage: the copy checked whole. */
+	if (run((const char *[]){ swmtool, "place", "list", PLACE_T,
+	    "--check", "--passwords", pf, place, "backups", "marco", NULL },
+	    out) != 0 || !logged(out, HOUR) || !logged(out, "checked") ||
+	    logged(out, "damaged"))
+		bad |= 1 << 8;
+	/* A byte in big's data changed on the place. */
+	if (big_at < 0 || spoil(big_at) != 0 || run((const char *[]){ swmtool,
+	    "place", "open", PLACE_T, "--passwords", pf, "--store", store,
+	    HOUR, place, "backups", "marco", NULL }, out) != 1 ||
 	    !logged(out, "damaged: its chunk") ||
 	    stat("/mnt/marco", &sb) == 0 || !store_empty(store))
 		bad |= 1 << 3;
+	/*
+	 * --check: the hour damaged; --damaged-ok: open, its bad chunk a
+	 * hole, big named, hello whole; close takes it.
+	 */
+	if (run((const char *[]){ swmtool, "place", "list", PLACE_T,
+	    "--check", "--passwords", pf, place, "backups", "marco", NULL },
+	    out) != 0 || !logged(out, "damaged: 1 chunks"))
+		bad |= 1 << 8;
+	if (run((const char *[]){ swmtool, "place", "open", PLACE_T,
+	    "--damaged-ok", "--passwords", pf, "--store", store, HOUR, place,
+	    "backups", "marco", NULL }, out) != 0 ||
+	    !logged(out, "1 chunks damaged") ||
+	    !logged(out, "damaged: /mnt/marco/place/big") ||
+	    logged(out, "damaged: /mnt/marco/place/hello") ||
+	    !logged("/mnt/marco/place/hello", "the home at nine") ||
+	    run((const char *[]){ swmtool, "close", "marco", NULL }, out) !=
+	    0 || stat("/mnt/marco", &sb) == 0 || !store_empty(store))
+		bad |= 1 << 9;
 	if (run((const char *[]){ swmtool, "place", "list", PLACE_T,
 	    "--passwords", badpf, place, "backups", "marco", NULL }, out) !=
 	    1 || !logged(out, "does not open with this password") ||
@@ -864,6 +934,10 @@ suite(int argc, char **argv)
 		"beside: the copy at /mnt/marco/place beside an open; again "
 		"refused; close takes both; the store names nothing",
 		"uuid: a disk of two file systems: --uuid names the place's",
+		"check: list --check, whole: checked; a byte changed: the hour "
+		"damaged, its chunks counted",
+		"damaged-ok: open --damaged-ok: the bad chunk a hole, the file "
+		"in it named and no other, the rest read; close takes it",
 	};
 	static const char *const	net[] = {
 		"list: the copy's hour, off the network target",

@@ -1373,6 +1373,50 @@ copy(struct work *w)
 }
 
 /*
+ * The scrub's bad chunk c of the anchor's copy: every other copy whose
+ * manifest has the same hash at c, which on a reflink place most likely
+ * shares the block that rotted, its hour added to the log line, so the
+ * owner knows which copies to check (swmtool place list --check).  Only
+ * the manifests are read, never the copies.  A manifest that does not
+ * come is passed over.
+ */
+static void
+shared_say(struct work *w, uint64_t c)
+{
+	struct keys_chunk_walk	 cw;
+	struct keys_manifest	 m;
+	const uint8_t		*runs, *hashes, *want;
+	uint8_t			*buf, sha[KEYS_PLACE_MAN_HASH_LEN];
+	uint64_t		 cc, k;
+	size_t			 i, len, more = 0;
+	char			 hours[96] = "";
+
+	want = w->bdense + c * KEYS_CHUNK_HASH_LEN;
+	if ((buf = malloc(BACKUP_PAYLOAD_MAX)) == NULL)
+		return;
+	for (i = 0; i < w->nc; i++) {
+		if (strcmp(w->c[i].name, w->j->rec.anchor.copy) == 0 ||
+		    manifest_get(w, w->c[i].name, buf, BACKUP_PAYLOAD_MAX, &m,
+		    &runs, &hashes, sha) != 0 || m.shift != w->bm.shift)
+			continue;
+		keys_chunk_walk_init(&cw, runs, m.nruns, m.shift);
+		while (keys_chunk_walk_next(&cw, &cc, &k) && cc < c)
+			;
+		if (cc != c || memcmp(hashes + k * KEYS_CHUNK_HASH_LEN, want,
+		    KEYS_CHUNK_HASH_LEN) != 0)
+			continue;
+		if (more++ < 4 && (len = strlen(hours)) + 18 < sizeof(hours))
+			(void)snprintf(hours + len, sizeof(hours) - len, " %s",
+			    w->c[i].hour);
+	}
+	free(buf);
+	if (more > 0 && (len = strlen(w->o->why)) < sizeof(w->o->why))
+		(void)snprintf(w->o->why + len, sizeof(w->o->why) - len,
+		    "; the same chunk in %zu more:%s%s", more, hours,
+		    more > 4 ? " ..." : "");
+}
+
+/*
  * The record's newest copy, the anchor's, every chunk off the place
  * (D18): the copy a delta builds on next, never one the place picks.
  * Gone, a manifest not the record's, or a chunk not its hash: damaged,
@@ -1407,9 +1451,11 @@ scrub(struct work *w)
 	if (rc != BASE_BAD)
 		(void)snprintf(w->o->why, sizeof(w->o->why), "copy %s damaged: "
 		    "%s", a->hour, why[rc]);
-	else
+	else {
 		(void)snprintf(w->o->why, sizeof(w->o->why), "copy %s damaged: "
 		    "chunk %lld", a->hour, bad - 1);
+		shared_say(w, (uint64_t)(bad - 1));
+	}
 	w->o->code = PLACE_DAMAGED;
 	return (PLACE_DAMAGED);
 }
