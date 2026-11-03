@@ -284,8 +284,14 @@ GOT=$(sha256sum "$OUT/$BLOB" | cut -d' ' -f1)
 [ "$GOT" = "$SHA" ] || die "blob $BLOB hash MISMATCH (tampered?)"
 
 case $FLAVOR in
-nctx-mesa|gpu-fw)
+nctx-mesa)
 	WHY=$(archive_why "$OUT/$BLOB" "$FLAVOR")
+	[ -z "$WHY" ] || die "$BLOB refused: $WHY"
+	;;
+gpu-fw|gpu-fw-*)
+	# One GSP archive a chip family (gpu-fw-ga10x, gpu-fw-tu10x): each
+	# listed as a gpu-fw archive.
+	WHY=$(archive_why "$OUT/$BLOB" gpu-fw)
 	[ -z "$WHY" ] || die "$BLOB refused: $WHY"
 	;;
 esac

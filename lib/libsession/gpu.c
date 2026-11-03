@@ -347,74 +347,74 @@ const struct gpu_row	gpu_rows[] = {
 	 * doc/gpu.md.
 	 */
 	{ 0x1234, IDS(ids_test_bochs), GPU_SECOND, GPU_DRV_HELD, GPU_VFIO,
-	    GPU_ALLOWED, "test: bochs-display", "check-handoff only" },
+	    GPU_ALLOWED, "test: bochs-display", "check-handoff only", NULL },
 	{ 0x1af4, IDS(ids_test_virtio), GPU_SECOND, GPU_DRV_HELD, GPU_VFIO,
-	    GPU_ALLOWED, "test: virtio-gpu-pci", "check-handoff only" },
+	    GPU_ALLOWED, "test: virtio-gpu-pci", "check-handoff only", NULL },
 #endif
 	{ PCI_VENDOR_INTEL, IDS(ids_tgl), GPU_DISPLAY, drv_i915, GPU_NCTX,
 	    GPU_ALLOWED, "Intel Gen12 Tiger Lake, display GPU",
-	    "one VM with dom0, 1080p and 4K; hang test" },
+	    "one VM with dom0, 1080p and 4K; hang test", NULL },
 	{ PCI_VENDOR_INTEL, IDS(ids_tgl), GPU_DISPLAY, drv_i915, GPU_GFXVM,
 	    GPU_ALLOWED, "Intel Gen12 Tiger Lake, display GPU",
-	    "not measured" },
+	    "not measured", NULL },
 	{ PCI_VENDOR_INTEL, IDS(ids_rkl), GPU_DISPLAY, drv_i915, GPU_NCTX,
 	    GPU_ALLOWED, "Intel Gen12 Rocket Lake, display GPU",
-	    "one VM with dom0; three VMs; two screens; hang test" },
+	    "one VM with dom0; three VMs; two screens; hang test", NULL },
 	{ PCI_VENDOR_INTEL, IDS(ids_rkl), GPU_DISPLAY, drv_i915, GPU_GFXVM,
 	    GPU_ALLOWED, "Intel Gen12 Rocket Lake, display GPU",
 	    "one client and up to four, rendering only: frame rates meet the "
 	    "bar; Chromium's canvas p99 misses it at three and four clients "
-	    "(below)" },
+	    "(below)", NULL },
 	{ PCI_VENDOR_INTEL, IDS(ids_mtl), GPU_DISPLAY, drv_i915, GPU_NCTX,
 	    GPU_ALLOWED, "Intel Meteor Lake, display GPU",
-	    "one VM, rendering only, 30 min a browser (below)" },
+	    "one VM, rendering only, 30 min a browser (below)", NULL },
 	{ PCI_VENDOR_INTEL, IDS(ids_mtl), GPU_DISPLAY, drv_i915, GPU_GFXVM,
 	    GPU_ALLOWED, "Intel Meteor Lake, display GPU",
-	    "not measured" },
+	    "not measured", NULL },
 	{ PCI_VENDOR_INTEL, ANYID, GPU_DISPLAY, drv_intel, GPU_SRIOV,
 	    GPU_IMPOSSIBLE, "Any Intel, SR-IOV",
 	    "`PCI_IOV` is off in the kernel; on Tiger Lake it also failed "
-	    "(below)" },
+	    "(below)", NULL },
 	{ PCI_VENDOR_INTEL, IDS(ids_xe2), GPU_DISPLAY, drv_xe, GPU_NCTX,
 	    GPU_EXCLUDED, "Intel Xe2 and later (Lunar Lake, Battlemage), "
-	    "display GPU", "not in Mesa or virglrenderer" },
+	    "display GPU", "not in Mesa or virglrenderer", NULL },
 	{ PCI_VENDOR_INTEL, IDS(ids_xe2), GPU_DISPLAY, drv_xe, GPU_GFXVM,
 	    GPU_UNMEASURED, "Intel Xe2 and later (Lunar Lake, Battlemage), "
-	    "display GPU", "not measured" },
+	    "display GPU", "not measured", NULL },
 	{ PCI_VENDOR_NVIDIA, ANYID, GPU_DISPLAY, drv_nvidia,
 	    GPU_NCTX | GPU_VENUS, GPU_EXCLUDED, "Nvidia, display GPU",
-	    "no native context; Venus refused (below)" },
+	    "no native context; Venus refused (below)", NULL },
 	{ PCI_VENDOR_AMD, ANYID, GPU_DISPLAY, drv_amd,
 	    GPU_NCTX | GPU_VENUS | GPU_VFIO, GPU_DEFERRED,
-	    "AMD, display GPU", "" },
+	    "AMD, display GPU", "", NULL },
 	{ PCI_VENDOR_NVIDIA, IDS(ids_ada), GPU_SECOND, GPU_DRV_HELD, GPU_VFIO,
 	    GPU_ALLOWED, "Nvidia RTX 2000 Ada (AD107), discrete, PCIe, not "
 	    "the display GPU", "rendering only and with dom0, 1080p and 4K; "
-	    "hang test on the 5060 Ti only" },
+	    "hang test on the 5060 Ti only", "ga10x" },
 	{ PCI_VENDOR_NVIDIA, IDS(ids_ada), GPU_SECOND, GPU_DRV_HELD, GPU_GFXVM,
 	    GPU_UNMEASURED, "Nvidia RTX 2000 Ada (AD107), discrete, PCIe, not "
-	    "the display GPU", "not measured" },
+	    "the display GPU", "not measured", NULL },
 	{ PCI_VENDOR_NVIDIA, RANGE(GPU_NV_TURING_FIRST, 0xffff), GPU_SECOND,
 	    GPU_DRV_HELD, GPU_VFIO, GPU_UNMEASURED,
 	    "Other Nvidia Turing and later, discrete, PCIe",
-	    "not measured on PCIe; a row per measured card" },
+	    "not measured on PCIe; a row per measured card", NULL },
 	{ GPU_VENDOR_ANY, ANYID, GPU_EXTERNAL, GPU_DRV_HELD, GPU_VFIO,
 	    GPU_DEFERRED, "Any GPU on Thunderbolt",
-	    "not supported (rule 11); the RTX 5060 Ti rows are evidence only" },
+	    "not supported (rule 11); the RTX 5060 Ti rows are evidence only", NULL },
 	{ PCI_VENDOR_INTEL, IDS(ids_npu), GPU_ONBOARD, GPU_DRV_HELD, GPU_VFIO,
 	    GPU_UNMEASURED, "Intel NPU, onboard, an AI accelerator, not a GPU",
-	    "not measured; no VM is given one" },
+	    "not measured; no VM is given one", NULL },
 	{ GPU_VENDOR_ANY, ANYID, GPU_ONBOARD, GPU_DRV_HELD, GPU_VFIO,
 	    GPU_UNMEASURED, "Any onboard GPU, not the display GPU",
 	    "not measured; an Intel onboard GPU always fails the gate "
-	    "(relaxable reserved region)" },
+	    "(relaxable reserved region)", NULL },
 	{ PCI_VENDOR_NVIDIA, RANGE(0, GPU_NV_TURING_FIRST - 1), GPU_SECOND,
 	    GPU_DRV_HELD, GPU_VFIO, GPU_EXCLUDED,
 	    "Nvidia before Turing, discrete",
-	    "its firmware updates are not signed (below)" },
+	    "its firmware updates are not signed (below)", NULL },
 	{ GPU_VENDOR_ANY, ANYID, GPU_SECOND, GPU_DRV_HELD, GPU_VFIO,
 	    GPU_UNMEASURED, "Any other discrete GPU (AMD, Intel Arc)",
-	    "not measured; firmware signing not checked" },
+	    "not measured; firmware signing not checked", NULL },
 };
 const size_t	gpu_nrows = sizeof(gpu_rows) / sizeof(gpu_rows[0]);
 
@@ -586,6 +586,17 @@ gpu_allowed(const struct gpu_one *g, uint8_t p)
 	const struct gpu_row	*r = s >= 0 ? g->row[s] : NULL;
 
 	return (r != NULL && r->state == GPU_ALLOWED ? r : NULL);
+}
+
+const char *
+gpu_fw_family(const struct gpu_box *box, size_t g)
+{
+	const struct gpu_row	*r;
+
+	if (g >= box->ng)
+		return (NULL);
+	r = gpu_allowed(&box->g[g], GPU_VFIO);
+	return (r != NULL ? r->fw : NULL);
 }
 
 /* The named GPU: given whole, or why not (pick->fell). */

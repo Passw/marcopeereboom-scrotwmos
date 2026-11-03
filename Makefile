@@ -1596,19 +1596,26 @@ nctx-mesa: $(KOUT)/.indexed-nctx-mesa
 # never another: the package is fetched from MIRROR's nonfree (the
 # mirror is the builder's to name, and xbps checks its signature with
 # the host's keys, as the bar font is), and refused unless its version
-# is the graft's.  Its gsp_*.bin files are packed as
-# lib/firmware/nvidia/<version>/, the directories above them first, root's,
+# is the graft's.  One archive a chip family (GPUFW_FAMS; decision 7 of
+# doc/design-gpu-compute.md): gsp_<family>.bin alone, packed as
+# lib/firmware/nvidia/<version>/, the directories above it first, root's,
 # 0644 and 0755, every time the epoch, in name order, uncompressed in a
 # newc archive that zstd packs; listed as kernel-verify.sh lists a
 # gpu-fw archive before it is signed, then put beside the kernel blobs
-# with its line in the signed index.  Beside it the compositor on
+# with its line, gpu-fw-<family>, in the signed index; a box's store
+# takes the one its card's row names (installer/kernels.c).  Beside the
+# firmware in each the compositor on
 # NVIDIA's stack, gpu-compositor/scrotwmd, and the compute proof,
 # gpu-compositor/gpu-probe (below).  dom0 only carries
 # them: the launcher gives the archive to a VM with a whole GPU alone
 # (lib/libsession, -i).
 GPUFW_DIR = $(BUILDDIR)/gpu-fw
 GPUFW_XBPS = $(GPUFW_DIR)/nvidia-firmware-$(NVVER).xbps
-GPUFW_CPIO = gpu-fw-$(NVVER).cpio.zst
+# The families NVIDIA's driver loads a GSP file for (nv-firmware.h):
+# ga10x for Ampere, Ada, Hopper and Blackwell; tu10x for Turing and GA100.
+GPUFW_FAMS = ga10x tu10x
+gpufw_cpio = gpu-fw-$(1)-$(NVVER).cpio.zst
+GPUFW_CPIO = $(call gpufw_cpio,ga10x)
 $(GPUFW_DIR)/mirror: gpu-fw-stamp
 	@mkdir -p $(@D)
 	@printf '%s\n' '$(MIRROR)' | cmp -s - $@ 2>/dev/null || \
@@ -1655,37 +1662,42 @@ $(KOUT)/.indexed-gpu-fw: $(GPUFW_XBPS) $(GPUFW_DIR)/scrotwmd \
     $(GPUFW_DIR)/gpu-probe scripts/kernel-verify.sh \
     kernel/keys/kernel.pub
 	rm -rf $@ $(GPUFW_DIR)/tree $(GPUFW_DIR)/x
-	mkdir -p $(GPUFW_DIR)/x $(GPUFW_DIR)/tree/lib/firmware/nvidia/$(NVVER)
+	mkdir -p $(GPUFW_DIR)/x
 	zstd -dcq $(GPUFW_XBPS) | tar -C $(GPUFW_DIR)/x -xf - \
 	    ./usr/lib/firmware/nvidia/$(NVVER)
 	@cd $(GPUFW_DIR)/x/usr/lib/firmware/nvidia/$(NVVER) && \
 	    [ -z "$$(find . ! -type d ! -name 'gsp_*.bin')" ] && \
 	    [ -z "$$(find . -name 'gsp_*.bin' ! -type f)" ] && \
-	    [ -n "$$(find . -name 'gsp_*.bin')" ] || { echo "gpu-fw:" \
-	    "nvidia-firmware $(NVVER) is not gsp_*.bin files alone" >&2; \
-	    exit 1; }
-	cp $(GPUFW_DIR)/x/usr/lib/firmware/nvidia/$(NVVER)/gsp_*.bin \
-	    $(GPUFW_DIR)/tree/lib/firmware/nvidia/$(NVVER)/
-	install -D -m 0755 $(GPUFW_DIR)/scrotwmd \
-	    $(GPUFW_DIR)/tree/gpu-compositor/scrotwmd
-	install -D -m 0755 $(GPUFW_DIR)/gpu-probe \
-	    $(GPUFW_DIR)/tree/gpu-compositor/gpu-probe
-	strip --strip-all $(GPUFW_DIR)/tree/gpu-compositor/scrotwmd \
-	    $(GPUFW_DIR)/tree/gpu-compositor/gpu-probe
-	find $(GPUFW_DIR)/tree -type d -exec chmod 0755 {} +
-	find $(GPUFW_DIR)/tree/lib -type f -exec chmod 0644 {} +
-	find $(GPUFW_DIR)/tree -exec touch -h -d @0 {} +
-	cd $(GPUFW_DIR)/tree && find gpu-compositor lib -print | LC_ALL=C sort | \
-	    cpio -o -H newc -R 0:0 --reproducible --quiet | zstd -19 -q -T1 \
-	    > $(GPUFW_DIR)/$(GPUFW_CPIO)
-	sh scripts/kernel-verify.sh -c $(GPUFW_DIR)/$(GPUFW_CPIO) gpu-fw
+	    [ "$$(find . -name 'gsp_*.bin' | LC_ALL=C sort | tr '\n' ' ')" = \
+	    "$$(for f in $(GPUFW_FAMS); do echo ./gsp_$$f.bin; done | \
+	    LC_ALL=C sort | tr '\n' ' ')" ] || { echo "gpu-fw:" \
+	    "nvidia-firmware $(NVVER) is not gsp_<family>.bin for" \
+	    "$(GPUFW_FAMS) alone: $$(ls)" >&2; exit 1; }
 	mkdir -p $(KOUT)
-	cmp -s $(GPUFW_DIR)/$(GPUFW_CPIO) $(KOUT)/$(GPUFW_CPIO) || \
-	    cp $(GPUFW_DIR)/$(GPUFW_CPIO) $(KOUT)/$(GPUFW_CPIO)
-	$(call index_line,gpu-fw,$(NVVER),$(KOUT)/$(GPUFW_CPIO))
-	sh scripts/kernel-verify.sh gpu-fw $(KOUT)
-	@echo "gpu-fw: $(GPUFW_CPIO) $$(wc -c < $(KOUT)/$(GPUFW_CPIO))" \
-	    "bytes, sha256 $$(sha256sum < $(KOUT)/$(GPUFW_CPIO) | cut -c1-64)"
+	@for f in $(GPUFW_FAMS); do \
+	    t=$(GPUFW_DIR)/tree/$$f; c=gpu-fw-$$f-$(NVVER).cpio.zst; \
+	    mkdir -p $$t/lib/firmware/nvidia/$(NVVER) && \
+	    cp $(GPUFW_DIR)/x/usr/lib/firmware/nvidia/$(NVVER)/gsp_$$f.bin \
+	    $$t/lib/firmware/nvidia/$(NVVER)/ && \
+	    install -D -m 0755 $(GPUFW_DIR)/scrotwmd \
+	    $$t/gpu-compositor/scrotwmd && \
+	    install -D -m 0755 $(GPUFW_DIR)/gpu-probe \
+	    $$t/gpu-compositor/gpu-probe && \
+	    strip --strip-all $$t/gpu-compositor/scrotwmd \
+	    $$t/gpu-compositor/gpu-probe && \
+	    find $$t -type d -exec chmod 0755 {} + && \
+	    find $$t/lib -type f -exec chmod 0644 {} + && \
+	    find $$t -exec touch -h -d @0 {} + && \
+	    (cd $$t && find gpu-compositor lib -print | LC_ALL=C sort | \
+	    cpio -o -H newc -R 0:0 --reproducible --quiet | zstd -19 -q -T1 \
+	    > $(GPUFW_DIR)/$$c) && \
+	    sh scripts/kernel-verify.sh -c $(GPUFW_DIR)/$$c gpu-fw && \
+	    { cmp -s $(GPUFW_DIR)/$$c $(KOUT)/$$c || \
+	    cp $(GPUFW_DIR)/$$c $(KOUT)/$$c; } && \
+	    $(call index_line,gpu-fw-$$f,$(NVVER),$(KOUT)/$$c) && \
+	    sh scripts/kernel-verify.sh gpu-fw-$$f $(KOUT) && \
+	    echo "gpu-fw-$$f: $$c $$(wc -c < $(KOUT)/$$c) bytes, sha256" \
+	    "$$(sha256sum < $(KOUT)/$$c | cut -c1-64)" || exit 1; done
 	rm -rf $(GPUFW_DIR)/tree $(GPUFW_DIR)/x
 	touch $@
 
@@ -2208,7 +2220,7 @@ PKGVER = scrotwmos-0.$(PKG_COUNT)_1
 # kernel store; the package carries none.  VM_LINES prints the first line
 # of each, as the launcher takes it.
 VM_FLAVORS = guest-std netvm backup screen gfxvm nctx-mesa \
-	nctx-mesa-manifest gpu-fw
+	nctx-mesa-manifest $(addprefix gpu-fw-,$(GPUFW_FAMS))
 VM_KDONE = $(call KDONE,guest-std) $(call KDONE,netvm) $(call KDONE,backup) \
 	$(call KDONE,screen) $(call KDONE,gfxvm) $(KOUT)/.indexed-nctx-mesa \
 	$(KOUT)/.indexed-gpu-fw

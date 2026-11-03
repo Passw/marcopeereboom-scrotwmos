@@ -1243,7 +1243,7 @@ else
 		# over /lib/firmware is glass's proof, its line in the boot
 		# log), PID 1 keeps the agent in place of the archive's glibc
 		# compositor, shuts the loader, and the guest powers off.
-		_fwl=$(grep '^gpu-fw ' "$OUT/index" | head -1 || true)
+		_fwl=$(grep '^gpu-fw-ga10x ' "$OUT/index" | head -1 || true)
 		set -- $_fwl
 		if [ $# -ne 4 ] || [ ! -f "$OUT/$4" ]; then
 			skip_note "no gpu-fw line in the index (make gpu-fw MIRROR=...)" 1

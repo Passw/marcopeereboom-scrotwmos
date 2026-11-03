@@ -421,11 +421,16 @@ int	fill_dir_gone(const char *path);
  * <sha256>.partial, hashed as written, synced and renamed; the index and
  * its signature last; synced, every blob read back against its digest,
  * then swapped in whole (fill_dir_replace).  0, or -1 said, the store as
- * it was.  fill_kernels: swmtool fill kernels, under the kernel key
- * built in.
+ * it was.  Of NVIDIA's GSP archives (gpu-fw-<family>) only fw's is
+ * laid, none when fw is NULL (doc/design-gpu-compute.md, decision 7).
+ * fill_kernels: swmtool fill kernels, under the kernel key built in,
+ * fw the box's card's (kernels_fw_family of /sys: the first GPU past
+ * the display GPU with an allowed whole-GPU row that names one, or
+ * NULL).
  */
 int	kernels_lay(const char *src, const char *mnt, int host,
-	    const uint8_t *pub, size_t publen);
+	    const uint8_t *pub, size_t publen, const char *fw);
+const char	*kernels_fw_family(const char *sys);
 int	fill_kernels(const char *src, const char *mnt, int host);
 /*
  * The release's VM kernels at url, http or https, fetched by curl into

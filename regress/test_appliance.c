@@ -1247,6 +1247,7 @@ dir_of(const char *name)
 struct lay_args {
 	const char	*src, *mnt;
 	int		 host;
+	const char	*fw;		/* the box's GSP family, or NULL */
 };
 
 static int
@@ -1261,13 +1262,23 @@ lay_in(void *arg)
 	at(l->mnt, m, sizeof(m));
 	if ((pub = appliance_kernel_key(&len)) == NULL)
 		return (-1);
-	return (kernels_lay(s, m, l->host, pub, len));
+	return (kernels_lay(s, m, l->host, pub, len, l->fw));
 }
 
 static int
 lay(const char *src, const char *mnt, int host, char *buf, size_t cap)
 {
-	struct lay_args	l = { src, mnt, host };
+	struct lay_args	l = { src, mnt, host, NULL };
+
+	return (caught(lay_in, &l, buf, cap));
+}
+
+/* The same, for a box whose card's GSP family is fw. */
+static int
+lay_fw(const char *src, const char *mnt, const char *fw, char *buf,
+    size_t cap)
+{
+	struct lay_args	l = { src, mnt, -1, fw };
 
 	return (caught(lay_in, &l, buf, cap));
 }
@@ -8856,6 +8867,38 @@ main(int argc, char **argv)
 		    strstr(buf, "does not unpack to the digest") != NULL &&
 		    store_is("km", "kl", ks, 3) &&
 		    absent("km/" KERNELS_DIR ".new");
+		if (ok)
+			PASS();
+		else
+			FAILM(buf);
+
+		/*
+		 * NVIDIA's GSP archives, one a chip family: the box's card's
+		 * alone laid, none without such a card; the index laid whole
+		 * either way, naming the blobs the store has not.
+		 */
+		TEST("kernels: the box's card's GSP archive laid, the other not");
+		ok = kernels_fixture(dir_of("kg"), 3, 65536, 'g', kn) == 0;
+		(void)snprintf(cmd, sizeof(cmd), "sed -i -e "
+		    "'s/^kf1 /gpu-fw-ga10x /' -e 's/^kf2 /gpu-fw-tu10x /' "
+		    "'%s/index' && signify -S -s '%s' -m '%s/index' -x "
+		    "'%s/index.sig'", dir_of("kg"), KF_SEC, dir_of("kg"),
+		    dir_of("kg"));
+		at("kga", p, sizeof(p));
+		ok = ok && mkdir(p, 0755) == 0;
+		at("kgn", p, sizeof(p));
+		ok = ok && mkdir(p, 0755) == 0;
+		ok = ok && system(cmd) == 0 &&
+		    lay_fw("kg", "kga", "ga10x", buf, sizeof(buf)) == 0 &&
+		    store_is("kga", "kg", kn, 2) && ino_of("kga", kn[2]) == 0;
+		if (ok)
+			PASS();
+		else
+			FAILM(buf);
+		TEST("kernels: no card the table gives whole: no GSP archive laid");
+		ok = lay_fw("kg", "kgn", NULL, buf, sizeof(buf)) == 0 &&
+		    store_is("kgn", "kg", kn, 1) && ino_of("kgn", kn[1]) == 0 &&
+		    ino_of("kgn", kn[2]) == 0;
 		if (ok)
 			PASS();
 		else

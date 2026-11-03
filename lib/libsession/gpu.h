@@ -133,6 +133,14 @@ struct gpu_row {
 	uint8_t			 state;		/* GPU_ALLOWED, ... */
 	const char		*gpu;		/* the doc's GPU column */
 	const char		*why;		/* the doc's measured column */
+	/*
+	 * NVIDIA's GSP firmware family the card's driver loads, the
+	 * gpu-fw-<fw> archive's (doc/design-gpu-compute.md, decision 7):
+	 * "ga10x" (Ampere, Ada, Hopper, Blackwell) or "tu10x" (Turing,
+	 * GA100), as kernel-open/common/inc/nv-firmware.h says; NULL for a
+	 * row no VM is given whole.
+	 */
+	const char		*fw;
 };
 extern const struct gpu_row	gpu_rows[];
 extern const size_t		gpu_nrows;
@@ -456,6 +464,12 @@ void	gpu_box_free(struct gpu_box *box);
 int	gpu_of_card(const struct gpu_box *box, size_t g, size_t j);
 /* A path's row slot, 0 to GPU_PATHS - 1, for one GPU_* path bit. */
 int	gpu_path_slot(uint8_t path);
+
+/*
+ * The GSP family of GPU g's whole-GPU row (gpu_box_rows first), or
+ * NULL: no allowed VFIO row, or one that names none.
+ */
+const char	*gpu_fw_family(const struct gpu_box *box, size_t g);
 /* A row slot's path in doc/gpu.md's words: "native context", ... */
 const char	*gpu_path_words(size_t slot);
 /* A state in doc/gpu.md's words: "allowed", ..., "none". */

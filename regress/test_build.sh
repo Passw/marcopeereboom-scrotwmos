@@ -697,8 +697,8 @@ else
 fi
 _vf=$(mkvar VM_FLAVORS)
 if [ "$(printf '%s\n' $_vf | sort | tr '\n' ' ')" = \
-    "backup gfxvm gpu-fw guest-std nctx-mesa nctx-mesa-manifest netvm screen " ]; then
-	pass "the release's VM kernels: the five kernels, nctx-mesa and its manifest, gpu-fw"
+    "backup gfxvm gpu-fw-ga10x gpu-fw-tu10x guest-std nctx-mesa nctx-mesa-manifest netvm screen " ]; then
+	pass "the release's VM kernels: the five kernels, nctx-mesa and its manifest, gpu-fw a family"
 else
 	echo "    $_vf"
 	fail "the release's VM kernels are not the five kernels, nctx-mesa and its manifest, gpu-fw"
@@ -1849,13 +1849,19 @@ else
 	# The GSP firmware, its gpu-fw line verified, its files NVIDIA's
 	# at the graft's version.
 	_fv=$(cut -d' ' -f1 "$ROOT/kernel/nvidia/upstream")
-	_fw=gpu-fw-$_fv.cpio.zst
-	if sh "$KV" gpu-fw "$OUT" > /dev/null 2>&1 &&
+	_fw=gpu-fw-ga10x-$_fv.cpio.zst
+	_fwt=gpu-fw-tu10x-$_fv.cpio.zst
+	if sh "$KV" gpu-fw-ga10x "$OUT" > /dev/null 2>&1 &&
+	    sh "$KV" gpu-fw-tu10x "$OUT" > /dev/null 2>&1 &&
 	    zstd -dcq "$OUT/$_fw" | cpio -it --quiet 2> /dev/null |
-	    grep -qx "lib/firmware/nvidia/$_fv/gsp_ga10x\.bin"; then
-		pass "gpu-fw: the firmware, verified"
+	    grep -qx "lib/firmware/nvidia/$_fv/gsp_ga10x\.bin" &&
+	    ! { zstd -dcq "$OUT/$_fw" | cpio -it --quiet 2> /dev/null |
+	    grep -q "gsp_tu10x"; } &&
+	    zstd -dcq "$OUT/$_fwt" | cpio -it --quiet 2> /dev/null |
+	    grep -qx "lib/firmware/nvidia/$_fv/gsp_tu10x\.bin"; then
+		pass "gpu-fw: one archive a family, each its one GSP file, verified"
 	else
-		fail "gpu-fw: the firmware does not verify"
+		fail "gpu-fw: the family archives do not verify"
 	fi
 	_img=$OUT/dom0root/usr/local/build
 	if [ -n "$_pkg" ] && (cd "$ROOT" && make "$OUT/dom0root.done") \

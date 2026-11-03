@@ -42,7 +42,7 @@
 
 /* The store's index as kernel-verify.sh writes it, the launch's order not. */
 static const char index_text[] =
-	"gpu-fw 595.112.07 " SHA_FW " " SHA_FW "\n"
+	"gpu-fw-ga10x 595.112.07 " SHA_FW " " SHA_FW "\n"
 	"nctx-mesa-manifest 26.2.3 " SHA_MAN " " SHA_MAN "\n"
 	"screen 7.3 " SHA_SCR " " SHA_SCR "\n"
 	"gfxvm 7.3 " SHA_GFX " " SHA_GFX "\n"

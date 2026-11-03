@@ -26,7 +26,9 @@
  */
 
 #include "installer/appliance.h"
+#include "lib/libcompat/strl.h"
 #include "lib/libdigest/sha256.h"
+#include "lib/libsession/gpu.h"
 #include "lib/libsession/kernel_blob.h"
 #include "lib/libsession/session.h"	/* write_exact */
 #include "lib/libsignify/verify.h"
@@ -53,16 +55,21 @@
 #define KERNELS_ENTRIES_MAX	64
 /* A zstd frame's header at most (ZSTD_FRAMEHEADERSIZE_MAX, not public). */
 #define KERNELS_ZHEAD_MAX	18
+/* The GSP archives' flavors, one a chip family after it. */
+#define KERNELS_GPUFW		"gpu-fw-"
 
 struct kernels_ent {
+	char		flavor[64];	/* the first line's naming it */
 	char		sha[SHA256_HEX];
 	uint64_t	size;		/* unpacked; 0 when kept */
 	int		keep;		/* in the old store, its digest good */
+	int		skip;		/* another card's GSP archive: not laid */
 };
 
 struct kernels_lay {
 	const char		*src;
 	const char		*old;
+	const char		*fw;	/* the box's GSP family, or NULL */
 	int			 host;	/* the store's image, its room; -1 none */
 	const uint8_t		*pub;
 	size_t			 publen;
@@ -140,6 +147,17 @@ index_parse(struct kernels_lay *l)
 			    KERNELS_ENTRIES_MAX);
 			return (-1);
 		}
+		(void)strlcpy(l->ent[l->nent].flavor, f,
+		    sizeof(l->ent[l->nent].flavor));
+		/*
+		 * NVIDIA's GSP archives, one a chip family (gpu-fw-<fw>): the
+		 * box's card's alone is laid, none without such a card
+		 * (doc/design-gpu-compute.md, decision 7); the index, signed
+		 * whole, still names the rest.
+		 */
+		l->ent[l->nent].skip = strncmp(f, KERNELS_GPUFW,
+		    sizeof(KERNELS_GPUFW) - 1) == 0 && (l->fw == NULL ||
+		    strcmp(f + sizeof(KERNELS_GPUFW) - 1, l->fw) != 0);
 		memcpy(l->ent[l->nent++].sha, h, SHA256_HEX);
 	}
 	if (l->nent == 0) {
@@ -191,6 +209,8 @@ plan_blobs(struct kernels_lay *l, int srcfd, int oldfd, int newfd)
 	for (i = 0; i < l->nent; i++) {
 		struct kernels_ent	*e = &l->ent[i];
 
+		if (e->skip)
+			continue;
 		/* A blob the old store lacks is no error: it is laid. */
 		if (oldfd >= 0 && (fd = blob_openat(oldfd, e->sha, e->sha,
 		    O_RDONLY, KERNELS_BLOB_MAX, &st, why, sizeof(why))) >= 0) {
@@ -371,6 +391,8 @@ lay_blobs(const struct kernels_lay *l, int srcfd, int oldfd, int newfd)
 	size_t	i;
 
 	for (i = 0; i < l->nent; i++) {
+		if (l->ent[i].skip)
+			continue;
 		if (!l->ent[i].keep) {
 			if (unpack(&l->ent[i], srcfd, newfd) != 0)
 				return (-1);
@@ -397,6 +419,8 @@ read_back(const struct kernels_lay *l, const char *next, int newfd)
 	int		fd, good;
 
 	for (i = 0; i < l->nent; i++) {
+		if (l->ent[i].skip)
+			continue;
 		if ((fd = blob_openat(newfd, l->ent[i].sha, l->ent[i].sha,
 		    O_RDONLY, KERNELS_BLOB_MAX, &st, why, sizeof(why))) < 0)
 			good = 0;
@@ -503,7 +527,7 @@ index_read(int dirfd, struct kernels_lay *l, const uint8_t *pub,
 
 int
 kernels_lay(const char *src, const char *mnt, int host, const uint8_t *pub,
-    size_t publen)
+    size_t publen, const char *fw)
 {
 	struct kernels_lay	 l;
 	char			 path[PATH_MAX], next[PATH_MAX];
@@ -521,6 +545,7 @@ kernels_lay(const char *src, const char *mnt, int host, const uint8_t *pub,
 	l.src = src;
 	l.old = path;
 	l.host = host;
+	l.fw = fw;
 	l.pub = pub;
 	l.publen = publen;
 	/* The index and its signature read once; these bytes are laid. */
@@ -555,7 +580,30 @@ fill_kernels(const char *src, const char *mnt, int host)
 	}
 	if ((pub = appliance_kernel_key(&publen)) == NULL)
 		return (1);
-	return (kernels_lay(src, mnt, host, pub, publen) != 0);
+	/* The box's card's GSP family, from its PCI bus: this box's. */
+	return (kernels_lay(src, mnt, host, pub, publen,
+	    kernels_fw_family("/sys")) != 0);
+}
+
+const char *
+kernels_fw_family(const char *sys)
+{
+	static char	fam[16];
+	struct gpu_box	b;
+	const char	*fw = NULL;
+	size_t		g;
+
+	fam[0] = '\0';
+	if (gpu_box_read(sys, NULL, &b) == 0 && b.box == GPU_BOX_READ) {
+		gpu_box_rows(&b);
+		for (g = 0; g < b.ng && fw == NULL; g++)
+			if ((int)b.g[g].fi != b.disp)
+				fw = gpu_fw_family(&b, g);
+		if (fw != NULL)
+			(void)strlcpy(fam, fw, sizeof(fam));
+	}
+	gpu_box_free(&b);
+	return (fam[0] != '\0' ? fam : NULL);
 }
 
 /*

@@ -2455,13 +2455,22 @@ session_nctx_open(const char *root, struct session_config *cfg, char *line,
 }
 
 int
-session_gpufw_open(const char *root, struct session_config *cfg, char *line,
-    size_t len)
+session_gpufw_open(const char *root, struct session_config *cfg,
+    const char *fw, char *line, size_t len)
 {
+	char	flavor[32];
+
 	line[0] = '\0';
 	if (!vm_archive_may(cfg) || cfg->vfio_group <= 0)
 		return (0);
-	return (vm_archive_open(root, cfg, "gpu-fw", GPU_FW_MAX,
+	/* The card's family names the archive (gpu_row.fw, decision 7). */
+	if (fw == NULL || snprintf(flavor, sizeof(flavor), "gpu-fw-%s", fw) >=
+	    (int)sizeof(flavor)) {
+		(void)snprintf(line, len, "gpu: no firmware: the card's row "
+		    "names no GSP family");
+		return (0);
+	}
+	return (vm_archive_open(root, cfg, flavor, GPU_FW_MAX,
 	    "gpu: no firmware", line, len));
 }
 

@@ -742,7 +742,7 @@ test_gpufw_open(void)
 	(void)fclose(fp);
 	dg[strcspn(dg, "\n")] = '\0';
 	(void)snprintf(text, sizeof(text), "guest-std 7.3 %064d "
-	    "Image-guest-std-7.3\ngpu-fw 595.112.07 %s "
+	    "Image-guest-std-7.3\ngpu-fw-ga10x 595.112.07 %s "
 	    "gpu-fw-595.112.07.cpio.zst\n", 0, dg);
 	(void)snprintf(cmd, sizeof(cmd), "%s/build/kernel/index", tree);
 	if (write_file(cmd, text, 0644) != 0 || nctx_sign(tree) != 0)
@@ -756,7 +756,7 @@ test_gpufw_open(void)
 	before = open_fds();
 
 	/* No whole GPU: neither asked, nothing said. */
-	ASSERT(session_gpufw_open(tree, &cfg, line, sizeof(line)) == 0 &&
+	ASSERT(session_gpufw_open(tree, &cfg, "ga10x", line, sizeof(line)) == 0 &&
 	    line[0] == '\0' && cfg.initrd_fd == 0,
 	    "gpufw: no whole GPU: none, nothing said");
 
@@ -765,15 +765,22 @@ test_gpufw_open(void)
 	ASSERT(session_nctx_open(tree, &cfg, line, sizeof(line)) == 0 &&
 	    line[0] == '\0' && cfg.initrd_fd == 0,
 	    "gpufw: a whole GPU is never given the overlay");
-	ASSERT(session_gpufw_open(tree, &cfg, line, sizeof(line)) == 1 &&
+	ASSERT(session_gpufw_open(tree, &cfg, "ga10x", line, sizeof(line)) == 1 &&
 	    cfg.initrd_fd > 2 && strcmp(cfg.initrd_hash, dg) == 0 &&
 	    line[0] == '\0', "gpufw: a whole GPU: the signed firmware given");
 	(void)close(cfg.initrd_fd);
 	cfg.initrd_fd = 0;
+	/* The card's family names the archive: none named, another family. */
+	ASSERT(session_gpufw_open(tree, &cfg, NULL, line, sizeof(line)) == 0 &&
+	    strstr(line, "names no GSP family") != NULL && cfg.initrd_fd == 0,
+	    "gpufw: a row with no GSP family: none, said");
+	ASSERT(session_gpufw_open(tree, &cfg, "tu10x", line, sizeof(line)) == 0
+	    && strstr(line, "gpu: no firmware") != NULL && cfg.initrd_fd == 0,
+	    "gpufw: a family the index does not name: none, said");
 
 	/* A config's own kernel: not asked. */
 	cfg.kernel_path = "/boot/vmlinuz";
-	ASSERT(session_gpufw_open(tree, &cfg, line, sizeof(line)) == 0 &&
+	ASSERT(session_gpufw_open(tree, &cfg, "ga10x", line, sizeof(line)) == 0 &&
 	    line[0] == '\0' && cfg.initrd_fd == 0,
 	    "gpufw: a config's own kernel: none");
 	cfg.kernel_path = NULL;
@@ -781,7 +788,7 @@ test_gpufw_open(void)
 	/* Off its digest: none, said. */
 	if (write_file(p, "another firmware\n", 0644) != 0)
 		FAIL("gpufw: tamper");
-	ASSERT(session_gpufw_open(tree, &cfg, line, sizeof(line)) == 0 &&
+	ASSERT(session_gpufw_open(tree, &cfg, "ga10x", line, sizeof(line)) == 0 &&
 	    strstr(line, "gpu: no firmware") != NULL &&
 	    strstr(line, "not the digest the signed index names") != NULL &&
 	    cfg.initrd_fd == 0, "gpufw: a file off the index's digest: none, "
@@ -792,7 +799,7 @@ test_gpufw_open(void)
 	ASSERT(fd >= 0 && ftruncate(fd, (off_t)GPU_FW_MAX + 1) == 0,
 	    "gpufw: a sparse firmware past the bound");
 	(void)close(fd);
-	ASSERT(session_gpufw_open(tree, &cfg, line, sizeof(line)) == 0 &&
+	ASSERT(session_gpufw_open(tree, &cfg, "ga10x", line, sizeof(line)) == 0 &&
 	    strstr(line, "more than") != NULL && cfg.initrd_fd == 0,
 	    "gpufw: a firmware past GPU_FW_MAX: none, said");
 	ASSERT(open_fds() == before, "gpufw: nothing left open");

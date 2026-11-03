@@ -4779,7 +4779,9 @@ monitor_vm_gpu(struct session_config *cfg, char *line, size_t len,
 			    cfg->vfio_group > 0 ? "gpu: no firmware" :
 			    "mesa: no native context", line);
 		else if (cfg->vfio_group > 0)
-			(void)session_gpufw_open(root, cfg, why, sizeof(why));
+			(void)session_gpufw_open(root, cfg, *given >= 0 ?
+			    gpu_fw_family(&gpu_box, (size_t)*given) : NULL,
+			    why, sizeof(why));
 		else
 			vm.nctx = session_nctx_open(root, cfg, why,
 			    sizeof(why));

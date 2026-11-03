@@ -3936,6 +3936,18 @@ held_cases(void)
 	    (r = row_of(&b, 1, GPU_VFIO)) != NULL &&
 	    r->state == GPU_ALLOWED && strncmp(r->gpu,
 	    "Nvidia RTX 2000 Ada", 19) == 0, "the Ada held: its VFIO row");
+	/* Its GSP family names its archive; the display GPU has none. */
+	ASSERT(gpu_fw_family(&b, 1) != NULL &&
+	    strcmp(gpu_fw_family(&b, 1), "ga10x") == 0 &&
+	    gpu_fw_family(&b, 0) == NULL && gpu_fw_family(&b, 2) == NULL,
+	    "the Ada's GSP family: ga10x; the display GPU and past the box none");
+	mem_fn(&fn[2], "0000:01:00.0", 0x10de, 0x1e04, "", 1, 1);
+	mem_box(&b, fn, 3, 0);
+	ASSERT(gpu_fw_family(&b, 1) == NULL,
+	    "an unmeasured Turing card: no allowed whole-GPU row, no family");
+	mem_fn(&fn[2], "0000:01:00.0", 0x10de, 0x28b8, "", 1, 1);
+	mem_box(&b, fn, 3, 0);
+	r = row_of(&b, 1, GPU_VFIO);
 	pk = pick_of(&b, "0000:01:00.0", 1, NULL);
 	ASSERT(pk.path == GPU_NCTX && pk.fell == GPU_FELL_NOT_RUN,
 	    "the Ada, gate not run: falls to native context");

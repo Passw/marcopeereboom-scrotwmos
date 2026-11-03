@@ -899,6 +899,7 @@ int	session_nctx_open(const char *root, struct session_config *cfg,
  * blob's), nothing left open.  A VM never gets both archives.
  */
 int	session_gpufw_open(const char *root, struct session_config *cfg,
+	    const char *fw,
 	    char *line, size_t len);
 
 /*
