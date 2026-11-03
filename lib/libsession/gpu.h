@@ -462,6 +462,12 @@ void	gpu_box_free(struct gpu_box *box);
  * its vendor's card functions (the hold's rule, gpu_hold_slots).
  */
 int	gpu_of_card(const struct gpu_box *box, size_t g, size_t j);
+/*
+ * The function-level reset addr's reset_method names under sysroot:
+ * "flr" when it has it, else "af_flr", else NULL (check 5; the take
+ * writes the word back).
+ */
+const char	*gpu_flr(const char *sysroot, const char *addr);
 /* A path's row slot, 0 to GPU_PATHS - 1, for one GPU_* path bit. */
 int	gpu_path_slot(uint8_t path);
 

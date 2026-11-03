@@ -1168,21 +1168,23 @@ gpu_check_direct(const char *sysroot, const struct gpu_box *box, size_t g)
 	return (box->g[g].facts.direct ? GPU_FAIL : GPU_PASS);
 }
 
-/* Whether reset_method under dir has the word flr or af_flr. */
-static int
+const char *
 gpu_flr(const char *sysroot, const char *addr)
 {
-	char	dir[PATH_MAX], v[128], *w, *sv;
+	char		 dir[PATH_MAX], v[128], *w, *sv;
+	const char	*word = NULL;
 
 	if (snprintf(dir, sizeof(dir), "%s/bus/pci/devices/%s", sysroot,
 	    addr) >= (int)sizeof(dir) ||
 	    sys_line(dir, "reset_method", v, sizeof(v)) != 0)
-		return (0);
+		return (NULL);
 	for (w = strtok_r(v, " ", &sv); w != NULL;
 	    w = strtok_r(NULL, " ", &sv))
-		if (strcmp(w, "flr") == 0 || strcmp(w, "af_flr") == 0)
-			return (1);
-	return (0);
+		if (strcmp(w, "flr") == 0)
+			return ("flr");
+		else if (word == NULL && strcmp(w, "af_flr") == 0)
+			word = "af_flr";
+	return (word);
 }
 
 /*
@@ -1198,8 +1200,8 @@ gpu_check_reset(const char *sysroot, const struct gpu_box *box, size_t g)
 	int			 flr = 1;
 
 	for (j = 0; j < box->n; j++)
-		if (gpu_of_card(box, g, j) && !gpu_flr(sysroot,
-		    box->fn[j].addr))
+		if (gpu_of_card(box, g, j) && gpu_flr(sysroot,
+		    box->fn[j].addr) == NULL)
 			flr = 0;
 	if (flr)
 		return (GPU_PASS);

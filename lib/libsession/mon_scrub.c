@@ -124,9 +124,8 @@ static void
 take_child(const struct mon_scrub *s, int ch)
 {
 	struct hand_ans	 a;
-	char		 rel[PATH_MAX], dir[PATH_MAX], v[128];
+	char		 rel[PATH_MAX];
 	char		 drv[NAME_MAX + 1];
-	char		*w, *sv;
 	const char	*word;
 	int		 fds[2] = { -1, -1 };
 	size_t		 i;
@@ -134,16 +133,7 @@ take_child(const struct mon_scrub *s, int ch)
 	memset(&a, 0, sizeof(a));
 	a.code = HAND_FAIL;
 	for (i = 0; s->job.flr && i < s->job.nfn; i++) {
-		word = NULL;
-		(void)snprintf(dir, sizeof(dir), "%s/bus/pci/devices/%s",
-		    s->sysroot, s->job.fn[i]);
-		if (sys_line(dir, "reset_method", v, sizeof(v)) == 0)
-			for (w = strtok_r(v, " ", &sv); w != NULL;
-			    w = strtok_r(NULL, " ", &sv))
-				if (strcmp(w, "flr") == 0 ||
-				    (word == NULL && strcmp(w, "af_flr") == 0))
-					word = strcmp(w, "flr") == 0 ? "flr" :
-					    "af_flr";
+		word = gpu_flr(s->sysroot, s->job.fn[i]);
 		(void)snprintf(rel, sizeof(rel),
 		    "bus/pci/devices/%s/reset_method", s->job.fn[i]);
 		if (word == NULL) {
