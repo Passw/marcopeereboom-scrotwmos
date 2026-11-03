@@ -108,10 +108,12 @@ W=$(mktemp -d /var/tmp/swm-install-proof.XXXXXX)
 DISK="${DISK:-$W/target.img}"
 SERIAL="$OUTDIR/install.serial"
 QPID=
+NBPID=
 TPID=
 LOOP=
 cleanup() {
 	[ -z "$QPID" ] || kill "$QPID" 2>/dev/null || true
+	[ -z "$NBPID" ] || kill "$NBPID" 2>/dev/null || true
 	if [ -n "$LOOP" ]; then
 		sudo -n umount "$W/root" 2>/dev/null || true
 		sudo -n losetup -d "$LOOP" 2>/dev/null || true
@@ -201,9 +203,10 @@ truncate -s "${DISK_GB}G" "$DISK"
 # A byol takes no passwords file: it has no worlds.
 PWCFG="name=opt/swmpass,file=$W/pw"
 [ "$BASE" = dom0 ] || PWCFG=
-# The plan installed onto the blank disk $1, its serial log $2.
+# The plan installed onto the blank disk $1, its serial log $2, its
+# firmware's vars $3.
 install_disk() {
-	DISK=$1 SERIAL=$2
+	DISK=$1 SERIAL=$2 VARS=$3
 	rm -f "$SERIAL"
 # The install fetches the worlds' packages: allow it an hour, in a
 # machine slot (slot.sh).
@@ -211,7 +214,7 @@ sh "$REPO/scripts/appliance/slot.sh" \
     timeout 3600 qemu-system-x86_64 -enable-kvm -machine q35 -cpu host -smp 4 \
     -m 6G \
     -drive if=pflash,format=raw,readonly=on,file="$OVMF" \
-    -drive if=pflash,format=raw,file="$W/vars.fd" \
+    -drive if=pflash,format=raw,file="$VARS" \
     -device qemu-xhci \
     -drive if=none,id=media,format=raw,readonly=on,file="$MEDIA" \
     -device usb-storage,drive=media,removable=on,bootindex=0 \
@@ -258,7 +261,23 @@ grep -aq 'reboot: Power down' "$SERIAL" ||
     die "phase 1: INSTALL OK, but the kernel did not power down (see $SERIAL)"
 }
 echo "run-install-proof: phase 1 -- install a $BASE onto a blank ${DISK_GB} GiB NVMe disk"
-install_disk "$DISK" "$SERIAL"
+# A dom0's second box, beside the first: the same plan installed again,
+# so the same world and password under keys of its own, for time
+# travel's dead-box restore (its newbox leg, in travel-net).  Its own
+# qemu stopped when the run is.
+if [ "$BASE" = dom0 ]; then
+	NEWBOX=$W/newbox.img
+	truncate -s "${DISK_GB}G" "$NEWBOX"
+	cp "$OVMF_VARS" "$W/newbox.vars"
+	( trap '[ -z "$QPID" ] || kill "$QPID" 2>/dev/null; exit 1' TERM
+	  install_disk "$NEWBOX" "$OUTDIR/newbox-install.log" \
+	      "$W/newbox.vars" ) > "$OUTDIR/newbox-install.out" 2>&1 &
+	NBPID=$!
+fi
+install_disk "$DISK" "$SERIAL" "$W/vars.fd"
+[ -z "$NBPID" ] || wait "$NBPID" ||
+    die "phase 1: the second install failed (see $OUTDIR/newbox-install.out)"
+NBPID=
 echo "run-install-proof: phase 1 PASS -- installed"
 
 if [ "$BASE" = byol ]; then
@@ -357,8 +376,9 @@ fi
 #               clock runs ahead, and the floor it leaves would carry the
 #               disk's later boots ahead too
 #   travel-net  time travel's network legs, NFS and SMB through the net VM,
-#               and the dead box's home back on a second install, made
-#               first (TRAVEL_ONLY=nfs; the travel leg is the rest, =local)
+#               and the dead box's home back on the second install
+#               phase 1 made (TRAVEL_ONLY=nfs; the travel leg is the
+#               rest, =local)
 # Each from the install as it left the disk, so none takes another's
 # boots: the stick's was the disk's after the verifier, the travel's after
 # both.  The passwords go by the environment, never sudo's argv.  A leg's
@@ -405,17 +425,6 @@ travel() {
 	    sudo -n --preserve-env=SWM_WPASS1,SWM_WPASS3,SWM_WPASS4,OVMF,OVMF_VARS,FAIL_ON_SKIP,TRAVEL_ONLY,TRAVEL_NEWBOX \
 	    "$BUILD/regress/test_travel" "$W/$2.img" "$OUTDIR/$2"
 }
-# The network half's newbox leg, the dead-box restore, takes a new box:
-# the same plan installed again, so the same world and password under
-# keys of its own.
-travel_net() {
-	echo "run-install-proof: phase 2 -- a second install, the time travel leg's new box"
-	NEWBOX=$W/newbox.img
-	truncate -s "${DISK_GB}G" "$NEWBOX"
-	cp "$OVMF_VARS" "$W/vars.fd"
-	install_disk "$NEWBOX" "$OUTDIR/newbox-install.log"
-	travel nfs travel-net
-}
 echo "run-install-proof: phase 2 -- disk, stick, travel and travel-net at once, each on a copy of the disk"
 leg disk sh "$REPO/scripts/appliance/slot.sh" env DISK_BUS=nvme \
     sh "$REPO/scripts/appliance/verify-appliance-usb.sh" "$W/disk.img" \
@@ -424,7 +433,7 @@ leg stick sh "$REPO/scripts/appliance/slot.sh" env DISK_BUS=usb \
     OTHER_DISK="$OTHER" sh "$REPO/scripts/appliance/verify-appliance-usb.sh" \
     "$W/stick.img" "$OUTDIR/stick"
 leg travel travel local travel
-leg travel-net travel_net
+leg travel-net travel nfs travel-net
 wait $LEGS
 _bad=
 for _l in disk stick travel travel-net; do
