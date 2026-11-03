@@ -39,7 +39,32 @@ struct net_agent {
 	uint64_t	 peer_minor;	/* the compositor's bus minor */
 	void		(*say)(const char *line);	/* the log */
 	int		 pid1;		/* PID 1's end for a port's ADD and DEL */
+	int		 wifi;		/* PID 1's Wi-Fi end; 0 or -1: no card */
 };
+
+/*
+ * A Wi-Fi record between PID 1, which holds the supplicant, and the
+ * agent, on their socket: SCAN and LINK up, to be sent on the bus; JOIN
+ * down, as the compositor sent it.  type the bus's BUS_MSG_NET_WIFI_*,
+ * the payload its own.
+ */
+struct net_agent_wifi {
+	uint64_t	type;
+	union {
+		struct bus_net_wifi_scan	scan;
+		struct bus_net_wifi_link	link;
+		struct bus_net_wifi_join	join;
+	} u;
+};
+
+/*
+ * A record of n bytes from PID 1 on the Wi-Fi socket: a SCAN or a LINK
+ * the bus takes, into *out, for a compositor at BUS_MINOR_NET_WIFI or
+ * more.  Anything else is said and dropped.  1 when *out is to be sent,
+ * 0 when nothing is, -1 when the socket failed.
+ */
+int	net_agent_wifi(struct net_agent *a, const void *buf, ssize_t n,
+	    struct bus_msg *out);
 
 /*
  * A port asked of PID 1 on the agent's socket: a record of three
@@ -55,7 +80,9 @@ struct net_agent {
  * plan (net_port_add_valid) -- or the port asked up of PID 1.
  * NET_PORT_DEL: the port asked down of PID 1, held or not -- its device
  * and its conntrack gone -- and a NET_PORT_DROPPED put in *reply for a
- * peer at minor 2 or more.  Any other type: said and dropped.
+ * peer at minor 2 or more.  NET_WIFI_JOIN: one the bus takes, to PID 1's
+ * Wi-Fi socket; with no card, said and dropped.  Any other type: said
+ * and dropped.
  * Returns 1 when *reply is to be sent, 0 when nothing is, and -1 when
  * PID 1 did not say a port up or down -- a write or read that fails or
  * comes up short, EOF, or a byte not 0: the net VM stops, as a port half

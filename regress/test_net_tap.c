@@ -1258,6 +1258,84 @@ test_agent_time(void)
 	(void)close(sv[1]);
 }
 
+/*
+ * The Wi-Fi records: PID 1's SCAN and LINK onto the bus
+ * at minor 10, refused below it and when they do not validate; a JOIN
+ * from the bus down PID 1's socket whole, or dropped with no card.
+ */
+static void
+test_agent_wifi(void)
+{
+	static struct net_agent_wifi	r, got;
+	struct net_agent		a;
+	static struct bus_msg		in, out;
+	int				sv[2];
+
+	memset(&a, 0, sizeof(a));
+	a.lower = "eth0";
+	a.say = agent_say;
+	a.peer_minor = BUS_MINOR_NET_WIFI;
+	memset(&r, 0, sizeof(r));
+	r.type = BUS_MSG_NET_WIFI_LINK;
+	r.u.link.state = BUS_WIFI_LINK_OFF;
+	tally_check(net_agent_wifi(&a, &r, sizeof(r), &out) == 1 &&
+	    out.hdr.type == BUS_MSG_NET_WIFI_LINK &&
+	    out.u.net_wifi_link.state == BUS_WIFI_LINK_OFF,
+	    "wifi: a LINK from PID 1 onto the bus");
+	memset(&r, 0, sizeof(r));
+	r.type = BUS_MSG_NET_WIFI_SCAN;
+	tally_check(net_agent_wifi(&a, &r, sizeof(r), &out) == 1 &&
+	    out.hdr.type == BUS_MSG_NET_WIFI_SCAN && out.u.net_wifi_scan.n == 0,
+	    "wifi: a SCAN of none onto the bus");
+	r.u.scan.n = BUS_WIFI_SCAN_MAX + 1;
+	said[0] = '\0';
+	tally_check(net_agent_wifi(&a, &r, sizeof(r), &out) == 0 &&
+	    strstr(said, "refused") != NULL,
+	    "wifi: a SCAN the bus refuses: none sent, said");
+	r.u.scan.n = 0;
+	a.peer_minor = BUS_MINOR_NET_WIFI - 1;
+	tally_check(net_agent_wifi(&a, &r, sizeof(r), &out) == 0,
+	    "wifi: a compositor below minor 10: none sent");
+	a.peer_minor = BUS_MINOR_NET_WIFI;
+	tally_check(net_agent_wifi(&a, &r, sizeof(r) - 1, &out) == 0,
+	    "wifi: a record of another length: none sent");
+
+	memset(&in, 0, sizeof(in));
+	in.hdr.type = BUS_MSG_NET_WIFI_JOIN;
+	in.u.net_wifi_join.kind = BUS_WIFI_JOIN_SAE;
+	in.u.net_wifi_join.ssid_len = 4;
+	memcpy(in.u.net_wifi_join.ssid, "home", 4);
+	in.u.net_wifi_join.key_len = 8;
+	memcpy(in.u.net_wifi_join.key, "password", 8);
+	a.wifi = 0;
+	said[0] = '\0';
+	tally_check(net_agent_msg(&a, &in, &out) == 0 &&
+	    strstr(said, "no card") != NULL &&
+	    strstr(said, "password") == NULL && strstr(said, "home") == NULL,
+	    "wifi: a JOIN and no card: dropped, said, neither key nor SSID");
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) != 0) {
+		tally_check(0, "wifi: socketpair");
+		return;
+	}
+	a.wifi = sv[0];
+	tally_check(net_agent_msg(&a, &in, &out) == 0 &&
+	    recv(sv[1], &got, sizeof(got), MSG_DONTWAIT) ==
+	    (ssize_t)sizeof(got) && got.type == BUS_MSG_NET_WIFI_JOIN &&
+	    memcmp(&got.u.join, &in.u.net_wifi_join, sizeof(got.u.join)) == 0,
+	    "wifi: a JOIN to PID 1, whole");
+	in.u.net_wifi_join.key_len = 7;
+	tally_check(net_agent_msg(&a, &in, &out) == 0 &&
+	    recv(sv[1], &got, sizeof(got), MSG_DONTWAIT) == -1,
+	    "wifi: a JOIN the bus refuses: nothing to PID 1");
+	(void)close(sv[1]);
+	in.u.net_wifi_join.key_len = 8;
+	tally_check(net_agent_msg(&a, &in, &out) == -1,
+	    "wifi: PID 1's socket gone: the net VM stops");
+	(void)close(sv[0]);
+	explicit_bzero(&in, sizeof(in));
+	explicit_bzero(&got, sizeof(got));
+}
+
 #define C0	1000000ULL	/* the carrier rows' clock, in ms */
 
 /*
@@ -1302,6 +1380,7 @@ main(void)
 	test_port_serve_refused();
 	test_agent_pid1();
 	test_agent_time();
+	test_agent_wifi();
 	test_privileged();
 	test_carrier();
 	if (skips > 0 && getenv("FAIL_ON_SKIP") != NULL &&

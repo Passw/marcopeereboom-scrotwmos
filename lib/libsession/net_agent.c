@@ -31,6 +31,8 @@
 #include "lib/libsession/seccomp.h"
 #include "lib/libsession/session_caps.h"
 
+static int	join_down(struct net_agent *, const struct bus_net_wifi_join *);
+
 _Static_assert(NET_SWITCH_PORTS <= 64, "held has a bit a tag");
 
 static void
@@ -203,10 +205,75 @@ net_agent_msg(struct net_agent *a, const struct bus_msg *in,
 		reply->hdr.len = sizeof(reply->u.net_port_dropped);
 		reply->u.net_port_dropped.tag = tag;
 		return (1);
+	case BUS_MSG_NET_WIFI_JOIN:
+		return (join_down(a, &in->u.net_wifi_join));
 	default:
 		(void)snprintf(line, sizeof(line), "net: a %s from the "
 		    "compositor dropped\n", bus_msg_type_name(in->hdr.type));
 		a->say(line);
 		return (0);
 	}
+}
+
+/*
+ * The dom0's choice to PID 1, whole, in one record: never said, as it
+ * holds the key.  0, or -1 when the socket fails.
+ */
+static int
+join_down(struct net_agent *a, const struct bus_net_wifi_join *j)
+{
+	struct net_agent_wifi	r;
+	ssize_t			n;
+
+	if (bus_msg_validate_net_wifi_join(j) != 0) {
+		a->say("net: wifi: a join refused\n");
+		return (0);
+	}
+	if (a->wifi <= 0) {
+		a->say("net: wifi: a join, and no card\n");
+		return (0);
+	}
+	memset(&r, 0, sizeof(r));
+	r.type = BUS_MSG_NET_WIFI_JOIN;
+	r.u.join = *j;
+	n = write(a->wifi, &r, sizeof(r));
+	explicit_bzero(&r, sizeof(r));
+	return (n == (ssize_t)sizeof(r) ? 0 : -1);
+}
+
+int
+net_agent_wifi(struct net_agent *a, const void *buf, ssize_t n,
+    struct bus_msg *out)
+{
+	struct net_agent_wifi	r;
+
+	memset(out, 0, sizeof(*out));
+	if (n < 0 && errno == EINTR)
+		return (0);
+	if (n < 0)
+		return (-1);
+	memset(&r, 0, sizeof(r));
+	if (n != (ssize_t)sizeof(r)) {
+		a->say("net: wifi: a record of another length\n");
+		return (0);
+	}
+	memcpy(&r, buf, sizeof(r));
+	if (a->peer_minor < BUS_MINOR_NET_WIFI)
+		return (0);
+	if (r.type == BUS_MSG_NET_WIFI_SCAN &&
+	    bus_msg_validate_net_wifi_scan(&r.u.scan) == 0) {
+		out->hdr.type = BUS_MSG_NET_WIFI_SCAN;
+		out->hdr.len = sizeof(out->u.net_wifi_scan);
+		out->u.net_wifi_scan = r.u.scan;
+		return (1);
+	}
+	if (r.type == BUS_MSG_NET_WIFI_LINK &&
+	    bus_msg_validate_net_wifi_link(&r.u.link) == 0) {
+		out->hdr.type = BUS_MSG_NET_WIFI_LINK;
+		out->hdr.len = sizeof(out->u.net_wifi_link);
+		out->u.net_wifi_link = r.u.link;
+		return (1);
+	}
+	a->say("net: wifi: a record refused\n");
+	return (0);
 }
