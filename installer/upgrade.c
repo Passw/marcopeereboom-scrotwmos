@@ -5653,11 +5653,16 @@ out:
  * place restore: the copy of in->hour of the open place p in place of the
  * world's home, the file label in the store sfd.  A new box (newkey): the
  * home is under p's home key from here on, and the world's points in tfd
- * go, of the home it had under the key it had.  The same home: its points
- * stay, a way back.  The anchor goes either way: the home is no longer
- * the one it was cloned from.  A crash at any step is redone whole: the
- * place's record, the caller's and written last, says it is done.  0, or
- * -1 said.
+ * go, of the home it had under the key it had, every page of them, and
+ * only then is the key sealed: a crash between the two is redone with
+ * the key still the old one, so the points go on the retry; the other
+ * way round the retry took the sealed key for the same home and kept
+ * points that open under no key.  The same home: its points stay, a way
+ * back.  The anchor goes either way, the session's (POINTS_ANCHOR in
+ * tfd) and a flat one not moved yet: the home is no longer the one it
+ * was cloned from.  A crash at any step is redone whole: the place's
+ * record, the caller's and written last, says it is done.  0, or -1
+ * said.
  */
 static int
 place_home_take(struct add_in *in, int espfd, const uint8_t *master,
@@ -5668,6 +5673,8 @@ place_home_take(struct add_in *in, int espfd, const uint8_t *master,
 	struct stat		 st;
 	char			 part[PLACE_PART_LEN];
 	char			 an[KEYS_POINT_NAME_LEN + 1];
+	char			 an_new[KEYS_POINT_NAME_LEN + sizeof(".new")];
+	time_t			 to;
 	long			 n, i;
 	int			 fd, nfd = -1, rc = -1;
 
@@ -5686,7 +5693,12 @@ place_home_take(struct add_in *in, int espfd, const uint8_t *master,
 		goto out;
 	}
 	if (keys_anchor_name(master, label, an) != 0 ||
-	    (unlinkat(tfd, an, 0) != 0 && errno != ENOENT)) {
+	    snprintf(an_new, sizeof(an_new), "%s.new", an) >=
+	    (int)sizeof(an_new) ||
+	    (unlinkat(tfd, POINTS_ANCHOR, 0) != 0 && errno != ENOENT) ||
+	    (unlinkat(tfd, POINTS_ANCHOR ".new", 0) != 0 && errno != ENOENT) ||
+	    (unlinkat(sfd, an, 0) != 0 && errno != ENOENT) ||
+	    (unlinkat(sfd, an_new, 0) != 0 && errno != ENOENT)) {
 		warnx("place restore: the anchor");
 		goto out;
 	}
@@ -5694,21 +5706,41 @@ place_home_take(struct add_in *in, int espfd, const uint8_t *master,
 		rc = 0;
 		goto out;
 	}
+	if ((f = calloc(POINTS_MAX, sizeof(*f))) == NULL) {
+		warn("place restore: the points");
+		goto out;
+	}
+	/* Every point, one ahead of this box's clock too. */
+	to = POINTS_EVERY;
+	do {
+		if ((n = points_list(tfd, to, f, POINTS_MAX)) < 0) {
+			warn("place restore: the points");
+			goto out;
+		}
+		for (i = 0; i < n; i++)
+			if (unlinkat(tfd, f[i].name, 0) != 0 &&
+			    errno != ENOENT) {
+				warn("place restore: a point");
+				goto out;
+			}
+		if (n > 0)
+			to = f[n - 1].hour - 3600;
+	} while (n == POINTS_MAX);
+	if (fsync(tfd) != 0) {
+		warn("place restore: the points");
+		goto out;
+	}
+	if (strcmp(hook(in->esp, "SWM_FAULT", "", "the fault"),
+	    "restore-mid") == 0) {
+		warnx("place restore: a test hook: stopped between the "
+		    "points and the key");
+		goto out;
+	}
 	if (blob_write(espfd, master, KEYS_BLOB_HOME, NULL, p->home,
 	    KEYS_HOME_KEY_LEN) != 0) {
 		warnx("place restore: the home's key is not sealed");
 		goto out;
 	}
-	if ((f = calloc(POINTS_MAX, sizeof(*f))) == NULL ||
-	    (n = points_list(tfd, points_top(time(NULL)), f, POINTS_MAX)) < 0) {
-		warn("place restore: the points");
-		goto out;
-	}
-	for (i = 0; i < n; i++)
-		if (unlinkat(tfd, f[i].name, 0) != 0 && errno != ENOENT) {
-			warn("place restore: a point");
-			goto out;
-		}
 	rc = 0;
 out:
 	free(f);

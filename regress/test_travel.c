@@ -133,6 +133,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -147,7 +148,7 @@
 #include <unistd.h>
 
 #define PLAN		15
-#define BOOTS		26
+#define BOOTS		27
 #define SMB_BOOT	20		/* the smb leg's first */
 #define SMB_END		24		/* past its last */
 #define BOOT_S		900	/* a boot's deadline: qemu_console's own is 300 */
@@ -194,6 +195,7 @@ struct point {
 };
 static struct point	 pts[64];
 static int		 npts;
+static int		 anchor_there;	/* read_back: a session has an anchor */
 static char		*home_text;
 static char		 home_img[PATH_MAX + 128];	/* the world's home */
 
@@ -641,18 +643,24 @@ acct_file(char *path, size_t len)
 }
 
 /* The network place made the world's by rescue, its backup VM on tap2. */
+static const char	*place_fault;	/* SWM_FAULT for the next run, or NULL */
+
 static int
 place_tool_net(const struct netleg *l, const char *h, const char *want)
 {
 	struct disk	 d;
 	char		 out[PATH_MAX + 32], st[PATH_MAX + 64];
-	char		 efi[PATH_MAX + 64];
+	char		 efi[PATH_MAX + 64], fault[64];
 	char		 vl[PATH_MAX + 64], ac[PATH_MAX + 32];
 	const char	*av[24];
 	int		 rc, n = 0;
 
-	(void)snprintf(out, sizeof(out), "%s/place-%s-%s.out", outdir,
-	    h != NULL ? "restore" : "init", l->name);
+	(void)snprintf(out, sizeof(out), "%s/place-%s-%s%s.out", outdir,
+	    h != NULL ? "restore" : "init", l->name, place_fault != NULL ?
+	    "-fault" : "");
+	(void)snprintf(fault, sizeof(fault), "SWM_FAULT=%s", place_fault !=
+	    NULL ? place_fault : "");
+	place_fault = NULL;
 	(void)snprintf(st, sizeof(st), "SWM_STORE=%s/sd/images", w);
 	(void)snprintf(efi, sizeof(efi), "SWM_EFI=%s/efi", w);
 	(void)snprintf(vl, sizeof(vl), "%s/vm.log", w);
@@ -685,7 +693,7 @@ place_tool_net(const struct netleg *l, const char *h, const char *want)
 	if (h != NULL)
 		av[n++] = WORLD;
 	av[n] = NULL;
-	rc = cmd(av, (const char *[]){ st, efi, NULL }, out, CMD_S);
+	rc = cmd(av, (const char *[]){ st, efi, fault, NULL }, out, CMD_S);
 	rc = want[0] == '!' ? (rc != 0 && has(out, want + 1) ? 0 : -1) :
 	    rc == 0 && has(out, want) ? 0 : -1;
 	disk_close(&d);
@@ -843,6 +851,30 @@ opened_why(void)
 	return (why[0] != '\0' ? why : NULL);
 }
 
+/* 1: a session's directory beneath imgs/tt holds an anchor. */
+static int
+anchor_in(const char *imgs)
+{
+	struct dirent	*de;
+	struct stat	 sb;
+	DIR		*d;
+	char		 p[2 * PATH_MAX + NAME_MAX + 16];
+	int		 there = 0;
+
+	(void)snprintf(p, sizeof(p), "%s/tt", imgs);
+	if ((d = opendir(p)) == NULL)
+		return (0);
+	while (!there && (de = readdir(d)) != NULL) {
+		if (de->d_name[0] == '.')
+			continue;
+		(void)snprintf(p, sizeof(p), "%s/tt/%s/anchor", imgs,
+		    de->d_name);
+		there = stat(p, &sb) == 0;
+	}
+	(void)closedir(d);
+	return (there);
+}
+
 /*
  * The disk read back: the world's home (its config names it), its
  * session's points (keys_open_disk -p), each's travel.log and the
@@ -915,6 +947,7 @@ read_back(void)
 		npts++;
 	}
 	free(c);
+	anchor_there = anchor_in(imgs);
 	(void)snprintf(im, sizeof(im), "%s/%s", imgs, hm);
 	(void)snprintf(home_img, sizeof(home_img), "%s", im);
 	if ((home_text = travel_of(im, "home")) != NULL)
@@ -990,8 +1023,8 @@ place_read(const char *h, char **text)
 static time_t
 hour_of(int k)
 {
-	static const int	day[] = { 0, 1, 1, 2, 3, 4 },
-				 hr[] = { 1, 1, 2, 1, 1, 1 };
+	static const int	day[] = { 0, 1, 1, 2, 3, 4, 3 },
+				 hr[] = { 1, 1, 2, 1, 1, 1, 0 };
 	time_t			d = (t0 / 86400 + 2) * 86400;
 
 	if (k < SMB_BOOT)
@@ -1376,10 +1409,41 @@ newbox_why(char *why, size_t len)
 		return;
 	}
 	img = box;
+	/* The box's own point first: of its home under its own key. */
+	boot(26, WORLD, pass1, "session ab: launched", 0,
+	    (const char *[]){ "--until", "monitor: points: a point taken",
+	    "--wait", "2", "--powerdown", NULL },
+	    (const char *[]){ "monitor: points: a point taken", NULL },
+	    (const char *[]){ "the point child died", NULL });
+	(void)snprintf(why, len, "%s", boot_why(26));
+	npts = 0;
+	if (why[0] == '\0' && (read_back() != 0 || npts != 1))
+		(void)snprintf(why, len, "the box's own point (see read.out)");
+	if (why[0] != '\0')
+		goto out;
+	/*
+	 * The restore stopped between its points and its key: redone
+	 * whole, the box's own point gone, none left that opens under no
+	 * key.
+	 */
+	place_fault = "restore-mid";
+	if (place_tool_net(&nfs_leg_of, hours[18],
+	    "!stopped between the points and the key") != 0) {
+		(void)snprintf(why, len, "the restore did not stop at the "
+		    "hook (see place-restore-nfs-fault.out)");
+		goto out;
+	}
 	if (place_tool_net(&nfs_leg_of, hours[18],
 	    "adopted, its copies kept") != 0) {
 		(void)snprintf(why, len, "the restore (see "
 		    "place-restore-nfs.out)");
+		goto out;
+	}
+	npts = 0;
+	if (read_back() != 0 || npts != 0) {
+		(void)snprintf(why, len, "the box's own point kept past the "
+		    "restore: %d point%s (see read.out)", npts, npts == 1 ? "" :
+		    "s");
 		goto out;
 	}
 	boot(24, WORLD, pass1, "session ab: launched", 0,
@@ -1399,6 +1463,9 @@ newbox_why(char *why, size_t len)
 		goto out;
 	if ((t = point_text(hours[24])) == NULL)
 		(void)snprintf(why, len, "no point of %s", hours[24]);
+	else if (npts != 1)
+		(void)snprintf(why, len, "%d points, not the copy's alone",
+		    npts);
 	else if (strcmp(t, was) != 0)
 		(void)snprintf(why, len, "the first point is not the copy");
 	else if ((r = place_read_net(&nfs_leg_of, hours[24], &c)) != 0)
@@ -1446,10 +1513,27 @@ sameback_why(char *why, size_t len)
 		(void)snprintf(why, len, "the copy is no older than the home");
 		goto out;
 	}
+	if (!anchor_there) {
+		(void)snprintf(why, len, "the rig: no anchor before the "
+		    "restore");
+		goto out;
+	}
 	if (place_tool_net(&nfs_leg_of, hours[18],
 	    "adopted, its copies kept") != 0) {
 		(void)snprintf(why, len, "the restore (see "
 		    "place-restore-nfs.out)");
+		goto out;
+	}
+	/* The home is not the one the anchor was cloned from: it goes. */
+	npts = 0;
+	if (read_back() != 0 || (t = point_text(hours[19])) == NULL ||
+	    strcmp(t, old) != 0) {
+		(void)snprintf(why, len, "19's point lost in the restore (see "
+		    "read.out)");
+		goto out;
+	}
+	if (anchor_there) {
+		(void)snprintf(why, len, "the anchor kept past the restore");
 		goto out;
 	}
 	boot(25, WORLD, pass1, "session ab: launched", 0,
@@ -2037,17 +2121,18 @@ nfs_leg:
 	else
 		newbox_why(why, sizeof(why));
 	tally_check(why[0] == '\0', "newbox: the place's copy taken as the "
-	    "home of a second install: it opens under the place's key, its "
-	    "first point is the copy, copies go on, another place refused"
-	    "%s%s", why[0] != '\0' ? ": " : "", why);
+	    "home of a second install, a restore stopped between its points "
+	    "and its key redone whole: it opens under the place's key, the "
+	    "box's own point gone, its first point is the copy, copies go on, "
+	    "another place refused%s%s", why[0] != '\0' ? ": " : "", why);
 	/* sameback: a box's own home back, off its own place. */
 	if (dhcp_pid <= 0)
 		(void)snprintf(why, sizeof(why), "not reached: the rig not up");
 	else
 		sameback_why(why, sizeof(why));
 	tally_check(why[0] == '\0', "sameback: the world's own place's copy "
-	    "taken back: its first point is the copy, its points stay, copies "
-	    "go on%s%s", why[0] != '\0' ? ": " : "", why);
+	    "taken back: its anchor gone, its points stay, its first point is "
+	    "the copy, copies go on%s%s", why[0] != '\0' ? ": " : "", why);
 	nfs_rig_down();
 done:
 	(void)unlink(pwf);

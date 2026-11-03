@@ -138,6 +138,8 @@ long	points_move(int store_fd, int dir_fd, points_name_fn name,
 	    time_t from, struct points_found *found, size_t max);
 /* Every lister's to at now: past any point POINTS_AHEAD ahead named. */
 time_t	points_top(time_t now);
+/* A to past every hour: the points whatever the clock says, for a list. */
+#define POINTS_EVERY	((time_t)0x7fffffffffffffffLL)
 
 /*
  * The store's one time (doc/design-timemachine.md, "The store's one
