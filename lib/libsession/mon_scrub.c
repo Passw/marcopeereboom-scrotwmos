@@ -505,7 +505,7 @@ mon_scrub_hand_ok(uint8_t state, int guest)
 }
 
 int
-mon_scrub_sleep_kills(const struct gpu_box *box, const char *sysroot)
+mon_scrub_sleep_kills(const struct dev_box *box, const char *sysroot)
 {
 	char	path[PATH_MAX], buf[64];
 	size_t	g;
@@ -530,9 +530,9 @@ mon_scrub_sleep_kills(const struct gpu_box *box, const char *sysroot)
 }
 
 int
-mon_scrub_cycles(const struct gpu_box *box, size_t g)
+mon_scrub_cycles(const struct dev_box *box, size_t g)
 {
-	const struct gpu_one	*o = &box->g[g];
+	const struct dev_one	*o = &box->g[g];
 	const struct gpu_row	*r = o->row[gpu_path_slot(GPU_VFIO)];
 
 	return (box->box == GPU_BOX_READ && (int)o->fi != box->disp &&
@@ -541,7 +541,7 @@ mon_scrub_cycles(const struct gpu_box *box, size_t g)
 }
 
 int
-mon_scrub_pick(const struct gpu_box *box)
+mon_scrub_pick(const struct dev_box *box)
 {
 	size_t	g;
 
@@ -559,9 +559,9 @@ mon_scrub_pick(const struct gpu_box *box)
 }
 
 int
-mon_scrub_job_of(const struct gpu_box *box, size_t g, struct mon_scrub_job *job)
+mon_scrub_job_of(const struct dev_box *box, size_t g, struct mon_scrub_job *job)
 {
-	const struct gpu_one	*o = &box->g[g];
+	const struct dev_one	*o = &box->g[g];
 	const struct gpu_fn	*gf = &box->fn[o->fi];
 	const struct gpu_row	*r = o->row[gpu_path_slot(GPU_VFIO)];
 	size_t			 j;
@@ -571,7 +571,7 @@ mon_scrub_job_of(const struct gpu_box *box, size_t g, struct mon_scrub_job *job)
 		return (-1);
 	(void)strlcpy(job->fn[job->nfn++], gf->addr, MON_SCRUB_ADDR);
 	for (j = 0; j < box->n; j++) {
-		if (j == o->fi || !box->fn[j].held || !gpu_of_card(box, g, j))
+		if (j == o->fi || !box->fn[j].held || !dev_of_unit(box, g, j))
 			continue;
 		if (job->nfn == MON_SCRUB_FNS)
 			return (-1);
@@ -702,7 +702,7 @@ hand_alert(struct mon_scrub *s, uint32_t code)
 
 /* The card fails check GPU_GATE_HELD, for the boot: it stays held. */
 static void
-gate_held(struct gpu_one *o)
+gate_held(struct dev_one *o)
 {
 	o->boot_fails |= 1U << GPU_GATE_HELD;
 	o->fails |= 1U << GPU_GATE_HELD;
@@ -717,7 +717,7 @@ gate_held(struct gpu_one *o)
 static void
 held_end(struct mon_scrub *s)
 {
-	struct gpu_one	*o = s->o;
+	struct dev_one	*o = s->o;
 	char		 w[160];
 
 	o->hand = GPU_HAND_HELD;
@@ -765,7 +765,7 @@ hold_start(struct mon_scrub *s)
 static void
 hold_done(struct mon_scrub *s)
 {
-	struct gpu_one	*o = s->o;
+	struct dev_one	*o = s->o;
 	size_t		 i;
 
 	/* A descriptor lives: no reset ran, the card stays on vfio-pci. */
@@ -800,7 +800,7 @@ hold_done(struct mon_scrub *s)
 /* A run's own state, none of the last run's: for GPU o, index g. */
 static void
 run_reset(struct mon_scrub *s, const struct mon_scrub_job *job,
-    struct gpu_one *o, size_t g)
+    struct dev_one *o, size_t g)
 {
 	s->job = *job;
 	s->o = o;
@@ -818,7 +818,7 @@ run_reset(struct mon_scrub *s, const struct mon_scrub_job *job,
 
 /* The job of GPU o's first function alone, when its card gives none. */
 static void
-job_alone(const struct gpu_box *box, const struct gpu_one *o,
+job_alone(const struct dev_box *box, const struct dev_one *o,
     struct mon_scrub_job *job)
 {
 	memset(job, 0, sizeof(*job));
@@ -832,10 +832,10 @@ job_alone(const struct gpu_box *box, const struct gpu_one *o,
  * used, or for the end's reason with its alert.
  */
 static void
-hold_after(struct mon_scrub *s, struct gpu_box *box, size_t g)
+hold_after(struct mon_scrub *s, struct dev_box *box, size_t g)
 {
 	struct mon_scrub_job	 job;
-	struct gpu_one		*o = &box->g[g];
+	struct dev_one		*o = &box->g[g];
 
 	if (mon_scrub_job_of(box, g, &job) != 0)
 		job_alone(box, o, &job);
@@ -911,7 +911,7 @@ reap_wait(struct mon_scrub *s, int phase, uint64_t now)
 static void
 wedged(struct mon_scrub *s)
 {
-	struct gpu_one	*o = s->o;
+	struct dev_one	*o = s->o;
 
 	say(s, "the child %d not reaped in %d ms after its kill: wedged",
 	    (int)s->child, HAND_REAP_MS);
@@ -977,7 +977,7 @@ decide(struct mon_scrub *s)
 		[GPU_ROM_CHANGED_VM] = ALERT_GPU_ROM_CHANGED_VM,
 	};
 	struct mon_probe_ans	*a = &s->probe;
-	struct gpu_one		*o = s->o;
+	struct dev_one		*o = s->o;
 	struct gpu_rom_rec	 rec, seen;
 	struct gpu_rom_note	 note;
 	int			 rc, has = 0, ans, n;
@@ -1051,7 +1051,7 @@ hold:
 
 int
 mon_scrub_start(struct mon_scrub *s, const struct mon_scrub_job *job,
-    struct gpu_one *o, size_t g)
+    struct dev_one *o, size_t g)
 {
 	size_t	i, n = 0;
 
@@ -1194,10 +1194,10 @@ mon_scrub_step(struct mon_scrub *s, int ch)
 }
 
 int
-mon_scrub_tick(struct mon_scrub *s, struct gpu_box *box, int ch)
+mon_scrub_tick(struct mon_scrub *s, struct dev_box *box, int ch)
 {
 	struct mon_scrub_job	job;
-	struct gpu_one		*o;
+	struct dev_one		*o;
 	int			 g;
 
 	if (s->phase == MON_SCRUB_IDLE && (g = mon_scrub_pick(box)) >= 0 &&
@@ -1259,7 +1259,7 @@ mon_scrub_reaped(struct mon_scrub *s, pid_t pid, int status)
 }
 
 uint32_t
-mon_scrub_resetting(const struct mon_scrub *s, const struct gpu_box *box)
+mon_scrub_resetting(const struct mon_scrub *s, const struct dev_box *box)
 {
 	uint32_t	m = 0;
 	size_t		g;
@@ -1279,13 +1279,13 @@ mon_scrub_ch(const struct mon_scrub *s)
 }
 
 int
-mon_scrub_give(struct mon_scrub *s, struct gpu_box *box, size_t g,
+mon_scrub_give(struct mon_scrub *s, struct dev_box *box, size_t g,
     const char *vm, uint64_t now, int *container, int *group, char *fns,
     size_t len)
 {
 	struct mon_scrub_job	 job;
 	struct gpu_rom_note	 note;
-	struct gpu_one		*o;
+	struct dev_one		*o;
 	size_t			 i, n = 0;
 	int			 k;
 
@@ -1317,10 +1317,10 @@ mon_scrub_give(struct mon_scrub *s, struct gpu_box *box, size_t g,
 }
 
 void
-mon_scrub_end(struct gpu_box *box, size_t g, int why, int check,
+mon_scrub_end(struct dev_box *box, size_t g, int why, int check,
     uint32_t alert)
 {
-	struct gpu_one	*o;
+	struct dev_one	*o;
 
 	if (g >= box->ng)
 		return;
@@ -1339,11 +1339,11 @@ mon_scrub_end(struct gpu_box *box, size_t g, int why, int check,
 }
 
 int
-mon_scrub_approve(struct mon_scrub *s, struct gpu_box *box, const char *addr,
+mon_scrub_approve(struct mon_scrub *s, struct dev_box *box, const char *addr,
     uint64_t now)
 {
 	struct gpu_rom_rec	 rec;
-	struct gpu_one		*o = NULL;
+	struct dev_one		*o = NULL;
 	size_t			 g;
 
 	for (g = 0; g < box->ng && o == NULL; g++)

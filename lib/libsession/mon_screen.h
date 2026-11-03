@@ -35,7 +35,7 @@
 #include "lib/libsession/privsep.h"	/* MONITOR_MAX_SESSIONS */
 
 struct session_config;
-struct gpu_box;
+struct dev_box;
 
 /*
  * The screen VM's size: guest-std's kernel and swm-screen with its Mesa,
@@ -92,7 +92,7 @@ void	mon_screen_init(struct mon_screen *s);
  * log's words.
  */
 #define MON_SCREEN_OFF_DEV	1U
-uint32_t	mon_screen_off(const struct gpu_box *box, int render,
+uint32_t	mon_screen_off(const struct dev_box *box, int render,
 		    int gate_ok, const char *gate_why, int tripped, char *why,
 		    size_t len);
 

@@ -589,20 +589,20 @@ const char *
 kernels_fw_family(const char *sys)
 {
 	static char	fam[16];
-	struct gpu_box	b;
+	struct dev_box	b;
 	const char	*fw = NULL;
 	size_t		g;
 
 	fam[0] = '\0';
-	if (gpu_box_read(sys, NULL, &b) == 0 && b.box == GPU_BOX_READ) {
-		gpu_box_rows(&b);
+	if (dev_box_read(sys, NULL, &b) == 0 && b.box == GPU_BOX_READ) {
+		dev_box_rows(&b);
 		for (g = 0; g < b.ng && fw == NULL; g++)
 			if ((int)b.g[g].fi != b.disp)
 				fw = gpu_fw_family(&b, g);
 		if (fw != NULL)
 			(void)strlcpy(fam, fw, sizeof(fam));
 	}
-	gpu_box_free(&b);
+	dev_box_free(&b);
 	return (fam[0] != '\0' ? fam : NULL);
 }
 

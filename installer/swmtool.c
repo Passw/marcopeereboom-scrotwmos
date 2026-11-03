@@ -82,8 +82,8 @@ static int		grpmax = -1;
 static int		want_json;
 /* The sysfs read: /sys, or a fake tree (--sys, a TEST-key build only). */
 static const char	*sysroot = "/sys";
-/* The GPUs, rows by id (gpu_box_rows_by_id). */
-static struct gpu_box	box;
+/* The GPUs, rows by id (dev_box_rows_by_id). */
+static struct dev_box	box;
 
 /* ---- small sysfs helpers ------------------------------------------- */
 
@@ -130,7 +130,7 @@ classify(struct pcidev *p)
 	p->is_usbctl = (base == 0x0c && sub == 0x03);
 }
 
-/* dev[] from the box's scan (gpu_box_read), sysroot's: one read. */
+/* dev[] from the box's scan (dev_box_read), sysroot's: one read. */
 static void
 read_pcidevs(void)
 {
@@ -390,7 +390,7 @@ alone_in_group(const struct pcidev *p)
 }
 
 /* The box's GPU at addr, or NULL. */
-static const struct gpu_one *
+static const struct dev_one *
 box_gpu(const char *addr)
 {
 	size_t	i;
@@ -406,7 +406,7 @@ box_gpu(const char *addr)
 static void
 fmt_tags(const struct pcidev *p, char *buf, size_t len)
 {
-	const struct gpu_one	*g;
+	const struct dev_one	*g;
 	const struct gpu_row	*r;
 	int			 n;
 
@@ -507,7 +507,7 @@ static void
 render_gpus(void)
 {
 	static const uint8_t	 path[] = { GPU_NCTX, GPU_VENUS, GPU_VFIO };
-	const struct gpu_one	*g;
+	const struct dev_one	*g;
 	const struct gpu_fn	*f;
 	const struct gpu_row	*r;
 	size_t			 i, p;
@@ -590,7 +590,7 @@ render_posture(const struct facts *fa)
 static void
 render_json_gpus(void)
 {
-	const struct gpu_one	*g;
+	const struct dev_one	*g;
 	size_t			 i, p;
 
 	printf("  \"gpu\": {\"more\": %zu, \"by\": \"id\", \"gpus\": [",
@@ -676,8 +676,8 @@ cmd_survey(void)
 {
 	struct facts	fa;
 
-	if (gpu_box_read(sysroot, NULL, &box) == 0)
-		gpu_box_rows_by_id(&box);
+	if (dev_box_read(sysroot, NULL, &box) == 0)
+		dev_box_rows_by_id(&box);
 	enumerate_pci();
 	compute_parents();
 	read_facts(&fa);

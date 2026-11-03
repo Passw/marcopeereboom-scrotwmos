@@ -353,7 +353,7 @@ static void
 test_off(void)
 {
 	struct gpu_fn	fn[1];
-	struct gpu_box	box;
+	struct dev_box	box;
 	struct gpu_row	row;
 	char		why[256];
 

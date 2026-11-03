@@ -287,7 +287,7 @@ test_record(void)
 	    "record: a hand-off alert about its GPU");
 	r = g; r.code = ALERT_GPU_RESET; r.object = ALERT_GPU_OBJ_INDEX | 17;
 	tally_check(fails_check(&r, "object"),
-	    "refused: a GPU index past the box's GPU_MAX");
+	    "refused: a GPU index past the box's DEV_MAX");
 	r = g; r.code = ALERT_GPU_NOT_GIVEN; r.object = 1;
 	tally_check(mon_async_check(&r, why, sizeof(why)) == 0,
 	    "record: a VM's GPU not given, about its slot");

@@ -166,12 +166,12 @@ extern const size_t		gpu_nidlists;
 #define GPU_BOX_NO_DISPLAY	3	/* no display GPU found */
 #define GPU_BOX_READ		4	/* GPUs read */
 
-#define GPU_MAX			16
+#define DEV_MAX			16
 #define GPU_GATE_NOT_RUN	255	/* first: the gate has not run */
 /* The gate's checks, bits 1 to 8 of fails and unproven; bit 0 is none. */
 #define GPU_CHECKS		0x01fe
 
-struct gpu_box;
+struct dev_box;
 
 /* A check's result. */
 #define GPU_PASS		0
@@ -228,7 +228,7 @@ struct gpu_bridge {
 /* A group's members kept at boot, for check 7's compare. */
 #define GPU_MEMBERS		16
 
-/* One GPU's fixed facts, read once before the hold (gpu_box_facts). */
+/* One GPU's fixed facts, read once before the hold (dev_box_facts). */
 struct gpu_facts {
 	struct gpu_bridge	br[GPU_BRIDGES];
 	size_t			nbr;
@@ -264,14 +264,14 @@ int	gpu_cmdline_noats(const char *cmdline);
  * GPU_EXTERNAL for a GPU behind an Intel bridge with the Thunderbolt
  * VSEC.  Root's work: the monitor's (PID 1 on dom0), before the hold.
  */
-void	gpu_box_facts(const char *sysroot, const char *cmdline,
-	    struct gpu_box *box);
+void	dev_box_facts(const char *sysroot, const char *cmdline,
+	    struct dev_box *box);
 
 struct gpu_check {
 	uint8_t		 code;		/* GPU_GATE_* */
 	const char	*words;		/* F9's and the alert's */
 	const char	*unproven;	/* F9's words when unproven, or NULL */
-	int		(*fn)(const char *sysroot, const struct gpu_box *box,
+	int		(*fn)(const char *sysroot, const struct dev_box *box,
 			    size_t g);	/* GPU_PASS, GPU_FAIL, GPU_UNPROVEN */
 };
 extern const struct gpu_check	gpu_checks[];
@@ -282,7 +282,7 @@ extern const size_t		gpu_nchecks;
  * failed, 0 for none), and check 7's why.  The mutable facts re-read,
  * the topology compared with boot's.  The monitor's.
  */
-void	gpu_gate(const char *sysroot, struct gpu_box *box, size_t g,
+void	gpu_gate(const char *sysroot, struct dev_box *box, size_t g,
 	    int expect);
 /* A check's words, check 7's by its why (GPU_WHY7_*). */
 const char	*gpu_check_words(uint8_t code, uint8_t why7);
@@ -291,11 +291,11 @@ const char	*gpu_check_words(uint8_t code, uint8_t why7);
  * check failed and an allowed row would give it whole; else 0, none (no
  * path was lost, or only unproven checks).
  */
-uint32_t	gpu_gate_alert(const struct gpu_box *box, size_t g);
+uint32_t	gpu_gate_alert(const struct dev_box *box, size_t g);
 
 struct helper_gpu_status;
 /* The box as GPU_STATUS carries it (helper.h): codes, no words. */
-void	gpu_status_pack(const struct gpu_box *box,
+void	gpu_status_pack(const struct dev_box *box,
 	    struct helper_gpu_status *s);
 /*
  * Each GPU's own ATS in s, read from its config space under sysroot
@@ -305,7 +305,7 @@ void	gpu_status_pack(const struct gpu_box *box,
  * a config read till the device is ready (seconds): it is not read, and
  * its last reading in box stays.
  */
-void	gpu_status_ats(const char *sysroot, struct gpu_box *box,
+void	gpu_status_ats(const char *sysroot, struct dev_box *box,
 	    uint32_t keep, struct helper_gpu_status *s);
 /*
  * Whether s, as read off the wire, is a reply the compositor takes:
@@ -322,8 +322,8 @@ struct helper_gpu;
  * "checking" (to check, taking, probing, holding), "in use by <guest>",
  * or "held: <reason>".
  */
-struct gpu_one;
-void	gpu_hand_line(const struct gpu_one *o, char *buf, size_t len);
+struct dev_one;
+void	gpu_hand_line(const struct dev_one *o, char *buf, size_t len);
 /*
  * F9's words for a GPU's hand-off, from GPU_STATUS, into buf: as
  * gpu_hand_line's; a ROM reason adds where the ROM came from and how
@@ -406,7 +406,7 @@ struct gpu_attach {
 #define GPU_ROLE_GFX		3
 
 /* One GPU or network function of the box. */
-struct gpu_one {
+struct dev_one {
 	size_t			 fi;		/* its index in box->fn[] */
 	uint8_t			 where;		/* GPU_EXTERNAL, ... */
 	const struct gpu_row	*row[GPU_PATHS];	/* per path, or NULL */
@@ -433,13 +433,13 @@ struct gpu_one {
 };
 
 /* The box's GPUs and network functions. */
-struct gpu_box {
+struct dev_box {
 	struct gpu_fn	*fn;
 	size_t		 n;
 	int		 disp;		/* the display GPU's fn index, -1 */
 	int		 box;		/* GPU_BOX_* */
-	struct gpu_one	 g[GPU_MAX];
-	size_t		 ng, more;	/* GPUs kept; GPUs past GPU_MAX */
+	struct dev_one	 g[DEV_MAX];
+	size_t		 ng, more;	/* GPUs kept; GPUs past DEV_MAX */
 	int		 irq_remap;	/* some interrupt chip is IR- */
 	int		 amd_vi;	/* the IOMMU is AMD-Vi */
 	int		 noats;		/* check 8's word on the line */
@@ -451,23 +451,23 @@ struct gpu_box {
  * the display first, GPU_EXTERNAL when its removable reads "removable".
  * 0, or -1 with box->box GPU_BOX_SCAN_FAILED.  Plain attributes only.
  */
-int	gpu_box_read(const char *sysroot, const char *iomem,
-	    struct gpu_box *box);
+int	dev_box_read(const char *sysroot, const char *iomem,
+	    struct dev_box *box);
 /* Each GPU's where and its row per path, on drv as now read.  Pure. */
-void	gpu_box_rows(struct gpu_box *box);
+void	dev_box_rows(struct dev_box *box);
 /*
  * The rows a box read by another program would get: each GPU but the
- * display as the dom0 holds it (no driver), then gpu_box_rows.  For a
+ * display as the dom0 holds it (no driver), then dev_box_rows.  For a
  * survey run outside the dom0 (swmtool), where no GPU is held.
  */
-void	gpu_box_rows_by_id(struct gpu_box *box);
-void	gpu_box_free(struct gpu_box *box);
+void	dev_box_rows_by_id(struct dev_box *box);
+void	dev_box_free(struct dev_box *box);
 /*
  * Whether fn[j] is in GPU g's unit: g itself; for a network function,
  * every member of its IOMMU group but a port; else in its slot one of
  * its vendor's card functions (the hold's rule, gpu_hold_slots).
  */
-int	gpu_of_card(const struct gpu_box *box, size_t g, size_t j);
+int	dev_of_unit(const struct dev_box *box, size_t g, size_t j);
 /*
  * The function-level reset addr's reset_method names under sysroot:
  * "flr" when it has it, else "af_flr", else NULL (check 5; the take
@@ -478,10 +478,10 @@ const char	*gpu_flr(const char *sysroot, const char *addr);
 int	gpu_path_slot(uint8_t path);
 
 /*
- * The GSP family of GPU g's whole-GPU row (gpu_box_rows first), or
+ * The GSP family of GPU g's whole-GPU row (dev_box_rows first), or
  * NULL: no allowed VFIO row, or one that names none.
  */
-const char	*gpu_fw_family(const struct gpu_box *box, size_t g);
+const char	*gpu_fw_family(const struct dev_box *box, size_t g);
 /* A row slot's path in doc/gpu.md's words: "native context", ... */
 const char	*gpu_path_words(size_t slot);
 /* A state in doc/gpu.md's words: "allowed", ..., "none". */
@@ -520,7 +520,7 @@ struct gpu_pick {
  * pick->fell GPU_FELL_GFXVM (doc/design-gfx-vm.md, decision 7).
  * No I/O.
  */
-void	gpu_tree(const struct gpu_box *box, const struct gpu_vm *vm,
+void	gpu_tree(const struct dev_box *box, const struct gpu_vm *vm,
 	    const struct gpu_attach *at, struct gpu_pick *pick);
 /*
  * The GPU the monitor names for a VM of role (GPU_ROLE_*), the one place
@@ -528,7 +528,7 @@ void	gpu_tree(const struct gpu_box *box, const struct gpu_vm *vm,
  * the GPU"): for a guest the first "ready" GPU by its place in the box;
  * for any other role none.  Its index, or -1.  No I/O.
  */
-int	gpu_name(const struct gpu_box *box, int role);
+int	gpu_name(const struct dev_box *box, int role);
 
 /*
  * The DMAR table's flags byte (ACPI's DMA remapping table, offset 37),
@@ -542,7 +542,7 @@ int	gpu_dmar_flags(const char *sysroot);
  * Whether the display GPU's gfx VM row is allowed: the monitor starts a
  * gfx VM, its display backend, only then.  1 or 0.  No I/O.
  */
-int	gpu_gfxvm_allowed(const struct gpu_box *box);
+int	gpu_gfxvm_allowed(const struct dev_box *box);
 /*
  * The kernel release hang blame's forms are read for: the tree's pin,
  * kernel/upstream's, as uname says it, a release with no sublevel
@@ -576,7 +576,7 @@ uint32_t	gpu_shared_alert(int tripped, uint32_t code);
  * check 1, its reader, is its own.
  */
 int	gpu_hang_gate(const char *sysroot, const char *proc,
-	    const char *release, const struct gpu_box *box, char *why,
+	    const char *release, const struct dev_box *box, char *why,
 	    size_t len);
 /*
  * The GPU device's path a VM's VMM is given for pick (-G), into *path:

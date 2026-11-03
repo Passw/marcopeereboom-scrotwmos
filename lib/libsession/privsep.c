@@ -324,7 +324,7 @@ static int			monitor_out_main = -1, monitor_out_gfx = -1;
  * monitor after the fork on dom0, so it needs no second scan.  A dev run
  * never holds: GPU_BOX_NOT_PID1.
  */
-static struct gpu_box	gpu_box = { .disp = -1 };
+static struct dev_box	devs = { .disp = -1 };
 
 /*
  * The held GPUs' hand-off (mon_scrub.h, doc/design-gpu-handoff.md): one
@@ -2416,10 +2416,10 @@ handle_sleep(int ctl_fd)
 		send_error(ctl_fd, "sleep is the appliance's");
 		return (0);
 	}
-	if ((g = mon_scrub_sleep_kills(&gpu_box, "/sys")) >= 0) {
+	if ((g = mon_scrub_sleep_kills(&devs, "/sys")) >= 0) {
 		(void)snprintf(err, sizeof(err), "sleep refused: this box's "
 		    "sleep cuts the power of %s, in a VM",
-		    gpu_box.fn[gpu_box.g[g].fi].addr);
+		    devs.fn[devs.g[g].fi].addr);
 		warnx("monitor: %s", err);
 		send_error(ctl_fd, err);
 		return (0);
@@ -2591,17 +2591,17 @@ gpu_hold_slots(const char *sysroot, struct gpu_fn *fn, size_t n)
 	}
 }
 
-const struct gpu_box *
-device_gpu_box(void)
+const struct dev_box *
+device_box(void)
 {
-	return (&gpu_box);
+	return (&devs);
 }
 
 /* Each check GPU g failed or left unproven, in words, one line. */
 static void
-gpu_report_gate(const struct gpu_box *box, size_t g)
+gpu_report_gate(const struct dev_box *box, size_t g)
 {
-	const struct gpu_one	*o = &box->g[g];
+	const struct dev_one	*o = &box->g[g];
 	char			 line[512];
 	size_t			 i;
 
@@ -2641,7 +2641,7 @@ gpu_report_gate(const struct gpu_box *box, size_t g)
 void
 device_gpu_gate(const char *sysroot)
 {
-	struct gpu_box	*box = &gpu_box;
+	struct dev_box	*box = &devs;
 	long long	 t0 = monitor_now_ms();
 	size_t		 i;
 
@@ -2670,27 +2670,27 @@ monitor_gpu_gate(void)
 
 	device_gpu_gate("/sys");
 	/* Whether the firmware fenced DMA before the kernel (Risk 6). */
-	if (gpu_box.box == GPU_BOX_READ) {
+	if (devs.box == GPU_BOX_READ) {
 		if ((f = gpu_dmar_flags("/sys")) < 0)
 			warnx("gpu: no DMAR table");
 		else
 			warnx("gpu: DMAR flags %#x: the firmware's DMA opt-in "
 			    "%s", f, (f & GPU_DMAR_OPT_IN) ? "set" : "not set");
 	}
-	for (i = 0; gpu_box.box == GPU_BOX_READ && i < gpu_box.ng; i++)
-		if ((int)gpu_box.g[i].fi != gpu_box.disp &&
-		    gpu_box.fn[gpu_box.g[i].fi].held &&
-		    (code = gpu_gate_alert(&gpu_box, i)) != 0)
+	for (i = 0; devs.box == GPU_BOX_READ && i < devs.ng; i++)
+		if ((int)devs.g[i].fi != devs.disp &&
+		    devs.fn[devs.g[i].fi].held &&
+		    (code = gpu_gate_alert(&devs, i)) != 0)
 			mon_async_raise(&monitor_alerts, code,
-			    alert_gpu_obj(gpu_box.fn[gpu_box.g[i].fi].addr, i),
+			    alert_gpu_obj(devs.fn[devs.g[i].fi].addr, i),
 			    NULL, (uint64_t)monitor_now_ms());
 }
 
 /* Each GPU's rows said, one line a path: what it can give a VM. */
 static void
-gpu_report_rows(const struct gpu_box *box)
+gpu_report_rows(const struct dev_box *box)
 {
-	const struct gpu_one	*g;
+	const struct dev_one	*g;
 	const struct gpu_row	*r;
 	size_t			 i, p;
 	int			 any, notrun;
@@ -2720,7 +2720,7 @@ gpu_report_rows(const struct gpu_box *box)
 
 /* Each hold and release read back and said; the functions held. */
 static int
-gpu_report(const char *sysroot, struct gpu_box *box, int released)
+gpu_report(const char *sysroot, struct dev_box *box, int released)
 {
 	struct gpu_fn	*fn = box->fn;
 	size_t		 i;
@@ -2775,7 +2775,7 @@ gpu_report(const char *sysroot, struct gpu_box *box, int released)
 int
 device_gpu_hold(const char *sysroot, const char *iomem, const char *cmdline)
 {
-	struct gpu_box	*box = &gpu_box;
+	struct dev_box	*box = &devs;
 	struct gpu_fn	*fn;
 	struct stat	 st;
 	char		 p[PATH_MAX];
@@ -2783,17 +2783,17 @@ device_gpu_hold(const char *sysroot, const char *iomem, const char *cmdline)
 	int		 found, released;
 	long long	 t0;
 
-	gpu_box_free(box);
+	dev_box_free(box);
 	box->box = GPU_BOX_NO_STUB;
 	if (snprintf(p, sizeof(p), "%s/bus/pci/drivers/pci-stub", sysroot) >=
 	    (int)sizeof(p) || stat(p, &st) != 0)
 		return (0);
-	if (gpu_box_read(sysroot, iomem, box) != 0) {
+	if (dev_box_read(sysroot, iomem, box) != 0) {
 		warn("gpu: the PCI devices");
 		return (-1);
 	}
 	t0 = monitor_now_ms();
-	gpu_box_facts(sysroot, cmdline, box);
+	dev_box_facts(sysroot, cmdline, box);
 	warnx("gpu: the fixed facts in %lld ms", monitor_now_ms() - t0);
 	fn = box->fn;
 	found = box->disp >= 0;
@@ -2806,7 +2806,7 @@ device_gpu_hold(const char *sysroot, const char *iomem, const char *cmdline)
 		if (gpu_is_gpu(&fn[i]) && (!found || fn[i].boot) &&
 		    strcmp(fn[i].drv, "pci-stub") == 0)
 			gpu_release_fn(sysroot, &fn[i]);
-	gpu_box_rows(box);
+	dev_box_rows(box);
 	return (gpu_report(sysroot, box, released));
 }
 
@@ -3251,9 +3251,9 @@ handle_gpu_status(int ctl_fd)
 {
 	struct helper_gpu_status	s;
 
-	gpu_status_pack(&gpu_box, &s);
-	gpu_status_ats("/sys", &gpu_box, mon_scrub_resetting(&monitor_scrub,
-	    &gpu_box), &s);
+	gpu_status_pack(&devs, &s);
+	gpu_status_ats("/sys", &devs, mon_scrub_resetting(&monitor_scrub,
+	    &devs), &s);
 	/* This boot's hangs, and the shared paths' state, the trip first. */
 	s.hangs = monitor_hang_book;
 	if (monitor_hang_trip.tripped)
@@ -4483,7 +4483,7 @@ static void
 monitor_scrub_alert(uint32_t code, size_t g)
 {
 	mon_async_raise(&monitor_alerts, code,
-	    alert_gpu_obj(gpu_box.fn[gpu_box.g[g].fi].addr, g), NULL,
+	    alert_gpu_obj(devs.fn[devs.g[g].fi].addr, g), NULL,
 	    (uint64_t)monitor_now_ms());
 }
 
@@ -4659,7 +4659,7 @@ handle_gpu_approve(int ctl_fd)
 	}
 	body.addr[sizeof(body.addr) - 1] = '\0';
 	status = gpu_addr_ok(body.addr) ? mon_scrub_approve(&monitor_scrub,
-	    &gpu_box, body.addr, (uint64_t)time(NULL)) : HELPER_APPROVE_NONE;
+	    &devs, body.addr, (uint64_t)time(NULL)) : HELPER_APPROVE_NONE;
 	if (status != HELPER_APPROVE_OK)
 		warnx("gpu: %s: %s", body.addr, gpu_approve_words(status));
 	return (send_status(ctl_fd, status));
@@ -4676,18 +4676,18 @@ static char	monitor_vm_fns[MON_SCRUB_FNS * MON_SCRUB_ADDR];
 static void
 monitor_vm_no_gpu(const char *vm)
 {
-	const struct gpu_one	*o;
+	const struct dev_one	*o;
 	char			 w[160];
 	size_t			 g;
 
-	for (g = 0; g < gpu_box.ng; g++) {
-		if (!mon_scrub_cycles(&gpu_box, g))
+	for (g = 0; g < devs.ng; g++) {
+		if (!mon_scrub_cycles(&devs, g))
 			continue;
-		o = &gpu_box.g[g];
+		o = &devs.g[g];
 		if (o->hand == GPU_HAND_HELD)
 			continue;
 		gpu_hand_line(o, w, sizeof(w));
-		warnx("gpu: %s: %s %s%s%s", vm, gpu_box.fn[o->fi].addr,
+		warnx("gpu: %s: %s %s%s%s", vm, devs.fn[o->fi].addr,
 		    o->hand == GPU_HAND_IN_USE ? "" : "not ready (", w,
 		    o->hand == GPU_HAND_IN_USE ? "" : ")");
 		return;
@@ -4708,7 +4708,7 @@ monitor_vm_whole(struct session_config *cfg, struct gpu_pick *pick,
     int *given)
 {
 	struct gpu_vm	 vm;
-	struct gpu_one	*o;
+	struct dev_one	*o;
 	const char	*addr;
 	char		 line[GPU_VMM_LINE_MAX + GPU_TOPO_LINE];
 	uint32_t	 code = 0;
@@ -4716,13 +4716,13 @@ monitor_vm_whole(struct session_config *cfg, struct gpu_pick *pick,
 
 	*given = -1;
 	pick->path = GPU_NONE;
-	if ((g = gpu_name(&gpu_box, GPU_ROLE_GUEST)) < 0) {
+	if ((g = gpu_name(&devs, GPU_ROLE_GUEST)) < 0) {
 		monitor_vm_no_gpu(cfg->name);
 		return;
 	}
-	o = &gpu_box.g[g];
-	addr = gpu_box.fn[o->fi].addr;
-	gpu_gate("/sys", &gpu_box, (size_t)g, GPU_EXPECT_VFIO);
+	o = &devs.g[g];
+	addr = devs.fn[o->fi].addr;
+	gpu_gate("/sys", &devs, (size_t)g, GPU_EXPECT_VFIO);
 	if (o->fails != 0) {
 		(void)snprintf(line, sizeof(line), "gpu: %s: %s: the gate at "
 		    "its start: %u: %s%s%s; held for the boot", cfg->name,
@@ -4730,7 +4730,7 @@ monitor_vm_whole(struct session_config *cfg, struct gpu_pick *pick,
 		    o->why7 == GPU_WHY7_TOPOLOGY ? ", " : "",
 		    o->why7 == GPU_WHY7_TOPOLOGY ? o->topo : "");
 		code = ALERT_GPU_CHECK(o->first);
-		mon_scrub_end(&gpu_box, (size_t)g, o->why7 ==
+		mon_scrub_end(&devs, (size_t)g, o->why7 ==
 		    GPU_WHY7_TOPOLOGY ? GPU_HELD_TOPOLOGY : GPU_HELD_GATE,
 		    o->first, 0);
 		goto said;
@@ -4738,7 +4738,7 @@ monitor_vm_whole(struct session_config *cfg, struct gpu_pick *pick,
 	vm.gpu = addr;
 	vm.nctx = 0;
 	vm.gfxvm = 0;
-	gpu_tree(&gpu_box, &vm, &o->hand_at, pick);
+	gpu_tree(&devs, &vm, &o->hand_at, pick);
 	if (pick->path != GPU_VFIO) {
 		n = pick->fell & 0x0f;
 		if (pick->fell & GPU_FELL_UNPROVEN)
@@ -4753,7 +4753,7 @@ monitor_vm_whole(struct session_config *cfg, struct gpu_pick *pick,
 		pick->path = GPU_NONE;
 		goto said;
 	}
-	if (mon_scrub_give(&monitor_scrub, &gpu_box, (size_t)g, cfg->name,
+	if (mon_scrub_give(&monitor_scrub, &devs, (size_t)g, cfg->name,
 	    (uint64_t)time(NULL), &c, &gr, monitor_vm_fns,
 	    sizeof(monitor_vm_fns)) != 0) {
 		warnx("gpu: %s: %s not given: not ready", cfg->name, addr);
@@ -4789,9 +4789,9 @@ monitor_vm_gpu_end(struct monitor_session *ms, int status)
 	g = (size_t)ms->gpu - 1;
 	if (status != -1)
 		why = mon_scrub_end_why(status, &check, &alert);
-	mon_scrub_end(&gpu_box, g, why, check, alert);
+	mon_scrub_end(&devs, g, why, check, alert);
 	warnx("gpu: %s: %s back: the hold next%s", ms->name,
-	    gpu_box.fn[gpu_box.g[g].fi].addr,
+	    devs.fn[devs.g[g].fi].addr,
 	    why != GPU_HELD_NONE ? ", then held for the boot" : "");
 	ms->gpu = 0;
 	ms->gpu_destroy = ms->gpu_sig = 0;
@@ -4887,7 +4887,7 @@ monitor_vm_gpu(struct session_config *cfg, char *line, size_t len,
 			    "mesa: no native context", line);
 		else if (cfg->vfio_group > 0)
 			(void)session_gpufw_open(root, cfg, *given >= 0 ?
-			    gpu_fw_family(&gpu_box, (size_t)*given) : NULL,
+			    gpu_fw_family(&devs, (size_t)*given) : NULL,
 			    why, sizeof(why));
 		else
 			vm.nctx = session_nctx_open(root, cfg, why,
@@ -4896,7 +4896,7 @@ monitor_vm_gpu(struct session_config *cfg, char *line, size_t len,
 	if (why[0] != '\0')
 		warnx("session %s: %s", cfg->name, why);
 	if (*given < 0)
-		gpu_tree(device_gpu_box(), &vm, NULL, &pick);
+		gpu_tree(device_box(), &vm, NULL, &pick);
 	/*
 	 * The shared paths only with the gate and no trip
 	 * (doc/design-gpu-blame.md, "Turning the shared paths on"): the
@@ -4912,7 +4912,7 @@ monitor_vm_gpu(struct session_config *cfg, char *line, size_t len,
 	if (code == 0 && pick.path == GPU_GFXVM &&
 	    (*gfxvm = mon_gfxvm_free(&monitor_gfxvm)) != 0) {
 		vm.gfxvm = 0;
-		gpu_tree(device_gpu_box(), &vm, NULL, &pick);
+		gpu_tree(device_box(), &vm, NULL, &pick);
 		pick.fell = 0;
 		(void)gpu_vmm_path(&pick, cfg->name, shared, fallback, fline,
 		    sizeof(fline));
@@ -4945,7 +4945,7 @@ monitor_vm_gpu(struct session_config *cfg, char *line, size_t len,
 static void
 monitor_gfx_node(struct mon_gfx_gpu *gpu, char *node, size_t len)
 {
-	const struct gpu_box	*box = device_gpu_box();
+	const struct dev_box	*box = device_box();
 	struct stat		 st;
 
 	gpu->daemon = NULL;
@@ -7219,7 +7219,7 @@ monitor_gfxvm_tick(void)
 	if (mon_gfxvm_end_due(&monitor_gfxvm))
 		monitor_gfxvm_end("no slot left in it");
 	allowed = !monitor_quit && monitor_hang_gate_ok &&
-	    !monitor_hang_trip.tripped && gpu_gfxvm_allowed(&gpu_box);
+	    !monitor_hang_trip.tripped && gpu_gfxvm_allowed(&devs);
 	if (mon_gfxvm_due_ms(&monitor_gfxvm, allowed, now) == 0)
 		monitor_gfxvm_start(now);
 	due = mon_gfxvm_due_ms(&monitor_gfxvm, allowed, now);
@@ -7393,7 +7393,7 @@ monitor_screen_tick(void)
 		monitor_gfx_node(&gpu, node, sizeof(node));
 		render = gpu.minor >= 0;
 	}
-	off = mon_screen_off(device_gpu_box(), render, monitor_hang_gate_ok,
+	off = mon_screen_off(device_box(), render, monitor_hang_gate_ok,
 	    monitor_hang_book.why, monitor_hang_trip.tripped, why,
 	    sizeof(why));
 	/*
@@ -7542,7 +7542,7 @@ monitor_hang_gate(void)
 	else if (uname(&u) != 0)
 		(void)strlcpy(monitor_hang_book.why, "the kernel's release is "
 		    "not read", sizeof(monitor_hang_book.why));
-	else if (gpu_hang_gate("/sys", "/proc", u.release, &gpu_box,
+	else if (gpu_hang_gate("/sys", "/proc", u.release, &devs,
 	    monitor_hang_book.why, sizeof(monitor_hang_book.why))) {
 		monitor_hang_gate_ok = 1;
 		return;
@@ -7766,10 +7766,10 @@ monitor_hang_rec(const char *buf, size_t len, void *arg)
 
 	(void)arg;
 	/* A user's record, skipped before any parse. */
-	if (!mon_hang_kernel(buf, len) || gpu_box.box != GPU_BOX_READ ||
-	    gpu_box.disp < 0)
+	if (!mon_hang_kernel(buf, len) || devs.box != GPU_BOX_READ ||
+	    devs.disp < 0)
 		return;
-	d = &gpu_box.fn[gpu_box.disp];
+	d = &devs.fn[devs.disp];
 	if (mon_hang_parse(buf, len, d->addr, d->drv, &r) == MON_HANG_NONE)
 		return;
 	if (r.kind == MON_HANG_BAD)
@@ -8165,7 +8165,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		monitor_vm_gpu_kills();
 		/* The hand-off: one at a time, after the gate, never waited. */
 		hand_wait = monitor_quit ? mon_scrub_step(&monitor_scrub, 0) :
-		    mon_scrub_tick(&monitor_scrub, &gpu_box, 0);
+		    mon_scrub_tick(&monitor_scrub, &devs, 0);
 		if (hand_wait < trunk_wait)
 			trunk_wait = hand_wait;
 		/* The gfx VM: its DELs, its end, its start (mon_gfxvm.h). */

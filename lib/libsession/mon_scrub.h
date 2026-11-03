@@ -116,7 +116,7 @@ struct mon_scrub {
 	const char		*sysroot;	/* /sys */
 	const char		*dev;		/* /dev */
 	int			 phase;		/* MON_SCRUB_* */
-	struct gpu_one		*o;		/* the GPU's state */
+	struct dev_one		*o;		/* the GPU's state */
 	size_t			 g;		/* its index, for its alert */
 	struct mon_scrub_job	 job;
 	char			 fns[MON_SCRUB_FNS * MON_SCRUB_ADDR];
@@ -152,21 +152,21 @@ int	mon_scrub_hand_ok(uint8_t state, int guest);
  * guest cannot be told.  So a GPU in use counts unless <sysroot>/power/
  * mem_sleep has s2idle selected.
  */
-int	mon_scrub_sleep_kills(const struct gpu_box *, const char *sysroot);
+int	mon_scrub_sleep_kills(const struct dev_box *, const char *sysroot);
 
 /*
  * Whether GPU g goes round the cycle at all: held, its gate run at boot
  * with no check failed, its VFIO row allowed, not the display GPU.  1 or
  * 0; 0 on a box not read.
  */
-int	mon_scrub_cycles(const struct gpu_box *, size_t g);
+int	mon_scrub_cycles(const struct dev_box *, size_t g);
 
 /*
  * The GPU the cycle takes next: held, its gate run at boot with no check
  * failed, its VFIO row allowed, to check, or its guest ended; the first,
  * or -1.  None on a box not read.
  */
-int	mon_scrub_pick(const struct gpu_box *);
+int	mon_scrub_pick(const struct dev_box *);
 
 /*
  * The box's GPUs a reset may hold, bit g each: the one a take, probe or
@@ -174,14 +174,14 @@ int	mon_scrub_pick(const struct gpu_box *);
  * close resets it).  A config read of one waits for the reset's end.
  */
 uint32_t	mon_scrub_resetting(const struct mon_scrub *,
-		    const struct gpu_box *);
+		    const struct dev_box *);
 
 /*
  * GPU g's hand-off from the box: its card's functions as held, its
  * group, its reset.  0, or -1 (too many functions, no
  * group).
  */
-int	mon_scrub_job_of(const struct gpu_box *, size_t g,
+int	mon_scrub_job_of(const struct dev_box *, size_t g,
 	    struct mon_scrub_job *);
 
 /*
@@ -190,7 +190,7 @@ int	mon_scrub_job_of(const struct gpu_box *, size_t g,
  * check.
  */
 int	mon_scrub_start(struct mon_scrub *, const struct mon_scrub_job *,
-	    struct gpu_one *o, size_t g);
+	    struct dev_one *o, size_t g);
 
 /*
  * A pass of the loop: what the child's end has, ch 1 when the poll found
@@ -200,7 +200,7 @@ int	mon_scrub_start(struct mon_scrub *, const struct mon_scrub_job *,
 int	mon_scrub_step(struct mon_scrub *, int ch);
 
 /* At the loop's pass: start the next GPU of box if idle, then step. */
-int	mon_scrub_tick(struct mon_scrub *, struct gpu_box *, int ch);
+int	mon_scrub_tick(struct mon_scrub *, struct dev_box *, int ch);
 
 /* A child reaped: 1 when it was the hand-off's (the VMM, a child). */
 int	mon_scrub_reaped(struct mon_scrub *, pid_t, int status);
@@ -218,7 +218,7 @@ void	mon_scrub_stop(struct mon_scrub *);
  * by vm, its note (ops->note) with vm's name and now (s since 1970).
  * 0, or -1 when g is not ready or fns has no room, nothing moved.
  */
-int	mon_scrub_give(struct mon_scrub *, struct gpu_box *box, size_t g,
+int	mon_scrub_give(struct mon_scrub *, struct dev_box *box, size_t g,
 	    const char *vm, uint64_t now, int *container, int *group,
 	    char *fns, size_t len);
 
@@ -229,7 +229,7 @@ int	mon_scrub_give(struct mon_scrub *, struct gpu_box *box, size_t g,
  * monitor still held them, closed; the cycle's tick runs its hold, then
  * holds it for the rest of the boot, used, or for why.
  */
-void	mon_scrub_end(struct gpu_box *box, size_t g, int why, int check,
+void	mon_scrub_end(struct dev_box *box, size_t g, int why, int check,
 	    uint32_t alert);
 
 /*
@@ -247,7 +247,7 @@ int	mon_scrub_end_why(int status, int *check, uint32_t *alert);
  * ops->record; then "to check", whose probe finds the record.  A ROM changed after a guest is refused in this boot.
  * HELPER_APPROVE_OK, or the refusal (helper.h HELPER_APPROVE_*).
  */
-int	mon_scrub_approve(struct mon_scrub *, struct gpu_box *box,
+int	mon_scrub_approve(struct mon_scrub *, struct dev_box *box,
 	    const char *addr, uint64_t now);
 
 #endif /* _SESSION_MON_SCRUB_H_ */

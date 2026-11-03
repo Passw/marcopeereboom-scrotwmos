@@ -748,7 +748,7 @@ drive(struct mon_scrub *s)
 }
 
 static struct mon_scrub_job	job;
-static struct gpu_one		one;
+static struct dev_one		one;
 
 /* A job of the fake card: both functions, FLR, the test's row. */
 static void
@@ -799,7 +799,7 @@ drv_of(const char *addr)
 	return (d);
 }
 
-static void	box_of(struct gpu_box *, struct gpu_fn *, size_t);
+static void	box_of(struct dev_box *, struct gpu_fn *, size_t);
 
 static void
 test_routine(void)
@@ -912,7 +912,7 @@ test_routine(void)
 
 	/* The next GPU's run carries nothing of this one's. */
 	{
-		struct gpu_box	box;
+		struct dev_box	box;
 		struct gpu_fn	fn[1];
 
 		box_of(&box, fn, 1);
@@ -1109,7 +1109,7 @@ test_probe(void)
 
 /* A box of n held GPUs on the Ada's row, the gate passed. */
 static void
-box_of(struct gpu_box *box, struct gpu_fn *fn, size_t n)
+box_of(struct dev_box *box, struct gpu_fn *fn, size_t n)
 {
 	size_t	i, r;
 
@@ -1144,7 +1144,7 @@ box_of(struct gpu_box *box, struct gpu_fn *fn, size_t n)
 }
 
 /* The fake card as the monitor's box holds it, its GPU ready. */
-static struct gpu_box	hbox;
+static struct dev_box	hbox;
 static struct gpu_fn	hfn[3];
 
 /*
@@ -1539,11 +1539,11 @@ test_hand(void)
 static void
 test_pick(void)
 {
-	struct gpu_box		box;
+	struct dev_box		box;
 	struct gpu_fn		fn[3];
 	struct mon_scrub_job	j;
 	struct mon_scrub	s;
-	struct gpu_one		o;
+	struct dev_one		o;
 
 	printf("which GPU, and who may have it:\n");
 	faults_off();

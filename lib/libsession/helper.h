@@ -703,7 +703,7 @@ _Static_assert(sizeof(struct helper_fw_status) ==
  * gfx VM (Venus) and VFIO; paths is the set of paths some VM could get on
  * the GPU.
  */
-#define HELPER_GPUS		16	/* gpu.h GPU_MAX: every GPU kept */
+#define HELPER_GPUS		16	/* gpu.h DEV_MAX: every GPU kept */
 #define HELPER_GPU_PATHS	3	/* row[]: NCTX, GFXVM, VFIO */
 #define HELPER_GPU_ADDR		16
 #define HELPER_GPU_DRV		16

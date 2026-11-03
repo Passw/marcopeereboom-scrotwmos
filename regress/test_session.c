@@ -3447,7 +3447,7 @@ test_vm_gpu_gate(void)
 		{ "sys/bus/pci/devices/0000:00:02.0/drm/card0/dev", "226:0" },
 	};
 	static struct gpu_fn	fn;
-	static struct gpu_box	box;
+	static struct dev_box	box;
 	char			dir[] = "/tmp/test-gate.XXXXXX", sys[64];
 	char			proc[64], why[GPU_VMM_LINE_MAX];
 	char			path[PATH_MAX], cmd[PATH_MAX + 32];

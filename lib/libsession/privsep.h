@@ -378,8 +378,8 @@ int	device_shut(const char *sysroot);
 int	device_gpu_hold(const char *sysroot, const char *iomem,
 	    const char *cmdline);
 /* The box device_gpu_hold kept: GPU_BOX_NOT_PID1 until it runs. */
-struct gpu_box;
-const struct gpu_box	*device_gpu_box(void);
+struct dev_box;
+const struct dev_box	*device_box(void);
 /* The gate on each held GPU of that box, each said (privsep.c). */
 void	device_gpu_gate(const char *sysroot);
 int	device_accept(const char *sysroot, const char *port, uint32_t id,

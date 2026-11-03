@@ -600,16 +600,16 @@ static int	box_gpu;
 int
 plan_gpu(const char *sys)
 {
-	struct gpu_box	b;
+	struct dev_box	b;
 	size_t		g;
 	int		r = PLAN_GPU_NONE;
 
-	if (gpu_box_read(sys, NULL, &b) == 0 && b.box == GPU_BOX_READ)
+	if (dev_box_read(sys, NULL, &b) == 0 && b.box == GPU_BOX_READ)
 		for (g = 0; g < b.ng; g++)
 			if ((int)b.g[g].fi != b.disp && r != PLAN_GPU_NVIDIA)
 				r = b.fn[b.g[g].fi].vendor == PCI_VENDOR_NVIDIA ?
 				    PLAN_GPU_NVIDIA : PLAN_GPU_OTHER;
-	gpu_box_free(&b);
+	dev_box_free(&b);
 	return (r);
 }
 

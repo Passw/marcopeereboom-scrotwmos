@@ -24,8 +24,8 @@
 #include "lib/libsession/alert.h"
 #include "lib/libsession/helper.h"
 
-_Static_assert(GPU_MAX <= ALERT_GPU_INDEX_MAX, "an alert names every GPU kept");
-_Static_assert(GPU_MAX == HELPER_GPUS, "GPU_STATUS carries every GPU kept");
+_Static_assert(DEV_MAX <= ALERT_GPU_INDEX_MAX, "an alert names every GPU kept");
+_Static_assert(DEV_MAX == HELPER_GPUS, "GPU_STATUS carries every GPU kept");
 #include "lib/libsession/sysfs.h"
 
 #include <ctype.h>
@@ -496,14 +496,14 @@ gpu_row_match(const struct gpu_row *r, const struct gpu_fn *f, int where)
 	return (0);
 }
 
-/* Keep fn[i] as the box's next GPU, or count it past GPU_MAX. */
+/* Keep fn[i] as the box's next GPU, or count it past DEV_MAX. */
 static void
-gpu_box_keep(const char *sysroot, struct gpu_box *box, size_t i)
+dev_box_keep(const char *sysroot, struct dev_box *box, size_t i)
 {
-	struct gpu_one	*g;
+	struct dev_one	*g;
 	char		 dir[PATH_MAX], v[32];
 
-	if (box->ng == GPU_MAX) {
+	if (box->ng == DEV_MAX) {
 		box->more++;
 		return;
 	}
@@ -520,7 +520,7 @@ gpu_box_keep(const char *sysroot, struct gpu_box *box, size_t i)
 }
 
 int
-gpu_box_read(const char *sysroot, const char *iomem, struct gpu_box *box)
+dev_box_read(const char *sysroot, const char *iomem, struct dev_box *box)
 {
 	size_t	i;
 
@@ -533,21 +533,21 @@ gpu_box_read(const char *sysroot, const char *iomem, struct gpu_box *box)
 	box->disp = gpu_display(sysroot, iomem, box->fn, box->n);
 	box->box = box->disp >= 0 ? GPU_BOX_READ : GPU_BOX_NO_DISPLAY;
 	if (box->disp >= 0)
-		gpu_box_keep(sysroot, box, (size_t)box->disp);
+		dev_box_keep(sysroot, box, (size_t)box->disp);
 	for (i = 0; i < box->n; i++)
 		if ((gpu_is_gpu(&box->fn[i]) || gpu_is_net(&box->fn[i])) &&
 		    (int)i != box->disp)
-			gpu_box_keep(sysroot, box, i);
+			dev_box_keep(sysroot, box, i);
 	return (0);
 }
 
 void
-gpu_box_rows(struct gpu_box *box)
+dev_box_rows(struct dev_box *box)
 {
 	static const uint8_t	 path[GPU_PATHS] = {
 		GPU_NCTX, GPU_VENUS, GPU_VFIO, GPU_SRIOV, GPU_GFXVM
 	};
-	struct gpu_one		*g;
+	struct dev_one		*g;
 	const struct gpu_fn	*f;
 	size_t			 i, p, r;
 
@@ -570,7 +570,7 @@ gpu_box_rows(struct gpu_box *box)
 }
 
 void
-gpu_box_free(struct gpu_box *box)
+dev_box_free(struct dev_box *box)
 {
 	free(box->fn);
 	memset(box, 0, sizeof(*box));
@@ -591,7 +591,7 @@ gpu_low_bit(uint16_t m)
 
 /* Whether path p of g has an allowed row. */
 static const struct gpu_row *
-gpu_allowed(const struct gpu_one *g, uint8_t p)
+gpu_allowed(const struct dev_one *g, uint8_t p)
 {
 	int			 s = gpu_path_slot(p);
 	const struct gpu_row	*r = s >= 0 ? g->row[s] : NULL;
@@ -600,7 +600,7 @@ gpu_allowed(const struct gpu_one *g, uint8_t p)
 }
 
 const char *
-gpu_fw_family(const struct gpu_box *box, size_t g)
+gpu_fw_family(const struct dev_box *box, size_t g)
 {
 	const struct gpu_row	*r;
 
@@ -612,10 +612,10 @@ gpu_fw_family(const struct gpu_box *box, size_t g)
 
 /* The named GPU: given whole, or why not (pick->fell). */
 static void
-gpu_tree_named(const struct gpu_box *box, const char *name,
+gpu_tree_named(const struct dev_box *box, const char *name,
     const struct gpu_attach *at, struct gpu_pick *pick)
 {
-	const struct gpu_one	*g = NULL;
+	const struct dev_one	*g = NULL;
 	const struct gpu_row	*r;
 	uint16_t		 bad, open;
 	size_t			 i;
@@ -672,7 +672,7 @@ gpu_dmar_flags(const char *sysroot)
 }
 
 int
-gpu_name(const struct gpu_box *box, int role)
+gpu_name(const struct dev_box *box, int role)
 {
 	size_t	g;
 
@@ -685,10 +685,10 @@ gpu_name(const struct gpu_box *box, int role)
 }
 
 void
-gpu_tree(const struct gpu_box *box, const struct gpu_vm *vm,
+gpu_tree(const struct dev_box *box, const struct gpu_vm *vm,
     const struct gpu_attach *at, struct gpu_pick *pick)
 {
-	const struct gpu_one	*disp = NULL;
+	const struct dev_one	*disp = NULL;
 	size_t			 i;
 
 	memset(pick, 0, sizeof(*pick));
@@ -725,7 +725,7 @@ gpu_tree(const struct gpu_box *box, const struct gpu_vm *vm,
 }
 
 int
-gpu_gfxvm_allowed(const struct gpu_box *box)
+gpu_gfxvm_allowed(const struct dev_box *box)
 {
 	size_t	i;
 
@@ -1026,7 +1026,7 @@ gpu_members(const char *sysroot, int grp, struct gpu_facts *fa)
 
 /* Whether f is in gf's IOMMU group, its class read, and not a port. */
 static int
-gpu_group_fn(const struct gpu_fn *gf, const struct gpu_fn *f)
+dev_group_fn(const struct gpu_fn *gf, const struct gpu_fn *f)
 {
 	return (gf->group >= 0 && f->group == gf->group && f->cls_ok &&
 	    (f->cls >> 8) != PCI_CLASS_BRIDGE_PCI);
@@ -1038,7 +1038,7 @@ gpu_group_fn(const struct gpu_fn *gf, const struct gpu_fn *f)
  * from config space before the hold, as the kernel enumerated them.
  */
 static void
-gpu_card_ats(const char *sysroot, const struct gpu_box *box, size_t g,
+gpu_card_ats(const char *sysroot, const struct dev_box *box, size_t g,
     struct gpu_facts *fa)
 {
 	const struct gpu_fn	*gf = &box->fn[box->g[g].fi], *f;
@@ -1047,7 +1047,7 @@ gpu_card_ats(const char *sysroot, const struct gpu_box *box, size_t g,
 
 	for (j = 0; j < box->n; j++) {
 		f = &box->fn[j];
-		if (!gpu_of_card(box, g, j) && !gpu_group_fn(gf, f))
+		if (!dev_of_unit(box, g, j) && !dev_group_fn(gf, f))
 			continue;
 		fa->ats |= snprintf(p, sizeof(p),
 		    "%s/bus/pci/devices/%s/config", sysroot, f->addr) >=
@@ -1057,7 +1057,7 @@ gpu_card_ats(const char *sysroot, const struct gpu_box *box, size_t g,
 }
 
 void
-gpu_box_facts(const char *sysroot, const char *cmdline, struct gpu_box *box)
+dev_box_facts(const char *sysroot, const char *cmdline, struct dev_box *box)
 {
 	struct gpu_facts	*fa;
 	struct gpu_bridge	*br;
@@ -1105,7 +1105,7 @@ gpu_box_facts(const char *sysroot, const char *cmdline, struct gpu_box *box)
 }
 
 int
-gpu_of_card(const struct gpu_box *box, size_t g, size_t j)
+dev_of_unit(const struct dev_box *box, size_t g, size_t j)
 {
 	const struct gpu_fn	*gf = &box->fn[box->g[g].fi];
 	const struct gpu_fn	*f = &box->fn[j];
@@ -1113,7 +1113,7 @@ gpu_of_card(const struct gpu_box *box, size_t g, size_t j)
 	if (j == box->g[g].fi)
 		return (1);
 	if (gpu_is_net(gf))
-		return (gpu_group_fn(gf, f));
+		return (dev_group_fn(gf, f));
 	return (gpu_same_slot(gf->addr, f->addr) && !gpu_is_gpu(f) &&
 	    gpu_is_card_fn(gf, f));
 }
@@ -1140,12 +1140,12 @@ gpu_held_now(const char *sysroot, const struct gpu_fn *fj, int expect)
 
 /* 1: the GPU and each function of its card held, as expected. */
 static int
-gpu_check_held(const char *sysroot, const struct gpu_box *box, size_t g)
+gpu_check_held(const char *sysroot, const struct dev_box *box, size_t g)
 {
 	size_t	j;
 
 	for (j = 0; j < box->n; j++)
-		if (gpu_of_card(box, g, j) && !gpu_held_now(sysroot,
+		if (dev_of_unit(box, g, j) && !gpu_held_now(sysroot,
 		    &box->fn[j], box->g[g].expect))
 			return (GPU_FAIL);
 	return (GPU_PASS);
@@ -1153,7 +1153,7 @@ gpu_check_held(const char *sysroot, const struct gpu_box *box, size_t g)
 
 /* 2: its group translates addresses, strictly: DMA, not DMA-FQ. */
 static int
-gpu_check_translate(const char *sysroot, const struct gpu_box *box,
+gpu_check_translate(const char *sysroot, const struct dev_box *box,
     size_t g)
 {
 	char	dir[PATH_MAX], v[32];
@@ -1168,7 +1168,7 @@ gpu_check_translate(const char *sysroot, const struct gpu_box *box,
 
 /* 3: interrupts fenced: remapping live, unsafe interrupts not allowed. */
 static int
-gpu_check_irq(const char *sysroot, const struct gpu_box *box, size_t g)
+gpu_check_irq(const char *sysroot, const struct dev_box *box, size_t g)
 {
 	char	dir[PATH_MAX], v[8];
 
@@ -1184,7 +1184,7 @@ gpu_check_irq(const char *sysroot, const struct gpu_box *box, size_t g)
 
 /* 4: no direct region in its group, relaxable or not. */
 static int
-gpu_check_direct(const char *sysroot, const struct gpu_box *box, size_t g)
+gpu_check_direct(const char *sysroot, const struct dev_box *box, size_t g)
 {
 	return (box->g[g].facts.direct ? GPU_FAIL : GPU_PASS);
 }
@@ -1214,14 +1214,14 @@ gpu_flr(const char *sysroot, const char *addr)
  * otherwise unproven until the kernel's hot-reset probe answers.
  */
 static int
-gpu_check_reset(const char *sysroot, const struct gpu_box *box, size_t g)
+gpu_check_reset(const char *sysroot, const struct dev_box *box, size_t g)
 {
 	const struct gpu_fn	*gf = &box->fn[box->g[g].fi];
 	size_t			 j;
 	int			 flr = 1;
 
 	for (j = 0; j < box->n; j++)
-		if (gpu_of_card(box, g, j) && gpu_flr(sysroot,
+		if (dev_of_unit(box, g, j) && gpu_flr(sysroot,
 		    box->fn[j].addr) == NULL)
 			flr = 0;
 	if (flr)
@@ -1231,14 +1231,14 @@ gpu_check_reset(const char *sysroot, const struct gpu_box *box, size_t g)
 	for (j = 0; j < box->n; j++)
 		if ((box->fn[j].parent == gf->parent ||
 		    box->fn[j].parent == GPU_PARENT_UNKNOWN) &&
-		    !gpu_of_card(box, g, j))
+		    !dev_of_unit(box, g, j))
 			return (GPU_FAIL);
 	return (GPU_UNPROVEN);
 }
 
 /* 6: fixed in place: not removable, no hot-plug or Thunderbolt bridge. */
 static int
-gpu_check_fixed(const char *sysroot, const struct gpu_box *box, size_t g)
+gpu_check_fixed(const char *sysroot, const struct dev_box *box, size_t g)
 {
 	return (box->g[g].where == GPU_EXTERNAL || box->g[g].facts.cfg != 0 ?
 	    GPU_FAIL : GPU_PASS);
@@ -1246,13 +1246,13 @@ gpu_check_fixed(const char *sysroot, const struct gpu_box *box, size_t g)
 
 /* Whether fn[j] may share GPU g's group: its card held, or a port. */
 static int
-gpu_group_ok(const char *sysroot, const struct gpu_box *box, size_t g,
+gpu_group_ok(const char *sysroot, const struct dev_box *box, size_t g,
     size_t j)
 {
 	const struct gpu_fn	*f = &box->fn[j];
 	char			 drv[NAME_MAX + 1];
 
-	if (gpu_of_card(box, g, j))
+	if (dev_of_unit(box, g, j))
 		return (gpu_held_now(sysroot, f, box->g[g].expect));
 	if (!f->cls_ok || (f->cls >> 8) != PCI_CLASS_BRIDGE_PCI)
 		return (0);
@@ -1278,7 +1278,7 @@ gpu_was_member(const struct gpu_facts *fa, const char *name)
  * boot's.  0 the same; -1 with the item, at boot and now, in why.
  */
 static int
-gpu_topology(const char *sysroot, const struct gpu_box *box, size_t g,
+gpu_topology(const char *sysroot, const struct dev_box *box, size_t g,
     char *why, size_t len)
 {
 	const struct gpu_fn	*gf = &box->fn[box->g[g].fi];
@@ -1379,7 +1379,7 @@ gpu_topology(const char *sysroot, const struct gpu_box *box, size_t g,
  * card's, held, or a port; each function in its slot its card's, held.
  */
 static int
-gpu_check_group(const char *sysroot, const struct gpu_box *box, size_t g)
+gpu_check_group(const char *sysroot, const struct dev_box *box, size_t g)
 {
 	const struct gpu_fn	*gf = &box->fn[box->g[g].fi];
 	struct dirent		*de;
@@ -1392,7 +1392,7 @@ gpu_check_group(const char *sysroot, const struct gpu_box *box, size_t g)
 		return (GPU_FAIL);
 	for (j = 0; j < box->n && ok; j++)
 		if (gpu_same_slot(gf->addr, box->fn[j].addr))
-			ok = gpu_of_card(box, g, j) &&
+			ok = dev_of_unit(box, g, j) &&
 			    gpu_held_now(sysroot, &box->fn[j],
 			    box->g[g].expect);
 	if (!ok || gf->group < 0 || snprintf(dir, sizeof(dir),
@@ -1418,7 +1418,7 @@ gpu_check_group(const char *sysroot, const struct gpu_box *box, size_t g)
  * did not read fails.
  */
 static int
-gpu_check_ats(const char *sysroot, const struct gpu_box *box, size_t g)
+gpu_check_ats(const char *sysroot, const struct dev_box *box, size_t g)
 {
 	return (box->noats || box->g[g].facts.ats == 0 ? GPU_PASS : GPU_FAIL);
 }
@@ -1442,9 +1442,9 @@ const struct gpu_check	gpu_checks[] = {
 const size_t	gpu_nchecks = NITEMS(gpu_checks);
 
 void
-gpu_gate(const char *sysroot, struct gpu_box *box, size_t g, int expect)
+gpu_gate(const char *sysroot, struct dev_box *box, size_t g, int expect)
 {
-	struct gpu_one	*o = &box->g[g];
+	struct dev_one	*o = &box->g[g];
 	size_t		 i;
 	int		 r;
 
@@ -1483,9 +1483,9 @@ gpu_check_words(uint8_t code, uint8_t why7)
 }
 
 uint32_t
-gpu_gate_alert(const struct gpu_box *box, size_t g)
+gpu_gate_alert(const struct dev_box *box, size_t g)
 {
-	const struct gpu_one	*o = &box->g[g];
+	const struct dev_one	*o = &box->g[g];
 	const struct gpu_row	*r = o->row[gpu_path_slot(GPU_VFIO)];
 
 	if (o->first == 0 || o->first == GPU_GATE_NOT_RUN || r == NULL ||
@@ -1495,14 +1495,14 @@ gpu_gate_alert(const struct gpu_box *box, size_t g)
 }
 
 void
-gpu_box_rows_by_id(struct gpu_box *box)
+dev_box_rows_by_id(struct dev_box *box)
 {
 	size_t	i;
 
 	for (i = 0; i < box->ng; i++)
 		if ((int)box->g[i].fi != box->disp)
 			box->fn[box->g[i].fi].drv[0] = '\0';
-	gpu_box_rows(box);
+	dev_box_rows(box);
 }
 
 /* The path bits of row slot s of a helper_gpu (NCTX, GFXVM, VFIO). */
@@ -1552,7 +1552,7 @@ gpu_vmm_path(const struct gpu_pick *pick, const char *vm, int shared,
 
 /* The paths some VM could get on GPU g: the tree, asked for all. */
 static uint8_t
-gpu_status_paths(const struct gpu_box *box, size_t g)
+gpu_status_paths(const struct dev_box *box, size_t g)
 {
 	struct gpu_vm	vm;
 	struct gpu_pick	pk;
@@ -1581,10 +1581,10 @@ gpu_status_paths(const struct gpu_box *box, size_t g)
 }
 
 void
-gpu_status_pack(const struct gpu_box *box, struct helper_gpu_status *s)
+gpu_status_pack(const struct dev_box *box, struct helper_gpu_status *s)
 {
 	struct helper_gpu	*h;
-	const struct gpu_one	*o;
+	const struct dev_one	*o;
 	const struct gpu_fn	*f;
 	size_t			 i, p;
 	int			 slot;
@@ -1626,7 +1626,7 @@ gpu_status_pack(const struct gpu_box *box, struct helper_gpu_status *s)
 }
 
 void
-gpu_status_ats(const char *sysroot, struct gpu_box *box, uint32_t keep,
+gpu_status_ats(const char *sysroot, struct dev_box *box, uint32_t keep,
     struct helper_gpu_status *s)
 {
 	char		path[PATH_MAX];
@@ -1745,7 +1745,7 @@ hand_words(const struct hand_w *h, char *buf, size_t len)
 }
 
 void
-gpu_hand_line(const struct gpu_one *o, char *buf, size_t len)
+gpu_hand_line(const struct dev_one *o, char *buf, size_t len)
 {
 	struct hand_w	h;
 
@@ -2028,7 +2028,7 @@ gate_engines(const char *sysroot, const char *card, char *why, size_t len)
 
 int
 gpu_hang_gate(const char *sysroot, const char *proc, const char *release,
-    const struct gpu_box *box, char *why, size_t len)
+    const struct dev_box *box, char *why, size_t len)
 {
 	char		 dir[PATH_MAX], card[64], v[16];
 	const char	*drv;

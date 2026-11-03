@@ -178,7 +178,7 @@ static const struct mon_scrub_ops	hd_ops = {
 #define HD_GUEST_S	20
 #define HD_GUEST_RAM	(128ULL << 20)
 static int
-guest(struct mon_scrub *s, struct gpu_box *box, int busy, int *keep)
+guest(struct mon_scrub *s, struct dev_box *box, int busy, int *keep)
 {
 	struct session_config	 cfg;
 	struct gpu_pick		 pick;
@@ -373,9 +373,9 @@ int
 main(void)
 {
 	struct mon_scrub	 s;
-	struct gpu_box		*box;
+	struct dev_box		*box;
 	struct pollfd		 pfd;
-	const struct gpu_one	*o;
+	const struct dev_one	*o;
 	char			 leg[32], w[160];
 	time_t			 t0;
 	pid_t			 pid;
@@ -429,7 +429,7 @@ main(void)
 	 * The monitor's own box, which only PID 1's loop changes: this init
 	 * is that loop here, so it drives the cycle on it as the loop does.
 	 */
-	box = (struct gpu_box *)device_gpu_box();
+	box = (struct dev_box *)device_box();
 	/* The gate's alerts at boot, as the monitor's loop raises them. */
 	for (g = 0; box->box == GPU_BOX_READ && g < box->ng; g++)
 		if ((int)box->g[g].fi != box->disp &&

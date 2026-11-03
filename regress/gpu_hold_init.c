@@ -91,7 +91,7 @@ show(const char *when)
 
 /* GPU g's runtime power state into buf. */
 static void
-runtime(const struct gpu_box *b, size_t g, char *buf, size_t len)
+runtime(const struct dev_box *b, size_t g, char *buf, size_t len)
 {
 	char	p[512];
 
@@ -102,9 +102,9 @@ runtime(const struct gpu_box *b, size_t g, char *buf, size_t len)
 
 /* Each held GPU: its gate, its row and path, bridges and group. */
 static void
-gates(const struct gpu_box *b, char rt[][32])
+gates(const struct dev_box *b, char rt[][32])
 {
-	const struct gpu_one	*o;
+	const struct dev_one	*o;
 	const struct gpu_row	*r;
 	struct gpu_pick		 pk;
 	struct gpu_vm		 vm;
@@ -148,8 +148,8 @@ gates(const struct gpu_box *b, char rt[][32])
 int
 main(void)
 {
-	const struct gpu_box	*b;
-	char			 rt[GPU_MAX][32];
+	const struct dev_box	*b;
+	char			 rt[DEV_MAX][32];
 	size_t			 g;
 
 	(void)mount("proc", "/proc", "proc", 0, NULL);
@@ -159,8 +159,8 @@ main(void)
 	    "/proc/cmdline"));
 	(void)fflush(stdout);
 	show("after");
-	b = device_gpu_box();
-	for (g = 0; g < b->ng && g < GPU_MAX; g++)
+	b = device_box();
+	for (g = 0; g < b->ng && g < DEV_MAX; g++)
 		runtime(b, g, rt[g], sizeof(rt[g]));
 	device_gpu_gate("/sys");
 	gates(b, rt);

@@ -234,7 +234,7 @@
  * form's).
  */
 #define ALERT_GPU_OBJ_INDEX	0xffff0000U
-/* The most GPUs a box keeps (gpu.h GPU_MAX): the index form's bound. */
+/* The most GPUs a box keeps (gpu.h DEV_MAX): the index form's bound. */
 #define ALERT_GPU_INDEX_MAX	16
 
 struct alert_words {

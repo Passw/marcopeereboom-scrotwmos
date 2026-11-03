@@ -128,7 +128,7 @@ ctl_read(int fd, struct vgt_ctl *rec, int *nfd)
 
 /* A box of the display GPU alone, its gfx VM row r (NULL: the code's). */
 static void
-box_of(struct gpu_box *b, struct gpu_fn *fn, uint16_t device,
+box_of(struct dev_box *b, struct gpu_fn *fn, uint16_t device,
     const struct gpu_row *nctx, const struct gpu_row *venus,
     const struct gpu_row *gfxvm)
 {
@@ -147,7 +147,7 @@ box_of(struct gpu_box *b, struct gpu_fn *fn, uint16_t device,
 	b->box = GPU_BOX_READ;
 	b->ng = 1;
 	b->g[0].fi = 0;
-	gpu_box_rows(b);
+	dev_box_rows(b);
 	if (nctx != NULL || venus != NULL || gfxvm != NULL) {
 		b->g[0].row[gpu_path_slot(GPU_NCTX)] = nctx;
 		b->g[0].row[gpu_path_slot(GPU_VENUS)] = venus;
@@ -162,7 +162,7 @@ test_tree(void)
 					    .gpu = "test", .why = "test" };
 	static const struct gpu_row	off = { .state = GPU_UNMEASURED,
 					    .gpu = "test", .why = "test" };
-	struct gpu_box			b;
+	struct dev_box			b;
 	struct gpu_fn			fn;
 	struct gpu_vm			vm = { NULL, 0, 0 };
 	struct gpu_pick			p;

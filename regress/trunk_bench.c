@@ -399,7 +399,7 @@ start_mon(const char *vpath)
 {
 	struct session_config	cfg;
 	struct mon_gfx_gpu	gpu;
-	struct gpu_box		b;
+	struct dev_box		b;
 	struct gpu_fn		fn;
 	struct gpu_row		on;
 	struct gpu_vm		vm;

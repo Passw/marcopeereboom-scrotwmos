@@ -61,10 +61,10 @@ mon_screen_init(struct mon_screen *s)
 }
 
 uint32_t
-mon_screen_off(const struct gpu_box *box, int render, int gate_ok,
+mon_screen_off(const struct dev_box *box, int render, int gate_ok,
     const char *gate_why, int tripped, char *why, size_t len)
 {
-	const struct gpu_one	*disp = NULL;
+	const struct dev_one	*disp = NULL;
 	size_t			 i;
 	int			 slot;
 

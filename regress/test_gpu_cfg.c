@@ -251,7 +251,7 @@ cmdline_legs(void)
 static void
 status_legs(void)
 {
-	static struct gpu_box		box;
+	static struct dev_box		box;
 	static struct helper_gpu_status	s;
 	static const char		*sub[] = { "bus", "bus/pci",
 					    "bus/pci/devices",

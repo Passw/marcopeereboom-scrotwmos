@@ -3557,16 +3557,16 @@ gpu_cases(void)
 	    "no display GPU: nothing held");
 	ASSERT_STR(pci_got(r, "0000:01:00.0", "driver_override"), "",
 	    "no display GPU: none held");
-	ASSERT(device_gpu_box()->box == GPU_BOX_NO_DISPLAY,
+	ASSERT(device_box()->box == GPU_BOX_NO_DISPLAY,
 	    "no display GPU: the kept box says so");
 	vm.gpu = "0000:01:00.0";
 	vm.nctx = 1;
 	vm.gfxvm = 0;
-	gpu_tree(device_gpu_box(), &vm, NULL, &pk);
+	gpu_tree(device_box(), &vm, NULL, &pk);
 	ASSERT(pk.path == GPU_NONE && pk.fell == GPU_FELL_NO_BOX,
 	    "no display GPU: a named GPU gets none");
 	vm.gpu = NULL;
-	gpu_tree(device_gpu_box(), &vm, NULL, &pk);
+	gpu_tree(device_box(), &vm, NULL, &pk);
 	ASSERT(pk.path == GPU_NONE, "no display GPU: a VM gets none");
 	PASS("gpu: no display GPU found, nothing held");
 
@@ -3758,7 +3758,7 @@ mem_fn(struct gpu_fn *f, const char *addr, unsigned int vendor,
 
 /* A box in memory over fn[n], disp its display (-1 none), rows matched. */
 static void
-mem_box(struct gpu_box *b, struct gpu_fn *fn, size_t n, int disp)
+mem_box(struct dev_box *b, struct gpu_fn *fn, size_t n, int disp)
 {
 	size_t	i;
 
@@ -3767,24 +3767,24 @@ mem_box(struct gpu_box *b, struct gpu_fn *fn, size_t n, int disp)
 	b->n = n;
 	b->disp = disp;
 	b->box = disp >= 0 ? GPU_BOX_READ : GPU_BOX_NO_DISPLAY;
-	for (i = 0; i < n && b->ng < GPU_MAX; i++)
+	for (i = 0; i < n && b->ng < DEV_MAX; i++)
 		if (gpu_is_gpu(&fn[i]) || gpu_is_net(&fn[i])) {
 			b->g[b->ng].fi = i;
 			b->g[b->ng++].first = GPU_GATE_NOT_RUN;
 		}
-	gpu_box_rows(b);
+	dev_box_rows(b);
 }
 
 /* g's row for path p, NULL for none. */
 static const struct gpu_row *
-row_of(const struct gpu_box *b, size_t g, uint8_t p)
+row_of(const struct dev_box *b, size_t g, uint8_t p)
 {
 	return (b->g[g].row[gpu_path_slot(p)]);
 }
 
 /* The tree's pick for one VM: name (NULL for none), nctx. */
 static struct gpu_pick
-pick_of(const struct gpu_box *b, const char *name, int nctx,
+pick_of(const struct dev_box *b, const char *name, int nctx,
     const struct gpu_attach *at)
 {
 	struct gpu_pick	pk;
@@ -3796,7 +3796,7 @@ pick_of(const struct gpu_box *b, const char *name, int nctx,
 
 /* A pick for a guest with no native context, a slot of the gfx VM free. */
 static struct gpu_pick
-pick_gfx(const struct gpu_box *b)
+pick_gfx(const struct dev_box *b)
 {
 	struct gpu_pick	pk;
 	struct gpu_vm	vm = { NULL, 0, 1 };
@@ -3810,7 +3810,7 @@ static void
 display_cases(void)
 {
 	struct gpu_fn		fn[1];
-	struct gpu_box		b;
+	struct dev_box		b;
 	struct gpu_pick		pk;
 	const struct gpu_row	*r;
 
@@ -3924,7 +3924,7 @@ static void
 held_cases(void)
 {
 	struct gpu_fn		fn[3];
-	struct gpu_box		b;
+	struct dev_box		b;
 	struct gpu_pick		pk;
 	struct gpu_attach	at;
 	const struct gpu_row	*r;
@@ -4055,7 +4055,7 @@ held_cases(void)
 	mem_fn(&fn[2], "0000:01:00.0", 0x10de, 0x28b8, "", 1, 1);
 	mem_box(&b, fn, 3, 0);
 	b.g[1].where = GPU_EXTERNAL;
-	gpu_box_rows(&b);
+	dev_box_rows(&b);
 	ASSERT(b.g[1].where == GPU_EXTERNAL &&
 	    (r = row_of(&b, 1, GPU_VFIO)) != NULL &&
 	    r->state == GPU_DEFERRED &&
@@ -4261,8 +4261,8 @@ fake_probe(const char *r, const char *addr, const char *drv)
 static void
 box_cases(void)
 {
-	const struct gpu_box	*kb;
-	struct gpu_box		 b;
+	const struct dev_box	*kb;
+	struct dev_box		 b;
 	const struct gpu_row	*rw;
 	char			 r[96], io[96], rel[PATH_MAX];
 	pid_t			 pid;
@@ -4276,19 +4276,19 @@ box_cases(void)
 	    "0x9a0f", "", -1, "pcieport") == 0 &&
 	    fake_topo(r, "pci0000:00/0000:00:01.0/0000:01:00.0", "0x030000",
 	    "0x10de", "0x28b8", "0", 7, "") == 0, "a Tiger Lake box");
-	ASSERT(gpu_box_read(r, NULL, &b) == 0 && b.box == GPU_BOX_READ &&
+	ASSERT(dev_box_read(r, NULL, &b) == 0 && b.box == GPU_BOX_READ &&
 	    b.ng == 2, "its box read");
-	gpu_box_rows(&b);
+	dev_box_rows(&b);
 	ASSERT(b.g[0].where == GPU_DISPLAY && row_of(&b, 0, GPU_NCTX) ==
 	    NULL && row_of(&b, 0, GPU_VENUS) == NULL,
 	    "the display on pci-stub: no display row");
 	(void)strlcpy(b.fn[b.g[0].fi].drv, "i915", sizeof(b.fn[0].drv));
-	gpu_box_rows(&b);
+	dev_box_rows(&b);
 	ASSERT((rw = row_of(&b, 0, GPU_NCTX)) != NULL &&
 	    rw->state == GPU_ALLOWED, "on i915: the Tiger Lake rows");
 	ASSERT(b.g[1].where == GPU_SECOND &&
 	    b.fn[b.g[1].fi].group == 7, "the Ada: second, group 7");
-	gpu_box_free(&b);
+	dev_box_free(&b);
 
 	/* The same through the hold, the probe stood in for. */
 	ASSERT((pid = fake_probe(r, "0000:00:02.0", "i915")) > 0,
@@ -4301,7 +4301,7 @@ box_cases(void)
 	ASSERT(st && WIFEXITED(i) && WEXITSTATUS(i) == 0,
 	    "the stand-in relinked i915");
 	ASSERT(ok, "the hold: the Ada held");
-	kb = device_gpu_box();
+	kb = device_box();
 	ASSERT(kb->box == GPU_BOX_READ && kb->ng == 2 &&
 	    strcmp(kb->fn[kb->g[0].fi].drv, "i915") == 0 &&
 	    (rw = kb->g[0].row[gpu_path_slot(GPU_NCTX)]) != NULL &&
@@ -4326,8 +4326,8 @@ box_cases(void)
 	    "removable", "removable") == 0 &&
 	    fake_sys(r, "devices/pci0000:e1/0000:e1:00.0/removable", "fixed") ==
 	    0, "an onboard and a removable GPU");
-	ASSERT(gpu_box_read(r, NULL, &b) == 0 && b.ng == 3, "its box read");
-	gpu_box_rows(&b);
+	ASSERT(dev_box_read(r, NULL, &b) == 0 && b.ng == 3, "its box read");
+	dev_box_rows(&b);
 	for (ok = 0, i = 1; i < 3; i++) {
 		if (strcmp(b.fn[b.g[i].fi].addr, "0000:e1:00.0") == 0)
 			ok |= (b.g[i].where == GPU_ONBOARD) << 0;
@@ -4337,37 +4337,37 @@ box_cases(void)
 			    rw->state == GPU_DEFERRED) << 1;
 	}
 	ASSERT(ok == 3, "e1, fixed: onboard; removable: Thunderbolt, deferred");
-	gpu_box_free(&b);
+	dev_box_free(&b);
 	PASS("gpu: onboard by topology, external by removable");
 
-	/* More GPUs than GPU_MAX: the rest held, no row, counted. */
+	/* More GPUs than DEV_MAX: the rest held, no row, counted. */
 	ASSERT(gpu_root(r, io, sizeof(r)) == 0 &&
 	    fake_pci(r, "0000:00:02.0", "0x030000", "0x8086", "1", "pci-stub",
 	    NOBAR) == 0, "a box of GPUs");
-	for (ok = 1, i = 0; i < GPU_MAX + 2 && ok; i++) {
+	for (ok = 1, i = 0; i < DEV_MAX + 2 && ok; i++) {
 		(void)snprintf(rel, sizeof(rel), "0000:%02x:00.0", i + 0x10);
 		ok = fake_pci(r, rel, "0x030000", "0x10de", "0", "pci-stub",
 		    NOBAR) == 0;
 	}
-	ASSERT(ok && device_gpu_hold(r, io, NULL) == GPU_MAX + 2,
+	ASSERT(ok && device_gpu_hold(r, io, NULL) == DEV_MAX + 2,
 	    "every GPU held");
-	kb = device_gpu_box();
-	ASSERT(kb->ng == GPU_MAX && kb->more == 3 &&
+	kb = device_box();
+	ASSERT(kb->ng == DEV_MAX && kb->more == 3 &&
 	    strcmp(kb->fn[kb->g[0].fi].addr, "0000:00:02.0") == 0,
-	    "GPU_MAX kept, the display first, three more counted");
-	PASS("gpu: past GPU_MAX, held and counted");
+	    "DEV_MAX kept, the display first, three more counted");
+	PASS("gpu: past DEV_MAX, held and counted");
 
 	/* No pci-stub; the devices unreadable. */
 	ASSERT(gpu_root(r, io, sizeof(r)) == 0, "a box with no pci-stub");
 	(void)snprintf(rel, sizeof(rel), "%s/bus/pci/drivers/pci-stub", r);
 	(void)nftw(rel, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS);
 	ASSERT(device_gpu_hold(r, io, NULL) == 0 &&
-	    device_gpu_box()->box == GPU_BOX_NO_STUB &&
-	    device_gpu_box()->ng == 0, "no pci-stub: GPU_BOX_NO_STUB");
+	    device_box()->box == GPU_BOX_NO_STUB &&
+	    device_box()->ng == 0, "no pci-stub: GPU_BOX_NO_STUB");
 	ASSERT(gpu_root(r, io, sizeof(r)) == 0, "a box with no devices");
 	ASSERT(device_gpu_hold(r, io, NULL) == -1 &&
-	    device_gpu_box()->box == GPU_BOX_SCAN_FAILED &&
-	    device_gpu_box()->ng == 0, "unreadable: GPU_BOX_SCAN_FAILED");
+	    device_box()->box == GPU_BOX_SCAN_FAILED &&
+	    device_box()->ng == 0, "unreadable: GPU_BOX_SCAN_FAILED");
 	PASS("gpu: the box's early codes");
 }
 
@@ -4460,16 +4460,16 @@ gate_tree(char *r, char *io, size_t len, int noats)
 
 /* The gate on r's box: its Ada's fails, unproven, first in *o. */
 static int
-gate_run(const char *r, struct gpu_box *b, struct gpu_one *o)
+gate_run(const char *r, struct dev_box *b, struct dev_one *o)
 {
 	char	cl[PATH_MAX];
 	size_t	i;
 
 	(void)snprintf(cl, sizeof(cl), "%s/cmdline", r);
-	if (gpu_box_read(r, NULL, b) != 0)
+	if (dev_box_read(r, NULL, b) != 0)
 		return (-1);
-	gpu_box_facts(r, cl, b);
-	gpu_box_rows(b);
+	dev_box_facts(r, cl, b);
+	dev_box_rows(b);
 	for (i = 0; i < b->ng; i++)
 		if (strcmp(b->fn[b->g[i].fi].addr, "0000:01:00.0") == 0) {
 			b->fn[b->g[i].fi].held = 1;
@@ -4484,8 +4484,8 @@ gate_run(const char *r, struct gpu_box *b, struct gpu_one *o)
 static int
 gate_fails(const char *r, uint8_t *first, uint16_t *unproven)
 {
-	struct gpu_box	b;
-	struct gpu_one	o;
+	struct dev_box	b;
+	struct dev_one	o;
 	int		f = -1;
 
 	if (gate_run(r, &b, &o) >= 0) {
@@ -4493,7 +4493,7 @@ gate_fails(const char *r, uint8_t *first, uint16_t *unproven)
 		*first = o.first;
 		*unproven = o.unproven;
 	}
-	gpu_box_free(&b);
+	dev_box_free(&b);
 	return (f);
 }
 
@@ -4527,7 +4527,7 @@ first_bit(unsigned int v)
 		    strcmp(gpu_check_words(7, b.g[g].why7),		\
 		    "topology changed since boot") == 0, "7: " what);	\
 		fprintf(stderr, "    7: %s: %s\n", what, b.g[g].topo);	\
-		gpu_box_free(&b);					\
+		dev_box_free(&b);					\
 	} while (0)
 
 /*
@@ -4540,7 +4540,7 @@ unit_cases(void)
 {
 	static struct helper_gpu_status	 s;
 	struct gpu_fn			 fn[5];
-	struct gpu_box			 b;
+	struct dev_box			 b;
 
 	mem_fn(&fn[0], "0000:00:02.0", 0x8086, 0x9a49, "i915",
 	    GPU_PARENT_ROOT, 0);
@@ -4558,11 +4558,11 @@ unit_cases(void)
 	ASSERT(b.ng == 3 && b.g[1].fi == 1 && b.g[1].where == GPU_NET &&
 	    b.g[2].fi == 4 && b.g[2].where == GPU_NET,
 	    "both NICs in the box, where GPU_NET");
-	ASSERT(gpu_of_card(&b, 1, 1) && gpu_of_card(&b, 1, 3) &&
-	    !gpu_of_card(&b, 1, 2) && !gpu_of_card(&b, 1, 4) &&
-	    !gpu_of_card(&b, 1, 0), "a NIC's unit: its group, not the port");
+	ASSERT(dev_of_unit(&b, 1, 1) && dev_of_unit(&b, 1, 3) &&
+	    !dev_of_unit(&b, 1, 2) && !dev_of_unit(&b, 1, 4) &&
+	    !dev_of_unit(&b, 1, 0), "a NIC's unit: its group, not the port");
 	fn[3].cls_ok = 0;
-	ASSERT(!gpu_of_card(&b, 1, 3), "a member's class unread: not its");
+	ASSERT(!dev_of_unit(&b, 1, 3), "a member's class unread: not its");
 	fn[3].cls_ok = 1;
 	ASSERT(row_of(&b, 1, GPU_VFIO) != NULL &&
 	    row_of(&b, 1, GPU_VFIO)->where == GPU_NET &&
@@ -4574,7 +4574,7 @@ unit_cases(void)
 	    s.g[1].cls == GPU_CLASS_NETWORK && s.g[1].where == GPU_NET &&
 	    s.g[1].paths == 0, "GPU_STATUS carries the NIC, no path");
 	b.g[1].where = GPU_EXTERNAL;
-	gpu_box_rows(&b);
+	dev_box_rows(&b);
 	ASSERT(row_of(&b, 1, GPU_VFIO) == NULL,
 	    "a NIC on Thunderbolt: no row, not a GPU's");
 	PASS("gpu: a NIC's unit is its group; its row is its own");
@@ -4584,8 +4584,8 @@ unit_cases(void)
 static void
 gate_cases(void)
 {
-	struct gpu_box	 b;
-	struct gpu_one	 o;
+	struct dev_box	 b;
+	struct dev_one	 o;
 	struct gpu_pick	 pk;
 	struct gpu_vm	 vm = { "0000:01:00.0", 1, 0 };
 	char		 r[96], io[96], p[PATH_MAX], q[PATH_MAX];
@@ -4600,7 +4600,7 @@ gate_cases(void)
 	gpu_tree(&b, &vm, NULL, &pk);
 	ASSERT(pk.path == GPU_VFIO && gpu_gate_alert(&b, (size_t)g) == 0,
 	    "passed: the whole GPU, no alert");
-	gpu_box_free(&b);
+	dev_box_free(&b);
 	/* Check 8 at boot: noats, or no card function ATS capable. */
 	ASSERT(gate_tree(r, io, sizeof(r), 0) == 0 &&
 	    fake_cfg(r, G_GPU, 0, 0, 0, 0) == 0 &&
@@ -4646,7 +4646,7 @@ gate_cases(void)
 	gpu_gate(r, &b, (size_t)g, GPU_EXPECT_VFIO);
 	ASSERT(b.g[g].fails == BIT(1) && b.g[g].first == 1,
 	    "a fail kept for the boot (left on vfio-pci) outlives the gate");
-	gpu_box_free(&b);
+	dev_box_free(&b);
 	PASS("gpu: check 1 holds the card to the driver the cycle expects");
 
 	/* Check 7's compare: each change since boot, its words. */
@@ -4783,11 +4783,11 @@ gate_cases(void)
 	    fake_sys(r, "devices/pci0000:00/0000:00:04.0/reset_method",
 	    "bus") == 0, "an onboard GPU, no FLR");
 	ASSERT(gate_run(r, &b, &o) == -1, "it is not the Ada");
-	gpu_box_free(&b);
-	ASSERT(gpu_box_read(r, NULL, &b) == 0 && b.ng == 2, "its box");
+	dev_box_free(&b);
+	ASSERT(dev_box_read(r, NULL, &b) == 0 && b.ng == 2, "its box");
 	gpu_gate(r, &b, 1, GPU_EXPECT_STUB);
 	ASSERT(b.g[1].fails & BIT(5), "5: no FLR on a root bus: fails");
-	gpu_box_free(&b);
+	dev_box_free(&b);
 
 	/* 6: removable, a hot-plug slot, SHPC, the Thunderbolt VSEC. */
 	ASSERT(gate_tree(r, io, sizeof(r), 1) == 0 &&
@@ -4806,12 +4806,12 @@ gate_cases(void)
 	    gate_run(r, &b, &o) >= 0 && o.fails == BIT(6) &&
 	    o.where == GPU_EXTERNAL, "6: the Thunderbolt VSEC on an Intel "
 	    "bridge: external too");
-	gpu_box_free(&b);
+	dev_box_free(&b);
 	ASSERT(fake_sys(r, "devices/" G_PORT "/vendor", "0x1022") == 0 &&
 	    gate_run(r, &b, &o) >= 0 && o.fails == BIT(6) &&
 	    o.where == GPU_SECOND,
 	    "6: VSEC 0x1234 on another vendor's bridge: refused, not external");
-	gpu_box_free(&b);
+	dev_box_free(&b);
 	(void)snprintf(p, sizeof(p), "%s/devices/%s/config", r, G_PORT);
 	ASSERT(unlink(p) == 0 && gate_fails(r, &first, &un) == (int)BIT(6),
 	    "6: no config file");
@@ -4851,7 +4851,7 @@ gate_cases(void)
 	    "two failed: both bits, first 2");
 	ASSERT(gpu_gate_alert(&b, (size_t)g) == 0,
 	    "removable: the Thunderbolt row, deferred: no alert");
-	gpu_box_free(&b);
+	dev_box_free(&b);
 	ASSERT(fake_sys(r, "devices/" G_GPU "/removable", "fixed") == 0 &&
 	    (g = gate_run(r, &b, &o)) >= 0 && o.first == 2 &&
 	    gpu_gate_alert(&b, (size_t)g) == ALERT_GPU_TRANSLATE,
@@ -4864,13 +4864,13 @@ gate_cases(void)
 	vm.gfxvm = 0;
 	gpu_tree(&b, &vm, NULL, &pk);
 	ASSERT(pk.path == GPU_NONE && pk.fell == 2, "then none, fell 2");
-	gpu_box_free(&b);
+	dev_box_free(&b);
 	ASSERT(fake_sys(r, "kernel/iommu_groups/1/type", "DMA") == 0 &&
 	    fake_sys(r, "devices/" G_GPU "/reset_method", "bus") == 0 &&
 	    (g = gate_run(r, &b, &o)) >= 0 && o.fails == 0 &&
 	    o.unproven == BIT(5) && gpu_gate_alert(&b, (size_t)g) == 0,
 	    "only unproven: no alert");
-	gpu_box_free(&b);
+	dev_box_free(&b);
 	PASS("gpu: the gate, each check failing alone, and its alert");
 }
 
@@ -4930,14 +4930,14 @@ survey_tree(char *r, char *io, size_t len)
 }
 
 /*
- * swmtool on the shared scan: its rows by id are gpu_box_rows_by_id's
+ * swmtool on the shared scan: its rows by id are dev_box_rows_by_id's
  * on the same tree; no gate, no verdict, no SR-IOV or mdev offer, no
  * "clean" or "assignable" of a GPU; never a config file or /proc/iomem.
  */
 static void
 swmtool_cases(void)
 {
-	struct gpu_box	 b;
+	struct dev_box	 b;
 	char		 r[96], io[96], p[PATH_MAX], want[128];
 	static char	 out[16384], out0[16384];
 	const char	*s;
@@ -4947,8 +4947,8 @@ swmtool_cases(void)
 
 	ASSERT(survey_tree(r, io, sizeof(r)) == 0, "a survey tree");
 	ASSERT(survey_of(r, "--json", out, sizeof(out)) == 0, "survey --json");
-	ASSERT(gpu_box_read(r, NULL, &b) == 0 && b.ng == 4, "its box");
-	gpu_box_rows_by_id(&b);
+	ASSERT(dev_box_read(r, NULL, &b) == 0 && b.ng == 4, "its box");
+	dev_box_rows_by_id(&b);
 	for (i = 0; i < b.ng; i++) {
 		k = (size_t)snprintf(want, sizeof(want), "{\"addr\": \"%s\", "
 		    "\"where\": \"", b.fn[b.g[i].fi].addr);
@@ -4980,7 +4980,7 @@ swmtool_cases(void)
 	    b.g[i].row[gpu_path_slot(GPU_VFIO)]->where == GPU_NET &&
 	    b.g[i].row[gpu_path_slot(GPU_VFIO)]->state == GPU_UNMEASURED,
 	    "the NIC: in the box, its network row by id, not measured");
-	gpu_box_free(&b);
+	dev_box_free(&b);
 	ASSERT(strstr(out, "assignable") == NULL &&
 	    strstr(out, "\"addr\": \"0000:00:1f.6\"") != NULL &&
 	    strstr(out, "\"alone_in_group\": true") != NULL &&
@@ -5024,7 +5024,7 @@ static void
 gpu_status_box(struct helper_gpu_status *s)
 {
 	static struct gpu_fn	fn[HELPER_GPUS];
-	struct gpu_box		b;
+	struct dev_box		b;
 	char			a[16];
 	int			i;
 
