@@ -222,6 +222,7 @@
 
 #include <linux/filter.h>
 #include <linux/fs.h>	/* BLKGETSIZE64 */
+#include <linux/loop.h>
 #include <linux/seccomp.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -299,6 +300,8 @@ static char	dir[] = "/var/tmp/appliance-test.XXXXXX";
  * beside it, swmtool one up.
  */
 static char	bindir[512];
+/* unlock's node, this run's (SWM_UNLOCK_NODE): /dev is every run's. */
+static char	unode[40];
 
 /* The answer every leg starts from; the last %s is what the leg adds. */
 static const char	answer_fmt[] =
@@ -1564,23 +1567,140 @@ made_0755(const char *top, const char *rel)
 	return (1);
 }
 
-/* No provision mapping in /dev/mapper. */
+/*
+ * Block device name's sysfs file f (a partition's: its disk's) into buf.
+ * 0, or -1.
+ */
+static int
+sys_read(const char *name, const char *f, char *buf, size_t len)
+{
+	char	 p[600];
+	FILE	*fp;
+	int	 rc = -1;
+
+	(void)snprintf(p, sizeof(p), "/sys/class/block/%s/%s", name, f);
+	if ((fp = fopen(p, "r")) == NULL) {
+		(void)snprintf(p, sizeof(p), "/sys/class/block/%s/../%s", name,
+		    f);
+		fp = fopen(p, "r");
+	}
+	if (fp == NULL)
+		return (-1);
+	if (fgets(buf, (int)len, fp) != NULL) {
+		buf[strcspn(buf, "\n")] = '\0';
+		rc = 0;
+	}
+	(void)fclose(fp);
+	return (rc);
+}
+
+static int	dev_ours(const char *, int);
+
+/*
+ * Loop device name (loopN, loopNpM) on a file of this run's: by its path,
+ * in dir; or by the file system it is on, the box's /tmp or a mapping of
+ * the run's (a mount a swmtool holds in a namespace of its own has no path
+ * from here).
+ */
+static int
+loop_ours(const char *name, int depth)
+{
+	struct loop_info64	 li;
+	struct stat		 sb;
+	char			 p[600], dev[64];
+	ssize_t			 r;
+	size_t			 n;
+	int			 fd, rc;
+
+	if (sys_read(name, "loop/backing_file", p, sizeof(p)) != 0)
+		return (0);
+	if (strncmp(p, dir, strlen(dir)) == 0 && p[strlen(dir)] == '/')
+		return (1);
+	/* A partition's disk: loop1p2 is loop1's. */
+	n = 4 + strspn(name + 4, "0123456789");
+	(void)snprintf(dev, sizeof(dev), "/dev/%.*s", (int)n, name);
+	if ((fd = open(dev, O_RDONLY | O_CLOEXEC)) < 0)
+		return (0);
+	rc = ioctl(fd, LOOP_GET_STATUS64, &li);
+	(void)close(fd);
+	if (rc != 0)
+		return (0);
+	if (stat("/tmp", &sb) == 0 && sb.st_dev == (dev_t)li.lo_device)
+		return (1);
+	/* A block device's: /sys/dev/block/M:m links to its name. */
+	(void)snprintf(dev, sizeof(dev), "/sys/dev/block/%u:%u",
+	    major((dev_t)li.lo_device), minor((dev_t)li.lo_device));
+	if ((r = readlink(dev, p, sizeof(p) - 1)) <= 0)
+		return (0);
+	p[r] = '\0';
+	return (dev_ours(strrchr(p, '/') != NULL ? strrchr(p, '/') + 1 : p,
+	    depth));
+}
+
+/*
+ * Block device name (loopN, loopNpM, dm-N) this run's: a loop on a file
+ * of the run's (loop_ours), or a mapping on one.  Loops and mappings are
+ * the kernel's, every run's: a run counts its own.
+ */
+static int
+dev_ours(const char *name, int depth)
+{
+	struct dirent	*de;
+	DIR		*d;
+	char		 p[600];
+	int		 ours = 0;
+
+	if (depth > 8)
+		return (0);
+	if (strncmp(name, "loop", 4) == 0)
+		return (loop_ours(name, depth + 1));
+	(void)snprintf(p, sizeof(p), "/sys/class/block/%s/slaves", name);
+	if ((d = opendir(p)) == NULL)
+		return (0);
+	while (!ours && (de = readdir(d)) != NULL)
+		ours = de->d_name[0] != '.' && dev_ours(de->d_name, depth + 1);
+	(void)closedir(d);
+	return (ours);
+}
+
+/*
+ * This run's block devices whose name starts with kind (loop, dm-) and,
+ * for a mapping, whose mapping name starts with a prefix of pre (NULL:
+ * any).  -1 on error.
+ */
+static int
+count_ours(const char *kind, const char *const *pre)
+{
+	struct dirent	*de;
+	DIR		*d;
+	char		 name[160];
+	int		 i, n = 0, hit;
+
+	if ((d = opendir("/sys/block")) == NULL)
+		return (-1);
+	while ((de = readdir(d)) != NULL) {
+		if (strncmp(de->d_name, kind, strlen(kind)) != 0 ||
+		    !dev_ours(de->d_name, 0))
+			continue;
+		hit = pre == NULL;
+		for (i = 0; !hit && pre[i] != NULL; i++)
+			hit = sys_read(de->d_name, "dm/name", name,
+			    sizeof(name)) == 0 &&
+			    strncmp(name, pre[i], strlen(pre[i])) == 0;
+		n += hit;
+	}
+	(void)closedir(d);
+	return (n);
+}
+
+/* No provision mapping of this run's. */
 static int
 no_mappers(void)
 {
-	DIR		*d;
-	struct dirent	*de;
-	int		 ok = 1;
+	static const char *const	pre[] = { "swmimg-", "swmdata-",
+	    "swmfill-", NULL };
 
-	if ((d = opendir("/dev/mapper")) == NULL)
-		return (0);
-	while ((de = readdir(d)) != NULL)
-		if (strncmp(de->d_name, "swmimg-", 7) == 0 ||
-		    strncmp(de->d_name, "swmdata-", 8) == 0 ||
-		    strncmp(de->d_name, "swmfill-", 8) == 0)
-			ok = 0;
-	(void)closedir(d);
-	return (ok);
+	return (count_ours("dm-", pre) == 0);
 }
 
 /* Unwrap <esp>/keys.wrap with (user, pass); 0 and master, or -1. */
@@ -2699,37 +2819,18 @@ out:
 	return (rc);
 }
 
-/* The loop devices attached now: losetup -a's lines, or -1. */
+/* This run's loop devices now (dev_ours), or -1. */
 static int
 count_loops(void)
 {
-	char	 line[1024];
-	FILE	*f;
-	int	 n = 0;
-
-	if ((f = popen("losetup -a", "r")) == NULL)
-		return (-1);
-	while (fgets(line, sizeof(line), f) != NULL)
-		n++;
-	(void)pclose(f);
-	return (n);
+	return (count_ours("loop", NULL));
 }
 
-/* The device-mapper devices now, control aside, or -1. */
+/* This run's device-mapper devices now (dev_ours), or -1. */
 static int
 count_maps(void)
 {
-	DIR		*d;
-	struct dirent	*de;
-	int		 n = 0;
-
-	if ((d = opendir("/dev/mapper")) == NULL)
-		return (-1);
-	while ((de = readdir(d)) != NULL)
-		if (de->d_name[0] != '.' && strcmp(de->d_name, "control") != 0)
-			n++;
-	(void)closedir(d);
-	return (n);
+	return (count_ours("dm-", NULL));
 }
 
 /* Is anything mounted at a path holding s? */
@@ -3358,39 +3459,6 @@ root_etc(const char *smnt, const uint8_t master[KEYS_MASTER_LEN],
 	return (rc);
 }
 
-/* The stand-in running, by its command line, waited for; or 0. */
-static pid_t
-standin_pid(void)
-{
-	struct dirent	*de;
-	DIR		*d;
-	char		 p[300], c[64];
-	ssize_t		 n;
-	pid_t		 pid = 0;
-	int		 k, fd;
-
-	for (k = 0; pid == 0 && k < 100; k++) {
-		if ((d = opendir("/proc")) == NULL)
-			return (0);
-		while (pid == 0 && (de = readdir(d)) != NULL) {
-			if (de->d_name[0] < '0' || de->d_name[0] > '9')
-				continue;
-			(void)snprintf(p, sizeof(p), "/proc/%s/cmdline",
-			    de->d_name);
-			if ((fd = open(p, O_RDONLY | O_CLOEXEC)) < 0)
-				continue;
-			n = read(fd, c, sizeof(c) - 1);
-			(void)close(fd);
-			if (n > 0 && (c[n] = '\0', strcmp(c, ADD_STANDIN) == 0))
-				pid = (pid_t)atol(de->d_name);
-		}
-		(void)closedir(d);
-		if (pid == 0)
-			(void)usleep(100000);
-	}
-	return (pid);
-}
-
 /* pid's parent, from /proc/<pid>/stat; or 0. */
 static pid_t
 ppid_of(pid_t pid)
@@ -3412,6 +3480,47 @@ ppid_of(pid_t pid)
 	    &pp) != 1)
 		return (0);
 	return ((pid_t)pp);
+}
+
+/*
+ * The stand-in running under top, by its command line, waited for; or 0.
+ * Another run's may run beside it.
+ */
+static pid_t
+standin_pid(pid_t top)
+{
+	struct dirent	*de;
+	DIR		*d;
+	char		 p[300], c[64];
+	ssize_t		 n;
+	pid_t		 pid = 0, up;
+	int		 k, fd, i;
+
+	for (k = 0; pid == 0 && k < 100; k++) {
+		if ((d = opendir("/proc")) == NULL)
+			return (0);
+		while (pid == 0 && (de = readdir(d)) != NULL) {
+			if (de->d_name[0] < '0' || de->d_name[0] > '9')
+				continue;
+			(void)snprintf(p, sizeof(p), "/proc/%s/cmdline",
+			    de->d_name);
+			if ((fd = open(p, O_RDONLY | O_CLOEXEC)) < 0)
+				continue;
+			n = read(fd, c, sizeof(c) - 1);
+			(void)close(fd);
+			if (n <= 0 || (c[n] = '\0', strcmp(c, ADD_STANDIN) != 0))
+				continue;
+			up = (pid_t)atol(de->d_name);
+			for (i = 0; i < 16 && up > 1 && up != top; i++)
+				up = ppid_of(up);
+			if (up == top)
+				pid = (pid_t)atol(de->d_name);
+		}
+		(void)closedir(d);
+		if (pid == 0)
+			(void)usleep(100000);
+	}
+	return (pid);
 }
 
 /*
@@ -4225,7 +4334,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	av[6] = (char *)users[1];
 	av[7] = (char *)"wait-now";
 	ok = (pid = spawn_log("la10", NULL, NULL, av, 0)) > 0 &&
-	    (sp = standin_pid()) > 0;
+	    (sp = standin_pid(pid)) > 0;
 	(void)snprintf(p, sizeof(p), "/proc/%ld/root/xready", ok ? (long)sp :
 	    0L);
 	for (k = 0; ok && k < 100 && access(p, F_OK) != 0; k++)
@@ -6569,12 +6678,12 @@ unlock_leg(char *espdev, const char *efi, const char *dev)
 	ok = run_log("lunb", NULL, "fill", upv) != 0 &&
 	    logged("lunb", "slot B: no world opens") &&
 	    !logged_quiet("lunb", "swmdata open at") &&
-	    lstat("/dev/.swo-swmdata", &sb) != 0 && !mounted_under(top);
+	    lstat(unode, &sb) != 0 && !mounted_under(top);
 	puts_to(pf, "marco banana12\nmarcob cherry12\n", 0600);
 	ok = ok && run_log("lunu", NULL, "fill", upv) == 0 &&
 	    logged("lunu", "swmtool: package update complete\n") &&
 	    logged("lunu", "swmtool: swmdata closed\n") &&
-	    lstat("/dev/.swo-swmdata", &sb) != 0 && !mounted_under(top);
+	    lstat(unode, &sb) != 0 && !mounted_under(top);
 	at("lunu", p, sizeof(p));
 	lg = slurp(p, &len);
 	ok = ok && lg != NULL && (o = strstr((char *)lg,
@@ -6593,11 +6702,11 @@ unlock_leg(char *espdev, const char *efi, const char *dev)
 	    logged("luns", "swmtool: swmdata open at") &&
 	    logged("luns", "nothing changed") &&
 	    logged("luns", "swmtool: swmdata closed\n") &&
-	    lstat("/dev/.swo-swmdata", &sb) != 0 && !mounted_under(top);
+	    lstat(unode, &sb) != 0 && !mounted_under(top);
 	(void)unsetenv("SWM_XBPS");
 	(void)unsetenv("SWM_STORE");
 	(void)umount(top);
-	unlock_close("/dev/.swo-swmdata");
+	unlock_close(unode);
 	if (ok && !mounted_under(top))
 		PASS();
 	else {
@@ -6671,7 +6780,7 @@ unlock_leg(char *espdev, const char *efi, const char *dev)
 	(void)umount(top);
 	ok = ok && run_log("lun3", NULL, "fill", uv) != 0 &&
 	    logged("lun3", "is open already") && !mounted_under(top);
-	unlock_close("/dev/.swo-swmdata");
+	unlock_close(unode);
 	(void)unsetenv("SWM_SWMDATA_DEV");
 	(void)unsetenv("SWM_SWMDATA");
 	(void)unsetenv("SWM_EFI");
@@ -6881,7 +6990,10 @@ main(int argc, char **argv)
 	if (mkdtemp(dir) == NULL)
 		err(1, "mkdtemp");
 	(void)chmod(dir, 0755);
-	if (setenv("TMPDIR", dir, 1) != 0)
+	(void)snprintf(unode, sizeof(unode), "/dev/.swo-swmdata-%ld",
+	    (long)getpid());
+	if (setenv("TMPDIR", dir, 1) != 0 ||
+	    setenv("SWM_UNLOCK_NODE", unode, 1) != 0)
 		err(1, "setenv");
 	fw_fixture();
 	if (atexit(cleanup) != 0)

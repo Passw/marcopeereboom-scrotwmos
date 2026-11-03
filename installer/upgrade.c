@@ -1077,16 +1077,23 @@ dev_base(const char *dev)
 	return ((b = strrchr(dev, '/')) != NULL ? b + 1 : dev);
 }
 
+/* unlock's swmdata node: UNLOCK_NODE, but SWM_UNLOCK_NODE a test's. */
+static const char *
+unlock_node(const char *esp)
+{
+	return (hook(esp, "SWM_UNLOCK_NODE", UNLOCK_NODE, "unlock's node is"));
+}
+
 /*
  * swmdata open at mnt already: mounted there, or mapped by an unlock
  * before, its node there till poweroff.  1 open, 0 not.
  */
 static int
-swmdata_open(const char *mnt)
+swmdata_open(const char *mnt, const char *node)
 {
 	struct stat	sb;
 
-	return (dom0_mounted(mnt) || lstat(UNLOCK_NODE, &sb) == 0);
+	return (dom0_mounted(mnt) || lstat(node, &sb) == 0);
 }
 
 /*
@@ -1456,7 +1463,7 @@ cmd_upgrade(int argc, char **argv)
 	 * asked.  update-root takes one open.
 	 */
 	if (roots && swmdata_open(mnt = hook(esp, "SWM_SWMDATA",
-	    SESSION_SWMDATA_ROOT, "swmdata mounts at"))) {
+	    SESSION_SWMDATA_ROOT, "swmdata mounts at"), unlock_node(esp))) {
 		warnx("update: swmdata is open: update opens and closes its "
 		    "own; power off, or run update-boot and update-root");
 		goto out;
@@ -2942,6 +2949,7 @@ struct world_in {
 	const char	*store, *fill, *repo, *own, *efi, *newfile;
 	const char	*kernels;		/* the VM kernels (rescue's) */
 	const char	*swmdata;		/* its gpu: the held GPUs' records */
+	const char	*unlock;		/* unlock_node */
 	char		*user, *pass;		/* the opener's, wiped */
 	struct timespec	 stamp;
 	int		 crash;			/* SWM_CRASH, a test's */
@@ -3119,7 +3127,8 @@ unlink_said(int dirfd, const char *name, const char *what)
  * read: said, -1; no gpu there: none.  0, or -1.
  */
 static int
-gpu_recs_del(const char *swmdata, const uint8_t master[KEYS_MASTER_LEN])
+gpu_recs_del(const char *swmdata, const char *unlock,
+    const uint8_t master[KEYS_MASTER_LEN])
 {
 	struct dirent	*de;
 	DIR		*d;
@@ -3127,7 +3136,7 @@ gpu_recs_del(const char *swmdata, const uint8_t master[KEYS_MASTER_LEN])
 	size_t		 len, ptlen;
 	int		 dfd, fd, rc = 0;
 
-	if (!swmdata_open(swmdata)) {
+	if (!swmdata_open(swmdata, unlock)) {
 		warnx("world: swmdata is not open: its GPU records stay, "
 		    "opened by nothing");
 		return (0);
@@ -3409,7 +3418,7 @@ world_del(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 		    (home[j] && world_points_del(sfd, k->master[1],
 		    sess[j], lab[j]) != 0))
 			rc = -1;
-	if (gpu_recs_del(in->swmdata, k->master[1]) != 0)
+	if (gpu_recs_del(in->swmdata, in->unlock, k->master[1]) != 0)
 		rc = -1;
 	printf("world: removed%s\n", rc == 0 ? "" : "; some of its files stay");
 out:
@@ -3547,6 +3556,7 @@ cmd_world(int argc, char **argv)
 	in.store = hook(esp, "SWM_STORE", SESSION_IMAGE_ROOT, "the store is");
 	in.swmdata = hook(esp, "SWM_SWMDATA", SESSION_SWMDATA_ROOT,
 	    "swmdata mounts at");
+	in.unlock = unlock_node(esp);
 	if ((self = exe_near(NULL)) == NULL || (in.own = own_repo(esp, 0,
 	    &ownp)) == NULL || (in.kernels = own_repo(esp, 1, &kernp)) == NULL)
 		goto out;
@@ -4448,7 +4458,7 @@ add_unlock(struct add_in *in, const char *esp, const char *efi)
 {
 	struct dom0_fstab_ent	 e;
 	struct dmcrypt		 dc;
-	const char		*mnt, *dev;
+	const char		*mnt, *dev, *node = unlock_node(esp);
 	char			 src[300], dir[PATH_MAX];
 	char			 part[DOM0_BOOT_PART_LEN];
 	FILE			*ff = NULL;
@@ -4482,7 +4492,7 @@ add_unlock(struct add_in *in, const char *esp, const char *efi)
 	mnt = hook(esp, "SWM_SWMDATA", SESSION_SWMDATA_ROOT, "swmdata mounts "
 	    "at");
 	(void)snprintf(e.mnt, sizeof(e.mnt), "%s", mnt);
-	if (rc == 0 && swmdata_open(mnt)) {
+	if (rc == 0 && swmdata_open(mnt, node)) {
 		warnx("unlock: swmdata is open already");
 		rc = 1;
 	}
@@ -4507,7 +4517,7 @@ add_unlock(struct add_in *in, const char *esp, const char *efi)
 	if (rc == 0 && (src[0] == '\0' ||
 	    (fd = open(src, O_RDWR | O_NOFOLLOW | O_CLOEXEC)) < 0 ||
 	    dmcrypt_open(fd, in->keys, KEYS_DISK_KEY_LEN,
-	    DMCRYPT_LUKS2_OFFSET_SECTORS, UNLOCK_NODE,
+	    DMCRYPT_LUKS2_OFFSET_SECTORS, node,
 	    DMCRYPT_OPEN_PREFIX, &dc) != 0)) {
 		warnx("unlock: swmdata does not open");
 		rc = 1;
