@@ -145,12 +145,16 @@ static const struct seccomp_rule vmm_rules[] = {
 	 * musl's pwritev and pwrite are pwritev2 with RWF_NOAPPEND, which
 	 * only says to write at the offset given even on an O_APPEND file --
 	 * what they mean.  The flags word is held to exactly that or none;
-	 * every other flag (sync, nowait, append, atomic) is refused.
+	 * every other flag (sync, nowait, append, atomic) is refused.  A file
+	 * with no write_iter (VFIO's device) answers EOPNOTSUPP, and musl
+	 * then reads its flags (fcntl F_GETFL, the descriptor's own, nothing
+	 * set) before the plain pwritev.
 	 */
 	SECCOMP_ALLOW(SYS_preadv),
 	SECCOMP_ALLOW(SYS_pwritev),
 	SECCOMP_ALLOW_ARG(SYS_pwritev2, 5, 0),
 	SECCOMP_ALLOW_ARG(SYS_pwritev2, 5, RWF_NOAPPEND),
+	SECCOMP_ALLOW_ARG(SYS_fcntl, 1, F_GETFL),
 	SECCOMP_ALLOW(SYS_fdatasync),
 	/*
 	 * fstat of a descriptor already open: fdopendir (OPENDIR) checks
