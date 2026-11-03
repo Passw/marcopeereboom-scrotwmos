@@ -2553,7 +2553,7 @@ main(void)
 	long			 page;
 	int			 peer;
 
-	tally_plan(220);
+	tally_plan(216);
 	(void)alarm(WATCHDOG_S);
 	/* The device writes to the tap raw; a real VMM ignores SIGPIPE, and
 	 * so must this test, or a tx to a dead tap kills it. */

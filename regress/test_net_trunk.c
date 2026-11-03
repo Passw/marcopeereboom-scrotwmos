@@ -1040,7 +1040,7 @@ test_guards(void)
 int
 main(void)
 {
-	tally_plan(102);
+	tally_plan(97);
 
 	fprintf(stderr, "=== net_trunk ===\n");
 	test_start();

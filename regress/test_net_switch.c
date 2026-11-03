@@ -2373,7 +2373,7 @@ test_tap_ctl(void)
 	struct net_switch	sw;
 	struct net_switch_ctl	r;
 	uint32_t		tag;
-	int			link, m, t, fd, sv[2], free1;
+	int			m, t, fd, sv[2], free1;
 
 	net_switch_init(&sw);
 	if (ctl_pair(&m, &t) != 0 || (fd = tap_open("swmc8")) == -1 ||
@@ -2424,7 +2424,7 @@ test_tap(void)
 int
 main(void)
 {
-	tally_plan(193);
+	tally_plan(187);
 	fprintf(stderr, "=== net_switch ===\n");
 	test_pair();
 	test_take_none();
