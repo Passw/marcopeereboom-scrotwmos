@@ -195,7 +195,7 @@ struct point {
 };
 static struct point	 pts[64];
 static int		 npts;
-static int		 anchor_there;	/* read_back: a session has an anchor */
+static int		 anchor_there;	/* read_back: an anchor there */
 static char		*home_text;
 static char		 home_img[PATH_MAX + 128];	/* the world's home */
 
@@ -643,7 +643,8 @@ acct_file(char *path, size_t len)
 }
 
 /* The network place made the world's by rescue, its backup VM on tap2. */
-static const char	*place_fault;	/* SWM_FAULT for the next run, or NULL */
+static const char	*place_fault;	/* SWM_FAULT for the next run */
+static const char	*place_flag;	/* an option for the next run */
 
 static int
 place_tool_net(const struct netleg *l, const char *h, const char *want)
@@ -687,6 +688,9 @@ place_tool_net(const struct netleg *l, const char *h, const char *want)
 		av[n++] = "--account";
 		av[n++] = ac;
 	}
+	if (place_flag != NULL)
+		av[n++] = place_flag;
+	place_flag = NULL;
 	av[n++] = h != NULL ? h : WORLD;
 	av[n++] = l->addr;
 	av[n++] = l->path;
@@ -1422,19 +1426,30 @@ newbox_why(char *why, size_t len)
 	if (why[0] != '\0')
 		goto out;
 	/*
-	 * The restore stopped between its points and its key: redone
-	 * whole, the box's own point gone, none left that opens under no
-	 * key.
+	 * The box's session box, a container with a home of its own under
+	 * the box's key and no copy on the place: the restore is refused
+	 * and names it; with --remake-homes its home is made anew under the
+	 * place's key.  The restore stopped between its points and its key:
+	 * redone whole, the box's own point gone, none left that opens
+	 * under no key.
 	 */
+	if (place_tool_net(&nfs_leg_of, hours[18],
+	    "!session box: no copy of its home on the place") != 0) {
+		(void)snprintf(why, len, "the restore not refused for box's "
+		    "home (see place-restore-nfs.out)");
+		goto out;
+	}
 	place_fault = "restore-mid";
+	place_flag = "--remake-homes";
 	if (place_tool_net(&nfs_leg_of, hours[18],
 	    "!stopped between the points and the key") != 0) {
 		(void)snprintf(why, len, "the restore did not stop at the "
 		    "hook (see place-restore-nfs-fault.out)");
 		goto out;
 	}
+	place_flag = "--remake-homes";
 	if (place_tool_net(&nfs_leg_of, hours[18],
-	    "adopted, its copies kept") != 0) {
+	    "session box: its home made anew under the new key") != 0) {
 		(void)snprintf(why, len, "the restore (see "
 		    "place-restore-nfs.out)");
 		goto out;
@@ -1452,7 +1467,7 @@ newbox_why(char *why, size_t len)
 	    F6_SPAWNED,
 	    "--until", "monitor: place: copied", "--powerdown", NULL },
 	    (const char *[]){ "monitor: points: a point taken",
-	    "monitor: place: copied", NULL },
+	    "session box: launched", "monitor: place: copied", NULL },
 	    (const char *[]){ "no network for the backup VM", "not there",
 	    "the copy child died", NULL });
 	(void)snprintf(why, len, "%s", boot_why(24));
@@ -1899,7 +1914,7 @@ main(int argc, char *argv[])
 	    "monitor: points: off, set in F11",
 	    "deleted in F11: every point goes",
 	    "monitor: points: on, set in F11", NULL }, (const char *[]){
-	    "monitor: points: a point taken", "F11 refused", NULL });
+	    "monitor: points: a point taken (ab)", "F11 refused", NULL });
 	/* f11 open: the hour's point opened in the session, read, closed. */
 	boot(12, WORLD, pass1, "session ab: launched", 0, (const char *[]){
 	    "--until", "session vm3: launched", "--key", "meta_l shift f6",
@@ -2121,10 +2136,12 @@ nfs_leg:
 	else
 		newbox_why(why, sizeof(why));
 	tally_check(why[0] == '\0', "newbox: the place's copy taken as the "
-	    "home of a second install, a restore stopped between its points "
-	    "and its key redone whole: it opens under the place's key, the "
-	    "box's own point gone, its first point is the copy, copies go on, "
-	    "another place refused%s%s", why[0] != '\0' ? ": " : "", why);
+	    "home of a second install, refused while its other session's home "
+	    "has no copy, made anew with --remake-homes, a restore stopped "
+	    "between its points and its key redone whole: it opens under the "
+	    "place's key, the box's own point gone, its first point is the "
+	    "copy, the other session launches, copies go on, another place "
+	    "refused%s%s", why[0] != '\0' ? ": " : "", why);
 	/* sameback: a box's own home back, off its own place. */
 	if (dhcp_pid <= 0)
 		(void)snprintf(why, sizeof(why), "not reached: the rig not up");

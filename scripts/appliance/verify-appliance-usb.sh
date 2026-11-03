@@ -404,7 +404,8 @@ stale_why() {
 # <log> <first>: a home's points (doc/design-timemachine.md).  The monitor
 # takes one as a home maps; a later boot this same hour finds it there and
 # says so.  Every points line is a point taken, an unchanged home or this
-# hour's there; the first slot has one of this hour, taken or found (the
+# hour's there, the home's session named after it in brackets; the first
+# slot has one of this hour, taken or found (the
 # second pass runs on the first's store); a world with no home of
 # the monitor's (the decoy: its home is in its VM's image) has none.  Why
 # not, or nothing.
@@ -413,16 +414,16 @@ points_why() {
 	_ph=$(grep -acE 'monitor: session [^ ]+: root image [0-9a-f]+, home ' \
 	    "$W/pt.log")
 	_here="this hour's is there"
-	_ok="a point taken|unchanged: no point|$_here"
+	_ok="(a point taken|unchanged: no point|$_here)( \([a-z0-9]+\))?"
 	_pb=$(grep -a 'monitor: points: ' "$W/pt.log" |
-	    grep -avE "monitor: points: ($_ok)\$")
+	    grep -avE "monitor: points: $_ok\$")
 	if [ -n "$_pb" ]; then
 		echo "$_pb" | sed 's/^/    points: /' >&2
 		echo "a points line not a point taken"
 	elif [ "$_ph" = 0 ] && grep -aq 'monitor: points: ' "$W/pt.log"; then
 		echo "points with no home of the monitor's"
 	elif [ "$_ph" != 0 ] && [ -n "$2" ] &&
-	    ! grep -aqE "monitor: points: (a point taken|$_here)\$" \
+	    ! grep -aqE "monitor: points: (a point taken|$_here)( \([a-z0-9]+\))?\$" \
 	    "$W/pt.log"; then
 		echo "no point taken of the home"
 	fi

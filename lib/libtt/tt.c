@@ -934,19 +934,22 @@ monitor_points_finish(struct tt *t)
 		code = WEXITSTATUS(t->point.status);
 	if (code == POINTS_NOREFLINK)
 		t->points_noreflink = 1;
+	/* Its home's session named: a world has more than one home. */
+	h = tt_owner_home(t, &t->point.owner);
 	if (t->point.killed)
 		warnx("monitor: points: the point child, past %d s, killed",
 		    MONITOR_POINT_MS / 1000);
 	else if (code < POINTS_TAKEN || code > POINTS_FAILED)
 		warnx("monitor: points: the point child died");
 	else
-		warnx("monitor: points: %s", what[code]);
+		warnx("monitor: points: %s%s%s%s", what[code],
+		    h != NULL ? " (" : "", h != NULL ? h->session : "",
+		    h != NULL ? ")" : "");
 	tt_store_put(t);
 	/*
 	 * The point's home's record sealed again at each point; a new
 	 * point, its copy to the place.
 	 */
-	h = tt_owner_home(t, &t->point.owner);
 	if (h != NULL && t->place.child == -1 && t->point.slot >= 0 &&
 	    (fd = tt_home_fd(h)) >= 0) {
 		if (tt_record_reseal(t, h->dir, fd) < 0)

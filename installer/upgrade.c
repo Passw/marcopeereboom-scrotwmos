@@ -3627,6 +3627,16 @@ struct add_in {
 	int		 points;	/* swmtool points: the list */
 	int		 place;		/* swmtool place: 'i'nit, 's'how, 'r'estore */
 	const char	*hour;		/* place restore's */
+	int		 remake;	/* restore --remake-homes */
+	const char	*fill;		/* restore's image filler */
+	/* restore's: the world's other sessions with a home of their own. */
+	struct add_other {
+		char	sess[SESSION_NAME_MAX];
+		char	home[ADD_CONF_MAX];	/* "": a VM, no home */
+		char	uid[16];
+		int	copy;		/* a copy of it on the place */
+	}		 other[4 * SESSION_MAX];
+	size_t		 nother;
 	const char	*esp, *tree;	/* place init's */
 	const struct place_at *at;	/* place init's: the place */
 	long		 ptn;		/* open --point's: swmtool points' row, 0 none */
@@ -3689,9 +3699,60 @@ conf_take(const char *name, const char *sel, enum conf_asop op,
 		to = strcmp(name, "session_isolation") == 0 ? a->iso :
 		    strcmp(name, "session_image") == 0 ? a->img :
 		    strcmp(name, "session_home") == 0 ? a->home : NULL;
+	else if (a->place == 'r' && a->lex == 1 && sel != NULL &&
+	    (strcmp(name, "session_home") == 0 ||
+	    strcmp(name, "session_uid") == 0)) {
+		/* Restore's: the other sessions, their homes and uids. */
+		struct add_other	*o;
+
+		for (i = 0; i < a->nother && strcmp(a->other[i].sess, sel) != 0;
+		    i++)
+			;
+		if (i == a->nother && (a->nother == sizeof(a->other) /
+		    sizeof(a->other[0]) || strlcpy(a->other[a->nother].sess,
+		    sel, sizeof(a->other[0].sess)) >=
+		    sizeof(a->other[0].sess))) {
+			*emsg = strdup("more sessions than a world has");
+			return (-1);
+		}
+		o = &a->other[i];
+		if (i == a->nother)
+			a->nother++;
+		if (name[8] == 'h')
+			to = o->home;
+		else if (strlcpy(o->uid, value, sizeof(o->uid)) >=
+		    sizeof(o->uid))
+			o->uid[0] = '\0';
+	}
 	if (to != NULL && strlcpy(to, value, ADD_CONF_MAX) >= ADD_CONF_MAX)
 		to[0] = '\0';
 	return (0);
+}
+
+/* Every point of the session directory tfd, whatever its hour, gone. */
+static int
+points_all_gone(int tfd)
+{
+	struct points_found	*f;
+	time_t			 to = POINTS_EVERY;
+	long			 n, i;
+	int			 rc = -1;
+
+	if ((f = calloc(POINTS_MAX, sizeof(*f))) == NULL)
+		return (-1);
+	do {
+		if ((n = points_list(tfd, to, f, POINTS_MAX)) < 0)
+			goto out;
+		for (i = 0; i < n; i++)
+			if (unlinkat(tfd, f[i].name, 0) != 0 && errno != ENOENT)
+				goto out;
+		if (n > 0)
+			to = f[n - 1].hour - 3600;
+	} while (n == POINTS_MAX);
+	rc = fsync(tfd);
+out:
+	free(f);
+	return (rc);
 }
 
 /*
@@ -5404,6 +5465,8 @@ place_hdr_opened(struct backup_vm *vm, const char *pass, struct keys_place *p,
 static int	place_home_take(struct add_in *, int, const uint8_t *,
 		    struct backup_vm *, const struct keys_place *, int, int,
 		    const char *, int);
+static int	place_others_look(struct add_in *, struct backup_vm *,
+		    const struct place_at *);
 
 /*
  * place init, show and restore, on the ESP (add_on): the world's master,
@@ -5509,6 +5572,21 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 		}
 		newkey = timingsafe_bcmp(hk.pt, p.home, KEYS_HOME_KEY_LEN) != 0;
 		adopted = 1;
+		/*
+		 * A new key: the other homes, under the one this replaces,
+		 * their copies looked at with the place let go, held again
+		 * after.  Refused here, nothing is written.
+		 */
+		for (al = 0; al < in->nother && in->other[al].home[0] == '\0';
+		    al++)
+			;
+		if (newkey && al < in->nother) {
+			(void)place_vm_done(&vm, &dfd);
+			if (place_others_look(in, &vm, in->at) != 0 ||
+			    place_vm(&vm, in->tree, &at, BACKUP_MOUNT_RO, uuid,
+			    &dfd) != 0)
+				goto out;
+		}
 	} else if ((h = place_make(&vm, in->pass, hk.pt, label, &p, hdr, why,
 	    sizeof(why))) < 0) {
 		/* A place with this home's header already: adopted. */
@@ -5816,6 +5894,116 @@ out:
 }
 
 /*
+ * place restore's other homes, the world's sessions' besides the
+ * restored one, each under the home key the restore replaces: one with
+ * a copy of its own on the place (its own directory beneath the path,
+ * looked at with the place let go for it) opens for no one until it is
+ * restored, and the restore says so; one without is
+ * made anew, empty, under the new key (home_remake), with
+ * --remake-homes, or the restore is refused before it writes.  0, or
+ * -1 said.
+ */
+static int
+place_others_look(struct add_in *in, struct backup_vm *vm,
+    const struct place_at *at)
+{
+	struct place_at	 a = *at;
+	struct add_other *o;
+	char		 sp[KEYS_PLACE_ADDR_MAX], uuid[BACKUP_UUID_TEXT];
+	size_t		 i, len;
+	int		 dfd, rc = 0;
+
+	for (i = 0; i < in->nother; i++) {
+		o = &in->other[i];
+		if (o->home[0] == '\0')
+			continue;
+		if (place_sess_path(at->kind == KEYS_PLACE_USB && at->path !=
+		    NULL ? at->path : "", o->sess, sp, sizeof(sp)) != 0) {
+			warnx("place restore: session %s: the path and its "
+			    "name are too long", o->sess);
+			return (-1);
+		}
+		a.path = sp;
+		printf("place restore: session %s, its home under the key this "
+		    "restore replaces: its own copies looked for\n", o->sess);
+		if (place_vm(vm, in->tree, &a, BACKUP_MOUNT_RO, uuid,
+		    &dfd) != 0)
+			continue;	/* none there: said by it */
+		/* LIST: the names, NUL-ended; any is a copy or a manifest. */
+		if (backup_vm_list(vm, &len) == BACKUP_OK)
+			o->copy = len > 0;
+		(void)place_vm_done(vm, &dfd);
+	}
+	for (i = 0; i < in->nother; i++) {
+		o = &in->other[i];
+		if (o->home[0] == '\0')
+			continue;
+		if (o->copy)
+			printf("place restore: session %s: its home opens for "
+			    "no one until it is restored, from its copy: "
+			    "swmtool place restore --session %s ...\n",
+			    o->sess, o->sess);
+		else if (in->remake)
+			printf("place restore: session %s: no copy of its home "
+			    "on the place: made anew, empty, under the new "
+			    "key (--remake-homes)\n", o->sess);
+		else {
+			warnx("place restore: session %s: no copy of its home "
+			    "on the place, and it would open for no one under "
+			    "the new key: refused; --remake-homes makes it "
+			    "anew, empty", o->sess);
+			rc = -1;
+		}
+	}
+	return (rc);
+}
+
+/*
+ * Session o's home made anew under key, as swmtool world makes one: its
+ * points gone (clones of the old home), its image removed, one made
+ * empty, filled for its uid, thin, the store's size.  0, or -1 said.
+ */
+static int
+home_remake(struct add_in *in, const uint8_t *master, int sfd,
+    const uint8_t *key, const struct add_other *o)
+{
+	struct statvfs	 sv;
+	const char	*fill[5] = { in->fill, "fill", "home", o->uid, NULL };
+	const char	*label = o->home + sizeof(SESSION_IMAGE_ROOT);
+	char		 dir[POINTS_DIR_MAX + 1];
+	int		 tfd, dfd, rc = -1;
+
+	if (keys_tt_dir(master, o->sess, dir) != 0 || (tfd = openat_beneath(sfd,
+	    POINTS_STORE_DIR, O_RDONLY | O_DIRECTORY, 0, 0)) < 0) {
+		warn("place restore: session %s: its points", o->sess);
+		return (-1);
+	}
+	if ((dfd = openat_beneath(tfd, dir, O_RDONLY | O_DIRECTORY, 0,
+	    0)) >= 0) {
+		rc = points_all_gone(dfd) == 0 && (unlinkat(dfd, POINTS_ANCHOR,
+		    0) == 0 || errno == ENOENT) ? 0 : -1;
+		(void)close(dfd);
+	} else
+		rc = errno == ENOENT ? 0 : -1;
+	(void)close(tfd);
+	if (rc != 0) {
+		warn("place restore: session %s: its points", o->sess);
+		return (-1);
+	}
+	if (o->uid[0] == '\0' || fstatvfs(sfd, &sv) != 0 ||
+	    (unlinkat(sfd, label, 0) != 0 && errno != ENOENT) ||
+	    provision_image_make(sfd, master, key, label,
+	    (uint64_t)sv.f_blocks * sv.f_frsize, fill) != 0) {
+		warnx("place restore: session %s: its home is not made anew",
+		    o->sess);
+		return (-1);
+	}
+	printf("place restore: session %s: its home made anew under the new "
+	    "key\n", o->sess);
+	return (0);
+}
+
+/*
  * 1 when the image fd, mapped under key as the home is, holds an XFS
  * superblock, so it opens as a home: a copy whose data is under another
  * key (a place adopted before its key was compared) maps to
@@ -5865,11 +6053,9 @@ place_home_take(struct add_in *in, int espfd, const uint8_t *master,
     struct backup_vm *vm, const struct keys_place *p, int sfd, int tfd,
     const char *label, int newkey)
 {
-	struct points_found	*f = NULL;
 	struct stat		 st;
 	char			 part[PLACE_PART_LEN];
-	time_t			 to;
-	long			 n, i;
+	size_t			 i;
 	int			 fd, nfd = -1, rc = -1;
 
 	if ((fd = openat(sfd, label, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0 ||
@@ -5892,30 +6078,19 @@ place_home_take(struct add_in *in, int espfd, const uint8_t *master,
 		rc = 0;
 		goto out;
 	}
-	if ((f = calloc(POINTS_MAX, sizeof(*f))) == NULL) {
-		warn("place restore: the points");
-		goto out;
-	}
 	/* Every point, one ahead of this box's clock too. */
-	to = POINTS_EVERY;
-	do {
-		if ((n = points_list(tfd, to, f, POINTS_MAX)) < 0) {
-			warn("place restore: the points");
-			goto out;
-		}
-		for (i = 0; i < n; i++)
-			if (unlinkat(tfd, f[i].name, 0) != 0 &&
-			    errno != ENOENT) {
-				warn("place restore: a point");
-				goto out;
-			}
-		if (n > 0)
-			to = f[n - 1].hour - 3600;
-	} while (n == POINTS_MAX);
-	if (fsync(tfd) != 0) {
+	if (points_all_gone(tfd) != 0) {
 		warn("place restore: the points");
 		goto out;
 	}
+	/*
+	 * The other sessions' homes without a copy: made anew under the new
+	 * key before it is sealed, so a crash between is redone whole.
+	 */
+	for (i = 0; i < in->nother; i++)
+		if (in->other[i].home[0] != '\0' && !in->other[i].copy &&
+		    home_remake(in, master, sfd, p->home, &in->other[i]) != 0)
+			goto out;
 	if (strcmp(hook(in->esp, "SWM_FAULT", "", "the fault"),
 	    "restore-mid") == 0) {
 		warnx("place restore: a test hook: stopped between the "
@@ -5929,7 +6104,6 @@ place_home_take(struct add_in *in, int espfd, const uint8_t *master,
 	}
 	rc = 0;
 out:
-	free(f);
 	if (nfd >= 0)
 		(void)close(nfd);
 	if (fd >= 0)
@@ -6133,7 +6307,8 @@ usage_place(void)
 	    "                          [<at>] <hour> <place> <path> <user>\n"
 	    "       swmtool place restore [--passwords <file>] [--esp <dev>] "
 	    "[--session <name>]\n"
-	    "                          [<at>] <hour> <place> <path> <user>\n"
+	    "                          [--remake-homes] [<at>] <hour> <place> "
+	    "<path> <user>\n"
 	    "  <place>: a disk, nfs:<IP>:/<export> or "
 	    "smb://<account>@<IP>/<share>\n"
 	    "  <at>: a disk's: [--uuid <uuid>]; a network place's: --tap <tap> "
@@ -6168,9 +6343,10 @@ cmd_place(int argc, char **argv)
 	const char	*verb, *tap = NULL, *ip = NULL, *acct = NULL;
 	const char	*sess = NULL;
 	const char	*tree = SESSION_TREE_ROOT, *vmlog = NULL, *uuid = NULL;
+	char		*self = NULL;
 	size_t		 ulen = 0, plen = 0;
 	time_t		 t;
-	int		 i, n, restore, test = 0, rc = 1;
+	int		 i, n, restore, remake = 0, test = 0, rc = 1;
 
 	if (argc < 2) {
 		usage_place();
@@ -6196,6 +6372,8 @@ cmd_place(int argc, char **argv)
 			uuid = argv[++i];
 		else if (strcmp(argv[i], "--session") == 0)
 			sess = argv[++i];
+		else if (strcmp(argv[i], "--remake-homes") == 0)
+			remake = 1;
 		else if (strcmp(argv[i], "--tree") == 0 && test)
 			tree = argv[++i];
 		else if (strcmp(argv[i], "--vmlog") == 0 && test)
@@ -6211,7 +6389,7 @@ cmd_place(int argc, char **argv)
 	    strcmp(verb, "open") != 0) || (esp != NULL &&
 	    (strcmp(verb, "list") == 0 || strcmp(verb, "open") == 0)) ||
 	    (sess != NULL && strcmp(verb, "list") != 0 &&
-	    strcmp(verb, "open") != 0 && !restore) ||
+	    strcmp(verb, "open") != 0 && !restore) || (remake && !restore) ||
 	    (strcmp(verb, "show") == 0 && (tap != NULL || ip != NULL ||
 	    acct != NULL || uuid != NULL))) {
 		usage_place();
@@ -6291,6 +6469,11 @@ cmd_place(int argc, char **argv)
 		in.at = &at;
 		in.sess = sess;
 		in.hour = restore ? argv[i] : NULL;
+		in.remake = remake;
+		if ((self = exe_near(NULL)) == NULL)
+			goto out;
+		in.fill = hook(esp, "SWM_FILL", self, "the images are filled "
+		    "by");
 		if ((in.store = store_on(esp)) != NULL)
 			rc = upgrade_mounted(esp, efi, add_on, &in) != 0;
 		user = in.user;
@@ -6299,6 +6482,7 @@ cmd_place(int argc, char **argv)
 	cred_free(user, ulen);
 	cred_free(pass, plen);
 out:
+	free(self);
 	free(at.user);
 	cred_free(at.pass, at.plen);
 	return (rc);
