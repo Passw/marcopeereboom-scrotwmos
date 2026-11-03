@@ -7950,7 +7950,7 @@ main(int argc, char **argv)
 		    strcmp(b.app.fstab[i],
 		    "LABEL=swmdata /swmdata xfs rw,noexec,crypt\n") == 0 &&
 		    strstr(b.app.conf[i], "allow_hotplug\t\t= 1\n") != NULL &&
-		    (i < 2 ? strstr(b.app.conf[i], "\nnet_uplink\t\t= auto\n")
+		    (i != 2 ? strstr(b.app.conf[i], "\nnet_uplink\t\t= auto\n")
 		    != NULL && strstr(b.app.conf[i], "dom0_net") == NULL :
 		    strstr(b.app.conf[i], "\ndom0_net\t\t= dhcp\n") != NULL &&
 		    strstr(b.app.conf[i], "net_uplink") == NULL) &&
@@ -9051,7 +9051,7 @@ main(int argc, char **argv)
 	ok = caught(build, &b, buf, sizeof(buf)) == 0;
 	for (i = 0; ok && i < b.app.nslot; i++)
 		ok = strstr(b.app.conf[i], "allow_hotplug") == NULL &&
-		    strstr(b.app.conf[i], i < 2 ? "\nnet_uplink\t\t= auto\n" :
+		    strstr(b.app.conf[i], i != 2 ? "\nnet_uplink\t\t= auto\n" :
 		    "\ndom0_net\t\t= dhcp\n") != NULL;
 	unbuild(&b);
 	answer_at("ns.conf", "us", FAKE_DISK, "UTC", REPO,
