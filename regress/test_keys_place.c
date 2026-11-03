@@ -648,6 +648,71 @@ test_names(void)
 	    e) == -1, "names: the record's blob, one per master, its own");
 }
 
+/*
+ * The world's Wi-Fi networks (version 3): a network back as it went, the
+ * rest of its slots empty, alone in a record with no place too; a
+ * passphrase too short or not printable, an SSID too long, a flag not
+ * one, refused; a slot's byte past its length, a record refused,
+ * nothing out; a version 2 record reads with none.
+ */
+static void
+test_wifi(void)
+{
+	static uint8_t			buf[KEYS_PLACE_REC_LEN];
+	static struct keys_place_rec	r, s;
+	struct keys_wifi		*w = &r.wifi[3];
+
+	memset(&r, 0, sizeof(r));
+	memcpy(w->ssid, "home\0net", 8);
+	w->ssid_len = 8;
+	w->flags = KEYS_WIFI_HIDDEN;
+	(void)strlcpy(w->pass, "correct horse battery staple",
+	    sizeof(w->pass));
+	tally_check(keys_place_rec_build(&r, buf) == 0 &&
+	    keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
+	    s.kind == KEYS_PLACE_NONE &&
+	    memcmp(&s.wifi[3], w, sizeof(*w)) == 0 && s.wifi[0].ssid_len == 0 &&
+	    s.wifi[15].ssid_len == 0,
+	    "wifi: a hidden network, its SSID with a NUL, alone: back as it "
+	    "went, the other slots empty");
+	(void)strlcpy(w->pass, "short", sizeof(w->pass));
+	tally_check(keys_place_rec_build(&r, buf) == -1,
+	    "wifi: a passphrase under 8, refused");
+	memset(w->pass, 'a', KEYS_WIFI_PASS_MAX);
+	w->pass[KEYS_WIFI_PASS_MAX] = '\0';
+	tally_check(keys_place_rec_build(&r, buf) == 0 &&
+	    keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
+	    strlen(s.wifi[3].pass) == KEYS_WIFI_PASS_MAX,
+	    "wifi: a passphrase of the slot's most, back");
+	memset(w->pass, 0, sizeof(w->pass));
+	(void)strlcpy(w->pass, "tab\there!", sizeof(w->pass));
+	tally_check(keys_place_rec_build(&r, buf) == -1,
+	    "wifi: a passphrase not printable, refused");
+	memset(w->pass, 0, sizeof(w->pass));
+	(void)strlcpy(w->pass, "12345678", sizeof(w->pass));
+	w->ssid_len = KEYS_WIFI_SSID_MAX + 1;
+	tally_check(keys_place_rec_build(&r, buf) == -1,
+	    "wifi: an SSID past 32 bytes, refused");
+	w->ssid_len = 8;
+	w->flags = 0x2;
+	tally_check(keys_place_rec_build(&r, buf) == -1,
+	    "wifi: a flag not one, refused");
+	w->flags = 0;
+	(void)keys_place_rec_build(&r, buf);
+	buf[KEYS_PLACE_REC_V3_LEN + 4 * KEYS_WIFI_SLOT_LEN - 1] = 1;
+	tally_check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1 &&
+	    s.wifi[3].ssid_len == 0 && s.wifi[3].pass[0] == '\0',
+	    "wifi: a byte past the passphrase, refused, nothing out");
+	r.settings.speed = 1;
+	(void)keys_place_rec_build(&r, buf);
+	buf[0] = 2;
+	tally_check(keys_place_rec_parse(buf, KEYS_PLACE_REC_V2_LEN, &s) ==
+	    0 && s.settings.speed == 1 && s.wifi[3].ssid_len == 0,
+	    "wifi: a version 2 record reads with no network");
+	explicit_bzero(&r, sizeof(r));
+	explicit_bzero(&s, sizeof(s));
+}
+
 /* F12's settings (doc/design-settings.md): the record's last block. */
 static void
 test_settings(void)
@@ -789,7 +854,7 @@ test_settings(void)
 int
 main(void)
 {
-	tally_plan(102);
+	tally_plan(110);
 	(void)signal(SIGALRM, SIG_DFL);
 	(void)alarm(WATCHDOG_S);
 	printf("a backup place's keys:\n");
@@ -797,6 +862,7 @@ main(void)
 	test_pins();
 	test_record();
 	test_settings();
+	test_wifi();
 	test_manifest();
 	test_walk();
 	test_names();

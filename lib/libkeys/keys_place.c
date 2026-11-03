@@ -486,12 +486,94 @@ anchor_parse(const uint8_t *in, struct keys_place_anchor *a)
  *     the settings, KEYS_SETTINGS_LEN: speed, profile, natural, tap,
  *     left, rate u8  delay u16  cursor u16, then zeros
  *     old_manifest, old_names [KEYS_PLACE_KEY_LEN each] (version 3)
- * All zeros: none.  None with F11's switch or a setting set: version,
- * kind 0, the TM flags, the settings, the rest zeros.
+ *     the Wi-Fi networks, KEYS_WIFI_LEN (WIFI_OFF, version 4)
+ * All zeros: none.  None with F11's switch, a setting or a network set:
+ * version, kind 0, the TM flags, the settings, the networks, the rest
+ * zeros.
  */
 #define SET_OFF		(KEYS_PLACE_REC_V2_LEN - KEYS_SETTINGS_LEN)
 #define OLD_OFF		KEYS_PLACE_REC_V2_LEN
 #define SET_USED	10
+/*
+ * Then the Wi-Fi networks, KEYS_WIFI_SLOTS slots: ssid_len u8,
+ * ssid[KEYS_WIFI_SSID_MAX], flags u8, pass_len u8,
+ * pass[KEYS_WIFI_PASS_MAX], each past its length zeros.
+ */
+#define WIFI_OFF	KEYS_PLACE_REC_V3_LEN
+
+/* Whether w is a slot a record holds: empty, all zeros, or a network. */
+static int
+wifi_ok(const struct keys_wifi *w)
+{
+	static const struct keys_wifi	zero;
+	size_t				i, n = strnlen(w->pass,
+					    sizeof(w->pass));
+
+	if (w->ssid_len == 0)
+		return (memcmp(w, &zero, sizeof(zero)) == 0);
+	if (w->ssid_len > KEYS_WIFI_SSID_MAX ||
+	    (w->flags & ~KEYS_WIFI_HIDDEN) != 0 || n < KEYS_WIFI_PASS_MIN ||
+	    n > KEYS_WIFI_PASS_MAX)
+		return (0);
+	for (i = w->ssid_len; i < KEYS_WIFI_SSID_MAX; i++)
+		if (w->ssid[i] != 0)
+			return (0);
+	for (i = 0; i < n; i++)
+		if (w->pass[i] < 0x20 || w->pass[i] > 0x7e)
+			return (0);
+	for (; i < sizeof(w->pass); i++)
+		if (w->pass[i] != '\0')
+			return (0);
+	return (1);
+}
+
+/* The networks into their block, zeroed first; 1 when one is set. */
+static int
+wifi_build(const struct keys_wifi *w, uint8_t *p)
+{
+	size_t	i, n;
+	int	any = 0;
+
+	memset(p, 0, KEYS_WIFI_LEN);
+	for (i = 0; i < KEYS_WIFI_SLOTS; i++, p += KEYS_WIFI_SLOT_LEN) {
+		if (w[i].ssid_len == 0)
+			continue;
+		n = strlen(w[i].pass);
+		p[0] = w[i].ssid_len;
+		memcpy(p + 1, w[i].ssid, KEYS_WIFI_SSID_MAX);
+		p[1 + KEYS_WIFI_SSID_MAX] = w[i].flags;
+		p[2 + KEYS_WIFI_SSID_MAX] = (uint8_t)n;
+		memcpy(p + 3 + KEYS_WIFI_SSID_MAX, w[i].pass, n);
+		any = 1;
+	}
+	return (any);
+}
+
+/* The block into w: 0, or -1 for a slot no record holds. */
+static int
+wifi_parse(const uint8_t *p, struct keys_wifi *w)
+{
+	size_t	i, k;
+
+	for (i = 0; i < KEYS_WIFI_SLOTS; i++, p += KEYS_WIFI_SLOT_LEN) {
+		w[i].ssid_len = p[0];
+		memcpy(w[i].ssid, p + 1, KEYS_WIFI_SSID_MAX);
+		w[i].flags = p[1 + KEYS_WIFI_SSID_MAX];
+		if (p[2 + KEYS_WIFI_SSID_MAX] > KEYS_WIFI_PASS_MAX)
+			return (-1);
+		memcpy(w[i].pass, p + 3 + KEYS_WIFI_SSID_MAX,
+		    p[2 + KEYS_WIFI_SSID_MAX]);
+		/* A byte past its length is no slot of ours. */
+		if (strnlen(w[i].pass, KEYS_WIFI_PASS_MAX) !=
+		    p[2 + KEYS_WIFI_SSID_MAX] || !wifi_ok(&w[i]))
+			return (-1);
+		for (k = 3 + KEYS_WIFI_SSID_MAX + p[2 + KEYS_WIFI_SSID_MAX];
+		    k < KEYS_WIFI_SLOT_LEN; k++)
+			if (p[k] != 0)
+				return (-1);
+	}
+	return (0);
+}
 
 int
 keys_settings_ok(const struct keys_settings *s)
@@ -561,11 +643,15 @@ keys_place_rec_build(const struct keys_place_rec *r, uint8_t *out)
 	if ((r->flags & ~KEYS_PLACE_FLAGS) != 0 || !tm_ok(r->flags) ||
 	    !keys_settings_ok(&r->settings))
 		return (-1);
+	for (n = 0; n < KEYS_WIFI_SLOTS; n++)
+		if (!wifi_ok(&r->wifi[n]))
+			return (-1);
+	n = 0;
 	if (r->kind == KEYS_PLACE_NONE) {
 		if ((r->flags & ~KEYS_PLACE_TM) != 0)
 			return (-1);
-		if (settings_build(&r->settings, out + SET_OFF) ||
-		    r->flags != 0) {
+		if ((settings_build(&r->settings, out + SET_OFF) |
+		    wifi_build(r->wifi, out + WIFI_OFF)) || r->flags != 0) {
 			le_put32(out, KEYS_PLACE_REC_VERSION);
 			le_put32(out + 8, r->flags);
 		}
@@ -615,6 +701,7 @@ keys_place_rec_build(const struct keys_place_rec *r, uint8_t *out)
 	memcpy(out + OLD_OFF, r->old_manifest, KEYS_PLACE_KEY_LEN);
 	memcpy(out + OLD_OFF + KEYS_PLACE_KEY_LEN, r->old_names,
 	    KEYS_PLACE_KEY_LEN);
+	(void)wifi_build(r->wifi, out + WIFI_OFF);
 	return (0);
 }
 
@@ -623,7 +710,8 @@ keys_place_rec_parse(const uint8_t *in, size_t len, struct keys_place_rec *r)
 {
 	static const uint8_t	zero[KEYS_PLACE_REC_LEN];
 	size_t			n;
-	uint32_t		v = len == KEYS_PLACE_REC_LEN ? 3 :
+	uint32_t		v = len == KEYS_PLACE_REC_LEN ? 4 :
+				    len == KEYS_PLACE_REC_V3_LEN ? 3 :
 				    len == KEYS_PLACE_REC_V2_LEN ? 2 :
 				    len == KEYS_PLACE_REC_V1_LEN ? 1 : 0;
 	int			v2 = v >= 2;
@@ -633,7 +721,9 @@ keys_place_rec_parse(const uint8_t *in, size_t len, struct keys_place_rec *r)
 		return (-1);
 	if (memcmp(in, zero, len) == 0)
 		return (0);		/* none */
-	if (le_get32(in) != v ||
+	/* A slot that does not read is no record: the passwords in it. */
+	if (le_get32(in) != v || (v == 4 && wifi_parse(in + WIFI_OFF,
+	    r->wifi) != 0) ||
 	    (r->kind = le_get32(in + 4)) > KEYS_PLACE_SMB ||
 	    ((r->flags = le_get32(in + 8)) & ~KEYS_PLACE_FLAGS) != 0 ||
 	    !tm_ok(r->flags) || le_get32(in + 12) != 0)
@@ -641,13 +731,17 @@ keys_place_rec_parse(const uint8_t *in, size_t len, struct keys_place_rec *r)
 	/* Settings that do not read are the defaults, the rest kept. */
 	if (v2 && settings_parse(in + SET_OFF, &r->settings) != 0)
 		memset(&r->settings, 0, sizeof(r->settings));
-	/* None, F11's switch or a setting set: those and nothing else. */
+	/*
+	 * None, F11's switch, a setting or a network set: those and nothing
+	 * else.
+	 */
 	if (r->kind == KEYS_PLACE_NONE) {
 		if ((r->flags & ~KEYS_PLACE_TM) != 0 ||
-		    memcmp(in + 16, zero, SET_OFF - 16) != 0 || (v == 3 &&
+		    memcmp(in + 16, zero, SET_OFF - 16) != 0 || (v >= 3 &&
 		    memcmp(in + OLD_OFF, zero, 2 * KEYS_PLACE_KEY_LEN) != 0) ||
 		    (r->flags == 0 &&
-		    (!v2 || memcmp(in + SET_OFF, zero, KEYS_SETTINGS_LEN) == 0)))
+		    (!v2 || memcmp(in + SET_OFF, zero, KEYS_SETTINGS_LEN) == 0) &&
+		    (v < 4 || memcmp(in + WIFI_OFF, zero, KEYS_WIFI_LEN) == 0)))
 			goto bad;
 		return (0);
 	}
@@ -679,7 +773,7 @@ keys_place_rec_parse(const uint8_t *in, size_t len, struct keys_place_rec *r)
 		goto bad;
 	n += KEYS_PLACE_ANCHOR_LEN;
 	memcpy(r->hdr, in + n, KEYS_PLACE_HDR_LEN);
-	if (v == 3) {
+	if (v >= 3) {
 		memcpy(r->old_manifest, in + OLD_OFF, KEYS_PLACE_KEY_LEN);
 		memcpy(r->old_names, in + OLD_OFF + KEYS_PLACE_KEY_LEN,
 		    KEYS_PLACE_KEY_LEN);

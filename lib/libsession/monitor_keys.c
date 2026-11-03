@@ -65,9 +65,12 @@ struct monitor_secrets {
 };
 static struct monitor_secrets	*ms;
 
-/* One mapping, one page: every secret and every flag is wiped on fork. */
-_Static_assert(sizeof(struct monitor_secrets) <= 4096,
-    "the monitor's secrets fit one page");
+/*
+ * One mapping, two pages (the place record's Wi-Fi passwords are a page
+ * of their own): every secret and every flag is wiped on fork.
+ */
+_Static_assert(sizeof(struct monitor_secrets) <= 2 * 4096,
+    "the monitor's secrets fit two pages");
 #ifndef MADV_WIPEONFORK
 #error "MADV_WIPEONFORK is how a session child is kept from the keys"
 #endif

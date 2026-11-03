@@ -980,28 +980,31 @@ int	keys_place_hdr_none(const uint8_t h[KEYS_PLACE_HDR_LEN]);
  * KEYS_PLACE_TM_SET: F11 set the points' switch (doc/design-timemachine.md,
  * "F11"), on with KEYS_PLACE_TM_ON; neither, dom0.conf's `points' decides;
  * TM_ON alone is no record.  A world with no place keeps them too: kind
- * NONE, the version and the flags, the rest zeros but the settings.
- * The settings (doc/design-settings.md): F12's, the world's, the last
- * KEYS_SETTINGS_LEN bytes, a place or none; each field 0 for not set
- * (the dom0's default), the block's unused bytes zeros.  The anchor
- * (doc/design-timemachine-place.md, D21): the copy the home's anchor was
- * last copied as, its hour and sequence, the SHA-512 of its sealed
- * manifest as the place holds it, and the anchor's inode, birth time and
- * size in the store; copy "" before the first.  Scrubbed: the wall
- * clock's seconds at the newest copy's last scrub, 0 before the first,
- * so the scrub runs once a day across boots.  KEYS_PLACE_REC_LEN
- * bytes, all zeros for none with no switch and no setting set.  Parse: 0
- * (kind NONE for none, its TM flags and settings kept), or -1 with r
- * zeroed.  KEYS_PLACE_REC_VERSION 2: the settings; a version 1 record,
- * KEYS_PLACE_REC_V1_LEN bytes, reads with the defaults.  Settings that
- * do not read are the defaults too, the rest of the record kept.
- * Version 3: a password change's era before it, pending: the old
- * manifest and names keys (old_manifest, old_names), so the place's
- * next job pins the copies they open (keys_pins) with no key that opens
- * a header; zeros when none.  A version 2 record, KEYS_PLACE_REC_V2_LEN
- * bytes, reads with none.
+ * NONE, the version and the flags, the rest zeros but the settings and
+ * the networks.  The settings (doc/design-settings.md): F12's, the
+ * world's, KEYS_SETTINGS_LEN bytes at the end of version 2, a place or
+ * none; each field 0 for not set (the dom0's default), the block's
+ * unused bytes zeros.  The anchor (doc/design-timemachine-place.md,
+ * D21): the copy the home's anchor was last copied as, its hour and
+ * sequence, the SHA-512 of its sealed manifest as the place holds it,
+ * and the anchor's inode, birth time and size in the store; copy ""
+ * before the first.  Scrubbed: the wall clock's seconds at the newest
+ * copy's last scrub, 0 before the first, so the scrub runs once a day
+ * across boots.  KEYS_PLACE_REC_LEN bytes, all zeros for none with no
+ * switch, no setting and no network set.  Parse: 0 (kind NONE for none,
+ * its TM flags, settings and networks kept), or -1 with r zeroed.
+ * KEYS_PLACE_REC_VERSION 4: the Wi-Fi networks after the
+ * version 3 record; a version 3 record, KEYS_PLACE_REC_V3_LEN bytes,
+ * reads with none.  Version 3: a password change's era before it,
+ * pending: the old manifest and names keys (old_manifest, old_names), so
+ * the place's next job pins the copies they open (keys_pins) with no key
+ * that opens a header; zeros when none.  A version 2 record,
+ * KEYS_PLACE_REC_V2_LEN bytes, reads with none.  Version 2: the
+ * settings; a version 1 record, KEYS_PLACE_REC_V1_LEN bytes, reads with
+ * the defaults.  Settings that do not read are the defaults too, the
+ * rest of the record kept.
  */
-#define KEYS_PLACE_REC_VERSION	3
+#define KEYS_PLACE_REC_VERSION	4
 #define KEYS_SETTINGS_LEN	512	/* every later setting's room too */
 #define KEYS_SET_OFF		1
 #define KEYS_SET_ON		2
@@ -1041,6 +1044,29 @@ int	keys_settings_ok(const struct keys_settings *s);
 #define KEYS_PLACE_MAN_HASH_LEN	64	/* SHA-512 */
 #define KEYS_PLACE_ANCHOR_LEN	(KEYS_COPY_NAME_LEN + 16 + 8 + \
 				    KEYS_PLACE_MAN_HASH_LEN + 8 + 8 + 8 + 8)
+/*
+ * The world's Wi-Fi networks:
+ * KEYS_WIFI_SLOTS fixed slots of KEYS_WIFI_SLOT_LEN bytes, a slot all
+ * zeros empty.  Each its SSID (1 to KEYS_WIFI_SSID_MAX bytes, any bytes,
+ * as the air carries it), KEYS_WIFI_HIDDEN for a network that is asked
+ * for by name (a directed probe, never otherwise), and its passphrase,
+ * kept, not a PMK: 8 to KEYS_WIFI_PASS_MAX printable ASCII, the SAE
+ * password or the WPA2 passphrase.  Fixed and padded, so the record's
+ * length says nothing of how many.
+ */
+#define KEYS_WIFI_SLOTS		16
+#define KEYS_WIFI_SLOT_LEN	128
+#define KEYS_WIFI_SSID_MAX	32
+#define KEYS_WIFI_PASS_MIN	8
+#define KEYS_WIFI_PASS_MAX	(KEYS_WIFI_SLOT_LEN - 3 - KEYS_WIFI_SSID_MAX)
+#define KEYS_WIFI_HIDDEN	0x1
+#define KEYS_WIFI_LEN		(KEYS_WIFI_SLOTS * KEYS_WIFI_SLOT_LEN)
+struct keys_wifi {
+	uint8_t		ssid[KEYS_WIFI_SSID_MAX];
+	uint8_t		ssid_len;	/* 0: the slot is empty */
+	uint8_t		flags;		/* KEYS_WIFI_HIDDEN */
+	char		pass[KEYS_WIFI_PASS_MAX + 1];
+};
 #define KEYS_PLACE_REC_V2_LEN	(16 + KEYS_PLACE_ADDR_MAX + \
 				    KEYS_PLACE_USER_MAX + KEYS_PLACE_PASS_MAX + \
 				    4 * KEYS_PLACE_KEY_LEN + 8 + \
@@ -1049,7 +1075,9 @@ int	keys_settings_ok(const struct keys_settings *s);
 				    KEYS_PLACE_HDR_LEN + KEYS_SETTINGS_LEN)
 #define KEYS_PLACE_REC_V1_LEN	(KEYS_PLACE_REC_V2_LEN - KEYS_SETTINGS_LEN)
 /* Version 3: the era before a rotation, pending (D19 overturned). */
-#define KEYS_PLACE_REC_LEN	(KEYS_PLACE_REC_V2_LEN + 2 * KEYS_PLACE_KEY_LEN)
+#define KEYS_PLACE_REC_V3_LEN	(KEYS_PLACE_REC_V2_LEN + 2 * KEYS_PLACE_KEY_LEN)
+/* Version 4: the Wi-Fi networks after it. */
+#define KEYS_PLACE_REC_LEN	(KEYS_PLACE_REC_V3_LEN + KEYS_WIFI_LEN)
 struct keys_place_anchor {
 	char		copy[KEYS_COPY_NAME_LEN + 1];	/* "": none yet */
 	char		hour[16];
@@ -1076,6 +1104,7 @@ struct keys_place_rec {
 	struct keys_place_anchor anchor;
 	uint8_t			hdr[KEYS_PLACE_HDR_LEN];	/* current */
 	struct keys_settings	settings;
+	struct keys_wifi	wifi[KEYS_WIFI_SLOTS];
 };
 int	keys_place_rec_build(const struct keys_place_rec *r, uint8_t *out);
 int	keys_place_rec_parse(const uint8_t *in, size_t len,

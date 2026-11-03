@@ -1695,8 +1695,13 @@ place_rec_load(int dirfd, const char *name, const uint8_t *master,
 		explicit_bzero(r, sizeof(*r));
 		return (-2);
 	}
-	/* Version 1, the shortest, reads with the default settings. */
+	/*
+	 * A version 3 record reads with no networks, a version 2 with no
+	 * pending era too, a version 1 with the default settings too: each
+	 * the shorter.
+	 */
 	if ((n == (ssize_t)(KEYS_BLOB_OVERHEAD + KEYS_PLACE_REC_LEN) ||
+	    n == (ssize_t)(KEYS_BLOB_OVERHEAD + KEYS_PLACE_REC_V3_LEN) ||
 	    n == (ssize_t)(KEYS_BLOB_OVERHEAD + KEYS_PLACE_REC_V2_LEN) ||
 	    n == (ssize_t)(KEYS_BLOB_OVERHEAD + KEYS_PLACE_REC_V1_LEN)) &&
 	    keys_blob_open(master, name, blob, (size_t)n, &pt, &ptlen) ==
