@@ -38,8 +38,9 @@
  * need not wait out the timeout -- positive and negative tests stay fast
  * enough to run every time.  A timeout with neither marker exits 1.
  * Each --want PAT must show in the log by the end of the run (the marker,
- * its steps, or a power-off): one missing turns a reached marker into
- * exit 4.
+ * its steps, or a power-off; one not shown when the steps are done is
+ * waited for, WANT_SECS for them all): one missing turns a reached marker
+ * into exit 4.
  *
  * A settle delay separates a matched prompt from the reply: a reader
  * (dracut, the EFI console) may print the prompt and only then switch
@@ -143,8 +144,10 @@
  * status must turn "running" in SLEEP_POLL_SECS.  It needs --s3.  A status
  * that does not turn ends the steps: exit 5.
  *
- * --powershot F: --powerdown, and a screendump to F one second after the
- * press, while the dom0 is ending: what the end draws.
+ * --powershot F: --powerdown, and a screendump to F one second into the
+ * end -- after the dom0 says it began (END_LINE, swm-wl's panel_the_end),
+ * waited for END_SECS from the press -- while the dom0 is ending: what the
+ * end draws.  A dom0 busy at the press takes the button late.
  *
  * --memdump F: QMP dump-guest-memory (paging off) to F, an ELF core of every
  * byte of guest RAM, for a test to scan for secrets.  qemu stops the guest
@@ -163,6 +166,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -172,6 +176,9 @@
 #include "lib/libcompat/rw.h"
 
 #define READ_CHUNK	4096
+#define END_LINE	"the end: "	/* the dom0's end begun (--powershot) */
+#define END_SECS	10	/* the press to END_LINE, at most */
+#define WANT_SECS	30	/* the --want lines not yet shown, past the steps */
 /* 27 fixed (kvm+qmp) + 6 usb + 4 usb disk (or 2 nvme disk) + 12 viommu +
  * 4 net + 2 s3 + 4 gpu2 + 2*8 --disk + 6 place + NULL */
 #define QARGV_MAX	82
@@ -473,12 +480,8 @@ drain_serial(int fd, int secs, const char *until)
 			break;
 		if (clock_gettime(CLOCK_MONOTONIC, &now) != 0 ||
 		    now.tv_sec > end.tv_sec || (now.tv_sec == end.tv_sec &&
-		    now.tv_nsec >= end.tv_nsec)) {
-			if (until != NULL)
-				fprintf(stderr, "qemu_console: --until %s: not "
-				    "seen in %d s\n", until, secs);
+		    now.tv_nsec >= end.tv_nsec))
 			break;
-		}
 		FD_ZERO(&rfds);
 		FD_SET(fd, &rfds);
 		if (select(fd + 1, &rfds, NULL, NULL, &tv) > 0 &&
@@ -490,6 +493,95 @@ drain_serial(int fd, int secs, const char *until)
 		}
 	}
 	return (0);
+}
+
+/* The monotonic clock in ms. */
+static int64_t
+mono_ms(void)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+}
+
+/* FNV-1a of the file f, 0 when it does not read. */
+static uint64_t
+file_hash(const char *f)
+{
+	uint64_t	h = 14695981039346656037ULL;
+	char		buf[READ_CHUNK];
+	ssize_t		n, i;
+	int		fd;
+
+	if ((fd = open(f, O_RDONLY | O_CLOEXEC)) < 0)
+		return (0);
+	while ((n = read(fd, buf, sizeof(buf))) > 0)
+		for (i = 0; i < n; i++)
+			h = (h ^ (uint8_t)buf[i]) * 1099511628211ULL;
+	(void)close(fd);
+	return (n == 0 ? h : 0);
+}
+
+#define SETTLE_MS	3000	/* a step's reaction waited for at most */
+#define STILL_MS	700	/* no serial byte and the same screen: still */
+#define LOOK_MS		150	/* a look at the screen this often */
+
+/*
+ * A step's reaction: the serial read into the log until the guest is
+ * still -- no serial byte, and the same screen (a screendump beside the
+ * QMP socket every LOOK_MS), for STILL_MS -- or for SETTLE_MS, the fixed
+ * wait every step had.  A screen back to the frame before its last is a
+ * cursor's blink (gvim's), not a change: still between the two.  A reaction that says and draws nothing for
+ * STILL_MS before it shows is the caller's to wait for, by --until.  How
+ * long it took goes to stderr.  1 when qemu closed the serial (it
+ * exited), else 0.
+ */
+static int
+settle_step(const char *qmpsock, int fd)
+{
+	char		look[PATH_MAX], hb[READ_CHUNK];
+	int64_t		t0 = mono_ms(), now, still = t0, next = t0;
+	uint64_t	h = 0, was = 0, nh;
+	fd_set		rfds;
+	struct timeval	tv;
+	ssize_t		n;
+	int		closed = 0;
+
+	if (snprintf(look, sizeof(look), "%s.look.ppm", qmpsock) >=
+	    (int)sizeof(look))
+		return (drain_serial(fd, SETTLE_MS / 1000, NULL));
+	while ((now = mono_ms()) - t0 < SETTLE_MS && now - still < STILL_MS) {
+		if (now >= next) {
+			nh = qmp_screendump(qmpsock, look) == 0 ?
+			    file_hash(look) : 0;
+			if (nh == 0 || (nh != h && nh != was))
+				still = now;
+			if (nh != h) {
+				was = h;
+				h = nh;
+			}
+			next = now + LOOK_MS;
+		}
+		FD_ZERO(&rfds);
+		FD_SET(fd, &rfds);
+		tv.tv_sec = 0;
+		tv.tv_usec = (suseconds_t)(next > now ? next - now : 0) * 1000;
+		if (select(fd + 1, &rfds, NULL, NULL, &tv) > 0 &&
+		    FD_ISSET(fd, &rfds)) {
+			if ((n = read(fd, hb, sizeof(hb))) <= 0) {
+				closed = 1;
+				break;
+			}
+			log_append(hb, (size_t)n);
+			still = mono_ms();
+		}
+	}
+	(void)unlink(look);
+	fprintf(stderr, "qemu_console: %s in %lld ms\n", closed ? "qemu gone" :
+	    now - still >= STILL_MS ? "still" : "not still",
+	    (long long)(mono_ms() - t0));
+	return (closed);
 }
 
 /*
@@ -564,7 +656,7 @@ await_status(const char *sock, const char *want, int serial_fd)
 
 /*
  * --sleep-wake: Mod+F10, Down, Enter (the panel's power menu, Sleep), each
- * with run_step's 3 s drain; the status must turn "suspended"; N s of
+ * settled as a step is; the status must turn "suspended"; N s of
  * drain; system_wakeup; the status must turn "running".  No key goes to a
  * sleeping guest.  0 on a sleep and a wake, else -1 (said on stderr).
  */
@@ -580,7 +672,7 @@ sleep_wake(const char *sock, int secs, int serial_fd)
 		if (qmp_sendkey(sock, keys[i]) != 0)
 			fprintf(stderr, "qemu_console: send-key %s failed\n",
 			    keys[i]);
-		if (drain_serial(serial_fd, 3, NULL)) {
+		if (settle_step(sock, serial_fd)) {
 			fprintf(stderr, "qemu_console: --sleep-wake: qemu "
 			    "exited before the sleep\n");
 			return (-1);
@@ -605,7 +697,7 @@ sleep_wake(const char *sock, int secs, int serial_fd)
 }
 
 /*
- * One post-marker step, then 3s of serial drain so the session can react.
+ * One post-marker step, then the session's reaction to it (settle_step).
  * --type-env types an env var's value (a secret kept off argv, like
  * --send-env) then Enter, each char its qcode (type_qcode), and puts
  * "qemu_console: typed VAR" in the log.
@@ -656,7 +748,8 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd,
 		    0);
 		/* --powershot: the screen a second into the end. */
 		if (s->arg != NULL) {
-			if (drain_serial(serial_fd, 1, NULL) != 0)
+			if (drain_serial(serial_fd, END_SECS, END_LINE) != 0 ||
+			    drain_serial(serial_fd, 1, NULL) != 0)
 				return (1);
 			if (qmp_screendump(qmpsock, s->arg) != 0)
 				fprintf(stderr, "qemu_console: screendump to %s "
@@ -720,10 +813,19 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd,
 	 * than the dom0 gives its sessions to stop (19 s); a wait for as long
 	 * as it says (a page loading, say).
 	 */
-	return (drain_serial(serial_fd, s->kind == STEP_POWER ||
-	    s->kind == STEP_CUT ? 40 :
-	    s->kind == STEP_WAIT || s->kind == STEP_UNTIL ? s->secs : 3,
-	    s->kind == STEP_UNTIL ? s->arg : NULL));
+	if (s->kind == STEP_POWER || s->kind == STEP_CUT)
+		return (drain_serial(serial_fd, 40, NULL));
+	if (s->kind == STEP_WAIT)
+		return (drain_serial(serial_fd, s->secs, NULL));
+	if (s->kind == STEP_UNTIL) {
+		if (drain_serial(serial_fd, s->secs, s->arg))
+			return (1);
+		if (strstr(logbuf, s->arg) == NULL)
+			fprintf(stderr, "qemu_console: --until %s: not seen in "
+			    "%d s\n", s->arg, s->secs);
+		return (0);
+	}
+	return (settle_step(qmpsock, serial_fd));
 }
 
 int
@@ -755,6 +857,7 @@ main(int argc, char **argv)
 	int		 inpipe[2], outpipe[2];
 	int		 i, d, qn, answers = 0, rc = 1, child_exited = 0;
 	int		 closed = 0, s3 = 0, failed = 0;
+	time_t		 wend;
 	pid_t		 pid;
 	time_t		 deadline;
 	int		 status;
@@ -1360,6 +1463,16 @@ main(int argc, char **argv)
 				    "qemu_console: screendump to %s failed\n", shot);
 		}
 	}
+
+	/*
+	 * Each --want not yet shown, waited for: WANT_SECS for them all, past
+	 * the steps.  A line the run must show, not a time to show it by.
+	 */
+	wend = time(NULL) + WANT_SECS;
+	for (i = 0; rc == 0 && pid > 0 && !closed && i < nwants; i++)
+		if (strstr(logbuf, wants[i]) == NULL && time(NULL) < wend)
+			closed |= drain_serial(outpipe[0],
+			    (int)(wend - time(NULL)), wants[i]);
 
 	/* qemu closed the serial after the marker: it exited.  Reap it. */
 	if (closed && pid > 0) {

@@ -787,8 +787,10 @@ boot_world() {
 	    ${_pd:+--key} ${_pd:+"ret"} ${_pd:+--wait} ${_pd:+2} \
 	    --key "meta_l shift ret" --key "meta_l shift g" --keyshot "$_desk" \
 	    --key "meta_l shift delete" --keyshot "$_lock" \
-	    --type-env SWM_TEST_WRONG --keyshot "$_deny" \
-	    --type-env SWM_TEST_PASS $_end > "$_log" 2>&1
+	    --type-env SWM_TEST_WRONG --until "lock: the password was refused" \
+	    --keyshot "$_deny" \
+	    --type-env SWM_TEST_PASS --until "lock: the screen is unlocked" \
+	    $_end > "$_log" 2>&1
 	_rc=$?
 	_why=""
 	[ "$_rc" = 0 ] || _why="boot rc=$_rc"
