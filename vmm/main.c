@@ -101,23 +101,25 @@
  * too, is the end pipe's write end, closed when the device ends, so the
  * monitor learns it; none takes neither (virtio_gpu.c).
  *
- * -C, -V and -A give the guest a whole GPU (doc/design-vm-vfio.md,
- * vfio.c): -C the VFIO container and -V the GPU's group, each opened by
- * root, read-write, and -A the card's functions, 0000:bb:dd.f, a list of
- * 1 to 8 on one slot.  They go together, on a plain VM alone: no 3D GPU
- * path (a VM with a whole GPU has no host-visible region), no trunk and
- * no uplink.  Such a VM has no balloon: its RAM is pinned for the
- * device.  A -C or -V that is no VFIO file ends it with 1, as any bad
- * argument does; a GPU the VMM cannot set up ends it with a code of its
- * own, 5 to 8 (vmm_exit.h); a device error and the host's request for
- * the device end a running guest with 9 and 10.
+ * -C, -V and -A give the guest whole devices (doc/design-vm-vfio.md,
+ * vfio.c): -C the VFIO container and -V a device's group, once a group,
+ * at most 4, each opened by root, read-write, and -A the devices'
+ * functions, 0000:bb:dd.f, a list of 1 to 8, each device on a slot of
+ * its own.  They go together, on a plain VM or the trunk: no 3D GPU path
+ * (a VM with a whole GPU has no host-visible region), and no uplink
+ * socket (the trunk's uplink is then a device it holds).  Such a VM has
+ * no balloon: its RAM is pinned for the devices.  A -C or -V that is no
+ * VFIO file ends it with 1, as any bad argument does; a device the VMM
+ * cannot set up ends it with a code of its own, 5 to 8 (vmm_exit.h); a
+ * device error and the host's request for the device end a running
+ * guest with 9 and 10.
  *
  * usage: swm-vmm [-d blobdir] [-F flavor]
  *                [-k fd [-B] [-K sha256] [-i fd [-I sha256]]]
  *                [-t seconds] [-b fd] [-p [-r fd]] [-M fd] [-m bytes]
  *                [-c vcpus]
  *                [-G path [-R fd [-E fd]]] [-u name:uid:gid]
- *                [-C fd -V fd -A addr[,addr...]]
+ *                [-C fd -V fd [-V fd ...] -A addr[,addr...]]
  *                [[-f fd] [-s fd -g gid [-S peers]] [-n fd [-N ip]] |
  *                 -T fd [-L fd [-D resolver] [-P servers]] | -W fd]
  */
@@ -686,8 +688,8 @@ main(int argc, char **argv)
 	struct vm		 vm;
 	char			 root[PATH_MAX], blob[PATH_MAX];
 	char			 cmdline[CMDLINE_MAX];
-	/* fbkiMRE, sn, TL or W, CV, and -Y's three a slot */
-	struct fdopt		 fds[12 + 3 * VGPU_DEVS];
+	/* fbkiMRE, sn, TL or W, C, -V's, and -Y's three a slot */
+	struct fdopt		 fds[11 + VFIO_GROUP_MAX + 3 * VGPU_DEVS];
 	char			 hash[SHA256_HEX];
 	const char		*flavor = NULL, *dopt = NULL, *expect;
 	struct guest_user	 guser, *user = NULL;
@@ -714,7 +716,8 @@ main(int argc, char **argv)
 	int			 yefd[VGPU_DEVS], ny = 0;
 	int			 i;
 	int			 vfc = -1;	/* -C: the VFIO container */
-	int			 vfg = -1;	/* -V: the GPU's group */
+	int			 vfg[VFIO_GROUP_MAX];	/* -V: the groups */
+	int			 nvfg = 0;
 	int			 compute = 0;	/* -U: and for computing */
 	int			 place = 0;	/* -p: the backup VM */
 	const char		*vfa = NULL;	/* -A: its functions */
@@ -782,7 +785,10 @@ main(int argc, char **argv)
 			vfc = parse_num(optarg, 0, "C");
 			break;
 		case 'V':
-			vfg = parse_num(optarg, 0, "V");
+			if (nvfg == VFIO_GROUP_MAX)
+				errx(VMM_EXIT_FAILURE, "-V: more than %d groups",
+				    VFIO_GROUP_MAX);
+			vfg[nvfg++] = parse_num(optarg, 0, "V");
 			break;
 		case 'U':
 			compute = 1;
@@ -908,7 +914,7 @@ main(int argc, char **argv)
 			    " [-m bytes]"
 			    " [-c vcpus] [-G path [-R fd [-E fd]]]"
 			    " [-u name:uid:gid]"
-			    " [-C fd -V fd -A addr[,addr...] [-U]]"
+			    " [-C fd -V fd [-V fd ...] -A addr[,addr...] [-U]]"
 			    " [[-f fd] [-s fd -g gid] [-n fd [-N ip]] |"
 			    " -T fd [-L fd [-D resolver] [-P servers]] |"
 			    " -W fd [-Y n:fd:fd:fd ...]]");
@@ -965,29 +971,32 @@ main(int argc, char **argv)
 		errx(VMM_EXIT_FAILURE,
 		    "-P needs -L: the time servers are reached out the uplink");
 	/*
-	 * A whole GPU: the container, the group and the functions together,
-	 * on a plain VM -- no host-visible region (no 3D path), and not the
-	 * net VM (doc/design-vm-vfio.md, "The descriptors").
+	 * Whole devices: the container, the groups and the functions
+	 * together, on a plain VM or the trunk -- no host-visible region (no
+	 * 3D path), and on the trunk no uplink socket beside them
+	 * (doc/design-vm-vfio.md, "The descriptors"; doc/open-questions.html
+	 * #open-devroute).
 	 */
-	if ((vfc >= 0 || vfg >= 0 || vfa != NULL) &&
-	    (vfc < 0 || vfg < 0 || vfa == NULL))
+	if ((vfc >= 0 || nvfg > 0 || vfa != NULL) &&
+	    (vfc < 0 || nvfg == 0 || vfa == NULL))
 		errx(VMM_EXIT_FAILURE,
 		    "-C, -V and -A go together: a container, a group, its "
 		    "functions");
-	if (compute && vfg < 0)
+	if (compute && nvfg == 0)
 		errx(VMM_EXIT_FAILURE, "-U needs the GPU: -C, -V and -A");
 	/*
 	 * No GPU device at all beside a whole GPU, -G none too: the guest
 	 * copies its frames into the window itself (doc/design-vfio-copyout.md,
 	 * decision 4), and a 3D path would want a host-visible region.
 	 */
-	if (vfg >= 0 && gpath != NULL)
+	if (nvfg > 0 && gpath != NULL)
 		errx(VMM_EXIT_FAILURE,
 		    "-V takes no -G: a VM with a whole GPU has no virtio-gpu "
 		    "device");
-	if (vfg >= 0 && (ctl >= 0 || upl >= 0))
+	if (nvfg > 0 && upl >= 0)
 		errx(VMM_EXIT_FAILURE,
-		    "-V takes no -T or -L: the net VM has no GPU");
+		    "-V takes no -L: a device passed whole is the net VM's "
+		    "uplink, not a socket beside it");
 	/*
 	 * The backup VM (doc/design-timemachine-place.md, "The backup VM"):
 	 * a bus, the place's disk or network, and the point read-only;
@@ -1000,7 +1009,7 @@ main(int argc, char **argv)
 	if (place && bus < 0)
 		errx(VMM_EXIT_FAILURE, "-p needs -f: the backup VM's bus");
 	if (place && (gpath != NULL || ctl >= 0 || wct >= 0 || share >= 0 ||
-	    vfg >= 0 || vfc >= 0 || vfa != NULL || user != NULL))
+	    nvfg > 0 || vfc >= 0 || vfa != NULL || user != NULL))
 		errx(VMM_EXIT_FAILURE,
 		    "-p takes no -G, -T, -W, -s, -V, -C, -A or -u: the backup "
 		    "VM has no screen, share, GPU or user");
@@ -1017,7 +1026,7 @@ main(int argc, char **argv)
 		errx(VMM_EXIT_FAILURE,
 		    "-W takes no -L, -n, -N, -s, -g or -S: the gfx VM has no "
 		    "network and no share");
-	if (wct >= 0 && (vfc >= 0 || vfg >= 0 || vfa != NULL))
+	if (wct >= 0 && (vfc >= 0 || nvfg > 0 || vfa != NULL))
 		errx(VMM_EXIT_FAILURE,
 		    "-W takes no -V, -C or -A: the gfx VM has no whole GPU");
 	if (wct >= 0 && disk >= 0)
@@ -1075,8 +1084,8 @@ main(int argc, char **argv)
 	/* What each is, vfio_start asks of it: the VMM has no /dev. */
 	if (vfc >= 0)
 		fd_option(&fds[nfd++], vfc, "C", O_RDWR);
-	if (vfg >= 0)
-		fd_option(&fds[nfd++], vfg, "V", O_RDWR);
+	for (i = 0; i < nvfg; i++)
+		fd_option(&fds[nfd++], vfg[i], "V", O_RDWR);
 	/* The end pipe's write end: nothing but a pipe, the VMM's to close. */
 	if (efd >= 0) {
 		fd_option(&fds[nfd], efd, "E", O_WRONLY);
@@ -1157,7 +1166,7 @@ main(int argc, char **argv)
 	 * pin would stay the device's while the guest's next touch got a new
 	 * one.
 	 */
-	if (vfg < 0 && vbal_start(&vm) != 0)
+	if (nvfg == 0 && vbal_start(&vm) != 0)
 		errx(VMM_EXIT_FAILURE, "balloon setup failed");
 #ifdef SWM_VMM_PCI_TEST
 	/*
@@ -1174,7 +1183,7 @@ main(int argc, char **argv)
 	 * before the guest exists, its functions on bus 0 at 00:02; the group
 	 * and the container closed.
 	 */
-	if (vfg >= 0 && (rv = vfio_start(&vm, vfc, vfg)) != 0)
+	if (nvfg > 0 && (rv = vfio_start(&vm, vfc, vfg, nvfg)) != 0)
 		exit(rv);
 
 	/*
@@ -1244,7 +1253,7 @@ main(int argc, char **argv)
 		devs |= ACPI_DEV_RODISK;
 	if (share >= 0)
 		devs |= ACPI_DEV_FS;
-	if (vfg < 0)
+	if (nvfg == 0)
 		devs |= ACPI_DEV_BALLOON;	/* unless -V */
 	devs |= ACPI_DEV_PCI;		/* bus 0, empty with no function */
 	if (net >= 0 || ctl >= 0)
@@ -1314,7 +1323,7 @@ main(int argc, char **argv)
 		errx(VMM_EXIT_FAILURE, "GPU device setup failed");
 	if (ng > 0)
 		sockets_take_none(bus, net);
-	if (vfg >= 0)
+	if (nvfg > 0)
 		nvfd = vfio_fds(vfd, VFIO_FN_MAX);
 	if (vmm_seccomp_install(ctl >= 0, wct, gs, ng, pci_msix(), vfd,
 	    nvfd) != 0)

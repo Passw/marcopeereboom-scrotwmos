@@ -16,18 +16,19 @@
 #
 
 #
-# test_vmm_args.sh -- swm-vmm's options for a whole GPU, -C, -V and -A
+# test_vmm_args.sh -- swm-vmm's options for whole devices, -C, -V and -A
 # (doc/design-vm-vfio.md), each refusal before the VM exists, with
 # exit 1 and its line: -V without -C or -A, -C without the others, -A
-# alone; -A with nine functions, on two slots, or not 0000:bb:dd.f; -V
-# with any -G, none, nctx or venus (the copy-out's rule
-# 4), with -T, with -T and -L; a descriptor of stdio, two options on one
-# file, a container open read-only; -p, the backup VM
-# (doc/design-timemachine-place.md), without -f or with -G, and -r, its
-# read-only disk, without -p (with -W too) or open read-write; -X, not an
-# option; -Y, the gfx VM's
-# slots' devices, without -W, not
-# n:rfd:ffd:efd, a slot past 4 or twice, three slots of four, an end
+# alone; -V five times or two on one descriptor; -A with nine functions,
+# or not 0000:bb:dd.f; -V with any -G, none, nctx or venus
+# (doc/design-vfio-copyout.md, decision 4), with -T and -L (the
+# trunk takes -V, its uplink then a device it holds); a descriptor of
+# stdio, two options on one file, a container open read-only; -p, the
+# backup VM (doc/design-timemachine-place.md), without -f or with -G,
+# and -r, its read-only disk, without -p (with -W too) or open
+# read-write; -X, not an option; -Y, the gfx VM's slots' devices
+# (doc/design-gfx-vm.md, decision 33), without -W, not n:rfd:ffd:efd, a
+# slot past 4 or twice, three slots of four, an end
 # that is not a pipe; the GPU devices' state in .bss, not the binary
 # (.data under 1 MiB).  And no
 # mlock, mlockall or MAP_LOCKED anywhere in vmm/: the map's pin is the
@@ -78,14 +79,15 @@ refused "-C and -V without -A" "$TOGETHER" -C 7 -V 8
 refused "-A alone" "$TOGETHER" -A "$FN"
 refused "-A with nine functions" "-A $NINE: more than 8 functions" \
     -C 7 -V 8 -A "$NINE"
-refused "-A on two slots" "functions on more than one slot" \
-    -C 7 -V 8 -A "$FN,0000:01:01.0"
+refused "-V five times" "-V: more than 4 groups" \
+    -C 7 -V 8 -V 9 -V 8 -V 9 -V 8 -A "$FN"
+refused "two -V on one descriptor" "-V 8 and -V 8 name the same file" \
+    -C 7 -V 8 -V 8 -A "$FN,0000:02:00.0"
 refused "-A not 0000:bb:dd.f" "not 0000:bb:dd.f" -C 7 -V 8 -A 01:00.0
 refused "-V with -G none" "-V takes no -G" -C 7 -V 8 -A "$FN" -G none
 refused "-V with -G nctx" "-V takes no -G" -C 7 -V 8 -A "$FN" -G nctx
 refused "-V with -G venus" "-V takes no -G" -C 7 -V 8 -A "$FN" -G venus
-refused "-V with -T" "-V takes no -T or -L" -C 7 -V 8 -A "$FN" -T 9
-refused "-V with -T and -L" "-V takes no -T or -L" \
+refused "-V with -T and -L" "-V takes no -L" \
     -C 7 -V 8 -A "$FN" -T 9 -L 9
 refused "-C on stdio" "-C 2: stdio is not an option" -C 2 -V 8 -A "$FN"
 refused "-V on stdio" "-V 0: stdio is not an option" -C 7 -V 0 -A "$FN"

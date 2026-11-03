@@ -655,20 +655,23 @@ int	vbal_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
 	    int is_write);
 
 /*
- * vfio.c — a whole GPU passed through (doc/design-vm-vfio.md): the
- * card's functions, -A, at most VFIO_FN_MAX, on one slot, each in
- * 0000:bb:dd.f form.  vfio_addrs takes -A's list: NULL, or why it is
- * refused.  vfio_start, after vm_create and before the kernel's load,
- * takes the container (-C) and the group (-V) the launcher opened, and
- * closes both before it returns, whatever it returns: 0, or the
- * VMM_EXIT_* code the VMM ends with, its line said.  vfio_stop, at exit:
+ * vfio.c — whole devices passed through (doc/design-vm-vfio.md): their
+ * functions, -A, at most VFIO_FN_MAX in all, each in 0000:bb:dd.f form,
+ * each device on a slot of its own.  vfio_addrs takes -A's list: NULL,
+ * or why it is refused.  vfio_start, after vm_create and before the
+ * kernel's load, takes the container (-C) and the ngroup groups (-V,
+ * at most VFIO_GROUP_MAX) the launcher opened, and closes them all
+ * before it returns, whatever it returns: 0, or the VMM_EXIT_* code the
+ * VMM ends with, its line said.  vfio_stop, at exit:
  * the error and request thread joined, the device descriptors closed.
  * vfio_fds: the device descriptors, for the filter, into fd, at most
  * max; their count.
  */
 #define VFIO_FN_MAX	8
+#define VFIO_GROUP_MAX	4
 const char	*vfio_addrs(const char *list);
-int	vfio_start(struct vm *vm, int container, int group);
+int	vfio_start(struct vm *vm, int container, const int *group,
+	    int ngroup);
 int	vfio_fds(int *fd, int max);
 void	vfio_stop(void);
 

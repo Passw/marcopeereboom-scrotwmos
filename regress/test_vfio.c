@@ -41,8 +41,13 @@
  * the reset: ATS that reads on before the reset and off after passes.
  * The container and the group closed whatever the outcome.  A write to
  * the error eventfd ends the run with VMM_EXIT_GPU_ERROR, to the request
- * eventfd with VMM_EXIT_GPU_TAKEN.  -A's list: 1 to 8 functions on one
- * slot, each 0000:bb:dd.f.
+ * eventfd with VMM_EXIT_GPU_TAKEN.  -A's list: 1 to 8 functions, each
+ * 0000:bb:dd.f, a device a slot.  Two devices in two groups (the net
+ * VM's NICs): each group attached, the IOMMU set once, KVM told each,
+ * each function from the group that has it, a reset a device, a slot a
+ * device; the hot reset with the groups of the devices it reaches, no
+ * more (the fake refuses more, as the kernel); a function neither
+ * group has, and a device without its function 0, refused.
  *
  * The function on the bus, read through the ECAM as the guest
  * reads it: the device's ids and class, Status's Capabilities List
@@ -114,8 +119,9 @@
 #define MSI_AT		0x6c		/* the guest's MSI, past PCI Express */
 #define MSIX_GUEST	0x7c		/* and its MSI-X, past that */
 #define DEV_CMD		PCI_COMMAND_SERR	/* its command, reset */
-#define ECAM(fn, reg)	(PCI_ECAM_BASE | (uint64_t)(2 << 3 | (fn)) << 12 | \
-			    (reg))
+#define ECAM_AT(s, fn, reg) \
+	(PCI_ECAM_BASE | (uint64_t)((s) << 3 | (fn)) << 12 | (reg))
+#define ECAM(fn, reg)	ECAM_AT(2, fn, reg)
 
 
 /* kvm.c's: the stop signal, main's; the arch backend, never reached. */
@@ -158,6 +164,7 @@ struct fdev {
 	int		 ats_after;	/* and after */
 	int		 pcie;		/* has the error index */
 	int		 intx0;		/* no INTx index: count 0 */
+	int		 g;		/* the group that has it, of fk.group */
 	int		 fd;		/* its descriptor, once opened */
 	int		 efd[VFIO_PCI_NUM_IRQS];	/* the first trigger */
 	int		 nefd[VFIO_PCI_NUM_IRQS];	/* and their number */
@@ -184,13 +191,14 @@ static struct {
 	int				 msi_n;		/* VFIO's MSI count */
 	int				 msi_mask;	/* MSI masks */
 	struct fbar			 bar[PCI_BAR_MAX];
-	int				 container, group;
+	int				 container, group[2];
+	int				 ngroup;	/* -V's */
 	struct fdev			 dev[DEV_MAX];
 	int				 ndev;
 	char				 log[4096];
 	int				 nmap;
 	struct vfio_iommu_type1_dma_map	 map;
-	int				 hot_group, hot_count;
+	int				 hot_group[2], hot_count;
 	int				 kvm_dev;
 	struct fslot			 slot[SLOT_MAX];
 	int				 nirqfd;	/* irqfds, last kept */
@@ -369,8 +377,27 @@ fake_iommu_info(struct vfio_iommu_type1_info *info)
 	return (0);
 }
 
+/* Whether o is on d's bus, where a bus reset from d reaches. */
 static int
-fake_hot_info(struct vfio_pci_hot_reset_info *hi)
+same_bus(const struct fdev *d, const struct fdev *o)
+{
+	return (strncmp(d->addr, o->addr, sizeof("0000:00") - 1) == 0);
+}
+
+/* The devices a bus reset from d reaches: their number. */
+static int
+reached(const struct fdev *d)
+{
+	int	i, n = 0;
+
+	for (i = 0; i < fk.ndev; i++)
+		n += same_bus(d, &fk.dev[i]);
+	return (n);
+}
+
+/* The probe from d: each device on its bus, and 01:00.7 with hot_extra. */
+static int
+fake_hot_info(const struct fdev *d, struct vfio_pci_hot_reset_info *hi)
 {
 	unsigned	seg, bus, dv, fn;
 	int		i, n = 0;
@@ -384,6 +411,8 @@ fake_hot_info(struct vfio_pci_hot_reset_info *hi)
 		return (fail(ENOSPC));
 	}
 	for (i = 0; i < fk.ndev; i++) {
+		if (!same_bus(d, &fk.dev[i]))
+			continue;
 		if (sscanf(fk.dev[i].addr, "%x:%x:%x.%x", &seg, &bus, &dv,
 		    &fn) != 4)
 			return (fail(EINVAL));
@@ -402,18 +431,34 @@ fake_hot_info(struct vfio_pci_hot_reset_info *hi)
 	return (0);
 }
 
+/* Which of -V's groups fd is, or -1. */
 static int
-fake_device_fd(const char *addr)
+group_of(int fd)
+{
+	int	g;
+
+	for (g = 0; g < fk.ngroup; g++)
+		if (fd >= 0 && fd == fk.group[g])
+			return (g);
+	return (-1);
+}
+
+/*
+ * Group g's device by its name: ENODEV, and nothing logged, when the
+ * group has no device by that name, as VFIO answers.
+ */
+static int
+fake_device_fd(const char *addr, int g)
 {
 	struct fdev	*d = NULL;
 	int		 i;
 
 	for (i = 0; i < fk.ndev; i++)
-		if (strcmp(fk.dev[i].addr, addr) == 0)
+		if (strcmp(fk.dev[i].addr, addr) == 0 && fk.dev[i].g == g)
 			d = &fk.dev[i];
-	logs("open:%s", addr);
 	if (d == NULL)
 		return (fail(ENODEV));
+	logs("open:%s", addr);
 	if ((d->fd = memfd_create("fakedev", MFD_CLOEXEC)) == -1 ||
 	    ftruncate(d->fd, (off_t)MEMFD_SIZE) != 0)
 		err(1, "memfd_create");
@@ -622,7 +667,7 @@ fake_ioctl(int fd, unsigned long req, void *arg)
 		logs("fileadd");
 		if (fd != fk.kvm_dev || at->group != KVM_DEV_VFIO_FILE ||
 		    at->attr != KVM_DEV_VFIO_FILE_ADD ||
-		    *(int32_t *)(uintptr_t)at->addr != fk.group)
+		    group_of(*(int32_t *)(uintptr_t)at->addr) < 0)
 			return (fail(EINVAL));
 		return (0);
 	case VFIO_GET_API_VERSION:
@@ -634,13 +679,13 @@ fake_ioctl(int fd, unsigned long req, void *arg)
 	case VFIO_GROUP_GET_STATUS:
 		gs = arg;
 		logs("status");
-		if (fd != fk.group)
+		if (group_of(fd) < 0)
 			return (fail(ENOTTY));
 		gs->flags = fk.nonviable ? 0 : VFIO_GROUP_FLAGS_VIABLE;
 		return (0);
 	case VFIO_GROUP_SET_CONTAINER:
 		logs("container");
-		return (fd == fk.group && *(int *)arg == fk.container ? 0 :
+		return (group_of(fd) >= 0 && *(int *)arg == fk.container ? 0 :
 		    fail(EINVAL));
 	case VFIO_SET_IOMMU:
 		logs("iommu");
@@ -648,7 +693,8 @@ fake_ioctl(int fd, unsigned long req, void *arg)
 			return (fail(EINVAL));
 		return (fk.eperm ? fail(EPERM) : 0);
 	case VFIO_GROUP_GET_DEVICE_FD:
-		return (fd == fk.group ? fake_device_fd(arg) : fail(ENOTTY));
+		return (group_of(fd) >= 0 ? fake_device_fd(arg, group_of(fd)) :
+		    fail(ENOTTY));
 	}
 	/*
 	 * The container's requests, by its descriptor: VFIO's numbers repeat
@@ -684,14 +730,22 @@ fake_ioctl(int fd, unsigned long req, void *arg)
 		cfg_write(d, d->ats_after);
 		return (0);
 	case VFIO_DEVICE_GET_PCI_HOT_RESET_INFO:
-		return (fake_hot_info(arg));
+		return (fake_hot_info(d, arg));
 	case VFIO_DEVICE_PCI_HOT_RESET:
 		hr = arg;
 		logs("hotreset");
 		fk.hot_count = (int)hr->count;
-		fk.hot_group = hr->group_fds[0];
+		fk.hot_group[0] = hr->group_fds[0];
+		fk.hot_group[1] = hr->count > 1 ? hr->group_fds[1] : -1;
+		/*
+		 * More groups than devices reached: EINVAL, as the kernel
+		 * (vfio_pci_ioctl_pci_hot_reset_groups).
+		 */
+		if ((int)hr->count > reached(d))
+			return (fail(EINVAL));
 		for (i = 0; i < fk.ndev; i++)
-			cfg_write(&fk.dev[i], fk.dev[i].ats_after);
+			if (same_bus(d, &fk.dev[i]))
+				cfg_write(&fk.dev[i], fk.dev[i].ats_after);
 		return (0);
 	case VFIO_DEVICE_SET_IRQS:
 		return (fake_set_irqs(d, arg));
@@ -839,10 +893,27 @@ fresh(int n)
 	fk.kvm_dev = -1;
 	fk.run_errno = EFAULT;
 	if ((fk.container = eventfd(0, EFD_CLOEXEC)) == -1 ||
-	    (fk.group = eventfd(0, EFD_CLOEXEC)) == -1)
+	    (fk.group[0] = eventfd(0, EFD_CLOEXEC)) == -1)
 		err(1, "eventfd");
+	fk.group[1] = -1;
+	fk.ngroup = 1;
 	vmm_halt = 0;
 	vm.vfio = 0;
+}
+
+/*
+ * fresh(2) with its second function a device of its own, 0000:02:00.0,
+ * in a second group: two -V, two slots.
+ */
+static void
+fresh_two(void)
+{
+	fresh(2);
+	fk.dev[1].addr = "0000:02:00.0";
+	fk.dev[1].g = 1;
+	if ((fk.group[1] = eventfd(0, EFD_CLOEXEC)) == -1)
+		err(1, "eventfd");
+	fk.ngroup = 2;
 }
 
 /* -A's list for the fake's functions, then the setup, its lines caught. */
@@ -861,7 +932,7 @@ setup(void)
 	if (vfio_addrs(list) != NULL)
 		errx(1, "vfio_addrs %s", list);
 	said_begin();
-	rv = vfio_start(&vm, fk.container, fk.group);
+	rv = vfio_start(&vm, fk.container, fk.group, fk.ngroup);
 	said_end();
 	return (rv);
 }
@@ -1025,12 +1096,18 @@ test_addrs(void)
 	tally_check(vfio_addrs("0000:01:00.0,0000:01:00.1,0000:01:00.2,0000:01:00.3,"
 	    "0000:01:00.4,0000:01:00.5,0000:01:00.6,0000:01:00.7,"
 	    "0000:01:00.7") != NULL, "nine: refused");
-	tally_check(vfio_addrs("0000:01:00.0,0000:01:01.0") != NULL &&
-	    vfio_addrs("0000:01:00.0,0000:02:00.1") != NULL &&
-	    vfio_addrs("0000:01:00.0,0001:01:00.1") != NULL,
-	    "two slots, buses or domains: refused");
-	tally_check(vfio_addrs("0000:01:00.0,0000:01:00.0") != NULL,
-	    "a function twice: refused");
+	tally_check(vfio_addrs("0000:01:00.0,0000:01:01.0") == NULL &&
+	    vfio_addrs("0000:01:00.0,0000:02:00.1") == NULL &&
+	    vfio_addrs("0000:01:00.0,0001:01:00.1") == NULL &&
+	    vfio_addrs("0000:02:00.0,0000:03:00.0,0000:02:00.1") == NULL,
+	    "devices on other slots, buses or domains, a slot each: taken");
+	tally_check(vfio_addrs("0000:01:00.0,0000:01:00.1,0000:02:00.0,"
+	    "0000:03:00.0,0000:04:00.0,0000:05:00.0,0000:06:00.0,"
+	    "0000:07:00.0,0000:08:00.0") != NULL,
+	    "nine over several devices: refused");
+	tally_check(vfio_addrs("0000:01:00.0,0000:01:00.0") != NULL &&
+	    vfio_addrs("0000:01:00.0,0000:02:00.0,0000:01:00.0") != NULL,
+	    "a function twice, next to itself or not: refused");
 	tally_check(vfio_addrs("") != NULL &&
 	    vfio_addrs("0000:01:00.0,") != NULL &&
 	    vfio_addrs("0000:01:00.8") != NULL &&
@@ -1083,7 +1160,7 @@ test_order(void)
 	tally_check(strstr(said, "pinned in ") != NULL &&
 	    strstr(said, "IOVA 0 to 0x3fffff, 4 MiB") != NULL,
 	    "the map's line: its range, size and time");
-	gone = closed(fk.container) && closed(fk.group);
+	gone = closed(fk.container) && closed(fk.group[0]);
 	tally_check(gone, "the container and the group closed by the setup");
 	tally_check(!closed(fk.dev[0].fd) && !closed(fk.dev[1].fd) &&
 	    !closed(fk.kvm_dev),
@@ -1108,7 +1185,7 @@ refused(const char *name, int code, const char *line)
 		printf("    exit %d, said: %s", rv, said);
 	(void)snprintf(what, sizeof(what), "%s: no map, the container and "
 	    "the group closed", name);
-	tally_check(fk.nmap == 0 && closed(fk.container) && closed(fk.group),
+	tally_check(fk.nmap == 0 && closed(fk.container) && closed(fk.group[0]),
 	    "%s", what);
 	pci_stop();
 }
@@ -1130,7 +1207,7 @@ late(const char *name, int code, const char *line)
 		printf("    exit %d, said: %s", rv, said);
 	(void)snprintf(what, sizeof(what), "%s: the container, the group "
 	    "and the device closed", name);
-	tally_check(closed(fk.container) && closed(fk.group) &&
+	tally_check(closed(fk.container) && closed(fk.group[0]) &&
 	    closed(fk.dev[0].fd), "%s", what);
 	pci_stop();
 }
@@ -1185,7 +1262,8 @@ test_reset(void)
 	fk.dev[1].noreset = 1;
 	tally_check(setup() == 0 && strstr(fk.log, "reset:") == NULL &&
 	    strstr(fk.log, "hotinfo hotreset map") != NULL &&
-	    fk.hot_count == 1 && fk.hot_group == fk.group,
+	    fk.hot_count == 1 && fk.hot_group[0] == fk.group[0] &&
+	    fk.hot_group[1] == -1,
 	    "one function VFIO cannot reset: the hot reset with the group, "
 	    "before the map");
 	tally_check(strstr(said,
@@ -1217,6 +1295,81 @@ test_reset(void)
 	fk.hot_many = 1;
 	refused("a probe that lists more than fit", VMM_EXIT_GPU_RESET,
 	    "no reset: the hot reset reaches 40 devices, more than 32");
+}
+
+/*
+ * Two devices, each in a group of its own (the net VM's two NICs): each
+ * group attached, the IOMMU set once, KVM told each, each function from
+ * the group that has it, a reset a device, a slot a device in -A's
+ * order; the hot reset with the groups of the devices it reaches; a
+ * function neither group has, and a device without its function 0,
+ * refused.
+ */
+static void
+test_groups(void)
+{
+	static const char	 want[] = "status container status container "
+				    "iommu info info kvmdev fileadd fileadd "
+				    "open:0000:01:00.0 open:0000:02:00.0 "
+				    "reset:0000:01:00.0 reset:0000:02:00.0 map ";
+	uint32_t		 v = 0;
+
+	printf("two devices, two groups\n");
+	(void)limit(RAM);
+	fresh_two();
+	tally_check(setup() == 0, "two devices in two groups set up");
+	tally_check(strncmp(fk.log, want, sizeof(want) - 1) == 0,
+	    "each group's status and container, the IOMMU once, KVM told "
+	    "each, each function from its group, a reset a device, the map");
+	if (strncmp(fk.log, want, sizeof(want) - 1) != 0)
+		printf("    got:  %s\n    want: %s\n", fk.log, want);
+	tally_check(strstr(said, "vfio: 0000:01:00.0 is 00:02.0,") != NULL &&
+	    strstr(said, "vfio: 0000:02:00.0 is 00:03.0,") != NULL,
+	    "a device a slot, in -A's order");
+	(void)pci_mmio(&vm, ECAM_AT(3, 0, PCI_VENDOR_ID), 4, (uint8_t *)&v, 0);
+	tally_check(v == 0x28b810de && v == cfg_rd(0, PCI_VENDOR_ID, 4),
+	    "the second device's ids at 00:03.0");
+	tally_check(strstr(said, "has the groups;") != NULL &&
+	    strstr(said, "the groups and the container closed; 2 device "
+	    "descriptors kept") != NULL, "the lines say groups");
+	tally_check(closed(fk.container) && closed(fk.group[0]) &&
+	    closed(fk.group[1]), "both groups and the container closed");
+	teardown();
+	tally_check(closed(fk.dev[0].fd) && closed(fk.dev[1].fd),
+	    "vfio_stop closes both devices");
+
+	fresh_two();
+	fk.dev[1].noreset = 1;
+	tally_check(setup() == 0 && strstr(fk.log, "reset:0000:01:00.0 "
+	    "hotinfo hotreset map") != NULL && fk.hot_count == 1 &&
+	    fk.hot_group[0] == fk.group[1],
+	    "a device VFIO cannot reset alone, alone on its bus: the other "
+	    "reset by VFIO, it by the hot reset, with its group alone");
+	teardown();
+
+	fresh_two();
+	fk.dev[1].addr = "0000:01:01.0";
+	fk.dev[1].noreset = 1;
+	tally_check(setup() == 0 && strstr(fk.log, "reset:0000:01:00.0 "
+	    "hotinfo hotreset map") != NULL && fk.hot_count == 2 &&
+	    fk.hot_group[0] == fk.group[0] && fk.hot_group[1] == fk.group[1],
+	    "two devices of two groups on one bus: the hot reset with both "
+	    "groups");
+	tally_check(strstr(said, "vfio: 0000:01:01.0 is 00:03.0,") != NULL,
+	    "the second device on the bus's next slot, 00:03");
+	teardown();
+
+	fresh_two();
+	fk.dev[1].g = 2;
+	refused("a function neither group has", VMM_EXIT_GPU,
+	    "0000:02:00.0: VFIO_GROUP_GET_DEVICE_FD");
+	tally_check(closed(fk.group[1]), "a function neither group has: "
+	    "the second group closed");
+
+	fresh_two();
+	fk.dev[1].addr = "0000:02:00.1";
+	late("a device without its function 0", VMM_EXIT_GPU,
+	    "no function 0 in -A for 0000:02:00");
 }
 
 /*
@@ -1604,7 +1757,8 @@ test_intx(void)
 	fresh(1);
 	fk.dev[0].addr = "0000:01:00.1";
 	late("-A without function 0", VMM_EXIT_GPU,
-	    "vfio: no function 0 in -A: the guest would see none");
+	    "vfio: no function 0 in -A for 0000:01:00: the guest would see "
+	    "none of it");
 
 	fresh(5);
 	late("a fifth INTx function on the slot", VMM_EXIT_GPU,
@@ -2603,6 +2757,7 @@ main(void)
 	test_order();
 	test_refusals();
 	test_reset();
+	test_groups();
 	test_config();
 	test_command();
 	test_bars();
