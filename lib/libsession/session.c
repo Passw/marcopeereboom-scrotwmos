@@ -1966,13 +1966,12 @@ session_config_validate(const struct session_config *cfg,
 	 * alone: not a container's, vmm-gfx's or a daemon's.  A plain VM's
 	 * GPU is one group, on no 3D path, by its name or its socket, as a VM
 	 * with a whole GPU has no host-visible region (doc/design-vm-vfio.md,
-	 * decision 3).  The net VM's NICs are up to SESSION_VFIO_GROUPS, and
-	 * no uplink socket beside them.  Each descriptor above stdio, no two
-	 * one.
+	 * decision 3).  The net VM's NICs are up to SESSION_VFIO_GROUPS.
+	 * Each descriptor above stdio, no two one.
 	 */
 	if ((cfg->vfio_container != 0 || cfg->vfio_group[0] != 0 ||
 	    cfg->vfio_fns != NULL) && (cfg->kind != SESSION_KIND_VM ||
-	    cfg->net_uplink != 0 || mon_gfx_path(cfg->vm_gpu) ||
+	    mon_gfx_path(cfg->vm_gpu) ||
 	    cfg->gfx_fd != 0 || cfg->vfio_container <= STDERR_FILENO ||
 	    (ng = vfio_groups(cfg)) < 1 ||
 	    (ng > 1 && cfg->net != SESSION_NET_TRUNK) ||
@@ -3784,8 +3783,6 @@ session_bus_fds(const struct session_config *cfg, int *keep)
 		keep[n++] = cfg->share_fd;	/* the pinned share dirfd */
 	if (cfg->net_fd > 0)
 		keep[n++] = cfg->net_fd;	/* tap, client end, trunk ctl */
-	if (cfg->net == SESSION_NET_TRUNK && cfg->net_uplink > 0)
-		keep[n++] = cfg->net_uplink;	/* the net VM's uplink */
 	if (cfg->gfxvm && cfg->kind == SESSION_KIND_VM) {
 		keep[n++] = cfg->gfxvm_ctl;	/* -W */
 		for (s = 0; s < (int)GFXVM_GFX_UIDS; s++)
@@ -3834,12 +3831,13 @@ argnum(int fd, char *buf, size_t len, size_t *off)
  * -A), a share dirfd, its group and its sessions (-s -g -S), a NIC and
  * its ip= (-n -N), a VM's RAM (-m), its vcpus (-c), a VM's user (-u),
  * and the NULL end.
- * The trunk's uplink (-L), its clients' resolver (-D) and its time
- * servers (-P), six, come only where -G, -C, -V, -A, -s, -g, -S, -N and
- * -u, eighteen, never do.  -S, -G and -A are the config's own text, not
- * buf's.  The trunk's text, each number at its longest: seven
- * descriptors (-f -k -i -b -M -T -L), 12 bytes each with the NUL; the
- * resolver, 16; four time servers, 64; its RAM (-m), 21 -- 185 bytes.
+ * The trunk's resolver (-D) and its time servers (-P), four, come only
+ * where -G, -s, -g, -S, -N and -u, twelve, never do; its NICs (-C, a -V
+ * a group, -A) as a whole GPU's, with up to SESSION_VFIO_GROUPS -V.
+ * -S, -G and -A are the config's own text, not buf's.  The trunk's
+ * text, each number at its longest: eleven descriptors (-f -k -i -b -M
+ * -T -C and four -V), 12 bytes each with the NUL; the resolver, 16;
+ * four time servers, 64; its RAM (-m), 21 -- 233 bytes.
  * A client's: eleven descriptors (-f -k -i -b -M -s -n -R -E -C -V),
  * 132; its group (-g), 11; its RAM, 21; its user (-u), a name of
  * SESSION_USER_MAX and two uids, 55; its vcpus (-c), 3 -- 222 bytes.
@@ -3849,7 +3847,8 @@ argnum(int fd, char *buf, size_t len, size_t *off)
 _Static_assert(SESSION_ARGV_MAX >= 44, "the bus argv fits");
 _Static_assert(SESSION_ARGBUF_MAX >= 11 * 12 + 11 + 21 +
     SESSION_USER_MAX + 23 + 3, "a client's argv text fits");
-_Static_assert(SESSION_ARGBUF_MAX >= 7 * 12 + INET_ADDRSTRLEN +
+_Static_assert(SESSION_ARGBUF_MAX >= (7 + SESSION_VFIO_GROUPS) * 12 +
+    INET_ADDRSTRLEN +
     NET_DHCP_NTP_MAX * INET_ADDRSTRLEN + 21, "the trunk's argv text fits");
 _Static_assert(sizeof(((struct session_config *)0)->net_ntp) ==
     NET_DHCP_NTP_MAX * sizeof(uint32_t), "net_ntp holds the lease's most");
@@ -4055,12 +4054,8 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 			argv[ac++] = (char *)cfg->net_ip;
 		}
 	}
-	/* The net VM's uplink, a packet socket in a netns of its own. */
-	if (cfg->net == SESSION_NET_TRUNK && cfg->net_uplink > 0) {
-		argv[ac++] = (char *)"-L";
-		if ((argv[ac++] = argnum(cfg->net_uplink, buf, len,
-		    &off)) == NULL)
-			return (-1);
+	/* The net VM's resolver and time servers, beside its NICs. */
+	if (cfg->net == SESSION_NET_TRUNK) {
 		/* Its clients' resolver, the operator's (net_dns, 3c). */
 		if (cfg->net_dns != 0) {
 			struct in_addr	in;

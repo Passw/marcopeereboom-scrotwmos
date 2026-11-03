@@ -144,8 +144,7 @@ int	net_if_up(int s, const char *name);
 /*
  * A sysfs line of a link (sys_line: len bytes, no newline), or with buf
  * NULL whether the entry exists: 0, or -1.  And whether a link is a
- * wired, physical Ethernet NIC (1 or 0): the dom0 DHCP client's pick and
- * the net VM's uplink (net_uplink.h).
+ * wired, physical Ethernet NIC (1 or 0): the dom0 DHCP client's pick.
  */
 int	net_if_attr(const char *name, const char *leaf, char *buf, size_t len);
 int	net_if_wired(const char *name);
@@ -178,7 +177,7 @@ int	net_if_choose(const struct net_if_cand *c, size_t n);
  * first brought up (net_if_up_nov6), so its carrier can be read: one it
  * cannot bring up is passed by.  Without up, no link changes, and a link
  * that is down has no carrier to read: the lowest index wins.  The dom0
- * DHCP client picks with up; the monitor's net_uplink = auto without.
+ * DHCP client picks with up.
  */
 int	net_if_pick(char *name, size_t len, int max, int up);
 
@@ -215,8 +214,8 @@ int	net_port_add_valid(uint64_t tag, uint64_t addr, uint64_t held,
 	    uint64_t maxtag);
 
 /*
- * A carrier's line: state the last reading (the monitor's
- * net_uplink_running, 1, 0 or -1; the net VM's carrier_up_count;
+ * A carrier's line: state the last reading (the net VM's
+ * carrier_up_count;
  * NET_CARRIER_NONE before the first), changes the changes since.  A
  * change is said at once, then at most one line in NET_CARRIER_LINE_MS,
  * which says the state then: a flapping cable writes a line a minute,

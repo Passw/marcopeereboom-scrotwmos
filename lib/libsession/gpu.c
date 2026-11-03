@@ -676,10 +676,12 @@ gpu_name(const struct dev_box *box, int role)
 {
 	size_t	g;
 
-	if (role != GPU_ROLE_GUEST || box->box != GPU_BOX_READ)
+	if ((role != GPU_ROLE_GUEST && role != GPU_ROLE_NET) ||
+	    box->box != GPU_BOX_READ)
 		return (-1);
 	for (g = 0; g < box->ng; g++)
-		if (box->g[g].hand == GPU_HAND_READY)
+		if (box->g[g].hand == GPU_HAND_READY &&
+		    gpu_is_net(&box->fn[box->g[g].fi]) == (role == GPU_ROLE_NET))
 			return ((int)g);
 	return (-1);
 }

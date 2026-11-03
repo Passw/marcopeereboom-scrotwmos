@@ -109,14 +109,11 @@
 #define ALERT_NET_KILL		ALERT_CODE(0, ALERT_S_NET, 3, 1)
 #define ALERT_NET_BACKOFF	ALERT_CODE(0, ALERT_S_NET, 4, 1)
 /*
- * The uplink: gone, another NIC under its name, not taken at
- * power-on, back and not taken at the takes' longest wait.  Name ".",
- * object ALERT_OBJ_NONE.
+ * No PCI NIC goes to the net VM at power-on: none in the box, or none
+ * whose group and gate let it (open-questions.html #open-devroute).
+ * Name ".", object ALERT_OBJ_NONE.
  */
-#define ALERT_NET_UPLINK_GONE	ALERT_CODE(0, ALERT_S_NET, 5, 1)
-#define ALERT_NET_UPLINK_REFUSED ALERT_CODE(0, ALERT_S_NET, 5, 2)
-#define ALERT_NET_UPLINK_ABSENT	ALERT_CODE(0, ALERT_S_NET, 5, 3)
-#define ALERT_NET_UPLINK_NOTTAKEN ALERT_CODE(0, ALERT_S_NET, 5, 4)
+#define ALERT_NET_NO_NIC	ALERT_CODE(0, ALERT_S_NET, 5, 1)
 
 /* Sleep: the monitor refused it, or was not asked. */
 #define ALERT_SLEEP_REFUSED	ALERT_CODE(0, ALERT_S_POWER, 1, 1)

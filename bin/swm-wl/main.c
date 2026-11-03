@@ -9271,28 +9271,19 @@ report_startup_failure_to_tty(void)
 }
 
 /*
- * net_dns, early, for the monitor (privsep.h, net_dns_conf): read only
- * beside a net_uplink, from the file read for it (upst), or beside
- * dom0_net = dhcp, from the file read for that -- the router whose nat
- * clients it names.  Beside neither it is said and taken for nothing.
+ * net_dns, early, for the monitor (privsep.h, net_dns_conf): the net
+ * VM's clients' resolver, and the dom0's beside dom0_net = dhcp, once in
+ * the config.
  */
 static void
-net_dns_early(const struct stat *upst)
+net_dns_early(void)
 {
-	struct stat	st, dst;
-	char		v[INET_ADDRSTRLEN], d[16];
-	int		found, anchor = privsep_uplink[0] != '\0';
+	struct stat	st;
+	char		v[INET_ADDRSTRLEN];
+	int		found;
 
-	if (!anchor && privsep_dhcp &&
-	    conf_early(conf_file, "dom0_net", d, sizeof(d), &dst) == 1) {
-		anchor = 1;
-		upst = &dst;
-	}
 	found = conf_early(conf_file, "net_dns", v, sizeof(v), &st);
-	if (found != 0 && !anchor)
-		warnx("%s: net_dns without a net_uplink or dom0_net = dhcp: "
-		    "none taken", conf_file);
-	switch (net_dns_conf(found, v, &st, anchor, upst, &privsep_dns)) {
+	switch (net_dns_conf(found, v, &st, 1, &st, &privsep_dns)) {
 	case -1:
 		privsep_dns = 0;
 		privsep_dns_bad = 1;
@@ -9304,20 +9295,17 @@ net_dns_early(const struct stat *upst)
 
 /*
  * net_ntp, early, for the monitor (privsep.h, net_ntp_conf), as net_dns:
- * read only beside a net_uplink, from the file read for it (upst).
+ * the net VM's time servers, once in the config.
  */
 static void
-net_ntp_early(const struct stat *upst)
+net_ntp_early(void)
 {
 	struct stat	st;
 	char		v[NET_DHCP_NTP_MAX * INET_ADDRSTRLEN];
 	int		found;
 
 	found = conf_early(conf_file, "net_ntp", v, sizeof(v), &st);
-	if (found == 1 && privsep_uplink[0] == '\0')
-		warnx("%s: net_ntp without a net_uplink: none taken",
-		    conf_file);
-	if (net_ntp_conf(found, v, &st, privsep_uplink[0] != '\0', upst,
+	if (net_ntp_conf(found, v, &st, 1, &st,
 	    privsep_ntp.a, &privsep_ntp.n) == -1) {
 		privsep_ntp.n = 0;
 		privsep_ntp.bad = 1;
@@ -9791,8 +9779,8 @@ dom0_first_frame(void)
 int
 main(int argc, char **argv)
 {
-	struct stat		 upst;
 	const char		*socket;
+	char			 uplink[16];
 	int			 ch;
 #ifndef SWM_DOM0
 	int			 drm_fd;
@@ -9925,23 +9913,28 @@ main(int argc, char **argv)
 #endif
 
 	/*
-	 * The net VM's uplink, both builds: the monitor decides (privsep.h),
-	 * and refuses it, said, beside dom0_net = dhcp.
+	 * The world's network, both builds: net_uplink = auto, the net VM
+	 * taking the PCI NICs whole (privsep.h); any other value none.
 	 */
-	if (conf_early(conf_file, "net_uplink", privsep_uplink,
-	    sizeof(privsep_uplink), &upst) == 1) {
-		privsep_uplink_conf = conf_file;
-		privsep_uplink_dev = upst.st_dev;
-		privsep_uplink_ino = upst.st_ino;
+	switch (conf_early(conf_file, "net_uplink", uplink, sizeof(uplink),
+	    NULL)) {
+	case 1:
+		if (strcmp(uplink, "auto") == 0) {
+			privsep_uplink = 1;
+			break;
+		}
+		/* FALLTHROUGH */
+	case -1:
+		warnx("%s: net_uplink: not auto: no network", conf_file);
+		break;
 	}
 	/*
-	 * Its clients' resolver (net_dns, 3c) and the net VM's time servers
-	 * (net_ntp): beside a net_uplink alone, from that same file as it
-	 * was read; anything but what each takes the monitor refuses
+	 * The net VM's clients' resolver (net_dns, 3c) and its time servers
+	 * (net_ntp, 3d-3): anything but what each takes the monitor refuses
 	 * (privsep.h).
 	 */
-	net_dns_early(&upst);
-	net_ntp_early(&upst);
+	net_dns_early();
+	net_ntp_early();
 	/* byol = 1: a container no net VM routes, the host's (privsep.h). */
 	if (getpid() != 1)
 		privsep_byol = conf_early_bool(conf_file, "byol");

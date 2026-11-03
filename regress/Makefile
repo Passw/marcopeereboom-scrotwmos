@@ -62,7 +62,7 @@ TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_ga
 	$(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_keys_place $(B)/test_firmware \
 	$(B)/test_media_key
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
-SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_net_dns $(B)/test_net_time $(B)/test_swap_part $(B)/test_swm_ntp $(B)/test_net_uplink $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_mon_gfx $(B)/test_mon_gfxvm $(B)/test_mon_screen $(B)/test_mon_log $(B)/test_mon_points $(B)/test_mon_tm $(B)/test_libtt $(B)/test_mon_place_wire $(B)/test_backup_place $(B)/test_backup_wire $(B)/test_points_root $(B)/test_libtt_root $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
+SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_net_dns $(B)/test_net_time $(B)/test_swap_part $(B)/test_swm_ntp $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_mon_gfx $(B)/test_mon_gfxvm $(B)/test_mon_screen $(B)/test_mon_log $(B)/test_mon_points $(B)/test_mon_tm $(B)/test_libtt $(B)/test_mon_place_wire $(B)/test_backup_place $(B)/test_backup_wire $(B)/test_points_root $(B)/test_libtt_root $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
 NET_DHCP = $(B)/net_dhcp_run $(B)/dhcp_serve $(B)/ntp_serve $(B)/ntp_launch $(B)/test_dhcp_link $(B)/test_net_dhcp_wire
 SCROTWMD_TESTS = $(B)/test_shm_alloc $(B)/test_gkms
 ISOLATION_TESTS = $(B)/test_isolation
@@ -355,8 +355,6 @@ $(B)/test_net_isolation: $(RO)/e2e.o net_world.c $(LIBSESSION) $(LIBCOMPAT) \
     net_world.h
 
 $(B)/test_e2elib: $(RO)/e2e.o $(LIBSESSION) $(LIBCOMPAT) vmsw_re.h
-
-$(B)/test_net_uplink: $(LIBSESSION) $(LIBCOMPAT)
 
 # The switch core built in from source, as its one caller (the VMM)
 # will build it, trapping on undefined behavior: aarch64 divides by zero
@@ -1785,7 +1783,6 @@ SUITES = test_tally \
 	test_net_time \
 	test_swap_part \
 	test_swm_ntp \
-	test_net_uplink \
 	test_net_switch \
 	test_net_trunk \
 	test_mon_sync \
@@ -2225,12 +2222,6 @@ $(OK)/test_swap_part: $(B)/test_swap_part | $(OK)
 $(OK)/test_swm_ntp: $(B)/test_swm_ntp | $(OK)
 	@echo "=== Running swm-ntp tests (the net VM's ntpd: ours, stubs, pledge) ==="
 	@$(B)/test_swm_ntp
-	@echo ""
-	@touch $@
-
-$(OK)/test_net_uplink: $(B)/test_net_uplink | $(OK)
-	@echo "=== Running net uplink tests (namespaces of its own) ==="
-	@$(B)/test_net_uplink
 	@echo ""
 	@touch $@
 
@@ -3016,10 +3007,9 @@ swmtool-nokey: $(LIBKEYS) swmtool-test
 # stamp in ROOT_OK, as make check's are in OK: make -j runs them at once,
 # each one's output whole (-O, mk/jobs.mk), and a run after a failure
 # runs only the suites whose inputs changed since they passed: each
-# stamp's prerequisites are what its suite runs and reads.  test_net_uplink
-# is not boxed: it reads the host's NICs and makes its own namespaces.
+# stamp's prerequisites are what its suite runs and reads.
 ROOT_OK = $(OK)/root
-ROOT_SUITES = test_e2elib test_mon_gfxvm test_gfxvm_jail test_vnet test_disk test_session test_net_tap test_points_root test_libtt_root test_mon_points test_backup_place test_net_nat test_net_uplink test_net_router test_resolv test_net_isolation test_net_dhcp_wire test_dhcp_link test_swm_ntp_live test_dmcrypt test_dom0_paths test_provision test_appliance test_monitor_keys test_async_alerts test_guru_band dom0_panels dom0_panels_root test_dom0_noexec test_dom0_pid1
+ROOT_SUITES = test_e2elib test_mon_gfxvm test_gfxvm_jail test_vnet test_disk test_session test_net_tap test_points_root test_libtt_root test_mon_points test_backup_place test_net_nat test_net_router test_resolv test_net_isolation test_net_dhcp_wire test_dhcp_link test_swm_ntp_live test_dmcrypt test_dom0_paths test_provision test_appliance test_monitor_keys test_async_alerts test_guru_band dom0_panels dom0_panels_root test_dom0_noexec test_dom0_pid1
 ROOT_OKS = $(addprefix $(ROOT_OK)/,$(ROOT_SUITES))
 $(ROOT_OK):
 	mkdir -p $@
@@ -3101,12 +3091,6 @@ $(ROOT_OK)/test_backup_place: $(B)/runbox $(B)/test_backup_place | $(ROOT_OK)
 $(ROOT_OK)/test_net_nat: $(B)/runbox $(B)/test_net_nat | $(ROOT_OK)
 	@echo "=== Running net nat tests as root (the live rule) ==="
 	@$(BOX) $(B)/test_net_nat
-	@echo ""
-	@touch $@
-
-$(ROOT_OK)/test_net_uplink: $(B)/test_net_uplink | $(ROOT_OK)
-	@echo "=== Running the uplink as root (the host's NICs, its own namespaces) ==="
-	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_net_uplink
 	@echo ""
 	@touch $@
 

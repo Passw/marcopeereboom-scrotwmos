@@ -592,6 +592,7 @@ mon_scrub_job_of(const struct dev_box *box, size_t g, struct mon_scrub_job *job)
 		(void)strlcpy(job->root, o->facts.br[o->facts.nbr - 1].addr,
 		    sizeof(job->root));
 	job->alone = o->alone;
+	job->net = gpu_is_net(gf);
 	return (0);
 }
 
@@ -789,8 +790,17 @@ hold_done(struct mon_scrub *s)
 	/*
 	 * After its guest, the card held for the rest of the boot: its
 	 * memory holds what the guest left there, which a reset does not
-	 * clear, and nothing wipes it (doc/gpu.md, rule 5).
+	 * clear, and nothing wipes it (doc/gpu.md, rule 5).  A NIC goes
+	 * only to the net VM and keeps no guest's data past its reset: to
+	 * check again, for the trunk's next start.
 	 */
+	if (s->held == GPU_HELD_NONE && s->job.net) {
+		o->hand = GPU_HAND_CHECK;
+		o->hand_why = GPU_HELD_NONE;
+		say(s, "the hold after its guest: to check again");
+		s->phase = MON_SCRUB_IDLE;
+		return;
+	}
 	if (s->held == GPU_HELD_NONE)
 		s->held = GPU_HELD_USED;
 	held_end(s);

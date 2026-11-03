@@ -398,8 +398,8 @@ struct gpu_attach {
 #define GPU_HELD_MAX		17
 
 /*
- * Who asks gpu_name for a GPU: only a guest VM is named one; the net VM,
- * vmm-gfx's and the gfx and screen VMs never.
+ * Who asks gpu_name for a device: a guest VM is named a GPU, the net VM
+ * its NICs; vmm-gfx's and the gfx and screen VMs never.
  */
 #define GPU_ROLE_GUEST		0
 #define GPU_ROLE_NET		1
@@ -526,7 +526,8 @@ void	gpu_tree(const struct dev_box *box, const struct gpu_vm *vm,
  * The GPU the monitor names for a VM of role (GPU_ROLE_*), the one place
  * a VM is named a whole GPU (doc/design-gpu-handoff.md, "Which VM gets
  * the GPU"): for a guest the first "ready" GPU by its place in the box;
- * for any other role none.  Its index, or -1.  No I/O.
+ * for the net VM the first "ready" network function; for any other role
+ * none.  Its index, or -1.  No I/O.
  */
 int	gpu_name(const struct dev_box *box, int role);
 

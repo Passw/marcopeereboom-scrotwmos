@@ -435,15 +435,15 @@ int	session_store_stamp(int dirfd);
 #define SESSION_VCPUS_DEFAULT_MAX	8
 /* The bus-mode argv (session_bus_argv): its pointers and its numbers. */
 #define SESSION_ARGV_MAX	44
-#define SESSION_ARGBUF_MAX	224
+#define SESSION_ARGBUF_MAX	240
 /*
  * Descriptors the exec'd program keeps: the bus, VM files, share, NIC,
- * the trunk's uplink, /dev/kvm, a 3D path's socket to vmm-gfx and its
- * end pipe, a whole GPU's container and group, a vmm-gfx's frame
- * channel end (-F), and a VMM's own binary (child_exec).  -F is kept for
- * SESSION_KIND_GFX alone, which has no VM files, share or network; the
- * container and group for a plain VM alone, the uplink for the trunk
- * alone, -W and -Y for the gfx VM alone.  The bound is the gfx VM's:
+ * /dev/kvm, a 3D path's socket to vmm-gfx and its end pipe, whole
+ * devices' container and groups, a vmm-gfx's frame channel end (-F),
+ * and a VMM's own binary (child_exec).  -F is kept for SESSION_KIND_GFX
+ * alone, which has no VM files, share or network; the container and
+ * groups for a plain VM's GPU or the trunk's NICs, -W and -Y for the
+ * gfx VM alone.  The bound is the gfx VM's:
  * its kernel, /dev/kvm, -W, three for each of four slots, and its
  * binary, sixteen; a plain VM keeps eleven and its binary.
  */
@@ -666,8 +666,6 @@ struct session_config {
 	int			 net_gw_dns;	/* nat: the dom0's lease, or
 						 * byol's host resolver, sends
 						 * the gateway's 53 on (dns0) */
-	int			 net_uplink;	/* trunk: the uplink (-L), the
-						 * monitor's copy; 0 none */
 	uint32_t		 net_dns;	/* trunk: its clients' resolver
 						 * (-D), host order; 0 none */
 	uint32_t		 net_ntp[4];	/* trunk: its time servers (-P),

@@ -267,9 +267,9 @@ _Static_assert(sizeof(struct helper_log_tail) ==
  * value and makes each name NUL-terminated.  Addresses are network byte
  * order, as the lease's (net_dhcp.h).
  */
-#define HELPER_NET_UPLINK_NONE	1	/* none named in the config */
-#define HELPER_NET_UPLINK_HELD	2	/* held for the net VM, in its netns */
-#define HELPER_NET_UPLINK_NOT	3	/* named, not held: refused or gone */
+#define HELPER_NET_UPLINK_NONE	1	/* no net_uplink = auto: no network */
+#define HELPER_NET_UPLINK_HELD	2	/* given whole to the net VM */
+#define HELPER_NET_UPLINK_NOT	3	/* none given: F9 says why; "" no NIC */
 
 #define HELPER_NET_TRUNK_OFF	1	/* cannot run: net_dns, net_ntp, the end,
 					 * no channel (monitor_trunk_can_run) */
@@ -294,7 +294,7 @@ struct helper_net_status {
 	uint32_t	fails;		/* the trunk's ends in a row */
 	uint64_t	gen;		/* the trunk's generation */
 	uint64_t	up_s;		/* the running trunk's age; 0: none */
-	char		uplink_name[HELPER_NET_NAME];
+	char		uplink_name[HELPER_NET_NAME];	/* its address */
 	char		dom0_if[HELPER_NET_NAME];	/* DOM0_WAIT, _BOUND */
 	uint32_t	addr;		/* DOM0_BOUND: the lease's */
 	uint32_t	mask;

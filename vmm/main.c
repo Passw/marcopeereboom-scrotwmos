@@ -63,7 +63,7 @@
  * control socket the monitor sends each client's port on, and the
  * console gets a third port, the trunk, that carries the ports' messages
  * (virtio_console.c, vgfx_trunk.c, vgpu_trunk.h).  It takes no -G, -R
- * or -E, no -T, -L, -n, -N, -s, -g or -S, no -V, -C or -A, and no -b
+ * or -E, no -T, -n, -N, -s, -g or -S, no -V, -C or -A, and no -b
  * (decision 18), and no -u: the gfx VM holds nothing it has no use for.
  * Its flavor, standalone, is "gfxvm" (kernel/gfxvm.fragment), and the
  * guest is told its role, swm_gfx=trunk (decision 25).  A bus
@@ -106,8 +106,7 @@
  * at most 4, each opened by root, read-write, and -A the devices'
  * functions, 0000:bb:dd.f, a list of 1 to 8, each device on a slot of
  * its own.  They go together, on a plain VM or the trunk: no 3D GPU path
- * (a VM with a whole GPU has no host-visible region), and no uplink
- * socket (the trunk's uplink is then a device it holds).  Such a VM has
+ * (a VM with a whole GPU has no host-visible region).  Such a VM has
  * no balloon: its RAM is pinned for the devices.  A -C or -V that is no
  * VFIO file ends it with 1, as any bad argument does; a device the VMM
  * cannot set up ends it with a code of its own, 5 to 8 (vmm_exit.h); a
@@ -121,7 +120,7 @@
  *                [-G path [-R fd [-E fd]]] [-u name:uid:gid]
  *                [-C fd -V fd [-V fd ...] -A addr[,addr...]]
  *                [[-f fd] [-s fd -g gid [-S peers]] [-n fd [-N ip]] |
- *                 -T fd [-L fd [-D resolver] [-P servers]] | -W fd]
+ *                 -T fd [-D resolver] [-P servers] | -W fd]
  */
 
 #include "vmm/vmm.h"
@@ -703,7 +702,7 @@ main(int argc, char **argv)
 	int			 kvm = -1, ncpu = 1;
 	int			 kernel = -1, initrd = -1, share = -1, as_is;
 	int			 signed_blob = 0; /* -B: -k is the tree's */
-	int			 net = -1, ctl = -1, upl = -1;
+	int			 net = -1, ctl = -1;
 	int			 wct = -1;	/* -W: the gfx VM's control */
 	const char		*netip = NULL;
 	const char		*gpath = NULL;	/* -G: the GPU device's path */
@@ -772,7 +771,7 @@ main(int argc, char **argv)
 	for (i = 0; i < VGPU_DEVS; i++)
 		yrfd[i] = yffd[i] = yefd[i] = -1;
 	while ((ch = getopt(argc, argv,
-	    "A:Bb:C:c:D:d:E:F:f:G:g:I:i:K:k:L:M:m:N:n:P:pR:r:S:s:T:t:Uu:V:W:Y:"))
+	    "A:Bb:C:c:D:d:E:F:f:G:g:I:i:K:k:M:m:N:n:P:pR:r:S:s:T:t:Uu:V:W:Y:"))
 	    != -1) {
 		switch (ch) {
 		case 'A':
@@ -886,9 +885,6 @@ main(int argc, char **argv)
 		case 'k':
 			kernel = parse_num(optarg, 0, "k");
 			break;
-		case 'L':
-			upl = parse_num(optarg, 0, "L");
-			break;
 		case 'T':
 			ctl = parse_num(optarg, 0, "T");
 			break;
@@ -916,7 +912,7 @@ main(int argc, char **argv)
 			    " [-u name:uid:gid]"
 			    " [-C fd -V fd [-V fd ...] -A addr[,addr...] [-U]]"
 			    " [[-f fd] [-s fd -g gid] [-n fd [-N ip]] |"
-			    " -T fd [-L fd [-D resolver] [-P servers]] |"
+			    " -T fd [-D resolver] [-P servers] |"
 			    " -W fd [-Y n:fd:fd:fd ...]]");
 		}
 	}
@@ -960,21 +956,17 @@ main(int argc, char **argv)
 	 */
 	if (ctl >= 0 && (net >= 0 || netip != NULL || share >= 0))
 		errx(VMM_EXIT_FAILURE, "-T takes no -n, -N or -s");
-	/* The uplink is the net VM's alone; its clients' resolver with it. */
-	if (upl >= 0 && ctl < 0)
+	/* The net VM's clients' resolver and its time servers. */
+	if (dns.s_addr != 0 && ctl < 0)
 		errx(VMM_EXIT_FAILURE,
-		    "-L needs -T: only the net VM has an uplink");
-	if (dns.s_addr != 0 && upl < 0)
+		    "-D needs -T: the resolver is the net VM's clients'");
+	if (nntp > 0 && ctl < 0)
 		errx(VMM_EXIT_FAILURE,
-		    "-D needs -L: the resolver is reached out the uplink");
-	if (nntp > 0 && upl < 0)
-		errx(VMM_EXIT_FAILURE,
-		    "-P needs -L: the time servers are reached out the uplink");
+		    "-P needs -T: the time servers are the net VM's");
 	/*
 	 * Whole devices: the container, the groups and the functions
 	 * together, on a plain VM or the trunk -- no host-visible region (no
-	 * 3D path), and on the trunk no uplink socket beside them
-	 * (doc/design-vm-vfio.md, "The descriptors"; doc/open-questions.html
+	 * 3D path) (doc/design-vm-vfio.md, "The descriptors"; doc/open-questions.html
 	 * #open-devroute).
 	 */
 	if ((vfc >= 0 || nvfg > 0 || vfa != NULL) &&
@@ -993,10 +985,6 @@ main(int argc, char **argv)
 		errx(VMM_EXIT_FAILURE,
 		    "-V takes no -G: a VM with a whole GPU has no virtio-gpu "
 		    "device");
-	if (nvfg > 0 && upl >= 0)
-		errx(VMM_EXIT_FAILURE,
-		    "-V takes no -L: a device passed whole is the net VM's "
-		    "uplink, not a socket beside it");
 	/*
 	 * The backup VM (doc/design-timemachine-place.md, "The backup VM"):
 	 * a bus, the place's disk or network, and the point read-only;
@@ -1021,10 +1009,10 @@ main(int argc, char **argv)
 		errx(VMM_EXIT_FAILURE,
 		    "-W takes no -G, -R or -E: the gfx VM's GPU devices are "
 		    "-Y's");
-	if (wct >= 0 && (upl >= 0 || net >= 0 || netip != NULL ||
+	if (wct >= 0 && (net >= 0 || netip != NULL ||
 	    share >= 0 || share_gid != 0 || peers != NULL))
 		errx(VMM_EXIT_FAILURE,
-		    "-W takes no -L, -n, -N, -s, -g or -S: the gfx VM has no "
+		    "-W takes no -n, -N, -s, -g or -S: the gfx VM has no "
 		    "network and no share");
 	if (wct >= 0 && (vfc >= 0 || nvfg > 0 || vfa != NULL))
 		errx(VMM_EXIT_FAILURE,
@@ -1077,8 +1065,6 @@ main(int argc, char **argv)
 		fd_option(&fds[nfd++], ctl, "T", -1);
 	if (wct >= 0)
 		fd_option(&fds[nfd++], wct, "W", -1);
-	if (upl >= 0)
-		fd_option(&fds[nfd++], upl, "L", -1);
 	if (gfx >= 0)
 		fd_option(&fds[nfd++], gfx, "R", O_RDWR);
 	/* What each is, vfio_start asks of it: the VMM has no /dev. */
@@ -1196,8 +1182,6 @@ main(int argc, char **argv)
 		errx(VMM_EXIT_FAILURE, "net setup failed");
 	if (ctl >= 0 && vnet_start(&vm, ctl, 1, 0) != 0)
 		errx(VMM_EXIT_FAILURE, "net setup failed");
-	if (upl >= 0 && vnet_uplink(&vm, upl) != 0)
-		errx(VMM_EXIT_FAILURE, "uplink setup failed");
 
 	/*
 	 * The pixel window is only worth having when somebody is
@@ -1258,8 +1242,6 @@ main(int argc, char **argv)
 	devs |= ACPI_DEV_PCI;		/* bus 0, empty with no function */
 	if (net >= 0 || ctl >= 0)
 		devs |= ACPI_DEV_NET;
-	if (upl >= 0)
-		devs |= ACPI_DEV_UPLINK;
 	if (gpath != NULL)
 		devs |= ACPI_DEV_GPU;
 	if (ny > 0)

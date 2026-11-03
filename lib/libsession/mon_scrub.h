@@ -69,6 +69,7 @@ struct mon_scrub_job {
 	char			bridge[MON_SCRUB_ADDR];	/* its bus's reset */
 	char			root[MON_SCRUB_ADDR];	/* its root port, or "" */
 	int			alone;		/* alone on its bus */
+	int			net;		/* a NIC: to the cycle after its guest */
 	struct gpu_rom_id	id;		/* its record's; ids read */
 };
 

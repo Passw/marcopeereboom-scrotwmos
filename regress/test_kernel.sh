@@ -479,10 +479,10 @@ else
 		tail -2 "$WORK/vmm-L.log" | sed 's/^/    /'
 		fail "swm-vmm refused -L without -T for the wrong reason"
 	fi
-	# The clients' resolver (-D, 3c): one address, and only beside -L.
+	# The clients' resolver (-D, 3c): one address, and only beside -T.
 	for _d in "9.9.9:not an address" "0.0.0.0:not an address" \
-	    "9.9.9.9:-D needs -L"; do
-		if timeout 30 "$VMM" -T 9 -D "${_d%%:*}" -d "$OUT" -t 1 \
+	    "9.9.9.9:-D needs -T"; do
+		if timeout 30 "$VMM" -D "${_d%%:*}" -d "$OUT" -t 1 \
 		    9< /dev/null < /dev/null > "$WORK/vmm-D.log" 2>&1; then
 			fail "swm-vmm accepted -D ${_d%%:*}"
 		elif grep -q -- "${_d#*:}" "$WORK/vmm-D.log"; then
@@ -492,11 +492,11 @@ else
 			fail "swm-vmm refused -D ${_d%%:*} for the wrong reason"
 		fi
 	done
-	# The net VM's time servers (-P, 3d-3): a list, and only beside -L.
+	# The net VM's time servers (-P, 3d-3): a list, and only beside -T.
 	for _d in "9.9.9:not 1 to 4" "1.1.1.1,,2.2.2.2:not 1 to 4" \
 	    "1.1.1.1,2.2.2.2,3.3.3.3,4.4.4.4,5.5.5.5:not 1 to 4" \
-	    "9.9.9.9:-P needs -L"; do
-		if timeout 30 "$VMM" -T 9 -P "${_d%%:*}" -d "$OUT" -t 1 \
+	    "9.9.9.9:-P needs -T"; do
+		if timeout 30 "$VMM" -P "${_d%%:*}" -d "$OUT" -t 1 \
 		    9< /dev/null < /dev/null > "$WORK/vmm-P.log" 2>&1; then
 			fail "swm-vmm accepted -P ${_d%%:*}"
 		elif grep -q -- "${_d#*:}" "$WORK/vmm-P.log"; then

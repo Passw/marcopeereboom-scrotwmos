@@ -58,7 +58,6 @@
 #include "lib/libsession/net_trunk.h"
 #include "lib/libsession/net_nat.h"
 #include "lib/libsession/net_tap.h"	/* NET_TAP_PREFIX, net_carrier_line */
-#include "lib/libsession/net_uplink.h"
 #include "lib/libsession/net_time.h"
 #include "lib/libsession/swap_part.h"
 #include "lib/libsession/sysfs.h"
@@ -278,11 +277,8 @@ _Static_assert(SESSION_PINS_MAX == MONITOR_MAX_SESSIONS,
     "a pin for every session the monitor runs");
 struct session_pins		privsep_pins;
 
-/* net_uplink in the config; see privsep.h.  "" for none. */
-char				privsep_uplink[IFNAMSIZ];
-const char			*privsep_uplink_conf;
-dev_t				privsep_uplink_dev;
-ino_t				privsep_uplink_ino;
+/* net_uplink = auto in the config; see privsep.h. */
+int				privsep_uplink;
 
 /* net_dns in the config; see privsep.h. */
 uint32_t			privsep_dns;
@@ -360,27 +356,28 @@ static uid_t			monitor_trunk_owner;	/* the operator */
 static char			monitor_gfx_bin[SESSION_PATH_MAX];
 static int			monitor_stdout_sock;	/* saved stdout */
 static int			monitor_stderr_sock;	/* fd 2 */
-static int			monitor_uplink = -1;	/* net_uplink.h */
-static struct net_carrier_line	monitor_carrier;	/* its line */
+/* The trunk's NICs, each its index in the box, -1 past the last. */
+static int			monitor_trunk_nic[SESSION_VFIO_GROUPS] = {
+				    -1, -1, -1, -1 };
+static char			monitor_trunk_fns[SESSION_VFIO_GROUPS *
+				    MON_SCRUB_FNS * MON_SCRUB_ADDR];
+
 /*
- * The uplink taken again: its pin and the watch's book; a take on
- * the tick, not waited for -- its answer's end in the loop's poll, due by
- * by_ms; the last CLOCK_BOOTTIME less
- * CLOCK_MONOTONIC, for a resume; and when each uplink alert was last said,
- * at most one a minute.
+ * Whether the net VM has a NIC to route through: the world has a network
+ * (net_uplink = auto), and one of the box's NICs goes round the
+ * hand-off's cycle (mon_scrub_cycles), its gate passed.
  */
-static struct net_trunk_uplink	monitor_upl;
-static struct {
-	int		ch;		/* the answer's end; -1: none */
-	pid_t		pid;		/* the child; -1: reaped */
-	char		name[IFNAMSIZ];
-	uint64_t	by_ms;
-} monitor_take = { -1, -1, "", 0 };
-static int64_t			monitor_boot_gap = -1;
-#define MONITOR_UPL_ALERTS	4		/* 5/1 .. 5/4 */
-static uint64_t			monitor_upl_said[MONITOR_UPL_ALERTS];
-#define MONITOR_LINKS_MAX	64
-#define MONITOR_UPL_QUIET_MS	60000
+static int
+monitor_nics_ok(void)
+{
+	size_t	g;
+
+	for (g = 0; privsep_uplink && g < devs.ng; g++)
+		if (gpu_is_net(&devs.fn[devs.g[g].fi]) &&
+		    mon_scrub_cycles(&devs, g))
+			return (1);
+	return (0);
+}
 
 /*
  * dom0's clock (net_time.h): the rules' state, and swmdata's
@@ -408,7 +405,7 @@ static void	monitor_screen_stop(void);
 static void	monitor_gfxvm_end(const char *why);
 static int	monitor_trunk_can_run(void);
 static void	monitor_gfx_find(void);
-static void	monitor_upl_alert(uint32_t code);
+static void	monitor_trunk_nics_end(int status);
 
 /*
  * The trunk's VMM, or a VM's vmm-gfx, is a file the operator's tree may
@@ -1023,17 +1020,16 @@ tth_label(void *arg, size_t i, const char **session)
 }
 
 /*
- * An NFS or SMB place's path for the backup VM: an uplink with no carrier
- * routes nothing; one unread yet, or a net VM not ready, waits.
+ * An NFS or SMB place's path for the backup VM: no NIC for the net VM
+ * routes nothing; a net VM not ready waits.
  */
 static int
 tth_vm_net(void *arg, uint32_t kind, int reach, int *busy, int *wait)
 {
 	*busy = monitor_backup.fd != -1 || monitor_backup.held;
-	*wait = !monitor_trunk.ready || monitor_carrier.state != 1;
+	*wait = !monitor_trunk.ready;
 	return (tm_place_net(kind, net_trunk_nat_path(0,
-	    monitor_trunk_can_run(), monitor_uplink > 0 &&
-	    monitor_carrier.state != 0, 0, 0, BACKUP_UID) ==
+	    monitor_trunk_can_run(), monitor_nics_ok(), 0, 0, BACKUP_UID) ==
 	    SESSION_NET_SWITCH, reach));
 }
 
@@ -1889,14 +1885,24 @@ handle_net_status(int ctl_fd)
 
 	memset(&out, 0, sizeof(out));
 	now = (uint64_t)monitor_now_ms();
-	if (privsep_uplink[0] == '\0')
-		out.uplink = HELPER_NET_UPLINK_NONE;
-	else {
-		out.uplink = monitor_uplink != -1 ? HELPER_NET_UPLINK_HELD :
-		    HELPER_NET_UPLINK_NOT;
-		(void)strlcpy(out.uplink_name, privsep_uplink,
+	/*
+	 * The uplink: none without net_uplink = auto; else the trunk's first
+	 * NIC, or none given, with the box's first NIC's address, if any.
+	 */
+	out.uplink = privsep_uplink ? HELPER_NET_UPLINK_NOT :
+	    HELPER_NET_UPLINK_NONE;
+	if (monitor_trunk_nic[0] >= 0) {
+		out.uplink = HELPER_NET_UPLINK_HELD;
+		(void)strlcpy(out.uplink_name,
+		    devs.fn[devs.g[monitor_trunk_nic[0]].fi].addr,
 		    sizeof(out.uplink_name));
-	}
+	} else
+		for (i = 0; privsep_uplink && i < (int)devs.ng &&
+		    out.uplink_name[0] == '\0'; i++)
+			if (gpu_is_net(&devs.fn[devs.g[i].fi]))
+				(void)strlcpy(out.uplink_name,
+				    devs.fn[devs.g[i].fi].addr,
+				    sizeof(out.uplink_name));
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 		if (!msessions[i].active)
 			continue;
@@ -2591,6 +2597,39 @@ gpu_hold_slots(const char *sysroot, struct gpu_fn *fn, size_t n)
 	}
 }
 
+/*
+ * Every NIC's unit, its IOMMU group, display GPU or none: the dom0 has
+ * no NIC driver, and the net VM takes them (open-questions.html
+ * #open-devroute).  Only a group of network functions alone: one that
+ * also holds another device (an xHCI, a disk, the chipset) stays the
+ * dom0's, and its NIC, not held, goes to no VM.  Said.
+ */
+static void
+net_hold_groups(const char *sysroot, struct dev_box *box)
+{
+	struct dev_one	*o;
+	size_t		 g, j;
+	int		 mixed;
+
+	for (g = 0; g < box->ng; g++) {
+		o = &box->g[g];
+		if (!gpu_is_net(&box->fn[o->fi]))
+			continue;
+		for (mixed = 0, j = 0; j < box->n && !mixed; j++)
+			mixed = dev_of_unit(box, g, j) &&
+			    !gpu_is_net(&box->fn[j]);
+		if (mixed || box->fn[o->fi].group < 0) {
+			warnx("gpu: %s: %s: not held, no VM gets it",
+			    box->fn[o->fi].addr, mixed ? "its IOMMU group holds "
+			    "more than NICs" : "no IOMMU group");
+			continue;
+		}
+		for (j = 0; j < box->n; j++)
+			if (!box->fn[j].held && dev_of_unit(box, g, j))
+				gpu_hold_fn(sysroot, &box->fn[j]);
+	}
+}
+
 const struct dev_box *
 device_box(void)
 {
@@ -2684,6 +2723,13 @@ monitor_gpu_gate(void)
 			mon_async_raise(&monitor_alerts, code,
 			    alert_gpu_obj(devs.fn[devs.g[i].fi].addr, i),
 			    NULL, (uint64_t)monitor_now_ms());
+	/* No NIC for the net VM: no network, said once (#open-devroute). */
+	if (privsep_uplink && devs.box == GPU_BOX_READ && !monitor_nics_ok()) {
+		warnx("trunk: no NIC can go to the net VM: no network");
+		mon_async_raise(&monitor_alerts, ALERT_NET_NO_NIC,
+		    ALERT_OBJ_NONE, MON_ASYNC_NAME_NONE,
+		    (uint64_t)monitor_now_ms());
+	}
 }
 
 /* Each GPU's rows said, one line a path: what it can give a VM. */
@@ -2802,6 +2848,7 @@ device_gpu_hold(const char *sysroot, const char *iomem, const char *cmdline)
 	    "bus/pci/drivers/pci-stub/remove_id", GPU_STUB_ACCEL) == 0;
 	if (found)
 		gpu_hold_slots(sysroot, fn, box->n);
+	net_hold_groups(sysroot, box);
 	for (i = 0; released && i < box->n; i++)
 		if (gpu_is_gpu(&fn[i]) && (!found || fn[i].boot) &&
 		    strcmp(fn[i].drv, "pci-stub") == 0)
@@ -3559,7 +3606,7 @@ reap_sessions(void)
 {
 	pid_t		pid;
 	uint32_t	code;
-	int		status, i, quiet;
+	int		status, i;
 
 	for (;;) {
 		pid = waitpid(-1, &status, WNOHANG);
@@ -3571,10 +3618,6 @@ reap_sessions(void)
 		}
 		if (net_dhcp_reaped(&monitor_dhcp, pid, status))
 			continue;	/* its socket's hang-up stops it */
-		if (pid == monitor_take.pid) {
-			monitor_take.pid = -1;	/* its answer's end says */
-			continue;
-		}
 		if (pid == monitor_warm_pid) {
 			monitor_warm_pid = -1;	/* it said what it read */
 			continue;
@@ -3584,7 +3627,6 @@ reap_sessions(void)
 		/* The hand-off's take, probe or hold child. */
 		if (mon_scrub_reaped(&monitor_scrub, pid, status))
 			continue;
-		quiet = monitor_trunk.quiet && pid == monitor_trunk.pid;
 		if ((code = net_trunk_reaped(&monitor_trunk, pid, status,
 		    (uint64_t)monitor_now_ms())) != 0) {
 			if (WIFSIGNALED(status))
@@ -3597,16 +3639,14 @@ reap_sessions(void)
 			 * said once, only a hostile or filtered end still --
 			 * and its restarts come to the longest wait.
 			 */
-			if (!(quiet && code == ALERT_NET_KILL) &&
-			    (!monitor_trunk.rs.cap_said ||
-			    alert_rank(code) >= 2))
+			if (!monitor_trunk.rs.cap_said ||
+			    alert_rank(code) >= 2)
 				mon_async_raise(&monitor_alerts, code,
 				    ALERT_OBJ_NONE, MON_ASYNC_NAME_NONE,
 				    (uint64_t)monitor_now_ms());
 			monitor_out_close(&monitor_trunk_out);
-			/* A take's restart is no end, nor a wait. */
-			if (!quiet)
-				monitor_trunk_capped();
+			monitor_trunk_nics_end(status);
+			monitor_trunk_capped();
 			(void)session_cleanup(NET_TRUNK_NAME);
 			/* A fresh net VM holds nothing: no slot waits. */
 			monitor_held_free_all();
@@ -3683,6 +3723,7 @@ kill_all_sessions(void)
 		(void)net_trunk_reaped(&monitor_trunk, monitor_trunk.pid, 0,
 		    (uint64_t)monitor_now_ms());
 		monitor_out_close(&monitor_trunk_out);
+		monitor_trunk_nics_end(0);
 		(void)session_cleanup(NET_TRUNK_NAME);
 	}
 	monitor_held_free_all();
@@ -4772,6 +4813,102 @@ said:
 }
 
 /*
+ * The NICs for the trunk (open-questions.html #open-devroute), as
+ * monitor_vm_whole gives a guest its GPU: each "ready" one gpu_name
+ * names, its gate read again expecting vfio-pci, the tree with its
+ * probe's proofs, then given.  The first one's container is the VMM's,
+ * each group its own -V, every function in one list.  A gate that fails
+ * holds the NIC for the boot, a tree that falls leaves it ready; each
+ * says its line and raises its alert.  The trunk starts with the rest.
+ */
+static void
+monitor_trunk_nics(struct session_config *cfg)
+{
+	struct gpu_vm	 vm;
+	struct gpu_pick	 pick;
+	struct dev_one	*o;
+	const char	*addr;
+	char		 fns[MON_SCRUB_FNS * MON_SCRUB_ADDR];
+	size_t		 n = 0, off = 0;
+	int		 g, c, gr;
+
+	monitor_trunk_fns[0] = '\0';
+	while (privsep_uplink && n < SESSION_VFIO_GROUPS &&
+	    (g = gpu_name(&devs, GPU_ROLE_NET)) >= 0) {
+		o = &devs.g[g];
+		addr = devs.fn[o->fi].addr;
+		gpu_gate("/sys", &devs, (size_t)g, GPU_EXPECT_VFIO);
+		if (o->fails != 0) {
+			warnx("trunk: %s: the gate at its start: %u: %s; held "
+			    "for the boot", addr, o->first,
+			    gpu_check_words(o->first, o->why7));
+			mon_async_raise(&monitor_alerts,
+			    ALERT_GPU_CHECK(o->first),
+			    alert_gpu_obj(addr, (size_t)g), NET_TRUNK_NAME,
+			    (uint64_t)monitor_now_ms());
+			mon_scrub_end(&devs, (size_t)g, o->why7 ==
+			    GPU_WHY7_TOPOLOGY ? GPU_HELD_TOPOLOGY :
+			    GPU_HELD_GATE, o->first, 0);
+			continue;
+		}
+		vm.gpu = addr;
+		vm.nctx = 0;
+		vm.gfxvm = 0;
+		gpu_tree(&devs, &vm, &o->hand_at, &pick);
+		if (pick.path != GPU_VFIO) {
+			warnx("trunk: %s not given: %#x", addr, pick.fell);
+			mon_async_raise(&monitor_alerts, ALERT_GPU_NOT_GIVEN,
+			    alert_gpu_obj(addr, (size_t)g), NET_TRUNK_NAME,
+			    (uint64_t)monitor_now_ms());
+			break;
+		}
+		if (mon_scrub_give(&monitor_scrub, &devs, (size_t)g,
+		    NET_TRUNK_NAME, (uint64_t)time(NULL), &c, &gr, fns,
+		    sizeof(fns)) != 0) {
+			warnx("trunk: %s not given: not ready", addr);
+			break;
+		}
+		/* One container: the VMM puts every group in it. */
+		if (n == 0)
+			cfg->vfio_container = c;
+		else
+			(void)close(c);
+		cfg->vfio_group[n] = gr;
+		off += (size_t)snprintf(monitor_trunk_fns + off,
+		    sizeof(monitor_trunk_fns) - off, "%s%s", n != 0 ? "," : "",
+		    fns);
+		monitor_trunk_nic[n++] = g;
+		warnx("trunk: %s given whole", addr);
+	}
+	if (n != 0)
+		cfg->vfio_fns = monitor_trunk_fns;
+}
+
+/*
+ * The trunk's end, its VMM's raw wait status, or -1 for a launch that
+ * never ran: each of its NICs to the hold, as a VM's GPU
+ * (monitor_vm_gpu_end); after it, a NIC is to check again.
+ */
+static void
+monitor_trunk_nics_end(int status)
+{
+	uint32_t	alert = 0;
+	size_t		i;
+	int		why = GPU_HELD_NONE, check = 0;
+
+	if (status != -1)
+		why = mon_scrub_end_why(status, &check, &alert);
+	for (i = 0; i < SESSION_VFIO_GROUPS && monitor_trunk_nic[i] >= 0;
+	    i++) {
+		mon_scrub_end(&devs, (size_t)monitor_trunk_nic[i], why, check,
+		    alert);
+		warnx("trunk: %s back: the hold next",
+		    devs.fn[devs.g[monitor_trunk_nic[i]].fi].addr);
+		monitor_trunk_nic[i] = -1;
+	}
+}
+
+/*
  * A VM's end, its VMM's raw wait status, or -1 for a launch that never
  * ran: its whole GPU, if it had one, goes to the hold (the end's table,
  * mon_scrub_end_why); every end goes through it.
@@ -5360,7 +5497,7 @@ handle_create(int ctl_fd)
 	if (cfg.net == SESSION_NET_NAT) {
 		ct = cfg.kind == SESSION_KIND_CONTAINER;
 		cfg.net = net_trunk_nat_path(ct, monitor_trunk_can_run(),
-		    monitor_uplink != -1, monitor_nat_nic, privsep_byol,
+		    monitor_nics_ok(), monitor_nat_nic, privsep_byol,
 		    cfg.run_uid);
 		if (cfg.net == SESSION_NET_SWITCH)
 			warnx("session %s: %s, on the switch: the net VM "
@@ -6305,315 +6442,6 @@ monitor_gfx_find(void)
 }
 
 /*
- * The net VM's uplink (net_uplink.h), once, when the config names a link
- * the monitor may take (net_uplink_allowed).  After the compositor's
- * fork, so the compositor never holds it.  The monitor keeps the socket
- * for every trunk it starts.  No uplink: said, and the trunk runs
- * without one.
- */
-static void
-monitor_uplink_open(void)
-{
-	struct net_uplink_from	f;
-	struct nl_link		l;
-	char			why[256], drv[NET_TRUNK_DRIVER];
-	char			pick[IFNAMSIZ];
-
-	if (privsep_uplink[0] == '\0')
-		return;
-	memset(&f, 0, sizeof(f));
-	f.conf = privsep_uplink_conf;
-	f.dev = privsep_uplink_dev;
-	f.ino = privsep_uplink_ino;
-	f.operator = monitor_trunk_owner;
-	f.pid1 = getpid() == 1;
-	f.dhcp = privsep_dhcp && f.pid1;
-	f.trunk = monitor_trunk_vmm[0] != '\0';
-	if (net_uplink_allowed(&f, why, sizeof(why)) != 0) {
-		warnx("monitor: net_uplink %s: %s", privsep_uplink, why);
-		return;
-	}
-	/*
-	 * The clients' resolver, from the file the uplink was taken from
-	 * (net_dns_conf): a bad one, no trunk.
-	 */
-	if (privsep_dns_bad) {
-		warnx("monitor: net_dns: not one address the clients may "
-		    "resolve through; no net trunk");
-		monitor_trunk_off = 1;
-		return;
-	}
-	/* The net VM's time servers, the same way (net_ntp_conf). */
-	if (privsep_ntp.bad) {
-		warnx("monitor: net_ntp: not a list of time servers the net "
-		    "VM may ask; no net trunk");
-		monitor_trunk_off = 1;
-		return;
-	}
-	/*
-	 * auto: the wired NIC net_if_pick names, no link brought up.  From
-	 * here on its kernel name is the uplink's, for the tick and each
-	 * line said.  None: absent, as a named link that is not there.
-	 */
-	if (strcmp(privsep_uplink, NET_UPLINK_AUTO) == 0) {
-		if (net_if_pick(pick, sizeof(pick), 0, 0) != 0) {
-			warnx("monitor: uplink auto: no wired NIC; not taken");
-			monitor_upl_alert(ALERT_NET_UPLINK_ABSENT);
-			return;
-		}
-		warnx("monitor: uplink auto is %s", pick);
-		(void)strlcpy(privsep_uplink, pick, sizeof(privsep_uplink));
-	}
-	/*
-	 * The first take, by the index read with its MACs: the pin,
-	 * kept for a take again -- none for a NIC with no permanent MAC,
-	 * whose MAC is random at each probe.  Not there: said, and never
-	 * taken (hotplug off).
-	 */
-	if (nl_link_get(privsep_uplink, 0, &l) != 0) {
-		warnx("monitor: uplink %s is not there; not taken",
-		    privsep_uplink);
-		monitor_upl_alert(ALERT_NET_UPLINK_ABSENT);
-		return;
-	}
-	/* By the kernel's name: the configured one may be an altname. */
-	net_uplink_driver(l.name, drv, sizeof(drv));
-	net_trunk_pin_of(&l, drv, &monitor_upl.pin);
-	if (net_trunk_pin_none(&monitor_upl.pin))
-		warnx("monitor: uplink %s has no permanent MAC: it is not "
-		    "taken again once it goes", privsep_uplink);
-	if ((monitor_uplink = net_uplink_open(l.name, l.index,
-	    net_trunk_pin_none(&monitor_upl.pin) ? NULL : &monitor_upl.pin,
-	    why, sizeof(why))) == -1) {
-		warnx("monitor: no uplink: %s", why);
-		net_trunk_uplink_failed(&monitor_upl,
-		    (uint64_t)monitor_now_ms());
-	} else {
-		warnx("monitor: uplink %s, in a netns of its own",
-		    privsep_uplink);
-		net_trunk_uplink_taken(&monitor_upl,
-		    (uint64_t)monitor_now_ms());
-	}
-}
-
-/* The uplink for the next trunk: the monitor's copy, 0 for none. */
-static int
-monitor_uplink_take(void)
-{
-	return (monitor_uplink > 0 ? monitor_uplink : 0);
-}
-
-/* An uplink alert, at most one of each a minute. */
-static void
-monitor_upl_alert(uint32_t code)
-{
-	uint64_t	now = (uint64_t)monitor_now_ms();
-	size_t		i = (code & 0xffff) - 1;
-
-	if (i < MONITOR_UPL_ALERTS) {
-		if (monitor_upl_said[i] != 0 &&
-		    now - monitor_upl_said[i] < MONITOR_UPL_QUIET_MS)
-			return;
-		monitor_upl_said[i] = now;
-	}
-	mon_async_raise(&monitor_alerts, code, ALERT_OBJ_NONE,
-	    MON_ASYNC_NAME_NONE, now);
-}
-
-/*
- * The uplink's socket unbound: its NIC went away.  No restart
- * (by design): the socket closed, and monitor_link sends the trunk
- * LINK down, so its net VM keeps its lease and flows; the dead socket in
- * its VMM is inert.  GONE is said only if no take follows within
- * NET_TRUNK_GONE_GRACE_MS; a NIC with no pin never comes back, which
- * ABSENT says now.
- */
-static void
-monitor_uplink_gone(void)
-{
-	(void)close(monitor_uplink);
-	monitor_uplink = -1;
-	warnx("monitor: uplink %s is gone; the net VM keeps its lease, with "
-	    "no carrier", privsep_uplink);
-	if (net_trunk_pin_none(&monitor_upl.pin))
-		monitor_upl_alert(ALERT_NET_UPLINK_ABSENT);
-}
-
-/*
- * A take's answer: its end readable (ready), or the tick past its
- * due.  Past due, the child is killed and its end closed, never waited
- * for -- a child stuck on a dying NIC may not die at once; the reap
- * collects it.  The socket: the uplink, and the trunk restarted to get
- * it, quietly -- the 'trunk:' line says why.
- */
-static void
-monitor_uplink_took(int ready, uint64_t now)
-{
-	char	why[256];
-	int	fd;
-
-	if (monitor_take.ch == -1 || (!ready && now < monitor_take.by_ms))
-		return;
-	if (!ready) {
-		if (monitor_take.pid > 0)
-			(void)kill(monitor_take.pid, SIGKILL);
-		(void)close(monitor_take.ch);
-		monitor_take.ch = -1;
-		warnx("monitor: uplink %s back as %s, not taken: no answer in "
-		    "%d ms", privsep_uplink, monitor_take.name,
-		    NET_UPLINK_WAIT_MS);
-		net_trunk_uplink_failed(&monitor_upl, now);
-		return;
-	}
-	fd = net_uplink_open_end(monitor_take.ch, monitor_take.pid, why,
-	    sizeof(why));
-	monitor_take.ch = -1;
-	monitor_take.pid = -1;
-	if (fd == -1) {
-		warnx("monitor: uplink %s back as %s, not taken: %s",
-		    privsep_uplink, monitor_take.name, why);
-		net_trunk_uplink_failed(&monitor_upl, now);
-		return;
-	}
-	monitor_uplink = fd;
-	net_trunk_uplink_taken(&monitor_upl, now);
-	net_carrier_line_init(&monitor_carrier);
-	warnx("monitor: uplink %s taken again, as %s", privsep_uplink,
-	    monitor_take.name);
-	if (monitor_trunk.pid != -1 && !monitor_trunk.killed) {
-		monitor_trunk.quiet = 1;
-		monitor_trunk_kill("takes its uplink again");
-	}
-}
-
-/* A link the uplink's watch reads (net_nl's keep): the pin's, or the name. */
-static int
-monitor_upl_keep(const struct nl_link *l, void *arg)
-{
-	(void)arg;
-	return (net_trunk_pin_near(&monitor_upl.pin, l) ||
-	    strcmp(l->name, privsep_uplink) == 0);
-}
-
-/*
- * The uplink's watch on the tick, before a trunk starts: gone,
- * taken again by its pin under any name, or another NIC under its name
- * refused -- the book decides (net_trunk_uplink_tick).  The links are
- * read only when a take is due, at most once a second, and only those
- * that may matter, each driver asked for alone; never while a take's
- * child lives.
- */
-static void
-monitor_uplink_tick(uint64_t now)
-{
-	static uint64_t	read_ms;
-	static int	over_said;
-	struct nl_link	links[MONITOR_LINKS_MAX];
-	char		drv[MONITOR_LINKS_MAX][NET_TRUNK_DRIVER], why[256];
-	const char	*dp[MONITOR_LINKS_MAX];
-	int		n = 0, i, w;
-
-	if (privsep_uplink[0] == '\0')
-		return;
-	if (net_trunk_uplink_gone_due(&monitor_upl, now))
-		monitor_upl_alert(ALERT_NET_UPLINK_GONE);
-	if (monitor_take.ch != -1 || monitor_take.pid != -1)
-		return;
-	if (net_trunk_uplink_due(&monitor_upl, now)) {
-		if (now - read_ms < 1000)
-			return;
-		read_ms = now;
-		if ((n = nl_link_all(links, MONITOR_LINKS_MAX,
-		    monitor_upl_keep, NULL)) < 0) {
-			if (!over_said)
-				warnx("monitor: uplink %s: the links could "
-				    "not be read", privsep_uplink);
-			over_said = 1;
-			n = 0;
-		}
-	}
-	for (i = 0; i < n; i++) {
-		net_uplink_driver(links[i].name, drv[i], sizeof(drv[i]));
-		dp[i] = drv[i];
-	}
-	switch (net_trunk_uplink_tick(&monitor_upl, monitor_uplink > 0 &&
-	    net_uplink_bound(monitor_uplink), links, dp, n, privsep_uplink,
-	    now, &w)) {
-	case NET_TRUNK_UPLINK_GONE:
-		monitor_uplink_gone();
-		break;
-	case NET_TRUNK_UPLINK_TAKE:
-		(void)strlcpy(monitor_take.name, links[w].name,
-		    sizeof(monitor_take.name));
-		monitor_take.ch = net_uplink_open_start(links[w].name,
-		    links[w].index, &monitor_upl.pin, &monitor_take.pid, why,
-		    sizeof(why));
-		monitor_take.by_ms = now + NET_UPLINK_WAIT_MS;
-		if (monitor_take.ch == -1) {
-			monitor_take.pid = -1;
-			warnx("monitor: uplink %s back as %s, not taken: %s",
-			    privsep_uplink, links[w].name, why);
-			net_trunk_uplink_failed(&monitor_upl, now);
-		}
-		break;
-	case NET_TRUNK_UPLINK_REFUSE:
-		/* Said once for each NIC by the book: no minute's limit. */
-		warnx("monitor: uplink %s: another NIC holds its name (%s, "
-		    "%02x:%02x:%02x:%02x:%02x:%02x); not taken",
-		    privsep_uplink, links[w].name, links[w].own[0],
-		    links[w].own[1], links[w].own[2], links[w].own[3],
-		    links[w].own[4], links[w].own[5]);
-		mon_async_raise(&monitor_alerts, ALERT_NET_UPLINK_REFUSED,
-		    ALERT_OBJ_NONE, MON_ASYNC_NAME_NONE, now);
-		break;
-	default:
-		break;
-	}
-	if (net_trunk_uplink_capped(&monitor_upl))
-		monitor_upl_alert(ALERT_NET_UPLINK_NOTTAKEN);
-}
-
-/*
- * The uplink's carrier to the trunk, on the tick: the trunk the
- * monitor holds an uplink for got it at its start (monitor_uplink_take).
- * No uplink (gone): down, sent until the trunk takes it.  A resume:
- * down held NET_TRUNK_RESUME_HOLD_MS, then the reading -- apart, so
- * the VMM applies both and the net VM's carrier moves: it asks for its
- * lease again.  A line a change, at most one a minute
- * (net_carrier_line).
- */
-static void
-monitor_link(void)
-{
-	static uint64_t	down_until;
-	struct timespec	b, m;
-	uint64_t	now = (uint64_t)monitor_now_ms();
-	int		r;
-
-	if (clock_gettime(CLOCK_BOOTTIME, &b) == 0 &&
-	    clock_gettime(CLOCK_MONOTONIC, &m) == 0 &&
-	    net_trunk_resumed(&monitor_boot_gap, net_trunk_boot_gap(&b, &m)) &&
-	    monitor_uplink > 0) {
-		warnx("monitor: a resume: the uplink's carrier sent again");
-		down_until = now + NET_TRUNK_RESUME_HOLD_MS;
-	}
-	if (monitor_uplink <= 0 || now < down_until) {
-		if (net_trunk_link(&monitor_trunk, 0) != 0)
-			monitor_trunk_kill("could not be sent its uplink's "
-			    "carrier");
-		return;
-	}
-	r = net_uplink_running(monitor_uplink);
-	if (net_carrier_line(&monitor_carrier, r, now))
-		warnx("monitor: uplink %s carrier %s (%u changes)",
-		    privsep_uplink, monitor_carrier.state == 1 ? "up" :
-		    monitor_carrier.state == 0 ? "down" : "unread",
-		    monitor_carrier.changes);
-	if (net_trunk_link(&monitor_trunk, r) != 0)
-		monitor_trunk_kill("could not be sent its uplink's carrier");
-}
-
-/*
  * Whether the trunk has ended, or is ending, of itself: waitable (the
  * child left for the reap, WNOWAIT), or exiting -- its bus closes before
  * it is a zombie, and a kill then would be taken for the monitor's.
@@ -6962,9 +6790,6 @@ monitor_trunk_tick(void)
 	if (net_trunk_overdue(&monitor_trunk, now))
 		monitor_trunk_kill("had no reply through the compositor "
 		    "within the relay's deadline");
-	/* The uplink before a start: none starts on a gone one. */
-	monitor_uplink_took(0, now);
-	monitor_uplink_tick(now);
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 		ports[i] = msessions[i].active ? msessions[i].port.fd : -1;
 		reach[i] = msessions[i].port.reach;
@@ -6998,14 +6823,16 @@ monitor_trunk_tick(void)
 			warnx("trunk: %s", errbuf);
 			session_vm_files_close(&cfg);
 		} else {
-			cfg.net_uplink = monitor_uplink_take();
-			if (cfg.net_uplink > 0) {
+			monitor_trunk_nics(&cfg);
+			if (cfg.vfio_group[0] > 0) {
 				cfg.net_dns = privsep_dns;
 				memcpy(cfg.net_ntp, privsep_ntp.a,
 				    sizeof(cfg.net_ntp));
 				cfg.net_ntp_n = privsep_ntp.n;
 			}
 			pid = monitor_launch(&cfg);
+			if (pid < 0)
+				monitor_trunk_nics_end(-1);
 			ctl = cfg.net_port;	/* the monitor's control end */
 			cfg.net_port = 0;
 			session_vm_files_close(&cfg);
@@ -7038,7 +6865,6 @@ monitor_trunk_tick(void)
 	if (net_trunk_chan_owed(&monitor_trunk, ports, reach) != 0)
 		monitor_trunk_kill("could not be sent its ports on the sync "
 		    "channel");
-	monitor_link();
 	due = startable ? net_trunk_due_ms(&monitor_trunk, live, now) :
 	    NET_TRUNK_NOT_DUE;
 	return (due < 1000 ? (int)due : 1000);
@@ -7817,10 +7643,10 @@ monitor_hang_pass(void)
 }
 
 /*
- * The monitor's own descriptors in its poll set, pfd[0] to pfd[13]; then
+ * The monitor's own descriptors in its poll set, pfd[0] to pfd[12]; then
  * each slot's VM end pipe, its output pipe and its vmm-gfx's.
  */
-#define MONITOR_PFD_OWN	14
+#define MONITOR_PFD_OWN	13
 /*
  * Then the gfx VM's: its VMM's stderr, each slot's end pipe, each slot's
  * vmm-gfx's stderr.
@@ -7849,7 +7675,7 @@ monitor_out_pass(const struct pollfd *pfd)
 	uint64_t	now = (uint64_t)monitor_now_ms();
 	int		i, j, k;
 
-	if (pfd[9].fd >= 0 && pfd[9].revents != 0)
+	if (pfd[8].fd >= 0 && pfd[8].revents != 0)
 		(void)mon_log_read(&monitor_trunk_out, now, &pass,
 		    monitor_out_line, NULL);
 	k = MONITOR_PFD_GFXVM;
@@ -8056,8 +7882,15 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	if ((monitor_tt = tt_new(&monitor_tt_host, privsep_points)) == NULL)
 		warn("monitor: time travel off");
 	monitor_tt_share();
-	monitor_uplink_open();
-	net_carrier_line_init(&monitor_carrier);
+	/*
+	 * The clients' resolver and the net VM's time servers, from the
+	 * config (net_dns_conf, net_ntp_conf): a bad one, no net trunk.
+	 */
+	if (privsep_dns_bad || privsep_ntp.bad) {
+		warnx("monitor: %s: not one address the net VM may use; no "
+		    "net trunk", privsep_dns_bad ? "net_dns" : "net_ntp");
+		monitor_trunk_off = 1;
+	}
 	monitor_stdout_sock = monitor_saved_stdout >= 0 &&
 	    fstat(monitor_saved_stdout, &st) == 0 && S_ISSOCK(st.st_mode);
 	monitor_stderr_sock = fstat(STDERR_FILENO, &st) == 0 &&
@@ -8211,27 +8044,23 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		pfd[6].events = POLLIN |
 		    (net_trunk_chan_wants_write(&monitor_trunk) ? POLLOUT : 0);
 		pfd[6].revents = 0;
-		/* An uplink's take: the child's answer. */
-		pfd[7].fd = monitor_take.ch;
+		/* The kernel log's new records, for the log on swmdata. */
+		pfd[7].fd = monitor_kmsg_fd;	/* -1 => poll ignores it */
 		pfd[7].events = POLLIN;
 		pfd[7].revents = 0;
-		/* The kernel log's new records, for the log on swmdata. */
-		pfd[8].fd = monitor_kmsg_fd;	/* -1 => poll ignores it */
-		pfd[8].events = POLLIN;
-		pfd[8].revents = 0;
 		/* The kernel log, for hang blame (monitor_hang_pass). */
-		pfd[10].fd = monitor_hang_fd;	/* -1 => poll ignores it */
+		pfd[9].fd = monitor_hang_fd;	/* -1 => poll ignores it */
+		pfd[9].events = POLLIN;
+		pfd[9].revents = 0;
+		/* The hand-off: its child's answer. */
+		pfd[10].fd = mon_scrub_ch(&monitor_scrub);
 		pfd[10].events = POLLIN;
 		pfd[10].revents = 0;
-		/* The hand-off: its child's answer.  13 not used. */
-		pfd[11].fd = mon_scrub_ch(&monitor_scrub);
+		/* byol: the host's resolver file's watch.  12 not used. */
+		pfd[11].fd = monitor_resolv.fd;	/* -1: poll ignores it */
 		pfd[11].events = POLLIN;
-		pfd[11].revents = 0;
-		/* byol: the host's resolver file's watch. */
-		pfd[12].fd = monitor_resolv.fd;	/* -1: poll ignores it */
-		pfd[12].events = POLLIN;
-		pfd[13].fd = -1;
-		pfd[12].revents = pfd[13].revents = 0;
+		pfd[12].fd = -1;
+		pfd[11].revents = pfd[12].revents = 0;
 		/*
 		 * Each VM's end pipe, any event its end (mon_gfx.h); never
 		 * read.  At most one wake a VM: its first event closes it.
@@ -8247,10 +8076,10 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		 * whose budget is spent not polled until it comes back.
 		 */
 		lnow = (uint64_t)monitor_now_ms();
-		pfd[9].fd = mon_log_wants(&monitor_trunk_out, lnow) ?
+		pfd[8].fd = mon_log_wants(&monitor_trunk_out, lnow) ?
 		    monitor_trunk_out.fd : -1;
-		pfd[9].events = POLLIN;
-		pfd[9].revents = 0;
+		pfd[8].events = POLLIN;
+		pfd[8].revents = 0;
 		for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 			k = MONITOR_PFD_OWN + MONITOR_MAX_SESSIONS + 2 * i;
 			pfd[k].fd = mon_log_wants(&msessions[i].out, lnow) ?
@@ -8378,7 +8207,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 			uevent_relay_pump();
 
 		/* The kernel log's new records, appended to its log. */
-		if (pfd[8].fd >= 0 && (pfd[8].revents & (POLLIN | POLLERR)))
+		if (pfd[7].fd >= 0 && (pfd[7].revents & (POLLIN | POLLERR)))
 			monitor_boot_log_more(0);
 
 		/*
@@ -8389,15 +8218,12 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		if (pfd[5].fd >= 0 && (pfd[5].revents & (POLLHUP | POLLERR)))
 			monitor_trunk_kill("hung up its control end");
 
-		if (pfd[7].fd >= 0 && pfd[7].revents != 0)
-			monitor_uplink_took(1, (uint64_t)monitor_now_ms());
-
 		/* The hand-off's child answered. */
-		if (pfd[11].fd >= 0 && pfd[11].revents != 0)
+		if (pfd[10].fd >= 0 && pfd[10].revents != 0)
 			(void)mon_scrub_step(&monitor_scrub, 1);
 
 		/* The host's resolver file changed (byol). */
-		if (pfd[12].fd >= 0 && (pfd[12].revents & POLLIN))
+		if (pfd[11].fd >= 0 && (pfd[11].revents & POLLIN))
 			monitor_resolv_event();
 
 		/* A lease from the DHCP engine, or its end. */

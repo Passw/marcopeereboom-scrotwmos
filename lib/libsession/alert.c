@@ -31,7 +31,7 @@
 #define LOG_SESSION	"Log: MOD+F3, 'session <name>:' lines."
 #define LOG_SPAWN	"Log: MOD+F3, 'spawn_custom:' lines."
 #define LOG_NET		"Log: MOD+F3, 'trunk:' and 'net:' lines."
-#define LOG_UPLINK	"Log: MOD+F3, 'monitor: uplink' lines."
+#define LOG_NIC		"Log: MOD+F3, 'gpu:' and 'trunk:' lines."
 #define LOG_SLEEP	"Log: MOD+F3, 'sleep:' and 'monitor:' lines."
 #define LOG_BATTERY	"Log: MOD+F3, 'monitor: battery' lines."
 #define LOG_CRASH	"Log: /swmdata/log/boot-1.log, its 'monitor:' lines."
@@ -137,22 +137,10 @@ static const struct alert_words	table[] = {
 	    "The net VM keeps ending; its starts now wait the longest.",
 	    "Read the log: the network is down until it stays up.",
 	    LOG_NET },
-	{ ALERT_NET_UPLINK_GONE,
-	    "The uplink NIC went away; the clients have no network.",
-	    "Plug it back in: it is taken again, under any name.",
-	    LOG_UPLINK },
-	{ ALERT_NET_UPLINK_REFUSED,
-	    "Another NIC holds the uplink's name; it was not taken.",
-	    "Unplug it and plug the uplink in; or power off and on.",
-	    LOG_UPLINK },
-	{ ALERT_NET_UPLINK_ABSENT,
-	    "The uplink NIC is absent, or cannot be taken again: no network.",
-	    "Attach an uplink NIC, then power off and on.",
-	    LOG_UPLINK },
-	{ ALERT_NET_UPLINK_NOTTAKEN,
-	    "The uplink NIC is back but could not be taken.",
-	    "The log says why; fix that, and it is tried again.",
-	    LOG_UPLINK },
+	{ ALERT_NET_NO_NIC,
+	    "No network card can go to the net VM: no network.",
+	    "F9 says why for each card; update the machine by stick.",
+	    LOG_NIC },
 	{ ALERT_SLEEP_REFUSED,
 	    "The machine did not sleep: the monitor refused or failed.",
 	    "The log says why; the screen stays locked.",

@@ -2531,11 +2531,15 @@ f5_line(char *raw, size_t len, int idx)
 	switch (idx) {
 	case 1:
 		if (f5.uplink == HELPER_NET_UPLINK_NONE)
-			(void)snprintf(raw, len, "  uplink    none named");
+			(void)snprintf(raw, len, "  uplink    none: no "
+			    "net_uplink = auto");
+		else if (f5.uplink_name[0] == '\0')
+			(void)snprintf(raw, len, "  uplink    no PCI NIC: no "
+			    "network; the stick updates");
 		else
 			(void)snprintf(raw, len, "  uplink    %s, %s",
 			    f5.uplink_name, f5.uplink == HELPER_NET_UPLINK_HELD ?
-			    "held for the net VM" : "not held (F3 says why)");
+			    "the net VM's, whole" : "not given (F9 says why)");
 		break;
 	case 2:
 		up = f5.up_s;

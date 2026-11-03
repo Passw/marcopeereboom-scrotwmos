@@ -19,8 +19,8 @@
 
 /*
  * net_nl -- netlink messages built in a buffer and sent to the kernel,
- * no library: nftables' batches (net_nat.c) and the uplink's move to a
- * netns of its own (net_uplink.c).
+ * no library: nftables' batches (net_nat.c) and a link's state
+ * (nl_link_get).
  */
 
 #include <net/if.h>			/* IFNAMSIZ */
@@ -94,13 +94,5 @@ struct nl_link {
 
 /* One link, by index, or by name when index is 0: 0, or -1 (none). */
 int	 nl_link_get(const char *name, int index, struct nl_link *l);
-
-/*
- * The links in the caller's netns that keep (NULL: every one) takes,
- * into l[0..max): their count; -1 on a failure, or when more are kept
- * than fit -- none is ever dropped unsaid.
- */
-int	 nl_link_all(struct nl_link *l, int max,
-	    int (*keep)(const struct nl_link *, void *), void *arg);
 
 #endif

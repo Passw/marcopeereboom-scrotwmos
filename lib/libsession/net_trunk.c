@@ -88,7 +88,6 @@ net_trunk_init(struct net_trunk *t)
 	t->pid = -1;
 	t->ctl = -1;
 	t->chan = -1;
-	t->link_sent = -1;
 }
 
 uint64_t
@@ -123,8 +122,6 @@ net_trunk_started(struct net_trunk *t, pid_t pid, int ctl, uint64_t now)
 	t->gen++;
 	t->ready = 0;
 	t->lived = 0;
-	t->quiet = 0;
-	t->link_sent = -1;
 	t->ready_by = now + NET_TRUNK_RELAY_MS;
 	t->sent = 0;
 	t->chan_sent = 0;
@@ -251,22 +248,6 @@ net_trunk_del(struct net_trunk *t, uint32_t tag)
 }
 
 int
-net_trunk_link(struct net_trunk *t, int up)
-{
-	struct net_switch_ctl	r;
-
-	up = up == 1;
-	if (t->pid == -1 || t->killed || !t->ready || up == t->link_sent)
-		return (0);
-	memset(&r, 0, sizeof(r));
-	r.op = up ? NET_SWITCH_CTL_LINK_UP : NET_SWITCH_CTL_LINK_DOWN;
-	if (net_switch_ctl_send(t->ctl, &r, -1) != 0)
-		return (errno == EAGAIN || errno == ENOBUFS ? 0 : -1);
-	t->link_sent = up;
-	return (0);
-}
-
-int
 net_trunk_release(struct net_trunk *t, uint32_t tag, uint64_t now)
 {
 	if (tag < 1 || tag > NET_SWITCH_PORTS)
@@ -345,20 +326,17 @@ net_trunk_killed(struct net_trunk *t, int ours)
 {
 	t->killed = 1;
 	t->kill_ours = ours;
-	/* An end of its own is a failure, a take's restart or not. */
-	if (!ours)
-		t->quiet = 0;
 	t->gen++;
 	t->ready = 0;
 }
 
 int
-net_trunk_nat_path(int container, int can_run, int uplink, int dom0_lease,
+net_trunk_nat_path(int container, int can_run, int nic, int dom0_lease,
     int byol, uid_t run_uid)
 {
 	if (container && run_uid == 0)
 		return (SESSION_NET_NONE);
-	if (can_run && uplink)
+	if (can_run && nic)
 		return (SESSION_NET_SWITCH);
 	if (!container && dom0_lease)
 		return (SESSION_NET_NAT);
@@ -395,7 +373,6 @@ uint32_t
 net_trunk_reaped(struct net_trunk *t, pid_t pid, int status, uint64_t now)
 {
 	uint32_t	code;
-	int		quiet;
 
 	if (pid == -1 || pid != t->pid)
 		return (0);
@@ -406,13 +383,8 @@ net_trunk_reaped(struct net_trunk *t, pid_t pid, int status, uint64_t now)
 	if (t->lived && now - t->start_ms >= NET_TRUNK_STABLE_MS) {
 		session_restart_lived(&t->rs);
 	}
-	quiet = t->quiet;
 	net_trunk_started(t, -1, -1, 0);
-	/* A restart for a take: no failure; the next starts at once. */
-	if (quiet)
-		t->rs.next_ms = now;
-	else
-		backoff(t, now);
+	backoff(t, now);
 	return (code);
 }
 
@@ -427,190 +399,3 @@ net_trunk_config(struct session_config *cfg, const char *daemon,
 	return (0);
 }
 
-static const uint8_t	mac_zero[NL_LINK_MAC];
-
-void
-net_trunk_pin_of(const struct nl_link *l, const char *driver,
-    struct net_trunk_pin *p)
-{
-	memset(p, 0, sizeof(*p));
-	if (memcmp(l->perm, mac_zero, sizeof(mac_zero)) != 0)
-		memcpy(p->mac, l->perm, sizeof(p->mac));
-	else if (strcmp(driver, "veth") == 0)
-		memcpy(p->mac, l->own, sizeof(p->mac));
-	else
-		return;		/* random at each probe: no pin */
-	if (!net_trunk_pin_none(p))
-		(void)strlcpy(p->driver, driver, sizeof(p->driver));
-}
-
-int
-net_trunk_pin_none(const struct net_trunk_pin *p)
-{
-	return (memcmp(p->mac, mac_zero, sizeof(mac_zero)) == 0);
-}
-
-int
-net_trunk_pin_is(const struct net_trunk_pin *p, const struct nl_link *l,
-    const char *driver)
-{
-	struct net_trunk_pin	q;
-
-	if (net_trunk_pin_none(p))
-		return (0);
-	net_trunk_pin_of(l, driver, &q);
-	return (memcmp(&q, p, sizeof(q)) == 0);
-}
-
-int
-net_trunk_pin_near(const struct net_trunk_pin *p, const struct nl_link *l)
-{
-	return (!net_trunk_pin_none(p) &&
-	    (memcmp(l->perm, p->mac, sizeof(p->mac)) == 0 ||
-	    memcmp(l->own, p->mac, sizeof(p->mac)) == 0));
-}
-
-int
-net_trunk_move(const struct nl_link *l, const char *name,
-    const struct net_trunk_pin *pin, const char *driver)
-{
-	if (strcmp(l->name, name) != 0)
-		return (NET_TRUNK_MOVE_RENAMED);
-	if ((l->flags & IFF_UP) != 0)
-		return (NET_TRUNK_MOVE_UP);
-	if (l->master != 0)
-		return (NET_TRUNK_MOVE_PORT);
-	if (l->type != ARPHRD_ETHER)
-		return (NET_TRUNK_MOVE_NOTETHER);
-	if (pin != NULL && !net_trunk_pin_is(pin, l, driver))
-		return (NET_TRUNK_MOVE_PIN);
-	return (NET_TRUNK_MOVE_OK);
-}
-
-const char *
-net_trunk_move_why(int verdict)
-{
-	switch (verdict) {
-	case NET_TRUNK_MOVE_OK:		return ("it may be moved");
-	case NET_TRUNK_MOVE_RENAMED:	return ("its name changed");
-	case NET_TRUNK_MOVE_UP:		return ("it came up");
-	case NET_TRUNK_MOVE_PORT:	return ("it became a port");
-	case NET_TRUNK_MOVE_NOTETHER:	return ("it is not Ethernet");
-	default:			return ("it is not the pinned NIC");
-	}
-}
-
-/* The next take waits: 1 s doubling to 64 s. */
-static void
-uplink_wait(struct net_trunk_uplink *u, uint64_t now)
-{
-	session_restart_end(&u->rs, now, NET_TRUNK_UPLINK_RETRY_MS,
-	    NET_TRUNK_UPLINK_BACKOFF_MS);
-}
-
-int
-net_trunk_uplink_tick(struct net_trunk_uplink *u, int bound,
-    const struct nl_link *links, const char *const *drivers, int n,
-    const char *name, uint64_t now, int *which)
-{
-	struct net_trunk_pin	q;
-	int			i;
-
-	*which = -1;
-	if (u->held) {
-		if (bound) {
-			/* Held long enough: the wait starts over. */
-			if (u->rs.fails != 0 &&
-			    now - u->taken_ms >= NET_TRUNK_STABLE_MS)
-				session_restart_lived(&u->rs);
-			return (NET_TRUNK_UPLINK_NONE);
-		}
-		u->held = 0;
-		u->gone_ms = now;
-		/*
-		 * Gone within a minute of its take: a flap, waited out, but
-		 * never NOTTAKEN -- it was taken, so it is not at the cap.
-		 */
-		if (now - u->taken_ms < NET_TRUNK_STABLE_MS) {
-			uplink_wait(u, now);
-			u->rs.at_cap = 0;
-		}
-		return (NET_TRUNK_UPLINK_GONE);
-	}
-	if (!net_trunk_uplink_due(u, now))
-		return (NET_TRUNK_UPLINK_NONE);
-	for (i = 0; i < n; i++)
-		if (net_trunk_pin_is(&u->pin, &links[i], drivers[i])) {
-			*which = i;
-			return (NET_TRUNK_UPLINK_TAKE);
-		}
-	for (i = 0; i < n; i++) {
-		if (strcmp(links[i].name, name) != 0)
-			continue;
-		net_trunk_pin_of(&links[i], drivers[i], &q);
-		/* Said already: the same pin, or, with none, the same link. */
-		if (u->refusing && memcmp(&q, &u->refused, sizeof(q)) == 0 &&
-		    (!net_trunk_pin_none(&q) ||
-		    links[i].index == u->refused_index))
-			return (NET_TRUNK_UPLINK_NONE);
-		u->refused = q;
-		u->refused_index = links[i].index;
-		u->refusing = 1;
-		*which = i;
-		return (NET_TRUNK_UPLINK_REFUSE);
-	}
-	return (NET_TRUNK_UPLINK_NONE);
-}
-
-int
-net_trunk_uplink_due(const struct net_trunk_uplink *u, uint64_t now)
-{
-	return (!u->held && !net_trunk_pin_none(&u->pin) &&
-	    session_restart_due_ms(&u->rs, now) == 0);
-}
-
-void
-net_trunk_uplink_taken(struct net_trunk_uplink *u, uint64_t now)
-{
-	u->held = 1;
-	u->taken_ms = now;
-	u->refusing = 0;
-}
-
-void
-net_trunk_uplink_failed(struct net_trunk_uplink *u, uint64_t now)
-{
-	uplink_wait(u, now);
-}
-
-int
-net_trunk_uplink_capped(struct net_trunk_uplink *u)
-{
-	return (session_restart_capped(&u->rs));
-}
-
-int
-net_trunk_uplink_gone_due(struct net_trunk_uplink *u, uint64_t now)
-{
-	if (u->held || u->gone_ms == 0 || net_trunk_pin_none(&u->pin) ||
-	    now - u->gone_ms < NET_TRUNK_GONE_GRACE_MS)
-		return (0);	/* no pin: ABSENT said it */
-	u->gone_ms = 0;
-	return (1);
-}
-
-int64_t
-net_trunk_boot_gap(const struct timespec *boot, const struct timespec *mono)
-{
-	return (((int64_t)boot->tv_sec - (int64_t)mono->tv_sec) * 1000 +
-	    ((int64_t)boot->tv_nsec - (int64_t)mono->tv_nsec) / 1000000);
-}
-
-int
-net_trunk_resumed(int64_t *last, int64_t gap)
-{
-	int64_t	was = *last;
-
-	*last = gap;
-	return (was != -1 && gap - was > NET_TRUNK_RESUME_MS);
-}

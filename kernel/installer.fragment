@@ -34,3 +34,25 @@ CONFIG_FONT_TER16x32=y
 # phosphor greens (vt.default_red/grn/blu), green on black from the
 # kernel's first line, in the large font.
 CONFIG_CMDLINE="console=tty0 console=ttyS0,115200 quiet loglevel=3 panic=10 initramfs_options=mode=0755 sysctl.fs.protected_hardlinks=1 sysctl.net.ipv4.ping_group_range=\"500000 4294967294\" fbcon=font:TER16x32 vt.default_red=0,0,17,34,0,17,17,17,8,17,51,85,17,51,51,102 vt.default_grn=0,107,255,255,107,204,204,230,51,191,255,255,191,238,238,255 vt.default_blu=0,20,51,102,20,51,51,46,10,47,85,136,47,85,85,153"
+
+# The wired NICs the stick fetches the worlds' packages over: the host
+# has no PCI NIC driver (host.fragment), so the installer states them:
+# Intel's e1000e, igb and igc, Realtek's r8169 with its PHY, as the net
+# VM's (netvm.fragment).  The base's other drivers, which ETHERNET would
+# take on, are named off.
+CONFIG_ETHERNET=y
+CONFIG_NET_VENDOR_INTEL=y
+CONFIG_E1000E=y
+CONFIG_IGB=y
+CONFIG_IGC=y
+CONFIG_NET_VENDOR_REALTEK=y
+CONFIG_R8169=y
+CONFIG_PHYLIB=y
+CONFIG_REALTEK_PHY=y
+# CONFIG_E100 is not set
+# CONFIG_E1000 is not set
+# CONFIG_8139TOO is not set
+# CONFIG_TIGON3 is not set
+# CONFIG_NET_TULIP is not set
+# CONFIG_SKY2 is not set
+# CONFIG_FORCEDETH is not set

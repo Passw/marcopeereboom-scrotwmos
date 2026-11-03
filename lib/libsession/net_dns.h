@@ -56,8 +56,8 @@ int	net_conf_with_uplink(int found, const struct stat *st, int uplink,
 /*
  * net_dns as the config gives it, decided for the monitor: found is
  * conf_early's result for the key (1, 0 or -1), v its value and st the
- * file it read; uplink whether its router's key was read -- net_uplink,
- * or dom0_net = dhcp -- from upst.  0: none -- absent, or with no such key
+ * file it read; uplink whether its router's key was read, from upst (the
+ * monitor passes 1 and st: the key alone decides).  0: none -- absent, or with no such key
  * (the caller says so); 1 with *a, host order: one address that passes
  * net_dns_ok, read from that key's own file; -1: anything else, and the
  * monitor starts no trunk and takes no lease.

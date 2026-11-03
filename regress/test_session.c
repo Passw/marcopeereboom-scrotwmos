@@ -2882,7 +2882,7 @@ test_bus_argv(void)
 	struct session_config	cfg;
 	char			*argv[SESSION_ARGV_MAX], buf[SESSION_ARGBUF_MAX];
 	char			small[4];
-	int			keep[SESSION_KEEP_MAX], i;
+	int			keep[SESSION_KEEP_MAX], i, k;
 
 	tests_run++;
 	default_config(&cfg);
@@ -3087,22 +3087,12 @@ test_bus_argv(void)
 	    keep[4] == 13,
 	    "bus fds: the trunk keeps its bus, files and control end");
 
-	/* Its uplink: -L after -T, and kept last. */
-	cfg.net_uplink = 15;
-	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
-	    strcmp(argv[13], "-T") == 0 && strcmp(argv[14], "13") == 0 &&
-	    strcmp(argv[15], "-L") == 0 && strcmp(argv[16], "15") == 0 &&
-	    argv[17] == NULL,
-	    "bus argv: the trunk's uplink: -L <fd> after -T");
-	ASSERT(session_bus_fds(&cfg, keep) == 6 && keep[4] == 13 &&
-	    keep[5] == 15, "bus fds: the trunk keeps its uplink, last");
-
-	/* Its clients' resolver, net_dns: -D after -L, the address. */
+	/* Its clients' resolver, net_dns: -D after -T, the address. */
 	cfg.net_dns = 0x09090909U;
 	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
-	    strcmp(argv[15], "-L") == 0 && strcmp(argv[17], "-D") == 0 &&
-	    strcmp(argv[18], "9.9.9.9") == 0 && argv[19] == NULL,
-	    "bus argv: the trunk's resolver: -D <address> after -L");
+	    strcmp(argv[13], "-T") == 0 && strcmp(argv[15], "-D") == 0 &&
+	    strcmp(argv[16], "9.9.9.9") == 0 && argv[17] == NULL,
+	    "bus argv: the trunk's resolver: -D <address> after -T");
 	/* Its time servers, net_ntp: -P after -D, the list. */
 	cfg.net_ntp[0] = 0xDFFFFF01U;
 	cfg.net_ntp[1] = 0xDFFFFF02U;
@@ -3110,16 +3100,19 @@ test_bus_argv(void)
 	cfg.net_ntp[3] = 0xDFFFFF04U;
 	cfg.net_ntp_n = 4;
 	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
-	    strcmp(argv[17], "-D") == 0 && strcmp(argv[19], "-P") == 0 &&
-	    strcmp(argv[20], "223.255.255.1,223.255.255.2,223.255.255.3,"
-	    "223.255.255.4") == 0 && argv[21] == NULL,
+	    strcmp(argv[15], "-D") == 0 && strcmp(argv[17], "-P") == 0 &&
+	    strcmp(argv[18], "223.255.255.1,223.255.255.2,223.255.255.3,"
+	    "223.255.255.4") == 0 && argv[19] == NULL,
 	    "bus argv: the trunk's time servers, four: -P after -D");
-	/* Every number of the trunk's at its longest still fits. */
+	/* Every number of the trunk's at its longest, four NICs, fits. */
 	{
 		struct session_config	sv = cfg;
 
 		cfg.bus_fd = cfg.kernel_fd = cfg.initrd_fd = cfg.disk_fd =
-		    cfg.net_fd = cfg.net_uplink = INT_MAX;
+		    cfg.net_fd = cfg.kvm_fd = cfg.vfio_container = INT_MAX;
+		for (i = 0; i < SESSION_VFIO_GROUPS; i++)
+			cfg.vfio_group[i] = INT_MAX;
+		cfg.vfio_fns = "0000:03:00.0";
 		cfg.net_dns = 0xDFFFFFFEU;
 		cfg.net_ntp[0] = 0xDFFFFFFAU;
 		cfg.net_ntp[1] = 0xDFFFFFFBU;
@@ -3127,22 +3120,26 @@ test_bus_argv(void)
 		cfg.net_ntp[3] = 0xDFFFFFFDU;
 		cfg.kind = SESSION_KIND_VM;
 		cfg.vm_ram = ~0ULL;
-		ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
-		    strcmp(argv[20], "223.255.255.250,223.255.255.251,"
-		    "223.255.255.252,223.255.255.253") == 0 &&
-		    strcmp(argv[22], "18446744073709551615") == 0,
+		ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0,
 		    "bus argv: the trunk's longest text fits its buffer");
+		for (i = 0, k = 0; argv[i] != NULL; i++)
+			k += strcmp(argv[i], "223.255.255.250,223.255.255.251,"
+			    "223.255.255.252,223.255.255.253") == 0 ||
+			    strcmp(argv[i], "18446744073709551615") == 0 ||
+			    strcmp(argv[i], "-V") == 0;
+		ASSERT(k == 2 + SESSION_VFIO_GROUPS,
+		    "bus argv: the trunk's longest: its servers, its RAM, "
+		    "each group");
 		cfg = sv;
 	}
-	cfg.net_uplink = 0;
-	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
-	    argv[15] == NULL, "bus argv: no uplink, no -D or -P either");
-	cfg.net_uplink = 15;
 	cfg.net_dns = 0;
 	cfg.net_ntp_n = 0;
+	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0 &&
+	    argv[15] == NULL, "bus argv: no resolver or time servers, no -D "
+	    "or -P");
 
 	/*
-	 * Every descriptor the trunk keeps at once: ten, its NIC whole the
+	 * Every descriptor the trunk keeps at once: nine, its NIC whole the
 	 * container and the group, and so no socket to vmm-gfx or end pipe.
 	 */
 	cfg.share = 1;
@@ -3153,9 +3150,9 @@ test_bus_argv(void)
 	cfg.vfio_container = 16;
 	cfg.vfio_group[0] = 17;
 	cfg.vfio_fns = "0000:01:00.0";
-	ASSERT(session_bus_fds(&cfg, keep) == 10 && keep[9] == 15,
+	ASSERT(session_bus_fds(&cfg, keep) == 9 && keep[8] == 13,
 	    "bus fds: the trunk's bus, three files, /dev/kvm, the container "
-	    "and the group, a share, its port and an uplink; no socket to "
+	    "and the group, a share and its control end last; no socket to "
 	    "vmm-gfx or end pipe");
 	ASSERT(session_bus_argv(&cfg, argv, buf, sizeof(buf)) == 0,
 	    "bus argv: the trunk's");
@@ -3173,7 +3170,7 @@ test_bus_argv(void)
 	cfg.vfio_container = cfg.vfio_group[0] = 0;
 	cfg.vfio_fns = NULL;
 
-	/* An uplink is the trunk's alone: a switch vm is given none. */
+	/* A switch vm again: its client end, its user and its vcpus. */
 	cfg.net = SESSION_NET_SWITCH;
 	(void)strlcpy(cfg.net_ip, "100.64.0.2::100.64.0.1:255.255.255.252:::off",
 	    sizeof(cfg.net_ip));
@@ -3181,7 +3178,7 @@ test_bus_argv(void)
 	    strcmp(argv[13], "-n") == 0 && strcmp(argv[17], "-u") == 0 &&
 	    strcmp(argv[19], "-c") == 0 && argv[21] == NULL &&
 	    session_bus_fds(&cfg, keep) == 5,
-	    "bus argv: an uplink on a switch vm's config: no -L, not kept");
+	    "bus argv: a switch vm again: -n, -u and -c, five kept");
 
 	/*
 	 * The GPU device's path, the monitor's (gpu_vmm_path): -G after -M.
@@ -3277,7 +3274,6 @@ test_bus_argv(void)
 	cfg.share_peers[0] = '\0';
 	cfg.vm_ram = 0;
 	cfg.kvm_fd = 0;
-	cfg.net_uplink = 0;
 	cfg.net = SESSION_NET_NONE;
 	cfg.net_fd = cfg.net_port = 0;
 	cfg.net_ip[0] = '\0';
@@ -8155,11 +8151,11 @@ vfio_refused(const struct session_config *b)
  * A whole GPU's fields (doc/design-vm-vfio.md): a plain VM takes
  * the container, the group and the functions, all three, each
  * descriptor above stdio and no two one; one alone, or any on a
- * container, a vmm-gfx, a daemon, a VM with an uplink or on a 3D path,
- * or two groups but the trunk's, is refused, by this rule and not
- * another.  The trunk takes its NICs' groups, each a -V.  Without them a
- * VM's argv has no -C, -V or -A and keeps neither; the monitor's copies
- * are closed with the VM's files.
+ * container, a vmm-gfx, a daemon or on a 3D path, or two groups but the
+ * trunk's, is refused, by this rule and not another.  The trunk takes
+ * its NICs' groups, each a -V.  Without them a VM's argv has no -C, -V
+ * or -A and keeps neither; the monitor's copies are closed with the
+ * VM's files.
  */
 static void
 test_vfio_config(void)
@@ -8236,19 +8232,16 @@ test_vfio_config(void)
 	b.kind = SESSION_KIND_DAEMON;
 	ok = ok && vfio_refused(&b);
 	b = vm;
-	b.net_uplink = 11;
-	ok = ok && vfio_refused(&b);
-	b = vm;
 	b.vm_gpu = "nctx";
 	b.gfx_fd = 11;
 	ok = ok && vfio_refused(&b);
 	b = vm;
 	b.vfio_group[1] = 12;
 	ok = ok && vfio_refused(&b);
-	ASSERT(ok, "vfio config: a container's, a daemon's, a VM's with an "
-	    "uplink, a 3D path or two groups: refused");
+	ASSERT(ok, "vfio config: a container's, a daemon's, a 3D path or two "
+	    "groups: refused");
 
-	/* The net VM's NICs: its groups, each a -V, no uplink beside. */
+	/* The net VM's NICs: its groups, each a -V. */
 	memset(&b, 0, sizeof(b));
 	ASSERT(net_trunk_config(&b, "/x/swm-vmm", err, sizeof(err)) == 0,
 	    err);
@@ -8275,19 +8268,16 @@ test_vfio_config(void)
 	ASSERT(ok && k == 3, "vfio config: the trunk's -C 9 -V 10 -V 12 -A, "
 	    "the three kept");
 	g = b;
-	g.net_uplink = 11;
-	ok = vfio_refused(&g);
-	g = b;
 	g.vfio_group[1] = 10;
-	ok = ok && vfio_refused(&g);
+	ok = vfio_refused(&g);
 	g = b;
 	g.vfio_group[0] = 0;
 	ok = ok && vfio_refused(&g);
 	g = b;
 	g.vfio_group[1] = 9;
 	ok = ok && vfio_refused(&g);
-	ASSERT(ok, "vfio config: the trunk's NICs with an uplink, a group "
-	    "twice, a gap or the container a group: refused");
+	ASSERT(ok, "vfio config: the trunk's NICs with a group twice, a gap "
+	    "or the container a group: refused");
 	/* The path by its name alone: swm-vmm refuses -V with -G nctx. */
 	b = vm;
 	b.vm_gpu = "nctx";

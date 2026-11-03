@@ -246,19 +246,16 @@ link_parse(const struct nlmsghdr *h, struct nl_link *l)
 }
 
 /*
- * A request's replies into l[0..max): one RTM_GETLINK (a dump when dump),
- * read to NLMSG_DONE or the one answer.  The kernel answers inside the
- * send, so no read waits.  The count, or -1.
+ * One RTM_GETLINK's answer into l, read to the answer or an error.  The
+ * kernel answers inside the send, so no read waits.  0, or -1.
  */
 static int
-link_ask(struct nlbuf *b, int dump, struct nl_link *l, int max,
-    int (*keep)(const struct nl_link *, void *), void *arg)
+link_ask(struct nlbuf *b, struct nl_link *l)
 {
 	static uint8_t	 r[32768];
-	struct nl_link	 one;
 	struct nlmsghdr	*h;
 	ssize_t		 n;
-	int		 fd, len, got = 0, done = 0, over = 0;
+	int		 fd, len, got = -1, done = 0;
 
 	if (b->over || (fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
 	    NETLINK_ROUTE)) == -1)
@@ -285,19 +282,13 @@ link_ask(struct nlbuf *b, int dump, struct nl_link *l, int max,
 				done = 1;
 				break;
 			}
-			if (got < 0 || link_parse(h, &one) != 0 ||
-			    (keep != NULL && !keep(&one, arg)))
-				continue;
-			if (got >= max)
-				over = 1;	/* never dropped unsaid */
-			else
-				l[got++] = one;
-			if (!dump)
-				done = 1;
+			got = link_parse(h, l);
+			done = 1;
+			break;
 		}
 	}
 	(void)close(fd);
-	return (over ? -1 : got);
+	return (got);
 }
 
 int
@@ -314,21 +305,5 @@ nl_link_get(const char *name, int index, struct nl_link *l)
 	if (index == 0)
 		nl_attr_str(&b, IFLA_IFNAME, name);
 	nl_msg_end(&b);
-	return (link_ask(&b, 0, l, 1, NULL, NULL) == 1 ? 0 : -1);
-}
-
-int
-nl_link_all(struct nl_link *l, int max,
-    int (*keep)(const struct nl_link *, void *), void *arg)
-{
-	struct nlbuf		b;
-	struct ifinfomsg	ifi;
-
-	memset(&b, 0, sizeof(b));
-	memset(&ifi, 0, sizeof(ifi));
-	ifi.ifi_family = AF_UNSPEC;
-	nl_msg(&b, RTM_GETLINK, NLM_F_REQUEST | NLM_F_DUMP, 1, &ifi,
-	    sizeof(ifi));
-	nl_msg_end(&b);
-	return (link_ask(&b, 1, l, max, keep, arg));
+	return (link_ask(&b, l));
 }

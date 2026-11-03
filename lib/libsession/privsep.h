@@ -189,34 +189,28 @@ extern int	privsep_points;
 extern struct session_pins	privsep_pins;
 
 /*
- * net_uplink in the config: the link the net VM's trunk takes as its
- * uplink (net_uplink.h), "" for none, and the config file it was read
- * from, its device and inode then.  Set before privsep_init() in both
- * builds, from the file given with -f (or dom0.conf) alone; the monitor
- * decides after its fork (net_uplink_allowed).  Fail closed.
+ * net_uplink = auto in the config: the world has a network, the net VM
+ * taking the box's PCI NICs whole (open-questions.html #open-devroute);
+ * 0, none: unset, or any other value, said.  Set before privsep_init()
+ * in both builds.  Fail closed.
  */
-extern char		privsep_uplink[IFNAMSIZ];
-extern const char	*privsep_uplink_conf;
-extern dev_t		privsep_uplink_dev;	/* that file, as it was read */
-extern ino_t		privsep_uplink_ino;
+extern int		privsep_uplink;
 
 /*
- * net_dns in the same config, beside net_uplink or dom0_net = dhcp:
- * the clients' resolver the operator names, host order, 0 for none -- the
- * router then takes the lease's.  privsep_dns_bad when it was there but
- * is not one address (too long, a selector, not a dotted quad, or another
- * file than its router's key): the monitor starts no trunk and takes no
- * lease.  Fail closed.
+ * net_dns in the config: the clients' resolver the operator names,
+ * host order, 0 for none -- the router then takes the lease's.
+ * privsep_dns_bad when it was there but is not one address (too long, a
+ * selector, not a dotted quad, or given twice): the monitor starts no
+ * trunk and takes no lease.  Fail closed.
  */
 extern uint32_t		privsep_dns;
 extern int		privsep_dns_bad;
 
 /*
- * net_ntp in the same config, beside net_uplink alone: the net VM's
- * time servers the operator names, host order (net_ntp_conf), n 0 for
- * none -- the net VM then takes the lease's.  bad when it was there but
- * is not a list net_ntp_conf takes: the monitor starts no trunk.  Fail
- * closed.
+ * net_ntp in the config: the net VM's time servers the operator
+ * names, host order (net_ntp_conf), n 0 for none -- the net VM then
+ * takes the lease's.  bad when it was there but is not a list
+ * net_ntp_conf takes: the monitor starts no trunk.  Fail closed.
  */
 struct privsep_ntp {
 	uint32_t	a[NET_DHCP_NTP_MAX];
