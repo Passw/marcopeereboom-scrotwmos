@@ -522,7 +522,8 @@ cmd_install(int argc, char **argv)
 
 	if (worlds) {
 		/* The appliance: the worlds made into provision's input. */
-		int	ok;
+		const char	*nics;
+		int		 ok, n;
 
 		/*
 		 * The machine's firmware (firmware.h): fetched once the
@@ -543,6 +544,24 @@ cmd_install(int argc, char **argv)
 		} else
 			fwlater = 1;
 		app.in.fw = app.fw;
+		/*
+		 * The NICs with no ROM image, recorded as approved: the
+		 * machine's, or on a loop device (a test) SWM_SYS's alone,
+		 * said; a dry run records none.
+		 */
+		nics = NULL;
+		if (!dry && !disk_is_loop(disk))
+			nics = "/sys";
+		else if (!dry && getenv("SWM_SYS") != NULL) {
+			nics = getenv("SWM_SYS");
+			warnx("SWM_SYS: a test hook: the NICs are read from %s",
+			    nics);
+		}
+		if (nics != NULL && (n = appliance_nics(nics, app.nic,
+		    APPLIANCE_NICS_MAX)) > 0) {
+			app.in.nic = app.nic;
+			app.in.nnic = (size_t)n;
+		}
 		t.disk = disk;
 		t.disk_bytes = disk_bytes(sysroot, disk);
 		t.ram_bytes = appliance_ram();

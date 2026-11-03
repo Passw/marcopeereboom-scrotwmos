@@ -2919,8 +2919,8 @@ check-boot: $(B)/runbox $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/scrotwmd/s
 # mkkeys lays a test ESP through the installer's provisioner (provision.c)
 # and reads back what a harness needs the way the stub does: the stub
 # unwraps what the installer writes, and the round trip is the test.
-$(B)/mkkeys: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ mkkeys.c ../installer/provision.c ../installer/execute.c ../lib/libsession/beneath.c $(LIBKEYS) $(COMPAT)
-$(B)/mkkeys: mkkeys.c ../installer/provision.c ../installer/execute.c ../lib/libsession/beneath.c ../installer/install.h ../installer/provision.h ../lib/libkeys/keys.h ../lib/libsession/session.h $(LIBKEYS) $(LIBCOMPAT) FORCE | $(B)
+$(B)/mkkeys: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ mkkeys.c ../installer/provision.c ../installer/execute.c -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
+$(B)/mkkeys: mkkeys.c ../installer/provision.c ../installer/execute.c $(LIBSESSION) ../installer/install.h ../installer/provision.h ../lib/libkeys/keys.h ../lib/libsession/session.h $(LIBKEYS) $(LIBCOMPAT) FORCE | $(B)
 	$(call if_changed,cc)
 
 # The host tools the appliance proof drives (make check-appliance): the

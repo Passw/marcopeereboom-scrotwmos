@@ -268,6 +268,12 @@ session_name_valid(const char *name)
 #define SESSION_IMAGE_STORE	"images"
 #define SESSION_IMAGE_ROOT	SESSION_SWMDATA_ROOT "/" SESSION_IMAGE_STORE
 /*
+ * The hand-off's records and notes in the swmdata disk, root's, 0700: each
+ * sealed under a world's master (gpu_rom.h).  The monitor makes it if it
+ * is not there; the install writes its NICs' records in it.
+ */
+#define SESSION_GPU_DIR		"gpu"
+/*
  * A container's root: SESSION_ROOTS_ROOT "/" and a label, root's store
  * (doc/open-questions.html #open-rootfs-store).  The compositor names a
  * root and the launcher, root until its drop, pivots into it and runs its

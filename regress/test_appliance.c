@@ -6126,6 +6126,46 @@ gpu_sys(const char *name, const char *vendor)
 }
 
 /*
+ * name, a box of two network functions, as SWM_SYS: an RTL8111 with no ROM
+ * image, which the install records, and a Wi-Fi card with one, which it
+ * leaves to F9.
+ */
+static void
+nic_sys(const char *name)
+{
+	static const char *const	 fn[] = { "0000:02:00.0", "0000:03:00.0" };
+	static const char *const	 cls[] = { "0x020000\n", "0x028000\n" };
+	static const char *const	 vd[] = { "0x10ec\n", "0x168c\n" };
+	static const char *const	 dv[] = { "0x8168\n", "0x0042\n" };
+	char				 d[500], p[600];
+	int				 i;
+
+	at(name, d, sizeof(d));
+	(void)setenv("SWM_SYS", d, 1);
+	for (i = 0; i < 2; i++) {
+		(void)snprintf(p, sizeof(p), "%s/bus/pci/devices/%s", d, fn[i]);
+		(void)mkdirs(p, 0755);
+		(void)snprintf(p, sizeof(p), "%s/bus/pci/devices/%s/class", d,
+		    fn[i]);
+		puts_to(p, cls[i], 0644);
+		(void)snprintf(p, sizeof(p), "%s/bus/pci/devices/%s/vendor", d,
+		    fn[i]);
+		puts_to(p, vd[i], 0644);
+		(void)snprintf(p, sizeof(p), "%s/bus/pci/devices/%s/device", d,
+		    fn[i]);
+		puts_to(p, dv[i], 0644);
+		(void)snprintf(p, sizeof(p),
+		    "%s/bus/pci/devices/%s/subsystem_vendor", d, fn[i]);
+		puts_to(p, "0x1458\n", 0644);
+		(void)snprintf(p, sizeof(p),
+		    "%s/bus/pci/devices/%s/subsystem_device", d, fn[i]);
+		puts_to(p, "0xe000\n", 0644);
+	}
+	(void)snprintf(p, sizeof(p), "%s/bus/pci/devices/%s/rom", d, fn[1]);
+	puts_to(p, "", 0600);
+}
+
+/*
  * swmtool session's add, list, dump and a container's removal, on the
  * install session_change left: box, a container on workspace 6, and vm3,
  * a VM on 7, each one root its slots share filled in the jail (the
@@ -11413,14 +11453,17 @@ main(int argc, char **argv)
 
 			answer_at("i.conf", "us", dev, "UTC", REPO,
 			    "allow_hotplug = yes\nswap = 512M\n");
+			nic_sys("nicbox");
 			/* The modes it lays are its own, not its caller's. */
 			om = umask(077);
 			ok = install_log("i.conf", "pw", "rel", "fill", "l5",
 			    0, "t5") == 0;
 			(void)umask(om);
+			(void)unsetenv("SWM_SYS");
 			ok = ok && no_mappers() &&
 			    logged("l5", "SWM_RELEASE: a test hook") &&
-			    logged("l5", "SWM_FILL: a test hook");
+			    logged("l5", "SWM_FILL: a test hook") &&
+			    logged("l5", "SWM_SYS: a test hook: the NICs");
 		}
 		if (ok)
 			PASS();
@@ -11719,6 +11762,56 @@ main(int argc, char **argv)
 			PASS();
 		else
 			FAILM("a swap key missing, not one, or the decoy's");
+
+		/*
+		 * The NICs (SWM_SYS, nic_sys): each world's record of the one
+		 * with no ROM image, which the monitor's reader opens under its
+		 * master and the probe's "no ROM image" finds approved; none of
+		 * the card with a ROM, which F9 asks at its first use; the
+		 * directory root's, 0700, as the monitor opens it.
+		 */
+		TEST("the NICs: each world's record of no ROM, none of a ROM");
+		{
+			struct gpu_rom_id	nid[2];
+			struct gpu_rom_rec	rec, seen;
+			char			gd[300];
+			int			gfd = -1;
+
+			memset(nid, 0, sizeof(nid));
+			(void)strlcpy(nid[0].addr, "0000:02:00.0",
+			    sizeof(nid[0].addr));
+			nid[0].vendor = 0x10ec;
+			nid[0].device = 0x8168;
+			(void)strlcpy(nid[1].addr, "0000:03:00.0",
+			    sizeof(nid[1].addr));
+			nid[1].vendor = 0x168c;
+			nid[1].device = 0x0042;
+			nid[0].subvendor = nid[1].subvendor = 0x1458;
+			nid[0].subdevice = nid[1].subdevice = 0xe000;
+			memset(&seen, 0, sizeof(seen));
+			seen.id = nid[0];
+			seen.src = GPU_ROM_SRC_NONE;
+			(void)snprintf(gd, sizeof(gd), "%s/%s", smnt,
+			    SESSION_GPU_DIR);
+			ok = swm_up && named && lstat(gd, &sb) == 0 &&
+			    S_ISDIR(sb.st_mode) && sb.st_uid == 0 &&
+			    (sb.st_mode & 07777) == 0700 &&
+			    (gfd = open(gd, O_RDONLY | O_DIRECTORY |
+			    O_CLOEXEC)) >= 0;
+			for (k = 0; ok && k < 3; k++)
+				ok = gpu_rom_rec_read(gfd, master[k], &nid[0],
+				    &rec) == 0 && gpu_rom_judge(0, &rec, &seen,
+				    NULL) == GPU_ROM_APPROVED &&
+				    gpu_rom_rec_read(gfd, master[k], &nid[1],
+				    &rec) == 1;
+			if (gfd >= 0)
+				(void)close(gfd);
+		}
+		if (ok)
+			PASS();
+		else
+			FAILM("a world's NIC record missing, not approved, or "
+			    "one of a ROM");
 
 		/*
 		 * Each world's kernel store: named by its master

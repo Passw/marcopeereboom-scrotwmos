@@ -4648,19 +4648,20 @@ monitor_gpu_dir_open(void)
 
 	if (monitor_time_dir < 0)
 		return;
-	if (mkdirat(monitor_time_dir, "gpu", 0700) != 0 && errno != EEXIST) {
-		warn("gpu: %s/gpu", SESSION_SWMDATA_ROOT);
+	if (mkdirat(monitor_time_dir, SESSION_GPU_DIR, 0700) != 0 &&
+	    errno != EEXIST) {
+		warn("gpu: %s/%s", SESSION_SWMDATA_ROOT, SESSION_GPU_DIR);
 		return;
 	}
-	if ((monitor_gpu_dir = openat(monitor_time_dir, "gpu", O_RDONLY |
-	    O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
-		warn("gpu: %s/gpu", SESSION_SWMDATA_ROOT);
+	if ((monitor_gpu_dir = openat(monitor_time_dir, SESSION_GPU_DIR,
+	    O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
+		warn("gpu: %s/%s", SESSION_SWMDATA_ROOT, SESSION_GPU_DIR);
 		return;
 	}
 	if (fstat(monitor_gpu_dir, &st) != 0 || st.st_uid != 0 ||
 	    (st.st_mode & 077) != 0) {
-		warnx("gpu: %s/gpu is not root's alone: no record read",
-		    SESSION_SWMDATA_ROOT);
+		warnx("gpu: %s/%s is not root's alone: no record read",
+		    SESSION_SWMDATA_ROOT, SESSION_GPU_DIR);
 		(void)close(monitor_gpu_dir);
 		monitor_gpu_dir = -1;
 	}

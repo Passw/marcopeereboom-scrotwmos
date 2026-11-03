@@ -1755,6 +1755,57 @@ swmdata_make(struct prov_keys *k)
 	return (0);
 }
 
+/*
+ * Each world's record of each NIC the install found with no ROM image
+ * (in->nic), sealed under its master into swmdata's SESSION_GPU_DIR,
+ * root's, 0700, as F9's approval seals one: the first boot's probe reads
+ * "no ROM image" and finds it approved.  0, or -1.
+ */
+static int
+nic_records(struct prov_keys *k, const struct prov_install *in)
+{
+	struct gpu_rom_rec	rec;
+	uint8_t			pt[GPU_ROM_REC_LEN];
+	char			ident[GPU_ROM_ID_LEN];
+	char			name[KEYS_BLOB_NAME_LEN + 1];
+	size_t			w, i;
+	int			dfd, gfd = -1, rc = -1;
+
+	if (in->nnic == 0)
+		return (0);
+	if ((dfd = open(k->swmmnt, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0 || mkdirat(dfd, SESSION_GPU_DIR, 0700) != 0 ||
+	    (gfd = openat(dfd, SESSION_GPU_DIR, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0) {
+		warn("swmdata/%s", SESSION_GPU_DIR);
+		goto out;
+	}
+	for (w = 0; w < in->nworld; w++)
+		for (i = 0; i < in->nnic; i++) {
+			memset(&rec, 0, sizeof(rec));
+			rec.id = in->nic[i];
+			rec.src = GPU_ROM_SRC_NONE;
+			rec.when = (uint64_t)in->stamp.tv_sec;
+			gpu_rom_rec_pack(&rec, pt);
+			if (gpu_rom_ident(&rec.id, ident, sizeof(ident)) != 0 ||
+			    seal_into(gfd, name, k->master[w], KEYS_BLOB_GPU,
+			    ident, pt, sizeof(pt)) != 0)
+				goto out;
+		}
+	if (fsync(gfd) != 0) {
+		warn("fsync swmdata/%s", SESSION_GPU_DIR);
+		goto out;
+	}
+	printf("NIC records: %zu, no ROM image, for each world\n", in->nnic);
+	rc = 0;
+out:
+	if (gfd >= 0)
+		(void)close(gfd);
+	if (dfd >= 0)
+		(void)close(dfd);
+	return (rc);
+}
+
 int
 provision_check(const struct prov_install *in)
 {
@@ -1965,7 +2016,8 @@ provision(const struct prov_install *in)
 		warn("the image store");
 		goto out;
 	}
-	if ((k->swmfd >= 0 && swmdata_make(k) != 0) ||
+	if ((k->swmfd >= 0 && (swmdata_make(k) != 0 ||
+	    nic_records(k, in) != 0)) ||
 	    (k->storefd >= 0 && (share_blobs(k, in) != 0 ||
 	    swap_blobs(k, in) != 0 || place_blobs(k, in) != 0)))
 		goto out;

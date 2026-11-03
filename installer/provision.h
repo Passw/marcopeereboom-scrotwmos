@@ -24,6 +24,7 @@
 
 #include "installer/install.h"	/* INSTALL_SESSIONS_MAX */
 #include "lib/libkeys/keys.h"	/* struct keys_config, KEYS_MAX_SLOTS */
+#include "lib/libsession/gpu_rom.h"	/* struct gpu_rom_id */
 
 
 /*
@@ -185,6 +186,14 @@ struct prov_install {
 	const uint8_t		*fw;
 	size_t			 fw_len;
 	const uint8_t		*fw_dg;		/* KEYS_CONFIG_FW_LEN */
+	/*
+	 * The machine's network functions with no ROM image, as the install
+	 * found them (appliance_nics): each world's record of each, sealed
+	 * into swmdata's SESSION_GPU_DIR as F9's approval seals one, so the
+	 * first boot's probe finds it approved.  A world added: none.
+	 */
+	const struct gpu_rom_id	*nic;
+	size_t			 nnic;
 	int			 crash_test;	/* a test: PROVISION_CRASH_* */
 };
 int	provision(const struct prov_install *in);

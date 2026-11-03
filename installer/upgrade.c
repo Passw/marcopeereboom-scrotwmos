@@ -3252,20 +3252,22 @@ gpu_recs_del(const char *swmdata, const char *unlock,
 		return (0);
 	}
 	if ((fd = open(swmdata, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
-	    O_CLOEXEC)) < 0 || (dfd = openat(fd, "gpu", O_RDONLY |
+	    O_CLOEXEC)) < 0 || (dfd = openat(fd, SESSION_GPU_DIR, O_RDONLY |
 	    O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
 		if (fd >= 0 && errno == ENOENT) {
 			(void)close(fd);
 			return (0);
 		}
-		warn("world: %s/gpu: its GPU records stay", swmdata);
+		warn("world: %s/%s: its GPU records stay", swmdata,
+		    SESSION_GPU_DIR);
 		if (fd >= 0)
 			(void)close(fd);
 		return (-1);
 	}
 	(void)close(fd);
 	if ((d = fdopendir(dfd)) == NULL) {
-		warn("world: %s/gpu: its GPU records stay", swmdata);
+		warn("world: %s/%s: its GPU records stay", swmdata,
+		    SESSION_GPU_DIR);
 		(void)close(dfd);
 		return (-1);
 	}
