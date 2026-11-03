@@ -37,6 +37,9 @@ net_relay_trunk(struct net_relay *r, uint64_t gen)
 	r->timed = 0;
 	r->time_ms = 0;
 	r->drops = 0;
+	/* A new net VM says its Wi-Fi again: none held from the last. */
+	memset(&r->wifi_scan, 0, sizeof(r->wifi_scan));
+	memset(&r->wifi_link, 0, sizeof(r->wifi_link));
 }
 
 int
@@ -107,6 +110,19 @@ net_relay_from_trunk(struct net_relay *r, struct bus_conn *c,
 		out->tag = m->u.net_time.op;
 		out->addr = m->u.net_time.ns;
 		return (1);
+	}
+	/* The Wi-Fi's: kept, the newest, for F5 and the monitor's match. */
+	if (m->hdr.type == BUS_MSG_NET_WIFI_SCAN) {
+		if (bus_msg_validate_net_wifi_scan(&m->u.net_wifi_scan) != 0)
+			return (-1);
+		r->wifi_scan = m->u.net_wifi_scan;
+		return (0);
+	}
+	if (m->hdr.type == BUS_MSG_NET_WIFI_LINK) {
+		if (bus_msg_validate_net_wifi_link(&m->u.net_wifi_link) != 0)
+			return (-1);
+		r->wifi_link = m->u.net_wifi_link;
+		return (0);
 	}
 	if (m->hdr.type != BUS_MSG_NET_PORT_DROPPED ||
 	    bus_msg_validate_net_port_dropped(&m->u.net_port_dropped,

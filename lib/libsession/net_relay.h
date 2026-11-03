@@ -42,6 +42,12 @@ struct net_relay {
 	int		timed;	/* a NET_TIME relayed, at time_ms */
 	uint64_t	time_ms;
 	uint64_t	drops;	/* NET_TIMEs dropped since, for the log */
+	/*
+	 * The net VM's Wi-Fi as it last said it (minor 10): its scan and
+	 * its link, for F5 and the monitor's match; zeros before.
+	 */
+	struct bus_net_wifi_scan	wifi_scan;
+	struct bus_net_wifi_link	wifi_link;
 };
 _Static_assert(NET_SWITCH_PORTS <= 64, "dels holds a bit a tag");
 
@@ -72,7 +78,9 @@ int	net_relay_from_mon(struct net_relay *r, const struct mon_sync_rec *in,
  * minor 8 (BUS_MINOR_NET_REACH) or more, which gives READY; after, only
  * a NET_PORT_DROPPED of a tag in dels, which is cleared and gives
  * DROPPED; or a NET_TIME that bus_msg_validate_net_time takes (minor 3,
- * which 8 holds), which gives TIME -- one per NET_RELAY_TIME_MS by now
+ * which 8 holds), which gives TIME; or a NET_WIFI_SCAN or NET_WIFI_LINK
+ * the bus takes, kept in wifi_scan or wifi_link, which gives nothing (0)
+ * -- one per NET_RELAY_TIME_MS by now
  * (ms of CLOCK_BOOTTIME, the monitor's clock); one sooner is dropped (0) and
  * counted in drops, never queued, so no flood of them fills the sync
  * channel ahead of READY and DROPPED, and a burst after the compositor

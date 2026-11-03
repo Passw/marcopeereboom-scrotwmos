@@ -523,6 +523,50 @@ ready(struct net_relay *r, struct bus_conn *c)
 }
 
 /*
+ * The net VM's Wi-Fi on the relay: a SCAN and a LINK the bus takes,
+ * kept, nothing for the monitor; one it refuses closes the trunk's bus; a
+ * new trunk holds none of the last's.
+ */
+static void
+test_relay_wifi(void)
+{
+	static struct bus_msg	m;
+	struct net_relay	r;
+	struct bus_conn		c;
+	struct mon_sync_rec	out;
+
+	ready(&r, &c);
+	memset(&m, 0, sizeof(m));
+	m.hdr.type = BUS_MSG_NET_WIFI_LINK;
+	m.hdr.len = sizeof(m.u.net_wifi_link);
+	m.u.net_wifi_link.state = BUS_WIFI_LINK_UP;
+	memcpy(m.u.net_wifi_link.net.ssid, "home", 4);
+	m.u.net_wifi_link.net.ssid_len = 4;
+	m.u.net_wifi_link.net.sec = BUS_WIFI_SEC_SAE;
+	m.u.net_wifi_link.net.signal = -50;
+	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == 0 &&
+	    r.wifi_link.state == BUS_WIFI_LINK_UP &&
+	    r.wifi_link.net.ssid_len == 4, "relay: a LINK kept, nothing on");
+	m.u.net_wifi_link.state = 9;
+	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1,
+	    "relay: a LINK the bus refuses: close");
+	memset(&m, 0, sizeof(m));
+	m.hdr.type = BUS_MSG_NET_WIFI_SCAN;
+	m.hdr.len = sizeof(m.u.net_wifi_scan);
+	m.u.net_wifi_scan.n = 1;
+	m.u.net_wifi_scan.net[0].sec = BUS_WIFI_SEC_OPEN;
+	m.u.net_wifi_scan.net[0].signal = -70;
+	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == 0 &&
+	    r.wifi_scan.n == 1, "relay: a SCAN kept, nothing on");
+	m.u.net_wifi_scan.n = 2;
+	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1,
+	    "relay: a SCAN the bus refuses: close");
+	net_relay_trunk(&r, 4);
+	tally_check(r.wifi_scan.n == 0 && r.wifi_link.state == 0,
+	    "relay: a new trunk holds no Wi-Fi of the last");
+}
+
+/*
  * The relay's table: before READY only the ACK of a minor-7 peer, which
  * gives READY; records of the monitor only after READY and only of its
  * generation; a DEL remembered, and one DROPPED for it relayed, once;
@@ -832,7 +876,7 @@ test_pair_refused(void)
 int
 main(void)
 {
-	tally_plan(132);
+	tally_plan(137);
 	fprintf(stderr, "=== mon_sync ===\n");
 	test_pair();
 	test_transport();
@@ -840,6 +884,7 @@ main(void)
 	test_deadend();
 	test_deadend_apart();
 	test_relay();
+	test_relay_wifi();
 	test_relay_time();
 	test_bus_pair();
 	test_bus_valid();
