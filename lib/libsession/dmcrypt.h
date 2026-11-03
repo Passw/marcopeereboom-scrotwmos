@@ -105,12 +105,17 @@ int	dmcrypt_open(int ifd, const uint8_t *key, size_t keylen,
 /*
  * prefix: the name's 4 bytes before its hex, NULL the monitor's "swm-".
  * swmtool open's, in rescue, the monitor reaps as rescue ends: every
- * mapping named so removed, deferred, said.  0, or -1 said.
+ * mapping named so removed, deferred, said, but one keep (non-NULL)
+ * answers 1 for, given its name and arg.  0, or -1 said.
  */
 #define DMCRYPT_OPEN_PREFIX	"swo-"
-/* A point F11 opened in its session (lib/libtt): the monitor's to remove. */
+/*
+ * A point F11 opened in its session, or a look's (lib/libtt): the
+ * monitor's to remove, a killed child's too.
+ */
 #define DMCRYPT_POINT_PREFIX	"swp-"
-int	dmcrypt_reap(const char *prefix);
+int	dmcrypt_reap(const char *prefix, int (*keep)(const char *, void *),
+	    void *arg);
 
 /*
  * Suspend the mapping named `name` (dc->name) with lockfs: the filesystem

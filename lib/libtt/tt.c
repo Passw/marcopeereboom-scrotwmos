@@ -2149,6 +2149,31 @@ tt_open_drop(struct tt_home *h)
 	h->open.hour = 0;
 }
 
+/* 1: name is a home's open point, kept. */
+static int
+tt_open_held(const char *name, void *arg)
+{
+	struct tt	*t = arg;
+	size_t		 i;
+
+	for (i = 0; i < TT_HOMES; i++)
+		if (t->homes[i].open.hour != 0 &&
+		    strcmp(t->homes[i].open.dc.name, name) == 0)
+			return (1);
+	return (0);
+}
+
+/*
+ * The opener's end: a point mapping no home holds open removed.  A
+ * child killed, or dead, between its map and its answer named none, a
+ * look's never names its own: no other child maps one.
+ */
+static void
+tt_open_reap(struct tt *t)
+{
+	(void)dmcrypt_reap(DMCRYPT_POINT_PREFIX, tt_open_held, t);
+}
+
 /* The point on node mounted detached: read-only, nosuid, nodev.  -1. */
 static int
 tt_open_mount(const char *node)
@@ -2349,15 +2374,16 @@ monitor_open_finish(struct tt *t)
 	warnx("monitor: points: %s", o.code != 0 ? o.why :
 	    op->mode == HELPER_TM_OPEN ? "a point opened in its session" :
 	    "the point closed");
-	if (h == NULL)
-		return;
-	if (o.code == 0) {
+	if (h != NULL && o.code == 0) {
 		tt_open_drop(h);
 		if (op->mode == HELPER_TM_OPEN) {
 			h->open.hour = op->hour;
 			tt_dc_named(&h->open.dc, o.name, o.node);
 		}
 	}
+	tt_open_reap(t);
+	if (h == NULL)
+		return;
 	h->open.state = o.code == 0 ? HELPER_TM_OPEN_DONE :
 	    HELPER_TM_OPEN_REFUSED;
 	(void)strlcpy(h->open.why, o.code != 0 ? o.why : op->mode ==
@@ -2801,6 +2827,7 @@ monitor_look_finish(struct tt *t)
 	(void)close(op->ch);
 	op->ch = -1;
 	op->pid = -1;
+	tt_open_reap(t);
 	if (h == NULL)
 		return;
 	if (h->look.m.done == h->look.m.of) {
@@ -3418,6 +3445,7 @@ tt_stop(struct tt *t)
 	}
 	for (i = 0; i < TT_HOMES; i++)
 		tt_open_drop(&t->homes[i]);
+	tt_open_reap(t);
 	if (t->place.dfd >= 0)
 		(void)close(t->place.dfd);
 	t->place.dfd = -1;

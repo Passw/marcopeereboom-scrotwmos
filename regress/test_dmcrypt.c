@@ -535,7 +535,7 @@ main(void)
 		(void)close(dc.img_fd);
 		(void)close(dc.loop_fd);
 		dc.img_fd = dc.loop_fd = -1;
-		ok2 = ok2 && dmcrypt_reap(DMCRYPT_OPEN_PREFIX) == 0 &&
+		ok2 = ok2 && dmcrypt_reap(DMCRYPT_OPEN_PREFIX, NULL, NULL) == 0 &&
 		    access(sys, F_OK) != 0;
 		(void)snprintf(sys, sizeof(sys), "/sys/dev/block/%u:%u",
 		    major(dc2.dev), minor(dc2.dev));

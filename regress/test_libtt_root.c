@@ -39,6 +39,7 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/sysmacros.h>
 #include <sys/time.h>
 #include <sys/wait.h>
 
@@ -502,6 +503,63 @@ home_down(struct tt *t, struct home *h, int slot)
 	(void)unlink(h->node);
 }
 
+/* 1: dc's mapping is still there. */
+static int
+mapped(const struct dmcrypt *dc)
+{
+	char	sys[64];
+
+	(void)snprintf(sys, sizeof(sys), "/sys/dev/block/%u:%u",
+	    major(dc->dev), minor(dc->dev));
+	return (access(sys, F_OK) == 0);
+}
+
+/*
+ * A point mapping as a killed child leaves one: under the point prefix,
+ * its fds gone with the child, the loop holding the image.  None: name
+ * "".
+ */
+static void
+stray_up(struct dmcrypt *dc)
+{
+	char	img[2 * PATH_MAX], node[2 * PATH_MAX];
+	int	fd;
+
+	memset(dc, 0, sizeof(*dc));
+	(void)snprintf(img, sizeof(img), "%s/stray.img", dir);
+	(void)snprintf(node, sizeof(node), "%s/stray.node", dir);
+	if ((fd = open(img, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC,
+	    0600)) < 0)
+		return;
+	if (ftruncate(fd, 4 << 20) != 0) {
+		(void)close(fd);
+		return;
+	}
+	if (dmcrypt_open(fd, key, sizeof(key), 0, node, DMCRYPT_POINT_PREFIX,
+	    dc) != 0) {
+		memset(dc, 0, sizeof(*dc));
+		return;
+	}
+	(void)close(dc->img_fd);
+	(void)close(dc->loop_fd);
+	dc->img_fd = dc->loop_fd = dc->loop_nr = -1;
+}
+
+/* The stray's mapping, node and image gone, reaped or not. */
+static void
+stray_down(struct dmcrypt *dc)
+{
+	char	img[2 * PATH_MAX];
+
+	if (dc->name[0] != '\0' && mapped(dc))
+		(void)dmcrypt_close(dc);
+	else if (dc->node[0] != '\0')
+		(void)unlink(dc->node);
+	(void)snprintf(img, sizeof(img), "%s/stray.img", dir);
+	(void)unlink(img);
+	memset(dc, 0, sizeof(*dc));
+}
+
 static int
 suite(int argc, char **argv)
 {
@@ -516,12 +574,14 @@ suite(int argc, char **argv)
 	char				self[3 * PATH_MAX], ldev[64];
 	char				p[3 * PATH_MAX], pass[8] = "";
 	char				opened[128];
+	struct dmcrypt			stray;
 	time_t				now, hour, prev;
 	uint64_t			sum;
 	int64_t				un;
 	int				lfd = -1, fd, store_on = 0, i;
 
 	(void)argc;
+	memset(&stray, 0, sizeof(stray));
 	printf("libtt's homes, for real:\n");
 	tally_unplanned();
 	if (geteuid() != 0 || access("/dev/mapper/control", F_OK) != 0 ||
@@ -628,8 +688,19 @@ suite(int argc, char **argv)
 	/* A look, each home's points alone. */
 	tally_check(look(t, "a", "plan.txt") == 2,
 	    "a's look: its two versions");
+	/*
+	 * A child killed between its map and its answer leaves its point
+	 * mapped, named to no one: the opener's end takes it, the points
+	 * open in a's and b's sessions kept.
+	 */
+	stray_up(&stray);
 	tally_check(look(t, "b", "only-b") == 1,
 	    "b's look: one version, its own");
+	tally_check(stray.name[0] != '\0' && !mapped(&stray) &&
+	    reads(a, "plan.txt", "new a") && reads(b, "plan.txt", "old b"),
+	    "a killed child's point mapping: gone as the opener ends, "
+	    "the open points kept");
+	stray_down(&stray);
 
 	/* Another of a's in place of the first. */
 	(void)snprintf(opened, sizeof(opened), "%s.", a->node);

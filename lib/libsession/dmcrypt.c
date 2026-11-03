@@ -657,8 +657,21 @@ dmcrypt_suspended(const char *name)
 	return (rc);
 }
 
+/* 1: name's removal waits on its last opener already. */
+static int
+dm_removing(int cfd, const char *name)
+{
+	struct dm_ioctl	di;
+
+	memset(&di, 0, sizeof(di));
+	dm_hdr(&di, (uint32_t)sizeof(di), 0, name);
+	return (ioctl(cfd, DM_DEV_STATUS, &di) == 0 &&
+	    (di.flags & DM_DEFERRED_REMOVE) != 0);
+}
+
 int
-dmcrypt_reap(const char *prefix)
+dmcrypt_reap(const char *prefix, int (*keep)(const char *, void *),
+    void *arg)
 {
 	struct dirent	*de;
 	DIR		*d;
@@ -681,7 +694,9 @@ dmcrypt_reap(const char *prefix)
 		n = read(fd, name, sizeof(name) - 1);
 		(void)close(fd);
 		if (n > 0 && (name[n - 1] = '\0', strncmp(name, prefix, 4)) ==
-		    0 && dm_remove(cfd, name, DM_DEFERRED_REMOVE) == 0)
+		    0 && (keep == NULL || !keep(name, arg)) &&
+		    !dm_removing(cfd, name) &&
+		    dm_remove(cfd, name, DM_DEFERRED_REMOVE) == 0)
 			warnx("dmcrypt: %s, left mapped, removed", name);
 	}
 	(void)close(cfd);

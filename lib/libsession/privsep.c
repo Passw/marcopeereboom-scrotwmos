@@ -1170,7 +1170,7 @@ monitor_session_release(struct monitor_session *ms)
 	}
 	/* What rescue's swmtool open left mapped goes with rescue. */
 	if (privsep_rescue[0] != '\0' && strcmp(ms->name, privsep_rescue) == 0)
-		mapped |= dmcrypt_reap(DMCRYPT_OPEN_PREFIX) == 0;
+		mapped |= dmcrypt_reap(DMCRYPT_OPEN_PREFIX, NULL, NULL) == 0;
 	/* Closed, so written: its use moved the times the store keeps one. */
 	if (mapped)
 		monitor_store_stamp();
