@@ -11981,8 +11981,10 @@ main(int argc, char **argv)
 			explicit_bzero(&ui, sizeof(ui));
 			if (ok)
 				PASS();
-			else
+			else {
+				show_log("lu");
 				FAILM("not updated, or not unmounted");
+			}
 
 			/*
 			 * The release it ran before, rel, older now than A's
