@@ -1412,6 +1412,9 @@ monitor_place_begin(struct monitor_place_go *bc, struct keys_place_rec *rec)
 	if ((r = tm_place_begin(rec, &bc->j->rec, bc->j->mode, &t->place.was,
 	    monitor_place_rec_put, monitor_place_go, bc)) == -1)
 		warnx("monitor: place: the record is not written");
+	else if (r == 0)
+		warnx("monitor: place: a %s begins, the record unclean until "
+		    "it ends", bc->j->mode == PLACE_JOB_SCRUB ? "scrub" : "copy");
 	return (r == 0 ? 0 : -1);
 }
 

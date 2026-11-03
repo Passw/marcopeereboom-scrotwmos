@@ -1343,11 +1343,15 @@ smb_why(char *why, size_t len)
 {
 	static const char *const never[] = { "no network for the backup VM",
 	    "not there", "the copy child died", NULL };
+	/* Each boot's steps end at the job's end it expects, not its start. */
 	const char *const	*steps = (const char *[]){ "--tap",
 	    NETPLACE_TAP1, "--until", "session vm3: launched", "--key",
 	    "meta_l shift f6", "--until", F6_SPAWNED, "--until",
-	    "monitor: place: ",
-	    "--powerdown", NULL };
+	    "monitor: place: copied", "--powerdown", NULL };
+	const char *const	*steps_there = (const char *[]){ "--tap",
+	    NETPLACE_TAP1, "--until", "session vm3: launched", "--key",
+	    "meta_l shift f6", "--until", F6_SPAWNED, "--until",
+	    "today's copy is there (no reflink)", "--powerdown", NULL };
 	const char	*t;
 	char		*c;
 	int		 k, r;
@@ -1361,7 +1365,7 @@ smb_why(char *why, size_t len)
 	boot(21, WORLD, pass1, "session ab: launched", 0, steps,
 	    (const char *[]){ "monitor: points: a point taken",
 	    "monitor: place: copied", "copied, whole", NULL }, never);
-	boot(22, WORLD, pass1, "session ab: launched", 0, steps,
+	boot(22, WORLD, pass1, "session ab: launched", 0, steps_there,
 	    (const char *[]){ "monitor: points: a point taken",
 	    "today's copy is there (no reflink)", NULL }, never);
 	boot(23, WORLD, pass1, "session ab: launched", 0, steps,
@@ -1761,8 +1765,8 @@ main(int argc, char *argv[])
 	    "its base read back whole first", NULL });
 	/* pulled: while the job runs; the next boot's copy a delta. */
 	boot(5, WORLD, pass1, "session ab: launched", 0, (const char *[]){
-	    "--place-slow", "--until", "session place.backup: kernel",
-	    "--unplug", "--until", "the place's disk was pulled", "--until",
+	    "--place-slow", "--until", "monitor: place: a copy begins",
+	    "--until", "session place.backup: kernel", "--unplug", "--until", "the place's disk was pulled", "--until",
 	    "session vm3: launched", "--key", "meta_l shift f6", "--until",
 	    F6_SPAWNED, "--powerdown", NULL }, (const char *[]){
 	    "monitor: points: a point taken", "qemu_console: the place pulled",
@@ -1778,8 +1782,8 @@ main(int argc, char *argv[])
 	    "the copy child died", NULL });
 	/* powercut: while the job runs; the next boot the same. */
 	boot(7, WORLD, pass1, "session ab: launched", 0, (const char *[]){
-	    "--place-slow", "--until", "session place.backup: kernel", "--cut",
-	    NULL },
+	    "--place-slow", "--until", "monitor: place: a copy begins",
+	    "--until", "session place.backup: kernel", "--cut", NULL },
 	    (const char *[]){ "monitor: points: a point taken",
 	    "qemu_console: the power cut", NULL }, (const char *[]){
 	    "monitor: place: copied", NULL });
