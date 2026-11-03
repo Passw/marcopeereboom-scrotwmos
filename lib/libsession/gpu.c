@@ -321,6 +321,7 @@ static const uint16_t	ids_test_virtio[] = { 0x1050 };	/* virtio-gpu-pci */
 static const uint16_t	ids_test_e1000e[] = { 0x10d3 };	/* qemu's e1000e */
 #endif
 static const uint16_t	ids_rtl8168[] = { 0x8168 };	/* RTL8111/8168 */
+static const uint16_t	ids_qca9377[] = { 0x0042 };	/* QCA9377, ath10k */
 /*
  * Intel's NPUs, onboard AI accelerators (class 0x12, held as a GPU is):
  * Meteor Lake, Arrow Lake, Lunar Lake, Panther Lake
@@ -443,6 +444,10 @@ const struct gpu_row	gpu_rows[] = {
 	    GPU_ALLOWED, "Realtek RTL8111/8168, PCIe (r8169)",
 	    "echo's: held, gated, given whole, reset by its bridge, given again "
 	    "(check-handoff hostnic); the net VM's lease not measured", NULL },
+	{ 0x168c, IDS(ids_qca9377), GPU_NET, GPU_DRV_HELD, GPU_VFIO,
+	    GPU_ALLOWED, "Qualcomm Atheros QCA9377 Wi-Fi, PCIe (ath10k)",
+	    "echo's: held, gated, given whole, reset by its bridge, given again "
+	    "(check-handoff hostnic); the net VM's join not measured", NULL },
 	{ GPU_VENDOR_ANY, ANYID, GPU_NET, GPU_DRV_HELD, GPU_VFIO, GPU_UNMEASURED,
 	    "Any PCI network function", "not measured; the net VM's, its "
 	    "IOMMU group whole (open-questions.html, open-devroute)", NULL },
