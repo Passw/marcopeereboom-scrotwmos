@@ -312,6 +312,7 @@ static const uint16_t	ids_ada[] = { 0x28b8 };
 /* check-handoff's cards, a test build's alone (regress/test_handoff_boot.sh). */
 static const uint16_t	ids_test_bochs[] = { 0x1111 };	/* bochs-display */
 static const uint16_t	ids_test_virtio[] = { 0x1050 };	/* virtio-gpu-pci */
+static const uint16_t	ids_test_e1000e[] = { 0x10d3 };	/* qemu's e1000e */
 #endif
 /*
  * Intel's NPUs, onboard AI accelerators (class 0x12, held as a GPU is):
@@ -356,6 +357,8 @@ const struct gpu_row	gpu_rows[] = {
 	    GPU_ALLOWED, "test: bochs-display", "check-handoff only", NULL },
 	{ 0x1af4, IDS(ids_test_virtio), GPU_SECOND, GPU_DRV_HELD, GPU_VFIO,
 	    GPU_ALLOWED, "test: virtio-gpu-pci", "check-handoff only", NULL },
+	{ PCI_VENDOR_INTEL, IDS(ids_test_e1000e), GPU_NET, GPU_DRV_HELD,
+	    GPU_VFIO, GPU_ALLOWED, "test: e1000e", "the net VM's proof only", NULL },
 #endif
 	{ PCI_VENDOR_INTEL, IDS(ids_tgl), GPU_DISPLAY, drv_i915, GPU_NCTX,
 	    GPU_ALLOWED, "Intel Gen12 Tiger Lake, display GPU",
