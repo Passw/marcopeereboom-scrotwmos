@@ -314,6 +314,7 @@ static const uint16_t	ids_test_bochs[] = { 0x1111 };	/* bochs-display */
 static const uint16_t	ids_test_virtio[] = { 0x1050 };	/* virtio-gpu-pci */
 static const uint16_t	ids_test_e1000e[] = { 0x10d3 };	/* qemu's e1000e */
 #endif
+static const uint16_t	ids_rtl8168[] = { 0x8168 };	/* RTL8111/8168 */
 /*
  * Intel's NPUs, onboard AI accelerators (class 0x12, held as a GPU is):
  * Meteor Lake, Arrow Lake, Lunar Lake, Panther Lake
@@ -358,7 +359,8 @@ const struct gpu_row	gpu_rows[] = {
 	{ 0x1af4, IDS(ids_test_virtio), GPU_SECOND, GPU_DRV_HELD, GPU_VFIO,
 	    GPU_ALLOWED, "test: virtio-gpu-pci", "check-handoff only", NULL },
 	{ PCI_VENDOR_INTEL, IDS(ids_test_e1000e), GPU_NET, GPU_DRV_HELD,
-	    GPU_VFIO, GPU_ALLOWED, "test: e1000e", "the net VM's proof only", NULL },
+	    GPU_VFIO, GPU_ALLOWED, "test: e1000e", "the net VM's proof only",
+	    NULL },
 #endif
 	{ PCI_VENDOR_INTEL, IDS(ids_tgl), GPU_DISPLAY, drv_i915, GPU_NCTX,
 	    GPU_ALLOWED, "Intel Gen12 Tiger Lake, display GPU",
@@ -424,6 +426,10 @@ const struct gpu_row	gpu_rows[] = {
 	{ GPU_VENDOR_ANY, ANYID, GPU_SECOND, GPU_DRV_HELD, GPU_VFIO,
 	    GPU_UNMEASURED, "Any other discrete GPU (AMD, Intel Arc)",
 	    "not measured; firmware signing not checked", NULL },
+	{ 0x10ec, IDS(ids_rtl8168), GPU_NET, GPU_DRV_HELD, GPU_VFIO,
+	    GPU_ALLOWED, "Realtek RTL8111/8168, PCIe (r8169)",
+	    "echo's: held, gated, given whole, reset by its bridge, given again "
+	    "(check-handoff hostnic); the net VM's lease not measured", NULL },
 	{ GPU_VENDOR_ANY, ANYID, GPU_NET, GPU_DRV_HELD, GPU_VFIO, GPU_UNMEASURED,
 	    "Any PCI network function", "not measured; the net VM's, its "
 	    "IOMMU group whole (open-questions.html, open-devroute)", NULL },

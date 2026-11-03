@@ -198,7 +198,8 @@ agent: $(BUILDDIR)/agent/scrotwmd
 #
 #   guest-std   a guest's: the static agent as /init
 #   netvm       guest-std's config and kernel/netvm.fragment (802.1Q, no
-#               IPv6); the agent and the static swm-ntp
+#               IPv6, the NICs' and radios' drivers); the agent, the static
+#               swm-ntp and the static wpa_supplicant (MUSL_WPA)
 #   backup      guest-std's config and kernel/backup.fragment (the place's
 #               file systems, no DRM or share); the static swm-backup
 #               alone as /init, the backup VM's
@@ -569,10 +570,12 @@ $(KMODDIR)/.built: $(KOBJ)/guest-std/.config $(KSRC)/Makefile | $(KOUT)/init
 	    if cmp -s $$g.new $$g 2>/dev/null; then rm -f $$g.new; \
 	    else mv $$g.new $$g; fi
 	@touch $@
-$(KOUT)/initramfs-netvm.list: $(KOUT)/init $(KOUT)/swm-ntp kernel-lists
-	@printf '$(KLIST)file /swm-ntp $(KOUT)/swm-ntp 0755 0 0\n' | \
-	    cmp -s - $@ 2>/dev/null || \
-	    printf '$(KLIST)file /swm-ntp $(KOUT)/swm-ntp 0755 0 0\n' > $@
+NETVM_LIST = $(KLIST)file /swm-ntp $(KOUT)/swm-ntp 0755 0 0\nfile \
+	/wpa_supplicant $(KOUT)/wpa_supplicant 0755 0 0\n
+$(KOUT)/initramfs-netvm.list: $(KOUT)/init $(KOUT)/swm-ntp \
+    $(KOUT)/wpa_supplicant kernel-lists
+	@printf '$(NETVM_LIST)' | cmp -s - $@ 2>/dev/null || \
+	    printf '$(NETVM_LIST)' > $@
 $(KOUT)/initramfs-gfxvm.list: $(KOUT)/init $(KOUT)/vmm-gfx kernel-lists
 	@printf '$(KLIST)file /vmm-gfx $(KOUT)/vmm-gfx 0755 0 0\n' | \
 	    cmp -s - $@ 2>/dev/null || \
@@ -1132,6 +1135,8 @@ MUSL_WL = $(MUSLTREE)/bin/swm-wl/dom0/swm-wl
 MUSL_VMM = $(MUSLTREE)/vmm/swm-vmm
 MUSL_GFX = $(MUSLTREE)/bin/vmm-gfx/vmm-gfx
 MUSL_GFXVM = $(MUSLTREE)/bin/vmm-gfx/gfxvm/vmm-gfx
+# The net VM's supplicant, the prefix's own (mk/agent.mk).
+MUSL_WPA = $(MUSLPREFIX)/prefix/sbin/wpa_supplicant
 
 # $(2), run in the build root $(1) (the musl root, or the glibc root
 # below), this tree at /scrotwmos and the kernel's /dev, /proc and /sys
@@ -1395,7 +1400,7 @@ MESA_SHADERS_HOST = [ -s bin/swm-wl/mesa-shaders.sha256 ] && \
 	"match bin/swm-wl/mesa-shaders.sha256, checked from the host" >&2; \
 	exit 1; }
 $(MUSL_PREFIX_DONE): $(MUSL_ROOT_DONE) mk/agent.mk mk/cc.mk mk/jobs.mk \
-    bin/swm-wl/upstream \
+    bin/swm-wl/upstream bin/swm-wl/wpa_supplicant.config \
     $(if $(MUSL_PREFIX_GONE),musl-prefix-gone) \
     $(wildcard bin/swm-wl/*.patch) bin/swm-wl/virglrenderer.audit \
     bin/swm-wl/mesa-shaders.sha256 \
@@ -2265,6 +2270,14 @@ musl-gfxvm: $(MUSL_GFXVM)
 # written only when it changes, as the agent is: its libraries are built
 # with the tree's -g, and 139 MB of debug info is no part of the image.
 $(KOUT)/vmm-gfx: $(MUSL_GFXVM)
+	$(static_check)
+	mkdir -p $(@D)
+	objcopy --strip-all $< $@.tmp
+	if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv $@.tmp $@; fi
+# The net VM's supplicant, from the prefix the musl root builds.
+$(MUSL_WPA): $(MUSL_PREFIX_DONE)
+	test -x $@
+$(KOUT)/wpa_supplicant: $(MUSL_WPA)
 	$(static_check)
 	mkdir -p $(@D)
 	objcopy --strip-all $< $@.tmp

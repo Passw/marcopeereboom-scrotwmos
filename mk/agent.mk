@@ -131,6 +131,14 @@ OPT_mesa = -Dgallium-drivers=iris,zink -Dvulkan-drivers=intel,virtio \
 	$(MESA_OFF)
 OPT_mtdev =
 OPT_libepoxy = -Ddocs=false -Dglx=no -Degl=no -Dx11=false -Dtests=false
+# The net VM's supplicant's (wpa_supplicant.config beside the pins):
+# LibreSSL's libcrypto, libnl, each static and with no program of its
+# own installed.
+OPT_libressl = --disable-tests --disable-nc
+OPT_libnl = --disable-cli --disable-debug
+OPT_wpa_supplicant =
+WANT_wpa_supplicant = config $(shell sha256sum $(dir $(PINS))wpa_supplicant.config | \
+	cut -c1-16)
 # dom0's vmm-gfx's: native context alone, no Venus
 # (doc/design-gfx-all-vm.md); Venus runs in the gfx VM's build below.
 OPT_virglrenderer = -Dvenus=false \
@@ -723,7 +731,9 @@ endef
 
 # How one library is built and installed: its old build uninstalled first,
 # the source unpacked to one directory, libinput's shared library made
-# static, then meson, autotools or a plain Makefile, whichever it has.
+# static, then meson, autotools or a plain Makefile, whichever it has;
+# the supplicant its own make, with wpa_supplicant.config, installed as
+# sbin/wpa_supplicant.
 # What the install put in the prefix, each file changed after the build
 # began (its inode's change time: an install may keep a file's own time),
 # is listed in $(OUT)/<name>.files beside the stamp, and the stamp stands
@@ -746,7 +756,19 @@ define LIB_BUILD
 	$(LIB_SRC)
 	@echo "agent: building $(NAME)-$(VER)"
 	@d=$(SRC)/$(NAME)-$(VER); \
-	if [ -f $$d/meson.build ]; then \
+	if [ $(NAME) = wpa_supplicant ]; then \
+		cp $(dir $(PINS))wpa_supplicant.config \
+		    $$d/wpa_supplicant/.config && \
+		( cd $$d/wpa_supplicant && make -j$$(nproc) \
+		  EXTRA_CFLAGS="-I$(PREFIX)/include" \
+		  LDFLAGS="-static -L$(PREFIX)/lib" \
+		  PKG_CONFIG="pkg-config --static" wpa_supplicant && \
+		  install -D -m 0755 wpa_supplicant \
+		  $(PREFIX)/sbin/wpa_supplicant ) \
+		  > $(OUT)/$(NAME).build.log 2>&1 || \
+		    { echo "agent: build of wpa_supplicant failed: see" \
+		    "$(OUT)/$(NAME).build.log" >&2; exit 1; }; \
+	elif [ -f $$d/meson.build ]; then \
 		meson setup $$d/build-static $$d $(COMMON) $(OPTS) \
 		    > $(OUT)/$(NAME).setup.log 2>&1 || \
 		    { echo "agent: meson setup $(NAME) failed: see" \

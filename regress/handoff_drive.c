@@ -387,7 +387,7 @@ main(void)
 	pid_t			 pid;
 	size_t			 g;
 	int			 fd, st, wait_ms = 0, wrote = 0, gave = 0;
-	int			 keep = -1;
+	int			 keep = -1, nicleg;
 
 	(void)mkdir("/dev", 0755);
 	(void)mkdir("/sys", 0755);
@@ -417,6 +417,8 @@ main(void)
 		(void)close(fd);
 	}
 	leg[strcspn(leg, "\n")] = '\0';
+	/* A NIC's legs: qemu's e1000e, or the host's own NIC passed in. */
+	nicleg = strcmp(leg, "nic") == 0 || strcmp(leg, "hostnic") == 0;
 	printf("handoffinit: leg %s\n", leg);
 	memset(master, 0x7e, sizeof(master));
 	(void)mkdir(HD_DIR, 0700);
@@ -458,8 +460,7 @@ main(void)
 		 * The first boot: the GPU held for no record, approved as
 		 * F9's y approves it (mon_scrub_approve); the cycle goes on.
 		 */
-		for (g = 0; !wrote && (strcmp(leg, "first") == 0 ||
-		    strcmp(leg, "nic") == 0) &&
+		for (g = 0; !wrote && (strcmp(leg, "first") == 0 || nicleg) &&
 		    s.phase == MON_SCRUB_IDLE && g < box->ng; g++)
 			if (box->g[g].hand == GPU_HAND_HELD &&
 			    box->g[g].hand_why == GPU_HELD_NO_RECORD) {
@@ -473,11 +474,10 @@ main(void)
 		/* The guest legs: a guest takes the ready GPU, once. */
 		if (s.phase == MON_SCRUB_IDLE && mon_scrub_pick(box) < 0 &&
 		    !gave && (strcmp(leg, "guest") == 0 ||
-		    strcmp(leg, "busy") == 0 || strcmp(leg, "nic") == 0)) {
+		    strcmp(leg, "busy") == 0 || nicleg)) {
 			gave = 1;
 			(void)guest(&s, box, strcmp(leg, "busy") == 0,
-			    strcmp(leg, "nic") == 0 ? GPU_ROLE_NET :
-			    GPU_ROLE_GUEST, &keep);
+			    nicleg ? GPU_ROLE_NET : GPU_ROLE_GUEST, &keep);
 			continue;
 		}
 		if (s.phase == MON_SCRUB_IDLE && mon_scrub_pick(box) < 0)
