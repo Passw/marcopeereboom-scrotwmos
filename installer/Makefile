@@ -127,10 +127,10 @@ $(OBJDIR):
 	mkdir -p $@
 
 # The device table firmware.c picks by (firmware.h), from the host
-# kernel's build and the net VM kernel's (scripts/mkfwmap.sh): made again every make, replaced only
-# when its bytes change.  No host build: an empty table, and swmtool says
-# so -- unless FWMAP_REQUIRE (the release's and the media's swmtool), which
-# must have it.
+# kernel's build and the net VM kernel's (scripts/mkfwmap.sh): made again
+# every make, replaced only when its bytes change.  No host build: an
+# empty table, and swmtool says so -- unless FWMAP_REQUIRE (the release's
+# and the media's swmtool), which must have it.
 FWMAP_KOBJ = $(BUILDDIR)/kernel/obj/host
 FWMAP_NETVM = $(BUILDDIR)/kernel/obj/netvm
 FWMAP_C = $(B)/fwmap.c

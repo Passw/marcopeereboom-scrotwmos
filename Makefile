@@ -1992,6 +1992,7 @@ SWMTOOL_BUILD = make -C lib/libkeys BUILDDIR=$(MUSL_TBD); \
 	make -C installer BUILDDIR=$(MUSL_TBD) LDFLAGS=-static-pie \
 	    FWMAP_REQUIRE=1 \
 	    FWMAP_KOBJ=/scrotwmos$(patsubst $(CURDIR)%,%,$(KOBJ))/host \
+	    FWMAP_NETVM=/scrotwmos$(patsubst $(CURDIR)%,%,$(KOBJ))/netvm \
 	    RELEASE_KEY=$(RELEASE_KEY) RELEASE_PK="$(RELEASE_PK)" \
 	    INSTALLER_PK="$(INSTALLER_PK)" \
 	    RELEASE_PK_NOTREL=$(RELEASE_PK_NOTREL)
