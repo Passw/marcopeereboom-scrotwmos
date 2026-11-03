@@ -938,9 +938,9 @@ nest_image = env $(KBUILD_ENV) make -C $(KSRC) O=$(1) ARCH=x86_64 \
 	$(KBUILD_ARGS) -j$$(nproc) bzImage > $(1)/build.log 2>&1 || \
 	{ tail -20 $(1)/build.log >&2; echo "nested: build failed (full" \
 	"log: $(1)/build.log)" >&2; exit 1; }
-$(NEST)/l1/.config: $(NEST_BASE) $(NEST_L1_FRAGS) scripts/kconfig-check.sh \
-    $(KSRC)/Makefile
-	$(call nest_config,$(@D),,,$(NEST_L1_FRAGS))
+$(NEST)/l1/.config: $(NEST_BASE) $(NEST_L1_FRAGS) regress/nested-l1.fragment \
+    scripts/kconfig-check.sh $(KSRC)/Makefile
+	$(call nest_config,$(@D),regress/nested-l1.fragment,,$(NEST_L1_FRAGS))
 $(NEST_L1): $(NEST)/l1/.config kernel-image
 	@echo "nested: L1's kernel"
 	@$(call nest_image,$(NEST)/l1)

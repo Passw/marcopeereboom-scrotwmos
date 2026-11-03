@@ -219,13 +219,13 @@ main(void)
 		    "no session: no session step");
 	}
 	{
-		int	ik = find_write(&p, "/etc/xbps.d/00-kernel-7.2.conf");
+		int	ik = find_write(&p, "/etc/xbps.d/00-kernel-7.3.conf");
 
 		tally_check(ik >= 0 && ik < i_xbps &&
 		    strstr(p.step[ik].content, "ignorepkg=linux\n") &&
 		    strstr(p.step[ik].content, "ignorepkg=linux6.18\n") &&
 		    strstr(p.step[ik].content, "firmware") == NULL,
-		    "the kernel is pinned to 7.2 before the fill, no firmware "
+		    "the kernel is pinned to 7.3 before the fill, no firmware "
 		    "ignored");
 	}
 

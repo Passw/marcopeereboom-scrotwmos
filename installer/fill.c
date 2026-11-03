@@ -85,14 +85,14 @@ static const char *const	rescue_base[] = { "base-container",
     "scrotwmd", "swmtool", NULL };
 
 /*
- * byol's: Void with its kernel and GRUB (linux7.2 by name, linux-base for
+ * byol's: Void with its kernel and GRUB (linux7.3 by name, linux-base for
  * dracut), and the glibc compositor's runtime -- wlroots0.20 brings its
  * libraries, fontconfig and xkeyboard-config its font and keymap lookups;
  * openntpd its clock (no dom0 or net VM keeps it); acpid the power
  * button, sudo root for wheel.
  */
 static const char *const	byol_base[] = {
-	"base-system", "linux7.2", "linux-base", "grub-x86_64-efi",
+	"base-system", "linux7.3", "linux-base", "grub-x86_64-efi",
 	"wlroots0.20", "fontconfig", "xkeyboard-config", "openntpd", "acpid",
 	"sudo", NULL
 };

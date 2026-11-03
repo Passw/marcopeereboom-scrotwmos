@@ -1,0 +1,6 @@
+# check-handoff's L1 kernel (regress/test_handoff_boot.sh): the host's
+# config with no initramfs built in -- the suite gives each boot its own
+# by -initrd -- so it has no initramfs compression to choose, and the
+# host's choice (host.fragment.x86_64) is absent here, as off.  Read by
+# the config's check alone (nest_config's overlay), never merged.
+# CONFIG_INITRAMFS_COMPRESSION_ZSTD is not set
