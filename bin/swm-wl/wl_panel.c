@@ -39,6 +39,7 @@
 #include "lib/libsession/gpu.h"
 #include "lib/libsession/helper.h"
 #include "lib/libsession/privsep.h"
+#include "lib/libsession/net_relay.h"
 #include "lib/libsession/session.h"
 #include "lib/libswm/safe_text.h"
 
@@ -2484,16 +2485,244 @@ f3_clear(void)
 /*
  * F5 network: the uplink, the net VM, the dom0's own address and where
  * the sessions sit, as the monitor holds them (NET_STATUS).  The net VM's
- * lease is the net VM's and not here.  Wi-Fi waits on the net VM owning
- * the card.  Sampled on open and once a second while open.
+ * lease is the net VM's and not here.  Then the net VM's Wi-Fi
+ * too: its link, and a row a network,
+ * each the last scan saw and each of the world's list (WIFI, LIST: names,
+ * never a passphrase).  Up and Down pick one; Enter on one not in the
+ * list takes its passphrase, typed masked, Enter keeps it (WIFI, ADD),
+ * Esc drops it; Delete forgets one of the list (FORGET).  A real
+ * keyboard's alone, as F12's.  The passphrase lives here only while it
+ * is typed, and is wiped at the save and at Esc.  Sampled on open and
+ * once a second while open.
  */
 static struct helper_net_status	 f5;
 static bool			 f5_ok;
+#define F5_WIFI_ROWS	(BUS_WIFI_SCAN_MAX + KEYS_WIFI_SLOTS)
+#define F5_WIFI_FIRST	8	/* the first network's line */
+#define F5_LINES	(F5_WIFI_FIRST + F5_WIFI_ROWS)	/* drawn a row apart */
+struct f5_net {
+	struct bus_wifi_net	net;
+	bool			known;
+	bool			seen;
+};
+static struct f5_net		 f5_net[F5_WIFI_ROWS];
+static size_t			 f5_nnet;
+static size_t			 f5_sel;
+static bool			 f5_typing;
+static char			 f5_pass[KEYS_WIFI_PASS_MAX + 1];
+static char			 f5_msg[96];
+
+/* The rows: the scan's, the strongest first, then the list's not seen. */
+static void
+f5_wifi_sample(void)
+{
+	static struct helper_wifi	 b;
+	const struct net_relay		*r = trunk_relay();
+	char				 err[HELPER_ERR_MAX + 1];
+	size_t				 i, k;
+	bool				 listed;
+
+	memset(&b, 0, sizeof(b));
+	b.mode = HELPER_WIFI_LIST;
+	listed = privsep_wifi(&b, err, sizeof(err)) == 0;
+	f5_nnet = 0;
+	for (i = 0; i < r->wifi_scan.n && i < BUS_WIFI_SCAN_MAX; i++) {
+		f5_net[f5_nnet].net = r->wifi_scan.net[i];
+		f5_net[f5_nnet].seen = true;
+		f5_net[f5_nnet++].known = false;
+	}
+	for (k = 0; listed && k < KEYS_WIFI_SLOTS; k++) {
+		if (b.names[k].ssid_len == 0)
+			continue;
+		for (i = 0; i < f5_nnet && (f5_net[i].net.ssid_len !=
+		    b.names[k].ssid_len || memcmp(f5_net[i].net.ssid,
+		    b.names[k].ssid, b.names[k].ssid_len) != 0); i++)
+			;
+		if (i == f5_nnet) {
+			memset(&f5_net[i], 0, sizeof(f5_net[i]));
+			memcpy(f5_net[i].net.ssid, b.names[k].ssid,
+			    KEYS_WIFI_SSID_MAX);
+			f5_net[i].net.ssid_len = b.names[k].ssid_len;
+			f5_nnet++;
+		}
+		f5_net[i].known = true;
+	}
+	if (f5_sel >= f5_nnet)
+		f5_sel = f5_nnet > 0 ? f5_nnet - 1 : 0;
+	explicit_bzero(&b, sizeof(b));
+}
 
 static void
 f5_sample(void)
 {
 	f5_ok = privsep_net_status(&f5) == 0;
+	f5_wifi_sample();
+}
+
+/* An SSID as F5 shows it: its printable ASCII, "?" for any other byte. */
+static void
+f5_ssid(char *s, size_t len, const struct bus_wifi_net *n)
+{
+	size_t	i;
+
+	for (i = 0; i < n->ssid_len && i + 1 < len; i++)
+		s[i] = n->ssid[i] >= 0x20 && n->ssid[i] <= 0x7e ?
+		    (char)n->ssid[i] : '?';
+	s[i] = '\0';
+	if (n->ssid_len == 0)
+		(void)strlcpy(s, "(hidden)", len);
+}
+
+/* The typed passphrase dropped, its bytes wiped. */
+static void
+f5_type_end(void)
+{
+	explicit_bzero(f5_pass, sizeof(f5_pass));
+	f5_typing = false;
+}
+
+/* Network rows of F5, line idx past F5_WIFI_FIRST, into raw. */
+static void
+f5_wifi_line(char *raw, size_t len, int idx)
+{
+	static const char *const	 state[] = { "", "off", "joining",
+					    "up", "failed" };
+	const struct net_relay		*r = trunk_relay();
+	const struct f5_net		*n;
+	char				 s[BUS_WIFI_SSID_MAX + 1];
+	char				 mask[KEYS_WIFI_PASS_MAX + 1];
+	size_t				 i = (size_t)(idx - F5_WIFI_FIRST);
+
+	if (idx == 6) {
+		if (r->wifi_link.state == 0)
+			(void)snprintf(raw, len, "  Wi-Fi     none: no card "
+			    "in the net VM");
+		else {
+			f5_ssid(s, sizeof(s), &r->wifi_link.net);
+			(void)snprintf(raw, len, "  Wi-Fi     %s%s%s",
+			    state[r->wifi_link.state],
+			    r->wifi_link.state != BUS_WIFI_LINK_OFF ? ": " : "",
+			    r->wifi_link.state != BUS_WIFI_LINK_OFF ? s : "");
+		}
+		return;
+	}
+	if (idx == 7) {
+		if (f5_typing) {
+			memset(mask, '*', strlen(f5_pass));
+			mask[strlen(f5_pass)] = '\0';
+			f5_ssid(s, sizeof(s), &f5_net[f5_sel].net);
+			(void)snprintf(raw, len, "  passphrase for %s: %s_   "
+			    "Enter keeps, Esc drops", s, mask);
+			explicit_bzero(mask, sizeof(mask));
+		} else if (f5_msg[0] != '\0')
+			(void)snprintf(raw, len, "  %s", f5_msg);
+		else if (f5_nnet > 0)
+			(void)snprintf(raw, len, "  networks  Up, Down; Enter "
+			    "adds one; Delete forgets one");
+		return;
+	}
+	if (i >= f5_nnet)
+		return;
+	n = &f5_net[i];
+	f5_ssid(s, sizeof(s), &n->net);
+	if (n->seen)
+		(void)snprintf(raw, len, "%s %-32s %s%s %d dBm", i == f5_sel ?
+		    ">" : " ", s, n->known ? "[saved] " : "",
+		    n->net.sec & BUS_WIFI_SEC_SAE ? "WPA3" :
+		    n->net.sec & BUS_WIFI_SEC_PSK ? "WPA2" :
+		    n->net.sec & BUS_WIFI_SEC_OPEN ? "open" : "other",
+		    n->net.signal);
+	else
+		(void)snprintf(raw, len, "%s %-32s [saved] not seen",
+		    i == f5_sel ? ">" : " ", s);
+}
+
+/*
+ * A key on F5's networks: a real keyboard's alone.  Typing, printable
+ * keys and Backspace edit the passphrase, Enter saves it with the
+ * network's SSID (WIFI, ADD) and wipes it; else Up and Down pick, Enter
+ * on a network not saved starts the passphrase, Delete forgets a saved
+ * one.  Esc while typing is panel_key's.
+ */
+static void
+f5_key(xkb_keysym_t sym, enum key_trust key)
+{
+	static struct helper_wifi	 b;
+	const struct f5_net		*n = &f5_net[f5_sel];
+	char				 err[HELPER_ERR_MAX + 1];
+	size_t				 len = strlen(f5_pass);
+
+	if (!panel_may_act(key, KEY_REAL, panel_real, panel_drawn)) {
+		warnx("panel 5: a client's keyboard cannot use F5");
+		return;
+	}
+	if (f5_typing) {
+		if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) {
+			memset(&b, 0, sizeof(b));
+			b.mode = HELPER_WIFI_ADD;
+			memcpy(b.net.ssid, n->net.ssid, KEYS_WIFI_SSID_MAX);
+			b.net.ssid_len = n->net.ssid_len;
+			(void)strlcpy(b.net.pass, f5_pass, sizeof(b.net.pass));
+			f5_type_end();
+			if (privsep_wifi(&b, err, sizeof(err)) != 0)
+				(void)snprintf(f5_msg, sizeof(f5_msg),
+				    "Not saved: %.80s", err);
+			else
+				(void)snprintf(f5_msg, sizeof(f5_msg),
+				    "Saved: the net VM joins it at its next "
+				    "scan");
+			explicit_bzero(&b, sizeof(b));
+			warnx("panel 5: a network %s", f5_msg[0] == 'S' ?
+			    "saved" : "not saved");
+		} else if (sym == XKB_KEY_BackSpace && len > 0)
+			f5_pass[len - 1] = '\0';
+		else if (sym >= 0x20 && sym <= 0x7e && len < KEYS_WIFI_PASS_MAX)
+			f5_pass[len] = (char)sym;	/* ASCII keysyms */
+		f5_sample();
+		panel_draw();
+		return;
+	}
+	f5_msg[0] = '\0';
+	switch (sym) {
+	case XKB_KEY_Up:
+		if (f5_sel > 0)
+			f5_sel--;
+		break;
+	case XKB_KEY_Down:
+		if (f5_sel + 1 < f5_nnet)
+			f5_sel++;
+		break;
+	case XKB_KEY_Return:
+	case XKB_KEY_KP_Enter:
+		if (f5_sel >= f5_nnet || n->known)
+			break;
+		if (n->net.ssid_len == 0 ||
+		    !(n->net.sec & (BUS_WIFI_SEC_PSK | BUS_WIFI_SEC_SAE)))
+			(void)snprintf(f5_msg, sizeof(f5_msg), "Only a named "
+			    "WPA2 or WPA3 network can be saved");
+		else
+			f5_typing = true;
+		break;
+	case XKB_KEY_Delete:
+	case XKB_KEY_KP_Delete:
+		if (f5_sel >= f5_nnet || !n->known)
+			break;
+		memset(&b, 0, sizeof(b));
+		b.mode = HELPER_WIFI_FORGET;
+		memcpy(b.net.ssid, n->net.ssid, KEYS_WIFI_SSID_MAX);
+		b.net.ssid_len = n->net.ssid_len;
+		(void)snprintf(f5_msg, sizeof(f5_msg), "%s",
+		    privsep_wifi(&b, err, sizeof(err)) == 0 ? "Forgotten" :
+		    "Not forgotten");
+		explicit_bzero(&b, sizeof(b));
+		warnx("panel 5: a network %s", f5_msg[0] == 'F' ?
+		    "forgotten" : "not forgotten");
+		break;
+	default:
+		return;
+	}
+	f5_sample();
+	panel_draw();
 }
 
 /* An IPv4 address, network byte order, into a (INET_ADDRSTRLEN). */
@@ -2622,11 +2851,9 @@ f5_line(char *raw, size_t len, int idx)
 		    "the dom0's tap, %u without", f5.on_switch, f5.on_tap,
 		    f5.without);
 		break;
-	case 6:
-		(void)snprintf(raw, len, "  Wi-Fi     not yet: the net VM "
-		    "must own the card first");
-		break;
 	default:
+		if (idx >= 6)
+			f5_wifi_line(raw, len, idx);
 		break;
 	}
 }
@@ -4691,8 +4918,10 @@ panel_draw(void)
 	    panel_open == 6 ? (f6_open[0] != '\0' ? F6_DLINES : F6_LINES) :
 	    panel_open == 7 ? F7_LINES : panel_open == 8 ? F8_LINES :
 	    panel_open == 11 ? F11_LINES :
-	    panel_open == 12 ? F12_LINES : PANEL_LINES;
+	    panel_open == 12 ? F12_LINES : panel_open == 5 ? F5_LINES :
+	    PANEL_LINES;
 	step = panel_open == 1 || panel_open == 3 || panel_open == 4 ||
+	    panel_open == 5 ||
 	    (panel_open == 2 && f2_open[0] != '\0') ||
 	    panel_open == 6 || panel_open == 7 || panel_open == 9 ||
 	    panel_open == 11 || panel_open == PANEL_UNICONIFY ? 1 : 2;
@@ -5031,6 +5260,7 @@ panel_close(void)
 	f2_open[0] = '\0';	/* and a session opened, the list next */
 	f6_open[0] = '\0';	/* a disk too */
 	f11_reset(&f11);	/* and F11's question, its password */
+	f5_type_end();		/* and a Wi-Fi passphrase half typed */
 	f7_scan_end();		/* and a scan, the monitor's window with it */
 	panel_open = PANEL_NONE;
 	panel_draw();
@@ -5357,6 +5587,12 @@ panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 			panel_draw();
 			return;
 		}
+		if (panel_open == 5 && f5_typing) {
+			warnx("panel 5: the passphrase dropped");
+			f5_type_end();
+			panel_draw();
+			return;
+		}
 		if (panel_open == 3 && f3_typing) {
 			warnx("panel 3: the filter cleared");
 			f3_clear();
@@ -5381,6 +5617,10 @@ panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 	}
 	if (panel_open == 7) {
 		f7_key(sym, real);
+		return;
+	}
+	if (panel_open == 5) {
+		f5_key(sym, key);
 		return;
 	}
 	if (panel_open == 2) {

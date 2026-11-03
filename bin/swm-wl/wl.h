@@ -439,6 +439,12 @@ void	panel_uniconify(bool real);
 void	panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 	    enum key_trust key);
 void	panel_refresh(void);
+/*
+ * The net VM's trunk as the relay holds it (net_relay.h): its last Wi-Fi
+ * scan and link, F5's.
+ */
+struct net_relay;
+const struct net_relay	*trunk_relay(void);
 
 /*
  * The input devices the backend handed the compositor (main.c), for F7

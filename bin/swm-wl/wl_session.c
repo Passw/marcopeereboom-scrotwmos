@@ -2409,6 +2409,12 @@ static struct {
 	struct net_relay	 relay;
 } trunk = { .fd = -1, .conn = { .fd = -1, .recv_fd = -1 } };
 
+const struct net_relay *
+trunk_relay(void)
+{
+	return (&trunk.relay);
+}
+
 static struct wl_event_source	*mon_sync_source;
 
 /* A record for the monitor; one it cannot take yet is lost.  A lost
