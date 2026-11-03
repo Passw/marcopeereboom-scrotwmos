@@ -315,8 +315,8 @@ $(B)/test_wl_log: private LDLIBS += $(WLR_LIBS)
 
 $(B)/test_bus_conn: $(LIBBUS) $(LIBCOMPAT)
 
-$(B)/test_session: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_session.c -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
-$(B)/test_session: test_session.c fail_on.h $(B)/ignore_term $(B)/vmjail_probe $(B)/gfxjail_probe $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) FORCE | $(B)
+$(B)/test_session: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_session.c -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(LIBBUS) $(COMPAT)
+$(B)/test_session: test_session.c fail_on.h $(B)/ignore_term $(B)/vmjail_probe $(B)/gfxjail_probe $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) $(LIBBUS) FORCE | $(B)
 	$(call if_changed,cc)
 
 $(B)/test_driver: $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) $(B)/ignore_term
@@ -1413,7 +1413,7 @@ cover: | $(B)
 	$(call cover_run,async,test_mon_async.c,../lib/libsession/mon_async.c, \
 	    $(SESSION) $(COMPAT))
 	$(call cover_run,gfx,test_mon_gfx.c,../lib/libsession/mon_gfx.c, \
-	    $(SESSION) $(LIBKEYS) $(COMPAT))
+	    $(SESSION) $(LIBKEYS) $(BUS) $(COMPAT))
 	$(call cover_run,trunk,test_net_trunk.c,../lib/libsession/net_trunk.c, \
 	    $(SESSION) $(BUS) $(COMPAT))
 	$(call cover_run,time,test_net_time.c,../lib/libsession/net_time.c, \

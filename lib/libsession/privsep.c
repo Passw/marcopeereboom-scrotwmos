@@ -49,6 +49,7 @@
 #include "lib/libsession/mon_tm.h"
 #include "lib/libsession/mon_scrub.h"
 #include "lib/libsession/mon_netfw.h"
+#include "lib/libsession/mon_wifi.h"
 #include "lib/libsession/mon_warm.h"
 #include "lib/libsession/mon_sync.h"
 #include "lib/libsession/monitor_keys.h"
@@ -3487,6 +3488,98 @@ handle_settings(int ctl_fd)
 		return (0);
 	}
 	return (send_record(ctl_fd, &b, sizeof(b)));
+}
+
+/* The slot of r's networks that names net's SSID, or -1. */
+static int
+wifi_slot(const struct keys_place_rec *r, const struct keys_wifi *net)
+{
+	int	i;
+
+	for (i = 0; i < KEYS_WIFI_SLOTS; i++)
+		if (r->wifi[i].ssid_len == net->ssid_len &&
+		    net->ssid_len != 0 &&
+		    memcmp(r->wifi[i].ssid, net->ssid, net->ssid_len) == 0)
+			return (i);
+	return (-1);
+}
+
+/*
+ * WIFI (helper.h): the world's networks, read from its record, and for
+ * CHOOSE the one the net VM is to join (mon_wifi_choose); ADD and FORGET
+ * written before the answer.  No SSID, scan or key is said; every copy
+ * of the record and of the request is wiped.
+ */
+static int
+handle_wifi(int ctl_fd)
+{
+	static struct keys_place_rec	 r;
+	static struct helper_wifi	 b;
+	const char			*why = NULL;
+	int				 sfd = -1, i, w = 0;
+
+	if (readn(ctl_fd, &b, sizeof(b)) != 0) {
+		explicit_bzero(&b, sizeof(b));
+		return (-1);	/* the stream is dead */
+	}
+	memset(&r, 0, sizeof(r));
+	memset(&b.join, 0, sizeof(b.join));
+	memset(b.names, 0, sizeof(b.names));
+	if (b.mode < HELPER_WIFI_CHOOSE || b.mode > HELPER_WIFI_LIST ||
+	    b.zero != 0 || (b.mode == HELPER_WIFI_CHOOSE &&
+	    bus_msg_validate_net_wifi_scan(&b.scan) != 0))
+		why = "a request F5 does not make";
+	else if ((sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0 ||
+	    monitor_keys_place(sfd, &r) < 0)
+		why = "the record does not open";
+	else if (b.mode == HELPER_WIFI_CHOOSE) {
+		if (mon_wifi_choose(r.wifi, &b.scan, &b.join) != 0)
+			why = "a network that does not derive";
+	} else if (b.mode == HELPER_WIFI_ADD) {
+		if ((i = wifi_slot(&r, &b.net)) < 0)
+			for (i = 0; i < KEYS_WIFI_SLOTS &&
+			    r.wifi[i].ssid_len != 0; i++)
+				;
+		if (i == KEYS_WIFI_SLOTS)
+			why = "no slot free";
+		else {
+			r.wifi[i] = b.net;
+			w = 1;
+		}
+	} else if (b.mode == HELPER_WIFI_FORGET) {
+		if ((i = wifi_slot(&r, &b.net)) >= 0) {
+			explicit_bzero(&r.wifi[i], sizeof(r.wifi[i]));
+			w = 1;
+		}
+	}
+	/* The record checks each slot whole: a bad passphrase refused. */
+	if (why == NULL && w && monitor_keys_place_write(sfd, &r) != 0)
+		why = "the network is not written (a passphrase of 8 to 93 "
+		    "printable bytes, an SSID of 1 to 32)";
+	else if (why == NULL && w) {
+		monitor_store_time_put();
+		warnx("monitor: wifi: the networks saved");
+	}
+	for (i = 0; why == NULL && i < KEYS_WIFI_SLOTS; i++) {
+		memcpy(b.names[i].ssid, r.wifi[i].ssid, KEYS_WIFI_SSID_MAX);
+		b.names[i].ssid_len = r.wifi[i].ssid_len;
+		b.names[i].flags = r.wifi[i].flags;
+	}
+	explicit_bzero(&r, sizeof(r));	/* held the place's keys */
+	explicit_bzero(&b.net, sizeof(b.net));
+	memset(&b.scan, 0, sizeof(b.scan));
+	if (sfd >= 0)
+		(void)close(sfd);
+	if (why != NULL) {
+		explicit_bzero(&b, sizeof(b));
+		warnx("monitor: wifi: F5 refused: %s", why);
+		send_error(ctl_fd, why);
+		return (0);
+	}
+	i = send_record(ctl_fd, &b, sizeof(b));
+	explicit_bzero(&b, sizeof(b));
+	return (i);
 }
 
 /*
@@ -7749,6 +7842,7 @@ static const struct {
 	{ HELPER_OP_GPU_APPROVE, handle_gpu_approve },
 	{ HELPER_OP_TM_STATUS, handle_tm_status },
 	{ HELPER_OP_SETTINGS, handle_settings },
+	{ HELPER_OP_WIFI, handle_wifi },
 	{ HELPER_OP_TM_SET, handle_tm_set },
 	{ HELPER_OP_TM_LIST, handle_tm_list },
 	{ HELPER_OP_SLEEP, handle_sleep },

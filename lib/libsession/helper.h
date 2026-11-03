@@ -42,6 +42,7 @@
 
 #include "lib/libsession/session.h"
 #include "lib/libkeys/keys.h"		/* KEYS_SCREEN_PASS_MAX */
+#include "lib/libbus/bus_msg.h"		/* the Wi-Fi records */
 
 #include <limits.h>			/* NAME_MAX, PATH_MAX */
 #include <stddef.h>
@@ -51,7 +52,9 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		40	/* v40: TM_STATUS and TM_SET name
+#define HELPER_VERSION		41	/* v41: WIFI, F5's networks and the
+					 * net VM's one choice;
+					 * v40: TM_STATUS and TM_SET name
 					 * the session; DISK_STATUS a place
 					 * for each session; TM_SET opens and
 					 * closes a point in its session;
@@ -116,6 +119,7 @@
 #define HELPER_OP_TM_SET	15	/* F11: points on, off, deleted */
 #define HELPER_OP_SETTINGS	16	/* F12: the world's settings */
 #define HELPER_OP_TM_LIST	17	/* F11: a page of the open point */
+#define HELPER_OP_WIFI		18	/* F5: the world's networks, a choice */
 
 /* Maximum total size of the string table (64 KiB). */
 #define HELPER_STR_MAX		(64 * 1024)
@@ -619,6 +623,38 @@ struct helper_settings {
 };
 _Static_assert(sizeof(struct helper_settings) == 16,
     "helper_settings is packed");
+
+/*
+ * WIFI: the world's networks, in its
+ * place record (keys.h, KEYS_WIFI_SLOTS).  CHOOSE: scan, the net VM's
+ * last (net_relay), against the list; the reply's join is the one network
+ * to join and its key (mon_wifi_choose), or NONE.  ADD: net, an SSID, a
+ * passphrase and whether hidden, F5's, into the slot of its SSID or the
+ * first free, written before the answer.  FORGET: net's SSID removed.
+ * LIST: the reply's names, each slot's SSID and flags, no passphrase.
+ * The reply a status then this, mode the request's; refused, an error
+ * ("the record does not open", "no slot free", "a request F5 does not
+ * make").  The monitor logs no SSID, scan or key; each side wipes this
+ * once it is done with it.
+ */
+#define HELPER_WIFI_CHOOSE	1
+#define HELPER_WIFI_ADD		2
+#define HELPER_WIFI_FORGET	3
+#define HELPER_WIFI_LIST	4
+struct helper_wifi_name {
+	uint8_t		ssid[KEYS_WIFI_SSID_MAX];
+	uint8_t		ssid_len;	/* 0: the slot is empty */
+	uint8_t		flags;		/* KEYS_WIFI_HIDDEN */
+	uint8_t		pad[6];
+};
+struct helper_wifi {
+	uint32_t		 mode;	/* HELPER_WIFI_* */
+	uint32_t		 zero;
+	struct bus_net_wifi_scan	 scan;	/* CHOOSE's */
+	struct keys_wifi	 net;	/* ADD's, FORGET's SSID */
+	struct bus_net_wifi_join	 join;	/* CHOOSE's answer */
+	struct helper_wifi_name	 names[KEYS_WIFI_SLOTS];	/* LIST's */
+};
 
 struct helper_device {
 	uint32_t	mode;		/* HELPER_DEVICE_* */

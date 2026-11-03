@@ -872,6 +872,31 @@ privsep_settings(uint32_t mode, struct keys_settings *s, char *err,
 }
 
 /*
+ * WIFI (helper.h): b's mode, and its scan or net, sent; 0 with *b the
+ * answer -- CHOOSE's join checked whole, LIST's names -- or -1 with the
+ * monitor's reason (or why it could not be asked) in err, *b wiped.
+ */
+int
+privsep_wifi(struct helper_wifi *b, char *err, size_t errlen)
+{
+	uint32_t	mode = b->mode;
+
+	b->zero = 0;
+	if (privsep_call(HELPER_OP_WIFI, b, sizeof(*b), b, sizeof(*b), err,
+	    errlen) != 0) {
+		explicit_bzero(b, sizeof(*b));
+		return (-1);
+	}
+	if (b->mode != mode || b->zero != 0 || (mode == HELPER_WIFI_CHOOSE &&
+	    bus_msg_validate_net_wifi_join(&b->join) != 0)) {
+		explicit_bzero(b, sizeof(*b));
+		(void)snprintf(err, errlen, "a bad answer from the monitor");
+		return (-1);
+	}
+	return (0);
+}
+
+/*
  * DEVICE: name (a sysname, a
  * port, or ""), its mode and ACCEPT's id, sent.  The reply carries no fd
  * and no error, just the status: 0 for done, -1 for no or no answer.
