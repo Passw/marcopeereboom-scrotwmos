@@ -208,6 +208,7 @@
 #include "lib/libsession/mon_points.h"	/* a home's points */
 #include "lib/libsession/session.h"	/* session_store_stamp */
 #include "lib/libsession/session_caps.h"
+#include "place_fixture.h"
 
 #include <sys/file.h>	/* flock */
 #include <sys/ioctl.h>
@@ -2674,17 +2675,18 @@ static char	loops[LOOPS_MAX][64];
  * A sparse file of DISK_BYTES on a loop with partitions and logical
  * sectors of ss bytes (4096: a 4Kn disk); its path.
  */
+/*
+ * The file img on a loop device of sector size ss, its partitions read,
+ * the device's name into dev and into loops[] for the cleanup.  0, or
+ * -1.
+ */
 static int
-loop_disk(const char *name, unsigned ss, char *dev, size_t cap)
+loop_on(const char *img, unsigned ss, char *dev, size_t cap)
 {
-	char	img[512], cmd[1200];
+	char	cmd[1200];
 	FILE	*f;
 	size_t	i;
 
-	at(name, img, sizeof(img));
-	if (close(open(img, O_WRONLY | O_CREAT | O_EXCL, 0600)) != 0 ||
-	    truncate(img, (off_t)DISK_BYTES) != 0)
-		return (-1);
 	(void)snprintf(cmd, sizeof(cmd), "losetup -fP -b %u --show '%s'", ss,
 	    img);
 	if ((f = popen(cmd, "r")) == NULL)
@@ -2701,6 +2703,18 @@ loop_disk(const char *name, unsigned ss, char *dev, size_t cap)
 			break;
 		}
 	return (0);
+}
+
+static int
+loop_disk(const char *name, unsigned ss, char *dev, size_t cap)
+{
+	char	img[512];
+
+	at(name, img, sizeof(img));
+	if (close(open(img, O_WRONLY | O_CREAT | O_EXCL, 0600)) != 0 ||
+	    truncate(img, (off_t)DISK_BYTES) != 0)
+		return (-1);
+	return (loop_on(img, ss, dev, cap));
 }
 
 static void
@@ -3576,7 +3590,7 @@ static const char *const	open_leg[OPEN_LEGS] = {
 	"swmtool points, open --point: the hour's point, read-only, closed; "
 	"points --back: the home rolled back, the anchor first, undone",
 	"swmtool place: none; made on a disk, shown; again refused; adopted; "
-	"open beside an open",
+	"a copy under another key refused; open beside an open",
 	"swmtool open --esp: a name alone is under /dev; one not there refused",
 };
 
@@ -3624,26 +3638,53 @@ point_run(const char *log, const char *espdev, const char *pf, char *opt,
  * number past the list opens nothing and says so; a word, or an hour,
  * not a number is refused.  The point removed after.  0, or -1.
  */
+/*
+ * The file open as in copied to a new file to beneath dfd: by
+ * copy_file_range, or read and written where that is refused across
+ * two kinds of file system (EXDEV).  0, or -1.
+ */
+static int
+file_copy_fd(int in, int dfd, const char *to)
+{
+	static uint8_t	b[1 << 20];
+	struct stat	sb;
+	off_t		left;
+	ssize_t		n, w;
+	int		out, ok, rw = 0;
+
+	out = openat(dfd, to, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	ok = out >= 0 && fstat(in, &sb) == 0 && lseek(in, 0, SEEK_SET) == 0;
+	for (left = ok ? sb.st_size : 0; ok && left > 0; left -= n) {
+		if (!rw && (n = copy_file_range(in, NULL, out, NULL,
+		    (size_t)left, 0)) > 0)
+			continue;
+		if (!rw && errno != EXDEV)
+			ok = 0;
+		rw = 1;
+		if (ok && (n = read(in, b, left < (off_t)sizeof(b) ?
+		    (size_t)left : sizeof(b))) <= 0)
+			ok = 0;
+		for (w = 0; ok && w < n; w += (ssize_t)sb.st_blksize)
+			ok = write(out, b + w, (size_t)(n - w) <
+			    (size_t)sb.st_blksize ? (size_t)(n - w) :
+			    (size_t)sb.st_blksize) > 0;
+	}
+	if (out >= 0)
+		ok = close(out) == 0 && ok;
+	return (ok ? 0 : -1);
+}
+
 /* from copied to a new file to, both beneath dfd.  0, or -1. */
 static int
 file_copy(int dfd, const char *from, const char *to)
 {
-	struct stat	sb;
-	off_t		left;
-	ssize_t		n;
-	int		in, out, ok;
+	int	in, rc;
 
-	in = openat(dfd, from, O_RDONLY | O_CLOEXEC);
-	out = openat(dfd, to, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-	ok = in >= 0 && out >= 0 && fstat(in, &sb) == 0;
-	for (left = ok ? sb.st_size : 0; ok && left > 0; left -= n)
-		ok = (n = copy_file_range(in, NULL, out, NULL, (size_t)left,
-		    0)) > 0;
-	if (in >= 0)
-		(void)close(in);
-	if (out >= 0)
-		ok = close(out) == 0 && ok;
-	return (ok ? 0 : -1);
+	if ((in = openat(dfd, from, O_RDONLY | O_CLOEXEC)) < 0)
+		return (-1);
+	rc = file_copy_fd(in, dfd, to);
+	(void)close(in);
+	return (rc);
 }
 
 /* A file's bytes summed (FNV-1a): the same bytes, the same sum. */
@@ -3831,6 +3872,116 @@ point_legs(const char *espdev, const char *store, const char *pf,
  * place is a file, so not the boot disk.  No /dev/kvm, or a tree with
  * no swm-vmm or kernels: said, passed over.  0, or -1.
  */
+/*
+ * A copy on the place image img whose data is under a home key of its
+ * own, as a place adopted before its key was compared may
+ * hold: an XFS under a random key, the LUKS magic before it, as a home
+ * is; its manifest the place's own, sealed under the key the place's
+ * header h0 opens to with pass, for the copy's name at hour.  Written
+ * into backups/<sess> with the place on a loop device.  0, or -1.
+ */
+#define FOREIGN_SIZE	(320LL << 20)	/* mkfs.xfs: 300 MiB at least */
+static int
+foreign_copy(const char *img, const char *sess, const char *pass,
+    const char *hour)
+{
+	static uint8_t		 hdr[KEYS_PLACE_HDR_LEN];
+	struct keys_place	 p;
+	struct dmcrypt		 dc;
+	struct runs		 ru;
+	uint8_t			 key[KEYS_HOME_KEY_LEN], *sealed = NULL;
+	char			 dev[64], mnt[600], f[600], node[64];
+	char			 name[KEYS_COPY_NAME_LEN + 1];
+	size_t			 slen;
+	int			 fd = -1, hfd = -1, ofd, dfd = -1, ok = 0;
+	int			 on = 0;
+
+	at("foreign.img", f, sizeof(f));
+	at("foreign.mnt", mnt, sizeof(mnt));
+	(void)snprintf(node, sizeof(node), "/dev/appl-foreign-%d",
+	    (int)getpid());
+	/* The image under its own key: LUKS magic, XFS past the offset. */
+	if (keys_random(key, sizeof(key)) != 0 || (fd = open(f, O_RDWR |
+	    O_CREAT | O_TRUNC | O_CLOEXEC, 0600)) < 0 || ftruncate(fd,
+	    FOREIGN_SIZE) != 0 || pwrite(fd, "LUKS\xba\xbe", 6, 0) != 6 ||
+	    fsync(fd) != 0 || dmcrypt_open(fd, key, sizeof(key),
+	    DMCRYPT_LUKS2_OFFSET_SECTORS, node, NULL, &dc) != 0) {
+		printf("    foreign: the image\n");
+		return (-1);
+	}
+	fd = -1;
+	ok = run_log("lpf-mkfs", NULL, NULL, (char *[]){ (char *)"/usr/bin/env",
+	    (char *)"mkfs.xfs", (char *)"-q", (char *)"-f", node, NULL }) == 0;
+	(void)dmcrypt_close(&dc);
+	(void)unlink(node);
+	explicit_bzero(key, sizeof(key));
+	if (!ok)
+		printf("    foreign: mkfs.xfs on the image (lpf-mkfs)\n");
+	/* The place on a loop: its header's keys, the copy, its manifest. */
+	if (ok && (hfd = open(f, O_RDONLY | O_CLOEXEC)) < 0) {
+		printf("    foreign: the image again: %s\n", strerror(errno));
+		ok = 0;
+	}
+	if (ok && loop_on(img, 512, dev, sizeof(dev)) != 0) {
+		printf("    foreign: the place on a loop: no\n");
+		ok = 0;
+	}
+	if (ok && mkdir(mnt, 0700) != 0) {
+		printf("    foreign: the mount point: %s\n", strerror(errno));
+		ok = 0;
+	}
+	if (ok && !(on = mount(dev, mnt, "xfs", 0, NULL) == 0)) {
+		printf("    foreign: the place %s mounted: %s\n", dev,
+		    strerror(errno));
+		ok = 0;
+	}
+	if (ok && (dfd = open(mnt, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) {
+		printf("    foreign: the place's directory: %s\n",
+		    strerror(errno));
+		ok = 0;
+	}
+	if (ok) {
+		(void)snprintf(f, sizeof(f), "backups/%s/h0", sess);
+		ok = (ofd = openat(dfd, f, O_RDONLY | O_CLOEXEC)) >= 0 &&
+		    read(ofd, hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr) &&
+		    close(ofd) == 0 && keys_place_open(hdr, sizeof(hdr), pass,
+		    NULL, &p) == 0 && keys_copy_name(p.names, hour, name) == 0;
+		if (!ok)
+			printf("    foreign: the place's header\n");
+	}
+	ok = ok && place_manifest_of(hfd, FOREIGN_SIZE, hour, name,
+	    p.manifest, &ru, &sealed, &slen) == 0;
+	if (ok) {
+		(void)snprintf(f, sizeof(f), "backups/%s/%s", sess, name);
+		if ((ok = file_copy_fd(hfd, dfd, f) == 0) == 0)
+			printf("    foreign: the copy %s: %s\n", f,
+			    strerror(errno));
+	}
+	if (ok) {
+		(void)snprintf(f, sizeof(f), "backups/%s/%s.m", sess, name);
+		ok = (ofd = openat(dfd, f, O_WRONLY | O_CREAT | O_EXCL |
+		    O_CLOEXEC, 0600)) >= 0 && write(ofd, sealed, slen) ==
+		    (ssize_t)slen && close(ofd) == 0;
+		if (!ok)
+			printf("    foreign: the manifest %s: %s\n", f,
+			    strerror(errno));
+	}
+	explicit_bzero(&p, sizeof(p));
+	free(sealed);
+	if (dfd >= 0)
+		(void)close(dfd);
+	if (on)
+		(void)umount(mnt);
+	(void)rmdir(mnt);
+	if (loops[0][0] != '\0')
+		loop_free(dev);
+	if (hfd >= 0)
+		(void)close(hfd);
+	at("foreign.img", f, sizeof(f));
+	(void)unlink(f);
+	return (ok ? 0 : -1);
+}
+
 static int
 place_legs(const char *espdev, const char *pf, const char *store,
     const uint8_t master[KEYS_MASTER_LEN])
@@ -3901,20 +4052,64 @@ place_legs(const char *espdev, const char *pf, const char *store,
 	/*
 	 * place restore, on the world's own place: past its record, to the
 	 * copy, of which there is none: refused, the record kept.  A copy
-	 * really taken back is test_travel's.
+	 * really taken back is test_travel's.  A copy there whose data is
+	 * under another home key (foreign_copy): its manifest holds, it does
+	 * not open as a home under the place's key, refused, the home as it
+	 * was, with the file written before.
 	 */
 	{
-		char	*ar[] = { swmtool, (char *)"place", (char *)"restore",
-		    (char *)"--tree", (char *)REGRESS_DIR "/..",
-		    (char *)"--vmlog", vlog, w_esp, (char *)espdev,
-		    w_passwords, (char *)pf, (char *)"--session", (char *)"ab",
+		struct stat	 sb;
+		char		 cred[128];
+		char		*ar[] = { swmtool, (char *)"place",
+		    (char *)"restore", (char *)"--tree",
+		    (char *)REGRESS_DIR "/..", (char *)"--vmlog", vlog, w_esp,
+		    (char *)espdev, w_passwords, (char *)pf,
+		    (char *)"--session", (char *)"ab",
 		    (char *)"20261025T09Z", img, (char *)"backups",
 		    (char *)users[0], NULL };
+		char		*af[] = { swmtool, (char *)"place",
+		    (char *)"restore", (char *)"--tree",
+		    (char *)REGRESS_DIR "/..", (char *)"--vmlog", vlog, w_esp,
+		    (char *)espdev, w_passwords, (char *)pf,
+		    (char *)"20261025T08Z", img,
+		    (char *)"backups", (char *)users[0], NULL };
 
 		ok = ok && run_log("lp1r", NULL, NULL, ar) == 1 &&
 		    logged("lp1r", "no copy of") &&
 		    run_log("lp1s", NULL, NULL, av) == 1 &&
 		    logged("lp1s", "the session has a place");
+		ok = ok && open_run("lpf0", espdev, pf, "open", users[0],
+		    passes[0], 1) == 0 && (fd = open("/mnt/marco/home/"
+		    "before-restore", O_WRONLY | O_CREAT | O_CLOEXEC, 0644)) >=
+		    0 && close(fd) == 0 && open_run("lpf1", espdev, pf, "close",
+		    users[0], "", 0) == 0;
+		/*
+		 * The place is the world's own session's, backups/ab (lp11);
+		 * the copy's hour is not 09Z, which the legs after find no
+		 * copy of.
+		 */
+		if (ok && foreign_copy(img, "ab", passes[0],
+		    "20261025T08Z") != 0) {
+			printf("    a foreign copy: not written\n");
+			ok = 0;
+		}
+		/* Its credential again: the close before wrote none. */
+		(void)snprintf(cred, sizeof(cred), "%s %s\n", users[0],
+		    passes[0]);
+		puts_to(pf, cred, 0600);
+		if (ok && (fd = run_log("lpf2", NULL, NULL, af)) != 1) {
+			printf("    a foreign copy's restore: exit %d, not 1 "
+			    "(lpf2)\n", fd);
+			(void)log_holds("lpf2", "does not open as a home", 1);
+			ok = 0;
+		}
+		ok = ok && logged("lpf2", "does not open as a home") &&
+		    open_run("lpf3", espdev, pf, "open", users[0], passes[0],
+		    0) == 0 && stat("/mnt/marco/home/before-restore", &sb) ==
+		    0 && open_run("lpf4", espdev, pf, "close", users[0], "",
+		    0) == 0;
+		if (!ok)
+			printf("    a foreign copy's restore: no\n");
 	}
 	/*
 	 * place open beside an open of the world (rescue's dead-box story):

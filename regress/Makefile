@@ -414,8 +414,8 @@ $(B)/test_backup_vm: $(RO)/e2e.o $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) \
 $(B)/test_backup_vm: private CFLAGS += -D_GNU_SOURCE
 
 # swmtool place list and open on the backup VM (make check-backup-vm).
-$(B)/test_place_tool: netplace.c $(RO)/e2e.o $(LIBSESSION) $(LIBKEYS) \
-    $(LIBCOMPAT) netplace.h
+$(B)/test_place_tool: netplace.c place_fixture.c $(RO)/e2e.o $(LIBSESSION) \
+    $(LIBKEYS) $(LIBCOMPAT) netplace.h place_fixture.h
 $(B)/test_place_tool: private CFLAGS += -D_GNU_SOURCE
 
 # libtt's homes kept apart, through its API, a fake host (make test).
@@ -545,8 +545,8 @@ APPLIANCE_SIG = ../lib/libsignify/verify.c \
 	-Wl,-Bstatic -lzstd -Wl,-Bdynamic
 APPLIANCE_TEST_KEY = $(APPLIANCE_KEY) -DAPPLIANCE_RELEASE_PK_IS_TEST
 APPLIANCE_SRCS = ../installer/appliance.c ../installer/fill.c ../installer/kernels.c ../installer/upgrade.c ../installer/provision.c ../installer/execute.c ../installer/answer.c ../installer/plan.c ../installer/plan_gen.c ../installer/disk.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c
-$(B)/test_appliance: test_appliance.c $(RO)/tally.o $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/provision.h kernels_fixture.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B) $(B)/mkkeys $(B)/conf_check $(B)/xbps_standin $(B)/keys_open_disk swmtool-test swmtool-nokey
-	$(CC) $(CFLAGS) $(APPLIANCE_TEST_KEY) -DREGRESS_DIR=\"$(CURDIR)\" -D_GNU_SOURCE $(LDFLAGS) -o $@ test_appliance.c $(RO)/tally.o $(APPLIANCE_SRCS) $(APPLIANCE_SIG) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
+$(B)/test_appliance: test_appliance.c place_fixture.c $(RO)/tally.o $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/provision.h kernels_fixture.h place_fixture.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B) $(B)/mkkeys $(B)/conf_check $(B)/xbps_standin $(B)/keys_open_disk swmtool-test swmtool-nokey
+	$(CC) $(CFLAGS) $(APPLIANCE_TEST_KEY) -DREGRESS_DIR=\"$(CURDIR)\" -D_GNU_SOURCE $(LDFLAGS) -o $@ test_appliance.c place_fixture.c $(RO)/tally.o $(APPLIANCE_SRCS) $(APPLIANCE_SIG) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
 
 $(B)/test_firmware: ../installer/firmware.c ../lib/libsession/beneath.c \
     ../installer/execute.c $(LIBKEYS) \
@@ -561,8 +561,8 @@ $(B)/xbps_standin: xbps_standin.c | $(B)
 # The same file built with the TEST key's value and without its flag, as a
 # release swmtool is: the slot configs a release lays down (no verifier
 # probes, and they still parse), and no leg past them.
-$(B)/test_appliance_release: test_appliance.c $(RO)/tally.o $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/provision.h kernels_fixture.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B) $(B)/mkkeys $(B)/conf_check swmtool-test
-	$(CC) $(CFLAGS) $(APPLIANCE_KEY) -DREGRESS_DIR=\"$(CURDIR)\" -D_GNU_SOURCE $(LDFLAGS) -o $@ test_appliance.c $(RO)/tally.o $(APPLIANCE_SRCS) $(APPLIANCE_SIG) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
+$(B)/test_appliance_release: test_appliance.c place_fixture.c $(RO)/tally.o $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/provision.h kernels_fixture.h place_fixture.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) | $(B) $(B)/mkkeys $(B)/conf_check swmtool-test
+	$(CC) $(CFLAGS) $(APPLIANCE_KEY) -DREGRESS_DIR=\"$(CURDIR)\" -D_GNU_SOURCE $(LDFLAGS) -o $@ test_appliance.c place_fixture.c $(RO)/tally.o $(APPLIANCE_SRCS) $(APPLIANCE_SIG) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
 
 # Helpers for the dom0 DHCP wire test (test_net_dhcp_wire, root): the
 # monitor side built in (SWM_DOM0_DHCP), and a scripted server.

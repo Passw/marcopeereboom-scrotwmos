@@ -70,6 +70,7 @@
 #include "lib/libsession/session_uid.h"	/* BACKUP_UID */
 #include "regress/e2e.h"
 #include "regress/netplace.h"
+#include "regress/place_fixture.h"
 #include "regress/tally.h"
 
 #include <sys/ioctl.h>
@@ -102,7 +103,6 @@
 #define HOME_SIZE	(320LL * MIB)
 #define PLACE_SIZE	(1024LL * MIB)
 #define HOUR		"20261025T09Z"
-#define RMAX		256
 /* swmtool-test's: the VM booted from this tree, its console kept. */
 #define PLACE_T		"--tree", tree, "--vmlog", vmlog
 
@@ -257,26 +257,6 @@ vmm_jailed(pid_t pid)
 	return (n == 4);
 }
 
-/* points_ranges' runs, in the wire's form. */
-struct runs {
-	size_t			n;
-	struct backup_range	r[RMAX];
-};
-
-static int
-runs_add(void *arg, uint64_t off, uint64_t len, int data)
-{
-	struct runs	*s = arg;
-
-	if (s->n == RMAX)
-		return (-1);
-	memset(&s->r[s->n], 0, sizeof(s->r[s->n]));
-	s->r[s->n].off = off;
-	s->r[s->n].len = len;
-	s->r[s->n++].data = (uint32_t)data;
-	return (0);
-}
-
 /*
  * The home image copied to the place as the copy child copies a point:
  * a whole copy, its runs from points_ranges, its manifest one hash a
@@ -287,24 +267,21 @@ runs_add(void *arg, uint64_t off, uint64_t len, int data)
 static int
 copy_home(int kind)
 {
-	static uint8_t		 chunk[KEYS_CHUNK];
 	static uint8_t		 hdr[KEYS_PLACE_HDR_LEN];
 	struct backup_vm	 vm;
 	struct backup_reply	 r;
 	struct backup_copy	 c;
 	struct keys_place	 p;
-	struct keys_manifest	 m;
 	struct runs		 ru;
 	struct timespec		 ts;
-	uint64_t		*rw = NULL, w, nch, i, k, lo, hi, n;
-	uint8_t			*hashes = NULL, *pt = NULL, *sealed = NULL;
+	uint64_t		 w;
+	uint8_t			*sealed = NULL;
 	char			 uuid[BACKUP_UUID_TEXT], err[256];
 	char			 name[KEYS_COPY_NAME_LEN + 1];
 	char			 part[BACKUP_PART_LEN];
-	size_t			 len, slen;
+	size_t			 slen;
 	int			 hfd, pfd = -1, nfd = -1, lfd, st, rc = -1;
 
-	memset(&ru, 0, sizeof(ru));
 	if (keys_place_new(&p, homekey, "homelabel") != 0 ||
 	    keys_place_header(&p, "pw", hdr, sizeof(hdr)) != sizeof(hdr) ||
 	    keys_copy_name(p.names, HOUR, name) != 0 ||
@@ -312,49 +289,9 @@ copy_home(int kind)
 		printf("    the keys\n");
 		return (-1);
 	}
-	if (points_ranges(-1, hfd, runs_add, &ru) != 0) {
-		printf("    the home's runs, %zu of %d\n", ru.n, RMAX);
-		(void)close(hfd);
-		return (-1);
-	}
-	nch = (HOME_SIZE + KEYS_CHUNK - 1) / KEYS_CHUNK;
-	if ((hashes = calloc(nch, KEYS_CHUNK_HASH_LEN)) == NULL ||
-	    (rw = calloc(2 * ru.n, sizeof(*rw))) == NULL)
+	if (place_manifest_of(hfd, HOME_SIZE, HOUR, name, p.manifest, &ru,
+	    &sealed, &slen) != 0)
 		goto out;
-	for (i = 0; i < ru.n; i++) {
-		rw[2 * i] = ru.r[i].off;
-		rw[2 * i + 1] = ru.r[i].len;
-		lo = ru.r[i].off / KEYS_CHUNK;
-		hi = (ru.r[i].off + ru.r[i].len - 1) / KEYS_CHUNK;
-		for (k = lo; k <= hi; k++) {
-			n = (k + 1) * KEYS_CHUNK <= HOME_SIZE ? KEYS_CHUNK :
-			    HOME_SIZE - k * KEYS_CHUNK;
-			if (pread(hfd, chunk, n, (off_t)(k * KEYS_CHUNK)) !=
-			    (ssize_t)n)
-				goto out;
-			keys_chunk_hash(chunk, n, hashes + k *
-			    KEYS_CHUNK_HASH_LEN);
-		}
-	}
-	memset(&m, 0, sizeof(m));
-	(void)snprintf(m.hour, sizeof(m.hour), "%s", HOUR);
-	m.seq = 1;
-	m.size = HOME_SIZE;
-	m.nruns = (uint32_t)ru.n;
-	m.shift = keys_manifest_shift(m.size);
-	len = keys_manifest_len(m.nruns, m.size, m.shift,
-	    keys_manifest_touched(rw, m.nruns, m.shift));
-	if ((pt = malloc(len)) == NULL || (sealed = malloc(len +
-	    KEYS_BLOB_OVERHEAD)) == NULL || keys_manifest_build(&m, rw, hashes,
-	    pt, len) != len) {
-		printf("    the manifest: %zu runs, %zu bytes\n", ru.n, len);
-		goto out;
-	}
-	if ((slen = keys_blob_seal(p.manifest, name, pt, len, sealed,
-	    len + KEYS_BLOB_OVERHEAD)) == 0) {
-		printf("    the manifest's seal\n");
-		goto out;
-	}
 	err[0] = '\0';
 	if ((kind == KEYS_PLACE_USB ? (pfd = open(place, O_RDWR |
 	    O_CLOEXEC)) : (nfd = netplace_tap(NETPLACE_TAP1))) < 0 ||
@@ -407,9 +344,6 @@ copy_home(int kind)
 		backup_vm_kill(&vm);
 out:
 	(void)close(hfd);
-	free(hashes);
-	free(rw);
-	free(pt);
 	free(sealed);
 	explicit_bzero(&p, sizeof(p));
 	return (rc);

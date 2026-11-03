@@ -131,6 +131,7 @@
 #define UPGRADE_BLOCK		"/sys/class/block"
 /* unlock's swmdata node, in the root-only /dev. */
 #define UNLOCK_NODE		"/dev/.swo-swmdata"
+#define RESTORE_NODE		"/dev/.swo-restore"	/* probed */
 /* No RELEASE named: the one beside swmtool, the stick's or a build box's. */
 #define UPGRADE_OWN_RELEASE	"../release/" APPLIANCE_IMAGE
 
@@ -5815,8 +5816,38 @@ out:
 }
 
 /*
+ * 1 when the image fd, mapped under key as the home is, holds an XFS
+ * superblock, so it opens as a home: a copy whose data is under another
+ * key (a place adopted before its key was compared) maps to
+ * noise, and a home replaced by it opens for no one.  The mapping is
+ * the probe's alone, gone before it answers.
+ */
+static int
+home_opens(int fd, const uint8_t *key)
+{
+	struct dmcrypt	dc;
+	char		sb[512];
+	int		d, nfd, ok = 0;
+
+	if ((d = fcntl(fd, F_DUPFD_CLOEXEC, 0)) < 0)
+		return (0);
+	if (dmcrypt_open(d, key, KEYS_HOME_KEY_LEN,
+	    DMCRYPT_LUKS2_OFFSET_SECTORS, RESTORE_NODE, DMCRYPT_OPEN_PREFIX,
+	    &dc) != 0)
+		return (0);	/* d closed by it */
+	if ((nfd = open(dc.node, O_RDONLY | O_CLOEXEC)) >= 0) {
+		ok = read(nfd, sb, sizeof(sb)) == (ssize_t)sizeof(sb) &&
+		    memcmp(sb, "XFSB", 4) == 0;
+		(void)close(nfd);
+	}
+	(void)dmcrypt_close(&dc);
+	return (ok);
+}
+
+/*
  * place restore: the copy of in->hour of the open place p in place of the
- * world's home, the file label in the store sfd.  A new box (newkey): the
+ * world's home, the file label in the store sfd, once it opens as a home
+ * under p's key (home_opens).  A new box (newkey): the
  * home is under p's home key from here on, and the world's points in tfd
  * go, of the home it had under the key it had, every page of them, and
  * only then is the key sealed: a crash between the two is redone with
@@ -5846,8 +5877,15 @@ place_home_take(struct add_in *in, int espfd, const uint8_t *master,
 		warn("place restore: the home: not in the store, or in use");
 		goto out;
 	}
-	if ((nfd = place_copy_in(vm, p, in->hour, sfd, part)) < 0 ||
-	    home_put("place restore", in, master, sfd, tfd, label, nfd, part,
+	if ((nfd = place_copy_in(vm, p, in->hour, sfd, part)) < 0)
+		goto out;
+	if (!home_opens(nfd, p->home)) {
+		warnx("place restore: the copy does not open as a home under "
+		    "the place's key: refused, the home kept");
+		(void)unlinkat(sfd, part, 0);
+		goto out;
+	}
+	if (home_put("place restore", in, master, sfd, tfd, label, nfd, part,
 	    &st) != 0)
 		goto out;
 	if (!newkey) {
