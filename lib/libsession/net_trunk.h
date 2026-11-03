@@ -37,9 +37,11 @@ struct session_config;
 
 /*
  * The net VM's RAM: its conntrack table at the full count (NET_NAT_CT_NEED)
- * in half its free memory.
+ * in half its free memory, beside its
+ * NICs' drivers, rings and firmware; all of it pinned for their DMA
+ * (open-questions.html #open-devroute: 256 MiB with a device).
  */
-#define NET_TRUNK_RAM		(128ULL << 20)
+#define NET_TRUNK_RAM		(256ULL << 20)
 #define NET_TRUNK_VMM_MEM	(64ULL << 20)	/* the VMM's own, over it */
 #define NET_TRUNK_RETRY_MS	1000		/* the first restart's wait */
 #define NET_TRUNK_BACKOFF_MS	64000		/* the longest wait */
