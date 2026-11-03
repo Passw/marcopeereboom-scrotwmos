@@ -403,12 +403,13 @@ main(void)
 					break;
 				}
 		}
-		tally_check(i_open >= 0 && cmd_has(&ep.step[i_open], "swmroot"),
+		tally_check(i_open >= 0 &&
+		    cmd_has(&ep.step[i_open], "swmroot-vda2"),
 		    "the container is opened as the mapper");
 
 		i_mkroot2 = find_cmd(&ep, "mkfs.xfs");
 		tally_check(i_mkroot2 >= 0 &&
-		    cmd_has(&ep.step[i_mkroot2], "/dev/mapper/swmroot"),
+		    cmd_has(&ep.step[i_mkroot2], "/dev/mapper/swmroot-vda2"),
 		    "the xfs is made on the mapper, not the raw partition");
 
 		i_mount2 = -1;
@@ -417,7 +418,8 @@ main(void)
 			for (k = 0; k < ep.n; k++)
 				if (ep.step[k].kind == STEP_CMD &&
 				    strcmp(ep.step[k].argv[0], "mount") == 0 &&
-				    cmd_has(&ep.step[k], "/dev/mapper/swmroot")) {
+				    cmd_has(&ep.step[k],
+				    "/dev/mapper/swmroot-vda2")) {
 					i_mount2 = (int)k;
 					break;
 				}
@@ -443,7 +445,7 @@ main(void)
 
 		i_ct = find_write(&ep, "/etc/crypttab");
 		tally_check(i_ct >= 0 && strstr(ep.step[i_ct].content, uuid) &&
-		    strstr(ep.step[i_ct].content, "swmroot"),
+		    strstr(ep.step[i_ct].content, "\nswmroot  "),
 		    "crypttab names the mapper by the pinned uuid");
 		tally_check(find_write(&ep, "dracut.conf.d") >= 0,
 		    "a dracut drop-in forces the crypt module");
