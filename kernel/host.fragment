@@ -367,8 +367,8 @@ CONFIG_USB_NET_CDC_NCM=y
 # driver here and no firmware, so it drives nothing; it is a parser
 # every transmitter in range reaches before any key, in the TCB.  Wi-Fi
 # is the net VM's, card and stack.
-# WLAN selects WIRELESS, so both go.  The installer is this kernel and has
-# no Wi-Fi either; a Wi-Fi step on the stick states its own.
+# WLAN selects WIRELESS, so both go.  The installer is this kernel with
+# its own radio stated (installer.fragment), for the wizard's Wi-Fi step.
 # CONFIG_WLAN is not set
 # CONFIG_WIRELESS is not set
 

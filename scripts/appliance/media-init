@@ -137,6 +137,73 @@ enter() {
 	read -r _ < "$TTY"
 }
 
+# The stick's radio: the first
+# wireless interface udev named, or nothing.
+wifi_if() {
+	for _i in /sys/class/net/*; do
+		[ -d "$_i/wireless" ] && { echo "${_i##*/}"; return; }
+	done
+}
+
+# Wi-Fi, in place of the wired cable: the supplicant on the radio, a
+# scan, a network picked by its number and its passphrase typed, not
+# echoed, sent to the supplicant on its stdin -- never an argument, a
+# file or the log -- then wiped from the shell; WPA2 or WPA3, as the
+# network takes.  The dhcpcd of the loop asks on it next.  Nothing of the
+# network is logged but that one was joined, or not.
+wifi_join() {
+	_if=$(wifi_if)
+	_c="wpa_cli -p /run/wpa -i $_if"
+	mkdir -p /run/wpa && chmod 0700 /run/wpa
+	printf 'ctrl_interface=/run/wpa\n' > /run/wpa/base.conf
+	ip link set "$_if" up >> "$LOG" 2>&1
+	pgrep -x wpa_supplicant > /dev/null 2>&1 ||
+	    wpa_supplicant -B -q -i "$_if" -c /run/wpa/base.conf \
+	    > /dev/null 2>&1 || { say "Wi-Fi: the supplicant did not start"; \
+	    return; }
+	say_open "Wi-Fi: scanning"
+	$_c scan > /dev/null 2>&1
+	sleep 5
+	$_c scan_results 2>/dev/null | sed 1d | cut -f5 | grep . |
+	    sort -u | head -20 > /run/wpa/seen
+	say_end "Wi-Fi: $(wc -l < /run/wpa/seen) networks" ""
+	[ -s /run/wpa/seen ] || return
+	nl -w2 -s'  ' /run/wpa/seen > "$TTY"
+	printf '\033[0;32m%s ' "the network's number:" > "$TTY"
+	read -r _n < "$TTY"
+	_ssid=$(sed -n "${_n}p" /run/wpa/seen 2>/dev/null)
+	rm -f /run/wpa/seen
+	[ -n "$_ssid" ] || return
+	printf '\033[0;32m%s ' "its passphrase (not shown):" > "$TTY"
+	stty -echo < "$TTY"
+	read -r _p < "$TTY"
+	stty echo < "$TTY"
+	printf '\n' > "$TTY"
+	_id=$($_c add_network 2>/dev/null | tail -1)
+	{
+		printf 'set_network %s ssid "%s"\n' "$_id" "$_ssid"
+		printf 'set_network %s key_mgmt WPA-PSK SAE\n' "$_id"
+		printf 'set_network %s psk "%s"\n' "$_id" "$_p"
+		printf 'set_network %s sae_password "%s"\n' "$_id" "$_p"
+		printf 'set_network %s ieee80211w 1\n' "$_id"
+		printf 'select_network %s\n' "$_id"
+	} | $_c > /dev/null 2>&1
+	_p=
+	unset _p
+	say_open "Wi-Fi: joining"
+	for _t in 1 2 3 4 5 6 7 8 9 10; do
+		$_c status 2>/dev/null | grep -q '^wpa_state=COMPLETED' && break
+		sleep 2
+	done
+	if $_c status 2>/dev/null | grep -q '^wpa_state=COMPLETED'; then
+		say_end "Wi-Fi: joined" "joined"
+	else
+		$_c remove_network all > /dev/null 2>&1
+		say_end "Wi-Fi: not joined (the passphrase, or the network)" \
+		    "not joined"
+	fi
+}
+
 # Stopped before anything was written: said, and a shell; the wizard
 # starts again when it exits.  Each shell has its tty read and write on
 # all three: more (man's pager) reads its keys from stderr.
@@ -315,7 +382,14 @@ while :; do
 		break
 	fi
 	[ -z "$PROOF" ] || failed "no network (the proof)"
-	enter "plug in a wired cable, then press Enter to try again"
+	if [ -n "$(wifi_if)" ]; then
+		printf '\033[0;32m%s\n' "plug in a wired cable and press" \
+		    "Enter, or press w and Enter for Wi-Fi" > "$TTY"
+		read -r _k < "$TTY"
+		[ "$_k" != w ] || wifi_join
+	else
+		enter "plug in a wired cable, then press Enter to try again"
+	fi
 done
 
 # The update proof, TEST media only: "repo <url>", "essentials <pkg>...",

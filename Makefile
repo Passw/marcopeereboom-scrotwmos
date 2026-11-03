@@ -2488,12 +2488,14 @@ MEDIA_NAME = $(if $(filter test,$(MEDIA_KEY)),test,$(notdir $(abspath $(MEDIA_KE
 MEDIA_PKGS = base-files glibc libxcrypt bash coreutils sed grep util-linux \
 	kbd ncurses dosfstools xfsprogs cryptsetup xbps eudev iproute2 dhcpcd \
 	ca-certificates tzdata vim binutils openssh less file procps-ng \
-	pciutils usbutils iputils psmisc lsof strace mdocml
+	pciutils usbutils iputils psmisc lsof strace mdocml \
+	wpa_supplicant wireless-regdb linux-firmware-network
 # What swmtool and media-init run, and the mirror's TLS roots: all there,
 # or the media fails on metal only, after the erase.
 LIVE_TOOLS = sh setsid chvt stty sed tee dmesg udevd udevadm ip dhcpcd \
 	sfdisk blockdev blkdiscard mkfs.vfat mkfs.xfs cryptsetup xbps-install \
-	xbps-reconfigure chroot vim scp ssh strings readelf less lspci mandoc
+	xbps-reconfigure chroot vim scp ssh strings readelf less lspci mandoc \
+	wpa_supplicant wpa_cli pgrep nl
 
 # The appliance from this tree (doc/building.md), one graph: the install
 # media, from the live tree, the release and swmtool it stages; the
@@ -2527,7 +2529,7 @@ $(MEDIA_DIR)/live-pkgs: media-stamps
 	@mkdir -p $(@D)
 	@printf '%s\n' '$(MIRROR) $(MEDIA_PKGS)' | cmp -s - $@ 2>/dev/null || \
 	    printf '%s\n' '$(MIRROR) $(MEDIA_PKGS)' > $@
-$(LIVE)/.base: $(MEDIA_DIR)/live-pkgs
+$(LIVE)/.base: $(MEDIA_DIR)/live-pkgs $(call KDONE,netvm)
 	@echo "install-media: the live system, from $(MIRROR)"
 	sudo -n rm -rf $(LIVE)
 	sudo -n install -d $(LIVE)/var/db/xbps/keys
@@ -2544,6 +2546,10 @@ $(LIVE)/.base: $(MEDIA_DIR)/live-pkgs
 	@[ -s $(LIVE)/etc/ssl/certs/ca-certificates.crt ] || \
 	    { echo "install-media: the live system has no CA bundle (the" \
 	    "mirror is https)" >&2; exit 1; }
+# The stick's Wi-Fi: of the firmware
+# packages, the files its NIC and radio drivers ask for alone.
+	sudo -n sh scripts/appliance/live-firmware.sh $(LIVE) \
+	    $(KOBJ)/netvm/modules.builtin.modinfo
 # The build user's tree from here: the kernel's initramfs maps it to 0.
 	sudo -n chown -R $$(id -u):$$(id -g) $(LIVE)
 	touch $@

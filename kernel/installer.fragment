@@ -56,3 +56,28 @@ CONFIG_REALTEK_PHY=y
 # CONFIG_NET_TULIP is not set
 # CONFIG_SKY2 is not set
 # CONFIG_FORCEDETH is not set
+
+# The stick's radio (open-questions.html #open-devroute: one
+# kernel config for the dom0 and the stick, the radio stated where it is
+# used): the Wi-Fi core and the drivers of the cards measured on, as the
+# net VM's (netvm.fragment).  Its firmware and regulatory.db the live
+# tree carries (scripts/appliance/live-firmware.sh), and wpa_supplicant;
+# the wizard's Wi-Fi step joins with it (media-init).  The dom0 has none
+# of it (host.fragment).
+CONFIG_WIRELESS=y
+CONFIG_CFG80211=y
+CONFIG_CFG80211_REQUIRE_SIGNED_REGDB=y
+CONFIG_CFG80211_USE_KERNEL_REGDB_KEYS=y
+# CONFIG_CFG80211_WEXT is not set
+CONFIG_MAC80211=y
+# CONFIG_MAC80211_MESH is not set
+CONFIG_WLAN=y
+CONFIG_WLAN_VENDOR_INTEL=y
+CONFIG_IWLWIFI=y
+CONFIG_IWLMVM=y
+CONFIG_IWLMLD=y
+# CONFIG_IWLDVM is not set
+# CONFIG_IWLMEI is not set
+CONFIG_WLAN_VENDOR_ATH=y
+CONFIG_ATH10K=y
+CONFIG_ATH10K_PCI=y
