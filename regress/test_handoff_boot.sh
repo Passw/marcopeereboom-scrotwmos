@@ -57,7 +57,8 @@
 #      named for the net VM and never a guest, given; a VMM attaches it
 #      and ends; to check again, never used for the boot; taken again and
 #      "ready" for the next trunk.
-#   hostnic (HANDOFF_HOSTNIC=dddd:bb:dd.f): the nic leg on the host's own
+#   hostnic (HANDOFF_HOSTNIC=dddd:bb:dd.f, its row's name
+#      HANDOFF_HOSTNIC_ROW): the nic leg on the host's own
 #      NIC, passed into L1 by VFIO and given back after; its test row.
 #
 # Needs QEMU, nested KVM, cpio, signify and swm-vmm.  make check-handoff
@@ -209,42 +210,23 @@ boot nic intremap=on $(drive nic) \
     -netdev user,id=n0 -device "e1000e,rombar=0,netdev=n0,bus=rp1,addr=0x0"
 
 # hostnic, with HANDOFF_HOSTNIC=dddd:bb:dd.f alone: the host's own NIC,
-# alone in its IOMMU group, on vfio-pci for its boot alone and back on
-# its own driver after, as root (sudo -n) -- the host has no network
-# through it meanwhile -- and the leg's L1 allowed to pin its RAM.
-hostnic_back() {
-	[ -n "${HN_DRV:-}" ] || return 0
-	sudo -n sh -c "echo > $HN/driver_override &&
-	    echo $HANDOFF_HOSTNIC > /sys/bus/pci/drivers/vfio-pci/unbind;
-	    echo $HANDOFF_HOSTNIC > /sys/bus/pci/drivers_probe" ||
-	    echo "test_handoff_boot.sh: $HANDOFF_HOSTNIC NOT given back" >&2
-	echo "test_handoff_boot.sh: $HANDOFF_HOSTNIC back on" \
-	    "$(basename "$(readlink "$HN/driver")")" >&2
-	HN_DRV=
-}
+# alone in its IOMMU group, lent to its boot alone (hostdev.sh) -- the
+# host has no network through it meanwhile -- and back on its own driver
+# after.
 if [ -n "${HANDOFF_HOSTNIC:-}" ]; then
 	PLAN=$((PLAN + 7))
-	HN=/sys/bus/pci/devices/$HANDOFF_HOSTNIC
-	HN_GRP=$(basename "$(readlink "$HN/iommu_group")") ||
-	    die "$HANDOFF_HOSTNIC: no IOMMU group"
-	[ "$(ls "/sys/kernel/iommu_groups/$HN_GRP/devices" | wc -l)" -eq 1 ] ||
-	    die "$HANDOFF_HOSTNIC: not alone in group $HN_GRP"
-	HN_DRV=$(basename "$(readlink "$HN/driver")")
-	trap hostnic_back EXIT
-	sudo -n sh -c "modprobe vfio-pci 2>/dev/null;
-	    echo vfio-pci > $HN/driver_override &&
-	    echo $HANDOFF_HOSTNIC > $HN/driver/unbind &&
-	    echo $HANDOFF_HOSTNIC > /sys/bus/pci/drivers_probe &&
-	    chown $(id -u) /dev/vfio/$HN_GRP &&
-	    prlimit --memlock=unlimited:unlimited --pid $$" ||
-	    die "$HANDOFF_HOSTNIC: not put on vfio-pci"
+	# Its shipped row's name (gpu.c): an RTL8111 by default.
+	HN_ROW=${HANDOFF_HOSTNIC_ROW:-Realtek RTL8111/8168, PCIe (r8169)}
+	. "$ROOT/regress/hostdev.sh"
+	trap hostdev_back EXIT
+	hostdev_take "$HANDOFF_HOSTNIC" || die "$HANDOFF_HOSTNIC: not lent"
 	disk hostnic
 	# The vIOMMU's address width no wider than the host IOMMU's (39 on
 	# a Rocket Lake's): qemu refuses a vfio-pci device under a wider one.
 	boot hostnic intremap=on,aw-bits=39 $(drive hostnic) \
 	    -device "$RP,id=rp1,chassis=1,slot=1,addr=0x4" \
 	    -device "vfio-pci,host=$HANDOFF_HOSTNIC,rombar=0,bus=rp1,addr=0x0"
-	hostnic_back
+	hostdev_back
 fi
 
 has "$OUT/first.log" "gpu: $GPU gate not proven; reset not proven: bus only" \
@@ -376,7 +358,7 @@ has "$OUT/nic.log" "handoffinit: gpu $GPU hand 5 why 0 " \
     "nic: \"ready\" again for the next trunk"
 
 if [ -n "${HANDOFF_HOSTNIC:-}" ]; then
-	has "$OUT/hostnic.log" "gpu: $GPU row 'Realtek RTL8111/8168, PCIe (r8169)': VFIO allowed" \
+	has "$OUT/hostnic.log" "gpu: $GPU row '$HN_ROW': VFIO allowed" \
 	    "hostnic: in the box, its shipped row"
 	has "$OUT/hostnic.log" "gpu: $GPU held" "hostnic: its group held"
 	has "$OUT/hostnic.log" "handoffinit: nic named $GPU; guest -1" \

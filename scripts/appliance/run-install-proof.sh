@@ -89,7 +89,7 @@ OVMF_VARS=${OVMF_VARS:-/usr/share/qemu/edk2-i386-vars.fd}
 # its own at slot 0x10 (0000:01:00.0, a bus reset its own), so the
 # install's record of its "no ROM image" holds when the verifier boots
 # the disk and the TEST release gives it whole to the net VM.
-NIC="-device pcie-root-port,id=rpn,chassis=8,slot=8,hotplug=off,addr=0x10
+NIC="-device pcie-root-port,id=rpn,chassis=8,x-speed=5,slot=8,hotplug=off,addr=0x10
     -device e1000e,netdev=n0,rombar=0,bus=rpn,addr=0x0"
 BASE="${BASE:-dom0}"
 # The test passwords, in the verifier's slot order.

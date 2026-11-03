@@ -1,0 +1,151 @@
+#!/bin/sh
+#
+# Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+#
+# Permission to use, copy, modify, and distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
+#
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+# ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+# ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+# OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+#
+# verify-appliance-wifi.sh -- the net VM's Wi-Fi on the host's own card,
+# in qemu.
+#
+# The host's Wi-Fi card (WIFI_HOST, alone in its IOMMU group) is lent to
+# the boot by VFIO (regress/hostdev.sh) and given back after.  The
+# installed disk boots with it and no wired NIC, so the net VM's PID 1
+# starts its supplicant on the card.  One leg a run:
+#   approve: F9 approves the card's "no ROM image" (the install never saw
+#     it); the record is the world's.
+#   scan: the card given whole to the net VM; F5's screen is kept
+#     ($OUTDIR/f5-scan.ppm): the caller reads the network's row off it,
+#     as no log names a network.
+#   join: F5, WIFI_ROW Downs, Enter, the passphrase typed from the file
+#     WIFI_PASS (never argv, the environment or a log), Enter; then the
+#     net VM's lease on the card.
+#
+# Needs qemu_console, KVM, OVMF, the installed disk of the install proof
+# (run-install-proof.sh KEEP_DISK=1), sudo -n for the card's lending, and
+# a box whose card is alone in its group.  Not in check-all.
+#
+# usage: sh verify-appliance-wifi.sh approve|scan|join [image] [outdir]
+#   env: SWM_WPASS1  the marco slot's password, [a-z0-9]
+#        WIFI_HOST   the card (default 0000:03:00.0, a QCA9377)
+#        WIFI_ROW    join: the network's row in F5's list, from 0
+#        WIFI_PASS   join: the file whose first line is the passphrase
+set -u
+
+REPO=$(cd "$(dirname "$0")/../.." && pwd)
+BUILD=${BUILDDIR:-$REPO/build}
+LEG=${1:-}
+IMG=${2:-/var/tmp/swm-trunk-nic-disk.img}
+OUTDIR=${3:-/var/tmp/swmiso/shots/wifi}
+OVMF=${OVMF:-/usr/share/qemu/edk2-x86_64-code.fd}
+OVMF_VARS=${OVMF_VARS:-/usr/share/qemu/edk2-i386-vars.fd}
+DRIVER="$BUILD/regress/qemu_console"
+WIFI_HOST=${WIFI_HOST:-0000:03:00.0}
+# The card in the boot: behind qemu_console's --hostdev root port, the
+# only one with no --net.
+CARD=0000:01:00.0
+export LD_PRELOAD=
+
+die() {
+	echo "verify-appliance-wifi: $*" >&2
+	exit 1
+}
+
+[ "$(id -u)" -ne 0 ] || die "run as the user"
+for f in "$IMG" "$DRIVER" "$OVMF" "$OVMF_VARS"; do
+	[ -e "$f" ] || die "missing $f"
+done
+case ${SWM_WPASS1:-} in
+'' | *[!a-z0-9]*) die "SWM_WPASS1 (marco) unset or not [a-z0-9]" ;;
+esac
+case $LEG in
+approve | scan) ;;
+join)
+	case ${WIFI_ROW:-} in
+	'' | *[!0-9]*) die "join: WIFI_ROW unset or not a number" ;;
+	esac
+	[ -r "${WIFI_PASS:-}" ] || die "join: WIFI_PASS is no readable file"
+	;;
+*)	die "usage: verify-appliance-wifi.sh approve|scan|join [image] [outdir]" ;;
+esac
+
+mkdir -p "$OUTDIR"
+W=$(mktemp -d /var/tmp/swm-wifi-verify.XXXXXX)
+. "$REPO/regress/hostdev.sh"
+trap 'hostdev_back; rm -rf "$W"' EXIT INT TERM HUP
+hostdev_take "$WIFI_HOST" || die "$WIFI_HOST: not lent"
+cp "$OVMF_VARS" "$W/vars.fd"
+_log="$OUTDIR/$LEG-boot.log"
+
+# The leg's keys, after the session is up and the keyboard is the USB one.
+set --
+case $LEG in
+approve)
+	set -- --key "meta_l f9" --wait 3 --key ret --wait 2 --key y --wait 5
+	;;
+scan)
+	set -- --until "trunk: $CARD given whole" --wait 30 \
+	    --key "meta_l f5" --wait 5 --keyshot "$OUTDIR/f5-scan.ppm"
+	;;
+join)
+	set -- --until "trunk: $CARD given whole" --wait 30 \
+	    --key "meta_l f5" --wait 5
+	_i=0
+	while [ "$_i" -lt "$WIFI_ROW" ]; do
+		set -- "$@" --key down
+		_i=$((_i + 1))
+	done
+	set -- "$@" --key ret --wait 1 --type-file "$WIFI_PASS" \
+	    --until "net: dhcp: wlan" --keyshot "$OUTDIR/f5-joined.ppm"
+	;;
+esac
+
+echo "verify-appliance-wifi[$LEG]: booting with $WIFI_HOST"
+SWM_TEST_PASS="$SWM_WPASS1" timeout 600 "$DRIVER" --img "$IMG" \
+    --nvme-disk --no-nic --hostdev "$WIFI_HOST" --viommu --aw-bits 39 \
+    --ovmf "$OVMF" --vars "$W/vars.fd" --mem 6144 --usb-kbd \
+    --expect "username: " --send marco \
+    --expect "password: " --send-env SWM_TEST_PASS \
+    --done "session ab: launched" --nogo "launch failed" --timeout 300 \
+    --settle 12 --until "new keyboard 'QEMU QEMU USB Keyboard'" \
+    --key esc "$@" --powerdown > "$_log" 2>&1
+_rc=$?
+
+tr -d '\r' < "$_log" > "$W/log"
+_why=""
+[ "$_rc" = 0 ] || _why="boot rc=$_rc"
+case $LEG in
+approve)
+	[ -n "$_why" ] || grep -aq "gpu: $CARD: approved in F9, recorded" \
+	    "$W/log" || _why="F9 did not approve $CARD"
+	;;
+scan)
+	[ -n "$_why" ] || grep -aq "trunk: $CARD given whole" "$W/log" ||
+	    _why="the net VM was not given $CARD"
+	[ -n "$_why" ] || [ -s "$OUTDIR/f5-scan.ppm" ] || _why="no F5 shot"
+	;;
+join)
+	[ -n "$_why" ] || grep -aq "qemu_console: typed $WIFI_PASS" \
+	    "$W/log" || _why="the passphrase was not typed"
+	[ -n "$_why" ] || grep -aqE 'net: dhcp: wlan[0-9]+ [0-9.]+/[0-9]+, ' \
+	    "$W/log" || _why="no lease on the card"
+	;;
+esac
+for _s in "$OUTDIR"/f5-*.ppm; do
+	[ -s "$_s" ] && command -v magick > /dev/null 2>&1 &&
+	    magick "$_s" "${_s%.ppm}.png" 2> /dev/null
+done
+if [ -n "$_why" ]; then
+	echo "verify-appliance-wifi[$LEG]: FAIL ($_why); log $_log"
+	exit 1
+fi
+echo "verify-appliance-wifi[$LEG]: PASS; log $_log"

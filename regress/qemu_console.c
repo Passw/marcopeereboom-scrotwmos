@@ -55,10 +55,11 @@
  *                     [--net]
  *                     [--lan] [--tap IFNAME] [--no-nic]
  *                     [--nic MODEL] [--s3] [--vga-std] [--gpu2]
+ *                     [--hostdev ADDR] [--aw-bits N]
  *                     [--key CHORD | --keyshot F | --type-env VAR |
- *                      --move | --memdump F | --wait N | --until LINE |
- *                      --sleep-wake N | --powerdown | --powershot F |
- *                      --plug | --unplug | --cut]...
+ *                      --type-file F | --move | --memdump F | --wait N |
+ *                      --until LINE | --sleep-wake N | --powerdown |
+ *                      --powershot F | --plug | --unplug | --cut]...
  *
  * --rtc BASE: the guest's clock starts at BASE (qemu's -rtc base=, UTC,
  * "2026-10-24T20:00:00"): the CMOS clock set there, and no kvmclock, whose
@@ -125,17 +126,25 @@
  * so on virtio-gpu, whose framebuffer is in RAM, it would take the
  * bochs-display's and hold the console's GPU instead.
  *
+ * --hostdev ADDR: the host's PCI function ADDR, on vfio-pci already (the
+ * caller binds it and gives it back), behind a root port of its own at slot
+ * 0x12, its hot-plug off, its ROM BAR off: a real card the dom0 holds and
+ * gates as metal's.  With --viommu, --aw-bits N makes the vIOMMU's
+ * address width N, no wider than the host IOMMU's, or qemu refuses the
+ * device (often 39).
+ *
  * --s3: the q35 chipset offers ACPI S3 (ICH9-LPC.disable_s3=0), so the
  * guest's "mem" sleep is a real suspend to RAM and qemu's status turns
  * "suspended".
  *
- * After the marker, the --key/--keyshot/--type-env/--move/--memdump/--wait/
- * --until/--sleep-wake steps run in argv order (a chord, a screendump, an env
- * var typed then Enter, the mouse moved a little (relative, the PS/2 mouse's
- * events), a dump of all guest RAM, a wait, a wait of at most 120 s
- * for a line on the serial, or a sleep and a wake), then --shot.  The
- * serial keeps draining into the log meanwhile, so a caller can grep the
- * dumped log for what the session printed in reply (e.g. a lock verdict).
+ * After the marker, the --key/--keyshot/--type-env/--type-file/--move/
+ * --memdump/--wait/--until/--sleep-wake steps run in argv order (a chord, a
+ * screendump, an env var or a file's first line typed then Enter, the
+ * mouse moved a little (relative, the PS/2 mouse's events), a dump of all
+ * guest RAM, a wait, a wait of at most 120 s for a line on the serial, or
+ * a sleep and a wake), then --shot.  The serial keeps draining into the
+ * log meanwhile, so a caller can grep the dumped log for what the session
+ * printed in reply (e.g. a lock verdict).
  * A qemu that exits meanwhile (a powerdown, or a reset: qemu runs
  * -no-reboot) is said on stderr, as one that exits before the marker is: a
  * caller can prove the guest stayed up.
@@ -183,18 +192,19 @@
 #define END_SECS	10	/* --powershot: frames for at most this long */
 #define WANT_SECS	30	/* the --want lines not yet shown, past the steps */
 /* 27 fixed (kvm+qmp) + 6 usb + 4 usb disk (or 2 nvme disk) + 12 viommu +
- * 4 net + 2 s3 + 4 gpu2 + 2*8 --disk + 6 place + NULL */
-#define QARGV_MAX	82
+ * 6 net + 2 s3 + 4 gpu2 + 4 hostdev + 2*8 --disk + 6 place + NULL */
+#define QARGV_MAX	88
 #define MAX_RULES	8
 #define MAX_WANTS	8
 #define MAX_NOGOS	4
 #define MAX_STEPS	128
 
-/* A post-marker step: --key CHORD, --keyshot PATH, --type-env VAR, --move,
- * --memdump PATH, --wait SECONDS, --sleep-wake SECONDS, or --powerdown. */
-enum step_kind { STEP_KEY, STEP_SHOT, STEP_TYPE, STEP_MOVE, STEP_DUMP,
-    STEP_POWER, STEP_WAIT, STEP_UNTIL, STEP_SLEEP, STEP_PLUG, STEP_UNPLUG,
-    STEP_CUT };
+/* A post-marker step: --key CHORD, --keyshot PATH, --type-env VAR,
+ * --type-file PATH, --move, --memdump PATH, --wait SECONDS, --sleep-wake
+ * SECONDS, or --powerdown. */
+enum step_kind { STEP_KEY, STEP_SHOT, STEP_TYPE, STEP_TYPE_FILE, STEP_MOVE,
+    STEP_DUMP, STEP_POWER, STEP_WAIT, STEP_UNTIL, STEP_SLEEP, STEP_PLUG,
+    STEP_UNPLUG, STEP_CUT };
 struct step {
 	enum step_kind	 kind;
 	const char	*arg;
@@ -642,6 +652,39 @@ type_qcode(char c, char k[2])
 }
 
 /*
+ * The first line of the file path, a secret (--type-file), into buf, its
+ * newline dropped: 0, or -1.  The caller wipes buf.
+ */
+static int
+type_file_read(const char *path, char *buf, size_t len)
+{
+	ssize_t	n;
+	int	fd;
+
+	if ((fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)) == -1)
+		return (-1);
+	n = read(fd, buf, len - 1);
+	(void)close(fd);
+	if (n <= 0)
+		return (-1);
+	buf[n] = '\0';
+	buf[strcspn(buf, "\n")] = '\0';
+	return (0);
+}
+
+/* Whether every character of v has its qcode (type_qcode). */
+static int
+typeable(const char *v)
+{
+	char	k[2];
+
+	for (; *v != '\0'; v++)
+		if (type_qcode(*v, k) == NULL)
+			return (0);
+	return (1);
+}
+
+/*
  * What --type-env VAR will type must be set and typeable (type_qcode).
  * Checked while parsing argv, before qemu is forked: an errx after the
  * fork would orphan it.
@@ -649,15 +692,26 @@ type_qcode(char c, char k[2])
 static void
 check_type_env(const char *var)
 {
-	const char	*v, *c;
-	char		 k[2];
+	const char	*v;
 
 	if ((v = getenv(var)) == NULL)
 		errx(2, "%s not set", var);
-	for (c = v; *c != '\0'; c++)
-		if (type_qcode(*c, k) == NULL)
-			errx(2, "--type-env %s: [a-z0-9] and \" .-/;:_&\" only",
-			    var);
+	if (!typeable(v))
+		errx(2, "--type-env %s: [a-z0-9] and \" .-/;:_&\" only", var);
+}
+
+/* What --type-file PATH will type, as check_type_env checks a variable. */
+static void
+check_type_file(const char *path)
+{
+	char	buf[256];
+	int	ok;
+
+	ok = type_file_read(path, buf, sizeof(buf)) == 0 && typeable(buf);
+	explicit_bzero(buf, sizeof(buf));
+	if (!ok)
+		errx(2, "--type-file %s: unread, or not [a-z0-9] and "
+		    "\" .-/;:_&\" only", path);
 }
 
 /*
@@ -730,7 +784,8 @@ sleep_wake(const char *sock, int secs, int serial_fd)
 /*
  * One post-marker step, then the session's reaction to it (settle_step).
  * --type-env types an env var's value (a secret kept off argv, like
- * --send-env) then Enter, each char its qcode (type_qcode), and puts
+ * --send-env), --type-file a file's first line (a secret kept off the
+ * environment too, wiped once typed), then Enter, each char its qcode (type_qcode), and puts
  * "qemu_console: typed VAR" in the log.
  * 1 when qemu closed the serial meanwhile (drain_serial), else 0.  A
  * --sleep-wake without its sleep and wake sets *failed.
@@ -741,6 +796,7 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd,
 {
 	const char	*v, *c, *q;
 	char		 k[2], cmd[PATH_MAX + 128];
+	char		 secret[256];
 	int		 i;
 
 	switch (s->kind) {
@@ -789,16 +845,23 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd,
 		}
 		break;
 	case STEP_TYPE:
+	case STEP_TYPE_FILE:
 		/* Set and typeable: checked at parse, before the fork. */
-		if ((v = getenv(s->arg)) == NULL)
+		if (s->kind == STEP_TYPE)
+			v = getenv(s->arg);
+		else
+			v = type_file_read(s->arg, secret, sizeof(secret)) == 0 ?
+			    secret : NULL;
+		if (v == NULL)
 			break;
 		/* A failure is said without the key: it is part of a secret. */
 		for (c = v; *c != '\0'; c++) {
 			if ((q = type_qcode(*c, k)) == NULL ||
 			    qmp_sendkey(qmpsock, q) != 0)
 				fprintf(stderr, "qemu_console: send-key of "
-				    "--type-env %s failed\n", s->arg);
+				    "%s failed\n", s->arg);
 		}
+		explicit_bzero(secret, sizeof(secret));
 		if (qmp_sendkey(qmpsock, "ret") != 0)
 			fprintf(stderr, "qemu_console: send-key ret failed\n");
 		/* In the log, so a caller can order what follows by it. */
@@ -886,6 +949,8 @@ main(int argc, char **argv)
 	int		 nonic = 0;
 	char		 taparg[96];
 	int		 vga_std = 0, gpu2 = 0;
+	const char	*hostdev = NULL, *awbits = NULL;
+	static char	 hostarg[64], iommuarg[64];
 	int		 inpipe[2], outpipe[2];
 	int		 i, d, qn, answers = 0, rc = 1, child_exited = 0;
 	int		 closed = 0, s3 = 0, failed = 0;
@@ -952,6 +1017,7 @@ main(int argc, char **argv)
 		else if (strcmp(argv[i], "--key") == 0 ||
 		    strcmp(argv[i], "--keyshot") == 0 ||
 		    strcmp(argv[i], "--type-env") == 0 ||
+		    strcmp(argv[i], "--type-file") == 0 ||
 		    strcmp(argv[i], "--memdump") == 0) {
 			const char	*opt = argv[i];
 
@@ -964,6 +1030,8 @@ main(int argc, char **argv)
 				steps[nsteps].kind = STEP_SHOT;
 			else if (strcmp(opt, "--memdump") == 0)
 				steps[nsteps].kind = STEP_DUMP;
+			else if (strcmp(opt, "--type-file") == 0)
+				steps[nsteps].kind = STEP_TYPE_FILE;
 			else
 				steps[nsteps].kind = STEP_TYPE;
 			steps[nsteps].arg = arg_after(argc, argv, &i, opt);
@@ -973,6 +1041,8 @@ main(int argc, char **argv)
 			 */
 			if (steps[nsteps].kind == STEP_TYPE)
 				check_type_env(steps[nsteps].arg);
+			else if (steps[nsteps].kind == STEP_TYPE_FILE)
+				check_type_file(steps[nsteps].arg);
 			nsteps++;
 		}
 		else if (strcmp(argv[i], "--usb-kbd") == 0)
@@ -981,6 +1051,10 @@ main(int argc, char **argv)
 			vga_std = 1;
 		else if (strcmp(argv[i], "--gpu2") == 0)
 			gpu2 = 1;
+		else if (strcmp(argv[i], "--hostdev") == 0)
+			hostdev = arg_after(argc, argv, &i, "--hostdev");
+		else if (strcmp(argv[i], "--aw-bits") == 0)
+			awbits = arg_after(argc, argv, &i, "--aw-bits");
 		else if (strcmp(argv[i], "--usb-disk") == 0)
 			usb_disk = 1;
 		else if (strcmp(argv[i], "--nvme-disk") == 0)
@@ -1090,8 +1164,9 @@ main(int argc, char **argv)
 		    "[--usb-disk | --nvme-disk] [--place IMG [--place-out]] "
 		    "[--net] [--lan] [--tap IFNAME] [--no-nic] "
 		    "[--nic MODEL] "
-		    "[--s3] [--vga-std] [--gpu2] [--key CHORD | --keyshot F | "
-		    "--type-env VAR | --move | --memdump F | --wait N | --until LINE | --sleep-wake N | "
+		    "[--s3] [--vga-std] [--gpu2] [--hostdev ADDR] [--aw-bits N] "
+		    "[--key CHORD | --keyshot F | "
+		    "--type-env VAR | --type-file F | --move | --memdump F | --wait N | --until LINE | --sleep-wake N | "
 		    "--powerdown | --plug | --unplug | --cut]...");
 	if (strcmp(nic, "virtio-net-pci") != 0 && strcmp(nic, "e1000e") != 0 &&
 	    strcmp(nic, "igb") != 0 && strcmp(nic, "e1000") != 0 &&
@@ -1107,6 +1182,8 @@ main(int argc, char **argv)
 		else if ((steps[i].kind == STEP_PLUG ||
 		    steps[i].kind == STEP_UNPLUG) && place == NULL)
 			errx(2, "--plug and --unplug need --place");
+	if (awbits != NULL && !viommu)
+		errx(2, "--aw-bits needs --viommu");
 	if (place_slow && place == NULL)
 		errx(2, "--place-slow needs --place");
 	if (place_out && place == NULL)
@@ -1140,7 +1217,11 @@ main(int argc, char **argv)
 	if (viommu) {
 		/* Ahead of every other PCI device, so each is behind it. */
 		qadd(qargv, &qn, (char *)"-device");
-		qadd(qargv, &qn, (char *)"intel-iommu,intremap=on");
+		if (snprintf(iommuarg, sizeof(iommuarg),
+		    "intel-iommu,intremap=on%s%s", awbits != NULL ? ",aw-bits=" :
+		    "", awbits != NULL ? awbits : "") >= (int)sizeof(iommuarg))
+			errx(2, "--aw-bits too long");
+		qadd(qargv, &qn, iommuarg);
 		/*
 		 * An if=virtio disk is transitional, and a legacy virtio
 		 * device cannot offer ACCESS_PLATFORM: qemu refuses it.
@@ -1179,13 +1260,15 @@ main(int argc, char **argv)
 		 * own, at slot 0x10 (bus 1, 0000:01:00.0), as the install
 		 * proof's (run-install-proof.sh), so the install's record of
 		 * its "no ROM image" holds at every boot, and a bus reset its
-		 * own (qemu's e1000e has no FLR).  On a tap: a MAC of its own,
-		 * not qemu's default, which the other VMs on the caller's
-		 * bridge have too (the bridge would send their frames here).
+		 * own (qemu's e1000e has no FLR), on a port whose link reports
+		 * active (x-speed=5), which the hold's reset waits on.  On a
+		 * tap: a MAC of its own, not qemu's default, which the other
+		 * VMs on the caller's bridge have too (the bridge would send
+		 * their frames here).
 		 */
 		qadd(qargv, &qn, (char *)"-device");
 		qadd(qargv, &qn, (char *)"pcie-root-port,id=rpn,chassis=8,"
-		    "slot=8,hotplug=off,addr=0x10");
+		    "x-speed=5,slot=8,hotplug=off,addr=0x10");
 		if (snprintf(nicarg, sizeof(nicarg),
 		    "%s,netdev=n0,rombar=0,bus=rpn,addr=0x0%s", nic,
 		    tapif == NULL ? "" : ",mac=52:54:00:5a:4e:01") >=
@@ -1288,6 +1371,17 @@ main(int argc, char **argv)
 		    "slot=9,hotplug=off,addr=0x11");
 		qadd(qargv, &qn, (char *)"-device");
 		qadd(qargv, &qn, (char *)"bochs-display,bus=rpg,addr=0x0");
+	}
+	/* --hostdev: the host's card, behind a root port of its own. */
+	if (hostdev != NULL) {
+		if (snprintf(hostarg, sizeof(hostarg), "vfio-pci,host=%s,"
+		    "rombar=0,bus=rpw,addr=0x0", hostdev) >= (int)sizeof(hostarg))
+			errx(2, "--hostdev too long");
+		qadd(qargv, &qn, (char *)"-device");
+		qadd(qargv, &qn, (char *)"pcie-root-port,id=rpw,chassis=10,"
+		    "x-speed=5,slot=10,hotplug=off,addr=0x12");
+		qadd(qargv, &qn, (char *)"-device");
+		qadd(qargv, &qn, hostarg);
 	}
 	qadd(qargv, &qn, (char *)"-display");
 	qadd(qargv, &qn, (char *)"none");
