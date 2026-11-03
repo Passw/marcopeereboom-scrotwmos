@@ -238,10 +238,11 @@ void	place_anchor_end(struct place_out *o, int moved);
  * PLACE_REC under keys_tt_master (doc/design-libtt.md), or the flat
  * store's one, its blob name under the world's.  The load: 0 with r's
  * kind not KEYS_PLACE_NONE, 1 for "none" or no file, -1 for one that
- * does not open; r zeroed but for a none's flags.  A version 1 record
- * reads with the default settings.  The store: a new file, fsynced,
- * renamed over name, dirfd fsynced; one there that does not open
- * renamed to name and ".bad" first (the last one kept).  0, or -1.
+ * read and does not open, -2 for one that does not read; r zeroed but
+ * for a none's flags.  A version 1 record reads with the default
+ * settings.  The store: a new file, fsynced, renamed over name, dirfd
+ * fsynced; one there that read and does not open renamed to name and
+ * ".bad" first (the last one kept).  0, or -1.
  */
 #define PLACE_REC	"record"
 int	place_rec_load(int dirfd, const char *name, const uint8_t *master,

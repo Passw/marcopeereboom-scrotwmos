@@ -156,6 +156,8 @@ int	points_oldest(int store_fd, struct timespec *ts);
  * no such point).
  */
 int	points_clone(int sfd, const char *point);
+/* The clone's name, <point>.open.part, into out: 0, or -1 too long. */
+int	points_open_part(const char *point, char *out, size_t len);
 
 /* Whether name is a point still being written, its .part.  1 or 0. */
 int	points_is_part(const char *name);

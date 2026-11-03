@@ -308,12 +308,19 @@ struct points_map {
 };
 
 int
+points_open_part(const char *point, char *out, size_t len)
+{
+	return ((size_t)snprintf(out, len, "%s.open.part", point) < len ? 0 :
+	    -1);
+}
+
+int
 points_clone(int sfd, const char *point)
 {
 	char	c[PATH_MAX];
 	int	src, fd;
 
-	if (snprintf(c, sizeof(c), "%s.open.part", point) >= (int)sizeof(c) ||
+	if (points_open_part(point, c, sizeof(c)) != 0 ||
 	    (src = openat_beneath(sfd, point, O_RDONLY, 0, 0)) < 0)
 		return (-1);
 	(void)unlinkat(sfd, c, 0);

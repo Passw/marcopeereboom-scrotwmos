@@ -94,6 +94,7 @@ struct work {
 	int			 coarse;	/* the runs at chunk grain */
 	uint8_t			*chunks;	/* the new hashes, dense */
 	uint8_t			*touched;	/* a chunk to read back */
+	uint8_t			*carried;	/* its hash the base's (hash_chunks) */
 	/* The new manifest: its plaintext, parsed back, and sealed. */
 	uint8_t			*pt, *sealed;
 	size_t			 ptlen, slen;
@@ -662,27 +663,24 @@ ranges_whole(struct work *w)
 static int
 carried_draw(struct work *w)
 {
-	static const uint8_t	 hole[KEYS_CHUNK_HASH_LEN];
-	uint64_t		 c, n = 0, left, r;
-	int			 i;
+	uint64_t	c, n = 0, left, r;
+	int		i;
 
 	if (!w->have_base)
 		return (0);
-#define CARRIED(c) (!w->touched[c] && memcmp(w->chunks + (c) * \
-	    KEYS_CHUNK_HASH_LEN, hole, sizeof(hole)) != 0)
 	for (c = 0; c < w->nchunks; c++)
-		if (CARRIED(c))
+		if (w->carried[c])
 			n++;
 	for (i = 0; i < PLACE_CARRIED_READ && n > 0; i++, n--) {
 		if (getentropy(&r, sizeof(r)) != 0)
 			return (-1);
 		left = r % n;
 		for (c = 0; c < w->nchunks; c++)
-			if (CARRIED(c) && left-- == 0)
+			if (w->carried[c] && left-- == 0)
 				break;
 		w->touched[c] = 1;
+		w->carried[c] = 0;
 	}
-#undef CARRIED
 	return (0);
 }
 
@@ -695,6 +693,7 @@ carried_draw(struct work *w)
 static int
 hash_chunks(struct work *w)
 {
+	static const uint8_t	 hole[KEYS_CHUNK_HASH_LEN];
 	uint8_t		*data;
 	uint64_t	 c, off, end_, bsize = w->have_base ? w->bm.size : 0;
 	size_t		 i;
@@ -733,6 +732,8 @@ hash_chunks(struct work *w)
 		    c * w->chunk < bsize) {
 			memcpy(h, w->bchunks + c * KEYS_CHUNK_HASH_LEN,
 			    KEYS_CHUNK_HASH_LEN);
+			/* The base's, unless the base's is a hole too. */
+			w->carried[c] = memcmp(h, hole, sizeof(hole)) != 0;
 			continue;
 		}
 		w->touched[c] = 1;
@@ -1315,6 +1316,7 @@ copy(struct work *w)
 	w->o->whole = !w->have_base;
 	if ((w->chunks = calloc((size_t)w->nchunks, KEYS_CHUNK_HASH_LEN)) ==
 	    NULL || (w->touched = calloc((size_t)w->nchunks + 1, 1)) == NULL ||
+	    (w->carried = calloc((size_t)w->nchunks + 1, 1)) == NULL ||
 	    hash_chunks(w) != 0)
 		return (end(w, PLACE_FAILED, "the point's chunks"));
 	if (carried_draw(w) != 0)
@@ -1451,6 +1453,7 @@ place_run(struct backup_vm *vm, const struct place_job *j,
 	free(w->runs);
 	free(w->chunks);
 	free(w->touched);
+	free(w->carried);
 	free(w->pt);
 	free(w->sealed);
 	free(w->bdense);
@@ -1471,9 +1474,13 @@ place_rec_load(int dirfd, const char *name, const uint8_t *master,
 	/* O_NONBLOCK: a FIFO planted at the name cannot stall the open. */
 	if ((fd = openat_beneath(dirfd, name, O_RDONLY | O_NONBLOCK, 0,
 	    0)) < 0)
-		return (errno == ENOENT ? 1 : -1);
+		return (errno == ENOENT ? 1 : -1);	/* a link planted: refused */
 	n = read(fd, blob, sizeof(blob));
 	(void)close(fd);
+	if (n < 0) {
+		explicit_bzero(r, sizeof(*r));
+		return (-2);
+	}
 	/* A version 1 record, the shorter, reads with the default settings. */
 	if ((n == (ssize_t)(KEYS_BLOB_OVERHEAD + KEYS_PLACE_REC_LEN) ||
 	    n == (ssize_t)(KEYS_BLOB_OVERHEAD + KEYS_PLACE_REC_V1_LEN)) &&
@@ -1517,9 +1524,11 @@ place_rec_store(int dirfd, const char *name, const uint8_t *master,
 		goto out;
 	}
 	fd = -1;
-	/* One there that does not open is kept aside, the last as name.bad. */
-	if (place_rec_load(dirfd, name, master, &old) < 0 &&
-	    faccessat(dirfd, name, F_OK, AT_SYMLINK_NOFOLLOW) == 0 &&
+	/*
+	 * One there that read and does not open is kept aside, the last as
+	 * name.bad; one that does not read (-2) is written over.
+	 */
+	if (place_rec_load(dirfd, name, master, &old) == -1 &&
 	    renameat(dirfd, name, dirfd, bad) != 0)
 		goto out;
 	if (renameat(dirfd, tmp, dirfd, name) != 0 || fsync(dirfd) != 0)

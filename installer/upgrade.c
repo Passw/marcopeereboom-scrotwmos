@@ -5206,15 +5206,16 @@ place_vm_done(struct backup_vm *vm, int *dfd)
 }
 
 /*
- * The place's header that pass opens, into p (mon_place.h's): 1, or 0
- * none there, or -1 said.
+ * The place's header that pass opens, into p (mon_place.h's) and, when
+ * asked, its bytes into hdr: 1, or 0 none there, or -1 said.
  */
 static int
-place_hdr_opened(struct backup_vm *vm, const char *pass, struct keys_place *p)
+place_hdr_opened(struct backup_vm *vm, const char *pass, struct keys_place *p,
+    uint8_t hdr[KEYS_PLACE_HDR_LEN])
 {
 	int	h;
 
-	if ((h = place_hdr_open(vm, pass, p, NULL)) == -1)
+	if ((h = place_hdr_open(vm, pass, p, hdr)) == -1)
 		warnx("place: its header does not open with this password: "
 		    "another world's place, or another password");
 	else if (h == -2)
@@ -5240,7 +5241,6 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 	uint8_t			 hdr[KEYS_PLACE_HDR_LEN];
 	char			 uuid[BACKUP_UUID_TEXT], why[160];
 	char			 sp[KEYS_PLACE_ADDR_MAX];
-	char			 plabel[KEYS_DATA_ID_MAX + 1];
 	struct place_at		 at;
 	size_t			 al;
 	const char		*label;
@@ -5313,9 +5313,12 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 	if (place_vm(&vm, in->tree, &at, in->place == 'r' ? BACKUP_MOUNT_RO :
 	    BACKUP_MOUNT_MAKE, uuid, &dfd) != 0)
 		goto out;
-	/* Restore: the place's home key and label are the home's now. */
+	/*
+	 * Restore: the place as it is, its header the record's, its home
+	 * key and label the home's now; adopted, never written.
+	 */
 	if (in->place == 'r') {
-		if ((h = place_hdr_opened(&vm, in->pass, &p)) == 0)
+		if ((h = place_hdr_opened(&vm, in->pass, &p, hdr)) == 0)
 			warnx("place restore: no place there: no header");
 		if (h <= 0)
 			goto vm;
@@ -5327,17 +5330,14 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 			goto vm;
 		}
 		newkey = timingsafe_bcmp(hk.pt, p.home, KEYS_HOME_KEY_LEN) != 0;
-		memcpy(hk.pt, p.home, KEYS_HOME_KEY_LEN);
-		(void)strlcpy(plabel, p.label, sizeof(plabel));
-	}
-	/* A place with this home's header already: adopted, never written. */
-	if ((h = place_make(&vm, in->pass, hk.pt, in->place == 'r' ? plabel :
-	    label, &p, hdr, why, sizeof(why))) < 0) {
-		warnx("place %s: %s: refused", in->place == 'r' ? "restore" :
-		    "init", why);
+		adopted = 1;
+	} else if ((h = place_make(&vm, in->pass, hk.pt, label, &p, hdr, why,
+	    sizeof(why))) < 0) {
+		/* A place with this home's header already: adopted. */
+		warnx("place init: %s: refused", why);
 		goto vm;
-	}
-	adopted = h > 0;
+	} else
+		adopted = h > 0;
 	if (in->place == 'r' && place_home_take(in, espfd, master, &vm, &p,
 	    sfd, tfd, label, newkey) != 0)
 		goto vm;
@@ -5449,7 +5449,7 @@ place_list(const char *tree, const struct place_at *at, const char *pass)
 	vm.pid = vm.bus = -1;
 	if (place_vm(&vm, tree, at, BACKUP_MOUNT_RO, uuid, &dfd) != 0)
 		return (1);
-	if (place_hdr_opened(&vm, pass, &p) <= 0 ||
+	if (place_hdr_opened(&vm, pass, &p, NULL) <= 0 ||
 	    backup_vm_list(&vm, &len) != BACKUP_OK ||
 	    (names = malloc(len + 1)) == NULL ||
 	    (c = calloc(len / (KEYS_COPY_NAME_LEN + 1) + 1, sizeof(*c))) ==
@@ -5610,16 +5610,18 @@ place_copy_in(struct backup_vm *vm, const struct keys_place *p,
 		memcpy(&l, runs + 16 * (size_t)i + 8, 8);
 		need += le64toh(l);
 	}
-	/* Its data and the store's 1% (POINTS_FULL_PCT) left, or nothing. */
-	if (fstatvfs(sfd, &sv) != 0 || need / sv.f_frsize +
-	    sv.f_blocks / 100 * POINTS_FULL_PCT > sv.f_bavail) {
+	/* Its data, and the store not full after it (points_room). */
+	if (fstatvfs(sfd, &sv) != 0 || need / sv.f_frsize > sv.f_bavail ||
+	    points_room(sv.f_bavail - need / sv.f_frsize, sv.f_blocks) ==
+	    POINTS_ROOM_FULL) {
 		warnx("place: the store has no room for the copy's %llu MiB",
 		    (unsigned long long)(need >> 20));
 		goto out;
 	}
 	/* The restore's end, from the bytes it reads. */
 	place_by(vm, need);
-	(void)snprintf(part, PLACE_PART_LEN, "%s.open.part", name);
+	if (points_open_part(name, part, PLACE_PART_LEN) != 0)
+		goto out;
 	(void)unlinkat(sfd, part, 0);
 	if ((fd = openat(sfd, part, O_CREAT | O_EXCL | O_RDWR | O_NOFOLLOW |
 	    O_CLOEXEC, 0600)) < 0 || ftruncate(fd, (off_t)m.size) != 0 ||
@@ -5742,7 +5744,7 @@ place_open(const char *tree, const struct place_at *at, const char *hour,
 	placed = 1;
 	if (place_vm(&vm, tree, at, BACKUP_MOUNT_RO, uuid, &dfd) != 0)
 		goto out;
-	if ((h = place_hdr_opened(&vm, pass, &p)) == 0)
+	if ((h = place_hdr_opened(&vm, pass, &p, NULL)) == 0)
 		warnx("place open: no place there: no header");
 	if (h <= 0 || (fd = place_copy_in(&vm, &p, hour, sfd, part)) < 0)
 		goto out;

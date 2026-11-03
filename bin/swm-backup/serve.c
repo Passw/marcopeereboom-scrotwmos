@@ -33,7 +33,7 @@
 
 #include "place.h"
 #include "serve.h"
-#include "lib/libsession/session.h"
+#include "lib/libcompat/rw.h"
 
 static int	port_fd = -1;
 static int	place_fd = -1;		/* the place's directory */
