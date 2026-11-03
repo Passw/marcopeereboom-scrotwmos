@@ -71,8 +71,6 @@ _Static_assert(VFS_MMIO_BASE + VFS_MMIO_SIZE <= 0x100000000ULL,
     "Memory32Fixed cannot name the share window");
 _Static_assert(VNET_MMIO_BASE + VNET_MMIO_SIZE <= 0x100000000ULL,
     "Memory32Fixed cannot name the net window");
-_Static_assert(VUPL_MMIO_BASE + VUPL_MMIO_SIZE <= 0x100000000ULL,
-    "Memory32Fixed cannot name the uplink window");
 _Static_assert(VGPU_N_MMIO(VGPU_DEVS) <= 0x100000000ULL,
     "the GPU windows must fit a Memory32Fixed descriptor");
 _Static_assert(6 + VGPU_DEVS <= 99,
@@ -653,9 +651,6 @@ dsdt_body(uint8_t *p, size_t cap, unsigned devs, uint64_t mem64_end,
 	if (devs & ACPI_DEV_NET)
 		device(&a, 4, (uint32_t)VNET_MMIO_BASE,
 		    (uint32_t)VNET_MMIO_SIZE, VNET_IRQ);
-	if (devs & ACPI_DEV_UPLINK)
-		device(&a, 5, (uint32_t)VUPL_MMIO_BASE,
-		    (uint32_t)VUPL_MMIO_SIZE, VUPL_IRQ);
 	/* One GPU device, a client's; or the gfx VM's slots', VR06 on. */
 	for (n = 0; n < ((devs & ACPI_DEV_GPU_SLOTS) ? VGPU_DEVS :
 	    (devs & ACPI_DEV_GPU) ? 1 : 0); n++)

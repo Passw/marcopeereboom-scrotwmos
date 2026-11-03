@@ -688,7 +688,7 @@ $(B)/test_vnet: ../vmm/virtio_net.c $(RO)/virtqueue.o \
     ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c \
     ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c ../vmm/vmm.h \
     ../vmm/virtio_mmio.h ../vmm/virtqueue.h ../lib/libsession/net_switch.h
-$(B)/test_vnet: private LDFLAGS += -pthread -Wl,--wrap=ioctl
+$(B)/test_vnet: private LDFLAGS += -pthread
 
 $(B)/test_vgfx_trunk: ../vmm/vgfx_trunk.c ../lib/libsession/net_switch.c \
     ../lib/libsession/net_rec.c ../vmm/seccomp_vmm.c \

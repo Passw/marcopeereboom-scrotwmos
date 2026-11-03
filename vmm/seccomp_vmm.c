@@ -41,8 +41,7 @@
  * takes one — not a port (the client end takes none), not the
  * control socket (shut for writing), not the bus (the compositor's end
  * takes none, and main refuses a bus whose own end would), not its
- * stdio (main refuses a socket there), not the uplink (a packet socket
- * takes none, and reaches no link but its own: net_uplink.h); a socket
+ * stdio (main refuses a socket there); a socket
  * the launcher leaked above stdio is the launcher's to close
  * (doc/open-questions.html #open-netvm, 5b, 5d, 3a).  The gfx VM's
  * (-W) runs without the share's calls too, with the trunk's
@@ -132,11 +131,8 @@ static const struct seccomp_rule vmm_rules[] = {
 	 */
 	SECCOMP_ALLOW(SYS_writev),
 	/*
-	 * send(2) is sendto on the wire, with no address, which a packet
-	 * socket (the uplink, -L) would follow to another link.  The trunk's
-	 * sendmsg can name one all the same (a rule cannot read msg_name):
-	 * the wall is the uplink's netns, which holds its link and a lo that
-	 * is down (net_uplink.h).
+	 * send(2) is sendto on the wire, with no address: the VMM sends to
+	 * no one it does not already hold.
 	 */
 	SECCOMP_ALLOW_ARG(SYS_sendto, 4, 0),
 #ifdef SYS_poll

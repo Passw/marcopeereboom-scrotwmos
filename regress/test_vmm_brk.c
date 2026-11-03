@@ -817,10 +817,10 @@ libc_trunk(void)
 	uint64_t		now = 1000000000ULL;
 	uint32_t		tag;
 	ssize_t			n = 0;
-	int			i, link;
+	int			i;
 
 	net_switch_init(&sw);
-	if (net_switch_ctl(&sw, trunk_ctl[1], now, &link, &tag) != 0 ||
+	if (net_switch_ctl(&sw, trunk_ctl[1], now, &tag) != 0 ||
 	    tag != 5)
 		return (1);
 	v.iov_base = t;
@@ -839,7 +839,7 @@ libc_trunk(void)
 	if (read(trunk_port[1], c, sizeof(c)) != 60 || c[12] != 0x08)
 		return (1);
 	errno = 0;
-	if (net_switch_ctl(&sw, trunk_ctl[1], now, &link, &tag) != -1 ||
+	if (net_switch_ctl(&sw, trunk_ctl[1], now, &tag) != -1 ||
 	    errno != ENOTCONN)
 		return (1);
 	net_switch_close(&sw);

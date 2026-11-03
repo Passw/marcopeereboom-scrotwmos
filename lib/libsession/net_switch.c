@@ -377,14 +377,12 @@ net_switch_ctl_send(int ctl, const struct net_switch_ctl *rec, int fd)
 }
 
 int
-net_switch_ctl(struct net_switch *sw, int ctl, uint64_t now, int *link,
-    uint32_t *tag)
+net_switch_ctl(struct net_switch *sw, int ctl, uint64_t now, uint32_t *tag)
 {
 	struct net_switch_ctl	rec;
 	int			fd, bad, saved, rv;
 
 	*tag = 0;
-	*link = -1;
 	if (net_rec_recv(ctl, &rec, sizeof(rec), &fd) != 0) {
 		/* A record read in part still names its tag. */
 		if (errno == EPROTO)
@@ -392,13 +390,6 @@ net_switch_ctl(struct net_switch *sw, int ctl, uint64_t now, int *link,
 		return (-1);
 	}
 	*tag = rec.tag;
-	/* The uplink's carrier: not the switch's, handed back. */
-	if ((rec.op == NET_SWITCH_CTL_LINK_DOWN ||
-	    rec.op == NET_SWITCH_CTL_LINK_UP) && rec.tag == 0 && fd == -1 &&
-	    rec.rate == 0 && rec.burst == 0) {
-		*link = rec.op == NET_SWITCH_CTL_LINK_UP;
-		return (0);
-	}
 	bad = rec.tag < BUS_NET_TAG_MIN || rec.tag > BUS_NET_TAG_MAX;
 	if (!bad && (rec.op == NET_SWITCH_CTL_ADD ||
 	    rec.op == NET_SWITCH_CTL_ADD_TAP))

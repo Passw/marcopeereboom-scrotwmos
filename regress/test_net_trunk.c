@@ -102,9 +102,7 @@ port(int *ports, uint32_t tag)
 static int
 take(struct net_switch *sw, int t, uint32_t *tag)
 {
-	int	link;
-
-	return (net_switch_ctl(sw, t, T0, &link, tag) == 0 ? 0 : errno);
+	return (net_switch_ctl(sw, t, T0, tag) == 0 ? 0 : errno);
 }
 
 static void

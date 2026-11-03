@@ -1725,7 +1725,6 @@ test_ctl_add_del(void)
 	struct net_switch	sw;
 	struct net_switch_ctl	r;
 	uint32_t		tag;
-	int			link;
 	uint8_t			f[60], b[64];
 	int			m, t, sv[2], fd = -1, low, free1;
 
@@ -1736,14 +1735,14 @@ test_ctl_add_del(void)
 	}
 	tag = 7;
 	errno = 0;
-	tally_check(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
+	tally_check(net_switch_ctl(&sw, t, T0, &tag) == -1 &&
 	    errno == EAGAIN && tag == 0, "ctl: none waiting: EAGAIN, tag 0");
 	r = rec(NET_SWITCH_CTL_ADD, 1, FREE, FREE);
 	tally_check(net_switch_ctl_send(m, &r, sv[0]) == 0,
 	    "ctl_send: ADD sent");
 	close(sv[0]);			/* the monitor's copy: the port holds */
 	low = lowest_free();		/* where the port's fd lands */
-	tally_check(net_switch_ctl(&sw, t, T0, &link, &tag) == 0 && tag == 1 &&
+	tally_check(net_switch_ctl(&sw, t, T0, &tag) == 0 && tag == 1 &&
 	    slot_of(&sw, 1) != -1, "ctl: ADD tag 1: the port is in");
 	fd = sw.port[slot_of(&sw, 1)].fd;
 	tally_check(fd == low && (fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0,
@@ -1757,31 +1756,31 @@ test_ctl_add_del(void)
 	    "ctl_send: ADD again");
 	free1 = lowest_free();
 	errno = 0;
-	tally_check(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
+	tally_check(net_switch_ctl(&sw, t, T0, &tag) == -1 &&
 	    errno == EEXIST && tag == 1 && lowest_free() == free1 &&
 	    is_open(sv[1]),
 	    "ctl: ADD of a tag in use: EEXIST, the fd that came closed");
 	r = rec(NET_SWITCH_CTL_DEL, 9, 0, 0);
 	tally_check(net_switch_ctl_send(m, &r, -1) == 0, "ctl_send: DEL sent");
 	errno = 0;
-	tally_check(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
+	tally_check(net_switch_ctl(&sw, t, T0, &tag) == -1 &&
 	    errno == ENOENT && tag == 9,
 	    "ctl: DEL of a tag with no port: ENOENT, tag named");
 	r = rec(NET_SWITCH_CTL_DEL, 1, 0, 0);
 	(void)net_switch_ctl_send(m, &r, -1);
-	tally_check(net_switch_ctl(&sw, t, T0, &link, &tag) == 0 && tag == 1 &&
+	tally_check(net_switch_ctl(&sw, t, T0, &tag) == 0 && tag == 1 &&
 	    slot_of(&sw, 1) == -1 && !is_open(fd),
 	    "ctl: DEL tag 1: the port is out, its fd closed");
 	tally_check(lowest_free() == low, "ctl: nothing leaked");
 	close(sv[1]);
 	close(m);
 	errno = 0;
-	tally_check(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
+	tally_check(net_switch_ctl(&sw, t, T0, &tag) == -1 &&
 	    errno == ENOTCONN && tag == 0,
 	    "ctl: the monitor closed its end: ENOTCONN");
 	close(t);
 	errno = 0;
-	tally_check(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
+	tally_check(net_switch_ctl(&sw, t, T0, &tag) == -1 &&
 	    errno == EBADF,
 	    "ctl: a recvmsg error passes through");
 	net_switch_close(&sw);
@@ -1793,7 +1792,6 @@ proto(const char *name, const void *buf, size_t len, int nfd)
 {
 	struct net_switch	sw;
 	uint32_t		tag;
-	int			link;
 	int			m, t, nul[3], i, low, ok = 1;
 
 	net_switch_init(&sw);
@@ -1809,7 +1807,7 @@ proto(const char *name, const void *buf, size_t len, int nfd)
 		close(nul[i]);
 	low = lowest_free();
 	errno = 0;
-	tally_check(ok && net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
+	tally_check(ok && net_switch_ctl(&sw, t, T0, &tag) == -1 &&
 	    errno == EPROTO && lowest_free() == low && no_port(&sw) &&
 	    empty(t), "%s", name);
 	close(m);
@@ -1853,57 +1851,14 @@ test_ctl_proto(void)
 	proto("ctl: op 0: EPROTO", &r, sizeof(r), 0);
 	r = rec(6, 5, FREE, FREE);
 	proto("ctl: op 6, none: EPROTO, the fd closed", &r, sizeof(r), 1);
-	r = rec(NET_SWITCH_CTL_LINK_UP, 1, 0, 0);
-	proto("ctl: LINK with a tag: EPROTO", &r, sizeof(r), 0);
-	r = rec(NET_SWITCH_CTL_LINK_DOWN, 0, 1, 0);
-	proto("ctl: LINK with a rate: EPROTO", &r, sizeof(r), 0);
-	r = rec(NET_SWITCH_CTL_LINK_UP, 0, 0, 1);
-	proto("ctl: LINK with a burst: EPROTO", &r, sizeof(r), 0);
-	r = rec(NET_SWITCH_CTL_LINK_DOWN, 0, 0, 0);
-	proto("ctl: LINK with an fd: EPROTO, the fd closed", &r, sizeof(r), 1);
+	/* 3 and 4, the uplink's carrier once, are ops no more. */
+	r = rec(3, 0, 0, 0);
+	proto("ctl: op 3, not used: EPROTO", &r, sizeof(r), 0);
+	r = rec(4, 0, 0, 0);
+	proto("ctl: op 4, not used, with an fd: EPROTO, the fd closed", &r,
+	    sizeof(r), 1);
 	proto("ctl: an empty message with an fd: EPROTO, the fd closed",
 	    &r, 0, 1);
-}
-
-/*
- * The uplink's carrier: a LINK, up then down, handed back; no
- * port added or removed by it.
- */
-static void
-test_ctl_link(void)
-{
-	struct net_switch	sw;
-	struct net_switch_ctl	r;
-	uint32_t		tag;
-	int			link, m, t, sv[2];
-
-	net_switch_init(&sw);
-	if (ctl_pair(&m, &t) != 0) {
-		tally_check(0, "ctl: LINK setup");
-		return;
-	}
-	r = rec(NET_SWITCH_CTL_LINK_UP, 0, 0, 0);
-	tally_check(net_switch_ctl_send(m, &r, -1) == 0 &&
-	    net_switch_ctl(&sw, t, T0, &link, &tag) == 0 && link == 1 &&
-	    tag == 0 && no_port(&sw), "ctl: LINK up: handed back, no port");
-	r = rec(NET_SWITCH_CTL_LINK_DOWN, 0, 0, 0);
-	tally_check(net_switch_ctl_send(m, &r, -1) == 0 &&
-	    net_switch_ctl(&sw, t, T0, &link, &tag) == 0 && link == 0,
-	    "ctl: LINK down: handed back");
-	r = rec(NET_SWITCH_CTL_ADD, 5, FREE, FREE);
-	tally_check(net_switch_pair(sv) == 0 &&
-	    net_switch_ctl_send(m, &r, sv[0]) == 0 &&
-	    net_switch_ctl(&sw, t, T0, &link, &tag) == 0 && link == -1 &&
-	    slot_of(&sw, 5) != -1, "ctl: an ADD taken hands back no LINK");
-	r = rec(NET_SWITCH_CTL_DEL, 5, 0, 0);
-	tally_check(net_switch_ctl_send(m, &r, -1) == 0 &&
-	    net_switch_ctl(&sw, t, T0, &link, &tag) == 0 && link == -1 &&
-	    no_port(&sw), "ctl: a DEL taken hands back no LINK");
-	close(sv[0]);
-	close(sv[1]);
-	close(m);
-	close(t);
-	net_switch_close(&sw);
 }
 
 /* A tag past 16 bits does not reach port 1 by narrowing. */
@@ -1913,7 +1868,6 @@ test_ctl_narrow(void)
 	struct net_switch	sw;
 	struct net_switch_ctl	r;
 	uint32_t		tag;
-	int			link;
 	int			m, t, sv[2];
 
 	net_switch_init(&sw);
@@ -1925,7 +1879,7 @@ test_ctl_narrow(void)
 	r = rec(NET_SWITCH_CTL_DEL, 65537, 0, 0);
 	(void)net_switch_ctl_send(m, &r, -1);
 	errno = 0;
-	tally_check(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
+	tally_check(net_switch_ctl(&sw, t, T0, &tag) == -1 &&
 	    errno == EPROTO && tag == 65537 && slot_of(&sw, 1) != -1 &&
 	    is_open(sv[0]),
 	    "ctl: DEL tag 65537 leaves port 1 in place");
@@ -1942,7 +1896,6 @@ test_ctl_cmsg(void)
 	struct net_switch	sw;
 	struct net_switch_ctl	r;
 	uint32_t		tag;
-	int			link;
 	int			m, t, nul, low;
 
 	net_switch_init(&sw);
@@ -1953,7 +1906,7 @@ test_ctl_cmsg(void)
 	}
 	(void)net_switch_ctl_send(m, &r, -1);
 	errno = 0;
-	tally_check(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
+	tally_check(net_switch_ctl(&sw, t, T0, &tag) == -1 &&
 	    errno == EPROTO,
 	    "ctl: SCM_CREDENTIALS (SO_PASSCRED on): EPROTO");
 	close(m);
@@ -1966,7 +1919,7 @@ test_ctl_cmsg(void)
 	(void)net_switch_ctl_send(m, &r, -1);
 	low = lowest_free();
 	errno = 0;
-	tally_check(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
+	tally_check(net_switch_ctl(&sw, t, T0, &tag) == -1 &&
 	    errno == EPROTO && lowest_free() == low,
 	    "ctl: SCM_PIDFD (SO_PASSPIDFD on): EPROTO, the pidfd closed");
 	close(m);
@@ -1985,7 +1938,7 @@ test_ctl_cmsg(void)
 	close(nul);
 	low = lowest_free();
 	errno = 0;
-	tally_check(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
+	tally_check(net_switch_ctl(&sw, t, T0, &tag) == -1 &&
 	    errno == EPROTO && lowest_free() == low && no_port(&sw),
 	    "ctl: ADD and a pidfd (MSG_CTRUNC): EPROTO, what came closed");
 	close(m);
@@ -2430,20 +2383,20 @@ test_tap_ctl(void)
 	}
 	r = rec(NET_SWITCH_CTL_ADD_TAP, 8, FREE, FREE);
 	tally_check(net_switch_ctl_send(m, &r, fd) == 0 &&
-	    net_switch_ctl(&sw, t, T0, &link, &tag) == 0 && tag == 8 &&
+	    net_switch_ctl(&sw, t, T0, &tag) == 0 && tag == 8 &&
 	    sw.port[slot_of(&sw, 8)].tap, "tap ctl: ADD_TAP: the tap a port");
 	close(fd);
 	r = rec(NET_SWITCH_CTL_ADD_TAP, 9, FREE, FREE);
 	(void)net_switch_ctl_send(m, &r, sv[0]);
 	free1 = lowest_free();
 	errno = 0;
-	tally_check(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
+	tally_check(net_switch_ctl(&sw, t, T0, &tag) == -1 &&
 	    errno == EINVAL && lowest_free() == free1 && slot_of(&sw, 9) == -1,
 	    "tap ctl: ADD_TAP of a socket: EINVAL, the fd that came closed");
 	r = rec(NET_SWITCH_CTL_ADD_TAP, 9, FREE, FREE);
 	(void)net_switch_ctl_send(m, &r, -1);
 	errno = 0;
-	tally_check(net_switch_ctl(&sw, t, T0, &link, &tag) == -1 &&
+	tally_check(net_switch_ctl(&sw, t, T0, &tag) == -1 &&
 	    errno == EPROTO, "tap ctl: ADD_TAP with no fd: EPROTO");
 	close(sv[0]);
 	close(sv[1]);
@@ -2497,7 +2450,6 @@ main(void)
 	test_ctl_ok();
 	test_ctl_add_del();
 	test_ctl_proto();
-	test_ctl_link();
 	test_ctl_narrow();
 	test_ctl_cmsg();
 	test_ctl_send();

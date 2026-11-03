@@ -641,7 +641,7 @@ main(void)
 		/* Every device, the bus, the most vcpus: in the 4K. */
 		used = acpi_build(buf, LEN, BASE, ACPI_DEV_CONSOLE |
 		    ACPI_DEV_DISK | ACPI_DEV_FS | ACPI_DEV_BALLOON |
-		    ACPI_DEV_NET | ACPI_DEV_UPLINK | ACPI_DEV_GPU |
+		    ACPI_DEV_NET | ACPI_DEV_GPU |
 		    ACPI_DEV_PCI, VMM_NVCPU_MAX, PCI_MEM64_END, NULL, 0);
 		dsdt = chain(buf, NULL, &madt);
 		tally_check(used > 0 && used <= LEN && dsdt != NULL &&
@@ -666,7 +666,7 @@ main(void)
 
 			used = acpi_build(buf, LEN, BASE, ACPI_DEV_CONSOLE |
 			    ACPI_DEV_DISK | ACPI_DEV_FS | ACPI_DEV_BALLOON |
-			    ACPI_DEV_NET | ACPI_DEV_UPLINK |
+			    ACPI_DEV_NET |
 			    ACPI_DEV_GPU_SLOTS | ACPI_DEV_PCI, VMM_NVCPU_MAX,
 			    PCI_MEM64_END, NULL, 0);
 			dsdt = chain(buf, NULL, NULL);

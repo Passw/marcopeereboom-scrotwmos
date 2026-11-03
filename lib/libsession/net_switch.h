@@ -331,12 +331,7 @@ void	net_switch_close(struct net_switch *sw);
 
 #define NET_SWITCH_CTL_ADD	1	/* the port's fd in SCM_RIGHTS */
 #define NET_SWITCH_CTL_DEL	2	/* no fd; rate and burst 0 */
-/*
- * The uplink's carrier: no fd, tag 0, rate and burst 0.  Not the
- * switch's: net_switch_ctl hands it back.
- */
-#define NET_SWITCH_CTL_LINK_DOWN 3
-#define NET_SWITCH_CTL_LINK_UP	4
+/* 3 and 4 are not used. */
 /* A container's tap (stage 5): an ADD, its fd a tap's. */
 #define NET_SWITCH_CTL_ADD_TAP	5
 
@@ -381,8 +376,8 @@ int	net_switch_ctl_send(int ctl, const struct net_switch_ctl *rec, int fd);
 /*
  * The trunk's receiver: take one record from ctl and apply it -- one a
  * call, so the caller's lock is held for one; poll is level-triggered
- * and brings the next.  0 when a port was added or deleted, or a LINK
- * taken: *link 1 for up, 0 for down; else -1.  -1 with errno:
+ * and brings the next.  0 when a port was added or deleted; else -1.
+ * -1 with errno:
  *   EAGAIN		none waiting.
  *   EINVAL, EEXIST,
  *   ENOSPC, ENOENT	the switch refused the port (port_add, port_del);
@@ -391,9 +386,9 @@ int	net_switch_ctl_send(int ctl, const struct net_switch_ctl *rec, int fd);
  *			empty record among them), a truncated control
  *			message (a descriptor the kernel could not install,
  *			EMFILE, among them), an unknown op, a tag outside
- *			BUS_NET_TAG_MIN..MAX (a LINK's 0), the wrong
- *			descriptors for the op, rate or burst on DEL or a
- *			LINK, a control message other than SCM_RIGHTS.
+ *			BUS_NET_TAG_MIN..MAX, the wrong descriptors for the
+ *			op, rate or burst on DEL, a control message other
+ *			than SCM_RIGHTS.
  *			Every descriptor it carried is closed.  Stop.
  *   ENOTCONN		the monitor closed its end: EOF, told from an
  *			empty record by the socket (poll, FIONREAD); an
@@ -403,7 +398,7 @@ int	net_switch_ctl_send(int ctl, const struct net_switch_ctl *rec, int fd);
  * *tag is the record's tag when one was read, else 0.
  */
 int	net_switch_ctl(struct net_switch *sw, int ctl, uint64_t now,
-	    int *link, uint32_t *tag);
+	    uint32_t *tag);
 
 /*
  * Fill pfd with NET_SWITCH_PORTS entries, in slot order.  A live port

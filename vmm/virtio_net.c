@@ -26,19 +26,14 @@
  * device is the trunk (swm-vmm -T, the net VM's own): the backend is the
  * switch (lib/libsession/net_switch.c), every port's switch end, and the
  * descriptor is the control socket the monitor sends ports on.  The net
- * VM has a second device, its uplink (vnet_uplink): a raw packet socket
- * on a link the monitor moved into a netns of its own.  We shuttle
- * opaque Ethernet frames across each.  The device offers one
- * feature of its own, MAC -- and the uplink a second, STATUS, its
- * carrier -- plus the VERSION_1 high-word bit: no checksum
- * offload, no GSO, no mergeable rx buffers, no control queue.  Under
- * VERSION_1 every frame on both queues is prefixed by a 12-byte
- * virtio_net_hdr whose only live field is num_buffers, which is 1 -- one
- * frame is always one chain.  So the guest fills no checksum and is
- * handed none to fill: the uplink's socket gives each frame the kernel's
- * own header (PACKET_VNET_HDR), and a frame whose checksum is still to be
- * filled, as one a host bridge forwards from a VM beside this box, is
- * completed here (rx_csum) before the guest sees it.
+ * VM's uplink is no device of ours: its NICs are passed to it whole
+ * (vfio.c).  We shuttle opaque Ethernet frames across it.  The device
+ * offers one feature of its own, MAC, plus the VERSION_1 high-word bit:
+ * no checksum offload, no GSO, no mergeable rx buffers, no control
+ * queue.  Under VERSION_1 every frame on both queues is prefixed by a
+ * 12-byte virtio_net_hdr whose only live field is num_buffers, which is
+ * 1 -- one frame is always one chain.  So the guest fills no checksum and
+ * is handed none to fill.
  *
  * No copy: a frame moves once, by the kernel, between the tap and the
  * guest's own buffers.  A posted rx chain, past its header and at most
@@ -115,7 +110,6 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 
-#include <linux/if_packet.h>
 #include <linux/virtio_net.h>
 
 #include <endian.h>
@@ -192,20 +186,15 @@ vnet_mac_plan(uint32_t addr, int trunk, uint8_t *mac)
 }
 
 /*
- * What a device's descriptor is: a tap or a switch port's client end; the
- * trunk's control socket, the switch its backend; or the net VM's uplink,
- * a packet socket on a link of its own netns.
+ * What the device's descriptor is: a tap or a switch port's client end;
+ * or the trunk's control socket, the switch its backend.
  */
 #define VNET_TAP	0
 #define VNET_TRUNK	1
-#define VNET_UPLINK	2
 
 /*
- * One device: device 0 is every guest's, a tap, a port or the trunk;
- * device 1 is the net VM's uplink.  Each has its own window, line, io
- * thread and mutex.  One thing crosses: device 0's thread, taking the
- * monitor's LINK, stores device 1's link_want and writes its wake pipe
- * (ctl_take) -- so vnet_stop joins device 0 before it closes device 1's.
+ * The device, every guest's: a tap, a port or the trunk, with its window,
+ * line, io thread and mutex.
  */
 struct vnet {
 	struct vm		*vm;
@@ -225,21 +214,12 @@ struct vnet {
 	struct txpend		txp;
 	int			rx_armed;	/* the io thread polls POLLIN */
 	int			rx_runt_said;	/* runt rx buffer: said */
-	int			kind;		/* VNET_TAP, _TRUNK, _UPLINK */
+	int			kind;		/* VNET_TAP, _TRUNK */
 	struct net_switch	sw;		/* the trunk's ports */
 	uint8_t			 mac[VNET_CFG_MAC_LEN];
-	/*
-	 * The uplink's carrier: link its status byte, 0 or
-	 * VNET_S_LINK_UP; the config generation cfg_gen; and link_want
-	 * what device 0's thread took from the monitor, -1 for none,
-	 * applied on this device's thread.
-	 */
-	uint8_t			 link;
-	uint32_t		 cfg_gen;
-	int			 link_want;
 };
 
-static struct vnet vnets[2] = {
+static struct vnet vnets[1] = {
 	{
 		.name = "virtio-net",
 		.say = "net",
@@ -249,34 +229,7 @@ static struct vnet vnets[2] = {
 		.tap_fd = -1,
 		.wake = { -1, -1 },
 	},
-	{
-		.name = "virtio-net uplink",
-		.say = "net: uplink",
-		.base = VUPL_MMIO_BASE,
-		.t.irq = VUPL_IRQ,
-		.mtx = PTHREAD_MUTEX_INITIALIZER,
-		.tap_fd = -1,
-		.wake = { -1, -1 },
-	},
 };
-
-/*
- * The uplink's carrier as device 0's thread took it (link_want), on the
- * uplink's own thread under its mutex: a change is its status, the next
- * config generation and a config interrupt.
- */
-static void
-link_apply(struct vm *vm, struct vnet *d)
-{
-	int	w;
-
-	if ((w = __atomic_exchange_n(&d->link_want, -1, __ATOMIC_SEQ_CST)) ==
-	    -1 || w == d->link)
-		return;
-	d->link = w;
-	d->cfg_gen++;
-	vmmio_fire(vm, &d->t, INT_CONFIG);
-}
 
 /* Tell the io thread to recompute what it waits for. */
 static void
@@ -355,58 +308,14 @@ hdr_put(const struct vq_seg *segs, uint32_t n)
 }
 
 /*
- * The uplink's frame, cnt segments of fr and len bytes long, as the
- * guest may read it: its checksum filled when h says it is still to be,
- * at csum_offset past csum_start, over the bytes from csum_start, the
- * field holding the pseudo-header's sum, as a NIC does it.  A frame the
- * kernel cut for segmentation, or a range past the frame: -1, dropped.
- */
-static int
-rx_csum(const struct iovec *fr, uint32_t cnt, uint32_t len,
-    const struct virtio_net_hdr *h)
-{
-	uint32_t	 i, j, off = 0, start, at, sum = 0;
-	uint8_t		*p;
-
-	if (h->gso_type != VIRTIO_NET_HDR_GSO_NONE)
-		return (-1);
-	if (!(h->flags & VIRTIO_NET_HDR_F_NEEDS_CSUM))
-		return (0);
-	start = le16toh(h->csum_start);
-	at = start + le16toh(h->csum_offset);
-	if (at + 2 > len || start >= len)
-		return (-1);
-	for (i = 0; i < cnt && off < len; i++) {
-		p = fr[i].iov_base;
-		for (j = 0; j < fr[i].iov_len && off < len; j++, off++)
-			if (off >= start)
-				sum += (off - start) & 1 ? p[j] :
-				    (uint32_t)p[j] << 8;
-	}
-	while (sum >> 16)
-		sum = (sum & 0xffff) + (sum >> 16);
-	sum = ~sum;
-	for (i = 0, off = 0; i < cnt && off <= at + 1; i++) {
-		p = fr[i].iov_base;
-		for (j = 0; j < fr[i].iov_len && off <= at + 1; j++, off++)
-			if (off >= at)
-				p[j] = off == at ? (uint8_t)(sum >> 8) :
-				    (uint8_t)sum;
-	}
-	return (0);
-}
-
-/*
  * Host to guest, on the io thread: read frames from the tap straight
  * into the posted rx chains, one a chain, while chains and frames last
  * -- at most a ring's worth a pass -- then raise one interrupt for them.
  * A chain whose descriptors lie wedges the device.  A runt chain returns
  * empty and unread: the frame waits for the next.  A frame the chain
  * cannot hold reaches the sink byte and is dropped, its chain returned
- * empty.  EOF or an error but EAGAIN and EINTR is a dead link -- on the
- * uplink, a packet socket, only EBADF is: its error (a link down) comes
- * back once from a read and is cleared, and the chain stays posted.
- * On the trunk, ports is the poll the switch asked for, and
+ * empty.  EOF or an error but EAGAIN and EINTR is a dead link.  On the
+ * trunk, ports is the poll the switch asked for, and
  * net_switch_up reads the frames: 0 is none left, and -1 (the kernel
  * could not write the chain) returns the chain empty.  Mutex held.
  */
@@ -415,14 +324,13 @@ rx_fill(struct vm *vm, struct vnet *d, struct pollfd *ports)
 {
 	struct vq	*q = &d->q[VNET_RXQ];
 	struct vq_seg	 segs[VNET_NSEGS];
-	struct iovec	 iov[VNET_NSEGS + 2], *fr = iov + 1;
-	struct virtio_net_hdr vh;
+	struct iovec	 fr[VNET_NSEGS + 1];
 	uint64_t	 room;
 	uint32_t	 i, n, cnt, k, len, min;
 	uint16_t	 head;
 	uint8_t		 sink;
 	ssize_t		 nr;
-	int		 rv, irq = 0, up = d->kind == VNET_UPLINK;
+	int		 rv, irq = 0;
 
 	min = d->kind == VNET_TRUNK ? NET_SWITCH_TRUNK_MAX : VNET_RX_FRAME_MIN;
 
@@ -455,28 +363,18 @@ rx_fill(struct vm *vm, struct vnet *d, struct pollfd *ports)
 			} else {
 				fr[cnt].iov_base = &sink;
 				fr[cnt].iov_len = sizeof(sink);
-				iov[0].iov_base = &vh;
-				iov[0].iov_len = sizeof(vh);
-				nr = up ? readv(d->tap_fd, iov, (int)cnt + 2) :
-				    readv(d->tap_fd, fr, (int)cnt + 1);
+				nr = readv(d->tap_fd, fr, (int)cnt + 1);
 				/* Nothing to read: the chain stays posted. */
 				if (nr < 0 &&
 				    (errno == EAGAIN || errno == EINTR))
-					break;
-				/* The uplink's error, taken: the same. */
-				if (nr < 0 && d->kind == VNET_UPLINK &&
-				    errno != EBADF)
 					break;
 				if (nr <= 0) {
 					tap_gone(vm, d, VMM_HALT_PEER);
 					break;
 				}
-				if (up)
-					nr -= (ssize_t)sizeof(vh);
 			}
 			if (nr > 0 && (uint64_t)nr <= room - VNET_HDR_LEN &&
-			    nr <= VNET_FRAME_MAX &&
-			    (!up || rx_csum(fr, cnt, (uint32_t)nr, &vh) == 0)) {
+			    nr <= VNET_FRAME_MAX) {
 				hdr_put(segs, n);
 				len = VNET_HDR_LEN + (uint32_t)nr;
 			}
@@ -501,7 +399,7 @@ rx_fill(struct vm *vm, struct vnet *d, struct pollfd *ports)
  * keep the frame past the 12-byte header as an iovec over guest RAM.
  * Returns 0 with the frame taken, 1 when the chain is malformed
  * (shorter than the header and an ethernet header, or a frame larger
- * than the wire allows; on the uplink, tagged) -- drop it, its buffer is
+ * than the wire allows) -- drop it, its buffer is
  * still returned -- and -1 when the chain lies.  A tap refuses a frame
  * shorter than an ethernet header with EINVAL; sent, it would read as a
  * dead link and pull the guest's own cable.
@@ -532,14 +430,6 @@ tx_take(struct vm *vm, struct vnet *d, const struct vq *q, uint16_t head)
 		return (1);
 	d->txp.iovcnt = (int)vq_iov(segs, n, VNET_HDR_LEN,
 	    total - VNET_HDR_LEN, d->txp.iov);
-	/*
-	 * The uplink is an untagged LAN: a tagged frame from the net VM
-	 * would reach VLANs a switch port past it carries, the machine's
-	 * LAN or not.  Dropped, as a malformed one.
-	 */
-	if (d->kind == VNET_UPLINK &&
-	    net_frame_tagged(d->txp.iov, d->txp.iovcnt, NET_SWITCH_MACS))
-		return (1);
 	return (0);
 }
 
@@ -551,16 +441,12 @@ tx_take(struct vm *vm, struct vnet *d, const struct vq *q, uint16_t head)
  * and treat the frame as gone so its buffer is reclaimed.  A tap write
  * is one frame, all or nothing -- a non-negative return took it.  The
  * trunk's frame goes to the switch, which never blocks and never fails
- * (net_switch_down), so it never parks.  On the uplink a frame the link
- * cannot take -- a link down or gone, a queue full, a frame past its MTU
- * -- is lost alone, as on a wire; the link lives.
+ * (net_switch_down), so it never parks.
  */
 static int
 tx_write(struct vnet *d)
 {
-	struct virtio_net_hdr	vh;
-	struct iovec		v[VNET_NSEGS + 1];
-	ssize_t			nw;
+	ssize_t	nw;
 
 	if (d->kind == VNET_TRUNK) {
 		net_switch_down(&d->sw, d->txp.iov, d->txp.iovcnt);
@@ -569,22 +455,11 @@ tx_write(struct vnet *d)
 	/* Down, or judged dead and not yet closed: the frame vanishes. */
 	if (d->tap_fd == -1 || d->tap_err)
 		return (1);
-	if (d->kind == VNET_UPLINK) {
-		/* The socket's header: nothing to offload. */
-		memset(&vh, 0, sizeof(vh));
-		v[0].iov_base = &vh;
-		v[0].iov_len = sizeof(vh);
-		memcpy(v + 1, d->txp.iov, (size_t)d->txp.iovcnt * sizeof(v[0]));
-		nw = writev(d->tap_fd, v, d->txp.iovcnt + 1);
-	} else
-		nw = writev(d->tap_fd, d->txp.iov, d->txp.iovcnt);
+	nw = writev(d->tap_fd, d->txp.iov, d->txp.iovcnt);
 	if (nw >= 0)
 		return (1);
 	if (errno == EAGAIN || errno == EINTR)
 		return (0);
-	if (d->kind == VNET_UPLINK && (errno == ENETDOWN || errno == ENXIO ||
-	    errno == ENOBUFS || errno == EMSGSIZE))
-		return (1);
 	d->tap_err = 1;
 	io_wake(d);
 	return (1);
@@ -650,8 +525,7 @@ tx_drain(struct vm *vm, struct vnet *d)
  * negotiated the transport forgets; a parked tx frame goes with the
  * ring that held it -- a reset is a full teardown, and a stale frame
  * across it is meaningless (the guest's stack will retransmit).  The
- * line goes down with the isr; the uplink's carrier and its config
- * generation are the device's, and stay.  Mutex held.
+ * line goes down with the isr.  Mutex held.
  */
 static void
 reset(void *dev)
@@ -664,14 +538,12 @@ reset(void *dev)
 	io_wake(d);
 }
 
-/* The config generation is the device's; the rest the transport's. */
+/* The transport's registers; the config generation 0, the MAC fixed. */
 static uint32_t
 mmio_read(void *dev, uint64_t off)
 {
 	const struct vnet	*d = dev;
 
-	if (off == R_CONFIG_GEN)
-		return (d->cfg_gen);
 	return (vmmio_read(&d->t, off));
 }
 
@@ -706,8 +578,7 @@ notify(struct vm *vm, void *dev, uint32_t q)
 /*
  * Config space (offsets from R_CONFIG), read at natural width: the
  * driver reads mac[6] a byte at a time.  It is read-only -- the guest
- * does not set its own MAC here -- so writes vanish.  The uplink's
- * status is the u16 at 6, its high byte zero; other bytes past the MAC
+ * does not set its own MAC here -- so writes vanish.  Bytes past the MAC
  * read as zero; a read wider than the field returns what overlaps
  * it and zero beyond, never a byte from outside the image.
  */
@@ -726,8 +597,6 @@ cfg_access(void *dev, uint64_t c, uint32_t len, uint8_t *data,
 		off = c + i;
 		if (off < VNET_CFG_MAC_LEN)
 			data[i] = d->mac[off];
-		else if (d->kind == VNET_UPLINK && off == VNET_CFG_STATUS)
-			data[i] = d->link;
 	}
 }
 
@@ -772,7 +641,7 @@ io_drain_wake(struct vnet *d)
 
 /*
  * One record on the trunk's control socket, from the monitor
- * (net_switch_ctl): a port added or deleted, or the uplink's carrier.
+ * (net_switch_ctl): a port added or deleted.
  * A port the switch refuses is logged, as there is no reply.  The
  * monitor gone ends the link, and tap_gone halts the trunk as a peer's
  * hang-up; a record the two binaries disagree on, or any other failure,
@@ -784,17 +653,9 @@ static void
 ctl_take(struct vm *vm, struct vnet *d)
 {
 	uint32_t	tag;
-	int		link;
 
-	if (net_switch_ctl(&d->sw, d->tap_fd, vmm_now_ns(), &link, &tag) == 0) {
-		/* The uplink's carrier: to its own thread, which applies it. */
-		if (link != -1 && vnets[1].enabled) {
-			__atomic_store_n(&vnets[1].link_want,
-			    link ? VNET_S_LINK_UP : 0, __ATOMIC_SEQ_CST);
-			io_wake(&vnets[1]);
-		}
+	if (net_switch_ctl(&d->sw, d->tap_fd, vmm_now_ns(), &tag) == 0)
 		return;
-	}
 	switch (errno) {
 	case EAGAIN:
 		return;
@@ -823,23 +684,16 @@ ctl_take(struct vm *vm, struct vnet *d)
  * posted when the io thread last looked, frames ahead of a hang-up are
  * read before it; otherwise a hang-up drops what the tap still held, as
  * the link goes down.  The trunk's control socket is always asked for
- * POLLIN, and a record ahead of the EOF is read before it.  The uplink's
- * POLLERR is its link gone down: a read takes the error, which comes
- * before any frame, and clears it -- were a frame there instead, it is
- * lost -- and the link lives.
+ * POLLIN, and a record ahead of the EOF is read before it.
  */
 static void
 io_tap(struct vm *vm, struct vnet *d, const struct pollfd *pfd)
 {
-	uint8_t	b;
-
 	pthread_mutex_lock(&d->mtx);
 	if ((pfd->revents & POLLIN) && d->kind == VNET_TRUNK)
 		ctl_take(vm, d);
 	else if (pfd->revents & POLLIN)
 		rx_fill(vm, d, NULL);
-	else if ((pfd->revents & POLLERR) && d->kind == VNET_UPLINK)
-		(void)read(d->tap_fd, &b, sizeof(b));
 	else if (pfd->revents & (POLLHUP | POLLERR | POLLNVAL))
 		tap_gone(vm, d, VMM_HALT_PEER);
 	if (d->tap_fd != -1 && (pfd->revents & POLLOUT))
@@ -898,8 +752,6 @@ io_thread(void *arg)
 			pthread_mutex_unlock(&d->mtx);
 			continue;	/* tap_fd is -1 now: the next pass ends */
 		}
-		if (d->kind == VNET_UPLINK)
-			link_apply(vm, d);
 		pfd[1].fd = d->tap_fd;
 		pfd[1].events = 0;
 		/* Armed, an rx notify need not wake us: POLLIN is set. */
@@ -946,9 +798,7 @@ io_thread(void *arg)
  * write under the mutex would stall the vcpu.  The VMM holds the file
  * description's only descriptor -- the monitor closes its own after the
  * launch -- so nothing else can clear O_NONBLOCK.  The check here is the
- * coarse gate, not that guarantee.  (The uplink is the exception: the
- * monitor keeps a copy of it for the next trunk, and never reads or
- * changes it; vnet_uplink.)
+ * coarse gate, not that guarantee.
  */
 int
 vnet_check_fd(int fd)
@@ -996,9 +846,8 @@ dev_start(struct vm *vm, struct vnet *d, int fd)
 	d->t.name = d->name;
 	d->t.id = VMMIO_ID_NET;
 	d->t.vendor = VNET_VENDOR;
-	/* MAC, and on the uplink STATUS: each may be taken or left. */
-	d->t.features = VNET_F_MAC |
-	    (d->kind == VNET_UPLINK ? VNET_F_STATUS : 0);
+	/* MAC: it may be taken or left. */
+	d->t.features = VNET_F_MAC;
 	d->t.must = 0;
 	d->t.queue_max = VNET_QUEUE_MAX;
 	d->t.nq = VNET_NQUEUES;
@@ -1050,76 +899,8 @@ vnet_start(struct vm *vm, int fd, int trunk, uint32_t addr)
 }
 
 /*
- * The net VM's uplink (-L), before the filter: a raw packet socket the
- * monitor bound to a link of a netns of its own (doc/open-questions.html
- * #open-netvm).  Its MAC is the link's, read from the socket, so no
- * argument can disagree with it; a MAC no NIC has -- zero, multicast --
- * or one of the plan's (02:00, the trunk's and every client's) is
- * refused.
- */
-int
-vnet_uplink(struct vm *vm, int fd)
-{
-	struct vnet		*d = &vnets[1];
-	struct sockaddr_ll	 sll;
-	socklen_t		 len;
-	int			 dom = -1, type = -1, one = 1;
-
-	len = sizeof(dom);
-	if (getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &dom, &len) != 0 ||
-	    dom != AF_PACKET) {
-		warnx("uplink fd %d is not a packet socket", fd);
-		return (-1);
-	}
-	len = sizeof(type);
-	if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) != 0 ||
-	    type != SOCK_RAW) {
-		warnx("uplink fd %d is not SOCK_RAW", fd);
-		return (-1);
-	}
-	memset(&sll, 0, sizeof(sll));
-	len = sizeof(sll);
-	if (getsockname(fd, (struct sockaddr *)&sll, &len) != 0 ||
-	    sll.sll_family != AF_PACKET || sll.sll_ifindex <= 0 ||
-	    sll.sll_halen != VNET_CFG_MAC_LEN) {
-		warnx("uplink fd %d is not bound to an Ethernet link", fd);
-		return (-1);
-	}
-	if (vnet_uplink_mac_ok(sll.sll_addr) != 0) {
-		warnx("uplink fd %d: its link's MAC "
-		    "%02x:%02x:%02x:%02x:%02x:%02x is refused", fd,
-		    sll.sll_addr[0], sll.sll_addr[1], sll.sll_addr[2],
-		    sll.sll_addr[3], sll.sll_addr[4], sll.sll_addr[5]);
-		return (-1);
-	}
-	/* Each frame its header, in and out: rx_csum reads it. */
-	if (setsockopt(fd, SOL_PACKET, PACKET_VNET_HDR, &one,
-	    sizeof(one)) != 0) {
-		warn("uplink fd %d: PACKET_VNET_HDR", fd);
-		return (-1);
-	}
-	memcpy(d->mac, sll.sll_addr, VNET_CFG_MAC_LEN);
-	d->kind = VNET_UPLINK;
-	/* Up before the probe, which reads it: the monitor says otherwise. */
-	d->link = VNET_S_LINK_UP;
-	d->link_want = -1;
-	return (dev_start(vm, d, fd));
-}
-
-int
-vnet_uplink_mac_ok(const uint8_t *mac)
-{
-	static const uint8_t	zero[VNET_CFG_MAC_LEN];
-
-	if (memcmp(mac, zero, sizeof(zero)) == 0 || (mac[0] & 1) != 0 ||
-	    (mac[0] == 0x02 && mac[1] == 0x00))
-		return (-1);
-	return (0);
-}
-
-/*
- * Tear the links down once the guest is gone: stop each io thread and
- * drop each tap, and the trunk's ports.
+ * Tear the link down once the guest is gone: stop the io thread and
+ * drop the tap, and the trunk's ports.
  */
 void
 vnet_stop(void)
@@ -1127,7 +908,6 @@ vnet_stop(void)
 	struct vnet	*d;
 	size_t		 i;
 
-	/* In order: device 0's thread writes device 1's wake pipe. */
 	for (i = 0; i < sizeof(vnets) / sizeof(vnets[0]); i++) {
 		d = &vnets[i];
 		if (!d->enabled)

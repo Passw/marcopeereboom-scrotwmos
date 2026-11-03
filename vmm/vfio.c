@@ -20,8 +20,7 @@
  *
  * The launcher hands the VMM the VFIO container (-C) and the devices'
  * groups (-V, once a group), all opened by root, and the PCI addresses of
- * the devices' functions (-A), as it hands the net VM its uplink; the VMM
- * opens no VFIO file by name.  vm_create made the full in-kernel irqchip,
+ * the devices' functions (-A); the VMM opens no VFIO file by name.  vm_create made the full in-kernel irqchip,
  * which INTx's resample irqfd needs (arch_vm_init), or the VMM ended
  * there.  vfio_start then, before the guest exists and in this order:
  * each group attached to the container and the type1 IOMMU set once,

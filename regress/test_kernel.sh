@@ -469,16 +469,6 @@ else
 			fail "swm-vmm refused -N $_a for the wrong reason"
 		fi
 	done
-	# The uplink (-L) is the net VM's alone (test_vnet: its socket).
-	if timeout 30 "$VMM" -L 9 -d "$OUT" -t 1 9< /dev/null < /dev/null \
-	    > "$WORK/vmm-L.log" 2>&1; then
-		fail "swm-vmm accepted -L without -T"
-	elif grep -q -- '-L needs -T' "$WORK/vmm-L.log"; then
-		pass "swm-vmm refuses -L without -T"
-	else
-		tail -2 "$WORK/vmm-L.log" | sed 's/^/    /'
-		fail "swm-vmm refused -L without -T for the wrong reason"
-	fi
 	# The clients' resolver (-D, 3c): one address, and only beside -T.
 	for _d in "9.9.9:not an address" "0.0.0.0:not an address" \
 	    "9.9.9.9:-D needs -T"; do

@@ -21,8 +21,7 @@
 # exit 1 and its line: -V without -C or -A, -C without the others, -A
 # alone; -V five times or two on one descriptor; -A with nine functions,
 # or not 0000:bb:dd.f; -V with any -G, none, nctx or venus
-# (doc/design-vfio-copyout.md, decision 4), with -T and -L (the
-# trunk takes -V, its uplink then a device it holds); a descriptor of
+# (doc/design-vfio-copyout.md, decision 4); a descriptor of
 # stdio, two options on one file, a container open read-only; -p, the
 # backup VM (doc/design-timemachine-place.md), without -f or with -G,
 # and -r, its read-only disk, without -p (with -W too) or open
@@ -39,7 +38,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=29
+PLAN=28
 
 [ $# -eq 1 ] || { echo "usage: test_vmm_args.sh swm-vmm" >&2; exit 1; }
 VMM=$1
@@ -87,8 +86,6 @@ refused "-A not 0000:bb:dd.f" "not 0000:bb:dd.f" -C 7 -V 8 -A 01:00.0
 refused "-V with -G none" "-V takes no -G" -C 7 -V 8 -A "$FN" -G none
 refused "-V with -G nctx" "-V takes no -G" -C 7 -V 8 -A "$FN" -G nctx
 refused "-V with -G venus" "-V takes no -G" -C 7 -V 8 -A "$FN" -G venus
-refused "-V with -T and -L" "-V takes no -L" \
-    -C 7 -V 8 -A "$FN" -T 9 -L 9
 refused "-C on stdio" "-C 2: stdio is not an option" -C 2 -V 8 -A "$FN"
 refused "-V on stdio" "-V 0: stdio is not an option" -C 7 -V 0 -A "$FN"
 refused "-C and -V one descriptor" "-C 7 and -V 7 name the same file" \
