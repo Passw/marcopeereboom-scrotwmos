@@ -460,8 +460,10 @@ KLIST = $(call klist,$(KOUT)/init)
 # vmlinux.symvers, what it exports, is there for the driver's conftest
 # and modpost (a stale vmlinux.o would show the driver built in); then
 # the modules, then the list with them in, and the Image is linked again.
-# A build that makes no module stops: a kernel without them draws with
-# the CPU.
+# Made again only when the config or the agent is newer: two kbuild
+# passes cost forty seconds even with nothing to do, and a make media
+# asks for guest-std five times.  A build that makes no module stops: a
+# kernel without them draws with the CPU.
 KMODS_GPU = nvidia nvidia-modeset nvidia-drm
 KMODS_COMPUTE = nvidia-uvm
 KMODS = $(KMODS_GPU) $(KMODS_COMPUTE)
@@ -473,7 +475,7 @@ KLIST_STD = $(KLIST)$(subst \n file,\nfile,$(kmod_lines))
 $(KOUT)/initramfs.list: $(KOUT)/init $(KMODDIR)/modules.gpu kernel-lists
 	@printf '$(KLIST_STD)' | cmp -s - $@ 2>/dev/null || \
 	    printf '$(KLIST_STD)' > $@
-$(KMODDIR)/modules.gpu: $(KOBJ)/guest-std/.config $(KOUT)/init kernel-modules
+$(KMODDIR)/modules.gpu: $(KOBJ)/guest-std/.config $(KOUT)/init
 	@[ -s $(KOUT)/initramfs.list ] || printf '$(KLIST)' > $(KOUT)/initramfs.list
 	@echo "kernel: building guest-std's modules: $(KMODS)"
 	@env $(KBUILD_ENV) make -C $(KSRC) O=$(KOBJ)/guest-std ARCH=$(KARCH) \
@@ -498,8 +500,7 @@ $(KMODDIR)/modules.gpu: $(KOBJ)/guest-std/.config $(KOUT)/init kernel-modules
 	    $(KMODDIR)/modules.compute; \
 	    for m in $(KMODS_GPU); do echo /lib/modules/$$r/$$m.ko; done > $@.new; \
 	    if cmp -s $@.new $@ 2>/dev/null; then rm -f $@.new; \
-	    else mv $@.new $@; fi
-kernel-modules:
+	    else mv $@.new $@; fi; touch $@
 $(KOUT)/initramfs-netvm.list: $(KOUT)/init $(KOUT)/swm-ntp kernel-lists
 	@printf '$(KLIST)file /swm-ntp $(KOUT)/swm-ntp 0755 0 0\n' | \
 	    cmp -s - $@ 2>/dev/null || \
