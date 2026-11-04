@@ -1597,6 +1597,20 @@ test_pick(void)
 	check(mon_scrub_net_settled(&box), "a NIC that goes round no cycle: "
 	    "nothing to wait on");
 
+	/* No display GPU found: its GPUs held back, its NICs still go. */
+	box_of(&box, fn, 2);
+	fn[1].cls = 0x020000;
+	box.g[1].where = GPU_NET;
+	box.box = GPU_BOX_NO_DISPLAY;
+	check(!dev_box_usable(&box, 0) && dev_box_usable(&box, 1) &&
+	    !mon_scrub_cycles(&box, 0) && mon_scrub_cycles(&box, 1) &&
+	    mon_scrub_pick(&box) == 1, "no display GPU found: a GPU goes "
+	    "nowhere, a NIC round the cycle");
+	box.g[0].hand = box.g[1].hand = GPU_HAND_READY;
+	check(gpu_name(&box, GPU_ROLE_GUEST) == -1 &&
+	    gpu_name(&box, GPU_ROLE_NET) == 1, "no display GPU found: no "
+	    "guest is named a GPU, the net VM its NIC");
+
 	box_of(&box, fn, 1);
 	check(mon_scrub_job_of(&box, 0, &j) == 0 && j.nfn == 1 &&
 	    strcmp(j.fn[0], "0000:01:00.0") == 0 && j.group == 20 &&
@@ -1853,7 +1867,7 @@ test_f9(void)
 int
 main(void)
 {
-	tally_plan(124);
+	tally_plan(126);
 	printf("the monitor's GPU hand-off:\n");
 	test_routine();
 	test_probe();

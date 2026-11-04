@@ -2736,10 +2736,8 @@ device_gpu_gate(const char *sysroot)
 	long long	 t0 = monitor_now_ms();
 	size_t		 i;
 
-	if (box->box != GPU_BOX_READ)
-		return;
 	for (i = 0; i < box->ng; i++)
-		if ((int)box->g[i].fi != box->disp &&
+		if (dev_box_usable(box, i) && (int)box->g[i].fi != box->disp &&
 		    box->fn[box->g[i].fi].held) {
 			gpu_gate(sysroot, box, i, GPU_EXPECT_STUB);
 			gpu_report_gate(box, i);
@@ -2768,15 +2766,16 @@ monitor_gpu_gate(void)
 			warnx("gpu: DMAR flags %#x: the firmware's DMA opt-in "
 			    "%s", f, (f & GPU_DMAR_OPT_IN) ? "set" : "not set");
 	}
-	for (i = 0; devs.box == GPU_BOX_READ && i < devs.ng; i++)
-		if ((int)devs.g[i].fi != devs.disp &&
+	for (i = 0; i < devs.ng; i++)
+		if (dev_box_usable(&devs, i) && (int)devs.g[i].fi != devs.disp &&
 		    devs.fn[devs.g[i].fi].held &&
 		    (code = gpu_gate_alert(&devs, i)) != 0)
 			mon_async_raise(&monitor_alerts, code,
 			    alert_gpu_obj(devs.fn[devs.g[i].fi].addr, i),
 			    NULL, (uint64_t)monitor_now_ms());
 	/* No NIC for the net VM: no network, said once (#open-devroute). */
-	if (privsep_uplink && devs.box == GPU_BOX_READ && !monitor_nics_ok()) {
+	if (privsep_uplink && (devs.box == GPU_BOX_READ ||
+	    devs.box == GPU_BOX_NO_DISPLAY) && !monitor_nics_ok()) {
 		warnx("trunk: no NIC can go to the net VM: no network");
 		mon_async_raise(&monitor_alerts, ALERT_NET_NO_NIC,
 		    ALERT_OBJ_NONE, MON_ASYNC_NAME_NONE,
@@ -2784,7 +2783,11 @@ monitor_gpu_gate(void)
 	}
 }
 
-/* Each GPU's rows said, one line a path: what it can give a VM. */
+/*
+ * Each GPU's rows said, one line a path: what it can give a VM -- the
+ * GPUs and NICs of a box read, a box with no display GPU its NICs alone
+ * (dev_box_usable).
+ */
 static void
 gpu_report_rows(const struct dev_box *box)
 {
@@ -2794,6 +2797,8 @@ gpu_report_rows(const struct dev_box *box)
 	int			 any, notrun;
 
 	for (i = 0; i < box->ng; i++) {
+		if (!dev_box_usable(box, i))
+			continue;
 		g = &box->g[i];
 		for (any = 0, p = 0; p < GPU_PATHS; p++) {
 			if ((r = g->row[p]) == NULL)
@@ -2845,10 +2850,9 @@ gpu_report(const char *sysroot, struct dev_box *box, int released)
 			warnx("gpu: %s on %s", fn[i].addr, fn[i].drv);
 	}
 	if (!found)
-		warnx("gpu: no display GPU found: nothing held, no VM gets "
+		warnx("gpu: no display GPU found: no GPU held, no VM gets "
 		    "a GPU");
-	else
-		gpu_report_rows(box);
+	gpu_report_rows(box);
 	return (held);
 }
 

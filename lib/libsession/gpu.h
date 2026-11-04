@@ -453,6 +453,13 @@ struct dev_box {
  */
 int	dev_box_read(const char *sysroot, const char *iomem,
 	    struct dev_box *box);
+/*
+ * Whether the box's device g may go to a VM at all: the box read, or, for
+ * a network function, read with no display GPU found.  That holds every
+ * GPU back, as one of them could be the display; a NIC is never the
+ * display, and the net VM is its one role.  1 or 0.
+ */
+int	dev_box_usable(const struct dev_box *box, size_t g);
 /* Each GPU's where and its row per path, on drv as now read.  Pure. */
 void	dev_box_rows(struct dev_box *box);
 /*

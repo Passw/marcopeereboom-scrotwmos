@@ -568,6 +568,13 @@ dev_box_read(const char *sysroot, const char *iomem, struct dev_box *box)
 	return (0);
 }
 
+int
+dev_box_usable(const struct dev_box *box, size_t g)
+{
+	return (box->box == GPU_BOX_READ || (box->box == GPU_BOX_NO_DISPLAY &&
+	    g < box->ng && gpu_is_net(&box->fn[box->g[g].fi])));
+}
+
 void
 dev_box_rows(struct dev_box *box)
 {
@@ -654,6 +661,10 @@ gpu_tree_named(const struct dev_box *box, const char *name,
 		pick->fell = GPU_FELL_ABSENT;
 		return;
 	}
+	if (!dev_box_usable(box, (size_t)(g - box->g))) {
+		pick->fell = GPU_FELL_NO_BOX;
+		return;
+	}
 	if (!box->fn[g->fi].held) {
 		pick->fell = GPU_FELL_NOT_HELD;
 		return;
@@ -703,11 +714,10 @@ gpu_name(const struct dev_box *box, int role)
 {
 	size_t	g;
 
-	if ((role != GPU_ROLE_GUEST && role != GPU_ROLE_NET) ||
-	    box->box != GPU_BOX_READ)
+	if (role != GPU_ROLE_GUEST && role != GPU_ROLE_NET)
 		return (-1);
 	for (g = 0; g < box->ng; g++)
-		if (box->g[g].hand == GPU_HAND_READY &&
+		if (dev_box_usable(box, g) && box->g[g].hand == GPU_HAND_READY &&
 		    gpu_is_net(&box->fn[box->g[g].fi]) == (role == GPU_ROLE_NET))
 			return ((int)g);
 	return (-1);
@@ -722,7 +732,7 @@ gpu_tree(const struct dev_box *box, const struct gpu_vm *vm,
 
 	memset(pick, 0, sizeof(*pick));
 	pick->path = GPU_NONE;
-	if (box->box != GPU_BOX_READ) {
+	if (box->box != GPU_BOX_READ && box->box != GPU_BOX_NO_DISPLAY) {
 		if (vm->gpu != NULL)
 			pick->fell = GPU_FELL_NO_BOX;
 		return;

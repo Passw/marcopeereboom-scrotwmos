@@ -543,7 +543,7 @@ mon_scrub_cycles(const struct dev_box *box, size_t g)
 	const struct dev_one	*o = &box->g[g];
 	const struct gpu_row	*r = o->row[gpu_path_slot(GPU_VFIO)];
 
-	return (box->box == GPU_BOX_READ && (int)o->fi != box->disp &&
+	return (dev_box_usable(box, g) && (int)o->fi != box->disp &&
 	    box->fn[o->fi].held && o->first == 0 && o->fails == 0 &&
 	    o->boot_fails == 0 && r != NULL && r->state == GPU_ALLOWED);
 }
@@ -571,8 +571,6 @@ mon_scrub_pick(const struct dev_box *box)
 {
 	size_t	g;
 
-	if (box->box != GPU_BOX_READ)
-		return (-1);
 	/* A guest's end first: its card is on vfio-pci until the hold. */
 	for (g = 0; g < box->ng; g++)
 		if (box->g[g].hand == GPU_HAND_ENDED)

@@ -163,8 +163,8 @@ int	mon_scrub_sleep_kills(const struct dev_box *, const char *sysroot);
 
 /*
  * Whether GPU g goes round the cycle at all: held, its gate run at boot
- * with no check failed, its VFIO row allowed, not the display GPU.  1 or
- * 0; 0 on a box not read.
+ * with no check failed, its VFIO row allowed, not the display GPU, its
+ * box usable for it (dev_box_usable).  1 or 0.
  */
 int	mon_scrub_cycles(const struct dev_box *, size_t g);
 
@@ -178,7 +178,7 @@ int	mon_scrub_net_settled(const struct dev_box *);
 /*
  * The GPU the cycle takes next: held, its gate run at boot with no check
  * failed, its VFIO row allowed, to check, or its guest ended; the first,
- * or -1.  None on a box not read.
+ * or -1.  None on a box not usable for it (mon_scrub_cycles).
  */
 int	mon_scrub_pick(const struct dev_box *);
 
