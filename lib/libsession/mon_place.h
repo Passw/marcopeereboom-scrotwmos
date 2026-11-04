@@ -265,9 +265,9 @@ int	place_rec_store(int dirfd, const char *name, const uint8_t *master,
  * The world's record of parts 1 and 2, name in storefd under master: its
  * place and F11's switch moved into a session's directory dirfd as
  * PLACE_REC under tt_master, then the world's written again with its
- * settings (F12) alone.  Written there and not yet here (a cut), the one
- * there is kept.  0 moved; 1 none to move (no record, or its settings
- * alone); -1.
+ * settings (F12) and its Wi-Fi networks (F5) alone.  Written there and
+ * not yet here (a cut), the one there is kept.  0 moved; 1 none to move
+ * (no record, or the world's alone); -1.
  */
 int	place_rec_move(int storefd, const char *name, const uint8_t *master,
 	    int dirfd, const uint8_t *tt_master);

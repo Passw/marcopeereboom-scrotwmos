@@ -1633,17 +1633,24 @@ rec_test(void)
 	tally_check(place_rec_load(bfd, PLACE_REC, ma, &got) == -1,
 	    "rec: a link planted in the directory is not followed");
 	(void)unlinkat(bfd, PLACE_REC, 0);
-	/* The world's record, a setting set, moved into b. */
+	/* The world's record, a setting and a network set, moved into b. */
 	(void)keys_tt_master(m, "b.2", mb);
 	r.settings.natural = KEYS_SET_ON;
+	memcpy(r.wifi[0].ssid, "home", 4);
+	r.wifi[0].ssid_len = 4;
+	(void)snprintf(r.wifi[0].pass, sizeof(r.wifi[0].pass), "password");
 	ok = place_rec_store(sfd, name, m, &r) == 0;
 	tally_check(ok && place_rec_move(sfd, name, m, bfd, mb) == 0 &&
 	    place_rec_load(bfd, PLACE_REC, mb, &got) == 0 &&
-	    strcmp(got.addr, r.addr) == 0 && got.settings.natural == 0,
-	    "rec: the world's place moved in, not its settings");
+	    strcmp(got.addr, r.addr) == 0 && got.settings.natural == 0 &&
+	    got.wifi[0].ssid_len == 0 && got.wifi[0].pass[0] == '\0',
+	    "rec: the world's place moved in, not its settings or networks");
 	tally_check(place_rec_load(sfd, name, m, &got) == 1 &&
-	    got.addr[0] == '\0' && got.settings.natural == KEYS_SET_ON,
-	    "rec: the world's record kept, its settings alone");
+	    got.addr[0] == '\0' && got.settings.natural == KEYS_SET_ON &&
+	    got.wifi[0].ssid_len == 4 &&
+	    strcmp(got.wifi[0].pass, "password") == 0,
+	    "rec: the world's record kept, its settings and networks alone");
+	explicit_bzero(r.wifi, sizeof(r.wifi));
 	tally_check(place_rec_move(sfd, name, m, bfd, mb) == 1 &&
 	    place_rec_load(sfd, name, m, &got) == 1 &&
 	    got.settings.natural == KEYS_SET_ON,

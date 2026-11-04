@@ -1776,11 +1776,14 @@ place_rec_move(int storefd, const char *name, const uint8_t *master,
 		return (1);
 	if (place_rec_load(storefd, name, master, &r) < 0)
 		return (-1);
+	/* The settings and the Wi-Fi networks stay the world's. */
 	memset(&s, 0, sizeof(s));
 	s.settings = r.settings;
+	memcpy(s.wifi, r.wifi, sizeof(s.wifi));
 	memset(&r.settings, 0, sizeof(r.settings));
+	explicit_bzero(r.wifi, sizeof(r.wifi));
 	if (memcmp(&r, &zero, sizeof(r)) == 0)
-		rc = 1;		/* the settings alone: moved before */
+		rc = 1;		/* the world's alone: moved before */
 	/* Written before a cut that left the old one: it is kept. */
 	else if (faccessat(dirfd, PLACE_REC, F_OK, AT_SYMLINK_NOFOLLOW) ==
 	    0 || (rc = place_rec_store(dirfd, PLACE_REC, tt_master, &r)) == 0)
