@@ -153,10 +153,10 @@ net_wifi_scan_parse(const char *text, struct bus_net_wifi_scan *ws)
 	uint64_t		 i;
 
 	memset(ws, 0, sizeof(*ws));
-	if (strncmp(text, SCAN_HEADER, strlen(SCAN_HEADER)) != 0 ||
-	    (s = strchr(text, '\n')) == NULL)
-		return (strncmp(text, SCAN_HEADER, strlen(SCAN_HEADER)) == 0 ?
-		    0 : -1);
+	if (strncmp(text, SCAN_HEADER, strlen(SCAN_HEADER)) != 0)
+		return (-1);
+	if ((s = strchr(text, '\n')) == NULL)
+		return (0);	/* the header alone: none seen */
 	for (s++; *s != '\0'; s = *e != '\0' ? e + 1 : e) {
 		if ((e = strchr(s, '\n')) == NULL)
 			e = s + strlen(s);
