@@ -1763,10 +1763,10 @@ main(int argc, char *argv[])
 	    NULL }, (const char *[]){ "monitor: points: this hour's is there",
 	    "the copy child died", "copied, whole",
 	    "its base read back whole first", NULL });
-	/* pulled: while the job runs; the next boot's copy a delta. */
+	/* pulled: as the copy begins; the next boot's copy a delta. */
 	boot(5, WORLD, pass1, "session ab: launched", 0, (const char *[]){
 	    "--place-slow", "--until", "monitor: place: a copy begins",
-	    "--until", "session place.backup: kernel", "--unplug", "--until", "the place's disk was pulled", "--until",
+	    "--unplug", "--until", "the place's disk was pulled", "--until",
 	    "session vm3: launched", "--key", "meta_l shift f6", "--until",
 	    F6_SPAWNED, "--powerdown", NULL }, (const char *[]){
 	    "monitor: points: a point taken", "qemu_console: the place pulled",
@@ -1780,10 +1780,10 @@ main(int argc, char *argv[])
 	    "monitor: place: copied, its base read back whole first",
 	    NULL }, (const char *[]){ "monitor: place: copied, whole",
 	    "the copy child died", NULL });
-	/* powercut: while the job runs; the next boot the same. */
+	/* powercut: as the copy begins; the next boot the same. */
 	boot(7, WORLD, pass1, "session ab: launched", 0, (const char *[]){
 	    "--place-slow", "--until", "monitor: place: a copy begins",
-	    "--until", "session place.backup: kernel", "--cut", NULL },
+	    "--cut", NULL },
 	    (const char *[]){ "monitor: points: a point taken",
 	    "qemu_console: the power cut", NULL }, (const char *[]){
 	    "monitor: place: copied", NULL });

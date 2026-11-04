@@ -75,8 +75,10 @@
  * controller of its own: a backup place (doc/design-timemachine-place.md),
  * there from the boot, so the box authorizes it in its boot window.
  * --place-out: its controller there, the disk not in until a --plug.
- * --place-slow: the place's disk throttled to 256 KB/s (qemu's own drive
- * throttling), so a copy to it runs long enough to be cut or pulled.
+ * --place-slow: the place's disk throttled to 32 KB/s (qemu's own drive
+ * throttling), so a copy to it, a boot's delta of a MiB or so, runs
+ * half a minute: long enough for a pull, which the guest sees some six
+ * seconds after it is asked, or a cut to land inside it.
  *
  * --plug, --unplug: the place's disk put in (QMP device_add) or pulled
  * (device_del) as a hand does on metal, the kernel told by a hot-plug.
@@ -1229,7 +1231,7 @@ main(int argc, char **argv)
 	if (place != NULL) {
 		if (snprintf(placebuf, sizeof(placebuf),
 		    "file=%s,format=raw,if=none,id=place%s", place,
-		    place_slow ? ",throttling.bps-total=262144" : "") >=
+		    place_slow ? ",throttling.bps-total=32768" : "") >=
 		    (int)sizeof(placebuf))
 			errx(2, "place path too long");
 		qadd(qargv, &qn, (char *)"-drive");
