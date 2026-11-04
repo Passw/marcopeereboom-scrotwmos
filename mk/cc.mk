@@ -23,7 +23,7 @@
 # TREE_FLAGS, together TREE_CFLAGS; a vendored file is -w and TREE_BASE,
 # the level and TREE_FLAGS.  BUILDDIR is absolute: a dependency file
 # (-MMD) names its target as make names it, from the directory or from
-# the top.  MK is what an object is remade after.  PKG_CONFIG is the
+# the top.  PKG_CONFIG is the
 # pkg-config a build asks about a library: the host's, or with DOM0 set
 # (the top Makefile's musl build passes it) the dom0's, which answers
 # from that dom0's prefixes first, its wlroots, then the prefix, and from
@@ -31,7 +31,6 @@
 # from the including Makefile's directory.
 #
 TOP := $(patsubst %/mk/cc.mk,%,$(lastword $(MAKEFILE_LIST)))
-MK = Makefile $(TOP)/mk/cc.mk
 CC ?= cc
 ifeq ($(origin CFLAGS),command line)
 $(error CFLAGS: set it in the environment, not on the command line)
@@ -54,3 +53,29 @@ HOST_PC_PATH := $(shell pkg-config --variable=pc_path pkg-config 2>/dev/null)
 dom0_pkg = PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR=$(1)/wlr-pixman/prefix/lib/pkgconfig:$(1)/prefix/lib/pkgconfig:$(1)/prefix/share/pkgconfig:$(HOST_PC_PATH) pkg-config
 PKG_CONFIG = $(if $(DOM0),$(call dom0_pkg,$(DOM0)),pkg-config)
 include $(TOP)/mk/jobs.mk
+
+# A target made again only when a prerequisite is newer or the command
+# that makes it changed: its rule names FORCE among its prerequisites,
+# its recipe is $(call if_changed,NAME) with the command in cmd_NAME, and
+# the command that made it is kept beside it in $@.cmd.  An edit to a
+# Makefile remakes nothing unless it changes a target's command; a flag
+# changed remakes exactly the targets it is passed to.  When neither
+# changed the recipe is empty: no shell runs, and the target, untouched,
+# remakes nothing after it.
+.PHONY: FORCE
+FORCE:
+.DEFAULT_GOAL :=
+# A variable that is a command's output (pkg-config's), run the first time
+# it is used and kept: VAR = $(call once,VAR,command).  Not at each
+# command's expansion, and not in a make that never uses it.
+once = $(eval $(1) := $$(shell $(2)))$($(1))
+# The two commands compared whole, as strings: an argument moved or said
+# twice is a change.
+cmd_kept = $(strip $(file <$@.cmd))
+cmd_now = $(strip $(cmd_$(1)))
+cmd_changed = $(subst $(cmd_kept),,$(call cmd_now,$(1)))$(subst \
+	$(call cmd_now,$(1)),,$(cmd_kept))
+cmd_quote = '$(subst ','\'',$(1))'
+if_changed = $(if $(strip $(filter-out FORCE,$?) \
+	$(call cmd_changed,$(1))),@printf '%s\n' $(call cmd_quote,$(cmd_$(1))); \
+	{ $(cmd_$(1)); } && printf '%s\n' $(call cmd_quote,$(cmd_$(1))) > $@.cmd)

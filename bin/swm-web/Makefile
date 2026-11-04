@@ -2,12 +2,14 @@ include ../../mk/cc.mk
 CFLAGS +=	$(TREE_CFLAGS)
 # asprintf(3) behind ALLOCSTR in swm_internal.h; see lib/libswm/Makefile.
 CFLAGS +=	-D_GNU_SOURCE
-# The release: release/VERSION, the one place it is set.
-CFLAGS +=	-DSWM_VERSION=\"$(shell cat ../../release/VERSION)\"
+# The release where it is said, main.c's alone: release/VERSION, the one
+# place it is set.
+VERSION_FLAGS :=	-DSWM_VERSION=\"$(shell cat ../../release/VERSION)\"
 
 B =		$(BUILDDIR)/bin/swm-web
 LDFLAGS +=	-L$(BUILDDIR)/lib/libswm -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections
-LDLIBS +=	-lswm -lcompat -lwebsockets -lutil $(shell pkg-config --libs xkbcommon)
+XKB_LIBS =	$(call once,XKB_LIBS,pkg-config --libs xkbcommon)
+LDLIBS +=	-lswm -lcompat -lwebsockets -lutil $(XKB_LIBS)
 
 PROG =		$(B)/swm-web
 
@@ -31,8 +33,9 @@ FIT_JS_SHA =	10f3194c5f17c1786fb7d5db865c1ec8539b6736a318063fd38bdaaf7c46848f
 
 all: $(PROG) $(B)/www/.synced
 
-$(PROG): $(OBJS) $(BUILDDIR)/lib/libswm/libswm.a
-	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LDLIBS)
+cmd_ld = $(CC) $(LDFLAGS) -o $@ $(OBJS) $(LDLIBS)
+$(PROG): $(OBJS) $(BUILDDIR)/lib/libswm/libswm.a $(BUILDDIR)/lib/libcompat/libcompat.a FORCE
+	$(call if_changed,ld)
 
 # swm-web serves dirname(argv[0])/www; a copy beside the binary, made
 # again when a file under www changes.
@@ -43,8 +46,10 @@ $(B)/www/.synced: $(shell find www -type f) | $(B)
 
 DEPS =		$(OBJS:.o=.d)
 
-$(B)/%.o: %.c ../../release/VERSION $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+$(B)/main.o: CFLAGS += $(VERSION_FLAGS)
+cmd_cc = $(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+$(B)/%.o: %.c FORCE | $(B)
+	$(call if_changed,cc)
 
 -include $(DEPS)
 
@@ -70,7 +75,7 @@ $(VENDOR):
 	mkdir -p $(VENDOR)
 
 clean:
-	rm -f $(OBJS) $(DEPS) $(PROG)
+	rm -f $(OBJS) $(DEPS) $(PROG) $(OBJS:=.cmd) $(PROG).cmd
 	rm -rf $(B)/www
 
 .PHONY: all clean deps

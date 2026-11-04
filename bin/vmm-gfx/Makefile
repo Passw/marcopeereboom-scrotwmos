@@ -41,8 +41,10 @@ MESA_VER :=	$(shell awk '$$1 == "mesa" { print $$2 }' ../swm-wl/upstream)
 MESA_INC =	$(DOM0)/src/mesa-$(MESA_VER)/include
 DOM0_PKG =	PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR=$(L)/pkgconfig:$(DOM0_PREFIX)/share/pkgconfig:$(HOST_PC_PATH) pkg-config
 
-CFLAGS +=	$(TREE_CFLAGS) -fPIE -D_GNU_SOURCE \
-		$(shell $(DOM0_PKG) --cflags virglrenderer) -I$(MESA_INC)
+# Asked once: CFLAGS is expanded in each object's command, again to see
+# whether it changed (if_changed, mk/cc.mk).
+VIRGL_CFLAGS :=	$(shell $(DOM0_PKG) --cflags virglrenderer)
+CFLAGS +=	$(TREE_CFLAGS) -fPIE -D_GNU_SOURCE $(VIRGL_CFLAGS) -I$(MESA_INC)
 
 SRCS =		vmm-gfx.c gfx.c gfx_node.c seccomp_gfx.c
 OBJS =		$(addprefix $(B)/, $(SRCS:.c=.o))
@@ -51,12 +53,11 @@ OBJS =		$(addprefix $(B)/, $(SRCS:.c=.o))
 # the tree's.
 OBJS +=		$(B)/seccomp.o $(B)/net_switch.o $(B)/net_rec.o
 
-# The seccomp census build (seccomp_gfx.c): make VMM_GFX_CENSUS=1.  A
-# stamp whose name holds the flag makes a flip rebuild the list's object,
-# so a census binary never ships as the enforcing one.
-ifdef VMM_GFX_CENSUS
-CFLAGS +=	-DSWM_GFX_CENSUS
-endif
+# The seccomp census build (seccomp_gfx.c): make VMM_GFX_CENSUS=1, on the
+# list's object alone.  A stamp whose name holds the flag makes a flip
+# rebuild that object, so a census binary never ships as the enforcing
+# one.
+CENSUS_FLAGS =	$(if $(VMM_GFX_CENSUS),-DSWM_GFX_CENSUS)
 CENSUS_STAMP =	$(B)/.census.$(if $(VMM_GFX_CENSUS),on,off)
 BIN =		$(B)/vmm-gfx
 
@@ -128,15 +129,16 @@ gfxvm: $(GBIN)
 TEST =		$(B)/test_vgfx_hw
 test: $(TEST)
 
-$(B)/%.o: ../../regress/%.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+$(B)/%.o: ../../regress/%.c FORCE | $(B)
+	$(call if_changed,cc)
 
 TEST_OBJS =	$(B)/test_vgfx_hw.o $(B)/gfx_hw.o $(B)/gfx_node.o \
 		$(B)/seccomp_gfx.o $(B)/seccomp.o $(B)/sysfs.o $(B)/beneath.o
-$(TEST): $(TEST_OBJS) $(PARTS) $(GFX_ARCHIVES) | $(B)
-	$(CC) -static-pie -Wl,--gc-sections -o $@ $(TEST_OBJS) \
-	    $(PARTS) $(GFX_ARCHIVES) -lstdc++ \
-	    -lm -lpthread -Wl,-z,stack-size=$(GFX_THREAD_STACK)
+cmd_ld_test =	$(CC) -static-pie -Wl,--gc-sections -o $@ $(TEST_OBJS) \
+		$(PARTS) $(GFX_ARCHIVES) -lstdc++ \
+		-lm -lpthread -Wl,-z,stack-size=$(GFX_THREAD_STACK)
+$(TEST): $(TEST_OBJS) $(PARTS) $(GFX_ARCHIVES) FORCE | $(B)
+	$(call if_changed,ld_test)
 
 # fuzz_vgfx_race (regress/), the whole server under libFuzzer, ASan and
 # UBSan on the real render node (doc/design-vmm-gfx.md, "The fuzzers"):
@@ -172,31 +174,35 @@ fuzz: $(FUZZ)
 $(FB):
 	mkdir -p $@
 
-$(FB)/%.o: %.c $(MK) | $(FB)
-	$(FUZZ_CC) $(FUZZ_CFLAGS) -MMD -MP -c -o $@ $<
+cmd_cc_fuzz =	$(FUZZ_CC) $(FUZZ_CFLAGS) -MMD -MP -c -o $@ $<
+$(FB)/%.o: %.c FORCE | $(FB)
+	$(call if_changed,cc_fuzz)
 
-$(FB)/%.o: ../../lib/libsession/%.c $(MK) | $(FB)
-	$(FUZZ_CC) $(filter-out -D_GNU_SOURCE,$(FUZZ_CFLAGS)) -MMD -MP -c \
-	    -o $@ $<
+cmd_cc_fuzz_ses = $(FUZZ_CC) $(filter-out -D_GNU_SOURCE,$(FUZZ_CFLAGS)) \
+		-MMD -MP -c -o $@ $<
+$(FB)/%.o: ../../lib/libsession/%.c FORCE | $(FB)
+	$(call if_changed,cc_fuzz_ses)
 
-$(FB)/%.o: ../../regress/%.c $(MK) | $(FB)
-	$(FUZZ_CC) $(FUZZ_CFLAGS) -MMD -MP -c -o $@ $<
+$(FB)/%.o: ../../regress/%.c FORCE | $(FB)
+	$(call if_changed,cc_fuzz)
 
-$(B)/virgl-%.o: $(FUZZ_V)/%/src/libvirglrenderer.a $(MK) \
-    ../../mk/part.mk | $(B)
+$(B)/virgl-%.o: $(FUZZ_V)/%/src/libvirglrenderer.a ../../mk/part.mk | $(B)
 	$(PART)
 
-$(B)/fuzz_vgfx_race: $(FUZZ_OBJS) $(B)/virgl-asan.o $(B)/anv.o \
-    $(GFX_ARCHIVES)
-	@$(call PARTS_CHECK,$(B)/virgl-asan.o $(B)/anv.o)
-	$(FUZZ_CC) -fsanitize=fuzzer $(FUZZ_SAN) -o $@ $(FUZZ_OBJS) \
-	    $(B)/virgl-asan.o $(FUZZ_LDLIBS)
+# A harness's link: $(1) its objects, $(2) its virglrenderer part.
+fuzz_ld =	$(call PARTS_CHECK,$(2) $(B)/anv.o); \
+		$(FUZZ_CC) -fsanitize=fuzzer $(FUZZ_SAN) -o $@ $(1) $(2) \
+		$(FUZZ_LDLIBS)
 
+cmd_ld_fuzz =	$(call fuzz_ld,$(FUZZ_OBJS),$(B)/virgl-asan.o)
+$(B)/fuzz_vgfx_race: $(FUZZ_OBJS) $(B)/virgl-asan.o $(B)/anv.o \
+    $(GFX_ARCHIVES) FORCE
+	$(call if_changed,ld_fuzz)
+
+cmd_ld_fuzz_undo = $(call fuzz_ld,$(FUZZ_OBJS),$(B)/virgl-$*.o)
 $(FUZZ_UNDO:%=$(B)/fuzz_vgfx_race_%): $(B)/fuzz_vgfx_race_%: \
-    $(FUZZ_OBJS) $(B)/virgl-%.o $(B)/anv.o $(GFX_ARCHIVES)
-	@$(call PARTS_CHECK,$(B)/virgl-$*.o $(B)/anv.o)
-	$(FUZZ_CC) -fsanitize=fuzzer $(FUZZ_SAN) -o $@ $(FUZZ_OBJS) \
-	    $(B)/virgl-$*.o $(FUZZ_LDLIBS)
+    $(FUZZ_OBJS) $(B)/virgl-%.o $(B)/anv.o $(GFX_ARCHIVES) FORCE
+	$(call if_changed,ld_fuzz_undo)
 
 # The gfx VM's (doc/design-gfx-vm.md): the same harness and
 # server built with GFXVM, against fuzz-virgl's gfxvm, as the gfx VM's
@@ -211,46 +217,51 @@ fuzz-gfxvm: $(GFUZZ)
 $(GFB):
 	mkdir -p $@
 
-$(GFB)/%.o: %.c $(MK) | $(GFB)
-	$(FUZZ_CC) $(FUZZ_CFLAGS) -DGFXVM -MMD -MP -c -o $@ $<
+cmd_cc_gfuzz =	$(FUZZ_CC) $(FUZZ_CFLAGS) -DGFXVM -MMD -MP -c -o $@ $<
+$(GFB)/%.o: %.c FORCE | $(GFB)
+	$(call if_changed,cc_gfuzz)
 
-$(GFB)/%.o: ../../lib/libsession/%.c $(MK) | $(GFB)
-	$(FUZZ_CC) $(filter-out -D_GNU_SOURCE,$(FUZZ_CFLAGS)) -MMD -MP -c \
-	    -o $@ $<
+$(GFB)/%.o: ../../lib/libsession/%.c FORCE | $(GFB)
+	$(call if_changed,cc_fuzz_ses)
 
-$(GFB)/%.o: ../../regress/%.c $(MK) | $(GFB)
-	$(FUZZ_CC) $(FUZZ_CFLAGS) -DGFXVM -MMD -MP -c -o $@ $<
+$(GFB)/%.o: ../../regress/%.c FORCE | $(GFB)
+	$(call if_changed,cc_gfuzz)
 
-$(GFUZZ): $(GFUZZ_OBJS) $(B)/virgl-gfxvm.o $(B)/anv.o $(GFX_ARCHIVES)
-	@$(call PARTS_CHECK,$(B)/virgl-gfxvm.o $(B)/anv.o)
-	$(FUZZ_CC) -fsanitize=fuzzer $(FUZZ_SAN) -o $@ $(GFUZZ_OBJS) \
-	    $(B)/virgl-gfxvm.o $(FUZZ_LDLIBS)
+cmd_ld_gfuzz =	$(call fuzz_ld,$(GFUZZ_OBJS),$(B)/virgl-gfxvm.o)
+$(GFUZZ): $(GFUZZ_OBJS) $(B)/virgl-gfxvm.o $(B)/anv.o $(GFX_ARCHIVES) \
+    FORCE
+	$(call if_changed,ld_gfuzz)
 
 -include $(wildcard $(FB)/*.d) $(wildcard $(GFB)/*.d)
 
 $(B):
 	mkdir -p $@
 
-$(B)/%.o: %.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+cmd_cc =	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+$(B)/%.o: %.c FORCE | $(B)
+	$(call if_changed,cc)
 
 $(GB):
 	mkdir -p $@
 
-$(GB)/%.o: %.c $(MK) | $(GB)
-	$(CC) $(CFLAGS) -DGFXVM -MMD -MP -c -o $@ $<
+cmd_cc_gfxvm =	$(CC) $(CFLAGS) -DGFXVM -MMD -MP -c -o $@ $<
+$(GB)/%.o: %.c FORCE | $(GB)
+	$(call if_changed,cc_gfxvm)
 
 -include $(wildcard $(GB)/*.d)
 
 # Built as their own Makefile builds them, with no _GNU_SOURCE:
 # net_switch.c defines its own.
-$(B)/%.o: ../../lib/libsession/%.c $(MK) | $(B)
-	$(CC) $(filter-out -D_GNU_SOURCE,$(CFLAGS)) -MMD -MP -c -o $@ $<
+cmd_cc_ses =	$(CC) $(filter-out -D_GNU_SOURCE,$(CFLAGS)) -MMD -MP -c \
+		-o $@ $<
+$(B)/%.o: ../../lib/libsession/%.c FORCE | $(B)
+	$(call if_changed,cc_ses)
 
 $(CENSUS_STAMP): | $(B)
 	rm -f $(B)/.census.on $(B)/.census.off
 	touch $@
 $(B)/seccomp_gfx.o $(GB)/seccomp_gfx.o: $(CENSUS_STAMP)
+$(B)/seccomp_gfx.o $(GB)/seccomp_gfx.o: CFLAGS += $(CENSUS_FLAGS)
 $(OBJS) $(GOBJS) $(TEST_OBJS) $(FUZZ_OBJS) $(GFUZZ_OBJS): $(PREFIX_DONE)
 
 -include $(wildcard $(B)/*.d)
@@ -259,16 +270,14 @@ $(OBJS) $(GOBJS) $(TEST_OBJS) $(FUZZ_OBJS) $(GFUZZ_OBJS): $(PREFIX_DONE)
 # (mk/part.mk).
 include ../../mk/part.mk
 
-$(B)/virglrenderer.o: $(L)/libvirglrenderer.a $(PREFIX_DONE) $(MK) \
+$(B)/virglrenderer.o: $(L)/libvirglrenderer.a $(PREFIX_DONE) \
     ../../mk/part.mk | $(B)
 	$(PART)
 
-$(B)/anv.o: $(L)/libvulkan_intel.a $(PREFIX_DONE) $(MK) \
-    ../../mk/part.mk | $(B)
+$(B)/anv.o: $(L)/libvulkan_intel.a $(PREFIX_DONE) ../../mk/part.mk | $(B)
 	$(PART)
 
-$(GB)/virglrenderer.o: $(GVIRGL) $(PREFIX_DONE) $(MK) ../../mk/part.mk | \
-    $(GB)
+$(GB)/virglrenderer.o: $(GVIRGL) $(PREFIX_DONE) ../../mk/part.mk | $(GB)
 	$(PART)
 
 # The parts kept apart.  A strong name defined twice in what the link
@@ -287,20 +296,21 @@ PARTS_CHECK =	x=$$($(call PARTS_APART,$(1))); [ -z "$$x" ] || \
 		    >&2; printf '%s\n' "$$x" | head >&2; exit 1; }
 
 # Relinked when the prefix's archives change (a new pin), not only ours.
-$(BIN): $(OBJS) $(PARTS) $(GFX_ARCHIVES) | $(B)
-	@$(call PARTS_CHECK,$(PARTS))
-	$(CC) $(GFX_LDFLAGS) -o $@ $(OBJS) $(GFX_LDLIBS) 2> $@.link || \
-	    { cat $@.link >&2; exit 1; }
-	@! grep -qi warning $@.link || { cat $@.link >&2; \
-	    echo "vmm-gfx: the static link warns" >&2; exit 1; }
+cmd_ld =	$(call PARTS_CHECK,$(PARTS)); \
+		$(CC) $(GFX_LDFLAGS) -o $@ $(OBJS) $(GFX_LDLIBS) 2> $@.link || \
+		{ cat $@.link >&2; exit 1; }; \
+		! grep -qi warning $@.link || { cat $@.link >&2; \
+		echo "vmm-gfx: the static link warns" >&2; exit 1; }
+$(BIN): $(OBJS) $(PARTS) $(GFX_ARCHIVES) FORCE | $(B)
+	$(call if_changed,ld)
 
-$(GBIN): $(GOBJS) $(GPARTS) $(GFX_ARCHIVES) | $(GB)
-	@$(call PARTS_CHECK,$(GPARTS))
-	$(CC) $(GFXVM_LDFLAGS) -o $@ $(GOBJS) $(GPARTS) $(GFX_LIBS) \
-	    2> $@.link || \
-	    { cat $@.link >&2; exit 1; }
-	@! grep -qi warning $@.link || { cat $@.link >&2; \
-	    echo "vmm-gfx (gfx VM): the static link warns" >&2; exit 1; }
+cmd_ld_gfxvm =	$(call PARTS_CHECK,$(GPARTS)); \
+		$(CC) $(GFXVM_LDFLAGS) -o $@ $(GOBJS) $(GPARTS) $(GFX_LIBS) \
+		2> $@.link || { cat $@.link >&2; exit 1; }; \
+		! grep -qi warning $@.link || { cat $@.link >&2; \
+		echo "vmm-gfx (gfx VM): the static link warns" >&2; exit 1; }
+$(GBIN): $(GOBJS) $(GPARTS) $(GFX_ARCHIVES) FORCE | $(GB)
+	$(call if_changed,ld_gfxvm)
 
 clean:
 	rm -rf $(B)

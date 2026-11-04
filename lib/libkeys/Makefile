@@ -40,41 +40,43 @@ all: $(LIB)
 
 # Made afresh: ar only adds and replaces, so an object no longer in OBJS
 # (compat_rng.o, once) would stay in the archive and still be linked.
-$(LIB): $(OBJS)
-	rm -f $@
-	$(AR) rcs $@ $(OBJS)
+cmd_ar = rm -f $@ && $(AR) rcs $@ $(OBJS)
+$(LIB): $(OBJS) FORCE
+	$(call if_changed,ar)
 
-# The flags live here: a change to them rebuilds every object.
-$(OBJS): $(MK)
+# Each object's command is set for it below (cmd_cc): a change to it
+# rebuilds that object (if_changed, mk/cc.mk).
+$(OBJS): FORCE
+	$(call if_changed,cc)
 
+$(B)/keys.o: cmd_cc = $(CC) $(OWN_CFLAGS) $(SHA512_OWN) -c -o $@ keys.c
 $(B)/keys.o: keys.c keys.h keys_internal.h aead.h secretbox.h \
     VENDOR/tweetnacl.h ../libsignify/sha2.h | $(B)
-	$(CC) $(OWN_CFLAGS) $(SHA512_OWN) -c -o $@ keys.c
+$(B)/keys_admin.o: cmd_cc = $(CC) $(OWN_CFLAGS) -c -o $@ keys_admin.c
 $(B)/keys_admin.o: keys_admin.c keys.h keys_internal.h aead.h secretbox.h \
     VENDOR/tweetnacl.h ../libsignify/file.h | $(B)
-	$(CC) $(OWN_CFLAGS) -c -o $@ keys_admin.c
+$(B)/keys_place.o: cmd_cc = $(CC) $(OWN_CFLAGS) -c -o $@ keys_place.c
 $(B)/keys_place.o: keys_place.c keys.h VENDOR/tweetnacl.h | $(B)
-	$(CC) $(OWN_CFLAGS) -c -o $@ keys_place.c
+$(B)/aead.o: cmd_cc = $(CC) $(OWN_CFLAGS) -c -o $@ aead.c
 $(B)/aead.o: aead.c aead.h VENDOR/tweetnacl.h | $(B)
-	$(CC) $(OWN_CFLAGS) -c -o $@ aead.c
+$(B)/secretbox.o: cmd_cc = $(CC) $(OWN_CFLAGS) -c -o $@ secretbox.c
 $(B)/secretbox.o: secretbox.c secretbox.h ../libcompat/le.h | $(B)
-	$(CC) $(OWN_CFLAGS) -c -o $@ secretbox.c
 # The signify file format keys_admin.c reads the release keys in.
+$(B)/sigfile.o: cmd_cc = $(CC) $(OWN_CFLAGS) -c -o $@ ../libsignify/file.c
 $(B)/sigfile.o: ../libsignify/file.c ../libsignify/file.h | $(B)
-	$(CC) $(OWN_CFLAGS) -c -o $@ ../libsignify/file.c
 
 # bcrypt_pbkdf calls crypto_hash_sha512; route it to TweetNaCl's.  Its one
 # arc4random_buf, the scrub of its output on bad arguments, is explicit_bzero:
 # the key is as unusable, and no arc4random_buf of ours is ever linked, where
 # it would stand in for libc's and hand every caller zeros.
+$(B)/bcrypt_pbkdf.o: cmd_cc = $(CC) $(VEND_CFLAGS) \
+	-Dcrypto_hash_sha512=crypto_hash_sha512_tweet \
+	-Darc4random_buf=explicit_bzero -c -o $@ VENDOR/bcrypt_pbkdf.c
 $(B)/bcrypt_pbkdf.o: VENDOR/bcrypt_pbkdf.c | $(B)
-	$(CC) $(VEND_CFLAGS) -Dcrypto_hash_sha512=crypto_hash_sha512_tweet \
-	    -Darc4random_buf=explicit_bzero \
-	    -c -o $@ VENDOR/bcrypt_pbkdf.c
+$(B)/blowfish.o: cmd_cc = $(CC) $(VEND_CFLAGS) -c -o $@ VENDOR/blowfish.c
 $(B)/blowfish.o: VENDOR/blowfish.c | $(B)
-	$(CC) $(VEND_CFLAGS) -c -o $@ VENDOR/blowfish.c
+$(B)/tweetnacl.o: cmd_cc = $(CC) $(VEND_CFLAGS) -c -o $@ VENDOR/tweetnacl.c
 $(B)/tweetnacl.o: VENDOR/tweetnacl.c VENDOR/tweetnacl.h | $(B)
-	$(CC) $(VEND_CFLAGS) -c -o $@ VENDOR/tweetnacl.c
 # keys_hash (keys.c): OpenBSD's SHA-512, the signify one, at some
 # 450 MB/s where TweetNaCl's is 177 -- the stub hashes the whole dom0
 # image with it at every boot, and a copy's chunks and manifest
@@ -84,15 +86,15 @@ $(B)/tweetnacl.o: VENDOR/tweetnacl.c VENDOR/tweetnacl.h | $(B)
 # (bin/swmstub/Makefile).
 SHA512_OWN = -DSHA512Init=keys_sha512_init -DSHA512Update=keys_sha512_update \
 	-DSHA512Final=keys_sha512_final -D__sha512_block=keys_sha512_block
+$(B)/sha512.o: cmd_cc = $(CC) $(VEND_CFLAGS) -DSHA512_SMALL $(SHA512_OWN) \
+	-c -o $@ ../libsignify/sha512.c
 $(B)/sha512.o: ../libsignify/sha512.c ../libsignify/sha2.h | $(B)
-	$(CC) $(VEND_CFLAGS) -DSHA512_SMALL $(SHA512_OWN) -c -o $@ \
-	    ../libsignify/sha512.c
 
 $(B):
 	mkdir -p $@
 
 clean:
-	rm -f $(OBJS) $(LIB)
+	rm -f $(OBJS) $(LIB) $(OBJS:=.cmd) $(LIB).cmd
 
 .PHONY: all clean
 

@@ -530,12 +530,12 @@ kernel-lists:
 # identity, PID 1's mount points, kvm the group /dev/kvm gets; /init the
 # static compositor.  Held to the dom0's three programs (dom0-payload.sh)
 # as it will be packed.  Remade when the package or the layout changes.
-$(KOUT)/mkkeymap: regress/mkkeymap.c $(MK)
-	mkdir -p $(@D)
-	$(CC) $(TREE_LEVEL) $(TREE_CFLAGS) -o $@ $< \
-	    $$(pkg-config --cflags --libs xkbcommon) || \
-	    { echo "kernel: cannot build mkkeymap (host libxkbcommon" \
-	    "needed)" >&2; exit 1; }
+cmd_mkkeymap = mkdir -p $(@D) && $(CC) $(TREE_LEVEL) $(TREE_CFLAGS) -o $@ $< \
+	$$(pkg-config --cflags --libs xkbcommon) || \
+	{ echo "kernel: cannot build mkkeymap (host libxkbcommon" \
+	"needed)" >&2; exit 1; }
+$(KOUT)/mkkeymap: regress/mkkeymap.c FORCE
+	$(call if_changed,mkkeymap)
 $(KOUT)/keymap-layout: kernel-layout
 	@case '$(SWM_KEYMAP_LAYOUT)' in '' | *[!a-z0-9_-]*) echo "kernel:" \
 	    "SWM_KEYMAP_LAYOUT '$(SWM_KEYMAP_LAYOUT)' is not a layout" >&2; \

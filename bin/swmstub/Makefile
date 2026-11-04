@@ -131,19 +131,20 @@ all: $(PROG) $(INSTALL)
 # i386pep has no GOT: a GOT-relative load of a datum in another object
 # links as a load of its bytes (the address is lost, no error).  Every
 # EFI image refuses any GOT or TLS relocation, and an objdump that fails.
-NOGOT = r=$$(objdump -r $^) || exit 1; printf '%s\n' "$$r" | \
+# An image links its objects: its prerequisites but FORCE.
+EFI_OBJS = $(filter-out FORCE,$^)
+NOGOT = r=$$(objdump -r $(EFI_OBJS)) || exit 1; printf '%s\n' "$$r" | \
 	grep -E 'R_X86_64_[A-Z0-9_]*(GOT|TLS|TPOFF)'; case $$? in 1) ;; *) \
 	echo "$@: a GOT/TLS relocation: i386pep has none" >&2; exit 1 ;; esac
+cmd_ld = $(NOGOT); $(LD) $(LDFLAGS) $(EFI_OBJS) -o $@
 
-$(PROG): $(OBJS) | $(B)
-	@$(NOGOT)
-	$(LD) $(LDFLAGS) $(OBJS) -o $@
+$(PROG): $(OBJS) FORCE | $(B)
+	$(call if_changed,ld)
 
 INSTALL_OBJS = $(B)/swminstall.o $(B)/key-installer.o $(SHARED_OBJS) \
     $(KEYS_OBJS) $(VEND_OBJS)
-$(INSTALL): $(INSTALL_OBJS) | $(B)
-	@$(NOGOT)
-	$(LD) $(LDFLAGS) $(INSTALL_OBJS) -o $@
+$(INSTALL): $(INSTALL_OBJS) FORCE | $(B)
+	$(call if_changed,ld)
 
 # Chainload test payload: a standalone minimal EFI app the boot test loads
 # via the stub's LoadImage/StartImage.  rogue_initrd.efi: the boot test's
@@ -156,63 +157,45 @@ PAYLOAD = $(B)/payload.efi
 ROGUE = $(B)/rogue_initrd.efi
 WATCHDOG = $(B)/watchdog.efi
 payload: $(PAYLOAD) $(ROGUE) $(WATCHDOG)
-$(B)/chainload_test.o: chainload_test.c $(HDRS) $(MK) | $(B)
-	$(CC) $(STUB_CFLAGS) -c chainload_test.c -o $@
-$(PAYLOAD): $(B)/chainload_test.o $(B)/rt.o | $(B)
-	@$(NOGOT)
-	$(LD) $(LDFLAGS) $(B)/chainload_test.o $(B)/rt.o -o $@
-$(B)/rogue_initrd.o: rogue_initrd.c $(HDRS) $(MK) | $(B)
-	$(CC) $(STUB_CFLAGS) -c rogue_initrd.c -o $@
-$(ROGUE): $(B)/rogue_initrd.o $(B)/esp.o $(B)/rt.o | $(B)
-	@$(NOGOT)
-	$(LD) $(LDFLAGS) $(B)/rogue_initrd.o $(B)/esp.o $(B)/rt.o -o $@
-$(B)/watchdog.o: watchdog.c $(HDRS) $(MK) | $(B)
-	$(CC) $(STUB_CFLAGS) -c watchdog.c -o $@
-$(WATCHDOG): $(B)/watchdog.o $(B)/esp.o $(B)/rt.o | $(B)
-	@$(NOGOT)
-	$(LD) $(LDFLAGS) $(B)/watchdog.o $(B)/esp.o $(B)/rt.o -o $@
+$(PAYLOAD): $(B)/chainload_test.o $(B)/rt.o FORCE | $(B)
+	$(call if_changed,ld)
+$(ROGUE): $(B)/rogue_initrd.o $(B)/esp.o $(B)/rt.o FORCE | $(B)
+	$(call if_changed,ld)
+$(WATCHDOG): $(B)/watchdog.o $(B)/esp.o $(B)/rt.o FORCE | $(B)
+	$(call if_changed,ld)
 
-# Our stub sources.
-$(B)/swmstub.o: swmstub.c $(HDRS) $(MK) | $(B)
-	$(CC) $(STUB_CFLAGS) -c swmstub.c -o $@
-$(B)/swminstall.o: swminstall.c $(HDRS) $(MK) | $(B)
-	$(CC) $(STUB_CFLAGS) -c swminstall.c -o $@
-$(B)/key-release.o: key.c $(HDRS) $(B)/release.key $(MK) | $(B)
-	$(CC) $(STUB_CFLAGS) $(STUB_KEY) -c key.c -o $@
-$(B)/key-installer.o: key.c $(HDRS) $(B)/release.key $(MK) | $(B)
-	$(CC) $(STUB_CFLAGS) $(INSTALL_KEY) -c key.c -o $@
-$(B)/con.o: con.c $(HDRS) $(MK) | $(B)
-	$(CC) $(STUB_CFLAGS) -c con.c -o $@
-$(B)/initrd.o: initrd.c $(HDRS) $(MK) | $(B)
-	$(CC) $(STUB_CFLAGS) -c initrd.c -o $@
-$(B)/rt.o: rt.c $(HDRS) $(MK) | $(B)
-	$(CC) $(STUB_CFLAGS) -c rt.c -o $@
-$(B)/esp.o: esp.c $(HDRS) $(MK) | $(B)
-	$(CC) $(STUB_CFLAGS) -c esp.c -o $@
+# Our stub sources, the payloads' among them; key.c twice, each object
+# with its loader's key.  An object is remade when its command, cmd_cc,
+# changes (if_changed, mk/cc.mk).
+cmd_cc = $(CC) $(STUB_CFLAGS) -c $< -o $@
+$(B)/%.o: %.c $(HDRS) FORCE | $(B)
+	$(call if_changed,cc)
+$(B)/key-release.o: cmd_cc = $(CC) $(STUB_CFLAGS) $(STUB_KEY) -c $< -o $@
+$(B)/key-installer.o: cmd_cc = $(CC) $(STUB_CFLAGS) $(INSTALL_KEY) -c $< \
+	-o $@
+$(B)/key-release.o $(B)/key-installer.o: key.c $(HDRS) $(B)/release.key \
+    FORCE | $(B)
+	$(call if_changed,cc)
 
-# libkeys' own code.
-$(B)/keys.o: $(TOP)/lib/libkeys/keys.c $(MK) | $(B)
-	$(CC) $(OWN_CFLAGS) -c $(TOP)/lib/libkeys/keys.c -o $@
-$(B)/aead.o: $(TOP)/lib/libkeys/aead.c $(MK) | $(B)
-	$(CC) $(OWN_CFLAGS) -c $(TOP)/lib/libkeys/aead.c -o $@
-# The boot blob's secretbox and the image's SHA-512 (keys_hash), in words:
-# TweetNaCl's bytes took seconds of every boot (lib/libkeys/secretbox.h).
-$(B)/secretbox.o: $(TOP)/lib/libkeys/secretbox.c $(MK) | $(B)
-	$(CC) $(OWN_CFLAGS) -c $(TOP)/lib/libkeys/secretbox.c -o $@
-$(B)/sha512.o: $(TOP)/lib/libsignify/sha512.c $(MK) | $(B)
-	$(CC) $(VEND_CFLAGS) -DSHA512_SMALL -c $(TOP)/lib/libsignify/sha512.c \
-	    -o $@
+# libkeys' own code.  secretbox.o: the boot blob's secretbox and the
+# image's SHA-512 (keys_hash), in words: TweetNaCl's bytes took seconds of
+# every boot (lib/libkeys/secretbox.h).
+OWN_OBJS = $(B)/keys.o $(B)/aead.o $(B)/secretbox.o
+$(OWN_OBJS): cmd_cc = $(CC) $(OWN_CFLAGS) -c $< -o $@
+$(OWN_OBJS): $(B)/%.o: $(TOP)/lib/libkeys/%.c FORCE | $(B)
+	$(call if_changed,cc)
+$(B)/sha512.o: cmd_cc = $(CC) $(VEND_CFLAGS) -DSHA512_SMALL -c $< -o $@
+$(B)/sha512.o: $(TOP)/lib/libsignify/sha512.c FORCE | $(B)
+	$(call if_changed,cc)
 
 # Vendored crypto: OpenBSD bcrypt_pbkdf + blowfish (the password KDF) and
 # TweetNaCl (Ed25519, and bcrypt's SHA-512).  bcrypt calls
 # crypto_hash_sha512; route it to TweetNaCl's crypto_hash_sha512_tweet.
-$(B)/bcrypt_pbkdf.o: $(TOP)/lib/libkeys/VENDOR/bcrypt_pbkdf.c $(MK) | $(B)
-	$(CC) $(VEND_CFLAGS) -Dcrypto_hash_sha512=crypto_hash_sha512_tweet \
-	    -c $(TOP)/lib/libkeys/VENDOR/bcrypt_pbkdf.c -o $@
-$(B)/blowfish.o: $(TOP)/lib/libkeys/VENDOR/blowfish.c $(MK) | $(B)
-	$(CC) $(VEND_CFLAGS) -c $(TOP)/lib/libkeys/VENDOR/blowfish.c -o $@
-$(B)/tweetnacl.o: $(TOP)/lib/libkeys/VENDOR/tweetnacl.c $(MK) | $(B)
-	$(CC) $(VEND_CFLAGS) -c $(TOP)/lib/libkeys/VENDOR/tweetnacl.c -o $@
+$(VEND_OBJS): cmd_cc = $(CC) $(VEND_CFLAGS) -c $< -o $@
+$(B)/bcrypt_pbkdf.o: VEND_CFLAGS += \
+	-Dcrypto_hash_sha512=crypto_hash_sha512_tweet
+$(VEND_OBJS): $(B)/%.o: $(TOP)/lib/libkeys/VENDOR/%.c FORCE | $(B)
+	$(call if_changed,cc)
 
 $(B):
 	mkdir -p $@
@@ -221,7 +204,7 @@ clean:
 	rm -f $(OBJS) $(PROG) $(B)/swminstall.o $(B)/key-installer.o $(INSTALL) \
 	    $(B)/chainload_test.o $(PAYLOAD) \
 	    $(B)/rogue_initrd.o $(ROGUE) $(B)/watchdog.o $(WATCHDOG) \
-	    $(B)/release.key
+	    $(B)/release.key $(B)/*.cmd
 
 # The keys built in: the stamp holds the keys themselves (release.mk), so a
 # change of RELEASE_KEY, or of a key under the same name, rebuilds the key

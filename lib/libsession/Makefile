@@ -37,13 +37,15 @@ endif
 # The clock's least floor (net_time.h): the build's own time, so a box
 # whose RTC died boots no further back than its build -- within a STEP's
 # year.  SOURCE_DATE_EPOCH first, as a reproducible build sets it, else
-# the commit's; a tree with no history keeps the header's.
+# the commit's; a tree with no history keeps the header's.  On the
+# objects that include net_time.h alone: a new commit compiles them and
+# nothing else (if_changed, mk/cc.mk).
 NET_TIME_EPOCH ?= $(or $(SOURCE_DATE_EPOCH),$(shell git log -1 --format=%ct 2>/dev/null))
-ifneq ($(NET_TIME_EPOCH),)
-CFLAGS += -DNET_TIME_FLOOR_MIN=$(NET_TIME_EPOCH)LL
-endif
+EPOCH_FLAGS := $(if $(NET_TIME_EPOCH),-DNET_TIME_FLOOR_MIN=$(NET_TIME_EPOCH)LL)
 
 B = $(BUILDDIR)/lib/libsession
+$(addprefix $(B)/,net_time.o privsep.o mon_sync.o net_relay.o): \
+    CFLAGS += $(EPOCH_FLAGS)
 
 
 SRCS = alert.c beneath.c session.c session_rw.c session_uid.c session_caps.c seccomp.c seccomp_app.c seccomp_dom0.c dbus.c driver.c driver_none.c driver_container.c driver_privsep.c helper_wire.c privsep.c seat.c kernel_blob.c net_tap.c net_nat.c net_nl.c net_uplink.c net_switch.c net_rec.c net_trunk.c net_agent.c gfxvm_agent.c gfxvm_jail.c mon_async.c mon_sync.c world_mark.c mon_gfx.c mon_gfxvm.c mon_screen.c mon_hang.c gpu_rom.c mon_probe.c mon_scrub.c mon_warm.c mon_log.c net_relay.c dmcrypt.c monitor_keys.c dom0_fstab.c gpu.c swap_part.c sysfs.c net_dhcp.c net_dns.c net_ntp.c net_time.c mon_points.c backup_vm.c mon_place.c mon_tm.c
@@ -75,26 +77,30 @@ LIB = $(B)/libsession.a
 
 all: $(LIB)
 
-$(LIB): $(OBJS)
-	rm -f $@
-	$(AR) rcs $@ $(OBJS)
+cmd_ar = rm -f $@ && $(AR) rcs $@ $(OBJS)
+$(LIB): $(OBJS) FORCE
+	$(call if_changed,ar)
 
 DEPS = $(OBJS:.o=.d)
 
-$(B)/sha256.o: ../libdigest/sha256.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+cmd_cc = $(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
-$(B)/verify.o: $(SIGDIR)/verify.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -I$(SIGDIR) -MMD -MP -c -o $@ $<
+$(B)/sha256.o: ../libdigest/sha256.c FORCE | $(B)
+	$(call if_changed,cc)
 
-$(B)/sigfile.o: $(SIGDIR)/file.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -I$(SIGDIR) -MMD -MP -c -o $@ $<
+$(B)/verify.o $(B)/sigfile.o: CFLAGS += -I$(SIGDIR)
+$(B)/verify.o: $(SIGDIR)/verify.c FORCE | $(B)
+	$(call if_changed,cc)
 
-$(B)/sig_%.o: $(SIGDIR)/%.c $(MK) | $(B)
-	$(CC) $(SIGVCFLAGS) -MMD -MP -c -o $@ $<
+$(B)/sigfile.o: $(SIGDIR)/file.c FORCE | $(B)
+	$(call if_changed,cc)
 
-$(B)/%.o: %.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+cmd_cc_sig = $(CC) $(SIGVCFLAGS) -MMD -MP -c -o $@ $<
+$(B)/sig_%.o: $(SIGDIR)/%.c FORCE | $(B)
+	$(call if_changed,cc_sig)
+
+$(B)/%.o: %.c FORCE | $(B)
+	$(call if_changed,cc)
 
 -include $(DEPS)
 
@@ -106,23 +112,14 @@ $(DHCP_STAMP): dhcp-stamp | $(B)
 dhcp-stamp:
 $(B)/net_dhcp.o: $(DHCP_STAMP)
 
-# The epoch is a flag, which make does not see change: a stamp, written
-# only when it does, rebuilds what reads NET_TIME_FLOOR_MIN (net_time.h).
-EPOCH_STAMP = $(B)/.net-time-epoch
-$(EPOCH_STAMP): epoch-stamp | $(B)
-	@printf '%s\n' '$(NET_TIME_EPOCH)' | cmp -s - $@ 2>/dev/null || \
-	    printf '%s\n' '$(NET_TIME_EPOCH)' > $@
-epoch-stamp:
-$(addprefix $(B)/,net_time.o privsep.o mon_sync.o net_relay.o): $(EPOCH_STAMP)
-
 
 $(B):
 	mkdir -p $@
 
 clean:
-	rm -f $(OBJS) $(DEPS) $(LIB)
+	rm -f $(OBJS) $(DEPS) $(LIB) $(OBJS:=.cmd) $(LIB).cmd
 
-.PHONY: all clean epoch-stamp dhcp-stamp
+.PHONY: all clean dhcp-stamp
 
 # A recipe that fails leaves no target behind for the next make to trust.
 .DELETE_ON_ERROR:

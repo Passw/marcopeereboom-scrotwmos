@@ -19,12 +19,17 @@ include ../../mk/cc.mk
 CFLAGS += $(TREE_CFLAGS)
 CFLAGS += -D_GNU_SOURCE -DWLR_USE_UNSTABLE
 CFLAGS += -I$(B)
-CFLAGS += $(shell pkg-config --cflags wlroots-0.20 xkbcommon wayland-server libdrm pixman-1 egl)
+# pkg-config asked once, not at each expansion of CFLAGS and LDLIBS: an
+# object's command is expanded at every make (if_changed, mk/cc.mk).
+WLR_PKGS = wlroots-0.20 xkbcommon wayland-server libdrm pixman-1 egl
+WLR_CFLAGS := $(shell pkg-config --cflags $(WLR_PKGS))
+WLR_LIBS := $(shell pkg-config --libs $(WLR_PKGS))
+CFLAGS += $(WLR_CFLAGS)
 
 B = $(BUILDDIR)/bin/scrotwmd
 LDFLAGS += -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections
 LDLIBS += -lbus -lcompat
-LDLIBS += $(shell pkg-config --libs wlroots-0.20 xkbcommon wayland-server libdrm pixman-1 egl)
+LDLIBS += $(WLR_LIBS)
 
 SCANNER = wayland-scanner
 
@@ -51,10 +56,13 @@ SCREEN_OBJS = $(B)/screen.o $(B)/screen_draw.o $(B)/bufs.o
 
 all: $(PROG) $(GLSYNC) $(NOREAD) $(SCREEN)
 
+cmd_ld = $(CC) $(LDFLAGS) -o $@ $(filter %.o,$^) $(LDLIBS)
+
+$(SCREEN): LDLIBS = -lbus -lcompat $$(pkg-config --libs \
+	wlroots-0.20 wayland-server egl gbm libdrm pixman-1)
 $(SCREEN): $(SCREEN_OBJS) $(BUILDDIR)/lib/libbus/libbus.a \
-    $(BUILDDIR)/lib/libcompat/libcompat.a | $(B)
-	$(CC) $(LDFLAGS) -o $@ $(SCREEN_OBJS) -lbus -lcompat \
-	    $$(pkg-config --libs wlroots-0.20 wayland-server egl gbm libdrm pixman-1)
+    $(BUILDDIR)/lib/libcompat/libcompat.a FORCE | $(B)
+	$(call if_changed,ld)
 
 $(B)/screen.o: private CFLAGS += $$(pkg-config --cflags gbm)
 
@@ -98,36 +106,35 @@ OBJS = $(B)/main.o $(B)/bufs.o $(B)/frame_copy.o $(B)/frame_give.o \
 	$(addprefix $(B)/, $(notdir $(GUEST_SRCS:.c=.o))) \
 	$(addprefix $(B)/, $(notdir $(CLIP_SRCS:.c=.o)))
 
-$(PROG): $(OBJS) $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a | $(B)
-	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LDLIBS)
+$(PROG) $(GLSYNC) $(NOREAD): $(BUILDDIR)/lib/libbus/libbus.a \
+    $(BUILDDIR)/lib/libcompat/libcompat.a FORCE | $(B)
+	$(call if_changed,ld)
+$(PROG): $(OBJS)
+$(GLSYNC): $(GLSYNC_OBJS)
+$(NOREAD): $(NOREAD_OBJS)
 
 $(B)/main.o: $(PROTO_HDR)
 
-$(B)/main-glsync.o: main.c $(PROTO_HDR) $(MK) | $(B)
-	$(CC) $(CFLAGS) -DSWD_COPY_GL_SYNC -MMD -MP -c -o $@ main.c
+$(B)/main-glsync.o: CFLAGS += -DSWD_COPY_GL_SYNC
+$(B)/main-noread.o: CFLAGS += -DSWD_COPY_NO_READ
+$(B)/main-glsync.o $(B)/main-noread.o: main.c $(PROTO_HDR) FORCE | $(B)
+	$(call if_changed,cc)
 
-$(GLSYNC): $(GLSYNC_OBJS) $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a | $(B)
-	$(CC) $(LDFLAGS) -o $@ $(GLSYNC_OBJS) $(LDLIBS)
+cmd_cc = $(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
-$(B)/main-noread.o: main.c $(PROTO_HDR) $(MK) | $(B)
-	$(CC) $(CFLAGS) -DSWD_COPY_NO_READ -MMD -MP -c -o $@ main.c
+$(B)/%.o: %.c FORCE | $(B)
+	$(call if_changed,cc)
 
-$(NOREAD): $(NOREAD_OBJS) $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a | $(B)
-	$(CC) $(LDFLAGS) -o $@ $(NOREAD_OBJS) $(LDLIBS)
+$(B)/%.o: ../../kernel/%.c FORCE | $(B)
+	$(call if_changed,cc)
 
-$(B)/%.o: %.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+$(B)/%.o: ../swm-wl/%.c FORCE | $(B)
+	$(call if_changed,cc)
 
-$(B)/%.o: ../../kernel/%.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+$(B)/%.o: ../../lib/libsession/%.c FORCE | $(B)
+	$(call if_changed,cc)
 
-$(B)/%.o: ../swm-wl/%.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
-
-$(B)/%.o: ../../lib/libsession/%.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
-
--include $(OBJS:.o=.d)
+-include $(OBJS:.o=.d) $(B)/main-glsync.d $(B)/main-noread.d
 
 $(B):
 	mkdir -p $@
@@ -143,7 +150,7 @@ $(B):
 # object and link, so a prefix built or installed again compiles and
 # links the agent again: not the times of its headers and archives,
 # which meson's install keeps from the build, older than an agent made
-# before the install.  So is this file.  The link takes the dom0's rules
+# before the install.  The link takes the dom0's rules
 # (bin/swm-wl/Makefile): C++ for Intel's compiler, the thread stack
 # Mesa's threads need, -static-pie, and a link that warns fails.  It
 # keeps its symbols in build/agent/scrotwmd.full, which the top Makefile
@@ -201,44 +208,53 @@ static: $(A)/scrotwmd.full $(A)/test_vdrm $(A)/swm-screen.full
 # no decoder of KEY, POINTER or SURFACE_CONFIGURE; nothing it could
 # load.
 SCREEN_AGENT_OBJS = $(A)/obj/screen.o $(A)/obj/screen_draw.o $(A)/obj/bufs.o
+$(A)/swm-screen.full: cmd_ld = $(CC) -static-pie \
+	-L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libcompat \
+	-Wl,--gc-sections -o $@ $(SCREEN_AGENT_OBJS) -lbus -lcompat \
+	$(shell $(AGENT_PKG) --static --libs wlroots-0.20 egl gbm libdrm) \
+	-lstdc++ -lm -Wl,-z,stack-size=$(AGENT_THREAD_STACK) \
+	2> $@.link || { cat $@.link >&2; exit 1; }; \
+	! grep -qi warning $@.link || { cat $@.link >&2; rm -f $@; \
+	echo "swm-screen: the static link warns" >&2; exit 1; }; \
+	nm $@ | grep -qE ' [Tt] iris_screen_create$$' || { rm -f $@; \
+	echo "swm-screen has not Mesa's iris built in" >&2; exit 1; }; \
+	nm $@ | grep -qE ' [RrDd] swm_iris_read_async$$' || { rm -f $@; \
+	echo "swm-screen does not define swm_iris_read_async" >&2; \
+	exit 1; }; \
+	! nm $@ | grep -qE ' [TtWw] (wl_display_add_socket[a-z_]*|libinput_[a-z_]+|xkb_state_[a-z_]+|wlr_seat_[a-z_]+|bus_handle_(key|pointer|configure))$$' || \
+	{ rm -f $@; echo "swm-screen has a socket or input code" >&2; \
+	exit 1; }; \
+	! nm $@ | grep -qE ' [TtWw] _*dlopen$$' && \
+	! strings -a $@ | grep -qE '_gbm\.so|_dri\.so|libgallium[^ ]*\.so' || \
+	{ rm -f $@; echo "swm-screen can load a library" >&2; exit 1; }
 $(A)/swm-screen.full: $(SCREEN_AGENT_OBJS) $(PREFIX_DONE) \
-    $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a
-	$(CC) -static-pie -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libcompat \
-	    -Wl,--gc-sections -o $@ $(SCREEN_AGENT_OBJS) -lbus -lcompat \
-	    $(shell $(AGENT_PKG) --static --libs wlroots-0.20 egl gbm libdrm) \
-	    -lstdc++ -lm -Wl,-z,stack-size=$(AGENT_THREAD_STACK) \
-	    2> $@.link || { cat $@.link >&2; exit 1; }
-	@! grep -qi warning $@.link || { cat $@.link >&2; rm -f $@; \
-	    echo "swm-screen: the static link warns" >&2; exit 1; }
-	@nm $@ | grep -qE ' [Tt] iris_screen_create$$' || { rm -f $@; \
-	    echo "swm-screen has not Mesa's iris built in" >&2; exit 1; }
-	@nm $@ | grep -qE ' [RrDd] swm_iris_read_async$$' || { rm -f $@; \
-	    echo "swm-screen does not define swm_iris_read_async" >&2; \
-	    exit 1; }
-	@! nm $@ | grep -qE ' [TtWw] (wl_display_add_socket[a-z_]*|libinput_[a-z_]+|xkb_state_[a-z_]+|wlr_seat_[a-z_]+|bus_handle_(key|pointer|configure))$$' || \
-	    { rm -f $@; echo "swm-screen has a socket or input code" >&2; \
-	    exit 1; }
-	@! nm $@ | grep -qE ' [TtWw] _*dlopen$$' && \
-	    ! strings -a $@ | grep -qE '_gbm\.so|_dri\.so|libgallium[^ ]*\.so' || \
-	    { rm -f $@; echo "swm-screen can load a library" >&2; exit 1; }
+    $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a \
+    FORCE
+	$(call if_changed,ld)
 
 # test_vdrm (regress/), static beside the agent and linked with the same
 # Mesa archive, libvdrm's: given no device file, no device and no vtest
 # socket (top Makefile's check-build, test_build.sh).
-$(A)/obj/test_vdrm.o: ../../regress/test_vdrm.c | $(A)/obj
-	$(CC) $(AGENT_CFLAGS) -MMD -MP -c -o $@ $<
+cmd_cc_agent = $(CC) $(AGENT_CFLAGS) -MMD -MP -c -o $@ $<
+$(A)/obj/test_vdrm.o: ../../regress/test_vdrm.c FORCE | $(A)/obj
+	$(call if_changed,cc_agent)
 
-$(A)/test_vdrm: $(A)/obj/test_vdrm.o $(PREFIX_DONE)
-	$(CC) -static-pie -Wl,--gc-sections -o $@ $(A)/obj/test_vdrm.o \
-	    -L$(AGENT_PREFIX)/lib -lgallium-$(MESA_VER) -ldrm -lm -lpthread
+$(A)/test_vdrm: cmd_ld = $(CC) -static-pie -Wl,--gc-sections -o $@ \
+	$(A)/obj/test_vdrm.o \
+	-L$(AGENT_PREFIX)/lib -lgallium-$(MESA_VER) -ldrm -lm -lpthread
+$(A)/test_vdrm: $(A)/obj/test_vdrm.o $(PREFIX_DONE) FORCE
+	$(call if_changed,ld)
 
+$(A)/scrotwmd.full: cmd_ld = $(CC) -static-pie \
+	-L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libcompat \
+	-Wl,--gc-sections -Wl,-Map=$@.map -o $@ $(AGENT_OBJS) $(VENUS) \
+	$(AGENT_LDLIBS) 2> $@.link || { cat $@.link >&2; exit 1; }; \
+	! grep -qi warning $@.link || { cat $@.link >&2; rm -f $@; \
+	echo "scrotwmd: the static link warns" >&2; exit 1; }
 $(A)/scrotwmd.full: $(AGENT_OBJS) $(VENUS) $(PREFIX_DONE) \
-    $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a
-	$(CC) -static-pie -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libcompat \
-	    -Wl,--gc-sections -Wl,-Map=$@.map -o $@ $(AGENT_OBJS) $(VENUS) \
-	    $(AGENT_LDLIBS) 2> $@.link || { cat $@.link >&2; exit 1; }
-	@! grep -qi warning $@.link || { cat $@.link >&2; rm -f $@; \
-	    echo "scrotwmd: the static link warns" >&2; exit 1; }
+    $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a \
+    FORCE
+	$(call if_changed,ld)
 
 # The hostile agent of test_vm_gfxvm.sh's leg 9 (doc/design-gfx-vm.md, PR
 # 3c-2): the same objects, gfxvm_agent.c built again with GFXVM_SWAP, so
@@ -249,42 +265,46 @@ SWAP_OBJS = $(filter-out $(A)/obj/gfxvm_agent.o,$(AGENT_OBJS)) \
 	$(A)/obj/gfxvm_agent_swap.o
 static-swap: $(A)/scrotwmd-swap.full
 
-$(A)/obj/gfxvm_agent_swap.o: ../../lib/libsession/gfxvm_agent.c $(MK) \
-    $(PREFIX_DONE) | $(A)/obj
-	$(CC) $(AGENT_CFLAGS) -DGFXVM_SWAP -MMD -MP -c -o $@ $<
+$(A)/obj/gfxvm_agent_swap.o: AGENT_CFLAGS += -DGFXVM_SWAP
+$(A)/obj/gfxvm_agent_swap.o: ../../lib/libsession/gfxvm_agent.c \
+    $(PREFIX_DONE) FORCE | $(A)/obj
+	$(call if_changed,cc_agent)
 
+$(A)/scrotwmd-swap.full: cmd_ld = $(CC) -static-pie \
+	-L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libcompat \
+	-Wl,--gc-sections -o $@ $(SWAP_OBJS) $(VENUS) $(AGENT_LDLIBS) \
+	2> $@.link || { cat $@.link >&2; exit 1; }; \
+	! grep -qi warning $@.link || { cat $@.link >&2; rm -f $@; \
+	echo "scrotwmd (swap): the static link warns" >&2; exit 1; }
 $(A)/scrotwmd-swap.full: $(SWAP_OBJS) $(VENUS) $(PREFIX_DONE) \
-    $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a
-	$(CC) -static-pie -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libcompat \
-	    -Wl,--gc-sections -o $@ $(SWAP_OBJS) $(VENUS) $(AGENT_LDLIBS) \
-	    2> $@.link || { cat $@.link >&2; exit 1; }
-	@! grep -qi warning $@.link || { cat $@.link >&2; rm -f $@; \
-	    echo "scrotwmd (swap): the static link warns" >&2; exit 1; }
+    $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a \
+    FORCE
+	$(call if_changed,ld)
 
 include ../../mk/part.mk
 
-$(VENUS): $(AGENT_PREFIX)/lib/libvulkan_virtio.a $(PREFIX_DONE) $(MK) \
+$(VENUS): $(AGENT_PREFIX)/lib/libvulkan_virtio.a $(PREFIX_DONE) \
     ../../mk/part.mk | $(A)/obj
 	$(PART)
 
-$(AGENT_OBJS) $(A)/obj/test_vdrm.o: $(MK) $(PREFIX_DONE)
+$(AGENT_OBJS) $(A)/obj/test_vdrm.o: $(PREFIX_DONE)
 
 $(AGENT_PROTO_HDR): ../swm-wl/wlr-layer-shell-unstable-v1.xml | $(A)/obj
 	$(AGENT_SCANNER) server-header $< $@.tmp && mv $@.tmp $@
 
-$(A)/obj/%.o: %.c $(AGENT_PROTO_HDR) | $(A)/obj
-	$(CC) $(AGENT_CFLAGS) -MMD -MP -c -o $@ $<
+$(A)/obj/%.o: %.c $(AGENT_PROTO_HDR) FORCE | $(A)/obj
+	$(call if_changed,cc_agent)
 
 $(A)/obj/guest_vk.o: AGENT_CFLAGS += -I$(MESA_INC)
 
-$(A)/obj/%.o: ../swm-wl/%.c | $(A)/obj
-	$(CC) $(AGENT_CFLAGS) -MMD -MP -c -o $@ $<
+$(A)/obj/%.o: ../swm-wl/%.c FORCE | $(A)/obj
+	$(call if_changed,cc_agent)
 
-$(A)/obj/%.o: ../../kernel/%.c | $(A)/obj
-	$(CC) $(AGENT_CFLAGS) -MMD -MP -c -o $@ $<
+$(A)/obj/%.o: ../../kernel/%.c FORCE | $(A)/obj
+	$(call if_changed,cc_agent)
 
-$(A)/obj/%.o: ../../lib/libsession/%.c | $(A)/obj
-	$(CC) $(AGENT_CFLAGS) -MMD -MP -c -o $@ $<
+$(A)/obj/%.o: ../../lib/libsession/%.c FORCE | $(A)/obj
+	$(call if_changed,cc_agent)
 
 -include $(AGENT_OBJS:.o=.d) $(A)/obj/test_vdrm.d $(A)/obj/gfxvm_agent_swap.d
 
@@ -297,6 +317,11 @@ $(A)/obj:
 clean:
 	rm -f $(OBJS) $(OBJS:.o=.d) $(PROTO_HDR) $(PROTO_HDR).tmp $(PROG)
 	rm -f $(SCREEN) $(SCREEN_OBJS) $(SCREEN_OBJS:.o=.d)
+	rm -f $(GLSYNC) $(NOREAD) $(B)/main-glsync.o $(B)/main-noread.o \
+	    $(B)/main-glsync.d $(B)/main-noread.d
+	rm -f $(B)/*.o.cmd $(PROG).cmd $(GLSYNC).cmd $(NOREAD).cmd \
+	    $(SCREEN).cmd $(A)/scrotwmd.full.cmd $(A)/scrotwmd-swap.full.cmd \
+	    $(A)/swm-screen.full.cmd $(A)/test_vdrm.cmd
 	rm -rf $(A)/obj $(A)/scrotwmd $(A)/scrotwmd.full $(A)/scrotwmd.debug \
 	    $(A)/scrotwmd.full.map $(A)/test_vdrm $(VENUS) \
 	    $(A)/scrotwmd-swap.full $(A)/scrotwmd-swap.full.link \

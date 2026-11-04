@@ -38,10 +38,6 @@
 
 #include "lib/libswm/swm_internal.h"
 
-#ifndef SWM_VERSION
-#error "SWM_VERSION: the Makefile sets it from release/VERSION"
-#endif
-
 /* Legacy (XFontSet) vs. UTF-8 string drawing/measuring. */
 #ifdef X_HAVE_UTF8_STRING
 #define DRAWSTRING(x...)	Xutf8DrawString(x)

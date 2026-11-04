@@ -52,17 +52,19 @@ all: $(PROG)
 $(B):
 	mkdir -p $(B)
 
-$(B)/v_ntpd.o: VENDOR/ntpd.c $(HDRS) $(MK) | $(B)
-	$(CC) $(VCFLAGS) -Dmain=ntpd_main -c -o $@ VENDOR/ntpd.c
+cmd_cc_vendor = $(CC) $(VCFLAGS) -c -o $@ $<
+$(B)/v_ntpd.o: cmd_cc_vendor = $(CC) $(VCFLAGS) -Dmain=ntpd_main -c -o $@ \
+	VENDOR/ntpd.c
+$(B)/v_%.o: VENDOR/%.c $(HDRS) FORCE | $(B)
+	$(call if_changed,cc_vendor)
 
-$(B)/v_%.o: VENDOR/%.c $(HDRS) $(MK) | $(B)
-	$(CC) $(VCFLAGS) -c -o $@ $<
+cmd_cc = $(CC) $(CFLAGS) -c -o $@ $<
+$(B)/%.o: %.c $(HDRS) FORCE | $(B)
+	$(call if_changed,cc)
 
-$(B)/%.o: %.c $(HDRS) $(MK) | $(B)
-	$(CC) $(CFLAGS) -c -o $@ $<
-
-$(PROG): $(OBJS)
-	$(CC) $(LDFLAGS) $(WRAP) -o $@ $(OBJS) $(LDLIBS)
+cmd_ld = $(CC) $(LDFLAGS) $(WRAP) -o $@ $(OBJS) $(LDLIBS)
+$(PROG): $(OBJS) $(BUILDDIR)/lib/libsession/libsession.a $(BUILDDIR)/lib/libcompat/libcompat.a FORCE
+	$(call if_changed,ld)
 
 clean:
 	rm -rf $(B)

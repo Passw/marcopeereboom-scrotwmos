@@ -108,15 +108,19 @@ APP_OBJ = $(PROG).appliance.o
 vpath %.c ../lib/libswm ../lib/libcompat ../lib/libsession ../lib/libdigest \
 	../lib/libsignify
 
-$(OBJDIR)/%.o: %.c $(MK) | $(OBJDIR)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
-$(APP_OBJ): appliance.c $(PROG).release $(MK) | $(PROGDIR)
-	$(CC) $(CFLAGS) $(KEY_CFLAGS) -MMD -MP -c -o $@ appliance.c
-$(PROG): $(COMMON_OBJS) $(APP_OBJ) $(KEYSLIB) | $(PROGDIR)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(COMMON_OBJS) $(APP_OBJ) $(KEYSLIB) \
-	    $(LDLIBS)
-$(OBJDIR)/sig_%.o: $(SIGDIR)/%.c $(MK) | $(OBJDIR)
-	$(CC) $(SIGVCFLAGS) -c -o $@ $<
+cmd_cc = $(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+$(OBJDIR)/%.o: %.c FORCE | $(OBJDIR)
+	$(call if_changed,cc)
+$(APP_OBJ): CFLAGS += $(KEY_CFLAGS)
+$(APP_OBJ): appliance.c $(PROG).release FORCE | $(PROGDIR)
+	$(call if_changed,cc)
+cmd_ld = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(COMMON_OBJS) $(APP_OBJ) \
+	$(KEYSLIB) $(LDLIBS)
+$(PROG): $(COMMON_OBJS) $(APP_OBJ) $(KEYSLIB) FORCE | $(PROGDIR)
+	$(call if_changed,ld)
+cmd_cc_sig = $(CC) $(SIGVCFLAGS) -c -o $@ $<
+$(OBJDIR)/sig_%.o: $(SIGDIR)/%.c FORCE | $(OBJDIR)
+	$(call if_changed,cc_sig)
 -include $(wildcard $(OBJDIR)/*.d $(PROG).appliance.d)
 
 $(OBJDIR):
@@ -143,8 +147,9 @@ $(FWMAP_C): fwmap-stamp | $(OBJDIR)
 	@cmp -s $@.new $@ 2>/dev/null || mv $@.new $@
 	@rm -f $@.new
 fwmap-stamp:
-$(OBJDIR)/fwmap.o: $(FWMAP_C) firmware.h | $(OBJDIR)
-	$(CC) $(CFLAGS) -c -o $@ $(FWMAP_C)
+$(OBJDIR)/fwmap.o: cmd_cc = $(CC) $(CFLAGS) -c -o $@ $(FWMAP_C)
+$(OBJDIR)/fwmap.o: $(FWMAP_C) firmware.h FORCE | $(OBJDIR)
+	$(call if_changed,cc)
 
 # libkeys is the caller's to build (the top Makefile's libkeys, which
 # swmtool, release and install-media need): two swmtool builds at once
@@ -161,7 +166,8 @@ $(PROGDIR):
 	mkdir -p $@
 
 clean:
-	rm -f $(PROG) $(PROG).release $(APP_OBJ) $(PROG).appliance.d
+	rm -f $(PROG) $(PROG).release $(APP_OBJ) $(PROG).appliance.d \
+	    $(PROG).cmd $(APP_OBJ).cmd
 	rm -rf $(OBJDIR)
 
 .PHONY: all clean release-stamp fwmap-stamp

@@ -26,11 +26,13 @@ PROG = $(B)/scrotwmctl
 
 all: $(PROG)
 
-$(PROG): $(B)/main.o $(BUILDDIR)/lib/libbus/libbus.a | $(B)
-	$(CC) $(LDFLAGS) -o $@ $(B)/main.o $(LDLIBS)
+cmd_ld = $(CC) $(LDFLAGS) -o $@ $(B)/main.o $(LDLIBS)
+$(PROG): $(B)/main.o $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a FORCE | $(B)
+	$(call if_changed,ld)
 
-$(B)/main.o: main.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ main.c
+cmd_cc = $(CC) $(CFLAGS) -MMD -MP -c -o $@ main.c
+$(B)/main.o: main.c FORCE | $(B)
+	$(call if_changed,cc)
 
 -include $(B)/main.d
 
@@ -38,7 +40,7 @@ $(B):
 	mkdir -p $@
 
 clean:
-	rm -f $(B)/main.o $(B)/main.d $(PROG)
+	rm -f $(B)/main.o $(B)/main.d $(PROG) $(B)/main.o.cmd $(PROG).cmd
 
 .PHONY: all clean
 

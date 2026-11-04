@@ -28,21 +28,24 @@
 include ../../mk/cc.mk
 # Vendored verbatim (VENDOR): -w and the tree's base, as mk/cc.mk says.
 CFLAGS = -w $(TREE_BASE) -std=c99 -D_GNU_SOURCE -fPIC
-CFLAGS += $(shell pkg-config --cflags x11 xt xcb)
+X_CFLAGS = $(call once,X_CFLAGS,pkg-config --cflags x11 xt xcb)
+CFLAGS += $(X_CFLAGS)
 
 B = $(BUILDDIR)/lib/libswmhack
 LIB = $(B)/libswmhack.so
 
 all: $(LIB)
 
-$(LIB): swm_hack.c VENDOR $(MK) | $(B)
-	$(CC) $(CFLAGS) -shared -Wl,-soname,libswmhack.so -o $@ swm_hack.c -ldl
+cmd_ld = $(CC) $(CFLAGS) -shared -Wl,-soname,libswmhack.so -o $@ \
+	swm_hack.c -ldl
+$(LIB): swm_hack.c VENDOR FORCE | $(B)
+	$(call if_changed,ld)
 
 $(B):
 	mkdir -p $@
 
 clean:
-	rm -f $(LIB)
+	rm -f $(LIB) $(LIB).cmd
 
 .PHONY: all clean
 

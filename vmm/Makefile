@@ -19,24 +19,21 @@ include ../mk/cc.mk
 CFLAGS += $(TREE_CFLAGS)
 CFLAGS += -pthread
 LDFLAGS += -pthread
-# The seccomp census build (seccomp_vmm.c): make vmm VMM_CENSUS=1.  The
-# flag state is stamped into a file that is a prerequisite of the object
-# that reads it, so toggling VMM_CENSUS rebuilds seccomp_vmm.o instead
-# of silently keeping the last build's flavor — a census binary must
-# never ship as the enforcing one.
-ifdef VMM_CENSUS
-CFLAGS += -DSWM_VMM_CENSUS
-endif
-# The PCI bus's test build (doc/design-vm-pci.md): make vmm VMM_PCI_TEST=1
-# registers the entropy device at 00:01.0, the one function that proves
-# the bus; the shipped VMM's bus 0 is empty.  Stamped as the census is,
-# on the object that reads it, so a flip rebuilds main.o and a test
-# binary never ships as the shipped one.
-ifdef VMM_PCI_TEST
-CFLAGS += -DSWM_VMM_PCI_TEST
-endif
 
 B = $(BUILDDIR)/vmm
+
+# The seccomp census build (seccomp_vmm.c): make vmm VMM_CENSUS=1.  The
+# flag is on the object that reads it, in its command, so toggling
+# VMM_CENSUS rebuilds seccomp_vmm.o instead of silently keeping the last
+# build's flavor (if_changed, mk/cc.mk) — a census binary must never
+# ship as the enforcing one.
+$(B)/seccomp_vmm.o: CFLAGS += $(if $(VMM_CENSUS),-DSWM_VMM_CENSUS)
+# The PCI bus's test build (doc/design-vm-pci.md): make vmm VMM_PCI_TEST=1
+# registers the entropy device at 00:01.0, the one function that proves
+# the bus; the shipped VMM's bus 0 is empty.  On main.o, the object that
+# reads it, as the census is, so a flip rebuilds main.o and a test
+# binary never ships as the shipped one.
+$(B)/main.o: CFLAGS += $(if $(VMM_PCI_TEST),-DSWM_VMM_PCI_TEST)
 
 ARCH := $(shell uname -m)
 
@@ -110,63 +107,56 @@ all:
 endif
 
 # A dynamic VMM would fail only at exec, with no loader in its root.
-$(PROG): $(OBJS) | $(B)
-	$(CC) $(LDFLAGS) -o $@.tmp $(OBJS) || { rm -f $@.tmp; exit 1; }
-	@command -v $(READELF) > /dev/null || \
-	    { echo "vmm: no $(READELF) to check $@" >&2; rm -f $@.tmp; exit 1; }
-	@! $(READELF) -l $@.tmp | grep -q INTERP && \
-	    ! $(READELF) -d $@.tmp | grep -qE 'NEEDED|TEXTREL' && \
-	    $(READELF) -h $@.tmp | grep -q 'DYN ' || \
-	    { echo "vmm: $@ is not static-pie" >&2; rm -f $@.tmp; exit 1; }
+cmd_ld = $(CC) $(LDFLAGS) -o $@.tmp $(OBJS) || { rm -f $@.tmp; exit 1; }; \
+	command -v $(READELF) > /dev/null || \
+	{ echo "vmm: no $(READELF) to check $@" >&2; rm -f $@.tmp; exit 1; }; \
+	! $(READELF) -l $@.tmp | grep -q INTERP && \
+	! $(READELF) -d $@.tmp | grep -qE 'NEEDED|TEXTREL' && \
+	$(READELF) -h $@.tmp | grep -q 'DYN ' || \
+	{ echo "vmm: $@ is not static-pie" >&2; rm -f $@.tmp; exit 1; }; \
 	mv $@.tmp $@
+$(PROG): $(OBJS) FORCE | $(B)
+	$(call if_changed,ld)
 
-$(B)/digest_sha256.o: ../lib/libdigest/sha256.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+cmd_cc = $(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
-$(B)/verify.o: $(SIGDIR)/verify.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -I$(SIGDIR) -MMD -MP -c -o $@ $<
+$(B)/digest_sha256.o: ../lib/libdigest/sha256.c FORCE | $(B)
+	$(call if_changed,cc)
 
-$(B)/sigfile.o: $(SIGDIR)/file.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -I$(SIGDIR) -MMD -MP -c -o $@ $<
+$(B)/verify.o $(B)/sigfile.o: CFLAGS += -I$(SIGDIR)
+$(B)/verify.o: $(SIGDIR)/verify.c FORCE | $(B)
+	$(call if_changed,cc)
 
-$(B)/sig_%.o: $(SIGDIR)/%.c $(MK) | $(B)
-	$(CC) $(SIGVCFLAGS) -MMD -MP -c -o $@ $<
+$(B)/sigfile.o: $(SIGDIR)/file.c FORCE | $(B)
+	$(call if_changed,cc)
+
+cmd_cc_sig = $(CC) $(SIGVCFLAGS) -MMD -MP -c -o $@ $<
+$(B)/sig_%.o: $(SIGDIR)/%.c FORCE | $(B)
+	$(call if_changed,cc_sig)
 
 # The footer check value is ours, never time()'s (brk_malloc.h).
 NM ?= nm
-$(B)/brk_dlmalloc.o: VENDOR/malloc-2.8.6.c brk_malloc.h | $(B)
-	$(CC) $(BRKVCFLAGS) -c -o $@.tmp VENDOR/malloc-2.8.6.c
-	@if $(NM) -u $@.tmp | grep -qw time; then \
-		echo "brk_dlmalloc.o calls time()" >&2; rm -f $@.tmp; exit 1; fi
-	@$(NM) -u $@.tmp | grep -qw brk_malloc_seed || { \
-		echo "brk_dlmalloc.o does not seed from brk_malloc_seed" >&2; \
-		rm -f $@.tmp; exit 1; }
+cmd_cc_brk = $(CC) $(BRKVCFLAGS) -c -o $@.tmp VENDOR/malloc-2.8.6.c || exit 1; \
+	if $(NM) -u $@.tmp | grep -qw time; then \
+	echo "brk_dlmalloc.o calls time()" >&2; rm -f $@.tmp; exit 1; fi; \
+	$(NM) -u $@.tmp | grep -qw brk_malloc_seed || { \
+	echo "brk_dlmalloc.o does not seed from brk_malloc_seed" >&2; \
+	rm -f $@.tmp; exit 1; }; \
 	mv $@.tmp $@
+$(B)/brk_dlmalloc.o: VENDOR/malloc-2.8.6.c brk_malloc.h FORCE | $(B)
+	$(call if_changed,cc_brk)
 
-# The census flag is not a file dependency make can see on its own; a
-# stamp whose name encodes it makes a flip change a prerequisite.
-CENSUS_STAMP = $(B)/.census.$(if $(VMM_CENSUS),on,off)
-$(CENSUS_STAMP): | $(B)
-	rm -f $(B)/.census.on $(B)/.census.off
-	touch $@
-$(B)/seccomp_vmm.o: $(CENSUS_STAMP)
-PCITEST_STAMP = $(B)/.pcitest.$(if $(VMM_PCI_TEST),on,off)
-$(PCITEST_STAMP): | $(B)
-	rm -f $(B)/.pcitest.on $(B)/.pcitest.off
-	touch $@
-$(B)/main.o: $(PCITEST_STAMP)
+$(B)/%.o: %.c FORCE | $(B)
+	$(call if_changed,cc)
 
-$(B)/%.o: %.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+$(B)/%.o: ../lib/libsession/%.c FORCE | $(B)
+	$(call if_changed,cc)
 
-$(B)/%.o: ../lib/libsession/%.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+$(B)/%.o: ../kernel/%.c FORCE | $(B)
+	$(call if_changed,cc)
 
-$(B)/%.o: ../kernel/%.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
-
-$(B)/%.o: ../lib/libcompat/%.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+$(B)/%.o: ../lib/libcompat/%.c FORCE | $(B)
+	$(call if_changed,cc)
 
 -include $(OBJS:.o=.d)
 
@@ -174,7 +164,7 @@ $(B):
 	mkdir -p $@
 
 clean:
-	rm -f $(OBJS) $(OBJS:.o=.d) $(PROG)
+	rm -f $(OBJS) $(OBJS:.o=.d) $(PROG) $(OBJS:=.cmd) $(PROG).cmd
 	rm -f $(B)/.pcitest.on $(B)/.pcitest.off
 	rm -f $(B)/.census.on $(B)/.census.off $(B)/brk_dlmalloc.o.tmp
 	rm -f $(B)/sha256.o $(B)/sha256.d	# orphan from before the rename

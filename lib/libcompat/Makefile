@@ -27,14 +27,15 @@ LIB = $(B)/libcompat.a
 
 all: $(LIB)
 
-$(LIB): $(OBJS)
-	rm -f $@
-	$(AR) rcs $@ $(OBJS)
+cmd_ar = rm -f $@ && $(AR) rcs $@ $(OBJS)
+$(LIB): $(OBJS) FORCE
+	$(call if_changed,ar)
 
 DEPS = $(OBJS:.o=.d)
 
-$(B)/%.o: %.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+cmd_cc = $(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+$(B)/%.o: %.c FORCE | $(B)
+	$(call if_changed,cc)
 
 -include $(DEPS)
 
@@ -42,7 +43,7 @@ $(B):
 	mkdir -p $@
 
 clean:
-	rm -f $(OBJS) $(DEPS) $(LIB)
+	rm -f $(OBJS) $(DEPS) $(LIB) $(OBJS:=.cmd) $(LIB).cmd
 
 .PHONY: all clean
 

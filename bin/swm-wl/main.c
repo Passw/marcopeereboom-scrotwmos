@@ -82,6 +82,10 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 
+/* The version and build, set for this file alone by the Makefile. */
+#ifndef SWM_VERSION
+#error "SWM_VERSION: the Makefile sets it from release/VERSION"
+#endif
 #ifdef SWM_BUILDSTR
 const char	*buildstr = SWM_BUILDSTR;
 #else

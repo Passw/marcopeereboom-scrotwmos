@@ -41,11 +41,13 @@ all: $(PROG)
 $(B):
 	mkdir -p $(B)
 
-$(B)/%.o: %.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -c -o $@ $<
+cmd_cc = $(CC) $(CFLAGS) -c -o $@ $<
+$(B)/%.o: %.c FORCE | $(B)
+	$(call if_changed,cc)
 
-$(PROG): $(OBJS)
-	$(CC) $(LDFLAGS) -o $@ $(OBJS)
+cmd_ld = $(CC) $(LDFLAGS) -o $@ $(OBJS)
+$(PROG): $(OBJS) FORCE
+	$(call if_changed,ld)
 
 -include $(wildcard $(B)/*.d)
 

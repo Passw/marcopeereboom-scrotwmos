@@ -32,7 +32,8 @@ CFLAGS += $(TREE_CFLAGS)
 # under _GNU_SOURCE (2.34 refuses without; 2.41 happens to allow).
 CFLAGS += -D_GNU_SOURCE
 # keysym.c: the key names are xkbcommon's -- the dom0's, in its build.
-CFLAGS += $(shell $(PKG_CONFIG) --cflags xkbcommon)
+XKB_CFLAGS = $(call once,XKB_CFLAGS,$(PKG_CONFIG) --cflags xkbcommon)
+CFLAGS += $(XKB_CFLAGS)
 
 B = $(BUILDDIR)/lib/libswm
 
@@ -42,14 +43,15 @@ LIB = $(B)/libswm.a
 
 all: $(LIB)
 
-$(LIB): $(OBJS)
-	rm -f $@
-	$(AR) rcs $@ $(OBJS)
+cmd_ar = rm -f $@ && $(AR) rcs $@ $(OBJS)
+$(LIB): $(OBJS) FORCE
+	$(call if_changed,ar)
 
 DEPS = $(OBJS:.o=.d)
 
-$(B)/%.o: %.c $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+cmd_cc = $(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+$(B)/%.o: %.c FORCE | $(B)
+	$(call if_changed,cc)
 
 -include $(DEPS)
 
@@ -64,7 +66,7 @@ check-headers:
 	@echo "Headers OK."
 
 clean:
-	rm -f $(OBJS) $(DEPS) $(LIB)
+	rm -f $(OBJS) $(DEPS) $(LIB) $(OBJS:=.cmd) $(LIB).cmd
 
 .PHONY: all clean check-headers
 

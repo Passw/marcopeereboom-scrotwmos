@@ -9,22 +9,25 @@ endif
 SWM_VERSION :=	$(shell cat ../../release/VERSION)
 CFLAGS +=	$(TREE_CFLAGS)
 CFLAGS +=	-DHAVE_XCB_UTIL -DHAVE_XFT
-CFLAGS +=	-DSWM_VERSION=\"$(SWM_VERSION)\"
-ifneq ("$(BUILDVERSION)", "")
-CFLAGS +=	-DSWM_BUILDSTR=\"$(BUILDVERSION)\"
-endif
-# The preload spawn() puts in a program's LD_PRELOAD (lib/libswmhack).
-CFLAGS +=	-DSWM_LIB=\"$(abspath $(BUILDDIR))/lib/libswmhack/libswmhack.so\"
+# The version where it is said (main.c, x11_action.c), the commit and the
+# preload spawn() puts in a program's LD_PRELOAD (lib/libswmhack) in
+# main.c, on those objects alone: a new commit or a moved tree compiles
+# them and nothing else (if_changed, mk/cc.mk).
+VERSION_FLAGS =	-DSWM_VERSION=\"$(SWM_VERSION)\"
+MAIN_FLAGS =	$(VERSION_FLAGS) -DSWM_BUILDSTR=\"$(BUILDVERSION)\" \
+		-DSWM_LIB=\"$(abspath $(BUILDDIR))/lib/libswmhack/libswmhack.so\"
 # asprintf(3) behind ALLOCSTR from swm_internal.h; see lib/libswm/Makefile.
 CFLAGS +=	-D_GNU_SOURCE
-CFLAGS +=	$(shell pkg-config --cflags xcb xcb-icccm xcb-randr xcb-keysyms \
+PC_CFLAGS =	$(call once,PC_CFLAGS,pkg-config --cflags xcb xcb-icccm xcb-randr xcb-keysyms \
 		    xcb-event xcb-xtest x11 x11-xcb xcursor xft fontconfig)
+CFLAGS +=	$(PC_CFLAGS)
 
 B =		$(BUILDDIR)/bin/swm-x11
 LDFLAGS +=	-L$(BUILDDIR)/lib/libswm -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections
 LDLIBS +=	-lswm -lcompat
-LDLIBS +=	$(shell pkg-config --libs xkbcommon xcb xcb-icccm xcb-randr xcb-keysyms \
+PC_LIBS =	$(call once,PC_LIBS,pkg-config --libs xkbcommon xcb xcb-icccm xcb-randr xcb-keysyms \
 		    xcb-event xcb-xtest x11 x11-xcb xcursor xft fontconfig)
+LDLIBS +=	$(PC_LIBS)
 
 PROG =		$(B)/swm-x11
 
@@ -42,40 +45,28 @@ OBJS =		$(addprefix $(B)/, $(SRCS:.c=.o))
 
 all: $(PROG)
 
-$(PROG): $(OBJS) $(BUILDDIR)/lib/libswm/libswm.a
-	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LDLIBS)
+cmd_ld = $(CC) $(LDFLAGS) -o $@ $(OBJS) $(LDLIBS)
+$(PROG): $(OBJS) $(BUILDDIR)/lib/libswm/libswm.a \
+    $(BUILDDIR)/lib/libcompat/libcompat.a FORCE
+	$(call if_changed,ld)
 
 DEPS =		$(OBJS:.o=.d)
 
-$(B)/%.o: %.c ../../release/VERSION $(MK) | $(B)
-	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+$(B)/main.o: CFLAGS += $(MAIN_FLAGS)
+$(B)/x11_action.o: CFLAGS += $(VERSION_FLAGS)
+cmd_cc = $(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+$(B)/%.o: %.c FORCE | $(B)
+	$(call if_changed,cc)
 
 -include $(DEPS)
-
-# The commit is a flag, which make does not see change: a stamp, written
-# only when it does, rebuilds main.o (SWM_BUILDSTR).
-BUILD_STAMP = $(B)/.buildstr
-$(BUILD_STAMP): buildstr-stamp | $(B)
-	@printf '%s\n' '$(BUILDVERSION)' | cmp -s - $@ 2>/dev/null || \
-	    printf '%s\n' '$(BUILDVERSION)' > $@
-buildstr-stamp:
-$(B)/main.o: $(BUILD_STAMP)
-
-# SWM_LIB, the build's path, is a flag too: a tree moved rebuilds main.o.
-LIB_STAMP = $(B)/.swmlib
-$(LIB_STAMP): swmlib-stamp | $(B)
-	@printf '%s\n' '$(abspath $(BUILDDIR))' | cmp -s - $@ 2>/dev/null || \
-	    printf '%s\n' '$(abspath $(BUILDDIR))' > $@
-swmlib-stamp:
-$(B)/main.o: $(LIB_STAMP)
 
 $(B):
 	mkdir -p $@
 
 clean:
-	rm -f $(OBJS) $(DEPS) $(PROG)
+	rm -f $(OBJS) $(DEPS) $(PROG) $(OBJS:=.cmd) $(PROG).cmd
 
-.PHONY: all clean buildstr-stamp swmlib-stamp
+.PHONY: all clean
 
 # A recipe that fails leaves no target behind for the next make to trust.
 .DELETE_ON_ERROR:
