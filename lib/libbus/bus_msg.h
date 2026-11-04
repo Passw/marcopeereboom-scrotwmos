@@ -33,6 +33,7 @@
  * (BUS_MINOR_NET_REACH).
  */
 
+#include <stddef.h>
 #include <stdint.h>
 
 /* Protocol version.  Bump major on breaking changes. */
@@ -1023,6 +1024,12 @@ int		bus_msg_validate_net_wifi_link(
 		    const struct bus_net_wifi_link *wl);
 int		bus_msg_validate_net_wifi_join(
 		    const struct bus_net_wifi_join *wj);
+/*
+ * Two SSIDs in order, byte by byte, the shorter first where one begins
+ * the other: <0, 0 (one SSID), >0.  The one place an SSID is compared.
+ */
+int		bus_wifi_ssid_cmp(const uint8_t *a, size_t alen,
+		    const uint8_t *b, size_t blen);
 /* NET_UPLINK: its state one.  0 if valid, -1 otherwise. */
 int		bus_msg_validate_net_uplink(const struct bus_net_uplink *u);
 

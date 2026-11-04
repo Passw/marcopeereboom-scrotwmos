@@ -839,6 +839,14 @@ test_net_wifi_records(void)
 	tally_check(bus_msg_validate_net_wifi_link(&wl) == -1,
 	    "wifi link: a state not one, refused");
 
+	tally_check(bus_wifi_ssid_cmp((const uint8_t *)"home\0", 5,
+	    (const uint8_t *)"home\0", 5) == 0 &&
+	    bus_wifi_ssid_cmp((const uint8_t *)"home", 4,
+	    (const uint8_t *)"home\0", 5) < 0 &&
+	    bus_wifi_ssid_cmp((const uint8_t *)"homf", 4,
+	    (const uint8_t *)"home\0", 5) > 0,
+	    "wifi ssid: one the same, NUL and all; a shorter its prefix first; "
+	    "else byte by byte");
 	memset(&wj, 0, sizeof(wj));
 	tally_check(bus_msg_validate_net_wifi_join(&wj) == 0,
 	    "wifi join: none, all zeros");
@@ -1966,7 +1974,7 @@ test_buf_bounds(void)
 int
 main(void)
 {
-	tally_plan(338);
+	tally_plan(339);
 	fprintf(stderr, "--- test_bus_msg ---\n");
 
 	test_payload_len_known();

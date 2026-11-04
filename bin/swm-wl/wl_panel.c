@@ -43,7 +43,6 @@
 #include "lib/libsession/session.h"
 #include "lib/libswm/safe_text.h"
 
-#include <sys/param.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/statvfs.h>
@@ -2519,12 +2518,8 @@ f5_net_cmp(const void *a, const void *b)
 {
 	const struct bus_wifi_net	*x = &((const struct f5_net *)a)->net;
 	const struct bus_wifi_net	*y = &((const struct f5_net *)b)->net;
-	int				 c;
 
-	c = memcmp(x->ssid, y->ssid, MIN(x->ssid_len, y->ssid_len));
-	if (c != 0)
-		return (c);
-	return (x->ssid_len < y->ssid_len ? -1 : x->ssid_len > y->ssid_len);
+	return (bus_wifi_ssid_cmp(x->ssid, x->ssid_len, y->ssid, y->ssid_len));
 }
 
 /*
@@ -2558,9 +2553,9 @@ f5_wifi_sample(void)
 	for (k = 0; listed && k < KEYS_WIFI_SLOTS; k++) {
 		if (b.names[k].ssid_len == 0)
 			continue;
-		for (i = 0; i < f5_nnet && (f5_net[i].net.ssid_len !=
-		    b.names[k].ssid_len || memcmp(f5_net[i].net.ssid,
-		    b.names[k].ssid, b.names[k].ssid_len) != 0); i++)
+		for (i = 0; i < f5_nnet && bus_wifi_ssid_cmp(f5_net[i].net.ssid,
+		    f5_net[i].net.ssid_len, b.names[k].ssid,
+		    b.names[k].ssid_len) != 0; i++)
 			;
 		if (i == f5_nnet) {
 			memset(&f5_net[i], 0, sizeof(f5_net[i]));
@@ -2573,8 +2568,8 @@ f5_wifi_sample(void)
 	}
 	qsort(f5_net, f5_nnet, sizeof(f5_net[0]), f5_net_cmp);
 	for (i = 0; had && i < f5_nnet; i++)
-		if (f5_net[i].net.ssid_len == sel.ssid_len &&
-		    memcmp(f5_net[i].net.ssid, sel.ssid, sel.ssid_len) == 0) {
+		if (bus_wifi_ssid_cmp(f5_net[i].net.ssid,
+		    f5_net[i].net.ssid_len, sel.ssid, sel.ssid_len) == 0) {
 			f5_sel = i;
 			break;
 		}

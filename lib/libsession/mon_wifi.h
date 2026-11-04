@@ -29,6 +29,10 @@
 #include "lib/libbus/bus_msg.h"
 #include "lib/libkeys/keys.h"
 
+/* The slot of list that names the SSID of len bytes (1 or more), or -1. */
+int	mon_wifi_slot(const struct keys_wifi list[KEYS_WIFI_SLOTS],
+	    const uint8_t *ssid, size_t len);
+
 /*
  * The JOIN for the list against the scan, into j: the strongest network
  * of the scan the list names (SSID for SSID) that offers the security

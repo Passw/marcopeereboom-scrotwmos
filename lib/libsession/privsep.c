@@ -3544,20 +3544,6 @@ handle_settings(int ctl_fd)
 	return (send_record(ctl_fd, &b, sizeof(b)));
 }
 
-/* The slot of r's networks that names net's SSID, or -1. */
-static int
-wifi_slot(const struct keys_place_rec *r, const struct keys_wifi *net)
-{
-	int	i;
-
-	for (i = 0; i < KEYS_WIFI_SLOTS; i++)
-		if (r->wifi[i].ssid_len == net->ssid_len &&
-		    net->ssid_len != 0 &&
-		    memcmp(r->wifi[i].ssid, net->ssid, net->ssid_len) == 0)
-			return (i);
-	return (-1);
-}
-
 /*
  * WIFI (helper.h): the world's networks, read from its record, and for
  * CHOOSE the one the net VM is to join (mon_wifi_choose); ADD and FORGET
@@ -3592,7 +3578,7 @@ handle_wifi(int ctl_fd)
 		if (mon_wifi_choose(r.wifi, &b.scan, &b.join) != 0)
 			why = "a network that does not derive";
 	} else if (b.mode == HELPER_WIFI_ADD) {
-		if ((i = wifi_slot(&r, &b.net)) < 0)
+		if ((i = mon_wifi_slot(r.wifi, b.net.ssid, b.net.ssid_len)) < 0)
 			for (i = 0; i < KEYS_WIFI_SLOTS &&
 			    r.wifi[i].ssid_len != 0; i++)
 				;
@@ -3603,7 +3589,7 @@ handle_wifi(int ctl_fd)
 			w = 1;
 		}
 	} else if (b.mode == HELPER_WIFI_FORGET) {
-		if ((i = wifi_slot(&r, &b.net)) >= 0) {
+		if ((i = mon_wifi_slot(r.wifi, b.net.ssid, b.net.ssid_len)) >= 0) {
 			explicit_bzero(&r.wifi[i], sizeof(r.wifi[i]));
 			w = 1;
 		}

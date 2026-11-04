@@ -24,16 +24,15 @@ _Static_assert(KEYS_WIFI_SSID_MAX == BUS_WIFI_SSID_MAX &&
     KEYS_WIFI_PASS_MAX <= BUS_WIFI_KEY_MAX &&
     KEYS_WIFI_PASS_MIN == BUS_WIFI_KEY_MIN, "the Wi-Fi sizes agree");
 
-/* The slot of list that names n, or -1. */
-static int
-named(const struct keys_wifi list[KEYS_WIFI_SLOTS],
-    const struct bus_wifi_net *n)
+int
+mon_wifi_slot(const struct keys_wifi list[KEYS_WIFI_SLOTS],
+    const uint8_t *ssid, size_t len)
 {
 	int	i;
 
-	for (i = 0; i < KEYS_WIFI_SLOTS; i++)
-		if (list[i].ssid_len != 0 && list[i].ssid_len == n->ssid_len &&
-		    memcmp(list[i].ssid, n->ssid, n->ssid_len) == 0)
+	for (i = 0; len != 0 && i < KEYS_WIFI_SLOTS; i++)
+		if (bus_wifi_ssid_cmp(list[i].ssid, list[i].ssid_len, ssid,
+		    len) == 0)
 			return (i);
 	return (-1);
 }
@@ -78,7 +77,8 @@ mon_wifi_choose(const struct keys_wifi list[KEYS_WIFI_SLOTS],
 	 * offers the security it was saved with.
 	 */
 	for (i = 0; i < scan->n && i < BUS_WIFI_SCAN_MAX; i++) {
-		if ((k = named(list, &scan->net[i])) < 0 ||
+		if ((k = mon_wifi_slot(list, scan->net[i].ssid,
+		    scan->net[i].ssid_len)) < 0 ||
 		    (scan->net[i].sec & ((list[k].flags & KEYS_WIFI_SAE) != 0 ?
 		    BUS_WIFI_SEC_SAE : BUS_WIFI_SEC_PSK)) == 0)
 			continue;

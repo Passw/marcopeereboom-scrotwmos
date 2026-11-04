@@ -401,6 +401,17 @@ bus_msg_validate_net_uplink(const struct bus_net_uplink *u)
 }
 
 int
+bus_wifi_ssid_cmp(const uint8_t *a, size_t alen, const uint8_t *b,
+    size_t blen)
+{
+	int	c;
+
+	if ((c = memcmp(a, b, alen < blen ? alen : blen)) != 0)
+		return (c);
+	return (alen < blen ? -1 : alen > blen);
+}
+
+int
 bus_msg_validate_net_wifi_join(const struct bus_net_wifi_join *wj)
 {
 	static const struct bus_net_wifi_join	zero;
