@@ -20,9 +20,10 @@
 /*
  * guest_wifi -- the net VM's supplicant, its PID 1's
  * #open-devroute): started on the Wi-Fi card when the net VM has one,
- * chrooted to a directory of /dev/urandom alone as _wpa with NET_ADMIN
- * and NET_RAW alone, its output never read (it names networks); its
- * control socket asked to scan, its scans and its link sent to the agent
+ * the card and it in a network namespace of their own, chrooted to a
+ * directory of /dev/urandom alone as _wpa with NET_ADMIN and NET_RAW
+ * alone, its output never read (it names networks); its control socket
+ * asked to scan, its scans and its link sent to the agent
  * (net_agent_rec), the dom0's one choice from the agent made its
  * network.  Nothing here logs an SSID, a scan or a key.
  */
@@ -41,10 +42,13 @@
 #define GUEST_WPA_RETRY_MS	5000		/* a start after its end */
 #define GUEST_WPA_BACKOFF	6		/* to 2^6 times that, ends on end */
 #define GUEST_WPA_UID		124		/* _wpa, uid and gid; _ntp 123 */
+#define GUEST_WPA_UPLINK	"wifi0"		/* the router's, on the card */
 
 struct guest_wifi {
 	char			 ifname[IFNAMSIZ];	/* "": no card */
 	int			 afd;		/* the agent's Wi-Fi socket */
+	int			 ns;		/* the radio's namespace; -1 */
+	int			 home;		/* the router's, PID 1's; -1 */
 	pid_t			 pid;		/* the supplicant; -1 none */
 	int			 cmd;		/* its control socket; -1 */
 	int			 ev;		/* its events, attached; -1 */
@@ -55,8 +59,12 @@ struct guest_wifi {
 	struct bus_wifi_net	 want;		/* the network chosen */
 };
 
-/* For the card ifname ("" none) and the agent's socket afd. */
-void	guest_wifi_init(struct guest_wifi *w, const char *ifname, int afd);
+/*
+ * For the card ifname ("" none) and the agent's socket afd: the card
+ * moved to its own namespace, GUEST_WPA_UPLINK on it the router's.  0,
+ * or -1, errno set.
+ */
+int	guest_wifi_init(struct guest_wifi *w, const char *ifname, int afd);
 /*
  * On PID 1's tick, at now (ms): the supplicant started, after a pause
  * past its end of GUEST_WPA_RETRY_MS, doubled for each end since its link
@@ -69,7 +77,11 @@ void	guest_wifi_tick(struct guest_wifi *w, uint64_t now);
 void	guest_wifi_event(struct guest_wifi *w);
 /* The agent's record readable on afd: the dom0's choice made, or none. */
 void	guest_wifi_agent(struct guest_wifi *w);
-/* Whether pid, reaped at now, was the supplicant's: its sockets closed. */
-int	guest_wifi_reaped(struct guest_wifi *w, pid_t pid, uint64_t now);
+/*
+ * Whether pid, reaped with status st at now (ms), was the supplicant's:
+ * its sockets closed, its status said.
+ */
+int	guest_wifi_reaped(struct guest_wifi *w, pid_t pid, int st,
+	    uint64_t now);
 
 #endif

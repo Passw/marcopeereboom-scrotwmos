@@ -97,6 +97,8 @@ _Static_assert(NET_DHCP_UID != NET_TRUNK_UID,
 #define BOOTP_HTYPE		1
 #define BOOTP_HLEN		2
 #define BOOTP_XID		4
+#define BOOTP_FLAGS		10
+#define BOOTP_BROADCAST		0x8000	/* the reply broadcast (RFC 2131) */
 #define BOOTP_CIADDR		12
 #define BOOTP_YIADDR		16
 #define BOOTP_CHADDR		28
@@ -228,6 +230,13 @@ net_dhcp_build(uint8_t *buf, size_t len, const struct net_dhcp_req *rq)
 	bp[BOOTP_HTYPE] = ARPHRD_ETHER;
 	bp[BOOTP_HLEN] = ETH_ALEN;
 	put32(bp + BOOTP_XID, rq->xid);
+	/*
+	 * With no address yet, the reply asked broadcast: an ipvlan (the net
+	 * VM's Wi-Fi uplink) takes a frame by its address, and one unicast to
+	 * an address it has not got goes to the card, not to it.
+	 */
+	if (rq->ciaddr == 0)
+		put16(bp + BOOTP_FLAGS, BOOTP_BROADCAST);
 	memcpy(bp + BOOTP_CIADDR, &rq->ciaddr, 4);
 	memcpy(bp + BOOTP_CHADDR, rq->mac, ETH_ALEN);
 	memcpy(bp + BOOTP_COOKIE, cookie, sizeof(cookie));

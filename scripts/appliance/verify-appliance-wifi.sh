@@ -27,7 +27,8 @@
 #     world (marco and marcob); the net VM is given that set.
 #   approve: F9 approves the card's "no ROM image" (the install never saw
 #     it); the record is the world's.
-#   scan: the card given whole to the net VM; F5's screen is kept
+#   scan: the card given whole to the net VM, its supplicant started and
+#     never ended; F5's screen is kept
 #     ($OUTDIR/f5-scan.ppm): the caller reads the network's row off it,
 #     as no log names a network.
 #   join: F5, WIFI_ROW Downs, Enter, the passphrase typed from the file
@@ -173,12 +174,16 @@ approve)
 scan)
 	[ -n "$_why" ] || grep -aq "trunk: $CARD given whole" "$W/log" ||
 	    _why="the net VM was not given $CARD"
+	[ -n "$_why" ] || grep -aq "net: wifi: the supplicant started" "$W/log" ||
+	    _why="no supplicant"
+	[ -n "$_why" ] || ! grep -aq "net: wifi: the supplicant ended" \
+	    "$W/log" || _why="the supplicant ended"
 	[ -n "$_why" ] || [ -s "$OUTDIR/f5-scan.ppm" ] || _why="no F5 shot"
 	;;
 join)
 	[ -n "$_why" ] || grep -aq "qemu_console: typed $WIFI_PASS" \
 	    "$W/log" || _why="the passphrase was not typed"
-	[ -n "$_why" ] || grep -aqE 'net: dhcp: wlan[0-9]+ [0-9.]+/[0-9]+, ' \
+	[ -n "$_why" ] || grep -aqE 'net: dhcp: wifi0 [0-9.]+/[0-9]+, ' \
 	    "$W/log" || _why="no lease on the card"
 	;;
 esac

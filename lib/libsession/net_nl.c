@@ -19,6 +19,7 @@
 #include <sys/socket.h>
 
 #include <netinet/in.h>			/* htonl */
+#include <linux/genetlink.h>
 #include <linux/if_link.h>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
@@ -306,4 +307,58 @@ nl_link_get(const char *name, int index, struct nl_link *l)
 		nl_attr_str(&b, IFLA_IFNAME, name);
 	nl_msg_end(&b);
 	return (link_ask(&b, l));
+}
+
+/*
+ * A generic netlink family's id, asked of the controller on fd, a
+ * NETLINK_GENERIC socket: the family's first answer read for
+ * CTRL_ATTR_FAMILY_ID.  The id, or -1: none, or no answer.
+ */
+int
+nl_genl_family(int fd, const char *name)
+{
+	static uint8_t		 r[8192];
+	struct nlbuf		 b;
+	struct genlmsghdr	 g;
+	struct nlmsghdr		*h;
+	struct nlattr		*a;
+	struct pollfd		 p;
+	ssize_t			 n;
+	size_t			 left;
+	uint16_t		 id;
+
+	memset(&b, 0, sizeof(b));
+	memset(&g, 0, sizeof(g));
+	g.cmd = CTRL_CMD_GETFAMILY;
+	g.version = 1;
+	nl_msg(&b, GENL_ID_CTRL, NLM_F_REQUEST, 1, &g, sizeof(g));
+	nl_attr_str(&b, CTRL_ATTR_FAMILY_NAME, name);
+	nl_msg_end(&b);
+	if (b.over || send(fd, b.buf, b.len, 0) != (ssize_t)b.len)
+		return (-1);
+	p.fd = fd;
+	p.events = POLLIN;
+	if (poll(&p, 1, 5000) != 1 ||
+	    (n = recv(fd, r, sizeof(r), MSG_TRUNC)) <= 0 ||
+	    (size_t)n > sizeof(r))
+		return (-1);
+	h = (struct nlmsghdr *)r;
+	if (!NLMSG_OK(h, (int)n) || h->nlmsg_type != GENL_ID_CTRL ||
+	    h->nlmsg_len < NLMSG_LENGTH(GENL_HDRLEN))
+		return (-1);
+	left = h->nlmsg_len - NLMSG_LENGTH(GENL_HDRLEN);
+	a = (struct nlattr *)((uint8_t *)NLMSG_DATA(h) + GENL_HDRLEN);
+	while (left >= NLA_HDRLEN && a->nla_len >= NLA_HDRLEN &&
+	    a->nla_len <= left) {
+		if (a->nla_type == CTRL_ATTR_FAMILY_ID &&
+		    (size_t)a->nla_len == NLA_HDRLEN + sizeof(id)) {
+			memcpy(&id, (uint8_t *)a + NLA_HDRLEN, sizeof(id));
+			return (id);
+		}
+		if ((size_t)NLA_ALIGN(a->nla_len) >= left)
+			break;
+		left -= (size_t)NLA_ALIGN(a->nla_len);
+		a = (struct nlattr *)((uint8_t *)a + NLA_ALIGN(a->nla_len));
+	}
+	return (-1);
 }

@@ -2376,7 +2376,7 @@ net_watch(pid_t agent, int s, const char *trunk, const char *uplink,
 		while ((p = waitpid(-1, &st, WNOHANG)) > 0 && p != agent) {
 			if (p == ntp->pid)
 				ntp_reaped(ntp, st);
-			else if (!guest_wifi_reaped(wf, p, session_now_ms()))
+			else if (!guest_wifi_reaped(wf, p, st, session_now_ms()))
 				(void)net_dhcp_reaped(&nd, p, st);
 		}
 		if (p == agent)
@@ -2532,6 +2532,13 @@ guest_net_trunk(const char *cmdline)
 		guest_say("net: no trunk device\n");
 		guest_halt(RB_POWER_OFF);
 	}
+	/* The card to its own namespace: the router's uplink an ipvlan on it. */
+	if (guest_wifi_init(&wf, wifi, wp[0]) != 0) {
+		say_err("net: the card's namespace", errno);
+		guest_halt(RB_POWER_OFF);
+	}
+	if (wifi[0] != '\0')
+		(void)strlcpy(uplink, GUEST_WPA_UPLINK, IFNAMSIZ);
 	if (named == 1 && uplink[0] == '\0')
 		guest_say("net: swm_dns, but no uplink: no clients' resolver\n");
 	if (net_port_policy() != 0 || net_if_up(s, trunk) != 0 ||
@@ -2549,12 +2556,13 @@ guest_net_trunk(const char *cmdline)
 		(void)close(fl[0]);
 		(void)close(tm[0]);
 		(void)close(wp[0]);
+		(void)close(wf.ns);
+		(void)close(wf.home);
 		guest_net_agent(trunk, fl[1], tm[1], wp[1], wifi[0] != '\0');
 	}
 	(void)close(fl[1]);
 	(void)close(tm[1]);
 	(void)close(wp[1]);
-	guest_wifi_init(&wf, wifi, wp[0]);
 	memset(&ntp, 0, sizeof(ntp));
 	ntp.tfd = tm[0];
 	ntp.pid = -1;

@@ -144,3 +144,11 @@ CONFIG_IWLMLD=y
 CONFIG_WLAN_VENDOR_ATH=y
 CONFIG_ATH10K=y
 CONFIG_ATH10K_PCI=y
+
+# The radio's namespace: the card's wiphy and its supplicant are in a
+# network namespace of their own (guest_wifi.c), and the router's uplink
+# is an ipvlan on the card, given to the router's namespace.  An ipvlan
+# shares the card's MAC, which an access point takes from one station
+# alone; a macvlan's MAC of its own it would not.  No ipvtap.
+CONFIG_IPVLAN=y
+# CONFIG_IPVTAP is not set

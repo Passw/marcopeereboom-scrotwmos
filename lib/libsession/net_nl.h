@@ -19,8 +19,8 @@
 
 /*
  * net_nl -- netlink messages built in a buffer and sent to the kernel,
- * no library: nftables' batches (net_nat.c) and a link's state
- * (nl_link_get).
+ * no library: nftables' batches (net_nat.c), a link's state
+ * (nl_link_get) and a generic family's id (nl_genl_family).
  */
 
 #include <net/if.h>			/* IFNAMSIZ */
@@ -72,6 +72,11 @@ void	 nl_nest_end(struct nlbuf *b, size_t off);
  * refusal when there was one.
  */
 int	 nl_talk(int fd, const struct nlbuf *b, int want);
+/*
+ * A generic netlink family's id by name, asked on fd, a NETLINK_GENERIC
+ * socket: the id, or -1.
+ */
+int	 nl_genl_family(int fd, const char *name);
 
 /*
  * A link as rtnetlink says it (RTM_GETLINK): the net VM has no sysfs,

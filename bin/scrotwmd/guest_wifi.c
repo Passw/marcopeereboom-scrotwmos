@@ -18,22 +18,31 @@
 #include "bin/scrotwmd/guest_wifi.h"
 #include "bin/scrotwmd/guest.h"
 #include "lib/libsession/net_agent.h"
+#include "lib/libsession/net_nl.h"
 #include "lib/libsession/net_wifi.h"
 #include "lib/libsession/session_caps.h"
 
+#include <sys/ioctl.h>
 #include <sys/param.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/sysmacros.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 
 #include <linux/capability.h>
+#include <linux/genetlink.h>
+#include <linux/if_link.h>
+#include <linux/nl80211.h>
+#include <linux/rtnetlink.h>
+#include <linux/sockios.h>
 
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
+#include <sched.h>
 #include <signal.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -48,21 +57,131 @@
 #define WPA_WAIT_MS	2000	/* a command's answer */
 
 
-void
+/*
+ * A socket made in the radio's namespace: PID 1 there for the call
+ * alone.  A namespace not left is no state to go on in: PID 1 ends, and
+ * the VM with it.
+ */
+static int
+radio_socket(const struct guest_wifi *w, int domain, int type, int proto)
+{
+	int	fd;
+
+	if (setns(w->ns, CLONE_NEWNET) != 0)
+		return (-1);
+	fd = socket(domain, type | SOCK_CLOEXEC, proto);
+	if (setns(w->home, CLONE_NEWNET) != 0)
+		abort();
+	return (fd);
+}
+
+/*
+ * The card moved to its own network namespace, made here: its wiphy by
+ * nl80211, its netdev with it.  The supplicant runs there (wpa_start),
+ * so its NET_ADMIN and NET_RAW reach the radio alone, not the trunk, its
+ * VLANs or the router's rules.  The router's uplink is GUEST_WPA_UPLINK,
+ * an ipvlan on the card, made in the radio's namespace and given to the
+ * router's: a frame for its address comes to it; the 4-way's EAPOL,
+ * with no address, stays the card's.  0, or -1.
+ */
+static int
+radio_make(struct guest_wifi *w)
+{
+	struct nlbuf		 b;
+	struct genlmsghdr	 g;
+	struct ifinfomsg	 ifi;
+	struct ifreq		 ifr;
+	size_t			 info, data;
+	uint32_t		 u;
+	uint16_t		 mode = IPVLAN_MODE_L2;
+	int			 s, fam, rc = -1;
+
+	if ((s = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0)) == -1)
+		return (-1);
+	w->home = ioctl(s, SIOCGSKNS);
+	(void)close(s);
+	if (w->home == -1 || unshare(CLONE_NEWNET) != 0)
+		return (-1);
+	if ((s = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0)) != -1) {
+		w->ns = ioctl(s, SIOCGSKNS);
+		(void)close(s);
+	}
+	if (setns(w->home, CLONE_NEWNET) != 0)
+		abort();
+	if (w->ns == -1)
+		return (-1);
+
+	memset(&b, 0, sizeof(b));
+	memset(&g, 0, sizeof(g));
+	if ((s = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
+	    NETLINK_GENERIC)) == -1)
+		return (-1);
+	g.cmd = NL80211_CMD_SET_WIPHY_NETNS;
+	if ((fam = nl_genl_family(s, NL80211_GENL_NAME)) != -1 &&
+	    (u = if_nametoindex(w->ifname)) != 0) {
+		nl_msg(&b, (uint16_t)fam, NLM_F_REQUEST | NLM_F_ACK, 2, &g,
+		    sizeof(g));
+		nl_attr(&b, NL80211_ATTR_IFINDEX, &u, sizeof(u));
+		u = (uint32_t)w->ns;
+		nl_attr(&b, NL80211_ATTR_NETNS_FD, &u, sizeof(u));
+		nl_msg_end(&b);
+		rc = nl_talk(s, &b, 1);
+	}
+	(void)close(s);
+	if (rc != 0)
+		return (-1);
+
+	memset(&b, 0, sizeof(b));
+	memset(&ifi, 0, sizeof(ifi));
+	memset(&ifr, 0, sizeof(ifr));
+	(void)strlcpy(ifr.ifr_name, w->ifname, sizeof(ifr.ifr_name));
+	if ((s = radio_socket(w, AF_INET, SOCK_DGRAM, 0)) == -1)
+		return (-1);
+	rc = ioctl(s, SIOCGIFINDEX, &ifr);
+	(void)close(s);
+	if (rc != 0 || (s = radio_socket(w, AF_NETLINK, SOCK_RAW,
+	    NETLINK_ROUTE)) == -1)
+		return (-1);
+	ifi.ifi_family = AF_UNSPEC;
+	nl_msg(&b, RTM_NEWLINK, NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE |
+	    NLM_F_EXCL, 3, &ifi, sizeof(ifi));
+	nl_attr_str(&b, IFLA_IFNAME, GUEST_WPA_UPLINK);
+	u = (uint32_t)ifr.ifr_ifindex;
+	nl_attr(&b, IFLA_LINK, &u, sizeof(u));
+	u = (uint32_t)w->home;
+	nl_attr(&b, IFLA_NET_NS_FD, &u, sizeof(u));
+	info = nl_nest(&b, IFLA_LINKINFO);
+	nl_attr_str(&b, IFLA_INFO_KIND, "ipvlan");
+	data = nl_nest(&b, IFLA_INFO_DATA);
+	nl_attr(&b, IFLA_IPVLAN_MODE, &mode, sizeof(mode));
+	nl_nest_end(&b, data);
+	nl_nest_end(&b, info);
+	nl_msg_end(&b);
+	rc = nl_talk(s, &b, 1);
+	(void)close(s);
+	return (rc);
+}
+
+int
 guest_wifi_init(struct guest_wifi *w, const char *ifname, int afd)
 {
 	memset(w, 0, sizeof(*w));
-	(void)strlcpy(w->ifname, ifname, sizeof(w->ifname));
 	w->afd = afd;
 	w->pid = -1;
 	w->cmd = w->ev = w->id = -1;	/* link zeros: none said yet */
+	w->ns = w->home = -1;
+	if (ifname[0] == '\0')
+		return (0);
+	(void)strlcpy(w->ifname, ifname, sizeof(w->ifname));
+	return (radio_make(w));
 }
 
 /*
  * The supplicant, forked and exec'd from the file opened before its
- * chroot: stdio /dev/null, no other descriptor, as _wpa (GUEST_WPA_UID)
- * with NET_ADMIN and NET_RAW alone, held into its exec.  In the child,
- * nothing returns.
+ * chroot: stdio /dev/null, no other descriptor, in the radio's network
+ * namespace -- entered before the sweep, which would close its
+ * descriptor -- as _wpa (GUEST_WPA_UID) with NET_ADMIN and NET_RAW
+ * alone, held into its exec.  In the child, nothing returns.
  */
 static void
 wpa_start(struct guest_wifi *w, uint64_t now)
@@ -100,6 +219,7 @@ wpa_start(struct guest_wifi *w, uint64_t now)
 		    dup2(nul, STDIN_FILENO) != STDIN_FILENO ||
 		    dup2(nul, STDOUT_FILENO) != STDOUT_FILENO ||
 		    dup2(nul, STDERR_FILENO) != STDERR_FILENO ||
+		    setns(w->ns, CLONE_NEWNET) != 0 ||
 		    (prog = fcntl(prog, F_DUPFD_CLOEXEC, 3)) == -1 ||
 		    syscall(SYS_close_range, (unsigned int)prog + 1, ~0U,
 		    0U) != 0 || chroot(GUEST_WPA_ROOT) != 0 ||
@@ -118,8 +238,8 @@ wpa_start(struct guest_wifi *w, uint64_t now)
 /*
  * A socket bound at the abstract name "swm-wpa-<name>", connected to the
  * card's.  The supplicant answers to the address it read, from inside
- * its chroot: a path would be resolved there, a name in the net VM's
- * network namespace is the same name.
+ * its chroot: a path would be resolved there; a name is the same name
+ * in the namespace the socket was made in, the radio's.
  */
 static int
 wpa_socket(const struct guest_wifi *w, const char *name)
@@ -136,7 +256,7 @@ wpa_socket(const struct guest_wifi *w, const char *name)
 	    "swm-wpa-%s", name));
 	(void)snprintf(it.sun_path, sizeof(it.sun_path), "%s%s/%s",
 	    GUEST_WPA_ROOT, GUEST_WPA_CTRL, w->ifname);
-	if ((fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0)) == -1)
+	if ((fd = radio_socket(w, AF_UNIX, SOCK_DGRAM, 0)) == -1)
 		return (-1);
 	if (bind(fd, (struct sockaddr *)&me, len) != 0 ||
 	    connect(fd, (struct sockaddr *)&it, sizeof(it)) != 0) {
@@ -368,8 +488,10 @@ out:
 }
 
 int
-guest_wifi_reaped(struct guest_wifi *w, pid_t pid, uint64_t now)
+guest_wifi_reaped(struct guest_wifi *w, pid_t pid, int st, uint64_t now)
 {
+	char	line[64];
+
 	if (pid == -1 || pid != w->pid)
 		return (0);
 	w->pid = -1;
@@ -378,6 +500,12 @@ guest_wifi_reaped(struct guest_wifi *w, pid_t pid, uint64_t now)
 	    MIN(w->ends, GUEST_WPA_BACKOFF));
 	w->ends++;
 	link_say(w, BUS_WIFI_LINK_OFF);
-	guest_say("net: wifi: the supplicant ended\n");
+	if (WIFSIGNALED(st))
+		(void)snprintf(line, sizeof(line), "net: wifi: the supplicant "
+		    "ended: signal %d\n", WTERMSIG(st));
+	else
+		(void)snprintf(line, sizeof(line), "net: wifi: the supplicant "
+		    "ended: status %d\n", WEXITSTATUS(st));
+	guest_say(line);
 	return (1);
 }
