@@ -3415,9 +3415,10 @@ out:
 /*
  * update's second line names the session essentials after the repos
  * (answer_essentials, the list fill uses): built here from the same
- * list, so a tool that joins it changes no test.  repos is the first
- * line's repos, "-R /.swmrepo" or MIRROR_R; before, what the root's
- * /added held already (add's lines), or "".
+ * list, so a tool that joins it changes no test; its third is every
+ * package, the repos alone.  repos is each line's repos, "-R /.swmrepo"
+ * or MIRROR_R; before, what the root's /added held already (add's
+ * lines), or "".
  */
 static const char *
 updated(const char *before, const char *repos)
@@ -3431,7 +3432,7 @@ updated(const char *before, const char *repos)
 		n += (size_t)snprintf(buf + n, sizeof(buf) - n, " %s",
 		    answer_essentials[i]);
 	if (n < sizeof(buf))
-		n += (size_t)snprintf(buf + n, sizeof(buf) - n, "\n");
+		n += (size_t)snprintf(buf + n, sizeof(buf) - n, "\n%s\n", repos);
 	if (n >= sizeof(buf))
 		errx(1, "updated: the essentials overflow the line");
 	return (buf);
