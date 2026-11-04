@@ -130,8 +130,12 @@ cleanup() {
 		sudo -n umount "$W/root" 2>/dev/null || true
 		sudo -n losetup -d "$LOOP" 2>/dev/null || true
 	fi
+	# A kept disk outside W outlives W; one in it keeps W, the rest gone.
 	if [ "$KEEP_DISK" = 1 ]; then
-		rm -f "$W/plan" "$W/pw" "$W/vars.fd" "$W/log"
+		case $DISK in
+		"$W"/*)	rm -f "$W/plan" "$W/pw" "$W/vars.fd" "$W/log" ;;
+		*)	rm -rf "$W" ;;
+		esac
 		echo "run-install-proof: the target disk is kept: $DISK"
 	else
 		rm -rf "$W"
@@ -480,8 +484,8 @@ else
 			_bad="$_bad $_l"
 		fi
 	done
-	rm -f "$OTHER" "$W/stick.img" "$W/travel.img" "$W/travel-net.img" \
-	    "$W/newbox.img"
+	rm -f "$OTHER" "$W/disk.img" "$W/stick.img" "$W/travel.img" \
+	    "$W/travel-net.img" "$W/newbox.img"
 	[ -z "$_bad" ] || die "phase 2: failed:$_bad"
 fi
 [ "${UPDATE:-0}" = 1 ] ||
