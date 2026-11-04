@@ -58,7 +58,8 @@
  *                     [--hostdev ADDR] [--aw-bits N]
  *                     [--key CHORD | --keyshot F | --type-env VAR |
  *                      --type-file F | --move | --memdump F | --wait N |
- *                      --until LINE | --sleep-wake N | --powerdown |
+ *                      --until LINE | --until-next LINE |
+ *                      --sleep-wake N | --powerdown |
  *                      --powershot F | --plug | --unplug | --cut]...
  *
  * --rtc BASE: the guest's clock starts at BASE (qemu's -rtc base=, UTC,
@@ -142,8 +143,9 @@
  * --memdump/--wait/--until/--sleep-wake steps run in argv order (a chord, a
  * screendump, an env var or a file's first line typed then Enter, the
  * mouse moved a little (relative, the PS/2 mouse's events), a dump of all
- * guest RAM, a wait, a wait of at most 120 s for a line on the serial, or
- * a sleep and a wake), then --shot.  The serial keeps draining into the
+ * guest RAM, a wait, a wait of at most 120 s for a line on the serial --
+ * --until-next for one that comes after the step begins, not one the log
+ * holds -- or a sleep and a wake), then --shot.  The serial keeps draining into the
  * log meanwhile, so a caller can grep the dumped log for what the session
  * printed in reply (e.g. a lock verdict).
  * A qemu that exits meanwhile (a powerdown, or a reset: qemu runs
@@ -210,6 +212,8 @@ struct step {
 	enum step_kind	 kind;
 	const char	*arg;
 	int		 secs;		/* STEP_WAIT, STEP_UNTIL, STEP_SLEEP */
+	int		 next;		/* STEP_UNTIL: a line past the step's
+					 * start, not one the log holds */
 };
 
 struct rule {
@@ -470,13 +474,13 @@ teardown_and_exit(int sig)
 
 /*
  * Read the guest's serial into the log for secs seconds, or until the log
- * holds until (NULL: the whole time).  The post-marker phase (steps,
+ * holds until past its byte from (until NULL: the whole time).  The post-marker phase (steps,
  * hotplug, the settle before --shot) waits this way instead of sleeping,
  * so what the guest prints meanwhile lands in the dumped log.  1 when
  * qemu closed the serial (it exited), else 0.
  */
 static int
-drain_serial(int fd, int secs, const char *until)
+drain_serial(int fd, int secs, const char *until, size_t from)
 {
 	struct timespec	now, end;
 
@@ -490,7 +494,7 @@ drain_serial(int fd, int secs, const char *until)
 		ssize_t		n;
 
 		if (until != NULL && logbuf != NULL &&
-		    strstr(logbuf, until) != NULL)
+		    strstr(logbuf + from, until) != NULL)
 			break;
 		if (clock_gettime(CLOCK_MONOTONIC, &now) != 0 ||
 		    now.tv_sec > end.tv_sec || (now.tv_sec == end.tv_sec &&
@@ -592,7 +596,7 @@ settle_step(const char *qmpsock, int fd)
 
 	if (snprintf(look, sizeof(look), "%s.look.ppm", qmpsock) >=
 	    (int)sizeof(look))
-		return (drain_serial(fd, SETTLE_MS / 1000, NULL));
+		return (drain_serial(fd, SETTLE_MS / 1000, NULL, 0));
 	while ((now = mono_ms()) - t0 < SETTLE_MS && now - still < STILL_MS) {
 		if (now >= next) {
 			nh = qmp_screendump(qmpsock, look) == 0 ?
@@ -729,7 +733,7 @@ await_status(const char *sock, const char *want, int serial_fd)
 	while (time(NULL) < end) {
 		if (qmp_status_is(sock, want))
 			return (0);
-		if (drain_serial(serial_fd, 1, NULL)) {
+		if (drain_serial(serial_fd, 1, NULL, 0)) {
 			fprintf(stderr, "qemu_console: --sleep-wake: qemu "
 			    "exited before status \"%s\"\n", want);
 			return (-1);
@@ -768,7 +772,7 @@ sleep_wake(const char *sock, int secs, int serial_fd)
 		return (-1);
 	fprintf(stderr, "qemu_console: --sleep-wake: suspended, wake in %d s\n",
 	    secs);
-	if (drain_serial(serial_fd, secs, NULL)) {
+	if (drain_serial(serial_fd, secs, NULL, 0)) {
 		fprintf(stderr, "qemu_console: --sleep-wake: qemu exited "
 		    "while asleep\n");
 		return (-1);
@@ -798,6 +802,7 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd,
 	const char	*v, *c, *q;
 	char		 k[2], cmd[PATH_MAX + 128];
 	char		 secret[256];
+	size_t		 from;
 	int		 i;
 
 	switch (s->kind) {
@@ -910,15 +915,17 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd,
 	 * as it says (a page loading, say).
 	 */
 	if (s->kind == STEP_POWER || s->kind == STEP_CUT)
-		return (drain_serial(serial_fd, 40, NULL));
+		return (drain_serial(serial_fd, 40, NULL, 0));
 	if (s->kind == STEP_WAIT)
-		return (drain_serial(serial_fd, s->secs, NULL));
+		return (drain_serial(serial_fd, s->secs, NULL, 0));
 	if (s->kind == STEP_UNTIL) {
-		if (drain_serial(serial_fd, s->secs, s->arg))
+		from = s->next ? loglen : 0;
+		if (drain_serial(serial_fd, s->secs, s->arg, from))
 			return (1);
-		if (strstr(logbuf, s->arg) == NULL)
-			fprintf(stderr, "qemu_console: --until %s: not seen in "
-			    "%d s\n", s->arg, s->secs);
+		if (logbuf == NULL || strstr(logbuf + from, s->arg) == NULL)
+			fprintf(stderr, "qemu_console: --until%s %s: not seen "
+			    "in %d s\n", s->next ? "-next" : "", s->arg,
+			    s->secs);
 		return (0);
 	}
 	return (settle_step(qmpsock, serial_fd));
@@ -983,12 +990,13 @@ main(int argc, char **argv)
 			    0 ? arg_after(argc, argv, &i, "--powershot") : NULL;
 			nsteps++;
 		}
-		else if (strcmp(argv[i], "--until") == 0) {
+		else if (strcmp(argv[i], "--until") == 0 ||
+		    strcmp(argv[i], "--until-next") == 0) {
 			if (nsteps >= MAX_STEPS)
 				errx(2, "too many steps (max %d)", MAX_STEPS);
 			steps[nsteps].kind = STEP_UNTIL;
-			steps[nsteps].arg = arg_after(argc, argv, &i,
-			    "--until");
+			steps[nsteps].next = argv[i][7] == '-';
+			steps[nsteps].arg = arg_after(argc, argv, &i, argv[i]);
 			steps[nsteps++].secs = 120;
 		}
 		else if (strcmp(argv[i], "--wait") == 0) {
@@ -1565,7 +1573,7 @@ main(int argc, char **argv)
 	 * Best-effort -- neither ever fails the run; a --sleep-wake can. */
 	if (rc == 0 && pid > 0 && (shot != NULL || nsteps > 0 || hotplug)) {
 		/* the session comes up */
-		closed = drain_serial(outpipe[0], 3, NULL);
+		closed = drain_serial(outpipe[0], 3, NULL, 0);
 		for (i = 0; i < nsteps && !failed; i++)
 			closed |= run_step(qmpsock, &steps[i], outpipe[0],
 			    &failed);
@@ -1583,16 +1591,16 @@ main(int argc, char **argv)
 			int		 gw = ws != NULL ? atoi(ws) : 14;
 
 			if (gw > 0)	/* boot grace */
-				closed |= drain_serial(outpipe[0], gw, NULL);
+				closed |= drain_serial(outpipe[0], gw, NULL, 0);
 			(void)qmp_command(qmpsock, "{\"execute\":\"device_add\","
 			    "\"arguments\":{\"driver\":\"usb-kbd\","
 			    "\"id\":\"hotkbd\",\"bus\":\"xhci0.0\"}}\n",
 			    "device_add", NULL, 0);
-			closed |= drain_serial(outpipe[0], 6, NULL);
+			closed |= drain_serial(outpipe[0], 6, NULL, 0);
 		}
 		if (shot != NULL) {
 			/* settle, then shot */
-			closed |= drain_serial(outpipe[0], settle, NULL);
+			closed |= drain_serial(outpipe[0], settle, NULL, 0);
 			if (qmp_screendump(qmpsock, shot) != 0)
 				fprintf(stderr,
 				    "qemu_console: screendump to %s failed\n", shot);
@@ -1607,7 +1615,7 @@ main(int argc, char **argv)
 	for (i = 0; rc == 0 && pid > 0 && !closed && i < nwants; i++)
 		if (strstr(logbuf, wants[i]) == NULL && time(NULL) < wend)
 			closed |= drain_serial(outpipe[0],
-			    (int)(wend - time(NULL)), wants[i]);
+			    (int)(wend - time(NULL)), wants[i], 0);
 
 	/* qemu closed the serial after the marker: it exited.  Reap it. */
 	if (closed && pid > 0) {
