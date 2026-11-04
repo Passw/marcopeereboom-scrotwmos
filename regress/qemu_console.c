@@ -98,8 +98,9 @@
  * 192.168.1.1, name server 192.168.1.3, the lease from 192.168.1.145, the
  * domain localdomain; the HTTP answer at 192.168.1.100:80.
  *
- * --no-nic: no NIC at all (qemu's -nic none), not even qemu's default one
- * on its user network, which a box takes as an uplink.
+ * --no-nic: no NIC at all (qemu's -nic none), whatever --net, --nic or
+ * --tap say, not even qemu's default one on its user network, which a box
+ * takes as an uplink.
  *
  * --tap IFNAME: the NIC on the tap IFNAME instead, which the caller made
  * in its own network namespace (regress/netplace.c's bridge): the test's
@@ -1237,11 +1238,11 @@ main(int argc, char **argv)
 		qadd(qargv, &qn, (char *)"-global");
 		qadd(qargv, &qn, (char *)"virtio-net-pci.iommu_platform=on");
 	}
-	if (nonic && !net) {
+	if (nonic) {
 		qadd(qargv, &qn, (char *)"-nic");
 		qadd(qargv, &qn, (char *)"none");
 	}
-	if (net) {
+	if (net && !nonic) {
 		/* guestfwd's cmd runs per connection, on the socket. */
 		if (tapif != NULL && snprintf(taparg, sizeof(taparg),
 		    "tap,id=n0,ifname=%s,script=no,downscript=no", tapif) >=
