@@ -1,3 +1,5 @@
+	    apt-get -y install foot fonts-terminus fonts-dejavu-core dbus \
+	    zstd xz-utils bzip2 curl vim tmux rsync less || \
 #!/bin/sh
 #
 # Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
@@ -200,7 +202,8 @@ void_session() {
 	# shellcheck disable=SC2086
 	xbps-install -S $HOST_REPOS -r "$TARGET" -y \
 	    bash loksh foot wmenu dbus wlroots0.20 terminus-font dejavu-fonts-ttf \
-	    xorg-server-xwayland xwayland-satellite zstd
+	    xorg-server-xwayland xwayland-satellite zstd xz bzip2 \
+	    curl vim tmux rsync less
 }
 
 void_apps() {
@@ -375,7 +378,8 @@ ubuntu_session() {
 	# so the menu and the shell for an ubuntu guest are the operator's
 	# to supply (the ubuntu session config uses /bin/bash).  Best-effort.
 	chroot "$TARGET" env DEBIAN_FRONTEND=noninteractive \
-	    apt-get -y install foot fonts-terminus fonts-dejavu-core dbus zstd || \
+	    apt-get -y install foot fonts-terminus fonts-dejavu-core dbus \
+	    zstd xz-utils bzip2 curl vim tmux rsync less || \
 	    echo "mkrootfs: warn: some ubuntu session essentials missing"
 }
 

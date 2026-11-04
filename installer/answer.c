@@ -410,9 +410,12 @@ const char *const	answer_essentials[] = {
 	"mesa-dri", "ca-certificates",
 	/*
 	 * base-container's tar has gzip alone; a .zst, which is what the
-	 * world hands around, needs the zstd it execs.
+	 * world hands around, needs the zstd it execs; xz and bzip2 are its
+	 * other two.  And the tools every root is used with before any set
+	 * is picked: a fetch with TLS, an editor, a multiplexer, a copy, a
+	 * pager.
 	 */
-	"zstd",
+	"zstd", "xz", "bzip2", "curl", "vim", "tmux", "rsync", "less",
 	NULL
 };
 
