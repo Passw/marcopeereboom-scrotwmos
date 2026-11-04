@@ -2452,18 +2452,20 @@ trunk_close(const char *why)
 
 /*
  * A new scan from the net VM: the monitor asked its one choice
- * (privsep_wifi, CHOOSE), and that JOIN sent to the net VM when it names
- * another network than the last sent (trunk_wifi_last, cleared by F5's
- * save or forget), or the link is off.  A join that failed is the
- * supplicant's to try again, at its own pace.  The key never stays here:
- * the request and the message are wiped.  0, or -1 when the send fails.
+ * (privsep_wifi, CHOOSE), and that JOIN sent to the net VM when it is
+ * another than the last sent (trunk_wifi_sent), NONE too, or a network
+ * while the link is off.  A join that failed is the supplicant's to try
+ * again, at its own pace.  The key never stays here: the request and the
+ * message are wiped.  0, or -1 when the send fails.
  */
-static uint8_t	trunk_wifi_last[BUS_WIFI_SSID_MAX + 1];
+static bool			trunk_wifi_sent;
+static struct bus_wifi_net	trunk_wifi_last;	/* its SSID alone */
 
+/* The next scan's choice sent whatever it is: F5 saved or forgot one. */
 void
 trunk_wifi_again(void)
 {
-	memset(trunk_wifi_last, 0, sizeof(trunk_wifi_last));
+	trunk_wifi_sent = false;
 }
 
 static int
@@ -2480,16 +2482,18 @@ trunk_wifi(void)
 	b.scan = trunk.relay.wifi_scan;
 	if (privsep_wifi(&b, err, sizeof(err)) != 0)
 		return (0);	/* no world's record: nothing to join */
-	if (b.join.kind != BUS_WIFI_JOIN_NONE &&
-	    (st == BUS_WIFI_LINK_OFF || st == 0 ||
-	    trunk_wifi_last[0] != b.join.ssid_len ||
-	    memcmp(trunk_wifi_last + 1, b.join.ssid, b.join.ssid_len) != 0)) {
+	if (!trunk_wifi_sent || trunk_wifi_last.ssid_len != b.join.ssid_len ||
+	    memcmp(trunk_wifi_last.ssid, b.join.ssid, b.join.ssid_len) != 0 ||
+	    (b.join.kind != BUS_WIFI_JOIN_NONE &&
+	    (st == BUS_WIFI_LINK_OFF || st == 0))) {
 		memset(&out, 0, sizeof(out));
 		out.hdr.type = BUS_MSG_NET_WIFI_JOIN;
 		out.hdr.len = sizeof(out.u.net_wifi_join);
 		out.u.net_wifi_join = b.join;
-		trunk_wifi_last[0] = (uint8_t)b.join.ssid_len;
-		memcpy(trunk_wifi_last + 1, b.join.ssid, b.join.ssid_len);
+		memset(&trunk_wifi_last, 0, sizeof(trunk_wifi_last));
+		memcpy(trunk_wifi_last.ssid, b.join.ssid, b.join.ssid_len);
+		trunk_wifi_last.ssid_len = (uint8_t)b.join.ssid_len;
+		trunk_wifi_sent = true;
 		rv = bus_conn_send(&trunk.conn, &out);
 		explicit_bzero(&out, sizeof(out));
 	}

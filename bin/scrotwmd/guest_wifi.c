@@ -31,6 +31,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <signal.h>
 #include <stddef.h>
@@ -243,13 +244,27 @@ scan_say(struct guest_wifi *w)
 	explicit_bzero(text, sizeof(text));
 }
 
+/*
+ * The last " key=" of ev, past it: an event says its fields after the
+ * SSID, so a name that holds " reason=" is never the one read.  Or NULL.
+ */
+static const char *
+last_field(const char *ev, const char *key)
+{
+	const char	*p, *at = NULL;
+
+	for (p = ev; (p = strstr(p, key)) != NULL; p++)
+		at = p + 1;
+	return (at);
+}
+
 void
 guest_wifi_event(struct guest_wifi *w)
 {
-	char	ev[512];
-	char	say[96];
-	char	*why;
-	ssize_t	n;
+	char		 ev[512];
+	char		 say[96];
+	const char	*why;
+	ssize_t		 n;
 
 	if ((n = recv(w->ev, ev, sizeof(ev) - 1, MSG_DONTWAIT)) <= 0)
 		return;
@@ -261,8 +276,8 @@ guest_wifi_event(struct guest_wifi *w)
 	else if (w->id != -1 && (strstr(ev, "CTRL-EVENT-SSID-TEMP-DISABLED") !=
 	    NULL || strstr(ev, "CTRL-EVENT-AUTH-REJECT") != NULL)) {
 		/* Its reason the supplicant's, the network's name not said. */
-		if ((why = strstr(ev, "reason=")) != NULL ||
-		    (why = strstr(ev, "status_code=")) != NULL) {
+		if ((why = last_field(ev, " reason=")) != NULL ||
+		    (why = last_field(ev, " status_code=")) != NULL) {
 			(void)snprintf(say, sizeof(say),
 			    "net: wifi: the join failed: %.*s\n",
 			    (int)strcspn(why, " \n"), why);
@@ -273,6 +288,21 @@ guest_wifi_event(struct guest_wifi *w)
 	    strstr(ev, "CTRL-EVENT-DISCONNECTED") != NULL)
 		link_say(w, BUS_WIFI_LINK_JOINING);
 	explicit_bzero(ev, sizeof(ev));
+}
+
+/* ADD_NETWORK's answer, the network's id: a number alone.  Or -1. */
+static int
+wpa_id(const char *re)
+{
+	char	*end;
+	long	 l;
+
+	errno = 0;
+	l = strtol(re, &end, 10);
+	if (errno != 0 || end == re || (*end != '\n' && *end != '\0') ||
+	    l < 0 || l > INT_MAX)
+		return (-1);
+	return ((int)l);
 }
 
 /*
@@ -300,27 +330,34 @@ guest_wifi_agent(struct guest_wifi *w)
 		link_say(w, BUS_WIFI_LINK_OFF);
 		goto out;
 	}
-	/* Its answer is the network's id, a number. */
+	/*
+	 * A step that fails leaves no network made and says the link off: the
+	 * dom0 sends its choice again at the next scan.
+	 */
 	if (wpa_ask(w->cmd, "ADD_NETWORK", re, sizeof(re)) < 0 ||
-	    re[0] < '0' || re[0] > '9' ||
-	    net_wifi_join_cmds(&r.u.join, id = atoi(re), cmd, &n) != 0)
+	    (id = wpa_id(re)) < 0 ||
+	    net_wifi_join_cmds(&r.u.join, id, cmd, &n) != 0) {
+		link_say(w, BUS_WIFI_LINK_OFF);
 		goto out;
+	}
 	for (ok = 1, i = 0; ok && i < n; i++)
 		ok = wpa_ask(w->cmd, cmd[i], re, sizeof(re)) > 0 &&
 		    strncmp(re, "OK", 2) == 0;
 	(void)snprintf(re, sizeof(re), "SELECT_NETWORK %d", id);
-	if (ok && wpa_ask(w->cmd, re, re, sizeof(re)) > 0 &&
-	    strncmp(re, "OK", 2) == 0) {
-		w->id = id;
-		memset(&w->want, 0, sizeof(w->want));
-		memcpy(w->want.ssid, r.u.join.ssid, r.u.join.ssid_len);
-		w->want.ssid_len = (uint8_t)r.u.join.ssid_len;
-		w->want.sec = r.u.join.kind == BUS_WIFI_JOIN_SAE ?
-		    BUS_WIFI_SEC_SAE : BUS_WIFI_SEC_PSK;
-		w->want.signal = -127;
-		link_say(w, BUS_WIFI_LINK_JOINING);
-	} else
-		link_say(w, BUS_WIFI_LINK_FAILED);
+	if (!ok || wpa_ask(w->cmd, re, re, sizeof(re)) <= 0 ||
+	    strncmp(re, "OK", 2) != 0) {
+		(void)wpa_ask(w->cmd, "REMOVE_NETWORK all", re, sizeof(re));
+		link_say(w, BUS_WIFI_LINK_OFF);
+		goto out;
+	}
+	w->id = id;
+	memset(&w->want, 0, sizeof(w->want));
+	memcpy(w->want.ssid, r.u.join.ssid, r.u.join.ssid_len);
+	w->want.ssid_len = (uint8_t)r.u.join.ssid_len;
+	w->want.sec = r.u.join.kind == BUS_WIFI_JOIN_SAE ?
+	    BUS_WIFI_SEC_SAE : BUS_WIFI_SEC_PSK;
+	w->want.signal = -127;
+	link_say(w, BUS_WIFI_LINK_JOINING);
 out:
 	explicit_bzero(cmd, sizeof(cmd));
 	explicit_bzero(&r, sizeof(r));
