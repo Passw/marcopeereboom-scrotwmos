@@ -2916,104 +2916,236 @@ swmtool-test: $(LIBKEYS)
 swmtool-nokey: $(LIBKEYS) swmtool-test
 	cd ../installer && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR)) RELEASE_KEY= PROG=$(abspath $(B))/swmtool-nokey
 
-check-root: $(B)/runbox $(SESSION_TESTS) $(B)/test_gfxvm_jail $(B)/jail_probe $(B)/test_e2elib $(NET_DHCP) $(B)/test_disk $(B)/test_vnet $(B)/test_resolv swmtool-test $(B)/test_session_ns $(B)/ppm_region $(B)/test_guru_band $(B)/wl_test_client $(B)/wl_lock_client
+# The root suites (check-root), each in its box (runbox) and each a
+# stamp in ROOT_OK, as make check's are in OK: make -j runs them at once,
+# each one's output whole (-O, mk/jobs.mk), and a run after a failure
+# runs only the suites whose inputs changed since they passed: each
+# stamp's prerequisites are what its suite runs and reads.  test_net_uplink
+# is not boxed: it reads the host's NICs and makes its own namespaces.
+ROOT_OK = $(OK)/root
+ROOT_SUITES = test_e2elib test_mon_gfxvm test_gfxvm_jail test_vnet test_disk test_session test_net_tap test_points_root test_libtt_root test_mon_points test_backup_place test_net_nat test_net_uplink test_net_router test_resolv test_net_isolation test_net_dhcp_wire test_dhcp_link test_swm_ntp_live test_dmcrypt test_dom0_paths test_provision test_appliance test_monitor_keys test_async_alerts test_guru_band dom0_panels dom0_panels_root test_dom0_noexec test_dom0_pid1
+ROOT_OKS = $(addprefix $(ROOT_OK)/,$(ROOT_SUITES))
+$(ROOT_OK):
+	mkdir -p $@
+check-root: $(ROOT_OKS)
+# The installer's sub-make makes these; it touches neither when it is
+# up to date, so a stamp on them reruns only on a new binary.
+$(B)/swmtool-test: swmtool-test ;
+$(B)/swmtool-nokey: swmtool-nokey ;
+
+$(ROOT_OK)/test_e2elib: $(B)/runbox $(B)/test_e2elib | $(ROOT_OK)
 	@echo "=== Running the e2e library as root (the drop, dumpable, netns) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_e2elib
 	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_mon_gfxvm: $(B)/runbox $(B)/test_mon_gfxvm | $(ROOT_OK)
 	@echo "=== Running the gfx VM's book as root (its ports' send buffer) ==="
 	@$(BOX) $(B)/test_mon_gfxvm
 	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_gfxvm_jail: $(B)/runbox $(B)/test_gfxvm_jail $(B)/jail_probe \
+    | $(ROOT_OK)
 	@echo "=== Running the gfx VM's jail of a vmm-gfx as root (decision 26) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_gfxvm_jail $(B)/jail_probe
 	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_vnet: $(B)/runbox $(B)/test_vnet | $(ROOT_OK)
 	@echo "=== Running the net device on a real tap, which must run ==="
 	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_vnet
 	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_disk: $(B)/runbox $(B)/test_disk | $(ROOT_OK)
 	@echo "=== Running disk selection tests as root (the kernel claim) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_disk
 	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_session: $(B)/runbox $(B)/test_session $(B)/ignore_term \
+    $(B)/vmjail_probe $(B)/gfxjail_probe \
+    $(wildcard $(BUILDDIR)/kernel/index $(BUILDDIR)/vmm/swm-vmm) | $(ROOT_OK)
 	@echo "=== Running session unit tests as root ==="
 	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_session
 	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_net_tap: $(B)/runbox $(B)/test_net_tap | $(ROOT_OK)
 	@echo "=== Running net tap tests as root (the live tap) ==="
 	@$(BOX) $(B)/test_net_tap
 	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_points_root: $(B)/runbox $(B)/test_points_root | $(ROOT_OK)
 	@echo "=== Running a home's point as root (a loop XFS with reflink) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_points_root
 	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_libtt_root: $(B)/runbox $(B)/test_libtt_root | $(ROOT_OK)
 	@echo "=== Running libtt's homes as root (a loop XFS, each session's namespace) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_libtt_root
 	@echo ""
-	@echo "=== Running a home's local points and a place's work, every clone (the build tree's reflink) ==="
+	@touch $@
+
+$(ROOT_OK)/test_mon_points: $(B)/runbox $(B)/test_mon_points | $(ROOT_OK)
+	@echo "=== Running a home's local points, every clone (the build tree's reflink) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_mon_points
+	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_backup_place: $(B)/runbox $(B)/test_backup_place | $(ROOT_OK)
+	@echo "=== Running a place's work, every clone (the build tree's reflink) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_backup_place
 	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_net_nat: $(B)/runbox $(B)/test_net_nat | $(ROOT_OK)
 	@echo "=== Running net nat tests as root (the live rule) ==="
 	@$(BOX) $(B)/test_net_nat
-	@# Not boxed: it reads the host's NICs, and makes its own namespaces.
+	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_net_uplink: $(B)/test_net_uplink | $(ROOT_OK)
+	@echo "=== Running the uplink as root (the host's NICs, its own namespaces) ==="
 	@sudo -n env FAIL_ON_SKIP=1 $(B)/test_net_uplink
 	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_net_router: $(B)/runbox $(B)/test_net_router | $(ROOT_OK)
 	@echo "=== Running net router rules as root (a client's source, rate and cap; the lease's rules) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_net_router
 	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_resolv: $(B)/runbox $(B)/test_resolv | $(ROOT_OK)
 	@echo "=== Running a switch client's resolver bind as root (the binds) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_resolv
 	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_net_isolation: $(B)/runbox $(B)/test_net_isolation \
+    | $(ROOT_OK)
 	@echo "=== Running net isolation dataplane test as root ==="
 	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_net_isolation
 	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_net_dhcp_wire: $(B)/runbox $(NET_DHCP) | $(ROOT_OK)
 	@echo "=== Running net dhcp wire test as root (veth, scripted server) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_net_dhcp_wire $(B)
 	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_dhcp_link: $(B)/runbox $(B)/test_dhcp_link $(B)/dhcp_serve \
+    | $(ROOT_OK)
 	@echo "=== Running the DHCP engine told its link came up ==="
 	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_dhcp_link $(B)/dhcp_serve
 	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_swm_ntp_live: $(B)/runbox test_swm_ntp_live.sh tally.sh \
+    $(BUILDDIR)/bin/swm-ntp/swm-ntp $(B)/ntp_launch $(B)/ntp_serve \
+    | $(ROOT_OK)
 	@echo "=== Running swm-ntp live as root (its sandbox, namespaces) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 sh test_swm_ntp_live.sh $(B)
 	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_dmcrypt: $(B)/runbox $(B)/test_dmcrypt | $(ROOT_OK)
 	@echo "=== Running dmcrypt dataplane test as root (real mapping) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_dmcrypt
 	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_dom0_paths: $(B)/runbox $(B)/test_dom0_paths | $(ROOT_OK)
 	@echo "=== Running dom0 path rules as root (LABEL= lines on loop devices) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_dom0_paths
 	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_provision: $(B)/runbox $(B)/test_provision $(B)/swmtool-test \
+    | $(ROOT_OK)
 	@echo "=== Running provision dataplane test as root (real LUKS2) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_provision
 	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_appliance: $(B)/runbox $(B)/test_appliance $(B)/mkkeys \
+    $(B)/conf_check $(B)/xbps_standin $(B)/keys_open_disk $(B)/swmtool-test \
+    $(B)/swmtool-nokey ../scripts/appliance/read-boot-log.sh \
+    $(wildcard $(BUILDDIR)/kernel/index $(BUILDDIR)/vmm/swm-vmm) | $(ROOT_OK)
 	@echo "=== Running appliance lay-down test as root (swmtool install, loop) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_appliance
 	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_monitor_keys: $(B)/runbox $(B)/test_monitor_keys | $(ROOT_OK)
 	@echo "=== Running monitor_keys tests as root (a foreign owner) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_monitor_keys
 	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_async_alerts: $(B)/runbox test_async_alerts.sh tally.sh \
+    $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrotwmd/scrotwmd \
+    | $(ROOT_OK)
 	@echo "=== Running the async channel end to end as root ==="
-	@FAIL_ON_SKIP=1 $(BOXU) sh test_async_alerts.sh $(BUILDDIR)/bin/swm-wl/swm-wl \
-	    $(BUILDDIR)/bin/scrotwmd/scrotwmd
+	@$(BOXU) env FAIL_ON_SKIP=1 sh test_async_alerts.sh \
+	    $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrotwmd/scrotwmd
 	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_guru_band: $(B)/runbox $(B)/test_guru_band \
+    $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/wl_test_client \
+    $(B)/wl_lock_client \
+    $(BUILDDIR)/bin/scrotwmd/scrotwmd | $(ROOT_OK)
 	@echo "=== Running the guru's dead end as root (a test fstab) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_guru_band \
 	    $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region -r
 	@echo ""
-	@# Last: these run the musl dom0 swm-wl (top-level check-root
-	@# builds it), so one stale never keeps the suites above from running.
+	@touch $@
+
+$(ROOT_OK)/dom0_panels: $(B)/test_guru_band $(BUILDDIR)/bin/swm-wl/swm-wl \
+    $(B)/ppm_region $(B)/wl_test_client \
+    $(B)/wl_lock_client $(BUILDDIR)/bin/scrotwmd/scrotwmd \
+    $(wildcard $(MUSLTREE)/bin/swm-wl/dom0/swm-wl) | $(ROOT_OK)
 	@echo "=== Running the dom0 panels (the musl dom0 swm-wl, as a user) ==="
 	@env FAIL_ON_SKIP=1 $(B)/test_guru_band \
 	    $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region \
 	    -p $(MUSLTREE)/bin/swm-wl/dom0/swm-wl
 	@echo ""
+	@touch $@
+
+$(ROOT_OK)/dom0_panels_root: $(B)/runbox $(B)/test_guru_band \
+    $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/wl_test_client \
+    $(B)/wl_lock_client \
+    $(BUILDDIR)/bin/scrotwmd/scrotwmd \
+    $(wildcard $(MUSLTREE)/bin/swm-wl/dom0/swm-wl) | $(ROOT_OK)
 	@echo "=== Running the dom0 panels as root (the musl dom0 swm-wl, its monitor) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_guru_band \
 	    $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region \
 	    -P $(MUSLTREE)/bin/swm-wl/dom0/swm-wl
 	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_dom0_noexec: $(B)/runbox test_dom0_noexec.sh musl_dom0.sh \
+    tally.sh $(B)/test_session_ns $(BUILDDIR)/agent/scrotwmd \
+    $(wildcard $(MUSLTREE)/bin/swm-wl/dom0/swm-wl) | $(ROOT_OK)
 	@echo "=== Running dom0 noexec as root (a container on a noexec disk) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 $(if $(MUSLROOT),MUSLROOT=$(MUSLROOT)) \
 	    sh test_dom0_noexec.sh $(B)/test_session_ns
 	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_dom0_pid1: $(B)/runbox test_dom0_pid1.sh musl_dom0.sh tally.sh \
+    $(wildcard $(MUSLTREE)/bin/swm-wl/dom0/swm-wl) | $(ROOT_OK)
 	@echo "=== Running the dom0 as PID 1, headless (it runs no program) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 $(if $(MUSLROOT),MUSLROOT=$(MUSLROOT)) \
 	    sh test_dom0_pid1.sh
 	@echo ""
+	@touch $@
 
 SEAT_CHECK = $(B)/test_seat $(B)/test_seat_live
 

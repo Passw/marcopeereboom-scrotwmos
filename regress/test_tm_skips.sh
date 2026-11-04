@@ -92,7 +92,10 @@ fi
 # Where the suites run with FAIL_ON_SKIP=1: the Makefile says.
 M="$(dirname "$0")/Makefile"
 for t in test_mon_points test_backup_place test_points_root test_libtt_root; do
-	if sed -n '/^check-root:/,/^$/p' "$M" | grep -q "FAIL_ON_SKIP=1 \$(B)/$t\$"; then
+	# check-root's suites: ROOT_SUITES, each its stamp's recipe.
+	if grep -qE "^ROOT_SUITES = (.* )?$t( |\$)" "$M" &&
+	    sed -n "/^\$(ROOT_OK)\/$t:/,/^\$/p" "$M" |
+	    grep -q "FAIL_ON_SKIP=1 \$(B)/$t\$"; then
 		pass "check-root runs $t under FAIL_ON_SKIP=1"
 	else
 		fail "check-root does not run $t under FAIL_ON_SKIP=1"

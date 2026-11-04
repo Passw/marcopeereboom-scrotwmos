@@ -17,7 +17,12 @@
 #
 # mk/jobs.mk -- every core by default, for a make run here or from the
 # top.  A -j on the command line, or one a parent make passes, wins.
+# Each target's output is said whole as it ends (-O): jobs at once never
+# interleave their lines.  An -O given wins.
 #
 ifeq ($(filter -j%,$(MAKEFLAGS)),)
 MAKEFLAGS += -j$(shell nproc)
+endif
+ifeq ($(filter -O% --output-sync%,$(MAKEFLAGS)),)
+MAKEFLAGS += -Otarget
 endif
