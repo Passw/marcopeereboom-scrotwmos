@@ -121,6 +121,7 @@ net_trunk_started(struct net_trunk *t, pid_t pid, int ctl, uint64_t now)
 	t->kill_ours = 0;
 	t->gen++;
 	t->ready = 0;
+	t->lease = 0;
 	t->lived = 0;
 	t->ready_by = now + NET_TRUNK_RELAY_MS;
 	t->sent = 0;
@@ -266,6 +267,7 @@ int
 net_trunk_chan_rec(struct net_trunk *t, const struct mon_sync_rec *r, int fd)
 {
 	uint32_t	tag;
+	int		lease;
 
 	if (!mon_sync_mon_valid(r, fd))
 		return (NET_TRUNK_REC_BAD);
@@ -282,6 +284,14 @@ net_trunk_chan_rec(struct net_trunk *t, const struct mon_sync_rec *r, int fd)
 		return (NET_TRUNK_REC_KILL);
 	case MON_SYNC_TIME:
 		return (t->ready ? NET_TRUNK_REC_TIME : NET_TRUNK_REC_BAD);
+	case MON_SYNC_UPLINK:
+		if (!t->ready)
+			return (NET_TRUNK_REC_BAD);
+		lease = r->tag == MON_SYNC_UPLINK_LEASE;
+		if (lease == t->lease)
+			return (NET_TRUNK_REC_NONE);
+		t->lease = lease;
+		return (NET_TRUNK_REC_UPLINK);
 	default:	/* MON_SYNC_DROPPED, its tag 1..NET_SWITCH_PORTS */
 		tag = (uint32_t)r->tag;
 		if ((t->dropping & TAG_BIT(tag)) == 0 ||
@@ -328,6 +338,7 @@ net_trunk_killed(struct net_trunk *t, int ours)
 	t->kill_ours = ours;
 	t->gen++;
 	t->ready = 0;
+	t->lease = 0;
 }
 
 int

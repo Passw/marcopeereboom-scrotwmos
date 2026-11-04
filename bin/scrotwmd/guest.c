@@ -1813,19 +1813,19 @@ guest_debug_knobs(void)
  * decided to tag each line when PID 1 said "hello", before this fork --
  * it would ask getpid, which the cage does not let through, only on a
  * first call.  The time socket, shut for writing, carries swm-ntp's
- * records, each relayed as NET_TIME (net_agent_time).  The Wi-Fi socket,
- * with a card (-1 none), PID 1's supplicant's scans and link up
- * (net_agent_wifi), the dom0's choice down.  Any end is its exit, and
- * PID 1 powers off on it.
+ * records, each relayed as NET_TIME (net_agent_time).  The uplink
+ * socket, ufd, the uplink's lease and, with a card, the supplicant's
+ * scans and link up (net_agent_rec), the dom0's choice down.  Any end is
+ * its exit, and PID 1 powers off on it.
  */
 static void __attribute__((__noreturn__))
-guest_net_agent(const char *lower, int pid1, int tfd, int wfd)
+guest_net_agent(const char *lower, int pid1, int tfd, int ufd, int card)
 {
 	struct net_agent	a;
 	struct bus_conn		bus;
 	struct bus_msg		in, reply;
 	struct pollfd		pfd[3];
-	static struct net_agent_wifi	wr;
+	static struct net_agent_rec	ur;
 	uint8_t			buf[sizeof(struct bus_net_time) + 1];
 	ssize_t			n;
 	int			fd, rc;
@@ -1854,11 +1854,11 @@ guest_net_agent(const char *lower, int pid1, int tfd, int wfd)
 	a.peer_minor = bus.peer_minor;
 	a.say = guest_say;
 	a.pid1 = pid1;
-	a.wifi = wfd;
+	a.wifi = card ? ufd : -1;
 	guest_say("net: the agent is on the bus\n");
 	pfd[0].fd = fd;
 	pfd[1].fd = tfd;
-	pfd[2].fd = wfd;		/* -1: poll ignores it */
+	pfd[2].fd = ufd;
 	pfd[0].events = pfd[1].events = pfd[2].events = POLLIN;
 	for (;;) {
 		if (ppoll(pfd, 3, NULL, NULL) < 0) {
@@ -1878,8 +1878,8 @@ guest_net_agent(const char *lower, int pid1, int tfd, int wfd)
 		if (pfd[2].revents & (POLLHUP | POLLERR | POLLNVAL))
 			_exit(1);
 		if (pfd[2].revents != 0) {
-			n = read(wfd, &wr, sizeof(wr));
-			if ((rc = net_agent_wifi(&a, &wr, n, &reply)) < 0)
+			n = read(ufd, &ur, sizeof(ur));
+			if ((rc = net_agent_rec(&a, &ur, n, &reply)) < 0)
 				_exit(1);
 			if (rc == 1 && bus_conn_send(&bus, &reply) != 0)
 				_exit(1);
@@ -2284,6 +2284,27 @@ uplink_tick(struct net_dhcp *nd, const char *uplink,
 }
 
 /*
+ * Whether the uplink holds a lease, to the agent on afd at each change
+ * from *said (-1 before the first), for the monitor's network place
+ * (BUS_MSG_NET_UPLINK).  Sent without a wait, as the supplicant's
+ * records are: one that did not go goes on the next pass.
+ */
+static void
+uplink_lease_say(int afd, int bound, int *said)
+{
+	struct net_agent_rec	r;
+
+	if (bound == *said)
+		return;
+	memset(&r, 0, sizeof(r));
+	r.type = BUS_MSG_NET_UPLINK;
+	r.u.uplink.state = bound ? BUS_NET_UPLINK_LEASE : BUS_NET_UPLINK_NONE;
+	if (send(afd, &r, sizeof(r), MSG_DONTWAIT | MSG_NOSIGNAL) ==
+	    (ssize_t)sizeof(r))
+		*said = bound;
+}
+
+/*
  * PID 1's watch on the net VM (guest_net_trunk), every child reaped, a
  * second at a time: each port the agent asks for on pid1 (port_serve,
  * on s and trunk); with an uplink, its lease -- the engine served, and
@@ -2291,7 +2312,8 @@ uplink_tick(struct net_dhcp *nd, const char *uplink,
  * resolver, each pass (dns_tick: net_dns, conf, from the first).  And
  * the net VM's time, each pass (ntp_tick): swm-ntp on the lease's
  * servers, its log relayed (ntp_log).  The uplink's carrier on a 1 s deadline
- * (uplink_tick).  The agent's status when it ends, or -1 when it cannot
+ * (uplink_tick), and its lease said to the agent (uplink_lease_say).
+ * The agent's status when it ends, or -1 when it cannot
  * be reaped, a port or its flush fails, or the resolver's or the time
  * servers' rules do not commit.
  */
@@ -2306,7 +2328,7 @@ net_watch(pid_t agent, int s, const char *trunk, const char *uplink,
 	uint64_t		next = 0, tick = 0;
 	uint32_t		in_force = 0;
 	pid_t			p;
-	int			st;
+	int			st, said = -1;
 
 	(void)net_dhcp_init(&nd, NULL, "net");	/* no resolver file here */
 	net_carrier_line_init(&lim);
@@ -2350,6 +2372,7 @@ net_watch(pid_t agent, int s, const char *trunk, const char *uplink,
 			net_dhcp_stop(&nd);
 			next = session_now_ms() + GUEST_DHCP_RETRY_MS;
 		}
+		uplink_lease_say(wf->afd, nd.bound, &said);
 		while ((p = waitpid(-1, &st, WNOHANG)) > 0 && p != agent) {
 			if (p == ntp->pid)
 				ntp_reaped(ntp, st);
@@ -2526,8 +2549,7 @@ guest_net_trunk(const char *cmdline)
 		(void)close(fl[0]);
 		(void)close(tm[0]);
 		(void)close(wp[0]);
-		guest_net_agent(trunk, fl[1], tm[1], wifi[0] != '\0' ? wp[1] :
-		    -1);
+		guest_net_agent(trunk, fl[1], tm[1], wp[1], wifi[0] != '\0');
 	}
 	(void)close(fl[1]);
 	(void)close(tm[1]);

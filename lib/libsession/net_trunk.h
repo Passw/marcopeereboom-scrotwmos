@@ -70,6 +70,7 @@ struct net_trunk {
 	int		kill_ours;	/* the monitor's kill ended it */
 	uint64_t	gen;		/* + 1 at each start, kill and reap */
 	int		ready;		/* READY of this gen taken */
+	int		lease;		/* its uplink holds a lease (UPLINK) */
 	uint64_t	ready_by;	/* READY due by then */
 	uint64_t	sent;		/* bit tag - 1: the trunk took its ADD */
 	uint64_t	chan_sent;	/* bit: its ADD went on the channel */
@@ -130,6 +131,8 @@ int	net_trunk_bus(struct net_trunk *t, int fd);
  * went: the tag no longer dropping, the control DEL sent (net_trunk_del),
  * FREE its slot -- or FREE_KILL when that DEL failed.  TIME of a ready
  * trunk: TIME, for the monitor to judge (net_time.h); before READY, BAD.
+ * UPLINK of a ready trunk: its lease set, UPLINK when it changed, NONE
+ * when not; before READY, BAD.
  */
 #define NET_TRUNK_REC_NONE	0
 #define NET_TRUNK_REC_READY	1
@@ -138,6 +141,7 @@ int	net_trunk_bus(struct net_trunk *t, int fd);
 #define NET_TRUNK_REC_KILL	4
 #define NET_TRUNK_REC_BAD	5
 #define NET_TRUNK_REC_TIME	6
+#define NET_TRUNK_REC_UPLINK	7
 int	net_trunk_chan_rec(struct net_trunk *t, const struct mon_sync_rec *r,
 	    int fd);
 

@@ -222,7 +222,7 @@ net_agent_msg(struct net_agent *a, const struct bus_msg *in,
 static int
 join_down(struct net_agent *a, const struct bus_net_wifi_join *j)
 {
-	struct net_agent_wifi	r;
+	struct net_agent_rec	r;
 	ssize_t			n;
 
 	if (bus_msg_validate_net_wifi_join(j) != 0) {
@@ -242,10 +242,10 @@ join_down(struct net_agent *a, const struct bus_net_wifi_join *j)
 }
 
 int
-net_agent_wifi(struct net_agent *a, const void *buf, ssize_t n,
+net_agent_rec(struct net_agent *a, const void *buf, ssize_t n,
     struct bus_msg *out)
 {
-	struct net_agent_wifi	r;
+	struct net_agent_rec	r;
 
 	memset(out, 0, sizeof(*out));
 	if (n < 0 && errno == EINTR)
@@ -254,10 +254,19 @@ net_agent_wifi(struct net_agent *a, const void *buf, ssize_t n,
 		return (-1);
 	memset(&r, 0, sizeof(r));
 	if (n != (ssize_t)sizeof(r)) {
-		a->say("net: wifi: a record of another length\n");
+		a->say("net: uplink: a record of another length\n");
 		return (0);
 	}
 	memcpy(&r, buf, sizeof(r));
+	if (r.type == BUS_MSG_NET_UPLINK &&
+	    bus_msg_validate_net_uplink(&r.u.uplink) == 0) {
+		if (a->peer_minor < BUS_MINOR_NET_UPLINK)
+			return (0);
+		out->hdr.type = BUS_MSG_NET_UPLINK;
+		out->hdr.len = sizeof(out->u.net_uplink);
+		out->u.net_uplink = r.u.uplink;
+		return (1);
+	}
 	if (a->peer_minor < BUS_MINOR_NET_WIFI)
 		return (0);
 	if (r.type == BUS_MSG_NET_WIFI_SCAN &&
@@ -274,6 +283,6 @@ net_agent_wifi(struct net_agent *a, const void *buf, ssize_t n,
 		out->u.net_wifi_link = r.u.link;
 		return (1);
 	}
-	a->say("net: wifi: a record refused\n");
+	a->say("net: uplink: a record refused\n");
 	return (0);
 }

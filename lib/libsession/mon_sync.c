@@ -104,6 +104,9 @@ mon_sync_mon_valid(const struct mon_sync_rec *r, int fd)
 		return (r->tag == 0);
 	case MON_SYNC_DROPPED:
 		return (chan_tag(r->tag));
+	case MON_SYNC_UPLINK:
+		return (r->tag == MON_SYNC_UPLINK_NONE ||
+		    r->tag == MON_SYNC_UPLINK_LEASE);
 	default:
 		return (0);
 	}

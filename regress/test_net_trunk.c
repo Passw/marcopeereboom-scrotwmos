@@ -680,6 +680,9 @@ test_chan_ready(void)
 	    "chan: a READY of another generation: stale, nothing");
 	tally_check(got(&tr, MON_SYNC_TIME, 1, NET_TIME_OFFSET) ==
 	    NET_TRUNK_REC_BAD, "chan: a TIME before READY: refused");
+	tally_check(got(&tr, MON_SYNC_UPLINK, 1, MON_SYNC_UPLINK_LEASE) ==
+	    NET_TRUNK_REC_BAD && !tr.lease,
+	    "chan: an UPLINK before READY: refused, no lease");
 	tally_check(!net_trunk_overdue(&tr, T0 + NET_TRUNK_RELAY_MS) &&
 	    net_trunk_overdue(&tr, T0 + NET_TRUNK_RELAY_MS + 1),
 	    "chan: no READY past the relay's deadline: overdue");
@@ -694,8 +697,18 @@ test_chan_ready(void)
 	    NET_TRUNK_REC_NONE && got(&tr, MON_SYNC_TIME, 1, 3) ==
 	    NET_TRUNK_REC_BAD,
 	    "chan: a TIME of another generation stale, of op 3 refused");
+	tally_check(got(&tr, MON_SYNC_UPLINK, 1, MON_SYNC_UPLINK_LEASE) ==
+	    NET_TRUNK_REC_UPLINK && tr.lease &&
+	    got(&tr, MON_SYNC_UPLINK, 1, MON_SYNC_UPLINK_LEASE) ==
+	    NET_TRUNK_REC_NONE && tr.lease,
+	    "chan: an UPLINK's lease: UPLINK, the same again nothing");
+	tally_check(got(&tr, MON_SYNC_UPLINK, 1, MON_SYNC_UPLINK_NONE) ==
+	    NET_TRUNK_REC_UPLINK && !tr.lease &&
+	    got(&tr, MON_SYNC_UPLINK, 1, MON_SYNC_UPLINK_LEASE) ==
+	    NET_TRUNK_REC_UPLINK && tr.lease,
+	    "chan: the lease gone, then back: UPLINK each");
 	net_trunk_killed(&tr, 1);
-	tally_check(tr.gen == 2 && !tr.ready &&
+	tally_check(tr.gen == 2 && !tr.ready && !tr.lease &&
 	    got(&tr, MON_SYNC_TIME, 2, NET_TIME_OFFSET) == NET_TRUNK_REC_NONE &&
 	    got(&tr, MON_SYNC_READY, 2, 0) == NET_TRUNK_REC_NONE &&
 	    got(&tr, MON_SYNC_LOST, 2, 0) == NET_TRUNK_REC_NONE &&
@@ -1040,7 +1053,7 @@ test_guards(void)
 int
 main(void)
 {
-	tally_plan(97);
+	tally_plan(100);
 
 	fprintf(stderr, "=== net_trunk ===\n");
 	test_start();

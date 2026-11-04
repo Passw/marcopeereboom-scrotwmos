@@ -27,8 +27,8 @@
  * (MON_SYNC_DEADEND), the first of a boot; the net VM's port plan
  * (net_chan.h): the monitor plans the ports, the compositor relays
  * the plan on the trunk's bus (net_relay.h) and what the agent answers
- * back; and the net VM's time, compositor to monitor (MON_SYNC_TIME,
- * net_time.h).  A dead end goes once, into a pair still empty,
+ * back; the net VM's time, compositor to monitor (MON_SYNC_TIME,
+ * net_time.h, 3d); and whether its uplink holds a lease (MON_SYNC_UPLINK).  A dead end goes once, into a pair still empty,
  * before the monitor's loop (monitor_disk_alert), and the band takes it
  * as it is read.  Nothing is lost unseen: the monitor holds an
  * ADD or a DEL until there is room, and a TRUNK it cannot send restarts
@@ -58,6 +58,11 @@
 #define MON_SYNC_DEADEND	8	/* M->C: tag the dead end's code */
 #define MON_SYNC_SCREEN		9	/* M->C: tag the end, SCM_RIGHTS */
 #define MON_SYNC_MARK		10	/* M->C: tag the world's mark */
+#define MON_SYNC_UPLINK		11	/* C->M: tag the uplink's lease */
+
+/* An UPLINK's tag: the net VM's uplink holds no lease, or one. */
+#define MON_SYNC_UPLINK_NONE	1
+#define MON_SYNC_UPLINK_LEASE	2
 
 /*
  * The screen VM's three ends for the compositor (doc/design-gfx-all-vm.md,
@@ -91,7 +96,8 @@ struct mon_sync_rec {
 	uint64_t	gen;
 	/*
 	 * ADD, DEL, DROPPED: 1..NET_SWITCH_PORTS; TIME: NET_TIME_OFFSET or
-	 * _STEP; DEADEND: its code; MARK: world_mark_pack's.
+	 * _STEP; UPLINK: MON_SYNC_UPLINK_NONE or _LEASE; DEADEND: its code;
+	 * MARK: world_mark_pack's.
 	 */
 	uint64_t	tag;
 	uint64_t	addr;	/* ADD: net_tap_plan(tag)'s guest end;

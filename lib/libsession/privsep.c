@@ -1025,13 +1025,14 @@ tth_label(void *arg, size_t i, const char **session)
 
 /*
  * An NFS or SMB place's path for the backup VM: no NIC for the net VM
- * routes nothing; a net VM not ready waits.
+ * routes nothing; a net VM not ready, or its uplink with no lease yet,
+ * waits.
  */
 static int
 tth_vm_net(void *arg, uint32_t kind, int reach, int *busy, int *wait)
 {
 	*busy = monitor_backup.fd != -1 || monitor_backup.held;
-	*wait = !monitor_trunk.ready;
+	*wait = !monitor_trunk.ready || !monitor_trunk.lease;
 	return (tm_place_net(kind, net_trunk_nat_path(0,
 	    monitor_trunk_can_run(), monitor_nics_ok(), 0, 0, BACKUP_UID) ==
 	    SESSION_NET_SWITCH, reach));
@@ -6853,6 +6854,10 @@ monitor_chan_drain(void)
 			break;
 		case NET_TRUNK_REC_TIME:
 			monitor_time_rec(&r);
+			break;
+		case NET_TRUNK_REC_UPLINK:
+			warnx("trunk: the uplink %s", monitor_trunk.lease ?
+			    "holds a lease" : "has no lease");
 			break;
 		case NET_TRUNK_REC_FREE:
 		case NET_TRUNK_REC_FREE_KILL:

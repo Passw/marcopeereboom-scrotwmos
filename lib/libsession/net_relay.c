@@ -27,6 +27,9 @@ _Static_assert(BUS_NET_TIME_OFFSET == NET_TIME_OFFSET &&
 _Static_assert(BUS_NET_REACH_GUEST == SESSION_REACH_GUEST &&
     BUS_NET_REACH_LAN == SESSION_REACH_LAN &&
     BUS_NET_REACH_FULL == SESSION_REACH_FULL, "the reach, bus and channel");
+_Static_assert(BUS_NET_UPLINK_NONE == MON_SYNC_UPLINK_NONE &&
+    BUS_NET_UPLINK_LEASE == MON_SYNC_UPLINK_LEASE,
+    "the uplink's lease, bus and channel");
 
 void
 net_relay_trunk(struct net_relay *r, uint64_t gen)
@@ -109,6 +112,13 @@ net_relay_from_trunk(struct net_relay *r, struct bus_conn *c,
 		out->op = MON_SYNC_TIME;
 		out->tag = m->u.net_time.op;
 		out->addr = m->u.net_time.ns;
+		return (1);
+	}
+	if (m->hdr.type == BUS_MSG_NET_UPLINK) {
+		if (bus_msg_validate_net_uplink(&m->u.net_uplink) != 0)
+			return (-1);
+		out->op = MON_SYNC_UPLINK;
+		out->tag = m->u.net_uplink.state;
 		return (1);
 	}
 	/* The Wi-Fi's: kept, the newest, for F5 and the monitor's match. */

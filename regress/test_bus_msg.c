@@ -745,6 +745,32 @@ test_net_time_record(void)
 	    !bus_msg_net_vm_only(0), "net vm only: nothing else");
 }
 
+/* NET_UPLINK: the net VM's alone, its state one. */
+static void
+test_net_uplink(void)
+{
+	struct bus_net_uplink	u;
+
+	tally_check(BUS_VERSION_MINOR >= BUS_MINOR_NET_UPLINK &&
+	    bus_msg_direction(BUS_MSG_NET_UPLINK) == BUS_DIR_TO_COMPOSITOR &&
+	    bus_msg_net_vm_only(BUS_MSG_NET_UPLINK) &&
+	    bus_msg_payload_len(BUS_MSG_NET_UPLINK, NULL) == sizeof(u) &&
+	    strcmp(bus_msg_type_name(BUS_MSG_NET_UPLINK), "NET_UPLINK") == 0,
+	    "uplink: the net VM's alone, to the compositor, its size and name");
+	u.state = BUS_NET_UPLINK_NONE;
+	tally_check(bus_msg_validate_net_uplink(&u) == 0, "uplink: no lease");
+	u.state = BUS_NET_UPLINK_LEASE;
+	tally_check(bus_msg_validate_net_uplink(&u) == 0, "uplink: a lease");
+	u.state = 0;
+	tally_check(bus_msg_validate_net_uplink(&u) == -1,
+	    "uplink: state 0, refused");
+	u.state = BUS_NET_UPLINK_LEASE + 1;
+	tally_check(bus_msg_validate_net_uplink(&u) == -1,
+	    "uplink: a state past, refused");
+	tally_check(bus_msg_validate_net_uplink(NULL) == -1,
+	    "uplink: NULL, refused");
+}
+
 /*
  * The Wi-Fi records: SCAN and LINK the net VM's alone,
  * JOIN to it; each field's bounds; a byte past a length, refused.
@@ -1940,7 +1966,7 @@ test_buf_bounds(void)
 int
 main(void)
 {
-	tally_plan(332);
+	tally_plan(338);
 	fprintf(stderr, "--- test_bus_msg ---\n");
 
 	test_payload_len_known();
@@ -1963,6 +1989,7 @@ main(void)
 	test_net_port_records();
 	test_net_time_record();
 	test_net_wifi_records();
+	test_net_uplink();
 	test_buf_records();
 	test_buf_give_records();
 	test_scene();

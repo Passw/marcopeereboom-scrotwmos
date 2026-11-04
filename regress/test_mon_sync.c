@@ -333,6 +333,17 @@ test_checks(void)
 	tally_check(!mon_sync_mon_valid(&r, 5), "mon: TIME with a descriptor");
 	r = rec(MON_SYNC_TIME, 0, NET_TIME_OFFSET, 0);
 	tally_check(!mon_sync_mon_valid(&r, -1), "mon: TIME of generation 0");
+
+	/* UPLINK: the lease, none or held; nothing else. */
+	r = rec(MON_SYNC_UPLINK, 1, MON_SYNC_UPLINK_LEASE, 0);
+	tally_check(mon_sync_mon_valid(&r, -1) && !mon_sync_comp_valid(&r, -1),
+	    "UPLINK: the monitor's, not the compositor's");
+	r = rec(MON_SYNC_UPLINK, 1, MON_SYNC_UPLINK_NONE, 0);
+	tally_check(mon_sync_mon_valid(&r, -1), "mon: UPLINK, no lease");
+	r = rec(MON_SYNC_UPLINK, 1, MON_SYNC_UPLINK_LEASE + 1, 0);
+	tally_check(!mon_sync_mon_valid(&r, -1), "mon: UPLINK, a state past");
+	r = rec(MON_SYNC_UPLINK, 1, MON_SYNC_UPLINK_LEASE, 1);
+	tally_check(!mon_sync_mon_valid(&r, -1), "mon: UPLINK, a stray addr");
 }
 
 /*
@@ -694,6 +705,35 @@ ntime(uint64_t op, int64_t d)
 }
 
 /*
+ * NET_UPLINK through the relay: each relayed as UPLINK of the generation,
+ * its state the tag, the monitor's; a state the bus refuses closes it.
+ */
+static void
+test_relay_uplink(void)
+{
+	struct net_relay	r;
+	struct bus_conn		c;
+	struct mon_sync_rec	out;
+	struct bus_msg		m;
+
+	bus_conn_init(&c, -1, BUS_ROLE_COMPOSITOR);
+	net_relay_trunk(&r, 3);
+	m = ack(BUS_MINOR_NET_UPLINK);
+	(void)net_relay_from_trunk(&r, &c, &m, 0, &out);
+	memset(&m, 0, sizeof(m));
+	m.hdr.type = BUS_MSG_NET_UPLINK;
+	m.hdr.len = sizeof(m.u.net_uplink);
+	m.u.net_uplink.state = BUS_NET_UPLINK_LEASE;
+	tally_check(net_relay_from_trunk(&r, &c, &m, 1000, &out) == 1 &&
+	    out.op == MON_SYNC_UPLINK && out.gen == 3 &&
+	    out.tag == MON_SYNC_UPLINK_LEASE && mon_sync_mon_valid(&out, -1),
+	    "relay uplink: a lease: UPLINK of its generation, the monitor's");
+	m.u.net_uplink.state = 0;
+	tally_check(net_relay_from_trunk(&r, &c, &m, 1000, &out) == -1,
+	    "relay uplink: state 0: close");
+}
+
+/*
  * NET_TIME through the relay: only after READY, only from a peer
  * at minor 3; one per NET_RELAY_TIME_MS, the rest dropped (0), never
  * closing the bus and never queued, so a flood leaves the channel to
@@ -876,7 +916,7 @@ test_pair_refused(void)
 int
 main(void)
 {
-	tally_plan(137);
+	tally_plan(143);
 	fprintf(stderr, "=== mon_sync ===\n");
 	test_pair();
 	test_transport();
@@ -886,6 +926,7 @@ main(void)
 	test_relay();
 	test_relay_wifi();
 	test_relay_time();
+	test_relay_uplink();
 	test_bus_pair();
 	test_bus_valid();
 	test_pair_refused();

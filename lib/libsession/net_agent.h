@@ -43,27 +43,29 @@ struct net_agent {
 };
 
 /*
- * A Wi-Fi record between PID 1, which holds the supplicant, and the
- * agent, on their socket: SCAN and LINK up, to be sent on the bus; JOIN
- * down, as the compositor sent it.  type the bus's BUS_MSG_NET_WIFI_*,
- * the payload its own.
+ * A record between PID 1 and the agent, on their uplink socket: up, the
+ * supplicant's SCAN and LINK and the uplink's UPLINK, to be sent on the
+ * bus; down, a JOIN as the compositor sent it.  type the bus's
+ * BUS_MSG_NET_*, the payload its own.
  */
-struct net_agent_wifi {
+struct net_agent_rec {
 	uint64_t	type;
 	union {
 		struct bus_net_wifi_scan	scan;
 		struct bus_net_wifi_link	link;
 		struct bus_net_wifi_join	join;
+		struct bus_net_uplink		uplink;
 	} u;
 };
 
 /*
- * A record of n bytes from PID 1 on the Wi-Fi socket: a SCAN or a LINK
- * the bus takes, into *out, for a compositor at BUS_MINOR_NET_WIFI or
- * more.  Anything else is said and dropped.  1 when *out is to be sent,
- * 0 when nothing is, -1 when the socket failed.
+ * A record of n bytes from PID 1 on the uplink socket: a SCAN or a LINK
+ * the bus takes, for a compositor at BUS_MINOR_NET_WIFI or more, or an
+ * UPLINK, at BUS_MINOR_NET_UPLINK or more, into *out.  Anything else is
+ * said and dropped.  1 when *out is to be sent, 0 when nothing is, -1
+ * when the socket failed.
  */
-int	net_agent_wifi(struct net_agent *a, const void *buf, ssize_t n,
+int	net_agent_rec(struct net_agent *a, const void *buf, ssize_t n,
 	    struct bus_msg *out);
 
 /*
@@ -133,8 +135,10 @@ int	net_agent_time(struct net_agent *a, const void *buf, ssize_t n,
  * holds: no ioctl, so no device -- no address, flag or VLAN on the
  * uplink, eth0 or a port; no open, so no sysctl; no socket, so no
  * netlink; no fork, no exec.  A compromised agent still asks PID 1 for
- * any tag's ADD or DEL, each at its plan, and says any DROPPED or
- * NET_TIME the compositor takes.  The caller closes what it holds but
+ * any tag's ADD or DEL, each at its plan, and says any DROPPED,
+ * NET_TIME, Wi-Fi record or NET_UPLINK the compositor takes: an UPLINK
+ * that lies holds a network place's copy back, or starts one that finds
+ * no place.  The caller closes what it holds but
  * these first: the cage lets no close through.  0, or -1 with errno and
  * the process as it was or half-caged: the caller exits.
  */

@@ -115,6 +115,8 @@ static const struct msg_info msg_table[] = {
 	    "NET_WIFI_LINK",	BUS_DIR_TO_COMPOSITOR },
 	{ BUS_MSG_NET_WIFI_JOIN,	sizeof(struct bus_net_wifi_join),
 	    "NET_WIFI_JOIN",	BUS_DIR_TO_SESSION },
+	{ BUS_MSG_NET_UPLINK,		sizeof(struct bus_net_uplink),
+	    "NET_UPLINK",	BUS_DIR_TO_COMPOSITOR },
 };
 
 #define MSG_TABLE_LEN	(sizeof(msg_table) / sizeof(msg_table[0]))
@@ -392,6 +394,13 @@ bus_msg_validate_net_wifi_link(const struct bus_net_wifi_link *wl)
 }
 
 int
+bus_msg_validate_net_uplink(const struct bus_net_uplink *u)
+{
+	return (u != NULL && (u->state == BUS_NET_UPLINK_NONE ||
+	    u->state == BUS_NET_UPLINK_LEASE) ? 0 : -1);
+}
+
+int
 bus_msg_validate_net_wifi_join(const struct bus_net_wifi_join *wj)
 {
 	static const struct bus_net_wifi_join	zero;
@@ -421,7 +430,8 @@ int
 bus_msg_net_vm_only(uint64_t type)
 {
 	return (type == BUS_MSG_NET_PORT_DROPPED || type == BUS_MSG_NET_TIME ||
-	    type == BUS_MSG_NET_WIFI_SCAN || type == BUS_MSG_NET_WIFI_LINK);
+	    type == BUS_MSG_NET_WIFI_SCAN || type == BUS_MSG_NET_WIFI_LINK ||
+	    type == BUS_MSG_NET_UPLINK);
 }
 
 int

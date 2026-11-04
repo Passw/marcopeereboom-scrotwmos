@@ -1274,7 +1274,7 @@ test_agent_time(void)
 static void
 test_agent_wifi(void)
 {
-	static struct net_agent_wifi	r, got;
+	static struct net_agent_rec	r, got;
 	struct net_agent		a;
 	static struct bus_msg		in, out;
 	int				sv[2];
@@ -1286,27 +1286,44 @@ test_agent_wifi(void)
 	memset(&r, 0, sizeof(r));
 	r.type = BUS_MSG_NET_WIFI_LINK;
 	r.u.link.state = BUS_WIFI_LINK_OFF;
-	tally_check(net_agent_wifi(&a, &r, sizeof(r), &out) == 1 &&
+	tally_check(net_agent_rec(&a, &r, sizeof(r), &out) == 1 &&
 	    out.hdr.type == BUS_MSG_NET_WIFI_LINK &&
 	    out.u.net_wifi_link.state == BUS_WIFI_LINK_OFF,
 	    "wifi: a LINK from PID 1 onto the bus");
 	memset(&r, 0, sizeof(r));
 	r.type = BUS_MSG_NET_WIFI_SCAN;
-	tally_check(net_agent_wifi(&a, &r, sizeof(r), &out) == 1 &&
+	tally_check(net_agent_rec(&a, &r, sizeof(r), &out) == 1 &&
 	    out.hdr.type == BUS_MSG_NET_WIFI_SCAN && out.u.net_wifi_scan.n == 0,
 	    "wifi: a SCAN of none onto the bus");
 	r.u.scan.n = BUS_WIFI_SCAN_MAX + 1;
 	said[0] = '\0';
-	tally_check(net_agent_wifi(&a, &r, sizeof(r), &out) == 0 &&
+	tally_check(net_agent_rec(&a, &r, sizeof(r), &out) == 0 &&
 	    strstr(said, "refused") != NULL,
 	    "wifi: a SCAN the bus refuses: none sent, said");
 	r.u.scan.n = 0;
 	a.peer_minor = BUS_MINOR_NET_WIFI - 1;
-	tally_check(net_agent_wifi(&a, &r, sizeof(r), &out) == 0,
+	tally_check(net_agent_rec(&a, &r, sizeof(r), &out) == 0,
 	    "wifi: a compositor below minor 10: none sent");
 	a.peer_minor = BUS_MINOR_NET_WIFI;
-	tally_check(net_agent_wifi(&a, &r, sizeof(r) - 1, &out) == 0,
+	tally_check(net_agent_rec(&a, &r, sizeof(r) - 1, &out) == 0,
 	    "wifi: a record of another length: none sent");
+	memset(&r, 0, sizeof(r));
+	r.type = BUS_MSG_NET_UPLINK;
+	r.u.uplink.state = BUS_NET_UPLINK_LEASE;
+	tally_check(net_agent_rec(&a, &r, sizeof(r), &out) == 1 &&
+	    out.hdr.type == BUS_MSG_NET_UPLINK &&
+	    out.u.net_uplink.state == BUS_NET_UPLINK_LEASE,
+	    "uplink: a lease from PID 1 onto the bus");
+	r.u.uplink.state = BUS_NET_UPLINK_LEASE + 1;
+	said[0] = '\0';
+	tally_check(net_agent_rec(&a, &r, sizeof(r), &out) == 0 &&
+	    strstr(said, "refused") != NULL,
+	    "uplink: a state the bus refuses: none sent, said");
+	r.u.uplink.state = BUS_NET_UPLINK_NONE;
+	a.peer_minor = BUS_MINOR_NET_UPLINK - 1;
+	tally_check(net_agent_rec(&a, &r, sizeof(r), &out) == 0,
+	    "uplink: a compositor below minor 10: none sent");
+	a.peer_minor = BUS_MINOR_NET_WIFI;
 
 	memset(&in, 0, sizeof(in));
 	in.hdr.type = BUS_MSG_NET_WIFI_JOIN;

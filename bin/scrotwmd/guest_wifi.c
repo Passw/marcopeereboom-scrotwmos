@@ -163,7 +163,7 @@ wpa_ask(int fd, const char *req, char *reply, size_t len)
 static void
 link_say(struct guest_wifi *w, uint64_t state)
 {
-	struct net_agent_wifi	r;
+	struct net_agent_rec	r;
 
 	memset(&r, 0, sizeof(r));
 	r.type = BUS_MSG_NET_WIFI_LINK;
@@ -220,7 +220,7 @@ static void
 scan_say(struct guest_wifi *w)
 {
 	static char		text[WPA_REPLY];
-	struct net_agent_wifi	r;
+	struct net_agent_rec	r;
 
 	if (wpa_ask(w->cmd, "SCAN_RESULTS", text, sizeof(text)) < 0)
 		return;
@@ -262,7 +262,7 @@ guest_wifi_event(struct guest_wifi *w)
 void
 guest_wifi_agent(struct guest_wifi *w)
 {
-	static struct net_agent_wifi	 r;
+	static struct net_agent_rec	 r;
 	char				 cmd[NET_WIFI_CMDS][NET_WIFI_CMD];
 	char				 re[32];
 	size_t				 i, n = 0;

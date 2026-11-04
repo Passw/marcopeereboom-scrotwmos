@@ -44,9 +44,11 @@
 					 * as BUF_*; 7: BUF_PICK,
 					 * BUF_GIVE; 8: NET_PORT_ADD's
 					 * reach; 9: the scene; 10:
-					 * NET_WIFI_* */
+					 * NET_WIFI_*, NET_UPLINK */
 /* The minor the net VM's Wi-Fi types need, both ways (see below). */
 #define BUS_MINOR_NET_WIFI	10
+/* The minor NET_UPLINK needs from the compositor (see below). */
+#define BUS_MINOR_NET_UPLINK	10
 /* The minor the net VM's port types need, both ways (see below). */
 #define BUS_MINOR_NET_PORT	2
 /*
@@ -251,6 +253,14 @@
 #define BUS_MSG_NET_WIFI_SCAN	0x0604	/* net VM -> compositor */
 #define BUS_MSG_NET_WIFI_LINK	0x0605	/* net VM -> compositor */
 #define BUS_MSG_NET_WIFI_JOIN	0x0606	/* compositor -> net VM */
+
+/*
+ * The net VM's uplink, wired or Wi-Fi: whether it holds a lease, sent by
+ * its agent alone at each change, at minor BUS_MINOR_NET_UPLINK or more;
+ * the compositor relays it to the monitor, whose network place waits on
+ * it.
+ */
+#define BUS_MSG_NET_UPLINK	0x0607	/* net VM -> compositor */
 
 /* --- Pixel formats ------------------------------------------------------- */
 
@@ -759,6 +769,13 @@ struct bus_net_wifi_link {
 	struct bus_wifi_net	net;
 };
 
+/* BUS_MSG_NET_UPLINK — the uplink's lease: none, or held. */
+#define BUS_NET_UPLINK_NONE	1
+#define BUS_NET_UPLINK_LEASE	2
+struct bus_net_uplink {
+	uint64_t	state;
+};
+
 /*
  * BUS_MSG_NET_WIFI_JOIN — the network to join and its key: NONE, leave
  * and join none, every field 0; PSK, the 32-byte PMK; SAE, the password,
@@ -826,6 +843,7 @@ struct bus_msg {
 		struct bus_net_wifi_scan	net_wifi_scan;
 		struct bus_net_wifi_link	net_wifi_link;
 		struct bus_net_wifi_join	net_wifi_join;
+		struct bus_net_uplink		net_uplink;
 	} u;
 };
 _Static_assert(sizeof(struct bus_wifi_net) == 40 &&
@@ -1005,6 +1023,8 @@ int		bus_msg_validate_net_wifi_link(
 		    const struct bus_net_wifi_link *wl);
 int		bus_msg_validate_net_wifi_join(
 		    const struct bus_net_wifi_join *wj);
+/* NET_UPLINK: its state one.  0 if valid, -1 otherwise. */
+int		bus_msg_validate_net_uplink(const struct bus_net_uplink *u);
 
 /*
  * Validate the GPU buffer messages, each field's bounds alone (what the
@@ -1069,8 +1089,8 @@ int		bus_msg_carries_fd(uint64_t type);
 
 /*
  * Whether type is one only the net VM's agent sends: NET_PORT_DROPPED,
- * NET_TIME, NET_WIFI_SCAN, NET_WIFI_LINK.  Any other session that sends
- * one loses its bus.  1 or 0.
+ * NET_TIME, NET_WIFI_SCAN, NET_WIFI_LINK, NET_UPLINK.  Any other session
+ * that sends one loses its bus.  1 or 0.
  */
 int		bus_msg_net_vm_only(uint64_t type);
 

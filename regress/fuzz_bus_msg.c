@@ -307,6 +307,12 @@ fuzz_msg_fields(const uint8_t *data, size_t size, struct bus_hdr *hdr)
 		    msg.u.net_time.op != BUS_NET_TIME_STEP)
 			abort();
 		break;
+	case BUS_MSG_NET_UPLINK:
+		if (bus_msg_validate_net_uplink(&msg.u.net_uplink) == 0 &&
+		    msg.u.net_uplink.state != BUS_NET_UPLINK_NONE &&
+		    msg.u.net_uplink.state != BUS_NET_UPLINK_LEASE)
+			abort();
+		break;
 	default:
 		break;
 	}
