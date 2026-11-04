@@ -32,6 +32,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,8 +52,7 @@ guest_wifi_init(struct guest_wifi *w, const char *ifname, int afd)
 	(void)strlcpy(w->ifname, ifname, sizeof(w->ifname));
 	w->afd = afd;
 	w->pid = -1;
-	w->cmd = w->ev = w->id = -1;
-	w->link.state = BUS_WIFI_LINK_OFF;
+	w->cmd = w->ev = w->id = -1;	/* link zeros: none said yet */
 }
 
 /*
@@ -107,27 +107,30 @@ wpa_start(struct guest_wifi *w, uint64_t now)
 	guest_say("net: wifi: the supplicant started\n");
 }
 
-/* A socket bound at name in its chroot, connected to the card's. */
+/*
+ * A socket bound at the abstract name "swm-wpa-<name>", connected to the
+ * card's.  The supplicant answers to the address it read, from inside
+ * its chroot: a path would be resolved there, a name in the net VM's
+ * network namespace is the same name.
+ */
 static int
 wpa_socket(const struct guest_wifi *w, const char *name)
 {
 	struct sockaddr_un	 me, it;
+	socklen_t		 len;
 	int			 fd;
 
 	memset(&me, 0, sizeof(me));
 	memset(&it, 0, sizeof(it));
 	me.sun_family = it.sun_family = AF_UNIX;
-	(void)snprintf(me.sun_path, sizeof(me.sun_path), "%s/%s",
-	    GUEST_WPA_ROOT, name);
+	len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 +
+	    (size_t)snprintf(me.sun_path + 1, sizeof(me.sun_path) - 1,
+	    "swm-wpa-%s", name));
 	(void)snprintf(it.sun_path, sizeof(it.sun_path), "%s%s/%s",
 	    GUEST_WPA_ROOT, GUEST_WPA_CTRL, w->ifname);
-	(void)unlink(me.sun_path);
 	if ((fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0)) == -1)
 		return (-1);
-	/* Its answers come to this socket: _wpa's group may write it. */
-	if (bind(fd, (struct sockaddr *)&me, sizeof(me)) != 0 ||
-	    chown(me.sun_path, 0, GUEST_WPA_UID) != 0 ||
-	    chmod(me.sun_path, 0660) != 0 ||
+	if (bind(fd, (struct sockaddr *)&me, len) != 0 ||
 	    connect(fd, (struct sockaddr *)&it, sizeof(it)) != 0) {
 		(void)close(fd);
 		return (-1);
@@ -209,6 +212,9 @@ guest_wifi_tick(struct guest_wifi *w, uint64_t now)
 			w->next = now + 1000;
 			return;
 		}
+		/* The card is up, its network none until the dom0's. */
+		if (w->id == -1)
+			link_say(w, BUS_WIFI_LINK_OFF);
 	}
 	/* A scan now and then: FAIL-BUSY while joining is no failure. */
 	(void)wpa_ask(w->cmd, "SCAN", r, sizeof(r));
