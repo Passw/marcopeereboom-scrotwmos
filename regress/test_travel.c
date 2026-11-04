@@ -1178,6 +1178,15 @@ boot(int k, const char *user, const char *pass, const char *done,
 	av[n++] = ovmf;
 	av[n++] = "--vars";
 	av[n++] = vars;
+	/*
+	 * The install proof's machine: its vIOMMU, and its NIC, qemu's
+	 * e1000e, which a --tap leg's net VM is given whole (the install
+	 * recorded it).
+	 */
+	if (!nokvm)
+		av[n++] = "--viommu";
+	av[n++] = "--nic";
+	av[n++] = "e1000e";
 	if (nokvm)
 		av[n++] = "--no-kvm";
 	av[n++] = "--mem";
