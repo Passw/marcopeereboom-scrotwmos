@@ -4183,6 +4183,12 @@ add_on(int espfd, void *arg)
 		rc = add_place(in, espfd, master);
 		goto out;
 	}
+	/*
+	 * open --session: that session's root alone, a container's or a VM's,
+	 * keyed as its world keys it (keys_data_key of its label); no home.
+	 */
+	if (in->open && in->sess != NULL)
+		in->home[0] = '\0';
 	/* open's keys: the root's from the master, the home's sealed. */
 	if (in->open) {
 		if (in->ptn != 0 && add_point_at(in, master, "open") != 0)
@@ -6725,8 +6731,8 @@ cmd_add(int argc, char **argv)
 	    i + 2 > argc) || (in.repo != NULL && (in.open || shut || sh ||
 	    in.unlock || in.points ||
 	    !answer_valid("repo", in.repo))) || (in.sess != NULL &&
-	    (in.open || shut || sh || in.unlock || in.update || in.points ||
-	    !answer_valid_world_name(in.sess)))) {
+	    ((in.open && in.ptn != 0) || shut || sh || in.unlock ||
+	    in.update || in.points || !answer_valid_world_name(in.sess)))) {
 		fprintf(stderr, "usage: swmtool add [--passwords <file>] "
 		    "[--esp <dev>] [--repo <url>] [--session <name>] <user> "
 		    "<pkg> ...\n"
@@ -6735,7 +6741,7 @@ cmd_add(int argc, char **argv)
 		    "<user>\n"
 		    "       swmtool open [--rw] [--point <n>] "
 		    "[--passwords <file>]\n"
-		    "                    [--esp <dev>] <user>\n"
+		    "                    [--esp <dev>] [--session <name>] <user>\n"
 		    "       swmtool close <user>\n"
 		    "       swmtool points [--back <n>] [--passwords <file>] "
 		    "[--esp <dev>] <user>\n"

@@ -318,18 +318,47 @@ while :; do
 	enter "plug in a wired cable, then press Enter to try again"
 done
 
-# The update proof, TEST media only: "repo <url>" and then "<user>
-# <password>" lines by fw_cfg.  swmdata opened by the first world's
-# credential, as on the stick; each world updated from the stick's repo
-# and the mirror, its boot from the stick's release by its one
-# credential; then each root opened read-only and its agent's version
-# said, and closed.  Each password in a file of its own in /run (tmpfs,
-# 0600), gone after its world.
+# The update proof, TEST media only: "repo <url>", "essentials <pkg>...",
+# "drop <pkg>" and then "<user> <password> [<session>...]" lines by
+# fw_cfg.  swmdata opened by the first world's credential, as on the
+# stick.  Each root of each world, its own and each session's named, a
+# container's or a VM's, opened and each essential asked of its xbps
+# database, as the install left it; the drop removed from each, for the
+# update to bring back; each world updated from the stick's repo and the
+# mirror, every root asked again; its boot from the stick's release by
+# its one credential; then its root opened read-only and its agent's
+# version said, and closed.  Each password in a file of its own in /run
+# (tmpfs, 0600), gone after its world.
 if [ -n "$PROOF" ] && [ -r "$FW/swmupdate/raw" ]; then
 	_repo=$(sed -n 's/^repo //p' "$FW/swmupdate/raw")
+	_ess=$(sed -n 's/^essentials //p' "$FW/swmupdate/raw")
+	_drop=$(sed -n 's/^drop //p' "$FW/swmupdate/raw")
+	# ess <user> <session, or ""> <when>: that root's essentials, said.
+	ess() {
+		"$SWMTOOL" open --passwords /run/upw ${2:+--session "$2"} "$1" \
+		    >> "$LOG" 2>&1 || { say "essentials $3: $1${2:+/$2}: does not open"
+		    return; }
+		_m=
+		for _e in $_ess; do
+			xbps-query -r "/mnt/$1/root" "$_e" > /dev/null 2>&1 ||
+			    _m="$_m $_e"
+		done
+		say "essentials $3: $1${2:+/$2}: ${_m:+missing$_m}${_m:-ok}"
+		"$SWMTOOL" close "$1" >> "$LOG" 2>&1 || failed "close $1"
+	}
+	# drop <user> <session, or "">: the drop removed from that root.
+	drop() {
+		"$SWMTOOL" open --rw --passwords /run/upw ${2:+--session "$2"} \
+		    "$1" >> "$LOG" 2>&1 || failed "open --rw $1 $2"
+		xbps-remove -r "/mnt/$1/root" -Fy "$_drop" >> "$LOG" 2>&1 &&
+		    ! xbps-query -r "/mnt/$1/root" "$_drop" > /dev/null 2>&1 &&
+		    say "essentials dropped: $1${2:+/$2}: $_drop"
+		"$SWMTOOL" close "$1" >> "$LOG" 2>&1 || failed "close $1"
+	}
 	say "the update list came by fw_cfg (a test)"
 	_first=1
-	sed -n '/^repo /!p' "$FW/swmupdate/raw" | while read -r _u _p; do
+	sed -n '/^repo /d; /^essentials /d; /^drop /d; p' "$FW/swmupdate/raw" |
+	    while read -r _u _p _ss; do
 		( umask 077; printf '%s %s\n' "$_u" "$_p" > /run/upw )
 		if [ -n "$_first" ]; then
 			"$SWMTOOL" unlock --passwords /run/upw "$_u" \
@@ -337,10 +366,17 @@ if [ -n "$PROOF" ] && [ -r "$FW/swmupdate/raw" ]; then
 			    failed "swmtool unlock $_u"; }
 			_first=
 		fi
+		for _r in "" $_ss; do
+			ess "$_u" "$_r" "at install"
+			[ -z "$_drop" ] || drop "$_u" "$_r"
+		done
 		"$SWMTOOL" update-root --passwords /run/upw \
 		    ${_repo:+--repo "$_repo"} "$_u" >> "$LOG" 2>&1 ||
 		    { rm -f /run/upw
 		    tail -20 "$LOG" > /dev/console; failed "update $_u"; }
+		for _r in "" $_ss; do
+			ess "$_u" "$_r" "after update-root"
+		done
 		# Its boot too, the stick's release, by its one credential:
 		# B left empty (rescue, the decoy; marco's B as it is).
 		"$SWMTOOL" update-boot --passwords /run/upw \

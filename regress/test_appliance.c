@@ -7080,7 +7080,8 @@ unlock_leg(char *espdev, const char *efi, const char *dev)
 
 /*
  * swmtool add --session: the packages in the VM session vm1's root and
- * not in the world's own (root); a name no session of the world has, and
+ * not in the world's own (root); open --session, that root alone; a name
+ * no session of the world has, and
  * --session on update-root, refused with nothing installed.
  */
 static void
@@ -7088,10 +7089,13 @@ add_session(char *espdev, const char *efi, const char *smnt,
     const uint8_t master[KEYS_MASTER_LEN], char lab[2][2][64],
     const char *root)
 {
-	char	 pf[600], store[300], got[600], *av[11];
-	int	 ok;
+	char	 pf[600], store[300], got[600], *av[12];
+	uint8_t	*b;
+	size_t	 bl;
+	int	 ok, fd = -1;
 
-	TEST("swmtool add --session: the packages in that session's root");
+	TEST("swmtool add --session: the packages in that session's root; "
+	    "open --session, that root alone");
 	at("pwas", pf, sizeof(pf));
 	puts_to(pf, "marco banana12\n", 0600);
 	(void)snprintf(store, sizeof(store), "%s/images", smnt);
@@ -7117,6 +7121,70 @@ add_session(char *espdev, const char *efi, const char *smnt,
 	    strcmp(got, "-R /.swmrepo chromium\n") == 0 &&
 	    !root_has(smnt, master, root, "added") &&
 	    !root_has(smnt, master, lab[0][1], "added");
+	/*
+	 * open --session vm1: vm1's root alone at /mnt/marco/root, read-only
+	 * (add's /added there), no home; closed.  With --rw, a write lands
+	 * in vm1's root; with --point, refused.
+	 */
+	av[1] = w_open;
+	av[9] = NULL;
+	ok = ok && run_log("las3", NULL, NULL, av) == 0 &&
+	    logged("las3", "the world is open, read-only, at /mnt/marco\n");
+	b = ok ? slurp("/mnt/marco/root/added", &bl) : NULL;
+	ok = ok && b != NULL && strcmp((char *)b, "-R /.swmrepo chromium\n") ==
+	    0 && access("/mnt/marco/home", F_OK) != 0 &&
+	    (fd = open("/mnt/marco/root/w", O_WRONLY | O_CREAT | O_CLOEXEC,
+	    0600)) < 0 && errno == EROFS;
+	free(b);
+	if (fd >= 0)
+		(void)close(fd);
+	av[1] = (char *)"close";
+	av[2] = (char *)users[0];
+	av[3] = NULL;
+	ok = run_log("las4", NULL, NULL, av) == 0 && ok && no_mappers() &&
+	    access("/mnt/marco", F_OK) != 0;
+	av[1] = w_open;
+	av[2] = w_rw;
+	av[3] = w_esp;
+	av[4] = espdev;
+	av[5] = w_passwords;
+	av[6] = pf;
+	av[7] = (char *)"--session";
+	av[8] = (char *)"vm1";
+	av[9] = (char *)users[0];
+	av[10] = NULL;
+	ok = ok && run_log("las5", NULL, NULL, av) == 0 &&
+	    logged("las5", "the world is open, read-write, at /mnt/marco\n");
+	if (ok)
+		puts_to("/mnt/marco/root/w", "vm1's\n", 0600);
+	av[1] = (char *)"close";
+	av[2] = (char *)users[0];
+	av[3] = NULL;
+	ok = run_log("las6", NULL, NULL, av) == 0 && ok && no_mappers() &&
+	    root_holds(smnt, master, lab[0][0], "w", got, sizeof(got)) &&
+	    strcmp(got, "vm1's\n") == 0 && !root_has(smnt, master, root, "w");
+	av[1] = w_open;
+	av[2] = w_point;
+	av[3] = (char *)"1";
+	av[4] = w_esp;
+	av[5] = espdev;
+	av[6] = w_passwords;
+	av[7] = pf;
+	av[8] = (char *)"--session";
+	av[9] = (char *)"vm1";
+	av[10] = (char *)users[0];
+	av[11] = NULL;
+	ok = ok && run_log("las7", NULL, NULL, av) == 2 &&
+	    logged("las7", "usage: swmtool add") && no_mappers() &&
+	    access("/mnt/marco", F_OK) != 0;
+	av[1] = w_add;
+	av[2] = w_esp;
+	av[3] = espdev;
+	av[4] = w_passwords;
+	av[5] = pf;
+	av[6] = (char *)"--session";
+	av[8] = (char *)users[0];
+	av[9] = (char *)"chromium";
 	/* No session nope: refused, nothing installed. */
 	av[7] = (char *)"nope";
 	ok = ok && run_log("las1", NULL, NULL, av) == 1 &&
@@ -7139,7 +7207,11 @@ add_session(char *espdev, const char *efi, const char *smnt,
 		show_log("las0");
 		show_log("las1");
 		show_log("las2");
-		FAILM("not in vm1's root alone, or a wrong name not refused");
+		show_log("las3");
+		show_log("las5");
+		show_log("las7");
+		FAILM("not in vm1's root alone, open --session wrong, or a "
+		    "wrong name not refused");
 	}
 }
 

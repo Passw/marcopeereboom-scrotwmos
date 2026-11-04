@@ -59,6 +59,8 @@
 #        MIRROR the repo the installer fetches the worlds' packages from
 #               (default the installer's, repo-fastly.voidlinux.org)
 #        BASE   dom0 (default) or byol
+#        PHASE2=0  phase 2 not run: the update proof right after the
+#               install
 #        UPDATE=1  then the update proof (dom0): a release and media of
 #               the worlds' repo at revision 2 (make release,
 #               make install-media), booted on the installed disk with
@@ -387,72 +389,77 @@ fi
 # boots: the stick's was the disk's after the verifier, the travel's after
 # both.  The passwords go by the environment, never sudo's argv.  A leg's
 # output is its <leg>.log in OUTDIR, said here when it ends.
-OTHER=$W/other.img
-truncate -s 64M "$OTHER" "$W/other.luks"
-printf 'label: gpt\nstart=2048, size=32768, type=%s\nstart=34816, size=65536, type=%s, name=swmdata\n' \
-    C12A7328-F81F-11D2-BA4B-00A0C93EC93B \
-    0FC63DAF-8483-4772-8E79-3D69D8477DE4 | sfdisk -q "$OTHER" > /dev/null &&
-    head -c 64 /dev/urandom > "$W/other.key" &&
-    cryptsetup luksFormat --type luks2 --label swmdata -q \
-    --key-file "$W/other.key" --pbkdf pbkdf2 \
-    --pbkdf-force-iterations 1000 "$W/other.luks" &&
-    dd if="$W/other.luks" of="$OTHER" bs=512 seek=34816 count=65536 \
-    conv=notrunc status=none ||
-    die "phase 2: could not make the other install's disk"
-rm -f "$W/other.luks" "$W/other.key"
-for _l in disk stick travel travel-net; do
-	cp --reflink=auto --sparse=always "$DISK" "$W/$_l.img" ||
-	    die "phase 2: could not copy the disk for the $_l leg"
-	rm -f "$W/$_l.rc"
-done
-mkdir -p "$OUTDIR/stick" "$OUTDIR/travel" "$OUTDIR/travel-net"
-# leg <name> <command ...>: in the background; its status (the command
-# in a subshell of its own: a die or set -e would end the leg unsaid) and
-# its seconds beside it in W, its pid in LEGS: the log's tee is a child
-# too, and ends only with the script.
-LEGS=
-leg() {
-	_n=$1
-	shift
-	( _s=$(date +%s) _rc=0
-	  ( "$@" ) > "$OUTDIR/$_n.log" 2>&1 || _rc=$?
-	  echo "$_rc" > "$W/$_n.rc"
-	  echo $(( $(date +%s) - _s )) > "$W/$_n.secs" ) &
-	LEGS="$LEGS $!"
-}
-# travel <local|nfs> <leg>: test_travel's half on the leg's copy.
-# FAIL_ON_SKIP: a leg that cannot run (no root, a password not passed)
-# fails the proof, never passes it.
-travel() {
-	FAIL_ON_SKIP=1 OVMF=$OVMF OVMF_VARS=$OVMF_VARS TRAVEL_ONLY=$1 \
-	    TRAVEL_NEWBOX=${NEWBOX:-} sh "$REPO/scripts/appliance/slot.sh" \
-	    sudo -n --preserve-env=SWM_WPASS1,SWM_WPASS3,SWM_WPASS4,OVMF,OVMF_VARS,FAIL_ON_SKIP,TRAVEL_ONLY,TRAVEL_NEWBOX \
-	    "$BUILD/regress/test_travel" "$W/$2.img" "$OUTDIR/$2"
-}
-echo "run-install-proof: phase 2 -- disk, stick, travel and travel-net at once, each on a copy of the disk"
-leg disk sh "$REPO/scripts/appliance/slot.sh" env DISK_BUS=nvme \
-    sh "$REPO/scripts/appliance/verify-appliance-usb.sh" "$W/disk.img" \
-    "$OUTDIR"
-leg stick sh "$REPO/scripts/appliance/slot.sh" env DISK_BUS=usb \
-    OTHER_DISK="$OTHER" sh "$REPO/scripts/appliance/verify-appliance-usb.sh" \
-    "$W/stick.img" "$OUTDIR/stick"
-leg travel travel local travel
-leg travel-net travel nfs travel-net
-wait $LEGS
-_bad=
-for _l in disk stick travel travel-net; do
-	_rc=$(cat "$W/$_l.rc" 2>/dev/null || echo 1)
-	cat "$OUTDIR/$_l.log"
-	if [ "$_rc" -eq 0 ]; then
-		echo "run-install-proof: phase 2 $_l PASS in $(cat "$W/$_l.secs") s"
-	else
-		echo "run-install-proof: phase 2 $_l FAILED in $(cat "$W/$_l.secs" 2>/dev/null) s (see $OUTDIR/$_l.log)"
-		_bad="$_bad $_l"
-	fi
-done
-rm -f "$OTHER" "$W/stick.img" "$W/travel.img" "$W/travel-net.img" \
-    "$W/newbox.img"
-[ -z "$_bad" ] || die "phase 2: failed:$_bad"
+# PHASE2=0: phase 2 not run, the update phase straight after the install.
+if [ "${PHASE2:-1}" = 0 ]; then
+	echo "run-install-proof: phase 2 not run (PHASE2=0)"
+else
+	OTHER=$W/other.img
+	truncate -s 64M "$OTHER" "$W/other.luks"
+	printf 'label: gpt\nstart=2048, size=32768, type=%s\nstart=34816, size=65536, type=%s, name=swmdata\n' \
+	    C12A7328-F81F-11D2-BA4B-00A0C93EC93B \
+	    0FC63DAF-8483-4772-8E79-3D69D8477DE4 | sfdisk -q "$OTHER" > /dev/null &&
+	    head -c 64 /dev/urandom > "$W/other.key" &&
+	    cryptsetup luksFormat --type luks2 --label swmdata -q \
+	    --key-file "$W/other.key" --pbkdf pbkdf2 \
+	    --pbkdf-force-iterations 1000 "$W/other.luks" &&
+	    dd if="$W/other.luks" of="$OTHER" bs=512 seek=34816 count=65536 \
+	    conv=notrunc status=none ||
+	    die "phase 2: could not make the other install's disk"
+	rm -f "$W/other.luks" "$W/other.key"
+	for _l in disk stick travel travel-net; do
+		cp --reflink=auto --sparse=always "$DISK" "$W/$_l.img" ||
+		    die "phase 2: could not copy the disk for the $_l leg"
+		rm -f "$W/$_l.rc"
+	done
+	mkdir -p "$OUTDIR/stick" "$OUTDIR/travel" "$OUTDIR/travel-net"
+	# leg <name> <command ...>: in the background; its status (the command
+	# in a subshell of its own: a die or set -e would end the leg unsaid) and
+	# its seconds beside it in W, its pid in LEGS: the log's tee is a child
+	# too, and ends only with the script.
+	LEGS=
+	leg() {
+		_n=$1
+		shift
+		( _s=$(date +%s) _rc=0
+		  ( "$@" ) > "$OUTDIR/$_n.log" 2>&1 || _rc=$?
+		  echo "$_rc" > "$W/$_n.rc"
+		  echo $(( $(date +%s) - _s )) > "$W/$_n.secs" ) &
+		LEGS="$LEGS $!"
+	}
+	# travel <local|nfs> <leg>: test_travel's half on the leg's copy.
+	# FAIL_ON_SKIP: a leg that cannot run (no root, a password not passed)
+	# fails the proof, never passes it.
+	travel() {
+		FAIL_ON_SKIP=1 OVMF=$OVMF OVMF_VARS=$OVMF_VARS TRAVEL_ONLY=$1 \
+		    TRAVEL_NEWBOX=${NEWBOX:-} sh "$REPO/scripts/appliance/slot.sh" \
+		    sudo -n --preserve-env=SWM_WPASS1,SWM_WPASS3,SWM_WPASS4,OVMF,OVMF_VARS,FAIL_ON_SKIP,TRAVEL_ONLY,TRAVEL_NEWBOX \
+		    "$BUILD/regress/test_travel" "$W/$2.img" "$OUTDIR/$2"
+	}
+	echo "run-install-proof: phase 2 -- disk, stick, travel and travel-net at once, each on a copy of the disk"
+	leg disk sh "$REPO/scripts/appliance/slot.sh" env DISK_BUS=nvme \
+	    sh "$REPO/scripts/appliance/verify-appliance-usb.sh" "$W/disk.img" \
+	    "$OUTDIR"
+	leg stick sh "$REPO/scripts/appliance/slot.sh" env DISK_BUS=usb \
+	    OTHER_DISK="$OTHER" sh "$REPO/scripts/appliance/verify-appliance-usb.sh" \
+	    "$W/stick.img" "$OUTDIR/stick"
+	leg travel travel local travel
+	leg travel-net travel nfs travel-net
+	wait $LEGS
+	_bad=
+	for _l in disk stick travel travel-net; do
+		_rc=$(cat "$W/$_l.rc" 2>/dev/null || echo 1)
+		cat "$OUTDIR/$_l.log"
+		if [ "$_rc" -eq 0 ]; then
+			echo "run-install-proof: phase 2 $_l PASS in $(cat "$W/$_l.secs") s"
+		else
+			echo "run-install-proof: phase 2 $_l FAILED in $(cat "$W/$_l.secs" 2>/dev/null) s (see $OUTDIR/$_l.log)"
+			_bad="$_bad $_l"
+		fi
+	done
+	rm -f "$OTHER" "$W/stick.img" "$W/travel.img" "$W/travel-net.img" \
+	    "$W/newbox.img"
+	[ -z "$_bad" ] || die "phase 2: failed:$_bad"
+fi
 [ "${UPDATE:-0}" = 1 ] ||
     { echo "run-install-proof: PASS -- the media installs, and every world opens"
       exit 0; }
@@ -467,10 +474,25 @@ SWM_PKG_REV=2 make -C "$REPO" RELEASE_KEY=test RELEASE_OUT="$REL2" \
     MEDIA_OUT="$MEDIA2" ${MIRROR:+MIRROR="$MIRROR"} install-media \
     > "$OUTDIR/media-r2.log" 2>&1 ||
     die "phase 3: the media at revision 2 (see $OUTDIR/media-r2.log)"
-# The worlds to update, by fw_cfg: the repo, then a user and password each.
+# The worlds to update, by fw_cfg: the repo; the session essentials, as
+# answer.c lists them, and the one each root has removed before the
+# update (DROP), for it to bring back; then a user and password each,
+# and marco's sessions: three VMs and a container.  Every root, the
+# worlds' own and each session's, says its essentials at install and
+# after update-root.
+ESS=$(sed -n '/^const char \*const[	 ]*answer_essentials\[\] = {/,/NULL/p' \
+    "$REPO/installer/answer.c" | sed -n 's/^[^"]*//; /"/p' |
+    tr -d '",' | tr -s ' \n' ' ')
+ESS=$(echo $ESS)
+DROP=less
+case " $ESS " in *" zstd "*) ;; *) die "phase 3: answer.c's essentials not read ($ESS)" ;; esac
+case " $ESS " in *" $DROP "*) ;; *) die "phase 3: $DROP is not an essential ($ESS)" ;; esac
+SESS="vm1 vm2 vm3 box"
 ( umask 077; { [ -z "${MIRROR:-}" ] || echo "repo $MIRROR"
-  printf 'marco %s\nrescue %s\ndecoy %s\n' "$SWM_WPASS1" "$SWM_WPASS4" \
-      "$SWM_WPASS3"; } > "$W/upd" )
+  echo "essentials $ESS"
+  echo "drop $DROP"
+  printf 'marco %s %s\nrescue %s\ndecoy %s\n' "$SWM_WPASS1" "$SESS" \
+      "$SWM_WPASS4" "$SWM_WPASS3"; } > "$W/upd" )
 USERIAL="$OUTDIR/update.serial"
 rm -f "$USERIAL"
 cp "$OVMF_VARS" "$W/vars.fd"
@@ -501,6 +523,23 @@ rm -f "$W/upd"
 grep -a 'swm-install: update:' "$USERIAL"
 grep -aq 'swm-install: UPDATE OK' "$USERIAL" ||
     die "phase 3: no UPDATE OK, qemu exit $_rc (see $USERIAL)"
+# Every root, each world's own and each of marco's sessions (three VMs,
+# a container): every essential there at install; DROP removed; every
+# essential there again after update-root, DROP brought back.
+tr -d '\r' < "$USERIAL" | grep -a 'swm-install: essentials'
+_bad=
+for _t in marco $(for _x in $SESS; do echo "marco/$_x"; done) rescue decoy; do
+	for _l in "essentials at install: $_t: ok" \
+	    "essentials dropped: $_t: $DROP" \
+	    "essentials after update-root: $_t: ok"; do
+		tr -d '\r' < "$USERIAL" | grep -aqxF "swm-install: $_l" ||
+		    _bad="$_bad
+	$_l"
+	done
+done
+[ -z "$_bad" ] ||
+    die "phase 3: the essentials, not in every root (see $USERIAL):$_bad"
+echo "run-install-proof: phase 3 PASS -- every root, each world's and each session's (VMs, a container), has every essential at install and after update-root, a dropped one brought back"
 # The serial ends its lines in CR LF.
 for _u in marco rescue decoy; do
 	tr -d '\r' < "$USERIAL" |
