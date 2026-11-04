@@ -324,9 +324,10 @@ int	vm_stopping(void);
 #define VNET_QUEUE_MAX	256
 /*
  * virtio-mmio GPU (doc/design-vm-gpu.md): two pages after the net
- * device's, the line after next (the page and line between unused).  Present only when the monitor names a path (-G); the
- * no-GPU path serves 2D here and copies each flush into the pixel
- * window.  Two queues, control then cursor.
+ * device's, the line after next (the page and line between unused).
+ * Present only when the monitor names a path (-G); the no-GPU path serves
+ * 2D here and copies each flush into the pixel window.  Two queues, control
+ * then cursor.
  */
 #define VGPU_MMIO_BASE	0xd0006000ULL
 #define VGPU_MMIO_SIZE	0x1000ULL

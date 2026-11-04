@@ -28,16 +28,16 @@
  * (net_chan.h): the monitor plans the ports, the compositor relays
  * the plan on the trunk's bus (net_relay.h) and what the agent answers
  * back; the net VM's time, compositor to monitor (MON_SYNC_TIME,
- * net_time.h, 3d); and whether its uplink holds a lease (MON_SYNC_UPLINK).  A dead end goes once, into a pair still empty,
- * before the monitor's loop (monitor_disk_alert), and the band takes it
- * as it is read.  Nothing is lost unseen: the monitor holds an
- * ADD or a DEL until there is room, and a TRUNK it cannot send restarts
- * the trunk; the compositor does not hold its answers: a READY or a
- * DROPPED it cannot send is lost, which the monitor's deadline
- * (net_trunk_overdue) turns into a restart, and a lost LOST, the trunk's
- * halt on its bus's hang-up.  Fixed records, one release, no version, over
- * the switch's record transport (net_rec_send, net_rec_recv in
- * net_switch.h: never blocking; errno EAGAIN, the peer gone, EPROTO).
+ * net_time.h, 3d); and whether its uplink holds a lease (MON_SYNC_UPLINK).
+ * A dead end goes once, into a pair still empty, before the monitor's loop
+ * (monitor_disk_alert), and the band takes it as it is read.  Nothing is
+ * lost unseen: the monitor holds an ADD or a DEL until there is room, and a
+ * TRUNK it cannot send restarts the trunk; the compositor does not hold its
+ * answers: a READY or a DROPPED it cannot send is lost, which the monitor's
+ * deadline (net_trunk_overdue) turns into a restart, and a lost LOST, the
+ * trunk's halt on its bus's hang-up.  Fixed records, one release, no
+ * version, over the switch's record transport (net_rec_send, net_rec_recv
+ * in net_switch.h: never blocking; errno EAGAIN, the peer gone, EPROTO).
  * Each of the net's records names the trunk's generation, bumped at each
  * start, each kill and each reap (net_trunk.h), so nothing from one trunk
  * is taken for the next's; a dead end is about no trunk.

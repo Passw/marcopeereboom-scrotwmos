@@ -20,23 +20,23 @@
  *
  * The launcher hands the VMM the VFIO container (-C) and the devices'
  * groups (-V, once a group), all opened by root, and the PCI addresses of
- * the devices' functions (-A); the VMM opens no VFIO file by name.  vm_create made the full in-kernel irqchip,
- * which INTx's resample irqfd needs (arch_vm_init), or the VMM ended
- * there.  vfio_start then, before the guest exists and in this order:
- * each group attached to the container and the type1 IOMMU set once,
- * with nothing mapped, so any DMA a device sends faults; the IOMMU's
- * allowed ranges and the memory lock limit held against guest RAM; KVM's
- * VFIO device told each group; each function opened from the group that
- * has it, its regions and interrupt indexes read; each device reset;
- * each config space read after the reset; ATS refused when the attach
- * turned it on; and only then guest RAM mapped for DMA, which pins it.
- * Then each function on the bus (pci.c), a device a slot from 00:02 in
- * -A's order, its config space built from the device's, its mappable
- * BARs mapped for the bus's memslots, its INTx line wired in the host
- * kernel; the error and request eventfds and the thread that waits on
- * them; and last the groups and the container closed: the device
- * descriptors keep their groups, the groups keep the container and its
- * map, and from here the VMM can map, unmap and hot-reset nothing.
+ * the devices' functions (-A); the VMM opens no VFIO file by name.
+ * vm_create made the full in-kernel irqchip, which INTx's resample irqfd
+ * needs (arch_vm_init), or the VMM ended there.  vfio_start then, before
+ * the guest exists and in this order: each group attached to the container
+ * and the type1 IOMMU set once, with nothing mapped, so any DMA a device
+ * sends faults; the IOMMU's allowed ranges and the memory lock limit held
+ * against guest RAM; KVM's VFIO device told each group; each function
+ * opened from the group that has it, its regions and interrupt indexes
+ * read; each device reset; each config space read after the reset; ATS
+ * refused when the attach turned it on; and only then guest RAM mapped for
+ * DMA, which pins it.  Then each function on the bus (pci.c), a device a
+ * slot from 00:02 in -A's order, its config space built from the device's,
+ * its mappable BARs mapped for the bus's memslots, its INTx line wired in
+ * the host kernel; the error and request eventfds and the thread that waits
+ * on them; and last the groups and the container closed: the device
+ * descriptors keep their groups, the groups keep the container and its map,
+ * and from here the VMM can map, unmap and hot-reset nothing.
  *
  * On the bus the guest sees the device's ids, its memory BARs, a pin of
  * the slot's own, of its capabilities PCI Express alone, rewritten as an
