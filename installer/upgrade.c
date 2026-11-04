@@ -362,6 +362,28 @@ blob_write(int espfd, const uint8_t master[KEYS_MASTER_LEN], int kind,
 	return (rc);
 }
 
+/*
+ * The share's blob in the store sfd sealed again under master with key,
+ * its image's label as it was: a restore on a new box, the share under
+ * the place's key from here on.  0, or -1.
+ */
+static int
+share_key_seal(int sfd, const uint8_t *master,
+    const uint8_t key[KEYS_SHARE_KEY_LEN])
+{
+	uint8_t	pt[KEYS_SHARE_BLOB_LEN];
+	char	label[SESSION_IMAGE_LABEL_MAX + 1];
+	int	rc = -1;
+
+	if (share_read(sfd, master, pt, label) == 1) {
+		memcpy(pt, key, KEYS_SHARE_KEY_LEN);
+		rc = blob_write(sfd, master, KEYS_BLOB_SHARE, NULL, pt,
+		    KEYS_SHARE_BLOB_LEN);
+	}
+	explicit_bzero(pt, sizeof(pt));
+	return (rc);
+}
+
 /* An update's one time: whole, even seconds (FAT keeps two).  1 if not. */
 static int
 stamp_bad(const struct timespec *t)
@@ -5536,8 +5558,12 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 	struct backup_vm	 vm;
 	struct upgrade_blob	 hk;
 	uint8_t			 hdr[KEYS_PLACE_HDR_LEN];
+	uint8_t			 sk[KEYS_SHARE_BLOB_LEN];
+	const uint8_t		*key;
 	char			 uuid[BACKUP_UUID_TEXT], why[160];
 	char			 sp[KEYS_PLACE_ADDR_MAX];
+	char			 vp[KEYS_PLACE_ADDR_MAX];
+	char			 sl[SESSION_IMAGE_LABEL_MAX + 1];
 	struct place_at		 at;
 	size_t			 al;
 	const char		*label;
@@ -5549,7 +5575,11 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 	memset(&hk, 0, sizeof(hk));
 	memset(&vm, 0, sizeof(vm));
 	memset(&p, 0, sizeof(p));
+	memset(sk, 0, sizeof(sk));
 	vm.pid = vm.bus = -1;
+	/* --share: the world's share in place of its home (decision 33). */
+	if (in->share && add_share_home(in, master) != 0)
+		return (-1);
 	if ((sfd = open(in->store, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
 	    O_CLOEXEC)) < 0) {
 		warn("place: the store");
@@ -5582,12 +5612,15 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 		goto out;
 	}
 	label = in->home + sizeof(SESSION_IMAGE_ROOT);
-	if (blob_open(espfd, master, KEYS_BLOB_HOME, NULL, UPGRADE_SLOTS,
+	if (in->share ? share_read(sfd, master, sk, sl) != 1 :
+	    blob_open(espfd, master, KEYS_BLOB_HOME, NULL, UPGRADE_SLOTS,
 	    KEYS_HOME_KEY_LEN + KEYS_BLOB_OVERHEAD, &hk) != 0 ||
 	    hk.ptlen != KEYS_HOME_KEY_LEN) {
-		warnx("place init: the home's key does not open");
+		warnx("place init: the %s's key does not open", in->share ?
+		    "share" : "home");
 		goto out;
 	}
+	key = in->share ? sk : hk.pt;
 	if (in->at->kind == KEYS_PLACE_USB && disk_holds(in->esp,
 	    in->at->dev)) {
 		warnx("place init: %s is the boot disk: refused", in->at->dev);
@@ -5606,7 +5639,13 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 		    "long");
 		goto out;
 	}
-	at.path = sp;
+	/* The share's: share/ beneath; its record names the session's. */
+	if (strlcpy(vp, sp, sizeof(vp)) >= sizeof(vp) || (in->share &&
+	    strlcat(vp, "/" PLACE_SHARE_DIR, sizeof(vp)) >= sizeof(vp))) {
+		warnx("place: the share's path is too long");
+		goto out;
+	}
+	at.path = vp;
 	if (place_vm(&vm, in->tree, &at, in->place == 'r' ? BACKUP_MOUNT_RO :
 	    BACKUP_MOUNT_MAKE, uuid, &dfd) != 0)
 		goto out;
@@ -5626,7 +5665,7 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 			    rec.addr);
 			goto vm;
 		}
-		newkey = timingsafe_bcmp(hk.pt, p.home, KEYS_HOME_KEY_LEN) != 0;
+		newkey = timingsafe_bcmp(key, p.home, KEYS_HOME_KEY_LEN) != 0;
 		adopted = 1;
 		/*
 		 * A new key: the other homes, under the one this replaces,
@@ -5636,14 +5675,14 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 		for (al = 0; al < in->nother && in->other[al].home[0] == '\0';
 		    al++)
 			;
-		if (newkey && al < in->nother) {
+		if (newkey && al < in->nother && !in->share) {
 			(void)place_vm_done(&vm, &dfd);
 			if (place_others_look(in, &vm, in->at) != 0 ||
 			    place_vm(&vm, in->tree, &at, BACKUP_MOUNT_RO, uuid,
 			    &dfd) != 0)
 				goto out;
 		}
-	} else if ((h = place_make(&vm, in->pass, hk.pt, label, &p, hdr, why,
+	} else if ((h = place_make(&vm, in->pass, key, label, &p, hdr, why,
 	    sizeof(why))) < 0) {
 		/* A place with this home's header already: adopted. */
 		warnx("place init: %s: refused", why);
@@ -5689,6 +5728,7 @@ out:
 	explicit_bzero(&p, sizeof(p));
 	explicit_bzero(hdr, sizeof(hdr));
 	explicit_bzero(m, sizeof(m));
+	explicit_bzero(sk, sizeof(sk));
 	blob_free(&hk);
 	(void)close(tfd);
 	(void)close(sfd);
@@ -6283,9 +6323,10 @@ place_home_take(struct add_in *in, int espfd, const uint8_t *master,
 	}
 	/*
 	 * The other sessions' homes without a copy: made anew under the new
-	 * key before it is sealed, so a crash between is redone whole.
+	 * key before it is sealed, so a crash between is redone whole.  The
+	 * share's key is the share's alone.
 	 */
-	for (i = 0; i < in->nother; i++)
+	for (i = 0; i < in->nother && !in->share; i++)
 		if (in->other[i].home[0] != '\0' && !in->other[i].copy &&
 		    home_remake(in, master, sfd, p->home, &in->other[i]) != 0)
 			goto out;
@@ -6295,9 +6336,11 @@ place_home_take(struct add_in *in, int espfd, const uint8_t *master,
 		    "points and the key");
 		goto out;
 	}
-	if (blob_write(espfd, master, KEYS_BLOB_HOME, NULL, p->home,
+	if (in->share ? share_key_seal(sfd, master, p->home) != 0 :
+	    blob_write(espfd, master, KEYS_BLOB_HOME, NULL, p->home,
 	    KEYS_HOME_KEY_LEN) != 0) {
-		warnx("place restore: the home's key is not sealed");
+		warnx("place restore: the %s's key is not sealed", in->share ?
+		    "share" : "home");
 		goto out;
 	}
 	rc = 0;
@@ -6511,7 +6554,7 @@ usage_place(void)
 	    "                          [--damaged-ok] [<at>] <hour> <place> "
 	    "<path> <user>\n"
 	    "       swmtool place restore [--passwords <file>] [--esp <dev>] "
-	    "[--session <name>]\n"
+	    "[--session <name>] [--share]\n"
 	    "                          [--remake-homes] [<at>] <hour> <place> "
 	    "<path> <user>\n"
 	    "  <place>: a disk, nfs:<IP>:/<export> or "
@@ -6605,7 +6648,7 @@ cmd_place(int argc, char **argv)
 	    (sess != NULL && strcmp(verb, "list") != 0 &&
 	    strcmp(verb, "open") != 0 && !restore) || (remake && !restore) ||
 	    (share && strcmp(verb, "list") != 0 &&
-	    strcmp(verb, "open") != 0) ||
+	    strcmp(verb, "open") != 0 && !restore) ||
 	    (strcmp(verb, "show") == 0 && (tap != NULL || ip != NULL ||
 	    acct != NULL || uuid != NULL))) {
 		usage_place();
@@ -6691,6 +6734,7 @@ cmd_place(int argc, char **argv)
 		in.pass = pass;
 		in.at = &at;
 		in.sess = sess;
+		in.share = share;
 		in.hour = restore ? argv[i] : NULL;
 		in.remake = remake;
 		if ((self = exe_near(NULL)) == NULL)

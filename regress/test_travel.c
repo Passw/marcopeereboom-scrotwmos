@@ -65,7 +65,9 @@
  *             home's travel.log before that boot's press; then s, the
  *             share's point of the hour opened at /points/share/open
  *             and closed, and the share's copy at ab's place, in its
- *             directory share/
+ *             directory share/: rescue's place open --share opens it
+ *             with the place's password, place restore --share puts
+ *             it back, and boot 14 mounts the share
  *   f11 place boot 13, rescue, a blank XFS disk in, no place in its
  *             record: F11's p, the disk, Enter, the password: the place
  *             made, the hour's point copied to it whole, and read back
@@ -1013,6 +1015,39 @@ place_read_at(const char *image, const char *path, const char *user,
 		rc = *text != NULL ? 0 : -1;
 	} else
 		rc = has(out, "no copy of") ? 1 : -1;
+	detach(pl);
+	return (rc);
+}
+
+/*
+ * The share's copy of hour h put back on the box's disk, from the world's
+ * USB place, rescue's way (place restore --share): 0 adopted, or -1.
+ */
+static int
+place_share_restore(const char *h)
+{
+	struct disk	 d;
+	char		 pl[64], out[PATH_MAX + 32], st[PATH_MAX + 64];
+	char		 efi[PATH_MAX + 64], vl[PATH_MAX + 64];
+	int		 rc;
+
+	(void)snprintf(out, sizeof(out), "%s/place-restore-share.out",
+	    outdir);
+	(void)snprintf(st, sizeof(st), "SWM_STORE=%s/sd/images", w);
+	(void)snprintf(efi, sizeof(efi), "SWM_EFI=%s/efi", w);
+	(void)snprintf(vl, sizeof(vl), "%s/vm.log", w);
+	if (attach(place, 0, pl, sizeof(pl)) != 0)
+		return (-1);
+	if (disk_open(&d, 1, 0, out) != 0) {
+		detach(pl);
+		return (-1);
+	}
+	rc = cmd((const char *[]){ swmtool, "place", "restore", "--tree",
+	    tree, "--vmlog", vl, "--passwords", pwf, "--esp", d.esp,
+	    "--session", SESSION, "--share", h, pl, "backups", WORLD, NULL },
+	    (const char *[]){ st, efi, NULL }, out, CMD_S);
+	rc = rc == 0 && has(out, "place: adopted") ? 0 : -1;
+	disk_close(&d);
 	detach(pl);
 	return (rc);
 }
@@ -2006,12 +2041,16 @@ main(int argc, char *argv[])
 			ow = "the share's copy of the hour does not open with "
 			    "the place's password (see place-read-*.out)";
 		free(st);
+		/* And put back in place of the share: boot 14 mounts it. */
+		if (ow == NULL && place_share_restore(hours[12]) != 0)
+			ow = "the share's copy not restored (see "
+			    "place-restore-share.out)";
 		tally_check(ow == NULL, "f11 open: F11's Enter opened the "
 		    "hour's point at /points/open in the session, it read as "
 		    "the home before the press, c closed it; the share's point "
 		    "opened and closed, its copy in ab's place opened by "
-		    "rescue with the place's password%s%s", ow != NULL ? ": " :
-		    "",
+		    "rescue with the place's password and restored%s%s",
+		    ow != NULL ? ": " : "",
 		    ow != NULL ? ow : "");
 	}
 	/* f11 place: rescue's F11 makes a blank disk its place. */
@@ -2060,7 +2099,8 @@ main(int argc, char *argv[])
 		    "--key", "esc", "--powerdown", NULL },
 		    (const char *[]){ "monitor: points: a point taken",
 		    "qemu_console: the place plugged", "panel 7: scanning",
-		    ": accept: yes", "monitor: place: copied", NULL },
+		    ": accept: yes", "monitor: place: copied",
+		    "monitor: share on", NULL },
 		    (const char *[]){ "runtime hotplug allowed",
 		    "the copy child died", "a scrub is due", "copied, whole",
 		    "its base read back whole first",
