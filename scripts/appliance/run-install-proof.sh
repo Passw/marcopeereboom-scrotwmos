@@ -60,7 +60,8 @@
 #               (default the installer's, repo-fastly.voidlinux.org)
 #        BASE   dom0 (default) or byol
 #        PHASE2=0  phase 2 not run: the update proof right after the
-#               install
+#               install (phase 4's kernels then find no boot log: no
+#               boot came before it)
 #        UPDATE=1  then the update proof (dom0): a release and media of
 #               the worlds' repo at revision 2 (make release,
 #               make install-media), booted on the installed disk with
