@@ -43,6 +43,7 @@
 #include "lib/libsession/session.h"
 #include "lib/libswm/safe_text.h"
 
+#include <sys/param.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/statvfs.h>
@@ -2512,9 +2513,24 @@ static bool			 f5_typing;
 static char			 f5_pass[KEYS_WIFI_PASS_MAX + 1];
 static char			 f5_msg[96];
 
+static int
+f5_net_cmp(const void *a, const void *b)
+{
+	const struct bus_wifi_net	*x = &((const struct f5_net *)a)->net;
+	const struct bus_wifi_net	*y = &((const struct f5_net *)b)->net;
+	int				 c;
+
+	c = memcmp(x->ssid, y->ssid, MIN(x->ssid_len, y->ssid_len));
+	if (c != 0)
+		return (c);
+	return (x->ssid_len < y->ssid_len ? -1 : x->ssid_len > y->ssid_len);
+}
+
 /*
- * The rows: the scan's, the strongest first, then the list's not seen.
- * The selection stays on its network as a new scan reorders them: the
+ * The rows: the scan's and the list's, by name.  A scan reorders its
+ * networks by signal, but a list by name stays put: a row is the same
+ * network from one look to the next.
+ * The selection stays on its network as a new network joins the list: the
  * Enter, and a passphrase being typed, are for the network chosen.
  */
 static void
@@ -2554,6 +2570,7 @@ f5_wifi_sample(void)
 		}
 		f5_net[i].known = true;
 	}
+	qsort(f5_net, f5_nnet, sizeof(f5_net[0]), f5_net_cmp);
 	for (i = 0; had && i < f5_nnet; i++)
 		if (f5_net[i].net.ssid_len == sel.ssid_len &&
 		    memcmp(f5_net[i].net.ssid, sel.ssid, sel.ssid_len) == 0) {
