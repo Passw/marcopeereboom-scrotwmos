@@ -4998,6 +4998,80 @@ store_places(const char *store)
 }
 
 /*
+ * swmtool points --share on the share world's disk (dev, its ESP
+ * unmounted, swmdata at smnt): ab's share (label, under ab's master m)
+ * given a point of the hour before, then changed; points --share lists
+ * it, --back 1 puts it in place of the share, the share as it was this
+ * hour's point, the image's owner and mode kept; rescue's world has no
+ * share, refused.  1 when so.
+ */
+static int
+share_back_legs(const char *dev, const char *smnt,
+    const uint8_t m[KEYS_MASTER_LEN], const char *label)
+{
+	struct stat	sb, sa;
+	char		st[600], d[KEYS_TT_DIR_LEN + 1], tt[300], pp[400];
+	char		ho[POINTS_HOUR_LEN + 1], h[POINTS_HOUR_LEN + 1];
+	char		espdev[96], lab[SESSION_IMAGE_LABEL_MAX + 1], pf[600];
+	char		ef[600];
+	uint64_t	s_old = 0, s_new = 0, s = 0;
+	int		in = -1, fd, ok;
+
+	(void)snprintf(lab, sizeof(lab), "%.*s", 2 * APPLIANCE_LABEL_BYTES,
+	    label);
+	(void)snprintf(st, sizeof(st), "%s/images", smnt);
+	(void)snprintf(espdev, sizeof(espdev), "%sp1", dev);
+	/* swmtool's credential file: the user's one line alone. */
+	at("pwsb", pf, sizeof(pf));
+	puts_to(pf, "marco banana12\n", 0600);
+	ok = keys_tt_dir(m, POINTS_SHARE, d) == 0 &&
+	    points_hour(time(NULL), h) == 0 &&
+	    points_hour(time(NULL) - 3600, ho) == 0 &&
+	    (in = open(st, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) >= 0 &&
+	    fstatat(in, lab, &sb, 0) == 0 &&
+	    (mkdirat(in, POINTS_STORE_DIR, 0700) == 0 || errno == EEXIST);
+	(void)snprintf(tt, sizeof(tt), "%s/%s", POINTS_STORE_DIR, d);
+	(void)snprintf(pp, sizeof(pp), "%s/%s", tt, ho);
+	ok = ok && (mkdirat(in, tt, 0700) == 0 || errno == EEXIST) &&
+	    file_copy(in, lab, pp) == 0 && file_sum(in, pp, &s_old) == 0 &&
+	    (fd = openat(in, lab, O_WRONLY | O_CLOEXEC)) >= 0 &&
+	    pwrite(fd, "changed", 7, 16 << 20) == 7 && close(fd) == 0 &&
+	    file_sum(in, lab, &s_new) == 0 && s_new != s_old;
+	/* The ESP where a test's swmtool mounts it: never /efi here. */
+	at("efisb", ef, sizeof(ef));
+	(void)mkdir(ef, 0700);
+	(void)setenv("SWM_EFI", ef, 1);
+	(void)setenv("SWM_STORE", st, 1);
+	ok = ok && run_log("lsb0", NULL, NULL, (char *[]){ swmtool, w_points,
+	    (char *)"--share", w_esp, espdev, w_passwords, pf, (char *)"marco",
+	    NULL }) == 0 && logged("lsb0", "   1  ");
+	ok = ok && run_log("lsb1", NULL, NULL, (char *[]){ swmtool, w_points,
+	    (char *)"--share", w_back, (char *)"1", w_esp, espdev,
+	    w_passwords, pf, (char *)"marco", NULL }) == 0 &&
+	    logged("lsb1", "the share is point 1's") &&
+	    file_sum(in, lab, &s) == 0 && s == s_old &&
+	    fstatat(in, lab, &sa, 0) == 0 && sa.st_uid == sb.st_uid &&
+	    sa.st_gid == sb.st_gid && sa.st_mode == sb.st_mode;
+	(void)snprintf(pp, sizeof(pp), "%s/%s", tt, h);
+	ok = ok && file_sum(in, pp, &s) == 0 && s == s_new;
+	puts_to(pf, "rescue rescue12\n", 0600);
+	ok = ok && run_log("lsb2", NULL, NULL, (char *[]){ swmtool, w_points,
+	    (char *)"--share", w_esp, espdev, w_passwords, pf,
+	    (char *)"rescue", NULL }) == 1 &&
+	    logged("lsb2", "the world has no share");
+	(void)unsetenv("SWM_STORE");
+	(void)unsetenv("SWM_EFI");
+	(void)rmdir(ef);
+	if (in >= 0)
+		(void)close(in);
+	/* Each log said whole when a leg failed: a want of none prints it. */
+	if (!ok)
+		(void)(logged("lsb0", "\x01") + logged("lsb1", "\x01") +
+		    logged("lsb2", "\x01"));
+	return (ok);
+}
+
+/*
  * As root: a share a world (SHARE_EXTRA, work and ab, each its own)
  * laid down on a loop disk with no swap.  Each slot's config carries the
  * share keys only in a sharing world; the store holds one share blob a
@@ -5031,7 +5105,7 @@ share_legs(void)
 	char				pw[512], buf[8192], conf[4096];
 	ssize_t				n[6];
 	size_t				i, len, olen, pl = 0;
-	int				ok, sok = 0;
+	int				ok, sok = 0, bok = 0;
 
 	TEST("a share: its keys in its worlds' configs, sealed in the store");
 	for (i = 0; i < 6; i++)
@@ -5124,6 +5198,9 @@ share_legs(void)
 		    (sb.st_mode & 07777) == 03770;
 		if (sok)
 			dom0_umount(mnt2, &dci);
+		if (ok)
+			bok = share_back_legs(dev, smnt, m[2],
+			    (char *)pt[2] + KEYS_SHARE_KEY_LEN);
 		dom0_umount(smnt, &dcs);
 	}
 	loop_free(dev);
@@ -5140,6 +5217,13 @@ share_legs(void)
 		}
 		FAILM("the share, its blobs or its configs are wrong");
 	}
+	TEST("swmtool points --share: the share's points listed, rolled back "
+	    "to one, the share as it was this hour's point, its owner kept; "
+	    "a world with none refused");
+	if (bok)
+		PASS();
+	else
+		FAILM("see lsb0 to lsb2");
 }
 
 /* ---- swmtool share: new, leave, on an install with no share -------- */

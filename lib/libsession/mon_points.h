@@ -100,6 +100,12 @@ size_t	points_keep(const time_t *t, size_t n, time_t now, int *keep)
  * keys_tt_dir(master, session): hex, as every name in the store is.
  */
 #define POINTS_STORE_DIR	"tt"
+/*
+ * The world's share's directory in it is named as a session's is, for
+ * this name, which no session has: the share's group's (session_uid.h's
+ * SESSION_SHARE_GROUP, refused as a session's name).
+ */
+#define POINTS_SHARE		"share"
 #define POINTS_DIR_MAX		KEYS_TT_DIR_LEN
 #define POINTS_MAX		512
 struct points_found {

@@ -27,6 +27,7 @@
 #include "lib/libkeys/keys.h"		/* keys_place_rec */
 #include "lib/libsession/dmcrypt.h"	/* struct dmcrypt */
 #include "lib/libsession/helper.h"	/* helper_tm_status, helper_disk_place */
+#include "lib/libsession/mon_points.h"	/* POINTS_SHARE */
 
 #include <sys/types.h>
 
@@ -128,7 +129,7 @@ struct tt_dev {
  * world's, asked for through any session in that group, share 1 in the
  * calls below, read as that session's user.
  */
-#define TT_SHARE	"share"
+#define TT_SHARE	POINTS_SHARE
 #define TT_SHARE_SLOT	TT_HOMES
 #define TT_IMAGES	(TT_HOMES + 1)
 

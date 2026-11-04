@@ -3627,6 +3627,7 @@ struct add_in {
 	int		 lex, sfd;	/* the store */
 	int		 open, rw;	/* swmtool open, --rw */
 	int		 points;	/* swmtool points: the list */
+	int		 share;		/* points --share: the share's */
 	int		 place;		/* swmtool place: 'i'nit, 's'how, 'r'estore */
 	const char	*hour;		/* place restore's */
 	int		 remake;	/* restore --remake-homes */
@@ -3813,8 +3814,8 @@ add_tt_dir(struct add_in *in, const uint8_t *master, const char *what)
 		return (-1);
 	}
 	label = in->home + sizeof(SESSION_IMAGE_ROOT);
-	if (keys_tt_dir(master, in->sess != NULL ? in->sess : in->world,
-	    in->ttdir) != 0) {
+	if (keys_tt_dir(master, in->share ? POINTS_SHARE : in->sess != NULL ?
+	    in->sess : in->world, in->ttdir) != 0) {
 		warnx("%s: the session's name makes no directory", what);
 		return (-1);
 	}
@@ -3828,6 +3829,9 @@ add_tt_dir(struct add_in *in, const uint8_t *master, const char *what)
 		warn("%s: the store", what);
 		goto out;
 	}
+	/* The flat store's points and record were the home's alone. */
+	if (in->share)
+		goto out;
 	if (keys_anchor_name(master, label, an) != 0 ||
 	    points_move(sfd, dfd, add_point_name, master, label, an,
 	    one.tv_sec, f, POINTS_MAX) < 0 ||
@@ -3989,6 +3993,36 @@ home_put(const char *what, struct add_in *in, const uint8_t *master,
 }
 
 /*
+ * points --share: the world's share in place of its home, its image's
+ * label from its blob, its points in its own directory (POINTS_SHARE's,
+ * as the monitor names it).  Its owners, groups and modes are inside the
+ * image, so a rollback keeps every file's.  0, or -1 said.
+ */
+static int
+add_share_home(struct add_in *in, const uint8_t *master)
+{
+	uint8_t	pt[KEYS_SHARE_BLOB_LEN];
+	char	label[SESSION_IMAGE_LABEL_MAX + 1];
+	int	sfd, rc;
+
+	if ((sfd = open(in->store, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0) {
+		warn("points: the store");
+		return (-1);
+	}
+	rc = share_read(sfd, master, pt, label);
+	(void)close(sfd);
+	explicit_bzero(pt, sizeof(pt));
+	if (rc != 1) {
+		warnx("points: the world has no share");
+		return (-1);
+	}
+	(void)snprintf(in->home, sizeof(in->home), "%s/%s",
+	    SESSION_IMAGE_ROOT, label);
+	return (0);
+}
+
+/*
  * swmtool points --back n: the home rolled back to point n, in rescue,
  * the home unmapped (its flock).  Nothing is lost: the home as it is
  * becomes this hour's point, in place of one this hour had (points are
@@ -4074,8 +4108,9 @@ add_rollback(struct add_in *in, const uint8_t *master)
 		    &st) != 0)
 			goto out;
 	}
-	printf("points: the home is point %ld's, %s; the home as it was is "
-	    "this hour's point, 1 in swmtool points\n", in->ptn, in->pt);
+	printf("points: the %s is point %ld's, %s; the %s as it was is "
+	    "this hour's point, 1 in swmtool points\n", in->share ? "share" :
+	    "home", in->ptn, in->pt, in->share ? "share" : "home");
 	rc = 0;
 out:
 	if (kfd >= 0)
@@ -4175,6 +4210,8 @@ add_on(int espfd, void *arg)
 		goto out;
 	}
 	if (in->points) {
+		if (in->share && add_share_home(in, master) != 0)
+			goto out;
 		rc = in->ptn != 0 ? add_rollback(in, master) :
 		    add_points(in, master);
 		goto out;
@@ -6697,6 +6734,12 @@ cmd_add(int argc, char **argv)
 	in.update = strcmp(argv[0], "update-root") == 0;
 	in.unlock = strcmp(argv[0], "unlock") == 0;
 	in.points = strcmp(argv[0], "points") == 0;
+	/* points --share: the world's share's points, not its home's. */
+	if ((in.share = in.points && argc > 2 && strcmp(argv[1],
+	    "--share") == 0)) {
+		argc--;
+		argv++;
+	}
 	if ((in.rw = in.open && argc > 2 && strcmp(argv[1], "--rw") == 0)) {
 		argc--;
 		argv++;
@@ -6755,8 +6798,8 @@ cmd_add(int argc, char **argv)
 		    "[--passwords <file>]\n"
 		    "                    [--esp <dev>] [--session <name>] <user>\n"
 		    "       swmtool close <user>\n"
-		    "       swmtool points [--back <n>] [--passwords <file>] "
-		    "[--esp <dev>] <user>\n"
+		    "       swmtool points [--share] [--back <n>] "
+		    "[--passwords <file>] [--esp <dev>] <user>\n"
 		    "       swmtool unlock [--passwords <file>] [--esp <dev>] "
 		    "<user>\n"
 		    "       swmtool share [--passwords <file>] [--esp <dev>] "
