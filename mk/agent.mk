@@ -133,9 +133,11 @@ OPT_mtdev =
 OPT_libepoxy = -Ddocs=false -Dglx=no -Degl=no -Dx11=false -Dtests=false
 # The net VM's supplicant's (wpa_supplicant.config beside the pins):
 # LibreSSL's libcrypto, libnl, each static and with no program of its
-# own installed.
-OPT_libressl = --disable-tests --disable-nc
-OPT_libnl = --disable-cli --disable-debug
+# own installed, position independent: the supplicant links -static-pie,
+# so the kernel places it anew each start and a crash its parsers take
+# from the air does not find its code where the last one did.
+OPT_libressl = --disable-tests --disable-nc CFLAGS="$(CFLAGS) -fPIE"
+OPT_libnl = --disable-cli --disable-debug CFLAGS="$(CFLAGS) -fPIE"
 OPT_wpa_supplicant =
 WANT_wpa_supplicant = config $(shell sha256sum $(dir $(PINS))wpa_supplicant.config | \
 	cut -c1-16)
@@ -760,8 +762,8 @@ define LIB_BUILD
 		cp $(dir $(PINS))wpa_supplicant.config \
 		    $$d/wpa_supplicant/.config && \
 		( cd $$d/wpa_supplicant && make -j$$(nproc) \
-		  EXTRA_CFLAGS="-I$(PREFIX)/include" \
-		  LDFLAGS="-static -L$(PREFIX)/lib" \
+		  EXTRA_CFLAGS="-fPIE -I$(PREFIX)/include" \
+		  LDFLAGS="-static-pie -L$(PREFIX)/lib" \
 		  PKG_CONFIG="pkg-config --static" wpa_supplicant && \
 		  install -D -m 0755 wpa_supplicant \
 		  $(PREFIX)/sbin/wpa_supplicant ) \
