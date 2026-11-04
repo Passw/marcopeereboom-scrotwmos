@@ -84,8 +84,7 @@ agent_mount(const struct backup_mount *m, char uuid[BACKUP_UUID_TEXT],
 	}
 	*net = m->kind != BACKUP_USB;
 	(void)snprintf(uuid, BACKUP_UUID_TEXT, "%s", UUID);
-	*dfd = place_open(root_fd, m->path, (m->flags & BACKUP_MOUNT_MAKE) !=
-	    0);
+	*dfd = place_open(root_fd, m->path, place_make_mode(m->flags));
 	return (*dfd >= 0 ? BACKUP_OK : BACKUP_ABSENT);
 }
 

@@ -410,6 +410,19 @@ test_open(void)
 	tally_check(place_open(dfd, "..", 1) < 0 && place_open(dfd, "pa/../pa",
 	    0) < 0 && place_open(dfd, "pa/../px", 1) < 0 && !there("px"),
 	    "open: \"..\" refused, made or not");
+	/* The share's: the last part alone made, never its parent. */
+	tally_check(place_open(dfd, "pq/share", PLACE_MAKE_LEAF) < 0 &&
+	    !there("pq") &&
+	    place_make_mode(BACKUP_MOUNT_LEAF) == PLACE_MAKE_LEAF &&
+	    place_make_mode(BACKUP_MOUNT_MAKE) == PLACE_MAKE_ALL &&
+	    place_make_mode(0) == PLACE_MAKE_NONE,
+	    "open: leaf, its parent not there: nothing made");
+	tally_check((fd = place_open(dfd, "pa/share", PLACE_MAKE_LEAF)) >=
+	    0 && fstat(fd, &st) == 0 && (st.st_mode & 07777) == 0700 &&
+	    there("pa/share"), "open: leaf, made in its parent, mode 0700");
+	if (fd >= 0)
+		(void)close(fd);
+	(void)unlinkat(dfd, "pa/share", AT_REMOVEDIR);
 	(void)symlinkat("pa", dfd, "pl");
 	tally_check(place_open(dfd, "pl/pb", 0) < 0 && place_open(dfd, "pl/pc",
 	    1) < 0 && !there("pa/pc") && place_open(dfd, "pl", 1) < 0,
@@ -626,7 +639,7 @@ main(int argc, char **argv)
 
 	(void)argc;
 	printf("a backup place's work:\n");
-	tally_plan(58);
+	tally_plan(60);
 	(void)snprintf(b, sizeof(b), "%s", argv[0]);
 	(void)snprintf(d, sizeof(d), "%s/backup-place.XXXXXX", dirname(b));
 	if (mkdtemp(d) == NULL || (dfd = open(d, O_RDONLY | O_DIRECTORY)) <

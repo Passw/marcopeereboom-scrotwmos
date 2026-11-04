@@ -258,8 +258,7 @@ agent_mount(const struct backup_mount *m, char uuid[BACKUP_UUID_TEXT],
 	code = m->kind == BACKUP_USB ? mount_usb(m, mf, uuid) :
 	    mount_net(m, mf);
 	if (code == BACKUP_OK)
-		code = place_dir(m->path, (m->flags & BACKUP_MOUNT_MAKE) != 0,
-		    dfd);
+		code = place_dir(m->path, place_make_mode(m->flags), dfd);
 	return (code);
 }
 

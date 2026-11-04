@@ -143,10 +143,14 @@ fh_key(void *arg, uint8_t *out, size_t len)
 	return (-1);
 }
 
+/* The share's key held, a fixed one; a home's not. */
 static int
 fh_home_key(void *arg, const char *image, uint8_t *out, size_t len)
 {
-	return (-1);
+	if (strcmp(image, TT_SHARE) != 0 || len != KEYS_HOME_KEY_LEN)
+		return (-1);
+	memset(out, 0x5a, len);
+	return (0);
 }
 
 static int

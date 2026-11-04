@@ -60,9 +60,18 @@
 #define PLACE_JOB_SCRUB		1
 #define PLACE_JOB_MAKE		2	/* F11: a disk made the place */
 
+/* The world's share's directory in its session's on the place. */
+#define PLACE_SHARE_DIR		"share"
+
 struct place_job {
 	int			mode;	/* PLACE_JOB_COPY, _SCRUB */
 	struct keys_place_rec	rec;	/* the place's keys, the anchor */
+	/*
+	 * The world's share's job: its copies in PLACE_SHARE_DIR beneath
+	 * the directory rec's address names, a session's, made at its
+	 * first job (BACKUP_MOUNT_LEAF).  0: the address's directory.
+	 */
+	int			share;
 	/*
 	 * A copy's: the newest point, read-only, and its hour; the anchor,
 	 * read-only (-1: none).  A scrub's are -1.  The job has no store:

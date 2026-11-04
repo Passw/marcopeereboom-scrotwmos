@@ -231,6 +231,8 @@ mount_place(struct work *w)
 	struct backup_reply	 r;
 	const char		*a = w->j->rec.addr, *slash;
 	char			 uuid[BACKUP_UUID_TEXT], got[BACKUP_UUID_TEXT];
+	char			 path[sizeof(w->j->rec.addr)];
+	unsigned		 fl = w->j->share ? BACKUP_MOUNT_LEAF : 0;
 	int			 rc;
 
 	/* A network target: "nfs:<IP>:/<export>..." or "smb://<IP>/<share>...". */
@@ -238,9 +240,10 @@ mount_place(struct work *w)
 	    (w->j->rec.kind == KEYS_PLACE_SMB && strncmp(a, "smb://", 6) ==
 	    0)) {
 		w->stage = "MOUNT";
-		rc = backup_vm_mount_net(w->vm, w->j->rec.kind ==
+		rc = backup_vm_mount_net_flags(w->vm, fl, w->j->rec.kind ==
 		    KEYS_PLACE_NFS ? BACKUP_NFS : BACKUP_SMB, a + 4,
-		    w->j->rec.user, w->j->rec.pass, &r);
+		    w->j->share ? PLACE_SHARE_DIR : "", w->j->rec.user,
+		    w->j->rec.pass, &r);
 		if (rc != BACKUP_OK)
 			return (end(w, code_of(rc), NULL));
 		w->o->noreflink = (r.flags & BACKUP_P_CLONE) == 0;
@@ -254,8 +257,12 @@ mount_place(struct work *w)
 		    "place's"));
 	memcpy(uuid, a + 4, (size_t)(slash - (a + 4)));
 	uuid[slash - (a + 4)] = '\0';
+	if (snprintf(path, sizeof(path), "%s%s", slash + 1, w->j->share ?
+	    "/" PLACE_SHARE_DIR : "") >= (int)sizeof(path))
+		return (end(w, PLACE_FAILED, "the record's address is too "
+		    "long for the share's"));
 	w->stage = "MOUNT";
-	rc = backup_vm_mount_usb(w->vm, uuid, slash + 1, &r, got);
+	rc = backup_vm_mount_usb_flags(w->vm, fl, uuid, path, &r, got);
 	if (rc != BACKUP_OK)
 		return (end(w, code_of(rc), NULL));
 	w->o->noreflink = (r.flags & BACKUP_P_CLONE) == 0;
@@ -960,7 +967,7 @@ hdr_check(struct work *w)
 	static const char *const	 hn[2] = { "h0", "h1" };
 	const uint8_t			*want = w->j->rec.hdr;
 	uint32_t			 got;
-	int				 bad[2], k, rc;
+	int				 bad[2], other[2], k, rc;
 
 	if (keys_place_hdr_none(want))
 		return (PLACE_COPIED);
@@ -973,7 +980,24 @@ hdr_check(struct work *w)
 			return (end(w, PLACE_UNREACHABLE, CHUNKS_ERROR_WHY));
 		bad[k] = rc != BACKUP_OK || got != KEYS_PLACE_HDR_LEN ||
 		    memcmp(w->buf, want, KEYS_PLACE_HDR_LEN) != 0;
+		/* A whole header, a place's, not the record's. */
+		other[k] = bad[k] && rc == BACKUP_OK &&
+		    got == KEYS_PLACE_HDR_LEN &&
+		    memcmp(w->buf, KEYS_PLACE_MAGIC, 8) == 0;
 	}
+	/*
+	 * The world's share's directory holding another share's copies (a
+	 * box before this one, its share's record made anew here): both
+	 * headers whole and another's.  Written over, those copies would
+	 * open for no one: refused, until place restore --share takes them
+	 * or a person moves them.  A home's record is the place's own and
+	 * writes them again (decision 33).
+	 */
+	if (w->j->share && other[0] && other[1] &&
+	    (w->j->rec.flags & KEYS_PLACE_PENDING) == 0)
+		return (end(w, PLACE_REFUSED, "its directory share/ holds "
+		    "another share's copies: swmtool place restore --share "
+		    "takes them, or move them away"));
 	w->stage = "PUT";
 	for (k = 1; k >= 0; k--)
 		if (bad[k] && (rc = hdr_write(w->vm, hn[k], want)) !=

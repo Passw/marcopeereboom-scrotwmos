@@ -608,7 +608,7 @@ main(void)
 	    press(XKB_KEY_o) == F11_NONE && press(XKB_KEY_d) == F11_NONE &&
 	    press(XKB_KEY_p) == F11_NONE;
 	ok = ok && screen("share", why, sizeof(why)) &&
-	    any_line("the share's points are on this box alone");
+	    any_line("the share's copies go beside a session's");
 	ok = ok && press(XKB_KEY_Return) == F11_POINT &&
 	    f.ask == HELPER_TM_OPEN && f.hour == (time_t)f.st.hours[0];
 	f11_answer(&f, HELPER_TM_OPEN, 0, "");

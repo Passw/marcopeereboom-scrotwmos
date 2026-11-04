@@ -6467,11 +6467,12 @@ usage_place(void)
 	    "       swmtool place show [--passwords <file>] [--esp <dev>] "
 	    "<user>\n"
 	    "       swmtool place list [--passwords <file>] [--session <name>] "
-	    "[--check] [<at>] <place>\n"
-	    "                          <path> <user>\n"
+	    "[--share] [--check]\n"
+	    "                          [<at>] <place> <path> <user>\n"
 	    "       swmtool place open [--passwords <file>] [--store <dir>] "
-	    "[--session <name>] [--damaged-ok]\n"
-	    "                          [<at>] <hour> <place> <path> <user>\n"
+	    "[--session <name>] [--share]\n"
+	    "                          [--damaged-ok] [<at>] <hour> <place> "
+	    "<path> <user>\n"
 	    "       swmtool place restore [--passwords <file>] [--esp <dev>] "
 	    "[--session <name>]\n"
 	    "                          [--remake-homes] [<at>] <hour> <place> "
@@ -6492,7 +6493,8 @@ usage_place(void)
  *
  * A session's copies are in its own directory beneath PATH, PATH/S in
  * plain words: init's S the world's own session (its config's); list's
- * and open's --session's, or none given USER's.
+ * and open's --session's, or none given USER's.  The world's share's are
+ * in PATH/S/share (decision 33): list's and open's --share.
  * AT: a disk's --uuid U, its file system (none: the disk's one); a
  * network's --tap T --ip V, the user's tap and the VM's ip= on it, and an
  * SMB share's account password from --account F (its line "account
@@ -6514,7 +6516,7 @@ cmd_place(int argc, char **argv)
 	size_t		 ulen = 0, plen = 0;
 	time_t		 t;
 	int		 i, n, restore, remake = 0, test = 0, rc = 1;
-	int		 damaged_ok = 0, check = 0;
+	int		 damaged_ok = 0, check = 0, share = 0;
 
 	if (argc < 2) {
 		usage_place();
@@ -6542,6 +6544,8 @@ cmd_place(int argc, char **argv)
 			sess = argv[++i];
 		else if (strcmp(argv[i], "--remake-homes") == 0)
 			remake = 1;
+		else if (strcmp(argv[i], "--share") == 0)
+			share = 1;
 		else if (strcmp(argv[i], "--damaged-ok") == 0)
 			damaged_ok = 1;
 		else if (strcmp(argv[i], "--check") == 0)
@@ -6563,6 +6567,8 @@ cmd_place(int argc, char **argv)
 	    (strcmp(verb, "list") == 0 || strcmp(verb, "open") == 0)) ||
 	    (sess != NULL && strcmp(verb, "list") != 0 &&
 	    strcmp(verb, "open") != 0 && !restore) || (remake && !restore) ||
+	    (share && strcmp(verb, "list") != 0 &&
+	    strcmp(verb, "open") != 0) ||
 	    (strcmp(verb, "show") == 0 && (tap != NULL || ip != NULL ||
 	    acct != NULL || uuid != NULL))) {
 		usage_place();
@@ -6618,6 +6624,12 @@ cmd_place(int argc, char **argv)
 	    at.path : "", sess != NULL ? sess : user, sp, sizeof(sp)) != 0) {
 		warnx("place: %s: not a session's name, or the path too long",
 		    sess != NULL ? sess : user);
+		cred_free(user, ulen);
+		cred_free(pass, plen);
+		goto out;
+	} else if (share && strlcat(sp, "/" PLACE_SHARE_DIR, sizeof(sp)) >=
+	    sizeof(sp)) {
+		warnx("place: the share's path is too long");
 		cred_free(user, ulen);
 		cred_free(pass, plen);
 		goto out;

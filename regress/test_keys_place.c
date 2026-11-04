@@ -133,6 +133,32 @@ test_header(void)
 	tally_check(keys_place_verify(hdr, sizeof(hdr), &q) == -1,
 	    "verify: a names key not the record's, refused");
 
+	/*
+	 * A header beside it, no password: the same password opens it to
+	 * its own keys and label; another master is refused.
+	 */
+	{
+		static uint8_t		side[KEYS_PLACE_HDR_LEN];
+		struct keys_place	s;
+		uint8_t			sk[KEYS_HOME_KEY_LEN];
+
+		memset(sk, 0x5a, sizeof(sk));
+		tally_check(keys_place_new(&s, sk, "share-label") == 0 &&
+		    (memcpy(s.master, p.master, sizeof(s.master)), 1) &&
+		    keys_place_header_beside(hdr, &s, side, sizeof(side)) ==
+		    KEYS_PLACE_HDR_LEN && keys_place_open(side, sizeof(side),
+		    "pw", NULL, &q) == 0 && same_place(&s, &q) &&
+		    keys_place_verify(side, sizeof(side), &s) == 0,
+		    "beside: the same password opens the share's own keys");
+		tally_check(keys_place_open(hdr, sizeof(hdr), "pw", NULL,
+		    &q) == 0 && same_place(&p, &q),
+		    "beside: the session's header still its own");
+		s.master[0] ^= 1;
+		tally_check(keys_place_header_beside(hdr, &s, side,
+		    sizeof(side)) == 0, "beside: another master refused");
+		explicit_bzero(&s, sizeof(s));
+	}
+
 	/* A password change: a new place master, one more generation. */
 	memcpy(old, hdr, sizeof(old));
 	memcpy(master, p.master, sizeof(master));
@@ -695,7 +721,7 @@ test_settings(void)
 int
 main(void)
 {
-	tally_plan(94);
+	tally_plan(97);
 	(void)signal(SIGALRM, SIG_DFL);
 	(void)alarm(WATCHDOG_S);
 	printf("a backup place's keys:\n");

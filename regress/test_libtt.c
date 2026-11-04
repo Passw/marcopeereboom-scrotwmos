@@ -135,6 +135,24 @@ dir_count(const char *session, const char *name)
 	return (n);
 }
 
+/* session's record, read (r) or written; 0, or -1. */
+static int
+rec_io(const char *session, struct keys_place_rec *r, int put)
+{
+	char	dir[KEYS_TT_DIR_LEN + 1], p[PATH_MAX];
+	int	fd, ok;
+
+	(void)fh_dir(NULL, session, dir);
+	(void)snprintf(p, sizeof(p), "%s/%s/%s/%s", store, POINTS_STORE_DIR,
+	    dir, PLACE_REC);
+	if ((fd = open(p, put ? O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC :
+	    O_RDONLY | O_CLOEXEC, 0600)) < 0)
+		return (-1);
+	ok = put ? write(fd, r, sizeof(*r)) == (ssize_t)sizeof(*r) :
+	    read(fd, r, sizeof(*r)) == (ssize_t)sizeof(*r);
+	return (close(fd) == 0 && ok ? 0 : -1);
+}
+
 /* A libtt child reaped and handed back, then the tick that ends it. */
 static int
 child_end(struct tt *t)
@@ -168,7 +186,7 @@ main(void)
 	const char			*why;
 	char				 pass[8] = "";
 
-	tally_plan(38);
+	tally_plan(48);
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	fh_store = store;
 	if (mkdtemp(store) == NULL || (t = tt_new(&fh, 1)) == NULL) {
@@ -331,6 +349,136 @@ main(void)
 	    strstr(why, "the world's") != NULL &&
 	    dir_count(TT_SHARE, NULL) == 2,
 	    "the share's points: not deleted or switched from a session");
+
+	/*
+	 * The share's place (decision 33): none while no session in its
+	 * group has one; then a's, its record made beside a's: the same
+	 * place, its own keys and label, a header the place's password
+	 * opens; a's record as it was.
+	 */
+	{
+		static struct keys_place_rec	ra, rs, was;
+		struct keys_place		q;
+		uint8_t				hk[KEYS_HOME_KEY_LEN];
+		int				i, ok;
+
+		for (i = 0; i < 8; i++)
+			tt_tick(t);
+		tally_check(rec_io(TT_SHARE, &rs, 0) != 0,
+		    "the share's place: none while no session has one");
+		memset(&ra, 0, sizeof(ra));
+		memset(hk, 0x33, sizeof(hk));
+		ra.kind = KEYS_PLACE_NFS;
+		/* a's points off: its round holds, the share's has its turn. */
+		ra.flags = KEYS_PLACE_TM_SET;
+		(void)snprintf(ra.addr, sizeof(ra.addr),
+		    "nfs:198.51.100.2:/n/a");
+		ok = keys_place_new(&ra.place, hk, "a-label") == 0 &&
+		    keys_place_header(&ra.place, "pw", ra.hdr,
+		    sizeof(ra.hdr)) == KEYS_PLACE_HDR_LEN &&
+		    rec_io("a", &ra, 1) == 0;
+		was = ra;
+		/* The next boot adds the share again: its round at once. */
+		ok = ok && home_add(t, TT_SHARE_SLOT, TT_SHARE) == 0;
+		for (i = 0; i < 8 && rec_io(TT_SHARE, &rs, 0) != 0; i++)
+			tt_tick(t);
+		tally_check(ok && rec_io(TT_SHARE, &rs, 0) == 0 &&
+		    rs.kind == KEYS_PLACE_NFS &&
+		    strcmp(rs.addr, ra.addr) == 0 && rs.anchor.copy[0] == '\0',
+		    "the share's place: a's, its record made");
+		tally_check(keys_place_open(rs.hdr, sizeof(rs.hdr), "pw",
+		    NULL, &q) == 0 && strcmp(q.label, TT_SHARE) == 0 &&
+		    q.home[0] == 0x5a && memcmp(q.manifest, ra.place.manifest,
+		    sizeof(q.manifest)) != 0 && keys_place_verify(rs.hdr,
+		    sizeof(rs.hdr), &rs.place) == 0,
+		    "the share's header: the place's password opens it to "
+		    "the share's own keys, key and label");
+		tally_check(rec_io("a", &ra, 0) == 0 &&
+		    memcmp(&ra, &was, sizeof(ra)) == 0,
+		    "a's record as it was");
+		/* Its round again, a's place the same: the share's kept. */
+		was = rs;
+		ok = home_add(t, TT_SHARE_SLOT, TT_SHARE) == 0;
+		for (i = 0; i < 8; i++)
+			tt_tick(t);
+		tally_check(ok && rec_io(TT_SHARE, &rs, 0) == 0 &&
+		    memcmp(&rs, &was, sizeof(rs)) == 0,
+		    "the share's place kept while a's is the same");
+		/* a's place made anew elsewhere: the share's follows. */
+		(void)snprintf(ra.addr, sizeof(ra.addr),
+		    "nfs:198.51.100.3:/n/a");
+		ok = keys_place_new(&ra.place, hk, "a-label") == 0 &&
+		    keys_place_header(&ra.place, "pw2", ra.hdr,
+		    sizeof(ra.hdr)) == KEYS_PLACE_HDR_LEN &&
+		    rec_io("a", &ra, 1) == 0 &&
+		    home_add(t, TT_SHARE_SLOT, TT_SHARE) == 0;
+		for (i = 0; i < 8; i++)
+			tt_tick(t);
+		tally_check(ok && rec_io(TT_SHARE, &rs, 0) == 0 &&
+		    strcmp(rs.addr, ra.addr) == 0 &&
+		    memcmp(rs.place.manifest, was.place.manifest,
+		    sizeof(rs.place.manifest)) != 0 &&
+		    keys_place_open(rs.hdr, sizeof(rs.hdr), "pw2", NULL,
+		    &q) == 0 && strcmp(q.label, TT_SHARE) == 0,
+		    "a's place moved: the share's made anew there, its "
+		    "password the new place's");
+		/*
+		 * Both due, the last job a's: a's job first, the share's
+		 * only once no session's is due.
+		 */
+		{
+			struct helper_disk_place	pa, ps;
+
+			/* a's points on: its job due, the share's after it. */
+			ok = rec_io("a", &ra, 0) == 0;
+			ra.flags = KEYS_PLACE_TM_SET | KEYS_PLACE_TM_ON;
+			ok = ok && rec_io("a", &ra, 1) == 0 &&
+			    home_add_in(t, 0, "a", 7) == 0;
+			tt_tick(t);
+			ok = ok && home_add_in(t, 0, "a", 7) == 0 &&
+			    home_add(t, TT_SHARE_SLOT, TT_SHARE) == 0;
+			tt_tick(t);
+			tt_place_status(t, "a", &pa);
+			tt_status(t, "a", 1, &s);
+			ps = s.place;
+			tally_check(ok && (pa.flags & HELPER_PLACE_F_NONET) &&
+			    !(ps.flags & HELPER_PLACE_F_NONET),
+			    "both due: a's job first, the share's waits");
+			for (i = 0; i < 4; i++)
+				tt_tick(t);
+			tt_status(t, "a", 1, &s);
+			tally_check((s.place.flags & HELPER_PLACE_F_NONET) == 0,
+			    "the share waits while a's job has not run");
+			ok = tt_set(t, "a", 0, HELPER_TM_OFF, 0, 0, 0, "", pass,
+			    &why) == 0;
+			for (i = 0; i < 4; i++)
+				tt_tick(t);
+			tt_status(t, "a", 1, &s);
+			tally_check(ok && (s.place.flags &
+			    HELPER_PLACE_F_NONET) != 0,
+			    "a's points off: the share's job its turn");
+			/*
+			 * y, after a by name, its own place's job never
+			 * ending: the share's is a's, so y holds it up not.
+			 */
+			memset(&ra, 0, sizeof(ra));
+			ra.kind = KEYS_PLACE_NFS;
+			ra.flags = KEYS_PLACE_TM_SET | KEYS_PLACE_TM_ON;
+			(void)snprintf(ra.addr, sizeof(ra.addr),
+			    "nfs:198.51.100.9:/n/y");
+			ok = home_add_in(t, 3, "y", 7) == 0 &&
+			    rec_io("y", &ra, 1) == 0 &&
+			    home_add(t, TT_SHARE_SLOT, TT_SHARE) == 0;
+			for (i = 0; i < 6; i++)
+				tt_tick(t);
+			tt_status(t, "a", 1, &s);
+			tally_check(ok && (s.place.flags &
+			    HELPER_PLACE_F_NONET) != 0, "another session's "
+			    "place, its job not ended: the share's goes on");
+
+		}
+		explicit_bzero(&q, sizeof(q));
+	}
 
 	tt_stop(t);
 	tt_free(t);

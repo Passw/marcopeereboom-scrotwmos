@@ -799,9 +799,10 @@ f11_line(const struct f11 *f, time_t now, int idx, char *raw, size_t len)
 		f11_space(f, raw, len);
 		return;
 	case 5:
-		if (f->share)
+		if (f->share && s->place.kind == 0)
 			(void)snprintf(raw, len, "  Backup    none        the "
-			    "share's points are on this box alone");
+			    "share's copies go beside a session's, once one "
+			    "has a place");
 		else if (s->place.kind == 0)
 			(void)snprintf(raw, len, "  Backup    none        p makes "
 			    "a USB disk the backup place");

@@ -64,7 +64,8 @@
  *             travel.log into the home, c closes it: the copy is the
  *             home's travel.log before that boot's press; then s, the
  *             share's point of the hour opened at /points/share/open
- *             and closed
+ *             and closed, and the share's copy at ab's place, in its
+ *             directory share/
  *   f11 place boot 13, rescue, a blank XFS disk in, no place in its
  *             record: F11's p, the disk, Enter, the password: the place
  *             made, the hour's point copied to it whole, and read back
@@ -985,7 +986,7 @@ point_text(const char *h)
  */
 static int
 place_read_at(const char *image, const char *path, const char *user,
-    const char *sess, const char *pw, const char *h, char **text)
+    const char *sess, const char *pw, const char *h, int share, char **text)
 {
 	char	pl[64], out[PATH_MAX + 32], st[PATH_MAX + 32];
 	char	vl[PATH_MAX + 64], tl[PATH_MAX];
@@ -998,9 +999,12 @@ place_read_at(const char *image, const char *path, const char *user,
 	(void)snprintf(tl, sizeof(tl), "/mnt/%s/place/travel.log", user);
 	if (attach(image, 0, pl, sizeof(pl)) != 0)
 		return (-1);
-	rc = cmd((const char *[]){ swmtool, "place", "open", "--tree", tree,
-	    "--vmlog", vl, "--passwords", pw, "--store", st, "--session",
-	    sess, h, pl, path, user, NULL }, NULL, out, CMD_S);
+	rc = cmd(share ? (const char *[]){ swmtool, "place", "open", "--tree",
+	    tree, "--vmlog", vl, "--passwords", pw, "--store", st, "--session",
+	    sess, "--share", h, pl, path, user, NULL } : (const char *[]){
+	    swmtool, "place", "open", "--tree", tree, "--vmlog", vl,
+	    "--passwords", pw, "--store", st, "--session", sess, h, pl, path,
+	    user, NULL }, NULL, out, CMD_S);
 	if (rc == 0) {
 		if ((*text = slurp(tl)) == NULL)
 			*text = strdup("none\n");
@@ -1017,7 +1021,7 @@ place_read_at(const char *image, const char *path, const char *user,
 static int
 place_read(const char *h, char **text)
 {
-	return (place_read_at(place, "backups", WORLD, SESSION, pwf, h,
+	return (place_read_at(place, "backups", WORLD, SESSION, pwf, h, 0,
 	    text));
 }
 
@@ -1037,6 +1041,29 @@ hour_of(int k)
 		return (t0 + (time_t)k * 3600);
 	return (d + (time_t)day[k - SMB_BOOT] * 86400 +
 	    (time_t)hr[k - SMB_BOOT] * 3600);
+}
+
+/*
+ * 1 when a line of log t holds s.  The world's share's place lines
+ * ("monitor: place (share): ...") are the share's job, not the home's:
+ * one is matched only by an s naming the share.
+ */
+static int
+log_has(const char *t, const char *s)
+{
+	const char	*l, *e;
+	size_t		 n;
+
+	if (strstr(s, "(share)") != NULL)
+		return (strstr(t, s) != NULL);
+	for (l = t; *l != '\0'; l = *e != '\0' ? e + 1 : e) {
+		e = strchrnul(l, '\n');
+		n = (size_t)(e - l);
+		if (memmem(l, n, "place (share)", 13) == NULL &&
+		    memmem(l, n, s, strlen(s)) != NULL)
+			return (1);
+	}
+	return (0);
 }
 
 /*
@@ -1146,10 +1173,10 @@ boot(int k, const char *user, const char *pass, const char *done,
 	if (strstr(t, "not seen in") != NULL)
 		say(b, "a step's line never came (--until)");
 	for (; want != NULL && *want != NULL; want++)
-		if (strstr(t, *want) == NULL)
+		if (!log_has(t, *want))
 			say(b, "never \"%s\"", *want);
 	for (; never != NULL && *never != NULL; never++)
-		if (strstr(t, *never) != NULL)
+		if (log_has(t, *never))
 			say(b, "\"%s\"", *never);
 	free(t);
 	if (!b->ok)
@@ -1899,7 +1926,10 @@ main(int argc, char *argv[])
 	    "backup VM, the place's bytes the same%s%s",
 	    why[0] != '\0' ? ": " : "", why);
 	/* f11 off: F11 turns points off; a boot keeps it; d. */
-	/* After the boot's point and copy: TM_SET is refused while one runs. */
+	/*
+	 * After the boot's point and its home's copy: TM_SET is refused
+	 * while one of the home's runs (the share's job is not the home's).
+	 */
 	boot(10, WORLD, pass1, "session ab: launched", 0, (const char *[]){
 	    "--until", "session vm3: launched", "--until",
 	    "monitor: place: copied", "--key", "meta_l f11",
@@ -1938,7 +1968,7 @@ main(int argc, char *argv[])
 	    "--until", "monitor: points: the point closed",
 	    "--key", "s", "--key", "ret", "--until",
 	    "monitor: points: a point of the share opened in its session",
-	    "--key", "c",
+	    "--wait", "3", "--key", "c",
 	    "--until", "monitor: points: the share's point closed",
 	    "--key", "esc", "--powerdown", NULL }, (const char *[]){
 	    "monitor: points: on, set in F11",
@@ -1949,7 +1979,8 @@ main(int argc, char *argv[])
 	    "monitor: points: a look done: 1 version",
 	    "monitor: points: the point closed",
 	    "monitor: points: a point of the share opened in its session",
-	    "monitor: points: the share's point closed", NULL },
+	    "monitor: points: the share's point closed",
+	    "monitor: place (share): copied", NULL },
 	    (const char *[]){
 	    "the copy child died", "a scrub is due",
 	    "its base read back whole first", "F11 refused",
@@ -1967,11 +1998,21 @@ main(int argc, char *argv[])
 	    "points%s%s", why[0] != '\0' ? ": " : "", why);
 	{
 		const char	*ow = why[0] == '\0' ? opened_why() : why;
+		char		*st = NULL;
 
+		/* The share's copy of the hour: rescue, the password alone. */
+		if (ow == NULL && place_read_at(place, "backups", WORLD,
+		    SESSION, pwf, hours[12], 1, &st) != 0)
+			ow = "the share's copy of the hour does not open with "
+			    "the place's password (see place-read-*.out)";
+		free(st);
 		tally_check(ow == NULL, "f11 open: F11's Enter opened the "
 		    "hour's point at /points/open in the session, it read as "
-		    "the home before the press, c closed it%s%s", ow != NULL ?
-		    ": " : "", ow != NULL ? ow : "");
+		    "the home before the press, c closed it; the share's point "
+		    "opened and closed, its copy in ab's place opened by "
+		    "rescue with the place's password%s%s", ow != NULL ? ": " :
+		    "",
+		    ow != NULL ? ow : "");
 	}
 	/* f11 place: rescue's F11 makes a blank disk its place. */
 	if (place_blank(place2) != 0)
@@ -1997,7 +2038,7 @@ main(int argc, char *argv[])
 		char	*c = NULL;
 
 		if ((k = place_read_at(place2, "", RESCUE, RESCUE, pwf4,
-		    hours[13], &c)) != 0)
+		    hours[13], 0, &c)) != 0)
 			(void)snprintf(why, sizeof(why), "%s", k > 0 ?
 			    "no copy of the hour at the made place" :
 			    "the made place does not read back");

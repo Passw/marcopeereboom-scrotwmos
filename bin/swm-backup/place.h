@@ -33,10 +33,17 @@
 /*
  * The place's directory: path below mnt, a leading "/" mnt itself, each
  * part reached with no link followed and no other mount crossed, ".."
- * refused; with make (place init's), each part not there made first,
- * mode 0700.  Its fd, or -1 with errno.
+ * refused; with make PLACE_MAKE_ALL (place init's), each part not there
+ * made first, mode 0700; PLACE_MAKE_LEAF (the world's share's, in a
+ * session's directory), the last part alone, its parent there.  Its fd,
+ * or -1 with errno.
  */
+#define PLACE_MAKE_NONE	0
+#define PLACE_MAKE_ALL	1
+#define PLACE_MAKE_LEAF	2
 int	place_open(int mnt, const char *path, int make);
+/* MOUNT's flags' make (PLACE_MAKE_*). */
+int	place_make_mode(unsigned flags);
 /* The probe: BACKUP_P_* for what the place's filesystem does. */
 unsigned int	place_probe(int dfd);
 /*

@@ -1106,6 +1106,27 @@ hdr_rows(void)
 	    "place's, under the same password: not this record's, written "
 	    "again");
 
+	/*
+	 * The share's job (decision 33), both headers another share's: not
+	 * written over, the job refused; one of them alone another's is
+	 * written again, as a home's.
+	 */
+	rig_init(&r, PLACE_JOB_SCRUB, -1);
+	r.j.share = 1;
+	rc = file_put(pdfd, "h0", other, sizeof(other)) == 0 &&
+	    file_put(pdfd, "h1", other, sizeof(other)) == 0 ?
+	    pjob(&r, PLACE_JOB_SCRUB, k) : -100;
+	tally_check(rc == PLACE_REFUSED && hdrs_are(other) &&
+	    strstr(r.o.why, "another share's copies") != NULL,
+	    "hdr: the share's directory, both headers another's: refused, "
+	    "kept");
+	rig_init(&r, PLACE_JOB_SCRUB, -1);
+	r.j.share = 1;
+	rc = file_put(pdfd, "h1", phdr, sizeof(phdr)) == 0 ?
+	    pjob(&r, PLACE_JOB_SCRUB, k) : -100;
+	tally_check(rc == PLACE_SCRUBBED && hdrs_are(phdr),
+	    "hdr: the share's, one header another's: written again");
+
 	rig_init(&r, PLACE_JOB_COPY, -1);
 	rc = unlinkat(pdfd, "h0", 0) == 0 && unlinkat(pdfd, "h1", 0) == 0 ?
 	    pjob(&r, PLACE_JOB_COPY, k++) : -100;
@@ -1606,7 +1627,7 @@ main(void)
 	time_t		t0;
 	int		rc, pfd;
 
-	tally_plan(67);
+	tally_plan(69);
 	printf("the copy child against an agent of the test's own:\n");
 	(void)signal(SIGPIPE, SIG_IGN);
 	cage_test();

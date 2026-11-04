@@ -65,6 +65,8 @@
 #define BACKUP_READ_DIRECT	0x1	/* O_DIRECT where the place has it */
 #define BACKUP_MOUNT_RO		0x1	/* MOUNT's flags: read the place only */
 #define BACKUP_MOUNT_MAKE	0x2	/* place init's: path made, not there */
+/* The share's: the path's last directory made, its parent there. */
+#define BACKUP_MOUNT_LEAF	0x4
 
 /* dom0's. */
 #define BACKUP_MOUNT		1

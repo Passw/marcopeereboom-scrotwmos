@@ -104,9 +104,9 @@ int
 place_open(int mnt, const char *path, int make)
 {
 	char		 c[NAME_MAX + 1];
-	const char	*p = path, *e;
+	const char	*p = path, *e, *q;
 	size_t		 n;
-	int		 fd, next;
+	int		 fd, next, last;
 
 	if ((fd = fcntl(mnt, F_DUPFD_CLOEXEC, 0)) < 0)
 		return (-1);
@@ -124,8 +124,12 @@ place_open(int mnt, const char *path, int make)
 		}
 		memcpy(c, p, n);
 		c[n] = '\0';
+		for (q = e; *q == '/'; q++)
+			;
+		last = *q == '\0';
 		/* A link there is EEXIST here, and refused by the open. */
-		if (make && mkdirat(fd, c, 0700) != 0 && errno != EEXIST) {
+		if ((make == PLACE_MAKE_ALL || (make == PLACE_MAKE_LEAF &&
+		    last)) && mkdirat(fd, c, 0700) != 0 && errno != EEXIST) {
 			(void)close(fd);
 			return (-1);
 		}
@@ -136,6 +140,13 @@ place_open(int mnt, const char *path, int make)
 			return (-1);
 		p = e;
 	}
+}
+
+int
+place_make_mode(unsigned flags)
+{
+	return ((flags & BACKUP_MOUNT_MAKE) ? PLACE_MAKE_ALL :
+	    (flags & BACKUP_MOUNT_LEAF) ? PLACE_MAKE_LEAF : PLACE_MAKE_NONE);
 }
 
 unsigned int

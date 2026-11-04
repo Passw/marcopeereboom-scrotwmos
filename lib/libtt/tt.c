@@ -93,6 +93,7 @@ struct tt_home_place {
 	uint32_t	kind;		/* the record's KEYS_PLACE_*, 0 none */
 	char		newest[16];	/* the record's newest copy's hour */
 	int		nonet;		/* no network for the backup VM */
+	int		looked;		/* its record read this boot */
 };
 
 /*
@@ -185,6 +186,7 @@ struct tt_place {
 	int		status;
 	int		killed;
 	int		mode;		/* PLACE_JOB_COPY, _SCRUB */
+	int		share;		/* the world's share's job */
 	dev_t		disk;		/* the disk the job has */
 	uint32_t	was;		/* the record's unclean flag before */
 	uint64_t	by_ms;		/* the job's end (tm_place_by) */
@@ -1348,13 +1350,20 @@ monitor_place_fork(struct place_job *j, int ch, int bus)
  * Every point and the anchor kept; the place's job killed, its VM too,
  * or the VM alone when its child never started.
  */
+/* The job's word in its log lines: the share's said apart. */
+static const char *
+tt_place_word(const struct tt *t)
+{
+	return (t->place.share ? "place (share)" : "place");
+}
+
 static void
 monitor_place_kill(struct tt *t, const char *why)
 {
 	if (t->place.killed || (t->place.child == -1 &&
 	    t->place.vmm == -1))
 		return;
-	warnx("monitor: place: %s: the copy killed", why);
+	warnx("monitor: %s: %s: the copy killed", tt_place_word(t), why);
 	if (t->place.child != -1)
 		(void)kill(t->place.child, SIGKILL);
 	if (t->place.vmm != -1)
@@ -1455,8 +1464,9 @@ monitor_place_begin(struct monitor_place_go *bc, struct keys_place_rec *rec)
 	    monitor_place_rec_put, monitor_place_go, bc)) == -1)
 		warnx("monitor: place: the record is not written");
 	else if (r == 0)
-		warnx("monitor: place: a %s begins, the record unclean until "
-		    "it ends", bc->j->mode == PLACE_JOB_SCRUB ? "scrub" : "copy");
+		warnx("monitor: %s: a %s begins, the record unclean until "
+		    "it ends", tt_place_word(t), bc->j->mode ==
+		    PLACE_JOB_SCRUB ? "scrub" : "copy");
 	return (r == 0 ? 0 : -1);
 }
 
@@ -1506,7 +1516,8 @@ monitor_place_net(struct tt *t, struct tt_home *ms, uint32_t kind, int *net)
 	*net = t->host.vm_net(t->host.arg, kind, ms->reach, &busy, &wait);
 	if (*net == TM_NET_NO) {
 		if (!ms->place.nonet)
-			warnx("monitor: place: no network for the backup VM");
+			warnx("monitor: %s: no network for the backup VM",
+			    tt_place_word(t));
 		ms->place.nonet = 1;
 		return (2);
 	}
@@ -1560,9 +1571,9 @@ monitor_place_disk(struct tt *t, struct tt_home *h, int mode)
 			break;		/* the place's own disk alone */
 	}
 	if (dfd < 0 && !h->place.have_last)
-		warnx("monitor: place: %s not there, newest copy %s",
-		    place_kind_name(h->place.kind), h->place.newest[0] !=
-		    '\0' ? h->place.newest : "none");
+		warnx("monitor: %s: %s not there, newest copy %s",
+		    tt_place_word(t), place_kind_name(h->place.kind),
+		    h->place.newest[0] != '\0' ? h->place.newest : "none");
 	return (dfd);
 }
 
@@ -1588,6 +1599,146 @@ monitor_place_job(struct tt *t, const struct tt_home *ms,
 	j->thin_wait = !ck.thin;
 }
 
+/*
+ * h's record into r when it names a place with a header, no password
+ * change under way: one the share's can be made beside.  0, or -1.
+ */
+static int
+tt_session_place(const struct tt *t, const struct tt_home *h,
+    struct keys_place_rec *r)
+{
+	int	dfd, rc;
+
+	if ((dfd = tt_home_fd(h)) < 0)
+		return (-1);
+	rc = tt_record(t, h->dir, dfd, r);
+	(void)close(dfd);
+	return (rc == 0 && r->kind != 0 && !keys_place_hdr_none(r->hdr) &&
+	    (r->flags & KEYS_PLACE_PENDING) == 0 ? 0 : -1);
+}
+
+/*
+ * The world's share's place: none of its own, its copies in
+ * a directory of a session's (PLACE_SHARE_DIR), the first by name of the
+ * sessions in its group with one.  Its record made from that session's:
+ * the same place and account, its own manifest and names keys, the
+ * share's key and label, and a header beside the session's under the
+ * same master (keys_place_header_beside), so the place's password opens
+ * it and no password is asked.  Kept while that session's place is the
+ * one it names, or while no session has one; made anew when the session
+ * moved to another (its copies at the old one left there, its anchor
+ * gone, so the first at the new one is whole).  A password change
+ * re-wraps it with the rest.  0 the share has a place, or -1.
+ */
+static int
+tt_share_place(struct tt *t, struct tt_home *sh, int sfd,
+    struct keys_place_rec *r)
+{
+	struct keys_place	 p;
+	struct tt_home		*h, *src = NULL;
+	uint8_t			 key[KEYS_HOME_KEY_LEN];
+	uint8_t			 hdr[KEYS_PLACE_HDR_LEN];
+	char			 addr[KEYS_PLACE_ADDR_MAX];
+	uint32_t		 kind;
+	size_t			 i;
+	int			 rc = -1, had;
+
+	memset(&p, 0, sizeof(p));
+	/* Its own, if any: what it names. */
+	had = tt_record(t, sh->dir, sfd, r) == 0 && r->kind != 0;
+	kind = had ? r->kind : 0;
+	(void)strlcpy(addr, had ? r->addr : "", sizeof(addr));
+	for (i = 0; i < TT_HOMES; i++) {
+		h = &t->homes[i];
+		if (!h->active || h->share_gid == 0 || (src != NULL &&
+		    strcmp(h->session, src->session) >= 0) ||
+		    tt_session_place(t, h, r) != 0)
+			continue;
+		src = h;
+	}
+	explicit_bzero(r, sizeof(*r));
+	if (src == NULL) {
+		rc = had ? 0 : -1;
+		goto out;
+	}
+	if (tt_session_place(t, src, r) != 0)
+		goto out;
+	if (had && r->kind == kind && strcmp(r->addr, addr) == 0) {
+		rc = 0;			/* the place it names still */
+		goto out;
+	}
+	if (tt_home_key(t, sh, key, sizeof(key)) != 0 ||
+	    keys_place_new(&p, key, sh->label) != 0)
+		goto out;
+	memcpy(p.master, r->place.master, sizeof(p.master));
+	memcpy(hdr, r->hdr, sizeof(hdr));
+	if (keys_place_header_beside(hdr, &p, r->hdr, sizeof(r->hdr)) !=
+	    KEYS_PLACE_HDR_LEN)
+		goto out;
+	r->place = p;
+	r->flags = 0;
+	r->scrubbed = 0;
+	explicit_bzero(r->old, sizeof(r->old));
+	memset(&r->anchor, 0, sizeof(r->anchor));
+	/* A copy at the new place is whole: no anchor of the old one. */
+	if ((had && unlinkat(sfd, POINTS_ANCHOR, 0) != 0 && errno !=
+	    ENOENT) || tt_record_put(t, sh->dir, sfd, r) != 0)
+		goto out;
+	tt_store_put(t);
+	warnx("monitor: place (share): its copies in session %s's place, "
+	    "beside its own%s", src->session, had ? " (moved there)" : "");
+	rc = 0;
+out:
+	explicit_bzero(key, sizeof(key));
+	explicit_bzero(&p, sizeof(p));
+	return (rc);
+}
+
+/*
+ * The share's turn: a session in its group is here, every one of them
+ * has had its record read this boot (or has its points off), and the one
+ * whose place the share's is (the first by name with a place) has had a
+ * job end this boot or has its points off.  Its place is that one's: at
+ * a boot, and with a disk come late, that one goes first, and never
+ * waits behind the share's copy for its own; another session's place,
+ * a disk not here, holds nothing up.  The share, mapped before any
+ * session, waits for them.
+ */
+static int
+tt_share_turn(const struct tt *t)
+{
+	const struct tt_home	*h, *src = NULL;
+	size_t			 i;
+	int			 any = 0;
+
+	for (i = 0; i < TT_HOMES; i++) {
+		h = &t->homes[i];
+		if (!h->active || h->share_gid == 0)
+			continue;
+		any = 1;
+		if (!h->place.r.off && !h->place.looked)
+			return (0);
+		if (h->place.kind != 0 && (src == NULL ||
+		    strcmp(h->session, src->session) < 0))
+			src = h;
+	}
+	return (any && (src == NULL || src->place.have_last ||
+	    src->place.r.off));
+}
+
+/* The share's reach: a session's in its group (its network's). */
+static int
+tt_share_reach(const struct tt *t)
+{
+	size_t	i;
+
+	for (i = 0; i < TT_HOMES; i++)
+		if (t->homes[i].active && t->homes[i].share_gid != 0 &&
+		    t->homes[i].reach != 0)
+			return (t->homes[i].reach);
+	return (0);
+}
+
 /* A job of ms's on its place: monitor_place_start's comment above. */
 static int
 monitor_place_start(struct tt *t, struct tt_home *ms, int mode)
@@ -1605,7 +1756,13 @@ monitor_place_start(struct tt *t, struct tt_home *ms, int mode)
 	if ((sfd = tt_home_fd(ms)) < 0)
 		return (-1);
 	(void)strlcpy(t->place.dir, ms->dir, sizeof(t->place.dir));
-	if (monitor_place_record(t, ms, sfd, rec) != 0)
+	t->place.share = j.share = ms == &t->homes[TT_SHARE_SLOT];
+	ms->place.looked = 1;
+	if (j.share)
+		ms->reach = tt_share_reach(t);
+	/* The share's: made from a session's, again when that one moves. */
+	if ((j.share && tt_share_place(t, ms, sfd, rec) != 0) ||
+	    monitor_place_record(t, ms, sfd, rec) != 0)
 		goto out;			/* none: no VM, ever */
 	if ((rc = monitor_place_net(t, ms, rec->kind, &net)) != 0)
 		goto out;
@@ -1788,7 +1945,8 @@ monitor_place_merge(struct tt *t, const struct place_out *o)
 		h->place.have_last = 1;
 	}
 	/* A scrub's why: "no copy to scrub" is not a scrub of one. */
-	warnx("monitor: place: %s%s%s%s%s", place_code_name(o->code),
+	warnx("monitor: %s: %s%s%s%s%s", tt_place_word(t),
+	    place_code_name(o->code),
 	    o->code == PLACE_COPIED && o->whole ? ", whole" : "",
 	    o->checked ? ", its base read back whole first (cut short last "
 	    "time)" : "", t->place.mode == PLACE_JOB_SCRUB &&
@@ -1815,9 +1973,10 @@ monitor_place_merge(struct tt *t, const struct place_out *o)
 	explicit_bzero(&r, sizeof(r));
 	(void)close(sfd);
 	if (o->code == PLACE_DAMAGED || o->bad[0] != '\0')
-		warnx("monitor: place: a copy is damaged: the next copy whole");
+		warnx("monitor: %s: a copy is damaged: the next copy whole",
+		    tt_place_word(t));
 	if (m.due && o->code == PLACE_COPIED)
-		warnx("monitor: place: a scrub is due");
+		warnx("monitor: %s: a scrub is due", tt_place_word(t));
 	if (h != NULL)
 		tm_round_end(&h->place.r, t->place.mode, o, &m, t->place.disk,
 		    tt_now_ms(t), MONITOR_PLACE_RETRY_MS);
@@ -2044,15 +2203,22 @@ monitor_place_tick(struct tt *t)
 	if (tt_quitting(t) || !tt_store_timed(t) || t->point.pid != -1 ||
 	    t->place.vmm != -1 || t->opener.pid != -1)
 		return;
-	for (k = 0; k < TT_HOMES; k++) {	/* the share has no place */
-		i = (t->place_next + k) % TT_HOMES;
-		if (!(h = &t->homes[i])->active)
+	/*
+	 * The sessions' in turn, then the share's, only when none of theirs
+	 * is due: its place is one of theirs, and its copy waits on theirs.
+	 */
+	for (k = 0; k < TT_IMAGES; k++) {
+		i = k < TT_HOMES ? (t->place_next + k) % TT_HOMES :
+		    TT_SHARE_SLOT;
+		if (!(h = &t->homes[i])->active ||
+		    (i == TT_SHARE_SLOT && !tt_share_turn(t)))
 			continue;
 		/* Points off: no copy, but a header the place still needs. */
 		h->place.r.off = !monitor_points_on(t, h) && !h->place.pending;
 		if ((mode = tm_round_next(&h->place.r, tt_now_ms(t))) < 0)
 			continue;
-		t->place_next = i + 1;
+		if (i < TT_HOMES)
+			t->place_next = i + 1;
 		if ((r = monitor_place_start(t, h, mode)) == 1 || r == 2)
 			tm_round_wait(&h->place.r, mode, tt_now_ms(t), r == 1 ?
 			    MONITOR_PLACE_WAIT_MS : MONITOR_PLACE_RETRY_MS);
@@ -2217,8 +2383,7 @@ tt_status(struct tt *t, const char *session, int share,
 		o->nfree = t->frees.nfree;
 		memcpy(o->frees, t->frees.frees, sizeof(o->frees));
 		o->last = ms->tm.last;
-		if (!share)	/* the share's copies come later */
-			monitor_place_status(ms, &o->place);
+		monitor_place_status(ms, &o->place);
 		/* The worst case's K: a point an hour for a week, kept. */
 		for (i = 0; i < 7 * 24; i++)
 			wk[i] = now - now % 3600 - (time_t)i * 3600;
@@ -3460,6 +3625,8 @@ monitor_place_made(struct tt *t, struct place_out *o)
 		h->place.newest[0] = '\0';
 		h->place.r.found = t->place.disk;
 		tm_round_poke(&h->place.r);
+		/* The share's copies may go to this place now (decision 33). */
+		tm_round_poke(&t->homes[TT_SHARE_SLOT].place.r);
 	}
 }
 
@@ -3519,9 +3686,15 @@ tt_set(struct tt *t, const char *session, int share, uint32_t mode,
 	    mode != HELPER_TM_LOOK)
 		*why = "the share's points are the world's: a session opens "
 		    "and looks in them, nothing more";
-	else if (t->point.pid != -1 || t->place.child != -1 ||
-	    t->opener.pid != -1 || t->rewrap[h - t->homes].pid != -1 ||
-	    !h->tm.read)
+	/*
+	 * Busy: a point, an open, a re-wrap; a place job of this image's
+	 * (another's, the share's, is not this one's records), or any for a
+	 * place made (one backup VM).
+	 */
+	else if (t->point.pid != -1 || (t->place.child != -1 &&
+	    (mode == HELPER_TM_PLACE || tt_owner_home(t, &t->place.owner) ==
+	    img)) || t->opener.pid != -1 ||
+	    t->rewrap[h - t->homes].pid != -1 || !h->tm.read)
 		*why = "busy: a point or a copy is running; try again in a "
 		    "minute";
 	else if (mode == HELPER_TM_DELETE) {

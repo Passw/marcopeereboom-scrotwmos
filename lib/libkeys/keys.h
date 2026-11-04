@@ -927,6 +927,16 @@ int	keys_place_rekey(struct keys_place *p);
 /* The header under pass into out; its length, or 0. */
 size_t	keys_place_header(const struct keys_place *p, const char *pass,
 	    uint8_t *out, size_t cap);
+/*
+ * A header beside hdr, with no password: hdr's container, the same
+ * password over the same master, and p's sealed part under p's master,
+ * which must be the one hdr's container holds (the record's).  So the
+ * world's share's copies, in a directory of a session's place, open with
+ * that place's password.  Its length, or 0 (hdr not opening under p's
+ * master).
+ */
+size_t	keys_place_header_beside(const uint8_t *hdr,
+	    const struct keys_place *p, uint8_t *out, size_t cap);
 /* A header opened by pass, or with pass NULL by master.  0, or -1. */
 int	keys_place_open(const uint8_t *hdr, size_t len, const char *pass,
 	    const uint8_t master[KEYS_PLACE_KEY_LEN], struct keys_place *p);

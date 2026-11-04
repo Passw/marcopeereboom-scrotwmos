@@ -42,6 +42,8 @@ _Static_assert(HDR_OFF_SEALED + HDR_SEALED == KEYS_PLACE_HDR_LEN,
 
 #define MAN_HDR_LEN	64
 
+static int	hdr_seal(const struct keys_place *, uint8_t *);
+
 /* A string field: s, NUL-padded to len; -1 when it does not fit. */
 static int
 put_str(uint8_t *p, size_t len, const char *s)
@@ -98,8 +100,8 @@ keys_place_header(const struct keys_place *p, const char *pass,
     uint8_t *out, size_t cap)
 {
 	struct keys_wrap	kw;
-	uint8_t			id[KEYS_ID_LEN], pt[HDR_PT_LEN];
-	size_t			n, rv = 0;
+	uint8_t			id[KEYS_ID_LEN];
+	size_t			rv = 0;
 
 	if (cap < KEYS_PLACE_HDR_LEN || pass == NULL || pass[0] == '\0')
 		return (0);
@@ -113,9 +115,24 @@ keys_place_header(const struct keys_place *p, const char *pass,
 	    keys_slot_add(&kw, KEYS_SLOT_PASSWORD, p->master, "", pass,
 	    KEYS_PLACE_ROUNDS) != 0 ||
 	    keys_serialize(&kw, out + HDR_OFF_WRAP, KEYS_WRAP_WIRE_LEN) !=
-	    KEYS_WRAP_WIRE_LEN)
+	    KEYS_WRAP_WIRE_LEN || hdr_seal(p, out) != 0)
 		goto out;
-	n = 0;
+	rv = KEYS_PLACE_HDR_LEN;
+out:
+	explicit_bzero(&kw, sizeof(kw));
+	if (rv == 0)
+		explicit_bzero(out, KEYS_PLACE_HDR_LEN);
+	return (rv);
+}
+
+/* The header's sealed part, p's, under p's master, at out. */
+static int
+hdr_seal(const struct keys_place *p, uint8_t *out)
+{
+	uint8_t	pt[HDR_PT_LEN];
+	size_t	n = 0;
+	int	rv = -1;
+
 	memcpy(pt + n, p->manifest, KEYS_PLACE_KEY_LEN);
 	n += KEYS_PLACE_KEY_LEN;
 	memcpy(pt + n, p->names, KEYS_PLACE_KEY_LEN);
@@ -124,17 +141,35 @@ keys_place_header(const struct keys_place *p, const char *pass,
 	n += 8;
 	memcpy(pt + n, p->home, KEYS_HOME_KEY_LEN);
 	n += KEYS_HOME_KEY_LEN;
-	if (put_str(pt + n, KEYS_DATA_ID_MAX + 1, p->label) != 0 ||
+	if (put_str(pt + n, KEYS_DATA_ID_MAX + 1, p->label) == 0 &&
 	    keys_blob_seal(p->master, HDR_BLOB, pt, sizeof(pt),
-	    out + HDR_OFF_SEALED, HDR_SEALED) != HDR_SEALED)
-		goto out;
-	rv = KEYS_PLACE_HDR_LEN;
-out:
-	explicit_bzero(&kw, sizeof(kw));
+	    out + HDR_OFF_SEALED, HDR_SEALED) == HDR_SEALED)
+		rv = 0;
 	explicit_bzero(pt, sizeof(pt));
-	if (rv == 0)
-		explicit_bzero(out, KEYS_PLACE_HDR_LEN);
 	return (rv);
+}
+
+size_t
+keys_place_header_beside(const uint8_t *hdr, const struct keys_place *p,
+    uint8_t *out, size_t cap)
+{
+	struct keys_place	q;
+	int			ok;
+
+	if (cap < KEYS_PLACE_HDR_LEN)
+		return (0);
+	/* hdr's container holds p's master: its sealed part opens under it. */
+	ok = keys_place_open(hdr, KEYS_PLACE_HDR_LEN, NULL, p->master,
+	    &q) == 0;
+	explicit_bzero(&q, sizeof(q));
+	if (!ok)
+		return (0);
+	memcpy(out, hdr, HDR_OFF_SEALED);
+	if (hdr_seal(p, out) != 0) {
+		explicit_bzero(out, KEYS_PLACE_HDR_LEN);
+		return (0);
+	}
+	return (KEYS_PLACE_HDR_LEN);
 }
 
 /*
