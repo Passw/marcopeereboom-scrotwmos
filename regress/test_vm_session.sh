@@ -27,8 +27,8 @@ SWM_WL="${1:?usage: $0 <swm-wl>}"
 # its own body plus the five per-leg cases: vm_pixels 15, vm_app 9
 # (three applications, three asserts each), vm_menu 6, vm_two 8,
 # vm_tiles 5.  Leg 2 alone: vm_load 4 and the cut 2, the disk under a
-# throttled write.
-PLAN=130
+# throttled write; vm_clip 5, the VM's clipboard.
+PLAN=135
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 set -u
@@ -196,6 +196,21 @@ sudo -n env VOLUME_LANG="$VM_LANG" sh "$ROOT/scripts/mkvolume.sh" \
 }
 
 
+# The clipboard probes (vm_clip) into each guest's root, as the guest
+# runs them: the volume mounted here once, before any guest has it.
+for _d in "$DISK" "$DISK2"; do
+	mkdir -p "$WORKDIR/probe.mnt"
+	if sudo -n mount -o loop "$_d" "$WORKDIR/probe.mnt" 2>/dev/null; then
+		sudo -n install -m 0755 "$ROOT/build/regress/wl_testapp" \
+		    "$ROOT/build/regress/x11_test_client" \
+		    "$WORKDIR/probe.mnt/usr/local/bin/" 2>/dev/null ||
+		    echo "    the clipboard probes did not go into $_d"
+		sudo -n umount "$WORKDIR/probe.mnt"
+	else
+		echo "    $_d does not mount here; the clipboard probes are not in it"
+	fi
+done
+
 # The VM owns workspace 2, not the one focused at startup: its window
 # must land there, unhinted.  A fat focus border in a color the guest
 # never paints, so the capture can tell the border from the window on
@@ -272,6 +287,17 @@ bind[swap_main]		= MOD+Return
 bind[mvws_1]		= MOD+Shift+1
 bind[mvws_3]		= MOD+Shift+3
 bind[ws_6]		= MOD+6
+# The clipboard in a VM (vm_clip): a wayland copy and an X11 copy, each
+# pasted by the next window; MOD+v into a window; the other VM pastes
+# nothing of it.
+program[vca]		= wl_testapp -t vca -e 'focus;copy vm-clip'
+bind[vca]		= MOD+Shift+F1
+program[vcb]		= wl_testapp -t vcb -e 'focus;sync;paste;ppaste'
+bind[vcb]		= MOD+Shift+F2
+program[vxa]		= x11_test_client -t vxa -d 60000 -e 'focus;wait 500;copy vx-clip'
+bind[vxa]		= MOD+Shift+F3
+program[vcm]		= wl_testapp -t vcm -e 'focus'
+bind[vcm]		= MOD+Shift+F5
 EOF
 
 # The VMM's jail, from outside, as root:
@@ -1311,6 +1337,111 @@ vm_load() {
 	fi
 }
 
+# The clipboard in a VM, leg 2 (two VM sessions, vm1 on ws 2 and vm2
+# on ws 6): a wayland copy pastes in the next window, as clipboard and
+# as primary (one); an X11 copy, through the guest's xwayland-satellite,
+# the same; MOD+v, the compositor's middle click, reaches the focused
+# window over the bus as a plain button 2; and the other VM, pasting,
+# gets nothing of it: a session's clipboard is its own.  The probes
+# say their lines on the guest's console, relayed to the serial log.
+# $1 names the leg.
+vm_clip() {
+	_leg=$1
+	if [ -z "$WTYPE" ]; then
+		skip_note "wtype missing; the VM's clipboard not asserted ($_leg)" 5
+		return
+	fi
+	_sock=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
+	vm_clip_key() {
+		env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+		    "$WTYPE" -M logo -M shift -k "$1" -m shift -m logo \
+		    2>>"$LOG" || true
+	}
+	# clear <title>: the earlier cases left the guest's launchers up,
+	# layer surfaces holding the keyboard, which a new window does not
+	# take from them.  Escape closes the one with the seat, the next
+	# takes it, until the probe of that title, spawned before, has the
+	# focus; as for the user.
+	vm_clip_clear() {
+		_i=0
+		while [ $_i -lt 8 ]; do
+			grep -a -q "'-t' '$1' .*\] FOCUS_IN main\$" "$SERIAL" &&
+			    break
+			env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+			    "$WTYPE" -k Escape 2>>"$LOG" || true
+			sleep 0.5
+			_i=$((_i + 1))
+		done
+	}
+	# said <title> <pattern> <what>: the probe of that title said it.
+	vm_clip_said() {
+		if wait_log "'-t' '$1' .*\] $2" "$SERIAL" 300; then
+			pass "$3"
+		else
+			grep -a "'-t' '$1'" "$SERIAL" | tail -4 | sed 's/^/    /'
+			fail "$3"
+		fi
+	}
+	_wsn=$(lines_matching "$LOG" "workspace 2 shown")
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -k 2 -m logo 2>>"$LOG" || true
+	wait_lines_above "$LOG" "workspace 2 shown" "$_wsn" 100 || true
+	vm_clip_key F1
+	vm_clip_clear vca
+	wait_log "'-t' 'vca' .*\] OK copy\$" "$SERIAL" 300 || true
+	vm_clip_key F2
+	vm_clip_said vcb 'PASTE vm-clip$' "VM: a wayland copy pastes in the next window ($_leg)"
+	vm_clip_said vcb 'PPASTE vm-clip$' "VM: and as its primary, one ($_leg)"
+	vm_clip_key F3
+	wait_log "'-t' 'vxa' .*\] OK copy\$" "$SERIAL" 300 || true
+	# A second between the copy and the next window, as a hand leaves:
+	# the sync reads the copy CLIP_SETTLE_MS after it, and a focus
+	# change in that same instant leaves the satellite (0.8.3) asleep
+	# on the X11 reply it already holds.
+	sleep 1
+	_n=$(lines_matching "$SERIAL" "'-t' 'vcb' .*\] PASTE ")
+	vm_clip_key F2
+	if wait_lines_above "$SERIAL" "'-t' 'vcb' .*\] PASTE vx-clip\$" 0 300 &&
+	    wait_lines_above "$SERIAL" "'-t' 'vcb' .*\] PPASTE vx-clip\$" 0 300; then
+		pass "VM: an X11 copy pastes in a wayland window, clipboard and primary ($_leg)"
+	else
+		grep -a "'-t' 'vcb'\|'-t' 'vxa'" "$SERIAL" | tail -6 | sed 's/^/    /'
+		fail "VM: an X11 copy does not paste in a wayland window ($_leg)"
+	fi
+	vm_clip_key F5
+	wait_log "'-t' 'vcm' .*\] OK focus\$" "$SERIAL" 300 || true
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -k v -m logo 2>>"$LOG" || true
+	vm_clip_said vcm 'BUTTON 274 press$' "VM: MOD+v is a plain middle click in the focused window ($_leg)"
+	# The other VM: ws 6 is vm2's; its paste holds nothing of vm1's.
+	_wsn=$(lines_matching "$LOG" "workspace 6 shown")
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -k 6 -m logo 2>>"$LOG" || true
+	wait_lines_above "$LOG" "workspace 6 shown" "$_wsn" 100 || true
+	_n=$(lines_matching "$SERIAL" "'-t' 'vcb' .*\] PPASTE ")
+	_f=$(lines_matching "$SERIAL" "'-t' 'vcb' .*\] FOCUS_IN main")
+	vm_clip_key F2
+	_i=0
+	while [ $_i -lt 8 ] &&
+	    [ "$(lines_matching "$SERIAL" "'-t' 'vcb' .*\] FOCUS_IN main")" -le "$_f" ]; do
+		env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+		    "$WTYPE" -k Escape 2>>"$LOG" || true
+		sleep 0.5
+		_i=$((_i + 1))
+	done
+	if wait_lines_above "$SERIAL" "'-t' 'vcb' .*\] PPASTE " "$_n" 300 &&
+	    grep -a "compositor vm2\] .*'-t' 'vcb' .*\] PASTE none\$" \
+	    "$SERIAL" | grep -q . &&
+	    grep -a "compositor vm2\] .*'-t' 'vcb' .*\] PPASTE none\$" \
+	    "$SERIAL" | grep -q .; then
+		pass "VM: the other VM session pastes nothing of it ($_leg)"
+	else
+		grep -a "compositor vm2\] .*'-t' 'vcb'" "$SERIAL" | tail -4 |
+		    sed 's/^/    /'
+		fail "VM: the other VM session pasted the first's ($_leg)"
+	fi
+}
+
 # ── A colliding config is refused before anything launches ──────────
 # Two VM sessions whose names fold to one uid (session_uid) are one
 # identity in two guests: a config error, and fatal, caught before a
@@ -1864,6 +1995,7 @@ else
 	vm_tiles privsep
 	vm_menu privsep
 	vm_two privsep
+	vm_clip privsep
 	vm_load privsep
 
 	VM_PID=$(sed -n 's/^.*session vm1: launched (pid \([0-9][0-9]*\), bus fd.*$/\1/p' "$LOG" | head -1)

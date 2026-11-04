@@ -22,6 +22,7 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <wayland-server-core.h>
@@ -52,6 +53,27 @@ static struct wl_listener	set_primary_selection_listener;
  * after unlocking.  The data-control protocol bypasses serial
  * validation, so the guard is required.
  */
+enum clip_which { CLIP_NONE, CLIP_PRIMARY, CLIP_CLIPBOARD };
+
+/*
+ * The client whose request set each selection, for the sync below: the
+ * one the request's serial was sent to; NULL when none was (the xwm's
+ * own sets, the sync's copies, a data-control client's).  pending is
+ * the request's, taken by the set that follows it.
+ */
+static struct wl_client	*clip_owner[3], *clip_pending[3];
+
+static struct wl_client *
+requester(uint32_t serial)
+{
+	struct wlr_seat_client	*sc;
+
+	wl_list_for_each(sc, &clip_seat->clients, link)
+		if (wlr_seat_client_validate_event_serial(sc, serial))
+			return (sc->client);
+	return (NULL);
+}
+
 static void
 request_set_selection(struct wl_listener *listener, void *data)
 {
@@ -60,6 +82,7 @@ request_set_selection(struct wl_listener *listener, void *data)
 	(void)listener;
 	if (clip_refuse != NULL && clip_refuse())
 		return;
+	clip_pending[CLIP_CLIPBOARD] = requester(event->serial);
 	wlr_seat_set_selection(clip_seat, event->source, event->serial);
 }
 
@@ -71,6 +94,7 @@ request_set_primary_selection(struct wl_listener *listener, void *data)
 	(void)listener;
 	if (clip_refuse != NULL && clip_refuse())
 		return;
+	clip_pending[CLIP_PRIMARY] = requester(event->serial);
 	wlr_seat_set_primary_selection(clip_seat, event->source,
 	    event->serial);
 }
@@ -92,15 +116,21 @@ request_set_primary_selection(struct wl_listener *listener, void *data)
  * CLIP_COPY_MAX bytes, in the first text type the source offers; a
  * selection that offers none, or more, leaves the other as it was.
  */
+/*
+ * The settle is short: a paste follows a copy within it, in a test and
+ * at a desk.  An X11 bridge sets its client's second selection some
+ * hundred milliseconds after the first, at times past the settle; then
+ * the first's copy has taken the second's place before it lands, and
+ * the client's own second is lost, not the clipboard.
+ */
 #define CLIP_SETTLE_MS	100
+#define CLIP_HOLD_MS	1000	/* the other set within this by the same client */
 #define CLIP_READ_MS	2000
 #define CLIP_COPY_MAX	(1024 * 1024)
 
 static const char *const clip_mimes[] = { "text/plain;charset=utf-8",
     "UTF8_STRING", "text/plain", "STRING", "TEXT" };
 #define N_CLIP_MIMES	(sizeof(clip_mimes) / sizeof(clip_mimes[0]))
-
-enum clip_which { CLIP_NONE, CLIP_PRIMARY, CLIP_CLIPBOARD };
 
 /* The first text type in a source's list, or NULL. */
 static const char *
@@ -470,17 +500,47 @@ clip_follow(enum clip_which from)
 
 static struct wl_event_source	*settle_timer;
 static enum clip_which		 settle;
+/* When each last changed, not by the sync; 0 never. */
+static int64_t			 changed_at[3];
 
+static int64_t
+now_ms(void)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+}
+
+/*
+ * The last change settled: followed into the other, unless the same
+ * client set the other within CLIP_HOLD_MS.  Then it set both -- an
+ * X11 client at a copy with a selection, through a bridge that carries
+ * the two some hundred milliseconds apart as one wayland client -- and
+ * they are one already, or apart as it chose.  Followed, the copy
+ * would replace the one the bridge had just set from its client; the
+ * bridge, told it lost it, takes the X11 selection back from that
+ * client to serve the copy, and xwayland-satellite (0.8.3), two of
+ * those back to back, then served neither: the client lost both and
+ * every paste got nothing.  Two clients within the window are two
+ * users' acts, followed as ever; so is the xwm's own set, which has
+ * no client.
+ */
 static int
 settled(void *data)
 {
-	enum clip_which	from = settle;
+	enum clip_which	from = settle, to;
 
 	(void)data;
 	settle = CLIP_NONE;
-	if (clip_seat != NULL && clip_sync != NULL && *clip_sync != 0 &&
-	    from != CLIP_NONE)
-		clip_follow(from);
+	if (clip_seat == NULL || clip_sync == NULL || *clip_sync == 0 ||
+	    from == CLIP_NONE)
+		return (0);
+	to = from == CLIP_PRIMARY ? CLIP_CLIPBOARD : CLIP_PRIMARY;
+	if (clip_owner[from] != NULL && clip_owner[from] == clip_owner[to] &&
+	    changed_at[to] != 0 && now_ms() - changed_at[to] < CLIP_HOLD_MS)
+		return (0);
+	clip_follow(from);
 	return (0);
 }
 
@@ -488,8 +548,15 @@ settled(void *data)
 static void
 changed(enum clip_which which)
 {
-	if (clip_sync == NULL || *clip_sync == 0 || syncing_selection)
+	if (clip_sync == NULL || *clip_sync == 0 || syncing_selection) {
+		/* Ours, or no sync: no client's. */
+		clip_owner[which] = NULL;
+		clip_pending[which] = NULL;
 		return;
+	}
+	changed_at[which] = now_ms();
+	clip_owner[which] = clip_pending[which];
+	clip_pending[which] = NULL;
 	read_end();		/* a read of the older change is stale */
 	if (settle_timer == NULL) {
 		settle_timer = wl_event_loop_add_timer(

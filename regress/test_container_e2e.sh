@@ -23,7 +23,7 @@ SCROTWMD="${2:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 TEST_CLIENT="${3:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 ROOTFS="${ROOTFS:-${HOME}/scrotwmos-root}"
 
-PLAN=79
+PLAN=81
 # foot's background for the tile moves: the other foot in this suite is
 # pure black, and black is what ppm_region reads as an empty region, so
 # the one whose position must be measured gets a color of its own.
@@ -272,6 +272,9 @@ program[xr]		= /probe/x11_test_client -t xr -d 60000 -e 'focus;copy xr-clip;pcop
 bind[xr]		= MOD+Shift+F5
 program[xq]		= /probe/x11_test_client -t xq -d 60000 -e 'focus;paste;ppaste'
 bind[xq]		= MOD+Shift+F6
+# MOD+v in a session window: the middle click over the bus.
+program[wm]		= /probe/wl_testapp -t wm -e 'focus'
+bind[wm]		= MOD+Shift+F7
 bind[ws_3]		= MOD+3
 bind[ws_4]		= MOD+4
 program[ftile]		= foot -o colors-dark.background=$CT_TILE_COLOR loksh
@@ -880,12 +883,12 @@ fi
 # The session's own compositor holds its clipboard, and its X11 apps
 # reach it through xwayland-satellite.  An X11 copy pastes in a wayland
 # window and the reverse; with the selections one (the default) the
-# primary follows.  An X11 client that copies and at once selects is
-# the race that ran wlroots' own xwm out of pipes through the sync.
-# xwayland-satellite 0.8.2 loses those two selections itself, sync or
-# not, so what is held here is ours: the pastes answer, the
-# session's clipboard works after it, and nothing ran out of
-# descriptors.
+# primary follows.  An X11 client that copies and at once selects set
+# both itself: landed within the settle, the sync follows neither
+# (CLIP_HOLD_MS); landed apart, the satellite bridges the second late
+# and the first's copy has taken its place.  Held here: the clipboard
+# pastes the client's, the primary answers, the session's clipboard
+# works after it, and nothing ran out of descriptors.
 
 echo ""
 echo "--- test 5e: the clipboard across X11 and wayland ---"
@@ -930,7 +933,8 @@ clip_says xb 'PPASTE ws-clip$' "and as its primary (one)"
 key F5 alt shift
 clip_said xr 'OK pcopy$' || true
 key F6 alt shift
-clip_says xq 'PPASTE ' "an X11 copy and select at once: the pastes answer"
+clip_says xq 'PASTE xr-clip$' "an X11 copy and select at once: the clipboard pastes, the client's"
+clip_says xq 'PPASTE ' "and its primary answers"
 key F3 alt shift
 _cs=0
 while [ $_cs -lt 100 ] && [ "$(grep -ac "'-t' 'wb' .*\] OK copy$" \
@@ -957,6 +961,14 @@ else
 	grep -aE 'Too many open files|EMFILE' "$LOG" | head -3 | sed 's/^/    /'
 	fail "and nothing ran out of descriptors"
 fi
+# MOD+v is the compositor's button2: a middle click into the focused
+# window, which pastes the primary.  A session's window is the guest's;
+# the click crosses the bus, the modifier lifted around it, and the
+# window sees a plain middle click.
+key F7 alt shift
+clip_said wm 'OK focus$' || true
+key v alt
+clip_says wm 'BUTTON 274 press$' "MOD+v: a plain middle click reaches the session's focused window"
 
 
 # ── Test 6: mount policy — ro means ro ──────────────────────────────

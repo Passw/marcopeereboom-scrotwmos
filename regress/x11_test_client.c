@@ -28,8 +28,9 @@
  * window's focus; copy TEXT and pcopy TEXT own CLIPBOARD and PRIMARY
  * holding TEXT (OK copy, OK pcopy; CLIP_LOST, PRIM_LOST when another
  * takes it); paste and ppaste wait up to 3 s for an owner with text, read
- * as UTF8_STRING (PASTE text, PPASTE text, or none).  A command that waits
- * holds the rest.
+ * as UTF8_STRING (PASTE text, PPASTE text, or none); wait MS sleeps that
+ * long, a copy a while after the focus, as a user's.  A command that
+ * waits holds the rest.
  *
  * Usage: x11_test_client [-C] [-S] [-G] [-L] [-I] [-c RRGGBB] [-t title]
  *                        [-d ms] [-e cmds]
@@ -349,6 +350,9 @@ run_script(void)
 				say("OK focus", NULL);
 			else
 				hold = HOLD_FOCUS;
+		} else if (strcmp(cmd, "wait") == 0 && arg != NULL) {
+			/* As a user: a copy comes a while after the focus. */
+			usleep((useconds_t)strtoul(arg, NULL, 10) * 1000);
 		} else if (strcmp(cmd, "copy") == 0 && arg != NULL)
 			own(a_clipboard, arg);
 		else if (strcmp(cmd, "pcopy") == 0 && arg != NULL)

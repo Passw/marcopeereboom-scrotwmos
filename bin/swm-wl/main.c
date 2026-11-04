@@ -3797,6 +3797,39 @@ action_button2(void)
 	if (s->focus == NULL)
 		return;
 
+	/*
+	 * A session's window: its surface is the guest compositor's, and
+	 * the seat here never reaches it; the click goes over the bus, as
+	 * a real one does (cursor_button_handler), at the window's middle.
+	 * The guest's keyboard follows the keys sent it, the modifier's
+	 * own press among them, so the keys down are lifted around the
+	 * click and pressed again after: foot sees a plain middle click,
+	 * as a host window's does.
+	 */
+	if (wl_win_is_bus(WL_WIN(s->focus))) {
+		struct wl_win	*bw = WL_WIN(s->focus);
+		uint32_t	 mods;
+		size_t		 i;
+
+		kb = wlr_seat_get_keyboard(seat);
+		mods = kb != NULL ? wlr_keyboard_get_modifiers(kb) : 0;
+		if (kb != NULL)
+			bus_session_send_keymap(bw->bus_session, kb);
+		for (i = 0; kb != NULL && i < kb->num_keycodes; i++)
+			bus_session_send_key(bw->bus_session, bw->bus_surface_id,
+			    kb->keycodes[i], WL_KEYBOARD_KEY_STATE_RELEASED, 0);
+		bus_session_send_pointer(bw->bus_session, bw->bus_surface_id,
+		    bw->w.g.w / 2.0, bw->w.g.h / 2.0, BTN_MIDDLE,
+		    WL_POINTER_BUTTON_STATE_PRESSED);
+		bus_session_send_pointer(bw->bus_session, bw->bus_surface_id,
+		    bw->w.g.w / 2.0, bw->w.g.h / 2.0, BTN_MIDDLE,
+		    WL_POINTER_BUTTON_STATE_RELEASED);
+		for (i = 0; kb != NULL && i < kb->num_keycodes; i++)
+			bus_session_send_key(bw->bus_session, bw->bus_surface_id,
+			    kb->keycodes[i], WL_KEYBOARD_KEY_STATE_PRESSED, mods);
+		return;
+	}
+
 	surface = wl_win_surface(WL_WIN(s->focus));
 	if (surface == NULL)
 		return;
