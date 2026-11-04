@@ -3409,10 +3409,35 @@ out:
  * first, then every package, from the worlds' repo bound in, and by
  * --repo too (UPDATED_R).
  */
-#define UPDATED		"-R /.swmrepo xbps\n-R /.swmrepo\n"
 #define MIRROR_R	"-R /.swmrepo -R https://mirror.lan/current " \
 			"-R https://mirror.lan/current/nonfree"
-#define UPDATED_R	MIRROR_R " xbps\n" MIRROR_R "\n"
+
+/*
+ * update's second line names the session essentials after the repos
+ * (answer_essentials, the list fill uses): built here from the same
+ * list, so a tool that joins it changes no test.  repos is the first
+ * line's repos, "-R /.swmrepo" or MIRROR_R; before, what the root's
+ * /added held already (add's lines), or "".
+ */
+static const char *
+updated(const char *before, const char *repos)
+{
+	static char	buf[2048];
+	size_t		n, i;
+
+	n = (size_t)snprintf(buf, sizeof(buf), "%s%s xbps\n%s", before, repos,
+	    repos);
+	for (i = 0; answer_essentials[i] != NULL && n < sizeof(buf); i++)
+		n += (size_t)snprintf(buf + n, sizeof(buf) - n, " %s",
+		    answer_essentials[i]);
+	if (n < sizeof(buf))
+		n += (size_t)snprintf(buf + n, sizeof(buf) - n, "\n");
+	if (n >= sizeof(buf))
+		errx(1, "updated: the essentials overflow the line");
+	return (buf);
+}
+#define UPDATED		updated("", "-R /.swmrepo")
+#define UPDATED_R	updated("", MIRROR_R)
 
 /* Where the stand-in xbps-install lies in a root (SWM_XBPS, the hook). */
 #define ADD_STANDIN	"/usr/bin/swm-xbps"
@@ -4385,9 +4410,8 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	    !logged_quiet("lu0", "xbps: done") &&
 	    no_mappers() && store_one_time(store) && dev_hash(espdev) == h0 &&
 	    root_holds(smnt, master, roots[0], "added", got, sizeof(got)) &&
-	    strcmp(got, "-R /.swmrepo htop\n"
-	    MIRROR_R " htop mpv\n"
-	    UPDATED_R) == 0;
+	    strcmp(got, updated("-R /.swmrepo htop\n" MIRROR_R " htop mpv\n",
+	    MIRROR_R)) == 0;
 	/* A package named is add's, not update's. */
 	av[9] = (char *)"htop";
 	av[10] = NULL;

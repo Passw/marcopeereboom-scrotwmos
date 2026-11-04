@@ -4457,8 +4457,13 @@ add_nvidia_conf(const char *mnt)
 
 /*
  * add's packages; update's every package, xbps first: xbps-install
- * refuses a system update while xbps itself has one.  update's xbps
- * said only when it fails: its words kept aside, then to stderr.
+ * refuses a system update while xbps itself has one.  update names the
+ * session essentials too (answer_essentials, every root's at a fill):
+ * named, xbps-install -Syu installs the ones the root lacks and updates
+ * the rest, so a tool that joined the list after a world was installed
+ * reaches it at the next update.
+ * update's xbps said only when it fails: its words kept aside, then to
+ * stderr.
  */
 static int
 add_xbps(struct add_in *in, const char *mnt)
@@ -4467,6 +4472,7 @@ add_xbps(struct add_in *in, const char *mnt)
 	char		*first[] = { xbps, NULL };
 	char		 buf[4096];
 	ssize_t		 r;
+	size_t		 ne;
 	int		 fd, rc;
 
 	if (!in->update)
@@ -4476,9 +4482,12 @@ add_xbps(struct add_in *in, const char *mnt)
 		warn("update: xbps's words");
 		return (-1);
 	}
+	for (ne = 0; answer_essentials[ne] != NULL; ne++)
+		;
 	exec_log(fd);
 	rc = add_xbps_run(in, mnt, first, 1) != 0 ||
-	    add_xbps_run(in, mnt, in->pkg, 0) != 0 ? -1 : 0;
+	    add_xbps_run(in, mnt, (char *const *)answer_essentials, ne) != 0 ?
+	    -1 : 0;
 	exec_log(-1);
 	if (rc != 0 && lseek(fd, 0, SEEK_SET) == 0) {
 		(void)fflush(stdout);
