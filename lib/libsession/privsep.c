@@ -903,9 +903,14 @@ tth_record_scratch(void *arg)
 	return (monitor_keys_place_scratch());
 }
 
+static int	monitor_share_key(uint8_t *out, size_t len);
+
+/* Image's key: the share's read from its blob each time, held nowhere. */
 static int
-tth_home_key(void *arg, uint8_t *out, size_t len)
+tth_home_key(void *arg, const char *image, uint8_t *out, size_t len)
 {
+	if (strcmp(image, TT_SHARE) == 0)
+		return (monitor_share_key(out, len));
 	return (monitor_keys_home_key(out, len));
 }
 
@@ -3238,11 +3243,11 @@ handle_tm_status(int ctl_fd)
 
 	if (readn(ctl_fd, &ask, sizeof(ask)) != 0)
 		return (-1);	/* the stream is dead */
-	if (!tm_session_ok(ask.session)) {
+	if (!tm_session_ok(ask.session) || ask.share > 1 || ask.pad != 0) {
 		send_error(ctl_fd, "a request F11 does not make");
 		return (0);
 	}
-	tt_status(monitor_tt, ask.session, &out);
+	tt_status(monitor_tt, ask.session, (int)ask.share, &out);
 	return (send_record(ctl_fd, &out, sizeof(out)));
 }
 
@@ -3262,15 +3267,15 @@ handle_tm_list(int ctl_fd)
 
 	if (readn(ctl_fd, &b, sizeof(b)) != 0)
 		return (-1);	/* the stream is dead */
-	if (!tm_session_ok(b.session) || b.zero != 0 ||
+	if (!tm_session_ok(b.session) || b.share > 1 ||
 	    (e = memchr(b.path, '\0', sizeof(b.path))) == NULL)
 		why = "a request F11 does not make";
 	else
 		while (why == NULL && ++e < b.path + sizeof(b.path))
 			if (*e != '\0')
 				why = "a request F11 does not make";
-	if (why == NULL && (rc = tt_list(monitor_tt, b.session, b.path, b.off,
-	    &out, &why)) < 0 && why == NULL)
+	if (why == NULL && (rc = tt_list(monitor_tt, b.session, (int)b.share,
+	    b.path, b.off, &out, &why)) < 0 && why == NULL)
 		why = "the point's directory did not answer";
 	if (why != NULL) {
 		send_error(ctl_fd, why);
@@ -3317,7 +3322,7 @@ handle_tm_set(int ctl_fd)
 		zeros = zeros && *e == '\0';
 	if (!tm_session_ok(b.session) ||
 	    b.mode < HELPER_TM_ON || b.mode > HELPER_TM_LOOK ||
-	    b.zero != 0 || !zeros ||
+	    b.share > 1 || !zeros ||
 	    (b.mode != HELPER_TM_OPEN && b.hour != 0) ||
 	    (b.mode == HELPER_TM_OPEN && b.hour <= 0) ||
 	    (b.mode != HELPER_TM_DELETE && b.count != 0) ||
@@ -3327,8 +3332,8 @@ handle_tm_set(int ctl_fd)
 		why = "a request F11 does not make";
 		warnx("monitor: points: F11 refused: %s", why);
 	} else
-		(void)tt_set(monitor_tt, b.session, b.mode, b.count, b.dev,
-		    (time_t)b.hour, b.path, b.pass, &why);
+		(void)tt_set(monitor_tt, b.session, (int)b.share, b.mode,
+		    b.count, b.dev, (time_t)b.hour, b.path, b.pass, &why);
 	explicit_bzero(b.pass, sizeof(b.pass));	/* held the password */
 	if (why != NULL) {
 		send_error(ctl_fd, why);
@@ -3991,26 +3996,70 @@ monitor_image_up(const char *label, const uint8_t *key, size_t keylen,
 /* The world's share, up for the box's life (privsep.h). */
 static struct dmcrypt	monitor_share;
 static int		monitor_share_up;
+static char		monitor_share_label[SESSION_IMAGE_LABEL_MAX + 1];
 
-int
-monitor_share_open(void)
+/* The share's key and label from its blob: 0, 1 none, -1 said. */
+static int
+monitor_share_blob(uint8_t *key, size_t len, char *label, size_t labellen)
 {
-	uint8_t	key[KEYS_SHARE_KEY_LEN];
-	char	label[SESSION_IMAGE_LABEL_MAX + 1];
 	int	fd, rc;
 
 	if ((fd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
 	    O_NOFOLLOW | O_CLOEXEC)) < 0)
 		return (1);
-	rc = monitor_keys_share(fd, key, sizeof(key), label, sizeof(label));
+	rc = monitor_keys_share(fd, key, len, label, labellen);
 	(void)close(fd);
 	if (rc < 0)
 		warnx("monitor: the share's blob does not open");
-	else if (rc == 0 && monitor_image_up(label, key, sizeof(key), "share",
-	    &monitor_share, SESSION_SHARE_ROOT, MS_NOSUID | MS_NODEV) != 0)
+	return (rc);
+}
+
+static int
+monitor_share_key(uint8_t *out, size_t len)
+{
+	char	label[SESSION_IMAGE_LABEL_MAX + 1];
+
+	return (monitor_share_up && len == KEYS_SHARE_KEY_LEN &&
+	    monitor_share_blob(out, len, label, sizeof(label)) == 0 ? 0 : -1);
+}
+
+/*
+ * The share, up, is libtt's too: an image of the world's in the slot past
+ * the sessions', its points taken as a home's, opened and looked in
+ * through any session that shares.  At the share's open or libtt's,
+ * whichever is last.
+ */
+static void
+monitor_tt_share(void)
+{
+	struct tt_dev	d;
+
+	if (!monitor_share_up || monitor_tt == NULL)
+		return;
+	memset(&d, 0, sizeof(d));
+	d.slot = TT_SHARE_SLOT;
+	d.session = TT_SHARE;
+	d.label = monitor_share_label;
+	d.dc = &monitor_share;
+	if (tt_home_add(monitor_tt, &d) != 0)
+		warnx("monitor: points: the share not taken");
+}
+
+int
+monitor_share_open(void)
+{
+	uint8_t	key[KEYS_SHARE_KEY_LEN];
+	int	rc;
+
+	rc = monitor_share_blob(key, sizeof(key), monitor_share_label,
+	    sizeof(monitor_share_label));
+	if (rc == 0 && monitor_image_up(monitor_share_label, key, sizeof(key),
+	    "share", &monitor_share, SESSION_SHARE_ROOT,
+	    MS_NOSUID | MS_NODEV) != 0)
 		rc = -1;
 	explicit_bzero(key, sizeof(key));	/* its last use */
 	monitor_share_up = rc == 0;
+	monitor_tt_share();
 	return (rc);
 }
 
@@ -4021,7 +4070,9 @@ monitor_share_close(void)
 		return;
 	if (umount2(SESSION_SHARE_ROOT, 0) != 0)
 		warn("monitor: umount %s", SESSION_SHARE_ROOT);
-	(void)dmcrypt_close(&monitor_share);
+	/* Its point child may hold it suspended: then libtt closes it. */
+	if (!tt_home_gone(monitor_tt, TT_SHARE_SLOT))
+		(void)dmcrypt_close(&monitor_share);
 	monitor_share_up = 0;
 	monitor_store_stamp();	/* its use moved the share's times */
 }
@@ -7727,6 +7778,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		warnx("monitor: no tag for its mappings");
 	if ((monitor_tt = tt_new(&monitor_tt_host, privsep_points)) == NULL)
 		warn("monitor: time travel off");
+	monitor_tt_share();
 	monitor_uplink_open();
 	net_carrier_line_init(&monitor_carrier);
 	monitor_stdout_sock = monitor_saved_stdout >= 0 &&

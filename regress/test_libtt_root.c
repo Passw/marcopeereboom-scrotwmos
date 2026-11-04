@@ -66,8 +66,9 @@
 #define WATCHDOG_S	300
 #define WAIT_MS		60000
 #define RIG_UID		20000	/* the session's user */
+#define RIG_SHARE_GID	20100	/* the share's group: a in it */
 /* The asserts after the rig: what a skip of the rig stands for. */
-#define RIG_ASSERTS	24
+#define RIG_ASSERTS	31
 
 /* One session: its home, mounted and mapped, and its namespace's holder. */
 struct home {
@@ -83,11 +84,14 @@ struct home {
 static char		 dir[PATH_MAX], store[2 * PATH_MAX];
 static char		 simg[2 * PATH_MAX];
 static uint8_t		 key[KEYS_HOME_KEY_LEN];
-static struct home	 homes[2] = { { .session = "a", .holder = -1 },
-			    { .session = "b", .holder = -1 } };
+static struct home	 homes[3] = { { .session = "a", .holder = -1 },
+			    { .session = "b", .holder = -1 },
+			    { .session = TT_SHARE, .holder = -1 } };
+/* Each one's slot in libtt: the share's past the sessions'. */
+static const int	 slots[3] = { 0, 1, TT_SHARE_SLOT };
 
 static int
-host_key(void *arg, uint8_t *out, size_t len)
+host_key(void *arg, const char *image, uint8_t *out, size_t len)
 {
 	if (len != sizeof(key))
 		return (-1);
@@ -158,19 +162,26 @@ put(const struct home *h, const char *name, const char *text)
 }
 
 /*
- * name in h's home owned by uid, mode: a file holding text, or, text
- * NULL, a directory.  0, or -1.
+ * name in h's home owned by uid and gid, mode: a file holding text, or,
+ * text NULL, a directory.  0, or -1.
  */
 static int
-put_owned(const struct home *h, const char *name, const char *text,
-    uid_t uid, mode_t mode)
+put_group(const struct home *h, const char *name, const char *text,
+    uid_t uid, gid_t gid, mode_t mode)
 {
 	char	p[4 * PATH_MAX];
 
 	(void)snprintf(p, sizeof(p), "%s/%s", h->mnt, name);
 	if (text == NULL ? mkdir(p, mode) != 0 : put(h, name, text) != 0)
 		return (-1);
-	return (chown(p, uid, uid) == 0 && chmod(p, mode) == 0 ? 0 : -1);
+	return (chown(p, uid, gid) == 0 && chmod(p, mode) == 0 ? 0 : -1);
+}
+
+static int
+put_owned(const struct home *h, const char *name, const char *text,
+    uid_t uid, mode_t mode)
+{
+	return (put_group(h, name, text, uid, uid, mode));
 }
 
 /* The session's own root: a tmpfs, /points a read-only tmpfs in it. */
@@ -247,12 +258,17 @@ home_up(struct home *h)
 	if (e2e_run(mk) != 0 || mount(h->node, h->mnt, "xfs", 0, NULL) != 0)
 		return (-1);
 	h->mounted = 1;
+	if (h == &homes[2])
+		return (0);	/* the share: no session of its own */
 	return ((h->holder = holder(h)) > 0 ? 0 : -1);
 }
 
-/* h in slot, as the monitor adds a home it mapped. */
+/*
+ * h in slot, as the monitor adds a home it mapped; share_gid the share's
+ * group when the session is in it.
+ */
 static int
-home_add(struct tt *t, struct home *h, int slot)
+home_add(struct tt *t, struct home *h, int slot, gid_t share_gid)
 {
 	struct tt_dev	d;
 
@@ -262,7 +278,7 @@ home_add(struct tt *t, struct home *h, int slot)
 	d.dc = &h->dc;
 	d.reach = 0;
 	d.uid = d.gid = RIG_UID;
-	d.share_gid = 0;
+	d.share_gid = share_gid;
 	h->added = tt_home_add(t, &d) == 0;
 	return (h->added ? 0 : -1);
 }
@@ -340,28 +356,32 @@ in_session(const struct home *h, const char *name, char *out, size_t len)
 	    SESSION_POINTS_OPEN, name);
 }
 
-/* The path name of name in h's session's open point of hour, in out. */
+/*
+ * The path name of name in h's session's open point of hour, the home's
+ * or (share) the share's, in out; hour 0 the latest, through open/.
+ */
 static void
-in_session_at(const struct home *h, time_t hour, const char *name,
-    char *out, size_t len)
+in_session_at(const struct home *h, int share, time_t hour,
+    const char *name, char *out, size_t len)
 {
-	char	hr[POINTS_HOUR_LEN + 1];
+	char	hr[POINTS_HOUR_LEN + 1] = "open";
 
-	(void)points_hour(hour, hr);
-	(void)snprintf(out, len, "/proc/%d/root%s/%s/%s", (int)h->holder,
-	    SESSION_POINTS_ROOT, hr, name);
+	if (hour != 0)
+		(void)points_hour(hour, hr);
+	(void)snprintf(out, len, "/proc/%d/root%s%s/%s/%s", (int)h->holder,
+	    SESSION_POINTS_ROOT, share ? "/share" : "", hr, name);
 }
 
 /* 1 when name in h's session's open point of hour reads as text. */
 static int
-reads_at(const struct home *h, time_t hour, const char *name,
+reads_at(const struct home *h, int share, time_t hour, const char *name,
     const char *text)
 {
 	char	p[PATH_MAX], b[64];
 	ssize_t	n;
 	int	fd;
 
-	in_session_at(h, hour, name, p, sizeof(p));
+	in_session_at(h, share, hour, name, p, sizeof(p));
 	if ((fd = open(p, O_RDONLY | O_CLOEXEC)) < 0)
 		return (0);
 	n = read(fd, b, sizeof(b) - 1);
@@ -374,11 +394,11 @@ reads_at(const struct home *h, time_t hour, const char *name,
 
 /* 1 when h's session has an open point of hour: its directory there. */
 static int
-open_at(const struct home *h, time_t hour)
+open_at(const struct home *h, int share, time_t hour)
 {
 	char	p[PATH_MAX];
 
-	in_session_at(h, hour, "", p, sizeof(p));
+	in_session_at(h, share, hour, "", p, sizeof(p));
 	p[strlen(p) - 1] = '\0';
 	return (access(p, F_OK) == 0);
 }
@@ -436,13 +456,20 @@ both_points(struct tt *t, const void *arg)
 	const time_t			*hour = arg;
 	int				i;
 
-	for (i = 0; i < 2; i++) {
-		tt_status(t, homes[i].session, &s);
+	for (i = 0; i < 3; i++) {
+		/* The share's end: in a's view of it. */
+		tt_status(t, i < 2 ? homes[i].session : "a", i == 2, &s);
 		if (!point_there(&homes[i], *hour) || s.last == 0)
 			return (0);
 	}
 	return (1);
 }
+
+/* A request's session and image: the home's (share 0) or the share's. */
+struct view {
+	const char	*session;
+	int		 share;
+};
 
 /* An open, close or look of a session ended, its word in TM_STATUS. */
 static int
@@ -450,7 +477,7 @@ open_ended(struct tt *t, const void *arg)
 {
 	static struct helper_tm_status	s;
 
-	tt_status(t, arg, &s);
+	tt_status(t, arg, 0, &s);
 	return (s.open != HELPER_TM_OPEN_RUNNING);
 }
 
@@ -458,30 +485,40 @@ static int
 look_ended(struct tt *t, const void *arg)
 {
 	static struct helper_tm_status	s;
+	const struct view		*v = arg;
 
-	tt_status(t, arg, &s);
+	tt_status(t, v->session, v->share, &s);
 	return (s.look != HELPER_TM_OPEN_RUNNING);
 }
 
-/* h's point of hour opened, or closed (hour 0), and its end.  0, or -1. */
+/*
+ * Session's point of hour opened, of its home or (share) the share, or
+ * the latest closed (hour 0), and its end.  0, or -1.
+ */
 static int
-point_open(struct tt *t, const struct home *h, time_t hour)
+image_open(struct tt *t, const char *session, int share, time_t hour)
 {
 	static struct helper_tm_status	s;
 	const char			*why = NULL;
 	char				 pass[8] = "";
 
-	if (tt_set(t, h->session, hour != 0 ? HELPER_TM_OPEN : HELPER_TM_CLOSE,
-	    0, 0, hour, "", pass, &why) != 0) {
-		printf("    %s: %s\n", h->session, why != NULL ? why : "?");
+	if (tt_set(t, session, share, hour != 0 ? HELPER_TM_OPEN :
+	    HELPER_TM_CLOSE, 0, 0, hour, "", pass, &why) != 0) {
+		printf("    %s: %s\n", session, why != NULL ? why : "?");
 		return (-1);
 	}
-	if (drive(t, open_ended, h->session) != 0)
+	if (drive(t, open_ended, session) != 0)
 		return (-1);
-	tt_status(t, h->session, &s);
+	tt_status(t, session, share, &s);
 	if (s.open != HELPER_TM_OPEN_DONE)
-		printf("    %s: %s\n", h->session, s.open_why);
+		printf("    %s: %s\n", session, s.open_why);
 	return (s.open == HELPER_TM_OPEN_DONE ? 0 : -1);
+}
+
+static int
+point_open(struct tt *t, const struct home *h, time_t hour)
+{
+	return (image_open(t, h->session, 0, hour));
 }
 
 /* One pass of the loop. */
@@ -499,14 +536,14 @@ once(struct tt *t, const void *arg)
  * answer.
  */
 static int
-page_of(struct tt *t, const char *session, const char *path,
+page_of(struct tt *t, const char *session, int share, const char *path,
     struct helper_tm_rows *r, int *asked, const char **why)
 {
 	int	i, rc = 1;
 
 	*why = NULL;
 	for (i = 0; i < WAIT_MS / 10 && rc == 1; i++) {
-		rc = tt_list(t, session, path, 0, r, why);
+		rc = tt_list(t, session, share, path, 0, r, why);
 		if (i == 0)
 			*asked = rc;
 		if (rc == 1) {
@@ -518,23 +555,23 @@ page_of(struct tt *t, const char *session, const char *path,
 }
 
 static int
-page(struct tt *t, const char *session, struct helper_tm_rows *r,
+page(struct tt *t, const char *session, int share, struct helper_tm_rows *r,
     int *asked)
 {
 	const char	*why;
 
-	return (page_of(t, session, "", r, asked, &why));
+	return (page_of(t, session, share, "", r, asked, &why));
 }
 
 /* A page of the session's open point has name. */
 static int
-page_has(struct tt *t, const char *session, const char *name)
+page_has(struct tt *t, const char *session, int share, const char *name)
 {
 	static struct helper_tm_rows	r;
 	uint32_t			i;
 	int				asked;
 
-	if (page(t, session, &r, &asked) != 0)
+	if (page(t, session, share, &r, &asked) != 0)
 		return (0);
 	for (i = 0; i < r.n; i++)
 		if (strcmp(r.row[i].name, name) == 0)
@@ -544,16 +581,17 @@ page_has(struct tt *t, const char *session, const char *name)
 
 /* The versions of path a look of session finds; -1 refused. */
 static int
-look(struct tt *t, const char *session, const char *path)
+look(struct tt *t, const char *session, int share, const char *path)
 {
 	static struct helper_tm_status	s;
+	struct view			 v = { session, share };
 	const char			*why = NULL;
 	char				 pass[8] = "";
 
-	if (tt_set(t, session, HELPER_TM_LOOK, 0, 0, 0, path, pass, &why) != 0 ||
-	    drive(t, look_ended, session) != 0)
+	if (tt_set(t, session, share, HELPER_TM_LOOK, 0, 0, 0, path, pass,
+	    &why) != 0 || drive(t, look_ended, &v) != 0)
 		return (-1);
-	tt_status(t, session, &s);
+	tt_status(t, session, share, &s);
 	return (s.look == HELPER_TM_OPEN_DONE ? (int)s.nversions : -1);
 }
 
@@ -562,7 +600,7 @@ gone(struct tt *t, const void *arg)
 {
 	static struct helper_tm_status	s;
 
-	tt_status(t, arg, &s);
+	tt_status(t, arg, 0, &s);
 	return (s.npoints == 0);
 }
 
@@ -647,6 +685,7 @@ suite(int argc, char **argv)
 	static struct helper_tm_status	s;
 	struct tt_host			host = fh;
 	struct home			*a = &homes[0], *b = &homes[1];
+	struct home			*sh = &homes[2];
 	struct tt			*t = NULL;
 	struct stat			st;
 	const char			*why = NULL;
@@ -696,15 +735,17 @@ suite(int argc, char **argv)
 		goto clean;
 	}
 	store_on = 1;
-	if (home_up(a) != 0 || home_up(b) != 0) {
+	if (home_up(a) != 0 || home_up(b) != 0 || home_up(sh) != 0) {
 		tally_skip_note(RIG_ASSERTS, "no dm-crypt target");
 		goto clean;
 	}
 	fh_store = store;
 	host.home_key = host_key;
 	host.session_ns = host_ns;
-	if ((t = tt_new(&host, 1)) == NULL || home_add(t, a, 0) != 0 ||
-	    home_add(t, b, 1) != 0) {
+	if ((t = tt_new(&host, 1)) == NULL ||
+	    home_add(t, a, 0, RIG_SHARE_GID) != 0 ||
+	    home_add(t, b, 1, 0) != 0 ||
+	    home_add(t, sh, TT_SHARE_SLOT, 0) != 0) {
 		tally_check(0, "rig: the homes in libtt");
 		goto clean;
 	}
@@ -716,6 +757,18 @@ suite(int argc, char **argv)
 	    "old b") ==
 	    0 && point_seed(a, prev) == 0 && point_seed(b, prev) == 0,
 	    "rig: each home's point of the hour before");
+	/*
+	 * The share: another user's files, one public, one the share's
+	 * group's, one closed, one in a closed directory; a point before.
+	 */
+	tally_check(put_owned(sh, "pub.txt", "p", RIG_UID + 1, 0644) == 0 &&
+	    put_group(sh, "team.txt", "t", RIG_UID + 1, RIG_SHARE_GID,
+	    0640) == 0 &&
+	    put_owned(sh, "closed.txt", "c", RIG_UID + 1, 0640) == 0 &&
+	    put_owned(sh, "theirs", NULL, RIG_UID + 1, 0700) == 0 &&
+	    put_owned(sh, "theirs/secret", "s", RIG_UID + 1, 0600) == 0 &&
+	    point_seed(sh, prev) == 0,
+	    "rig: the share's files, another user's; its point before");
 	tally_check(put(a, "plan.txt", "new a") == 0 && put(a, "only-a",
 	    "a") == 0 &&
 	    put(b, "plan.txt", "new b") == 0 && put(b, "only-b", "b") == 0,
@@ -727,18 +780,17 @@ suite(int argc, char **argv)
 	    "rig: a's own file, another user's directory");
 
 	tally_check(drive(t, both_points, &hour) == 0,
-	    "each home took its hour's "
-	    "point");
+	    "each home took its hour's point, the share too");
 	point_path(a, hour, p, sizeof(p));
 	tally_check((fd = open(p, O_RDONLY | O_CLOEXEC)) >= 0 &&
 	    fstat(fd, &st) == 0 && (un = points_unshared(fd)) >= 0 &&
 	    un < st.st_size / 2, "a's point: reflinked, the home's blocks");
 	if (fd >= 0)
 		(void)close(fd);
-	tt_status(t, "a", &s);
+	tt_status(t, "a", 0, &s);
 	tally_check(s.npoints == 2 && s.last != 0,
 	    "a: two points, its end said");
-	tt_status(t, "b", &s);
+	tt_status(t, "b", 0, &s);
 	tally_check(s.npoints == 2 && s.last != 0,
 	    "b: two points, its end said");
 
@@ -765,14 +817,15 @@ suite(int argc, char **argv)
 	tally_check(reads(a, "plan.txt", "new a"),
 	    "a's session still reads its "
 	    "own");
-	tally_check(page_has(t, "a", "only-a") && !page_has(t, "a", "only-b") &&
-	    page_has(t, "b", "plan.txt") && !page_has(t, "b", "only-a"),
+	tally_check(page_has(t, "a", 0, "only-a") &&
+	    !page_has(t, "a", 0, "only-b") &&
+	    page_has(t, "b", 0, "plan.txt") && !page_has(t, "b", 0, "only-a"),
 	    "a page: each session's own");
 	{
 		static struct helper_tm_rows	r;
 		int				asked = 0, rc;
 
-		rc = page(t, "a", &r, &asked);
+		rc = page(t, "a", 0, &r, &asked);
 		tally_check(asked == 1 && rc == 0 && r.n > 0,
 		    "a page: its ask answered at once, being read, the loop "
 		    "on; the page a pass later");
@@ -788,16 +841,71 @@ suite(int argc, char **argv)
 		const char			*w = NULL;
 		int				asked;
 
-		tally_check(page_has(t, "a", "private") && page_of(t, "a",
+		tally_check(page_has(t, "a", 0, "private") && page_of(t, "a", 0,
 		    "private", &r, &asked, &w) == -1 && w != NULL &&
 		    strcmp(w, "no such directory in the point") == 0,
 		    "a page of another user's directory: refused as the user");
-		tally_check(look(t, "a", "private/secret") == 0 &&
-		    look(t, "a", "mine") == 1, "a look at another user's file: "
+		tally_check(look(t, "a", 0, "private/secret") == 0 &&
+		    look(t, "a", 0, "mine") == 1,
+		    "a look at another user's file: "
 		    "in no point; the user's own: its version");
 	}
+	/*
+	 * The share: its points the world's, opened, browsed
+	 * and looked in through a, in its group, as a's user, beside a's
+	 * own; b, not in the group, has none of it.
+	 */
+	tt_status(t, "a", 1, &s);
+	tally_check(s.home == 1 && s.share_there && s.npoints == 2 &&
+	    s.nopened == 0 && s.open_hour == 0,
+	    "a's view of the share: its two points, none open");
+	tt_status(t, "b", 1, &s);
+	tally_check(s.home == 0 && !s.share_there && image_open(t, "b", 1,
+	    hour) != 0, "b, not in the share's group: no view, no open");
+	tally_check(image_open(t, "a", 1, hour) == 0 &&
+	    reads_at(a, 1, hour, "pub.txt", "p") &&
+	    reads_at(a, 1, 0, "pub.txt", "p") &&
+	    reads(a, "plan.txt", "new a") && !here(a, "pub.txt"),
+	    "the share's point open in a's session at /points/share/<hour>, "
+	    "its open/ too; a's own point kept at /points/open");
+	tt_status(t, "a", 0, &s);
+	tally_check(s.nopened == 1 && s.open_hour == (int64_t)hour &&
+	    (tt_status(t, "a", 1, &s), s.nopened == 1 &&
+	    s.open_hour == (int64_t)hour), "each view counts its own open");
+	{
+		static struct helper_tm_rows	r;
+		const char			*w = NULL;
+		int				asked;
+
+		tally_check(page_has(t, "a", 1, "theirs") &&
+		    page_has(t, "a", 1, "team.txt") &&
+		    !page_has(t, "a", 0, "team.txt") &&
+		    page_of(t, "a", 1, "theirs", &r, &asked, &w) == -1,
+		    "the share's page as a's user: another's closed "
+		    "directory named, not paged; the home's page its own");
+	}
+	/*
+	 * A look is a stat: a closed file in a directory the user may
+	 * search has its size and times told, as ls -l tells them, its
+	 * bytes not; a file in a closed directory is in no point.
+	 */
+	tally_check(look(t, "a", 1, "team.txt") == 1 &&
+	    look(t, "a", 1, "pub.txt") == 1 &&
+	    look(t, "a", 1, "closed.txt") == 1 &&
+	    look(t, "a", 1, "theirs/secret") == 0,
+	    "a look in the share as a's user: the group's file found "
+	    "through the share's group, one in a closed directory in no "
+	    "point");
+	tally_check(tt_set(t, "a", 1, HELPER_TM_DELETE, 2, 0, 0, "", pass,
+	    &why) == -1 && strstr(why, "the world's") != NULL &&
+	    point_there(sh, hour) && point_there(sh, prev),
+	    "the share's points: not deleted from a session");
+	tally_check(image_open(t, "a", 1, 0) == 0 && !open_at(a, 1, hour) &&
+	    !reads_at(a, 1, 0, "pub.txt", "p") && reads(a, "plan.txt", "new a"),
+	    "the share's point closed, its open/ gone; a's own kept");
+
 	/* A look, each home's points alone. */
-	tally_check(look(t, "a", "plan.txt") == 2,
+	tally_check(look(t, "a", 0, "plan.txt") == 2,
 	    "a's look: its two versions");
 	/*
 	 * A child killed between its map and its answer leaves its point
@@ -805,7 +913,7 @@ suite(int argc, char **argv)
 	 * open in a's and b's sessions kept.
 	 */
 	stray_up(&stray);
-	tally_check(look(t, "b", "only-b") == 1,
+	tally_check(look(t, "b", 0, "only-b") == 1,
 	    "b's look: one version, its own");
 	tally_check(stray.name[0] != '\0' && !mapped(&stray) &&
 	    reads(a, "plan.txt", "new a") && reads(b, "plan.txt", "old b"),
@@ -822,16 +930,17 @@ suite(int argc, char **argv)
 	(void)points_hour(hour, opened + strlen(opened));
 	tally_check(access(opened, F_OK) == 0 && point_open(t, a, prev) == 0 &&
 	    reads(a, "plan.txt", "old a") && !here(a, "only-a") &&
-	    reads_at(a, prev, "plan.txt", "old a") &&
-	    reads_at(a, hour, "plan.txt", "new a") && access(opened, F_OK) == 0,
+	    reads_at(a, 0, prev, "plan.txt", "old a") &&
+	    reads_at(a, 0, hour, "plan.txt", "new a") &&
+	    access(opened, F_OK) == 0,
 	    "a's point of the hour before beside the first: each at its "
 	    "hour's path, open/ the latest, both mapped");
-	tt_status(t, "a", &s);
+	tt_status(t, "a", 0, &s);
 	tally_check(s.nopened == 2 && s.open_hour == (int64_t)prev &&
 	    point_open(t, a, hour) == 0 && reads(a, "plan.txt", "new a") &&
 	    s.nopened == 2, "the status names both; the first opened again "
 	    "is the latest, open/ moved");
-	tt_status(t, "a", &s);
+	tt_status(t, "a", 0, &s);
 	tally_check(s.nopened == 2 && s.open_hour == (int64_t)hour,
 	    "two open, the latest said");
 	/*
@@ -845,51 +954,54 @@ suite(int argc, char **argv)
 	    point_seed(a, prev - 2 * 3600) == 0 &&
 	    point_seed(a, prev - 3 * 3600) == 0 &&
 	    point_open(t, a, prev - 3600) == 0 &&
-	    point_open(t, a, prev - 2 * 3600) == 0 && open_at(a, prev) &&
+	    point_open(t, a, prev - 2 * 3600) == 0 && open_at(a, 0, prev) &&
 	    access(opened, F_OK) == 0 &&
-	    point_open(t, a, prev - 3 * 3600) == 0 && !open_at(a, prev) &&
-	    access(opened, F_OK) != 0 && open_at(a, hour) &&
+	    point_open(t, a, prev - 3 * 3600) == 0 && !open_at(a, 0, prev) &&
+	    access(opened, F_OK) != 0 && open_at(a, 0, hour) &&
 	    reads(a, "plan.txt", "new a"), "a fifth point open: the one open "
 	    "longest, prev, closed and unmapped; four stay, hour among them");
-	tt_status(t, "a", &s);
+	tt_status(t, "a", 0, &s);
 	tally_check(s.nopened == 4 && s.open_hour == (int64_t)(prev - 3 *
 	    3600), "four open, the latest the fifth");
 
 	/* A close takes the latest, open/ the newest left; then all. */
-	tally_check(point_open(t, a, 0) == 0 && !open_at(a, prev - 3 * 3600) &&
-	    open_at(a, prev - 2 * 3600) && reads(a, "plan.txt", "new a"),
+	tally_check(point_open(t, a, 0) == 0 &&
+	    !open_at(a, 0, prev - 3 * 3600) &&
+	    open_at(a, 0, prev - 2 * 3600) && reads(a, "plan.txt", "new a"),
 	    "a's latest closed, open/ the newest left");
 	tally_check(point_open(t, a, 0) == 0 && point_open(t, a, 0) == 0 &&
 	    point_open(t, a, 0) == 0 && !here(a, "plan.txt") &&
-	    !open_at(a, hour), "a's points all closed");
+	    !open_at(a, 0, hour), "a's points all closed");
 	tally_check(reads(b, "plan.txt", "old b"), "b's kept");
 	tally_check(point_open(t, b, 0) == 0 && !here(b, "plan.txt"),
 	    "b closed");
 
 	/* A delete of a's points, b's kept. */
-	tally_check(tt_set(t, "a", HELPER_TM_DELETE, 5, 0, 0, "", pass,
+	tally_check(tt_set(t, "a", 0, HELPER_TM_DELETE, 5, 0, 0, "", pass,
 	    &why) == 0 &&
 	    drive(t, gone, "a") == 0 && !point_there(a, hour) &&
 	    !point_there(a, prev), "a's points deleted");
-	tally_check(point_there(b, hour) && point_there(b, prev),
-	    "b's points kept");
-	tt_status(t, "a", &s);
+	tally_check(point_there(b, hour) && point_there(b, prev) &&
+	    point_there(sh, hour) && point_there(sh, prev),
+	    "b's points kept, the share's too");
+	tt_status(t, "a", 0, &s);
 	tally_check(s.look == HELPER_TM_OPEN_NONE && s.nversions == 0,
 	    "a's look, of points gone: ended, no versions");
-	tt_status(t, "b", &s);
+	tt_status(t, "b", 0, &s);
 	tally_check(s.look == HELPER_TM_OPEN_DONE && s.nversions == 1,
 	    "b's look, its points kept: kept");
 
 clean:
 	if (t != NULL)
 		tt_stop(t);
-	for (i = 0; i < 2; i++)
-		home_down(t, &homes[i], i);
+	for (i = 0; i < 3; i++)
+		home_down(t, &homes[i], slots[i]);
 	if (t != NULL)
 		tt_free(t);
 	if (store_on) {
 		(void)unlink(a->img);
 		(void)unlink(b->img);
+		(void)unlink(sh->img);
 		(void)umount(store);
 	}
 	if (lfd >= 0) {

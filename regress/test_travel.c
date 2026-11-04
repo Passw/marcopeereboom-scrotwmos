@@ -62,7 +62,9 @@
  *             page refused), v looks for its first row's versions (the
  *             one point: one version), MOD+Shift+F5 copies its
  *             travel.log into the home, c closes it: the copy is the
- *             home's travel.log before that boot's press
+ *             home's travel.log before that boot's press; then s, the
+ *             share's point of the hour opened at /points/share/open
+ *             and closed
  *   f11 place boot 13, rescue, a blank XFS disk in, no place in its
  *             record: F11's p, the disk, Enter, the password: the place
  *             made, the hour's point copied to it whole, and read back
@@ -1919,7 +1921,10 @@ main(int argc, char *argv[])
 	    "deleted in F11: every point goes",
 	    "monitor: points: on, set in F11", NULL }, (const char *[]){
 	    "monitor: points: a point taken (ab)", "F11 refused", NULL });
-	/* f11 open: the hour's point opened in the session, read, closed. */
+	/*
+	 * f11 open: the hour's point opened in the session, read, closed;
+	 * then s, the share's point of the hour opened and closed the same.
+	 */
 	boot(12, WORLD, pass1, "session ab: launched", 0, (const char *[]){
 	    "--until", "session vm3: launched", "--key", "meta_l shift f6",
 	    "--until", F6_SPAWNED, "--until", "monitor: place: copied",
@@ -1930,14 +1935,22 @@ main(int argc, char *argv[])
 	    "--key", "esc", "--key", "esc",
 	    "--key", "meta_l shift f5",
 	    "--until", F5_SPAWNED, "--key", "meta_l f11", "--key", "c",
-	    "--until", "monitor: points: the point closed", "--key", "esc",
-	    "--powerdown", NULL }, (const char *[]){
+	    "--until", "monitor: points: the point closed",
+	    "--key", "s", "--key", "ret", "--until",
+	    "monitor: points: a point of the share opened in its session",
+	    "--key", "c",
+	    "--until", "monitor: points: the share's point closed",
+	    "--key", "esc", "--powerdown", NULL }, (const char *[]){
 	    "monitor: points: on, set in F11",
-	    "monitor: points: a point taken",
+	    "monitor: points: a point taken (ab)",
+	    "monitor: points: a point taken (share)",
 	    "monitor: place: copied, whole",
 	    "monitor: points: a point opened in its session",
 	    "monitor: points: a look done: 1 version",
-	    "monitor: points: the point closed", NULL }, (const char *[]){
+	    "monitor: points: the point closed",
+	    "monitor: points: a point of the share opened in its session",
+	    "monitor: points: the share's point closed", NULL },
+	    (const char *[]){
 	    "the copy child died", "a scrub is due",
 	    "its base read back whole first", "F11 refused",
 	    "panel 11: the point's directory", "monitor: points: the look:",

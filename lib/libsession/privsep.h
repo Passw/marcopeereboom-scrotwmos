@@ -283,41 +283,47 @@ int	privsep_fw_status(struct helper_fw_status *);
 /* The GPUs for F9, GPU_STATUS (helper.h), checked; 0 or -1. */
 struct helper_gpu_status;
 int	privsep_gpu_status(struct helper_gpu_status *);
-/* F11's state of session's home, TM_STATUS (helper.h), checked; 0 or -1. */
+/*
+ * F11's state of session's home, or share 1 of the world's share through
+ * the session (so in every call below), TM_STATUS (helper.h), checked;
+ * 0 or -1.
+ */
 struct helper_tm_status;
-int	privsep_tm_status(const char *session, struct helper_tm_status *);
+int	privsep_tm_status(const char *session, int share,
+	    struct helper_tm_status *);
 /*
  * TM_SET for session: its points on, off or deleted (HELPER_TM_*, count
  * DELETE's).  0, or -1 with the monitor's reason in err.
  */
-int	privsep_tm_set(const char *session, uint32_t mode, uint32_t count,
-	    char *err, size_t errlen);
+int	privsep_tm_set(const char *session, int share, uint32_t mode,
+	    uint32_t count, char *err, size_t errlen);
 /*
  * TM_SET's PLACE: the USB disk dev made session's place under pass.  0
  * the job started, its end in TM_STATUS; or -1 with the reason in err.
  */
-int	privsep_tm_place(const char *session, uint64_t dev, const char *pass,
-	    char *err, size_t errlen);
+int	privsep_tm_place(const char *session, int share, uint64_t dev,
+	    const char *pass, char *err, size_t errlen);
 /*
  * TM_SET's OPEN, session's point of hour at /points/open in it, or its
  * CLOSE (hour 0).  0 the child started, its end in TM_STATUS; or -1 with
  * the reason in err.
  */
-int	privsep_tm_point(const char *session, uint32_t mode, time_t hour,
-	    char *err, size_t errlen);
+int	privsep_tm_point(const char *session, int share, uint32_t mode,
+	    time_t hour, char *err, size_t errlen);
 /*
  * TM_SET's LOOK: path's versions in every one of session's points.  0
  * the child started, its end in TM_STATUS; or -1 with the reason in err.
  */
-int	privsep_tm_look(const char *session, const char *path, char *err,
-	    size_t errlen);
+int	privsep_tm_look(const char *session, int share, const char *path,
+	    char *err, size_t errlen);
 /*
  * TM_LIST: a page of path beneath session's open point from row off,
  * into *rows, checked.  0, or -1 with the reason in err.
  */
 struct helper_tm_rows;
-int	privsep_tm_list(const char *session, const char *path, uint32_t off,
-	    struct helper_tm_rows *rows, char *err, size_t errlen);
+int	privsep_tm_list(const char *session, int share, const char *path,
+	    uint32_t off, struct helper_tm_rows *rows, char *err,
+	    size_t errlen);
 /*
  * SETTINGS: F12's, HELPER_SETTINGS_GET or _SET (*s sent).  0 with *s the
  * record's, or -1 with the monitor's reason in err.

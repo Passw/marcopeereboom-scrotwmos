@@ -1507,7 +1507,7 @@ test_tm(void)
 		}
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
-		rv = privsep_tm_status("marco", &s);
+		rv = privsep_tm_status("marco", 0, &s);
 		privsep_monitor_fd = -1;
 		(void)close(sv[0]);
 		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
@@ -1542,7 +1542,7 @@ test_tm(void)
 			    fake_readn(sv[1], &b, sizeof(b)) != 0 ||
 			    !tm_named(b.session, "marco") ||
 			    b.mode != HELPER_TM_DELETE || b.count != 31 ||
-			    b.zero != 0 || b.dev != 0 || b.passlen != 0)
+			    b.share != 0 || b.dev != 0 || b.passlen != 0)
 				_exit(1);
 			memset(&resp, 0, sizeof(resp));
 			resp.magic = HELPER_MAGIC_RESP;
@@ -1557,7 +1557,7 @@ test_tm(void)
 		}
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
-		rv = privsep_tm_set("marco", HELPER_TM_DELETE, 31, err,
+		rv = privsep_tm_set("marco", 0, HELPER_TM_DELETE, 31, err,
 		    sizeof(err));
 		privsep_monitor_fd = -1;
 		(void)close(sv[0]);
@@ -1585,7 +1585,7 @@ test_tm(void)
 		    !tm_named(b.session, "marco") ||
 		    b.mode != HELPER_TM_PLACE || b.count != 0 ||
 		    b.dev != 0x810 || b.passlen != 6 ||
-		    memcmp(b.pass, "hunter", 6) != 0 || b.zero != 0)
+		    memcmp(b.pass, "hunter", 6) != 0 || b.share != 0)
 			_exit(1);
 		for (k = 6; k < sizeof(b.pass); k++)
 			if (b.pass[k] != '\0')
@@ -1599,14 +1599,14 @@ test_tm(void)
 	}
 	(void)close(sv[1]);
 	privsep_monitor_fd = sv[0];
-	rv = privsep_tm_place("marco", 0x810, "hunter", err, sizeof(err));
+	rv = privsep_tm_place("marco", 0, 0x810, "hunter", err, sizeof(err));
 	privsep_monitor_fd = -1;
 	(void)close(sv[0]);
 	while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
 		;
 	ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0 && rv == 0,
 	    "TM_SET PLACE: the disk and the password, zeros after it");
-	ASSERT(privsep_tm_place("marco", 0x810, "", err, sizeof(err)) == -1,
+	ASSERT(privsep_tm_place("marco", 0, 0x810, "", err, sizeof(err)) == -1,
 	    "TM_SET PLACE: no password, not sent");
 	/* OPEN: its hour; CLOSE: none. */
 	for (i = 0; i < 2; i++) {
@@ -1620,7 +1620,7 @@ test_tm(void)
 			    !tm_named(b.session, "marco") ||
 			    b.mode != (i ? HELPER_TM_CLOSE : HELPER_TM_OPEN) ||
 			    b.hour != (i ? 0 : 1792900800) || b.count != 0 ||
-			    b.dev != 0 || b.passlen != 0 || b.zero != 0)
+			    b.dev != 0 || b.passlen != 0 || b.share != 0)
 				_exit(1);
 			memset(&resp, 0, sizeof(resp));
 			resp.magic = HELPER_MAGIC_RESP;
@@ -1632,7 +1632,7 @@ test_tm(void)
 		}
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
-		rv = privsep_tm_point("marco", i ? HELPER_TM_CLOSE :
+		rv = privsep_tm_point("marco", 0, i ? HELPER_TM_CLOSE :
 		    HELPER_TM_OPEN, 1792900800, err, sizeof(err));
 		privsep_monitor_fd = -1;
 		(void)close(sv[0]);
@@ -1653,7 +1653,8 @@ test_tm(void)
 		    fake_readn(sv[1], &b, sizeof(b)) != 0 ||
 		    !tm_named(b.session, "marco") || b.mode != HELPER_TM_LOOK ||
 		    strcmp(b.path, "Documents/plan.txt") != 0 || b.hour != 0 ||
-		    b.count != 0 || b.dev != 0 || b.passlen != 0)
+		    b.count != 0 || b.dev != 0 || b.passlen != 0 ||
+		    b.share != 1)
 			_exit(1);
 		for (k = strlen(b.path); k < sizeof(b.path); k++)
 			if (b.path[k] != '\0')
@@ -1667,22 +1668,23 @@ test_tm(void)
 	}
 	(void)close(sv[1]);
 	privsep_monitor_fd = sv[0];
-	rv = privsep_tm_look("marco", "Documents/plan.txt", err, sizeof(err));
+	rv = privsep_tm_look("marco", 1, "Documents/plan.txt", err,
+	    sizeof(err));
 	privsep_monitor_fd = -1;
 	(void)close(sv[0]);
 	while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
 		;
 	ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0 && rv == 0,
-	    "TM_SET LOOK: its path, zeros after it");
+	    "TM_SET LOOK: its path, zeros after it; the share's flag");
 	/* A session's name past the field: refused, nothing sent. */
 	memset(lng, 'a', sizeof(lng) - 1);
 	lng[sizeof(lng) - 1] = '\0';
 	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
 		ASSERT(0, "socketpair");
 	privsep_monitor_fd = sv[0];
-	rv = privsep_tm_status(lng, &s);
-	ASSERT(rv == -1 && privsep_tm_set(lng, HELPER_TM_ON, 0, err,
-	    sizeof(err)) == -1 && privsep_tm_place(lng, 0x810, "hunter", err,
+	rv = privsep_tm_status(lng, 0, &s);
+	ASSERT(rv == -1 && privsep_tm_set(lng, 0, HELPER_TM_ON, 0, err,
+	    sizeof(err)) == -1 && privsep_tm_place(lng, 0, 0x810, "hunter", err,
 	    sizeof(err)) == -1 && recv(sv[1], &cmd, sizeof(cmd),
 	    MSG_DONTWAIT) <= 0, "TM_*: a session's name too long, not sent");
 	ASSERT_STR(err, "the session's name is too long",
@@ -1690,7 +1692,8 @@ test_tm(void)
 	(void)close(sv[0]);
 	(void)close(sv[1]);
 	privsep_monitor_fd = -1;
-	ASSERT(privsep_tm_status("marco", &s) == -1 && privsep_tm_set("marco",
+	ASSERT(privsep_tm_status("marco", 0, &s) == -1 &&
+	    privsep_tm_set("marco", 0,
 	    HELPER_TM_ON, 0, err, sizeof(err)) == -1,
 	    "no monitor: -1 and nothing");
 	PASS("test_tm");
@@ -1727,7 +1730,8 @@ test_tm_list(void)
 			    cmd.version != HELPER_VERSION ||
 			    fake_readn(sv[1], &b, sizeof(b)) != 0 ||
 			    !tm_named(b.session, "marco") || b.off != 32 ||
-			    b.zero != 0 || strcmp(b.path, "Documents/old") != 0)
+			    b.share != 0 ||
+			    strcmp(b.path, "Documents/old") != 0)
 				_exit(1);
 			for (k = strlen(b.path); k < sizeof(b.path); k++)
 				if (b.path[k] != '\0')
@@ -1767,7 +1771,7 @@ test_tm_list(void)
 		}
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
-		rv = privsep_tm_list("marco", "Documents/old", 32, &r, err,
+		rv = privsep_tm_list("marco", 0, "Documents/old", 32, &r, err,
 		    sizeof(err));
 		privsep_monitor_fd = -1;
 		(void)close(sv[0]);
@@ -1795,7 +1799,7 @@ test_tm_list(void)
 	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
 		ASSERT(0, "socketpair");
 	privsep_monitor_fd = sv[0];
-	rv = privsep_tm_list("marco", lng, 0, &r, err, sizeof(err));
+	rv = privsep_tm_list("marco", 0, lng, 0, &r, err, sizeof(err));
 	z = recv(sv[1], &cmd, sizeof(cmd), MSG_DONTWAIT) <= 0;
 	privsep_monitor_fd = -1;
 	(void)close(sv[0]);
@@ -1864,7 +1868,7 @@ test_tm_set_refused(void)
 		}
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
-		rv = privsep_tm_set("marco", HELPER_TM_OFF, 0, err,
+		rv = privsep_tm_set("marco", 0, HELPER_TM_OFF, 0, err,
 		    sizeof(err));
 		privsep_monitor_fd = -1;
 		(void)close(sv[0]);
@@ -1881,7 +1885,7 @@ test_tm_set_refused(void)
 	memset(pass, 'p', sizeof(pass) - 1);
 	pass[sizeof(pass) - 1] = '\0';
 	privsep_monitor_fd = sv[0];
-	rv = privsep_tm_place("marco", 0x810, pass, err, sizeof(err));
+	rv = privsep_tm_place("marco", 0, 0x810, pass, err, sizeof(err));
 	privsep_monitor_fd = -1;
 	(void)close(sv[0]);
 	n = recv(sv[1], &cmd, sizeof(cmd), MSG_DONTWAIT);

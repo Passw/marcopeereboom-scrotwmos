@@ -72,7 +72,9 @@ struct tt_host {
 	 */
 	int			(*adopt)(void *, int dfd, const char *dir,
 				    const char *label);
-	int			(*home_key)(void *, uint8_t *, size_t);
+	/* The key of image, a session's home's or TT_SHARE's. */
+	int			(*home_key)(void *, const char *image,
+				    uint8_t *, size_t);
 	int			(*screen_hash)(void *, uint8_t *, size_t);
 	int			(*screen_check)(void *, const char *pass,
 				    int *throttled);
@@ -119,6 +121,16 @@ struct tt_dev {
 };
 
 #define TT_HOMES	32	/* MONITOR_MAX_SESSIONS */
+/*
+ * The world's share, an image libtt owns as a home, in the slot past the
+ * sessions' and under the share's group's name, which no session has
+ * (SESSION_SHARE_GROUP, refused as a session's name): its points are the
+ * world's, asked for through any session in that group, share 1 in the
+ * calls below, read as that session's user.
+ */
+#define TT_SHARE	"share"
+#define TT_SHARE_SLOT	TT_HOMES
+#define TT_IMAGES	(TT_HOMES + 1)
 
 /*
  * libtt's state: every home and the box's one job slot; the caller's.
@@ -140,13 +152,19 @@ void		 tt_stop(struct tt *);
 /* The clients' requests, each for one session's home. */
 void		 tt_place_status(struct tt *, const char *session,
 		    struct helper_disk_place *);
-void		 tt_status(struct tt *, const char *session,
+/*
+ * The clients' requests, each for one session's home, or, share 1, for
+ * the world's share through that session: its points and copies the
+ * share's, the reads and the open points the session's.
+ */
+void		 tt_status(struct tt *, const char *session, int share,
 		    struct helper_tm_status *);
 /* A page of the open point: 0 in it, 1 being read (ask again), -1 why. */
-int		 tt_list(struct tt *, const char *session, const char *path,
-		    uint32_t off, struct helper_tm_rows *, const char **why);
-int		 tt_set(struct tt *, const char *session, uint32_t mode,
-		    uint32_t count, uint64_t dev, time_t hour, const char *path,
-		    char *pass, const char **why);
+int		 tt_list(struct tt *, const char *session, int share,
+		    const char *path, uint32_t off, struct helper_tm_rows *,
+		    const char **why);
+int		 tt_set(struct tt *, const char *session, int share,
+		    uint32_t mode, uint32_t count, uint64_t dev, time_t hour,
+		    const char *path, char *pass, const char **why);
 
 #endif /* LIBTT_TT_H */

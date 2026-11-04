@@ -157,6 +157,7 @@ void
 f11_reset(struct f11 *f)
 {
 	f->level = F11_TOP;
+	f->share = false;
 	f->sel = f->top = 0;
 	f->ask = 0;
 	f->msg[0] = '\0';
@@ -254,12 +255,24 @@ f11_keys(const struct f11 *f, char *raw, size_t len)
 		(void)snprintf(raw, len, "%sEsc back", s->ndisks > 0 ?
 		    "Up/Down select    Enter make this disk the backup place    " :
 		    "");
+	else if (f->share)
+		(void)snprintf(raw, len, "%s%ss my home    Esc close",
+		    s->npoints > 0 ? "Up/Down select    Enter open    " : "",
+		    s->open_hour != 0 ? "c close the point    " : "");
 	else
-		(void)snprintf(raw, len, "%s%so turn %s    %s%sEsc close",
+		(void)snprintf(raw, len, "%s%so turn %s    %s%s%sEsc close",
 		    s->npoints > 0 ? "Up/Down select    Enter open    " : "",
 		    s->open_hour != 0 ? "c close the point    " : "", s->on ?
 		    "off" : "on", s->npoints > 0 ? "d delete every point    " :
-		    "", s->place.kind == 0 ? "p make a backup place    " : "");
+		    "", s->place.kind == 0 ? "p make a backup place    " : "",
+		    s->share_there ? "s the share    " : "");
+}
+
+/* Where a point of the image opens: /points, or the share's below it. */
+static const char *
+f11_base(const struct f11 *f)
+{
+	return (f->share ? SESSION_POINTS_ROOT "/share" : SESSION_POINTS_ROOT);
 }
 
 /* Line 1: the session, and where in it F11 is. */
@@ -272,15 +285,16 @@ f11_title(const struct f11 *f, char *raw, size_t len)
 	if (f->level == F11_BROWSE)
 		(void)f11_clock(c, sizeof(c), f->hour, false);
 	if (f->level == F11_VERSIONS)
-		(void)snprintf(raw, len, "Session %s > versions of %s",
-		    f->session, f->look_path);
+		(void)snprintf(raw, len, "Session %s%s > versions of %s",
+		    f->session, f->share ? " > share" : "", f->look_path);
 	else if (f->level == F11_BROWSE)
-		(void)snprintf(raw, len, "Session %s > %s > %s%s", f->session, c,
-		    f->path, f->path[0] != '\0' ? "/" : "");
+		(void)snprintf(raw, len, "Session %s%s > %s > %s%s", f->session,
+		    f->share ? " > share" : "", c, f->path,
+		    f->path[0] != '\0' ? "/" : "");
 	else
 		(void)snprintf(raw, len, "Session %s%s", f->session[0] != '\0' ?
 		    f->session : "-", f->level == F11_PLACE ?
-		    " > make a backup place" : "");
+		    " > make a backup place" : f->share ? " > share" : "");
 }
 
 /* 1: hour's point is open in the session. */
@@ -318,12 +332,12 @@ f11_open(const struct f11 *f, time_t now, char *raw, size_t len)
 		if (s->nopened > 1)
 			(void)snprintf(more, sizeof(more), "; %u more open",
 			    s->nopened - 1);
-		(void)snprintf(raw, len, "  Open      %s at %s%s%s, %s/%s too%s"
-		    "    c closes it", f11_when(a, sizeof(a),
-		    (time_t)s->open_hour, now), SESSION_POINTS_OPEN,
+		(void)snprintf(raw, len, "  Open      %s at %s/open%s%s, %s/%s "
+		    "too%s    c closes it", f11_when(a, sizeof(a),
+		    (time_t)s->open_hour, now), f11_base(f),
 		    f->level == F11_VERSIONS ? "/" : "",
 		    f->level == F11_VERSIONS ? f->look_path : "",
-		    SESSION_POINTS_ROOT, h, more);
+		    f11_base(f), h, more);
 	}
 }
 
@@ -785,7 +799,10 @@ f11_line(const struct f11 *f, time_t now, int idx, char *raw, size_t len)
 		f11_space(f, raw, len);
 		return;
 	case 5:
-		if (s->place.kind == 0)
+		if (f->share)
+			(void)snprintf(raw, len, "  Backup    none        the "
+			    "share's points are on this box alone");
+		else if (s->place.kind == 0)
 			(void)snprintf(raw, len, "  Backup    none        p makes "
 			    "a USB disk the backup place");
 		else {
@@ -1067,6 +1084,15 @@ f11_press(struct f11 *f, xkb_keysym_t sym, const char *utf8,
 		    0;
 		return (F11_POINT);
 	}
+	/* s: the world's share's points, or back to the home's. */
+	if (sym == XKB_KEY_s && (f->share || s->share_there)) {
+		f->share = !f->share;
+		f->sel = f->top = 0;
+		f->msg[0] = '\0';
+		return (F11_SAMPLE);
+	}
+	if (f->share)	/* its switch, delete and place are no session's */
+		return (F11_NONE);
 	if (sym == XKB_KEY_o)
 		return (f11_ask(f, s->on ? HELPER_TM_OFF : HELPER_TM_ON, may,
 		    arg));

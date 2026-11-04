@@ -235,7 +235,7 @@ main(void)
 	/* So the clock's words are the same on every box. */
 	(void)setenv("TZ", "UTC", 1);
 	tzset();
-	tally_plan(13);
+	tally_plan(14);
 
 	/* width, words, rows: every state drawn. */
 	why[0] = '\0';
@@ -593,6 +593,42 @@ main(void)
 	tally_check(ok, "versions: v looks, \"looking\" as it goes; each "
 	    "version a row, its what, the Timeline; Left opens the one older, "
 	    "Enter browses the point open, Esc to the browse%s%s",
+	    ok ? "" : ": ", why);
+
+	/* share: s shows the world's share's points, a view of its own. */
+	world(true, 3, false, 0);
+	ok = !keys_say("s the share") && press(XKB_KEY_s) == F11_NONE;
+	f.st.share_there = 1;
+	ok = ok && keys_say("s the share") && press(XKB_KEY_s) == F11_SAMPLE &&
+	    f.share;
+	line(1, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "Session marco > share") == 0 &&
+	    keys_say("s my home") && !keys_say("o turn") &&
+	    !keys_say("p make") && !keys_say("d delete") &&
+	    press(XKB_KEY_o) == F11_NONE && press(XKB_KEY_d) == F11_NONE &&
+	    press(XKB_KEY_p) == F11_NONE;
+	ok = ok && screen("share", why, sizeof(why)) &&
+	    any_line("the share's points are on this box alone");
+	ok = ok && press(XKB_KEY_Return) == F11_POINT &&
+	    f.ask == HELPER_TM_OPEN && f.hour == (time_t)f.st.hours[0];
+	f11_answer(&f, HELPER_TM_OPEN, 0, "");
+	f.st.open_hour = f.st.opened[0] = f.st.hours[0];
+	f.st.nopened = 1;
+	f.st.open = HELPER_TM_OPEN_DONE;
+	ok = ok && f.level == F11_BROWSE;
+	line(1, raw, sizeof(raw));
+	ok = ok && strncmp(raw, "Session marco > share > ", 24) == 0 &&
+	    f11_back(&f) && f.level == F11_TOP;
+	line(6, raw, sizeof(raw));
+	ok = ok && strstr(raw, "/points/share/open") != NULL &&
+	    strstr(raw, "/points/share/2026") != NULL;
+	ok = ok && press(XKB_KEY_s) == F11_SAMPLE && !f.share;
+	f.share = true;
+	f11_reset(&f);
+	ok = ok && !f.share;
+	tally_check(ok, "share: s is offered with a share and shows its "
+	    "points, its own view: no switch, delete or place; Enter opens, "
+	    "the Open field names /points/share; s again is the home%s%s",
 	    ok ? "" : ": ", why);
 
 	/* session: line 1 names it; none, said, and nothing else. */

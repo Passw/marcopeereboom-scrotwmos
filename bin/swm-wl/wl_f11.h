@@ -48,7 +48,8 @@
 
 struct f11 {
 	char			 session[SESSION_NAME_MAX];	/* "" none */
-	struct helper_tm_status	 st;
+	bool			 share;	/* the share's points, by s */
+	struct helper_tm_status	 st;	/* the home's, or the share's */
 	bool			 ok;	/* st is the monitor's answer */
 	int			 level;	/* F11_TOP, F11_PLACE */
 	int			 sel, top;
@@ -74,6 +75,7 @@ struct f11 {
 enum f11_do {
 	F11_NONE,	/* nothing: the key is not F11's now */
 	F11_DRAW,
+	F11_SAMPLE,	/* the other image's state asked for, then drawn */
 	F11_SET,	/* privsep_tm_set(session, ask, count), f11_answer */
 	F11_MAKE,	/* privsep_tm_place(session, dev, pass), f11_answer */
 	F11_POINT,	/* privsep_tm_point(session, ask, hour), f11_answer */

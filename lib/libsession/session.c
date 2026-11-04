@@ -4704,7 +4704,7 @@ mount_points(void)
 		goto out;
 	if (fsconfig(fsfd, FSCONFIG_SET_STRING, "mode", "0755", 0) != 0 ||
 	    fsconfig(fsfd, FSCONFIG_SET_STRING, "size", "16k", 0) != 0 ||
-	    fsconfig(fsfd, FSCONFIG_SET_STRING, "nr_inodes", "16", 0) != 0 ||
+	    fsconfig(fsfd, FSCONFIG_SET_STRING, "nr_inodes", "32", 0) != 0 ||
 	    fsconfig(fsfd, FSCONFIG_CMD_CREATE, NULL, NULL, 0) != 0 ||
 	    (mfd = fsmount(fsfd, FSMOUNT_CLOEXEC, MOUNT_ATTR_NOSUID |
 	    MOUNT_ATTR_NODEV | MOUNT_ATTR_NOEXEC)) == -1) {

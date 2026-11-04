@@ -108,13 +108,18 @@ struct tt_home_place {
 #define TT_OPEN_MAX	HELPER_TM_OPENED
 struct tt_opened {
 	time_t		hour;		/* 0: none */
+	int		share;		/* the share's: /points/share */
 	struct dmcrypt	dc;		/* its name and node alone */
 	uint64_t	seq;		/* opened in this order */
 };
+#define TT_POINTS_SHARE	SESSION_POINTS_ROOT "/share"
+#define TT_POINTS_BASE(share)	((share) ? TT_POINTS_SHARE : \
+				    SESSION_POINTS_ROOT)
 
 /* A home's look for a path's versions: its state, its words, its versions. */
 struct tt_look {
 	uint32_t	state;		/* HELPER_TM_OPEN_* */
+	int		share;		/* in the share's points */
 	char		why[96];
 	struct tm_look	m;
 };
@@ -272,7 +277,9 @@ struct tt_opener {
 	uint32_t	mode;		/* HELPER_TM_OPEN, _CLOSE, _LOOK */
 	time_t		hour;
 	time_t		evict;	/* unmounted; 0 none */
+	int		evict_share;	/* the evicted one's kind */
 	int		relink;	/* open already: latest */
+	int		share;	/* the share's, not the home's */
 };
 #define MONITOR_LOOK_MS		60000	/* a point's, in a look */
 /*
@@ -295,6 +302,7 @@ struct tt_lister {
 	uint64_t		by_ms;
 	char			path[PATH_MAX];
 	uint32_t		off;
+	char			dir[32];	/* the point's, read in */
 	int			state;		/* LIST_* */
 	struct helper_tm_rows	rows;
 	char			why[96];
@@ -320,10 +328,10 @@ struct tt_frees {
 struct tt {
 	struct tt_host		host;
 	int			points_conf;	/* dom0.conf's points line */
-	struct tt_home		homes[TT_HOMES];
+	struct tt_home		homes[TT_IMAGES]; /* the share last */
 	struct tt_place		place;
 	size_t			place_next;	/* the next home a round tries */
-	struct tt_rewrap	rewrap[TT_HOMES];
+	struct tt_rewrap	rewrap[TT_IMAGES];
 	struct tt_point		point;
 	struct tt_opener	opener;
 	struct tt_lister	lister;
@@ -441,6 +449,24 @@ tt_home_find(struct tt *t, const char *session)
 	return (NULL);
 }
 
+/* The world's share, when the host mapped it. */
+static struct tt_home *
+tt_share(struct tt *t)
+{
+	return (t->homes[TT_SHARE_SLOT].active ? &t->homes[TT_SHARE_SLOT] :
+	    NULL);
+}
+
+/*
+ * The image session h's request is of: its home, or, share, the world's
+ * share (NULL: none, or h does not share).
+ */
+static struct tt_home *
+tt_image(struct tt *t, struct tt_home *h, int share)
+{
+	return (!share ? h : h->share_gid != 0 ? tt_share(t) : NULL);
+}
+
 /* A job's owner made h, or the box's for NULL. */
 static void
 tt_owner_set(const struct tt *t, struct tt_owner *o, const struct tt_home *h)
@@ -475,7 +501,7 @@ tt_owner_home(struct tt *t, const struct tt_owner *o)
 {
 	struct tt_home	*h;
 
-	if (o->slot < 0 || o->slot >= TT_HOMES)
+	if (o->slot < 0 || o->slot >= TT_IMAGES)
 		return (NULL);
 	h = &t->homes[o->slot];
 	return (h->active && strcmp(h->session, o->session) == 0 ? h : NULL);
@@ -515,9 +541,11 @@ tt_record_scratch(const struct tt *t)
 }
 
 static int
-tt_home_key(const struct tt *t, uint8_t *out, size_t len)
+tt_home_key(const struct tt *t, const struct tt_home *h, uint8_t *out,
+    size_t len)
 {
-	return (t->host.home_key(t->host.arg, out, len));
+	return (t->host.home_key(t->host.arg, h != NULL ? h->session : "",
+	    out, len));
 }
 
 static int
@@ -562,19 +590,20 @@ static void	monitor_place_made(struct tt *t, struct place_out *o);
  * asked again.
  */
 static void
-monitor_look_held(struct tt_home *h)
+monitor_look_held(struct tt *t, struct tt_home *h)
 {
 	struct tt_look	*lk = &h->look;
+	struct tt_home	*img = tt_image(t, h, lk->share);
 	uint32_t	 i;
 	long		 k;
 
 	if (lk->state != HELPER_TM_OPEN_DONE)
 		return;
-	for (i = 0; i < lk->m.of; i++) {
-		for (k = 0; k < h->tm.npoints; k++)
-			if (h->tm.hours[k] == lk->m.hours[i])
+	for (i = 0; img != NULL && i < lk->m.of; i++) {
+		for (k = 0; k < img->tm.npoints; k++)
+			if (img->tm.hours[k] == lk->m.hours[i])
 				break;
-		if (k == h->tm.npoints) {
+		if (k == img->tm.npoints) {
 			memset(lk, 0, sizeof(*lk));
 			lk->state = HELPER_TM_OPEN_NONE;
 			return;
@@ -596,7 +625,7 @@ monitor_tm_list(struct tt *t, struct tt_home *h)
 	for (i = 0; i < n; i++)
 		h->tm.hours[i] = f[i].hour;
 	h->tm.npoints = n;
-	monitor_look_held(h);
+	monitor_look_held(t, h);
 }
 
 /*
@@ -985,7 +1014,7 @@ monitor_points_finish(struct tt *t)
 	    (h != NULL || t->point.owner.slot < 0))
 		monitor_points_drop(t, h, why, 1);
 	/* Its home's list again; a drop of every session's, every list. */
-	for (i = 0; i < TT_HOMES; i++)
+	for (i = 0; i < TT_IMAGES; i++)
 		if (t->homes[i].active && t->homes[i].tm.read &&
 		    (t->point.owner.slot < 0 || h == &t->homes[i]))
 			monitor_tm_list(t, &t->homes[i]);
@@ -1179,7 +1208,7 @@ monitor_points_tick(struct tt *t)
 		return;
 	sec = time(NULL);
 	hour = sec - sec % 3600;
-	for (i = 0; i < TT_HOMES; i++)
+	for (i = 0; i < TT_IMAGES; i++)
 		if (t->homes[i].active &&
 		    monitor_points_home(t, &t->homes[i], hour))
 			return;
@@ -1882,7 +1911,7 @@ monitor_rewrap_home(struct tt *t, struct tt_home *ms, struct tt_rewrap *w,
 		goto out;		/* none, or kept under this one */
 	p = r.place;
 	(void)strlcpy(p.label, ms->label, sizeof(p.label));
-	if (tt_home_key(t, p.home, sizeof(p.home)) != 0 ||
+	if (tt_home_key(t, ms, p.home, sizeof(p.home)) != 0 ||
 	    socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, cv) != 0 ||
 	    fcntl(cv[0], F_SETFL, O_NONBLOCK) != 0)
 		goto out;
@@ -1922,7 +1951,7 @@ monitor_place_rewrap(struct tt *t, const char *pass)
 
 	if (tt_screen_hash(t, sh, sizeof(sh)) != 0)
 		return;
-	for (i = 0; i < TT_HOMES; i++)
+	for (i = 0; i < TT_IMAGES; i++)
 		if (t->homes[i].active)
 			monitor_rewrap_home(t, &t->homes[i], &t->rewrap[i], sh,
 			    pass);
@@ -1991,7 +2020,7 @@ monitor_place_tick(struct tt *t)
 	size_t		 i, k;
 	int		 mode, r;
 
-	for (i = 0; i < TT_HOMES; i++)
+	for (i = 0; i < TT_IMAGES; i++)
 		if (t->rewrap[i].pid != -1 && t->rewrap[i].done)
 			monitor_rewrap_finish(t, &t->rewrap[i]);
 	if (t->place.child != -1) {
@@ -2015,7 +2044,7 @@ monitor_place_tick(struct tt *t)
 	if (tt_quitting(t) || !tt_store_timed(t) || t->point.pid != -1 ||
 	    t->place.vmm != -1 || t->opener.pid != -1)
 		return;
-	for (k = 0; k < TT_HOMES; k++) {
+	for (k = 0; k < TT_HOMES; k++) {	/* the share has no place */
 		i = (t->place_next + k) % TT_HOMES;
 		if (!(h = &t->homes[i])->active)
 			continue;
@@ -2039,7 +2068,7 @@ monitor_place_poke(struct tt *t)
 {
 	size_t	i;
 
-	for (i = 0; i < TT_HOMES; i++)
+	for (i = 0; i < TT_IMAGES; i++)
 		if (t->homes[i].active)
 			tm_round_poke(&t->homes[i].place.r);
 }
@@ -2155,22 +2184,25 @@ monitor_tm_disks(const struct tt_home *h, struct helper_tm_status *out)
  * its last point's end, its place, the keep set's week and its points as
  * last found.  No home: home 0, nothing else.
  */
-static int	tt_open_latest(const struct tt_home *);
+static int	tt_open_latest(const struct tt_home *, int share);
 
 void
-tt_status(struct tt *t, const char *session, struct helper_tm_status *o)
+tt_status(struct tt *t, const char *session, int share,
+    struct helper_tm_status *o)
 {
 	time_t				 wk[7 * 24];
 	int				 keep[7 * 24];
-	struct tt_home			*ms;
+	struct tt_home			*ms, *h;
 	struct statvfs			 sv;
 	struct stat			 st;
 	time_t				 now = time(NULL);
 	long				 i;
 
 	memset(o, 0, sizeof(*o));
-	if (t != NULL && (ms = tt_home_find(t, session)) != NULL) {
+	if (t != NULL && (h = tt_home_find(t, session)) != NULL &&
+	    (ms = tt_image(t, h, share)) != NULL) {
 		o->home = 1;
+		o->share_there = tt_image(t, h, 1) != NULL;
 		o->on = (uint32_t)monitor_points_on(t, ms);
 		o->src = ms->tm.tm & KEYS_PLACE_TM_SET ?
 		    HELPER_TM_SRC_F11 : HELPER_TM_SRC_CONF;
@@ -2185,7 +2217,8 @@ tt_status(struct tt *t, const char *session, struct helper_tm_status *o)
 		o->nfree = t->frees.nfree;
 		memcpy(o->frees, t->frees.frees, sizeof(o->frees));
 		o->last = ms->tm.last;
-		monitor_place_status(ms, &o->place);
+		if (!share)	/* the share's copies come later */
+			monitor_place_status(ms, &o->place);
 		/* The worst case's K: a point an hour for a week, kept. */
 		for (i = 0; i < 7 * 24; i++)
 			wk[i] = now - now % 3600 - (time_t)i * 3600;
@@ -2199,23 +2232,27 @@ tt_status(struct tt *t, const char *session, struct helper_tm_status *o)
 		memcpy(o->make_why, ms->tm.make_why,
 		    sizeof(o->make_why));
 		/* No place: the disks F11 offers. */
-		if (ms->place.kind == 0)
+		if (ms->place.kind == 0 && !share)
 			monitor_tm_disks(ms, o);
-		i = tt_open_latest(ms);
-		o->open_hour = i >= 0 ? (int64_t)ms->open[i].hour : 0;
-		o->open = ms->open_state;
+		/* The session's open points and look of this image. */
+		i = tt_open_latest(h, share);
+		o->open_hour = i >= 0 ? (int64_t)h->open[i].hour : 0;
+		o->open = h->open_state;
 		for (i = 0; i < TT_OPEN_MAX; i++)
-			if (ms->open[i].hour != 0)
+			if (h->open[i].hour != 0 && h->open[i].share == share)
 				o->opened[o->nopened++] =
-				    (int64_t)ms->open[i].hour;
-		(void)strlcpy(o->open_why, ms->open_why, sizeof(o->open_why));
-		o->look = ms->look.state;
-		o->look_done = ms->look.m.done;
-		o->look_of = ms->look.m.of;
-		(void)strlcpy(o->look_why, ms->look.why, sizeof(o->look_why));
-		o->nversions = ms->look.m.n;
-		memcpy(o->versions, ms->look.m.v, ms->look.m.n *
-		    sizeof(o->versions[0]));
+				    (int64_t)h->open[i].hour;
+		(void)strlcpy(o->open_why, h->open_why, sizeof(o->open_why));
+		if (h->look.share == share) {
+			o->look = h->look.state;
+			o->look_done = h->look.m.done;
+			o->look_of = h->look.m.of;
+			(void)strlcpy(o->look_why, h->look.why,
+			    sizeof(o->look_why));
+			o->nversions = h->look.m.n;
+			memcpy(o->versions, h->look.m.v, h->look.m.n *
+			    sizeof(o->versions[0]));
+		}
 	}
 }
 
@@ -2231,30 +2268,30 @@ tt_dc_named(struct dmcrypt *dc, const char *name, const char *node)
 
 /* h's open point of hour: its index, or -1. */
 static int
-tt_open_at(const struct tt_home *h, time_t hour)
+tt_open_at(const struct tt_home *h, int share, time_t hour)
 {
 	int	i;
 
 	for (i = 0; hour != 0 && i < TT_OPEN_MAX; i++)
-		if (h->open[i].hour == hour)
+		if (h->open[i].hour == hour && h->open[i].share == share)
 			return (i);
 	return (-1);
 }
 
 /* h's latest open point (the highest seq): its index, or -1 none. */
 static int
-tt_open_latest(const struct tt_home *h)
+tt_open_latest(const struct tt_home *h, int share)
 {
 	int	i, at = -1;
 
 	for (i = 0; i < TT_OPEN_MAX; i++)
-		if (h->open[i].hour != 0 && (at < 0 || h->open[i].seq >
-		    h->open[at].seq))
+		if (h->open[i].hour != 0 && h->open[i].share == share &&
+		    (at < 0 || h->open[i].seq > h->open[at].seq))
 			at = i;
 	return (at);
 }
 
-/* h's oldest open point (the lowest seq): its index, or -1 none. */
+/* Session h's oldest open point, either kind (the lowest seq): -1 none. */
 static int
 tt_open_oldest(const struct tt_home *h)
 {
@@ -2265,6 +2302,18 @@ tt_open_oldest(const struct tt_home *h)
 		    h->open[at].seq))
 			at = i;
 	return (at);
+}
+
+/* Hour's point of the kind, as named beneath /points: 0, or -1. */
+static int
+tt_open_name(int share, time_t hour, char *out, size_t len)
+{
+	char	h[POINTS_HOUR_LEN + 1];
+
+	if (points_hour(hour, h) != 0 || snprintf(out, len, "%s%s", share ?
+	    "share/" : "", h) >= (int)len)
+		return (-1);
+	return (0);
 }
 
 /* h's open point i's mapping removed, deferred; the slot free. */
@@ -2295,7 +2344,7 @@ tt_open_held(const char *name, void *arg)
 	size_t		 i;
 	int		 k;
 
-	for (i = 0; i < TT_HOMES; i++)
+	for (i = 0; i < TT_IMAGES; i++)
 		for (k = 0; k < TT_OPEN_MAX; k++)
 			if (t->homes[i].open[k].hour != 0 &&
 			    strcmp(t->homes[i].open[k].dc.name, name) == 0)
@@ -2356,10 +2405,10 @@ tt_points_rw(int rw)
  * link, or none for "".  0, or -1.
  */
 static int
-tt_open_place(int nsfd, int mfd, const char *name, const char *evict,
-    const char *link, const char **step)
+tt_open_place(int nsfd, int mfd, const char *base, const char *name,
+    const char *evict, const char *link, const char **step)
 {
-	char	p[sizeof(SESSION_POINTS_ROOT) + POINTS_HOUR_LEN + 1];
+	char	p[sizeof(TT_POINTS_SHARE) + POINTS_HOUR_LEN + 2];
 	int	rc = -1;
 
 	*step = "namespace";
@@ -2368,27 +2417,31 @@ tt_open_place(int nsfd, int mfd, const char *name, const char *evict,
 	*step = SESSION_POINTS_ROOT " made writable";
 	if (tt_points_rw(1) != 0)
 		return (-1);
+	*step = "the share's directory";
+	if (strcmp(base, SESSION_POINTS_ROOT) != 0 && mkdir(base, 0755) != 0 &&
+	    errno != EEXIST)
+		goto out;
 	*step = "point's directory";
-	if (evict[0] != '\0') {
+	if (evict[0] != '\0') {	/* beneath /points, either kind's */
 		(void)snprintf(p, sizeof(p), "%s/%s", SESSION_POINTS_ROOT,
 		    evict);
 		(void)umount2(p, MNT_DETACH | UMOUNT_NOFOLLOW);
 		(void)rmdir(p);
 	}
 	if (mfd >= 0) {
-		(void)snprintf(p, sizeof(p), "%s/%s", SESSION_POINTS_ROOT,
-		    name);
+		(void)snprintf(p, sizeof(p), "%s/%s", base, name);
 		if ((mkdir(p, 0755) != 0 && errno != EEXIST) ||
 		    move_mount(mfd, "", AT_FDCWD, p,
 		    MOVE_MOUNT_F_EMPTY_PATH) != 0)
 			goto out;
 	}
 	/* The link: a directory open/ of before, a mount on it, or a link. */
-	*step = SESSION_POINTS_OPEN " linked";
-	(void)umount2(SESSION_POINTS_OPEN, MNT_DETACH | UMOUNT_NOFOLLOW);
-	if (rmdir(SESSION_POINTS_OPEN) != 0 && errno == ENOTDIR)
-		(void)unlink(SESSION_POINTS_OPEN);
-	if (link[0] != '\0' && symlink(link, SESSION_POINTS_OPEN) != 0)
+	*step = "the open link";
+	(void)snprintf(p, sizeof(p), "%s/open", base);
+	(void)umount2(p, MNT_DETACH | UMOUNT_NOFOLLOW);
+	if (rmdir(p) != 0 && errno == ENOTDIR)
+		(void)unlink(p);
+	if (link[0] != '\0' && symlink(link, p) != 0)
 		goto out;
 	rc = 0;
 out:
@@ -2410,8 +2463,9 @@ out:
  * already made the latest).
  */
 static pid_t
-monitor_open_fork(int ch, int dfd, int nsfd, const char *name,
-    const char *evict, const char *link, uint8_t *key, const char *node)
+monitor_open_fork(int ch, int dfd, int nsfd, const char *base,
+    const char *name, const char *evict, const char *link, uint8_t *key,
+    const char *node)
 {
 	struct tt_open_out	o;
 	struct dmcrypt		dc;
@@ -2428,7 +2482,8 @@ monitor_open_fork(int ch, int dfd, int nsfd, const char *name,
 	memset(&o, 0, sizeof(o));
 	o.code = 1;
 	if (name[0] == '\0') {
-		if (tt_open_place(OPEN_FD_NS, -1, "", evict, link, &step) == 0)
+		if (tt_open_place(OPEN_FD_NS, -1, base, "", evict, link,
+		    &step) == 0)
 			o.code = 0;
 		else
 			(void)snprintf(o.why, sizeof(o.why), "the session's "
@@ -2446,8 +2501,8 @@ monitor_open_fork(int ch, int dfd, int nsfd, const char *name,
 		if ((mfd = tt_open_mount(dc.node)) < 0)
 			(void)strlcpy(o.why, "the point does not mount",
 			    sizeof(o.why));
-		else if (tt_open_place(OPEN_FD_NS, mfd, name, evict, link,
-		    &step) != 0)
+		else if (tt_open_place(OPEN_FD_NS, mfd, base, name, evict,
+		    link, &step) != 0)
 			(void)snprintf(o.why, sizeof(o.why), "the session's "
 			    "%s: %s", step, strerror(errno));
 		else
@@ -2488,17 +2543,18 @@ tt_op_started(struct tt *t, struct tt_home *h, pid_t pid, int cv[2],
  * close links the newest left.  NULL it runs, or why not.
  */
 static const char *
-monitor_open_start(struct tt *t, struct tt_home *h, uint32_t mode,
-    time_t hour)
+monitor_open_start(struct tt *t, struct tt_home *h, struct tt_home *img,
+    uint32_t mode, time_t hour)
 {
 	uint8_t			 key[KEYS_HOME_KEY_LEN];
 	char			 name[POINTS_HOUR_LEN + 1], node[sizeof(h->dc.node)];
-	char			 evict[POINTS_HOUR_LEN + 1];
+	char			 evict[POINTS_HOUR_LEN + 8];
 	char			 link[POINTS_HOUR_LEN + 1];
 	const char		*why = NULL;
 	time_t			 ev = 0, newest = 0;
 	int			 dfd = -1, nsfd = -1, cv[2] = { -1, -1 };
-	int			 i, k, relink = 0, n = 0;
+	int			 i, k, relink = 0, n = 0, share = img != h;
+	int			 ev_share = share;
 	pid_t			 pid;
 
 	memset(key, 0, sizeof(key));
@@ -2506,50 +2562,57 @@ monitor_open_start(struct tt *t, struct tt_home *h, uint32_t mode,
 	for (i = 0; i < TT_OPEN_MAX; i++)
 		n += h->open[i].hour != 0;
 	if (mode == HELPER_TM_CLOSE) {
-		if (hour == 0 && (i = tt_open_latest(h)) >= 0)
+		if (hour == 0 && (i = tt_open_latest(h, share)) >= 0)
 			hour = h->open[i].hour;
-		if (hour == 0 || tt_open_at(h, hour) < 0)
+		if (hour == 0 || tt_open_at(h, share, hour) < 0)
 			return ("no point is open");
 		ev = hour;
 		/* The newest left is open/ after it. */
 		for (k = 0; k < TT_OPEN_MAX; k++)
-			if (h->open[k].hour != 0 && h->open[k].hour != hour &&
-			    (newest == 0 || h->open[k].seq >
-			    h->open[tt_open_at(h, newest)].seq))
+			if (h->open[k].hour != 0 && h->open[k].share == share &&
+			    h->open[k].hour != hour && (newest == 0 ||
+			    h->open[k].seq > h->open[tt_open_at(h, share,
+			    newest)].seq))
 				newest = h->open[k].hour;
 		if (newest != 0)
 			(void)points_hour(newest, link);
 	} else if (points_hour(hour, name) != 0 ||
-	    faccessat(h->dfd, name, F_OK, AT_SYMLINK_NOFOLLOW) != 0)
+	    faccessat(img->dfd, name, F_OK, AT_SYMLINK_NOFOLLOW) != 0)
 		return ("that point is not there any more");
 	else {
 		(void)strlcpy(link, name, sizeof(link));
-		if (tt_open_at(h, hour) >= 0) {
+		if (tt_open_at(h, share, hour) >= 0) {
 			relink = 1;	/* open already: the latest now */
 			name[0] = '\0';
-		} else if (n == TT_OPEN_MAX && (i = tt_open_oldest(h)) >= 0)
+		} else if (n == TT_OPEN_MAX && (i = tt_open_oldest(h)) >= 0) {
 			ev = h->open[i].hour;
+			ev_share = h->open[i].share;
+		}
 	}
-	if (ev != 0 && points_hour(ev, evict) != 0)
+	if (ev != 0 && tt_open_name(ev_share, ev, evict, sizeof(evict)) != 0)
 		return ("a point's hour makes no name");
-	if (name[0] != '\0' && snprintf(node, sizeof(node), "%s.%s",
-	    h->dc.node, name) >= (int)sizeof(node))
+	/* The share's point, open in two sessions: a node for each. */
+	if (name[0] != '\0' && snprintf(node, sizeof(node), "%s.%s%s%s",
+	    img->dc.node, share ? h->session : "", share ? "." : "", name) >=
+	    (int)sizeof(node))
 		return ("the point's node does not fit");
 	if ((nsfd = t->host.session_ns(t->host.arg, h->session)) < 0)
 		return ("the session's namespace does not open");
-	if (name[0] != '\0' && tt_home_key(t, key, sizeof(key)) != 0)
+	if (name[0] != '\0' && tt_home_key(t, img, key, sizeof(key)) != 0)
 		why = "the home's key is not held";
-	else if ((dfd = tt_home_fd(h)) < 0 ||
+	else if ((dfd = tt_home_fd(img)) < 0 ||
 	    socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, cv) != 0 ||
 	    fcntl(cv[0], F_SETFL, O_NONBLOCK) != 0 ||
-	    (pid = monitor_open_fork(cv[1], dfd, nsfd, name, evict, link, key,
-	    node)) < 0)
+	    (pid = monitor_open_fork(cv[1], dfd, nsfd, TT_POINTS_BASE(share),
+	    name, evict, link, key, node)) < 0)
 		why = "no child for it";
 	explicit_bzero(key, sizeof(key));
 	if (why == NULL) {
 		tt_op_started(t, h, pid, cv, MONITOR_OPEN_MS, mode, hour);
 		t->opener.evict = ev;
+		t->opener.evict_share = ev_share;
 		t->opener.relink = relink;
+		t->opener.share = share;
 		h->open_state = HELPER_TM_OPEN_RUNNING;
 		h->open_why[0] = '\0';
 	}
@@ -2596,17 +2659,20 @@ monitor_open_finish(struct tt *t)
 		(void)dmcrypt_close(&dc);
 	}
 	warnx("monitor: points: %s", o.code != 0 ? o.why :
-	    op->mode == HELPER_TM_OPEN ? "a point opened in its session" :
-	    "the point closed");
+	    op->mode == HELPER_TM_OPEN ? (op->share ? "a point of the share "
+	    "opened in its session" : "a point opened in its session") :
+	    op->share ? "the share's point closed" : "the point closed");
 	if (h != NULL && o.code == 0) {
-		tt_open_drop_one(h, tt_open_at(h, op->evict));
+		tt_open_drop_one(h, tt_open_at(h, op->evict_share, op->evict));
 		if (op->mode == HELPER_TM_OPEN && op->relink)
-			h->open[tt_open_at(h, op->hour)].seq = ++h->open_seq;
+			h->open[tt_open_at(h, op->share, op->hour)].seq =
+			    ++h->open_seq;
 		else if (op->mode == HELPER_TM_OPEN) {
 			for (i = 0; i < TT_OPEN_MAX && h->open[i].hour != 0;
 			    i++)
 				;
 			h->open[i].hour = op->hour;
+			h->open[i].share = op->share;
 			h->open[i].seq = ++h->open_seq;
 			tt_dc_named(&h->open[i].dc, o.name, o.node);
 		}
@@ -2621,8 +2687,8 @@ monitor_open_finish(struct tt *t)
 	else if (op->mode == HELPER_TM_OPEN && points_hour(op->hour,
 	    hour) == 0)
 		(void)snprintf(h->open_why, sizeof(h->open_why), "open at "
-		    SESSION_POINTS_ROOT "/%s, " SESSION_POINTS_OPEN " too",
-		    hour);
+		    "%s/%s, %s/open too", TT_POINTS_BASE(op->share), hour,
+		    TT_POINTS_BASE(op->share));
 	else
 		(void)strlcpy(h->open_why, "closed", sizeof(h->open_why));
 }
@@ -2760,12 +2826,12 @@ monitor_list_fork(const struct tt_home *h, int ch, int nsfd, const char *dir,
  * this one's after it.  Refused before a child, -1 with *why.
  */
 int
-tt_list(struct tt *t, const char *session, const char *path, uint32_t off,
-    struct helper_tm_rows *o, const char **why)
+tt_list(struct tt *t, const char *session, int share, const char *path,
+    uint32_t off, struct helper_tm_rows *o, const char **why)
 {
 	struct tt_lister	*l;
 	struct tt_home		*h;
-	char			 d[sizeof(SESSION_POINTS_ROOT) + POINTS_HOUR_LEN +
+	char			 d[sizeof(TT_POINTS_SHARE) + POINTS_HOUR_LEN +
 				    1];
 	char			 hour[POINTS_HOUR_LEN + 1];
 	int			 nsfd, cv[2] = { -1, -1 }, rc, i = -1;
@@ -2777,16 +2843,17 @@ tt_list(struct tt *t, const char *session, const char *path, uint32_t off,
 		*why = "this session has no home image: no points";
 	else if (!tt_path_ok(path))
 		*why = "not a path F11 asks for";
-	else if ((i = tt_open_latest(h)) < 0)
+	else if ((i = tt_open_latest(h, share)) < 0)
 		*why = "no point is open";
 	if (*why != NULL)
 		return (-1);
 	/* The latest open point's directory: the browse is of that one. */
 	(void)points_hour(h->open[i].hour, hour);
-	(void)snprintf(d, sizeof(d), "%s/%s", SESSION_POINTS_ROOT, hour);
+	(void)snprintf(d, sizeof(d), "%s/%s", TT_POINTS_BASE(share), hour);
 	l = &t->lister;
 	if (l->state != LIST_NONE && tt_owner_home(t, &l->owner) == h &&
-	    strcmp(l->path, path) == 0 && l->off == off) {
+	    strcmp(l->path, path) == 0 && l->off == off &&
+	    strcmp(l->dir, d) == 0) {
 		if (l->state == LIST_RUNNING)
 			return (1);
 		if (l->state == LIST_DONE)
@@ -2822,6 +2889,7 @@ tt_list(struct tt *t, const char *session, const char *path, uint32_t off,
 	l->reaped = l->killed = 0;
 	l->by_ms = tt_now_ms(t) + LIST_MS;
 	(void)strlcpy(l->path, path, sizeof(l->path));
+	(void)strlcpy(l->dir, d, sizeof(l->dir));
 	l->off = off;
 	l->state = LIST_RUNNING;
 	return (1);
@@ -3016,7 +3084,8 @@ monitor_look_fork(const struct tt_home *h, int ch, int dfd, const char *path,
  * and h's directory.  NULL it runs, or why not.
  */
 static const char *
-monitor_look_start(struct tt *t, struct tt_home *h, const char *path)
+monitor_look_start(struct tt *t, struct tt_home *h, struct tt_home *img,
+    const char *path)
 {
 	static char		 names[POINTS_MAX][POINTS_HOUR_LEN + 1];
 	struct tt_look		*lk = &h->look;
@@ -3029,19 +3098,19 @@ monitor_look_start(struct tt *t, struct tt_home *h, const char *path)
 
 	if (path[0] == '\0' || !tt_path_ok(path))
 		return ("not a path F11 asks for");
-	monitor_tm_list(t, h);
-	if (h->tm.npoints <= 0)
+	monitor_tm_list(t, img);
+	if (img->tm.npoints <= 0)
 		return ("no points to look in");
-	n = (uint32_t)h->tm.npoints;
+	n = (uint32_t)img->tm.npoints;
 	for (i = 0; i < n; i++)
-		if (points_hour(h->tm.hours[i], names[i]) != 0)
+		if (points_hour(img->tm.hours[i], names[i]) != 0)
 			return ("a point's hour makes no name");
-	if (snprintf(node, sizeof(node), "%s.look", h->dc.node) >=
+	if (snprintf(node, sizeof(node), "%s.look", img->dc.node) >=
 	    (int)sizeof(node))
 		return ("the point's node does not fit");
-	if (tt_home_key(t, key, sizeof(key)) != 0)
+	if (tt_home_key(t, img, key, sizeof(key)) != 0)
 		why = "the home's key is not held";
-	else if ((dfd = tt_home_fd(h)) < 0 ||
+	else if ((dfd = tt_home_fd(img)) < 0 ||
 	    socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, cv) != 0 ||
 	    fcntl(cv[0], F_SETFL, O_NONBLOCK) != 0 ||
 	    (pid = monitor_look_fork(h, cv[1], dfd, path, key, node, names,
@@ -3052,9 +3121,10 @@ monitor_look_start(struct tt *t, struct tt_home *h, const char *path)
 		tt_op_started(t, h, pid, cv, MONITOR_LOOK_MS, HELPER_TM_LOOK, 0);
 		memset(lk, 0, sizeof(*lk));
 		lk->state = HELPER_TM_OPEN_RUNNING;
+		lk->share = img != h;
 		lk->m.of = n;
 		for (i = 0; i < n; i++)
-			lk->m.hours[i] = h->tm.hours[i];
+			lk->m.hours[i] = img->tm.hours[i];
 	}
 	if (cv[0] >= 0)
 		(void)close(cv[0]);
@@ -3217,7 +3287,7 @@ monitor_place_keys_start(struct tt *t, char *pass, const char *label,
 	int	kv[2] = { -1, -1 }, cm[2] = { -1, -1 }, kfd = -1, i;
 	pid_t	pid = -1;
 
-	if (tt_home_key(t, home, sizeof(home)) != 0) {
+	if (tt_home_key(t, NULL, home, sizeof(home)) != 0) {
 		*why = "the home's key is not held";
 		return (-1);
 	}
@@ -3431,10 +3501,11 @@ monitor_tm_place(struct tt *t, struct tt_home *h, dev_t dev, char *pass)
  * with the reason in *why.
  */
 int
-tt_set(struct tt *t, const char *session, uint32_t mode, uint32_t count,
-    uint64_t dev, time_t hour, const char *path, char *pass, const char **why)
+tt_set(struct tt *t, const char *session, int share, uint32_t mode,
+    uint32_t count, uint64_t dev, time_t hour, const char *path, char *pass,
+    const char **why)
 {
-	struct tt_home	*h = NULL;
+	struct tt_home	*h = NULL, *img = NULL;
 	char		 msg[96];
 
 	*why = NULL;
@@ -3442,6 +3513,12 @@ tt_set(struct tt *t, const char *session, uint32_t mode, uint32_t count,
 		*why = "time travel is off: the monitor had no memory for it";
 	else if ((h = tt_home_find(t, session)) == NULL)
 		*why = "this session has no home image: no points";
+	else if ((img = tt_image(t, h, share)) == NULL)
+		*why = "this session has no share: no points of it";
+	else if (share && mode != HELPER_TM_OPEN && mode != HELPER_TM_CLOSE &&
+	    mode != HELPER_TM_LOOK)
+		*why = "the share's points are the world's: a session opens "
+		    "and looks in them, nothing more";
 	else if (t->point.pid != -1 || t->place.child != -1 ||
 	    t->opener.pid != -1 || t->rewrap[h - t->homes].pid != -1 ||
 	    !h->tm.read)
@@ -3456,9 +3533,9 @@ tt_set(struct tt *t, const char *session, uint32_t mode, uint32_t count,
 	} else if (mode == HELPER_TM_PLACE)
 		*why = monitor_tm_place(t, h, (dev_t)dev, pass);
 	else if (mode == HELPER_TM_OPEN || mode == HELPER_TM_CLOSE)
-		*why = monitor_open_start(t, h, mode, hour);
+		*why = monitor_open_start(t, h, img, mode, hour);
 	else if (mode == HELPER_TM_LOOK)
-		*why = monitor_look_start(t, h, path);
+		*why = monitor_look_start(t, h, img, path);
 	explicit_bzero(pass, strlen(pass));
 	if (*why == NULL && (mode == HELPER_TM_ON || mode == HELPER_TM_OFF) &&
 	    monitor_tm_write(t, h, KEYS_PLACE_TM_SET | (mode == HELPER_TM_ON ?
@@ -3509,7 +3586,7 @@ tt_new(const struct tt_host *host, int points)
 	tt_owner_set(t, &t->opener.owner, NULL);
 	t->lister.pid = t->lister.ch = -1;
 	tt_owner_set(t, &t->lister.owner, NULL);
-	for (i = 0; i < TT_HOMES; i++) {
+	for (i = 0; i < TT_IMAGES; i++) {
 		t->homes[i].dfd = -1;
 		t->rewrap[i].pid = t->rewrap[i].ch = t->rewrap[i].dfd = -1;
 		tt_owner_set(t, &t->rewrap[i].owner, NULL);
@@ -3524,7 +3601,7 @@ tt_free(struct tt *t)
 
 	if (t == NULL)
 		return;
-	for (i = 0; i < TT_HOMES; i++)
+	for (i = 0; i < TT_IMAGES; i++)
 		if (t->homes[i].dfd >= 0)
 			(void)close(t->homes[i].dfd);
 	free(t);
@@ -3536,7 +3613,7 @@ tt_home_add(struct tt *t, const struct tt_dev *d)
 {
 	struct tt_home	*h;
 
-	if (t == NULL || d->slot < 0 || d->slot >= TT_HOMES)
+	if (t == NULL || d->slot < 0 || d->slot >= TT_IMAGES)
 		return (-1);
 	h = &t->homes[d->slot];
 	if (h->dfd >= 0)
@@ -3575,7 +3652,7 @@ tt_home_gone(struct tt *t, int slot)
 {
 	struct tt_home	*h;
 
-	if (t == NULL || slot < 0 || slot >= TT_HOMES ||
+	if (t == NULL || slot < 0 || slot >= TT_IMAGES ||
 	    !t->homes[slot].active)
 		return (0);
 	h = &t->homes[slot];
@@ -3647,7 +3724,7 @@ tt_reaped(struct tt *t, pid_t pid, int status)
 		t->host.vm_reaped(t->host.arg, t->place.child != -1);
 		return (1);
 	}
-	for (i = 0; i < TT_HOMES; i++)
+	for (i = 0; i < TT_IMAGES; i++)
 		if (pid == t->rewrap[i].pid) {
 			t->rewrap[i].done = 1;
 			return (1);
@@ -3687,7 +3764,7 @@ tt_stop(struct tt *t)
 
 	if (t == NULL)
 		return;
-	for (i = 0; i < TT_HOMES; i++) {
+	for (i = 0; i < TT_IMAGES; i++) {
 		w = &t->rewrap[i];
 		if (w->pid != -1) {
 			(void)session_kill(w->pid, 0, 5000, NULL);
@@ -3727,7 +3804,7 @@ tt_stop(struct tt *t)
 		t->lister.pid = t->lister.ch = -1;
 	}
 	t->lister.state = LIST_NONE;
-	for (i = 0; i < TT_HOMES; i++)
+	for (i = 0; i < TT_IMAGES; i++)
 		tt_open_drop(&t->homes[i]);
 	tt_open_reap(t);
 	if (t->place.dfd >= 0)

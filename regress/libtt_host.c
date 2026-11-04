@@ -144,6 +144,12 @@ fh_key(void *arg, uint8_t *out, size_t len)
 }
 
 static int
+fh_home_key(void *arg, const char *image, uint8_t *out, size_t len)
+{
+	return (-1);
+}
+
+static int
 fh_check(void *arg, const char *pass, int *throttled)
 {
 	*throttled = 0;
@@ -200,7 +206,7 @@ const struct tt_host	fh = {
 	.record_scratch = fh_record_scratch,
 	.dir = fh_dir,
 	.adopt = fh_adopt,
-	.home_key = fh_key,
+	.home_key = fh_home_key,
 	.screen_hash = fh_key,
 	.screen_check = fh_check,
 	.session_ns = fh_session_ns,

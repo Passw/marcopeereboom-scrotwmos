@@ -476,7 +476,9 @@ struct helper_tm_disk {
 	char		name[16];	/* sd*, NUL-terminated */
 };
 struct helper_tm_ask {
-	char	session[SESSION_NAME_MAX];
+	char		session[SESSION_NAME_MAX];
+	uint32_t	share;		/* 1: the share's points */
+	uint32_t	pad;
 };
 struct helper_tm_status {
 	uint32_t			home;
@@ -503,6 +505,8 @@ struct helper_tm_status {
 	uint32_t			nopened; /* <= HELPER_TM_OPENED */
 	int64_t				opened[HELPER_TM_OPENED];
 	char				open_why[96];
+	uint32_t			share_there; /* the world has a share */
+	uint32_t			pad2;
 	uint32_t			look;	/* HELPER_TM_OPEN_* */
 	uint32_t			look_done, look_of;
 	uint32_t			nversions; /* <= HELPER_TM_POINTS */
@@ -513,8 +517,8 @@ _Static_assert(sizeof(struct helper_tm_version) == 40,
     "helper_tm_version is packed");
 _Static_assert(sizeof(struct helper_tm_status) ==
     48 + 8 * HELPER_TM_FREES + 40 + 8 + 8 * HELPER_TM_POINTS + 8 + 160 +
-    32 * HELPER_TM_DISKS + 8 + 16 + 8 * HELPER_TM_OPENED + 96 + 16 + 96 +
-    40 * HELPER_TM_POINTS, "helper_tm_status is packed");
+    32 * HELPER_TM_DISKS + 8 + 16 + 8 * HELPER_TM_OPENED + 96 + 8 + 16 +
+    96 + 40 * HELPER_TM_POINTS, "helper_tm_status is packed");
 
 /*
  * TM_SET, for session (as TM_STATUS's): its points on, off, every one
@@ -546,7 +550,7 @@ struct helper_tm_set {
 	int64_t		hour;		/* OPEN's: a point's, UTC */
 	char		path[PATH_MAX];	/* LOOK's */
 	uint32_t	passlen;	/* PLACE's, 1 to KEYS_SCREEN_PASS_MAX */
-	uint32_t	zero;
+	uint32_t	share;		/* 1: the world's share */
 	char		pass[HELPER_TM_PASS];
 };
 _Static_assert(sizeof(struct helper_tm_set) == SESSION_NAME_MAX + 32 +
@@ -574,7 +578,7 @@ _Static_assert(sizeof(struct helper_tm_set) == SESSION_NAME_MAX + 32 +
 struct helper_tm_list {
 	char		session[SESSION_NAME_MAX];
 	uint32_t	off;
-	uint32_t	zero;
+	uint32_t	share;		/* 1: the share's open point */
 	char		path[PATH_MAX];
 };
 struct helper_tm_row {

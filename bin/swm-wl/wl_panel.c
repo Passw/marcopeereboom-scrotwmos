@@ -3771,8 +3771,8 @@ f11_page(void)
 	int	rc;
 
 	err[0] = '\0';
-	rc = privsep_tm_list(f11.session, f11.path, (uint32_t)f11.top,
-	    &f11.rows, err, sizeof(err));
+	rc = privsep_tm_list(f11.session, f11.share, f11.path,
+	    (uint32_t)f11.top, &f11.rows, err, sizeof(err));
 	f11_listed(&f11, rc, err);
 	if (rc < 0)
 		warnx("panel 11: the point's directory: %s", err);
@@ -3786,7 +3786,7 @@ static void
 f11_sample(void)
 {
 	f11.ok = f11.session[0] != '\0' &&
-	    privsep_tm_status(f11.session, &f11.st) == 0;
+	    privsep_tm_status(f11.session, f11.share, &f11.st) == 0;
 	f11_sampled(&f11);
 	if (f11_wants_list(&f11))
 		f11_page();
@@ -3826,6 +3826,10 @@ f11_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 	switch (f11_press(&f11, sym, utf8, utf8_len, f11_may, &key)) {
 	case F11_NONE:
 		return;
+	case F11_SAMPLE:
+		f11_sample();
+		panel_draw();
+		break;
 	case F11_DRAW:
 		if (asked == 0 && f11.ask != 0)
 			warnx("panel 11: %s", f11.ask == HELPER_TM_PLACE ?
@@ -3837,7 +3841,7 @@ f11_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 		break;
 	case F11_SET:
 		panel_draw();
-		rc = privsep_tm_set(f11.session, f11.ask, f11.ask ==
+		rc = privsep_tm_set(f11.session, f11.share, f11.ask, f11.ask ==
 		    HELPER_TM_DELETE ? f11.count : 0, err, sizeof(err));
 		f11_answer(&f11, asked, rc, err);
 		warnx("panel 11: %s", f11.msg);
@@ -3845,7 +3849,7 @@ f11_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 		break;
 	case F11_LOOK:
 		panel_draw();
-		rc = privsep_tm_look(f11.session, f11.look_path, err,
+		rc = privsep_tm_look(f11.session, f11.share, f11.look_path, err,
 		    sizeof(err));
 		f11_answer(&f11, HELPER_TM_LOOK, rc, err);
 		warnx("panel 11: %s", rc != 0 ? f11.msg : "a look asked");
@@ -3853,7 +3857,8 @@ f11_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 		break;
 	case F11_POINT:
 		panel_draw();
-		rc = privsep_tm_point(f11.session, f11.ask, f11.hour, err,
+		rc = privsep_tm_point(f11.session, f11.share, f11.ask,
+		    f11.hour, err,
 		    sizeof(err));
 		f11_answer(&f11, asked != 0 ? asked : f11.ask, rc, err);
 		warnx("panel 11: %s", rc != 0 ? f11.msg : "a point asked");
@@ -3861,7 +3866,8 @@ f11_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 		break;
 	case F11_MAKE:
 		panel_draw();
-		rc = privsep_tm_place(f11.session, f11.dev, f11.pass, err,
+		rc = privsep_tm_place(f11.session, f11.share, f11.dev,
+		    f11.pass, err,
 		    sizeof(err));
 		f11_answer(&f11, HELPER_TM_PLACE, rc, err);
 		warnx("panel 11: %s", f11.msg[0] != '\0' ? f11.msg :

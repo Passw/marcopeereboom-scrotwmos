@@ -649,15 +649,17 @@ tm_session(char out[SESSION_NAME_MAX], const char *session)
  * bound, a place state out of range).
  */
 int
-privsep_tm_status(const char *session, struct helper_tm_status *s)
+privsep_tm_status(const char *session, int share, struct helper_tm_status *s)
 {
 	struct helper_tm_ask	ask;
 	uint32_t		i;
 	char			err[HELPER_ERR_MAX + 1];
 
 	memset(s, 0, sizeof(*s));
+	memset(&ask, 0, sizeof(ask));
 	if (tm_session(ask.session, session) != 0)
 		return (-1);
+	ask.share = share != 0;
 	if (privsep_call(HELPER_OP_TM_STATUS, &ask, sizeof(ask), s, sizeof(*s),
 	    err, sizeof(err)) != 0) {
 		warnx("driver-privsep: TM_STATUS: %s", err);
@@ -698,7 +700,7 @@ privsep_tm_status(const char *session, struct helper_tm_status *s)
  * out of range); each name made NUL-terminated.
  */
 int
-privsep_tm_list(const char *session, const char *path, uint32_t off,
+privsep_tm_list(const char *session, int share, const char *path, uint32_t off,
     struct helper_tm_rows *r, char *err, size_t errlen)
 {
 	static struct helper_tm_list	 b;
@@ -712,6 +714,7 @@ privsep_tm_list(const char *session, const char *path, uint32_t off,
 		return (-1);
 	}
 	b.off = off;
+	b.share = share != 0;
 	if (privsep_call(HELPER_OP_TM_LIST, &b, sizeof(b), r, sizeof(*r), err,
 	    errlen) != 0)
 		return (-1);
@@ -752,8 +755,8 @@ tm_send(const struct helper_tm_set *b, char *err, size_t errlen)
  * with the monitor's reason (or why it could not be asked) in err.
  */
 int
-privsep_tm_set(const char *session, uint32_t mode, uint32_t count, char *err,
-    size_t errlen)
+privsep_tm_set(const char *session, int share, uint32_t mode,
+    uint32_t count, char *err, size_t errlen)
 {
 	struct helper_tm_set	b;
 
@@ -764,6 +767,7 @@ privsep_tm_set(const char *session, uint32_t mode, uint32_t count, char *err,
 	}
 	b.mode = mode;
 	b.count = count;
+	b.share = share != 0;
 	return (tm_send(&b, err, errlen));
 }
 
@@ -772,8 +776,8 @@ privsep_tm_set(const char *session, uint32_t mode, uint32_t count, char *err,
  * started (its end in TM_STATUS), or -1 with the reason in err.
  */
 int
-privsep_tm_point(const char *session, uint32_t mode, time_t hour, char *err,
-    size_t errlen)
+privsep_tm_point(const char *session, int share, uint32_t mode,
+    time_t hour, char *err, size_t errlen)
 {
 	struct helper_tm_set	b;
 
@@ -784,6 +788,7 @@ privsep_tm_point(const char *session, uint32_t mode, time_t hour, char *err,
 	}
 	b.mode = mode;
 	b.hour = mode == HELPER_TM_OPEN ? (int64_t)hour : 0;
+	b.share = share != 0;
 	return (tm_send(&b, err, errlen));
 }
 
@@ -792,7 +797,7 @@ privsep_tm_point(const char *session, uint32_t mode, time_t hour, char *err,
  * started (its end in TM_STATUS), or -1 with the reason in err.
  */
 int
-privsep_tm_look(const char *session, const char *path, char *err,
+privsep_tm_look(const char *session, int share, const char *path, char *err,
     size_t errlen)
 {
 	static struct helper_tm_set	b;
@@ -804,6 +809,7 @@ privsep_tm_look(const char *session, const char *path, char *err,
 		return (-1);
 	}
 	b.mode = HELPER_TM_LOOK;
+	b.share = share != 0;
 	return (tm_send(&b, err, errlen));
 }
 
@@ -813,7 +819,7 @@ privsep_tm_look(const char *session, const char *path, char *err,
  * end in TM_STATUS), or -1 with the reason in err.
  */
 int
-privsep_tm_place(const char *session, uint64_t dev, const char *pass,
+privsep_tm_place(const char *session, int share, uint64_t dev, const char *pass,
     char *err, size_t errlen)
 {
 	struct helper_tm_set	b;
@@ -830,6 +836,7 @@ privsep_tm_place(const char *session, uint64_t dev, const char *pass,
 		return (-1);
 	}
 	b.mode = HELPER_TM_PLACE;
+	b.share = share != 0;
 	b.dev = dev;
 	b.passlen = (uint32_t)len;
 	memcpy(b.pass, pass, len);
