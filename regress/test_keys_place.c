@@ -651,9 +651,10 @@ test_names(void)
 /*
  * The world's Wi-Fi networks (version 3): a network back as it went, the
  * rest of its slots empty, alone in a record with no place too; a
- * passphrase too short or not printable, an SSID too long, a flag not
- * one, refused; a slot's byte past its length, a record refused,
- * nothing out; a version 2 record reads with none.
+ * passphrase too short or not printable, a WPA2 one past 63, an SSID too
+ * long, a flag not one, refused; an SAE password to the slot's most
+ * kept; a slot's byte past its length, a record refused, nothing out; a
+ * version 2 record reads with none.
  */
 static void
 test_wifi(void)
@@ -679,12 +680,24 @@ test_wifi(void)
 	(void)strlcpy(w->pass, "short", sizeof(w->pass));
 	tally_check(keys_place_rec_build(&r, buf) == -1,
 	    "wifi: a passphrase under 8, refused");
+	w->flags = 0;
+	memset(w->pass, 'a', KEYS_WIFI_PSK_MAX);
+	w->pass[KEYS_WIFI_PSK_MAX] = '\0';
+	tally_check(keys_place_rec_build(&r, buf) == 0 &&
+	    keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
+	    strlen(s.wifi[3].pass) == KEYS_WIFI_PSK_MAX,
+	    "wifi: a WPA2 passphrase of 63, back");
+	w->pass[KEYS_WIFI_PSK_MAX] = 'a';
+	tally_check(keys_place_rec_build(&r, buf) == -1,
+	    "wifi: a WPA2 passphrase of 64, refused");
+	w->flags = KEYS_WIFI_SAE;
 	memset(w->pass, 'a', KEYS_WIFI_PASS_MAX);
 	w->pass[KEYS_WIFI_PASS_MAX] = '\0';
 	tally_check(keys_place_rec_build(&r, buf) == 0 &&
 	    keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
+	    s.wifi[3].flags == KEYS_WIFI_SAE &&
 	    strlen(s.wifi[3].pass) == KEYS_WIFI_PASS_MAX,
-	    "wifi: a passphrase of the slot's most, back");
+	    "wifi: an SAE password of the slot's most, back, SAE");
 	memset(w->pass, 0, sizeof(w->pass));
 	(void)strlcpy(w->pass, "tab\there!", sizeof(w->pass));
 	tally_check(keys_place_rec_build(&r, buf) == -1,
@@ -695,7 +708,7 @@ test_wifi(void)
 	tally_check(keys_place_rec_build(&r, buf) == -1,
 	    "wifi: an SSID past 32 bytes, refused");
 	w->ssid_len = 8;
-	w->flags = 0x2;
+	w->flags = 0x4;
 	tally_check(keys_place_rec_build(&r, buf) == -1,
 	    "wifi: a flag not one, refused");
 	w->flags = 0;
@@ -869,7 +882,7 @@ test_settings(void)
 int
 main(void)
 {
-	tally_plan(112);
+	tally_plan(114);
 	(void)signal(SIGALRM, SIG_DFL);
 	(void)alarm(WATCHDOG_S);
 	printf("a backup place's keys:\n");

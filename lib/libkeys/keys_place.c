@@ -513,8 +513,9 @@ wifi_ok(const struct keys_wifi *w)
 	if (w->ssid_len == 0)
 		return (memcmp(w, &zero, sizeof(zero)) == 0);
 	if (w->ssid_len > KEYS_WIFI_SSID_MAX ||
-	    (w->flags & ~KEYS_WIFI_HIDDEN) != 0 || n < KEYS_WIFI_PASS_MIN ||
-	    n > KEYS_WIFI_PASS_MAX)
+	    (w->flags & ~(KEYS_WIFI_HIDDEN | KEYS_WIFI_SAE)) != 0 ||
+	    n < KEYS_WIFI_PASS_MIN || n > ((w->flags & KEYS_WIFI_SAE) != 0 ?
+	    KEYS_WIFI_PASS_MAX : KEYS_WIFI_PSK_MAX))
 		return (0);
 	for (i = w->ssid_len; i < KEYS_WIFI_SSID_MAX; i++)
 		if (w->ssid[i] != 0)

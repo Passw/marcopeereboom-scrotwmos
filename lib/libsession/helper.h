@@ -644,7 +644,7 @@ _Static_assert(sizeof(struct helper_settings) == 16,
 struct helper_wifi_name {
 	uint8_t		ssid[KEYS_WIFI_SSID_MAX];
 	uint8_t		ssid_len;	/* 0: the slot is empty */
-	uint8_t		flags;		/* KEYS_WIFI_HIDDEN */
+	uint8_t		flags;		/* KEYS_WIFI_HIDDEN, KEYS_WIFI_SAE */
 	uint8_t		pad[6];
 };
 struct helper_wifi {

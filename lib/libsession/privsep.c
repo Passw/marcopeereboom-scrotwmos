@@ -3569,6 +3569,7 @@ handle_wifi(int ctl_fd)
 {
 	static struct keys_place_rec	 r;
 	static struct helper_wifi	 b;
+	static char			 bad[HELPER_ERR_MAX + 1];
 	const char			*why = NULL;
 	int				 sfd = -1, i, w = 0;
 
@@ -3608,10 +3609,13 @@ handle_wifi(int ctl_fd)
 		}
 	}
 	/* The record checks each slot whole: a bad passphrase refused. */
-	if (why == NULL && w && monitor_keys_place_write(sfd, &r) != 0)
-		why = "the network is not written (a passphrase of 8 to 93 "
-		    "printable bytes, an SSID of 1 to 32)";
-	else if (why == NULL && w) {
+	if (why == NULL && w && monitor_keys_place_write(sfd, &r) != 0) {
+		(void)snprintf(bad, sizeof(bad), "the network is not written "
+		    "(a passphrase of %d to %d printable bytes, WPA2 to %d; an "
+		    "SSID of 1 to %d)", KEYS_WIFI_PASS_MIN, KEYS_WIFI_PASS_MAX,
+		    KEYS_WIFI_PSK_MAX, KEYS_WIFI_SSID_MAX);
+		why = bad;
+	} else if (why == NULL && w) {
 		monitor_store_time_put();
 		warnx("monitor: wifi: the networks saved");
 	}

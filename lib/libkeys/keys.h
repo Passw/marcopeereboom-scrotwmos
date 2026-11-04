@@ -1049,10 +1049,12 @@ int	keys_settings_ok(const struct keys_settings *s);
  * KEYS_WIFI_SLOTS fixed slots of KEYS_WIFI_SLOT_LEN bytes, a slot all
  * zeros empty.  Each its SSID (1 to KEYS_WIFI_SSID_MAX bytes, any bytes,
  * as the air carries it), KEYS_WIFI_HIDDEN for a network that is asked
- * for by name (a directed probe, never otherwise), and its passphrase,
- * kept, not a PMK: 8 to KEYS_WIFI_PASS_MAX printable ASCII, the SAE
- * password or the WPA2 passphrase.  Fixed and padded, so the record's
- * length says nothing of how many.
+ * for by name (a directed probe, never otherwise), KEYS_WIFI_SAE for one
+ * saved as WPA3 alone, and its passphrase, kept, not a PMK: 8 to
+ * KEYS_WIFI_PASS_MAX printable ASCII, the SAE password, or to
+ * KEYS_WIFI_PSK_MAX the WPA2 passphrase.  Only an SAE slot's password
+ * leaves the monitor; a WPA2 slot's goes as its PMK, bound to its SSID.
+ * Fixed and padded, so the record's length says nothing of how many.
  */
 #define KEYS_WIFI_SLOTS		16
 #define KEYS_WIFI_SLOT_LEN	128
@@ -1060,11 +1062,13 @@ int	keys_settings_ok(const struct keys_settings *s);
 #define KEYS_WIFI_PASS_MIN	8
 #define KEYS_WIFI_PASS_MAX	(KEYS_WIFI_SLOT_LEN - 3 - KEYS_WIFI_SSID_MAX)
 #define KEYS_WIFI_HIDDEN	0x1
+#define KEYS_WIFI_SAE		0x2
+#define KEYS_WIFI_PSK_MAX	63	/* IEEE 802.11i: a passphrase */
 #define KEYS_WIFI_LEN		(KEYS_WIFI_SLOTS * KEYS_WIFI_SLOT_LEN)
 struct keys_wifi {
 	uint8_t		ssid[KEYS_WIFI_SSID_MAX];
 	uint8_t		ssid_len;	/* 0: the slot is empty */
-	uint8_t		flags;		/* KEYS_WIFI_HIDDEN */
+	uint8_t		flags;		/* KEYS_WIFI_HIDDEN, KEYS_WIFI_SAE */
 	char		pass[KEYS_WIFI_PASS_MAX + 1];
 };
 /*

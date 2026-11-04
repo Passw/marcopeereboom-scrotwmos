@@ -77,11 +77,12 @@ sha1.c, sha1.h
 pkcs5_pbkdf2.c
     Copyright (c) 2008 Damien Bergamini <damien.bergamini@free.fr>
     ISC license (see the file header).  OpenBSD libutil's PBKDF2 over
-    HMAC-SHA1, WPA2's KDF (IEEE 802.11i, 4096 rounds).  Unmodified; its
-    <util.h> is util.h here, our one prototype, and its freezero
-    openbsd_shim.h's.  Built with -Darc4random_buf=explicit_bzero, as
-    bcrypt_pbkdf.c is: its one arc4random_buf scrubs the output on bad
-    arguments.
+    HMAC-SHA1, WPA2's KDF (IEEE 802.11i, 4096 rounds).  One change:
+    hmac_sha1 wipes its key pads, its hashed key and its context with
+    explicit_bzero before it returns.  Its <util.h> is util.h here, our
+    one prototype, and its freezero openbsd_shim.h's.  Built with
+    -Darc4random_buf=explicit_bzero, as bcrypt_pbkdf.c is: its one
+    arc4random_buf scrubs the output on bad arguments.
 
 Elsewhere in the tree, from OpenBSD
 -----------------------------------

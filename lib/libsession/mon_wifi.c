@@ -18,6 +18,12 @@
 
 #include <string.h>
 
+/* A slot's SSID and keys go whole into the bus's JOIN and back. */
+_Static_assert(KEYS_WIFI_SSID_MAX == BUS_WIFI_SSID_MAX &&
+    KEYS_WIFI_PMK_LEN == BUS_WIFI_PMK_LEN &&
+    KEYS_WIFI_PASS_MAX <= BUS_WIFI_KEY_MAX &&
+    KEYS_WIFI_PASS_MIN == BUS_WIFI_KEY_MIN, "the Wi-Fi sizes agree");
+
 /* The slot of list that names n, or -1. */
 static int
 named(const struct keys_wifi list[KEYS_WIFI_SLOTS],
@@ -32,16 +38,19 @@ named(const struct keys_wifi list[KEYS_WIFI_SLOTS],
 	return (-1);
 }
 
-/* j for slot w: SAE with its password, or PSK with its PMK.  0, or -1. */
+/*
+ * j for slot w, as it was saved: SAE with its password, or PSK with its
+ * PMK.  Never the scan's say: a net VM that marks a WPA2 network SAE
+ * gets no passphrase.  0, or -1.
+ */
 static int
-join_of(const struct keys_wifi *w, int sae, int hidden,
-    struct bus_net_wifi_join *j)
+join_of(const struct keys_wifi *w, struct bus_net_wifi_join *j)
 {
 	memset(j, 0, sizeof(*j));
 	memcpy(j->ssid, w->ssid, w->ssid_len);
 	j->ssid_len = w->ssid_len;
-	j->flags = hidden ? BUS_WIFI_HIDDEN : 0;
-	if (sae) {
+	j->flags = (w->flags & KEYS_WIFI_HIDDEN) != 0 ? BUS_WIFI_HIDDEN : 0;
+	if ((w->flags & KEYS_WIFI_SAE) != 0) {
 		j->kind = BUS_WIFI_JOIN_SAE;
 		j->key_len = strlen(w->pass);
 		memcpy(j->key, w->pass, j->key_len);
@@ -64,19 +73,20 @@ mon_wifi_choose(const struct keys_wifi list[KEYS_WIFI_SLOTS],
 	int		k;
 
 	memset(j, 0, sizeof(*j));
-	/* The scan is the strongest first: the first the list names. */
+	/*
+	 * The scan is the strongest first: the first the list names that
+	 * offers the security it was saved with.
+	 */
 	for (i = 0; i < scan->n && i < BUS_WIFI_SCAN_MAX; i++) {
 		if ((k = named(list, &scan->net[i])) < 0 ||
-		    (scan->net[i].sec & (BUS_WIFI_SEC_SAE | BUS_WIFI_SEC_PSK)) ==
-		    0)
+		    (scan->net[i].sec & ((list[k].flags & KEYS_WIFI_SAE) != 0 ?
+		    BUS_WIFI_SEC_SAE : BUS_WIFI_SEC_PSK)) == 0)
 			continue;
-		return (join_of(&list[k], (scan->net[i].sec &
-		    BUS_WIFI_SEC_SAE) != 0, (list[k].flags & KEYS_WIFI_HIDDEN) !=
-		    0, j));
+		return (join_of(&list[k], j));
 	}
 	for (k = 0; k < KEYS_WIFI_SLOTS; k++)
 		if (list[k].ssid_len != 0 &&
 		    (list[k].flags & KEYS_WIFI_HIDDEN) != 0)
-			return (join_of(&list[k], 0, 1, j));
+			return (join_of(&list[k], j));
 	return (0);
 }

@@ -26,13 +26,13 @@
 #include <string.h>
 
 static void
-slot(struct keys_wifi *w, const char *ssid, const char *pass, int hidden)
+slot(struct keys_wifi *w, const char *ssid, const char *pass, uint8_t flags)
 {
 	memset(w, 0, sizeof(*w));
 	w->ssid_len = (uint8_t)strlen(ssid);
 	memcpy(w->ssid, ssid, w->ssid_len);
 	(void)strlcpy(w->pass, pass, sizeof(w->pass));
-	w->flags = hidden ? KEYS_WIFI_HIDDEN : 0;
+	w->flags = flags;
 }
 
 static void
@@ -54,7 +54,7 @@ main(void)
 	static struct bus_net_wifi_join	j;
 	uint8_t				pmk[KEYS_WIFI_PMK_LEN];
 
-	tally_plan(6);
+	tally_plan(9);
 	slot(&list[2], "home", "correct horse", 0);
 	slot(&list[5], "cafe", "espresso!", 0);
 	seen(&scan, "neighbor", BUS_WIFI_SEC_SAE, -30);
@@ -70,16 +70,31 @@ main(void)
 	    "passphrase; the unknown stronger one passed by");
 	scan.net[1].sec = BUS_WIFI_SEC_OPEN;
 	tally_check(mon_wifi_choose(list, &scan, &j) == 0 &&
+	    j.kind == BUS_WIFI_JOIN_PSK && memcmp(j.ssid, "home", 4) == 0 &&
+	    j.key_len == BUS_WIFI_PMK_LEN && keys_wifi_pmk(&list[2], pmk) == 0 &&
+	    memcmp(j.key, pmk, sizeof(pmk)) == 0,
+	    "choose: an open network of the list passed by; one saved WPA2 "
+	    "that offers WPA3 too: its PMK");
+	scan.net[2].sec = BUS_WIFI_SEC_SAE;
+	tally_check(mon_wifi_choose(list, &scan, &j) == 0 &&
+	    j.kind == BUS_WIFI_JOIN_NONE,
+	    "choose: one saved WPA2 the scan says is WPA3 alone: passed by, "
+	    "its passphrase kept");
+	slot(&list[2], "home", "correct horse", KEYS_WIFI_SAE);
+	tally_check(mon_wifi_choose(list, &scan, &j) == 0 &&
 	    j.kind == BUS_WIFI_JOIN_SAE && memcmp(j.ssid, "home", 4) == 0 &&
 	    j.key_len == 13 && memcmp(j.key, "correct horse", 13) == 0 &&
 	    bus_msg_validate_net_wifi_join(&j) == 0,
-	    "choose: an open network of the list passed by; WPA3 offered: its "
-	    "password");
+	    "choose: one saved WPA3 that offers it: its password");
+	scan.net[2].sec = BUS_WIFI_SEC_PSK;
+	tally_check(mon_wifi_choose(list, &scan, &j) == 0 &&
+	    j.kind == BUS_WIFI_JOIN_NONE,
+	    "choose: one saved WPA3 that offers WPA2 alone: passed by");
 	memset(&scan, 0, sizeof(scan));
 	tally_check(mon_wifi_choose(list, &scan, &j) == 0 &&
 	    j.kind == BUS_WIFI_JOIN_NONE,
 	    "choose: none seen and none hidden: NONE");
-	slot(&list[9], "attic", "up the stairs", 1);
+	slot(&list[9], "attic", "up the stairs", KEYS_WIFI_HIDDEN);
 	tally_check(mon_wifi_choose(list, &scan, &j) == 0 &&
 	    j.kind == BUS_WIFI_JOIN_PSK && (j.flags & BUS_WIFI_HIDDEN) &&
 	    memcmp(j.ssid, "attic", 5) == 0,

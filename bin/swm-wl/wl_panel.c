@@ -2511,6 +2511,7 @@ static size_t			 f5_nnet;
 static size_t			 f5_sel;
 static bool			 f5_typing;
 static char			 f5_pass[KEYS_WIFI_PASS_MAX + 1];
+static struct bus_wifi_net	 f5_for;	/* the network f5_pass is for */
 static char			 f5_msg[96];
 
 static int
@@ -2603,6 +2604,17 @@ f5_ssid(char *s, size_t len, const struct bus_wifi_net *n)
 		(void)strlcpy(s, "(hidden)", len);
 }
 
+/*
+ * Whether f5_for is WPA3 alone: saved SAE, its password the net VM's and
+ * longer than WPA2's 63; else WPA2, its PMK alone leaving the monitor.
+ */
+static bool
+f5_sae(void)
+{
+	return ((f5_for.sec & (BUS_WIFI_SEC_SAE | BUS_WIFI_SEC_PSK)) ==
+	    BUS_WIFI_SEC_SAE);
+}
+
 /* The typed passphrase dropped, its bytes wiped. */
 static void
 f5_type_end(void)
@@ -2640,7 +2652,7 @@ f5_wifi_line(char *raw, size_t len, int idx)
 		if (f5_typing) {
 			memset(mask, '*', strlen(f5_pass));
 			mask[strlen(f5_pass)] = '\0';
-			f5_ssid(s, sizeof(s), &f5_net[f5_sel].net);
+			f5_ssid(s, sizeof(s), &f5_for);
 			(void)snprintf(raw, len, "  passphrase for %s: %s_   "
 			    "Enter keeps, Esc drops", s, mask);
 			explicit_bzero(mask, sizeof(mask));
@@ -2670,9 +2682,10 @@ f5_wifi_line(char *raw, size_t len, int idx)
 /*
  * A key on F5's networks: a real keyboard's alone.  Typing, printable
  * keys and Backspace edit the passphrase, Enter saves it with the
- * network's SSID (WIFI, ADD) and wipes it; else Up and Down pick, Enter
- * on a network not saved starts the passphrase, Delete forgets a saved
- * one.  Esc while typing is panel_key's.
+ * network it was typed for (WIFI, ADD), never the row a later scan put
+ * there, and wipes it; else Up and Down pick, Enter on a network not
+ * saved starts the passphrase, Delete forgets a saved one.  Esc while
+ * typing is panel_key's.
  */
 static void
 f5_key(xkb_keysym_t sym, enum key_trust key)
@@ -2690,8 +2703,9 @@ f5_key(xkb_keysym_t sym, enum key_trust key)
 		if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) {
 			memset(&b, 0, sizeof(b));
 			b.mode = HELPER_WIFI_ADD;
-			memcpy(b.net.ssid, n->net.ssid, KEYS_WIFI_SSID_MAX);
-			b.net.ssid_len = n->net.ssid_len;
+			memcpy(b.net.ssid, f5_for.ssid, KEYS_WIFI_SSID_MAX);
+			b.net.ssid_len = f5_for.ssid_len;
+			b.net.flags = f5_sae() ? KEYS_WIFI_SAE : 0;
 			(void)strlcpy(b.net.pass, f5_pass, sizeof(b.net.pass));
 			f5_type_end();
 			if (privsep_wifi(&b, err, sizeof(err)) != 0)
@@ -2708,7 +2722,8 @@ f5_key(xkb_keysym_t sym, enum key_trust key)
 			    "saved" : "not saved");
 		} else if (sym == XKB_KEY_BackSpace && len > 0)
 			f5_pass[len - 1] = '\0';
-		else if (sym >= 0x20 && sym <= 0x7e && len < KEYS_WIFI_PASS_MAX)
+		else if (sym >= 0x20 && sym <= 0x7e && len <
+		    (f5_sae() ? KEYS_WIFI_PASS_MAX : KEYS_WIFI_PSK_MAX))
 			f5_pass[len] = (char)sym;	/* ASCII keysyms */
 		f5_sample();
 		panel_draw();
@@ -2732,8 +2747,10 @@ f5_key(xkb_keysym_t sym, enum key_trust key)
 		    !(n->net.sec & (BUS_WIFI_SEC_PSK | BUS_WIFI_SEC_SAE)))
 			(void)snprintf(f5_msg, sizeof(f5_msg), "Only a named "
 			    "WPA2 or WPA3 network can be saved");
-		else
+		else {
+			f5_for = n->net;
 			f5_typing = true;
+		}
 		break;
 	case XKB_KEY_Delete:
 	case XKB_KEY_KP_Delete:
@@ -5283,12 +5300,10 @@ f7_scan_end(void)
 	f7_scan_until = 0;
 }
 
+/* What a panel held, dropped as it closes or another takes its place. */
 static void
-panel_close(void)
+panel_drop(void)
 {
-	if (panel_open == PANEL_NONE)
-		return;
-	warnx("panel %d: closed", panel_open);
 	f2_arm(false);
 	f2_ask[0] = '\0';	/* a question dies with its panel */
 	f2_open[0] = '\0';	/* and a session opened, the list next */
@@ -5296,6 +5311,15 @@ panel_close(void)
 	f11_reset(&f11);	/* and F11's question, its password */
 	f5_type_end();		/* and a Wi-Fi passphrase half typed */
 	f7_scan_end();		/* and a scan, the monitor's window with it */
+}
+
+static void
+panel_close(void)
+{
+	if (panel_open == PANEL_NONE)
+		return;
+	warnx("panel %d: closed", panel_open);
+	panel_drop();
 	panel_open = PANEL_NONE;
 	panel_draw();
 	/* Refused while the lock or a dead end still has it. */
@@ -5505,6 +5529,8 @@ panel_toggle(int n, bool real)
 		return;
 	}
 	took = panel_open == PANEL_NONE && !session_locked();
+	if (panel_open != PANEL_NONE)
+		panel_drop();
 	panel_open = n;
 	panel_real = real;
 	switch (n) {

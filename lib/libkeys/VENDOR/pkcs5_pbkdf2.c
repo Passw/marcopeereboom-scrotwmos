@@ -67,6 +67,9 @@ hmac_sha1(const u_int8_t *text, size_t text_len, const u_int8_t *key,
 	SHA1Update(&ctx, k_pad, SHA1_BLOCK_LENGTH);
 	SHA1Update(&ctx, digest, SHA1_DIGEST_LENGTH);
 	SHA1Final(digest, &ctx);
+	explicit_bzero(k_pad, sizeof k_pad);
+	explicit_bzero(tk, sizeof tk);
+	explicit_bzero(&ctx, sizeof ctx);
 }
 
 /*

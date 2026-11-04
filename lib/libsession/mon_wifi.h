@@ -31,12 +31,11 @@
 
 /*
  * The JOIN for the list against the scan, into j: the strongest network
- * of the scan the list names (SSID for SSID), WPA3 when it offers SAE,
- * else WPA2 when it offers PSK; with none seen, the first hidden one of
- * the list, by name, WPA2 (a directed probe finds it; which security it
- * offers is not seen).  j NONE, all zeros, when the list names nothing
- * the scan offers and none is hidden.  0, or -1 for a slot that does not
- * derive (j zeros).  The caller wipes j.
+ * of the scan the list names (SSID for SSID) that offers the security
+ * the slot was saved with, WPA3 (SAE) or WPA2 (PSK); with none seen, the
+ * first hidden one of the list, by name, as it was saved.  j NONE, all
+ * zeros, when the list names nothing the scan offers and none is hidden.
+ * 0, or -1 for a slot that does not derive (j zeros).  The caller wipes j.
  */
 int	mon_wifi_choose(const struct keys_wifi list[KEYS_WIFI_SLOTS],
 	    const struct bus_net_wifi_scan *scan,
