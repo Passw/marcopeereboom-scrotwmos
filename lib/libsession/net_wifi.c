@@ -16,6 +16,8 @@
 
 #include "lib/libsession/net_wifi.h"
 
+#include <sys/param.h>
+
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -134,11 +136,18 @@ bss_parse(const char *s, const char *e, struct bus_wifi_net *n)
 	return (ssid_decode(t[4], e, n));
 }
 
+/* The strongest first; of two as strong, by SSID, so a scan's order holds. */
 static int
 net_cmp(const void *a, const void *b)
 {
-	return (((const struct bus_wifi_net *)b)->signal -
-	    ((const struct bus_wifi_net *)a)->signal);
+	const struct bus_wifi_net	*x = a, *y = b;
+	int				 c;
+
+	if (x->signal != y->signal)
+		return (y->signal - x->signal);
+	if ((c = memcmp(x->ssid, y->ssid, MIN(x->ssid_len, y->ssid_len))) != 0)
+		return (c);
+	return ((int)x->ssid_len - (int)y->ssid_len);
 }
 
 int

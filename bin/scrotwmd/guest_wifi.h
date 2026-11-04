@@ -39,6 +39,7 @@
 #define GUEST_WPA_CTRL		"/c"		/* its control dir, in it */
 #define GUEST_WPA_SCAN_MS	30000		/* a scan this often */
 #define GUEST_WPA_RETRY_MS	5000		/* a start after its end */
+#define GUEST_WPA_BACKOFF	6		/* to 2^6 times that, ends on end */
 #define GUEST_WPA_UID		124		/* _wpa, uid and gid; _ntp 123 */
 
 struct guest_wifi {
@@ -49,6 +50,7 @@ struct guest_wifi {
 	int			 ev;		/* its events, attached; -1 */
 	int			 id;		/* the network made; -1 */
 	uint64_t		 next;		/* the next start or scan, ms */
+	unsigned int		 ends;		/* since its link was last up */
 	struct bus_net_wifi_link link;		/* the state last sent */
 	struct bus_wifi_net	 want;		/* the network chosen */
 };
@@ -56,9 +58,11 @@ struct guest_wifi {
 /* For the card ifname ("" none) and the agent's socket afd. */
 void	guest_wifi_init(struct guest_wifi *w, const char *ifname, int afd);
 /*
- * On PID 1's tick, at now (ms): the supplicant started, after a
- * GUEST_WPA_RETRY_MS pause past its end; its sockets opened once it
- * serves them; a scan asked each GUEST_WPA_SCAN_MS.
+ * On PID 1's tick, at now (ms): the supplicant started, after a pause
+ * past its end of GUEST_WPA_RETRY_MS, doubled for each end since its link
+ * was last up, to GUEST_WPA_BACKOFF doublings: a crash in its parsers,
+ * reached from the air, is not tried again at once; its sockets opened
+ * once it serves them; a scan asked each GUEST_WPA_SCAN_MS.
  */
 void	guest_wifi_tick(struct guest_wifi *w, uint64_t now);
 /* Its events readable on ev: a scan's results or the link sent on. */

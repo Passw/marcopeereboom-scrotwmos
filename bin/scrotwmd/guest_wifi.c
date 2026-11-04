@@ -21,6 +21,7 @@
 #include "lib/libsession/net_wifi.h"
 #include "lib/libsession/session_caps.h"
 
+#include <sys/param.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -60,7 +61,8 @@ guest_wifi_init(struct guest_wifi *w, const char *ifname, int afd)
 /*
  * The supplicant, forked and exec'd from the file opened before its
  * chroot: stdio /dev/null, no other descriptor, as _wpa (GUEST_WPA_UID)
- * with NET_ADMIN and NET_RAW alone, held into its exec.  In the child, nothing returns.
+ * with NET_ADMIN and NET_RAW alone, held into its exec.  In the child,
+ * nothing returns.
  */
 static void
 wpa_start(struct guest_wifi *w, uint64_t now)
@@ -179,6 +181,8 @@ link_say(struct guest_wifi *w, uint64_t state)
 	r.u.link.state = state;
 	if (state != BUS_WIFI_LINK_OFF)
 		r.u.link.net = w->want;
+	if (state == BUS_WIFI_LINK_UP)
+		w->ends = 0;
 	if (memcmp(&r.u.link, &w->link, sizeof(w->link)) == 0)
 		return;
 	w->link = r.u.link;
@@ -370,7 +374,9 @@ guest_wifi_reaped(struct guest_wifi *w, pid_t pid, uint64_t now)
 		return (0);
 	w->pid = -1;
 	wpa_close(w);
-	w->next = now + GUEST_WPA_RETRY_MS;
+	w->next = now + ((uint64_t)GUEST_WPA_RETRY_MS <<
+	    MIN(w->ends, GUEST_WPA_BACKOFF));
+	w->ends++;
 	link_say(w, BUS_WIFI_LINK_OFF);
 	guest_say("net: wifi: the supplicant ended\n");
 	return (1);
