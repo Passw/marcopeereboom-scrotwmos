@@ -21,6 +21,10 @@
 # the boot by VFIO (regress/hostdev.sh) and given back after.  The
 # installed disk boots with it and no wired NIC, so the net VM's PID 1
 # starts its supplicant on the card.  One leg a run:
+#   firmware: the card's firmware, which the install never picked: this
+#     host's devices picked again by swmtool firmware refresh, as rescue
+#     runs it on metal (installing.md), on the disk's ESP for marco's
+#     world (marco and marcob); the net VM is given that set.
 #   approve: F9 approves the card's "no ROM image" (the install never saw
 #     it); the record is the world's.
 #   scan: the card given whole to the net VM; F5's screen is kept
@@ -34,8 +38,10 @@
 # (run-install-proof.sh KEEP_DISK=1), sudo -n for the card's lending, and
 # a box whose card is alone in its group.  Not in check-all.
 #
-# usage: sh verify-appliance-wifi.sh approve|scan|join [image] [outdir]
+# usage: sh verify-appliance-wifi.sh firmware|approve|scan|join [image]
+#            [outdir]
 #   env: SWM_WPASS1  the marco slot's password, [a-z0-9]
+#        SWM_WPASS2  firmware: the marcob slot's, [a-z0-9]
 #        WIFI_HOST   the card (default 0000:03:00.0, a QCA9377)
 #        WIFI_ROW    join: the network's row in F5's list, from 0
 #        WIFI_PASS   join: the file whose first line is the passphrase
@@ -69,17 +75,52 @@ case ${SWM_WPASS1:-} in
 esac
 case $LEG in
 approve | scan) ;;
+firmware)
+	case ${SWM_WPASS2:-} in
+	'' | *[!a-z0-9]*) die "firmware: SWM_WPASS2 (marcob) unset or not [a-z0-9]" ;;
+	esac
+	;;
 join)
 	case ${WIFI_ROW:-} in
 	'' | *[!0-9]*) die "join: WIFI_ROW unset or not a number" ;;
 	esac
 	[ -r "${WIFI_PASS:-}" ] || die "join: WIFI_PASS is no readable file"
 	;;
-*)	die "usage: verify-appliance-wifi.sh approve|scan|join [image] [outdir]" ;;
+*)	die "usage: verify-appliance-wifi.sh firmware|approve|scan|join [image] [outdir]" ;;
 esac
 
 mkdir -p "$OUTDIR"
 W=$(mktemp -d /var/tmp/swm-wifi-verify.XXXXXX)
+
+# The refresh as root on the disk's ESP (its first partition), this
+# host's /sys the machine; the world's passwords in a file of W's, gone
+# with it.
+if [ "$LEG" = firmware ]; then
+	trap 'sudo -n rm -f "$W/pw"; rm -rf "$W"' EXIT INT TERM HUP
+	_log="$OUTDIR/firmware.log"
+	# swmtool takes a file of its own user's, root's here: written by
+	# root from stdin, never an argument.
+	printf 'marco %s\nmarcob %s\n' "$SWM_WPASS1" "$SWM_WPASS2" |
+	    sudo -n sh -c 'umask 077; cat > "$1"' sh "$W/pw" ||
+	    die "firmware: no passwords file"
+	# The ESP mounts at W's efi (SWM_EFI, the hook on a loop device).
+	mkdir "$W/efi"
+	sudo -n sh -c '
+	    l=$(losetup -fP --show "$1") || exit 1
+	    SWM_EFI=$4 "$2" firmware refresh --passwords "$3" --esp "${l}p1"
+	    rc=$?
+	    losetup -d "$l"
+	    exit $rc' sh "$IMG" "$BUILD/installer/swmtool" "$W/pw" "$W/efi" \
+	    > "$_log" 2>&1
+	_rc=$?
+	if [ "$_rc" != 0 ] ||
+	    ! grep -q "takes the new firmware\|takes it already" "$_log"; then
+		echo "verify-appliance-wifi[firmware]: FAIL (rc=$_rc); log $_log"
+		exit 1
+	fi
+	echo "verify-appliance-wifi[firmware]: PASS; log $_log"
+	exit 0
+fi
 . "$REPO/regress/hostdev.sh"
 trap 'hostdev_back; rm -rf "$W"' EXIT INT TERM HUP
 hostdev_take "$WIFI_HOST" || die "$WIFI_HOST: not lent"
@@ -105,7 +146,8 @@ join)
 		_i=$((_i + 1))
 	done
 	set -- "$@" --key ret --wait 1 --type-file "$WIFI_PASS" \
-	    --until "net: dhcp: wlan" --keyshot "$OUTDIR/f5-joined.ppm"
+	    --until-next "trunk: the uplink holds a lease" \
+	    --keyshot "$OUTDIR/f5-joined.ppm"
 	;;
 esac
 
