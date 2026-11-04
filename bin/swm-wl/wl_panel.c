@@ -2512,16 +2512,23 @@ static bool			 f5_typing;
 static char			 f5_pass[KEYS_WIFI_PASS_MAX + 1];
 static char			 f5_msg[96];
 
-/* The rows: the scan's, the strongest first, then the list's not seen. */
+/*
+ * The rows: the scan's, the strongest first, then the list's not seen.
+ * The selection stays on its network as a new scan reorders them: the
+ * Enter, and a passphrase being typed, are for the network chosen.
+ */
 static void
 f5_wifi_sample(void)
 {
 	static struct helper_wifi	 b;
 	const struct net_relay		*r = trunk_relay();
+	struct bus_wifi_net		 sel;
 	char				 err[HELPER_ERR_MAX + 1];
 	size_t				 i, k;
-	bool				 listed;
+	bool				 listed, had = f5_sel < f5_nnet;
 
+	if (had)
+		sel = f5_net[f5_sel].net;
 	memset(&b, 0, sizeof(b));
 	b.mode = HELPER_WIFI_LIST;
 	listed = privsep_wifi(&b, err, sizeof(err)) == 0;
@@ -2547,6 +2554,12 @@ f5_wifi_sample(void)
 		}
 		f5_net[i].known = true;
 	}
+	for (i = 0; had && i < f5_nnet; i++)
+		if (f5_net[i].net.ssid_len == sel.ssid_len &&
+		    memcmp(f5_net[i].net.ssid, sel.ssid, sel.ssid_len) == 0) {
+			f5_sel = i;
+			break;
+		}
 	if (f5_sel >= f5_nnet)
 		f5_sel = f5_nnet > 0 ? f5_nnet - 1 : 0;
 	explicit_bzero(&b, sizeof(b));
