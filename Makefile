@@ -475,13 +475,21 @@ KLIST_STD = $(KLIST)$(subst \n file,\nfile,$(kmod_lines))
 $(KOUT)/initramfs.list: $(KOUT)/init $(KMODDIR)/modules.gpu kernel-lists
 	@printf '$(KLIST_STD)' | cmp -s - $@ 2>/dev/null || \
 	    printf '$(KLIST_STD)' > $@
-$(KMODDIR)/modules.gpu: $(KOBJ)/guest-std/.config $(KOUT)/init
+# Made again from its inputs alone, the config and the source (the graft
+# in it): init only has to be there for the image the modules link
+# against, its initramfs naming it.  The lists are written only when they
+# change, so nothing after them is made again for nothing; the build's
+# stamp (.built) is what is newer than its inputs.
+$(KMODDIR)/modules.gpu: $(KMODDIR)/.built ;
+$(KMODDIR)/.built: $(KOBJ)/guest-std/.config $(KSRC)/Makefile | $(KOUT)/init
 	@[ -s $(KOUT)/initramfs.list ] || printf '$(KLIST)' > $(KOUT)/initramfs.list
 	@echo "kernel: building guest-std's modules: $(KMODS)"
 	@env $(KBUILD_ENV) make -C $(KSRC) O=$(KOBJ)/guest-std ARCH=$(KARCH) \
-	    -j$$(nproc) $(KIMAGE) > $(KOBJ)/guest-std/modules.log 2>&1 && \
+	    $(KBUILD_ARGS) -j$$(nproc) $(KIMAGE) \
+	    > $(KOBJ)/guest-std/modules.log 2>&1 && \
 	    env $(KBUILD_ENV) make -C $(KSRC) O=$(KOBJ)/guest-std ARCH=$(KARCH) \
-	    -j$$(nproc) modules >> $(KOBJ)/guest-std/modules.log 2>&1 || \
+	    $(KBUILD_ARGS) -j$$(nproc) modules \
+	    >> $(KOBJ)/guest-std/modules.log 2>&1 || \
 	    { tail -20 $(KOBJ)/guest-std/modules.log >&2; echo "kernel:" \
 	    "guest-std's modules did not build (full log:" \
 	    "$(KOBJ)/guest-std/modules.log)" >&2; exit 1; }
@@ -498,9 +506,12 @@ $(KMODDIR)/modules.gpu: $(KOBJ)/guest-std/.config $(KOUT)/init
 	    cmp -s - $(KMODDIR)/modules.compute 2>/dev/null || \
 	    for m in $(KMODS_COMPUTE); do echo /lib/modules/$$r/$$m.ko; done > \
 	    $(KMODDIR)/modules.compute; \
-	    for m in $(KMODS_GPU); do echo /lib/modules/$$r/$$m.ko; done > $@.new; \
-	    if cmp -s $@.new $@ 2>/dev/null; then rm -f $@.new; \
-	    else mv $@.new $@; fi; touch $@
+	    g=$(KMODDIR)/modules.gpu; \
+	    for m in $(KMODS_GPU); do echo /lib/modules/$$r/$$m.ko; done \
+	    > $$g.new; \
+	    if cmp -s $$g.new $$g 2>/dev/null; then rm -f $$g.new; \
+	    else mv $$g.new $$g; fi
+	@touch $@
 $(KOUT)/initramfs-netvm.list: $(KOUT)/init $(KOUT)/swm-ntp kernel-lists
 	@printf '$(KLIST)file /swm-ntp $(KOUT)/swm-ntp 0755 0 0\n' | \
 	    cmp -s - $@ 2>/dev/null || \
@@ -604,6 +615,10 @@ kimage_inputs = for s in $(call kisrc,$(1)); do if [ -d $$s ]; then \
 	find $$s -printf '%p %s %m %U %G %T@ %l\n' | LC_ALL=C sort; else \
 	cat $$s; awk '$$1 == "file" { print $$3 }' $$s | \
 	xargs -r stat -c '%n %s %a %u %g %Y'; fi; done
+# zstd on every core: the same bytes as on one (its frames do not depend
+# on the thread count), and the installer's 600 MB initramfs in 37 s,
+# not 200.  On kbuild's command line: its Makefile sets ZSTD itself.
+KBUILD_ARGS = ZSTD='zstd -T0'
 KBUILD_ENV = KBUILD_BUILD_TIMESTAMP='Thu, 1 Jan 1970 00:00:00 +0000' \
 	KBUILD_BUILD_USER=swm KBUILD_BUILD_HOST=scrotwmos KBUILD_BUILD_VERSION=1
 $(KOBJ)/%/arch/$(KARCH)/boot/$(KIMAGE): $(KOBJ)/%/.config kernel-image
@@ -613,7 +628,8 @@ $(KOBJ)/%/arch/$(KARCH)/boot/$(KIMAGE): $(KOBJ)/%/.config kernel-image
 	    echo "kernel: building $* $(KVER) ($(KHOSTARCH), $$(nproc) jobs)"; \
 	    rm -f $(KOBJ)/$*/image.inputs; \
 	    env $(KBUILD_ENV) make -C $(KSRC) O=$(KOBJ)/$* ARCH=$(KARCH) \
-	    -j$$(nproc) $(KIMAGE) > $(KOBJ)/$*/build.log 2>&1 || \
+	    $(KBUILD_ARGS) -j$$(nproc) $(KIMAGE) > $(KOBJ)/$*/build.log \
+	    2>&1 || \
 	    { tail -20 $(KOBJ)/$*/build.log >&2; echo "kernel: build failed" \
 	    "(full log: $(KOBJ)/$*/build.log)" >&2; exit 1; }; \
 	    printf '%s\n' "$$h" > $(KOBJ)/$*/image.inputs; }
@@ -854,7 +870,7 @@ nest_config = mkdir -p $(1) && \
 	    { rm -f $(1)/.config; exit 1; }; }
 # nest_image <obj>: kbuild, which finds nothing to do when nothing changed.
 nest_image = env $(KBUILD_ENV) make -C $(KSRC) O=$(1) ARCH=x86_64 \
-	-j$$(nproc) bzImage > $(1)/build.log 2>&1 || \
+	$(KBUILD_ARGS) -j$$(nproc) bzImage > $(1)/build.log 2>&1 || \
 	{ tail -20 $(1)/build.log >&2; echo "nested: build failed (full" \
 	"log: $(1)/build.log)" >&2; exit 1; }
 $(NEST)/l1/.config: $(NEST_BASE) $(NEST_L1_FRAGS) scripts/kconfig-check.sh \
