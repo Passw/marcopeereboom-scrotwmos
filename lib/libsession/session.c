@@ -4682,8 +4682,10 @@ container_resolver(const struct session_config *cfg)
  * A home's /points (SESSION_POINTS_ROOT): a tmpfs made detached, root's
  * 0755, nosuid, nodev, noexec, a few KiB, its open/ made in it, then
  * read-only and moved onto the root's /points.  The session's user reads
- * it and writes nothing in it; the monitor alone moves a point onto
- * open/.  A root made before /points was: none, said, 0.  0, or -1.
+ * it and writes nothing in it; the monitor alone mounts a point at
+ * /points/<hour>, HELPER_TM_OPENED of them at most, and makes open a
+ * link to the latest.  A root made before /points was: none, said, 0.
+ * 0, or -1.
  */
 static int
 mount_points(void)
@@ -4702,7 +4704,7 @@ mount_points(void)
 		goto out;
 	if (fsconfig(fsfd, FSCONFIG_SET_STRING, "mode", "0755", 0) != 0 ||
 	    fsconfig(fsfd, FSCONFIG_SET_STRING, "size", "16k", 0) != 0 ||
-	    fsconfig(fsfd, FSCONFIG_SET_STRING, "nr_inodes", "8", 0) != 0 ||
+	    fsconfig(fsfd, FSCONFIG_SET_STRING, "nr_inodes", "16", 0) != 0 ||
 	    fsconfig(fsfd, FSCONFIG_CMD_CREATE, NULL, NULL, 0) != 0 ||
 	    (mfd = fsmount(fsfd, FSMOUNT_CLOEXEC, MOUNT_ATTR_NOSUID |
 	    MOUNT_ATTR_NODEV | MOUNT_ATTR_NOEXEC)) == -1) {

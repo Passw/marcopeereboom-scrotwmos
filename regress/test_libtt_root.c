@@ -156,7 +156,7 @@ put(const struct home *h, const char *name, const char *text)
 	return (close(fd) == 0 && ok ? 0 : -1);
 }
 
-/* The session's own root: a tmpfs with /points/open and nothing else. */
+/* The session's own root: a tmpfs, /points a read-only tmpfs in it. */
 static pid_t
 holder(struct home *h)
 {
@@ -181,11 +181,18 @@ holder(struct home *h)
 	    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0 ||
 	    mount("tmpfs", h->ns, "tmpfs", 0, "mode=0755") != 0)
 		_exit(1);
+	/* /points as mount_points makes it: a tmpfs of its own, open/, ro. */
 	(void)snprintf(p, sizeof(p), "%s%s", h->ns, SESSION_POINTS_ROOT);
-	if (mkdir(p, 0755) != 0)
+	if (mkdir(p, 0755) != 0 || mount("tmpfs", p, "tmpfs", MS_NOSUID |
+	    MS_NODEV | MS_NOEXEC, "mode=0755,size=16k,nr_inodes=16") != 0)
 		_exit(1);
 	(void)snprintf(p, sizeof(p), "%s%s", h->ns, SESSION_POINTS_OPEN);
 	if (mkdir(p, 0755) != 0)
+		_exit(1);
+	(void)snprintf(p, sizeof(p), "%s%s", h->ns, SESSION_POINTS_ROOT);
+	/* Read-only on the mount, as mount_setattr sets it, not the fs. */
+	if (mount(NULL, p, NULL, MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID |
+	    MS_NODEV | MS_NOEXEC, NULL) != 0)
 		_exit(1);
 	(void)snprintf(p, sizeof(p), "%s/old", h->ns);
 	if (mkdir(p, 0700) != 0 || syscall(SYS_pivot_root, h->ns, p) != 0 ||
@@ -312,6 +319,49 @@ in_session(const struct home *h, const char *name, char *out, size_t len)
 {
 	(void)snprintf(out, len, "/proc/%d/root%s/%s", (int)h->holder,
 	    SESSION_POINTS_OPEN, name);
+}
+
+/* The path name of name in h's session's open point of hour, in out. */
+static void
+in_session_at(const struct home *h, time_t hour, const char *name,
+    char *out, size_t len)
+{
+	char	hr[POINTS_HOUR_LEN + 1];
+
+	(void)points_hour(hour, hr);
+	(void)snprintf(out, len, "/proc/%d/root%s/%s/%s", (int)h->holder,
+	    SESSION_POINTS_ROOT, hr, name);
+}
+
+/* 1 when name in h's session's open point of hour reads as text. */
+static int
+reads_at(const struct home *h, time_t hour, const char *name,
+    const char *text)
+{
+	char	p[PATH_MAX], b[64];
+	ssize_t	n;
+	int	fd;
+
+	in_session_at(h, hour, name, p, sizeof(p));
+	if ((fd = open(p, O_RDONLY | O_CLOEXEC)) < 0)
+		return (0);
+	n = read(fd, b, sizeof(b) - 1);
+	(void)close(fd);
+	if (n < 0)
+		return (0);
+	b[n] = '\0';
+	return (strcmp(b, text) == 0);
+}
+
+/* 1 when h's session has an open point of hour: its directory there. */
+static int
+open_at(const struct home *h, time_t hour)
+{
+	char	p[PATH_MAX];
+
+	in_session_at(h, hour, "", p, sizeof(p));
+	p[strlen(p) - 1] = '\0';
+	return (access(p, F_OK) == 0);
 }
 
 /* 1 when name, of the open point in h's session, reads as text. */
@@ -712,23 +762,61 @@ suite(int argc, char **argv)
 	    "the open points kept");
 	stray_down(&stray);
 
-	/* Another of a's in place of the first. */
+	/*
+	 * Another of a's beside the first: each at
+	 * its own /points/<hour>, open/ the latest, both mapped; the first
+	 * opened again is the latest, nothing mapped anew.
+	 */
 	(void)snprintf(opened, sizeof(opened), "%s.", a->node);
 	(void)points_hour(hour, opened + strlen(opened));
 	tally_check(access(opened, F_OK) == 0 && point_open(t, a, prev) == 0 &&
-	    reads(a, "plan.txt", "old a") && !here(a, "only-a"),
-	    "a's point of the hour before in place of the first");
-	tally_check(access(opened, F_OK) != 0, "the first's mapping gone");
+	    reads(a, "plan.txt", "old a") && !here(a, "only-a") &&
+	    reads_at(a, prev, "plan.txt", "old a") &&
+	    reads_at(a, hour, "plan.txt", "new a") && access(opened, F_OK) == 0,
+	    "a's point of the hour before beside the first: each at its "
+	    "hour's path, open/ the latest, both mapped");
+	tt_status(t, "a", &s);
+	tally_check(s.nopened == 2 && s.open_hour == (int64_t)prev &&
+	    point_open(t, a, hour) == 0 && reads(a, "plan.txt", "new a") &&
+	    s.nopened == 2, "the status names both; the first opened again "
+	    "is the latest, open/ moved");
+	tt_status(t, "a", &s);
+	tally_check(s.nopened == 2 && s.open_hour == (int64_t)hour,
+	    "two open, the latest said");
+	/*
+	 * Three more points of a's, of the home as it is now ("new a"): a
+	 * fifth open evicts the one opened longest ago, prev (hour was
+	 * opened again after it); hour stays mapped.
+	 */
+	(void)snprintf(opened, sizeof(opened), "%s.", a->node);
+	(void)points_hour(prev, opened + strlen(opened));
+	tally_check(point_seed(a, prev - 3600) == 0 &&
+	    point_seed(a, prev - 2 * 3600) == 0 &&
+	    point_seed(a, prev - 3 * 3600) == 0 &&
+	    point_open(t, a, prev - 3600) == 0 &&
+	    point_open(t, a, prev - 2 * 3600) == 0 && open_at(a, prev) &&
+	    access(opened, F_OK) == 0 &&
+	    point_open(t, a, prev - 3 * 3600) == 0 && !open_at(a, prev) &&
+	    access(opened, F_OK) != 0 && open_at(a, hour) &&
+	    reads(a, "plan.txt", "new a"), "a fifth point open: the one open "
+	    "longest, prev, closed and unmapped; four stay, hour among them");
+	tt_status(t, "a", &s);
+	tally_check(s.nopened == 4 && s.open_hour == (int64_t)(prev - 3 *
+	    3600), "four open, the latest the fifth");
 
-	/* A close of one, the other's kept. */
-	tally_check(point_open(t, a, 0) == 0 && !here(a, "plan.txt"),
-	    "a closed");
+	/* A close takes the latest, open/ the newest left; then all. */
+	tally_check(point_open(t, a, 0) == 0 && !open_at(a, prev - 3 * 3600) &&
+	    open_at(a, prev - 2 * 3600) && reads(a, "plan.txt", "new a"),
+	    "a's latest closed, open/ the newest left");
+	tally_check(point_open(t, a, 0) == 0 && point_open(t, a, 0) == 0 &&
+	    point_open(t, a, 0) == 0 && !here(a, "plan.txt") &&
+	    !open_at(a, hour), "a's points all closed");
 	tally_check(reads(b, "plan.txt", "old b"), "b's kept");
 	tally_check(point_open(t, b, 0) == 0 && !here(b, "plan.txt"),
 	    "b closed");
 
 	/* A delete of a's points, b's kept. */
-	tally_check(tt_set(t, "a", HELPER_TM_DELETE, 2, 0, 0, "", pass,
+	tally_check(tt_set(t, "a", HELPER_TM_DELETE, 5, 0, 0, "", pass,
 	    &why) == 0 &&
 	    drive(t, gone, "a") == 0 && !point_there(a, hour) &&
 	    !point_there(a, prev), "a's points deleted");

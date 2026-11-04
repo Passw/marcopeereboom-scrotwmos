@@ -448,6 +448,7 @@ _Static_assert(sizeof(struct helper_screen_scene) ==
 #define HELPER_TM_SRC_F11	1	/* set in F11 */
 #define HELPER_TM_FREES		24
 #define HELPER_TM_POINTS	512	/* POINTS_MAX */
+#define HELPER_TM_OPENED	4	/* points open in a session at once */
 #define HELPER_TM_DISKS		8	/* MONITOR_PLACE_DISKS */
 #define HELPER_TM_MAKE_NONE	0
 #define HELPER_TM_MAKE_RUNNING	1
@@ -497,9 +498,10 @@ struct helper_tm_status {
 	char				make_why[160];
 	struct helper_tm_disk		disks[HELPER_TM_DISKS];
 	uint64_t			anchor_bytes;
-	int64_t				open_hour;	/* 0 none */
+	int64_t				open_hour; /* latest; 0 none */
 	uint32_t			open;	/* HELPER_TM_OPEN_* */
-	uint32_t			pad;
+	uint32_t			nopened; /* <= HELPER_TM_OPENED */
+	int64_t				opened[HELPER_TM_OPENED];
 	char				open_why[96];
 	uint32_t			look;	/* HELPER_TM_OPEN_* */
 	uint32_t			look_done, look_of;
@@ -511,7 +513,7 @@ _Static_assert(sizeof(struct helper_tm_version) == 40,
     "helper_tm_version is packed");
 _Static_assert(sizeof(struct helper_tm_status) ==
     48 + 8 * HELPER_TM_FREES + 40 + 8 + 8 * HELPER_TM_POINTS + 8 + 160 +
-    32 * HELPER_TM_DISKS + 8 + 16 + 96 + 16 + 96 +
+    32 * HELPER_TM_DISKS + 8 + 16 + 8 * HELPER_TM_OPENED + 96 + 16 + 96 +
     40 * HELPER_TM_POINTS, "helper_tm_status is packed");
 
 /*
@@ -531,7 +533,7 @@ _Static_assert(sizeof(struct helper_tm_status) ==
 #define HELPER_TM_OFF		2
 #define HELPER_TM_DELETE	3
 #define HELPER_TM_PLACE		4
-#define HELPER_TM_OPEN		5	/* hour's point at /points/open */
+#define HELPER_TM_OPEN		5	/* hour's point at /points/<h> */
 #define HELPER_TM_CLOSE		6
 #define HELPER_TM_LOOK		7	/* path's versions, every point */
 /* The password's field: its NUL, whole words. */

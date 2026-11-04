@@ -414,7 +414,8 @@ main(void)
 	    press(XKB_KEY_Return) == F11_POINT && f.ask == HELPER_TM_OPEN &&
 	    f.hour == (time_t)f.st.hours[1];
 	f11_answer(&f, HELPER_TM_OPEN, 0, "");
-	f.st.open_hour = f.st.hours[1];
+	f.st.open_hour = f.st.opened[0] = f.st.hours[1];
+	f.st.nopened = 1;
 	f.st.open = HELPER_TM_OPEN_DONE;
 	ok = ok && f.level == F11_BROWSE && f11_back(&f) && f.level == F11_TOP;
 	line(F11_LIST + 1, raw, sizeof(raw));
@@ -423,7 +424,17 @@ main(void)
 	ok = ok && strstr(raw, "open") == NULL;
 	line(6, raw, sizeof(raw));
 	ok = ok && strstr(raw, "/points/open") != NULL &&
+	    strstr(raw, "/points/2026") != NULL &&
+	    strstr(raw, "more open") == NULL &&
 	    strstr(raw, "c closes it") != NULL;
+	/* A second point open: the latest named, the other counted. */
+	f.st.opened[1] = f.st.hours[3];
+	f.st.nopened = 2;
+	line(F11_LIST + 3, raw, sizeof(raw));
+	ok = ok && strstr(raw, "open") != NULL;
+	line(6, raw, sizeof(raw));
+	ok = ok && strstr(raw, "; 1 more open") != NULL;
+	f.st.nopened = 1;
 	ok = ok && screen("a point open", why, sizeof(why)) &&
 	    keys_say("c close the point") && press(XKB_KEY_c) == F11_POINT &&
 	    f.ask == HELPER_TM_CLOSE && f.hour == 0;
@@ -449,7 +460,8 @@ main(void)
 	f11_answer(&f, HELPER_TM_OPEN, 0, "");
 	ok = ok && f.level == F11_BROWSE && f.path[0] == '\0' &&
 	    !f11_wants_list(&f);
-	f.st.open_hour = f.hour;
+	f.st.open_hour = f.st.opened[0] = f.hour;
+	f.st.nopened = 1;
 	f.st.open = HELPER_TM_OPEN_DONE;
 	f11_sampled(&f);
 	ok = ok && f.level == F11_BROWSE && f11_wants_list(&f);
@@ -524,7 +536,8 @@ main(void)
 	world(true, 40, true, 0);
 	ok = press(XKB_KEY_Return) == F11_POINT;
 	f11_answer(&f, HELPER_TM_OPEN, 0, "");
-	f.st.open_hour = f.hour;
+	f.st.open_hour = f.st.opened[0] = f.hour;
+	f.st.nopened = 1;
 	f.st.open = HELPER_TM_OPEN_DONE;
 	memset(&f.rows, 0, sizeof(f.rows));
 	f.rows.count = f.rows.n = 2;
@@ -551,7 +564,8 @@ main(void)
 		f.st.versions[i].what = HELPER_TM_WHAT_CHANGED;
 	}
 	f.st.versions[2].what = HELPER_TM_WHAT_ADDED;
-	f.st.open_hour = f.st.versions[0].hour;
+	f.st.open_hour = f.st.opened[0] = f.st.versions[0].hour;
+	f.st.nopened = 1;
 	f11_sampled(&f);
 	ok = ok && screen_v("versions", why, sizeof(why)) &&
 	    any_line("versions of plan.txt") && any_line("Version   1 of 3") &&
@@ -568,7 +582,8 @@ main(void)
 	    f.hour == (time_t)f.st.versions[1].hour && f.sel == 1;
 	f11_answer(&f, HELPER_TM_OPEN, 0, "");
 	ok = ok && f.level == F11_VERSIONS && any_line("Version   2 of 3");
-	f.st.open_hour = f.st.versions[1].hour;
+	f.st.open_hour = f.st.opened[1] = f.st.versions[1].hour;
+	f.st.nopened = 2;
 	ok = ok && press(XKB_KEY_Return) == F11_DRAW &&
 	    f.level == F11_BROWSE && f.path[0] == '\0';
 	f11_answer(&f, HELPER_TM_LOOK, 0, "");

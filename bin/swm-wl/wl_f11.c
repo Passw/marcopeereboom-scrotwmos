@@ -283,23 +283,48 @@ f11_title(const struct f11 *f, char *raw, size_t len)
 		    " > make a backup place" : "");
 }
 
-/* The Open field: the point open in the session, or its open's end. */
+/* 1: hour's point is open in the session. */
+static bool
+f11_opened(const struct helper_tm_status *s, int64_t hour)
+{
+	uint32_t	i;
+
+	for (i = 0; i < s->nopened && i < HELPER_TM_OPENED; i++)
+		if (s->opened[i] == hour)
+			return (true);
+	return (false);
+}
+
+/*
+ * The Open field: the latest point open in the session, at its own
+ * /points/<hour> and at /points/open, how many more are open, or the
+ * open's end.
+ */
 static void
 f11_open(const struct f11 *f, time_t now, char *raw, size_t len)
 {
 	const struct helper_tm_status	*s = &f->st;
-	char				 a[48];
+	char				 a[48], h[POINTS_HOUR_LEN + 1];
+	char				 more[32];
 
 	if (s->open == HELPER_TM_OPEN_RUNNING)
 		(void)snprintf(raw, len, "  Open      working...");
 	else if (s->open == HELPER_TM_OPEN_REFUSED)
 		(void)snprintf(raw, len, "  Open      not done: %s",
 		    s->open_why);
-	else if (s->open_hour != 0)
-		(void)snprintf(raw, len, "  Open      %s at %s%s%s    c closes "
-		    "it", f11_when(a, sizeof(a), (time_t)s->open_hour, now),
-		    SESSION_POINTS_OPEN, f->level == F11_VERSIONS ? "/" : "",
-		    f->level == F11_VERSIONS ? f->look_path : "");
+	else if (s->open_hour != 0 && points_hour((time_t)s->open_hour,
+	    h) == 0) {
+		more[0] = '\0';
+		if (s->nopened > 1)
+			(void)snprintf(more, sizeof(more), "; %u more open",
+			    s->nopened - 1);
+		(void)snprintf(raw, len, "  Open      %s at %s%s%s, %s/%s too%s"
+		    "    c closes it", f11_when(a, sizeof(a),
+		    (time_t)s->open_hour, now), SESSION_POINTS_OPEN,
+		    f->level == F11_VERSIONS ? "/" : "",
+		    f->level == F11_VERSIONS ? f->look_path : "",
+		    SESSION_POINTS_ROOT, h, more);
+	}
 }
 
 /* The last point child's end, as the Points field says it. */
@@ -610,7 +635,7 @@ f11_version_line(const struct f11 *f, time_t now, int k, char *raw,
 		(void)panel_bytes(sz, sizeof(sz), v->size);
 	f11_what(v, w, sizeof(w));
 	(void)snprintf(raw, len, "%c %-20s %-14s %10s  %s%s", k == f->sel ?
-	    '>' : ' ', c, a, sz, w, v->hour == s->open_hour ? "    open" : "");
+	    '>' : ' ', c, a, sz, w, f11_opened(s, v->hour) ? "    open" : "");
 }
 
 /*
@@ -709,7 +734,7 @@ f11_row(const struct f11 *f, time_t now, int k, char *raw, size_t len)
 	(void)f11_clock(c, sizeof(c), t, false);
 	(void)f11_ago(a, sizeof(a), t, now);
 	(void)snprintf(raw, len, "%c %-20s %-16s %s", k == f->sel ? '>' : ' ',
-	    c, a, s->hours[k] == s->open_hour ? "open" : "");
+	    c, a, f11_opened(s, s->hours[k]) ? "open" : "");
 }
 
 void

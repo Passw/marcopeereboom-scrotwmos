@@ -667,6 +667,7 @@ privsep_tm_status(const char *session, struct helper_tm_status *s)
 	    s->src > HELPER_TM_SRC_F11 || s->place.state >
 	    HELPER_PLACE_ABSENT || s->make > HELPER_TM_MAKE_REFUSED ||
 	    s->ndisks > HELPER_TM_DISKS || s->open > HELPER_TM_OPEN_REFUSED ||
+	    s->nopened > HELPER_TM_OPENED ||
 	    s->look > HELPER_TM_OPEN_REFUSED ||
 	    s->nversions > HELPER_TM_POINTS || s->look_done > s->look_of) {
 		warnx("driver-privsep: bad TM_STATUS response");
