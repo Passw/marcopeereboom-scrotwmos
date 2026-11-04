@@ -4896,44 +4896,36 @@ monitor_vm_no_gpu(const char *vm)
 }
 
 /*
- * The whole GPU for a guest VM (doc/design-gpu-handoff.md, "A VM's
- * start"): the GPU gpu_name names; its gate and topology read again,
- * expecting vfio-pci; the tree with its probe's proofs; then given, its
- * container, group and functions into cfg and its index into *given.  A
- * gate that fails holds the GPU for the boot; a tree that falls leaves
- * it ready; each says its line and raises its alert, the GPU its object
- * and the VM's name.  The VM falls to the next path.
+ * Device g given whole to who (doc/design-gpu-handoff.md, "A VM's
+ * start"): its gate and topology read again, expecting vfio-pci; the
+ * tree with its probe's proofs; then given, its container, group and
+ * functions into *c, *gr and fns.  A gate that fails holds it for the
+ * boot; a tree that falls leaves it ready; each says its line, tag
+ * first, and raises its alert, the device its object and who its
+ * session.  0 given; -1 not.
  */
-static void
-monitor_vm_whole(struct session_config *cfg, struct gpu_pick *pick,
-    int *given)
+static int
+monitor_give_whole(size_t g, const char *tag, const char *who,
+    struct gpu_pick *pick, int *c, int *gr, char *fns, size_t fnslen)
 {
 	struct gpu_vm	 vm;
-	struct dev_one	*o;
-	const char	*addr;
+	struct dev_one	*o = &devs.g[g];
+	const char	*addr = devs.fn[o->fi].addr;
 	char		 line[GPU_VMM_LINE_MAX + GPU_TOPO_LINE];
-	uint32_t	 code = 0;
-	int		 g, c, gr, n;
+	uint32_t	 code;
+	int		 n;
 
-	*given = -1;
 	pick->path = GPU_NONE;
-	if ((g = gpu_name(&devs, GPU_ROLE_GUEST)) < 0) {
-		monitor_vm_no_gpu(cfg->name);
-		return;
-	}
-	o = &devs.g[g];
-	addr = devs.fn[o->fi].addr;
-	gpu_gate("/sys", &devs, (size_t)g, GPU_EXPECT_VFIO);
+	gpu_gate("/sys", &devs, g, GPU_EXPECT_VFIO);
 	if (o->fails != 0) {
-		(void)snprintf(line, sizeof(line), "gpu: %s: %s: the gate at "
-		    "its start: %u: %s%s%s; held for the boot", cfg->name,
-		    addr, o->first, gpu_check_words(o->first, o->why7),
+		(void)snprintf(line, sizeof(line), "%s: %s: the gate at its "
+		    "start: %u: %s%s%s; held for the boot", tag, addr,
+		    o->first, gpu_check_words(o->first, o->why7),
 		    o->why7 == GPU_WHY7_TOPOLOGY ? ", " : "",
 		    o->why7 == GPU_WHY7_TOPOLOGY ? o->topo : "");
 		code = ALERT_GPU_CHECK(o->first);
-		mon_scrub_end(&devs, (size_t)g, o->why7 ==
-		    GPU_WHY7_TOPOLOGY ? GPU_HELD_TOPOLOGY : GPU_HELD_GATE,
-		    o->first, 0);
+		mon_scrub_end(&devs, g, o->why7 == GPU_WHY7_TOPOLOGY ?
+		    GPU_HELD_TOPOLOGY : GPU_HELD_GATE, o->first, 0);
 		goto said;
 	}
 	vm.gpu = addr;
@@ -4943,89 +4935,85 @@ monitor_vm_whole(struct session_config *cfg, struct gpu_pick *pick,
 	if (pick->path != GPU_VFIO) {
 		n = pick->fell & 0x0f;
 		if (pick->fell & GPU_FELL_UNPROVEN)
-			(void)snprintf(line, sizeof(line), "gpu: %s: %s not "
-			    "given: %u: %s, not proven", cfg->name, addr, n,
+			(void)snprintf(line, sizeof(line), "%s: %s not given: "
+			    "%u: %s, not proven", tag, addr, n,
 			    gpu_check_words((uint8_t)n, o->why7));
 		else
-			(void)snprintf(line, sizeof(line), "gpu: %s: %s not "
-			    "given: %#x", cfg->name, addr, pick->fell);
+			(void)snprintf(line, sizeof(line), "%s: %s not given: "
+			    "%#x", tag, addr, pick->fell);
 		code = n >= 1 && n <= 8 ? ALERT_GPU_CHECK(n) :
 		    ALERT_GPU_NOT_GIVEN;
 		pick->path = GPU_NONE;
 		goto said;
 	}
-	if (mon_scrub_give(&monitor_scrub, &devs, (size_t)g, cfg->name,
-	    (uint64_t)time(NULL), &c, &gr, monitor_vm_fns,
-	    sizeof(monitor_vm_fns)) != 0) {
-		warnx("gpu: %s: %s not given: not ready", cfg->name, addr);
+	if (mon_scrub_give(&monitor_scrub, &devs, g, who,
+	    (uint64_t)time(NULL), c, gr, fns, fnslen) != 0) {
+		warnx("%s: %s not given: not ready", tag, addr);
 		pick->path = GPU_NONE;
+		return (-1);
+	}
+	return (0);
+said:
+	warnx("%s", line);
+	mon_async_raise(&monitor_alerts, code, alert_gpu_obj(addr, g), who,
+	    (uint64_t)monitor_now_ms());
+	return (-1);
+}
+
+/*
+ * The whole GPU for a guest VM: the GPU gpu_name names, given
+ * (monitor_give_whole), its container, group and functions into cfg and
+ * its index into *given.  The VM falls to the next path.
+ */
+static void
+monitor_vm_whole(struct session_config *cfg, struct gpu_pick *pick,
+    int *given)
+{
+	char	tag[16 + SESSION_NAME_MAX];
+	int	g, c, gr;
+
+	*given = -1;
+	pick->path = GPU_NONE;
+	if ((g = gpu_name(&devs, GPU_ROLE_GUEST)) < 0) {
+		monitor_vm_no_gpu(cfg->name);
 		return;
 	}
+	(void)snprintf(tag, sizeof(tag), "gpu: %s", cfg->name);
+	if (monitor_give_whole((size_t)g, tag, cfg->name, pick, &c, &gr,
+	    monitor_vm_fns, sizeof(monitor_vm_fns)) != 0)
+		return;
 	cfg->vfio_container = c;
 	cfg->vfio_group[0] = gr;
 	cfg->vfio_fns = monitor_vm_fns;
 	*given = g;
-	return;
-said:
-	warnx("%s", line);
-	mon_async_raise(&monitor_alerts, code, alert_gpu_obj(addr, (size_t)g),
-	    cfg->name, (uint64_t)monitor_now_ms());
 }
 
 /*
- * The NICs for the trunk (open-questions.html #open-devroute), as
- * monitor_vm_whole gives a guest its GPU: each "ready" one gpu_name
- * names, its gate read again expecting vfio-pci, the tree with its
- * probe's proofs, then given.  The first one's container is the VMM's,
- * each group its own -V, every function in one list.  A gate that fails
- * holds the NIC for the boot, a tree that falls leaves it ready; each
- * says its line and raises its alert.  The trunk starts with the rest.
+ * The NICs for the trunk: each
+ * "ready" one gpu_name names, given as a guest's GPU is
+ * (monitor_give_whole).  The first one's container is the VMM's, each
+ * group its own -V, every function in one list.  One its gate holds, the
+ * next; one that stays ready ends the list.  The trunk starts with the
+ * rest.
  */
 static void
 monitor_trunk_nics(struct session_config *cfg)
 {
-	struct gpu_vm	 vm;
 	struct gpu_pick	 pick;
-	struct dev_one	*o;
-	const char	*addr;
 	char		 fns[MON_SCRUB_FNS * MON_SCRUB_ADDR];
 	size_t		 n = 0, off = 0;
 	int		 g, c, gr;
+	uint8_t		 held;
 
 	monitor_trunk_fns[0] = '\0';
 	while (privsep_uplink && n < SESSION_VFIO_GROUPS &&
 	    (g = gpu_name(&devs, GPU_ROLE_NET)) >= 0) {
-		o = &devs.g[g];
-		addr = devs.fn[o->fi].addr;
-		gpu_gate("/sys", &devs, (size_t)g, GPU_EXPECT_VFIO);
-		if (o->fails != 0) {
-			warnx("trunk: %s: the gate at its start: %u: %s; held "
-			    "for the boot", addr, o->first,
-			    gpu_check_words(o->first, o->why7));
-			mon_async_raise(&monitor_alerts,
-			    ALERT_GPU_CHECK(o->first),
-			    alert_gpu_obj(addr, (size_t)g), NET_TRUNK_NAME,
-			    (uint64_t)monitor_now_ms());
-			mon_scrub_end(&devs, (size_t)g, o->why7 ==
-			    GPU_WHY7_TOPOLOGY ? GPU_HELD_TOPOLOGY :
-			    GPU_HELD_GATE, o->first, 0);
-			continue;
-		}
-		vm.gpu = addr;
-		vm.nctx = 0;
-		vm.gfxvm = 0;
-		gpu_tree(&devs, &vm, &o->hand_at, &pick);
-		if (pick.path != GPU_VFIO) {
-			warnx("trunk: %s not given: %#x", addr, pick.fell);
-			mon_async_raise(&monitor_alerts, ALERT_GPU_NOT_GIVEN,
-			    alert_gpu_obj(addr, (size_t)g), NET_TRUNK_NAME,
-			    (uint64_t)monitor_now_ms());
-			break;
-		}
-		if (mon_scrub_give(&monitor_scrub, &devs, (size_t)g,
-		    NET_TRUNK_NAME, (uint64_t)time(NULL), &c, &gr, fns,
-		    sizeof(fns)) != 0) {
-			warnx("trunk: %s not given: not ready", addr);
+		held = devs.g[g].hand;
+		if (monitor_give_whole((size_t)g, "trunk", NET_TRUNK_NAME,
+		    &pick, &c, &gr, fns, sizeof(fns)) != 0) {
+			/* Held by its gate, the next; else it stays ready. */
+			if (devs.g[g].hand != held)
+				continue;
 			break;
 		}
 		/* One container: the VMM puts every group in it. */
@@ -5038,7 +5026,7 @@ monitor_trunk_nics(struct session_config *cfg)
 		    sizeof(monitor_trunk_fns) - off, "%s%s", n != 0 ? "," : "",
 		    fns);
 		monitor_trunk_nic[n++] = g;
-		warnx("trunk: %s given whole", addr);
+		warnx("trunk: %s given whole", devs.fn[devs.g[g].fi].addr);
 	}
 	if (n != 0)
 		cfg->vfio_fns = monitor_trunk_fns;
