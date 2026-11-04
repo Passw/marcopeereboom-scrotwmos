@@ -254,11 +254,32 @@ int	vm_stopping(void);
 #define VBLK_MMIO_BASE	0xd0001000ULL
 #define VBLK_MMIO_SIZE	0x1000ULL
 #define VBLK_IRQ	6
+#ifndef VBLK_QUEUE_MAX
 #define VBLK_QUEUE_MAX	128
+#endif
+#ifndef VBLK_SEG_MAX
 #define VBLK_SEG_MAX	(VBLK_QUEUE_MAX - 2)	/* header and status */
+#endif
+#ifndef VBLK_SIZE_MAX
 #define VBLK_SIZE_MAX	65536
+#endif
 #define VBLK_REQ_MAX	((uint64_t)VBLK_SEG_MAX * VBLK_SIZE_MAX)
 #define VBLK_SECTOR	512
+/*
+ * The disk's pool: the queue's depth above, and
+ * the workers that serve it.  CFLAGS may say others, for the experiment
+ * (regress/test_vm_session.sh's numbers chose these).
+ */
+#ifndef VBLK_THREADS
+#define VBLK_THREADS	4
+#endif
+/*
+ * The workers a disk's writes and flushes may hold at once: one fewer
+ * than there are, so a read never waits for a worker; on a medium that
+ * takes 50 ms a write, a binary that faults in five hundred pages would
+ * otherwise take 25 s to start however many workers there were.
+ */
+#define VBLK_WRITERS	(VBLK_THREADS > 1 ? VBLK_THREADS - 1 : 1)
 
 /*
  * virtio-mmio shared-filesystem device (virtio-fs): the page after the

@@ -376,8 +376,9 @@ test_vm_files_open(void)
 	ASSERT((fcntl(cfg.kernel_fd, F_GETFD) & FD_CLOEXEC) != 0 &&
 	    (fcntl(cfg.kernel_fd, F_GETFL) & O_NONBLOCK) == 0,
 	    "vm files: close-on-exec, and plain once checked");
-	ASSERT((fcntl(cfg.disk_fd, F_GETFL) & O_ACCMODE) == O_RDWR,
-	    "vm files: the disk is open read-write");
+	ASSERT((fcntl(cfg.disk_fd, F_GETFL) & O_ACCMODE) == O_RDWR &&
+	    (fcntl(cfg.disk_fd, F_GETFL) & O_DSYNC) != 0,
+	    "vm files: the disk is open read-write, write-through");
 	session_vm_files_close(&cfg);
 	ASSERT(cfg.kernel_fd == 0 && cfg.disk_fd == 0 && open_fds() == before,
 	    "vm files: close leaves nothing open");

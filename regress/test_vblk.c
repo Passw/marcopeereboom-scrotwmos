@@ -152,6 +152,91 @@ fdatasync(int fd)
 	return (0);
 }
 
+/*
+ * The write, interposed: a write whose offset the test holds waits in
+ * pwritev until it is let go, so the test chooses the order the
+ * device's threads finish in, and sees what it answered meanwhile.
+ * The bytes go through pwrite, one buffer at a time.
+ */
+#define HELD_MAX	16
+/* A held write takes a worker; the cases below need one free beside it. */
+_Static_assert(VBLK_THREADS >= 2, "the pool test wants two workers");
+static pthread_mutex_t	hold_mtx = PTHREAD_MUTEX_INITIALIZER;
+static off_t		held[HELD_MAX];	/* the offsets of writes that wait */
+static int		nheld;
+static atomic_int	inside;		/* writes waiting in pwritev now */
+
+static int
+is_held(off_t off)
+{
+	int	i, yes = 0;
+
+	(void)pthread_mutex_lock(&hold_mtx);
+	for (i = 0; i < nheld; i++)
+		if (held[i] == off)
+			yes = 1;
+	(void)pthread_mutex_unlock(&hold_mtx);
+	return (yes);
+}
+
+static void
+hold(uint64_t sector)
+{
+	(void)pthread_mutex_lock(&hold_mtx);
+	if (nheld == HELD_MAX)
+		errx(1, "too many held writes");
+	held[nheld++] = (off_t)(sector * VBLK_SECTOR);
+	(void)pthread_mutex_unlock(&hold_mtx);
+}
+
+static void
+let_go(uint64_t sector)
+{
+	off_t	off = (off_t)(sector * VBLK_SECTOR);
+	int	i;
+
+	(void)pthread_mutex_lock(&hold_mtx);
+	for (i = 0; i < nheld; i++)
+		if (held[i] == off) {
+			held[i] = held[--nheld];
+			break;
+		}
+	(void)pthread_mutex_unlock(&hold_mtx);
+}
+
+ssize_t
+pwritev(int fd, const struct iovec *iov, int n, off_t off)
+{
+	ssize_t	rv, total = 0;
+	off_t	at = off;
+	int	i;
+
+	if (is_held(off)) {
+		atomic_fetch_add(&inside, 1);
+		while (is_held(off))
+			(void)usleep(1000);
+		atomic_fetch_sub(&inside, 1);
+	}
+	for (i = 0; i < n; i++) {
+		rv = pwrite(fd, iov[i].iov_base, iov[i].iov_len, at);
+		if (rv < 0)
+			return (-1);
+		total += rv;
+		at += rv;
+		if ((size_t)rv != iov[i].iov_len)
+			break;
+	}
+	return (total);
+}
+
+/* Until n writes wait inside pwritev, or the used index is at want. */
+static void
+wait_inside(int n)
+{
+	while (atomic_load(&inside) < n)
+		(void)usleep(1000);
+}
+
 /* A guard-page hit or the watchdog: die the normal way, loudly. */
 static void
 fatal_handler(int sig)
@@ -518,11 +603,13 @@ test_probe(void)
 	st = negotiate(dev_feat(0), dev_feat(1));
 	tally_check((st & VIRTIO_S_FEATURES_OK) != 0,
 	    "probe: FEATURES_OK for exactly what was offered");
-	tally_check(dev_feat(0) == (VBLK_F_SIZE_MAX | VBLK_F_SEG_MAX | VBLK_F_FLUSH) &&
-	    dev_feat(1) == VF_VERSION_1, "probe: the offer is the four bits");
-	st = negotiate(dev_feat(0) & ~VBLK_F_FLUSH, dev_feat(1));
+	/* No FLUSH offered: the disk is write-through, it has no cache. */
+	tally_check(dev_feat(0) == (VBLK_F_SIZE_MAX | VBLK_F_SEG_MAX) &&
+	    dev_feat(1) == VF_VERSION_1,
+	    "probe: the offer is the three bits, no FLUSH: write-through");
+	st = negotiate(dev_feat(0) & ~VBLK_F_SEG_MAX, dev_feat(1));
 	tally_check((st & VIRTIO_S_FEATURES_OK) == 0,
-	    "probe: a driver that drops FLUSH is refused FEATURES_OK");
+	    "probe: a driver that drops SEG_MAX is refused FEATURES_OK");
 	st = negotiate(dev_feat(0), dev_feat(1));
 	tally_check(reg_read(R_DEVICE_ID) == VMMIO_ID_BLOCK &&
 	    reg_read(R_MAGIC) == VMMIO_MAGIC && reg_read(R_VERSION) == 2,
@@ -950,11 +1037,22 @@ test_stop(void)
 }
 
 
-/* Two vcpus at once: a FLUSH, the chain at descriptor 0, again and again. */
+/*
+ * Two vcpus at once: a FLUSH each, again and again.  Each vcpu reposts
+ * a chain of its own, descriptor 0's or descriptor 2's, only after its
+ * notify settled: a driver never has one head in the ring twice, and
+ * the device, which takes chains out of order, halts a ring that does.
+ */
+static atomic_int	two_vcpus_heads;
+
 static void
 two_vcpus_post(void)
 {
-	avail_push(0);
+	static __thread int	head = -1;
+
+	if (head < 0)
+		head = 2 * atomic_fetch_add(&two_vcpus_heads, 1);
+	avail_push((uint16_t)head);
 }
 
 static void
@@ -1039,9 +1137,415 @@ test_two_vcpus(void)
 	tally_check(submit(VIRTIO_BLK_T_FLUSH, 0, 0, 0, 0,
 	    &len) == VIRTIO_BLK_S_OK,
 	    "two vcpus: a flush, the chain they post");
+	/* The second vcpu's chain, the same flush at descriptors 2 and 3. */
+	hdr_set(HDR_BUF + 0x40, VIRTIO_BLK_T_FLUSH, 0);
+	desc_set(2, HDR_BUF + 0x40, HDR_LEN, DESC_F_NEXT, 3);
+	desc_set(3, STATUS_BUF + 1, 1, DESC_F_WRITE, 0);
 	tally_check(two_vcpus(),
 	    "two vcpus at the device at once, every chain served");
 	next_used = used_idx();
+}
+
+/* --- the pool: requests in flight at once, answered out of order ------- */
+
+/* The notify alone: reg_write would settle, and a held write never does. */
+static void
+notify_now(void)
+{
+	uint8_t	data[8];
+
+	memset(data, 0, sizeof(data));
+	(void)vblk_mmio(&vm, dev_base + R_QUEUE_NOTIFY, 4, data, 1);
+}
+
+/* Until the used index is at want; the watchdog bounds it. */
+static void
+wait_used(uint16_t want)
+{
+	while (used_idx() != want)
+		(void)usleep(1000);
+}
+
+/*
+ * A chain of three descriptors at head h: the header at HDR_BUF + 16 h / 3,
+ * one data buffer of a sector at DATA_BUF + 512 h / 3, the status byte
+ * at STATUS_BUF + h / 3.  Heads are multiples of three.
+ */
+#define CH_HDR(h)	(HDR_BUF + (uint64_t)((h) / 3) * HDR_LEN)
+#define CH_DATA(h)	(DATA_BUF + (uint64_t)((h) / 3) * VBLK_SECTOR)
+#define CH_STATUS(h)	(STATUS_BUF + (uint64_t)((h) / 3))
+
+static void
+chain_set(uint16_t h, uint32_t type, uint64_t sector)
+{
+	hdr_set(CH_HDR(h), type, sector);
+	*gpa(CH_STATUS(h)) = 0xff;
+	desc_set(h, CH_HDR(h), HDR_LEN, DESC_F_NEXT, (uint16_t)(h + 1));
+	desc_set((uint16_t)(h + 1), CH_DATA(h), VBLK_SECTOR,
+	    (uint16_t)((type == VIRTIO_BLK_T_IN ? DESC_F_WRITE : 0) |
+	    DESC_F_NEXT), (uint16_t)(h + 2));
+	desc_set((uint16_t)(h + 2), CH_STATUS(h), 1, DESC_F_WRITE, 0);
+}
+
+/* The chain's single data sector is every byte b. */
+static int
+chain_data_is(uint16_t h, uint8_t b)
+{
+	return (data_is((uint64_t)(h / 3) * VBLK_SECTOR, VBLK_SECTOR, b));
+}
+
+/*
+ * The writers' cap: VBLK_WRITERS writes held, one worker is kept free;
+ * a write posted after them stays QUEUED, and a read posted after that
+ * is answered by the free worker.  Let go, the writes land.
+ */
+static void
+test_pool_cap(void)
+{
+	uint32_t	id, len, i;
+	uint16_t	first = next_used, h, w;
+
+	for (i = 0; i < VBLK_WRITERS; i++) {
+		h = (uint16_t)(3 * i);
+		hold(50 + i);
+		memset(gpa(CH_DATA(h)), 0x50 + (int)i, VBLK_SECTOR);
+		chain_set(h, VIRTIO_BLK_T_OUT, 50 + i);
+		avail_push(h);
+	}
+	notify_now();
+	wait_inside(VBLK_WRITERS);
+	w = (uint16_t)(3 * VBLK_WRITERS);
+	memset(gpa(CH_DATA(w)), 0x5f, VBLK_SECTOR);
+	chain_set(w, VIRTIO_BLK_T_OUT, 60);
+	avail_push(w);
+	chain_set((uint16_t)(w + 3), VIRTIO_BLK_T_IN, 61);
+	avail_push((uint16_t)(w + 3));
+	notify_now();
+	wait_used((uint16_t)(first + 1));
+	used_elem(first, &id, &len);
+	tally_check(id == (uint32_t)(w + 3) &&
+	    *gpa(CH_STATUS((uint16_t)(w + 3))) == VIRTIO_BLK_S_OK &&
+	    chain_data_is((uint16_t)(w + 3), 61) && *gpa(CH_STATUS(w)) == 0xff,
+	    "cap: the read behind a capped write is answered, the write waits "
+	    "for a writer's place");
+	for (i = 0; i < VBLK_WRITERS; i++)
+		let_go(50 + i);
+	vblk_settle();
+	tally_check(used_idx() == (uint16_t)(first + 2 + VBLK_WRITERS) &&
+	    *gpa(CH_STATUS(w)) == VIRTIO_BLK_S_OK && file_is(60, 0x5f) &&
+	    file_is(50, 0x50) && file_is(50 + VBLK_WRITERS - 1,
+	    (uint8_t)(0x50 + VBLK_WRITERS - 1)),
+	    "cap: every write landed once let go");
+	next_used = (uint16_t)(first + 2 + VBLK_WRITERS);
+	reg_write(R_INT_ACK, reg_read(R_INT_STATUS));
+}
+
+/*
+ * A read posted behind a held write is answered before it: the pool
+ * does not make a read wait for the writes in front of it in the ring.
+ */
+static void
+test_pool_order(void)
+{
+	uint32_t	id, len;
+	uint16_t	first = next_used;
+
+	hold(50);
+	memset(gpa(CH_DATA(0)), 0x5a, VBLK_SECTOR);
+	chain_set(0, VIRTIO_BLK_T_OUT, 50);
+	avail_push(0);
+	notify_now();
+	wait_inside(1);
+	chain_set(3, VIRTIO_BLK_T_IN, 60);
+	avail_push(3);
+	notify_now();
+	wait_used((uint16_t)(first + 1));
+	used_elem(first, &id, &len);
+	tally_check(id == 3 && len == VBLK_SECTOR + 1 &&
+	    *gpa(CH_STATUS(3)) == VIRTIO_BLK_S_OK && chain_data_is(3, 60) &&
+	    *gpa(CH_STATUS(0)) == 0xff,
+	    "pool: the read behind a held write is answered first, right");
+	let_go(50);
+	vblk_settle();
+	used_elem((uint16_t)(first + 1), &id, &len);
+	tally_check(used_idx() == (uint16_t)(first + 2) && id == 0 &&
+	    *gpa(CH_STATUS(0)) == VIRTIO_BLK_S_OK && file_is(50, 0x5a),
+	    "pool: the write answered when let go, on the file");
+	next_used = (uint16_t)(first + 2);
+	reg_write(R_INT_ACK, reg_read(R_INT_STATUS));
+}
+
+/*
+ * A flush syncs the writes that had returned when it began, and no
+ * more: write A returned; a flush beside a held write B syncs once and
+ * answers OK; B, let go, is the next flush's, which syncs again; a
+ * flush after that has nothing and does not.
+ */
+static void
+test_flush_count(void)
+{
+	uint32_t	id, len;
+	uint16_t	first;
+	int		s0;
+	uint8_t		st;
+
+	st = submit(VIRTIO_BLK_T_OUT, 70, 1, VBLK_SECTOR, 0, &len);
+	tally_check(st == VIRTIO_BLK_S_OK, "count: write A returned");
+	s0 = syncs;
+	first = next_used;
+	hold(71);
+	memset(gpa(CH_DATA(0)), 0x71, VBLK_SECTOR);
+	chain_set(0, VIRTIO_BLK_T_OUT, 71);
+	avail_push(0);
+	notify_now();
+	wait_inside(1);
+	hdr_set(CH_HDR(3), VIRTIO_BLK_T_FLUSH, 0);
+	*gpa(CH_STATUS(3)) = 0xff;
+	desc_set(3, CH_HDR(3), HDR_LEN, DESC_F_NEXT, 4);
+	desc_set(4, CH_STATUS(3), 1, DESC_F_WRITE, 0);
+	avail_push(3);
+	notify_now();
+	wait_used((uint16_t)(first + 1));
+	used_elem(first, &id, &len);
+	tally_check(id == 3 && *gpa(CH_STATUS(3)) == VIRTIO_BLK_S_OK &&
+	    syncs == s0 + 1 && *gpa(CH_STATUS(0)) == 0xff,
+	    "count: the flush beside held B synced A and answered OK");
+	let_go(71);
+	vblk_settle();
+	next_used = (uint16_t)(first + 2);
+	tally_check(used_idx() == next_used &&
+	    *gpa(CH_STATUS(0)) == VIRTIO_BLK_S_OK && file_is(71, 0x71),
+	    "count: B returned after it");
+	reg_write(R_INT_ACK, reg_read(R_INT_STATUS));
+	st = submit(VIRTIO_BLK_T_FLUSH, 0, 0, 0, 0, &len);
+	tally_check(st == VIRTIO_BLK_S_OK && syncs == s0 + 2,
+	    "count: the next flush syncs B, a bit would have skipped it");
+	st = submit(VIRTIO_BLK_T_FLUSH, 0, 0, 0, 0, &len);
+	tally_check(st == VIRTIO_BLK_S_OK && syncs == s0 + 2,
+	    "count: and the one after has nothing to sync");
+}
+
+/*
+ * The model: a copy of the disk in memory, and chains posted the way
+ * the guest posts them, many at once to disjoint sectors.  Each round,
+ * six writes held and six reads, posted interleaved; the reads are
+ * answered first (nothing holds them), then the writes are let go in a
+ * shuffled order and must come back in it.  Every read's bytes are the
+ * copy's, every write's are on the file when its status says so, no
+ * sector is half old and half new, and the used order differs from the
+ * posting order, or the round proved nothing.
+ */
+#define MODEL_ROUNDS	64
+#define MODEL_READS	6
+#define MODEL_WRITES	(VBLK_THREADS - 1)	/* one worker free for the reads */
+#define MODEL_N		(MODEL_READS + MODEL_WRITES)
+#define MODEL_LO	100ULL
+#define MODEL_HI	200ULL
+
+static uint32_t	model_seed = 2026;
+
+static uint32_t
+model_rand(void)
+{
+	model_seed = model_seed * 1103515245u + 12345u;
+	return (model_seed >> 8);
+}
+
+static void
+test_pool_model(void)
+{
+	static uint8_t	model[FILE_SECTORS];
+	uint64_t	sector[MODEL_N], s;
+	uint32_t	id, len, i, j, r, nw;
+	uint16_t	first, wr[MODEL_WRITES], order[MODEL_WRITES], h;
+	int		reads_right = 1, writes_right = 1, reordered = 1;
+	int		waited = 1;
+	uint8_t		b;
+
+	/* The disk as the cases above left it: one byte a sector. */
+	for (s = 0; s < FILE_SECTORS; s++) {
+		if (pread(disk, &b, 1, (off_t)(s * VBLK_SECTOR)) != 1)
+			err(1, "pread model");
+		model[s] = b;
+	}
+	for (r = 0; r < MODEL_ROUNDS; r++) {
+		first = next_used;
+		/* Distinct sectors of [LO, HI). */
+		for (i = 0; i < MODEL_N; i++) {
+			do {
+				sector[i] = MODEL_LO + model_rand() %
+				    (MODEL_HI - MODEL_LO);
+				for (j = 0; j < i && sector[j] != sector[i];
+				    j++)
+					;
+			} while (j < i);
+		}
+		/* Posted interleaved, a write first: the writes held. */
+		for (i = 0, nw = 0; i < MODEL_N; i++) {
+			h = (uint16_t)(3 * i);
+			if (i % 2 == 0 && nw < MODEL_WRITES) {
+				b = (uint8_t)(r * 7 + i + 1);
+				memset(gpa(CH_DATA(h)), b, VBLK_SECTOR);
+				hold(sector[i]);
+				chain_set(h, VIRTIO_BLK_T_OUT, sector[i]);
+				wr[nw++] = (uint16_t)i;
+			} else {
+				memset(gpa(CH_DATA(h)), 0xee, VBLK_SECTOR);
+				chain_set(h, VIRTIO_BLK_T_IN, sector[i]);
+			}
+			avail_push(h);
+		}
+		notify_now();
+		wait_inside(MODEL_WRITES);
+		/* The reads, answered while every write waits. */
+		wait_used((uint16_t)(first + MODEL_READS));
+		for (i = 0; i < MODEL_READS; i++) {
+			used_elem((uint16_t)(first + i), &id, &len);
+			if (id % 3 != 0 || len != VBLK_SECTOR + 1)
+				reads_right = 0;
+		}
+		for (i = 0; i < MODEL_N; i++) {
+			h = (uint16_t)(3 * i);
+			for (j = 0; j < MODEL_WRITES && wr[j] != i; j++)
+				;
+			if (j < MODEL_WRITES) {
+				if (*gpa(CH_STATUS(h)) != 0xff)
+					waited = 0;
+			} else if (*gpa(CH_STATUS(h)) != VIRTIO_BLK_S_OK ||
+			    !chain_data_is(h, model[sector[i]]))
+				reads_right = 0;
+		}
+		/* The writes let go in a shuffled order, back in it. */
+		for (i = 0; i < MODEL_WRITES; i++)
+			order[i] = wr[i];
+		for (i = MODEL_WRITES - 1; i > 0; i--) {
+			j = model_rand() % (i + 1);
+			h = order[i];
+			order[i] = order[j];
+			order[j] = h;
+		}
+		for (i = 0; i < MODEL_WRITES; i++) {
+			let_go(sector[order[i]]);
+			wait_used((uint16_t)(first + MODEL_READS + i + 1));
+			used_elem((uint16_t)(first + MODEL_READS + i), &id,
+			    &len);
+			h = (uint16_t)(3 * order[i]);
+			if (id != h || len != 1 ||
+			    *gpa(CH_STATUS(h)) != VIRTIO_BLK_S_OK ||
+			    !file_is(sector[order[i]],
+			    (uint8_t)(r * 7 + order[i] + 1)))
+				writes_right = 0;
+			model[sector[order[i]]] =
+			    (uint8_t)(r * 7 + order[i] + 1);
+		}
+		/* Posted a write first; answered a read first: reordered. */
+		used_elem(first, &id, &len);
+		if (id == 0)
+			reordered = 0;
+		vblk_settle();
+		next_used = (uint16_t)(first + MODEL_N);
+		reg_write(R_INT_ACK, reg_read(R_INT_STATUS));
+	}
+	tally_check(reads_right,
+	    "model: every read's bytes the copy's, answered while writes wait");
+	tally_check(writes_right && waited,
+	    "model: every write on the file as it answers, in the order let go");
+	tally_check(reordered,
+	    "model: the used order is not the posting order, every round");
+}
+
+/*
+ * A stop with a request in flight: the held write is answered before
+ * the threads end, and a chain not yet taken stays in the ring,
+ * unconsumed; nothing is both.
+ */
+/*
+ * A reset with a request in flight: the vcpu's status write waits for
+ * the held write to be answered before the ring changes under it; the
+ * write is on the file, its status said, and the device comes back up.
+ */
+static atomic_int	reset_begun;
+
+static void *
+let_go_at_reset(void *arg)
+{
+	(void)arg;
+	while (!atomic_load(&reset_begun))
+		(void)usleep(1000);
+	let_go(90);
+	return (NULL);
+}
+
+static void
+test_reset_inflight(void)
+{
+	pthread_t	t;
+
+	hold(90);
+	memset(gpa(CH_DATA(0)), 0x90, VBLK_SECTOR);
+	chain_set(0, VIRTIO_BLK_T_OUT, 90);
+	avail_push(0);
+	notify_now();
+	wait_inside(1);
+	if (pthread_create(&t, NULL, let_go_at_reset, NULL) != 0)
+		errx(1, "pthread_create");
+	atomic_store(&reset_begun, 1);
+	reg_write(R_STATUS, 0);
+	(void)pthread_join(t, NULL);
+	tally_check(*gpa(CH_STATUS(0)) == VIRTIO_BLK_S_OK && file_is(90, 0x90) &&
+	    reg_read(R_STATUS) == 0,
+	    "reset: the write in flight answered first, then the device reset");
+	driver_up();
+}
+
+static atomic_int	stop_begun;
+
+static void *
+let_go_at_stop(void *arg)
+{
+	(void)arg;
+	while (!atomic_load(&stop_begun))
+		(void)usleep(1000);
+	let_go(80);
+	return (NULL);
+}
+
+static void
+test_stop_inflight(void)
+{
+	pthread_t	t;
+	uint32_t	id, len;
+	uint16_t	first = next_used;
+	uint8_t		buf[VBLK_SECTOR];
+	size_t		i;
+	int		d, on_file = 1;
+
+	/* The stop closes the disk's descriptor: the read-back on a dup. */
+	if ((d = dup(disk)) < 0)
+		err(1, "dup");
+	hold(80);
+	memset(gpa(CH_DATA(0)), 0x80, VBLK_SECTOR);
+	chain_set(0, VIRTIO_BLK_T_OUT, 80);
+	avail_push(0);
+	notify_now();
+	wait_inside(1);
+	if (pthread_create(&t, NULL, let_go_at_stop, NULL) != 0)
+		errx(1, "pthread_create");
+	atomic_store(&stop_begun, 1);
+	vblk_stop();
+	(void)pthread_join(t, NULL);
+	if (pread(d, buf, sizeof(buf), (off_t)(80 * VBLK_SECTOR)) !=
+	    (ssize_t)sizeof(buf))
+		err(1, "pread back");
+	for (i = 0; i < sizeof(buf); i++)
+		if (buf[i] != 0x80)
+			on_file = 0;
+	(void)close(d);
+	used_elem(first, &id, &len);
+	tally_check(used_idx() == (uint16_t)(first + 1) && id == 0 &&
+	    *gpa(CH_STATUS(0)) == VIRTIO_BLK_S_OK && on_file,
+	    "stop: the write in flight answered before the threads end");
+	next_used = (uint16_t)(first + 1);
 }
 
 /*
@@ -1159,7 +1663,7 @@ main(void)
 	long	pg = sysconf(_SC_PAGESIZE);
 	uint8_t	*map;
 
-	tally_plan(103);
+	tally_plan(117);
 	signal(SIGSEGV, fatal_handler);
 	signal(SIGBUS, fatal_handler);
 	signal(SIGALRM, fatal_handler);
@@ -1201,7 +1705,12 @@ main(void)
 	test_stop();
 	tally_check(halts == 10,
 	    "halt: one halt per hostile chain or layout, ten");
-	vblk_stop();
+	test_pool_order();
+	test_pool_cap();
+	test_flush_count();
+	test_pool_model();
+	test_reset_inflight();
+	test_stop_inflight();
 	test_ro();
 	test_direct();
 

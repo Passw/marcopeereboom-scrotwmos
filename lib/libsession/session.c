@@ -2550,7 +2550,15 @@ session_vm_files_open(struct session_config *cfg, char *errbuf, size_t errlen)
 			session_vm_files_close(cfg);
 			return (-1);
 		}
-		dfd = open(cfg->image_node, O_RDWR | O_CLOEXEC | O_NOCTTY);
+		/*
+		 * Write-through: a write is on the medium
+		 * when the guest hears it is, and the guest, told the disk has
+		 * no write cache, never asks for a FLUSH that would drain dom0's
+		 * whole backlog at the stick's pace with the guest's filesystem
+		 * stood behind it.
+		 */
+		dfd = open(cfg->image_node, O_RDWR | O_DSYNC | O_CLOEXEC |
+		    O_NOCTTY);
 		if (dfd < 0) {
 			snprintf(errbuf, errlen, "vm image %s: %s",
 			    cfg->image_node, strerror(errno));
@@ -2625,8 +2633,9 @@ session_vm_files_open(struct session_config *cfg, char *errbuf, size_t errlen)
 		    cfg->initrd_path, (long long)len, cfg->initrd_hash);
 	}
 	if (cfg->disk_path != NULL) {
-		cfg->disk_fd = vm_file_open("disk", cfg->disk_path, O_RDWR,
-		    NULL, &len, errbuf, errlen);
+		/* Write-through, as the image node above. */
+		cfg->disk_fd = vm_file_open("disk", cfg->disk_path,
+		    O_RDWR | O_DSYNC, NULL, &len, errbuf, errlen);
 		if (cfg->disk_fd < 0)
 			goto out;
 		warnx("session %s: disk %s %lld bytes", name, cfg->disk_path,

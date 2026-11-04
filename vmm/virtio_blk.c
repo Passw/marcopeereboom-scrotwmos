@@ -27,18 +27,40 @@
  * The file is leased for the VMM's lifetime: a second VMM handed the
  * same file is refused before its guest exists.
  *
- * Threading: an io thread for each disk.  Every register
- * access is an MMIO exit on whichever vcpu thread took it, under the
- * device's mutex, as the console's and the net's are.  QueueNotify only
- * wakes the disk's thread, which serves the ring in order, one request at
- * a time, with preadv(2)/pwritev(2) straight into the guest's buffers,
- * and raises the interrupt after each pass.  The mutex is held while the
- * thread reads and writes the ring, never across the disk's syscalls, so
- * a vcpu reading InterruptStatus or acking never waits for the host's
- * disk: a place whose flush takes minutes stalls the guest's I/O, not
- * its vcpus.  The ring's layout changes only after a QueueReady write,
- * and a reset clears it: both wait for the request in flight, and a
- * chain not yet served stays unconsumed.
+ * Threading: QEMU's
+ * shape, its iothread and its pool (hw/block/virtio-blk.c,
+ * util/thread-pool.c; GPL2, the design taken and no
+ * line), with one rule it lacks.  One dispatcher a disk owns the ring:
+ * on a QueueNotify it takes every posted chain (vq_take) into a slot,
+ * framed once, and on a worker's word it puts the answers (vq_put) and
+ * raises the interrupt.  VBLK_THREADS workers claim slots by one CAS on
+ * the slot's state, QUEUED to RUNNING, reads before writes before the
+ * rest and the oldest first within a kind, and serve them with no lock
+ * held, preadv(2)/pwritev(2) straight into the guest's buffers, then
+ * store DONE and wake the dispatcher.  So a read waits for one write at
+ * most, a FLUSH drains while the rest go on, and several reads in
+ * flight give the file's readahead and the medium's own queue something
+ * to do.  The guest's block layer is written for that, as every disk
+ * completes out of order: it never posts a read that depends on a write
+ * in flight, and it posts a FLUSH only after the writes it covers have
+ * completed (its blk-flush.c).  Every register access is an MMIO exit
+ * on whichever vcpu thread took it, under the device's mutex, as the
+ * console's and the net's are; the dispatcher holds that mutex for its
+ * ring touches alone, never across a syscall, and the workers hold it
+ * only to sleep: a vcpu reading InterruptStatus or acking never waits
+ * for the host's disk.  The ring's layout changes only after a
+ * QueueReady write, and a reset clears it: both wait for the slots in
+ * flight, and a chain not yet taken stays unconsumed.
+ *
+ * Write-through: the disk is opened O_DSYNC by the launcher, so a write
+ * is on the medium when the guest hears it is, and no FLUSH is offered
+ * (the guest, told of no write cache, sends none).  A FLUSH that comes
+ * anyway syncs what had returned when it began: writes that returned
+ * are counted (written), a flush takes the count it sees, syncs, and
+ * records it (synced); the file is dirty while they differ.  A bit
+ * would let a flush that ran beside a write clear what the write set,
+ * and the next flush skip it: a write the guest was told is on the
+ * disk, and is not.
  *
  * Trust boundary: as the console's, and this device is the newer and
  * larger guest-to-host surface, because a request names sectors and
@@ -72,6 +94,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -83,51 +106,41 @@
 #define VBLK_ID_LEN	20		/* the buffer the spec sizes for it */
 #define VBLK_NSEGS	VBLK_QUEUE_MAX	/* a chain fills the ring at most */
 
-#define VBLK_FEATURES	(VBLK_F_SIZE_MAX | VBLK_F_SEG_MAX | VBLK_F_FLUSH)
+/* No FLUSH: write-through, the disk has no cache the guest need drain. */
+#define VBLK_FEATURES	(VBLK_F_SIZE_MAX | VBLK_F_SEG_MAX)
 /* Read-only: no flush, as there is nothing to sync. */
 #define VBRO_FEATURES	(VBLK_F_SIZE_MAX | VBLK_F_SEG_MAX | VBLK_F_RO)
 
-struct vblk {
-	pthread_mutex_t	mtx;		/* any vcpu's MMIO access */
-	pthread_cond_t	cv;		/* kick, busy and quit changed */
-	pthread_t	thr;		/* the io thread, when have_thr */
-	int		have_thr;
-	struct vm	*vm;
-	int		kick;		/* a QueueNotify not yet served */
-	int		busy;		/* a pass under way, the mutex out */
-	int		hold;		/* a reset or QueueReady waits */
-	int		quit;
-	uint64_t	base;		/* its window */
-	int		ro;		/* -r: no write reaches the file */
-	int		enabled;
-	int		fd;
-	uint64_t	capacity;	/* sectors */
-	int		dirty;		/* written since the last fdatasync */
-	int		refused;	/* the first refusal was logged */
-	/*
-	 * A flush failed: the kernel told this fd of a lost write once,
-	 * and its next fdatasync says 0 over it.  So the disk's for good:
-	 * every later flush and write IOERR, never an OK over the loss.
-	 */
-	int		lost;
-	/*
-	 * O_DIRECT (the backup VM's place disk): every request through
-	 * one bounce buffer of VBLK_REQ_MAX, page-aligned, its offset and
-	 * length whole blocks of blk bytes (the disk's own alignment).
-	 */
-	int		direct;
-	uint32_t	blk;
-	uint8_t		*bounce;
+struct vblk;
 
-	struct vmmio	t;		/* the transport */
-	struct vq	q[VBLK_NQUEUES];
+/* A slot's state, the pool's one word: QEMU's ThreadPoolElement. */
+#define SLOT_FREE	0
+#define SLOT_QUEUED	1	/* framed, a worker's to claim */
+#define SLOT_RUNNING	2	/* a worker's */
+#define SLOT_DONE	3	/* answered, the dispatcher's to put */
 
-	/*
-	 * The chain being served, one request at a time by design: the
-	 * descriptors as walked, then the data as an iovec with the
-	 * header and status byte carved out, however the driver framed
-	 * them.
-	 */
+/* The order served: a kind's rank, the oldest first within it. */
+#define KIND_READ	0
+#define KIND_WRITE	1
+#define KIND_OTHER	2
+
+/*
+ * A chain taken from the ring: the descriptors as walked, then the data
+ * as an iovec with the header and status byte carved out, however the
+ * driver framed them; framed once by the dispatcher, served by one
+ * worker, put by the dispatcher.  The state is the only word two
+ * threads write; everything else is written before the state says it
+ * is the next thread's (release) and read after (acquire).
+ */
+struct vblk_slot {
+	atomic_int	state;
+	uint64_t	seq;		/* the take's order, the oldest first */
+	uint16_t	head;
+	uint8_t		kind;
+	uint32_t	n;		/* descriptors */
+	uint32_t	used;		/* the answer's used length */
+	struct virtio_blk_req	hdr;
+	uint8_t		*status;	/* the status byte, the guest's */
 	struct vq_seg	segs[VBLK_NSEGS];
 	struct iovec	iov[VBLK_NSEGS];
 	uint32_t	niov;
@@ -137,12 +150,74 @@ struct vblk {
 	int		oversize;	/* a data segment over SIZE_MAX */
 };
 
+/*
+ * One worker of a disk.  O_DIRECT (the backup VM's place disk): every
+ * request through the worker's bounce buffer of VBLK_REQ_MAX,
+ * page-aligned, its offset and length whole blocks of blk bytes (the
+ * disk's own alignment).
+ */
+struct vblk_worker {
+	struct vblk	*vb;
+	pthread_t	t;
+	uint8_t		*bounce;
+};
+
+struct vblk {
+	pthread_mutex_t	mtx;		/* any vcpu's MMIO access */
+	pthread_cond_t	cv;		/* the dispatcher's and the vcpus': kick, a DONE, inflight, quit */
+	pthread_cond_t	wcv;		/* the workers': a QUEUED, quit */
+	pthread_t	dispatcher;
+	int		have_dispatcher;
+	struct vblk_worker	worker[VBLK_THREADS];
+	int		nworkers;	/* the workers made */
+	struct vblk_slot	*slot;		/* VBLK_QUEUE_MAX of them, vblk_slots' */
+	uint64_t	seq;		/* the next take's */
+	atomic_int	queued;		/* slots QUEUED, for the workers' sleep */
+	atomic_int	writing;	/* workers in a write or a flush, VBLK_WRITERS at most */
+	int		inflight;	/* slots not FREE; the dispatcher's, under mtx */
+	struct vm	*vm;
+	int		kick;		/* a QueueNotify not yet served */
+	int		hold;		/* a reset or QueueReady waits */
+	int		quit;
+	uint64_t	base;		/* its window */
+	int		ro;		/* -r: no write reaches the file */
+	int		enabled;
+	int		fd;
+	uint64_t	capacity;	/* sectors */
+	atomic_uint_fast64_t	written;	/* writes returned, landed or not */
+	atomic_uint_fast64_t	synced;		/* of which the last flush covered */
+	atomic_int	refused;	/* the first refusal was logged */
+	/*
+	 * A flush failed: the kernel told this fd of a lost write once,
+	 * and its next fdatasync says 0 over it.  So the disk's for good:
+	 * every later flush and write IOERR, never an OK over the loss.
+	 */
+	atomic_int	lost;
+	/* O_DIRECT (the backup VM's place disk): see vblk_worker's bounce. */
+	int		direct;
+	uint32_t	blk;
+
+	struct vmmio	t;		/* the transport */
+	struct vq	q[VBLK_NQUEUES];
+};
+
+_Static_assert(VBLK_QUEUE_MAX <= VQ_TAKE_MAX, "the ring's chains, all taken");
+
+/*
+ * The slots, apart from the devices: a megabyte of descriptors and
+ * iovecs, zero until used, in .bss and not in the image's .data with
+ * the devices' initialised mutexes (test_vmm_args bounds .data).
+ */
+static struct vblk_slot	vblk_slots[VBLK_NDEVS][VBLK_QUEUE_MAX];
+
 /* The disk (-b), and the read-only one (-r) beside it. */
 static struct vblk vbs[VBLK_NDEVS] = {
 	{ .mtx = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER,
-	  .fd = -1, .base = VBLK_MMIO_BASE, .t.irq = VBLK_IRQ },
+	  .wcv = PTHREAD_COND_INITIALIZER, .fd = -1, .base = VBLK_MMIO_BASE,
+	  .t.irq = VBLK_IRQ },
 	{ .mtx = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER,
-	  .fd = -1, .base = VBRO_MMIO_BASE, .t.irq = VBRO_IRQ, .ro = 1 },
+	  .wcv = PTHREAD_COND_INITIALIZER, .fd = -1, .base = VBRO_MMIO_BASE,
+	  .t.irq = VBRO_IRQ, .ro = 1 },
 };
 
 /* The ring lied; vq_wedge() says what that means.  Ours is the disk. */
@@ -158,29 +233,30 @@ wedge(struct vblk *vb, struct vm *vm, const char *what)
  * offset and length are whole blocks (execute refused any other).
  */
 static int
-transfer_direct(struct vblk *vb, int to_file, off_t off)
+transfer_direct(const struct vblk *vb, struct vblk_slot *r, uint8_t *bounce,
+    int to_file, off_t off)
 {
 	ssize_t	rv;
 	size_t	at, n;
 	uint32_t i;
 
 	if (to_file)
-		for (i = 0, at = 0; i < vb->niov; at += vb->iov[i++].iov_len)
-			memcpy(vb->bounce + at, vb->iov[i].iov_base,
-			    vb->iov[i].iov_len);
+		for (i = 0, at = 0; i < r->niov; at += r->iov[i++].iov_len)
+			memcpy(bounce + at, r->iov[i].iov_base,
+			    r->iov[i].iov_len);
 	for (;;) {
-		rv = to_file ? pwrite(vb->fd, vb->bounce, (size_t)vb->total,
-		    off) : pread(vb->fd, vb->bounce, (size_t)vb->total, off);
+		rv = to_file ? pwrite(vb->fd, bounce, (size_t)r->total, off) :
+		    pread(vb->fd, bounce, (size_t)r->total, off);
 		if (rv < 0 && errno == EINTR)
 			continue;
 		break;
 	}
-	if (rv < 0 || (uint64_t)rv != vb->total)
+	if (rv < 0 || (uint64_t)rv != r->total)
 		return (-1);
 	if (!to_file)
-		for (i = 0, at = 0; i < vb->niov; at += n, i++) {
-			n = vb->iov[i].iov_len;
-			memcpy(vb->iov[i].iov_base, vb->bounce + at, n);
+		for (i = 0, at = 0; i < r->niov; at += n, i++) {
+			n = r->iov[i].iov_len;
+			memcpy(r->iov[i].iov_base, bounce + at, n);
 		}
 	return (0);
 }
@@ -190,29 +266,33 @@ transfer_direct(struct vblk *vb, int to_file, off_t off)
  * the sector offset.  -1 on any short or failed transfer: a regular
  * file inside its size has no honest reason for either, and a
  * partial answer would be a lie to the guest about its own data.
- * A write marks the file dirty before it is attempted, because a
- * failed write may still have landed in part.
+ * A write that returned is counted, landed or not, because a failed
+ * write may still have landed in part; counted after it returned, so
+ * a flush that took the count has it on the file.
  */
 static int
-transfer(struct vblk *vb, int to_file, uint64_t sector)
+transfer(struct vblk *vb, struct vblk_slot *r, uint8_t *bounce, int to_file,
+    uint64_t sector)
 {
 	ssize_t	rv;
 	off_t	off;
 
 	/* Inside capacity, so inside the file's size, so inside off_t. */
 	off = sector * VBLK_SECTOR;
-	if (to_file)
-		vb->dirty = 1;
 	if (vb->direct)
-		return (transfer_direct(vb, to_file, off));
-	for (;;) {
-		rv = to_file ? pwritev(vb->fd, vb->iov, (int)vb->niov, off) :
-		    preadv(vb->fd, vb->iov, (int)vb->niov, off);
-		if (rv < 0 && errno == EINTR)
-			continue;
-		break;
-	}
-	return (rv >= 0 && (uint64_t)rv == vb->total ? 0 : -1);
+		rv = transfer_direct(vb, r, bounce, to_file, off) == 0 ?
+		    (ssize_t)r->total : -1;
+	else
+		for (;;) {
+			rv = to_file ? pwritev(vb->fd, r->iov, (int)r->niov,
+			    off) : preadv(vb->fd, r->iov, (int)r->niov, off);
+			if (rv < 0 && errno == EINTR)
+				continue;
+			break;
+		}
+	if (to_file)
+		atomic_fetch_add(&vb->written, 1);
+	return (rv >= 0 && (uint64_t)rv == r->total ? 0 : -1);
 }
 
 /*
@@ -222,13 +302,14 @@ transfer(struct vblk *vb, int to_file, uint64_t sector)
  * refusal is decided before a byte moves.
  */
 static uint8_t
-execute(struct vblk *vb, const struct virtio_blk_req *hdr,
-    uint32_t *filled)
+execute(struct vblk *vb, struct vblk_slot *r, uint8_t *bounce,
+    const struct virtio_blk_req *hdr, uint32_t *filled)
 {
+	uint_fast64_t	w, s;
 	uint64_t	sectors;
 	uint32_t	i, len, off;
 	uint8_t		id[VBLK_ID_LEN];
-	int		to_file;
+	int		to_file, rv;
 
 	*filled = 0;
 	switch (hdr->type) {
@@ -236,51 +317,63 @@ execute(struct vblk *vb, const struct virtio_blk_req *hdr,
 	case VIRTIO_BLK_T_OUT:
 		to_file = hdr->type == VIRTIO_BLK_T_OUT;
 		/* Read-only: refused before a syscall; the fd refuses too. */
-		if (to_file && (vb->ro || vb->lost))
+		if (to_file && (vb->ro || atomic_load(&vb->lost)))
 			return (VIRTIO_BLK_S_IOERR);
-		if ((to_file ? vb->writable : vb->readable) != 0 ||
-		    vb->oversize)
+		if ((to_file ? r->writable : r->readable) != 0 || r->oversize)
 			return (VIRTIO_BLK_S_IOERR);
-		if (vb->total == 0 || vb->total % VBLK_SECTOR != 0 ||
-		    vb->total > VBLK_REQ_MAX)
+		if (r->total == 0 || r->total % VBLK_SECTOR != 0 ||
+		    r->total > VBLK_REQ_MAX)
 			return (VIRTIO_BLK_S_IOERR);
-		sectors = vb->total / VBLK_SECTOR;
+		sectors = r->total / VBLK_SECTOR;
 		if (hdr->sector >= vb->capacity ||
 		    sectors > vb->capacity - hdr->sector)
 			return (VIRTIO_BLK_S_IOERR);
 		/* O_DIRECT: whole blocks or nothing, before a syscall. */
 		if (vb->direct && ((hdr->sector * VBLK_SECTOR) % vb->blk != 0 ||
-		    vb->total % vb->blk != 0))
+		    r->total % vb->blk != 0))
 			return (VIRTIO_BLK_S_IOERR);
-		if (transfer(vb, to_file, hdr->sector) != 0)
+		if (transfer(vb, r, bounce, to_file, hdr->sector) != 0)
 			return (VIRTIO_BLK_S_IOERR);
 		if (!to_file)
-			*filled = (uint32_t)vb->total;
+			*filled = (uint32_t)r->total;
 		return (VIRTIO_BLK_S_OK);
 	case VIRTIO_BLK_T_FLUSH:
 		/* No data, and the spec has the driver name sector 0. */
-		if (vb->ro || vb->total != 0 || hdr->sector != 0 || vb->lost)
+		if (vb->ro || r->total != 0 || hdr->sector != 0)
 			return (VIRTIO_BLK_S_IOERR);
-		if (!vb->dirty)
+		/*
+		 * The writes that had returned: the ones the guest's FLUSH
+		 * covers are among them, and the sync covers them all.  A
+		 * write beside it is the next flush's.  synced only grows,
+		 * and only to a count a sync did cover.
+		 */
+		if (atomic_load(&vb->lost))
+			return (VIRTIO_BLK_S_IOERR);
+		w = atomic_load(&vb->written);
+		if (w == atomic_load(&vb->synced))
 			return (VIRTIO_BLK_S_OK);
-		if (fdatasync(vb->fd) != 0) {
-			vb->lost = 1;
+		rv = fdatasync(vb->fd);
+		if (rv != 0) {
+			atomic_store(&vb->lost, 1);
 			return (VIRTIO_BLK_S_IOERR);
 		}
-		vb->dirty = 0;
+		s = atomic_load(&vb->synced);
+		while (s < w && !atomic_compare_exchange_weak(&vb->synced,
+		    &s, w))
+			;
 		return (VIRTIO_BLK_S_OK);
 	case VIRTIO_BLK_T_GET_ID:
 		/* The spec sizes the answer at twenty bytes, NUL-padded. */
-		if (vb->readable != 0)
+		if (r->readable != 0)
 			return (VIRTIO_BLK_S_IOERR);
 		memset(id, 0, sizeof(id));
 		memcpy(id, VBLK_ID, sizeof(VBLK_ID));
 		off = 0;
-		for (i = 0; i < vb->niov && off < sizeof(id); i++) {
-			len = (uint32_t)vb->iov[i].iov_len;
+		for (i = 0; i < r->niov && off < sizeof(id); i++) {
+			len = (uint32_t)r->iov[i].iov_len;
 			if (len > sizeof(id) - off)
 				len = (uint32_t)(sizeof(id) - off);
-			memcpy(vb->iov[i].iov_base, id + off, len);
+			memcpy(r->iov[i].iov_base, id + off, len);
 			off += len;
 		}
 		*filled = off;
@@ -299,7 +392,7 @@ execute(struct vblk *vb, const struct virtio_blk_req *hdr,
  * front, or a last descriptor the device may not write.
  */
 static int
-frame(struct vblk *vb, uint32_t n, struct virtio_blk_req *hdr,
+frame(struct vblk_slot *r, uint32_t n, struct virtio_blk_req *hdr,
     uint8_t **status)
 {
 	const struct vq_seg	*s;
@@ -307,9 +400,9 @@ frame(struct vblk *vb, uint32_t n, struct virtio_blk_req *hdr,
 
 	si = so = off = 0;
 	while (off < sizeof(*hdr)) {
-		if (si >= n || vb->segs[si].write)
+		if (si >= n || r->segs[si].write)
 			return (-1);
-		s = &vb->segs[si];
+		s = &r->segs[si];
 		take = (uint32_t)sizeof(*hdr) - off;
 		if (take > s->len - so)
 			take = s->len - so;
@@ -322,31 +415,31 @@ frame(struct vblk *vb, uint32_t n, struct virtio_blk_req *hdr,
 			so = 0;
 		}
 	}
-	s = &vb->segs[n - 1];
+	s = &r->segs[n - 1];
 	if (!s->write || s->len == 0)
 		return (-1);
 	*status = s->p + s->len - 1;
 
-	vb->niov = 0;
-	vb->total = vb->readable = vb->writable = 0;
-	vb->oversize = 0;
+	r->niov = 0;
+	r->total = r->readable = r->writable = 0;
+	r->oversize = 0;
 	for (; si < n; si++, so = 0) {
-		s = &vb->segs[si];
+		s = &r->segs[si];
 		len = s->len - so;
 		if (si == n - 1)
 			len--;		/* the status byte */
 		if (len == 0)
 			continue;
 		if (len > VBLK_SIZE_MAX)
-			vb->oversize = 1;
-		vb->iov[vb->niov].iov_base = s->p + so;
-		vb->iov[vb->niov].iov_len = len;
-		vb->niov++;
-		vb->total += len;
+			r->oversize = 1;
+		r->iov[r->niov].iov_base = s->p + so;
+		r->iov[r->niov].iov_len = len;
+		r->niov++;
+		r->total += len;
 		if (s->write)
-			vb->writable += len;
+			r->writable += len;
 		else
-			vb->readable += len;
+			r->readable += len;
 	}
 	return (0);
 }
@@ -359,107 +452,294 @@ frame(struct vblk *vb, uint32_t n, struct virtio_blk_req *hdr,
  * VMM, because a driver bug is otherwise invisible from the host and
  * a hostile guest must not get a log line per request.
  */
-static int
-request(struct vblk *vb, uint32_t n, uint32_t *used)
+/*
+ * A worker's turn at a slot: the request served, the status byte and
+ * the used length written, with no lock held.  A refusal is the
+ * driver's to see, in the status byte; the first one is also said here,
+ * once per VMM, because a driver bug is otherwise invisible from the
+ * host and a hostile guest must not get a log line per request.
+ */
+static void
+serve(struct vblk *vb, struct vblk_slot *r, uint8_t *bounce)
 {
-	struct virtio_blk_req	hdr;
-	uint8_t			*status;
-	uint32_t		filled;
-	uint8_t			st;
+	uint32_t	filled;
+	uint8_t		st;
 
-	if (frame(vb, n, &hdr, &status) != 0)
-		return (-1);
-	st = execute(vb, &hdr, &filled);
-	if (st != VIRTIO_BLK_S_OK && !vb->refused) {
-		vb->refused = 1;
+	st = execute(vb, r, bounce, &r->hdr, &filled);
+	if (st != VIRTIO_BLK_S_OK && atomic_exchange(&vb->refused, 1) == 0)
 		warnx("virtio-blk: refused a request: type %u sector %llu, "
-		    "status %u", hdr.type, (unsigned long long)hdr.sector, st);
-	}
-	*status = st;
-	*used = filled + 1;
-	return (0);
+		    "status %u", r->hdr.type, (unsigned long long)r->hdr.sector,
+		    st);
+	*r->status = st;
+	r->used = filled + 1;
 }
 
 /*
- * The request queue, one ring's worth per pass, on the io thread with
- * the mutex held, let go only while a request is served.  A pass can be
- * a ring's worth of megabytes of I/O, so a stop that arrived — TERM, the
- * deadline, a halt — or a reset that waits is honoured between chains
- * rather than after the whole pass; a chain not yet served is not
- * consumed, so nothing is lost by leaving.
+ * The slot a worker takes next: QUEUED, the lowest kind first (reads,
+ * then writes, then the rest), the oldest within it; claimed by one
+ * CAS, which fails only to another worker, and then the scan goes
+ * again.  NULL when nothing is QUEUED.
  */
-static void
-vblk_drain(struct vblk *vb, struct vm *vm)
+static struct vblk_slot *
+claim(struct vblk *vb)
 {
-	struct vq	*q = &vb->q[0];
-	uint32_t	 k, n, used;
-	uint16_t	 head;
-	int		 rv, irq = 0;
+	struct vblk_slot	*best, *s;
+	int			 i, want;
 
-	for (k = 0; k < q->num && vq_live(q, vb->t.status) && !vm_stopping() &&
-	    !vb->hold && !vb->quit; k++) {
-		rv = vq_peek(vm, q, &head);
-		if (rv < 0)
-			wedge(vb, vm, "avail ring");
-		if (rv <= 0)
-			break;
-		if (vq_chain(vm, q, head, vb->segs, VBLK_NSEGS, &n) != 0) {
-			wedge(vb, vm, "descriptor chain");
-			break;
+	for (;;) {
+		best = NULL;
+		for (i = 0; i < VBLK_QUEUE_MAX; i++) {
+			s = &vb->slot[i];
+			if (atomic_load_explicit(&s->state,
+			    memory_order_acquire) != SLOT_QUEUED)
+				continue;
+			if (best == NULL || s->kind < best->kind ||
+			    (s->kind == best->kind && s->seq < best->seq))
+				best = s;
 		}
-		/* The ring's layout holds: QueueReady and reset wait (busy). */
-		(void)pthread_mutex_unlock(&vb->mtx);
-		rv = request(vb, n, &used);
+		if (best == NULL)
+			return (NULL);
+		/* A write takes a writer's place first; none free, no write. */
+		if (best->kind != KIND_READ &&
+		    atomic_fetch_add(&vb->writing, 1) >= VBLK_WRITERS) {
+			atomic_fetch_sub(&vb->writing, 1);
+			return (NULL);
+		}
+		want = SLOT_QUEUED;
+		if (atomic_compare_exchange_strong_explicit(&best->state, &want,
+		    SLOT_RUNNING, memory_order_acq_rel, memory_order_relaxed)) {
+			atomic_fetch_sub(&vb->queued, 1);
+			return (best);
+		}
+		if (best->kind != KIND_READ)
+			atomic_fetch_sub(&vb->writing, 1);
+	}
+}
+
+/*
+ * Whether a worker has something to claim: a QUEUED read, or a QUEUED
+ * write with a writer's place free.  Read under the mutex before a
+ * worker sleeps, as the dispatcher's queueing and a writer's leaving are
+ * each followed by a broadcast under it.
+ */
+static int
+claimable(const struct vblk *vb)
+{
+	const struct vblk_slot	*s;
+	int			 i, writes = 0;
+
+	for (i = 0; i < VBLK_QUEUE_MAX; i++) {
+		s = &vb->slot[i];
+		if (atomic_load(&s->state) != SLOT_QUEUED)
+			continue;
+		if (s->kind == KIND_READ)
+			return (1);
+		writes = 1;
+	}
+	return (writes && atomic_load(&vb->writing) < VBLK_WRITERS);
+}
+
+/*
+ * A worker: slots claimed and served until quit, and on quit until
+ * nothing is QUEUED, so a chain taken is always answered.  It holds the
+ * mutex only to sleep when nothing is QUEUED; the dispatcher raises
+ * queued and broadcasts under that mutex, so a worker that saw zero
+ * under it is on the condition before the broadcast.  DONE is stored
+ * with release: the dispatcher reads the answer after it.
+ */
+static void *
+vblk_worker(void *arg)
+{
+	struct vblk_worker	*w = arg;
+	struct vblk		*vb = w->vb;
+	struct vblk_slot	*s;
+
+	for (;;) {
+		s = claim(vb);
+		if (s != NULL) {
+			serve(vb, s, w->bounce);
+			atomic_store_explicit(&s->state, SLOT_DONE,
+			    memory_order_release);
+			if (s->kind != KIND_READ)
+				atomic_fetch_sub(&vb->writing, 1);
+			(void)pthread_mutex_lock(&vb->mtx);
+			(void)pthread_cond_broadcast(&vb->cv);
+			if (s->kind != KIND_READ)	/* a writer's place free */
+				(void)pthread_cond_broadcast(&vb->wcv);
+			(void)pthread_mutex_unlock(&vb->mtx);
+			continue;
+		}
 		(void)pthread_mutex_lock(&vb->mtx);
-		if (rv != 0) {
-			wedge(vb, vm, "request framing");
+		if (vb->quit && atomic_load(&vb->queued) == 0) {
+			(void)pthread_mutex_unlock(&vb->mtx);
 			break;
 		}
-		rv = vq_used(vm, q, head, used);
-		if (rv < 0) {
+		if (!claimable(vb))
+			(void)pthread_cond_wait(&vb->wcv, &vb->mtx);
+		(void)pthread_mutex_unlock(&vb->mtx);
+	}
+	return (NULL);
+}
+
+/*
+ * The answers put: every DONE slot's used element, in whatever order
+ * they finished, and one interrupt for the pass.  The mutex held.  1
+ * when a slot was put.
+ */
+static int
+put_done(struct vblk *vb)
+{
+	struct vblk_slot	*s;
+	struct vm		*vm = vb->vm;
+	int			 i, rv, irq = 0, any = 0;
+
+	for (i = 0; i < VBLK_QUEUE_MAX; i++) {
+		s = &vb->slot[i];
+		if (atomic_load_explicit(&s->state, memory_order_acquire) !=
+		    SLOT_DONE)
+			continue;
+		rv = vq_put(vm, &vb->q[0], s->head, s->used);
+		if (rv < 0)
 			wedge(vb, vm, "used ring");
-			break;
-		}
-		irq |= rv;
+		else
+			irq |= rv;
+		atomic_store_explicit(&s->state, SLOT_FREE,
+		    memory_order_release);
+		vb->inflight--;
+		any = 1;
 	}
 	if (irq)
 		vmmio_fire(vm, &vb->t, INT_VRING);
+	return (any);
 }
 
-/* The disk's io thread: each kick a pass, until quit. */
+/*
+ * The chains posted, taken into FREE slots and framed, QUEUED for the
+ * workers, until the ring is empty, the slots are, or a stop or a hold
+ * says to leave the rest where it is.  The mutex held.  A ring that
+ * lies is the one verdict, here.  1 when a slot was queued.
+ */
+static int
+take_posted(struct vblk *vb)
+{
+	struct vblk_slot	*s;
+	struct vm		*vm = vb->vm;
+	struct vq		*q = &vb->q[0];
+	int			 i, rv, any = 0;
+
+	for (i = 0; vb->kick && !vb->hold && !vm_stopping() &&
+	    vq_live(q, vb->t.status); ) {
+		for (; i < VBLK_QUEUE_MAX && atomic_load(&vb->slot[i].state) !=
+		    SLOT_FREE; i++)
+			;
+		if (i == VBLK_QUEUE_MAX)
+			break;			/* every slot in flight */
+		s = &vb->slot[i];
+		rv = vq_take(vm, q, &s->head);
+		if (rv < 0) {
+			wedge(vb, vm, "avail ring");
+			break;
+		}
+		if (rv == 0) {
+			vb->kick = 0;		/* the ring is empty */
+			break;
+		}
+		if (vq_chain(vm, q, s->head, s->segs, VBLK_NSEGS, &s->n) != 0) {
+			wedge(vb, vm, "descriptor chain");
+			break;
+		}
+		if (frame(s, s->n, &s->hdr, &s->status) != 0) {
+			wedge(vb, vm, "request framing");
+			break;
+		}
+		s->kind = s->hdr.type == VIRTIO_BLK_T_IN ? KIND_READ :
+		    s->hdr.type == VIRTIO_BLK_T_OUT ? KIND_WRITE : KIND_OTHER;
+		s->seq = vb->seq++;
+		vb->inflight++;
+		atomic_fetch_add(&vb->queued, 1);
+		atomic_store_explicit(&s->state, SLOT_QUEUED,
+		    memory_order_release);
+		any = 1;
+	}
+	return (any);
+}
+
+/*
+ * The disk's dispatcher, the ring's one owner: the answers put, the
+ * posted chains taken, a pass each time something changed, asleep on
+ * the condition otherwise, until quit and nothing in flight.  A stop
+ * that arrived -- TERM, the deadline, a halt -- or a reset that waits
+ * is honoured between chains: a chain not yet taken stays unconsumed,
+ * so nothing is lost by leaving.  The mutex is held throughout except
+ * on the condition; nothing here is a syscall on the disk.
+ */
 static void *
-vblk_thread(void *arg)
+vblk_dispatcher(void *arg)
 {
 	struct vblk	*vb = arg;
+	int		 put, took, kicked;
 
 	(void)pthread_mutex_lock(&vb->mtx);
-	while (!vb->quit) {
-		if (!vb->kick || vb->hold) {
+	for (;;) {
+		put = put_done(vb);
+		kicked = vb->kick;
+		took = take_posted(vb);
+		if (vb->kick && (vm_stopping() || !vq_live(&vb->q[0],
+		    vb->t.status)))
+			vb->kick = 0;
+		/* A kick spent, on an empty ring too: a settle waits for that. */
+		if (kicked && !vb->kick)
+			put = 1;
+		/* The workers for what was queued; the vcpus for what changed. */
+		if (took)
+			(void)pthread_cond_broadcast(&vb->wcv);
+		if (put)
+			(void)pthread_cond_broadcast(&vb->cv);
+		if (vb->quit && vb->inflight == 0)
+			break;
+		if (!took && !put)
 			(void)pthread_cond_wait(&vb->cv, &vb->mtx);
-			continue;
-		}
-		vb->kick = 0;
-		vb->busy = 1;
-		vblk_drain(vb, vb->vm);
-		vb->busy = 0;
-		(void)pthread_cond_broadcast(&vb->cv);
 	}
 	(void)pthread_mutex_unlock(&vb->mtx);
 	return (NULL);
 }
 
 /*
- * The request in flight served before a reset or QueueReady changes the
- * ring under it; the mutex held, as the caller's.  The thread stops
- * between chains for it (hold).
+ * The slots in flight answered before a reset or QueueReady changes
+ * the ring under them; the mutex held, as the caller's.  The dispatcher
+ * takes nothing while hold is up, and puts what the workers finish.
  */
 static void
 vblk_idle(struct vblk *vb)
 {
 	vb->hold++;
-	while (vb->busy)
+	while (vb->inflight > 0)
 		(void)pthread_cond_wait(&vb->cv, &vb->mtx);
 	vb->hold--;
+}
+
+/*
+ * The disk's threads ended and joined; the mutex not held.  The workers
+ * drain what is QUEUED and end; the dispatcher puts what they finished
+ * and ends; a chain never taken stays in the ring.
+ */
+static void
+vblk_threads_end(struct vblk *vb)
+{
+	int	i;
+
+	(void)pthread_mutex_lock(&vb->mtx);
+	vb->quit = 1;
+	(void)pthread_cond_broadcast(&vb->cv);
+	(void)pthread_cond_broadcast(&vb->wcv);
+	(void)pthread_mutex_unlock(&vb->mtx);
+	for (i = 0; i < vb->nworkers; i++)
+		(void)pthread_join(vb->worker[i].t, NULL);
+	vb->nworkers = 0;
+	if (vb->have_dispatcher) {
+		(void)pthread_join(vb->dispatcher, NULL);
+		vb->have_dispatcher = 0;
+	}
 }
 
 /*
@@ -619,7 +899,7 @@ vblk_start(struct vm *vm, int fd, int ro, int direct)
 	struct flock	 fl;
 	off_t		 size;
 	uint32_t	 blk = VBLK_SECTOR;
-	int		 rv;
+	int		 rv, i;
 	int		 f;
 
 	if (disk_check(fd, ro, &size) != 0)
@@ -636,15 +916,18 @@ vblk_start(struct vm *vm, int fd, int ro, int direct)
 			warn("disk fd %d: O_DIRECT", fd);
 			return (-1);
 		}
-		vb->bounce = mmap(NULL, (size_t)VBLK_REQ_MAX, PROT_READ |
-		    PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-		if (vb->bounce == MAP_FAILED) {
-			vb->bounce = NULL;
-			warn("disk fd %d: the bounce buffer", fd);
-			return (-1);
+		for (i = 0; i < VBLK_THREADS; i++) {
+			vb->worker[i].bounce = mmap(NULL, (size_t)VBLK_REQ_MAX,
+			    PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS,
+			    -1, 0);
+			if (vb->worker[i].bounce == MAP_FAILED) {
+				vb->worker[i].bounce = NULL;
+				warn("disk fd %d: the bounce buffer", fd);
+				return (-1);
+			}
 		}
-		while (blk <= 4096 && pread(fd, vb->bounce, blk, 0) !=
-		    (ssize_t)blk)
+		while (blk <= 4096 && pread(fd, vb->worker[0].bounce, blk,
+		    0) != (ssize_t)blk)
 			blk *= 2;
 		if (blk > 4096 || size % blk != 0) {
 			warnx("disk fd %d: no direct read of 512 or 4096 bytes",
@@ -671,23 +954,41 @@ vblk_start(struct vm *vm, int fd, int ro, int direct)
 	vmmio_reset(&vb->t);
 	vb->fd = fd;
 	vb->capacity = (uint64_t)size / VBLK_SECTOR;
-	/* What the launcher wrote and did not sync, the first FLUSH does. */
-	vb->dirty = 1;
-	vb->refused = 0;
-	vb->lost = 0;
+	/* What the launcher wrote and did not sync, a FLUSH, if any, does. */
+	atomic_store(&vb->written, 1);
+	atomic_store(&vb->synced, 0);
+	atomic_store(&vb->refused, 0);
+	atomic_store(&vb->lost, 0);
 	vb->direct = direct;
 	vb->blk = blk;
 	vb->t.features = ro ? VBRO_FEATURES : VBLK_FEATURES |
 	    (direct ? VBLK_F_BLK_SIZE : 0);
 	vb->t.must = vb->t.features;
 	vb->vm = vm;
-	vb->kick = vb->busy = vb->hold = vb->quit = 0;
-	/* Before the filter, which the thread then shares (TSYNC). */
-	if ((rv = vm_io_thread(&vb->thr, vblk_thread, vb)) != 0) {
+	vb->kick = vb->hold = vb->quit = 0;
+	vb->inflight = 0;
+	vb->seq = 0;
+	atomic_store(&vb->queued, 0);
+	atomic_store(&vb->writing, 0);
+	vb->slot = vblk_slots[ro ? 1 : 0];
+	for (i = 0; i < VBLK_QUEUE_MAX; i++)
+		atomic_store(&vb->slot[i].state, SLOT_FREE);
+	/* Before the filter, which the threads then share (TSYNC). */
+	if ((rv = vm_io_thread(&vb->dispatcher, vblk_dispatcher, vb)) != 0) {
 		warnx("virtio-blk: pthread_create: %s", strerror(rv));
 		return (-1);
 	}
-	vb->have_thr = 1;
+	vb->have_dispatcher = 1;
+	for (i = 0; i < VBLK_THREADS; i++) {
+		vb->worker[i].vb = vb;
+		if ((rv = vm_io_thread(&vb->worker[i].t, vblk_worker,
+		    &vb->worker[i])) != 0) {
+			warnx("virtio-blk: pthread_create: %s", strerror(rv));
+			vblk_threads_end(vb);
+			return (-1);
+		}
+		vb->nworkers = i + 1;
+	}
 	vb->enabled = 1;
 	return (0);
 }
@@ -699,8 +1000,8 @@ vblk_settle(void)
 
 	for (k = 0; k < VBLK_NDEVS; k++) {
 		(void)pthread_mutex_lock(&vbs[k].mtx);
-		while (vbs[k].have_thr && !vbs[k].quit && (vbs[k].kick ||
-		    vbs[k].busy))
+		while (vbs[k].have_dispatcher && !vbs[k].quit &&
+		    (vbs[k].kick || vbs[k].inflight > 0))
 			(void)pthread_cond_wait(&vbs[k].cv, &vbs[k].mtx);
 		(void)pthread_mutex_unlock(&vbs[k].mtx);
 	}
@@ -715,15 +1016,8 @@ vblk_stop(void)
 	for (k = 0; k < VBLK_NDEVS; k++) {
 		if (!vbs[k].enabled)
 			continue;
-		/* The request in flight ends, the rest stays unconsumed. */
-		if (vbs[k].have_thr) {
-			(void)pthread_mutex_lock(&vbs[k].mtx);
-			vbs[k].quit = 1;
-			(void)pthread_cond_broadcast(&vbs[k].cv);
-			(void)pthread_mutex_unlock(&vbs[k].mtx);
-			(void)pthread_join(vbs[k].thr, NULL);
-			vbs[k].have_thr = 0;
-		}
+		/* The requests in flight end, the rest stays unconsumed. */
+		vblk_threads_end(&vbs[k]);
 		vbs[k].enabled = 0;
 		(void)close(vbs[k].fd);
 		vbs[k].fd = -1;

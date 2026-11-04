@@ -26,8 +26,9 @@ SWM_WL="${1:?usage: $0 <swm-wl>}"
 # jail three of them (vmm_jail).  Each leg is
 # its own body plus the five per-leg cases: vm_pixels 15, vm_app 9
 # (three applications, three asserts each), vm_menu 6, vm_two 8,
-# vm_tiles 5.
-PLAN=124
+# vm_tiles 5.  Leg 2 alone: vm_load 4 and the cut 2, the disk under a
+# throttled write.
+PLAN=130
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 set -u
@@ -35,6 +36,12 @@ set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VMM="$ROOT/build/vmm/swm-vmm"
 PPM_REGION="$ROOT/build/regress/ppm_region"
+# The most a cold program start may take in the guest while a 1 GiB
+# write and its fsync stream to a disk throttled to 20 MB/s (vm_load):
+# measured at 8 to 10 ms on the test box with the disk write-through and
+# the pool, 50 s before; fifty times the measure.
+VM_LOAD_EXEC_MS="${VM_LOAD_EXEC_MS:-500}"
+VM_LOAD_BPS="${VM_LOAD_BPS:-20971520}"
 GRIM="$(command -v grim 2>/dev/null || true)"
 SHOTS="$ROOT/regress/screenshots"
 
@@ -240,6 +247,27 @@ program[galculator]	= galculator
 bind[galculator]	= MOD+Shift+c
 program[mousepad]	= mousepad
 bind[mousepad]		= MOD+Shift+m
+# The disk under load (vm_load), in four programs because a spawn
+# crosses the bus in BUS_SPAWN_CMD_MAX bytes: the warm-up, a 64 MiB write
+# with its fsync again until one takes the throttle's time (the kernel
+# charges the image's writeback to the cgroup it saw dirty it, and
+# switches to the session's only after it dominated a while); a 1 GiB
+# write with its fsync and a cold exec timed beside it; eight files of
+# known bytes each fsynced and said; the file read back direct.  And
+# the writer that runs at the kill, a file fsynced and said at a time,
+# until the VMM is gone.
+program[warm]		= sh -c 'cd;n=0;t=0;while [ \$n -lt 40 ]&&[ \$t -lt 1500 ];do s=\$(date +%s%N);dd if=/dev/zero of=w bs=1M count=64 conv=fsync 2>/dev/null;t=\$(((\$(date +%s%N)-s)/1000000));n=\$((n+1));done;echo swmload_warm=\$t'
+bind[warm]		= MOD+Shift+h
+program[load]		= sh -c 'cd;n(){ date +%s%N;};dd if=/dev/zero of=big bs=1M count=1024;(sync -d big)&sleep 1;s=\$(n);vim --version>/dev/null;echo swmload_exec_ms=\$(((\$(n)-s)/1000000));wait;echo swmload_wrote'
+bind[load]		= MOD+Shift+y
+program[stat]		= cat /sys/block/vda/stat
+bind[stat]		= MOD+Shift+s
+program[files]		= sh -c 'cd;echo swmload_dev=\$(df --output=source .|tail -1);i=0;while [ \$i -lt 8 ];do yes "swm \$i"|head -c 8388608>f\$i&&sync -d f\$i&&echo swmload_fsynced=\$i;i=\$((i+1));done;echo swmload_files'
+bind[files]		= MOD+Shift+i
+program[readback]	= sh -c 'cd;s=\$(date +%s%N);dd if=big of=/dev/null bs=1M iflag=direct 2>/dev/null;echo swmload_read_ms=\$(((\$(date +%s%N)-s)/1000000));echo swmload_done'
+bind[readback]		= MOD+Shift+n
+program[cut]		= sh -c 'cd;i=0;while :;do yes "cut \$i"|head -c 4194304>c\$i&&sync -d c\$i&&echo swmload_cut_fsynced=\$i;i=\$((i+1));done'
+bind[cut]		= MOD+Shift+u
 bind[swap_main]		= MOD+Return
 bind[mvws_1]		= MOD+Shift+1
 bind[mvws_3]		= MOD+Shift+3
@@ -1181,6 +1209,108 @@ vm_tiles() {
 	fi
 }
 
+# The disk under load: the
+# session's cgroup has its disk's device throttled to VM_LOAD_BPS with
+# io.max, the pace of a USB stick; in the guest, a 1 GiB
+# write streams with its fsync, and beside it a binary not yet in the
+# guest's cache is exec'd and timed.  With one in-order io thread that
+# exec waited behind the ring of writes, tens of seconds; with requests
+# in flight at once it does not.  Then eight files of known bytes, each
+# fsynced and said, and the 1 GiB read back direct, for the record.  The
+# numbers are printed; the assert is the exec under VM_LOAD_EXEC_MS.  A
+# box whose cgroup tree has no io controller skips.  Leg 2 only: the
+# cgroup is the monitor's.  $1 names the leg.
+vm_load() {
+	_leg=$1
+	_cg=/sys/fs/cgroup/scrotwm/vm1
+	if [ -z "$WTYPE" ]; then
+		skip_note "wtype missing; the disk under load not asserted ($_leg)" 4
+		return
+	fi
+	# io.max names the whole disk, its request queue; a partition is EIO.
+	_dev=$(df --output=source "$VOLDIR" | tail -1)
+	_pk=$(lsblk -no PKNAME "$_dev" 2>/dev/null | head -1)
+	[ -n "$_pk" ] && _dev="/dev/$_pk"
+	_mm=$(stat -c '%t %T' "$_dev" 2>/dev/null)
+	_mm=$(printf '%d:%d' "0x${_mm% *}" "0x${_mm#* }")
+	if ! sudo -n sh -c "echo +io > /sys/fs/cgroup/scrotwm/cgroup.subtree_control" \
+	    2>> "$LOG" ||
+	    ! sudo -n sh -c "echo '$_mm wbps=$VM_LOAD_BPS' > $_cg/io.max" \
+	    2>> "$LOG"; then
+		skip_note "no io controller for the session's cgroup; the disk under load not asserted ($_leg)" 4
+		return
+	fi
+	echo "    $_cg/io.max: $(sudo -n cat $_cg/io.max)"
+	_sock=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
+	_wsn=$(lines_matching "$LOG" "workspace 2 shown")
+	env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+	    "$WTYPE" -M logo -k 2 -m logo 2>>"$LOG" || true
+	wait_lines_above "$LOG" "workspace 2 shown" "$_wsn" 100 || true
+	# 1 GiB at 20 MB/s is 52 s; the read back direct about as long.
+	# Each program after the one before said its last word, at the
+	# line's end: the spawn's own line carries the word too.  The disk's
+	# counters (/sys/block/vda/stat, eleven numbers after the relay's
+	# bracket) before and after the cold read.
+	_went=1
+	vm_load_key() {
+		env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+		    "$WTYPE" -M logo -M shift -k "$1" -m shift -m logo \
+		    2>>"$LOG" || true
+		[ -n "$2" ] && { wait_log "$2\$" "$SERIAL" 3000 || _went=0; }
+	}
+	_stat='\] +[0-9]+( +[0-9]+){10,} *$'
+	vm_load_stat() {
+		_sn=$(lines_matching "$SERIAL" "$_stat")
+		vm_load_key s ""
+		wait_lines_above "$SERIAL" "$_stat" "$_sn" 100 || true
+	}
+	vm_load_key h 'swmload_warm=[0-9]*'
+	vm_load_stat
+	vm_load_key y 'swmload_exec_ms=[0-9]*'
+	vm_load_stat
+	wait_log 'swmload_wrote$' "$SERIAL" 3000 || _went=0
+	vm_load_key i swmload_files
+	vm_load_key n swmload_done
+	if [ "$_went" = 1 ]; then
+		_wm=$(sed -n 's/.*swmload_warm=\([0-9][0-9]*\)$/\1/p' "$SERIAL" | head -1)
+		_ex=$(sed -n 's/.*swmload_exec_ms=\([0-9][0-9]*\)$/\1/p' "$SERIAL" | head -1)
+		_rd=$(sed -n 's/.*swmload_read_ms=\([0-9][0-9]*\)$/\1/p' "$SERIAL" | head -1)
+		_dd=$(grep -a 'GiB) copied' "$SERIAL" | head -1 | sed 's/^.*copied, //')
+		echo "    the warm-up's last 64 MiB: ${_wm:-?} ms; the 1 GiB write, dd's own: ${_dd:-?}"
+		grep -aE "$_stat" "$SERIAL" | sed 's/^.*\] */    vda stat: /'
+		echo "    $_cg/io.stat: $(sudo -n cat $_cg/io.stat 2>/dev/null)"
+		echo "    a cold exec during the fsync: ${_ex:-?} ms; 1 GiB read back direct: ${_rd:-?} ms, $((1024000 / (${_rd:-0} + 1))) MB/s"
+		pass "the load ran to its end on the throttled disk ($_leg)"
+		# Paced: 64 MiB at 20 MB/s is 3.2 s.  VM_LOAD_BPS=max is the
+		# experiment's unthrottled row, the numbers alone.
+		if [ "$VM_LOAD_BPS" = max ]; then
+			pass "unthrottled by request, VM_LOAD_BPS=max: 64 MiB in ${_wm:-?} ms ($_leg)"
+		elif [ -n "$_wm" ] && [ "$_wm" -ge 1500 ]; then
+			pass "the writes are paced to the throttle: 64 MiB in $_wm ms ($_leg)"
+		else
+			fail "the throttle did not take: 64 MiB in ${_wm:-?} ms ($_leg)"
+		fi
+		if [ -n "$_ex" ] && [ "$_ex" -lt "$VM_LOAD_EXEC_MS" ]; then
+			pass "a cold exec during a 1 GiB fsync: $_ex ms, under $VM_LOAD_EXEC_MS ($_leg)"
+		else
+			fail "a cold exec waited behind the fsync: ${_ex:-no time} ms ($_leg)"
+		fi
+		if grep -aq 'swmload_dev=/dev/vda$' "$SERIAL" &&
+		    [ "$(lines_matching "$SERIAL" 'swmload_fsynced=[0-7]$')" = 8 ]; then
+			pass "eight files written and fsynced on the disk, vda ($_leg)"
+		else
+			grep -a 'swmload_dev\|swmload_fsynced' "$SERIAL" | tail -3 | sed 's/^/    /'
+			fail "not every file was written and fsynced on vda ($_leg)"
+		fi
+	else
+		grep -a 'swmload' "$SERIAL" | tail -5 | sed 's/^/    /'
+		fail "the load did not run to its end on the throttled disk ($_leg)"
+		fail "the writes paced to the throttle: not reached ($_leg)"
+		fail "a cold exec beside a 1 GiB write: not reached ($_leg)"
+		fail "eight files fsynced on vda: not reached ($_leg)"
+	fi
+}
+
 # ── A colliding config is refused before anything launches ──────────
 # Two VM sessions whose names fold to one uid (session_uid) are one
 # identity in two guests: a config error, and fatal, caught before a
@@ -1419,9 +1549,10 @@ else
 fi
 
 # The guest's root is the disk: it says so before the wire, and the
-# count it wrote there is the first.
+# count it wrote there is the first.  The initramfs goes after the
+# switch, and its line can come after the wire's: waited for.
 if grep -q '^vmm [0-9][0-9]*| guest-std vm1 root on /dev/vda' "$SERIAL" && \
-    grep -qE '^vmm [0-9]+\| guest-std vm1 initramfs deleted: [1-9][0-9]* entries' "$SERIAL"; then
+    wait_log '^vmm [0-9][0-9]*| guest-std vm1 initramfs deleted: [1-9][0-9]* entries' "$SERIAL" 300; then
 	pass "guest switched root onto the disk and deleted the initramfs (none)"
 else
 	grep 'guest-std' "$SERIAL" | tail -5 | sed 's/^/    /'
@@ -1696,7 +1827,7 @@ else
 	# The same disk, opened by the monitor as the user: the guest
 	# roots on it and reads the count leg 1 wrote.
 	if grep -q '^vmm [0-9][0-9]*| guest-std vm1 root on /dev/vda' "$SERIAL" && \
-	    grep -qE '^vmm [0-9]+\| guest-std vm1 initramfs deleted: [1-9][0-9]* entries' "$SERIAL"; then
+	    wait_log '^vmm [0-9][0-9]*| guest-std vm1 initramfs deleted: [1-9][0-9]* entries' "$SERIAL" 300; then
 		pass "guest switched root onto the disk and deleted the initramfs (privsep)"
 	else
 		grep 'guest-std' "$SERIAL" | tail -5 | sed 's/^/    /'
@@ -1733,6 +1864,7 @@ else
 	vm_tiles privsep
 	vm_menu privsep
 	vm_two privsep
+	vm_load privsep
 
 	VM_PID=$(sed -n 's/^.*session vm1: launched (pid \([0-9][0-9]*\), bus fd.*$/\1/p' "$LOG" | head -1)
 	# kind=vm crossed the wire, structurally: the session pid IS the
@@ -1749,6 +1881,20 @@ else
 		vmm_jail "$VM_PID" vm1
 	fi
 	if [ -n "$VM_PID" ]; then
+		# Writes in flight at the kill: the cut writer, a file fsynced
+		# and said at a time, three of them before the SIGKILL, the
+		# throttle still on.  The disk is read after (the cut).
+		if [ -n "$WTYPE" ]; then
+			_sock=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
+			_wsn=$(lines_matching "$LOG" "workspace 2 shown")
+			env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+			    "$WTYPE" -M logo -k 2 -m logo 2>>"$LOG" || true
+			wait_lines_above "$LOG" "workspace 2 shown" "$_wsn" 100 || true
+			env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+			    "$WTYPE" -M logo -M shift -k u -m shift -m logo \
+			    2>>"$LOG" || true
+			wait_log 'swmload_cut_fsynced=2$' "$SERIAL" 600 || true
+		fi
 		sudo -n kill -9 "$VM_PID" 2>/dev/null
 		if wait_log 'session vm1: bus hangup/error, session gone' \
 		    "$LOG" 100 && \
@@ -1774,6 +1920,46 @@ else
 		fail "vm pid not found under the monitor"
 		fail "session pid is the VMM in the host mount ns: not reached"
 		fail "vm cgroup killed and removed: not reached"
+	fi
+	# The cut: the disk after a SIGKILL with writes in flight, read here
+	# as the guest would after a power loss.  The mount replays the log;
+	# every file whose fsync the guest said returned (the load's eight,
+	# the cut writer's) is whole, its bytes the ones written; and
+	# xfs_repair -n finds the disk clean.  A file past the last fsync is
+	# anyone's and not asserted.
+	_m="$WORKDIR/cut.mnt"
+	mkdir -p "$_m"
+	if sudo -n mount -o loop "$DISK" "$_m" 2> "$WORKDIR/cut-mount.log"; then
+		_ok=1
+		_n=0
+		for _i in $(sed -n 's/.*swmload_fsynced=\([0-9]\)$/\1/p' "$SERIAL"); do
+			_want=$(yes "swm $_i" | head -c 8388608 | sha256sum | cut -d' ' -f1)
+			_got=$(sudo -n sha256sum "$_m/home/vm1/f$_i" 2>/dev/null | cut -d' ' -f1)
+			[ "$_want" = "$_got" ] || { echo "    f$_i: fsynced, not whole"; _ok=0; }
+			_n=$((_n + 1))
+		done
+		for _i in $(sed -n 's/.*swmload_cut_fsynced=\([0-9][0-9]*\)$/\1/p' "$SERIAL"); do
+			_want=$(yes "cut $_i" | head -c 4194304 | sha256sum | cut -d' ' -f1)
+			_got=$(sudo -n sha256sum "$_m/home/vm1/c$_i" 2>/dev/null | cut -d' ' -f1)
+			[ "$_want" = "$_got" ] || { echo "    c$_i: fsynced, not whole"; _ok=0; }
+			_n=$((_n + 1))
+		done
+		sudo -n umount "$_m"
+		if [ "$_ok" = 1 ] && [ "$_n" -ge 9 ]; then
+			pass "the cut: every file whose fsync returned is whole, $_n of them"
+		else
+			fail "the cut: a file whose fsync returned is not whole, or too few were ($_n)"
+		fi
+		if sudo -n xfs_repair -n "$DISK" > "$WORKDIR/cut-repair.log" 2>&1; then
+			pass "the cut: xfs_repair -n finds the disk clean"
+		else
+			tail -5 "$WORKDIR/cut-repair.log" | sed 's/^/    /'
+			fail "the cut: xfs_repair -n finds the disk damaged"
+		fi
+	else
+		sed 's/^/    /' "$WORKDIR/cut-mount.log"
+		fail "the cut: the disk does not mount after the kill"
+		fail "the cut: xfs_repair -n: not reached"
 	fi
 	if [ -n "$WM_ROOT" ] && kill -0 "$WM_ROOT" 2>/dev/null; then
 		pass "monitor tree survives the killed VM"
