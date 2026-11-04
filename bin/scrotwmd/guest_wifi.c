@@ -24,6 +24,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/sysmacros.h>
 #include <sys/un.h>
 
 #include <linux/capability.h>
@@ -79,6 +80,10 @@ wpa_start(struct guest_wifi *w, uint64_t now)
 	/* Its control socket made in its own directory, as _wpa. */
 	(void)chown(GUEST_WPA_ROOT GUEST_WPA_CTRL, GUEST_WPA_UID,
 	    GUEST_WPA_UID);
+	/* Each 4-way's SNonce is read from /dev/urandom, getrandom or not. */
+	(void)mkdir(GUEST_WPA_ROOT "/dev", 0755);
+	(void)mknod(GUEST_WPA_ROOT "/dev/urandom", S_IFCHR | 0444,
+	    makedev(1, 9));
 	if ((prog = open(GUEST_WPA_PROG, O_RDONLY | O_CLOEXEC)) < 0) {
 		guest_say("net: wifi: no supplicant\n");
 		return;
@@ -242,6 +247,8 @@ void
 guest_wifi_event(struct guest_wifi *w)
 {
 	char	ev[512];
+	char	say[96];
+	char	*why;
 	ssize_t	n;
 
 	if ((n = recv(w->ev, ev, sizeof(ev) - 1, MSG_DONTWAIT)) <= 0)
@@ -252,9 +259,17 @@ guest_wifi_event(struct guest_wifi *w)
 	else if (w->id != -1 && strstr(ev, "CTRL-EVENT-CONNECTED") != NULL)
 		link_say(w, BUS_WIFI_LINK_UP);
 	else if (w->id != -1 && (strstr(ev, "CTRL-EVENT-SSID-TEMP-DISABLED") !=
-	    NULL || strstr(ev, "CTRL-EVENT-AUTH-REJECT") != NULL))
+	    NULL || strstr(ev, "CTRL-EVENT-AUTH-REJECT") != NULL)) {
+		/* Its reason the supplicant's, the network's name not said. */
+		if ((why = strstr(ev, "reason=")) != NULL ||
+		    (why = strstr(ev, "status_code=")) != NULL) {
+			(void)snprintf(say, sizeof(say),
+			    "net: wifi: the join failed: %.*s\n",
+			    (int)strcspn(why, " \n"), why);
+			guest_say(say);
+		}
 		link_say(w, BUS_WIFI_LINK_FAILED);
-	else if (w->id != -1 &&
+	} else if (w->id != -1 &&
 	    strstr(ev, "CTRL-EVENT-DISCONNECTED") != NULL)
 		link_say(w, BUS_WIFI_LINK_JOINING);
 	explicit_bzero(ev, sizeof(ev));

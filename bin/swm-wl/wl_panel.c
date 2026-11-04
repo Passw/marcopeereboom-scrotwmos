@@ -2697,10 +2697,12 @@ f5_key(xkb_keysym_t sym, enum key_trust key)
 			if (privsep_wifi(&b, err, sizeof(err)) != 0)
 				(void)snprintf(f5_msg, sizeof(f5_msg),
 				    "Not saved: %.80s", err);
-			else
+			else {
 				(void)snprintf(f5_msg, sizeof(f5_msg),
 				    "Saved: the net VM joins it at its next "
 				    "scan");
+				trunk_wifi_again();
+			}
 			explicit_bzero(&b, sizeof(b));
 			warnx("panel 5: a network %s", f5_msg[0] == 'S' ?
 			    "saved" : "not saved");
@@ -2741,9 +2743,11 @@ f5_key(xkb_keysym_t sym, enum key_trust key)
 		b.mode = HELPER_WIFI_FORGET;
 		memcpy(b.net.ssid, n->net.ssid, KEYS_WIFI_SSID_MAX);
 		b.net.ssid_len = n->net.ssid_len;
-		(void)snprintf(f5_msg, sizeof(f5_msg), "%s",
-		    privsep_wifi(&b, err, sizeof(err)) == 0 ? "Forgotten" :
-		    "Not forgotten");
+		if (privsep_wifi(&b, err, sizeof(err)) == 0) {
+			(void)snprintf(f5_msg, sizeof(f5_msg), "Forgotten");
+			trunk_wifi_again();
+		} else
+			(void)snprintf(f5_msg, sizeof(f5_msg), "Not forgotten");
 		explicit_bzero(&b, sizeof(b));
 		warnx("panel 5: a network %s", f5_msg[0] == 'F' ?
 		    "forgotten" : "not forgotten");

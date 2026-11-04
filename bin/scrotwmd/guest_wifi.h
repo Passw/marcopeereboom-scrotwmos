@@ -20,12 +20,11 @@
 /*
  * guest_wifi -- the net VM's supplicant, its PID 1's
  * #open-devroute): started on the Wi-Fi card when the net VM has one,
- * chrooted to an empty directory as _wpa with NET_ADMIN and NET_RAW
- * alone, its output never read (it names networks); its control socket
- * asked to scan, its scans and its link sent to the agent
+ * chrooted to a directory of /dev/urandom alone as _wpa with NET_ADMIN
+ * and NET_RAW alone, its output never read (it names networks); its
+ * control socket asked to scan, its scans and its link sent to the agent
  * (net_agent_rec), the dom0's one choice from the agent made its
- * network.  Nothing here logs
- * an SSID, a scan or a key.
+ * network.  Nothing here logs an SSID, a scan or a key.
  */
 
 #include <sys/types.h>

@@ -2453,16 +2453,24 @@ trunk_close(const char *why)
 /*
  * A new scan from the net VM: the monitor asked its one choice
  * (privsep_wifi, CHOOSE), and that JOIN sent to the net VM when it names
- * another network than the last sent, or the link is off or failed.  The
- * key never stays here: the request and the message are wiped.  0, or -1
- * when the send fails.
+ * another network than the last sent (trunk_wifi_last, cleared by F5's
+ * save or forget), or the link is off.  A join that failed is the
+ * supplicant's to try again, at its own pace.  The key never stays here:
+ * the request and the message are wiped.  0, or -1 when the send fails.
  */
+static uint8_t	trunk_wifi_last[BUS_WIFI_SSID_MAX + 1];
+
+void
+trunk_wifi_again(void)
+{
+	memset(trunk_wifi_last, 0, sizeof(trunk_wifi_last));
+}
+
 static int
 trunk_wifi(void)
 {
 	static struct helper_wifi	b;
 	static struct bus_msg		out;
-	static uint8_t			last[BUS_WIFI_SSID_MAX + 1];
 	char				err[HELPER_ERR_MAX + 1];
 	uint64_t			st = trunk.relay.wifi_link.state;
 	int				rv = 0;
@@ -2473,15 +2481,15 @@ trunk_wifi(void)
 	if (privsep_wifi(&b, err, sizeof(err)) != 0)
 		return (0);	/* no world's record: nothing to join */
 	if (b.join.kind != BUS_WIFI_JOIN_NONE &&
-	    (st == BUS_WIFI_LINK_OFF || st == BUS_WIFI_LINK_FAILED || st == 0 ||
-	    last[0] != b.join.ssid_len ||
-	    memcmp(last + 1, b.join.ssid, b.join.ssid_len) != 0)) {
+	    (st == BUS_WIFI_LINK_OFF || st == 0 ||
+	    trunk_wifi_last[0] != b.join.ssid_len ||
+	    memcmp(trunk_wifi_last + 1, b.join.ssid, b.join.ssid_len) != 0)) {
 		memset(&out, 0, sizeof(out));
 		out.hdr.type = BUS_MSG_NET_WIFI_JOIN;
 		out.hdr.len = sizeof(out.u.net_wifi_join);
 		out.u.net_wifi_join = b.join;
-		last[0] = (uint8_t)b.join.ssid_len;
-		memcpy(last + 1, b.join.ssid, b.join.ssid_len);
+		trunk_wifi_last[0] = (uint8_t)b.join.ssid_len;
+		memcpy(trunk_wifi_last + 1, b.join.ssid, b.join.ssid_len);
 		rv = bus_conn_send(&trunk.conn, &out);
 		explicit_bzero(&out, sizeof(out));
 	}

@@ -441,10 +441,12 @@ void	panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 void	panel_refresh(void);
 /*
  * The net VM's trunk as the relay holds it (net_relay.h): its last Wi-Fi
- * scan and link, F5's.
+ * scan and link, F5's.  trunk_wifi_again: the list changed, the monitor's
+ * choice sent at the next scan even if it is the last sent.
  */
 struct net_relay;
 const struct net_relay	*trunk_relay(void);
+void			 trunk_wifi_again(void);
 
 /*
  * The input devices the backend handed the compositor (main.c), for F7
