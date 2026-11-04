@@ -39,6 +39,7 @@
 #include "lib/libcompat/strl.h"
 #include "lib/libcompat/timingsafe.h"
 
+#include <sys/fsuid.h>
 #include <sys/mount.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -49,6 +50,7 @@
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <limits.h>
 #include <sched.h>
 #include <signal.h>
@@ -139,6 +141,8 @@ struct tt_home {
 	int			pt_newest_known;
 	struct tt_switch	tm;
 	struct tt_home_place	place;
+	uid_t			uid;		/* the session's */
+	gid_t			gid, share_gid;
 	struct tt_opened	open[TT_OPEN_MAX];
 	uint64_t		open_seq;	/* the last given */
 	uint32_t		open_state;	/* the last ask's state */
@@ -2680,6 +2684,26 @@ tt_rows_page(const struct tm_look_row *rows, size_t nr, uint32_t off,
 	return (0);
 }
 
+/*
+ * A child's reads of a point's files as the session's user (user 1):
+ * its uid and gid for the file system's checks, the share's group its
+ * one supplementary group; or as root again (0).  The capabilities
+ * stay, so the mounts and the mappings are root's either way: the
+ * kernel alone says what the user may read.  0, or -1.
+ */
+static int
+tt_read_as(const struct tt_home *h, int user)
+{
+	gid_t	g = h->share_gid;
+
+	if (setgroups(user && g != 0 ? 1 : 0, &g) != 0)
+		return (-1);
+	(void)setfsgid(user ? h->gid : 0);
+	(void)setfsuid(user ? h->uid : 0);
+	return ((gid_t)setfsgid(-1) == (user ? h->gid : 0) &&
+	    (uid_t)setfsuid(-1) == (user ? h->uid : 0) ? 0 : -1);
+}
+
 #define LIST_FD_CH	3
 #define LIST_FD_NS	4
 /*
@@ -2690,8 +2714,8 @@ tt_rows_page(const struct tm_look_row *rows, size_t nr, uint32_t off,
  * off written: a code (0, or 1 and a why), then the rows.
  */
 static pid_t
-monitor_list_fork(int ch, int nsfd, const char *dir, const char *path,
-    uint32_t off)
+monitor_list_fork(const struct tt_home *h, int ch, int nsfd, const char *dir,
+    const char *path, uint32_t off)
 {
 	struct helper_tm_rows	 o;
 	struct tm_look_row	*r;
@@ -2708,8 +2732,8 @@ monitor_list_fork(int ch, int nsfd, const char *dir, const char *path,
 	memset(&o, 0, sizeof(o));
 	(void)strlcpy(why, "no such directory in the point", sizeof(why));
 	if (setns(LIST_FD_NS, CLONE_NEWNS) != 0 || chdir("/") != 0 ||
-	    (top = open(dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
-	    O_CLOEXEC)) < 0)
+	    tt_read_as(h, 1) != 0 || (top = open(dir, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0)
 		(void)strlcpy(why, "the session's point does not open",
 		    sizeof(why));
 	else if ((dfd = path[0] == '\0' ? top : openat_beneath(top, path,
@@ -2781,7 +2805,7 @@ tt_list(struct tt *t, const char *session, const char *path, uint32_t off,
 		return (-1);
 	}
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, cv) != 0 ||
-	    (pid = monitor_list_fork(cv[1], nsfd, d, path, off)) < 0) {
+	    (pid = monitor_list_fork(h, cv[1], nsfd, d, path, off)) < 0) {
 		if (cv[0] >= 0)
 			(void)close(cv[0]);
 		if (cv[1] >= 0)
@@ -2917,8 +2941,9 @@ tt_look_rows(DIR *d, size_t *n)
  * so no file is read.
  */
 static pid_t
-monitor_look_fork(int ch, int dfd, const char *path, uint8_t *key,
-    const char *node, char (*names)[POINTS_HOUR_LEN + 1], uint32_t n)
+monitor_look_fork(const struct tt_home *h, int ch, int dfd, const char *path,
+    uint8_t *key, const char *node, char (*names)[POINTS_HOUR_LEN + 1],
+    uint32_t n)
 {
 	struct tm_look_rec	 rec;
 	struct tm_look_row	*prev = NULL, *rows;
@@ -2946,7 +2971,9 @@ monitor_look_fork(int ch, int dfd, const char *path, uint8_t *key,
 		    &dc) == 0) {
 			if ((mfd = tt_open_mount(dc.node)) >= 0) {
 				rec.code = 0;
-				pfd = openat_beneath(mfd, path, O_PATH |
+				/* The path as the user: its, or not there. */
+				pfd = tt_read_as(h, 1) != 0 ? -1 :
+				    openat_beneath(mfd, path, O_PATH |
 				    O_NOFOLLOW, 0, 0);
 				rows = NULL;
 				nr = 0;
@@ -2964,6 +2991,7 @@ monitor_look_fork(int ch, int dfd, const char *path, uint8_t *key,
 				}
 				if (pfd >= 0)
 					(void)close(pfd);
+				(void)tt_read_as(h, 0);
 				(void)close(mfd);
 				free(prev);
 				prev = rows;
@@ -3016,7 +3044,7 @@ monitor_look_start(struct tt *t, struct tt_home *h, const char *path)
 	else if ((dfd = tt_home_fd(h)) < 0 ||
 	    socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, cv) != 0 ||
 	    fcntl(cv[0], F_SETFL, O_NONBLOCK) != 0 ||
-	    (pid = monitor_look_fork(cv[1], dfd, path, key, node, names,
+	    (pid = monitor_look_fork(h, cv[1], dfd, path, key, node, names,
 	    n)) < 0)
 		why = "no child for it";
 	explicit_bzero(key, sizeof(key));
@@ -3527,6 +3555,9 @@ tt_home_add(struct tt *t, const struct tt_dev *d)
 	tt_store_put(t);
 	h->dc = *d->dc;
 	h->reach = d->reach;
+	h->uid = d->uid;
+	h->gid = d->gid;
+	h->share_gid = d->share_gid;
 	h->tm.npoints = -1;
 	h->place.r.poke = 1;
 	h->active = 1;

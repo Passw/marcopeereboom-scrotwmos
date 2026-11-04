@@ -70,6 +70,7 @@ home_add(struct tt *t, int slot, const char *session)
 	    0600)) < 0)
 		return (-1);
 	d.slot = slot;
+	d.uid = d.gid = d.share_gid = 0;
 	d.session = session;
 	d.label = session;
 	d.dc = &dcs[slot];

@@ -107,6 +107,15 @@ struct tt_dev {
 	const char		*label;
 	const struct dmcrypt	*dc;
 	int			 reach;	/* the session's, a network place's */
+	/*
+	 * The session's identity, which the monitor's children read a
+	 * point's files as (setfsuid, setfsgid, the share's group), so the
+	 * kernel says what the user may read: in the browse, the versions.
+	 * share_gid 0: not in a share.
+	 */
+	uid_t			 uid;
+	gid_t			 gid;
+	gid_t			 share_gid;
 };
 
 #define TT_HOMES	32	/* MONITOR_MAX_SESSIONS */

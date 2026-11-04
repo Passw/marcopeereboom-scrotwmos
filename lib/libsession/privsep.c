@@ -134,6 +134,7 @@ struct monitor_session {
 	char		name[SESSION_NAME_MAX];
 	pid_t		child_pid;
 	uid_t		uid;		/* session_uid, for the uniqueness check */
+	gid_t		share_gid;	/* its share's group; 0 none */
 	int		kind;		/* SESSION_KIND_*: names its end */
 	int		nat;		/* a nat NIC: flushed at its end */
 	int		active;
@@ -1065,6 +1066,9 @@ monitor_tt_home(const struct monitor_session *ms)
 	d.session = ms->name;
 	d.dc = &ms->dc_home;
 	d.reach = ms->port.reach;
+	d.uid = ms->uid;
+	d.gid = ms->uid;	/* session_uid is its group too (run_gid) */
+	d.share_gid = ms->share_gid;
 	if (tt_home_add(monitor_tt, &d) != 0)
 		warnx("monitor: points: session %s: its home not taken",
 		    ms->name);
@@ -5358,6 +5362,7 @@ handle_create(int ctl_fd)
 	/* Record session in monitor table; its name is in from the launch. */
 	ms->child_pid = child_pid;
 	ms->uid = cfg.session_uid;
+	ms->share_gid = cfg.share ? cfg.share_gid : 0;
 	ms->kind = cfg.kind;
 	ms->nat = cfg.net == SESSION_NET_NAT;
 	ms->lock_fd = lock_fd;		/* -1 unless a template */

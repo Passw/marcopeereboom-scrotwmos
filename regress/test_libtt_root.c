@@ -65,6 +65,7 @@
 
 #define WATCHDOG_S	300
 #define WAIT_MS		60000
+#define RIG_UID		20000	/* the session's user */
 /* The asserts after the rig: what a skip of the rig stands for. */
 #define RIG_ASSERTS	24
 
@@ -156,6 +157,22 @@ put(const struct home *h, const char *name, const char *text)
 	return (close(fd) == 0 && ok ? 0 : -1);
 }
 
+/*
+ * name in h's home owned by uid, mode: a file holding text, or, text
+ * NULL, a directory.  0, or -1.
+ */
+static int
+put_owned(const struct home *h, const char *name, const char *text,
+    uid_t uid, mode_t mode)
+{
+	char	p[4 * PATH_MAX];
+
+	(void)snprintf(p, sizeof(p), "%s/%s", h->mnt, name);
+	if (text == NULL ? mkdir(p, mode) != 0 : put(h, name, text) != 0)
+		return (-1);
+	return (chown(p, uid, uid) == 0 && chmod(p, mode) == 0 ? 0 : -1);
+}
+
 /* The session's own root: a tmpfs, /points a read-only tmpfs in it. */
 static pid_t
 holder(struct home *h)
@@ -244,6 +261,8 @@ home_add(struct tt *t, struct home *h, int slot)
 	d.label = h->session;
 	d.dc = &h->dc;
 	d.reach = 0;
+	d.uid = d.gid = RIG_UID;
+	d.share_gid = 0;
 	h->added = tt_home_add(t, &d) == 0;
 	return (h->added ? 0 : -1);
 }
@@ -480,14 +499,14 @@ once(struct tt *t, const void *arg)
  * answer.
  */
 static int
-page(struct tt *t, const char *session, struct helper_tm_rows *r,
-    int *asked)
+page_of(struct tt *t, const char *session, const char *path,
+    struct helper_tm_rows *r, int *asked, const char **why)
 {
-	const char	*why = NULL;
-	int		 i, rc = 1;
+	int	i, rc = 1;
 
+	*why = NULL;
 	for (i = 0; i < WAIT_MS / 10 && rc == 1; i++) {
-		rc = tt_list(t, session, "", 0, r, &why);
+		rc = tt_list(t, session, path, 0, r, why);
 		if (i == 0)
 			*asked = rc;
 		if (rc == 1) {
@@ -496,6 +515,15 @@ page(struct tt *t, const char *session, struct helper_tm_rows *r,
 		}
 	}
 	return (rc == 1 ? -1 : rc);
+}
+
+static int
+page(struct tt *t, const char *session, struct helper_tm_rows *r,
+    int *asked)
+{
+	const char	*why;
+
+	return (page_of(t, session, "", r, asked, &why));
 }
 
 /* A page of the session's open point has name. */
@@ -692,6 +720,11 @@ suite(int argc, char **argv)
 	    "a") == 0 &&
 	    put(b, "plan.txt", "new b") == 0 && put(b, "only-b", "b") == 0,
 	    "rig: each home written since");
+	/* a's user's own file, and another user's directory, closed. */
+	tally_check(put_owned(a, "mine", "me", RIG_UID, 0600) == 0 &&
+	    put_owned(a, "private", NULL, RIG_UID + 1, 0700) == 0 &&
+	    put_owned(a, "private/secret", "s", RIG_UID + 1, 0600) == 0,
+	    "rig: a's own file, another user's directory");
 
 	tally_check(drive(t, both_points, &hour) == 0,
 	    "each home took its hour's "
@@ -745,6 +778,24 @@ suite(int argc, char **argv)
 		    "on; the page a pass later");
 	}
 
+	/*
+	 * The reads as the session's user: the other user's directory is
+	 * named in the top page but does not page, and its file has no
+	 * version; the user's own file does.
+	 */
+	{
+		static struct helper_tm_rows	r;
+		const char			*w = NULL;
+		int				asked;
+
+		tally_check(page_has(t, "a", "private") && page_of(t, "a",
+		    "private", &r, &asked, &w) == -1 && w != NULL &&
+		    strcmp(w, "no such directory in the point") == 0,
+		    "a page of another user's directory: refused as the user");
+		tally_check(look(t, "a", "private/secret") == 0 &&
+		    look(t, "a", "mine") == 1, "a look at another user's file: "
+		    "in no point; the user's own: its version");
+	}
 	/* A look, each home's points alone. */
 	tally_check(look(t, "a", "plan.txt") == 2,
 	    "a's look: its two versions");
