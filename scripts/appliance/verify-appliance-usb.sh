@@ -596,7 +596,9 @@ end_why() {
 # of seq's numbers, then iconified.  The upper one grows over its place,
 # its prompt alone: the upper right holds text (foot's, white), the
 # lower right none, unless the session's frame still draws the
-# iconified one.
+# iconified one.  Firefox at the left: it asks to be maximized, and the
+# boot's first workspace switch restores it (maximized_unfocus), so the
+# boot waits for its window before that switch.
 iconify_why() {
 	[ -s "$1" ] || { echo "no shot of the iconify"; return; }
 	set -- "$1" $(sed -n 2p "$1")
@@ -769,6 +771,7 @@ boot_world() {
 	    ${_pd:+--until} ${_pd:+"new keyboard 'QEMU QEMU USB Keyboard'"} \
 	    --key esc \
 	    ${_pd:+--key} ${_pd:+"meta_l shift f"} \
+	    ${_pd:+--until} ${_pd:+"session $_ss: surface 1 created"} \
 	    ${_pd:+--key} ${_pd:+"meta_l shift f9"} \
 	    ${_pd:+--key} ${_pd:+"meta_l shift f10"} \
 	    ${_pd:+--key} ${_pd:+"meta_l shift f7"} \
