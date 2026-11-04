@@ -131,9 +131,10 @@
  * --hostdev ADDR: the host's PCI function ADDR, on vfio-pci already (the
  * caller binds it and gives it back), behind a root port of its own at slot
  * 0x12, its hot-plug off, its ROM BAR off: a real card the dom0 holds and
- * gates as metal's.  With --viommu, --aw-bits N makes the vIOMMU's
- * address width N, no wider than the host IOMMU's, or qemu refuses the
- * device (often 39).
+ * gates as metal's.  With --viommu, the vIOMMU caches its entries
+ * (caching-mode=on), which qemu requires of a host device behind it, and
+ * --aw-bits N makes its address width N, no wider than the host IOMMU's,
+ * or qemu refuses the device (often 39).
  *
  * --s3: the q35 chipset offers ACPI S3 (ICH9-LPC.disable_s3=0), so the
  * guest's "mem" sleep is a real suspend to RAM and qemu's status turns
@@ -1227,7 +1228,8 @@ main(int argc, char **argv)
 		/* Ahead of every other PCI device, so each is behind it. */
 		qadd(qargv, &qn, (char *)"-device");
 		if (snprintf(iommuarg, sizeof(iommuarg),
-		    "intel-iommu,intremap=on%s%s", awbits != NULL ? ",aw-bits=" :
+		    "intel-iommu,intremap=on%s%s%s", hostdev != NULL ?
+		    ",caching-mode=on" : "", awbits != NULL ? ",aw-bits=" :
 		    "", awbits != NULL ? awbits : "") >= (int)sizeof(iommuarg))
 			errx(2, "--aw-bits too long");
 		qadd(qargv, &qn, iommuarg);
