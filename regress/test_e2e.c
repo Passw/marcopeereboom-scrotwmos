@@ -99,6 +99,12 @@ static char		 logpath[512];
 static int		 bus_fd = -1;
 static struct bus_conn	 bus;
 static void		*shm_base = MAP_FAILED;
+/*
+ * Where the last FRAME_DAMAGE put its frame in the region: a session in
+ * copy mode alternates two frames there (doc/design-vfio-copyout.md,
+ * decision 16), so a frame is read where it was named, as dom0 reads it.
+ */
+static uint64_t		 frame_off;
 static size_t		 shm_size;
 static int		 shm_fd = -1;
 static pid_t		 scrotwmd_pid = -1;
@@ -379,6 +385,22 @@ launch_client(int ms)
  * POLLIN is checked before POLLHUP so the final message before
  * EOF is not lost (the kernel can set both simultaneously).
  */
+/* A message received: a FRAME_DAMAGE's frame offset kept.  rv. */
+static int
+took(int rv, const struct bus_msg *msg)
+{
+	if (rv == 0 && msg->hdr.type == BUS_MSG_FRAME_DAMAGE)
+		frame_off = msg->u.frame_damage.buf_offset;
+	return (rv);
+}
+
+/* The frame the last FRAME_DAMAGE named, in the region. */
+static const void *
+frame_at(void)
+{
+	return ((const uint8_t *)shm_base + frame_off);
+}
+
 static int
 recv_timeout(struct bus_conn *conn, struct bus_msg *msg, int timeout_ms)
 {
@@ -397,7 +419,7 @@ recv_timeout(struct bus_conn *conn, struct bus_msg *msg, int timeout_ms)
 			return (-1);
 		}
 		if (rv > 0 && (pfd.revents & POLLIN))
-			return (bus_conn_recv(conn, msg));
+			return (took(bus_conn_recv(conn, msg), msg));
 		if (rv > 0 && (pfd.revents & (POLLHUP | POLLERR)))
 			return (-1);
 		elapsed += POLL_STEP_MS;
@@ -511,6 +533,7 @@ test_surface_lifecycle(void)
 	ASSERT(msg.u.shm_create.shm_id == 1, "shm_id == 1");
 
 	/* mmap the shared region — read-only on compositor side. */
+	frame_off = 0;
 	shm_base = mmap(NULL, shm_size, PROT_READ, MAP_SHARED, shm_fd, 0);
 	ASSERT(shm_base != MAP_FAILED, "mmap shared region");
 
@@ -571,8 +594,8 @@ test_surface_lifecycle(void)
 			    (unsigned long long)msg.u.frame_damage.width,
 			    (unsigned long long)msg.u.frame_damage.height,
 			    (unsigned long long)msg.u.frame_damage.stride);
-			ASSERT(msg.u.frame_damage.stride *
-			    msg.u.frame_damage.height <= shm_size,
+			ASSERT(bus_msg_validate_frame_damage(
+			    &msg.u.frame_damage, shm_size) == 0,
 			    "FRAME_DAMAGE within shm bounds");
 			/*
 			 * Only accept frame damage after the surface is
@@ -604,7 +627,7 @@ test_surface_lifecycle(void)
 		size_t		 npixels, j;
 		int		 match;
 
-		pixels = (const uint32_t *)shm_base;
+		pixels = (const uint32_t *)frame_at();
 		npixels = shm_size / 4;
 		match = 0;
 
@@ -2563,7 +2586,7 @@ spawn_app_and_verify(const char *name, const char *cmd,
 				size_t		 np, j;
 				int		 c;
 
-				px = (const uint32_t *)shm_base;
+				px = (const uint32_t *)frame_at();
 				np = (size_t)(dmg_w * dmg_h);
 				c = 0;
 				for (j = 0; j < np && j < 65536; j++) {
@@ -2639,7 +2662,7 @@ spawn_app_and_verify(const char *name, const char *cmd,
 		{
 			int	transparent_content = 0;
 
-			pixels = (const uint32_t *)shm_base;
+			pixels = (const uint32_t *)frame_at();
 			npixels = (size_t)(dmg_w * dmg_h);
 			nonblack = 0;
 			for (j = 0; j < npixels && j < 65536; j++) {
@@ -2663,7 +2686,7 @@ spawn_app_and_verify(const char *name, const char *cmd,
 			(void)snprintf(spath, sizeof(spath),
 			    "%s/%s.ppm", screenshot_dir, name);
 			save_screenshot_ppm(spath,
-			    (const uint8_t *)shm_base,
+			    (const uint8_t *)frame_at(),
 			    (uint32_t)dmg_w, (uint32_t)dmg_h);
 			printf("    screenshot saved: %s\n", spath);
 		}
@@ -3109,7 +3132,7 @@ test_close_clears_frame(void)
 		fh = msg.u.frame_damage.height;
 		fstride = msg.u.frame_damage.stride;
 		if (fw >= 1920 && fh >= 1080) {
-			const uint32_t	*px = (const uint32_t *)shm_base;
+			const uint32_t	*px = (const uint32_t *)frame_at();
 			size_t		 rw = fstride / 4;
 
 			if (px[500 * rw + 400] == 0xff003366 &&
@@ -3141,7 +3164,7 @@ test_close_clears_frame(void)
 	 * may still show the old picture.
 	 */
 	{
-		const uint32_t	*px = (const uint32_t *)shm_base;
+		const uint32_t	*px = (const uint32_t *)frame_at();
 		size_t		 rw;
 		int		 frames, stale, x, y;
 
@@ -3153,6 +3176,7 @@ test_close_clears_frame(void)
 			if (msg.hdr.type != BUS_MSG_FRAME_DAMAGE)
 				continue;
 			frames++;
+			px = (const uint32_t *)frame_at();
 			fw = msg.u.frame_damage.width;
 			fh = msg.u.frame_damage.height;
 			fstride = msg.u.frame_damage.stride;
@@ -3302,7 +3326,7 @@ test_configure_offset_resize(void)
 		const uint32_t	*pixels;
 		int		 match, j;
 
-		pixels = (const uint32_t *)shm_base;
+		pixels = (const uint32_t *)frame_at();
 		match = 0;
 		/* Row 30, starting at pixel (0, 30) */
 		for (j = 0; j < (int)dmg_w && j < 200; j++) {
@@ -3394,7 +3418,7 @@ test_hidden_surface(void)
 		size_t		 j;
 		int		 nonblack;
 
-		px = (const uint32_t *)shm_base;
+		px = (const uint32_t *)frame_at();
 		nonblack = 0;
 		for (j = 0; j < 4096; j++) {
 			if ((px[j] & 0x00FFFFFF) != 0)
@@ -3449,7 +3473,6 @@ test_hidden_surface(void)
 		size_t		 j;
 		int		 frames, nonblack;
 
-		px = (const uint32_t *)shm_base;
 		frames = nonblack = 0;
 		for (i = 0; i < 15 && frames < 2 && nonblack == 0; i++) {
 			rv = recv_timeout(&bus, &msg, MSG_TIMEOUT_MS);
@@ -3458,6 +3481,7 @@ test_hidden_surface(void)
 			if (msg.hdr.type != BUS_MSG_FRAME_DAMAGE)
 				continue;
 			frames++;
+			px = (const uint32_t *)frame_at();
 			for (j = 0; j < 4096; j++) {
 				if ((px[j] & 0x00FFFFFF) != 0)
 					nonblack++;
@@ -3563,7 +3587,7 @@ static int
 count_frames_at(int ms, uint32_t x, uint32_t y, int *colors)
 {
 	struct bus_msg	msg;
-	const uint32_t	*px = (const uint32_t *)shm_base;
+	const uint32_t	*px;
 	uint32_t	 last = 0, c;
 	long long	 end;
 	int		 n;
@@ -3575,6 +3599,7 @@ count_frames_at(int ms, uint32_t x, uint32_t y, int *colors)
 		    msg.hdr.type != BUS_MSG_FRAME_DAMAGE)
 			continue;
 		n++;
+		px = (const uint32_t *)frame_at();
 		if (y < msg.u.frame_damage.height &&
 		    x < msg.u.frame_damage.width) {
 			c = px[(size_t)y * (msg.u.frame_damage.stride / 4) + x];
@@ -3620,7 +3645,7 @@ recv_timeout_fd(struct bus_conn *conn, struct bus_msg *msg, int timeout_ms,
 		if (rv < 0 || (rv > 0 && !(pfd.revents & POLLIN)))
 			return (-1);
 		if (rv > 0)
-			return (bus_conn_recv_fd(conn, msg, fd));
+			return (took(bus_conn_recv_fd(conn, msg, fd), msg));
 	}
 	errno = ETIMEDOUT;
 	return (-1);
@@ -3649,7 +3674,7 @@ render_rdev(void)
 static uint32_t
 win_px(uint32_t w, uint32_t x, uint32_t y)
 {
-	return (((const uint32_t *)shm_base)[(size_t)y * w + x] & 0xffffff);
+	return (((const uint32_t *)frame_at())[(size_t)y * w + x] & 0xffffff);
 }
 
 /*
@@ -3714,6 +3739,7 @@ test_copy_read_one(const char *bin, const char *want, const char *name)
 	ASSERT(bus_conn_recv_fd(&bus, &msg, &shm_fd) == 0 &&
 	    msg.hdr.type == BUS_MSG_SHM_CREATE, "recv SHM_CREATE");
 	shm_size = (size_t)msg.u.shm_create.size;
+	frame_off = 0;
 	shm_base = mmap(NULL, shm_size, PROT_READ, MAP_SHARED, shm_fd, 0);
 	ASSERT(shm_base != MAP_FAILED, "mmap the window");
 	ASSERT(wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS) == 0,
@@ -3943,6 +3969,7 @@ scene_up(uint64_t offer, uint64_t need, int map)
 		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
 	shm_size = (size_t)msg.u.shm_create.size;
 	if (map) {
+		frame_off = 0;
 		shm_base = mmap(NULL, shm_size, PROT_READ, MAP_SHARED, shm_fd,
 		    0);
 		ASSERT_R(shm_base != MAP_FAILED, "mmap shared region", -1);
@@ -4749,6 +4776,7 @@ test_firefox_frames(void)
 	flags = fcntl(shm_fd, F_GETFD);
 	if (flags >= 0)
 		(void)fcntl(shm_fd, F_SETFD, flags | FD_CLOEXEC);
+	frame_off = 0;
 	shm_base = mmap(NULL, shm_size, PROT_READ, MAP_SHARED, shm_fd, 0);
 	ASSERT(shm_base != MAP_FAILED, "mmap shared region");
 	rv = wait_for_file(tmpdir, "wayland-0", SOCKET_TIMEOUT_MS);

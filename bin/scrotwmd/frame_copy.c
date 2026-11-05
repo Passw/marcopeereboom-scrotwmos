@@ -35,6 +35,7 @@ fc_init(struct frame_copy *fc, const struct fc_ops *ops, void *arg)
 	fc->ops = ops;
 	fc->arg = arg;
 	fc->whole = 1;		/* the first frame is read whole */
+	fc->prev_whole = 1;	/* and neither half holds one yet */
 }
 
 /* Rows y0 to y1 - 1 into the kept bands: merged, in order, at most 16. */
@@ -142,6 +143,8 @@ fc_drop(struct frame_copy *fc)
 	fc->head = 0;
 	fc->whole = 1;
 	fc->nkept = 0;
+	fc->half = 0;
+	fc->prev_whole = 1;
 }
 
 int
@@ -255,6 +258,44 @@ copy_line(struct frame_copy *fc)
 }
 
 /*
+ * Into cur, from other, the rows of p (np bands) that no band of c (nc,
+ * in order) covers, stride bytes a row: what the half written now lacks
+ * that this frame does not bring.  The bytes copied.
+ */
+static uint64_t
+copy_owed(uint8_t *cur, const uint8_t *other, uint64_t stride,
+    const struct fc_band *p, size_t np, const struct fc_band *c, size_t nc)
+{
+	uint64_t	bytes = 0, y, e, from;
+	size_t		i, j;
+
+	for (i = 0; i < np; i++) {
+		y = p[i].y;
+		e = (uint64_t)p[i].y + p[i].h;
+		for (j = 0; j < nc && y < e; j++) {
+			if ((uint64_t)c[j].y + c[j].h <= y)
+				continue;
+			if (c[j].y >= e)
+				break;
+			if (c[j].y > y) {
+				memcpy(cur + y * stride, other + y * stride,
+				    (size_t)((c[j].y - y) * stride));
+				bytes += (c[j].y - y) * stride;
+			}
+			from = (uint64_t)c[j].y + c[j].h;
+			if (from > y)
+				y = from;
+		}
+		if (y < e) {
+			memcpy(cur + y * stride, other + y * stride,
+			    (size_t)((e - y) * stride));
+			bytes += (e - y) * stride;
+		}
+	}
+	return (bytes);
+}
+
+/*
  * The oldest slot copied into the window and sent.  1 copied; 0 its
  * window gone (said by the glue), the frame not sent; -1 lost.
  */
@@ -267,22 +308,41 @@ copy_one(struct frame_copy *fc)
 	const uint8_t		*src;
 	uint8_t			*dst;
 	uint64_t		 stride = (uint64_t)s->w * FC_BPP, t0, t1;
-	uint64_t		 off, len, bytes = 0;
+	uint64_t		 off, len, room, frame, at = 0, bytes = 0;
+	struct fc_band		 all;
 	size_t			 i;
 
 	if ((uint64_t)last->y + last->h > s->h)
 		return (-1);	/* never past the frame (rule 7) */
 	off = (uint64_t)first->y * stride;
 	len = ((uint64_t)last->y + last->h) * stride - off;
-	if ((dst = o->target(fc->arg, s->w, s->h)) == NULL) {
+	if ((dst = o->target(fc->arg, s->w, s->h, &room)) == NULL) {
 		pop(fc);
 		fc->whole = 1;
 		return (0);
 	}
+	frame = (uint64_t)s->h * stride;
 	t0 = o->now(fc->arg);
 	if ((src = o->map(fc->arg, (int)fc->head, (size_t)off,
 	    (size_t)len)) == NULL)
 		return (-1);
+	if (room / 2 >= frame) {
+		/* The older half: first what the newer changed since. */
+		at = fc->half * frame;
+		all.y = 0;
+		all.h = s->h;
+		bytes = copy_owed(dst + at, dst + (fc->half ^ 1) * frame,
+		    stride, fc->prev_whole ? &all : fc->prev,
+		    fc->prev_whole ? 1 : fc->nprev, s->b, s->nb);
+		dst += at;
+		memcpy(fc->prev, s->b, s->nb * sizeof(s->b[0]));
+		fc->nprev = s->nb;
+		fc->prev_whole = 0;
+		fc->half ^= 1;
+	} else {
+		fc->half = 0;		/* one frame: the halves start again */
+		fc->prev_whole = 1;
+	}
 	for (i = 0; i < s->nb; i++) {
 		memcpy(dst + (uint64_t)s->b[i].y * stride,
 		    src + (uint64_t)s->b[i].y * stride - off,
@@ -291,7 +351,7 @@ copy_one(struct frame_copy *fc)
 	}
 	o->unmap(fc->arg, (int)fc->head);
 	t1 = o->now(fc->arg);
-	o->send(fc->arg, s->w, s->h);
+	o->send(fc->arg, s->w, s->h, at);
 	i = fc->st.ncopy % FC_LINE_EVERY;
 	fc->st.copy[i] = (uint32_t)(t1 - t0);
 	fc->st.lag[i] = (uint32_t)(t0 - s->issued_us);

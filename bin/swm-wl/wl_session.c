@@ -1792,34 +1792,24 @@ handle_frame_damage(struct bus_session *bs, struct bus_msg *msg)
 	struct swm_win		*w;
 	struct wl_win		*ww;
 	uint32_t		 fw, fh;
-	uint64_t		 stride, needed;
+	uint64_t		 stride;
+	uint8_t			*frame;
 
 	if (bs->shm_base == NULL) {
 		warnx("session %s: FRAME_DAMAGE before SHM_CREATE", bs->name);
 		return;
 	}
-
+	/*
+	 * Window rects index rows by the stride, inside the frame the
+	 * session named, which must lie in its region.
+	 */
+	if (bus_msg_validate_frame_damage(&msg->u.frame_damage,
+	    (uint64_t)bs->shm_size) != 0)
+		return;
 	fw = (uint32_t)msg->u.frame_damage.width;
 	fh = (uint32_t)msg->u.frame_damage.height;
 	stride = msg->u.frame_damage.stride;
-
-	if (fw == 0 || fh == 0 || fw > BUS_SURFACE_MAX_DIM ||
-	    fh > BUS_SURFACE_MAX_DIM)
-		return;
-
-	/*
-	 * Validate stride: window rects index rows by it, so it must
-	 * cover a full row of pixels.  The upper bound keeps
-	 * stride * fh from overflowing.
-	 */
-	if (stride < (uint64_t)fw * 4 ||
-	    stride > (uint64_t)BUS_SURFACE_MAX_DIM * 4)
-		return;
-
-	/* Validate frame fits in SHM region. */
-	needed = stride * fh;
-	if (needed > (uint64_t)bs->shm_size)
-		return;
+	frame = (uint8_t *)bs->shm_base + msg->u.frame_damage.buf_offset;
 
 	/*
 	 * In dma-buf mode a session may still copy (its own GPU lost, or
@@ -1895,7 +1885,7 @@ handle_frame_damage(struct bus_session *bs, struct bus_msg *msg)
 		    gx - ww->w.g.x, gy - ww->w.g.y);
 
 		off = (size_t)gy * (size_t)stride + (size_t)gx * 4;
-		win_data = (uint8_t *)bs->shm_base + off;
+		win_data = frame + off;
 
 		/*
 		 * One buffer a window: the last one again while the window

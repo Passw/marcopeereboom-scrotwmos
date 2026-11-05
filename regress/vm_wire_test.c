@@ -320,7 +320,8 @@ hold_session(struct bus_conn *conn, int fbfd)
 	uint64_t	 w = 0, h = 0, stride = 0;
 	uint32_t	 ow = HOLD_OUT_W, oh = HOLD_OUT_H, px, last = ~0U;
 	uint8_t		*win = NULL;
-	size_t		 winlen = 0, n = 0;
+	const uint8_t	*fr = NULL;	/* the frame FRAME_DAMAGE named */
+	size_t		 winlen = 0, frlen = 0, n = 0;
 	char		 line[BUS_SPAWN_CMD_MAX + 8], b;
 	int		 i, nsid = 0, bus = 1, rc, d0;
 
@@ -368,12 +369,19 @@ hold_session(struct bus_conn *conn, int fbfd)
 				hold_configure(conn, sid, nsid, ow, oh);
 			} else if (msg.hdr.type == BUS_MSG_FRAME_DAMAGE &&
 			    win != NULL) {
+				/* Where it says, as dom0 reads it. */
+				if (bus_msg_validate_frame_damage(
+				    &msg.u.frame_damage, winlen) != 0)
+					errx(1, "hold: a FRAME_DAMAGE outside "
+					    "the window");
+				fr = win + msg.u.frame_damage.buf_offset;
+				frlen = winlen - msg.u.frame_damage.buf_offset;
 				w = msg.u.frame_damage.width;
 				h = msg.u.frame_damage.height;
 				stride = msg.u.frame_damage.stride;
 				frames++;
 				d0_frame();
-				if (!hold_center(win, winlen, w, h, stride,
+				if (!hold_center(fr, frlen, w, h, stride,
 				    &px) || px == last)
 					continue;
 				last = px;
@@ -385,7 +393,7 @@ hold_session(struct bus_conn *conn, int fbfd)
 		}
 		/* After the bus: a frame in the window has its FRAME_DAMAGE read. */
 		if (pfd[2].revents & POLLIN)
-			d0_tick(frames ? win : NULL, winlen, w, h, stride);
+			d0_tick(fr, frlen, w, h, stride);
 		if (!(pfd[0].revents & (POLLIN | POLLHUP)))
 			continue;
 		if (read(STDIN_FILENO, &b, 1) != 1 || (b == '\n' && n == 0))
@@ -416,8 +424,7 @@ hold_session(struct bus_conn *conn, int fbfd)
 		(void)fflush(stdout);
 		hold_configure(conn, sid, nsid, ow, oh);
 	}
-	if (win != NULL && frames != 0 &&
-	    hold_center(win, winlen, w, h, stride, &px)) {
+	if (fr != NULL && hold_center(fr, frlen, w, h, stride, &px)) {
 		printf("WIRE LAST FRAME %llux%llu center 0x%06x, %llu frames\n",
 		    (unsigned long long)w, (unsigned long long)h, px,
 		    (unsigned long long)frames);

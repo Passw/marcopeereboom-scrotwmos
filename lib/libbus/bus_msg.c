@@ -509,6 +509,20 @@ buf_size_ok(uint64_t w, uint64_t h)
 }
 
 int
+bus_msg_validate_frame_damage(const struct bus_frame_damage *fd,
+    uint64_t region_size)
+{
+	if (fd == NULL || !buf_size_ok(fd->width, fd->height) ||
+	    fd->stride < fd->width * 4 ||
+	    fd->stride > (uint64_t)BUS_SURFACE_MAX_DIM * 4 ||
+	    fd->buf_offset % 4 != 0)
+		return (-1);
+	/* The stride's bound keeps stride * height from overflowing. */
+	return (bus_msg_validate_buf_range(fd->buf_offset,
+	    fd->stride * fd->height, region_size));
+}
+
+int
 bus_msg_validate_buf_formats(const struct bus_buf_formats *bf)
 {
 	uint64_t	i;

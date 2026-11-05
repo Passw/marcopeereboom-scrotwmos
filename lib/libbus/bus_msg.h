@@ -456,9 +456,14 @@ struct bus_surface_close {
 	uint64_t	surface_id;
 };
 
-/* BUS_MSG_FRAME_DAMAGE — full composited output frame */
+/*
+ * BUS_MSG_FRAME_DAMAGE — full composited output frame, at buf_offset in
+ * the shared region: 0, or one frame's bytes on, when the session
+ * alternates two frames there so that it never writes the one it last
+ * named (doc/design-vfio-copyout.md, decision 16).
+ */
 struct bus_frame_damage {
-	uint64_t	buf_offset;	/* offset into shared region (always 0) */
+	uint64_t	buf_offset;	/* offset into shared region */
 	uint64_t	width;
 	uint64_t	height;
 	uint64_t	stride;		/* bytes per row */
@@ -1170,5 +1175,15 @@ int		bus_msg_net_vm_only(uint64_t type);
  */
 int		bus_msg_validate_buf_range(uint64_t buf_offset,
 		    uint64_t buf_len, uint64_t region_size);
+
+/*
+ * A FRAME_DAMAGE against the shared region it names, region_size bytes:
+ * its size each way 1..BUS_SURFACE_MAX_DIM, its stride a whole row of
+ * pixels and at most BUS_SURFACE_MAX_DIM's, its offset a pixel's
+ * multiple, and the frame, offset to offset + stride * height, inside
+ * the region.  0 if valid, -1 otherwise.
+ */
+int		bus_msg_validate_frame_damage(
+		    const struct bus_frame_damage *fd, uint64_t region_size);
 
 #endif /* _BUS_MSG_H_ */

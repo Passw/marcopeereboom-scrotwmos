@@ -43,7 +43,8 @@
 /* The fake GPU and the fake window. */
 static struct {
 	uint8_t		pbo[FC_SLOTS][W * H * 4];
-	uint8_t		win[WIN];
+	uint8_t		win[2 * WIN];	/* room for two frames */
+	uint64_t	room;		/* what target says: 0 is WIN */
 	uint8_t		mark;		/* the frame being read */
 	int		native;		/* fences are sync files */
 	int		signaled[FC_SLOTS];	/* by slot's PBO */
@@ -56,6 +57,7 @@ static struct {
 	int		last;		/* 1 fence, 2 flush, 0 other */
 	int		sends;
 	uint32_t	sent_w, sent_h;
+	uint64_t	sent_off;
 	int		releases;
 	char		said[8][256];
 	int		nsaid;
@@ -162,19 +164,21 @@ f_release(void *arg, struct fc_slot *s)
 }
 
 static void *
-f_target(void *arg, uint32_t w, uint32_t h)
+f_target(void *arg, uint32_t w, uint32_t h, uint64_t *len)
 {
 	(void)arg;
+	*len = g.room != 0 ? g.room : WIN;
 	return ((uint64_t)w * h * 4 <= WIN ? g.win : NULL);
 }
 
 static void
-f_send(void *arg, uint32_t w, uint32_t h)
+f_send(void *arg, uint32_t w, uint32_t h, uint64_t off)
 {
 	(void)arg;
 	g.sends++;
 	g.sent_w = w;
 	g.sent_h = h;
+	g.sent_off = off;
 }
 
 static void
@@ -207,16 +211,24 @@ reset(int native)
 	fc_init(&fc, &ops, NULL);
 }
 
-/* Rows y0..y1-1 of the window all of mark. */
+/* Rows y0..y1-1 of the window's half all of mark. */
+static int
+half_rows(int half, uint32_t y0, uint32_t y1, uint8_t mark)
+{
+	const uint8_t	*f = g.win + (size_t)half * WIN;
+	size_t		 i;
+
+	for (i = (size_t)y0 * W * 4; i < (size_t)y1 * W * 4; i++)
+		if (f[i] != mark)
+			return (0);
+	return (1);
+}
+
+/* Rows y0..y1-1 of the window, one frame at 0, all of mark. */
 static int
 rows_are(uint32_t y0, uint32_t y1, uint8_t mark)
 {
-	size_t	i;
-
-	for (i = (size_t)y0 * W * 4; i < (size_t)y1 * W * 4; i++)
-		if (g.win[i] != mark)
-			return (0);
-	return (1);
+	return (half_rows(0, y0, y1, mark));
 }
 
 static void
@@ -399,6 +411,60 @@ test_fences(void)
 	    "copy-out: a read 1 s late") == 0, "late: said once at 1 s");
 }
 
+/* One frame read and copied at once: its rows y0..y1-1 marked m. */
+static int
+shown(uint8_t m, int32_t y0, int32_t y1)
+{
+	if (frame(m, y0, y1) != 0)
+		return (0);
+	g.signaled[fc.head] = 1;
+	return (fc_poll(&fc) == 1);
+}
+
+/*
+ * Room for two frames (doc/design-vfio-copyout.md, decision 16): they
+ * alternate, so the frame last sent is never written; each copy brings
+ * first the rows the other half changed since, then its own.
+ */
+static void
+test_halves(void)
+{
+	uint64_t	b0;
+
+	reset(1);
+	g.room = 2 * WIN;
+	tally_check(shown(1, 0, H) && g.sent_off == 0 &&
+	    half_rows(0, 0, H, 1), "halves: the first frame whole at 0");
+	b0 = fc.st.bytes;
+	tally_check(shown(2, 5, 7) && g.sent_off == WIN &&
+	    half_rows(1, 0, 5, 1) && half_rows(1, 5, 7, 2) &&
+	    half_rows(1, 7, H, 1) && half_rows(0, 0, H, 1) &&
+	    fc.st.bytes - b0 == (uint64_t)H * W * 4, "halves: the second "
+	    "at one frame on, the rows it did not change from the first, its "
+	    "own from the read; the first untouched");
+	b0 = fc.st.bytes;
+	tally_check(shown(3, 20, 21) && g.sent_off == 0 &&
+	    half_rows(0, 5, 7, 2) && half_rows(0, 20, 21, 3) &&
+	    half_rows(0, 0, 5, 1) && half_rows(1, 20, 21, 1) &&
+	    fc.st.bytes - b0 == (uint64_t)3 * W * 4, "halves: the third "
+	    "at 0 again, the second's rows brought over, then its own: "
+	    "three rows copied");
+	b0 = fc.st.bytes;
+	g.mark = 4;
+	fc_whole(&fc);
+	tally_check(fc_issue(&fc, W, H, g.now, WIN) == 0 &&
+	    (g.signaled[fc.head] = 1, fc_poll(&fc) == 1) &&
+	    g.sent_off == WIN && half_rows(1, 0, H, 4) &&
+	    fc.st.bytes - b0 == (uint64_t)H * W * 4, "halves: a whole frame "
+	    "brings nothing over: its own rows alone");
+	fc_drop(&fc);
+	tally_check(shown(5, 0, 1) && g.sent_off == 0 && half_rows(0, 0, H, 5),
+	    "halves: after a drop, whole again at 0");
+	g.room = WIN;
+	tally_check(shown(6, 0, 1) && g.sent_off == 0 && shown(7, 2, 3) &&
+	    g.sent_off == 0, "halves: room for one frame: every frame at 0");
+}
+
 static void
 test_bytes_and_line(void)
 {
@@ -436,11 +502,12 @@ test_bytes_and_line(void)
 int
 main(void)
 {
-	tally_plan(32);
+	tally_plan(38);
 	fprintf(stderr, "=== frame_copy ===\n");
 	test_bands();
 	test_whole_and_kept();
 	test_fences();
+	test_halves();
 	test_bytes_and_line();
 	return (tally_done());
 }

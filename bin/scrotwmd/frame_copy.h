@@ -83,10 +83,13 @@ struct fc_ops {
 	void	(*unmap)(void *arg, int slot);
 	/* A slot's fence closed or deleted. */
 	void	(*release)(void *arg, struct fc_slot *s);
-	/* Where a w x h frame is written, or NULL (said by the glue). */
-	void	*(*target)(void *arg, uint32_t w, uint32_t h);
-	/* FRAME_DAMAGE of the whole frame. */
-	void	(*send)(void *arg, uint32_t w, uint32_t h);
+	/*
+	 * Where a w x h frame is written, its bytes into *len, or NULL
+	 * (said by the glue).  Room for two frames: they alternate.
+	 */
+	void	*(*target)(void *arg, uint32_t w, uint32_t h, uint64_t *len);
+	/* FRAME_DAMAGE of the whole frame, at off in the target. */
+	void	(*send)(void *arg, uint32_t w, uint32_t h, uint64_t off);
 	/* A line in the log. */
 	void	(*say)(void *arg, const char *line);
 	/* CLOCK_MONOTONIC, in microseconds. */
@@ -115,6 +118,15 @@ struct frame_copy {
 	size_t			 nkept;
 	int			 whole;		/* the next read is whole */
 	uint32_t		 w, h;		/* the slots' frame size */
+	/*
+	 * Two frames in the target (doc/design-vfio-copyout.md, decision
+	 * 16): the half the next copy writes, and the rows the other half
+	 * holds newer than it, the last copy's bands, or all of them.
+	 */
+	unsigned		 half;
+	struct fc_band		 prev[FC_BANDS];
+	size_t			 nprev;
+	int			 prev_whole;
 	int			 native;	/* the last fence a sync file */
 	struct fc_stats		 st;
 };
@@ -145,7 +157,10 @@ int	fc_issue(struct frame_copy *fc, uint32_t w, uint32_t h,
 /*
  * The slots whose fences have signaled, oldest first, each copied into
  * the window and sent; one lost drops them all.  At each frame event, at
- * the watch and at the timer.  The copies made.
+ * the watch and at the timer.  The copies made.  A window with room for
+ * two frames takes them at alternate offsets, so the frame last sent is
+ * never the one written: a copy into the older half brings first the
+ * rows the newer half changed since, then its own.
  */
 int	fc_poll(struct frame_copy *fc);
 /* The oldest slot's sync file to watch, or -1. */

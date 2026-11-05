@@ -648,7 +648,8 @@ send_surface_meta(struct swd_surface *ss)
 }
 
 static int
-send_frame_damage(uint32_t width, uint32_t height, uint32_t stride)
+send_frame_damage(uint32_t width, uint32_t height, uint32_t stride,
+    uint64_t off)
 {
 	static int	first = 1;
 	struct bus_msg	msg;
@@ -667,7 +668,7 @@ send_frame_damage(uint32_t width, uint32_t height, uint32_t stride)
 	memset(&msg, 0, sizeof(msg));
 	msg.hdr.type = BUS_MSG_FRAME_DAMAGE;
 	msg.hdr.len = sizeof(msg.u.frame_damage);
-	msg.u.frame_damage.buf_offset = 0;
+	msg.u.frame_damage.buf_offset = off;
 	msg.u.frame_damage.width = width;
 	msg.u.frame_damage.height = height;
 	msg.u.frame_damage.stride = stride;
@@ -3636,18 +3637,21 @@ fcopy_release(void *arg, struct fc_slot *s)
 	s->sync = NULL;
 }
 
+/* The window, or a GPU device buffer of one frame (frame_target). */
 static void *
-fcopy_target(void *arg, uint32_t w, uint32_t h)
+fcopy_target(void *arg, uint32_t w, uint32_t h, uint64_t *len)
 {
 	(void)arg;
+	*len = guest_card < 0 ? (uint64_t)shm_size :
+	    (uint64_t)w * h * FC_BPP;
 	return (frame_target(w, h));
 }
 
 static void
-fcopy_send(void *arg, uint32_t w, uint32_t h)
+fcopy_send(void *arg, uint32_t w, uint32_t h, uint64_t off)
 {
 	(void)arg;
-	send_frame_damage(w, h, w * FC_BPP);
+	send_frame_damage(w, h, w * FC_BPP, off);
 }
 
 static void
@@ -3880,7 +3884,7 @@ frame_copy_wait(void)
 		};
 
 		if (wlr_texture_read_pixels(t, &opts))
-			send_frame_damage(w, h, stride);
+			send_frame_damage(w, h, stride, 0);
 		else
 			wlr_log(WLR_ERROR, "copy: the read failed: not sent");
 		wlr_texture_destroy(t);
@@ -3965,7 +3969,7 @@ frame_readback(struct wlr_output_state *state)
 				    out_stride);
 			}
 		}
-		send_frame_damage(w, h, (uint32_t)out_stride);
+		send_frame_damage(w, h, (uint32_t)out_stride, 0);
 	}
 
 	wlr_buffer_end_data_ptr_access(state->buffer);

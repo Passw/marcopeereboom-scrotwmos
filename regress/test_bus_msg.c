@@ -1232,6 +1232,44 @@ test_validate_buf_range(void)
 	    "validate_buf_range both max");
 }
 
+/*
+ * FRAME_DAMAGE against its region: a frame at 0, or one frame on when
+ * two fit (doc/design-vfio-copyout.md, decision 16); every field a
+ * session sends is checked before dom0 reads a byte.
+ */
+static void
+test_validate_frame_damage(void)
+{
+	const uint64_t		frame = 3840ULL * 4 * 2160;
+	struct bus_frame_damage	fd = { 0, 3840, 2160, 3840 * 4 };
+
+	tally_check(bus_msg_validate_frame_damage(&fd, frame) == 0,
+	    "frame_damage: a 4K frame at 0 in a region of one");
+	fd.buf_offset = frame;
+	tally_check(bus_msg_validate_frame_damage(&fd, 2 * frame) == 0,
+	    "frame_damage: the second of two, one frame on");
+	tally_check(bus_msg_validate_frame_damage(&fd, 2 * frame - 1) == -1,
+	    "frame_damage: one byte past the region: refused");
+	fd.buf_offset = 2;
+	tally_check(bus_msg_validate_frame_damage(&fd, 2 * frame) == -1,
+	    "frame_damage: an offset not a pixel's multiple: refused");
+	fd.buf_offset = UINT64_MAX - 3;
+	tally_check(bus_msg_validate_frame_damage(&fd, UINT64_MAX) == -1,
+	    "frame_damage: an offset that wraps: refused");
+	fd.buf_offset = 0;
+	fd.stride = 3840 * 4 - 4;
+	tally_check(bus_msg_validate_frame_damage(&fd, 2 * frame) == -1,
+	    "frame_damage: a stride short of a row: refused");
+	fd.stride = (uint64_t)BUS_SURFACE_MAX_DIM * 4 + 4;
+	tally_check(bus_msg_validate_frame_damage(&fd, UINT64_MAX) == -1,
+	    "frame_damage: a stride past the largest row: refused");
+	fd.stride = 3840 * 4;
+	fd.width = 0;
+	tally_check(bus_msg_validate_frame_damage(&fd, 2 * frame) == -1 &&
+	    bus_msg_validate_frame_damage(NULL, 2 * frame) == -1,
+	    "frame_damage: no width, or none at all: refused");
+}
+
 static void
 test_validate_surface_meta(void)
 {
@@ -2085,7 +2123,7 @@ test_buf_bounds(void)
 int
 main(void)
 {
-	tally_plan(363);
+	tally_plan(371);
 	fprintf(stderr, "--- test_bus_msg ---\n");
 
 	test_payload_len_known();
@@ -2105,6 +2143,7 @@ main(void)
 	test_validate_keymap();
 	test_validate_shm_create();
 	test_validate_buf_range();
+	test_validate_frame_damage();
 	test_net_port_records();
 	test_net_time_record();
 	test_net_wifi_records();
