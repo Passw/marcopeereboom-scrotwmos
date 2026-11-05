@@ -73,6 +73,61 @@ diff -ru a/mesa-26.2.3/src/c11/impl/threads_posix.c b/mesa-26.2.3/src/c11/impl/t
  __attribute__((weak))
  int pthread_mutexattr_init(pthread_mutexattr_t *attr);
  
+diff -ru a/mesa-26.2.3/src/egl/drivers/dri2/egl_dri2.c b/mesa-26.2.3/src/egl/drivers/dri2/egl_dri2.c
+--- a/src/egl/drivers/dri2/egl_dri2.c
++++ b/src/egl/drivers/dri2/egl_dri2.c
+@@ -616,6 +616,16 @@
+       &device_info->vendor_name, &device_info->renderer_name, &device_info->driver_name);
+ }
+ 
++static bool
++dri2_query_device_driver_name(const void *driver_device_identifier,
++                              struct egl_device_info *device_info)
++{
++   if (!device_info->driver_name)
++      device_info->driver_name =
++         dri_get_drm_driver_name((const char *)driver_device_identifier);
++   return device_info->driver_name != NULL;
++}
++
+ void
+ dri2_setup_screen(_EGLDisplay *disp)
+ {
+@@ -3194,6 +3204,7 @@
+    .QueryDriverName = dri2_query_driver_name,
+    .QueryDriverConfig = dri2_query_driver_config,
+    .QueryDeviceInfo = dri2_query_device_info,
++   .QueryDeviceDriverName = dri2_query_device_driver_name,
+ #ifdef HAVE_LIBDRM
+    .ExportDMABUFImageQueryMESA = dri2_export_dma_buf_image_query_mesa,
+    .ExportDMABUFImageMESA = dri2_export_dma_buf_image_mesa,
+diff -ru a/mesa-26.2.3/src/egl/main/egldevice.c b/mesa-26.2.3/src/egl/main/egldevice.c
+--- a/src/egl/main/egldevice.c
++++ b/src/egl/main/egldevice.c
+@@ -399,7 +399,8 @@
+       if (!_eglDeviceSupports(dev, _EGL_DEVICE_PERSISTENT_ID))
+          break;
+ #ifdef HAVE_LIBDRM
+-      if (!_eglDriver.QueryDeviceInfo(render_node, &dev->device_info)) {
++      if (!_eglDriver.QueryDeviceDriverName(render_node,
++                                            &dev->device_info)) {
+          _eglError(EGL_BAD_DEVICE_EXT, "eglQueryDeviceStringEXT");
+          return NULL;
+       }
+diff -ru a/mesa-26.2.3/src/egl/main/egldriver.h b/mesa-26.2.3/src/egl/main/egldriver.h
+--- a/src/egl/main/egldriver.h
++++ b/src/egl/main/egldriver.h
+@@ -204,6 +204,10 @@
+    /* for EGL_EXT_device_query_name and EGL_EXT_device_persistent_id */
+    bool (*QueryDeviceInfo)(const void* driver_device_identifier,
+                            struct egl_device_info *device_info);
++   /* EGL_DRIVER_NAME_EXT's name alone: the loader's, no screen made for
++    * it (on virtio-gpu a screen is a context of the host's) */
++   bool (*QueryDeviceDriverName)(const void *driver_device_identifier,
++                                 struct egl_device_info *device_info);
+ 
+    /* for OpenGL-OpenCL interop; see include/GL/mesa_glinterop.h */
+    int (*GLInteropQueryDeviceInfo)(_EGLDisplay *disp, _EGLContext *ctx,
 diff -ru a/mesa-26.2.3/src/egl/meson.build b/mesa-26.2.3/src/egl/meson.build
 --- a/src/egl/meson.build
 +++ b/src/egl/meson.build
@@ -493,6 +548,58 @@ diff -ru a/mesa-26.2.3/src/gallium/drivers/zink/zink_swm.h b/mesa-26.2.3/src/gal
 +extern const struct swm_zink swm_zink __attribute__((weak));
 +
 +#endif
+diff -ru a/mesa-26.2.3/src/gallium/frontends/dri/dri_util.c b/mesa-26.2.3/src/gallium/frontends/dri/dri_util.c
+--- a/src/gallium/frontends/dri/dri_util.c
++++ b/src/gallium/frontends/dri/dri_util.c
+@@ -1101,6 +1101,24 @@
+    return pipe_loader_get_driinfo_xml(driverName);
+ }
+ 
++/* The loader's driver name for device_name, with no screen made: or NULL. */
++char *
++dri_get_drm_driver_name(const char *device_name)
++{
++#ifdef HAVE_LIBDRM
++   char *name;
++   int fd;
++
++   if ((fd = loader_open_device(device_name)) == -1)
++      return NULL;
++   name = loader_get_driver_for_fd(fd);
++   close(fd);
++   return name;
++#else
++   return NULL;
++#endif
++}
++
+ bool
+ dri_get_drm_device_info(const char *device_name, uint8_t *device_uuid, uint8_t *driver_uuid,
+                         char **vendor_name, char **renderer_name, char **driver_name)
+@@ -1137,7 +1155,9 @@
+    if (pscreen->get_name)
+       *renderer_name = strdup(pscreen->get_name(pscreen));
+ 
+-   *driver_name = loader_get_driver_for_fd(fd);
++   /* Kept when EGL_DRIVER_NAME_EXT asked for it alone, first. */
++   if (!*driver_name)
++      *driver_name = loader_get_driver_for_fd(fd);
+ 
+    pscreen->destroy(pscreen);
+    pipe_loader_release(&pldev, 1);
+diff -ru a/mesa-26.2.3/src/gallium/frontends/dri/dri_util.h b/mesa-26.2.3/src/gallium/frontends/dri/dri_util.h
+--- a/src/gallium/frontends/dri/dri_util.h
++++ b/src/gallium/frontends/dri/dri_util.h
+@@ -342,6 +342,9 @@
+ PUBLIC char*
+ driGetDriInfoXML(const char* driverName);
+ 
++PUBLIC char *
++dri_get_drm_driver_name(const char *device_name);
++
+ PUBLIC bool
+ dri_get_drm_device_info(const char *device_name, uint8_t *device_uuid, uint8_t *driver_uuid,
+                         char **vendor_name, char **renderer_name, char **driver_name);
 diff -ru a/mesa-26.2.3/src/gallium/frontends/dri/kopper.c b/mesa-26.2.3/src/gallium/frontends/dri/kopper.c
 --- a/src/gallium/frontends/dri/kopper.c
 +++ b/src/gallium/frontends/dri/kopper.c
@@ -561,6 +668,17 @@ diff -ru a/mesa-26.2.3/src/gallium/frontends/dri/kopper.c b/mesa-26.2.3/src/gall
  }
  
  void
+diff -ru a/mesa-26.2.3/src/gallium/targets/dri/dri.sym.in b/mesa-26.2.3/src/gallium/targets/dri/dri.sym.in
+--- a/src/gallium/targets/dri/dri.sym.in
++++ b/src/gallium/targets/dri/dri.sym.in
+@@ -69,6 +69,7 @@
+ 		dri_set_blob_cache_funcs;
+ 		dri_get_pipe_screen;
+ 		dri_get_drm_device_info;
++		dri_get_drm_driver_name;
+ 		dri3*;
+ 		loader_dri3*;
+ 		dri_create_drawable;
 diff -ru a/mesa-26.2.3/src/gallium/targets/dri/meson.build b/mesa-26.2.3/src/gallium/targets/dri/meson.build
 --- a/src/gallium/targets/dri/meson.build
 +++ b/src/gallium/targets/dri/meson.build

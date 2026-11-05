@@ -12,10 +12,18 @@
 # off.  x86_64 only: the graft is made there alone.
 CONFIG_DRM_NVIDIA_OPEN=m
 #
-# nouveau, built in behind it for a root without NVIDIA's stack: PID 1
-# moves the GPU to it once the root is the root (bin/scrotwmd/guest_nv.h)
-# and the firmware is the root's, compressed as linux-firmware ships it.
-CONFIG_DRM_NOUVEAU=y
+# nouveau, behind it for a root without NVIDIA's stack: PID 1 moves the
+# GPU to it once the root is the root (bin/scrotwmd/guest_nv.h) and the
+# firmware is the root's, compressed as linux-firmware ships it.  A
+# module, inserted after NVIDIA's three, the GPU already theirs: built
+# in, it probed the GPU at boot, before PID 1, enabled it and held the
+# boot thread for the initramfs, asking for firmware only the root has
+# (about 0.18 s on an RTX 2000 Ada), and failed.
+CONFIG_DRM_NOUVEAU=m
+# Its encoder chips' modules (a TV out, a DVI out), on cards before the
+# GeForce 8: none goes whole to a VM (doc/gpu.md, before Turing).
+# CONFIG_DRM_NOUVEAU_CH7006 is not set
+# CONFIG_DRM_NOUVEAU_SIL164 is not set
 CONFIG_FW_LOADER_COMPRESS=y
 CONFIG_FW_LOADER_COMPRESS_ZSTD=y
 

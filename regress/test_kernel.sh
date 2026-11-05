@@ -1228,7 +1228,11 @@ else
 		# usr/lib/firmware of its own.  The archive is the whole
 		# GPU's sign: PID 1 inserts NVIDIA's modules on it
 		# (doc/design-gpu-compute.md, decision 2), and with no
-		# NVIDIA GPU the driver says so and is gone, so no driver
+		# NVIDIA GPU the driver says so and is gone, its two
+		# modules after it with it, while every other module of the
+		# list is in: the DRM helpers and nouveau, its last (a
+		# module, never built in: it probed the GPU at boot, and no
+		# nouveau line is here), so no driver
 		# version is found, the root's own firmware stays (the bind
 		# over /lib/firmware is glass's proof, its line in the boot
 		# log), PID 1 keeps the agent in place of the archive's glibc
@@ -1254,19 +1258,22 @@ else
 			    9<> "$WORK/fwdisk.img" < /dev/null \
 			    > "$WORK/vmm-fw.log" 2>&1
 			tr -d '\r' < "$WORK/vmm-fw.log" > "$WORK/vmm-fw.txt"
+			_nin=$(($(grep -vc '/nvidia[^/]*\.ko$' "$OUT/modules/modules.gpu" 2>/dev/null || echo 0)))
 			if grep -q 'NVRM: No NVIDIA GPU found' "$WORK/vmm-fw.txt" && \
 			    grep -q '| guest-std nobody /lib/modules/[^ ]*/nvidia.ko errno=19' "$WORK/vmm-fw.txt" && \
-			    grep -q '| guest-std nobody modules 0 loaded for ' "$WORK/vmm-fw.txt" && \
+			    grep -q '/nouveau\.ko$' "$OUT/modules/modules.gpu" && \
+			    grep -q "| guest-std nobody modules $_nin loaded for .* from /modules.gpu" "$WORK/vmm-fw.txt" && \
+			    ! grep -q 'nouveau.*probe' "$WORK/vmm-fw.txt" && \
 			    grep -q '| guest-std nobody modules: the loader shut' "$WORK/vmm-fw.txt" && \
 			    grep -q '| guest-std nobody gpu: no NVIDIA driver: /proc/driver/nvidia/version: errno 2' "$WORK/vmm-fw.txt" && \
 			    grep -q '| guest-std nobody initramfs deleted: [1-9][0-9]* entries' "$WORK/vmm-fw.txt" && \
 			    grep -q '| guest-std nobody gpu: no compositor on nouveau: the agent, with pixman' "$WORK/vmm-fw.txt" && \
 			    grep -q 'guest powered off' "$WORK/vmm-fw.txt"; then
-				pass "gpu-fw: the archive given, NVIDIA's modules tried: no GPU, the driver gone, the loader shut, the agent draws"
+				pass "gpu-fw: the archive given, NVIDIA's modules tried: no GPU, the driver gone, nouveau's module in, the loader shut, the agent draws"
 			else
 				grep -E 'guest-std|firmware|initrd|NVRM|modules|panic' \
 				    "$WORK/vmm-fw.txt" | tail -12 | sed 's/^/    /'
-				fail "gpu-fw: the archive did not bring NVIDIA's modules, or the loader stayed open"
+				fail "gpu-fw: the archive did not bring NVIDIA's modules and nouveau's, or the loader stayed open"
 			fi
 		fi
 	fi

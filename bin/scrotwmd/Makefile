@@ -202,7 +202,8 @@ AGENT_OBJS = $(A)/obj/main.o $(A)/obj/bufs.o $(A)/obj/frame_copy.o \
 AGENT_PROTO_HDR = $(A)/obj/wlr-layer-shell-unstable-v1-protocol.h
 AGENT_SCANNER = $(AGENT_PREFIX)/bin/wayland-scanner
 
-static: $(A)/scrotwmd.full $(A)/test_vdrm $(A)/swm-screen.full
+static: $(A)/scrotwmd.full $(A)/test_vdrm $(A)/test_egl_name \
+    $(A)/swm-screen.full
 
 # swm-screen, static: the agent's Mesa and wlroots, linked again with
 # the screen's objects alone.  Its symbols prove the role: Mesa's iris
@@ -246,6 +247,19 @@ $(A)/test_vdrm: cmd_ld = $(CC) -static-pie -Wl,--gc-sections -o $@ \
 	$(A)/obj/test_vdrm.o \
 	-L$(AGENT_PREFIX)/lib -lgallium-$(MESA_VER) -ldrm -lm -lpthread
 $(A)/test_vdrm: $(A)/obj/test_vdrm.o $(PREFIX_DONE) FORCE
+	$(call if_changed,ld)
+
+# test_egl_name (regress/), static beside the agent and linked with
+# swm-screen's EGL, its ioctl wrapped to count the driver's: EGL's driver
+# name asked makes no screen (mesa.patch; test_build.sh runs it).
+$(A)/obj/test_egl_name.o: ../../regress/test_egl_name.c FORCE | $(A)/obj
+	$(call if_changed,cc_agent)
+
+$(A)/test_egl_name: cmd_ld = $(CC) -static-pie -Wl,--gc-sections \
+	-Wl,--wrap=ioctl -o $@ $(A)/obj/test_egl_name.o \
+	$(shell $(AGENT_PKG) --static --libs egl gbm libdrm) \
+	-lstdc++ -lm -Wl,-z,stack-size=$(AGENT_THREAD_STACK)
+$(A)/test_egl_name: $(A)/obj/test_egl_name.o $(PREFIX_DONE) FORCE
 	$(call if_changed,ld)
 
 $(A)/scrotwmd.full: cmd_ld = $(CC) -static-pie \

@@ -507,12 +507,18 @@ kdevs = dir /dev 0755 0 0\nnod /dev/console 0600 0 0 c 5 1\ndir /proc 0755 0 0\n
 klist = $(kdevs)file /init $(1) 0755 0 0\n
 KLIST = $(call klist,$(KOUT)/init)
 # guest-std's modules: NVIDIA's driver (doc/design-gpu-compute.md,
-# see there), built by its kernel's own build and carried in its
-# initramfs under /lib/modules/<release>/, with /modules.gpu, the load
-# order PID 1 reads when the VMM gave it the gpu-fw archive, the whole
-# GPU's sign (bin/scrotwmd/guest.c modules_load), /modules.compute, the
+# decision 2) and nouveau behind it (kernel/guest-std.fragment.x86_64),
+# built by its kernel's own build and carried in its initramfs under
+# /lib/modules/<release>/, with /modules.gpu, the load order PID 1 reads
+# when the VMM gave it the gpu-fw archive, the whole GPU's sign
+# (bin/scrotwmd/guest.c modules_load), nouveau last, once the GPU is
+# NVIDIA's, so that it never probes it, /modules.compute, the
 # one it reads on the session's word (nvidia-uvm, decision 1), and
-# /modules.kernel, the release.
+# /modules.kernel, the release.  The DRM helpers nouveau selects (TTM,
+# the display helper, the GPU VM, the scheduler, i2c-algo-bit) have no
+# prompt: with nouveau a module and nothing built in selecting them,
+# they are modules too, carried first.  Each module kbuild built is in
+# the lists, or the build stops: one left out is a driver absent.
 # The list names them once they are built: the kernel is linked first,
 # with the list as it is (a bare one when there is none yet), so that
 # vmlinux.symvers, what it exports, is there for the driver's conftest
@@ -522,7 +528,9 @@ KLIST = $(call klist,$(KOUT)/init)
 # passes cost forty seconds even with nothing to do, and a make media
 # asks for guest-std five times.  A build that makes no module stops: a
 # kernel without them draws with the CPU.
-KMODS_GPU = nvidia nvidia-modeset nvidia-drm
+KMODS_DRM = i2c-algo-bit drm_display_helper ttm drm_exec drm_gpuvm \
+	drm_ttm_helper gpu-sched
+KMODS_GPU = $(KMODS_DRM) nvidia nvidia-modeset nvidia-drm nouveau
 KMODS_COMPUTE = nvidia-uvm
 KMODS = $(KMODS_GPU) $(KMODS_COMPUTE)
 KMODDIR = $(KOUT)/modules
@@ -551,11 +559,15 @@ $(KMODDIR)/.built: $(KOBJ)/guest-std/.config $(KSRC)/Makefile | $(KOUT)/init
 	    { tail -20 $(KOBJ)/guest-std/modules.log >&2; echo "kernel:" \
 	    "guest-std's modules did not build (full log:" \
 	    "$(KOBJ)/guest-std/modules.log)" >&2; exit 1; }
-	@mkdir -p $(KMODDIR); for m in $(KMODS); do \
-	    f=$(KOBJ)/guest-std/drivers/gpu/nvidia-open/$$m.ko; \
-	    [ -s $$f ] || { echo "kernel: guest-std built no $$m.ko" >&2; \
-	    exit 1; }; cmp -s $$f $(KMODDIR)/$$m.ko || cp -p $$f \
-	    $(KMODDIR)/$$m.ko; done
+	@mkdir -p $(KMODDIR); o=$(KOBJ)/guest-std/modules.order; \
+	    for m in $$(sed 's|.*/||;s|\.o$$||' $$o); do \
+	    case " $(KMODS) " in *" $$m "*) ;; *) echo "kernel: guest-std" \
+	    "built $$m, which no list carries" >&2; exit 1;; esac; done; \
+	    for m in $(KMODS); do s=$$(grep "/$$m\.o$$" $$o); \
+	    f=$(KOBJ)/guest-std/$${s%.o}.ko; \
+	    [ -n "$$s" ] && [ -s $$f ] || { echo "kernel: guest-std built" \
+	    "no $$m.ko" >&2; exit 1; }; cmp -s $$f $(KMODDIR)/$$m.ko || \
+	    cp -p $$f $(KMODDIR)/$$m.ko; done
 	@r=$$(cat $(KMODREL)); [ -n "$$r" ] || { echo "kernel: guest-std" \
 	    "has no release" >&2; exit 1; }; \
 	    printf '%s\n' "$$r" | cmp -s - $(KMODDIR)/modules.kernel \
@@ -642,7 +654,8 @@ kernel-inputs:
 # (guest-std's, for NVIDIA's driver: doc/design-gpu-compute.md, decision
 # 2) every =m of the base that no fragment states becomes =y, as a kernel
 # with no modules takes it: a module not in the initramfs would be a
-# driver absent at boot.
+# driver absent at boot.  What a stated module alone selects is a module
+# with it, carried beside it (guest-std's KMODS_DRM, above).
 $(KOBJ)/%/.config: $(KOBJ)/%/inputs $(KSRC)/Makefile | $(KBASE)
 	@[ -f $(call kfrag,$*) ] || { echo "kernel: no fragment at" \
 	    "$(call kfrag,$*)" >&2; exit 1; }
@@ -1884,7 +1897,7 @@ MUSL_AGENT_FULL = $(MUSLTREE)/agent/scrotwmd.full
 MUSL_SCREEN_FULL = $(MUSLTREE)/agent/swm-screen.full
 AGENT_SRCS := Makefile bin/swm-wl/wlr-layer-shell-unstable-v1.xml mk/part.mk \
 	mk/cc.mk \
-	regress/test_vdrm.c \
+	regress/test_vdrm.c regress/test_egl_name.c \
 	$(shell find bin/scrotwmd bin/swm-wl/wl_clip.[ch] bin/swm-wl/wl_log.[ch] kernel \
 	lib/libbus lib/libcompat lib/libsession -maxdepth 1 -type f \
 	\( -name '*.[ch]' -o -name Makefile \))

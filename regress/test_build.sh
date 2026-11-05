@@ -36,7 +36,7 @@ OUT="$ROOT/build/kernel"
 AOUT="$ROOT/build/agent"
 
 . "$ROOT/regress/tally.sh"
-PLAN=94
+PLAN=95
 
 ARCH=$(uname -m)
 [ "$ARCH" = "x86_64" ] || skip "the guest blob is x86_64 only (this is $ARCH)"
@@ -563,6 +563,24 @@ elif timeout 10 unshare -Urm sh -c 'mount -t tmpfs none /tmp &&
 else
 	sed 's/^/    /' "$WORK/vdrm.out"
 	fail "libvdrm with no device file made one or reached a vtest socket"
+fi
+
+# EGL's driver name asked makes no screen (mesa.patch): on virtio-gpu a
+# screen is a context of the host's, which the screen VM's vmm-gfx, one
+# context, refused at each boot (regress/test_egl_name.c, built beside
+# the agent).  On this box's render node; none here, it says so.
+TEGL=$MTREE/agent/test_egl_name
+if [ ! -x "$TEGL" ]; then
+	fail "no test_egl_name beside the agent: $TEGL"
+elif timeout 30 "$TEGL" > "$WORK/eglname.out" 2>&1 &&
+    grep -qE '^TEST_EGL_NAME [^ ]+ ok$' "$WORK/eglname.out"; then
+	pass "EGL's driver name: $(cut -d' ' -f2 "$WORK/eglname.out"), no screen made for it"
+elif grep -q '^TEST_EGL_NAME skip: ' "$WORK/eglname.out"; then
+	skip_note "EGL's driver name: $(sed 's/^TEST_EGL_NAME skip: //' \
+	    "$WORK/eglname.out")" 1
+else
+	sed 's/^/    /' "$WORK/eglname.out"
+	fail "EGL's driver name made a screen, or no name"
 fi
 
 # The two size bounds fail the build past them, each as its own rule

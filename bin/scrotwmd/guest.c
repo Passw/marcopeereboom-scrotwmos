@@ -315,9 +315,11 @@ read_line(const char *file, char *buf, size_t len)
  * The modules the initramfs brought, when it brought any, from one of
  * its lists: a host kernel is modular, and our devices are files
  * under /lib/modules until they are inserted (MODULES_LIST,
- * mkguestrd's); our own blob has every driver built in but NVIDIA's,
- * its modules for a VM with a whole NVIDIA GPU (MODULES_GPU, read when
- * the VMM gave the gpu-fw archive, that GPU's sign), and nothing else
+ * mkguestrd's); our own blob has every driver built in but NVIDIA's
+ * and nouveau, their modules, the DRM helpers first, for a VM with a
+ * whole NVIDIA GPU (MODULES_GPU, read when the VMM gave the gpu-fw
+ * archive, that GPU's sign; nouveau last, the GPU already NVIDIA's, so
+ * it never probes it until nouveau_ready moves it), and nothing else
  * happens.  The list is in load order, but a module refused for a
  * symbol it needs is tried again once the rest are in, so the order
  * need only be roughly right.  The archive was built for one kernel
