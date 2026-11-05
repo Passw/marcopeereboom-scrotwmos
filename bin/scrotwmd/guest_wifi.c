@@ -21,6 +21,7 @@
 #include "lib/libsession/net_nl.h"
 #include "lib/libsession/net_wifi.h"
 #include "lib/libsession/seccomp.h"
+#include "lib/libsession/session.h"
 #include "lib/libsession/session_caps.h"
 
 #include <sys/ioctl.h>
@@ -34,6 +35,7 @@
 
 #include <linux/capability.h>
 #include <linux/genetlink.h>
+#include <linux/if_ether.h>
 #include <linux/if_link.h>
 #include <linux/nl80211.h>
 #include <linux/rtnetlink.h>
@@ -64,7 +66,18 @@
  * logged), its exec of itself, and the stale control socket and
  * directory removed on a start after an end.  Anything else ends it.
  * The x86_64 calls its musl makes, by their *at forms on aarch64.
+ * Read from its source: its sockets' families and protocols -- nl80211
+ * and rtnetlink, never nf_tables or xfrm, which CAP_NET_ADMIN would
+ * reach -- its interface ioctls, and opens that create nothing, so it
+ * writes no file it could exec in place of itself.
  */
+#define WPA_O_LARGEFILE	0100000	/* the kernel's, which musl may add */
+#define WPA_OPEN(nr, a)							\
+	SECCOMP_ALLOW_ARG(nr, a, O_RDONLY),				\
+	SECCOMP_ALLOW_ARG(nr, a, O_RDONLY | O_NONBLOCK),		\
+	SECCOMP_ALLOW_ARG(nr, a, O_RDONLY | WPA_O_LARGEFILE),		\
+	SECCOMP_ALLOW_ARG(nr, a, O_RDONLY | O_NONBLOCK | WPA_O_LARGEFILE),	\
+	SECCOMP_ALLOW_ARG(nr, a, O_RDWR)	/* its start's /dev/null */
 static const struct seccomp_rule	wpa_rules[] = {
 	SECCOMP_ALLOW_ARG(SYS_execveat, 4, AT_EMPTY_PATH),
 	/* musl's start, memory, signals */
@@ -85,7 +98,7 @@ static const struct seccomp_rule	wpa_rules[] = {
 	SECCOMP_ALLOW(SYS_epoll_pwait),
 	SECCOMP_ALLOW(SYS_pselect6),
 	/* files: /dev/urandom, its control directory */
-	SECCOMP_ALLOW(SYS_openat),
+	WPA_OPEN(SYS_openat, 2),
 	SECCOMP_ALLOW(SYS_read),
 	SECCOMP_ALLOW(SYS_readv),
 	SECCOMP_ALLOW(SYS_write),
@@ -95,7 +108,7 @@ static const struct seccomp_rule	wpa_rules[] = {
 	SECCOMP_ALLOW(SYS_close),
 #ifdef SYS_open
 	SECCOMP_ALLOW(SYS_arch_prctl),
-	SECCOMP_ALLOW(SYS_open),
+	WPA_OPEN(SYS_open, 1),
 	SECCOMP_ALLOW(SYS_readlink),
 	SECCOMP_ALLOW(SYS_mkdir),
 	SECCOMP_ALLOW(SYS_chmod),
@@ -107,8 +120,14 @@ static const struct seccomp_rule	wpa_rules[] = {
 	SECCOMP_ALLOW(SYS_fchmodat),
 	SECCOMP_ALLOW(SYS_unlinkat),
 #endif
-	/* nl80211, rtnetlink, EAPOL, its control socket, the ioctls */
-	SECCOMP_ALLOW(SYS_socket),
+	/* nl80211 and rtnetlink, EAPOL, its control socket, an ioctl's */
+	SECCOMP_ALLOW_ARG2(SYS_socket, 0, AF_NETLINK, 2, NETLINK_GENERIC),
+	SECCOMP_ALLOW_ARG2(SYS_socket, 0, AF_NETLINK, 2, NETLINK_ROUTE),
+	SECCOMP_ALLOW_ARG2(SYS_socket, 0, AF_PACKET, 2, 0),
+	SECCOMP_ALLOW_ARG2(SYS_socket, 0, AF_PACKET, 2,
+	    __builtin_bswap16(ETH_P_PAE)),
+	SECCOMP_ALLOW_ARG2(SYS_socket, 0, AF_UNIX, 2, 0),
+	SECCOMP_ALLOW_ARG2(SYS_socket, 0, AF_INET, 2, 0),
 	SECCOMP_ALLOW(SYS_bind),
 	SECCOMP_ALLOW(SYS_connect),
 	SECCOMP_ALLOW(SYS_getsockname),
@@ -118,7 +137,19 @@ static const struct seccomp_rule	wpa_rules[] = {
 	SECCOMP_ALLOW(SYS_recvfrom),
 	SECCOMP_ALLOW(SYS_sendmsg),
 	SECCOMP_ALLOW(SYS_recvmsg),
-	SECCOMP_ALLOW(SYS_ioctl),
+	/*
+	 * the card's flags, MAC, index, name and address; stdio's probe;
+	 * a control socket's send queue
+	 */
+	SECCOMP_ALLOW_ARG(SYS_ioctl, 1, SIOCGIFFLAGS),
+	SECCOMP_ALLOW_ARG(SYS_ioctl, 1, SIOCSIFFLAGS),
+	SECCOMP_ALLOW_ARG(SYS_ioctl, 1, SIOCGIFHWADDR),
+	SECCOMP_ALLOW_ARG(SYS_ioctl, 1, SIOCSIFHWADDR),
+	SECCOMP_ALLOW_ARG(SYS_ioctl, 1, SIOCGIFINDEX),
+	SECCOMP_ALLOW_ARG(SYS_ioctl, 1, SIOCGIFNAME),
+	SECCOMP_ALLOW_ARG(SYS_ioctl, 1, SIOCGIFADDR),
+	SECCOMP_ALLOW_ARG(SYS_ioctl, 1, TIOCGWINSZ),
+	SECCOMP_ALLOW_ARG(SYS_ioctl, 1, TIOCOUTQ),
 	SECCOMP_ALLOW(SYS_exit),
 	SECCOMP_ALLOW(SYS_exit_group),
 };
@@ -142,13 +173,58 @@ radio_socket(const struct guest_wifi *w, int domain, int type, int proto)
 }
 
 /*
+ * Whether the radio's namespace holds an id of another (RTM_GETNSID):
+ * rtnetlink takes a target namespace by id (IFLA_TARGET_NETNSID), and
+ * an id of the router's would name it for the supplicant as a PID
+ * would.  0 when it holds none; -1.
+ */
+static int
+radio_nsids(const struct guest_wifi *w)
+{
+	static uint8_t	 r[8192];
+	struct nlbuf	 b;
+	struct rtgenmsg	 g;
+	struct nlmsghdr	*h;
+	struct pollfd	 p;
+	ssize_t		 n;
+	int		 s, len, rc = 1;
+
+	memset(&b, 0, sizeof(b));
+	memset(&g, 0, sizeof(g));
+	g.rtgen_family = AF_UNSPEC;
+	nl_msg(&b, RTM_GETNSID, NLM_F_REQUEST | NLM_F_DUMP, 4, &g, sizeof(g));
+	nl_msg_end(&b);
+	if ((s = radio_socket(w, AF_NETLINK, SOCK_RAW, NETLINK_ROUTE)) == -1)
+		return (-1);
+	if (b.over || send(s, b.buf, b.len, 0) != (ssize_t)b.len) {
+		(void)close(s);
+		return (-1);
+	}
+	p.fd = s;
+	p.events = POLLIN;
+	while (rc == 1 && poll(&p, 1, WPA_WAIT_MS) == 1 &&
+	    (n = recv(s, r, sizeof(r), 0)) > 0) {
+		len = (int)n;
+		for (h = (struct nlmsghdr *)r; rc == 1 && NLMSG_OK(h, len);
+		    h = NLMSG_NEXT(h, len))
+			if (h->nlmsg_type == NLMSG_DONE)
+				rc = 0;
+			else	/* an id, or an error */
+				rc = -1;
+	}
+	(void)close(s);
+	return (rc == 0 ? 0 : -1);
+}
+
+/*
  * The card moved to its own network namespace, made here: its wiphy by
  * nl80211, its netdev with it.  The supplicant runs there (wpa_start),
  * so its NET_ADMIN and NET_RAW reach the radio alone, not the trunk, its
  * VLANs or the router's rules.  The router's uplink is GUEST_WPA_UPLINK,
  * an ipvlan on the card, made in the radio's namespace and given to the
  * router's: a frame for its address comes to it; the 4-way's EAPOL,
- * with no address, stays the card's.  0, or -1.
+ * with no address, stays the card's.  The radio's namespace may hold
+ * no id of another (radio_nsids).  0, or -1.
  */
 static int
 radio_make(struct guest_wifi *w)
@@ -225,7 +301,7 @@ radio_make(struct guest_wifi *w)
 	nl_msg_end(&b);
 	rc = nl_talk(s, &b, 1);
 	(void)close(s);
-	return (rc);
+	return (rc != 0 ? -1 : radio_nsids(w));
 }
 
 int
@@ -243,11 +319,12 @@ guest_wifi_init(struct guest_wifi *w, const char *ifname, int afd)
 }
 
 /*
- * The supplicant, forked and exec'd from the file opened before its
- * chroot: stdio /dev/null, no other descriptor, in the radio's network
- * namespace -- entered before the sweep, which would close its
- * descriptor -- as _wpa (GUEST_WPA_UID) with NET_ADMIN and NET_RAW
- * alone, held into its exec.  In the child, nothing returns.
+ * The supplicant, forked to a PID namespace of its own and exec'd from
+ * the file opened before its chroot: stdio /dev/null, no other
+ * descriptor, in the radio's network namespace -- entered before the
+ * sweep, which would close its descriptor -- as _wpa (GUEST_WPA_UID)
+ * with NET_ADMIN and NET_RAW alone, held into its exec, under its
+ * filter.  In the child, nothing returns.
  */
 static void
 wpa_start(struct guest_wifi *w, uint64_t now)
@@ -276,7 +353,14 @@ wpa_start(struct guest_wifi *w, uint64_t now)
 		guest_say("net: wifi: no supplicant\n");
 		return;
 	}
-	if ((pid = fork()) < 0) {
+	/*
+	 * A PID namespace of its own: its CAP_NET_ADMIN is the init user
+	 * namespace's, as every namespace here is, and rtnetlink and
+	 * nl80211 take a namespace by PID (IFLA_NET_NS_PID, NETNSA_PID,
+	 * NL80211_ATTR_PID); in its own, PID 1 is itself.
+	 */
+	if ((pid = (pid_t)syscall(SYS_clone, CLONE_NEWPID | SIGCHLD, 0, NULL,
+	    NULL, 0)) < 0) {
 		(void)close(prog);
 		return;
 	}
@@ -336,20 +420,25 @@ wpa_socket(const struct guest_wifi *w, const char *name)
 
 /*
  * req on fd and its answer into reply, NUL-terminated, the events a
- * socket attached gets passed by: its length, or -1.
+ * socket attached gets passed by, all within WPA_WAIT_MS: a supplicant
+ * that sends events and no answer holds PID 1 no longer.  Its length,
+ * or -1.
  */
 static ssize_t
 wpa_ask(int fd, const char *req, char *reply, size_t len)
 {
 	struct pollfd	p;
+	uint64_t	end, now;
 	ssize_t		n;
 
 	if (send(fd, req, strlen(req), 0) != (ssize_t)strlen(req))
 		return (-1);
 	p.fd = fd;
 	p.events = POLLIN;
+	end = session_now_ms() + WPA_WAIT_MS;
 	for (;;) {
-		if (poll(&p, 1, WPA_WAIT_MS) != 1 ||
+		if ((now = session_now_ms()) >= end ||
+		    poll(&p, 1, (int)(end - now)) != 1 ||
 		    (n = recv(fd, reply, len - 1, 0)) <= 0)
 			return (-1);
 		reply[n] = '\0';

@@ -152,3 +152,21 @@ CONFIG_ATH10K_PCI=y
 # alone; a macvlan's MAC of its own it would not.  No ipvtap.
 CONFIG_IPVLAN=y
 # CONFIG_IPVTAP is not set
+
+# No link the supplicant's CAP_NET_ADMIN could make between the radio's
+# namespace and the router's, nor a tc action that copies one device's
+# frames to another: the base configs set some of these =m, which a
+# kernel with no modules takes as =y (aarch64's).  No IPsec netlink
+# (XFRM_USER): the router has no use for it, and it is a parser a
+# capability reaches.
+# CONFIG_VETH is not set
+# CONFIG_TUN is not set
+# CONFIG_MACVLAN is not set
+# CONFIG_MACVTAP is not set
+# CONFIG_DUMMY is not set
+# CONFIG_IFB is not set
+# CONFIG_VXLAN is not set
+# CONFIG_GENEVE is not set
+# CONFIG_NET_SCH_INGRESS is not set
+# CONFIG_NET_ACT_MIRRED is not set
+# CONFIG_XFRM_USER is not set
