@@ -54,6 +54,13 @@
 /* A bus reset's trylock that is busy (EAGAIN): tried this often, apart. */
 #define HAND_EAGAIN_TRIES	5
 #define HAND_EAGAIN_MS		200
+/*
+ * The group's open that says EBUSY, tried this often, apart: a VM's KVM
+ * holds the group's file (KVM_DEV_VFIO_FILE_ADD) until the VM is
+ * destroyed, which can come after its VMM is reaped.
+ */
+#define HAND_BUSY_TRIES		10
+#define HAND_BUSY_MS		200
 #define HAND_LINK_TRIES		500	/* a late link watched: 5 s */
 #define HAND_LINK_MS		10
 

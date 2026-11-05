@@ -417,20 +417,30 @@ hold_fns(const struct mon_scrub *s, char *text)
 /*
  * The hold: no descriptor left, the reset, the error bits, the hold; once
  * more, reset and hold, if not held.  A descriptor that lives (the
- * group's open says EBUSY) stops it before any reset or unbind, which
- * would hang in the kernel: the card stays on vfio-pci.
+ * group's open says EBUSY HAND_BUSY_TRIES times) stops it before any
+ * reset or unbind, which would hang in the kernel: the card stays on
+ * vfio-pci.
  */
 static void
 hold_child(const struct mon_scrub *s, int ch)
 {
 	struct hand_ans	a;
+	struct timespec	ts;
 	char		rel[PATH_MAX];
-	int		fd;
+	int		fd, n;
 
 	memset(&a, 0, sizeof(a));
 	(void)snprintf(rel, sizeof(rel), "%s/vfio/%d", s->dev, s->job.group);
-	fd = s->ops->open != NULL ? s->ops->open(rel, O_RDWR | O_CLOEXEC) :
-	    open(rel, O_RDWR | O_CLOEXEC | O_NOCTTY);
+	for (n = 1;; n++) {
+		fd = s->ops->open != NULL ? s->ops->open(rel, O_RDWR |
+		    O_CLOEXEC) : open(rel, O_RDWR | O_CLOEXEC | O_NOCTTY);
+		if (fd != -1 || errno != EBUSY || n == HAND_BUSY_TRIES)
+			break;
+		ts.tv_sec = 0;
+		ts.tv_nsec = HAND_BUSY_MS * 1000000L;
+		while (nanosleep(&ts, &ts) == -1 && errno == EINTR)
+			continue;
+	}
 	if (fd == -1 && errno == EBUSY) {
 		mon_text_add(a.text, sizeof(a.text), "%s: busy: a descriptor "
 		    "lives", rel);

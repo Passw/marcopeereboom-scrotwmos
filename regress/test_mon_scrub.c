@@ -78,7 +78,7 @@ static int	f_reset = 0;		/* a reset refused */
 static int	f_hang = 0;		/* the take hangs at its override */
 static int	f_hold_hang = 0;	/* the hold hangs at its reset */
 static int	f_nokill = 0;		/* a child SIGKILL does not end */
-static int	f_busy = 0;		/* the group's open says EBUSY */
+static int	f_busy = 0;		/* the group's open: EBUSY this often */
 static int	f_eagain = 0;		/* the bus reset's EAGAINs first */
 static int	f_late = 0;		/* the kernel gives up on the link */
 
@@ -490,7 +490,8 @@ fk_record(const struct gpu_rom_rec *rec)
 static int
 fk_open(const char *path, int flags)
 {
-	if (f_busy) {
+	if (f_busy > 0) {
+		f_busy--;
 		errno = EBUSY;
 		return (-1);
 	}
@@ -1384,7 +1385,7 @@ test_hand(void)
 	check(mon_scrub_pick(&hbox) == -1, "held for the boot: never taken "
 	    "again");
 
-	f_busy = 1;
+	f_busy = HAND_BUSY_TRIES;
 	ok = hand_ended(&s, VMM_EXIT_CLEAN << 8);
 	(void)writes(w, sizeof(w), &mine);
 	check(ok && hbox.g[0].hand == GPU_HAND_HELD &&
@@ -1395,6 +1396,12 @@ test_hand(void)
 	    mon_scrub_pick(&hbox) == -1,
 	    "a descriptor lives (EBUSY): no reset, no unbind, left on "
 	    "vfio-pci, held for the boot, its alert");
+	f_busy = HAND_BUSY_TRIES - 1;
+	ok = hand_ended(&s, VMM_EXIT_CLEAN << 8);
+	check(ok && hbox.g[0].hand == GPU_HAND_HELD &&
+	    hbox.g[0].hand_why == GPU_HELD_USED,
+	    "the group busy a while after its VM (KVM holds its file): "
+	    "tried again, held on its last try");
 	f_busy = 0;
 
 	f_reset = 1;
@@ -1867,7 +1874,7 @@ test_f9(void)
 int
 main(void)
 {
-	tally_plan(126);
+	tally_plan(127);
 	printf("the monitor's GPU hand-off:\n");
 	test_routine();
 	test_probe();
