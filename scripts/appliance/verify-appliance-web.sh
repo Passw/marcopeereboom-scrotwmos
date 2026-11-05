@@ -110,7 +110,7 @@ SWM_TEST_PASS="$SWM_WPASS1" timeout 420 "$DRIVER" --img "$IMG" \
     --expect "username: " --send marco \
     --expect "password: " --send-env SWM_TEST_PASS \
     --done "session ab: launched" --nogo "launch failed" --timeout 300 \
-    --settle 12 --until "net: dns: clients to " \
+    --until "net: dns: clients to " \
     --key "meta_l shift f11" --wait 25 \
     --key "meta_l shift f12" --wait 45 --keyshot "$_shot" \
     --powerdown > "$_log" 2>&1
@@ -164,7 +164,7 @@ SWM_TEST_PASS="$SWM_WPASS3" SWM_TEST_FETCH="$_fetch && foot" \
     --expect "username: " --send decoy \
     --expect "password: " --send-env SWM_TEST_PASS \
     --done "session decoy: launched" --nogo "launch failed" --timeout 300 \
-    --settle 12 --until "monitor: dhcp: nat clients' resolver" \
+    --until "monitor: dhcp: nat clients' resolver" \
     --key "meta_l shift ret" --wait 8 --type-env SWM_TEST_FETCH --wait 30 \
     --keyshot "$_dshot" --powerdown > "$_dlog" 2>&1
 _rc=$?

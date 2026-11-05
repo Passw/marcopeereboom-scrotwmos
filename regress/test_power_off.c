@@ -158,7 +158,7 @@ run(const char *qc, const char *img, const char *user, const char *pass,
 		"--expect", "password: ", "--send-env", "SWM_TEST_PASS",
 		"--done", "session decoy: handshake ok",
 		"--nogo", "launch failed",
-		"--timeout", "300", "--settle", "12", "--wait", "10",
+		"--timeout", "300", "--wait", "10",
 		"--want", want != NULL ? want : "handshake ok",
 		/* off: F3 on the boot before (E), then the button. */
 		crash || off ? "--key" : NULL,

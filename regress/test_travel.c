@@ -1178,8 +1178,6 @@ boot(int k, const char *user, const char *pass, const char *done,
 	av[n++] = "launch failed";
 	av[n++] = "--timeout";
 	av[n++] = "300";
-	av[n++] = "--settle";
-	av[n++] = "12";
 	/*
 	 * QEMU's display GPU has no native context: each boot raises the
 	 * screen VM's band, which has the keys; Esc continues it, or the
