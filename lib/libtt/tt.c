@@ -143,6 +143,7 @@ struct tt_home {
 	struct dmcrypt		dc;
 	int			reach;
 	time_t			pt_hour;
+	uint64_t		added_ms;	/* its add (tt_now_ms) */
 	time_t			pt_newest;	/* the newest point at the boot */
 	int			pt_newest_known;
 	struct tt_switch	tm;
@@ -1695,6 +1696,25 @@ out:
 }
 
 /*
+ * A copy of h waits for h's point of this hour while h is new: a home is
+ * added when its session maps it and its point is taken once the session
+ * mounts it, seconds later; a copy started between would copy the hour
+ * before's point, a power cut's cut-short hour among them.  Past
+ * MONITOR_POINT_WAIT_MS of the add, the copy goes on whatever there is
+ * (a home never mounted has no point of the hour to wait for).
+ */
+#define MONITOR_POINT_WAIT_MS	60000
+static int
+tt_point_awaited(const struct tt *t, const struct tt_home *h)
+{
+	time_t	now = time(NULL);
+
+	return (monitor_points_on(t, h) && !t->points_noreflink &&
+	    h->pt_hour != now - now % 3600 &&
+	    tt_now_ms(t) - h->added_ms < MONITOR_POINT_WAIT_MS);
+}
+
+/*
  * The share's turn: a session in its group is here, every one of them
  * has had its record read this boot (or has its points off), and the one
  * whose place the share's is (the first by name with a place) has had a
@@ -2215,7 +2235,10 @@ monitor_place_tick(struct tt *t)
 			continue;
 		/* Points off: no copy, but a header the place still needs. */
 		h->place.r.off = !monitor_points_on(t, h) && !h->place.pending;
-		if ((mode = tm_round_next(&h->place.r, tt_now_ms(t))) < 0)
+		/* A copy waits for the hour's point (a scrub does not): */
+		/* asked before the round's next, which takes its poke. */
+		if ((!h->place.r.scrub_due && tt_point_awaited(t, h)) ||
+		    (mode = tm_round_next(&h->place.r, tt_now_ms(t))) < 0)
 			continue;
 		if (i < TT_HOMES)
 			t->place_next = i + 1;
@@ -3810,6 +3833,7 @@ tt_home_add(struct tt *t, const struct tt_dev *d)
 	h->share_gid = d->share_gid;
 	h->tm.npoints = -1;
 	h->place.r.poke = 1;
+	h->added_ms = tt_now_ms(t);
 	h->active = 1;
 	return (0);
 }

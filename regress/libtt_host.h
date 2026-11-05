@@ -21,6 +21,8 @@
 
 /* The store's path, the test's; the host opens it for libtt. */
 extern const char		*fh_store;
+/* Added to the monotonic clock the host gives: a test's time passed. */
+extern uint64_t			 fh_skew_ms;
 extern const struct tt_host	 fh;
 
 int	fh_dir(void *, const char *session, char *out);

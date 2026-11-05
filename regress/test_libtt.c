@@ -153,6 +153,24 @@ rec_io(const char *session, struct keys_place_rec *r, int put)
 	return (close(fd) == 0 && ok ? 0 : -1);
 }
 
+/*
+ * A tick a minute past the homes' adds, once after an add: a home's copy
+ * waits for its point of the hour no longer (a home here is never
+ * mounted, so it takes none).  The skew moves on only when the clock has
+ * not passed the minute yet, so the room rule's minute is not every tick.
+ */
+static uint64_t	past_at;
+
+static void
+tick_past(struct tt *t)
+{
+	if (past_at == 0) {
+		fh_skew_ms += 61000;
+		past_at = 1;
+	}
+	tt_tick(t);
+}
+
 /* A libtt child reaped and handed back, then the tick that ends it. */
 static int
 child_end(struct tt *t)
@@ -186,7 +204,7 @@ main(void)
 	const char			*why;
 	char				 pass[8] = "";
 
-	tally_plan(48);
+	tally_plan(50);
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	fh_store = store;
 	if (mkdtemp(store) == NULL || (t = tt_new(&fh, 1)) == NULL) {
@@ -363,7 +381,7 @@ main(void)
 		int				i, ok;
 
 		for (i = 0; i < 8; i++)
-			tt_tick(t);
+			tick_past(t);
 		tally_check(rec_io(TT_SHARE, &rs, 0) != 0,
 		    "the share's place: none while no session has one");
 		memset(&ra, 0, sizeof(ra));
@@ -380,8 +398,9 @@ main(void)
 		was = ra;
 		/* The next boot adds the share again: its round at once. */
 		ok = ok && home_add(t, TT_SHARE_SLOT, TT_SHARE) == 0;
+		past_at = 0;
 		for (i = 0; i < 8 && rec_io(TT_SHARE, &rs, 0) != 0; i++)
-			tt_tick(t);
+			tick_past(t);
 		tally_check(ok && rec_io(TT_SHARE, &rs, 0) == 0 &&
 		    rs.kind == KEYS_PLACE_NFS &&
 		    strcmp(rs.addr, ra.addr) == 0 && rs.anchor.copy[0] == '\0',
@@ -399,8 +418,9 @@ main(void)
 		/* Its round again, a's place the same: the share's kept. */
 		was = rs;
 		ok = home_add(t, TT_SHARE_SLOT, TT_SHARE) == 0;
+		past_at = 0;
 		for (i = 0; i < 8; i++)
-			tt_tick(t);
+			tick_past(t);
 		tally_check(ok && rec_io(TT_SHARE, &rs, 0) == 0 &&
 		    memcmp(&rs, &was, sizeof(rs)) == 0,
 		    "the share's place kept while a's is the same");
@@ -412,8 +432,9 @@ main(void)
 		    sizeof(ra.hdr)) == KEYS_PLACE_HDR_LEN &&
 		    rec_io("a", &ra, 1) == 0 &&
 		    home_add(t, TT_SHARE_SLOT, TT_SHARE) == 0;
+		past_at = 0;
 		for (i = 0; i < 8; i++)
-			tt_tick(t);
+			tick_past(t);
 		tally_check(ok && rec_io(TT_SHARE, &rs, 0) == 0 &&
 		    strcmp(rs.addr, ra.addr) == 0 &&
 		    memcmp(rs.place.manifest, was.place.manifest,
@@ -434,10 +455,12 @@ main(void)
 			ra.flags = KEYS_PLACE_TM_SET | KEYS_PLACE_TM_ON;
 			ok = ok && rec_io("a", &ra, 1) == 0 &&
 			    home_add_in(t, 0, "a", 7) == 0;
-			tt_tick(t);
+			past_at = 0;
+			tick_past(t);
 			ok = ok && home_add_in(t, 0, "a", 7) == 0 &&
 			    home_add(t, TT_SHARE_SLOT, TT_SHARE) == 0;
-			tt_tick(t);
+			past_at = 0;
+			tick_past(t);
 			tt_place_status(t, "a", &pa);
 			tt_status(t, "a", 1, &s);
 			ps = s.place;
@@ -445,14 +468,14 @@ main(void)
 			    !(ps.flags & HELPER_PLACE_F_NONET),
 			    "both due: a's job first, the share's waits");
 			for (i = 0; i < 4; i++)
-				tt_tick(t);
+				tick_past(t);
 			tt_status(t, "a", 1, &s);
 			tally_check((s.place.flags & HELPER_PLACE_F_NONET) == 0,
 			    "the share waits while a's job has not run");
 			ok = tt_set(t, "a", 0, HELPER_TM_OFF, 0, 0, 0, "", pass,
 			    &why) == 0;
 			for (i = 0; i < 4; i++)
-				tt_tick(t);
+				tick_past(t);
 			tt_status(t, "a", 1, &s);
 			tally_check(ok && (s.place.flags &
 			    HELPER_PLACE_F_NONET) != 0,
@@ -469,8 +492,9 @@ main(void)
 			ok = home_add_in(t, 3, "y", 7) == 0 &&
 			    rec_io("y", &ra, 1) == 0 &&
 			    home_add(t, TT_SHARE_SLOT, TT_SHARE) == 0;
+			past_at = 0;
 			for (i = 0; i < 6; i++)
-				tt_tick(t);
+				tick_past(t);
 			tt_status(t, "a", 1, &s);
 			tally_check(ok && (s.place.flags &
 			    HELPER_PLACE_F_NONET) != 0, "another session's "
@@ -478,6 +502,35 @@ main(void)
 
 		}
 		explicit_bzero(&q, sizeof(q));
+	}
+
+	/*
+	 * A home just added, its place there, its point of the hour not
+	 * taken yet (its session mounts it in a moment): its copy waits,
+	 * so it never copies the hour before's point; past a minute, a
+	 * home that took none (never mounted) copies what it has.
+	 */
+	{
+		static struct keys_place_rec	rp;
+		struct helper_disk_place	pp;
+		int				i, ok;
+
+		memset(&rp, 0, sizeof(rp));
+		rp.kind = KEYS_PLACE_NFS;
+		(void)snprintf(rp.addr, sizeof(rp.addr),
+		    "nfs:198.51.100.7:/n/p");
+		ok = home_add_in(t, 5, "p", 0) == 0 && rec_io("p", &rp, 1) == 0;
+		for (i = 0; i < 6; i++)
+			tt_tick(t);
+		tt_place_status(t, "p", &pp);
+		tally_check(ok && !(pp.flags & HELPER_PLACE_F_NONET),
+		    "a home just added: its copy waits for its hour's point");
+		fh_skew_ms += 61000;
+		for (i = 0; i < 6; i++)
+			tt_tick(t);
+		tt_place_status(t, "p", &pp);
+		tally_check((pp.flags & HELPER_PLACE_F_NONET) != 0,
+		    "a minute on, no point taken: its copy goes on");
 	}
 
 	tt_stop(t);

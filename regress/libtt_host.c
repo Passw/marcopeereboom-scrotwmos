@@ -34,6 +34,8 @@
 
 const char	*fh_store;
 
+uint64_t	fh_skew_ms;
+
 /* The fake host: every answer fixed, the record a plain struct. */
 static uint64_t
 fh_now_ms(void *arg)
@@ -41,7 +43,8 @@ fh_now_ms(void *arg)
 	struct timespec	ts;
 
 	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
+	return ((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000 +
+	    fh_skew_ms);
 }
 
 static int
