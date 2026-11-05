@@ -100,4 +100,10 @@ struct nl_link {
 /* One link, by index, or by name when index is 0: 0, or -1 (none). */
 int	 nl_link_get(const char *name, int index, struct nl_link *l);
 
+/*
+ * Link index moved into the netns ns, named name there, over the rtnetlink
+ * socket fd (RTM_NEWLINK): 0, or -1.
+ */
+int	 nl_link_move(int fd, int index, int ns, const char *name);
+
 #endif

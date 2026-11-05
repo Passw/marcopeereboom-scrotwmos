@@ -26,6 +26,7 @@
 
 #include <errno.h>
 #include <poll.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -361,4 +362,26 @@ nl_genl_family(int fd, const char *name)
 		a = (struct nlattr *)((uint8_t *)a + NLA_ALIGN(a->nla_len));
 	}
 	return (-1);
+}
+
+int
+nl_link_move(int fd, int index, int ns, const char *name)
+{
+	struct nlbuf		*b;
+	struct ifinfomsg	 ifi;
+	int			 rv;
+
+	if ((b = calloc(1, sizeof(*b))) == NULL)
+		return (-1);
+	memset(&ifi, 0, sizeof(ifi));
+	ifi.ifi_family = AF_UNSPEC;
+	ifi.ifi_index = index;
+	nl_msg(b, RTM_NEWLINK, NLM_F_REQUEST | NLM_F_ACK, 1, &ifi,
+	    sizeof(ifi));
+	nl_attr(b, IFLA_NET_NS_FD, &ns, sizeof(ns));
+	nl_attr_str(b, IFLA_IFNAME, name);
+	nl_msg_end(b);
+	rv = nl_talk(fd, b, 1);
+	free(b);
+	return (rv);
 }

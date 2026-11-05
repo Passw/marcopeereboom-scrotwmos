@@ -2823,8 +2823,6 @@ static int
 child_net_port(const struct session_config *cfg, int nl, int idx)
 {
 	struct net_tap		 nt;
-	struct nlbuf		*b;
-	struct ifinfomsg	 ifi;
 	struct rtentry		 rt;
 	struct sockaddr_in	*sin;
 	struct stat		 dev, here;
@@ -2843,21 +2841,7 @@ child_net_port(const struct session_config *cfg, int nl, int idx)
 		return (-1);
 	if ((ns = open("/proc/self/ns/net", O_RDONLY | O_CLOEXEC)) == -1)
 		return (-1);
-	if ((b = calloc(1, sizeof(*b))) == NULL) {
-		(void)close(ns);
-		return (-1);
-	}
-	memset(&ifi, 0, sizeof(ifi));
-	ifi.ifi_family = AF_UNSPEC;
-	ifi.ifi_index = idx;
-	nl_msg(b, RTM_NEWLINK, NLM_F_REQUEST | NLM_F_ACK, 1, &ifi,
-	    sizeof(ifi));
-	nl_attr(b, IFLA_NET_NS_FD, &ns, sizeof(ns));
-	nl_attr_str(b, IFLA_IFNAME, "eth0");
-	nl_msg_end(b);
-	rv = nl_talk(nl, b, 1);
-	free(b);
-	if (rv == 0) {
+	if ((rv = nl_link_move(nl, idx, ns, "eth0")) == 0) {
 		rv = -1;
 		if ((d = ioctl(cfg->net_port, TUNGETDEVNETNS)) != -1) {
 			if (fstat(d, &dev) == 0 && fstat(ns, &here) == 0 &&
