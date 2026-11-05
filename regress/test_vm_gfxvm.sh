@@ -91,6 +91,12 @@
 #      i915 a reply, the relay's p99 under a tenth of BUS_EXPORT_MS;
 #      each DEL taken, each slot's vmm-gfx ended clean, the cgroups
 #      removed.
+#  11. The agent's own guest as a client on Venus, through the gfx VM:
+#      its compositor says its path, GLES2 on the
+#      device, zink's GL_RENDERER and the host's GPU in the Venus
+#      driver's name; a client spawned in the session draws a known
+#      color, and a frame the guest sends holds it; the session ends
+#      clean.  A vgpu_client on the other slot, as in 8.
 #
 # Needs /dev/kvm and the gfxvm blob (make kernel, x86_64), cpio,
 # vgpu_client, vgfx_fake, vgfx_fake_static and vm_wire_test.  Measured on
@@ -100,12 +106,14 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=71
+PLAN=79
 
 VMM="$ROOT/build/vmm/swm-vmm"
 BENCH="$ROOT/build/regress/trunk_bench"
 WIRE="$ROOT/build/regress/vm_wire_test"
 CLIENT="$ROOT/build/regress/vgpu_client"
+COLORC="$ROOT/build/regress/vm_color_client"
+CC=0x336699		# vm_color_client's color as the window holds it
 FAKE="$ROOT/build/regress/vgfx_fake_static"
 YFAKE="$ROOT/build/regress/vgfx_fake"
 PROBE="$ROOT/build/regress/jail_probe"
@@ -470,6 +478,68 @@ else
 		verdict "$L" "-M: each slot's vmm-gfx ended clean"
 		verdict "$L" "-M: each slot's memory.max"
 		verdict "$L" "-M: the role's cgroups removed"
+	fi
+
+	# 11. The agent drawing on Venus through the gfx VM: its own guest
+	# (guest-std, the session held by vm_wire_test -s -H) as client a,
+	# a vgpu_client as b, the slots' real vmm-gfx as in 8.  A client,
+	# regress/vm_color_client as /bin/sh, spawned in the session, draws
+	# a known color; a frame the guest sends holds it.
+	if [ ! -x "$COLORC" ]; then
+		skip_note "the agent on Venus: no vm_color_client" 8
+	else
+		mkdir -p "$WORK/cc/bin"
+		cp "$COLORC" "$WORK/cc/bin/sh"
+		(cd "$WORK/cc" && printf 'bin\nbin/sh\n' |
+		    cpio --quiet -o -H newc -R 0:0) > "$WORK/color.cpio"
+		A="$WORK/agent.log"
+		L="$WORK/agent-bench.log"
+		mkfifo "$WORK/hold-agent"
+		AGENT="\"$WIRE\" -s -H -G venus -R 9"
+		AGENT="$AGENT -K \"$ROOT/build/kernel/$SBLOB\""
+		AGENT="$AGENT -I \"$WORK/color.cpio\" < \"$WORK/hold-agent\""
+		AGENT="$AGENT > \"$A\" 2>&1"
+		timeout 600 "$BENCH" -v "$VMM" -k "$BLOBFILE" -K "$KSUM" \
+		    -i "$WORK/empty.cpio" -I "$ESUM" \
+		    -g "unshare -Urm sh $WORK/slot.sh \"\$1\" nctx slot" \
+		    venus "$AGENT" "$(vclient ab)" < /dev/null > "$L" 2>&1 &
+		RUN=$!
+		# Read-write: the open does not wait for the session's.
+		exec 3<> "$WORK/hold-agent"
+		i=0
+		while [ $i -lt 180 ] && ! { grep -q '^WIRE HOLDING' "$A" &&
+		    grep -q 'renderer \(gles2\|pixman\)' "$A"; } 2> /dev/null
+		do
+			sleep 1
+			i=$((i + 1))
+		done
+		echo "spawn vm_color_client" >&3
+		i=0
+		while [ $i -lt 30 ] &&
+		    ! grep -q "^WIRE FRAME .* center $CC" "$A"; do
+			sleep 1
+			i=$((i + 1))
+		done
+		echo >&3
+		exec 3>&-
+		wait $RUN
+		for f in "$A" "$L"; do
+			tr -d '\r' < "$f" > "$f.t" && mv "$f.t" "$f"
+		done
+		T="the agent on Venus through the gfx VM"
+		has "$A" "[drm] cap set 0: id 4," "$T: Venus's capset"
+		has "$A" "gpu: venus" "$T: the compositor says its path"
+		has "$A" "renderer gles2 (virtio_gpu)" "$T: GLES2 on the device"
+		has "$A" "GL renderer: zink Vulkan" "$T: zink's GL_RENDERER"
+		has "$A" "Virtio-GPU Venus (Intel(R) " "$T: the host's GPU named"
+		has "$A" "WIRE HOLDING" "$T: the session held"
+		if grep -q "^WIRE FRAME .* center $CC\$" "$A"; then
+			pass "$T: a client draws a known color, a frame holds it"
+		else
+			fail "$T: a client draws a known color, a frame holds it" \
+			    "$(grep "^WIRE \(FRAME\|SPAWN\)" "$A" | tail -3)"
+		fi
+		has "$A" "WIRE EOF-OK" "$T: the compositor lived to a clean end"
 	fi
 fi
 
