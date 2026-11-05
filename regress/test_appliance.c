@@ -6517,7 +6517,8 @@ world_legs(char *espdev, const char *efi, const char *store)
 	char			 pf[600], nf[600], c[2][4096], lab[4][64];
 	char			 td[POINTS_DIR_MAX + 1], tdp[PATH_MAX];
 	char			 tf[PATH_MAX + 16];
-	char			 sd[600], g[3][KEYS_BLOB_NAME_LEN + 1];
+	char			 sd[600], sa[600], g[3][KEYS_BLOB_NAME_LEN + 1];
+	char			 ga[700];
 	char			 an[KEYS_POINT_NAME_LEN + 1], anp[2][700];
 	uint8_t			 m0[KEYS_MASTER_LEN], *was = NULL, *is = NULL;
 	uint8_t			 m2[KEYS_MASTER_LEN], kk[KEYS_DATA_KEY_LEN];
@@ -6528,7 +6529,7 @@ world_legs(char *espdev, const char *efi, const char *store)
 	char			 p[700], *wv[9];
 	uint8_t			 b[KEYS_CONFIG_BOOT_LEN];
 	struct stat		 sb;
-	int			 ok, s, ne, ns, n0, fd;
+	int			 ok, s, ne, ns, ng, n0, fd;
 
 	TEST("swmtool world add: an A/B world, its configs, roots and home");
 	at("pwwo", pf, sizeof(pf));
@@ -6555,6 +6556,12 @@ world_legs(char *espdev, const char *efi, const char *store)
 	}
 	(void)snprintf(p, sizeof(p), "%s/%s", store, sname);
 	ok = ok && (was = slurp(p, &wlen)) != NULL;
+	/* The machine's NICs (nic_sys), swmdata open at a tmpfs of its own. */
+	nic_sys("wnic");
+	at("swma", sa, sizeof(sa));
+	(void)mkdir(sa, 0700);
+	ok = ok && mount("none", sa, "tmpfs", 0, "mode=0700") == 0;
+	(void)setenv("SWM_SWMDATA", sa, 1);
 	ok = ok && n0 > 0 && session_run("lwa", add, wv) == 0 &&
 	    logged("lwa", "world: added") && slots_of(espdev, efi) == n0 + 2 &&
 	    (is = slurp(p, &ilen)) != NULL && ilen == wlen &&
@@ -6595,16 +6602,89 @@ world_legs(char *espdev, const char *efi, const char *store)
 	else
 		FAILM("a world added is wrong, or the install's do not open");
 
+	/*
+	 * Its NICs, read as an install reads them: the world added's record
+	 * of the one with no ROM image, approved; none of the card with a
+	 * ROM; none made for the world that opened -- one file in all.
+	 */
+	TEST("swmtool world add: its record of each NIC with no ROM, its alone");
+	{
+		struct gpu_rom_id	nid[2];
+		struct gpu_rom_rec	rec, seen;
+		struct dirent		*de;
+		DIR			*d = NULL;
+		char			gd[700];
+		int			gfd = -1, nrec = 0;
+
+		memset(nid, 0, sizeof(nid));
+		(void)strlcpy(nid[0].addr, "0000:02:00.0", sizeof(nid[0].addr));
+		nid[0].vendor = 0x10ec;
+		nid[0].device = 0x8168;
+		(void)strlcpy(nid[1].addr, "0000:03:00.0", sizeof(nid[1].addr));
+		nid[1].vendor = 0x168c;
+		nid[1].device = 0x0042;
+		nid[0].subvendor = nid[1].subvendor = 0x1458;
+		nid[0].subdevice = nid[1].subdevice = 0xe000;
+		memset(&seen, 0, sizeof(seen));
+		seen.id = nid[0];
+		seen.src = GPU_ROM_SRC_NONE;
+		ok = mount(espdev, efi, "vfat", MS_RDONLY, NULL) == 0;
+		if (ok) {
+			ok = unwrap(efi, "w2a", "grape123", m2) == 0 &&
+			    unwrap(efi, "marco", "banana12", m0) == 0;
+			(void)umount(efi);
+		}
+		(void)snprintf(gd, sizeof(gd), "%s/%s", sa, SESSION_GPU_DIR);
+		ok = ok && logged("lwa", "NIC records: 1,") &&
+		    (gfd = open(gd, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) >= 0 &&
+		    gpu_rom_rec_read(gfd, m2, &nid[0], &rec) == 0 &&
+		    gpu_rom_judge(0, &rec, &seen, NULL) == GPU_ROM_APPROVED &&
+		    gpu_rom_rec_read(gfd, m2, &nid[1], &rec) == 1 &&
+		    gpu_rom_rec_read(gfd, m0, &nid[0], &rec) == 1 &&
+		    (d = opendir(gd)) != NULL;
+		while (ok && (de = readdir(d)) != NULL)
+			nrec += de->d_name[0] != '.';
+		if (d != NULL)
+			(void)closedir(d);
+		if (gfd >= 0)
+			(void)close(gfd);
+		explicit_bzero(m2, sizeof(m2));
+		explicit_bzero(m0, sizeof(m0));
+		ok = ok && nrec == 1;
+	}
+	if (ok)
+		PASS();
+	else {
+		uint8_t	*got;
+		size_t	 len;
+
+		at("lwa", p, sizeof(p));
+		if ((got = slurp(p, &len)) != NULL) {
+			printf("\n--- lwa:\n%s", (char *)got);
+			free(got);
+		}
+		FAILM("the world added has no NIC record, or another world "
+		    "got one");
+	}
+
 	TEST("swmtool world: a failed fill leaves no blob, image or slot");
 	puts_to(nf, "w4a grape123\nw4b lemon123\n", 0600);
 	ne = entries(efi, espdev);
 	ns = entries(store, NULL);
+	/* swmdata mounted, the NICs there: no record of the world either. */
+	(void)snprintf(ga, sizeof(ga), "%s/%s", sa, SESSION_GPU_DIR);
+	ng = entries(ga, NULL);
 	ok = ok && script_run("lwf", "add\nab\nw4\nw4a\nw4b\ncontainer\n"
 	    "\n\n\n\n\nyes\nyes\n\n", "fill-bad", wv) != 0 && ne > 0 &&
 	    ns > 0 && entries(efi, espdev) == ne &&
 	    entries(store, NULL) == ns &&
 	    conf_as(espdev, efi, "w4a", "grape123", c[1], sizeof(c[1]), b) !=
 	    0 && conf_of(espdev, efi, 0, c[1], sizeof(c[1]), b) == 0;
+	ok = ok && ng == 1 && entries(ga, NULL) == ng;
+	(void)unsetenv("SWM_SWMDATA");
+	(void)umount(sa);
+	at("nogpu", p, sizeof(p));
+	(void)setenv("SWM_SYS", p, 1);
 	if (ok && !mounted_under(efi) && no_mappers())
 		PASS();
 	else {

@@ -1691,16 +1691,24 @@ provision_image_open(int fd, const uint8_t master[KEYS_MASTER_LEN],
 }
 
 /*
+ * Whether an add seals its NIC records past keys.wrap (nic_records):
+ * its masters' last use, then, not its last image.
+ */
+#define NICS_PAST_WRAP(in)	((in)->wrap != NULL && (in)->nnic > 0 && \
+				    (in)->swmdata_dir != NULL)
+
+/*
  * The master and home key of every world with no image from index from
  * on: their last use is behind them (the blobs and keys.wrap come first),
- * so they are wiped now, not at the end.
+ * so they are wiped now, not at the end -- but an add's with NIC records
+ * past keys.wrap (NICS_PAST_WRAP), wiped there.
  */
 static void
 worlds_done(struct prov_keys *k, const struct prov_install *in, size_t from)
 {
 	size_t	w, i;
 
-	for (w = 0; w < in->nworld; w++) {
+	for (w = 0; w < in->nworld && !NICS_PAST_WRAP(in); w++) {
 		for (i = from; i < in->nimage; i++)
 			if (in->images[i].world == w)
 				break;
@@ -1756,10 +1764,13 @@ swmdata_make(struct prov_keys *k)
 }
 
 /*
- * Each world's record of each NIC the install found with no ROM image
- * (in->nic), sealed under its master into swmdata's SESSION_GPU_DIR,
- * root's, 0700, as F9's approval seals one: the first boot's probe reads
- * "no ROM image" and finds it approved.  0, or -1.
+ * Each world's record of each NIC found with no ROM image (in->nic), for
+ * the worlds made -- an install's every one, an add's one -- sealed under
+ * its master into swmdata's SESSION_GPU_DIR, root's, 0700, as F9's
+ * approval seals one: its first boot's probe reads "no ROM image" and
+ * finds it approved.  An install's into its swmdata, before its images;
+ * an add's into swmdata_dir, past keys.wrap (provision); neither, none.
+ * 0, or -1.
  */
 static int
 nic_records(struct prov_keys *k, const struct prov_install *in)
@@ -1768,15 +1779,28 @@ nic_records(struct prov_keys *k, const struct prov_install *in)
 	uint8_t			pt[GPU_ROM_REC_LEN];
 	char			ident[GPU_ROM_ID_LEN];
 	char			name[KEYS_BLOB_NAME_LEN + 1];
+	const char		*mnt;
 	size_t			w, i;
-	int			dfd, gfd = -1, rc = -1;
+	struct stat		sb;
+	int			dfd, gfd = -1, made, rc = -1;
 
-	if (in->nnic == 0)
+	mnt = k->swmfd >= 0 ? k->swmmnt : in->swmdata_dir;
+	if (in->nnic == 0 || mnt == NULL)
 		return (0);
-	if ((dfd = open(k->swmmnt, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
-	    O_CLOEXEC)) < 0 || mkdirat(dfd, SESSION_GPU_DIR, 0700) != 0 ||
+	if ((dfd = open(mnt, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0) {
+		warn("swmdata");
+		goto out;
+	}
+	/*
+	 * Made here, synced into swmdata; there, root's alone, as the
+	 * monitor takes it (monitor_gpu_dir_open).
+	 */
+	made = mkdirat(dfd, SESSION_GPU_DIR, 0700) == 0;
+	if ((!made && errno != EEXIST) || (made && fsync(dfd) != 0) ||
 	    (gfd = openat(dfd, SESSION_GPU_DIR, O_RDONLY | O_DIRECTORY |
-	    O_NOFOLLOW | O_CLOEXEC)) < 0) {
+	    O_NOFOLLOW | O_CLOEXEC)) < 0 || fstat(gfd, &sb) != 0 ||
+	    sb.st_uid != 0 || (sb.st_mode & 077) != 0) {
 		warn("swmdata/%s", SESSION_GPU_DIR);
 		goto out;
 	}
@@ -2065,6 +2089,18 @@ provision(const struct prov_install *in)
 		if (unlinkat(in->storefd, PROVISION_ADDING, 0) == 0)
 			(void)fsync(in->storefd);
 		journaled = 0;
+		/*
+		 * Its NIC records, past the wrap: an add that fails or is
+		 * cut off leaves none, sealed under a master no slot holds.
+		 * None written is no failure: F9 asks at its first boot.
+		 */
+		if (nic_records(k, in) != 0)
+			warnx("provision: the world's NIC records are not "
+			    "written: F9 asks at its first boot");
+		for (i = 0; i < in->nworld; i++) {
+			explicit_bzero(k->master[i], sizeof(k->master[i]));
+			explicit_bzero(k->home[i], sizeof(k->home[i]));
+		}
 	} else if (write_new_at(k->espfd, PROVISION_WRAP_NAME, k->wrapbuf,
 	    wlen) != 0)
 		goto out;

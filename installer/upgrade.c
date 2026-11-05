@@ -3059,6 +3059,7 @@ struct world_in {
 	const char	*store, *fill, *repo, *own, *efi, *newfile;
 	const char	*kernels;		/* the VM kernels (rescue's) */
 	const char	*swmdata;		/* its gpu: the held GPUs' records */
+	const char	*nics;			/* where its NICs are read; NULL none */
 	const char	*unlock;		/* unlock_node */
 	char		*user, *pass;		/* the opener's, wiped */
 	struct timespec	 stamp;
@@ -3093,7 +3094,7 @@ world_add(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 	uint8_t			 m[KEYS_MASTER_LEN];
 	char			*plan = NULL, *conf, path[64];
 	size_t			 plen = 0, i;
-	int			 fd = -1, test, parsed = 0, hit, sw, rc = -1;
+	int			 fd = -1, test, parsed = 0, hit, sw, n, rc = -1;
 	FILE			*f;
 
 	if ((conf = strndup((const char *)c->f[KEYS_CONFIG_CONF],
@@ -3188,6 +3189,23 @@ world_add(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 	if (!sw && strcmp(ans.world[0].kind, "decoy") != 0)
 		printf("world: no swap: the world that opened holds no swap "
 		    "key\n");
+	/*
+	 * The machine's NICs with no ROM image, read as an install reads
+	 * them, approved for the world added, into swmdata's gpu when it is
+	 * mounted here (provision writes them past keys.wrap); not mounted:
+	 * none, said, each F9's at the world's first boot.  Another world's
+	 * records are never read.
+	 */
+	if (dom0_mounted(in->swmdata) && in->nics != NULL) {
+		if ((n = appliance_nics(in->nics, a->nic,
+		    APPLIANCE_NICS_MAX)) > 0) {
+			a->in.nic = a->nic;
+			a->in.nnic = (size_t)n;
+		}
+		a->in.swmdata_dir = in->swmdata;
+	} else
+		printf("world: swmdata is not mounted: its NICs are F9's at "
+		    "its first boot\n");
 	/* The firmware the opener's own config names: none, none. */
 	if (c->len[KEYS_CONFIG_FW] == KEYS_CONFIG_FW_LEN)
 		a->in.fw_dg = c->f[KEYS_CONFIG_FW];
@@ -3673,7 +3691,12 @@ cmd_world(int argc, char **argv)
 	    &ownp)) == NULL || (in.kernels = own_repo(esp, 1, &kernp)) == NULL)
 		goto out;
 	in.fill = hook(esp, "SWM_FILL", self, "the images are filled by");
-	in.gpu = plan_gpu(hook(esp, "SWM_SYS", "/sys", "the GPUs are read from"));
+	in.nics = hook(esp, "SWM_SYS", "/sys",
+	    "the GPUs and NICs are read from");
+	in.gpu = plan_gpu(in.nics);
+	/* A loop's ESP, a test's: its NICs SWM_SYS's alone, as an install's. */
+	if (esp_is_loop(esp) && getenv("SWM_SYS") == NULL)
+		in.nics = NULL;
 	/* A test's crash before keys.wrap, a world added cut off. */
 	if ((v = hook(esp, "SWM_CRASH", NULL, "an add cut off at keys.wrap:")) !=
 	    NULL)
