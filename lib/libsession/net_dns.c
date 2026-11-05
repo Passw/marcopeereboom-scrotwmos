@@ -19,10 +19,19 @@
 #include "lib/libsession/net_tap.h"
 
 #include <sys/stat.h>
+#include <sys/syscall.h>
 
 #include <arpa/inet.h>
 
+#include <linux/openat2.h>
+
+#include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <stddef.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
 
 int
 net_dns_ok(uint32_t a, const struct net_dhcp_lease *l)
@@ -109,4 +118,101 @@ net_dns_serve(uint32_t want, uint32_t *in_force,
 		return (-1);
 	*in_force = want;
 	return (1);
+}
+
+int
+net_dns_nat_gw(int lease, int byol)
+{
+	return (lease || byol);
+}
+
+int
+net_dns_host_open(int root, int flags)
+{
+	struct open_how	how;
+	struct stat	st;
+	int		fd;
+
+	memset(&how, 0, sizeof(how));
+	how.flags = (uint64_t)(flags | O_CLOEXEC);
+	how.resolve = RESOLVE_IN_ROOT | RESOLVE_NO_MAGICLINKS;
+	if ((fd = (int)syscall(SYS_openat2, root, "etc/resolv.conf", &how,
+	    sizeof(how))) == -1)
+		return (-1);
+	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+		(void)close(fd);
+		errno = EINVAL;
+		return (-1);
+	}
+	return (fd);
+}
+
+void
+net_dns_host_parse(const char *buf, size_t n, struct net_dhcp_lease *l)
+{
+	struct in_addr	in;
+	const char	*p, *e, *end = buf + n;
+	char		a[INET_ADDRSTRLEN];
+	size_t		c;
+
+	memset(l, 0, sizeof(*l));
+	for (p = buf; p < end && l->ndns < NET_DHCP_DNS_MAX; p = e + 1) {
+		if ((e = memchr(p, '\n', (size_t)(end - p))) == NULL)
+			e = end;
+		if ((size_t)(e - p) <= sizeof("nameserver") ||
+		    memcmp(p, "nameserver", sizeof("nameserver") - 1) != 0 ||
+		    (p[sizeof("nameserver") - 1] != ' ' &&
+		    p[sizeof("nameserver") - 1] != '\t'))
+			continue;
+		for (p += sizeof("nameserver"); p < e && (*p == ' ' ||
+		    *p == '\t'); p++)
+			continue;
+		for (c = 0; p + c < e && !isspace((unsigned char)p[c]); c++)
+			continue;
+		if (c == 0 || c >= sizeof(a))
+			continue;
+		memcpy(a, p, c);
+		a[c] = '\0';
+		if (inet_pton(AF_INET, a, &in) == 1)
+			l->dns[l->ndns++] = in.s_addr;
+	}
+}
+
+int
+net_dns_host(int root, struct net_dhcp_lease *l, char *at, size_t len)
+{
+	char	buf[NET_DNS_HOST_MAX], fdp[32];
+	size_t	n = 0;
+	ssize_t	r;
+	int	fd, e;
+
+	at[0] = '\0';
+	if ((fd = net_dns_host_open(root, O_RDONLY)) == -1)
+		return (-1);
+	(void)snprintf(fdp, sizeof(fdp), "/proc/self/fd/%d", fd);
+	if ((r = readlink(fdp, at, len)) > 0 && (size_t)r < len)
+		at[r] = '\0';
+	else
+		at[0] = '\0';
+	while (n < sizeof(buf) && ((r = read(fd, buf + n,
+	    sizeof(buf) - n)) > 0 || (r == -1 && errno == EINTR)))
+		if (r > 0)
+			n += (size_t)r;
+	e = errno;
+	(void)close(fd);
+	if (r == -1) {
+		errno = e;
+		return (-1);
+	}
+	net_dns_host_parse(buf, n, l);
+	return (0);
+}
+
+int
+net_dns_fwd_differs(uint32_t want, const char *woif, uint32_t have,
+    const char *hoif)
+{
+	if (want != have)
+		return (1);
+	return (want != 0 && strcmp(woif, hoif) != 0);
 }

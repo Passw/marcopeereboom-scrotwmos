@@ -19,12 +19,15 @@
  * doc/open-questions.html).  The net VM's PID 1 decides; net_nat_dns
  * writes the decision into the kernel.  The operator's net_dns first,
  * else the lease's first DNS server that one check accepts, else none.
- * No DNS is parsed here or anywhere in the net VM.
+ * A dom0 that holds the lease decides the same for its nat clients, and a
+ * byol monitor takes the host's resolver file's servers as the lease's
+ * (net_dns_host).  No DNS is parsed here or anywhere in the net VM.
  */
 
 #ifndef _NET_DNS_H_
 #define _NET_DNS_H_
 
+#include <stddef.h>
 #include <stdint.h>
 
 struct net_dhcp;
@@ -78,6 +81,51 @@ uint32_t	net_dns_want(uint32_t conf, const struct net_dhcp *nd,
  */
 uint32_t	net_dns_pick(uint32_t conf, const struct net_dhcp_lease *l,
 		    uint32_t *refused);
+
+/*
+ * Whether a nat client, a dom0 tap's, asks its gateway (dns0 in its ip=):
+ * when dom0 holds the lease (lease: monitor_lease_apply sends 53 on) or on
+ * byol (byol: the host's resolver, net_dns_host); a dev run's keeps its
+ * volume's.  1 or 0.
+ */
+int	net_dns_nat_gw(int lease, int byol);
+
+/*
+ * The host's resolver file: etc/resolv.conf under root, a directory's
+ * descriptor, as the host finds it -- a link followed inside root, never
+ * a magic link -- and a regular file.  Its descriptor, opened with flags
+ * (O_PATH to bind, O_RDONLY to read), or -1.  A byol container binds it
+ * (container_resolver); a byol monitor reads it (net_dns_host).
+ */
+int	net_dns_host_open(int root, int flags);
+
+/*
+ * A resolver file's name servers, from its n bytes at buf, into l, zeroed
+ * first: each "nameserver" line's IPv4 address, network order, in the
+ * file's order, NET_DHCP_DNS_MAX at most; an IPv6 one or one not an
+ * address skipped.  l holds no address, so net_dns_pick holds each
+ * server to net_dns_ok alone.
+ */
+void	net_dns_host_parse(const char *buf, size_t n,
+	    struct net_dhcp_lease *l);
+
+/*
+ * The host's resolver file under root (net_dns_host_open) read into l
+ * (net_dns_host_parse), its first NET_DNS_HOST_MAX bytes; at the path of
+ * the file reached, len bytes at most, for its watch.  0, or -1 with
+ * errno: none, not a regular file, or unread.
+ */
+#define NET_DNS_HOST_MAX	8192
+int	net_dns_host(int root, struct net_dhcp_lease *l, char *at,
+	    size_t len);
+
+/*
+ * Whether the rules for a resolver want (host order, 0 none) out the
+ * device woif differ from those in force, have out hoif: a resolver's
+ * device counts, none's does not.  1 or 0.
+ */
+int	net_dns_fwd_differs(uint32_t want, const char *woif, uint32_t have,
+	    const char *hoif);
 
 /*
  * Bring the resolver in force (*in_force, host order; 0 none) to want:

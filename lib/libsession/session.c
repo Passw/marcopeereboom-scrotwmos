@@ -26,6 +26,7 @@
 #include "lib/libsession/kernel_blob.h"
 #include "lib/libsession/mon_gfx.h"
 #include "lib/libsession/net_nl.h"
+#include "lib/libsession/net_dns.h"
 #include "lib/libsession/net_tap.h"
 #include "lib/libsession/net_nat.h"
 #include "lib/libsession/net_switch.h"
@@ -2911,8 +2912,9 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 	 * Its ip= value, made before anything is opened and set once all
 	 * is; a switch client's resolver is its gateway, which the net VM
 	 * sends on, and so is a nat client's of a dom0 that takes the
-	 * lease, whose apply sends it on (net_gw_dns, monitor_lease_apply).
-	 * A dev run's nat client keeps its volume's resolver.
+	 * lease, whose apply sends it on, and of a byol monitor, which
+	 * sends it to the host's resolver (net_gw_dns, net_dns_nat_gw).  A
+	 * dev run's nat client keeps its volume's resolver.
 	 */
 	if (net_ip_format(&nt, cfg->net == SESSION_NET_SWITCH ||
 	    (cfg->net == SESSION_NET_NAT && cfg->net_gw_dns), ip,
@@ -4574,8 +4576,9 @@ run_file_put(const char *path, const char *line)
  * (a tmpfs of its mount namespace: nothing in dom0), bound read-only at
  * /etc/resolv.conf.  A container on the host's network, BYOL's
  * (net_trunk_nat_path), has the host's resolver: the
- * host's /etc/resolv.conf, found through OLD_ROOT as the host finds it (a
- * link resolved in the host's root, not the session's), cloned and bound
+ * host's /etc/resolv.conf, found through OLD_ROOT as the host finds it
+ * (net_dns_host_open: a link resolved in the host's root, not the
+ * session's, as the monitor reads it for a nat VM), cloned and bound
  * read-only in the same place; the host's changes made in place show.  A
  * resolv.conf that is a link into /run -- systemd-resolved's -- gets the
  * file made where it points, in that same tmpfs, as a VM's PID 1 does
@@ -4589,7 +4592,6 @@ static int
 container_resolver(const struct session_config *cfg)
 {
 	struct mount_attr	attr;
-	struct open_how		how;
 	struct net_tap		nt;
 	struct stat		st;
 	const char		*place = "/etc/resolv.conf";
@@ -4651,19 +4653,14 @@ container_resolver(const struct session_config *cfg)
 	if ((rfd = open(OLD_ROOT, O_PATH | O_DIRECTORY | O_NOFOLLOW |
 	    O_CLOEXEC)) == -1)
 		return (-1);
-	memset(&how, 0, sizeof(how));
-	how.flags = O_PATH | O_CLOEXEC;
-	how.resolve = RESOLVE_IN_ROOT | RESOLVE_NO_MAGICLINKS;
-	hfd = (int)syscall(SYS_openat2, rfd, "etc/resolv.conf", &how,
-	    sizeof(how));
+	hfd = net_dns_host_open(rfd, O_PATH);
 	(void)close(rfd);
 	if (hfd == -1)
 		return (-1);
 	memset(&attr, 0, sizeof(attr));
 	attr.attr_set = MOUNT_ATTR_RDONLY | MOUNT_ATTR_NOSUID |
 	    MOUNT_ATTR_NODEV | MOUNT_ATTR_NOEXEC;
-	if (fstat(hfd, &st) == 0 && S_ISREG(st.st_mode) &&
-	    (cfd = open_tree(hfd, "", OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC |
+	if ((cfd = open_tree(hfd, "", OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC |
 	    AT_EMPTY_PATH)) != -1 &&
 	    mount_setattr(cfd, "", AT_EMPTY_PATH, &attr, sizeof(attr)) == 0 &&
 	    (dfd = mount_dst_open(place, 0)) != -1 &&
