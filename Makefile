@@ -2649,7 +2649,8 @@ endif
 release-files: $(RELEASE_FILES)
 	@for f in swmstub.efi swmstub.signed dom0.signed keymap \
 	    byol/scripts/kernel-verify.sh byol/build/bin/swm-wl/swm-wl \
-	    repo/x86_64-repodata kernels/index kernels/index.sig; do \
+	    byol/build/static/swmtool repo/x86_64-repodata kernels/index \
+	    kernels/index.sig; do \
 	    [ -s $(REL)/$$f ] || \
 	    { echo "release: $$f is missing" >&2; exit 1; }; done
 
@@ -2681,7 +2682,7 @@ $(REL)/swmstub.signed: $(BUILDDIR)/swmstub/swmstub.efi $(REL)/.sign
 BYOL_INPUTS = scripts/appliance/mk-byol-tree.sh scripts/kernel-verify.sh \
 	kernel/keys/kernel.pub $(BUILDDIR)/bin/swm-wl/swm-wl \
 	$(BUILDDIR)/bin/scrotwmctl/scrotwmctl $(BUILDDIR)/agent/scrotwmd \
-	$(BUILDDIR)/vmm/swm-vmm $(KOUT)/index $(KOUT)/index.sig \
+	$(SWMTOOL_STATIC) $(BUILDDIR)/vmm/swm-vmm $(KOUT)/index $(KOUT)/index.sig \
 	$(call KBLOB,guest-std) $(call KBLOB,netvm)
 $(REL)/byol/.made: $(BYOL_INPUTS)
 	BUILDDIR=$(BUILDDIR) sh scripts/appliance/mk-byol-tree.sh $(REL)/byol

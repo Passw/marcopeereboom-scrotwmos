@@ -9597,11 +9597,12 @@ main(int argc, char **argv)
 		static const char *const	tree[] = {
 		    "bt/build/bin/swm-wl/swm-wl",
 		    "bt/build/bin/scrotwmctl/scrotwmctl",
+		    "bt/build/static/swmtool",
 		    "bt/scripts/kernel-verify.sh" };
 		static const char *const	mk[] = { "bt", "bt/build",
 		    "bt/build/bin", "bt/build/bin/swm-wl",
-		    "bt/build/bin/scrotwmctl", "bt/scripts", "fb", "fb/etc",
-		    "fb/etc/runit", "fb/etc/runit/runsvdir",
+		    "bt/build/bin/scrotwmctl", "bt/build/static", "bt/scripts",
+		    "fb", "fb/etc", "fb/etc/runit", "fb/etc/runit/runsvdir",
 		    "fb/etc/runit/runsvdir/default" };
 		uint8_t		*got;
 		size_t		 glen;
@@ -9639,6 +9640,12 @@ main(int argc, char **argv)
 		ok = ok && strcmp(q,
 		    "/usr/lib/scrotwmos/build/bin/swm-wl/swm-wl") == 0 &&
 		    is("fb/usr/local/bin/scrotwmctl", S_IFLNK);
+		at("fb/usr/local/bin/swmtool", p, sizeof(p));
+		l = readlink(p, q, sizeof(q) - 1);
+		q[l > 0 ? l : 0] = '\0';
+		ok = ok && strcmp(q,
+		    "/usr/lib/scrotwmos/build/static/swmtool") == 0 &&
+		    is("fb/usr/lib/scrotwmos/build/static/swmtool", S_IFREG);
 		at("fb/etc/scrotwmos/swm-wl.conf", p, sizeof(p));
 		got = ok ? slurp(p, &glen) : NULL;
 		ok = got != NULL && strstr((char *)got,

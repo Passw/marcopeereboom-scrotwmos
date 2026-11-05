@@ -40,8 +40,9 @@
 # BASE=byol: the media lays a byol instead (a login, the shell set, no
 #   passwords file), and phase 2 boots the disk through its own GRUB on a
 #   NIC, then reads it: swm-wl came up on its display, dhcpcd took a lease
-#   (byol is on the host's DHCP), the login is bash, and the session
-#   essentials, the shell and rescue sets and swm-wl's runtime are there.
+#   (byol is on the host's DHCP), the login is bash, the session
+#   essentials, the shell and rescue sets and swm-wl's runtime are there,
+#   and swmtool on the PATH is the tree's static one, and runs.
 #
 # Files only: the target is a file; no real disk is touched.  The whole run
 # is in <outdir>/proof.log; the live system's packages in
@@ -353,6 +354,11 @@ if [ "$BASE" = byol ]; then
 	    has cryptsetup ddrescue nvme parted
 	check "swm-wl's runtime: wlroots 0.20" sh -c \
 	    'ls "$1"/usr/lib/libwlroots-0.20.so*' sh "$R"
+	check "swmtool on the PATH: the tree's static one, and it runs" \
+	    sh -c '[ "$(readlink "$1/usr/local/bin/swmtool")" = \
+	    /usr/lib/scrotwmos/build/static/swmtool ] &&
+	    "$1/usr/lib/scrotwmos/build/static/swmtool" help > /dev/null' \
+	    sh "$R"
 	check "a login on tty1" test -L \
 	    "$R/etc/runit/runsvdir/default/agetty-tty1"
 	check "no login on tty2, swm-wl's" test ! -L \

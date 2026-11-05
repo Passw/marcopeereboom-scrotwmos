@@ -24,7 +24,8 @@
 # initramfs and grub.cfg, fstab names the label, the login user (bash) and
 # its group exist, the rescue set is there, and the scrotwmos tree and
 # its swm-wl service (the glibc compositor, the keyboard on its launch
-# env) are in place, dhcpcd on and VT 2's getty off.
+# env) are in place, swmtool on the PATH (the tree's static one), dhcpcd
+# on and VT 2's getty off.
 #
 # Test box only: it needs root (partition, mkfs, loop, chroot), the Void
 # install tools, and a reachable repo for xbps.  Every one of those is a
@@ -44,13 +45,14 @@ KBD=us
 HOSTNAME=installbox
 
 . "$ROOT/regress/tally.sh"
-PLAN=18
+PLAN=19
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 # byol's tree, the one list (mk-byol-tree.sh): its binaries built.
 for _b in bin/swm-wl/swm-wl bin/scrotwmctl/scrotwmctl agent/scrotwmd \
-    vmm/swm-vmm; do
-	[ -x "$ROOT/build/$_b" ] || skip "no built $_b (make && make vmm)"
+    static/swmtool vmm/swm-vmm; do
+	[ -x "$ROOT/build/$_b" ] ||
+	    skip "no built $_b (make && make vmm && make swmtool-static)"
 done
 [ -f "$ROOT/build/kernel/index" ] || skip "no guest blob (make kernel)"
 sudo -n true 2>/dev/null || skip "no passwordless sudo"
@@ -209,6 +211,12 @@ sudo -n test -x "$CHECK/usr/lib/scrotwmos/build/bin/swm-wl/swm-wl" \
     /usr/lib/scrotwmos/build/bin/swm-wl/swm-wl ] \
 	&& pass "swm-wl is the glibc compositor, not the dom0's" \
 	|| fail "swm-wl links elsewhere"
+
+[ "$(sudo -n readlink "$CHECK/usr/local/bin/swmtool")" = \
+    /usr/lib/scrotwmos/build/static/swmtool ] \
+	&& "$CHECK/usr/lib/scrotwmos/build/static/swmtool" help > /dev/null \
+	&& pass "swmtool is the static one from the tree, and runs" \
+	|| fail "no swmtool on the PATH, or it does not run"
 
 sudo -n sh -c 'for b in cryptsetup ddrescue nvme parted tmux; do
 	[ -x "$1/usr/bin/$b" ] || exit 1; done' _ "$CHECK" \

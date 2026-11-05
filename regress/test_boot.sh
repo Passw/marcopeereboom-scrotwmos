@@ -53,8 +53,9 @@ PLAN=7
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 # byol's tree, the one list (mk-byol-tree.sh): its binaries built.
 for _b in bin/swm-wl/swm-wl bin/scrotwmctl/scrotwmctl agent/scrotwmd \
-    vmm/swm-vmm; do
-	[ -x "$ROOT/build/$_b" ] || skip "no built $_b (make && make vmm)"
+    static/swmtool vmm/swm-vmm; do
+	[ -x "$ROOT/build/$_b" ] ||
+	    skip "no built $_b (make && make vmm && make swmtool-static)"
 done
 [ -f "$ROOT/build/kernel/index" ] || skip "no guest blob (make kernel)"
 sudo -n true 2>/dev/null || skip "no passwordless sudo"

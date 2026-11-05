@@ -758,7 +758,8 @@ static const char	byol_run[] =
 /* What byol's PATH runs from the tree: <name> -> tree/<rel>. */
 static const char *const	byol_links[][2] = {
 	{ "swm-wl", "build/bin/swm-wl/swm-wl" },
-	{ "scrotwmctl", "build/bin/scrotwmctl/scrotwmctl" }
+	{ "scrotwmctl", "build/bin/scrotwmctl/scrotwmctl" },
+	{ "swmtool", "build/static/swmtool" }
 };
 
 /* A link name -> to in rel under rootfd, replacing one there.  0, or -1. */

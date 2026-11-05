@@ -18,9 +18,9 @@
 # fill byol copies under /usr/lib/scrotwmos, laid out as the launcher
 # walks it (session_launcher_tree_root: up from its binary to the
 # directory holding scripts/kernel-verify.sh).  The glibc compositor and
-# scrotwmctl, the static agent, swm-vmm, and the signed guest blob with
-# its index and the tree key.  make release makes the release's; the
-# install suites make their own.
+# scrotwmctl, the static agent, the static swmtool, swm-vmm, and the
+# signed guest blob with its index and the tree key.  make release makes
+# the release's; the install suites make their own.
 #
 # usage: sh scripts/appliance/mk-byol-tree.sh <dir>
 #   env: BUILDDIR  the build tree (default build/ in the checkout)
@@ -37,9 +37,10 @@ _guest=$(awk '$1 == "guest-std" { print $4; exit }' "$BUILD/kernel/index" \
     2>/dev/null) || :
 [ -n "$_guest" ] || die "no guest-std in $BUILD/kernel/index (make kernel)"
 for _f in bin/swm-wl/swm-wl bin/scrotwmctl/scrotwmctl agent/scrotwmd \
-    vmm/swm-vmm kernel/index kernel/index.sig "kernel/$_guest" \
+    static/swmtool vmm/swm-vmm kernel/index kernel/index.sig "kernel/$_guest" \
     "kernel/$_guest.sig"; do
-	[ -s "$BUILD/$_f" ] || die "no $BUILD/$_f (make && make vmm && make kernel)"
+	[ -s "$BUILD/$_f" ] || die "no $BUILD/$_f (make && make vmm &&" \
+	    "make kernel && make swmtool-static)"
 done
 
 rm -rf "$OUT"
@@ -48,6 +49,7 @@ install -D -m 0755 "$BUILD/bin/swm-wl/swm-wl" "$OUT/build/bin/swm-wl/swm-wl"
 install -D -m 0755 "$BUILD/bin/scrotwmctl/scrotwmctl" \
     "$OUT/build/bin/scrotwmctl/scrotwmctl"
 install -D -m 0755 "$BUILD/agent/scrotwmd" "$OUT/build/bin/scrotwmd/scrotwmd"
+install -D -m 0755 "$BUILD/static/swmtool" "$OUT/build/static/swmtool"
 install -D -m 0755 "$BUILD/vmm/swm-vmm" "$OUT/build/vmm/swm-vmm"
 for _f in index index.sig "$_guest" "$_guest.sig"; do
 	install -D -m 0644 "$BUILD/kernel/$_f" "$OUT/build/kernel/$_f"
