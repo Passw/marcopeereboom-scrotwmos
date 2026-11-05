@@ -11572,7 +11572,11 @@ main(int argc, char **argv)
 				(void)close(fd);
 			memset(&ut, 0, sizeof(ut));
 			stub = got = NULL;
-			at("rel/" APPLIANCE_STUB, p, sizeof(p));
+			/*
+			 * The loader is rel8's stub now, the one its
+			 * swmstub.signed carries, not the install's.
+			 */
+			at("rel8/stub", p, sizeof(p));
 			(void)snprintf(img, sizeof(img),
 			    "%s/EFI/BOOT/BOOTX64.EFI", mnt);
 			ok = ok && mount(espdev, mnt, "vfat", MS_RDONLY,
