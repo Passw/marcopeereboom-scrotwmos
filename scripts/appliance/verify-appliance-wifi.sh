@@ -34,24 +34,32 @@
 #   join: F5, WIFI_ROW Downs, Enter, the passphrase typed from the file
 #     WIFI_PASS (never argv, the environment or a log), Enter; then the
 #     net VM's lease on the card.
+#   stick: the install media booted with the card and no wired NIC; the
+#     wizard's Wi-Fi step: w, the network's number WIFI_NUM (read off
+#     $OUTDIR/stick-list.ppm, or a scan leg's list), the passphrase from
+#     WIFI_PASS; then the media's lease on the radio.  [image] is the
+#     media, build/install-media.img by default, copied: never written.
 #
 # Needs qemu_console, KVM, OVMF, the installed disk of the install proof
 # (run-install-proof.sh KEEP_DISK=1), sudo -n for the card's lending, and
 # a box whose card is alone in its group.  Not in check-all.
 #
-# usage: sh verify-appliance-wifi.sh firmware|approve|scan|join [image]
+# usage: sh verify-appliance-wifi.sh firmware|approve|scan|join|stick [image]
 #            [outdir]
 #   env: SWM_WPASS1  the marco slot's password, [a-z0-9]
 #        SWM_WPASS2  firmware: the marcob slot's, [a-z0-9]
 #        WIFI_HOST   the card (default 0000:03:00.0, a QCA9377)
 #        WIFI_ROW    join: the network's row in F5's list, from 0
-#        WIFI_PASS   join: the file whose first line is the passphrase
+#        WIFI_NUM    stick: the network's number in the wizard's list
+#        WIFI_PASS   join, stick: the file whose first line is the
+#                    passphrase
 set -u
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 BUILD=${BUILDDIR:-$REPO/build}
 LEG=${1:-}
 IMG=${2:-/var/tmp/swm-trunk-nic-disk.img}
+[ "$LEG" != stick ] || IMG=${2:-$BUILD/install-media.img}
 OUTDIR=${3:-/var/tmp/swmiso/shots/wifi}
 OVMF=${OVMF:-/usr/share/qemu/edk2-x86_64-code.fd}
 OVMF_VARS=${OVMF_VARS:-/usr/share/qemu/edk2-i386-vars.fd}
@@ -71,7 +79,7 @@ die() {
 for f in "$IMG" "$DRIVER" "$OVMF" "$OVMF_VARS"; do
 	[ -e "$f" ] || die "missing $f"
 done
-case ${SWM_WPASS1:-} in
+[ "$LEG" = stick ] || case ${SWM_WPASS1:-} in
 '' | *[!a-z0-9]*) die "SWM_WPASS1 (marco) unset or not [a-z0-9]" ;;
 esac
 case $LEG in
@@ -87,7 +95,13 @@ join)
 	esac
 	[ -r "${WIFI_PASS:-}" ] || die "join: WIFI_PASS is no readable file"
 	;;
-*)	die "usage: verify-appliance-wifi.sh firmware|approve|scan|join [image] [outdir]" ;;
+stick)
+	case ${WIFI_NUM:-} in
+	'' | *[!0-9]*) die "stick: WIFI_NUM unset or not a number" ;;
+	esac
+	[ -r "${WIFI_PASS:-}" ] || die "stick: WIFI_PASS is no readable file"
+	;;
+*)	die "usage: verify-appliance-wifi.sh firmware|approve|scan|join|stick [image] [outdir]" ;;
 esac
 
 mkdir -p "$OUTDIR"
@@ -127,6 +141,49 @@ trap 'hostdev_back; rm -rf "$W"' EXIT INT TERM HUP
 hostdev_take "$WIFI_HOST" || die "$WIFI_HOST: not lent"
 cp "$OVMF_VARS" "$W/vars.fd"
 _log="$OUTDIR/$LEG-boot.log"
+
+# The stick: the media booted with the card and no wired NIC, so its
+# wired try finds no address and the wizard offers Wi-Fi; w, the
+# network's number WIFI_NUM, the passphrase typed from WIFI_PASS, on the
+# screen's keyboard; then the media's lease on the radio.  The list is
+# on the screen alone ($OUTDIR/stick-list.ppm): no log names a network.
+if [ "$LEG" = stick ]; then
+	cp --reflink=auto --sparse=always "$IMG" "$W/media.img" ||
+	    die "stick: no copy of $IMG"
+	set --
+	_n=$WIFI_NUM
+	while [ -n "$_n" ]; do
+		set -- "$@" --key "${_n%"${_n#?}"}"
+		_n=${_n#?}
+	done
+	echo "verify-appliance-wifi[stick]: booting the media with $WIFI_HOST"
+	timeout 900 "$DRIVER" --img "$W/media.img" --usb-disk --no-nic \
+	    --hostdev "$WIFI_HOST" --ovmf "$OVMF" --vars "$W/vars.fd" \
+	    --mem 4096 --done "swm-install: no address" --timeout 300 \
+	    --wait 2 --key w --key ret --until "swm-install: Wi-Fi: " \
+	    --until-next " networks" --wait 2 \
+	    --keyshot "$OUTDIR/stick-list.ppm" "$@" --key ret --wait 2 \
+	    --type-file "$WIFI_PASS" --key ret \
+	    --until-next "swm-install: Wi-Fi: joined" \
+	    --until-next " on wl" --powerdown > "$_log" 2>&1
+	_rc=$?
+	tr -d '\r' < "$_log" > "$W/log"
+	_why=""
+	[ "$_rc" = 0 ] || _why="boot rc=$_rc"
+	[ -n "$_why" ] || grep -aq "swm-install: Wi-Fi: joined" "$W/log" ||
+	    _why="not joined"
+	[ -n "$_why" ] || grep -aqE \
+	    'swm-install: network: [0-9.]+/[0-9]+ on wl' "$W/log" ||
+	    _why="no lease on the radio"
+	[ -s "$OUTDIR/stick-list.ppm" ] && command -v magick > /dev/null 2>&1 &&
+	    magick "$OUTDIR/stick-list.ppm" "$OUTDIR/stick-list.png" 2> /dev/null
+	if [ -n "$_why" ]; then
+		echo "verify-appliance-wifi[stick]: FAIL ($_why); log $_log"
+		exit 1
+	fi
+	echo "verify-appliance-wifi[stick]: PASS; log $_log"
+	exit 0
+fi
 
 # The leg's keys, after the session is up and the keyboard is the USB one.
 set --

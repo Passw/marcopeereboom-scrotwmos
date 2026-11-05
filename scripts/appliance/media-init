@@ -181,7 +181,9 @@ wifi_join() {
 	printf '\n' > "$TTY"
 	_id=$($_c add_network 2>/dev/null | tail -1)
 	{
-		printf 'set_network %s ssid "%s"\n' "$_id" "$_ssid"
+		# scan_results says an SSID escaped (printf_encode): P"" reads
+		# it back so, byte for byte.
+		printf 'set_network %s ssid P"%s"\n' "$_id" "$_ssid"
 		printf 'set_network %s key_mgmt WPA-PSK SAE\n' "$_id"
 		printf 'set_network %s psk "%s"\n' "$_id" "$_p"
 		printf 'set_network %s sae_password "%s"\n' "$_id" "$_p"
@@ -364,7 +366,7 @@ mkdir -p /run/probe/var/db/xbps/keys
 cp /var/db/xbps/keys/*.plist /run/probe/var/db/xbps/keys/ ||
     failed "no repo key on the media"
 while :; do
-	say_open "network: asking for an address (wired only)"
+	say_open "network: asking for an address"
 	dhcpcd -4 -1 -p -w -t 60 >> "$LOG" 2>&1
 	_addr=$(ip -4 -o addr show scope global | sed -n \
 	    '1s/^[0-9]*: *\([^ ]*\) *inet \([^ ]*\).*/\2 on \1/p')
