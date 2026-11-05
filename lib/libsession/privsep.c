@@ -59,7 +59,7 @@
 #include "lib/libsession/net_rec.h"
 #include "lib/libsession/net_trunk.h"
 #include "lib/libsession/net_nat.h"
-#include "lib/libsession/net_tap.h"	/* NET_TAP_PREFIX, net_carrier_line */
+#include "lib/libsession/net_tap.h"	/* NET_TAP_PREFIX */
 #include "lib/libsession/net_time.h"
 #include "lib/libsession/swap_part.h"
 #include "lib/libsession/sysfs.h"

@@ -981,7 +981,11 @@ no_answer(struct mon_scrub *s, const char *what, int ms)
 	say(s, "the %s child gave no answer in %d ms; killed", what, ms);
 }
 
-/* The GPU's subsystem ids, for its record's identity. */
+/*
+ * The GPU's ids, for its record's identity, read at the probe: the
+ * vendor and device again, not the boot scan's alone, so a record is
+ * judged on the device there now.
+ */
 static void
 ids_read(struct mon_scrub *s)
 {
@@ -990,6 +994,10 @@ ids_read(struct mon_scrub *s)
 	if (snprintf(dir, sizeof(dir), "%s/bus/pci/devices/%s", s->sysroot,
 	    s->job.fn[0]) >= (int)sizeof(dir))
 		return;
+	if (sys_line(dir, "vendor", v, sizeof(v)) == 0)
+		s->job.id.vendor = (uint32_t)strtoul(v, NULL, 16);
+	if (sys_line(dir, "device", v, sizeof(v)) == 0)
+		s->job.id.device = (uint32_t)strtoul(v, NULL, 16);
 	if (sys_line(dir, "subsystem_vendor", v, sizeof(v)) == 0)
 		s->job.id.subvendor = (uint32_t)strtoul(v, NULL, 16);
 	if (sys_line(dir, "subsystem_device", v, sizeof(v)) == 0)
