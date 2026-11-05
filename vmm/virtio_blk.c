@@ -134,9 +134,14 @@ struct vblk;
  */
 struct vblk_slot {
 	atomic_int	state;
-	uint64_t	seq;		/* the take's order, the oldest first */
+	/*
+	 * The take's order, the oldest first, and the kind.  Atomic: a
+	 * worker's scan reads them of a slot it does not own, which the
+	 * dispatcher may take and refill meanwhile (claim).
+	 */
+	_Atomic uint64_t seq;
 	uint16_t	head;
-	uint8_t		kind;
+	_Atomic uint8_t	kind;
 	uint32_t	n;		/* descriptors */
 	uint32_t	used;		/* the answer's used length */
 	struct virtio_blk_req	hdr;
@@ -478,41 +483,61 @@ serve(struct vblk *vb, struct vblk_slot *r, uint8_t *bounce)
  * The slot a worker takes next: QUEUED, the lowest kind first (reads,
  * then writes, then the rest), the oldest within it; claimed by one
  * CAS, which fails only to another worker, and then the scan goes
- * again.  NULL when nothing is QUEUED.
+ * again.  NULL when nothing is QUEUED, or when the best is a write and
+ * no writer's place is free.
+ *
+ * The scan reads each slot's kind and order once, of a slot it does
+ * not own: between the scan and the CAS another worker may serve it and
+ * the dispatcher put it and take a new chain into it.  So the writer's
+ * place is taken after the CAS, by the kind of the chain now owned,
+ * which nothing changes until the slot is FREE again; none free, the
+ * slot goes back to QUEUED.  Taken before, by the kind the scan saw, a
+ * recycled slot counted a read as a write or a write as a read, and the
+ * worker's release, by the real kind, left the count one off for good:
+ * three of those and no write was ever claimed again.
  */
 static struct vblk_slot *
 claim(struct vblk *vb)
 {
 	struct vblk_slot	*best, *s;
-	int			 i, want;
+	uint64_t		 bseq, sq;
+	int			 i, want, bk, k;
 
 	for (;;) {
 		best = NULL;
+		bk = 0;
+		bseq = 0;
 		for (i = 0; i < VBLK_QUEUE_MAX; i++) {
 			s = &vb->slot[i];
 			if (atomic_load_explicit(&s->state,
 			    memory_order_acquire) != SLOT_QUEUED)
 				continue;
-			if (best == NULL || s->kind < best->kind ||
-			    (s->kind == best->kind && s->seq < best->seq))
+			k = atomic_load_explicit(&s->kind,
+			    memory_order_relaxed);
+			sq = atomic_load_explicit(&s->seq, memory_order_relaxed);
+			if (best == NULL || k < bk || (k == bk && sq < bseq)) {
 				best = s;
+				bk = k;
+				bseq = sq;
+			}
 		}
 		if (best == NULL)
 			return (NULL);
-		/* A write takes a writer's place first; none free, no write. */
-		if (best->kind != KIND_READ &&
-		    atomic_fetch_add(&vb->writing, 1) >= VBLK_WRITERS) {
+		want = SLOT_QUEUED;
+		if (!atomic_compare_exchange_strong_explicit(&best->state,
+		    &want, SLOT_RUNNING, memory_order_acq_rel,
+		    memory_order_relaxed))
+			continue;
+		if (atomic_load_explicit(&best->kind, memory_order_relaxed) !=
+		    KIND_READ && atomic_fetch_add(&vb->writing, 1) >=
+		    VBLK_WRITERS) {
 			atomic_fetch_sub(&vb->writing, 1);
+			atomic_store_explicit(&best->state, SLOT_QUEUED,
+			    memory_order_release);
 			return (NULL);
 		}
-		want = SLOT_QUEUED;
-		if (atomic_compare_exchange_strong_explicit(&best->state, &want,
-		    SLOT_RUNNING, memory_order_acq_rel, memory_order_relaxed)) {
-			atomic_fetch_sub(&vb->queued, 1);
-			return (best);
-		}
-		if (best->kind != KIND_READ)
-			atomic_fetch_sub(&vb->writing, 1);
+		atomic_fetch_sub(&vb->queued, 1);
+		return (best);
 	}
 }
 
@@ -553,18 +578,22 @@ vblk_worker(void *arg)
 	struct vblk_worker	*w = arg;
 	struct vblk		*vb = w->vb;
 	struct vblk_slot	*s;
+	int			 wr;
 
 	for (;;) {
 		s = claim(vb);
 		if (s != NULL) {
+			/* Read while ours: once DONE, the slot is the put's. */
+			wr = atomic_load_explicit(&s->kind,
+			    memory_order_relaxed) != KIND_READ;
 			serve(vb, s, w->bounce);
 			atomic_store_explicit(&s->state, SLOT_DONE,
 			    memory_order_release);
-			if (s->kind != KIND_READ)
+			if (wr)
 				atomic_fetch_sub(&vb->writing, 1);
 			(void)pthread_mutex_lock(&vb->mtx);
 			(void)pthread_cond_broadcast(&vb->cv);
-			if (s->kind != KIND_READ)	/* a writer's place free */
+			if (wr)		/* a writer's place free */
 				(void)pthread_cond_broadcast(&vb->wcv);
 			(void)pthread_mutex_unlock(&vb->mtx);
 			continue;
