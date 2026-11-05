@@ -2878,7 +2878,7 @@ check-vm: $(B)/runbox $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_se
 	@$(BOXU) sh test_vm_trunk.sh
 	@echo ""
 	@echo "=== Running the gfx VM's image tests ==="
-	@$(BOXU) sh test_vm_gfxvm.sh $(MUSLTREE)/bin/vmm-gfx/vmm-gfx \
+	@ROOTFS=$(ROOTFS) $(BOXU) sh test_vm_gfxvm.sh $(MUSLTREE)/bin/vmm-gfx/vmm-gfx \
 	    $(BUILDDIR)/agent/scrotwmd-swap
 	@echo ""
 	@echo "=== Running VM browser tab tests ==="

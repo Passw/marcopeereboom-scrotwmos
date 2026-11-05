@@ -97,6 +97,9 @@
 #      driver's name; a client spawned in the session draws a known
 #      color, and a frame the guest sends holds it; the session ends
 #      clean.  A vgpu_client on the other slot, as in 8.
+#  12. The same on a volume of ROOTFS (default ~/scrotwmos-root): a
+#      child the compositor spawns has MESA_LOADER_DRIVER_OVERRIDE=zink,
+#      without which the root's Mesa draws with llvmpipe on Venus.
 #
 # Needs /dev/kvm and the gfxvm blob (make kernel, x86_64), cpio,
 # vgpu_client, vgfx_fake, vgfx_fake_static and vm_wire_test.  Measured on
@@ -106,13 +109,14 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=79
+PLAN=82
 
 VMM="$ROOT/build/vmm/swm-vmm"
 BENCH="$ROOT/build/regress/trunk_bench"
 WIRE="$ROOT/build/regress/vm_wire_test"
 CLIENT="$ROOT/build/regress/vgpu_client"
 COLORC="$ROOT/build/regress/vm_color_client"
+ROOTFS="${ROOTFS:-${HOME}/scrotwmos-root}"
 CC=0x336699		# vm_color_client's color as the window holds it
 FAKE="$ROOT/build/regress/vgfx_fake_static"
 YFAKE="$ROOT/build/regress/vgfx_fake"
@@ -480,32 +484,26 @@ else
 		verdict "$L" "-M: the role's cgroups removed"
 	fi
 
-	# 11. The agent drawing on Venus through the gfx VM: its own guest
-	# (guest-std, the session held by vm_wire_test -s -H) as client a,
-	# a vgpu_client as b, the slots' real vmm-gfx as in 8.  A client,
-	# regress/vm_color_client as /bin/sh, spawned in the session, draws
-	# a known color; a frame the guest sends holds it.
-	if [ ! -x "$COLORC" ]; then
-		skip_note "the agent on Venus: no vm_color_client" 8
-	else
-		mkdir -p "$WORK/cc/bin"
-		cp "$COLORC" "$WORK/cc/bin/sh"
-		(cd "$WORK/cc" && printf 'bin\nbin/sh\n' |
-		    cpio --quiet -o -H newc -R 0:0) > "$WORK/color.cpio"
-		A="$WORK/agent.log"
-		L="$WORK/agent-bench.log"
-		mkfifo "$WORK/hold-agent"
+	# agent_venus <name> <wire args> <spawn> <pattern>: the agent's own
+	# guest (guest-std, the session held by vm_wire_test -s -H, with
+	# the wire args) as client a on Venus through the gfx VM, a
+	# vgpu_client as b, the slots' real vmm-gfx as in 8; once its
+	# compositor has a renderer, spawn run in the session, and its log,
+	# A, waited on until a line matches pattern.  L the bench's log.
+	agent_venus() {
+		A="$WORK/agent-$1.log"
+		L="$WORK/agent-$1-bench.log"
+		mkfifo "$WORK/hold-$1"
 		AGENT="\"$WIRE\" -s -H -G venus -R 9"
-		AGENT="$AGENT -K \"$ROOT/build/kernel/$SBLOB\""
-		AGENT="$AGENT -I \"$WORK/color.cpio\" < \"$WORK/hold-agent\""
-		AGENT="$AGENT > \"$A\" 2>&1"
+		AGENT="$AGENT -K \"$ROOT/build/kernel/$SBLOB\" $2"
+		AGENT="$AGENT < \"$WORK/hold-$1\" > \"$A\" 2>&1"
 		timeout 600 "$BENCH" -v "$VMM" -k "$BLOBFILE" -K "$KSUM" \
 		    -i "$WORK/empty.cpio" -I "$ESUM" \
 		    -g "unshare -Urm sh $WORK/slot.sh \"\$1\" nctx slot" \
-		    venus "$AGENT" "$(vclient ab)" < /dev/null > "$L" 2>&1 &
+		    venus "$AGENT" "$(vclient "b$1")" < /dev/null > "$L" 2>&1 &
 		RUN=$!
 		# Read-write: the open does not wait for the session's.
-		exec 3<> "$WORK/hold-agent"
+		exec 3<> "$WORK/hold-$1"
 		i=0
 		while [ $i -lt 180 ] && ! { grep -q '^WIRE HOLDING' "$A" &&
 		    grep -q 'renderer \(gles2\|pixman\)' "$A"; } 2> /dev/null
@@ -513,10 +511,9 @@ else
 			sleep 1
 			i=$((i + 1))
 		done
-		echo "spawn vm_color_client" >&3
+		echo "spawn $3" >&3
 		i=0
-		while [ $i -lt 30 ] &&
-		    ! grep -q "^WIRE FRAME .* center $CC" "$A"; do
+		while [ $i -lt 30 ] && ! grep -q "$4" "$A"; do
 			sleep 1
 			i=$((i + 1))
 		done
@@ -526,6 +523,20 @@ else
 		for f in "$A" "$L"; do
 			tr -d '\r' < "$f" > "$f.t" && mv "$f.t" "$f"
 		done
+	}
+
+	# 11. The agent drawing on Venus through the gfx VM: a client,
+	# regress/vm_color_client as /bin/sh, spawned in the session, draws
+	# a known color; a frame the guest sends holds it.
+	if [ ! -x "$COLORC" ]; then
+		skip_note "the agent on Venus: no vm_color_client" 8
+	else
+		mkdir -p "$WORK/cc/bin"
+		cp "$COLORC" "$WORK/cc/bin/sh"
+		(cd "$WORK/cc" && printf 'bin\nbin/sh\n' |
+		    cpio --quiet -o -H newc -R 0:0) > "$WORK/color.cpio"
+		agent_venus color "-I \"$WORK/color.cpio\"" vm_color_client \
+		    "^WIRE FRAME .* center $CC"
 		T="the agent on Venus through the gfx VM"
 		has "$A" "[drm] cap set 0: id 4," "$T: Venus's capset"
 		has "$A" "gpu: venus" "$T: the compositor says its path"
@@ -540,6 +551,27 @@ else
 			    "$(grep "^WIRE \(FRAME\|SPAWN\)" "$A" | tail -3)"
 		fi
 		has "$A" "WIRE EOF-OK" "$T: the compositor lived to a clean end"
+	fi
+
+	# 12. The root's own programs on Venus: the root's Mesa takes the
+	# kernel's driver's name and tries virgl, then llvmpipe, never zink
+	# by itself; the compositor names zink in every child's environment
+	# (bin/scrotwmd/main.c, spawn_build_envp).  On a volume of ROOTFS,
+	# a spawned env shows it.
+	VOL="$WORK/root.vol"
+	if [ ! -d "$ROOTFS" ] || ! sudo -n sh "$ROOT/scripts/mkvolume.sh" \
+	    "$ROOTFS" "$VOL" 4G > "$WORK/vol.log" 2>&1; then
+		skip_note "the root's programs on Venus: no volume of $ROOTFS" 3
+	else
+		sudo -n chown "$(id -u)" "$VOL"
+		agent_venus root "-D \"$VOL\"" env \
+		    "MESA_LOADER_DRIVER_OVERRIDE="
+		T="the root's programs on Venus through the gfx VM"
+		has "$A" "gpu: venus" "$T: the compositor says its path"
+		has "$A" "MESA_LOADER_DRIVER_OVERRIDE=zink" \
+		    "$T: a child's environment names zink"
+		has "$A" "WIRE EOF-OK" "$T: the compositor lived to a clean end"
+		rm -f "$VOL"
 	fi
 fi
 

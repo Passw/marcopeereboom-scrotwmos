@@ -1804,6 +1804,9 @@ spawn_output_handler(int fd, uint32_t mask, void *data)
  */
 #define SPAWN_ENV_MAX	64
 
+/* The renderer's device's path (ggpu_path), which a child's Mesa needs. */
+static int			 renderer_path;
+
 /*
  * Allowlist of environment variable prefixes that are safe to pass
  * into a contained process.  Anything not on this list is dropped.
@@ -1901,6 +1904,20 @@ spawn_build_envp(char **out, int max, const char *token)
 
 		snprintf(dbuf, sizeof(dbuf), "DISPLAY=%s", xwl_display);
 		out[ei] = strdup(dbuf);
+		if (out[ei] != NULL)
+			ei++;
+	}
+
+	/*
+	 * On Venus alone, zink: a child's own Mesa takes the kernel's
+	 * driver's name, virtio_gpu, and tries virgl, which a Venus device
+	 * does not offer, then llvmpipe; it never reaches zink by itself
+	 * (doc/design-vm-guest-gpu.md, decision 9, overturned).
+	 * Set here, never inherited (the allowlist refuses it), as the
+	 * agent's own Mesa is told (ggpu_path's swm_loader_driver).
+	 */
+	if (renderer_path == GGPU_VENUS && ei < max - 4) {
+		out[ei] = strdup("MESA_LOADER_DRIVER_OVERRIDE=zink");
 		if (out[ei] != NULL)
 			ei++;
 	}
@@ -2365,7 +2382,6 @@ bus_readable(int fd, uint32_t mask, void *data)
 static int			 renderer_is_gles2;
 static uint64_t		 renderer_rdev;	/* its render node, st_rdev */
 static int			 renderer_node = -1;	/* a guest's, gfr_res */
-static int			 renderer_path;	/* its device's, ggpu_path */
 static struct gfr_dev		 renderer_fences;	/* a guest's */
 static PFNEGLCREATESYNCKHRPROC	 egl_create_sync;
 static PFNEGLDESTROYSYNCKHRPROC	 egl_destroy_sync;
