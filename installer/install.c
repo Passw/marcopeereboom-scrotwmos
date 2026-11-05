@@ -557,8 +557,8 @@ cmd_install(int argc, char **argv)
 			warnx("SWM_SYS: a test hook: the NICs are read from %s",
 			    nics);
 		}
-		if (nics != NULL && (n = appliance_nics(nics, app.nic,
-		    APPLIANCE_NICS_MAX)) > 0) {
+		if (nics != NULL && (n = gpu_rom_nics(nics, app.nic,
+		    GPU_ROM_NICS_MAX)) > 0) {
 			app.in.nic = app.nic;
 			app.in.nnic = (size_t)n;
 		}

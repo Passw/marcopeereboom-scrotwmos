@@ -188,7 +188,7 @@ struct prov_install {
 	const uint8_t		*fw_dg;		/* KEYS_CONFIG_FW_LEN */
 	/*
 	 * The machine's network functions with no ROM image, as the install,
-	 * or the add of a world, found them (appliance_nics): the record of
+	 * or the add of a world, found them (gpu_rom_nics): the record of
 	 * each for each world made, sealed into swmdata's SESSION_GPU_DIR as
 	 * F9's approval seals one, so its first boot's probe finds it
 	 * approved.  A world added seals into swmdata_dir, the swmdata mounted

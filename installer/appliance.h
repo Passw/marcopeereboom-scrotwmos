@@ -55,8 +55,6 @@
 #define APPLIANCE_BYOL_NAME	"byol"
 #define APPLIANCE_REPO		"../release/" APPLIANCE_REPO_NAME
 #define APPLIANCE_REPO_DIR	"usr/local/release"
-/* The most network functions the install records (appliance_nics). */
-#define APPLIANCE_NICS_MAX	16
 /*
  * The release's VM kernels (make release, $(REL)/kernels): each blob
  * zstd-compressed as <sha256>.zst, the index naming each by its digest,
@@ -143,7 +141,7 @@ struct appliance {
 	int			 diskfd;	/* it, held (disk_claim), or -1 */
 	char			*esp;		/* where it mounts */
 	uint8_t			*fw;		/* in.fw: firmware_collect's */
-	struct gpu_rom_id	 nic[APPLIANCE_NICS_MAX];	/* in.nic */
+	struct gpu_rom_id	 nic[GPU_ROM_NICS_MAX];	/* in.nic */
 };
 
 /*
@@ -214,15 +212,6 @@ int	appliance_worlds(const struct install_answer *ans, const char *fill,
 
 /* The machine's RAM in bytes (MemTotal), or 0 if it cannot be read. */
 unsigned long long	appliance_ram(void);
-
-/*
- * The machine's network functions under sysroot (/sys) with no ROM image
- * (no rom file: VFIO's ROM region is empty too, so the probe reads "no
- * ROM image"), into out, at most max: the records the install seals
- * (prov_install's nic).  How many, or -1 when sysfs cannot be read.
- */
-int	appliance_nics(const char *sysroot, struct gpu_rom_id *out,
-	    size_t max);
 
 /*
  * Each slot's password: from file (lines "username password", bound by

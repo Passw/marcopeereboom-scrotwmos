@@ -1394,40 +1394,6 @@ appliance_laydown(void *arg)
 	return (rc);
 }
 
-int
-appliance_nics(const char *sysroot, struct gpu_rom_id *out, size_t max)
-{
-	struct gpu_fn	*fn;
-	char		 dir[PATH_MAX], rom[PATH_MAX], v[32];
-	size_t		 n, i;
-	int		 k = 0;
-
-	if ((fn = gpu_scan(sysroot, &n)) == NULL)
-		return (-1);
-	for (i = 0; i < n && (size_t)k < max; i++) {
-		if (!fn[i].cls_ok || !gpu_is_net(&fn[i]) ||
-		    snprintf(dir, sizeof(dir), "%s/bus/pci/devices/%s",
-		    sysroot, fn[i].addr) >= (int)sizeof(dir) ||
-		    snprintf(rom, sizeof(rom), "%s/rom", dir) >=
-		    (int)sizeof(rom))
-			continue;
-		/* A ROM: F9 asks at its first use. */
-		if (access(rom, F_OK) == 0 || errno != ENOENT)
-			continue;
-		memset(&out[k], 0, sizeof(out[k]));
-		(void)strlcpy(out[k].addr, fn[i].addr, sizeof(out[k].addr));
-		out[k].vendor = fn[i].vendor;
-		out[k].device = fn[i].device;
-		if (sys_line(dir, "subsystem_vendor", v, sizeof(v)) == 0)
-			out[k].subvendor = (uint32_t)strtoul(v, NULL, 16);
-		if (sys_line(dir, "subsystem_device", v, sizeof(v)) == 0)
-			out[k].subdevice = (uint32_t)strtoul(v, NULL, 16);
-		k++;
-	}
-	free(fn);
-	return (k);
-}
-
 unsigned long long
 appliance_ram(void)
 {

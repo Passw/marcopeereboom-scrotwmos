@@ -3197,8 +3197,8 @@ world_add(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 	 * records are never read.
 	 */
 	if (dom0_mounted(in->swmdata) && in->nics != NULL) {
-		if ((n = appliance_nics(in->nics, a->nic,
-		    APPLIANCE_NICS_MAX)) > 0) {
+		if ((n = gpu_rom_nics(in->nics, a->nic,
+		    GPU_ROM_NICS_MAX)) > 0) {
 			a->in.nic = a->nic;
 			a->in.nnic = (size_t)n;
 		}
