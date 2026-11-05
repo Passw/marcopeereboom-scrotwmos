@@ -167,28 +167,33 @@ plan_byol_sessions(const struct install_answer *ans, const char *target,
 
 	mnt = xasprintf("%s/mnt", target);
 	vms = xasprintf("%s" INSTALL_BYOL_DATA "/vm", target);
+	for (i = 0; i < ans->nsession; i++)
+		if (strcmp(ans->session[i].kind, "vm") == 0) {
+			step_cmd(p, "make the VM disks' directory", NULL,
+			    "mkdir", "-p", vms, (char *)NULL);
+			step_cmd(p, "make the mount point", NULL, "mkdir", "-p",
+			    mnt, (char *)NULL);
+			break;
+		}
 	for (i = 0; i < ans->nsession; i++) {
 		s = &ans->session[i];
 		vm = strcmp(s->kind, "vm") == 0;
 		plan_byol_paths(s, root, home, sizeof(root));
 		at = xasprintf("%s%s", target, root);
-		uid = xasprintf("%d", APPLIANCE_SESSION_UID + (int)i);
+		uid = xasprintf("%zu", APPLIANCE_SESSION_UID + i);
 		ugid = xasprintf("%s:%s", uid, uid);
 		desc = xasprintf("make %s's %s", s->name, vm ? "disk (thin)" :
 		    "root");
 		if (vm) {
-			step_cmd(p, "make the VM disks' directory", NULL,
-			    "mkdir", "-p", vms, (char *)NULL);
 			step_cmd(p, desc, NULL, "truncate", "-s",
 			    INSTALL_BYOL_DISK, at, (char *)NULL);
 			step_cmd(p, "format it (xfs)", NULL, "mkfs.xfs", "-q",
 			    at, (char *)NULL);
-			step_cmd(p, "make the mount point", NULL, "mkdir", "-p",
-			    mnt, (char *)NULL);
 			step_cmd(p, "mount it", NULL, "mount", "-o", "loop", at,
 			    mnt, (char *)NULL);
 		} else
-			step_cmd(p, desc, NULL, "mkdir", "-p", at, (char *)NULL);
+			step_cmd(p, desc, NULL, "mkdir", "-p", at,
+			    (char *)NULL);
 		free(desc);
 		desc = xasprintf("fill %s's root (swmtool fill root)", s->name);
 		step_cmd(p, desc, NULL, tool, "fill", "root", ans->repo, own,
@@ -200,7 +205,8 @@ plan_byol_sessions(const struct install_answer *ans, const char *target,
 			    (char *)NULL);
 			p->step[p->n - 1].retries = 10;
 			desc = xasprintf("give %s's disk to its uid", s->name);
-			step_cmd(p, desc, NULL, "chown", ugid, at, (char *)NULL);
+			step_cmd(p, desc, NULL, "chown", ugid, at,
+			    (char *)NULL);
 			free(desc);
 			step_cmd(p, "and to it alone", NULL, "chmod", "0600", at,
 			    (char *)NULL);

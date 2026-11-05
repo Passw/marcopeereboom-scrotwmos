@@ -139,7 +139,7 @@ main(void)
 	int			 i_part, i_mkroot, i_xbps, i_grub;
 	int			 i_umount, i_user, i_fstab;
 
-	tally_plan(53);
+	tally_plan(54);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -351,6 +351,8 @@ main(void)
 		    "session[dev-b] = vm\nsession_ws[dev-b] = 5\n"
 		    "session_apps[dev-b] = htop\n");
 		static const char *const	want[][12] = {
+		    { "mkdir", "-p", "/mnt/var/lib/scrotwmos/vm" },
+		    { "mkdir", "-p", "/mnt/mnt" },
 		    { "mkdir", "-p", "/mnt/srv/dev-a" },
 		    { "t", "fill", "root", INSTALL_REPO_DEFAULT, "r/repo",
 		      "r/kernels", "dev-a", "shell", "", "home",
@@ -358,11 +360,9 @@ main(void)
 		    { "mkdir", "-p", "/mnt/var/lib/scrotwmos/home/dev-a" },
 		    { "t", "fill", "home", "500001",
 		      "/mnt/var/lib/scrotwmos/home/dev-a" },
-		    { "mkdir", "-p", "/mnt/var/lib/scrotwmos/vm" },
 		    { "truncate", "-s", "32G",
 		      "/mnt/var/lib/scrotwmos/vm/dev-b.img" },
 		    { "mkfs.xfs", "-q", "/mnt/var/lib/scrotwmos/vm/dev-b.img" },
-		    { "mkdir", "-p", "/mnt/mnt" },
 		    { "mount", "-o", "loop",
 		      "/mnt/var/lib/scrotwmos/vm/dev-b.img", "/mnt/mnt" },
 		    { "t", "fill", "root", INSTALL_REPO_DEFAULT, "r/repo",
@@ -451,7 +451,7 @@ main(void)
 			    "timezone = UTC\nserial_console = %s\n", con[i][0]);
 			ans4 = answer_from(body);
 			ok = plan_compute(ans4, "/dev/vda", "/mnt", "t", "r",
-			    NULL, NULL, &sp) == 0 &&
+			    "c", NULL, NULL, &sp) == 0 &&
 			    (ig = find_write(&sp, "/etc/default/grub")) >= 0 &&
 			    (con[i][1] != NULL ?
 			    strstr(sp.step[ig].content, con[i][1]) != NULL :

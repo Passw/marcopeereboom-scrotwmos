@@ -529,7 +529,8 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 		if (strcmp(ans->vm[i].kind, "container") == 0)
 			appliance_container_lines(f, ans->vm[i].name, w->lang,
 			    w->pids_max, shome[k - 1], 0);
-		appliance_ws_lines(f, ans->vm[i].name, answer_ws(ans->vm[i].ws));
+		appliance_ws_lines(f, ans->vm[i].name,
+		    answer_ws(ans->vm[i].ws));
 	}
 	if (share)
 		appliance_share_lines(f, NULL);
@@ -573,7 +574,8 @@ appliance_byol_conf(const struct install_answer *ans)
 	char				 home[PATH_MAX];
 	size_t				 len = 0, i;
 	FILE				*f;
-	int				 share = 0, n = 1 + INSTALL_SESSIONS_MAX;
+	int				 n = 1 + INSTALL_SESSIONS_MAX;
+	int				 share = 0;
 
 	if ((f = open_memstream(&buf, &len)) == NULL) {
 		warn("open_memstream");
