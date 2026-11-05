@@ -2663,10 +2663,7 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 		if (!vm)
 			appliance_container_lines(f, nm, v[1], v[2],
 			    lab[UPGRADE_SLOTS], 0);
-		for (w = 1; w <= INSTALL_WS_MAX; w++)
-			if (mask & 1U << (w - 1))
-				fprintf(f, "workspace_session[%u]\t= %s\n", w,
-				    nm);
+		appliance_ws_lines(f, nm, mask);
 		if (fclose(f) != 0) {
 			free(out);
 			goto out;

@@ -234,11 +234,13 @@ read_passphrase(const char *file)
 }
 
 /*
- * byol's tree from the release, as fill byol copies it: its launcher
- * marker there (the walk's root), and the compositor.  0, or -1 said.
+ * byol's tree from the release rel, as fill byol copies it: its launcher
+ * marker there (the walk's root), and the compositor; with sessions, the
+ * worlds' repo and the VM kernels their roots are filled from, as a
+ * world's.  0, or -1 said.
  */
 static int
-byol_tree_why(const char *tree)
+byol_release_why(const char *rel, int sessions)
 {
 	static const char *const	need[] = { "scripts/kernel-verify.sh",
 	    "build/bin/swm-wl/swm-wl" };
@@ -246,11 +248,26 @@ byol_tree_why(const char *tree)
 	size_t				 i;
 
 	for (i = 0; i < sizeof(need) / sizeof(need[0]); i++) {
-		(void)snprintf(p, sizeof(p), "%s/%s", tree, need[i]);
+		(void)snprintf(p, sizeof(p), "%s/" APPLIANCE_BYOL_NAME "/%s",
+		    rel, need[i]);
 		if (access(p, R_OK) != 0) {
 			warn("%s: byol's tree from the release", p);
 			return (-1);
 		}
+	}
+	if (!sessions)
+		return (0);
+	(void)snprintf(p, sizeof(p), "%s/" APPLIANCE_REPO_NAME, rel);
+	if (repo_is(p) != 0) {
+		warnx("%s: the worlds' repo is not there, for the sessions' "
+		    "roots", p);
+		return (-1);
+	}
+	(void)snprintf(p, sizeof(p), "%s/" APPLIANCE_KERNELS_NAME, rel);
+	if (kernels_is(p) != 0) {
+		warnx("%s: the VM kernels are not there, for the sessions' "
+		    "roots", p);
+		return (-1);
 	}
 	return (0);
 }
@@ -314,7 +331,7 @@ cmd_install(int argc, char **argv)
 	const char		*wpassfile = NULL, *logpath = NULL;
 	char			*disk = NULL, *passphrase = NULL;
 	char			*luks_uuid = NULL, *rel = NULL, *self = NULL;
-	char			*tree = NULL;
+	char			*conf = NULL;
 	int			 dry = 0, force = 0, allow_real = 0, batch = 0, i = 1;
 	int			 encrypt, have_plan = 0, worlds, fwlater = 0;
 	int			 rc = INSTALL_EXIT_UNWRITTEN;
@@ -547,13 +564,9 @@ cmd_install(int argc, char **argv)
 			goto out;
 	} else {
 		/* byol: its root filled from the release's byol tree. */
-		if (asprintf(&tree, "%s/byol", rel) < 0) {
-			tree = NULL;
-			warn("asprintf");
-			goto out;
-		}
-		if (plan_compute(&ans, disk, target, self, tree, passphrase,
-		    luks_uuid, &plan) != 0)
+		if ((conf = appliance_byol_conf(&ans)) == NULL ||
+		    plan_compute(&ans, disk, target, self, rel, conf,
+		    passphrase, luks_uuid, &plan) != 0)
 			goto out;
 	}
 	have_plan = 1;
@@ -607,7 +620,7 @@ cmd_install(int argc, char **argv)
 		 * provision will check, checked now, before the disk is
 		 * claimed or touched.
 		 */
-	} else if (!worlds && byol_tree_why(tree) != 0) {
+	} else if (!worlds && byol_release_why(rel, ans.nsession > 0) != 0) {
 		/*
 		 * byol's tree, from the release: with none, the install would
 		 * erase the disk and then fail.  Refused before the disk.
@@ -635,7 +648,7 @@ out:
 	free(disk);
 	free(rel);
 	free(self);
-	free(tree);
+	free(conf);
 	wipe_free(&passphrase);		/* only set if we goto'd before the wipe */
 	free(luks_uuid);
 	if (diskfd >= 0)

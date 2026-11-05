@@ -38,10 +38,11 @@
  *	kernel and GRUB, the session essentials, the rescue set, the sets
  *	and the compositor's runtime (packages_script); in C the locales,
  *	foot's font, the scrotwmos tree (tree: the release's byol, laid
- *	out as the launcher walks it), the compositor's config and runit
- *	service for user on VT 2, dhcpcd and openntpd enabled, VT 2's
- *	getty not, and with serial (the answer's serial_console) a getty
- *	on that port at its speed.
+ *	out as the launcher walks it), the compositor's config directory
+ *	(its config is the plan's: appliance_byol_conf) and runit service
+ *	for user on VT 2, dhcpcd and openntpd enabled, VT 2's getty not,
+ *	and with serial (the answer's serial_console) a getty on that port
+ *	at its speed.
  *
  *   swmtool fill home <uid> <mnt>
  *	A world home: /etc/skel copied in, all of it uid's, the top 0700.
@@ -93,9 +94,6 @@ static const char *const	byol_base[] = {
 	"base-system", "linux7.2", "linux-base", "grub-x86_64-efi",
 	"wlroots0.20", "fontconfig", "xkeyboard-config", "openntpd", NULL
 };
-
-/* Where byol's scrotwmos tree goes: the launcher walks up to its root. */
-#define FILL_BYOL_TREE		"usr/lib/scrotwmos"
 
 static int	copy_tree(const char *, const char *, uid_t);
 
@@ -704,21 +702,12 @@ fill_root(int argc, char **argv)
 }
 
 /*
- * byol's compositor: its config, and its runit service, run as root at
- * boot: it names the user the root monitor drops the compositor to and
- * the keyboard (both words the answer checked, quoted all the same), and
- * runs it on VT 2 with its own monitor as the seat -- no logind, no
- * seatd, no getty there.  It picks its renderer (GLES, else pixman).
+ * byol's compositor's runit service, run as root at boot: it names the
+ * user the root monitor drops the compositor to and the keyboard (both
+ * words the answer checked, quoted all the same), and runs it on VT 2
+ * with its own monitor as the seat -- no logind, no seatd, no getty
+ * there.  It picks its renderer (GLES, else pixman).
  */
-static const char	byol_conf[] =
-    "# scrotwmos byol -- written by swmtool install.\n"
-    "modkey\t\t\t= Mod4\n"
-    "session_default\t\t= host\n"
-    "byol\t\t\t= 1\n"
-    "bar_enabled\t\t= 1\n"
-    "bar_font\t\t= Terminus:style=Bold:pixelsize=20\n"
-    "program[term]\t\t= foot\n"
-    "bind[term]\t\t= MOD+Shift+Return\n";
 static const char	byol_run[] =
     "exec 2>&1\n"
     "export PATH=/usr/local/bin:/usr/bin:/bin\n"
@@ -840,24 +829,17 @@ fill_byol_files(int rootfd, const char *mnt, const char *user,
 	 * The tree, its filler's -- root's, as install runs -- and no one
 	 * else's to write: the launcher refuses one others can write.
 	 */
-	if (dirs_in(rootfd, FILL_BYOL_TREE) != 0 ||
-	    under(path, sizeof(path), mnt, FILL_BYOL_TREE) != 0 ||
+	if (dirs_in(rootfd, INSTALL_BYOL_TREE) != 0 ||
+	    under(path, sizeof(path), mnt, INSTALL_BYOL_TREE) != 0 ||
 	    copy_tree(tree, path, geteuid()) != 0)
 		return (-1);
 	for (i = 0; i < sizeof(byol_links) / sizeof(byol_links[0]); i++) {
-		(void)snprintf(to, sizeof(to), "/" FILL_BYOL_TREE "/%s",
+		(void)snprintf(to, sizeof(to), "/" INSTALL_BYOL_TREE "/%s",
 		    byol_links[i][1]);
 		if (link_in(rootfd, "usr/local/bin", byol_links[i][0], to) != 0)
 			return (-1);
 	}
-	if (dirs_in(rootfd, "etc/scrotwmos") != 0 ||
-	    (d = dir_in(rootfd, "etc/scrotwmos")) < 0) {
-		warn("etc/scrotwmos in the image");
-		return (-1);
-	}
-	rc = fill_file_at(d, "swm-wl.conf", byol_conf, strlen(byol_conf), 0644);
-	(void)close(d);
-	if (rc != 0)
+	if (dirs_in(rootfd, "etc/scrotwmos") != 0)
 		return (-1);
 	if (asprintf(&run, "#!/bin/sh\nSWM_USER='%s'\nSWM_KEYBOARD='%s'\n%s",
 	    user, keyboard, byol_run) < 0) {

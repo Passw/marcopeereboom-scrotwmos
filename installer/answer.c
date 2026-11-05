@@ -711,6 +711,23 @@ static const struct field session_fields[] = {
 #define NSESSION_FIELDS	(sizeof(session_fields) / sizeof(session_fields[0]))
 #define NSESSIONS	(INSTALL_WORLDS_MAX * INSTALL_SESSIONS_MAX)
 
+/*
+ * byol's sessions: a world session's fields less its world and its GPU,
+ * named for what they are on a byol, which has no world; session[s] its
+ * kind.  answer_free frees them by session_fields, which holds them all.
+ */
+static const struct field byol_session_fields[] = {
+	{ "session",		offsetof(struct install_session, kind),		1, v_isolation },
+	{ "session_ws",		offsetof(struct install_session, ws),		1, v_ws },
+	{ "session_net",	offsetof(struct install_session, net),		0, v_menu },
+	{ "session_packages",	offsetof(struct install_session, packages),	0, v_pkgsets },
+	{ "session_apps",	offsetof(struct install_session, apps),		0, v_apps },
+	{ "session_share",	offsetof(struct install_session, share),	0, v_yesno },
+};
+
+#define NBYOL_SESSION_FIELDS \
+	(sizeof(byol_session_fields) / sizeof(byol_session_fields[0]))
+
 static const struct field *
 field_in(const struct field *tab, size_t n, const char *name)
 {
@@ -755,7 +772,9 @@ answer_valid(const char *key, const char *value)
 
 	if ((f = field_in(fields, NFIELDS, key)) == NULL &&
 	    (f = field_in(world_fields, NWORLD_FIELDS, key)) == NULL &&
-	    (f = field_in(session_fields, NSESSION_FIELDS, key)) == NULL)
+	    (f = field_in(session_fields, NSESSION_FIELDS, key)) == NULL &&
+	    (f = field_in(byol_session_fields, NBYOL_SESSION_FIELDS,
+	    key)) == NULL)
 		return (0);
 	return (f->validate(value) == 0);
 }
@@ -780,7 +799,9 @@ answer_known(const char *name, void *arg, char **emsg)
 	}
 	if (field_in(fields, NFIELDS, name) == NULL &&
 	    field_in(world_fields, NWORLD_FIELDS, name) == NULL &&
-	    field_in(session_fields, NSESSION_FIELDS, name) == NULL) {
+	    field_in(session_fields, NSESSION_FIELDS, name) == NULL &&
+	    field_in(byol_session_fields, NBYOL_SESSION_FIELDS,
+	    name) == NULL) {
 		if (asprintf(emsg, "unknown key: %s", name) == -1)
 			*emsg = NULL;
 		return (-1);
@@ -796,7 +817,6 @@ answer_apply(const char *name, const char *selector, enum conf_asop op,
 	const struct field	*f;
 	char			**slot;
 	void			*w;
-	int			 sess;
 
 	if (op != CONF_ASOP_BASIC) {
 		if (asprintf(emsg, "%s: only '=' is allowed", name) == -1)
@@ -814,23 +834,34 @@ answer_apply(const char *name, const char *selector, enum conf_asop op,
 		}
 		slot = field_slot(ans, f);
 	} else {
-		/* A world key: the selector is the world's name. */
-		/* known: answer_known passed it */
-		f = field_in(world_fields, NWORLD_FIELDS, name);
-		if ((sess = f == NULL))		/* a session's: its name */
-			f = field_in(session_fields, NSESSION_FIELDS, name);
+		/*
+		 * A world's key, a world session's or a byol session's: the
+		 * selector is its name (answer_known passed the key).
+		 */
 		if (selector == NULL || v_world_name(selector) != 0) {
 			if (asprintf(emsg, "%s: needs a name, "
 			    "%s[name]", name, name) == -1)
 				*emsg = NULL;
 			return (-1);
 		}
-		if ((w = sess ? named_get(ans->vm, sizeof(ans->vm[0]),
-		    &ans->nvm, NSESSIONS, selector) : named_get(ans->world,
-		    sizeof(ans->world[0]), &ans->nworld, INSTALL_WORLDS_MAX,
-		    selector)) == NULL) {
-			if (asprintf(emsg, "more than %d worlds, or %d "
-			    "sessions", INSTALL_WORLDS_MAX, NSESSIONS) == -1)
+		if ((f = field_in(world_fields, NWORLD_FIELDS, name)) != NULL)
+			w = named_get(ans->world, sizeof(ans->world[0]),
+			    &ans->nworld, INSTALL_WORLDS_MAX, selector);
+		else if ((f = field_in(session_fields, NSESSION_FIELDS,
+		    name)) != NULL)
+			w = named_get(ans->vm, sizeof(ans->vm[0]), &ans->nvm,
+			    NSESSIONS, selector);
+		else {
+			f = field_in(byol_session_fields, NBYOL_SESSION_FIELDS,
+			    name);
+			w = named_get(ans->session, sizeof(ans->session[0]),
+			    &ans->nsession, INSTALL_BYOL_SESSIONS_MAX,
+			    selector);
+		}
+		if (w == NULL) {
+			if (asprintf(emsg, "more than %d worlds, %d world "
+			    "sessions or %d byol sessions", INSTALL_WORLDS_MAX,
+			    NSESSIONS, INSTALL_BYOL_SESSIONS_MAX) == -1)
 				*emsg = NULL;
 			return (-1);
 		}
@@ -1015,6 +1046,51 @@ answer_sessions(const char *path, struct install_answer *ans, int dhcp)
 }
 
 /*
+ * byol's sessions: workspaces of their own and one left to the host; the
+ * network on the menu (none alone with no network); a root of the sets
+ * asked, shell when not, never a rescue root: byol is its own rescue.
+ */
+static int
+answer_byol_sessions(const char *path, struct install_answer *ans, int dhcp)
+{
+	struct install_session	*s;
+	unsigned int		 used = 0, m;
+
+	for (s = ans->session; s < ans->session + ans->nsession; s++) {
+		if (s->kind == NULL || s->ws == NULL) {
+			warnx("%s: session %s: missing session[%s] or "
+			    "session_ws[%s]", path, s->name, s->name, s->name);
+			return (-1);
+		}
+		m = answer_ws(s->ws);
+		if ((used & m) != 0 ||
+		    (used | m) == (1U << INSTALL_WS_MAX) - 1) {
+			warnx("%s: session %s: its workspaces are its own, and "
+			    "the host keeps one", path, s->name);
+			return (-1);
+		}
+		used |= m;
+		if (s->net != NULL && !on_menu(dhcp ? net_menu : net_none,
+		    s->net)) {
+			warnx("%s: session %s: session_net = %s: not on the "
+			    "menu%s", path, s->name, s->net, dhcp ? "" :
+			    " (no network)");
+			return (-1);
+		}
+		answer_default(&s->net, dhcp ? "guest" : "none");
+		answer_default(&s->packages, "shell");
+		if (answer_has_set(s->packages, "rescue")) {
+			warnx("%s: session %s: the rescue set is byol's own "
+			    "root's", path, s->name);
+			return (-1);
+		}
+		answer_default(&s->apps, "");
+		answer_default(&s->share, "no");
+	}
+	return (0);
+}
+
+/*
  * The worlds, whole: each world's shape; one A/B world at least, one
  * rescue and one decoy at most; no username in two slots -- the username
  * is what picks the world at the boot prompt.  -1 with the reason on
@@ -1162,8 +1238,8 @@ answer_parse(const char *path, struct install_answer *ans)
 	}
 
 	/*
-	 * Worlds are the dom0's, at least one; byol is one OS.  Package sets:
-	 * per world on dom0, one list on byol.
+	 * Worlds are the dom0's, at least one; byol is one OS, its sessions
+	 * session[] keys.  Package sets: per world on dom0, one list on byol.
 	 */
 	if (!dom0 && ans->nworld > 0) {
 		warnx("%s: byol takes no worlds: world %s", path,
@@ -1172,8 +1248,15 @@ answer_parse(const char *path, struct install_answer *ans)
 		return (-1);
 	}
 	if (!dom0 && ans->nvm > 0) {
-		warnx("%s: byol takes no sessions: session %s", path,
-		    ans->vm[0].name);
+		warnx("%s: byol takes no world sessions: session %s; byol's "
+		    "is session[%s]", path, ans->vm[0].name, ans->vm[0].name);
+		answer_free(ans);
+		return (-1);
+	}
+	if (dom0 && ans->nsession > 0) {
+		warnx("%s: a dom0 takes no byol sessions: session %s; a "
+		    "world's is world_session[%s]", path, ans->session[0].name,
+		    ans->session[0].name);
 		answer_free(ans);
 		return (-1);
 	}
@@ -1202,7 +1285,9 @@ answer_parse(const char *path, struct install_answer *ans)
 		return (-1);
 	}
 	if (answer_network(path, ans) != 0 ||
-	    (dom0 && answer_worlds(path, ans) != 0)) {
+	    (dom0 && answer_worlds(path, ans) != 0) ||
+	    (!dom0 && answer_byol_sessions(path, ans,
+	    strcmp(ans->network, "dhcp") == 0) != 0)) {
 		answer_free(ans);
 		return (-1);
 	}
@@ -1278,6 +1363,11 @@ answer_free(struct install_answer *ans)
 		free(ans->vm[i].name);
 		for (j = 0; j < NSESSION_FIELDS; j++)
 			free(*field_slot(&ans->vm[i], &session_fields[j]));
+	}
+	for (i = 0; i < ans->nsession; i++) {
+		free(ans->session[i].name);
+		for (j = 0; j < NSESSION_FIELDS; j++)
+			free(*field_slot(&ans->session[i], &session_fields[j]));
 	}
 	memset(ans, 0, sizeof(*ans));
 }

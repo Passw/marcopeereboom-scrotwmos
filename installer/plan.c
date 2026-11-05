@@ -24,12 +24,14 @@
  * is pure and touches no disk; only plan_execute (elsewhere) runs it.
  */
 
-#include "installer/install.h"
+#include "installer/appliance.h"	/* APPLIANCE_SESSION_UID, _SHARE_GID */
+#include "lib/libsession/session.h"	/* SESSION_ROOTS_ROOT, _SHARE_ROOT */
 
 #include <sys/mman.h>
 
 #include <ctype.h>
 #include <err.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -128,6 +130,112 @@ step_mark_secret(struct plan *p)
 		(void)mlock(s->input, strlen(s->input) + 1);	/* best effort */
 }
 
+void
+plan_byol_paths(const struct install_session *s, char *root, char *home,
+    size_t cap)
+{
+	if (strcmp(s->kind, "vm") == 0) {
+		(void)snprintf(root, cap, INSTALL_BYOL_DATA "/vm/%s.img",
+		    s->name);
+		home[0] = '\0';
+	} else {
+		(void)snprintf(root, cap, SESSION_ROOTS_ROOT "/%s", s->name);
+		(void)snprintf(home, cap, INSTALL_BYOL_DATA "/home/%s",
+		    s->name);
+	}
+}
+
+/*
+ * byol's sessions laid under target, as a dom0's world session is
+ * (appliance_worlds): each root filled by swmtool fill root from repo and
+ * own, the worlds' repo, which brings the agent -- a container's a
+ * directory, a VM's an xfs on a thin disk file, filled mounted at
+ * target/mnt, then given to its uid, which opens it; a container's home
+ * from skel; the share when a session is in it.  uid by place, as a
+ * world's sessions are.
+ */
+static void
+plan_byol_sessions(const struct install_answer *ans, const char *target,
+    const char *tool, const char *own, const char *kernels, struct plan *p)
+{
+	const struct install_session	*s;
+	char				 root[PATH_MAX], home[PATH_MAX];
+	char				*at, *hat, *mnt, *vms, *uid, *ugid;
+	char				*desc, *share;
+	size_t				 i;
+	int				 vm, shared = 0;
+
+	mnt = xasprintf("%s/mnt", target);
+	vms = xasprintf("%s" INSTALL_BYOL_DATA "/vm", target);
+	for (i = 0; i < ans->nsession; i++) {
+		s = &ans->session[i];
+		vm = strcmp(s->kind, "vm") == 0;
+		plan_byol_paths(s, root, home, sizeof(root));
+		at = xasprintf("%s%s", target, root);
+		uid = xasprintf("%d", APPLIANCE_SESSION_UID + (int)i);
+		ugid = xasprintf("%s:%s", uid, uid);
+		desc = xasprintf("make %s's %s", s->name, vm ? "disk (thin)" :
+		    "root");
+		if (vm) {
+			step_cmd(p, "make the VM disks' directory", NULL,
+			    "mkdir", "-p", vms, (char *)NULL);
+			step_cmd(p, desc, NULL, "truncate", "-s",
+			    INSTALL_BYOL_DISK, at, (char *)NULL);
+			step_cmd(p, "format it (xfs)", NULL, "mkfs.xfs", "-q",
+			    at, (char *)NULL);
+			step_cmd(p, "make the mount point", NULL, "mkdir", "-p",
+			    mnt, (char *)NULL);
+			step_cmd(p, "mount it", NULL, "mount", "-o", "loop", at,
+			    mnt, (char *)NULL);
+		} else
+			step_cmd(p, desc, NULL, "mkdir", "-p", at, (char *)NULL);
+		free(desc);
+		desc = xasprintf("fill %s's root (swmtool fill root)", s->name);
+		step_cmd(p, desc, NULL, tool, "fill", "root", ans->repo, own,
+		    kernels, s->name, s->packages, s->apps, vm ? "nohome" :
+		    "home", vm ? mnt : at, (char *)NULL);
+		free(desc);
+		if (vm) {
+			step_cmd(p, "unmount it", NULL, "umount", mnt,
+			    (char *)NULL);
+			p->step[p->n - 1].retries = 10;
+			desc = xasprintf("give %s's disk to its uid", s->name);
+			step_cmd(p, desc, NULL, "chown", ugid, at, (char *)NULL);
+			free(desc);
+			step_cmd(p, "and to it alone", NULL, "chmod", "0600", at,
+			    (char *)NULL);
+		} else {
+			hat = xasprintf("%s%s", target, home);
+			desc = xasprintf("make %s's home", s->name);
+			step_cmd(p, desc, NULL, "mkdir", "-p", hat,
+			    (char *)NULL);
+			free(desc);
+			desc = xasprintf("fill %s's home (swmtool fill home)",
+			    s->name);
+			step_cmd(p, desc, NULL, tool, "fill", "home", uid, hat,
+			    (char *)NULL);
+			free(desc);
+			free(hat);
+		}
+		shared |= strcmp(s->share, "yes") == 0;
+		free(at);
+		free(uid);
+		free(ugid);
+	}
+	if (shared) {
+		share = xasprintf("%s" SESSION_SHARE_ROOT, target);
+		uid = xasprintf("%d", APPLIANCE_SHARE_GID);
+		step_cmd(p, "make the share", NULL, "mkdir", "-p", share,
+		    (char *)NULL);
+		step_cmd(p, "fill the share (swmtool fill share)", NULL, tool,
+		    "fill", "share", uid, share, (char *)NULL);
+		free(share);
+		free(uid);
+	}
+	free(mnt);
+	free(vms);
+}
+
 char *
 part_name(const char *disk, int n)
 {
@@ -139,9 +247,12 @@ part_name(const char *disk, int n)
 
 int
 plan_compute(const struct install_answer *ans, const char *disk,
-    const char *target, const char *tool, const char *tree,
+    const char *target, const char *tool, const char *rel, const char *conf,
     const char *passphrase, const char *luks_uuid, struct plan *p)
 {
+	char		*tree = xasprintf("%s/" APPLIANCE_BYOL_NAME, rel);
+	char		*own = xasprintf("%s/" APPLIANCE_REPO_NAME, rel);
+	char		*kernels = xasprintf("%s/" APPLIANCE_KERNELS_NAME, rel);
 	char		*esp = part_name(disk, 1);
 	char		*root = part_name(disk, 2);
 	char		*efidir = xasprintf("%s/boot/efi", target);
@@ -297,6 +408,10 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	step_cmd(p, "fill the root (swmtool fill byol)", NULL,
 	    tool, "fill", "byol", ans->repo, ans->packages, ans->user,
 	    ans->keyboard, tree, target, ans->serial_console, (char *)NULL);
+	step_write(p, "write the compositor's config, its sessions'",
+	    xasprintf("%s/etc/scrotwmos/swm-wl.conf", target), xstrdup(conf),
+	    0644);
+	plan_byol_sessions(ans, target, tool, own, kernels, p);
 
 	/* The chroot needs the kernel interfaces bound in. */
 	step_cmd(p, "bind /dev into the target", NULL,
@@ -472,6 +587,9 @@ plan_compute(const struct install_answer *ans, const char *disk,
 		p->step[p->n - 1].retries = 10;
 	}
 
+	free(tree);
+	free(own);
+	free(kernels);
 	free(esp);
 	free(root);
 	free(mapname);

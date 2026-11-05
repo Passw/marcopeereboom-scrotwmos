@@ -51,6 +51,8 @@
  * (APPLIANCE_REPO_DIR, under APPLIANCE_TOOL_DIR's parent).
  */
 #define APPLIANCE_REPO_NAME	"repo"
+/* byol's scrotwmos tree in the release (mk-byol-tree.sh). */
+#define APPLIANCE_BYOL_NAME	"byol"
 #define APPLIANCE_REPO		"../release/" APPLIANCE_REPO_NAME
 #define APPLIANCE_REPO_DIR	"usr/local/release"
 /*
@@ -344,17 +346,26 @@ int	cmd_session(int argc, char **argv);
 int	cmd_world(int argc, char **argv);
 
 /*
- * A session's lines in a slot's dom0.conf, the install's and rescue's: its
- * isolation, root image, uid (APPLIANCE_SESSION_UID + u, u its place in
- * its world), slot's color c, its network (none for NULL: rescue's, the
- * dom0's, the monitor pins), a VM's daemon, and its share line when
- * share; then a container's own (its agent, language, process limit,
- * home, the resolver bind when resolv: rescue's).
+ * A session's lines in a slot's dom0.conf, the install's and rescue's,
+ * or in byol's swm-wl.conf: its isolation, its root (an image's label in
+ * the store; on byol a path, a container's directory or a VM's disk),
+ * uid (APPLIANCE_SESSION_UID + u, u its place in its world or byol), slot's
+ * color c, its network (none for NULL: rescue's, the dom0's, the monitor
+ * pins), a VM's daemon, and its share line when share; then a
+ * container's own (its agent, language, process limit, home -- a label,
+ * or byol's directory, bound at /home/<s> -- the resolver bind when
+ * resolv: rescue's).
  */
 void	appliance_session_lines(FILE *f, const char *s, const char *iso,
 	    const char *root, int slot, const char *net, int u, int c,
 	    int share,
 	    const char *gpu);
+/* Session s's workspace_session lines, one for each bit n - 1 of ws. */
+void	appliance_ws_lines(FILE *f, const char *s, unsigned int ws);
+/*
+ * byol's swm-wl.conf, its sessions' lines in it; malloc'd, or NULL said.
+ */
+char	*appliance_byol_conf(const struct install_answer *ans);
 /* Slot's color c, c below 1 + INSTALL_SESSIONS_MAX. */
 const char	*appliance_color(int slot, int c);
 void	appliance_container_lines(FILE *f, const char *s, const char *lang,
@@ -450,10 +461,11 @@ const uint8_t	*appliance_kernel_key(size_t *len);
 /*
  * What C lays in a byol root, rootfd mounted at mnt (swmtool fill byol):
  * the tree under /usr/lib/scrotwmos, root's, swm-wl and scrotwmctl on
- * PATH, the compositor's config and runit service for user with
- * keyboard, the swm-wl and dhcpcd services on, VT 2's getty off, and
- * with serial (the answer's serial_console, or NULL) a getty on that
- * port at its speed.  0, or -1 with the reason on stderr.
+ * PATH, the compositor's config directory (the plan writes its config)
+ * and runit service for user with keyboard, the swm-wl and dhcpcd
+ * services on, VT 2's getty off, and with serial (the answer's
+ * serial_console, or NULL) a getty on that port at its speed.  0, or -1
+ * with the reason on stderr.
  */
 int	fill_byol_files(int rootfd, const char *mnt, const char *user,
 	    const char *keyboard, const char *tree, const char *serial);

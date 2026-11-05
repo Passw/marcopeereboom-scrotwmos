@@ -1200,6 +1200,77 @@ byol_in(void *arg)
 	return (rc);
 }
 
+/*
+ * A byol with two sessions: dev-a a container on 3-4 in the share, dev-b
+ * a VM on 5 with no network.
+ */
+static const char	byol_sessions[] = "base = byol\nkeyboard = us\n"
+    "disk = /dev/sdz\ntimezone = UTC\nuser = u\n"
+    "password_hash = $6$abc$def\n"
+    "session[dev-a] = container\nsession_ws[dev-a] = 3-4\n"
+    "session_share[dev-a] = yes\n"
+    "session[dev-b] = vm\nsession_ws[dev-b] = 5\n"
+    "session_net[dev-b] = none\n";
+
+/* byol_sessions parsed into ans, and its swm-wl.conf; NULL said. */
+static char *
+byol_sessions_conf(struct install_answer *ans)
+{
+	char	p[600];
+
+	at("byol-sessions.plan", p, sizeof(p));
+	puts_to(p, byol_sessions, 0600);
+	if (answer_parse(p, ans) != 0)
+		return (NULL);
+	return (appliance_byol_conf(ans));
+}
+
+/*
+ * The byol plan's session steps, from its config to the share, run as the
+ * install runs them on target, dir/bs: each root's fill a stand-in that
+ * says where it filled (bsfill.log, and a mark in the root), the homes'
+ * and the share's swmtool fill itself.  0, or -1.
+ */
+static int
+byol_sessions_lay(const char *conf, const struct install_answer *ans)
+{
+	struct plan	 pl, sub;
+	char		 target[600], tool[600], rel[600], sh[2048];
+	size_t		 k, last;
+	int		 rc;
+
+	at("bs", target, sizeof(target));
+	at("bsfill", tool, sizeof(tool));
+	at("rel", rel, sizeof(rel));
+	(void)snprintf(sh, sizeof(sh), "#!/bin/sh\n"
+	    "if [ \"$2\" = root ]; then\n"
+	    "\techo \"$6 $9 ${10}\" >> '%s/bsfill.log'\n"
+	    "\techo \"$6\" > \"${10}/filled\"\n"
+	    "\texit 0\n"
+	    "fi\n"
+	    "exec '%s/swmtool-test' \"$@\"\n", dir, bindir);
+	puts_to(tool, sh, 0755);
+	(void)snprintf(sh, sizeof(sh), "%s/etc/scrotwmos", target);
+	if (mkdirs(sh, 0755) != 0 || plan_compute(ans, "/dev/sdz", target,
+	    tool, rel, conf, NULL, NULL, &pl) != 0)
+		return (-1);
+	for (k = 0; k < pl.n && strcmp(pl.step[k].desc, "write the "
+	    "compositor's config, its sessions'") != 0; k++)
+		;
+	for (last = k; last < pl.n && strcmp(pl.step[last].desc, "fill the "
+	    "share (swmtool fill share)") != 0; last++)
+		;
+	if (last == pl.n) {
+		plan_free(&pl);
+		return (-1);
+	}
+	sub.step = pl.step + k;
+	sub.n = last - k + 1;
+	rc = plan_execute(&sub);
+	plan_free(&pl);
+	return (rc);
+}
+
 /* dir/<log>, printed, for a failure's reader. */
 static void
 show_log(const char *log)
@@ -9614,7 +9685,7 @@ main(int argc, char **argv)
 		FAILM("a link was followed");
 
 #define BYOL_HEAD	"#!/bin/sh\nSWM_USER='marco'\nSWM_KEYBOARD='de'\n"
-	TEST("byol's root: the tree, PATH, its config, services, the getty");
+	TEST("byol's root: the tree, PATH, its config dir, services, getty");
 	{
 		static const char *const	tree[] = {
 		    "bt/build/bin/swm-wl/swm-wl",
@@ -9670,11 +9741,9 @@ main(int argc, char **argv)
 		ok = ok && strcmp(q,
 		    "/usr/lib/scrotwmos/build/static/swmtool") == 0 &&
 		    is("fb/usr/lib/scrotwmos/build/static/swmtool", S_IFREG);
-		at("fb/etc/scrotwmos/swm-wl.conf", p, sizeof(p));
-		got = ok ? slurp(p, &glen) : NULL;
-		ok = got != NULL && strstr((char *)got,
-		    "session_default\t\t= host\nbyol\t\t\t= 1\n") != NULL;
-		free(got);
+		/* Its config is the plan's (appliance_byol_conf): its dir. */
+		ok = ok && is("fb/etc/scrotwmos", S_IFDIR) &&
+		    absent("fb/etc/scrotwmos/swm-wl.conf");
 		at("fb/etc/sv/swm-wl/run", p, sizeof(p));
 		got = ok ? slurp(p, &glen) : NULL;
 		ok = got != NULL && strncmp((char *)got, BYOL_HEAD,
@@ -9774,6 +9843,80 @@ main(int argc, char **argv)
 	else
 		FAILM("a link was followed");
 #undef BYOL_HEAD
+
+	TEST("byol's config: each session's lines at byol's paths, the share");
+	{
+		static const char *const	want[] = {
+		    "session_default\t\t= host\nbyol\t\t\t= 1\n",
+		    "session_isolation[dev-a]\t= container\n",
+		    "session_rootfs[dev-a]\t= /srv/dev-a\n",
+		    "session_uid[dev-a]\t= 500001\n",
+		    "session_net[dev-a]\t= guest\n",
+		    "session_daemon[dev-a]\t= " SESSION_AGENT_PATH "\n",
+		    "session_mount[dev-a]\t= /var/lib/scrotwmos/home/dev-a "
+		    "/home/dev-a rw\n",
+		    "session_env[dev-a]\t= HOME=/home/dev-a\n",
+		    "session_env[dev-a]\t= LANG=C.UTF-8\n",
+		    "session_pids_max[dev-a]\t= 8192\n",
+		    "session_share[dev-a]\t= 1\n",
+		    "workspace_session[3]\t= dev-a\n",
+		    "workspace_session[4]\t= dev-a\n",
+		    "session_isolation[dev-b]\t= vm\n",
+		    "session_disk[dev-b]\t= /var/lib/scrotwmos/vm/dev-b.img\n",
+		    "session_uid[dev-b]\t= 500002\n",
+		    "session_net[dev-b]\t= none\n",
+		    "session_daemon[dev-b]\t= "
+		    "/usr/lib/scrotwmos/build/vmm/swm-vmm\n",
+		    "workspace_session[5]\t= dev-b\n",
+		    "share_dir\t\t= /share\n", "share_gid\t\t= 510000\n" };
+		static const char *const	never[] = { "session_image",
+		    "session_home", "session_share[dev-b]", "dev-b.img /home",
+		    "workspace_session[1]", "workspace_session[2]" };
+		struct install_answer	 ans;
+		char			*bconf, line[1400];
+
+		ok = (bconf = byol_sessions_conf(&ans)) != NULL;
+		for (i = 0; ok && i < sizeof(want) / sizeof(want[0]); i++)
+			if (count_of(bconf, want[i]) != 1) {
+				(void)snprintf(buf, sizeof(buf), "not once: %s",
+				    want[i]);
+				ok = 0;
+			}
+		for (i = 0; ok && i < sizeof(never) / sizeof(never[0]); i++)
+			if (strstr(bconf, never[i]) != NULL) {
+				(void)snprintf(buf, sizeof(buf), "there: %s",
+				    never[i]);
+				ok = 0;
+			}
+		/* Each its own color, A's first two. */
+		if (ok) {
+			(void)snprintf(line, sizeof(line), "session_color[dev-a]"
+			    "\t= %s\nsession_net[dev-a]", appliance_color(0, 0));
+			ok = strstr(bconf, line) != NULL;
+			(void)snprintf(line, sizeof(line), "session_color[dev-b]"
+			    "\t= %s\n", appliance_color(0, 1));
+			ok = ok && strstr(bconf, line) != NULL;
+			if (!ok)
+				(void)snprintf(buf, sizeof(buf), "the colors");
+		}
+		if (ok) {
+			at("byol-sessions.conf", p, sizeof(p));
+			puts_to(p, bconf, 0600);
+			(void)snprintf(line, sizeof(line),
+			    "'%s/conf_check' '%s' 2>&1", bindir, p);
+			ok = system(line) == 0;
+			(void)snprintf(buf, sizeof(buf),
+			    "conf_check refused it");
+		}
+		if (bconf != NULL) {
+			free(bconf);
+			answer_free(&ans);
+		}
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM(buf);
 
 	/* ---- the boot update: upgrade_boot on an ESP directory ---- */
 	{
@@ -10985,6 +11128,73 @@ main(int argc, char **argv)
 			else
 				FAILM("taken, or root not first");
 		}
+	}
+
+	TEST("byol's sessions laid down: roots, disk, homes, share, config");
+	if (geteuid() != 0)
+		SKIPM("needs root (loop, chown, mounts)");
+	else {
+		struct install_answer	 ans;
+		struct stat		 sb;
+		char			*bconf, mnt[1400];
+		uint8_t			*got;
+		size_t			 glen;
+
+		ok = (bconf = byol_sessions_conf(&ans)) != NULL &&
+		    byol_sessions_lay(bconf, &ans) == 0;
+		(void)snprintf(buf, sizeof(buf), "the steps failed");
+		/* The config, the plan's. */
+		at("bs/etc/scrotwmos/swm-wl.conf", p, sizeof(p));
+		got = ok ? slurp(p, &glen) : NULL;
+		ok = got != NULL && strcmp((char *)got, bconf) == 0;
+		free(got);
+		/* Each root filled where it lives, a container's with home. */
+		at("bsfill.log", p, sizeof(p));
+		got = ok ? slurp(p, &glen) : NULL;
+		at("bs", q, sizeof(q));
+		(void)snprintf(mnt, sizeof(mnt), "dev-a home %s/srv/dev-a\n"
+		    "dev-b nohome %s/mnt\n", q, q);
+		ok = got != NULL && strcmp((char *)got, mnt) == 0 &&
+		    is("bs/srv/dev-a/filled", S_IFREG);
+		free(got);
+		/* dev-a's home, its uid's alone, from skel. */
+		at("bs/var/lib/scrotwmos/home/dev-a", p, sizeof(p));
+		ok = ok && stat(p, &sb) == 0 && sb.st_uid == 500001 &&
+		    sb.st_gid == 500001 && (sb.st_mode & 07777) == 0700 &&
+		    is("bs/var/lib/scrotwmos/home/dev-a/.bashrc", S_IFREG);
+		/*
+		 * dev-b's disk: thin, its uid's alone, an xfs its fill wrote
+		 * into while mounted, unmounted after.
+		 */
+		at("bs/var/lib/scrotwmos/vm/dev-b.img", p, sizeof(p));
+		ok = ok && stat(p, &sb) == 0 && sb.st_uid == 500002 &&
+		    (sb.st_mode & 07777) == 0600 &&
+		    sb.st_size == 32LL * (1LL << 30) &&
+		    sb.st_blocks * 512 < sb.st_size / 8 &&
+		    absent("bs/mnt/filled");
+		at("bsmnt", mnt, sizeof(mnt));
+		(void)mkdir(mnt, 0755);
+		if (ok) {
+			char	line[8192];
+
+			(void)snprintf(line, sizeof(line), "mount -o loop,ro "
+			    "'%s' '%s' && grep -qx dev-b '%s/filled'; rc=$?; "
+			    "umount '%s'; exit $rc", p, mnt, mnt, mnt);
+			ok = system(line) == 0;
+		}
+		/* The share: root's, the group's, setgid and sticky. */
+		at("bs/share", p, sizeof(p));
+		ok = ok && stat(p, &sb) == 0 && sb.st_uid == 0 &&
+		    sb.st_gid == APPLIANCE_SHARE_GID &&
+		    (sb.st_mode & 07777) == 03770;
+		if (bconf != NULL) {
+			free(bconf);
+			answer_free(&ans);
+		}
+		if (ok)
+			PASS();
+		else
+			FAILM(buf);
 	}
 
 	/*

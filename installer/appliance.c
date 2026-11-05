@@ -287,26 +287,42 @@ appliance_color(int slot, int c)
 }
 
 /*
+ * A VM's daemon: the dom0's, or byol's in its tree (not a link: the
+ * launcher's exec gate refuses one).
+ */
+#define APPLIANCE_VMM		"/usr/local/bin/swm-vmm"
+#define BYOL_VMM		"/" INSTALL_BYOL_TREE "/build/vmm/swm-vmm"
+
+/*
  * Session s's lines, u its place in its world: its uid past the world's
- * (the monitor refuses two on one), slot's color c.  An image VM boots the
- * signed guest-std blob, found and verified by the launcher.
+ * (the monitor refuses two on one), slot's color c.  root is an image's
+ * label in the store, the appliance's, or byol's path: a container's
+ * directory or a VM's disk.  A VM boots the signed guest-std blob, found
+ * and verified by the launcher.
  */
 void
 appliance_session_lines(FILE *f, const char *s, const char *iso,
     const char *root, int slot, const char *net, int u, int c, int share,
     const char *gpu)
 {
+	int	vm = strcmp(iso, "vm") == 0, byol = root[0] == '/';
+
+	fprintf(f, "session_isolation[%s]\t= %s\n", s, iso);
+	if (!byol)
+		fprintf(f, "session_image[%s]\t= " SESSION_IMAGE_ROOT "/%s\n",
+		    s, root);
+	else
+		fprintf(f, "session_%s[%s]\t= %s\n", vm ? "disk" : "rootfs", s,
+		    root);
 	fprintf(f,
-	    "session_isolation[%s]\t= %s\n"
-	    "session_image[%s]\t= " SESSION_IMAGE_ROOT "/%s\n"
 	    "session_uid[%s]\t= %d\n"
 	    "session_color[%s]\t= %s\n",
-	    s, iso, s, root, s, APPLIANCE_SESSION_UID + u, s,
-	    session_colors[slot][c]);
+	    s, APPLIANCE_SESSION_UID + u, s, session_colors[slot][c]);
 	if (net != NULL)
 		fprintf(f, "session_net[%s]\t= %s\n", s, net);
-	if (strcmp(iso, "vm") == 0)
-		fprintf(f, "session_daemon[%s]\t= /usr/local/bin/swm-vmm\n", s);
+	if (vm)
+		fprintf(f, "session_daemon[%s]\t= %s\n", s, byol ? BYOL_VMM :
+		    APPLIANCE_VMM);
 	if (share)
 		appliance_share_lines(f, s);
 	if (gpu != NULL && strcmp(gpu, "none") != 0)
@@ -321,19 +337,35 @@ appliance_container_lines(FILE *f, const char *s, const char *lang,
 	 * The container's language and process limit; rescue, on the
 	 * dom0's network, reads the resolver file the dom0's DHCP client
 	 * writes, bound read-only.  Its home is read-write at
-	 * /home/<session>.
+	 * /home/<session>: an image in the store (its label), or byol's
+	 * directory (a path), bound there.
 	 */
 	fprintf(f,
 	    "session_daemon[%s]\t= " SESSION_AGENT_PATH "\n"
 	    "session_env[%s]\t= TERM=foot\n"
 	    "session_env[%s]\t= LANG=%s\n"
 	    "session_pids_max[%s]\t= %s\n"
-	    "session_mem_max[%s]\t= 4G\n"
-	    "session_home[%s]\t= " SESSION_IMAGE_ROOT "/%s\n",
-	    s, s, s, lang, s, pids, s, s, home);
+	    "session_mem_max[%s]\t= 4G\n",
+	    s, s, s, lang, s, pids, s);
+	if (home[0] != '/')
+		fprintf(f, "session_home[%s]\t= " SESSION_IMAGE_ROOT "/%s\n",
+		    s, home);
+	else
+		fprintf(f, "session_mount[%s]\t= %s /home/%s rw\n"
+		    "session_env[%s]\t= HOME=/home/%s\n", s, home, s, s, s);
 	if (resolv)
 		fprintf(f, "session_mount[%s]\t= " SESSION_RESOLV_PATH " "
 		    SESSION_RESOLV_PATH " ro\n", s);
+}
+
+void
+appliance_ws_lines(FILE *f, const char *s, unsigned int ws)
+{
+	unsigned int	n;
+
+	for (n = 1; n <= INSTALL_WS_MAX; n++)
+		if (ws & 1U << (n - 1))
+			fprintf(f, "workspace_session[%u]\t= %s\n", n, s);
 }
 
 void
@@ -360,7 +392,7 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
     char *const *vms, char *const *shome)
 {
 	char	*buf = NULL;
-	size_t	 len = 0, i, k = 0, n;
+	size_t	 len = 0, i, k = 0;
 	FILE	*f;
 	int	 container = strcmp(w->isolation, "container") == 0, share;
 	int	 rescue;
@@ -497,10 +529,76 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 		if (strcmp(ans->vm[i].kind, "container") == 0)
 			appliance_container_lines(f, ans->vm[i].name, w->lang,
 			    w->pids_max, shome[k - 1], 0);
-		for (n = 1; n <= INSTALL_WS_MAX; n++)
-			if (answer_ws(ans->vm[i].ws) & 1U << (n - 1))
-				fprintf(f, "workspace_session[%zu]\t= %s\n", n,
-				    ans->vm[i].name);
+		appliance_ws_lines(f, ans->vm[i].name, answer_ws(ans->vm[i].ws));
+	}
+	if (share)
+		appliance_share_lines(f, NULL);
+	if (fclose(f) != 0) {
+		warn("fclose");
+		free(buf);
+		return (NULL);
+	}
+	return (buf);
+}
+
+/* Each byol session a color of its own, the slots' in turn. */
+_Static_assert(2 * (1 + INSTALL_SESSIONS_MAX) >= INSTALL_BYOL_SESSIONS_MAX,
+    "a color for each byol session");
+
+/* A container menu's default, as world_shape gives a world it. */
+static const char *
+menu_def(const char *key)
+{
+	const struct world_menu	*m;
+	size_t			 i;
+
+	for (i = 0; (m = world_menu(i)) != NULL; i++)
+		if (!m->vm && strcmp(m->key, key) == 0)
+			break;
+	return (m->def);
+}
+
+/*
+ * byol's swm-wl.conf: the host the default session, byol set (a container
+ * no net VM routes shares the host's network), and each session as a
+ * world's is (appliance_session_lines), at its path
+ * (doc/design-byol-sessions.md): its uid by its place, a container's
+ * language and process limit its menus' defaults.  NULL on failure.
+ */
+char *
+appliance_byol_conf(const struct install_answer *ans)
+{
+	const struct install_session	*s;
+	char				*buf = NULL, root[PATH_MAX];
+	char				 home[PATH_MAX];
+	size_t				 len = 0, i;
+	FILE				*f;
+	int				 share = 0, n = 1 + INSTALL_SESSIONS_MAX;
+
+	if ((f = open_memstream(&buf, &len)) == NULL) {
+		warn("open_memstream");
+		return (NULL);
+	}
+	fputs("# scrotwmos byol -- written by swmtool install.\n"
+	    "modkey\t\t\t= Mod4\n"
+	    "session_default\t\t= host\n"
+	    "byol\t\t\t= 1\n"
+	    "bar_enabled\t\t= 1\n"
+	    "bar_font\t\t= Terminus:style=Bold:pixelsize=20\n"
+	    "program[term]\t\t= foot\n"
+	    "bind[term]\t\t= MOD+Shift+Return\n", f);
+	for (i = 0; i < ans->nsession; i++) {
+		s = &ans->session[i];
+		plan_byol_paths(s, root, home, sizeof(root));
+		appliance_session_lines(f, s->name, s->kind, root, (int)i / n,
+		    s->net, (int)i, (int)i % n, strcmp(s->share, "yes") == 0,
+		    NULL);
+		if (strcmp(s->kind, "container") == 0)
+			appliance_container_lines(f, s->name,
+			    menu_def("world_lang"), menu_def("world_pids_max"),
+			    home, 0);
+		appliance_ws_lines(f, s->name, answer_ws(s->ws));
+		share |= strcmp(s->share, "yes") == 0;
 	}
 	if (share)
 		appliance_share_lines(f, NULL);

@@ -326,8 +326,9 @@ test_worlds(void)
 	    "byol takes no worlds: world ab"),
 	    "byol: a world is refused by its name");
 	tally_check(refused_with(B "world_session_ws[dev-a] = 3-4\n",
-	    "byol takes no sessions: session dev-a"),
-	    "byol: a session is refused by its name");
+	    "byol takes no world sessions: session dev-a; byol's is "
+	    "session[dev-a]"),
+	    "byol: a world session is refused by its name");
 	tally_check(refused_with(D, "a dom0 is its worlds, one at least"),
 	    "dom0: no world is refused");
 	tally_check(refused_with(D W4 "packages = shell\n",
@@ -580,6 +581,95 @@ test_world_sessions(void)
 #undef ST
 }
 
+/*
+ * byol's sessions (session[<s>]): a container or a VM each, workspaces of
+ * their own and one left to the host, a network from the menu, shell by
+ * default and never rescue; none on a dom0.
+ */
+static void
+test_byol_sessions(void)
+{
+	struct install_answer	ans;
+	char			many[2048];
+	size_t			off;
+	int			i;
+
+#define B	"base = byol\n" D "user = u\npassword_hash = $6$abc$def\n"
+#define CA	"session[dev-a] = container\nsession_ws[dev-a] = 3-4\n"
+#define VB	"session[dev-b] = vm\nsession_ws[dev-b] = 5,7\n"
+#define ST	"network = static\naddress = 192.168.1.20/24\n" \
+		"gateway = 192.168.1.1\ndns = 192.168.1.1\n"
+	tally_check(parse(B CA VB "session_net[dev-b] = none\n"
+	    "session_packages[dev-b] = shell,go-development\n"
+	    "session_apps[dev-b] = htop\nsession_share[dev-b] = yes\n",
+	    &ans) == 0 && ans.nsession == 2 && ans.nvm == 0 &&
+	    ans.nworld == 0 &&
+	    streq(ans.session[0].name, "dev-a") &&
+	    streq(ans.session[0].kind, "container") &&
+	    streq(ans.session[0].ws, "3-4") &&
+	    streq(ans.session[0].net, "guest") &&
+	    streq(ans.session[0].packages, "shell") &&
+	    streq(ans.session[0].apps, "") &&
+	    streq(ans.session[0].share, "no") &&
+	    streq(ans.session[1].kind, "vm") &&
+	    streq(ans.session[1].net, "none") &&
+	    streq(ans.session[1].packages, "shell,go-development") &&
+	    streq(ans.session[1].apps, "htop") &&
+	    streq(ans.session[1].share, "yes") &&
+	    ans.session[1].world == NULL && ans.session[1].gpu == NULL,
+	    "byol: a container and a VM, each field, the defaults");
+	answer_free(&ans);
+	tally_check(!parses(B "session_ws[dev-a] = 3\n") &&
+	    !parses(B "session[dev-a] = container\n") &&
+	    !parses(B "session[dev-a] = jail\n" "session_ws[dev-a] = 3\n") &&
+	    !parses(B "session[host] = vm\nsession_ws[host] = 3\n") &&
+	    !parses(B "session[share] = vm\nsession_ws[share] = 3\n"),
+	    "byol: a session needs its kind and workspaces; host and share "
+	    "are no names");
+	tally_check(!parses(B CA "session[dev-b] = vm\nsession_ws[dev-b] = 4\n")
+	    && !parses(B "session[a] = vm\nsession_ws[a] = 1-10\n") &&
+	    parses(B "session[a] = vm\nsession_ws[a] = 2-10\n"),
+	    "byol: workspaces are a session's own, and the host keeps one");
+	tally_check(!parses(B CA "session_net[dev-a] = nat\n") &&
+	    !parses(B CA "session_net[dev-a] = host\n") &&
+	    !parses(B ST CA "session_net[dev-a] = guest\n") &&
+	    parses(B ST CA "session_net[dev-a] = none\n") &&
+	    parses(B CA "session_net[dev-a] = full\n"),
+	    "byol: the network from the menu, none alone with no network");
+	tally_check(parse(B ST CA, &ans) == 0 &&
+	    streq(ans.session[0].net, "none"),
+	    "byol: no network, none by default");
+	answer_free(&ans);
+	tally_check(!parses(B CA "session_packages[dev-a] = shell,rescue\n") &&
+	    !parses(B CA "session_gpu[dev-a] = graphics\n") &&
+	    !parses(B CA "session_kind[dev-a] = vm\n"),
+	    "byol: no rescue root, no held GPU, no second kind key");
+	tally_check(refused_with(D W4 CA, "a dom0 takes no byol sessions: "
+	    "session dev-a; a world's is world_session[dev-a]"),
+	    "dom0: a byol session is refused by its name");
+	off = (size_t)snprintf(many, sizeof(many), "%s", B);
+	for (i = 1; i <= INSTALL_BYOL_SESSIONS_MAX; i++)
+		off += (size_t)snprintf(many + off, sizeof(many) - off,
+		    "session[s%d] = container\nsession_ws[s%d] = %d\n", i, i,
+		    i);
+	tally_check(parse(many, &ans) == 0 &&
+	    ans.nsession == INSTALL_BYOL_SESSIONS_MAX,
+	    "byol: INSTALL_BYOL_SESSIONS_MAX sessions taken, a workspace each");
+	answer_free(&ans);
+	(void)snprintf(many + off, sizeof(many) - off,
+	    "session[s10] = vm\nsession_ws[s10] = 10\n");
+	tally_check(!parses(many), "byol: one more is refused");
+	tally_check(answer_valid("session", "vm") &&
+	    answer_valid("session_ws", "3-4") &&
+	    !answer_valid("session_share", "1") &&
+	    answer_valid("session_net", "lan"),
+	    "byol: its keys' values, as the wizard checks them");
+#undef ST
+#undef VB
+#undef CA
+#undef B
+}
+
 static void
 test_network(void)
 {
@@ -664,8 +754,8 @@ test_edges(void)
 	    "encrypt = no\n") &&
 	    !parses(D "world[ab] = ab\nworld_users[ab] = a,b\nuser = u\n") &&
 	    !parses(DW "session = container\n") && !parses(DW "gpu = yes\n"),
-	    "edges: a dom0 takes no encrypt or user; session and gpu are no "
-	    "keys");
+	    "edges: a dom0 takes no encrypt or user; session needs a name, "
+	    "gpu is no key");
 #define S	"network = static\n"
 	tally_check(!parses(DW S "address = 192.168.1.20/24\n"
 	    "gateway = 192.168.1.255\ndns = 9.9.9.9\n") &&
@@ -714,7 +804,7 @@ main(void)
 	struct install_answer	ans;
 	struct sigaction	sa;
 
-	tally_plan(125);
+	tally_plan(135);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -922,6 +1012,7 @@ main(void)
 	test_network();
 	test_world_fields();
 	test_world_sessions();
+	test_byol_sessions();
 	test_edges();
 
 	return (tally_done());

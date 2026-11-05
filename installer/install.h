@@ -103,6 +103,19 @@ struct install_session {
 	char	*gpu;		/* "none" (default) or "graphics": a VM's */
 };
 
+/*
+ * byol's sessions (doc/design-byol-sessions.md): each workspaces of its
+ * own, the host keeping one.  A container's root is SESSION_ROOTS_ROOT/<s>
+ * and its home INSTALL_BYOL_DATA/home/<s>, bound at /home/<s>; a VM's disk
+ * is INSTALL_BYOL_DATA/vm/<s>.img, INSTALL_BYOL_DISK thin; the share is
+ * SESSION_SHARE_ROOT, as a dom0's.  byol's scrotwmos tree is
+ * INSTALL_BYOL_TREE, under its root.
+ */
+#define INSTALL_BYOL_SESSIONS_MAX	(INSTALL_WS_MAX - 1)
+#define INSTALL_BYOL_DATA	"/var/lib/scrotwmos"
+#define INSTALL_BYOL_DISK	"32G"
+#define INSTALL_BYOL_TREE	"usr/lib/scrotwmos"
+
 struct install_answer {
 	char	*base;		/* "dom0" (the appliance, its worlds;
 				   default) or "byol" (Void base-system
@@ -137,6 +150,9 @@ struct install_answer {
 	size_t			nworld;
 	struct install_session	vm[INSTALL_WORLDS_MAX * INSTALL_SESSIONS_MAX];
 	size_t			nvm;
+	/* byol's sessions (session[<s>]): no world, no gpu */
+	struct install_session	session[INSTALL_BYOL_SESSIONS_MAX];
+	size_t			nsession;
 };
 
 /*
@@ -314,14 +330,24 @@ struct plan {
 /*
  * Build the ordered plan for a byol answer onto a blank disk (a /dev
  * path), assembled under the mountpoint target, its root filled by tool
- * (swmtool fill byol) with the byol tree at tree.  plan is zeroed first.
+ * (swmtool fill byol) from the release rel (its byol tree, and for the
+ * sessions' roots its worlds' repo and kernels), its compositor's config
+ * conf (appliance_byol_conf).  plan is zeroed first.
  * Returns 0; the only failure is allocation, on which it calls err(3) and
  * exits (the int return is kept for callers and a future fallible
  * variant).
  */
 int	plan_compute(const struct install_answer *ans, const char *disk,
-	    const char *target, const char *tool, const char *tree,
-	    const char *passphrase, const char *luks_uuid, struct plan *plan);
+	    const char *target, const char *tool, const char *rel,
+	    const char *conf, const char *passphrase, const char *luks_uuid,
+	    struct plan *plan);
+/*
+ * Where byol keeps session s (INSTALL_BYOL_DATA): into root, a container's
+ * directory or a VM's disk, and home, a container's ("" for a VM), each
+ * cap bytes.
+ */
+void	plan_byol_paths(const struct install_session *s, char *root,
+	    char *home, size_t cap);
 
 /*
  * The appliance's disk (a dom0 with worlds): an ESP of esp_mib, a swap

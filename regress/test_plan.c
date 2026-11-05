@@ -139,7 +139,7 @@ main(void)
 	int			 i_part, i_mkroot, i_xbps, i_grub;
 	int			 i_umount, i_user, i_fstab;
 
-	tally_plan(48);
+	tally_plan(53);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -163,8 +163,8 @@ main(void)
 
 	ans = answer_from(good);
 	tally_check(plan_compute(ans, "/dev/vda", "/mnt", "/opt/swmtool",
-	    "/rel/byol",
-	    NULL, NULL, &p) == 0, "plan_compute succeeds");
+	    "/rel", "# the config\n", NULL, NULL, &p) == 0,
+	    "plan_compute succeeds");
 
 	/* --- partition --- */
 	i_part = find_cmd(&p, "sfdisk");
@@ -206,6 +206,18 @@ main(void)
 	    "swmtool fill byol fills /mnt: repo, sets, login, keyboard, tree");
 	tally_check(find_cmd(&p, "xbps-install") < 0,
 	    "no package is installed but by the fill");
+	{
+		int	ic = find_write(&p, "/mnt/etc/scrotwmos/swm-wl.conf");
+
+		tally_check(ic == i_xbps + 1 &&
+		    strcmp(p.step[ic].content, "# the config\n") == 0 &&
+		    p.step[ic].mode == 0644,
+		    "the compositor's config, the caller's, after the fill");
+		tally_check(find_cmd(&p, "truncate") < 0 && ic + 1 < (int)p.n &&
+		    strcmp(p.step[ic + 1].argv[0], "mount") == 0 &&
+		    cmd_has(&p.step[ic + 1], "--rbind"),
+		    "no session: no session step");
+	}
 	{
 		int	ik = find_write(&p, "/etc/xbps.d/00-kernel-7.2.conf");
 
@@ -324,6 +336,73 @@ main(void)
 	plan_free(&p);
 	answer_free(ans);	/* answer_from reuses one static; free before reuse */
 
+	/*
+	 * byol's sessions: a container's root and home, a VM's thin disk
+	 * filled while mounted and given to its uid, the share; each root by
+	 * swmtool fill root from the release's repo and kernels, as a
+	 * world's, after the byol's own fill and before the chroot's binds.
+	 */
+	{
+		struct install_answer	*ans4 = answer_from(
+		    "base = byol\nkeyboard = us\ndisk = largest\n"
+		    "user = u\npassword_hash = $6$a$b\ntimezone = UTC\n"
+		    "session[dev-a] = container\nsession_ws[dev-a] = 3-4\n"
+		    "session_share[dev-a] = yes\n"
+		    "session[dev-b] = vm\nsession_ws[dev-b] = 5\n"
+		    "session_apps[dev-b] = htop\n");
+		static const char *const	want[][12] = {
+		    { "mkdir", "-p", "/mnt/srv/dev-a" },
+		    { "t", "fill", "root", INSTALL_REPO_DEFAULT, "r/repo",
+		      "r/kernels", "dev-a", "shell", "", "home",
+		      "/mnt/srv/dev-a" },
+		    { "mkdir", "-p", "/mnt/var/lib/scrotwmos/home/dev-a" },
+		    { "t", "fill", "home", "500001",
+		      "/mnt/var/lib/scrotwmos/home/dev-a" },
+		    { "mkdir", "-p", "/mnt/var/lib/scrotwmos/vm" },
+		    { "truncate", "-s", "32G",
+		      "/mnt/var/lib/scrotwmos/vm/dev-b.img" },
+		    { "mkfs.xfs", "-q", "/mnt/var/lib/scrotwmos/vm/dev-b.img" },
+		    { "mkdir", "-p", "/mnt/mnt" },
+		    { "mount", "-o", "loop",
+		      "/mnt/var/lib/scrotwmos/vm/dev-b.img", "/mnt/mnt" },
+		    { "t", "fill", "root", INSTALL_REPO_DEFAULT, "r/repo",
+		      "r/kernels", "dev-b", "shell", "htop", "nohome",
+		      "/mnt/mnt" },
+		    { "umount", "/mnt/mnt" },
+		    { "chown", "500002:500002",
+		      "/mnt/var/lib/scrotwmos/vm/dev-b.img" },
+		    { "chmod", "0600", "/mnt/var/lib/scrotwmos/vm/dev-b.img" },
+		    { "mkdir", "-p", "/mnt/share" },
+		    { "t", "fill", "share", "510000", "/mnt/share" } };
+		struct plan		 sp;
+		size_t			 k, j, at;
+		int			 same = 1;
+
+		tally_check(plan_compute(ans4, "/dev/vda", "/mnt", "t", "r",
+		    "c", NULL, NULL, &sp) == 0,
+		    "plan_compute succeeds with sessions");
+		at = (size_t)find_write(&sp, "/etc/scrotwmos/swm-wl.conf") + 1;
+		for (k = 0; same && k < sizeof(want) / sizeof(want[0]); k++) {
+			const struct step	*st = &sp.step[at + k];
+
+			same = at + k < sp.n && st->kind == STEP_CMD;
+			for (j = 0; same && want[k][j] != NULL; j++)
+				same = st->argv[j] != NULL &&
+				    strcmp(st->argv[j], want[k][j]) == 0;
+			same = same && st->argv[j] == NULL;
+		}
+		tally_check(same, "each session laid, in order, after the "
+		    "config");
+		tally_check(same &&
+		    strcmp(sp.step[at + k].argv[0], "mount") == 0 &&
+		    cmd_has(&sp.step[at + k], "--rbind"),
+		    "then the chroot's binds, as without sessions");
+		tally_check(sp.step[at + 10].retries > 0,
+		    "the disk's unmount is retried, as the target's");
+		plan_free(&sp);
+		answer_free(ans4);
+	}
+
 	/* With serial_console set, the console rides onto the kernel cmdline. */
 	{
 		struct install_answer	*ans2 = answer_from(
@@ -335,8 +414,7 @@ main(void)
 		int			 ig;
 
 		tally_check(plan_compute(ans2, "/dev/vda", "/mnt", "t", "r",
-		    NULL,
-		    NULL, &sp) == 0,
+		    "c", NULL, NULL, &sp) == 0,
 		    "plan_compute succeeds with a serial console");
 		ig = find_write(&sp, "/etc/default/grub");
 		tally_check(ig >= 0 &&
@@ -399,8 +477,8 @@ main(void)
 		int			 i_ct, i_close, i_umnt2;
 
 		tally_check(plan_compute(ans3, "/dev/vda", "/mnt", "t", "r",
-		    "s3kr1t",
-		    uuid, &ep) == 0, "plan_compute succeeds with encryption");
+		    "c", "s3kr1t", uuid, &ep) == 0,
+		    "plan_compute succeeds with encryption");
 
 		/* Find the luksFormat step by role (a teardown 'close' precedes it). */
 		i_fmt = -1;
