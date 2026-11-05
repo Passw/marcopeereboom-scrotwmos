@@ -64,12 +64,62 @@ join_of(const struct keys_wifi *w, struct bus_net_wifi_join *j)
 	return (0);
 }
 
+/* Whether the SSID of len bytes is in g, and, when put, put there. */
+static int
+given(struct mon_wifi_given *g, const uint8_t *ssid, size_t len, int put)
+{
+	size_t	i;
+
+	for (i = 0; i < g->n; i++)
+		if (bus_wifi_ssid_cmp(g->net[i].ssid, g->net[i].len, ssid,
+		    len) == 0)
+			return (1);
+	if (put && g->n < sizeof(g->net) / sizeof(g->net[0])) {
+		memcpy(g->net[g->n].ssid, ssid, len);
+		g->net[g->n++].len = len;
+	}
+	return (0);
+}
+
+void
+mon_wifi_given_add(struct mon_wifi_given *g, const uint8_t *ssid,
+    size_t len)
+{
+	if (len != 0 && len <= KEYS_WIFI_SSID_MAX)
+		(void)given(g, ssid, len, 1);
+}
+
+/*
+ * j for slot w, if the boot may send it (g): one sent already, or, under
+ * the cap, a new one, counted once its key derives.  1 sent; 0 passed
+ * by, j zeros; -1 a slot that does not derive.
+ */
+static int
+send_of(struct mon_wifi_given *g, const struct keys_wifi *w,
+    struct bus_net_wifi_join *j)
+{
+	int	had = given(g, w->ssid, w->ssid_len, 0);
+
+	if (!had && g->sent >= MON_WIFI_GIVEN) {
+		g->refused = 1;
+		return (0);
+	}
+	if (join_of(w, j) != 0)
+		return (-1);
+	if (!had) {
+		(void)given(g, w->ssid, w->ssid_len, 1);
+		g->sent++;
+	}
+	return (1);
+}
+
 int
 mon_wifi_choose(const struct keys_wifi list[KEYS_WIFI_SLOTS],
-    const struct bus_net_wifi_scan *scan, struct bus_net_wifi_join *j)
+    const struct bus_net_wifi_scan *scan, struct mon_wifi_given *g,
+    struct bus_net_wifi_join *j)
 {
 	uint64_t	i;
-	int		k;
+	int		k, rc;
 
 	memset(j, 0, sizeof(*j));
 	/*
@@ -80,13 +130,15 @@ mon_wifi_choose(const struct keys_wifi list[KEYS_WIFI_SLOTS],
 		if ((k = mon_wifi_slot(list, scan->net[i].ssid,
 		    scan->net[i].ssid_len)) < 0 ||
 		    (scan->net[i].sec & ((list[k].flags & KEYS_WIFI_SAE) != 0 ?
-		    BUS_WIFI_SEC_SAE : BUS_WIFI_SEC_PSK)) == 0)
+		    BUS_WIFI_SEC_SAE : BUS_WIFI_SEC_PSK)) == 0 ||
+		    (rc = send_of(g, &list[k], j)) == 0)
 			continue;
-		return (join_of(&list[k], j));
+		return (rc < 0 ? -1 : 0);
 	}
 	for (k = 0; k < KEYS_WIFI_SLOTS; k++)
 		if (list[k].ssid_len != 0 &&
-		    (list[k].flags & KEYS_WIFI_HIDDEN) != 0)
-			return (join_of(&list[k], j));
+		    (list[k].flags & KEYS_WIFI_HIDDEN) != 0 &&
+		    (rc = send_of(g, &list[k], j)) != 0)
+			return (rc < 0 ? -1 : 0);
 	return (0);
 }

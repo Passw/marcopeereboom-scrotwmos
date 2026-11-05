@@ -2678,8 +2678,9 @@ f5_wifi_line(char *raw, size_t len, int idx)
  * A key on F5's networks: a real keyboard's alone.  Typing, printable
  * keys and Backspace edit the passphrase, Enter saves it with the
  * network it was typed for (WIFI, ADD), never the row a later scan put
- * there, and wipes it; else Up and Down pick, Enter on a network not
- * saved starts the passphrase, Delete forgets a saved one.  Esc while
+ * there, and wipes it; else Up and Down pick, Enter on a network starts
+ * the passphrase -- on a saved one, typed again, the monitor sends it
+ * past its cap (mon_wifi_given) -- Delete forgets a saved one.  Esc while
  * typing is panel_key's.
  */
 static void
@@ -2736,7 +2737,7 @@ f5_key(xkb_keysym_t sym, enum key_trust key)
 		break;
 	case XKB_KEY_Return:
 	case XKB_KEY_KP_Enter:
-		if (f5_sel >= f5_nnet || n->known)
+		if (f5_sel >= f5_nnet)
 			break;
 		if (n->net.ssid_len == 0 ||
 		    !(n->net.sec & (BUS_WIFI_SEC_PSK | BUS_WIFI_SEC_SAE)))

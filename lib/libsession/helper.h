@@ -628,14 +628,14 @@ _Static_assert(sizeof(struct helper_settings) == 16,
  * WIFI: the world's networks, in its
  * place record (keys.h, KEYS_WIFI_SLOTS).  CHOOSE: scan, the net VM's
  * last (net_relay), against the list; the reply's join is the one network
- * to join and its key (mon_wifi_choose), or NONE.  ADD: net, an SSID, a
- * passphrase and whether hidden, F5's, into the slot of its SSID or the
- * first free, written before the answer.  FORGET: net's SSID removed.
- * LIST: the reply's names, each slot's SSID and flags, no passphrase.
- * The reply a status then this, mode the request's; refused, an error
- * ("the record does not open", "no slot free", "a request F5 does not
- * make").  The monitor logs no SSID, scan or key; each side wipes this
- * once it is done with it.
+ * to join and its key (mon_wifi_choose), or NONE; no names.  ADD: net,
+ * an SSID, a passphrase and whether hidden, F5's, into the slot of its
+ * SSID or the first free, written before the answer.  FORGET: net's SSID
+ * removed.  LIST: the reply's names, each slot's SSID and flags, no
+ * passphrase.  The reply a status then this, mode the request's;
+ * refused, an error ("the record does not open", "no slot free", "a
+ * request F5 does not make").  The monitor logs no SSID, scan or key;
+ * each side wipes this once it is done with it.
  */
 #define HELPER_WIFI_CHOOSE	1
 #define HELPER_WIFI_ADD		2

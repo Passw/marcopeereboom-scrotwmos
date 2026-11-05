@@ -2445,6 +2445,15 @@ monitor_trunk_sleep_end(void)
 }
 
 /*
+ * The networks whose keys went to the net VM this boot (mon_wifi_given):
+ * CHOOSE, on each scan, answers past the cap with none.  The operator's
+ * first unlock after a wake from sleep starts it again: a new place, and
+ * the operator there, which a wake alone (a bag, the RTC) is not.
+ */
+static struct mon_wifi_given	monitor_wifi_given;
+static int			monitor_wifi_slept;
+
+/*
  * SLEEP: "mem" to
  * /sys/power/state, which returns on the wake; the machine chooses what
  * mem is (/sys/power/mem_sleep).  The compositor has the lock drawn
@@ -2498,6 +2507,7 @@ handle_sleep(int ctl_fd)
 	}
 	(void)close(fd);
 	warnx("monitor: awake");
+	monitor_wifi_slept = 1;
 	if (!privsep_allow_hotplug && uevent_fd >= 0) {
 		uevent_wake_until = uevent_relay_until = monitor_now_ms() +
 		    MONITOR_WAKE_MS;
@@ -3578,8 +3588,15 @@ handle_wifi(int ctl_fd)
 	    monitor_keys_place(sfd, &r) < 0)
 		why = "the record does not open";
 	else if (b.mode == HELPER_WIFI_CHOOSE) {
-		if (mon_wifi_choose(r.wifi, &b.scan, &b.join) != 0)
+		if (mon_wifi_choose(r.wifi, &b.scan, &monitor_wifi_given,
+		    &b.join) != 0)
 			why = "a network that does not derive";
+		else if (monitor_wifi_given.refused == 1) {
+			monitor_wifi_given.refused = 2;	/* said once */
+			warnx("monitor: wifi: the net VM asked for a saved "
+			    "network past the %d a boot sends: not sent, "
+			    "until F5 names it", MON_WIFI_GIVEN);
+		}
 	} else if (b.mode == HELPER_WIFI_ADD) {
 		if ((i = mon_wifi_slot(r.wifi, b.net.ssid, b.net.ssid_len)) < 0)
 			for (i = 0; i < KEYS_WIFI_SLOTS &&
@@ -3606,9 +3623,15 @@ handle_wifi(int ctl_fd)
 		why = bad;
 	} else if (why == NULL && w) {
 		monitor_store_time_put();
+		/* Saved, its passphrase typed: sent from now. */
+		if (b.mode == HELPER_WIFI_ADD)
+			mon_wifi_given_add(&monitor_wifi_given, b.net.ssid,
+			    b.net.ssid_len);
 		warnx("monitor: wifi: the networks saved");
 	}
-	for (i = 0; why == NULL && i < KEYS_WIFI_SLOTS; i++) {
+	/* The names for F5's list; never with a scan's answer. */
+	for (i = 0; why == NULL && b.mode != HELPER_WIFI_CHOOSE &&
+	    i < KEYS_WIFI_SLOTS; i++) {
 		memcpy(b.names[i].ssid, r.wifi[i].ssid, KEYS_WIFI_SSID_MAX);
 		b.names[i].ssid_len = r.wifi[i].ssid_len;
 		b.names[i].flags = r.wifi[i].flags;
@@ -5982,6 +6005,10 @@ handle_screen_verify(int ctl_fd)
 	/* A new password: the place's header re-wrapped under it. */
 	if (match)
 		tt_unlock(monitor_tt, body.pass);
+	if (match && monitor_wifi_slept) {
+		memset(&monitor_wifi_given, 0, sizeof(monitor_wifi_given));
+		monitor_wifi_slept = 0;
+	}
 	explicit_bzero(&body, sizeof(body));	/* held the password */
 
 	/* The auth outcome only, as sshd logs one: never the attempt. */
