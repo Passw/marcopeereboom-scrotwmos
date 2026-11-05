@@ -101,8 +101,10 @@ intel_node(char *name, size_t len)
 		if (strcmp(drv, "i915") != 0 && strcmp(drv, "xe") != 0)
 			continue;
 		(void)snprintf(path, sizeof(path), "/dev/dri/%s", de->d_name);
-		if ((fd = open(path, O_RDWR | O_CLOEXEC)) >= 0)
-			(void)snprintf(name, len, "%s (%s)", de->d_name, drv);
+		if ((fd = open(path, O_RDWR | O_CLOEXEC)) >= 0 &&
+		    snprintf(name, len, "%s (%s)", de->d_name, drv) >= (int)len)
+			warnx("d0: %s: its name cut to %zu bytes", de->d_name,
+			    len - 1);
 	}
 	(void)closedir(d);
 	if (fd < 0)
