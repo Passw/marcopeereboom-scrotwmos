@@ -2528,6 +2528,29 @@ swd_renderer_fences(void)
 	    renderer_fences.nctx ? "native context" : "not native context");
 }
 
+/*
+ * The renderer's context priority, as EGL reads it back: wlroots asks
+ * for high whenever EGL offers EGL_IMG_context_priority, and says only a
+ * failure, at a level the log keeps (doc/design-vfio-copyout.md,
+ * decision 17: M4's record shows it, not assumes it).
+ */
+static void
+swd_renderer_priority(void)
+{
+	struct wlr_egl	*egl = wlr_gles2_renderer_get_egl(wl_renderer);
+	EGLint		 p = 0;
+
+	if (!eglQueryContext(wlr_egl_get_display(egl),
+	    wlr_egl_get_context(egl), EGL_CONTEXT_PRIORITY_LEVEL_IMG, &p)) {
+		wlr_log(WLR_INFO, "renderer: context priority not offered");
+		return;
+	}
+	wlr_log(WLR_INFO, "renderer: context priority %s",
+	    p == EGL_CONTEXT_PRIORITY_HIGH_IMG ? "high" :
+	    p == EGL_CONTEXT_PRIORITY_MEDIUM_IMG ? "medium" :
+	    p == EGL_CONTEXT_PRIORITY_LOW_IMG ? "low" : "unknown");
+}
+
 /* GLES2 came up: say so, and watch for its loss. */
 static void
 swd_renderer_hook(void)
@@ -2545,6 +2568,7 @@ swd_renderer_hook(void)
 	wl_signal_add(&wl_renderer->events.lost, &renderer_lost);
 	/* A guest's frames and every copy-mode read wait on these. */
 	swd_renderer_fences();
+	swd_renderer_priority();
 }
 
 /* Build the pair into wl_renderer and wl_allocator, at start. */

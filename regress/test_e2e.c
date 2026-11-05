@@ -3722,7 +3722,7 @@ test_copy_read_one(const char *bin, const char *want, const char *name)
 	FILE			*f;
 	uint32_t		 W = 640, H = 480;
 	int			 rv, i, cpipe = -1, full = 0, rows = 0, ok;
-	int			 said = 0, waited = 0, pw, ph, pm;
+	int			 said = 0, waited = 0, prio = 0, pw, ph, pm;
 	int			 rel_full = -1, rel_rows = -1;
 
 	rv = setup_tmpdir();
@@ -3848,11 +3848,16 @@ test_copy_read_one(const char *bin, const char *want, const char *name)
 			    "wait, fence ") != NULL && strstr(logl, want) !=
 			    NULL)
 				said = 1;
+			if (strstr(logl, "renderer: context priority ") !=
+			    NULL)
+				prio = 1;
 		}
 		(void)fclose(f);
 	}
 	ASSERT(said && !waited, "copy: read without a wait, its fence named, "
 	    "no \"with a wait\" line");
+	ASSERT(prio, "copy: the renderer's context priority said, as EGL "
+	    "reads it back");
 	(void)close(cpipe);
 	(void)munmap(shm_base, shm_size);
 	shm_base = NULL;
