@@ -384,6 +384,28 @@ test_bound(void)
 		(void)close(rfd);
 }
 
+/*
+ * The empty file a fill makes, a mount point (swmtool fill root): bound
+ * as any regular file is -- a byol nat VM's dns0 lands there.
+ */
+static void
+test_bound_empty(void)
+{
+	char	root[128], p[PATH_MAX];
+	int	rfd, fd = -1;
+
+	rfd = scratch(root, sizeof(root), RUN_TMPFS);
+	(void)snprintf(p, sizeof(p), "%s/etc", root);
+	if (rfd != -1 && mkdir(p, 0755) == 0) {
+		(void)snprintf(p, sizeof(p), "%s/etc/resolv.conf", root);
+		fd = open(p, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+	}
+	tally_check(fd != -1 && close(fd) == 0 && rbind(rfd) == 0 &&
+	    names_gw(rfd), "an empty file of the volume: bound, the gateway");
+	if (rfd != -1)
+		(void)close(rfd);
+}
+
 static void
 test_left_alone(void)
 {
@@ -924,6 +946,7 @@ main(void)
 		goto done;
 	}
 	test_bound();
+	test_bound_empty();
 	test_left_alone();
 	test_run();
 	test_link_bound();

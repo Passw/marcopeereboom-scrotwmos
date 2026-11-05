@@ -400,12 +400,19 @@ test_host(void)
 	    net_dns_pick(0, &l, &ref) == A(10, 1, 2, 3) &&
 	    ref == A(127, 0, 0, 53), "host: a stub, then a server: the server");
 
+	r = net_dns_host_open(root, O_PATH);
+	tally_check(r != -1, "host: opened O_PATH, as a byol container's "
+	    "bind opens it");
+	if (r != -1)
+		(void)close(r);
+
 	(void)snprintf(p, sizeof(p), "%s/etc/resolv.conf", d);
 	(void)unlink(p);
 	(void)mkdir(p, 0755);
 	errno = 0;
 	tally_check(net_dns_host(root, &l, at, sizeof(at)) == -1 &&
-	    errno == EINVAL, "host: a directory: -1, EINVAL");
+	    errno == EINVAL && net_dns_host_open(root, O_PATH) == -1,
+	    "host: a directory: -1, EINVAL, O_PATH too");
 	(void)rmdir(p);
 
 	put(d, "run/resolvconf/resolv.conf", "nameserver 9.9.9.9\n");
@@ -707,7 +714,7 @@ test_ntp_conf(void)
 int
 main(void)
 {
-	tally_plan(108);
+	tally_plan(109);
 	test_ok();
 	test_conf();
 	test_want();

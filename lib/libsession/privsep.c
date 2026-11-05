@@ -53,6 +53,7 @@
 #include "lib/libsession/monitor_keys.h"
 #include "lib/libsession/net_dhcp.h"
 #include "lib/libsession/net_dns.h"
+#include "lib/libsession/net_nl.h"	/* nl_route_get: byol's resolver */
 #include "lib/libsession/net_switch.h"
 #include "lib/libsession/net_rec.h"
 #include "lib/libsession/net_trunk.h"
@@ -89,6 +90,7 @@
 #include "lib/libcompat/timingsafe.h"
 #include <unistd.h>
 
+#include <sys/inotify.h>
 #include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/reboot.h>
@@ -108,6 +110,7 @@
 #include <linux/fs.h>		/* BLKGETSIZE64: the swap's size */
 #include <linux/if_tun.h>
 #include <linux/netlink.h>
+#include <linux/rtnetlink.h>	/* RTN_UNICAST, RTN_LOCAL */
 #endif
 
 /* Maximum timeout for DESTROY requests (30 seconds). */
@@ -5370,8 +5373,11 @@ handle_create(int ctl_fd)
 			    cfg.run_uid == 0 ? "as uid 0: no network" :
 			    "but no net VM routes it: no network");
 	}
-	/* dom0's lease DNATs a nat client's gateway 53 (monitor_lease_apply). */
-	cfg.net_gw_dns = monitor_dhcp_on;
+	/*
+	 * A nat client asks its gateway when dom0's lease (monitor_lease_apply)
+	 * or, on byol, the host's resolver (monitor_resolv_read) sends 53 on.
+	 */
+	cfg.net_gw_dns = net_dns_nat_gw(monitor_dhcp_on, privsep_byol);
 	if (session_net_open(&cfg, errbuf, sizeof(errbuf)) != 0) {
 		send_error(ctl_fd, errbuf);
 		goto out_share;
@@ -6014,6 +6020,216 @@ monitor_dhcp_ended(void)
 	net_dhcp_stop(&monitor_dhcp);
 	monitor_dns_drop();
 	monitor_dhcp_backoff();
+}
+
+/*
+ * A byol monitor's nat clients' resolver: the host's DHCP client holds
+ * the lease, and its resolver is the first server of the host's
+ * /etc/resolv.conf that net_dns_ok passes (net_dns_host, net_dns_pick),
+ * out the device the host routes it by.  A client asks its gateway (dns0,
+ * net_dns_nat_gw) and net_nat_dns sends 53 on, as monitor_lease_apply
+ * does for a dom0 that holds its own lease.  The file is watched -- /etc,
+ * and the directory of the file a link reaches -- and read again
+ * MONITOR_RESOLV_SETTLE_MS after its last change, the device picked again
+ * with it: a running client follows a renewed lease or another network
+ * with no restart.  None usable -- no file, no server that passes (a
+ * loopback stub's among them: a guest's flow DNAT'd to the host's 127/8
+ * is dropped as martian), no route out a device -- empties the rules,
+ * said once; a launch never waits on it, and a client keeps its dns0, so
+ * the next usable one serves it.
+ */
+#define MONITOR_RESOLV_SETTLE_MS	250
+#define MONITOR_RESOLV_EVENTS	(IN_CLOSE_WRITE | IN_MOVED_TO | \
+				    IN_MOVED_FROM | IN_CREATE | IN_DELETE | \
+				    IN_ONLYDIR)
+static struct {
+	int		fd;		/* inotify; -1: none */
+	int		etc;		/* /etc's watch */
+	int		dir;		/* the reached file's directory's; -1 */
+	char		name[NAME_MAX + 1];	/* that file's name */
+	long long	due_ms;		/* a read due; 0: none */
+	uint32_t	dns;		/* in force, host order; 0: none */
+	char		oif[IFNAMSIZ];	/* its device */
+	char		said[160];	/* the last line said */
+} monitor_resolv = { -1, -1, -1, "", 0, 0, "", "" };
+
+/* The line, unless it was the last said. */
+static void
+monitor_resolv_say(const char *line)
+{
+	if (strcmp(line, monitor_resolv.said) == 0)
+		return;
+	(void)strlcpy(monitor_resolv.said, line, sizeof(monitor_resolv.said));
+	warnx("%s", line);
+}
+
+/*
+ * The watch on the directory of at, the file the host's name reached
+ * ("": none); /etc's own when it is there.
+ */
+static void
+monitor_resolv_watch(const char *at)
+{
+	char		dir[SESSION_PATH_MAX];
+	const char	*s;
+	int		wd = -1;
+
+	if (monitor_resolv.fd == -1)
+		return;
+	if ((s = strrchr(at, '/')) != NULL && s != at && s[1] != '\0' &&
+	    (size_t)(s - at) < sizeof(dir) &&
+	    strlen(s + 1) < sizeof(monitor_resolv.name)) {
+		memcpy(dir, at, (size_t)(s - at));
+		dir[s - at] = '\0';
+		wd = inotify_add_watch(monitor_resolv.fd, dir,
+		    MONITOR_RESOLV_EVENTS);
+	}
+	if (monitor_resolv.dir != -1 && monitor_resolv.dir != wd &&
+	    monitor_resolv.dir != monitor_resolv.etc)
+		(void)inotify_rm_watch(monitor_resolv.fd, monitor_resolv.dir);
+	monitor_resolv.dir = wd;
+	(void)strlcpy(monitor_resolv.name, wd != -1 ? s + 1 : "",
+	    sizeof(monitor_resolv.name));
+}
+
+/* Read the host's file, pick, and write the rules on a change. */
+static void
+monitor_resolv_read(void)
+{
+	struct net_dhcp_lease	l;
+	struct nl_route		rt;
+	struct in_addr		in;
+	char			at[SESSION_PATH_MAX], oif[IFNAMSIZ] = "";
+	char			a[INET_ADDRSTRLEN], why[96] = "";
+	char			line[sizeof(monitor_resolv.said)];
+	uint32_t		dns = 0, refused = 0;
+	int			root;
+
+	monitor_resolv.due_ms = 0;
+	at[0] = '\0';
+	if ((root = open("/", O_PATH | O_DIRECTORY | O_CLOEXEC)) == -1 ||
+	    net_dns_host(root, &l, at, sizeof(at)) != 0)
+		(void)snprintf(why, sizeof(why), "/etc/resolv.conf: %s",
+		    errno == EINVAL ? "not a file" : strerror(errno));
+	else if ((dns = net_dns_pick(0, &l, &refused)) == 0 && refused == 0)
+		(void)strlcpy(why, "no IPv4 server in /etc/resolv.conf",
+		    sizeof(why));
+	else if (dns == 0) {
+		in.s_addr = htonl(refused);
+		(void)inet_ntop(AF_INET, &in, a, sizeof(a));
+		(void)snprintf(why, sizeof(why), (refused >> 24) == 127 ?
+		    "%s, a loopback stub, cannot serve a guest" :
+		    "%s refused", a);
+	} else {
+		in.s_addr = htonl(dns);
+		(void)inet_ntop(AF_INET, &in, a, sizeof(a));
+		if (nl_route_get(dns, &rt) != 0)
+			(void)snprintf(why, sizeof(why), "no route to %s: %s",
+			    a, strerror(errno));
+		else if (rt.type == RTN_LOCAL)
+			(void)snprintf(why, sizeof(why), "%s is this host's "
+			    "own address, which a guest cannot reach", a);
+		else if (rt.type != RTN_UNICAST || rt.oif <= 0 ||
+		    if_indextoname((unsigned int)rt.oif, oif) == NULL)
+			(void)snprintf(why, sizeof(why), "no route out a "
+			    "device to %s", a);
+	}
+	if (root != -1)
+		(void)close(root);
+	if (why[0] != '\0') {
+		dns = 0;
+		oif[0] = '\0';
+	}
+	monitor_resolv_watch(at);
+	if (net_dns_fwd_differs(dns, oif, monitor_resolv.dns,
+	    monitor_resolv.oif)) {
+		if (net_nat_dns(NET_TAP_PREFIX, oif, dns) != 0) {
+			(void)snprintf(line, sizeof(line), "monitor: byol: "
+			    "the nat clients' resolver not written: %s; again "
+			    "in %d s", strerror(errno),
+			    MONITOR_DHCP_RETRY_MS / 1000);
+			monitor_resolv_say(line);
+			monitor_resolv.due_ms = monitor_now_ms() +
+			    MONITOR_DHCP_RETRY_MS;
+			return;
+		}
+		monitor_resolv.dns = dns;
+		(void)strlcpy(monitor_resolv.oif, oif,
+		    sizeof(monitor_resolv.oif));
+	}
+	if (dns != 0)
+		(void)snprintf(line, sizeof(line), "monitor: byol: nat "
+		    "clients' resolver %s, out %s (the host's)", a, oif);
+	else
+		(void)snprintf(line, sizeof(line), "monitor: byol: no nat "
+		    "clients' resolver: %s", why);
+	monitor_resolv_say(line);
+}
+
+/* The watch, and the first read: before any launch. */
+static void
+monitor_resolv_init(void)
+{
+	if ((monitor_resolv.fd = inotify_init1(IN_NONBLOCK |
+	    IN_CLOEXEC)) == -1 || (monitor_resolv.etc =
+	    inotify_add_watch(monitor_resolv.fd, "/etc",
+	    MONITOR_RESOLV_EVENTS)) == -1) {
+		warn("monitor: byol: /etc/resolv.conf not watched; the nat "
+		    "clients' resolver read once");
+		if (monitor_resolv.fd != -1)
+			(void)close(monitor_resolv.fd);
+		monitor_resolv.fd = -1;
+	}
+	monitor_resolv_read();
+}
+
+/* The watch's events: a read due once they settle. */
+static void
+monitor_resolv_event(void)
+{
+	char				 buf[4096]
+	    __attribute__((aligned(__alignof__(struct inotify_event))));
+	const struct inotify_event	*ev;
+	ssize_t				 n;
+	size_t				 off;
+	int				 due = 0;
+
+	while ((n = read(monitor_resolv.fd, buf, sizeof(buf))) > 0)
+		for (off = 0; off + sizeof(*ev) <= (size_t)n;
+		    off += sizeof(*ev) + ev->len) {
+			ev = (const struct inotify_event *)(buf + off);
+			if (ev->mask & IN_IGNORED &&
+			    ev->wd == monitor_resolv.dir) {
+				monitor_resolv.dir = -1;
+				due = 1;
+			} else if (ev->mask & IN_Q_OVERFLOW)
+				due = 1;
+			else if (ev->len > 0 && ((ev->wd ==
+			    monitor_resolv.etc && strcmp(ev->name,
+			    "resolv.conf") == 0) || (ev->wd ==
+			    monitor_resolv.dir && strcmp(ev->name,
+			    monitor_resolv.name) == 0)))
+				due = 1;
+		}
+	if (due)
+		monitor_resolv.due_ms = monitor_now_ms() +
+		    MONITOR_RESOLV_SETTLE_MS;
+}
+
+/* A read when due; the ms until one is, 1000 at most. */
+static int
+monitor_resolv_tick(void)
+{
+	long long	now = monitor_now_ms();
+
+	if (monitor_resolv.due_ms == 0)
+		return (1000);
+	if (now >= monitor_resolv.due_ms) {
+		monitor_resolv_read();
+		return (1000);
+	}
+	return (monitor_resolv.due_ms - now < 1000 ?
+	    (int)(monitor_resolv.due_ms - now) : 1000);
 }
 
 /*
@@ -7794,6 +8010,9 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		monitor_dhcp.apply_arg = NET_TAP_PREFIX;
 	}
 	monitor_nat_nic = getpid() != 1 || monitor_dhcp_on;
+	/* byol: the host's DHCP client's resolver, for the nat clients. */
+	if (privsep_byol)
+		monitor_resolv_init();
 	monitor_dhcp_start_ms = monitor_now_ms();
 	monitor_dhcp_next_ms = monitor_dhcp_start_ms;
 
@@ -7944,6 +8163,10 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		gfxvm_wait = monitor_screen_tick();
 		if (gfxvm_wait < trunk_wait)
 			trunk_wait = gfxvm_wait;
+		/* byol's resolver: read once its file settles. */
+		gfxvm_wait = monitor_resolv_tick();
+		if (gfxvm_wait < trunk_wait)
+			trunk_wait = gfxvm_wait;
 		monitor_time_floor(0);
 		if (monitor_time_init)	/* the battery, the box's init's */
 			(void)monitor_battery("/sys", monitor_now_ms());
@@ -7987,11 +8210,14 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		pfd[10].fd = monitor_hang_fd;	/* -1 => poll ignores it */
 		pfd[10].events = POLLIN;
 		pfd[10].revents = 0;
-		/* The hand-off: its child's answer.  12 and 13 not used. */
+		/* The hand-off: its child's answer.  13 not used. */
 		pfd[11].fd = mon_scrub_ch(&monitor_scrub);
 		pfd[11].events = POLLIN;
 		pfd[11].revents = 0;
-		pfd[12].fd = pfd[13].fd = -1;
+		/* byol: the host's resolver file's watch. */
+		pfd[12].fd = monitor_resolv.fd;	/* -1 => poll ignores it */
+		pfd[12].events = POLLIN;
+		pfd[13].fd = -1;
 		pfd[12].revents = pfd[13].revents = 0;
 		/*
 		 * Each VM's end pipe, any event its end (mon_gfx.h); never
@@ -8157,6 +8383,10 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		if (pfd[11].fd >= 0 && pfd[11].revents != 0)
 			(void)mon_scrub_step(&monitor_scrub, 1);
 
+		/* The host's resolver file changed (byol). */
+		if (pfd[12].fd >= 0 && (pfd[12].revents & POLLIN))
+			monitor_resolv_event();
+
 		/* A lease from the DHCP engine, or its end. */
 		if (monitor_dhcp.fd >= 0 && pfd[4].revents != 0) {
 			if (net_dhcp_dispatch(&monitor_dhcp) != 0)
@@ -8256,6 +8486,8 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 
 	if (uevent_fd >= 0)
 		(void)close(uevent_fd);
+	if (monitor_resolv.fd >= 0)
+		(void)close(monitor_resolv.fd);
 	net_dhcp_stop(&monitor_dhcp);
 
 	/*
