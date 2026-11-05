@@ -20,6 +20,7 @@
 #include "lib/libsession/net_agent.h"
 #include "lib/libsession/net_nl.h"
 #include "lib/libsession/net_wifi.h"
+#include "lib/libsession/seccomp.h"
 #include "lib/libsession/session_caps.h"
 
 #include <sys/ioctl.h>
@@ -56,6 +57,71 @@
 #define WPA_REPLY	8192	/* a scan's text, at most */
 #define WPA_WAIT_MS	2000	/* a command's answer */
 
+/*
+ * The supplicant's filter (wpa_start), installed before its exec: what
+ * it was measured to call on the QCA9377 (start, scans, a
+ * join, the control socket; the kernel's audit lines of a filter that
+ * logged), its exec of itself, and the stale control socket and
+ * directory removed on a start after an end.  Anything else ends it.
+ * The x86_64 calls its musl makes, by their *at forms on aarch64.
+ */
+static const struct seccomp_rule	wpa_rules[] = {
+	SECCOMP_ALLOW_ARG(SYS_execveat, 4, AT_EMPTY_PATH),
+	/* musl's start, memory, signals */
+	SECCOMP_ALLOW(SYS_set_tid_address),
+	SECCOMP_ALLOW(SYS_brk),
+	SECCOMP_ALLOW(SYS_mmap),
+	SECCOMP_ALLOW(SYS_munmap),
+	SECCOMP_ALLOW(SYS_rt_sigaction),
+	SECCOMP_ALLOW(SYS_rt_sigprocmask),
+	SECCOMP_ALLOW(SYS_rt_sigreturn),
+	SECCOMP_ALLOW(SYS_getpid),
+	SECCOMP_ALLOW(SYS_uname),
+	SECCOMP_ALLOW(SYS_getrandom),
+	SECCOMP_ALLOW(SYS_clock_gettime),
+	/* its loop */
+	SECCOMP_ALLOW(SYS_epoll_create1),
+	SECCOMP_ALLOW(SYS_epoll_ctl),
+	SECCOMP_ALLOW(SYS_epoll_pwait),
+	SECCOMP_ALLOW(SYS_pselect6),
+	/* files: /dev/urandom, its control directory */
+	SECCOMP_ALLOW(SYS_openat),
+	SECCOMP_ALLOW(SYS_read),
+	SECCOMP_ALLOW(SYS_readv),
+	SECCOMP_ALLOW(SYS_write),
+	SECCOMP_ALLOW(SYS_writev),
+	SECCOMP_ALLOW(SYS_lseek),
+	SECCOMP_ALLOW(SYS_fcntl),
+	SECCOMP_ALLOW(SYS_close),
+#ifdef SYS_open
+	SECCOMP_ALLOW(SYS_arch_prctl),
+	SECCOMP_ALLOW(SYS_open),
+	SECCOMP_ALLOW(SYS_readlink),
+	SECCOMP_ALLOW(SYS_mkdir),
+	SECCOMP_ALLOW(SYS_chmod),
+	SECCOMP_ALLOW(SYS_unlink),
+	SECCOMP_ALLOW(SYS_rmdir),
+#else
+	SECCOMP_ALLOW(SYS_readlinkat),
+	SECCOMP_ALLOW(SYS_mkdirat),
+	SECCOMP_ALLOW(SYS_fchmodat),
+	SECCOMP_ALLOW(SYS_unlinkat),
+#endif
+	/* nl80211, rtnetlink, EAPOL, its control socket, the ioctls */
+	SECCOMP_ALLOW(SYS_socket),
+	SECCOMP_ALLOW(SYS_bind),
+	SECCOMP_ALLOW(SYS_connect),
+	SECCOMP_ALLOW(SYS_getsockname),
+	SECCOMP_ALLOW(SYS_setsockopt),
+	SECCOMP_ALLOW(SYS_getsockopt),
+	SECCOMP_ALLOW(SYS_sendto),
+	SECCOMP_ALLOW(SYS_recvfrom),
+	SECCOMP_ALLOW(SYS_sendmsg),
+	SECCOMP_ALLOW(SYS_recvmsg),
+	SECCOMP_ALLOW(SYS_ioctl),
+	SECCOMP_ALLOW(SYS_exit),
+	SECCOMP_ALLOW(SYS_exit_group),
+};
 
 /*
  * A socket made in the radio's namespace: PID 1 there for the call
@@ -225,7 +291,9 @@ wpa_start(struct guest_wifi *w, uint64_t now)
 		    0U) != 0 || chroot(GUEST_WPA_ROOT) != 0 ||
 		    chdir("/") != 0 ||
 		    session_caps_become(GUEST_WPA_UID, GUEST_WPA_UID, NULL, 0,
-		    WPA_CAPS) != 0)
+		    WPA_CAPS) != 0 ||
+		    seccomp_install_rules(wpa_rules, (int)(sizeof(wpa_rules) /
+		    sizeof(wpa_rules[0])), SECCOMP_RET_KILL_PROCESS) != 0)
 			_exit(126);
 		(void)fexecve(prog, argv, envp);
 		_exit(127);
