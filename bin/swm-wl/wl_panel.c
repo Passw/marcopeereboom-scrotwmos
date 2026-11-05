@@ -2709,8 +2709,7 @@ f5_key(xkb_keysym_t sym, enum key_trust key)
 				    "Not saved: %.80s", err);
 			else {
 				(void)snprintf(f5_msg, sizeof(f5_msg),
-				    "Saved: the net VM joins it at its next "
-				    "scan");
+				    "Saved");
 				trunk_wifi_again();
 			}
 			explicit_bzero(&b, sizeof(b));

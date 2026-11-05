@@ -2451,22 +2451,15 @@ trunk_close(const char *why)
 }
 
 /*
- * A new scan from the net VM: the monitor asked its one choice
- * (privsep_wifi, CHOOSE), and that JOIN sent to the net VM when it is
- * another than the last sent (trunk_wifi_sent), NONE too, or a network
- * while the link is off.  A join that failed is the supplicant's to try
- * again, at its own pace.  The key never stays here: the request and the
- * message are wiped.  0, or -1 when the send fails.
+ * A new scan from the net VM, or F5's change on the last: the monitor
+ * asked its one choice (privsep_wifi, CHOOSE), and that JOIN sent to the
+ * net VM when it is another than the last sent (trunk_wifi_sent), NONE
+ * too, or a network while the link is off.  A join that failed is the
+ * supplicant's to try again, at its own pace.  The key never stays here:
+ * the request and the message are wiped.  0, or -1 when the send fails.
  */
 static bool			trunk_wifi_sent;
 static struct bus_wifi_net	trunk_wifi_last;	/* its SSID alone */
-
-/* The next scan's choice sent whatever it is: F5 saved or forgot one. */
-void
-trunk_wifi_again(void)
-{
-	trunk_wifi_sent = false;
-}
 
 static int
 trunk_wifi(void)
@@ -2499,6 +2492,20 @@ trunk_wifi(void)
 	}
 	explicit_bzero(&b, sizeof(b));
 	return (rv);
+}
+
+/*
+ * F5 saved or forgot a network: the choice on the last scan, F5's list,
+ * sent now whatever it is, not at the next scan, which comes a scan
+ * interval later.  Only past the handshake, as the relay sends nothing
+ * before it (net_relay_from_mon).
+ */
+void
+trunk_wifi_again(void)
+{
+	trunk_wifi_sent = false;
+	if (trunk.relay.ready && trunk_wifi() != 0)
+		trunk_close("the Wi-Fi choice not sent");
 }
 
 /* One message from the trunk, by net_relay's rules. */
@@ -2551,7 +2558,10 @@ trunk_readable(int fd, uint32_t mask, void *data)
  *
  * What goes to the trunk is bounded by the plan: a HELLO, then at most an
  * ADD and a DEL a port in flight, as a tag's next ADD waits for its
- * DROPPED -- under 4 KB, far inside the socket's buffer -- so bus_conn_send's short wait for room never comes.
+ * DROPPED -- under 4 KB, far inside the socket's buffer -- so
+ * bus_conn_send's short wait for room never comes.  A JOIN goes at a scan
+ * or at an F5 change: a net VM that stops reading holds F5's key for that
+ * wait, then its bus is closed (trunk_wifi_again).
  * A record type that could send more must bound itself again.
  */
 static void
