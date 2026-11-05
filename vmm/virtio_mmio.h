@@ -67,6 +67,7 @@
 #define VMMIO_ID_GPU	16	/* virtio-gpu: 2D, or 3D through vmm-gfx */
 #define VMMIO_ID_FS	26	/* virtio-fs (shared filesystem) */
 
+#define VF_INDIRECT_DESC	(1U << 28)	/* a chain in a table, word 0 */
 #define VF_VERSION_1	(1U << 0)	/* feature bit 32, high word */
 #define VMMIO_FEAT_WORDS	2	/* 64 feature bits, two selectors */
 
@@ -89,7 +90,7 @@ struct vring_desc {
 };
 #define DESC_F_NEXT	1
 #define DESC_F_WRITE	2
-#define DESC_F_INDIRECT	4	/* never offered; a descriptor that lies */
+#define DESC_F_INDIRECT	4	/* a table: the disk's head alone (vq_chain) */
 
 /* Used ring element (spec 2.7.8). */
 struct vring_used_elem {

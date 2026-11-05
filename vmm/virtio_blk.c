@@ -106,8 +106,13 @@
 #define VBLK_ID_LEN	20		/* the buffer the spec sizes for it */
 #define VBLK_NSEGS	VBLK_QUEUE_MAX	/* a chain fills the ring at most */
 
-/* No FLUSH: write-through, the disk has no cache the guest need drain. */
-#define VBLK_FEATURES	(VBLK_F_SIZE_MAX | VBLK_F_SEG_MAX)
+/*
+ * No FLUSH: write-through, the disk has no cache the guest need drain.
+ * Indirect descriptors: a request is one ring slot whatever its size,
+ * so a read beside a ring of writes needs one free, not its whole chain
+ * free.  Offered, never a must.
+ */
+#define VBLK_FEATURES	(VBLK_F_SIZE_MAX | VBLK_F_SEG_MAX | VF_INDIRECT_DESC)
 /* Read-only: no flush, as there is nothing to sync. */
 #define VBRO_FEATURES	(VBLK_F_SIZE_MAX | VBLK_F_SEG_MAX | VBLK_F_RO)
 
@@ -992,7 +997,7 @@ vblk_start(struct vm *vm, int fd, int ro, int direct)
 	vb->blk = blk;
 	vb->t.features = ro ? VBRO_FEATURES : VBLK_FEATURES |
 	    (direct ? VBLK_F_BLK_SIZE : 0);
-	vb->t.must = vb->t.features;
+	vb->t.must = vb->t.features & ~VF_INDIRECT_DESC;
 	vb->vm = vm;
 	vb->kick = vb->hold = vb->quit = 0;
 	vb->inflight = 0;

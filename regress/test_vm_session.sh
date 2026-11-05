@@ -26,9 +26,10 @@ SWM_WL="${1:?usage: $0 <swm-wl>}"
 # jail three of them (vmm_jail).  Each leg is
 # its own body plus the five per-leg cases: vm_pixels 15, vm_app 9
 # (three applications, three asserts each), vm_menu 6, vm_two 8,
-# vm_tiles 5.  Leg 2 alone: vm_load 4 and the cut 2, the disk under a
-# throttled write; vm_clip 5, the VM's clipboard.
-PLAN=135
+# vm_tiles 5.  Leg 2 alone: vm_load 5 and the cut 2, the disk under a
+# throttled write; vm_clip 5,
+# the VM's clipboard.
+PLAN=136
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
 set -u
@@ -281,8 +282,14 @@ program[files]		= sh -c 'cd;echo swmload_dev=\$(df --output=source .|tail -1);i=
 bind[files]		= MOD+Shift+i
 program[readback]	= sh -c 'cd;s=\$(date +%s%N);dd if=big of=/dev/null bs=1M iflag=direct 2>/dev/null;echo swmload_read_ms=\$(((\$(date +%s%N)-s)/1000000));echo swmload_done'
 bind[readback]		= MOD+Shift+n
-program[cut]		= sh -c 'cd;i=0;while :;do yes "cut \$i"|head -c 4194304>c\$i&&sync -d c\$i&&echo swmload_cut_fsynced=\$i;i=\$((i+1));done'
+program[cut]		= sh -c 'cd;for w in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16;do (i=0;while :;do yes "cut \$w \$i"|head -c 4194304>c\${w}_\$i&&sync -d c\${w}_\$i&&echo swmload_cut_fsynced=\${w}_\$i;i=\$((i+1));done)&done;wait'
 bind[cut]		= MOD+Shift+u
+program[tables]		= sh -c 'echo swmload_tables=\$(cut -c29 /sys/block/vda/device/features)'
+bind[tables]		= MOD+Shift+F4
+program[xul]		= sh -c 'cd;dd if=/dev/zero of=b2 bs=1M count=512 2>/dev/null;(sync -d b2)&sleep 1;s=\$(date +%s%N);cat /usr/lib/firefox/libxul.so>/dev/null;echo swmload_xul_ms=\$(((\$(date +%s%N)-s)/1000000));wait;rm b2;echo swmload_xul_done'
+bind[xul]		= MOD+Shift+z
+program[inflight]	= sh -c 'while :;do echo swmload_inflight \$(cat /sys/block/vda/inflight);sleep 0.2;done'
+bind[inflight]		= MOD+Shift+F6
 bind[swap_main]		= MOD+Return
 bind[mvws_1]		= MOD+Shift+1
 bind[mvws_3]		= MOD+Shift+3
@@ -1250,7 +1257,7 @@ vm_load() {
 	_leg=$1
 	_cg=/sys/fs/cgroup/scrotwm/vm1
 	if [ -z "$WTYPE" ]; then
-		skip_note "wtype missing; the disk under load not asserted ($_leg)" 4
+		skip_note "wtype missing; the disk under load not asserted ($_leg)" 5
 		return
 	fi
 	# io.max names the whole disk, its request queue; a partition is EIO.
@@ -1263,7 +1270,7 @@ vm_load() {
 	    2>> "$LOG" ||
 	    ! sudo -n sh -c "echo '$_mm wbps=$VM_LOAD_BPS' > $_cg/io.max" \
 	    2>> "$LOG"; then
-		skip_note "no io controller for the session's cgroup; the disk under load not asserted ($_leg)" 4
+		skip_note "no io controller for the session's cgroup; the disk under load not asserted ($_leg)" 5
 		return
 	fi
 	echo "    $_cg/io.max: $(sudo -n cat $_cg/io.max)"
@@ -1297,6 +1304,12 @@ vm_load() {
 	wait_log 'swmload_wrote$' "$SERIAL" 3000 || _went=0
 	vm_load_key i swmload_files
 	vm_load_key n swmload_done
+	# Indirect tables: the
+	# guest's driver took VIRTIO_F_INDIRECT_DESC, bit 28 of its features
+	# (sysfs, one character a bit); then a cold read of firefox's
+	# libxul.so beside a 512 MiB fsync, timed for the record, no bound.
+	vm_load_key F4 'swmload_tables=[01]'
+	vm_load_key z swmload_xul_done
 	if [ "$_went" = 1 ]; then
 		_wm=$(sed -n 's/.*swmload_warm=\([0-9][0-9]*\)$/\1/p' "$SERIAL" | head -1)
 		_ex=$(sed -n 's/.*swmload_exec_ms=\([0-9][0-9]*\)$/\1/p' "$SERIAL" | head -1)
@@ -1321,6 +1334,14 @@ vm_load() {
 		else
 			fail "a cold exec waited behind the fsync: ${_ex:-no time} ms ($_leg)"
 		fi
+		_xu=$(sed -n 's/.*swmload_xul_ms=\([0-9][0-9]*\)$/\1/p' "$SERIAL" | head -1)
+		echo "    a cold 175 MB read beside a 512 MiB fsync: ${_xu:-?} ms"
+		if grep -aq 'swmload_tables=1$' "$SERIAL"; then
+			pass "the guest's driver takes indirect tables: a read is one ring slot ($_leg)"
+		else
+			grep -a 'swmload_tables' "$SERIAL" | tail -1 | sed 's/^/    /'
+			fail "the guest's driver did not take indirect tables ($_leg)"
+		fi
 		if grep -aq 'swmload_dev=/dev/vda$' "$SERIAL" &&
 		    [ "$(lines_matching "$SERIAL" 'swmload_fsynced=[0-7]$')" = 8 ]; then
 			pass "eight files written and fsynced on the disk, vda ($_leg)"
@@ -1333,6 +1354,7 @@ vm_load() {
 		fail "the load did not run to its end on the throttled disk ($_leg)"
 		fail "the writes paced to the throttle: not reached ($_leg)"
 		fail "a cold exec beside a 1 GiB write: not reached ($_leg)"
+		fail "the guest's driver takes indirect tables: not reached ($_leg)"
 		fail "eight files fsynced on vda: not reached ($_leg)"
 	fi
 }
@@ -2013,21 +2035,32 @@ else
 		vmm_jail "$VM_PID" vm1
 	fi
 	if [ -n "$VM_PID" ]; then
-		# Writes in flight at the kill: the cut writer, a file fsynced
-		# and said at a time, three of them before the SIGKILL, the
-		# throttle still on.  The disk is read after (the cut).
+		# Writes in flight at the kill, many: sixteen cut writers at
+		# once, each a 4 MiB file fsynced and said at a time, until one
+		# has said its fourth, then the SIGKILL, the throttle still on
+		# (doc/open-questions.html#open-blk-indirect).  The disk
+		# is read after (the cut).
 		if [ -n "$WTYPE" ]; then
 			_sock=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
 			_wsn=$(lines_matching "$LOG" "workspace 2 shown")
 			env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 			    "$WTYPE" -M logo -k 2 -m logo 2>>"$LOG" || true
 			wait_lines_above "$LOG" "workspace 2 shown" "$_wsn" 100 || true
+			# The sampler: the driver's requests in flight, read and
+			# write (sysfs inflight), every 0.2 s, for the record of
+			# how many were in flight at the kill.
+			env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
+			    "$WTYPE" -M logo -M shift -k F6 -m shift -m logo \
+			    2>>"$LOG" || true
 			env XDG_RUNTIME_DIR="$WORKDIR" WAYLAND_DISPLAY="$_sock" \
 			    "$WTYPE" -M logo -M shift -k u -m shift -m logo \
 			    2>>"$LOG" || true
-			wait_log 'swmload_cut_fsynced=2$' "$SERIAL" 600 || true
+			wait_log 'swmload_cut_fsynced=[0-9]*_3$' "$SERIAL" 600 || true
 		fi
 		sudo -n kill -9 "$VM_PID" 2>/dev/null
+		echo "    in flight at the kill (read write): $(sed -n \
+		    's/.*swmload_inflight *\([0-9][0-9]*\) *\([0-9][0-9]*\)$/\1 \2/p' \
+		    "$SERIAL" | tail -1)"
 		if wait_log 'session vm1: bus hangup/error, session gone' \
 		    "$LOG" 100 && \
 		    wait_log 'session vm1: destroying' "$LOG" 100; then
@@ -2070,8 +2103,8 @@ else
 			[ "$_want" = "$_got" ] || { echo "    f$_i: fsynced, not whole"; _ok=0; }
 			_n=$((_n + 1))
 		done
-		for _i in $(sed -n 's/.*swmload_cut_fsynced=\([0-9][0-9]*\)$/\1/p' "$SERIAL"); do
-			_want=$(yes "cut $_i" | head -c 4194304 | sha256sum | cut -d' ' -f1)
+		for _i in $(sed -n 's/.*swmload_cut_fsynced=\([0-9][0-9]*_[0-9][0-9]*\)$/\1/p' "$SERIAL"); do
+			_want=$(yes "cut ${_i%_*} ${_i#*_}" | head -c 4194304 | sha256sum | cut -d' ' -f1)
 			_got=$(sudo -n sha256sum "$_m/home/vm1/c$_i" 2>/dev/null | cut -d' ' -f1)
 			[ "$_want" = "$_got" ] || { echo "    c$_i: fsynced, not whole"; _ok=0; }
 			_n=$((_n + 1))

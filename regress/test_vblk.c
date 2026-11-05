@@ -70,6 +70,14 @@
 #define Q_DESC		0x10000ULL
 #define Q_AVAIL		0x10800ULL
 #define Q_USED		0x10c00ULL
+/*
+ * Indirect tables: a chain
+ * the pool cases post at head h has its own, three entries, at
+ * CH_TABLE(h) when tables are on; TABLE_BUF holds one a case builds
+ * whole, up to the queue's size of entries.
+ */
+#define CH_TABLE(h)	(0x12000ULL + (uint64_t)((h) / 3) * 0x40)
+#define TABLE_BUF	0x14000ULL
 #define HDR_BUF		0x20000ULL
 #define STATUS_BUF	0x20100ULL
 #define DATA_BUF	0x30000ULL	/* up to the top of RAM */
@@ -86,6 +94,9 @@ static uint16_t		avail_idx;
 static uint16_t		next_used;
 static int		halts;		/* vm_halt() calls */
 static int		stopping;	/* what vm_stopping() answers */
+/* chain_set's chains: 0 direct, 1 each in a table, 2 every other one. */
+static int		tables;
+static atomic_int	pwrites;	/* pwritev calls: what reached the file */
 
 /* The VMM core's side, without KVM: record, count, answer. */
 int	vmm_halt;
@@ -211,6 +222,7 @@ pwritev(int fd, const struct iovec *iov, int n, off_t off)
 	off_t	at = off;
 	int	i;
 
+	atomic_fetch_add(&pwrites, 1);
 	if (is_held(off)) {
 		atomic_fetch_add(&inside, 1);
 		while (is_held(off))
@@ -291,9 +303,10 @@ reg_write(uint64_t off, uint32_t v)
 
 #include "guest_mem.h"
 
+/* Descriptor i of the table at tbl: the ring's, or an indirect one. */
 static void
-desc_set(uint16_t i, uint64_t addr, uint32_t len, uint16_t flags,
-    uint16_t next)
+tdesc_set(uint64_t tbl, uint16_t i, uint64_t addr, uint32_t len,
+    uint16_t flags, uint16_t next)
 {
 	struct vring_desc	d;
 
@@ -301,7 +314,14 @@ desc_set(uint16_t i, uint64_t addr, uint32_t len, uint16_t flags,
 	d.len = len;
 	d.flags = flags;
 	d.next = next;
-	memcpy(gpa(Q_DESC + VRING_DESC_SIZE(i)), &d, sizeof(d));
+	memcpy(gpa(tbl + VRING_DESC_SIZE(i)), &d, sizeof(d));
+}
+
+static void
+desc_set(uint16_t i, uint64_t addr, uint32_t len, uint16_t flags,
+    uint16_t next)
+{
+	tdesc_set(Q_DESC, i, addr, len, flags, next);
 }
 
 static void
@@ -441,6 +461,37 @@ submit(uint32_t type, uint64_t sector, uint32_t nd, uint32_t dlen,
 		desc_set((uint16_t)(1 + i), DATA_BUF + (uint64_t)i * dlen, dlen,
 		    (uint16_t)(dflags | DESC_F_NEXT), (uint16_t)(2 + i));
 	desc_set((uint16_t)(1 + nd), STATUS_BUF, 1, DESC_F_WRITE, 0);
+	*used_len = post();
+	if (*used_len == NOT_SERVED) {
+		*used_len = 0;
+		return (0xff);
+	}
+	return (*gpa(STATUS_BUF));
+}
+
+/*
+ * The same request in a table at TABLE_BUF, the way Linux posts it once
+ * the feature is taken: the header entry 0, the data entries 1 to nd,
+ * the status last; the ring's descriptor 0 points at the table with
+ * hflags (DESC_F_INDIRECT, and what else a case adds).
+ */
+static uint8_t
+tsubmit(uint32_t type, uint64_t sector, uint32_t nd, uint32_t dlen,
+    uint16_t dflags, uint16_t hflags, uint32_t *used_len)
+{
+	uint32_t	i;
+
+	hdr_set(HDR_BUF, type, sector);
+	*gpa(STATUS_BUF) = 0xff;
+	tdesc_set(TABLE_BUF, 0, HDR_BUF, HDR_LEN, DESC_F_NEXT, 1);
+	for (i = 0; i < nd; i++)
+		tdesc_set(TABLE_BUF, (uint16_t)(1 + i), DATA_BUF +
+		    (uint64_t)i * dlen, dlen, (uint16_t)(dflags | DESC_F_NEXT),
+		    (uint16_t)(2 + i));
+	tdesc_set(TABLE_BUF, (uint16_t)(1 + nd), STATUS_BUF, 1, DESC_F_WRITE,
+	    0);
+	desc_set(0, TABLE_BUF, (nd + 2) * (uint32_t)sizeof(struct vring_desc),
+	    hflags, 0);
 	*used_len = post();
 	if (*used_len == NOT_SERVED) {
 		*used_len = 0;
@@ -604,12 +655,17 @@ test_probe(void)
 	tally_check((st & VIRTIO_S_FEATURES_OK) != 0,
 	    "probe: FEATURES_OK for exactly what was offered");
 	/* No FLUSH offered: the disk is write-through, it has no cache. */
-	tally_check(dev_feat(0) == (VBLK_F_SIZE_MAX | VBLK_F_SEG_MAX) &&
-	    dev_feat(1) == VF_VERSION_1,
-	    "probe: the offer is the three bits, no FLUSH: write-through");
+	tally_check(dev_feat(0) == (VBLK_F_SIZE_MAX | VBLK_F_SEG_MAX |
+	    VF_INDIRECT_DESC) && dev_feat(1) == VF_VERSION_1,
+	    "probe: the offer is the four bits, indirect tables, no FLUSH: "
+	    "write-through");
 	st = negotiate(dev_feat(0) & ~VBLK_F_SEG_MAX, dev_feat(1));
 	tally_check((st & VIRTIO_S_FEATURES_OK) == 0,
 	    "probe: a driver that drops SEG_MAX is refused FEATURES_OK");
+	st = negotiate(dev_feat(0) & ~VF_INDIRECT_DESC, dev_feat(1));
+	tally_check((st & VIRTIO_S_FEATURES_OK) != 0,
+	    "probe: a driver that declines indirect tables is served: an "
+	    "offer, never a must");
 	st = negotiate(dev_feat(0), dev_feat(1));
 	tally_check(reg_read(R_DEVICE_ID) == VMMIO_ID_BLOCK &&
 	    reg_read(R_MAGIC) == VMMIO_MAGIC && reg_read(R_VERSION) == 2,
@@ -938,7 +994,7 @@ test_hostile(void)
 	desc_set(1, DATA_BUF, 16, DESC_F_INDIRECT | DESC_F_NEXT, 2);
 	desc_set(2, STATUS_BUF, 1, DESC_F_WRITE, 0);
 	tally_check(hostile("indirect"),
-	    "hostile: an indirect descriptor, a feature never offered");
+	    "hostile: an indirect descriptor past the head of a chain");
 
 	driver_up();
 	vmm_halt = 0;
@@ -956,6 +1012,173 @@ test_hostile(void)
 	tally_check(!WEDGED && submit(VIRTIO_BLK_T_IN, 1, 1, VBLK_SECTOR,
 	    DESC_F_WRITE, &len) == VIRTIO_BLK_S_OK && data_is(0, VBLK_SECTOR, 1),
 	    "hostile: only reset clears it, and the disk is still there");
+}
+
+/*
+ * Indirect tables: a read, a
+ * write and a FLUSH each through a table, the bytes and the status
+ * against the file; the head's own WRITE flag ignored, as the spec says;
+ * the largest table, the queue's size of entries, taken.
+ */
+static void
+test_indirect(void)
+{
+	uint32_t	len, i;
+	int		s0, ok;
+	uint8_t		st;
+
+	driver_up();
+	memset(gpa(DATA_BUF), 0xaa, 2 * VBLK_SECTOR);
+	st = tsubmit(VIRTIO_BLK_T_IN, 2, 2, VBLK_SECTOR, DESC_F_WRITE,
+	    DESC_F_INDIRECT, &len);
+	tally_check(st == VIRTIO_BLK_S_OK && len == 2 * VBLK_SECTOR + 1 &&
+	    data_is(0, VBLK_SECTOR, 2) && data_is(VBLK_SECTOR, VBLK_SECTOR, 3),
+	    "indirect: a read through a table, two sectors, the used length "
+	    "theirs and the status's");
+
+	memset(gpa(DATA_BUF), 0x33, VBLK_SECTOR);
+	st = tsubmit(VIRTIO_BLK_T_OUT, 33, 1, VBLK_SECTOR, 0, DESC_F_INDIRECT,
+	    &len);
+	tally_check(st == VIRTIO_BLK_S_OK && len == 1 && file_is(33, 0x33),
+	    "indirect: a write through a table is on the file as it answers");
+
+	s0 = syncs;
+	st = tsubmit(VIRTIO_BLK_T_FLUSH, 0, 0, 0, 0, DESC_F_INDIRECT, &len);
+	tally_check(st == VIRTIO_BLK_S_OK && syncs == s0 + 1,
+	    "indirect: a FLUSH through a table syncs the write before it");
+
+	memset(gpa(DATA_BUF), 0x34, VBLK_SECTOR);
+	st = tsubmit(VIRTIO_BLK_T_OUT, 34, 1, VBLK_SECTOR, 0,
+	    DESC_F_INDIRECT | DESC_F_WRITE, &len);
+	tally_check(st == VIRTIO_BLK_S_OK && file_is(34, 0x34),
+	    "indirect: the WRITE flag of the descriptor that points at the "
+	    "table is ignored");
+
+	/* VBLK_SEG_MAX data entries and the two: the queue's size. */
+	memset(gpa(DATA_BUF), 0xaa, (size_t)VBLK_SEG_MAX * VBLK_SECTOR);
+	st = tsubmit(VIRTIO_BLK_T_IN, 0, VBLK_SEG_MAX, VBLK_SECTOR,
+	    DESC_F_WRITE, DESC_F_INDIRECT, &len);
+	ok = st == VIRTIO_BLK_S_OK &&
+	    len == (uint32_t)VBLK_SEG_MAX * VBLK_SECTOR + 1;
+	for (i = 0; ok && i < VBLK_SEG_MAX; i++)
+		if (!data_is((uint64_t)i * VBLK_SECTOR, VBLK_SECTOR,
+		    i == 33 ? 0x33 : i == 34 ? 0x34 : (uint8_t)i))
+			ok = 0;
+	tally_check(ok && VBLK_SEG_MAX + 2 == QNUM,
+	    "indirect: a table of the queue's size of entries is taken whole");
+	reg_write(R_INT_ACK, reg_read(R_INT_STATUS));
+	tally_check(!WEDGED && vmm_halt == 0,
+	    "indirect: none of it wedged the device or halted the guest");
+}
+
+/*
+ * The write a refused table would have made: sector 45, every byte 0xc5,
+ * in a table of three at TABLE_BUF, the ring's descriptor 0 pointing at
+ * it.  A case changes one thing, then the device must wedge, halt the
+ * guest as hostile, answer nothing, and leave the file as it was: no
+ * pwritev at all, sector 45 still its pattern.
+ */
+static void
+indirect_write(void)
+{
+	driver_up();
+	hdr_set(HDR_BUF, VIRTIO_BLK_T_OUT, 45);
+	memset(gpa(DATA_BUF), 0xc5, VBLK_SECTOR);
+	*gpa(STATUS_BUF) = 0xff;
+	tdesc_set(TABLE_BUF, 0, HDR_BUF, HDR_LEN, DESC_F_NEXT, 1);
+	tdesc_set(TABLE_BUF, 1, DATA_BUF, VBLK_SECTOR, DESC_F_NEXT, 2);
+	tdesc_set(TABLE_BUF, 2, STATUS_BUF, 1, DESC_F_WRITE, 0);
+	desc_set(0, TABLE_BUF, 3 * (uint32_t)sizeof(struct vring_desc),
+	    DESC_F_INDIRECT, 0);
+}
+
+static int
+refused(const char *name)
+{
+	int	p0 = atomic_load(&pwrites);
+
+	return (hostile(name) && atomic_load(&pwrites) == p0 &&
+	    file_is(45, 45) && *gpa(STATUS_BUF) == 0xff);
+}
+
+/*
+ * Every refusal of the walk, each its own case and each one halt
+ * (INDIRECT_REFUSALS), and on both sides of each bound: the queue's
+ * size of entries is taken (test_indirect) and one more refused; a next
+ * of the last entry is taken and of the table's length refused.  Then
+ * a driver that declines the feature after one that took it: the reset
+ * forgot it, a table is refused, a direct chain served.
+ */
+#define INDIRECT_REFUSALS	10
+
+static void
+test_indirect_hostile(void)
+{
+	uint32_t	len, sz = (uint32_t)sizeof(struct vring_desc);
+	uint8_t		st;
+
+	indirect_write();
+	desc_set(0, TABLE_BUF, 3 * sz, DESC_F_INDIRECT | DESC_F_NEXT, 1);
+	tally_check(refused("indirect and next"),
+	    "indirect refused: a head with INDIRECT and NEXT both");
+
+	indirect_write();
+	desc_set(0, TABLE_BUF, 0, DESC_F_INDIRECT, 0);
+	tally_check(refused("len 0"), "indirect refused: a table of len 0");
+
+	indirect_write();
+	desc_set(0, TABLE_BUF, 3 * sz - 1, DESC_F_INDIRECT, 0);
+	tally_check(refused("len not whole entries"),
+	    "indirect refused: a len that is not whole entries");
+
+	indirect_write();
+	desc_set(0, TABLE_BUF, (QNUM + 1) * sz, DESC_F_INDIRECT, 0);
+	tally_check(refused("one entry past the queue"),
+	    "indirect refused: one entry more than the queue's size");
+
+	indirect_write();
+	desc_set(0, RAM_SIZE - 2 * sz, 3 * sz, DESC_F_INDIRECT, 0);
+	tally_check(refused("table past RAM"),
+	    "indirect refused: a table that runs past the end of guest RAM");
+
+	indirect_write();
+	tdesc_set(TABLE_BUF, 1, TABLE_BUF, 3 * sz,
+	    DESC_F_INDIRECT | DESC_F_NEXT, 2);
+	tally_check(refused("nested table"),
+	    "indirect refused: an entry that is a table again");
+
+	indirect_write();
+	tdesc_set(TABLE_BUF, 1, DATA_BUF, VBLK_SECTOR, DESC_F_NEXT, 3);
+	tally_check(refused("next past the table"),
+	    "indirect refused: a next of the table's length");
+
+	indirect_write();
+	tdesc_set(TABLE_BUF, 1, DATA_BUF, VBLK_SECTOR, DESC_F_NEXT, 1);
+	tally_check(refused("a cycle in the table"),
+	    "indirect refused: a cycle in the table, stopped by the cap");
+
+	indirect_write();
+	desc_set(0, TABLE_BUF, sz, DESC_F_INDIRECT, 0);
+	tally_check(refused("one entry"),
+	    "indirect refused: a table of one entry, no header and status");
+
+	/* A driver that declines it, after one that took it. */
+	indirect_write();
+	(void)negotiate(dev_feat(0) & ~VF_INDIRECT_DESC, dev_feat(1));
+	(void)queue_setup(QNUM, Q_DESC, Q_AVAIL, Q_USED);
+	reg_write(R_STATUS, STATUS_LIVE);
+	desc_set(0, TABLE_BUF, 3 * sz, DESC_F_INDIRECT, 0);
+	tally_check(refused("declined"),
+	    "indirect refused: a table to a driver that declined the feature, "
+	    "after a reset from one that took it");
+	(void)negotiate(dev_feat(0) & ~VF_INDIRECT_DESC, dev_feat(1));
+	(void)queue_setup(QNUM, Q_DESC, Q_AVAIL, Q_USED);
+	reg_write(R_STATUS, STATUS_LIVE);
+	memset(gpa(DATA_BUF), 0x46, VBLK_SECTOR);
+	st = submit(VIRTIO_BLK_T_OUT, 46, 1, VBLK_SECTOR, 0, &len);
+	tally_check(st == VIRTIO_BLK_S_OK && file_is(46, 0x46) && !WEDGED,
+	    "indirect declined: a direct chain is served as before");
+	driver_up();
 }
 
 /*
@@ -1175,16 +1398,31 @@ wait_used(uint16_t want)
 #define CH_DATA(h)	(DATA_BUF + (uint64_t)((h) / 3) * VBLK_SECTOR)
 #define CH_STATUS(h)	(STATUS_BUF + (uint64_t)((h) / 3))
 
+/*
+ * With tables on (1, or 2 for every other chain), the same three entries
+ * are the chain's table at CH_TABLE(h), and the ring's descriptor h
+ * points at it: one ring slot, as Linux posts it.
+ */
 static void
 chain_set(uint16_t h, uint32_t type, uint64_t sector)
 {
+	uint64_t	tbl = Q_DESC;
+	uint16_t	e = h, df;
+
+	if (tables == 1 || (tables == 2 && (h / 3) % 2 == 0)) {
+		tbl = CH_TABLE(h);
+		e = 0;
+		desc_set(h, tbl, 3 * (uint32_t)sizeof(struct vring_desc),
+		    DESC_F_INDIRECT, 0);
+	}
+	df = (uint16_t)((type == VIRTIO_BLK_T_IN ? DESC_F_WRITE : 0) |
+	    DESC_F_NEXT);
 	hdr_set(CH_HDR(h), type, sector);
 	*gpa(CH_STATUS(h)) = 0xff;
-	desc_set(h, CH_HDR(h), HDR_LEN, DESC_F_NEXT, (uint16_t)(h + 1));
-	desc_set((uint16_t)(h + 1), CH_DATA(h), VBLK_SECTOR,
-	    (uint16_t)((type == VIRTIO_BLK_T_IN ? DESC_F_WRITE : 0) |
-	    DESC_F_NEXT), (uint16_t)(h + 2));
-	desc_set((uint16_t)(h + 2), CH_STATUS(h), 1, DESC_F_WRITE, 0);
+	tdesc_set(tbl, e, CH_HDR(h), HDR_LEN, DESC_F_NEXT, (uint16_t)(e + 1));
+	tdesc_set(tbl, (uint16_t)(e + 1), CH_DATA(h), VBLK_SECTOR, df,
+	    (uint16_t)(e + 2));
+	tdesc_set(tbl, (uint16_t)(e + 2), CH_STATUS(h), 1, DESC_F_WRITE, 0);
 }
 
 /* The chain's single data sector is every byte b. */
@@ -1273,6 +1511,41 @@ test_pool_order(void)
 	    "pool: the write answered when let go, on the file");
 	next_used = (uint16_t)(first + 2);
 	reg_write(R_INT_ACK, reg_read(R_INT_STATUS));
+}
+
+/*
+ * A table rewritten after the walk: a write through a table is taken
+ * and held in pwritev; the guest then points the table's data entry at
+ * another buffer and its header at another sector.  What lands is what
+ * the walk copied: the first buffer's bytes on the first sector, the
+ * other sector untouched.
+ */
+static void
+test_indirect_rewrite(void)
+{
+	uint16_t	first = next_used;
+	int		was = tables;
+
+	tables = 1;
+	hold(48);
+	memset(gpa(CH_DATA(0)), 0x48, VBLK_SECTOR);
+	memset(gpa(CH_DATA(3)), 0x99, VBLK_SECTOR);
+	chain_set(0, VIRTIO_BLK_T_OUT, 48);
+	avail_push(0);
+	notify_now();
+	wait_inside(1);
+	tdesc_set(CH_TABLE(0), 1, CH_DATA(3), VBLK_SECTOR, DESC_F_NEXT, 2);
+	hdr_set(CH_HDR(0), VIRTIO_BLK_T_OUT, 49);
+	let_go(48);
+	vblk_settle();
+	tally_check(used_idx() == (uint16_t)(first + 1) &&
+	    *gpa(CH_STATUS(0)) == VIRTIO_BLK_S_OK && file_is(48, 0x48) &&
+	    file_is(49, 49),
+	    "indirect: a table rewritten after the walk changes nothing that "
+	    "lands");
+	next_used = (uint16_t)(first + 1);
+	reg_write(R_INT_ACK, reg_read(R_INT_STATUS));
+	tables = was;
 }
 
 /*
@@ -1585,6 +1858,12 @@ test_ro(void)
 	    "ro: a write is IOERR and the file is as it was");
 	tally_check(submit(VIRTIO_BLK_T_FLUSH, 0, 0, 0, 0, &ul) ==
 	    VIRTIO_BLK_S_IOERR, "ro: a flush is IOERR");
+	/* Indirect tables are the read-write disk's offer alone. */
+	tally_check((dev_feat(0) & VF_INDIRECT_DESC) == 0 &&
+	    tsubmit(VIRTIO_BLK_T_IN, 3, 1, VBLK_SECTOR, DESC_F_WRITE,
+	    DESC_F_INDIRECT, &ul) == 0xff && WEDGED &&
+	    vmm_halt == VMM_HALT_HOSTILE,
+	    "ro: no indirect tables offered, and a table is a chain that lies");
 	tally_check(vblk_mmio(&vm, VBLK_MMIO_BASE, 4, data, 0) == 0,
 	    "ro: the disk's window is not served without -b");
 	vblk_stop();
@@ -1662,8 +1941,9 @@ main(void)
 	char	path[] = "/tmp/vblk-disk-XXXXXX";
 	long	pg = sysconf(_SC_PAGESIZE);
 	uint8_t	*map;
+	int	d2;
 
-	tally_plan(117);
+	tally_plan(156);
 	signal(SIGSEGV, fatal_handler);
 	signal(SIGBUS, fatal_handler);
 	signal(SIGALRM, fatal_handler);
@@ -1705,12 +1985,42 @@ main(void)
 	test_stop();
 	tally_check(halts == 10,
 	    "halt: one halt per hostile chain or layout, ten");
+	test_indirect();
+	test_indirect_hostile();
+	tally_check(halts == 10 + INDIRECT_REFUSALS,
+	    "halt: one halt per refused table, and no more");
 	test_pool_order();
 	test_pool_cap();
 	test_flush_count();
 	test_pool_model();
 	test_reset_inflight();
+	/* The pool again, every chain in a table, then every other one. */
+	fprintf(stderr, "--- the pool, every chain in a table ---\n");
+	fill_file();	/* each pass from the pattern: the cases expect it */
+	tables = 1;
+	test_pool_order();
+	test_pool_cap();
+	test_flush_count();
+	test_pool_model();
+	test_indirect_rewrite();
+	test_reset_inflight();
+	fprintf(stderr, "--- the pool, tables and direct chains mixed ---\n");
+	tables = 2;
+	model_seed = 2027;
+	test_pool_model();
+	tables = 0;
+	/* The stop with a write in flight, direct, then through a table. */
+	if ((d2 = dup(disk)) < 0)
+		err(1, "dup");
 	test_stop_inflight();
+	disk = d2;
+	tally_check(vblk_start(&vm, disk, 0, 0) == 0,
+	    "start: the device takes the disk again after the stop");
+	driver_up();
+	tables = 1;
+	test_stop_inflight();
+	tables = 0;
+	disk = -1;
 	test_ro();
 	test_direct();
 

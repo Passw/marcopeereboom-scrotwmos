@@ -55,6 +55,12 @@ struct vq {
 	uint64_t	used;
 	uint16_t	last_avail;
 	uint16_t	used_idx;
+	/*
+	 * The driver took VF_INDIRECT_DESC: a chain's head may point at a
+	 * table (vq_chain).  Set as FEATURES_OK is granted, cleared by the
+	 * reset, both under the device's mutex, as every walk is.
+	 */
+	uint32_t	indirect;
 	uint64_t	taken[VQ_TAKE_MAX / 64];
 };
 

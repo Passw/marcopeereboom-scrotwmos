@@ -59,11 +59,12 @@ vq_wedge(struct vm *vm, uint32_t *status, const char *dev, const char *what)
 
 /*
  * Fetch descriptor i from the table.  -1 means a hostile index or
- * address, or an indirect descriptor: no device here offers that
- * feature, so a table the guest points at instead of a buffer is a
- * lie, and refusing it in the one fetch keeps every walker honest.
- * The copy is what gets used, so the guest cannot change a descriptor
- * between its check and its use.
+ * address.  1 means an indirect descriptor, copied into *d: a table the
+ * guest points at instead of a buffer, which vq_chain alone takes, at a
+ * chain's head on a queue that took VF_INDIRECT_DESC; every other walker
+ * refuses any answer but 0, so a table is a lie to it, as it was before
+ * any device offered the feature.  The copy is what gets used, so the
+ * guest cannot change a descriptor between its check and its use.
  */
 int
 vq_desc(struct vm *vm, const struct vq *q, uint16_t i, struct vring_desc *d)
@@ -77,7 +78,7 @@ vq_desc(struct vm *vm, const struct vq *q, uint16_t i, struct vring_desc *d)
 		return (-1);
 	memcpy(d, p, sizeof(*d));
 	if ((d->flags & DESC_F_INDIRECT) != 0)
-		return (-1);
+		return (1);
 	return (0);
 }
 
@@ -237,17 +238,48 @@ vq_valid(struct vm *vm, const struct vq *q, uint32_t queue_max)
  * segments.  -1 when the chain lies or does not fit.  Each segment
  * is the descriptor as it was read; a guest that rewrites one
  * afterwards changes only what its own buffer held.
+ *
+ * On a queue that took VF_INDIRECT_DESC the head may point at a table
+ * (virtio 1.2, split virtqueues, indirect descriptors): then the chain
+ * is the table's entries from entry 0, linked by next inside it.  The
+ * head's own WRITE flag is ignored, as the spec says.  Refused: a table
+ * on a queue that did not take the feature, a head with NEXT too, a
+ * len of 0 or not whole entries or of more entries than the queue's
+ * size, a table not wholly in guest RAM, an entry that is a table
+ * again, a next at or past the table's end.  Each entry is copied once,
+ * at its step, as a ring descriptor is; the walk's caps stop a cycle
+ * in the table as they stop one in the ring.
  */
 int
 vq_chain(struct vm *vm, const struct vq *q, uint16_t head,
     struct vq_seg *segs, uint32_t max, uint32_t *n)
 {
 	struct vring_desc	d;
-	uint32_t		k;
-	uint16_t		i;
+	uint8_t			*t = NULL;
+	uint32_t		k, tn = 0;
+	uint16_t		i = 0;
+	int			rv;
 
-	for (i = head, k = 0;; i = d.next, k++) {
-		if (k >= q->num || k >= max || vq_desc(vm, q, i, &d) != 0)
+	if ((rv = vq_desc(vm, q, head, &d)) < 0)
+		return (-1);
+	if (rv > 0) {
+		if (!q->indirect || (d.flags & DESC_F_NEXT) != 0 ||
+		    d.len == 0 || d.len % sizeof(d) != 0 ||
+		    d.len / sizeof(d) > q->num ||
+		    (t = vm_gpa(vm, d.addr, d.len)) == NULL)
+			return (-1);
+		tn = d.len / sizeof(d);
+	}
+	for (k = 0;; i = d.next, k++) {
+		if (k >= q->num || k >= max)
+			return (-1);
+		if (t != NULL) {
+			if (i >= tn)
+				return (-1);
+			memcpy(&d, t + (size_t)i * sizeof(d), sizeof(d));
+			if ((d.flags & DESC_F_INDIRECT) != 0)
+				return (-1);
+		} else if (k > 0 && vq_desc(vm, q, i, &d) != 0)
 			return (-1);
 		segs[k].p = NULL;
 		if (d.len > 0) {
@@ -438,11 +470,15 @@ vmmio_read(const struct vmmio *t, uint64_t off)
  * Driver status writes.  FEATURES_OK is granted only when the driver
  * took VERSION_1, what it must and nothing it was not offered;
  * NEEDS_RESET is the device's bit, never the driver's to set, and once
- * set it outlives every write but zero.
+ * set it outlives every write but zero.  With FEATURES_OK the queues
+ * learn whether the driver took VF_INDIRECT_DESC, which only a device
+ * that offered it can grant; the reset clears it with the queues.
  */
 static void
 status_write(struct vmmio *t, uint32_t v)
 {
+	uint32_t	i;
+
 	if (v == 0) {
 		vmmio_reset(t);
 		return;
@@ -453,6 +489,10 @@ status_write(struct vmmio *t, uint32_t v)
 	    (t->drv_feat[0] & t->must) != t->must ||
 	    t->drv_feat[1] != VF_VERSION_1))
 		v &= ~VIRTIO_S_FEATURES_OK;
+	if ((v & VIRTIO_S_FEATURES_OK) != 0)
+		for (i = 0; i < t->nq; i++)
+			t->q[i].indirect =
+			    (t->drv_feat[0] & VF_INDIRECT_DESC) != 0;
 	t->status = v | (t->status & VIRTIO_S_NEEDS_RESET);
 }
 

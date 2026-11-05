@@ -1111,6 +1111,13 @@ $(B)/fuzz_gfxvm_agent: ../lib/libsession/gfxvm_agent.c \
     ../lib/libsession/gfxvm_agent.h ../vmm/vgpu_trunk.h
 $(B)/fuzz_gfxvm_agent: private FUZZ_CFLAGS += -Wall -Wextra -Werror
 
+# The chain walk, a ring and its indirect tables in guest RAM, against a
+# walk written from the spec.
+# Its corpus one good direct chain, one good table, one of each refusal.
+$(B)/fuzz_vq_chain: ../vmm/virtqueue.c ../vmm/virtqueue.h \
+    ../vmm/virtio_mmio.h ../vmm/vmm.h
+$(B)/fuzz_vq_chain: private FUZZ_CFLAGS += -Wall -Wextra -Werror
+
 # GPU hang blame's parser and join (doc/design-gpu-blame.md): records
 # split at NUL bytes, each parsed and joined; its corpus the fixture
 # records of mon_hang/.
@@ -1220,13 +1227,15 @@ $(B)/test_vgfx_anv: $(MESA_COUNT)/intel_gem_count.c
 $(B)/test_vgfx_anv: private CFLAGS += -D_GNU_SOURCE -isystem $(MESA_COUNT)
 
 fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire \
-    $(B)/fuzz_vgfx_frame $(B)/fuzz_vgfx_import $(B)/fuzz_vkr_cs $(B)/fuzz_pci $(B)/fuzz_mon_hang $(B)/fuzz_vgfx_trunk $(B)/fuzz_gfxvm_agent
+    $(B)/fuzz_vgfx_frame $(B)/fuzz_vgfx_import $(B)/fuzz_vkr_cs $(B)/fuzz_pci $(B)/fuzz_mon_hang $(B)/fuzz_vgfx_trunk $(B)/fuzz_gfxvm_agent \
+    $(B)/fuzz_vq_chain
 	mkdir -p $(B)/fuzz_bus_msg.corpus $(B)/fuzz_vgpu.corpus \
 		$(B)/fuzz_vgfx.corpus $(B)/fuzz_vgfx_wire.corpus \
 		$(B)/fuzz_vgfx_frame.corpus $(B)/fuzz_vgfx_import.corpus \
 		$(B)/fuzz_vkr_cs.corpus \
 		$(B)/fuzz_pci.corpus $(B)/fuzz_mon_hang.corpus \
-		$(B)/fuzz_vgfx_trunk.corpus $(B)/fuzz_gfxvm_agent.corpus
+		$(B)/fuzz_vgfx_trunk.corpus $(B)/fuzz_gfxvm_agent.corpus \
+		$(B)/fuzz_vq_chain.corpus
 	$(B)/fuzz_bus_msg -max_total_time=60 -artifact_prefix=$(B)/ \
 		$(B)/fuzz_bus_msg.corpus fuzz_bus_msg.corpus
 	$(B)/fuzz_vgpu -max_total_time=60 -max_len=270000 -close_fd_mask=2 \
@@ -1256,6 +1265,9 @@ fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire \
 	$(B)/fuzz_gfxvm_agent -max_total_time=60 -max_len=65536 \
 		-artifact_prefix=$(B)/ $(B)/fuzz_gfxvm_agent.corpus \
 		fuzz_gfxvm_agent.corpus
+	$(B)/fuzz_vq_chain -max_total_time=60 -max_len=4096 \
+		-close_fd_mask=2 -artifact_prefix=$(B)/ \
+		$(B)/fuzz_vq_chain.corpus fuzz_vq_chain.corpus
 
 # Each harness run under -close_fd_mask=2 writes BUG's reason to a copy
 # of stderr made before the mask.  SWM_FUZZ_BUG makes the harness BUG on
@@ -1264,14 +1276,15 @@ fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire \
 fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx \
     $(B)/fuzz_vgfx_wire $(B)/fuzz_vgfx_frame $(B)/fuzz_vgfx_import \
     $(B)/fuzz_vkr_cs $(B)/fuzz_pci $(B)/fuzz_mon_hang $(B)/fuzz_vgfx_trunk \
-    $(B)/fuzz_gfxvm_agent
+    $(B)/fuzz_gfxvm_agent $(B)/fuzz_vq_chain
 	rm -rf $(B)/fuzz_check
 	mkdir -p $(B)/fuzz_check/bus $(B)/fuzz_check/vgpu \
 		$(B)/fuzz_check/vgfx $(B)/fuzz_check/vgfx_wire \
 		$(B)/fuzz_check/vgfx_frame $(B)/fuzz_check/vgfx_import \
 		$(B)/fuzz_check/vkr_cs \
 		$(B)/fuzz_check/pci $(B)/fuzz_check/mon_hang \
-		$(B)/fuzz_check/vgfx_trunk $(B)/fuzz_check/gfxvm_agent
+		$(B)/fuzz_check/vgfx_trunk $(B)/fuzz_check/gfxvm_agent \
+		$(B)/fuzz_check/vq_chain
 	$(B)/fuzz_bus_msg -seed=1 -runs=2000000 -artifact_prefix=$(B)/ \
 		$(B)/fuzz_check/bus fuzz_bus_msg.corpus
 	$(B)/fuzz_vgpu -seed=1 -runs=50000 -max_len=270000 \
@@ -1303,9 +1316,12 @@ fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx \
 	$(B)/fuzz_gfxvm_agent -seed=1 -runs=500000 -max_len=65536 \
 		-artifact_prefix=$(B)/ $(B)/fuzz_check/gfxvm_agent \
 		fuzz_gfxvm_agent.corpus
+	$(B)/fuzz_vq_chain -seed=1 -runs=500000 -max_len=4096 \
+		-close_fd_mask=2 -artifact_prefix=$(B)/ \
+		$(B)/fuzz_check/vq_chain fuzz_vq_chain.corpus
 	@mkdir -p $(B)/fuzz_check/bug
 	@for f in fuzz_vgfx_wire fuzz_vgfx_frame fuzz_vgfx_import fuzz_vkr_cs \
-	    fuzz_pci; do \
+	    fuzz_pci fuzz_vq_chain; do \
 		if SWM_FUZZ_BUG="forced by fuzz-check" $(B)/$$f -runs=1 \
 		    -close_fd_mask=2 -artifact_prefix=$(B)/fuzz_check/bug/ \
 		    > $(B)/fuzz_check/bug/$$f.log 2>&1; then \
