@@ -2683,7 +2683,7 @@ run2(void)
 	ok = V.uns != -1 && uplink_wire(ups, 0) == 0;
 	uns2 = V.uns;
 	V.uns = uns;
-	if (!ok || (f = conf_open("swm-sock.conf")) == NULL) {
+	if (!ok || (f = conf_open("swm-boot2.conf")) == NULL) {
 		uplink_ns_close(uns2);
 		tally_fail("the second boot's uplink or config");
 		tally_skip_note(PLAN_RUN2 - 1 + 1, "no second boot; nor 4a's "

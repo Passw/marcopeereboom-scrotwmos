@@ -357,8 +357,6 @@ static int			monitor_trunk_off;
 static uid_t			monitor_trunk_owner;	/* the operator */
 /* A VM's vmm-gfx, in the monitor's own tree ("" when none). */
 static char			monitor_gfx_bin[SESSION_PATH_MAX];
-static int			monitor_stdout_sock;	/* saved stdout */
-static int			monitor_stderr_sock;	/* fd 2 */
 /* The trunk's NICs, each its index in the box, -1 past the last. */
 static int			monitor_trunk_nic[SESSION_VFIO_GROUPS] = {
 				    -1, -1, -1, -1 };
@@ -4625,21 +4623,18 @@ out:
  * SIGCHLD is blocked across session_launch(), which double-forks and
  * waitpids its intermediate child: our handler must not reap it first.
  * A VM gets the monitor's real stdout for its guest console for the
- * launch -- the trunk only where that is no socket, and the monitor's
- * stderr likewise, as its VMM refuses a socket in stdio (vmm/main.c);
- * /dev/null otherwise.
+ * launch.  A trunk is started only by the dom0 as PID 1 (its NICs and
+ * GPUs are held there alone), whose stdio is no socket, which its VMM
+ * refuses (vmm/main.c).
  */
 static pid_t
 monitor_launch(struct session_config *cfg)
 {
 	sigset_t	mask, omask;
 	pid_t		pid;
-	int		trunk, err2 = -1, nullfd, lp[2] = { -1, -1 };
+	int		lp[2] = { -1, -1 };
 	int		*keep;
 
-	/* A trunk's stdio is no socket: the net VM's (-T), the gfx VM's (-W). */
-	trunk = cfg->net == SESSION_NET_TRUNK ||
-	    (cfg->gfxvm && cfg->kind == SESSION_KIND_VM);
 	/*
 	 * Its standard error a pipe of the monitor's (mon_log.h).  With no
 	 * pipe it keeps the monitor's, said.
@@ -4663,20 +4658,9 @@ monitor_launch(struct session_config *cfg)
 	sigemptyset(&mask);
 	sigaddset(&mask, SIGCHLD);
 	(void)sigprocmask(SIG_BLOCK, &mask, &omask);
-	if (cfg->kind == SESSION_KIND_VM && !(trunk && monitor_stdout_sock))
+	if (cfg->kind == SESSION_KIND_VM)
 		monitor_stdout_expose();
-	if (trunk && monitor_stderr_sock &&
-	    (nullfd = open("/dev/null", O_WRONLY | O_CLOEXEC)) >= 0) {
-		/* No saved copy, no swap: the monitor keeps its log. */
-		if ((err2 = fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3)) >= 0)
-			(void)dup2(nullfd, STDERR_FILENO);
-		(void)close(nullfd);
-	}
 	pid = session_launch(cfg);
-	if (err2 >= 0) {
-		(void)dup2(err2, STDERR_FILENO);
-		(void)close(err2);
-	}
 	if (cfg->kind == SESSION_KIND_VM)
 		monitor_stdout_null();
 	(void)sigprocmask(SIG_SETMASK, &omask, NULL);
@@ -7947,7 +7931,6 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	/* The monitor's own, then each slot's pipes (MONITOR_PFD_N). */
 	struct pollfd		pfd[MONITOR_PFD_N];
 	struct helper_cmd	cmd;
-	struct stat		st;
 	long long		quit_deadline_ms, now_ms;
 	int			nfds, quit_forwarded, seat_client;
 	int			(*handle)(int);
@@ -8049,9 +8032,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	monitor_dhcp_next_ms = monitor_dhcp_start_ms;
 
 	/*
-	 * The net VM's trunk: its VMM from the monitor's own tree, and
-	 * whether the stdio a VM is lent is a socket, which the trunk's VMM
-	 * refuses (monitor_launch gives it /dev/null there).
+	 * The net VM's trunk: its VMM from the monitor's own tree.
 	 */
 	net_trunk_init(&monitor_trunk);
 	monitor_trunk.chan = chan_fd;
@@ -8084,10 +8065,6 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		    "net trunk", privsep_dns_bad ? "net_dns" : "net_ntp");
 		monitor_trunk_off = 1;
 	}
-	monitor_stdout_sock = monitor_saved_stdout >= 0 &&
-	    fstat(monitor_saved_stdout, &st) == 0 && S_ISSOCK(st.st_mode);
-	monitor_stderr_sock = fstat(STDERR_FILENO, &st) == 0 &&
-	    S_ISSOCK(st.st_mode);
 
 	/*
 	 * Take the console, if the launcher told us there is one.
