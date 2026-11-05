@@ -599,7 +599,7 @@ test_share_mount(const uint8_t blob[KEYS_HANDOFF_LEN],
 
 	printf("--- the share, mounted ---\n");
 	if (geteuid() != 0) {
-		tally_skip_note(1,
+		tally_skip_note(2,
 		    "the share mounted (needs root: dm-crypt, mounts)");
 		return;
 	}
