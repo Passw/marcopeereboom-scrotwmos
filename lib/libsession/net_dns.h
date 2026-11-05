@@ -83,19 +83,13 @@ uint32_t	net_dns_pick(uint32_t conf, const struct net_dhcp_lease *l,
 		    uint32_t *refused);
 
 /*
- * Whether a nat client, a dom0 tap's, asks its gateway (dns0 in its ip=):
- * when dom0 holds the lease (lease: monitor_lease_apply sends 53 on) or on
- * byol (byol: the host's resolver, net_dns_host); a dev run's keeps its
- * volume's.  1 or 0.
- */
-int	net_dns_nat_gw(int lease, int byol);
-
-/*
  * The host's resolver file: etc/resolv.conf under root, a directory's
  * descriptor, as the host finds it -- a link followed inside root, never
- * a magic link -- and a regular file.  Its descriptor, opened with flags
- * (O_PATH to bind, O_RDONLY to read), or -1.  A byol container binds it
- * (container_resolver); a byol monitor reads it (net_dns_host).
+ * a magic link -- and a regular file, judged by an O_PATH descriptor
+ * before anything else opens it (a FIFO would block a read's open).  Its
+ * descriptor, opened with flags (O_PATH to bind, O_RDONLY to read: the
+ * same inode again, through /proc/self/fd), or -1.  A byol container
+ * binds it (container_resolver); a byol monitor reads it (net_dns_host).
  */
 int	net_dns_host_open(int root, int flags);
 
@@ -111,21 +105,24 @@ void	net_dns_host_parse(const char *buf, size_t n,
 
 /*
  * The host's resolver file under root (net_dns_host_open) read into l
- * (net_dns_host_parse), its first NET_DNS_HOST_MAX bytes; at the path of
- * the file reached, len bytes at most, for its watch.  0, or -1 with
- * errno: none, not a regular file, or unread.
+ * (net_dns_host_parse): its first NET_DNS_HOST_MAX bytes, a last line
+ * the limit cuts dropped.  0, or -1 with errno: none, not a regular file
+ * (EINVAL), or unread.
  */
 #define NET_DNS_HOST_MAX	8192
-int	net_dns_host(int root, struct net_dhcp_lease *l, char *at,
-	    size_t len);
+int	net_dns_host(int root, struct net_dhcp_lease *l);
 
 /*
- * Whether the rules for a resolver want (host order, 0 none) out the
- * device woif differ from those in force, have out hoif: a resolver's
- * device counts, none's does not.  1 or 0.
+ * Where a change of the host's /etc/resolv.conf shows, for its watch:
+ * link the file's link text as readlink gives it (NULL: not a link) --
+ * an absolute one from the root, a relative one from /etc, folded by the
+ * kernel when watched -- split into its directory, dir (dlen bytes), and
+ * its last name, name (nlen).  The link's text, not the file it reaches,
+ * so a target not there yet, or replaced by rename, is still watched.
+ * Its first hop alone.  0, or -1: no last name, or it does not fit.
  */
-int	net_dns_fwd_differs(uint32_t want, const char *woif, uint32_t have,
-	    const char *hoif);
+int	net_dns_host_watch(const char *link, char *dir, size_t dlen,
+	    char *name, size_t nlen);
 
 /*
  * Bring the resolver in force (*in_force, host order; 0 none) to want:

@@ -19,9 +19,8 @@
 
 /*
  * net_nl -- netlink messages built in a buffer and sent to the kernel,
- * no library: nftables' batches (net_nat.c), the uplink's move to a
- * netns of its own (net_uplink.c), and the route to the host's resolver
- * (privsep.c, byol).
+ * no library: nftables' batches (net_nat.c) and the uplink's move to a
+ * netns of its own (net_uplink.c).
  */
 
 #include <net/if.h>			/* IFNAMSIZ */
@@ -103,26 +102,5 @@ int	 nl_link_get(const char *name, int index, struct nl_link *l);
  */
 int	 nl_link_all(struct nl_link *l, int max,
 	    int (*keep)(const struct nl_link *, void *), void *arg);
-
-/*
- * A route as rtnetlink says it (RTM_GETROUTE): its type (RTN_UNICAST out
- * a device, RTN_LOCAL to this host's own address, ...) and its device's
- * index (0: none given).
- */
-struct nlmsghdr;
-struct nl_route {
-	unsigned int	type;
-	int		oif;
-};
-
-/* The route of h, an RTM_NEWROUTE for IPv4: 0, or -1 when h is none. */
-int	 nl_route_parse(const struct nlmsghdr *h, struct nl_route *r);
-
-/*
- * The route this host takes to dst (host order), the main lookup by
- * destination alone: 0, or -1 with errno -- the kernel's refusal
- * (ENETUNREACH: no route), or EPROTO for an answer not a route.
- */
-int	 nl_route_get(uint32_t dst, struct nl_route *r);
 
 #endif

@@ -14,6 +14,10 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE	/* O_PATH, memrchr */
+#endif
+
 #include "lib/libsession/net_dns.h"
 #include "lib/libsession/net_dhcp.h"
 #include "lib/libsession/net_tap.h"
@@ -121,20 +125,16 @@ net_dns_serve(uint32_t want, uint32_t *in_force,
 }
 
 int
-net_dns_nat_gw(int lease, int byol)
-{
-	return (lease || byol);
-}
-
-int
 net_dns_host_open(int root, int flags)
 {
 	struct open_how	how;
 	struct stat	st;
-	int		fd;
+	char		fdp[32];
+	int		fd, rfd;
 
+	/* O_PATH first: a FIFO or a device is judged, never opened. */
 	memset(&how, 0, sizeof(how));
-	how.flags = (uint64_t)(flags | O_CLOEXEC);
+	how.flags = O_PATH | O_CLOEXEC;
 	how.resolve = RESOLVE_IN_ROOT | RESOLVE_NO_MAGICLINKS;
 	if ((fd = (int)syscall(SYS_openat2, root, "etc/resolv.conf", &how,
 	    sizeof(how))) == -1)
@@ -144,7 +144,13 @@ net_dns_host_open(int root, int flags)
 		errno = EINVAL;
 		return (-1);
 	}
-	return (fd);
+	if (flags == O_PATH)
+		return (fd);
+	/* The same inode again, by its descriptor, never by its name. */
+	(void)snprintf(fdp, sizeof(fdp), "/proc/self/fd/%d", fd);
+	rfd = open(fdp, flags | O_CLOEXEC | O_NOCTTY);
+	(void)close(fd);
+	return (rfd);
 }
 
 void
@@ -156,7 +162,8 @@ net_dns_host_parse(const char *buf, size_t n, struct net_dhcp_lease *l)
 	size_t		c;
 
 	memset(l, 0, sizeof(*l));
-	for (p = buf; p < end && l->ndns < NET_DHCP_DNS_MAX; p = e + 1) {
+	for (p = buf; p < end && l->ndns < NET_DHCP_DNS_MAX;
+	    p = e < end ? e + 1 : end) {
 		if ((e = memchr(p, '\n', (size_t)(end - p))) == NULL)
 			e = end;
 		if ((size_t)(e - p) <= sizeof("nameserver") ||
@@ -179,21 +186,16 @@ net_dns_host_parse(const char *buf, size_t n, struct net_dhcp_lease *l)
 }
 
 int
-net_dns_host(int root, struct net_dhcp_lease *l, char *at, size_t len)
+net_dns_host(int root, struct net_dhcp_lease *l)
 {
-	char	buf[NET_DNS_HOST_MAX], fdp[32];
-	size_t	n = 0;
-	ssize_t	r;
-	int	fd, e;
+	char		 buf[NET_DNS_HOST_MAX];
+	const char	*nl;
+	size_t		 n = 0;
+	ssize_t		 r = 0;
+	int		 fd, e;
 
-	at[0] = '\0';
 	if ((fd = net_dns_host_open(root, O_RDONLY)) == -1)
 		return (-1);
-	(void)snprintf(fdp, sizeof(fdp), "/proc/self/fd/%d", fd);
-	if ((r = readlink(fdp, at, len)) > 0 && (size_t)r < len)
-		at[r] = '\0';
-	else
-		at[0] = '\0';
 	while (n < sizeof(buf) && ((r = read(fd, buf + n,
 	    sizeof(buf) - n)) > 0 || (r == -1 && errno == EINTR)))
 		if (r > 0)
@@ -204,15 +206,40 @@ net_dns_host(int root, struct net_dhcp_lease *l, char *at, size_t len)
 		errno = e;
 		return (-1);
 	}
+	/* Cut at the brim: its last line, maybe cut short, is dropped. */
+	if (n == sizeof(buf))
+		n = (nl = memrchr(buf, '\n', n)) != NULL ?
+		    (size_t)(nl - buf) + 1 : 0;
 	net_dns_host_parse(buf, n, l);
 	return (0);
 }
 
 int
-net_dns_fwd_differs(uint32_t want, const char *woif, uint32_t have,
-    const char *hoif)
+net_dns_host_watch(const char *link, char *dir, size_t dlen, char *name,
+    size_t nlen)
 {
-	if (want != have)
-		return (1);
-	return (want != 0 && strcmp(woif, hoif) != 0);
+	const char	*s;
+	size_t		 d;
+	int		 r;
+
+	if (link == NULL)
+		link = "resolv.conf";
+	if ((s = strrchr(link, '/')) == NULL) {
+		d = 0;
+		s = link;
+	} else {
+		d = (size_t)(s - link);
+		s++;
+	}
+	if (*s == '\0' || strcmp(s, ".") == 0 || strcmp(s, "..") == 0)
+		return (-1);
+	if (link[0] == '/')
+		r = snprintf(dir, dlen, "%.*s", d == 0 ? 1 : (int)d, link);
+	else
+		r = snprintf(dir, dlen, "/etc%s%.*s", d == 0 ? "" : "/",
+		    (int)d, link);
+	if (r < 0 || (size_t)r >= dlen ||
+	    (size_t)snprintf(name, nlen, "%s", s) >= nlen)
+		return (-1);
+	return (0);
 }

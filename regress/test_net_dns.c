@@ -21,18 +21,16 @@
  * net VM's PID 1 sees it -- bound, renewed, changed, lost, stopped --
  * with the rules written only on a change (net_dns_serve, a counting
  * stub for net_nat_dns); and a client's ip= with its dns0, the gateway
- * (net_ip_format), a nat client's with dom0's lease or on byol
- * (net_dns_nat_gw).  Byol's host resolver: the host's file found under a
- * root as the host finds it and its servers read (net_dns_host), the
- * pick from them (net_dns_pick), the route's reply read (nl_route_parse),
- * and when the rules are written again (net_dns_fwd_differs).
+ * (net_ip_format), a byol nat client's among them.  Byol's host
+ * resolver: the host's file found under a root as the host finds it and
+ * its servers read (net_dns_host), the pick from them (net_dns_pick), and
+ * where its change shows, for the watch (net_dns_host_watch).
  */
 
 #define _GNU_SOURCE	/* O_PATH */
 
 #include "lib/libsession/net_dhcp.h"
 #include "lib/libsession/net_dns.h"
-#include "lib/libsession/net_nl.h"
 #include "lib/libsession/net_ntp.h"
 #include "lib/libsession/net_tap.h"
 #include "lib/libsession/session.h"
@@ -41,8 +39,6 @@
 #include <sys/stat.h>
 
 #include <arpa/inet.h>
-
-#include <linux/rtnetlink.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -271,23 +267,17 @@ test_ip(void)
 	    "one that does not fit: -1, never cut");
 }
 
-/*
- * A nat client's dns0 (net_dns_nat_gw): with dom0's lease or on byol, the
- * gateway; a dev run's, none.  Byol's ip=, a uid's /30, carries it.
- */
+/* A byol nat client's ip=, a uid's /30: dns0 its gateway. */
 static void
 test_nat_gw(void)
 {
 	struct net_tap	nt;
 	char		buf[80];
 
-	tally_check(net_dns_nat_gw(1, 0) && net_dns_nat_gw(0, 1) &&
-	    net_dns_nat_gw(1, 1) && !net_dns_nat_gw(0, 0),
-	    "nat gw: the lease's or byol's, dns0; a dev run's, none");
 	(void)net_tap_plan(1000, &nt);
-	tally_check(net_ip_format(&nt, net_dns_nat_gw(0, 1), buf,
-	    sizeof(buf)) == 0 && strcmp(buf, "100.64.15.162::100.64.15.161:"
-	    "255.255.255.252:::off:100.64.15.161") == 0,
+	tally_check(net_ip_format(&nt, 1, buf, sizeof(buf)) == 0 &&
+	    strcmp(buf, "100.64.15.162::100.64.15.161:255.255.255.252:::off:"
+	    "100.64.15.161") == 0,
 	    "a byol nat client of uid 1000: dns0 its gateway");
 }
 
@@ -349,15 +339,17 @@ test_host_parse(void)
 
 /*
  * The host's file under a root (net_dns_host), and the pick from it: a
- * file; none; a directory; a link into run/, relative and absolute, both
- * followed in the root; one out of it held inside; one to nothing; and a
- * loopback stub, which the pick refuses.
+ * file; none; a directory; a FIFO, judged before it is opened; a file
+ * past the limit, its last line cut; a link into run/, relative and
+ * absolute, both followed in the root; one out of it held inside; one to
+ * nothing; and a loopback stub, which the pick refuses.
  */
 static void
 test_host(void)
 {
 	struct net_dhcp_lease	l;
-	char			tmpl[] = "/tmp/test_net_dns.XXXXXX", at[512];
+	char			tmpl[] = "/tmp/test_net_dns.XXXXXX";
+	char			big[NET_DNS_HOST_MAX + 64];
 	char			p[512], *d;
 	uint32_t		ref;
 	int			root, r;
@@ -375,28 +367,38 @@ test_host(void)
 	root = open(d, O_PATH | O_DIRECTORY | O_CLOEXEC);
 
 	errno = 0;
-	tally_check(net_dns_host(root, &l, at, sizeof(at)) == -1 &&
-	    errno == ENOENT && at[0] == '\0', "host: no file: -1, ENOENT");
+	tally_check(net_dns_host(root, &l) == -1 &&
+	    errno == ENOENT, "host: no file: -1, ENOENT");
 
 	put(d, "etc/resolv.conf", "nameserver 192.168.1.1\n");
-	(void)snprintf(p, sizeof(p), "%s/etc/resolv.conf", d);
-	tally_check(net_dns_host(root, &l, at, sizeof(at)) == 0 &&
-	    strcmp(at, p) == 0 && net_dns_pick(0, &l, &ref) ==
-	    A(192, 168, 1, 1), "host: a file: its server, its path");
+	tally_check(net_dns_host(root, &l) == 0 &&
+	    net_dns_pick(0, &l, &ref) == A(192, 168, 1, 1),
+	    "host: a file: its server");
+
+	/* The limit falls inside the second server's address. */
+	memset(big, '#', sizeof(big));
+	memcpy(big, "nameserver 9.9.9.9\n", 19);
+	big[19 + 100] = '\n';
+	memcpy(big + NET_DNS_HOST_MAX - 20, "\nnameserver 10.0.0.12\n", 23);
+	big[NET_DNS_HOST_MAX + 3] = '\0';
+	put(d, "etc/resolv.conf", big);
+	tally_check(net_dns_host(root, &l) == 0 && l.ndns == 1 &&
+	    ntohl(l.dns[0]) == A(9, 9, 9, 9),
+	    "host: past the limit: the cut line dropped, never 10.0.0.1");
 
 	put(d, "etc/resolv.conf", "");
-	tally_check(net_dns_host(root, &l, at, sizeof(at)) == 0 &&
+	tally_check(net_dns_host(root, &l) == 0 &&
 	    l.ndns == 0 && net_dns_pick(0, &l, &ref) == 0 && ref == 0,
 	    "host: an empty file: none, nothing refused");
 
 	put(d, "etc/resolv.conf", "nameserver 127.0.0.1\n");
-	tally_check(net_dns_host(root, &l, at, sizeof(at)) == 0 &&
+	tally_check(net_dns_host(root, &l) == 0 &&
 	    net_dns_pick(0, &l, &ref) == 0 && ref == A(127, 0, 0, 1),
 	    "host: a loopback stub: none, 127.0.0.1 refused");
 
 	put(d, "etc/resolv.conf", "nameserver 127.0.0.53\n"
 	    "nameserver 10.1.2.3\n");
-	tally_check(net_dns_host(root, &l, at, sizeof(at)) == 0 &&
+	tally_check(net_dns_host(root, &l) == 0 &&
 	    net_dns_pick(0, &l, &ref) == A(10, 1, 2, 3) &&
 	    ref == A(127, 0, 0, 53), "host: a stub, then a server: the server");
 
@@ -410,38 +412,40 @@ test_host(void)
 	(void)unlink(p);
 	(void)mkdir(p, 0755);
 	errno = 0;
-	tally_check(net_dns_host(root, &l, at, sizeof(at)) == -1 &&
+	tally_check(net_dns_host(root, &l) == -1 &&
 	    errno == EINVAL && net_dns_host_open(root, O_PATH) == -1,
 	    "host: a directory: -1, EINVAL, O_PATH too");
 	(void)rmdir(p);
 
+	(void)mkfifo(p, 0644);
+	errno = 0;
+	tally_check(net_dns_host(root, &l) == -1 && errno == EINVAL,
+	    "host: a FIFO: -1, EINVAL, and no open waits on a writer");
+	(void)unlink(p);
+
 	put(d, "run/resolvconf/resolv.conf", "nameserver 9.9.9.9\n");
 	(void)symlink("../run/resolvconf/resolv.conf", p);
-	(void)snprintf(at, sizeof(at), "%s", "x");
-	r = net_dns_host(root, &l, at, sizeof(at));
-	(void)snprintf(p, sizeof(p), "%s/run/resolvconf/resolv.conf", d);
-	tally_check(r == 0 && strcmp(at, p) == 0 &&
+	tally_check(net_dns_host(root, &l) == 0 &&
 	    net_dns_pick(0, &l, &ref) == A(9, 9, 9, 9),
-	    "host: a link into run/: its file read, its path for the watch");
+	    "host: a link into run/: its file read");
 
-	(void)snprintf(p, sizeof(p), "%s/etc/resolv.conf", d);
 	(void)unlink(p);
 	(void)symlink("/run/resolvconf/resolv.conf", p);
-	tally_check(net_dns_host(root, &l, at, sizeof(at)) == 0 &&
+	tally_check(net_dns_host(root, &l) == 0 &&
 	    net_dns_pick(0, &l, &ref) == A(9, 9, 9, 9),
 	    "host: an absolute link: followed in the root, not the box's");
 
 	(void)unlink(p);
 	(void)symlink("../../../../../../../etc/hosts", p);
 	put(d, "etc/hosts", "nameserver 8.8.8.8\n");
-	tally_check(net_dns_host(root, &l, at, sizeof(at)) == 0 &&
+	tally_check(net_dns_host(root, &l) == 0 &&
 	    net_dns_pick(0, &l, &ref) == A(8, 8, 8, 8),
 	    "host: a link up past the root: held inside it");
 
 	(void)unlink(p);
 	(void)symlink("/run/nothing/resolv.conf", p);
 	errno = 0;
-	tally_check(net_dns_host(root, &l, at, sizeof(at)) == -1 &&
+	tally_check(net_dns_host(root, &l) == -1 &&
 	    errno == ENOENT, "host: a link to nothing: -1, ENOENT");
 
 	(void)unlink(p);
@@ -459,92 +463,44 @@ test_host(void)
 	(void)rmdir(d);
 }
 
-/* An RTM_NEWROUTE of family, type and oif (none when 0), in m. */
-static struct nlmsghdr *
-route_msg(void *m, size_t len, unsigned char family, unsigned char type,
-    uint32_t oif)
-{
-	struct nlmsghdr	*h = m;
-	struct rtmsg	*rtm;
-	struct rtattr	*a;
-
-	memset(m, 0, len);
-	h->nlmsg_type = RTM_NEWROUTE;
-	h->nlmsg_len = NLMSG_LENGTH(sizeof(*rtm));
-	rtm = NLMSG_DATA(h);
-	rtm->rtm_family = family;
-	rtm->rtm_type = type;
-	a = (struct rtattr *)((char *)m + NLMSG_ALIGN(h->nlmsg_len));
-	a->rta_type = RTA_DST;
-	a->rta_len = RTA_LENGTH(4);
-	h->nlmsg_len = NLMSG_ALIGN(h->nlmsg_len) + RTA_ALIGN(a->rta_len);
-	if (oif != 0) {
-		a = (struct rtattr *)((char *)m + h->nlmsg_len);
-		a->rta_type = RTA_OIF;
-		a->rta_len = RTA_LENGTH(sizeof(oif));
-		memcpy(RTA_DATA(a), &oif, sizeof(oif));
-		h->nlmsg_len += RTA_ALIGN(a->rta_len);
-	}
-	return (h);
-}
-
 /*
- * The route to the resolver (nl_route_parse): a device's, the host's own
- * address's, one with no device, another family, not a route; and the
- * kernel's own answer for 127.0.0.1, which needs no root.
+ * Where a change of the host's file shows (net_dns_host_watch), a row a
+ * link text: none (a file), relative, absolute, at the root, up from
+ * /etc, a target not there yet, and none that names a file.
  */
 static void
-test_route(void)
-{
-	uint64_t	m[32];
-	struct nl_route	r;
-	struct nlmsghdr	*h;
-
-	h = route_msg(m, sizeof(m), AF_INET, RTN_UNICAST, 3);
-	tally_check(nl_route_parse(h, &r) == 0 && r.type == RTN_UNICAST &&
-	    r.oif == 3, "route: unicast out index 3");
-	h = route_msg(m, sizeof(m), AF_INET, RTN_LOCAL, 1);
-	tally_check(nl_route_parse(h, &r) == 0 && r.type == RTN_LOCAL,
-	    "route: the host's own address: local, refused by the monitor");
-	h = route_msg(m, sizeof(m), AF_INET, RTN_UNICAST, 0);
-	tally_check(nl_route_parse(h, &r) == 0 && r.oif == 0,
-	    "route: no device given: oif 0");
-	h = route_msg(m, sizeof(m), AF_INET6, RTN_UNICAST, 3);
-	tally_check(nl_route_parse(h, &r) == -1, "route: IPv6: none");
-	h = route_msg(m, sizeof(m), AF_INET, RTN_UNICAST, 3);
-	h->nlmsg_type = RTM_NEWLINK;
-	tally_check(nl_route_parse(h, &r) == -1, "route: not a route: none");
-	tally_check(nl_route_get(A(127, 0, 0, 1), &r) == 0 &&
-	    r.type == RTN_LOCAL, "route: the kernel's for 127.0.0.1: local");
-}
-
-/*
- * When byol's rules are written again (net_dns_fwd_differs), a row a
- * change of the host's file or route.
- */
-static void
-test_fwd(void)
+test_watch(void)
 {
 	static const struct {
-		uint32_t	 want, have;
-		const char	*woif, *hoif;
-		int		 differs;
+		const char	*link, *dir, *name;
+		int		 r;
 	} t[] = {
-		{ 0, 0, "", "", 0 },			/* none, none */
-		{ 0, 0, "", "wlan0", 0 },		/* none's device */
-		{ A(192, 168, 1, 1), 0, "wlan0", "", 1 },	/* first one */
-		{ A(192, 168, 1, 1), A(192, 168, 1, 1), "wlan0", "wlan0",
-		    0 },				/* renewed */
-		{ A(10, 0, 0, 1), A(192, 168, 1, 1), "wlan0", "wlan0", 1 },
-		{ A(192, 168, 1, 1), A(192, 168, 1, 1), "eth0", "wlan0",
-		    1 },				/* another network */
-		{ 0, A(192, 168, 1, 1), "", "wlan0", 1 },	/* lost */
+		{ NULL, "/etc", "resolv.conf", 0 },
+		{ "resolv.conf.dhcp", "/etc", "resolv.conf.dhcp", 0 },
+		{ "../run/systemd/resolve/stub-resolv.conf",
+		    "/etc/../run/systemd/resolve", "stub-resolv.conf", 0 },
+		{ "/run/resolvconf/resolv.conf", "/run/resolvconf",
+		    "resolv.conf", 0 },
+		{ "/resolv.conf", "/", "resolv.conf", 0 },
+		{ "/run/nothing-yet/resolv.conf", "/run/nothing-yet",
+		    "resolv.conf", 0 },
+		{ "/run/x/", NULL, NULL, -1 },
+		{ "/run/x/..", NULL, NULL, -1 },
+		{ "", NULL, NULL, -1 },
 	};
+	char	dir[64], name[32];
 	size_t	i;
+	int	r;
 
-	for (i = 0; i < sizeof(t) / sizeof(t[0]); i++)
-		tally_check(net_dns_fwd_differs(t[i].want, t[i].woif,
-		    t[i].have, t[i].hoif) == t[i].differs, "fwd row %zu", i);
+	for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+		r = net_dns_host_watch(t[i].link, dir, sizeof(dir), name,
+		    sizeof(name));
+		tally_check(r == t[i].r && (r != 0 || (strcmp(dir,
+		    t[i].dir) == 0 && strcmp(name, t[i].name) == 0)),
+		    "watch row %zu", i);
+	}
+	tally_check(net_dns_host_watch("/run/resolvconf/resolv.conf", dir, 8,
+	    name, sizeof(name)) == -1, "watch: a directory that does not fit");
 }
 
 /*
@@ -714,7 +670,7 @@ test_ntp_conf(void)
 int
 main(void)
 {
-	tally_plan(109);
+	tally_plan(107);
 	test_ok();
 	test_conf();
 	test_want();
@@ -722,8 +678,7 @@ main(void)
 	test_nat_gw();
 	test_host_parse();
 	test_host();
-	test_route();
-	test_fwd();
+	test_watch();
 	test_ntp();
 	test_ntp_conf_want();
 	test_ntp_conf();

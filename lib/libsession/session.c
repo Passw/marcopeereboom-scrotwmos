@@ -2913,7 +2913,7 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 	 * is; a switch client's resolver is its gateway, which the net VM
 	 * sends on, and so is a nat client's of a dom0 that takes the
 	 * lease, whose apply sends it on, and of a byol monitor, which
-	 * sends it to the host's resolver (net_gw_dns, net_dns_nat_gw).  A
+	 * sends it to the host's resolver (net_gw_dns, privsep.c).  A
 	 * dev run's nat client keeps its volume's resolver.
 	 */
 	if (net_ip_format(&nt, cfg->net == SESSION_NET_SWITCH ||
