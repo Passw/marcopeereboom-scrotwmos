@@ -1655,6 +1655,7 @@ $(GPUFW_XBPS): $(GPUFW_DIR)/mirror kernel/nvidia/upstream
 	    [ $$# -eq 1 ] && [ -f "$$1" ] || { echo "gpu-fw: $(MIRROR)/nonfree" \
 	    "has no nvidia-firmware $(NVVER) (kernel/nvidia/upstream):" \
 	    "$$(ls $(GPUFW_DIR)/pkgs)" >&2; exit 1; }; mv "$$1" $@
+	touch $@
 	rm -rf $(GPUFW_DIR)/root $(GPUFW_DIR)/pkgs
 
 # The compositor on NVIDIA's stack: the tree's
