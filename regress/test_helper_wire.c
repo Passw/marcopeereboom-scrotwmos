@@ -2517,7 +2517,7 @@ test_device(void)
 int
 main(void)
 {
-	tally_plan(70);
+	tally_plan(71);
 	printf("=== helper_wire round-trip tests ===\n");
 
 	test_bus_mode_minimal();
@@ -4339,6 +4339,40 @@ box_cases(void)
 	ASSERT(ok == 3, "e1, fixed: onboard; removable: Thunderbolt, deferred");
 	dev_box_free(&b);
 	PASS("gpu: onboard by topology, external by removable");
+
+	/* A two-port NIC in one group: one unit, both ports in it. */
+	ASSERT(gpu_root(r, io, sizeof(r)) == 0 &&
+	    fake_topo(r, "pci0000:00/0000:00:02.0", "0x030000", "0x8086",
+	    "0x9a49", "1", -1, "i915") == 0 &&
+	    fake_topo(r, "pci0000:00/0000:00:1c.0", "0x060400", "0x8086",
+	    "0xa0b8", "", -1, "pcieport") == 0 &&
+	    fake_topo(r, "pci0000:00/0000:00:1c.0/0000:03:00.0", "0x020000",
+	    "0x8086", "0x1521", "", 7, "") == 0 &&
+	    fake_topo(r, "pci0000:00/0000:00:1c.0/0000:03:00.1", "0x020000",
+	    "0x8086", "0x1521", "", 7, "") == 0 &&
+	    fake_topo(r, "pci0000:00/0000:00:1c.0/0000:04:00.0", "0x020000",
+	    "0x10ec", "0x8168", "", 8, "") == 0, "two ports in group 7, "
+	    "one NIC in 8");
+	ASSERT(dev_box_read(r, NULL, &b) == 0 && b.ng == 3, "its box read");
+	{
+		size_t	g, f, k;
+
+		/* The port the scan meets first is the unit. */
+		for (ok = 0, g = 0; g < b.ng; g++)
+			if (strncmp(b.fn[b.g[g].fi].addr, "0000:03:00.", 11) ==
+			    0)
+				break;
+		for (f = 0; f < b.n && (f == (g < b.ng ? b.g[g].fi : b.n) ||
+		    strncmp(b.fn[f].addr, "0000:03:00.", 11) != 0); f++)
+			;
+		for (k = 0; k < b.ng; k++)
+			ok += strcmp(b.fn[b.g[k].fi].addr, "0000:04:00.0") == 0;
+		ASSERT(ok == 1 && g < b.ng && f < b.n && dev_of_unit(&b, g, f),
+		    "one port the unit, the other of it, the other NIC its "
+		    "own");
+	}
+	dev_box_free(&b);
+	PASS("gpu: a NIC's ports in one group, one unit");
 
 	/* More GPUs than DEV_MAX: the rest held, no row, counted. */
 	ASSERT(gpu_root(r, io, sizeof(r)) == 0 &&

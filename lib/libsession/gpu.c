@@ -546,6 +546,26 @@ dev_box_keep(const char *sysroot, struct dev_box *box, size_t i)
 		g->where = GPU_EXTERNAL;
 }
 
+/*
+ * Whether fn[i], a network function, is a kept NIC's: a NIC's unit is
+ * its group (dev_of_unit), so the second port of a card in one group is
+ * the first's, never a unit of its own whose hand-off would take the
+ * same group.
+ */
+static int
+dev_box_net_kept(const struct dev_box *box, size_t i)
+{
+	size_t	g;
+
+	if (!gpu_is_net(&box->fn[i]))
+		return (0);
+	for (g = 0; g < box->ng; g++)
+		if (gpu_is_net(&box->fn[box->g[g].fi]) &&
+		    dev_of_unit(box, g, i))
+			return (1);
+	return (0);
+}
+
 int
 dev_box_read(const char *sysroot, const char *iomem, struct dev_box *box)
 {
@@ -563,7 +583,7 @@ dev_box_read(const char *sysroot, const char *iomem, struct dev_box *box)
 		dev_box_keep(sysroot, box, (size_t)box->disp);
 	for (i = 0; i < box->n; i++)
 		if ((gpu_is_gpu(&box->fn[i]) || gpu_is_net(&box->fn[i])) &&
-		    (int)i != box->disp)
+		    (int)i != box->disp && !dev_box_net_kept(box, i))
 			dev_box_keep(sysroot, box, i);
 	return (0);
 }
