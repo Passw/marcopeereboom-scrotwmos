@@ -6317,10 +6317,15 @@ settings_cursor(void)
 	    DEFAULT_CURSOR_SIZE);
 }
 
-/* The world's, before the cursor and the devices; none: the defaults. */
+/*
+ * The world's, before the cursor and the devices; none: the defaults.
+ * Only a dom0 has a world and F12 (its panels), so the other builds,
+ * byol's and a dev run's, ask for none and run the defaults.
+ */
 static void
 settings_load(void)
 {
+#ifdef SWM_DOM0
 	char	err[HELPER_ERR_MAX + 1];
 
 	if (privsep_settings(HELPER_SETTINGS_GET, &settings, err,
@@ -6328,6 +6333,7 @@ settings_load(void)
 		memset(&settings, 0, sizeof(settings));
 		warnx("settings: %s; the defaults", err);
 	}
+#endif
 }
 
 void

@@ -27,7 +27,7 @@ LOCK_CLIENT="$(dirname "$TEST_CLIENT")/wl_lock_client"
 VKBD="$(dirname "$TEST_CLIENT")/wl_vkbd"
 XCLIENT="$(dirname "$TEST_CLIENT")/x11_test_client"
 
-PLAN=91
+PLAN=92
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 CLIENT_PID=""
@@ -290,6 +290,16 @@ if wait_log "cursor: tag TE, slot 0" "$WORKDIR/wm.log" 30; then
 	pass "the cursor's tag names the session with the keyboard"
 else
 	fail "the cursor's tag does not name session test"
+fi
+
+# F12 is the dom0 build's (doc/design-settings.md): this build, byol's
+# and a dev run's, asks the monitor for no world's settings, so its log
+# has no "settings:" refusal.
+if ! grep -q "settings:" "$WORKDIR/wm.log"; then
+	pass "no world's settings asked for: no F12 in this build"
+else
+	fail "this build asked for the world's settings: $(grep "settings:" \
+	    "$WORKDIR/wm.log" | head -1)"
 fi
 
 # ── Test 3: rendered output — single client fills the screen ────────
