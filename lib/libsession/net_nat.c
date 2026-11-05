@@ -585,7 +585,8 @@ dns_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *iif,
 
 /*
  * dns-fwd's accept, for protocol proto: a flow DNAT'd, to dns (host order)
- * on 53, out the uplink oif (its whole name).  A flow DNAT'd to another
+ * on 53, out the uplink oif (its whole name), or out any device (NULL: a
+ * byol monitor's, whose host picks the route).  A flow DNAT'd to another
  * address -- an older resolver -- is not it.
  */
 static void
@@ -597,8 +598,9 @@ dns_fwd_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *oif,
 	match_ct(b, NFT_CT_STATUS, IPS_DST_NAT);
 	match_addr(b, 16, dns, 0xFFFFFFFFU, NFT_CMP_EQ);	/* ip daddr */
 	match_dport(b, proto, DNS_PORT);
-	match_if(b, NFT_META_OIFNAME, oif, (uint16_t)(strlen(oif) + 1),
-	    NFT_CMP_EQ);
+	if (oif != NULL)
+		match_if(b, NFT_META_OIFNAME, oif,
+		    (uint16_t)(strlen(oif) + 1), NFT_CMP_EQ);
 	expr_verdict(b, NF_ACCEPT, NULL);
 	rule_end(b, exprs);
 }

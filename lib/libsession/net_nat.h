@@ -160,11 +160,13 @@ int	net_nat_uplink_close(const char *ports);
  * rebuilt in one transaction.  dns, nat at prerouting: from a port (the
  * prefix ports), UDP and TCP to any gateway's 53 go to dns (host order),
  * the port kept.  dns-fwd, which net_nat_ensure jumps to from a port: a
- * flow DNAT'd to dns's 53, out oif, is accepted --
- * the one hole in the LAN drops, and a flow DNAT'd to an older LAN
- * resolver falls through to them.  dns 0 empties both: no resolver; any
- * other needs oif.  The net VM's PID 1, at each change of resolver, and
- * dom0's, at each lease (privsep.c).  0 on success, -1 on failure.
+ * flow DNAT'd to dns's 53, out oif (its whole name; NULL: any device),
+ * is accepted -- the one hole in the LAN drops, and a flow DNAT'd to an
+ * older LAN resolver falls through to them.  dns 0 empties both: no
+ * resolver.  The net VM's PID 1, at each change of resolver, and dom0's,
+ * at each lease, with the uplink's oif; a byol monitor, whose host
+ * routes the resolver as it will, with NULL (privsep.c).  0 on success,
+ * -1 on failure.
  */
 int	net_nat_dns(const char *ports, const char *oif, uint32_t dns);
 

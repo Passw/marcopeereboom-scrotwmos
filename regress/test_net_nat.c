@@ -501,6 +501,14 @@ test_dns(void)
 	    rule_count("dns") == 2 &&
 	    rule_count("dns-fwd") == 2,
 	    "dns: ensure again leaves the resolver's rules");
+	memset(&s, 0, sizeof(s));
+	tally_check(net_nat_dns("tr0.", NULL, 0xC0A80035U) == 0 &&
+	    rule_walk("dns-fwd", &s) == 2 && s.ct[1] && s.ct[2] &&
+	    s.verdict[1] == NF_ACCEPT && s.verdict[2] == NF_ACCEPT &&
+	    s.oif[0] == '\0' && s.oif_len == 0 && s.dport[1] == 53 &&
+	    s.dport[2] == 53,
+	    "dns-fwd: no oif (byol): a DNAT'd flow to its 53 accepted out "
+	    "any device, no device matched");
 	tally_check(net_nat_dns("tr0.", "up0", 0) == 0 &&
 	    rule_count("dns") == 0 &&
 	    rule_count("dns-fwd") == 0,
