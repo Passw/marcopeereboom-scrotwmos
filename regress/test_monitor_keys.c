@@ -652,7 +652,7 @@ main(void)
 	uint8_t	got[KEYS_DATA_KEY_LEN], want[KEYS_DATA_KEY_LEN];
 	char	kname[KEYS_BLOB_NAME_LEN + 1], kwant[KEYS_BLOB_NAME_LEN + 1];
 
-	tally_plan(80);
+	tally_plan(81);
 	printf("=== monitor_keys ===\n");
 
 	memset(master, 0x33, sizeof(master));
