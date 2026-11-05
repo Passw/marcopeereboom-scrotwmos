@@ -34,7 +34,10 @@
 # naming nat for a VM on a dom0 with no network is refused by name.  A
 # byol run answers a login, its package sets and the advanced questions,
 # off the media and on it (the base is asked on both), and is not asked
-# a network: dhcp.  Each plan must be written only once it parses; an
+# a network: dhcp; and its sessions, each written as session keys (a
+# name, workspaces of its own, the host keeping one, a container or a VM,
+# its network, sets and packages, the share), the plan installing in a
+# dry run.  Each plan must be written only once it parses; an
 # abort leaves the file that was there; the stdout form prints the plan
 # whole, after the questions; the worlds stop at INSTALL_WORLDS_MAX; each
 # A/B world is asked whether to enable its share, then each of its
@@ -58,7 +61,7 @@
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 . "$ROOT/regress/tally.sh"
-PLAN=60
+PLAN=62
 
 [ -x "$SWMTOOL" ] || skip "swmtool not built (make -C installer)"
 
@@ -350,7 +353,7 @@ _clear='clear-text-9!'
 printf '%s\n' \
     byol "" "" u "$_clear" "$_clear" "" "" \
     "" "shell,go-development" \
-    yes tty2 ttyS0,115200 yes "" > "$W/byol.in"
+    yes tty2 ttyS0,115200 yes "" "" > "$W/byol.in"
 off_media
 wizard "$W/byol.in" "$W/byol.out" "$W/byol.plan"
 [ "$_rc" = 0 ] && grep -q "Wrote and validated" "$W/byol.out" &&
@@ -398,6 +401,39 @@ MEDIA_BASE=
     pass "the install media: a byol, its keyboard, login and sets asked" ||
     { show "$W/mbyol.out"; fail "the media does not lay a byol"; }
 
+# A byol's sessions: host refused as a name, a container on 3-4 (the
+# default isolation, guest by default, shell by default) in the share, a
+# VM whose workspace another has asked again, with no network and an
+# app; each written as session keys, and the plan installs (dry run).
+printf '%s\n' \
+    byol "" "" u "$_clear" "$_clear" "" "" "" "" no \
+    host dev-a 3-4 "" "" "" "" yes \
+    dev-b 4 5 vm none "" htop "" no "" > "$W/bs.in"
+wizard "$W/bs.in" "$W/bs.out" "$W/bs.plan"
+[ "$_rc" = 0 ] && grep -q "'host' will not do" "$W/bs.out" &&
+    grep -q "'4' will not do: another session has one, or it leaves the host" \
+    "$W/bs.out" &&
+    grep -qx "session\[dev-a\]	= container" "$W/bs.plan" &&
+    grep -qx "session_ws\[dev-a\]	= 3-4" "$W/bs.plan" &&
+    grep -qx "session_net\[dev-a\]	= guest" "$W/bs.plan" &&
+    grep -qx "session_packages\[dev-a\]	= shell" "$W/bs.plan" &&
+    grep -qx "session_share\[dev-a\]	= yes" "$W/bs.plan" &&
+    grep -qx "session\[dev-b\]	= vm" "$W/bs.plan" &&
+    grep -qx "session_ws\[dev-b\]	= 5" "$W/bs.plan" &&
+    grep -qx "session_net\[dev-b\]	= none" "$W/bs.plan" &&
+    grep -qx "session_apps\[dev-b\]	= htop" "$W/bs.plan" &&
+    grep -qx "session_share\[dev-b\]	= no" "$W/bs.plan" &&
+    ! grep -q "^world" "$W/bs.plan" &&
+    pass "byol: its sessions asked, written as session keys" ||
+    { show "$W/bs.out"; show "$W/bs.plan" 2>/dev/null
+      fail "byol: the sessions are wrong (rc $_rc)"; }
+"$SWMTOOL" install --dry-run -S "$W/sys" "$W/bs.plan" > "$W/bs.dry" 2>&1 &&
+    grep -q "fill dev-a's root (swmtool fill root)" "$W/bs.dry" &&
+    grep -q "fill dev-b's root (swmtool fill root)" "$W/bs.dry" &&
+    grep -q "fill the share (swmtool fill share)" "$W/bs.dry" &&
+    pass "byol: a plan with sessions installs (dry run)" ||
+    { show "$W/bs.dry"; fail "byol: the sessions' plan does not install"; }
+
 # --- a repo without the packages is asked again, not found at the end ---
 # A mirror's root (its repodata is under /current), then a directory
 # with none: each said and asked again; then the mirror's /current.
@@ -427,7 +463,7 @@ wizard "$W/rdir.in" "$W/rdir.out" "$W/rdir.plan"
 _pw256=$(printf '%256s' '' | tr ' ' a)
 _pw257="${_pw256}a"
 printf '%s\n' byol "" "" u "$_pw256" "$_pw256" "" "" "" \
-    "shell,go-development" yes ttyS0,115200 yes "" > "$W/cap256.in"
+    "shell,go-development" yes ttyS0,115200 yes "" "" > "$W/cap256.in"
 wizard "$W/cap256.in" "$W/cap256.out" "$W/cap256.plan"
 [ "$_rc" = 0 ] && grep -q "^password_hash  = \\\$6\\\$" "$W/cap256.plan" &&
     pass "a password of 256 characters, the cap (crypt), is taken" ||
@@ -446,7 +482,8 @@ on_media
 	printf '%s\n' byol "" "" u
 	printf 'pw\000tail-9!\n'
 	printf 'pw\000tail-9!\n'
-	printf '%s\n' "" "" "" "shell,go-development" yes ttyS0,115200 yes ""
+	printf '%s\n' "" "" "" "shell,go-development" yes ttyS0,115200 yes "" \
+	    ""
 } > "$W/nul.in"
 off_media
 wizard "$W/nul.in" "$W/nul.out" "$W/nul.plan"

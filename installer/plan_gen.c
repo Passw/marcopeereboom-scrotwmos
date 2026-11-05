@@ -633,6 +633,95 @@ plan_ask_gpu(int box, const char *def, char **v, char **pk)
 }
 
 /*
+ * The sessions beyond the default one, each a VM or a container on
+ * workspaces of its own, the default keeping one: an A/B world's
+ * sessions, world NULL byol's, whose default is its host.
+ * Each its network, its packages (pdef its sets' default), a world
+ * session's held GPU (onit: the world's VM has it), and its place in the
+ * share when share (byol: always asked; the first join makes it).
+ * Written to f as world_session or (byol) session keys.
+ */
+static void
+ask_sessions(FILE *f, const char *world, int share, const char *pdef,
+    int onit, const char *fetch, const char *query, const char *repo)
+{
+	const char *const	 isos[] = { "container", "vm", NULL };
+	const char *const	 yesno[] = { "no", "yes", NULL };
+	const struct world_menu	*m, *vn = NULL, *cn = NULL;
+	const char		*vs, *k = world != NULL ? "world_session" :
+				    "session";
+	char			*v, *sk, *cp, *spk, *sap, *sh, *g, q[80], sq[80];
+	unsigned int		 used;
+	size_t			 i, max = world != NULL ? INSTALL_SESSIONS_MAX :
+				    INSTALL_BYOL_SESSIONS_MAX;
+
+	for (i = 0; (m = world_menu(i)) != NULL; i++) {
+		vn = m->vm && strcmp(m->key, "world_net") == 0 ? m : vn;
+		cn = !m->vm && strcmp(m->key, "world_net") == 0 ? m : cn;
+	}
+	if (world != NULL)
+		(void)snprintf(q, sizeof(q), "Add a session to %s, or Enter "
+		    "for none", world);
+	else {
+		printf("\nSessions.  Each is a container or a VM, its own uid "
+		    "and root, on workspaces\nof its own; the host keeps the "
+		    "rest.\n");
+		(void)snprintf(q, sizeof(q), "Add a session, or Enter for "
+		    "none");
+	}
+	for (i = 0, used = 0; i < max &&
+	    (vs = ask_world_name(q, NULL, 1)) != NULL; i++, free(v)) {
+		for (v = NULL; v == NULL || (answer_ws(v) & used) != 0 ||
+		    (answer_ws(v) | used) == (1U << INSTALL_WS_MAX) - 1;) {
+			if (v != NULL)
+				warnx("'%s' will not do: another session has "
+				    "one, or it leaves %s none", v,
+				    world != NULL ? world : "the host");
+			free(v);
+			v = ask_valid("Its workspaces, e.g. 3-5 or 4,6", NULL,
+			    "session_ws", 0, "workspaces 1 to 10, none twice");
+		}
+		used |= answer_ws(v);
+		sk = ask_choice("Isolation", isos, world != NULL ? "vm" :
+		    "container");
+		m = strcmp(sk, "vm") == 0 ? vn : cn;
+		printf("%s\n", m->say);
+		cp = ask_choice(m->ask, m->v, m->def);
+		ask_pkgs(pdef, fetch, query, repo, &spk, &sap);
+		if (world != NULL && box_gpu != PLAN_GPU_NONE &&
+		    strcmp(sk, "vm") == 0) {
+			plan_ask_gpu(box_gpu, onit ? "none" : "graphics", &g,
+			    &spk);
+			fprintf(f, "world_session_gpu[%s]\t= %s\n", vs, g);
+			onit |= strcmp(g, "none") != 0;
+			free(g);
+		}
+		(void)snprintf(sq, sizeof(sq), "Join %s to the share%s", vs,
+		    world != NULL ? "" : " (/share)");
+		sh = share ? ask_choice(sq, yesno, "no") : strdup("no");
+		if (sh == NULL)
+			err(1, NULL);
+		if (world != NULL)
+			fprintf(f, "world_session[%s]\t= %s\n"
+			    "world_session_kind[%s]\t= %s\n", vs, world, vs,
+			    sk);
+		else
+			fprintf(f, "session[%s]\t= %s\n", vs, sk);
+		fprintf(f, "%s_ws[%s]\t= %s\n"
+		    "%s_net[%s]\t= %s\n"
+		    "%s_packages[%s]\t= %s\n"
+		    "%s_apps[%s]\t= %s\n"
+		    "%s_share[%s]\t= %s\n", k, vs, v, k, vs, cp, k, vs, spk,
+		    k, vs, sap, k, vs, sh);
+		free(sh);
+		free(sk);
+		free(cp);
+		free(spk);
+		free(sap);
+	}
+}
+
+/*
  * One world: its name, its users (two for A/B), its isolation (a decoy
  * is a vm, a rescue a container), its session fields (the menus, the
  * reach guest by default; none of a decoy's or rescue's), its packages,
@@ -645,11 +734,9 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 {
 	const char *const	 isos[] = { "container", "vm", NULL };
 	const char *const	 yesno[] = { "no", "yes", NULL };
-	const struct world_menu	*m, *vn = NULL, *cn = NULL;
-	char			*name, *u1, *u2 = NULL, *iso, *pk, *apps, *cp, *sk;
-	char			*spk, *sap, *sh, *v, *g, q[80], sq[80];
-	const char		*vs;
-	unsigned int		 used;
+	const struct world_menu	*m;
+	char			*name, *u1, *u2 = NULL, *iso, *pk, *apps, *v, *g;
+	char			 sq[80];
 	size_t			 i;
 	int			 ab = strcmp(kind, "ab") == 0;
 	int			 decoy = strcmp(kind, "decoy") == 0;
@@ -688,8 +775,6 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 	if (decoy)
 		printf("A decoy reaches the internet only (guest).\n");
 	for (i = 0; !rescue && (m = world_menu(i)) != NULL; i++) {
-		vn = m->vm && strcmp(m->key, "world_net") == 0 ? m : vn;
-		cn = !m->vm && strcmp(m->key, "world_net") == 0 ? m : cn;
 		if (decoy || m->vm != (strcmp(iso, "vm") == 0))
 			continue;
 		if (m->say != NULL)
@@ -724,52 +809,8 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 		fprintf(f, "world_share[%s]\t= %s\n", name, v);
 		free(v);
 	}
-	/* An A/B world's sessions (#open-world-sessions): a VM or a container. */
-	(void)snprintf(q, sizeof(q), "Add a session to %s, or Enter for none",
-	    name);
-	for (i = 0, used = 0; ab && i < INSTALL_SESSIONS_MAX &&
-	    (vs = ask_world_name(q, NULL, 1)) != NULL; i++, free(v)) {
-		for (v = NULL; v == NULL || (answer_ws(v) & used) != 0 ||
-		    (answer_ws(v) | used) == (1U << INSTALL_WS_MAX) - 1;) {
-			if (v != NULL)
-				warnx("'%s' will not do: another session has "
-				    "one, or it leaves %s none", v, name);
-			free(v);
-			v = ask_valid("Its workspaces, e.g. 3-5 or 4,6", NULL,
-			    "world_session_ws", 0, "workspaces 1 to 10, none "
-			    "twice");
-		}
-		used |= answer_ws(v);
-		sk = ask_choice("Isolation", isos, "vm");
-		m = strcmp(sk, "vm") == 0 ? vn : cn;
-		printf("%s\n", m->say);
-		cp = ask_choice(m->ask, m->v, m->def);
-		ask_pkgs(pk, fetch, query, repo, &spk, &sap);
-		if (box_gpu != PLAN_GPU_NONE && strcmp(sk, "vm") == 0) {
-			plan_ask_gpu(box_gpu, onit ? "none" : "graphics", &g,
-			    &spk);
-			fprintf(f, "world_session_gpu[%s]\t= %s\n", vs, g);
-			onit |= strcmp(g, "none") != 0;
-			free(g);
-		}
-		(void)snprintf(sq, sizeof(sq), "Join %s to the share", vs);
-		sh = share ? ask_choice(sq, yesno, "no") : strdup("no");
-		if (sh == NULL)
-			err(1, NULL);
-		fprintf(f, "world_session[%s]\t= %s\n"
-		    "world_session_ws[%s]\t= %s\n"
-		    "world_session_kind[%s]\t= %s\n"
-		    "world_session_net[%s]\t= %s\n"
-		    "world_session_packages[%s]\t= %s\n"
-		    "world_session_apps[%s]\t= %s\n"
-		    "world_session_share[%s]\t= %s\n", vs, name, vs, v, vs, sk,
-		    vs, cp, vs, spk, vs, sap, vs, sh);
-		free(sh);
-		free(sk);
-		free(cp);
-		free(spk);
-		free(sap);
-	}
+	if (ab)
+		ask_sessions(f, name, share, pk, onit, fetch, query, repo);
 	free(name);
 	free(u1);
 	free(u2);
@@ -1239,6 +1280,8 @@ cmd_plan(int argc, char **argv)
 	repo = ask_advanced(f, dom0, fetch);
 	if (dom0)
 		decoy = ask_worlds(f, fetch, query, repo);
+	else
+		ask_sessions(f, NULL, 1, "shell", 0, fetch, query, repo);
 	free(repo);
 
 	if (fclose(f) != 0)
