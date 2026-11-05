@@ -1,0 +1,28 @@
+kbuild: an initramfs list's file names escaped in its dependencies
+
+gen_initramfs.sh writes each file of an initramfs into the dependency
+file kbuild includes, usr/.initramfs_data.cpio.d.  A directory's names
+it escapes, ':' as '\:' (list_parse); a gen_init_cpio list's it writes
+as they are, so a file whose name has a colon -- xbps names its keys by
+their fingerprint, 3d:b9:... -- stops the next build: "target pattern
+contains no '%'".  A list's names are escaped as a directory's, by one
+awk and one sed, not a shell loop.  For upstream.
+
+Check: usr/gen_initramfs.sh awk '$1 == "file" { print $3 }' "$1" | \
+
+--- a/usr/gen_initramfs.sh
++++ b/usr/gen_initramfs.sh
+@@ -172,11 +172,8 @@
+ 		cat "$1"         >> $cpio_list
+ 		if [ -n "$dep_list" ]; then
+ 		        echo "$1 \\"  >> $dep_list
+-			cat "$1" | while read type dir file perm ; do
+-				if [ "$type" = "file" ]; then
+-					echo "$file \\" >> $dep_list
+-				fi
+-			done
++			awk '$1 == "file" { print $3 }' "$1" | \
++				sed 's/:/\\:/g; s/$/ \\/' >> $dep_list
+ 		fi
+ 	elif [ -d "$1" ]; then
+ 		# If a directory is specified then add all files in it to fs
