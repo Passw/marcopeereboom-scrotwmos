@@ -1126,10 +1126,27 @@ answer_parse(const char *path, struct install_answer *ans)
 	 * Worlds are the dom0's, at least one; byol is one OS.  Package sets:
 	 * per world on dom0, one list on byol.
 	 */
-	if ((dom0 && ans->nworld == 0) || (!dom0 && (ans->nworld > 0 ||
-	    ans->nvm > 0)) || (dom0 && ans->packages != NULL)) {
-		warnx("%s: a dom0 is its worlds (world keys, one at least); "
-		    "byol has none, and packages is byol's", path);
+	if (!dom0 && ans->nworld > 0) {
+		warnx("%s: byol takes no worlds: world %s", path,
+		    ans->world[0].name);
+		answer_free(ans);
+		return (-1);
+	}
+	if (!dom0 && ans->nvm > 0) {
+		warnx("%s: byol takes no sessions: session %s", path,
+		    ans->vm[0].name);
+		answer_free(ans);
+		return (-1);
+	}
+	if (dom0 && ans->nworld == 0) {
+		warnx("%s: a dom0 is its worlds, one at least; this file "
+		    "has no world key", path);
+		answer_free(ans);
+		return (-1);
+	}
+	if (dom0 && ans->packages != NULL) {
+		warnx("%s: packages is byol's; a dom0 world names its own, "
+		    "world_packages", path);
 		answer_free(ans);
 		return (-1);
 	}

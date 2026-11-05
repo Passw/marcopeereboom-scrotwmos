@@ -98,6 +98,32 @@ parses(const char *body)
 	return (rv == 0);
 }
 
+/* Is body refused with want in what the parser says? */
+static int
+refused_with(const char *body, const char *want)
+{
+	struct install_answer	ans;
+	char			path[] = "/tmp/answer-err.XXXXXX", buf[512];
+	ssize_t			n;
+	int			fd, o2, rv;
+
+	(void)fflush(stderr);
+	if ((fd = mkstemp(path)) < 0 || (o2 = dup(STDERR_FILENO)) < 0 ||
+	    dup2(fd, STDERR_FILENO) < 0)
+		err(1, "refused_with: %s", path);
+	rv = parse(body, &ans);
+	answer_free(&ans);
+	(void)fflush(stderr);
+	if (dup2(o2, STDERR_FILENO) < 0)
+		err(1, "refused_with: back");
+	(void)close(o2);
+	n = pread(fd, buf, sizeof(buf) - 1, 0);
+	(void)close(fd);
+	unlink(path);
+	buf[n > 0 ? n : 0] = '\0';
+	return (rv != 0 && strstr(buf, want) != NULL);
+}
+
 static void
 test_worlds(void)
 {
@@ -296,9 +322,16 @@ test_worlds(void)
 	/* byol is one OS: no worlds; its own package sets. */
 #define B	"base = byol\nkeyboard = us\ndisk = largest-nvme\nuser = u\n" \
 		"password_hash = $6$abc$def\ntimezone = UTC\n"
-	tally_check(!parses(B "world[ab] = ab\nworld_users[ab] = a,b\n"),
-	    "byol: a world is refused");
-	tally_check(!parses(D W4 "packages = shell\n"),
+	tally_check(refused_with(B "world_users[ab] = a,b\nworld[ab] = ab\n",
+	    "byol takes no worlds: world ab"),
+	    "byol: a world is refused by its name");
+	tally_check(refused_with(B "world_session_ws[dev-a] = 3-4\n",
+	    "byol takes no sessions: session dev-a"),
+	    "byol: a session is refused by its name");
+	tally_check(refused_with(D, "a dom0 is its worlds, one at least"),
+	    "dom0: no world is refused");
+	tally_check(refused_with(D W4 "packages = shell\n",
+	    "packages is byol's"),
 	    "dom0: the flat packages key is refused (worlds have theirs)");
 	tally_check(parse(B, &ans) == 0 && streq(ans.packages, "shell"),
 	    "byol: packages defaults to the shell set");
@@ -666,7 +699,7 @@ main(void)
 	struct install_answer	ans;
 	struct sigaction	sa;
 
-	tally_plan(121);
+	tally_plan(123);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
