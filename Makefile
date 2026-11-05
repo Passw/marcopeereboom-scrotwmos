@@ -259,10 +259,14 @@ KRECIPE_SUM := $(shell sed -n -e '/^patches_apply = /,/^done$$/p' \
 	-e '/^define nv_graft$$/,/^endef$$/p' Makefile | sha256sum | \
 	cut -c1-64)
 
+# A patch by what it changes: its diff from the first file line on, so
+# its header, the words and the Check line, is not a new source.
+kpatch_sum = $(shell sed -n '/^\(diff \|--- \)/,$$p' $(1) | sha256sum | \
+	cut -c1-64)
 KPIN_LINE := $(strip $(KUPSTREAM) $(foreach p,$(KPATCHES),$(notdir $(p)) \
-	$(shell sha256sum < $(p) | cut -c1-64)) recipe $(KRECIPE_SUM) \
+	$(call kpatch_sum,$(p))) recipe $(KRECIPE_SUM) \
 	$(if $(NVGRAFT),nvidia $(NVUPSTREAM) $(foreach p,$(NVPATCHES), \
-	$(notdir $(p)) $(shell sha256sum < $(p) | cut -c1-64))))
+	$(notdir $(p)) $(call kpatch_sum,$(p)))))
 
 $(NVTAR):
 	@[ -n "$(NVVER)" ] && [ -n "$(NVSHA)" ] || \
