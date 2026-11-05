@@ -60,9 +60,12 @@ enum points_room	points_room(uint64_t avail, uint64_t total);
  * keep[i] is set for those kept at now: every point of the last 24
  * hours (and any after now: a clock set back), the newest of each UTC
  * day of the last 7 days, and the newest of each week (Monday to Sunday,
- * UTC) before that.  Returns how many are kept.
+ * UTC) before that, POINTS_WEEKS of them at most, the newest.  Returns
+ * how many are kept.
  */
 #define POINTS_HOURLY		(24 * 3600)
+/* The weekly points kept, at most: two years (doc/design-timemachine.md). */
+#define POINTS_WEEKS		104
 /*
  * How far past now every lister looks (points_top, points_find's to): a
  * point a clock ahead by up to this named is still found, thinned and

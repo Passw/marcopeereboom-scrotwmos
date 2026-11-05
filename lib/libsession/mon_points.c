@@ -163,6 +163,21 @@ points_keep(const time_t *t, size_t n, time_t now, int *keep)
 		}
 		kept += (size_t)keep[i];
 	}
+	/* Weekly, past POINTS_WEEKS newer ones kept: the oldest go. */
+	for (i = 0; i < n; i++) {
+		size_t	newer = 0;
+
+		if (!keep[i] || t[i] > now - POINTS_DAILY)
+			continue;
+		for (j = 0; j < n; j++)
+			if (keep[j] && t[j] <= now - POINTS_DAILY &&
+			    t[j] > t[i])
+				newer++;
+		if (newer >= POINTS_WEEKS) {
+			keep[i] = 0;
+			kept--;
+		}
+	}
 	return (kept);
 }
 

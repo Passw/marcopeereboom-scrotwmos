@@ -94,6 +94,28 @@ test_room(void)
 	    "room: no overflow at the top");
 }
 
+/*
+ * POINTS_WEEKS weekly points kept at most: a point a week for 120 weeks
+ * before the daily tier, the newest 104 kept, the oldest 16 not.
+ */
+static void
+test_keep_weeks(void)
+{
+	static time_t	t[200];
+	static int	keep[200];
+	size_t		n = 0, i, kept;
+	int		ok = 1;
+
+	for (i = 0; i < 120; i++)
+		t[n++] = NOW - 8 * DAY - (time_t)i * 7 * DAY;
+	kept = points_keep(t, n, NOW, keep);
+	for (i = 0; i < n; i++)
+		ok = ok && keep[i] == (i < POINTS_WEEKS);
+	tally_check(kept == POINTS_WEEKS && ok,
+	    "keep: %d weekly at most, the newest; the oldest go",
+	    POINTS_WEEKS);
+}
+
 static void
 test_keep(void)
 {
@@ -665,10 +687,11 @@ main(int argc, char **argv)
 {
 	(void)argc;
 	printf("a home's local points:\n");
-	tally_plan(45);
+	tally_plan(46);
 	test_hour();
 	test_room();
 	test_keep();
+	test_keep_weeks();
 	test_find(argv[0]);
 	test_find_pages(argv[0]);
 	test_list(argv[0]);
