@@ -136,6 +136,7 @@ _Static_assert(POINTS_DIR_MAX <= KEYS_DATA_ID_MAX &&
     "a directory's name is keys_tt_dir's, and keys its record");
 struct tt_home {
 	int			active;
+	int			vm;		/* a VM session's disk (tt_dev) */
 	char			session[SESSION_NAME_MAX];
 	char			label[SESSION_PATH_MAX];
 	char			dir[TT_DIR_MAX + 1];
@@ -1166,6 +1167,13 @@ monitor_points_room(struct tt *t, uint64_t now)
  * never under its running copy, which holds a point and moves the
  * anchor; else each hour its point.  1 when a child started.
  */
+/* A mapping's node there: a VM disk's point is due (tm_point_due). */
+static int
+tt_mapped(const char *node)
+{
+	return (access(node, F_OK) == 0);
+}
+
 static int
 monitor_points_home(struct tt *t, struct tt_home *ms, time_t hour)
 {
@@ -1185,8 +1193,9 @@ monitor_points_home(struct tt *t, struct tt_home *ms, time_t hour)
 		monitor_points_drop(t, ms, "points = 0", 0);
 		return (1);
 	}
+	/* A VM's disk is mapped, never mounted in dom0: due while mapped. */
 	if (t->points_noreflink || !tm_point_due(ms->active, ms->pt_hour, hour,
-	    dmcrypt_mounted, ms->dc.node))
+	    ms->vm ? tt_mapped : dmcrypt_mounted, ms->dc.node))
 		return (0);
 	ms->pt_hour = hour;
 	monitor_points_take(t, ms, hour, monitor_points_on(t, ms));
@@ -2401,6 +2410,7 @@ tt_status(struct tt *t, const char *session, int share,
 	    (ms = tt_image(t, h, share)) != NULL) {
 		o->home = 1;
 		o->share_there = tt_image(t, h, 1) != NULL;
+		o->vm = ms->vm;
 		o->on = (uint32_t)monitor_points_on(t, ms);
 		o->src = ms->tm.tm & KEYS_PLACE_TM_SET ?
 		    HELPER_TM_SRC_F11 : HELPER_TM_SRC_CONF;
@@ -3714,6 +3724,9 @@ tt_set(struct tt *t, const char *session, int share, uint32_t mode,
 		*why = "this session has no home image: no points";
 	else if ((img = tt_image(t, h, share)) == NULL)
 		*why = "this session has no share: no points of it";
+	/* dom0 never mounts a file system a guest wrote (decision A2). */
+	else if (img->vm && (mode == HELPER_TM_OPEN || mode == HELPER_TM_LOOK))
+		*why = "a VM session's point is not opened in dom0";
 	else if (share && mode != HELPER_TM_OPEN && mode != HELPER_TM_CLOSE &&
 	    mode != HELPER_TM_LOOK)
 		*why = "the share's points are the world's: a session opens "
@@ -3840,6 +3853,7 @@ tt_home_add(struct tt *t, const struct tt_dev *d)
 	h->uid = d->uid;
 	h->gid = d->gid;
 	h->share_gid = d->share_gid;
+	h->vm = d->vm;
 	h->tm.npoints = -1;
 	h->place.r.poke = 1;
 	h->added_ms = tt_now_ms(t);

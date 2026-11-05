@@ -506,7 +506,7 @@ struct helper_tm_status {
 	int64_t				opened[HELPER_TM_OPENED];
 	char				open_why[96];
 	uint32_t			share_there; /* the world has a share */
-	uint32_t			pad2;
+	uint32_t			vm;	/* a VM's disk: no open, no look */
 	uint32_t			look;	/* HELPER_TM_OPEN_* */
 	uint32_t			look_done, look_of;
 	uint32_t			nversions; /* <= HELPER_TM_POINTS */

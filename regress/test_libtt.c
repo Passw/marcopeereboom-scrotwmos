@@ -63,6 +63,8 @@ home_add_in(struct tt *t, int slot, const char *session, gid_t share_gid)
 	struct tt_dev	d;
 	char		p[PATH_MAX];
 
+	memset(&d, 0, sizeof(d));
+	d.vm = strcmp(session, "v") == 0;	/* v a VM session's disk */
 	memset(&dcs[slot], 0, sizeof(dcs[slot]));
 	dcs[slot].loop_fd = -1;
 	dcs[slot].loop_nr = -1;
@@ -204,7 +206,7 @@ main(void)
 	const char			*why;
 	char				 pass[8] = "";
 
-	tally_plan(50);
+	tally_plan(52);
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	fh_store = store;
 	if (mkdtemp(store) == NULL || (t = tt_new(&fh, 1)) == NULL) {
@@ -231,6 +233,18 @@ main(void)
 	tt_place_status(t, "zz", &p);
 	tally_check(p.state == HELPER_PLACE_NONE && p.kind == 0,
 	    "a session with no home: no place");
+
+	/* A VM session's disk: its points, never opened or looked in here. */
+	tally_check(home_add(t, 6, "v") == 0 && points_make("v", 2) == 0 &&
+	    (tt_tick(t), tt_status(t, "v", 0, &s), s.home == 1 &&
+	    s.vm == 1 && s.npoints == 2), "a VM's disk: its 2 points, F11 "
+	    "told it is a VM's");
+	tally_check(tt_set(t, "v", 0, HELPER_TM_OPEN, 0, 0, 1, "", pass,
+	    &why) == -1 && strcmp(why, "a VM session's point is not opened "
+	    "in dom0") == 0 && tt_set(t, "v", 0, HELPER_TM_LOOK, 0, 0, 0,
+	    "plan.txt", pass, &why) == -1 && strcmp(why, "a VM session's "
+	    "point is not opened in dom0") == 0, "a VM's point: no open, no "
+	    "look in dom0");
 
 	/* The switch: b's record alone. */
 	tally_check(tt_set(t, "b", 0, HELPER_TM_OFF, 0, 0, 0, "", pass,

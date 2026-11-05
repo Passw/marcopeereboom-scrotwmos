@@ -119,6 +119,13 @@ struct tt_dev {
 	uid_t			 uid;
 	gid_t			 gid;
 	gid_t			 share_gid;
+	/*
+	 * A VM session's disk, not a home (doc/design-points-later.md, A):
+	 * mapped, never mounted in dom0, a file system the guest writes.
+	 * Its points are taken while it is mapped, and never opened or
+	 * looked in by dom0.
+	 */
+	int			 vm;
 };
 
 #define TT_HOMES	32	/* MONITOR_MAX_SESSIONS */

@@ -4319,6 +4319,10 @@ add_on(int espfd, void *arg)
 		warnx("no root: refused");
 		goto out;
 	}
+	/* A VM session's points are its disk's: it holds its home. */
+	if ((in->points || in->place) && in->sess != NULL &&
+	    in->home[0] == '\0' && strcmp(in->iso, "vm") == 0)
+		(void)strlcpy(in->home, in->img, sizeof(in->home));
 	if (in->points) {
 		if (in->share && add_share_home(in, master) != 0)
 			goto out;
@@ -6953,7 +6957,8 @@ cmd_add(int argc, char **argv)
 	    in.unlock || in.points ||
 	    !answer_valid("repo", in.repo))) || (in.sess != NULL &&
 	    ((in.open && in.ptn != 0) || shut || sh || in.unlock ||
-	    in.update || in.points || !answer_valid_world_name(in.sess)))) {
+	    in.update || (in.points && in.share) ||
+	    !answer_valid_world_name(in.sess)))) {
 		fprintf(stderr, "usage: swmtool add [--passwords <file>] "
 		    "[--esp <dev>] [--repo <url>] [--session <name>] <user> "
 		    "<pkg> ...\n"
@@ -6965,7 +6970,8 @@ cmd_add(int argc, char **argv)
 		    "                    [--esp <dev>] [--session <name>] <user>\n"
 		    "       swmtool close <user>\n"
 		    "       swmtool points [--share] [--back <n>] "
-		    "[--passwords <file>] [--esp <dev>] <user>\n"
+		    "[--passwords <file>] [--esp <dev>]\n"
+		    "                    [--session <name>] <user>\n"
 		    "       swmtool unlock [--passwords <file>] [--esp <dev>] "
 		    "<user>\n"
 		    "       swmtool share [--passwords <file>] [--esp <dev>] "

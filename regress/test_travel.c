@@ -201,6 +201,10 @@ struct point {
 static struct point	 pts[64];
 static int		 npts;
 static int		 anchor_there;	/* read_back: an anchor there */
+/* A VM session's disk's points read back: their hours alone. */
+#define VM_SESSION	"vm1"
+static char		 vmpts[64][16];
+static int		 nvmpts;
 static char		*home_text;
 static char		 home_img[PATH_MAX + 128];	/* the world's home */
 
@@ -956,6 +960,22 @@ read_back(void)
 		npts++;
 	}
 	free(c);
+	/* vm1's disk's points: in its session's directory, its hours. */
+	nvmpts = 0;
+	if (cmd((const char *[]){ keys_open, "-p", esp, WORLD, imgs,
+	    VM_SESSION, NULL }, (const char *[]){ penv, NULL }, list,
+	    CMD_S) != 0 || (c = slurp(list)) == NULL)
+		goto out;
+	for (l = c; l != NULL && *l != '\0' && nvmpts < (int)(sizeof(vmpts) /
+	    sizeof(vmpts[0])); l = e != NULL ? e + 1 : NULL) {
+		e = strchr(l, '\n');
+		if (e != NULL)
+			*e = '\0';
+		if (strlen(l) == 12 + 1 + 2 + 1 + 32 + 1 + 12 && l[12] == ' ')
+			(void)snprintf(vmpts[nvmpts++], sizeof(vmpts[0]),
+			    "%.12s", l);
+	}
+	free(c);
 	anchor_there = anchor_in(imgs);
 	(void)snprintf(im, sizeof(im), "%s/%s", imgs, hm);
 	(void)snprintf(home_img, sizeof(home_img), "%s", im);
@@ -1661,7 +1681,7 @@ main(int argc, char *argv[])
 	char			 why[512], s0[160], s1[160];
 	char			 vlog[PATH_MAX + 32];
 	const char		*e;
-	int			 k, fd;
+	int			 i, k, fd;
 
 	/*
 	 * TRAVEL_ONLY=nfs: the network legs alone, on the disk as given;
@@ -1896,10 +1916,18 @@ main(int argc, char *argv[])
 		point_why(k, pressed, why, sizeof(why));
 	for (k = 0; k < 4 && why[0] == '\0'; k++)
 		copy_why(k, why, sizeof(why));
+	for (k = 0; k < 4 && why[0] == '\0'; k++) {
+		for (i = 0; i < nvmpts && strcmp(vmpts[i], hours[k]) != 0; i++)
+			;
+		if (i == nvmpts)
+			(void)snprintf(why, sizeof(why), "the VM session "
+			    VM_SESSION "'s disk has no point of %s", hours[k]);
+	}
 	tally_check(why[0] == '\0', "travel: four boots an hour apart, each "
 	    "point the home as the boot before left it, each copied to the "
 	    "USB place and read back off it, the password alone the same, "
-	    "scrubbed once in its day, each delta on a clean base%s%s",
+	    "scrubbed once in its day, each delta on a clean base; a VM "
+	    "session's disk a point each hour too%s%s",
 	    why[0] != '\0' ? ": " : "", why);
 	/* hotplug */
 	(void)snprintf(why, sizeof(why), "%s", boot_why(4));

@@ -68,7 +68,7 @@
 #define RIG_UID		20000	/* the session's user */
 #define RIG_SHARE_GID	20100	/* the share's group: a in it */
 /* The asserts after the rig: what a skip of the rig stands for. */
-#define RIG_ASSERTS	31
+#define RIG_ASSERTS	33
 
 /* One session: its home, mounted and mapped, and its namespace's holder. */
 struct home {
@@ -84,11 +84,14 @@ struct home {
 static char		 dir[PATH_MAX], store[2 * PATH_MAX];
 static char		 simg[2 * PATH_MAX];
 static uint8_t		 key[KEYS_HOME_KEY_LEN];
-static struct home	 homes[3] = { { .session = "a", .holder = -1 },
+/* v a VM session's disk: mapped, its file system never mounted here. */
+static struct home	 homes[4] = { { .session = "a", .holder = -1 },
 			    { .session = "b", .holder = -1 },
-			    { .session = TT_SHARE, .holder = -1 } };
+			    { .session = TT_SHARE, .holder = -1 },
+			    { .session = "v", .holder = -1 } };
 /* Each one's slot in libtt: the share's past the sessions'. */
-static const int	 slots[3] = { 0, 1, TT_SHARE_SLOT };
+static const int	 slots[4] = { 0, 1, TT_SHARE_SLOT, 2 };
+#define NHOMES		(int)(sizeof(homes) / sizeof(homes[0]))
 
 static int
 host_key(void *arg, const char *image, uint8_t *out, size_t len)
@@ -255,7 +258,11 @@ home_up(struct home *h)
 	    h->node, NULL, &h->dc) != 0)
 		return (-1);
 	h->mapped = 1;
-	if (e2e_run(mk) != 0 || mount(h->node, h->mnt, "xfs", 0, NULL) != 0)
+	if (e2e_run(mk) != 0)
+		return (-1);
+	if (h == &homes[3])
+		return (0);	/* the VM's: its guest mounts it, not dom0 */
+	if (mount(h->node, h->mnt, "xfs", 0, NULL) != 0)
 		return (-1);
 	h->mounted = 1;
 	if (h == &homes[2])
@@ -272,6 +279,8 @@ home_add(struct tt *t, struct home *h, int slot, gid_t share_gid)
 {
 	struct tt_dev	d;
 
+	memset(&d, 0, sizeof(d));
+	d.vm = h == &homes[3];
 	d.slot = slot;
 	d.session = h->session;
 	d.label = h->session;
@@ -456,9 +465,9 @@ both_points(struct tt *t, const void *arg)
 	const time_t			*hour = arg;
 	int				i;
 
-	for (i = 0; i < 3; i++) {
+	for (i = 0; i < NHOMES; i++) {
 		/* The share's end: in a's view of it. */
-		tt_status(t, i < 2 ? homes[i].session : "a", i == 2, &s);
+		tt_status(t, i != 2 ? homes[i].session : "a", i == 2, &s);
 		if (!point_there(&homes[i], *hour) || s.last == 0)
 			return (0);
 	}
@@ -685,7 +694,7 @@ suite(int argc, char **argv)
 	static struct helper_tm_status	s;
 	struct tt_host			host = fh;
 	struct home			*a = &homes[0], *b = &homes[1];
-	struct home			*sh = &homes[2];
+	struct home			*sh = &homes[2], *v = &homes[3];
 	struct tt			*t = NULL;
 	struct stat			st;
 	const char			*why = NULL;
@@ -735,7 +744,8 @@ suite(int argc, char **argv)
 		goto clean;
 	}
 	store_on = 1;
-	if (home_up(a) != 0 || home_up(b) != 0 || home_up(sh) != 0) {
+	if (home_up(a) != 0 || home_up(b) != 0 || home_up(sh) != 0 ||
+	    home_up(v) != 0) {
 		tally_skip_note(RIG_ASSERTS, "no dm-crypt target");
 		goto clean;
 	}
@@ -745,7 +755,8 @@ suite(int argc, char **argv)
 	if ((t = tt_new(&host, 1)) == NULL ||
 	    home_add(t, a, 0, RIG_SHARE_GID) != 0 ||
 	    home_add(t, b, 1, 0) != 0 ||
-	    home_add(t, sh, TT_SHARE_SLOT, 0) != 0) {
+	    home_add(t, sh, TT_SHARE_SLOT, 0) != 0 ||
+	    home_add(t, v, slots[3], 0) != 0) {
 		tally_check(0, "rig: the homes in libtt");
 		goto clean;
 	}
@@ -780,7 +791,18 @@ suite(int argc, char **argv)
 	    "rig: a's own file, another user's directory");
 
 	tally_check(drive(t, both_points, &hour) == 0,
-	    "each home took its hour's point, the share too");
+	    "each home took its hour's point, the share and a VM's disk too");
+	/* The VM's: taken mapped, unmounted; its mapping resumed after. */
+	tt_status(t, "v", 0, &s);
+	tally_check(s.vm == 1 && !v->mounted && dmcrypt_suspended(v->dc.name) ==
+	    0 && tt_set(t, "v", 0, HELPER_TM_OPEN, 0, 0, hour, "", pass,
+	    &why) == -1 && strcmp(why, "a VM session's point is not opened in "
+	    "dom0") == 0, "a VM's disk: its point taken unmounted, the mapping "
+	    "resumed; F11 says a VM, its point not opened in dom0");
+	tally_check(tt_set(t, "v", 0, HELPER_TM_LOOK, 0, 0, 0, "plan.txt",
+	    pass, &why) == -1 && strcmp(why, "a VM session's point is not "
+	    "opened in dom0") == 0, "a VM's disk: no look for a file's "
+	    "versions either");
 	point_path(a, hour, p, sizeof(p));
 	tally_check((fd = open(p, O_RDONLY | O_CLOEXEC)) >= 0 &&
 	    fstat(fd, &st) == 0 && (un = points_unshared(fd)) >= 0 &&
@@ -994,7 +1016,7 @@ suite(int argc, char **argv)
 clean:
 	if (t != NULL)
 		tt_stop(t);
-	for (i = 0; i < 3; i++)
+	for (i = 0; i < NHOMES; i++)
 		home_down(t, &homes[i], slots[i]);
 	if (t != NULL)
 		tt_free(t);
@@ -1002,6 +1024,7 @@ clean:
 		(void)unlink(a->img);
 		(void)unlink(b->img);
 		(void)unlink(sh->img);
+		(void)unlink(v->img);
 		(void)umount(store);
 	}
 	if (lfd >= 0) {

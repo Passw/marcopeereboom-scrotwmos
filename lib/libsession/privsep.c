@@ -903,14 +903,25 @@ tth_record_scratch(void *arg)
 	return (monitor_keys_place_scratch());
 }
 
-static int	monitor_share_key(uint8_t *out, size_t len);
+static int		monitor_share_key(uint8_t *out, size_t len);
+static const char	*monitor_pin_label(const char *, int);
 
 /* Image's key: the share's read from its blob each time, held nowhere. */
 static int
 tth_home_key(void *arg, const char *image, uint8_t *out, size_t len)
 {
+	const char	*l;
+	size_t		 i;
+
 	if (strcmp(image, TT_SHARE) == 0)
 		return (monitor_share_key(out, len));
+	/* A VM session's disk: its own key, keys_data_key of its label. */
+	for (i = 0; i < MONITOR_MAX_SESSIONS; i++)
+		if (msessions[i].active && !msessions[i].have_dc_home &&
+		    msessions[i].kind == SESSION_KIND_VM &&
+		    strcmp(msessions[i].name, image) == 0)
+			return ((l = monitor_pin_label(image, 1)) == NULL ? -1 :
+			    monitor_keys_session_key(l, out, len));
 	return (monitor_keys_home_key(out, len));
 }
 
@@ -949,18 +960,41 @@ tth_screen_check(void *arg, const char *pass, int *throttled)
 	return (screen_check(pass, throttled, &noverif));
 }
 
+/* A store path of the session named name's pin as its label; NULL none. */
+static const char *
+monitor_pin_label(const char *name, int image)
+{
+	const char	*p;
+	size_t		 i, rl = strlen(SESSION_IMAGE_ROOT);
+
+	for (i = 0; i < privsep_pins.n; i++) {
+		if (strcmp(privsep_pins.pin[i].name, name) != 0)
+			continue;
+		p = image ? privsep_pins.pin[i].image : privsep_pins.pin[i].home;
+		if (strncmp(p, SESSION_IMAGE_ROOT "/", rl + 1) == 0 &&
+		    p[rl + 1] != '\0')
+			return (p + rl + 1);
+	}
+	return (NULL);
+}
+
 /* The home of the session named name, as its label; NULL if none. */
 static const char *
 monitor_home_label(const char *name)
 {
-	size_t	i, rl = strlen(SESSION_IMAGE_ROOT);
+	return (monitor_pin_label(name, 0));
+}
 
-	for (i = 0; i < privsep_pins.n; i++)
-		if (strcmp(privsep_pins.pin[i].name, name) == 0 &&
-		    strncmp(privsep_pins.pin[i].home, SESSION_IMAGE_ROOT "/",
-		    rl + 1) == 0 && privsep_pins.pin[i].home[rl + 1] != '\0')
-			return (privsep_pins.pin[i].home + rl + 1);
-	return (NULL);
+/*
+ * The session ms's disk whose points libtt takes: its home's, or a VM
+ * session's own disk (doc/design-points-later.md, A), which holds its
+ * home; 0 none.
+ */
+static int
+monitor_points_disk(const struct monitor_session *ms)
+{
+	return (ms->have_dc_home || (ms->kind == SESSION_KIND_VM &&
+	    ms->have_dc));
 }
 
 static int
@@ -1059,17 +1093,22 @@ tth_vm_reaped(void *arg, int child)
 
 static struct tt	*monitor_tt;	/* NULL: time travel off */
 
-/* A session's home, mapped: libtt's to take points of from the next hour. */
+/*
+ * A session's home, mapped, or a VM session's disk: libtt's to take
+ * points of from the next hour.
+ */
 static void
 monitor_tt_home(const struct monitor_session *ms)
 {
 	struct tt_dev	 d;
 
-	if ((d.label = monitor_home_label(ms->name)) == NULL)
+	memset(&d, 0, sizeof(d));
+	d.vm = !ms->have_dc_home;
+	if ((d.label = monitor_pin_label(ms->name, d.vm)) == NULL)
 		return;
 	d.slot = (int)(ms - msessions);
 	d.session = ms->name;
-	d.dc = &ms->dc_home;
+	d.dc = d.vm ? &ms->dc : &ms->dc_home;
 	d.reach = ms->port.reach;
 	d.uid = ms->uid;
 	d.gid = ms->uid;	/* session_uid is its group too (run_gid) */
@@ -1167,8 +1206,14 @@ monitor_session_release(struct monitor_session *ms)
 	 * closes the home after the child's reap and the resume, never while
 	 * suspended (tt_home_gone).
 	 */
-	if (ms->have_dc_home && tt_home_gone(monitor_tt, (int)(ms - msessions)))
-		ms->have_dc_home = 0;
+	/* A VM's disk the same: its point child may hold it suspended. */
+	if (monitor_points_disk(ms) && tt_home_gone(monitor_tt,
+	    (int)(ms - msessions))) {
+		if (ms->have_dc_home)
+			ms->have_dc_home = 0;
+		else
+			ms->have_dc = 0;
+	}
 	if (ms->have_dc_home) {
 		(void)dmcrypt_close(&ms->dc_home);
 		ms->have_dc_home = 0;
@@ -5418,7 +5463,7 @@ handle_create(int ctl_fd)
 	ms->nat = cfg.net == SESSION_NET_NAT;
 	ms->lock_fd = lock_fd;		/* -1 unless a template */
 	ms->active = 1;
-	if (ms->have_dc_home)
+	if (monitor_points_disk(ms))
 		monitor_tt_home(ms);
 
 	/* The answer: the bus's end, a VM's frame channel's; neither kept. */

@@ -3612,7 +3612,8 @@ static const char *const	open_leg[OPEN_LEGS] = {
 	"swmtool open --rw: a write lands in the image",
 	"swmtool close refused: a world not open",
 	"swmtool open refused: a wrong password, a root in use",
-	"swmtool open: a VM world, its one image at root",
+	"swmtool open: a VM world, its one image at root; points --session of "
+	"its VM: its disk's, none yet",
 	"swmtool close: a node not open's removed alone, its mapping kept",
 	"swmtool points, open --point: the hour's point, read-only, closed; "
 	"points --back: the home rolled back, the anchor first, undone",
@@ -4193,7 +4194,7 @@ open_legs(const char *espdev, const char *smnt, const char *store,
     const char *home)
 {
 	struct stat	sb;
-	char		pf[600], got[600], img[600];
+	char		pf[600], got[600], img[600], line[160];
 	int		bad = 0, fd, rc, maps = count_maps();
 
 	/* /mnt as rescue has it (setup_rescue): nosuid, nodes allowed. */
@@ -4260,6 +4261,19 @@ open_legs(const char *espdev, const char *smnt, const char *store,
 	    open_run("lo10", espdev, pf, "close", users[3], "", 0) != 0 ||
 	    count_maps() != maps)
 		bad |= 1 << 6;
+	/*
+	 * A VM session's points are its disk's, though it names no home
+	 * (doc/design-points-later.md, A): listed, none yet; not refused.
+	 */
+	(void)snprintf(line, sizeof(line), "%s %s\n", users[3], passes[3]);
+	puts_to(pf, line, 0600);
+	if (run_log("lo11", NULL, NULL, (char *[]){ swmtool, w_points,
+	    (char *)"--session", (char *)"orchid", w_esp, (char *)espdev,
+	    w_passwords, (char *)pf, (char *)users[3], NULL }) != 0 ||
+	    !logged("lo11", "no points") || logged_quiet("lo11", "no home")) {
+		(void)logged("lo11", "\x01");	/* its output said */
+		bad |= 1 << 6;
+	}
 	/*
 	 * A node not open's: one of swmdata's own mapping, one a plain
 	 * file.  close removes the node alone; swmdata stays mapped.
@@ -7851,7 +7865,10 @@ main(int argc, char **argv)
 		    strstr(b.app.conf[i], "bar_color") == NULL &&
 		    (i == 2 ? strstr(b.app.conf[i],
 		    "\nrescue\t\t\t= rescue\n") != NULL :
-		    strstr(b.app.conf[i], "\nrescue\t") == NULL);
+		    strstr(b.app.conf[i], "\nrescue\t") == NULL) &&
+		    /* The decoy's VM disk takes no points: off, it alone. */
+		    (strstr(b.app.conf[i], "\npoints\t\t\t= 0\n") != NULL) ==
+		    (i == 3);
 	}
 	if (ok)
 		PASS();
@@ -8961,7 +8978,8 @@ main(int argc, char **argv)
 	else
 		FAILM(buf);
 
-	TEST("points: on by default, no line; points = no, each slot's 0");
+	TEST("points: on by default, no line but the decoy's 0; points = no, "
+	    "each slot's 0");
 	answer_at("np.conf", "us", FAKE_DISK, "UTC", REPO, "points = no\n");
 	b.answer = "np.conf";
 	ok = caught(build, &b, buf, sizeof(buf)) == 0;
@@ -8970,8 +8988,10 @@ main(int argc, char **argv)
 	unbuild(&b);
 	b.answer = "a.conf";
 	ok = ok && caught(build, &b, buf, sizeof(buf)) == 0;
+	/* The decoy's slot, the last: its VM's disk takes none. */
 	for (i = 0; ok && i < b.app.nslot; i++)
-		ok = strstr(b.app.conf[i], "\npoints") == NULL;
+		ok = i == 3 ? strstr(b.app.conf[i], "\npoints\t\t\t= 0\n") !=
+		    NULL : strstr(b.app.conf[i], "\npoints") == NULL;
 	unbuild(&b);
 	if (ok)
 		PASS();

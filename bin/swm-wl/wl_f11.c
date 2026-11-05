@@ -261,7 +261,8 @@ f11_keys(const struct f11 *f, char *raw, size_t len)
 		    s->open_hour != 0 ? "c close the point    " : "");
 	else
 		(void)snprintf(raw, len, "%s%so turn %s    %s%s%sEsc close",
-		    s->npoints > 0 ? "Up/Down select    Enter open    " : "",
+		    s->npoints == 0 ? "" : s->vm ? "Up/Down select    " :
+		    "Up/Down select    Enter open    ",
 		    s->open_hour != 0 ? "c close the point    " : "", s->on ?
 		    "off" : "on", s->npoints > 0 ? "d delete every point    " :
 		    "", s->place.kind == 0 ? "p make a backup place    " : "",
@@ -321,7 +322,12 @@ f11_open(const struct f11 *f, time_t now, char *raw, size_t len)
 	char				 a[48], h[POINTS_HOUR_LEN + 1];
 	char				 more[32];
 
-	if (s->open == HELPER_TM_OPEN_RUNNING)
+	/* A VM's disk: never mounted in dom0 (doc/design-points-later.md). */
+	if (s->vm)
+		(void)snprintf(raw, len, "  Open      a VM's points are not "
+		    "opened here: rescue rolls the disk back (swmtool "
+		    "points --back)");
+	else if (s->open == HELPER_TM_OPEN_RUNNING)
 		(void)snprintf(raw, len, "  Open      working...");
 	else if (s->open == HELPER_TM_OPEN_REFUSED)
 		(void)snprintf(raw, len, "  Open      not done: %s",
@@ -1073,7 +1079,7 @@ f11_press(struct f11 *f, xkb_keysym_t sym, const char *utf8,
 	if (f->level == F11_BROWSE && sym != XKB_KEY_c)
 		return (F11_NONE);
 	/* A point opened at once, no question: it loses nothing. */
-	if ((sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter ||
+	if (!s->vm && (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter ||
 	    (sym == XKB_KEY_c && s->open_hour != 0)) &&
 	    (sym == XKB_KEY_c || f->sel < (int)s->npoints)) {
 		f->ask = sym == XKB_KEY_c ? HELPER_TM_CLOSE : HELPER_TM_OPEN;
