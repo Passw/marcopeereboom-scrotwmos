@@ -150,14 +150,21 @@ void_check() {
 	command -v xbps-install >/dev/null 2>&1 || die "xbps-install not found"
 
 	# A fresh rootfs has no repo config.  Detect the host's repos
-	# and pass them via -R so xbps can find packages (including
-	# nonfree).  Updates on existing rootfs also get -R so behavior
-	# does not depend on the target's stale config.
+	# and pass them via -R so xbps can find packages.  Updates on
+	# existing rootfs also get -R so behavior does not depend on the
+	# target's stale config.  Each one's nonfree, the NVIDIA libraries'
+	# (void_extra), is <repo>/nonfree, whether or not the host lists it.
 	HOST_REPOS=""
-	for url in $(xbps-query -L 2>/dev/null | awk '{print $2}'); do
+	_list=$(xbps-query -L 2>/dev/null | awk '{print $2}')
+	for url in $_list; do
 		if [ -n "$url" ]; then
 			HOST_REPOS="$HOST_REPOS -R $url"
 		fi
+		case $url in
+		*/nonfree | */multilib*) ;;
+		*)	echo "$_list" | grep -qx "$url/nonfree" ||
+			    HOST_REPOS="$HOST_REPOS -R $url/nonfree" ;;
+		esac
 	done
 	if [ -z "$HOST_REPOS" ]; then
 		die "cannot detect xbps repositories (xbps-query -L)"
