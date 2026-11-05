@@ -717,7 +717,7 @@ static int
 place_mount(void)
 {
 	char	dev[64];
-	int	fd;
+	int	fd, root;
 
 	if ((plfd = loop_on(place, 0, dev, sizeof(dev))) < 0)
 		return (-1);
@@ -726,7 +726,13 @@ place_mount(void)
 		plfd = -1;
 		return (-1);
 	}
-	if ((fd = open(mnt, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) {
+	/* The session's directory on it, as the copies' (place_sess_path). */
+	if ((fd = open(mnt, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) >= 0) {
+		root = fd;
+		fd = openat(root, USER, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+		(void)close(root);
+	}
+	if (fd < 0) {
 		(void)umount(mnt);
 		loop_off(plfd);
 		plfd = -1;
@@ -1090,6 +1096,8 @@ copy_hour(int k, long long now, int kill_ms, int cut_ms,
 		n_behind++;
 	else if (o->code == PLACE_FULL)
 		n_full++;
+	else if (o->code == PLACE_DAMAGED)
+		n_damaged++;	/* its base's chunk found bad, read back */
 	if (at(k, 65, 12) && o->thinned > 0)
 		say("d65: the clock not confirmed, yet %u copies thinned",
 		    o->thinned);
@@ -1687,6 +1695,8 @@ suite(int argc, char **argv)
 		memset(&pm, 0, sizeof(pm));
 		j.mode = PLACE_JOB_MAKE;
 		j.by_ms = mono_ms() + TM_PLACE_MAKE_MS;
+		/* The session's directory, as F11's make (place_sess_path). */
+		(void)place_sess_path("", USER, j.path, sizeof(j.path));
 		j.point_fd = j.anchor_fd = -1;
 		if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0,
 		    kv) != 0 || pipe(mo) != 0 || vm_up(&vm, -1) != 0) {
@@ -1718,7 +1728,8 @@ suite(int argc, char **argv)
 		rec.place = pm.place;
 		memcpy(rec.hdr, pm.hdr, sizeof(rec.hdr));
 		explicit_bzero(&pm, sizeof(pm));
-		(void)snprintf(rec.addr, sizeof(rec.addr), "usb:%s/", o.uuid);
+		(void)snprintf(rec.addr, sizeof(rec.addr), "usb:%s/%s", o.uuid,
+		    USER);
 		tally_check(o.code == PLACE_MADE,
 		    "rig: the place made on a blank "
 		    "XFS, its header under the password");
@@ -1752,11 +1763,15 @@ suite(int argc, char **argv)
 	    "every hour's rules held: a base read first only "
 	    "after a cut, a whole copy only when due, a scrub a day, a clock "
 	    "behind and a full place writing nothing");
-	/* Each damage is found by the scrub a day after it, at the latest. */
+	/*
+	 * Each damage found once, a day after it at the latest: by the
+	 * scrub, or first by the next copy's read-back of the chunks it
+	 * carries from its base.
+	 */
 	if (days > 16)
 		tally_check(n_damaged == (days > 48 ? 2 : 1),
-		    "the spoiled copy (and "
-		    "the rotted block) found by the scrub, once each");
+		    "the spoiled copy (and the rotted block) found by the "
+		    "scrub or the next copy, once each");
 	tally_check(n_checked == n_checked_due && (days <= 10 ||
 	    n_checked_due >= 2), "a base read back first exactly after each "
 	    "copy cut short (d3's pull, d10's power cut), never else");

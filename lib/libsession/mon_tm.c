@@ -198,8 +198,12 @@ tm_place_merge(struct keys_place_rec *r, const struct place_out *o,
 	/* Killed after its answer: its anchor never moved (no fields). */
 	if (o->code == PLACE_COPIED && !killed)
 		r->anchor = o->anchor;
-	/* A damaged newest copy: the next copy whole, no base. */
-	if (o->code == PLACE_DAMAGED && mode == PLACE_JOB_SCRUB)
+	/*
+	 * A damaged copy, the scrub's newest or a copy's base its read-back
+	 * found bad: the next copy whole, no base.  A delta on that base
+	 * again would carry the bad chunk forward unread.
+	 */
+	if (o->code == PLACE_DAMAGED)
 		memset(&r->anchor, 0, sizeof(r->anchor));
 	/* A scrub's end, not a copy's damaged base: that is no scrub. */
 	if (mode == PLACE_JOB_SCRUB && (o->code == PLACE_SCRUBBED ||

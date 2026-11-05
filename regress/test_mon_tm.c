@@ -447,14 +447,18 @@ merge_tests(void)
 	tally_check(r.anchor.copy[0] == '\0' && r.anchor.hour[0] == '\0' &&
 	    m.retry, "merge: damaged, the anchor dropped");
 
-	/* A copy's base found damaged is no scrub: its day not moved. */
+	/*
+	 * A copy's base found damaged is no scrub: its day not moved; but
+	 * the next copy is whole, its anchor dropped (the 92-day run's d15).
+	 */
 	memset(&r, 0, sizeof(r));
 	r.scrubbed = 1000;
+	(void)snprintf(r.anchor.copy, sizeof(r.anchor.copy), "%032x", 7);
 	o.code = PLACE_DAMAGED;
 	tm_place_merge(&r, &o, PLACE_JOB_COPY, 0, 0, 5000, &m);
-	tally_check(r.scrubbed == 1000,
-	    "merge: a copy's damage, the scrub's time "
-	    "not moved");
+	tally_check(r.scrubbed == 1000 && r.anchor.copy[0] == '\0',
+	    "merge: a copy's damage, the scrub's time not moved, the anchor "
+	    "dropped: the next copy whole");
 
 	/* Wrote nothing: the flag back as it was; killed: unclean. */
 	memset(&r, 0, sizeof(r));
