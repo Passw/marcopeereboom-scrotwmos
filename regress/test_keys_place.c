@@ -294,14 +294,26 @@ test_record(void)
 	    memcmp(s.hdr, r.hdr, sizeof(r.hdr)) == 0,
 	    "record: an SMB place, a change pending, unclean, the era before "
 	    "it kept, back as it was");
+	/* Version 3, written before the networks were kept: its era read. */
+	buf[0] = 3;
+	tally_check(keys_place_rec_parse(buf, KEYS_PLACE_REC_V3_LEN, &s) == 0 &&
+	    memcmp(s.old_manifest, r.old_manifest,
+	    sizeof(r.old_manifest)) == 0 && s.kind == r.kind &&
+	    keys_place_rec_parse(buf, KEYS_PLACE_REC_LEN, &s) == -1,
+	    "record: version 3, its length, its era before read; its version "
+	    "at version 4's length refused");
+	buf[0] = KEYS_PLACE_REC_VERSION;
+	tally_check(keys_place_rec_parse(buf, KEYS_PLACE_REC_V3_LEN, &s) == -1,
+	    "record: version 4 at version 3's length, refused");
 	/* Version 2, written before the era was kept: read with none. */
 	buf[0] = 2;
 	tally_check(keys_place_rec_parse(buf, KEYS_PLACE_REC_V2_LEN, &s) == 0 &&
 	    is_zero(s.old_manifest, sizeof(s.old_manifest)) &&
-	    s.kind == r.kind && keys_place_rec_parse(buf, KEYS_PLACE_REC_LEN,
-	    &s) == -1, "record: version 2, its length, read with no era "
-	    "before; its version at version 3's length refused");
-	buf[0] = 3;
+	    s.kind == r.kind && keys_place_rec_parse(buf,
+	    KEYS_PLACE_REC_V3_LEN, &s) == -1, "record: version 2, its length, "
+	    "read with no era before; its version at version 3's length "
+	    "refused");
+	buf[0] = KEYS_PLACE_REC_VERSION;
 	memcpy(other, r.hdr, sizeof(other));
 	memset(r.hdr, 0, sizeof(r.hdr));
 	tally_check(keys_place_rec_build(&r, buf) == -1,
@@ -649,12 +661,12 @@ test_names(void)
 }
 
 /*
- * The world's Wi-Fi networks (version 3): a network back as it went, the
+ * The world's Wi-Fi networks (version 4): a network back as it went, the
  * rest of its slots empty, alone in a record with no place too; a
  * passphrase too short or not printable, a WPA2 one past 63, an SSID too
  * long, a flag not one, refused; an SAE password to the slot's most
  * kept; a slot's byte past its length, a record refused, nothing out; a
- * version 2 record reads with none.
+ * version 3 or 2 record reads with none.
  */
 static void
 test_wifi(void)
@@ -719,6 +731,10 @@ test_wifi(void)
 	    "wifi: a byte past the passphrase, refused, nothing out");
 	r.settings.speed = 1;
 	(void)keys_place_rec_build(&r, buf);
+	buf[0] = 3;
+	tally_check(keys_place_rec_parse(buf, KEYS_PLACE_REC_V3_LEN, &s) ==
+	    0 && s.settings.speed == 1 && s.wifi[3].ssid_len == 0,
+	    "wifi: a version 3 record reads with no network");
 	buf[0] = 2;
 	tally_check(keys_place_rec_parse(buf, KEYS_PLACE_REC_V2_LEN, &s) ==
 	    0 && s.settings.speed == 1 && s.wifi[3].ssid_len == 0,
@@ -799,6 +815,10 @@ test_settings(void)
 	buf[100] = 1;
 	tally_check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1,
 	    "settings: none, a byte before the settings not zero, refused");
+	(void)keys_place_rec_build(&r, buf);
+	buf[KEYS_PLACE_REC_V2_LEN] = 1;
+	tally_check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1,
+	    "settings: none, an era before set, refused");
 	(void)keys_place_rec_build(&r, buf);
 	buf[KEYS_PLACE_REC_V2_LEN - 1] = 1;
 	tally_check(keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
@@ -882,7 +902,7 @@ test_settings(void)
 int
 main(void)
 {
-	tally_plan(114);
+	tally_plan(118);
 	(void)signal(SIGALRM, SIG_DFL);
 	(void)alarm(WATCHDOG_S);
 	printf("a backup place's keys:\n");
