@@ -891,14 +891,23 @@ place_fill(int on)
 
 /*
  * d70: a password change as the monitor's re-wrap leaves the record:
- * pending, the old master kept, a new place master and generation, the
- * new header made under the new password, to go to the place next job.
+ * pending, the old master and the era before kept (its manifest and
+ * names keys), a new place master, manifest and names key and
+ * generation (D19 overturned), the new header made under the new
+ * password, to go to the place next job, which pins the copies before
+ * it.  The end restores every copy, of both eras, with the new password.
  */
+/* The names key before d70's change: the old era's copies' names. */
+static uint8_t	era_names[KEYS_PLACE_KEY_LEN];
+
 static int
 rekey(void)
 {
+	memcpy(era_names, rec.place.names, sizeof(era_names));
 	memcpy(rec.old, rec.place.master, sizeof(rec.old));
-	if (keys_place_rekey(&rec.place) != 0 ||
+	memcpy(rec.old_manifest, rec.place.manifest, sizeof(rec.old_manifest));
+	memcpy(rec.old_names, rec.place.names, sizeof(rec.old_names));
+	if (keys_place_rotate(&rec.place) != 0 ||
 	    keys_place_header(&rec.place, PASS2, rec.hdr, sizeof(rec.hdr)) !=
 	    sizeof(rec.hdr))
 		return (-1);
@@ -1387,7 +1396,10 @@ restores(int last)
 		phys_bad[i] = 0;
 		if (keys_copy_name(rec.place.names, hours[i], name) != 0)
 			continue;
-		p = phys_of(dfd, name, 100);
+		/* A copy before d70's change: its era's name. */
+		if ((p = phys_of(dfd, name, 100)) == 0 &&
+		    keys_copy_name(era_names, hours[i], name) == 0)
+			p = phys_of(dfd, name, 100);
 		for (b = 0; b < nbad; b++)
 			if (p != 0 && p == bad[b])
 				phys_bad[i] = 1;

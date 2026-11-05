@@ -106,6 +106,8 @@ struct work {
 	uint8_t			*buf;		/* BACKUP_READ_MAX */
 	const char		*stage;		/* the command a reply is for */
 	const char		*hdr_fixed;	/* a header written again */
+	/* The place's pins under the record's manifest key; NULL none. */
+	const struct keys_pins	*pins;
 };
 
 static const char *const	code_names[PLACE_CODES] = {
@@ -272,21 +274,26 @@ mount_place(struct work *w)
 
 int
 place_manifest_get(struct backup_vm *vm, const uint8_t key[KEYS_PLACE_KEY_LEN],
-    const char *name, uint8_t *into, size_t cap, struct keys_manifest *m,
-    const uint8_t **runs, const uint8_t **chunks,
+    const struct keys_pins *pins, const char *name, uint8_t *into, size_t cap,
+    struct keys_manifest *m, const uint8_t **runs, const uint8_t **chunks,
     uint8_t sha[KEYS_PLACE_MAN_HASH_LEN])
 {
-	char	 mn[BACKUP_NAME_MAX];
-	uint8_t	*pt;
-	size_t	 len, ptlen;
-	int	 rc;
+	const struct keys_pins_era	*e;
+	char				 mn[BACKUP_NAME_MAX];
+	uint8_t				*pt, h[KEYS_PLACE_MAN_HASH_LEN];
+	size_t				 len, ptlen;
+	int				 rc;
 
 	(void)snprintf(mn, sizeof(mn), "%s.m", name);
 	if ((rc = backup_vm_get(vm, mn, into, cap, &len)) != BACKUP_OK)
 		return (rc == BACKUP_ENOENT ? -1 : -2);
+	keys_place_man_hash(into, len, h);
 	if (sha != NULL)
-		keys_place_man_hash(into, len, sha);
-	if (keys_blob_open(key, name, into, len, &pt, &ptlen) != 0 ||
+		memcpy(sha, h, sizeof(h));
+	/* A copy of an era before: its manifest pinned, by name and hash. */
+	e = pins != NULL ? keys_pins_key(pins, name, h) : NULL;
+	if (keys_blob_open(e != NULL ? e->manifest : key, name, into, len, &pt,
+	    &ptlen) != 0 ||
 	    keys_manifest_parse(pt, ptlen, m, runs, chunks) != 0)
 		return (-1);
 	return (0);
@@ -299,8 +306,8 @@ manifest_get(struct work *w, const char *name, uint8_t *into, size_t cap,
     uint8_t sha[KEYS_PLACE_MAN_HASH_LEN])
 {
 	w->stage = "GET";
-	return (place_manifest_get(w->vm, w->j->rec.place.manifest, name,
-	    into, cap, m, runs, chunks, sha));
+	return (place_manifest_get(w->vm, w->j->rec.place.manifest, w->pins,
+	    name, into, cap, m, runs, chunks, sha));
 }
 
 /*
@@ -961,13 +968,133 @@ place_hdr_put(struct backup_vm *vm, const uint8_t hdr[KEYS_PLACE_HDR_LEN])
  * made before it kept the header holds them to nothing: the next
  * unlock's re-wrap gives it one.
  */
+/*
+ * The place's pins under key into p: 0; 1 none there; -1 they do not
+ * open (another key's, or rotted); -2 no answer.
+ */
+static int
+pins_get(struct work *w, const uint8_t key[KEYS_PLACE_KEY_LEN],
+    struct keys_pins *p)
+{
+	size_t	len;
+	int	rc;
+
+	w->stage = "GET";
+	if ((rc = backup_vm_get(w->vm, KEYS_PINS_NAME, w->man,
+	    BACKUP_PAYLOAD_MAX, &len)) == BACKUP_ENOENT)
+		return (1);
+	if (rc != BACKUP_OK)
+		return (-2);
+	return (keys_pins_open(key, w->man, len, p) == 0 ? 0 : -1);
+}
+
+/*
+ * A password change that rotated the manifest and names keys (D19
+ * overturned), pending: old the era before it, the record's (the job has
+ * no master: it opens no header).  Every copy there pinned under the new
+ * key: its name and its sealed manifest's hash, to the era of the key
+ * that opens it (old, or one the old pins held), into "pins", put and
+ * read back, before the new headers.  A crash at any step is redone
+ * whole until the record says the change is done: the pins made again
+ * are the same copies' (a copy of the new era is not the old key's).
+ */
+static int
+pins_make(struct work *w, const struct keys_pins_era *old)
+{
+	static struct keys_pins	 prev, np;
+	static uint8_t		 sealed[KEYS_PINS_PT_MAX + KEYS_BLOB_OVERHEAD];
+	uint8_t			 h[KEYS_PLACE_MAN_HASH_LEN], *pt;
+	const struct keys_pins_era *k;
+	char			*names, mn[BACKUP_NAME_MAX];
+	size_t			 len, i, n, ptlen, slen;
+	int			 rc, e;
+
+	memset(&np, 0, sizeof(np));
+	if ((rc = pins_get(w, old->manifest, &prev)) == -2)
+		return (end(w, PLACE_UNREACHABLE, NULL));
+	if (rc != 0)
+		memset(&prev, 0, sizeof(prev));
+	w->stage = "LIST";
+	if ((rc = backup_vm_list(w->vm, &len)) != BACKUP_OK)
+		return (end(w, code_of(rc), NULL));
+	if ((names = malloc(len + 1)) == NULL)
+		return (end(w, PLACE_FAILED, "no memory"));
+	memcpy(names, w->vm->buf, len);
+	names[len] = '\0';
+	rc = PLACE_COPIED;
+	for (i = 0; i < len && rc == PLACE_COPIED; i += n + 1) {
+		n = strnlen(names + i, len - i);
+		if (!backup_copy_name_ok(names + i))
+			continue;
+		(void)snprintf(mn, sizeof(mn), "%s.m", names + i);
+		w->stage = "GET";
+		if ((e = backup_vm_get(w->vm, mn, w->man, BACKUP_PAYLOAD_MAX,
+		    &slen)) == BACKUP_ENOENT)
+			continue;
+		if (e != BACKUP_OK) {
+			rc = end(w, PLACE_UNREACHABLE, NULL);
+			break;
+		}
+		keys_place_man_hash(w->man, slen, h);
+		if ((k = keys_pins_key(&prev, names + i, h)) == NULL)
+			k = old;
+		/* Opened under the key it is pinned to: a copy, pinned. */
+		if (keys_blob_open(k->manifest, names + i, w->man, slen, &pt,
+		    &ptlen) != 0)
+			continue;
+		if ((e = keys_pins_era(&np, k->manifest, k->names)) < 0 ||
+		    keys_pins_add(&np, names + i, h, (uint32_t)e) != 0)
+			rc = end(w, PLACE_FAILED, "too many copies to pin");
+	}
+	free(names);
+	if (rc != PLACE_COPIED)
+		goto out;
+	w->stage = "PUT";
+	if ((slen = keys_pins_seal(w->j->rec.place.manifest, &np, sealed,
+	    sizeof(sealed))) == 0)
+		rc = end(w, PLACE_FAILED, "the pins do not seal");
+	else if ((e = backup_vm_put(w->vm, KEYS_PINS_NAME, sealed, slen)) !=
+	    BACKUP_OK)
+		rc = end(w, code_of(e), NULL);
+	else if ((e = read_back(w->vm, KEYS_PINS_NAME, sealed, slen,
+	    w->buf)) != 0)
+		rc = end(w, e == 1 ? PLACE_FAILED : PLACE_UNREACHABLE,
+		    e == 1 ? "the pins did not read back" : NULL);
+out:
+	explicit_bzero(&prev, sizeof(prev));
+	explicit_bzero(&np, sizeof(np));
+	return (rc);
+}
+
+/*
+ * The place's pins under the record's manifest key, for the job's every
+ * manifest: none there, or none that open (a copy of an era before then
+ * is no copy to this job, never thinned, never a base: its halves stay),
+ * the job goes on without.
+ */
+static int
+pins_load(struct work *w)
+{
+	static struct keys_pins	jp;
+	int			rc;
+
+	w->pins = NULL;
+	if ((rc = pins_get(w, w->j->rec.place.manifest, &jp)) == -2)
+		return (end(w, PLACE_UNREACHABLE, NULL));
+	if (rc == 0)
+		w->pins = &jp;
+	return (PLACE_COPIED);
+}
+
 static int
 hdr_check(struct work *w)
 {
 	static const char *const	 hn[2] = { "h0", "h1" };
 	const uint8_t			*want = w->j->rec.hdr;
+	static const uint8_t		 zero[KEYS_PLACE_KEY_LEN];
+	struct keys_pins_era		 old;
 	uint32_t			 got;
-	int				 bad[2], other[2], k, rc;
+	int				 bad[2], other[2], k, rc, rotated = 0;
 
 	if (keys_place_hdr_none(want))
 		return (PLACE_COPIED);
@@ -985,6 +1112,22 @@ hdr_check(struct work *w)
 		    got == KEYS_PLACE_HDR_LEN &&
 		    memcmp(w->buf, KEYS_PLACE_MAGIC, 8) == 0;
 	}
+	/* A rotation pending: the era before it, the record's (no master). */
+	if ((w->j->rec.flags & KEYS_PLACE_PENDING) &&
+	    memcmp(w->j->rec.old_manifest, zero, sizeof(zero)) != 0 &&
+	    memcmp(w->j->rec.old_manifest, w->j->rec.place.manifest,
+	    sizeof(zero)) != 0) {
+		memcpy(old.manifest, w->j->rec.old_manifest,
+		    sizeof(old.manifest));
+		memcpy(old.names, w->j->rec.old_names, sizeof(old.names));
+		rotated = 1;
+	}
+	/* The keys rotated: every copy pinned first (pins_make). */
+	if (rotated && (rc = pins_make(w, &old)) != PLACE_COPIED) {
+		explicit_bzero(&old, sizeof(old));
+		return (rc);
+	}
+	explicit_bzero(&old, sizeof(old));
 	/*
 	 * The world's share's directory holding another share's copies (a
 	 * box before this one, its share's record made anew here): both
@@ -1506,7 +1649,8 @@ place_run(struct backup_vm *vm, const struct place_job *j,
 	else if (j->mode == PLACE_JOB_MAKE)
 		rc = make(w);
 	else if ((rc = mount_place(w)) == PLACE_COPIED &&
-	    (rc = hdr_check(w)) == PLACE_COPIED)
+	    (rc = hdr_check(w)) == PLACE_COPIED &&
+	    (rc = pins_load(w)) == PLACE_COPIED)
 		rc = j->mode == PLACE_JOB_SCRUB ? scrub(w) : copy(w);
 	if (w->hdr_fixed != NULL) {
 		(void)strlcat(o->why, "; ", sizeof(o->why));
@@ -1551,8 +1695,9 @@ place_rec_load(int dirfd, const char *name, const uint8_t *master,
 		explicit_bzero(r, sizeof(*r));
 		return (-2);
 	}
-	/* A version 1 record, the shorter, reads with the default settings. */
+	/* Version 1, the shortest, reads with the default settings. */
 	if ((n == (ssize_t)(KEYS_BLOB_OVERHEAD + KEYS_PLACE_REC_LEN) ||
+	    n == (ssize_t)(KEYS_BLOB_OVERHEAD + KEYS_PLACE_REC_V2_LEN) ||
 	    n == (ssize_t)(KEYS_BLOB_OVERHEAD + KEYS_PLACE_REC_V1_LEN)) &&
 	    keys_blob_open(master, name, blob, (size_t)n, &pt, &ptlen) ==
 	    0 && keys_place_rec_parse(pt, ptlen, r) == 0)

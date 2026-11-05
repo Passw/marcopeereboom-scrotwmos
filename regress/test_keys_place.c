@@ -38,7 +38,7 @@
 
 #define WATCHDOG_S	60
 /* The record's current header: before the settings, its last block. */
-#define REC_HDR		(KEYS_PLACE_REC_LEN - KEYS_SETTINGS_LEN - \
+#define REC_HDR		(KEYS_PLACE_REC_V2_LEN - KEYS_SETTINGS_LEN - \
 			    KEYS_PLACE_HDR_LEN)
 
 
@@ -178,6 +178,59 @@ test_header(void)
 	explicit_bzero(&q, sizeof(q));
 }
 
+/*
+ * Pins (D19 overturned): sealed under a manifest key, opened by it alone;
+ * a pinned copy's era key found by its name and manifest hash, never by
+ * another hash or name; a rotation changes the manifest and names keys.
+ */
+static void
+test_pins(void)
+{
+	static struct keys_pins	p, q;
+	static uint8_t		buf[KEYS_PINS_PT_MAX + KEYS_BLOB_OVERHEAD];
+	struct keys_place	pl, was;
+	uint8_t			k1[KEYS_PLACE_KEY_LEN], k2[KEYS_PLACE_KEY_LEN];
+	uint8_t			old[KEYS_PLACE_KEY_LEN], sha[64], bad[64];
+	uint8_t			hk[KEYS_HOME_KEY_LEN];
+	char			name[KEYS_COPY_NAME_LEN + 1];
+	size_t			n;
+	int			e;
+
+	memset(k1, 0x11, sizeof(k1));
+	memset(k2, 0x22, sizeof(k2));
+	memset(old, 0x33, sizeof(old));
+	memset(sha, 0x44, sizeof(sha));
+	memset(bad, 0x45, sizeof(bad));
+	memset(&p, 0, sizeof(p));
+	(void)keys_copy_name(k1, "20261105T09Z", name);
+	tally_check((e = keys_pins_era(&p, old, k2)) == 0 &&
+	    keys_pins_era(&p, old, k2) == 0 && keys_pins_add(&p, name, sha,
+	    (uint32_t)e) == 0 && keys_pins_add(&p, "nothex", sha, 0) == -1 &&
+	    keys_pins_add(&p, name, sha, 5) == -1,
+	    "pins: an era added once, a copy pinned to it, a bad name or era "
+	    "refused");
+	n = keys_pins_seal(k1, &p, buf, sizeof(buf));
+	tally_check(n > 0 && keys_pins_open(k1, buf, n, &q) == 0 &&
+	    q.neras == 1 && q.npins == 1 && memcmp(q.era[0].names, k2,
+	    sizeof(k2)) == 0 && keys_pins_key(&q, name, sha) !=
+	    NULL && memcmp(keys_pins_key(&q, name, sha)->manifest, old,
+	    sizeof(old)) == 0 && keys_pins_key(&q, name, bad) == NULL,
+	    "pins: sealed and opened, the era's key by name and hash alone");
+	n = keys_pins_seal(k1, &p, buf, sizeof(buf));
+	tally_check(n > 0 && keys_pins_open(k2, buf, n, &q) == -1,
+	    "pins: another manifest key opens them not");
+	memset(hk, 0x5a, sizeof(hk));
+	tally_check(keys_place_new(&pl, hk, "label") == 0 &&
+	    (was = pl, keys_place_rotate(&pl)) == 0 && pl.gen == was.gen + 1 &&
+	    memcmp(pl.master, was.master, sizeof(pl.master)) != 0 &&
+	    memcmp(pl.manifest, was.manifest, sizeof(pl.manifest)) != 0 &&
+	    memcmp(pl.names, was.names, sizeof(pl.names)) != 0 &&
+	    memcmp(pl.home, was.home, sizeof(pl.home)) == 0,
+	    "rotate: a new master, manifest and names key, the home key kept");
+	explicit_bzero(&pl, sizeof(pl));
+	explicit_bzero(&was, sizeof(was));
+}
+
 static void
 test_record(void)
 {
@@ -222,6 +275,8 @@ test_record(void)
 	memset(r.screen, 7, sizeof(r.screen));
 	r.flags = KEYS_PLACE_PENDING | KEYS_PLACE_UNCLEAN;
 	memset(r.old, 4, sizeof(r.old));
+	memset(r.old_manifest, 5, sizeof(r.old_manifest));
+	memset(r.old_names, 6, sizeof(r.old_names));
 	(void)keys_place_header(&r.place, "pw", r.hdr, sizeof(r.hdr));
 	tally_check(keys_place_rec_build(&r, buf) == 0 &&
 	    keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
@@ -233,8 +288,20 @@ test_record(void)
 	    sizeof(r.screen)) == 0 &&
 	    s.flags == (KEYS_PLACE_PENDING | KEYS_PLACE_UNCLEAN) &&
 	    memcmp(s.old, r.old, sizeof(r.old)) == 0 &&
+	    memcmp(s.old_manifest, r.old_manifest,
+	    sizeof(r.old_manifest)) == 0 &&
+	    memcmp(s.old_names, r.old_names, sizeof(r.old_names)) == 0 &&
 	    memcmp(s.hdr, r.hdr, sizeof(r.hdr)) == 0,
-	    "record: an SMB place, a change pending, unclean, back as it was");
+	    "record: an SMB place, a change pending, unclean, the era before "
+	    "it kept, back as it was");
+	/* Version 2, written before the era was kept: read with none. */
+	buf[0] = 2;
+	tally_check(keys_place_rec_parse(buf, KEYS_PLACE_REC_V2_LEN, &s) == 0 &&
+	    is_zero(s.old_manifest, sizeof(s.old_manifest)) &&
+	    s.kind == r.kind && keys_place_rec_parse(buf, KEYS_PLACE_REC_LEN,
+	    &s) == -1, "record: version 2, its length, read with no era "
+	    "before; its version at version 3's length refused");
+	buf[0] = 3;
 	memcpy(other, r.hdr, sizeof(other));
 	memset(r.hdr, 0, sizeof(r.hdr));
 	tally_check(keys_place_rec_build(&r, buf) == -1,
@@ -640,7 +707,7 @@ test_settings(void)
 	tally_check(keys_place_rec_parse(buf, sizeof(buf), &s) == -1,
 	    "settings: none, a byte before the settings not zero, refused");
 	(void)keys_place_rec_build(&r, buf);
-	buf[KEYS_PLACE_REC_LEN - 1] = 1;
+	buf[KEYS_PLACE_REC_V2_LEN - 1] = 1;
 	tally_check(keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
 	    s.kind == KEYS_PLACE_NONE && is_zero(&s.settings,
 	    sizeof(s.settings)), "settings: the block's last byte not zero, "
@@ -651,7 +718,7 @@ test_settings(void)
 	    "settings: version 1 at version 2's length, refused");
 	r.flags = KEYS_PLACE_TM_SET;
 	(void)keys_place_rec_build(&r, buf);
-	buf[KEYS_PLACE_REC_LEN - KEYS_SETTINGS_LEN] = KEYS_SET_SPEED_MAX + 1;
+	buf[KEYS_PLACE_REC_V2_LEN - KEYS_SETTINGS_LEN] = KEYS_SET_SPEED_MAX + 1;
 	tally_check(keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
 	    s.flags == KEYS_PLACE_TM_SET && is_zero(&s.settings,
 	    sizeof(s.settings)), "settings: a speed past the most, the "
@@ -679,7 +746,8 @@ test_settings(void)
 	    memcmp(&s.settings, &set, sizeof(set)) == 0 &&
 	    memcmp(s.hdr, r.hdr, sizeof(r.hdr)) == 0,
 	    "settings: a place's, its header and settings both back");
-	buf[KEYS_PLACE_REC_LEN - KEYS_SETTINGS_LEN + 7] = 0xff;	/* the delay */
+	/* The delay. */
+	buf[KEYS_PLACE_REC_V2_LEN - KEYS_SETTINGS_LEN + 7] = 0xff;
 	tally_check(keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
 	    s.kind == KEYS_PLACE_USB && is_zero(&s.settings,
 	    sizeof(s.settings)) && memcmp(s.hdr, r.hdr, sizeof(r.hdr)) == 0,
@@ -712,7 +780,7 @@ test_settings(void)
 	    "zeros, read");
 	memset(&r.settings, 0, sizeof(r.settings));
 	tally_check(keys_place_rec_build(&r, buf) == 0 &&
-	    is_zero(buf + KEYS_PLACE_REC_LEN - KEYS_SETTINGS_LEN,
+	    is_zero(buf + KEYS_PLACE_REC_V2_LEN - KEYS_SETTINGS_LEN,
 	    KEYS_SETTINGS_LEN), "settings: none set, the block zeros");
 	explicit_bzero(&r, sizeof(r));
 	explicit_bzero(&s, sizeof(s));
@@ -721,11 +789,12 @@ test_settings(void)
 int
 main(void)
 {
-	tally_plan(97);
+	tally_plan(102);
 	(void)signal(SIGALRM, SIG_DFL);
 	(void)alarm(WATCHDOG_S);
 	printf("a backup place's keys:\n");
 	test_header();
+	test_pins();
 	test_record();
 	test_settings();
 	test_manifest();

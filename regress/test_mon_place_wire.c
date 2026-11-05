@@ -1072,6 +1072,8 @@ restores(int k)
  * write the disk lost while its cache answers is found, not called
  * done; once done, the record keeps the new header.
  */
+static void	rotate_rows(int);
+
 static void
 hdr_rows(void)
 {
@@ -1183,6 +1185,93 @@ hdr_rows(void)
 	rc = pjob(&r, PLACE_JOB_SCRUB, k++);
 	tally_check(rc == PLACE_SCRUBBED && strstr(r.o.why, "written again") ==
 	    NULL, "hdr: the next job's check: both the record's");
+}
+
+/*
+ * A password change that rotates the manifest and names keys (D19
+ * overturned), from k on: the job pins every copy there under the new
+ * manifest key before the new headers; the copy it makes is a delta on
+ * the old era's base, opened through its pin; a manifest the old key
+ * seals after it is pinned by nothing, so no restore takes it.
+ */
+static void
+rotate_rows(int k)
+{
+	static uint8_t		rhdr[KEYS_PLACE_HDR_LEN], pins[1 << 20];
+	static uint8_t		m[1 << 20];
+	static struct keys_pins	pp;
+	struct keys_place	op, rp;
+	const struct keys_pins_era *e;
+	struct rig		r;
+	uint8_t			sha[KEYS_PLACE_MAN_HASH_LEN], *pt;
+	char			hr[16], name[KEYS_COPY_NAME_LEN + 1];
+	char			mn[sizeof(name) + 2];
+	size_t			ptlen;
+	ssize_t			n;
+	int			rc, old = k;
+
+	/* A copy under the keys as they are: the old era's newest. */
+	rig_init(&r, PLACE_JOB_COPY, -1);
+	if ((rc = pjob(&r, PLACE_JOB_COPY, k++)) != PLACE_COPIED) {
+		tally_check(0, "rotate: the old era's copy (%d)", rc);
+		return;
+	}
+	op = prec.place;
+	rp = prec.place;
+	if (keys_place_rotate(&rp) != 0 || keys_place_header(&rp, "pw3", rhdr,
+	    sizeof(rhdr)) != sizeof(rhdr)) {
+		tally_check(0, "rotate: the new keys and header");
+		return;
+	}
+	/* As the re-wrap's end writes it: the era before, the new keys. */
+	memcpy(prec.old, prec.place.master, sizeof(prec.old));
+	memcpy(prec.old_manifest, op.manifest, sizeof(prec.old_manifest));
+	memcpy(prec.old_names, op.names, sizeof(prec.old_names));
+	prec.place = rp;
+	memcpy(prec.hdr, rhdr, sizeof(rhdr));
+	prec.flags |= KEYS_PLACE_PENDING;
+	rig_init(&r, PLACE_JOB_COPY, -1);
+	rc = pjob(&r, PLACE_JOB_COPY, k++);
+	n = file_get(pdfd, KEYS_PINS_NAME, pins, sizeof(pins));
+	hour(old, hr);
+	(void)keys_copy_name(op.names, hr, name);
+	(void)snprintf(mn, sizeof(mn), "%s.m", name);
+	tally_check(rc == PLACE_COPIED && !r.o.whole && hdrs_are(rhdr) &&
+	    !(prec.flags & KEYS_PLACE_PENDING) && n > 0 &&
+	    keys_pins_open(rp.manifest, pins, (size_t)n, &pp) == 0 &&
+	    (n = file_get(pdfd, mn, m, sizeof(m))) > 0 &&
+	    (keys_place_man_hash(m, (size_t)n, sha), 1) &&
+	    (e = keys_pins_key(&pp, name, sha)) != NULL &&
+	    memcmp(e->manifest, op.manifest, sizeof(op.manifest)) == 0 &&
+	    memcmp(e->names, op.names, sizeof(op.names)) == 0,
+	    "rotate: pins made before the new headers, the old copy pinned "
+	    "to its era; the copy a delta on it");
+	/*
+	 * The old password's holder seals a manifest after it, the old
+	 * copy's resealed under another copy's name: it opens under the old
+	 * key, but under the new one not, and nothing pins it.
+	 */
+	{
+		static uint8_t	forged[1 << 20];
+		char		fname[KEYS_COPY_NAME_LEN + 1];
+		size_t		flen = 0;
+
+		hour(old + 100, hr);
+		(void)keys_copy_name(op.names, hr, fname);
+		rc = (n = file_get(pdfd, mn, m, sizeof(m))) > 0 &&
+		    keys_blob_open(op.manifest, name, m, (size_t)n, &pt,
+		    &ptlen) == 0 && (flen = keys_blob_seal(op.manifest, fname,
+		    pt, ptlen, forged, sizeof(forged))) > 0;
+		keys_place_man_hash(forged, flen, sha);
+		tally_check(rc && keys_pins_key(&pp, fname, sha) == NULL &&
+		    keys_blob_open(rp.manifest, fname, forged, flen, &pt,
+		    &ptlen) != 0, "rotate: a manifest the old key seals after: "
+		    "pinned by nothing, the new key opens it not");
+	}
+	memcpy(phdr, rhdr, sizeof(phdr));
+	explicit_bzero(&op, sizeof(op));
+	explicit_bzero(&rp, sizeof(rp));
+	explicit_bzero(&pp, sizeof(pp));
 }
 
 /*
@@ -1411,6 +1500,7 @@ place_rows(void)
 	    "made");
 
 	runs_rows();
+	rotate_rows(60);
 }
 
 /* The scratch directory gone, every file in it and in place/. */
@@ -1627,7 +1717,7 @@ main(void)
 	time_t		t0;
 	int		rc, pfd;
 
-	tally_plan(69);
+	tally_plan(71);
 	printf("the copy child against an agent of the test's own:\n");
 	(void)signal(SIGPIPE, SIG_IGN);
 	cage_test();

@@ -224,6 +224,8 @@ struct tt_place {
  */
 struct monitor_rewrap_out {
 	uint8_t		master[KEYS_PLACE_KEY_LEN];
+	uint8_t		manifest[KEYS_PLACE_KEY_LEN];	/* rotated */
+	uint8_t		names[KEYS_PLACE_KEY_LEN];
 	uint64_t	gen;
 	uint8_t		hdr[KEYS_PLACE_HDR_LEN];
 };
@@ -1680,6 +1682,8 @@ tt_share_place(struct tt *t, struct tt_home *sh, int sfd,
 	r->flags = 0;
 	r->scrubbed = 0;
 	explicit_bzero(r->old, sizeof(r->old));
+	explicit_bzero(r->old_manifest, sizeof(r->old_manifest));
+	explicit_bzero(r->old_names, sizeof(r->old_names));
 	memset(&r->anchor, 0, sizeof(r->anchor));
 	/* A copy at the new place is whole: no anchor of the old one. */
 	if ((had && unlinkat(sfd, POINTS_ANCHOR, 0) != 0 && errno !=
@@ -2055,10 +2059,13 @@ monitor_rewrap_fork(struct keys_place *p, const char *pass, int ch)
 	if (tt_fds_place(&ch, 1) != 0)
 		_exit(1);
 	memset(&o, 0, sizeof(o));
-	if (keys_place_rekey(p) != 0 ||
+	/* D19 overturned: the old password's manifests revoked. */
+	if (keys_place_rotate(p) != 0 ||
 	    keys_place_header(p, pass, o.hdr, sizeof(o.hdr)) != sizeof(o.hdr))
 		_exit(1);
 	memcpy(o.master, p->master, sizeof(o.master));
+	memcpy(o.manifest, p->manifest, sizeof(o.manifest));
+	memcpy(o.names, p->names, sizeof(o.names));
 	o.gen = p->gen;
 	explicit_bzero(p, sizeof(*p));
 	(void)write_exact(PLACE_FD_CH, &o, sizeof(o), NULL);
@@ -2167,9 +2174,17 @@ monitor_rewrap_finish(struct tt *t, struct tt_rewrap *w)
 	if (tt_record(t, w->dir, sfd, &r) == 0 &&
 	    r.place.gen == w->from && o.gen == r.place.gen + 1 &&
 	    tt_screen_hash(t, r.screen, sizeof(r.screen)) == 0) {
-		if (!(r.flags & KEYS_PLACE_PENDING))
+		/* Pending already: the era before it is still the place's. */
+		if (!(r.flags & KEYS_PLACE_PENDING)) {
 			memcpy(r.old, r.place.master, sizeof(r.old));
+			memcpy(r.old_manifest, r.place.manifest,
+			    sizeof(r.old_manifest));
+			memcpy(r.old_names, r.place.names,
+			    sizeof(r.old_names));
+		}
 		memcpy(r.place.master, o.master, sizeof(o.master));
+		memcpy(r.place.manifest, o.manifest, sizeof(o.manifest));
+		memcpy(r.place.names, o.names, sizeof(o.names));
 		r.place.gen = o.gen;
 		memcpy(r.hdr, o.hdr, sizeof(r.hdr));
 		r.flags |= KEYS_PLACE_PENDING;

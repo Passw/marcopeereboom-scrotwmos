@@ -220,6 +220,8 @@ tm_place_merge(struct keys_place_rec *r, const struct place_out *o,
 	    r->place.gen == o->rewrapped) {
 		r->flags &= ~KEYS_PLACE_PENDING;
 		explicit_bzero(r->old, sizeof(r->old));
+		explicit_bzero(r->old_manifest, sizeof(r->old_manifest));
+		explicit_bzero(r->old_names, sizeof(r->old_names));
 	}
 	m->retry = !m->wrote_nothing && o->code != PLACE_COPIED &&
 	    o->code != PLACE_SCRUBBED;

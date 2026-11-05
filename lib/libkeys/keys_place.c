@@ -43,6 +43,7 @@ _Static_assert(HDR_OFF_SEALED + HDR_SEALED == KEYS_PLACE_HDR_LEN,
 #define MAN_HDR_LEN	64
 
 static int	hdr_seal(const struct keys_place *, uint8_t *);
+static int	copy_name_ok(const char *, size_t);
 
 /* A string field: s, NUL-padded to len; -1 when it does not fit. */
 static int
@@ -92,6 +93,142 @@ keys_place_rekey(struct keys_place *p)
 	if (keys_random(p->master, sizeof(p->master)) != 0)
 		return (-1);
 	p->gen++;
+	return (0);
+}
+
+int
+keys_place_rotate(struct keys_place *p)
+{
+	if (keys_random(p->manifest, sizeof(p->manifest)) != 0 ||
+	    keys_random(p->names, sizeof(p->names)) != 0)
+		return (-1);
+	return (keys_place_rekey(p));
+}
+
+size_t
+keys_pins_seal(const uint8_t key[KEYS_PLACE_KEY_LEN],
+    const struct keys_pins *p, uint8_t *out, size_t cap)
+{
+	static uint8_t	pt[KEYS_PINS_PT_MAX];
+	size_t		n, rv = 0;
+	uint32_t	i;
+
+	if (p->neras > KEYS_PINS_ERAS || p->npins > KEYS_PINS_MAX)
+		return (0);
+	memcpy(pt, KEYS_PINS_MAGIC, 8);
+	le_put32(pt + 8, p->neras);
+	le_put32(pt + 12, p->npins);
+	n = 16;
+	for (i = 0; i < p->neras; i++, n += KEYS_PINS_ERA_LEN) {
+		memcpy(pt + n, p->era[i].manifest, KEYS_PLACE_KEY_LEN);
+		memcpy(pt + n + KEYS_PLACE_KEY_LEN, p->era[i].names,
+		    KEYS_PLACE_KEY_LEN);
+	}
+	for (i = 0; i < p->npins; i++, n += KEYS_PIN_LEN) {
+		if (p->pin[i].era >= p->neras ||
+		    !copy_name_ok(p->pin[i].name, KEYS_COPY_NAME_LEN) ||
+		    p->pin[i].name[KEYS_COPY_NAME_LEN] != '\0')
+			goto out;
+		memcpy(pt + n, p->pin[i].name, KEYS_COPY_NAME_LEN);
+		memcpy(pt + n + KEYS_COPY_NAME_LEN, p->pin[i].sha,
+		    KEYS_PLACE_MAN_HASH_LEN);
+		le_put32(pt + n + KEYS_COPY_NAME_LEN + KEYS_PLACE_MAN_HASH_LEN,
+		    p->pin[i].era);
+	}
+	if (cap >= n + KEYS_BLOB_OVERHEAD)
+		rv = keys_blob_seal(key, KEYS_PINS_NAME, pt, n, out, cap);
+out:
+	explicit_bzero(pt, sizeof(pt));
+	return (rv);
+}
+
+int
+keys_pins_open(const uint8_t key[KEYS_PLACE_KEY_LEN], uint8_t *in,
+    size_t len, struct keys_pins *p)
+{
+	uint8_t		*pt;
+	size_t		 ptlen, n;
+	uint32_t	 i;
+	int		 rv = -1;
+
+	memset(p, 0, sizeof(*p));
+	if (keys_blob_open(key, KEYS_PINS_NAME, in, len, &pt, &ptlen) != 0)
+		return (-1);
+	if (ptlen < 16 || memcmp(pt, KEYS_PINS_MAGIC, 8) != 0 ||
+	    (p->neras = le_get32(pt + 8)) > KEYS_PINS_ERAS ||
+	    (p->npins = le_get32(pt + 12)) > KEYS_PINS_MAX ||
+	    ptlen != 16 + (size_t)p->neras * KEYS_PINS_ERA_LEN +
+	    (size_t)p->npins * KEYS_PIN_LEN)
+		goto out;
+	n = 16;
+	for (i = 0; i < p->neras; i++, n += KEYS_PINS_ERA_LEN) {
+		memcpy(p->era[i].manifest, pt + n, KEYS_PLACE_KEY_LEN);
+		memcpy(p->era[i].names, pt + n + KEYS_PLACE_KEY_LEN,
+		    KEYS_PLACE_KEY_LEN);
+	}
+	for (i = 0; i < p->npins; i++, n += KEYS_PIN_LEN) {
+		memcpy(p->pin[i].name, pt + n, KEYS_COPY_NAME_LEN);
+		p->pin[i].name[KEYS_COPY_NAME_LEN] = '\0';
+		memcpy(p->pin[i].sha, pt + n + KEYS_COPY_NAME_LEN,
+		    KEYS_PLACE_MAN_HASH_LEN);
+		p->pin[i].era = le_get32(pt + n + KEYS_COPY_NAME_LEN +
+		    KEYS_PLACE_MAN_HASH_LEN);
+		if (p->pin[i].era >= p->neras ||
+		    !copy_name_ok(p->pin[i].name, KEYS_COPY_NAME_LEN))
+			goto out;
+	}
+	rv = 0;
+out:
+	explicit_bzero(pt, ptlen);
+	if (rv != 0)
+		explicit_bzero(p, sizeof(*p));
+	return (rv);
+}
+
+const struct keys_pins_era *
+keys_pins_key(const struct keys_pins *p, const char *name,
+    const uint8_t sha[KEYS_PLACE_MAN_HASH_LEN])
+{
+	uint32_t	i;
+
+	for (i = 0; i < p->npins; i++)
+		if (strcmp(p->pin[i].name, name) == 0 &&
+		    memcmp(p->pin[i].sha, sha, KEYS_PLACE_MAN_HASH_LEN) == 0)
+			return (&p->era[p->pin[i].era]);
+	return (NULL);
+}
+
+int
+keys_pins_era(struct keys_pins *p, const uint8_t manifest[KEYS_PLACE_KEY_LEN],
+    const uint8_t names[KEYS_PLACE_KEY_LEN])
+{
+	uint32_t	i;
+
+	for (i = 0; i < p->neras; i++)
+		if (memcmp(p->era[i].manifest, manifest,
+		    KEYS_PLACE_KEY_LEN) == 0)
+			return ((int)i);
+	if (p->neras == KEYS_PINS_ERAS)
+		return (-1);
+	memcpy(p->era[p->neras].manifest, manifest, KEYS_PLACE_KEY_LEN);
+	memcpy(p->era[p->neras].names, names, KEYS_PLACE_KEY_LEN);
+	return ((int)p->neras++);
+}
+
+int
+keys_pins_add(struct keys_pins *p, const char *name,
+    const uint8_t sha[KEYS_PLACE_MAN_HASH_LEN], uint32_t era)
+{
+	struct keys_pin	*q;
+
+	if (p->npins == KEYS_PINS_MAX || era >= p->neras ||
+	    strlen(name) != KEYS_COPY_NAME_LEN ||
+	    !copy_name_ok(name, KEYS_COPY_NAME_LEN))
+		return (-1);
+	q = &p->pin[p->npins++];
+	memcpy(q->name, name, KEYS_COPY_NAME_LEN + 1);
+	memcpy(q->sha, sha, KEYS_PLACE_MAN_HASH_LEN);
+	q->era = era;
 	return (0);
 }
 
@@ -348,10 +485,12 @@ anchor_parse(const uint8_t *in, struct keys_place_anchor *a)
  *     made before it was kept
  *     the settings, KEYS_SETTINGS_LEN: speed, profile, natural, tap,
  *     left, rate u8  delay u16  cursor u16, then zeros
+ *     old_manifest, old_names [KEYS_PLACE_KEY_LEN each] (version 3)
  * All zeros: none.  None with F11's switch or a setting set: version,
  * kind 0, the TM flags, the settings, the rest zeros.
  */
-#define SET_OFF		(KEYS_PLACE_REC_LEN - KEYS_SETTINGS_LEN)
+#define SET_OFF		(KEYS_PLACE_REC_V2_LEN - KEYS_SETTINGS_LEN)
+#define OLD_OFF		KEYS_PLACE_REC_V2_LEN
 #define SET_USED	10
 
 int
@@ -473,6 +612,9 @@ keys_place_rec_build(const struct keys_place_rec *r, uint8_t *out)
 	n += KEYS_PLACE_ANCHOR_LEN;
 	memcpy(out + n, r->hdr, KEYS_PLACE_HDR_LEN);
 	(void)settings_build(&r->settings, out + SET_OFF);
+	memcpy(out + OLD_OFF, r->old_manifest, KEYS_PLACE_KEY_LEN);
+	memcpy(out + OLD_OFF + KEYS_PLACE_KEY_LEN, r->old_names,
+	    KEYS_PLACE_KEY_LEN);
 	return (0);
 }
 
@@ -481,14 +623,17 @@ keys_place_rec_parse(const uint8_t *in, size_t len, struct keys_place_rec *r)
 {
 	static const uint8_t	zero[KEYS_PLACE_REC_LEN];
 	size_t			n;
-	int			v2 = len == KEYS_PLACE_REC_LEN;
+	uint32_t		v = len == KEYS_PLACE_REC_LEN ? 3 :
+				    len == KEYS_PLACE_REC_V2_LEN ? 2 :
+				    len == KEYS_PLACE_REC_V1_LEN ? 1 : 0;
+	int			v2 = v >= 2;
 
 	memset(r, 0, sizeof(*r));
-	if (!v2 && len != KEYS_PLACE_REC_V1_LEN)
+	if (v == 0)
 		return (-1);
 	if (memcmp(in, zero, len) == 0)
 		return (0);		/* none */
-	if (le_get32(in) != (v2 ? KEYS_PLACE_REC_VERSION : 1) ||
+	if (le_get32(in) != v ||
 	    (r->kind = le_get32(in + 4)) > KEYS_PLACE_SMB ||
 	    ((r->flags = le_get32(in + 8)) & ~KEYS_PLACE_FLAGS) != 0 ||
 	    !tm_ok(r->flags) || le_get32(in + 12) != 0)
@@ -499,7 +644,9 @@ keys_place_rec_parse(const uint8_t *in, size_t len, struct keys_place_rec *r)
 	/* None, F11's switch or a setting set: those and nothing else. */
 	if (r->kind == KEYS_PLACE_NONE) {
 		if ((r->flags & ~KEYS_PLACE_TM) != 0 ||
-		    memcmp(in + 16, zero, SET_OFF - 16) != 0 || (r->flags == 0 &&
+		    memcmp(in + 16, zero, SET_OFF - 16) != 0 || (v == 3 &&
+		    memcmp(in + OLD_OFF, zero, 2 * KEYS_PLACE_KEY_LEN) != 0) ||
+		    (r->flags == 0 &&
 		    (!v2 || memcmp(in + SET_OFF, zero, KEYS_SETTINGS_LEN) == 0)))
 			goto bad;
 		return (0);
@@ -532,6 +679,11 @@ keys_place_rec_parse(const uint8_t *in, size_t len, struct keys_place_rec *r)
 		goto bad;
 	n += KEYS_PLACE_ANCHOR_LEN;
 	memcpy(r->hdr, in + n, KEYS_PLACE_HDR_LEN);
+	if (v == 3) {
+		memcpy(r->old_manifest, in + OLD_OFF, KEYS_PLACE_KEY_LEN);
+		memcpy(r->old_names, in + OLD_OFF + KEYS_PLACE_KEY_LEN,
+		    KEYS_PLACE_KEY_LEN);
+	}
 	/* Always a header while pending. */
 	if (keys_place_hdr_none(r->hdr) && (r->flags & KEYS_PLACE_PENDING))
 		goto bad;

@@ -924,6 +924,12 @@ int	keys_place_new(struct keys_place *p,
 	    const uint8_t home[KEYS_HOME_KEY_LEN], const char *label);
 /* A password change: a new place master, gen + 1. */
 int	keys_place_rekey(struct keys_place *p);
+/*
+ * A password change that also revokes the old one's manifests (D19
+ * overturned): a new place master, manifest key and names key, gen + 1.
+ * The copies made before are kept by their pins (keys_pins).
+ */
+int	keys_place_rotate(struct keys_place *p);
 /* The header under pass into out; its length, or 0. */
 size_t	keys_place_header(const struct keys_place *p, const char *pass,
 	    uint8_t *out, size_t cap);
@@ -989,8 +995,13 @@ int	keys_place_hdr_none(const uint8_t h[KEYS_PLACE_HDR_LEN]);
  * zeroed.  KEYS_PLACE_REC_VERSION 2: the settings; a version 1 record,
  * KEYS_PLACE_REC_V1_LEN bytes, reads with the defaults.  Settings that
  * do not read are the defaults too, the rest of the record kept.
+ * Version 3: a password change's era before it, pending: the old
+ * manifest and names keys (old_manifest, old_names), so the place's
+ * next job pins the copies they open (keys_pins) with no key that opens
+ * a header; zeros when none.  A version 2 record, KEYS_PLACE_REC_V2_LEN
+ * bytes, reads with none.
  */
-#define KEYS_PLACE_REC_VERSION	2
+#define KEYS_PLACE_REC_VERSION	3
 #define KEYS_SETTINGS_LEN	512	/* every later setting's room too */
 #define KEYS_SET_OFF		1
 #define KEYS_SET_ON		2
@@ -1030,13 +1041,15 @@ int	keys_settings_ok(const struct keys_settings *s);
 #define KEYS_PLACE_MAN_HASH_LEN	64	/* SHA-512 */
 #define KEYS_PLACE_ANCHOR_LEN	(KEYS_COPY_NAME_LEN + 16 + 8 + \
 				    KEYS_PLACE_MAN_HASH_LEN + 8 + 8 + 8 + 8)
-#define KEYS_PLACE_REC_LEN	(16 + KEYS_PLACE_ADDR_MAX + \
+#define KEYS_PLACE_REC_V2_LEN	(16 + KEYS_PLACE_ADDR_MAX + \
 				    KEYS_PLACE_USER_MAX + KEYS_PLACE_PASS_MAX + \
 				    4 * KEYS_PLACE_KEY_LEN + 8 + \
 				    KEYS_SCREEN_HASH_LEN + 8 + \
 				    KEYS_PLACE_ANCHOR_LEN + \
 				    KEYS_PLACE_HDR_LEN + KEYS_SETTINGS_LEN)
-#define KEYS_PLACE_REC_V1_LEN	(KEYS_PLACE_REC_LEN - KEYS_SETTINGS_LEN)
+#define KEYS_PLACE_REC_V1_LEN	(KEYS_PLACE_REC_V2_LEN - KEYS_SETTINGS_LEN)
+/* Version 3: the era before a rotation, pending (D19 overturned). */
+#define KEYS_PLACE_REC_LEN	(KEYS_PLACE_REC_V2_LEN + 2 * KEYS_PLACE_KEY_LEN)
 struct keys_place_anchor {
 	char		copy[KEYS_COPY_NAME_LEN + 1];	/* "": none yet */
 	char		hour[16];
@@ -1051,6 +1064,9 @@ struct keys_place_rec {
 	uint32_t		kind;
 	uint32_t		flags;
 	uint8_t			old[KEYS_PLACE_KEY_LEN];	/* pending */
+	/* Pending, a rotation's: the era before (keys_pins); zeros none. */
+	uint8_t			old_manifest[KEYS_PLACE_KEY_LEN];
+	uint8_t			old_names[KEYS_PLACE_KEY_LEN];
 	char			addr[KEYS_PLACE_ADDR_MAX];
 	char			user[KEYS_PLACE_USER_MAX];
 	char			pass[KEYS_PLACE_PASS_MAX];
@@ -1096,6 +1112,64 @@ struct keys_manifest {
 };
 void	keys_chunk_hash(const void *buf, size_t len,
 	    uint8_t out[KEYS_CHUNK_HASH_LEN]);
+/*
+ * A place's pins (D19 overturned): the file "pins" on the place, sealed
+ * under the current manifest key and named "pins", listing the copies
+ * made under an earlier manifest key: each copy's name, the SHA-512 of
+ * its sealed manifest as the place holds it, and the era whose key opens
+ * that manifest; the eras' keys follow.  A manifest that opens under the
+ * current key is a copy's; one that opens only under an era's key is a
+ * copy's only when its name and hash are pinned, so the old password,
+ * which gives an old manifest key, seals no manifest a restore takes.  A
+ * password change makes the next pins from the copies there (the old
+ * header still on the place opens under the record's old master, and
+ * gives the old manifest key), before the new headers are written.  An
+ * era keeps its names key too: a copy of an hour is found by its name.
+ *   0 magic "SWMPINS1"  8 eras u32  12 pins u32
+ *  16 eras x (manifest key, names key: KEYS_PLACE_KEY_LEN each)
+ *  then pins x (name KEYS_COPY_NAME_LEN, sha KEYS_PLACE_MAN_HASH_LEN,
+ *     era u32)
+ */
+#define KEYS_PINS_MAGIC		"SWMPINS1"
+#define KEYS_PINS_NAME		"pins"
+#define KEYS_PINS_ERAS		16
+#define KEYS_PINS_MAX		1024
+#define KEYS_PIN_LEN		(KEYS_COPY_NAME_LEN + \
+				    KEYS_PLACE_MAN_HASH_LEN + 4)
+#define KEYS_PINS_ERA_LEN	(2 * KEYS_PLACE_KEY_LEN)
+#define KEYS_PINS_PT_MAX	(16 + KEYS_PINS_ERAS * KEYS_PINS_ERA_LEN + \
+				    KEYS_PINS_MAX * KEYS_PIN_LEN)
+struct keys_pins_era {
+	uint8_t		manifest[KEYS_PLACE_KEY_LEN];
+	uint8_t		names[KEYS_PLACE_KEY_LEN];
+};
+struct keys_pin {
+	char		name[KEYS_COPY_NAME_LEN + 1];
+	uint8_t		sha[KEYS_PLACE_MAN_HASH_LEN];
+	uint32_t	era;
+};
+struct keys_pins {
+	uint32_t		neras, npins;
+	struct keys_pins_era	era[KEYS_PINS_ERAS];
+	struct keys_pin		pin[KEYS_PINS_MAX];
+};
+/* p sealed under key into out: its length, or 0 (out of shape, no room). */
+size_t	keys_pins_seal(const uint8_t key[KEYS_PLACE_KEY_LEN],
+	    const struct keys_pins *p, uint8_t *out, size_t cap);
+/* Pins opened under key, in (consumed): 0, or -1. */
+int	keys_pins_open(const uint8_t key[KEYS_PLACE_KEY_LEN], uint8_t *in,
+	    size_t len, struct keys_pins *p);
+/* The era of the copy name whose sealed manifest hashes to sha: NULL. */
+const struct keys_pins_era *keys_pins_key(const struct keys_pins *p,
+	    const char *name, const uint8_t sha[KEYS_PLACE_MAN_HASH_LEN]);
+/* An era's keys added (once); its index, or -1: no room. */
+int	keys_pins_era(struct keys_pins *p,
+	    const uint8_t manifest[KEYS_PLACE_KEY_LEN],
+	    const uint8_t names[KEYS_PLACE_KEY_LEN]);
+/* A copy pinned to era; 0, or -1: no room, or a name out of shape. */
+int	keys_pins_add(struct keys_pins *p, const char *name,
+	    const uint8_t sha[KEYS_PLACE_MAN_HASH_LEN], uint32_t era);
+
 /* A sealed manifest's SHA-512, as the place holds it: the anchor's man. */
 void	keys_place_man_hash(const void *sealed, size_t len,
 	    uint8_t out[KEYS_PLACE_MAN_HASH_LEN]);

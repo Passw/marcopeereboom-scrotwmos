@@ -5855,25 +5855,50 @@ struct place_copy {
 };
 
 /*
- * name's manifest from the place, opened under p's manifest key: its
+ * The open place's pins (keys_pins: the copies of an era before a
+ * password change) under p's manifest key: pins, or NULL (none there, or
+ * none that open: the copies of an era before do not open then).
+ */
+static const struct keys_pins *
+place_pins(struct backup_vm *vm, const struct keys_place *p)
+{
+	static struct keys_pins	pins;
+	static uint8_t		b[KEYS_PINS_PT_MAX + KEYS_BLOB_OVERHEAD];
+	size_t			len;
+
+	if (backup_vm_get(vm, KEYS_PINS_NAME, b, sizeof(b), &len) !=
+	    BACKUP_OK || keys_pins_open(p->manifest, b, len, &pins) != 0)
+		return (NULL);
+	return (&pins);
+}
+
+/*
+ * name's manifest from the place, opened under p's manifest key, or a
+ * pinned copy's under its era's (pins, not NULL: place_pins): its
  * plaintext into *pt (in the caller's buffer man), m parsed.  0; 1 the
  * place has no manifest of name (an orphan's data, or no copy); -1.
  */
 static int
 place_manifest(struct backup_vm *vm, const struct keys_place *p,
-    const char *name, uint8_t *man, size_t max, struct keys_manifest *m,
-    uint8_t **pt, size_t *ptlen, const uint8_t **runs,
-    const uint8_t **chunks)
+    const struct keys_pins *pins, const char *name, uint8_t *man,
+    size_t max, struct keys_manifest *m, uint8_t **pt, size_t *ptlen,
+    const uint8_t **runs, const uint8_t **chunks)
 {
-	char	mn[BACKUP_NAME_MAX];
-	size_t	len;
-	int	rc;
+	const struct keys_pins_era	*e = NULL;
+	uint8_t				 h[KEYS_PLACE_MAN_HASH_LEN];
+	char				 mn[BACKUP_NAME_MAX];
+	size_t				 len;
+	int				 rc;
 
 	(void)snprintf(mn, sizeof(mn), "%s.m", name);
 	if ((rc = backup_vm_get(vm, mn, man, max, &len)) == BACKUP_ENOENT)
 		return (1);
-	if (rc != BACKUP_OK ||
-	    keys_blob_open(p->manifest, name, man, len, pt, ptlen) != 0 ||
+	if (rc == BACKUP_OK && pins != NULL) {
+		keys_place_man_hash(man, len, h);
+		e = keys_pins_key(pins, name, h);
+	}
+	if (rc != BACKUP_OK || keys_blob_open(e != NULL ? e->manifest :
+	    p->manifest, name, man, len, pt, ptlen) != 0 ||
 	    keys_manifest_parse(*pt, *ptlen, m, runs, chunks) != 0)
 		return (-1);
 	return (0);
@@ -5905,6 +5930,7 @@ place_list(const char *tree, const struct place_at *at, const char *pass,
 	struct tm		 tm;
 	const uint8_t		*runs, *chunks;
 	uint8_t			*man = NULL, *pt;
+	const struct keys_pins	*pins = NULL;
 	char			 uuid[BACKUP_UUID_TEXT], loc[64], *names = NULL;
 	size_t			 len, i, n = 0, nn, ptlen;
 	time_t			 t;
@@ -5915,7 +5941,8 @@ place_list(const char *tree, const struct place_at *at, const char *pass,
 	if (place_vm(&vm, tree, at, BACKUP_MOUNT_RO, uuid, &dfd) != 0)
 		return (1);
 	if (place_hdr_opened(&vm, pass, &p, NULL) <= 0 ||
-	    backup_vm_list(&vm, &len) != BACKUP_OK ||
+	    ((pins = place_pins(&vm, &p)), backup_vm_list(&vm, &len)) !=
+	    BACKUP_OK ||
 	    (names = malloc(len + 1)) == NULL ||
 	    (c = calloc(len / (KEYS_COPY_NAME_LEN + 1) + 1, sizeof(*c))) ==
 	    NULL || (man = malloc(BACKUP_PAYLOAD_MAX)) == NULL) {
@@ -5928,7 +5955,7 @@ place_list(const char *tree, const struct place_at *at, const char *pass,
 		if (!backup_copy_name_ok(names + i))
 			continue;
 		(void)snprintf(c[n].name, sizeof(c[n].name), "%s", names + i);
-		if ((h = place_manifest(&vm, &p, c[n].name, man,
+		if ((h = place_manifest(&vm, &p, pins, c[n].name, man,
 		    BACKUP_PAYLOAD_MAX, &m, &pt, &ptlen, &runs, &chunks)) > 0)
 			continue;
 		if (h < 0)
@@ -6088,15 +6115,22 @@ place_copy_in(struct backup_vm *vm, const struct keys_place *p,
 	uint8_t			*man, *pt;
 	uint64_t		 need = 0, l;
 	char			 name[KEYS_COPY_NAME_LEN + 1];
+	const struct keys_pins	*pins;
 	size_t			 ptlen;
-	uint32_t		 i;
-	int			 fd = -1;
+	uint32_t		 i, e;
+	int			 fd = -1, rc;
 
 	if (keys_copy_name(p->names, hour, name) != 0 ||
 	    (man = malloc(BACKUP_PAYLOAD_MAX)) == NULL)
 		return (-1);
-	if (place_manifest(vm, p, name, man, BACKUP_PAYLOAD_MAX, &m, &pt,
-	    &ptlen, &runs, &chunks) != 0 || strcmp(m.hour, hour) != 0) {
+	/* A copy of an era before a password change: named by its names. */
+	pins = place_pins(vm, p);
+	for (e = 0; pins != NULL && e < pins->neras && (rc = place_manifest(vm,
+	    p, pins, name, man, BACKUP_PAYLOAD_MAX, &m, &pt, &ptlen, &runs,
+	    &chunks)) == 1; e++)
+		(void)keys_copy_name(pins->era[e].names, hour, name);
+	if (place_manifest(vm, p, pins, name, man, BACKUP_PAYLOAD_MAX, &m,
+	    &pt, &ptlen, &runs, &chunks) != 0 || strcmp(m.hour, hour) != 0) {
 		warnx("place: no copy of %s whose manifest opens", hour);
 		goto out;
 	}

@@ -201,11 +201,14 @@ void	place_out_take(struct place_out *o);
  * bytes), opened in place under the manifest key key, bound to its name:
  * m, and its runs and chunks' hashes pointing into into.  sha, when not
  * NULL, the sealed bytes' SHA-512 as the place holds them (the record's
- * anchor's man).  0; -1, not a copy (no such file, or it does not open);
+ * anchor's man).  A copy pinned in pins (not NULL: the place's, under
+ * key) opens under its era's key instead, its name and hash those pinned
+ * (keys_pins).  0; -1, not a copy (no such file, or it does not open);
  * -2, no answer or an error answered: no verdict.
  */
 int	place_manifest_get(struct backup_vm *vm,
-	    const uint8_t key[KEYS_PLACE_KEY_LEN], const char *name,
+	    const uint8_t key[KEYS_PLACE_KEY_LEN],
+	    const struct keys_pins *pins, const char *name,
 	    uint8_t *into, size_t cap, struct keys_manifest *m,
 	    const uint8_t **runs, const uint8_t **chunks,
 	    uint8_t sha[KEYS_PLACE_MAN_HASH_LEN]);
