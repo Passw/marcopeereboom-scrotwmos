@@ -324,6 +324,8 @@ struct upgrade_passwd_in {
 	char		*oldpass;	/* wiped at its last use */
 	char		*newpass;	/* wiped at its last use */
 	struct timespec	 stamp;		/* provision_now's: whole, even */
+	/* swmdata's images when open: the world's places re-wrapped too. */
+	const char	*store;
 };
 int	upgrade_passwd(int espfd, const struct upgrade_passwd_in *in);
 /* `swmtool passwd ...': a world password changed, run in rescue. */

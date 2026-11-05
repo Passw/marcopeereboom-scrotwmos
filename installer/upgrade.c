@@ -1583,6 +1583,84 @@ newpass_bad(const char *pass)
 	return (1);
 }
 
+/*
+ * The world's places under its new password, in rescue (D19 overturned,
+ * and the header's lag closed): each session's record in the store's
+ * tt/ that opens under master (another world's opens not), and the
+ * share's, given new keys (keys_place_rotate), a new header under pass
+ * keeping the home key and label of the one it holds (the record keeps
+ * neither; that header opens under the record's master),
+ * and the screen hash of pass, pending (tm_rec_rotate).  The place's next
+ * job pins the copies before and writes the headers, whatever its kind;
+ * the lock screen's re-wrap finds the hash its own and does nothing.
+ * The store's times one after.  0, or -1 said (the places left as they
+ * were wait for the lock screen's re-wrap).
+ */
+static int
+passwd_places(const char *store, const uint8_t *master, const char *pass)
+{
+	struct keys_place_rec	 r;
+	struct keys_place	 np;
+	struct dirent		*de;
+	uint8_t			 hdr[KEYS_PLACE_HDR_LEN];
+	uint8_t			 m[KEYS_MASTER_LEN];
+	DIR			*d = NULL;
+	int			 sfd, tfd = -1, dfd, n = 0, rc = 0;
+
+	if ((sfd = open(store, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0)
+		return (-1);
+	if ((tfd = openat_beneath(sfd, POINTS_STORE_DIR, O_RDONLY |
+	    O_DIRECTORY, 0, 0)) < 0 || (d = fdopendir(tfd)) == NULL) {
+		if (tfd >= 0)
+			(void)close(tfd);
+		(void)close(sfd);
+		return (errno == ENOENT ? 0 : -1);
+	}
+	while ((de = readdir(d)) != NULL) {
+		if (strlen(de->d_name) != KEYS_TT_DIR_LEN ||
+		    strspn(de->d_name, "0123456789abcdef") != KEYS_TT_DIR_LEN ||
+		    keys_tt_master(master, de->d_name, m) != 0 ||
+		    (dfd = openat_beneath(dirfd(d), de->d_name, O_RDONLY |
+		    O_DIRECTORY, 0, 0)) < 0)
+			continue;
+		/* Another world's, none, or no place: not this one's to do. */
+		if (place_rec_load(dfd, PLACE_REC, m, &r) == 0 &&
+		    r.kind != KEYS_PLACE_NONE) {
+			if (keys_place_open(r.hdr, sizeof(r.hdr), NULL,
+			    r.place.master, &np) != 0 ||
+			    keys_place_rotate(&np) != 0 ||
+			    keys_place_header(&np, pass, hdr, sizeof(hdr)) !=
+			    sizeof(hdr) || keys_screen_hash(master, pass,
+			    r.screen) != 0)
+				rc = -1;
+			else {
+				tm_rec_rotate(&r, &np, hdr);
+				if (place_rec_store(dfd, PLACE_REC, m, &r) != 0)
+					rc = -1;
+				else
+					n++;
+			}
+		}
+		explicit_bzero(&r, sizeof(r));
+		explicit_bzero(&np, sizeof(np));
+		(void)close(dfd);
+	}
+	explicit_bzero(m, sizeof(m));
+	explicit_bzero(hdr, sizeof(hdr));
+	(void)closedir(d);
+	if (session_store_stamp(sfd) != 0)
+		rc = -1;
+	(void)close(sfd);
+	if (rc != 0)
+		warnx("passwd: a place's record is not written: its header "
+		    "goes to the new password at the world's next unlock");
+	else if (n > 0)
+		printf("passwd: %d place%s to the new password at %s next "
+		    "copy\n", n, n == 1 ? "" : "s", n == 1 ? "its" : "their");
+	return (rc);
+}
+
 int
 upgrade_passwd(int espfd, const struct upgrade_passwd_in *in)
 {
@@ -1614,7 +1692,6 @@ upgrade_passwd(int espfd, const struct upgrade_passwd_in *in)
 		warnx("passwd: the slot does not wrap again");
 		goto out;
 	}
-	explicit_bzero(in->newpass, strlen(in->newpass));
 	if ((olen = keys_serialize(&kw, out, sizeof(out))) == 0) {
 		warnx("passwd: %s does not serialize", PROVISION_WRAP_NAME);
 		goto out;
@@ -1634,6 +1711,9 @@ upgrade_passwd(int espfd, const struct upgrade_passwd_in *in)
 		goto out;
 	}
 	rc = 0;
+	/* The wrap is the new password's: the world's places follow it. */
+	if (in->store != NULL)
+		(void)passwd_places(in->store, master, in->newpass);
 out:
 	/* Every ESP file one time again, whether it was written or not. */
 	if (wrote && provision_stamp_tree(espfd, ts) != 0) {
@@ -1760,6 +1840,14 @@ cmd_passwd(int argc, char **argv)
 	in.user = user;
 	in.oldpass = old;
 	in.newpass = new;
+	/* swmdata open (swmtool unlock): its places take the new password. */
+	in.store = hook(esp, "SWM_STORE", SESSION_IMAGE_ROOT, "the store is");
+	if (access(in.store, F_OK) != 0 || (in.store = store_on(esp)) ==
+	    NULL) {
+		in.store = NULL;
+		printf("passwd: swmdata is not open: the world's places take "
+		    "the new password at its next unlock\n");
+	}
 	if (provision_now(&in.stamp) != 0 ||
 	    upgrade_mounted(esp, efi, passwd_on, &in) != 0)
 		goto out;

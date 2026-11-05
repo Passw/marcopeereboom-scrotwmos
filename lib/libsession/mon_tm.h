@@ -146,6 +146,16 @@ const char	*tm_anchor_drop(int points_on, int room, int thin, time_t now,
  * launch are the caller's (0, or -1); *was the mark's.  0, -1 the write
  * failed (no launch), -2 the launch failed.
  */
+/*
+ * A password change into r (doc/design-timemachine-place.md, "A password
+ * change"): np the place's new keys (keys_place_rotate), hdr its new
+ * header under the new password.  The old master and the era before kept
+ * unless a change is pending already (its era is still the place's); the
+ * new keys, generation and header in; pending.  The monitor's re-wrap and
+ * rescue's swmtool passwd both.
+ */
+void	tm_rec_rotate(struct keys_place_rec *r, const struct keys_place *np,
+	    const uint8_t hdr[KEYS_PLACE_HDR_LEN]);
 int	tm_place_begin(struct keys_place_rec *r, struct keys_place_rec *j,
 	    int mode, uint32_t *was,
 	    int (*write)(void *, const struct keys_place_rec *),

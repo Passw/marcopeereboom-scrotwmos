@@ -179,6 +179,24 @@ tm_place_begin(struct keys_place_rec *r, struct keys_place_rec *j,
 	return (-2);
 }
 
+void
+tm_rec_rotate(struct keys_place_rec *r, const struct keys_place *np,
+    const uint8_t hdr[KEYS_PLACE_HDR_LEN])
+{
+	if (!(r->flags & KEYS_PLACE_PENDING)) {
+		memcpy(r->old, r->place.master, sizeof(r->old));
+		memcpy(r->old_manifest, r->place.manifest,
+		    sizeof(r->old_manifest));
+		memcpy(r->old_names, r->place.names, sizeof(r->old_names));
+	}
+	memcpy(r->place.master, np->master, sizeof(r->place.master));
+	memcpy(r->place.manifest, np->manifest, sizeof(r->place.manifest));
+	memcpy(r->place.names, np->names, sizeof(r->place.names));
+	r->place.gen = np->gen;
+	memcpy(r->hdr, hdr, KEYS_PLACE_HDR_LEN);
+	r->flags |= KEYS_PLACE_PENDING;
+}
+
 int
 tm_scrub_due(int64_t scrubbed, int64_t now)
 {

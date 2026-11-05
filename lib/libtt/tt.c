@@ -2155,6 +2155,7 @@ monitor_rewrap_finish(struct tt *t, struct tt_rewrap *w)
 {
 	struct monitor_rewrap_out	o;
 	struct keys_place_rec		r;
+	struct keys_place		np;
 	struct tt_home			*h;
 	ssize_t				got;
 	int				sfd;
@@ -2174,20 +2175,13 @@ monitor_rewrap_finish(struct tt *t, struct tt_rewrap *w)
 	if (tt_record(t, w->dir, sfd, &r) == 0 &&
 	    r.place.gen == w->from && o.gen == r.place.gen + 1 &&
 	    tt_screen_hash(t, r.screen, sizeof(r.screen)) == 0) {
-		/* Pending already: the era before it is still the place's. */
-		if (!(r.flags & KEYS_PLACE_PENDING)) {
-			memcpy(r.old, r.place.master, sizeof(r.old));
-			memcpy(r.old_manifest, r.place.manifest,
-			    sizeof(r.old_manifest));
-			memcpy(r.old_names, r.place.names,
-			    sizeof(r.old_names));
-		}
-		memcpy(r.place.master, o.master, sizeof(o.master));
-		memcpy(r.place.manifest, o.manifest, sizeof(o.manifest));
-		memcpy(r.place.names, o.names, sizeof(o.names));
-		r.place.gen = o.gen;
-		memcpy(r.hdr, o.hdr, sizeof(r.hdr));
-		r.flags |= KEYS_PLACE_PENDING;
+		np = r.place;
+		memcpy(np.master, o.master, sizeof(np.master));
+		memcpy(np.manifest, o.manifest, sizeof(np.manifest));
+		memcpy(np.names, o.names, sizeof(np.names));
+		np.gen = o.gen;
+		tm_rec_rotate(&r, &np, o.hdr);
+		explicit_bzero(&np, sizeof(np));
 		if (tt_record_put(t, w->dir, sfd, &r) != 0)
 			warnx("monitor: place: the record is not written");
 		else if ((h = tt_owner_home(t, &w->owner)) != NULL) {

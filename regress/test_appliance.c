@@ -205,6 +205,7 @@
 #include "tally.h"
 #include "lib/libsession/dom0_fstab.h"	/* dom0_label_dev */
 #include "lib/libsession/gpu_rom.h"
+#include "lib/libsession/mon_place.h"	/* a place's record */
 #include "lib/libsession/mon_points.h"	/* a home's points */
 #include "lib/libsession/session.h"	/* session_store_stamp */
 #include "lib/libsession/session_caps.h"
@@ -5059,6 +5060,64 @@ share_back_legs(const char *dev, const char *smnt,
 	    (char *)"--share", w_esp, espdev, w_passwords, pf,
 	    (char *)"rescue", NULL }) == 1 &&
 	    logged("lsb2", "the world has no share");
+	/*
+	 * swmtool passwd with swmdata open: ab's place record (a USB
+	 * place, its header under the password now) re-wrapped at once:
+	 * pending, new keys and generation, the era before kept, a header
+	 * the new password opens and the old not, holding the home key
+	 * and label the old one held (the record keeps neither), the new
+	 * password's screen hash (so the lock screen's re-wrap does
+	 * nothing).
+	 */
+	if (ok) {
+		static struct keys_place_rec	r, nr;
+		struct keys_place		q, q2;
+		uint8_t				hk[KEYS_HOME_KEY_LEN];
+		uint8_t				tm[KEYS_MASTER_LEN];
+		uint8_t				sh[KEYS_SCREEN_HASH_LEN];
+		char				ad[KEYS_TT_DIR_LEN + 1];
+		int				dfd = -1;
+
+		memset(&r, 0, sizeof(r));
+		memset(hk, 0x5c, sizeof(hk));
+		r.kind = KEYS_PLACE_USB;
+		(void)snprintf(r.addr, sizeof(r.addr), "usb:1234/backups/ab");
+		ok = keys_tt_dir(m, "ab", ad) == 0 &&
+		    keys_tt_master(m, ad, tm) == 0 &&
+		    keys_place_new(&r.place, hk, "home") == 0 &&
+		    keys_place_header(&r.place, "banana12", r.hdr,
+		    sizeof(r.hdr)) == sizeof(r.hdr) &&
+		    snprintf(pp, sizeof(pp), "%s/%s", POINTS_STORE_DIR, ad) >
+		    0 && (mkdirat(in, pp, 0700) == 0 || errno == EEXIST) &&
+		    (dfd = openat(in, pp, O_RDONLY | O_DIRECTORY |
+		    O_CLOEXEC)) >= 0 && place_rec_store(dfd, PLACE_REC, tm,
+		    &r) == 0;
+		puts_to(pf, "marco banana12\nmarco kiwi1234\n", 0600);
+		ok = ok && run_log("lsb3", NULL, NULL, (char *[]){ swmtool,
+		    w_passwd, w_esp, espdev, w_passwords, pf, NULL }) == 0 &&
+		    logged("lsb3", "1 place to the new password") &&
+		    place_rec_load(dfd, PLACE_REC, tm, &nr) == 0 &&
+		    (nr.flags & KEYS_PLACE_PENDING) && nr.place.gen == 2 &&
+		    memcmp(nr.old, r.place.master, sizeof(nr.old)) == 0 &&
+		    memcmp(nr.old_manifest, r.place.manifest,
+		    sizeof(nr.old_manifest)) == 0 &&
+		    memcmp(nr.place.manifest, r.place.manifest,
+		    sizeof(nr.place.manifest)) != 0 &&
+		    keys_place_open(nr.hdr, sizeof(nr.hdr), "kiwi1234", NULL,
+		    &q) == 0 && memcmp(q.home, hk, sizeof(hk)) == 0 &&
+		    strcmp(q.label, "home") == 0 &&
+		    keys_place_open(nr.hdr, sizeof(nr.hdr), "banana12", NULL,
+		    &q2) == -1 &&
+		    keys_screen_hash(m, "kiwi1234", sh) == 0 &&
+		    memcmp(nr.screen, sh, sizeof(sh)) == 0;
+		if (dfd >= 0)
+			(void)close(dfd);
+		explicit_bzero(&r, sizeof(r));
+		explicit_bzero(&nr, sizeof(nr));
+		explicit_bzero(&q, sizeof(q));
+		explicit_bzero(hk, sizeof(hk));
+		explicit_bzero(tm, sizeof(tm));
+	}
 	(void)unsetenv("SWM_STORE");
 	(void)unsetenv("SWM_EFI");
 	(void)rmdir(ef);
@@ -5067,7 +5126,7 @@ share_back_legs(const char *dev, const char *smnt,
 	/* Each log said whole when a leg failed: a want of none prints it. */
 	if (!ok)
 		(void)(logged("lsb0", "\x01") + logged("lsb1", "\x01") +
-		    logged("lsb2", "\x01"));
+		    logged("lsb2", "\x01") + logged("lsb3", "\x01"));
 	return (ok);
 }
 
@@ -5219,7 +5278,8 @@ share_legs(void)
 	}
 	TEST("swmtool points --share: the share's points listed, rolled back "
 	    "to one, the share as it was this hour's point, its owner kept; "
-	    "a world with none refused");
+	    "a world with none refused; swmtool passwd with swmdata open: "
+	    "the world's place re-wrapped at once, pending");
 	if (bok)
 		PASS();
 	else
