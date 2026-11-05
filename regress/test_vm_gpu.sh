@@ -100,15 +100,12 @@
 #      the guest; and vmm-gfx ends 0 when the VMM hangs up, nothing
 #      refused and no call off its list.
 #      Else said and skipped.  5's client does the same on the fake.
-#   8. The same with -G venus (doc/design-vmm-gfx.md): the driver
-#      sees Venus's capset alone; the client's Venus context made, DRM
-#      refused; its ring blob made (a memfd vkr makes, sealed by
-#      vmm-gfx), a reply stream and a ring on it, the ring ended, and a
-#      command naming a blob the context lacks, fenced; the ring blob
-#      mapped, the memfd vmm-gfx sealed; then the ring and its reply
-#      stream mapped, and the frame blob: four maps.  vmm-gfx's last
-#      line counts that one failed command alone and the four maps, and
-#      it ends 0, no call off Venus's list.  Else said and skipped, as 7.
+#   8. The same with -G venus: dom0's vmm-gfx serves native context
+#      alone, so it does not start and says why,
+#      exits 1, and the guest boots on with no Venus capset and powers
+#      off clean.  Venus's capset, context, ring and maps on the real
+#      stack are the gfx VM's: test_vm_gfxvm.sh's leg 8.  Else said and
+#      skipped, as 7.
 #   9. The agent's session of 4 on -G nctx, the fake hanging up at the
 #      guest's first SUBMIT, its first request, as a vmm-gfx that dies
 #      while the compositor's Mesa waits on it
@@ -142,12 +139,11 @@
 #      blobs the VMM maps, and no more than before; and once the VMM has
 #      exited, under 1 MiB: its exit dropped the mappings, the GEM
 #      objects freed.  Without sudo, said and skipped.
-#  12. The same on -G venus: zink's GL_RENDERER, "zink Vulkan" and the
-#      Venus driver's device name of the host's GPU, "Virtio-GPU Venus
-#      (Intel(R) ..." (on one, "(Intel(R) Graphics (RKL GT1))"); the
-#      Venus driver's lost line.
+#  12. None: it was 11 on -G venus, which dom0's vmm-gfx no longer
+#      serves (8).  The agent drawing on Venus through the gfx VM is
+#      not handled there.
 #  13. The VMM killed with its mappings live, vmm-gfx alive, on -G nctx
-#      and -G venus: the session of 11 and its client, vmm-gfx in its
+#      (as 12, no Venus): the session of 11 and its client, vmm-gfx in its
 #      cgroup, its shmem counted while the client draws; then, let go,
 #      vm_wire_test kills the VMM (-k): vmm-gfx ends on the hang-up, and
 #      its cgroup's shmem falls under 1 MiB: the process's exit dropped
@@ -175,7 +171,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=142
+PLAN=119
 
 VMM="$ROOT/build/vmm/swm-vmm"
 WIRE="$ROOT/build/regress/vm_wire_test"
@@ -185,7 +181,6 @@ WINCOPY="$ROOT/build/regress/win_copy"
 VGFX="$ROOT/build/regress/vgfx_fake"
 GFX=${1:-}
 NCTX="vgpu_client: nctx shared page made, 40 requests fenced, map made"
-VENUS="vgpu_client: venus ring blob made, its commands fenced, map made"
 COLOR=0x00336699
 CC=0x336699		# COLOR as a pixel of the window holds it
 QUIRKS="vm: KVM quirks off 0x"
@@ -654,7 +649,10 @@ else
 	has "$WORK/gfx.log" "WIRE VMM EXIT 0" \
 	    "vmm-gfx: the guest powered off clean"
 
-	# 8. The same on Venus.
+	# 8. The same on Venus: dom0's vmm-gfx serves native context alone
+	# (Venus is the gfx VM's, test_vm_gfxvm.sh's leg 8),
+	# so it does not start, says why, and the VM boots on with no 3D
+	# device.
 	sed 's/-G nctx/-G venus/' "$WORK/gfx.sh" > "$WORK/venus.sh"
 	timeout 120 "$VGFX" -g "unshare -Urm sh $WORK/venus.sh" -R 9 \
 	    "$WIRE" -P -G venus -R 9 -k 8 -K "$KSUM" -i 7 -I "$ISUM" -t 60 \
@@ -662,20 +660,13 @@ else
 	    > "$WORK/venus.log" 2>&1
 	tr -d '\r' < "$WORK/venus.log" > "$WORK/venus.log.t" &&
 	    mv "$WORK/venus.log.t" "$WORK/venus.log"
-	has "$WORK/venus.log" "[drm] cap set 0: id 4," \
-	    "vmm-gfx, Venus: the driver sees Venus's capset"
 	has "$WORK/venus.log" \
-	    "vgpu_client: 3d capset 6 EINVAL, capset 4 context made" \
-	    "vmm-gfx, Venus: DRM refused, the client's Venus context made"
-	has "$WORK/venus.log" "$VENUS" \
-	    "vmm-gfx, Venus: the ring blob, its commands fenced, mapped"
-	has "$WORK/venus.log" "vmm-gfx vmtest: ended: the VMM hung up" \
-	    "vmm-gfx, Venus: it ends when the VMM hangs up"
-	has "$WORK/venus.log" \
-	    "1 submits failed, 0 fences failed, 4 maps, 0 imports failed" \
-	    "vmm-gfx, Venus: vkr took all but the bad command; four maps"
-	has "$WORK/venus.log" "VGFX GFX EXIT 0" \
-	    "vmm-gfx, Venus: it exits 0, no call off its list"
+	    "-G venus: dom0's vmm-gfx serves native context alone" \
+	    "vmm-gfx, Venus: dom0's does not start, and says why"
+	has "$WORK/venus.log" "VGFX GFX EXIT 1" \
+	    "vmm-gfx, Venus: it exits 1"
+	hasnt "$WORK/venus.log" "[drm] cap set 0: id 4," \
+	    "vmm-gfx, Venus: the guest's driver sees no Venus capset"
 	has "$WORK/venus.log" "WIRE VMM EXIT 0" \
 	    "vmm-gfx, Venus: the guest powered off clean"
 
@@ -724,19 +715,12 @@ else
 		done
 		rm -f "$WORK/hold-$2"
 	}
-	for p in nctx venus; do
-		case $p in
-		nctx)	CAP=6 SAY="gpu: native context"
-			GL="GL renderer: Mesa Intel(R) "
-			[ "$DEV" = 0x4c8b ] && GL="GL renderer: Mesa Intel(R)\
+	# Native context alone: dom0's vmm-gfx serves no Venus (leg 8).
+	for p in nctx; do
+		CAP=6 SAY="gpu: native context" LOST=$LOST_NCTX
+		GL="GL renderer: Mesa Intel(R) "
+		[ "$DEV" = 0x4c8b ] && GL="GL renderer: Mesa Intel(R)\
  Graphics (RKL GT1)"
-			NAME= LOST=$LOST_NCTX ;;
-		venus)	CAP=4 SAY="gpu: venus" GL="GL renderer: zink Vulkan"
-			NAME="Virtio-GPU Venus (Intel(R) "
-			[ "$DEV" = 0x4c8b ] && NAME="Virtio-GPU Venus (Intel(R)\
- Graphics (RKL GT1))"
-			LOST=$LOST_VENUS ;;
-		esac
 		L="$WORK/gles-$p.log"
 		gles_up $p gles-$p
 		# vmm-gfx killed, the blobs it gave still mapped by the VMM:
@@ -784,9 +768,6 @@ else
 		    "the agent on vmm-gfx, -G $p: GLES2 on the device"
 		has "$L" "$GL" \
 		    "the agent on vmm-gfx, -G $p: the path's GL_RENDERER"
-		# Native context names no device but in its GL_RENDERER.
-		[ -z "$NAME" ] || has "$L" "$NAME" \
-		    "the agent on vmm-gfx, -G $p: the host's GPU named"
 		has "$L" "WIRE HOLDING" \
 		    "the agent on vmm-gfx, -G $p: the session held"
 		T="the agent on vmm-gfx, -G $p: a client draws a known color"
@@ -838,8 +819,8 @@ else
 	done
 
 	# 13. The VMM killed with its mappings live, vmm-gfx alive: let
-	# go, vm_wire_test kills it (-k).
-	for p in nctx venus; do
+	# go, vm_wire_test kills it (-k).  Native context alone, as 12.
+	for p in nctx; do
 		if [ -z "$CG" ]; then
 			skip_note "the VMM killed, -G $p: no sudo" 4
 			continue
