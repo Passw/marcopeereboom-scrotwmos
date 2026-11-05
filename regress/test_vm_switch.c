@@ -23,12 +23,16 @@
  * kernel -- once a switch port is live, sends it each port, and hands the
  * compositor the trunk's bus, which relays the port plan: the trunk's
  * agent brings a port's VLAN up on its ADD, with the tag's gateway, and
- * none at boot.  The uplink: a veth whose one end the monitor moves
- * into a netns of its own for the trunk, and whose other end, in a netns
- * of the test's, has a DHCP server and a host past it; the net VM holds a
- * lease.  The router: each client reaches that host through the net
- * VM's NAT, and nothing else -- no gateway, no other client, no LAN -- and
- * a LAN host reaches neither gateway nor client through the lease.  The
+ * none at boot.  The suite runs in L1 (test_vm_switch_boot.sh), the dom0
+ * PID 1 of its own namespaces (e2e_child init), its log the kernel's,
+ * after the stub's handoff and the install's NIC records (dom0_lay).
+ * The uplink (3a, devroute): the box's NIC, qemu's e1000e, which the dom0
+ * holds and gives whole to the trunk through VFIO; on its QEMU hub, the
+ * servers' NIC, in a netns of the test's, with a DHCP server and a host
+ * past it; the net VM holds a lease.  The router: each client
+ * reaches that host through the net VM's NAT, and nothing else -- no
+ * gateway, no other client, no LAN -- and a LAN host reaches neither
+ * gateway nor client through the lease.  The
  * resolver: a client's is its gateway, and the net VM sends it on to
  * the config's net_dns, over the lease's dead one.  The time: the net
  * VM's ntpd asks the config's net_ntp, never the lease's server, and dom0
@@ -37,14 +41,13 @@
  * The trunk killed, the monitor starts another and the plan is replayed;
  * stopped, the relay's deadline kills it and frees what it held; the
  * monitor gone, so is the trunk.  The server hands out a bad lease, which
- * PID 1 refuses, then none, then a good one.  Then a monitor whose stdio
- * is a socket starts its trunk with /dev/null there; with no uplink, the
- * net VM routes nothing.  The trunk's alerts.  Last, stage 4's own
- * run: the uplink's carrier down and up under a flow that spans it, three
- * flaps inside a minute, the uplink unplugged and plugged back under
- * another name, and another NIC under its name while it is gone.  Then stage 5's containers:
- * a nat container on the switch, its tap its port, beside a VM; then a
- * nat container alone, with no net VM, which gets no network.
+ * PID 1 refuses, then none, then a good one.  Then the dom0 booted again:
+ * the NIC whole to its trunk again, and the relay's deadline.  The
+ * trunk's alerts.  Last, stage 4's own run: the uplink's carrier,
+ * taken down and up by QEMU (set_link), under a flow that spans it, and
+ * three flaps inside a minute.  Then stage 5's containers: a nat
+ * container on the switch, its tap its port, beside a VM; then a nat
+ * container alone, with no net VM, which gets no network.
  *
  * Read from the processes and the logs, never from counts.  A pid read
  * from a log is only a candidate (a guest writes that log too): it is
@@ -54,8 +57,9 @@
  * through the NAT); T124, a connect timed out (the net VM's rules drop,
  * and send no ICMP).
  *
- * The C port of test_vm_switch.sh: its 55 rows at their positions, then
- * 2, 20 and 11 more.  Shell line, function, what is read:
+ * Its rows: the C port of test_vm_switch.sh's, the shell's line beside
+ * each it kept, then 4a's, stage 4's and stage 5's containers'.  Row,
+ * line, function, what is read:
  *
  *   1  :451  run1   the monitor's caps: no CAP_SYS_TIME, the dev run line
  *   2  :616  run1   the tags' lines; none for vmnone
@@ -73,7 +77,7 @@
  *  17  :797  run1   the MACs
  *  18-19 :811 run1  the second's probe: nat=R, gw and x T124
  *  20  :845  run1   swm_net= on the trunk's cmdline alone
- *  21  :862  run1   the uplink left the host's netns
+ *  21  :862  run1   the uplink, the box's NIC, given whole: -A, -V
  *  22  :869  run1   the lease
  *  23  :876  run1   the lease present with the link's MAC
  *  24  :882  run1   the trunk stopped, the lease silent
@@ -82,7 +86,7 @@
  *  27  :914  run1   a client resolves through its gateway
  *  28  :926  run1   a linked resolv.conf
  *  29  :936  run1   a LAN host through the lease: T124 both
- *  30  :947  run1   the uplink socket: monitor and trunk alone
+ *  30  :947  run1   the uplink's VFIO group held by none
  *  31  :955  run1   the conntrack table fits
  *  32  :988  run1   net_ntp asked
  *  33  :999  run1   one 181 s STEP taken, none refused
@@ -95,35 +99,34 @@
  *  40  :1104 run1   down, then flushed
  *  41  :1114 run1   the first client still reaches out
  *  42  :1125 run1   a new trunk takes the live port
- *  43  :1146 run1   the same uplink socket, a lease again
+ *  43  :1146 run1   the NIC whole to the new trunk, a lease again
  *  44  :1157 run1   after the restart: tag 2 alone
  *  45  :1168 run1   the new trunk's sockets
  *  46  :1188 run1   the client through the new trunk
  *  47  :1198 run1   the agent took the plan alone
  *  48  :1208 run1   the trunk stopped: the slot held
  *  49  :1226 run1   a DROPPED read late, before the deadline
- *  50  :1252 run1   the monitor gone, the trunk gone
- *  51  :1274 run2   a socket stdio: the trunk takes its port
- *  52  :1350 run2   the trunk's stdio /dev/null; a client lent the socket
- *  53  :1368 run2   no uplink: the gateway, nothing past
- *  54  :1379 run2   the trunk stopped: the slot held
- *  55  :1388 run2   no DROPPED by the deadline: killed, said, freed
- *  56  :1402 run2   the lease's time server asked by no one
- *  57-58    rows4a  ALERT_NET_KILLED on run 1's kills; ALERT_NET_KILL on
+ *  50  :1252 run1   the monitor gone, the trunk ended by it
+ *  51  :1274 run2   the dom0 again: a trunk, the NIC whole, its port
+ *  52  :1379 run2   the trunk stopped: the slot held
+ *  53  :1388 run2   no DROPPED by the deadline: killed, said, freed
+ *  54  :1402 run2   the lease's time server asked by no one
+ *  55-56    rows4a  ALERT_NET_KILLED on run 1's kills; ALERT_NET_KILL on
  *                   run 2's deadline
- *  59-78    run3    stage 4
- *  79       run4    a nat container on the switch, as tag 2, said
- *  80       run4    the monitor's tap and the trunk's tun fd: one file
- *  81       run4    its probe: nat=R, gw, the VM, the LAN T124; witness
- *  82       run4    the VM's probe of the container: T124
- *  83       run4    its resolver its gateway, read-only; a name resolved
- *  84       run4    its uid, no caps, its own netns
- *  85       run4    a new trunk takes the tap; the container out again
- *  86       run4    its end: held, DROPPED, down, flushed; no tun fd left
- *  87       run4    no net_ntp: the lease's time server; dom0 one STEP
- *  88       run5    no net VM: said, no network
- *  89       run5    no port, no trunk, no swmc link
- *  90       run5    its probe fails at once
+ *  57-63    run3    stage 4c-2: the net VM's carrier edges, INIT-REBOOT,
+ *                   a flow across the outage, three flaps
+ *  64       run4    a nat container on the switch, as tag 2, said
+ *  65       run4    the monitor's tap and the trunk's tun fd: one file
+ *  66       run4    its probe: nat=R, gw, the VM, the LAN T124; witness
+ *  67       run4    the VM's probe of the container: T124
+ *  68       run4    its resolver its gateway, read-only; a name resolved
+ *  69       run4    its uid, no caps, its own netns
+ *  70       run4    a new trunk takes the tap; the container out again
+ *  71       run4    its end: held, DROPPED, down, flushed; no tun fd left
+ *  72       run4    no net_ntp: the lease's time server; dom0 one STEP
+ *  73       run5    no net VM: said, no network
+ *  74       run5    no port, no trunk, no swmc link
+ *  75       run5    its probe fails at once
  *
  * A baseline the shell took as a count is here a byte offset taken at the
  * same point; a wait is for a match past it.
@@ -132,17 +135,23 @@
  * appliance ships it (stage), so the monitor's trunk and the clients run
  * the swm-vmm named, and the launcher verifies the kernels there.
  *
- * usage: test_vm_switch <swm-wl> <swm-vmm>, as root (check-vm: sudo -n
- * env FAIL_ON_SKIP=1 ROOTFS=...).  The run's logs and configs are kept in
- * build/regress/vmsw.<date>.<pid>/, said on the first and last line.
+ * usage: test_vm_switch <swm-wl> <swm-vmm>, as root in L1 (make
+ * check-vm-switch: test_vm_switch_boot.sh, vmsw_l1.sh).  The run's logs
+ * and configs are kept in /scratch/vmsw.<date>.<pid>/, said on the first
+ * and last line, and copied to build/regress by vmsw_l1.sh.
  */
 
 #define _GNU_SOURCE	/* setns, unshare, pipe2 */
 
+#include "lib/libkeys/keys.h"
+#include "lib/libsession/gpu_rom.h"
 #include "lib/libsession/net_nl.h"
+#include "lib/libsession/session.h"
 
 #include <sys/ioctl.h>
 #include <sys/mount.h>
+#include <sys/prctl.h>
+#include <sys/random.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/statvfs.h>
@@ -160,6 +169,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
+#include <pwd.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -174,12 +185,12 @@
 #include "vmsw_re.h"
 #include "root_store.h"
 
-#define PLAN		89
+#define PLAN		75
 #define PLAN_RUN1	50		/* rows 1-50 */
-#define PLAN_RUN2	5		/* rows 51-55 */
-#define PLAN_S4		20		/* rows 58-77 */
-#define PLAN_RUN4	9		/* rows 78-86 */
-#define PLAN_RUN5	3		/* rows 87-89 */
+#define PLAN_RUN2	4		/* rows 51-54 */
+#define PLAN_S4		7		/* rows 57-63 */
+#define PLAN_RUN4	9		/* rows 64-72 */
+#define PLAN_RUN5	3		/* rows 73-75 */
 
 #define NO		"vmnone"
 #define NO_UID		500002
@@ -214,7 +225,10 @@
 #define BULK_BYTES	8388608L
 
 static const uint8_t	upl_mac[6] = { 0x52, 0x54, 0x00, 0x3a, 0x00, 0x01 };
-static const uint8_t	other_mac[6] = { 0x52, 0x54, 0x00, 0x3a, 0x00, 0x02 };
+/* The servers' NIC's, test_vm_switch_boot.sh's. */
+static const uint8_t	srv_mac[6] = { 0x52, 0x54, 0x00, 0x3a, 0x00, 0x02 };
+/* QEMU's monitor's port in L1, by its name (test_vm_switch_boot.sh). */
+#define QMP_PORT	"org.scrotwmos.qmp"
 
 /*
  * The four programs of the first run, each bash -c '<body>' with no
@@ -231,7 +245,6 @@ static const uint8_t	other_mac[6] = { 0x52, 0x54, 0x00, 0x3a, 0x00, 0x02 };
 			"wh=$(r 100.64.0.13 3) lan=$(r 10.9.0.1 3)"
 #define PROBE2_BODY	R_FN ";echo swmprob2 nat=$(r 198.51.100.1 9) " \
 			"gw=$(r 100.64.0.13 3) x=$(r 100.64.0.10 3)"
-#define PROBE3_BODY	R_FN ";echo swmprob3 nat=$(r 198.51.100.1 9)"
 #define BULK_BODY	"exec 3<>/dev/tcp/198.51.100.1/7000;" \
 			"echo swmbulk $(wc -c <&3)"
 #define DNS_BODY	"getent ahostsv4 x.test|{ read a b;echo swmdns $a " \
@@ -270,6 +283,8 @@ struct run {
 	pid_t		 wm;		/* what was spawned */
 	int		 wmpfd;
 	pid_t		 mon;		/* the monitor */
+	pid_t		 kmsg;		/* its log's relay (kmsg_relay) */
+	int		 kmsg_end;	/* the relay's pipe, -1 none */
 	unsigned long long mon_start;
 	char		 sock[128];
 	size_t		 mark_kill;	/* before the kill 4a reads */
@@ -279,13 +294,12 @@ static struct {
 	char		 root[1024];
 	char		 wl_src[PATH_MAX];	/* the swm-wl under test */
 	char		 vmm_src[PATH_MAX];	/* the swm-vmm under test */
-	char		 tree[64];		/* /tmp: the staged tree */
+	char		 tree[1100];		/* /scratch/tree.XXXXXX */
 	char		 swm_wl[PATH_MAX];	/* the tree's */
 	char		 vmm[PATH_MAX];		/* the tree's */
 	char		 rootfs[1100];
 	char		 blob[PATH_MAX];
 	char		 netvm[PATH_MAX];
-	char		 wiretest[PATH_MAX];
 	char		 wtype[PATH_MAX];
 	char		 dhcpd[PATH_MAX];
 	char		 bulkd[PATH_MAX];
@@ -293,13 +307,15 @@ static struct {
 	char		 ntpd[PATH_MAX];
 	char		 mkvol[PATH_MAX];
 	struct e2e_op	 op;
+	uid_t		 swm_uid;		/* _swm, the compositor's */
+	uint8_t		 master[KEYS_MASTER_LEN];	/* the run's world's */
 	char		 run[1200];		/* kept: logs and configs */
-	char		 work[64];		/* /tmp: the runtime dir */
+	char		 work[64];		/* /scratch: the runtime dir */
 	char		 voldir[1200];
 	char		 conf[PATH_MAX];
-	char		 upl[IFNAMSIZ];
 	char		 ups[IFNAMSIZ];
 	int		 uns;			/* the servers' netns */
+	int		 srvns;			/* where the servers' NIC is */
 	int		 base;
 	int		 nsrv;			/* srv logs so far */
 	struct srv	 srv, bulk, dns, ntpp, ntpcp;
@@ -613,12 +629,18 @@ lease_present(void)
 	return (lease_present_on(V.ups));
 }
 
-/* The pid in a "trunk: started (pid N)" line; 0 for none. */
+/*
+ * The last "trunk: started (pid N)" line's N: the dom0's, as its log
+ * says it (the pid namespace is the dom0's own); 0 for none.
+ */
 static pid_t
-started_pid(const char *line)
+trunk_logpid(void)
 {
-	const char	*p = strstr(line, "trunk: started (pid ");
+	char		 line[512];
+	const char	*p;
 
+	last(RE_STARTED, 0, line, sizeof(line));
+	p = strstr(line, "trunk: started (pid ");
 	return (p == NULL ? 0 : (pid_t)strtol(p + 20, NULL, 10));
 }
 
@@ -662,12 +684,10 @@ trust_vmm(pid_t pid, uid_t uid, const char *what)
 static pid_t
 trunk_pid(int *pfd)
 {
-	char	line[512];
 	pid_t	pid;
 	int	fd;
 
-	last(RE_STARTED, 0, line, sizeof(line));
-	if ((pid = started_pid(line)) <= 0)
+	if ((pid = e2e_ns_pid(trunk_logpid())) <= 0)
 		return (0);
 	if ((fd = trust_vmm(pid, TRUNK_UID, "trunk")) == -1)
 		return (0);
@@ -690,7 +710,7 @@ launched_as(const char *name, const char *comm, uid_t uid, int *pfd)
 	last(re_f(re, sizeof(re), RE_LAUNCHED_F, name), 0, line, sizeof(line));
 	if ((p = strstr(line, ": launched (pid ")) == NULL)
 		return (0);
-	pid = (pid_t)strtol(p + 16, NULL, 10);
+	pid = e2e_ns_pid((pid_t)strtol(p + 16, NULL, 10));
 	if ((fd = trust_role(pid, comm, uid, name)) == -1)
 		return (0);
 	if (pfd != NULL)
@@ -777,6 +797,187 @@ held_by_none(unsigned long ino)
 	return (e2e_holders(ino, p, 8) == 0);
 }
 
+/*
+ * The virtio-serial port named name, opened: /dev/vportNpM, the port
+ * whose sysfs name it is (L1 has no udev to link /dev/virtio-ports).
+ * Its fd, or -1.
+ */
+static int
+vport_open(const char *name)
+{
+	char		 path[PATH_MAX], v[128];
+	struct dirent	*d;
+	DIR		*dp;
+	ssize_t		 n;
+	int		 fd = -1, nf;
+
+	if ((dp = opendir("/sys/class/virtio-ports")) == NULL)
+		return (-1);
+	while (fd == -1 && (d = readdir(dp)) != NULL) {
+		if (d->d_name[0] == '.')
+			continue;
+		(void)snprintf(path, sizeof(path),
+		    "/sys/class/virtio-ports/%s/name", d->d_name);
+		if ((nf = open(path, O_RDONLY | O_CLOEXEC)) == -1)
+			continue;
+		n = read(nf, v, sizeof(v) - 1);
+		(void)close(nf);
+		if (n <= 0)
+			continue;
+		v[n] = '\0';
+		v[strcspn(v, "\n")] = '\0';
+		if (strcmp(v, name) != 0)
+			continue;
+		(void)snprintf(path, sizeof(path), "/dev/%s", d->d_name);
+		fd = open(path, O_RDWR | O_CLOEXEC);
+	}
+	(void)closedir(dp);
+	return (fd);
+}
+
+/* Whether a QMP line carries "id": N, tag, whole, wherever it sits. */
+static int
+id_is(const char *line, const char *tag)
+{
+	const char	*p;
+	size_t		 len = strlen(tag);
+
+	for (p = line; (p = strstr(p, tag)) != NULL; p += len)
+		if (p[len] == '}' || p[len] == ',')
+			return (1);
+	return (0);
+}
+
+/*
+ * QEMU's own monitor, L1's (test_vm_switch_boot.sh): exec, with its
+ * arguments args (a JSON object, or NULL), as one QMP line on its
+ * virtio-serial port, tagged with an id of its own; its answer is the
+ * line that carries that id, read past any event or a late answer to an
+ * earlier command, ten seconds at most.  The port opened, and the
+ * capabilities negotiated past QEMU's greeting, at the first.  0
+ * answered "return", or -1.
+ */
+static int
+qmp(const char *exec, const char *args)
+{
+	static int	fd = -1, id;
+	char		buf[4096], cmd[512], tag[32], *nl;
+	size_t		have = 0;
+	struct pollfd	p;
+	long long	until, left;
+	ssize_t		n;
+	int		len;
+
+	if (fd == -1) {
+		if ((fd = vport_open(QMP_PORT)) == -1)
+			return (-1);
+		if (qmp("qmp_capabilities", NULL) != 0) {
+			(void)close(fd);
+			fd = -1;
+			return (-1);
+		}
+	}
+	id++;
+	len = snprintf(cmd, sizeof(cmd), "{\"execute\":\"%s\"%s%s,\"id\":%d}\n",
+	    exec, args != NULL ? ",\"arguments\":" : "", args != NULL ? args :
+	    "", id);
+	(void)snprintf(tag, sizeof(tag), "\"id\": %d", id);
+	if (len < 0 || (size_t)len >= sizeof(cmd) ||
+	    write(fd, cmd, (size_t)len) != len)
+		return (-1);
+	p.fd = fd;
+	p.events = POLLIN;
+	for (until = e2e_ms() + 10000; (left = until - e2e_ms()) > 0;) {
+		if (poll(&p, 1, (int)left) != 1 ||
+		    (n = read(fd, buf + have, sizeof(buf) - 1 - have)) <= 0)
+			return (-1);
+		have += (size_t)n;
+		buf[have] = '\0';
+		while ((nl = strchr(buf, '\n')) != NULL) {
+			*nl = '\0';
+			if (id_is(buf, tag))
+				return (strstr(buf, "\"return\":") != NULL ?
+				    0 : -1);
+			have -= (size_t)(nl + 1 - buf);
+			memmove(buf, nl + 1, have + 1);
+		}
+		if (have == sizeof(buf) - 1)
+			have = 0;	/* a line past the buffer: not ours */
+	}
+	return (-1);
+}
+
+/* The uplink's carrier, the e1000e's hub port ("up"), down or up. */
+static int
+uplink_link(int up)
+{
+	return (qmp("set_link", up ? "{\"name\":\"up\",\"up\":true}" :
+	    "{\"name\":\"up\",\"up\":false}"));
+}
+
+/* The last part of a sysfs link of the uplink's, into out; 0, or -1. */
+static int
+upl_link(const char *what, char *out, size_t len)
+{
+	char	path[128], link[PATH_MAX], *b;
+	ssize_t	n;
+
+	(void)snprintf(path, sizeof(path), "/sys/bus/pci/devices/%s/%s",
+	    UPL_ADDR, what);
+	if ((n = readlink(path, link, sizeof(link) - 1)) <= 0)
+		return (-1);
+	link[n] = '\0';
+	b = strrchr(link, '/');
+	return (strlcpy(out, b != NULL ? b + 1 : link, len) < len ? 0 : -1);
+}
+
+/*
+ * Whether the trunk holds the uplink whole (devroute: the box's NIC the
+ * dom0 holds, given through VFIO): -A names the e1000e's address and -V
+ * its group; the NIC on vfio-pci; its device descriptor the trunk's
+ * alone.  1 or 0, *why the first check that failed.
+ */
+static int
+uplink_given(pid_t trunk, const char **why)
+{
+	pid_t	p[4];
+	char	a[64], drv[32];
+
+	*why = "no -A naming " UPL_ADDR;
+	if (trunk <= 0 || e2e_argafter(trunk, "-A", a, sizeof(a)) != 0 ||
+	    strcmp(a, UPL_ADDR) != 0)
+		return (0);
+	*why = "no -V";
+	if (e2e_argafter(trunk, "-V", a, sizeof(a)) != 0)
+		return (0);
+	*why = "not on vfio-pci";
+	if (upl_link("driver", drv, sizeof(drv)) != 0 ||
+	    strcmp(drv, "vfio-pci") != 0)
+		return (0);
+	*why = "its device descriptor not the trunk's alone";
+	if (e2e_vfio_holders(UPL_ADDR, p, 4) != 1 || p[0] != trunk)
+		return (0);
+	*why = NULL;
+	return (1);
+}
+
+/*
+ * The uplink's group file held by no process: the monitor's copy gone at
+ * the give, the trunk's closed past its setup (vmm/vfio.c).  The holders
+ * walk's count: 0, or how many hold it (-1 unread).
+ */
+static int
+uplink_group_held(void)
+{
+	pid_t	p[4];
+	char	grp[32], path[64];
+
+	if (upl_link("iommu_group", grp, sizeof(grp)) != 0)
+		return (-1);
+	(void)snprintf(path, sizeof(path), "/dev/vfio/%s", grp);
+	return (e2e_ino_holders(path, p, 4));
+}
+
 static void
 say_holders(const char *what, unsigned long ino)
 {
@@ -793,7 +994,7 @@ say_holders(const char *what, unsigned long ino)
 	tally_detail("%s %lu:%s%s", what, ino, n < 0 ? " (unread)" : "", buf);
 }
 
-/* The monitor's child that runs as the operator: the compositor. */
+/* The monitor's child that runs as _swm: the compositor. */
 static pid_t
 compositor(void)
 {
@@ -804,18 +1005,23 @@ compositor(void)
 
 	n = e2e_children(V.r->mon, kids, 64);
 	for (i = 0; i < n; i++)
-		if (e2e_ids(kids[i], u, g) == 0 && u[1] == V.op.uid)
+		if (e2e_ids(kids[i], u, g) == 0 && u[1] == V.swm_uid)
 			return (kids[i]);
 	return (0);
 }
 
-/* A wtype under the operator, bounded; into the running log. */
+/*
+ * A wtype, root's, a client of the dom0's compositor: its display the
+ * socket in the dom0's /run/swm, reached through the monitor's root
+ * (/proc/<pid>/root, root's to cross), by its path; bounded; into the
+ * running log.
+ */
 static void
 wtype(char *const args[])
 {
 	struct e2e_child	c;
 	char			*argv[16], *envp[8], bufs[1][PATH_MAX + 32];
-	char			xdg[PATH_MAX], wd[192];
+	char			xdg[PATH_MAX], wd[PATH_MAX];
 	pid_t			pid;
 	int			fd, pfd = -1, i, st;
 
@@ -823,17 +1029,17 @@ wtype(char *const args[])
 	for (i = 0; args[i] != NULL && i < 14; i++)
 		argv[i + 1] = args[i];
 	argv[i + 1] = NULL;
-	(void)snprintf(xdg, sizeof(xdg), "XDG_RUNTIME_DIR=%s", V.work);
-	(void)snprintf(wd, sizeof(wd), "WAYLAND_DISPLAY=%s", V.r->sock);
+	(void)snprintf(xdg, sizeof(xdg),
+	    "XDG_RUNTIME_DIR=/proc/%d/root/run/swm", (int)V.r->mon);
+	(void)snprintf(wd, sizeof(wd),
+	    "WAYLAND_DISPLAY=/proc/%d/root/run/swm/%s", (int)V.r->mon,
+	    V.r->sock);
 	op_env(envp, bufs, xdg, wd);
 	fd = open(V.r->log_path, O_WRONLY | O_APPEND | O_CLOEXEC | O_NOFOLLOW);
 	memset(&c, 0, sizeof(c));
 	c.argv = argv;
 	c.envp = envp;
 	c.netns = -1;
-	c.drop = 1;
-	c.uid = V.op.uid;
-	c.gid = V.op.gid;
 	c.out = fd;
 	c.in = -1;
 	pid = e2e_spawn(&c, &pfd);
@@ -1140,7 +1346,7 @@ volumes(void)
 		argv[1] = V.mkvol;
 		argv[2] = V.rootfs;
 		argv[3] = img;
-		argv[4] = (char *)"2G";
+		argv[4] = (char *)"4G";
 		argv[5] = NULL;
 		op_env(envp, bufs, NULL, NULL);
 		memset(&c, 0, sizeof(c));
@@ -1217,21 +1423,175 @@ conf_open(const char *name)
 	return (fdopen(fd, "w"));
 }
 
+_Static_assert(KEYS_SCREEN_HASH_LEN <= KEYS_DISK_KEY_LEN,
+    "one zero array for the handoff's screen hash and disk key");
+
 /*
- * The monitor, or the relay above it, spawned as root with an envp from
+ * What the stub and the install leave the dom0 (keys.h, "the boot
+ * handoff"; installer/provision.c, nic_records), laid down before each
+ * start: /swm-handoff, root's, 0400, the run's world master, which the
+ * monitor reads and unlinks; and /swmdata/gpu, root's, 0700, each NIC
+ * with no ROM image (gpu_rom_nics) its record sealed under that master,
+ * as the install seals one, so its probe finds it approved and the net
+ * VM takes it; swmdata a bind of the scratch disk's, as the dom0 opens
+ * only a mount there.  L1's root is its own (vmsw_l1).  0, or -1.
+ */
+static int
+dom0_lay(void)
+{
+	static const uint8_t	 zero[KEYS_DISK_KEY_LEN];
+	static int		 bound;
+	struct gpu_rom_id	 nic[GPU_ROM_NICS_MAX];
+	struct gpu_rom_rec	 rec;
+	uint8_t			 buf[KEYS_HANDOFF_LEN], env[512];
+	char			 name[KEYS_BLOB_NAME_LEN + 1];
+	size_t			 len;
+	int			 n, i, ok, gfd = -1, fd, rv = -1;
+
+	if (keys_handoff_build(V.master, zero, zero, NULL, buf) != 0)
+		goto out;
+	(void)unlink(KEYS_HANDOFF_PATH);
+	if ((fd = open(KEYS_HANDOFF_PATH, O_WRONLY | O_CREAT | O_EXCL |
+	    O_NOFOLLOW | O_CLOEXEC, 0400)) == -1)
+		goto out;
+	ok = write(fd, buf, sizeof(buf)) == (ssize_t)sizeof(buf);
+	if (close(fd) != 0 || !ok)
+		goto out;
+	/* swmdata a mount, as the dom0 takes it: the scratch disk's, once. */
+	if (!bound && ((mkdir("/scratch/swmdata", 0700) != 0 &&
+	    errno != EEXIST) || (mkdir(SESSION_SWMDATA_ROOT, 0700) != 0 &&
+	    errno != EEXIST) ||
+	    mount("/scratch/swmdata", SESSION_SWMDATA_ROOT, NULL, MS_BIND,
+	    NULL) != 0))
+		goto out;
+	bound = 1;
+	if ((mkdir(SESSION_SWMDATA_ROOT "/" SESSION_GPU_DIR, 0700) != 0 &&
+	    errno != EEXIST) || (gfd = open(SESSION_SWMDATA_ROOT "/"
+	    SESSION_GPU_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) == -1 ||
+	    (n = gpu_rom_nics("/sys", nic, sizeof(nic) / sizeof(nic[0]))) < 0)
+		goto out;
+	for (i = 0; i < n; i++) {
+		memset(&rec, 0, sizeof(rec));
+		rec.id = nic[i];
+		rec.src = GPU_ROM_SRC_NONE;
+		rec.when = (uint64_t)time(NULL);
+		if ((len = gpu_rom_rec_seal(V.master, &rec, name, env,
+		    sizeof(env))) == 0)
+			goto out;
+		(void)unlinkat(gfd, name, 0);
+		if ((fd = openat(gfd, name, O_WRONLY | O_CREAT | O_EXCL |
+		    O_NOFOLLOW | O_CLOEXEC, 0600)) == -1)
+			goto out;
+		ok = write(fd, env, len) == (ssize_t)len;
+		if (close(fd) != 0 || !ok)
+			goto out;
+	}
+	rv = 0;
+out:
+	explicit_bzero(buf, sizeof(buf));
+	if (gfd != -1)
+		(void)close(gfd);
+	return (rv);
+}
+
+/*
+ * The dom0's log, as the appliance keeps it: PID 1 writes every line of
+ * its own, the monitor's, the compositor's and the sessions' into the
+ * kernel log (dom0_pid1_bringup), so a child copies each record's text
+ * from now on into fd, the run's log.  The record's header (priority,
+ * sequence, time) and its dictionary lines are left out: what is left
+ * is the line as written.  It ends when *end, a pipe's write end, is
+ * closed (wm_stop, past the dom0's reap): the records written by then
+ * copied first.  Its pid, or -1.
+ */
+static pid_t
+kmsg_relay(int fd, int *end)
+{
+	struct pollfd	pf[2];
+	char		rec[8192], *p, *e;
+	ssize_t		n;
+	pid_t		pid;
+	int		kfd, pp[2], gone;
+
+	if (pipe2(pp, O_CLOEXEC) != 0)
+		return (-1);
+	if ((kfd = open("/dev/kmsg", O_RDONLY | O_NONBLOCK | O_CLOEXEC)) ==
+	    -1 || lseek(kfd, 0, SEEK_END) == -1 || (pid = fork()) == -1) {
+		if (kfd != -1)
+			(void)close(kfd);
+		(void)close(pp[0]);
+		(void)close(pp[1]);
+		return (-1);
+	}
+	if (pid != 0) {
+		(void)close(kfd);
+		(void)close(pp[0]);
+		*end = pp[1];
+		return (pid);
+	}
+	/* The relay never needs the run's world master. */
+	explicit_bzero(V.master, sizeof(V.master));
+	/* The kernel log, the run's log and the pipe at 0, 1 and 2 alone. */
+	(void)prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0);
+	if (dup2(kfd, 0) == -1 || dup2(fd, 1) == -1 || dup2(pp[0], 2) == -1 ||
+	    syscall(SYS_close_range, 3U, ~0U, 0U) != 0)
+		_exit(1);
+	pf[0].fd = 0;
+	pf[0].events = POLLIN;
+	pf[1].fd = 2;
+	pf[1].events = POLLIN;
+	for (;;) {
+		if (poll(pf, 2, -1) == -1 && errno != EINTR)
+			_exit(1);
+		gone = pf[1].revents != 0;
+		while ((n = read(0, rec, sizeof(rec) - 1)) > 0 ||
+		    (n == -1 && (errno == EPIPE || errno == EINTR))) {
+			if (n <= 0)
+				continue;	/* overrun: records lost */
+			rec[n] = '\0';
+			if ((p = strchr(rec, ';')) == NULL)
+				continue;
+			p++;
+			if ((e = strchr(p, '\n')) == NULL)
+				e = rec + n;
+			*e++ = '\n';
+			(void)!write(1, p, (size_t)(e - p));
+		}
+		if (gone)
+			_exit(0);
+	}
+}
+
+/* The relay told to end and reaped: what the kernel log holds copied. */
+static void
+relay_end(struct run *r)
+{
+	if (r->kmsg <= 0)
+		return;
+	(void)close(r->kmsg_end);
+	(void)waitpid(r->kmsg, NULL, 0);
+	r->kmsg = 0;
+	r->kmsg_end = -1;
+}
+
+/*
+ * The dom0, as the appliance boots it: PID 1 of a PID namespace, its
+ * log the kernel's (kmsg_relay), spawned as root with an envp from
  * nothing: headless, its runtime dir the run's, the operator named as
  * sudo names one.  Its output into a log new for this start.
  */
 static int
-wm_start(struct run *r, const char *logname, int relay)
+wm_start(struct run *r, const char *logname)
 {
 	struct e2e_child	 c;
-	char			*argv[8], *envp[16];
+	char			*argv[4], *envp[16];
 	char			 e[8][PATH_MAX + 32];
-	int			 fd, n = 0, a = 0;
+	int			 fd, n = 0, a;
 
 	memset(r, 0, sizeof(*r));
 	r->wmpfd = -1;
+	r->kmsg_end = -1;
 	/* The config, for the record: kept once, as the tree's is swept. */
 	run_path(e[0], sizeof(e[0]), strrchr(V.conf, '/') + 1);
 	if (copy_file(V.conf, e[0], 0644) != 0 && errno != EEXIST)
@@ -1254,30 +1614,32 @@ wm_start(struct run *r, const char *logname, int relay)
 	for (a = 0; a < 7; a++)
 		envp[n++] = e[a];
 	envp[n] = NULL;
-	a = 0;
-	if (relay) {
-		argv[a++] = V.wiretest;
-		argv[a++] = (char *)"-0";
-		argv[a++] = (char *)"012";
-	}
-	argv[a++] = V.swm_wl;
-	argv[a++] = (char *)"-f";
-	argv[a++] = V.conf;
-	argv[a] = NULL;
+	argv[0] = V.swm_wl;
+	argv[1] = (char *)"-f";
+	argv[2] = V.conf;
+	argv[3] = NULL;
 	memset(&c, 0, sizeof(c));
 	c.argv = argv;
 	c.envp = envp;
 	c.netns = -1;
 	c.out = fd;
 	c.in = -1;
-	r->wm = e2e_spawn(&c, &r->wmpfd);
-	(void)close(fd);
-	if (r->wm <= 0)
+	c.init = 1;
+	if (dom0_lay() != 0) {
+		printf("    the handoff and the NICs' records not laid: %s\n",
+		    strerror(errno));
+		(void)close(fd);
 		return (-1);
-	if (!relay) {
-		r->mon = r->wm;
-		r->mon_start = e2e_start(r->mon);
 	}
+	if ((r->kmsg = kmsg_relay(fd, &r->kmsg_end)) > 0)
+		r->wm = e2e_spawn(&c, &r->wmpfd);
+	(void)close(fd);
+	if (r->wm <= 0) {
+		relay_end(r);
+		return (-1);
+	}
+	r->mon = r->wm;
+	r->mon_start = e2e_start(r->mon);
 	return (0);
 }
 
@@ -1298,13 +1660,14 @@ wm_display(struct run *r)
 	(void)strlcpy(r->sock, p + 27, sizeof(r->sock));
 	/*
 	 * A guest writes this log too: the name is a plain wayland-N, and
-	 * a socket the operator owns in the run's runtime dir -- never a
-	 * path to another display.
+	 * a socket _swm owns in the dom0's runtime dir, /run/swm in its
+	 * mount namespace -- never a path to another display.
 	 */
-	(void)snprintf(path, sizeof(path), "%s/%s", V.work, r->sock);
+	(void)snprintf(path, sizeof(path), "/proc/%d/root/run/swm/%s",
+	    (int)r->mon, r->sock);
 	if (!e2e_match("^wayland-[0-9]+$", r->sock) ||
 	    lstat(path, &st) != 0 || !S_ISSOCK(st.st_mode) ||
-	    st.st_uid != V.op.uid) {
+	    st.st_uid != V.swm_uid) {
 		printf("    the display '%s' is not the run's\n", r->sock);
 		r->sock[0] = '\0';
 		return (-1);
@@ -1316,23 +1679,24 @@ wm_display(struct run *r)
  * The monitor told to end: TERM, and 32 seconds to stop each session in
  * turn (up to 5 s each) and quit, before a KILL.  With no sudo between,
  * a KILL reaches the monitor itself, and a monitor killed mid-teardown
- * leaves its VMMs to the next run.
+ * leaves its VMMs to the next run.  Then its log's relay ended.
  */
 static void
 wm_stop(struct run *r)
 {
-	if (r->wm <= 0)
-		return;
-	(void)e2e_signal(r->wmpfd, SIGCONT);
-	(void)e2e_signal(r->wmpfd, SIGTERM);
-	if (e2e_pidfd_wait(r->wmpfd, 32000) != 0) {
-		printf("    the monitor did not end in 32 s: KILLed\n");
-		(void)e2e_signal(r->wmpfd, SIGKILL);
+	if (r->wm > 0) {
+		(void)e2e_signal(r->wmpfd, SIGCONT);
+		(void)e2e_signal(r->wmpfd, SIGTERM);
+		if (e2e_pidfd_wait(r->wmpfd, 32000) != 0) {
+			printf("    the monitor did not end in 32 s: KILLed\n");
+			(void)e2e_signal(r->wmpfd, SIGKILL);
+		}
+		(void)e2e_stop(r->wm, r->wmpfd, 1000);
+		(void)close(r->wmpfd);
+		r->wmpfd = -1;
+		r->wm = 0;
 	}
-	(void)e2e_stop(r->wm, r->wmpfd, 1000);
-	(void)close(r->wmpfd);
-	r->wmpfd = -1;
-	r->wm = 0;
+	relay_end(r);
 }
 
 /* What a run left now: its count, each said when say. */
@@ -1391,75 +1755,91 @@ lname(char *buf, char letter)
 }
 
 /*
- * The uplink's wire, made fresh in one message each: its end ours in the
- * host's netns with the pinned MAC, down and bare -- a host agent that
- * took it would make nothing after mean anything -- the other in a netns
- * of the servers' at 10.9.0.1/24, checksums filled in (tx off: the VMM
- * hands the net VM a frame as it came).
+ * The servers' NIC (test_vm_switch_boot.sh): L1's virtio-net at srv_mac,
+ * which L1 drives, its IOMMU group shared, so the dom0 holds none of it.
+ * Its name in the netns ns into name: 0, or -1 (not there).
  */
 static int
-uplink_wire(const char *upl, const char *ups, int with_hosts)
+srv_find(int ns, char *name)
 {
-	struct nl_link	l;
-	struct ifreq	ifr;
-	int		s, rv = -1, bare;
+	struct if_nameindex	*ifs, *p;
+	struct nl_link		 l;
+	int			 rv = -1;
 
-	e2e_state("link %s", upl);
-	if (e2e_veth(upl, upl_mac, ups, V.uns) != 0)
+	if (e2e_ns_enter(ns) != 0)
 		return (-1);
-	if (e2e_ns_enter(V.uns) != 0)
-		return (-1);
-	if (e2e_addr_up(ups, SRV_ADDR, 24) == 0 &&
-	    e2e_link_set("lo", 1) == 0 && e2e_offload_off(ups) == 0 &&
-	    (!with_hosts || (e2e_addr_add("lo", NET, 32) == 0 &&
-	    e2e_addr_add("lo", RESOLVER, 32) == 0 &&
-	    e2e_addr_add("lo", NTPS, 32) == 0 &&
-	    e2e_addr_add("lo", NTPC, 32) == 0)))
-		rv = 0;
-	if (!with_hosts && rv == 0 && e2e_addr_add("lo", NET, 32) != 0)
-		rv = -1;
-	if (e2e_ns_enter(V.base) != 0)
-		return (-1);
-	if (rv != 0)
-		return (-1);
-	/* Down, and no address on it. */
-	memset(&ifr, 0, sizeof(ifr));
-	(void)strlcpy(ifr.ifr_name, upl, sizeof(ifr.ifr_name));
-	bare = 0;
-	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) != -1) {
-		bare = ioctl(s, SIOCGIFADDR, &ifr) == -1 &&
-		    errno == EADDRNOTAVAIL;
-		(void)close(s);
+	if ((ifs = if_nameindex()) != NULL) {
+		for (p = ifs; p->if_index != 0 && rv == -1; p++)
+			if (nl_link_get(NULL, (int)p->if_index, &l) == 0 &&
+			    memcmp(l.own, srv_mac, sizeof(srv_mac)) == 0) {
+				(void)strlcpy(name, l.name, IFNAMSIZ);
+				rv = 0;
+			}
+		if_freenameindex(ifs);
 	}
-	if (nl_link_get(upl, 0, &l) != 0 || (l.flags & IFF_UP) != 0 || !bare)
-		return (-1);
-	return (0);
-}
-
-/* A server-side link rebuilt after a replug: address, up, offloads. */
-static int
-server_end(const char *ifname)
-{
-	int	rv;
-
-	if (e2e_ns_enter(V.uns) != 0)
-		return (-1);
-	rv = e2e_addr_up(ifname, SRV_ADDR, 24) == 0 &&
-	    e2e_offload_off(ifname) == 0 ? 0 : -1;
 	if (e2e_ns_enter(V.base) != 0)
 		return (-1);
 	return (rv);
 }
 
-/* The server end of the uplink up or down, or gone. */
-static int
-server_link(const char *ifname, int up)
+/*
+ * A run's netns closed: the servers' NIC, if it is there, goes back to
+ * L1's as the netns is torn down (uplink_wire waits for it).
+ */
+static void
+uplink_ns_close(int ns)
 {
-	int	rv;
+	if (ns == -1)
+		return;
+	if (ns == V.srvns)
+		V.srvns = -1;
+	(void)close(ns);
+}
 
+/*
+ * The uplink's wire: the uplink is qemu's e1000e on the servers' QEMU
+ * hub, which the dom0 holds and the net VM takes whole -- never a link
+ * here.  Its other end is the servers' NIC, moved from where the last
+ * run left it (L1's netns, or a servers' netns, which gives it back to
+ * L1's as it goes) into this run's, V.uns, as ups, at 10.9.0.1/24, the
+ * hosts past the uplink on its lo.  Its frames go whole: on QEMU's hub a
+ * virtio-net has no checksum offload (QEMU completes a frame before the
+ * hub), so there is none to turn off.
+ */
+static int
+uplink_wire(const char *ups, int with_hosts)
+{
+	char		now[IFNAMSIZ];
+	long long	until;
+	int		from = -1, rv;
+
+	/*
+	 * Where the last run left it, or L1's netns: a netns closed while
+	 * it held the NIC gives it back as the netns is torn down, a moment
+	 * later.  Ten seconds.
+	 */
+	for (until = e2e_ms() + 10000; from == -1 && e2e_ms() < until;) {
+		if (srv_find(V.base, now) == 0)
+			from = V.base;
+		else if (V.srvns != -1 && srv_find(V.srvns, now) == 0)
+			from = V.srvns;
+		else
+			e2e_sleep(100);
+	}
+	if (from == -1 || e2e_ns_enter(from) != 0)
+		return (-1);
+	rv = e2e_link_move(now, ups, V.uns);
+	if (e2e_ns_enter(V.base) != 0 || rv != 0)
+		return (-1);
+	V.srvns = V.uns;
 	if (e2e_ns_enter(V.uns) != 0)
 		return (-1);
-	rv = up < 0 ? e2e_link_del(ifname) : e2e_link_set(ifname, up);
+	rv = e2e_addr_up(ups, SRV_ADDR, 24) == 0 &&
+	    e2e_link_set("lo", 1) == 0 &&
+	    e2e_addr_add("lo", NET, 32) == 0 &&
+	    (!with_hosts || (e2e_addr_add("lo", RESOLVER, 32) == 0 &&
+	    e2e_addr_add("lo", NTPS, 32) == 0 &&
+	    e2e_addr_add("lo", NTPC, 32) == 0)) ? 0 : -1;
 	if (e2e_ns_enter(V.base) != 0)
 		return (-1);
 	return (rv);
@@ -1477,15 +1857,6 @@ field_after(const char *line, const char *key, long long *v)
 	return (0);
 }
 
-/* "(N changes)" of a monitor carrier line. */
-static int
-changes_of(const char *line)
-{
-	const char	*p = strrchr(line, '(');
-
-	return (p == NULL ? -1 : atoi(p + 1));
-}
-
 /*
  * Run 1: the none VM and two switch clients, the uplink and its servers:
  * rows 1-50.
@@ -1494,8 +1865,9 @@ static void
 run1(void)
 {
 	struct wit	 w;
+	const char	*uw = NULL;
 	char		 re[256], line[1024], v[128], want[128];
-	unsigned long	 peer1 = 0, peer2 = 0, uino = 0, ctlv, ctlm = 0, busv;
+	unsigned long	 peer1 = 0, peer2 = 0, ctlv, ctlm = 0, busv;
 	unsigned long	 busc, ctlv2, ctlm2, busv2, s_want[8], s_got[16];
 	int		 mon_caps_ok;
 	uint64_t	 caps[5], own[5];
@@ -1507,7 +1879,7 @@ run1(void)
 	int		 i, n, ok, ok2, up, tags[64], ntags, down;
 	long		 at, at2;
 
-	if (wm_start(&V.r1, "wm.log", 0) != 0 || wm_display(&V.r1) != 0) {
+	if (wm_start(&V.r1, "wm.log") != 0 || wm_display(&V.r1) != 0) {
 		show(".", 0, 5);
 		tally_fail("the compositor did not start on the switch config");
 		tally_skip_note(PLAN_RUN1 - 1, "no compositor to read");
@@ -1668,11 +2040,11 @@ run1(void)
 
 	/*
 	 * The control pair: the trunk's end the trunk's alone, the monitor's
-	 * end the monitor's alone; and the trunk holds five sockets: its
-	 * control end, its bus, the two ports and its uplink.
+	 * end the monitor's alone; and the trunk holds four sockets: its
+	 * control end, its bus and the two ports -- its uplink is no socket,
+	 * but the NIC whole (uplink_given).
 	 */
 	row();
-	uino = argfd_ino(tpid, "-L");
 	ctlv = argfd_ino(tpid, "-T");
 	ctlm = e2e_unix_peer(ctlv);
 	busv = argfd_ino(tpid, "-f");
@@ -1681,16 +2053,15 @@ run1(void)
 	s_want[1] = busv;
 	s_want[2] = peer1;
 	s_want[3] = peer2;
-	s_want[4] = uino;
 	n = e2e_sockets(tpid, s_got, 16);
-	ok = n == 5;
-	for (i = 0; ok && i < 5; i++) {
+	ok = n == 4;
+	for (i = 0; ok && i < 4; i++) {
 		int	j, hit = 0;
 
-		for (j = 0; j < 5; j++)
+		for (j = 0; j < 4; j++)
 			if (s_got[j] == s_want[i])
 				hit++;
-		/* Each wanted once, so a leaked dup fails: n is 5. */
+		/* Each wanted once, so a leaked dup fails: n is 4. */
 		if (hit == 0)
 			ok = 0;
 	}
@@ -1873,16 +2244,17 @@ run1(void)
 		show(RE_CMDLINE, 0, 6);
 
 	/*
-	 * The uplink: the monitor moved its link out of the host's
-	 * netns; the net VM holds a lease on it; the lease is present on the
-	 * LAN with the link's own MAC, and it is the net VM that answers ARP
-	 * -- stopped, it is silent; ...
+	 * The uplink (3a, 3b): the box's NIC, which the dom0 holds, given
+	 * whole to the trunk; the net VM holds a lease on it; the lease is
+	 * present on the LAN with the link's own MAC, and it is the net VM
+	 * that answers ARP -- stopped, it is silent; ...
 	 */
 	row();
-	if (!tally_check(seen(re_f(re, sizeof(re), RE_NETNS_F, V.upl), 0) &&
-	    !e2e_link_exists(V.upl),
-	    "the uplink's link left the host's netns for one of its own"))
-		show("uplink", 0, 6);
+	if (!tally_check(seen(RE_GIVEN, 0) && uplink_given(tpid, &uw),
+	    "the uplink, the box's NIC, given whole to the trunk alone")) {
+		tally_detail("%s", uw != NULL ? uw : "no given-whole line");
+		show("given whole|trunk:", 0, 6);
+	}
 	row();
 	if (!tally_check(wait_re(RE_LEASE, 0, 60000) != -1,
 	    "the net VM holds a lease on its uplink from the LAN's server")) {
@@ -1971,9 +2343,9 @@ run1(void)
 			tally_detail("gateway: %c client: %c", g, c);
 	}
 	row();
-	if (!tally_check(uino != 0 && pair(uino, V.r->mon, tpid),
-	    "the uplink's socket: the monitor's and the trunk's alone"))
-		say_holders("-L", uino);
+	if (!tally_check((n = uplink_group_held()) == 0,
+	    "the uplink's group: no copy in the monitor, none in the trunk"))
+		tally_detail("held by %d (-1: not read)", n);
 
 	/*
 	 * The net VM's conntrack table at its full count: 57344
@@ -2147,12 +2519,14 @@ run1(void)
 		say_holders("first port", peer1);
 		say_holders("old control", ctlm);
 	}
-	/* The monitor's copy of the uplink went to the new trunk. */
+	/* The NIC given whole again, to the new trunk. */
 	row();
-	if (!tally_check(uino != 0 && argfd_ino(tpid2, "-L") == uino &&
+	if (!tally_check(uplink_given(tpid2, &uw) &&
 	    wait_re(RE_LEASE_ANY, m3, 60000) != -1 && lease_present(),
-	    "the new trunk: the same uplink socket, and a lease again"))
+	    "the new trunk: the NIC whole again, and a lease again")) {
+		tally_detail("%s", uw != NULL ? uw : "the NIC given; no lease");
 		show("dhcp", m3, 4);
+	}
 
 	/*
 	 * The plan replayed: after the restart the agent brings up the live
@@ -2170,8 +2544,7 @@ run1(void)
 
 	/*
 	 * The new control pair, one end a process; the new trunk holds its
-	 * control end, its bus, the live port and the uplink, and not the
-	 * released port.
+	 * control end, its bus and the live port, and not the released port.
 	 */
 	row();
 	ctlv2 = argfd_ino(tpid2, "-T");
@@ -2180,13 +2553,12 @@ run1(void)
 	s_want[0] = ctlv2;
 	s_want[1] = busv2;
 	s_want[2] = peer1;
-	s_want[3] = uino;
 	n = e2e_sockets(tpid2, s_got, 16);
-	ok = n == 4;
-	for (i = 0; ok && i < 4; i++) {
+	ok = n == 3;
+	for (i = 0; ok && i < 3; i++) {
 		int	j, hit = 0;
 
-		for (j = 0; j < 4; j++)
+		for (j = 0; j < 3; j++)
 			if (s_got[j] == s_want[i])
 				hit++;
 		if (hit == 0)
@@ -2238,7 +2610,7 @@ run1(void)
 	(void)e2e_signal(V.r->wmpfd, SIGCONT);
 	for (i = 0; i < 100 && !held_by_none(peer1); i++)
 		e2e_sleep(100);
-	(void)snprintf(want, sizeof(want), "%d", (int)tpid2);
+	(void)snprintf(want, sizeof(want), "%d", (int)trunk_logpid());
 	(void)re_f(re, sizeof(re), RE_NOREPLY_ANY_F, want);
 	if (!tally_check(down && seen(RE_DROPPED2, 0) && peer1 != 0 &&
 	    held_by_none(peer1) &&
@@ -2250,21 +2622,28 @@ run1(void)
 	}
 
 	/*
-	 * The monitor ends, and the trunk with it: no process of its uid, no
-	 * cgroup left.
+	 * The monitor ends, and the trunk with it: reaped by the monitor, its
+	 * NIC back to the hold, said (the dom0 is its PID namespace's init,
+	 * so the kernel ends whatever it leaves: only its line tells), no
+	 * process of its uid, no cgroup left.
 	 */
 	row();
+	m4 = mark();
 	wm_stop(V.r);
 	{
 		pid_t	procs[8];
 
 		n = e2e_uid_procs(TRUNK_UID, procs, 8);
 		if (!tally_check(e2e_exited(V.r->mon) && e2e_exited(tpid2) &&
-		    n == 0 && wait_released("net.trunk") == 0,
-		    "the monitor gone, the trunk is gone: no uid %d, no cgroup",
-		    TRUNK_UID))
-			tally_detail("monitor exited: %s; uid %d: %d processes",
-			    e2e_exited(V.r->mon) ? "yes" : "no", TRUNK_UID, n);
+		    seen(RE_NIC_BACK, m4) && n == 0 &&
+		    wait_released("net.trunk") == 0,
+		    "the monitor gone, the trunk ended by it: no uid %d, no "
+		    "cgroup", TRUNK_UID))
+			tally_detail("monitor exited: %s; its NIC back "
+			    "said: %s; uid %d: %d processes",
+			    e2e_exited(V.r->mon) ? "yes" : "no",
+			    seen(RE_NIC_BACK, m4) ? "yes" : "no", TRUNK_UID,
+			    n);
 	}
 	if (tpfd2 != -1)
 		(void)close(tpfd2);
@@ -2276,42 +2655,38 @@ run1(void)
 }
 
 /*
- * Run 2: a monitor whose stdio is a socket, as under a journal: the trunk
- * it starts has /dev/null there, as its VMM refuses a socket; a client VM
- * is lent the socket.  One switch client, under vm_wire_test -0, which
- * relays the socket to this run's log; the first run's uplink, so a
- * guest takes the switch: rows 51-55.
+ * Run 2: the dom0 booted again, PID 1 as the box's next boot: one switch
+ * client, the NIC given whole to its trunk again, then the relay's
+ * deadline -- the trunk stopped, its slot held, no DROPPED, killed and
+ * the slot freed: rows 51-54.  The uplink in a netns of its own with no
+ * server, so no lease, and the lease's time server is asked by no one.
  */
 static int
 run2(void)
 {
-	char		 re[256], pidbuf[32], fds[3][64], vfd[64];
-	char		 path[64];
-	char		 upl[IFNAMSIZ], ups[IFNAMSIZ];
+	const char	*uw = NULL;
+	char		 re[256], pidbuf[32];
+	char		 ups[IFNAMSIZ];
 	FILE		*f;
-	pid_t		 kids[16], vpid = 0, tpid3 = 0, mon;
+	pid_t		 vpid = 0, tpid3 = 0, mon;
 	unsigned long	 peer3 = 0;
-	long long	 until;
-	int		 vpfd = -1, tpfd = -1, cfd = -1, i, n, ok, uns, uns2;
-	ssize_t		 r;
+	int		 vpfd = -1, tpfd = -1, i, ok, uns, uns2;
 
 	/*
-	 * An uplink of its own: the first run's veth went with its net VM.
-	 * The far end in a netns of its own, so the first run's servers,
-	 * the time server the row below reads among them, stay as they are.
+	 * The uplink's far end, the servers' NIC, in a netns of its own with
+	 * no server, so the first run's servers, the time server the row
+	 * below reads among them, stay as they are and none is reached.
 	 */
-	lname(upl, 'l');
 	lname(ups, 'm');
 	uns = V.uns;
 	V.uns = e2e_ns_new();
-	ok = V.uns != -1 && uplink_wire(upl, ups, 0) == 0;
+	ok = V.uns != -1 && uplink_wire(ups, 0) == 0;
 	uns2 = V.uns;
 	V.uns = uns;
 	if (!ok || (f = conf_open("swm-sock.conf")) == NULL) {
-		if (uns2 != -1)
-			(void)close(uns2);
-		tally_fail("the socket run's uplink or config");
-		tally_skip_note(PLAN_RUN2 - 1 + 1, "no socket run; nor 4a's "
+		uplink_ns_close(uns2);
+		tally_fail("the second boot's uplink or config");
+		tally_skip_note(PLAN_RUN2 - 1 + 1, "no second boot; nor 4a's "
 		    "second");
 		V.row += PLAN_RUN2;
 		return (0);
@@ -2320,32 +2695,16 @@ run2(void)
 	conf_session(f, SW, "guest", SW_UID);
 	fprintf(f, "workspace_session[1]\t= %s\n", SW);
 	fprintf(f, "session_default\t\t= %s\n", SW);
-	fprintf(f, "net_uplink\t\t= %s\n", upl);
+	fprintf(f, "net_uplink\t\t= auto\n");
 	(void)fclose(f);
 	(void)wait_released(SW);
-	if (wm_start(&V.r2, "wm-sock.log", 1) != 0) {
-		tally_fail("the relay did not start");
-		(void)close(uns2);
-		tally_skip_note(PLAN_RUN2 - 1 + 1, "no socket run; nor 4a's "
+	if (wm_start(&V.r2, "wm-boot2.log") != 0) {
+		tally_fail("the dom0 did not start again");
+		uplink_ns_close(uns2);
+		tally_skip_note(PLAN_RUN2 - 1 + 1, "no second boot; nor 4a's "
 		    "second");
 		V.row += PLAN_RUN2;
 		return (0);
-	}
-	/*
-	 * The monitor, known before anything can fail: the relay's child
-	 * that is swm-wl, root's.
-	 */
-	for (until = e2e_ms() + 5000; e2e_ms() < until && V.r2.mon == 0;) {
-		n = e2e_children(V.r2.wm, kids, 16);
-		for (i = 0; i < n; i++)
-			if ((cfd = e2e_pid_trust(kids[i], V.r2.wm, "swm-wl", 0,
-			    e2e_start(V.r2.wm) - 1)) != -1) {
-				V.r2.mon = kids[i];
-				V.r2.mon_start = e2e_start(kids[i]);
-				break;
-			}
-		if (V.r2.mon == 0)
-			e2e_sleep(100);
 	}
 	(void)wm_display(&V.r2);
 	if (V.r2.mon != 0 && wait_launch(SW) == 0)
@@ -2365,27 +2724,12 @@ run2(void)
 		e2e_sleep(100);
 	row();
 	if (!tally_check(tpid3 > 0 && peer3 != 0 && mon == V.r2.mon &&
-	    pair(peer3, V.r2.mon, tpid3) && !seen(RE_TRUNK_END, 0),
-	    "under a socket stdio the monitor starts a trunk; it takes its "
-	    "port"))
-		show(RE_SOCKLOG, 0, 5);
-	row();
-	for (i = 0; i < 3; i++) {
-		(void)snprintf(path, sizeof(path), "/proc/%d/fd/%d", (int)tpid3,
-		    i);
-		r = readlink(path, fds[i], sizeof(fds[i]) - 1);
-		fds[i][r > 0 ? r : 0] = '\0';
+	    pair(peer3, V.r2.mon, tpid3) && !seen(RE_TRUNK_END, 0) &&
+	    uplink_given(tpid3, &uw),
+	    "the dom0 booted again: a trunk, the NIC whole, its port")) {
+		tally_detail("%s", uw != NULL ? uw : "the NIC given");
+		show("trunk:|given whole", 0, 5);
 	}
-	(void)snprintf(path, sizeof(path), "/proc/%d/fd/1", (int)vpid);
-	r = readlink(path, vfd, sizeof(vfd) - 1);
-	vfd[r > 0 ? r : 0] = '\0';
-	if (!tally_check(tpid3 > 0 && strcmp(fds[0], "/dev/null") == 0 &&
-	    strcmp(fds[1], "/dev/null") == 0 &&
-	    strcmp(fds[2], "/dev/null") == 0 &&
-	    strncmp(vfd, "socket:", 7) == 0,
-	    "the trunk's stdio is /dev/null; a client VM is lent the socket"))
-		tally_detail("trunk fds 0-2: %s %s %s client fd 1: %s", fds[0],
-		    fds[1], fds[2], vfd);
 	if (wait_re(RE_READY, 0, 90000) == -1)
 		printf("    no trunk said ready: the rows below may fail for "
 		    "it\n");
@@ -2409,7 +2753,7 @@ run2(void)
 		stop_check();
 		e2e_sleep(100);
 	}
-	(void)snprintf(pidbuf, sizeof(pidbuf), "%d", (int)tpid3);
+	(void)snprintf(pidbuf, sizeof(pidbuf), "%d", (int)trunk_logpid());
 	if (!tally_check(seen(re_f(re, sizeof(re), RE_NOREPLY_F, pidbuf), 0) &&
 	    held_by_none(peer3) && e2e_exited(tpid3),
 	    "no DROPPED by the relay's deadline: killed, said, slot freed")) {
@@ -2427,28 +2771,19 @@ run2(void)
 	    "the lease's time server, up all run, was asked by no one"))
 		e2e_log_show(&V.ntpp.log, ".", 0, 3);
 
-	/* The relay ends once the compositor and all it lent have. */
-	if (cfd != -1) {
-		(void)e2e_signal(cfd, SIGTERM);
-		(void)close(cfd);
-	}
-	(void)e2e_pidfd_wait(V.r2.wmpfd, 32000);
-	(void)e2e_stop(V.r2.wm, V.r2.wmpfd, 1000);
-	(void)close(V.r2.wmpfd);
-	V.r2.wm = 0;
+	wm_stop(&V.r2);
 	if (tpfd != -1)
 		(void)close(tpfd);
 	if (vpfd != -1)
 		(void)close(vpfd);
-	(void)close(uns2);
+	uplink_ns_close(uns2);
 	return (1);
 }
 
 /*
  * 4a, read from the kept logs where their legs marked them: the trunk
  * killed by the test (run 1, twice) raises ALERT_NET_KILLED; the relay's
- * deadline (run 2) ALERT_NET_KILL.  So an ALERT_NET_KILL absent after a
- * replug (run 3) means something.
+ * deadline (run 2) ALERT_NET_KILL.
  */
 static void
 rows4a(int run2_ran)
@@ -2544,64 +2879,38 @@ up_again(const char *line, long *changes, long *cnt)
 	    changes, cnt) == 2 ? 0 : -1);
 }
 
-/* Whether line ends with " as NAME". */
-static int
-taken_as(const char *line, const char *name)
-{
-	char	want[IFNAMSIZ + 8];
-	size_t	l = strlen(line), w;
-
-	w = (size_t)snprintf(want, sizeof(want), " as %s", name);
-	return (l >= w && strcmp(line + l - w, want) == 0);
-}
-
 /*
- * Run 3, the uplink's own: one switch client, a new uplink and its servers,
- * every limiter fresh -- the carrier's lines, the net VM's edges
- * and INIT-REBOOT, the uplink gone and taken again by its pin, and
- * another NIC under its name: rows 58-77.  Each leg's evidence is
- * read from an offset taken at its start.
+ * Run 3, stage 4's own: one switch client, a lease, every limiter fresh;
+ * the uplink's carrier, the e1000e's, taken down and up by QEMU's
+ * set_link (uplink_link) as a cable pulled and put back: the net VM's
+ * edges and INIT-REBOOT: rows 57-63.  Each leg's evidence is read
+ * from an offset taken at its start.
  */
 static void
 run3(void)
 {
-	struct wit	 w;
-	char		 upl[IFNAMSIZ], ups[IFNAMSIZ], nw[IFNAMSIZ];
-	char		 nwp[IFNAMSIZ];
-	char		 imp[IFNAMSIZ], pin[IFNAMSIZ], pinp[IFNAMSIZ];
-	char		 re[256], re2[256], line[1024], l1[512], l2[512];
+	char		 ups[IFNAMSIZ];
+	char		 re[256], line[1024], l1[512], l2[512];
 	char		*bargv[] = { V.bulkd, (char *)"198.51.100.1",
 		    (char *)"7000", (char *)"8388608", (char *)"3600",
 		    (char *)"hold", NULL };
 	FILE		*f;
-	long long	 t_c0, d, u, t_dl, t_ul, t_l0 = 0, t_h0 = 0, t_l1 = 0;
-	long long	 half;
-	long		 lastc, at2;
-	int		 n0;
-	long long	 t2 = 0, up_ms[3], st[8], acc, cls, t_rp, t;
+	long long	 d, u, t_l0 = 0, t_h0 = 0, t_l1 = 0, half;
+	long long	 t2 = 0, up_ms[3], st[8], acc, cls, t;
 	long		 at, c1, n1, c2, n2;
-	size_t		 m, msrv, mbulk, mc, m2, msrv2, m3, m4;
-	pid_t		 vpid = 0, tpid = 0, told, tnew;
-	unsigned long	 uold, unew;
-	int		 vpfd = -1, tpfd = -1, tnfd = -1, i, n, ok, at50 = -1;
+	size_t		 m, msrv, mbulk, mc, m2, msrv2;
+	pid_t		 vpid = 0, tpid = 0;
+	int		 vpfd = -1, tpfd = -1, i, n, ok, at50 = -1;
 
-	lname(upl, 'c');
 	lname(ups, 'd');
-	lname(nw, 'e');
-	lname(nwp, 'f');
-	lname(imp, 'g');
-	lname(pin, 'h');
-	lname(pinp, 'i');
 	srv_stop(&V.srv);
 	srv_stop(&V.bulk);
 	srv_stop(&V.dns);
 	srv_stop(&V.ntpp);
 	srv_stop(&V.ntpcp);
-	if (V.uns != -1)
-		(void)close(V.uns);
-	(void)strlcpy(V.upl, upl, sizeof(V.upl));
+	uplink_ns_close(V.uns);
 	(void)strlcpy(V.ups, ups, sizeof(V.ups));
-	ok = (V.uns = e2e_ns_new()) != -1 && uplink_wire(upl, ups, 0) == 0 &&
+	ok = (V.uns = e2e_ns_new()) != -1 && uplink_wire(ups, 0) == 0 &&
 	    dhcp_start("ok", ups) == 0 &&
 	    srv_spawn(&V.bulk, "bulk-s4.log", bargv) == 0 &&
 	    (f = conf_open("swm-s4.conf")) != NULL;
@@ -2610,58 +2919,46 @@ run3(void)
 		conf_session(f, SW, "guest", SW_UID);
 		fprintf(f, "workspace_session[1]\t= %s\n", SW);
 		fprintf(f, "session_default\t\t= %s\n", SW);
-		conf_prog(f, "probe3", PROBE3_BODY, "p");
 		conf_prog(f, "bulk", BULK_BODY, "u");
-		fprintf(f, "net_uplink\t\t= %s\n", upl);
+		fprintf(f, "net_uplink\t\t= auto\n");
 		(void)fclose(f);
 		(void)wait_released(SW);
-		ok = wm_start(&V.r3, "wm-s4.log", 0) == 0 &&
+		ok = wm_start(&V.r3, "wm-s4.log") == 0 &&
 		    wm_display(&V.r3) == 0 && wait_launch(SW) == 0 &&
 		    (vpid = launched(SW, SW_UID, &vpfd)) > 0 &&
 		    wait_re(RE_STARTED, 0, 30000) != -1 &&
 		    (tpid = trunk_pid(&tpfd)) > 0 &&
 		    wait_re(RE_READY, 0, 90000) != -1 &&
-		    wait_re(RE_LEASE, 0, 90000) != -1 &&
-		    wait_re(re_f(re, sizeof(re), RE_CARRIER_F, upl), 0,
-		    60000) != -1;
+		    wait_re(RE_LEASE, 0, 90000) != -1;
 	}
 	if (!ok) {
 		if (V.r == &V.r3)
 			show("uplink|trunk|launch|dhcp", 0, 8);
 		tally_fail("stage 4's run did not come up: a client, a trunk "
-		    "ready, a lease, the monitor's carrier line");
+		    "ready, a lease");
 		tally_skip_note(PLAN_S4 - 1, "no stage 4 run");
 		V.row += PLAN_S4;
 		goto out;
 	}
 	/*
-	 * The carrier: the monitor says a change at once, but at
-	 * most a line a minute.  Its first reading may be down (linkwatch is
-	 * late), with an up owed to the minute after: the leg starts once the
-	 * last carrier line says up and is 62 s old, and counts from it.  A
-	 * flow opened first, half sent, spans the link's three seconds down:
-	 * TCP's to hold, the net VM's lease to hold (INIT-REBOOT, one
-	 * REQUEST, "the lease holds"), and the trunk not restarted.
+	 * The carrier: the net VM says a change at once, but at most
+	 * a line a minute, and none for the boot's carrier: the leg starts
+	 * at once, or 62 s after its last line, so the next edge is said at
+	 * once.  A flow opened first, half sent,
+	 * spans the link's three seconds down: TCP's to hold, the net VM's
+	 * lease to hold (INIT-REBOOT, one REQUEST, "the lease holds"), and
+	 * the trunk not restarted.
 	 */
-	(void)re_f(re, sizeof(re), RE_CARRIER_F, upl);
-	t_c0 = 0;
-	for (lastc = -1, t = e2e_ms() + 180000; e2e_ms() < t;) {
+	for (n = -1, t = e2e_ms() + 180000; e2e_ms() < t; e2e_sleep(100)) {
 		stop_check();
-		(void)e2e_log_last(L(), re, 0, line, sizeof(line));
-		at = e2e_log_find(L(), re, lastc + 1);
-		if (at != -1) {
-			while ((at2 = e2e_log_find(L(), re, (size_t)at + 1)) !=
-			    -1)
-				at = at2;
-			lastc = at;
-			t_c0 = e2e_ms();
+		if (count(RE_UP_AGAIN, 0) != n) {
+			n = count(RE_UP_AGAIN, 0);
+			t_l0 = e2e_ms();
 		}
-		if (t_c0 != 0 && strstr(line, " carrier up (") != NULL &&
-		    e2e_ms() >= t_c0 + 62000)
+		if (n == 0 || e2e_ms() >= t_l0 + 62000)
 			break;
-		e2e_sleep(100);
 	}
-	n0 = changes_of(line);
+	t_l0 = 0;
 	mc = mark();
 	msrv = e2e_log_end(&V.srv.log);
 	mbulk = e2e_log_end(&V.bulk.log);
@@ -2670,63 +2967,24 @@ run3(void)
 		printf("    the bulk flow sent no half in 30 s\n");
 	m = mark();
 	d = e2e_ms();
-	(void)server_link(ups, 0);
-	row();
-	at = wait_re(re_f(re, sizeof(re), RE_CDOWN_F, upl), m, 5000);
-	t_dl = e2e_ms();
-	e2e_log_line(L(), at, line, sizeof(line));
-	if (!tally_check(at != -1 && n0 >= 0 && changes_of(line) == n0 + 1,
-	    "4c-1: the uplink's carrier down said at once, its next change"))
-	{
-		tally_detail("the last line before: %d changes; the down line "
-		    "%lld ms after the down: '%s'", n0, t_dl - d, line);
-		show("carrier", m, 4);
-	}
+	if (uplink_link(0) != 0)
+		printf("    QMP: the uplink not taken down\n");
 	until_ms(d + 3000);
 	u = e2e_ms();
-	(void)server_link(ups, 1);
+	if (uplink_link(1) != 0)
+		printf("    QMP: the uplink not put back up\n");
 	(void)e2e_signal(V.bulk.pfd, SIGUSR1);
-	/* The up line owed to the minute; the net VM's lines meanwhile. */
-	(void)re_f(re2, sizeof(re2), RE_CUP_F, upl);
-	t_ul = 0;
-	while (t_ul == 0 && e2e_ms() < t_dl + 65000) {
-		stop_check();
-		if (t_l0 == 0 && seen(RE_UP_AGAIN, m))
-			t_l0 = e2e_ms();
-		if (t_h0 == 0 && seen(RE_HOLDS, m))
-			t_h0 = e2e_ms();
-		if (seen(re2, m))
-			t_ul = e2e_ms();
-		else
-			e2e_sleep(100);
-	}
+	watch(10000, RE_UP_AGAIN, m, &t_l0);
+	if (t_h0 == 0 && wait_re(RE_HOLDS, m, 10000) != -1)
+		t_h0 = e2e_ms();
 	row();
-	last(re2, m, line, sizeof(line));
-	if (tally_check(t_ul != 0 && t_ul - t_dl >= 59000 &&
-	    t_ul - t_dl <= 65000 && changes_of(line) == n0 + 2,
-	    "4c-1: the carrier up said when the minute's quiet ends, the "
-	    "change after"))
-		timing("the carrier's down line to its up line", t_ul - t_dl,
-		    65000, 100);
-	else {
-		tally_detail("the up line %lld ms after the down line (59000 "
-		    "to 65000 wanted; 0: none): '%s'", t_ul ? t_ul - t_dl : 0,
-		    line);
-		show("carrier", m, 4);
-	}
-	row();
-	if (!tally_check(!seen(re_f(re, sizeof(re), RE_GONE_F, upl), m) &&
-	    !seen(RE_A_GONE, m) && count(RE_STARTED, m) == 0,
-	    "4c-1: a carrier down is not a gone uplink: no GONE, no restart"))
-		show("uplink|alert|trunk:", m, 6);
-	row();
-	if (tally_check(t_l0 != 0 && (t_h0 != 0 ||
-	    wait_re(RE_HOLDS, m, 5000) != -1),
-	    "4c-2: the net VM says the carrier up again, and the lease holds"))
+	if (tally_check(t_l0 != 0 && t_h0 != 0 && count(RE_STARTED, m) == 0,
+	    "4c-2: the carrier down and up: the net VM says it up again, "
+	    "the lease holds, the trunk not restarted"))
 		timing("the carrier up to the net VM's line", t_l0 - u, 0,
 		    100);
 	else
-		show("net: uplink|net: dhcp", m, 6);
+		show("net: uplink|net: dhcp|trunk:", m, 6);
 	row();
 	n = reboot_stamps(msrv, st, 8);
 	if (!tally_check(n == 1 && st[0] >= u && st[0] <= u + 5000,
@@ -2761,10 +3019,10 @@ run3(void)
 	m2 = mark();
 	msrv2 = e2e_log_end(&V.srv.log);
 	for (i = 0; i < 3; i++) {
-		(void)server_link(ups, 0);
+		(void)uplink_link(0);
 		watch(3000, RE_UP_AGAIN, m2, &t_l1);
 		up_ms[i] = e2e_ms();
-		(void)server_link(ups, 1);
+		(void)uplink_link(1);
 		watch(6000, RE_UP_AGAIN, m2, &t_l1);
 	}
 	while (t_l1 != 0 && t2 == 0 && e2e_ms() < t_l1 + 70000) {
@@ -2813,124 +3071,6 @@ run3(void)
 		    n, up_ms[0], up_ms[1], up_ms[2]);
 		e2e_log_show(&V.srv.log, "seen", msrv2, 8);
 	}
-
-	/*
-	 * Unplugged: the uplink's pair deleted from the server's side.
-	 * The trunk is not restarted; the monitor says it is gone.  Plugged
-	 * back in five seconds, one message, another name, the pinned MAC:
-	 * taken again as that name, the trunk restarted quietly for it, no
-	 * alert; the server's side rebuilt, and a lease through it again.
-	 */
-	told = tpid;
-	uold = argfd_ino(tpid, "-L");
-	m3 = mark();
-	d = e2e_ms();
-	(void)server_link(ups, -1);
-	row();
-	at = wait_re(re_f(re, sizeof(re), RE_GONE_F, upl), m3, 5000);
-	until_ms(d + 5000);
-	if (!tally_check(at != -1 && count(RE_STARTED, m3) == 0 &&
-	    !e2e_exited(told),
-	    "4b: the uplink gone: said, and the trunk not restarted"))
-		show("uplink|trunk:", m3, 6);
-	e2e_state("link %s", nw);
-	ok = e2e_veth(nw, upl_mac, nwp, V.uns) == 0 && server_end(nwp) == 0 &&
-	    dhcp_start("ok", nwp) == 0;
-	t_rp = e2e_ms();
-	(void)strlcpy(V.ups, nwp, sizeof(V.ups));
-	row();
-	at = wait_re(re_f(re, sizeof(re), RE_TAKEN_F, upl), m3, 30000);
-	e2e_log_line(L(), at, line, sizeof(line));
-	if (tally_check(ok && at != -1 && taken_as(line, nw),
-	    "4b: plugged back under another name: taken again, as it"))
-		timing("the replug to 'taken again'", e2e_ms() - t_rp, 0, 100);
-	else
-		show("uplink", m3, 6);
-	row();
-	(void)wait_re(RE_STARTED, m3, 30000);
-	t = e2e_ms();
-	tnew = trunk_pid(&tnfd);
-	unew = argfd_ino(tnew, "-L");
-	if (tally_check(tnew > 0 && tnew != told && unew != 0 &&
-	    unew != uold && pair(unew, V.r->mon, tnew),
-	    "4b: the trunk restarted for it: its uplink a new socket, the "
-	    "monitor's and its alone"))
-		timing("the replug to the new trunk", t - t_rp, 0, 100);
-	else
-		say_holders("-L", unew);
-	until_ms(d + 20000);
-	row();
-	if (!tally_check(!seen(RE_A_KILL, m3) && !seen(RE_A_GONE, m3),
-	    "4b: a quiet restart: no ALERT_NET_KILL, no GONE"))
-		show("alert ", m3, 6);
-	row();
-	ok = wait_re(RE_LEASE, m3, 90000) != -1;
-	t = e2e_ms();
-	if (tally_check(ok && lease_present(),
-	    "4b: the new net VM holds its lease through the new link"))
-		timing("the replug to the lease", t - t_rp, 0, 100);
-	else
-		show("dhcp", m3, 6);
-	row();
-	ok = probe_in_client("1", "p", RE_PROBE3_F, SW, line, sizeof(line),
-	    &w) == 0 && e2e_match(RE_F_NAT3, line) && w.nat >= 1;
-	if (!tally_check(ok, "4b: a client reaches past the uplink again"))
-		tally_detail("%s; SYNs to the host on the wire: %d", line,
-		    w.nat);
-
-	/*
-	 * Gone again, and another NIC under the configured name within the
-	 * second: refused, said once, and left in the host's netns; the gone
-	 * past its ten seconds' grace raises GONE once.  Then the pinned NIC
-	 * back, taken.
-	 */
-	m4 = mark();
-	d = e2e_ms();
-	(void)server_link(V.ups, -1);
-	until_ms(d + 1000);
-	/* The configured name, its peer the servers'. */
-	ok = e2e_veth(upl, other_mac, imp, V.uns) == 0;
-	row();
-	at = wait_re(re_f(re, sizeof(re), RE_OTHER_F, upl), m4,
-	    (int)(d + 5000 - e2e_ms()));
-	/* Five seconds more for a second REFUSED; GONE watched meanwhile. */
-	t = 0;
-	watch(5000, RE_A_GONE, m4, &t);
-	if (!tally_check(ok && at != -1 && count(re, m4) == 1,
-	    "4b: another NIC under its name: refused once, named by its MAC"))
-		show("uplink", m4, 6);
-	row();
-	while (t == 0 && e2e_ms() < d + 14000) {
-		stop_check();
-		if (seen(RE_A_GONE, m4))
-			t = e2e_ms();
-		else
-			e2e_sleep(100);
-	}
-	until_ms(d + 20000);
-	if (tally_check(t != 0 && t - d >= 10000 && t - d <= 14000 &&
-	    count(RE_A_GONE, m4) == 1,
-	    "4b: gone past its grace: ALERT_NET_UPLINK_GONE once"))
-		timing("the unplug to GONE", t - d, 14000, 100);
-	else {
-		tally_detail("GONE %lld ms after the unplug (10000 to 14000 "
-		    "wanted; 0: none seen); %d GONE lines", t ? t - d : 0,
-		    count(RE_A_GONE, m4));
-		show("alert |uplink", m4, 6);
-	}
-	row();
-	if (!tally_check(e2e_link_exists(upl),
-	    "4b: the NIC refused is left in the host's netns"))
-		show("uplink", m4, 4);
-	row();
-	e2e_state("link %s", pin);
-	ok = e2e_link_del(upl) == 0 &&
-	    e2e_veth(pin, upl_mac, pinp, V.uns) == 0;
-	at = wait_re(re_f(re, sizeof(re), RE_TAKEN_F, upl), m4, 30000);
-	e2e_log_line(L(), at, line, sizeof(line));
-	if (!tally_check(ok && at != -1 && taken_as(line, pin),
-	    "4b: the pinned NIC back: taken again"))
-		show("uplink", m4, 6);
 out:
 	if (V.r == &V.r3)
 		wm_stop(&V.r3);
@@ -2940,8 +3080,6 @@ out:
 		(void)close(vpfd);
 	if (tpfd != -1)
 		(void)close(tpfd);
-	if (tnfd != -1)
-		(void)close(tnfd);
 }
 
 /*
@@ -3118,7 +3256,7 @@ run4(void)
 {
 	struct wit	 w;
 	const char	*root = NULL;
-	char		 upl[IFNAMSIZ], ups[IFNAMSIZ], home[PATH_MAX];
+	char		 ups[IFNAMSIZ], home[PATH_MAX];
 	char		 re[256], line[1024], tag[16], want[64];
 	char		*dns[] = { V.dnsd, (char *)"10.9.0.54",
 		    (char *)"198.51.100.1", (char *)"3600", NULL };
@@ -3132,16 +3270,13 @@ run4(void)
 	int		 vpfd = -1, cpfd = -1, tpfd = -1, tnfd = -1, i, ok;
 	int		 fds[4];
 
-	lname(upl, 'j');
 	lname(ups, 'k');
 	srv_stop(&V.srv);
 	srv_stop(&V.dns);
 	srv_stop(&V.ntpp);
-	if (V.uns != -1)
-		(void)close(V.uns);
-	(void)strlcpy(V.upl, upl, sizeof(V.upl));
+	uplink_ns_close(V.uns);
 	(void)strlcpy(V.ups, ups, sizeof(V.ups));
-	ok = (V.uns = e2e_ns_new()) != -1 && uplink_wire(upl, ups, 1) == 0 &&
+	ok = (V.uns = e2e_ns_new()) != -1 && uplink_wire(ups, 1) == 0 &&
 	    dhcp_start("ok", ups) == 0 &&
 	    srv_spawn(&V.dns, "dns-s5.log", dns) == 0 &&
 	    srv_spawn(&V.ntpp, "ntp-s5.log", ntps) == 0 &&
@@ -3154,12 +3289,12 @@ run4(void)
 		fprintf(f, "workspace_session[1]\t= %s\n", SW);
 		fprintf(f, "session_default\t\t= %s\n", SW);
 		conf_prog(f, "probe4", PROBE4_BODY, "p");
-		fprintf(f, "net_uplink\t\t= %s\n", upl);
+		fprintf(f, "net_uplink\t\t= auto\n");
 		fprintf(f, "net_dns\t\t\t= 10.9.0.54\n");
 		(void)fclose(f);
 		(void)wait_released(SW);
 		(void)wait_released(CT);
-		ok = wm_start(&V.r4, "wm-s5.log", 0) == 0 &&
+		ok = wm_start(&V.r4, "wm-s5.log") == 0 &&
 		    wm_display(&V.r4) == 0 && wait_launch(SW) == 0 &&
 		    wait_launch(CT) == 0 &&
 		    launched(SW, SW_UID, &vpfd) > 0 &&
@@ -3315,7 +3450,7 @@ run5(void)
 		fprintf(f, "session_default\t\t= %s\n", CT);
 		(void)fclose(f);
 		(void)wait_released(CT);
-		ok = wm_start(&V.r5, "wm-s5none.log", 0) == 0 &&
+		ok = wm_start(&V.r5, "wm-s5none.log") == 0 &&
 		    wm_display(&V.r5) == 0 && wait_launch(CT) == 0;
 	}
 	if (!ok) {
@@ -3437,7 +3572,7 @@ stage_file(const char *src, const char *rel, mode_t mode)
 }
 
 /*
- * The tree the appliance ships (make pkg), root's, in /tmp:
+ * The tree the appliance ships (make pkg), root's, on /scratch:
  * the swm-wl and swm-vmm under test in bin, the marker the launcher's
  * walk looks for (session_launcher_tree_root), the tree key, and
  * build's signed index and kernels.  The monitor takes the trunk's VMM
@@ -3457,7 +3592,12 @@ stage(void)
 	char			 p[PATH_MAX];
 	size_t			 i, rl;
 
-	(void)strlcpy(V.tree, "/tmp/vmsw-tree.XXXXXX", sizeof(V.tree));
+	/*
+	 * On L1's scratch disk (vmsw_l1.sh), root's to /: the launcher trusts
+	 * no tree under a directory another uid owns, and the dom0, PID 1,
+	 * mounts a tmpfs of its own on /tmp, which would hide it.
+	 */
+	(void)strlcpy(V.tree, "/scratch/tree.XXXXXX", sizeof(V.tree));
 	if (mkdtemp(V.tree) == NULL)
 		return (-1);
 	e2e_state("dir %s", V.tree);
@@ -3504,11 +3644,14 @@ dirs(int made_root)
 
 	context("start");
 	/*
-	 * Each made before it is named, so a name taken already (/tmp is
-	 * anyone's) ends the run and is never swept as the run's.  A crash
-	 * between the two leaves an empty directory at worst.
+	 * Each made before it is named, so a name taken already ends the run
+	 * and is never swept as the run's.  A crash between the two leaves an
+	 * empty directory at worst.  On L1's scratch disk, never /tmp: the
+	 * dom0 mounts a /tmp of its own, and a container's home in this one
+	 * is no source its launcher sees.
 	 */
-	(void)snprintf(V.work, sizeof(V.work), "/tmp/vmsw.%d", (int)getpid());
+	(void)snprintf(V.work, sizeof(V.work), "/scratch/work.%d",
+	    (int)getpid());
 	if (mkdir(V.work, 0700) != 0)
 		return (-1);
 	e2e_state("mounts %s", V.work);
@@ -3521,8 +3664,9 @@ dirs(int made_root)
 	e2e_state("dir %s", p);
 	if (chown(p, CT_UID, CT_UID) != 0)
 		return (-1);
-	(void)snprintf(V.voldir, sizeof(V.voldir), "%s/build/regress/"
-	    "vmsw.vol.%d", V.root, (int)getpid());
+	/* The volumes on L1's scratch disk, XFS: 9p has no fallocate. */
+	(void)snprintf(V.voldir, sizeof(V.voldir), "/scratch/vol.%d",
+	    (int)getpid());
 	if (mkdir(V.voldir, 0700) != 0)
 		return (-1);
 	e2e_state("loops %s", V.voldir);
@@ -3535,10 +3679,13 @@ dirs(int made_root)
 	}
 	for (i = 0; i < sizeof(uids) / sizeof(uids[0]); i++)
 		e2e_state("uid %u", uids[i]);
-	/* Three 2 G volumes on a box others share: room for them first. */
+	/*
+	 * Three 4 G volumes (the rootfs check-vm makes, 2.1 G) on a box
+	 * others share: room for them first.
+	 */
 	if (statvfs(V.voldir, &sv) != 0 ||
-	    (unsigned long long)sv.f_bavail * sv.f_frsize < 7ULL << 30) {
-		printf("    free: %llu bytes under %s, 7 G wanted\n",
+	    (unsigned long long)sv.f_bavail * sv.f_frsize < 13ULL << 30) {
+		printf("    free: %llu bytes under %s, 13 G wanted\n",
 		    (unsigned long long)sv.f_bavail * sv.f_frsize, V.voldir);
 		errno = ENOSPC;
 		return (-1);
@@ -3569,12 +3716,14 @@ servers(void)
 static int
 run(void *arg)
 {
-	FILE	*f;
-	char	 bad[4096], p[PATH_MAX];
-	int	 made_root, i;
+	FILE		*f;
+	const char	*why;
+	char		 bad[4096], p[PATH_MAX];
+	int		 made_root, i;
 
 	tally_plan(PLAN);
 	V.base = e2e_ns_base();
+	V.srvns = -1;
 	V.uns = -1;
 	preflight(&made_root);
 	if (dirs(made_root) != 0) {
@@ -3608,15 +3757,16 @@ run(void *arg)
 		tally_skip_note(PLAN - 1, "no probe");
 		return (tally_done());
 	}
-	lname(V.upl, 'a');
 	lname(V.ups, 'b');
-	if (access(V.dhcpd, X_OK) != 0 || access(V.bulkd, X_OK) != 0 ||
-	    access(V.dnsd, X_OK) != 0 || access(V.ntpd, X_OK) != 0 ||
-	    (V.uns = e2e_ns_new()) == -1 ||
-	    uplink_wire(V.upl, V.ups, 1) != 0 || servers() != 0) {
-		tally_fail("the uplink's wire: no dhcp_serve, bulk_serve, "
-		    "dns_serve or ntp_serve (make check-vm builds them), no "
-		    "veth, its end in use, or a server did not start");
+	why = access(V.dhcpd, X_OK) != 0 || access(V.bulkd, X_OK) != 0 ||
+	    access(V.dnsd, X_OK) != 0 || access(V.ntpd, X_OK) != 0 ?
+	    "no dhcp_serve, bulk_serve, dns_serve or ntp_serve (make "
+	    "check-vm builds them)" : (V.uns = e2e_ns_new()) == -1 ?
+	    "no servers' netns" : uplink_wire(V.ups, 1) != 0 ?
+	    "the servers' NIC not moved or set (test_vm_switch_boot.sh's L1 "
+	    "alone has it)" : servers() != 0 ? "a server did not start" : NULL;
+	if (why != NULL) {
+		tally_fail("the uplink's wire: %s: %s", why, strerror(errno));
 		tally_skip_note(PLAN - 1, "no uplink");
 		return (tally_done());
 	}
@@ -3643,24 +3793,18 @@ run(void *arg)
 	conf_prog(f, "rtt", RTT_BODY, "r");
 	conf_prog(f, "bulk", BULK_BODY, "u");
 	conf_prog(f, "dnsprobe", DNS_BODY, "d");
-	fprintf(f, "net_uplink\t\t= %s\n", V.upl);
+	fprintf(f, "net_uplink\t\t= auto\n");
 	fprintf(f, "net_dns\t\t\t= 10.9.0.54\n");
 	fprintf(f, "net_ntp\t\t\t= 10.9.0.124\n");
 	(void)fclose(f);
 
 	run1();
 	stop_check();
-	if (access(V.wiretest, X_OK) != 0) {
-		tally_skip_note(PLAN_RUN2 + 1, "vm_wire_test not built (make "
-		    "check-kernel builds it): rows 51-55 and 4a's second");
-		V.row += PLAN_RUN2;
-		rows4a(0);
-		V.row++;		/* 4a's second, skipped */
-	} else if (gate() != 0) {
+	if (gate() != 0) {
 		tally_fail("the first run left processes or cgroups: the "
-		    "socket run cannot be read");
+		    "second boot cannot be read");
 		(void)left_now(1);
-		tally_skip_note(PLAN_RUN2 - 1 + 1, "no socket run; nor 4a's "
+		tally_skip_note(PLAN_RUN2 - 1 + 1, "no second boot; nor 4a's "
 		    "second");
 		V.row += PLAN_RUN2;
 		rows4a(0);
@@ -3697,8 +3841,7 @@ run(void *arg)
 	srv_stop(&V.dns);
 	srv_stop(&V.ntpp);
 	srv_stop(&V.ntpcp);
-	if (V.uns != -1)
-		(void)close(V.uns);
+	uplink_ns_close(V.uns);
 
 	printf("\n");
 	for (i = 0; i < ntimings; i++) {
@@ -3710,6 +3853,7 @@ run(void *arg)
 			printf("timing: %s %lld ms, polled every %d ms\n",
 			    timings[i].what, timings[i].ms, timings[i].res);
 	}
+	explicit_bzero(V.master, sizeof(V.master));	/* its last use past */
 	context("end");
 	printf("=== the run's logs and configs in %s ===\n", V.run);
 	return (tally_done());
@@ -3722,6 +3866,7 @@ main(int argc, char *argv[])
 	struct tm	 tm;
 	time_t		 now = time(NULL);
 	int		 i;
+	struct passwd	*pw;
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	if (argc != 2 && argc != 3)
@@ -3744,6 +3889,14 @@ main(int argc, char *argv[])
 	if (e2e_operator(&V.op) != 0)
 		tally_skip("no SUDO_UID and SUDO_GID: run it under sudo, as "
 		    "check-vm does");
+	/* The dom0 compositor's user, which L1 alone has (vmsw_l1.sh). */
+	if ((pw = getpwnam("_swm")) == NULL)
+		tally_skip("no _swm user: run it in L1, as check-vm-switch "
+		    "does");
+	V.swm_uid = pw->pw_uid;
+	if (getrandom(V.master, sizeof(V.master), 0) !=
+	    (ssize_t)sizeof(V.master))
+		tally_skip("no world master: getrandom");
 	/* The tree from this program's own path: build/regress/<it>. */
 	if (realpath("/proc/self/exe", exe) == NULL)
 		return (1);
@@ -3764,8 +3917,6 @@ main(int argc, char *argv[])
 	else
 		(void)snprintf(V.rootfs, sizeof(V.rootfs), "%s/scrotwmos-root",
 		    V.op.home);
-	(void)snprintf(V.wiretest, sizeof(V.wiretest),
-	    "%s/build/regress/vm_wire_test", V.root);
 	(void)snprintf(V.dhcpd, sizeof(V.dhcpd), "%s/build/regress/dhcp_serve",
 	    V.root);
 	(void)snprintf(V.bulkd, sizeof(V.bulkd), "%s/build/regress/bulk_serve",
@@ -3778,12 +3929,14 @@ main(int argc, char *argv[])
 	    V.root);
 	/*
 	 * The kept directory, root's and readable, made first: what the run
-	 * says goes to out.log in it, whatever way the run ends.
+	 * says goes to out.log in it, whatever way the run ends.  On L1's
+	 * scratch disk, as its logs are written and read at once, which 9p
+	 * does not hold to; vmsw_l1.sh copies it to build/regress after.
 	 */
 	(void)localtime_r(&now, &tm);
 	(void)strftime(date, sizeof(date), "%Y%m%d-%H%M%S", &tm);
-	(void)snprintf(V.run, sizeof(V.run), "%s/build/regress/vmsw.%s.%d",
-	    V.root, date, (int)getpid());
+	(void)snprintf(V.run, sizeof(V.run), "/scratch/vmsw.%s.%d", date,
+	    (int)getpid());
 	if (mkdir(V.run, 0755) != 0) {
 		printf("FAIL: %s: %s\n", V.run, strerror(errno));
 		return (1);

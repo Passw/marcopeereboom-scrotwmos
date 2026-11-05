@@ -374,12 +374,10 @@ test_patterns(void)
 				anch += forged(re, r->hit + fl);
 		} else if (strcmp(r->re, RE_CMD_DNS) != 0 &&
 		    strcmp(r->re, RE_CMD_NTP) != 0 &&
-		    strcmp(r->re, RE_SOCKLOG) != 0 &&
 		    (prog != NULL || e2e_match(RE_GUEST, r->hit))) {
 			/*
 			 * Not RE_CMD_DNS or RE_CMD_NTP, matched within a line
-			 * RE_CMD_TRUNK found, nor RE_SOCKLOG, a failure's
-			 * context across writers: a dom0 or guest line left
+			 * RE_CMD_TRUNK found: a dom0 or guest line left
 			 * unanchored.
 			 */
 			printf("    unanchored: /%s/ on '%s'\n", r->re,

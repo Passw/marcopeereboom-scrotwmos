@@ -84,6 +84,13 @@ int	e2e_match(const char *, const char *);
  * with errno EACCES, which a caller counts a failure, never a skip.
  */
 pid_t	e2e_ppid(pid_t);
+/*
+ * The pid here of the process that is nspid in the PID namespace one
+ * below this one -- a dom0's, PID 1 of its own (e2e_child init), whose
+ * log says pids as it sees them -- by NSpid; 0 for none.  One such
+ * namespace at a time.
+ */
+pid_t	e2e_ns_pid(pid_t);
 int	e2e_comm(pid_t, char *, size_t);
 int	e2e_exited(pid_t);
 /* Field 22 of stat: clock ticks from boot to its start; 0 if gone. */
@@ -108,6 +115,18 @@ int	e2e_sockets(pid_t, unsigned long *, int);
  * process gone during the walk is not one.
  */
 int	e2e_holders(unsigned long, pid_t *, int);
+/*
+ * The pids holding a VFIO device descriptor of PCI device bdf (its
+ * fdinfo's sysfs path), as e2e_holders: the count, or -1.
+ */
+int	e2e_vfio_holders(const char *, pid_t *, int);
+/*
+ * The pids holding a descriptor on the file at path, by its inode number
+ * in their fdinfo (the file never reached), as e2e_holders.  For a node
+ * of one superblock all see, devtmpfs's: another file of that number
+ * elsewhere counts too, so a "held by none" never passes wrongly.
+ */
+int	e2e_ino_holders(const char *, pid_t *, int);
 /* Whether holders(ino) is exactly the n pids given, in any order. */
 int	e2e_held_by(unsigned long, const pid_t *, int);
 /* The pids whose effective uid is uid: the count, or -1. */
@@ -156,8 +175,10 @@ int	e2e_drop(uid_t, gid_t, uint64_t);
  * A child: its netns entered (-1: this one), dropped (drop 0: stays
  * root), PR_SET_PDEATHSIG last, its parent checked, its stdout and
  * stderr to out (-1: /dev/null), every other fd closed, and exec'd with
- * envp (NULL: an empty one).  The pid, the pidfd in *pfd, or -1 with
- * errno the child's.
+ * envp (NULL: an empty one).  With init, it is PID 1 of a PID and a mount
+ * namespace of its own, its mounts private, as the appliance's dom0 is
+ * the box's PID 1: its parent is none it can see.  The pid, the pidfd in
+ * *pfd, or -1 with errno the child's.
  */
 struct e2e_child {
 	char *const	*argv;
@@ -169,6 +190,7 @@ struct e2e_child {
 	uint64_t	 keep;
 	int		 out;
 	int		 in;		/* -1: /dev/null */
+	int		 init;		/* PID 1 of its own namespaces */
 };
 pid_t	e2e_spawn(const struct e2e_child *, int *);
 /* TERM through the pidfd, ms, KILL, and the reap: its status. */
@@ -197,6 +219,8 @@ int	e2e_ns_enter(int);
  */
 int	e2e_veth(const char *, const uint8_t *, const char *, int);
 int	e2e_link_del(const char *);
+/* Link name moved into the netns ns, named newname there: one message. */
+int	e2e_link_move(const char *, const char *, int);
 int	e2e_link_set(const char *, int);
 int	e2e_link_exists(const char *);
 int	e2e_addr_add(const char *, uint32_t, uint8_t);

@@ -79,7 +79,11 @@
 #define RE_CMD_ROLE	RE_VMM "cmdline: .*swm_net="
 #define RE_CMD_DNS	" swm_dns=10\\.9\\.0\\.54( |$)"
 #define RE_CMD_NTP	" swm_ntp=10\\.9\\.0\\.124( |$)"
-#define RE_NETNS_F	RE_DOM0 "monitor: uplink %s, in a netns of its own$"
+/* The uplink, the e1000e behind test_vm_switch_boot.sh's root port. */
+#define UPL_ADDR	"0000:01:00.0"
+#define RE_GIVEN	RE_DOM0 "trunk: " UPL_ADDR " given whole$"
+/* The trunk reaped by the monitor: its NIC back to the hold. */
+#define RE_NIC_BACK	RE_DOM0 "trunk: " UPL_ADDR " back: the hold next$"
 #define RE_DNS_NET	RE_GSAY "net: dns: clients to 10\\.9\\.0\\.54 " \
 			"\\(net_dns\\)"
 #define RE_RESOLV1	RE_GUEST ".*resolv: 100\\.64\\.0\\.9: bound"
@@ -111,40 +115,22 @@
 			"compositor"
 #define RE_NOREPLY_ANY_F RE_DOM0 "trunk: pid %s had no reply"
 #define RE_TRUNK_END	RE_DOM0 "trunk: (exited|killed)"
-#define RE_SOCKLOG	"(trunk|is a socket|launch)"
 /* The alerts, raised or merged into one held. */
 #define RE_A_KILLED	RE_DOM0 "alert #05020002\\.[0-9A-F]{8} .*\\) " \
 			"(raised|merged)$"
 #define RE_A_KILL	RE_DOM0 "alert #05030001\\.[0-9A-F]{8} .*\\) " \
 			"(raised|merged)$"
-#define RE_A_GONE	RE_DOM0 "alert #05050001\\.[0-9A-F]{8} .*\\) " \
-			"(raised|merged)$"
-#define RE_A_REFUSED	RE_DOM0 "alert #05050002\\.[0-9A-F]{8} .*\\) " \
-			"(raised|merged)$"
-/* The uplink. */
-#define RE_CARRIER_F	RE_DOM0 "monitor: uplink %s carrier (up|down|unread) " \
-			"\\([0-9]+ changes\\)$"
-#define RE_CDOWN_F	RE_DOM0 "monitor: uplink %s carrier down " \
-			"\\([0-9]+ changes\\)$"
-#define RE_CUP_F	RE_DOM0 "monitor: uplink %s carrier up " \
-			"\\([0-9]+ changes\\)$"
+/* The uplink in the net VM. */
 #define RE_UP_AGAIN	RE_GSAY "net: uplink carrier up again " \
 			"\\([0-9]+, count [0-9]+\\)$"
 #define RE_HOLDS	RE_GWARN "net: dhcp: [^ ]+: the lease holds$"
-#define RE_GONE_F	RE_DOM0 "monitor: uplink %s is gone; the net VM " \
-			"keeps its lease, with no carrier$"
-#define RE_TAKEN_F	RE_DOM0 "monitor: uplink %s taken again, as [^ ]+$"
-#define RE_OTHER_F	RE_DOM0 "monitor: uplink %s: another NIC holds its " \
-			"name \\([^,]+, 52:54:00:3a:00:02\\); not taken$"
 /* The probes' lines, and what each field must read. */
 #define RE_PROBE_F	RE_GUEST "\\[compositor %s\\] .*swmprobe nat=[RT]"
 #define RE_PROBE2_F	RE_GUEST "\\[compositor %s\\] .*swmprob2 nat=[RT]"
-#define RE_PROBE3_F	RE_GUEST "\\[compositor %s\\] .*swmprob3 nat=[RT]"
 #define RE_RTT_F	RE_GUEST "\\[compositor %s\\] .*swmrtt [0-9]"
 #define RE_BULK_F	RE_GUEST "\\[compositor %s\\] .*swmbulk [0-9]"
 #define RE_DNS_F	RE_GUEST "\\[compositor %s\\] .*swmdns [0-9]"
 #define RE_F_NAT	"nat=R "
-#define RE_F_NAT3	"nat=R$"
 #define RE_F_GWS	"gw=T124 .*wh=T124 "
 #define RE_F_X		"x=T124 "
 #define RE_F_LAN	"lan=T124$"
@@ -286,9 +272,10 @@ static const struct vmsw_re	vmsw_res[] = {
 	    "swm-vmm: cmdline: swm_net=trunk swm_dns=10.9.0.541" },
 	{ RE_CMD_NTP, NULL, "swm-vmm: cmdline: swm_ntp=10.9.0.124 swm_dns=x",
 	    "swm-vmm: cmdline: swm_ntp=10.9.0.1245" },
-	{ RE_NETNS_F, "swmu4242a", "swm-wl: monitor: uplink swmu4242a, in a "
-	    "netns of its own", "swm-wl: monitor: uplink swmu4242a is gone; "
-	    "the net VM keeps its lease, with no carrier" },
+	{ RE_GIVEN, NULL, "swm-wl: trunk: 0000:01:00.0 given whole",
+	    "swm-wl: trunk: 0000:01:00.0 not given: not ready" },
+	{ RE_NIC_BACK, NULL, "swm-wl: trunk: 0000:01:00.0 back: the hold next",
+	    "swm-wl: trunk: 0000:01:00.0 given whole" },
 	{ RE_DNS_NET, NULL, "vmm 7| guest-std net: dns: clients to 10.9.0.54 "
 	    "(net_dns)",
 	    "vmm 7| guest-std net: dns: clients to 10.9.0.53 (the lease)" },
@@ -356,51 +343,22 @@ static const struct vmsw_re	vmsw_res[] = {
 	    "within the relay's deadline, killing it" },
 	{ RE_TRUNK_END, NULL, "swm-wl: trunk: exited 1",
 	    "swm-wl: trunk: started (pid 1) for 1 ports" },
-	{ RE_SOCKLOG, NULL, "swm-wl: trunk: started (pid 1) for 1 ports",
-	    "swm-wl: session vmsw1: net port tag 1" },
 	{ RE_A_KILLED, NULL, "swm-wl: alert #05020002.FFFFFFFF .: the net VM "
 	    "was killed (1) raised", "swm-wl: alert #05020002.FFFFFFFF .: the "
 	    "net VM was killed (1) dismissed" },
 	{ RE_A_KILL, NULL, "swm-wl: alert #05030001.FFFFFFFF .: x (2) merged",
 	    "swm-wl: alert #05030002.FFFFFFFF .: x (2) merged" },
-	{ RE_A_GONE, NULL, "swm-wl: alert #05050001.FFFFFFFF .: the uplink is "
-	    "gone (1) raised", "swm-wl: alert #05050002.FFFFFFFF .: another "
-	    "NIC (1) raised" },
-	{ RE_A_REFUSED, NULL, "swm-wl: alert #05050002.FFFFFFFF .: x (1) "
-	    "raised", "swm-wl: alert #05050001.FFFFFFFF .: x (1) raised" },
-	{ RE_CARRIER_F, "swmu4242a", "swm-wl: monitor: uplink swmu4242a "
-	    "carrier up (0 changes)", "swm-wl: monitor: uplink swmu4242b "
-	    "carrier up (0 changes)" },
-	{ RE_CDOWN_F, "swmu4242a", "swm-wl: monitor: uplink swmu4242a carrier "
-	    "down (1 changes)", "swm-wl: monitor: uplink swmu4242a carrier up "
-	    "(2 changes)" },
-	{ RE_CUP_F, "swmu4242a", "swm-wl: monitor: uplink swmu4242a carrier up "
-	    "(2 changes)", "swm-wl: monitor: uplink swmu4242a carrier down "
-	    "(1 changes)" },
 	{ RE_UP_AGAIN, NULL, "vmm 7| guest-std net: uplink carrier up again "
 	    "(1, count 2)",
 	    "vmm 7| guest-std net: uplink carrier up" },
 	{ RE_HOLDS, NULL, "vmm 7| scrotwmd: net: dhcp: eth1: the lease holds",
 	    "vmm 7| scrotwmd: net: dhcp: eth1: the lease holds not" },
-	{ RE_GONE_F, "swmu4242a", "swm-wl: monitor: uplink swmu4242a is gone; "
-	    "the net VM keeps its lease, with no carrier", "swm-wl: monitor: "
-	    "uplink swmu4242a is not there; not taken" },
-	{ RE_TAKEN_F, "swmu4242a", "swm-wl: monitor: uplink swmu4242a taken "
-	    "again, as swmu4242c", "swm-wl: monitor: uplink swmu4242a back as "
-	    "swmu4242c, not taken: renamed" },
-	{ RE_OTHER_F, "swmu4242a", "swm-wl: monitor: uplink swmu4242a: another "
-	    "NIC holds its name (swmu4242a, 52:54:00:3a:00:02); not taken",
-	    "swm-wl: monitor: uplink swmu4242a: another NIC holds its name "
-	    "(swmu4242a, 52:54:00:3a:00:01); not taken" },
 	{ RE_PROBE_F, "vmsw1", "vmm 7| [compositor vmsw1] swmprobe nat=R "
 	    "gw=T124 x=T124 wh=T124 lan=T124",
 	    "vmm 7| [compositor vmsw2] swmprobe nat=R" },
 	{ RE_PROBE2_F, "vmsw2", "vmm 7| [compositor vmsw2] swmprob2 nat=R "
 	    "gw=T124 x=T124",
 	    "vmm 7| [compositor vmsw2] swmprobe nat=R" },
-	{ RE_PROBE3_F, "vmsw1", "vmm 7| [compositor vmsw1] swmprob3 nat=R",
-	    "vmm 7| [compositor vmsw1] swmprobe nat=R" },
-	{ RE_F_NAT3, NULL, "swmprob3 nat=R", "swmprob3 nat=RR" },
 	{ RE_RTT_F, "vmsw1", "vmm 7| [compositor vmsw1] swmrtt 90 120 400 900",
 	    "vmm 7| [compositor vmsw1] swmrtt " },
 	{ RE_BULK_F, "vmsw1", "vmm 7| [compositor vmsw1] swmbulk 8388608",

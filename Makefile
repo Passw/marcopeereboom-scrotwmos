@@ -879,10 +879,6 @@ check-vm-dmabuf: libcompat vmm
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-vm-dmabuf \
 	    ROOTFS=$(ROOTFS) MUSLROOT="$(MUSLROOT)"
 
-check-vm-switch: scrotwmd libcompat libsession musl-dom0
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-vm-switch \
-	    ROOTFS=$(ROOTFS) MUSLROOT="$(MUSLROOT)"
-
 # F10's sleep and the switch's resume under QEMU, on a kept disk: make
 # it with `make check-appliance` or `sh scripts/appliance/run-install-proof.sh`,
 # with KEEP_DISK=1 DISK=<path>, then `make check-sleep-resume IMG=<path>`.
@@ -923,7 +919,8 @@ NEST = $(KOUT)/nested
 NEST_IMAGE = arch/x86/boot/bzImage
 NEST_L1 = $(NEST)/l1/$(NEST_IMAGE)
 NEST_BASE = kernel/config.base.x86_64
-NEST_L1_FRAGS = kernel/host.fragment kernel/host.fragment.x86_64
+NEST_L1_FRAGS = kernel/host.fragment kernel/host.fragment.x86_64 \
+    regress/nested-l1-diag.fragment
 NEST_L2_FRAGS = kernel/guest-std.fragment
 # nest_config <obj> <check overlay or none> <initramfs list or none>
 # <fragments>
@@ -970,6 +967,18 @@ nest-l2: $(NEST)/l2/.config $(NEST)/l2.list
 check-handoff: $(NEST_L1) nest-l2 vmm libsession libkeys libcompat
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) nested-handoff
 	sh regress/test_handoff_boot.sh $(NEST) $(KOUT)/handoff-check $(BUILDDIR)
+
+# The switch end to end (doc/testing.md) in nested qemu: the net VM takes
+# its uplink whole from the box the dom0 holds as PID 1, so the suite runs
+# in L1 (regress/test_vm_switch_boot.sh), on check-handoff's L1 kernel.
+# The dom0 a TEST release's (RELEASE_KEY=test, as make media): its
+# GPU_TEST_NIC row gives L1's e1000e whole.  Needs nested KVM: not in
+# check-all.
+check-vm-switch: $(NEST_L1)
+	$(MAKE) RELEASE_KEY=test scrotwmd libcompat libsession musl-dom0
+	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-vm-switch \
+	    ROOTFS=$(ROOTFS) MUSLROOT="$(MUSLROOT)" \
+	    L1KERNEL=$(abspath $(NEST_L1))
 
 # gpu.c's Intel ids against the pinned kernel's macros (pciids.h): the
 # kernel's source only, no kernel build.

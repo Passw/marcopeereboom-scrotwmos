@@ -1,0 +1,5 @@
+# The nested L1 kernel's own (check-handoff, check-vm-switch), merged
+# over the host's config: check-vm-switch reads who holds each unix
+# socket (e2e_unix_peer), by sock_diag's unix family, which the dom0's
+# kernel leaves out.  L1 is a test machine: never the dom0's config.
+CONFIG_UNIX_DIAG=y

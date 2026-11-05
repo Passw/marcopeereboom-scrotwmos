@@ -485,6 +485,29 @@ e2e_ppid(pid_t pid)
 	return ((pid_t)strtol(v, NULL, 10));
 }
 
+pid_t
+e2e_ns_pid(pid_t nspid)
+{
+	struct dirent	*de;
+	DIR		*d;
+	char		 v[128], *p, *e;
+	pid_t		 pid, found = 0;
+
+	if (nspid <= 0 || (d = opendir("/proc")) == NULL)
+		return (0);
+	while (found == 0 && (de = readdir(d)) != NULL) {
+		pid = (pid_t)strtol(de->d_name, &e, 10);
+		if (pid <= 0 || *e != '\0' ||
+		    status_field(pid, "NSpid", v, sizeof(v)) == -1)
+			continue;
+		(void)strtol(v, &p, 10);
+		if ((pid_t)strtol(p, &e, 10) == nspid && e != p)
+			found = pid;
+	}
+	(void)closedir(d);
+	return (found);
+}
+
 int
 e2e_comm(pid_t pid, char *buf, size_t len)
 {
@@ -682,39 +705,72 @@ cmp_pid(const void *a, const void *b)
 }
 
 /*
- * Each socket inode in one fd directory, to fn.  -1 when the directory
- * is refused; a directory gone (the task ended) is empty.
+ * Each descriptor of the task whose /proc directory is task, by its
+ * number, to fn, which says 0 on, 1 found, or -1 refused: 1 when it
+ * found, 0, or -1 when the table or a descriptor is refused.  A task
+ * gone, or a descriptor closed, during the walk is not refused.
  */
 static int
-fd_walk(const char *dir, int (*fn)(void *, unsigned long), void *arg)
+fd_walk(const char *task, int (*fn)(void *, const char *, const char *),
+    void *arg)
 {
-	char		 path[1024], link[128];
+	char		 dir[1024];
 	struct dirent	*d;
 	DIR		*dp;
-	ssize_t		 n;
-	unsigned long	 ino;
 	int		 rv = 0;
 
+	(void)snprintf(dir, sizeof(dir), "%s/fd", task);
 	if ((dp = opendir(dir)) == NULL)
 		return (errno == ENOENT || errno == ESRCH ? 0 : -1);
-	while ((d = readdir(dp)) != NULL) {
-		if (d->d_name[0] == '.')
-			continue;
-		(void)snprintf(path, sizeof(path), "%s/%s", dir, d->d_name);
-		if ((n = readlink(path, link, sizeof(link) - 1)) <= 0) {
-			if (errno == ENOENT || errno == ESRCH)
-				continue;
-			rv = -1;
-			break;
-		}
-		link[n] = '\0';
-		if ((ino = sock_ino(link)) != 0 && fn(arg, ino) != 0) {
-			rv = -1;
-			break;
-		}
-	}
+	while (rv == 0 && (d = readdir(dp)) != NULL)
+		if (d->d_name[0] != '.')
+			rv = fn(arg, task, d->d_name);
 	(void)closedir(dp);
 	return (rv);
+}
+
+/*
+ * The socket inode behind a task's descriptor fd into *ino, 0 for none:
+ * 0, or -1 refused (closed during the walk is none).
+ */
+static int
+fd_sock(const char *task, const char *fd, unsigned long *ino)
+{
+	char	path[1100], link[128];
+	ssize_t	n;
+
+	*ino = 0;
+	(void)snprintf(path, sizeof(path), "%s/fd/%s", task, fd);
+	if ((n = readlink(path, link, sizeof(link) - 1)) <= 0)
+		return (errno == ENOENT || errno == ESRCH ? 0 : -1);
+	link[n] = '\0';
+	*ino = sock_ino(link);
+	return (0);
+}
+
+/*
+ * Whether a task's descriptor fd's fdinfo has the line want: 1, 0, or
+ * -1 refused (closed during the walk is not).  The file is never
+ * reached: fdinfo is the kernel's word on the descriptor.
+ */
+static int
+fd_info(const char *task, const char *fd, const char *want)
+{
+	char	 path[1100], line[512];
+	FILE	*f;
+	int	 hit = 0;
+
+	(void)snprintf(path, sizeof(path), "%s/fdinfo/%s", task, fd);
+	if ((f = fopen(path, "re")) == NULL)
+		return (errno == ENOENT || errno == ESRCH ? 0 : -1);
+	while (!hit && fgets(line, sizeof(line), f) != NULL) {
+		line[strcspn(line, "\n")] = '\0';
+		hit = strcmp(line, want) == 0;
+	}
+	if (ferror(f))
+		hit = -1;
+	(void)fclose(f);
+	return (hit);
 }
 
 struct inos {
@@ -723,10 +779,15 @@ struct inos {
 };
 
 static int
-inos_add(void *arg, unsigned long ino)
+inos_add(void *arg, const char *task, const char *fd)
 {
 	struct inos	*s = arg;
+	unsigned long	 ino;
 
+	if (fd_sock(task, fd, &ino) != 0)
+		return (-1);
+	if (ino == 0)
+		return (0);
 	if (s->n == s->max) {
 		errno = EOVERFLOW;
 		return (-1);
@@ -739,10 +800,10 @@ int
 e2e_sockets(pid_t pid, unsigned long *v, int max)
 {
 	struct inos	s = { v, 0, max };
-	char		dir[64];
+	char		task[64];
 
-	(void)snprintf(dir, sizeof(dir), "/proc/%d/fd", (int)pid);
-	if (fd_walk(dir, inos_add, &s) == -1)
+	(void)snprintf(task, sizeof(task), "/proc/%d", (int)pid);
+	if (fd_walk(task, inos_add, &s) == -1)
 		return (-1);
 	qsort(v, (size_t)s.n, sizeof(v[0]), cmp_ul);
 	return (s.n);
@@ -760,33 +821,37 @@ numeric(const char *s)
 	return (1);
 }
 
+/* What a holder holds: a socket inode, or else an fdinfo line. */
 struct hold {
-	unsigned long	ino;
-	int		hit;
+	unsigned long	 ino;
+	const char	*line;
 };
 
 static int
-hold_fn(void *arg, unsigned long ino)
+hold_fn(void *arg, const char *task, const char *fd)
 {
-	struct hold	*h = arg;
+	const struct hold	*h = arg;
+	unsigned long		 ino;
 
-	if (ino == h->ino)
-		h->hit = 1;
-	return (0);
+	if (h->line != NULL)
+		return (fd_info(task, fd, h->line));
+	if (fd_sock(task, fd, &ino) != 0)
+		return (-1);
+	return (ino == h->ino);
 }
 
 /*
- * Every task's table, not the leader's alone: a thread that unshared
- * its files holds its own.
+ * The pids one of whose tasks holds h, sorted, once each: every task's
+ * table, not the leader's alone, as a thread that unshared its files
+ * holds its own.  The count, or -1 (refused, or more than max).
  */
-int
-e2e_holders(unsigned long ino, pid_t *out, int max)
+static int
+holders(struct hold *h, pid_t *out, int max)
 {
-	char		 dir[600];
+	char		 dir[300], task[600];
 	struct dirent	*d, *t;
 	DIR		*pp, *tp;
-	struct hold	 h;
-	int		 n = 0, bad = 0;
+	int		 n = 0, hit, bad = 0;
 
 	if ((pp = opendir("/proc")) == NULL)
 		return (-1);
@@ -800,20 +865,17 @@ e2e_holders(unsigned long ino, pid_t *out, int max)
 			bad = 1;
 			break;
 		}
-		h.ino = ino;
-		h.hit = 0;
-		while (!h.hit && (t = readdir(tp)) != NULL) {
+		hit = 0;
+		while (hit == 0 && (t = readdir(tp)) != NULL) {
 			if (!numeric(t->d_name))
 				continue;
-			(void)snprintf(dir, sizeof(dir), "/proc/%s/task/%s/fd",
-			    d->d_name, t->d_name);
-			if (fd_walk(dir, hold_fn, &h) == -1) {
-				bad = 1;
-				break;
-			}
+			(void)snprintf(task, sizeof(task), "%s/%s", dir,
+			    t->d_name);
+			hit = fd_walk(task, hold_fn, h);
 		}
+		bad = hit == -1;
 		(void)closedir(tp);
-		if (!bad && h.hit) {
+		if (hit == 1) {
 			if (n == max) {
 				errno = EOVERFLOW;
 				bad = 1;
@@ -827,6 +889,41 @@ e2e_holders(unsigned long ino, pid_t *out, int max)
 		return (-1);
 	qsort(out, (size_t)n, sizeof(out[0]), cmp_pid);
 	return (n);
+}
+
+int
+e2e_holders(unsigned long ino, pid_t *out, int max)
+{
+	struct hold	h = { ino, NULL };
+
+	return (holders(&h, out, max));
+}
+
+int
+e2e_vfio_holders(const char *bdf, pid_t *out, int max)
+{
+	char		line[PATH_MAX + 32], dev[PATH_MAX];
+	struct hold	h = { 0, line };
+
+	(void)snprintf(line, sizeof(line), "/sys/bus/pci/devices/%s", bdf);
+	if (realpath(line, dev) == NULL)
+		return (-1);
+	(void)snprintf(line, sizeof(line), "vfio-device-syspath: %s", dev);
+	return (holders(&h, out, max));
+}
+
+int
+e2e_ino_holders(const char *path, pid_t *out, int max)
+{
+	char		line[64];
+	struct stat	st;
+	struct hold	h = { 0, line };
+
+	if (stat(path, &st) != 0)
+		return (-1);
+	(void)snprintf(line, sizeof(line), "ino:\t%llu",
+	    (unsigned long long)st.st_ino);
+	return (holders(&h, out, max));
 }
 
 int
@@ -1219,7 +1316,8 @@ e2e_spawn(const struct e2e_child *c, int *pfd)
 		*pfd = -1;
 	if (pipe2(ep, O_CLOEXEC) != 0)
 		return (-1);
-	if ((pid = fork()) == -1) {
+	if ((pid = c->init ? (pid_t)syscall(SYS_clone, CLONE_NEWPID |
+	    CLONE_NEWNS | SIGCHLD, 0, NULL, NULL, 0) : fork()) == -1) {
 		err = errno;
 		(void)close(ep[0]);
 		(void)close(ep[1]);
@@ -1228,6 +1326,9 @@ e2e_spawn(const struct e2e_child *c, int *pfd)
 	}
 	if (pid == 0) {
 		(void)close(ep[0]);
+		if (c->init && mount(NULL, "/", NULL, MS_REC | MS_PRIVATE,
+		    NULL) != 0)
+			goto fail;
 		if (c->netns >= 0 && setns(c->netns, CLONE_NEWNET) != 0)
 			goto fail;
 		if ((nul = open("/dev/null", O_RDWR | O_CLOEXEC)) == -1 ||
@@ -1257,7 +1358,7 @@ e2e_spawn(const struct e2e_child *c, int *pfd)
 		(void)sigprocmask(SIG_SETMASK, &none, NULL);
 		/* Last, as a change of creds clears it. */
 		if (prctl(PR_SET_PDEATHSIG, SIGTERM, 0, 0, 0) != 0 ||
-		    getppid() != parent)
+		    getppid() != (c->init ? 0 : parent))
 			goto fail;
 		(void)execve(c->argv[0], c->argv, c->envp ? c->envp : empty);
 fail:
@@ -1416,16 +1517,27 @@ e2e_ns_new(void)
 	return (fd);
 }
 
+/* An rtnetlink socket, five seconds a read: its fd, or -1. */
+static int
+rtnl_open(void)
+{
+	struct timeval	tv = { 5, 0 };
+	int		fd;
+
+	if ((fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
+	    NETLINK_ROUTE)) != -1)
+		(void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv,
+		    sizeof(tv));
+	return (fd);
+}
+
 int
 e2e_rtnl(struct nlbuf *b)
 {
-	struct timeval	tv = { 5, 0 };
-	int		fd, rv, err;
+	int	fd, rv, err;
 
-	if ((fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
-	    NETLINK_ROUTE)) == -1)
+	if ((fd = rtnl_open()) == -1)
 		return (-1);
-	(void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 	rv = nl_talk(fd, b, 1);
 	err = errno;
 	(void)close(fd);
@@ -1466,6 +1578,20 @@ e2e_veth(const char *name, const uint8_t *mac, const char *peer, int peer_ns)
 	nl_msg_end(b);
 	rv = e2e_rtnl(b);
 	free(b);
+	return (rv);
+}
+
+int
+e2e_link_move(const char *name, const char *newname, int ns)
+{
+	int	fd, idx, rv, err;
+
+	if ((idx = (int)if_nametoindex(name)) == 0 || (fd = rtnl_open()) == -1)
+		return (-1);
+	rv = nl_link_move(fd, idx, ns, newname);
+	err = errno;
+	(void)close(fd);
+	errno = err;
 	return (rv);
 }
 

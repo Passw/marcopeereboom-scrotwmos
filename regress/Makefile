@@ -524,6 +524,9 @@ $(NB):
 $(NB)/l2_idle: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ l2_idle.c
 $(NB)/l2_idle: l2_idle.c FORCE | $(NB)
 	$(call if_changed,cc)
+$(NB)/vmsw_l1: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ vmsw_l1.c
+$(NB)/vmsw_l1: vmsw_l1.c FORCE | $(NB)
+	$(call if_changed,cc)
 $(NB)/handoff_drive: private cmd_cc = $(CC) $(CFLAGS) -DGPU_TEST_ROWS -DSWM_TEST_BUILD $(LDFLAGS) \
 	    -static -o $@ handoff_drive.c ../lib/libsession/gpu.c \
 	    $(NESTED_LIBS)
@@ -651,7 +654,7 @@ $(B)/bulk_serve: bulk_serve.c FORCE | $(B)
 $(B)/test_template_end: $(RO)/e2e.o $(LIBSESSION) $(LIBCOMPAT)
 
 # The switch, live, end to end (5b-5d, 3a-3d, stage 4), as root.
-$(B)/test_vm_switch: $(RO)/e2e.o $(LIBSESSION) $(LIBCOMPAT) vmsw_re.h
+$(B)/test_vm_switch: $(RO)/e2e.o $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) vmsw_re.h
 
 $(B)/test_shm_alloc: $(LIBCOMPAT)
 
@@ -2759,12 +2762,16 @@ MUSLTREE = $(MUSL_ROOTDIR)/muslbuild/tree$(abspath $(CURDIR)/..)
 check-gfxvm-fuzz: $(B)/gfxvm_fuzz $(B)/trunk_bench
 	@FAIL_ON_SKIP=1 sh test_gfxvm_fuzz.sh $(MUSL_ROOTDIR) \
 	    $(MUSLTREE)/bin/vmm-gfx $(MUSLTREE)/bin/vmm-gfx/vmm-gfx
-check-vm-switch: $(B)/runbox $(BUILDDIR)/bin/scrotwmd/scrotwmd $(B)/dhcp_serve \
-    $(B)/dns_serve $(B)/bulk_serve $(B)/ntp_serve $(B)/vm_wire_test \
-    $(B)/test_vm_switch
+# In L1 (test_vm_switch_boot.sh): the net VM takes its uplink whole from
+# the box the dom0 holds as PID 1.  L1KERNEL: the top Makefile's nested
+# L1 kernel, check-handoff's.
+check-vm-switch: $(BUILDDIR)/bin/scrotwmd/scrotwmd $(B)/dhcp_serve \
+    $(B)/dns_serve $(B)/bulk_serve $(B)/ntp_serve $(B)/test_vm_switch \
+    $(NB)/vmsw_l1
 	@echo "=== Running VM switch port tests ==="
-	@$(BOX) env FAIL_ON_SKIP=1 ROOTFS=$(ROOTFS) $(B)/test_vm_switch \
-	    $(MUSLTREE)/bin/swm-wl/dom0/swm-wl $(MUSLTREE)/vmm/swm-vmm
+	@sh test_vm_switch_boot.sh $(L1KERNEL) $(BUILDDIR) \
+	    $(MUSLTREE)/bin/swm-wl/dom0/swm-wl $(MUSLTREE)/vmm/swm-vmm \
+	    $(ROOTFS)
 
 # The backup VM booted on its signed image, and the corners that can
 # lose or corrupt a copy (doc/design-timemachine-place.md, "Tests"):
@@ -2825,7 +2832,7 @@ check-backup-vm: $(B)/runbox $(B)/test_backup_vm $(B)/test_place_tool $(B)/test_
 
 check-vm: $(B)/runbox $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
     $(B)/dns_serve $(BUILDDIR)/bin/scrotwmd/scrotwmd \
-    $(B)/bulk_serve $(B)/ntp_serve $(B)/vm_wire_test $(B)/test_vm_switch \
+    $(B)/bulk_serve $(B)/ntp_serve $(B)/vm_wire_test \
     $(B)/test_template_end $(B)/vgpu_client $(B)/vgfx_fake \
     $(B)/vm_color_client $(B)/win_copy $(B)/pci_client $(B)/panic_client \
     vmm-pcitest $(B)/trunk_echo $(B)/trunk_bench \
@@ -2863,10 +2870,6 @@ check-vm: $(B)/runbox $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_se
 	@echo "=== Running the gfx VM's image tests ==="
 	@$(BOXU) sh test_vm_gfxvm.sh $(MUSLTREE)/bin/vmm-gfx/vmm-gfx \
 	    $(BUILDDIR)/agent/scrotwmd-swap
-	@echo ""
-	@echo "=== Running VM switch port tests ==="
-	@$(BOX) env FAIL_ON_SKIP=1 ROOTFS=$(ROOTFS) $(B)/test_vm_switch \
-	    $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/vmm/swm-vmm
 	@echo ""
 	@echo "=== Running VM browser tab tests ==="
 	@ROOTFS=$(ROOTFS) $(BOXU) sh test_vm_browser_tabs.sh $(BUILDDIR)/bin/swm-wl/swm-wl
