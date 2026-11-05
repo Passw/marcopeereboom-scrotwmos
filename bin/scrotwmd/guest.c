@@ -2083,6 +2083,48 @@ struct ntp_run {
 };
 
 /*
+ * The KVM clock's PTP device named for swm-ntp, as udev names it:
+ * SWM_NTP_PTP, a link to the ptpN whose clock_name is ptp_kvm's.  The
+ * NICs the net VM is given register clocks of their own (e1000e, igb,
+ * igc), before or after it, so no N names it.  sysfs mounted for the
+ * read alone: the net VM keeps none.  0, or -1 said.
+ */
+static int
+ptp_link(void)
+{
+	char		 dir[64 + sizeof(((struct dirent *)0)->d_name)];
+	char		 name[64];
+	struct dirent	*d;
+	DIR		*dp;
+	int		 rv = -1;
+
+	if (mount_one("sysfs", "/sys", "sysfs", MS_RDONLY | MS_NOSUID |
+	    MS_NODEV | MS_NOEXEC, NULL, 0555) != 0)
+		return (-1);
+	if ((dp = opendir("/sys/class/ptp")) != NULL) {
+		while (rv == -1 && (d = readdir(dp)) != NULL) {
+			if (strncmp(d->d_name, "ptp", 3) != 0)
+				continue;
+			(void)snprintf(dir, sizeof(dir), "/sys/class/ptp/%s",
+			    d->d_name);
+			if (sys_line(dir, "clock_name", name,
+			    sizeof(name)) != 0 ||
+			    strcmp(name, SWM_NTP_PTP_NAME) != 0)
+				continue;
+			if (symlink(d->d_name, SWM_NTP_PTP) != 0)
+				say_err(SWM_NTP_PTP, errno);
+			else
+				rv = 0;
+		}
+		(void)closedir(dp);
+	}
+	(void)umount("/sys");
+	if (rv == -1)
+		guest_say("net: no KVM PTP clock: no time records for dom0\n");
+	return (rv);
+}
+
+/*
  * swm-ntp, forked and exec'd: stdin /dev/null; stdout and stderr a pipe
  * PID 1 relays under a budget (ntp_log), as it does a compositor's, so a
  * process that parses the network does not spend the console; the time
@@ -2488,13 +2530,14 @@ net_router(const char *trunk, const char *uplink, struct dns_rules *rules)
  * as the monitor runs it in dom0 -- the engine this init exec'd again,
  * sandboxed -- IPv6 off on the uplink, each record checked and applied
  * here, never by the agent.  The clients' resolver: the operator's
- * net_dns, swm_dns= on the command line, checked again here -- a bad one is a
- * config error, not served on -- else the lease's.  The net VM's time:
- * swm-ntp on the operator's servers (net_ntp, swm_ntp=, checked
- * again here the same way), else the lease's (ntp_tick), its records to the
- * agent on the time socket, relayed as NET_TIME.  No user, no share,
- * no compositor.  PID 1 powers off when the agent ends, or when anything
- * before it fails: a trunk half set up is not served on.
+ * net_dns, swm_dns= on the command line, checked again here -- a bad one
+ * is a config error, not served on -- else the lease's.  The net VM's
+ * time: swm-ntp on the operator's servers (net_ntp, swm_ntp=,
+ * checked again here the same way), else the lease's (ntp_tick), its
+ * records to the agent on the time socket, relayed as NET_TIME, read on
+ * the KVM clock (ptp_link).  No user, no share, no compositor.  PID 1
+ * powers off when the agent ends, or when anything before it fails: a
+ * trunk half set up is not served on.
  */
 static void __attribute__((__noreturn__))
 guest_net_trunk(const char *cmdline)
@@ -2521,6 +2564,7 @@ guest_net_trunk(const char *cmdline)
 		guest_say("net: a bad swm_ntp\n");
 		guest_halt(RB_POWER_OFF);
 	}
+	(void)ptp_link();
 	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) == -1 ||
 	    socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, fl) != 0 ||
 	    socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, tm) != 0 ||

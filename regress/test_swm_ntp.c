@@ -17,7 +17,7 @@
 /*
  * test_swm_ntp -- what is ours in swm-ntp (bin/swm-ntp; 3d), no root and
  * no VM: the time socket taken (swm_ntp_init); the net VM's clock minus
- * dom0's read on /dev/ptp0, its sign; the records -- an OFFSET while
+ * dom0's read on /dev/ptp_kvm, its sign; the records -- an OFFSET while
  * ntpd says synced, one per NET_TIME_SEND, and the STEP past 128 ms alone
  * (the -s gate); parse_config's servers; adjfreq's units; the NSS
  * answers; the stubs; and pledge as seccomp, each promise set in a child
@@ -73,7 +73,7 @@ struct ntpd_conf	*conf;
 
 static int		ptp_errno;		/* 0: the triple below */
 static int64_t		ptp_dev = 1000 * S, ptp_sys = 1000 * S + 5000000;
-static int		ptp_fake = -1;		/* open's /dev/ptp0 */
+static int		ptp_fake = -1;		/* open's /dev/ptp_kvm */
 static int64_t		boot_ns = 1000 * S;
 static struct timex	adj_last;
 static long		adj_freq;		/* the kernel's, ppm << 16 */
@@ -403,7 +403,7 @@ test_ptp(void)
 
 	fail_ptp_open = 1;
 	tally_check(swm_ntp_parent() == -1 && caps_calls == n + 1,
-	    "parent: no /dev/ptp0: -1, said -- no records");
+	    "parent: no /dev/ptp_kvm: -1, said -- no records");
 	tally_check(settime(200 * S) == 0 && taken().op == 0,
 	    "parent: a step with no ptp: stepped, no STEP");
 	st = child(caps_fail);
@@ -411,7 +411,7 @@ test_ptp(void)
 	    "parent: CAP_SYS_TIME not kept alone: fatal");
 	tally_check(swm_ntp_parent() == ptp_fake && ptp_fake >= 0 &&
 	    caps_calls == n + 2,
-	    "parent: /dev/ptp0 opened; CAP_SYS_TIME alone kept");
+	    "parent: /dev/ptp_kvm opened; CAP_SYS_TIME alone kept");
 	set_after = NET_TIME_STEP_MIN + 1;
 	tally_check(settime(200 * S) == 0 && taken().op == 0,
 	    "parent: a step before the time socket is taken: sent nowhere "
@@ -458,7 +458,7 @@ test_offset(void)
 	adjtime_answer(1);
 	r = taken();
 	tally_check(r.op == BUS_NET_TIME_OFFSET && (int64_t)r.ns == 5000000,
-	    "offset: synced: one OFFSET, d read on /dev/ptp0");
+	    "offset: synced: one OFFSET, d read on /dev/ptp_kvm");
 	boot_ns += NET_TIME_SEND - 1;
 	adjtime_answer(1);
 	tally_check(taken().op == 0, "offset: 1 ns short of 34 s: none");
@@ -474,7 +474,7 @@ test_offset(void)
 	    "offset: the engine's IMSG_ADJTIME (a double), another type: none");
 	ptp_errno = ENODEV;
 	adjtime_answer(1);
-	tally_check(taken().op == 0, "offset: /dev/ptp0 fails: none, said");
+	tally_check(taken().op == 0, "offset: /dev/ptp_kvm fails: none, said");
 	ptp_errno = 0;
 }
 
@@ -558,7 +558,7 @@ test_step(void)
 	set_rv = 0;
 	ptp_errno = ENODEV;
 	tally_check(settime(200 * S) == 0 && taken().op == 0,
-	    "step: /dev/ptp0 fails after it: no STEP, said");
+	    "step: /dev/ptp_kvm fails after it: no STEP, said");
 	ptp_errno = 0;
 	ptp_fails = 2;
 	tally_check(settime(200 * S) == 0 && taken().op == BUS_NET_TIME_STEP &&

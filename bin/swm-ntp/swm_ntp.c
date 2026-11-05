@@ -31,7 +31,7 @@
  *    ntpd's own synced: while synced, an OFFSET record, no sooner than
  *    NET_TIME_SEND after the last.
  *
- * A record is the net VM's clock minus dom0's, read on /dev/ptp0, sent
+ * A record is the net VM's clock minus dom0's, read on /dev/ptp_kvm, sent
  * on the time socket as the agent relays it (struct bus_net_time); dom0
  * judges it (lib/libsession/net_time.h).  Nothing here parses what
  * comes from the network: the engine does, chrooted, as _ntp.
@@ -65,7 +65,7 @@ _Static_assert(SWM_NTP_SERVERS == NET_DHCP_NTP_MAX,
 
 static int	parent;		/* no -P: ntpd's privileged parent */
 static int	time_fd = -1;	/* the time socket, the parent's */
-static int	ptp_fd = -1;	/* /dev/ptp0, the parent's */
+static int	ptp_fd = -1;	/* /dev/ptp_kvm, the parent's */
 static int	sent;		/* an OFFSET went, at sent_ns */
 static int64_t	sent_ns;
 

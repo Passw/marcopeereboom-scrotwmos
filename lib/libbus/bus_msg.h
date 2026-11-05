@@ -234,7 +234,7 @@
 
 /*
  * The net VM's time: d, the net VM's clock
- * minus dom0's, read on its /dev/ptp0 while its ntpd is synced -- an
+ * minus dom0's, read on its /dev/ptp_kvm while its ntpd is synced -- an
  * OFFSET for dom0's PLL, or the one STEP of a boot.  The net VM's agent
  * alone sends it, at minor 3 or more; the compositor relays it to the
  * monitor, which judges it (net_time.h).  Every other session that sends

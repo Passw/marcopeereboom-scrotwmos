@@ -36,7 +36,13 @@
 #define SWM_NTP_UID	123		/* _ntp, uid and gid */
 #define SWM_NTP_EMPTY	"/var/empty"	/* _ntp's home: its chroot */
 #define SWM_NTP_TIME_FD	4		/* the time socket, from PID 1 */
-#define SWM_NTP_PTP	"/dev/ptp0"	/* ptp_kvm: dom0's clock */
+/*
+ * dom0's clock: ptp_kvm's PTP device, by the link PID 1 makes to the
+ * ptpN of that clock_name (the NICs' clocks are ptp devices too), as
+ * udev names it.
+ */
+#define SWM_NTP_PTP	"/dev/ptp_kvm"
+#define SWM_NTP_PTP_NAME	"KVM virtual PTP"
 #define SWM_NTP_NOSTEP	"SWM_NTP_NOSTEP"	/* set: no step this start */
 
 /*
@@ -57,7 +63,7 @@
 int	swm_ntp_init(int argc, char *argv[]);
 
 /*
- * The parent's last setup, from its pledge: /dev/ptp0 opened, its
+ * The parent's last setup, from its pledge: /dev/ptp_kvm opened, its
  * permitted and effective capabilities down to CAP_SYS_TIME, the time
  * zone read (no file is opened after).  The ptp descriptor, or -1 (no
  * records: said).
