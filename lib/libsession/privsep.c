@@ -383,11 +383,12 @@ monitor_nics_ok(void)
 }
 
 /*
- * dom0's clock (net_time.h): the rules' state, and swmdata's
- * directory, where the floor lives (PID 1 only, -1 none).
+ * swmdata's directory as PID 1 has it mounted (-1 none): the clock's
+ * floor, the dom0's log, the GPUs' records.  And dom0's clock (3d,
+ * net_time.h): the rules' state.
  */
+static int			monitor_swmdata_dir = -1;
 static struct net_time		monitor_time;
-static int			monitor_time_dir = -1;
 static int			monitor_time_init;	/* the box's init */
 static int			monitor_time_synced;	/* net time taken */
 static long long		monitor_time_floor_ms;	/* last written */
@@ -1355,7 +1356,7 @@ static void
 note_compositor_exit(int status)
 {
 	monitor_child_pid = -1;
-	(void)monitor_crash_mark(getpid() == 1 && monitor_time_dir != -1 ?
+	(void)monitor_crash_mark(getpid() == 1 && monitor_swmdata_dir != -1 ?
 	    MONITOR_BOOT_LOG_DIR : NULL, status, monitor_quit);
 	if (!WIFEXITED(status))
 		return;
@@ -1584,7 +1585,7 @@ kmsg_user_text(char *rec)
  * The log: PID 1's, on swmdata, the last MONITOR_BOOT_LOGS boots kept
  * and the older rotated out, so a metal box
  * with no serial console leaves its record behind.  At the loop's start,
- * with swmdata mounted (monitor_time_dir open), the boots before are
+ * with swmdata mounted (monitor_swmdata_dir open), the boots before are
  * rotated, the kernel log so far is written to boot-0.log in one sync,
  * and, O_APPEND, what each pass of the loop hears, in one sync before
  * the loop goes on:
@@ -4722,14 +4723,14 @@ monitor_gpu_dir_open(void)
 {
 	struct stat	st;
 
-	if (monitor_time_dir < 0)
+	if (monitor_swmdata_dir < 0)
 		return;
-	if (mkdirat(monitor_time_dir, SESSION_GPU_DIR, 0700) != 0 &&
+	if (mkdirat(monitor_swmdata_dir, SESSION_GPU_DIR, 0700) != 0 &&
 	    errno != EEXIST) {
 		warn("gpu: %s/%s", SESSION_SWMDATA_ROOT, SESSION_GPU_DIR);
 		return;
 	}
-	if ((monitor_gpu_dir = openat(monitor_time_dir, SESSION_GPU_DIR,
+	if ((monitor_gpu_dir = openat(monitor_swmdata_dir, SESSION_GPU_DIR,
 	    O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
 		warn("gpu: %s/%s", SESSION_SWMDATA_ROOT, SESSION_GPU_DIR);
 		return;
@@ -6691,11 +6692,11 @@ monitor_boot_ns(void)
 #define MONITOR_PID_INIT_INO	0xEFFFFFFCU
 
 /*
- * dom0's clock at boot, before any record counts.  As the box's
- * init -- PID 1 of the first PID namespace: the floor read from swmdata
- * when it is mounted by now -- plain by init, or crypt by
- * monitor_disks_open -- and none, said, when it is not (no later mount
- * comes); a clock behind that
+ * swmdata, as PID 1 (monitor_swmdata_dir): mounted by now -- plain by
+ * init, or crypt by monitor_disks_open -- or none, said (no later mount
+ * comes).  dom0's clock at boot, before any record counts.  As the
+ * box's init -- PID 1 of the first PID namespace: the floor read from
+ * swmdata; a clock behind that
  * floor, or behind NET_TIME_FLOOR_MIN, stepped up to it -- so a dead
  * RTC starts within a STEP's year -- and then sampled.  A dev run is not
  * the box's clock: it judges and logs each record, applies none, and
@@ -6714,6 +6715,16 @@ monitor_time_boot(void)
 	int				have = 0;
 
 	net_time_init(&monitor_time);
+	if (getpid() == 1 && (monitor_swmdata_dir = open(SESSION_SWMDATA_ROOT,
+	    O_RDONLY | O_DIRECTORY | O_CLOEXEC)) == -1)
+		warn("%s: none", SESSION_SWMDATA_ROOT);
+	else if (monitor_swmdata_dir != -1 &&
+	    (fstat(monitor_swmdata_dir, &st) != 0 || stat("/", &root) != 0 ||
+	    st.st_dev == root.st_dev)) {
+		warnx("%s not mounted: none", SESSION_SWMDATA_ROOT);
+		(void)close(monitor_swmdata_dir);
+		monitor_swmdata_dir = -1;
+	}
 	monitor_time_init = getpid() == 1 &&
 	    stat("/proc/self/ns/pid", &st) == 0 &&
 	    st.st_ino == MONITOR_PID_INIT_INO;
@@ -6736,15 +6747,9 @@ monitor_time_boot(void)
 		    privsep_run());
 		return;
 	}
-	if ((monitor_time_dir = open(SESSION_SWMDATA_ROOT, O_RDONLY |
-	    O_DIRECTORY | O_CLOEXEC)) == -1)
-		warn("time: %s: no floor", SESSION_SWMDATA_ROOT);
-	else if (fstat(monitor_time_dir, &st) != 0 || stat("/", &root) != 0 ||
-	    st.st_dev == root.st_dev) {
-		warnx("time: %s not mounted: no floor", SESSION_SWMDATA_ROOT);
-		(void)close(monitor_time_dir);
-		monitor_time_dir = -1;
-	} else if (net_time_floor_read(monitor_time_dir, &floor, &why) != 0)
+	if (monitor_swmdata_dir == -1)
+		warnx("time: no floor");
+	else if (net_time_floor_read(monitor_swmdata_dir, &floor, &why) != 0)
 		warnx("time: floor: %s", why);
 	else
 		have = 1;
@@ -6764,8 +6769,8 @@ monitor_time_boot(void)
 }
 
 /*
- * The floor, as PID 1 with swmdata: net_time_floor_sec's, hourly and
- * when now; none after a backward STEP.
+ * The floor, as the box's init with swmdata: net_time_floor_sec's,
+ * hourly and when now; none after a backward STEP.
  */
 static void
 monitor_time_floor(int now)
@@ -6773,7 +6778,7 @@ monitor_time_floor(int now)
 	const char	*why;
 	int64_t		sec;
 
-	if (monitor_time_dir == -1)
+	if (monitor_swmdata_dir == -1 || !monitor_time_init)
 		return;
 	if (!now && monitor_now_ms() - monitor_time_floor_ms <
 	    MONITOR_TIME_FLOOR_MS)
@@ -6781,7 +6786,7 @@ monitor_time_floor(int now)
 	monitor_time_floor_ms = monitor_now_ms();
 	if ((sec = net_time_floor_sec(&monitor_time, monitor_boot_ns())) == -1)
 		return;
-	if (net_time_floor_write(monitor_time_dir, sec, &why) != 0)
+	if (net_time_floor_write(monitor_swmdata_dir, sec, &why) != 0)
 		warnx("time: floor not written: %s", why);
 }
 
@@ -7962,7 +7967,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	 * swmdata mounted: the log, as it comes; the boot before's crash,
 	 * its alert.
 	 */
-	if (getpid() == 1 && monitor_time_dir != -1) {
+	if (getpid() == 1 && monitor_swmdata_dir != -1) {
 		(void)monitor_boot_log_open(MONITOR_BOOT_LOG_DIR, "/dev/kmsg");
 		if (monitor_crash_seen(MONITOR_BOOT_LOG_DIR)) {
 			warnx("monitor: the boot before ended in a swm-wl "
@@ -8570,9 +8575,9 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 
 	/* The clock's floor, and the dom0's log, on swmdata. */
 	monitor_time_floor(1);
-	if (monitor_time_dir != -1)
-		(void)close(monitor_time_dir);	/* else swmdata stays busy */
-	monitor_time_dir = -1;
+	if (monitor_swmdata_dir != -1)
+		(void)close(monitor_swmdata_dir); /* else swmdata busy */
+	monitor_swmdata_dir = -1;
 	if (monitor_gpu_dir != -1)
 		(void)close(monitor_gpu_dir);	/* on swmdata too */
 	monitor_gpu_dir = -1;
