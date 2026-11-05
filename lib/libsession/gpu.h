@@ -149,6 +149,8 @@ struct gpu_row {
 };
 extern const struct gpu_row	gpu_rows[];
 extern const size_t		gpu_nrows;
+/* A TEST release's: qemu's e1000e given whole (GPU_TEST_NIC); said at boot. */
+extern const int		gpu_test_nic;
 
 /* An id list copied from the kernel's macro, for check-gpu-ids. */
 struct gpu_idlist {

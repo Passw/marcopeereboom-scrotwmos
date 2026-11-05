@@ -715,8 +715,9 @@ boot_world() {
 	_net="no network: the stick's"
 	set --
 	if [ "$_ss" != rescue ]; then
-		_net="the NIC whole in the net VM, its lease, the session on the switch"
-		set -- --want "trunk: $NICADDR given whole" \
+		_net="the NIC whole in the net VM, by the TEST row it says at boot, its lease, the session on the switch"
+		set -- --want "gpu: a TEST release: qemu's e1000e is given whole" \
+		    --want "trunk: $NICADDR given whole" \
 		    --want "session $_ss: guest, on the switch: the net VM routes it" \
 		    --nogo "trunk: no NIC can go to the net VM" \
 		    --until "net: dhcp: "

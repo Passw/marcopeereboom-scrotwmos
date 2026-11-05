@@ -2898,6 +2898,9 @@ device_gpu_hold(const char *sysroot, const char *iomem, const char *cmdline)
 	t0 = monitor_now_ms();
 	dev_box_facts(sysroot, cmdline, box);
 	warnx("gpu: the fixed facts in %lld ms", monitor_now_ms() - t0);
+	if (gpu_test_nic)
+		warnx("gpu: a TEST release: qemu's e1000e is given whole to "
+		    "the net VM; never ship it");
 	fn = box->fn;
 	found = box->disp >= 0;
 	released = device_write(sysroot, "bus/pci/drivers/pci-stub/remove_id",

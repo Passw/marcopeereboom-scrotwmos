@@ -311,6 +311,9 @@ static const uint16_t	ids_ada[] = { 0x28b8 };
 #endif
 #ifdef GPU_TEST_NIC
 #pragma message "gpu: qemu's e1000e given whole -- a TEST release's, never ship"
+const int	gpu_test_nic = 1;
+#else
+const int	gpu_test_nic = 0;
 #endif
 #ifdef GPU_TEST_ROWS
 /* check-handoff's cards, a test build's alone (regress/test_handoff_boot.sh). */
