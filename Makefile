@@ -619,10 +619,12 @@ kimage_inputs = for s in $(call kisrc,$(1)); do if [ -d $$s ]; then \
 	find $$s -printf '%p %s %m %U %G %T@ %l\n' | LC_ALL=C sort; else \
 	cat $$s; awk '$$1 == "file" { print $$3 }' $$s | \
 	xargs -r stat -c '%n %s %a %u %g %Y'; fi; done
-# zstd on every core: the same bytes as on one (its frames do not depend
-# on the thread count), and the installer's 600 MB initramfs in 37 s,
-# not 200.  On kbuild's command line: its Makefile sets ZSTD itself.
-KBUILD_ARGS = ZSTD='zstd -T0'
+# zstd -9 on every core, for the initramfs and the image
+# (kernel/patches/0014): the installer's 632 MB initramfs in 2.8 s where
+# -19 took 40, 4% larger, as fast to unpack; the same bytes whatever the
+# number of threads.  On kbuild's command line: its Makefile sets ZSTD
+# itself.
+KBUILD_ARGS = ZSTD='zstd -9 -T0'
 KBUILD_ENV = KBUILD_BUILD_TIMESTAMP='Thu, 1 Jan 1970 00:00:00 +0000' \
 	KBUILD_BUILD_USER=swm KBUILD_BUILD_HOST=scrotwmos KBUILD_BUILD_VERSION=1
 $(KOBJ)/%/arch/$(KARCH)/boot/$(KIMAGE): $(KOBJ)/%/.config kernel-image

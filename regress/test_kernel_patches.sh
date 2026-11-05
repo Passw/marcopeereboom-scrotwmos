@@ -38,7 +38,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export LC_ALL=C
 . "$ROOT/regress/tally.sh"
 BUILDDIR=${1:-$ROOT/build}
-PLAN=41
+PLAN=43
 
 # The patches, by name: what each keeps dom0's frame from.
 PURGE=0001-i915-no-purge-of-a-shared-object.patch
@@ -71,8 +71,11 @@ ITS_ROX=0012-x86-ITS-thunk-pages-read-only-with-no-modules.patch
 # What it gives a guest with a whole GPU: the card alive after a host's
 # suspend-to-idle, where D3 kills its firmware (doc/design-gpu-handoff.md).
 VFIO_S2IDLE=0013-vfio-pci-a-held-device-stays-in-D0-through-suspend-to-idle.patch
+# What it gives the build: zstd at the level the build asks, not kbuild's
+# -19 and -22, which cost minutes for a large initramfs.
+ZSTD_LEVEL=0014-kbuild-zstd-at-the-level-ZSTD-says.patch
 NAMED="$PURGE $ASYNC $HVCLIST $PANIC $SHUTDOWN $BOOTWAIT $BLAME $PRIO_DRM
-    $PRIO_I915 $PRIO_XE $NVHOOK $ITS_ROX $VFIO_S2IDLE"
+    $PRIO_I915 $PRIO_XE $NVHOOK $ITS_ROX $VFIO_S2IDLE $ZSTD_LEVEL"
 
 # The BLAME patch's other three lines, each file and the line it adds:
 # the error state's lookup, the notice ahead of mark_guilty's returns,

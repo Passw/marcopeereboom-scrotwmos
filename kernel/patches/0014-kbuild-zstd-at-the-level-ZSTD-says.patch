@@ -1,0 +1,32 @@
+kbuild: zstd at the level ZSTD says
+
+kbuild compresses an initramfs with zstd -19 and a kernel image with
+zstd -22 --ultra, the levels fixed in the commands.  On the tree's
+installer, a 632 MB initramfs in a 429 MB image, that is 40 s and 114 s
+on every core of a Rocket Lake, for every change in what it holds.  At
+-9 it is 2.8 s and 1.2 s: the initramfs 4% larger (337 MB, not 324),
+the image 4% (370 MB, not 357), and both unpack as fast.  Above -9 each
+level costs seconds for under 1%.  The level is ZSTD's, and the build
+passes ZSTD='zstd -9 -T0'.  Not for upstream.
+
+Check: scripts/Makefile.lib       cmd_zstd = cat $(real-prereqs) | $(ZSTD) > $@
+
+--- a/scripts/Makefile.lib
++++ b/scripts/Makefile.lib
+@@ -476,13 +476,13 @@
+ # be used because it would require zstd to allocate a 128 MB buffer.
+ 
+ quiet_cmd_zstd = ZSTD    $@
+-      cmd_zstd = cat $(real-prereqs) | $(ZSTD) -19 > $@
++      cmd_zstd = cat $(real-prereqs) | $(ZSTD) > $@
+ 
+ quiet_cmd_zstd22 = ZSTD22  $@
+-      cmd_zstd22 = cat $(real-prereqs) | $(ZSTD) -22 --ultra > $@
++      cmd_zstd22 = cat $(real-prereqs) | $(ZSTD) > $@
+ 
+ quiet_cmd_zstd22_with_size = ZSTD22  $@
+-      cmd_zstd22_with_size = { cat $(real-prereqs) | $(ZSTD) -22 --ultra; $(size_append); } > $@
++      cmd_zstd22_with_size = { cat $(real-prereqs) | $(ZSTD); $(size_append); } > $@
+ 
+ # ASM offsets
+ # ---------------------------------------------------------------------------
