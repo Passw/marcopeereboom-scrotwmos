@@ -334,12 +334,6 @@ CONFIG_DEBUG_WX=y
 # PID-1 kernel with held locks -- convert oops to panic.
 CONFIG_PANIC_ON_OOPS=y
 
-# USB Ethernet: Realtek RTL8152/8153/8156/8157 adapters (r8152), the common
-# dongle chips, such as a 0bda:8157 5G adapter, which the
-# driver claims (RTL_VER_16) and runs without its optional firmware.  It
-# gives the interface; an address is the dom0 network's business.
-CONFIG_USB_RTL8152=y
-
 # NVMe: the installer (this kernel with the live installer as its
 # initramfs) must see a machine's NVMe disk to install onto it, and the
 # dom0 installed there must see it to boot and open swmdata.  SATA/AHCI
@@ -350,18 +344,15 @@ CONFIG_BLK_DEV_NVME=y
 # behind it, invisible without it -- to the installer and to the dom0.
 CONFIG_VMD=y
 
-# No PCI NIC driver.  A PCI NIC is the net VM's, passed whole by its
-# IOMMU group, its driver in netvm.fragment (open-questions.html
-# #open-devroute); the dom0 only holds it.  ETHERNET off takes every
-# PCI driver the base has (e1000e, r8169, tg3 ...).  The installer states
-# its own (installer.fragment).  The USB adapters stay here for now:
-# the ASIX AX88179 and the CDC Ethernet and NCM classes, beside the
-# Realtek above.
+# No NIC driver.  A PCI NIC is the net VM's, passed whole by its IOMMU
+# group, its driver in netvm.fragment
+# #open-devroute); the dom0 only holds it, and has no network of its
+# own.  ETHERNET off takes every PCI driver the base has (e1000e, r8169,
+# tg3 ...); USB_NET_DRIVERS off every USB adapter's, each a parser of
+# what the device and the wire send.  The installer states its own
+# (installer.fragment).
 # CONFIG_ETHERNET is not set
-CONFIG_USB_USBNET=y
-CONFIG_USB_NET_AX88179_178A=y
-CONFIG_USB_NET_CDCETHER=y
-CONFIG_USB_NET_CDC_NCM=y
+# CONFIG_USB_NET_DRIVERS is not set
 
 # No radio.  The base's Wi-Fi core (cfg80211, mac80211) carries no card
 # driver here and no firmware, so it drives nothing; it is a parser

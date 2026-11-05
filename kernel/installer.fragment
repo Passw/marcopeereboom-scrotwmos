@@ -57,6 +57,18 @@ CONFIG_REALTEK_PHY=y
 # CONFIG_SKY2 is not set
 # CONFIG_FORCEDETH is not set
 
+# The USB adapters, for a machine whose only wired port is one: Realtek's
+# RTL8152/8153/8156/8157 (r8152; the Dell's Ubiquiti 5G adapter,
+# 0bda:8157, which the driver claims as RTL_VER_16 and runs without its
+# optional firmware), the ASIX AX88179, and the CDC Ethernet and NCM
+# classes.  The dom0 has none (host.fragment).
+CONFIG_USB_NET_DRIVERS=y
+CONFIG_USB_RTL8152=y
+CONFIG_USB_USBNET=y
+CONFIG_USB_NET_AX88179_178A=y
+CONFIG_USB_NET_CDCETHER=y
+CONFIG_USB_NET_CDC_NCM=y
+
 # The stick's radio (open-questions.html #open-devroute: one
 # kernel config for the dom0 and the stick, the radio stated where it is
 # used): the Wi-Fi core and the drivers of the cards measured on, as the
