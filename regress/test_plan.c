@@ -139,7 +139,7 @@ main(void)
 	int			 i_part, i_mkroot, i_xbps, i_grub;
 	int			 i_umount, i_user, i_fstab;
 
-	tally_plan(45);
+	tally_plan(48);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -341,10 +341,50 @@ main(void)
 		ig = find_write(&sp, "/etc/default/grub");
 		tally_check(ig >= 0 &&
 		    strstr(sp.step[ig].content, "console=ttyS0,115200") &&
-		    strstr(sp.step[ig].content, "GRUB_SERIAL_COMMAND"),
+		    strstr(sp.step[ig].content,
+		    "serial --unit=0 --speed=115200"),
 		    "serial_console adds console=ttyS0 and a GRUB serial command");
+		ig = find_cmd(&sp, "t");
+		tally_check(ig >= 0 &&
+		    strcmp(sp.step[ig].argv[2], "byol") == 0 &&
+		    strcmp(sp.step[ig].argv[9], "ttyS0,115200") == 0 &&
+		    sp.step[ig].argv[10] == NULL,
+		    "serial_console: the fill lays its getty");
 		plan_free(&sp);
 		answer_free(ans2);
+	}
+
+	/* GRUB's unit and speed are the console's; a port GRUB lacks: none. */
+	{
+		static const char *const	con[][2] = {
+			{ "ttyS1,57600n8", "serial --unit=1 --speed=57600" },
+			{ "ttyAMA0", NULL }
+		};
+		struct install_answer	*ans4;
+		struct plan		 sp;
+		char			 body[256];
+		size_t			 i;
+		int			 ig, ok;
+
+		for (i = 0; i < sizeof(con) / sizeof(con[0]); i++) {
+			(void)snprintf(body, sizeof(body), "base = byol\n"
+			    "keyboard = us\ndisk = largest\nhostname = h\n"
+			    "user = u\npassword_hash = $6$a$b\n"
+			    "timezone = UTC\nserial_console = %s\n", con[i][0]);
+			ans4 = answer_from(body);
+			ok = plan_compute(ans4, "/dev/vda", "/mnt", "t", "r",
+			    NULL, NULL, &sp) == 0 &&
+			    (ig = find_write(&sp, "/etc/default/grub")) >= 0 &&
+			    (con[i][1] != NULL ?
+			    strstr(sp.step[ig].content, con[i][1]) != NULL :
+			    strstr(sp.step[ig].content,
+			    "GRUB_SERIAL_COMMAND") == NULL);
+			tally_check(ok, con[i][1] != NULL ?
+			    "serial_console: GRUB's unit and speed, ttyS1" :
+			    "serial_console: no GRUB serial for ttyAMA0");
+			plan_free(&sp);
+			answer_free(ans4);
+		}
 	}
 
 	/* --- encrypted: LUKS the root, and the plan reflects it end to end --- */

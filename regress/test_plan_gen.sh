@@ -58,7 +58,7 @@
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 . "$ROOT/regress/tally.sh"
-PLAN=59
+PLAN=60
 
 [ -x "$SWMTOOL" ] || skip "swmtool not built (make -C installer)"
 
@@ -350,7 +350,7 @@ _clear='clear-text-9!'
 printf '%s\n' \
     byol "" "" u "$_clear" "$_clear" "" "" \
     "" "shell,go-development" \
-    yes ttyS0,115200 yes "" > "$W/byol.in"
+    yes tty2 ttyS0,115200 yes "" > "$W/byol.in"
 off_media
 wizard "$W/byol.in" "$W/byol.out" "$W/byol.plan"
 [ "$_rc" = 0 ] && grep -q "Wrote and validated" "$W/byol.out" &&
@@ -376,9 +376,14 @@ grep -qx "serial_console = ttyS0,115200" "$W/byol.plan" &&
     "$W/byol.plan" &&
     pass "byol: the advanced answers are written" ||
     fail "byol: the advanced answers are wrong"
+grep -q "'tty2' will not do: a serial port, not a VT" "$W/byol.out" &&
+    ! grep -q "tty2" "$W/byol.plan" &&
+    pass "byol: a VT for the serial console is asked again" ||
+    { show "$W/byol.out"; fail "byol: a VT was taken for the serial console"; }
 # The media installs a byol too: its keyboard asked (no image's keymap),
-# its login and sets, and the media's words (no tool, no "Install it").
-sed 1d "$W/byol.in" > "$W/mbyol.in"
+# its login and sets, and the media's words (no tool, no "Install it");
+# the VT not given, its refusal names the tool.
+sed -e 1d -e '/^tty2$/d' "$W/byol.in" > "$W/mbyol.in"
 MEDIA_BASE=byol
 on_media
 wizard "$W/mbyol.in" "$W/mbyol.out" "$W/mbyol.plan"

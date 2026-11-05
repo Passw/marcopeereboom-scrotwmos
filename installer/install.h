@@ -145,6 +145,13 @@ struct install_answer {
  */
 /* Does value pass key's check?  key is any answer key, world keys too. */
 int	answer_valid(const char *key, const char *value);
+/* serial_console split: its port, speed and GRUB unit ("" for none). */
+struct serial_console {
+	char	port[32];
+	char	speed[32];
+	char	unit[32];
+};
+int	answer_serial(const char *s, struct serial_console *c);
 /*
  * A path beside this binary, <its directory>/<rel> -- the release
  * directory is exe_near("../release") -- or, rel NULL, the binary itself.

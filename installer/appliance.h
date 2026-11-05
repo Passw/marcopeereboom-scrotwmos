@@ -451,10 +451,11 @@ const uint8_t	*appliance_kernel_key(size_t *len);
  * What C lays in a byol root, rootfd mounted at mnt (swmtool fill byol):
  * the tree under /usr/lib/scrotwmos, root's, swm-wl and scrotwmctl on
  * PATH, the compositor's config and runit service for user with
- * keyboard, the swm-wl and dhcpcd services on, VT 2's getty off.  0, or
- * -1 with the reason on stderr.
+ * keyboard, the swm-wl and dhcpcd services on, VT 2's getty off, and
+ * with serial (the answer's serial_console, or NULL) a getty on that
+ * port at its speed.  0, or -1 with the reason on stderr.
  */
 int	fill_byol_files(int rootfd, const char *mnt, const char *user,
-	    const char *keyboard, const char *tree);
+	    const char *keyboard, const char *tree, const char *serial);
 
 #endif /* SWMTOOL_APPLIANCE_H */

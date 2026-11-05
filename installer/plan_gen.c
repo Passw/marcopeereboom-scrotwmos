@@ -987,7 +987,8 @@ ask_advanced(FILE *f, int dom0, const char *fetch)
 	if (strcmp(adv, "yes") == 0) {
 		s = ask_valid("Serial console, e.g. ttyS0,115200, or Enter for "
 		    "none",
-		    NULL, "serial_console", 1, "tty<name>[,speed]");
+		    NULL, "serial_console", 1,
+		    "a serial port, not a VT: tty<name>[,speed]");
 		if (s[0] != '\0')
 			fprintf(f, "serial_console = %s\n", s);
 		free(s);

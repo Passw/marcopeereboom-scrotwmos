@@ -290,11 +290,13 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	 * the kernel and GRUB, the session essentials, the rescue set, the
 	 * answer's sets and the compositor's runtime from the repo; then in
 	 * C the scrotwmos tree, the compositor's config and service, the
-	 * network.  The user and the keyboard are words the answer checked.
+	 * network, and the serial console's getty.  The user, the keyboard
+	 * and the console are words the answer checked; with no console the
+	 * argv ends before it.
 	 */
 	step_cmd(p, "fill the root (swmtool fill byol)", NULL,
 	    tool, "fill", "byol", ans->repo, ans->packages, ans->user,
-	    ans->keyboard, tree, target, (char *)NULL);
+	    ans->keyboard, tree, target, ans->serial_console, (char *)NULL);
 
 	/* The chroot needs the kernel interfaces bound in. */
 	step_cmd(p, "bind /dev into the target", NULL,
@@ -334,16 +336,21 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	 * deterministic grub.cfg (reproducibility) and, when the answer
 	 * asks for it, a serial console -- kept alongside tty0 so real
 	 * glass still works, and mirrored to the GRUB menu for a headless
-	 * box.  Written before grub-mkconfig so it is picked up.
+	 * box when GRUB has a unit for the port (a ttyS<n>), at its speed.
+	 * Written before grub-mkconfig so it is picked up.
 	 */
 	{
-		const char	*sc = ans->serial_console;
-		char		*cons = sc != NULL ?
+		struct serial_console	 c;
+		const char		*sc = ans->serial_console;
+		int			 grub_serial = sc != NULL &&
+		    answer_serial(sc, &c) == 0 && c.unit[0] != '\0';
+		const char		*term = grub_serial ?
+		    "serial console" : "console";
+		char			*cons = sc != NULL ?
 		    xasprintf(" console=tty0 console=%s", sc) : xstrdup("");
-		const char	*term = sc != NULL ? "serial console" : "console";
-		char		*scmd = sc != NULL ? xstrdup(
-		    "GRUB_SERIAL_COMMAND=\"serial --unit=0 --speed=115200\"\n") :
-		    xstrdup("");
+		char			*scmd = grub_serial ? xasprintf(
+		    "GRUB_SERIAL_COMMAND=\"serial --unit=%s --speed=%s\"\n",
+		    c.unit, c.speed) : xstrdup("");
 		/*
 		 * When encrypting: GRUB must unlock the root to read /boot, so
 		 * enable cryptodisk (grub-install then embeds the cryptomount

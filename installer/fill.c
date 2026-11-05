@@ -33,14 +33,15 @@
  *	release's VM kernels) beside its swmtool, for the roots and the
  *	worlds rescue makes.
  *
- *   swmtool fill byol <repo> <sets> <user> <keyboard> <tree> <mnt>
+ *   swmtool fill byol <repo> <sets> <user> <keyboard> <tree> <mnt> [serial]
  *	A byol root, filled as a world root is: the Void base with its
  *	kernel and GRUB, the session essentials, the rescue set, the sets
  *	and the compositor's runtime (packages_script); in C the locales,
  *	foot's font, the scrotwmos tree (tree: the release's byol, laid
  *	out as the launcher walks it), the compositor's config and runit
  *	service for user on VT 2, dhcpcd and openntpd enabled, VT 2's
- *	getty not.
+ *	getty not, and with serial (the answer's serial_console) a getty
+ *	on that port at its speed.
  *
  *   swmtool fill home <uid> <mnt>
  *	A world home: /etc/skel copied in, all of it uid's, the top 0700.
@@ -110,7 +111,7 @@ fill_usage(void)
 	fprintf(stderr, "usage: swmtool fill root <repo> <own> <kernels> "
 	    "<session> <sets> <apps> <home|nohome> <mnt>\n"
 	    "       swmtool fill byol <repo> <sets> <user> <keyboard> <tree> "
-	    "<mnt>\n"
+	    "<mnt> [serial]\n"
 	    "       swmtool fill home <uid> <mnt>\n"
 	    "       swmtool fill share <gid> <mnt>\n"
 	    "       swmtool fill kernels <kernels> <mnt>\n");
@@ -779,9 +780,57 @@ link_in(int rootfd, const char *rel, const char *name, const char *to)
 	return (rc);
 }
 
+/*
+ * The serial console's getty: Void's generic agetty run and finish, which
+ * take the port from the service's name, in a service of ours,
+ * swm-getty-<port>, with a conf at the console's speed.  Void's own
+ * agetty-ttyS0 and its few siblings are its package's, at its
+ * agetty-serial conf's 115200.  0, or -1.
+ */
+static int
+byol_getty(int rootfd, const char *serial)
+{
+	struct serial_console	 c;
+	char			 sv[64], to[96], *conf = NULL;
+	const char		*rel;
+	int			 d, rc = -1;
+
+	if (answer_serial(serial, &c) != 0) {
+		warnx("%s: not a serial console", serial);
+		return (-1);
+	}
+	(void)snprintf(sv, sizeof(sv), "swm-getty-%s", c.port);
+	(void)snprintf(to, sizeof(to), "/etc/sv/%s", sv);
+	rel = to + 1;		/* the same path, beneath rootfd */
+	if (asprintf(&conf, "# %s -- written by swmtool install.\n"
+	    "GETTY_ARGS=\"-L\"\n"
+	    "if [ -x /sbin/agetty -o -x /bin/agetty ]; then\n"
+	    "\tGETTY_ARGS=\"${GETTY_ARGS} -8\"\n"
+	    "fi\n"
+	    "BAUD_RATE=%s\n"
+	    "TERM_NAME=vt100\n", sv, c.speed) < 0) {
+		warn("asprintf");
+		return (-1);
+	}
+	if (dirs_in(rootfd, rel) != 0 || (d = dir_in(rootfd, rel)) < 0) {
+		warn("%s in the image", rel);
+		goto out;
+	}
+	rc = fill_file_at(d, "conf", conf, strlen(conf), 0644);
+	(void)close(d);
+	if (rc != 0 ||
+	    link_in(rootfd, rel, "run", "/etc/sv/agetty-generic/run") != 0 ||
+	    link_in(rootfd, rel, "finish", "/etc/sv/agetty-generic/finish") !=
+	    0 || link_in(rootfd, "etc/runit/runsvdir/default", sv, to) != 0)
+		rc = -1;
+out:
+	free(conf);
+	return (rc);
+}
+
 int
 fill_byol_files(int rootfd, const char *mnt, const char *user,
-    const char *keyboard, const char *tree)
+    const char *keyboard, const char *tree, const char *serial)
 {
 	char	 path[PATH_MAX], to[PATH_MAX], *run = NULL;
 	size_t	 i;
@@ -832,13 +881,15 @@ fill_byol_files(int rootfd, const char *mnt, const char *user,
 	 * compositor's: its getty goes, the others stay, for the users.  Its
 	 * down file keeps it gone: runit-void's post-install links
 	 * agetty-tty1..4 again at every reconfigure, but for one that has it.
+	 * A serial console gets its getty.
 	 */
 	rc = -1;
 	if (link_in(rootfd, "etc/runit/runsvdir/default", "swm-wl",
 	    "/etc/sv/swm-wl") != 0 || link_in(rootfd,
 	    "etc/runit/runsvdir/default", "dhcpcd", "/etc/sv/dhcpcd") != 0 ||
 	    link_in(rootfd, "etc/runit/runsvdir/default", "openntpd",
-	    "/etc/sv/openntpd") != 0)
+	    "/etc/sv/openntpd") != 0 ||
+	    (serial != NULL && byol_getty(rootfd, serial) != 0))
 		goto out;
 	if (dirs_in(rootfd, "etc/sv/agetty-tty2") != 0 ||
 	    (d = dir_in(rootfd, "etc/sv/agetty-tty2")) < 0) {
@@ -868,11 +919,11 @@ out:
 static int
 fill_byol(int argc, char **argv)
 {
-	const char	*repo, *user, *keyboard, *tree, *mnt;
+	const char	*repo, *user, *keyboard, *tree, *mnt, *serial;
 	char		*sets = NULL, cache[PATH_MAX];
 	int		 rootfd, rc = 1;
 
-	if (argc != 7) {
+	if (argc != 7 && argc != 8) {
 		fill_usage();
 		return (2);
 	}
@@ -881,11 +932,14 @@ fill_byol(int argc, char **argv)
 	keyboard = argv[4];
 	tree = argv[5];
 	mnt = argv[6];
+	serial = argc == 8 ? argv[7] : NULL;
 	if (mnt[0] != '/' || tree[0] != '/' || !answer_valid("repo", repo) ||
 	    !answer_valid("packages", argv[2]) || !answer_valid("user", user) ||
-	    !answer_valid("keyboard", keyboard)) {
+	    !answer_valid("keyboard", keyboard) ||
+	    (serial != NULL && !answer_valid("serial_console", serial))) {
 		warnx("fill byol: a repo, the package sets, a login, a "
-		    "keyboard, a tree and a mount by absolute path");
+		    "keyboard, a tree and a mount by absolute path, and a "
+		    "serial console if any");
 		return (2);
 	}
 	/* The rescue set always: a byol is its own rescue. */
@@ -904,7 +958,7 @@ fill_byol(int argc, char **argv)
 	}
 	/* The locale enabled: the plan's xbps-reconfigure generates it. */
 	if (root_locale(rootfd) == 0 && root_desktop(rootfd) == 0 &&
-	    fill_byol_files(rootfd, mnt, user, keyboard, tree) == 0)
+	    fill_byol_files(rootfd, mnt, user, keyboard, tree, serial) == 0)
 		rc = 0;
 	(void)close(rootfd);
 out:

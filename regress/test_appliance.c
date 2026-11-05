@@ -1177,18 +1177,25 @@ files_in(void *arg)
 	return (rc);
 }
 
-/* fill_byol_files on dir/<root>, the tree dir/bt, user marco, keyboard de. */
+/* A byol root to fill: dir/<root>, and its serial console or NULL. */
+struct byol_fill {
+	const char	*root;
+	const char	*serial;
+};
+
+/* fill_byol_files on a byol_fill, the tree dir/bt, user marco, keyboard de. */
 static int
 byol_in(void *arg)
 {
-	char	r[512], tree[512];
-	int	fd, rc;
+	const struct byol_fill	*f = arg;
+	char			 r[512], tree[512];
+	int			 fd, rc;
 
-	at(arg, r, sizeof(r));
+	at(f->root, r, sizeof(r));
 	at("bt", tree, sizeof(tree));
 	if ((fd = open(r, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
 		return (-1);
-	rc = fill_byol_files(fd, r, "marco", "de", tree);
+	rc = fill_byol_files(fd, r, "marco", "de", tree, f->serial);
 	(void)close(fd);
 	return (rc);
 }
@@ -1228,6 +1235,20 @@ absent(const char *rel)
 
 	at(rel, p, sizeof(p));
 	return (lstat(p, &sb) != 0 && errno == ENOENT);
+}
+
+/* dir/<rel> is a link to to. */
+static int
+link_is(const char *rel, const char *to)
+{
+	char	p[600], got[600];
+	ssize_t	l;
+
+	at(rel, p, sizeof(p));
+	if ((l = readlink(p, got, sizeof(got) - 1)) < 0)
+		return (0);
+	got[l] = '\0';
+	return (strcmp(got, to) == 0);
 }
 
 /* dir/<name>, in a ring of four: a call may name several. */
@@ -7487,6 +7508,7 @@ main(int argc, char **argv)
 	struct pw	 pw;
 	struct files	 fl = { 0 };
 	char		 buf[8192], p[600], q[600], *conf;
+	struct byol_fill bf;
 	size_t		 i, n;
 	int		 ok, j;
 
@@ -9623,7 +9645,9 @@ main(int argc, char **argv)
 		at("fb/etc/runit/runsvdir/default/agetty-tty2", p, sizeof(p));
 		ok = ok && symlink("/etc/sv/agetty-tty2", p) == 0;
 		om = umask(022);
-		ok = ok && caught(byol_in, (void *)"fb", buf, sizeof(buf)) == 0;
+		bf.root = "fb";
+		bf.serial = NULL;
+		ok = ok && caught(byol_in, &bf, buf, sizeof(buf)) == 0;
 		(void)umask(om);
 		at("fb/usr/lib/scrotwmos/build/bin/swm-wl/swm-wl", p,
 		    sizeof(p));
@@ -9675,7 +9699,56 @@ main(int argc, char **argv)
 		    is("fb/etc/runit/runsvdir/default/agetty-tty1", S_IFLNK) &&
 		    absent("fb/etc/runit/runsvdir/default/agetty-tty2") &&
 		    is("fb/etc/sv/agetty-tty2/down", S_IFREG) &&
-		    absent("fb/etc/sv/agetty-tty1/down");
+		    absent("fb/etc/sv/agetty-tty1/down") &&
+		    absent("fb/etc/sv/swm-getty-ttyS0");
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM(buf);
+
+	/*
+	 * A serial console: a getty of ours on its port at its speed, Void's
+	 * generic run and finish, on in the default runsvdir; with no speed,
+	 * the kernel's 9600.
+	 */
+	TEST("byol's root: a serial console's getty, at its speed");
+	{
+		static const char *const	con[][3] = {
+		    { "fs1", "ttyS1,57600n8", "BAUD_RATE=57600\n" },
+		    { "fs2", "ttyAMA0", "BAUD_RATE=9600\n" } };
+		uint8_t		*got;
+		size_t		 glen;
+		char		 sv[64], r[128];
+		int		 pl;
+
+		ok = 1;
+		for (i = 0; ok && i < sizeof(con) / sizeof(con[0]); i++) {
+			at(con[i][0], p, sizeof(p));
+			ok = mkdir(p, 0755) == 0;
+			bf.root = con[i][0];
+			bf.serial = con[i][1];
+			ok = ok && caught(byol_in, &bf, buf, sizeof(buf)) == 0;
+			pl = (int)strcspn(con[i][1], ",");
+			(void)snprintf(sv, sizeof(sv), "/etc/sv/swm-getty-%.*s",
+			    pl, con[i][1]);
+			(void)snprintf(r, sizeof(r), "%s%s/conf", con[i][0], sv);
+			at(r, p, sizeof(p));
+			got = ok ? slurp(p, &glen) : NULL;
+			ok = got != NULL && strstr((char *)got, con[i][2]) &&
+			    strstr((char *)got, "TERM_NAME=vt100\n") &&
+			    strstr((char *)got, "GETTY_ARGS=\"-L\"\n");
+			free(got);
+			(void)snprintf(r, sizeof(r), "%s%s/run", con[i][0], sv);
+			ok = ok && link_is(r, "/etc/sv/agetty-generic/run");
+			(void)snprintf(r, sizeof(r), "%s%s/finish", con[i][0],
+			    sv);
+			ok = ok && link_is(r, "/etc/sv/agetty-generic/finish");
+			(void)snprintf(r, sizeof(r),
+			    "%s/etc/runit/runsvdir/default/swm-getty-%.*s",
+			    con[i][0], pl, con[i][1]);
+			ok = ok && link_is(r, sv);
+		}
 	}
 	if (ok)
 		PASS();
@@ -9690,8 +9763,9 @@ main(int argc, char **argv)
 	at("bout", q, sizeof(q));
 	(void)mkdir(q, 0755);
 	at("fb2/etc/sv", p, sizeof(p));
+	bf.root = "fb2";
 	ok = symlink(q, p) == 0 &&
-	    caught(byol_in, (void *)"fb2", buf, sizeof(buf)) != 0 &&
+	    caught(byol_in, &bf, buf, sizeof(buf)) != 0 &&
 	    absent("bout/swm-wl");
 	at("bout", q, sizeof(q));
 	ok = ok && rmdir(q) == 0;

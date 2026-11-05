@@ -164,13 +164,52 @@ v_repo(const char *s)
 	return (charset(s, LOWER UPPER DIGIT "/._~:?@!$&'()*+,;=%-", 256));
 }
 
-/* A serial console: a tty device with an optional speed, e.g. ttyS0,115200. */
+/*
+ * A serial console, the kernel's console= word: a serial port, not a VT
+ * (its name after tty starts with a letter: ttyS0, ttyAMA0, ttyUSB0),
+ * then optionally a comma and the speed's digits, with the kernel's
+ * parity, bits and flow after them if any (115200, 115200n8r).  With no
+ * speed it is the kernel's, 9600.  GRUB's serial unit is the n of a
+ * ttyS<n>; another port has none.
+ */
+int
+answer_serial(const char *s, struct serial_console *c)
+{
+	const char	*speed;
+	size_t		 port, n;
+
+	if (strncmp(s, "tty", 3) != 0 || s[3] == '\0' ||
+	    strchr(LOWER UPPER, s[3]) == NULL ||
+	    charset(s, LOWER UPPER DIGIT ",", sizeof(c->port)) != 0)
+		return (-1);
+	port = strcspn(s, ",");
+	speed = s[port] == ',' ? s + port + 1 : "9600";
+	if ((n = strspn(speed, DIGIT)) == 0 || speed[0] == '0')
+		return (-1);
+	memcpy(c->port, s, port);
+	c->port[port] = '\0';
+	memcpy(c->speed, speed, n);
+	c->speed[n] = '\0';
+	c->unit[0] = '\0';
+	if (strncmp(c->port, "ttyS", 4) == 0 && c->port[4] != '\0' &&
+	    strspn(c->port + 4, DIGIT) == strlen(c->port + 4))
+		(void)snprintf(c->unit, sizeof(c->unit), "%s", c->port + 4);
+	speed += n;
+	if (*speed != '\0' && strchr("noe", *speed) != NULL)
+		speed++;
+	if (*speed >= '5' && *speed <= '8')
+		speed++;
+	if (*speed == 'r')
+		speed++;
+	return (*speed == '\0' ? 0 : -1);
+}
+
 static int
 v_serial(const char *s)
 {
-	if (strncmp(s, "tty", 3) != 0)
-		return (-1);
-	return (charset(s, LOWER UPPER DIGIT ",", 32));
+	struct serial_console	c;
+
+	return (answer_serial(s, &c));
 }
 
 /* encrypt: strictly "yes" or "no". */

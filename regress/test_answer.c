@@ -341,6 +341,21 @@ test_worlds(void)
 	    streq(ans.packages, "shell,go-development,office"),
 	    "byol: package sets are taken");
 	answer_free(&ans);
+	/* serial_console: a serial port, its speed and the kernel's rest. */
+	tally_check(parses(B "serial_console = ttyS0\n") &&
+	    parses(B "serial_console = ttyS0,115200\n") &&
+	    parses(B "serial_console = ttyAMA0,9600n8r\n") &&
+	    parses(B "serial_console = ttyUSB1,57600e7\n"),
+	    "serial_console: a port, with a speed, parity, bits and flow");
+	tally_check(!parses(B "serial_console = tty1\n") &&
+	    !parses(B "serial_console = tty\n") &&
+	    !parses(B "serial_console = hvc0\n") &&
+	    !parses(B "serial_console = ttyS0,\n") &&
+	    !parses(B "serial_console = ttyS0,fast\n") &&
+	    !parses(B "serial_console = ttyS0,0115200\n") &&
+	    !parses(B "serial_console = ttyS0,115200n9\n") &&
+	    !parses(B "serial_console = ttyS0,115200,9600\n"),
+	    "serial_console: a VT, no port, no speed or a bad one refused");
 #undef B
 }
 
@@ -699,7 +714,7 @@ main(void)
 	struct install_answer	ans;
 	struct sigaction	sa;
 
-	tally_plan(123);
+	tally_plan(125);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
