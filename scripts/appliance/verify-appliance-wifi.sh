@@ -49,7 +49,9 @@
 #   env: SWM_WPASS1  the marco slot's password, [a-z0-9]
 #        SWM_WPASS2  firmware: the marcob slot's, [a-z0-9]
 #        WIFI_HOST   the card (default 0000:03:00.0, a QCA9377)
-#        WIFI_ROW    join: the network's row in F5's list, from 0
+#        WIFI_ROW    join: the network's row in F5's list, from 0; a weak
+#                    network that comes and goes moves it, and
+#                    $OUTDIR/f5-joined.ppm names the network saved
 #        WIFI_NUM    stick: the network's number in the wizard's list
 #        WIFI_PASS   join, stick: the file whose first line is the
 #                    passphrase
@@ -73,6 +75,25 @@ export LD_PRELOAD=
 die() {
 	echo "verify-appliance-wifi: $*" >&2
 	exit 1
+}
+
+# What the join's boot log measures:
+# the lease after F5's save ($2 ms), the trunk's DMA pin of its RAM, the
+# net VM's free memory as its supplicant starts, each kernel's "Run
+# /init" (the dom0's first, then each guest's on its own clock).
+measure() {
+	echo "  measured: the lease ${2:-?} ms after F5's save"
+	awk '
+	    /vfio: guest RAM mapped for DMA/ {
+		sub(/.*vfio: /, ""); print "  measured: the trunk: " $0 }
+	    /net: memory available/ {
+		sub(/.*net: /, ""); print "  measured: the net VM: " $0 }
+	    /Run \/init as init process/ {
+		n = split($0, f, "[][]"); v = f[n - 1]; gsub(/ /, "", v)
+		t = t sep v; sep = ", " }
+	    END { print "  measured: Run /init at " t \
+		" s (the dom0, then each guest)" }' \
+	    "$1"
 }
 
 [ "$(id -u)" -ne 0 ] || die "run as the user"
@@ -241,7 +262,25 @@ join)
 	[ -n "$_why" ] || grep -aq "qemu_console: typed $WIFI_PASS" \
 	    "$W/log" || _why="the passphrase was not typed"
 	[ -n "$_why" ] || grep -aqE 'net: dhcp: wifi0 [0-9.]+/[0-9]+, ' \
-	    "$W/log" || _why="no lease on the card"
+	    "$W/log" ||
+	    _why="no lease on the card (the network saved: f5-joined.ppm)"
+	# F5's save sends the choice at once, on the last scan: the lease
+	# a carrier tick, a DHCP backoff and the server's answer after it,
+	# not a scan interval (some 30 s on the QCA9377).  A lease before
+	# the save is a disk whose world has the network saved already: the
+	# leg needs one where it is new (firmware, approve, scan, join).
+	_ms=$(awk -F'[][]' '
+	    /trunk: the uplink holds a lease/ && s == "" { b = 1 }
+	    /monitor: wifi: the networks saved/ { s = $2 }
+	    s != "" && /trunk: the uplink holds a lease/ { l = $2; exit }
+	    END { if (b) print "saved"
+		else if (s != "" && l != "") printf "%d", (l - s) * 1000 }' \
+	    "$W/log")
+	[ -n "$_why" ] || [ "$_ms" != saved ] ||
+	    _why="a lease before F5's save: the network was saved already"
+	[ -n "$_why" ] || [ "${_ms:-99999}" -le 15000 ] ||
+	    _why="the lease ${_ms:-never} ms after the save, not 15000"
+	measure "$W/log" "${_ms%saved}"
 	;;
 esac
 for _s in "$OUTDIR"/f5-*.ppm; do
