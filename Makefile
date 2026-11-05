@@ -201,8 +201,8 @@ kover = $(if $(filter $(1),$(call kcfg,$(1))),,kernel/$(1).fragment)
 # the installer.
 kisrc = $(if $(filter guest-std,$(1)),$(KOUT)/initramfs.list,$(if \
 	$(filter netvm gfxvm screen backup,$(1)),$(KOUT)/initramfs-$(1).list,$(if \
-	$(filter host,$(1)),$(KOUT)/dom0root $(KOUT)/dom0.devnodes,$(INSTALLER_ROOT) \
-	$(KOUT)/installer.devnodes)))
+	$(filter host,$(1)),$(KOUT)/dom0root $(KOUT)/dom0.devnodes,$(strip \
+	$(KOUT)/installer.list $(KOUT)/installer.devnodes))))
 kiuid = $(if $(filter guest-std netvm gfxvm screen backup,$(1)),0,$(shell \
 	id -u))
 kigid = $(if $(filter guest-std netvm gfxvm screen backup,$(1)),0,$(shell \
@@ -2489,9 +2489,35 @@ $(LIVE)/.staged: $(LIVE)/.base $(SWMTOOL_STATIC) $(MEDIA_DIR)/media-key \
 	: > $(LIVE)/etc/resolv.conf
 	install -m 0644 $(MEDIA_DIR)/media-key $(LIVE)/etc/scrotwmos-media
 	touch $@
-# The installer kernel packs the staged tree.
+# The installer kernel packs the staged tree, as a list in gen_init_cpio's
+# words, not a directory: kbuild walks a directory with a sed, a stat and
+# a readlink an entry, some 40 s on the live tree's ten thousand, where
+# one find writes the list in a tenth of a second and the cpio is the
+# same bytes.  Its lines as kbuild's walk writes them: in the walk's
+# order, the owner that is the build's mapped to root
+# (CONFIG_INITRAMFS_ROOT_UID), the tree itself left out.  A name with a
+# space in it, which the list cannot hold, stops the build.  Written only
+# when it changes.
+$(KOUT)/installer.list: FORCE
+	@[ -n "$(INSTALLER_ROOT)" ] || { echo "kernel: no installer tree" \
+	    "(INSTALLER_ROOT)" >&2; exit 1; }
+	@mkdir -p $(@D)
+	@r=$$(printf '%s' '$(INSTALLER_ROOT)' | sed -e 's://*:/:g'); \
+	    find "$$r" -printf '%p %m %U %G %y %l\n' | LC_ALL=C sort | \
+	    awk -v r="$$r" -v u=$$(id -u) -v g=$$(id -g) ' \
+	    $$1 == r { next } \
+	    NF != ($$5 == "l" ? 6 : 5) || ($$5 != "d" && $$5 != "f" && \
+	    $$5 != "l") { print "kernel: " $$0 ": not a name the" \
+	    " installer list holds" > "/dev/stderr"; exit 1 } \
+	    { n = substr($$1, length(r) + 1); o = $$3 == u ? 0 : $$3; \
+	    p = $$4 == g ? 0 : $$4 } \
+	    $$5 == "d" { print "dir", n, $$2, o, p } \
+	    $$5 == "f" { print "file", n, $$1, $$2, o, p } \
+	    $$5 == "l" { print "slink", n, $$6, $$2, o, p }' > $@.tmp && \
+	    { cmp -s $@.tmp $@ && rm -f $@.tmp || mv $@.tmp $@; }
+$(KOBJ)/installer/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/installer.list
 ifeq ($(INSTALLER_ROOT),$(LIVE))
-$(KOBJ)/installer/arch/$(KARCH)/boot/$(KIMAGE): $(LIVE)/.staged
+$(KOUT)/installer.list: $(LIVE)/.staged
 endif
 
 # Its header as the release's: release/VERSION and the commit's date.
