@@ -61,10 +61,11 @@ include $(TOP)/mk/jobs.mk
 # Makefile remakes nothing unless it changes a target's command; a flag
 # changed remakes exactly the targets it is passed to.  When neither
 # changed the recipe is empty: no shell runs, and the target, untouched,
-# remakes nothing after it.
+# remakes nothing after it.  FORCE is never the default goal; a goal set
+# before this file (mk/agent.mk's) stays.
 .PHONY: FORCE
 FORCE:
-.DEFAULT_GOAL :=
+.DEFAULT_GOAL := $(filter-out FORCE,$(.DEFAULT_GOAL))
 # A variable that is a command's output (pkg-config's), run the first time
 # it is used and kept: VAR = $(call once,VAR,command).  Not at each
 # command's expansion, and not in a make that never uses it.

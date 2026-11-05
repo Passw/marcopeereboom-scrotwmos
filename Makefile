@@ -1371,7 +1371,8 @@ MESA_SHADERS_HOST = [ -s bin/swm-wl/mesa-shaders.sha256 ] && \
 	{ echo "musl-root: iris's and anv's generated shaders do not" \
 	"match bin/swm-wl/mesa-shaders.sha256, checked from the host" >&2; \
 	exit 1; }
-$(MUSL_PREFIX_DONE): $(MUSL_ROOT_DONE) mk/agent.mk bin/swm-wl/upstream \
+$(MUSL_PREFIX_DONE): $(MUSL_ROOT_DONE) mk/agent.mk mk/cc.mk mk/jobs.mk \
+    bin/swm-wl/upstream \
     $(if $(MUSL_PREFIX_GONE),musl-prefix-gone) \
     $(wildcard bin/swm-wl/*.patch) bin/swm-wl/virglrenderer.audit \
     bin/swm-wl/mesa-shaders.sha256 \
