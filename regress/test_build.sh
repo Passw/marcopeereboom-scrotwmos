@@ -586,7 +586,8 @@ else
 	fail "the agent was not made again after the AGENT_SIZE_MAX case"
 fi
 touch "$BLOB"
-if (cd "$ROOT" && make kernel GUEST_STD_MAX=1000) > "$WORK/ksize.log" 2>&1; then
+if (cd "$ROOT" && make "$OUT/.indexed-guest-std" GUEST_STD_MAX=1000) \
+    > "$WORK/ksize.log" 2>&1; then
 	fail "a guest-std blob past GUEST_STD_MAX was indexed"
 elif grep -q 'guest-std is [0-9]* bytes, more than 1000 (GUEST_STD_MAX)' \
     "$WORK/ksize.log"; then

@@ -1,43 +1,78 @@
 BUILDDIR := $(CURDIR)/build
 # The tree's C flags and every core by default (mk/cc.mk, mk/jobs.mk
-# through it); the sub-makes share the jobs.  A goal that is not a plain
-# build keeps this level serial (PARALLEL, .NOTPARALLEL below).
+# through it); the sub-makes share the jobs.  A run of more than one
+# suite keeps this level serial (.NOTPARALLEL, below).
 include $(CURDIR)/mk/cc.mk
 # Rootfs for the container/ns suites; override for a nonstandard path.
 ROOTFS ?= $(HOME)/scrotwmos-root
 
 all: libcompat libswm libbus libsession libkeys swm-x11 swm-wl swm-web scrotwmd scrotwmctl swmtool
 
-libcompat:
+# Each directory's own make, as the file it makes: the sub-make decides
+# what in its directory is out of date and writes the file only when its
+# bytes change (if_changed, mk/cc.mk), so the file is the edge the rest
+# of the build depends on, and a sub-make with nothing to do remakes
+# nothing after it.  Each name is its file.
+LIBCOMPAT_A = $(BUILDDIR)/lib/libcompat/libcompat.a
+LIBSWM_A = $(BUILDDIR)/lib/libswm/libswm.a
+LIBBUS_A = $(BUILDDIR)/lib/libbus/libbus.a
+LIBSESSION_A = $(BUILDDIR)/lib/libsession/libsession.a
+LIBKEYS_A = $(BUILDDIR)/lib/libkeys/libkeys.a
+LIBSWMHACK_SO = $(BUILDDIR)/lib/libswmhack/libswmhack.so
+X11_BIN = $(BUILDDIR)/bin/swm-x11/swm-x11
+WL_BIN = $(BUILDDIR)/bin/swm-wl/swm-wl
+WEB_BIN = $(BUILDDIR)/bin/swm-web/swm-web
+SCROTWMD_BIN = $(BUILDDIR)/bin/scrotwmd/scrotwmd
+SCROTWMCTL_BIN = $(BUILDDIR)/bin/scrotwmctl/scrotwmctl
+NTP_BIN = $(BUILDDIR)/bin/swm-ntp/swm-ntp
+BACKUP_BIN = $(BUILDDIR)/bin/swm-backup/swm-backup
+SWMTOOL_BIN = $(BUILDDIR)/installer/swmtool
+STUB_EFI = $(BUILDDIR)/swmstub/swmstub.efi
+SWMINSTALL_EFI = $(BUILDDIR)/swmstub/swminstall.efi
+VMM_BIN = $(BUILDDIR)/vmm/swm-vmm
+MKKEYS_BIN = $(BUILDDIR)/regress/mkkeys
+
+$(LIBCOMPAT_A): FORCE
 	cd lib/libcompat && $(MAKE) BUILDDIR=$(BUILDDIR)
+libcompat: $(LIBCOMPAT_A)
 
-libswm:
+$(LIBSWM_A): FORCE
 	cd lib/libswm && $(MAKE) BUILDDIR=$(BUILDDIR)
+libswm: $(LIBSWM_A)
 
-libbus:
+$(LIBBUS_A): FORCE
 	cd lib/libbus && $(MAKE) BUILDDIR=$(BUILDDIR)
+libbus: $(LIBBUS_A)
 
-libsession:
+$(LIBSESSION_A): FORCE
 	cd lib/libsession && $(MAKE) BUILDDIR=$(BUILDDIR)
+libsession: $(LIBSESSION_A)
 
-libkeys:
+$(LIBKEYS_A): FORCE
 	cd lib/libkeys && $(MAKE) BUILDDIR=$(BUILDDIR)
+libkeys: $(LIBKEYS_A)
 
-swm-x11: libswm libcompat libswmhack
+$(X11_BIN): $(LIBSWM_A) $(LIBCOMPAT_A) $(LIBSWMHACK_SO) FORCE
 	cd bin/swm-x11 && $(MAKE) BUILDDIR=$(BUILDDIR)
+swm-x11: $(X11_BIN)
 
 # spectrwm's preload library: what swm-x11 spawns opens on its workspace.
-libswmhack:
+$(LIBSWMHACK_SO): FORCE
 	cd lib/libswmhack && $(MAKE) BUILDDIR=$(BUILDDIR)
+libswmhack: $(LIBSWMHACK_SO)
 
-swm-web: libswm libcompat
+$(WEB_BIN): $(LIBSWM_A) $(LIBCOMPAT_A) FORCE
 	cd bin/swm-web && $(MAKE) BUILDDIR=$(BUILDDIR)
+swm-web: $(WEB_BIN)
 
-swm-wl: libswm libbus libsession libkeys libcompat
+$(WL_BIN): $(LIBSWM_A) $(LIBBUS_A) $(LIBSESSION_A) $(LIBKEYS_A) \
+    $(LIBCOMPAT_A) FORCE
 	cd bin/swm-wl && $(MAKE) BUILDDIR=$(BUILDDIR)
+swm-wl: $(WL_BIN)
 
-scrotwmd: libbus libcompat
+$(SCROTWMD_BIN): $(LIBBUS_A) $(LIBCOMPAT_A) FORCE
 	cd bin/scrotwmd && $(MAKE) BUILDDIR=$(BUILDDIR)
+scrotwmd: $(SCROTWMD_BIN)
 
 # The compute proof of a VM with a whole NVIDIA GPU (doc/design-gpu-
 # compute.md, decision 4): built for glibc in the glibc root, with the
@@ -46,21 +81,32 @@ gpu-probe:
 	cd bin/gpu-probe && $(MAKE) BUILDDIR=$(BUILDDIR)
 
 # The net VM's ntpd: OpenBSD's, vendored, static, for its initramfs.
-swm-ntp: libsession libcompat
+$(NTP_BIN): $(LIBSESSION_A) $(LIBCOMPAT_A) FORCE
 	cd bin/swm-ntp && $(MAKE) BUILDDIR=$(BUILDDIR)
+swm-ntp: $(NTP_BIN)
 
 # The backup VM's /init (doc/design-timemachine-place.md): static, for
 # its initramfs.
-swm-backup:
+$(BACKUP_BIN): FORCE
 	cd bin/swm-backup && $(MAKE) BUILDDIR=$(BUILDDIR)
+swm-backup: $(BACKUP_BIN)
 
-scrotwmctl: libbus libcompat
+$(SCROTWMCTL_BIN): $(LIBBUS_A) $(LIBCOMPAT_A) FORCE
 	cd bin/scrotwmctl && $(MAKE) BUILDDIR=$(BUILDDIR)
+scrotwmctl: $(SCROTWMCTL_BIN)
+
+# A build for the appliance (make media, make install-media, make
+# check-appliance) is a TEST one unless RELEASE_KEY names a key
+# directory: set here, before the stub and swmtool are given it.
+ifneq ($(filter media install-media check-appliance,$(MAKECMDGOALS)),)
+RELEASE_KEY ?= test
+endif
 
 # Host tooling: swmtool survey maps hardware to achievable isolation.
 # Self-contained (libc only), so it depends on no library here.
-swmtool: libkeys
+$(SWMTOOL_BIN): $(LIBKEYS_A) FORCE
 	cd installer && $(MAKE) BUILDDIR=$(BUILDDIR) RELEASE_KEY=$(RELEASE_KEY)
+swmtool: $(SWMTOOL_BIN)
 
 # The M6 appliance EFI boot stub: freestanding, its own build (no library
 # here, no libc), a PE32+ EFI application.
@@ -72,8 +118,14 @@ swmtool: libkeys
 # explicit RELEASE_KEY=test, which then complains at compile and warns on
 # every boot.
 RELEASE_KEY ?=
-stub:
+$(STUB_EFI) $(SWMINSTALL_EFI) &: FORCE
 	cd bin/swmstub && $(MAKE) BUILDDIR=$(BUILDDIR) RELEASE_KEY=$(RELEASE_KEY)
+stub: $(STUB_EFI) $(SWMINSTALL_EFI)
+
+# The TEST key's signer (regress/mkkeys.c): a release and media signed
+# with RELEASE_KEY=test.
+$(MKKEYS_BIN): $(LIBKEYS_A) $(LIBCOMPAT_A) FORCE
+	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) $@
 
 clean:
 	rm -rf $(BUILDDIR)
@@ -122,8 +174,8 @@ check-seat: swm-wl libsession libcompat
 
 # The musl dom0 swm-wl and swm-vmm the dom0 legs and check-vm-switch
 # run are built in their root (musl-dom0).
-check-root: libswm libbus libsession libcompat libkeys agent swm-ntp swm-wl scrotwmd
-	$(MAKE) musl-dom0
+check-root: libswm libbus libsession libcompat libkeys agent swm-ntp swm-wl \
+    scrotwmd musl-dom0
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) MUSLROOT="$(MUSLROOT)" check-root
 
 # The guest agent: scrotwmd, static, linked in the musl root against
@@ -166,8 +218,8 @@ agent: $(BUILDDIR)/agent/scrotwmd
 #
 # The kernel key is SCROTWMOS_KEYDIR's (default ~/.scrotwmos/signify),
 # made there on first use, and must match the tree's kernel/keys/
-# kernel.pub.  KERNEL_FRAGMENT names another fragment to build against
-# (test_build.sh's copy, so a suite never edits the tree's).
+# kernel.pub.  KERNEL_FRAGMENT names another guest-std fragment to
+# build against (test_build.sh's copy, so a suite never edits the tree's).
 #
 # KCACHE (default ~/.cache/scrotwmos/kernel) is every checkout's: the
 # tarballs, the source by its pin, and each flavor's build tree by what
@@ -193,7 +245,8 @@ SWM_KEYMAP_LAYOUT ?= us
 # A flavor's config flavor, fragment, per-arch fragment, overlay.
 kcfg = $(if $(filter installer,$(1)),host,$(if $(filter netvm \
 	gfxvm screen backup,$(1)),guest-std,$(1)))
-kfrag = $(or $(KERNEL_FRAGMENT),kernel/$(call kcfg,$(1)).fragment)
+kfrag = $(or $(if $(filter guest-std,$(call kcfg,$(1))),$(KERNEL_FRAGMENT)), \
+	kernel/$(call kcfg,$(1)).fragment)
 karch = $(wildcard kernel/$(call kcfg,$(1)).fragment.$(KHOSTARCH))
 kover = $(if $(filter $(1),$(call kcfg,$(1))),,kernel/$(1).fragment)
 # Its initramfs source and the uid kbuild maps it from: a cpio list for a
@@ -489,10 +542,10 @@ $(KMODDIR)/.built: $(KOBJ)/guest-std/.config $(KSRC)/Makefile | $(KOUT)/init
 	@[ -s $(KOUT)/initramfs.list ] || printf '$(KLIST)' > $(KOUT)/initramfs.list
 	@echo "kernel: building guest-std's modules: $(KMODS)"
 	@env $(KBUILD_ENV) make -C $(KSRC) O=$(KOBJ)/guest-std ARCH=$(KARCH) \
-	    $(KBUILD_ARGS) -j$$(nproc) $(KIMAGE) \
+	    $(KBUILD_ARGS) $(KIMAGE) \
 	    > $(KOBJ)/guest-std/modules.log 2>&1 && \
 	    env $(KBUILD_ENV) make -C $(KSRC) O=$(KOBJ)/guest-std ARCH=$(KARCH) \
-	    $(KBUILD_ARGS) -j$$(nproc) modules \
+	    $(KBUILD_ARGS) modules \
 	    >> $(KOBJ)/guest-std/modules.log 2>&1 || \
 	    { tail -20 $(KOBJ)/guest-std/modules.log >&2; echo "kernel:" \
 	    "guest-std's modules did not build (full log:" \
@@ -625,16 +678,19 @@ kimage_inputs = for s in $(call kisrc,$(1)); do if [ -d $$s ]; then \
 # number of threads.  On kbuild's command line: its Makefile sets ZSTD
 # itself.
 KBUILD_ARGS = ZSTD='zstd -9 -T0'
+# kbuild is a plain make, with no -j of its own: it takes its jobs from
+# this make's jobserver (MAKEFLAGS names its fifo), so the kernels built
+# at once share the cores, and make -n does not run it.
 KBUILD_ENV = KBUILD_BUILD_TIMESTAMP='Thu, 1 Jan 1970 00:00:00 +0000' \
 	KBUILD_BUILD_USER=swm KBUILD_BUILD_HOST=scrotwmos KBUILD_BUILD_VERSION=1
 $(KOBJ)/%/arch/$(KARCH)/boot/$(KIMAGE): $(KOBJ)/%/.config kernel-image
 	@h=$$({ cat $(KOBJ)/$*/.config; $(call kimage_inputs,$*); } | \
 	    sha256sum); [ -f $@ ] && \
 	    [ "$$h" = "$$(cat $(KOBJ)/$*/image.inputs 2>/dev/null)" ] || { \
-	    echo "kernel: building $* $(KVER) ($(KHOSTARCH), $$(nproc) jobs)"; \
+	    echo "kernel: building $* $(KVER) ($(KHOSTARCH))"; \
 	    rm -f $(KOBJ)/$*/image.inputs; \
 	    env $(KBUILD_ENV) make -C $(KSRC) O=$(KOBJ)/$* ARCH=$(KARCH) \
-	    $(KBUILD_ARGS) -j$$(nproc) $(KIMAGE) > $(KOBJ)/$*/build.log \
+	    $(KBUILD_ARGS) $(KIMAGE) > $(KOBJ)/$*/build.log \
 	    2>&1 || \
 	    { tail -20 $(KOBJ)/$*/build.log >&2; echo "kernel: build failed" \
 	    "(full log: $(KOBJ)/$*/build.log)" >&2; exit 1; }; \
@@ -700,9 +756,15 @@ $(KOUT)/Image-%-$(KVER).sig: $(KOUT)/Image-%-$(KVER)
 # The file a line goes in: the installer's is its own.  The byol tree on the
 # installer's media holds the index, so with the installer's line in it each
 # installer would remake the next.
+# The flavors are made at once, and every index is one file with its
+# signature beside it: a line that writes one, or verifies a flavor from
+# one (index and signature, a pair no rename replaces at once), holds
+# KOUT's index lock first, until its shell ends (kindex_lock).
 KINDEX = index
 $(KOUT)/.indexed-installer: KINDEX = installer-index
+kindex_lock = exec 9> $(KOUT)/.index.lock && flock 9
 define index_line
+	$(kindex_lock) || exit 1; \
 	sha=$$(sha256sum $(3) | cut -d' ' -f1); i=$(KOUT)/$(KINDEX); \
 	l="$(1) $(2) $$sha $(notdir $(3))"; \
 	[ -f $$i ] || : > $$i; \
@@ -750,7 +812,8 @@ $(KOUT)/.indexed-%: $(KOUT)/Image-%-$(KVER) $(KOUT)/Image-%-$(KVER).sig \
 	    "bytes, more than $(SCREEN_MAX) (SCREEN_MAX): read what is" \
 	    "new" >&2; exit 1; } ;; esac
 	$(call index_line,$*,$(KVER),$<)
-	sh scripts/kernel-verify.sh $* $(KOUT) $(KOUT)/$(KINDEX)
+	$(kindex_lock) && \
+	    sh scripts/kernel-verify.sh $* $(KOUT) $(KOUT)/$(KINDEX)
 	@echo "kernel: done -- $* $(KVER) $(KHOSTARCH)" \
 	    "($$(du -h $< | cut -f1)) signed, indexed"
 	touch $@
@@ -769,9 +832,8 @@ $(KOUT)/.indexed-%: $(KOUT)/Image-%-$(KVER) $(KOUT)/Image-%-$(KVER).sig \
 # the screen VM's, whose swm-screen draws on the display GPU
 # through native context, Intel's alone.
 KX86 = $(if $(filter x86_64,$(KHOSTARCH)),gfxvm screen)
-kernel: agent swm-ntp swm-backup $(if $(KX86),musl-gfxvm)
-	$(MAKE) $(call KDONE,guest-std) $(call KDONE,netvm) \
-	    $(call KDONE,backup) $(foreach f,$(KX86),$(call KDONE,$(f)))
+kernel: $(call KDONE,guest-std) $(call KDONE,netvm) $(call KDONE,backup) \
+    $(foreach f,$(KX86),$(call KDONE,$(f)))
 
 # The kernel targets' own properties (regress/test_build.sh), after the
 # kernels: it runs make kernel again, so make test does not.
@@ -780,30 +842,27 @@ check-build: kernel
 
 # The appliance kernel: the host flavor -- EFISTUB PE, CONFIG_MODULES=n,
 # initramfs compiled in -- that swmstub decrypts, verifies and chainloads.
-kernel-host: agent
-	$(MAKE) $(call KDONE,host)
+kernel-host: $(call KDONE,host)
 
-# The install media's kernel (make install-media, with INSTALLER_ROOT).
-kernel-installer:
-	@[ -n "$(INSTALLER_ROOT)" ] && [ -x "$(INSTALLER_ROOT)/init" ] || \
-	    { echo "kernel: no installer tree (INSTALLER_ROOT, with /init)" >&2; \
-	    exit 1; }
-	$(MAKE) $(call KDONE,installer)
+# The install media's kernel (make install-media; INSTALLER_ROOT, the
+# live tree by default).
+kernel-installer: $(call KDONE,installer)
 
-vmm:
+$(VMM_BIN): FORCE
 	cd vmm && $(MAKE) BUILDDIR=$(BUILDDIR)
+vmm: $(VMM_BIN)
 
 # The backup VM on its signed image: a place's copies over its bus
 # (regress/test_backup_vm.c).  KVM, as the build user.
-check-backup-vm: libcompat libsession libkeys vmm swm-backup swmtool
-	$(MAKE) $(call KDONE,backup)
+check-backup-vm: libcompat libsession libkeys vmm swm-backup swmtool \
+    $(call KDONE,backup)
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-backup-vm
 
 # Time travel over 92 simulated days (regress/test_months.c): some
 # six hours unpaced, so not in check-all; a test box's nightly, named in
 # doc/testing.md.
-check-months: libcompat libsession libkeys vmm swm-backup swmtool
-	$(MAKE) $(call KDONE,backup)
+check-months: libcompat libsession libkeys vmm swm-backup swmtool \
+    $(call KDONE,backup)
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-months
 
 check-vm: swm-wl scrotwmd libcompat vmm $(if $(KX86),agent-swap)
@@ -1601,8 +1660,8 @@ $(KOUT)/.indexed-nctx-mesa: $(NCTX_DONE) scripts/kernel-verify.sh \
 	    $(KOUT)/$$f || cp $(NCTX_OUT)/$$f $(KOUT)/$$f || exit 1; done
 	$(call index_line,nctx-mesa,$(NCTX_VER),$(KOUT)/$(NCTX_CPIO))
 	$(call index_line,nctx-mesa-manifest,$(NCTX_VER),$(KOUT)/$(NCTX_MAN))
-	sh scripts/kernel-verify.sh nctx-mesa $(KOUT)
-	sh scripts/kernel-verify.sh nctx-mesa-manifest $(KOUT)
+	$(kindex_lock) && sh scripts/kernel-verify.sh nctx-mesa $(KOUT) && \
+	    sh scripts/kernel-verify.sh nctx-mesa-manifest $(KOUT)
 	@echo "nctx-mesa: $(NCTX_CPIO) $$(wc -c < $(KOUT)/$(NCTX_CPIO))" \
 	    "bytes, sha256 $$(sha256sum < $(KOUT)/$(NCTX_CPIO) | cut -c1-64)"
 	@echo "nctx-mesa: $(NCTX_MAN) sha256" \
@@ -1892,9 +1951,10 @@ agent-swap: $(BUILDDIR)/agent/scrotwmd-swap
 # sees this tree read-only at /scrotwmos, the host kernel's build in it
 # (the device table, FWMAP_REQUIRE), but not the key directory: the keys
 # release.mk reads from it here are given to the make inside, which
-# keeps its own stamp of them and relinks only what changed.  Held to a
-# dom0 binary's checks (static, W^X), then copied out when its bytes
-# change.
+# keeps its own stamp of them and relinks only what changed.  The host
+# kernel is built first: its modules.builtin.modinfo is the device table.
+# Held to a dom0 binary's checks (static, W^X), then copied out when its
+# bytes change.
 include lib/libkeys/release.mk
 SWMTOOL_STATIC = $(BUILDDIR)/static/swmtool
 MUSL_SWMTOOL = $(MUSLTREE)/installer/swmtool
@@ -1905,7 +1965,8 @@ SWMTOOL_BUILD = make -C lib/libkeys BUILDDIR=$(MUSL_TBD); \
 	    RELEASE_KEY=$(RELEASE_KEY) RELEASE_PK="$(RELEASE_PK)" \
 	    INSTALLER_PK="$(INSTALLER_PK)" \
 	    RELEASE_PK_NOTREL=$(RELEASE_PK_NOTREL)
-swmtool-static: | musl-root-mirror
+$(SWMTOOL_STATIC): FORCE | musl-root-mirror \
+    $(KOBJ)/host/arch/$(KARCH)/boot/$(KIMAGE)
 	@case '$(KOBJ)' in $(CURDIR)/*) ;; *) echo "swmtool-static: the" \
 	    "root sees no $(KOBJ), not in this tree" >&2; exit 1 ;; esac
 	$(call musl_chroot,$(SWMTOOL_BUILD))
@@ -1916,6 +1977,7 @@ swmtool-static: | musl-root-mirror
 	if cmp -s $(SWMTOOL_STATIC).tmp $(SWMTOOL_STATIC); then \
 		rm -f $(SWMTOOL_STATIC).tmp; \
 	else mv $(SWMTOOL_STATIC).tmp $(SWMTOOL_STATIC); fi
+swmtool-static: $(SWMTOOL_STATIC)
 
 # The static swm-wl and swm-vmm, from the sources the host kernel holds the
 # package to: the C, the Makefiles, the protocol XML the headers are made
@@ -2356,21 +2418,7 @@ $(KOUT)/dom0root.done: $(PKG_STAMP) $(KOUT)/mkkeymap $(KOUT)/keymap-layout \
 $(KOBJ)/host/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/dom0root.done \
     $(KOUT)/dom0.devnodes
 
-# The appliance from this tree (doc/building.md): the scrotwmos package
-# (make pkg, after the kernels it carries), the signed release, then the
-# install media.  sudo -n: the media build loop-mounts.  RELEASE_KEY,
-# RELEASE_SEC and INSTALLER_SEC as make release and make install-media
-# take them; the TEST keys when RELEASE_KEY is not given.  The build
-# roots are held first, before any kernel (.WAIT): each from one mirror,
-# the glibc root from the musl root's, their CLC tools the same, each
-# refusal naming the command that mends it (CLC_SAME).  The package
-# needs both, and a stale or mixed pair failed only after the kernels.
 MEDIA_KEY = $(or $(RELEASE_KEY),test)
-media: $(CLC_SAME)
-	$(MAKE) RELEASE_KEY=$(MEDIA_KEY) all vmm swmtool kernel
-	$(MAKE) RELEASE_KEY=$(MEDIA_KEY) pkg
-	$(MAKE) RELEASE_KEY=$(MEDIA_KEY) release
-	$(MAKE) RELEASE_KEY=$(MEDIA_KEY) install-media
 
 # --- the install media -------------------------------------------------------
 #
@@ -2395,6 +2443,7 @@ RELEASE_FILES = $(REL)/swmstub.efi $(REL)/swmstub.signed $(REL)/keymap \
 	$(REL)/kernels/index.sig
 MEDIA_DIR = $(BUILDDIR)/media
 LIVE = $(MEDIA_DIR)/live
+INSTALLER_ROOT ?= $(LIVE)
 MEDIA_OUT ?= $(BUILDDIR)/install-media.img
 MEDIA_NAME = $(if $(filter test,$(MEDIA_KEY)),test,$(notdir $(abspath $(MEDIA_KEY))))
 MEDIA_PKGS = base-files glibc libxcrypt bash coreutils sed grep util-linux \
@@ -2407,22 +2456,33 @@ LIVE_TOOLS = sh setsid chvt stty sed tee dmesg udevd udevadm ip dhcpcd \
 	sfdisk blockdev blkdiscard mkfs.vfat mkfs.xfs cryptsetup xbps-install \
 	xbps-reconfigure chroot vim scp ssh strings readelf less lspci mandoc
 
-install-media: libkeys
-	@[ "$(MEDIA_KEY)" = test ] || { [ -s "$(MEDIA_KEY)/installer.pub" ] && \
-	    [ -s "$(INSTALLER_SEC)" ]; } || { echo "install-media:" \
-	    "RELEASE_KEY=$(MEDIA_KEY): its installer.pub, and INSTALLER_SEC" >&2; \
-	    exit 1; }
-	@[ "$(MEDIA_KEY)" = test ] || [ "$(MEDIA_NAME)" != test ] || \
-	    { echo "install-media: RELEASE_KEY=$(MEDIA_KEY): a key directory" \
-	    "named test" >&2; exit 1; }
-	$(MAKE) RELEASE_KEY=$(MEDIA_KEY) stub
-ifeq ($(MEDIA_KEY),test)
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) $(BUILDDIR)/regress/mkkeys
+# The appliance from this tree (doc/building.md), one graph: the install
+# media, from the live tree, the release and swmtool it stages; the
+# release from the scrotwmos package, the kernels and the worlds' repo;
+# the package from the static dom0 binaries.  sudo -n: the media build
+# loop-mounts.  RELEASE_KEY, RELEASE_SEC and INSTALLER_SEC as make release
+# takes them; the TEST keys when RELEASE_KEY is not given.  The build
+# roots are held first, before anything is built (.WAIT): each from one
+# mirror, the glibc root from the musl root's, their CLC tools the same,
+# each refusal naming the command that mends it (CLC_SAME).  The package
+# needs both, and a stale or mixed pair failed only after the kernels.
+media: $(CLC_SAME) .WAIT $(MEDIA_OUT).sha256
+install-media media-files: $(MEDIA_OUT).sha256
+# A key directory's media: its installer key, the secret half to sign
+# with, and a directory not named test.  Refused before anything builds.
+ifneq ($(filter media install-media check-appliance,$(MAKECMDGOALS)),)
+ifneq ($(MEDIA_KEY),test)
+ifeq ($(wildcard $(MEDIA_KEY)/installer.pub),)
+$(error install-media: RELEASE_KEY=$(MEDIA_KEY): no installer.pub)
 endif
-	$(MAKE) RELEASE_KEY=$(MEDIA_KEY) swmtool-static
-	$(MAKE) RELEASE_KEY=$(MEDIA_KEY) INSTALLER_ROOT=$(LIVE) media-files
-
-media-files: $(MEDIA_OUT).sha256
+ifeq ($(wildcard $(INSTALLER_SEC)),)
+$(error install-media: RELEASE_KEY=$(MEDIA_KEY): INSTALLER_SEC, its secret)
+endif
+ifeq ($(MEDIA_NAME),test)
+$(error install-media: RELEASE_KEY=$(MEDIA_KEY): a key directory named test)
+endif
+endif
+endif
 
 $(MEDIA_DIR)/live-pkgs: media-stamps
 	@mkdir -p $(@D)
@@ -2500,8 +2560,9 @@ $(LIVE)/.staged: $(LIVE)/.base $(SWMTOOL_STATIC) $(MEDIA_DIR)/media-key \
 # space in it, which the list cannot hold, stops the build.  Written only
 # when it changes.
 $(KOUT)/installer.list: FORCE
-	@[ -n "$(INSTALLER_ROOT)" ] || { echo "kernel: no installer tree" \
-	    "(INSTALLER_ROOT)" >&2; exit 1; }
+	@[ -n "$(INSTALLER_ROOT)" ] && [ -x "$(INSTALLER_ROOT)/init" ] || \
+	    { echo "kernel: no installer tree (INSTALLER_ROOT, with" \
+	    "/init)" >&2; exit 1; }
 	@mkdir -p $(@D)
 	@r=$$(printf '%s' '$(INSTALLER_ROOT)' | sed -e 's://*:/:g'); \
 	    find "$$r" -printf '%p %m %U %G %y %l\n' | LC_ALL=C sort | \
@@ -2527,7 +2588,8 @@ $(MEDIA_DIR)/media-sign: media-stamps
 	@v="$$(cat release/VERSION) $$(git log -1 --format=%ct) $(abspath \
 	    $(MEDIA_KEY))"; printf '%s\n' "$$v" | cmp -s - $@ 2>/dev/null || \
 	    printf '%s\n' "$$v" > $@
-$(MEDIA_DIR)/installer.signed: $(call KDONE,installer) $(MEDIA_DIR)/media-sign
+$(MEDIA_DIR)/installer.signed: $(call KDONE,installer) $(MEDIA_DIR)/media-sign \
+    | $(if $(filter test,$(MEDIA_KEY)),$(MKKEYS_BIN),$(SWMTOOL_STATIC))
 	rm -f $@
 	v=$$(cut -d' ' -f1 $(MEDIA_DIR)/media-sign); \
 	d=$$(cut -d' ' -f2 $(MEDIA_DIR)/media-sign); \
@@ -2604,8 +2666,8 @@ media-stamps:
 # package current (make kernel-host remakes it when it is not).  The
 # header's nonce is fresh, so no two signings match.
 SWM_KEYMAP_LAYOUT ?= us
-# Refused before anything builds.
-ifneq ($(filter release,$(MAKECMDGOALS)),)
+# Refused before anything builds, the media's release too.
+ifneq ($(filter release media install-media check-appliance,$(MAKECMDGOALS)),)
 ifeq ($(RELEASE_KEY),)
 $(error release: RELEASE_KEY=test, or the key directory)
 endif
@@ -2624,23 +2686,22 @@ ifeq ($(SWM_KEYMAP_LAYOUT),)
 $(error release: SWM_KEYMAP_LAYOUT is empty)
 endif
 endif
+# The signer, made before a signing and never a reason for one: a
+# signing's nonce is fresh, so a signer relinked would sign the same
+# image again into new bytes.
 ifeq ($(RELEASE_KEY),test)
+RELEASE_SIGNER = $(MKKEYS_BIN)
 release_sign = env -u SWM_IMAGE_ARCH -u SWM_IMAGE_HANDOFF -u MKKEYS_OTHERKEY \
     SWM_IMAGE_VERSION=$(1) SWM_IMAGE_DATE=$(2) \
-    $(BUILDDIR)/regress/mkkeys -$(4) $(RELEASE_OUT) $(3)
+    $(MKKEYS_BIN) -$(4) $(RELEASE_OUT) $(3)
 else
-release_sign = $(BUILDDIR)/installer/swmtool release sign -$(4) \
+RELEASE_SIGNER = $(SWMTOOL_BIN)
+release_sign = $(SWMTOOL_BIN) release sign -$(4) \
     -s $(RELEASE_SEC) -p $(RELEASE_KEY)/release.pub -v $(1) -d $(2) \
     -o $(RELEASE_OUT)/$(5) $(3)
 endif
 release: export SWM_KEYMAP_LAYOUT := $(SWM_KEYMAP_LAYOUT)
-release: all vmm kernel stub swmtool agent kernel-host
-	@scripts/version.sh > /dev/null
-ifeq ($(RELEASE_KEY),test)
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) $(BUILDDIR)/regress/mkkeys
-endif
-	$(MAKE) RELEASE_KEY=$(RELEASE_KEY) swmtool-static
-	$(MAKE) release-files
+release: release-files
 
 # The release's files, each made again only from what changed: the stub
 # and the keymap copied; dom0.signed signed again when the host image, the
@@ -2648,6 +2709,7 @@ endif
 # fresh, so an unchanged image is never signed twice); byol's tree and the
 # worlds' repo when what they carry changes.
 release-files: $(RELEASE_FILES)
+	@scripts/version.sh > /dev/null
 	@for f in swmstub.efi swmstub.signed dom0.signed keymap \
 	    byol/scripts/kernel-verify.sh byol/build/bin/swm-wl/swm-wl \
 	    byol/build/static/swmtool repo/x86_64-repodata kernels/index \
@@ -2655,7 +2717,7 @@ release-files: $(RELEASE_FILES)
 	    [ -s $(REL)/$$f ] || \
 	    { echo "release: $$f is missing" >&2; exit 1; }; done
 
-$(REL)/swmstub.efi: $(BUILDDIR)/swmstub/swmstub.efi
+$(REL)/swmstub.efi: $(STUB_EFI)
 	@mkdir -p $(@D)
 	install -m 0644 $< $@
 $(REL)/keymap: release-stamps
@@ -2669,21 +2731,22 @@ $(REL)/.sign: release-stamps
 	@v="$$(cat release/VERSION) $$(git log -1 --format=%ct) $(abspath \
 	    $(RELEASE_KEY))"; printf '%s\n' "$$v" | cmp -s - $@ 2>/dev/null || \
 	    printf '%s\n' "$$v" > $@
-$(REL)/dom0.signed: $(call KBLOB,host) $(REL)/.sign
+$(REL)/dom0.signed: $(call KBLOB,host) $(REL)/.sign | $(RELEASE_SIGNER)
 	rm -f $@
 	$(call release_sign,$$(cut -d' ' -f1 $(REL)/.sign),$$(cut -d' ' -f2 \
 	    $(REL)/.sign),$<,r,dom0.signed)
 # The stub signed as the release's: the same version and date as
 # dom0.signed, which swmtool update-boot holds the two to.
-$(REL)/swmstub.signed: $(BUILDDIR)/swmstub/swmstub.efi $(REL)/.sign
+$(REL)/swmstub.signed: $(STUB_EFI) $(REL)/.sign | $(RELEASE_SIGNER)
 	rm -f $@
 	$(call release_sign,$$(cut -d' ' -f1 $(REL)/.sign),$$(cut -d' ' -f2 \
 	    $(REL)/.sign),$<,b,swmstub.signed)
-# byol's tree: what mk-byol-tree.sh copies.
+# byol's tree: what mk-byol-tree.sh copies.  The kernel index whole, so
+# after every flavor that writes a line in it.
 BYOL_INPUTS = scripts/appliance/mk-byol-tree.sh scripts/kernel-verify.sh \
-	kernel/keys/kernel.pub $(BUILDDIR)/bin/swm-wl/swm-wl \
-	$(BUILDDIR)/bin/scrotwmctl/scrotwmctl $(BUILDDIR)/agent/scrotwmd \
-	$(SWMTOOL_STATIC) $(BUILDDIR)/vmm/swm-vmm $(KOUT)/index $(KOUT)/index.sig \
+	kernel/keys/kernel.pub $(WL_BIN) $(SCROTWMCTL_BIN) \
+	$(BUILDDIR)/agent/scrotwmd $(SWMTOOL_STATIC) $(VMM_BIN) $(VM_KDONE) \
+	$(call KDONE,host) \
 	$(call KBLOB,guest-std) $(call KBLOB,netvm)
 $(REL)/byol/.made: $(BYOL_INPUTS)
 	BUILDDIR=$(BUILDDIR) sh scripts/appliance/mk-byol-tree.sh $(REL)/byol
@@ -2744,7 +2807,7 @@ release-stamps:
 # booting in one of the box's machine slots (slot.sh, PROOF_SLOTS).
 # swmtool and swm-vmm on the host: the time travel leg makes its backup
 # place there, as rescue does, and reads each hour back off it.
-check-appliance: media
+check-appliance: media all vmm
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) appliance-tools netplace-vm
 	MIRROR="$(MIRROR)" sh scripts/appliance/check-appliance.sh
 
@@ -2761,17 +2824,14 @@ regress: swm-x11
 # seat manager, check-vm and check-container share one rootfs and both
 # take sudo, and the X and Wayland suites fight over displays.  Running
 # them at once produces failures that cost an afternoon to disbelieve.
-# The kernel targets share build/kernel's index and source tree as well,
-# and a root is one root under sudo.  So only a run whose every goal is
-# a plain build (PARALLEL) runs its sub-makes at once; any other goal,
-# a recipe's own $(MAKE) of one and a path among them, is serial at this
-# level, each sub-make still -j.  clean is not a build: make clean all
-# would run the two at once.
+# So a run of more than one suite (check-all, or two goals that test) is
+# serial at this level, each sub-make still -j.  clean is not a build:
+# make clean all would run the two at once.  A build is a graph of its
+# files, made at once: the kernels' index under its lock (kindex_lock),
+# a root's builds under the root's (root_chroot).
 #
-PARALLEL = all libcompat libswm libbus libsession libkeys libswmhack \
-	swm-x11 swm-wl swm-web scrotwmd scrotwmctl swmtool swm-ntp swm-backup \
-	stub vmm cflags lint-man
-ifneq ($(filter-out $(PARALLEL),$(MAKECMDGOALS)),)
+TEST_GOALS = $(filter test regress check-%,$(MAKECMDGOALS))
+ifneq ($(filter check-all clean,$(MAKECMDGOALS))$(word 2,$(TEST_GOALS)),)
 .NOTPARALLEL:
 endif
 # A recipe that fails leaves no target behind to pass for made.
