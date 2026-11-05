@@ -384,7 +384,9 @@ if [ -n "$PROOF" ] && [ -r "$FW/swmupdate/raw" ]; then
 		    { rm -f /run/upw; cat /run/upb >> "$LOG"
 		    tail -20 "$LOG" > /dev/console; failed "update-boot $_u"; }
 		cat /run/upb >> "$LOG"
-		_s=$(sed -n 's/^swmtool: \(slot A \)/\1/p' /run/upb)
+		# The outcome's line, not the "slot A before" swmtool says first.
+		_s=$(sed -n -e '/^swmtool: slot A before/d' \
+		    -e 's/^swmtool: \(slot A \)/\1/p' /run/upb)
 		say "update-boot: $_u: $_s"
 		rm -f /run/upb
 		"$SWMTOOL" open --passwords /run/upw "$_u" >> "$LOG" 2>&1 ||
