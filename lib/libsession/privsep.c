@@ -160,6 +160,12 @@ struct monitor_session {
 	struct dmcrypt	dc;
 	/* The world's home image, mapped the same way (session_home). */
 	int		have_dc_home;
+	/*
+	 * A session VM's quiesce socket, the monitor's end (its VMM's is
+	 * -Q): libtt's to freeze the guest before its disk's point.  0
+	 * none.
+	 */
+	int		qz_fd;
 	struct dmcrypt	dc_home;
 	/*
 	 * A VM's vmm-gfx on a 3D path (mon_gfx.h): its pid, its end pipe's
@@ -1116,6 +1122,7 @@ monitor_tt_home(const struct monitor_session *ms)
 	d.slot = (int)(ms - msessions);
 	d.session = ms->name;
 	d.dc = d.vm ? &ms->dc : &ms->dc_home;
+	d.qz_fd = d.vm && ms->qz_fd > 0 ? ms->qz_fd : -1;
 	d.reach = ms->port.reach;
 	d.uid = ms->uid;
 	d.gid = ms->uid;	/* session_uid is its group too (run_gid) */
@@ -1228,6 +1235,10 @@ monitor_session_release(struct monitor_session *ms)
 	if (ms->have_dc) {
 		(void)dmcrypt_close(&ms->dc);
 		ms->have_dc = 0;
+	}
+	if (ms->qz_fd > 0) {
+		(void)close(ms->qz_fd);
+		ms->qz_fd = 0;
 	}
 	/* What rescue's swmtool open left mapped goes with rescue. */
 	if (privsep_rescue[0] != '\0' && strcmp(ms->name, privsep_rescue) == 0)
@@ -5356,6 +5367,29 @@ monitor_gfxvm_client(struct monitor_session *ms, struct session_config *cfg,
 }
 
 /*
+ * A session VM's quiesce (doc/design-points-later.md, A1): its disk
+ * the encrypted image the monitor mapped, not the backup VM, the net VM
+ * or the gfx VM.  A SOCK_SEQPACKET pair: the VMM's end -Q, cfg's until
+ * the launch; the monitor's on ms, libtt's to use.  None made, no
+ * quiesce: its points are crash-consistent.
+ */
+static void
+monitor_qz_pair(struct monitor_session *ms, struct session_config *cfg)
+{
+	int	sv[2];
+
+	if (cfg->kind != SESSION_KIND_VM || !ms->have_dc || cfg->disk_fd <= 0 ||
+	    cfg->gfxvm || cfg->backup || cfg->net == SESSION_NET_TRUNK)
+		return;
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0) {
+		warn("monitor: session %s: no quiesce socket", ms->name);
+		return;
+	}
+	ms->qz_fd = sv[0];
+	cfg->qz_fd = sv[1];
+}
+
+/*
  * Handle CREATE request.
  * Returns 0 on success or recoverable error (stream is synced).
  * Returns -1 on protocol error (stream is desynced, monitor must exit).
@@ -5698,6 +5732,7 @@ handle_create(int ctl_fd)
 	 * has its name from here, which vmm-gfx's cgroup is under.
 	 */
 	(void)strlcpy(ms->name, name_copy, sizeof(ms->name));
+	monitor_qz_pair(ms, &cfg);
 	monitor_gfx_gpu(&cfg, &gfxgpu, gfxnode, sizeof(gfxnode));
 	if (gfxvm_slot != 0)
 		child_pid = monitor_gfxvm_client(ms, &cfg, gfxvm_slot,
@@ -5705,6 +5740,11 @@ handle_create(int ctl_fd)
 	else
 		child_pid = mon_gfx_launch(&ms->gfx, &cfg,
 		    (int)(ms - msessions), &gfxgpu, monitor_launch, &gfxcode);
+	/* The VMM has its quiesce end, or nobody does. */
+	if (cfg.qz_fd > 0) {
+		(void)close(cfg.qz_fd);
+		cfg.qz_fd = 0;
+	}
 	/*
 	 * Their standard error, the monitor's to read: the session's own and
 	 * its vmm-gfx's, if it got one.  A failed launch's slot release

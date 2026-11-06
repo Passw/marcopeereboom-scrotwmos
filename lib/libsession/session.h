@@ -640,6 +640,11 @@ struct session_config {
 	int			 gfxvm_ctl;
 	int			 gfxvm_y[GFXVM_GFX_UIDS][3];
 	/*
+	 * A session VM's quiesce socket (-Q), the VMM's end; the monitor
+	 * keeps the other (doc/design-points-later.md, A1).  0 none.
+	 */
+	int			 qz_fd;
+	/*
 	 * The screen VM's role (doc/design-gfx-all-vm.md, "The screen VM"),
 	 * the monitor's alone (mon_screen.c): 1 for its VMM and for its
 	 * vmm-gfx, which keeps one capability through its exec,

@@ -131,6 +131,11 @@ struct tt_dev {
 	 * looked in by dom0.
 	 */
 	int			 vm;
+	/*
+	 * A VM's quiesce socket, the monitor's end (the host's; libtt uses
+	 * it, never closes it): -1 none, its points crash-consistent.
+	 */
+	int			 qz_fd;
 };
 
 #define TT_HOMES	32	/* MONITOR_MAX_SESSIONS */

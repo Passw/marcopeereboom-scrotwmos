@@ -480,7 +480,7 @@ dev_start(void)
 
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "socketpair");
-	if (vcon_start(&vm, sv[1], -1) != 0)
+	if (vcon_start(&vm, sv[1], -1, -1) != 0)
 		errx(1, "vcon_start");
 	vmm_halt = 0;
 	peer_fd = sv[0];
@@ -524,20 +524,20 @@ test_start(void)
 {
 	int	pfd[2], sv[2];
 
-	tally_check(vcon_start(&vm, -2, -1) == -1,
+	tally_check(vcon_start(&vm, -2, -1, -1) == -1,
 	    "start: refuses a negative fd");
-	tally_check(vcon_start(&vm, 999, -1) == -1,
+	tally_check(vcon_start(&vm, 999, -1, -1) == -1,
 	    "start: refuses a closed fd");
 	if (pipe(pfd) != 0)
 		err(1, "pipe");
-	tally_check(vcon_start(&vm, pfd[1], -1) == -1,
+	tally_check(vcon_start(&vm, pfd[1], -1, -1) == -1,
 	    "start: refuses a pipe, the bus must be a socket");
 	(void)close(pfd[0]);
 	(void)close(pfd[1]);
 
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "socketpair");
-	tally_check(vcon_start(&vm, sv[1], -1) == 0,
+	tally_check(vcon_start(&vm, sv[1], -1, -1) == 0,
 	    "start: takes a socketpair end");
 	tally_check((fcntl(sv[1], F_GETFL) & O_NONBLOCK) != 0 &&
 	    (fcntl(sv[1], F_GETFD) & FD_CLOEXEC) != 0,
@@ -1157,7 +1157,7 @@ test_console(void)
 	int		peer;
 
 	/* A VM with no bus: the console port alone. */
-	tally_check(vcon_start(&vm, -1, -1) == 0,
+	tally_check(vcon_start(&vm, -1, -1, -1) == 0,
 	    "console: -1 is a VM with no bus");
 	vmm_halt = 0;
 	driver_up();
@@ -1282,7 +1282,7 @@ test_console_bounds(void)
 	uint16_t	i;
 	long		ms;
 
-	tally_check(vcon_start(&vm, -1, -1) == 0,
+	tally_check(vcon_start(&vm, -1, -1, -1) == 0,
 	    "console bounds: a VM with no bus");
 	cons_init();
 	vmm_halt = 0;
@@ -1729,7 +1729,7 @@ trunk_start(int bus)
 
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "socketpair");
-	if (vcon_start(&vm, bus, sv[1]) != 0)
+	if (vcon_start(&vm, bus, sv[1], -1) != 0)
 		errx(1, "vcon_start -W");
 	vmm_halt = 0;
 	trk_post = trk_used = trk_tx = 0;
@@ -1834,7 +1834,7 @@ test_trunk(void)
 	/* -W must be the monitor's control socket. */
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
 		err(1, "socketpair");
-	tally_check(vcon_start(&vm, -1, sv[1]) == -1,
+	tally_check(vcon_start(&vm, -1, sv[1], -1) == -1,
 	    "trunk: a stream socket is no control socket for -W");
 	(void)close(sv[0]);
 	(void)close(sv[1]);
@@ -1984,6 +1984,77 @@ test_trunk(void)
 	(void)close(mon);
 }
 
+/*
+ * A session VM's quiesce, port 2 (-Q; doc/design-points-later.md, A1):
+ * a SEQPACKET pair, never beside -W; the port added after the console,
+ * opened by the host only while the monitor's end is there; the
+ * monitor's message reaches the guest and the guest's the monitor,
+ * each whole; the monitor gone, the port closed to the guest.
+ */
+static void
+test_quiesce(void)
+{
+	uint8_t	m[16], g[16], got[16];
+	int	sv[2], tv[2], mon, i;
+
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
+		err(1, "socketpair");
+	tally_check(vcon_start(&vm, -1, -1, sv[1]) == -1,
+	    "quiesce: a stream socket is no quiesce socket for -Q");
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0 ||
+	    socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, tv) != 0)
+		err(1, "socketpair");
+	tally_check(vcon_start(&vm, -1, tv[1], sv[1]) == -1,
+	    "quiesce: -Q never beside -W");
+	(void)close(tv[0]);
+	(void)close(tv[1]);
+
+	if (vcon_start(&vm, -1, -1, sv[1]) != 0)
+		errx(1, "vcon_start -Q");
+	mon = sv[0];
+	vmm_halt = 0;
+	trk_post = trk_used = trk_tx = 0;
+	tally_check(reg_read(R_CONFIG + VCON_CFG_MAX_PORTS) == 3,
+	    "quiesce: config says three ports");
+	trunk_driver_up();
+	ctl_rx_post();
+	ctl_tx(VCON_CTL_BAD_ID, VCON_CTL_DEVICE_READY, 1);
+	ctl_rx_post();
+	tally_check(ctl_expect(1, VCON_CTL_PORT_ADD, 1) &&
+	    ctl_expect(2, VCON_CTL_PORT_ADD, 1),
+	    "quiesce: DEVICE_READY adds the console, then port 2");
+	ctl_rx_post();
+	ctl_tx(2, VCON_CTL_PORT_READY, 1);
+	tally_check(ctl_expect(2, VCON_CTL_PORT_OPEN, 1),
+	    "quiesce: port 2 opened by the host");
+	ctl_tx(2, VCON_CTL_PORT_OPEN, 1);
+	reg_write(R_INT_ACK, INT_VRING);
+
+	for (i = 0; i < 16; i++) {
+		m[i] = (uint8_t)(0xa0 + i);
+		g[i] = (uint8_t)(0x30 + i);
+	}
+	trk_rx_post(4);
+	tally_check(send(mon, m, sizeof(m), 0) == (ssize_t)sizeof(m) &&
+	    trk_collect(got, sizeof(got)) && memcmp(got, m, sizeof(m)) == 0,
+	    "quiesce: the monitor's message reaches the guest whole");
+	trk_write(g, sizeof(g));
+	tally_check(peer_recv(mon, got, sizeof(got)) &&
+	    memcmp(got, g, sizeof(g)) == 0,
+	    "quiesce: the guest's answer reaches the monitor whole");
+
+	ctl_rx_post();
+	(void)close(mon);
+	for (i = 0; i < WAIT_MS && used_idx(2) == ctl_used; i++)
+		(void)poll(NULL, 0, 1);
+	tally_check(ctl_expect(2, VCON_CTL_PORT_OPEN, 0) && vmm_halt == 0,
+	    "quiesce: the monitor gone, port 2 closed to the guest, the "
+	    "guest running");
+	vcon_stop();
+}
+
 /* --- main ----------------------------------------------------------------- */
 
 int
@@ -1993,7 +2064,7 @@ main(void)
 	uint8_t			*base;
 	long			 page;
 
-	tally_plan(208);
+	tally_plan(216);
 	(void)alarm(WATCHDOG_S);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
@@ -2028,6 +2099,7 @@ main(void)
 	test_console_stall();
 	test_window();
 	test_trunk();
+	test_quiesce();
 	test_live_geometry();
 	test_hostile_geometry();
 	test_hostile_rx();

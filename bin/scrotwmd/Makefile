@@ -96,7 +96,8 @@ GUEST_SRCS = ../../kernel/fb_cmdline.c ../../kernel/count.c \
 	../../lib/libsession/net_ntp.c \
 	../../lib/libsession/net_nat.c \
 	../../lib/libsession/net_nl.c \
-	../../lib/libsession/net_wifi.c
+	../../lib/libsession/net_wifi.c \
+	../../lib/libsession/qz.c
 # swm-wl's own: the seat's clipboard (wl_clip.h), the log sink (wl_log.h).
 CLIP_SRCS = ../swm-wl/wl_clip.c ../swm-wl/wl_log.c
 OBJS = $(B)/main.o $(B)/bufs.o $(B)/frame_copy.o $(B)/frame_give.o \
@@ -104,6 +105,7 @@ OBJS = $(B)/main.o $(B)/bufs.o $(B)/frame_copy.o $(B)/frame_give.o \
 	$(B)/guest_frame.o \
 	$(B)/guest_gpu.o \
 	$(B)/guest_kms.o $(B)/guest_mesa.o $(B)/guest_nv.o $(B)/guest_wifi.o \
+	$(B)/guest_qz.o \
 	$(addprefix $(B)/, $(notdir $(GUEST_SRCS:.c=.o))) \
 	$(addprefix $(B)/, $(notdir $(CLIP_SRCS:.c=.o)))
 
@@ -193,7 +195,7 @@ AGENT_OBJS = $(A)/obj/main.o $(A)/obj/bufs.o $(A)/obj/frame_copy.o \
 	$(A)/obj/guest.o \
 	$(A)/obj/guest_frame.o \
 	$(A)/obj/guest_gpu.o $(A)/obj/guest_kms.o $(A)/obj/guest_mesa.o \
-	$(A)/obj/guest_nv.o $(A)/obj/guest_wifi.o \
+	$(A)/obj/guest_nv.o $(A)/obj/guest_wifi.o $(A)/obj/guest_qz.o \
 	$(A)/obj/guest_vk.o \
 	$(addprefix $(A)/obj/, $(notdir $(GUEST_SRCS:.c=.o))) \
 	$(addprefix $(A)/obj/, $(notdir $(CLIP_SRCS:.c=.o)))

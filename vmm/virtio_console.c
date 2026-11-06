@@ -119,6 +119,7 @@
 #define VCON_BUS	0		/* port 0: the bus */
 #define VCON_CONS	1		/* port 1: the console, hvc0 */
 #define VCON_TRUNK	2		/* port 2: the gfx VM's trunk, -W */
+#define VCON_QZ		2		/* or a session VM's quiesce, -Q */
 #define VCON_NPORTS	3
 #define VCON_NQUEUES_PLAIN	6	/* every guest's but the gfx VM's */
 #define VCON_NPORTS_PLAIN	2
@@ -127,6 +128,13 @@
 #define VCON_TRK_SEGS	(4 * VCON_QUEUE_MAX)
 #define VCON_TRK_PASS	256		/* records a pass, at most */
 #define VCON_CTL_PENDING	8	/* control answers not yet taken */
+
+/* Host bytes the guest has not yet given us buffers for, on one port. */
+struct vrx {
+	uint8_t		buf[VCON_RXBUF];
+	uint32_t	off;
+	uint32_t	len;
+};
 
 /* A tx chain not all sent yet, one for each port: where we are in it. */
 struct txpend {
@@ -165,9 +173,17 @@ static struct {
 	struct vcon_ctl		ctl_pend[VCON_CTL_PENDING];
 
 	/* Host bytes the guest has not yet given us buffers for. */
-	uint8_t			rx_buf[VCON_RXBUF];
-	uint32_t		rx_off;
-	uint32_t		rx_len;
+	struct vrx		rx;
+
+	/*
+	 * A session VM's quiesce, port 2 (-Q; doc/design-points-later.md,
+	 * A1): the monitor's socket and the guest PID 1's PORT_OPEN, its
+	 * bytes relayed as the bus's are.
+	 */
+	int			qz;
+	int			qz_fd;		/* -1 once the monitor left */
+	int			qz_open;
+	struct vrx		qz_rx;
 
 	/*
 	 * The gfx VM's trunk, port 2 (-W; vmm/vgfx_trunk.c): the monitor's
@@ -196,6 +212,7 @@ static struct {
 	.cons_mtx = PTHREAD_MUTEX_INITIALIZER,
 	.client_fd = -1,
 	.trk_ctl = -1,
+	.qz_fd = -1,
 	.wake = { -1, -1 },
 };
 
@@ -229,7 +246,8 @@ wedge(struct vm *vm, const char *what)
  * writable and inside guest RAM.  Zero-length ones are skipped.
  */
 static int
-rx_chain(struct vm *vm, const struct vq *q, uint16_t head, uint32_t *done)
+rx_chain(struct vm *vm, const struct vq *q, uint16_t head,
+    const struct vrx *r, uint32_t *done)
 {
 	struct vring_desc	 d;
 	uint8_t			*p;
@@ -241,52 +259,54 @@ rx_chain(struct vm *vm, const struct vq *q, uint16_t head, uint32_t *done)
 		if (n >= q->num || vq_desc(vm, q, i, &d) != 0 ||
 		    (d.flags & DESC_F_WRITE) == 0)
 			return (-1);
-		len = vc.rx_len - *done;
+		len = r->len - *done;
 		if (d.len < len)
 			len = d.len;
 		if (len > 0) {
 			p = vm_gpa(vm, d.addr, len);
 			if (p == NULL)
 				return (-1);
-			memcpy(p, vc.rx_buf + vc.rx_off + *done, len);
+			memcpy(p, r->buf + r->off + *done, len);
 			*done += len;
 		}
-		if (*done == vc.rx_len || (d.flags & DESC_F_NEXT) == 0)
+		if (*done == r->len || (d.flags & DESC_F_NEXT) == 0)
 			return (0);
 	}
 }
 
 /*
- * Host to guest.  Serve rx chains from the pending buffer until one
- * side runs dry, at most one ring's worth per pass: a guest that feeds
+ * Host to guest on port 0, the bus (qz 0), or port 2, the quiesce (qz
+ * 1).  Serve rx chains from the port's pending buffer until one side
+ * runs dry, at most one ring's worth per pass: a guest that feeds
  * chains as fast as we eat them does not keep this thread.  Gated on
- * the agent's PORT_OPEN: the driver discards what lands before that.
- * Mutex held; runs on whichever thread made it possible, bytes
- * arrived, buffers posted, or the gate opened.
+ * the guest's PORT_OPEN of the port: the driver discards what lands
+ * before that.  Mutex held; runs on whichever thread made it possible,
+ * bytes arrived, buffers posted, or the gate opened.
  */
 static void
-rx_flush(struct vm *vm)
+rx_flush(struct vm *vm, int qz)
 {
-	struct vq	*q = &vc.q[VCON_RXQ];
+	struct vq	*q = &vc.q[qz ? VCON_TRK_RXQ : VCON_RXQ];
+	struct vrx	*r = qz ? &vc.qz_rx : &vc.rx;
 	uint32_t	 done, k;
 	uint16_t	 head;
 	int		 rv, irq = 0;
 
-	for (k = 0; k < q->num && vc.rx_len > 0 && vc.guest_open &&
-	    vq_live(q, vc.t.status); k++) {
+	for (k = 0; k < q->num && r->len > 0 && (qz ? vc.qz_open :
+	    vc.guest_open) && vq_live(q, vc.t.status); k++) {
 		rv = vq_peek(vm, q, &head);
 		if (rv < 0)
 			wedge(vm, "rx avail ring");
 		if (rv <= 0)
 			break;
-		if (rx_chain(vm, q, head, &done) != 0) {
+		if (rx_chain(vm, q, head, r, &done) != 0) {
 			wedge(vm, "rx descriptor");
 			break;
 		}
-		vc.rx_off += done;
-		vc.rx_len -= done;
-		if (vc.rx_len == 0) {
-			vc.rx_off = 0;
+		r->off += done;
+		r->len -= done;
+		if (r->len == 0) {
+			r->off = 0;
 			io_wake();	/* the io thread may read again */
 		}
 		rv = vq_used(vm, q, head, done);
@@ -332,7 +352,7 @@ tx_send(uint32_t port, const uint8_t *p, size_t n)
 	ssize_t		nw;
 	uint64_t	fseq;
 	int		strikes;
-	int		owed, i;
+	int		owed, i, fd;
 	size_t	k;
 
 	if (port == VCON_CONS) {
@@ -343,7 +363,7 @@ tx_send(uint32_t port, const uint8_t *p, size_t n)
 		vc.cons_len += (uint32_t)k;
 		return (n);
 	}
-	if (port == VCON_TRUNK) {
+	if (port == VCON_TRUNK && vc.trunk) {
 		strikes = trk.strikes;
 		fseq = trk.fseq;
 		(void)vgt_down(&trk, p, n, vmm_now_ns());
@@ -360,9 +380,10 @@ tx_send(uint32_t port, const uint8_t *p, size_t n)
 			io_wake();
 		return (n);
 	}
-	if (vc.client_fd == -1)
+	fd = port == VCON_QZ ? vc.qz_fd : vc.client_fd;
+	if (fd == -1)
 		return (n);
-	nw = send(vc.client_fd, p, n, MSG_NOSIGNAL | MSG_DONTWAIT);
+	nw = send(fd, p, n, MSG_NOSIGNAL | MSG_DONTWAIT);
 	if (nw >= 0)
 		return ((size_t)nw);
 	if (errno == EAGAIN || errno == EINTR)
@@ -497,6 +518,7 @@ reset(void *dev)
 	(void)dev;
 	memset(vc.txp, 0, sizeof(vc.txp));
 	vc.guest_open = 0;
+	vc.qz_open = 0;
 	vc.ctl_npend = 0;
 	vc.trk_open = 0;
 	vc.trk_nheld = 0;
@@ -654,14 +676,15 @@ ctl_input(struct vm *vm, const struct vcon_ctl *c)
 		if (vc.bus)
 			ctl_queue(VCON_BUS, VCON_CTL_PORT_ADD, 1);
 		ctl_queue(VCON_CONS, VCON_CTL_PORT_ADD, 1);
-		if (vc.trunk)
+		if (vc.trunk || vc.qz)
 			ctl_queue(VCON_TRUNK, VCON_CTL_PORT_ADD, 1);
 		break;
 	case VCON_CTL_PORT_READY:
 		if (c->value != 1)
 			break;
 		if ((c->id == VCON_BUS && vc.bus) ||
-		    (c->id == VCON_TRUNK && vc.trunk))
+		    (c->id == VCON_TRUNK && vc.trunk) ||
+		    (c->id == VCON_QZ && vc.qz && vc.qz_fd != -1))
 			ctl_queue(c->id, VCON_CTL_PORT_OPEN, 1);
 		else if (c->id == VCON_CONS)
 			ctl_queue(c->id, VCON_CTL_CONSOLE_PORT, 1);
@@ -670,6 +693,14 @@ ctl_input(struct vm *vm, const struct vcon_ctl *c)
 		/* The agent opened the trunk, or closed it: the gate. */
 		if (c->id == VCON_TRUNK && vc.trunk) {
 			vc.trk_open = c->value != 0;
+			io_wake();
+			break;
+		}
+		/* PID 1 opened the quiesce, or closed it: its gate. */
+		if (c->id == VCON_QZ && vc.qz) {
+			vc.qz_open = c->value != 0;
+			if (vc.qz_open)
+				rx_flush(vm, 1);
 			io_wake();
 			break;
 		}
@@ -684,7 +715,7 @@ ctl_input(struct vm *vm, const struct vcon_ctl *c)
 			 * are already posted.
 			 */
 			if (vc.guest_open)
-				rx_flush(vm);
+				rx_flush(vm, 0);
 			io_wake();	/* the gate moved either way */
 		}
 		break;
@@ -977,7 +1008,7 @@ mmio_read(void *dev, uint64_t off)
 {
 	(void)dev;
 	if (off == R_CONFIG + VCON_CFG_MAX_PORTS)
-		return (vc.trunk ? VCON_NPORTS : VCON_NPORTS_PLAIN);
+		return (vc.trunk || vc.qz ? VCON_NPORTS : VCON_NPORTS_PLAIN);
 	return (vmmio_read(&vc.t, off));
 }
 
@@ -1017,7 +1048,11 @@ notify(struct vm *vm, void *dev, uint32_t q)
 {
 	(void)dev;
 	if (q == VCON_RXQ)
-		rx_flush(vm);
+		rx_flush(vm, 0);
+	else if (q == VCON_TRK_RXQ && vc.qz)
+		rx_flush(vm, 1);
+	else if (q == VCON_TRK_TXQ && vc.qz)
+		tx_drain(vm, VCON_QZ);
 	else if (q == VCON_TXQ)
 		tx_drain(vm, VCON_BUS);
 	else if (q == VCON_CRXQ)
@@ -1137,10 +1172,10 @@ io_client(struct vm *vm, const struct pollfd *pfd)
 
 	pthread_mutex_lock(&vc.mtx);
 	if (got) {
-		memcpy(vc.rx_buf, buf, (size_t)n);
-		vc.rx_off = 0;
-		vc.rx_len = (uint32_t)n;
-		rx_flush(vm);
+		memcpy(vc.rx.buf, buf, (size_t)n);
+		vc.rx.off = 0;
+		vc.rx.len = (uint32_t)n;
+		rx_flush(vm, 0);
 	}
 	if (!gone && (pfd->revents & POLLOUT))
 		tx_drain(vm, VCON_BUS);
@@ -1148,6 +1183,42 @@ io_client(struct vm *vm, const struct pollfd *pfd)
 		io_peer_gone(vm);
 	pthread_mutex_unlock(&vc.mtx);
 	return (gone);
+}
+
+/*
+ * One event on the quiesce socket: the monitor's bytes, room to send, or
+ * its hang-up.  Read as the bus is, only while the port's buffer is
+ * empty and its rx queue live.  Gone: the socket closed, a parked chain
+ * released, and the port closed to the guest (PORT_OPEN 0), so PID 1
+ * reads its end and thaws; the guest runs on.
+ */
+static void
+io_qz(struct vm *vm, const struct pollfd *pfd)
+{
+	ssize_t	n = 0;
+	int	gone = 0;
+
+	pthread_mutex_lock(&vc.mtx);
+	if (pfd->events & POLLIN) {
+		/* read: one message; the filter has no recvfrom. */
+		n = read(pfd->fd, vc.qz_rx.buf, sizeof(vc.qz_rx.buf));
+		if (n > 0) {
+			vc.qz_rx.off = 0;
+			vc.qz_rx.len = (uint32_t)n;
+			rx_flush(vm, 1);
+		} else if (n == 0 || (errno != EAGAIN && errno != EINTR))
+			gone = 1;
+	} else if (pfd->revents & (POLLHUP | POLLERR))
+		gone = 1;
+	if (!gone && (pfd->revents & POLLOUT))
+		tx_drain(vm, VCON_QZ);
+	if (gone) {
+		close_fd(&vc.qz_fd);
+		tx_drain(vm, VCON_QZ);
+		ctl_queue(VCON_QZ, VCON_CTL_PORT_OPEN, 0);
+		ctl_flush(vm);
+	}
+	pthread_mutex_unlock(&vc.mtx);
 }
 
 /*
@@ -1181,13 +1252,19 @@ io_thread(void *arg)
 		}
 		pfd[1].fd = vc.client_fd;
 		pfd[1].events = 0;
-		if (vc.rx_len == 0 && vc.guest_open &&
+		if (vc.rx.len == 0 && vc.guest_open &&
 		    vq_live(&vc.q[VCON_RXQ], vc.t.status))
 			pfd[1].events |= POLLIN;
 		if (vc.txp[VCON_BUS].active)
 			pfd[1].events |= POLLOUT;
-		pfd[2].fd = vc.trk_ctl;
-		pfd[2].events = POLLIN;
+		/* Port 2's socket: the trunk's control, or the quiesce's. */
+		pfd[2].fd = vc.trunk ? vc.trk_ctl : vc.qz_fd;
+		pfd[2].events = vc.trunk ? POLLIN : 0;
+		if (vc.qz && vc.qz_rx.len == 0 && vc.qz_open &&
+		    vq_live(&vc.q[VCON_TRK_RXQ], vc.t.status))
+			pfd[2].events |= POLLIN;
+		if (vc.qz && vc.txp[VCON_QZ].active)
+			pfd[2].events |= POLLOUT;
 		to = -1;
 		for (i = 3; i < 3 + GFXVM_SLOTS + VGT_FRAME_FDS; i++)
 			pfd[i].fd = -1;
@@ -1225,7 +1302,9 @@ io_thread(void *arg)
 			io_drain_wake();
 		if (pfd[1].revents != 0 && io_client(vm, &pfd[1]))
 			break;
-		if (pfd[2].revents != 0) {
+		if (pfd[2].revents != 0 && vc.qz)
+			io_qz(vm, &pfd[2]);
+		else if (pfd[2].revents != 0) {
 			pthread_mutex_lock(&vc.mtx);
 			trk_ctl_take(vm);
 			pthread_mutex_unlock(&vc.mtx);
@@ -1272,15 +1351,26 @@ vcon_check_fd(int fd)
  * vcpu does, so the enabled flag needs no lock.  The stop and kick
  * signals belong to the vcpu thread; they are blocked around the create
  * so the io thread can never swallow the one that has to interrupt
- * KVM_RUN.
+ * KVM_RUN.  With -Q (qz, -1 for none; never with -W) a session VM's
+ * quiesce, port 2: the monitor's socket, a SOCK_SEQPACKET, its bytes
+ * relayed to the guest's PID 1 and back.
  */
 int
-vcon_start(struct vm *vm, int fd, int trunk)
+vcon_start(struct vm *vm, int fd, int trunk, int qz)
 {
 	int		rv, flags;
+	socklen_t	sl = sizeof(rv);
 
 	if (trunk != -1 && net_switch_ctl_ok(trunk) != 0) {
 		warnx("-W %d is not the monitor's control socket", trunk);
+		return (-1);
+	}
+	if (qz != -1 && (trunk != -1 || getsockopt(qz, SOL_SOCKET, SO_TYPE,
+	    &rv, &sl) != 0 || rv != SOCK_SEQPACKET ||
+	    (flags = fcntl(qz, F_GETFL)) == -1 ||
+	    fcntl(qz, F_SETFL, flags | O_NONBLOCK) != 0 ||
+	    fcntl(qz, F_SETFD, FD_CLOEXEC) != 0)) {
+		warnx("-Q %d is not the monitor's quiesce socket", qz);
 		return (-1);
 	}
 	if (fd != -1) {
@@ -1297,6 +1387,7 @@ vcon_start(struct vm *vm, int fd, int trunk)
 	vc.stop = 0;
 	vc.bus = fd != -1;
 	vc.trunk = trunk != -1;
+	vc.qz = qz != -1;
 	vc.trk_halted = 0;
 	vgt_init(&trk, GFXVM_PORT_RATE, GFXVM_PORT_BURST);
 	if (vc.trunk && vc.trk_ops != NULL)
@@ -1308,8 +1399,8 @@ vcon_start(struct vm *vm, int fd, int trunk)
 	vc.t.vendor = VCON_VENDOR;
 	vc.t.features = vc.t.must = VCON_F_MULTIPORT;
 	vc.t.queue_max = VCON_QUEUE_MAX;
-	/* The queues and ports this guest sees: port 2's only with -W. */
-	vc.t.nq = vc.trunk ? VCON_NQUEUES : VCON_NQUEUES_PLAIN;
+	/* The queues and ports this guest sees: port 2's with -W or -Q. */
+	vc.t.nq = vc.trunk || vc.qz ? VCON_NQUEUES : VCON_NQUEUES_PLAIN;
 	vc.t.q = vc.q;
 	vc.t.irq = VCON_IRQ;
 	vc.t.mtx = &vc.mtx;
@@ -1318,26 +1409,28 @@ vcon_start(struct vm *vm, int fd, int trunk)
 	 * The reset preserves pending bytes across a driver reset
 	 * by design; a fresh wire must not inherit a dead session's.
 	 */
-	vc.rx_off = 0;
-	vc.rx_len = 0;
-	if (!vc.bus && !vc.trunk) {
+	vc.rx.off = vc.rx.len = 0;
+	vc.qz_rx.off = vc.qz_rx.len = 0;
+	if (!vc.bus && !vc.trunk && !vc.qz) {
 		vc.enabled = 1;
 		return (0);
 	}
 	if (pipe2(vc.wake, O_CLOEXEC | O_NONBLOCK) != 0) {
 		warn("pipe");
 		vc.wake[0] = vc.wake[1] = -1;
-		vc.bus = vc.trunk = 0;
+		vc.bus = vc.trunk = vc.qz = 0;
 		return (-1);
 	}
 	vc.client_fd = fd;
 	vc.trk_ctl = trunk;
+	vc.qz_fd = qz;
 
 	if ((rv = vm_io_thread(&vc.thread, io_thread, vm)) != 0) {
 		warnx("pthread_create: %s", strerror(rv));
 		vc.client_fd = -1;
 		vc.trk_ctl = -1;
-		vc.bus = vc.trunk = 0;
+		vc.qz_fd = -1;
+		vc.bus = vc.trunk = vc.qz = 0;
 		close_fd(&vc.wake[0]);
 		close_fd(&vc.wake[1]);
 		return (-1);
@@ -1370,7 +1463,7 @@ vcon_stop(void)
 {
 	if (!vc.enabled)
 		return;
-	if (vc.bus || vc.trunk) {
+	if (vc.bus || vc.trunk || vc.qz) {
 		pthread_mutex_lock(&vc.mtx);
 		vc.stop = 1;
 		pthread_mutex_unlock(&vc.mtx);
@@ -1378,10 +1471,11 @@ vcon_stop(void)
 		(void)pthread_join(vc.thread, NULL);
 		close_fd(&vc.client_fd);
 		close_fd(&vc.trk_ctl);
+		close_fd(&vc.qz_fd);
 		vgt_close(&trk);
 		close_fd(&vc.wake[0]);
 		close_fd(&vc.wake[1]);
 	}
-	vc.bus = vc.trunk = 0;
+	vc.bus = vc.trunk = vc.qz = 0;
 	vc.enabled = 0;
 }

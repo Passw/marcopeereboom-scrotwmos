@@ -3749,6 +3749,8 @@ session_bus_fds(const struct session_config *cfg, int *keep)
 		keep[n++] = cfg->initrd_fd;	/* -i, as session_bus_argv */
 	if (cfg->disk_fd > 0)
 		keep[n++] = cfg->disk_fd;
+	if (cfg->qz_fd > 0)
+		keep[n++] = cfg->qz_fd;		/* -Q, the quiesce */
 	if (cfg->backup && cfg->backup_place > 0)
 		keep[n++] = cfg->backup_place;	/* -b, the place's disk */
 	if (cfg->backup && cfg->backup_point > 0)
@@ -3940,6 +3942,11 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 	if (cfg->disk_fd > 0) {
 		argv[ac++] = (char *)"-b";
 		if ((argv[ac++] = argnum(cfg->disk_fd, buf, len, &off)) == NULL)
+			return (-1);
+	}
+	if (cfg->qz_fd > 0) {
+		argv[ac++] = (char *)"-Q";
+		if ((argv[ac++] = argnum(cfg->qz_fd, buf, len, &off)) == NULL)
 			return (-1);
 	}
 	/* The backup VM: headless, its place's disk, its point read-only. */

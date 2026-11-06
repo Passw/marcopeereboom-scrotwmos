@@ -384,9 +384,11 @@ f11_points(const struct f11 *f, time_t now, char *raw, size_t len)
 		(void)snprintf(raw, len, "  Points    on          none yet%s%s",
 		    r != NULL ? ": " : "", r != NULL ? r : "");
 	else
-		(void)snprintf(raw, len, "  Points    on          last %s%s%s",
+		(void)snprintf(raw, len, "  Points    on          last %s%s%s%s",
 		    f11_when(a, sizeof(a), (time_t)s->hours[0], now),
-		    r != NULL ? ": " : "", r != NULL ? r : "");
+		    !s->vm ? "" : s->newest_qz == POINTS_QZ_CLEAN ? ", clean" :
+		    ", crash-consistent", r != NULL ? ": " : "",
+		    r != NULL ? r : "");
 }
 
 static void

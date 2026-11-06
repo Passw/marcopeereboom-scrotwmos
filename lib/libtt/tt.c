@@ -31,6 +31,7 @@
 #include "lib/libsession/helper.h"
 #include "lib/libsession/mon_place.h"
 #include "lib/libsession/mon_points.h"
+#include "lib/libsession/qz.h"
 #include "lib/libsession/mon_tm.h"
 #include "lib/libsession/session.h"
 #include "lib/libkeys/keys.h"
@@ -137,6 +138,8 @@ _Static_assert(POINTS_DIR_MAX <= KEYS_DATA_ID_MAX &&
 struct tt_home {
 	int			active;
 	int			vm;		/* a VM session's disk (tt_dev) */
+	int			qz_fd;		/* its quiesce socket: <= 0 none */
+	int			qz_hello;	/* its guest's PID 1 said hello */
 	char			session[SESSION_NAME_MAX];
 	char			label[SESSION_PATH_MAX];
 	char			dir[TT_DIR_MAX + 1];
@@ -669,12 +672,13 @@ monitor_tm_read(struct tt *t, struct tt_home *h)
 #define POINT_FD_STORE	3
 #define POINT_FD_IMG	4
 #define POINT_FD_DEV	5	/* the home's device, synced before a compare */
+#define POINT_FD_QZ	6	/* a VM's quiesce socket */
 static int
 monitor_points_fork(struct tt *t)
 {
 	struct points_job	*j = &t->point_job;
 	pid_t			 pid;
-	int			 hs, hi = -1, hd = -1;
+	int			 hs, hi = -1, hd = -1, hq = -1;
 
 	if ((pid = fork()) != 0)
 		return (pid < 0 ? -1 : (int)pid);
@@ -684,12 +688,15 @@ monitor_points_fork(struct tt *t)
 	    10)) < 0) || dup3(hs, POINT_FD_STORE, O_CLOEXEC) !=
 	    POINT_FD_STORE || (hi >= 0 && dup3(hi, POINT_FD_IMG, O_CLOEXEC) !=
 	    POINT_FD_IMG) || (hd >= 0 && dup3(hd, POINT_FD_DEV, O_CLOEXEC) !=
-	    POINT_FD_DEV))
+	    POINT_FD_DEV) || (j->qz_fd > 0 && ((hq = fcntl(j->qz_fd,
+	    F_DUPFD_CLOEXEC, 10)) < 0 || dup3(hq, POINT_FD_QZ, O_CLOEXEC) !=
+	    POINT_FD_QZ)))
 		_exit(POINTS_FAILED);
-	closefrom(POINT_FD_DEV + 1);
+	closefrom(POINT_FD_QZ + 1);
 	j->store_fd = POINT_FD_STORE;
 	j->img_fd = hi >= 0 ? POINT_FD_IMG : -1;
 	j->dev_fd = hd >= 0 ? POINT_FD_DEV : -1;
+	j->qz_fd = hq >= 0 ? POINT_FD_QZ : -1;
 	_exit(points_run(j));
 }
 
@@ -906,6 +913,8 @@ monitor_points_take(struct tt *t, struct tt_home *ms, time_t hour, int take)
 	j->img_fd = ms->dc.img_fd;
 	/* Its file system synced before the compare (mon_points.h). */
 	j->dev_fd = open(ms->dc.node, O_RDONLY | O_CLOEXEC);
+	/* A VM whose PID 1 said hello: quiesced around the clone. */
+	j->qz_fd = ms->vm && ms->qz_hello ? ms->qz_fd : -1;
 	(void)strlcpy(j->dm, ms->dc.name, sizeof(j->dm));
 	(void)strlcpy(j->name, h, sizeof(j->name));
 	monitor_points_start(t, ms, (int)(ms - t->homes), j->dm, j->name);
@@ -964,11 +973,16 @@ monitor_points_finish(struct tt *t)
 					    "this hour's is there",
 					    "the store has no reflink: no points",
 					    "points thinned", "a point failed" };
+	static const char *const	 qzwhy[] = { "",
+					    ", clean: the guest quiesced",
+					    ", crash-consistent: the guest did not "
+					    "freeze", ", crash-consistent: the guest "
+					    "thawed before the clone's end" };
 	char				 part[POINTS_NAME_LEN + sizeof(".part")];
 	char				 why[sizeof(t->points_more)];
 	struct tt_home			*h;
 	size_t				 i;
-	int				 code = -1, fd;
+	int				 code = -1, qz = 0, fd;
 
 	monitor_points_device(t);
 	if (t->point.name[0] != '\0') {
@@ -978,8 +992,10 @@ monitor_points_finish(struct tt *t)
 	}
 	(void)close(t->point.dfd);
 	t->point.dfd = -1;
-	if (WIFEXITED(t->point.status))
-		code = WEXITSTATUS(t->point.status);
+	if (WIFEXITED(t->point.status)) {
+		code = POINTS_CODE(WEXITSTATUS(t->point.status));
+		qz = POINTS_QZ(WEXITSTATUS(t->point.status));
+	}
 	if (code == POINTS_NOREFLINK)
 		t->points_noreflink = 1;
 	/* Its home's session named: a world has more than one home. */
@@ -990,9 +1006,10 @@ monitor_points_finish(struct tt *t)
 	else if (code < POINTS_TAKEN || code > POINTS_FAILED)
 		warnx("monitor: points: the point child died");
 	else
-		warnx("monitor: points: %s%s%s%s", what[code],
+		warnx("monitor: points: %s%s%s%s%s", what[code],
 		    h != NULL ? " (" : "", h != NULL ? h->session : "",
-		    h != NULL ? ")" : "");
+		    h != NULL ? ")" : "", code == POINTS_TAKEN ? qzwhy[qz] :
+		    "");
 	tt_store_put(t);
 	/*
 	 * The point's home's record sealed again at each point; a new
@@ -1203,6 +1220,35 @@ monitor_points_home(struct tt *t, struct tt_home *ms, time_t hour)
 }
 
 /*
+ * Each VM's quiesce socket read, but the point child's while it holds
+ * it: its guest's PID 1 says hello once it can freeze (qz.h).  A guest
+ * that never says it is never asked, and its points never wait on it.
+ * Anything else on it now is an answer too late, dropped.
+ */
+static void
+tt_qz_hello(struct tt *t)
+{
+	struct qz_msg	m;
+	size_t		i;
+
+	for (i = 0; i < TT_IMAGES; i++) {
+		if (!t->homes[i].active || t->homes[i].qz_fd <= 0 ||
+		    (t->point.pid != -1 && t->point.slot == (int)i))
+			continue;
+		while (recv(t->homes[i].qz_fd, &m, sizeof(m), MSG_DONTWAIT) ==
+		    (ssize_t)sizeof(m))
+			if (m.op == QZ_HELLO && !t->homes[i].qz_hello) {
+				t->homes[i].qz_hello = 1;
+				/* Said where points are kept: not the decoy. */
+				if (monitor_points_on(t, &t->homes[i]))
+					warnx("monitor: points: %s: its guest "
+					    "quiesces before each point",
+					    t->homes[i].session);
+			}
+	}
+}
+
+/*
  * Each pass: a live child finished or, past its time, killed; each
  * minute the 1% rule; then each mapped home's turn (monitor_points_home)
  * until one starts a child.  One at a time.
@@ -1214,6 +1260,7 @@ monitor_points_tick(struct tt *t)
 	time_t		sec, hour;
 	size_t		i;
 
+	tt_qz_hello(t);
 	if (monitor_points_child(t, now))
 		return;
 	if (!tt_store_timed(t) || tt_quitting(t) || t->opener.pid != -1)
@@ -2399,6 +2446,7 @@ tt_status(struct tt *t, const char *session, int share,
 {
 	time_t				 wk[7 * 24];
 	int				 keep[7 * 24];
+	char				 qn[POINTS_HOUR_LEN + 1];
 	struct tt_home			*ms, *h;
 	struct statvfs			 sv;
 	struct stat			 st;
@@ -2411,6 +2459,10 @@ tt_status(struct tt *t, const char *session, int share,
 		o->home = 1;
 		o->share_there = tt_image(t, h, 1) != NULL;
 		o->vm = ms->vm;
+		/* A VM's newest point: its quiesce's mark, F11's to say. */
+		if (ms->vm && ms->tm.npoints > 0 && points_hour(
+		    ms->tm.hours[0], qn) == 0)
+			o->newest_qz = (uint32_t)points_qz_mark(ms->dfd, qn);
 		o->on = (uint32_t)monitor_points_on(t, ms);
 		o->src = ms->tm.tm & KEYS_PLACE_TM_SET ?
 		    HELPER_TM_SRC_F11 : HELPER_TM_SRC_CONF;
@@ -3885,6 +3937,7 @@ tt_home_add(struct tt *t, const struct tt_dev *d)
 	h->gid = d->gid;
 	h->share_gid = d->share_gid;
 	h->vm = d->vm;
+	h->qz_fd = d->vm ? d->qz_fd : -1;
 	h->tm.npoints = -1;
 	h->place.r.poke = 1;
 	h->added_ms = tt_now_ms(t);
@@ -3908,6 +3961,9 @@ tt_home_gone(struct tt *t, int slot)
 		return (0);
 	h = &t->homes[slot];
 	h->active = 0;
+	/* Its quiesce socket the host's, closed after this: forgotten. */
+	h->qz_fd = -1;
+	h->qz_hello = 0;
 	tt_open_drop(h);	/* its namespace goes with it: the mount too */
 	if (t->lister.owner.slot == slot) {	/* its page: no one asks */
 		if (t->lister.pid != -1 && !t->lister.killed) {

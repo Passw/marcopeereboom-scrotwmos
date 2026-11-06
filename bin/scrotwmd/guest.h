@@ -45,6 +45,12 @@ struct guest_wire {
 };
 
 void	guest_init(void) __attribute__((__noreturn__));
+/*
+ * PID 1's quiesce (guest_qz.c): the port opened before the fork (0, or
+ * -1: no port, no quiesce), its thread started after it.
+ */
+int	guest_qz_open(void);
+void	guest_qz_start(void);
 void	guest_compositor(struct guest_wire *gw);
 
 /*

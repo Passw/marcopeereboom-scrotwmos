@@ -212,6 +212,13 @@ int	points_ranges(int a, int b, points_range_fn fn, void *arg);
  * replace (EXISTS when there is one), fsync the store.  Then unlink each
  * name in thin and syncfs the store.  dm "": no device, no point.  The
  * code is the child's exit status.
+ *
+ * A VM session's disk with qz_fd (-1 none) is quiesced around the clone
+ * (doc/design-points-later.md, A1; qz.h): after the compare, the guest
+ * asked to freeze, QZ_WAIT_MS for its answer; the clone, frozen or not;
+ * then a thaw asked always (a late freeze lands too), its answer
+ * whether the root was still frozen.  How it went is in the status's
+ * two high bits, POINTS_QZ(status): the code is POINTS_CODE(status).
  */
 #define POINTS_TAKEN		0
 #define POINTS_UNCHANGED	1
@@ -219,10 +226,25 @@ int	points_ranges(int a, int b, points_range_fn fn, void *arg);
 #define POINTS_NOREFLINK	3
 #define POINTS_THINNED		4
 #define POINTS_FAILED		5
+#define POINTS_QZ_NONE		0	/* not asked: crash-consistent */
+#define POINTS_QZ_CLEAN		1	/* frozen through the clone */
+#define POINTS_QZ_NOFREEZE	2	/* no answer, or not frozen */
+#define POINTS_QZ_EARLY		3	/* frozen, but thawed before the end */
+#define POINTS_QZ_SHIFT		6
+#define POINTS_CODE(s)		((s) & ((1 << POINTS_QZ_SHIFT) - 1))
+/*
+ * A quiesced VM point's mark, on the point's file: "clean", or "crash"
+ * when asked and not frozen through.  None: not asked, crash-consistent.
+ */
+#define POINTS_QZ_XATTR		"trusted.swm.quiesce"
+/* Point name's mark in dir_fd: POINTS_QZ_CLEAN, _NOFREEZE, or _NONE. */
+int	points_qz_mark(int dir_fd, const char *name);
+#define POINTS_QZ(s)		((s) >> POINTS_QZ_SHIFT & 3)
 struct points_job {
 	int		img_fd;
 	int		store_fd;
 	int		dev_fd;		/* the home's mapped device: synced */
+	int		qz_fd;		/* a VM's quiesce socket: <= 0 none */
 	char		dm[DMCRYPT_NAME_MAX];
 	char		name[POINTS_NAME_LEN + 1];	/* "": thin only */
 	char		newest[POINTS_NAME_LEN + 1];	/* "": none */

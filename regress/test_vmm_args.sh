@@ -38,7 +38,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=28
+PLAN=30
 
 [ $# -eq 1 ] || { echo "usage: test_vmm_args.sh swm-vmm" >&2; exit 1; }
 VMM=$1
@@ -102,6 +102,10 @@ refused "-p without -f" "-p needs -f" -p
 refused "-p with -G" "-p takes no -G" -p -f 9 -G none
 refused "-r open read-write" "-r 8: not read-only" -p -f 9 -r 8
 refused "-W with -r" "$RNO" -W 9 -r 8
+# A session VM's quiesce (design-points-later.md, A1): its disk alone.
+QNO="-Q needs -b and takes no -p, -T or -W"
+refused "-Q without -b" "$QNO" -Q 9
+refused "-Q with -W" "$QNO" -Q 9 -W 7 -b 8
 
 # A container open for reading alone is not one the VMM can use.
 timeout 30 "$VMM" -C 6 -V 8 -A "$FN" -t 1 6< /dev/null 8<> "$WORK/b" \

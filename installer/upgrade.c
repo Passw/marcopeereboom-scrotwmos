@@ -4010,30 +4010,47 @@ add_point_when(time_t hour, char *buf, size_t len)
 
 /*
  * swmtool points: the world's home's points, newest first, numbered as
- * open --point takes them, each in local time and its age.  0, or -1.
+ * open --point takes them, each in local time and its age; a VM
+ * session's point its quiesce's word, "clean" or "crash-consistent"
+ * (doc/design-points-later.md, A1).  0, or -1.
  */
 static int
 add_points(struct add_in *in, const uint8_t *master)
 {
 	static struct points_found	 f[POINTS_MAX];
+	static const char *const	 qz[] = { "  crash-consistent", "  clean",
+					    "  crash-consistent",
+					    "" };
 	char				 loc[64];
 	time_t				 now = time(NULL);
 	long				 n, i, age;
+	int				 dfd, vm = in->sess != NULL &&
+					    strcmp(in->iso, "vm") == 0;
 
-	if ((n = add_points_find(in, master, f, "points")) < 0)
+	if ((dfd = add_tt_dir(in, master, "points")) < 0)
 		return (-1);
+	if ((n = points_list(dfd, points_top(time(NULL)), f, POINTS_MAX)) < 0) {
+		warn("points: the points");
+		(void)close(dfd);
+		return (-1);
+	}
 	if (n == 0)
 		printf("no points\n");
 	for (i = 0; i < n; i++) {
-		if (add_point_when(f[i].hour, loc, sizeof(loc)) != 0)
+		if (add_point_when(f[i].hour, loc, sizeof(loc)) != 0) {
+			(void)close(dfd);
 			return (-1);
+		}
 		age = now > f[i].hour ? (long)(now - f[i].hour) / 3600 : 0;
 		if (age < 48)
-			printf("%4ld  %s  (%ld h ago)\n", i + 1, loc, age);
+			printf("%4ld  %s  (%ld h ago)%s\n", i + 1, loc, age,
+			    vm ? qz[points_qz_mark(dfd, f[i].name)] : "");
 		else
-			printf("%4ld  %s  (%ld days ago)\n", i + 1, loc,
-			    age / 24);
+			printf("%4ld  %s  (%ld days ago)%s\n", i + 1, loc,
+			    age / 24, vm ? qz[points_qz_mark(dfd, f[i].name)] :
+			    "");
 	}
+	(void)close(dfd);
 	return (0);
 }
 

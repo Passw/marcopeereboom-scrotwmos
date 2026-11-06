@@ -77,6 +77,9 @@
  *             past the boot's window: no backup VM until F7's r (scan)
  *             and Enter (accept); then copied, read back, the press boot
  *             12 made in it
+ *   quiesce   boot 27 a minute before its hour, the place out: the hour
+ *             passes with vm1's guest up, and vm1's point of it is taken
+ *             with the guest's root frozen ("clean: the guest quiesced")
  *   nfs       the rig's network (regress/netplace.c): the
  *             NFS server on its bridge, the box's uplink on tap1 leased
  *             by dhcp_serve (no time server: the clock stays the test's),
@@ -152,8 +155,9 @@
 #include <time.h>
 #include <unistd.h>
 
-#define PLAN		15
-#define BOOTS		27
+#define PLAN		16
+#define BOOTS		28
+#define QZ_BOOT		27		/* the quiesce's: an hour passes in it */
 #define SMB_BOOT	20		/* the smb leg's first */
 #define SMB_END		24		/* past its last */
 #define BOOT_S		900	/* a boot's deadline: qemu_console's own is 300 */
@@ -1092,6 +1096,10 @@ hour_of(int k)
 				 hr[] = { 1, 1, 2, 1, 1, 1, 0 };
 	time_t			d = (t0 / 86400 + 2) * 86400;
 
+	/* A minute before its hour as booted (boot's + 300): past every
+	 * local boot's. */
+	if (k == QZ_BOOT)
+		return (t0 + 30 * 3600 - 360);
 	if (k < SMB_BOOT)
 		return (t0 + (time_t)k * 3600);
 	return (d + (time_t)day[k - SMB_BOOT] * 86400 +
@@ -1690,6 +1698,7 @@ main(int argc, char *argv[])
 	char			 why[512], s0[160], s1[160];
 	char			 vlog[PATH_MAX + 32];
 	const char		*e;
+	char			*lt;
 	int			 i, k, fd;
 
 	/*
@@ -1931,12 +1940,22 @@ main(int argc, char *argv[])
 		if (i == nvmpts)
 			(void)snprintf(why, sizeof(why), "the VM session "
 			    VM_SESSION "'s disk has no point of %s", hours[k]);
+		/* Its guest's PID 1 said hello on the quiesce's port. */
+		if (why[0] == '\0' && (lt = slurp(boots[k].log)) != NULL) {
+			if (!log_has(lt, "monitor: points: " VM_SESSION ": its "
+			    "guest quiesces before each point"))
+				(void)snprintf(why, sizeof(why), "boot %d: the "
+				    "VM session " VM_SESSION "'s guest never "
+				    "said hello on its quiesce port", k);
+			free(lt);
+		}
 	}
 	tally_check(why[0] == '\0', "travel: four boots an hour apart, each "
 	    "point the home as the boot before left it, each copied to the "
 	    "USB place and read back off it, the password alone the same, "
 	    "scrubbed once in its day, each delta on a clean base; a VM "
-	    "session's disk a point each hour too%s%s",
+	    "session's disk a point each hour too, its guest's quiesce "
+	    "there%s%s",
 	    why[0] != '\0' ? ": " : "", why);
 	/* hotplug */
 	(void)snprintf(why, sizeof(why), "%s", boot_why(4));
@@ -2146,6 +2165,25 @@ main(int argc, char *argv[])
 	tally_check(why[0] == '\0', "f7: allow_hotplug off, the place "
 	    "plugged past the boot's window waited for F7, its scan and "
 	    "accept let it in, the hour copied and read back%s%s",
+	    why[0] != '\0' ? ": " : "", why);
+
+	/*
+	 * quiesce (doc/design-points-later.md, A1): a boot a minute before
+	 * its hour, the place out.  The hour passes with vm1's guest up:
+	 * its point then is taken quiesced, its PID 1 freezing its root
+	 * for the clone and thawing it after.
+	 */
+	boot(QZ_BOOT, WORLD, pass1, "session ab: launched", 1,
+	    (const char *[]){ "--until", "session vm3: launched", "--until",
+	    "a point taken (vm1), clean: the guest quiesced", "--powerdown",
+	    NULL }, (const char *[]){
+	    "monitor: points: vm1: its guest quiesces before each point",
+	    "monitor: points: a point taken (vm1), clean: the guest quiesced",
+	    NULL }, (const char *[]){ "(vm1), crash-consistent",
+	    "launch failed", NULL });
+	(void)snprintf(why, sizeof(why), "%s", boot_why(QZ_BOOT));
+	tally_check(why[0] == '\0', "quiesce: an hour passed with vm1's guest "
+	    "up: its point taken frozen, clean, the guest thawed after%s%s",
 	    why[0] != '\0' ? ": " : "", why);
 
 	if (only_local)

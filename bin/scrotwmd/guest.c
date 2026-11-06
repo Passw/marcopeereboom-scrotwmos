@@ -3499,6 +3499,9 @@ guest_init(void)
 	resolv_place(cmdline);
 	session_dbus_system_start();
 
+	/* The quiesce's port, PID 1's alone: open before the child is. */
+	if (guest_qz_open() != 0)
+		guest_say("quiesce: no port, the points crash-consistent\n");
 	if (pipe2(logp, O_CLOEXEC) != 0) {
 		say_err("log pipe", errno);
 		guest_halt(RB_POWER_OFF);
@@ -3514,6 +3517,7 @@ guest_init(void)
 		/* NOTREACHED */
 	}
 	(void)close(logp[1]);
+	guest_qz_start();
 	if (gnv >= 0)
 		(void)close(gnv);
 	/* A probe with no compositor on NVIDIA's stack has no driver to probe. */

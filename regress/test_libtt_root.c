@@ -62,14 +62,21 @@
 
 #include "e2e.h"
 #include "libtt_host.h"
+#include "lib/libsession/qz.h"
 #include "tally.h"
+
+#include <sys/socket.h>
+#include <sys/xattr.h>
 
 #define WATCHDOG_S	300
 #define WAIT_MS		60000
 #define RIG_UID		20000	/* the session's user */
 #define RIG_SHARE_GID	20100	/* the share's group: a in it */
 /* The asserts after the rig: what a skip of the rig stands for. */
-#define RIG_ASSERTS	34
+#define RIG_ASSERTS	36
+/* Where a VM's fake guest writes its marks, past its file system's data. */
+#define QZ_FROZEN_OFF	(450LL << 20)
+#define QZ_THAWED_OFF	(QZ_FROZEN_OFF + 4096)
 
 /* One session: its home, mounted and mapped, and its namespace's holder. */
 struct home {
@@ -80,18 +87,27 @@ struct home {
 	struct dmcrypt	 dc;
 	int		 mapped, mounted, added;
 	pid_t		 holder;
+	/* A VM's: its quiesce pair, its fake guest, the guest's hello. */
+	int		 vm, hello, qz[2];
+	pid_t		 guest;
 };
 
 static char		 dir[PATH_MAX], store[2 * PATH_MAX];
 static char		 simg[2 * PATH_MAX];
 static uint8_t		 key[KEYS_HOME_KEY_LEN];
-/* v a VM session's disk: mapped, its file system never mounted here. */
-static struct home	 homes[4] = { { .session = "a", .holder = -1 },
+/*
+ * v and w VM sessions' disks: mapped, their file systems never mounted
+ * here; v's guest says hello and quiesces, w's would but never says it.
+ */
+static struct home	 homes[5] = { { .session = "a", .holder = -1 },
 			    { .session = "b", .holder = -1 },
 			    { .session = TT_SHARE, .holder = -1 },
-			    { .session = "v", .holder = -1 } };
+			    { .session = "v", .holder = -1, .vm = 1, .hello = 1,
+			    .qz = { -1, -1 }, .guest = -1 },
+			    { .session = "w", .holder = -1, .vm = 1,
+			    .qz = { -1, -1 }, .guest = -1 } };
 /* Each one's slot in libtt: the share's past the sessions'. */
-static const int	 slots[4] = { 0, 1, TT_SHARE_SLOT, 2 };
+static const int	 slots[5] = { 0, 1, TT_SHARE_SLOT, 2, 3 };
 #define NHOMES		(int)(sizeof(homes) / sizeof(homes[0]))
 
 static int
@@ -284,7 +300,7 @@ home_up(struct home *h)
 	h->mapped = 1;
 	if (e2e_run(mk) != 0)
 		return (-1);
-	if (h == &homes[3])
+	if (h->vm)
 		return (0);	/* the VM's: its guest mounts it, not dom0 */
 	if (mount(h->node, h->mnt, "xfs", 0, NULL) != 0)
 		return (-1);
@@ -292,6 +308,110 @@ home_up(struct home *h)
 	if (h == &homes[2])
 		return (0);	/* the share: no session of its own */
 	return ((h->holder = holder(h)) > 0 ? 0 : -1);
+}
+
+static void	point_path(const struct home *, time_t, char *, size_t);
+
+/* The fake guest's freeze and thaw: a mark through the disk's mapping. */
+static int
+guest_mark(void *arg, off_t off, const char *what)
+{
+	const struct home	*h = arg;
+	int			 fd, rc;
+
+	if ((fd = open(h->node, O_RDWR | O_CLOEXEC)) < 0)
+		return (-1);
+	rc = pwrite(fd, what, 8, off) == 8 && fsync(fd) == 0 ? 0 : -1;
+	(void)close(fd);
+	return (rc);
+}
+
+static int
+guest_freeze(void *arg)
+{
+	return (guest_mark(arg, QZ_FROZEN_OFF, "FROZEN!!"));
+}
+
+static int
+guest_thaw(void *arg)
+{
+	return (guest_mark(arg, QZ_THAWED_OFF, "THAWED!!"));
+}
+
+/*
+ * h's fake guest PID 1, on its quiesce pair's far end: hello when it
+ * says one, then the guest's own rules (qz.h) on each message.
+ */
+static int
+guest_up(struct home *h)
+{
+	struct qz_guest	g;
+	struct qz_msg	in, out;
+
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, h->qz) != 0 ||
+	    (h->guest = fork()) < 0)
+		return (-1);
+	if (h->guest > 0) {
+		(void)close(h->qz[1]);
+		h->qz[1] = -1;
+		return (0);
+	}
+	(void)close(h->qz[0]);
+	memset(&g, 0, sizeof(g));
+	g.freeze = guest_freeze;
+	g.thaw = guest_thaw;
+	g.arg = h;
+	memset(&out, 0, sizeof(out));
+	out.op = QZ_HELLO;
+	if (h->hello && send(h->qz[1], &out, sizeof(out), 0) != sizeof(out))
+		_exit(1);
+	while (recv(h->qz[1], &in, sizeof(in), 0) == sizeof(in))
+		if (qz_guest_take(&g, &in, 0, &out) &&
+		    send(h->qz[1], &out, sizeof(out), 0) != sizeof(out))
+			break;
+	_exit(0);
+}
+
+/*
+ * h's point of hour, decrypted: its mark at off is what (8 bytes).  1
+ * when so.
+ */
+static int
+point_has(const struct home *h, time_t hour, off_t off, const char *what)
+{
+	struct dmcrypt	dc;
+	char		p[3 * PATH_MAX], node[64], got[8];
+	int		fd, dfd, ok = 0;
+
+	point_path(h, hour, p, sizeof(p));
+	(void)snprintf(node, sizeof(node), "/dev/tttest-pt-%d", (int)getpid());
+	if ((fd = open(p, O_RDWR | O_CLOEXEC)) < 0)
+		return (0);
+	if (dmcrypt_open(fd, key, sizeof(key), DMCRYPT_LUKS2_OFFSET_SECTORS,
+	    node, NULL, &dc) != 0) {
+		(void)close(fd);
+		return (0);
+	}
+	if ((dfd = open(node, O_RDONLY | O_CLOEXEC)) >= 0) {
+		ok = pread(dfd, got, sizeof(got), off) == sizeof(got) &&
+		    memcmp(got, what, sizeof(got)) == 0;
+		(void)close(dfd);
+	}
+	(void)dmcrypt_close(&dc);
+	(void)unlink(node);
+	return (ok);
+}
+
+/* h's point of hour's quiesce mark: "clean", "crash" or "" none. */
+static void
+point_mark(const struct home *h, time_t hour, char *out, size_t len)
+{
+	char	p[3 * PATH_MAX];
+	ssize_t	n;
+
+	point_path(h, hour, p, sizeof(p));
+	n = getxattr(p, POINTS_QZ_XATTR, out, len - 1);
+	out[n > 0 ? n : 0] = '\0';
 }
 
 /*
@@ -304,7 +424,8 @@ home_add(struct tt *t, struct home *h, int slot, gid_t share_gid)
 	struct tt_dev	d;
 
 	memset(&d, 0, sizeof(d));
-	d.vm = h == &homes[3];
+	d.vm = h->vm;
+	d.qz_fd = h->vm ? h->qz[0] : -1;
 	d.slot = slot;
 	d.session = h->session;
 	d.label = h->session;
@@ -719,6 +840,8 @@ suite(int argc, char **argv)
 	struct tt_host			host = fh;
 	struct home			*a = &homes[0], *b = &homes[1];
 	struct home			*sh = &homes[2], *v = &homes[3];
+	struct home			*vw = &homes[4];
+	char				 mark[16];
 	struct tt			*t = NULL;
 	struct stat			st;
 	const char			*why = NULL;
@@ -769,7 +892,8 @@ suite(int argc, char **argv)
 	}
 	store_on = 1;
 	if (home_up(a) != 0 || home_up(b) != 0 || home_up(sh) != 0 ||
-	    home_up(v) != 0) {
+	    home_up(v) != 0 || home_up(vw) != 0 || guest_up(v) != 0 ||
+	    guest_up(vw) != 0) {
 		tally_skip_note(RIG_ASSERTS, "no dm-crypt target");
 		goto clean;
 	}
@@ -781,7 +905,8 @@ suite(int argc, char **argv)
 	    home_add(t, a, 0, RIG_SHARE_GID) != 0 ||
 	    home_add(t, b, 1, 0) != 0 ||
 	    home_add(t, sh, TT_SHARE_SLOT, 0) != 0 ||
-	    home_add(t, v, slots[3], 0) != 0) {
+	    home_add(t, v, slots[3], 0) != 0 ||
+	    home_add(t, vw, slots[4], 0) != 0) {
 		tally_check(0, "rig: the homes in libtt");
 		goto clean;
 	}
@@ -828,6 +953,22 @@ suite(int argc, char **argv)
 	    pass, &why) == -1 && strcmp(why, "a VM session's point is not "
 	    "opened in dom0") == 0, "a VM's disk: no look for a file's "
 	    "versions either");
+	/*
+	 * The quiesce (doc/design-points-later.md, A1): v's guest said
+	 * hello, so its point was cloned frozen, after its freeze's mark
+	 * and before its thaw's, and is marked clean; w's never did, so it
+	 * was never asked and its point has no mark.
+	 */
+	point_mark(v, hour, mark, sizeof(mark));
+	tally_check(point_has(v, hour, QZ_FROZEN_OFF, "FROZEN!!") &&
+	    !point_has(v, hour, QZ_THAWED_OFF, "THAWED!!") &&
+	    strcmp(mark, "clean") == 0, "a VM's guest that said hello: frozen "
+	    "before the clone, thawed after it, the point marked clean");
+	point_mark(vw, hour, mark, sizeof(mark));
+	tally_check(point_there(vw, hour) && mark[0] == '\0' &&
+	    !point_has(vw, hour, QZ_FROZEN_OFF, "FROZEN!!"),
+	    "a VM's guest that never said hello: never asked, its point "
+	    "crash-consistent, unmarked");
 	point_path(a, hour, p, sizeof(p));
 	tally_check((fd = open(p, O_RDONLY | O_CLOEXEC)) >= 0 &&
 	    fstat(fd, &st) == 0 && (un = points_unshared(fd)) >= 0 &&
@@ -1053,8 +1194,15 @@ suite(int argc, char **argv)
 clean:
 	if (t != NULL)
 		tt_stop(t);
-	for (i = 0; i < NHOMES; i++)
+	for (i = 0; i < NHOMES; i++) {
+		if (homes[i].guest > 0) {
+			(void)kill(homes[i].guest, SIGKILL);
+			(void)waitpid(homes[i].guest, NULL, 0);
+		}
+		if (homes[i].qz[0] >= 0)
+			(void)close(homes[i].qz[0]);
 		home_down(t, &homes[i], slots[i]);
+	}
 	if (t != NULL)
 		tt_free(t);
 	if (store_on) {
@@ -1062,6 +1210,7 @@ clean:
 		(void)unlink(b->img);
 		(void)unlink(sh->img);
 		(void)unlink(v->img);
+		(void)unlink(vw->img);
 		(void)umount(store);
 	}
 	if (lfd >= 0) {

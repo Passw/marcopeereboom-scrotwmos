@@ -574,7 +574,7 @@ void	serial_end(void);
  */
 /* Refuses a bus fd that is not a socket; the only check on it. */
 int	vcon_check_fd(int fd);
-int	vcon_start(struct vm *vm, int fd, int trunk);
+int	vcon_start(struct vm *vm, int fd, int trunk, int qz);
 /*
  * -Y's, before vcon_start: the slots' frame channels, ffd[GFXVM_SLOTS],
  * the trunk's, and the slots' devices (vgpu_slot_ops).

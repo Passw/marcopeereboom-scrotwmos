@@ -511,6 +511,8 @@ struct helper_tm_status {
 	char				open_why[96];
 	uint32_t			share_there; /* the world has a share */
 	uint32_t			vm;	/* a VM's disk: no open, no look */
+	uint32_t			newest_qz; /* its newest's POINTS_QZ_* */
+	uint32_t			pad3;
 	uint32_t			look;	/* HELPER_TM_OPEN_* */
 	uint32_t			look_done, look_of;
 	uint32_t			nversions; /* <= HELPER_TM_POINTS */
@@ -521,7 +523,7 @@ _Static_assert(sizeof(struct helper_tm_version) == 40,
     "helper_tm_version is packed");
 _Static_assert(sizeof(struct helper_tm_status) ==
     48 + 8 * HELPER_TM_FREES + 40 + 8 + 8 * HELPER_TM_POINTS + 8 + 160 +
-    32 * HELPER_TM_DISKS + 8 + 16 + 8 * HELPER_TM_OPENED + 96 + 8 + 16 +
+    32 * HELPER_TM_DISKS + 8 + 16 + 8 * HELPER_TM_OPENED + 96 + 8 + 8 + 16 +
     96 + 40 * HELPER_TM_POINTS, "helper_tm_status is packed");
 
 /*

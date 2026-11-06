@@ -27,19 +27,25 @@
 #include "lib/libsession/mon_points.h"
 #include "lib/libsession/beneath.h"
 #include "lib/libsession/dmcrypt.h"
+#include "lib/libsession/qz.h"
 
 #include <sys/ioctl.h>
+#include <sys/random.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/xattr.h>
 
 #include <dirent.h>
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <linux/fiemap.h>
@@ -682,13 +688,104 @@ point_take(const struct points_job *j)
 }
 
 int
+points_qz_mark(int dir_fd, const char *name)
+{
+	char	v[8];
+	ssize_t	n;
+	int	fd;
+
+	if ((fd = openat(dir_fd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0)
+		return (POINTS_QZ_NONE);
+	n = fgetxattr(fd, POINTS_QZ_XATTR, v, sizeof(v));
+	(void)close(fd);
+	if (n == 5 && memcmp(v, "clean", 5) == 0)
+		return (POINTS_QZ_CLEAN);
+	if (n == 5 && memcmp(v, "crash", 5) == 0)
+		return (POINTS_QZ_NOFREEZE);
+	return (POINTS_QZ_NONE);
+}
+
+/* The point's quiesce mark (POINTS_QZ_XATTR); none if it fails. */
+static void
+point_mark(const struct points_job *j, int clean)
+{
+	const char	*v = clean ? "clean" : "crash";
+	int		 fd;
+
+	if ((fd = openat(j->store_fd, j->name, O_RDONLY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0)
+		return;
+	if (fsetxattr(fd, POINTS_QZ_XATTR, v, strlen(v), 0) != 0)
+		warn("points: %s: its quiesce mark", j->name);
+	(void)close(fd);
+}
+
+static int64_t
+qz_now_ms(void)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+}
+
+/*
+ * One ask of the guest on fd: op sent under a nonce of its own, the
+ * answer want with that nonce waited for wait_ms (another, a stale one,
+ * dropped).  Its value (0 or 1), or -1: no answer.
+ */
+static int
+qz_ask(int fd, uint8_t op, uint8_t want, int wait_ms)
+{
+	struct qz_msg	m, a;
+	struct pollfd	pfd;
+	int64_t		end = qz_now_ms() + wait_ms, left;
+
+	memset(&m, 0, sizeof(m));
+	m.op = op;
+	if (getrandom(&m.nonce, sizeof(m.nonce), 0) != sizeof(m.nonce))
+		return (-1);
+	while (recv(fd, &a, sizeof(a), MSG_DONTWAIT) > 0)
+		continue;	/* a hello, or an answer too late: stale */
+	if (send(fd, &m, sizeof(m), MSG_NOSIGNAL) != (ssize_t)sizeof(m))
+		return (-1);
+	while ((left = end - qz_now_ms()) > 0) {
+		pfd.fd = fd;
+		pfd.events = POLLIN;
+		if (poll(&pfd, 1, (int)left) <= 0)
+			continue;
+		if (recv(fd, &a, sizeof(a), MSG_DONTWAIT) != (ssize_t)sizeof(a))
+			return (-1);	/* the VMM gone */
+		if (a.op == want && a.nonce == m.nonce)
+			return (a.val != 0);
+	}
+	return (-1);
+}
+
+#define QZ_THAW_WAIT_MS	2000
+
+int
 points_run(const struct points_job *j)
 {
 	size_t	i;
-	int	rc = POINTS_THINNED;
+	int	rc = POINTS_THINNED, qz = POINTS_QZ_NONE, frozen = -1;
 
-	if (j->name[0] != '\0' && j->dm[0] != '\0')
-		rc = point_unchanged(j) ? POINTS_UNCHANGED : point_take(j);
+	if (j->name[0] != '\0' && j->dm[0] != '\0' && point_unchanged(j))
+		rc = POINTS_UNCHANGED;
+	else if (j->name[0] != '\0' && j->dm[0] != '\0') {
+		if (j->qz_fd > 0)
+			frozen = qz_ask(j->qz_fd, QZ_FREEZE, QZ_FROZEN,
+			    QZ_WAIT_MS);
+		rc = point_take(j);
+		/* Thawed always: a freeze that lands late is undone. */
+		if (j->qz_fd > 0)
+			qz = qz_ask(j->qz_fd, QZ_THAW, QZ_THAWED,
+			    QZ_THAW_WAIT_MS) == 1 && frozen == 1 ?
+			    POINTS_QZ_CLEAN : frozen == 1 ? POINTS_QZ_EARLY :
+			    POINTS_QZ_NOFREEZE;
+		if (rc == POINTS_TAKEN && qz != POINTS_QZ_NONE)
+			point_mark(j, qz == POINTS_QZ_CLEAN);
+	}
 	for (i = 0; i < j->nthin && i < POINTS_MAX; i++)
 		if (unlinkat(j->store_fd, j->thin[i], 0) != 0 &&
 		    errno != ENOENT)
@@ -696,5 +793,5 @@ points_run(const struct points_job *j)
 	/* XFS frees in the background: the room read next counts it. */
 	if (j->nthin > 0 && syncfs(j->store_fd) != 0)
 		warn("points: the store's syncfs");
-	return (rc);
+	return (rc | qz << POINTS_QZ_SHIFT);
 }

@@ -70,6 +70,11 @@
  * (-f) only one that takes no descriptor, no framebuffer on it, and no
  * socket for stdio, as the net VM's; its timer slack is 1 ns, so its
  * vcpus' sleeps, vkr's ring waits inside the gfx VM, end on time.
+ * -Q makes the console's port 2 a session VM's quiesce
+ * (doc/design-points-later.md, A1): <fd> the monitor's SOCK_SEQPACKET,
+ * relayed to the guest's PID 1 and back (virtio_console.c).  It needs a
+ * disk (-b), the one PID 1 freezes, and takes no -p, -T or -W: the
+ * backup VM, the net VM and the gfx VM have no point to take.
  * -Y n:rfd:ffd:efd, once for each slot n, 1 to VGPU_DEVS, or not at
  * all, only with -W, gives slot n's GPU device (decisions 33 and 35):
  * the socket to its dom0 vmm-gfx, its frame channel and its end pipe.
@@ -119,7 +124,8 @@
  *                [-c vcpus]
  *                [-G path [-R fd [-E fd]]] [-u name:uid:gid]
  *                [-C fd -V fd [-V fd ...] -A addr[,addr...]]
- *                [[-f fd] [-s fd -g gid [-S peers]] [-n fd [-N ip]] |
+ *                [[-f fd] [-s fd -g gid [-S peers]] [-n fd [-N ip]]
+ *                 [-Q fd] |
  *                 -T fd [-D resolver] [-P servers] | -W fd]
  */
 
@@ -687,8 +693,8 @@ main(int argc, char **argv)
 	struct vm		 vm;
 	char			 root[PATH_MAX], blob[PATH_MAX];
 	char			 cmdline[CMDLINE_MAX];
-	/* fbkiMRE, sn, TL or W, C, -V's, and -Y's three a slot */
-	struct fdopt		 fds[11 + VFIO_GROUP_MAX + 3 * VGPU_DEVS];
+	/* fbkiMRE, sn, TL or W, Q, C, -V's, and -Y's three a slot */
+	struct fdopt		 fds[12 + VFIO_GROUP_MAX + 3 * VGPU_DEVS];
 	char			 hash[SHA256_HEX];
 	const char		*flavor = NULL, *dopt = NULL, *expect;
 	struct guest_user	 guser, *user = NULL;
@@ -704,6 +710,7 @@ main(int argc, char **argv)
 	int			 signed_blob = 0; /* -B: -k is the tree's */
 	int			 net = -1, ctl = -1;
 	int			 wct = -1;	/* -W: the gfx VM's control */
+	int			 qz = -1;	/* -Q: the quiesce's socket */
 	const char		*netip = NULL;
 	const char		*gpath = NULL;	/* -G: the GPU device's path */
 	int			 gfx = -1;	/* -R: its socket to vmm-gfx */
@@ -771,7 +778,7 @@ main(int argc, char **argv)
 	for (i = 0; i < VGPU_DEVS; i++)
 		yrfd[i] = yffd[i] = yefd[i] = -1;
 	while ((ch = getopt(argc, argv,
-	    "A:Bb:C:c:D:d:E:F:f:G:g:I:i:K:k:M:m:N:n:P:pR:r:S:s:T:t:Uu:V:W:Y:"))
+	    "A:Bb:C:c:D:d:E:F:f:G:g:I:i:K:k:M:m:N:n:P:pQ:R:r:S:s:T:t:Uu:V:W:Y:"))
 	    != -1) {
 		switch (ch) {
 		case 'A':
@@ -891,6 +898,9 @@ main(int argc, char **argv)
 		case 'W':
 			wct = parse_num(optarg, 0, "W");
 			break;
+		case 'Q':
+			qz = parse_num(optarg, 0, "Q");
+			break;
 		case 'Y':
 			parse_slotdev(optarg, yrfd, yffd, yefd);
 			ny++;
@@ -1001,6 +1011,10 @@ main(int argc, char **argv)
 		errx(VMM_EXIT_FAILURE,
 		    "-p takes no -G, -T, -W, -s, -V, -C, -A or -u: the backup "
 		    "VM has no screen, share, GPU or user");
+	if (qz >= 0 && (place || ctl >= 0 || wct >= 0 || disk < 0))
+		errx(VMM_EXIT_FAILURE,
+		    "-Q needs -b and takes no -p, -T or -W: a session VM's "
+		    "disk alone is quiesced");
 	/* The gfx VM's: one refusal a group, each with its line. */
 	if (wct >= 0 && ctl >= 0)
 		errx(VMM_EXIT_FAILURE,
@@ -1270,7 +1284,7 @@ main(int argc, char **argv)
 	/* -Y's frame channels go to the trunk, with the slots' devices. */
 	if (ny > 0)
 		vcon_frames(yffd, vgpu_slot_ops());
-	if (vcon_start(&vm, bus, wct) != 0)
+	if (vcon_start(&vm, bus, wct, qz) != 0)
 		errx(VMM_EXIT_FAILURE, "wire setup failed");
 	if (tmo > 0)
 		(void)alarm((unsigned)tmo);

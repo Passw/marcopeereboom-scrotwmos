@@ -411,8 +411,12 @@ points_why() {
 	    "$W/pt.log")
 	_here="this hour's is there"
 	_ok="(a point taken|unchanged: no point|$_here)( \([a-z0-9]+\))?"
+	# A VM's point quiesced or not (design-points-later.md, A1), and
+	# its guest's hello.
+	_ok="$_ok(, clean: the guest quiesced|, crash-consistent: [a-z' ]+)?"
+	_qz="[a-z0-9]+: its guest quiesces before each point"
 	_pb=$(grep -a 'monitor: points: ' "$W/pt.log" |
-	    grep -avE "monitor: points: $_ok\$")
+	    grep -avE "monitor: points: ($_ok|$_qz)\$")
 	if [ -n "$_pb" ]; then
 		echo "$_pb" | sed 's/^/    points: /' >&2
 		echo "a points line not a point taken"
