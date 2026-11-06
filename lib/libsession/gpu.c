@@ -450,7 +450,7 @@ const struct gpu_row	gpu_rows[] = {
 	{ 0x168c, IDS(ids_qca9377), GPU_NET, GPU_DRV_HELD, GPU_VFIO,
 	    GPU_ALLOWED, "Qualcomm Atheros QCA9377 Wi-Fi, PCIe (ath10k)",
 	    "echo's: held, gated, given whole, reset by its bridge, given again "
-	    "(check-handoff hostnic); the net VM's join not measured", NULL },
+	    "(check-handoff hostnic); joined (verify-appliance-wifi.sh)", NULL },
 	{ GPU_VENDOR_ANY, ANYID, GPU_NET, GPU_DRV_HELD, GPU_VFIO, GPU_UNMEASURED,
 	    "Any PCI network function", "not measured; the net VM's, its "
 	    "IOMMU group whole (open-questions.html, open-devroute)", NULL },
