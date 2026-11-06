@@ -227,6 +227,8 @@ net_wifi_join_cmds(const struct bus_net_wifi_join *j, int id,
 		    (int)j->key_len, (const char *)j->key);
 		(void)snprintf(cmd[(*n)++], NET_WIFI_CMD,
 		    "SET_NETWORK %d ieee80211w 2", id);
+		/* Hash-to-element too: a 6 GHz AP takes it alone. */
+		(void)snprintf(cmd[(*n)++], NET_WIFI_CMD, "SET sae_pwe 2");
 	}
 	return (0);
 }

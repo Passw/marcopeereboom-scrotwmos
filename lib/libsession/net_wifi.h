@@ -45,7 +45,9 @@ int	net_wifi_scan_parse(const char *text, struct bus_net_wifi_scan *ws);
  * NONE, into cmd[0..*n), each NUL-terminated in NET_WIFI_CMD bytes: its
  * SSID in hex, a directed probe for a hidden one, then WPA2-PSK with
  * its PMK in hex and management frames protected where offered, or
- * WPA3-SAE with its password and them required.  0, or -1 for a j it
+ * WPA3-SAE with its password, them required and hash-to-element allowed
+ * beside hunting-and-pecking (the supplicant's global sae_pwe, 2).  0, or
+ * -1 for a j it
  * cannot say.  The caller wipes cmd: it holds the key.
  */
 #define NET_WIFI_CMD	256

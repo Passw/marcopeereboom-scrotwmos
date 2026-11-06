@@ -94,11 +94,13 @@ main(void)
 	memcpy(j.ssid, "home", 4);
 	j.key_len = 10;
 	memcpy(j.key, "pa\"ss word", 10);
-	tally_check(net_wifi_join_cmds(&j, 3, cmd, &n) == 0 && n == 4 &&
+	tally_check(net_wifi_join_cmds(&j, 3, cmd, &n) == 0 && n == 5 &&
 	    strcmp(cmd[1], "SET_NETWORK 3 key_mgmt SAE") == 0 &&
 	    strcmp(cmd[2], "SET_NETWORK 3 sae_password \"pa\"ss word\"") ==
-	    0 && strcmp(cmd[3], "SET_NETWORK 3 ieee80211w 2") == 0,
-	    "join: WPA3: its password quoted whole, protection required");
+	    0 && strcmp(cmd[3], "SET_NETWORK 3 ieee80211w 2") == 0 &&
+	    strcmp(cmd[4], "SET sae_pwe 2") == 0,
+	    "join: WPA3: its password quoted whole, protection required, "
+	    "hash-to-element allowed");
 	j.key_len = 7;
 	tally_check(net_wifi_join_cmds(&j, 3, cmd, &n) == -1 && n == 0,
 	    "join: a record the bus refuses, no command");
