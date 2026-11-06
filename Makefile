@@ -1102,6 +1102,12 @@ root_base = r=$$(xbps-query -r $(1) -l 2>/dev/null | awk '{ print $$2 }' | \
 	n ? ":" : " (no package)" > "/dev/stderr"; for (i = 1; i <= n; i++) \
 	printf "    %d %s\n", c[o[i]], o[i] > "/dev/stderr"; exit 1 }'
 MUSL_BD = /muslbuild
+# The upstream tarballs, every tree's and every root's (mk/agent.mk's DL):
+# fetched on the host as the user (dl_fetch), each held to its pin's
+# digest, and bound into a root read-only at /dl, so a build there never
+# fetches and cannot change what another tree unpacks.
+DLCACHE ?= $(HOME)/.cache/scrotwmos/dl
+dl_fetch = $(MAKE) -s -f mk/agent.mk DL=$(DLCACHE) fetch
 # Everything a tree builds in the root -- its prefix, the pins' with its
 # own patches, and its objects and binaries -- in a directory named by
 # the tree's path, MUSL_TBD, so two trees that build in one root, one
@@ -1142,7 +1148,8 @@ MUSL_GFXVM = $(MUSLTREE)/bin/vmm-gfx/gfxvm/vmm-gfx
 # own directory in the root, made its own first.
 # LD_PRELOAD off: spectrwm's libswmhack must not ride into the build.
 BUILD_UID = 400000
-root_chroot = sudo -n env TREE_LEVEL='$(TREE_LEVEL)' sh -euc ' \
+root_chroot = mkdir -p $(DLCACHE) && \
+	sudo -n env TREE_LEVEL='$(TREE_LEVEL)' sh -euc ' \
 	mounted=; \
 	cleanup() { for m in $$mounted; do umount "$$m" 2>/dev/null || \
 	    umount -l "$$m" 2>/dev/null || :; done; }; \
@@ -1150,7 +1157,7 @@ root_chroot = sudo -n env TREE_LEVEL='$(TREE_LEVEL)' sh -euc ' \
 	exec 9> "$$1.build-lock"; \
 	flock -n 9 || { echo "$$1: another build is in this root:" \
 	    "waiting for it" >&2; flock 9; }; \
-	for p in "$$2:/scrotwmos" /dev:/dev /proc:/proc /sys:/sys; do \
+	for p in "$$2:/scrotwmos" "$$5:/dl" /dev:/dev /proc:/proc /sys:/sys; do \
 		d="$$1$${p\#*:}"; \
 		mkdir -p "$$d"; \
 		! mountpoint -q "$$d" || { echo "$$d is mounted, and" \
@@ -1161,12 +1168,13 @@ root_chroot = sudo -n env TREE_LEVEL='$(TREE_LEVEL)' sh -euc ' \
 		mount --make-private "$$d"; \
 	done; \
 	mount -o remount,bind,ro "$$1/scrotwmos"; \
+	mount -o remount,bind,ro "$$1/dl"; \
 	install -d "$$1$$4"; \
 	chown -R -h $(BUILD_UID):$(BUILD_UID) "$$1$$4"; \
 	chroot --userspec=$(BUILD_UID):$(BUILD_UID) \
 	    --groups=$(BUILD_UID) "$$1" /bin/sh -euc "unset LD_PRELOAD; \
 	    export HOME=/tmp; cd /scrotwmos; $$3"' \
-	sh $(1) $(CURDIR) '$(2)' $(3)
+	sh $(1) $(CURDIR) '$(2)' $(3) $(DLCACHE)
 musl_chroot = $(call root_chroot,$(MUSLROOT),$(1),$(MUSL_TBD))
 
 # The root: the toolchain, and the build deps of mk/agent.mk's musl stack (the
@@ -1354,7 +1362,7 @@ musl-root-mirror: | $(MUSL_ROOT_DONE)
 # stamps and the lists of what each library installed are the root's.
 # The CLC packages' pkgvers are read from the root's database here
 # (clc_pkgver).
-MUSL_AGENT = make -f mk/agent.mk BUILDDIR=$(MUSL_PBD) \
+MUSL_AGENT = make -f mk/agent.mk BUILDDIR=$(MUSL_PBD) DL=/dl \
 	CLC_PKGVER=$(call clc_pkgver,$(MUSLROOT))
 MUSL_PREFIX_GONE := $(if $(wildcard $(MUSL_PREFIX_DONE)),$(shell sh \
 	scripts/prefix-gone.sh $(MUSLPREFIX) $(shell awk \
@@ -1379,7 +1387,7 @@ $(MUSL_PREFIX_DONE): $(MUSL_ROOT_DONE) mk/agent.mk mk/cc.mk mk/jobs.mk \
     $(wildcard $(MUSLROOT)/var/db/xbps/pkgdb-*.plist) | $(MUSL_MANIFEST) \
     musl-root-mirror
 	sudo -n rm -f $@
-	sudo -n install -m 0644 /etc/resolv.conf $(MUSLROOT)/etc/resolv.conf
+	$(dl_fetch)
 	$(call musl_chroot,$(MUSL_AGENT))
 	test -x $(MUSLPREFIX)/prefix/bin/wayland-scanner
 	@$(MESA_SHADERS_HOST)
@@ -1526,7 +1534,7 @@ clc_pkgver = $(shell l=; for p in $(CLC_PKGS); do \
 	v=$$(xbps-query -r $(1) -p pkgver $$p 2>/dev/null); \
 	[ -n "$$v" ] || exit 0; l=$$l$${l:+,}$$v; done; printf '%s' "$$l")
 clc_host = $(call root_chroot,$(1),make -s -f mk/agent.mk \
-	BUILDDIR=$(2) ONLY_PINS=mesa CLC_PKGVER=$(call clc_pkgver,$(1)) \
+	BUILDDIR=$(2) DL=/dl ONLY_PINS=mesa CLC_PKGVER=$(call clc_pkgver,$(1)) \
 	clc-host,$(3))
 # The two lines, $$m the musl root's and $$g the glibc root's, written
 # out; then a field with no value in either is refused, naming it, and
@@ -1609,12 +1617,13 @@ clc-same-stamp:
 
 # libdrm's stamp is removed first: mk/agent.mk keeps it while its pin and
 # options hold, and a changed root must build it again.
-GLIBC_AGENT = make -f mk/agent.mk BUILDDIR=$(GLIBC_PBD) ONLY_PINS=libdrm \
+GLIBC_AGENT = make -f mk/agent.mk BUILDDIR=$(GLIBC_PBD) DL=/dl \
+	ONLY_PINS=libdrm \
 	$(GLIBC_PBD)/dom0/libdrm.stamp
 $(GLIBC_DRM): $(GLIBC_ROOT_DONE) $(GLIBC_MANIFEST) mk/agent.mk \
     bin/swm-wl/upstream | $(CLC_SAME)
 	sudo -n rm -f $@
-	sudo -n install -m 0644 /etc/resolv.conf $(GLIBCROOT)/etc/resolv.conf
+	$(dl_fetch)
 	$(call root_chroot,$(GLIBCROOT),$(GLIBC_AGENT),$(GLIBC_TBD))
 	test -s $(GLIBCPREFIX)/prefix/lib/libdrm.a
 
@@ -1635,14 +1644,14 @@ NCTX_OUT = $(GLIBCPREFIX)/nctx-mesa
 NCTX_DONE = $(NCTX_OUT)/.stamp
 NCTX_CPIO = nctx-mesa-$(NCTX_VER).cpio.zst
 NCTX_MAN = nctx-mesa-$(NCTX_VER).manifest
-NCTX_AGENT = make -f mk/agent.mk BUILDDIR=$(GLIBC_PBD) \
+NCTX_AGENT = make -f mk/agent.mk BUILDDIR=$(GLIBC_PBD) DL=/dl \
 	ONLY_PINS="libdrm mesa" \
 	CLC_PKGVER=$(call clc_pkgver,$(GLIBCROOT)) nctx-mesa
 $(NCTX_DONE): $(GLIBC_DRM) $(GLIBC_MANIFEST) $(CLC_SAME) mk/agent.mk \
     bin/swm-wl/upstream bin/swm-wl/mesa.patch bin/swm-wl/mesa-shaders.sha256 \
     bin/swm-wl/nctx-mesa.needed bin/swm-wl/nctx-mesa.symvers \
     bin/swm-wl/nctx-mesa.shaders
-	sudo -n install -m 0644 /etc/resolv.conf $(GLIBCROOT)/etc/resolv.conf
+	$(dl_fetch)
 	sudo -n install -m 0644 $(GLIBC_MANIFEST) \
 	    $(GLIBCPREFIX)/glibc-root.manifest
 	$(call root_chroot,$(GLIBCROOT),$(NCTX_AGENT),$(GLIBC_TBD))
@@ -2269,6 +2278,7 @@ GFX_FUZZ_BUILD = $(MUSL_AGENT) fuzz-virgl && \
 	make -C bin/vmm-gfx fuzz fuzz-gfxvm $(MUSL_DOM0)
 $(MUSL_GFX_FUZZ): $(MUSL_GFX) $(MUSL_GFXVM) regress/fuzz_vgfx_race.c \
     regress/gfx_hw.c regress/gfx_hw.h mk/agent.mk
+	$(dl_fetch)
 	$(call musl_chroot,$(GFX_FUZZ_BUILD))
 check-gfx-fuzz: $(MUSL_GFX_FUZZ) vmm $(if $(KX86),kernel)
 	unset LD_PRELOAD; sh regress/gfx_fuzz.sh $(MUSLROOT) \

@@ -34,8 +34,10 @@
 # file.  A changed pin or option rebuilds that library and every one
 # after it, as they link against it, and none before.  A library built
 # again is first uninstalled from the prefix by its old build, so no
-# file of an older version is left for a neighbor to find.  A step that
-# fails leaves its stamp unmade, and the next make starts there.
+# file of an older version is left for a neighbor to find.  The stamp
+# holds the tarball by its digest, not its mtime: one fetched again into
+# the shared cache rebuilds nothing.  A step that fails leaves its stamp
+# unmade, and the next make starts there.
 #
 # Trust: the digest in the pin file is the whole of it.  A tarball that
 # verifies is built with its own build files, as a build is; whoever
@@ -49,8 +51,10 @@ BUILDDIR ?= $(TOP)/build
 include $(TOP)/mk/cc.mk
 PINS = $(TOP)/bin/swm-wl/upstream
 OUT = $(BUILDDIR)/dom0
-# The tarballs under the agent's old name: CI caches this path.
-DL = $(BUILDDIR)/agent/dl
+# The tarballs, each named by its digest: every tree's and every
+# root's, fetched once (the top Makefile's DLCACHE, bound into a root
+# read-only).  Each is checked against its digest before it is unpacked.
+DL ?= $(HOME)/.cache/scrotwmos/dl
 SRC = $(OUT)/src
 PREFIX = $(OUT)/prefix
 
@@ -78,7 +82,8 @@ endif
 $(foreach l,$(PIN_LINES),$(eval VER_$(call pin,$(l),1) := $(call pin,$(l),2)) \
 	$(eval SHA_$(call pin,$(l),1) := $(call pin,$(l),3)) \
 	$(eval URL_$(call pin,$(l),1) := $(call pin,$(l),4)) \
-	$(eval TAR_$(call pin,$(l),1) := $(DL)/$(notdir $(call pin,$(l),4))))
+	$(eval TAR_$(call pin,$(l),1) := $(DL)/$(call pin,$(l),3)-$(notdir \
+	$(call pin,$(l),4))))
 
 # --- each library's options ---------------------------------------------------
 
@@ -409,7 +414,7 @@ $(CLC_WANT): agent-want
 	    cmp -s - $@ 2>/dev/null || printf '%s\n' \
 	    '$(VER_mesa) $(SHA_mesa) $(CLC_OPTS) $(CLC_HOST) $(CLC_RECIPE_SUM)' > $@
 
-$(CLC_STAMP): $(TAR_mesa) $(CLC_WANT) | $(TOOLS_OK)
+$(CLC_STAMP): $(CLC_WANT) | $(TAR_mesa) $(TOOLS_OK)
 	$(CLC_BUILD)
 
 # --- the overlay: the guest's own Mesa (doc/design-vm-guest-gpu.md) --------
@@ -590,9 +595,9 @@ $(NCTX_STAMP): SHA = $(SHA_mesa)
 $(NCTX_STAMP): TAR = $(TAR_mesa)
 $(NCTX_STAMP): PATCH = $(PATCH_mesa)
 $(NCTX_STAMP): SRC = $(NCTX)/src
-$(NCTX_STAMP): $(TAR_mesa) $(NCTX_WANT) $(PATCH_mesa) $(DEPS_mesa) \
+$(NCTX_STAMP): $(NCTX_WANT) $(PATCH_mesa) $(DEPS_mesa) \
     $(NCTX_NEEDED) $(NCTX_SYMVERS) $(NCTX_SHADERS) $(OUT)/libdrm.stamp \
-    | $(TOOLS_OK)
+    | $(TAR_mesa) $(TOOLS_OK)
 	$(NCTX_BUILD)
 
 nctx-mesa: $(NCTX_STAMP)
@@ -606,17 +611,20 @@ endif
 # --- each library: its tarball, its stamp, its build -------------------------
 
 # The tarball, held to its pin: fetched to a temporary and kept only at the
-# pin's digest, and a cached one checked again before it is built.
+# pin's digest, and a cached one checked again before it is built.  The
+# temporary is the fetch's own, as two trees may fetch one tarball at
+# once; the tarball readable by the build's uid in a root.
 define lib_fetch
 $(TAR_$(1)):
 	@mkdir -p $$(@D)
 	@echo "agent: fetching $(1)-$(VER_$(1))"
-	curl -fsSL --proto '=https' --proto-redir '=https' -o $$@.tmp \
-	    $(URL_$(1)) || { rm -f $$@.tmp; echo "agent: cannot fetch" \
-	    "$(URL_$(1))" >&2; exit 1; }
-	@got=$$$$(sha256sum $$@.tmp | cut -d' ' -f1); [ "$$$$got" = "$(SHA_$(1))" ] || \
-	    { rm -f $$@.tmp; echo "agent: $$(@F) hash mismatch: $$$$got" >&2; exit 1; }
-	mv $$@.tmp $$@
+	@t=$$$$(mktemp $$@.XXXXXX) && { curl -fsSL --proto '=https' \
+	    --proto-redir '=https' -o $$$$t $(URL_$(1)) || { rm -f $$$$t; \
+	    echo "agent: cannot fetch $(URL_$(1))" >&2; exit 1; }; } && \
+	    got=$$$$(sha256sum $$$$t | cut -d' ' -f1) && \
+	    { [ "$$$$got" = "$(SHA_$(1))" ] || { rm -f $$$$t; echo "agent:" \
+	    "$$(@F) hash mismatch: $$$$got" >&2; exit 1; }; } && \
+	    chmod 0644 $$$$t && mv $$$$t $$@
 endef
 
 # A library's source, held to its pin, unpacked to one directory under
@@ -848,8 +856,8 @@ $(OUT)/$(1).stamp: TAR = $(TAR_$(1))
 $(OUT)/$(1).stamp: OPTS = $(OPT_$(1))
 $(OUT)/$(1).stamp: WANT = $(OUT)/$(1).want
 $(OUT)/$(1).stamp: PATCH = $(PATCH_$(1))
-$(OUT)/$(1).stamp: $(TAR_$(1)) $(OUT)/$(1).want $(PATCH_$(1)) $(DEPS_$(1)) \
-    $(2) | $(TOOLS_OK)
+$(OUT)/$(1).stamp: $(OUT)/$(1).want $(PATCH_$(1)) $(DEPS_$(1)) $(2) \
+    | $(TAR_$(1)) $(TOOLS_OK)
 	$$(LIB_BUILD)
 endef
 
@@ -865,12 +873,15 @@ $(OUT)/$(1).src: SHA = $(SHA_$(1))
 $(OUT)/$(1).src: TAR = $(TAR_$(1))
 $(OUT)/$(1).src: PATCH = $(PATCH_$(1))
 $(OUT)/$(1).src: SRC = $(OUT)/host-src
-$(OUT)/$(1).src: $(TAR_$(1)) $(OUT)/$(1).want $(PATCH_$(1)) $(DEPS_$(1))
+$(OUT)/$(1).src: $(OUT)/$(1).want $(PATCH_$(1)) $(DEPS_$(1)) | $(TAR_$(1))
 	$$(LIB_SRC)
 	cp $(OUT)/$(1).want $$@
 endef
 
 $(foreach n,$(NAMES),$(eval $(call lib_fetch,$(n))))
+# The tarballs alone: the top Makefile fetches them on the host, as the
+# user, before a root's build sees them read-only.
+fetch: $(foreach n,$(NAMES),$(TAR_$(n)))
 $(foreach n,$(NAMES),$(eval $(call lib_want,$(n))))
 $(foreach n,$(NAMES),$(eval $(call lib_src,$(n))))
 $(foreach i,$(shell seq 1 $(words $(NAMES))),$(eval $(call lib_stamp,$(word \
@@ -1071,5 +1082,5 @@ fuzz-virgl: $(FUZZ_V)/asan.stamp $(FUZZ_V)/unmap.stamp $(FUZZ_V)/dupid.stamp \
     $(FUZZ_V)/gfxvm.stamp
 
 .PHONY: all agent-tools agent-want agent-gone fuzz-virgl gfxvm-virgl wlr-pixman nctx-mesa \
-    nctx-shaders clc-host
+    nctx-shaders clc-host fetch
 .DELETE_ON_ERROR:
