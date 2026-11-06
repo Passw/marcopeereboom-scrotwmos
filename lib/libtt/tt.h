@@ -85,6 +85,11 @@ struct tt_host {
 	 */
 	int			(*session_ns)(void *, const char *session);
 	/*
+	 * A test's, NULL in the monitor: called in the open child at each
+	 * step it takes in the session (tt_open_place), the step's name.
+	 */
+	void			(*open_step)(void *, const char *step);
+	/*
 	 * Pinned session i's home label, mapped or not, its name in
 	 * *session: "" none, NULL past the last.
 	 */

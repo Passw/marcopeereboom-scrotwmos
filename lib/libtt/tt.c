@@ -2605,6 +2605,28 @@ tt_points_rw(int rw)
 }
 
 /*
+ * h's session's /points read-only again, in its namespace (a child: the
+ * monitor never enters one), after an open child died in its write.
+ * 0, or -1.
+ */
+static int
+tt_points_ro_in(const struct tt *t, const struct tt_home *h)
+{
+	pid_t	pid;
+	int	nsfd, st;
+
+	if ((nsfd = t->host.session_ns(t->host.arg, h->session)) < 0)
+		return (-1);
+	/* The namespace at 3, nothing else of the monitor's. */
+	if ((pid = fork()) == 0)
+		_exit(tt_fds_place(&nsfd, 1) == 0 && setns(3, CLONE_NEWNS) ==
+		    0 && tt_points_rw(0) == 0 ? 0 : 1);
+	(void)close(nsfd);
+	return (pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+	    WEXITSTATUS(st) == 0 ? 0 : -1);
+}
+
+/*
  * Into the session's mount namespace nsfd, its /points writable for
  * the while: the point evict unmounted (detached: a shell in it keeps it
  * until it leaves) and its directory gone; mfd (-1: none) moved onto
@@ -2612,8 +2634,8 @@ tt_points_rw(int rw)
  * link, or none for "".  0, or -1.
  */
 static int
-tt_open_place(int nsfd, int mfd, const char *base, const char *name,
-    const char *evict, const char *link, const char **step)
+tt_open_place(const struct tt *t, int nsfd, int mfd, const char *base,
+    const char *name, const char *evict, const char *link, const char **step)
 {
 	char	p[sizeof(TT_POINTS_SHARE) + POINTS_HOUR_LEN + 2];
 	int	rc = -1;
@@ -2624,6 +2646,8 @@ tt_open_place(int nsfd, int mfd, const char *base, const char *name,
 	*step = SESSION_POINTS_ROOT " made writable";
 	if (tt_points_rw(1) != 0)
 		return (-1);
+	if (t->host.open_step != NULL)
+		t->host.open_step(t->host.arg, *step);
 	*step = "the share's directory";
 	if (strcmp(base, SESSION_POINTS_ROOT) != 0 && mkdir(base, 0755) != 0 &&
 	    errno != EEXIST)
@@ -2670,9 +2694,9 @@ out:
  * already made the latest).
  */
 static pid_t
-monitor_open_fork(int ch, int dfd, int nsfd, const char *base,
-    const char *name, const char *evict, const char *link, uint8_t *key,
-    const char *node)
+monitor_open_fork(const struct tt *t, int ch, int dfd, int nsfd,
+    const char *base, const char *name, const char *evict, const char *link,
+    uint8_t *key, const char *node)
 {
 	struct tt_open_out	o;
 	struct dmcrypt		dc;
@@ -2689,7 +2713,7 @@ monitor_open_fork(int ch, int dfd, int nsfd, const char *base,
 	memset(&o, 0, sizeof(o));
 	o.code = 1;
 	if (name[0] == '\0') {
-		if (tt_open_place(OPEN_FD_NS, -1, base, "", evict, link,
+		if (tt_open_place(t, OPEN_FD_NS, -1, base, "", evict, link,
 		    &step) == 0)
 			o.code = 0;
 		else
@@ -2708,7 +2732,7 @@ monitor_open_fork(int ch, int dfd, int nsfd, const char *base,
 		if ((mfd = tt_open_mount(dc.node)) < 0)
 			(void)strlcpy(o.why, "the point does not mount",
 			    sizeof(o.why));
-		else if (tt_open_place(OPEN_FD_NS, mfd, base, name, evict,
+		else if (tt_open_place(t, OPEN_FD_NS, mfd, base, name, evict,
 		    link, &step) != 0)
 			(void)snprintf(o.why, sizeof(o.why), "the session's "
 			    "%s: %s", step, strerror(errno));
@@ -2810,8 +2834,8 @@ monitor_open_start(struct tt *t, struct tt_home *h, struct tt_home *img,
 	else if ((dfd = tt_home_fd(img)) < 0 ||
 	    socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, cv) != 0 ||
 	    fcntl(cv[0], F_SETFL, O_NONBLOCK) != 0 ||
-	    (pid = monitor_open_fork(cv[1], dfd, nsfd, TT_POINTS_BASE(share),
-	    name, evict, link, key, node)) < 0)
+	    (pid = monitor_open_fork(t, cv[1], dfd, nsfd,
+	    TT_POINTS_BASE(share), name, evict, link, key, node)) < 0)
 		why = "no child for it";
 	explicit_bzero(key, sizeof(key));
 	if (why == NULL) {
@@ -2855,6 +2879,10 @@ monitor_open_finish(struct tt *t)
 		o.code = 1;
 		(void)strlcpy(o.why, op->killed ? "it took too long: killed" :
 		    "the open child died", sizeof(o.why));
+		/* It may have died with the session's /points writable. */
+		if (h != NULL && tt_points_ro_in(t, h) != 0)
+			warnx("monitor: points: the session's %s not made "
+			    "read-only again", SESSION_POINTS_ROOT);
 	}
 	(void)close(op->ch);
 	op->ch = -1;
@@ -2871,17 +2899,20 @@ monitor_open_finish(struct tt *t)
 	    op->share ? "the share's point closed" : "the point closed");
 	if (h != NULL && o.code == 0) {
 		tt_open_drop_one(h, tt_open_at(h, op->evict_share, op->evict));
-		if (op->mode == HELPER_TM_OPEN && op->relink)
-			h->open[tt_open_at(h, op->share, op->hour)].seq =
-			    ++h->open_seq;
-		else if (op->mode == HELPER_TM_OPEN) {
+		/* A relink's point listed, a new one's slot free: else none. */
+		if (op->mode == HELPER_TM_OPEN && op->relink) {
+			if ((i = tt_open_at(h, op->share, op->hour)) >= 0)
+				h->open[i].seq = ++h->open_seq;
+		} else if (op->mode == HELPER_TM_OPEN) {
 			for (i = 0; i < TT_OPEN_MAX && h->open[i].hour != 0;
 			    i++)
 				;
-			h->open[i].hour = op->hour;
-			h->open[i].share = op->share;
-			h->open[i].seq = ++h->open_seq;
-			tt_dc_named(&h->open[i].dc, o.name, o.node);
+			if (i < TT_OPEN_MAX) {
+				h->open[i].hour = op->hour;
+				h->open[i].share = op->share;
+				h->open[i].seq = ++h->open_seq;
+				tt_dc_named(&h->open[i].dc, o.name, o.node);
+			}
 		}
 	}
 	tt_open_reap(t);

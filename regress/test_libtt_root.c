@@ -38,6 +38,7 @@
 #include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/syscall.h>
 #include <sys/sysmacros.h>
 #include <sys/time.h>
@@ -68,7 +69,7 @@
 #define RIG_UID		20000	/* the session's user */
 #define RIG_SHARE_GID	20100	/* the share's group: a in it */
 /* The asserts after the rig: what a skip of the rig stands for. */
-#define RIG_ASSERTS	33
+#define RIG_ASSERTS	34
 
 /* One session: its home, mounted and mapped, and its namespace's holder. */
 struct home {
@@ -116,6 +117,29 @@ host_ns(void *arg, const char *session)
 			return (open(p, O_RDONLY | O_CLOEXEC));
 		}
 	return (-1);
+}
+
+/* 1: the next open child dies at its first step in the session. */
+static int	kill_open;
+
+/* The open child's step: killed there when asked (kill_open). */
+static void
+host_open_step(void *arg, const char *step)
+{
+	if (kill_open)
+		(void)raise(SIGKILL);
+}
+
+/* 1 when h's session's /points is read-only, as it is but in an open. */
+static int
+points_ro(const struct home *h)
+{
+	struct statvfs	sv;
+	char		p[64];
+
+	(void)snprintf(p, sizeof(p), "/proc/%d/root%s", (int)h->holder,
+	    SESSION_POINTS_ROOT);
+	return (statvfs(p, &sv) == 0 && (sv.f_flag & ST_RDONLY) != 0);
 }
 
 /* Run argv, its output away; its exit status, or -1. */
@@ -752,6 +776,7 @@ suite(int argc, char **argv)
 	fh_store = store;
 	host.home_key = host_key;
 	host.session_ns = host_ns;
+	host.open_step = host_open_step;
 	if ((t = tt_new(&host, 1)) == NULL ||
 	    home_add(t, a, 0, RIG_SHARE_GID) != 0 ||
 	    home_add(t, b, 1, 0) != 0 ||
@@ -815,6 +840,18 @@ suite(int argc, char **argv)
 	tt_status(t, "b", 0, &s);
 	tally_check(s.npoints == 2 && s.last != 0,
 	    "b: two points, its end said");
+
+	/*
+	 * An open child killed with the session's /points writable: the
+	 * open refused, /points read-only again, no point left mapped.
+	 */
+	kill_open = 1;
+	tally_check(points_ro(a) && point_open(t, a, hour) == -1 &&
+	    (tt_status(t, "a", 0, &s), strcmp(s.open_why, "the open child "
+	    "died") == 0) && points_ro(a) && !open_at(a, 0, hour),
+	    "an open child killed in /points' write: refused, /points "
+	    "read-only again, nothing open");
+	kill_open = 0;
 
 	/* a's point, in a's session alone; its bytes as they were. */
 	sum = file_sum(p);
