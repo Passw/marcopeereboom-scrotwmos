@@ -26,11 +26,12 @@
 #     runs it on metal (installing.md), on the disk's ESP for marco's
 #     world (marco and marcob); the net VM is given that set.
 #   approve: F9 approves the card's "no ROM image" (the install never saw
-#     it); the record is the world's.
+#     it), F9 kept first ($OUTDIR/f9-approve.ppm); the record is the
+#     world's.
 #   scan: the card given whole to the net VM, its supplicant started and
 #     never ended; F5's screen is kept
 #     ($OUTDIR/f5-scan.ppm): the caller reads the network's row off it,
-#     as no log names a network.
+#     as no log names a network; then F9 ($OUTDIR/f9.ppm).
 #   join: F5, to WIFI_ROW, Enter, on a hidden row the name typed from the
 #     file WIFI_NAME, Enter, the passphrase typed from the file WIFI_PASS
 #     (never argv, the environment or a log), Enter; then the net VM's
@@ -234,11 +235,13 @@ fi
 set --
 case $LEG in
 approve)
-	set -- --key "meta_l f9" --wait 3 --key ret --wait 2 --key y --wait 5
+	set -- --key "meta_l f9" --wait 3 \
+	    --keyshot "$OUTDIR/f9-approve.ppm" --key ret --wait 2 --key y --wait 5
 	;;
 scan)
 	set -- --until "trunk: $CARD given whole" --wait 30 \
-	    --key "meta_l f5" --wait 5 --keyshot "$OUTDIR/f5-scan.ppm"
+	    --key "meta_l f5" --wait 5 --keyshot "$OUTDIR/f5-scan.ppm" \
+	    --key "meta_l f9" --wait 5 --keyshot "$OUTDIR/f9.ppm"
 	;;
 join)
 	set -- --until "trunk: $CARD given whole" --wait 30 \

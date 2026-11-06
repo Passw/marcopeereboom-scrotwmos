@@ -133,7 +133,7 @@ powerwatch() {
 
 # Enter, on the screen.
 enter() {
-	printf '\033[0;32m%s\n' "$*" > "$TTY"
+	printf '\033[0;32m    %s\n' "$*" > "$TTY"
 	read -r _ < "$TTY"
 }
 
@@ -170,12 +170,12 @@ wifi_join() {
 	say_end "Wi-Fi: $_n networks" "$_n networks"
 	[ -s /run/wpa/seen ] || return
 	nl -w6 -s'  ' /run/wpa/seen > "$TTY"
-	printf '\033[0;32m%s ' "the network's number:" > "$TTY"
+	printf '\033[0;32m    %s ' "the network's number:" > "$TTY"
 	read -r _n < "$TTY"
 	_ssid=$(sed -n "${_n}p" /run/wpa/seen 2>/dev/null)
 	rm -f /run/wpa/seen
 	[ -n "$_ssid" ] || return
-	printf '\033[0;32m%s ' "its passphrase (not shown):" > "$TTY"
+	printf '\033[0;32m    %s ' "its passphrase (not shown):" > "$TTY"
 	stty -echo < "$TTY"
 	read -r _p < "$TTY"
 	stty echo < "$TTY"
@@ -390,7 +390,7 @@ while :; do
 	    '1s/^[0-9]*: *\([^ ]*\) *inet \([^ ]*\).*/\2 on \1/p')
 	if [ -z "$_addr" ]; then
 		_w="no address: the worlds' packages come from the mirror"
-		say_end "$_w" "$_w"
+		say_end "$_w" "none: the packages come from the mirror"
 	elif ! xbps-install -S -r /run/probe -R "$MIRROR" \
 	    -c /run/probe/cache >> "$LOG" 2>&1; then
 		_w="$_addr; the mirror does not answer ($MIRROR)"
@@ -403,7 +403,7 @@ while :; do
 	fi
 	[ -z "$PROOF" ] || failed "no network (the proof)"
 	if [ -n "$(wifi_if)" ]; then
-		printf '\033[0;32m%s\n' "plug in a cable and press Enter, or w and Enter for Wi-Fi" > "$TTY"
+		printf '\033[0;32m    %s\n' "plug in a cable and press Enter, or w and Enter for Wi-Fi" > "$TTY"
 		read -r _k < "$TTY"
 		[ "$_k" != w ] || wifi_join
 	else
