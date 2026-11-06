@@ -572,6 +572,15 @@ test_relay_wifi(void)
 	m.u.net_wifi_scan.n = 2;
 	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1,
 	    "relay: a SCAN the bus refuses: close");
+	m.u.net_wifi_scan.n = 1;
+	(void)net_relay_from_trunk(&r, &c, &m, 0, &out);
+	memset(&m, 0, sizeof(m));
+	m.hdr.type = BUS_MSG_NET_WIFI_LINK;
+	m.hdr.len = sizeof(m.u.net_wifi_link);
+	m.u.net_wifi_link.state = BUS_WIFI_LINK_DOWN;
+	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == 0 &&
+	    r.wifi_link.state == BUS_WIFI_LINK_DOWN && r.wifi_scan.n == 0,
+	    "relay: the radio off: its last scan gone too");
 	net_relay_trunk(&r, 4);
 	tally_check(r.wifi_scan.n == 0 && r.wifi_link.state == 0,
 	    "relay: a new trunk holds no Wi-Fi of the last");
@@ -920,7 +929,7 @@ test_pair_refused(void)
 int
 main(void)
 {
-	tally_plan(143);
+	tally_plan(144);
 	fprintf(stderr, "=== mon_sync ===\n");
 	test_pair();
 	test_transport();

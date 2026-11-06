@@ -56,6 +56,7 @@ struct guest_wifi {
 	int			 id;		/* the network made; -1 */
 	uint64_t		 next;		/* the next start or scan, ms */
 	unsigned int		 ends;		/* since its link was last up */
+	int			 off;		/* the radio off, as F5 asked */
 	struct bus_net_wifi_link link;		/* the state last sent */
 	struct bus_wifi_net	 want;		/* the network chosen */
 };

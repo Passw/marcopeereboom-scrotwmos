@@ -134,6 +134,9 @@ net_relay_from_trunk(struct net_relay *r, struct bus_conn *c,
 		if (bus_msg_validate_net_wifi_link(&m->u.net_wifi_link) != 0)
 			return (-1);
 		r->wifi_link = m->u.net_wifi_link;
+		/* A radio off scans nothing: its last scan is gone too. */
+		if (r->wifi_link.state == BUS_WIFI_LINK_DOWN)
+			memset(&r->wifi_scan, 0, sizeof(r->wifi_scan));
 		return (0);
 	}
 	if (m->hdr.type != BUS_MSG_NET_PORT_DROPPED ||

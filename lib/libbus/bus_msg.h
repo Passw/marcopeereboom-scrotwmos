@@ -759,12 +759,13 @@ struct bus_net_wifi_scan {
 
 /*
  * BUS_MSG_NET_WIFI_LINK — the link's state, and the network it joins or
- * joined; zeros for OFF.
+ * joined; zeros for OFF and DOWN.
  */
 #define BUS_WIFI_LINK_OFF	1	/* no card, or none to join */
 #define BUS_WIFI_LINK_JOINING	2
 #define BUS_WIFI_LINK_UP	3
 #define BUS_WIFI_LINK_FAILED	4	/* the key refused, or no answer */
+#define BUS_WIFI_LINK_DOWN	5	/* the radio off, as F5 asked */
 struct bus_net_wifi_link {
 	uint64_t		state;
 	struct bus_wifi_net	net;
@@ -793,8 +794,9 @@ struct bus_net_uplink {
 
 /*
  * BUS_MSG_NET_WIFI_JOIN — the network to join and its key: NONE, leave
- * and join none, every field 0; PSK, the 32-byte PMK; SAE, the password,
- * 8 to BUS_WIFI_KEY_MAX printable bytes.  ssid 1 to 32 bytes;
+ * and join none, every field 0 but BUS_WIFI_RADIO_OFF, which turns the
+ * radio off until the next JOIN without it; PSK, the 32-byte PMK; SAE,
+ * the password, 8 to BUS_WIFI_KEY_MAX printable bytes.  ssid 1 to 32 bytes;
  * BUS_WIFI_HIDDEN asks for it by name.  The key past key_len zeros.
  */
 #define BUS_WIFI_JOIN_NONE	0
@@ -804,6 +806,7 @@ struct bus_net_uplink {
 #define BUS_WIFI_KEY_MIN	8
 #define BUS_WIFI_KEY_MAX	96
 #define BUS_WIFI_HIDDEN		0x1
+#define BUS_WIFI_RADIO_OFF	0x2	/* NONE's alone */
 struct bus_net_wifi_join {
 	uint64_t	kind;
 	uint64_t	flags;

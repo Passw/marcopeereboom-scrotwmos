@@ -386,8 +386,9 @@ bus_msg_validate_net_wifi_link(const struct bus_net_wifi_link *wl)
 	static const struct bus_wifi_net	zero;
 
 	if (wl == NULL || wl->state < BUS_WIFI_LINK_OFF ||
-	    wl->state > BUS_WIFI_LINK_FAILED || !wifi_net(&wl->net) ||
-	    (wl->state == BUS_WIFI_LINK_OFF) !=
+	    wl->state > BUS_WIFI_LINK_DOWN || !wifi_net(&wl->net) ||
+	    (wl->state == BUS_WIFI_LINK_OFF ||
+	    wl->state == BUS_WIFI_LINK_DOWN) !=
 	    (memcmp(&wl->net, &zero, sizeof(zero)) == 0))
 		return (-1);
 	return (0);
@@ -434,7 +435,9 @@ bus_msg_validate_net_wifi_join(const struct bus_net_wifi_join *wj)
 	if (wj == NULL)
 		return (-1);
 	if (wj->kind == BUS_WIFI_JOIN_NONE)
-		return (memcmp(wj, &zero, sizeof(zero)) == 0 ? 0 : -1);
+		return ((wj->flags & ~BUS_WIFI_RADIO_OFF) == 0 &&
+		    memcmp(&wj->ssid_len, &zero.ssid_len, sizeof(zero) -
+		    offsetof(struct bus_net_wifi_join, ssid_len)) == 0 ? 0 : -1);
 	if (wj->kind > BUS_WIFI_JOIN_SAE || (wj->flags & ~BUS_WIFI_HIDDEN) ||
 	    wj->ssid_len < 1 || wj->ssid_len > BUS_WIFI_SSID_MAX ||
 	    (wj->kind == BUS_WIFI_JOIN_PSK ? wj->key_len != BUS_WIFI_PMK_LEN :

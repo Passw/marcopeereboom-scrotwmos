@@ -456,7 +456,7 @@ link_say(struct guest_wifi *w, uint64_t state)
 	memset(&r, 0, sizeof(r));
 	r.type = BUS_MSG_NET_WIFI_LINK;
 	r.u.link.state = state;
-	if (state != BUS_WIFI_LINK_OFF)
+	if (state != BUS_WIFI_LINK_OFF && state != BUS_WIFI_LINK_DOWN)
 		r.u.link.net = w->want;
 	if (state == BUS_WIFI_LINK_UP)
 		w->ends = 0;
@@ -482,7 +482,7 @@ guest_wifi_tick(struct guest_wifi *w, uint64_t now)
 {
 	char	r[64];
 
-	if (w->ifname[0] == '\0' || now < w->next)
+	if (w->ifname[0] == '\0' || w->off || now < w->next)
 		return;
 	if (w->pid == -1) {
 		wpa_start(w, now);
@@ -587,9 +587,43 @@ wpa_id(const char *re)
 }
 
 /*
- * The dom0's choice made the supplicant's one network: any before it
- * removed, then added, said and selected; none, removed alone.  The key
- * in every buffer it passed through wiped.
+ * The radio off, as F5 asked: the supplicant killed, its PID namespace
+ * and network with it, and the card down, so it neither scans nor
+ * answers; its end reaped quietly (guest_wifi_reaped).  The router's
+ * uplink on the card loses its carrier, and the wired takes over
+ * (uplink_pick).  The net VM's word: the dom0 holding the card off
+ * itself is the monitor's, not handled here.
+ */
+static void
+radio_off(struct guest_wifi *w)
+{
+	struct ifreq	ifr;
+	int		s;
+
+	w->off = 1;
+	if (w->pid != -1)
+		(void)kill(w->pid, SIGKILL);	/* one it cannot ignore */
+	wpa_close(w);
+	memset(&ifr, 0, sizeof(ifr));
+	(void)strlcpy(ifr.ifr_name, w->ifname, sizeof(ifr.ifr_name));
+	if ((s = radio_socket(w, AF_INET, SOCK_DGRAM, 0)) != -1) {
+		if (ioctl(s, SIOCGIFFLAGS, &ifr) == 0) {
+			ifr.ifr_flags &= ~IFF_UP;
+			(void)ioctl(s, SIOCSIFFLAGS, &ifr);
+		}
+		(void)close(s);
+	}
+	link_say(w, BUS_WIFI_LINK_DOWN);
+	guest_say("net: wifi: the radio off\n");
+}
+
+/*
+ * The dom0's choice: RADIO_OFF, the radio off (radio_off); any other
+ * while it is off, the radio on, the supplicant started at the next tick
+ * and the choice the dom0's again at its first scan.  Else made the
+ * supplicant's one network: any before it removed, then added, said and
+ * selected; none, removed alone.  The key in every buffer it passed
+ * through wiped.
  */
 void
 guest_wifi_agent(struct guest_wifi *w)
@@ -603,7 +637,23 @@ guest_wifi_agent(struct guest_wifi *w)
 
 	got = recv(w->afd, &r, sizeof(r), MSG_DONTWAIT);
 	if (got != (ssize_t)sizeof(r) || r.type != BUS_MSG_NET_WIFI_JOIN ||
-	    bus_msg_validate_net_wifi_join(&r.u.join) != 0 || w->cmd == -1)
+	    bus_msg_validate_net_wifi_join(&r.u.join) != 0 ||
+	    w->ifname[0] == '\0')
+		goto out;
+	if ((r.u.join.flags & BUS_WIFI_RADIO_OFF) != 0) {
+		if (!w->off)
+			radio_off(w);
+		goto out;
+	}
+	if (w->off) {
+		w->off = 0;
+		w->ends = 0;
+		w->next = 0;
+		link_say(w, BUS_WIFI_LINK_OFF);
+		guest_say("net: wifi: the radio on\n");
+		goto out;
+	}
+	if (w->cmd == -1)
 		goto out;
 	(void)wpa_ask(w->cmd, "REMOVE_NETWORK all", re, sizeof(re));
 	w->id = -1;
@@ -652,6 +702,8 @@ guest_wifi_reaped(struct guest_wifi *w, pid_t pid, int st, uint64_t now)
 	if (pid == -1 || pid != w->pid)
 		return (0);
 	w->pid = -1;
+	if (w->off)
+		return (1);	/* radio_off's end */
 	wpa_close(w);
 	w->next = now + ((uint64_t)GUEST_WPA_RETRY_MS <<
 	    MIN(w->ends, GUEST_WPA_BACKOFF));

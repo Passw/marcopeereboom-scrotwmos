@@ -2666,6 +2666,13 @@ f5_wifi_line(char *raw, size_t len, int idx)
 
 	if (idx == F5_WIFI) {
 		f5_ssid(s, sizeof(s), &r->wifi_link.net);
+		/* What F5 asked, till the net VM says it did. */
+		if (r->wifi_link.state != 0 && trunk_wifi_asked_off() !=
+		    (r->wifi_link.state == BUS_WIFI_LINK_DOWN)) {
+			(void)snprintf(raw, len, "  Wi-Fi      turning %s",
+			    trunk_wifi_asked_off() ? "off" : "on");
+			return;
+		}
 		switch (r->wifi_link.state) {
 		case 0:
 			if (f5.trunk == HELPER_NET_TRUNK_READY)
@@ -2681,6 +2688,10 @@ f5_wifi_line(char *raw, size_t len, int idx)
 			break;
 		case BUS_WIFI_LINK_JOINING:
 			(void)snprintf(raw, len, "  Wi-Fi      joining %s", s);
+			break;
+		case BUS_WIFI_LINK_DOWN:
+			(void)snprintf(raw, len, "  Wi-Fi      off: W turns "
+			    "it on");
 			break;
 		case BUS_WIFI_LINK_UP:
 			(void)snprintf(raw, len, "  Wi-Fi      up: %s%s", s,
@@ -2698,6 +2709,9 @@ f5_wifi_line(char *raw, size_t len, int idx)
 	if (idx == F5_WIFI_FIRST - 1) {
 		if (f5_nnet > 0)
 			(void)snprintf(raw, len, "  Networks");
+		else if (r->wifi_link.state == BUS_WIFI_LINK_DOWN)
+			(void)snprintf(raw, len, "  Networks   none: Wi-Fi is "
+			    "off");
 		else if (r->wifi_link.state != 0)
 			(void)snprintf(raw, len, "  Networks   none in range");
 		return;
@@ -2758,7 +2772,8 @@ f5_edit(uint8_t *buf, size_t n, size_t max, xkb_keysym_t sym)
  * there, and wiping it; else Up and Down pick, Enter on a network starts
  * the passphrase -- on a hidden one its name first; on a saved one, typed
  * again, the monitor sends it past its cap (mon_wifi_given) -- Delete
- * forgets a saved one.  Esc while typing is panel_key's.
+ * forgets a saved one, W turns the radio off or on.  Esc while typing
+ * is panel_key's.
  */
 static void
 f5_key(xkb_keysym_t sym, enum key_trust key)
@@ -2831,6 +2846,17 @@ f5_key(xkb_keysym_t sym, enum key_trust key)
 			f5_hidden = n->net.ssid_len == 0;
 			f5_typing = f5_hidden ? F5_NAME : F5_PASS;
 		}
+		break;
+	case XKB_KEY_w:
+	case XKB_KEY_W:
+		if (trunk_relay()->wifi_link.state == 0) {
+			(void)snprintf(f5_msg, sizeof(f5_msg), "No Wi-Fi card "
+			    "in the net VM");
+			break;
+		}
+		(void)snprintf(f5_msg, sizeof(f5_msg), "Wi-Fi %s",
+		    trunk_wifi_toggle() ? "turning off" : "turning on");
+		warnx("panel 5: %s", f5_msg);
 		break;
 	case XKB_KEY_Delete:
 	case XKB_KEY_KP_Delete:
@@ -2917,7 +2943,9 @@ f5_internet(char *raw, size_t len)
 	case HELPER_NET_TRUNK_READY:
 		(void)snprintf(raw, len, "  Internet   no address yet: %s",
 		    r->wifi_link.state == BUS_WIFI_LINK_OFF ?
-		    "join a network below" : "asking for one");
+		    "join a network below" : r->wifi_link.state ==
+		    BUS_WIFI_LINK_DOWN ? "Wi-Fi is off: W turns it on" :
+		    "asking for one");
 		break;
 	case HELPER_NET_TRUNK_START:
 		(void)snprintf(raw, len, "  Internet   starting");
@@ -2954,12 +2982,16 @@ f5_line(char *raw, size_t len, int idx)
 	char				 a[INET_ADDRSTRLEN], b[INET_ADDRSTRLEN];
 	char				 c[INET_ADDRSTRLEN];
 	uint32_t			 addr, mask, router, ndns;
+	uint64_t			 state;
 	bool				 lease;
 
 	if (idx == 0) {
-		(void)snprintf(raw, len, "%s", f5_typing ? "Enter saves    "
+		state = trunk_relay()->wifi_link.state;
+		(void)snprintf(raw, len, "%s%s%s", f5_typing ? "Enter saves    "
 		    "Esc drops" : "Up Down pick    Enter join    Delete "
-		    "forgets    Esc closes");
+		    "forgets    ", f5_typing || state == 0 ? "" :
+		    trunk_wifi_asked_off() ? "W Wi-Fi on    " :
+		    "W Wi-Fi off    ", f5_typing ? "" : "Esc closes");
 		return;
 	}
 	if (!f5_ok) {

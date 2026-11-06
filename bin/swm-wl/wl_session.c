@@ -2454,12 +2454,15 @@ trunk_close(const char *why)
  * A new scan from the net VM, or F5's change on the last: the monitor
  * asked its one choice (privsep_wifi, CHOOSE), and that JOIN sent to the
  * net VM when it is another than the last sent (trunk_wifi_sent), NONE
- * too, or a network while the link is off.  A join that failed is the
- * supplicant's to try again, at its own pace.  The key never stays here:
- * the request and the message are wiped.  0, or -1 when the send fails.
+ * too, or a network while the link is off.  With F5's radio off, NONE
+ * with RADIO_OFF instead, till the link says DOWN.  A join that failed
+ * is the supplicant's to try again, at its own pace.  The key never
+ * stays here: the request and the message are wiped.  0, or -1 when
+ * the send fails.
  */
 static bool			trunk_wifi_sent;
 static struct bus_wifi_net	trunk_wifi_last;	/* its SSID alone */
+static bool			trunk_wifi_off;		/* F5's W */
 
 static int
 trunk_wifi(void)
@@ -2473,9 +2476,13 @@ trunk_wifi(void)
 	memset(&b, 0, sizeof(b));
 	b.mode = HELPER_WIFI_CHOOSE;
 	b.scan = trunk.relay.wifi_scan;
-	if (privsep_wifi(&b, err, sizeof(err)) != 0)
-		return (0);	/* no world's record: nothing to join */
-	if (!trunk_wifi_sent || trunk_wifi_last.ssid_len != b.join.ssid_len ||
+	if (trunk_wifi_off)
+		b.join.flags = BUS_WIFI_RADIO_OFF;
+	else if (privsep_wifi(&b, err, sizeof(err)) != 0)
+		/* No world's record: none to join, the radio on all the same. */
+		explicit_bzero(&b.join, sizeof(b.join));
+	if (trunk_wifi_off ? !trunk_wifi_sent || st != BUS_WIFI_LINK_DOWN :
+	    !trunk_wifi_sent || trunk_wifi_last.ssid_len != b.join.ssid_len ||
 	    memcmp(trunk_wifi_last.ssid, b.join.ssid, b.join.ssid_len) != 0 ||
 	    (b.join.kind != BUS_WIFI_JOIN_NONE &&
 	    (st == BUS_WIFI_LINK_OFF || st == 0))) {
@@ -2508,6 +2515,25 @@ trunk_wifi_again(void)
 		trunk_close("the Wi-Fi choice not sent");
 }
 
+/*
+ * F5's W: the radio off, NONE with RADIO_OFF sent now and again at a
+ * scan of a net VM that has it on (a new one); or on again, the choice
+ * sent now.  For this boot alone.
+ */
+bool
+trunk_wifi_toggle(void)
+{
+	trunk_wifi_off = !trunk_wifi_off;
+	trunk_wifi_again();
+	return (trunk_wifi_off);
+}
+
+bool
+trunk_wifi_asked_off(void)
+{
+	return (trunk_wifi_off);
+}
+
 /* One message from the trunk, by net_relay's rules. */
 static int
 trunk_msg(void *arg, struct bus_msg *msg)
@@ -2523,6 +2549,10 @@ trunk_msg(void *arg, struct bus_msg *msg)
 	if (rv == -1)
 		return (-1);
 	if (msg->hdr.type == BUS_MSG_NET_WIFI_SCAN && trunk_wifi() != 0)
+		return (-1);
+	/* A new net VM told F5's radio off at its handshake, not its scan. */
+	if (rv == 1 && r.op == MON_SYNC_READY && trunk_wifi_off &&
+	    trunk.conn.peer_minor >= BUS_MINOR_NET_WIFI && trunk_wifi() != 0)
 		return (-1);
 	if (rv == 1 && r.op == MON_SYNC_TIME && trunk.relay.drops > 0) {
 		warnx("trunk: %llu NET_TIME records dropped, sooner than "

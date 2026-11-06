@@ -863,9 +863,20 @@ test_net_wifi_records(void)
 	wl.net.signal = -50;
 	tally_check(bus_msg_validate_net_wifi_link(&wl) == 0,
 	    "wifi link: up on its network");
-	wl.state = 5;
+	wl.state = BUS_WIFI_LINK_DOWN;
+	tally_check(bus_msg_validate_net_wifi_link(&wl) == -1,
+	    "wifi link: the radio off with a network, refused");
+	wl.state = BUS_WIFI_LINK_DOWN + 1;
 	tally_check(bus_msg_validate_net_wifi_link(&wl) == -1,
 	    "wifi link: a state not one, refused");
+	memset(&wl, 0, sizeof(wl));
+	wl.state = BUS_WIFI_LINK_DOWN;
+	tally_check(bus_msg_validate_net_wifi_link(&wl) == 0,
+	    "wifi link: the radio off, no network");
+	memcpy(wl.net.ssid, "home", 4);
+	wl.net.ssid_len = 4;
+	wl.net.sec = BUS_WIFI_SEC_SAE;
+	wl.net.signal = -50;
 
 	tally_check(bus_wifi_ssid_cmp((const uint8_t *)"home\0", 5,
 	    (const uint8_t *)"home\0", 5) == 0 &&
@@ -881,6 +892,13 @@ test_net_wifi_records(void)
 	wj.flags = BUS_WIFI_HIDDEN;
 	tally_check(bus_msg_validate_net_wifi_join(&wj) == -1,
 	    "wifi join: none with a field set, refused");
+	wj.flags = BUS_WIFI_RADIO_OFF;
+	tally_check(bus_msg_validate_net_wifi_join(&wj) == 0,
+	    "wifi join: none, the radio off");
+	wj.ssid_len = 1;
+	tally_check(bus_msg_validate_net_wifi_join(&wj) == -1,
+	    "wifi join: the radio off with an SSID length, refused");
+	wj.flags = BUS_WIFI_HIDDEN;
 	wj.kind = BUS_WIFI_JOIN_PSK;
 	wj.ssid_len = 4;
 	memcpy(wj.ssid, "home", 4);
@@ -917,7 +935,10 @@ test_net_wifi_records(void)
 	tally_check(bus_msg_validate_net_wifi_join(&wj) == -1,
 	    "wifi join: a kind not one, refused");
 	wj.kind = BUS_WIFI_JOIN_SAE;
-	wj.flags = 0x2;
+	wj.flags = BUS_WIFI_RADIO_OFF;
+	tally_check(bus_msg_validate_net_wifi_join(&wj) == -1,
+	    "wifi join: the radio off beside a network, refused");
+	wj.flags = 0x4;
 	tally_check(bus_msg_validate_net_wifi_join(&wj) == -1,
 	    "wifi join: a flag not one, refused");
 	ws.n = 1;
@@ -2002,7 +2023,7 @@ test_buf_bounds(void)
 int
 main(void)
 {
-	tally_plan(345);
+	tally_plan(350);
 	fprintf(stderr, "--- test_bus_msg ---\n");
 
 	test_payload_len_known();
