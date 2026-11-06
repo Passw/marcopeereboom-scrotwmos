@@ -1516,6 +1516,34 @@ $(B)/vm_d0: vm_wire_test.c vm_d0.c vm_d0_strip.c vm_d0.h $(LIBBUS) \
     $(LIBSESSION) $(LIBCOMPAT) FORCE | $(B)
 	$(call if_changed,cc)
 
+# The gfx VM's rows (doc/design-gfx-vm.md, decision 56), one client:
+# vfio_start.sh's gfxvm and ref modes in turn, each cell three times,
+# the first of each pair alternating, MEASURE=browsers at 1080p and 4K,
+# into OUTDIR/<mode>-<size>-r<n>; GFX dom0's vmm-gfx, REF the reference
+# build, DISK a measure volume (measure-volume).  Before each run the box
+# must be quiet: its load under LOAD_MAX, waited for up to ten minutes,
+# else the matrix stops.  As a user with sudo.
+LOAD_MAX ?= 1.0
+measure-gfxvm: $(B)/vm_d0 $(B)/trunk_bench $(B)/vgfx_fake
+	@[ -x "$(GFX)" ] && [ -x "$(REF)" ] && [ -f "$(DISK)" ] && \
+	    [ -n "$(OUTDIR)" ] || { echo "measure-gfxvm: GFX= REF= DISK=" \
+	    "OUTDIR=" >&2; exit 1; }
+	@for res in 1920x1080 3840x2160; do for r in 1 2 3; do \
+	    if [ $$((r % 2)) -eq 1 ]; then m="gfxvm ref"; else m="ref gfxvm"; fi; \
+	    for mode in $$m; do \
+	        w=0; while awk -v m=$(LOAD_MAX) '{ exit !($$1 > m) }' \
+	            /proc/loadavg; do \
+	            w=$$((w + 1)); [ $$w -le 60 ] || { echo "measure-gfxvm:" \
+	                "load $$(cut -d' ' -f1 /proc/loadavg) over $(LOAD_MAX)" \
+	                "for ten minutes: stopped" >&2; exit 1; }; \
+	            sleep 10; \
+	        done; \
+	        g=$(GFX); [ $$mode = ref ] && g=$(REF); \
+	        sudo -n env MEASURE=browsers WIRE=$$res DISK=$(DISK) GFX=$$g \
+	            BUILDDIR=$(BUILDDIR) sh vfio_start.sh $$mode \
+	            $(OUTDIR)/$$mode-$$res-r$$r || exit 1; \
+	    done; done; done
+
 # The measure's page and settings for a session on the host
 # (regress/vfio_start.sh none, M5), as the guest volume has them.
 measure-files:

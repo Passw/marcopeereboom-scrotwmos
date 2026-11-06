@@ -38,13 +38,20 @@
 #   draws).  MEASURE (the measure of doc/design-vfio-copyout.md):
 #   the same held through vm_d0, the stand-in for dom0, at WIRE, on
 #   DISK made by regress/Makefile's measure-volume: browsers (M2: the
-#   page's three phases, REPS runs, default 3, of each of BROWSERS,
-#   default firefox chromium, RUN_MS each, default 8000), webgl (M1:
+#   page's three phases, or PHASES, a list of them, REPS runs, default
+#   3, of each of BROWSERS, default firefox chromium, RUN_MS each,
+#   default 8000), webgl (M1:
 #   its WebGL phase alone, RUN_MS default 40000), idle (M3: foot with a
 #   blinking cursor for IDLE_S, default 660) or stall (M4: vm_color_client
 #   -i beside the page's heavy phase, HEAVY its loops, default 400, for
 #   RUN_MS, default 60000); wire.log holds all, measure.log what it says,
 #   host.log the host's lines.
+#   sudo sh regress/vfio_start.sh gfxvm|ref <outdir>: the gfx VM's rows
+#   (doc/design-gfx-vm.md, decision 56), MEASURE and WIRE as above,
+#   DISK, KERNEL (default the index's guest-std), and GFX: dom0's
+#   vmm-gfx for the slots (gfxvm), or the baseline's, dom0's vmm-gfx of
+#   an older tree, which serves Venus (ref).
+#   sh regress/vfio_start.sh none <outdir>: M5's leg, as the user.
 set -u
 DEV=${1:?pci address}
 OUT=${2:?outdir}
@@ -124,7 +131,7 @@ measure_feed() {
 	browsers|webgl)
 		[ "$MEASURE" = webgl ] &&
 		    _h="phases=webgl&run=${RUN_MS:-40000}" ||
-		    _h="run=${RUN_MS:-8000}"
+		    _h="${PHASES:+phases=$PHASES&}run=${RUN_MS:-8000}"
 		_r=1
 		while [ "$_r" -le "${REPS:-3}" ]; do
 			for _b in ${BROWSERS:-firefox chromium}; do
@@ -211,6 +218,71 @@ measure_run() {
 	[ "$rc" -eq 0 ] && { [ "$MEASURE" = idle ] || [ "$counts" -gt 0 ]; }
 }
 
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+BUILD=${BUILDDIR:-$REPO/build}
+
+# This box's first render node on i915 or xe, or nothing.
+render_node() {
+	for _r in /sys/class/drm/renderD*; do
+		case $(basename "$(readlink "$_r/device/driver")") in
+		i915|xe) echo "/dev/dri/$(basename "$_r")"; return ;;
+		esac
+	done
+}
+
+if [ "$DEV" = gfxvm ] || [ "$DEV" = ref ]; then
+	# The gfx VM's rows (doc/design-gfx-vm.md, decision 56), as root:
+	# one client VM, the tree's guest-std (KERNEL, default the index's)
+	# on DISK, made by regress/Makefile's measure-volume, on Venus, held
+	# through vm_d0 at WIRE with MEASURE run in it, as above.  gfxvm:
+	# through the gfx VM as the monitor starts it (trunk_bench -M, GFX
+	# dom0's vmm-gfx for its slots).  ref, the baseline: GFX the
+	# reference build, Venus on the host's render node with no hop, a
+	# bench's run alone.
+	say() { echo "$ME: $*" | tee -a "$OUT/run.log"; }
+	mkdir -p "$OUT" && : > "$OUT/run.log"
+	[ "$(id -u)" -eq 0 ] || { say "$DEV: run as root"; exit 2; }
+	node=$(render_node)
+	[ -n "$node" ] || { say "$DEV: no Intel render node"; exit 2; }
+	KERNEL=${KERNEL:-$BUILD/kernel/$(awk '$1 == "guest-std" \
+	    { print $4; exit }' "$BUILD/kernel/index" 2>/dev/null)}
+	[ -n "${MEASURE:-}" ] && [ -f "${DISK:-}" ] && [ -f "$KERNEL" ] &&
+	    [ -x "$BUILD/regress/vm_d0" ] || { say "$DEV: MEASURE, DISK" \
+	    "(make -C regress measure-volume), KERNEL, make -C regress" \
+	    "vm_d0"; exit 2; }
+	CLIENT="\"$BUILD/regress/vm_d0\" -s -H -G venus -R 9"
+	CLIENT="$CLIENT -K \"$KERNEL\" -D \"$DISK\""
+	say "$DEV: guest $(basename "$KERNEL"), disk $DISK, node $node"
+	[ -x "${GFX:-}" ] && [ -x "$BUILD/regress/trunk_bench" ] &&
+	    [ -x "$BUILD/regress/vgfx_fake" ] || { say "$DEV: GFX (a" \
+	    "vmm-gfx), trunk_bench, vgfx_fake"; exit 2; }
+	say "$DEV: vmm-gfx $GFX $(sha256sum < "$GFX" | cut -c1-16)"
+	if [ "$DEV" = gfxvm ]; then
+		measure_run "$BUILD/regress/trunk_bench" -v \
+		    "$BUILD/vmm/swm-vmm" -M "$GFX" -N "$node" run "$CLIENT"
+		exit $?
+	fi
+	# Its root: the render node alone, as test_vm_gpu.sh's leg 7, from
+	# a directory of its own: a user namespace's root has no right to
+	# an OUT another user owns.
+	X=$(mktemp -d /tmp/vgfx.XXXXXX) || exit 2
+	trap 'rm -rf "$X"' EXIT
+	: > "$X/node"
+	cat > "$X/gfx.sh" <<-EOF
+		set -e
+		mount --make-rprivate /
+		mount --bind "$node" "$X/node"
+		mount -t tmpfs none /dev/dri
+		: > "$node"
+		mount --bind "$X/node" "$node"
+		mount -t tmpfs -o ro none /proc
+		exec "$GFX" -G venus -R 3 -n bench
+	EOF
+	measure_run "$BUILD/regress/vgfx_fake" -g "unshare -Urm sh $X/gfx.sh" \
+	    -R 9 sh -c "$CLIENT"
+	exit $?
+fi
+
 if [ "$DEV" = none ]; then
 	# No card and no root.  SESSION, a compositor
 	# (the tree's scrotwmd, or an older build), runs on the host's Intel
@@ -218,8 +290,6 @@ if [ "$DEV" = none ]; then
 	# directory of its own; DISPLAY and the D-Bus session are not passed,
 	# so a browser it spawns reaches nothing of the desktop.  The page
 	# and its settings come from regress/Makefile's measure-files.
-	REPO=$(cd "$(dirname "$0")/.." && pwd)
-	BUILD=${BUILDDIR:-$REPO/build}
 	say() { echo "$ME: $*" | tee -a "$OUT/run.log"; }
 	mkdir -p "$OUT" && : > "$OUT/run.log"
 	[ "$(id -u)" -ne 0 ] || { say "none: run as the user"; exit 2; }
@@ -228,12 +298,7 @@ if [ "$DEV" = none ]; then
 	    [ -f "$BUILD/regress/vm_d0.files/vm_d0.html" ] || { say "none:" \
 	    "MEASURE, SESSION (a compositor), make -C regress vm_d0" \
 	    "measure-files"; exit 2; }
-	node=
-	for r in /sys/class/drm/renderD*; do
-		case $(basename "$(readlink "$r/device/driver")") in
-		i915|xe) node=/dev/dri/$(basename "$r"); break ;;
-		esac
-	done
+	node=$(render_node)
 	[ -n "$node" ] || { say "none: no Intel render node"; exit 2; }
 	X=$(mktemp -d /tmp/vm_d0.XXXXXX) || exit 2
 	trap 'rm -rf "$X"' EXIT
