@@ -165,6 +165,16 @@ take_child(const struct mon_scrub *s, int ch)
 			    "vfio-pci", s->job.fn[i], drv);
 			goto out;
 		}
+		/*
+		 * Kept in D0: vfio-pci's bind allows runtime PM, and an idle
+		 * function suspends, its root port after it; a NIC there
+		 * answers no config read, and the hold's bus reset waits 69 s
+		 * on it and is refused (a QCA9377 and an RTL8111).
+		 */
+		(void)snprintf(rel, sizeof(rel),
+		    "bus/pci/devices/%s/power/control", s->job.fn[i]);
+		if (hand_write(s, a.text, rel, "on") != 0)
+			goto out;
 	}
 	(void)snprintf(rel, sizeof(rel), "%s/vfio/vfio", s->dev);
 	if ((fds[0] = open(rel, O_RDWR | O_CLOEXEC | O_NOCTTY)) == -1) {

@@ -641,6 +641,8 @@ world(void)
 	    "pci-stub\n");
 	(void)mkfile(sysr, "bus/pci/devices/" AUD0 "/reset_method",
 	    "af_flr\n");
+	(void)mkfile(sysr, "bus/pci/devices/" GPU0 "/power/control", "auto\n");
+	(void)mkfile(sysr, "bus/pci/devices/" AUD0 "/power/control", "auto\n");
 	(void)mkfile(sysr, "bus/pci/devices/" BRIDGE "/reset_subordinate",
 	    "0\n");
 	cfg_make(GPU0, 0x5);
@@ -823,14 +825,16 @@ test_routine(void)
 	    "bus/pci/devices/%s/driver_override vfio-pci\n"
 	    "bus/pci/drivers/pci-stub/unbind %s\n"
 	    "bus/pci/drivers/vfio-pci/bind %s\n"
+	    "bus/pci/devices/%s/power/control on\n"
 	    "bus/pci/devices/%s/driver_override vfio-pci\n"
-	    "bus/pci/drivers/vfio-pci/bind %s\n",
-	    GPU0, AUD0, GPU0, GPU0, GPU0, AUD0, AUD0);
+	    "bus/pci/drivers/vfio-pci/bind %s\n"
+	    "bus/pci/devices/%s/power/control on\n",
+	    GPU0, AUD0, GPU0, GPU0, GPU0, GPU0, AUD0, AUD0, AUD0);
 	check(strcmp(w, exp) == 0, "the take's writes in order: "
-	    "reset_method's word, override, unbind, bind");
+	    "reset_method's word, override, unbind, bind, kept in D0");
 	if (strcmp(w, exp) != 0)
 		fprintf(stderr, "    the writes:\n%s", w);
-	check(n == 7 && !mine, "no sysfs write in the loop's own process");
+	check(n == 9 && !mine, "no sysfs write in the loop's own process");
 	check(strcmp(drv_of(GPU0), "vfio-pci") == 0 &&
 	    strcmp(drv_of(AUD0), "vfio-pci") == 0 &&
 	    one.hand_at.proven == ((1U << 3) | (1U << 5)),
