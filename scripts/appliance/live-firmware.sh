@@ -41,11 +41,12 @@ trap 'rm -f "$T"' EXIT
 } | sort -u > "$T"
 grep -q -v -E '^[A-Za-z0-9_.+/-]+$' "$T" && die "a name it will not keep"
 cd "$FW"
-# Intel's Wi-Fi by family, as installer/firmware.c's firmware_family: a
-# declared iwlwifi-<mac>-<step>-<rf>-<step>-c<core>.ucode is its family,
-# the files of it at any MAC stepping and a core no higher, and its .pnvm
-# (iwlwifi asks the card's own stepping, from its highest core down;
-# a BE200 is b0, c101 to c106 in Void's package, a0 c107 declared).
+# Intel's Wi-Fi by family, as installer/firmware.c's fw_family_find: a
+# declared iwlwifi-<mac>-<step>-<rf>-<step>-c<core>.ucode is its family;
+# of it, for each MAC stepping, the highest core no higher than the
+# declared one, and the .pnvm (iwlwifi asks the card's own stepping from
+# its highest core down and loads the first it finds; a BE200 is
+# b0, c101 to c106 in Void's package, a0 c107 declared: c106 is kept).
 sed -n 's/^\(iwlwifi-[a-z0-9]*-\)[a-z0-9][a-z0-9]\(-.*\)-c\([0-9][0-9]*\)\.ucode$/\1 \2 \3/p' \
     "$T" > "$T.fam"
 find . -maxdepth 1 \( -type f -o -type l \) | sed 's|^\./||; s/\.zst$//; s/\.xz$//' |
@@ -65,12 +66,16 @@ find . -maxdepth 1 \( -type f -o -type l \) | sed 's|^\./||; s/\.zst$//; s/\.xz$
 			if (c !~ /^[0-9]+\.ucode$/)
 				continue
 			sub(/\.ucode$/, "", c)
-			if (c + 0 <= core[i] + 0) {
-				print
-				break
+			k = i " " substr($0, length(pre[i]) + 1, 2)
+			if (c + 0 <= core[i] + 0 && (!(k in best) ||
+			    c + 0 > best[k] + 0)) {
+				best[k] = c
+				name[k] = $0
 			}
+			break
 		}
-	}' "$T.fam" - >> "$T"
+	}
+	END { for (k in name) print name[k] }' "$T.fam" - >> "$T"
 rm -f "$T.fam"
 # A link kept keeps its target: linux-firmware names one file by several.
 find . -type l | sed 's|^\./||' | while read -r f; do

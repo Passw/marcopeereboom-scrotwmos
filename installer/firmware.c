@@ -59,37 +59,62 @@ name_ok(const char *name)
 }
 
 /*
- * Whether the device whose modalias file is path is held: its
- * driver_override pci-stub, as the boot holds every display and
- * accelerator function (kernel/host.fragment, pci-stub.ids) until dom0
- * lets one go.  No driver of dom0's binds a held one, so it wants no
- * firmware of dom0's: a VM it goes to brings its own.
+ * A PCI device's sysfs attribute name, beside its modalias file at path,
+ * as a number (class's 0x030000, boot_vga's 1); -1 when there is none.
  */
-static int
-dev_held(const char *path)
+static long
+dev_attr(const char *path, const char *name)
 {
-	char	 ov[PATH_MAX], buf[32];
+	char	 a[PATH_MAX], buf[32], *end;
 	ssize_t	 r;
+	long	 v;
 	int	 fd;
 
 	if (strstr(path, "/bus/pci/devices/") == NULL ||
-	    snprintf(ov, sizeof(ov), "%.*s/driver_override",
-	    (int)(strrchr(path, '/') - path), path) >= (int)sizeof(ov) ||
-	    (fd = open(ov, O_RDONLY | O_CLOEXEC)) < 0)
-		return (0);
+	    snprintf(a, sizeof(a), "%.*s/%s", (int)(strrchr(path, '/') -
+	    path), path, name) >= (int)sizeof(a) ||
+	    (fd = open(a, O_RDONLY | O_CLOEXEC)) < 0)
+		return (-1);
 	r = read(fd, buf, sizeof(buf) - 1);
 	(void)close(fd);
 	if (r <= 0)
-		return (0);
+		return (-1);
 	buf[r] = '\0';
-	buf[strcspn(buf, "\n")] = '\0';
-	return (strcmp(buf, "pci-stub") == 0);
+	v = strtol(buf, &end, 0);
+	return (end == buf || (*end != '\0' && *end != '\n') ? -1 : v);
+}
+
+/* A display-class or accelerator-class PCI function (a GPU, an NPU). */
+static int
+dev_gpu(const char *path)
+{
+	long	c = dev_attr(path, "class");
+
+	return (c >= 0 && ((c >> 16) == 0x03 || (c >> 16) == 0x12));
+}
+
+/*
+ * Whether the dom0 holds the device whose modalias file is path, by its
+ * rule (kernel/host.fragment's pci-stub.ids, device_gpu_hold), not by
+ * what this boot has done: every display-class and accelerator-class
+ * function but the display GPU (boot_vga), and none when there is no
+ * display GPU (disp 0).  No driver of dom0's binds a held one, so it
+ * wants no firmware of dom0's: a VM it goes to brings its own.  A NIC
+ * the boot also holds is the net VM's, which takes this set: it wants
+ * its firmware.  The rule, not the live pci-stub mark: the same answer
+ * on the stick, in rescue, on a running box and on a host that drives
+ * its GPU (a refresh there took nouveau's every name).
+ */
+static int
+dev_held(const char *path, int disp)
+{
+	return (disp && dev_gpu(path) && dev_attr(path, "boot_vga") != 1);
 }
 
 /*
  * Every device's modalias under sys: *dev (malloc'd, each malloc'd) and
  * *ndev.  A device that has none, or cannot be read, is not one; nor is
- * one the boot holds (dev_held).  0; 1 when sys cannot be walked; -1 on
+ * one the dom0 holds (dev_held).  0; 1 when sys cannot be walked; -1 on
  * no memory.
  */
 static int
@@ -99,7 +124,7 @@ dev_aliases(const char *sys, char ***dev, size_t *ndev)
 	glob_t	 g;
 	size_t	 i, k = 0;
 	ssize_t	 r;
-	int	 fd, rc = -1;
+	int	 fd, disp, rc = -1;
 
 	*dev = NULL;
 	*ndev = 0;
@@ -121,8 +146,13 @@ dev_aliases(const char *sys, char ***dev, size_t *ndev)
 	}
 	if ((v = calloc(g.gl_pathc, sizeof(*v))) == NULL)
 		goto out;
+	/* A display GPU, boot_vga: else the dom0 holds no GPU at all. */
+	for (i = 0, disp = 0; i < g.gl_pathc && !disp; i++)
+		disp = dev_gpu(g.gl_pathv[i]) &&
+		    (dev_attr(g.gl_pathv[i], "class") >> 16) == 0x03 &&
+		    dev_attr(g.gl_pathv[i], "boot_vga") == 1;
 	for (i = 0; i < g.gl_pathc; i++) {
-		if (dev_held(g.gl_pathv[i]) ||
+		if (dev_held(g.gl_pathv[i], disp) ||
 		    (fd = open(g.gl_pathv[i], O_RDONLY | O_CLOEXEC)) < 0)
 			continue;
 		r = read(fd, buf, sizeof(buf) - 1);
@@ -469,19 +499,25 @@ fw_find(int rootfd, const char *name, const char *rec, struct fw_file *f)
 }
 
 /*
- * The family of decl (firmware_family) at the top of root's firmware,
- * each file found as fw_find finds a name, into files from *nf on, below
- * max.
+ * The family of decl (firmware_family) at the top of root's firmware:
+ * for each MAC stepping, its highest core alone, as iwlwifi loads the
+ * first it finds from its highest down and never one below it; and each
+ * .pnvm.  Each found as fw_find finds a name, into files from *nf on,
+ * below max.
  */
+#define FW_FAMILY_STEPS	8		/* a family's MAC steppings, at most */
 static void
 fw_family_find(int rootfd, const char *decl, struct fw_file *files,
     size_t *nf, size_t max)
 {
 	char		 base[NAME_MAX + 1], rec[KEYS_FIRMWARE_NAME_MAX + 1];
+	char		 best[FW_FAMILY_STEPS][NAME_MAX + 1];
+	const char	*c, *p;
 	struct dirent	*de;
 	DIR		*d;
-	size_t		 l;
-	int		 fd;
+	size_t		 l, pre = (size_t)(strchr(decl + 8, '-') + 1 - decl);
+	unsigned long	 core[FW_FAMILY_STEPS], v;
+	int		 fd, i, ns = 0;
 
 	if ((fd = openat_beneath(rootfd, FW_SRC, O_RDONLY | O_DIRECTORY, 0,
 	    0)) < 0)
@@ -490,20 +526,44 @@ fw_family_find(int rootfd, const char *decl, struct fw_file *files,
 		(void)close(fd);
 		return;
 	}
-	while (*nf < max && (de = readdir(d)) != NULL) {
+	while ((de = readdir(d)) != NULL) {
 		if (!firmware_family(decl, de->d_name) ||
 		    (l = strlen(de->d_name)) >= sizeof(base))
 			continue;
 		memcpy(base, de->d_name, l + 1);
 		if (l > 4 && strcmp(base + l - 4, ".zst") == 0)
 			base[l - 4] = '\0';
-		if (snprintf(rec, sizeof(rec), KEYS_FIRMWARE_DIR "%s", base) >=
-		    (int)sizeof(rec) || !name_ok(base))
+		l = strlen(base);
+		if (l > 5 && strcmp(base + l - 5, ".pnvm") == 0) {
+			if (*nf < max && snprintf(rec, sizeof(rec),
+			    KEYS_FIRMWARE_DIR "%s", base) < (int)sizeof(rec) &&
+			    name_ok(base) && fw_find(rootfd, base, rec,
+			    &files[*nf]) == 0)
+				(*nf)++;
 			continue;
-		if (fw_find(rootfd, base, rec, &files[*nf]) == 0)
-			(*nf)++;
+		}
+		/* A ucode: its stepping's highest core kept for after. */
+		for (c = NULL, p = base; (p = strstr(p, "-c")) != NULL; p++)
+			c = p;
+		v = strtoul(c + 2, NULL, 10);
+		for (i = 0; i < ns &&
+		    strncmp(best[i] + pre, base + pre, 2) != 0; i++)
+			;
+		if (i == ns) {
+			if (ns == FW_FAMILY_STEPS)
+				continue;
+			ns++;
+		} else if (v <= core[i])
+			continue;
+		core[i] = v;
+		memcpy(best[i], base, l + 1);
 	}
 	(void)closedir(d);
+	for (i = 0; i < ns && *nf < max; i++)
+		if (snprintf(rec, sizeof(rec), KEYS_FIRMWARE_DIR "%s",
+		    best[i]) < (int)sizeof(rec) && name_ok(best[i]) &&
+		    fw_find(rootfd, best[i], rec, &files[*nf]) == 0)
+			(*nf)++;
 }
 
 /*
