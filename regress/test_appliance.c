@@ -9749,7 +9749,9 @@ main(int argc, char **argv)
 		ok = got != NULL && strncmp((char *)got, BYOL_HEAD,
 		    sizeof(BYOL_HEAD) - 1) == 0 &&
 		    strstr((char *)got, "-f /etc/scrotwmos/swm-wl.conf") &&
-		    strstr((char *)got, "-- sh -c \\\n    'exec stdbuf") &&
+		    strstr((char *)got, "\nchvt 2\nexec stdbuf -oL -eL "
+		    "/usr/local/bin/swm-wl ") &&
+		    strstr((char *)got, "openvt") == NULL &&
 		    strstr((char *)got, "no user $SWM_USER") &&
 		    strstr((char *)got, "WLR_RENDERER") == NULL &&
 		    stat(p, &sb) == 0 && (sb.st_mode & 07777) == 0755;

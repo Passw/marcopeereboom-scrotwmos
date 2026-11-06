@@ -708,7 +708,10 @@ fill_root(int argc, char **argv)
  * user the root monitor drops the compositor to and the keyboard (both
  * words the answer checked, quoted all the same), and runs it on VT 2
  * with its own monitor as the seat -- no logind, no seatd, no getty
- * there.  It picks its renderer (GLES, else pixman).
+ * there.  It picks its renderer (GLES, else pixman).  The monitor is
+ * runsv's own child, no openvt between: the seat opens /dev/tty2
+ * itself (SWM_VT), and sv's SIGTERM reaches the monitor, which takes
+ * the compositor and the sessions down before the next start.
  */
 static const char	byol_run[] =
     "exec 2>&1\n"
@@ -740,12 +743,12 @@ static const char	byol_run[] =
     "export SEATD_SOCK=/run/scrotwmos/seat.sock\n"
     "export LIBSEAT_BACKEND=seatd\n"
     "\n"
-    "# VT 2; the compositor's words to its log, line-buffered, the log\n"
-    "# truncated per start.\n"
+    "# VT 2, shown; the compositor's words to its log, line-buffered,\n"
+    "# the log truncated per start.\n"
     "export SWM_VT=2\n"
-    "exec openvt -c 2 -f -s -w -- sh -c \\\n"
-    "    'exec stdbuf -oL -eL /usr/local/bin/swm-wl -f "
-    "/etc/scrotwmos/swm-wl.conf > /var/log/swm-wl.log 2>&1'\n";
+    "chvt 2\n"
+    "exec stdbuf -oL -eL /usr/local/bin/swm-wl -f "
+    "/etc/scrotwmos/swm-wl.conf > /var/log/swm-wl.log 2>&1\n";
 
 /* byol's sudoers.d/wheel: the login user is in wheel. */
 static const char	byol_sudoers[] = "%wheel ALL=(ALL:ALL) ALL\n";
