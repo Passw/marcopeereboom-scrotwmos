@@ -762,7 +762,10 @@ $(KOUT)/Image-%-$(KVER).sig: $(KOUT)/Image-%-$(KVER)
 # The flavors are made at once, and every index is one file with its
 # signature beside it: a line that writes one, or verifies a flavor from
 # one (index and signature, a pair no rename replaces at once), holds
-# KOUT's index lock first, until its shell ends (kindex_lock).
+# KOUT's index lock first, until its shell ends (kindex_lock).  The
+# installer's file is private to its stamp: a prerequisite made under it
+# (the gpu-fw archives, in the media's one graph) writes the index.  The
+# name is in double quotes, as gpu-fw's is a shell variable ($$f).
 KINDEX = index
 $(KOUT)/.indexed-installer: private KINDEX = installer-index
 kindex_lock = exec 9> $(KOUT)/.index.lock && flock 9
@@ -771,9 +774,9 @@ define index_line
 	sha=$$(sha256sum $(3) | cut -d' ' -f1); i=$(KOUT)/$(KINDEX); \
 	l="$(1) $(2) $$sha $(notdir $(3))"; \
 	[ -f $$i ] || : > $$i; \
-	{ printf '%s\n' "$$l"; grep -v '^$(1) $(2) ' $$i || :; } > $$i.tmp; \
+	{ printf '%s\n' "$$l"; grep -v "^$(1) $(2) " $$i || :; } > $$i.tmp; \
 	if [ -f $$i.sig ] && \
-	    [ "$$(grep -m1 '^$(1) ' $$i)" = "$$l" ]; then \
+	    [ "$$(grep -m1 "^$(1) " $$i)" = "$$l" ]; then \
 		rm -f $$i.tmp; else \
 		mv $$i.tmp $$i && signify -S -s $(SCROTWMOS_KEYDIR)/kernel.sec \
 		    -m $$i -x $$i.sig || exit 1; \
