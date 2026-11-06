@@ -2500,7 +2500,14 @@ f3_clear(void)
 static struct helper_net_status	 f5;
 static bool			 f5_ok;
 #define F5_WIFI_ROWS	(BUS_WIFI_SCAN_MAX + KEYS_WIFI_SLOTS)
-#define F5_WIFI_FIRST	8	/* the first network's line */
+/*
+ * The lines: the uplink, the net VM, its lease's address, route and name
+ * servers, the dom0, the sessions; then, a line apart each, the Wi-Fi's
+ * link, what is typed (F5_TYPED), the list's keys and the networks.
+ */
+#define F5_WIFI		9	/* the Wi-Fi's link */
+#define F5_TYPED	11	/* a name or passphrase typed, alone */
+#define F5_WIFI_FIRST	14	/* the first network's line */
 #define F5_LINES	(F5_WIFI_FIRST + F5_WIFI_ROWS)	/* drawn a row apart */
 struct f5_net {
 	struct bus_wifi_net	net;
@@ -2639,7 +2646,7 @@ f5_wifi_line(char *raw, size_t len, int idx)
 	char				 mask[KEYS_WIFI_PASS_MAX + 1];
 	size_t				 i = (size_t)(idx - F5_WIFI_FIRST);
 
-	if (idx == 6) {
+	if (idx == F5_WIFI) {
 		if (r->wifi_link.state == 0)
 			(void)snprintf(raw, len, "  Wi-Fi     none: no card "
 			    "in the net VM");
@@ -2652,22 +2659,26 @@ f5_wifi_line(char *raw, size_t len, int idx)
 		}
 		return;
 	}
-	if (idx == 7) {
+	/* What is typed, or the last save's answer: alone, a line apart. */
+	if (idx == F5_TYPED) {
 		if (f5_typing == F5_NAME) {
 			f5_ssid(s, sizeof(s), &f5_for);
-			(void)snprintf(raw, len, "  name of the hidden network: "
-			    "%s_   Enter, then its passphrase; Esc drops",
+			(void)snprintf(raw, len, "  NAME of the hidden network: "
+			    "%s_      Enter, then its passphrase.  Esc drops it.",
 			    f5_for.ssid_len > 0 ? s : "");
 		} else if (f5_typing) {
 			memset(mask, '*', strlen(f5_pass));
 			mask[strlen(f5_pass)] = '\0';
 			f5_ssid(s, sizeof(s), &f5_for);
-			(void)snprintf(raw, len, "  passphrase for %s: %s_   "
-			    "Enter keeps, Esc drops", s, mask);
+			(void)snprintf(raw, len, "  PASSPHRASE for %s: %s_      "
+			    "Enter saves it.  Esc drops it.", s, mask);
 			explicit_bzero(mask, sizeof(mask));
 		} else if (f5_msg[0] != '\0')
 			(void)snprintf(raw, len, "  %s", f5_msg);
-		else if (f5_nnet > 0)
+		return;
+	}
+	if (idx == F5_WIFI_FIRST - 1) {
+		if (f5_nnet > 0)
 			(void)snprintf(raw, len, "  networks  Up, Down; Enter "
 			    "adds one; Delete forgets one");
 		return;
@@ -2822,10 +2833,13 @@ f5_ip(char *a, size_t len, uint32_t ip)
 static void
 f5_line(char *raw, size_t len, int idx)
 {
-	char		a[INET_ADDRSTRLEN], b[INET_ADDRSTRLEN];
-	char		c[INET_ADDRSTRLEN];
-	uint64_t	up;
-	int		bits;
+	const struct bus_net_uplink	*u = &trunk_relay()->uplink;
+	const uint32_t			*dns;
+	char				 a[INET_ADDRSTRLEN], b[INET_ADDRSTRLEN];
+	char				 c[INET_ADDRSTRLEN];
+	uint64_t			 up;
+	uint32_t			 ndns;
+	int				 bits;
 
 	if (idx == 0) {
 		(void)snprintf(raw, len, "once a second    "
@@ -2886,6 +2900,43 @@ f5_line(char *raw, size_t len, int idx)
 		}
 		break;
 	case 3:
+		if (u->state == BUS_NET_UPLINK_LEASE)
+			(void)snprintf(raw, len, "  address   %s/%d",
+			    f5_ip(a, sizeof(a), u->addr),
+			    __builtin_popcount(ntohl(u->mask)));
+		else if (f5.uplink == HELPER_NET_UPLINK_HELD)
+			(void)snprintf(raw, len, "  address   none: the net "
+			    "VM holds no lease");
+		break;
+	case 4:
+		if (u->state == BUS_NET_UPLINK_LEASE)
+			(void)snprintf(raw, len, "  route     %s%s",
+			    u->router != 0 ? "default via " : "none: the lease "
+			    "names no router", u->router != 0 ?
+			    f5_ip(a, sizeof(a), u->router) : "");
+		break;
+	case 5:
+		/* The lease's name servers; with none, the dom0's own. */
+		if (u->state == BUS_NET_UPLINK_LEASE) {
+			ndns = u->ndns;
+			dns = u->dns;
+		} else if (f5.dom0 == HELPER_NET_DOM0_BOUND) {
+			ndns = f5.ndns;
+			dns = f5.dns;
+		} else
+			break;
+		if (ndns == 0)
+			(void)snprintf(raw, len, "  dns       none: the lease "
+			    "names none");
+		else
+			(void)snprintf(raw, len, "  dns       %s%s%s%s%s",
+			    f5_ip(a, sizeof(a), dns[0]),
+			    ndns > 1 ? " " : "",
+			    ndns > 1 ? f5_ip(b, sizeof(b), dns[1]) : "",
+			    ndns > 2 ? " " : "",
+			    ndns > 2 ? f5_ip(c, sizeof(c), dns[2]) : "");
+		break;
+	case 6:
 		switch (f5.dom0) {
 		case HELPER_NET_DOM0_HOST:
 			(void)snprintf(raw, len, "  dom0      %s: the host's "
@@ -2917,23 +2968,13 @@ f5_line(char *raw, size_t len, int idx)
 			break;
 		}
 		break;
-	case 4:
-		if (f5.dom0 != HELPER_NET_DOM0_BOUND || f5.ndns == 0)
-			break;
-		(void)snprintf(raw, len, "  dns       %s%s%s%s%s",
-		    f5_ip(a, sizeof(a), f5.dns[0]),
-		    f5.ndns > 1 ? " " : "",
-		    f5.ndns > 1 ? f5_ip(b, sizeof(b), f5.dns[1]) : "",
-		    f5.ndns > 2 ? " " : "",
-		    f5.ndns > 2 ? f5_ip(c, sizeof(c), f5.dns[2]) : "");
-		break;
-	case 5:
+	case 7:
 		(void)snprintf(raw, len, "  sessions  %u on the switch, %u on "
 		    "the dom0's tap, %u without", f5.on_switch, f5.on_tap,
 		    f5.without);
 		break;
 	default:
-		if (idx >= 6)
+		if (idx >= F5_WIFI)
 			f5_wifi_line(raw, len, idx);
 		break;
 	}
@@ -2959,7 +3000,14 @@ f5_line(char *raw, size_t len, int idx)
  */
 #define F9_UNITS	3
 #define F9_DEVS		96
-#define F9_DEV0		13	/* the first scrolled line */
+/*
+ * The fixed lines: the CPU, the IOMMU and its units, the groups; a GPU
+ * that waits for its approval, alone (F9_APPROVE); the ME's note
+ * (F9_NOTE, three lines); then the scrolled lines, a line apart each.
+ */
+#define F9_APPROVE	10
+#define F9_NOTE		12
+#define F9_DEV0		16	/* the first scrolled line */
 
 struct f9_unit {
 	char		name[16];
@@ -3174,6 +3222,7 @@ f9_gpu_one(const struct helper_gpu *h)
 static struct helper_gpu_status	 f9_gs;
 static char			 f9_ask[HELPER_GPU_ADDR];
 static char			 f9_answer[96];
+static char			 f9_appr[F9_GPU_COLS];	/* its line */
 
 static void
 f9_gpu_sample(void)
@@ -3202,14 +3251,17 @@ f9_gpu_sample(void)
 		f9_gpu_add("  %-8s none (no display GPU)", "gpus");
 	else
 		f9_gpu_add("  %-8s %s", "gpus", w);
-	/* The approval asked, its answer, or a GPU that waits for one. */
+	/* The approval asked, its answer, or a GPU that waits: its own line. */
+	f9_appr[0] = '\0';
 	if (ok && f9_ask[0] != '\0')
-		f9_gpu_add("  %-8s %s: approve its ROM as it reads now?  y "
-		    "approves, any other key does not", "approve", f9_ask);
+		(void)snprintf(f9_appr, sizeof(f9_appr), "  APPROVE: %s: "
+		    "approve its ROM as it reads now?  y approves, any other "
+		    "key does not", f9_ask);
 	else if (f9_answer[0] != '\0')
-		f9_gpu_add("  %-8s %s", "approve", f9_answer);
+		(void)snprintf(f9_appr, sizeof(f9_appr), "  APPROVE: %s",
+		    f9_answer);
 	else if (ok && gpu_approve_wait(sp, w, sizeof(w)) >= 0)
-		f9_gpu_add("  %-8s %s", "approve", w);
+		(void)snprintf(f9_appr, sizeof(f9_appr), "  APPROVE: %s", w);
 	for (i = 0; ok && i < sp->n; i++)
 		if (sp->g[i].where == GPU_DISPLAY)
 			f9_gpu_preempt(sp->g[i].addr);
@@ -3220,10 +3272,13 @@ f9_gpu_sample(void)
 	if (ok && sp->n - i + sp->more > 0)
 		(void)snprintf(f9g[f9g_n++], F9_GPU_COLS, "  %-8s %u more", "",
 		    sp->n - i + sp->more);
-	for (k = 0; ok && f9g_n < F9_GPU_LINES &&
+	for (k = 0; ok && f9g_n < F9_GPU_LINES - 1 &&
 	    gpu_hang_line(&sp->hangs, k, hw, sizeof(hw)); k++)
 		(void)snprintf(f9g[f9g_n++], F9_GPU_COLS, "  %-8s %s",
 		    k == 0 ? "hangs" : "", hw);
+	/* A line between the GPUs and the devices' table. */
+	if (f9g_n > 0)
+		f9g[f9g_n++][0] = '\0';
 	if (said != f9g_n) {
 		warnx("panel 9: gpu part %d lines", f9g_n);
 		said = f9g_n;
@@ -3497,20 +3552,22 @@ f9_line(char *raw, size_t len, int idx)
 				(void)snprintf(raw + strlen(raw), len -
 				    strlen(raw), "%s %d %s", i++ > 0 ? "," :
 				    "", f9_types[k], type[k]);
-	} else if (idx == 10 && !panel_fw_ok)
+	} else if (idx == F9_APPROVE)
+		(void)snprintf(raw, len, "%s", f9_appr);
+	else if (idx == F9_NOTE && !panel_fw_ok)
 		(void)snprintf(raw, len, "  NOTE: Intel ME, AMD PSP: not read, "
 		    "no monitor to ask");
-	else if (idx == 10 && me == NULL)
+	else if (idx == F9_NOTE && me == NULL)
 		(void)snprintf(raw, len, "  NOTE: no Intel ME or AMD PSP "
 		    "answered");
-	else if (idx >= 10 && idx < F9_DEV0 && me != NULL) {
+	else if (idx >= F9_NOTE && idx < F9_DEV0 - 1 && me != NULL) {
 		(void)snprintf(note, sizeof(note), "NOTE: %s is ON, firmware "
 		    "%.20s: %s own computer in the %s, under the OS and the "
 		    "IOMMU. It reads all memory, and you cannot turn it off.%s",
 		    psp ? "AMD PSP" : "Intel ME", me->ver,
 		    psp ? "AMD's" : "Intel's", psp ? "CPU" : "chipset",
 		    psp ? "" : " The US government can.");
-		f9_wrap(note, panel_width - 2, idx - 10, raw, len);
+		f9_wrap(note, panel_width - 2, idx - F9_NOTE, raw, len);
 	} else if (idx >= F9_DEV0 && idx - F9_DEV0 < f9_rows()) {
 		i = f9_top + idx - F9_DEV0;
 		if (i < f9g_n) {

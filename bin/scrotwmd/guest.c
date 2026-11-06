@@ -2326,24 +2326,35 @@ uplink_tick(struct net_dhcp *nd, const char *uplink,
 }
 
 /*
- * Whether the uplink holds a lease, to the agent on afd at each change
- * from *said (-1 before the first), for the monitor's network place
- * (BUS_MSG_NET_UPLINK).  Sent without a wait, as the supplicant's
+ * The uplink's lease, or none, to the agent on afd at each change from
+ * *said (state 0 before the first), for the monitor's network place and
+ * F5 (BUS_MSG_NET_UPLINK).  Sent without a wait, as the supplicant's
  * records are: one that did not go goes on the next pass.
  */
 static void
-uplink_lease_say(int afd, int bound, int *said)
+uplink_lease_say(int afd, const struct net_dhcp *nd,
+    struct bus_net_uplink *said)
 {
 	struct net_agent_rec	r;
+	struct bus_net_uplink	*u = &r.u.uplink;
+	uint32_t		 i;
 
-	if (bound == *said)
-		return;
 	memset(&r, 0, sizeof(r));
 	r.type = BUS_MSG_NET_UPLINK;
-	r.u.uplink.state = bound ? BUS_NET_UPLINK_LEASE : BUS_NET_UPLINK_NONE;
+	u->state = BUS_NET_UPLINK_NONE;
+	if (nd->bound && nd->lease.addr != 0) {
+		u->state = BUS_NET_UPLINK_LEASE;
+		u->addr = nd->lease.addr;
+		u->mask = nd->lease.mask;
+		u->router = nd->lease.router;
+		for (i = 0; i < nd->lease.ndns && i < BUS_NET_UPLINK_DNS; i++)
+			u->dns[u->ndns++] = nd->lease.dns[i];
+	}
+	if (memcmp(u, said, sizeof(*u)) == 0)
+		return;
 	if (send(afd, &r, sizeof(r), MSG_DONTWAIT | MSG_NOSIGNAL) ==
 	    (ssize_t)sizeof(r))
-		*said = bound;
+		*said = *u;
 }
 
 /*
@@ -2366,12 +2377,14 @@ net_watch(pid_t agent, int s, const char *trunk, const char *uplink,
 {
 	struct net_dhcp		nd;
 	struct net_carrier_line	lim;
+	struct bus_net_uplink	said;
 	struct pollfd		pfd[5];
 	uint64_t		next = 0, tick = 0;
 	uint32_t		in_force = 0;
 	pid_t			p;
-	int			st, said = -1;
+	int			st;
 
+	memset(&said, 0, sizeof(said));	/* state 0: none said yet */
 	(void)net_dhcp_init(&nd, NULL, "net");	/* no resolver file here */
 	net_carrier_line_init(&lim);
 	nd.apply = net_nat_lease_hook;	/* the lease's rules, first */
@@ -2414,7 +2427,7 @@ net_watch(pid_t agent, int s, const char *trunk, const char *uplink,
 			net_dhcp_stop(&nd);
 			next = session_now_ms() + GUEST_DHCP_RETRY_MS;
 		}
-		uplink_lease_say(wf->afd, nd.bound, &said);
+		uplink_lease_say(wf->afd, &nd, &said);
 		while ((p = waitpid(-1, &st, WNOHANG)) > 0 && p != agent) {
 			if (p == ntp->pid)
 				ntp_reaped(ntp, st);

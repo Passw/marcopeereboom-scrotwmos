@@ -1310,16 +1310,19 @@ test_agent_wifi(void)
 	memset(&r, 0, sizeof(r));
 	r.type = BUS_MSG_NET_UPLINK;
 	r.u.uplink.state = BUS_NET_UPLINK_LEASE;
+	r.u.uplink.addr = htonl(0xc0a80154);
 	tally_check(net_agent_rec(&a, &r, sizeof(r), &out) == 1 &&
 	    out.hdr.type == BUS_MSG_NET_UPLINK &&
-	    out.u.net_uplink.state == BUS_NET_UPLINK_LEASE,
-	    "uplink: a lease from PID 1 onto the bus");
+	    out.u.net_uplink.state == BUS_NET_UPLINK_LEASE &&
+	    out.u.net_uplink.addr == htonl(0xc0a80154),
+	    "uplink: a lease from PID 1 onto the bus, its address with it");
 	r.u.uplink.state = BUS_NET_UPLINK_LEASE + 1;
 	said[0] = '\0';
 	tally_check(net_agent_rec(&a, &r, sizeof(r), &out) == 0 &&
 	    strstr(said, "refused") != NULL,
 	    "uplink: a state the bus refuses: none sent, said");
 	r.u.uplink.state = BUS_NET_UPLINK_NONE;
+	r.u.uplink.addr = 0;
 	a.peer_minor = BUS_MINOR_NET_UPLINK - 1;
 	tally_check(net_agent_rec(&a, &r, sizeof(r), &out) == 0,
 	    "uplink: a compositor below minor 10: none sent");

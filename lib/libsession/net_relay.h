@@ -48,6 +48,8 @@ struct net_relay {
 	 */
 	struct bus_net_wifi_scan	wifi_scan;
 	struct bus_net_wifi_link	wifi_link;
+	/* The uplink's lease as it last said it (minor 10), for F5. */
+	struct bus_net_uplink		uplink;
 };
 _Static_assert(NET_SWITCH_PORTS <= 64, "dels holds a bit a tag");
 

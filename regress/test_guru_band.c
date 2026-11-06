@@ -1288,10 +1288,10 @@ rows(const char *name, int y0, int y1)
  * 40 rows of 20, drawn once (k = 1), from the output's corner.  A panel's
  * line i (1..) is at grid row 5 + (i - 1) * 2, one row apart for F3.
  *
- * F5's lines 5 and 6 (the sessions, Wi-Fi), rows 13 and 15: y 262..318.
+ * F5's lines 7 and 9 (the sessions, Wi-Fi), rows 17 and 21: y 342..438.
  * Drawn only from the monitor's answer; with none, F5 draws its line 1.
  */
-#define F5_ROWS		262, 318
+#define F5_ROWS		342, 438
 /*
  * F3's lines 3 to 6, rows 7 to 10: y 142..218, below the line F3 draws
  * with no monitor.
@@ -1318,22 +1318,22 @@ rows(const char *name, int y0, int y1)
 #define F10_THIRD	182, 198	/* row 9: under the lock, power off */
 /*
  * F9, one row apart: its iommu line, line 2, row 6: y
- * 122..138; the ME's note, line 10, row 14: y 282..298, its second line
- * 20 pixels below; its GPU part, line 13, row 17: y 342..358; the
- * devices' header after the GPU part, then the first device: at line 14
- * past the GPU part's lines, y 362..378 with none, each next device 20
+ * 122..138; the ME's note, line 12, row 16: y 322..338, its second line
+ * 20 pixels below; its GPU part, line 16, row 20: y 402..418; the
+ * devices' header after the GPU part, then the first device: at line 17
+ * past the GPU part's lines, y 422..438 with none, each next device 20
  * pixels below.
  */
 #define F9_IOMMU_Y	122
-#define F9_ME_Y		282
-#define F9_GPU_Y	342
-#define F9_DEV_Y	362
+#define F9_ME_Y		322
+#define F9_GPU_Y	402
+#define F9_DEV_Y	422
 /*
- * Its device rows: the body's, lines 14 to 33 (rows 18 to 37, the body's
- * last at 40 rows), past the header on line 13; 19 before the body set
+ * Its device rows: the body's, lines 17 to 33 (rows 21 to 37, the body's
+ * last at 40 rows), past the header on line 16; 16 before the body set
  * the page.
  */
-#define F9_DEV_ROWS	20
+#define F9_DEV_ROWS	17
 /* F9's GPU part's header words: no monitor; a monitor, not PID 1. */
 #define G9_NOMON	\
 	((int)sizeof("not read (no monitor, or a bad reply)") - 1)

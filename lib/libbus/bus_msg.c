@@ -396,8 +396,21 @@ bus_msg_validate_net_wifi_link(const struct bus_net_wifi_link *wl)
 int
 bus_msg_validate_net_uplink(const struct bus_net_uplink *u)
 {
-	return (u != NULL && (u->state == BUS_NET_UPLINK_NONE ||
-	    u->state == BUS_NET_UPLINK_LEASE) ? 0 : -1);
+	static const struct bus_net_uplink	none = {
+		.state = BUS_NET_UPLINK_NONE };
+	uint32_t				i;
+
+	if (u == NULL)
+		return (-1);
+	if (u->state == BUS_NET_UPLINK_NONE)
+		return (memcmp(u, &none, sizeof(none)) == 0 ? 0 : -1);
+	if (u->state != BUS_NET_UPLINK_LEASE || u->addr == 0 ||
+	    u->ndns > BUS_NET_UPLINK_DNS || u->pad != 0)
+		return (-1);
+	for (i = u->ndns; i < BUS_NET_UPLINK_DNS; i++)
+		if (u->dns[i] != 0)
+			return (-1);
+	return (0);
 }
 
 int

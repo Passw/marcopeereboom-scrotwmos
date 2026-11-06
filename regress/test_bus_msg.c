@@ -757,10 +757,35 @@ test_net_uplink(void)
 	    bus_msg_payload_len(BUS_MSG_NET_UPLINK, NULL) == sizeof(u) &&
 	    strcmp(bus_msg_type_name(BUS_MSG_NET_UPLINK), "NET_UPLINK") == 0,
 	    "uplink: the net VM's alone, to the compositor, its size and name");
+	memset(&u, 0, sizeof(u));
 	u.state = BUS_NET_UPLINK_NONE;
 	tally_check(bus_msg_validate_net_uplink(&u) == 0, "uplink: no lease");
+	u.addr = 1;
+	tally_check(bus_msg_validate_net_uplink(&u) == -1,
+	    "uplink: no lease with an address, refused");
 	u.state = BUS_NET_UPLINK_LEASE;
-	tally_check(bus_msg_validate_net_uplink(&u) == 0, "uplink: a lease");
+	u.mask = 2;
+	u.router = 3;
+	u.ndns = 2;
+	u.dns[0] = 4;
+	u.dns[1] = 5;
+	tally_check(bus_msg_validate_net_uplink(&u) == 0,
+	    "uplink: a lease, its address, route and two name servers");
+	u.dns[2] = 6;
+	tally_check(bus_msg_validate_net_uplink(&u) == -1,
+	    "uplink: a name server past ndns, refused");
+	u.dns[2] = 0;
+	u.ndns = BUS_NET_UPLINK_DNS + 1;
+	tally_check(bus_msg_validate_net_uplink(&u) == -1,
+	    "uplink: more name servers than it holds, refused");
+	u.ndns = 2;
+	u.pad = 1;
+	tally_check(bus_msg_validate_net_uplink(&u) == -1,
+	    "uplink: its pad not 0, refused");
+	u.pad = 0;
+	u.addr = 0;
+	tally_check(bus_msg_validate_net_uplink(&u) == -1,
+	    "uplink: a lease with no address, refused");
 	u.state = 0;
 	tally_check(bus_msg_validate_net_uplink(&u) == -1,
 	    "uplink: state 0, refused");
@@ -1974,7 +1999,7 @@ test_buf_bounds(void)
 int
 main(void)
 {
-	tally_plan(339);
+	tally_plan(344);
 	fprintf(stderr, "--- test_bus_msg ---\n");
 
 	test_payload_len_known();

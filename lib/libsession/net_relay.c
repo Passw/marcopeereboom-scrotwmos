@@ -40,9 +40,10 @@ net_relay_trunk(struct net_relay *r, uint64_t gen)
 	r->timed = 0;
 	r->time_ms = 0;
 	r->drops = 0;
-	/* A new net VM says its Wi-Fi again: none held from the last. */
+	/* A new net VM says its Wi-Fi and its lease again: none kept. */
 	memset(&r->wifi_scan, 0, sizeof(r->wifi_scan));
 	memset(&r->wifi_link, 0, sizeof(r->wifi_link));
+	memset(&r->uplink, 0, sizeof(r->uplink));
 }
 
 int
@@ -117,6 +118,7 @@ net_relay_from_trunk(struct net_relay *r, struct bus_conn *c,
 	if (m->hdr.type == BUS_MSG_NET_UPLINK) {
 		if (bus_msg_validate_net_uplink(&m->u.net_uplink) != 0)
 			return (-1);
+		r->uplink = m->u.net_uplink;
 		out->op = MON_SYNC_UPLINK;
 		out->tag = m->u.net_uplink.state;
 		return (1);
