@@ -826,7 +826,7 @@ boot_world() {
 	    --type-env SWM_TEST_WRONG --until "lock: the password was refused" \
 	    --keyshot "$_deny" \
 	    --type-env SWM_TEST_PASS --until "lock: the screen is unlocked" \
-	    $_end > "$_log" 2>&1
+	    --wait 2 $_end > "$_log" 2>&1
 	_rc=$?
 	_why=""
 	[ "$_rc" = 0 ] || _why="boot rc=$_rc"
@@ -930,6 +930,9 @@ boot_world() {
 	fi
 	[ -n "$_why" ] || shot_differs "$_desk" "$_lock" ||
 	    _why="the locked shot is the desktop"
+	# The unlock's line comes before its frame: the --wait after it lets
+	# the desktop draw before the memory dump stops the guest and the
+	# last shot is taken (a loaded host can draw it late).
 	[ -n "$_why" ] || shot_differs "$_shot" "$_lock" ||
 	    _why="still locked after the grant"
 	# Rescue's power, from its sealed config alone: its session is
