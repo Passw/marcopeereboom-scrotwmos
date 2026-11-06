@@ -5400,7 +5400,14 @@ test_gpu_hang_lines(void)
 	    strcmp(buf, "shared paths: off (the GPU is wedged)") == 0;
 	s.hangs.shared = HELPER_SHARED_WEDGE + 1;
 	ok = ok && !gpu_hang_line(&s.hangs, 0, buf, sizeof(buf));
-	ASSERT(ok, "gpu: the shared paths' state in each word; a bad one none");
+	memset(s.hangs.count, 0, sizeof(s.hangs.count));
+	s.hangs.lost = s.hangs.full = s.hangs.nlast = 0;
+	s.hangs.shared = HELPER_SHARED_ON;
+	ok = ok && gpu_hang_line(&s.hangs, 0, buf, sizeof(buf)) &&
+	    strcmp(buf, "none this boot; shared paths: on") == 0 &&
+	    !gpu_hang_line(&s.hangs, 1, buf, sizeof(buf));
+	ASSERT(ok, "gpu: the shared paths' state in each word; a bad one "
+	    "none; no hangs: one line");
 	PASS("gpu: F9's hang part from a fixture status");
 }
 

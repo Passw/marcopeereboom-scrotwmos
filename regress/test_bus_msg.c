@@ -786,6 +786,13 @@ test_net_uplink(void)
 	u.kind = BUS_NET_UPLINK_WIFI;
 	tally_check(bus_msg_validate_net_uplink(&u) == 0,
 	    "uplink: a lease on Wi-Fi");
+	u.serve = 4;
+	tally_check(bus_msg_validate_net_uplink(&u) == 0,
+	    "uplink: the clients' resolver in force said");
+	u.pad = 1;
+	tally_check(bus_msg_validate_net_uplink(&u) == -1,
+	    "uplink: its pad set, refused");
+	u.pad = 0;
 	u.addr = 0;
 	tally_check(bus_msg_validate_net_uplink(&u) == -1,
 	    "uplink: a lease with no address, refused");
@@ -2023,7 +2030,7 @@ test_buf_bounds(void)
 int
 main(void)
 {
-	tally_plan(350);
+	tally_plan(352);
 	fprintf(stderr, "--- test_bus_msg ---\n");
 
 	test_payload_len_known();

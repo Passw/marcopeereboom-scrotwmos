@@ -3072,6 +3072,11 @@ f5_line(char *raw, size_t len, int idx)
 	case 4:
 		if (!lease)
 			(void)snprintf(raw, len, "  DNS        none");
+		/* The net VM's: the one its clients go to, not the list. */
+		else if (u->state == BUS_NET_UPLINK_LEASE)
+			(void)snprintf(raw, len, "  DNS        %s", u->serve != 0 ?
+			    f5_ip(a, sizeof(a), u->serve) : "none: none of "
+			    "the lease's passed");
 		else if (ndns == 0)
 			(void)snprintf(raw, len, "  DNS        none: the lease "
 			    "names none");
@@ -3392,6 +3397,7 @@ f9_gpu_sample(void)
  * last answer, the first that waits by its name, or nothing.
  */
 static char		f9_appr[F9_GPU_COLS];
+static bool		f9_waits;	/* a device waits: Enter acts */
 
 /* A device's name, from its row: the words before the row's first ",". */
 static void
@@ -3416,19 +3422,27 @@ f9_appr_build(void)
 {
 	const struct helper_gpu_status	*sp = &f9_gs;
 	char				 name[64], w[96];
+	uint32_t			 i;
 	int				 k;
 
-	if (f9_ask[0] != '\0')
+	f9_waits = false;
+	if (f9_ask[0] != '\0') {
+		/* The device asked about by its name, its address kept. */
+		(void)strlcpy(name, f9_ask, sizeof(name));
+		for (i = 0; i < sp->n && i < HELPER_GPUS; i++)
+			if (strcmp(sp->g[i].addr, f9_ask) == 0)
+				f9_dev_name(&sp->g[i], name, sizeof(name));
 		(void)snprintf(f9_appr, sizeof(f9_appr), "  APPROVE  %s: "
-		    "approve its ROM as it reads now?  y approves, any other "
-		    "key does not", f9_ask);
-	else if (f9_answer[0] != '\0')
+		    "record its ROM as it reads now?     y yes   any other "
+		    "key no", name);
+	} else if (f9_answer[0] != '\0')
 		(void)snprintf(f9_appr, sizeof(f9_appr), "  APPROVE  %s",
 		    f9_answer);
 	else if ((k = gpu_approve_wait(sp, w, sizeof(w))) >= 0) {
 		f9_dev_name(&sp->g[k], name, sizeof(name));
-		(void)snprintf(f9_appr, sizeof(f9_appr), "  APPROVE  %s, %s",
-		    name, w);
+		f9_waits = true;
+		(void)snprintf(f9_appr, sizeof(f9_appr), "  APPROVE  %s (%s)"
+		    "     Enter approves", name, w);
 	} else
 		(void)snprintf(f9_appr, sizeof(f9_appr), "  APPROVE  nothing "
 		    "waits");
@@ -3703,8 +3717,8 @@ f9_line(char *raw, size_t len, int idx)
 		warnx("panel 9: note %d lines", k);
 	f9_note_n = k;
 	if (idx == 0)
-		(void)snprintf(raw, len, "Enter approves    Up Down PgUp PgDn "
-		    "scroll    Esc closes");
+		(void)snprintf(raw, len, "%sUp Down PgUp PgDn scroll    Esc "
+		    "closes", f9_waits ? "Enter approves    " : "");
 	else if (idx == 1)
 		(void)snprintf(raw, len, "  %-8s %s", "cpu", f9_cpu[0] != '\0' ?
 		    f9_cpu : "none, or off in the firmware");

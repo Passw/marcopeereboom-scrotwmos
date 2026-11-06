@@ -1847,8 +1847,7 @@ gpu_approve_wait(const struct helper_gpu_status *s, char *buf, size_t len)
 	buf[0] = '\0';
 	for (i = 0; i < s->n && i < HELPER_GPUS; i++)
 		if (gpu_approvable(&s->g[i])) {
-			(void)snprintf(buf, len, "%s waits: %s.  Enter, then "
-			    "y, approves it", s->g[i].addr,
+			(void)snprintf(buf, len, "%s: %s", s->g[i].addr,
 			    why[s->g[i].hand_why]);
 			return ((int)i);
 		}
@@ -2160,18 +2159,24 @@ gpu_hang_line(const struct helper_gpu_hangs *h, int k, char *buf, size_t len)
 		"off (the GPU is wedged)"
 	};
 	const struct helper_gpu_hang	*l;
+	const char			*none;
 
 	buf[0] = '\0';
 	if (k < 0 || h->shared > HELPER_SHARED_WEDGE ||
 	    h->nlast > HELPER_HANGS_LAST)
 		return (0);
+	/* No hang this boot: one line, not rows of zeros. */
+	none = (h->count[0] | h->count[1] | h->count[2] | h->count[3] |
+	    h->lost | h->full | h->nlast) == 0 ? "none this boot; " : "";
+	if (k > 0 && none[0] != '\0')
+		return (0);
 	switch (k) {
 	case 0:
 		if (h->shared == HELPER_SHARED_BOX)
-			(void)snprintf(buf, len, "shared paths: off (box: %s)",
-			    h->why);
+			(void)snprintf(buf, len, "%sshared paths: off (box: "
+			    "%s)", none, h->why);
 		else
-			(void)snprintf(buf, len, "shared paths: %s",
+			(void)snprintf(buf, len, "%sshared paths: %s", none,
 			    state[h->shared]);
 		return (1);
 	case 1:

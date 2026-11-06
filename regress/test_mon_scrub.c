@@ -1852,12 +1852,11 @@ test_f9(void)
 	h->hand = GPU_HAND_HELD;
 	h->hand_why = GPU_HELD_NO_RECORD;
 	check(gpu_approve_wait(&st, b, sizeof(b)) == 0 && strcmp(b,
-	    "0000:01:00.0 waits: its ROM is not recorded.  Enter, then y, "
-	    "approves it") == 0, "one waits: F9's line says which, why, and "
-	    "the keys");
+	    "0000:01:00.0: its ROM is not recorded") == 0, "one waits: F9's "
+	    "line says which and why");
 	h->hand_why = GPU_HELD_ROM_CHANGED;
 	check(gpu_approve_wait(&st, b, sizeof(b)) == 0 &&
-	    strstr(b, "its ROM changed.") != NULL, "a changed ROM: said");
+	    strstr(b, "its ROM changed") != NULL, "a changed ROM: said");
 	h->hand_why = GPU_HELD_ROM_CHANGED_VM;
 	check(gpu_approve_wait(&st, b, sizeof(b)) == -1,
 	    "changed after a guest: power off first, no approve line");

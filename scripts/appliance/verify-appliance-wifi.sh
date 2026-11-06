@@ -56,6 +56,9 @@
 #   env: SWM_WPASS1  the marco slot's password, [a-z0-9]
 #        SWM_WPASS2  firmware: the marcob slot's, [a-z0-9]
 #        WIFI_HOST   the card (default 0000:03:00.0, a QCA9377)
+#        WIFI_WIRED  1: qemu's e1000e beside the card (the beside leg's
+#                    always); the card is then 0000:02:00.0, approved
+#                    apart: run approve with it first
 #        WIFI_ROW    join: the network's row in F5's list, from 0, or
 #                    from the end, -1 the last network (above the
 #                    Other row); a weak network that
@@ -80,8 +83,13 @@ OVMF_VARS=${OVMF_VARS:-/usr/share/qemu/edk2-i386-vars.fd}
 DRIVER="$BUILD/regress/qemu_console"
 WIFI_HOST=${WIFI_HOST:-0000:03:00.0}
 # The card in the boot: behind qemu_console's --hostdev root port, the
-# only one with no --net.
+# only one with no --net.  With the wired NIC too (WIFI_WIRED=1, and the
+# beside leg, which needs it) the NIC's port comes first, 0000:01:00.0
+# as the install saw it, and the card is 0000:02:00.0: a device of its
+# own to F9, so its approve leg runs with WIFI_WIRED=1 as well.
 CARD=0000:01:00.0
+[ "$LEG" = beside ] && WIFI_WIRED=1
+[ "${WIFI_WIRED:-0}" != 1 ] || CARD=0000:02:00.0
 export LD_PRELOAD=
 
 die() {
@@ -265,7 +273,8 @@ join)
 beside)
 	# Each step's line in the net VM's own words; --until-next, so a
 	# line is this step's, not one before it.
-	set -- --until "trunk: the uplink holds a lease" --wait 40 \
+	set -- --until "trunk: $CARD given whole" \
+	    --until "trunk: the uplink holds a lease" --wait 40 \
 	    --key "meta_l f5" --wait 3 --keyshot "$OUTDIR/f5-beside.ppm" \
 	    --cable-out --until-next "net: uplink: Wi-Fi (wifi0)" \
 	    --until-next "net: dhcp: wifi0 " --wait 2 \
@@ -280,10 +289,10 @@ beside)
 esac
 
 _nic="--no-nic"
-[ "$LEG" != beside ] || _nic="--net --nic e1000e"
+[ "${WIFI_WIRED:-0}" != 1 ] || _nic="--net --nic e1000e"
 echo "verify-appliance-wifi[$LEG]: booting with $WIFI_HOST"
 # shellcheck disable=SC2086
-SWM_TEST_PASS="$SWM_WPASS1" timeout 900 "$DRIVER" --img "$IMG" \
+SWM_TEST_PASS="$SWM_WPASS1" timeout 1800 "$DRIVER" --img "$IMG" \
     --nvme-disk $_nic --hostdev "$WIFI_HOST" --viommu --aw-bits 39 \
     --ovmf "$OVMF" --vars "$W/vars.fd" --mem 6144 --usb-kbd \
     --expect "username: " --send marco \
@@ -338,7 +347,8 @@ join)
 	;;
 beside)
 	# In order, each after the last: the net VM's lines alone.
-	for _l in "qemu_console: the cable out" "net: uplink: Wi-Fi (wifi0)" \
+	for _l in "trunk: $CARD given whole" \
+	    "qemu_console: the cable out" "net: uplink: Wi-Fi (wifi0)" \
 	    "net: dhcp: wifi0 " "qemu_console: the cable in" \
 	    "net: uplink: wired (" "net: dhcp: e" "net: wifi: the radio off" \
 	    "net: wifi: the radio on" "net: wifi: the supplicant started"; do
