@@ -1147,12 +1147,20 @@ MUSL_GFXVM = $(MUSLTREE)/bin/vmm-gfx/gfxvm/vmm-gfx
 # the pins, the checks or the checkout.  It writes only $(3), the tree's
 # own directory in the root, made its own first.
 # LD_PRELOAD off: spectrwm's libswmhack must not ride into the build.
+# The make in the root takes its jobs from this make's jobserver, not
+# its own -j(nproc) beside the kernels': its fifo is bound in at its own
+# path, and the build's group may read and write it.  The fifo is this
+# make's, gone when it ends; a build in another root may still use it,
+# so its group is not put back.  At worst a build there takes or adds
+# tokens: this make's job count, never a file.
 BUILD_UID = 400000
 root_chroot = mkdir -p $(DLCACHE) && \
-	sudo -n env TREE_LEVEL='$(TREE_LEVEL)' sh -euc ' \
-	mounted=; \
+	sudo -n env TREE_LEVEL='$(TREE_LEVEL)' MAKEFLAGS='$(filter -j% \
+	--jobserver-auth=fifo:%,$(MAKEFLAGS))' sh -euc ' \
+	mounted=; fifo=; root=$$1; \
 	cleanup() { for m in $$mounted; do umount "$$m" 2>/dev/null || \
-	    umount -l "$$m" 2>/dev/null || :; done; }; \
+	    umount -l "$$m" 2>/dev/null || :; done; \
+	    [ -z "$$fifo" ] || rm -f "$$root$$fifo"; }; \
 	trap cleanup EXIT INT TERM; \
 	exec 9> "$$1.build-lock"; \
 	flock -n 9 || { echo "$$1: another build is in this root:" \
@@ -1169,6 +1177,13 @@ root_chroot = mkdir -p $(DLCACHE) && \
 	done; \
 	mount -o remount,bind,ro "$$1/scrotwmos"; \
 	mount -o remount,bind,ro "$$1/dl"; \
+	case "$${MAKEFLAGS:-}" in (*--jobserver-auth=fifo:*) \
+		fifo=$${MAKEFLAGS\#\#*--jobserver-auth=fifo:}; \
+		fifo=$${fifo%% *}; \
+		chgrp $(BUILD_UID) "$$fifo"; chmod 0660 "$$fifo"; \
+		: > "$$1$$fifo"; \
+		mount --bind "$$fifo" "$$1$$fifo"; \
+		mounted="$$1$$fifo $$mounted" ;; esac; \
 	install -d "$$1$$4"; \
 	chown -R -h $(BUILD_UID):$(BUILD_UID) "$$1$$4"; \
 	chroot --userspec=$(BUILD_UID):$(BUILD_UID) \
