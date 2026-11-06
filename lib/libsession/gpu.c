@@ -455,7 +455,8 @@ const struct gpu_row	gpu_rows[] = {
 	{ 0x8086, IDS(ids_be200), GPU_NET, GPU_DRV_HELD, GPU_VFIO,
 	    GPU_UNMEASURED, "Intel BE200 Wi-Fi 7, PCIe (iwlwifi)",
 	    "a BE200: alone in its group behind a root port with ACS, FLR and "
-	    "bus reset; its firmware laid down; not given yet", NULL },
+	    "bus reset; the stick joined, a lease (verify-appliance-wifi.sh "
+	    "stick); the net VM not run yet", NULL },
 	{ GPU_VENDOR_ANY, ANYID, GPU_NET, GPU_DRV_HELD, GPU_VFIO, GPU_UNMEASURED,
 	    "Any PCI network function", "not measured; the net VM's, its "
 	    "IOMMU group whole (open-questions.html, open-devroute)", NULL },
