@@ -1288,10 +1288,10 @@ rows(const char *name, int y0, int y1)
  * 40 rows of 20, drawn once (k = 1), from the output's corner.  A panel's
  * line i (1..) is at grid row 5 + (i - 1) * 2, one row apart for F3.
  *
- * F5's lines 7 and 9 (the sessions, Wi-Fi), rows 17 and 21: y 342..438.
+ * F5's lines 5 and 6 (the Wi-Fi, the sessions), rows 13 and 15: y 262..318.
  * Drawn only from the monitor's answer; with none, F5 draws its line 1.
  */
-#define F5_ROWS		342, 438
+#define F5_ROWS		262, 318
 /*
  * F3's lines 3 to 6, rows 7 to 10: y 142..218, below the line F3 draws
  * with no monitor.
@@ -1318,22 +1318,21 @@ rows(const char *name, int y0, int y1)
 #define F10_THIRD	182, 198	/* row 9: under the lock, power off */
 /*
  * F9, one row apart: its iommu line, line 2, row 6: y
- * 122..138; the ME's note, line 12, row 16: y 322..338, its second line
- * 20 pixels below; its GPU part, line 16, row 20: y 402..418; the
- * devices' header after the GPU part, then the first device: at line 17
- * past the GPU part's lines, y 422..438 with none, each next device 20
+ * 122..138; its GPU part, line 12, row 16: y 322..338; then the ME's
+ * note, as many lines as the compositor printed ("panel 9: note N
+ * lines"), and a line; then the devices' header, and the first device:
+ * at line 13 past those, y 342..358 with none, each next device 20
  * pixels below.
  */
 #define F9_IOMMU_Y	122
-#define F9_ME_Y		322
-#define F9_GPU_Y	402
-#define F9_DEV_Y	422
+#define F9_GPU_Y	322
+#define F9_DEV_Y	342
 /*
- * Its device rows: the body's, lines 17 to 33 (rows 21 to 37, the body's
- * last at 40 rows), past the header on line 16; 16 before the body set
+ * Its device rows: the body's, lines 13 to 33 (rows 17 to 37, the body's
+ * last at 40 rows), past the header on line 12; 20 before the body set
  * the page.
  */
-#define F9_DEV_ROWS	17
+#define F9_DEV_ROWS	21
 /* F9's GPU part's header words: no monitor; a monitor, not PID 1. */
 #define G9_NOMON	\
 	((int)sizeof("not read (no monitor, or a bad reply)") - 1)
@@ -1358,6 +1357,27 @@ gpu_part(const char *log)
 	while (fgets(line, sizeof(line), f) != NULL)
 		if ((p = strstr(line, "panel 9: gpu part ")) != NULL)
 			(void)sscanf(p, "panel 9: gpu part %d lines", &n);
+	(void)fclose(f);
+	return (n);
+}
+
+/*
+ * F9's ME note's length in lines, as the compositor printed it ("panel 9:
+ * note N lines"), the last; -1 when it never did.  It comes after the GPU
+ * part, a line under it, then the devices.
+ */
+static int
+note_part(const char *log)
+{
+	FILE	*f;
+	char	 line[1024], *p;
+	int	 n = -1;
+
+	if ((f = fopen(log, "r")) == NULL)
+		return (-1);
+	while (fgets(line, sizeof(line), f) != NULL)
+		if ((p = strstr(line, "panel 9: note ")) != NULL)
+			(void)sscanf(p, "panel 9: note %d lines", &n);
 	(void)fclose(f);
 	return (n);
 }
@@ -1632,7 +1652,7 @@ panel_legs(void)
 	char	win[PATH_MAX + 16], out[PATH_MAX + 16];
 	pid_t	cw, lk;
 	char	more[sizeof(panel_conf) + 64];
-	int	fi, fo, g = 0, g9, gm, gp, i, nk, nl, ok, r, s, sh, y;
+	int	fi, fo, g = 0, g9, gm, gp, i, n9, nk, nl, ok, r, s, sh, y;
 	char	nm[32], sp[PATH_MAX + 32];
 
 	(void)snprintf(conf, sizeof(conf), "%s/p.conf", work);
@@ -1732,6 +1752,9 @@ panel_legs(void)
 	printf("  (F9: the GPU part, %d lines)\n", g9);
 	if (g9 < 1 || g9 >= F9_DEV_ROWS)
 		g9 = 0;
+	/* The ME's note and the line under it come before the devices. */
+	if ((n9 = note_part(log)) >= 1 && g9 + n9 + 1 < F9_DEV_ROWS)
+		g9 += n9 + 1;
 	for (ok = 1, sh = -1, r = 0; r < F9_DEV_ROWS - g9 && ok; r++) {
 		if ((i = iommu_dev_len(r, &s)) == 0)
 			break;
@@ -1977,7 +2000,7 @@ root_panel_legs(void)
 	char		 log[PATH_MAX + 16], text[4 * PATH_MAX];
 	char		 src[PATH_MAX], cmd[2 * PATH_MAX + 64], note[256];
 	const char	*p;
-	int		 fd, i, ok = 1, g = 0, srv;
+	int		 fd, i, me, ok = 1, g = 0, srv;
 
 	srv = root_setup();
 	check(root_start("", root_conf, "P", log, sizeof(log)) == 0,
@@ -2114,19 +2137,21 @@ root_panel_legs(void)
 		i = (int)sizeof("  NOTE: no Intel ME or AMD PSP answered") - 1;
 		g = 0;
 	}
-	check(run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
+	ok = run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 8: closed", 0) && alt("F9") == 0 &&
-	    seen(log, "panel 9: open", 0) &&
-	    cells("PF9gap", F8_TEXT_COL * 10, F9_ME_Y - 20, 1270,
-	    F9_ME_Y - 4) == 0 &&
-	    cells("PF9me", (F8_TEXT_COL + i - 3) * 10, F9_ME_Y,
-	    (F8_TEXT_COL + i) * 10, F9_ME_Y + 16) == 1 &&
-	    cells("PF9mepast", (F8_TEXT_COL + i) * 10, F9_ME_Y, 1270,
-	    F9_ME_Y + 16) == 0 &&
+	    seen(log, "panel 9: open", 0);
+	/* The note under the GPU part, its last line blank. */
+	me = F9_GPU_Y + 20 * gpu_part(log);
+	check(ok && cells("PF9gap", F8_TEXT_COL * 10, me - 20, 1270,
+	    me - 4) == 0 &&
+	    cells("PF9me", (F8_TEXT_COL + i - 3) * 10, me,
+	    (F8_TEXT_COL + i) * 10, me + 16) == 1 &&
+	    cells("PF9mepast", (F8_TEXT_COL + i) * 10, me, 1270,
+	    me + 16) == 0 &&
 	    (g == 0 || cells("PF9me2", (F8_TEXT_COL + g - 3) * 10,
-	    F9_ME_Y + 20, (F8_TEXT_COL + g) * 10, F9_ME_Y + 36) == 1) &&
+	    me + 20, (F8_TEXT_COL + g) * 10, me + 36) == 1) &&
 	    cells("PF9me2past", (F8_TEXT_COL + (g > 0 ? g : 0)) * 10,
-	    F9_ME_Y + 20, 1270, F9_ME_Y + 36) == 0,
+	    me + 20, 1270, me + 36) == 0,
 	    "F9 says this host's Intel ME from the monitor, and what it is");
 	stop();
 }

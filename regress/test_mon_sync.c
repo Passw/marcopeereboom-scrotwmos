@@ -725,6 +725,7 @@ test_relay_uplink(void)
 	m.hdr.len = sizeof(m.u.net_uplink);
 	m.u.net_uplink.state = BUS_NET_UPLINK_LEASE;
 	m.u.net_uplink.addr = 1;
+	m.u.net_uplink.kind = BUS_NET_UPLINK_WIRED;
 	tally_check(net_relay_from_trunk(&r, &c, &m, 1000, &out) == 1 &&
 	    out.op == MON_SYNC_UPLINK && out.gen == 3 &&
 	    out.tag == MON_SYNC_UPLINK_LEASE && mon_sync_mon_valid(&out, -1) &&

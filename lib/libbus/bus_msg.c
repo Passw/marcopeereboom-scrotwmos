@@ -405,7 +405,8 @@ bus_msg_validate_net_uplink(const struct bus_net_uplink *u)
 	if (u->state == BUS_NET_UPLINK_NONE)
 		return (memcmp(u, &none, sizeof(none)) == 0 ? 0 : -1);
 	if (u->state != BUS_NET_UPLINK_LEASE || u->addr == 0 ||
-	    u->ndns > BUS_NET_UPLINK_DNS || u->pad != 0)
+	    u->ndns > BUS_NET_UPLINK_DNS ||
+	    (u->kind != BUS_NET_UPLINK_WIRED && u->kind != BUS_NET_UPLINK_WIFI))
 		return (-1);
 	for (i = u->ndns; i < BUS_NET_UPLINK_DNS; i++)
 		if (u->dns[i] != 0)

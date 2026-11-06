@@ -769,6 +769,7 @@ test_net_uplink(void)
 	u.ndns = 2;
 	u.dns[0] = 4;
 	u.dns[1] = 5;
+	u.kind = BUS_NET_UPLINK_WIRED;
 	tally_check(bus_msg_validate_net_uplink(&u) == 0,
 	    "uplink: a lease, its address, route and two name servers");
 	u.dns[2] = 6;
@@ -779,10 +780,12 @@ test_net_uplink(void)
 	tally_check(bus_msg_validate_net_uplink(&u) == -1,
 	    "uplink: more name servers than it holds, refused");
 	u.ndns = 2;
-	u.pad = 1;
+	u.kind = 0;
 	tally_check(bus_msg_validate_net_uplink(&u) == -1,
-	    "uplink: its pad not 0, refused");
-	u.pad = 0;
+	    "uplink: a lease neither wired nor Wi-Fi, refused");
+	u.kind = BUS_NET_UPLINK_WIFI;
+	tally_check(bus_msg_validate_net_uplink(&u) == 0,
+	    "uplink: a lease on Wi-Fi");
 	u.addr = 0;
 	tally_check(bus_msg_validate_net_uplink(&u) == -1,
 	    "uplink: a lease with no address, refused");
@@ -1999,7 +2002,7 @@ test_buf_bounds(void)
 int
 main(void)
 {
-	tally_plan(344);
+	tally_plan(345);
 	fprintf(stderr, "--- test_bus_msg ---\n");
 
 	test_payload_len_known();

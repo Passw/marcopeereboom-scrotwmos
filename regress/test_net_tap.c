@@ -1311,6 +1311,7 @@ test_agent_wifi(void)
 	r.type = BUS_MSG_NET_UPLINK;
 	r.u.uplink.state = BUS_NET_UPLINK_LEASE;
 	r.u.uplink.addr = htonl(0xc0a80154);
+	r.u.uplink.kind = BUS_NET_UPLINK_WIFI;
 	tally_check(net_agent_rec(&a, &r, sizeof(r), &out) == 1 &&
 	    out.hdr.type == BUS_MSG_NET_UPLINK &&
 	    out.u.net_uplink.state == BUS_NET_UPLINK_LEASE &&
@@ -1323,6 +1324,7 @@ test_agent_wifi(void)
 	    "uplink: a state the bus refuses: none sent, said");
 	r.u.uplink.state = BUS_NET_UPLINK_NONE;
 	r.u.uplink.addr = 0;
+	r.u.uplink.kind = 0;
 	a.peer_minor = BUS_MINOR_NET_UPLINK - 1;
 	tally_check(net_agent_rec(&a, &r, sizeof(r), &out) == 0,
 	    "uplink: a compositor below minor 10: none sent");

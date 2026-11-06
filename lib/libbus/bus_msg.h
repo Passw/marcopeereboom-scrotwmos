@@ -772,12 +772,15 @@ struct bus_net_wifi_link {
 
 /*
  * BUS_MSG_NET_UPLINK — the uplink's lease: none, every other field 0; or
- * held, for F5: its address and mask, its router (0: no default route)
- * and its name servers, ndns of them, the rest 0; network order.
+ * held, for F5: its kind (BUS_NET_UPLINK_WIRED or _WIFI), its address
+ * and mask, its router (0: no default route) and its name servers, ndns
+ * of them, the rest 0; network order.
  */
 #define BUS_NET_UPLINK_NONE	1
 #define BUS_NET_UPLINK_LEASE	2
 #define BUS_NET_UPLINK_DNS	3
+#define BUS_NET_UPLINK_WIRED	1
+#define BUS_NET_UPLINK_WIFI	2
 struct bus_net_uplink {
 	uint64_t	state;
 	uint32_t	addr;
@@ -785,7 +788,7 @@ struct bus_net_uplink {
 	uint32_t	router;
 	uint32_t	ndns;
 	uint32_t	dns[BUS_NET_UPLINK_DNS];
-	uint32_t	pad;
+	uint32_t	kind;
 };
 
 /*
