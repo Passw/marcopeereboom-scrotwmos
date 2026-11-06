@@ -19,7 +19,8 @@
 # walks it (session_launcher_tree_root: up from its binary to the
 # directory holding scripts/kernel-verify.sh).  The glibc compositor and
 # scrotwmctl, the static agent, the static swmtool, swm-vmm, and the
-# signed guest blob with its index and the tree key.  make release makes
+# signed guest blob with its index and the tree key, and the guest's
+# native-context Mesa and its manifest (each by its index line).  make release makes
 # the release's; the install suites make their own.
 #
 # usage: sh scripts/appliance/mk-byol-tree.sh <dir>
@@ -36,9 +37,14 @@ OUT=$1
 _guest=$(awk '$1 == "guest-std" { print $4; exit }' "$BUILD/kernel/index" \
     2>/dev/null) || :
 [ -n "$_guest" ] || die "no guest-std in $BUILD/kernel/index (make kernel)"
+_nctx=$(awk '$1 == "nctx-mesa" { print $4; exit }' "$BUILD/kernel/index")
+_nman=$(awk '$1 == "nctx-mesa-manifest" { print $4; exit }' \
+    "$BUILD/kernel/index")
+[ -n "$_nctx" ] && [ -n "$_nman" ] ||
+    die "no nctx-mesa in $BUILD/kernel/index (make nctx-mesa)"
 for _f in bin/swm-wl/swm-wl bin/scrotwmctl/scrotwmctl agent/scrotwmd \
     static/swmtool vmm/swm-vmm kernel/index kernel/index.sig "kernel/$_guest" \
-    "kernel/$_guest.sig"; do
+    "kernel/$_guest.sig" "kernel/$_nctx" "kernel/$_nman"; do
 	[ -s "$BUILD/$_f" ] || die "no $BUILD/$_f (make && make vmm &&" \
 	    "make kernel && make swmtool-static)"
 done
@@ -51,7 +57,7 @@ install -D -m 0755 "$BUILD/bin/scrotwmctl/scrotwmctl" \
 install -D -m 0755 "$BUILD/agent/scrotwmd" "$OUT/build/bin/scrotwmd/scrotwmd"
 install -D -m 0755 "$BUILD/static/swmtool" "$OUT/build/static/swmtool"
 install -D -m 0755 "$BUILD/vmm/swm-vmm" "$OUT/build/vmm/swm-vmm"
-for _f in index index.sig "$_guest" "$_guest.sig"; do
+for _f in index index.sig "$_guest" "$_guest.sig" "$_nctx" "$_nman"; do
 	install -D -m 0644 "$BUILD/kernel/$_f" "$OUT/build/kernel/$_f"
 done
 install -D -m 0644 "$REPO/kernel/keys/kernel.pub" "$OUT/kernel/keys/kernel.pub"
