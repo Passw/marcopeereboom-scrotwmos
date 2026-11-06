@@ -2679,7 +2679,8 @@ f5_wifi_line(char *raw, size_t len, int idx)
 	if (n->seen)
 		(void)snprintf(raw, len, "%s %-32s %s%s %d dBm", i == f5_sel ?
 		    ">" : " ", s, n->known ? "[saved] " : "",
-		    n->net.sec & BUS_WIFI_SEC_SAE ? "WPA3" :
+		    n->net.sec & BUS_WIFI_SEC_SAE ?
+		    (n->net.sec & BUS_WIFI_SEC_PSK ? "WPA2/3" : "WPA3") :
 		    n->net.sec & BUS_WIFI_SEC_PSK ? "WPA2" :
 		    n->net.sec & BUS_WIFI_SEC_OPEN ? "open" : "other",
 		    n->net.signal);
