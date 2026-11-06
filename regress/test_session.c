@@ -4171,7 +4171,7 @@ test_vm_files_as_user(void)
 	char			dir[] = "/tmp/vmuser-XXXXXX";
 	char			secret[PATH_MAX], open_[PATH_MAX], errbuf[256];
 	gid_t			groups[64];
-	int			fd, ng;
+	int			fd, ng, sig;
 
 	tests_run++;
 	if (geteuid() != 0)
@@ -4192,6 +4192,10 @@ test_vm_files_as_user(void)
 	if (fd < 0 || write(fd, "y\n", 2) != 2 || close(fd) != 0)
 		FAIL("as user: cannot write the readable file");
 	ng = getgroups(64, groups);
+	/* The monitor's: die with the launcher, never dump. */
+	if (prctl(PR_SET_PDEATHSIG, SIGTERM, 0, 0, 0) != 0 ||
+	    prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0)
+		FAIL("as user: prctl");
 
 	default_config(&cfg);
 	cfg.rootfs = "/";
@@ -4205,6 +4209,11 @@ test_vm_files_as_user(void)
 	    "can read");
 	ASSERT(geteuid() == 0 && getegid() == 0 && getgroups(64, groups) == ng,
 	    "as user: the launcher is root again, its groups given back");
+	ASSERT(prctl(PR_GET_PDEATHSIG, &sig, 0, 0, 0) == 0 && sig == SIGTERM &&
+	    prctl(PR_GET_DUMPABLE, 0, 0, 0, 0) == 0,
+	    "as user: the parent-death signal armed again, still no dump");
+	(void)prctl(PR_SET_PDEATHSIG, 0, 0, 0, 0);
+	(void)prctl(PR_SET_DUMPABLE, 1, 0, 0, 0);
 	cfg.kernel_path = open_;
 	ASSERT(session_vm_files_open(&cfg, errbuf, sizeof(errbuf)) == 0,
 	    "as user: a file the session's user can read opens");

@@ -502,12 +502,18 @@ mount_dst_open(const char *dst, int isdir)
  * each path as it would for the session itself.  A launcher that is
  * not root, or a session with no identity change, opens as it is.
  * OpenSSH's temporarily_use_uid, in the small: root's real uid lets
- * the effective one back.
+ * the effective one back.  The kernel clears the parent-death signal
+ * and resets dumpable on any euid or egid change (commit_creds), so
+ * both are given back too: the monitor arms the one to die with its
+ * launcher and clears the other to keep the master out of a core.
  */
 struct as_session {
 	int	 switched;
 	int	 ngroups;
 	gid_t	*groups;	/* the launcher's own, to give back */
+	int	 pdeath;	/* its parent-death signal, 0 for none */
+	int	 dumpable;
+	pid_t	 ppid;		/* its parent at the switch */
 };
 
 static int
@@ -528,6 +534,10 @@ as_session_begin(const struct session_config *cfg, struct as_session *as)
 	as->ngroups = getgroups(n + 1, as->groups);
 	if (as->ngroups < 0)
 		return (-1);
+	if (prctl(PR_GET_PDEATHSIG, &as->pdeath, 0, 0, 0) != 0 ||
+	    (as->dumpable = prctl(PR_GET_DUMPABLE, 0, 0, 0, 0)) < 0)
+		return (-1);
+	as->ppid = getppid();
 	if (setgroups(0, NULL) != 0)
 		return (-1);
 	as->switched = 1;
@@ -536,15 +546,23 @@ as_session_begin(const struct session_config *cfg, struct as_session *as)
 	return (0);
 }
 
-/* Back to root, or die: a launcher left as the user launches nothing. */
+/*
+ * Back to root, or die: a launcher left as the user launches nothing.
+ * Its parent-death signal armed again, and sent now for a parent gone
+ * while it was unarmed.
+ */
 static void
 as_session_end(struct as_session *as)
 {
 	if (as->switched) {
 		if (seteuid(0) != 0 || setegid(0) != 0 ||
-		    setgroups((size_t)as->ngroups, as->groups) != 0)
+		    setgroups((size_t)as->ngroups, as->groups) != 0 ||
+		    prctl(PR_SET_DUMPABLE, as->dumpable, 0, 0, 0) != 0 ||
+		    prctl(PR_SET_PDEATHSIG, as->pdeath, 0, 0, 0) != 0)
 			err(1, "session: cannot take the launcher's identity back");
 		as->switched = 0;
+		if (as->pdeath != 0 && getppid() != as->ppid)
+			(void)raise(as->pdeath);
 	}
 	free(as->groups);
 	as->groups = NULL;
