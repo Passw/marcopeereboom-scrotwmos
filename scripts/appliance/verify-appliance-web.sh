@@ -26,10 +26,13 @@
 #   MOD+Shift+F12 opens the page in firefox, and the screen is kept for
 #     the eye ($OUTDIR/wikipedia.png).
 # Then the power button, and ~/web.probe is read back off the world's home
-# (read-boot-log.sh).  The keys wait for the lease first (--until the
-# clients' resolver line: the net VM's, which takes the NIC for an A/B
-# world on net_uplink = auto, or the dom0's for the decoy): a NIC metal has (--nic e1000e) takes its lease some
-# seconds after the session starts.  Then the decoy, a nat VM: in its foot,
+# (read-boot-log.sh).  QEMU's display GPU has no native context: the
+# screen VM's band comes up and has the keys, so Esc continues it first,
+# as verify-appliance-usb.sh does.  The keys wait for the lease first
+# (--until the clients' resolver line: the net VM's, which takes the NIC
+# for an A/B world on net_uplink = auto, or the dom0's for the decoy): a
+# NIC metal has (--nic e1000e) takes its lease some seconds after the
+# session starts.  Then the decoy, a nat VM: in its foot,
 # `xbps-fetch` of a page over TLS, and on success a second foot -- a
 # window the dom0 logs after the typed line, one alone before it -- the
 # guest's resolver (its gateway), the dom0's DNAT to the lease's name
@@ -110,6 +113,7 @@ SWM_TEST_PASS="$SWM_WPASS1" timeout 420 "$DRIVER" --img "$IMG" \
     --expect "username: " --send marco \
     --expect "password: " --send-env SWM_TEST_PASS \
     --done "session ab: launched" --nogo "launch failed" --timeout 300 \
+    --until "No screen VM this boot" --key esc \
     --until "net: dns: clients to " \
     --key "meta_l shift f11" --wait 25 \
     --key "meta_l shift f12" --wait 45 --keyshot "$_shot" \
@@ -164,6 +168,7 @@ SWM_TEST_PASS="$SWM_WPASS3" SWM_TEST_FETCH="$_fetch && foot" \
     --expect "username: " --send decoy \
     --expect "password: " --send-env SWM_TEST_PASS \
     --done "session decoy: launched" --nogo "launch failed" --timeout 300 \
+    --until "No screen VM this boot" --key esc \
     --until "monitor: dhcp: nat clients' resolver" \
     --key "meta_l shift ret" --wait 8 --type-env SWM_TEST_FETCH --wait 30 \
     --keyshot "$_dshot" --powerdown > "$_dlog" 2>&1
