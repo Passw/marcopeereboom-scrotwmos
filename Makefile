@@ -761,7 +761,7 @@ $(KOUT)/Image-%-$(KVER).sig: $(KOUT)/Image-%-$(KVER)
 # one (index and signature, a pair no rename replaces at once), holds
 # KOUT's index lock first, until its shell ends (kindex_lock).
 KINDEX = index
-$(KOUT)/.indexed-installer: KINDEX = installer-index
+$(KOUT)/.indexed-installer: private KINDEX = installer-index
 kindex_lock = exec 9> $(KOUT)/.index.lock && flock 9
 define index_line
 	$(kindex_lock) || exit 1; \
