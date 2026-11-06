@@ -35,10 +35,14 @@ hex(int c)
 	return (-1);
 }
 
-/* An SSID as printf_encode wrote it, s to its end e, into n: 0, or -1. */
+/*
+ * An SSID as printf_encode wrote it, s to its end e, into n: 0, or -1.
+ * A name of zeros hides the network as an empty one does: length 0.
+ */
 static int
 ssid_decode(const char *s, const char *e, struct bus_wifi_net *n)
 {
+	size_t	i;
 	int	hi, lo, c;
 
 	n->ssid_len = 0;
@@ -78,6 +82,10 @@ ssid_decode(const char *s, const char *e, struct bus_wifi_net *n)
 			return (-1);
 		n->ssid[n->ssid_len++] = (uint8_t)c;
 	}
+	for (i = 0; i < n->ssid_len && n->ssid[i] == 0; i++)
+		;
+	if (i == n->ssid_len)
+		n->ssid_len = 0;
 	return (0);
 }
 
@@ -162,9 +170,14 @@ net_wifi_scan_parse(const char *text, struct bus_net_wifi_scan *ws)
 			e = s + strlen(s);
 		if (bss_parse(s, e, &n) != 0)
 			continue;
-		/* One an SSID: the strongest, every BSS's security. */
-		for (i = 0; i < ws->n && bus_wifi_ssid_cmp(ws->net[i].ssid,
-		    ws->net[i].ssid_len, n.ssid, n.ssid_len) != 0; i++)
+		/*
+		 * One an SSID: the strongest, every BSS's security.  Hidden
+		 * ones are many networks under one empty name: one a security,
+		 * so a row's security is a network's, not its neighbors'.
+		 */
+		for (i = 0; i < ws->n && (bus_wifi_ssid_cmp(ws->net[i].ssid,
+		    ws->net[i].ssid_len, n.ssid, n.ssid_len) != 0 ||
+		    (n.ssid_len == 0 && ws->net[i].sec != n.sec)); i++)
 			;
 		if (i < ws->n) {
 			ws->net[i].sec |= n.sec;

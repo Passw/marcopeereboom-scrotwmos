@@ -33,6 +33,7 @@ static const char	scan[] =
     "aa:bb:cc:00:00:03\t2437\t-60\t[ESS]\tcaf\\xc3\\xa9 \\\"open\\\"\n"
     "aa:bb:cc:00:00:04\t2462\t-80\t[WPA2-EAP-CCMP][ESS]\twork\n"
     "aa:bb:cc:00:00:05\t2462\t-90\t[WPA2-PSK-CCMP][ESS]\t\n"
+    "aa:bb:cc:00:00:08\t2462\t-95\t[RSN-SAE-CCMP][ESS]\t\\x00\\x00\\x00\\x00\n"
     "aa:bb:cc:00:00:06\t2462\t-30\t[ESS]\t\\q bad\n"
     "junk\n"
     "aa:bb:cc:00:00:07\t2462\t-55\t[WPA2-PSK-CCMP][ESS]\t"
@@ -48,9 +49,10 @@ main(void)
 
 	tally_plan(9);
 	tally_check(net_wifi_scan_parse(scan, &ws) == 0 &&
-	    bus_msg_validate_net_wifi_scan(&ws) == 0 && ws.n == 4,
-	    "scan: four networks, each one an SSID; a bad escape, a long "
-	    "SSID and junk passed by; a record the bus takes");
+	    bus_msg_validate_net_wifi_scan(&ws) == 0 && ws.n == 5,
+	    "scan: five networks, each one an SSID or a hidden security; a "
+	    "bad escape, a long SSID and junk passed by; a record the bus "
+	    "takes");
 	tally_check(ws.net[0].ssid_len == 4 &&
 	    memcmp(ws.net[0].ssid, "home", 4) == 0 &&
 	    ws.net[0].signal == -48 &&
@@ -61,8 +63,11 @@ main(void)
 	    ws.net[1].sec == BUS_WIFI_SEC_OPEN,
 	    "scan: an escaped SSID decoded, open");
 	tally_check(ws.net[2].sec == BUS_WIFI_SEC_OTHER &&
-	    ws.net[3].ssid_len == 0 && ws.net[3].sec == BUS_WIFI_SEC_PSK,
-	    "scan: enterprise is other; a hidden network kept, last");
+	    ws.net[3].ssid_len == 0 && ws.net[3].sec == BUS_WIFI_SEC_PSK &&
+	    ws.net[4].ssid_len == 0 && ws.net[4].sec == BUS_WIFI_SEC_SAE &&
+	    ws.net[4].signal == -95,
+	    "scan: enterprise is other; two hidden networks kept, last, one "
+	    "named with zeros, each its own security");
 	tally_check(net_wifi_scan_parse("bssid / frequency / signal level / "
 	    "flags / ssid", &ws) == 0 && ws.n == 0 &&
 	    net_wifi_scan_parse("FAIL\n", &ws) == -1,

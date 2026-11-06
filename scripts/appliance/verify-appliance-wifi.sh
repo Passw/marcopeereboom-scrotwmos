@@ -31,9 +31,10 @@
 #     never ended; F5's screen is kept
 #     ($OUTDIR/f5-scan.ppm): the caller reads the network's row off it,
 #     as no log names a network.
-#   join: F5, to WIFI_ROW, Enter, the passphrase typed from the file
-#     WIFI_PASS (never argv, the environment or a log), Enter; then the
-#     net VM's lease on the card.
+#   join: F5, to WIFI_ROW, Enter, on a hidden row the name typed from the
+#     file WIFI_NAME, Enter, the passphrase typed from the file WIFI_PASS
+#     (never argv, the environment or a log), Enter; then the net VM's
+#     lease on the card.
 #   stick: the install media booted with the card and no wired NIC; the
 #     wizard's Wi-Fi step: w, the network's number WIFI_NUM (read off
 #     $OUTDIR/stick-list.ppm, or a scan leg's list), the passphrase from
@@ -57,6 +58,8 @@
 #        WIFI_NUM    stick: the network's number in the wizard's list
 #        WIFI_PASS   join, stick: the file whose first line is the
 #                    passphrase
+#        WIFI_NAME   join, a hidden row: the file whose first line is
+#                    the network's name
 set -u
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
@@ -119,6 +122,8 @@ join)
 	-0) die "join: WIFI_ROW from the end starts at -1" ;;
 	esac
 	[ -r "${WIFI_PASS:-}" ] || die "join: WIFI_PASS is no readable file"
+	[ -z "${WIFI_NAME:-}" ] || [ -r "$WIFI_NAME" ] ||
+	    die "join: WIFI_NAME is no readable file"
 	;;
 stick)
 	case ${WIFI_NUM:-} in
@@ -239,9 +244,13 @@ join)
 		set -- "$@" --key "$_k"
 		_i=$((_i + 1))
 	done
+	# A hidden row asks the network's name before its passphrase.
+	set -- "$@" --key ret --wait 1
+	[ -z "${WIFI_NAME:-}" ] ||
+	    set -- "$@" --type-file "$WIFI_NAME" --wait 1
 	# --until, not --until-next: the lease can come while the passphrase
 	# step still drains the console, before a next step's start.
-	set -- "$@" --key ret --wait 1 --type-file "$WIFI_PASS" \
+	set -- "$@" --type-file "$WIFI_PASS" \
 	    --until "trunk: the uplink holds a lease" \
 	    --keyshot "$OUTDIR/f5-joined.ppm"
 	;;
