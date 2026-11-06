@@ -3163,6 +3163,7 @@ static int		f9d_n, f9d_more, f9_top;
 static char		f9g[F9_GPU_LINES][F9_GPU_COLS];
 static int		f9g_n;
 static int		f9_note_n;	/* the ME's note's lines, as last drawn */
+static int		f9_gpu_n(void);
 
 /* The devices' rows: the body's from F9_DEV0 down, 0 when it ends above. */
 static int
@@ -3178,7 +3179,7 @@ f9_rows(void)
 static int
 f9_len(void)
 {
-	return (f9g_n + f9_note_n + 1 + 1 + f9d_n + (f9d_more > 0));
+	return (f9_gpu_n() + f9_note_n + 1 + 1 + f9d_n + (f9d_more > 0));
 }
 
 /* A path set in words: "native context, gfx VM (Venus)", "no path". */
@@ -3629,25 +3630,27 @@ f9_class(unsigned int cls)
 
 /*
  * Line k of s wrapped at w columns, at spaces (a word longer than w is
- * cut), indented two; "" past its last line.
+ * cut), the first indented two, the rest hang; "" past its last line.
  */
 static void
-f9_wrap(const char *s, int w, int k, char *raw, size_t len)
+f9_wrap(const char *s, int w, int hang, int k, char *raw, size_t len)
 {
 	const char	*p = s, *e, *brk;
-	int		 n;
+	int		 n, in = 2;
 
 	raw[0] = '\0';
-	if (w < 8)
-		w = 8;
-	for (n = 0; *p != '\0'; n++) {
-		for (e = p, brk = NULL; *e != '\0' && e - p < w; e++)
+	if (w < 8 + hang)
+		w = 8 + hang;
+	for (n = 0; *p != '\0'; n++, in = hang) {
+		for (e = p, brk = NULL; *e != '\0' && in + (e - p) < w + 2;
+		    e++)
 			if (*e == ' ')
 				brk = e;
 		if (*e == '\0' || *e == ' ' || brk == NULL)
 			brk = e;
 		if (n == k) {
-			(void)snprintf(raw, len, "  %.*s", (int)(brk - p), p);
+			(void)snprintf(raw, len, "%*s%.*s", in, "",
+			    (int)(brk - p), p);
 			return;
 		}
 		for (p = brk; *p == ' '; p++)
@@ -3687,16 +3690,45 @@ f9_note(char *note, size_t len)
 
 /* The lines s takes wrapped at w, as f9_wrap wraps it. */
 static int
-f9_wrap_n(const char *s, int w)
+f9_wrap_n(const char *s, int w, int hang)
 {
 	char	raw[256];
 	int	n;
 
 	for (n = 0; n < 8; n++) {
-		f9_wrap(s, w, n, raw, sizeof(raw));
+		f9_wrap(s, w, hang, n, raw, sizeof(raw));
 		if (raw[0] == '\0')
 			break;
 	}
+	return (n);
+}
+
+/*
+ * GPU part line i wrapped at the body's width, its later lines under
+ * the text past its label: their count, and line k of them into raw
+ * (raw NULL: the count alone).
+ */
+static int
+f9_gpu_wrap(int i, int k, char *raw, size_t len)
+{
+	if (f9g[i][0] == '\0') {
+		if (raw != NULL)
+			raw[0] = '\0';
+		return (1);
+	}
+	if (raw != NULL)
+		f9_wrap(f9g[i] + 2, panel_width - 2, 11, k, raw, len);
+	return (f9_wrap_n(f9g[i] + 2, panel_width - 2, 11));
+}
+
+/* The GPU part's lines on the screen, wrapped. */
+static int
+f9_gpu_n(void)
+{
+	int	i, n = 0;
+
+	for (i = 0; i < f9g_n; i++)
+		n += f9_gpu_wrap(i, 0, NULL, 0);
 	return (n);
 }
 
@@ -3710,10 +3742,10 @@ f9_line(char *raw, size_t len, int idx)
 	const struct f9_dev	*p;
 	char			 note[256];
 	char			 g[16];
-	int			 i, k;
+	int			 i, k, n;
 
 	f9_note(note, sizeof(note));
-	if ((k = f9_wrap_n(note, panel_width - 2)) != f9_note_n)
+	if ((k = f9_wrap_n(note, panel_width - 2, 2)) != f9_note_n)
 		warnx("panel 9: note %d lines", k);
 	f9_note_n = k;
 	if (idx == 0)
@@ -3763,14 +3795,16 @@ f9_line(char *raw, size_t len, int idx)
 		(void)snprintf(raw, len, "%s", f9_appr);
 	else if (idx >= F9_DEV0 && idx - F9_DEV0 < f9_rows()) {
 		i = f9_top + idx - F9_DEV0;
-		if (i < f9g_n) {
-			(void)snprintf(raw, len, "%s", f9g[i]);
-			return;
+		for (k = 0; k < f9g_n; k++) {
+			if (i < (n = f9_gpu_wrap(k, 0, NULL, 0))) {
+				(void)f9_gpu_wrap(k, i, raw, len);
+				return;
+			}
+			i -= n;
 		}
-		i -= f9g_n;
 		/* The ME's note, last before the devices, a line under it. */
 		if (i < f9_note_n) {
-			f9_wrap(note, panel_width - 2, i, raw, len);
+			f9_wrap(note, panel_width - 2, 2, i, raw, len);
 			return;
 		}
 		i -= f9_note_n;
