@@ -123,8 +123,8 @@ $(STUB_EFI) $(SWMINSTALL_EFI) &: FORCE
 stub: $(STUB_EFI) $(SWMINSTALL_EFI)
 
 # The TEST key's signer (regress/mkkeys.c): a release and media signed
-# with RELEASE_KEY=test.
-$(MKKEYS_BIN): $(LIBKEYS_A) $(LIBCOMPAT_A) FORCE
+# with RELEASE_KEY=test.  It links libsession (beneath.c and the rest).
+$(MKKEYS_BIN): $(LIBSESSION_A) $(LIBKEYS_A) $(LIBCOMPAT_A) FORCE
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) $@
 
 clean:
