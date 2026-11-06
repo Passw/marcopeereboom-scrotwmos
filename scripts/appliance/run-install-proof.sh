@@ -360,6 +360,10 @@ if [ "$BASE" = byol ]; then
 	    /usr/lib/scrotwmos/build/static/swmtool ] &&
 	    "$1/usr/lib/scrotwmos/build/static/swmtool" help > /dev/null' \
 	    sh "$R"
+	check "wheel is root's by sudo" sudo -n grep -qx \
+	    "%wheel ALL=(ALL:ALL) ALL" "$R/etc/sudoers.d/wheel"
+	check "the power button: acpid on" test -L \
+	    "$R/etc/runit/runsvdir/default/acpid"
 	check "a login on tty1" test -L \
 	    "$R/etc/runit/runsvdir/default/agetty-tty1"
 	check "no login on tty2, swm-wl's" test ! -L \

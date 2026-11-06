@@ -40,9 +40,9 @@
  *	foot's font, the scrotwmos tree (tree: the release's byol, laid
  *	out as the launcher walks it), the compositor's config directory
  *	(its config is the plan's: appliance_byol_conf) and runit service
- *	for user on VT 2, dhcpcd and openntpd enabled, VT 2's getty not,
- *	and with serial (the answer's serial_console) a getty on that port
- *	at its speed.
+ *	for user on VT 2, dhcpcd, openntpd and acpid enabled, VT 2's getty
+ *	not, wheel root's by sudoers.d/wheel, and with serial (the
+ *	answer's serial_console) a getty on that port at its speed.
  *
  *   swmtool fill home <uid> <mnt>
  *	A world home: /etc/skel copied in, all of it uid's, the top 0700.
@@ -88,11 +88,13 @@ static const char *const	rescue_base[] = { "base-container",
  * byol's: Void with its kernel and GRUB (linux7.2 by name, linux-base for
  * dracut), and the glibc compositor's runtime -- wlroots0.20 brings its
  * libraries, fontconfig and xkeyboard-config its font and keymap lookups;
- * openntpd its clock (no dom0 or net VM keeps it).
+ * openntpd its clock (no dom0 or net VM keeps it); acpid the power
+ * button, sudo root for wheel.
  */
 static const char *const	byol_base[] = {
 	"base-system", "linux7.2", "linux-base", "grub-x86_64-efi",
-	"wlroots0.20", "fontconfig", "xkeyboard-config", "openntpd", NULL
+	"wlroots0.20", "fontconfig", "xkeyboard-config", "openntpd", "acpid",
+	"sudo", NULL
 };
 
 static int	copy_tree(const char *, const char *, uid_t);
@@ -745,6 +747,9 @@ static const char	byol_run[] =
     "    'exec stdbuf -oL -eL /usr/local/bin/swm-wl -f "
     "/etc/scrotwmos/swm-wl.conf > /var/log/swm-wl.log 2>&1'\n";
 
+/* byol's sudoers.d/wheel: the login user is in wheel. */
+static const char	byol_sudoers[] = "%wheel ALL=(ALL:ALL) ALL\n";
+
 /* What byol's PATH runs from the tree: <name> -> tree/<rel>. */
 static const char *const	byol_links[][2] = {
 	{ "swm-wl", "build/bin/swm-wl/swm-wl" },
@@ -856,10 +861,23 @@ fill_byol_files(int rootfd, const char *mnt, const char *user,
 	(void)close(d);
 	if (rc != 0)
 		goto out;
+	/* wheel is root's by sudo: Void's /etc/sudoers ships it off. */
+	rc = -1;
+	if (dirs_in(rootfd, "etc/sudoers.d") != 0 ||
+	    (d = dir_in(rootfd, "etc/sudoers.d")) < 0) {
+		warn("etc/sudoers.d in the image");
+		goto out;
+	}
+	rc = fill_file_at(d, "wheel", byol_sudoers, strlen(byol_sudoers),
+	    0440);
+	(void)close(d);
+	if (rc != 0)
+		goto out;
 	/*
 	 * The services: the compositor, dhcpcd (byol is on the host's DHCP;
-	 * base-system carries it and its service) and openntpd (its package,
-	 * in byol_base).  VT 2 is the
+	 * base-system carries it and its service), openntpd and acpid (their
+	 * packages, in byol_base; acpid's handler powers off on the power
+	 * button).  VT 2 is the
 	 * compositor's: its getty goes, the others stay, for the users.  Its
 	 * down file keeps it gone: runit-void's post-install links
 	 * agetty-tty1..4 again at every reconfigure, but for one that has it.
@@ -871,6 +889,8 @@ fill_byol_files(int rootfd, const char *mnt, const char *user,
 	    "etc/runit/runsvdir/default", "dhcpcd", "/etc/sv/dhcpcd") != 0 ||
 	    link_in(rootfd, "etc/runit/runsvdir/default", "openntpd",
 	    "/etc/sv/openntpd") != 0 ||
+	    link_in(rootfd, "etc/runit/runsvdir/default", "acpid",
+	    "/etc/sv/acpid") != 0 ||
 	    (serial != NULL && byol_getty(rootfd, serial) != 0))
 		goto out;
 	if (dirs_in(rootfd, "etc/sv/agetty-tty2") != 0 ||

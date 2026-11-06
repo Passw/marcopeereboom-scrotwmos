@@ -9763,6 +9763,18 @@ main(int argc, char **argv)
 		l = readlink(p, q, sizeof(q) - 1);
 		q[l > 0 ? l : 0] = '\0';
 		ok = ok && strcmp(q, "/etc/sv/openntpd") == 0;
+		/* The power button: acpid on. */
+		at("fb/etc/runit/runsvdir/default/acpid", p, sizeof(p));
+		l = readlink(p, q, sizeof(q) - 1);
+		q[l > 0 ? l : 0] = '\0';
+		ok = ok && strcmp(q, "/etc/sv/acpid") == 0;
+		/* wheel is root's. */
+		at("fb/etc/sudoers.d/wheel", p, sizeof(p));
+		got = ok ? slurp(p, &glen) : NULL;
+		ok = got != NULL && glen == 25 && memcmp(got,
+		    "%wheel ALL=(ALL:ALL) ALL\n", 25) == 0 &&
+		    stat(p, &sb) == 0 && (sb.st_mode & 07777) == 0440;
+		free(got);
 		ok = ok &&
 		    is("fb/etc/runit/runsvdir/default/swm-wl", S_IFLNK) &&
 		    is("fb/etc/runit/runsvdir/default/agetty-tty1", S_IFLNK) &&

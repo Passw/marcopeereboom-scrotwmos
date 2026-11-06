@@ -545,7 +545,9 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	/*
 	 * Identity.  byol is a normal OS with a login account: the kvm group
 	 * and the login user, its shell bash as a session's
-	 * (SESSION_DEFAULT_SHELL), its crypt(3) hash set.
+	 * (SESSION_DEFAULT_SHELL), its crypt(3) hash set.  wheel is root's,
+	 * by the fill's sudoers.d/wheel.  Not video: card* stays root's,
+	 * behind the seat; a card with no render node draws with pixman.
 	 */
 	step_cmd(p, "create the kvm group", NULL,
 	    "chroot", target, "groupadd", "-f", "kvm", (char *)NULL);
