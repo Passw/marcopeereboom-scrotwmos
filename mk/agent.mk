@@ -45,10 +45,12 @@
 #
 
 AGENT_MK := $(lastword $(MAKEFILE_LIST))
-.DEFAULT_GOAL := all
 TOP := $(abspath $(dir $(AGENT_MK))..)
 BUILDDIR ?= $(TOP)/build
 include $(TOP)/mk/cc.mk
+# After mk/cc.mk, which clears the default goal: set before it, the goal
+# was the first rule after, $(TOOLS_OK), and no library was built.
+.DEFAULT_GOAL := all
 PINS = $(TOP)/bin/swm-wl/upstream
 OUT = $(BUILDDIR)/dom0
 # The tarballs, each named by its digest: every tree's and every
