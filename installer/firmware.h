@@ -67,6 +67,13 @@ int		 firmware_names(const struct fwmap *map, const char *sys,
 
 /* The Void package that ships name (a name under /usr/lib/firmware). */
 const char	*firmware_pkg(const char *name);
+/*
+ * Whether file, a name under /usr/lib/firmware with or without .zst, is
+ * of decl's family: decl an Intel Wi-Fi name as iwlwifi declares it
+ * (iwlwifi-<mac>-<step>-<rf>-<step>-c<core>.ucode), file the same at any
+ * MAC stepping and a core no higher, or the family's .pnvm.  1 or 0.
+ */
+int		 firmware_family(const char *decl, const char *file);
 
 /*
  * This CPU's early microcode, from cpuinfo (/proc/cpuinfo's text): the

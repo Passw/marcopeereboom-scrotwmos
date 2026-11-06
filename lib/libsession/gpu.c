@@ -325,6 +325,7 @@ static const uint16_t	ids_test_e1000e[] = { 0x10d3 };	/* qemu's e1000e */
 #endif
 static const uint16_t	ids_rtl8168[] = { 0x8168 };	/* RTL8111/8168 */
 static const uint16_t	ids_qca9377[] = { 0x0042 };	/* QCA9377, ath10k */
+static const uint16_t	ids_be200[] = { 0x272b };	/* BE200, iwlwifi */
 /*
  * Intel's NPUs, onboard AI accelerators (class 0x12, held as a GPU is):
  * Meteor Lake, Arrow Lake, Lunar Lake, Panther Lake
@@ -451,6 +452,10 @@ const struct gpu_row	gpu_rows[] = {
 	    GPU_ALLOWED, "Qualcomm Atheros QCA9377 Wi-Fi, PCIe (ath10k)",
 	    "echo's: held, gated, given whole, reset by its bridge, given again "
 	    "(check-handoff hostnic); joined (verify-appliance-wifi.sh)", NULL },
+	{ 0x8086, IDS(ids_be200), GPU_NET, GPU_DRV_HELD, GPU_VFIO,
+	    GPU_UNMEASURED, "Intel BE200 Wi-Fi 7, PCIe (iwlwifi)",
+	    "a BE200: alone in its group behind a root port with ACS, FLR and "
+	    "bus reset; its firmware laid down; not given yet", NULL },
 	{ GPU_VENDOR_ANY, ANYID, GPU_NET, GPU_DRV_HELD, GPU_VFIO, GPU_UNMEASURED,
 	    "Any PCI network function", "not measured; the net VM's, its "
 	    "IOMMU group whole (open-questions.html, open-devroute)", NULL },

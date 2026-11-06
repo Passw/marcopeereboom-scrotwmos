@@ -143,6 +143,68 @@ test_pkg(void)
 	    "pkg: each name's Void package, the network one by default");
 }
 
+/*
+ * Intel's Wi-Fi by family: linux 7.3 declares iwlwifi-bz-a0-fm-c0-c107;
+ * the BE200 is the b0 stepping, and Void's linux-firmware-network
+ * (20260810) ships it c101 to c106 and a .pnvm, each zstd'd and a link to
+ * intel/iwlwifi/.  Every one of those is the family's at c107; none of
+ * another family, the old API numbers or a core above the declared one.
+ */
+static void
+test_family(void)
+{
+	static const char		 decl[] =
+	    "iwlwifi-bz-a0-fm-c0-c107.ucode";
+	static const char *const	 in[] = {
+		"iwlwifi-bz-b0-fm-c0-c101.ucode.zst",
+		"iwlwifi-bz-b0-fm-c0-c102.ucode.zst",
+		"iwlwifi-bz-b0-fm-c0-c103.ucode.zst",
+		"iwlwifi-bz-b0-fm-c0-c106.ucode.zst",
+		"iwlwifi-bz-b0-fm-c0.pnvm.zst",
+		"iwlwifi-bz-a0-fm-c0-c107.ucode",
+		"iwlwifi-bz-b0-fm-c0-c106.ucode",
+	};
+	static const char *const	 out[] = {
+		"iwlwifi-bz-b0-fm-c0-c108.ucode.zst",	/* above the core */
+		"iwlwifi-bz-b0-fm-c0-100.ucode.zst",	/* an old API number */
+		"iwlwifi-bz-b0-fm-b0-c102.ucode.zst",	/* another RF step */
+		"iwlwifi-bz-b0-fm4-b0-c102.ucode.zst",	/* another RF */
+		"iwlwifi-gl-b0-fm-c0-c102.ucode.zst",	/* another MAC */
+		"iwlwifi-bz-b0-fm-c0.pnvm.xz",		/* not zstd */
+		"iwlwifi-bz-b0-fm-c0-c102.ucode.zst.zst",
+		"iwlwifi-bz-b0-fm-c0-c.ucode",
+		"iwlwifi-bz-b0-fm-c0-c102.ucodex",
+		"iwlwifi-bz-b0-fm-c0",
+		"iwlwifi-bz-",
+		"rtl_nic/rtl8168h-2.fw",
+	};
+	size_t				 i;
+	int				 ok = 1;
+
+	for (i = 0; i < sizeof(in) / sizeof(in[0]); i++)
+		if (!firmware_family(decl, in[i])) {
+			fprintf(stderr, "    not taken: %s\n", in[i]);
+			ok = 0;
+		}
+	tally_check(ok, "family: the BE200's files are all its declared "
+	    "name's: every core up to it, its .pnvm, zstd'd or not");
+	for (i = 0, ok = 1; i < sizeof(out) / sizeof(out[0]); i++)
+		if (firmware_family(decl, out[i])) {
+			fprintf(stderr, "    taken: %s\n", out[i]);
+			ok = 0;
+		}
+	tally_check(ok, "family: not a core above it, an old API number, "
+	    "another RF or MAC, nor a torn name");
+	tally_check(!firmware_family("rtl_nic/rtl8168h-2.fw",
+	    "rtl_nic/rtl8168h-2.fw") &&
+	    !firmware_family("iwlwifi-bz-a0-fm-c0-c107",
+	    "iwlwifi-bz-a0-fm-c0-c107") &&
+	    !firmware_family("iwlwifi-9000-pu-b0-jf-b0-46.ucode",
+	    "iwlwifi-9000-pu-b0-jf-b0-46.ucode"),
+	    "family: a name not of the core shape is no family: another "
+	    "driver's, a torn one, an older Intel API name");
+}
+
 static void
 test_ucode(void)
 {
@@ -184,9 +246,10 @@ test_ucode(void)
 int
 main(void)
 {
-	tally_plan(9);
+	tally_plan(12);
 	test_names();
 	test_pkg();
+	test_family();
 	test_ucode();
 	return (tally_done());
 }

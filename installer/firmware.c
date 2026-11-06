@@ -40,6 +40,7 @@
 #define FW_KEYS		"/var/db/xbps/keys"
 #define FW_CPUINFO_MAX	(1024 * 1024)
 #define FW_MODALIAS_MAX	4096		/* sysfs's page */
+#define FW_FAMILY_MAX	64		/* an Intel family's files, all told */
 
 /* Whether keys_firmware_rec takes lib/firmware/name. */
 static int
@@ -362,19 +363,97 @@ fw_open(int rootfd, const char *rel)
 	return (openat_beneath(rootfd, rel, O_RDONLY, 0, 0));
 }
 
-/* name in root's firmware as it is, or zstd'd: f filled, 0; -1 not there. */
+/*
+ * Intel's Wi-Fi firmware by family.  iwlwifi declares one name a family,
+ * iwlwifi-<mac>-<step>-<rf>-<step>-c<core>.ucode at its highest core
+ * release and the MAC stepping a0, and asks at load for the card's own
+ * stepping, from that core down to its lowest, then the family's .pnvm.
+ * A name taken as declared lays down none of it (a BE200: b0, c102
+ * to c106 in Void's package).  So a declared name of that shape is its
+ * family: file, with .zst cut, is the family's ucode at any MAC stepping
+ * and a core no higher than the declared one, or its .pnvm.  1 when it
+ * is, else 0.
+ */
+int
+firmware_family(const char *decl, const char *file)
+{
+	const char	*dc = NULL, *fc, *dr, *fr, *p;
+	char		*end;
+	size_t		 pre, fl = strlen(file);
+	unsigned long	 dmax, fcore;
+
+	/* iwlwifi-<mac>-: decl's and file's alike, up to the MAC stepping. */
+	if (strncmp(decl, "iwlwifi-", 8) != 0 ||
+	    (dr = strchr(decl + 8, '-')) == NULL)
+		return (0);
+	pre = (size_t)(dr + 1 - decl);
+	if (strncmp(file, decl, pre) != 0 || fl < pre + 2)
+		return (0);
+	/*
+	 * The stepping, two characters, then the rest up to the last -c,
+	 * the core's: the RF stepping before it may be c0 too.
+	 */
+	dr += 3;
+	fr = file + pre + 2;
+	for (p = dr; (p = strstr(p, "-c")) != NULL; p++)
+		dc = p;
+	if (dc == NULL)
+		return (0);
+	dmax = strtoul(dc + 2, &end, 10);
+	if (end == dc + 2 || strcmp(end, ".ucode") != 0)
+		return (0);
+	if (fl >= 4 && strcmp(file + fl - 4, ".zst") == 0)
+		fl -= 4;
+	/* <rest>.pnvm */
+	if ((size_t)(fl - (size_t)(fr - file)) == (size_t)(dc - dr) + 5 &&
+	    strncmp(fr, dr, (size_t)(dc - dr)) == 0 &&
+	    strncmp(fr + (dc - dr), ".pnvm", 5) == 0)
+		return (1);
+	/* <rest>-c<core>.ucode, core <= dmax */
+	if (strncmp(fr, dr, (size_t)(dc - dr)) != 0)
+		return (0);
+	fc = fr + (dc - dr);
+	if (strncmp(fc, "-c", 2) != 0)
+		return (0);
+	fcore = strtoul(fc + 2, &end, 10);
+	return (end != fc + 2 && (size_t)(end - file) + 6 == fl &&
+	    strncmp(end, ".ucode", 6) == 0 && fcore <= dmax);
+}
+
+/*
+ * name in root's firmware as it is, or zstd'd: f filled, 0; -1 not there.
+ * One link is followed, a relative one, the open of its target still
+ * beneath the root and through no further link: linux-firmware names a
+ * file by several, and Void ships Intel's Wi-Fi as links at the top to
+ * intel/iwlwifi/ (the name the driver asks is the link's).  f->path is
+ * the target, which fw_read opens; f->rec keeps the name.
+ */
 static int
 fw_find(int rootfd, const char *name, const char *rec, struct fw_file *f)
 {
 	static const char *const	 sfx[] = { "", ".zst" };
 	struct stat			 st;
+	char				 lnk[PATH_MAX], *slash;
+	ssize_t				 r;
 	size_t				 i;
 	int				 fd, ok;
 
 	for (i = 0; i < sizeof(sfx) / sizeof(sfx[0]); i++) {
 		if (snprintf(f->path, sizeof(f->path), FW_SRC "%s%s", name,
-		    sfx[i]) >= (int)sizeof(f->path) ||
-		    (fd = fw_open(rootfd, f->path)) < 0)
+		    sfx[i]) >= (int)sizeof(f->path))
+			continue;
+		fd = fw_open(rootfd, f->path);
+		if (fd < 0 && errno == ELOOP) {
+			r = readlinkat(rootfd, f->path, lnk, sizeof(lnk) - 1);
+			slash = strrchr(f->path, '/');
+			if (r > 0 && slash != NULL && (lnk[r] = '\0',
+			    lnk[0] != '/') && (size_t)(slash + 1 - f->path) +
+			    (size_t)r < sizeof(f->path)) {
+				memcpy(slash + 1, lnk, (size_t)r + 1);
+				fd = fw_open(rootfd, f->path);
+			}
+		}
+		if (fd < 0)
 			continue;
 		ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
 		(void)close(fd);
@@ -387,6 +466,44 @@ fw_find(int rootfd, const char *name, const char *rec, struct fw_file *f)
 		return (0);
 	}
 	return (-1);
+}
+
+/*
+ * The family of decl (firmware_family) at the top of root's firmware,
+ * each file found as fw_find finds a name, into files from *nf on, below
+ * max.
+ */
+static void
+fw_family_find(int rootfd, const char *decl, struct fw_file *files,
+    size_t *nf, size_t max)
+{
+	char		 base[NAME_MAX + 1], rec[KEYS_FIRMWARE_NAME_MAX + 1];
+	struct dirent	*de;
+	DIR		*d;
+	size_t		 l;
+	int		 fd;
+
+	if ((fd = openat_beneath(rootfd, FW_SRC, O_RDONLY | O_DIRECTORY, 0,
+	    0)) < 0)
+		return;
+	if ((d = fdopendir(fd)) == NULL) {
+		(void)close(fd);
+		return;
+	}
+	while (*nf < max && (de = readdir(d)) != NULL) {
+		if (!firmware_family(decl, de->d_name) ||
+		    (l = strlen(de->d_name)) >= sizeof(base))
+			continue;
+		memcpy(base, de->d_name, l + 1);
+		if (l > 4 && strcmp(base + l - 4, ".zst") == 0)
+			base[l - 4] = '\0';
+		if (snprintf(rec, sizeof(rec), KEYS_FIRMWARE_DIR "%s", base) >=
+		    (int)sizeof(rec) || !name_ok(base))
+			continue;
+		if (fw_find(rootfd, base, rec, &files[*nf]) == 0)
+			(*nf)++;
+	}
+	(void)closedir(d);
 }
 
 /*
@@ -567,18 +684,28 @@ firmware_collect(const char *repo, uint8_t **out, size_t *len)
 		goto done;
 	}
 
-	if ((files = calloc((size_t)n + 1, sizeof(*files))) == NULL) {
+	if ((files = calloc((size_t)n + FW_FAMILY_MAX + 1,
+	    sizeof(*files))) == NULL) {
 		rc = -1;
 		goto done;
 	}
 	/*
 	 * A driver names every firmware it may ask for, often more than a
 	 * package ships (older versions): those are counted, not each said.
+	 * An Intel Wi-Fi name is its family (firmware_family): every file of
+	 * it at the top of the package's firmware, FW_FAMILY_MAX at most in
+	 * all.
 	 */
 	for (j = 0; j < n; j++) {
 		(void)snprintf(rec, sizeof(rec), KEYS_FIRMWARE_DIR "%s",
 		    names[j]);
-		if (fw_find(rootfd, names[j], rec, &files[nf]) == 0)
+		if (firmware_family(names[j], names[j])) {
+			k = nf;
+			fw_family_find(rootfd, names[j], files, &nf,
+			    (size_t)n + FW_FAMILY_MAX);
+			if (nf == k)
+				gone++;
+		} else if (fw_find(rootfd, names[j], rec, &files[nf]) == 0)
 			nf++;
 		else
 			gone++;
@@ -594,6 +721,11 @@ firmware_collect(const char *repo, uint8_t **out, size_t *len)
 			warnx("firmware: no microcode %s in %s", ufile, upkg);
 	}
 	qsort(files, nf, sizeof(files[0]), fw_cmp);
+	/* A family's file may be a declared name too, or both x and x.zst. */
+	for (i = k = 0; i < nf; i++)
+		if (k == 0 || strcmp(files[i].rec, files[k - 1].rec) != 0)
+			files[k++] = files[i];
+	nf = k;
 	for (i = 0, cap = KEYS_FIRMWARE_MAGIC_LEN; i < nf; i++)
 		cap += 2 + strlen(files[i].rec) + 4 + (size_t)files[i].size;
 	if (cap > KEYS_FIRMWARE_MAX) {
