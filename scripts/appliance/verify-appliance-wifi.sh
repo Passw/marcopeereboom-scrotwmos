@@ -281,9 +281,9 @@ beside)
 	    --keyshot "$OUTDIR/f5-cable-out.ppm" \
 	    --cable-in --until-next "net: uplink: wired (" \
 	    --until-next "net: dhcp: e" --wait 2 \
-	    --key w --until-next "net: wifi: the radio off" --wait 2 \
+	    --key w --until "net: wifi: the radio off" --wait 2 \
 	    --keyshot "$OUTDIR/f5-wifi-off.ppm" \
-	    --key w --until-next "net: wifi: the radio on" \
+	    --key w --until "net: wifi: the radio on" \
 	    --until-next "net: wifi: the supplicant started" --wait 2
 	;;
 esac
