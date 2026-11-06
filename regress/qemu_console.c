@@ -632,16 +632,22 @@ settle_step(const char *qmpsock, int fd)
 }
 
 /*
- * The chord that types c: [a-z0-9] are their own qcode, and a space, '.',
- * '-', '/', ';', ':', '_' and '&' theirs -- enough for a command line
- * and a URL.  NULL for any other.
+ * The chord that types c, in k: [a-z0-9] are their own qcode, [A-Z]
+ * shift and theirs, and a space, '.', '-', '/', ';', ':', '_' and '&'
+ * theirs -- enough for a command line, a URL, and a network's name and
+ * passphrase.  NULL for any other.
  */
+#define TYPE_KEY_LEN	sizeof("shift a")
 static const char *
-type_qcode(char c, char k[2])
+type_qcode(char c, char k[TYPE_KEY_LEN])
 {
 	if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
 		k[0] = c;
 		k[1] = '\0';
+		return (k);
+	}
+	if (c >= 'A' && c <= 'Z') {
+		(void)snprintf(k, TYPE_KEY_LEN, "shift %c", c - 'A' + 'a');
 		return (k);
 	}
 	switch (c) {
@@ -682,11 +688,14 @@ type_file_read(const char *path, char *buf, size_t len)
 static int
 typeable(const char *v)
 {
-	char	k[2];
+	char	k[TYPE_KEY_LEN];
 
 	for (; *v != '\0'; v++)
-		if (type_qcode(*v, k) == NULL)
+		if (type_qcode(*v, k) == NULL) {
+			explicit_bzero(k, sizeof(k));
 			return (0);
+		}
+	explicit_bzero(k, sizeof(k));
 	return (1);
 }
 
@@ -703,7 +712,7 @@ check_type_env(const char *var)
 	if ((v = getenv(var)) == NULL)
 		errx(2, "%s not set", var);
 	if (!typeable(v))
-		errx(2, "--type-env %s: [a-z0-9] and \" .-/;:_&\" only", var);
+		errx(2, "--type-env %s: [a-zA-Z0-9] and \" .-/;:_&\" only", var);
 }
 
 /* What --type-file PATH will type, as check_type_env checks a variable. */
@@ -716,7 +725,7 @@ check_type_file(const char *path)
 	ok = type_file_read(path, buf, sizeof(buf)) == 0 && typeable(buf);
 	explicit_bzero(buf, sizeof(buf));
 	if (!ok)
-		errx(2, "--type-file %s: unread, or not [a-z0-9] and "
+		errx(2, "--type-file %s: unread, or not [a-zA-Z0-9] and "
 		    "\" .-/;:_&\" only", path);
 }
 
@@ -801,7 +810,7 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd,
     int *failed)
 {
 	const char	*v, *c, *q;
-	char		 k[2], cmd[PATH_MAX + 128];
+	char		 k[TYPE_KEY_LEN], cmd[PATH_MAX + 128];
 	char		 secret[256];
 	size_t		 from;
 	int		 i;
@@ -869,6 +878,7 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd,
 				    "%s failed\n", s->arg);
 		}
 		explicit_bzero(secret, sizeof(secret));
+		explicit_bzero(k, sizeof(k));
 		if (qmp_sendkey(qmpsock, "ret") != 0)
 			fprintf(stderr, "qemu_console: send-key ret failed\n");
 		/* In the log, so a caller can order what follows by it. */
