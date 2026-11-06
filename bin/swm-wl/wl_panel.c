@@ -2574,8 +2574,8 @@ f5_line(char *raw, size_t len, int idx)
 	case 3:
 		switch (f5.dom0) {
 		case HELPER_NET_DOM0_HOST:
-			(void)snprintf(raw, len, "  dom0      a dev run: the "
-			    "host's network");
+			(void)snprintf(raw, len, "  dom0      %s: the host's "
+			    "network", privsep_run());
 			break;
 		case HELPER_NET_DOM0_NONE:
 			(void)snprintf(raw, len, "  dom0      no address of its "

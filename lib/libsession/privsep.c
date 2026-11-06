@@ -213,6 +213,12 @@ static struct timespec		screen_notbefore;
 int				privsep_allow_hotplug;
 int				privsep_byol;
 
+const char *
+privsep_run(void)
+{
+	return (privsep_byol ? "byol" : "a dev run");
+}
+
 
 /*
  * Compositor identity — saved before fork, used by the monitor
@@ -6720,8 +6726,8 @@ monitor_time_boot(void)
 				warn("time: CAP_SYS_TIME held: capset");
 		}
 		net_time_judged(&monitor_time, 0, monitor_boot_ns());
-		warnx("time: a dev run: records judged and logged, none "
-		    "applied");
+		warnx("time: %s: records judged and logged, none applied",
+		    privsep_run());
 		return;
 	}
 	if ((monitor_time_dir = open(SESSION_SWMDATA_ROOT, O_RDONLY |
@@ -6800,12 +6806,12 @@ monitor_time_rec(const struct mon_sync_rec *r)
 	}
 	if (r->tag == NET_TIME_OFFSET && monitor_time.taken != d &&
 	    !monitor_time_init)
-		warnx("time: offset of %lld ns taken as %lld, its budget; a dev "
-		    "run applies none", (long long)d,
-		    (long long)monitor_time.taken);
+		warnx("time: offset of %lld ns taken as %lld, its budget; %s "
+		    "applies none", (long long)d,
+		    (long long)monitor_time.taken, privsep_run());
 	else if (!monitor_time_init)
-		warnx("time: %s of %lld ns taken; a dev run applies none",
-		    what, (long long)d);
+		warnx("time: %s of %lld ns taken; %s applies none",
+		    what, (long long)d, privsep_run());
 	else if (rc == -1)
 		warn("time: %s of %lld ns", what, (long long)d);
 	else if (r->tag == NET_TIME_STEP)
@@ -7390,12 +7396,16 @@ monitor_screen_tick(void)
 	off = mon_screen_off(device_gpu_box(), render, monitor_hang_gate_ok,
 	    monitor_hang_book.why, monitor_hang_trip.tripped, why,
 	    sizeof(why));
-	if (off != 0 && !said && !monitor_quit) {
+	/*
+	 * Off PID 1 (byol, a dev run) there is no screen VM to start, and
+	 * the compositor draws as it can: nothing to say.
+	 */
+	if (off != 0 && off != MON_SCREEN_OFF_DEV && !said && !monitor_quit) {
 		said = 1;
 		warnx("screen: not started: %s; the desktop draws with the "
 		    "CPU", why);
-		/* The trip raised its own band; a dev run raises none. */
-		if (off != MON_SCREEN_OFF_DEV && off != ALERT_GPU_HANGS_OFF)
+		/* The trip raised its own band. */
+		if (off != ALERT_GPU_HANGS_OFF)
 			mon_async_raise(&monitor_alerts, off, ALERT_OBJ_NONE,
 			    MON_ASYNC_NAME_NONE, now);
 	}
