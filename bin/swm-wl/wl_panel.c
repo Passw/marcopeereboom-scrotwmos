@@ -2499,7 +2499,7 @@ f3_clear(void)
  */
 static struct helper_net_status	 f5;
 static bool			 f5_ok;
-#define F5_WIFI_ROWS	(BUS_WIFI_SCAN_MAX + KEYS_WIFI_SLOTS)
+#define F5_WIFI_ROWS	(BUS_WIFI_SCAN_MAX + KEYS_WIFI_SLOTS + 1) /* Other */
 /*
  * The lines: the Internet, its address, route and name servers, the
  * Wi-Fi (F5_WIFI), the sessions; a line apart, the networks, each a row,
@@ -2512,6 +2512,7 @@ struct f5_net {
 	struct bus_wifi_net	net;
 	bool			known;
 	bool			seen;
+	bool			other;	/* the last row: one named by hand */
 };
 static struct f5_net		 f5_net[F5_WIFI_ROWS];
 static size_t			 f5_nnet;
@@ -2552,8 +2553,10 @@ f5_wifi_sample(void)
 	struct bus_wifi_net		 sel;
 	char				 err[HELPER_ERR_MAX + 1];
 	size_t				 i, k;
-	bool				 listed, had = f5_sel < f5_nnet;
+	bool				 listed, had = f5_sel < f5_nnet, other;
 
+	other = had && f5_net[f5_sel].other;
+	had = had && !other;
 	if (had)
 		sel = f5_net[f5_sel].net;
 	memset(&b, 0, sizeof(b));
@@ -2588,6 +2591,14 @@ f5_wifi_sample(void)
 			f5_sel = i;
 			break;
 		}
+	/* With the radio on, one more: a network not in the scan, by name. */
+	if (r->wifi_link.state != 0 &&
+	    r->wifi_link.state != BUS_WIFI_LINK_DOWN) {
+		memset(&f5_net[f5_nnet], 0, sizeof(f5_net[f5_nnet]));
+		f5_net[f5_nnet++].other = true;
+		if (other)
+			f5_sel = f5_nnet - 1;	/* it stays on Other */
+	}
 	if (f5_sel >= f5_nnet)
 		f5_sel = f5_nnet > 0 ? f5_nnet - 1 : 0;
 	explicit_bzero(&b, sizeof(b));
@@ -2633,6 +2644,16 @@ f5_type_end(void)
 	f5_typing = 0;
 }
 
+/* Why a saved network is not seen: the row's and Enter's one word. */
+static const char *
+f5_unseen(void)
+{
+	uint64_t	st = trunk_relay()->wifi_link.state;
+
+	return (st == BUS_WIFI_LINK_DOWN ? "Wi-Fi off" : st == 0 ?
+	    "not scanned yet" : "not in range");
+}
+
 /* A scan's signal in words: what a person reads off a bar. */
 static const char *
 f5_signal(int dbm)
@@ -2676,15 +2697,14 @@ f5_wifi_line(char *raw, size_t len, int idx)
 		switch (r->wifi_link.state) {
 		case 0:
 			if (f5.trunk == HELPER_NET_TRUNK_READY)
-				(void)snprintf(raw, len, "  Wi-Fi      none: "
-				    "no Wi-Fi card in the net VM");
+				(void)snprintf(raw, len, "  Wi-Fi      none in "
+				    "the net VM: F9 says why");
 			else
 				(void)snprintf(raw, len, "  Wi-Fi      not up "
 				    "yet");
 			break;
 		case BUS_WIFI_LINK_OFF:
-			(void)snprintf(raw, len, "  Wi-Fi      on, not joined: "
-			    "pick a network below");
+			(void)snprintf(raw, len, "  Wi-Fi      on, not joined");
 			break;
 		case BUS_WIFI_LINK_JOINING:
 			(void)snprintf(raw, len, "  Wi-Fi      joining %s", s);
@@ -2707,13 +2727,16 @@ f5_wifi_line(char *raw, size_t len, int idx)
 		return;
 	}
 	if (idx == F5_WIFI_FIRST - 1) {
-		if (f5_nnet > 0)
+		/* The scan's own count: the Other row and the saved are not. */
+		if (r->wifi_link.state != 0 &&
+		    r->wifi_link.state != BUS_WIFI_LINK_DOWN &&
+		    r->wifi_scan.n == 0)
+			(void)snprintf(raw, len, "  Networks   none in range");
+		else if (f5_nnet > 0)
 			(void)snprintf(raw, len, "  Networks");
 		else if (r->wifi_link.state == BUS_WIFI_LINK_DOWN)
 			(void)snprintf(raw, len, "  Networks   none: Wi-Fi is "
 			    "off");
-		else if (r->wifi_link.state != 0)
-			(void)snprintf(raw, len, "  Networks   none in range");
 		return;
 	}
 	/* What is typed, or the last save's answer: alone, a line apart. */
@@ -2736,6 +2759,11 @@ f5_wifi_line(char *raw, size_t len, int idx)
 	if (idx < F5_WIFI_FIRST || i >= f5_nnet)
 		return;
 	n = &f5_net[i];
+	if (n->other) {
+		(void)snprintf(raw, len, "%s Other network: type its name "
+		    "(WPA2)", i == f5_sel ? ">" : " ");
+		return;
+	}
 	f5_ssid(s, sizeof(s), &n->net);
 	k = n->net.sec & BUS_WIFI_SEC_SAE ?
 	    (n->net.sec & BUS_WIFI_SEC_PSK ? 4 : 3) :
@@ -2746,8 +2774,9 @@ f5_wifi_line(char *raw, size_t len, int idx)
 		    i == f5_sel ? ">" : " ", s, n->known ? "saved" : "",
 		    sec[k], f5_signal(n->net.signal));
 	else
-		(void)snprintf(raw, len, "%s %-32s  %-6s %-7s not in range",
-		    i == f5_sel ? ">" : " ", s, "saved", "");
+		(void)snprintf(raw, len, "%s %-32s  %-6s %-7s %s",
+		    i == f5_sel ? ">" : " ", s, "saved", "",
+		    f5_unseen());
 }
 
 /*
@@ -2835,9 +2864,14 @@ f5_key(xkb_keysym_t sym, enum key_trust key)
 	case XKB_KEY_KP_Enter:
 		if (f5_sel >= f5_nnet)
 			break;
-		if (!n->seen)
-			(void)snprintf(f5_msg, sizeof(f5_msg), "Not in range: "
-			    "Delete forgets it");
+		if (n->other) {
+			memset(&f5_for, 0, sizeof(f5_for));
+			f5_for.sec = BUS_WIFI_SEC_PSK;
+			f5_hidden = true;
+			f5_typing = F5_NAME;
+		} else if (!n->seen)
+			(void)snprintf(f5_msg, sizeof(f5_msg), "Saved, %s: "
+			    "Delete forgets it", f5_unseen());
 		else if (!(n->net.sec & (BUS_WIFI_SEC_PSK | BUS_WIFI_SEC_SAE)))
 			(void)snprintf(f5_msg, sizeof(f5_msg), "Only a WPA2 or "
 			    "WPA3 network can be saved");
@@ -2854,9 +2888,8 @@ f5_key(xkb_keysym_t sym, enum key_trust key)
 			    "in the net VM");
 			break;
 		}
-		(void)snprintf(f5_msg, sizeof(f5_msg), "Wi-Fi %s",
-		    trunk_wifi_toggle() ? "turning off" : "turning on");
-		warnx("panel 5: %s", f5_msg);
+		warnx("panel 5: Wi-Fi turning %s", trunk_wifi_toggle() ?
+		    "off" : "on");
 		break;
 	case XKB_KEY_Delete:
 	case XKB_KEY_KP_Delete:
@@ -2944,7 +2977,7 @@ f5_internet(char *raw, size_t len)
 		(void)snprintf(raw, len, "  Internet   no address yet: %s",
 		    r->wifi_link.state == BUS_WIFI_LINK_OFF ?
 		    "join a network below" : r->wifi_link.state ==
-		    BUS_WIFI_LINK_DOWN ? "Wi-Fi is off: W turns it on" :
+		    BUS_WIFI_LINK_DOWN ? "none on wired, Wi-Fi off" :
 		    "asking for one");
 		break;
 	case HELPER_NET_TRUNK_START:
@@ -3020,13 +3053,17 @@ f5_line(char *raw, size_t len, int idx)
 		f5_internet(raw, len);
 		break;
 	case 2:
-		if (lease)
+		if (!lease)
+			(void)snprintf(raw, len, "  Address    none");
+		else
 			(void)snprintf(raw, len, "  Address    %s/%d",
 			    f5_ip(a, sizeof(a), addr),
 			    __builtin_popcount(ntohl(mask)));
 		break;
 	case 3:
-		if (lease)
+		if (!lease)
+			(void)snprintf(raw, len, "  Route      none");
+		else
 			(void)snprintf(raw, len, "  Route      %s%s",
 			    router != 0 ? "default via " : "none: the lease "
 			    "names no router", router != 0 ?
@@ -3034,8 +3071,8 @@ f5_line(char *raw, size_t len, int idx)
 		break;
 	case 4:
 		if (!lease)
-			break;
-		if (ndns == 0)
+			(void)snprintf(raw, len, "  DNS        none");
+		else if (ndns == 0)
 			(void)snprintf(raw, len, "  DNS        none: the lease "
 			    "names none");
 		else

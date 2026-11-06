@@ -309,7 +309,7 @@ guest_wifi_init(struct guest_wifi *w, const char *ifname, int afd)
 {
 	memset(w, 0, sizeof(*w));
 	w->afd = afd;
-	w->pid = -1;
+	w->pid = w->killed = -1;
 	w->cmd = w->ev = w->id = -1;	/* link zeros: none said yet */
 	w->ns = w->home = -1;
 	if (ifname[0] == '\0')
@@ -603,6 +603,7 @@ radio_off(struct guest_wifi *w)
 	w->off = 1;
 	if (w->pid != -1)
 		(void)kill(w->pid, SIGKILL);	/* one it cannot ignore */
+	w->killed = w->pid;
 	wpa_close(w);
 	memset(&ifr, 0, sizeof(ifr));
 	(void)strlcpy(ifr.ifr_name, w->ifname, sizeof(ifr.ifr_name));
@@ -702,8 +703,11 @@ guest_wifi_reaped(struct guest_wifi *w, pid_t pid, int st, uint64_t now)
 	if (pid == -1 || pid != w->pid)
 		return (0);
 	w->pid = -1;
-	if (w->off)
-		return (1);	/* radio_off's end */
+	/* radio_off's end, the radio on again since or not: no crash. */
+	if (pid == w->killed) {
+		w->killed = -1;
+		return (1);
+	}
 	wpa_close(w);
 	w->next = now + ((uint64_t)GUEST_WPA_RETRY_MS <<
 	    MIN(w->ends, GUEST_WPA_BACKOFF));

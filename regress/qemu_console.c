@@ -60,7 +60,8 @@
  *                      --type-file F | --move | --memdump F | --wait N |
  *                      --until LINE | --until-next LINE |
  *                      --sleep-wake N | --powerdown |
- *                      --powershot F | --plug | --unplug | --cut]...
+ *                      --powershot F | --plug | --unplug | --cut |
+ *                      --cable-out | --cable-in]...
  *
  * --rtc BASE: the guest's clock starts at BASE (qemu's -rtc base=, UTC,
  * "2026-10-24T20:00:00"): the CMOS clock set there, and no kvmclock, whose
@@ -86,6 +87,9 @@
  * (device_del) as a hand does on metal, the kernel told by a hot-plug.
  * --cut: the power cut (QMP quit): qemu gone at once, nothing flushed
  * or told, as a cord pulled.
+ *
+ * --cable-out, --cable-in: the --net NIC's link down or up (QMP set_link
+ * on its netdev), as a cable pulled from it or put back.
  *
  * --nvme-disk: the --img disk is an NVMe disk, as the installer lays the
  * appliance down on metal (disk = /dev/nvme0n1), not virtio.
@@ -208,7 +212,7 @@
  * SECONDS, or --powerdown. */
 enum step_kind { STEP_KEY, STEP_SHOT, STEP_TYPE, STEP_TYPE_FILE, STEP_MOVE,
     STEP_DUMP, STEP_POWER, STEP_WAIT, STEP_UNTIL, STEP_SLEEP, STEP_PLUG,
-    STEP_UNPLUG, STEP_CUT };
+    STEP_UNPLUG, STEP_CUT, STEP_LINK };
 struct step {
 	enum step_kind	 kind;
 	const char	*arg;
@@ -904,6 +908,15 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd,
 		log_append("\nqemu_console: the place pulled\n",
 		    sizeof("\nqemu_console: the place pulled\n") - 1);
 		break;
+	case STEP_LINK:
+		(void)snprintf(cmd, sizeof(cmd), "{\"execute\":\"set_link\","
+		    "\"arguments\":{\"name\":\"n0\",\"up\":%s}}\n", s->arg);
+		if (qmp_command(qmpsock, cmd, "set_link", NULL, 0) != 0)
+			fprintf(stderr, "qemu_console: set_link failed\n");
+		(void)snprintf(cmd, sizeof(cmd), "\nqemu_console: the cable %s\n",
+		    strcmp(s->arg, "true") == 0 ? "in" : "out");
+		log_append(cmd, strlen(cmd));
+		break;
 	case STEP_CUT:
 		log_append("\nqemu_console: the power cut\n",
 		    sizeof("\nqemu_console: the power cut\n") - 1);
@@ -1093,6 +1106,14 @@ main(int argc, char **argv)
 			steps[nsteps].kind = argv[i][2] == 'p' ? STEP_PLUG :
 			    argv[i][2] == 'u' ? STEP_UNPLUG : STEP_CUT;
 			steps[nsteps++].arg = NULL;
+		}
+		else if (strcmp(argv[i], "--cable-out") == 0 ||
+		    strcmp(argv[i], "--cable-in") == 0) {
+			if (nsteps >= MAX_STEPS)
+				errx(2, "too many steps (max %d)", MAX_STEPS);
+			steps[nsteps].kind = STEP_LINK;
+			steps[nsteps++].arg = argv[i][8] == 'i' ? "true" :
+			    "false";
 		}
 		else if (strcmp(argv[i], "--net") == 0)
 			net = 1;

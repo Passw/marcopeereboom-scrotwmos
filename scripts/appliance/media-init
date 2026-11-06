@@ -166,9 +166,10 @@ wifi_join() {
 	sleep 5
 	$_c scan_results 2>/dev/null | sed 1d | cut -f5 | grep . |
 	    sort -u | head -20 > /run/wpa/seen
-	say_end "Wi-Fi: $(wc -l < /run/wpa/seen) networks" ""
+	_n=$(wc -l < /run/wpa/seen | tr -d ' ')
+	say_end "Wi-Fi: $_n networks" "$_n networks"
 	[ -s /run/wpa/seen ] || return
-	nl -w2 -s'  ' /run/wpa/seen > "$TTY"
+	nl -w6 -s'  ' /run/wpa/seen > "$TTY"
 	printf '\033[0;32m%s ' "the network's number:" > "$TTY"
 	read -r _n < "$TTY"
 	_ssid=$(sed -n "${_n}p" /run/wpa/seen 2>/dev/null)
@@ -198,11 +199,11 @@ wifi_join() {
 		sleep 2
 	done
 	if $_c status 2>/dev/null | grep -q '^wpa_state=COMPLETED'; then
-		say_end "Wi-Fi: joined" "joined"
+		say_end "Wi-Fi: joined" "done"
 	else
 		$_c remove_network all > /dev/null 2>&1
 		say_end "Wi-Fi: not joined (the passphrase, or the network)" \
-		    "not joined"
+		    "failed: check the passphrase"
 	fi
 }
 
@@ -365,9 +366,26 @@ mkdir -p /run/probe/var/db/xbps/keys
 # No repo key: stop, or xbps would trust the mirror's own.
 cp /var/db/xbps/keys/*.plist /run/probe/var/db/xbps/keys/ ||
     failed "no repo key on the media"
+# With a radio, the wired try is short: one with no cable says so in
+# 10 s and offers the Wi-Fi, not a minute later.  With none, what the
+# kernel made and its firmware's word go to the log: why no Wi-Fi.  A
+# Wi-Fi card (PCI class 0x0280) given 15 s for its radio first: ath10k
+# makes it after its firmware loads, past udev's settle.
+_t=0
+while [ -z "$(wifi_if)" ] && [ "$_t" -lt 15 ] &&
+    grep -qs '^0x0280' /sys/bus/pci/devices/*/class; do
+	sleep 1
+	_t=$((_t + 1))
+done
+if [ -z "$(wifi_if)" ]; then
+	{ echo "network: no radio; links:"; ls /sys/class/net
+	    dmesg | grep -iE 'firmware|wlan|ath1|iwlwifi|mt7|rtw' | tail -20
+	} >> "$LOG" 2>&1
+fi
 while :; do
 	say_open "network: asking for an address"
-	dhcpcd -4 -1 -p -w -t 60 >> "$LOG" 2>&1
+	dhcpcd -4 -1 -p -w -t "$([ -n "$(wifi_if)" ] && echo 10 || echo 60)" \
+	    >> "$LOG" 2>&1
 	_addr=$(ip -4 -o addr show scope global | sed -n \
 	    '1s/^[0-9]*: *\([^ ]*\) *inet \([^ ]*\).*/\2 on \1/p')
 	if [ -z "$_addr" ]; then
@@ -385,8 +403,7 @@ while :; do
 	fi
 	[ -z "$PROOF" ] || failed "no network (the proof)"
 	if [ -n "$(wifi_if)" ]; then
-		printf '\033[0;32m%s\n' "plug in a wired cable and press" \
-		    "Enter, or press w and Enter for Wi-Fi" > "$TTY"
+		printf '\033[0;32m%s\n' "plug in a cable and press Enter, or w and Enter for Wi-Fi" > "$TTY"
 		read -r _k < "$TTY"
 		[ "$_k" != w ] || wifi_join
 	else

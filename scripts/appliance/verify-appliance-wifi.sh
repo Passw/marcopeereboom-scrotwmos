@@ -35,6 +35,12 @@
 #     file WIFI_NAME, Enter, the passphrase typed from the file WIFI_PASS
 #     (never argv, the environment or a log), Enter; then the net VM's
 #     lease on the card.
+#   beside: the card and qemu's e1000e, the network saved by a join leg:
+#     the wired lease first; F5 with the Wi-Fi beside it
+#     ($OUTDIR/f5-beside.ppm); the cable out: the uplink the Wi-Fi's,
+#     its lease on wifi0 ($OUTDIR/f5-cable-out.ppm); the cable back:
+#     the wired one again, its lease; F5's W: the radio off
+#     ($OUTDIR/f5-wifi-off.ppm), W again: on, its supplicant started.
 #   stick: the install media booted with the card and no wired NIC; the
 #     wizard's Wi-Fi step: w, the network's number WIFI_NUM (read off
 #     $OUTDIR/stick-list.ppm, or a scan leg's list), the passphrase from
@@ -45,13 +51,14 @@
 # (run-install-proof.sh KEEP_DISK=1), sudo -n for the card's lending, and
 # a box whose card is alone in its group.  Not in check-all.
 #
-# usage: sh verify-appliance-wifi.sh firmware|approve|scan|join|stick [image]
+# usage: sh verify-appliance-wifi.sh firmware|approve|scan|join|beside|stick [image]
 #            [outdir]
 #   env: SWM_WPASS1  the marco slot's password, [a-z0-9]
 #        SWM_WPASS2  firmware: the marcob slot's, [a-z0-9]
 #        WIFI_HOST   the card (default 0000:03:00.0, a QCA9377)
 #        WIFI_ROW    join: the network's row in F5's list, from 0, or
-#                    from the end, -1 the last; a weak network that
+#                    from the end, -1 the last network (above the
+#                    Other row); a weak network that
 #                    comes and goes above it moves it (count from the
 #                    side with none), and $OUTDIR/f5-joined.ppm names
 #                    the network saved
@@ -109,7 +116,7 @@ done
 '' | *[!a-z0-9]*) die "SWM_WPASS1 (marco) unset or not [a-z0-9]" ;;
 esac
 case $LEG in
-approve | scan) ;;
+approve | scan | beside) ;;
 firmware)
 	case ${SWM_WPASS2:-} in
 	'' | *[!a-z0-9]*) die "firmware: SWM_WPASS2 (marcob) unset or not [a-z0-9]" ;;
@@ -229,9 +236,10 @@ join)
 	set -- --until "trunk: $CARD given whole" --wait 30 \
 	    --key "meta_l f5" --wait 5
 	# A row from the end: past F5's last row (Down stops there; the
-	# list is F5_WIFI_ROWS long at most, 48), then Up.
+	# list is F5_WIFI_ROWS long at most, 49), then Up: -1 the last
+	# network, above the Other row.
 	case $WIFI_ROW in
-	-*)	_n=48; _k=up; _end=$((-WIFI_ROW - 1)) ;;
+	-*)	_n=49; _k=up; _end=$((-WIFI_ROW)) ;;
 	*)	_n=0; _k=down; _end=$WIFI_ROW ;;
 	esac
 	_i=0
@@ -254,11 +262,29 @@ join)
 	    --until "trunk: the uplink holds a lease" \
 	    --keyshot "$OUTDIR/f5-joined.ppm"
 	;;
+beside)
+	# Each step's line in the net VM's own words; --until-next, so a
+	# line is this step's, not one before it.
+	set -- --until "trunk: the uplink holds a lease" --wait 40 \
+	    --key "meta_l f5" --wait 3 --keyshot "$OUTDIR/f5-beside.ppm" \
+	    --cable-out --until-next "net: uplink: Wi-Fi (wifi0)" \
+	    --until-next "net: dhcp: wifi0 " --wait 2 \
+	    --keyshot "$OUTDIR/f5-cable-out.ppm" \
+	    --cable-in --until-next "net: uplink: wired (" \
+	    --until-next "net: dhcp: e" --wait 2 \
+	    --key w --until-next "net: wifi: the radio off" --wait 2 \
+	    --keyshot "$OUTDIR/f5-wifi-off.ppm" \
+	    --key w --until-next "net: wifi: the radio on" \
+	    --until-next "net: wifi: the supplicant started" --wait 2
+	;;
 esac
 
+_nic="--no-nic"
+[ "$LEG" != beside ] || _nic="--net --nic e1000e"
 echo "verify-appliance-wifi[$LEG]: booting with $WIFI_HOST"
-SWM_TEST_PASS="$SWM_WPASS1" timeout 600 "$DRIVER" --img "$IMG" \
-    --nvme-disk --no-nic --hostdev "$WIFI_HOST" --viommu --aw-bits 39 \
+# shellcheck disable=SC2086
+SWM_TEST_PASS="$SWM_WPASS1" timeout 900 "$DRIVER" --img "$IMG" \
+    --nvme-disk $_nic --hostdev "$WIFI_HOST" --viommu --aw-bits 39 \
     --ovmf "$OVMF" --vars "$W/vars.fd" --mem 6144 --usb-kbd \
     --expect "username: " --send marco \
     --expect "password: " --send-env SWM_TEST_PASS \
@@ -309,6 +335,18 @@ join)
 	[ -n "$_why" ] || [ "${_ms:-99999}" -le 15000 ] ||
 	    _why="the lease ${_ms:-never} ms after the save, not 15000"
 	measure "$W/log" "${_ms%saved}"
+	;;
+beside)
+	# In order, each after the last: the net VM's lines alone.
+	for _l in "qemu_console: the cable out" "net: uplink: Wi-Fi (wifi0)" \
+	    "net: dhcp: wifi0 " "qemu_console: the cable in" \
+	    "net: uplink: wired (" "net: dhcp: e" "net: wifi: the radio off" \
+	    "net: wifi: the radio on" "net: wifi: the supplicant started"; do
+		[ -n "$_why" ] && break
+		_at=$(grep -anF "$_l" "$W/log" |
+		    awk -F: -v a="${_at:-0}" '$1 > a { print $1; exit }')
+		[ -n "$_at" ] || _why="no \"$_l\" after the step before"
+	done
 	;;
 esac
 for _s in "$OUTDIR"/f5-*.ppm; do
