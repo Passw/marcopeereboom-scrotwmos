@@ -31,7 +31,7 @@
 #     never ended; F5's screen is kept
 #     ($OUTDIR/f5-scan.ppm): the caller reads the network's row off it,
 #     as no log names a network.
-#   join: F5, WIFI_ROW Downs, Enter, the passphrase typed from the file
+#   join: F5, to WIFI_ROW, Enter, the passphrase typed from the file
 #     WIFI_PASS (never argv, the environment or a log), Enter; then the
 #     net VM's lease on the card.
 #   stick: the install media booted with the card and no wired NIC; the
@@ -49,9 +49,11 @@
 #   env: SWM_WPASS1  the marco slot's password, [a-z0-9]
 #        SWM_WPASS2  firmware: the marcob slot's, [a-z0-9]
 #        WIFI_HOST   the card (default 0000:03:00.0, a QCA9377)
-#        WIFI_ROW    join: the network's row in F5's list, from 0; a weak
-#                    network that comes and goes moves it, and
-#                    $OUTDIR/f5-joined.ppm names the network saved
+#        WIFI_ROW    join: the network's row in F5's list, from 0, or
+#                    from the end, -1 the last; a weak network that
+#                    comes and goes above it moves it (count from the
+#                    side with none), and $OUTDIR/f5-joined.ppm names
+#                    the network saved
 #        WIFI_NUM    stick: the network's number in the wizard's list
 #        WIFI_PASS   join, stick: the file whose first line is the
 #                    passphrase
@@ -112,7 +114,9 @@ firmware)
 	;;
 join)
 	case ${WIFI_ROW:-} in
-	'' | *[!0-9]*) die "join: WIFI_ROW unset or not a number" ;;
+	'' | - | -*[!0-9]* | [!-]*[!0-9]* | [!-0-9]*)
+		die "join: WIFI_ROW unset or not a number" ;;
+	-0) die "join: WIFI_ROW from the end starts at -1" ;;
 	esac
 	[ -r "${WIFI_PASS:-}" ] || die "join: WIFI_PASS is no readable file"
 	;;
@@ -219,13 +223,26 @@ scan)
 join)
 	set -- --until "trunk: $CARD given whole" --wait 30 \
 	    --key "meta_l f5" --wait 5
+	# A row from the end: past F5's last row (Down stops there; the
+	# list is F5_WIFI_ROWS long at most, 48), then Up.
+	case $WIFI_ROW in
+	-*)	_n=48; _k=up; _end=$((-WIFI_ROW - 1)) ;;
+	*)	_n=0; _k=down; _end=$WIFI_ROW ;;
+	esac
 	_i=0
-	while [ "$_i" -lt "$WIFI_ROW" ]; do
+	while [ "$_i" -lt "$_n" ]; do
 		set -- "$@" --key down
 		_i=$((_i + 1))
 	done
+	_i=0
+	while [ "$_i" -lt "$_end" ]; do
+		set -- "$@" --key "$_k"
+		_i=$((_i + 1))
+	done
+	# --until, not --until-next: the lease can come while the passphrase
+	# step still drains the console, before a next step's start.
 	set -- "$@" --key ret --wait 1 --type-file "$WIFI_PASS" \
-	    --until-next "trunk: the uplink holds a lease" \
+	    --until "trunk: the uplink holds a lease" \
 	    --keyshot "$OUTDIR/f5-joined.ppm"
 	;;
 esac
@@ -268,11 +285,13 @@ join)
 	# a carrier tick, a DHCP backoff and the server's answer after it,
 	# not a scan interval (some 30 s on the QCA9377).  A lease before
 	# the save is a disk whose world has the network saved already: the
-	# leg needs one where it is new (firmware, approve, scan, join).
+	# leg needs one where it is new (firmware, approve, scan, join).  The
+	# dom0's lines alone ("] init: "), never qemu_console's that quote one.
 	_ms=$(awk -F'[][]' '
-	    /trunk: the uplink holds a lease/ && s == "" { b = 1 }
-	    /monitor: wifi: the networks saved/ { s = $2 }
-	    s != "" && /trunk: the uplink holds a lease/ { l = $2; exit }
+	    /\] init: trunk: the uplink holds a lease/ && s == "" { b = 1 }
+	    /\] init: monitor: wifi: the networks saved/ { s = $2 }
+	    s != "" && /\] init: trunk: the uplink holds a lease/ {
+		l = $2; exit }
 	    END { if (b) print "saved"
 		else if (s != "" && l != "") printf "%d", (l - s) * 1000 }' \
 	    "$W/log")
