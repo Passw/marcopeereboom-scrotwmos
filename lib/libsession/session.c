@@ -388,19 +388,20 @@ gpu_node_gid(void)
  * Bind-mount GPU render nodes into /dev/dri/ from the old root.
  * Only renderD* nodes (card* nodes are for modesetting and belong
  * to the compositor).  Called after pivot_root but BEFORE umount
- * of old root, so host paths are accessed via OLD_ROOT prefix.
+ * of old root, so host paths are accessed via OLD_ROOT prefix.  A box
+ * with none (a VM's std VGA) is no failure: the session's programs
+ * draw with the CPU, as the compositor does there.
  */
 static int
 setup_gpu(void)
 {
-	int	i, fd, found;
+	int	i, fd;
 	char	src[SESSION_PATH_MAX];
 	char	dst[SESSION_PATH_MAX];
 
 	if (mkdir("/dev/dri", 0755) != 0 && errno != EEXIST)
 		return (-1);
 
-	found = 0;
 	for (i = SYS_RENDER_MIN; i < SYS_RENDER_MAX; i++) {
 		if (snprintf_safe(src, sizeof(src),
 		    OLD_ROOT "/dev/dri/renderD%d", i) != 0)
@@ -421,10 +422,8 @@ setup_gpu(void)
 
 		if (mount(src, dst, NULL, MS_BIND, NULL) != 0)
 			return (-1);
-		found++;
 	}
-
-	return (found > 0 ? 0 : -1);
+	return (0);
 }
 
 /* Whether path is p, or below it, on '/' boundaries ("/a" is not "/ab"'s). */
