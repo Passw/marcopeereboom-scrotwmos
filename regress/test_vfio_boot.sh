@@ -41,7 +41,8 @@
 #   hot: reset_method emptied, VFIO resets nothing at open: the VMM's
 #      line names VFIO_DEVICE_PCI_HOT_RESET, and L2 boots;
 #   group: a slot of two functions, one group, its second function on
-#      its host driver (e1000e): exit 5, the group not viable;
+#      its host driver (xhci_hcd: dom0 drives no NIC): exit 5, the group
+#      not viable;
 #   unbind: vfio-pci unbound from the device while L2 runs: the VMM ends
 #      with exit 10, and the unbind returns;
 #   msi: an ich9-ahci with a disk, behind its own root port, whose MSI
@@ -104,13 +105,16 @@ KERNEL=$OUT/obj/arch/x86/boot/bzImage
 L2KERNEL=$OUT/l2obj/arch/x86/boot/bzImage
 
 # kbuild <obj> <check overlay or -> <fragment>...: a config merged over
-# the base, its initramfs none (the VMM and QEMU pass one), read back,
-# then the image.
+# the base, read back, then the image.  The VMM and QEMU pass the /init;
+# the built-in initramfs is one directory, so the config has one, as the
+# host's does, and its compression lines take (host.fragment.x86_64).
 kbuild() {
 	_obj=$1
 	_over=$2
 	shift 2
-	echo 'CONFIG_INITRAMFS_SOURCE=""' > "$_obj/local.fragment"
+	echo 'dir /dev 0755 0 0' > "$_obj/initramfs.list"
+	printf 'CONFIG_INITRAMFS_SOURCE="%s"\n' "$_obj/initramfs.list" \
+	    > "$_obj/local.fragment"
 	cp "$ROOT/kernel/config.base.x86_64" "$_obj/.config"
 	(cd "$KSRC" && ./scripts/kconfig/merge_config.sh -m -O "$_obj" \
 	    "$_obj/.config" "$@" "$_obj/local.fragment" > /dev/null)
@@ -259,7 +263,7 @@ done
 set -- -device "$RNG,bus=rp1,addr=0x0" \
     -device "$RP,id=rp2,chassis=2,slot=2,addr=0x5" \
     -device "$RNG,bus=rp2,addr=0x0.0,multifunction=on" \
-    -device e1000e,bus=rp2,addr=0x0.1 \
+    -device qemu-xhci,bus=rp2,addr=0x0.1 \
     -device "$RP,id=rp3,chassis=3,slot=3,addr=0x6" \
     -drive "file=$OUT/ahci.img,if=none,id=d0,format=raw" \
     -device ich9-ahci,bus=rp3,addr=0x0,id=ahci \
@@ -323,14 +327,15 @@ has "$OUT/hot.leg" "vfio: VFIO_DEVICE_PCI_HOT_RESET ok, 1 device, " \
 has "$OUT/hot.leg" "pci_client: done" "hot: L2 ran to its end"
 has "$OUT/hot.leg" "vfioinit: hot exit 0" "hot: the VMM ends clean"
 
-if grep -q "^vfioinit: 0000:02:00.1 driver e1000e\$" "$OUT/main.log"; then
+if grep -q "^vfioinit: 0000:02:00.1 driver xhci_hcd\$" "$OUT/main.log"; then
 	pass "group: the second function on its host driver"
 else
 	fail "group: the second function on its host driver" \
 	    "$(grep 'vfioinit: 0000:02:00.1' "$OUT/main.log")"
 fi
 leg main group
-has "$OUT/group.leg" "vfio: the group is not viable" "group: not viable, said"
+has "$OUT/group.leg" "the group is not viable: a member is on a host driver" \
+    "group: not viable, said"
 has "$OUT/group.leg" "vfioinit: group exit 5" "group: exit 5"
 
 leg main unbind
