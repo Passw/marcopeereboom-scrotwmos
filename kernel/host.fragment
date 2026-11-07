@@ -22,6 +22,10 @@
 # Stated (not left to the base) so a base change trips the drift check.
 CONFIG_EFI=y
 CONFIG_EFI_STUB=y
+# Bus mastering off on every PCI bridge from ExitBootServices until a
+# driver enables it: no device DMAs into the kernel before the IOMMU is
+# up.  The installer is merged over this, so it holds there too.
+CONFIG_EFI_DISABLE_PCI_DMA=y
 
 # The signed cmdline, baked into the PE:
 # universal, safe-to-sign bits only (console).  Per-box bits are applied at
