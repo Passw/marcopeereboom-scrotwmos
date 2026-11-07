@@ -41,7 +41,10 @@
 #     ($OUTDIR/f5-beside.ppm); the cable out: the uplink the Wi-Fi's,
 #     its lease on wifi0 ($OUTDIR/f5-cable-out.ppm); the cable back:
 #     the wired one again, its lease; F5's W: the radio off
-#     ($OUTDIR/f5-wifi-off.ppm), W again: on, its supplicant started.
+#     ($OUTDIR/f5-wifi-off.ppm), W again: on, its supplicant started;
+#     then U through each uplink mode: Wi-Fi first, the uplink Wi-Fi with
+#     the cable in ($OUTDIR/f5-wifi-first.ppm); wired only; Wi-Fi only;
+#     wired first again, as the world's settings started.
 #   stick: the install media booted with the card and no wired NIC; its
 #     network step: wifi, the network's number WIFI_NUM (read off
 #     $OUTDIR/stick-list.ppm, or a scan leg's list), the passphrase from
@@ -288,7 +291,16 @@ beside)
 	    --key w --until "net: wifi: the radio off" --wait 2 \
 	    --keyshot "$OUTDIR/f5-wifi-off.ppm" \
 	    --key w --until "net: wifi: the radio on" \
-	    --until-next "net: wifi: the supplicant started" --wait 2
+	    --until-next "net: wifi: the supplicant started" --wait 2 \
+	    --key u --until "net: uplink: Wi-Fi first" \
+	    --until-next "net: uplink: Wi-Fi (wifi0)" \
+	    --until-next "net: dhcp: wifi0 " --wait 2 \
+	    --keyshot "$OUTDIR/f5-wifi-first.ppm" \
+	    --key u --until "net: uplink: wired only" \
+	    --until-next "net: uplink: wired (" \
+	    --key u --until "net: uplink: Wi-Fi only" \
+	    --until-next "net: uplink: Wi-Fi (wifi0)" \
+	    --key u --until-next "net: uplink: wired (" --wait 2
 	;;
 esac
 
@@ -358,7 +370,12 @@ beside)
 	    "qemu_console: the cable out" "net: uplink: Wi-Fi (wifi0)" \
 	    "net: dhcp: wifi0 " "qemu_console: the cable in" \
 	    "net: uplink: wired (" "net: dhcp: e" "net: wifi: the radio off" \
-	    "net: wifi: the radio on" "net: wifi: the supplicant started"; do
+	    "net: wifi: the radio on" "net: wifi: the supplicant started" \
+	    "net: uplink: Wi-Fi first" "net: uplink: Wi-Fi (wifi0)" \
+	    "net: dhcp: wifi0 " "net: uplink: wired only" \
+	    "net: uplink: wired (" "net: uplink: Wi-Fi only" \
+	    "net: uplink: Wi-Fi (wifi0)" "net: uplink: wired first" \
+	    "net: uplink: wired ("; do
 		[ -n "$_why" ] && break
 		_at=$(grep -anF "$_l" "$W/log" |
 		    awk -F: -v a="${_at:-0}" '$1 > a { print $1; exit }')

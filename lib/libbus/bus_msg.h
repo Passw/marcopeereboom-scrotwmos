@@ -38,18 +38,21 @@
 
 /* Protocol version.  Bump major on breaking changes. */
 #define BUS_VERSION_MAJOR	3
-#define BUS_VERSION_MINOR	10	/* 1: NET_PORT_ADD, _DEL; 2:
+#define BUS_VERSION_MINOR	11	/* 1: NET_PORT_ADD, _DEL; 2:
 					 * NET_PORT_DROPPED, every DEL
 					 * answered; 3: NET_TIME; 4:
 					 * CLIP_SYNC; 5: BUF_*; 6: frames
 					 * as BUF_*; 7: BUF_PICK,
 					 * BUF_GIVE; 8: NET_PORT_ADD's
 					 * reach; 9: the scene; 10:
-					 * NET_WIFI_*, NET_UPLINK */
+					 * NET_WIFI_*, NET_UPLINK; 11:
+					 * NET_UPLINK_MODE */
 /* The minor the net VM's Wi-Fi types need, both ways (see below). */
 #define BUS_MINOR_NET_WIFI	10
 /* The minor NET_UPLINK needs from the compositor (see below). */
 #define BUS_MINOR_NET_UPLINK	10
+/* The minor NET_UPLINK_MODE needs from the net VM (see below). */
+#define BUS_MINOR_NET_MODE	11
 /* The minor the net VM's port types need, both ways (see below). */
 #define BUS_MINOR_NET_PORT	2
 /*
@@ -262,6 +265,13 @@
  * it.
  */
 #define BUS_MSG_NET_UPLINK	0x0607	/* net VM -> compositor */
+
+/*
+ * The uplink's mode, F5's (the world's settings): the compositor alone
+ * sends it to the net VM at its handshake and at each change, at minor
+ * BUS_MINOR_NET_MODE or more.
+ */
+#define BUS_MSG_NET_UPLINK_MODE	0x0608	/* compositor -> net VM */
 
 /* --- Pixel formats ------------------------------------------------------- */
 
@@ -796,6 +806,21 @@ struct bus_net_uplink {
 };
 
 /*
+ * BUS_MSG_NET_UPLINK_MODE -- which of a wired NIC and a radio, both in
+ * the net VM, carries the uplink: WIRED, the wired one while its cable
+ * has carrier, else Wi-Fi; WIFI, Wi-Fi while it is joined, else wired;
+ * WIRED_ONLY and WIFI_ONLY, that one alone.
+ */
+#define BUS_NET_MODE_WIRED	0
+#define BUS_NET_MODE_WIFI	1
+#define BUS_NET_MODE_WIRED_ONLY	2
+#define BUS_NET_MODE_WIFI_ONLY	3
+#define BUS_NET_MODE_MAX	BUS_NET_MODE_WIFI_ONLY
+struct bus_net_uplink_mode {
+	uint64_t	mode;
+};
+
+/*
  * BUS_MSG_NET_WIFI_JOIN — the network to join and its key: NONE, leave
  * and join none, every field 0 but BUS_WIFI_RADIO_OFF, which turns the
  * radio off until the next JOIN without it; PSK, the 32-byte PMK; SAE,
@@ -865,6 +890,7 @@ struct bus_msg {
 		struct bus_net_wifi_link	net_wifi_link;
 		struct bus_net_wifi_join	net_wifi_join;
 		struct bus_net_uplink		net_uplink;
+		struct bus_net_uplink_mode	net_uplink_mode;
 	} u;
 };
 _Static_assert(sizeof(struct bus_wifi_net) == 40 &&
@@ -1052,6 +1078,10 @@ int		bus_wifi_ssid_cmp(const uint8_t *a, size_t alen,
 		    const uint8_t *b, size_t blen);
 /* NET_UPLINK: its state one.  0 if valid, -1 otherwise. */
 int		bus_msg_validate_net_uplink(const struct bus_net_uplink *u);
+int		bus_msg_validate_net_uplink_mode(
+		    const struct bus_net_uplink_mode *m);
+/* A mode in words, "wired first"; "?" past BUS_NET_MODE_MAX. */
+const char	*bus_net_mode_name(uint64_t mode);
 
 /*
  * Validate the GPU buffer messages, each field's bounds alone (what the

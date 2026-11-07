@@ -2502,11 +2502,13 @@ static bool			 f5_ok;
 #define F5_WIFI_ROWS	(BUS_WIFI_SCAN_MAX + KEYS_WIFI_SLOTS + 1) /* Other */
 /*
  * The lines: the Internet, its address, route and name servers, the
- * Wi-Fi (F5_WIFI), the sessions; a line apart, the networks, each a row,
- * and what is typed alone a line under them (f5_typed_line).
+ * Wi-Fi (F5_WIFI), the uplink's mode (F5_UPLINK), the sessions; a line
+ * apart, the networks, each a row, and what is typed alone a line under
+ * them (f5_typed_line).
  */
 #define F5_WIFI		5	/* the Wi-Fi's link */
-#define F5_WIFI_FIRST	9	/* the first network's line */
+#define F5_UPLINK	6	/* the uplink's mode, U's */
+#define F5_WIFI_FIRST	10	/* the first network's line */
 #define F5_LINES	(F5_WIFI_FIRST + F5_WIFI_ROWS + 2)
 struct f5_net {
 	struct bus_wifi_net	net;
@@ -2808,6 +2810,7 @@ static void
 f5_key(xkb_keysym_t sym, enum key_trust key)
 {
 	static struct helper_wifi	 b;
+	struct keys_settings		 s;
 	const struct f5_net		*n = &f5_net[f5_sel];
 	char				 err[HELPER_ERR_MAX + 1];
 
@@ -2890,6 +2893,21 @@ f5_key(xkb_keysym_t sym, enum key_trust key)
 		}
 		warnx("panel 5: Wi-Fi turning %s", trunk_wifi_toggle() ?
 		    "off" : "on");
+		break;
+	case XKB_KEY_u:
+	case XKB_KEY_U:
+		if (trunk_relay()->wifi_link.state == 0) {
+			(void)snprintf(f5_msg, sizeof(f5_msg), "No Wi-Fi card "
+			    "in the net VM: wired is the one uplink");
+			break;
+		}
+		/* The next mode, saved in the world's settings and sent. */
+		settings_now(&s);
+		s.uplink = (uint8_t)(s.uplink % KEYS_SET_UPLINK_MAX + 1);
+		if (settings_set(&s, err, sizeof(err)) != 0)
+			(void)snprintf(f5_msg, sizeof(f5_msg), "Not saved: "
+			    "%.80s", err);
+		warnx("panel 5: uplink %s", bus_net_mode_name(s.uplink - 1));
 		break;
 	case XKB_KEY_Delete:
 	case XKB_KEY_KP_Delete:
@@ -3002,6 +3020,27 @@ f5_internet(char *raw, size_t len)
 	}
 }
 
+/* F5's Uplink line: the mode, the world's settings', U's. */
+static void
+f5_uplink(char *raw, size_t len)
+{
+	static const char *const	why[] = {
+		"Wi-Fi when the cable is out",
+		"wired when Wi-Fi is not joined",
+		"Wi-Fi not used",
+		"wired not used",
+	};
+	struct keys_settings		s;
+
+	if (trunk_relay()->wifi_link.state == 0) {
+		(void)snprintf(raw, len, "  Uplink     the one network card");
+		return;
+	}
+	settings_now(&s);
+	(void)snprintf(raw, len, "  Uplink     %s: %s",
+	    bus_net_mode_name(s.uplink - 1), why[s.uplink - 1]);
+}
+
 /*
  * Line idx of F5 into raw: the Internet, its address, route and name
  * servers -- the net VM's lease, else the dom0's own -- the Wi-Fi, the
@@ -3020,11 +3059,12 @@ f5_line(char *raw, size_t len, int idx)
 
 	if (idx == 0) {
 		state = trunk_relay()->wifi_link.state;
-		(void)snprintf(raw, len, "%s%s%s", f5_typing ? "Enter saves    "
+		(void)snprintf(raw, len, "%s%s%s%s", f5_typing ? "Enter saves    "
 		    "Esc drops" : "Up Down pick    Enter join    Delete "
 		    "forgets    ", f5_typing || state == 0 ? "" :
 		    trunk_wifi_asked_off() ? "W Wi-Fi on    " :
-		    "W Wi-Fi off    ", f5_typing ? "" : "Esc closes");
+		    "W Wi-Fi off    ", f5_typing || state == 0 ? "" :
+		    "U uplink    ", f5_typing ? "" : "Esc closes");
 		return;
 	}
 	if (!f5_ok) {
@@ -3088,7 +3128,10 @@ f5_line(char *raw, size_t len, int idx)
 			    ndns > 2 ? " " : "",
 			    ndns > 2 ? f5_ip(c, sizeof(c), dns[2]) : "");
 		break;
-	case 6:
+	case F5_UPLINK:
+		f5_uplink(raw, len);
+		break;
+	case F5_UPLINK + 1:
 		(void)snprintf(raw, len, "  Sessions   %u online, %u without "
 		    "a network", f5.on_switch + f5.on_tap, f5.without);
 		break;

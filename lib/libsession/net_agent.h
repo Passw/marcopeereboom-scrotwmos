@@ -45,8 +45,8 @@ struct net_agent {
 /*
  * A record between PID 1 and the agent, on their uplink socket: up, the
  * supplicant's SCAN and LINK and the uplink's UPLINK, to be sent on the
- * bus; down, a JOIN as the compositor sent it.  type the bus's
- * BUS_MSG_NET_*, the payload its own.
+ * bus; down, a JOIN and an UPLINK_MODE as the compositor sent them.
+ * type the bus's BUS_MSG_NET_*, the payload its own.
  */
 struct net_agent_rec {
 	uint64_t	type;
@@ -55,6 +55,7 @@ struct net_agent_rec {
 		struct bus_net_wifi_link	link;
 		struct bus_net_wifi_join	join;
 		struct bus_net_uplink		uplink;
+		struct bus_net_uplink_mode	mode;
 	} u;
 };
 

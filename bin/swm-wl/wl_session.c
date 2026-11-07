@@ -31,6 +31,7 @@
 
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
+#include "lib/libkeys/keys.h"
 #include "lib/libsession/alert.h"
 #include "lib/libsession/driver.h"
 #include "lib/libsession/mon_async.h"
@@ -2534,6 +2535,34 @@ trunk_wifi_asked_off(void)
 	return (trunk_wifi_off);
 }
 
+/*
+ * F5's uplink mode, the world's settings', to the net VM: at its
+ * handshake and each time the settings are saved; none to a net VM
+ * below BUS_MINOR_NET_MODE.  0, or -1 when the send fails.
+ */
+static int
+trunk_mode(void)
+{
+	struct keys_settings	s;
+	struct bus_msg		out;
+
+	if (!trunk.relay.ready || trunk.conn.peer_minor < BUS_MINOR_NET_MODE)
+		return (0);
+	settings_now(&s);
+	memset(&out, 0, sizeof(out));
+	out.hdr.type = BUS_MSG_NET_UPLINK_MODE;
+	out.hdr.len = sizeof(out.u.net_uplink_mode);
+	out.u.net_uplink_mode.mode = (uint64_t)(s.uplink - 1);
+	return (bus_conn_send(&trunk.conn, &out));
+}
+
+void
+trunk_mode_again(void)
+{
+	if (trunk_mode() != 0)
+		trunk_close("the uplink mode not sent");
+}
+
 /* One message from the trunk, by net_relay's rules. */
 static int
 trunk_msg(void *arg, struct bus_msg *msg)
@@ -2553,6 +2582,9 @@ trunk_msg(void *arg, struct bus_msg *msg)
 	/* A new net VM told F5's radio off at its handshake, not its scan. */
 	if (rv == 1 && r.op == MON_SYNC_READY && trunk_wifi_off &&
 	    trunk.conn.peer_minor >= BUS_MINOR_NET_WIFI && trunk_wifi() != 0)
+		return (-1);
+	/* And its uplink mode: a new one starts at wired first. */
+	if (rv == 1 && r.op == MON_SYNC_READY && trunk_mode() != 0)
 		return (-1);
 	if (rv == 1 && r.op == MON_SYNC_TIME && trunk.relay.drops > 0) {
 		warnx("trunk: %llu NET_TIME records dropped, sooner than "

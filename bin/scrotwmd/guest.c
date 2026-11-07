@@ -2426,10 +2426,11 @@ uplink_lease_say(int afd, const struct net_dhcp *nd, int wifi,
 
 /*
  * The uplink, from net_watch each GUEST_UPLINK_TICK_MS with both a wired
- * NIC and a radio: the wired one while its cable has carrier (or it
- * cannot be read), else the radio's -- Wi-Fi the fallback.  Either way
- * only after the carrier held GUEST_UPLINK_HOLD ticks with no flap (its
- * carrier_up_count the same): a flapping cable does not switch each
+ * NIC and a radio, by F5's mode (BUS_NET_MODE_*): WIRED_ONLY or
+ * WIFI_ONLY, that one at once; WIRED or WIFI, that one, the first, while
+ * it has carrier (or it cannot be read), else the other -- the fallback.
+ * The first's carrier must have held GUEST_UPLINK_HOLD ticks with no flap
+ * (its carrier_up_count the same): a flapping link does not switch each
  * second, and a boot's wired NIC, still negotiating, is not left.  A
  * change stops the engine, which removes the lease: its address and
  * route go, and the clients' resolver and the time stop too (ntp_tick
@@ -2441,33 +2442,42 @@ uplink_lease_say(int afd, const struct net_dhcp *nd, int wifi,
  */
 #define GUEST_UPLINK_HOLD	5
 struct uplink_hold {
-	int	ticks;		/* the wired carrier's, unbroken, up or down */
-	long	ups;		/* its carrier_up_count then */
-	int	up;		/* its carrier then */
+	const char	*first;	/* the link it holds for */
+	int		 ticks;	/* its carrier's, unbroken, up or down */
+	long		 ups;	/* its carrier_up_count then */
+	int		 up;	/* its carrier then */
 };
 
 static void
 uplink_pick(struct net_dhcp *nd, char *uplink, const char *wired,
-    const char *radio, struct net_carrier_line *lim, uint64_t *next,
-    uint32_t *in_force, struct uplink_hold *h)
+    const char *radio, uint64_t mode, struct net_carrier_line *lim,
+    uint64_t *next, uint32_t *in_force, struct uplink_hold *h)
 {
-	const char	*want;
+	const char	*first, *want;
 	char		 line[64];
 	long		 ups;
 	int		 up;
 
 	if (wired[0] == '\0' || radio[0] == '\0')
 		return;
-	up = net_dhcp_carrier(wired) != 0;
-	ups = net_dhcp_ups(wired);
-	if (up != h->up || ups != h->ups)
-		h->ticks = 0;
-	else if (h->ticks < GUEST_UPLINK_HOLD)
-		h->ticks++;
-	h->up = up;
-	h->ups = ups;
-	want = up ? wired : radio;
-	if (strcmp(want, uplink) == 0 || h->ticks < GUEST_UPLINK_HOLD)
+	if (mode == BUS_NET_MODE_WIRED_ONLY || mode == BUS_NET_MODE_WIFI_ONLY)
+		want = mode == BUS_NET_MODE_WIRED_ONLY ? wired : radio;
+	else {
+		first = mode == BUS_NET_MODE_WIFI ? radio : wired;
+		up = net_dhcp_carrier(first) != 0;
+		ups = net_dhcp_ups(first);
+		if (first != h->first || up != h->up || ups != h->ups)
+			h->ticks = 0;
+		else if (h->ticks < GUEST_UPLINK_HOLD)
+			h->ticks++;
+		h->first = first;
+		h->up = up;
+		h->ups = ups;
+		if (h->ticks < GUEST_UPLINK_HOLD)
+			return;
+		want = up ? first : first == wired ? radio : wired;
+	}
+	if (strcmp(want, uplink) == 0)
 		return;
 	net_dhcp_stop(nd);
 	nd->ups = -1;
@@ -2503,7 +2513,7 @@ net_watch(pid_t agent, int s, const char *trunk, char *uplink,
 	struct net_dhcp		nd;
 	struct net_carrier_line	lim;
 	struct bus_net_uplink	said;
-	struct uplink_hold	hold = { 0, -1, 0 };
+	struct uplink_hold	hold = { NULL, 0, -1, 0 };
 	struct pollfd		pfd[5];
 	uint64_t		next = 0, tick = 0;
 	uint32_t		in_force = 0;
@@ -2525,8 +2535,8 @@ net_watch(pid_t agent, int s, const char *trunk, char *uplink,
 			return (-1);
 		if (uplink[0] != '\0' && session_now_ms() >= tick) {
 			tick = session_now_ms() + GUEST_UPLINK_TICK_MS;
-			uplink_pick(&nd, uplink, wired, radio, &lim, &next,
-			    &in_force, &hold);
+			uplink_pick(&nd, uplink, wired, radio, wf->mode, &lim,
+			    &next, &in_force, &hold);
 			uplink_tick(&nd, uplink, &lim);
 		}
 		pfd[1].fd = nd.fd;		/* -1: poll ignores it */

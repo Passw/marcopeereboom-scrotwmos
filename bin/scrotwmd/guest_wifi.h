@@ -58,6 +58,7 @@ struct guest_wifi {
 	unsigned int		 ends;		/* since its link was last up */
 	int			 off;		/* the radio off, as F5 asked */
 	pid_t			 killed;	/* the supplicant radio_off killed; -1 */
+	uint64_t		 mode;		/* the uplink's, BUS_NET_MODE_* */
 	struct bus_net_wifi_link link;		/* the state last sent */
 	struct bus_wifi_net	 want;		/* the network chosen */
 };

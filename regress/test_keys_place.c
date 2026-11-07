@@ -779,6 +779,8 @@ test_settings(void)
 		    "delay 2001" },
 		{ offsetof(struct keys_settings, cursor), 2, 15, "cursor 15" },
 		{ offsetof(struct keys_settings, cursor), 2, 49, "cursor 49" },
+		{ offsetof(struct keys_settings, uplink), 1, 5, "uplink 5" },
+		{ offsetof(struct keys_settings, zero), 1, 1, "its zero 1" },
 	};
 	struct keys_place_rec	r, s;
 	struct keys_settings	set;
@@ -796,6 +798,7 @@ test_settings(void)
 	set.rate = KEYS_SET_RATE_MAX;
 	set.delay = KEYS_SET_DELAY_MAX;
 	set.cursor = KEYS_SET_CURSOR_MIN;
+	set.uplink = KEYS_SET_UPLINK_WIFI_ONLY;
 	memset(&r, 0, sizeof(r));
 	r.settings = set;
 	tally_check(keys_place_rec_build(&r, buf) == 0 &&
@@ -902,7 +905,7 @@ test_settings(void)
 int
 main(void)
 {
-	tally_plan(118);
+	tally_plan(120);
 	(void)signal(SIGALRM, SIG_DFL);
 	(void)alarm(WATCHDOG_S);
 	printf("a backup place's keys:\n");

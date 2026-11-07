@@ -806,6 +806,34 @@ test_net_uplink(void)
 	    "uplink: NULL, refused");
 }
 
+/* NET_UPLINK_MODE: the compositor's alone, to the net VM; its modes. */
+static void
+test_net_uplink_mode(void)
+{
+	struct bus_net_uplink_mode	m;
+
+	tally_check(BUS_VERSION_MINOR >= BUS_MINOR_NET_MODE &&
+	    bus_msg_direction(BUS_MSG_NET_UPLINK_MODE) == BUS_DIR_TO_SESSION &&
+	    !bus_msg_net_vm_only(BUS_MSG_NET_UPLINK_MODE) &&
+	    bus_msg_payload_len(BUS_MSG_NET_UPLINK_MODE, NULL) == sizeof(m) &&
+	    strcmp(bus_msg_type_name(BUS_MSG_NET_UPLINK_MODE),
+	    "NET_UPLINK_MODE") == 0,
+	    "uplink mode: to the net VM, its size and name");
+	for (m.mode = 0; m.mode <= BUS_NET_MODE_MAX; m.mode++)
+		if (bus_msg_validate_net_uplink_mode(&m) != 0)
+			break;
+	tally_check(m.mode == BUS_NET_MODE_MAX + 1,
+	    "uplink mode: each mode taken");
+	tally_check(bus_msg_validate_net_uplink_mode(&m) == -1 &&
+	    bus_msg_validate_net_uplink_mode(NULL) == -1,
+	    "uplink mode: past the last, NULL, refused");
+	tally_check(strcmp(bus_net_mode_name(BUS_NET_MODE_WIRED),
+	    "wired first") == 0 && strcmp(bus_net_mode_name(
+	    BUS_NET_MODE_WIFI_ONLY), "Wi-Fi only") == 0 &&
+	    strcmp(bus_net_mode_name(BUS_NET_MODE_MAX + 1), "?") == 0,
+	    "uplink mode: its names; past the last, ?");
+}
+
 /*
  * The Wi-Fi records: SCAN and LINK the net VM's alone,
  * JOIN to it; each field's bounds; a byte past a length, refused.
@@ -2030,7 +2058,7 @@ test_buf_bounds(void)
 int
 main(void)
 {
-	tally_plan(352);
+	tally_plan(356);
 	fprintf(stderr, "--- test_bus_msg ---\n");
 
 	test_payload_len_known();
@@ -2054,6 +2082,7 @@ main(void)
 	test_net_time_record();
 	test_net_wifi_records();
 	test_net_uplink();
+	test_net_uplink_mode();
 	test_buf_records();
 	test_buf_give_records();
 	test_scene();

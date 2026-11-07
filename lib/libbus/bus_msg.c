@@ -117,6 +117,8 @@ static const struct msg_info msg_table[] = {
 	    "NET_WIFI_JOIN",	BUS_DIR_TO_SESSION },
 	{ BUS_MSG_NET_UPLINK,		sizeof(struct bus_net_uplink),
 	    "NET_UPLINK",	BUS_DIR_TO_COMPOSITOR },
+	{ BUS_MSG_NET_UPLINK_MODE,	sizeof(struct bus_net_uplink_mode),
+	    "NET_UPLINK_MODE",	BUS_DIR_TO_SESSION },
 };
 
 #define MSG_TABLE_LEN	(sizeof(msg_table) / sizeof(msg_table[0]))
@@ -413,6 +415,21 @@ bus_msg_validate_net_uplink(const struct bus_net_uplink *u)
 		if (u->dns[i] != 0)
 			return (-1);
 	return (0);
+}
+
+int
+bus_msg_validate_net_uplink_mode(const struct bus_net_uplink_mode *m)
+{
+	return (m != NULL && m->mode <= BUS_NET_MODE_MAX ? 0 : -1);
+}
+
+const char *
+bus_net_mode_name(uint64_t mode)
+{
+	static const char *const	name[] = { "wired first", "Wi-Fi first",
+					    "wired only", "Wi-Fi only" };
+
+	return (mode <= BUS_NET_MODE_MAX ? name[mode] : "?");
 }
 
 int

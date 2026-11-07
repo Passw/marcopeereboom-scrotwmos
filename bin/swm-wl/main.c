@@ -6356,6 +6356,8 @@ settings_now(struct keys_settings *s)
 		s->delay = KB_REPEAT_DELAY;
 	if (s->cursor == 0)
 		s->cursor = (uint16_t)settings_cursor();
+	if (s->uplink == 0)
+		s->uplink = KEYS_SET_UPLINK_WIRED;
 }
 
 int
@@ -6372,6 +6374,7 @@ settings_set(const struct keys_settings *s, char *err, size_t len)
 		    input_rec[i].dev != NULL)
 			settings_device(input_rec[i].dev);
 	cursor_size(settings_cursor());
+	trunk_mode_again();
 	return (0);
 }
 

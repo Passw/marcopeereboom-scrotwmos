@@ -1016,6 +1016,12 @@ int	keys_place_hdr_none(const uint8_t h[KEYS_PLACE_HDR_LEN]);
 #define KEYS_SET_DELAY_MAX	2000
 #define KEYS_SET_CURSOR_MIN	16	/* px */
 #define KEYS_SET_CURSOR_MAX	48	/* the cursor plane's 64 px, its tag */
+/* The net VM's uplink, F5's mode: not set is WIRED (BUS_NET_MODE_*). */
+#define KEYS_SET_UPLINK_WIRED	1
+#define KEYS_SET_UPLINK_WIFI	2
+#define KEYS_SET_UPLINK_WIRED_ONLY 3
+#define KEYS_SET_UPLINK_WIFI_ONLY 4
+#define KEYS_SET_UPLINK_MAX	KEYS_SET_UPLINK_WIFI_ONLY
 struct keys_settings {
 	uint8_t		speed;		/* 1 to KEYS_SET_SPEED_MAX */
 	uint8_t		profile;	/* KEYS_SET_FLAT, _ADAPTIVE */
@@ -1025,6 +1031,8 @@ struct keys_settings {
 	uint8_t		rate;		/* 1 to KEYS_SET_RATE_MAX */
 	uint16_t	delay;		/* KEYS_SET_DELAY_MIN to _MAX */
 	uint16_t	cursor;		/* KEYS_SET_CURSOR_MIN to _MAX */
+	uint8_t		uplink;		/* KEYS_SET_UPLINK_*: F5's mode */
+	uint8_t		zero;
 };
 int	keys_settings_ok(const struct keys_settings *s);
 #define KEYS_PLACE_NONE		0

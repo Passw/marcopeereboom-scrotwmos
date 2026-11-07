@@ -32,6 +32,8 @@
 #include "lib/libsession/session_caps.h"
 
 static int	join_down(struct net_agent *, const struct bus_net_wifi_join *);
+static int	mode_down(struct net_agent *,
+		    const struct bus_net_uplink_mode *);
 
 _Static_assert(NET_SWITCH_PORTS <= 64, "held has a bit a tag");
 
@@ -207,6 +209,8 @@ net_agent_msg(struct net_agent *a, const struct bus_msg *in,
 		return (1);
 	case BUS_MSG_NET_WIFI_JOIN:
 		return (join_down(a, &in->u.net_wifi_join));
+	case BUS_MSG_NET_UPLINK_MODE:
+		return (mode_down(a, &in->u.net_uplink_mode));
 	default:
 		(void)snprintf(line, sizeof(line), "net: a %s from the "
 		    "compositor dropped\n", bus_msg_type_name(in->hdr.type));
@@ -239,6 +243,28 @@ join_down(struct net_agent *a, const struct bus_net_wifi_join *j)
 	n = write(a->wifi, &r, sizeof(r));
 	explicit_bzero(&r, sizeof(r));
 	return (n == (ssize_t)sizeof(r) ? 0 : -1);
+}
+
+/*
+ * The uplink's mode to PID 1, which picks between a wired NIC and a
+ * radio: with no radio, there is nothing to pick.  0, or -1 when the
+ * socket fails.
+ */
+static int
+mode_down(struct net_agent *a, const struct bus_net_uplink_mode *m)
+{
+	struct net_agent_rec	r;
+
+	if (bus_msg_validate_net_uplink_mode(m) != 0) {
+		a->say("net: uplink: a mode refused\n");
+		return (0);
+	}
+	if (a->wifi <= 0)
+		return (0);
+	memset(&r, 0, sizeof(r));
+	r.type = BUS_MSG_NET_UPLINK_MODE;
+	r.u.mode = *m;
+	return (write(a->wifi, &r, sizeof(r)) == (ssize_t)sizeof(r) ? 0 : -1);
 }
 
 int

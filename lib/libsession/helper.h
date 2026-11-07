@@ -620,10 +620,10 @@ _Static_assert(sizeof(struct helper_tm_rows) == 16 + HELPER_TM_ROWS *
 #define HELPER_SETTINGS_SET	2
 struct helper_settings {
 	uint32_t		mode;	/* HELPER_SETTINGS_* */
-	uint16_t		zero;
+	uint32_t		zero;
 	struct keys_settings	s;
 };
-_Static_assert(sizeof(struct helper_settings) == 16,
+_Static_assert(sizeof(struct helper_settings) == 20,
     "helper_settings is packed");
 
 /*

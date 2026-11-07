@@ -1908,7 +1908,7 @@ test_settings(void)
 {
 	static const struct {
 		uint32_t	 mode, reply_mode, status;
-		uint16_t	 zero;
+		uint32_t	 zero;
 		uint8_t		 speed;		/* the answer's */
 		const char	*why;		/* NULL: done */
 	} rows[] = {
