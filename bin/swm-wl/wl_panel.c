@@ -3110,8 +3110,10 @@ f5_line(char *raw, size_t len, int idx)
  * each reads every page and no IOMMU stops it, so F9 says so whenever
  * one answered; then each PCI device by its group, its address, its
  * slot's name, its class and its driver.  A group of more than one
- * function, its bridges not counted, is marked shared: none of them is
- * kept from the others' memory.  Sampled on open from sysfs, plain
+ * function, its bridges not counted, is marked shared, with its group in
+ * hex to tell two such groups apart: none of them is kept from the
+ * others' memory.  A group a guest's VMM has (vfio) is marked with the
+ * VM's session, from GPU_STATUS.  Sampled on open from sysfs, plain
  * attributes, no
  * device lock (a group's type takes the group's mutex, held while a
  * device joins or leaves it, not through a probe); Up and Down scroll the devices a row, Page Up and Page
@@ -3141,6 +3143,7 @@ struct f9_dev {
 	unsigned int	cls;
 	int		group;		/* -1: none */
 	bool		shared;
+	char		vm[HELPER_GPU_USER];	/* its group's VM, or "" */
 };
 
 static char		f9_cpu[16];
@@ -3455,6 +3458,7 @@ f9_sample(void)
 	static const char	*dtype[] = { "DMA", "DMA-FQ", "identity",
 				    "blocked" };
 	struct f9_dev		 t;
+	const struct helper_gpu	*h;
 	struct gpu_fn		*fn;
 	size_t			 fnn, fi;
 	struct dirent		*de;
@@ -3605,6 +3609,21 @@ f9_sample(void)
 		f9d[i].shared = f9d[i].group >= 0 && f9d[i].cls >> 16 !=
 		    0x06 && k > 1;
 	}
+	/* A VM's: the group a guest's VMM has, its functions but bridges. */
+	for (fi = 0; fi < f9_gs.n; fi++) {
+		h = &f9_gs.g[fi];
+		if (h->hand != GPU_HAND_IN_USE || h->user[0] == '\0')
+			continue;
+		for (j = 0; j < f9d_n && strcmp(f9d[j].addr, h->addr) != 0;
+		    j++)
+			;
+		for (i = 0; i < f9d_n; i++)
+			if (i == j || (j < f9d_n && f9d[j].group >= 0 &&
+			    f9d[i].group == f9d[j].group &&
+			    f9d[i].cls >> 16 != 0x06))
+				(void)strlcpy(f9d[i].vm, h->user,
+				    sizeof(f9d[i].vm));
+	}
 	f9_appr_build();
 }
 
@@ -3741,7 +3760,7 @@ f9_line(char *raw, size_t len, int idx)
 	const struct f9_unit	*u;
 	const struct f9_dev	*p;
 	char			 note[256];
-	char			 g[16];
+	char			 g[16], with[64];
 	int			 i, k, n;
 
 	f9_note(note, sizeof(note));
@@ -3833,10 +3852,14 @@ f9_line(char *raw, size_t len, int idx)
 			(void)snprintf(g, sizeof(g), "%d", p->group);
 		else
 			(void)strlcpy(g, "-", sizeof(g));
+		with[0] = '\0';
+		if (p->shared)
+			f9_cat(with, sizeof(with), "  shared [%x]", p->group);
+		if (p->vm[0] != '\0')
+			f9_cat(with, sizeof(with), "  vm [%s]", p->vm);
 		(void)snprintf(raw, len, "  %5s  %-13.13s  %-8.8s  %-17s  "
 		    "%-20.20s%s", g, p->addr, p->slot[0] != '\0' ? p->slot :
-		    "-", f9_class(p->cls), p->drv, p->shared ? "  shared" :
-		    "");
+		    "-", f9_class(p->cls), p->drv, with);
 	}
 }
 
@@ -4062,7 +4085,7 @@ static const char *const	f1_panels[] = {
 	"F6   disks: reads, writes, mounts; Enter opens one",
 	"F7   usb: a scan, accept and remove; the inputs, the outputs",
 	"F8   machine: cpu, heat, fans, memory, battery",
-	"F9   iommu: each device's group, the shared marked",
+	"F9   iommu: each device's group, the shared and a VM's marked",
 	"F10  power: lock, sleep, reboot, power off",
 	"F11  backups: the points of your home, the backup place",
 	"F12  settings: the pointer and the keyboard",

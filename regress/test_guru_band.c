@@ -1444,8 +1444,8 @@ iommu_line_len(void)
  * last), then its address.  34 cells to the class, padded to 17 (no class
  * word is longer), two, then the driver ("none" for none), or, when the
  * device's group has more than one function not a bridge (class 06) and
- * it is not one, the driver padded to 20 and "  shared".  *shared says
- * which.
+ * it is not one, the driver padded to 20 and "  shared [<group, hex>]".
+ * *shared says which.  No VM has a device here: no "  vm [..]".
  */
 static int
 iommu_dev_len(int row, int *shared)
@@ -1506,7 +1506,8 @@ iommu_dev_len(int row, int *shared)
 		if (grp[j] == grp[i] && !bridge[j])
 			k++;
 	*shared = grp[i] >= 0 && !bridge[i] && k > 1;
-	return (*shared ? 34 + 17 + 2 + 20 + 8 :
+	return (*shared ? 34 + 17 + 2 + 20 + 8 + snprintf(NULL, 0, " [%x]",
+	    grp[i]) :
 	    34 + 17 + 2 + (int)strnlen(drv[i], 20));
 }
 
