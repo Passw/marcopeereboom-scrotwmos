@@ -614,6 +614,28 @@ disk_is_loop(const char *path)
 	return (1);
 }
 
+int
+disk_byid(const char *link, char *out, size_t cap)
+{
+	char		 to[PATH_MAX];
+	const char	*base;
+	ssize_t		 len;
+
+	if ((len = readlink(link, to, sizeof(to) - 1)) < 0) {
+		warn("%s: not a disk this machine has", link);
+		return (-1);
+	}
+	to[len] = '\0';
+	base = strrchr(to, '/') != NULL ? strrchr(to, '/') + 1 : to;
+	if (base[0] == '\0' || strcmp(base, ".") == 0 ||
+	    strcmp(base, "..") == 0 ||
+	    snprintf(out, cap, "/dev/%s", base) >= (int)cap) {
+		warnx("%s: names no disk (%s)", link, to);
+		return (-1);
+	}
+	return (0);
+}
+
 char *
 disk_resolve(const char *rule, int force, const char *sysroot,
     const char *mounts)
@@ -621,8 +643,20 @@ disk_resolve(const char *rule, int force, const char *sysroot,
 	struct blockdev	 devs[INSTALL_DISKS_MAX];
 	struct blockdev	*pick = NULL;
 	const char	*name, *devroot = NULL;
-	char		 path[80];
+	char		 path[80], byid[80];
 	int		 n, i, found;
+
+	/*
+	 * A disk named by its serial (udev's by-id link): the whole disk it
+	 * points at, then every check of a /dev path below.
+	 */
+	if (strncmp(rule, INSTALL_DISK_BYID, sizeof(INSTALL_DISK_BYID) - 1) ==
+	    0) {
+		if (disk_byid(rule, byid, sizeof(byid)) != 0)
+			return (NULL);
+		warnx("%s is %s", rule, byid);
+		rule = byid;
+	}
 
 	if (sysroot == NULL) {
 		sysroot = "/sys/block";

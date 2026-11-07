@@ -705,7 +705,8 @@ usage(void)
 	fprintf(stderr,
 	    "usage: swmtool survey [--json]\n"
 	    "       swmtool plan [-o <file>]\n"
-	    "       swmtool install [--dry-run] [--force] [--allow-real-disk]\n"
+	    "       swmtool install [--dry-run | --which-disk] [--force]\n"
+	    "                       [--allow-real-disk]\n"
 	    "                       [--passphrase-file <file>]\n"
 	    "                       [--passwords <file>] [--batch]\n"
 	    "                       [--log <file>]\n"

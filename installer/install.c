@@ -138,8 +138,8 @@ static void
 install_usage(void)
 {
 	fprintf(stderr,
-	    "usage: swmtool install [--dry-run] [--force] [--allow-real-disk] "
-	    "[--batch]\n"
+	    "usage: swmtool install [--dry-run | --which-disk] [--force] "
+	    "[--allow-real-disk] [--batch]\n"
 	    "                       [--passphrase-file <file>] [--passwords <file>]\n"
 	    "                       [--log <file>]\n"
 	    "                       [-S <block dir, a fixture: never runs>]\n"
@@ -333,6 +333,7 @@ cmd_install(int argc, char **argv)
 	char			*luks_uuid = NULL, *rel = NULL, *self = NULL;
 	char			*conf = NULL;
 	int			 dry = 0, force = 0, allow_real = 0, batch = 0, i = 1;
+	int			 which = 0;
 	int			 encrypt, have_plan = 0, worlds, fwlater = 0;
 	int			 rc = INSTALL_EXIT_UNWRITTEN;
 	int			 diskfd = -1, logfd = -1;
@@ -352,6 +353,8 @@ cmd_install(int argc, char **argv)
 	for (; i < argc; i++) {
 		if (strcmp(argv[i], "--dry-run") == 0)
 			dry = 1;
+		else if (strcmp(argv[i], "--which-disk") == 0)
+			which = 1;	/* the disk the gates pass, and stop */
 		else if (strcmp(argv[i], "--force") == 0)
 			force = 1;
 		else if (strcmp(argv[i], "--allow-real-disk") == 0)
@@ -388,7 +391,7 @@ cmd_install(int argc, char **argv)
 		} else
 			break;
 	}
-	if (argc - i != 1) {
+	if (argc - i != 1 || (dry && which)) {
 		install_usage();
 		return (2);
 	}
@@ -421,6 +424,24 @@ cmd_install(int argc, char **argv)
 		warnx("--passwords: the answer has no worlds");
 		answer_free(&ans);
 		return (2);
+	}
+
+	/* erase = yes is the plan's own --force. */
+	if (strcmp(ans.erase, "yes") == 0)
+		force = 1;
+
+	/*
+	 * --which-disk: the disk the plan names, through every gate the
+	 * install's own resolve passes, on stdout; nothing else read or
+	 * written.  The media shows and confirms it before an install.
+	 */
+	if (which) {
+		if ((disk = disk_resolve(ans.disk, force, sysroot,
+		    sysroot != NULL ? "/dev/null" : NULL)) == NULL)
+			goto out;
+		printf("%s\n", disk);
+		rc = 0;
+		goto out;
 	}
 
 	/*

@@ -64,6 +64,10 @@
 #        PHASE2=0  phase 2 not run: the update proof right after the
 #               install (phase 4's kernels then find no boot log: no
 #               boot came before it)
+#        STICK=1  the plan (unattended = yes, disk = only) and the
+#               passwords on a copy of the stick, swm/plan and
+#               swm/passwords, not by fw_cfg: the media's unattended
+#               install, as on metal
 #        UPDATE=1  then the update proof (dom0): a release and media of
 #               the worlds' repo at revision 2 (make release,
 #               make install-media), booted on the installed disk with
@@ -92,6 +96,7 @@ OVMF_VARS=${OVMF_VARS:-/usr/share/qemu/edk2-i386-vars.fd}
 NIC="-device pcie-root-port,id=rpn,chassis=8,x-speed=5,slot=8,hotplug=off,addr=0x10
     -device e1000e,netdev=n0,rombar=0,bus=rpn,addr=0x0"
 BASE="${BASE:-dom0}"
+STICK="${STICK:-0}"
 # The test passwords, in the verifier's slot order.
 export SWM_WPASS1=banana12 SWM_WPASS2=cherry12 SWM_WPASS3=decoy123 \
     SWM_WPASS4=rescue12
@@ -133,7 +138,8 @@ cleanup() {
 	# A kept disk outside W outlives W; one in it keeps W, the rest gone.
 	if [ "$KEEP_DISK" = 1 ]; then
 		case $DISK in
-		"$W"/*)	rm -f "$W/plan" "$W/pw" "$W/vars.fd" "$W/log" ;;
+		"$W"/*)	rm -f "$W/plan" "$W/pw" "$W/vars.fd" "$W/log" \
+			    "$W/stick.img" ;;
 		*)	rm -rf "$W" ;;
 		esac
 		echo "run-install-proof: the target disk is kept: $DISK"
@@ -223,6 +229,34 @@ truncate -s "${DISK_GB}G" "$DISK"
 # A byol takes no passwords file: it has no worlds.
 PWCFG="name=opt/swmpass,file=$W/pw"
 [ "$BASE" = dom0 ] || PWCFG=
+# By fw_cfg, or STICK=1: on a copy of the stick, as a user puts them
+# there, and nothing by fw_cfg.
+PLANCFG="name=opt/swmplan,file=$W/plan"
+TAKEN='swm-install: the plan.* came by fw_cfg'
+if [ "$STICK" = 1 ]; then
+	sed -i 's|^disk = .*|disk = only|' "$W/plan"
+	echo "unattended = yes" >> "$W/plan"
+	cp "$MEDIA" "$W/stick.img"
+	MEDIA=$W/stick.img
+	sudo -n sh -uc '
+		loop=$(losetup -fP --show "$1") || exit 1
+		mnt=$(mktemp -d) rc=0 n=0
+		while [ ! -b "${loop}p1" ] && [ $n -lt 50 ]; do
+			sleep 0.1; n=$((n + 1)); done
+		{ mount "${loop}p1" "$mnt" && mkdir -p "$mnt/swm" &&
+		  cp "$2" "$mnt/swm/plan" &&
+		  { [ -z "$3" ] || cp "$3" "$mnt/swm/passwords"; } &&
+		  sync; } || rc=1
+		umount "$mnt" 2>/dev/null
+		rmdir "$mnt"
+		losetup -d "$loop"
+		exit $rc' sh "$W/stick.img" "$W/plan" \
+	    "$([ "$BASE" = dom0 ] && echo "$W/pw")" ||
+	    die "the plan not put on the stick's copy"
+	PLANCFG=
+	PWCFG=
+	TAKEN='swm-install: plan: from the stick, unattended'
+fi
 # The plan installed onto the blank disk $1, its serial log $2, its
 # firmware's vars $3.
 install_disk() {
@@ -241,13 +275,13 @@ sh "$REPO/scripts/appliance/slot.sh" \
     -drive if=none,id=target,format=raw,file="$DISK" \
     -device nvme,drive=target,serial=swmtarget \
     -netdev user,id=n0 $NIC \
-    -fw_cfg name=opt/swmplan,file="$W/plan" \
+    ${PLANCFG:+-fw_cfg} ${PLANCFG:+"$PLANCFG"} \
     ${PWCFG:+-fw_cfg} ${PWCFG:+"$PWCFG"} \
     -display none -serial file:"$SERIAL" -no-reboot &
 QPID=$!
 # A failure is said at once, and the installer then waits at a shell: stop
-# there.  The plan must be taken by fw_cfg within five minutes, or the
-# media fell into the metal path (the wizard), which no one answers.
+# there.  The plan must be taken (by fw_cfg, or from the stick) within
+# five minutes, or the media fell into the wizard, which no one answers.
 # The five minutes start when qemu opens its serial, past a slot's wait.
 _t=0
 while kill -0 "$QPID" 2>/dev/null; do
@@ -256,11 +290,9 @@ while kill -0 "$QPID" 2>/dev/null; do
 		tail -30 "$SERIAL"
 		die "phase 1: INSTALL FAILED (see $SERIAL)"
 	fi
-	[ "$_t" -lt 300 ] || grep -aq \
-	    'swm-install: the plan.* came by fw_cfg' \
-	    "$SERIAL" 2>/dev/null || {
+	[ "$_t" -lt 300 ] || grep -aq "$TAKEN" "$SERIAL" 2>/dev/null || {
 		tail -30 "$SERIAL" 2>/dev/null
-		die "phase 1: the plan was not taken by fw_cfg in 5 minutes (see $SERIAL)"
+		die "phase 1: the plan was not taken in 5 minutes (see $SERIAL)"
 	}
 	sleep 5
 	_t=$(( _t + 5 ))

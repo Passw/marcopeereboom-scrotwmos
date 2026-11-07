@@ -138,13 +138,22 @@ v_timezone(const char *s)
 	return (0);
 }
 
-/* A disk: a rule word, or a /dev path with a safe charset. */
+/*
+ * A disk: a rule word, a /dev path with a safe charset, or a name under
+ * /dev/disk/by-id (INSTALL_DISK_BYID), one component: the serial's dots
+ * and colons too.
+ */
 static int
 v_disk(const char *s)
 {
+	const size_t	n = sizeof(INSTALL_DISK_BYID) - 1;
+
 	if (strcmp(s, "largest") == 0 || strcmp(s, "largest-nvme") == 0 ||
 	    strcmp(s, "only") == 0)
 		return (0);
+	if (strncmp(s, INSTALL_DISK_BYID, n) == 0)
+		return (strcmp(s + n, ".") == 0 || strcmp(s + n, "..") == 0 ?
+		    -1 : charset(s + n, LOWER UPPER DIGIT "_-.:", 128));
 	if (strncmp(s, "/dev/", 5) != 0)
 		return (-1);
 	return (charset(s, LOWER UPPER DIGIT "/_-", 128));
@@ -649,6 +658,8 @@ static const struct field fields[] = {
 	{ "base",		offsetof(struct install_answer, base),		0, v_base },
 	{ "keyboard",		offsetof(struct install_answer, keyboard),	1, v_keyboard },
 	{ "disk",		offsetof(struct install_answer, disk),		1, v_disk },
+	{ "erase",		offsetof(struct install_answer, erase),		0, v_yesno },
+	{ "unattended",		offsetof(struct install_answer, unattended),	0, v_yesno },
 	/* hostname is advanced/defaulted; user+password_hash are byol-only
 	 * (dom0 has no login user).  Their conditional requirement is enforced
 	 * after the table walk, not here. */
@@ -1295,6 +1306,8 @@ answer_parse(const char *path, struct install_answer *ans)
 	if (!dom0)
 		answer_default(&ans->packages, "shell");
 	answer_default(&ans->allow_hotplug, "no");
+	answer_default(&ans->erase, "no");
+	answer_default(&ans->unattended, "no");
 	/* A home's points: the monitor's, a dom0's (byol's home is a dir). */
 	if (ans->points != NULL && !dom0) {
 		warnx("%s: points are for a dom0 with worlds", path);
@@ -1351,6 +1364,8 @@ answer_free(struct install_answer *ans)
 	free(ans->gateway);
 	free(ans->dns);
 	free(ans->allow_hotplug);
+	free(ans->erase);
+	free(ans->unattended);
 	free(ans->points);
 	free(ans->swap);
 	free(ans->swap_fill);

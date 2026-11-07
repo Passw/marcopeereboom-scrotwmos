@@ -122,6 +122,12 @@ struct install_answer {
 				   + a regular userland)		*/
 	char	*keyboard;	/* xkb layout, e.g. "us"			*/
 	char	*disk;		/* a rule ("largest-nvme") or a /dev path*/
+	char	*erase;		/* "yes"/"no" (default no): a disk holding
+				   data is erased, as --force		*/
+	char	*unattended;	/* "yes"/"no" (default no): the media
+				   installs this plan from the stick with
+				   no question; swmtool itself asks none
+				   only under --batch			*/
 	char	*hostname;
 	char	*user;		/* byol: the login account.  dom0: unused --
 				   the boot username is the world selector,
@@ -487,8 +493,9 @@ int	block_scan(const char *sysroot, const char *devroot,
 
 /*
  * Resolve rule to a /dev path.  rule is a /dev path -- one of the scanned
- * whole disks, or a loop device; never an alias, a partition or a mapper
- * path -- or one of "largest", "largest-nvme", "only", which never pick a
+ * whole disks, or a loop device, or a link under INSTALL_DISK_BYID to a
+ * whole disk; never another alias, a partition or a mapper path -- or
+ * one of "largest", "largest-nvme", "only", which never pick a
  * removable disk.  A disk in use (mounted, or another device built on it)
  * is always refused, and the install media always; one with partitions
  * unless force is set.  sysroot and mounts default to /sys/block and
@@ -498,6 +505,15 @@ int	block_scan(const char *sysroot, const char *devroot,
  */
 char	*disk_resolve(const char *rule, int force, const char *sysroot,
 	    const char *mounts);
+/* Where a plan's disk may be named by its serial: udev's links. */
+#define INSTALL_DISK_BYID	"/dev/disk/by-id/"
+/*
+ * The disk a by-id link names: its target's last component, as
+ * /dev/<name>, into out.  udev's links are relative ("../../nvme0n1"); a
+ * partition's link gives the partition, which disk_resolve then refuses.
+ * 0, or -1 with the reason on stderr.
+ */
+int	disk_byid(const char *link, char *out, size_t cap);
 
 /*
  * True if path is a loop device (/dev/loop and digits to the end, never a

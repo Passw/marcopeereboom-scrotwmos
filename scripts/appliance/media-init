@@ -21,7 +21,10 @@
 #
 #   under qemu, on TEST media only, the plan and the passwords file come by
 #   fw_cfg (the proof): swmtool install --batch, nothing asked;
-#   on metal, nothing is handed in: the wizard (swmtool plan) runs on the
+#   on metal, a plan on the stick (swm/plan): with unattended = yes,
+#   swmtool install --batch, nothing asked, and a power-off; without it,
+#   its disk confirmed by typing its name;
+#   on metal, nothing on the stick: the wizard (swmtool plan) runs on the
 #   first console, the disk it names is confirmed by typing its name, and
 #   swmtool install asks each world's password twice.
 #
@@ -365,6 +368,67 @@ udevadm settle --timeout=30 >> "$LOG" 2>&1
 # The boot scrolled by; from here the kernel keeps to its log.
 dmesg -n 1
 
+# A plan on the stick, on metal: swm/plan on its FAT partition (labelled
+# SWMINSTALL, as make install-media labels it), and beside it, if there,
+# swm/passwords (a dom0's worlds, as --passwords reads them) and
+# swm/passphrase (byol's encrypt = yes).  Each copied to /run, root's and
+# 0600, and the stick let go: nothing reads it after.  One stick alone:
+# sticks written from one image are alike, and two give none.  The plan's
+# repo is the mirror the network step proves; unattended = yes installs
+# it with no question (below).
+STICK=
+UNATTENDED=
+stick_label() {
+	_n=0
+	_dev=
+	for _p in /sys/class/block/*; do
+		[ -e "$_p/partition" ] || continue
+		case $(dd if="/dev/${_p##*/}" bs=1 skip=71 count=11 \
+		    2>/dev/null) in
+		'SWMINSTALL '*) _n=$((_n + 1)); _dev=/dev/${_p##*/} ;;
+		esac
+	done
+}
+stick_plan() {
+	# A USB stick comes after udev settles: up to 15 s for it.
+	_t=0
+	stick_label
+	while [ "$_n" -eq 0 ] && [ "$_t" -lt 15 ]; do
+		sleep 1
+		_t=$((_t + 1))
+		stick_label
+	done
+	[ "$_n" -eq 1 ] || { tell "stick: $_n partitions labelled SWMINSTALL:" \
+	    "no plan read ($(ls /sys/class/block | tr '\n' ' '))"; return 0; }
+	mkdir -p /run/stick
+	mount -t vfat -o ro,nosuid,nodev,noexec "$_dev" /run/stick \
+	    >> "$LOG" 2>&1 || { tell "stick: $_dev does not mount"
+	    rmdir /run/stick; return 0; }
+	[ -f /run/stick/swm/plan ] || tell "stick: no swm/plan"
+	if [ -f /run/stick/swm/plan ]; then
+		( umask 077
+		  cp /run/stick/swm/plan /run/plan
+		  [ ! -f /run/stick/swm/passwords ] ||
+		      cp /run/stick/swm/passwords /run/passwords
+		  [ ! -f /run/stick/swm/passphrase ] ||
+		      cp /run/stick/swm/passphrase /run/passphrase ) &&
+		    STICK=1
+	fi
+	umount /run/stick
+	rmdir /run/stick
+}
+if [ -z "$PROOF" ]; then
+	stick_plan
+	if [ -n "$STICK" ]; then
+		_r=$(sed -n 's/^[[:space:]]*repo[[:space:]]*=[[:space:]]*//p' \
+		    /run/plan)
+		[ -z "$_r" ] || MIRROR=$_r
+		sed -n 's/^[[:space:]]*unattended[[:space:]]*=[[:space:]]*//p' \
+		    /run/plan | grep -q '^yes' && UNATTENDED=1
+		say "plan: from the stick${UNATTENDED:+, unattended}"
+	fi
+fi
+
 # An address, IPv4 only, and the mirror answering, before anything is
 # asked: once, then again on Enter.  Each try is one dhcpcd that asks on
 # every interface, one that comes late too, waits for a lease and exits
@@ -397,11 +461,11 @@ if [ -z "$(wifi_if)" ]; then
 	} >> "$LOG" 2>&1
 fi
 # Wired or Wi-Fi, asked on a box with a radio (wired the default), first
-# and again after each failure; wired alone on one with none, and in the
-# proof.  The serial console and the log keep their lines (the tests
+# and again after each failure; wired alone on one with none, in the
+# proof and in an unattended install.  The serial console and the log keep their lines (the tests
 # read them): "network: <address>", "no address".
 while :; do
-	if [ -n "$(wifi_if)" ] && [ -z "$PROOF" ]; then
+	if [ -n "$(wifi_if)" ] && [ -z "$PROOF" ] && [ -z "$UNATTENDED" ]; then
 		tell "network: wired or wifi"
 		printf '\033[0;32m    %s ' "network wired or wifi [wired]:" > "$TTY"
 		read -r _k < "$TTY"
@@ -540,6 +604,51 @@ if [ -n "$PROOF" ]; then
 	off
 fi
 
+# The stick's files for swmtool install: --passwords, --passphrase-file.
+stick_args() {
+	STICKARGS=
+	[ ! -f /run/passwords ] || STICKARGS="--passwords /run/passwords"
+	[ ! -f /run/passphrase ] ||
+	    STICKARGS="$STICKARGS --passphrase-file /run/passphrase"
+}
+stick_args
+
+# Unattended, the stick's plan with unattended = yes: its disk said, then
+# swmtool install --batch, nothing asked.  The plan's erase decides a disk
+# that holds data, as --force (no --force here).  A refusal writes nothing:
+# said, and the wizard follows.  A success powers off: the stick still in
+# would install again at the next boot.
+if [ -n "$UNATTENDED" ]; then
+	chvt 1 2>/dev/null
+	if _disk=$("$SWMTOOL" install --which-disk --allow-real-disk \
+	    /run/plan 2> /run/which); then
+		say "unattended: installing to $_disk"
+		: > /run/rc
+		# shellcheck disable=SC2086
+		{ "$SWMTOOL" install --batch --allow-real-disk --log "$LOG" \
+		      $STICKARGS /run/plan 2>&1
+		  echo $? > /run/rc; } | tee -a "$LOG" > "$TTY"
+		_rc=$(cat /run/rc)
+		rm -f /run/passwords /run/passphrase /run/rc
+		case $_rc in
+		0)	say "INSTALL OK: unattended; powering off"
+			off ;;
+		"$NOTHING" | 2)
+			say "the stick's plan was refused (above): nothing" \
+			    "was written; the wizard instead" ;;
+		*)	failed "swmtool install exited $_rc" ;;
+		esac
+	else
+		cat /run/which > "$TTY"
+		cat /run/which >> "$LOG"
+		say "the stick's plan was refused (above): nothing was" \
+		    "written; the wizard instead"
+	fi
+	rm -f /run/which /run/passwords /run/passphrase
+	STICK=
+	STICKARGS=
+fi
+
 # Metal: the wizard on the first console, the disk confirmed by name;
 # swmtool's own words (its steps, its questions) to the screen and the
 # log both, the tools' to the log only (--log): the second console has
@@ -560,9 +669,20 @@ while :; do
 	ctrlc
 	tell "wizard: started"
 	LOG=$LOG NOTCONFIRMED=$NOTCONFIRMED WIZARD=$WIZARD \
-	    VERSION=${VERSION:-?} BUILT=${BUILT:-?} setsid -c sh -c '
-		swmtool plan -o /run/plan || exit "$WIZARD"
-		disk=$(sed -n "s/^disk *= *//p" /run/plan)
+	    VERSION=${VERSION:-?} BUILT=${BUILT:-?} STICK=$STICK \
+	    STICKARGS=$STICKARGS setsid -c sh -c '
+		if [ -n "$STICK" ]; then
+			printf "\nThe plan from the stick (swm/plan):\n\n"
+			sed "/^[[:space:]]*password_hash/d; s/^/    /" /run/plan
+			disk=$(swmtool install --which-disk --force \
+			    --allow-real-disk /run/plan) || {
+				echo "the plan from the stick was refused (above)"
+				exit "$WIZARD"
+			}
+		else
+			swmtool plan -o /run/plan || exit "$WIZARD"
+			disk=$(sed -n "s/^disk *= *//p" /run/plan)
+		fi
 		name=${disk#/dev/}
 		model=$(cat "/sys/block/$name/device/model" 2>/dev/null)
 		sz=$(cat "/sys/block/$name/size" 2>/dev/null || echo 0)
@@ -579,10 +699,13 @@ while :; do
 		trap "" INT QUIT
 		: > /run/rc
 		{ swmtool install --allow-real-disk --force --log "$LOG" \
-		      /run/plan 2>&1
+		      $STICKARGS /run/plan 2>&1
 		  echo $? > /run/rc; } | tee -a "$LOG"
 	' < "$TTY" > "$TTY" 2>&1
 	_rc=$?
+	# The stick's plan is asked once: again, the wizard.
+	[ -z "$STICK" ] || { rm -f /run/passwords /run/passphrase
+	    STICK=; STICKARGS=; }
 	if [ -e /run/rc ]; then
 		_rc=$(cat /run/rc)
 		case $_rc in

@@ -313,7 +313,7 @@ main(void)
 	struct sigaction	sa;
 	char			mpath[64];
 
-	tally_plan(75);
+	tally_plan(77);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -395,6 +395,22 @@ main(void)
 	    "mapper) is refused, forced or not");
 	tally_check(resolves_to("nonsense", 0, NULL),
 	    "an unknown rule is refused");
+	/* A by-id link: its target's last name, as udev writes it. */
+	{
+		char	lk[300], out[80];
+
+		(void)snprintf(lk, sizeof(lk), "%s/nvme-x_SERIAL1", sysroot);
+		tally_check(symlink("../../nvme0n1", lk) == 0 &&
+		    disk_byid(lk, out, sizeof(out)) == 0 &&
+		    strcmp(out, "/dev/nvme0n1") == 0,
+		    "by-id: a link names /dev and its target's last name");
+		(void)unlink(lk);
+		(void)snprintf(lk, sizeof(lk), "%s/no-such-link", sysroot);
+		tally_check(disk_byid(lk, out, sizeof(out)) == -1 &&
+		    resolves_to("/dev/disk/by-id/swm-test-no-such-disk", 1,
+		    NULL),
+		    "by-id: a link not there is refused, forced or not");
+	}
 
 	/* A removable disk bigger than all: still no rule picks it. */
 	mkdev("sdc", "8589934592", "1", NULL);	/* 4 TiB, removable */

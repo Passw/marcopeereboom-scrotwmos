@@ -37,7 +37,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 
 . "$ROOT/regress/tally.sh"
-PLAN=29
+PLAN=35
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 
@@ -118,6 +118,52 @@ rc=$?
     echo "$out" | grep -q "not a whole disk this machine has"; } \
 	&& pass "a disk the machine does not have is refused" \
 	|| fail "an unscanned disk was taken" "$out"
+
+# 3e: --which-disk prints the disk the gates pass, and nothing else.
+out=$("$SWMTOOL" install -S "$WORK/sys" --which-disk "$WORK/answer" \
+    2> /dev/null)
+rc=$?
+[ $rc -eq 0 ] && [ "$out" = /dev/swmtool-guard-not-a-real-disk ] &&
+	pass "--which-disk prints the plan's disk, alone (exit 0)" ||
+	fail "--which-disk exited $rc" "$out"
+"$SWMTOOL" install -S "$WORK/sys" --which-disk --dry-run "$WORK/answer" \
+    > /dev/null 2>&1
+[ $? -eq 2 ] && pass "--which-disk with --dry-run is a misuse (exit 2)" ||
+	fail "--which-disk with --dry-run was not a misuse"
+
+# 3f: a disk holding data is refused (3); erase = yes takes it, as --force.
+mkdir -p "$WORK/sys/swmguarddata/swmguarddata1"
+echo 134217728 > "$WORK/sys/swmguarddata/size"
+echo 0 > "$WORK/sys/swmguarddata/removable"
+sed 's|^disk = .*|disk = /dev/swmguarddata|' "$WORK/answer" > "$WORK/data"
+out=$("$SWMTOOL" install -S "$WORK/sys" --which-disk "$WORK/data" 2>&1)
+rc=$?
+[ $rc -eq 3 ] && ! echo "$out" | grep -qx /dev/swmguarddata &&
+	pass "a disk holding data is refused without erase (exit 3)" ||
+	fail "a disk holding data was taken without erase (rc $rc)" "$out"
+{ cat "$WORK/data"; echo "erase = yes"; } > "$WORK/erase"
+out=$("$SWMTOOL" install -S "$WORK/sys" --which-disk "$WORK/erase" \
+    2> /dev/null)
+rc=$?
+[ $rc -eq 0 ] && [ "$out" = /dev/swmguarddata ] &&
+	pass "erase = yes takes a disk holding data, as --force" ||
+	fail "erase = yes did not take the disk (rc $rc)" "$out"
+
+# 3g: a by-id name the machine does not have is refused (3); "only" with
+#     two eligible disks refuses, naming the count.
+sed 's|^disk = .*|disk = /dev/disk/by-id/nvme-swmtool_guard_none|' \
+    "$WORK/answer" > "$WORK/byid"
+out=$("$SWMTOOL" install -S "$WORK/sys" --which-disk "$WORK/byid" 2>&1)
+rc=$?
+[ $rc -eq 3 ] && echo "$out" | grep -q "not a disk this machine has" &&
+	pass "a by-id name the machine does not have is refused (exit 3)" ||
+	fail "a missing by-id name exited $rc" "$out"
+sed 's|^disk = .*|disk = only|' "$WORK/erase" > "$WORK/only"
+out=$("$SWMTOOL" install -S "$WORK/sys" --which-disk "$WORK/only" 2>&1)
+rc=$?
+[ $rc -eq 3 ] && echo "$out" | grep -q "need exactly one eligible disk, found 2" &&
+	pass "only refuses two eligible disks (exit 3)" ||
+	fail "only took one of two disks (rc $rc)" "$out"
 
 # 4: a malformed invocation is a usage error, not a partial run.
 "$SWMTOOL" install > /dev/null 2>&1

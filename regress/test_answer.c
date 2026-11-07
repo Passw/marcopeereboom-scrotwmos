@@ -720,6 +720,29 @@ test_network(void)
 	tally_check(parse(DW "allow_hotplug = yes\n", &ans) == 0 &&
 	    streq(ans.allow_hotplug, "yes"), "allow_hotplug = yes is taken");
 	answer_free(&ans);
+	/* erase and unattended: yes or no, no by default. */
+	tally_check(parse(DW, &ans) == 0 && streq(ans.erase, "no") &&
+	    streq(ans.unattended, "no"),
+	    "erase and unattended default to no");
+	answer_free(&ans);
+	tally_check(parse(DW "erase = yes\nunattended = yes\n", &ans) == 0 &&
+	    streq(ans.erase, "yes") && streq(ans.unattended, "yes"),
+	    "erase = yes and unattended = yes are taken");
+	answer_free(&ans);
+	tally_check(!parses(DW "erase = always\n") &&
+	    !parses(DW "unattended = 1\n"),
+	    "erase and unattended take yes or no alone");
+	/* A disk by its serial: one name under /dev/disk/by-id. */
+#define WD(d)	"keyboard = us\ntimezone = UTC\nworld[ab] = ab\n" \
+		"world_users[ab] = a,b\ndisk = /dev/disk/by-id/" d "\n"
+	tally_check(parses(WD("nvme-Samsung_SSD_980_1TB_S64ANS0T1.2:3")) &&
+	    parses(WD("wwn-0x5002538e40a1b2c3")),
+	    "disk: a by-id name, its dots and colons, is taken");
+	tally_check(!parses(WD("a/b")) && !parses(WD("..")) &&
+	    !parses(WD("")) && !parses(WD("a$b")),
+	    "disk: a by-id path of more than one name, .., none or a "
+	    "shell character is refused");
+#undef WD
 #undef S
 }
 
@@ -809,7 +832,7 @@ main(void)
 	struct install_answer	ans;
 	struct sigaction	sa;
 
-	tally_plan(136);
+	tally_plan(141);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
