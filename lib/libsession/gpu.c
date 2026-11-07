@@ -2132,16 +2132,16 @@ gate_engines(const char *sysroot, const char *card, char *why, size_t len)
 
 int
 gpu_hang_gate(const char *sysroot, const char *proc, const char *release,
-    const struct dev_box *box, char *why, size_t len)
+    const char *pin, const struct dev_box *box, char *why, size_t len)
 {
 	char		 dir[PATH_MAX], card[64], v[16];
 	const char	*drv;
 	long		 n;
 
 	why[0] = '\0';
-	if (strcmp(release, GPU_KERNEL_RELEASE) != 0) {
+	if (pin != NULL && strcmp(release, pin) != 0) {
 		(void)snprintf(why, len, "the kernel is %s, not %s", release,
-		    GPU_KERNEL_RELEASE);
+		    pin);
 		return (0);
 	}
 	if (box->box != GPU_BOX_READ || box->disp < 0) {

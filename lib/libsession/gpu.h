@@ -586,7 +586,8 @@ uint32_t	gpu_shared_alert(int tripped, uint32_t code);
 
 /*
  * The run-time gate ("Turning the shared paths on"), checks 2 to 6: the
- * running kernel's release is GPU_KERNEL_RELEASE; the display GPU's
+ * running kernel's release is pin (GPU_KERNEL_RELEASE), or any with pin
+ * NULL -- byol, on Void's kernel, its user's to harden; the display GPU's
  * driver i915; each engine of its DRM card under sysroot
  * (class/drm/card<N>/engine/<each>): preempt_timeout_ms 100,
  * heartbeat_interval_ms 1 to 2500, timeslice_duration_ms more than 0
@@ -596,8 +597,8 @@ uint32_t	gpu_shared_alert(int tripped, uint32_t code);
  * check 1, its reader, is its own.
  */
 int	gpu_hang_gate(const char *sysroot, const char *proc,
-	    const char *release, const struct dev_box *box, char *why,
-	    size_t len);
+	    const char *release, const char *pin, const struct dev_box *box,
+	    char *why, size_t len);
 /*
  * The GPU device's path a VM's VMM is given for pick (-G), into *path:
  * "nctx" for native context when shared is 1 (the monitor passes

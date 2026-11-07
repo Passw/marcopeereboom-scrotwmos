@@ -7691,7 +7691,8 @@ monitor_hang_gate(void)
 	else if (uname(&u) != 0)
 		(void)strlcpy(monitor_hang_book.why, "the kernel's release is "
 		    "not read", sizeof(monitor_hang_book.why));
-	else if (gpu_hang_gate("/sys", "/proc", u.release, &devs,
+	else if (gpu_hang_gate("/sys", "/proc", u.release,
+	    privsep_byol ? NULL : GPU_KERNEL_RELEASE, &devs,
 	    monitor_hang_book.why, sizeof(monitor_hang_book.why))) {
 		monitor_hang_gate_ok = 1;
 		return;

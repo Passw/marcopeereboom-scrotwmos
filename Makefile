@@ -2798,8 +2798,8 @@ release-files: $(RELEASE_FILES)
 	@scripts/version.sh > /dev/null
 	@for f in swmstub.efi swmstub.signed dom0.signed keymap \
 	    byol/scripts/kernel-verify.sh byol/build/bin/swm-wl/swm-wl \
-	    byol/build/static/swmtool repo/x86_64-repodata kernels/index \
-	    kernels/index.sig; do \
+	    byol/build/static/swmtool byol/build/vmm-gfx/vmm-gfx \
+	    repo/x86_64-repodata kernels/index kernels/index.sig; do \
 	    [ -s $(REL)/$$f ] || \
 	    { echo "release: $$f is missing" >&2; exit 1; }; done
 
@@ -2833,9 +2833,10 @@ BYOL_INPUTS = scripts/appliance/mk-byol-tree.sh scripts/kernel-verify.sh \
 	kernel/keys/kernel.pub $(WL_BIN) $(SCROTWMCTL_BIN) \
 	$(BUILDDIR)/agent/scrotwmd $(SWMTOOL_STATIC) $(VMM_BIN) $(VM_KDONE) \
 	$(call KDONE,host) \
-	$(call KBLOB,guest-std) $(call KBLOB,netvm)
+	$(call KBLOB,guest-std) $(MUSL_GFX)
 $(REL)/byol/.made: $(BYOL_INPUTS)
-	BUILDDIR=$(BUILDDIR) sh scripts/appliance/mk-byol-tree.sh $(REL)/byol
+	BUILDDIR=$(BUILDDIR) GFX=$(MUSL_GFX) \
+	    sh scripts/appliance/mk-byol-tree.sh $(REL)/byol
 	touch $@
 # The VM kernels a world's kernel store is laid from (swmtool fill kernels,
 # installer/kernels.c): each flavor's blob, the first line of its name in

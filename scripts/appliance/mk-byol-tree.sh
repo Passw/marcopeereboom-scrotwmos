@@ -20,11 +20,14 @@
 # directory holding scripts/kernel-verify.sh).  The glibc compositor and
 # scrotwmctl, the static agent, the static swmtool, swm-vmm, and the
 # signed guest blob with its index and the tree key, and the guest's
-# native-context Mesa and its manifest (each by its index line).  make release makes
-# the release's; the install suites make their own.
+# native-context Mesa and its manifest (each by its index line).  With GFX,
+# the static vmm-gfx, so a VM session draws on the GPU: the monitor finds
+# it at build/vmm-gfx/vmm-gfx.  make release makes the release's, with
+# vmm-gfx; the install suites make their own, without it.
 #
 # usage: sh scripts/appliance/mk-byol-tree.sh <dir>
 #   env: BUILDDIR  the build tree (default build/ in the checkout)
+#        GFX       the static vmm-gfx (make musl-dom0); unset, none
 
 set -eu
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
@@ -48,6 +51,7 @@ for _f in bin/swm-wl/swm-wl bin/scrotwmctl/scrotwmctl agent/scrotwmd \
 	[ -s "$BUILD/$_f" ] || die "no $BUILD/$_f (make && make vmm &&" \
 	    "make kernel && make swmtool-static)"
 done
+[ -z "${GFX:-}" ] || [ -s "$GFX" ] || die "no $GFX (make musl-dom0)"
 
 rm -rf "$OUT"
 mkdir -p "$OUT"
@@ -57,6 +61,8 @@ install -D -m 0755 "$BUILD/bin/scrotwmctl/scrotwmctl" \
 install -D -m 0755 "$BUILD/agent/scrotwmd" "$OUT/build/bin/scrotwmd/scrotwmd"
 install -D -m 0755 "$BUILD/static/swmtool" "$OUT/build/static/swmtool"
 install -D -m 0755 "$BUILD/vmm/swm-vmm" "$OUT/build/vmm/swm-vmm"
+[ -z "${GFX:-}" ] ||
+    install -D -m 0755 "$GFX" "$OUT/build/vmm-gfx/vmm-gfx"
 for _f in index index.sig "$_guest" "$_guest.sig" "$_nctx" "$_nman"; do
 	install -D -m 0644 "$BUILD/kernel/$_f" "$OUT/build/kernel/$_f"
 done

@@ -9874,6 +9874,8 @@ main(int argc, char **argv)
 		    strstr((char *)got, "openvt") == NULL &&
 		    strstr((char *)got, "no user $SWM_USER") &&
 		    strstr((char *)got, "WLR_RENDERER") == NULL &&
+		    strstr((char *)got, "engine/*/preempt_timeout_ms; do\n"
+		    "\t[ -w \"$f\" ] && echo 100 ") &&
 		    stat(p, &sb) == 0 && (sb.st_mode & 07777) == 0755;
 		free(got);
 		at("fb/etc/runit/runsvdir/default/dhcpcd", p, sizeof(p));
