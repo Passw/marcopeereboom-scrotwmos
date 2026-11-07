@@ -61,7 +61,7 @@
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 . "$ROOT/regress/tally.sh"
-PLAN=62
+PLAN=63
 
 [ -x "$SWMTOOL" ] || skip "swmtool not built (make -C installer)"
 
@@ -380,8 +380,9 @@ grep -qx "serial_console = ttyS0,115200" "$W/byol.plan" &&
     pass "byol: the advanced answers are written" ||
     fail "byol: the advanced answers are wrong"
 grep -q "'tty2' will not do: a serial port, not a VT" "$W/byol.out" &&
+    ! grep -q "swmtool: 'tty2'" "$W/byol.out" &&
     ! grep -q "tty2" "$W/byol.plan" &&
-    pass "byol: a VT for the serial console is asked again" ||
+    pass "byol: a VT for the serial console is asked again, no tool named" ||
     { show "$W/byol.out"; fail "byol: a VT was taken for the serial console"; }
 # The media installs a byol too: its keyboard asked (no image's keymap),
 # its login and sets, and the media's words (no tool, no "Install it");
@@ -496,7 +497,7 @@ on_media
 # --- dom0's advanced repo: the worlds' packages, so the glibc mirror ------
 # swap (a size here) and swap_fill (no here) asked after allow_hotplug,
 # a dom0's only.
-printf '%s\n' "" "" yes "" "" 8G no "" "" a b "" "" "" "" "" "" "" "" done \
+printf '%s\n' "" "" yes "" 8G no "" "" a b "" "" "" "" "" "" "" "" done \
     > "$W/dom0r.in"
 wizard "$W/dom0r.in" "$W/dom0r.out" "$W/dom0r.plan"
 [ "$_rc" = 0 ] &&
@@ -509,7 +510,11 @@ grep -q "Fill the swap with random data (no/yes) \[yes\]: " "$W/dom0r.out" &&
     grep -qx "swap_fill      = no" "$W/dom0r.plan" &&
     pass "dom0: advanced asks the fill, no prose, writes it" ||
     { show "$W/dom0r.out"; fail "dom0: swap_fill not asked or not written"; }
-printf '%s\n' "" "" yes "" "" "" "" "" "" a b "" "" "" "" "" "" "" "" done \
+! grep -q "Serial console" "$W/dom0r.out" &&
+    ! grep -q serial_console "$W/dom0r.plan" &&
+    pass "dom0: advanced asks no serial console, byol's alone" ||
+    { show "$W/dom0r.out"; fail "dom0: the serial console was asked"; }
+printf '%s\n' "" "" yes "" "" "" "" "" a b "" "" "" "" "" "" "" "" done \
     > "$W/dom0f.in"
 wizard "$W/dom0f.in" "$W/dom0f.out" "$W/dom0f.plan"
 [ "$_rc" = 0 ] && grep -qx "swap_fill      = yes" "$W/dom0f.plan" &&
@@ -521,7 +526,7 @@ grep -qx "swap           = 8G" "$W/dom0r.plan" &&
     { show "$W/dom0r.plan";
       fail "dom0: the swap size not asked or not written"; }
 # A bad size is asked again; none asks no fill.
-printf '%s\n' "" "" yes "" "" 7 none "" "" a b "" "" "" "" "" "" "" "" done \
+printf '%s\n' "" "" yes "" 7 none "" "" a b "" "" "" "" "" "" "" "" done \
     > "$W/dom0n.in"
 wizard "$W/dom0n.in" "$W/dom0n.out" "$W/dom0n.plan"
 [ "$_rc" = 0 ] && grep -qx "swap           = none" "$W/dom0n.plan" &&
@@ -539,7 +544,7 @@ wizard "$W/dom0n.in" "$W/dom0n.out" "$W/dom0n.plan"
 
 # --- other packages: a repo on a path; no network --------------------------
 # A path's own index is asked (nothing fetched); a name not there, again.
-printf '%s\n' "" "" yes "" "" "" "" "$W/repo-dir" "" a b "" "" "" "" \
+printf '%s\n' "" "" yes "" "" "" "$W/repo-dir" "" a b "" "" "" "" \
     "" nosuch htop "" "" "" done > "$W/appdir.in"
 wizard "$W/appdir.in" "$W/appdir.out" "$W/appdir.plan"
 [ "$_rc" = 0 ] && grep -q "'nosuch' is not in $W/repo-dir" "$W/appdir.out" &&

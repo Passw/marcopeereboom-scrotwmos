@@ -329,6 +329,11 @@ test_worlds(void)
 	    "byol takes no world sessions: session dev-a; byol's is "
 	    "session[dev-a]"),
 	    "byol: a world session is refused by its name");
+	tally_check(refused_with("base = byol\nkeyboard = us\n"
+	    "disk = largest-nvme\ntimezone = UTC\n"
+	    "world_users[ab] = a,b\nworld[ab] = ab\n",
+	    "byol takes no worlds: world ab"),
+	    "byol: world keys with no user: the world keys named first");
 	tally_check(refused_with(D, "a dom0 is its worlds, one at least"),
 	    "dom0: no world is refused");
 	tally_check(refused_with(D W4 "packages = shell\n",
@@ -804,7 +809,7 @@ main(void)
 	struct install_answer	ans;
 	struct sigaction	sa;
 
-	tally_plan(135);
+	tally_plan(136);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);

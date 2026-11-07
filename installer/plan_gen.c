@@ -41,6 +41,7 @@
 #include <err.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -96,6 +97,21 @@ ask(const char *prompt, const char *def)
 	return (line);
 }
 
+/*
+ * A line to whoever answers, on stderr: the wizard's refusals and notes,
+ * with no program name before them -- the media's text names no tool.
+ */
+static void __attribute__((format(printf, 1, 2)))
+say(const char *fmt, ...)
+{
+	va_list	ap;
+
+	va_start(ap, fmt);
+	(void)vfprintf(stderr, fmt, ap);
+	va_end(ap);
+	(void)fputc('\n', stderr);
+}
+
 /* ask, for rescue's questions as the wizard's. */
 char *
 ask_line(const char *prompt, const char *def)
@@ -132,7 +148,7 @@ ask_choice(const char *prompt, const char *const *choices, const char *def)
 			if (strcmp(ans, choices[i]) == 0) { ok = 1; break; }
 		if (ok)
 			return (ans);
-		warnx("please answer one of: %s", buf);
+		say("please answer one of: %s", buf);
 		free(ans);
 	}
 }
@@ -196,9 +212,9 @@ ask_disk(const char *sysroot, const char *devroot)
 			if (strcmp(name, devs[i].name) == 0)
 				break;
 		if (i == n)
-			warnx("'%s' is not one of the listed disks", pick);
+			say("'%s' is not one of the listed disks", pick);
 		else if (devs[i].media)
-			warnx("%s: the install media, the stick this runs "
+			say("%s: the install media, the stick this runs "
 			    "from: never a target", devs[i].name);
 		else {
 			if (asprintf(&path, "/dev/%s", devs[i].name) < 0)
@@ -285,11 +301,11 @@ ask_secret(const char *prompt)
 	fflush(stdout);		/* before any refusal on stderr */
 	if (secret_intr) {
 		clearerr(stdin);	/* the read's EINTR, not the end */
-		warnx("interrupted: nothing taken");
+		say("interrupted: nothing taken");
 	} else if (over)
-		warnx("longer than %d characters: refused", ASK_SECRET_MAX);
+		say("longer than %d characters: refused", ASK_SECRET_MAX);
 	else if (nul)
-		warnx("a NUL character: refused");
+		say("a NUL character: refused");
 	if ((c == EOF && n == 0) || over || nul || secret_intr) {
 		explicit_bzero(line, ASK_SECRET_MAX + 1);
 		free(line);
@@ -317,7 +333,7 @@ ask_password_hash(void)
 			errx(1, "aborted");
 		if (p1[0] == '\0') {
 			free(p1);
-			warnx("password must not be empty");
+			say("password must not be empty");
 			continue;
 		}
 		p2 = ask_secret("Confirm password");
@@ -330,7 +346,7 @@ ask_password_hash(void)
 			explicit_bzero(p1, strlen(p1));
 			explicit_bzero(p2, strlen(p2));
 			free(p1); free(p2);
-			warnx("passwords did not match");
+			say("passwords did not match");
 			continue;
 		}
 		explicit_bzero(p2, strlen(p2));
@@ -429,7 +445,7 @@ ask_valid(const char *prompt, const char *def, const char *key,
 			errx(1, "aborted");
 		if ((empty_ok && ans[0] == '\0') || answer_valid(key, ans))
 			return (ans);
-		warnx("'%s' will not do: %s", ans, hint);
+		say("'%s' will not do: %s", ans, hint);
 		free(ans);
 	}
 }
@@ -459,7 +475,7 @@ ask_user(const char *prompt)
 		    "[a-z][a-z0-9_-], not root or nobody");
 		if (!user_taken(u))
 			break;
-		warnx("'%s' will not do: it is taken; a username picks one "
+		say("'%s' will not do: it is taken; a username picks one "
 		    "world", u);
 		free(u);
 	}
@@ -505,7 +521,7 @@ ask_world_name(const char *prompt, const char *def, int vm)
 		}
 		if (answer_valid_world_name(name) && !name_taken(name))
 			break;
-		warnx("'%s' will not do: a new short name, [a-z][a-z0-9-], "
+		say("'%s' will not do: a new short name, [a-z][a-z0-9-], "
 		    "up to 16, not host", name);
 		free(name);
 	}
@@ -573,17 +589,17 @@ ask_pkgs(const char *pdef, const char *fetch, const char *query,
 			err(1, "asprintf");
 		if (strchr(a, ',') != NULL || !answer_valid("world_apps",
 		    next))
-			warnx("'%s' will not do: a package name not given "
+			say("'%s' will not do: a package name not given "
 			    "already, 32 at most: letters, digits and ._+-", a);
 		else if (!repo_has(fetch, query, repo, arch, sizeof(arch), a,
 		    &bad)) {
 			/* No name asked: the index itself was not read. */
 			if (bad == NULL)
-				warnx("%s: its %s could not be read (the "
+				say("%s: its %s could not be read (the "
 				    "network?); Enter asks nothing", repo,
 				    arch);
 			else
-				warnx("'%s' is not in %s", bad, repo);
+				say("'%s' is not in %s", bad, repo);
 		} else {
 			free(*apps);
 			*apps = next;
@@ -674,7 +690,7 @@ ask_sessions(FILE *f, const char *world, int share, const char *pdef,
 		for (v = NULL; v == NULL || (answer_ws(v) & used) != 0 ||
 		    (answer_ws(v) | used) == (1U << INSTALL_WS_MAX) - 1;) {
 			if (v != NULL)
-				warnx("'%s' will not do: another session has "
+				say("'%s' will not do: another session has "
 				    "one, or it leaves %s none", v,
 				    world != NULL ? world : "the host");
 			free(v);
@@ -922,7 +938,7 @@ tmp_path(char *tmp, size_t cap, const char *name)
 	r = snprintf(tmp, cap, "%s/%s", d != NULL && d[0] == '/' ? d : "/tmp",
 	    name);
 	if (r < 0 || (size_t)r >= cap) {
-		warnx("temp path too long");
+		say("temp path too long");
 		return (-1);
 	}
 	return (0);
@@ -1026,13 +1042,15 @@ ask_advanced(FILE *f, int dom0, const char *fetch)
 
 	adv = ask_choice("\nAdvanced questions", yesno, "no");
 	if (strcmp(adv, "yes") == 0) {
-		s = ask_valid("Serial console, e.g. ttyS0,115200, or Enter for "
-		    "none",
-		    NULL, "serial_console", 1,
-		    "a serial port, not a VT: tty<name>[,speed]");
-		if (s[0] != '\0')
-			fprintf(f, "serial_console = %s\n", s);
-		free(s);
+		/* byol's alone: a dom0 has no use for it. */
+		if (!dom0) {
+			s = ask_valid("Serial console, e.g. ttyS0,115200, or "
+			    "Enter for none", NULL, "serial_console", 1,
+			    "a serial port, not a VT: tty<name>[,speed]");
+			if (s[0] != '\0')
+				fprintf(f, "serial_console = %s\n", s);
+			free(s);
+		}
 		s = ask_choice("Allow hotplug after boot", yesno, "no");
 		fprintf(f, "allow_hotplug  = %s\n", s);
 		free(s);
@@ -1066,7 +1084,7 @@ ask_advanced(FILE *f, int dom0, const char *fetch)
 			if (repo_has(fetch, NULL, s, arch, sizeof(arch),
 			    NULL, &bad))
 				break;
-			warnx("'%s' has no %s: not a package repository "
+			say("'%s' has no %s: not a package repository "
 			    "(a Void mirror's is under /current)", s, arch);
 			free(s);
 		}
@@ -1104,7 +1122,7 @@ plan_write(const char *out, const char *plan, size_t len)
 		r = tmp_path(tmp, sizeof(tmp), "swmplan.XXXXXX") == 0 ? 0 : -1;
 	}
 	if (r < 0 || (size_t)r >= sizeof(tmp)) {
-		warnx("plan path too long");
+		say("plan path too long");
 		return (-1);
 	}
 	if ((fd = mkstemp(tmp)) < 0) {
@@ -1118,7 +1136,7 @@ plan_write(const char *out, const char *plan, size_t len)
 		return (-1);
 	}
 	if (answer_parse(tmp, &chk) != 0) {
-		warnx("the plan did not validate; see above");
+		say("the plan did not validate; see above");
 		(void)unlink(tmp);
 		return (-1);
 	}
@@ -1235,7 +1253,7 @@ cmd_plan(int argc, char **argv)
 				errx(1, "aborted");
 			if (answer_valid("timezone", tz))
 				break;
-			warnx("'%s' is not a real timezone (e.g. UTC, "
+			say("'%s' is not a real timezone (e.g. UTC, "
 			    "Europe/Amsterdam; see /usr/share/zoneinfo)", tz);
 			suggest_timezones(tz);
 			free(tz);

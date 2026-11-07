@@ -1227,17 +1227,6 @@ answer_parse(const char *path, struct install_answer *ans)
 	dom0 = strcmp(ans->base, "dom0") == 0;
 
 	/*
-	 * byol is a normal OS: it needs a login account.  dom0 has none --
-	 * the boot username is the world selector, not a unix user -- so
-	 * user/password_hash are meaningless there and stay unset.
-	 */
-	if (!dom0 && (ans->user == NULL || ans->password_hash == NULL)) {
-		warnx("%s: base=byol requires user and password_hash", path);
-		answer_free(ans);
-		return (-1);
-	}
-
-	/*
 	 * Worlds are the dom0's, at least one; byol is one OS, its sessions
 	 * session[] keys.  Package sets: per world on dom0, one list on byol.
 	 */
@@ -1257,6 +1246,18 @@ answer_parse(const char *path, struct install_answer *ans)
 		warnx("%s: a dom0 takes no byol sessions: session %s; a "
 		    "world's is world_session[%s]", path, ans->session[0].name,
 		    ans->session[0].name);
+		answer_free(ans);
+		return (-1);
+	}
+	/*
+	 * byol is a normal OS: it needs a login account.  dom0 has none --
+	 * the boot username is the world selector, not a unix user -- so
+	 * user/password_hash are meaningless there and stay unset.  After
+	 * the keys of the wrong base, so a dom0's plan given base=byol is
+	 * told that first.
+	 */
+	if (!dom0 && (ans->user == NULL || ans->password_hash == NULL)) {
+		warnx("%s: base=byol requires user and password_hash", path);
 		answer_free(ans);
 		return (-1);
 	}
