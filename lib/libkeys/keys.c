@@ -1305,6 +1305,20 @@ bad:
 }
 
 int
+keys_image_accept(const uint8_t pubkey[KEYS_SIGN_PK_LEN],
+    const uint8_t *signed_img, size_t signed_len, uint32_t handoff,
+    struct keys_image_hdr *h)
+{
+	if (keys_image_verify(pubkey, signed_img, signed_len, h) != 0)
+		return (-1);
+	if (h->arch != KEYS_IMAGE_ARCH || h->handoff != handoff) {
+		memset(h, 0, sizeof(*h));
+		return (-2);
+	}
+	return (0);
+}
+
+int
 keys_unwrap(const struct keys_wrap *kw, const char *user, const char *pass,
     uint8_t master_out[KEYS_MASTER_LEN])
 {

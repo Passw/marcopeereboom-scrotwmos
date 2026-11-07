@@ -688,9 +688,8 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	 * image); failure is the same generic "boot image failed", and nothing
 	 * of the header is shown.
 	 */
-	if (keys_image_verify(pinned_pk, signed_pt, signed_len, &ihdr) != 0 ||
-	    ihdr.arch != KEYS_IMAGE_ARCH ||
-	    ihdr.handoff != KEYS_HANDOFF_VERSION ||
+	if (keys_image_accept(pinned_pk, signed_pt, signed_len,
+	    KEYS_HANDOFF_VERSION, &ihdr) != 0 ||
 	    keys_image_hdr_digest(signed_pt, signed_len, hdg) != 0 ||
 	    memcmp(hdg, boot, sizeof(hdg)) != 0) {
 		puts16(st, u"?LOAD  ERROR -- boot image failed\r\n");

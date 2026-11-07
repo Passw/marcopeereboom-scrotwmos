@@ -1002,14 +1002,19 @@ provision_image_bad(const uint8_t *release_pk, const uint8_t *img,
 	if (img == NULL || len <= KEYS_IMAGE_PREFIX_LEN ||
 	    len > KEYS_BOOT_BLOB_MAX - KEYS_BLOB_OVERHEAD)
 		return ("no boot image, or one too large for the stub");
-	/* Release-signed under the key the stub trusts. */
-	if (keys_image_verify(release_pk, img, len, h) != 0)
-		return ("the boot image is not signed by the release key");
-	/* The stub holds it to its architecture and handoff: so does this. */
-	if (h->arch != KEYS_IMAGE_ARCH || h->handoff != handoff)
+	/*
+	 * Release-signed under the key the stub trusts, for its architecture
+	 * and handoff: the stub holds it to the same (keys_image_accept).
+	 */
+	switch (keys_image_accept(release_pk, img, len, handoff, h)) {
+	case 0:
+		return (NULL);
+	case -2:
 		return ("the boot image is for another architecture or "
 		    "handoff");
-	return (NULL);
+	default:
+		return ("the boot image is not signed by the release key");
+	}
 }
 
 /*

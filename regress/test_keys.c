@@ -490,6 +490,41 @@ test_image_sign(void)
 #undef REFUSED
 
 	/*
+	 * Accept: the signature, then what the image is.  The release key's
+	 * two artifacts, a boot image and a loader's, each taken as itself
+	 * and refused as the other; another architecture refused as either.
+	 */
+	{
+		static const uint32_t	 kind[2] = { KEYS_HANDOFF_VERSION,
+					    KEYS_IMAGE_NO_HANDOFF };
+		static const char	*name[2] = { "a boot image",
+					    "a loader's" };
+		struct keys_image_hdr	 ma = m;
+
+		ma.arch = KEYS_IMAGE_ARCH;
+		for (i = 0; i < 2; i++) {
+			ma.handoff = (uint16_t)kind[i];
+			tally_check(keys_image_sign(sk, &ma, img, sizeof(img),
+			    sm2, sizeof(sm2)) == slen &&
+			    keys_image_accept(pk, sm2, slen, kind[i], &h) == 0 &&
+			    h.handoff == kind[i] && h.arch == KEYS_IMAGE_ARCH,
+			    "accept: %s is taken as one", name[i]);
+			memset(&h, 0xa5, sizeof(h));
+			tally_check(keys_image_accept(pk, sm2, slen,
+			    kind[1 - i], &h) == -2 &&
+			    memcmp(&h, &zero, sizeof(h)) == 0,
+			    "accept: %s is refused as the other", name[i]);
+		}
+		memset(&h, 0xa5, sizeof(h));
+		tally_check(keys_image_accept(pk, sm, slen, m.handoff, &h) ==
+		    -2 && memcmp(&h, &zero, sizeof(h)) == 0,
+		    "accept: another architecture is refused");
+		tally_check(keys_image_accept(pkx, sm2, slen,
+		    KEYS_IMAGE_NO_HANDOFF, &h) == -1,
+		    "accept: a foreign public key is refused");
+	}
+
+	/*
 	 * The header's digest, what a slot's config names: the SHA-512 of the
 	 * encoded header alone -- a new nonce is a new digest, the image's
 	 * bytes past the header are not in it -- and nothing short of a
@@ -2218,7 +2253,7 @@ main(void)
 	uint8_t			buf[KEYS_WRAP_WIRE_LEN];
 	uint8_t			id1[KEYS_ID_LEN], id2[KEYS_ID_LEN];
 
-	tally_plan(332);
+	tally_plan(338);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);

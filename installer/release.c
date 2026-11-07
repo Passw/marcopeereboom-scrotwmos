@@ -248,8 +248,7 @@ release_sign(int argc, char **argv)
 		goto out;
 	}
 	/* What the loader will hold it to, before anything is written. */
-	if (keys_image_verify(pinned, out, outlen, &h) != 0 ||
-	    h.arch != m.arch || h.handoff != m.handoff ||
+	if (keys_image_accept(pinned, out, outlen, m.handoff, &h) != 0 ||
 	    h.version != m.version || h.date != m.date) {
 		warnx("%s: the signed image does not verify under the pinned "
 		    "key", argv[optind]);

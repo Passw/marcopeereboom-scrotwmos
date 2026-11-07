@@ -65,7 +65,7 @@ WRONG_USER=mallory				# not a slot in the container
 WD_WAIT=25		# watching a halt, past watchdog.efi's 10 s
 
 . "$ROOT/regress/tally.sh"
-PLAN=64
+PLAN=65
 
 [ -f "$STUB" ] || skip "no swmstub.efi (make stub)"
 [ -f "$INSTALL" ] || skip "no swminstall.efi (make stub)"
@@ -616,13 +616,15 @@ boot_fail instkey "$WORK/esp-instkey" "boot image failed" \
 	granted
 
 # A boot image signed right by the release key, its header for another
-# architecture, or for a handoff this stub does not speak (its own, one
-# on): the stub holds the header to both.
+# architecture, for a handoff this stub does not speak (its own, one on),
+# or for none, as the stub's own image is (swmstub.signed, the release
+# key's other artifact): the stub holds the header to both.
 _hv=$(sed -n 's/^#define KEYS_HANDOFF_VERSION[[:space:]]*\([0-9]*\)U.*/\1/p' \
     "$ROOT/lib/libkeys/keys.h")
 [ -n "$_hv" ] || { fail "no KEYS_HANDOFF_VERSION in keys.h"; tally_done; }
 for _h in "arch SWM_IMAGE_ARCH=2 another architecture" \
-    "handoff SWM_IMAGE_HANDOFF=$((_hv + 1)) another handoff version"; do
+    "handoff SWM_IMAGE_HANDOFF=$((_hv + 1)) another handoff version" \
+    "loader SWM_IMAGE_HANDOFF=0 no handoff, as the stub's own"; do
 	set -- $_h
 	_t=$1 _env=$2
 	shift 2

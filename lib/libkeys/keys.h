@@ -775,8 +775,15 @@ int	keys_blob_open(const uint8_t master[KEYS_MASTER_LEN],
  * Digits only, no sign or space.  0, or -1 if s is neither.
  */
 int	keys_image_version(const char *s, uint32_t *v);
-/* The handoff version of an image that takes none (the installer's). */
+/*
+ * The handoff version of an image that takes none: a loader's, never one
+ * the stub runs (swmstub.signed, installer.signed).  The release key's two
+ * artifacts are told apart by it (keys_image_accept), so it is never the
+ * stub's handoff version.
+ */
 #define KEYS_IMAGE_NO_HANDOFF	0U
+_Static_assert(KEYS_IMAGE_NO_HANDOFF != KEYS_HANDOFF_VERSION,
+    "a loader's image and a boot image are told apart by their handoff");
 
 struct keys_image_hdr {
 	uint16_t	format;
@@ -823,15 +830,18 @@ int	keys_image_hdr_digest(const uint8_t *signed_img, size_t len,
  * signed"), and its private half in rescue was dropped.
  *
  * KEY-SEPARATION INVARIANT (the whole trust model rests on it): the roles
- * are kept apart by the keys alone, one key per purpose (the signify way)
- * -- the release key signs dom0 kernels and NOTHING else, the installer
- * key signs installer kernels and NOTHING else, and no two are EVER equal;
- * each verifier pins exactly one public key and rejects the others'
- * signatures.  The image header's arch and handoff are what each loader
- * holds an image to, not a type tag: a loader never picks a key or a role
- * by them.  A new artifact type gets a key of its own (open-questions.html,
- * "a key per purpose") -- otherwise one artifact could be replayed where
- * another is expected.
+ * are kept apart by the keys, one key per purpose (the signify way) -- the
+ * release key signs the boot chain, the installer key installer kernels
+ * and NOTHING else, and no two are EVER equal; each verifier pins exactly
+ * one public key and rejects the others' signatures.  The boot chain is
+ * two artifacts under the release key, told apart by the handoff its
+ * header carries, which every verifier holds through keys_image_accept:
+ * KEYS_HANDOFF_VERSION for a dom0 kernel the stub runs (dom0.signed),
+ * KEYS_IMAGE_NO_HANDOFF for the stub itself (swmstub.signed), which it
+ * must never run.  A loader never picks a key by the header.  Any other
+ * new artifact type gets a key of its own (open-questions.html, "a key per
+ * purpose") -- otherwise one artifact could be replayed where another is
+ * expected.
  *
  * sk is seed(32)||pk(32); the seed IS the private key.  keys_sign_keypair
  * cannot wipe sk (it is the caller's output buffer), so the CALLER must
@@ -880,11 +890,23 @@ size_t	keys_image_sign(const uint8_t sk[KEYS_SIGN_SK_LEN],
  * signature over the header's SHA-512 is good, and the image's SHA-512 is
  * the header's.  Then h is the header and the image is signed_img +
  * KEYS_IMAGE_PREFIX_LEN, h->image_len bytes: checked in place, not copied.
- * The architecture and handoff version are the caller's to hold it to.
- * Returns 0, or -1 (h zeroed).  Read path -- the stub links this.
+ * The signature alone: what an image is, its architecture and handoff, is
+ * keys_image_accept's; a forged control's own check calls this.  Returns
+ * 0, or -1 (h zeroed).  Read path -- the stub links this.
  */
 int	keys_image_verify(const uint8_t pubkey[KEYS_SIGN_PK_LEN],
 	    const uint8_t *signed_img, size_t signed_len,
+	    struct keys_image_hdr *h);
+/*
+ * keys_image_verify, then the image is one handoff names, for this
+ * architecture: KEYS_HANDOFF_VERSION a boot image, KEYS_IMAGE_NO_HANDOFF a
+ * loader's (the stub, the installer).  Every loader and installer holds an
+ * image with this, never with keys_image_verify alone.  0; -1 when the
+ * signature does not verify, -2 when it is another architecture's or
+ * handoff's (h zeroed for either).  Read path -- the stub links this.
+ */
+int	keys_image_accept(const uint8_t pubkey[KEYS_SIGN_PK_LEN],
+	    const uint8_t *signed_img, size_t signed_len, uint32_t handoff,
 	    struct keys_image_hdr *h);
 
 /*

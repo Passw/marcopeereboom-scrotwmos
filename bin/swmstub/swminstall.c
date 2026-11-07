@@ -66,8 +66,8 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	 * [sig || header || PE] under the installer key, checked where it
 	 * lies: for this architecture, and an image that takes no handoff.
 	 */
-	if (keys_image_verify(pinned_pk, buf, len, &hdr) != 0 ||
-	    hdr.arch != KEYS_IMAGE_ARCH || hdr.handoff != KEYS_IMAGE_NO_HANDOFF) {
+	if (keys_image_accept(pinned_pk, buf, len, KEYS_IMAGE_NO_HANDOFF,
+	    &hdr) != 0) {
 		puts16(st, u"?LOAD  ERROR -- installer.signed failed "
 		    u"its check\r\n");
 		con_halt();
