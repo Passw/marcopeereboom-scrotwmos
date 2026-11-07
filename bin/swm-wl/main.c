@@ -9732,7 +9732,15 @@ dom0_pid1_bringup(void)
 	(void)setenv("XDG_RUNTIME_DIR", "/run/swm", 1);
 	(void)setenv("SEATD_SOCK", SEAT_SOCK_PATH, 1);
 	(void)setenv("LIBSEAT_BACKEND", "seatd", 1);
-	dom0_display_gpu(pw->pw_gid);
+	/*
+	 * PID 1 of an unshare's PID namespace is a dev run, and a dev run
+	 * holds no GPU (mon_screen_off): the card is the host's.  It draws
+	 * headless; the box's init names its display GPU.
+	 */
+	if (privsep_box_init())
+		dom0_display_gpu(pw->pw_gid);
+	else
+		(void)setenv("WLR_BACKENDS", "headless", 1);
 	/* libinput's device-quirks data: the static build's compiled default
 	 * points at the build tree, absent on the appliance ("failed to find
 	 * data files").  The scrotwmos package ships the quirks here; point

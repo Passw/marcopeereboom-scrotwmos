@@ -6810,10 +6810,19 @@ monitor_boot_ns(void)
 /*
  * The inode of the first PID namespace (PROC_PID_INIT_INO, a kernel
  * constant not in its uapi): PID 1 in any other namespace -- a root
- * `unshare -p` -- is not the box's init, and the clock is not
- * namespaced.
+ * `unshare -p` -- is not the box's init.  Its clock is not namespaced,
+ * and its GPU is the host's.
  */
 #define MONITOR_PID_INIT_INO	0xEFFFFFFCU
+
+int
+privsep_box_init(void)
+{
+	struct stat	st;
+
+	return (getpid() == 1 && stat("/proc/self/ns/pid", &st) == 0 &&
+	    st.st_ino == MONITOR_PID_INIT_INO);
+}
 
 /*
  * swmdata, as PID 1 (monitor_swmdata_dir): mounted by now -- plain by
@@ -6849,9 +6858,7 @@ monitor_time_boot(void)
 		(void)close(monitor_swmdata_dir);
 		monitor_swmdata_dir = -1;
 	}
-	monitor_time_init = getpid() == 1 &&
-	    stat("/proc/self/ns/pid", &st) == 0 &&
-	    st.st_ino == MONITOR_PID_INIT_INO;
+	monitor_time_init = privsep_box_init();
 	if (!monitor_time_init) {
 		if (prctl(PR_CAPBSET_DROP, CAP_SYS_TIME, 0, 0, 0) != 0)
 			warn("time: CAP_SYS_TIME left in the bounding set");

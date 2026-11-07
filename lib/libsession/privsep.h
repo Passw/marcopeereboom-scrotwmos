@@ -121,6 +121,7 @@ extern int	privsep_allow_hotplug;
 extern int	privsep_byol;
 /* What a run off PID 1 is called in the logs: "byol", or "a dev run". */
 const char	*privsep_run(void);
+int		 privsep_box_init(void);
 
 /*
  * A /dev/kmsg record's text when userspace wrote it, NULL for the

@@ -76,6 +76,7 @@ printf 'root:x:0:0:root:/root:/bin/false\n_swm:x:989:989::/home/_swm:/bin/false\
 printf 'root:x:0:\n_swm:x:989:\nkvm:x:990:\n_gpu:x:988:_swm\n' > "$WORK/group"
 cat > "$WORK/c.conf" <<EOF
 modkey			= Mod1
+guru_grab		= 0
 session_default		= host
 autorun			= ws[1]:/usr/local/bin/swm-vmm
 bar_action		= /usr/local/bin/swm-vmm
