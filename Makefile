@@ -2562,7 +2562,14 @@ $(MEDIA_DIR)/live-pkgs: media-stamps
 	@mkdir -p $(@D)
 	@printf '%s\n' '$(MIRROR) $(MEDIA_PKGS)' | cmp -s - $@ 2>/dev/null || \
 	    printf '%s\n' '$(MIRROR) $(MEDIA_PKGS)' > $@
-$(LIVE)/.base: $(MEDIA_DIR)/live-pkgs $(call KDONE,netvm)
+# The net VM's built-in drivers, the firmware pick's input: copied when
+# its bytes change, so a netvm relink that changed no driver keeps the
+# live system.
+$(MEDIA_DIR)/netvm-modinfo: $(call KDONE,netvm)
+	@mkdir -p $(@D)
+	@cmp -s $(KOBJ)/netvm/modules.builtin.modinfo $@ 2>/dev/null || \
+	    cp $(KOBJ)/netvm/modules.builtin.modinfo $@
+$(LIVE)/.base: $(MEDIA_DIR)/live-pkgs $(MEDIA_DIR)/netvm-modinfo
 	@echo "install-media: the live system, from $(MIRROR)"
 	sudo -n rm -rf $(LIVE)
 	sudo -n install -d $(LIVE)/var/db/xbps/keys
@@ -2582,7 +2589,7 @@ $(LIVE)/.base: $(MEDIA_DIR)/live-pkgs $(call KDONE,netvm)
 # The stick's Wi-Fi: of the firmware
 # packages, the files its NIC and radio drivers ask for alone.
 	sudo -n sh scripts/appliance/live-firmware.sh $(LIVE) \
-	    $(KOBJ)/netvm/modules.builtin.modinfo
+	    $(MEDIA_DIR)/netvm-modinfo
 # The build user's tree from here: the kernel's initramfs maps it to 0.
 	sudo -n chown -R $$(id -u):$$(id -g) $(LIVE)
 	touch $@
