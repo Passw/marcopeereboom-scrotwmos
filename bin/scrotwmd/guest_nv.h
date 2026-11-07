@@ -101,10 +101,11 @@ int	gnv_check(int proc, int root, char *ver, size_t len);
 
 /*
  * The NVIDIA libraries the compositor, pid under proc, has mapped
- * (/proc/<pid>/maps), each said once with its size: what a warm of
- * them would read, measured, not guessed.  The count, or -1 said.
+ * (/proc/<pid>/maps), each said once with its size under root: what a
+ * warm of them would read, measured, not guessed.  The count, or -1
+ * said.
  */
-int	gnv_maps(int proc, pid_t pid);
+int	gnv_maps(int proc, int root, pid_t pid);
 
 /* The root's NVK, Mesa's Vulkan on nouveau: 0, or -1 with one line said. */
 int	gnv_nvk(int root);

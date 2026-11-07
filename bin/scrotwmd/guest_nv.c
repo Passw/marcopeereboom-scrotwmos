@@ -178,13 +178,14 @@ gnv_libs(int proc, int root, char *ver, size_t len)
 }
 
 int
-gnv_maps(int proc, pid_t pid)
+gnv_maps(int proc, int root, pid_t pid)
 {
 	static char	seen[32][GNV_LINE];
 	struct stat	st;
 	FILE		*f;
 	char		 name[32], line[512], *path, *nl;
-	int		 fd, i, n = 0;
+	long long	 kib;
+	int		 fd, lib, i, n = 0;
 
 	(void)snprintf(name, sizeof(name), "%d/maps", (int)pid);
 	if ((fd = openat(proc, name, O_RDONLY | O_CLOEXEC)) == -1 ||
@@ -206,9 +207,14 @@ gnv_maps(int proc, pid_t pid)
 		if (i < n || n >= 32 || strlen(path) >= GNV_LINE)
 			continue;
 		(void)strlcpy(seen[n++], path, GNV_LINE);
+		kib = -1;
+		if ((lib = gnv_lookup(root, path, O_PATH, 0)) != -1) {
+			if (fstat(lib, &st) == 0)
+				kib = (long long)(st.st_size >> 10);
+			(void)close(lib);
+		}
 		(void)snprintf(line, sizeof(line), "gpu: the compositor maps "
-		    "%s, %lld KiB\n", path, stat(path, &st) == 0 ?
-		    (long long)(st.st_size >> 10) : -1LL);
+		    "%s, %lld KiB\n", path, kib);
 		guest_say(line);
 	}
 	(void)fclose(f);

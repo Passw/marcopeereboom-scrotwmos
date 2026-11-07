@@ -1566,7 +1566,7 @@ guest_serve(pid_t child, int logfd, const struct guest_user *u, int probe)
 	uint64_t	born, disk_last = 0;
 	pid_t		p;
 	int		status = -1, st, seen = 0, eof = 0, reaped = 0;
-	int		maps_said = 0, proc;
+	int		maps_said = 0, proc, root;
 
 	init_report();
 	(void)fcntl(logfd, F_SETFL, O_NONBLOCK);
@@ -1579,11 +1579,15 @@ guest_serve(pid_t child, int logfd, const struct guest_user *u, int probe)
 		 */
 		if (!maps_said && session_now_ms() - born > MAPS_SAY_MS) {
 			maps_said = 1;
-			if ((proc = open("/proc", O_RDONLY | O_DIRECTORY |
-			    O_CLOEXEC)) >= 0) {
-				(void)gnv_maps(proc, child);
+			proc = open("/proc", O_RDONLY | O_DIRECTORY |
+			    O_CLOEXEC);
+			root = open("/", O_PATH | O_DIRECTORY | O_CLOEXEC);
+			if (proc >= 0 && root >= 0)
+				(void)gnv_maps(proc, root, child);
+			if (proc >= 0)
 				(void)close(proc);
-			}
+			if (root >= 0)
+				(void)close(root);
 			if (probe >= 0) {
 				probe_run(probe, u);
 				probe = -1;
