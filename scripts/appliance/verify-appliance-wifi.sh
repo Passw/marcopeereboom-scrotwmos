@@ -42,8 +42,8 @@
 #     its lease on wifi0 ($OUTDIR/f5-cable-out.ppm); the cable back:
 #     the wired one again, its lease; F5's W: the radio off
 #     ($OUTDIR/f5-wifi-off.ppm), W again: on, its supplicant started.
-#   stick: the install media booted with the card and no wired NIC; the
-#     wizard's Wi-Fi step: w, the network's number WIFI_NUM (read off
+#   stick: the install media booted with the card and no wired NIC; its
+#     network step: wifi, the network's number WIFI_NUM (read off
 #     $OUTDIR/stick-list.ppm, or a scan leg's list), the passphrase from
 #     WIFI_PASS; then the media's lease on the radio.  [image] is the
 #     media, build/install-media.img by default, copied: never written.
@@ -188,9 +188,9 @@ hostdev_take "$WIFI_HOST" || die "$WIFI_HOST: not lent"
 cp "$OVMF_VARS" "$W/vars.fd"
 _log="$OUTDIR/$LEG-boot.log"
 
-# The stick: the media booted with the card and no wired NIC, so its
-# wired try finds no address and the wizard offers Wi-Fi; w, the
-# network's number WIFI_NUM, the passphrase typed from WIFI_PASS, on the
+# The stick: the media booted with the card and no wired NIC; its network
+# step asks wired or wifi: wifi, the network's number WIFI_NUM, the
+# passphrase typed from WIFI_PASS, on the
 # screen's keyboard; then the media's lease on the radio.  The list is
 # on the screen alone ($OUTDIR/stick-list.ppm): no log names a network.
 if [ "$LEG" = stick ]; then
@@ -205,9 +205,9 @@ if [ "$LEG" = stick ]; then
 	echo "verify-appliance-wifi[stick]: booting the media with $WIFI_HOST"
 	timeout 900 "$DRIVER" --img "$W/media.img" --usb-disk --no-nic \
 	    --hostdev "$WIFI_HOST" --ovmf "$OVMF" --vars "$W/vars.fd" \
-	    --mem 4096 --done "swm-install: no address" --timeout 300 \
-	    --wait 2 --key w --key ret --until "swm-install: Wi-Fi: " \
-	    --until-next " networks" --wait 2 \
+	    --mem 4096 --done "swm-install: network: wired or wifi" \
+	    --timeout 300 --wait 2 --key w --key i --key f --key i --key ret \
+	    --until "swm-install: Wi-Fi: " --until-next " networks" --wait 2 \
 	    --keyshot "$OUTDIR/stick-list.ppm" "$@" --key ret --wait 2 \
 	    --type-file "$WIFI_PASS" --key ret \
 	    --until-next "swm-install: Wi-Fi: joined" \

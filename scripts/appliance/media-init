@@ -149,8 +149,11 @@ wifi_if() {
 # scan, a network picked by its number and its passphrase typed, not
 # echoed, sent to the supplicant on its stdin -- never an argument, a
 # file or the log -- then wiped from the shell; WPA2 or WPA3, as the
-# network takes.  The dhcpcd of the loop asks on it next.  Nothing of the
-# network is logged but that one was joined, or not.
+# network takes.  The echo is off on one open of the tty, held for the
+# read: a virtual console's settings go back to cooked at its last close
+# (key()), so a stty in its own open would be undone before the read.
+# Nothing of the network is logged but how many were seen and that one
+# was joined, or not.  0 joined, else 1.
 wifi_join() {
 	_if=$(wifi_if)
 	_c="wpa_cli -p /run/wpa -i $_if"
@@ -159,26 +162,38 @@ wifi_join() {
 	ip link set "$_if" up >> "$LOG" 2>&1
 	pgrep -x wpa_supplicant > /dev/null 2>&1 ||
 	    wpa_supplicant -B -q -i "$_if" -c /run/wpa/base.conf \
-	    > /dev/null 2>&1 || { say "Wi-Fi: the supplicant did not start"; \
-	    return; }
-	say_open "Wi-Fi: scanning"
+	    > /dev/null 2>&1 || { say "the Wi-Fi supplicant did not start"; \
+	    return 1; }
+	tell "Wi-Fi: scanning"
 	$_c scan > /dev/null 2>&1
 	sleep 5
 	$_c scan_results 2>/dev/null | sed 1d | cut -f5 | grep . |
 	    sort -u | head -20 > /run/wpa/seen
 	_n=$(wc -l < /run/wpa/seen | tr -d ' ')
-	say_end "Wi-Fi: $_n networks" "$_n networks"
-	[ -s /run/wpa/seen ] || return
+	tell "Wi-Fi: $_n networks"
+	if [ ! -s /run/wpa/seen ]; then
+		printf '\033[0;32m    %s\n' "networks: none" > "$TTY"
+		return 1
+	fi
+	printf '\033[0;32m    %s\n' "networks:" > "$TTY"
 	nl -w6 -s'  ' /run/wpa/seen > "$TTY"
-	printf '\033[0;32m    %s ' "the network's number:" > "$TTY"
+	printf '\033[0;32m    %s ' "enter network number:" > "$TTY"
 	read -r _n < "$TTY"
-	_ssid=$(sed -n "${_n}p" /run/wpa/seen 2>/dev/null)
+	case $_n in
+	'' | *[!0-9]*) _ssid= ;;
+	*) _ssid=$(sed -n "${_n}p" /run/wpa/seen 2>/dev/null) ;;
+	esac
 	rm -f /run/wpa/seen
-	[ -n "$_ssid" ] || return
-	printf '\033[0;32m    %s ' "its passphrase (not shown):" > "$TTY"
-	stty -echo < "$TTY"
-	read -r _p < "$TTY"
-	stty echo < "$TTY"
+	if [ -z "$_ssid" ]; then
+		printf '\033[0;32m    %s\n' "no such network" > "$TTY"
+		return 1
+	fi
+	printf '\033[0;32m    %s ' "passphrase:" > "$TTY"
+	exec 4< "$TTY"
+	stty -echo <&4
+	read -r _p <&4
+	stty echo <&4
+	exec 4<&-
 	printf '\n' > "$TTY"
 	_id=$($_c add_network 2>/dev/null | tail -1)
 	{
@@ -193,18 +208,18 @@ wifi_join() {
 	} | $_c > /dev/null 2>&1
 	_p=
 	unset _p
-	say_open "Wi-Fi: joining"
 	for _t in 1 2 3 4 5 6 7 8 9 10; do
 		$_c status 2>/dev/null | grep -q '^wpa_state=COMPLETED' && break
 		sleep 2
 	done
 	if $_c status 2>/dev/null | grep -q '^wpa_state=COMPLETED'; then
-		say_end "Wi-Fi: joined" "done"
-	else
-		$_c remove_network all > /dev/null 2>&1
-		say_end "Wi-Fi: not joined (the passphrase, or the network)" \
-		    "failed: check the passphrase"
+		tell "Wi-Fi: joined"
+		return 0
 	fi
+	$_c remove_network all > /dev/null 2>&1
+	tell "Wi-Fi: not joined (the passphrase, or the network)"
+	printf '\033[0;32m    %s\n' "not joined: check the passphrase" > "$TTY"
+	return 1
 }
 
 # Stopped before anything was written: said, and a shell; the wizard
@@ -366,11 +381,10 @@ mkdir -p /run/probe/var/db/xbps/keys
 # No repo key: stop, or xbps would trust the mirror's own.
 cp /var/db/xbps/keys/*.plist /run/probe/var/db/xbps/keys/ ||
     failed "no repo key on the media"
-# With a radio, the wired try is short: one with no cable says so in
-# 10 s and offers the Wi-Fi, not a minute later.  With none, what the
-# kernel made and its firmware's word go to the log: why no Wi-Fi.  A
-# Wi-Fi card (PCI class 0x0280) given 15 s for its radio first: ath10k
-# makes it after its firmware loads, past udev's settle.
+# A Wi-Fi card (PCI class 0x0280) given 15 s for its radio first:
+# ath10k makes it after its firmware loads, past udev's settle.  With
+# none, what the kernel made and its firmware's word go to the log: why
+# no Wi-Fi.
 _t=0
 while [ -z "$(wifi_if)" ] && [ "$_t" -lt 15 ] &&
     grep -qs '^0x0280' /sys/bus/pci/devices/*/class; do
@@ -382,19 +396,33 @@ if [ -z "$(wifi_if)" ]; then
 	    dmesg | grep -iE 'firmware|wlan|ath1|iwlwifi|mt7|rtw' | tail -20
 	} >> "$LOG" 2>&1
 fi
+# Wired or Wi-Fi, asked on a box with a radio (wired the default), first
+# and again after each failure; wired alone on one with none, and in the
+# proof.  The serial console and the log keep their lines (the tests
+# read them): "network: <address>", "no address".
 while :; do
-	say_open "network: asking for an address"
-	dhcpcd -4 -1 -p -w -t "$([ -n "$(wifi_if)" ] && echo 10 || echo 60)" \
+	if [ -n "$(wifi_if)" ] && [ -z "$PROOF" ]; then
+		tell "network: wired or wifi"
+		printf '\033[0;32m    %s ' "network wired or wifi [wired]:" > "$TTY"
+		read -r _k < "$TTY"
+		case $_k in
+		'' | wired) ;;
+		wifi) wifi_join || continue ;;
+		*) continue ;;
+		esac
+	fi
+	say_open "acquiring address:"
+	dhcpcd -4 -1 -p -w -t "$([ -n "$(wifi_if)" ] && echo 30 || echo 60)" \
 	    >> "$LOG" 2>&1
 	_addr=$(ip -4 -o addr show scope global | sed -n \
 	    '1s/^[0-9]*: *\([^ ]*\) *inet \([^ ]*\).*/\2 on \1/p')
 	if [ -z "$_addr" ]; then
-		_w="no address: the worlds' packages come from the mirror"
-		say_end "$_w" "none: the packages come from the mirror"
+		say_end "no address: the worlds' packages come from the mirror" \
+		    "none"
 	elif ! xbps-install -S -r /run/probe -R "$MIRROR" \
 	    -c /run/probe/cache >> "$LOG" 2>&1; then
-		_w="$_addr; the mirror does not answer ($MIRROR)"
-		say_end "network: $_w" "$_w"
+		say_end "network: $_addr" "$_addr"
+		say "the mirror does not answer ($MIRROR)"
 	else
 		say_end "network: $_addr" "$_addr"
 		printf '\n' > "$TTY" 2>/dev/null
@@ -402,13 +430,8 @@ while :; do
 		break
 	fi
 	[ -z "$PROOF" ] || failed "no network (the proof)"
-	if [ -n "$(wifi_if)" ]; then
-		printf '\033[0;32m    %s\n' "plug in a cable and press Enter, or w and Enter for Wi-Fi" > "$TTY"
-		read -r _k < "$TTY"
-		[ "$_k" != w ] || wifi_join
-	else
-		enter "plug in a wired cable, then press Enter to try again"
-	fi
+	[ -n "$(wifi_if)" ] ||
+	    enter "plug in a wired cable, then press Enter to try again"
 done
 
 # The update proof, TEST media only: "repo <url>", "essentials <pkg>...",
