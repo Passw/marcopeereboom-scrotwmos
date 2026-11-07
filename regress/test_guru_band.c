@@ -1288,10 +1288,11 @@ rows(const char *name, int y0, int y1)
  * 40 rows of 20, drawn once (k = 1), from the output's corner.  A panel's
  * line i (1..) is at grid row 5 + (i - 1) * 2, one row apart for F3.
  *
- * F5's lines 5 and 6 (the Wi-Fi, the sessions), rows 13 and 15: y 262..318.
- * Drawn only from the monitor's answer; with none, F5 draws its line 1.
+ * F5's lines 5 and 6 (the Wi-Fi, the sessions), one row apart since F5
+ * is one screen, rows 9 and 10: y 182..218.  Drawn only from
+ * the monitor's answer; with none, F5 draws its line 1.
  */
-#define F5_ROWS		262, 318
+#define F5_ROWS		182, 218
 /*
  * F3's lines 3 to 6, rows 7 to 10: y 142..218, below the line F3 draws
  * with no monitor.
