@@ -4861,6 +4861,7 @@ handle_gpu_approve(int ctl_fd)
 {
 	struct helper_gpu_approve	body;
 	uint32_t			status;
+	size_t				g;
 
 	if (readn(ctl_fd, &body, sizeof(body)) != 0) {
 		warnx("monitor: failed to read GPU_APPROVE body");
@@ -4871,6 +4872,16 @@ handle_gpu_approve(int ctl_fd)
 	    &devs, body.addr, (uint64_t)time(NULL)) : HELPER_APPROVE_NONE;
 	if (status != HELPER_APPROVE_OK)
 		warnx("gpu: %s: %s", body.addr, gpu_approve_words(status));
+	/*
+	 * A NIC: the trunk took its NICs at its start, without this one.
+	 * Ended, the next trunk waits for the NIC's checks (settled) and
+	 * takes it.
+	 */
+	for (g = 0; status == HELPER_APPROVE_OK && g < devs.ng; g++)
+		if (strcmp(devs.fn[devs.g[g].fi].addr, body.addr) == 0 &&
+		    gpu_is_net(&devs.fn[devs.g[g].fi]))
+			monitor_trunk_kill("ends: a NIC approved in F9, the "
+			    "next trunk takes it");
 	return (send_status(ctl_fd, status));
 }
 

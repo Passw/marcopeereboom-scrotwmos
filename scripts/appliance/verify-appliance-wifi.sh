@@ -27,7 +27,7 @@
 #     world (marco and marcob); the net VM is given that set.
 #   approve: F9 approves the card's "no ROM image" (the install never saw
 #     it), F9 kept first ($OUTDIR/f9-approve.ppm); the record is the
-#     world's.
+#     world's, and the running net VM ends and the next one is given it.
 #   scan: the card given whole to the net VM, its supplicant started and
 #     never ended; F5's screen is kept
 #     ($OUTDIR/f5-scan.ppm): the caller reads the network's row off it,
@@ -236,7 +236,8 @@ set --
 case $LEG in
 approve)
 	set -- --key "meta_l f9" --wait 3 \
-	    --keyshot "$OUTDIR/f9-approve.ppm" --key ret --wait 2 --key y --wait 5
+	    --keyshot "$OUTDIR/f9-approve.ppm" --key ret --wait 2 --key y \
+	    --until "trunk: $CARD given whole" --wait 5
 	;;
 scan)
 	set -- --until "trunk: $CARD given whole" --wait 30 \
@@ -312,6 +313,9 @@ case $LEG in
 approve)
 	[ -n "$_why" ] || grep -aq "gpu: $CARD: approved in F9, recorded" \
 	    "$W/log" || _why="F9 did not approve $CARD"
+	# The trunk up before the approval: ended, the next one takes it.
+	[ -n "$_why" ] || grep -aq "trunk: $CARD given whole" "$W/log" ||
+	    _why="the approved card was not given to the net VM"
 	;;
 scan)
 	[ -n "$_why" ] || grep -aq "trunk: $CARD given whole" "$W/log" ||
