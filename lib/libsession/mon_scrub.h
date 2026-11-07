@@ -105,6 +105,8 @@ struct mon_scrub_ops {
 			    int *has_note);
 	void		(*note)(const struct gpu_rom_note *);
 	int		(*record)(const struct gpu_rom_rec *);
+	/* The record removed: 0, 1 there was none, -1 it stays. */
+	int		(*record_drop)(const struct gpu_rom_id *);
 	void		(*note_drop)(const struct gpu_rom_id *);
 	int		(*open)(const char *, int);
 };
@@ -270,5 +272,16 @@ int	mon_scrub_end_why(int status, int *check, uint32_t *alert);
  */
 int	mon_scrub_approve(struct mon_scrub *, struct dev_box *box,
 	    const char *addr, uint64_t now);
+
+/*
+ * F9's evict: the record of GPU id removed by ops->record_drop.  The
+ * GPU, if in the box as that card: ready, ended with "no recorded ROM",
+ * so the hold after it holds it for that; in use, its guest keeps it
+ * and the hold at its end holds it; taking, probing or holding, refused,
+ * as its probe may have read the record.  A GPU no longer in the box:
+ * its record alone.  HELPER_REVOKE_OK, or the refusal.
+ */
+int	mon_scrub_revoke(struct mon_scrub *, struct dev_box *box,
+	    const struct gpu_rom_id *id);
 
 #endif /* _SESSION_MON_SCRUB_H_ */

@@ -23,6 +23,8 @@
 
 #include <sys/stat.h>
 
+#include <dirent.h>
+
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -205,24 +207,34 @@ gpu_rom_walk(const uint8_t *rom, size_t n)
 	return (image < n ? image : n);
 }
 
+/* The file name of kind for id under master: 0, or -1 with name "". */
+static int
+blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
+    const struct gpu_rom_id *id, char name[KEYS_BLOB_NAME_LEN + 1])
+{
+	char	ident[GPU_ROM_ID_LEN];
+
+	name[0] = '\0';
+	if (gpu_rom_ident(id, ident, sizeof(ident)) != 0 ||
+	    keys_blob_name(master, kind, ident, name) != 0)
+		return (-1);
+	return (0);
+}
+
 /*
- * The sealed file of kind for id under dirfd into pt (len bytes exactly):
- * 0, 1 no file, -1 one that does not open.
+ * The sealed file name under dirfd into pt (len bytes exactly): 0, 1 no
+ * file, -1 one that does not open.
  */
 static int
-blob_read(int dirfd, const uint8_t master[KEYS_MASTER_LEN], int kind,
-    const struct gpu_rom_id *id, uint8_t *pt, size_t len)
+blob_open_named(int dirfd, const uint8_t master[KEYS_MASTER_LEN],
+    const char *name, uint8_t *pt, size_t len)
 {
 	uint8_t		 blob[KEYS_BLOB_OVERHEAD + GPU_ROM_NOTE_LEN + 1], *p;
-	char		 ident[GPU_ROM_ID_LEN], name[KEYS_BLOB_NAME_LEN + 1];
 	struct stat	 st;
 	size_t		 plen;
 	ssize_t		 r;
 	int		 fd, rv = -1;
 
-	if (gpu_rom_ident(id, ident, sizeof(ident)) != 0 ||
-	    keys_blob_name(master, kind, ident, name) != 0)
-		return (-1);
 	/* O_NONBLOCK: a FIFO planted at the name cannot stall the open. */
 	if ((fd = openat(dirfd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
 	    O_CLOEXEC)) < 0)
@@ -240,6 +252,64 @@ blob_read(int dirfd, const uint8_t master[KEYS_MASTER_LEN], int kind,
 	}
 	explicit_bzero(blob, sizeof(blob));
 	return (rv);
+}
+
+/* The sealed file of kind for id under dirfd: as blob_open_named. */
+static int
+blob_read(int dirfd, const uint8_t master[KEYS_MASTER_LEN], int kind,
+    const struct gpu_rom_id *id, uint8_t *pt, size_t len)
+{
+	char	name[KEYS_BLOB_NAME_LEN + 1];
+
+	if (blob_name(master, kind, id, name) != 0)
+		return (-1);
+	return (blob_open_named(dirfd, master, name, pt, len));
+}
+
+int
+gpu_rom_rec_list(int dirfd, const uint8_t master[KEYS_MASTER_LEN],
+    struct gpu_rom_rec *out, size_t max, size_t *n, size_t *more)
+{
+	uint8_t			 pt[GPU_ROM_REC_LEN];
+	char			 name[KEYS_BLOB_NAME_LEN + 1];
+	struct gpu_rom_rec	 rec;
+	struct dirent		*de;
+	DIR			*d;
+	size_t			 i;
+	int			 fd;
+
+	*n = *more = 0;
+	/* Its own descriptor: the directory's offset is not dirfd's. */
+	if ((fd = openat(dirfd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
+		return (-1);
+	if ((d = fdopendir(fd)) == NULL) {
+		(void)close(fd);
+		return (-1);
+	}
+	while ((de = readdir(d)) != NULL) {
+		if (strlen(de->d_name) != KEYS_BLOB_NAME_LEN ||
+		    blob_open_named(dirfd, master, de->d_name, pt,
+		    sizeof(pt)) != 0 ||
+		    gpu_rom_rec_parse(pt, sizeof(pt), &rec) != 0 ||
+		    blob_name(master, KEYS_BLOB_GPU, &rec.id, name) != 0 ||
+		    strcmp(name, de->d_name) != 0)
+			continue;
+		if (*n == max) {
+			(*more)++;
+			continue;
+		}
+		/* By address, then the ids: F9's order, not the names'. */
+		for (i = *n; i > 0 && (strcmp(out[i - 1].id.addr,
+		    rec.id.addr) > 0 || (strcmp(out[i - 1].id.addr,
+		    rec.id.addr) == 0 && memcmp(&out[i - 1].id.vendor,
+		    &rec.id.vendor, 4 * sizeof(uint32_t)) > 0)); i--)
+			out[i] = out[i - 1];
+		out[i] = rec;
+		(*n)++;
+	}
+	(void)closedir(d);
+	explicit_bzero(pt, sizeof(pt));
+	return (0);
 }
 
 int
@@ -305,13 +375,14 @@ int
 gpu_rom_note_name(const uint8_t master[KEYS_MASTER_LEN],
     const struct gpu_rom_id *id, char name[KEYS_BLOB_NAME_LEN + 1])
 {
-	char	ident[GPU_ROM_ID_LEN];
+	return (blob_name(master, KEYS_BLOB_GPU_NOTE, id, name));
+}
 
-	name[0] = '\0';
-	if (gpu_rom_ident(id, ident, sizeof(ident)) != 0 ||
-	    keys_blob_name(master, KEYS_BLOB_GPU_NOTE, ident, name) != 0)
-		return (-1);
-	return (0);
+int
+gpu_rom_rec_name(const uint8_t master[KEYS_MASTER_LEN],
+    const struct gpu_rom_id *id, char name[KEYS_BLOB_NAME_LEN + 1])
+{
+	return (blob_name(master, KEYS_BLOB_GPU, id, name));
 }
 
 size_t

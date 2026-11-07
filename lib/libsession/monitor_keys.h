@@ -128,6 +128,14 @@ int	monitor_keys_gpu_note_name(const struct gpu_rom_id *id, char *name);
 /* A GPU's approved record sealed as the note is: its length, or 0. */
 size_t	monitor_keys_gpu_rec(const struct gpu_rom_rec *rec, char *name,
 	    uint8_t *out, size_t cap);
+/* The record's file name: 0, or -1 (no master). */
+int	monitor_keys_gpu_rec_name(const struct gpu_rom_id *id, char *name);
+/*
+ * The world's records in dirfd, as gpu_rom_rec_list: 0, -1 when the
+ * directory does not read, 1 with no master.
+ */
+int	monitor_keys_gpu_list(int dirfd, struct gpu_rom_rec *out, size_t max,
+	    size_t *n, size_t *more);
 
 /*
  * The world's share (KEYS_BLOB_SHARE): open its blob, named by the held

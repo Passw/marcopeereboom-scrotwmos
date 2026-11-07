@@ -348,6 +348,16 @@ int	gpu_approve_wait(const struct helper_gpu_status *s, char *buf,
 	    size_t len);
 /* GPU_APPROVE's answer (helper.h HELPER_APPROVE_*) in F9's words. */
 const char	*gpu_approve_words(uint32_t code);
+/* GPU_REVOKE's answer (helper.h HELPER_REVOKE_*) in F9's words. */
+const char	*gpu_revoke_words(uint32_t code);
+struct helper_gpu_roms;
+/*
+ * Whether r, as read off the wire, is a GPU_ROMS reply the compositor
+ * takes: its status and count in range, no record with a status that
+ * is not OK, each address one, each id 16 bits, each source known, no
+ * pad set.  0, or -1.
+ */
+int	gpu_roms_check(struct helper_gpu_roms *r);
 
 struct helper_gpu_hangs;
 /*

@@ -52,7 +52,9 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		41	/* v41: WIFI, F5's networks and the
+#define HELPER_VERSION		42	/* v42: GPU_ROMS and GPU_REVOKE,
+					 * F9's records and their evict;
+					 * v41: WIFI, F5's networks and the
 					 * net VM's one choice;
 					 * v40: TM_STATUS and TM_SET name
 					 * the session; DISK_STATUS a place
@@ -120,6 +122,8 @@
 #define HELPER_OP_SETTINGS	16	/* F12: the world's settings */
 #define HELPER_OP_TM_LIST	17	/* F11: a page of the open point */
 #define HELPER_OP_WIFI		18	/* F5: the world's networks, a choice */
+#define HELPER_OP_GPU_ROMS	19	/* F9: the world's ROM records */
+#define HELPER_OP_GPU_REVOKE	20	/* F9: a ROM record evicted */
 
 /* Maximum total size of the string table (64 KiB). */
 #define HELPER_STR_MAX		(64 * 1024)
@@ -841,6 +845,55 @@ struct helper_gpu_approve {
 #define HELPER_APPROVE_NO_WORLD	4	/* no world's master, no swmdata */
 #define HELPER_APPROVE_WRITE	5	/* the record not written */
 #define HELPER_APPROVE_MAX	5
+
+/*
+ * GPU_ROMS (F9): every ROM record of the world's on swmdata, each as F9
+ * approved it, by address; GPUs no longer in the box among them.  The
+ * reply's status says why there is none; F9 finds which are in the box
+ * by GPU_STATUS.
+ */
+#define HELPER_GPU_ROMS		16
+struct helper_gpu_rom {
+	char		addr[HELPER_GPU_ADDR];	/* dddd:bb:dd.f, NUL'd */
+	uint32_t	vendor, device, subvendor, subdevice;
+	uint32_t	src;		/* gpu_rom.h GPU_ROM_SRC_* */
+	uint32_t	pad;		/* 0 */
+	uint64_t	len, watched;	/* bytes read, bytes the walk covers */
+	uint64_t	when;		/* the approval, s since 1970 */
+	uint8_t		sha[32];
+};
+#define HELPER_ROMS_OK		0
+#define HELPER_ROMS_NO_WORLD	1	/* no world's master, no swmdata */
+#define HELPER_ROMS_UNREAD	2	/* /swmdata/gpu did not read */
+#define HELPER_ROMS_MAX		2
+struct helper_gpu_roms {
+	uint32_t		status;	/* HELPER_ROMS_* */
+	uint32_t		n;	/* <= HELPER_GPU_ROMS */
+	uint32_t		more;	/* records past n */
+	uint32_t		pad;	/* 0 */
+	struct helper_gpu_rom	r[HELPER_GPU_ROMS];
+};
+_Static_assert(sizeof(struct helper_gpu_rom) == 96,
+    "helper_gpu_rom is packed");
+_Static_assert(sizeof(struct helper_gpu_roms) == 16 + 16 * 96,
+    "helper_gpu_roms is packed");
+
+/*
+ * GPU_REVOKE (F9): the record of the GPU so named removed.  The GPU, if
+ * in the box: ready, held again for want of a record; in use, held
+ * when its guest ends; part way through its check, refused.  The
+ * reply's status is HELPER_REVOKE_*; gpu.c has their words.
+ */
+struct helper_gpu_revoke {
+	char		addr[HELPER_GPU_ADDR];	/* dddd:bb:dd.f, NUL'd */
+	uint32_t	vendor, device, subvendor, subdevice;
+};
+#define HELPER_REVOKE_OK	0
+#define HELPER_REVOKE_NONE	1	/* no record of it */
+#define HELPER_REVOKE_BUSY	2	/* its check is running */
+#define HELPER_REVOKE_NO_WORLD	3	/* no world's master, no swmdata */
+#define HELPER_REVOKE_WRITE	4	/* the record not removed */
+#define HELPER_REVOKE_MAX	4
 
 struct helper_gpu_status {
 	uint32_t		n;	/* <= HELPER_GPUS */

@@ -963,6 +963,47 @@ privsep_gpu_approve(const char *addr)
 	return (rc < 0 || rc > HELPER_APPROVE_MAX ? -1 : rc);
 }
 
+int
+privsep_gpu_roms(struct helper_gpu_roms *r)
+{
+	char	err[HELPER_ERR_MAX + 1];
+
+	memset(r, 0, sizeof(*r));
+	if (privsep_call(HELPER_OP_GPU_ROMS, NULL, 0, r, sizeof(*r), err,
+	    sizeof(err)) != 0) {
+		warnx("driver-privsep: GPU_ROMS: %s", err);
+		memset(r, 0, sizeof(*r));
+		return (-1);
+	}
+	if (gpu_roms_check(r) != 0) {
+		warnx("driver-privsep: a gpu-roms reply refused");
+		memset(r, 0, sizeof(*r));
+		return (-1);
+	}
+	return (0);
+}
+
+int
+privsep_gpu_revoke(const struct helper_gpu_rom *rom)
+{
+	struct helper_gpu_revoke	body;
+	char				err[HELPER_ERR_MAX + 1];
+	int				rc;
+
+	memset(&body, 0, sizeof(body));
+	if (strlcpy(body.addr, rom->addr, sizeof(body.addr)) >=
+	    sizeof(body.addr))
+		return (-1);
+	body.vendor = rom->vendor;
+	body.device = rom->device;
+	body.subvendor = rom->subvendor;
+	body.subdevice = rom->subdevice;
+	if ((rc = privsep_call(HELPER_OP_GPU_REVOKE, &body, sizeof(body),
+	    NULL, 0, err, sizeof(err))) < 0)
+		warnx("driver-privsep: GPU_REVOKE: %s", err);
+	return (rc < 0 || rc > HELPER_REVOKE_MAX ? -1 : rc);
+}
+
 const struct session_driver session_driver_privsep = {
 	.name		= "privsep",
 	.init		= privsep_driver_init,

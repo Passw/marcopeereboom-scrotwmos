@@ -3287,7 +3287,7 @@ static int		f9d_n, f9d_more, f9_top;
  * (gpu_hang_line): the shared paths' state, the counts and the last
  * hangs.  At most F9_GPU_LINES.
  */
-#define F9_GPU_LINES	24
+#define F9_GPU_LINES	48
 #define F9_GPU_COLS	200
 static char		f9g[F9_GPU_LINES][F9_GPU_COLS];
 static int		f9g_n;
@@ -3471,6 +3471,86 @@ f9_gpu_one(const struct helper_gpu *h)
 static struct helper_gpu_status	 f9_gs;
 static char			 f9_ask[HELPER_GPU_ADDR];
 static char			 f9_answer[96];
+static const char		*f9_answer_tag = "APPROVE";
+/*
+ * F9's ROM records (GPU_ROMS), read with the GPU part; the record Delete
+ * asked to evict, its address "" for none, and its index for Tab.
+ */
+static struct helper_gpu_roms	 f9_roms;
+static bool			 f9_roms_ok;
+static struct helper_gpu_rom	 f9_ev;
+static uint32_t			 f9_ev_i;
+
+/* The GPU in this boot's status that rom names, or NULL. */
+static const struct helper_gpu *
+f9_rom_gpu(const struct helper_gpu_rom *rom)
+{
+	uint32_t	i;
+
+	for (i = 0; i < f9_gs.n && i < HELPER_GPUS; i++)
+		if (strcmp(f9_gs.g[i].addr, rom->addr) == 0 &&
+		    f9_gs.g[i].vendor == rom->vendor &&
+		    f9_gs.g[i].device == rom->device)
+			return (&f9_gs.g[i]);
+	return (NULL);
+}
+
+/*
+ * The ROM part, under the hangs: each record of the world's, its GPU,
+ * where its ROM came from, how much is watched, the digest's start,
+ * the approval's day, and the GPU's state in this boot or "not in this
+ * box".
+ */
+static void
+f9_rom_part(void)
+{
+	const struct helper_gpu_rom	*r;
+	const struct helper_gpu		*h;
+	struct tm			 tm;
+	time_t				 t;
+	char				 day[16], hw[160];
+	uint32_t			 i;
+
+	f9_roms_ok = privsep_gpu_roms(&f9_roms) == 0;
+	if (!f9_roms_ok)
+		f9_gpu_add("  %-8s not read (no monitor, or a bad reply)",
+		    "roms");
+	else if (f9_roms.status == HELPER_ROMS_NO_WORLD)
+		f9_gpu_add("  %-8s none: no world's swmdata", "roms");
+	else if (f9_roms.status == HELPER_ROMS_UNREAD)
+		f9_gpu_add("  %-8s not read: /swmdata/gpu did not read",
+		    "roms");
+	else if (f9_roms.n == 0)
+		f9_gpu_add("  %-8s none recorded", "roms");
+	else
+		f9_gpu_add("  %-8s %u recorded%s", "roms",
+		    f9_roms.n + f9_roms.more, "     Delete evicts one");
+	for (i = 0; f9_roms_ok && i < f9_roms.n; i++) {
+		if (f9g_n >= F9_GPU_LINES - 2) {
+			f9_gpu_add("  %-8s and %u more", "",
+			    f9_roms.n - i + f9_roms.more);
+			return;
+		}
+		r = &f9_roms.r[i];
+		t = (time_t)r->when;
+		if (gmtime_r(&t, &tm) == NULL || strftime(day, sizeof(day),
+		    "%Y-%m-%d", &tm) == 0)
+			(void)strlcpy(day, "?", sizeof(day));
+		if ((h = f9_rom_gpu(r)) != NULL)
+			gpu_hand_status_line(h, hw, sizeof(hw));
+		else
+			(void)strlcpy(hw, "not in this box", sizeof(hw));
+		f9_gpu_add("  %-8s %s %04x:%04x %04x:%04x, %s, %llu of %llu "
+		    "KiB watched, sha256 %02x%02x%02x%02x, approved %s, %s",
+		    "", r->addr, r->vendor, r->device, r->subvendor,
+		    r->subdevice, gpu_rom_src_words(r->src),
+		    (unsigned long long)(r->watched / 1024),
+		    (unsigned long long)(r->len / 1024), r->sha[0], r->sha[1],
+		    r->sha[2], r->sha[3], day, hw[0] != '\0' ? hw : "here");
+	}
+	if (f9_roms_ok && f9_roms.more > 0)
+		f9_gpu_add("  %-8s and %u more", "", f9_roms.more);
+}
 
 static void
 f9_gpu_sample(void)
@@ -3513,6 +3593,7 @@ f9_gpu_sample(void)
 	    gpu_hang_line(&sp->hangs, k, hw, sizeof(hw)); k++)
 		(void)snprintf(f9g[f9g_n++], F9_GPU_COLS, "  %-8s %s",
 		    k == 0 ? "hangs" : "", hw);
+	f9_rom_part();
 	/* A line between the GPUs and the devices' table. */
 	if (f9g_n > 0)
 		f9g[f9g_n++][0] = '\0';
@@ -3556,7 +3637,13 @@ f9_appr_build(void)
 	int				 k;
 
 	f9_waits = false;
-	if (f9_ask[0] != '\0') {
+	if (f9_ev.addr[0] != '\0')
+		(void)snprintf(f9_appr, sizeof(f9_appr), "  EVICT    %s "
+		    "%04x:%04x: remove its ROM record? the GPU is held until "
+		    "approved again     y yes   %sany other key no",
+		    f9_ev.addr, f9_ev.vendor, f9_ev.device, f9_roms.n > 1 ?
+		    "Tab next   " : "");
+	else if (f9_ask[0] != '\0') {
 		/* The device asked about by its name, its address kept. */
 		(void)strlcpy(name, f9_ask, sizeof(name));
 		for (i = 0; i < sp->n && i < HELPER_GPUS; i++)
@@ -3566,8 +3653,8 @@ f9_appr_build(void)
 		    "record its ROM as it reads now?     y yes   any other "
 		    "key no", name);
 	} else if (f9_answer[0] != '\0')
-		(void)snprintf(f9_appr, sizeof(f9_appr), "  APPROVE  %s",
-		    f9_answer);
+		(void)snprintf(f9_appr, sizeof(f9_appr), "  %-7s  %s",
+		    f9_answer_tag, f9_answer);
 	else if ((k = gpu_approve_wait(sp, w, sizeof(w))) >= 0) {
 		f9_dev_name(&sp->g[k], name, sizeof(name));
 		f9_waits = true;
@@ -3995,6 +4082,60 @@ f9_line(char *raw, size_t len, int idx)
  * as F1's.
  */
 /*
+ * Delete asks to evict the first ROM record; Tab the next, round to the
+ * first; y then evicts it (GPU_REVOKE), any other key asks no more.  A
+ * real keyboard's alone, on an F9 a real keyboard opened and drew, as
+ * the approval's.
+ */
+static bool
+f9_evict_key(xkb_keysym_t sym, bool real)
+{
+	int	rc;
+
+	if (f9_ev.addr[0] != '\0') {
+		if (sym == XKB_KEY_Tab && f9_roms.n > 1) {
+			f9_ev_i = (f9_ev_i + 1) % f9_roms.n;
+			f9_ev = f9_roms.r[f9_ev_i];
+			f9_appr_build();
+			panel_draw();
+			return (true);
+		}
+		f9_answer_tag = "EVICT";
+		if (sym == XKB_KEY_y && real && panel_real && panel_drawn) {
+			rc = privsep_gpu_revoke(&f9_ev);
+			(void)strlcpy(f9_answer, gpu_revoke_words(rc < 0 ?
+			    HELPER_REVOKE_MAX + 1 : (uint32_t)rc),
+			    sizeof(f9_answer));
+		} else
+			(void)strlcpy(f9_answer, "not evicted",
+			    sizeof(f9_answer));
+		warnx("panel 9: %s: %s", f9_ev.addr, f9_answer);
+		f9_ev.addr[0] = '\0';
+		f9_sample();
+		panel_draw();
+		return (true);
+	}
+	if (sym != XKB_KEY_Delete || f9_ask[0] != '\0')
+		return (false);
+	if (!real || !panel_real || !panel_drawn) {
+		warnx("panel 9: a client's keyboard evicts nothing");
+		return (true);
+	}
+	f9_answer_tag = "EVICT";
+	f9_answer[0] = '\0';
+	if (!f9_roms_ok || f9_roms.n == 0)
+		(void)strlcpy(f9_answer, "no ROM record to evict",
+		    sizeof(f9_answer));
+	else {
+		f9_ev_i = 0;
+		f9_ev = f9_roms.r[0];
+	}
+	f9_appr_build();
+	panel_draw();
+	return (true);
+}
+
+/*
  * Enter asks to approve the first GPU held for its ROM; y then approves
  * it (GPU_APPROVE), any other key asks no more.  A real keyboard's
  * alone, on an F9 a real keyboard opened and drew, as F10's Enter.
@@ -4005,7 +4146,10 @@ f9_approve_key(xkb_keysym_t sym, bool real)
 	char		w[96];
 	int		i, rc;
 
+	if (f9_evict_key(sym, real))
+		return (true);
 	if (f9_ask[0] != '\0') {
+		f9_answer_tag = "APPROVE";
 		if (sym == XKB_KEY_y && real && panel_real && panel_drawn) {
 			rc = privsep_gpu_approve(f9_ask);
 			(void)strlcpy(f9_answer, gpu_approve_words(rc < 0 ?
@@ -4025,6 +4169,7 @@ f9_approve_key(xkb_keysym_t sym, bool real)
 		warnx("panel 9: a client's keyboard approves nothing");
 		return (true);
 	}
+	f9_answer_tag = "APPROVE";
 	f9_answer[0] = '\0';
 	if ((i = gpu_approve_wait(&f9_gs, w, sizeof(w))) < 0)
 		(void)strlcpy(f9_answer, "no GPU waits to be approved",
@@ -6030,6 +6175,7 @@ panel_toggle(int n, bool real)
 	case 9:
 		f9_top = 0;
 		f9_ask[0] = f9_answer[0] = '\0';
+		f9_ev.addr[0] = '\0';
 		f9_sample();
 		panel_fw_ok = privsep_fw_status(&panel_fw) == 0;
 		break;

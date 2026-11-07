@@ -533,7 +533,8 @@ $(NB)/vmsw_l1: vmsw_l1.c FORCE | $(NB)
 $(NB)/handoff_drive: private cmd_cc = $(CC) $(CFLAGS) -DGPU_TEST_ROWS -DSWM_TEST_BUILD $(LDFLAGS) \
 	    -static -o $@ handoff_drive.c ../lib/libsession/gpu.c \
 	    $(NESTED_LIBS)
-$(NB)/handoff_drive: handoff_drive.c ../lib/libsession/gpu.c $(NESTED_LIBS) \ FORCE | $(NB)
+$(NB)/handoff_drive: handoff_drive.c ../lib/libsession/gpu.c $(NESTED_LIBS) \
+    FORCE | $(NB)
 	$(call if_changed,cc)
 $(NB)/mkrom: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ mkrom.c
 $(NB)/mkrom: mkrom.c FORCE | $(NB)

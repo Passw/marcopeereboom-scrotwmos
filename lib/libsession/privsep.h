@@ -359,6 +359,18 @@ int	privsep_screen_scene(const char *const *names, size_t n);
  * answer, HELPER_APPROVE_*, or -1 with no answer.
  */
 int	privsep_gpu_approve(const char *addr);
+/*
+ * F9's records (GPU_ROMS), checked (gpu_roms_check), into *r: 0, or -1
+ * with *r zeroed.
+ */
+struct helper_gpu_roms;
+struct helper_gpu_rom;
+int	privsep_gpu_roms(struct helper_gpu_roms *r);
+/*
+ * F9's evict of the record rom names (GPU_REVOKE): the monitor's answer,
+ * HELPER_REVOKE_*, or -1 with no answer.
+ */
+int	privsep_gpu_revoke(const struct helper_gpu_rom *rom);
 
 /*
  * The monitor's side of DEVICE (privsep.c), and its unit test's, under

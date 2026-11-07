@@ -2517,7 +2517,7 @@ test_device(void)
 int
 main(void)
 {
-	tally_plan(71);
+	tally_plan(73);
 	printf("=== helper_wire round-trip tests ===\n");
 
 	test_bus_mode_minimal();
@@ -5154,6 +5154,175 @@ test_gpu_approve(void)
 }
 
 /*
+ * GPU_REVOKE against a fake monitor: the command and the record's GPU
+ * whole, its address and its four ids; each answer returned, one past
+ * HELPER_REVOKE_MAX refused (-1); the words of each.
+ */
+static void
+test_gpu_revoke(void)
+{
+	static const uint32_t		answer[] = { HELPER_REVOKE_OK,
+					    HELPER_REVOKE_BUSY,
+					    HELPER_REVOKE_WRITE,
+					    HELPER_REVOKE_MAX + 1 };
+	struct helper_gpu_revoke	body;
+	struct helper_gpu_rom		rom;
+	struct helper_resp		resp;
+	struct helper_cmd		cmd;
+	pid_t				pid;
+	size_t				i;
+	int				sv[2], status, rv;
+
+	memset(&rom, 0, sizeof(rom));
+	(void)strlcpy(rom.addr, "0000:01:00.0", sizeof(rom.addr));
+	rom.vendor = 0x10de;
+	rom.device = 0x28b8;
+	rom.subvendor = 0x1458;
+	rom.subdevice = 0x4108;
+	for (i = 0; i < sizeof(answer) / sizeof(answer[0]); i++) {
+		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+			ASSERT(0, "socketpair");
+		if ((pid = fork()) == 0) {
+			(void)close(sv[0]);
+			if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+			    cmd.magic != HELPER_MAGIC_REQ ||
+			    cmd.version != HELPER_VERSION ||
+			    cmd.op != HELPER_OP_GPU_REVOKE ||
+			    fake_readn(sv[1], &body, sizeof(body)) != 0 ||
+			    strcmp(body.addr, "0000:01:00.0") != 0 ||
+			    body.vendor != 0x10de || body.device != 0x28b8 ||
+			    body.subvendor != 0x1458 ||
+			    body.subdevice != 0x4108)
+				_exit(1);
+			memset(&resp, 0, sizeof(resp));
+			resp.magic = HELPER_MAGIC_RESP;
+			resp.pid = -1;
+			resp.status = answer[i];
+			_exit(write(sv[1], &resp, sizeof(resp)) ==
+			    (ssize_t)sizeof(resp) ? 0 : 1);
+		}
+		(void)close(sv[1]);
+		privsep_monitor_fd = sv[0];
+		rv = privsep_gpu_revoke(&rom);
+		privsep_monitor_fd = -1;
+		(void)close(sv[0]);
+		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+			;
+		ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+		    "gpu: GPU_REVOKE: the command and the GPU whole");
+		ASSERT(answer[i] <= HELPER_REVOKE_MAX ?
+		    rv == (int)answer[i] : rv == -1,
+		    "gpu: GPU_REVOKE: the answer returned, one past the "
+		    "refusals refused");
+	}
+	ASSERT(strncmp(gpu_revoke_words(HELPER_REVOKE_OK), "evicted", 7) ==
+	    0 && strncmp(gpu_revoke_words(HELPER_REVOKE_BUSY),
+	    "not evicted", 11) == 0 && strcmp(gpu_revoke_words(
+	    HELPER_REVOKE_MAX + 1), "not evicted: no answer") == 0,
+	    "gpu: GPU_REVOKE's words, one past the codes none");
+	PASS("gpu: GPU_REVOKE, its GPU and its answers");
+}
+
+/*
+ * GPU_ROMS against a fake monitor: the bare command; 16 records whole;
+ * each field out of range refused, zeroed.
+ */
+static void
+test_gpu_roms(void)
+{
+	static struct helper_gpu_roms	r, sent;
+	struct helper_resp		resp;
+	struct helper_cmd		cmd;
+	pid_t				pid;
+	int				sv[2], i, k, status, rv;
+	const int			cases = 10;
+
+	for (i = 0; i < cases; i++) {
+		memset(&sent, 0, sizeof(sent));
+		sent.n = HELPER_GPU_ROMS;
+		sent.more = 2;
+		for (k = 0; k < HELPER_GPU_ROMS; k++) {
+			(void)snprintf(sent.r[k].addr, sizeof(sent.r[k].addr),
+			    "0000:%02x:00.0", k + 1);
+			sent.r[k].vendor = 0x10de;
+			sent.r[k].device = 0x28b8;
+			sent.r[k].subvendor = 0x1458;
+			sent.r[k].subdevice = 0x4108;
+			sent.r[k].src = GPU_ROM_SRC_CARD;
+			sent.r[k].len = 1 << 20;
+			sent.r[k].watched = 62 * 1024;
+			sent.r[k].when = 1793000000;
+			sent.r[k].sha[0] = (uint8_t)k;
+		}
+		switch (i) {
+		case 1:
+			sent.n = HELPER_GPU_ROMS + 1;
+			break;
+		case 2:
+			sent.status = HELPER_ROMS_MAX + 1;
+			break;
+		case 3:
+			sent.status = HELPER_ROMS_NO_WORLD;
+			break;
+		case 4:
+			sent.pad = 1;
+			break;
+		case 5:
+			memset(sent.r[3].addr, '0', HELPER_GPU_ADDR);
+			break;
+		case 6:
+			(void)strlcpy(sent.r[3].addr, "0000:01:00.0x",
+			    HELPER_GPU_ADDR);
+			break;
+		case 7:
+			sent.r[3].src = GPU_ROM_SRC_BOOT + 1;
+			break;
+		case 8:
+			sent.r[3].pad = 1;
+			break;
+		case 9:
+			sent.r[3].subdevice = 0x10000;
+			break;
+		default:
+			break;
+		}
+		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+			ASSERT(0, "socketpair");
+		if ((pid = fork()) == 0) {
+			(void)close(sv[0]);
+			if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+			    cmd.magic != HELPER_MAGIC_REQ ||
+			    cmd.version != HELPER_VERSION ||
+			    cmd.op != HELPER_OP_GPU_ROMS)
+				_exit(1);
+			memset(&resp, 0, sizeof(resp));
+			resp.magic = HELPER_MAGIC_RESP;
+			resp.pid = -1;
+			_exit(write(sv[1], &resp, sizeof(resp)) ==
+			    (ssize_t)sizeof(resp) && write(sv[1], &sent,
+			    sizeof(sent)) == (ssize_t)sizeof(sent) ? 0 : 1);
+		}
+		(void)close(sv[1]);
+		privsep_monitor_fd = sv[0];
+		rv = privsep_gpu_roms(&r);
+		privsep_monitor_fd = -1;
+		(void)close(sv[0]);
+		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+			;
+		ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+		    "gpu: GPU_ROMS: the bare command");
+		if (i == 0)
+			ASSERT(rv == 0 && memcmp(&r, &sent, sizeof(r)) == 0,
+			    "gpu: GPU_ROMS: 16 records arrive whole");
+		else
+			ASSERT(rv == -1 && r.n == 0 && r.r[0].addr[0] == '\0',
+			    "gpu: GPU_ROMS: a field out of range refused, "
+			    "zeroed");
+	}
+	PASS("gpu: GPU_ROMS, 16 records whole, each bad field refused");
+}
+
+/*
  * GPU_STATUS against a fake monitor: the bare command; 16 GPUs whole;
  * an unterminated drv cut; each code out of range refused, zeroed.
  */
@@ -5425,6 +5594,8 @@ test_gpu_hold(void)
 	swmtool_cases();
 	test_gpu_status();
 	test_gpu_approve();
+	test_gpu_revoke();
+	test_gpu_roms();
 	test_gpu_hang_lines();
 	gpu_root_rm();
 }

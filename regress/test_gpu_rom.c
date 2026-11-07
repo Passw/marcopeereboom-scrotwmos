@@ -231,6 +231,74 @@ test_reader(void)
 	(void)rmdir(dir);
 }
 
+/*
+ * F9's list: every record of this world's, by address, and nothing
+ * else in the directory -- a note, another world's record, a
+ * temporary, a name that is no seal.
+ */
+static char	ldir[] = "/tmp/test_gpu_rom_list.XXXXXX";
+
+static void
+test_list(void)
+{
+	uint8_t			master[KEYS_MASTER_LEN], world2[KEYS_MASTER_LEN];
+	uint8_t			env[GPU_ROM_NOTE_LEN + KEYS_BLOB_OVERHEAD];
+	char			name[KEYS_BLOB_NAME_LEN + 1];
+	char			want[KEYS_BLOB_NAME_LEN + 1];
+	struct gpu_rom_rec	r, out[4];
+	struct gpu_rom_note	nt;
+	size_t			len, n, more;
+	int			dfd, ok;
+
+	printf("the list:\n");
+	if (mkdtemp(ldir) == NULL || (dfd = open(ldir, O_RDONLY |
+	    O_DIRECTORY)) < 0) {
+		tally_check(0, "a scratch directory");
+		return;
+	}
+	memset(master, 0x5a, sizeof(master));
+	memset(world2, 0x5b, sizeof(world2));
+	tally_check(gpu_rom_rec_list(dfd, master, out, 4, &n, &more) == 0 &&
+	    n == 0 && more == 0, "an empty directory: none");
+	/* The second GPU first: the list is by address, not by name. */
+	rec_of(&r, GPU_ROM_SRC_CARD);
+	r.id = other_gpu;
+	len = gpu_rom_rec_seal(master, &r, name, env, sizeof(env));
+	ok = len != 0 && put_file(dfd, name, env, len) == 0;
+	rec_of(&r, GPU_ROM_SRC_BOOT);
+	len = gpu_rom_rec_seal(master, &r, name, env, sizeof(env));
+	ok = ok && len != 0 && put_file(dfd, name, env, len) == 0 &&
+	    gpu_rom_rec_name(master, &ada, want) == 0 &&
+	    strcmp(want, name) == 0;
+	tally_check(ok, "two records written; the record's name is the "
+	    "seal's");
+	/* What the list passes over. */
+	memset(&nt, 0, sizeof(nt));
+	nt.id = ada;
+	(void)strlcpy(nt.session, "work", sizeof(nt.session));
+	len = gpu_rom_note_seal(master, &nt, name, env, sizeof(env));
+	ok = len != 0 && put_file(dfd, name, env, len) == 0;
+	len = gpu_rom_rec_seal(world2, &r, name, env, sizeof(env));
+	ok = ok && len != 0 && put_file(dfd, name, env, len) == 0 &&
+	    put_file(dfd, "0123456789abcdef", env, len) == 0 &&
+	    put_file(dfd, "0123456789abcdef.new", env, len) == 0;
+	tally_check(ok && gpu_rom_rec_list(dfd, master, out, 4, &n,
+	    &more) == 0 && n == 2 && more == 0 &&
+	    strcmp(out[0].id.addr, ada.addr) == 0 &&
+	    out[0].src == GPU_ROM_SRC_BOOT &&
+	    strcmp(out[1].id.addr, other_gpu.addr) == 0 &&
+	    out[1].src == GPU_ROM_SRC_CARD, "this world's two, by address; "
+	    "a note, another world's, a temporary and a stray passed over");
+	tally_check(gpu_rom_rec_list(dfd, master, out, 1, &n, &more) == 0 &&
+	    n == 1 && more == 1, "past max: counted, not kept");
+	tally_check(gpu_rom_rec_list(dfd, world2, out, 4, &n, &more) == 0 &&
+	    n == 1 && more == 0 && strcmp(out[0].id.addr, ada.addr) == 0,
+	    "the other world sees its one alone");
+	(void)close(dfd);
+	(void)snprintf((char *)env, sizeof(env), "rm -rf '%s'", ldir);
+	(void)system((char *)env);
+}
+
 static void
 test_judge(void)
 {
@@ -381,10 +449,11 @@ test_no_write(const char *src)
 int
 main(int argc, char *argv[])
 {
-	tally_plan(48);
+	tally_plan(53);
 	printf("a held GPU's ROM record:\n");
 	test_format();
 	test_reader();
+	test_list();
 	test_judge();
 	test_walk();
 	test_no_write(argc > 1 ? argv[1] : "../lib/libsession/gpu_rom.c");

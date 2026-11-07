@@ -4842,6 +4842,27 @@ monitor_gpu_note_drop(const struct gpu_rom_id *id)
 		    "checked", id->addr);
 }
 
+/* F9's evict: a GPU's record removed.  0, 1 there was none, -1 it stays. */
+static int
+monitor_gpu_record_drop(const struct gpu_rom_id *id)
+{
+	char	name[KEYS_BLOB_NAME_LEN + 1];
+
+	if (monitor_gpu_dir < 0 || monitor_keys_gpu_rec_name(id, name) != 0)
+		return (-1);
+	if (unlinkat(monitor_gpu_dir, name, 0) != 0) {
+		if (errno == ENOENT)
+			return (1);
+		warn("gpu: %s: its record stays", id->addr);
+		return (-1);
+	}
+	if (fsync(monitor_gpu_dir) != 0)
+		warn("gpu: %s: its record's removal not synced", id->addr);
+	warnx("gpu: %s %04x:%04x: its record evicted in F9", id->addr,
+	    id->vendor, id->device);
+	return (0);
+}
+
 static const struct mon_scrub_ops	monitor_scrub_ops = {
 	.alert = monitor_scrub_alert,
 	.say = monitor_scrub_say,
@@ -4849,6 +4870,7 @@ static const struct mon_scrub_ops	monitor_scrub_ops = {
 	.note = monitor_gpu_note,
 	.note_drop = monitor_gpu_note_drop,
 	.record = monitor_gpu_record,
+	.record_drop = monitor_gpu_record_drop,
 };
 
 /*
@@ -4882,6 +4904,73 @@ handle_gpu_approve(int ctl_fd)
 		    gpu_is_net(&devs.fn[devs.g[g].fi]))
 			monitor_trunk_kill("ends: a NIC approved in F9, the "
 			    "next trunk takes it");
+	return (send_status(ctl_fd, status));
+}
+
+/*
+ * GPU_ROMS (F9): the world's records on swmdata, each read and opened
+ * here, by address.
+ */
+static int
+handle_gpu_roms(int ctl_fd)
+{
+	struct gpu_rom_rec	 rec[HELPER_GPU_ROMS];
+	struct helper_gpu_roms	 r;
+	size_t			 i, n = 0, more = 0;
+	int			 rc;
+
+	memset(&r, 0, sizeof(r));
+	if (monitor_gpu_dir < 0)
+		rc = 1;
+	else
+		rc = monitor_keys_gpu_list(monitor_gpu_dir, rec,
+		    HELPER_GPU_ROMS, &n, &more);
+	r.status = rc > 0 ? HELPER_ROMS_NO_WORLD : rc < 0 ?
+	    HELPER_ROMS_UNREAD : HELPER_ROMS_OK;
+	r.n = (uint32_t)n;
+	r.more = (uint32_t)more;
+	for (i = 0; i < n; i++) {
+		(void)strlcpy(r.r[i].addr, rec[i].id.addr,
+		    sizeof(r.r[i].addr));
+		r.r[i].vendor = rec[i].id.vendor;
+		r.r[i].device = rec[i].id.device;
+		r.r[i].subvendor = rec[i].id.subvendor;
+		r.r[i].subdevice = rec[i].id.subdevice;
+		r.r[i].src = rec[i].src;
+		r.r[i].len = rec[i].len;
+		r.r[i].watched = rec[i].watched;
+		r.r[i].when = rec[i].when;
+		memcpy(r.r[i].sha, rec[i].sha, sizeof(r.r[i].sha));
+	}
+	return (send_record(ctl_fd, &r, sizeof(r)));
+}
+
+/*
+ * GPU_REVOKE (F9): the named GPU's record evicted (mon_scrub_revoke).
+ * The reply's status is the answer.
+ */
+static int
+handle_gpu_revoke(int ctl_fd)
+{
+	struct helper_gpu_revoke	body;
+	struct gpu_rom_id		id;
+	uint32_t			status;
+
+	if (readn(ctl_fd, &body, sizeof(body)) != 0) {
+		warnx("monitor: failed to read GPU_REVOKE body");
+		return (-1);	/* stream dead */
+	}
+	body.addr[sizeof(body.addr) - 1] = '\0';
+	memset(&id, 0, sizeof(id));
+	(void)strlcpy(id.addr, body.addr, sizeof(id.addr));
+	id.vendor = body.vendor;
+	id.device = body.device;
+	id.subvendor = body.subvendor;
+	id.subdevice = body.subdevice;
+	status = gpu_addr_ok(body.addr) ? mon_scrub_revoke(&monitor_scrub,
+	    &devs, &id) : HELPER_REVOKE_NONE;
+	if (status != HELPER_REVOKE_OK)
+		warnx("gpu: %s: %s", body.addr, gpu_revoke_words(status));
 	return (send_status(ctl_fd, status));
 }
 
@@ -7957,6 +8046,8 @@ static const struct {
 	{ HELPER_OP_TM_STATUS, handle_tm_status },
 	{ HELPER_OP_SETTINGS, handle_settings },
 	{ HELPER_OP_WIFI, handle_wifi },
+	{ HELPER_OP_GPU_ROMS, handle_gpu_roms },
+	{ HELPER_OP_GPU_REVOKE, handle_gpu_revoke },
 	{ HELPER_OP_TM_SET, handle_tm_set },
 	{ HELPER_OP_TM_LIST, handle_tm_list },
 	{ HELPER_OP_SLEEP, handle_sleep },

@@ -1799,6 +1799,9 @@ panel_legs(void)
 		    cells("p9uppast", (F8_TEXT_COL + i) * 10, y, 1270,
 		    y + 16) == 0, "and Up scrolls it back");
 	}
+	check(run((const char *[]){ "wtype", "-k", "Delete", NULL }) == 0 &&
+	    seen(log, "panel 9: a client's keyboard evicts nothing", 0),
+	    "F9: a program's Delete evicts no ROM record");
 	check(run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 9: closed", 0), "Esc closes F9");
 	check(alt("F10") == 0 && seen(log, "panel 10: open", 0) &&

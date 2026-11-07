@@ -115,9 +115,20 @@ size_t	gpu_rom_rec_seal(const uint8_t master[KEYS_MASTER_LEN],
 size_t	gpu_rom_note_seal(const uint8_t master[KEYS_MASTER_LEN],
 	    const struct gpu_rom_note *note,
 	    char name[KEYS_BLOB_NAME_LEN + 1], uint8_t *out, size_t cap);
-/* The note's file name for GPU id under master: 0, or -1. */
+/* The note's and the record's file names for GPU id under master: 0, or -1. */
 int	gpu_rom_note_name(const uint8_t master[KEYS_MASTER_LEN],
 	    const struct gpu_rom_id *id, char name[KEYS_BLOB_NAME_LEN + 1]);
+int	gpu_rom_rec_name(const uint8_t master[KEYS_MASTER_LEN],
+	    const struct gpu_rom_id *id, char name[KEYS_BLOB_NAME_LEN + 1]);
+
+/*
+ * Every record in dirfd that opens under master, its name its own GPU's
+ * (a note, another world's file, a temporary: passed over): at most max
+ * into out by address, *n of them, *more past max.  0, or -1 when the
+ * directory does not read.
+ */
+int	gpu_rom_rec_list(int dirfd, const uint8_t master[KEYS_MASTER_LEN],
+	    struct gpu_rom_rec *out, size_t max, size_t *n, size_t *more);
 
 /*
  * A probe's reading against the record and the note.  0 is no answer,

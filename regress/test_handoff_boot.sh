@@ -73,7 +73,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=55
+PLAN=60
 
 [ $# -eq 3 ] || { echo "usage: test_handoff_boot.sh <nested dir>" \
     "<out dir> <build dir>" >&2; exit 1; }
@@ -200,6 +200,10 @@ boot guest intremap=on $(drive guest) \
 boot after intremap=on $(drive guest) \
     -device "$RP,id=rp1,chassis=1,slot=1,addr=0x4" \
     -device "$CARD,bus=rp1,addr=0x0"
+cp "$OUT/swmdata.img" "$OUT/evict.img" || die "no evict disk"
+boot evict intremap=on $(drive evict) \
+    -device "$RP,id=rp1,chassis=1,slot=1,addr=0x4" \
+    -device "$CARD,bus=rp1,addr=0x0"
 cp "$OUT/swmdata.img" "$OUT/busy.img" || die "no busy disk"
 boot busy intremap=on $(drive busy) \
     -device "$RP,id=rp1,chassis=1,slot=1,addr=0x4" \
@@ -269,6 +273,16 @@ if [ -n "$SHA1" ] && [ "$SHA1" = "$SHA2" ]; then
 else
 	fail "the same digest over two boots" "${SHA1:-none} ${SHA2:-none}"
 fi
+
+has "$OUT/evict.log" "handoffinit: roms 1 $GPU " \
+    "evict: the approved record listed, its GPU named"
+has "$OUT/evict.log" "handoffinit: evict $GPU: 0" \
+    "evict: the ready GPU's record evicted, as F9's Delete and y"
+has "$OUT/evict.log" "handoffinit: record removed" \
+    "evict: the record removed, file and disk"
+has "$OUT/evict.log" "handoffinit: gpu $GPU hand 7 why 1 " \
+    "evict: the GPU held after its hold: no recorded ROM"
+has "$OUT/evict.log" "handoffinit: roms 0" "evict: none listed after"
 
 has "$OUT/norom.log" "rom: no ROM image" "norom: rombar=0: \"no ROM image\""
 has "$OUT/norom.log" "handoffinit: gpu $GPU hand 7 why 1 " \

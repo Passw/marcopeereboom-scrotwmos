@@ -1875,6 +1875,43 @@ gpu_approve_words(uint32_t code)
 	    "answer");
 }
 
+const char *
+gpu_revoke_words(uint32_t code)
+{
+	static const char *const	w[] = {
+		[HELPER_REVOKE_OK] = "evicted: its record removed; the GPU, "
+		    "if here, is held",
+		[HELPER_REVOKE_NONE] = "not evicted: no such record",
+		[HELPER_REVOKE_BUSY] = "not evicted: the GPU is being "
+		    "checked; try again",
+		[HELPER_REVOKE_NO_WORLD] = "not evicted: no world's swmdata",
+		[HELPER_REVOKE_WRITE] = "not evicted: the record could not "
+		    "be removed",
+	};
+
+	return (code <= HELPER_REVOKE_MAX ? w[code] : "not evicted: no "
+	    "answer");
+}
+
+int
+gpu_roms_check(struct helper_gpu_roms *r)
+{
+	uint32_t	i;
+
+	if (r->status > HELPER_ROMS_MAX || r->n > HELPER_GPU_ROMS ||
+	    r->pad != 0 || (r->status != HELPER_ROMS_OK && (r->n != 0 ||
+	    r->more != 0)))
+		return (-1);
+	for (i = 0; i < r->n; i++)
+		if (memchr(r->r[i].addr, '\0', sizeof(r->r[i].addr)) ==
+		    NULL || !gpu_addr_ok(r->r[i].addr) ||
+		    r->r[i].src > GPU_ROM_SRC_BOOT || r->r[i].pad != 0 ||
+		    r->r[i].vendor > 0xffff || r->r[i].device > 0xffff ||
+		    r->r[i].subvendor > 0xffff || r->r[i].subdevice > 0xffff)
+			return (-1);
+	return (0);
+}
+
 void
 gpu_hand_status_line(const struct helper_gpu *g, char *buf, size_t len)
 {

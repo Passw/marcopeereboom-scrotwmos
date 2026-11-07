@@ -87,6 +87,7 @@ static struct gpu_rom_note	notes[4];	/* the notes written */
 static int	nnote, ndrop;
 static struct gpu_rom_rec	recorded;	/* F9's approval, written */
 static int	nrecord, f_record;	/* written; the write fails */
+static int	ndropped, f_drop;	/* evicted; 0, 1 none, -1 stays */
 static int	forks;
 static uint32_t	alerts[8];
 static size_t	nalert;
@@ -486,6 +487,16 @@ fk_record(const struct gpu_rom_rec *rec)
 	return (0);
 }
 
+/* F9's evict: the record removed, or none, or it stays. */
+static int
+fk_record_drop(const struct gpu_rom_id *id)
+{
+	(void)id;
+	if (f_drop == 0)
+		ndropped++;
+	return (f_drop);
+}
+
 /* The hold child's open of the group: EBUSY when a descriptor lives. */
 static int
 fk_open(const char *path, int flags)
@@ -510,6 +521,7 @@ static const struct mon_scrub_ops	fk_ops = {
 	.note = fk_note,
 	.note_drop = fk_note_drop,
 	.record = fk_record,
+	.record_drop = fk_record_drop,
 	.open = fk_open,
 };
 
@@ -1499,6 +1511,65 @@ test_hand(void)
 	if (hbox.g[0].ready[1] >= 0)
 		(void)close(hbox.g[0].ready[1]);
 
+	/* F9's evict: the record removed; the GPU held again, or left. */
+	world();
+	hand_box();
+	mon_scrub_init(&s, &fk_ops, sysr, devr);
+	{
+		struct gpu_rom_id	rid = { GPU0, 0x10de, 0x28b8, 0x1458,
+					    0x4108 };
+		struct gpu_rom_id	gone = { "0000:09:00.0", 0x10de,
+					    0x28b8, 0x1458, 0x4108 };
+		struct mon_scrub_ops	no = fk_ops;
+
+		hbox.g[0].rom.id = rid;
+		hbox.g[0].hand = GPU_HAND_READY;
+		hbox.g[0].ready[0] = open("/dev/null", O_RDONLY);
+		hbox.g[0].ready[1] = open("/dev/null", O_RDONLY);
+		ok = mon_scrub_revoke(&s, &hbox, &rid) == HELPER_REVOKE_OK;
+		check(ok && ndropped == 1 &&
+		    hbox.g[0].hand == GPU_HAND_ENDED &&
+		    hbox.g[0].hand_why == GPU_HELD_NO_RECORD &&
+		    hbox.g[0].ready[0] == -1 && hbox.g[0].ready[1] == -1 &&
+		    mon_scrub_pick(&hbox) == 0, "evict: a ready GPU: its "
+		    "record removed, its descriptors closed, ended for the "
+		    "hold, held for want of a record");
+		hbox.g[0].hand = GPU_HAND_IN_USE;
+		check(mon_scrub_revoke(&s, &hbox, &rid) == HELPER_REVOKE_OK &&
+		    ndropped == 2 && hbox.g[0].hand == GPU_HAND_IN_USE,
+		    "evict: in use: its record removed, its guest keeps it");
+		hbox.g[0].hand = GPU_HAND_PROBING;
+		check(mon_scrub_revoke(&s, &hbox, &rid) ==
+		    HELPER_REVOKE_BUSY && ndropped == 2,
+		    "evict: part way through its check: refused, the record "
+		    "kept");
+		hbox.g[0].hand = GPU_HAND_READY;
+		hbox.g[0].ready[0] = open("/dev/null", O_RDONLY);
+		hbox.g[0].ready[1] = open("/dev/null", O_RDONLY);
+		hbox.g[0].rom.id.device = 0x2860;
+		check(mon_scrub_revoke(&s, &hbox, &rid) == HELPER_REVOKE_OK &&
+		    ndropped == 3 && hbox.g[0].hand == GPU_HAND_READY,
+		    "evict: another card at the address: its record alone, "
+		    "the card here stays ready");
+		check(mon_scrub_revoke(&s, &hbox, &gone) == HELPER_REVOKE_OK &&
+		    ndropped == 4, "evict: a GPU no longer in the box: its "
+		    "record removed");
+		f_drop = 1;
+		check(mon_scrub_revoke(&s, &hbox, &gone) == HELPER_REVOKE_NONE,
+		    "evict: no record: none");
+		f_drop = -1;
+		check(mon_scrub_revoke(&s, &hbox, &gone) ==
+		    HELPER_REVOKE_WRITE, "evict: the record stays: said");
+		f_drop = 0;
+		no.record_drop = NULL;
+		mon_scrub_init(&s, &no, sysr, devr);
+		check(mon_scrub_revoke(&s, &hbox, &gone) ==
+		    HELPER_REVOKE_NO_WORLD, "evict: no world: refused");
+		(void)close(hbox.g[0].ready[0]);
+		(void)close(hbox.g[0].ready[1]);
+		hbox.g[0].ready[0] = hbox.g[0].ready[1] = -1;
+	}
+
 	/* The DMAR table's flags byte, for the boot's line. */
 	world();
 	check(gpu_dmar_flags(sysr) == -1, "no DMAR table: -1");
@@ -1877,7 +1948,7 @@ test_f9(void)
 int
 main(void)
 {
-	tally_plan(127);
+	tally_plan(135);
 	printf("the monitor's GPU hand-off:\n");
 	test_routine();
 	test_probe();

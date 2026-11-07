@@ -155,6 +155,42 @@ hd_note_drop(const struct gpu_rom_id *id)
 		printf("handoffinit: note FAIL not removed\n");
 }
 
+/* F9's evict (the ops' record_drop): the record gone, file and slot. */
+static int
+hd_record_drop(const struct gpu_rom_id *id)
+{
+	char	name[KEYS_BLOB_NAME_LEN + 1];
+
+	if (gpu_rom_rec_name(master, id, name) != 0)
+		return (-1);
+	if (unlinkat(dirfd, name, 0) != 0)
+		return (errno == ENOENT ? 1 : -1);
+	if (slot_out(HD_REC_AT, NULL, NULL, 0) != 0) {
+		printf("handoffinit: record FAIL not cleared on the disk\n");
+		return (-1);
+	}
+	printf("handoffinit: record removed\n");
+	return (0);
+}
+
+/* F9's list (GPU_ROMS's reader): the records, each its GPU, one line. */
+static void
+hd_roms(void)
+{
+	struct gpu_rom_rec	r[4];
+	size_t			n, more, i;
+
+	if (gpu_rom_rec_list(dirfd, master, r, 4, &n, &more) != 0) {
+		printf("handoffinit: roms FAIL\n");
+		return;
+	}
+	printf("handoffinit: roms %zu", n + more);
+	for (i = 0; i < n; i++)
+		printf(" %s %04x:%04x", r[i].id.addr, r[i].id.vendor,
+		    r[i].id.device);
+	printf("\n");
+}
+
 static int	hd_record(const struct gpu_rom_rec *);
 
 static const struct mon_scrub_ops	hd_ops = {
@@ -164,6 +200,7 @@ static const struct mon_scrub_ops	hd_ops = {
 	.note = hd_note,
 	.note_drop = hd_note_drop,
 	.record = hd_record,
+	.record_drop = hd_record_drop,
 };
 
 /*
@@ -387,7 +424,7 @@ main(void)
 	pid_t			 pid;
 	size_t			 g;
 	int			 fd, st, wait_ms = 0, wrote = 0, gave = 0;
-	int			 keep = -1, nicleg;
+	int			 keep = -1, nicleg, evicted = 0;
 
 	(void)mkdir("/dev", 0755);
 	(void)mkdir("/sys", 0755);
@@ -471,6 +508,21 @@ main(void)
 				    (uint64_t)time(NULL)));
 				wrote = 1;
 			}
+		/*
+		 * The evict leg: the record listed, then F9's Delete and y
+		 * on the ready GPU (mon_scrub_revoke); the cycle goes on to
+		 * its hold.
+		 */
+		for (g = 0; !evicted && strcmp(leg, "evict") == 0 &&
+		    s.phase == MON_SCRUB_IDLE && g < box->ng; g++)
+			if (box->g[g].hand == GPU_HAND_READY) {
+				hd_roms();
+				printf("handoffinit: evict %s: %u\n",
+				    box->fn[box->g[g].fi].addr,
+				    (unsigned)mon_scrub_revoke(&s, box,
+				    &box->g[g].rom.id));
+				evicted = 1;
+			}
 		/* The guest legs: a guest takes the ready GPU, once. */
 		if (s.phase == MON_SCRUB_IDLE && mon_scrub_pick(box) < 0 &&
 		    !gave && (strcmp(leg, "guest") == 0 ||
@@ -506,6 +558,8 @@ main(void)
 		    o->first, o->fails, o->hand_at.proven,
 		    o->hand_at.refused, w);
 	}
+	if (evicted)
+		hd_roms();
 	if (keep >= 0)
 		(void)close(keep);
 	printf("handoffinit: done\n");

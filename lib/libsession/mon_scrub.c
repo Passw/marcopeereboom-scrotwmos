@@ -1436,6 +1436,35 @@ mon_scrub_approve(struct mon_scrub *s, struct dev_box *box, const char *addr,
 }
 
 int
+mon_scrub_revoke(struct mon_scrub *s, struct dev_box *box,
+    const struct gpu_rom_id *id)
+{
+	struct dev_one	*o = NULL;
+	size_t		 g;
+	int		 rc;
+
+	for (g = 0; g < box->ng; g++)
+		if (strcmp(box->fn[box->g[g].fi].addr, id->addr) == 0) {
+			o = &box->g[g];
+			break;
+		}
+	if (o != NULL && (o->hand == GPU_HAND_TAKING ||
+	    o->hand == GPU_HAND_PROBING || o->hand == GPU_HAND_HOLDING))
+		return (HELPER_REVOKE_BUSY);
+	if (s->ops->record_drop == NULL)
+		return (HELPER_REVOKE_NO_WORLD);
+	if ((rc = s->ops->record_drop(id)) != 0)
+		return (rc > 0 ? HELPER_REVOKE_NONE : HELPER_REVOKE_WRITE);
+	/* The card the record named: its probe's reading is that card's. */
+	if (o != NULL && o->hand == GPU_HAND_READY &&
+	    o->rom.id.vendor == id->vendor && o->rom.id.device == id->device &&
+	    o->rom.id.subvendor == id->subvendor &&
+	    o->rom.id.subdevice == id->subdevice)
+		mon_scrub_end(box, g, GPU_HELD_NO_RECORD, 0, 0);
+	return (HELPER_REVOKE_OK);
+}
+
+int
 mon_scrub_end_why(int status, int *check, uint32_t *alert)
 {
 	*check = 0;
