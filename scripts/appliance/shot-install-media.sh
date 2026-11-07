@@ -168,7 +168,7 @@ verdict splash "swminstall's splash, green on black"
 
 # The boot is quiet: the first screen is the page media-init draws, up
 # while it asks for an address; nothing clears it after.
-until_serial 'swm-install: network: asking' 90
+until_serial 'swm-install: acquiring address' 90
 shot page
 verdict page "the page, green on black"
 
@@ -246,7 +246,7 @@ sleep 2
 until_serial 'swm-install: network: [^;]* on [[:alnum:]]*[[:cntrl:]]*$' 180
 sleep 4
 _why=
-[ "$(grep -ac 'swm-install: network: asking' "$SER")" = 2 ] ||
+[ "$(grep -ac 'swm-install: acquiring address' "$SER")" = 2 ] ||
     _why="the network was not asked for twice"
 wizard_up
 verdict retry "no address with the link down; on Enter, the mirror"
