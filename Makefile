@@ -98,7 +98,8 @@ scrotwmctl: $(SCROTWMCTL_BIN)
 # A build for the appliance (make media, make install-media, make
 # check-appliance) is a TEST one unless RELEASE_KEY names a key
 # directory: set here, before the stub and swmtool are given it.
-ifneq ($(filter media install-media check-appliance,$(MAKECMDGOALS)),)
+ifneq ($(filter media install-media check-appliance install-proof, \
+    $(MAKECMDGOALS)),)
 RELEASE_KEY ?= test
 endif
 
@@ -896,8 +897,8 @@ check-vm-dmabuf: libcompat vmm
 	    ROOTFS=$(ROOTFS) MUSLROOT="$(MUSLROOT)"
 
 # F10's sleep and the switch's resume under QEMU, on a kept disk: make
-# it with `make check-appliance` or `sh scripts/appliance/run-install-proof.sh`,
-# with KEEP_DISK=1 DISK=<path>, then `make check-sleep-resume IMG=<path>`.
+# it with `make install-proof KEEP_DISK=1 DISK=<path>`, then
+# `make check-sleep-resume IMG=<path>`.
 # Not in check-all: it needs that disk.
 check-sleep-resume: libcompat libsession
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-sleep-resume IMG=$(IMG)
@@ -2542,7 +2543,8 @@ media: $(CLC_SAME) .WAIT $(MEDIA_OUT).sha256
 install-media media-files: $(MEDIA_OUT).sha256
 # A key directory's media: its installer key, the secret half to sign
 # with, and a directory not named test.  Refused before anything builds.
-ifneq ($(filter media install-media check-appliance,$(MAKECMDGOALS)),)
+ifneq ($(filter media install-media check-appliance install-proof, \
+    $(MAKECMDGOALS)),)
 ifneq ($(MEDIA_KEY),test)
 ifeq ($(wildcard $(MEDIA_KEY)/installer.pub),)
 $(error install-media: RELEASE_KEY=$(MEDIA_KEY): no installer.pub)
@@ -2743,7 +2745,8 @@ media-stamps:
 # header's nonce is fresh, so no two signings match.
 SWM_KEYMAP_LAYOUT ?= us
 # Refused before anything builds, the media's release too.
-ifneq ($(filter release media install-media check-appliance,$(MAKECMDGOALS)),)
+ifneq ($(filter release media install-media check-appliance \
+    install-proof,$(MAKECMDGOALS)),)
 ifeq ($(RELEASE_KEY),)
 $(error release: RELEASE_KEY=test, or the key directory)
 endif
@@ -2887,6 +2890,17 @@ check-appliance: media all vmm
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) appliance-tools netplace-vm
 	MIRROR="$(MIRROR)" sh scripts/appliance/check-appliance.sh
 
+# The install proof alone (run-install-proof.sh), on what it runs made
+# first, as check-appliance makes it: the media, the tree, swm-vmm and
+# its tools in regress.  The script alone takes whatever build/ holds, a
+# qemu_console older than its source among them.  Its settings pass
+# through when set: make install-proof KEEP_DISK=1 PHASE2=0.
+PROOF_VARS = BASE DISK DISK_GB KEEP_DISK MIRROR NEWBOX PHASE2 UPDATE
+install-proof: media all vmm
+	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) appliance-tools netplace-vm
+	env $(foreach v,$(PROOF_VARS),$(if $($(v)),$(v)='$($(v))')) \
+	    sh scripts/appliance/run-install-proof.sh $(PROOF_OUT)
+
 # The whole ladder in one word: build everything, then every suite
 # this box can run, in the order the failures are cheapest to read.
 # FAIL_ON_SKIP=1 turns any skipped leg into a failure.
@@ -2913,4 +2927,4 @@ endif
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: cflags agent-swap swmtool-static check-fuzz check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-install check-boot check-stub check-backup-vm check-months check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build media-files media-stamps release-files release-stamps pkg-font-stamp swm-backup
+.PHONY: cflags agent-swap swmtool-static check-fuzz check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance install-proof check-sleep-resume check-power-off check-keys check-session check-installer check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-install check-boot check-stub check-backup-vm check-months check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build media-files media-stamps release-files release-stamps pkg-font-stamp swm-backup
