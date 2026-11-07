@@ -3710,7 +3710,8 @@ static const char *const	open_leg[OPEN_LEGS] = {
 	"swmtool points, open --point: the hour's point, read-only, closed; "
 	"points --back: the home rolled back, the anchor first, undone",
 	"swmtool place: none; made on a disk, shown; again refused; adopted; "
-	"a copy under another key refused; open beside an open",
+	"a copy under another key refused; open beside an open; a VM "
+	"session's under its disk's own key",
 	"swmtool open --esp: a name alone is under /dev; one not there refused",
 };
 
@@ -3993,6 +3994,61 @@ point_legs(const char *espdev, const char *store, const char *pf,
  * no swm-vmm or kernels: said, passed over.  0, or -1.
  */
 /*
+ * The place image img on a loop, mounted at mnt (made): its directory's
+ * fd, *on whether it is mounted, dev the loop; -1 said.  place_off undoes
+ * whatever it did.
+ */
+static int
+place_on(const char *img, const char *mnt, char *dev, size_t devlen, int *on)
+{
+	int	dfd;
+
+	*on = 0;
+	dev[0] = '\0';
+	if (loop_on(img, 512, dev, devlen) != 0) {
+		printf("    the place on a loop: no\n");
+		return (-1);
+	}
+	if (mkdir(mnt, 0700) != 0 || !(*on = mount(dev, mnt, "xfs", 0,
+	    NULL) == 0) || (dfd = open(mnt, O_RDONLY | O_DIRECTORY |
+	    O_CLOEXEC)) < 0) {
+		printf("    the place %s at %s: %s\n", dev, mnt,
+		    strerror(errno));
+		return (-1);
+	}
+	return (dfd);
+}
+
+static void
+place_off(const char *mnt, const char *dev, int on, int dfd)
+{
+	if (dfd >= 0)
+		(void)close(dfd);
+	if (on)
+		(void)umount(mnt);
+	(void)rmdir(mnt);
+	if (dev[0] != '\0')
+		loop_free(dev);
+}
+
+/* Session sess's header on the place at dfd opened with pass.  0, or -1. */
+static int
+place_hdr(int dfd, const char *sess, const char *pass, struct keys_place *p)
+{
+	static uint8_t	hdr[KEYS_PLACE_HDR_LEN];
+	char		f[128];
+	int		fd, ok;
+
+	(void)snprintf(f, sizeof(f), "backups/%s/h0", sess);
+	if ((fd = openat(dfd, f, O_RDONLY | O_CLOEXEC)) < 0)
+		return (-1);
+	ok = read(fd, hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr) &&
+	    keys_place_open(hdr, sizeof(hdr), pass, NULL, p) == 0;
+	(void)close(fd);
+	return (ok ? 0 : -1);
+}
+
+/*
  * A copy on the place image img whose data is under a home key of its
  * own, as a place adopted before its key was compared may
  * hold: an XFS under a random key, the LUKS magic before it, as a home
@@ -4005,7 +4061,6 @@ static int
 foreign_copy(const char *img, const char *sess, const char *pass,
     const char *hour)
 {
-	static uint8_t		 hdr[KEYS_PLACE_HDR_LEN];
 	struct keys_place	 p;
 	struct dmcrypt		 dc;
 	struct runs		 ru;
@@ -4042,32 +4097,11 @@ foreign_copy(const char *img, const char *sess, const char *pass,
 		printf("    foreign: the image again: %s\n", strerror(errno));
 		ok = 0;
 	}
-	if (ok && loop_on(img, 512, dev, sizeof(dev)) != 0) {
-		printf("    foreign: the place on a loop: no\n");
+	ok = ok && (dfd = place_on(img, mnt, dev, sizeof(dev), &on)) >= 0;
+	if (ok && (place_hdr(dfd, sess, pass, &p) != 0 ||
+	    keys_copy_name(p.names, hour, name) != 0)) {
+		printf("    foreign: the place's header\n");
 		ok = 0;
-	}
-	if (ok && mkdir(mnt, 0700) != 0) {
-		printf("    foreign: the mount point: %s\n", strerror(errno));
-		ok = 0;
-	}
-	if (ok && !(on = mount(dev, mnt, "xfs", 0, NULL) == 0)) {
-		printf("    foreign: the place %s mounted: %s\n", dev,
-		    strerror(errno));
-		ok = 0;
-	}
-	if (ok && (dfd = open(mnt, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) {
-		printf("    foreign: the place's directory: %s\n",
-		    strerror(errno));
-		ok = 0;
-	}
-	if (ok) {
-		(void)snprintf(f, sizeof(f), "backups/%s/h0", sess);
-		ok = (ofd = openat(dfd, f, O_RDONLY | O_CLOEXEC)) >= 0 &&
-		    read(ofd, hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr) &&
-		    close(ofd) == 0 && keys_place_open(hdr, sizeof(hdr), pass,
-		    NULL, &p) == 0 && keys_copy_name(p.names, hour, name) == 0;
-		if (!ok)
-			printf("    foreign: the place's header\n");
 	}
 	ok = ok && place_manifest_of(hfd, FOREIGN_SIZE, hour, name,
 	    p.manifest, &ru, &sealed, &slen) == 0;
@@ -4088,13 +4122,7 @@ foreign_copy(const char *img, const char *sess, const char *pass,
 	}
 	explicit_bzero(&p, sizeof(p));
 	free(sealed);
-	if (dfd >= 0)
-		(void)close(dfd);
-	if (on)
-		(void)umount(mnt);
-	(void)rmdir(mnt);
-	if (loops[0][0] != '\0')
-		loop_free(dev);
+	place_off(mnt, dev, on, dfd);
 	if (hfd >= 0)
 		(void)close(hfd);
 	at("foreign.img", f, sizeof(f));
@@ -4104,7 +4132,8 @@ foreign_copy(const char *img, const char *sess, const char *pass,
 
 static int
 place_legs(const char *espdev, const char *pf, const char *store,
-    const uint8_t master[KEYS_MASTER_LEN])
+    const uint8_t master[KEYS_MASTER_LEN],
+    const uint8_t dmaster[KEYS_MASTER_LEN], const char *dlabel)
 {
 	char	img[600], proto[600], vlog[600], rec[PATH_MAX];
 	char	*mk[] = { (char *)"/usr/bin/env", (char *)"mkfs.xfs",
@@ -4169,6 +4198,52 @@ place_legs(const char *espdev, const char *pf, const char *store,
 	    sizeof(rec)) == 0 && unlinkat(sfd, rec, 0) == 0 &&
 	    run_log("lp14", NULL, NULL, av) == 0 &&
 	    logged("lp14", "adopted, its copies kept");
+	/*
+	 * A VM session's place (doc/design-points-later.md, A): its header
+	 * holds the disk's own key (keys_data_key of its label under the
+	 * world's master, as the monitor maps it), never the world's home
+	 * key.  The decoy's orchid, a VM session, on the same place image.
+	 */
+	{
+		struct keys_place	 q;
+		uint8_t			 want[KEYS_DATA_KEY_LEN];
+		char			 dev[64], mnt[600];
+		int			 on, dfd;
+		char	 cred[128];
+		char	*vv[] = { swmtool, (char *)"place", (char *)"init",
+		    (char *)"--tree", (char *)REGRESS_DIR "/..",
+		    (char *)"--vmlog", vlog, w_esp, (char *)espdev,
+		    w_passwords, (char *)pf, (char *)"--session",
+		    (char *)"orchid", (char *)users[3], img,
+		    (char *)"backups", NULL };
+
+		(void)snprintf(cred, sizeof(cred), "%s %s\n", users[3],
+		    passes[3]);
+		puts_to(pf, cred, 0600);
+		if (ok && (run_log("lpv", NULL, NULL, vv) != 0 ||
+		    !logged("lpv", "place: made at usb:") ||
+		    logged_quiet("lpv", "key does not open"))) {
+			(void)logged("lpv", "\x01");	/* its output said */
+			ok = 0;
+		}
+		at("place.mnt", mnt, sizeof(mnt));
+		dev[0] = '\0';
+		on = 0;
+		dfd = ok ? place_on(img, mnt, dev, sizeof(dev), &on) : -1;
+		if (ok && (dfd < 0 || place_hdr(dfd, "orchid", passes[3],
+		    &q) != 0 || keys_data_key(dmaster, dlabel, want) != 0 ||
+		    memcmp(q.home, want, sizeof(want)) != 0)) {
+			printf("    lpv: the header's key is not the disk's\n");
+			ok = 0;
+		}
+		if (dev[0] != '\0')
+			place_off(mnt, dev, on, dfd);
+		explicit_bzero(&q, sizeof(q));
+		explicit_bzero(want, sizeof(want));
+		(void)snprintf(cred, sizeof(cred), "%s %s\n", users[0],
+		    passes[0]);
+		puts_to(pf, cred, 0600);
+	}
 	/*
 	 * place restore, on the world's own place: past its record, to the
 	 * copy, of which there is none: refused, the record kept.  A copy
@@ -4283,7 +4358,7 @@ static int	open_skip;
 static int
 open_legs(const char *espdev, const char *smnt, const char *store,
     const uint8_t master[KEYS_MASTER_LEN], char roots[4][64],
-    const char *home)
+    const char *home, const uint8_t dmaster[KEYS_MASTER_LEN])
 {
 	struct stat	sb;
 	char		pf[600], got[600], img[600], line[160];
@@ -4396,7 +4471,8 @@ open_legs(const char *espdev, const char *smnt, const char *store,
 		bad |= 1 << 10;
 	if (point_legs(espdev, store, pf, master, home, maps) != 0)
 		bad |= 1 << 8;
-	if ((rc = place_legs(espdev, pf, store, master)) == 1)
+	if ((rc = place_legs(espdev, pf, store, master, dmaster,
+	    roots[3])) == 1)
 		open_skip |= 1 << 9;
 	else if (rc != 0)
 		bad |= 1 << 9;
@@ -4792,7 +4868,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 			if ((op = fork()) == 0) {
 				(void)close(pp[0]);
 				r[0] = open_legs(espdev, smnt, store, master,
-				    roots, home);
+				    roots, home, wm[2]);
 				r[1] = open_skip;
 				(void)fflush(stdout);
 				_exit(write(pp[1], r, sizeof(r)) != sizeof(r));

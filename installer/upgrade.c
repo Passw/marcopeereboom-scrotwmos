@@ -3763,6 +3763,12 @@ struct add_in {
 	int		 place;		/* swmtool place: 'i'nit, 's'how, 'r'estore */
 	const char	*hour;		/* place restore's */
 	int		 remake;	/* restore --remake-homes */
+	/*
+	 * home names an image whose key is its own, keys_data_key of its
+	 * label under the world's master (a VM session's disk), not the
+	 * world's home key.
+	 */
+	int		 derived;
 	const char	*fill;		/* restore's image filler */
 	/* restore's: the world's other sessions with a home of their own. */
 	struct add_other {
@@ -4360,8 +4366,10 @@ add_on(int espfd, void *arg)
 	}
 	/* A VM session's points are its disk's: it holds its home. */
 	if ((in->points || in->place) && in->sess != NULL &&
-	    in->home[0] == '\0' && strcmp(in->iso, "vm") == 0)
+	    in->home[0] == '\0' && strcmp(in->iso, "vm") == 0) {
 		(void)strlcpy(in->home, in->img, sizeof(in->home));
+		in->derived = 1;
+	}
 	if (in->points) {
 		if (in->share && add_share_home(in, master) != 0)
 			goto out;
@@ -5690,6 +5698,7 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 	struct upgrade_blob	 hk;
 	uint8_t			 hdr[KEYS_PLACE_HDR_LEN];
 	uint8_t			 sk[KEYS_SHARE_BLOB_LEN];
+	uint8_t			 dk[KEYS_DATA_KEY_LEN];
 	const uint8_t		*key;
 	char			 uuid[BACKUP_UUID_TEXT], why[160];
 	char			 sp[KEYS_PLACE_ADDR_MAX];
@@ -5743,7 +5752,13 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 		goto out;
 	}
 	label = in->home + sizeof(SESSION_IMAGE_ROOT);
-	if (in->share ? share_read(sfd, master, sk, sl) != 1 :
+	/* A VM's disk: its own key, as the monitor maps it, not the home's. */
+	if (in->derived) {
+		if (keys_data_key(master, label, dk) != 0) {
+			warnx("place init: the disk's key");
+			goto out;
+		}
+	} else if (in->share ? share_read(sfd, master, sk, sl) != 1 :
 	    blob_open(espfd, master, KEYS_BLOB_HOME, NULL, UPGRADE_SLOTS,
 	    KEYS_HOME_KEY_LEN + KEYS_BLOB_OVERHEAD, &hk) != 0 ||
 	    hk.ptlen != KEYS_HOME_KEY_LEN) {
@@ -5751,7 +5766,7 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 		    "share" : "home");
 		goto out;
 	}
-	key = in->share ? sk : hk.pt;
+	key = in->derived ? dk : in->share ? sk : hk.pt;
 	if (in->at->kind == KEYS_PLACE_USB && disk_holds(in->esp,
 	    in->at->dev)) {
 		warnx("place init: %s is the boot disk: refused", in->at->dev);
@@ -5797,6 +5812,17 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 			goto vm;
 		}
 		newkey = timingsafe_bcmp(key, p.home, KEYS_HOME_KEY_LEN) != 0;
+		/*
+		 * A disk's key is this world's master's: another, and the
+		 * copies are another world's (a new box), which only the
+		 * world's own keys open.  Never the home key it would replace.
+		 */
+		if (in->derived && newkey) {
+			warnx("place restore: the copies are under a key this "
+			    "world's master does not make: restore the world's "
+			    "keys first; refused, the disk kept");
+			goto vm;
+		}
 		adopted = 1;
 		/*
 		 * A new key: the other homes, under the one this replaces,
@@ -5860,6 +5886,7 @@ out:
 	explicit_bzero(hdr, sizeof(hdr));
 	explicit_bzero(m, sizeof(m));
 	explicit_bzero(sk, sizeof(sk));
+	explicit_bzero(dk, sizeof(dk));
 	blob_free(&hk);
 	(void)close(tfd);
 	(void)close(sfd);
@@ -6708,7 +6735,8 @@ static void
 usage_place(void)
 {
 	fprintf(stderr, "usage: swmtool place init [--passwords <file>] "
-	    "[--esp <dev>] [<at>] <user> <place> <path>\n"
+	    "[--esp <dev>] [--session <name>]\n"
+	    "                          [<at>] <user> <place> <path>\n"
 	    "       swmtool place show [--passwords <file>] [--esp <dev>] "
 	    "<user>\n"
 	    "       swmtool place list [--passwords <file>] [--session <name>] "
@@ -6811,7 +6839,8 @@ cmd_place(int argc, char **argv)
 	    strcmp(verb, "open") != 0) || (esp != NULL &&
 	    (strcmp(verb, "list") == 0 || strcmp(verb, "open") == 0)) ||
 	    (sess != NULL && strcmp(verb, "list") != 0 &&
-	    strcmp(verb, "open") != 0 && !restore) || (remake && !restore) ||
+	    strcmp(verb, "open") != 0 && strcmp(verb, "init") != 0 &&
+	    !restore) || (remake && !restore) ||
 	    (share && strcmp(verb, "list") != 0 &&
 	    strcmp(verb, "open") != 0 && !restore) ||
 	    (strcmp(verb, "show") == 0 && (tap != NULL || ip != NULL ||
