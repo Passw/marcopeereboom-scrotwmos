@@ -1818,6 +1818,7 @@ SUITES = test_tally \
 	test_firmware \
 	test_home_keys \
 	test_ping_range \
+	test_kcfg_loader \
 	test_kernel_patches \
 	test_fork_sites \
 	test_panel_menu \
@@ -2145,6 +2146,12 @@ $(OK)/test_home_keys: test_home_keys.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 $(OK)/test_ping_range: test_ping_range.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo "=== Running ping range test (command line vs the uid floor) ==="
 	@sh test_ping_range.sh
+	@echo ""
+	@touch $@
+
+$(OK)/test_kcfg_loader: test_kcfg_loader.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
+	@echo "=== Running loader kernels test (no firmware command line) ==="
+	@sh test_kcfg_loader.sh
 	@echo ""
 	@touch $@
 
