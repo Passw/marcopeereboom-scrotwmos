@@ -8067,7 +8067,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	 * rules, no address.
 	 */
 	if (monitor_dhcp_on && (net_nat_ensure(NET_TAP_PREFIX, NULL) != 0 ||
-	    net_nat_lease(NET_TAP_PREFIX, "", 0, 0, 0, 0) != 0)) {
+	    net_nat_lease(NET_TAP_PREFIX, "", 0, 0, 0, 0, NULL) != 0)) {
 		warn("monitor: the nat clients' rules");
 		monitor_dhcp_on = 0;
 	}

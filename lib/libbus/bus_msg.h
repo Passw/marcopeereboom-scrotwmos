@@ -809,13 +809,16 @@ struct bus_net_uplink {
  * BUS_MSG_NET_UPLINK_MODE -- which of a wired NIC and a radio, both in
  * the net VM, carries the uplink: WIRED, the wired one while its cable
  * has carrier, else Wi-Fi; WIFI, Wi-Fi while it is joined, else wired;
- * WIRED_ONLY and WIFI_ONLY, that one alone.
+ * WIRED_ONLY and WIFI_ONLY, that one alone; BOTH, multihome: each
+ * holds a lease, wired carries while its cable has carrier, else Wi-Fi
+ * at once, with no new lease to wait for.
  */
 #define BUS_NET_MODE_WIRED	0
 #define BUS_NET_MODE_WIFI	1
 #define BUS_NET_MODE_WIRED_ONLY	2
 #define BUS_NET_MODE_WIFI_ONLY	3
-#define BUS_NET_MODE_MAX	BUS_NET_MODE_WIFI_ONLY
+#define BUS_NET_MODE_BOTH	4
+#define BUS_NET_MODE_MAX	BUS_NET_MODE_BOTH
 struct bus_net_uplink_mode {
 	uint64_t	mode;
 };

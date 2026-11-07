@@ -105,8 +105,20 @@ int	net_nat_ensure(const char *ports, const char *oif);
  * Host order.  Before each lease is applied (net_dhcp's apply); ""
  * before the first.  0, or -1.
  */
+/*
+ * Multihome's second uplink (also, NULL none), beside a lease out oif:
+ * the masquerade out it too, a port's packet out it not dropped, and its
+ * lease's subnet net/mask (0: none) dropped and accepted as the first's;
+ * EINVAL with oif NULL or "".
+ */
+struct net_nat_up {
+	const char	*oif;	/* its whole name */
+	uint32_t	 net;
+	uint32_t	 mask;
+};
 int	net_nat_lease(const char *ports, const char *oif, uint32_t net,
-	    uint32_t mask, uint32_t onet, uint32_t omask);
+	    uint32_t mask, uint32_t onet, uint32_t omask,
+	    const struct net_nat_up *also);
 
 /*
  * What the client of index's plan (net_tap_plan: a port's tag, a dom0
@@ -192,6 +204,15 @@ int	net_nat_ntp(const char *oif, const uint32_t *srv, int n);
  * NF_CT_NETLINK.  0, or -1 with errno.
  */
 int	net_nat_ct_flush(uint32_t tag);
+
+/*
+ * Flush the conntrack entries masqueraded to addr (host order), a link's
+ * lease's address: their reply's destination.  Multihome's switch of the
+ * carrying link, so a flow that kept the old link's source starts again
+ * out the new one.  Needs NF_CT_NETLINK.  0, or -1 with errno (EINVAL
+ * for 0).
+ */
+int	net_nat_ct_flush_masq(uint32_t addr);
 
 /*
  * The table's size for a current nf_conntrack_max of cur:

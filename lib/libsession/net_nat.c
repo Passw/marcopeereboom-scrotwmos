@@ -530,12 +530,13 @@ quote_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *iif)
  * A rule of chain (forward, or lease) on the way out: when iif is not
  * NULL, the ingress interface's name begins with iif; ip daddr
  * dnet/dmask when dmask is not zero; and the egress interface's first
- * len bytes are not oif -- drop it.
+ * len bytes are not oif, nor, when oif2 is not NULL, its whole name oif2
+ * -- drop it.
  */
 static void
 out_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
     const char *iif, uint32_t dnet, uint32_t dmask, const char *oif,
-    uint16_t len)
+    uint16_t len, const char *oif2)
 {
 	size_t	exprs = rule_begin(b, req, seq, chain);
 
@@ -545,6 +546,9 @@ out_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
 	if (dmask != 0)
 		match_addr(b, 16, dnet, dmask, NFT_CMP_EQ);	/* ip daddr */
 	match_if(b, NFT_META_OIFNAME, oif, len, NFT_CMP_NEQ);
+	if (oif2 != NULL)
+		match_if(b, NFT_META_OIFNAME, oif2, (uint16_t)(strlen(oif2) + 1),
+		    NFT_CMP_NEQ);
 	expr_drop(b);
 	rule_end(b, exprs);
 }
@@ -759,14 +763,21 @@ nowan_jump_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *iif)
 	rule_end(b, exprs);
 }
 
-/* An accept of chain (nowan, nowan-lease): to dnet/dmask (host order). */
+/*
+ * An accept of chain (nowan, nowan-lease): to dnet/dmask (host order),
+ * and out oif, its whole name, when oif is not NULL: a lease's subnet is
+ * the LAN out its own link alone, never the internet out another.
+ */
 static void
 accept_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
-    uint32_t dnet, uint32_t dmask)
+    uint32_t dnet, uint32_t dmask, const char *oif)
 {
 	size_t	exprs = rule_begin(b, req, seq, chain);
 
 	match_addr(b, 16, dnet, dmask, NFT_CMP_EQ);	/* ip daddr */
+	if (oif != NULL)
+		match_if(b, NFT_META_OIFNAME, oif, (uint16_t)(strlen(oif) + 1),
+		    NFT_CMP_EQ);
 	expr_verdict(b, NF_ACCEPT, NULL);
 	rule_end(b, exprs);
 }
@@ -996,10 +1007,14 @@ net_nat_ensure(const char *ports, const char *oif)
 	nat_chain_jump(&b, req, seq++, NAT_CHAIN_DNSFWD);
 	nat_chain_jump(&b, req, seq++, NAT_CHAIN_NOWAN);
 	nat_flush(&b, req, seq++, NAT_CHAIN_NOWAN);
-	accept_rule(&b, req, seq++, NAT_CHAIN_NOWAN, LAN10_NET, LAN10_MASK);
-	accept_rule(&b, req, seq++, NAT_CHAIN_NOWAN, LAN172_NET, LAN172_MASK);
-	accept_rule(&b, req, seq++, NAT_CHAIN_NOWAN, LAN192_NET, LAN192_MASK);
-	accept_rule(&b, req, seq++, NAT_CHAIN_NOWAN, LAN169_NET, LAN169_MASK);
+	accept_rule(&b, req, seq++, NAT_CHAIN_NOWAN, LAN10_NET, LAN10_MASK,
+	    NULL);
+	accept_rule(&b, req, seq++, NAT_CHAIN_NOWAN, LAN172_NET, LAN172_MASK,
+	    NULL);
+	accept_rule(&b, req, seq++, NAT_CHAIN_NOWAN, LAN192_NET, LAN192_MASK,
+	    NULL);
+	accept_rule(&b, req, seq++, NAT_CHAIN_NOWAN, LAN169_NET, LAN169_MASK,
+	    NULL);
 	verdict_rule(&b, req, seq++, NAT_CHAIN_NOWAN, NFT_JUMP,
 	    NAT_CHAIN_NOWANL);
 	verdict_rule(&b, req, seq++, NAT_CHAIN_NOWAN, NF_DROP, NULL);
@@ -1030,7 +1045,7 @@ net_nat_ensure(const char *ports, const char *oif)
 	lan_rule(&b, req, seq++, NAT_CHAIN_FWD, ports,
 	    LAN169_NET, LAN169_MASK);			/* -> 169.254.0.0/16 */
 	out_rule(&b, req, seq++, NAT_CHAIN_FWD, NULL, NET_TAP_BASE,
-	    NET_TAP_BLOCK_MASK, ports, (uint16_t)strlen(ports));
+	    NET_TAP_BLOCK_MASK, ports, (uint16_t)strlen(ports), NULL);
 	nowan_jump_rule(&b, req, seq++, ports);
 
 	/*
@@ -1054,13 +1069,20 @@ net_nat_ensure(const char *ports, const char *oif)
 
 int
 net_nat_lease(const char *ports, const char *oif, uint32_t net,
-    uint32_t mask, uint32_t onet, uint32_t omask)
+    uint32_t mask, uint32_t onet, uint32_t omask,
+    const struct net_nat_up *also)
 {
 	struct nlbuf	b;
 	uint32_t	seq = 1;
 	uint16_t	req = NLM_F_REQUEST | NLM_F_ACK;
 	int		want = 3;	/* the three flushes */
 
+	/* A second uplink beside a lease's alone. */
+	if (also != NULL && (oif == NULL || oif[0] == '\0' ||
+	    also->oif == NULL || also->oif[0] == '\0')) {
+		errno = EINVAL;
+		return (-1);
+	}
 	nat_begin(&b, seq++);
 	nat_flush(&b, req, seq++, NAT_CHAIN_MASQ);
 	nat_flush(&b, req, seq++, NAT_CHAIN_LEASE);
@@ -1070,10 +1092,15 @@ net_nat_lease(const char *ports, const char *oif, uint32_t net,
 		nat_masq(&b, req, seq++, oif);
 		want++;
 	}
+	if (also != NULL) {
+		nat_masq(&b, req, seq++, also->oif);
+		want++;
+	}
 	/* A port's packet out any other device -- all of them for "". */
 	if (oif != NULL) {
 		out_rule(&b, req, seq++, NAT_CHAIN_LEASE, ports, 0, 0, oif,
-		    (uint16_t)(strlen(oif) + 1));
+		    (uint16_t)(strlen(oif) + 1), also != NULL ? also->oif :
+		    NULL);
 		want++;
 	}
 	/*
@@ -1081,12 +1108,20 @@ net_nat_lease(const char *ports, const char *oif, uint32_t net,
 	 * guest's dropped.  A nowan source's accepted to
 	 * the lease's alone: the old one's route may already be gone, and
 	 * an accept there would go out the default route, the internet.
+	 * The second uplink's subnet is a lease's as well.
 	 */
 	if (mask != 0) {
 		lan_rule(&b, req, seq++, NAT_CHAIN_LEASE, ports, net & mask,
 		    mask);
 		accept_rule(&b, req, seq++, NAT_CHAIN_NOWANL, net & mask,
-		    mask);
+		    mask, oif);
+		want += 2;
+	}
+	if (also != NULL && also->mask != 0) {
+		lan_rule(&b, req, seq++, NAT_CHAIN_LEASE, ports,
+		    also->net & also->mask, also->mask);
+		accept_rule(&b, req, seq++, NAT_CHAIN_NOWANL,
+		    also->net & also->mask, also->mask, also->oif);
 		want += 2;
 	}
 	if (omask != 0 && ((onet & omask) != (net & mask) || omask != mask)) {
@@ -1219,40 +1254,42 @@ net_nat_ntp(const char *oif, const uint32_t *srv, int n)
 }
 
 /*
- * The filter's "match the original source" bit: the kernel's
- * CTA_FILTER_F_CTA_IP_SRC (net/netfilter/nf_internals.h), a value of the
- * netlink ABI that no uapi header carries.
+ * The filter's bits, "match the source" and "match the destination" of
+ * the tuple it names: the kernel's CTA_FILTER_F_CTA_IP_SRC and _DST
+ * (net/netfilter/nf_internals.h), values of the netlink ABI that no uapi
+ * header carries.
  */
-#define CT_FILTER_ORIG_SRC	(1U << 0)
+#define CT_FILTER_IP_SRC	(1U << 0)
+#define CT_FILTER_IP_DST	(1U << 1)
 
-int
-net_nat_ct_flush(uint32_t tag)
+/*
+ * One CT_DELETE filtered by an address (network order) of a tuple:
+ * tuple CTA_TUPLE_ORIG or _REPLY, attr CTA_IP_V4_SRC or _DST, bit its
+ * filter's; the kernel's ctnetlink flushes every entry it matches.  0, or
+ * -1 with errno.
+ */
+static int
+ct_flush(uint16_t tuple, uint16_t attr, uint32_t addr, uint32_t bit)
 {
 	struct nlbuf	b;
 	struct nfgenmsg	nfg;
-	struct net_tap	nt;
-	uint32_t	src, flags = CT_FILTER_ORIG_SRC;
-	size_t		orig, ip, filter;
+	size_t		t, ip, filter;
 	int		fd, rv;
 
-	if (tag < 1 || net_tap_plan(tag, &nt) != 0) {
-		errno = EINVAL;
-		return (-1);
-	}
-	src = htonl(nt.guest_addr);
 	memset(&b, 0, sizeof(b));
 	memset(&nfg, 0, sizeof(nfg));
 	nfg.nfgen_family = AF_INET;
 	nfg.version = NFNETLINK_V0;
 	nl_msg(&b, (NFNL_SUBSYS_CTNETLINK << 8) | IPCTNL_MSG_CT_DELETE,
 	    NLM_F_REQUEST | NLM_F_ACK, 1, &nfg, sizeof(nfg));
-	orig = nl_nest(&b, CTA_TUPLE_ORIG);
+	t = nl_nest(&b, tuple);
 	ip = nl_nest(&b, CTA_TUPLE_IP);
-	nl_attr(&b, CTA_IP_V4_SRC, &src, sizeof(src));
+	nl_attr(&b, attr, &addr, sizeof(addr));
 	nl_nest_end(&b, ip);
-	nl_nest_end(&b, orig);
+	nl_nest_end(&b, t);
 	filter = nl_nest(&b, CTA_FILTER);
-	nl_attr(&b, CTA_FILTER_ORIG_FLAGS, &flags, sizeof(flags));
+	nl_attr(&b, tuple == CTA_TUPLE_ORIG ? CTA_FILTER_ORIG_FLAGS :
+	    CTA_FILTER_REPLY_FLAGS, &bit, sizeof(bit));
 	nl_nest_end(&b, filter);
 	nl_msg_end(&b);
 	fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_NETFILTER);
@@ -1261,6 +1298,30 @@ net_nat_ct_flush(uint32_t tag)
 	rv = nl_talk(fd, &b, 1);
 	(void)close(fd);
 	return (rv);
+}
+
+int
+net_nat_ct_flush(uint32_t tag)
+{
+	struct net_tap	nt;
+
+	if (tag < 1 || net_tap_plan(tag, &nt) != 0) {
+		errno = EINVAL;
+		return (-1);
+	}
+	return (ct_flush(CTA_TUPLE_ORIG, CTA_IP_V4_SRC, htonl(nt.guest_addr),
+	    CT_FILTER_IP_SRC));
+}
+
+int
+net_nat_ct_flush_masq(uint32_t addr)
+{
+	if (addr == 0) {
+		errno = EINVAL;
+		return (-1);
+	}
+	return (ct_flush(CTA_TUPLE_REPLY, CTA_IP_V4_DST, htonl(addr),
+	    CT_FILTER_IP_DST));
 }
 
 uint32_t
@@ -1345,5 +1406,5 @@ net_nat_lease_hook(const struct net_dhcp *nd, const struct net_dhcp_lease *l,
 	uint32_t	net, mask, onet, omask;
 
 	net_nat_lease_nets(nd, l, &net, &mask, &onet, &omask);
-	return (net_nat_lease(ports, nd->ifname, net, mask, onet, omask));
+	return (net_nat_lease(ports, nd->ifname, net, mask, onet, omask, NULL));
 }

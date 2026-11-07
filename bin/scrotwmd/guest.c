@@ -2491,6 +2491,129 @@ uplink_pick(struct net_dhcp *nd, char *uplink, const char *wired,
 }
 
 /*
+ * Multihome (BUS_NET_MODE_BOTH): a lease on each link, the carrying
+ * one's engine nd, the other's sb.  Each default route has its link's
+ * metric, so the kernel sends on the lower one while it has carrier
+ * (ignore_routes_with_linkdown, net_router) and on the other at once
+ * when it has none.  The rules (net_nat_lease) let a port's packet out
+ * either link, masqueraded, and drop each lease's subnet.
+ */
+#define GUEST_METRIC_WIRED	100
+#define GUEST_METRIC_WIFI	600
+
+struct lease_rules {
+	const char		*ports;
+	const struct net_dhcp	*nd;	/* the carrying link's engine */
+	const struct net_dhcp	*sb;	/* the other's, multihome's */
+};
+
+/*
+ * net_dhcp's apply for either engine: the lease l on e's link, and the
+ * other engine's beside it when that one holds a lease.  0, or -1.
+ */
+static int
+lease_hook(const struct net_dhcp *e, const struct net_dhcp_lease *l,
+    const void *arg)
+{
+	const struct lease_rules	*r = arg;
+	const struct net_dhcp		*o = e == r->nd ? r->sb : r->nd;
+	struct net_nat_up		 also;
+	uint32_t			 net, mask, onet, omask;
+
+	net_nat_lease_nets(e, l, &net, &mask, &onet, &omask);
+	if (!o->bound || o->lease.addr == 0)
+		return (net_nat_lease(r->ports, e->ifname, net, mask, onet,
+		    omask, NULL));
+	also.oif = o->ifname;
+	also.mask = ntohl(o->lease.mask);
+	also.net = ntohl(o->lease.addr) & also.mask;
+	return (net_nat_lease(r->ports, e->ifname, net, mask, onet, omask,
+	    &also));
+}
+
+/*
+ * The standby engine stopped (multihome left, or its engine failed):
+ * its lease gone, the rules again for the carrying one's alone -- out
+ * nowhere with none.  0, or -1 when they do not commit.
+ */
+static int
+standby_stop(struct net_dhcp *sb, const struct net_dhcp *nd,
+    const struct lease_rules *r)
+{
+	if (sb->fd == -1 && !sb->bound)
+		return (0);
+	net_dhcp_stop(sb);
+	if (nd->bound)
+		return (lease_hook(nd, &nd->lease, r));
+	return (net_nat_lease(r->ports, "", 0, 0, 0, 0, NULL));
+}
+
+/*
+ * Multihome's tick, both links present: the other link's engine started
+ * once it has carrier and its pause after an end passed, its link's
+ * edges sent; then the carrying link, wired while its cable has carrier
+ * and it holds a lease (or Wi-Fi holds none), else Wi-Fi.  A change
+ * swaps the engines and their retry times -- neither stops, no lease is
+ * lost -- flushes the flows masqueraded to the old link's address, which
+ * the new route would send with it, and makes *in_force one no resolver
+ * is, as uplink_pick does, so the clients'
+ * resolver and the time move to the new link.
+ */
+static void
+both_pick(struct net_dhcp *nd, struct net_dhcp *sb, char *uplink,
+    const char *wired, const char *radio, struct net_carrier_line *lim,
+    uint64_t *next, uint64_t *snext, uint32_t *in_force)
+{
+	struct net_dhcp	 t;
+	const char	*other = strcmp(uplink, wired) == 0 ? radio : wired;
+	const char	*want;
+	char		 line[64];
+	uint64_t	 n;
+	int		 wl;
+
+	if (sb->fd == -1 && session_now_ms() >= *snext &&
+	    net_dhcp_carrier(other) != 0) {
+		sb->metric = other == wired ? GUEST_METRIC_WIRED :
+		    GUEST_METRIC_WIFI;
+		if (net_dhcp_start(sb, other, 0) != 0)
+			*snext = session_now_ms() + GUEST_DHCP_RETRY_MS;
+	}
+	if (sb->fd != -1 &&
+	    net_dhcp_link(sb, net_dhcp_ups(other)) == -1)
+		guest_say("net: standby edge not sent to the engine\n");
+	/* The wired link's engine and the radio's, whichever carries. */
+	wl = strcmp(uplink, wired) == 0;
+	want = net_dhcp_carrier(wired) != 0 && ((wl ? nd : sb)->bound ||
+	    !(wl ? sb : nd)->bound) ? wired : radio;
+	if (strcmp(want, uplink) == 0)
+		return;
+	t = *nd;
+	*nd = *sb;
+	*sb = t;
+	n = *next;
+	*next = *snext;
+	*snext = n;
+	/* A flow masqueraded to the old link's address starts again. */
+	if (sb->bound && sb->lease.addr != 0 &&
+	    net_nat_ct_flush_masq(ntohl(sb->lease.addr)) != 0)
+		say_err("net: uplink: the old link's flows", errno);
+	net_carrier_line_init(lim);
+	*in_force = UINT32_MAX;
+	(void)strlcpy(uplink, want, IFNAMSIZ);
+	(void)snprintf(line, sizeof(line), "net: uplink: %s (%s), the other "
+	    "leased\n", want == wired ? "wired" : "Wi-Fi", want);
+	guest_say(line);
+}
+
+/* Multihome: the mode both, with a wired NIC and a radio to hold it. */
+static int
+both(const struct guest_wifi *wf, const char *wired, const char *radio)
+{
+	return (wf->mode == BUS_NET_MODE_BOTH && wired[0] != '\0' &&
+	    radio[0] != '\0');
+}
+
+/*
  * PID 1's watch on the net VM (guest_net_trunk), every child reaped, a
  * second at a time: each port the agent asks for on pid1 (port_serve,
  * on s and trunk); with an uplink, its lease -- the engine served, and
@@ -2511,20 +2634,26 @@ net_watch(pid_t agent, int s, const char *trunk, char *uplink,
     struct guest_wifi *wf)
 {
 	struct net_dhcp		nd;
+	struct net_dhcp		sb;
+	struct lease_rules	lr;
 	struct net_carrier_line	lim;
 	struct bus_net_uplink	said;
 	struct uplink_hold	hold = { NULL, 0, -1, 0 };
-	struct pollfd		pfd[5];
-	uint64_t		next = 0, tick = 0;
+	struct pollfd		pfd[6];
+	uint64_t		next = 0, snext = 0, tick = 0;
 	uint32_t		in_force = 0;
 	pid_t			p;
 	int			st;
 
 	memset(&said, 0, sizeof(said));	/* state 0: none said yet */
 	(void)net_dhcp_init(&nd, NULL, "net");	/* no resolver file here */
+	(void)net_dhcp_init(&sb, NULL, "net");
 	net_carrier_line_init(&lim);
-	nd.apply = net_nat_lease_hook;	/* the lease's rules, first */
-	nd.apply_arg = rules->ports;
+	lr.ports = rules->ports;
+	lr.nd = &nd;
+	lr.sb = &sb;
+	nd.apply = sb.apply = lease_hook;	/* the lease's rules, first */
+	nd.apply_arg = sb.apply_arg = &lr;
 	pfd[0].fd = pid1;
 	pfd[0].events = POLLIN;
 	for (;;) {
@@ -2535,8 +2664,12 @@ net_watch(pid_t agent, int s, const char *trunk, char *uplink,
 			return (-1);
 		if (uplink[0] != '\0' && session_now_ms() >= tick) {
 			tick = session_now_ms() + GUEST_UPLINK_TICK_MS;
-			uplink_pick(&nd, uplink, wired, radio, wf->mode, &lim,
-			    &next, &in_force, &hold);
+			if (!both(wf, wired, radio)) {
+				if (standby_stop(&sb, &nd, &lr) != 0)
+					return (-1);
+				uplink_pick(&nd, uplink, wired, radio,
+				    wf->mode, &lim, &next, &in_force, &hold);
+			}
 			uplink_tick(&nd, uplink, &lim);
 		}
 		pfd[1].fd = nd.fd;		/* -1: poll ignores it */
@@ -2549,9 +2682,11 @@ net_watch(pid_t agent, int s, const char *trunk, char *uplink,
 		pfd[3].events = POLLIN;
 		pfd[4].fd = wf->ifname[0] != '\0' ? wf->afd : -1;
 		pfd[4].events = POLLIN;
+		pfd[5].fd = sb.fd;
+		pfd[5].events = POLLIN;
 		pfd[0].revents = pfd[1].revents = pfd[2].revents = 0;
-		pfd[3].revents = pfd[4].revents = 0;
-		(void)poll(pfd, 5, 1000);
+		pfd[3].revents = pfd[4].revents = pfd[5].revents = 0;
+		(void)poll(pfd, 6, 1000);
 		if (pfd[2].revents != 0)
 			ntp_log(ntp);
 		if (pfd[3].revents != 0)
@@ -2565,13 +2700,26 @@ net_watch(pid_t agent, int s, const char *trunk, char *uplink,
 			net_dhcp_stop(&nd);
 			next = session_now_ms() + GUEST_DHCP_RETRY_MS;
 		}
+		if (pfd[5].revents != 0 && net_dhcp_dispatch(&sb) != 0) {
+			if (standby_stop(&sb, &nd, &lr) != 0)
+				return (-1);
+			snext = session_now_ms() + GUEST_DHCP_RETRY_MS;
+		}
+		/*
+		 * Multihome's pick each pass, before the lease is said: a
+		 * cable out mid-poll is the other link's lease at once.
+		 */
+		if (uplink[0] != '\0' && both(wf, wired, radio))
+			both_pick(&nd, &sb, uplink, wired, radio, &lim, &next,
+			    &snext, &in_force);
 		uplink_lease_say(wf->afd, &nd, radio[0] != '\0' &&
 		    strcmp(uplink, radio) == 0, in_force, &said);
 		while ((p = waitpid(-1, &st, WNOHANG)) > 0 && p != agent) {
 			if (p == ntp->pid)
 				ntp_reaped(ntp, st);
-			else if (!guest_wifi_reaped(wf, p, st, session_now_ms()))
-				(void)net_dhcp_reaped(&nd, p, st);
+			else if (!guest_wifi_reaped(wf, p, st, session_now_ms()) &&
+			    !net_dhcp_reaped(&nd, p, st))
+				(void)net_dhcp_reaped(&sb, p, st);
 		}
 		if (p == agent)
 			return (st);
@@ -2582,6 +2730,8 @@ net_watch(pid_t agent, int s, const char *trunk, char *uplink,
 		 * can be read): with the cable out, a lapsed lease forks no
 		 * engine a minute; the cable back, the next pass starts one.
 		 */
+		nd.metric = strcmp(uplink, wired) == 0 ? GUEST_METRIC_WIRED :
+		    GUEST_METRIC_WIFI;
 		if (uplink[0] != '\0' && nd.fd == -1 && session_now_ms() >= next &&
 		    net_dhcp_carrier(uplink) != 0 &&
 		    net_dhcp_start(&nd, uplink, 0) != 0)
@@ -2662,9 +2812,16 @@ net_router(const char *trunk, const char *uplink, struct dns_rules *rules)
 	if (net_nat_ct_size(NET_NAT_BUCKETS) != 0)
 		return (-1);
 	mem_say();
+	/*
+	 * A route out a link with no carrier is passed over: multihome's
+	 * other lease carries the moment the cable is out (both_pick).
+	 */
+	if (net_sysctl("ipv4", "conf/all/ignore_routes_with_linkdown", "1\n",
+	    0) != 0)
+		return (-1);
 	/* The lease's rules, out nowhere till one. */
 	if (net_nat_ensure(rules->ports, uplink) != 0 ||
-	    net_nat_lease(rules->ports, "", 0, 0, 0, 0) != 0 ||
+	    net_nat_lease(rules->ports, "", 0, 0, 0, 0, NULL) != 0 ||
 	    net_nat_uplink_close(rules->ports) != 0 || net_ip_forward(1) != 0)
 		return (-1);
 	return (0);

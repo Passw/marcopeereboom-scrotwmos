@@ -779,7 +779,7 @@ test_settings(void)
 		    "delay 2001" },
 		{ offsetof(struct keys_settings, cursor), 2, 15, "cursor 15" },
 		{ offsetof(struct keys_settings, cursor), 2, 49, "cursor 49" },
-		{ offsetof(struct keys_settings, uplink), 1, 5, "uplink 5" },
+		{ offsetof(struct keys_settings, uplink), 1, 6, "uplink 6" },
 		{ offsetof(struct keys_settings, zero), 1, 1, "its zero 1" },
 	};
 	struct keys_place_rec	r, s;

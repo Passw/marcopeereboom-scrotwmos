@@ -121,6 +121,11 @@ struct net_dhcp {
 	 */
 	long			 ups;
 	int			 holds;
+	/*
+	 * Its default route's metric, set by the caller before the start:
+	 * multihome's two leases, the lower one carries.  0: the kernel's.
+	 */
+	int			 metric;
 };
 
 /*

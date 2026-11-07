@@ -1319,6 +1319,8 @@ lease_apply(struct net_dhcp *nd, const struct net_dhcp_lease *l)
 		sin->sin_family = AF_INET;
 		sin->sin_addr.s_addr = l->router;
 		rt.rt_flags = RTF_UP | RTF_GATEWAY;
+		/* The kernel takes 1 off: 0 is its own, as before. */
+		rt.rt_metric = (short)(nd->metric + 1);
 		(void)strlcpy(dev, nd->ifname, sizeof(dev));
 		rt.rt_dev = dev;
 		if (ioctl(s, SIOCADDRT, &rt) != 0 && errno != EEXIST)

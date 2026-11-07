@@ -44,6 +44,9 @@
 #     ($OUTDIR/f5-wifi-off.ppm), W again: on, its supplicant started;
 #     then U through each uplink mode: Wi-Fi first, the uplink Wi-Fi with
 #     the cable in ($OUTDIR/f5-wifi-first.ppm); wired only; Wi-Fi only;
+#     both, multihome: wired carries ($OUTDIR/f5-both.ppm), the cable
+#     out and Wi-Fi carries on its own lease, with no new one
+#     ($OUTDIR/f5-both-out.ppm), the cable in and wired again; then
 #     wired first again, as the world's settings started.
 #   stick: the install media booted with the card and no wired NIC; its
 #     network step: wifi, the network's number WIFI_NUM (read off
@@ -300,7 +303,13 @@ beside)
 	    --until-next "net: uplink: wired (" \
 	    --key u --until "net: uplink: Wi-Fi only" \
 	    --until-next "net: uplink: Wi-Fi (wifi0)" \
-	    --key u --until-next "net: uplink: wired (" --wait 2
+	    --key u --until "net: uplink: both" \
+	    --until-next "net: uplink: wired (" --wait 3 \
+	    --keyshot "$OUTDIR/f5-both.ppm" \
+	    --cable-out --until-next "net: uplink: Wi-Fi (wifi0), the other" \
+	    --wait 2 --keyshot "$OUTDIR/f5-both-out.ppm" \
+	    --cable-in --until-next "net: uplink: wired (" \
+	    --key u --wait 3
 	;;
 esac
 
@@ -374,13 +383,30 @@ beside)
 	    "net: uplink: Wi-Fi first" "net: uplink: Wi-Fi (wifi0)" \
 	    "net: dhcp: wifi0 " "net: uplink: wired only" \
 	    "net: uplink: wired (" "net: uplink: Wi-Fi only" \
-	    "net: uplink: Wi-Fi (wifi0)" "net: uplink: wired first" \
-	    "net: uplink: wired ("; do
+	    "net: uplink: Wi-Fi (wifi0)" "net: uplink: both" \
+	    "net: uplink: wired (" "qemu_console: the cable out" \
+	    "net: uplink: Wi-Fi (wifi0), the other leased" \
+	    "qemu_console: the cable in" "net: uplink: wired (" \
+	    "net: uplink: wired first"; do
 		[ -n "$_why" ] && break
 		_at=$(grep -anF "$_l" "$W/log" |
 		    awk -F: -v a="${_at:-0}" '$1 > a { print $1; exit }')
 		[ -n "$_at" ] || _why="no \"$_l\" after the step before"
 	done
+	# Multihome's failover on the lease Wi-Fi held: no new one first.
+	_o=$(grep -anF "qemu_console: the cable out" "$W/log" | tail -1 |
+	    cut -d: -f1)
+	_s=$(grep -anF "net: uplink: Wi-Fi (wifi0), the other leased" \
+	    "$W/log" | head -1 | cut -d: -f1)
+	[ -n "$_why" ] || ! sed -n "${_o},${_s}p" "$W/log" |
+	    grep -aqF "net: dhcp: wifi0 " ||
+	    _why="multihome waited for a new Wi-Fi lease"
+	# Nor did the monitor see the uplink without a lease, cable out.
+	_i=$(grep -anF "qemu_console: the cable in" "$W/log" | tail -1 |
+	    cut -d: -f1)
+	[ -n "$_why" ] || ! sed -n "${_o},${_i}p" "$W/log" |
+	    grep -aqF "trunk: the uplink has no lease" ||
+	    _why="multihome's uplink was without a lease, cable out"
 	;;
 esac
 for _s in "$OUTDIR"/f5-*.ppm; do

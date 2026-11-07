@@ -2565,10 +2565,11 @@ f5_wifi_sample(void)
 	b.mode = HELPER_WIFI_LIST;
 	listed = privsep_wifi(&b, err, sizeof(err)) == 0;
 	f5_nnet = 0;
+	/* Each row whole: a slot the last look's Other row held is not one. */
 	for (i = 0; i < r->wifi_scan.n && i < BUS_WIFI_SCAN_MAX; i++) {
+		memset(&f5_net[f5_nnet], 0, sizeof(f5_net[f5_nnet]));
 		f5_net[f5_nnet].net = r->wifi_scan.net[i];
-		f5_net[f5_nnet].seen = true;
-		f5_net[f5_nnet++].known = false;
+		f5_net[f5_nnet++].seen = true;
 	}
 	for (k = 0; listed && k < KEYS_WIFI_SLOTS; k++) {
 		if (b.names[k].ssid_len == 0)
@@ -2907,7 +2908,9 @@ f5_key(xkb_keysym_t sym, enum key_trust key)
 		if (settings_set(&s, err, sizeof(err)) != 0)
 			(void)snprintf(f5_msg, sizeof(f5_msg), "Not saved: "
 			    "%.80s", err);
-		warnx("panel 5: uplink %s", bus_net_mode_name(s.uplink - 1));
+		else
+			warnx("panel 5: uplink %s",
+			    bus_net_mode_name(s.uplink - 1));
 		break;
 	case XKB_KEY_Delete:
 	case XKB_KEY_KP_Delete:
@@ -3029,6 +3032,7 @@ f5_uplink(char *raw, size_t len)
 		"wired when Wi-Fi is not joined",
 		"Wi-Fi not used",
 		"wired not used",
+		"wired carries, Wi-Fi leased and ready to take over",
 	};
 	struct keys_settings		s;
 

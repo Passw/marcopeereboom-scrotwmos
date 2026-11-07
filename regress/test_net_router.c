@@ -101,7 +101,7 @@ wire(int vlan)
 	if (e2e_route(RESOLVER, 0xFFFFFFFFU, ADDR_I, 1) != 0 ||
 	    e2e_route(BEYOND & MASK24, MASK24, ADDR_I, 1) != 0 ||
 	    net_nat_ensure(ports, vlan ? "up0" : NULL) != 0 ||
-	    net_nat_lease(ports, vlan ? "up0" : NULL, 0, 0, 0, 0) != 0 ||
+	    net_nat_lease(ports, vlan ? "up0" : NULL, 0, 0, 0, 0, NULL) != 0 ||
 	    net_sysctl("netfilter", "nf_conntrack_acct", "1\n", 0) != 0 ||
 	    net_sysctl("netfilter", "nf_conntrack_udp_timeout", "300\n",
 	    0) != 0 || e2e_ns_enter(nw_i) != 0 ||
@@ -421,7 +421,22 @@ lease(int vlan, const char *oif, uint32_t net, uint32_t onet)
 	if (e2e_ns_enter(nw_r) != 0)
 		return (-1);
 	rv = net_nat_lease(vlan ? "tr0." : "swmt", oif, net,
-	    net != 0 ? MASK24 : 0, onet, onet != 0 ? MASK24 : 0);
+	    net != 0 ? MASK24 : 0, onet, onet != 0 ? MASK24 : 0, NULL);
+	(void)e2e_ns_enter(e2e_ns_base());
+	return (rv);
+}
+
+/* Multihome's rules in R: up0's lease, net, and up1 beside it, jnet. */
+static int
+lease_also(int vlan, uint32_t net, uint32_t jnet)
+{
+	struct net_nat_up	also = { "up1", jnet, jnet != 0 ? MASK24 : 0 };
+	int			rv;
+
+	if (e2e_ns_enter(nw_r) != 0)
+		return (-1);
+	rv = net_nat_lease(vlan ? "tr0." : "swmt", "up0", net, MASK24, 0, 0,
+	    &also);
 	(void)e2e_ns_enter(e2e_ns_base());
 	return (rv);
 }
@@ -443,6 +458,7 @@ lease_rows(int vlan)
 	const char	*m = vlan ? "vlan" : "tap";
 	const char	*ports = vlan ? "tr0." : "swmt";
 	char		name[160];
+	uint64_t	p1, p2;
 	int		ok;
 
 	ok = lease(vlan, "up0", ADDR_I & MASK24, 0) == 0;
@@ -468,6 +484,36 @@ lease_rows(int vlan)
 	    lease(vlan, NULL, 0, 0) == 0 &&
 	    nw_arrives(nw_a, 7306, ADDR_J, 4706, nw_j, ADDR_J) == 1;
 	tally_check(ok, "%s", name);
+	(void)snprintf(name, sizeof(name), "%s: multihome: out either "
+	    "uplink, each lease's subnet dropped", m);
+	tally_check(lease_also(vlan, ADDR_I & MASK24, 0) == 0 &&
+	    nw_arrives(nw_a, 7312, ADDR_J, 4712, nw_j, ADDR_J) == 1 &&
+	    nw_arrives(nw_a, 7313, BEYOND, 4713, nw_i, BEYOND) == 1 &&
+	    nw_arrives(nw_a, 7314, ADDR_I, 4714, nw_i, ADDR_I) == 0 &&
+	    lease_also(vlan, ADDR_I & MASK24, ADDR_J & MASK24) == 0 &&
+	    nw_arrives(nw_a, 7315, ADDR_J, 4715, nw_j, ADDR_J) == 0 &&
+	    nw_arrives(nw_a, 7316, BEYOND, 4716, nw_i, BEYOND) == 1, "%s",
+	    name);
+	(void)snprintf(name, sizeof(name), "%s: multihome's switch: the "
+	    "flows masqueraded to the old link flushed, the other's kept", m);
+	ok = lease_also(vlan, ADDR_I & MASK24, 0) == 0 &&
+	    nw_arrives(nw_a, 7317, BEYOND, 4717, nw_i, BEYOND) == 1 &&
+	    nw_arrives(nw_a, 7318, ADDR_J, 4718, nw_j, ADDR_J) == 1 &&
+	    ct_count(ADDR_A, 7317, &p1) >= 1 && p1 >= 1 &&
+	    ct_count(ADDR_A, 7318, &p2) >= 1 && p2 >= 1 &&
+	    e2e_ns_enter(nw_r) == 0 && net_nat_ct_flush_masq(UP0) == 0 &&
+	    e2e_ns_enter(e2e_ns_base()) == 0;
+	tally_check(ok && ct_count(ADDR_A, 7317, &p1) >= 0 && p1 == 0 &&
+	    ct_count(ADDR_A, 7318, &p2) >= 1 && p2 >= 1, "%s", name);
+	(void)snprintf(name, sizeof(name), "%s: multihome refused beside no "
+	    "lease's NIC", m);
+	{
+		struct net_nat_up	also = { "up1", 0, 0 };
+
+		tally_check(net_nat_lease(ports, "", 0, 0, 0, 0, &also) ==
+		    -1 && errno == EINVAL && net_nat_lease(ports, NULL, 0, 0,
+		    0, 0, &also) == -1, "%s", name);
+	}
 	(void)snprintf(name, sizeof(name), "%s: before a lease, out nowhere",
 	    m);
 	tally_check(lease(vlan, "", 0, 0) == 0 &&

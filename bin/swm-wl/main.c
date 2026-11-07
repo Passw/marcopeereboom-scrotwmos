@@ -6365,16 +6365,20 @@ settings_set(const struct keys_settings *s, char *err, size_t len)
 {
 	struct keys_settings	w = *s;
 	int			i;
+	bool			mode;
 
 	if (privsep_settings(HELPER_SETTINGS_SET, &w, err, len) != 0)
 		return (-1);
+	mode = w.uplink != settings.uplink;
 	settings = w;
 	for (i = 0; i < input_nrec; i++)
 		if (!input_rec[i].gone && !input_rec[i].refused &&
 		    input_rec[i].dev != NULL)
 			settings_device(input_rec[i].dev);
 	cursor_size(settings_cursor());
-	trunk_mode_again();
+	/* The net VM told only of its own: F12's rows are not its. */
+	if (mode)
+		trunk_mode_again();
 	return (0);
 }
 

@@ -190,7 +190,7 @@ ensure(const char *ports, const char *oif)
 	int	rv = -1;
 
 	if (e2e_ns_enter(nw_r) == 0 && net_nat_ensure(ports, oif) == 0 &&
-	    net_nat_lease(ports, oif, 0, 0, 0, 0) == 0)
+	    net_nat_lease(ports, oif, 0, 0, 0, 0, NULL) == 0)
 		rv = 0;
 	home();
 	return (rv);
@@ -215,7 +215,7 @@ lease(const char *ports, const char *oif, uint32_t net, uint32_t mask)
 	int	rv = -1;
 
 	if (e2e_ns_enter(nw_r) == 0 && net_nat_lease(ports, oif, net, mask,
-	    0, 0) == 0)
+	    0, 0, NULL) == 0)
 		rv = 0;
 	home();
 	return (rv);

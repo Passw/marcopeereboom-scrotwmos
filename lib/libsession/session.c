@@ -2998,7 +2998,7 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 		if ((getpid() == 1 && net_nat_ct_size(0) != 0) ||
 		    net_nat_ensure(NET_TAP_PREFIX, NULL) != 0 ||
 		    (getpid() != 1 && net_nat_lease(NET_TAP_PREFIX, NULL, 0,
-		    0, 0, 0) != 0) || net_nat_reach(cfg->session_uid,
+		    0, 0, 0, NULL) != 0) || net_nat_reach(cfg->session_uid,
 		    (uint32_t)cfg->reach) != 0 || net_ip_forward(1) != 0) {
 			net_tap_close(&nt);
 			snprintf(errbuf, errlen,

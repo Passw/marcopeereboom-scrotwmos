@@ -1021,7 +1021,8 @@ int	keys_place_hdr_none(const uint8_t h[KEYS_PLACE_HDR_LEN]);
 #define KEYS_SET_UPLINK_WIFI	2
 #define KEYS_SET_UPLINK_WIRED_ONLY 3
 #define KEYS_SET_UPLINK_WIFI_ONLY 4
-#define KEYS_SET_UPLINK_MAX	KEYS_SET_UPLINK_WIFI_ONLY
+#define KEYS_SET_UPLINK_BOTH	5
+#define KEYS_SET_UPLINK_MAX	KEYS_SET_UPLINK_BOTH
 struct keys_settings {
 	uint8_t		speed;		/* 1 to KEYS_SET_SPEED_MAX */
 	uint8_t		profile;	/* KEYS_SET_FLAT, _ADAPTIVE */

@@ -427,7 +427,8 @@ const char *
 bus_net_mode_name(uint64_t mode)
 {
 	static const char *const	name[] = { "wired first", "Wi-Fi first",
-					    "wired only", "Wi-Fi only" };
+					    "wired only", "Wi-Fi only",
+					    "both" };
 
 	return (mode <= BUS_NET_MODE_MAX ? name[mode] : "?");
 }

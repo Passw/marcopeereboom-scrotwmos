@@ -638,21 +638,21 @@ test_lease(void)
 	struct seen	s;
 
 	memset(&s, 0, sizeof(s));
-	tally_check(net_nat_lease(NET_TAP_PREFIX, NULL, 0, 0, 0, 0) == 0 &&
+	tally_check(net_nat_lease(NET_TAP_PREFIX, NULL, 0, 0, 0, 0, NULL) == 0 &&
 	    rule_walk("masq", &s) == 1 && s.masq &&
 	    s.masq_flags == NF_NAT_RANGE_PROTO_RANDOM_FULLY &&
 	    s.oif[0] == '\0' && rule_count("lease") == 0,
 	    "lease: none held (a dev run): the masquerade out any device, "
 	    "nothing in lease");
 	memset(&s, 0, sizeof(s));
-	tally_check(net_nat_lease(NET_TAP_PREFIX, "", 0, 0, 0, 0) == 0 &&
+	tally_check(net_nat_lease(NET_TAP_PREFIX, "", 0, 0, 0, 0, NULL) == 0 &&
 	    rule_count("masq") == 0 && rule_walk("lease", &s) == 1 &&
 	    s.oif_len == 1 && s.verdict[1] == NF_DROP,
 	    "lease: none yet (\"\"): no masquerade, a port's every packet out "
 	    "dropped");
 	memset(&s, 0, sizeof(s));
 	tally_check(net_nat_lease(NET_TAP_PREFIX, "eth0", 0x0A090000U,
-	    0xFFFFFF00U, 0, 0) == 0 && rule_walk("masq", &s) == 1 &&
+	    0xFFFFFF00U, 0, 0, NULL) == 0 && rule_walk("masq", &s) == 1 &&
 	    strcmp(s.oif, "eth0") == 0 && s.oif_len == (int)sizeof("eth0"),
 	    "lease: the masquerade out the lease's NIC alone");
 	memset(&s, 0, sizeof(s));
@@ -668,13 +668,13 @@ test_lease(void)
 	    "lease: nowan-lease accepts the lease's subnet");
 	memset(&s, 0, sizeof(s));
 	tally_check(net_nat_lease(NET_TAP_PREFIX, "eth0", 0xC0000200U,
-	    0xFFFFFF00U, 0x0A090000U, 0xFFFFFF00U) == 0 &&
+	    0xFFFFFF00U, 0x0A090000U, 0xFFFFFF00U, NULL) == 0 &&
 	    rule_walk("lease", &s) == 3 && s.daddr[2] == 0xC0000200U &&
 	    s.daddr[3] == 0x0A090000U && rule_count("nowan-lease") == 1,
 	    "lease: a new subnet dropped, and the old one till the next; "
 	    "nowan-lease accepts the new alone");
 	tally_check(net_nat_lease(NET_TAP_PREFIX, "eth0", 0xC0000200U,
-	    0xFFFFFF00U, 0xC0000200U, 0xFFFFFF00U) == 0 &&
+	    0xFFFFFF00U, 0xC0000200U, 0xFFFFFF00U, NULL) == 0 &&
 	    rule_count("lease") == 2 && rule_count("nowan-lease") == 1,
 	    "lease: the same subnet again, dropped once, accepted once");
 	memset(&s, 0, sizeof(s));
@@ -683,6 +683,21 @@ test_lease(void)
 	    rule_count("lease") == 2 && rule_count("nowan-lease") == 1,
 	    "lease: a launch's ensure leaves masq, lease and nowan-lease as "
 	    "they were");
+	{
+		struct net_nat_up	also = { "wifi0", 0xC6336400U,
+					    0xFFFFFF00U };
+
+		tally_check(net_nat_lease(NET_TAP_PREFIX, "eth0", 0xC0000200U,
+		    0xFFFFFF00U, 0, 0, &also) == 0 &&
+		    rule_count("masq") == 2 && rule_count("lease") == 3 &&
+		    rule_count("nowan-lease") == 2,
+		    "lease: multihome: masqueraded out both, one out-rule, "
+		    "each subnet dropped and accepted");
+		memset(&s, 0, sizeof(s));
+		tally_check(rule_walk("nowan-lease", &s) == 2 &&
+		    strcmp(s.oif, "wifi0") == 0 && s.daddr[2] == 0xC6336400U,
+		    "lease: multihome: a subnet accepted out its own link alone");
+	}
 }
 
 /*
