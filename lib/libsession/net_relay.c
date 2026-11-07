@@ -95,7 +95,7 @@ net_relay_from_trunk(struct net_relay *r, struct bus_conn *c,
 	out->gen = r->gen;
 	if (!r->ready) {
 		if (bus_conn_hello_take(c, m) != 0 ||
-		    c->peer_minor < BUS_MINOR_NET_REACH)
+		    c->peer_minor < BUS_MINOR_NET_MODE)
 			return (-1);
 		r->ready = 1;
 		out->op = MON_SYNC_READY;

@@ -46,7 +46,8 @@
 					 * BUF_GIVE; 8: NET_PORT_ADD's
 					 * reach; 9: the scene; 10:
 					 * NET_WIFI_*, NET_UPLINK; 11:
-					 * NET_UPLINK_MODE */
+					 * NET_UPLINK_MODE, NET_UPLINK's
+					 * standby lease */
 /* The minor the net VM's Wi-Fi types need, both ways (see below). */
 #define BUS_MINOR_NET_WIFI	10
 /* The minor NET_UPLINK needs from the compositor (see below). */
@@ -786,7 +787,11 @@ struct bus_net_wifi_link {
  * held, for F5: its kind (BUS_NET_UPLINK_WIRED or _WIFI), its address
  * and mask, its router (0: no default route) and its name servers, ndns
  * of them, the rest 0; and serve, the one the clients' resolver goes to
- * now, net_dns's or one of the lease's (0: none); network order.
+ * now, net_dns's or one of the lease's (0: none); network order.  With
+ * a lease, multihome's standby (BUS_NET_MODE_BOTH): the other link's
+ * kind, address, mask and router, all 0 when it holds none.  At minor
+ * BUS_MINOR_NET_MODE the message is this long; the relay takes no net
+ * VM below it, the two one release.
  */
 #define BUS_NET_UPLINK_NONE	1
 #define BUS_NET_UPLINK_LEASE	2
@@ -803,6 +808,10 @@ struct bus_net_uplink {
 	uint32_t	kind;
 	uint32_t	serve;
 	uint32_t	pad;
+	uint32_t	sb_kind;
+	uint32_t	sb_addr;
+	uint32_t	sb_mask;
+	uint32_t	sb_router;
 };
 
 /*

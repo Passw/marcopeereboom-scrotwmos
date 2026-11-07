@@ -2502,13 +2502,14 @@ static bool			 f5_ok;
 #define F5_WIFI_ROWS	(BUS_WIFI_SCAN_MAX + KEYS_WIFI_SLOTS + 1) /* Other */
 /*
  * The lines: the Internet, its address, route and name servers, the
- * Wi-Fi (F5_WIFI), the uplink's mode (F5_UPLINK), the sessions; a line
- * apart, the networks, each a row, and what is typed alone a line under
- * them (f5_typed_line).
+ * Wi-Fi (F5_WIFI), the uplink's mode (F5_UPLINK), multihome's standby
+ * (F5_STANDBY), the sessions; a line apart, the networks, each a row,
+ * and what is typed alone a line under them (f5_typed_line).
  */
 #define F5_WIFI		5	/* the Wi-Fi's link */
 #define F5_UPLINK	6	/* the uplink's mode, U's */
-#define F5_WIFI_FIRST	10	/* the first network's line */
+#define F5_STANDBY	7	/* multihome's other lease */
+#define F5_WIFI_FIRST	11	/* the first network's line */
 #define F5_LINES	(F5_WIFI_FIRST + F5_WIFI_ROWS + 2)
 struct f5_net {
 	struct bus_wifi_net	net;
@@ -2541,8 +2542,54 @@ f5_net_cmp(const void *a, const void *b)
 }
 
 /*
- * The rows: the scan's and the list's, by name.  A scan reorders its
- * networks by signal, but a list by name stays put: a row is the same
+ * The networks the scans saw, each kept F5_KEEP_MS past the last scan
+ * that had it, with its signal then: a weak one one scan misses keeps
+ * its row, so the rows under it do not move each scan.  Emptied while
+ * the radio is off or gone; the oldest gives way when it is full.
+ */
+#define F5_KEEP_MS	90000	/* three of the net VM's scans */
+struct f5_kept {
+	struct bus_wifi_net	net;
+	uint64_t		at;	/* the last scan that had it, ms */
+};
+static struct f5_kept	f5_kept[BUS_WIFI_SCAN_MAX];
+static size_t		f5_nkept;
+
+static void
+f5_keep(const struct net_relay *r)
+{
+	uint64_t	now = session_now_ms();
+	size_t		i, k, old;
+
+	if (r->wifi_link.state == 0 || r->wifi_link.state == BUS_WIFI_LINK_DOWN)
+		f5_nkept = 0;
+	for (i = 0; i < r->wifi_scan.n && i < BUS_WIFI_SCAN_MAX; i++) {
+		for (k = 0; k < f5_nkept && f5_net_cmp(&(struct f5_net){
+		    .net = f5_kept[k].net }, &(struct f5_net){
+		    .net = r->wifi_scan.net[i] }) != 0; k++)
+			;
+		if (k == f5_nkept && f5_nkept < BUS_WIFI_SCAN_MAX)
+			f5_nkept++;
+		else if (k == f5_nkept) {
+			for (k = old = 0; k < f5_nkept; k++)
+				if (f5_kept[k].at < f5_kept[old].at)
+					old = k;
+			k = old;
+		}
+		f5_kept[k].net = r->wifi_scan.net[i];
+		f5_kept[k].at = now;
+	}
+	for (k = 0; k < f5_nkept;)
+		if (now - f5_kept[k].at > F5_KEEP_MS)
+			f5_kept[k] = f5_kept[--f5_nkept];
+		else
+			k++;
+}
+
+/*
+ * The rows: the kept scans' (f5_keep) and the list's, by name.  A scan
+ * reorders its networks by signal, and a weak one comes and goes, but a
+ * list by name of what was seen lately stays put: a row is the same
  * network from one look to the next.
  * The selection stays on its network as a new network joins the list: the
  * Enter, and a passphrase being typed, are for the network chosen.
@@ -2566,9 +2613,10 @@ f5_wifi_sample(void)
 	listed = privsep_wifi(&b, err, sizeof(err)) == 0;
 	f5_nnet = 0;
 	/* Each row whole: a slot the last look's Other row held is not one. */
-	for (i = 0; i < r->wifi_scan.n && i < BUS_WIFI_SCAN_MAX; i++) {
+	f5_keep(r);
+	for (i = 0; i < f5_nkept; i++) {
 		memset(&f5_net[f5_nnet], 0, sizeof(f5_net[f5_nnet]));
-		f5_net[f5_nnet].net = r->wifi_scan.net[i];
+		f5_net[f5_nnet].net = f5_kept[i].net;
 		f5_net[f5_nnet++].seen = true;
 	}
 	for (k = 0; listed && k < KEYS_WIFI_SLOTS; k++) {
@@ -3046,6 +3094,34 @@ f5_uplink(char *raw, size_t len)
 }
 
 /*
+ * F5's Standby line: multihome's other lease, the link that carries the
+ * moment this one's cable is out; none outside the mode both.
+ */
+static void
+f5_standby(char *raw, size_t len)
+{
+	const struct bus_net_uplink	*u = &trunk_relay()->uplink;
+	struct keys_settings		 s;
+	char				 a[INET_ADDRSTRLEN];
+	char				 b[INET_ADDRSTRLEN];
+
+	settings_now(&s);
+	if (s.uplink - 1 != BUS_NET_MODE_BOTH)
+		(void)snprintf(raw, len, "  Standby    none: the uplink "
+		    "both alone keeps one");
+	else if (u->state != BUS_NET_UPLINK_LEASE || u->sb_kind == 0)
+		(void)snprintf(raw, len, "  Standby    none yet: the other "
+		    "link holds no lease");
+	else
+		(void)snprintf(raw, len, "  Standby    %s %s/%d, %s%s",
+		    u->sb_kind == BUS_NET_UPLINK_WIFI ? "Wi-Fi" : "wired",
+		    f5_ip(a, sizeof(a), u->sb_addr),
+		    __builtin_popcount(ntohl(u->sb_mask)), u->sb_router != 0 ?
+		    "default via " : "no router", u->sb_router != 0 ?
+		    f5_ip(b, sizeof(b), u->sb_router) : "");
+}
+
+/*
  * Line idx of F5 into raw: the Internet, its address, route and name
  * servers -- the net VM's lease, else the dom0's own -- the Wi-Fi, the
  * sessions; a line apart, the networks, and what is typed under them.
@@ -3135,7 +3211,10 @@ f5_line(char *raw, size_t len, int idx)
 	case F5_UPLINK:
 		f5_uplink(raw, len);
 		break;
-	case F5_UPLINK + 1:
+	case F5_STANDBY:
+		f5_standby(raw, len);
+		break;
+	case F5_STANDBY + 1:
 		(void)snprintf(raw, len, "  Sessions   %u online, %u without "
 		    "a network", f5.on_switch + f5.on_tap, f5.without);
 		break;

@@ -789,6 +789,33 @@ test_net_uplink(void)
 	u.serve = 4;
 	tally_check(bus_msg_validate_net_uplink(&u) == 0,
 	    "uplink: the clients' resolver in force said");
+	u.sb_kind = BUS_NET_UPLINK_WIRED;
+	u.sb_addr = 7;
+	u.sb_mask = 2;
+	u.sb_router = 8;
+	tally_check(bus_msg_validate_net_uplink(&u) == 0,
+	    "uplink: multihome's standby lease, the other link's");
+	u.sb_kind = BUS_NET_UPLINK_WIFI;
+	tally_check(bus_msg_validate_net_uplink(&u) == -1,
+	    "uplink: a standby on the same link, refused");
+	u.sb_kind = BUS_NET_UPLINK_WIFI + 1;
+	tally_check(bus_msg_validate_net_uplink(&u) == -1,
+	    "uplink: a standby neither wired nor Wi-Fi, refused");
+	u.sb_kind = BUS_NET_UPLINK_WIRED;
+	u.sb_addr = 0;
+	tally_check(bus_msg_validate_net_uplink(&u) == -1,
+	    "uplink: a standby with no address, refused");
+	u.sb_kind = 0;
+	tally_check(bus_msg_validate_net_uplink(&u) == -1,
+	    "uplink: no standby with its mask or router, refused");
+	u.sb_mask = 0;
+	tally_check(bus_msg_validate_net_uplink(&u) == -1,
+	    "uplink: no standby with its router, refused");
+	u.sb_router = 0;
+	u.sb_addr = 7;
+	tally_check(bus_msg_validate_net_uplink(&u) == -1,
+	    "uplink: no standby with its address, refused");
+	u.sb_addr = 0;
 	u.pad = 1;
 	tally_check(bus_msg_validate_net_uplink(&u) == -1,
 	    "uplink: its pad set, refused");
@@ -2058,7 +2085,7 @@ test_buf_bounds(void)
 int
 main(void)
 {
-	tally_plan(356);
+	tally_plan(363);
 	fprintf(stderr, "--- test_bus_msg ---\n");
 
 	test_payload_len_known();

@@ -411,6 +411,12 @@ bus_msg_validate_net_uplink(const struct bus_net_uplink *u)
 	    u->ndns > BUS_NET_UPLINK_DNS || u->pad != 0 ||
 	    (u->kind != BUS_NET_UPLINK_WIRED && u->kind != BUS_NET_UPLINK_WIFI))
 		return (-1);
+	/* Multihome's standby: the other kind and an address; none, zeros. */
+	if (u->sb_kind == 0 ? u->sb_addr != 0 || u->sb_mask != 0 ||
+	    u->sb_router != 0 : (u->sb_kind != BUS_NET_UPLINK_WIRED &&
+	    u->sb_kind != BUS_NET_UPLINK_WIFI) || u->sb_kind == u->kind ||
+	    u->sb_addr == 0)
+		return (-1);
 	for (i = u->ndns; i < BUS_NET_UPLINK_DNS; i++)
 		if (u->dns[i] != 0)
 			return (-1);

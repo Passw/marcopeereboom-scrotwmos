@@ -2389,13 +2389,14 @@ uplink_tick(struct net_dhcp *nd, const char *uplink,
  * The uplink's lease, or none, to the agent on afd at each change from
  * *said (state 0 before the first), on the radio when wifi, with the
  * clients' resolver in force (dns_tick's, host order; 0 or UINT32_MAX
- * none), for the monitor's network place and F5 (BUS_MSG_NET_UPLINK).  Sent without a
- * wait, as the supplicant's records are: one that did not go goes on the
- * next pass.
+ * none), and sb's, multihome's standby on the other link, when it holds
+ * one with carrier; for the monitor's network place and F5
+ * (BUS_MSG_NET_UPLINK).  Sent without a wait, as the supplicant's records
+ * are: one that did not go goes on the next pass.
  */
 static void
-uplink_lease_say(int afd, const struct net_dhcp *nd, int wifi,
-    uint32_t in_force, struct bus_net_uplink *said)
+uplink_lease_say(int afd, const struct net_dhcp *nd, const struct net_dhcp *sb,
+    int wifi, uint32_t in_force, struct bus_net_uplink *said)
 {
 	struct net_agent_rec	r;
 	struct bus_net_uplink	*u = &r.u.uplink;
@@ -2416,6 +2417,15 @@ uplink_lease_say(int afd, const struct net_dhcp *nd, int wifi,
 			u->dns[u->ndns++] = nd->lease.dns[i];
 		if (in_force != UINT32_MAX)
 			u->serve = htonl(in_force);
+		/* Multihome's standby, its lease on the other link. */
+		if (sb->bound && sb->lease.addr != 0 &&
+		    net_dhcp_carrier(sb->ifname) != 0) {
+			u->sb_kind = wifi ? BUS_NET_UPLINK_WIRED :
+			    BUS_NET_UPLINK_WIFI;
+			u->sb_addr = sb->lease.addr;
+			u->sb_mask = sb->lease.mask;
+			u->sb_router = sb->lease.router;
+		}
 	}
 	if (memcmp(u, said, sizeof(*u)) == 0)
 		return;
@@ -2712,7 +2722,7 @@ net_watch(pid_t agent, int s, const char *trunk, char *uplink,
 		if (uplink[0] != '\0' && both(wf, wired, radio))
 			both_pick(&nd, &sb, uplink, wired, radio, &lim, &next,
 			    &snext, &in_force);
-		uplink_lease_say(wf->afd, &nd, radio[0] != '\0' &&
+		uplink_lease_say(wf->afd, &nd, &sb, radio[0] != '\0' &&
 		    strcmp(uplink, radio) == 0, in_force, &said);
 		while ((p = waitpid(-1, &st, WNOHANG)) > 0 && p != agent) {
 			if (p == ntp->pid)

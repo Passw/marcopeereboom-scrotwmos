@@ -526,7 +526,7 @@ static void
 ready(struct net_relay *r, struct bus_conn *c)
 {
 	struct mon_sync_rec	out;
-	struct bus_msg		a = ack(BUS_MINOR_NET_REACH);
+	struct bus_msg		a = ack(BUS_MINOR_NET_MODE);
 
 	bus_conn_init(c, -1, BUS_ROLE_COMPOSITOR);
 	net_relay_trunk(r, 3);
@@ -616,6 +616,12 @@ test_relay(void)
 	    "relay: a minor 7 peer, whose ADD has no reach: close, no READY");
 	bus_conn_init(&c, -1, BUS_ROLE_COMPOSITOR);
 	net_relay_trunk(&r, 3);
+	m = ack(BUS_MINOR_NET_MODE - 1);
+	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1 && !r.ready,
+	    "relay: a minor 10 peer, whose NET_UPLINK is shorter: close, no "
+	    "READY");
+	bus_conn_init(&c, -1, BUS_ROLE_COMPOSITOR);
+	net_relay_trunk(&r, 3);
 	m = dropped(2);
 	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1,
 	    "relay: a DROPPED before the ACK: close");
@@ -626,9 +632,9 @@ test_relay(void)
 
 	ready(&r, &c);
 	tally_check(r.ready && c.handshake_done &&
-	    c.peer_minor == BUS_MINOR_NET_REACH,
-	    "relay: the ACK of a minor 8 peer: ready");
-	m = ack(BUS_MINOR_NET_REACH);
+	    c.peer_minor == BUS_MINOR_NET_MODE,
+	    "relay: the ACK of a minor 11 peer: ready");
+	m = ack(BUS_MINOR_NET_MODE);
 	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1,
 	    "relay: a second ACK: close");
 	in = rec(MON_SYNC_ADD, 3, 2, plan(2));
@@ -727,7 +733,7 @@ test_relay_uplink(void)
 
 	bus_conn_init(&c, -1, BUS_ROLE_COMPOSITOR);
 	net_relay_trunk(&r, 3);
-	m = ack(BUS_MINOR_NET_UPLINK);
+	m = ack(BUS_MINOR_NET_MODE);
 	(void)net_relay_from_trunk(&r, &c, &m, 0, &out);
 	memset(&m, 0, sizeof(m));
 	m.hdr.type = BUS_MSG_NET_UPLINK;
@@ -770,7 +776,7 @@ test_relay_time(void)
 
 	bus_conn_init(&c, -1, BUS_ROLE_COMPOSITOR);
 	net_relay_trunk(&r, 3);
-	m = ack(BUS_MINOR_NET_REACH);
+	m = ack(BUS_MINOR_NET_MODE);
 	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == 1 && r.ready &&
 	    !r.timed, "relay time: a minor 8 peer is ready, nothing timed");
 	m = ntime(0, 1);
@@ -929,7 +935,7 @@ test_pair_refused(void)
 int
 main(void)
 {
-	tally_plan(144);
+	tally_plan(145);
 	fprintf(stderr, "=== mon_sync ===\n");
 	test_pair();
 	test_transport();
