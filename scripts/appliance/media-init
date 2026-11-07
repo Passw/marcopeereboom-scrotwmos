@@ -559,7 +559,8 @@ while :; do
 	rm -f /run/rc
 	ctrlc
 	tell "wizard: started"
-	LOG=$LOG NOTCONFIRMED=$NOTCONFIRMED WIZARD=$WIZARD setsid -c sh -c '
+	LOG=$LOG NOTCONFIRMED=$NOTCONFIRMED WIZARD=$WIZARD \
+	    VERSION=${VERSION:-?} BUILT=${BUILT:-?} setsid -c sh -c '
 		swmtool plan -o /run/plan || exit "$WIZARD"
 		disk=$(sed -n "s/^disk *= *//p" /run/plan)
 		name=${disk#/dev/}
@@ -568,6 +569,8 @@ while :; do
 		printf "\nThis ERASES %s (%s, %s GiB): %s\n" "$name" \
 		    "${model:-no model}" "$(( sz / 2097152 ))" \
 		    "everything on it is lost."
+		printf "It installs scrotwmos %s, built %s: %s\n" \
+		    "$VERSION" "$BUILT" "an older stick installs an older one."
 		printf "Type its name (%s) to install, %s: " "$name" \
 		    "anything else to start again"
 		read -r ans || exit "$WIZARD"
