@@ -410,7 +410,7 @@ points_why() {
 	_ph=$(grep -acE 'monitor: session [^ ]+: root image [0-9a-f]+, home ' \
 	    "$W/pt.log")
 	_here="this hour's is there"
-	_ok="(a point taken|unchanged: no point|$_here)( \([a-z0-9]+\))?"
+	_ok="(a point taken|unchanged: no point|$_here)( \([a-z0-9]+(, root)?\))?"
 	# A VM's point quiesced or not (design-points-later.md, A1), and
 	# its guest's hello.
 	_ok="$_ok(, clean: the guest quiesced|, crash-consistent: [a-z' ]+)?"

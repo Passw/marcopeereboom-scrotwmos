@@ -3708,7 +3708,8 @@ static const char *const	open_leg[OPEN_LEGS] = {
 	"its VM: its disk's, none yet",
 	"swmtool close: a node not open's removed alone, its mapping kept",
 	"swmtool points, open --point: the hour's point, read-only, closed; "
-	"points --back: the home rolled back, the anchor first, undone",
+	"points --back: the home rolled back, the anchor first, undone; "
+	"points --root: the root's listed, rolled back, undone; a VM's refused",
 	"swmtool place: none; made on a disk, shown; again refused; adopted; "
 	"a copy under another key refused; open beside an open; a VM "
 	"session's under its disk's own key",
@@ -3835,15 +3836,23 @@ file_sum(int dfd, const char *name, uint64_t *sum)
  * no session's name in the store.  0, or -1.
  */
 static int
-point_path(const uint8_t master[KEYS_MASTER_LEN], const char *h, char *out,
-    size_t len)
+point_path_of(const uint8_t master[KEYS_MASTER_LEN], const char *name,
+    const char *h, char *out, size_t len)
 {
 	char	d[KEYS_TT_DIR_LEN + 1];
 
-	if (keys_tt_dir(master, "ab", d) != 0 || snprintf(out, len,
+	if (keys_tt_dir(master, name, d) != 0 || snprintf(out, len,
 	    "%s/%s/%s", POINTS_STORE_DIR, d, h) >= (int)len)
 		return (-1);
 	return (0);
+}
+
+/* Session ab's point h's path in the store. */
+static int
+point_path(const uint8_t master[KEYS_MASTER_LEN], const char *h, char *out,
+    size_t len)
+{
+	return (point_path_of(master, "ab", h, out, len));
 }
 
 static int
@@ -4127,6 +4136,88 @@ foreign_copy(const char *img, const char *sess, const char *pass,
 		(void)close(hfd);
 	at("foreign.img", f, sizeof(f));
 	(void)unlink(f);
+	return (ok ? 0 : -1);
+}
+
+/*
+ * A root's points (doc/design-points-later.md, D), in its label's
+ * directory, "root:" and the label: a point of the hour before, the root
+ * as it is; a file written into the root after (open --rw); points --root
+ * lists the one point; --back 1 the root without the file, the root with
+ * it this hour's point, 1 in the list; --back 1 again the file back.  A
+ * VM session's --root refused: its root is its disk.  0, or -1.
+ */
+static int
+root_point_legs(const char *espdev, const char *store, const char *pf,
+    const char *smnt, const uint8_t master[KEYS_MASTER_LEN],
+    const char *root)
+{
+	char		 rn[128], ho[POINTS_HOUR_LEN + 1], pp[PATH_MAX];
+	char		 cred[128];
+	char		*av[10];
+	int		 in = -1, fd, ok, n = 0;
+
+	(void)snprintf(rn, sizeof(rn), "root:%s", root);
+	pp[0] = '\0';
+	ok = points_hour(time(NULL) - 3600, ho) == 0;
+	ok = ok && point_path_of(master, rn, "", pp, sizeof(pp)) == 0;
+	ok = ok && (in = openat(AT_FDCWD, store, O_RDONLY | O_DIRECTORY)) >= 0;
+	ok = ok && (mkdirat(in, pp, 0700) == 0 || errno == EEXIST);
+	ok = ok && point_path_of(master, rn, ho, pp, sizeof(pp)) == 0;
+	ok = ok && file_copy(in, root, pp) == 0;
+	if (!ok)
+		printf("    lrt: the root's point not made: %s (%s)\n", pp,
+		    strerror(errno));
+	ok = ok && open_run("lrt0", espdev, pf, "open", users[0], passes[0],
+	    1) == 0 && (fd = open("/mnt/marco/root/after-root-point",
+	    O_WRONLY | O_CREAT | O_CLOEXEC, 0644)) >= 0 && close(fd) == 0 &&
+	    open_run("lrt1", espdev, pf, "close", users[0], "", 0) == 0;
+	(void)snprintf(cred, sizeof(cred), "%s %s\n", users[0], passes[0]);
+	puts_to(pf, cred, 0600);
+	av[n++] = swmtool;
+	av[n++] = w_points;
+	av[n++] = (char *)"--root";
+	av[n++] = w_esp;
+	av[n++] = (char *)espdev;
+	av[n++] = w_passwords;
+	av[n++] = (char *)pf;
+	av[n++] = (char *)users[0];
+	av[n] = NULL;
+	if (!ok)
+		printf("    lrt: the file not written into the root\n");
+	ok = ok && run_log("lrt2", NULL, NULL, av) == 0 &&
+	    logged("lrt2", "   1  ");
+	/* --back 1: the root without the file; again: the file back. */
+	{
+		char	*ab[] = { swmtool, w_points, (char *)"--root", w_back,
+		    (char *)"1", w_esp, (char *)espdev, w_passwords,
+		    (char *)pf, (char *)users[0], NULL };
+
+		puts_to(pf, cred, 0600);
+		ok = ok && run_log("lrt3", NULL, NULL, ab) == 0 &&
+		    !root_has(smnt, master, root, "after-root-point");
+		if (!ok)
+			(void)logged("lrt3", "\x01");
+		puts_to(pf, cred, 0600);
+		ok = ok && run_log("lrt4", NULL, NULL, ab) == 0 &&
+		    root_has(smnt, master, root, "after-root-point");
+	}
+	/* A VM session's root is its disk: refused. */
+	(void)snprintf(cred, sizeof(cred), "%s %s\n", users[3], passes[3]);
+	puts_to(pf, cred, 0600);
+	{
+		char	*av2[] = { swmtool, w_points, (char *)"--root",
+		    (char *)"--session", (char *)"orchid", w_esp,
+		    (char *)espdev, w_passwords, (char *)pf,
+		    (char *)users[3], NULL };
+
+		ok = ok && run_log("lrt5", NULL, NULL, av2) == 1 &&
+		    logged("lrt5", "a VM session's root is its disk");
+	}
+	(void)snprintf(cred, sizeof(cred), "%s %s\n", users[0], passes[0]);
+	puts_to(pf, cred, 0600);
+	if (in >= 0)
+		(void)close(in);
 	return (ok ? 0 : -1);
 }
 
@@ -4469,7 +4560,8 @@ open_legs(const char *espdev, const char *smnt, const char *store,
 	    "--esp /dev/nosuchesp9: no such partition") ||
 	    stat("/mnt/decoy", &sb) == 0 || count_maps() != maps)
 		bad |= 1 << 10;
-	if (point_legs(espdev, store, pf, master, home, maps) != 0)
+	if (point_legs(espdev, store, pf, master, home, maps) != 0 ||
+	    root_point_legs(espdev, store, pf, smnt, master, roots[0]) != 0)
 		bad |= 1 << 8;
 	if ((rc = place_legs(espdev, pf, store, master, dmaster,
 	    roots[3])) == 1)

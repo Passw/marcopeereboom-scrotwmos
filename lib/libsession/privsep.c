@@ -923,19 +923,16 @@ static const char	*monitor_pin_label(const char *, int);
 static int
 tth_home_key(void *arg, const char *image, uint8_t *out, size_t len)
 {
-	const char	*l;
-	size_t		 i;
-
 	if (strcmp(image, TT_SHARE) == 0)
 		return (monitor_share_key(out, len));
-	/* A VM session's disk: its own key, keys_data_key of its label. */
-	for (i = 0; i < MONITOR_MAX_SESSIONS; i++)
-		if (msessions[i].active && !msessions[i].have_dc_home &&
-		    msessions[i].kind == SESSION_KIND_VM &&
-		    strcmp(msessions[i].name, image) == 0)
-			return ((l = monitor_pin_label(image, 1)) == NULL ? -1 :
-			    monitor_keys_session_key(l, out, len));
 	return (monitor_keys_home_key(out, len));
+}
+
+/* A VM's disk's or a root's key: keys_data_key of its label. */
+static int
+tth_image_key(void *arg, const char *label, uint8_t *out, size_t len)
+{
+	return (monitor_keys_session_key(label, out, len));
 }
 
 static int
@@ -1132,6 +1129,34 @@ monitor_tt_home(const struct monitor_session *ms)
 		    ms->name);
 }
 
+/*
+ * A container session's root, mapped (doc/design-points-later.md, D):
+ * libtt's in the session's root slot, its points of its label.  Not
+ * rescue's own root, which a rollback runs on.
+ */
+static void
+monitor_tt_root(const struct monitor_session *ms)
+{
+	struct tt_dev	 d;
+
+	if (!ms->have_dc || ms->kind != SESSION_KIND_CONTAINER ||
+	    (privsep_rescue[0] != '\0' && strcmp(ms->name,
+	    privsep_rescue) == 0))
+		return;
+	memset(&d, 0, sizeof(d));
+	d.root = 1;
+	d.qz_fd = -1;
+	if ((d.label = monitor_pin_label(ms->name, 1)) == NULL)
+		return;
+	d.slot = TT_ROOT_SLOT((int)(ms - msessions));
+	d.session = ms->name;
+	d.dc = &ms->dc;
+	d.uid = d.gid = 0;	/* a root is root's, never the session's */
+	if (tt_home_add(monitor_tt, &d) != 0)
+		warnx("monitor: points: session %s: its root not taken",
+		    ms->name);
+}
+
 static const struct tt_host	monitor_tt_host = {
 	.now_ms = tth_now_ms,
 	.clock_synced = tth_clock_synced,
@@ -1146,6 +1171,7 @@ static const struct tt_host	monitor_tt_host = {
 	.record_scratch = tth_record_scratch,
 	.adopt = tth_adopt,
 	.home_key = tth_home_key,
+	.image_key = tth_image_key,
 	.screen_hash = tth_screen_hash,
 	.screen_check = tth_screen_check,
 	.session_ns = tth_session_ns,
@@ -1228,6 +1254,10 @@ monitor_session_release(struct monitor_session *ms)
 		else
 			ms->have_dc = 0;
 	}
+	/* A container's root, the same: its point child may hold it. */
+	if (ms->have_dc && ms->kind == SESSION_KIND_CONTAINER &&
+	    tt_home_gone(monitor_tt, TT_ROOT_SLOT((int)(ms - msessions))))
+		ms->have_dc = 0;
 	if (ms->have_dc_home) {
 		(void)dmcrypt_close(&ms->dc_home);
 		ms->have_dc_home = 0;
@@ -5897,6 +5927,7 @@ handle_create(int ctl_fd)
 	ms->active = 1;
 	if (monitor_points_disk(ms))
 		monitor_tt_home(ms);
+	monitor_tt_root(ms);
 
 	/* The answer: the bus's end, a VM's frame channel's; neither kept. */
 	if (monitor_create_answer(ctl_fd, child_pid, &cfg) != 0) {

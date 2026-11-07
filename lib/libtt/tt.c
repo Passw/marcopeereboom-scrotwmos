@@ -138,6 +138,7 @@ _Static_assert(POINTS_DIR_MAX <= KEYS_DATA_ID_MAX &&
 struct tt_home {
 	int			active;
 	int			vm;		/* a VM session's disk (tt_dev) */
+	int			root;		/* a container's root (tt_dev) */
 	int			qz_fd;		/* its quiesce socket: <= 0 none */
 	int			qz_hello;	/* its guest's PID 1 said hello */
 	char			session[SESSION_NAME_MAX];
@@ -553,6 +554,9 @@ static int
 tt_home_key(const struct tt *t, const struct tt_home *h, uint8_t *out,
     size_t len)
 {
+	/* An image with a key of its own: its label's. */
+	if (h != NULL && (h->vm || h->root))
+		return (t->host.image_key(t->host.arg, h->label, out, len));
 	return (t->host.home_key(t->host.arg, h != NULL ? h->session : "",
 	    out, len));
 }
@@ -1006,10 +1010,10 @@ monitor_points_finish(struct tt *t)
 	else if (code < POINTS_TAKEN || code > POINTS_FAILED)
 		warnx("monitor: points: the point child died");
 	else
-		warnx("monitor: points: %s%s%s%s%s", what[code],
+		warnx("monitor: points: %s%s%s%s%s%s", what[code],
 		    h != NULL ? " (" : "", h != NULL ? h->session : "",
-		    h != NULL ? ")" : "", code == POINTS_TAKEN ? qzwhy[qz] :
-		    "");
+		    h != NULL && h->root ? ", root" : "", h != NULL ? ")" : "",
+		    code == POINTS_TAKEN ? qzwhy[qz] : "");
 	tt_store_put(t);
 	/*
 	 * The point's home's record sealed again at each point; a new
@@ -3914,6 +3918,8 @@ tt_home_add(struct tt *t, const struct tt_dev *d)
 {
 	struct tt_home	*h;
 
+	char		 rn[sizeof("root:") + SESSION_PATH_MAX];
+
 	if (t == NULL || d->slot < 0 || d->slot >= TT_IMAGES)
 		return (-1);
 	h = &t->homes[d->slot];
@@ -3921,10 +3927,11 @@ tt_home_add(struct tt *t, const struct tt_dev *d)
 		(void)close(h->dfd);
 	memset(h, 0, sizeof(*h));
 	h->dfd = -1;
+	(void)snprintf(rn, sizeof(rn), "root:%s", d->label);
 	if (strlcpy(h->session, d->session, sizeof(h->session)) >=
 	    sizeof(h->session) || strlcpy(h->label, d->label,
 	    sizeof(h->label)) >= sizeof(h->label) ||
-	    t->host.dir(t->host.arg, h->session, h->dir) != 0 ||
+	    t->host.dir(t->host.arg, d->root ? rn : h->session, h->dir) != 0 ||
 	    (h->dfd = tt_dir_open(t, h->dir, 1)) < 0)
 		return (-1);
 	if (t->host.adopt(t->host.arg, h->dfd, h->dir, h->label) != 0)
@@ -3937,6 +3944,7 @@ tt_home_add(struct tt *t, const struct tt_dev *d)
 	h->gid = d->gid;
 	h->share_gid = d->share_gid;
 	h->vm = d->vm;
+	h->root = d->root;
 	h->qz_fd = d->vm ? d->qz_fd : -1;
 	h->tm.npoints = -1;
 	h->place.r.poke = 1;

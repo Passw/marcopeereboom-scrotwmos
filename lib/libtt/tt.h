@@ -73,6 +73,12 @@ struct tt_host {
 	 */
 	int			(*adopt)(void *, int dfd, const char *dir,
 				    const char *label);
+	/*
+	 * The key of an image whose key is its own, a VM's disk or a root:
+	 * keys_data_key of its label under the world's master.
+	 */
+	int			(*image_key)(void *, const char *label,
+				    uint8_t *out, size_t len);
 	/* The key of image, a session's home's or TT_SHARE's. */
 	int			(*home_key)(void *, const char *image,
 				    uint8_t *, size_t);
@@ -136,6 +142,11 @@ struct tt_dev {
 	 * it, never closes it): -1 none, its points crash-consistent.
 	 */
 	int			 qz_fd;
+	/*
+	 * A container session's root, in TT_ROOT_SLOT: mounted read-only in
+	 * the session, changed only in rescue, never opened or looked in.
+	 */
+	int			 root;
 };
 
 #define TT_HOMES	32	/* MONITOR_MAX_SESSIONS */
@@ -148,7 +159,15 @@ struct tt_dev {
  */
 #define TT_SHARE	POINTS_SHARE
 #define TT_SHARE_SLOT	TT_HOMES
-#define TT_IMAGES	(TT_HOMES + 1)
+/*
+ * A container session's root (doc/design-points-later.md, D), past the
+ * share: slot TT_ROOT_SLOT(i) for the session in slot i.  Its points and
+ * record are its label's ("root:" and the label, the directory's name, which no session's can be),
+ * not a session's.  One session maps a root at a time: dmcrypt_open's
+ * flock refuses a second.
+ */
+#define TT_ROOT_SLOT(i)	(TT_HOMES + 1 + (i))
+#define TT_IMAGES	(2 * TT_HOMES + 1)
 
 /*
  * libtt's state: every home and the box's one job slot; the caller's.

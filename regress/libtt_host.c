@@ -124,14 +124,10 @@ fh_record_scratch(void *arg)
 int
 fh_dir(void *arg, const char *session, char *out)
 {
-	unsigned char	b[KEYS_TT_DIR_LEN / 2];
-	size_t		i;
+	static const uint8_t	m[KEYS_MASTER_LEN];
 
-	memset(b, 0, sizeof(b));
-	memcpy(b, session, strnlen(session, sizeof(b)));
-	for (i = 0; i < sizeof(b); i++)
-		(void)snprintf(out + 2 * i, 3, "%02x", b[i]);
-	return (0);
+	/* keys_tt_dir's own rule and name, under a master of zeros. */
+	return (keys_tt_dir(m, session, out));
 }
 
 static int
@@ -154,6 +150,13 @@ fh_home_key(void *arg, const char *image, uint8_t *out, size_t len)
 		return (-1);
 	memset(out, 0x5a, len);
 	return (0);
+}
+
+/* An image's own key, a VM's or a root's: none held here either. */
+static int
+fh_image_key(void *arg, const char *label, uint8_t *out, size_t len)
+{
+	return (-1);
 }
 
 static int
@@ -214,6 +217,7 @@ const struct tt_host	fh = {
 	.dir = fh_dir,
 	.adopt = fh_adopt,
 	.home_key = fh_home_key,
+	.image_key = fh_image_key,
 	.screen_hash = fh_key,
 	.screen_check = fh_check,
 	.session_ns = fh_session_ns,

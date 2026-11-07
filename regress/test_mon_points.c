@@ -114,6 +114,13 @@ test_keep_weeks(void)
 	tally_check(kept == POINTS_WEEKS && ok,
 	    "keep: %d weekly at most, the newest; the oldest go",
 	    POINTS_WEEKS);
+	/*
+	 * The newest never goes: a root unchanged since its one point, three
+	 * years ago (doc/design-points-later.md, D), keeps it.
+	 */
+	t[0] = NOW - 3 * 365 * DAY;
+	tally_check(points_keep(t, 1, NOW, keep) == 1 && keep[0] == 1,
+	    "keep: a lone point three years old, the newest, kept");
 }
 
 static void
@@ -687,7 +694,7 @@ main(int argc, char **argv)
 {
 	(void)argc;
 	printf("a home's local points:\n");
-	tally_plan(46);
+	tally_plan(47);
 	test_hour();
 	test_room();
 	test_keep();

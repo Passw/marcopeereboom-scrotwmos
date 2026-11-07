@@ -3760,6 +3760,7 @@ struct add_in {
 	int		 open, rw;	/* swmtool open, --rw */
 	int		 points;	/* swmtool points: the list */
 	int		 share;		/* points --share: the share's */
+	int		 root;		/* points --root: the session's root's */
 	int		 place;		/* swmtool place: 'i'nit, 's'how, 'r'estore */
 	const char	*hour;		/* place restore's */
 	int		 remake;	/* restore --remake-homes */
@@ -3944,6 +3945,7 @@ add_tt_dir(struct add_in *in, const uint8_t *master, const char *what)
 	uint8_t				 m[KEYS_MASTER_LEN];
 	char				 an[KEYS_POINT_NAME_LEN + 1];
 	char				 name[KEYS_BLOB_NAME_LEN + 1];
+	char				 rn[sizeof("root:") + PATH_MAX];
 	const char			*label;
 	int				 sfd, tfd = -1, dfd = -1;
 
@@ -3952,8 +3954,10 @@ add_tt_dir(struct add_in *in, const uint8_t *master, const char *what)
 		return (-1);
 	}
 	label = in->home + sizeof(SESSION_IMAGE_ROOT);
-	if (keys_tt_dir(master, in->share ? POINTS_SHARE : in->sess != NULL ?
-	    in->sess : in->world, in->ttdir) != 0) {
+	/* A root's points are its label's (libtt's TT_ROOT_SLOT). */
+	(void)snprintf(rn, sizeof(rn), "root:%s", label);
+	if (keys_tt_dir(master, in->share ? POINTS_SHARE : in->root ? rn :
+	    in->sess != NULL ? in->sess : in->world, in->ttdir) != 0) {
 		warnx("%s: the session's name makes no directory", what);
 		return (-1);
 	}
@@ -4367,6 +4371,16 @@ add_on(int espfd, void *arg)
 	/* A VM session's points are its disk's: it holds its home. */
 	if ((in->points || in->place) && in->sess != NULL &&
 	    in->home[0] == '\0' && strcmp(in->iso, "vm") == 0) {
+		(void)strlcpy(in->home, in->img, sizeof(in->home));
+		in->derived = 1;
+	}
+	/* A container's root: its image, under its own key, as a VM's disk. */
+	if (in->root) {
+		if (strcmp(in->iso, "vm") == 0) {
+			warnx("points: a VM session's root is its disk: "
+			    "points --session alone");
+			goto out;
+		}
 		(void)strlcpy(in->home, in->img, sizeof(in->home));
 		in->derived = 1;
 	}
@@ -6978,6 +6992,12 @@ cmd_add(int argc, char **argv)
 		argc--;
 		argv++;
 	}
+	/* points --root: the session's root's (design-points-later.md, D). */
+	if ((in.root = in.points && !in.share && argc > 2 &&
+	    strcmp(argv[1], "--root") == 0)) {
+		argc--;
+		argv++;
+	}
 	if ((in.rw = in.open && argc > 2 && strcmp(argv[1], "--rw") == 0)) {
 		argc--;
 		argv++;
@@ -7037,7 +7057,7 @@ cmd_add(int argc, char **argv)
 		    "[--passwords <file>]\n"
 		    "                    [--esp <dev>] [--session <name>] <user>\n"
 		    "       swmtool close <user>\n"
-		    "       swmtool points [--share] [--back <n>] "
+		    "       swmtool points [--share | --root] [--back <n>] "
 		    "[--passwords <file>] [--esp <dev>]\n"
 		    "                    [--session <name>] <user>\n"
 		    "       swmtool unlock [--passwords <file>] [--esp <dev>] "

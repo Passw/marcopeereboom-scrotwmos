@@ -89,6 +89,7 @@ struct home {
 	pid_t		 holder;
 	/* A VM's: its quiesce pair, its fake guest, the guest's hello. */
 	int		 vm, hello, qz[2];
+	int		 root;	/* a container's root, its label's points */
 	pid_t		 guest;
 };
 
@@ -98,16 +99,21 @@ static uint8_t		 key[KEYS_HOME_KEY_LEN];
 /*
  * v and w VM sessions' disks: mapped, their file systems never mounted
  * here; v's guest says hello and quiesces, w's would but never says it.
+ * r a container's root (doc/design-points-later.md, D): mounted
+ * read-only, its points in its label's directory, "root:r".
  */
-static struct home	 homes[5] = { { .session = "a", .holder = -1 },
+static struct home	 homes[6] = { { .session = "a", .holder = -1 },
 			    { .session = "b", .holder = -1 },
 			    { .session = TT_SHARE, .holder = -1 },
 			    { .session = "v", .holder = -1, .vm = 1, .hello = 1,
 			    .qz = { -1, -1 }, .guest = -1 },
 			    { .session = "w", .holder = -1, .vm = 1,
+			    .qz = { -1, -1 }, .guest = -1 },
+			    { .session = "r", .holder = -1, .root = 1,
 			    .qz = { -1, -1 }, .guest = -1 } };
-/* Each one's slot in libtt: the share's past the sessions'. */
-static const int	 slots[5] = { 0, 1, TT_SHARE_SLOT, 2, 3 };
+/* Each one's slot in libtt: the share's past the sessions', a root's past. */
+static const int	 slots[6] = { 0, 1, TT_SHARE_SLOT, 2, 3,
+			    TT_ROOT_SLOT(0) };
 #define NHOMES		(int)(sizeof(homes) / sizeof(homes[0]))
 
 static int
@@ -288,7 +294,11 @@ home_up(struct home *h)
 	(void)snprintf(h->ns, sizeof(h->ns), "%s/ns-%s", dir, h->session);
 	(void)snprintf(h->node, sizeof(h->node), "/dev/tttest-%s-%d",
 	    h->session, (int)getpid());
-	if (fh_dir(NULL, h->session, h->dir) != 0 || mkdir(h->mnt, 0700) != 0 ||
+	char	rn[16];
+
+	(void)snprintf(rn, sizeof(rn), "root:%s", h->session);
+	if (fh_dir(NULL, h->root ? rn : h->session, h->dir) != 0 ||
+	    mkdir(h->mnt, 0700) != 0 ||
 	    (fd = open(h->img, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC,
 	    0600)) < 0)
 		return (-1);
@@ -302,9 +312,12 @@ home_up(struct home *h)
 		return (-1);
 	if (h->vm)
 		return (0);	/* the VM's: its guest mounts it, not dom0 */
-	if (mount(h->node, h->mnt, "xfs", 0, NULL) != 0)
+	/* A root is mounted read-only in its session, as here. */
+	if (mount(h->node, h->mnt, "xfs", h->root ? MS_RDONLY : 0, NULL) != 0)
 		return (-1);
 	h->mounted = 1;
+	if (h->root)
+		return (0);	/* no session of its own here */
 	if (h == &homes[2])
 		return (0);	/* the share: no session of its own */
 	return ((h->holder = holder(h)) > 0 ? 0 : -1);
@@ -425,6 +438,7 @@ home_add(struct tt *t, struct home *h, int slot, gid_t share_gid)
 
 	memset(&d, 0, sizeof(d));
 	d.vm = h->vm;
+	d.root = h->root;
 	d.qz_fd = h->vm ? h->qz[0] : -1;
 	d.slot = slot;
 	d.session = h->session;
@@ -611,6 +625,12 @@ both_points(struct tt *t, const void *arg)
 	int				i;
 
 	for (i = 0; i < NHOMES; i++) {
+		/* A root has no status of its own (F11 shows a home's). */
+		if (homes[i].root) {
+			if (!point_there(&homes[i], *hour))
+				return (0);
+			continue;
+		}
 		/* The share's end: in a's view of it. */
 		tt_status(t, i != 2 ? homes[i].session : "a", i == 2, &s);
 		if (!point_there(&homes[i], *hour) || s.last == 0)
@@ -893,12 +913,13 @@ suite(int argc, char **argv)
 	store_on = 1;
 	if (home_up(a) != 0 || home_up(b) != 0 || home_up(sh) != 0 ||
 	    home_up(v) != 0 || home_up(vw) != 0 || guest_up(v) != 0 ||
-	    guest_up(vw) != 0) {
+	    guest_up(vw) != 0 || home_up(&homes[5]) != 0) {
 		tally_skip_note(RIG_ASSERTS, "no dm-crypt target");
 		goto clean;
 	}
 	fh_store = store;
 	host.home_key = host_key;
+	host.image_key = host_key;	/* every image the rig's one key */
 	host.session_ns = host_ns;
 	host.open_step = host_open_step;
 	if ((t = tt_new(&host, 1)) == NULL ||
@@ -906,7 +927,8 @@ suite(int argc, char **argv)
 	    home_add(t, b, 1, 0) != 0 ||
 	    home_add(t, sh, TT_SHARE_SLOT, 0) != 0 ||
 	    home_add(t, v, slots[3], 0) != 0 ||
-	    home_add(t, vw, slots[4], 0) != 0) {
+	    home_add(t, vw, slots[4], 0) != 0 ||
+	    home_add(t, &homes[5], slots[5], 0) != 0) {
 		tally_check(0, "rig: the homes in libtt");
 		goto clean;
 	}
@@ -941,7 +963,8 @@ suite(int argc, char **argv)
 	    "rig: a's own file, another user's directory");
 
 	tally_check(drive(t, both_points, &hour) == 0,
-	    "each home took its hour's point, the share and a VM's disk too");
+	    "each home took its hour's point, the share, a VM's disk and a "
+	    "container's root, the root's in its label's directory");
 	/* The VM's: taken mapped, unmounted; its mapping resumed after. */
 	tt_status(t, "v", 0, &s);
 	tally_check(s.vm == 1 && !v->mounted && dmcrypt_suspended(v->dc.name) ==
@@ -1211,6 +1234,7 @@ clean:
 		(void)unlink(sh->img);
 		(void)unlink(v->img);
 		(void)unlink(vw->img);
+		(void)unlink(homes[5].img);
 		(void)umount(store);
 	}
 	if (lfd >= 0) {
