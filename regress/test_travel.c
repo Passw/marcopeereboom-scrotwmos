@@ -1782,6 +1782,15 @@ main(int argc, char *argv[])
 	}
 	/* Two hours past now: the copy's points and floor are now's. */
 	t0 = (time(NULL) / 3600 + 2) * 3600;
+	/*
+	 * Boot 5's pull must cut the copy's writes.  A day's first copy
+	 * thins the day before's copies first (the keep set: the last day's
+	 * all, one a day before), and a pull in that cuts nothing the copy
+	 * wrote: "absent", the record clean again, and boot 6 no base to
+	 * read back.  So boot 5 is never a day's first hour.
+	 */
+	if ((t0 + 5 * 3600) % 86400 == 0)
+		t0 += 3600;
 	for (k = 0; k < BOOTS; k++) {
 		time_t	h = hour_of(k);
 
