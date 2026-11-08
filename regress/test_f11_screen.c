@@ -372,7 +372,8 @@ main(void)
 	world(false, 0, false, 0);
 	ok = ok && any_line("Points are off: o turns them on.");
 	f.ok = false;
-	ok = ok && any_line("Cannot read the points.") && keys_say("Esc close");
+	ok = ok && any_line("Cannot read the points: the monitor did not "
+	    "answer.") && keys_say("Esc close");
 	tally_check(ok, "empty: an empty list and a silent monitor each say "
 	    "what to do next");
 

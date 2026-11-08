@@ -298,6 +298,12 @@ test_record(void)
 	r = g; r.code = ALERT_GPU_LOST; r.object = ALERT_GPU_OBJ_INDEX | 1;
 	tally_check(fails_check(&r, "object"),
 	    "refused: a VM's GPU alert about a GPU, not a slot");
+	r = g; r.code = ALERT_NET_OOM; r.object = 320;
+	tally_check(mon_async_check(&r, why, sizeof(why)) == 0,
+	    "record: the net VM out of memory, about its limit in MiB");
+	r.object = 0;
+	tally_check(fails_check(&r, "object"),
+	    "refused: the net VM out of memory at a limit of 0");
 	r = g; r.count = 0;
 	tally_check(fails_check(&r, "count"), "refused: count 0");
 	r = g; r.count = 2;
@@ -684,7 +690,7 @@ test_read(void)
 int
 main(void)
 {
-	tally_plan(79);
+	tally_plan(81);
 	fprintf(stderr, "=== mon_async ===\n");
 	test_pair();
 	tally_check(pair_refused(0),

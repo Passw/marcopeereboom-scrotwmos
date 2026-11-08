@@ -6992,6 +6992,58 @@ test_launch_log_fd(void)
 	PASS();
 }
 
+/*
+ * The cgroup's out of memory kill, as the monitor reads it at a session's
+ * end (session_cgroup_oom, the alert's words): none counted for a
+ * session that lives in its bound, one for a session past it, which the
+ * kernel kills with SIGKILL; no cgroup, none.
+ */
+static void
+test_cgroup_oom(void)
+{
+	struct session_config	 cfg;
+	const char		*argv[4];
+	pid_t			 pid;
+	int			 status;
+
+	TEST(cgroup_oom);
+	if (!have_cap_sys_admin())
+		SKIP("no CAP_SYS_ADMIN");
+	if (!have_cgroup_v2())
+		SKIP("no cgroup v2");
+	(void)session_cleanup("cgoom");
+	ASSERT(session_cgroup_oom("cgoom") == 0, "no cgroup: no kill");
+
+	default_config(&cfg);
+	cfg.name = "cgoom";
+	cfg.rootfs = "/";
+	cfg.daemon_path = "/bin/sh";
+	argv[0] = "sh";
+	argv[1] = "-c";
+	argv[2] = "exit 0";
+	argv[3] = NULL;
+	cfg.argv = argv;
+	cfg.net = SESSION_NET_HOST;
+	cfg.cg_mem_max = 16 * 1024 * 1024ULL;
+	cfg.cg_swap_max = 1;		/* a page at most: no way round it */
+	pid = session_launch(&cfg);
+	ASSERT(pid > 0, "launch should succeed");
+	ASSERT(waitpid(pid, &status, 0) == pid, "reaped");
+	ASSERT(session_cgroup_oom("cgoom") == 0,
+	    "a session in its bound: no kill counted");
+	(void)session_cleanup("cgoom");
+
+	/* 64 MiB held in a shell variable, past its 16. */
+	argv[2] = "x=$(head -c 67108864 /dev/zero | tr '\\0' a); echo ${#x}";
+	pid = session_launch(&cfg);
+	ASSERT(pid > 0, "launch should succeed");
+	ASSERT(waitpid(pid, &status, 0) == pid, "reaped");
+	ASSERT(session_cgroup_oom("cgoom") == 16,
+	    "a session past its bound: the kill counted, at its 16 MiB");
+	ASSERT(session_cleanup("cgoom") == 0, "cleanup should succeed");
+	ASSERT(session_cgroup_oom("cgoom") == 0, "gone: no kill");
+	PASS();
+}
 static void
 test_cgroup_limits(void)
 {
@@ -10187,6 +10239,7 @@ main(int argc, char *argv[])
 	/* Cgroup integration — needs root + cgroup v2. */
 	printf("\n--- cgroup integration (may skip) ---\n");
 	test_cgroup_limits();
+	test_cgroup_oom();
 	test_launch_log_fd();
 	test_relay_signal_death();
 	test_pdeathsig_cascade();

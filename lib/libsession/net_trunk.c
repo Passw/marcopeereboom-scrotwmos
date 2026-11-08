@@ -387,7 +387,8 @@ net_trunk_reaped(struct net_trunk *t, pid_t pid, int status, uint64_t now)
 
 	if (pid == -1 || pid != t->pid)
 		return (0);
-	code = alert_for_trunk_end(t->killed && t->kill_ours, status);
+	code = alert_for_trunk_end(t->killed && t->kill_ours, status,
+	    session_cgroup_oom(NET_TRUNK_NAME));
 	if (t->ctl != -1)
 		(void)close(t->ctl);
 	/* Lived: it came up (READY) and stayed -- not killed at its due. */

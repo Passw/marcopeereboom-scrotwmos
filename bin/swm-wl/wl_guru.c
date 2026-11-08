@@ -45,7 +45,7 @@
 
 #define GURU_BLINK_MS	500
 #define GURU_BORDER	6
-#define GURU_LINES	5
+#define GURU_LINES	4
 #define GURU_LINE_H	16	/* a line's height when no font is up */
 #define GURU_EAT_MAX	8	/* buttons held down on the band at once */
 #define GURU_DONE_MAX	8	/* continued alerts F4 remembers */
@@ -156,9 +156,9 @@ guru_line(char *buf, size_t len, int idx, const struct guru_alert *a,
 			    id);
 		break;
 	case 2:
-		/* A GPU's alert names the GPU, as F9 lists it. */
+		/* A GPU's alert names the GPU; the net VM's OOM its limit. */
 		obj[0] = '\0';
-		if (alert_obj_is_gpu(a->code))
+		if (alert_obj_is_gpu(a->code) || a->code == ALERT_NET_OOM)
 			alert_object(obj, sizeof(obj), a->code, a->object);
 		(void)snprintf(raw, sizeof(raw), "%s%s%s%s%s%s%s%s", w->what,
 		    a->name[0] != '\0' ? "  " : "",
@@ -167,11 +167,8 @@ guru_line(char *buf, size_t len, int idx, const struct guru_alert *a,
 		    obj[0] != '\0' ? "  " : "", obj,
 		    a->count > 1 ? "  (more than once)" : "");
 		break;
-	case 3:
-		(void)snprintf(raw, sizeof(raw), "%s", w->todo);
-		break;
 	default:
-		(void)snprintf(raw, sizeof(raw), "%s", w->log);
+		(void)snprintf(raw, sizeof(raw), "%s", w->todo);
 		break;
 	}
 	(void)safe_text(esc, sizeof(esc), raw);

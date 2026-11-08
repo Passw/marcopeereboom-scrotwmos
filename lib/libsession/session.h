@@ -1238,6 +1238,20 @@ int	session_cleanup(const char *name);
 int	session_gfx_cleanup(const char *name);
 /* The cgroup root a session of kind is under: the sessions', or vmm-gfx's. */
 const char	*session_cgroup_root(int kind);
+/*
+ * Whether the session name's cgroup, under SESSION_CGROUP_ROOT, counts an
+ * out of memory kill (memory.events oom_kill): its memory.max in MiB, at
+ * least 1; else 0, no cgroup too.
+ */
+uint32_t	session_cgroup_oom(const char *name);
+/*
+ * cfg's memory.max, bytes: its cg_mem_max, and for a monitor's VM (the
+ * net VM, the screen VM, the gfx VM, the backup) the kernel and initrd
+ * its VMM reads to boot it, whose page cache the cgroup is charged for,
+ * from the descriptors it is given.  A limit summed from what it holds,
+ * not a guess.
+ */
+uint64_t	session_mem_max(const struct session_config *cfg);
 /* The root cfg's cgroup is under: the gfx VM role's, or its kind's. */
 const char	*session_cfg_cgroup_root(const struct session_config *cfg);
 /* The same for one of the gfx VM's, under SESSION_CGROUP_GFXVM_ROOT. */

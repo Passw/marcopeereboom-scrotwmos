@@ -387,6 +387,49 @@ monitor_nics_ok(void)
 }
 
 /*
+ * Why no NIC is given (HELPER_NET_UPLINK_*), of the box's NIC that came
+ * furthest towards it, and its address in *at ("" with no NIC in the
+ * box): the one reason F5 and the alert say.  Its steps are
+ * mon_scrub_cycles's, in its order; past them, a ROM to approve, or
+ * held for its hand-off.
+ */
+static uint32_t
+monitor_uplink_why(const char **at)
+{
+	const struct dev_one	*o;
+	const struct gpu_row	*r;
+	uint32_t		 why, best = HELPER_NET_UPLINK_GROUP;
+	size_t			 g;
+
+	*at = "";
+	for (g = 0; g < devs.ng; g++) {
+		o = &devs.g[g];
+		if (!gpu_is_net(&devs.fn[o->fi]))
+			continue;
+		r = o->row[gpu_path_slot(GPU_VFIO)];
+		if (!dev_box_usable(&devs, g) || !devs.fn[o->fi].held)
+			why = HELPER_NET_UPLINK_GROUP;
+		else if (r == NULL)
+			why = HELPER_NET_UPLINK_UNLISTED;
+		else if (r->state != GPU_ALLOWED)
+			why = HELPER_NET_UPLINK_REFUSED;
+		else if (o->first != 0 || o->fails != 0 || o->boot_fails != 0)
+			why = HELPER_NET_UPLINK_GATE;
+		else if (o->hand_why == GPU_HELD_NO_RECORD ||
+		    o->hand_why == GPU_HELD_ROM_CHANGED ||
+		    o->hand_why == GPU_HELD_RECORD_BAD)
+			why = HELPER_NET_UPLINK_ROM;
+		else
+			why = HELPER_NET_UPLINK_NOT;
+		if ((*at)[0] == '\0' || why > best) {
+			best = why;
+			*at = devs.fn[o->fi].addr;
+		}
+	}
+	return (best);
+}
+
+/*
  * swmdata's directory as PID 1 has it mounted (-1 none): the clock's
  * floor, the dom0's log, the GPUs' records.  And dom0's clock (3d,
  * net_time.h): the rules' state.
@@ -1925,6 +1968,7 @@ static int
 handle_net_status(int ctl_fd)
 {
 	struct helper_net_status	 out;
+	const char			*at;
 	uint64_t			 now;
 	int				 i, live = 0;
 
@@ -1932,22 +1976,18 @@ handle_net_status(int ctl_fd)
 	now = (uint64_t)monitor_now_ms();
 	/*
 	 * The uplink: none without net_uplink = auto; else the trunk's first
-	 * NIC, or none given, with the box's first NIC's address, if any.
+	 * NIC, or none given and why, with that NIC's address, if any.
 	 */
-	out.uplink = privsep_uplink ? HELPER_NET_UPLINK_NOT :
-	    HELPER_NET_UPLINK_NONE;
+	out.uplink = HELPER_NET_UPLINK_NONE;
 	if (monitor_trunk_nic[0] >= 0) {
 		out.uplink = HELPER_NET_UPLINK_HELD;
 		(void)strlcpy(out.uplink_name,
 		    devs.fn[devs.g[monitor_trunk_nic[0]].fi].addr,
 		    sizeof(out.uplink_name));
-	} else
-		for (i = 0; privsep_uplink && i < (int)devs.ng &&
-		    out.uplink_name[0] == '\0'; i++)
-			if (gpu_is_net(&devs.fn[devs.g[i].fi]))
-				(void)strlcpy(out.uplink_name,
-				    devs.fn[devs.g[i].fi].addr,
-				    sizeof(out.uplink_name));
+	} else if (privsep_uplink) {
+		out.uplink = monitor_uplink_why(&at);
+		(void)strlcpy(out.uplink_name, at, sizeof(out.uplink_name));
+	}
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 		if (!msessions[i].active)
 			continue;
@@ -1969,7 +2009,9 @@ handle_net_status(int ctl_fd)
 		    (now - monitor_trunk.start_ms) / 1000 : 0;
 	} else if (!monitor_trunk_can_run())
 		out.trunk = monitor_trunk_vmm[0] == '\0' ?
-		    HELPER_NET_TRUNK_NO_VMM : HELPER_NET_TRUNK_OFF;
+		    HELPER_NET_TRUNK_NO_VMM : privsep_dns_bad ?
+		    HELPER_NET_TRUNK_DNS : privsep_ntp.bad ?
+		    HELPER_NET_TRUNK_NTP : HELPER_NET_TRUNK_OFF;
 	else
 		out.trunk = net_trunk_due_ms(&monitor_trunk, live, now) ==
 		    NET_TRUNK_NOT_DUE ? HELPER_NET_TRUNK_IDLE :
@@ -2804,6 +2846,7 @@ device_gpu_gate(const char *sysroot)
 static void
 monitor_gpu_gate(void)
 {
+	const char	*at;
 	uint32_t	code;
 	size_t		i;
 	int		f;
@@ -2824,11 +2867,31 @@ monitor_gpu_gate(void)
 			mon_async_raise(&monitor_alerts, code,
 			    alert_gpu_obj(devs.fn[devs.g[i].fi].addr, i),
 			    NULL, (uint64_t)monitor_now_ms());
-	/* No NIC for the net VM: no network, said once (#open-devroute). */
+	/*
+	 * No NIC for the net VM: no network, said once with why, as F5 says
+	 * it (#open-devroute).  One that cycles is past these: its ROM's
+	 * approval raises the GPU's own alert.
+	 */
 	if (privsep_uplink && (devs.box == GPU_BOX_READ ||
 	    devs.box == GPU_BOX_NO_DISPLAY) && !monitor_nics_ok()) {
-		warnx("trunk: no NIC can go to the net VM: no network");
-		mon_async_raise(&monitor_alerts, ALERT_NET_NO_NIC,
+		switch (monitor_uplink_why(&at)) {
+		case HELPER_NET_UPLINK_UNLISTED:
+			code = ALERT_NET_NIC_UNLISTED;
+			break;
+		case HELPER_NET_UPLINK_REFUSED:
+			code = ALERT_NET_NIC_REFUSED;
+			break;
+		case HELPER_NET_UPLINK_GATE:
+			code = ALERT_NET_NIC_GATE;
+			break;
+		default:
+			code = at[0] == '\0' ? ALERT_NET_NO_NIC :
+			    ALERT_NET_NIC_GROUP;
+			break;
+		}
+		warnx("trunk: no NIC can go to the net VM: no network%s%s",
+		    at[0] != '\0' ? "; the furthest " : "", at);
+		mon_async_raise(&monitor_alerts, code,
 		    ALERT_OBJ_NONE, MON_ASYNC_NAME_NONE,
 		    (uint64_t)monitor_now_ms());
 	}
@@ -3250,7 +3313,7 @@ monitor_firmware(const char *sysroot, const char *procroot,
 		    sys_line(sub, "fw_ver", a, sizeof(a)) == 0) {
 			p = (e = strchr(a, ':')) != NULL ? e + 1 : a;
 			monitor_fw_add(out, "intel me", monitor_fw_trim(p),
-			    "on, reads all memory: see F9");
+			    "on: reads all memory, past the IOMMU");
 		}
 		monitor_fw_free(v, nv);
 	}
@@ -3270,7 +3333,7 @@ monitor_firmware(const char *sysroot, const char *procroot,
 			    sizeof(a)) == 0)
 				monitor_fw_add(out, "amd psp",
 				    monitor_fw_trim(a),
-				    "on, reads all memory: see F9");
+				    "on: reads all memory, past the IOMMU");
 			if (sys_line(sub, "tee_version", a,
 			    sizeof(a)) == 0)
 				monitor_fw_add(out, "amd psp tee",
@@ -3786,7 +3849,8 @@ monitor_session_ended(struct monitor_session *ms, int status)
 	} else if (WIFSIGNALED(status))
 		warnx("session %s: killed by signal %d", ms->name,
 		    WTERMSIG(status));
-	code = alert_for_end(ms->kind == SESSION_KIND_VM, status);
+	code = alert_for_end(ms->kind == SESSION_KIND_VM, status,
+	    session_cgroup_oom(ms->name));
 	if (code != 0)
 		mon_async_raise(&monitor_alerts, code, monitor_slot_tag(ms),
 		    ms->name, (uint64_t)monitor_now_ms());
@@ -3819,8 +3883,10 @@ monitor_trunk_gone(int status, uint32_t code, int raise)
 		warnx("trunk: killed by signal %d", WTERMSIG(status));
 	else
 		warnx("trunk: exited %d", WEXITSTATUS(status));
+	/* Out of memory: its object the bound it hit, in MiB. */
 	if (raise && (!monitor_trunk.rs.cap_said || alert_rank(code) >= 2))
-		mon_async_raise(&monitor_alerts, code, ALERT_OBJ_NONE,
+		mon_async_raise(&monitor_alerts, code, code == ALERT_NET_OOM ?
+		    session_cgroup_oom(NET_TRUNK_NAME) : ALERT_OBJ_NONE,
 		    MON_ASYNC_NAME_NONE, (uint64_t)monitor_now_ms());
 	monitor_out_close(&monitor_trunk_out);
 	monitor_trunk_nics_end(status);

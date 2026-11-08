@@ -16,7 +16,7 @@
 
 /*
  * test_alert -- the dom0's alert codes (alert.c).  The table: in code
- * order, each code once, none 0, three lines each of at most 64 columns, a
+ * order, each code once, none 0, two lines each of at most 64 columns, a
  * dead end only for swmdata.  The id's layout, and the alert each end
  * of a session raises, a hostile one only for a VM.  The docs:
  * doc/installing.md's alert table is the C table, row for row.
@@ -54,7 +54,12 @@ table_legs(void)
 	const struct alert_words	*t;
 	size_t				 n, i;
 	int				 order = 1, lines = 1, dead = 1;
-	int				 fields = 1, named = 1;
+	static const char *const	 away[] = {
+		"says why", "say why", "see F", "the log", "read the log",
+		"F3", "F4", "F9 says", "F9 shows", "F9 lists", "lines say"
+	};
+	size_t				 k;
+	int				 fields = 1, named = 1, here = 1;
 
 	t = alert_table(&n);
 	tally_check(n > 0, "the table has codes");
@@ -62,11 +67,9 @@ table_legs(void)
 		if (t[i].code == 0 || (i > 0 && t[i - 1].code >= t[i].code))
 			order = 0;
 		if (t[i].what == NULL || t[i].todo == NULL ||
-		    t[i].log == NULL || t[i].what[0] == '\0' ||
-		    t[i].todo[0] == '\0' || t[i].log[0] == '\0' ||
+		    t[i].what[0] == '\0' || t[i].todo[0] == '\0' ||
 		    strlen(t[i].what) > BAND_COLS ||
-		    strlen(t[i].todo) > BAND_COLS ||
-		    strlen(t[i].log) > BAND_COLS)
+		    strlen(t[i].todo) > BAND_COLS)
 			lines = 0;
 		/* The one dead end: swmdata, the monitor's own. */
 		if (alert_dead(t[i].code) != (((t[i].code >> 16) & 0xff) ==
@@ -82,7 +85,16 @@ table_legs(void)
 			order = 0;
 		if (strcmp(alert_sub_name(t[i].code), "?") == 0)
 			named = 0;
+		/*
+		 * What happened and what to do, there: neither line sends
+		 * the reader to another panel or the log for the why.
+		 */
+		for (k = 0; k < sizeof(away) / sizeof(away[0]); k++)
+			if (strstr(t[i].what, away[k]) != NULL ||
+			    strstr(t[i].todo, away[k]) != NULL)
+				here = 0;
 	}
+	tally_check(here, "no line sends the reader elsewhere for the why");
 	tally_check(named, "each code's subsystem has a word (F4 says it)");
 	tally_check(strcmp(alert_sub_name(ALERT_CODE(0, ALERT_S_GPU, 2, 2)),
 	    "gpu") == 0 && strcmp(alert_sub_name(ALERT_CODE(0, 0xf, 1, 1)),
@@ -91,7 +103,7 @@ table_legs(void)
 	    "in code order, each code once, none 0, each found by "
 	    "its code");
 	tally_check(lines,
-	    "three lines each, none empty, none over 64 columns");
+	    "two lines each, none empty, none over 64 columns");
 	tally_check(dead, "a dead end is swmdata's, and only swmdata's");
 	tally_check(alert_rank(ALERT_SWMDATA_TWO) == 3 &&
 	    alert_rank(ALERT_END_HOSTILE) == 2 &&
@@ -135,13 +147,16 @@ defined_legs(void)
 		ALERT_DISK_LINE,
 		ALERT_END_HOSTILE, ALERT_END_CRASH, ALERT_END_REBOOT,
 		ALERT_END_FILTER, ALERT_END_FAILED, ALERT_END_KILLED,
+		ALERT_END_OOM,
 		ALERT_START_FAILED, ALERT_BUF_REFUSED, ALERT_BUF_NOMEM,
 		ALERT_SPAWN_NOSESSION, ALERT_SPAWN_NODAEMON, ALERT_SPAWN_DOM0,
 		ALERT_LOST,
 		ALERT_NET_HOSTILE, ALERT_NET_CRASH, ALERT_NET_REBOOT,
 		ALERT_NET_FILTER, ALERT_NET_FAILED, ALERT_NET_KILLED,
-		ALERT_NET_STOPPED, ALERT_NET_KILL, ALERT_NET_BACKOFF,
-		ALERT_NET_NO_NIC,
+		ALERT_NET_STOPPED, ALERT_NET_OOM, ALERT_NET_KILL,
+		ALERT_NET_BACKOFF,
+		ALERT_NET_NO_NIC, ALERT_NET_NIC_GROUP, ALERT_NET_NIC_UNLISTED,
+		ALERT_NET_NIC_REFUSED, ALERT_NET_NIC_GATE,
 		ALERT_SLEEP_REFUSED, ALERT_BATTERY_LOW, ALERT_BATTERY_OFF,
 		ALERT_DOM0_CRASH, ALERT_CURSOR_PLANE,
 		ALERT_GPU_HELD, ALERT_GPU_TRANSLATE, ALERT_GPU_IRQ,
@@ -220,7 +235,7 @@ id_legs(void)
 	tally_check(strcmp(id, "gpu 0000:01:00.0") == 0,
 	    "its words: the address");
 	alert_object(id, sizeof(id), ALERT_GPU_RESET, ALERT_GPU_OBJ_INDEX | 5);
-	tally_check(strcmp(id, "gpu 5, see F9") == 0, "its words: F9's line");
+	tally_check(strcmp(id, "gpu 5") == 0, "its words: the GPU's number");
 	alert_object(id, sizeof(id), ALERT_GPU_WEDGED,
 	    0x00000100U);
 	tally_check(strcmp(id, "gpu 0000:01:00.0") == 0,
@@ -239,39 +254,66 @@ id_legs(void)
 	    "another's object: hex");
 	alert_object(id, sizeof(id), ALERT_END_CRASH, ALERT_OBJ_NONE);
 	tally_check(strcmp(id, "no object") == 0, "none: no object");
+	alert_object(id, sizeof(id), ALERT_NET_OOM, 320);
+	tally_check(strcmp(id, "its limit 320 MiB") == 0,
+	    "the net VM out of memory: its limit");
+}
+
+/* An end with no out of memory kill counted, as most are. */
+static uint32_t
+end_of(int vm, int status)
+{
+	return (alert_for_end(vm, status, 0));
+}
+
+static uint32_t
+trunk_end_of(int killed, int status)
+{
+	return (alert_for_trunk_end(killed, status, 0));
 }
 
 static void
 end_legs(void)
 {
-	tally_check(alert_for_end(1, EXITED(0)) == 0 &&
-	    alert_for_end(0, EXITED(0)) == 0, "a clean end raises nothing");
-	tally_check(alert_for_end(1,
+	tally_check(end_of(1, EXITED(0)) == 0 &&
+	    end_of(0, EXITED(0)) == 0, "a clean end raises nothing");
+	tally_check(end_of(1,
 	    EXITED(VMM_EXIT_HOSTILE)) == ALERT_END_HOSTILE &&
-	    alert_for_end(1, EXITED(VMM_EXIT_CRASH)) == ALERT_END_CRASH &&
-	    alert_for_end(1, EXITED(VMM_EXIT_REBOOT)) == ALERT_END_REBOOT,
+	    end_of(1, EXITED(VMM_EXIT_CRASH)) == ALERT_END_CRASH &&
+	    end_of(1, EXITED(VMM_EXIT_REBOOT)) == ALERT_END_REBOOT,
 	    "a VM's hostile, crash and reboot are named");
-	tally_check(alert_for_end(1,
+	tally_check(end_of(1,
 	    EXITED(VMM_EXIT_FAILURE)) == ALERT_END_FAILED &&
-	    alert_for_end(0, EXITED(3)) == ALERT_END_FAILED,
+	    end_of(0, EXITED(3)) == ALERT_END_FAILED,
 	    "any other error, and a container's 3, is an error");
-	tally_check(alert_for_end(0,
+	tally_check(end_of(0,
 	    EXITED(VMM_EXIT_HOSTILE)) == ALERT_END_FAILED,
 	    "a container that exits as a hostile VM would is an error: only "
 	    "a VMM names a hostile end");
-	tally_check(alert_for_end(0, SIGNALED(SIGKILL)) == ALERT_END_KILLED &&
-	    alert_for_end(1, SIGNALED(SIGSEGV)) == ALERT_END_KILLED,
+	tally_check(end_of(0, SIGNALED(SIGKILL)) == ALERT_END_KILLED &&
+	    end_of(1, SIGNALED(SIGSEGV)) == ALERT_END_KILLED,
 	    "a signal is a kill");
-	tally_check(alert_for_end(1, SIGNALED(SIGSYS)) == ALERT_END_FILTER &&
-	    alert_for_end(1, CORED(SIGSYS)) == ALERT_END_FILTER,
+	tally_check(alert_for_end(0, SIGNALED(SIGKILL), 1) == ALERT_END_OOM &&
+	    alert_for_end(1, SIGNALED(SIGKILL), 1) == ALERT_END_OOM &&
+	    alert_for_end(1, SIGNALED(SIGSEGV), 1) == ALERT_END_KILLED &&
+	    alert_for_end(1, SIGNALED(SIGSYS), 1) == ALERT_END_FILTER &&
+	    alert_for_end(1, EXITED(VMM_EXIT_CRASH), 1) == ALERT_END_CRASH,
+	    "a SIGKILL its cgroup counts is out of memory; any other end is "
+	    "its own");
+	tally_check(alert_for_trunk_end(0, SIGNALED(SIGKILL), 1) ==
+	    ALERT_NET_OOM && alert_for_trunk_end(1, SIGNALED(SIGKILL), 1) ==
+	    ALERT_NET_KILL,
+	    "the net VM out of memory is named, unless the monitor killed it");
+	tally_check(end_of(1, SIGNALED(SIGSYS)) == ALERT_END_FILTER &&
+	    end_of(1, CORED(SIGSYS)) == ALERT_END_FILTER,
 	    "a VM's VMM killed by its filter (SIGSYS, core or not) is named");
-	tally_check(alert_for_end(0, SIGNALED(SIGSYS)) == ALERT_END_KILLED,
+	tally_check(end_of(0, SIGNALED(SIGSYS)) == ALERT_END_KILLED,
 	    "a container's SIGSYS is a kill: only a VMM's filter is named");
-	tally_check(alert_for_end(0, STOPPED(SIGSTOP)) == 0 &&
-	    alert_for_end(1, STOPPED(SIGSTOP)) == 0,
+	tally_check(end_of(0, STOPPED(SIGSTOP)) == 0 &&
+	    end_of(1, STOPPED(SIGSTOP)) == 0,
 	    "a stopped child is no end");
-	tally_check(alert_for_end(0, CONTINUED) == 0 &&
-	    alert_for_end(1, CONTINUED) == 0,
+	tally_check(end_of(0, CONTINUED) == 0 &&
+	    end_of(1, CONTINUED) == 0,
 	    "a continued child is no end");
 }
 
@@ -279,28 +321,28 @@ end_legs(void)
 static void
 trunk_end_legs(void)
 {
-	tally_check(alert_for_trunk_end(1, SIGNALED(SIGKILL)) == ALERT_NET_KILL,
+	tally_check(trunk_end_of(1, SIGNALED(SIGKILL)) == ALERT_NET_KILL,
 	    "net: the monitor's kill, which ended it, is its own");
-	tally_check(alert_for_trunk_end(1, EXITED(VMM_EXIT_CRASH)) ==
+	tally_check(trunk_end_of(1, EXITED(VMM_EXIT_CRASH)) ==
 	    ALERT_NET_CRASH &&
-	    alert_for_trunk_end(1, SIGNALED(SIGSYS)) == ALERT_NET_FILTER,
+	    trunk_end_of(1, SIGNALED(SIGSYS)) == ALERT_NET_FILTER,
 	    "net: a kill of a VMM already dead of its own: that end, first");
-	tally_check(alert_for_trunk_end(0,
+	tally_check(trunk_end_of(0,
 	    SIGNALED(SIGKILL)) == ALERT_NET_KILLED,
 	    "net: a SIGKILL not the monitor's (the OOM killer) is a kill");
-	tally_check(alert_for_trunk_end(0, EXITED(0)) == ALERT_NET_STOPPED,
+	tally_check(trunk_end_of(0, EXITED(0)) == ALERT_NET_STOPPED,
 	    "net: an exit 0 is no clean end: the net VM stopped");
-	tally_check(alert_for_trunk_end(0, EXITED(VMM_EXIT_HOSTILE)) ==
+	tally_check(trunk_end_of(0, EXITED(VMM_EXIT_HOSTILE)) ==
 	    ALERT_NET_HOSTILE &&
-	    alert_for_trunk_end(0, EXITED(VMM_EXIT_CRASH)) == ALERT_NET_CRASH &&
-	    alert_for_trunk_end(0, EXITED(VMM_EXIT_REBOOT)) ==
+	    trunk_end_of(0, EXITED(VMM_EXIT_CRASH)) == ALERT_NET_CRASH &&
+	    trunk_end_of(0, EXITED(VMM_EXIT_REBOOT)) ==
 	    ALERT_NET_REBOOT &&
-	    alert_for_trunk_end(0, EXITED(VMM_EXIT_FAILURE)) ==
+	    trunk_end_of(0, EXITED(VMM_EXIT_FAILURE)) ==
 	    ALERT_NET_FAILED,
 	    "net: its hostile, crash, reboot and error, as a VM's are named");
-	tally_check(alert_for_trunk_end(0,
+	tally_check(trunk_end_of(0,
 	    SIGNALED(SIGSYS)) == ALERT_NET_FILTER &&
-	    alert_for_trunk_end(0, SIGNALED(SIGSEGV)) == ALERT_NET_KILLED,
+	    trunk_end_of(0, SIGNALED(SIGSEGV)) == ALERT_NET_KILLED,
 	    "net: its filter's SIGSYS named, another signal a kill");
 }
 
@@ -339,7 +381,7 @@ doc_legs(const char *path)
 	const struct alert_words	*t;
 	FILE				*f;
 	char				 line[1024], want[16];
-	char				*p, *c, *w, *d, *l;
+	char				*p, *c, *w, *d;
 	size_t				 n, i = 0;
 	int				 same = 1;
 
@@ -356,9 +398,7 @@ doc_legs(const char *path)
 		c = field(&p);
 		w = field(&p);
 		d = field(&p);
-		l = field(&p);
-		if (i >= n || c == NULL || w == NULL || d == NULL ||
-		    l == NULL) {
+		if (i >= n || c == NULL || w == NULL || d == NULL) {
 			printf("    row %zu: %s\n", i, i >= n ? "extra" :
 			    "malformed");
 			same = 0;
@@ -369,7 +409,6 @@ doc_legs(const char *path)
 		same &= field_same(i, "code", c, want);
 		same &= field_same(i, "what", w, t[i].what);
 		same &= field_same(i, "todo", d, t[i].todo);
-		same &= field_same(i, "log", l, t[i].log);
 		i++;
 	}
 	(void)fclose(f);
@@ -382,7 +421,7 @@ doc_legs(const char *path)
 int
 main(int argc, char *argv[])
 {
-	tally_plan(42);
+	tally_plan(46);
 	printf("dom0 alerts: the code table, the id, a session's end, "
 	    "the docs:\n");
 	table_legs();

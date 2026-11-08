@@ -362,7 +362,7 @@ f11_last(uint32_t last)
 	case POINTS_THINNED + 1:
 		return ("old points thinned out");
 	case POINTS_FAILED + 1:
-		return ("the last point failed: F3 shows why");
+		return ("the last point failed; the next hour takes one again");
 	default:
 		return (NULL);
 	}
@@ -782,8 +782,8 @@ f11_line(const struct f11 *f, time_t now, int idx, char *raw, size_t len)
 	}
 	if (!f->ok) {
 		if (idx == 3)
-			(void)snprintf(raw, len, "  Cannot read the points.  Esc "
-			    "closes; F3 shows the log.");
+			(void)snprintf(raw, len, "  Cannot read the points: the "
+			    "monitor did not answer.  Esc closes.");
 		return;
 	}
 	if (!s->home) {

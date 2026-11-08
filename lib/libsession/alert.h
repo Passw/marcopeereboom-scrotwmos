@@ -23,8 +23,8 @@
  * end, 0 recoverable; S the subsystem, 1-F; CC the class, 01-FF; EEEE
  * the error, 0001-FFFF.  None of S, CC and EEEE is 0, so no code is 0.
  * An alert's id is its code and the object it is about,
- * #DSCCEEEE.OOOOOOOO.  One table gives each code three lines: what
- * happened, what to do, where the log is.  doc/installing.md carries the
+ * #DSCCEEEE.OOOOOOOO.  One table gives each code two lines: what
+ * happened and what to do, there.  doc/installing.md carries the
  * same table; test_alert holds the two together.  The monitor raises
  * a dead end on the sync channel and the rest on the async pair -- the
  * net VM's end among them -- the compositor its refused spawns; the
@@ -67,6 +67,8 @@
 #define ALERT_END_FILTER	ALERT_CODE(0, ALERT_S_SESSION, 1, 5)
 #define ALERT_END_FAILED	ALERT_CODE(0, ALERT_S_SESSION, 2, 1)
 #define ALERT_END_KILLED	ALERT_CODE(0, ALERT_S_SESSION, 2, 2)
+/* Killed by its cgroup, out of memory at its memory.max (memory.events). */
+#define ALERT_END_OOM		ALERT_CODE(0, ALERT_S_SESSION, 2, 3)
 /* A session that did not start at boot: the compositor's, no object. */
 #define ALERT_START_FAILED	ALERT_CODE(0, ALERT_S_SESSION, 3, 1)
 /*
@@ -106,14 +108,22 @@
 #define ALERT_NET_FAILED	ALERT_CODE(0, ALERT_S_NET, 2, 1)
 #define ALERT_NET_KILLED	ALERT_CODE(0, ALERT_S_NET, 2, 2)
 #define ALERT_NET_STOPPED	ALERT_CODE(0, ALERT_S_NET, 2, 3)
+#define ALERT_NET_OOM		ALERT_CODE(0, ALERT_S_NET, 2, 4)
 #define ALERT_NET_KILL		ALERT_CODE(0, ALERT_S_NET, 3, 1)
 #define ALERT_NET_BACKOFF	ALERT_CODE(0, ALERT_S_NET, 4, 1)
 /*
- * No PCI NIC goes to the net VM at power-on: none in the box, or none
- * whose group and gate let it (open-questions.html #open-devroute).
- * Name ".", object ALERT_OBJ_NONE.
+ * No PCI NIC goes to the net VM at power-on (open-questions.html
+ * #open-devroute), and why, of the NIC that came furthest
+ * (HELPER_NET_UPLINK_*, monitor_uplink_why): none in the box, it shares
+ * its IOMMU group, this release has no row for it, its row gives it to
+ * no VM, or it failed the gate.  A ROM to approve raises the GPU's own
+ * alert.  Name ".", object ALERT_OBJ_NONE.
  */
 #define ALERT_NET_NO_NIC	ALERT_CODE(0, ALERT_S_NET, 5, 1)
+#define ALERT_NET_NIC_GROUP	ALERT_CODE(0, ALERT_S_NET, 5, 2)
+#define ALERT_NET_NIC_UNLISTED	ALERT_CODE(0, ALERT_S_NET, 5, 3)
+#define ALERT_NET_NIC_REFUSED	ALERT_CODE(0, ALERT_S_NET, 5, 4)
+#define ALERT_NET_NIC_GATE	ALERT_CODE(0, ALERT_S_NET, 5, 5)
 
 /* Sleep: the monitor refused it, or was not asked. */
 #define ALERT_SLEEP_REFUSED	ALERT_CODE(0, ALERT_S_POWER, 1, 1)
@@ -238,7 +248,6 @@ struct alert_words {
 	uint32_t	 code;
 	const char	*what;		/* what happened */
 	const char	*todo;		/* what to do */
-	const char	*log;		/* where the log is */
 };
 
 /* An alert about no object: never 0, never a session's slot + 1. */
@@ -283,8 +292,8 @@ uint32_t			 alert_gpu_obj(const char *addr, size_t index);
 int				 alert_gpu_obj_ok(uint32_t object);
 /*
  * An alert's object in words into buf: "no object", "object 0000000N",
- * and for a GPU's (alert_obj_is_gpu) "gpu dddd:bb:dd.f" or "gpu N, see
- * F9".
+ * for a GPU's (alert_obj_is_gpu) "gpu dddd:bb:dd.f" or "gpu N", and
+ * for the net VM's out of memory end "its limit N MiB".
  */
 void				 alert_object(char *buf, size_t len,
 				    uint32_t code, uint32_t object);
@@ -297,9 +306,11 @@ void				 alert_id(char id[ALERT_ID_LEN], uint32_t code,
  * names the guest's end in its exit code; only a VM's end can be
  * hostile, since a container sets its own status.  A signal is a kill
  * (ALERT_END_KILLED), but a VM's SIGSYS, its VMM's own filter's
- * (ALERT_END_FILTER).  status as waitpid(2) gives it.
+ * (ALERT_END_FILTER), and a SIGKILL with oom set, its cgroup's out of
+ * memory kill (ALERT_END_OOM).  status as waitpid(2) gives it; oom
+ * whether the cgroup's memory.events counts one (session_cgroup_oom).
  */
-uint32_t			 alert_for_end(int vm, int status);
+uint32_t			 alert_for_end(int vm, int status, int oom);
 /*
  * The alert for the net VM's end: ALERT_NET_KILL when the monitor
  * killed it (killed) and that kill ended it (SIGKILL), else its own end
@@ -307,6 +318,7 @@ uint32_t			 alert_for_end(int vm, int status);
  * exit 0, which ends no session but stops the net VM,
  * ALERT_NET_STOPPED.  Never 0.
  */
-uint32_t			 alert_for_trunk_end(int killed, int status);
+uint32_t			 alert_for_trunk_end(int killed, int status,
+				    int oom);
 
 #endif

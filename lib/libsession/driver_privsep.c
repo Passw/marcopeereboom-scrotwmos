@@ -480,9 +480,9 @@ privsep_net_status(struct helper_net_status *s)
 		return (-1);
 	}
 	if (s->uplink < HELPER_NET_UPLINK_NONE ||
-	    s->uplink > HELPER_NET_UPLINK_NOT ||
+	    s->uplink > HELPER_NET_UPLINK_MAX ||
 	    s->trunk < HELPER_NET_TRUNK_OFF ||
-	    s->trunk > HELPER_NET_TRUNK_STOP ||
+	    s->trunk > HELPER_NET_TRUNK_MAX ||
 	    s->dom0 < HELPER_NET_DOM0_HOST ||
 	    s->dom0 > HELPER_NET_DOM0_BOUND) {
 		warnx("driver-privsep: bad net-status response");

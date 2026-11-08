@@ -277,9 +277,20 @@ _Static_assert(sizeof(struct helper_log_tail) ==
  */
 #define HELPER_NET_UPLINK_NONE	1	/* no net_uplink = auto: no network */
 #define HELPER_NET_UPLINK_HELD	2	/* given whole to the net VM */
-#define HELPER_NET_UPLINK_NOT	3	/* none given: F9 says why; "" no NIC */
+/*
+ * None given, and why, of the box's NIC that came furthest towards it
+ * (monitor_uplink_why), in the order a NIC gets there: the name "" when
+ * the box has none (HELPER_NET_UPLINK_GROUP, its smallest).
+ */
+#define HELPER_NET_UPLINK_GROUP	3	/* shares its IOMMU group: not held */
+#define HELPER_NET_UPLINK_UNLISTED 4	/* no row in this release's table */
+#define HELPER_NET_UPLINK_REFUSED 5	/* its row gives it to no VM */
+#define HELPER_NET_UPLINK_GATE	6	/* it failed the gate's checks */
+#define HELPER_NET_UPLINK_ROM	7	/* its ROM waits for an approval */
+#define HELPER_NET_UPLINK_NOT	8	/* held for its hand-off: not now */
+#define HELPER_NET_UPLINK_MAX	8
 
-#define HELPER_NET_TRUNK_OFF	1	/* cannot run: net_dns, net_ntp, the end,
+#define HELPER_NET_TRUNK_OFF	1	/* cannot run: the monitor ending, or
 					 * no channel (monitor_trunk_can_run) */
 #define HELPER_NET_TRUNK_NO_VMM	2	/* no swm-vmm the trunk may run */
 #define HELPER_NET_TRUNK_IDLE	3	/* none runs: no switch port is live */
@@ -287,6 +298,9 @@ _Static_assert(sizeof(struct helper_log_tail) ==
 #define HELPER_NET_TRUNK_START	5	/* runs, no READY yet */
 #define HELPER_NET_TRUNK_READY	6	/* runs, READY taken */
 #define HELPER_NET_TRUNK_STOP	7	/* killed, not yet reaped */
+#define HELPER_NET_TRUNK_DNS	8	/* off for the boot: a bad net_dns */
+#define HELPER_NET_TRUNK_NTP	9	/* off for the boot: a bad net_ntp */
+#define HELPER_NET_TRUNK_MAX	9
 
 #define HELPER_NET_DOM0_HOST	1	/* not PID 1: the host's network */
 #define HELPER_NET_DOM0_NONE	2	/* PID 1, no dom0_net = dhcp */

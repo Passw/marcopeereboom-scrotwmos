@@ -2092,9 +2092,6 @@ f4_detail(char *raw, size_t len, int d, const struct guru_alert *a)
 		(void)snprintf(raw, len, "  what to do      %s",
 		    w != NULL ? w->todo : "?");
 		break;
-	case 10:
-		(void)snprintf(raw, len, "  %s", w != NULL ? w->log : "");
-		break;
 	default:
 		break;
 	}
@@ -2748,8 +2745,8 @@ f5_wifi_line(char *raw, size_t len, int idx)
 		switch (r->wifi_link.state) {
 		case 0:
 			if (f5.trunk == HELPER_NET_TRUNK_READY)
-				(void)snprintf(raw, len, "  Wi-Fi      none in "
-				    "the net VM: F9 says why");
+				(void)snprintf(raw, len, "  Wi-Fi      none: "
+				    "the net VM has no Wi-Fi card");
 			else
 				(void)snprintf(raw, len, "  Wi-Fi      not up "
 				    "yet");
@@ -3036,9 +3033,26 @@ f5_internet(char *raw, size_t len)
 		return;
 	}
 	if (f5.uplink != HELPER_NET_UPLINK_HELD) {
-		(void)snprintf(raw, len, "  Internet   off: %s",
-		    f5.uplink_name[0] == '\0' ? "no network card" :
-		    "the network card is not given; F9 says why");
+		static const char *const	why[HELPER_NET_UPLINK_MAX + 1] = {
+			[HELPER_NET_UPLINK_GROUP] = "shares its IOMMU group: "
+			    "move it to another slot",
+			[HELPER_NET_UPLINK_UNLISTED] = "is not on this "
+			    "release's list: update by stick",
+			[HELPER_NET_UPLINK_REFUSED] = "is on this release's "
+			    "list as unsafe: no VM gets it",
+			[HELPER_NET_UPLINK_GATE] = "failed the DMA safety "
+			    "checks: no VM gets it",
+			[HELPER_NET_UPLINK_ROM] = "waits for its ROM: F9, its "
+			    "row, Enter",
+			[HELPER_NET_UPLINK_NOT] = "is held: not given yet",
+		};
+
+		if (f5.uplink_name[0] == '\0' || why[f5.uplink] == NULL)
+			(void)snprintf(raw, len, "  Internet   off: this "
+			    "machine has no network card");
+		else
+			(void)snprintf(raw, len, "  Internet   off: the card at "
+			    "%s %s", f5.uplink_name, why[f5.uplink]);
 		return;
 	}
 	switch (f5.trunk) {
@@ -3060,10 +3074,19 @@ f5_internet(char *raw, size_t len)
 		(void)snprintf(raw, len, "  Internet   off: no session uses "
 		    "it");
 		break;
-	case HELPER_NET_TRUNK_OFF:
 	case HELPER_NET_TRUNK_NO_VMM:
-		(void)snprintf(raw, len, "  Internet   off for this boot: F3 "
-		    "says why");
+		(void)snprintf(raw, len, "  Internet   off for this boot: no "
+		    "swm-vmm the net VM may run: update by stick");
+		break;
+	case HELPER_NET_TRUNK_DNS:
+	case HELPER_NET_TRUNK_NTP:
+		(void)snprintf(raw, len, "  Internet   off for this boot: %s is "
+		    "not one address the net VM may use: fix the config",
+		    f5.trunk == HELPER_NET_TRUNK_DNS ? "net_dns" : "net_ntp");
+		break;
+	case HELPER_NET_TRUNK_OFF:
+		(void)snprintf(raw, len, "  Internet   off: the window manager "
+		    "is ending");
 		break;
 	default:
 		(void)snprintf(raw, len, "  Internet   stopping");

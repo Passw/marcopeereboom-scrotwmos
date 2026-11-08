@@ -1221,7 +1221,7 @@ test_net_status(void)
 				sent.uplink = 0;
 				break;
 			case 3:
-				sent.trunk = HELPER_NET_TRUNK_STOP + 1;
+				sent.trunk = HELPER_NET_TRUNK_MAX + 1;
 				break;
 			case 4:
 				sent.dom0 = HELPER_NET_DOM0_BOUND + 1;
@@ -3110,10 +3110,10 @@ firmware_cases(const char *r, const char *pr)
 	ASSERT_STR(f->ver, "0x12f", "the first cpu's");
 	ASSERT((f = fw_find(&s, "intel me")) != NULL, "the ME");
 	ASSERT_STR(f->ver, "16.1.30.2307", "the running one, its index cut");
-	ASSERT_STR(f->about, "on, reads all memory: see F9", "what it is");
+	ASSERT_STR(f->about, "on: reads all memory, past the IOMMU", "what it is");
 	ASSERT((f = fw_find(&s, "amd psp")) != NULL, "the PSP");
 	ASSERT_STR(f->ver, "00.2b.00.6e", "its boot loader's");
-	ASSERT_STR(f->about, "on, reads all memory: see F9", "what it is");
+	ASSERT_STR(f->about, "on: reads all memory, past the IOMMU", "what it is");
 	ASSERT((f = fw_find(&s, "amd psp tee")) != NULL, "the PSP's TEE");
 	ASSERT_STR(f->ver, "00.3a.00.1c", "its version");
 	ASSERT_STR(f->about, "0000:c4:00.2", "its function");

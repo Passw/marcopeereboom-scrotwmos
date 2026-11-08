@@ -1376,6 +1376,26 @@ monitor_vm(const struct session_config *cfg)
 	    (cfg->screen && cfg->kind == SESSION_KIND_VM));
 }
 
+/* A file's length from its descriptor, 0 for none. */
+static uint64_t
+fd_len(int fd)
+{
+	struct stat	st;
+
+	if (fd <= 0 || fstat(fd, &st) != 0 || st.st_size < 0)
+		return (0);
+	return ((uint64_t)st.st_size);
+}
+
+uint64_t
+session_mem_max(const struct session_config *cfg)
+{
+	if (!monitor_vm(cfg))
+		return (cfg->cg_mem_max);
+	return (cfg->cg_mem_max + fd_len(cfg->kernel_fd) +
+	    fd_len(cfg->initrd_fd));
+}
+
 /*
  * A gfx VM slot's name, GFXVM_SLOT_NAME and one digit, 1 to
  * GFXVM_GFX_UIDS: the slot, or 0 for any other name.
@@ -5919,6 +5939,42 @@ session_cgroup_root(int kind)
 	    SESSION_CGROUP_ROOT);
 }
 
+uint32_t
+session_cgroup_oom(const char *name)
+{
+	char			path[SESSION_PATH_MAX], buf[512], *p;
+	unsigned long long	mib;
+	ssize_t			n;
+	int			fd;
+
+	if (validate_session_name(name) != 0 ||
+	    snprintf_safe(path, sizeof(path), "%s/%s/memory.events",
+	    SESSION_CGROUP_ROOT, name) != 0 ||
+	    (fd = open(path, O_RDONLY | O_CLOEXEC)) < 0)
+		return (0);
+	n = read(fd, buf, sizeof(buf) - 1);
+	(void)close(fd);
+	if (n <= 0)
+		return (0);
+	buf[n] = '\0';
+	/* A line "oom_kill N", N its kills: one at the start or after \n. */
+	for (p = buf; (p = strstr(p, "oom_kill ")) != NULL; p++)
+		if (p == buf || p[-1] == '\n')
+			break;
+	if (p == NULL || strtoull(p + 9, NULL, 10) == 0)
+		return (0);
+	/* The bound it was killed at, in MiB, at least 1. */
+	if (snprintf_safe(path, sizeof(path), "%s/%s/memory.max",
+	    SESSION_CGROUP_ROOT, name) != 0 ||
+	    (fd = open(path, O_RDONLY | O_CLOEXEC)) < 0)
+		return (1);
+	n = read(fd, buf, sizeof(buf) - 1);
+	(void)close(fd);
+	buf[n > 0 ? n : 0] = '\0';
+	mib = strtoull(buf, NULL, 10) >> 20;
+	return (mib == 0 || mib > UINT32_MAX ? 1 : (uint32_t)mib);
+}
+
 const char *
 session_cfg_cgroup_root(const struct session_config *cfg)
 {
@@ -6106,7 +6162,7 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 		    root, cfg->name) != 0)
 			return (-1);
 		if (snprintf_safe(value, sizeof(value), "%llu",
-		    (unsigned long long)cfg->cg_mem_max) != 0)
+		    (unsigned long long)session_mem_max(cfg)) != 0)
 			return (-1);
 		if (sys_put(path, value) != 0)
 			return (-1);
