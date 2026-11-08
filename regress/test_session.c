@@ -7073,6 +7073,14 @@ test_cgroup_limits(void)
 	ASSERT(strcmp(buf, "150000 100000") == 0,
 	    "cpu.max should be 150000 100000");
 
+	/* No card, its swap left as the kernel's default. */
+	ASSERT(read_cgroup_file(
+	    SESSION_CGROUP_ROOT "/cgtest/memory.swap.max",
+	    buf, sizeof(buf)) == 0,
+	    "should read memory.swap.max");
+	ASSERT(strcmp(buf, "max") == 0,
+	    "memory.swap.max should be max with no card");
+
 	/* Verify child is actually in the cgroup. */
 	ASSERT(read_cgroup_file(
 	    SESSION_CGROUP_ROOT "/cgtest/cgroup.procs",
@@ -7107,6 +7115,9 @@ test_cgroup_limits(void)
 		ASSERT(rc == 0, "cleanup should succeed");
 		ASSERT(strstr(said, "session cgtest: pids.peak ") != NULL,
 		    "cleanup should say the group's pids.peak");
+		ASSERT(strstr(said, "session cgtest: memory.peak ") != NULL &&
+		    strstr(said, "session cgtest: memory.swap.peak ") != NULL,
+		    "cleanup should say the group's memory and swap peaks");
 	}
 
 	/* Verify cgroup directory was removed. */
@@ -9141,6 +9152,10 @@ test_vm_jail(void)
 	    mlc != (unsigned long long)rl.rlim_cur ||
 	    mlm != (unsigned long long)rl.rlim_max)
 		why = "no whole GPU: RLIMIT_MEMLOCK the launcher's own";
+	else if (read_cgroup_file(SESSION_CGROUP_ROOT
+	    "/vmjail/memory.swap.max", line, sizeof(line)) != 0 ||
+	    strcmp(line, "max") != 0)
+		why = "no card: memory.swap.max the kernel's default";
 
 	/*
 	 * A whole GPU (doc/design-vm-vfio.md): RLIMIT_MEMLOCK its RAM, soft
@@ -9172,6 +9187,10 @@ test_vm_jail(void)
 		else if (mlc != 1ULL << 30 || mlm != 1ULL << 30)
 			why = "a whole GPU: RLIMIT_MEMLOCK its RAM, soft and "
 			    "hard";
+		else if (read_cgroup_file(SESSION_CGROUP_ROOT
+		    "/vmjail/memory.swap.max", line, sizeof(line)) != 0 ||
+		    strcmp(line, "0") != 0)
+			why = "a whole GPU: memory.swap.max 0, its RAM pinned";
 		if (cfg.vfio_container > 0)
 			(void)close(cfg.vfio_container);
 		if (cfg.vfio_group[0] > 0)

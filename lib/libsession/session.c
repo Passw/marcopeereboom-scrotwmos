@@ -5926,12 +5926,16 @@ session_cfg_cgroup_root(const struct session_config *cfg)
 	    session_cgroup_root(cfg->kind));
 }
 
-/* The cgroup name under root: its pids.peak said, its tasks killed, gone. */
+/* The cgroup name under root: its peaks said, its tasks killed, gone. */
 static int
 cgroup_remove(const char *root, const char *name)
 {
-	char	path[SESSION_PATH_MAX], kpath[SESSION_PATH_MAX];
-	int	i;
+	static const char	*peaks[] = {
+	    "pids.peak", "memory.peak", "memory.swap.peak"
+	};
+	char			 path[SESSION_PATH_MAX], kpath[SESSION_PATH_MAX];
+	size_t			 p;
+	int			 i;
 
 	if (name == NULL || name[0] == '\0')
 		return (-1);
@@ -5946,26 +5950,29 @@ cgroup_remove(const char *root, const char *name)
 		return (-1);
 
 	/*
-	 * The most tasks -- threads, each -- it held at once, said before
-	 * the group goes: what its pids.max must allow.  A kernel with no
-	 * pids.peak, or no group, says nothing.
+	 * The most it held at once, said before the group goes: what its
+	 * pids.max and memory.max must allow -- tasks (threads, each),
+	 * bytes, swapped bytes.  A kernel with no such file, or no group,
+	 * says nothing of it.
 	 */
-	if (snprintf_safe(kpath, sizeof(kpath),
-	    "%s/%s/pids.peak", root, name) != 0)
-		return (-1);
-	if ((i = open(kpath, O_RDONLY | O_CLOEXEC)) >= 0) {
+	for (p = 0; p < sizeof(peaks) / sizeof(peaks[0]); p++) {
 		char	peak[32];
-		ssize_t	n = read(i, peak, sizeof(peak) - 1);
+		ssize_t	n;
 
+		if (snprintf_safe(kpath, sizeof(kpath), "%s/%s/%s", root,
+		    name, peaks[p]) != 0)
+			return (-1);
+		if ((i = open(kpath, O_RDONLY | O_CLOEXEC)) < 0)
+			continue;
+		n = read(i, peak, sizeof(peak) - 1);
 		(void)close(i);
-		if (n > 0) {
-			peak[n] = '\0';
-			peak[strcspn(peak, "\n")] = '\0';
-			warnx("%s %s: pids.peak %s", strcmp(root,
-			    SESSION_CGROUP_GFX_ROOT) == 0 ? "vmm-gfx" :
-			    strcmp(root, SESSION_CGROUP_GFXVM_ROOT) == 0 ?
-			    "gfx VM" : "session", name, peak);
-		}
+		if (n <= 0)
+			continue;
+		peak[n] = '\0';
+		peak[strcspn(peak, "\n")] = '\0';
+		warnx("%s %s: %s %s", strcmp(root, SESSION_CGROUP_GFX_ROOT) ==
+		    0 ? "vmm-gfx" : strcmp(root, SESSION_CGROUP_GFXVM_ROOT) ==
+		    0 ? "gfx VM" : "session", name, peaks[p], peak);
 	}
 
 	/*
@@ -6186,19 +6193,28 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 	/*
 	 * A vmm-gfx's memory (doc/design-vmm-gfx.md, decision 6): past its
 	 * memory.max the kernel kills the whole group, never a thread of
-	 * it alone, which would leave fences that never signal; its pages
-	 * never go to swap, where its bound would not hold them; and in a
+	 * it alone, which would leave fences that never signal; and in a
 	 * global OOM it is the first taken, before dom0.
 	 */
 	if (cfg->kind == SESSION_KIND_GFX) {
 		if (snprintf_safe(path, sizeof(path), "%s/%s/memory.oom.group",
 		    root, cfg->name) != 0 || sys_put(path, "1") != 0)
 			return (-1);
-		if (snprintf_safe(path, sizeof(path), "%s/%s/memory.swap.max",
-		    root, cfg->name) != 0 || sys_put(path, "0") != 0)
-			return (-1);
 		if (snprintf_safe(path, sizeof(path), "/proc/%d/oom_score_adj",
 		    (int)child_pid) != 0 || sys_put(path, "1000") != 0)
+			return (-1);
+	}
+
+	/*
+	 * No swap for a vmm-gfx, where its bound would not hold its pages,
+	 * nor for a VM given a card: its guest RAM is pinned for the card's
+	 * DMA, so swap could only take the VMM's own pages, and at the
+	 * bound a swap-out still in flight holds its page, the reclaim
+	 * fails and the kernel kills the VM.
+	 */
+	if (cfg->kind == SESSION_KIND_GFX || cfg->vfio_container != 0) {
+		if (snprintf_safe(path, sizeof(path), "%s/%s/memory.swap.max",
+		    root, cfg->name) != 0 || sys_put(path, "0") != 0)
 			return (-1);
 	}
 

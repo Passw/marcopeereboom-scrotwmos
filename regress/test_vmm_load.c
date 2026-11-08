@@ -518,19 +518,19 @@ main(void)
 		    "load: an initrd whose digest is not the launcher's is "
 		    "refused, and gets no record");
 		/*
-		 * Held before it is placed: under a kernel whose
-		 * initrd_addr_max leaves it no place, an initrd that is
-		 * not the launcher's is refused for its digest, and one
-		 * that is for its place, without a record.
+		 * Placed before it is read, by its size alone: under a
+		 * kernel whose initrd_addr_max leaves it no place, an
+		 * initrd is refused for its place whatever its digest,
+		 * never read into the guest's RAM, without a record.
 		 */
 		good(img);
 		le_put32(img + SH_INITRD_MAX, (uint32_t)(4 << 20));
 		low = image(img, IMAGE_SIZE);
 		tally_check(load_held(&vm, low, rdfd,
 		    "0000000000000000000000000000000000000000000000000000000000000000")
-		    == -1 && says("initrd: sha256") && !says("does not fit"),
+		    == -1 && says("does not fit") && !says("initrd: sha256"),
 		    "load: an initrd neither the launcher's nor placeable is "
-		    "refused for its digest");
+		    "refused for its place");
 		tally_check(load_held(&vm, low, rdfd, rdhex) == -1 &&
 		    says("does not fit") && !says("initrd: sha256") &&
 		    !says("initrd 4096 bytes"),

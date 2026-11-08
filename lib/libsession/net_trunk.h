@@ -40,6 +40,12 @@ struct session_config;
  * in half its free memory, beside its
  * NICs' drivers, rings and firmware; all of it pinned for their DMA
  * (open-questions.html #open-devroute: 256 MiB with a device).
+ *
+ * Its cgroup's memory.max is that and the VMM's own.  Given a card, the
+ * guest RAM is pinned whole, so the VMM's own is all the room left:
+ * 3.1 MiB at its peak with a BE200 (memory.peak 271667200,
+ * the guest's RAM; 41.5 MiB
+ * when the VMM held a copy of it, which could pass 64 MiB.
  */
 #define NET_TRUNK_RAM		(256ULL << 20)
 #define NET_TRUNK_VMM_MEM	(64ULL << 20)	/* the VMM's own, over it */
