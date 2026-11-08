@@ -81,6 +81,9 @@
  *   quiesce   boot 27 a minute before its hour, the place out: the hour
  *             passes with vm1's guest up, and vm1's point of it is taken
  *             with the guest's root frozen ("clean: the guest quiesced")
+ *   root      boot 28 with the place in: ab's root copied after its home
+ *             and the share's, beside ab's in its directory root, and
+ *             place list --root lists it
  *   nfs       the rig's network (regress/netplace.c): the
  *             NFS server on its bridge, the box's uplink on tap1 leased
  *             by dhcp_serve (no time server: the clock stays the test's),
@@ -156,9 +159,10 @@
 #include <time.h>
 #include <unistd.h>
 
-#define PLAN		16
-#define BOOTS		28
+#define PLAN		17
+#define BOOTS		29
 #define QZ_BOOT		27		/* the quiesce's: an hour passes in it */
+#define ROOT_BOOT	28		/* the root's copy to the place */
 #define SMB_BOOT	20		/* the smb leg's first */
 #define SMB_END		24		/* past its last */
 #define BOOT_S		900	/* a boot's deadline: qemu_console's own is 300 */
@@ -1045,6 +1049,27 @@ place_read_at(const char *image, const char *path, const char *user,
 }
 
 /*
+ * place list --root of ab on the world's USB place: its output holds
+ * hour h.  0, or -1.
+ */
+static int
+root_listed(const char *h)
+{
+	char	pl[64], out[PATH_MAX + 32], vl[PATH_MAX + 64];
+	int	rc;
+
+	(void)snprintf(out, sizeof(out), "%s/root-list.out", outdir);
+	(void)snprintf(vl, sizeof(vl), "%s/vm.log", w);
+	if (attach(place, 0, pl, sizeof(pl)) != 0)
+		return (-1);
+	rc = cmd((const char *[]){ swmtool, "place", "list", "--tree", tree,
+	    "--vmlog", vl, "--passwords", pwf, "--session", SESSION, "--root",
+	    pl, "backups", WORLD, NULL }, NULL, out, CMD_S);
+	detach(pl);
+	return (rc == 0 && has(out, h) ? 0 : -1);
+}
+
+/*
  * The share's copy of hour h put back on the box's disk, from the world's
  * USB place, rescue's way (place restore --share): 0 adopted, or -1.
  */
@@ -1101,6 +1126,8 @@ hour_of(int k)
 	 * local boot's. */
 	if (k == QZ_BOOT)
 		return (t0 + 30 * 3600 - 360);
+	if (k == ROOT_BOOT)
+		return (t0 + 31 * 3600);
 	if (k < SMB_BOOT)
 		return (t0 + (time_t)k * 3600);
 	return (d + (time_t)day[k - SMB_BOOT] * 86400 +
@@ -2185,6 +2212,25 @@ main(int argc, char *argv[])
 	(void)snprintf(why, sizeof(why), "%s", boot_why(QZ_BOOT));
 	tally_check(why[0] == '\0', "quiesce: an hour passed with vm1's guest "
 	    "up: its point taken frozen, clean, the guest thawed after%s%s",
+	    why[0] != '\0' ? ": " : "", why);
+	/*
+	 * root (doc/design-points-later.md, D): a boot with the place in,
+	 * the copies of ab's home and the share first, then ab's root's,
+	 * beside ab's in its directory root; place list --root lists it.
+	 */
+	boot(ROOT_BOOT, WORLD, pass1, "session ab: launched", 0,
+	    (const char *[]){ "--until", "session vm3: launched", "--until",
+	    "monitor: place (ab, root): copied", "--powerdown", NULL },
+	    (const char *[]){ "monitor: place (ab, root): its copies in "
+	    "session ab's place, beside its own",
+	    "monitor: place (ab, root): copied", NULL },
+	    (const char *[]){ "launch failed", NULL });
+	(void)snprintf(why, sizeof(why), "%s", boot_why(ROOT_BOOT));
+	if (why[0] == '\0' && root_listed(hours[ROOT_BOOT]) != 0)
+		(void)snprintf(why, sizeof(why), "place list --root lists no "
+		    "copy of %s (see root-list.out)", hours[ROOT_BOOT]);
+	tally_check(why[0] == '\0', "root: ab's root copied to the place "
+	    "beside its home, after it, and listed there by rescue%s%s",
 	    why[0] != '\0' ? ": " : "", why);
 
 	if (only_local)

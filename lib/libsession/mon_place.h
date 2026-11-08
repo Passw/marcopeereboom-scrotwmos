@@ -62,16 +62,20 @@
 
 /* The world's share's directory in its session's on the place. */
 #define PLACE_SHARE_DIR		"share"
+/* A container session's root's, beside it (design-points-later.md, D). */
+#define PLACE_ROOT_DIR		"root"
 
 struct place_job {
 	int			mode;	/* PLACE_JOB_COPY, _SCRUB */
 	struct keys_place_rec	rec;	/* the place's keys, the anchor */
 	/*
-	 * The world's share's job: its copies in PLACE_SHARE_DIR beneath
-	 * the directory rec's address names, a session's, made at its
-	 * first job (BACKUP_MOUNT_LEAF).  0: the address's directory.
+	 * The world's share's job (share 1), or a session's root's: its
+	 * copies in leaf (PLACE_SHARE_DIR, PLACE_ROOT_DIR) beneath the
+	 * directory rec's address names, the session's, made at its first
+	 * job (BACKUP_MOUNT_LEAF).  leaf "": the address's directory.
 	 */
 	int			share;
+	char			leaf[8];
 	/*
 	 * A copy's: the newest point, read-only, and its hour; the anchor,
 	 * read-only (-1: none).  A scrub's are -1.  The job has no store:

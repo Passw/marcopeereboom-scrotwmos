@@ -193,6 +193,7 @@ struct tt_place {
 	int		killed;
 	int		mode;		/* PLACE_JOB_COPY, _SCRUB */
 	int		share;		/* the world's share's job */
+	char		root[SESSION_NAME_MAX];	/* a root's job: its session */
 	dev_t		disk;		/* the disk the job has */
 	uint32_t	was;		/* the record's unclean flag before */
 	uint64_t	by_ms;		/* the job's end (tm_place_by) */
@@ -1417,7 +1418,12 @@ monitor_place_fork(struct place_job *j, int ch, int bus)
 static const char *
 tt_place_word(const struct tt *t)
 {
-	return (t->place.share ? "place (share)" : "place");
+	static char	w[sizeof("place (, root)") + SESSION_NAME_MAX];
+
+	if (t->place.root[0] == '\0')
+		return (t->place.share ? "place (share)" : "place");
+	(void)snprintf(w, sizeof(w), "place (%s, root)", t->place.root);
+	return (w);
 }
 
 static void
@@ -1681,29 +1687,28 @@ tt_session_place(const struct tt *t, const struct tt_home *h,
 }
 
 /*
- * The world's share's place: none of its own, its copies in
- * a directory of a session's (PLACE_SHARE_DIR), the first by name of the
- * sessions in its group with one.  Its record made from that session's:
- * the same place and account, its own manifest and names keys, the
- * share's key and label, and a header beside the session's under the
- * same master (keys_place_header_beside), so the place's password opens
- * it and no password is asked.  Kept while that session's place is the
- * one it names, or while no session has one; made anew when the session
- * moved to another (its copies at the old one left there, its anchor
- * gone, so the first at the new one is whole).  A password change
- * re-wraps it with the rest.  0 the share has a place, or -1.
+ * The place of an image with none of its own, the world's share
+ * (decision 33) or a session's root (doc/design-points-later.md, D):
+ * its copies in a directory of session src's (PLACE_SHARE_DIR,
+ * PLACE_ROOT_DIR), src NULL none.  Its record made from src's: the same
+ * place and account, its own manifest and names keys, the image's key
+ * and label, and a header beside the session's under the same master
+ * (keys_place_header_beside), so the place's password opens it and no
+ * password is asked.  Kept while src's place is the one it names, or
+ * while there is no src; made anew when src moved to another (its copies
+ * at the old one left there, its anchor gone, so the first at the new
+ * one is whole).  A password change re-wraps it with the rest.  0 the
+ * image has a place, or -1.
  */
 static int
-tt_share_place(struct tt *t, struct tt_home *sh, int sfd,
-    struct keys_place_rec *r)
+tt_beside_place(struct tt *t, struct tt_home *sh, const struct tt_home *src,
+    int sfd, struct keys_place_rec *r)
 {
 	struct keys_place	 p;
-	struct tt_home		*h, *src = NULL;
 	uint8_t			 key[KEYS_HOME_KEY_LEN];
 	uint8_t			 hdr[KEYS_PLACE_HDR_LEN];
 	char			 addr[KEYS_PLACE_ADDR_MAX];
 	uint32_t		 kind;
-	size_t			 i;
 	int			 rc = -1, had;
 
 	memset(&p, 0, sizeof(p));
@@ -1711,14 +1716,6 @@ tt_share_place(struct tt *t, struct tt_home *sh, int sfd,
 	had = tt_record(t, sh->dir, sfd, r) == 0 && r->kind != 0;
 	kind = had ? r->kind : 0;
 	(void)strlcpy(addr, had ? r->addr : "", sizeof(addr));
-	for (i = 0; i < TT_HOMES; i++) {
-		h = &t->homes[i];
-		if (!h->active || h->share_gid == 0 || (src != NULL &&
-		    strcmp(h->session, src->session) >= 0) ||
-		    tt_session_place(t, h, r) != 0)
-			continue;
-		src = h;
-	}
 	explicit_bzero(r, sizeof(*r));
 	if (src == NULL) {
 		rc = had ? 0 : -1;
@@ -1750,13 +1747,70 @@ tt_share_place(struct tt *t, struct tt_home *sh, int sfd,
 	    ENOENT) || tt_record_put(t, sh->dir, sfd, r) != 0)
 		goto out;
 	tt_store_put(t);
-	warnx("monitor: place (share): its copies in session %s's place, "
-	    "beside its own%s", src->session, had ? " (moved there)" : "");
+	warnx("monitor: %s: its copies in session %s's place, beside its "
+	    "own%s", tt_place_word(t), src->session, had ? " (moved there)" :
+	    "");
 	rc = 0;
 out:
 	explicit_bzero(key, sizeof(key));
 	explicit_bzero(&p, sizeof(p));
 	return (rc);
+}
+
+/*
+ * The share's: beside the first by name of the sessions in its group
+ * with a place (decision 33).  r is scratch.  0, or -1.
+ */
+static int
+tt_share_place(struct tt *t, struct tt_home *sh, int sfd,
+    struct keys_place_rec *r)
+{
+	struct tt_home	*h, *src = NULL;
+	size_t		 i;
+
+	for (i = 0; i < TT_HOMES; i++) {
+		h = &t->homes[i];
+		if (!h->active || h->share_gid == 0 || (src != NULL &&
+		    strcmp(h->session, src->session) >= 0) ||
+		    tt_session_place(t, h, r) != 0)
+			continue;
+		src = h;
+	}
+	return (tt_beside_place(t, sh, src, sfd, r));
+}
+
+/* A root's session's home: the slot TT_ROOT_SLOT(i) is past. */
+static struct tt_home *
+tt_root_home(struct tt *t, const struct tt_home *rt)
+{
+	return (&t->homes[rt - &t->homes[TT_ROOT_SLOT(0)]]);
+}
+
+/*
+ * A container session's root's (doc/design-points-later.md, D): beside
+ * its session's own place, in PLACE_ROOT_DIR.  r is scratch.  0, or -1.
+ */
+static int
+tt_root_place(struct tt *t, struct tt_home *rt, int sfd,
+    struct keys_place_rec *r)
+{
+	struct tt_home	*h = tt_root_home(t, rt);
+
+	return (tt_beside_place(t, rt, h != NULL && h->active &&
+	    tt_session_place(t, h, r) == 0 ? h : NULL, sfd, r));
+}
+
+/*
+ * A root's turn: once its session's own job ended this boot, or its
+ * points are off, or it has no home with a place.  Its place is that
+ * one's, its copy after.
+ */
+static int
+tt_root_turn(struct tt *t, const struct tt_home *rt)
+{
+	const struct tt_home	*h = tt_root_home(t, rt);
+
+	return (!h->active || h->place.have_last || h->place.r.off);
 }
 
 /*
@@ -1841,11 +1895,21 @@ monitor_place_start(struct tt *t, struct tt_home *ms, int mode)
 		return (-1);
 	(void)strlcpy(t->place.dir, ms->dir, sizeof(t->place.dir));
 	t->place.share = j.share = ms == &t->homes[TT_SHARE_SLOT];
+	(void)strlcpy(t->place.root, ms->root ? ms->session : "",
+	    sizeof(t->place.root));
+	(void)strlcpy(j.leaf, j.share ? PLACE_SHARE_DIR : ms->root ?
+	    PLACE_ROOT_DIR : "", sizeof(j.leaf));
 	ms->place.looked = 1;
 	if (j.share)
 		ms->reach = tt_share_reach(t);
-	/* The share's: made from a session's, again when that one moves. */
+	if (ms->root)
+		ms->reach = tt_root_home(t, ms)->reach;
+	/*
+	 * The share's and a root's: made from a session's, again when that
+	 * one moves.
+	 */
 	if ((j.share && tt_share_place(t, ms, sfd, rec) != 0) ||
+	    (ms->root && tt_root_place(t, ms, sfd, rec) != 0) ||
 	    monitor_place_record(t, ms, sfd, rec) != 0)
 		goto out;			/* none: no VM, ever */
 	if ((rc = monitor_place_net(t, ms, rec->kind, &net)) != 0)
@@ -2297,10 +2361,11 @@ monitor_place_tick(struct tt *t)
 	 * is due: its place is one of theirs, and its copy waits on theirs.
 	 */
 	for (k = 0; k < TT_IMAGES; k++) {
-		i = k < TT_HOMES ? (t->place_next + k) % TT_HOMES :
-		    TT_SHARE_SLOT;
+		/* The sessions', the share's, then the roots' (TT_ROOT_SLOT). */
+		i = k < TT_HOMES ? (t->place_next + k) % TT_HOMES : k;
 		if (!(h = &t->homes[i])->active ||
-		    (i == TT_SHARE_SLOT && !tt_share_turn(t)))
+		    (i == TT_SHARE_SLOT && !tt_share_turn(t)) ||
+		    (h->root && !tt_root_turn(t, h)))
 			continue;
 		/* Points off: no copy, but a header the place still needs. */
 		h->place.r.off = !monitor_points_on(t, h) && !h->place.pending;

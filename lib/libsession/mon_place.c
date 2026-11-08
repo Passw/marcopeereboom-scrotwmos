@@ -235,7 +235,7 @@ mount_place(struct work *w)
 	const char		*a = w->j->rec.addr, *slash;
 	char			 uuid[BACKUP_UUID_TEXT], got[BACKUP_UUID_TEXT];
 	char			 path[sizeof(w->j->rec.addr)];
-	unsigned		 fl = w->j->share ? BACKUP_MOUNT_LEAF : 0;
+	unsigned		 fl = w->j->leaf[0] != '\0' ? BACKUP_MOUNT_LEAF : 0;
 	int			 rc;
 
 	/* A network target: "nfs:<IP>:/<export>..." or "smb://<IP>/<share>...". */
@@ -245,7 +245,7 @@ mount_place(struct work *w)
 		w->stage = "MOUNT";
 		rc = backup_vm_mount_net_flags(w->vm, fl, w->j->rec.kind ==
 		    KEYS_PLACE_NFS ? BACKUP_NFS : BACKUP_SMB, a + 4,
-		    w->j->share ? PLACE_SHARE_DIR : "", w->j->rec.user,
+		    w->j->leaf, w->j->rec.user,
 		    w->j->rec.pass, &r);
 		if (rc != BACKUP_OK)
 			return (end(w, code_of(rc), NULL));
@@ -260,10 +260,10 @@ mount_place(struct work *w)
 		    "place's"));
 	memcpy(uuid, a + 4, (size_t)(slash - (a + 4)));
 	uuid[slash - (a + 4)] = '\0';
-	if (snprintf(path, sizeof(path), "%s%s", slash + 1, w->j->share ?
-	    "/" PLACE_SHARE_DIR : "") >= (int)sizeof(path))
+	if (snprintf(path, sizeof(path), "%s%s%s", slash + 1,
+	    w->j->leaf[0] != '\0' ? "/" : "", w->j->leaf) >= (int)sizeof(path))
 		return (end(w, PLACE_FAILED, "the record's address is too "
-		    "long for the share's"));
+		    "long for its directory"));
 	w->stage = "MOUNT";
 	rc = backup_vm_mount_usb_flags(w->vm, fl, uuid, path, &r, got);
 	if (rc != BACKUP_OK)
@@ -1502,10 +1502,12 @@ copy(struct work *w)
 	/*
 	 * Said before the place is first written to: a cut after it leaves
 	 * the record unclean, one before it wrote nothing (a pull then is
-	 * "absent", the record as it was).  The share's said apart.
+	 * "absent", the record as it was).  The share's and a root's said
+	 * apart, by their directory.
 	 */
-	warnx("monitor: place%s: the copy is being written", w->j->share ?
-	    " (share)" : "");
+	warnx("monitor: place%s%s%s: the copy is being written",
+	    w->j->leaf[0] != '\0' ? " (" : "", w->j->leaf,
+	    w->j->leaf[0] != '\0' ? ")" : "");
 	w->stage = "COPY";
 	rc = backup_vm_copy(w->vm, &bc, w->r, w->sealed, part,
 	    &w->o->written);

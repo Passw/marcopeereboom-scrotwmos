@@ -5799,10 +5799,12 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 		    "long");
 		goto out;
 	}
-	/* The share's: share/ beneath; its record names the session's. */
-	if (strlcpy(vp, sp, sizeof(vp)) >= sizeof(vp) || (in->share &&
-	    strlcat(vp, "/" PLACE_SHARE_DIR, sizeof(vp)) >= sizeof(vp))) {
-		warnx("place: the share's path is too long");
+	/* The share's and a root's: their leaf beneath the session's. */
+	if (strlcpy(vp, sp, sizeof(vp)) >= sizeof(vp) || ((in->share ||
+	    in->root) && strlcat(vp, in->share ? "/" PLACE_SHARE_DIR :
+	    "/" PLACE_ROOT_DIR, sizeof(vp)) >= sizeof(vp))) {
+		warnx("place: the %s's path is too long", in->share ? "share" :
+		    "root");
 		goto out;
 	}
 	at.path = vp;
@@ -6754,14 +6756,14 @@ usage_place(void)
 	    "       swmtool place show [--passwords <file>] [--esp <dev>] "
 	    "<user>\n"
 	    "       swmtool place list [--passwords <file>] [--session <name>] "
-	    "[--share] [--check]\n"
+	    "[--share | --root] [--check]\n"
 	    "                          [<at>] <place> <path> <user>\n"
 	    "       swmtool place open [--passwords <file>] [--store <dir>] "
 	    "[--session <name>] [--share]\n"
 	    "                          [--damaged-ok] [<at>] <hour> <place> "
 	    "<path> <user>\n"
 	    "       swmtool place restore [--passwords <file>] [--esp <dev>] "
-	    "[--session <name>] [--share]\n"
+	    "[--session <name>] [--share | --root]\n"
 	    "                          [--remake-homes] [<at>] <hour> <place> "
 	    "<path> <user>\n"
 	    "  <place>: a disk, nfs:<IP>:/<export> or "
@@ -6803,7 +6805,7 @@ cmd_place(int argc, char **argv)
 	size_t		 ulen = 0, plen = 0;
 	time_t		 t;
 	int		 i, n, restore, remake = 0, test = 0, rc = 1;
-	int		 damaged_ok = 0, check = 0, share = 0;
+	int		 damaged_ok = 0, check = 0, share = 0, root = 0;
 
 	if (argc < 2) {
 		usage_place();
@@ -6833,6 +6835,8 @@ cmd_place(int argc, char **argv)
 			remake = 1;
 		else if (strcmp(argv[i], "--share") == 0)
 			share = 1;
+		else if (strcmp(argv[i], "--root") == 0)
+			root = 1;
 		else if (strcmp(argv[i], "--damaged-ok") == 0)
 			damaged_ok = 1;
 		else if (strcmp(argv[i], "--check") == 0)
@@ -6857,6 +6861,8 @@ cmd_place(int argc, char **argv)
 	    !restore) || (remake && !restore) ||
 	    (share && strcmp(verb, "list") != 0 &&
 	    strcmp(verb, "open") != 0 && !restore) ||
+	    /* A root's copies listed or restored, never opened (design D). */
+	    (root && (share || (strcmp(verb, "list") != 0 && !restore))) ||
 	    (strcmp(verb, "show") == 0 && (tap != NULL || ip != NULL ||
 	    acct != NULL || uuid != NULL))) {
 		usage_place();
@@ -6915,9 +6921,10 @@ cmd_place(int argc, char **argv)
 		cred_free(user, ulen);
 		cred_free(pass, plen);
 		goto out;
-	} else if (share && strlcat(sp, "/" PLACE_SHARE_DIR, sizeof(sp)) >=
-	    sizeof(sp)) {
-		warnx("place: the share's path is too long");
+	} else if ((share || root) && strlcat(sp, share ? "/" PLACE_SHARE_DIR :
+	    "/" PLACE_ROOT_DIR, sizeof(sp)) >= sizeof(sp)) {
+		warnx("place: the %s's path is too long", share ? "share" :
+		    "root");
 		cred_free(user, ulen);
 		cred_free(pass, plen);
 		goto out;
@@ -6943,6 +6950,7 @@ cmd_place(int argc, char **argv)
 		in.at = &at;
 		in.sess = sess;
 		in.share = share;
+		in.root = root;
 		in.hour = restore ? argv[i] : NULL;
 		in.remake = remake;
 		if ((self = exe_near(NULL)) == NULL)
