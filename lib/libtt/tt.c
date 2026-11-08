@@ -139,6 +139,7 @@ struct tt_home {
 	int			active;
 	int			vm;		/* a VM session's disk (tt_dev) */
 	int			root;		/* a container's root (tt_dev) */
+	int			last;		/* a last point due (quitting) */
 	int			qz_fd;		/* its quiesce socket: <= 0 none */
 	int			qz_hello;	/* its guest's PID 1 said hello */
 	char			session[SESSION_NAME_MAX];
@@ -4034,6 +4035,9 @@ tt_home_gone(struct tt *t, int slot)
 		return (0);
 	h = &t->homes[slot];
 	h->active = 0;
+	/* The box going down: a last point once it is closed (E). */
+	h->last = tt_quitting(t) && monitor_points_on(t, h) &&
+	    !t->points_noreflink;
 	/* Its quiesce socket the host's, closed after this: forgotten. */
 	h->qz_fd = -1;
 	h->qz_hello = 0;
@@ -4056,6 +4060,43 @@ tt_home_gone(struct tt *t, int slot)
 		t->point.killed = 1;
 	}
 	return (1);
+}
+
+/*
+ * Power-down (doc/design-points-later.md, E): each image that went while
+ * the box was quitting, closed by now, its last point: the image cloned
+ * into this hour's, unless it is as its newest.  Nothing to suspend.
+ */
+void
+tt_last_points(struct tt *t)
+{
+	static const char *const	 said[] = { "a last point taken",
+					    "unchanged: no last point" };
+	struct tt_home			*h;
+	size_t				 i;
+	int				 sfd, dfd, fd, rc;
+
+	if (t == NULL || (sfd = t->host.store_open(t->host.arg)) < 0)
+		return;
+	for (i = 0; i < TT_IMAGES; i++) {
+		if (!(h = &t->homes[i])->last)
+			continue;
+		h->last = 0;
+		if ((dfd = tt_dir_open(t, h->dir, 0)) < 0)
+			continue;
+		if ((fd = openat(sfd, h->label, O_RDONLY | O_NOFOLLOW |
+		    O_CLOEXEC)) >= 0) {
+			rc = points_last(dfd, fd, time(NULL));
+			warnx("monitor: points: %s (%s%s)", rc ==
+			    POINTS_TAKEN ? said[0] : rc == POINTS_UNCHANGED ?
+			    said[1] : "a last point failed", h->session,
+			    h->root ? ", root" : "");
+			(void)close(fd);
+		}
+		(void)close(dfd);
+	}
+	(void)close(sfd);
+	tt_store_put(t);
 }
 
 /* Each pass of the host's loop. */

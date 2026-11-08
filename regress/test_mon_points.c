@@ -689,12 +689,51 @@ out:
 	(void)rmdir(d);
 }
 
+/*
+ * A last point at power-down (doc/design-points-later.md, E): an image,
+ * closed, cloned into its hour's point; again unchanged, nothing; written,
+ * the hour's point replaced by it.
+ */
+static void
+test_last(const char *self)
+{
+	char	d[PATH_MAX], h[POINTS_HOUR_LEN + 1];
+	time_t	t = 1793865600;		/* an hour */
+	int	dfd, f, pt, rc;
+
+	if (list_dir(self, "last", d, sizeof(d), &dfd) != 0)
+		return;
+	(void)points_hour(t, h);
+	f = openat(dfd, "img", O_CREAT | O_RDWR, 0600);
+	if (f < 0 || ftruncate(f, 4 * MIB) != 0 || fill(f, 0, 64 * 1024,
+	    'a') != 0 || (rc = points_last(dfd, f, t)) == POINTS_NOREFLINK) {
+		tally_skip_note(3, "last: no reflink here");
+		goto out;
+	}
+	tally_check(rc == POINTS_TAKEN && (pt = openat(dfd, h, O_RDONLY)) >=
+	    0 && points_same(f, pt) == 1 && close(pt) == 0,
+	    "last: the closed image its hour's point");
+	tally_check(points_last(dfd, f, t) == POINTS_UNCHANGED,
+	    "last: again, unchanged: nothing");
+	tally_check(fill(f, 2 * MIB, BLK, 'b') == 0 &&
+	    points_last(dfd, f, t) == POINTS_TAKEN &&
+	    (pt = openat(dfd, h, O_RDONLY)) >= 0 && points_same(f, pt) == 1 &&
+	    close(pt) == 0, "last: written after, the hour's point replaced");
+out:
+	if (f >= 0)
+		(void)close(f);
+	(void)unlinkat(dfd, h, 0);
+	(void)unlinkat(dfd, "img", 0);
+	(void)close(dfd);
+	(void)rmdir(d);
+}
+
 int
 main(int argc, char **argv)
 {
 	(void)argc;
 	printf("a home's local points:\n");
-	tally_plan(47);
+	tally_plan(50);
 	test_hour();
 	test_room();
 	test_keep();
@@ -706,6 +745,7 @@ main(int argc, char **argv)
 	test_move(argv[0]);
 	test_oldest(argv[0]);
 	test_ranges(argv[0]);
+	test_last(argv[0]);
 	/* FAIL_ON_SKIP=1 (check-root): a skip is a failure. */
 	return (tally_done());
 }

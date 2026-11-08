@@ -141,6 +141,15 @@ host_ns(void *arg, const char *session)
 	return (-1);
 }
 
+/* 1: the box is going down (tt_host's quitting): a last point owed. */
+static int	quitting;
+
+static int
+host_quitting(void *arg)
+{
+	return (quitting);
+}
+
 /* 1: the next open child dies at its first step in the session. */
 static int	kill_open;
 
@@ -294,9 +303,9 @@ home_up(struct home *h)
 	(void)snprintf(h->ns, sizeof(h->ns), "%s/ns-%s", dir, h->session);
 	(void)snprintf(h->node, sizeof(h->node), "/dev/tttest-%s-%d",
 	    h->session, (int)getpid());
-	char	rn[16];
+	char	rn[32];
 
-	(void)snprintf(rn, sizeof(rn), "root:%s", h->session);
+	(void)snprintf(rn, sizeof(rn), "root:home-%s", h->session);
 	if (fh_dir(NULL, h->root ? rn : h->session, h->dir) != 0 ||
 	    mkdir(h->mnt, 0700) != 0 ||
 	    (fd = open(h->img, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC,
@@ -442,7 +451,7 @@ home_add(struct tt *t, struct home *h, int slot, gid_t share_gid)
 	d.qz_fd = h->vm ? h->qz[0] : -1;
 	d.slot = slot;
 	d.session = h->session;
-	d.label = h->session;
+	d.label = strrchr(h->img, '/') + 1;	/* its file in the store */
 	d.dc = &h->dc;
 	d.reach = 0;
 	d.uid = d.gid = RIG_UID;
@@ -922,6 +931,7 @@ suite(int argc, char **argv)
 	host.image_key = host_key;	/* every image the rig's one key */
 	host.session_ns = host_ns;
 	host.open_step = host_open_step;
+	host.quitting = host_quitting;
 	if ((t = tt_new(&host, 1)) == NULL ||
 	    home_add(t, a, 0, RIG_SHARE_GID) != 0 ||
 	    home_add(t, b, 1, 0) != 0 ||
@@ -1213,6 +1223,31 @@ suite(int argc, char **argv)
 	tt_status(t, "b", 0, &s);
 	tally_check(s.look == HELPER_TM_OPEN_DONE && s.nversions == 1,
 	    "b's look, its points kept: kept");
+
+	/*
+	 * Power-down: the box quitting, b
+	 * written after its hour's point, then closed as a session's end
+	 * closes it; the last points: b's hour's point replaced by b as it
+	 * was closed, the late file in it.  (The unchanged case is
+	 * test_mon_points's, on plain files.)
+	 */
+	{
+		uint64_t	bs;
+		int		late;
+
+		point_path(b, hour, p, sizeof(p));
+		bs = file_sum(p);
+		late = put(b, "late", "late") == 0;
+		quitting = 1;
+		home_down(t, b, slots[1]);
+		b->added = b->mounted = b->mapped = 0;
+		tt_last_points(t);
+		quitting = 0;
+		tally_check(late && bs != 0 && file_sum(p) != bs &&
+		    file_sum(p) == file_sum(b->img),
+		    "power-down: b, changed, its last point the image as "
+		    "closed");
+	}
 
 clean:
 	if (t != NULL)

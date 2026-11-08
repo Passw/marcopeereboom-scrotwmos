@@ -643,48 +643,75 @@ point_unchanged(const struct points_job *j)
  * the store fsynced.  POINTS_TAKEN, _EXISTS, _NOREFLINK or _FAILED.
  */
 static int
-point_take(const struct points_job *j)
+point_into(int sfd, const char *name, int img_fd, const char *dm, int replace)
 {
 	char	part[POINTS_NAME_LEN + sizeof(".part")];
 	int	fd, e = 0;
 
-	(void)snprintf(part, sizeof(part), "%s.part", j->name);
-	if ((fd = openat(j->store_fd, part, O_WRONLY | O_CREAT | O_EXCL |
+	(void)snprintf(part, sizeof(part), "%s.part", name);
+	if ((fd = openat(sfd, part, O_WRONLY | O_CREAT | O_EXCL |
 	    O_NOFOLLOW | O_CLOEXEC, 0600)) < 0) {
 		warn("points: %s", part);
 		return (POINTS_FAILED);
 	}
-	if (dmcrypt_suspend(j->dm) != 0) {
+	if (dm[0] != '\0' && dmcrypt_suspend(dm) != 0) {
 		(void)close(fd);
-		(void)unlinkat(j->store_fd, part, 0);
+		(void)unlinkat(sfd, part, 0);
 		return (POINTS_FAILED);
 	}
-	if (ioctl(fd, FICLONE, j->img_fd) != 0)
+	if (ioctl(fd, FICLONE, img_fd) != 0)
 		e = errno;
 	/* Always: the home's writes wait on this. */
-	if (dmcrypt_resume(j->dm) != 0 && e == 0)
+	if (dm[0] != '\0' && dmcrypt_resume(dm) != 0 && e == 0)
 		e = EIO;
 	if (e == 0 && fsync(fd) != 0)
 		e = errno;
 	(void)close(fd);
-	if (e == 0 && syscall(SYS_renameat2, j->store_fd, part, j->store_fd,
-	    j->name, RENAME_NOREPLACE) != 0)
+	if (e == 0 && syscall(SYS_renameat2, sfd, part, sfd, name,
+	    replace ? 0 : RENAME_NOREPLACE) != 0)
 		e = errno;
 	if (e != 0) {
-		(void)unlinkat(j->store_fd, part, 0);
+		(void)unlinkat(sfd, part, 0);
 		errno = e;
 		if (e == EEXIST)
 			return (POINTS_EXISTS);
 		if (e == EOPNOTSUPP || e == EXDEV || e == EINVAL)
 			return (POINTS_NOREFLINK);
-		warn("points: %s", j->name);
+		warn("points: %s", name);
 		return (POINTS_FAILED);
 	}
-	if (fsync(j->store_fd) != 0) {
+	if (fsync(sfd) != 0) {
 		warn("points: the store's fsync");
 		return (POINTS_FAILED);
 	}
 	return (POINTS_TAKEN);
+}
+
+static int
+point_take(const struct points_job *j)
+{
+	return (point_into(j->store_fd, j->name, j->img_fd, j->dm, 0));
+}
+
+int
+points_last(int dfd, int img_fd, time_t hour)
+{
+	struct points_found	f[1];
+	char			name[POINTS_HOUR_LEN + 1];
+	long			n;
+	int			fd, same = 0;
+
+	if ((n = points_list(dfd, points_top(hour), f, 1)) < 0 ||
+	    points_hour(hour, name) != 0)
+		return (POINTS_FAILED);
+	if (n == 1 && (fd = openat(dfd, f[0].name, O_RDONLY | O_NOFOLLOW |
+	    O_CLOEXEC)) >= 0) {
+		same = points_same(img_fd, fd) == 1;
+		(void)close(fd);
+	}
+	if (same)
+		return (POINTS_UNCHANGED);
+	return (point_into(dfd, name, img_fd, "", 1));
 }
 
 int

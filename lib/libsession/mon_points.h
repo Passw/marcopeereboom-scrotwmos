@@ -252,5 +252,13 @@ struct points_job {
 	char		thin[POINTS_MAX][POINTS_NAME_LEN + 1];
 };
 int	points_run(const struct points_job *j);
+/*
+ * At power-down (doc/design-points-later.md, E): the image at img_fd,
+ * closed (its session stopped, its file system unmounted), cloned into
+ * hour's point in its directory dfd, replacing one there; nothing when
+ * it is as its newest point.  No suspend: nothing has it open.
+ * POINTS_TAKEN, _UNCHANGED, _NOREFLINK or _FAILED.
+ */
+int	points_last(int dfd, int img_fd, time_t hour);
 
 #endif /* _MON_POINTS_H_ */

@@ -179,6 +179,11 @@ struct tt	*tt_new(const struct tt_host *, int points);
 void		 tt_free(struct tt *);
 int		 tt_home_add(struct tt *, const struct tt_dev *);
 int		 tt_home_gone(struct tt *, int slot);
+/*
+ * At power-down, every image closed: each that went while quitting given
+ * its last point.
+ */
+void		 tt_last_points(struct tt *);
 
 void		 tt_tick(struct tt *);
 int		 tt_reaped(struct tt *, pid_t, int status);
