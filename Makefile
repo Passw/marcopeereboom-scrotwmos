@@ -2023,7 +2023,8 @@ SWMTOOL_BUILD = make -C lib/libkeys BUILDDIR=$(MUSL_TBD); \
 	    INSTALLER_PK="$(INSTALLER_PK)" \
 	    RELEASE_PK_NOTREL=$(RELEASE_PK_NOTREL)
 $(SWMTOOL_STATIC): FORCE | musl-root-mirror \
-    $(KOBJ)/host/arch/$(KARCH)/boot/$(KIMAGE)
+    $(KOBJ)/host/arch/$(KARCH)/boot/$(KIMAGE) \
+    $(KOBJ)/netvm/arch/$(KARCH)/boot/$(KIMAGE)
 	@case '$(KOBJ)' in $(CURDIR)/*) ;; *) echo "swmtool-static: the" \
 	    "root sees no $(KOBJ), not in this tree" >&2; exit 1 ;; esac
 	$(call musl_chroot,$(SWMTOOL_BUILD))

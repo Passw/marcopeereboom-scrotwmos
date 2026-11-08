@@ -2083,7 +2083,8 @@ $(OK)/test_install_guard: test_install_guard.sh $(BUILD_TREE) $(SRC_TREE) | $(OK
 	@echo ""
 	@touch $@
 
-$(OK)/test_release_sign: test_release_sign.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
+$(OK)/test_release_sign: test_release_sign.sh $(BUILD_TREE) $(SRC_TREE) | $(OK) \
+    swmtool-test
 	@echo "=== Running release sign test (through the binary) ==="
 	@sh test_release_sign.sh $(B)/swmtool-test
 	@echo ""
