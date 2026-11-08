@@ -41,6 +41,7 @@
 #include <linux/fs.h>
 #include <linux/seccomp.h>
 
+#include <err.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -1498,6 +1499,13 @@ copy(struct work *w)
 	bc.size = w->size;
 	bc.nranges = (uint32_t)w->nr;
 	bc.manlen = (uint32_t)w->slen;
+	/*
+	 * Said before the place is first written to: a cut after it leaves
+	 * the record unclean, one before it wrote nothing (a pull then is
+	 * "absent", the record as it was).  The share's said apart.
+	 */
+	warnx("monitor: place%s: the copy is being written", w->j->share ?
+	    " (share)" : "");
 	w->stage = "COPY";
 	rc = backup_vm_copy(w->vm, &bc, w->r, w->sealed, part,
 	    &w->o->written);

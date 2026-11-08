@@ -38,7 +38,8 @@
  *             past the boot's window, taken as the install's answer says
  *             (allow_hotplug=1), copied, read back
  *   pulled    boot 5: the disk pulled (QMP device_del) while the job
- *             runs: "the place's disk was pulled", no copy of that hour;
+ *             runs, once the copy is being written: "the place's disk was
+ *             pulled", no copy of that hour;
  *             boot 6 with it in: a delta copy (the unclean record's base
  *             read whole first, never "whole"), read back, and every copy
  *             before it still reads back
@@ -1782,15 +1783,6 @@ main(int argc, char *argv[])
 	}
 	/* Two hours past now: the copy's points and floor are now's. */
 	t0 = (time(NULL) / 3600 + 2) * 3600;
-	/*
-	 * Boot 5's pull must cut the copy's writes.  A day's first copy
-	 * thins the day before's copies first (the keep set: the last day's
-	 * all, one a day before), and a pull in that cuts nothing the copy
-	 * wrote: "absent", the record clean again, and boot 6 no base to
-	 * read back.  So boot 5 is never a day's first hour.
-	 */
-	if ((t0 + 5 * 3600) % 86400 == 0)
-		t0 += 3600;
 	for (k = 0; k < BOOTS; k++) {
 		time_t	h = hour_of(k);
 
@@ -1874,8 +1866,8 @@ main(int argc, char *argv[])
 	    "its base read back whole first", NULL });
 	/* pulled: as the copy begins; the next boot's copy a delta. */
 	boot(5, WORLD, pass1, "session ab: launched", 0, (const char *[]){
-	    "--place-slow", "--until", "monitor: place: a copy begins",
-	    "--unplug", "--until", "the place's disk was pulled", "--until",
+	    "--place-slow", "--until",
+	    "monitor: place: the copy is being written", "--unplug", "--until", "the place's disk was pulled", "--until",
 	    "session vm3: launched", "--key", "meta_l shift f6", "--until",
 	    F6_SPAWNED, "--powerdown", NULL }, (const char *[]){
 	    "monitor: points: a point taken", "qemu_console: the place pulled",
