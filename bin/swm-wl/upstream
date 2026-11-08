@@ -5,8 +5,8 @@ libdrm 2.4.134 ac5e74d157830eb8bee44c6a6bf3ad49774ef0dd2a72bdad74a8f20308b52a95 
 libxkbcommon 1.13.2 acc4d5f7c3cbba5f9f8d08d8bdbeede84ecede46792f47929aa9321873385528 https://github.com/xkbcommon/libxkbcommon/archive/refs/tags/xkbcommon-1.13.2.tar.gz
 mtdev 1.1.7 a107adad2101fecac54ac7f9f0e0a0dd155d954193da55c2340c97f2ff1d814e https://bitmath.org/code/mtdev/mtdev-1.1.7.tar.bz2
 libevdev 1.13.4 f00ab8d42ad8b905296fab67e13b871f1a424839331516642100f82ad88127cd https://www.freedesktop.org/software/libevdev/libevdev-1.13.4.tar.xz
-# libudev-zero MUST stay before libinput and wlroots: build order is file
-# order, and both consumers link its static libudev.a from the prefix.
+# libudev-zero: libinput, mesa and wlroots link its static libudev.a
+# from the prefix (LIBS_<name> in mk/agent.mk).
 libudev-zero 1.0.3 0bd89b657d62d019598e6c7ed726ff8fed80e8ba092a83b484d66afb80b77da5 https://github.com/illiliti/libudev-zero/archive/refs/tags/1.0.3.tar.gz
 libinput 1.28.1 a13f8c9a7d93df3c85c66afd135f0296701d8d32f911991b7aa4273fdd6a42a3 https://gitlab.freedesktop.org/libinput/libinput/-/archive/1.28.1/libinput-1.28.1.tar.gz
 libseat 0.9.1 819979c922a0be258aed133d93920bce6a3d3565a60588d6d372ce9db2712cd3 https://git.sr.ht/~kennylevinsen/seatd/archive/0.9.1.tar.gz

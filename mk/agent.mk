@@ -30,11 +30,12 @@
 # https (redirects included) and held to its pin's digest; a stamp of
 # what it is built from (its pin line, its options, the common meson
 # arguments, and the build recipe itself), rewritten only when that
-# changes; and its build, which needs the library before it in the pin
-# file.  A changed pin or option rebuilds that library and every one
-# after it, as they link against it, and none before.  A library built
-# again is first uninstalled from the prefix by its old build, so no
-# file of an older version is left for a neighbor to find.  The stamp
+# changes; and its build, which needs the libraries it builds against
+# (LIBS_<name>).  A changed pin or option rebuilds that library and the
+# ones that build against it, and no other; libraries that do not need
+# each other build at once.  A library built again first takes the
+# files of its last install out of the prefix, so no file of an older
+# version is left for a neighbor to find.  The stamp
 # holds the tarball by its digest, not its mtime: one fetched again into
 # the shared cache rebuilds nothing.  A step that fails leaves its stamp
 # unmade, and the next make starts there.
@@ -53,6 +54,10 @@ include $(TOP)/mk/cc.mk
 .DEFAULT_GOAL := all
 PINS = $(TOP)/bin/swm-wl/upstream
 OUT = $(BUILDDIR)/dom0
+# Every tree this file removes is under $(OUT): with BUILDDIR empty or /
+# it is /dom0, outside the build.
+$(if $(filter-out /,$(BUILDDIR)),,$(error mk/agent.mk: BUILDDIR \
+	'$(BUILDDIR)': not a build directory))
 # The tarballs, each named by its digest: every tree's and every
 # root's, fetched once (the top Makefile's DLCACHE, bound into a root
 # read-only).  Each is checked against its digest before it is unpacked.
@@ -62,7 +67,7 @@ PREFIX = $(OUT)/prefix
 
 # --- the pins ---------------------------------------------------------------
 
-# name|version|digest|url, one per library, in build order.
+# name|version|digest|url, one per library.
 PIN_LINES := $(shell awk '!/^[[:space:]]*(\#|$$)/ { print $$1 "|" $$2 "|" \
 	$$3 "|" $$4 "|" NF }' $(PINS) 2>/dev/null)
 ifeq ($(PIN_LINES),)
@@ -86,6 +91,33 @@ $(foreach l,$(PIN_LINES),$(eval VER_$(call pin,$(l),1) := $(call pin,$(l),2)) \
 	$(eval URL_$(call pin,$(l),1) := $(call pin,$(l),4)) \
 	$(eval TAR_$(call pin,$(l),1) := $(DL)/$(call pin,$(l),3)-$(notdir \
 	$(call pin,$(l),4))))
+
+# --- what each library builds against -------------------------------------
+
+# The libraries of the prefix each one's configure finds, every one
+# named: two libraries not named here build at once, so one found and
+# not named would be there or not by the order they happen to run.
+LIBS_freetype =
+LIBS_wayland =
+LIBS_pixman =
+LIBS_libdrm =
+LIBS_libxkbcommon =
+LIBS_mtdev =
+LIBS_libevdev =
+LIBS_libudev-zero =
+LIBS_libinput = mtdev libevdev libudev-zero
+LIBS_libseat =
+LIBS_libdisplay-info =
+LIBS_mesa = libdrm libudev-zero
+LIBS_wlroots = wayland pixman libdrm libxkbcommon libudev-zero libinput \
+	libseat libdisplay-info mesa
+LIBS_libepoxy = mesa
+LIBS_virglrenderer = libepoxy libdrm
+LIBS_libressl =
+LIBS_libnl =
+LIBS_wpa_supplicant = libressl libnl
+$(foreach n,$(NAMES),$(if $(filter undefined,$(origin LIBS_$(n))),$(error \
+	mk/agent.mk: no LIBS_$(n): what $(n) builds against)))
 
 # --- each library's options ---------------------------------------------------
 
@@ -197,7 +229,8 @@ agent-tools:
 
 # A library with <name>.patch beside the pin file is patched once unpacked
 # (bin/swm-wl/mesa.patch).  The patch's digest is in the library's want
-# line, so an edit to it rebuilds the library and every one after.
+# line, so an edit to it rebuilds the library and the ones built
+# against it.
 $(foreach n,$(NAMES),$(eval PATCH_$(n) := $(wildcard $(dir $(PINS))$(n).patch)))
 $(foreach n,$(NAMES),$(if $(PATCH_$(n)),$(eval PSUM_$(n) := patch \
 	$(shell sha256sum $(PATCH_$(n)) | cut -c1-64))))
@@ -640,21 +673,23 @@ $(TAR_$(1)):
 endef
 
 # A library's source, held to its pin, unpacked to one directory under
-# SRC, patched, and each line the build depends on in it checked
+# SRC (through its own .extract-<name>: libraries unpack at once),
+# patched, and each line the build depends on in it checked
 # (libinput's shared library made static here too).  LIB_BUILD makes it
 # first; alone, it gives the host's tests a library's source, nothing
 # built ($(OUT)/<name>.src, below).
 define LIB_SRC
 	@got=$$(sha256sum $(TAR) | cut -d' ' -f1); [ "$$got" = "$(SHA)" ] || \
 	    { echo "agent: $(notdir $(TAR)) hash mismatch: $$got" >&2; exit 1; }
-	rm -rf $(SRC)/$(NAME)-* $(SRC)/.extract
-	mkdir -p $(SRC)/.extract
-	tar -C $(SRC)/.extract -xf $(TAR)
-	top=$$(ls -1 $(SRC)/.extract); \
+	rm -rf $(SRC)/$(NAME)-[0-9]* $(SRC)/.extract-$(NAME)
+	mkdir -p $(SRC)/.extract-$(NAME)
+	tar -C $(SRC)/.extract-$(NAME) -xf $(TAR)
+	top=$$(ls -1 $(SRC)/.extract-$(NAME)); \
 	[ -n "$$top" ] && [ $$(echo "$$top" | wc -l) -eq 1 ] || \
 	    { echo "agent: $(notdir $(TAR)) does not unpack to one directory" >&2; \
 	    exit 1; }; \
-	mv "$(SRC)/.extract/$$top" $(SRC)/$(NAME)-$(VER) && rmdir $(SRC)/.extract
+	mv "$(SRC)/.extract-$(NAME)/$$top" $(SRC)/$(NAME)-$(VER) && \
+	    rmdir $(SRC)/.extract-$(NAME)
 	if [ $(NAME) = libinput ]; then \
 		grep -q "shared_library('input'," $(SRC)/$(NAME)-$(VER)/meson.build || \
 		    { echo "agent: libinput: shared_library('input',) not found" \
@@ -733,30 +768,28 @@ define LIB_SRC
 	fi
 endef
 
-# How one library is built and installed: its old build uninstalled first,
-# the source unpacked to one directory, libinput's shared library made
-# static, then meson, autotools or a plain Makefile, whichever it has;
-# the supplicant its own make, with wpa_supplicant.config, installed as
-# sbin/wpa_supplicant.
-# What the install put in the prefix, each file changed after the build
-# began (its inode's change time: an install may keep a file's own time),
-# is listed in $(OUT)/<name>.files beside the stamp, and the stamp stands
-# only while all of it is there (scripts/prefix-gone.sh).
+# How one library is built and installed: the files of its last install
+# taken out of the prefix first, the source unpacked to one directory,
+# libinput's shared library made static, then meson, autotools or a
+# plain Makefile, whichever it has; the supplicant its own make, with
+# wpa_supplicant.config, installed as sbin/wpa_supplicant.  Each installs
+# into a stage of its own (DESTDIR), which is listed in
+# $(OUT)/<name>.files beside the stamp and then copied into the prefix:
+# two libraries installing at once each list their own files alone.  The
+# stamp stands only while all of them are there (scripts/prefix-gone.sh).
 # This text is part of every stamp: a change to it rebuilds the stack.
 define LIB_BUILD
 	rm -f $@
-	for d in $(SRC)/$(NAME)-*; do \
-		[ -d "$$d" ] || continue; \
-		if [ -d "$$d/build-static" ]; then \
-			ninja -C "$$d/build-static" uninstall >/dev/null 2>&1 || :; \
-		elif [ -f "$$d/Makefile" ]; then \
-			make -C "$$d" uninstall PREFIX=$(PREFIX) \
-			    LIBDIR=$(PREFIX)/lib >/dev/null 2>&1 || :; \
-		fi; \
-	done
 	mkdir -p $(PREFIX)
+	if [ -f $(OUT)/$(NAME).files ]; then \
+		( cd $(PREFIX) && tr '\n' '\0' | xargs -0 -r rm -f ) \
+		    < $(OUT)/$(NAME).files; \
+	fi
 	rm -f $(OUT)/$(NAME).files
-	touch $(OUT)/$(NAME).began
+	@case '$(STAGE)' in $(OUT)/stage/?*) ;; *) echo "agent: $(NAME):" \
+	    "the stage '$(STAGE)' is not a directory under $(OUT)/stage:" \
+	    "nothing removed" >&2; exit 1 ;; esac
+	rm -rf $(STAGE)
 	$(LIB_SRC)
 	@echo "agent: building $(NAME)-$(VER)"
 	@d=$(SRC)/$(NAME)-$(VER); \
@@ -768,7 +801,7 @@ define LIB_BUILD
 		  LDFLAGS="-static-pie -L$(PREFIX)/lib" \
 		  PKG_CONFIG="pkg-config --static" wpa_supplicant && \
 		  install -D -m 0755 wpa_supplicant \
-		  $(PREFIX)/sbin/wpa_supplicant ) \
+		  $(STAGE)$(PREFIX)/sbin/wpa_supplicant ) \
 		  > $(OUT)/$(NAME).build.log 2>&1 || \
 		    { echo "agent: build of wpa_supplicant failed: see" \
 		    "$(OUT)/$(NAME).build.log" >&2; exit 1; }; \
@@ -824,20 +857,23 @@ define LIB_BUILD
 				rm -f $$x; \
 			done; \
 		fi; \
-		ninja -C $$d/build-static install >> $(OUT)/$(NAME).build.log 2>&1 || \
+		DESTDIR=$(STAGE) ninja -C $$d/build-static install \
+		    >> $(OUT)/$(NAME).build.log 2>&1 || \
 		    { echo "agent: install of $(NAME) failed: see" \
 		    "$(OUT)/$(NAME).build.log" >&2; exit 1; }; \
 	elif [ -x $$d/configure ] || [ -f $$d/autogen.sh ]; then \
 		( cd $$d && { [ -x ./configure ] || ./autogen.sh; } && \
 		  ./configure --prefix=$(PREFIX) --libdir=$(PREFIX)/lib \
 		      --enable-static --disable-shared $(OPTS) && \
-		  make -j$$(nproc) && make install ) > $(OUT)/$(NAME).build.log \
+		  make -j$$(nproc) && make install DESTDIR=$(STAGE) ) \
+		  > $(OUT)/$(NAME).build.log \
 		  2>&1 || \
 		    { echo "agent: autotools build of $(NAME) failed: see" \
 		    "$(OUT)/$(NAME).build.log" >&2; exit 1; }; \
 	elif [ -f $$d/Makefile ]; then \
 		( cd $$d && make -j$$(nproc) install-static PREFIX=$(PREFIX) \
-		  LIBDIR=$(PREFIX)/lib ) > $(OUT)/$(NAME).build.log 2>&1 || \
+		  LIBDIR=$(PREFIX)/lib DESTDIR=$(STAGE) ) \
+		  > $(OUT)/$(NAME).build.log 2>&1 || \
 		    { echo "agent: make build of $(NAME) failed: see" \
 		    "$(OUT)/$(NAME).build.log" >&2; exit 1; }; \
 	else \
@@ -845,18 +881,23 @@ define LIB_BUILD
 		    "the source" >&2; exit 1; \
 	fi
 	@if [ $(NAME) = libudev-zero ]; then \
-		[ -f $(PREFIX)/lib/libudev.a ] && \
-		    [ -f $(PREFIX)/lib/pkgconfig/libudev.pc ] || \
+		[ -f $(STAGE)$(PREFIX)/lib/libudev.a ] && \
+		    [ -f $(STAGE)$(PREFIX)/lib/pkgconfig/libudev.pc ] || \
 		    { echo "agent: libudev-zero: libudev.a or libudev.pc missing" \
-		    "from the prefix after install-static" >&2; exit 1; }; \
+		    "from its install after install-static" >&2; exit 1; }; \
 	fi
-	@( cd $(PREFIX) && find . ! -type d -cnewer $(OUT)/$(NAME).began ) | \
+	@[ -d $(STAGE)$(PREFIX) ] && \
+	    [ -z "$$(find $(STAGE) ! -type d ! -path '$(STAGE)$(PREFIX)/*' | \
+	    head -n 1)" ] || { echo "agent: $(NAME): its install put files" \
+	    "outside the prefix, or none in it" >&2; exit 1; }
+	@( cd $(STAGE)$(PREFIX) && find . ! -type d ) | \
 	    sed 's|^\./||' | LC_ALL=C sort > $(OUT)/$(NAME).files.new
 	@[ -s $(OUT)/$(NAME).files.new ] || \
 	    { echo "agent: $(NAME): its install put nothing in the" \
 	    "prefix" >&2; exit 1; }
+	cp -PR $(STAGE)$(PREFIX)/. $(PREFIX)/
+	rm -rf $(STAGE)
 	mv $(OUT)/$(NAME).files.new $(OUT)/$(NAME).files
-	rm -f $(OUT)/$(NAME).began
 	cp $(WANT) $@
 endef
 RECIPE_SUM := $(shell printf '%s' '$(subst ','\'',$(value LIB_SRC) \
@@ -872,8 +913,9 @@ $(OUT)/$(1).want: agent-want
 	    '$(VER_$(1)) $(SHA_$(1)) $(OPT_$(1)) $(COMMON) $(CFLAGS) $(RECIPE_SUM) $(PSUM_$(1)) $(WANT_$(1))' > $$@
 endef
 
-# The build: its stamp needs its tarball, its want and the library before
-# it, so a rebuild of one rebuilds every one after.
+# The build: its stamp needs its tarball, its want and the stamps of the
+# libraries it builds against, so a rebuild of one rebuilds those built
+# against it, and no other.  ONLY_PINS builds against what it names.
 define lib_stamp
 $(OUT)/$(1).stamp: NAME = $(1)
 $(OUT)/$(1).stamp: VER = $(VER_$(1))
@@ -882,7 +924,9 @@ $(OUT)/$(1).stamp: TAR = $(TAR_$(1))
 $(OUT)/$(1).stamp: OPTS = $(OPT_$(1))
 $(OUT)/$(1).stamp: WANT = $(OUT)/$(1).want
 $(OUT)/$(1).stamp: PATCH = $(PATCH_$(1))
-$(OUT)/$(1).stamp: $(OUT)/$(1).want $(PATCH_$(1)) $(DEPS_$(1)) $(2) \
+$(OUT)/$(1).stamp: STAGE = $(OUT)/stage/$(1)
+$(OUT)/$(1).stamp: $(OUT)/$(1).want $(PATCH_$(1)) $(DEPS_$(1)) \
+    $(patsubst %,$(OUT)/%.stamp,$(filter $(NAMES),$(LIBS_$(1)))) \
     | $(TAR_$(1)) $(TOOLS_OK)
 	$$(LIB_BUILD)
 endef
@@ -910,17 +954,15 @@ $(foreach n,$(NAMES),$(eval $(call lib_fetch,$(n))))
 fetch: $(foreach n,$(NAMES),$(TAR_$(n)))
 $(foreach n,$(NAMES),$(eval $(call lib_want,$(n))))
 $(foreach n,$(NAMES),$(eval $(call lib_src,$(n))))
-$(foreach i,$(shell seq 1 $(words $(NAMES))),$(eval $(call lib_stamp,$(word \
-	$(i),$(NAMES)),$(if $(filter 1,$(i)),,$(OUT)/$(word $(shell expr $(i) - \
-	1),$(NAMES)).stamp))))
+$(foreach n,$(NAMES),$(eval $(call lib_stamp,$(n))))
 
 # A library whose stamp stands while what it installed is gone from the
-# prefix builds again, and every library after it with it.
+# prefix builds again, and the ones built against it with it.
 GONE := $(shell sh $(TOP)/scripts/prefix-gone.sh $(OUT) $(NAMES))
 $(foreach n,$(GONE),$(eval $(OUT)/$(n).stamp: agent-gone))
 agent-gone:
 
-STACK = $(OUT)/$(lastword $(NAMES)).stamp
+STACK = $(patsubst %,$(OUT)/%.stamp,$(NAMES))
 
 # --- the stack ----------------------------------------------------------------
 
