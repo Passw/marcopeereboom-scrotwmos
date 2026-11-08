@@ -73,9 +73,9 @@
  * The container METADATA (version, nslots, id, and each slot's
  * type/rounds/salt/nonce) is not itself authenticated: the AEAD stops a
  * forged master, but an attacker who can write the file can still strip a
- * slot or roll back to an older copy.  Rollback and tamper-evidence are
- * the boot stub's job -- a monotonic counter in TPM NV and the measured
- * boot chain -- not this container's.
+ * slot or roll back to an older copy.  Nothing catches that: the box
+ * keeps no counter off the disk, and the TPM is deferred
+ * (doc/open-questions.html).
  */
 
 #define KEYS_MASTER_LEN		32
