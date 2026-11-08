@@ -10164,6 +10164,13 @@ main(int argc, char **argv)
 		    "%wheel ALL=(ALL:ALL) ALL\n", 25) == 0 &&
 		    stat(p, &sb) == 0 && (sb.st_mode & 07777) == 0440;
 		free(got);
+		/* The font by the screen's density, at each start. */
+		at("fb/etc/sv/swm-wl/run", p, sizeof(p));
+		got = ok ? slurp(p, &glen) : NULL;
+		ok = got != NULL && strstr((char *)got,
+		    "-ge 170 ] && px=28 ff=1.25\n") != NULL &&
+		    strstr((char *)got, "/srv/*/etc/xdg/foot/foot.ini") != NULL;
+		free(got);
 		/* The lock: swaylock's config, zzz's hook. */
 		at("fb/etc/swaylock/config", p, sizeof(p));
 		got = ok ? slurp(p, &glen) : NULL;
