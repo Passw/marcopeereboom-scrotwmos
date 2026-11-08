@@ -10136,6 +10136,8 @@ main(int argc, char **argv)
 		    "/usr/local/bin/swm-wl ") &&
 		    strstr((char *)got, "openvt") == NULL &&
 		    strstr((char *)got, "no user $SWM_USER") &&
+		    strstr((char *)got, "\nexport LANG=en_US.UTF-8\n"
+		    "cd \"$HOME\"\n") &&
 		    strstr((char *)got, "WLR_RENDERER") == NULL &&
 		    strstr((char *)got, "engine/*/preempt_timeout_ms; do\n"
 		    "\t[ -w \"$f\" ] && echo 100 ") &&
