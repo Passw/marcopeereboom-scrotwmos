@@ -94,11 +94,12 @@ static void
 test_names(void)
 {
 	char	 sys[] = "/tmp/test-fw-sys.XXXXXX", cmd[128], *names[8];
+	int	 net[8];
 	int	 n, i;
 
 	if (mkdtemp(sys) == NULL)
 		err(1, "mkdtemp");
-	n = firmware_names(&firmware_map, sys, names, 8);
+	n = firmware_names(&firmware_map, sys, names, net, 8);
 	tally_check(n == 2 && strcmp(names[0], "regulatory.db") == 0 &&
 	    strcmp(names[1], "regulatory.db.p7s") == 0,
 	    "names: no devices, only the drivers that claim none");
@@ -110,7 +111,7 @@ test_names(void)
 	    "pci:v00008086d000046A6sv00001043sd00001A13bc03sc00i00");
 	mkdev(sys, "usb", "1-1", "usb:v0BDAp8153d3100dc00dsc00dp00ic02");
 	mkdev(sys, "pci", "0000:00:1f.0", NULL);	/* no modalias */
-	n = firmware_names(&firmware_map, sys, names, 8);
+	n = firmware_names(&firmware_map, sys, names, net, 8);
 	tally_check(n == 4 && strcmp(names[0], "regulatory.db") == 0 &&
 	    strcmp(names[1], "regulatory.db.p7s") == 0 &&
 	    strcmp(names[2], "i915/adlp_dmc.bin") == 0 &&
@@ -127,10 +128,13 @@ test_names(void)
 	    "pci:v000014E4d00001677sv00001043sd00001A13bc02sc00i00");
 	mkattr(sys, "0000:03:00.0", "driver_override", "pci-stub");
 	mkattr(sys, "0000:03:00.0", "class", "0x020000");
-	n = firmware_names(&firmware_map, sys, names, 8);
+	n = firmware_names(&firmware_map, sys, names, net, 8);
 	tally_check(n == 5 && strcmp(names[3], "rtl_nic/rtl8168h-2.fw") == 0 &&
 	    strcmp(names[4], "tigon/tg3.bin") == 0,
 	    "names: a NIC the boot holds is the net VM's: its firmware wanted");
+	tally_check(n == 5 && net[3] && net[4] && !net[0] && !net[1] &&
+	    !net[2], "names: a network card's (class 02) marked for the net "
+	    "VM; the display GPU's and the machine's not");
 	for (i = 0; i < n; i++)
 		free(names[i]);
 	/*
@@ -145,26 +149,26 @@ test_names(void)
 	    "pci:v000010DEd000028B0sv000010DEsd00001870bc03sc00i00");
 	mkattr(sys, "0000:01:00.0", "class", "0x030000");
 	mkattr(sys, "0000:01:00.0", "boot_vga", "1");
-	n = firmware_names(&firmware_map, sys, names, 8);
+	n = firmware_names(&firmware_map, sys, names, net, 8);
 	tally_check(n == 4 && strcmp(names[2], "rtl_nic/rtl8168h-2.fw") == 0,
 	    "names: a GPU that is not the display GPU wants none, unmarked");
 	for (i = 0; i < n; i++)
 		free(names[i]);
 	mkattr(sys, "0000:00:02.0", "boot_vga", "1");
 	mkattr(sys, "0000:01:00.0", "boot_vga", "0");
-	n = firmware_names(&firmware_map, sys, names, 8);
+	n = firmware_names(&firmware_map, sys, names, net, 8);
 	tally_check(n == 5 && strcmp(names[2], "i915/adlp_dmc.bin") == 0,
 	    "names: the display GPU's firmware is wanted");
 	for (i = 0; i < n; i++)
 		free(names[i]);
 	mkattr(sys, "0000:00:02.0", "boot_vga", "0");
-	n = firmware_names(&firmware_map, sys, names, 8);
+	n = firmware_names(&firmware_map, sys, names, net, 8);
 	tally_check(n == 5 && strcmp(names[2], "i915/adlp_dmc.bin") == 0,
 	    "names: no display GPU: none held, as the monitor releases every "
 	    "GPU");
 	for (i = 0; i < n; i++)
 		free(names[i]);
-	n = firmware_names(&firmware_map, sys, names, 3);
+	n = firmware_names(&firmware_map, sys, names, net, 3);
 	tally_check(n == 3, "names: at most max");
 	for (i = 0; i < n; i++)
 		free(names[i]);
@@ -293,7 +297,7 @@ test_ucode(void)
 int
 main(void)
 {
-	tally_plan(15);
+	tally_plan(16);
 	test_names();
 	test_pkg();
 	test_family();

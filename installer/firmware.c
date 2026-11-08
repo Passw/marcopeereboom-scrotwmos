@@ -178,36 +178,43 @@ out:
 
 /*
  * Whether this machine has map's driver mod: a device whose modalias one
- * of its ids matches, or it claims no device at all.
+ * of its ids matches, or it claims no device at all.  *net set when a
+ * device it matches is a PCI network card (class 02, "bc02"): its
+ * firmware goes to the net VM too (KEYS_FIRMWARE_NETVM).
  */
 static int
 mod_present(const struct fwmap *map, const char *mod, char *const *dev,
-    size_t ndev)
+    size_t ndev, int *net)
 {
 	const struct fwmap_ent	*a;
 	size_t			 i;
-	int			 claims = 0;
+	int			 claims = 0, have = 0;
 
+	*net = 0;
 	for (a = map->alias; a->mod != NULL; a++) {
 		if (strcmp(a->mod, mod) != 0)
 			continue;
 		claims = 1;
 		for (i = 0; i < ndev; i++)
-			if (fnmatch(a->val, dev[i], 0) == 0)
-				return (1);
+			if (fnmatch(a->val, dev[i], 0) == 0) {
+				have = 1;
+				if (strncmp(dev[i], "pci:", 4) == 0 &&
+				    strstr(dev[i], "bc02sc") != NULL)
+					*net = 1;
+			}
 	}
-	return (!claims);
+	return (have || !claims);
 }
 
 int
 firmware_names(const struct fwmap *map, const char *sys, char **names,
-    int max)
+    int *net, int max)
 {
 	const struct fwmap_ent	*f;
 	const char		*mod = NULL;
 	char			**dev;
 	size_t			 ndev;
-	int			 i, k = 0, have = 0;
+	int			 i, k = 0, have = 0, nic = 0;
 
 	if ((i = dev_aliases(sys, &dev, &ndev)) != 0) {
 		if (i < 0)
@@ -218,15 +225,17 @@ firmware_names(const struct fwmap *map, const char *sys, char **names,
 	for (f = map->fw; f->mod != NULL; f++) {
 		if (mod == NULL || strcmp(mod, f->mod) != 0) {
 			mod = f->mod;
-			have = mod_present(map, mod, dev, ndev);
+			have = mod_present(map, mod, dev, ndev, &nic);
 		}
 		if (!have)
 			continue;
 		for (i = 0; i < k; i++)
 			if (strcmp(names[i], f->val) == 0)
 				break;
-		if (i < k)
+		if (i < k) {
+			net[i] |= nic;
 			continue;
+		}
 		if (!name_ok(f->val)) {
 			warnx("firmware: %s: not a name to lay down", f->val);
 			continue;
@@ -236,6 +245,7 @@ firmware_names(const struct fwmap *map, const char *sys, char **names,
 			    "left out", max, f->val);
 			break;
 		}
+		net[k] = nic;
 		if ((names[k] = strdup(f->val)) == NULL) {
 			while (k > 0)
 				free(names[--k]);
@@ -373,6 +383,7 @@ struct fw_file {
 	char	rec[KEYS_FIRMWARE_NAME_MAX + 1];
 	char	path[PATH_MAX];
 	off_t	size;
+	int	net;	/* a network card's: laid for the net VM too */
 };
 
 static int
@@ -647,7 +658,7 @@ fw_keys(const char *root)
  * was built with; said when there is none, or it is another kernel's.
  */
 static int
-fw_wanted(char **names)
+fw_wanted(char **names, int *net)
 {
 	struct utsname	u;
 
@@ -659,13 +670,14 @@ fw_wanted(char **names)
 	if (uname(&u) == 0 && strcmp(u.release, firmware_map.release) != 0)
 		warnx("firmware: the device table is kernel %s's, this is "
 		    "%s: taken as it is", firmware_map.release, u.release);
-	return (firmware_names(&firmware_map, "/sys", names,
+	return (firmware_names(&firmware_map, "/sys", names, net,
 	    FIRMWARE_NAMES_MAX));
 }
 
 int
 firmware_collect(const char *repo, uint8_t **out, size_t *len)
 {
+	int		 net[FIRMWARE_NAMES_MAX];
 	char		*names[FIRMWARE_NAMES_MAX], *cpu, root[] =
 			    "/tmp/swm-fw.XXXXXX", cache[PATH_MAX];
 	char		 ufile[64], rec[KEYS_FIRMWARE_NAME_MAX + 1];
@@ -680,7 +692,7 @@ firmware_collect(const char *repo, uint8_t **out, size_t *len)
 
 	*out = NULL;
 	*len = 0;
-	if ((n = fw_wanted(names)) < 0)
+	if ((n = fw_wanted(names, net)) < 0)
 		return (-1);
 	if ((cpu = slurp("/proc/cpuinfo", FW_CPUINFO_MAX)) != NULL &&
 	    firmware_ucode(cpu, &upkg, ufile, sizeof(ufile), &urec) != 0)
@@ -744,7 +756,8 @@ firmware_collect(const char *repo, uint8_t **out, size_t *len)
 		goto done;
 	}
 
-	if ((files = calloc((size_t)n + FW_FAMILY_MAX + 1,
+	/* Twice: a network card's files are laid again for the net VM. */
+	if ((files = calloc(2 * ((size_t)n + FW_FAMILY_MAX + 1),
 	    sizeof(*files))) == NULL) {
 		rc = -1;
 		goto done;
@@ -759,16 +772,16 @@ firmware_collect(const char *repo, uint8_t **out, size_t *len)
 	for (j = 0; j < n; j++) {
 		(void)snprintf(rec, sizeof(rec), KEYS_FIRMWARE_DIR "%s",
 		    names[j]);
-		if (firmware_family(names[j], names[j])) {
-			k = nf;
+		k = nf;
+		if (firmware_family(names[j], names[j]))
 			fw_family_find(rootfd, names[j], files, &nf,
 			    (size_t)n + FW_FAMILY_MAX);
-			if (nf == k)
-				gone++;
-		} else if (fw_find(rootfd, names[j], rec, &files[nf]) == 0)
+		else if (fw_find(rootfd, names[j], rec, &files[nf]) == 0)
 			nf++;
-		else
+		if (nf == k)
 			gone++;
+		for (; k < nf; k++)
+			files[k].net = net[j];
 	}
 	if (gone > 0)
 		log_only("firmware: %zu of %d names no package ships\n", gone,
@@ -785,7 +798,28 @@ firmware_collect(const char *repo, uint8_t **out, size_t *len)
 	for (i = k = 0; i < nf; i++)
 		if (k == 0 || strcmp(files[i].rec, files[k - 1].rec) != 0)
 			files[k++] = files[i];
+		else
+			files[k - 1].net |= files[i].net;
 	nf = k;
+	/*
+	 * A network card's files again under KEYS_FIRMWARE_NETVM: the net VM
+	 * is given that directory alone, not every device's firmware, which
+	 * it unpacks into its own RAM (114 MB of
+	 * it in 256 MiB, a panic at boot).
+	 */
+	for (i = 0, k = nf; i < nf; i++) {
+		if (!files[i].net)
+			continue;
+		files[k] = files[i];
+		if (snprintf(files[k].rec, sizeof(files[k].rec), "%s%s%s",
+		    KEYS_FIRMWARE_DIR, KEYS_FIRMWARE_NETVM, files[i].rec +
+		    sizeof(KEYS_FIRMWARE_DIR) - 1) < (int)sizeof(files[k].rec))
+			k++;
+	}
+	if (k > nf) {
+		nf = k;
+		qsort(files, nf, sizeof(files[0]), fw_cmp);
+	}
 	for (i = 0, cap = KEYS_FIRMWARE_MAGIC_LEN; i < nf; i++)
 		cap += 2 + strlen(files[i].rec) + 4 + (size_t)files[i].size;
 	if (cap > KEYS_FIRMWARE_MAX) {

@@ -7241,8 +7241,9 @@ monitor_trunk_tick(void)
 		} else {
 			monitor_trunk_nics(&cfg);
 			if (cfg.vfio_group[0] > 0) {
-				/* Their firmware, the machine's (mon_netfw.h). */
-				if (mon_netfw_open("/lib/firmware", &cfg, errbuf,
+				/* Their firmware, the NICs' alone (mon_netfw.h). */
+				if (mon_netfw_open("/" KEYS_FIRMWARE_DIR
+				    KEYS_FIRMWARE_NETVM, &cfg, errbuf,
 				    sizeof(errbuf)) == 0 && errbuf[0] != '\0')
 					warnx("trunk: no firmware: %s", errbuf);
 				cfg.net_dns = privsep_dns;

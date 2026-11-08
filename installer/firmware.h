@@ -59,11 +59,12 @@ extern const struct fwmap	firmware_map;
 /*
  * The names map's drivers want for the devices under sys (/sys): each
  * once, at most max, each a name keys_firmware_rec takes under
- * lib/firmware/ (others are said and left).  names[i] are malloc'd; the
- * count, or -1 on no memory.
+ * lib/firmware/ (others are said and left), net[i] 1 when a network card
+ * wants it (its firmware laid again for the net VM, KEYS_FIRMWARE_NETVM).
+ * names[i] are malloc'd; the count, or -1 on no memory.
  */
 int		 firmware_names(const struct fwmap *map, const char *sys,
-		    char **names, int max);
+		    char **names, int *net, int max);
 
 /* The Void package that ships name (a name under /usr/lib/firmware). */
 const char	*firmware_pkg(const char *name);

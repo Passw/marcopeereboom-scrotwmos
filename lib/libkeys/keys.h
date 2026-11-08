@@ -656,6 +656,8 @@ size_t	keys_config_cpio(const struct keys_config *c, const uint8_t *part,
 #define KEYS_FIRMWARE_MAGIC_LEN	8
 #define KEYS_FIRMWARE_NAME_MAX	200
 #define KEYS_FIRMWARE_DIR	"lib/firmware/"
+/* Under it, a network card's firmware again: the net VM's, alone. */
+#define KEYS_FIRMWARE_NETVM	"netvm/"
 #define KEYS_FIRMWARE_UCODE_INTEL "kernel/x86/microcode/GenuineIntel.bin"
 #define KEYS_FIRMWARE_UCODE_AMD	"kernel/x86/microcode/AuthenticAMD.bin"
 void	keys_firmware_master(const uint8_t disk[KEYS_DISK_KEY_LEN],

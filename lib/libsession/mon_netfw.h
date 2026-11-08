@@ -22,7 +22,8 @@
  * (passed whole).  The dom0 holds no NIC driver;
  * the trunk's kernel does, and asks for the files its NICs need.  The
  * stub laid the machine's checked set (KEYS_BLOB_FIRMWARE) under the
- * dom0's /lib/firmware; the trunk is given the same files, read again
+ * dom0's /lib/firmware, and its network cards' files again under
+ * KEYS_FIRMWARE_NETVM; the trunk is given those alone, read again
  * into records (keys_firmware_rec) and laid as the stub lays them
  * (keys_firmware_cpio), its second initramfs: -i and its digest -I, as a
  * whole GPU's gpu-fw.  Never the early microcode, which is the host
@@ -35,7 +36,7 @@ struct session_config;
 
 /*
  * The archive of every regular file under dir (the dom0's
- * /lib/firmware) for cfg, the trunk's: a sealed memfd, read-only, in
+ * /lib/firmware/netvm, named as under /lib/firmware) for cfg, the trunk's: a sealed memfd, read-only, in
  * initrd_fd, its sha256 in initrd_hash.  1; 0 with why in line for a
  * tree that does not read, holds anything but files and directories or
  * is past KEYS_FIRMWARE_MAX, nothing left open; 0 and line "" for an
