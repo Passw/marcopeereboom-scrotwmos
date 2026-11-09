@@ -520,6 +520,25 @@ int	keys_handoff_cpio(const uint8_t master[KEYS_MASTER_LEN],
 	    const uint8_t *home_key, uint8_t out[KEYS_HANDOFF_CPIO_LEN]);
 
 /*
+ * byol's boot: the root's LUKS key as an initrd laid after dracut's, one
+ * regular file, 0400 root, at the rootfs root, then the trailer.  dracut
+ * opens the root with it by rd.luks.key=KEYS_ROOTKEY_PATH:/ ("/": the
+ * initrd itself), and asks the passphrase when it does not open.  The key
+ * is the disk key (KEYS_BLOB_DISK), a LUKS keyslot of the root's.  It
+ * lives in the rootfs only until switch_root empties it.  Freestanding: the
+ * byol stub links it.  0, or -1 on a NULL argument (out untouched).  out
+ * holds the key: the caller wipes it at last use.
+ */
+#define KEYS_ROOTKEY_FILE	"swm-root.key"
+#define KEYS_ROOTKEY_PATH	"/" KEYS_ROOTKEY_FILE
+#define KEYS_ROOTKEY_CPIO_LEN \
+	(KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_ROOTKEY_FILE)) + \
+	 KEYS_CPIO_ALIGN((size_t)KEYS_DISK_KEY_LEN) + \
+	 KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CPIO_TRAILER)))
+int	keys_rootkey_cpio(const uint8_t disk_key[KEYS_DISK_KEY_LEN],
+	    uint8_t out[KEYS_ROOTKEY_CPIO_LEN]);
+
+/*
  * A world's config (KEYS_BLOB_CONFIG): its dom0.conf, dom0.fstab and
  * hostname, and the boot image it belongs to.  The blob's plaintext is four
  * fields, each le32(len) || bytes, in that order, and nothing after them.

@@ -1029,6 +1029,49 @@ test_handoff_cpio(void)
 }
 
 /*
+ * keys_rootkey_cpio: byol's root key as an appended initrd, the file
+ * dracut's rd.luks.key=/swm-root.key:/ reads.  A newc file entry (0400
+ * root), the 64-byte key, the trailer, each 4-aligned: 124 + 64 + 124.
+ */
+static void
+test_rootkey_cpio(void)
+{
+	uint8_t	disk[KEYS_DISK_KEY_LEN], got[KEYS_ROOTKEY_CPIO_LEN + 1];
+	size_t	i;
+
+	for (i = 0; i < sizeof(disk); i++)
+		disk[i] = (uint8_t)(0xa0 + i);
+	tally_check(KEYS_ROOTKEY_CPIO_LEN == 312 &&
+	    strcmp(KEYS_ROOTKEY_PATH, "/swm-root.key") == 0,
+	    "rootkey cpio: 124 + 64 + 124 bytes, at /swm-root.key");
+	memset(got, 0xee, sizeof(got));
+	tally_check(keys_rootkey_cpio(disk, got) == 0 &&
+	    got[KEYS_ROOTKEY_CPIO_LEN] == 0xee,
+	    "rootkey cpio: built, no byte past its length");
+	tally_check(memcmp(got, "070701", 6) == 0 &&
+	    cpio_field(got, 6) == 1 && cpio_field(got, 14) == 0100400 &&
+	    cpio_field(got, 22) == 0 && cpio_field(got, 30) == 0 &&
+	    cpio_field(got, 38) == 1 &&
+	    cpio_field(got, 54) == KEYS_DISK_KEY_LEN &&
+	    cpio_field(got, 94) == (long)sizeof(KEYS_ROOTKEY_FILE) &&
+	    memcmp(got + 110, "swm-root.key", 13) == 0 && got[123] == 0,
+	    "rootkey cpio: one regular file, 0400 root, its name and size");
+	tally_check(eq(got + 124, disk, sizeof(disk)),
+	    "rootkey cpio: the file's data is the key");
+	tally_check(memcmp(got + 188, "070701", 6) == 0 &&
+	    cpio_field(got + 188, 54) == 0 &&
+	    memcmp(got + 188 + 110, "TRAILER!!!", 11) == 0 &&
+	    got[309] == 0 && got[310] == 0 && got[311] == 0,
+	    "rootkey cpio: the trailer, zero-padded to the end");
+	memset(got, 0xee, sizeof(got));
+	tally_check(keys_rootkey_cpio(NULL, got) == -1 &&
+	    keys_rootkey_cpio(disk, NULL) == -1 && got[0] == 0xee,
+	    "rootkey cpio: NULL arguments refused, out untouched");
+	explicit_bzero(disk, sizeof(disk));
+	explicit_bzero(got, sizeof(got));
+}
+
+/*
  * A world's config (KEYS_BLOB_CONFIG): its name, per username like the boot
  * blob; the plaintext codec, four le32-framed fields, each checked -- the
  * three files, and the boot image's header digest, exactly its length,
@@ -2310,7 +2353,7 @@ main(void)
 	uint8_t			buf[KEYS_WRAP_WIRE_LEN];
 	uint8_t			id1[KEYS_ID_LEN], id2[KEYS_ID_LEN];
 
-	tally_plan(341);
+	tally_plan(347);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -2336,6 +2379,7 @@ main(void)
 	test_screen_hash();
 	test_handoff();
 	test_handoff_cpio();
+	test_rootkey_cpio();
 	/* M7 D2: A/B slots on one master */
 	test_ab_slots();
 	/* The lay-down: a sealed config per world */

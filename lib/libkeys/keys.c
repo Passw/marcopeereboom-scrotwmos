@@ -679,6 +679,23 @@ keys_handoff_cpio(const uint8_t master[KEYS_MASTER_LEN],
 	return (0);
 }
 
+int
+keys_rootkey_cpio(const uint8_t disk_key[KEYS_DISK_KEY_LEN],
+    uint8_t out[KEYS_ROOTKEY_CPIO_LEN])
+{
+	uint8_t	*p;
+
+	if (disk_key == NULL || out == NULL)
+		return (-1);
+	p = cpio_entry(out, 1, 0100400, KEYS_DISK_KEY_LEN, KEYS_ROOTKEY_FILE,
+	    sizeof(KEYS_ROOTKEY_FILE));
+	memcpy(p, disk_key, KEYS_DISK_KEY_LEN);
+	p = cpio_pad(p, KEYS_DISK_KEY_LEN);
+	(void)cpio_entry(p, 0, 0, 0, KEYS_CPIO_TRAILER,
+	    sizeof(KEYS_CPIO_TRAILER));
+	return (0);
+}
+
 /*
  * A hostname: '.'-separated labels, each 1 or more of [A-Za-z0-9-],
  * starting and ending alnum -- no empty label, no leading or trailing '-'
