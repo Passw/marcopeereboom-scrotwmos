@@ -529,6 +529,7 @@ int	keys_handoff_cpio(const uint8_t master[KEYS_MASTER_LEN],
  * byol stub links it.  0, or -1 on a NULL argument (out untouched).  out
  * holds the key: the caller wipes it at last use.
  */
+#define KEYS_RESCUE_USER	"rescue"	/* byol's slot for the kernels */
 #define KEYS_ROOTKEY_FILE	"swm-root.key"
 #define KEYS_ROOTKEY_PATH	"/" KEYS_ROOTKEY_FILE
 #define KEYS_ROOTKEY_CPIO_LEN \

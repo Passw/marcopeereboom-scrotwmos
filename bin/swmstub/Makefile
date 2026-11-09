@@ -112,6 +112,9 @@ B = $(BUILDDIR)/swmstub
 PROG = $(B)/swmstub.efi
 # The install media's loader: the stub's console, key and ESP reads.
 INSTALL = $(B)/swminstall.efi
+# byol's boot: the stub's prompt in amber, keys.wrap opening the root's
+# key; it verifies no signature, so it links no key object.
+BYOL = $(B)/byolstub.efi
 
 HDRS = efi.h
 
@@ -126,7 +129,7 @@ KEYS_OBJS = $(B)/keys.o $(B)/aead.o $(B)/secretbox.o $(B)/sha512.o
 VEND_OBJS = $(B)/bcrypt_pbkdf.o $(B)/blowfish.o $(B)/tweetnacl.o
 OBJS = $(STUB_OBJS) $(KEYS_OBJS) $(VEND_OBJS)
 
-all: $(PROG) $(INSTALL)
+all: $(PROG) $(INSTALL) $(BYOL)
 
 # i386pep has no GOT: a GOT-relative load of a datum in another object
 # links as a load of its bytes (the address is lost, no error).  Every
@@ -144,6 +147,10 @@ $(PROG): $(OBJS) FORCE | $(B)
 INSTALL_OBJS = $(B)/swminstall.o $(B)/key-installer.o $(SHARED_OBJS) \
     $(KEYS_OBJS) $(VEND_OBJS)
 $(INSTALL): $(INSTALL_OBJS) FORCE | $(B)
+	$(call if_changed,ld)
+
+BYOL_OBJS = $(B)/byolstub.o $(SHARED_OBJS) $(KEYS_OBJS) $(VEND_OBJS)
+$(BYOL): $(BYOL_OBJS) FORCE | $(B)
 	$(call if_changed,ld)
 
 # Chainload test payload: a standalone minimal EFI app the boot test loads
@@ -202,6 +209,7 @@ $(B):
 
 clean:
 	rm -f $(OBJS) $(PROG) $(B)/swminstall.o $(B)/key-installer.o $(INSTALL) \
+	    $(B)/byolstub.o $(BYOL) \
 	    $(B)/chainload_test.o $(PAYLOAD) \
 	    $(B)/rogue_initrd.o $(ROGUE) $(B)/watchdog.o $(WATCHDOG) \
 	    $(B)/release.key $(B)/*.cmd
