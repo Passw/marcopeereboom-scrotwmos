@@ -27,6 +27,7 @@
 
 #define UNLOCK_USER_MAX	(KEYS_WORLD_USER_MAX + 1)	/* typed + NUL */
 #define UNLOCK_PASS_MAX	(KEYS_WORLD_PASS_MAX + 1)	/* typed + NUL */
+#define UNLOCK_DIR_MAX	64	/* blob_read's dir, UTF-16 units */
 
 /*
  * The initrd the kernel takes through LoadFile2: a prefix (a pool buffer,

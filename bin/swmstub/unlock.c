@@ -232,7 +232,7 @@ blob_read(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, const CHAR16 *dir,
     size_t cap, void **blob, UINTN *blob_len, uint8_t **pt, size_t *len)
 {
 	char	name[KEYS_BLOB_NAME_LEN + 1];
-	CHAR16	path[64 + KEYS_BLOB_NAME_LEN + 1];
+	CHAR16	path[UNLOCK_DIR_MAX + KEYS_BLOB_NAME_LEN + 1];
 	UINTN	n, k;
 
 	*blob = NULL;

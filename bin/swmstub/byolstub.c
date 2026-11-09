@@ -65,12 +65,12 @@ static uint8_t	rootkey[KEYS_ROOTKEY_CPIO_LEN];
 static int
 path16(CHAR16 *out, UINTN cap, const char *a, const char *b)
 {
-	const char	*part[3] = { "/" KEYS_BYOL_DIR "/", a, b };
+	const char	*part[] = { "/" KEYS_BYOL_DIR "/", a, b };
 	const char	*c;
 	UINTN		 i, n = 0;
 
 	out[0] = 0;
-	for (i = 0; i < 3; i++)
+	for (i = 0; i < sizeof(part) / sizeof(part[0]); i++)
 		for (c = part[i]; c != NULL && *c != '\0'; c++) {
 			if (n + 1 >= cap) {
 				out[0] = 0;
@@ -240,6 +240,8 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	 * the key's archive; the master's last use.
 	 */
 	rc = -1;
+	buf = NULL;
+	len = 0;
 	if (path16(dir, PATH_MAX16, NULL, NULL) == 0 &&
 	    blob_read(image, st, dir, master, KEYS_BLOB_DISK, NULL,
 	    KEYS_DISK_KEY_LEN, &buf, &len, &disk, &disk_len) == 0 &&
