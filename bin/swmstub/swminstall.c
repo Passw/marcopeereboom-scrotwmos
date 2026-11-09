@@ -47,11 +47,12 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	struct keys_image_hdr	 hdr;
 	EFI_HANDLE		 child;
 	EFI_STATUS		 s;
+	static const struct con_look look = CON_LOOK_APPLIANCE;
 
 	rt_init(bs);
 	/* The firmware's 5-minute watchdog off: a halt stays a halt. */
 	(void)bs->SetWatchdogTimer(0, 0, 0, (CHAR16 *)0);
-	welcome(st);	/* the TEST key warning rides in here */
+	welcome(st, &look, pinned_warning());	/* a TEST key's warning */
 	teletype(st, u"LOADING\r\n", TTY_TEXT_US);
 
 	s = esp_read(image, st, INSTALLER_FILE, KEYS_BOOT_BLOB_MAX, &buf,

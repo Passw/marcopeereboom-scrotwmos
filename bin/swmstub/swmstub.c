@@ -48,114 +48,13 @@
 #define USER_MAX	(KEYS_WORLD_USER_MAX + 1)	/* typed bytes + NUL */
 #define PASS_MAX	(KEYS_WORLD_PASS_MAX + 1)	/* typed bytes + NUL */
 
-#define CHAR_CR		((CHAR16)0x000d)	/* Enter */
-#define CHAR_BS		((CHAR16)0x0008)	/* Backspace */
-#define CHAR_DEL	((CHAR16)0x007f)	/* Delete (some terminals) */
-
 /* The firmware entry point; no C caller, so declare it to satisfy
  * -Wmissing-prototypes. */
 EFI_STATUS EFIAPI efi_main(EFI_HANDLE, EFI_SYSTEM_TABLE *);
 
-#define POLL_US		10000	/* key poll interval */
-#define BLINK_POLLS	50	/* polls per cursor phase: 500 ms */
-
 /* A failed unlock: the tries in a boot, and the wait after one, doubled. */
 #define DENY_TRIES	3
 #define DENY_US_FIRST	1000000		/* 1 s */
-#define DRAIN_MAX	256		/* keys thrown away at most, per drain */
-
-/*
- * Read one line from the console into buf (NUL-terminated, at most
- * cap-1 bytes).  Enter ends the line; Backspace erases; keys with no
- * character (arrows, function keys) are ignored.  With echo, each
- * character is shown; without it (a password), nothing is -- and qemu
- * does not echo serial input either, so a no-echo line never reaches
- * the log.  Returns the byte length.
- *
- * While no key is waiting the firmware's cursor blinks: it is turned off
- * and on every BLINK_POLLS polls.  A key shows it solid again.
- */
-static UINTN
-read_line(EFI_SYSTEM_TABLE *st, char *buf, UINTN cap, int echo)
-{
-	EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL	*co = st->ConOut;
-	EFI_INPUT_KEY			 key;
-	EFI_STATUS			 s;
-	UINTN				 len = 0, polls = 0;
-	UINT8				 on = 1;
-
-	(void)co->EnableCursor(co, on);
-	for (;;) {
-		s = st->ConIn->ReadKeyStroke(st->ConIn, &key);
-		if (s == EFI_NOT_READY) {
-			(void)st->BootServices->Stall(POLL_US);
-			if (++polls == BLINK_POLLS) {
-				polls = 0;
-				on = !on;
-				(void)co->EnableCursor(co, on);
-			}
-			continue;
-		}
-		if (s != EFI_SUCCESS)
-			continue;
-		polls = 0;
-		if (!on) {
-			on = 1;
-			(void)co->EnableCursor(co, on);
-		}
-		if (key.UnicodeChar == CHAR_CR)
-			break;
-		if (key.UnicodeChar == CHAR_BS || key.UnicodeChar == CHAR_DEL) {
-			if (len > 0) {
-				len--;
-				if (echo)
-					puts16(st, u"\b \b");
-			}
-			continue;
-		}
-		if (key.UnicodeChar == 0)
-			continue;		/* scancode-only key */
-		/*
-		 * Printable ASCII only (see the file header): reject control
-		 * characters and anything above 0x7e rather than mask a UTF-16
-		 * unit down to a wrong byte.  CR/BS/DEL were handled above.
-		 */
-		if (!keys_typeable(key.UnicodeChar))
-			continue;
-		if (len + 1 < cap) {
-			buf[len++] = (char)key.UnicodeChar;
-			if (echo)
-				putc16(st, key.UnicodeChar);
-		}
-		/* buffer full: drop extra characters silently */
-	}
-	buf[len] = '\0';
-	puts16(st, u"\r\n");
-	/*
-	 * key held one input character at a time; at loop exit it is CR, not
-	 * secret -- but wipe it so the single-buffer story stays provable and
-	 * survives a future change to the exit condition.
-	 */
-	explicit_bzero(&key, sizeof(key));
-	return len;
-}
-
-/*
- * Throw away the keys waiting in the console's input: until it says none
- * are left, not at the first error a non-EDK2 firmware may return, and at
- * most DRAIN_MAX, so a stuck key or an injector cannot hold the stub here.
- */
-static void
-drain(EFI_SYSTEM_TABLE *st)
-{
-	EFI_INPUT_KEY	key;
-	UINTN		i;
-
-	for (i = 0; i < DRAIN_MAX; i++)
-		if (st->ConIn->ReadKeyStroke(st->ConIn, &key) == EFI_NOT_READY)
-			break;
-	explicit_bzero(&key, sizeof(key));
-}
 
 /*
  * The Design A boot handoff: master + screen hash + the swmdata disk key +
@@ -241,7 +140,7 @@ static void __attribute__((noreturn))
 lockout(EFI_SYSTEM_TABLE *st)
 {
 	handoff_wipe();
-	drain(st);
+	con_drain(st);
 	for (;;)
 		__asm__ volatile ("cli; hlt");
 }
@@ -524,6 +423,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	uint8_t		 hdg[KEYS_IMAGE_SHA_LEN];	/* the image's */
 	struct keys_image_hdr ihdr;
 	EFI_HANDLE	 child;
+	static const struct con_look look = CON_LOOK_APPLIANCE;
 
 	rt_init(st->BootServices);	/* the firmware-pool heap libkeys uses */
 	/*
@@ -533,7 +433,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	 */
 	(void)st->BootServices->SetWatchdogTimer(0, 0, 0, (CHAR16 *)0);
 
-	welcome(st);	/* the TEST key warning rides in here */
+	welcome(st, &look, pinned_warning());	/* a TEST key's warning */
 
 	/*
 	 * Read the key container off the ESP through the firmware.  It holds
@@ -565,11 +465,11 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		 * the banner, or the wait after a failure -- often the
 		 * password again) are thrown away, or they would show.
 		 */
-		drain(st);
+		con_drain(st);
 		puts16(st, u"USERNAME: ");
-		(void)read_line(st, user, sizeof(user), 1);
+		(void)con_read_line(st, user, sizeof(user), 1);
 		puts16(st, u"PASSWORD: ");
-		(void)read_line(st, pass, sizeof(pass), 0);
+		(void)con_read_line(st, pass, sizeof(pass), 0);
 
 		/*
 		 * Unwrap the master with the typed credential.  The password
@@ -631,7 +531,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		 */
 		(void)st->BootServices->Stall(deny_us);
 		deny_us *= 2;
-		welcome(st);
+		welcome(st, &look, pinned_warning());
 		teletype(st, u"TRY AGAIN.\r\n", TTY_TEXT_US);
 	}
 

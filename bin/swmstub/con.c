@@ -15,10 +15,19 @@
  */
 
 /*
- * The firmware console, shared by swmstub and swminstall: both boots wipe
- * the firmware logo to the same green screen and type the same banner.
+ * The firmware console, shared by the loaders: each boot wipes the
+ * firmware logo to its look's screen and types the same banner.
  */
 #include "efi.h"
+#include "lib/libkeys/keys.h"
+
+#define CHAR_CR		((CHAR16)0x000d)	/* Enter */
+#define CHAR_BS		((CHAR16)0x0008)	/* Backspace */
+#define CHAR_DEL	((CHAR16)0x007f)	/* Delete (some terminals) */
+
+#define POLL_US		10000	/* key poll interval */
+#define BLINK_POLLS	50	/* polls per cursor phase: 500 ms */
+#define DRAIN_MAX	256	/* keys thrown away at most, per drain */
 
 void
 puts16(EFI_SYSTEM_TABLE *st, const CHAR16 *s)
@@ -37,8 +46,9 @@ putc16(EFI_SYSTEM_TABLE *st, CHAR16 c)
 }
 
 /*
- * The console look: green phosphor on black with a blinking cursor, the
- * same machine as the compositor's lock screen (bin/swm-wl/wl_lock.c).
+ * The console look: phosphor on black with a blinking cursor -- green, the
+ * same machine as the compositor's lock screen (bin/swm-wl/wl_lock.c), or
+ * byol's amber.
  * ConOut reaches the screen and, on OVMF, the serial line too.  All of
  * this is cosmetic: a firmware that does not support a call carries on
  * without it, so no status is checked.
@@ -70,17 +80,19 @@ teletype(EFI_SYSTEM_TABLE *st, const CHAR16 *s, UINTN us)
 }
 
 /*
- * Wipe the screen (the firmware logo with it) to green on black, then
- * type the banner.  With READY. the effect takes about 1.2 seconds.
+ * Wipe the screen (the firmware logo with it) to the look's color on
+ * black, then type the banner.  With READY. the effect takes about 1.2
+ * seconds.
  */
 void
-welcome(EFI_SYSTEM_TABLE *st)
+welcome(EFI_SYSTEM_TABLE *st, const struct con_look *look,
+    const CHAR16 *warn)
 {
 	EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL	*co = st->ConOut;
 	UINTN				 i;
 
 	/* ClearScreen fills with the current background: color first. */
-	(void)co->SetAttribute(co, EFI_LIGHTGREEN | EFI_BACKGROUND_BLACK);
+	(void)co->SetAttribute(co, look->attr);
 	(void)co->ClearScreen(co);
 	(void)co->EnableCursor(co, 1);
 
@@ -90,14 +102,105 @@ welcome(EFI_SYSTEM_TABLE *st)
 		puts16(st, u"\r\n");
 	}
 	puts16(st, u"\r\n\r\n");
-	teletype(st, u"                      * * *  WELCOME TO THE MACHINE"
-	    u"  * * *\r\n\r\n\r\n", TTY_TEXT_US);
-	if (pinned_is_test)
-		puts16(st, u"                       ** TEST KEY -- NOT FOR "
-		    u"PRODUCTION **\r\n\r\n");
-	else if (pinned_not_release)
-		puts16(st, u"                       ** NIGHTLY KEY -- NOT A "
-		    u"RELEASE **\r\n\r\n");
+	teletype(st, look->tag, TTY_TEXT_US);
+	puts16(st, u"\r\n\r\n\r\n");
+	if (warn != (const CHAR16 *)0) {
+		puts16(st, warn);
+		puts16(st, u"\r\n\r\n");
+	}
+}
+
+/*
+ * Read one line from the console into buf (NUL-terminated, at most
+ * cap-1 bytes).  Enter ends the line; Backspace erases; keys with no
+ * character (arrows, function keys) are ignored.  With echo, each
+ * character is shown; without it (a password), nothing is -- and qemu
+ * does not echo serial input either, so a no-echo line never reaches
+ * the log.  Returns the byte length.
+ *
+ * While no key is waiting the firmware's cursor blinks: it is turned off
+ * and on every BLINK_POLLS polls.  A key shows it solid again.
+ */
+UINTN
+con_read_line(EFI_SYSTEM_TABLE *st, char *buf, UINTN cap, int echo)
+{
+	EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL	*co = st->ConOut;
+	EFI_INPUT_KEY			 key;
+	EFI_STATUS			 s;
+	UINTN				 len = 0, polls = 0;
+	UINT8				 on = 1;
+
+	(void)co->EnableCursor(co, on);
+	for (;;) {
+		s = st->ConIn->ReadKeyStroke(st->ConIn, &key);
+		if (s == EFI_NOT_READY) {
+			(void)st->BootServices->Stall(POLL_US);
+			if (++polls == BLINK_POLLS) {
+				polls = 0;
+				on = !on;
+				(void)co->EnableCursor(co, on);
+			}
+			continue;
+		}
+		if (s != EFI_SUCCESS)
+			continue;
+		polls = 0;
+		if (!on) {
+			on = 1;
+			(void)co->EnableCursor(co, on);
+		}
+		if (key.UnicodeChar == CHAR_CR)
+			break;
+		if (key.UnicodeChar == CHAR_BS || key.UnicodeChar == CHAR_DEL) {
+			if (len > 0) {
+				len--;
+				if (echo)
+					puts16(st, u"\b \b");
+			}
+			continue;
+		}
+		if (key.UnicodeChar == 0)
+			continue;		/* scancode-only key */
+		/*
+		 * Printable ASCII only (see the file header): reject control
+		 * characters and anything above 0x7e rather than mask a UTF-16
+		 * unit down to a wrong byte.  CR/BS/DEL were handled above.
+		 */
+		if (!keys_typeable(key.UnicodeChar))
+			continue;
+		if (len + 1 < cap) {
+			buf[len++] = (char)key.UnicodeChar;
+			if (echo)
+				putc16(st, key.UnicodeChar);
+		}
+		/* buffer full: drop extra characters silently */
+	}
+	buf[len] = '\0';
+	puts16(st, u"\r\n");
+	/*
+	 * key held one input character at a time; at loop exit it is CR, not
+	 * secret -- but wipe it so the single-buffer story stays provable and
+	 * survives a future change to the exit condition.
+	 */
+	explicit_bzero(&key, sizeof(key));
+	return len;
+}
+
+/*
+ * Throw away the keys waiting in the console's input: until it says none
+ * are left, not at the first error a non-EDK2 firmware may return, and at
+ * most DRAIN_MAX, so a stuck key or an injector cannot hold the stub here.
+ */
+void
+con_drain(EFI_SYSTEM_TABLE *st)
+{
+	EFI_INPUT_KEY	key;
+	UINTN		i;
+
+	for (i = 0; i < DRAIN_MAX; i++)
+		if (st->ConIn->ReadKeyStroke(st->ConIn, &key) == EFI_NOT_READY)
+			break;
+	explicit_bzero(&key, sizeof(key));
 }
 
 /* Stop for good: the power button is the way out. */

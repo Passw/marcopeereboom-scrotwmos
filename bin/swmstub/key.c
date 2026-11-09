@@ -57,3 +57,15 @@ const int	pinned_not_release = 0;
 _Static_assert(sizeof((const uint8_t[])SWM_PINNED_PK) == KEYS_SIGN_PK_LEN,
     "SWM_PINNED_PK is not KEYS_SIGN_PK_LEN bytes");
 const uint8_t	pinned_pk[KEYS_SIGN_PK_LEN] = SWM_PINNED_PK;
+
+const CHAR16 *
+pinned_warning(void)
+{
+	if (pinned_is_test)
+		return (u"                       ** TEST KEY -- NOT FOR "
+		    u"PRODUCTION **");
+	if (pinned_not_release)
+		return (u"                       ** NIGHTLY KEY -- NOT A "
+		    u"RELEASE **");
+	return ((const CHAR16 *)0);
+}

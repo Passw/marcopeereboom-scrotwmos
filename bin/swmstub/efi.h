@@ -87,6 +87,7 @@ struct _EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL {
 };
 
 /* SetAttribute: a foreground color OR'd with a background color. */
+#define EFI_BROWN		0x06	/* amber, on the firmware's palette */
 #define EFI_LIGHTGREEN		0x0a
 #define EFI_BACKGROUND_BLACK	0x00
 
@@ -506,15 +507,27 @@ EFI_STATUS esp_read(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
 int	esp_part(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, UINT8 guid[16]);
 
 /*
- * The console (con.c), shared by swmstub and swminstall.  welcome() wipes
- * the firmware logo to green on black and types the banner; it says so
- * when the key built in is a TEST key.
+ * The console (con.c), shared by the loaders.  welcome() wipes the
+ * firmware logo to its look's color on black and types the banner and
+ * its tagline, then warn when not NULL (pinned_warning: a TEST key).
+ * The appliance's loaders are green phosphor; byol's stub is amber, so
+ * a byol box is not taken for an appliance.
  */
 #define TTY_TEXT_US	20000	/* teletype delay per text character */
 void	puts16(EFI_SYSTEM_TABLE *, const CHAR16 *);
 void	putc16(EFI_SYSTEM_TABLE *, CHAR16);
 void	teletype(EFI_SYSTEM_TABLE *, const CHAR16 *, UINTN);
-void	welcome(EFI_SYSTEM_TABLE *);
+struct con_look {
+	UINTN		 attr;		/* SetAttribute: color on black */
+	const CHAR16	*tag;		/* the line under the banner */
+};
+#define CON_LOOK_APPLIANCE { EFI_LIGHTGREEN | EFI_BACKGROUND_BLACK, \
+	u"                      * * *  WELCOME TO THE MACHINE  * * *" }
+#define CON_LOOK_BYOL { EFI_BROWN | EFI_BACKGROUND_BLACK, \
+	u"                   * * *  BYOL -- BRING YOUR OWN LINUX  * * *" }
+void	welcome(EFI_SYSTEM_TABLE *, const struct con_look *, const CHAR16 *);
+UINTN	con_read_line(EFI_SYSTEM_TABLE *, char *, UINTN, int);
+void	con_drain(EFI_SYSTEM_TABLE *);
 void	con_halt(void) __attribute__((noreturn));
 
 /* The Linux initrd hand-over (initrd.c). */
@@ -532,5 +545,7 @@ extern const UINT8 pinned_pk[] __attribute__((visibility("hidden")));
 /* Nonzero when that key is a TEST key: welcome() says so on the screen. */
 extern const int pinned_is_test __attribute__((visibility("hidden")));
 extern const int pinned_not_release __attribute__((visibility("hidden")));
+/* That key's line for welcome(): a TEST or a nightly key's, or NULL. */
+const CHAR16	*pinned_warning(void);
 
 #endif /* SWMSTUB_EFI_H */
