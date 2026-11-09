@@ -229,12 +229,12 @@ SWM_TEST_PASS="$CRYPT_PASS" timeout $((CBOOT + 60)) "$DRIVER" \
     --img "$EIMG" --ovmf "$OVMF" --vars "$RVARS" \
     --expect "USERNAME: " --send rescue \
     --expect "PASSWORD: " --send-env SWM_TEST_PASS \
-    --expect "BOOT WHICH?" --send 1 \
+    --expect "BOOT [1]: " --send 1 \
     --nogo "Enter passphrase for" \
     --done "hostname to 'qcryptbox'" --timeout "$CBOOT" \
     > "$RLOG" 2>"$WORK/crypt-rescue-driver.log"
 RRC=$?
-[ $RRC -eq 0 ] && grep -aq 'THE KERNELS, THE NEWEST FIRST' "$RLOG" \
+[ $RRC -eq 0 ] && grep -aq 'RESCUE KERNELS:' "$RLOG" \
 	&& pass "encrypted: rescue listed the kernels and booted the one picked" \
 	|| { sed 's/^/    /' "$RLOG" 2>/dev/null | tail -20; \
 	     fail "encrypted: rescue did not boot (rc=$RRC)"; }

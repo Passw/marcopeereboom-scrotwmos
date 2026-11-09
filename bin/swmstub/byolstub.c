@@ -212,7 +212,7 @@ puts8(EFI_SYSTEM_TABLE *st, const char *s)
 
 /*
  * Rescue: the kernels listed, the newest first, and the one to boot
- * asked for by its number; Enter is the newest.  Returns its index.
+ * asked for by its number; Enter is 1, the newest.  Returns its index.
  */
 static UINTN
 pick(EFI_SYSTEM_TABLE *st, char vers[KERNELS_MAX][VER_MAX + 1], UINTN n)
@@ -220,8 +220,7 @@ pick(EFI_SYSTEM_TABLE *st, char vers[KERNELS_MAX][VER_MAX + 1], UINTN n)
 	char	line[8];
 	UINTN	i, len, v;
 
-	teletype(st, u"RESCUE.  THE KERNELS, THE NEWEST FIRST:\r\n\r\n",
-	    TTY_TEXT_US);
+	teletype(st, u"RESCUE KERNELS:\r\n\r\n", TTY_TEXT_US);
 	for (i = 0; i < n; i++) {
 		puts16(st, u"  ");
 		if (i + 1 >= 10)
@@ -234,7 +233,7 @@ pick(EFI_SYSTEM_TABLE *st, char vers[KERNELS_MAX][VER_MAX + 1], UINTN n)
 		puts16(st, u"\r\n");
 	}
 	for (;;) {
-		puts16(st, u"\r\nBOOT WHICH? (ENTER: 1) ");
+		puts16(st, u"\r\nBOOT [1]: ");
 		len = con_read_line(st, line, sizeof(line), 1);
 		if (len == 0)
 			return (0);
