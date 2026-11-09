@@ -116,10 +116,12 @@ INSTALL = $(B)/swminstall.efi
 # key; it verifies no signature, so it links no key object.
 BYOL = $(B)/byolstub.efi
 
-HDRS = efi.h
+HDRS = efi.h unlock.h
 
 SHARED_OBJS = $(B)/rt.o $(B)/esp.o $(B)/con.o $(B)/initrd.o
-STUB_OBJS = $(B)/swmstub.o $(B)/key-release.o $(SHARED_OBJS)
+# The unlock, the stubs' that open keys.wrap; swminstall opens none.
+UNLOCK_OBJS = $(B)/unlock.o
+STUB_OBJS = $(B)/swmstub.o $(B)/key-release.o $(SHARED_OBJS) $(UNLOCK_OBJS)
 KEYS_OBJS = $(B)/keys.o $(B)/aead.o $(B)/secretbox.o $(B)/sha512.o
 # The boot blob's secretbox and the image's SHA-512 are KEYS_OBJS' own
 # (secretbox.o, keys_hash over sha512.o); Ed25519 is NaCl (TweetNaCl); the
@@ -149,7 +151,8 @@ INSTALL_OBJS = $(B)/swminstall.o $(B)/key-installer.o $(SHARED_OBJS) \
 $(INSTALL): $(INSTALL_OBJS) FORCE | $(B)
 	$(call if_changed,ld)
 
-BYOL_OBJS = $(B)/byolstub.o $(SHARED_OBJS) $(KEYS_OBJS) $(VEND_OBJS)
+BYOL_OBJS = $(B)/byolstub.o $(SHARED_OBJS) $(UNLOCK_OBJS) $(KEYS_OBJS) \
+    $(VEND_OBJS)
 $(BYOL): $(BYOL_OBJS) FORCE | $(B)
 	$(call if_changed,ld)
 

@@ -183,7 +183,7 @@ con_read_line(EFI_SYSTEM_TABLE *st, char *buf, UINTN cap, int echo)
 	 * survives a future change to the exit condition.
 	 */
 	explicit_bzero(&key, sizeof(key));
-	return len;
+	return (len);
 }
 
 /*

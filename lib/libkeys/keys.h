@@ -530,6 +530,7 @@ int	keys_handoff_cpio(const uint8_t master[KEYS_MASTER_LEN],
  * holds the key: the caller wipes it at last use.
  */
 #define KEYS_RESCUE_USER	"rescue"	/* byol's slot for the kernels */
+#define KEYS_BYOL_DIR		"EFI/scrotwmos"	/* byol's stub's, on the ESP */
 #define KEYS_ROOTKEY_FILE	"swm-root.key"
 #define KEYS_ROOTKEY_PATH	"/" KEYS_ROOTKEY_FILE
 #define KEYS_ROOTKEY_CPIO_LEN \

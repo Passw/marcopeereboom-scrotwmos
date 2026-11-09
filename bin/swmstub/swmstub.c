@@ -42,19 +42,11 @@
  * unlock), so the console accepts only printable ASCII and ignores the
  * rest.
  */
-#include "efi.h"
-#include "lib/libkeys/keys.h"
-
-#define USER_MAX	(KEYS_WORLD_USER_MAX + 1)	/* typed bytes + NUL */
-#define PASS_MAX	(KEYS_WORLD_PASS_MAX + 1)	/* typed bytes + NUL */
+#include "unlock.h"
 
 /* The firmware entry point; no C caller, so declare it to satisfy
  * -Wmissing-prototypes. */
 EFI_STATUS EFIAPI efi_main(EFI_HANDLE, EFI_SYSTEM_TABLE *);
-
-/* A failed unlock: the tries in a boot, and the wait after one, doubled. */
-#define DENY_TRIES	3
-#define DENY_US_FIRST	1000000		/* 1 s */
 
 /*
  * The Design A boot handoff: master + screen hash + the swmdata disk key +
@@ -63,26 +55,9 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE, EFI_SYSTEM_TABLE *);
  * monitor reads it once and destroys it.  This is the deliberate, ratified exception to the stub's "inherit
  * no secret" rule.
  *
- * The channel is the Linux initrd protocol: LoadFile2 on a handle whose
- * device path is the LINUX_EFI_INITRD_MEDIA vendor node.  The kernel's EFI
- * stub calls it twice, for the size (NULL buffer) and then to fill its own
- * pages.  The fill is the last use: the archive is wiped the moment it is
- * copied, and a later call finds nothing.  Not an EFI variable: after
- * ExitBootServices a volatile variable is read-only, so dom0 could not
- * delete it, and it held the master until reset.
- *
- * The kernel fails its own boot if the LoadFile2 it finds does not answer
- * the size query (drivers/firmware/efi/libstub/efi-stub-helper.c,
- * efi_load_initrd_dev_path and efi_load_initrd; x86-stub.c efi_stub_entry).
- * So a second taker that got the archive first stops the boot, and a
- * foreign provider on the device path would feed dom0 its own initrd.  The
- * stub is therefore the only provider (handoff_offer), and it installs the
- * protocol just before StartImage: the window between the install and the
- * kernel's call holds nothing of the stub's but StartImage itself.
- *
- * The context lives in static storage: the firmware keeps the protocol
- * pointers until the kernel calls ExitBootServices.  handoff_wipe runs on
- * every path that halts, so a failed boot leaves no archive behind.
+ * The channel is the Linux initrd protocol, served by unlock.c
+ * (handoff_offer): the kernel takes it as its initrd, and it is wiped
+ * the moment it is copied, and on every halt.
  *
  * The buffer is two archives back to back: the world's config
  * (config_build: its dom0.conf, fstab and hostname, over the image's
@@ -92,126 +67,13 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE, EFI_SYSTEM_TABLE *);
  * the early microcode loader looks at the start of the initrd.
  */
 static struct {
-	EFI_LOAD_FILE2_PROTOCOL	lf2;	/* the kernel calls it as This */
-	int			live;
 	size_t			len;	/* the bytes of buf in use */
 	uint8_t			buf[KEYS_CONFIG_CPIO_MAX +
 				    KEYS_KEYMAP_CPIO_MAX +
 				    KEYS_HANDOFF_CPIO_LEN];
-	EFI_BOOT_SERVICES	*bs;	/* fw's pool */
-	uint8_t			*fw;	/* the firmware archive, or NULL */
-	size_t			fw_len;
 	int			fw_want;	/* the config names firmware */
 	uint8_t			fw_dg[KEYS_CONFIG_FW_LEN];	/* its digest */
 } handoff;
-
-static void
-handoff_wipe(void)
-{
-	explicit_bzero(handoff.buf, sizeof(handoff.buf));
-	handoff.len = 0;
-	handoff.live = 0;
-	if (handoff.fw != NULL)
-		handoff.bs->FreePool(handoff.fw);
-	handoff.fw = NULL;
-	handoff.fw_len = 0;
-	handoff.fw_want = 0;
-	explicit_bzero(handoff.fw_dg, sizeof(handoff.fw_dg));
-}
-
-/* Halt for good.  No handoff outlives a boot that went nowhere. */
-static void __attribute__((noreturn))
-halt(void)
-{
-	handoff_wipe();
-	con_halt();
-}
-
-/*
- * The lockout after DENY_TRIES failures: halt with the interrupts off.
- * The firmware's keyboard drivers poll on the timer: with it stopped they
- * collect no more keys and act on no Ctrl-Alt-Del, which would be a warm
- * reset and three more tries.  The power button still works.  Keys read
- * before stay in the drivers' ring buffers, which nothing zeroes.  A
- * reset before the third failure is not stopped: about two guesses per
- * warm reset (see doc/open-questions.html).
- */
-static void __attribute__((noreturn))
-lockout(EFI_SYSTEM_TABLE *st)
-{
-	handoff_wipe();
-	con_drain(st);
-	for (;;)
-		__asm__ volatile ("cli; hlt");
-}
-
-static EFI_STATUS EFIAPI
-handoff_load_file(EFI_LOAD_FILE2_PROTOCOL *this, EFI_DEVICE_PATH_PROTOCOL *fp,
-    UINT8 boot_policy, UINTN *size, VOID *buf)
-{
-	(void)fp;
-	if (this != &handoff.lf2 || size == NULL)
-		return (EFI_INVALID_PARAMETER);
-	if (boot_policy)			/* not in LoadFile2 */
-		return (EFI_UNSUPPORTED);
-	if (!handoff.live)
-		return (EFI_NOT_FOUND);		/* consumed or wiped */
-	if (buf == NULL || *size < handoff.fw_len + handoff.len) {
-		*size = handoff.fw_len + handoff.len;
-		return (EFI_BUFFER_TOO_SMALL);
-	}
-	if (handoff.fw_len > 0)
-		memcpy(buf, handoff.fw, handoff.fw_len);
-	memcpy((uint8_t *)buf + handoff.fw_len, handoff.buf, handoff.len);
-	*size = handoff.fw_len + handoff.len;
-	handoff_wipe();			/* the kernel holds the only copy */
-	return (EFI_SUCCESS);
-}
-
-/*
- * A sealed blob off the ESP, the one reader: its name derived from the
- * master (kind, and the username for a per-slot kind), widened to the
- * UTF-16 esp_read takes, the file read -- at most cap bytes of plaintext
- * plus the envelope -- and opened in place with the per-blob key.  0 with
- * the plaintext at *pt, *len, inside *blob; -1 when the blob is not there;
- * -2 when it does not open (wrong master, or tamper).  Either way a *blob
- * that is not NULL is the caller's to blob_free.
- */
-static int
-blob_read(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
-    const uint8_t master[KEYS_MASTER_LEN], int kind, const char *user,
-    size_t cap, void **blob, UINTN *blob_len, uint8_t **pt, size_t *len)
-{
-	char	name[KEYS_BLOB_NAME_LEN + 1];
-	CHAR16	name16[KEYS_BLOB_NAME_LEN + 1];
-	UINTN	k;
-
-	*blob = NULL;
-	*blob_len = 0;
-	if (keys_blob_name(master, kind, user, name) != 0)
-		return (-1);
-	for (k = 0; k < KEYS_BLOB_NAME_LEN; k++)
-		name16[k] = (CHAR16)(unsigned char)name[k];
-	name16[KEYS_BLOB_NAME_LEN] = 0;
-	if (esp_read(image, st, name16, cap + KEYS_BLOB_OVERHEAD, blob,
-	    blob_len) != EFI_SUCCESS) {
-		*blob = NULL;
-		return (-1);
-	}
-	if (keys_blob_open(master, name, *blob, *blob_len, pt, len) != 0)
-		return (-2);
-	return (0);
-}
-
-/* Wipe and free what blob_read read: it may hold a plaintext secret. */
-static void
-blob_free(EFI_SYSTEM_TABLE *st, void *blob, UINTN blob_len)
-{
-	if (blob == NULL)
-		return;
-	explicit_bzero(blob, blob_len);
-	st->BootServices->FreePool(blob);
-}
 
 /*
  * The world's config: its sealed blob, named from the master and the
@@ -240,7 +102,7 @@ config_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
 	uint8_t			*pt;
 	size_t			 len;
 
-	if (blob_read(image, st, master, KEYS_BLOB_CONFIG, user,
+	if (blob_read(image, st, u"", master, KEYS_BLOB_CONFIG, user,
 	    KEYS_CONFIG_MAX, &blob, &blob_len, &pt, &len) == 0 &&
 	    keys_config_parse(pt, len, &c) == 0) {
 		handoff.len = keys_config_cpio(&c, esp_part(image, st,
@@ -302,12 +164,12 @@ firmware_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
 	UINTN		 blob_len;
 	uint8_t		*pt;
 	size_t		 len, need = 0;
-	int		 rc;
+	int		 rc, laid = 0;
 
 	if (!handoff.fw_want)
 		return;
 	keys_firmware_master(disk_key, handoff.fw_dg, fwm);
-	rc = blob_read(image, st, fwm, KEYS_BLOB_FIRMWARE, NULL,
+	rc = blob_read(image, st, u"", fwm, KEYS_BLOB_FIRMWARE, NULL,
 	    KEYS_FIRMWARE_MAX, &blob, &blob_len, &pt, &len);
 	explicit_bzero(fwm, sizeof(fwm));
 	if (rc == 0) {
@@ -319,13 +181,12 @@ firmware_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
 	    st->BootServices->AllocatePool(EfiLoaderData, need, &out) ==
 	    EFI_SUCCESS) {
 		if (keys_firmware_cpio(pt, len, out, need) == need) {
-			handoff.bs = st->BootServices;
-			handoff.fw = out;
-			handoff.fw_len = need;
+			handoff_prefix(out, need);
+			laid = 1;
 		} else
 			st->BootServices->FreePool(out);
 	}
-	if (handoff.fw == NULL)
+	if (!laid)
 		puts16(st, u"** FIRMWARE FAILED -- BOOTING WITHOUT **\r\n");
 	blob_free(st, blob, blob_len);
 }
@@ -351,7 +212,7 @@ handoff_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
 	size_t		 disk_len, home_len = 0;
 	int		 rc;
 
-	rc = blob_read(image, st, master, KEYS_BLOB_DISK, NULL,
+	rc = blob_read(image, st, u"", master, KEYS_BLOB_DISK, NULL,
 	    KEYS_DISK_KEY_LEN, &dblob, &dblob_len, &disk_key, &disk_len);
 	if (rc == -1) {
 		puts16(st, u"** NO DISK KEY -- NO DATA UNLOCK **\r\n");
@@ -363,7 +224,7 @@ handoff_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
 	 * as none: the screen must not say that this world has a home, and
 	 * dom0 refuses the session that needs one and logs it.
 	 */
-	if (blob_read(image, st, master, KEYS_BLOB_HOME, NULL,
+	if (blob_read(image, st, u"", master, KEYS_BLOB_HOME, NULL,
 	    KEYS_HOME_KEY_LEN, &hblob, &hblob_len, &home_key, &home_len) != 0 ||
 	    home_len != KEYS_HOME_KEY_LEN)
 		home_key = NULL;
@@ -380,23 +241,18 @@ handoff_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
 	blob_free(st, hblob, hblob_len);
 }
 
-/*
- * The stub is the only initrd provider (initrd.c): a provider already
- * there halts, with or without an archive to serve; so does any failure to
- * put ours down: the kernel would boot with no initrd, so with no world
- * config, and no world boots on the image's defaults.  Called just before
- * StartImage, on the one path that reaches it: the archive is live.
- */
-static void
-handoff_offer(EFI_SYSTEM_TABLE *st)
-{
-	EFI_BOOT_SERVICES	*bs = st->BootServices;
+/* The unlock's one moment with the password: the screen-unlock hash. */
+struct screen {
+	uint8_t	hash[KEYS_SCREEN_HASH_LEN];
+	int	ok;
+};
 
-	handoff.lf2.LoadFile = handoff_load_file;
-	if (initrd_foreign(bs) || initrd_offer(bs, &handoff.lf2) != 0) {
-		puts16(st, u"?LOAD  ERROR -- boot image failed\r\n");
-		halt();
-	}
+static void
+screen_live(const uint8_t *master, const char *pass, void *arg)
+{
+	struct screen	*sc = arg;
+
+	sc->ok = keys_screen_hash(master, pass, sc->hash) == 0;
 }
 
 EFI_STATUS EFIAPI
@@ -405,14 +261,11 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	void		*keys;
 	struct keys_wrap kw;
 	UINTN		 keys_len;
-	UINTN		 deny_us, tries;
 	EFI_STATUS	 s;
 	int		 rc;
 	uint8_t		 master[KEYS_MASTER_LEN];
-	uint8_t		 screen_hash[KEYS_SCREEN_HASH_LEN];
-	int		 hashed;
-	char		 user[USER_MAX];
-	char		 pass[PASS_MAX];
+	struct screen	 sc;
+	char		 user[UNLOCK_USER_MAX];
 	void		*blob;
 	UINTN		 blob_len;
 	uint8_t		*signed_pt;	/* [sig || header || image], in blob */
@@ -426,6 +279,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	static const struct con_look look = CON_LOOK_APPLIANCE;
 
 	rt_init(st->BootServices);	/* the firmware-pool heap libkeys uses */
+	handoff_init(st->BootServices, handoff.buf, sizeof(handoff.buf));
 	/*
 	 * The firmware arms a 5-minute watchdog before it starts a boot option
 	 * (UEFI 2.x, 3.1.2): at the prompt it would reset the box, and a halt
@@ -445,95 +299,32 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	if (s != EFI_SUCCESS) {
 		puts16(st, u"?FILE NOT FOUND  ERROR -- "
 		    u"cannot read keys.wrap\r\n");
-		halt();
+		unlock_halt();
 	}
 
 	/* Parse the container into kw, then release the raw buffer. */
 	if (keys_deserialize(&kw, keys, keys_len) != 0) {
 		st->BootServices->FreePool(keys);
 		puts16(st, u"?BAD DATA  ERROR -- keys.wrap is corrupt\r\n");
-		halt();
+		unlock_halt();
 	}
 	st->BootServices->FreePool(keys);
 
-	teletype(st, u"READY.\r\n", TTY_TEXT_US);
-	deny_us = DENY_US_FIRST;
-	tries = 0;
-	for (;;) {
-		/*
-		 * The prompt echoes what it reads: keys typed before it (in
-		 * the banner, or the wait after a failure -- often the
-		 * password again) are thrown away, or they would show.
-		 */
-		con_drain(st);
-		puts16(st, u"USERNAME: ");
-		(void)con_read_line(st, user, sizeof(user), 1);
-		puts16(st, u"PASSWORD: ");
-		(void)con_read_line(st, pass, sizeof(pass), 0);
-
-		/*
-		 * Unwrap the master with the typed credential.  The password
-		 * goes straight into keys_unwrap -- no intermediate copy
-		 * (keys_unwrap wipes the KEK it derives) -- and is wiped the
-		 * instant unwrap returns, whether it succeeded or not.
-		 * keys_unwrap returns the slot index on success or -1; the
-		 * username selects the world, so a wrong username and a wrong
-		 * password are the same "unlock failed", by design.
-		 */
-		rc = keys_unwrap(&kw, user, pass, master);
-
-		/*
-		 * Design A boot handoff: on a successful unwrap -- the one
-		 * point where the master and the typed password are both live
-		 * -- compute the screen-unlock hash, a salted bcrypt of the
-		 * password (the salt derives from the master, so no RNG and no
-		 * salt travels).  It must happen here, before pass is wiped.
-		 * handoff_build then builds the handoff archive (master, hash,
-		 * the swmdata disk key and the home key); handoff_offer serves
-		 * it to the kernel as its initrd just before StartImage.  A
-		 * failure to BUILD it is non-fatal: the box still boots, only
-		 * without a data-unlock capability for the OS.  Serving it can
-		 * halt: see handoff_offer.  The later stack_wipe() still scrubs
-		 * the stack copies before LoadImage.
-		 */
-		hashed = rc >= 0 &&
-		    keys_screen_hash(master, pass, screen_hash) == 0;
-		explicit_bzero(pass, sizeof(pass));
-		if (rc >= 0)
-			break;
-		puts16(st, u"?ACCESS DENIED -- unlock failed\r\n");
-		/*
-		 * master is provably all-zero here (keys_unwrap zeroes it on
-		 * failure), but wipe it unconditionally so the invariant is
-		 * structural, not a property of code two libraries away.  The
-		 * username names a world: it goes too, so the next try starts
-		 * from nothing of this one.  All of it before the wait, not
-		 * after.
-		 */
-		explicit_bzero(master, sizeof(master));
-		explicit_bzero(user, sizeof(user));
-		stack_wipe();
-		/*
-		 * DENY_TRIES in a boot, then the lockout: guessing at the
-		 * keyboard costs a power cycle per few tries.  keys.wrap can
-		 * be attacked offline at any rate; the password is the
-		 * barrier.  The screen is wiped first: it keeps no username.
-		 */
-		if (++tries == DENY_TRIES) {
-			(void)st->ConOut->ClearScreen(st->ConOut);
-			puts16(st, u"?TOO MANY TRIES -- power off to retry\r\n");
-			lockout(st);
-		}
-		/*
-		 * Ask again after a wait, doubled at each failure.  The
-		 * screen is then wiped, so it does not keep the usernames
-		 * tried.
-		 */
-		(void)st->BootServices->Stall(deny_us);
-		deny_us *= 2;
-		welcome(st, &look, pinned_warning());
-		teletype(st, u"TRY AGAIN.\r\n", TTY_TEXT_US);
-	}
+	/*
+	 * The unlock (unlock.c).  Design A boot handoff: at the one
+	 * point where the master and the typed password are both live,
+	 * screen_live computes the screen-unlock hash, a salted bcrypt of the
+	 * password (the salt derives from the master, so no RNG and no salt
+	 * travels).  handoff_build then builds the handoff archive (master,
+	 * hash, the swmdata disk key and the home key); handoff_offer serves
+	 * it to the kernel as its initrd just before StartImage.  A failure
+	 * to BUILD it is non-fatal: the box still boots, only without a
+	 * data-unlock capability for the OS.  The later stack_wipe() still
+	 * scrubs the stack copies before LoadImage.
+	 */
+	sc.ok = 0;
+	(void)unlock(st, &look, pinned_warning(), &kw, user, master,
+	    screen_live, &sc);
 
 	/*
 	 * Unlocked.  The username typed is the world selector, and the
@@ -550,17 +341,16 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		puts16(st, u"?LOAD  ERROR -- boot image failed\r\n");
 		explicit_bzero(master, sizeof(master));
 		explicit_bzero(user, sizeof(user));
-		explicit_bzero(screen_hash, sizeof(screen_hash));
+		explicit_bzero(&sc, sizeof(sc));
 		stack_wipe();
-		halt();
+		unlock_halt();
 	}
 	keymap_build(image, st);
-	if (hashed)
-		handoff_build(image, st, master, screen_hash);
+	if (sc.ok)
+		handoff_build(image, st, master, sc.hash);
 	else
 		puts16(st, u"** SCREEN HASH FAILED -- NO DATA UNLOCK **\r\n");
-	explicit_bzero(screen_hash, sizeof(screen_hash));
-	handoff.live = 1;	/* the config, and the handoff if built */
+	explicit_bzero(&sc, sizeof(sc));
 
 	/*
 	 * The master is live.  Say so without naming the world: the username
@@ -582,7 +372,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	 * and generic -- the same "boot image failed" -- so the console reveals
 	 * nothing about which world was tried.
 	 */
-	rc = blob_read(image, st, master, KEYS_BLOB_BOOT, user,
+	rc = blob_read(image, st, u"", master, KEYS_BLOB_BOOT, user,
 	    KEYS_BOOT_BLOB_MAX - KEYS_BLOB_OVERHEAD, &blob, &blob_len,
 	    &signed_pt, &signed_len);
 	explicit_bzero(master, sizeof(master));
@@ -591,12 +381,12 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		puts16(st, u"?FILE NOT FOUND  ERROR -- "
 		    u"cannot read boot image\r\n");
 		stack_wipe();
-		halt();
+		unlock_halt();
 	}
 	if (rc != 0) {
 		puts16(st, u"?LOAD  ERROR -- boot image failed\r\n");
 		stack_wipe();
-		halt();
+		unlock_halt();
 	}
 
 	/*
@@ -621,7 +411,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	    memcmp(hdg, boot, sizeof(hdg)) != 0) {
 		puts16(st, u"?LOAD  ERROR -- boot image failed\r\n");
 		stack_wipe();
-		halt();
+		unlock_halt();
 	}
 	image_pt = signed_pt + KEYS_IMAGE_PREFIX_LEN;
 	image_len = (size_t)ihdr.image_len;
@@ -655,12 +445,12 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	    image_len, &child);
 	if (s != EFI_SUCCESS) {
 		puts16(st, u"?LOAD  ERROR -- LoadImage failed\r\n");
-		halt();
+		unlock_halt();
 	}
 	st->BootServices->FreePool(blob);	/* LoadImage copied the image */
-	handoff_offer(st);
+	handoff_offer(st, handoff.len);
 	s = st->BootServices->StartImage(child, (UINTN *)0, (CHAR16 **)0);
 	puts16(st, u"?BREAK  ERROR -- boot image returned\r\n");
 	(void)s;
-	halt();
+	unlock_halt();
 }
