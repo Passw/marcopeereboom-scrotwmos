@@ -21,7 +21,9 @@
  * read out of bounds or crash (its nesting is bounded), and keep its
  * promises: a kind it knows, a desc NUL ended in its room, printable
  * ASCII alone, and empty but for an error.  Its corpus is qemu's own
- * lines: the greeting, a return, an error, an event.
+ * lines: the greeting, a return, an error, an event, query-blockstats'
+ * return.  swmtool vm top's counters from the same line: a line that
+ * is no return gives none, and 0s.
  */
 
 #include "installer/vm.h"
@@ -56,13 +58,17 @@ int	LLVMFuzzerTestOneInput(const uint8_t *, size_t);
 int
 LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
-	char	*b;
+	uint64_t	rd, wr;
+	char		*b;
 
 	if ((b = malloc(size != 0 ? size : 1)) == NULL)
 		abort();
 	memcpy(b, data, size);
 	once(b, size, 64);
 	once(b, size, 1);
+	if (qmp_blockstats(b, size, &rd, &wr) == 0 ?
+	    qmp_msg(b, size, NULL, 0) != QMP_RETURN : rd != 0 || wr != 0)
+		abort();
 	free(b);
 	return (0);
 }

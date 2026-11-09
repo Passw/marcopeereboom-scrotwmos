@@ -62,7 +62,7 @@ TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_ga
 	$(B)/test_guru_set \
 	$(B)/test_conflex $(B)/test_answer \
 	$(B)/test_plan \
-	$(B)/test_disk $(B)/test_execute $(B)/test_vm_conf $(B)/test_keys $(B)/test_keys_place $(B)/test_firmware \
+	$(B)/test_disk $(B)/test_execute $(B)/test_vm_conf $(B)/test_vm_top $(B)/test_keys $(B)/test_keys_place $(B)/test_firmware \
 	$(B)/test_media_done $(B)/test_tpm2
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
 SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_net_dns $(B)/test_net_time $(B)/test_swap_part $(B)/test_swm_ntp $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_mon_gfx $(B)/test_dom0_floor $(B)/test_mon_gfxvm $(B)/test_mon_screen $(B)/test_mon_log $(B)/test_mon_netfw $(B)/test_net_wifi $(B)/test_mon_wifi $(B)/test_gpu_top $(B)/test_mon_points $(B)/test_mon_tm $(B)/test_qz $(B)/test_libtt $(B)/test_mon_place_wire $(B)/test_backup_place $(B)/test_backup_wire $(B)/test_points_root $(B)/test_libtt_root $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
@@ -293,6 +293,14 @@ $(B)/test_execute: private CFLAGS += -D_GNU_SOURCE
 $(B)/test_vm_conf: ../installer/vm_conf.c ../installer/vm_qmp.c ../installer/vm.h
 $(B)/test_vm_conf: private CFLAGS += -D_GNU_SOURCE $(UBSAN)
 $(B)/test_vm_conf: private LDLIBS += -lyaml
+
+# swmtool vm top's numbers and screen (vm_fmt.c) on fake /proc lines and
+# recorded query-blockstats replies (vm_qmp.c), its sizes libcompat's
+# humanize_number; its frames against test_vm_top.screen.
+$(B)/test_vm_top: ../installer/vm_fmt.c ../installer/vm_qmp.c \
+    ../lib/libcompat/humanize_number.c ../installer/vm.h \
+    ../lib/libcompat/humanize_number.h test_vm_top.blockstats test_vm_top.screen
+$(B)/test_vm_top: private CFLAGS += -D_GNU_SOURCE $(UBSAN) -DTEST_DIR=\"$(CURDIR)\"
 
 # The keys.wrap boot-crypto core, against libkeys (OpenBSD crypto).
 $(B)/test_keys: $(LIBKEYS)
@@ -1988,6 +1996,7 @@ SUITES = test_tally \
 	test_disk \
 	test_execute \
 	test_vm_conf \
+	test_vm_top \
 	test_install_guard \
 	test_release_sign \
 	test_world_repo \
@@ -2302,6 +2311,12 @@ $(OK)/test_execute: $(B)/test_execute | $(OK)
 $(OK)/test_vm_conf: $(B)/test_vm_conf | $(OK)
 	@echo "=== Running swmtool vm's readers (a VM's YAML, QMP's lines) ==="
 	@$(B)/test_vm_conf
+	@echo ""
+	@touch $@
+
+$(OK)/test_vm_top: $(B)/test_vm_top test_vm_top.blockstats test_vm_top.screen | $(OK)
+	@echo "=== Running swmtool vm top's numbers and screen (fake /proc, blockstats) ==="
+	@$(B)/test_vm_top
 	@echo ""
 	@touch $@
 

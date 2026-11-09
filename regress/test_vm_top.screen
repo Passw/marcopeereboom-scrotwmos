@@ -1,0 +1,10 @@
+[Hname    state  cpu%  rss  read/s write/s uptime[K
+t1      up    100.0 1.5G    1.5M    340K 1h2m[K
+[7mforge   temp    0.3 340K      0B    900B 45s                [m[K
+dirty-1 down      -    -       -       - -[K
+web     up     1500 2.0K       -       - 2d7h[K
+[K
+t1: powerdown[K[J[Hname    state  cpu%  rss  read/s write/s[K
+web     up     1500 2.0K       -       -[K
+[7mzz      down      -    -       -       -[m[K
+u start  d stop  r restart  c console  q[K[J

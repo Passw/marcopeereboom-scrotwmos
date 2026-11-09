@@ -25,6 +25,7 @@
 
 #include "installer/vm.h"
 
+#include <stdint.h>
 #include <string.h>
 
 #define QMP_DEPTH	32
@@ -323,4 +324,163 @@ bad:
 	if (cap > 0)
 		desc[0] = '\0';
 	return (QMP_BAD);
+}
+
+/*
+ * A number at r that is a whole one, not negative, into *v; past it.  0,
+ * or -1 (no number; a fraction, an exponent, a sign or past 64 bits is
+ * none of query-blockstats' counters).
+ */
+static int
+counter(struct rd *r, uint64_t *v)
+{
+	const char	*s = r->p, *p;
+
+	if (number(r) != 0)
+		return (-1);
+	*v = 0;
+	for (p = s; p < r->p; p++) {
+		if (*p < '0' || *p > '9' || *v > (UINT64_MAX - 9) / 10)
+			return (-1);
+		*v = *v * 10 + (uint64_t)(*p - '0');
+	}
+	return (0);
+}
+
+/*
+ * One device of query-blockstats' return, at its brace: its stats'
+ * rd_bytes and wr_bytes added to *rd and *wr; every other member, its
+ * parent's stats among them, passed over.  0, or -1.
+ */
+static int
+blockdev(struct rd *r, uint64_t *rd, uint64_t *wr)
+{
+	uint64_t	v;
+	char		key[16];
+	int		rc = -1, stats = 0;
+
+	if (r->p >= r->end || *r->p != '{' || ++r->depth > QMP_DEPTH)
+		return (-1);
+	r->p++;
+	ws(r);
+	if (r->p < r->end && *r->p == '}') {
+		r->p++;
+		rc = 0;
+		goto out;
+	}
+	for (;;) {
+		ws(r);
+		if (string(r, key, sizeof(key)) != 0)
+			goto out;
+		ws(r);
+		if (r->p >= r->end || *r->p++ != ':')
+			goto out;
+		ws(r);
+		if (!stats && strcmp(key, "stats") == 0 && r->p < r->end &&
+		    *r->p == '{') {
+			stats = 1;
+			if (++r->depth > QMP_DEPTH)
+				goto out;
+			r->p++;
+			ws(r);
+			if (r->p < r->end && *r->p == '}')
+				r->p++;
+			else for (;;) {
+				ws(r);
+				if (string(r, key, sizeof(key)) != 0)
+					goto out;
+				ws(r);
+				if (r->p >= r->end || *r->p++ != ':')
+					goto out;
+				ws(r);
+				if (strcmp(key, "rd_bytes") == 0 ||
+				    strcmp(key, "wr_bytes") == 0) {
+					if (counter(r, &v) != 0)
+						goto out;
+					*(key[0] == 'r' ? rd : wr) += v;
+				} else if (value(r) != 0)
+					goto out;
+				ws(r);
+				if (r->p >= r->end)
+					goto out;
+				if (*r->p == '}') {
+					r->p++;
+					break;
+				}
+				if (*r->p++ != ',')
+					goto out;
+			}
+			r->depth--;
+		} else if (value(r) != 0)
+			goto out;
+		ws(r);
+		if (r->p >= r->end)
+			goto out;
+		if (*r->p == '}') {
+			r->p++;
+			break;
+		}
+		if (*r->p++ != ',')
+			goto out;
+	}
+	rc = 0;
+out:
+	r->depth--;
+	return (rc);
+}
+
+int
+qmp_blockstats(const char *buf, size_t len, uint64_t *rd, uint64_t *wr)
+{
+	struct rd	r = { buf, buf + len, 1 };
+	char		key[16];
+	int		got = 0;
+
+	*rd = *wr = 0;
+	if (qmp_msg(buf, len, NULL, 0) != QMP_RETURN)
+		return (-1);
+	/* A whole return, held to JSON's grammar: its members read again. */
+	ws(&r);
+	r.p++;
+	for (;;) {
+		ws(&r);
+		if (string(&r, key, sizeof(key)) != 0)
+			return (-1);
+		ws(&r);
+		r.p++;				/* its ':' */
+		ws(&r);
+		if (strcmp(key, "return") == 0) {
+			if (r.p >= r.end || *r.p != '[')
+				return (-1);
+			got = 1;
+			r.p++;
+			r.depth++;
+			ws(&r);
+			if (r.p < r.end && *r.p == ']')
+				r.p++;
+			else for (;;) {
+				ws(&r);
+				if (blockdev(&r, rd, wr) != 0)
+					return (-1);
+				ws(&r);
+				if (r.p >= r.end)
+					return (-1);
+				if (*r.p == ']') {
+					r.p++;
+					break;
+				}
+				if (*r.p++ != ',')
+					return (-1);
+			}
+			r.depth--;
+		} else if (value(&r) != 0)
+			return (-1);
+		ws(&r);
+		if (r.p >= r.end)
+			return (-1);
+		if (*r.p == '}')
+			break;
+		r.p++;				/* its ',' */
+	}
+	return (got ? 0 : -1);
 }

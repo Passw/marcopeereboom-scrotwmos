@@ -814,6 +814,7 @@ help(void)
 	    "  update-boot [RELEASE]     the boot image alone\n"
 	    "  update-root USER          USER's packages alone\n"
 	    "  vm list|start|stop NAME   byol: its VMs, qemu under runit\n"
+	    "  vm top                    byol: its VMs, a row each, live\n"
 	    "Most take --passwords FILE, --esp DEV and --repo URL; "
 	    "man swmtool: examples.\n");
 }

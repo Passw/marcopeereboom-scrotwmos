@@ -30,6 +30,9 @@
 #
 #   start      swmtool vm start: up, its pid qemu's (vm-t1), the vm user's
 #   list       name, state up, that pid, an uptime; not root: "?", no pid
+#   top        t1's row: up, its CPU%, RSS, disk rates (QMP), uptime;
+#	       the VMs down a row of "-"; q leaves, the terminal as it was;
+#	       not root: t1 "?"
 #   console    a line to the guest and its answer back; Ctrl-] leaves
 #	       on a terminal (script): raw, the terminal as it was after;
 #	       closed by the VM's stop: said, the terminal as it was
@@ -155,6 +158,17 @@ if [ "${2:-}" = inner ]; then
 	setpriv --reuid=65534 --regid=65534 --clear-groups "$SWMTOOL" vm list \
 	    > "$W/listnr.out" 2>&1
 	ready 1 && echo "READY1=yes" >> "$R"
+
+	# top: t1's row with its numbers, the others down; q leaves, the
+	# terminal as it was
+	{ sleep 4; printf q; sleep 0.5; } |
+	    timeout 30 script -qec "stty -g > $W/tty4; $SWMTOOL vm top;
+	    echo \$? > $W/toprc; stty -g > $W/tty5" /dev/null \
+	    > "$W/top.out" 2>&1
+	# not root: t1 "?", as list says it, not down
+	{ sleep 3; printf q; sleep 0.5; } |
+	    timeout 30 setpriv --reuid=65534 --regid=65534 --clear-groups \
+	    script -qec "$SWMTOOL vm top" /dev/null > "$W/topnr.out" 2>&1
 
 	# console: a line there and back, then Ctrl-]
 	{ sleep 0.5; printf 'ping\n'; sleep 2; printf '\035'; } |
@@ -344,7 +358,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=25
+PLAN=28
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 for _p in unshare qemu-system-x86_64 runsvdir modprobe zstd cpio sha256sum \
@@ -437,6 +451,38 @@ if awk '$1 == "t1" && $2 == "?" && $3 == "-" { a = 1 }
 else
 	cat "$W/listnr.out"
 	fail "list, not root: t1 not '?', or t2 not down"
+fi
+# top
+E=$(printf '\033')
+sed "s/$E\[[0-9;?]*[A-Za-z]//g" "$W/top.out" | tr -d '\r' > "$W/top.txt"
+if grep -qx 'name  *state  *cpu%  *rss  *read/s  *write/s  *uptime' \
+    "$W/top.txt" &&
+    awk '$1 == "t1" && $2 == "up" && $3 ~ /^[0-9]+(\.[0-9])?$/ &&
+    $4 ~ /^[0-9.]+[BKMG]$/ && $5 ~ /^[0-9.]+[BKMG]$/ &&
+    $6 ~ /^[0-9.]+[BKMG]$/ && $7 ~ /^[0-9]+s$/ { ok = 1 }
+    END { exit !ok }' "$W/top.txt" &&
+    grep -qx 'bad  *down  *-  *-  *-  *-  *- *' "$W/top.txt"; then
+	pass "top: t1 up, its cpu%, rss, disk rates and uptime; bad down, -"
+else
+	tail -12 "$W/top.txt"
+	fail "top: no row of t1's numbers"
+fi
+if [ "$(cat "$W/toprc" 2>/dev/null)" = 0 ] && [ -s "$W/tty4" ] &&
+    cmp -s "$W/tty4" "$W/tty5" &&
+    [ "$(grep -o "$E\[?1049[hl]" "$W/top.out" | tail -1)" = \
+    "$E[?1049l" ]; then
+	pass "top: q leaves, the alternate screen left, the terminal as it was"
+else
+	fail "top: q: exit $(cat "$W/toprc" 2>/dev/null), or the terminal changed"
+fi
+sed "s/$E\[[0-9;?]*[A-Za-z]//g" "$W/topnr.out" | tr -d '\r' > "$W/topnr.txt"
+if awk '$1 == "t1" && $2 == "?" { ok = 1 }
+    $1 == "t1" && $2 == "down" { ok = 0; exit } END { exit !ok }' \
+    "$W/topnr.txt"; then
+	pass "top, not root: t1 '?', not down"
+else
+	tail -12 "$W/topnr.txt"
+	fail "top, not root: t1 not '?'"
 fi
 if [ "${READY1:-}" = yes ]; then
 	pass "start: the guest booted (its ready line)"

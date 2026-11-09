@@ -21,6 +21,7 @@
  *   swmtool vm stop <name>		QMP system_powerdown, then a kill
  *   swmtool vm restart <name>		stop, start
  *   swmtool vm list			name, state, pid, uptime
+ *   swmtool vm top			each VM's row, a second apart (vm_top.c)
  *   swmtool vm console <name>		its console on this terminal
  *   swmtool vm enable|disable <name>	autostart at boot, or not
  *   swmtool vm run [--temp] <name>	runit's: qemu, as the vm user
@@ -75,7 +76,6 @@
 #define VM_KILL_WAIT_S	5	/* SIGTERM to SIGKILL */
 #define VM_SV_WAIT_S	15	/* runsvdir's scan is 5 s */
 #define VM_QMP_WAIT_S	15	/* qemu's start to its QMP greeting */
-#define VM_QMP_LINE	65536
 #define VM_CONSOLE_ESC	0x1d	/* Ctrl-] */
 #define VM_CON_TTY	256	/* bytes a terminal's POLLOUT takes (n_tty) */
 #define VM_PATH		128	/* a VM's paths: its name is VM_NAME_MAX */
@@ -97,7 +97,7 @@ vm_usage(void)
 	fprintf(stderr, "usage: swmtool vm start [--temp] <name>\n"
 	    "       swmtool vm stop | restart | console <name>\n"
 	    "       swmtool vm enable | disable <name>\n"
-	    "       swmtool vm list\n");
+	    "       swmtool vm list | top\n");
 }
 
 /* The paths of name's: its YAML, run dir, services and their links. */
@@ -452,8 +452,8 @@ sv_link(const char *dir, const char *link)
  * in reaches only a socket the vm user may reach, never root's.  Not
  * root: its own ids, which a symlink lends nothing.
  */
-static int
-sock_open(const char *path)
+int
+sock_open(const char *path, int nonblock)
 {
 	struct sockaddr_un	 sun;
 	gid_t			*was = NULL;
@@ -482,7 +482,8 @@ sock_open(const char *path)
 		(void)setfsgid(gid);
 		(void)setfsuid(uid);
 	}
-	if ((fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0)) < 0)
+	if ((fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC |
+	    (nonblock ? SOCK_NONBLOCK : 0), 0)) < 0)
 		rc = -1;
 	else if (was != NULL && ((uid_t)setfsuid(uid) != uid ||
 	    (gid_t)setfsgid(gid) != gid)) {
@@ -507,12 +508,34 @@ sock_open(const char *path)
 	return (fd);
 }
 
-/* QMP's lines, read into b. */
-struct qmp {
-	int	fd;
-	char	b[VM_QMP_LINE];
-	size_t	n;
-};
+ssize_t
+qmp_line(const struct qmp *q)
+{
+	const char	*nl;
+
+	if ((nl = memchr(q->b, '\n', q->n)) == NULL)
+		return (-1);
+	return (nl - q->b);
+}
+
+void
+qmp_drop(struct qmp *q, size_t len)
+{
+	memmove(q->b, q->b + len + 1, q->n - len - 1);
+	q->n -= len + 1;
+}
+
+ssize_t
+qmp_read(struct qmp *q)
+{
+	ssize_t	r;
+
+	if (q->n == sizeof(q->b))
+		return (0);
+	if ((r = read(q->fd, q->b + q->n, sizeof(q->b) - q->n)) > 0)
+		q->n += (size_t)r;
+	return (r);
+}
 
 /* The next message's kind, an error's desc in desc; QMP_BAD at ms. */
 static enum qmp_kind
@@ -520,25 +543,16 @@ qmp_next(struct qmp *q, int ms, char *desc, size_t cap)
 {
 	struct pollfd	pfd = { q->fd, POLLIN, 0 };
 	enum qmp_kind	k;
-	char		*nl;
-	size_t		len;
-	ssize_t		r;
+	ssize_t		len;
 
 	for (;;) {
-		if ((nl = memchr(q->b, '\n', q->n)) != NULL) {
-			len = (size_t)(nl - q->b);
-			k = qmp_msg(q->b, len, desc, cap);
-			memmove(q->b, nl + 1, q->n - len - 1);
-			q->n -= len + 1;
+		if ((len = qmp_line(q)) >= 0) {
+			k = qmp_msg(q->b, (size_t)len, desc, cap);
+			qmp_drop(q, (size_t)len);
 			return (k);
 		}
-		if (q->n == sizeof(q->b))
+		if (poll(&pfd, 1, ms) <= 0 || qmp_read(q) <= 0)
 			return (QMP_BAD);
-		if (poll(&pfd, 1, ms) <= 0)
-			return (QMP_BAD);
-		if ((r = read(q->fd, q->b + q->n, sizeof(q->b) - q->n)) <= 0)
-			return (QMP_BAD);
-		q->n += (size_t)r;
 	}
 }
 
@@ -568,7 +582,7 @@ qmp_open(const char *name, struct qmp *q)
 
 	(void)snprintf(p, sizeof(p), VM_RUN "/%s/qmp", name);
 	q->n = 0;
-	if ((q->fd = sock_open(p)) < 0)
+	if ((q->fd = sock_open(p, 0)) < 0)
 		return (-1);
 	if (qmp_next(q, 5000, desc, sizeof(desc)) != QMP_GREETING ||
 	    qmp_exec(q, "qmp_capabilities") != 0) {
@@ -604,7 +618,7 @@ vm_up(const char *name, int *temp, struct sv *s)
 	return (0);
 }
 
-static int
+int
 vm_start(const char *name, int temp)
 {
 	struct vm_argv	 a;
@@ -667,7 +681,7 @@ vm_start(const char *name, int temp)
 	return (rc);
 }
 
-static int
+int
 vm_stop(const char *name)
 {
 	struct qmp	*q;
@@ -716,7 +730,7 @@ vm_stop(const char *name)
 	return (1);
 }
 
-static int
+int
 vm_restart(const char *name)
 {
 	struct sv	s;
@@ -781,24 +795,6 @@ vm_term(const char *name)
 	return (rc);
 }
 
-/* secs as its two largest units: 45s, 12m, 3h4m, 2d5h. */
-static void
-uptime_str(char *b, size_t n, time_t secs)
-{
-	if (secs < 0)
-		secs = 0;
-	if (secs < 60)
-		(void)snprintf(b, n, "%llds", (long long)secs);
-	else if (secs < 3600)
-		(void)snprintf(b, n, "%lldm", (long long)secs / 60);
-	else if (secs < 86400)
-		(void)snprintf(b, n, "%lldh%lldm", (long long)secs / 3600,
-		    (long long)secs % 3600 / 60);
-	else
-		(void)snprintf(b, n, "%lldd%lldh", (long long)secs / 86400,
-		    (long long)secs % 86400 / 3600);
-}
-
 /* A YAML's name, VM_DIR's <name>.yaml. */
 static int
 is_yaml(const struct dirent *d)
@@ -814,40 +810,77 @@ is_yaml(const struct dirent *d)
 	return (vm_name_ok(name));
 }
 
-static int
-vm_list(void)
+int
+vm_scan(struct vm_name **names)
 {
 	struct dirent	**d = NULL;
-	struct sv	  s;
-	struct stat	  sb;
-	char		  name[VM_NAME_MAX + 1], up[32], pid[16];
-	int		  n, i, temp, isup;
+	int		  n, i;
 
+	*names = NULL;
 	if ((n = scandir(VM_DIR, &d, is_yaml, alphasort)) < 0) {
 		if (errno != ENOENT) {
 			warn(VM_DIR);
-			return (1);
+			return (-1);
 		}
-		n = 0;
+		return (0);
 	}
+	if (n > 0 && (*names = calloc((size_t)n, sizeof(**names))) == NULL)
+		warn("calloc");
+	for (i = 0; i < n; i++) {
+		if (*names != NULL)
+			(void)snprintf((*names)[i].s, sizeof((*names)[i].s),
+			    "%.*s", (int)strlen(d[i]->d_name) - 5,
+			    d[i]->d_name);
+		free(d[i]);
+	}
+	free(d);
+	return (n > 0 && *names == NULL ? -1 : n);
+}
+
+enum vm_state
+vm_state(const char *name, pid_t *pid, time_t *since)
+{
+	struct sv	s;
+	int		temp, up;
+
+	*pid = 0;
+	*since = 0;
+	if ((up = vm_up(name, &temp, &s)) <= 0)
+		return (up < 0 ? VM_UNKNOWN : VM_DOWN);
+	*pid = s.pid;
+	*since = s.since;
+	return (temp ? VM_TEMP : VM_UP);
+}
+
+static int
+vm_list(void)
+{
+	struct vm_name	*names;
+	struct stat	 sb;
+	enum vm_state	 st;
+	char		 up[32], pid[16];
+	pid_t		 p;
+	time_t		 since;
+	int		 n, i;
+
+	if ((n = vm_scan(&names)) < 0)
+		return (1);
 	printf("%-*s %-5s %-8s %s\n", VM_NAME_MAX / 2, "name", "state", "pid",
 	    "uptime");
 	for (i = 0; i < n; i++) {
-		(void)snprintf(name, sizeof(name), "%.*s",
-		    (int)strlen(d[i]->d_name) - 5, d[i]->d_name);
-		free(d[i]);
-		if ((isup = vm_up(name, &temp, &s)) > 0) {
-			(void)snprintf(pid, sizeof(pid), "%ld", (long)s.pid);
-			uptime_str(up, sizeof(up), time(NULL) - s.since);
+		if ((st = vm_state(names[i].s, &p, &since)) == VM_UP ||
+		    st == VM_TEMP) {
+			(void)snprintf(pid, sizeof(pid), "%ld", (long)p);
+			vm_uptime_str(up, sizeof(up), time(NULL) - since);
 		} else {
 			(void)strlcpy(pid, "-", sizeof(pid));
 			(void)strlcpy(up, "-", sizeof(up));
 		}
-		printf("%-*s %-5s %-8s %s\n", VM_NAME_MAX / 2, name,
-		    isup < 0 ? "?" : !isup ? "down" : temp ? "temp" : "up", pid,
-		    up);
+		printf("%-*s %-5s %-8s %s\n", VM_NAME_MAX / 2, names[i].s,
+		    st == VM_DOWN ? "down" : st == VM_TEMP ? "temp" :
+		    st == VM_UNKNOWN ? "?" : "up", pid, up);
 	}
-	free(d);
+	free(names);
 	/* No bridge: a Wi-Fi uplink, which a bridge cannot take. */
 	if (stat("/sys/class/net/lan0", &sb) != 0)
 		printf("lan0: none\n");
@@ -900,7 +933,7 @@ con_flush(int fd, struct con_buf *cb, size_t max)
  * is always seen, and what the guest does not take past a full buffer
  * is dropped.
  */
-static int
+int
 vm_console(const char *name)
 {
 	struct sigaction	 sa;
@@ -914,7 +947,7 @@ vm_console(const char *name)
 	int			 fd, tty, closed = 0, hup = 0, rc = 0;
 
 	(void)snprintf(p, sizeof(p), VM_RUN "/%s/console", name);
-	if ((fd = sock_open(p)) < 0) {
+	if ((fd = sock_open(p, 0)) < 0) {
 		warn("%s", p);
 		return (1);
 	}
@@ -1112,6 +1145,8 @@ cmd_vm(int argc, char **argv)
 	argv += 2;
 	if (strcmp(cmd, "list") == 0 && argc == 0)
 		return (vm_list());
+	if (strcmp(cmd, "top") == 0 && argc == 0)
+		return (vm_top());
 	if ((strcmp(cmd, "start") == 0 || strcmp(cmd, "run") == 0) &&
 	    argc == 2 && strcmp(argv[0], "--temp") == 0) {
 		temp = 1;

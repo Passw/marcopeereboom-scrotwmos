@@ -17,12 +17,17 @@
 #ifndef SWMTOOL_VM_H
 #define SWMTOOL_VM_H
 
+#include <sys/types.h>
+
 #include <stddef.h>
+#include <stdint.h>
+#include <time.h>
 
 /*
  * byol's VMs (swmtool vm): Void's qemu, one runit service each.  A VM is
  * its qemu command line as YAML, VM_DIR/<name>.yaml; vm_conf.c reads it,
- * vm_qmp.c reads QMP's replies, vm.c is the command.
+ * vm_qmp.c reads QMP's replies, vm.c is the command, vm_top.c its top,
+ * vm_fmt.c the top's numbers and screen.
  */
 #define VM_DIR		"/var/lib/scrotwmos/vm"
 #define VM_RUN		"/run/vm"		/* <name>/qmp, <name>/console */
@@ -30,6 +35,7 @@
 #define VM_NAME_MAX	32
 #define VM_CONF_MAX	65536			/* a YAML's bytes */
 #define VM_ARGV_MAX	1024			/* qemu's words */
+#define VM_QMP_LINE	65536			/* a QMP line's bytes */
 
 /*
  * A stop: QMP's system_powerdown, then this long for the guest to power
@@ -81,6 +87,145 @@ enum qmp_kind {
  * bytes, NUL ended, printable ASCII alone; "" when it has none).
  */
 enum qmp_kind	qmp_msg(const char *buf, size_t len, char *desc, size_t cap);
+
+/*
+ * query-blockstats' return, buf (len bytes): each device's stats'
+ * rd_bytes and wr_bytes, summed into *rd and *wr (its parent, the
+ * file under it, not counted again).  0, or -1 when it is not such a
+ * return.
+ */
+int	qmp_blockstats(const char *buf, size_t len, uint64_t *rd,
+	    uint64_t *wr);
+
+/* QMP's lines, read into b (vm.c). */
+struct qmp {
+	int	fd;
+	char	b[VM_QMP_LINE];
+	size_t	n;
+};
+
+/* A whole line in b: its length, '\n' not counted; -1 when none. */
+ssize_t	qmp_line(const struct qmp *q);
+
+/* The line of len bytes at b gone from it. */
+void	qmp_drop(struct qmp *q, size_t len);
+
+/* One read into b: its bytes, 0 at its end or with b full, or -1. */
+ssize_t	qmp_read(struct qmp *q);
+
+/*
+ * A unix socket at path, connected (nonblock: SOCK_NONBLOCK), as the vm
+ * user when root (vm.c).  fd, or -1.
+ */
+int	sock_open(const char *path, int nonblock);
+
+/* A VM's state, as swmtool vm list says it. */
+enum vm_state {
+	VM_DOWN = 0,
+	VM_UP,
+	VM_TEMP,	/* up, a temporary VM */
+	VM_UNKNOWN	/* "?": not root, runsv's supervise root's alone */
+};
+
+/* A VM's name, NUL ended. */
+struct vm_name {
+	char	s[VM_NAME_MAX + 1];
+};
+
+/* VM_DIR's VMs by name, sorted: n in *names (malloc'd), or -1 said. */
+int	vm_scan(struct vm_name **names);
+
+/* name's state; its qemu's pid and its service's start, when up. */
+enum vm_state	vm_state(const char *name, pid_t *pid, time_t *since);
+
+/* swmtool vm's commands, each its exit status (vm.c). */
+int	vm_start(const char *name, int temp);
+int	vm_stop(const char *name);
+int	vm_restart(const char *name);
+int	vm_console(const char *name);
+
+/* secs as its two largest units: 45s, 12m, 3h4m, 2d5h (vm_fmt.c). */
+void	vm_uptime_str(char *b, size_t n, time_t secs);
+
+/*
+ * swmtool vm top's numbers and its screen (vm_fmt.c): no reads, no
+ * clock; vm_top.c reads and draws.
+ */
+
+/* One row's values; -1 is none, said "-". */
+struct vt_view {
+	const char	*name;
+	enum vm_state	 state;
+	int64_t		 cpu10;		/* CPU%, tenths */
+	int64_t		 rss;		/* bytes */
+	int64_t		 rd;		/* disk reads, bytes a second */
+	int64_t		 wr;		/* disk writes, bytes a second */
+	int64_t		 up;		/* uptime, seconds */
+};
+
+/*
+ * /proc/<pid>/stat, len bytes: utime and stime summed into *cpu and
+ * starttime into *start, clock ticks.  0, or -1.
+ */
+int	vt_proc_stat(const char *buf, size_t len, uint64_t *cpu,
+	    uint64_t *start);
+
+/* /proc/<pid>/status, len bytes: VmRSS into *rss, bytes.  0, or -1. */
+int	vt_proc_rss(const char *buf, size_t len, uint64_t *rss);
+
+/* CPU% in tenths: cpu ticks from c0 at ms0 to c1 at ms1.  -1: none. */
+int64_t	vt_cpu10(uint64_t c0, int64_t ms0, uint64_t c1, int64_t ms1,
+	    long hz);
+
+/* Bytes a second: a counter from b0 at ms0 to b1 at ms1.  -1: none. */
+int64_t	vt_rate(uint64_t b0, int64_t ms0, uint64_t b1, int64_t ms1);
+
+/* Seconds up: started at start ticks after boot, now boot_ms.  -1: none. */
+int64_t	vt_uptime(uint64_t start, int64_t boot_ms, long hz);
+
+/* The header's labels, or a row, in b (n bytes); the name namew wide. */
+void	vt_header(char *b, size_t n, int namew);
+void	vt_row(char *b, size_t n, const struct vt_view *v, int namew);
+
+/* The first row shown, sel in view: n rows, avail lines for them. */
+int	vt_scroll(int sel, int top, int n, int avail);
+
+/*
+ * One frame: the cursor home, the header, the rows from top (sel's
+ * reversed), the status line last, each line cut to cols and cleared to
+ * its end, then the screen cleared below.  Into out (cap bytes); its
+ * length, or -1 when cap is short.
+ */
+ssize_t	vt_screen(char *out, size_t cap, const struct vt_view *v, int n,
+	    int sel, int top, int cols, int lines, const char *status);
+
+/* vt_screen's room for a cols by lines screen. */
+size_t	vt_screen_cap(int cols, int lines);
+
+/*
+ * A key from the terminal's bytes, one at a time, now its time in ms:
+ * the byte, VT_KEY_UP or VT_KEY_DOWN (an arrow's sequence), or 0 (a
+ * sequence's byte, or one dropped).  An Esc no byte follows within
+ * VT_ESC_MS, or one followed by a byte no sequence starts with, is
+ * dropped, that byte a key of its own; a sequence not an arrow, whole.
+ */
+#define VT_ESC_MS	100
+#define VT_KEY_UP	(-1)
+#define VT_KEY_DOWN	(-2)
+enum vt_esc_st {
+	VT_ESC_NONE = 0,
+	VT_ESC_ESC,		/* Esc */
+	VT_ESC_CSI,		/* Esc [, its parameters */
+	VT_ESC_SS3		/* Esc O */
+};
+struct vt_esc {
+	enum vt_esc_st	 st;
+	int64_t		 at;	/* its last byte, ms */
+};
+int	vt_key(struct vt_esc *e, unsigned char c, int64_t now);
+
+/* swmtool vm top: the VMs' rows, a second apart (vm_top.c). */
+int	vm_top(void);
 
 int	cmd_vm(int argc, char **argv);
 

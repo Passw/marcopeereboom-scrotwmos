@@ -21,7 +21,8 @@ CFLAGS += $(TREE_CFLAGS)
 
 B = $(BUILDDIR)/lib/libcompat
 
-SRCS = strl.c timingsafe.c closefrom.c mount_api.c fparseln.c rw.c
+SRCS = strl.c timingsafe.c closefrom.c mount_api.c fparseln.c rw.c \
+    humanize_number.c
 OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
 LIB = $(B)/libcompat.a
 
