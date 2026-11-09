@@ -31,6 +31,12 @@
 # the first instruction (the guest started paused, the link cut, then
 # run), and media-init must say it has no address; with the link up and
 # Enter pressed, it must take one, reach the mirror and start the wizard.
+# Each boot takes DHCP at the address question, by Enter.
+#
+# Then an address typed in, a third boot: one with no prefix refused and
+# asked again; the address, its route and a name server not there, the
+# mirror not found and the address taken off; the address again with a
+# name server that answers; no lease asked for, the wizard started.
 #
 # usage: sh scripts/appliance/shot-install-media.sh [outdir]
 #   env: MEDIA  the media image (default build/install-media.img)
@@ -52,7 +58,8 @@ done
 command -v convert >/dev/null || die "no convert (ImageMagick)"
 mkdir -p "$OUTDIR"
 # This run's serials and shots only: an old serial would answer the waits.
-rm -f "$OUTDIR/serial" "$OUTDIR/serial-retry" "$OUTDIR"/*.png
+rm -f "$OUTDIR/serial" "$OUTDIR/serial-retry" "$OUTDIR/serial-static" \
+    "$OUTDIR"/*.png
 W=$(mktemp -d /var/tmp/swm-media-shot.XXXXXX)
 QPID=
 cleanup() {
@@ -102,6 +109,18 @@ until_serial() {
 		kill -0 "$QPID" 2>/dev/null || die "qemu exited before '$1'"
 		[ "$_t" -lt "$(( $2 * 10 ))" ] ||
 		    die "no '$1' in $2 s (see $SER)"
+		sleep 0.1
+		_t=$(( _t + 1 ))
+	done
+}
+
+# <marker> <n> <seconds>: wait for the serial to say it the nth time.
+until_count() {
+	_t=0
+	while _c=$(grep -ac "$1" "$SER" 2>/dev/null); [ "${_c:-0}" -lt "$2" ]; do
+		kill -0 "$QPID" 2>/dev/null || die "qemu exited before '$1' $2"
+		[ "$_t" -lt "$(( $3 * 10 ))" ] ||
+		    die "no '$1' $2 in $3 s (see $SER)"
 		sleep 0.1
 		_t=$(( _t + 1 ))
 	done
@@ -168,7 +187,11 @@ verdict splash "swminstall's splash, green on black"
 
 # The boot is quiet: the first screen is the page media-init draws, up
 # while it asks for an address; nothing clears it after.
-until_serial 'swm-install: acquiring address' 90
+# DHCP: Enter at the address question.
+until_serial 'swm-install: network: address or dhcp' 90
+sleep 1
+"$W/qmp" "$W/qmp.sock" key ret >/dev/null || die "qmp key ret failed"
+until_serial 'swm-install: acquiring address' 30
 shot page
 verdict page "the page, green on black"
 
@@ -236,12 +259,16 @@ done
 "$W/qmp" "$W/qmp.sock" set_link nic0 off >/dev/null ||
     die "qmp set_link off failed"
 "$W/qmp" "$W/qmp.sock" cont >/dev/null || die "qmp cont failed"
-# dhcpcd waits 60 s for a lease.
+# DHCP, then dhcpcd waits 60 s for a lease.
+until_count 'swm-install: network: address or dhcp' 1 90
+"$W/qmp" "$W/qmp.sock" key ret >/dev/null || die "qmp key ret failed"
 until_serial 'swm-install: no address' 180
-# The cable plugged, and Enter once media-init waits for it.
+# The cable plugged, and Enter once media-init waits for it; DHCP again.
 "$W/qmp" "$W/qmp.sock" set_link nic0 on >/dev/null ||
     die "qmp set_link on failed"
 sleep 2
+"$W/qmp" "$W/qmp.sock" key ret >/dev/null || die "qmp key ret failed"
+until_count 'swm-install: network: address or dhcp' 2 30
 "$W/qmp" "$W/qmp.sock" key ret >/dev/null || die "qmp key ret failed"
 until_serial 'swm-install: network: [^;]* on [[:alnum:]]*[[:cntrl:]]*$' 180
 sleep 4
@@ -250,6 +277,50 @@ _why=
     _why="the network was not asked for twice"
 wizard_up
 verdict retry "no address with the link down; on Enter, the mirror"
+stop
+
+# An address typed in, qemu's user network's.  One with no prefix first,
+# refused and asked again.  Then 10.0.2.15/24, the route 10.0.2.2 and a
+# name server that is not there, 10.0.2.99: the mirror's name is not
+# found, so the typed name server is the one asked; the address is taken
+# off, and Enter asks again.  Then the same address -- put on again, so
+# the first was taken off -- with qemu's name server, 10.0.2.3: the
+# mirror answers and the wizard starts.  No lease is asked for.
+SER="$OUTDIR/serial-static"
+boot
+# <marker> <n> <text>: the nth question, answered (type ends with Enter).
+answer() {
+	until_count "$1" "$2" 120
+	sleep 0.5
+	"$W/qmp" "$W/qmp.sock" type "$3" >/dev/null || die "qmp type failed"
+}
+answer 'swm-install: network: address or dhcp' 1 10.0.2.15
+answer 'swm-install: network: address or dhcp' 2 10.0.2.15/24
+answer 'swm-install: network: route' 1 10.0.2.2
+answer 'swm-install: network: dns' 1 10.0.2.99
+until_serial 'swm-install: the mirror does not answer' 180
+sleep 1
+"$W/qmp" "$W/qmp.sock" key ret >/dev/null || die "qmp key ret failed"
+answer 'swm-install: network: address or dhcp' 3 10.0.2.15/24
+answer 'swm-install: network: route' 2 10.0.2.2
+answer 'swm-install: network: dns' 2 10.0.2.3
+until_count 'swm-install: network: [^;]* on [[:alnum:]]*[[:cntrl:]]*$' 2 180
+sleep 4
+_why=
+grep -aq 'swm-install: address: 10.0.2.15: a.b.c.d/n' "$SER" ||
+    _why="the address with no prefix was not refused"
+grep -aq 'swm-install: network: 10.0.2.15/24 via 10.0.2.2, dns 10.0.2.99' \
+    "$SER" || _why="${_why:+$_why; }the first typed address was not put on"
+grep -aq 'swm-install: the mirror does not answer' "$SER" ||
+    _why="${_why:+$_why; }the mirror answered by a name server not there"
+grep -aq 'swm-install: network: 10.0.2.15/24 via 10.0.2.2, dns 10.0.2.3' \
+    "$SER" || _why="${_why:+$_why; }the address was not put on again"
+! grep -aq 'swm-install: address: 10.0.2.15/24 via 10.0.2.2: refused' \
+    "$SER" || _why="${_why:+$_why; }the first address was not taken off"
+! grep -aq 'swm-install: acquiring address' "$SER" ||
+    _why="${_why:+$_why; }a lease was asked for"
+wizard_up
+verdict static "an address typed in, its route and name server; the mirror"
 stop
 
 echo "shot-install-media: shots in $OUTDIR"

@@ -196,9 +196,9 @@ _log="$OUTDIR/$LEG-boot.log"
 
 # The stick: the media booted with the card and no wired NIC; its network
 # step asks wired or wifi: wifi, the network's number WIFI_NUM, the
-# passphrase typed from WIFI_PASS, on the
-# screen's keyboard; then the media's lease on the radio.  The list is
-# on the screen alone ($OUTDIR/stick-list.ppm): no log names a network.
+# passphrase typed from WIFI_PASS, on the screen's keyboard; DHCP at the
+# address question; then the media's lease on the radio.  The list is on
+# the screen alone ($OUTDIR/stick-list.ppm): no log names a network.
 if [ "$LEG" = stick ]; then
 	cp --reflink=auto --sparse=always "$IMG" "$W/media.img" ||
 	    die "stick: no copy of $IMG"
@@ -217,6 +217,8 @@ if [ "$LEG" = stick ]; then
 	    --keyshot "$OUTDIR/stick-list.ppm" "$@" --key ret --wait 2 \
 	    --type-file "$WIFI_PASS" --key ret \
 	    --until-next "swm-install: Wi-Fi: joined" \
+	    --until-next "swm-install: network: address or dhcp" --wait 1 \
+	    --key ret \
 	    --until-next " on wl" --powerdown > "$_log" 2>&1
 	_rc=$?
 	tr -d '\r' < "$_log" > "$W/log"

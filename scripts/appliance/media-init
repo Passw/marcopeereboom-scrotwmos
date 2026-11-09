@@ -148,6 +148,79 @@ wifi_if() {
 	done
 }
 
+# The wired link an address typed in goes on: the first Ethernet one with
+# its cable in, else the first Ethernet one; or nothing.
+wired_if() {
+	_w=
+	for _i in /sys/class/net/*; do
+		[ "$(cat "$_i/type" 2>/dev/null)" = 1 ] &&
+		    [ ! -d "$_i/wireless" ] || continue
+		[ "$(cat "$_i/carrier" 2>/dev/null)" = 1 ] &&
+		    { echo "${_i##*/}"; return; }
+		[ -n "$_w" ] || _w=${_i##*/}
+	done
+	echo "$_w"
+}
+
+# <a.b.c.d>: true for an IPv4 address, four numbers 0 to 255.
+ipv4() {
+	case $1 in
+	*[!0-9.]* | .* | *. | *..*) return 1 ;;
+	esac
+	_o=$(IFS=.; set -- $1; [ $# = 4 ] || exit 1
+	    for _n; do [ ${#_n} -le 3 ] && [ "$_n" -le 255 ] || exit 1; done)
+}
+
+# <link>: a typed address taken off it, with its route and its name
+# server: IPv4 alone, so the link's own IPv6 stays.
+addr_off() {
+	ip -4 addr flush dev "$1"
+	ip route del default dev "$1" 2>/dev/null
+	: > /etc/resolv.conf
+}
+
+# The address asked for, after wired or Wi-Fi: Enter, or dhcp, takes a
+# lease as before; an address with its prefix (a.b.c.d/n, n 8 to 30) asks
+# for the route and the name server, and is put on the link ($1) by hand.
+# STATIC is the link it went on, empty for DHCP; false on a wrong answer,
+# asked again.
+STATIC=
+ask_address() {
+	STATIC=
+	tell "network: address or dhcp"
+	printf '\033[0;32m    %s ' "address [dhcp]:" > "$TTY"
+	read -r _a < "$TTY"
+	case $_a in
+	'' | dhcp) return 0 ;;
+	*/*) ;;
+	*) say "address: $_a: a.b.c.d/n, or dhcp"; return 1 ;;
+	esac
+	_n=${_a#*/}
+	case $_n in
+	'' | *[!0-9]* | ???*) _n=0 ;;
+	esac
+	if ! ipv4 "${_a%/*}" || [ "$_n" -lt 8 ] || [ "$_n" -gt 30 ]; then
+		say "address: $_a: a.b.c.d/n, n 8 to 30, or dhcp"
+		return 1
+	fi
+	[ -n "$1" ] || { say "network: no link for the address"; return 1; }
+	tell "network: route"
+	printf '\033[0;32m    %s ' "route:" > "$TTY"
+	read -r _g < "$TTY"
+	ipv4 "$_g" || { say "route: $_g: a.b.c.d"; return 1; }
+	tell "network: dns"
+	printf '\033[0;32m    %s ' "dns:" > "$TTY"
+	read -r _d < "$TTY"
+	ipv4 "$_d" || { say "dns: $_d: a.b.c.d"; return 1; }
+	ip link set "$1" up &&
+	    ip addr add "$_a" dev "$1" &&
+	    ip route replace default via "$_g" dev "$1" ||
+	    { addr_off "$1"; say "address: $_a via $_g: refused"; return 1; }
+	printf 'nameserver %s\n' "$_d" > /etc/resolv.conf
+	STATIC=$1
+	tell "network: $_a via $_g, dns $_d"
+}
+
 # Wi-Fi, in place of the wired cable: the supplicant on the radio, a
 # scan, a network picked by its number and its passphrase typed, not
 # echoed, sent to the supplicant on its stdin -- never an argument, a
@@ -460,26 +533,35 @@ if [ -z "$(wifi_if)" ]; then
 	    dmesg | grep -iE 'firmware|wlan|ath1|iwlwifi|mt7|rtw' | tail -20
 	} >> "$LOG" 2>&1
 fi
-# Wired or Wi-Fi, asked on a box with a radio (wired the default), first
-# and again after each failure; wired alone on one with none, in the
-# proof and in an unattended install.  The serial console and the log keep their lines (the tests
-# read them): "network: <address>", "no address".
+# Wired or Wi-Fi, asked on a box with a radio (wired the default), then
+# the address, DHCP or typed in; first and again after each failure.  In
+# the proof and in an unattended install, nothing is asked: wired, DHCP.
+# The serial console and the log keep their lines (the tests read them):
+# "network: <address>", "no address".
 while :; do
+	_link=$(wired_if)
 	if [ -n "$(wifi_if)" ] && [ -z "$PROOF" ] && [ -z "$UNATTENDED" ]; then
 		tell "network: wired or wifi"
 		printf '\033[0;32m    %s ' "network wired or wifi [wired]:" > "$TTY"
 		read -r _k < "$TTY"
 		case $_k in
 		'' | wired) ;;
-		wifi) wifi_join || continue ;;
+		wifi) wifi_join || continue; _link=$(wifi_if) ;;
 		*) continue ;;
 		esac
 	fi
-	say_open "acquiring address:"
-	dhcpcd -4 -1 -p -w -t "$([ -n "$(wifi_if)" ] && echo 30 || echo 60)" \
-	    >> "$LOG" 2>&1
+	if [ -z "$PROOF" ] && [ -z "$UNATTENDED" ]; then
+		until ask_address "$_link"; do :; done
+	fi
+	if [ -z "$STATIC" ]; then
+		say_open "acquiring address:"
+		dhcpcd -4 -1 -p -w \
+		    -t "$([ -n "$(wifi_if)" ] && echo 30 || echo 60)" \
+		    >> "$LOG" 2>&1
+	fi
 	_addr=$(ip -4 -o addr show scope global | sed -n \
 	    '1s/^[0-9]*: *\([^ ]*\) *inet \([^ ]*\).*/\2 on \1/p')
+	[ -z "$STATIC" ] || say_open "address:"
 	if [ -z "$_addr" ]; then
 		say_end "no address: the worlds' packages come from the mirror" \
 		    "none"
@@ -490,9 +572,12 @@ while :; do
 	else
 		say_end "network: $_addr" "$_addr"
 		printf '\n' > "$TTY" 2>/dev/null
-		dhcpcd -4 -p -b >> "$LOG" 2>&1
+		[ -n "$STATIC" ] || dhcpcd -4 -p -b >> "$LOG" 2>&1
 		break
 	fi
+	# A typed address that did not reach the mirror is taken off: the
+	# next try starts from no address, as a lease's does.
+	[ -z "$STATIC" ] || addr_off "$STATIC"
 	[ -z "$PROOF" ] || failed "no network (the proof)"
 	[ -n "$(wifi_if)" ] ||
 	    enter "plug in a wired cable, then press Enter to try again"
