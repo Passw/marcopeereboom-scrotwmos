@@ -730,6 +730,7 @@ usage(void)
 	    "       swmtool points [--passwords <file>] [--esp <dev>] <user>\n"
 	    "       swmtool unlock [--passwords <file>] [--esp <dev>] <user>\n"
 	    "       swmtool passwd [--passwords <file>] [--esp <dev>]\n"
+	    "       swmtool preboot make <esp> <user> <luks-device>\n"
 	    "       swmtool firmware scan [--repo <url>]\n"
 	    "       swmtool firmware refresh [--repo <url>] "
 	    "[--passwords <file>]\n"
@@ -784,6 +785,7 @@ help(void)
 	    "  place list PLACE PATH USER  the place's copies, by the hour\n"
 	    "  place open HOUR PLACE PATH USER  a copy at /mnt/USER/place\n"
 	    "  passwd                    change a world's password\n"
+	    "  preboot make ESP USER DEV byol's boot keys (the installer's)\n"
 	    "  session [list|dump]       a world's sessions: list, add, "
 	    "change, remove\n"
 	    "  world                     add or remove a world\n"
@@ -855,6 +857,8 @@ main(int argc, char **argv)
 		return (cmd_firmware(argc - 1, argv + 1));
 	if (strcmp(argv[1], "passwd") == 0)
 		return (cmd_passwd(argc - 1, argv + 1));
+	if (strcmp(argv[1], "preboot") == 0)
+		return (cmd_preboot(argc - 1, argv + 1));
 	if (strcmp(argv[1], "release") == 0)
 		return (cmd_release(argc - 1, argv + 1));
 	if (strcmp(argv[1], "add") == 0 || strcmp(argv[1], "open") == 0 ||

@@ -571,6 +571,8 @@ int	cmd_install(int argc, char **argv);
 
 /* swmtool plan: interactively write an answer file. */
 int	cmd_plan(int argc, char **argv);
+/* byol's boot stub's keys (preboot.c). */
+int	cmd_preboot(int argc, char **argv);
 
 /* A copy of s, or the installer ends. */
 static inline char *
