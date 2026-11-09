@@ -1991,7 +1991,7 @@ icmp_cksum(const void *p, size_t len)
 }
 
 int
-e2e_icmp_send(uint8_t type, uint32_t dst, uint32_t tok)
+e2e_icmp_send(uint8_t type, uint32_t src, uint32_t dst, uint32_t tok)
 {
 	struct icmp_tok		ic;
 	struct sockaddr_in	d;
@@ -1999,6 +1999,13 @@ e2e_icmp_send(uint8_t type, uint32_t dst, uint32_t tok)
 
 	if ((s = socket(AF_INET, SOCK_RAW | SOCK_CLOEXEC, IPPROTO_ICMP)) == -1)
 		return (-1);
+	memset(&d, 0, sizeof(d));
+	d.sin_family = AF_INET;
+	d.sin_addr.s_addr = htonl(src);
+	if (src != 0 && bind(s, (struct sockaddr *)&d, sizeof(d)) != 0) {
+		(void)close(s);
+		return (-1);
+	}
 	memset(&ic, 0, sizeof(ic));
 	ic.h.type = type;
 	ic.h.un.echo.id = htons((uint16_t)tok);

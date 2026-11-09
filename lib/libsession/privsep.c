@@ -111,6 +111,7 @@
 #include <linux/fs.h>		/* BLKGETSIZE64: the swap's size */
 #include <linux/if_tun.h>
 #include <linux/netlink.h>
+#include <linux/rtnetlink.h>	/* RTMGRP_IPV4_IFADDR: byol's addresses */
 #endif
 
 /* Maximum timeout for DESTROY requests (30 seconds). */
@@ -6780,6 +6781,70 @@ monitor_resolv_tick(void)
 }
 
 /*
+ * byol: the host's IPv4 addresses, watched (rtnetlink), so each subnet it
+ * is on stays a nat client's LAN as the host moves: a new network, a
+ * renewed lease in another subnet, a link up or down.  On a change, once
+ * the events settle, the clients' rules out any device again
+ * (net_nat_lease reads the host's subnets): the new ones dropped, the
+ * gone ones no longer accepted for a lan client.  The rules made by no
+ * nat launch yet (ENOENT): nothing; the first launch reads them.
+ */
+static struct {
+	int		fd;		/* rtnetlink; -1: none */
+	long long	due_ms;		/* a rebuild due; 0: none */
+} monitor_addrs = { -1, 0 };
+
+static void
+monitor_addrs_init(void)
+{
+	struct sockaddr_nl	sa;
+
+	memset(&sa, 0, sizeof(sa));
+	sa.nl_family = AF_NETLINK;
+	sa.nl_groups = RTMGRP_IPV4_IFADDR;
+	if ((monitor_addrs.fd = socket(AF_NETLINK, SOCK_RAW | SOCK_NONBLOCK |
+	    SOCK_CLOEXEC, NETLINK_ROUTE)) == -1 ||
+	    bind(monitor_addrs.fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
+		warn("monitor: byol: the host's addresses not watched; the "
+		    "nat clients' LAN read at each launch alone");
+		if (monitor_addrs.fd != -1)
+			(void)close(monitor_addrs.fd);
+		monitor_addrs.fd = -1;
+	}
+}
+
+/* The socket drained; a rebuild due once the events settle. */
+static void
+monitor_addrs_event(void)
+{
+	char	buf[8192];
+
+	while (recv(monitor_addrs.fd, buf, sizeof(buf), 0) > 0 ||
+	    errno == ENOBUFS)
+		;
+	monitor_addrs.due_ms = monitor_now_ms() + MONITOR_RESOLV_SETTLE_MS;
+}
+
+/* A rebuild when due; the ms until one is, 1000 at most. */
+static int
+monitor_addrs_tick(void)
+{
+	long long	now = monitor_now_ms();
+
+	if (monitor_addrs.due_ms == 0)
+		return (1000);
+	if (now < monitor_addrs.due_ms)
+		return (monitor_addrs.due_ms - now < 1000 ?
+		    (int)(monitor_addrs.due_ms - now) : 1000);
+	monitor_addrs.due_ms = 0;
+	if (net_nat_lease(NET_TAP_PREFIX, NULL, 0, 0, 0, 0, NULL) != 0 &&
+	    errno != ENOENT)
+		warn("monitor: byol: the nat clients' LAN rules not rebuilt "
+		    "for the host's new addresses");
+	return (1000);
+}
+
+/*
  * A binary of the monitor's own tree, out, from cand (n of them): the
  * tree the signed blobs are verified in (session_launcher_tree_root),
  * never a compositor's session_daemon -- beside it in a package (bin/
@@ -8275,8 +8340,10 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	}
 	monitor_nat_nic = getpid() != 1 || monitor_dhcp_on;
 	/* byol: the host's DHCP client's resolver, for the nat clients. */
-	if (privsep_byol)
+	if (privsep_byol) {
 		monitor_resolv_init();
+		monitor_addrs_init();
+	}
 	monitor_dhcp_start_ms = monitor_now_ms();
 	monitor_dhcp_next_ms = monitor_dhcp_start_ms;
 
@@ -8432,6 +8499,10 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		gfxvm_wait = monitor_resolv_tick();
 		if (gfxvm_wait < trunk_wait)
 			trunk_wait = gfxvm_wait;
+		/* byol's addresses: the rules again once they settle. */
+		gfxvm_wait = monitor_addrs_tick();
+		if (gfxvm_wait < trunk_wait)
+			trunk_wait = gfxvm_wait;
 		monitor_time_floor(0);
 		if (monitor_time_init)	/* the battery, the box's init's */
 			(void)monitor_battery("/sys", monitor_now_ms());
@@ -8475,10 +8546,11 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		pfd[10].fd = mon_scrub_ch(&monitor_scrub);
 		pfd[10].events = POLLIN;
 		pfd[10].revents = 0;
-		/* byol: the host's resolver file's watch.  12 not used. */
+		/* byol: the host's resolver file's watch, its addresses'. */
 		pfd[11].fd = monitor_resolv.fd;	/* -1: poll ignores it */
 		pfd[11].events = POLLIN;
-		pfd[12].fd = -1;
+		pfd[12].fd = monitor_addrs.fd;	/* -1: poll ignores it */
+		pfd[12].events = POLLIN;
 		pfd[11].revents = pfd[12].revents = 0;
 		/*
 		 * Each VM's end pipe, any event its end (mon_gfx.h); never
@@ -8644,6 +8716,9 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		/* The host's resolver file changed (byol). */
 		if (pfd[11].fd >= 0 && (pfd[11].revents & POLLIN))
 			monitor_resolv_event();
+		/* The host's addresses changed (byol). */
+		if (pfd[12].fd >= 0 && (pfd[12].revents & POLLIN))
+			monitor_addrs_event();
 
 		/* A lease from the DHCP engine, or its end. */
 		if (monitor_dhcp.fd >= 0 && pfd[4].revents != 0) {
@@ -8746,6 +8821,8 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		(void)close(uevent_fd);
 	if (monitor_resolv.fd >= 0)
 		(void)close(monitor_resolv.fd);
+	if (monitor_addrs.fd >= 0)
+		(void)close(monitor_addrs.fd);
 	net_dhcp_stop(&monitor_dhcp);
 
 	/*

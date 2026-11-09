@@ -28,7 +28,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NLBUF_MAX	16384		/* above ensure's batch, the largest */
+/* Above ensure's batch, and above a lease's with NAT_HOST_LANS subnets. */
+#define NLBUF_MAX	16384
 
 /*
  * A message under construction: a byte buffer, the running length, and

@@ -65,7 +65,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define PLAN		61
+#define PLAN		62
 #define LEG_VLAN	37		/* the vlan run's rows */
 
 #define RESOLVER	A4(192, 168, 0, 53)
@@ -75,6 +75,9 @@
 #define BLOCK_MASK	A4(255, 192, 0, 0)	/* 100.64.0.0/10 */
 #define BARE_R		A4(10, 99, 0, 1)
 #define BARE_A		A4(10, 99, 0, 2)
+/* The internet: hosts past I and past J, never on R's own links. */
+#define PEER		A4(192, 0, 2, 1)
+#define PEER_J		A4(198, 18, 0, 1)
 #define DG_SPORT	4444		/* net_udp spoof's */
 #define DG_PORT		4445
 
@@ -84,7 +87,7 @@
  */
 static const uint32_t	held[] = {
 	A4(10, 0, 0, 1), A4(172, 16, 0, 1), A4(192, 168, 0, 1),
-	A4(169, 254, 0, 1), RESOLVER, RESOLVER2
+	A4(169, 254, 0, 1), RESOLVER, RESOLVER2, PEER
 };
 #define NLAN		4
 
@@ -97,9 +100,12 @@ home(void)
 	(void)e2e_ns_enter(e2e_ns_base());
 }
 
-/* Whether an echo request from ns to dst is answered within 1 s; -1. */
+/*
+ * Whether an echo request from ns, from src (0: the kernel's pick), to dst
+ * is answered within 1 s; -1.
+ */
 static int
-reach(int ns, uint32_t dst)
+reach_from(int ns, uint32_t src, uint32_t dst)
 {
 	int	fd, r = -1;
 
@@ -109,7 +115,7 @@ reach(int ns, uint32_t dst)
 	}
 	tok++;
 	if ((fd = socket(AF_INET, SOCK_RAW | SOCK_CLOEXEC,
-	    IPPROTO_ICMP)) != -1 && e2e_icmp_send(8, dst, tok) == 0)
+	    IPPROTO_ICMP)) != -1 && e2e_icmp_send(8, src, dst, tok) == 0)
 		r = e2e_icmp_wait(fd, 0, dst, tok, 1000);
 	if (fd != -1)
 		(void)close(fd);
@@ -117,7 +123,14 @@ reach(int ns, uint32_t dst)
 	return (r);
 }
 
-/* An ICMP message of type from ns to I: 1 it arrived, 0 not, -1. */
+/* reach_from, from the kernel's pick. */
+static int
+reach(int ns, uint32_t dst)
+{
+	return (reach_from(ns, 0, dst));
+}
+
+/* An ICMP message of type from ns to PEER: 1 it arrived, 0 not, -1. */
 static int
 icmp_arrives(int ns, uint8_t type)
 {
@@ -126,7 +139,7 @@ icmp_arrives(int ns, uint8_t type)
 	tok++;
 	if (e2e_ns_enter(nw_i) == 0 && (fd = socket(AF_INET, SOCK_RAW |
 	    SOCK_CLOEXEC, IPPROTO_ICMP)) != -1 && e2e_ns_enter(ns) == 0)
-		sent = e2e_icmp_send(type, ADDR_I, tok);
+		sent = e2e_icmp_send(type, 0, PEER, tok);
 	home();
 	if (fd == -1 || sent != 0) {
 		if (fd != -1)
@@ -250,20 +263,29 @@ reach_rows(const char *m, const char *ports, const char *oif)
 
 	a = set_reach(1, SESSION_REACH_FULL);
 	b = lan_reached(nw_b);
-	c = reach(nw_b, ADDR_I);
+	c = reach(nw_b, PEER);
 	d = lan_reached(nw_a);
 	if (!tally_check(a == 0 && b == NLAN && c == 1 && d == 0 &&
-	    reach(nw_a, ADDR_I) == 1, "%s: full: a client reaches each LAN "
+	    reach(nw_a, PEER) == 1, "%s: full: a client reaches each LAN "
 	    "range and the internet; a guest beside it still no LAN", m))
 		tally_detail("set %d, b's LAN %d, b's internet %d, a's LAN %d",
 		    a, b, c, d);
 	a = set_reach(1, SESSION_REACH_LAN);
 	b = lan_reached(nw_b);
-	c = reach(nw_b, ADDR_I);
+	c = reach(nw_b, PEER);
 	if (!tally_check(a == 0 && b == NLAN && c == 0 &&
-	    reach(nw_a, ADDR_I) == 1, "%s: lan: a client reaches each LAN "
+	    reach(nw_a, PEER) == 1, "%s: lan: a client reaches each LAN "
 	    "range, not the internet", m))
 		tally_detail("set %d, b's LAN %d, b's internet %d", a, b, c);
+	/*
+	 * Out any device (dom0 not PID 1, byol): J's subnet, public, read
+	 * from R's own address, is the LAN -- the lan client reaches it, the
+	 * guest does not.
+	 */
+	if (oif == NULL)
+		tally_check(reach(nw_b, ADDR_J) == 1 && reach(nw_a, ADDR_J) == 0,
+		    "%s: lan: the host's own public subnet, read from its "
+		    "address, reached; a guest's dropped", m);
 	a = lease(ports, oif, ADDR_I & MASK24, MASK24);
 	b = reach(nw_a, ADDR_I);
 	c = reach(nw_b, ADDR_I);
@@ -274,7 +296,7 @@ reach_rows(const char *m, const char *ports, const char *oif)
 		tally_detail("lease %d, a %d, b %d, back %d", a, b, c, d);
 	a = set_reach(1, SESSION_REACH_GUEST);
 	b = lan_reached(nw_b);
-	c = reach(nw_b, ADDR_I);
+	c = reach(nw_b, PEER);
 	if (!tally_check(a == 0 && b == 0 && c == 1, "%s: guest again: no "
 	    "LAN, the internet", m))
 		tally_detail("set %d, b's LAN %d, b's internet %d", a, b, c);
@@ -414,10 +436,11 @@ bare(void)
 
 /*
  * The extras of this suite's world: I holds a host of each private and
- * link-local range and the resolvers', each routed to it by R; I has NO
- * route back to the client block, so a client gets a reply only when
- * its source was masqueraded.  J holds an address of the block that R
- * routes to it, as a released port's would be by default.
+ * link-local range, the resolvers' and PEER, the internet, each routed to
+ * it by R; J holds PEER_J, routed to it by R.  I has NO route back to the
+ * client block, so a client gets a reply only when its source was
+ * masqueraded.  J holds an address of the block that R routes to it, as a
+ * released port's would be by default.
  */
 static int
 wire(int vlan)
@@ -431,12 +454,14 @@ wire(int vlan)
 		ok = addr(nw_i, "iI", held[i], 32) == 0 &&
 		    route(nw_r, held[i], 0xFFFFFFFFU, ADDR_I, 1) == 0;
 	if (!ok || e2e_ns_enter(nw_j) != 0 ||
-	    e2e_addr_up("lo", FAR, 32) != 0) {
+	    e2e_addr_up("lo", FAR, 32) != 0 ||
+	    e2e_addr_up("lo", PEER_J, 32) != 0) {
 		home();
 		return (-1);
 	}
 	home();
-	return (route(nw_r, FAR, 0xFFFFFFFFU, ADDR_J, 1));
+	return (route(nw_r, FAR, 0xFFFFFFFFU, ADDR_J, 1) != 0 ||
+	    route(nw_r, PEER_J, 0xFFFFFFFFU, ADDR_J, 1) != 0 ? -1 : 0);
 }
 
 /*
@@ -520,18 +545,18 @@ run(int vlan)
 		exit(tally_done());
 	}
 	tally_check(ensure(ports, oif) == 0, "%s: the ruleset applies", m);
-	tally_check(reach(nw_a, ADDR_I) == 1,
+	tally_check(reach(nw_a, PEER) == 1,
 	    "%s: a client reaches the internet, masqueraded", m);
 	tally_check(reach(nw_a, ADDR_B) == 0,
 	    "%s: a client cannot reach another client", m);
 	tally_check(reach(nw_a, GW_A) == 0,
 	    "%s: a client cannot reach the router", m);
-	tally_check(dg(nw_a, ADDR_A, ADDR_I, nw_i) == 1,
+	tally_check(dg(nw_a, ADDR_A, PEER, nw_i) == 1,
 	    "%s: a client's own datagram reaches the internet", m);
 	/* Outside the block, and a .2: only the block's rule drops it. */
-	tally_check(dg(nw_a, A4(198, 51, 100, 2), ADDR_I, nw_i) == 0,
+	tally_check(dg(nw_a, A4(198, 51, 100, 2), PEER, nw_i) == 0,
 	    "%s: a datagram from outside the block is dropped", m);
-	tally_check(dg(nw_a, A4(100, 64, 0, 0), ADDR_I, nw_i) == 0,
+	tally_check(dg(nw_a, A4(100, 64, 0, 0), PEER, nw_i) == 0,
 	    "%s: a datagram from the /30's .0 is dropped: .2 alone", m);
 	/*
 	 * An echo reply no request asked for: conntrack keeps no entry for
@@ -565,7 +590,7 @@ run(int vlan)
 	 */
 	a = route(nw_j, BLOCK, BLOCK_MASK, UP1, 1) == 0;
 	b = reach(nw_r, ADDR_J) == 1;
-	c = reach(nw_a, ADDR_J);
+	c = reach(nw_a, PEER_J);
 	d = route(nw_j, BLOCK, BLOCK_MASK, UP1, 0) == 0;
 	if (!vlan)
 		tally_check(a && b && c == 1 && d, "%s: no uplink named: a "
@@ -587,7 +612,7 @@ run(int vlan)
 	 * block via the router, the way a LAN host could.
 	 */
 	tally_check(route(nw_i, BLOCK, BLOCK_MASK, UP0, 1) == 0 &&
-	    reach(nw_i, UP0) == 1 && reach(nw_i, ADDR_A) == 1,
+	    reach(nw_i, UP0) == 1 && reach_from(nw_i, PEER, ADDR_A) == 1,
 	    "%s: open uplink: the internet reaches the router and a client",
 	    m);
 	/*
@@ -612,9 +637,9 @@ run(int vlan)
 	tally_check(reach(nw_r, ADDR_I) == 1,
 	    "%s: closed uplink: the router's own connection gets its reply",
 	    m);
-	tally_check(reach(nw_i, ADDR_A) == 0,
+	tally_check(reach_from(nw_i, PEER, ADDR_A) == 0,
 	    "%s: closed uplink: the internet reaches no client", m);
-	tally_check(reach(nw_a, ADDR_I) == 1,
+	tally_check(reach(nw_a, PEER) == 1,
 	    "%s: closed uplink: a client still reaches the internet", m);
 	/* A launch re-runs net_nat_ensure, which flushes its own chains. */
 	tally_check(ensure(ports, oif) == 0 && reach(nw_i, UP0) == 0,

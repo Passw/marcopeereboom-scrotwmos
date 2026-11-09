@@ -3001,10 +3001,11 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 		/*
 		 * The table sized for every client's cap -- as PID 1 alone: a
 		 * dev run leaves its host's alone -- and the rules in force
-		 * before forwarding is on.  A dev run holds no lease: its
-		 * masquerade goes out any device, its host's routes its
-		 * operator's -- on a public LAN its nat guest reaches that
-		 * LAN.  As PID 1 the monitor set the lease's rules before any
+		 * before forwarding is on.  Not PID 1 (byol, a dev run), it
+		 * holds no lease: its masquerade goes out any device, its
+		 * host's routes its operator's, and each subnet the host is on
+		 * dropped as a lease's, whatever its range (net_nat_lease).
+		 * As PID 1 the monitor set the lease's rules before any
 		 * launch -- out nowhere, then its lease's (net_nat_lease_hook)
 		 * -- and a launch leaves them be.  That order is the
 		 * invariant: empty, masq and lease would let a client out

@@ -22,6 +22,7 @@
 #include "session.h"		/* SESSION_REACH_* */
 
 #include <sys/socket.h>
+#include <net/if.h>			/* IFF_LOOPBACK */
 
 #include <netinet/in.h>			/* htonl, htons */
 #include <linux/netlink.h>
@@ -36,6 +37,7 @@
 #include <endian.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -75,6 +77,8 @@
 #define LAN192_MASK	0xFFFF0000U
 #define LAN169_NET	0xA9FE0000U	/* 169.254.0.0/16 link-local/metadata */
 #define LAN169_MASK	0xFFFF0000U
+/* The host's subnets a batch holds beside a lease's rules (net_nat_lease). */
+#define NAT_HOST_LANS	16
 
 #define SRCNAT_PRIO	100		/* NF_IP_PRI_NAT_SRC */
 #define DSTNAT_PRIO	((uint32_t)NF_IP_PRI_NAT_DST)	/* an s32, as sent */
@@ -1067,15 +1071,50 @@ net_nat_ensure(const char *ports, const char *oif)
 	return (nat_commit(&b, seq, oif != NULL ? 47 : 44));
 }
 
+/* True when net/mask (host order) lies in one of the forward chain's ranges. */
+static int
+lan_range(uint32_t net, uint32_t mask)
+{
+	return ((mask >= LAN10_MASK && (net & LAN10_MASK) == LAN10_NET) ||
+	    (mask >= LAN172_MASK && (net & LAN172_MASK) == LAN172_NET) ||
+	    (mask >= LAN192_MASK && (net & LAN192_MASK) == LAN192_NET) ||
+	    (mask >= LAN169_MASK && (net & LAN169_MASK) == LAN169_NET));
+}
+
+/*
+ * The subnet of a's address in net and mask (host order), and true, when it
+ * is a LAN the ranges do not already hold: an IPv4 address with a mask,
+ * on neither loopback nor a port (an interface beginning with ports).
+ */
+static int
+host_lan(const struct ifaddrs *a, const char *ports, uint32_t *net,
+    uint32_t *mask)
+{
+	const struct sockaddr_in	*sa, *sm;
+
+	if (a->ifa_addr == NULL || a->ifa_netmask == NULL ||
+	    a->ifa_addr->sa_family != AF_INET ||
+	    (a->ifa_flags & IFF_LOOPBACK) != 0 ||
+	    strncmp(a->ifa_name, ports, strlen(ports)) == 0)
+		return (0);
+	sa = (const struct sockaddr_in *)(const void *)a->ifa_addr;
+	sm = (const struct sockaddr_in *)(const void *)a->ifa_netmask;
+	*mask = ntohl(sm->sin_addr.s_addr);
+	*net = ntohl(sa->sin_addr.s_addr) & *mask;
+	return (*mask != 0 && !lan_range(*net, *mask));
+}
+
 int
 net_nat_lease(const char *ports, const char *oif, uint32_t net,
     uint32_t mask, uint32_t onet, uint32_t omask,
     const struct net_nat_up *also)
 {
+	struct ifaddrs	*ifa0 = NULL, *a, *p;
 	struct nlbuf	b;
-	uint32_t	seq = 1;
+	uint32_t	seq = 1, hnet, hmask, pnet, pmask;
 	uint16_t	req = NLM_F_REQUEST | NLM_F_ACK;
 	int		want = 3;	/* the three flushes */
+	int		n = 0;
 
 	/* A second uplink beside a lease's alone. */
 	if (also != NULL && (oif == NULL || oif[0] == '\0' ||
@@ -1128,6 +1167,48 @@ net_nat_lease(const char *ports, const char *oif, uint32_t net,
 		lan_rule(&b, req, seq++, NAT_CHAIN_LEASE, ports, onet & omask,
 		    omask);
 		want++;
+	}
+	/*
+	 * Out any device (a monitor that is not PID 1, byol's: the host's
+	 * DHCP, no lease of its own): each subnet the host is on is a LAN,
+	 * whatever its range -- a guest's dropped, a nowan source's
+	 * accepted, as a lease's.  Read at each call, so at each launch; one
+	 * that is in a range already, or said before, is not said again.  One
+	 * wider than /8 is dropped, never accepted: a lan client does not get
+	 * half the internet by a host's wrong mask.  Not read, or more than
+	 * NAT_HOST_LANS of them (E2BIG, the batch's room): -1, the rules in
+	 * force kept, and the launch stops, or a guest would reach that LAN.
+	 * An on-link subnet alone: one the host reaches through a router, a
+	 * VPN's, is the internet to this rule, as to the lease's.
+	 */
+	if (oif == NULL) {
+		if (getifaddrs(&ifa0) != 0)
+			return (-1);
+		for (a = ifa0; a != NULL; a = a->ifa_next) {
+			if (!host_lan(a, ports, &hnet, &hmask) ||
+			    (mask != 0 && hnet == (net & mask) && hmask == mask))
+				continue;
+			for (p = ifa0; p != a; p = p->ifa_next)
+				if (host_lan(p, ports, &pnet, &pmask) &&
+				    pnet == hnet && pmask == hmask)
+					break;
+			if (p != a)
+				continue;
+			if (++n > NAT_HOST_LANS) {
+				freeifaddrs(ifa0);
+				errno = E2BIG;
+				return (-1);
+			}
+			lan_rule(&b, req, seq++, NAT_CHAIN_LEASE, ports, hnet,
+			    hmask);
+			want++;
+			if (hmask >= LAN10_MASK) {
+				accept_rule(&b, req, seq++, NAT_CHAIN_NOWANL,
+				    hnet, hmask, NULL);
+				want++;
+			}
+		}
+		freeifaddrs(ifa0);
 	}
 	return (nat_commit(&b, seq, want));
 }

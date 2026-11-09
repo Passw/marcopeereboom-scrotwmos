@@ -252,13 +252,13 @@ int	e2e_readable(int, int);
  */
 int	e2e_forged(uint32_t, uint16_t, uint32_t, uint16_t, int);
 /*
- * An ICMP message of type to dst on a raw socket, no request before it,
- * its id, sequence and payload from tok: 0, or -1.  Then, on fd, a raw
- * ICMP socket: whether a message of type from src (0: any), tok its
- * payload, arrives within ms -- the payload, not the id: a masquerade
- * draws an echo's id afresh.  1, or 0.
+ * An ICMP message of type from src (0: the kernel's pick) to dst on a raw
+ * socket, no request before it, its id, sequence and payload from tok: 0,
+ * or -1.  Then, on fd, a raw ICMP socket: whether a message of type from
+ * src (0: any), tok its payload, arrives within ms -- the payload, not
+ * the id: a masquerade draws an echo's id afresh.  1, or 0.
  */
-int	e2e_icmp_send(uint8_t, uint32_t, uint32_t);
+int	e2e_icmp_send(uint8_t, uint32_t, uint32_t, uint32_t);
 int	e2e_icmp_wait(int, uint8_t, uint32_t, uint32_t, int);
 /*
  * A TCP connect to addr:port for ms: 'R' refused, 'T' timed out, 'C'

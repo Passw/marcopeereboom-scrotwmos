@@ -94,14 +94,16 @@ int	net_nat_ensure(const char *ports, const char *oif);
 /*
  * The lease's rules, masq and lease rebuilt in one
  * transaction, net_nat_ensure having made them: the masquerade out oif
- * (its whole name), or out any device (NULL: a dev run's dom0, which
- * holds no lease), or out none (""); a port's packet out any device but
- * oif dropped (all of them for ""); and with mask, a port's packet to
- * net/mask, the lease's on-link subnet, dropped from a source not in
- * lan, and accepted in nowan-lease -- and to onet/omask dropped the same,
- * never accepted, the one in force till now, whose route lives until the
- * new address replaces it (it only blocks too much, and goes at the next
- * change).
+ * (its whole name), or out any device (NULL: a monitor not PID 1, byol's
+ * or a dev run's, which holds no lease; each subnet the host has an
+ * address on, outside the ranges, then dropped and accepted as a
+ * lease's, read at the call), or out none (""); a port's packet out any
+ * device but oif dropped (all of them for ""); and with mask, a port's
+ * packet to net/mask, the lease's on-link subnet, dropped from a source
+ * not in lan, and accepted in nowan-lease -- and to onet/omask dropped
+ * the same, never accepted, the one in force till now, whose route lives
+ * until the new address replaces it (it only blocks too much, and goes at
+ * the next change).
  * Host order.  Before each lease is applied (net_dhcp's apply); ""
  * before the first.  0, or -1.
  */

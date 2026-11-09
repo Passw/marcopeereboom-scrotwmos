@@ -84,11 +84,14 @@
 
 #define RESOLVER	A4(192, 168, 0, 53)
 #define BEYOND		A4(192, 0, 2, 1)	/* past the lease's router */
+#define BEYOND_J	A4(198, 18, 0, 1)	/* past J, up1's router */
+/* The internet a client reaches: a host past I, never on R's own links. */
+#define PEER		BEYOND
 
 /*
  * Wire and rule one run (nw_wire): R's routes to the resolver and past
- * the lease's router, both held by I, the rules, and what their
- * conntrack now has -- counts, timeouts.  0, or -1.
+ * the lease's router, both held by I, and past J's, held by J; the rules,
+ * and what their conntrack now has -- counts, timeouts.  0, or -1.
  */
 static int
 wire(int vlan)
@@ -100,13 +103,15 @@ wire(int vlan)
 		return (-1);
 	if (e2e_route(RESOLVER, 0xFFFFFFFFU, ADDR_I, 1) != 0 ||
 	    e2e_route(BEYOND & MASK24, MASK24, ADDR_I, 1) != 0 ||
+	    e2e_route(BEYOND_J, 0xFFFFFFFFU, ADDR_J, 1) != 0 ||
 	    net_nat_ensure(ports, vlan ? "up0" : NULL) != 0 ||
 	    net_nat_lease(ports, vlan ? "up0" : NULL, 0, 0, 0, 0, NULL) != 0 ||
 	    net_sysctl("netfilter", "nf_conntrack_acct", "1\n", 0) != 0 ||
 	    net_sysctl("netfilter", "nf_conntrack_udp_timeout", "300\n",
 	    0) != 0 || e2e_ns_enter(nw_i) != 0 ||
 	    e2e_addr_up("lo", RESOLVER, 32) != 0 ||
-	    e2e_addr_up("lo", BEYOND, 32) != 0)
+	    e2e_addr_up("lo", BEYOND, 32) != 0 ||
+	    e2e_ns_enter(nw_j) != 0 || e2e_addr_up("lo", BEYOND_J, 32) != 0)
 		goto out;
 	rv = 0;
 out:
@@ -203,14 +208,14 @@ unreach_real(uint16_t sport, uint16_t dport)
 
 	if (e2e_ns_enter(nw_i) != 0)
 		return (-1);
-	r = e2e_udp_bound(ADDR_I, dport);
+	r = e2e_udp_bound(PEER, dport);
 	(void)e2e_ns_enter(e2e_ns_base());
 	if (r == -1)
 		return (-1);
 	pfd.fd = r;
 	pfd.events = POLLIN;
 	if (e2e_ns_enter(nw_a) == 0) {
-		sent = e2e_udp_send(ADDR_I, dport, sport);
+		sent = e2e_udp_send(PEER, dport, sport);
 		(void)e2e_ns_enter(e2e_ns_base());
 	}
 	if (sent == 0 &&
@@ -447,10 +452,11 @@ lease_also(int vlan, uint32_t net, uint32_t jnet)
  * router (192.0.2.1) reached; the resolver on that subnet still reached
  * through a gateway, the net VM's and dom0's alike (monitor_lease_apply),
  * the resolver's hole ahead of the drop; out
- * the lease's NIC alone -- J out up1 is not, with the masquerade out any
- * device (a dev run's dom0) it is; out nowhere before a lease; a new
- * subnet dropped with the old one kept; and a launch's ensure leaves it
- * all be.
+ * the lease's NIC alone -- a host past J, out up1, is not; with the
+ * masquerade out any device (byol's, a dev run's) it is, and each subnet
+ * R has an address on is dropped as a lease's, I's and J's, public both;
+ * out nowhere before a lease; a new subnet dropped with the old one kept;
+ * and a launch's ensure leaves it all be.
  */
 static void
 lease_rows(int vlan)
@@ -459,7 +465,7 @@ lease_rows(int vlan)
 	const char	*ports = vlan ? "tr0." : "swmt";
 	char		name[160];
 	uint64_t	p1, p2;
-	int		ok;
+	int		i, ok;
 
 	ok = lease(vlan, "up0", ADDR_I & MASK24, 0) == 0;
 	(void)snprintf(name, sizeof(name), "%s: the lease's own subnet is "
@@ -479,10 +485,43 @@ lease_rows(int vlan)
 		(void)e2e_ns_enter(e2e_ns_base());
 	}
 	(void)snprintf(name, sizeof(name), "%s: out the lease's NIC alone; "
-	    "with none held (a dev run), out any device", m);
-	ok = nw_arrives(nw_a, 7305, ADDR_J, 4705, nw_j, ADDR_J) == 0 &&
+	    "with none held (byol, a dev run), out any device, each subnet "
+	    "R is on dropped, public too", m);
+	ok = nw_arrives(nw_a, 7305, BEYOND_J, 4705, nw_j, BEYOND_J) == 0 &&
 	    lease(vlan, NULL, 0, 0) == 0 &&
-	    nw_arrives(nw_a, 7306, ADDR_J, 4706, nw_j, ADDR_J) == 1;
+	    nw_arrives(nw_a, 7306, BEYOND_J, 4706, nw_j, BEYOND_J) == 1 &&
+	    nw_arrives(nw_a, 7319, PEER, 4719, nw_i, PEER) == 1 &&
+	    nw_arrives(nw_a, 7320, ADDR_J, 4720, nw_j, ADDR_J) == 0 &&
+	    nw_arrives(nw_a, 7321, ADDR_I, 4721, nw_i, ADDR_I) == 0;
+	tally_check(ok, "%s", name);
+	/*
+	 * The host on a new network (byol's address watch calls the rules
+	 * again): its subnet, BEYOND_J's now, reached till then, dropped
+	 * after.  Then thirteen more: sixteen subnets fit one batch; with a
+	 * seventeenth the rules are refused, E2BIG, and those in force kept.
+	 */
+	(void)snprintf(name, sizeof(name), "%s: a new address on R: its "
+	    "subnet reached till the rules are read again, then dropped", m);
+	ok = e2e_ns_enter(nw_r) == 0 &&
+	    e2e_addr_add("up1", (BEYOND_J & MASK24) | 254, 24) == 0 &&
+	    e2e_ns_enter(e2e_ns_base()) == 0 &&
+	    nw_arrives(nw_a, 7322, BEYOND_J, 4722, nw_j, BEYOND_J) == 1 &&
+	    lease(vlan, NULL, 0, 0) == 0 &&
+	    nw_arrives(nw_a, 7323, BEYOND_J, 4723, nw_j, BEYOND_J) == 0;
+	tally_check(ok, "%s", name);
+	(void)snprintf(name, sizeof(name), "%s: sixteen of R's subnets in "
+	    "one batch; a seventeenth refused (E2BIG), the rules kept", m);
+	ok = e2e_ns_enter(nw_r) == 0;
+	for (i = 1; ok && i <= 13; i++)
+		ok = e2e_addr_add("up1", A4(198, 19, i, 254), 24) == 0;
+	(void)e2e_ns_enter(e2e_ns_base());
+	ok = ok && lease(vlan, NULL, 0, 0) == 0 && e2e_ns_enter(nw_r) == 0 &&
+	    e2e_addr_add("up1", A4(198, 19, 14, 254), 24) == 0 &&
+	    e2e_ns_enter(e2e_ns_base()) == 0 &&
+	    lease(vlan, NULL, 0, 0) == -1 && errno == E2BIG &&
+	    nw_arrives(nw_a, 7324, BEYOND_J, 4724, nw_j, BEYOND_J) == 0 &&
+	    nw_arrives(nw_a, 7325, PEER, 4725, nw_i, PEER) == 1;
+	(void)e2e_ns_enter(e2e_ns_base());
 	tally_check(ok, "%s", name);
 	(void)snprintf(name, sizeof(name), "%s: multihome: out either "
 	    "uplink, each lease's subnet dropped", m);
@@ -552,18 +591,18 @@ run(int vlan)
 	}
 
 	/* B's entry; then its exact tuple, from A and from J. */
-	ok = nw_arrives(nw_b, 7201, ADDR_I, 4501, nw_i, ADDR_I) == 1 &&
+	ok = nw_arrives(nw_b, 7201, PEER, 4501, nw_i, PEER) == 1 &&
 	    ct_count(ADDR_B, 7201, &p1) >= 1 && p1 >= 1 &&
-	    nw_forged(nw_a, ADDR_B, 7201, ADDR_I, 4501, 1) == 0;
+	    nw_forged(nw_a, ADDR_B, 7201, PEER, 4501, 1) == 0;
 	(void)usleep(200000);
 	(void)snprintf(name, sizeof(name), "%s: another's .2, sent by a "
 	    "client: dropped before conntrack, its entry untouched", m);
 	tally_check(ok && ct_count(ADDR_B, 7201, &p2) >= 1 && p2 == p1,
 	    "%s", name);
 	ok = e2e_ns_enter(nw_j) == 0 &&
-	    e2e_route(ADDR_I & MASK24, MASK24, UP1, 1) == 0 &&
+	    e2e_route(PEER & MASK24, MASK24, UP1, 1) == 0 &&
 	    e2e_ns_enter(e2e_ns_base()) == 0 &&
-	    nw_forged(nw_j, ADDR_B, 7201, ADDR_I, 4501, 1) == 0;
+	    nw_forged(nw_j, ADDR_B, 7201, PEER, 4501, 1) == 0;
 	(void)usleep(200000);
 	(void)snprintf(name, sizeof(name), "%s: a client's .2, sent by a "
 	    "LAN host: dropped before conntrack, its entry untouched", m);
@@ -575,8 +614,8 @@ run(int vlan)
 	 * whose flow is one more B entry and one token, in a_burst's slack.
 	 */
 	fd = icmp_open(nw_i);
-	ok = nw_arrives(nw_a, 7212, ADDR_I, 4512, nw_i, ADDR_I) == 1 &&
-	    unreach_forged(nw_a, ADDR_A, ADDR_I, ADDR_I, 4512, ADDR_A,
+	ok = nw_arrives(nw_a, 7212, PEER, 4512, nw_i, PEER) == 1 &&
+	    unreach_forged(nw_a, ADDR_A, PEER, PEER, 4512, ADDR_A,
 	    7212) == 0;
 	(void)snprintf(name, sizeof(name), "%s: a client's ICMP error quoting "
 	    "its own flow reaches the peer", m);
@@ -587,25 +626,25 @@ run(int vlan)
 	    "unreachable reaches the peer", m);
 	tally_check(icmp_got(fd, 4513) == 1 && ok, "%s", name);
 	fd = icmp_open(nw_i);
-	ok = nw_arrives(nw_b, 7211, ADDR_I, 4511, nw_i, ADDR_I) == 1 &&
-	    unreach_forged(nw_a, ADDR_A, ADDR_I, ADDR_I, 4511, ADDR_B,
+	ok = nw_arrives(nw_b, 7211, PEER, 4511, nw_i, PEER) == 1 &&
+	    unreach_forged(nw_a, ADDR_A, PEER, PEER, 4511, ADDR_B,
 	    7211) == 0;
 	(void)snprintf(name, sizeof(name), "%s: a client's ICMP error quoting "
 	    "another's flow is dropped: the peer never sees it", m);
 	tally_check(icmp_got(fd, 4511) == 0 && ok, "%s", name);
 
 	/* The rate: 1100 new flows at once. */
-	ok = nw_forged(nw_b, ADDR_B, 20000, ADDR_I, 4600, 1100) == 0;
+	ok = nw_forged(nw_b, ADDR_B, 20000, PEER, 4600, 1100) == 0;
 	(void)usleep(300000);
 	c = ct_count(ADDR_B, 0, NULL);
 	(void)snprintf(name, sizeof(name), "%s: a client's new flows stop "
 	    "at its burst, %d (%d); another's go on", m, NET_NAT_BURST, c);
 	tally_check(ok && a_burst(c) &&
-	    nw_arrives(nw_a, 7202, ADDR_I, 4502, nw_i, ADDR_I) == 1, "%s", name);
+	    nw_arrives(nw_a, 7202, PEER, 4502, nw_i, PEER) == 1, "%s", name);
 
 	/* The cap: 20 a second for a minute. */
 	for (i = 0, ok = 1; i < 60; i++) {
-		if (nw_forged(nw_b, ADDR_B, (uint16_t)(21000 + i * 20), ADDR_I,
+		if (nw_forged(nw_b, ADDR_B, (uint16_t)(21000 + i * 20), PEER,
 		    4600, 20) != 0)
 			ok = 0;
 		(void)sleep(1);
@@ -614,8 +653,8 @@ run(int vlan)
 	(void)snprintf(name, sizeof(name), "%s: at its cap, %d live (%d), a "
 	    "client opens nothing; another does", m, NET_NAT_CAP, c);
 	tally_check(ok && c == NET_NAT_CAP &&
-	    nw_arrives(nw_b, 7203, ADDR_I, 4503, nw_i, ADDR_I) == 0 &&
-	    nw_arrives(nw_a, 7204, ADDR_I, 4504, nw_i, ADDR_I) == 1, "%s", name);
+	    nw_arrives(nw_b, 7203, PEER, 4503, nw_i, PEER) == 0 &&
+	    nw_arrives(nw_a, 7204, PEER, 4504, nw_i, PEER) == 1, "%s", name);
 	if (vlan) {
 		/* DNS through a gateway goes to the resolver. */
 		ok = e2e_ns_enter(nw_r) == 0 &&
@@ -637,7 +676,7 @@ run(int vlan)
 	(void)sleep(16);
 	ok = e2e_ns_enter(nw_r) == 0 && net_nat_ct_flush(1) == 0 &&
 	    e2e_ns_enter(e2e_ns_base()) == 0 &&
-	    nw_forged(nw_b, ADDR_B, 40000, ADDR_I, 4605, NET_NAT_BURST) == 0;
+	    nw_forged(nw_b, ADDR_B, 40000, PEER, 4605, NET_NAT_BURST) == 0;
 	(void)usleep(300000);
 	c = ct_count(ADDR_B, 0, NULL);
 	(void)snprintf(name, sizeof(name), "%s: after its DEL a client's "
