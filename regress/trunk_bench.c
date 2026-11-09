@@ -23,7 +23,7 @@
  *	trunk_bench -v vmm -k blob -K sha256 -i cpio -I sha256 [-y fake] \
  *	    clients cmd1 cmd2
  *	trunk_bench -v vmm -k blob -K sha256 -i cpio -I sha256 -g cmd \
- *	    venus cmd1 cmd2
+ *	    venus cmd1 cmd2 [cmd3]
  *	trunk_bench -v vmm -k blob -K sha256 [-i cpio -I sha256] [-y fake] \
  *	    boot runs
  *	trunk_bench -v vmm -k blob -K sha256 -i cpio -I sha256 -g cmd fuzz
@@ -932,6 +932,37 @@ hung(int fd, int ms)
 	return (poll(&p, 1, ms) == 1 && (p.revents & POLLHUP) != 0);
 }
 
+/* cmd under sh with slot's port on fd 9, its pid; the port closed here. */
+static pid_t
+client_run(const char *cmd, uint32_t slot)
+{
+	pid_t	pid;
+
+	fflush(stdout);
+	if ((pid = fork()) == -1)
+		err(1, "fork");
+	if (pid == 0) {
+		if (client_fd(port[slot]) != 0)
+			_exit(126);
+		execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+		_exit(127);
+	}
+	(void)close(port[slot]);
+	port[slot] = -1;
+	return (pid);
+}
+
+static void
+client_wait(pid_t pid, int i)
+{
+	int	st;
+
+	if (waitpid(pid, &st, 0) != pid)
+		err(1, "waitpid");
+	printf("trunk_bench: client %d exit %d\n", i,
+	    WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st));
+}
+
 static void
 clients(char **cmd)
 {
@@ -939,7 +970,7 @@ clients(char **cmd)
 	uint64_t		t0;
 	char			line[160];
 	pid_t			pid[2];
-	int			i, st, ok;
+	int			i, ok;
 
 	if (greet(port[3], WAIT_MS) != 0 || fence_rt(port[3], 1, 5000) != 0)
 		errx(1, "no answer from the gfx VM");
@@ -953,24 +984,10 @@ clients(char **cmd)
 	    "ADD to its CAPSET, in %llu ms, bar 5000",
 	    (unsigned long long)t0 / 1000000);
 	verdict(ok && t0 <= 5000000000ULL, line);
-	for (i = 0; i < 2; i++) {
-		fflush(stdout);
-		if ((pid[i] = fork()) == -1)
-			err(1, "fork");
-		if (pid[i] == 0) {
-			if (client_fd(port[i + 1]) != 0)
-				_exit(126);
-			execl("/bin/sh", "sh", "-c", cmd[i], (char *)NULL);
-			_exit(127);
-		}
-		(void)close(port[i + 1]);
-	}
-	for (i = 0; i < 2; i++) {
-		if (waitpid(pid[i], &st, 0) != pid[i])
-			err(1, "waitpid");
-		printf("trunk_bench: client %d exit %d\n", i + 1,
-		    WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st));
-	}
+	for (i = 0; i < 2; i++)
+		pid[i] = client_run(cmd[i], (uint32_t)i + 1);
+	for (i = 0; i < 2; i++)
+		client_wait(pid[i], i + 1);
 
 	/* A client's hang-up: its port alone. */
 	(void)close(port[4]);
@@ -994,34 +1011,28 @@ clients(char **cmd)
 
 /*
  * venus: each cmd under sh with its port's client end on fd 9,
- * the two at once, slots 1 and 2, the gfx VM's own vmm-gfx serving them
- * on its slots' devices; nothing of the bench's own on the ports, whose
- * fakes' answers a real vmm-gfx would not give.  Each exit said.
+ * the first two at once, slots 1 and 2, the gfx VM's own vmm-gfx serving
+ * them on its slots' devices; nothing of the bench's own on the ports,
+ * whose fakes' answers a real vmm-gfx would not give.  A third, when
+ * given, is slot 1's next client: once the first has ended, slot 1
+ * deleted and added again, a new tag, while the second runs on.  Each
+ * exit said.
  */
 static void
-venus(char **cmd)
+venus(char **cmd, int n)
 {
 	pid_t	pid[2];
-	int	i, st;
 
-	for (i = 0; i < 2; i++) {
-		fflush(stdout);
-		if ((pid[i] = fork()) == -1)
-			err(1, "fork");
-		if (pid[i] == 0) {
-			if (client_fd(port[i + 1]) != 0)
-				_exit(126);
-			execl("/bin/sh", "sh", "-c", cmd[i], (char *)NULL);
-			_exit(127);
-		}
-		(void)close(port[i + 1]);
+	pid[0] = client_run(cmd[0], 1);
+	pid[1] = client_run(cmd[1], 2);
+	client_wait(pid[0], 1);
+	if (n == 3) {
+		del(1);
+		port[1] = add(1);
+		pid[0] = client_run(cmd[2], 1);
+		client_wait(pid[0], 3);
 	}
-	for (i = 0; i < 2; i++) {
-		if (waitpid(pid[i], &st, 0) != pid[i])
-			err(1, "waitpid");
-		printf("trunk_bench: client %d exit %d\n", i + 1,
-		    WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st));
-	}
+	client_wait(pid[1], 2);
 }
 
 /*
@@ -1119,18 +1130,8 @@ venus_exports(char **cmd)
 	uint32_t	res = 0, r, code;
 	int		i, st, fd, found = 0, all = 1, n = 0;
 
-	for (i = 0; i < 2; i++) {
-		fflush(stdout);
-		if ((pid[i] = fork()) == -1)
-			err(1, "fork");
-		if (pid[i] == 0) {
-			if (client_fd(port[i + 1]) != 0)
-				_exit(126);
-			execl("/bin/sh", "sh", "-c", cmd[i], (char *)NULL);
-			_exit(127);
-		}
-		(void)close(port[i + 1]);
-	}
+	for (i = 0; i < 2; i++)
+		pid[i] = client_run(cmd[i], (uint32_t)i + 1);
 	/* Its frame blob, while client 1 runs. */
 	while (!found && waitpid(pid[0], &st, WNOHANG) == 0) {
 		for (r = 1; r <= EXPORT_IDS && !found; r++) {
@@ -1187,26 +1188,12 @@ static void
 run(char **cmd, int n)
 {
 	pid_t	pid[GFXVM_SLOTS];
-	int	i, st;
+	int	i;
 
-	for (i = 0; i < n; i++) {
-		fflush(stdout);
-		if ((pid[i] = fork()) == -1)
-			err(1, "fork");
-		if (pid[i] == 0) {
-			if (client_fd(port[i + 1]) != 0)
-				_exit(126);
-			execl("/bin/sh", "sh", "-c", cmd[i], (char *)NULL);
-			_exit(127);
-		}
-		(void)close(port[i + 1]);
-	}
-	for (i = 0; i < n; i++) {
-		if (waitpid(pid[i], &st, 0) != pid[i])
-			err(1, "waitpid");
-		printf("trunk_bench: client %d exit %d\n", i + 1,
-		    WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st));
-	}
+	for (i = 0; i < n; i++)
+		pid[i] = client_run(cmd[i], (uint32_t)i + 1);
+	for (i = 0; i < n; i++)
+		client_wait(pid[i], i + 1);
 }
 
 /* A client's first message: a HELLO of the Venus capset. */
@@ -1385,18 +1372,18 @@ main(int argc, char **argv)
 	if (vpath == NULL || blob == NULL || ksum == NULL || cpio == NULL ||
 	    isum == NULL || argc < 1 ||
 	    (strcmp(argv[0], "bench") != 0 &&
-	    ((strcmp(argv[0], "clients") != 0 &&
-	    strcmp(argv[0], "venus") != 0) || argc != 3)))
+	    (strcmp(argv[0], "clients") != 0 || argc != 3) &&
+	    (strcmp(argv[0], "venus") != 0 || argc < 3 || argc > 4)))
 		errx(2, "usage: trunk_bench -v vmm -k blob -K sha -i cpio "
-		    "-I sha bench | clients|venus cmd1 cmd2 | -v vmm -k blob "
-		    "-K sha boot runs");
+		    "-I sha bench | clients|venus cmd1 cmd2 [cmd3] | -v vmm "
+		    "-k blob -K sha boot runs");
 	start(vpath, blob, ksum, cpio, isum);
 	for (i = 1; i <= GFXVM_SLOTS; i++)
 		port[i] = add((uint32_t)i);
 	if (strcmp(argv[0], "bench") == 0)
 		bench();
 	else if (strcmp(argv[0], "venus") == 0)
-		venus(argv + 1);
+		venus(argv + 1, argc - 1);
 	else
 		clients(argv + 1);	/* slots 1 and 2 the clients' */
 	for (i = 1; i <= GFXVM_SLOTS; i++)

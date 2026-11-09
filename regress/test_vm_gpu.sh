@@ -365,40 +365,6 @@ else
 	skip_note "no qemu-system-x86_64" 4
 fi
 
-# The guest's programs and its kernel share the console, and a printk
-# can land inside a program's line, even piece by piece: a line of the
-# guest's (after the VMM's frame) that does not begin with a printk but
-# holds one is a piece, kept up to the printk, and the pieces join the
-# next line that holds none.  unsplit <log> writes <log>.j so joined.
-unsplit() {
-	awk '
-	{
-		if (match($0, /^vmm [0-9]+\| /) == 0) {
-			print
-			next
-		}
-		pre = substr($0, 1, RLENGTH)
-		body = substr($0, RLENGTH + 1)
-		if (body !~ /^\[ *[0-9]+\.[0-9]+\] / &&
-		    match(body, /\[ *[0-9]+\.[0-9]+\] /)) {
-			if (held == "")
-				hpre = pre
-			held = held substr(body, 1, RSTART - 1)
-			next
-		}
-		# A kernel line with nothing before it: the held text goes on.
-		if (held != "" && body ~ /^\[ *[0-9]+\.[0-9]+\] /) {
-			print
-			next
-		}
-		if (held != "") {
-			$0 = hpre held body
-			held = ""
-		}
-		print
-	}' "$1" > "$1.j"
-}
-
 # The render node PID 1 gave the session's user: the uid the launcher
 # named (vm_wire_test's WIRE UID), looked for in the joined lines: the
 # node given, then found in sysfs, which only a mounted /sys can say.
@@ -427,11 +393,6 @@ has "$WORK/agent.log" "gpu: no 3D (capsets 0x0)" \
 has "$WORK/agent.log" "renderer pixman (no 3D on the device)" \
     "a VM session, -G none: pixman, no GLES2 tried"
 has "$WORK/agent.log" "WIRE EOF-OK" "a VM session, -G none: it ends clean"
-
-# The lines the guest's static Mesa says when its host stops answering
-# (bin/swm-wl/mesa.patch): libvdrm's bound, the Venus driver's watchdog.
-LOST_NCTX="vdrm: the host did not answer in 5000 ms: the GPU device is lost"
-LOST_VENUS="the GPU device is lost: the host's ring is not alive"
 
 # lived <log> <what>: the guest booted once, its compositor lived to the
 # session's end, and it powered off: never a reboot, whose PID 1 does it

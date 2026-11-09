@@ -229,6 +229,45 @@ xvfb_start() {
 	DPY=":$(head -1 "$2/displaynum")"
 }
 
+# The lines the guest's static Mesa says when its host stops answering
+# (bin/swm-wl/mesa.patch): libvdrm's bound, the Venus driver's watchdog.
+LOST_NCTX="vdrm: the host did not answer in 5000 ms: the GPU device is lost"
+LOST_VENUS="the GPU device is lost: the host's ring is not alive"
+
+# The guest's programs and its kernel share the console, and a printk
+# can land inside a program's line, even piece by piece: a line of the
+# guest's (after the VMM's frame) that does not begin with a printk but
+# holds one is a piece, kept up to the printk, and the pieces join the
+# next line that holds none.  unsplit <log> writes <log>.j so joined.
+unsplit() {
+	awk '
+	{
+		if (match($0, /^vmm [0-9]+\| /) == 0) {
+			print
+			next
+		}
+		pre = substr($0, 1, RLENGTH)
+		body = substr($0, RLENGTH + 1)
+		if (body !~ /^\[ *[0-9]+\.[0-9]+\] / &&
+		    match(body, /\[ *[0-9]+\.[0-9]+\] /)) {
+			if (held == "")
+				hpre = pre
+			held = held substr(body, 1, RSTART - 1)
+			next
+		}
+		# A kernel line with nothing before it: the held text goes on.
+		if (held != "" && body ~ /^\[ *[0-9]+\.[0-9]+\] /) {
+			print
+			next
+		}
+		if (held != "") {
+			$0 = hpre held body
+			held = ""
+		}
+		print
+	}' "$1" > "$1.j"
+}
+
 # render_node <driver>: the first DRM render node on that driver, as
 # /dev/dri/renderD<n>; nothing without one.
 render_node() {

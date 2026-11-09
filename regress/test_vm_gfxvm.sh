@@ -100,6 +100,17 @@
 #  12. The same on a volume of ROOTFS (default ~/scrotwmos-root): a
 #      child the compositor spawns has MESA_LOADER_DRIVER_OVERRIDE=zink,
 #      without which the root's Mesa draws with llvmpipe on Venus.
+#  13. A slot's vmm-gfx killed inside the gfx VM, as
+#      test_vm_gpu.sh's leg 11 kills dom0's: an initramfs appended that
+#      holds regress/gfxvm_kill as /init and the shipped agent as /agent,
+#      so the gfx VM is the image's and slot 1's vmm-gfx is killed by its
+#      pid once client a has drawn.  Two agent sessions on Venus, a on
+#      slot 1 and b on slot 2, each a client drawing a known color.  PID
+#      1 says the jail's end, the agent ends a's tag, a's VMM ends the
+#      device; a draws on until its Mesa says the GPU lost and wlroots
+#      tells its compositor, which lives to a clean end.  b draws on, a
+#      frame at a new size, nothing broken; slot 1's next client, a new
+#      tag, gets its vmm-gfx, its Venus context and its ring.
 #
 # Needs /dev/kvm and the gfxvm blob (make kernel, x86_64), cpio,
 # vgpu_client, vgfx_fake, vgfx_fake_static and vm_wire_test.  Measured on
@@ -109,7 +120,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=82
+PLAN=98
 
 VMM="$ROOT/build/vmm/swm-vmm"
 BENCH="$ROOT/build/regress/trunk_bench"
@@ -121,6 +132,8 @@ CC=0x336699		# vm_color_client's color as the window holds it
 FAKE="$ROOT/build/regress/vgfx_fake_static"
 YFAKE="$ROOT/build/regress/vgfx_fake"
 PROBE="$ROOT/build/regress/jail_probe"
+KILLI="$ROOT/build/regress/gfxvm_kill"
+AGENTI="$ROOT/build/agent/scrotwmd"
 GBLOB=
 STARTS=20
 GFX=${1:-}
@@ -288,11 +301,11 @@ NODE=$(render_node i915)
 if [ -z "$GFX" ] || [ ! -x "$GFX" ] || [ ! -x "$CLIENT" ] ||
     [ ! -x "$WIRE" ] || [ ! -x "$YFAKE" ]; then
 	skip_note "no vmm-gfx given, or no vgpu_client, vm_wire_test or \
-	    vgfx_fake" 40
+	    vgfx_fake" 56
 elif [ -z "$NODE" ]; then
 	fail "the real stack: an Intel render node on i915" \
 	    "none, and a vmm-gfx given"
-	skip_note "no Intel render node" 39
+	skip_note "no Intel render node" 55
 else
 	# A slot's root: the render node alone, as test_vm_gpu.sh's leg 7.
 	: > "$WORK/node"
@@ -572,6 +585,136 @@ else
 		    "$T: a child's environment names zink"
 		has "$A" "WIRE EOF-OK" "$T: the compositor lived to a clean end"
 		rm -f "$VOL"
+	fi
+
+	# 13. A slot's vmm-gfx killed inside the gfx VM, by its pid.
+	if [ ! -x "$KILLI" ] || [ ! -x "$AGENTI" ] || [ ! -x "$COLORC" ]
+	then
+		skip_note "a slot's vmm-gfx killed: no gfxvm_kill, agent or \
+		    vm_color_client" 16
+	else
+		mkdir "$WORK/kill"
+		cp "$KILLI" "$WORK/kill/init"
+		cp "$AGENTI" "$WORK/kill/agent"
+		(cd "$WORK/kill" && printf 'init\nagent\n' |
+		    cpio --quiet -o -H newc -R 0:0) > "$WORK/kill.cpio"
+		XSUM=$(sha256sum "$WORK/kill.cpio" | cut -d' ' -f1)
+		[ -s "$WORK/color.cpio" ] || {
+			mkdir -p "$WORK/cc/bin"
+			cp "$COLORC" "$WORK/cc/bin/sh"
+			(cd "$WORK/cc" && printf 'bin\nbin/sh\n' |
+			    cpio --quiet -o -H newc -R 0:0) > "$WORK/color.cpio"
+		}
+		# kagent <name>: an agent's session on Venus, held on its fifo,
+		# made before the bench starts: its command line is expanded
+		# beside this shell's open of it.
+		kagent() {
+			echo "\"$WIRE\" -s -H -G venus -R 9 -K" \
+			    "\"$ROOT/build/kernel/$SBLOB\" -I \"$WORK/color.cpio\"" \
+			    "< \"$WORK/hold-$1\" > \"$WORK/agent-$1.log\" 2>&1"
+		}
+		# kwait <log> <pattern> <seconds>: until the log has it.
+		kwait() {
+			i=0
+			while [ $i -lt "$3" ] && ! grep -q "$2" "$1" 2> /dev/null
+			do
+				sleep 1
+				i=$((i + 1))
+			done
+		}
+		KA="$WORK/agent-ka.log"
+		KB="$WORK/agent-kb.log"
+		L="$WORK/kill-bench.log"
+		mkfifo "$WORK/hold-ka" "$WORK/hold-kb"
+		timeout 600 "$BENCH" -v "$VMM" -k "$BLOBFILE" -K "$KSUM" \
+		    -i "$WORK/kill.cpio" -I "$XSUM" \
+		    -g "unshare -Urm sh $WORK/slot.sh \"\$1\" nctx slot" \
+		    venus "$(kagent ka)" "$(kagent kb)" "$(vclient kc)" \
+		    < /dev/null > "$L" 2>&1 &
+		RUN=$!
+		exec 3<> "$WORK/hold-ka" 4<> "$WORK/hold-kb"
+		kwait "$KA" 'renderer \(gles2\|pixman\)' 180
+		kwait "$KB" 'renderer \(gles2\|pixman\)' 60
+		echo "spawn vm_color_client" >&3
+		echo "spawn vm_color_client" >&4
+		kwait "$KA" "^WIRE FRAME .* center $CC" 30
+		kwait "$KB" "^WIRE FRAME .* center $CC" 30
+		# Slot 1's vmm-gfx is killed in the gfx VM; client a draws on
+		# and its output is resized, a frame each 2 s, until its
+		# Mesa says the device lost and wlroots tells the compositor.
+		i=0
+		while [ $i -lt 60 ] &&
+		    ! grep -q 'renderer: the GPU was lost' "$KA"; do
+			case $((i % 2)) in
+			0)	S=320x240 ;;
+			*)	S=400x300 ;;
+			esac
+			(echo $S >&3) 2> /dev/null || break
+			sleep 2
+			i=$((i + 1))
+		done
+		sleep 2
+		# Client b, on slot 2, draws on: a new size, its frames there
+		# (vm_wire_test says a frame only when its color changes; the
+		# last one, at the session's end, says its size).
+		(echo 512x384 >&4) 2> /dev/null
+		sleep 4
+		(echo >&3) 2> /dev/null
+		exec 3>&-
+		(echo >&4) 2> /dev/null
+		exec 4>&-
+		wait $RUN
+		for f in "$KA" "$KB" "$L" "$WORK/vclient-kc.log"; do
+			tr -d '\r' < "$f" > "$f.t" && mv "$f.t" "$f"
+		done
+		T="a slot's vmm-gfx killed in the gfx VM"
+		has "$KA" "gpu: venus" "$T: client a on Venus"
+		if grep -q "^WIRE FRAME .* center $CC\$" "$KA"; then
+			pass "$T: client a draws a known color first"
+		else
+			fail "$T: client a draws a known color first" \
+			    "$(grep "^WIRE \(FRAME\|SPAWN\)" "$KA" | tail -3)"
+		fi
+		has "$L" "gfxvm_kill: slot 1's vmm-gfx, pid" \
+		    "$T: by its pid"
+		# The jail's first process says its child's SIGKILL as 137,
+		# unless the agent's kill at the hang-up takes it first.
+		T2="$T: PID 1 says its jail's end, killed"
+		if grep -qE "gfx: a jail ended: (status 137|signal 9)" "$L"; then
+			pass "$T2"
+		else
+			fail "$T2" "$(grep -F 'gfx: a jail ended' "$L" | head -2)"
+		fi
+		has "$L" "gfx: tag 0: its vmm-gfx hung up: ended" \
+		    "$T: the agent ends its tag"
+		has "$KA" "vgpu: vmm-gfx broke protocol" \
+		    "$T: client a's VMM ends the device"
+		unsplit "$KA"
+		has "$KA.j" "$LOST_VENUS" \
+		    "$T: client a drawing on, the GPU lost, said"
+		has "$KA.j" "renderer: the GPU was lost (1 of 3)" \
+		    "$T: wlroots told client a's compositor"
+		has "$KA" "WIRE EOF-OK" \
+		    "$T: client a's compositor lived on, to a clean end"
+		if grep -q "^WIRE LAST FRAME 512x384 center $CC, " "$KB"; then
+			pass "$T: client b, slot 2, draws on after it"
+		else
+			fail "$T: client b, slot 2, draws on after it" \
+			    "$(grep "^WIRE \(LAST \)*\(FRAME\|OUTPUT\)" "$KB" |
+			    tail -3)"
+		fi
+		hasnt "$KB" "broke protocol" \
+		    "$T: client b's VMM sees nothing broken"
+		has "$KB" "WIRE EOF-OK" "$T: client b ends clean"
+		has "$L" "gfx: tag 4: added, its vmm-gfx started" \
+		    "$T: slot 1's next client, a new tag, its vmm-gfx started"
+		F="$WORK/vclient-kc.log"
+		has "$F" \
+		    "vgpu_client: 3d capset 6 EINVAL, capset 4 context made" \
+		    "$T: slot 1's next client makes its Venus context"
+		has "$F" "vgpu_client: venus ring through the map: reply at" \
+		    "$T: slot 1's next client's ring read by vkr"
+		verdict "$L" "-Y: each slot's vmm-gfx ended clean"
 	fi
 fi
 

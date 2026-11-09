@@ -746,6 +746,12 @@ $(B)/gfxvm_fuzz: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ gfxvm
 $(B)/gfxvm_fuzz: gfxvm_fuzz.c FORCE | $(B)
 	$(call if_changed,cc)
 
+# The gfx VM's /init for check-vm's leg 13 (test_vm_gfxvm.sh), static:
+# the shipped agent beside it as /agent, a slot's vmm-gfx killed by its pid.
+$(B)/gfxvm_kill: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ gfxvm_kill.c
+$(B)/gfxvm_kill: gfxvm_kill.c ../lib/libsession/gfxvm_jail.h tally.h FORCE | $(B)
+	$(call if_changed,cc)
+
 $(B)/test_vfs_fuse: ../vmm/fuse_srv.c ../vmm/fuse_srv.h
 
 $(B)/test_virtio_fs: ../vmm/virtio_fs.c ../vmm/fuse_srv.c $(RO)/virtqueue.o \
@@ -2862,7 +2868,7 @@ check-vm: $(B)/runbox $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_se
     $(B)/test_template_end $(B)/vgpu_client $(B)/vgfx_fake \
     $(B)/vm_color_client $(B)/win_copy $(B)/pci_client $(B)/panic_client \
     vmm-pcitest $(B)/trunk_echo $(B)/trunk_bench \
-    $(B)/vgfx_fake_static $(B)/jail_probe
+    $(B)/vgfx_fake_static $(B)/jail_probe $(B)/gfxvm_kill
 	@echo "=== Running volume tool tests ==="
 	@$(BOXU) sh test_mkvolume.sh
 	@echo ""
