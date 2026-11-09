@@ -29,6 +29,7 @@ BACKUP_BIN = $(BUILDDIR)/bin/swm-backup/swm-backup
 SWMTOOL_BIN = $(BUILDDIR)/installer/swmtool
 STUB_EFI = $(BUILDDIR)/swmstub/swmstub.efi
 SWMINSTALL_EFI = $(BUILDDIR)/swmstub/swminstall.efi
+BYOLSTUB_EFI = $(BUILDDIR)/swmstub/byolstub.efi
 VMM_BIN = $(BUILDDIR)/vmm/swm-vmm
 MKKEYS_BIN = $(BUILDDIR)/regress/mkkeys
 
@@ -119,9 +120,9 @@ swmtool: $(SWMTOOL_BIN)
 # explicit RELEASE_KEY=test, which then complains at compile and warns on
 # every boot.
 RELEASE_KEY ?=
-$(STUB_EFI) $(SWMINSTALL_EFI) &: FORCE
+$(STUB_EFI) $(SWMINSTALL_EFI) $(BYOLSTUB_EFI) &: FORCE
 	cd bin/swmstub && $(MAKE) BUILDDIR=$(BUILDDIR) RELEASE_KEY=$(RELEASE_KEY)
-stub: $(STUB_EFI) $(SWMINSTALL_EFI)
+stub: $(STUB_EFI) $(SWMINSTALL_EFI) $(BYOLSTUB_EFI)
 
 # The TEST key's signer (regress/mkkeys.c): a release and media signed
 # with RELEASE_KEY=test.  It links libsession (beneath.c and the rest).
@@ -2804,7 +2805,7 @@ release-files: $(RELEASE_FILES)
 	@for f in swmstub.efi swmstub.signed dom0.signed keymaps/us.xkb \
 	    byol/scripts/kernel-verify.sh byol/build/bin/swm-wl/swm-wl \
 	    byol/build/static/swmtool byol/build/vmm-gfx/vmm-gfx \
-	    repo/x86_64-repodata kernels/index kernels/index.sig; do \
+	    byol/build/swmstub/byolstub.efi repo/x86_64-repodata kernels/index kernels/index.sig; do \
 	    [ -s $(REL)/$$f ] || \
 	    { echo "release: $$f is missing" >&2; exit 1; }; done
 
@@ -2849,7 +2850,7 @@ BYOL_INPUTS = scripts/appliance/mk-byol-tree.sh scripts/kernel-verify.sh \
 	kernel/keys/kernel.pub $(WL_BIN) $(SCROTWMCTL_BIN) \
 	$(BUILDDIR)/agent/scrotwmd $(SWMTOOL_STATIC) $(VMM_BIN) $(VM_KDONE) \
 	$(call KDONE,host) \
-	$(call KBLOB,guest-std) $(MUSL_GFX)
+	$(call KBLOB,guest-std) $(MUSL_GFX) $(BYOLSTUB_EFI)
 $(REL)/byol/.made: $(BYOL_INPUTS)
 	BUILDDIR=$(BUILDDIR) GFX=$(MUSL_GFX) \
 	    sh scripts/appliance/mk-byol-tree.sh $(REL)/byol

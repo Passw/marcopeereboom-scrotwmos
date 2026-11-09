@@ -18,17 +18,19 @@
 #   plaintext: swmtool install writes a file standing in for a disk, and
 #     we boot it under qemu/OVMF and read the serial line: firmware -> our
 #     removable GRUB -> the Void kernel -> our provisioned userspace.
-#   encrypted: the same, with encrypt = yes, and we type the LUKS
-#     passphrase at both boot prompts (GRUB cryptomount, then dracut) over
-#     the serial console via the qemu_unlock C driver, proving the encrypted
-#     image really unlocks and boots -- not just that the on-disk artifacts
-#     look right.
+#   encrypted: the same, with encrypt = yes: byol's boot stub asks the
+#     login over the serial console (the qemu_console C driver), and its
+#     key opens the root at dracut with no question; rescue boots the
+#     kernel it picks; a wrong password is refused -- proving the
+#     encrypted image really unlocks and boots, not just that the on-disk
+#     artifacts look right.
 #
-# The install is a byol (the Void base, its kernel and GRUB, filled by
-# swmtool fill byol from a byol tree made here).  serial_console is a real
-# install answer, so nothing is tampered with after the install.  swm-wl
-# itself does not composite headless (no VT/DRM to
-# observe here); that is proven on real glass, not in this test.
+# The install is a byol (the Void base, its kernel, and GRUB or byol's
+# boot stub, filled by swmtool fill byol from a byol tree made here).
+# serial_console is a real install answer, so nothing is tampered with
+# after the install.  swm-wl itself does not composite headless (no
+# VT/DRM to observe here); that is proven on real glass, not in this
+# test.
 #
 # Test box only: root, the Void toolchain, a repo, /dev/kvm and the edk2
 # firmware -- each a clean skip when absent.
@@ -48,7 +50,7 @@ BOOT_SECS="${BOOT_SECS:-90}"
 CRYPT_PASS="correct horse battery staple"
 
 . "$ROOT/regress/tally.sh"
-PLAN=7
+PLAN=8
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 # byol's tree, the one list (mk-byol-tree.sh): its binaries built.
@@ -195,43 +197,65 @@ else
 	tally_done
 fi
 
-# Positive: the CORRECT passphrase unlocks (GRUB + dracut) and boots.
+# Positive: byol's boot stub (amber, BYOL's banner) asks the login,
+# unwraps keys.wrap with the passphrase, and hands the root's key to
+# dracut, which opens the root without asking.
 EVARS="$WORK/crypt-vars.fd"; ELOG="$WORK/crypt-boot.log"
 cp "$OVMF_VARS" "$EVARS"
 SWM_TEST_PASS="$CRYPT_PASS" timeout $((CBOOT + 60)) "$DRIVER" \
     --img "$EIMG" --ovmf "$OVMF" --vars "$EVARS" \
-    --expect "Enter passphrase for" --send-env SWM_TEST_PASS \
+    --expect "USERNAME: " --send marco \
+    --expect "PASSWORD: " --send-env SWM_TEST_PASS \
+    --nogo "Enter passphrase for" \
     --done "hostname to 'qcryptbox'" --timeout "$CBOOT" \
     > "$ELOG" 2>"$WORK/crypt-driver.log"
 ERC=$?
 
-grep -aiq 'passphrase' "$ELOG" 2>/dev/null \
-	&& pass "encrypted: the boot prompted for a passphrase (LUKS is live)" \
+grep -aq 'BYOL -- BRING YOUR OWN LINUX' "$ELOG" 2>/dev/null &&
+    grep -aq 'USERNAME: ' "$ELOG" 2>/dev/null \
+	&& pass "encrypted: byol's boot stub asked the login" \
 	|| { sed 's/^/    /' "$ELOG" 2>/dev/null | tail -20; \
-	     fail "encrypted: no passphrase prompt seen (was it encrypted?)"; }
+	     fail "encrypted: no boot stub's prompt seen"; }
 
 [ $ERC -eq 0 ] \
-	&& pass "encrypted: the correct passphrase unlocked and booted us" \
-	|| { sed 's/^/    /' "$WORK/crypt-driver.log" 2>/dev/null | tail -5; \
+	&& pass "encrypted: the login unlocked and booted, dracut asked nothing" \
+	|| { sed 's/^/    /' "$ELOG" 2>/dev/null | tail -20; \
 	     fail "encrypted: did not unlock+reach userspace (rc=$ERC)"; }
 
-# Negative control: a WRONG passphrase must NOT unlock -- this is what
-# proves the key is actually required (that the FDE is doing its job),
-# not merely that an encrypted image can boot.  Fresh firmware vars.
-# A shorter window is enough: GRUB's cryptomount prompt comes early, and a
-# wrong key never gets past it, so we only need time to confirm no boot.
+# Rescue: the same passphrase, the kernels listed, the one picked boots.
+RVARS="$WORK/crypt-rescue-vars.fd"; RLOG="$WORK/crypt-rescue.log"
+cp "$OVMF_VARS" "$RVARS"
+SWM_TEST_PASS="$CRYPT_PASS" timeout $((CBOOT + 60)) "$DRIVER" \
+    --img "$EIMG" --ovmf "$OVMF" --vars "$RVARS" \
+    --expect "USERNAME: " --send rescue \
+    --expect "PASSWORD: " --send-env SWM_TEST_PASS \
+    --expect "BOOT WHICH?" --send 1 \
+    --nogo "Enter passphrase for" \
+    --done "hostname to 'qcryptbox'" --timeout "$CBOOT" \
+    > "$RLOG" 2>"$WORK/crypt-rescue-driver.log"
+RRC=$?
+[ $RRC -eq 0 ] && grep -aq 'THE KERNELS, THE NEWEST FIRST' "$RLOG" \
+	&& pass "encrypted: rescue listed the kernels and booted the one picked" \
+	|| { sed 's/^/    /' "$RLOG" 2>/dev/null | tail -20; \
+	     fail "encrypted: rescue did not boot (rc=$RRC)"; }
+
+# Negative control: a WRONG password must NOT unlock -- what proves the
+# key is required, not merely that an encrypted image boots.  The stub
+# refuses it and asks again; it never grants.
 NEG_SECS=60
 NVARS="$WORK/crypt-neg-vars.fd"; NLOG="$WORK/crypt-neg.log"
 cp "$OVMF_VARS" "$NVARS"
 SWM_TEST_PASS="wrong $CRYPT_PASS wrong" timeout $((NEG_SECS + 60)) \
     "$DRIVER" --img "$EIMG" --ovmf "$OVMF" --vars "$NVARS" \
-    --expect "Enter passphrase for" --send-env SWM_TEST_PASS \
-    --done "hostname to 'qcryptbox'" --timeout "$NEG_SECS" \
+    --expect "USERNAME: " --send marco \
+    --expect "PASSWORD: " --send-env SWM_TEST_PASS --max-answers 2 \
+    --nogo "ACCESS GRANTED" \
+    --done "TRY AGAIN" --timeout "$NEG_SECS" \
     > "$NLOG" 2>"$WORK/crypt-neg-driver.log"
 NRC=$?
-[ $NRC -ne 0 ] \
-	&& pass "encrypted: a WRONG passphrase does NOT unlock (key required)" \
+[ $NRC -eq 0 ] && grep -aq 'ACCESS DENIED' "$NLOG" \
+	&& pass "encrypted: a WRONG password does NOT unlock (key required)" \
 	|| { sed 's/^/    /' "$NLOG" 2>/dev/null | tail -20; \
-	     fail "encrypted: a wrong passphrase booted -- FDE not enforcing!"; }
+	     fail "encrypted: a wrong password was not refused (rc=$NRC)"; }
 
 tally_done

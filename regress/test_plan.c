@@ -139,7 +139,7 @@ main(void)
 	int			 i_part, i_mkroot, i_xbps, i_grub;
 	int			 i_umount, i_user, i_fstab;
 
-	tally_plan(54);
+	tally_plan(60);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -248,6 +248,17 @@ main(void)
 	    "grub.cfg is generated");
 	tally_check(find_chroot(&p, "xbps-reconfigure") >= 0,
 	    "the base is reconfigured (kernel + initramfs hooks)");
+	{
+		size_t	k;
+		int	pb = 0;
+
+		for (k = 0; k < p.n; k++)
+			pb |= p.step[k].kind == STEP_CMD &&
+			    cmd_has(&p.step[k], "preboot");
+		tally_check(!pb && find_write(&p,
+		    "/kernel.d/post-install/60-scrotwmos-efi") < 0,
+		    "plaintext: GRUB, no boot stub");
+	}
 
 	/* --- identity is the tool's --- */
 	tally_check(find_chroot(&p, "groupadd") >= 0,
@@ -473,7 +484,7 @@ main(void)
 		    "password_hash = $6$a$b\ntimezone = UTC\nencrypt = yes\n");
 		struct plan		 ep;
 		const char		*uuid = "abcd1234-0000-4000-8000-0123456789ab";
-		int			 i_fmt, i_open, i_mkroot2, i_mount2, i_grub2;
+		int			 i_fmt, i_open, i_mkroot2, i_mount2, i_cmd2;
 		int			 i_ct, i_close, i_umnt2;
 
 		tally_check(plan_compute(ans3, "/dev/vda", "/mnt", "t", "r",
@@ -492,14 +503,14 @@ main(void)
 					break;
 				}
 		}
-		tally_check(i_fmt >= 0 && cmd_has(&ep.step[i_fmt], "pbkdf2") &&
+		tally_check(i_fmt >= 0 && cmd_has(&ep.step[i_fmt], "argon2id") &&
 		    cmd_has(&ep.step[i_fmt], uuid) &&
 		    cmd_has(&ep.step[i_fmt], "/dev/vda2") &&
 		    cmd_has(&ep.step[i_fmt], "aes-xts-plain64") &&
 		    ep.step[i_fmt].input != NULL &&
 		    strcmp(ep.step[i_fmt].input, "s3kr1t") == 0 &&
 		    ep.step[i_fmt].secret == 1,
-		    "root is luksFormat'd (pbkdf2, pinned uuid, cipher, secret stdin)");
+		    "root is luksFormat'd (argon2id, pinned uuid, cipher, secret stdin)");
 
 		/* An idempotent teardown 'close' precedes format for re-runs. */
 		tally_check(find_cmd(&ep, "cryptsetup") < i_fmt &&
@@ -544,12 +555,23 @@ main(void)
 		}
 		tally_check(i_mount2 >= 0, "the mapper is mounted");
 
-		i_grub2 = find_write(&ep, "/etc/default/grub");
-		tally_check(i_grub2 >= 0 &&
-		    strstr(ep.step[i_grub2].content, "GRUB_ENABLE_CRYPTODISK=y") &&
-		    strstr(ep.step[i_grub2].content, "rd.luks.uuid=") &&
-		    strstr(ep.step[i_grub2].content, uuid),
-		    "grub enables cryptodisk and passes rd.luks.uuid");
+		/*
+		 * byol's stub, not GRUB: the kernel's command line names the
+		 * root by its label, the container by its uuid, and the root's
+		 * key in the stub's initrd.
+		 */
+		i_cmd2 = find_write(&ep, "/mnt/etc/kernel/cmdline");
+		tally_check(i_cmd2 >= 0 &&
+		    strstr(ep.step[i_cmd2].content, "root=LABEL=void-root ") &&
+		    strstr(ep.step[i_cmd2].content, "rd.luks.uuid=") &&
+		    strstr(ep.step[i_cmd2].content, uuid) &&
+		    strstr(ep.step[i_cmd2].content,
+		    " rd.luks.key=/swm-root.key:/") != NULL,
+		    "preboot: the cmdline names the root, the container, the key");
+		tally_check(find_chroot(&ep, "grub-install") < 0 &&
+		    find_chroot(&ep, "grub-mkconfig") < 0 &&
+		    find_write(&ep, "/etc/default/grub") < 0,
+		    "preboot: no GRUB");
 
 		/*
 		 * cryptsetup must be in the target before the initramfs, or
@@ -557,8 +579,8 @@ main(void)
 		 * it, and the fill comes first.
 		 */
 		tally_check(find_cmd(&ep, "t") >= 0 && find_cmd(&ep,
-		    "t") < i_grub2 &&
-		    find_chroot(&ep, "xbps-reconfigure") > i_grub2,
+		    "t") < i_cmd2 &&
+		    find_chroot(&ep, "xbps-reconfigure") > i_cmd2,
 		    "the fill (cryptsetup, rescue's) precedes the initramfs");
 
 		i_ct = find_write(&ep, "/etc/crypttab");
@@ -567,6 +589,71 @@ main(void)
 		    "crypttab names the mapper by the pinned uuid");
 		tally_check(find_write(&ep, "dracut.conf.d") >= 0,
 		    "a dracut drop-in forces the crypt module");
+
+		/*
+		 * byol's boot stub: a hook that lays the stub and each kernel
+		 * on the ESP (and runs again on a removal), and the stub's
+		 * keys, made after the kernels with the passphrase on stdin.
+		 */
+		{
+			int	ih = find_write(&ep,
+				    "/mnt/etc/kernel.d/post-install/"
+				    "60-scrotwmos-efi");
+			const char *h = ih >= 0 ? ep.step[ih].content : "";
+
+			tally_check(ih >= 0 && ep.step[ih].mode == 0755 &&
+			    strstr(h, "/usr/lib/scrotwmos/build/swmstub/"
+			    "byolstub.efi") && strstr(h, "mountpoint -q") &&
+			    strstr(h, "--no-hostonly --omit drm --kver") &&
+			    strstr(h, "--uefi") == NULL &&
+			    strstr(h, "sort -rV") && strstr(h, "keep=3") &&
+			    strstr(h, "*/post-remove/*)"),
+			    "preboot: the hook lays the stub and the kernels, "
+			    "the newest three, only on a mounted ESP");
+		}
+		{
+			int	ipb = -1, iln = -1, irc, iumnt;
+			size_t	k;
+
+			for (k = 0; k < ep.n; k++) {
+				if (ep.step[k].kind != STEP_CMD)
+					continue;
+				if (strcmp(ep.step[k].argv[0], "t") == 0 &&
+				    cmd_has(&ep.step[k], "preboot"))
+					ipb = (int)k;
+				if (strcmp(ep.step[k].argv[0], "ln") == 0 &&
+				    cmd_has(&ep.step[k], "/mnt/etc/kernel.d/"
+				    "post-remove/60-scrotwmos-efi"))
+					iln = (int)k;
+			}
+			irc = find_chroot(&ep, "xbps-reconfigure");
+			iumnt = find_cmd(&ep, "umount");
+			tally_check(iln >= 0 && iln < irc &&
+			    cmd_has(&ep.step[iln],
+			    "../post-install/60-scrotwmos-efi"),
+			    "preboot: the same hook on a kernel's removal");
+			tally_check(ipb > irc && ipb < iumnt &&
+			    strcmp(ep.step[ipb].argv[2], "make") == 0 &&
+			    strcmp(ep.step[ipb].argv[3], "/mnt/boot/efi") == 0 &&
+			    strcmp(ep.step[ipb].argv[4], "u") == 0 &&
+			    strcmp(ep.step[ipb].argv[5], "/dev/vda2") == 0 &&
+			    ep.step[ipb].secret && ep.step[ipb].input != NULL &&
+			    strcmp(ep.step[ipb].input, "s3kr1t") == 0,
+			    "preboot: the keys after the kernels, the "
+			    "passphrase on stdin, a secret");
+			tally_check(ipb >= 0 && ipb + 3 < (int)ep.n &&
+			    cmd_has(&ep.step[ipb + 1],
+			    "/mnt/boot/efi/EFI/BOOT/BOOTX64.EFI") &&
+			    cmd_has(&ep.step[ipb + 2],
+			    "/mnt/boot/efi/EFI/scrotwmos/kernels") &&
+			    cmd_has(&ep.step[ipb + 3],
+			    "/mnt/boot/efi/EFI/scrotwmos/keys.wrap") &&
+			    strcmp(ep.step[ipb + 1].argv[0], "test") == 0 &&
+			    strcmp(ep.step[ipb + 2].argv[0], "test") == 0 &&
+			    strcmp(ep.step[ipb + 3].argv[0], "test") == 0,
+			    "preboot: anti-brick, the boot file, a kernel listed "
+			    "and the keys");
+		}
 
 		/* the mapper is closed after the final unmount (last close step) */
 		i_umnt2 = find_cmd(&ep, "umount");

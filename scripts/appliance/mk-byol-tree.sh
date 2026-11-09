@@ -46,10 +46,11 @@ _nman=$(awk '$1 == "nctx-mesa-manifest" { print $4; exit }' \
 [ -n "$_nctx" ] && [ -n "$_nman" ] ||
     die "no nctx-mesa in $BUILD/kernel/index (make nctx-mesa)"
 for _f in bin/swm-wl/swm-wl bin/scrotwmctl/scrotwmctl agent/scrotwmd \
-    static/swmtool vmm/swm-vmm kernel/index kernel/index.sig "kernel/$_guest" \
+    static/swmtool vmm/swm-vmm swmstub/byolstub.efi kernel/index \
+    kernel/index.sig "kernel/$_guest" \
     "kernel/$_guest.sig" "kernel/$_nctx" "kernel/$_nman"; do
 	[ -s "$BUILD/$_f" ] || die "no $BUILD/$_f (make && make vmm &&" \
-	    "make kernel && make swmtool-static)"
+	    "make stub && make kernel && make swmtool-static)"
 done
 [ -z "${GFX:-}" ] || [ -s "$GFX" ] || die "no $GFX (make musl-dom0)"
 
@@ -61,6 +62,9 @@ install -D -m 0755 "$BUILD/bin/scrotwmctl/scrotwmctl" \
 install -D -m 0755 "$BUILD/agent/scrotwmd" "$OUT/build/bin/scrotwmd/scrotwmd"
 install -D -m 0755 "$BUILD/static/swmtool" "$OUT/build/static/swmtool"
 install -D -m 0755 "$BUILD/vmm/swm-vmm" "$OUT/build/vmm/swm-vmm"
+# byol's boot stub: the kernel hook lays it at the ESP's removable path.
+install -D -m 0644 "$BUILD/swmstub/byolstub.efi" \
+    "$OUT/build/swmstub/byolstub.efi"
 [ -z "${GFX:-}" ] ||
     install -D -m 0755 "$GFX" "$OUT/build/vmm-gfx/vmm-gfx"
 for _f in index index.sig "$_guest" "$_guest.sig" "$_nctx" "$_nman"; do
