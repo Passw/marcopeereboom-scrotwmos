@@ -66,8 +66,11 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE, EFI_SYSTEM_TABLE *);
 
 /*
  * The initrd the kernel's EFI stub takes through LoadFile2 (initrd.c):
- * dracut's, then the key's archive.  The key lives here alone, wiped
- * the moment the kernel has its copy, and on every halt.
+ * dracut's, zeros to a 4-byte boundary, then the key's archive.  The
+ * kernel reads an uncompressed archive after a compressed one only on a
+ * 4-byte boundary, and skips the zeros (init/initramfs.c,
+ * unpack_to_rootfs); dracut's is any length.  The key lives here alone,
+ * wiped the moment the kernel has its copy, and on every halt.
  */
 static struct {
 	EFI_LOAD_FILE2_PROTOCOL	 lf2;
@@ -111,7 +114,8 @@ static EFI_STATUS EFIAPI
 handoff_load_file(EFI_LOAD_FILE2_PROTOCOL *this, EFI_DEVICE_PATH_PROTOCOL *fp,
     UINT8 boot_policy, UINTN *size, VOID *buf)
 {
-	UINTN	need = handoff.rd_len + sizeof(handoff.key);
+	UINTN	pad = (4 - handoff.rd_len % 4) % 4;
+	UINTN	need = handoff.rd_len + pad + sizeof(handoff.key);
 
 	(void)fp;
 	if (this != &handoff.lf2 || size == NULL)
@@ -125,7 +129,8 @@ handoff_load_file(EFI_LOAD_FILE2_PROTOCOL *this, EFI_DEVICE_PATH_PROTOCOL *fp,
 		return (EFI_BUFFER_TOO_SMALL);
 	}
 	memcpy(buf, handoff.rd, handoff.rd_len);
-	memcpy((uint8_t *)buf + handoff.rd_len, handoff.key,
+	memset((uint8_t *)buf + handoff.rd_len, 0, pad);
+	memcpy((uint8_t *)buf + handoff.rd_len + pad, handoff.key,
 	    sizeof(handoff.key));
 	*size = need;
 	handoff_wipe();			/* the kernel holds the only copy */
