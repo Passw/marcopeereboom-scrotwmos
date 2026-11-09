@@ -62,7 +62,7 @@ TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_ga
 	$(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_keys_place $(B)/test_firmware \
 	$(B)/test_media_key
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
-SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_net_dns $(B)/test_net_time $(B)/test_swap_part $(B)/test_swm_ntp $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_mon_gfx $(B)/test_mon_gfxvm $(B)/test_mon_screen $(B)/test_mon_log $(B)/test_mon_netfw $(B)/test_net_wifi $(B)/test_mon_wifi $(B)/test_mon_points $(B)/test_mon_tm $(B)/test_qz $(B)/test_libtt $(B)/test_mon_place_wire $(B)/test_backup_place $(B)/test_backup_wire $(B)/test_points_root $(B)/test_libtt_root $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
+SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_net_dns $(B)/test_net_time $(B)/test_swap_part $(B)/test_swm_ntp $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_mon_gfx $(B)/test_dom0_floor $(B)/test_mon_gfxvm $(B)/test_mon_screen $(B)/test_mon_log $(B)/test_mon_netfw $(B)/test_net_wifi $(B)/test_mon_wifi $(B)/test_mon_points $(B)/test_mon_tm $(B)/test_qz $(B)/test_libtt $(B)/test_mon_place_wire $(B)/test_backup_place $(B)/test_backup_wire $(B)/test_points_root $(B)/test_libtt_root $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
 NET_DHCP = $(B)/net_dhcp_run $(B)/dhcp_serve $(B)/ntp_serve $(B)/ntp_launch $(B)/test_dhcp_link $(B)/test_net_dhcp_wire
 SCROTWMD_TESTS = $(B)/test_shm_alloc $(B)/test_gkms
 ISOLATION_TESTS = $(B)/test_isolation
@@ -467,6 +467,9 @@ $(B)/test_mon_place: private CFLAGS += -D_GNU_SOURCE
 $(B)/test_mon_gfx: $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) \
     ../lib/libsession/mon_gfx.h
 $(B)/test_mon_gfx: private CFLAGS += $(UBSAN)
+
+$(B)/test_dom0_floor: $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) \
+    ../lib/libsession/session.h
 
 $(B)/test_mon_screen: $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) \
     ../lib/libsession/mon_screen.h
@@ -1832,6 +1835,7 @@ SUITES = test_tally \
 	test_mon_sync \
 	test_mon_async \
 	test_mon_gfx \
+	test_dom0_floor \
 	test_mon_gfxvm \
 	test_mon_screen \
 	test_mon_log \
@@ -2300,6 +2304,12 @@ $(OK)/test_mon_sync: $(B)/test_mon_sync | $(OK)
 $(OK)/test_mon_gfx: $(B)/test_mon_gfx | $(OK)
 	@echo "=== Running vmm-gfx book tests (start, end pipe, reap) ==="
 	@$(B)/test_mon_gfx
+	@echo ""
+	@touch $@
+
+$(OK)/test_dom0_floor: $(B)/test_dom0_floor | $(OK)
+	@echo "=== Running dom0's floor tests (memory.min, scrotwm-gfx) ==="
+	@$(B)/test_dom0_floor
 	@echo ""
 	@touch $@
 
@@ -3080,7 +3090,7 @@ swmtool-nokey: $(LIBKEYS) swmtool-test
 # runs only the suites whose inputs changed since they passed: each
 # stamp's prerequisites are what its suite runs and reads.
 ROOT_OK = $(OK)/root
-ROOT_SUITES = test_e2elib test_mon_gfxvm test_gfxvm_jail test_vnet test_disk test_session test_net_tap test_points_root test_libtt_root test_mon_points test_backup_place test_net_nat test_net_router test_resolv test_net_isolation test_net_dhcp_wire test_dhcp_link test_swm_ntp_live test_dmcrypt test_dom0_paths test_provision test_appliance test_monitor_keys test_async_alerts test_guru_band dom0_panels dom0_panels_root test_dom0_noexec test_dom0_pid1
+ROOT_SUITES = test_e2elib test_dom0_floor test_mon_gfxvm test_gfxvm_jail test_vnet test_disk test_session test_net_tap test_points_root test_libtt_root test_mon_points test_backup_place test_net_nat test_net_router test_resolv test_net_isolation test_net_dhcp_wire test_dhcp_link test_swm_ntp_live test_dmcrypt test_dom0_paths test_provision test_appliance test_monitor_keys test_async_alerts test_guru_band dom0_panels dom0_panels_root test_dom0_noexec test_dom0_pid1
 ROOT_OKS = $(addprefix $(ROOT_OK)/,$(ROOT_SUITES))
 $(ROOT_OK):
 	mkdir -p $@
@@ -3093,6 +3103,12 @@ $(B)/swmtool-nokey: swmtool-nokey ;
 $(ROOT_OK)/test_e2elib: $(B)/runbox $(B)/test_e2elib | $(ROOT_OK)
 	@echo "=== Running the e2e library as root (the drop, dumpable, netns) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_e2elib
+	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_dom0_floor: $(B)/runbox $(B)/test_dom0_floor | $(ROOT_OK)
+	@echo "=== Running dom0's floor as root (a vmm-gfx filled past it) ==="
+	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_dom0_floor -r $(B)
 	@echo ""
 	@touch $@
 

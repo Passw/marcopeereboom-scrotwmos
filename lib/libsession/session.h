@@ -458,8 +458,21 @@ int	session_store_stamp(int dirfd);
 /* Cgroup v2 hierarchy. */
 #define SESSION_CGROUP_V2_ROOT	"/sys/fs/cgroup"
 #define SESSION_CGROUP_ROOT	SESSION_CGROUP_V2_ROOT "/scrotwm"
-/* A VM's vmm-gfx's, beside the sessions', so its limits are its own. */
-#define SESSION_CGROUP_GFX_ROOT	SESSION_CGROUP_V2_ROOT "/scrotwm-gfx"
+/*
+ * A VM's vmm-gfx's, beside the sessions', so its limits are its own; its
+ * memory.max the host's memory less dom0's floor (session_dom0_floor).
+ */
+#define SESSION_CGROUP_GFX_NAME	"scrotwm-gfx"
+#define SESSION_CGROUP_GFX_ROOT	SESSION_CGROUP_V2_ROOT "/" SESSION_CGROUP_GFX_NAME
+/*
+ * dom0's own: the monitor and what it starts but the VMs and vmm-gfx,
+ * which each go to their own.  Its memory.min SESSION_DOM0_MEM_MIN: twice
+ * dom0's measured peak, 197 MiB at a 4K output under eight
+ * Chromium tabs in a VM, rounded up to 64 MiB (doc/design-vmm-gfx.md,
+ * "Bounds").
+ */
+#define SESSION_CGROUP_DOM0_NAME	"scrotwm-dom0"
+#define SESSION_DOM0_MEM_MIN	(448ULL << 20)
 /*
  * The gfx VM's role: its VMM's and its slots' vmm-gfx's, under one parent
  * that lives from the monitor's start to its end, so pages a client
@@ -1264,5 +1277,13 @@ int	session_gfxvm_parent(uint64_t bytes);
 /* memory.max of the cgroup name under root, bytes.  0 or -1. */
 int	session_cgroup_mem_max(const char *root, const char *name,
 	    uint64_t bytes);
+/*
+ * dom0's floor (doc/design-vmm-gfx.md, "Bounds"), under the cgroup v2
+ * root: its cgroup, SESSION_CGROUP_DOM0_NAME, made with memory.min
+ * SESSION_DOM0_MEM_MIN and pid moved into it, and SESSION_CGROUP_GFX_NAME
+ * made with memory.max host, the host's memory in bytes, less that.  0, or
+ * -1 when host is not above the floor or a step fails.
+ */
+int	session_dom0_floor(const char *root, uint64_t host, pid_t pid);
 
 #endif /* _SESSION_H_ */

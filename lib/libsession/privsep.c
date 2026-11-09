@@ -100,6 +100,7 @@
 #include <sys/swap.h>
 #include <sys/sysmacros.h>	/* makedev: a render node */
 #include <sys/syscall.h>
+#include <sys/sysinfo.h>
 #include <sys/timex.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
@@ -8863,6 +8864,7 @@ privsep_init(void)
 	struct passwd	*pw;
 	uid_t		 ruid, euid;
 	gid_t		 rgid;
+	struct sysinfo	 si;
 	int		 seat_fd;
 	pid_t		 pid;
 	int		 sv[2], nv[2], av[2];
@@ -9011,6 +9013,16 @@ privsep_init(void)
 	seat_fd = seat_server_listen(ruid, rgid);
 	if (seat_fd == -1)
 		warn("privsep: seat listener");
+
+	/*
+	 * dom0's floor, before the compositor is forked, so it starts in
+	 * dom0's cgroup: as the box's init alone, as a dev run's host keeps
+	 * its own memory policy.
+	 */
+	if (privsep_box_init() && (sysinfo(&si) != 0 ||
+	    session_dom0_floor(SESSION_CGROUP_V2_ROOT,
+	    (uint64_t)si.totalram * si.mem_unit, getpid()) != 0))
+		warn("privsep: dom0's floor");
 
 	pid = fork();
 	if (pid < 0) {

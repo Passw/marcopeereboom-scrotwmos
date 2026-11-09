@@ -6682,3 +6682,45 @@ session_gfxvm_parent(uint64_t bytes)
 	return (session_cgroup_mem_max(SESSION_CGROUP_GFXVM_ROOT, NULL,
 	    bytes));
 }
+
+/* The cgroup name under root, made when not there, 0755 past the umask. */
+static int
+cgroup_dir(const char *root, const char *name)
+{
+	char	path[SESSION_PATH_MAX];
+
+	if (snprintf_safe(path, sizeof(path), "%s/%s", root, name) != 0 ||
+	    mkdir_beneath(AT_FDCWD, path, 0755) != 0)
+		return (-1);
+	return (chmod(path, 0755));
+}
+
+int
+session_dom0_floor(const char *root, uint64_t host, pid_t pid)
+{
+	char	path[SESSION_PATH_MAX], value[CGROUP_VALUE_MAX];
+
+	if (host <= SESSION_DOM0_MEM_MIN)
+		return (-1);
+	/* The memory controller on at root, as cgroup_setup turns it on. */
+	if (snprintf_safe(path, sizeof(path), "%s/cgroup.subtree_control",
+	    root) != 0)
+		return (-1);
+	(void)sys_put(path, "+memory");
+	if (cgroup_dir(root, SESSION_CGROUP_DOM0_NAME) != 0 ||
+	    snprintf_safe(path, sizeof(path), "%s/%s/memory.min", root,
+	    SESSION_CGROUP_DOM0_NAME) != 0 ||
+	    snprintf_safe(value, sizeof(value), "%llu",
+	    (unsigned long long)SESSION_DOM0_MEM_MIN) != 0 ||
+	    sys_put(path, value) != 0)
+		return (-1);
+	if (cgroup_dir(root, SESSION_CGROUP_GFX_NAME) != 0 ||
+	    session_cgroup_mem_max(root, SESSION_CGROUP_GFX_NAME,
+	    host - SESSION_DOM0_MEM_MIN) != 0)
+		return (-1);
+	if (snprintf_safe(path, sizeof(path), "%s/%s/cgroup.procs", root,
+	    SESSION_CGROUP_DOM0_NAME) != 0 ||
+	    snprintf_safe(value, sizeof(value), "%d", (int)pid) != 0)
+		return (-1);
+	return (sys_put(path, value));
+}
