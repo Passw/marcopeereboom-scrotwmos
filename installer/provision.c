@@ -93,12 +93,6 @@
 /* The volume key, in bits: all of keys_data_key. */
 #define PROVISION_LUKS_KEY_BITS	"512"
 _Static_assert(KEYS_DATA_KEY_LEN * 8 == 512, "LUKS2 key size is the data key");
-/*
- * Keyslot 0 KDF iterations.  The slot's passphrase is random and thrown
- * away (luks_make), so its KDF strength buys nothing: take the least
- * work cryptsetup accepts.
- */
-#define PROVISION_SLOT_ITERS	"1000"
 /* Random bytes in that throwaway keyslot passphrase (hex-encoded). */
 #define PROVISION_SLOTPASS_LEN	32
 
@@ -170,20 +164,7 @@ hex_encode(const uint8_t *in, size_t n, char *out)
 	out[n * 2] = '\0';
 }
 
-/*
- * A secret for one tool to read, never on a filesystem: len bytes in a
- * memfd whose pages are mapped shared and mlocked -- the locked pages are
- * the file's own, so they never reach swap -- and reached by the tool as
- * /proc/<pid>/fd/<fd> (secret_path).  secret_close wipes and frees it.
- */
-struct secret {
-	int	 fd;
-	uint8_t	*map;
-	size_t	 len;
-	char	 path[sizeof("/proc//fd/") + 2 * 20];
-};
-
-static void
+void
 secret_close(struct secret *s)
 {
 	if (s->map != NULL) {
@@ -198,8 +179,7 @@ secret_close(struct secret *s)
 	}
 }
 
-/* buf's len bytes into s.  0, or -1 with nothing left. */
-static int
+int
 secret_open(struct secret *s, const uint8_t *buf, size_t len)
 {
 	s->map = NULL;
@@ -371,7 +351,7 @@ fail:
  */
 _Static_assert(KEYS_WORLD_PASS_MAX >= INSTALL_PASSPHRASE_MIN,
     "the stub types a password as long as the floor");
-static int
+int
 stub_typeable(const char *s, size_t min, size_t max)
 {
 	size_t	n;

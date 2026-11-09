@@ -525,8 +525,11 @@ cmd_install(int argc, char **argv)
 			    "(set SWM_LUKS_PASSPHRASE or --passphrase-file)");
 			goto out;
 		}
-		if (strlen(passphrase) < INSTALL_PASSPHRASE_MIN) {
-			warnx("the passphrase is empty");
+		if (!provision_pass_ok(passphrase)) {
+			/* byol's boot stub types it (swmtool preboot make). */
+			warnx("the passphrase is not %d to %d bytes of "
+			    "printable ASCII, all the boot prompt can type",
+			    INSTALL_PASSPHRASE_MIN, KEYS_WORLD_PASS_MAX);
 			goto out;
 		}
 		if (strlen(passphrase) < INSTALL_PASSPHRASE_ADVISE)

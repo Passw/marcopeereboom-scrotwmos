@@ -22,8 +22,8 @@
  *
  * The disk's passphrase on stdin, its first line.  A new master; a new
  * disk key, 64 random bytes, added to the LUKS device as a keyslot (by
- * cryptsetup, the key on a pipe, never in a file); then on the ESP, in
- * <esp>/EFI/scrotwmos: keys.wrap, two slots of the master, (user,
+ * cryptsetup, the key in a locked memfd, never in a file); then on the
+ * ESP, in <esp>/KEYS_BYOL_DIR: keys.wrap, two slots of the master, (user,
  * passphrase) and (rescue, passphrase), and the disk key sealed under
  * the master (KEYS_BLOB_DISK).  The keyslot first: a failed one leaves
  * the ESP as it was.  The passphrase's own keyslot stays: dracut asks
@@ -34,11 +34,12 @@
  * root's LUKS passphrase, so dracut's question takes the same one.  It
  * asks the password now and the new one twice (or reads three lines).
  * The ESP is /boot/efi, the LUKS device the one /etc/kernel/cmdline's
- * rd.luks.uuid names.
+ * rd.luks.uuid names.  The disk first, then keys.wrap; a run stopped
+ * between the two is finished by running it again with the same answers:
+ * the disk that already takes the new password is left as it is.
  */
 #include <sys/mman.h>
 #include <sys/stat.h>
-#include <sys/wait.h>
 
 #include <err.h>
 #include <errno.h>
@@ -50,12 +51,9 @@
 #include <unistd.h>
 
 #include "install.h"
-#include "lib/libcompat/closefrom.h"
+#include "provision.h"
 #include "lib/libcompat/timingsafe.h"
 #include "lib/libkeys/keys.h"
-
-#define PREBOOT_DIR	"EFI/scrotwmos"
-#define PREBOOT_PASS_MAX	KEYS_WORLD_PASS_MAX
 
 static void
 preboot_usage(void)
@@ -69,176 +67,72 @@ preboot_usage(void)
 
 /* The passphrase: stdin's first line, without its newline. */
 static int
-read_pass(char pass[PREBOOT_PASS_MAX + 2])
+read_pass(char pass[KEYS_WORLD_PASS_MAX + 2])
 {
 	size_t	n;
 
-	if (fgets(pass, PREBOOT_PASS_MAX + 2, stdin) == NULL) {
+	if (fgets(pass, KEYS_WORLD_PASS_MAX + 2, stdin) == NULL) {
 		warnx("preboot: no passphrase on stdin");
 		return (-1);
 	}
 	n = strcspn(pass, "\n");
 	if (pass[n] != '\n' && !feof(stdin)) {
 		warnx("preboot: the passphrase is longer than %d bytes",
-		    PREBOOT_PASS_MAX);
+		    KEYS_WORLD_PASS_MAX);
 		return (-1);
 	}
 	pass[n] = '\0';
-	if (n == 0) {
-		warnx("preboot: the passphrase is empty");
-		return (-1);
-	}
-	for (; n > 0; n--)
-		if (!keys_typeable((unsigned char)pass[n - 1])) {
-			/*
-			 * The stub reads printable ASCII only: a passphrase
-			 * it cannot type would never open keys.wrap.
-			 */
-			warnx("preboot: the passphrase has a byte the boot "
-			    "prompt cannot type (printable ASCII only)");
-			return (-1);
-		}
-	return (0);
-}
-
-/* write all of buf to fd; 0 or -1 */
-static int
-write_all(int fd, const void *buf, size_t len)
-{
-	const uint8_t	*p = buf;
-	ssize_t		 w;
-
-	while (len > 0) {
-		if ((w = write(fd, p, len)) < 0) {
-			if (errno == EINTR)
-				continue;
-			return (-1);
-		}
-		p += w;
-		len -= (size_t)w;
-	}
-	return (0);
-}
-
-/*
- * cryptsetup, argv after its name, with two secrets on pipes, fd 3 and
- * fd 4, which argv names as /dev/fd/3 and /dev/fd/4: never argv, never a
- * file.  A key file is its bytes, no newline: a passphrase given so is
- * the one typed.  Its stdin is empty.  0, or -1.
- */
-static int
-cryptsetup_fds(const char *const *argv, const void *a, size_t alen,
-    const void *b, size_t blen)
-{
-	int	p3[2], p4[2], nul, st;
-	pid_t	pid;
-
-	if (pipe(p3) != 0 || pipe(p4) != 0) {
-		warn("preboot: pipe");
-		return (-1);
-	}
-	if ((pid = fork()) == -1) {
-		warn("preboot: fork");
-		return (-1);
-	}
-	if (pid == 0) {
-		if ((nul = open("/dev/null", O_RDONLY)) == -1 ||
-		    dup2(nul, STDIN_FILENO) == -1 || dup2(p3[0], 3) == -1 ||
-		    dup2(p4[0], 4) == -1)
-			_exit(127);
-		closefrom(5);
-		execvp("cryptsetup", (char *const *)argv);
-		_exit(127);
-	}
-	close(p3[0]);
-	close(p4[0]);
-	if (write_all(p3[1], a, alen) != 0 || write_all(p4[1], b, blen) != 0)
-		warn("preboot: write to cryptsetup");
-	close(p3[1]);
-	close(p4[1]);
-	while (waitpid(pid, &st, 0) == -1)
-		if (errno != EINTR) {
-			warn("preboot: waitpid");
-			return (-1);
-		}
-	if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
-		warnx("preboot: cryptsetup %s failed", argv[1]);
+	if (!provision_pass_ok(pass)) {
+		/* The stub types printable ASCII only: keys.wrap must open. */
+		warnx("preboot: the passphrase is not %d to %d bytes of "
+		    "printable ASCII, all the boot prompt can type",
+		    INSTALL_PASSPHRASE_MIN, KEYS_WORLD_PASS_MAX);
 		return (-1);
 	}
 	return (0);
 }
 
-/*
- * The disk key as a keyslot of dev, the passphrase opening it.  A random
- * 64-byte key needs no slow KDF: pbkdf2 at its floor, so the boot opens
- * the root at once.
- */
+/* esp/KEYS_BYOL_DIR, made when mk, opened.  The fd, or -1 said. */
 static int
-add_keyslot(const char *dev, const char *pass,
-    const uint8_t key[KEYS_DISK_KEY_LEN])
+byol_dir(const char *esp, int mk, char path[PATH_MAX])
 {
-	const char *const argv[] = { "cryptsetup", "luksAddKey",
-	    "--batch-mode", "--pbkdf", "pbkdf2", "--pbkdf-force-iterations",
-	    "1000", "--key-file", "/dev/fd/3", dev, "/dev/fd/4", NULL };
-
-	return (cryptsetup_fds(argv, pass, strlen(pass), key,
-	    KEYS_DISK_KEY_LEN));
-}
-
-/* dir/name, written whole as name.new and renamed in. */
-static int
-put_file(int dirfd, const char *name, const void *buf, size_t len)
-{
-	char	tmp[NAME_MAX + 1];
 	int	fd;
 
-	if ((size_t)snprintf(tmp, sizeof(tmp), "%s.new", name) >=
-	    sizeof(tmp))
-		return (-1);
-	if ((fd = openat(dirfd, tmp, O_WRONLY | O_CREAT | O_TRUNC |
-	    O_CLOEXEC, 0600)) == -1) {
-		warn("preboot: %s", tmp);
-		return (-1);
-	}
-	if (write_all(fd, buf, len) != 0 || fsync(fd) != 0) {
-		warn("preboot: %s", tmp);
-		close(fd);
-		(void)unlinkat(dirfd, tmp, 0);
+	if ((size_t)snprintf(path, PATH_MAX, "%s/EFI", esp) >= PATH_MAX ||
+	    (mk && mkdir(path, 0700) != 0 && errno != EEXIST) ||
+	    (size_t)snprintf(path, PATH_MAX, "%s/" KEYS_BYOL_DIR, esp) >=
+	    PATH_MAX || (mk && mkdir(path, 0700) != 0 && errno != EEXIST) ||
+	    (fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) == -1) {
+		warn("preboot: %s", path);
 		return (-1);
 	}
-	close(fd);
-	if (renameat(dirfd, tmp, dirfd, name) != 0) {
-		warn("preboot: %s", name);
-		(void)unlinkat(dirfd, tmp, 0);
-		return (-1);
-	}
-	return (0);
+	return (fd);
 }
 
 static int
 preboot_make(const char *esp, const char *user, const char *dev)
 {
+	struct prov_sig	 sig;
 	struct keys_wrap kw;
-	char		 pass[PREBOOT_PASS_MAX + 2];
+	struct secret	 dk = { -1, NULL, 0, "" };
+	char		 pass[KEYS_WORLD_PASS_MAX + 2];
 	char		 path[PATH_MAX], name[KEYS_BLOB_NAME_LEN + 1];
 	uint8_t		 master[KEYS_MASTER_LEN], disk[KEYS_DISK_KEY_LEN];
 	uint8_t		 id[KEYS_ID_LEN];
 	uint8_t		 wrap[KEYS_WRAP_WIRE_LEN];
 	uint8_t		 blob[KEYS_DISK_KEY_LEN + KEYS_BLOB_OVERHEAD];
-	size_t		 wlen, blen, i;
-	int		 dirfd = -1, rc = -1;
+	size_t		 wlen, blen;
+	int		 dirfd = -1, rc = -1, added;
 
-	if (strcmp(user, KEYS_RESCUE_USER) == 0 || *user == '\0' ||
-	    strlen(user) > KEYS_WORLD_USER_MAX) {
+	if (strcmp(user, KEYS_RESCUE_USER) == 0 ||
+	    !stub_typeable(user, 1, KEYS_WORLD_USER_MAX)) {
 		warnx("preboot: %s: not a login name the prompt can take",
 		    user);
 		return (-1);
 	}
-	for (i = 0; user[i] != '\0'; i++)
-		if (!keys_typeable((unsigned char)user[i])) {
-			warnx("preboot: %s: not printable ASCII", user);
-			return (-1);
-		}
+	if (provision_hold(&sig) != 0)
+		return (-1);
+	keys_init(&kw);
 	if (mlock(pass, sizeof(pass)) != 0 || mlock(master,
 	    sizeof(master)) != 0 || mlock(disk, sizeof(disk)) != 0)
 		warn("preboot: mlock");	/* on: the box may lack the limit */
@@ -250,7 +144,6 @@ preboot_make(const char *esp, const char *user, const char *dev)
 		warnx("preboot: no randomness");
 		goto out;
 	}
-	keys_init(&kw);
 	if (keys_set_id(&kw, id, sizeof(id)) != 0 ||
 	    keys_slot_add(&kw, KEYS_SLOT_PASSWORD, master, user, pass,
 	    0) < 0 ||
@@ -266,19 +159,31 @@ preboot_make(const char *esp, const char *user, const char *dev)
 		warnx("preboot: the disk key's blob");
 		goto out;
 	}
-	if (add_keyslot(dev, pass, disk) != 0)
+
+	/*
+	 * The disk key as a keyslot, the passphrase opening it.  A random
+	 * 64-byte key needs no slow KDF: pbkdf2 at its floor, so the boot
+	 * opens the root at once.  First: a failed one leaves the ESP as it
+	 * was.
+	 */
+	if (secret_open(&dk, disk, sizeof(disk)) != 0)
+		goto out;
+	{
+		const char *const av[] = { "cryptsetup", "luksAddKey",
+		    "--batch-mode", "--pbkdf", "pbkdf2",
+		    "--pbkdf-force-iterations", PROVISION_SLOT_ITERS,
+		    "--key-file", "-", dev, dk.path, NULL };
+
+		added = run_tool("luksAddKey", av, pass);
+	}
+	secret_close(&dk);
+	if (added != 0)
 		goto out;
 
-	if ((size_t)snprintf(path, sizeof(path), "%s/EFI", esp) >=
-	    sizeof(path) || (mkdir(path, 0755) != 0 && errno != EEXIST) ||
-	    (size_t)snprintf(path, sizeof(path), "%s/" PREBOOT_DIR, esp) >=
-	    sizeof(path) || (mkdir(path, 0755) != 0 && errno != EEXIST) ||
-	    (dirfd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) == -1) {
-		warn("preboot: %s", path);
-		goto out;
-	}
-	if (put_file(dirfd, name, blob, blen) != 0 ||
-	    put_file(dirfd, "keys.wrap", wrap, wlen) != 0)
+	if ((dirfd = byol_dir(esp, 1, path)) == -1 ||
+	    provision_replace_at(dirfd, name, blob, blen, NULL) != 0 ||
+	    provision_replace_at(dirfd, PROVISION_WRAP_NAME, wrap, wlen,
+	    NULL) != 0)
 		goto out;
 	printf("preboot: keys.wrap (%s, %s) and the disk key in %s; the "
 	    "disk key is a keyslot of %s\n", user, KEYS_RESCUE_USER, path,
@@ -292,21 +197,8 @@ out:
 	explicit_bzero(disk, sizeof(disk));
 	explicit_bzero(blob, sizeof(blob));
 	explicit_bzero(&kw, sizeof(kw));
+	provision_release(&sig);
 	return (rc);
-}
-
-/* A password the boot prompt can take: 1 to the most, printable ASCII. */
-static int
-pass_ok(const char *p)
-{
-	size_t	i, n = strlen(p);
-
-	if (n == 0 || n > KEYS_WORLD_PASS_MAX)
-		return (0);
-	for (i = 0; i < n; i++)
-		if (!keys_typeable((unsigned char)p[i]))
-			return (0);
-	return (1);
 }
 
 /* The LUKS device rd.luks.uuid names in /etc/kernel/cmdline, into dev. */
@@ -345,19 +237,42 @@ secret_free(char *p)
 	}
 }
 
+/*
+ * The disk's passphrase from old to new (on stdin and in nk).  When old
+ * does not open it but new does, an earlier run changed it and stopped
+ * before keys.wrap: it is done.  0, or -1 said.
+ */
+static int
+luks_passwd(const char *dev, char *old, const struct secret *nk)
+{
+	const char *const change[] = { "cryptsetup", "luksChangeKey",
+	    "--batch-mode", "--key-file", "-", dev, nk->path, NULL };
+	const char *const test[] = { "cryptsetup", "open",
+	    "--test-passphrase", "--key-file", nk->path, dev, NULL };
+
+	if (run_tool("luksChangeKey", change, old) == 0)
+		return (0);
+	if (run_tool("the new password on the disk", test, NULL) == 0) {
+		printf("preboot passwd: the disk takes the new password "
+		    "already\n");
+		return (0);
+	}
+	return (-1);
+}
+
 static int
 preboot_passwd(const char *esp, const char *luks, const char *user)
 {
+	struct prov_sig	 sig;
 	struct keys_wrap kw;
+	struct secret	 nk = { -1, NULL, 0, "" };
 	char		 path[PATH_MAX], dev[PATH_MAX];
 	char		*old = NULL, *n1 = NULL, *n2 = NULL;
 	uint8_t		 mu[KEYS_MASTER_LEN], mr[KEYS_MASTER_LEN];
 	uint8_t		 wrap[KEYS_WRAP_WIRE_LEN];
+	uint8_t		*in;
 	size_t		 wlen;
-	ssize_t		 r;
-	int		 fd, dirfd = -1, iu, ir, rc = -1;
-	const char *const argv[] = { "cryptsetup", "luksChangeKey",
-	    "--batch-mode", "--key-file", "/dev/fd/3", dev, "/dev/fd/4", NULL };
+	int		 dirfd = -1, held = 0, iu, ir, bad, rc = -1;
 
 	if (geteuid() != 0) {
 		warnx("preboot passwd: as root (it writes the ESP and the "
@@ -370,16 +285,16 @@ preboot_passwd(const char *esp, const char *luks, const char *user)
 			return (-1);
 	} else if (luks_dev(dev, sizeof(dev)) != 0)
 		return (-1);
-	if ((size_t)snprintf(path, sizeof(path), "%s/" PREBOOT_DIR, esp) >=
-	    sizeof(path) ||
-	    (dirfd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) == -1 ||
-	    (fd = openat(dirfd, "keys.wrap", O_RDONLY | O_CLOEXEC)) == -1) {
-		warn("preboot passwd: %s/keys.wrap", path);
+	keys_init(&kw);
+	if (mlock(mu, sizeof(mu)) != 0 || mlock(mr, sizeof(mr)) != 0)
+		warn("preboot passwd: mlock");	/* on, as make */
+	if ((dirfd = byol_dir(esp, 0, path)) == -1 ||
+	    (in = provision_read(dirfd, PROVISION_WRAP_NAME, "keys.wrap", 1,
+	    sizeof(wrap), &wlen)) == NULL)
 		goto out;
-	}
-	r = read(fd, wrap, sizeof(wrap));
-	close(fd);
-	if (r <= 0 || keys_deserialize(&kw, wrap, (size_t)r) != 0) {
+	bad = keys_deserialize(&kw, in, wlen);
+	free(in);
+	if (bad) {
 		warnx("preboot passwd: %s/keys.wrap is not a keys.wrap", path);
 		goto out;
 	}
@@ -401,37 +316,46 @@ preboot_passwd(const char *esp, const char *luks, const char *user)
 		warnx("preboot passwd: the two differ; nothing changed");
 		goto out;
 	}
-	if (!pass_ok(n1)) {
-		warnx("preboot passwd: 1 to %d bytes of printable ASCII, all "
+	if (!provision_pass_ok(n1)) {
+		warnx("preboot passwd: %d to %d bytes of printable ASCII, all "
 		    "the boot prompt can type; nothing changed",
-		    KEYS_WORLD_PASS_MAX);
+		    INSTALL_PASSPHRASE_MIN, KEYS_WORLD_PASS_MAX);
 		goto out;
 	}
-	if (keys_rewrap(&kw, (unsigned)iu, mu, user, n1, 0) != 0 ||
-	    keys_rewrap(&kw, (unsigned)ir, mu, KEYS_RESCUE_USER, n1, 0) != 0 ||
+	if (keys_rewrap(&kw, (unsigned)iu, mu, user, n1,
+	    kw.slot[iu].rounds) != 0 ||
+	    keys_rewrap(&kw, (unsigned)ir, mu, KEYS_RESCUE_USER, n1,
+	    kw.slot[ir].rounds) != 0 ||
 	    (wlen = keys_serialize(&kw, wrap, sizeof(wrap))) == 0) {
 		warnx("preboot passwd: keys.wrap");
 		goto out;
 	}
+	if (provision_hold(&sig) != 0)
+		goto out;
+	held = 1;
 	/*
 	 * The disk's passphrase first: when it fails, nothing changed.  When
-	 * keys.wrap then fails, the boot still asks the old password and
-	 * dracut the new: say so.
+	 * keys.wrap then fails, the boot still takes the old password and
+	 * the disk the new: running it again finishes it.
 	 */
-	if (cryptsetup_fds(argv, old, strlen(old), n1, strlen(n1)) != 0) {
+	if (secret_open(&nk, (const uint8_t *)n1, strlen(n1)) != 0)
+		goto out;
+	if (luks_passwd(dev, old, &nk) != 0) {
 		warnx("preboot passwd: the disk's passphrase did not change; "
 		    "nothing changed");
 		goto out;
 	}
-	if (put_file(dirfd, "keys.wrap", wrap, wlen) != 0) {
-		warnx("preboot passwd: the disk's passphrase is the NEW one, "
-		    "but the boot's is still the OLD one: run it again");
+	if (provision_replace_at(dirfd, PROVISION_WRAP_NAME, wrap, wlen,
+	    NULL) != 0) {
+		warnx("preboot passwd: the disk takes the new password, the "
+		    "boot the old: run swmtool preboot passwd again");
 		goto out;
 	}
 	printf("preboot passwd: the boot (%s, %s) and the disk take the new "
 	    "password\n", user, KEYS_RESCUE_USER);
 	rc = 0;
 out:
+	secret_close(&nk);
 	if (dirfd != -1)
 		close(dirfd);
 	secret_free(old);
@@ -440,6 +364,8 @@ out:
 	explicit_bzero(mu, sizeof(mu));
 	explicit_bzero(mr, sizeof(mr));
 	explicit_bzero(&kw, sizeof(kw));
+	if (held)
+		provision_release(&sig);
 	return (rc);
 }
 
@@ -449,6 +375,8 @@ cmd_preboot(int argc, char **argv)
 	const char	*esp = "/boot/efi", *luks = NULL;
 	int		 i;
 
+	/* No stdio buffer keeps what is typed (appliance.c). */
+	(void)setvbuf(stdin, NULL, _IONBF, 0);
 	if (argc == 5 && strcmp(argv[1], "make") == 0)
 		return (preboot_make(argv[2], argv[3], argv[4]) == 0 ? 0 : 1);
 	if (argc >= 3 && strcmp(argv[1], "passwd") == 0) {

@@ -230,6 +230,29 @@ int	provision_check(const struct prov_install *in);
  * password asks again at once.  1 or 0.
  */
 int	provision_pass_ok(const char *pass);
+/* s: printable ASCII the stub can type, min to max bytes.  1 or 0. */
+int	stub_typeable(const char *s, size_t min, size_t max);
+
+/*
+ * A secret for one tool to read, never on a filesystem: len bytes in a
+ * memfd whose pages are mapped shared and mlocked -- the locked pages are
+ * the file's own, so they never reach swap -- and reached by the tool as
+ * path, /proc/<pid>/fd/<fd>.  secret_open: 0, or -1 with nothing left.
+ * secret_close wipes and frees it.
+ */
+struct secret {
+	int	 fd;
+	uint8_t	*map;
+	size_t	 len;
+	char	 path[sizeof("/proc//fd/") + 2 * 20];
+};
+int	secret_open(struct secret *s, const uint8_t *buf, size_t len);
+void	secret_close(struct secret *s);
+/*
+ * LUKS keyslot KDF iterations for a random key or passphrase: its KDF
+ * strength buys nothing, so the least work cryptsetup accepts.
+ */
+#define PROVISION_SLOT_ITERS	"1000"
 
 /*
  * The pieces of an install an update does again (installer/upgrade.c),
