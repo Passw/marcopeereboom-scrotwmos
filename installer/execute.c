@@ -204,6 +204,11 @@ run_cmd(const struct step *s, char *const envp[])
 	if (WIFEXITED(status)) {
 		if (WEXITSTATUS(status) == 0)
 			rc = 0;
+		else if (s->ignore_fail) {	/* the log's alone */
+			if (tool_log >= 0)
+				log_only("swmtool: %s exited %d\n",
+				    s->argv[0], WEXITSTATUS(status));
+		}
 		else
 			warnx("%s exited %d", s->argv[0], WEXITSTATUS(status));
 	} else if (WIFSIGNALED(status)) {
@@ -240,7 +245,7 @@ write_file(const struct step *s)
 int
 plan_execute(struct plan *p)
 {
-	size_t	i;
+	size_t	i, k, nhead;
 
 	/*
 	 * A child that exits before draining the sfdisk pipe would raise
@@ -262,11 +267,26 @@ plan_execute(struct plan *p)
 		return (-1);
 	}
 
-	for (i = 0; i < p->n; i++) {
+	/*
+	 * A plan whose steps carry headings shows those alone, each on the
+	 * step that starts it, "[k/N]"; every step's own label goes to the
+	 * log.  One with none shows each step.
+	 */
+	for (i = 0, nhead = 0; i < p->n; i++)
+		nhead += p->step[i].heading != NULL;
+	for (i = 0, k = 0; i < p->n; i++) {
 		struct step	*s = &p->step[i];
 		int		 rc, try;
 
-		fprintf(stderr, "[%zu/%zu] %s\n", i + 1, p->n, s->desc);
+		if (nhead == 0)
+			fprintf(stderr, "[%zu/%zu] %s\n", i + 1, p->n, s->desc);
+		else {
+			if (s->heading != NULL)
+				fprintf(stderr, "[%zu/%zu] %s\n", ++k, nhead,
+				    s->heading);
+			if (tool_log >= 0)	/* the screen keeps its own */
+				log_only("step %zu: %s\n", i + 1, s->desc);
+		}
 		if (s->kind == STEP_WRITE) {
 			rc = write_file(s);
 		} else if (s->kind == STEP_CALL) {
@@ -304,8 +324,9 @@ plan_execute(struct plan *p)
 		}
 		if (rc != 0 && s->ignore_fail) {
 			/* Best-effort step (e.g. tearing down a stale mapper). */
-			fprintf(stderr, "      (non-fatal: step %zu failed, "
-			    "continuing)\n", i + 1);
+			if (tool_log >= 0)
+				log_only("      (non-fatal: step %zu failed, "
+				    "continuing)\n", i + 1);
 			continue;
 		}
 		if (rc != 0) {

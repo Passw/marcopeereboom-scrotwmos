@@ -48,7 +48,7 @@ PW="install test password"
 MAPPER=swminstalltest
 
 . "$ROOT/regress/tally.sh"
-PLAN=19
+PLAN=20
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 # byol's tree, the one list (mk-byol-tree.sh): its binaries built.
@@ -59,8 +59,7 @@ for _b in bin/swm-wl/swm-wl bin/scrotwmctl/scrotwmctl agent/scrotwmd \
 done
 [ -f "$ROOT/build/kernel/index" ] || skip "no guest blob (make kernel)"
 sudo -n true 2>/dev/null || skip "no passwordless sudo"
-for t in losetup sfdisk mkfs.vfat mkfs.xfs xbps-install chroot cryptsetup \
-    openssl; do
+for t in losetup sfdisk mkfs.vfat mkfs.xfs xbps-install chroot cryptsetup; do
 	command -v "$t" > /dev/null 2>&1 || skip "no $t"
 done
 # xbps needs a reachable repo; probe the default mirror's index cheaply.
@@ -119,22 +118,17 @@ LOOP=$(sudo -n losetup -fP --show "$IMG") || {
 }
 
 # Build the answer file naming the loop device explicitly (it is blank).
-# byol by name: an unset base is dom0, which takes worlds.  The login's
-# hash is the password's: byol's one password, handed to install by env.
-# SHA512crypt at the install's cost (INSTALL_HASH_ROUNDS), as the wizard's.
-_salt="rounds=1000000\$$(openssl rand -hex 8)"
-_hash=$(printf '%s\n' "$PW" | openssl passwd -6 -salt "$_salt" -stdin) || {
-	skip_note "openssl passwd -6 failed" "$PLAN"
-	tally_done
-}
+# byol by name: an unset base is dom0, which takes worlds.  No hash, as
+# the wizard writes it: install makes the login's from byol's one
+# password, handed to it by env.  A swap of 1G, filled.
 cat > "$WORK/answer" <<EOF
 base = byol
 keyboard = $KBD
 disk = $LOOP
 hostname = $HOSTNAME
 user = $USER_NAME
-password_hash = $_hash
 timezone = UTC
+swap = 1G
 EOF
 [ -z "${MIRROR:-}" ] || echo "repo = $MIRROR" >> "$WORK/answer"
 
@@ -167,13 +161,14 @@ if sudo -n env SWM_LUKS_PASSPHRASE="$PW" SWM_TARGET="$TARGET" \
 else
 	sed 's/^/    /' "$LOG" | tail -40
 	fail "swmtool install failed"
-	skip_note "install did not complete; skipping the on-disk checks" 16
+	skip_note "install did not complete; skipping the on-disk checks" 17
 	tally_done
 fi
 
 # Open and mount the installed image back for inspection: the password
-# opens the root, as the stub's keys do at boot.
-printf '%s' "$PW" | sudo -n cryptsetup open --key-file - "${LOOP}p2" \
+# opens the root (partition 3, past the swap), as the stub's keys do at
+# boot.
+printf '%s' "$PW" | sudo -n cryptsetup open --key-file - "${LOOP}p3" \
     "$MAPPER" 2>/dev/null
 sudo -n mount "/dev/mapper/$MAPPER" "$CHECK" 2>/dev/null
 sudo -n mkdir -p "$CHECK/boot/efi"
@@ -214,6 +209,15 @@ sudo -n grep -q 'LABEL=void-root' "$CHECK/etc/fstab" 2>/dev/null \
 sudo -n grep -qx "$HOSTNAME" "$CHECK/etc/hostname" 2>/dev/null \
 	&& pass "the hostname is set" \
 	|| fail "the hostname is not set"
+
+sudo -n grep -q "^$USER_NAME:\\\$6\\\$rounds=1000000\\\$" "$CHECK/etc/shadow" \
+    2>/dev/null &&
+    sudo -n grep -q "^swmswap  PARTUUID=.*  /dev/urandom  swap," \
+    "$CHECK/etc/crypttab" 2>/dev/null &&
+    sudo -n grep -q "^/dev/mapper/swmswap  none  swap" "$CHECK/etc/fstab" \
+    2>/dev/null \
+	&& pass "install made the login's hash at cost; the swap, a new key each boot" \
+	|| fail "no login hash at cost, or no swap"
 
 sudo -n grep -q "^$USER_NAME:.*:/bin/bash$" "$CHECK/etc/passwd" 2>/dev/null \
 	&& pass "the login user exists, its shell bash" \

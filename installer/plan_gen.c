@@ -20,17 +20,14 @@
  * sensibly, validates through the SAME parser the install uses (answer_parse,
  * one source of truth), and writes a flat key = value file.
  *
- * The LUKS passphrase never lands in the plan: it is entered at install time
- * (--passphrase-file), and a world's password at install time.  A dom0
- * plan carries no secret, but a plan that names a decoy tells there is one:
- * keep it private.  A byol plan DOES carry an offline-crackable login hash in
- * password_hash -- the file is written 0600 and the tool warns that such a
- * plan is a secret, not a shareable artifact.
+ * No password lands in the plan: a world's, and byol's one password, are
+ * asked at install time (or handed in: --passwords, --passphrase-file).
+ * A plan carries no secret, but one that names a decoy tells there is
+ * one: keep it private.
  */
 
 #include "installer/appliance.h"
 #include "installer/install.h"
-#include "installer/provision.h"	/* provision_pass_ok */
 #include "lib/libsession/gpu.h"
 
 #include <sys/stat.h>		/* fchmod on the plan file */
@@ -48,11 +45,6 @@
 #include <string.h>
 #include <termios.h>
 #include <unistd.h>
-
-/* crypt(3) prototype lives in <unistd.h> on musl, <crypt.h> on glibc. */
-#if defined(__GLIBC__)
-#include <crypt.h>
-#endif
 
 /* The worlds a wizard's dom0 always has: ask_worlds asks an A/B first. */
 #define WIZARD_DOM0_WORLDS_MIN	1
@@ -313,92 +305,6 @@ ask_secret(const char *prompt)
 		return (NULL);
 	}
 	return (line);
-}
-
-/*
- * byol's one password, the login's, the boot's and the disk's, as its
- * crypt(3) hash: SHA512crypt at INSTALL_HASH_ROUNDS, salt from
- * /dev/urandom.  Prompts twice; refuses a mismatch, and a password the
- * boot prompt cannot type (provision_pass_ok), which install would
- * refuse.  Caller frees.
- */
-static char *
-ask_password_hash(void)
-{
-	static const char	 set[] =
-	    "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-	static const char	 pre[] = "$6$rounds=" INSTALL_HASH_ROUNDS_S "$";
-	unsigned char		 rnd[16];
-	char			 salt[sizeof(pre) - 1 + 16 + 1];
-	char			*p1, *p2, *hash, *out;
-	FILE			*u;
-	size_t			 i;
-
-	for (;;) {
-		p1 = ask_secret("Password");
-		if (p1 == NULL)			/* EOF: abort, do not spin */
-			errx(1, "aborted");
-		if (!provision_pass_ok(p1)) {
-			explicit_bzero(p1, strlen(p1));
-			free(p1);
-			say("%d to %d characters of printable ASCII: the boot "
-			    "prompt types no other", INSTALL_PASSPHRASE_MIN,
-			    KEYS_WORLD_PASS_MAX);
-			continue;
-		}
-		p2 = ask_secret("Confirm password");
-		if (p2 == NULL) {		/* EOF: abort, do not spin */
-			explicit_bzero(p1, strlen(p1));
-			free(p1);
-			errx(1, "aborted");
-		}
-		if (strcmp(p1, p2) != 0) {
-			explicit_bzero(p1, strlen(p1));
-			explicit_bzero(p2, strlen(p2));
-			free(p1); free(p2);
-			say("passwords did not match");
-			continue;
-		}
-		explicit_bzero(p2, strlen(p2));
-		free(p2);
-		break;
-	}
-
-	u = fopen("/dev/urandom", "rb");
-	if (u == NULL || fread(rnd, 1, sizeof(rnd), u) != sizeof(rnd))
-		err(1, "read /dev/urandom");
-	(void)fclose(u);
-	(void)memcpy(salt, pre, sizeof(pre) - 1);
-	for (i = 0; i < sizeof(rnd); i++)
-		salt[sizeof(pre) - 1 + i] = set[rnd[i] % (sizeof(set) - 1)];
-	salt[sizeof(pre) - 1 + sizeof(rnd)] = '\0';
-
-	hash = crypt(p1, salt);
-	explicit_bzero(p1, strlen(p1));
-	free(p1);
-	if (hash == NULL || hash[0] != '$')
-		errx(1, "crypt failed");
-	out = strdup(hash);
-	if (out == NULL)
-		err(1, "strdup");
-	return (out);
-}
-
-/*
- * Complain, loudly, about the problems this appliance does NOT solve yet --
- * so an operator plans around them and nobody mistakes "the install ran" for
- * "the security/ops story is done".  These are gaps still open:
- * complain about the gaps, never about what already works.
- */
-static void
-warn_deferred(void)
-{
-	fprintf(stderr, "\nNot done yet:\n");
-	fprintf(stderr,
-	    "  * TPM sealing: none.  The password is asked at each boot.\n"
-	    "  * Recovery key: none.  A forgotten password loses the "
-	    "data.\n");
-	fprintf(stderr, "  * Backups: none.\n");
 }
 
 /*
@@ -1057,25 +963,23 @@ ask_advanced(FILE *f, int dom0, const char *fetch)
 				fprintf(f, "serial_console = %s\n", s);
 			free(s);
 		}
-		s = ask_choice("Allow hotplug after boot", yesno, "no");
-		fprintf(f, "allow_hotplug  = %s\n", s);
-		free(s);
-		/*
-		 * The wizard's dom0 has worlds: its swap is asked, auto by
-		 * default (the RAM and a tenth: room for a dump of all of
-		 * RAM; a disk too small for it asks a size); none asks no
-		 * fill.
-		 */
-		fill = 0;
+		/* A dom0's policy; byol's is its own OS's. */
 		if (dom0) {
-			s = ask_valid("Swap (auto/none/8G/4096M)", "auto",
-			    "swap", 0,
-			    "auto, none, or 1-6 digits and M or G");
-			fprintf(f, "swap           = %s\n", s);
-			/* none: nothing to fill. */
-			fill = strcmp(s, "none") != 0;
+			s = ask_choice("Allow hotplug after boot", yesno, "no");
+			fprintf(f, "allow_hotplug  = %s\n", s);
 			free(s);
 		}
+		/*
+		 * The swap, a dom0's or a byol's, auto by default (the RAM
+		 * and a tenth: room for a dump of all of RAM; a disk too
+		 * small for it asks a size); none asks no fill.
+		 */
+		s = ask_valid("Swap (auto/none/8G/4096M)", "auto", "swap", 0,
+		    "auto, none, or 1-6 digits and M or G");
+		fprintf(f, "swap           = %s\n", s);
+		/* none: nothing to fill. */
+		fill = strcmp(s, "none") != 0;
+		free(s);
 		if (fill) {
 			s = ask_choice("Fill the swap with random data", yesno,
 			    "yes");
@@ -1171,7 +1075,7 @@ cmd_plan(int argc, char **argv)
 	char		*base, *kbd, *disk, *tz, *host, *pk, *plan = NULL;
 	char		*kp = NULL;
 	char		*rel, *repo;
-	char		*user = NULL, *pass = NULL;
+	char		*user = NULL;
 	size_t		 plen = 0, i;
 	FILE		*f;
 	int		 ai, dom0, media, decoy = 0, rc = 0;
@@ -1256,7 +1160,6 @@ cmd_plan(int argc, char **argv)
 	if (!dom0) {			/* byol: a real login account */
 		user = ask_valid("Login user", "swm", "user", 0,
 		    "a lowercase name, [a-z][a-z0-9_-], not root or nobody");
-		pass = ask_password_hash();
 	}
 	host = ask_valid("Hostname", "scrotwmos", "hostname", 0,
 	    "letters, digits, dots and hyphens");
@@ -1283,7 +1186,6 @@ cmd_plan(int argc, char **argv)
 	fprintf(f, "disk           = %s\n", disk);
 	if (!dom0) {
 		fprintf(f, "user           = %s\n", user);
-		fprintf(f, "password_hash  = %s\n", pass);
 	}
 	fprintf(f, "hostname       = %s\n", host);
 	fprintf(f, "timezone       = %s\n", tz);
@@ -1298,18 +1200,12 @@ cmd_plan(int argc, char **argv)
 	/*
 	 * byol: one OS, its disk encrypted by its login's password, its
 	 * package sets on top of the Void base.  dom0: the appliance is
-	 * always encrypted too; its worlds
-	 * each name their own sets.
+	 * always encrypted too; its worlds each name their own sets.
 	 */
 	if (!dom0) {
 		pk = ask_sets("shell", "packages");
 		fprintf(f, "packages       = %s\n", pk);
 		free(pk);
-		/* On the media, install asks it at the terminal. */
-		if (!media)
-			printf("\nNote: the password is entered again at "
-			    "install time (swmtool install --passphrase-file), "
-			    "never stored here.\n");
 	}
 	repo = ask_advanced(f, dom0, fetch);
 	if (dom0)
@@ -1322,35 +1218,21 @@ cmd_plan(int argc, char **argv)
 		err(1, "the plan in memory");
 	if (plan_write(out, plan, plen) != 0) {
 		rc = 1;
-		goto done;		/* still wipe pass + free below */
+		goto done;		/* still free below */
 	}
-	if (media)
-		printf("\nThe plan is valid.\n");
-	else if (out != NULL) {
+	if (!media && out != NULL) {
 		printf("\nWrote and validated %s.\n", out);
-		printf("Install it:  swmtool install%s %s\n",
-		    !dom0 ? " --passphrase-file <file>" : "", out);
+		printf("Install it:  swmtool install %s\n", out);
 	}
 
-	/* A byol plan carries an offline-crackable login hash: not shareable. */
-	if (!dom0)
-		fprintf(stderr, "\nThis plan holds a byol password hash "
-		    "(offline-crackable) -- treat it as a secret, do NOT share "
-		    "it freely.\n");
 	/* A plan that names a decoy tells that there is one. */
 	if (decoy)
 		fprintf(stderr, "\nThis plan names a decoy world -- keep it "
 		    "private: whoever reads it knows the decoy is one.\n");
 
-	warn_deferred();
-
  done:
 	repo_done();
-	if (pass != NULL) {
-		explicit_bzero(pass, strlen(pass));
-		free(pass);
-	}
-	if (plan != NULL) {		/* a byol plan holds the hash too */
+	if (plan != NULL) {
 		explicit_bzero(plan, plen);
 		free(plan);
 	}

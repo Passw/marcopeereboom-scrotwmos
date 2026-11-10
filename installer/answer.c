@@ -1290,8 +1290,8 @@ answer_parse(const char *path, struct install_answer *ans)
 	 * the keys of the wrong base, so a dom0's plan given base=byol is
 	 * told that first.
 	 */
-	if (!dom0 && (ans->user == NULL || ans->password_hash == NULL)) {
-		warnx("%s: base=byol requires user and password_hash", path);
+	if (!dom0 && ans->user == NULL) {
+		warnx("%s: base=byol requires user", path);
 		answer_free(ans);
 		return (-1);
 	}
@@ -1327,6 +1327,12 @@ answer_parse(const char *path, struct install_answer *ans)
 	}
 	if (!dom0)
 		answer_default(&ans->packages, "shell");
+	/* Hotplug is a dom0's policy; byol's is its own OS's. */
+	if (ans->allow_hotplug != NULL && !dom0) {
+		warnx("%s: allow_hotplug is a dom0's", path);
+		answer_free(ans);
+		return (-1);
+	}
 	answer_default(&ans->allow_hotplug, "no");
 	answer_default(&ans->erase, "no");
 	answer_default(&ans->unattended, "no");
@@ -1339,19 +1345,11 @@ answer_parse(const char *path, struct install_answer *ans)
 	if (dom0)
 		answer_default(&ans->points, "yes");
 	/*
-	 * Swap is the appliance's: partition 2 of its disk, or none; filled
-	 * or left as the disk had it.
+	 * Swap, a dom0's or a byol's: partition 2 of its disk, or none;
+	 * filled with random data or left as the disk had it.
 	 */
-	if ((ans->swap != NULL || ans->swap_fill != NULL) && !dom0) {
-		warnx("%s: swap and swap_fill are for a dom0 with worlds",
-		    path);
-		answer_free(ans);
-		return (-1);
-	}
-	if (dom0) {
-		answer_default(&ans->swap, "auto");
-		answer_default(&ans->swap_fill, "yes");
-	}
+	answer_default(&ans->swap, "auto");
+	answer_default(&ans->swap_fill, "yes");
 
 	/* hostname is advanced; default it when unset. */
 	answer_default(&ans->hostname, "scrotwmos");

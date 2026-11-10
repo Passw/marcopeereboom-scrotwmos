@@ -701,11 +701,28 @@ label_new(void)
 	return (l);
 }
 
+unsigned long
+appliance_swap_mib(const char *swap, unsigned long long ram)
+{
+	const unsigned long long	mib = 1ULL << 20, gib = 1ULL << 30;
+	unsigned long long		b;
+	char				*end;
+
+	if (strcmp(swap, "none") == 0)
+		return (0);
+	if (strcmp(swap, "auto") == 0) {
+		b = ram + ram / 10;
+		b = (b + gib - 1) / gib * gib;
+		if (b < gib)
+			b = gib;
+	} else
+		b = strtoull(swap, &end, 10) * (*end == 'G' ? gib : mib);
+	return ((unsigned long)(b / mib));
+}
+
 /*
  * The disk's layout, a->layout: the ESP (sized for the slots), swap as the
- * answer says (auto: RAM and a tenth, rounded up to a GiB, at least one,
- * room for a dump of all of RAM; a size, which the answer's rule holds to
- * INSTALL_SWAP_MIN_MIB), filled or not as the answer says,
+ * answer says (appliance_swap_mib), filled or not as the answer says,
  * swmdata the rest, which must hold APPLIANCE_SWMDATA_MIN_BYTES; and the
  * partitions' names.  0, or -1.
  */
@@ -713,21 +730,12 @@ static int
 layout_of(const struct install_answer *ans, const struct appliance_target *t,
     struct appliance *a)
 {
-	const unsigned long long	mib = 1ULL << 20, gib = 1ULL << 30;
+	const unsigned long long	mib = 1ULL << 20;
 	unsigned long long		swap, used;
-	char				*end;
 
 	a->layout.esp_mib = appliance_esp_mib(a);
-	if (strcmp(ans->swap, "none") == 0)
-		swap = 0;
-	else if (strcmp(ans->swap, "auto") == 0) {
-		swap = t->ram_bytes + t->ram_bytes / 10;
-		swap = (swap + gib - 1) / gib * gib;
-		if (swap < gib)
-			swap = gib;
-	} else
-		swap = strtoull(ans->swap, &end, 10) * (*end == 'G' ? gib : mib);
-	a->layout.swap_mib = (unsigned long)(swap / mib);
+	a->layout.swap_mib = appliance_swap_mib(ans->swap, t->ram_bytes);
+	swap = (unsigned long long)a->layout.swap_mib * mib;
 	a->layout.swap_fill = strcmp(ans->swap_fill, "yes") == 0;
 	/* A MiB before the ESP, and one for the backup GPT at the end. */
 	used = 2 * mib + a->layout.esp_mib * mib + swap;

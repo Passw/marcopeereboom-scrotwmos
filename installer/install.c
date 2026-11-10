@@ -173,27 +173,89 @@ pass_is_hash(const char *pass, const char *hash)
 }
 
 /*
- * The password at the terminal, until it is the plan's (its hash is the
- * confirmation, so it is asked once); NULL when ask_secret refuses a line
- * (the terminal ended, a line too long or holding a NUL: said).  No stdio
- * buffer keeps what is typed: only ask_secret's, wiped.  Caller wipes and
- * frees.
+ * byol's password at the terminal, as a dom0's world's is asked
+ * (appliance.c): "Password for <user>", then "Again, for <user>" until
+ * the two agree and the boot prompt can type it.  A plan that holds the
+ * hash is the confirmation: asked once, until it is the hash's.  NULL
+ * when ask_secret refuses a line (the terminal ended, a line too long or
+ * holding a NUL: said).  No stdio buffer keeps what is typed: only
+ * ask_secret's, wiped.  Caller wipes and frees.
  */
 static char *
-ask_passphrase(const char *hash)
+ask_passphrase(const char *user, const char *hash)
 {
-	char	*p;
+	char	 prompt[KEYS_WORLD_USER_MAX + 32], *p, *p2;
+	int	 same;
 
 	(void)setvbuf(stdin, NULL, _IONBF, 0);
 	for (;;) {
-		if ((p = ask_secret("Password")) == NULL)
+		(void)snprintf(prompt, sizeof(prompt), "Password for %s", user);
+		if ((p = ask_secret(prompt)) == NULL)
 			return (NULL);
-		if (pass_is_hash(p, hash))
-			return (p);
-		warnx("not the plan's password; again");
+		if (hash != NULL) {
+			if (pass_is_hash(p, hash))
+				return (p);
+			warnx("not the plan's password; again");
+		} else if (!provision_pass_ok(p))
+			warnx("the password must be %d-%d printable ASCII "
+			    "chars; again", INSTALL_PASSPHRASE_MIN,
+			    KEYS_WORLD_PASS_MAX);
+		else {
+			(void)snprintf(prompt, sizeof(prompt), "Again, for %s",
+			    user);
+			if ((p2 = ask_secret(prompt)) == NULL) {
+				explicit_bzero(p, strlen(p));
+				free(p);
+				return (NULL);
+			}
+			same = strcmp(p, p2) == 0;
+			explicit_bzero(p2, strlen(p2));
+			free(p2);
+			if (same)
+				return (p);
+			warnx("they differ; again");
+		}
 		explicit_bzero(p, strlen(p));
 		free(p);
 	}
+}
+
+/*
+ * The login's crypt(3) hash of byol's password, when the plan holds
+ * none: SHA512crypt at INSTALL_HASH_ROUNDS, a salt from the kernel's
+ * random.  NULL said.  Caller frees.
+ */
+static char *
+make_hash(const char *pass)
+{
+	static const char	 set[] =
+	    "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+	static const char	 pre[] = "$6$rounds=" INSTALL_HASH_ROUNDS_S "$";
+	struct crypt_data	*cd;
+	unsigned char		 rnd[16];
+	char			 salt[sizeof(pre) - 1 + sizeof(rnd) + 1];
+	const char		*h;
+	char			*out = NULL;
+	size_t			 i;
+
+	if (getentropy(rnd, sizeof(rnd)) != 0) {
+		warn("getentropy");
+		return (NULL);
+	}
+	(void)memcpy(salt, pre, sizeof(pre) - 1);
+	for (i = 0; i < sizeof(rnd); i++)
+		salt[sizeof(pre) - 1 + i] = set[rnd[i] % (sizeof(set) - 1)];
+	salt[sizeof(salt) - 1] = '\0';
+	if ((cd = calloc(1, sizeof(*cd))) == NULL)
+		err(1, "calloc");
+	h = crypt_r(pass, salt, cd);
+	if (h == NULL || h[0] != '$')
+		warnx("byol: crypt failed");
+	else if ((out = strdup(h)) == NULL)
+		err(1, "strdup");
+	explicit_bzero(cd, sizeof(*cd));
+	free(cd);
+	return (out);
 }
 
 /*
@@ -352,6 +414,8 @@ cmd_install(int argc, char **argv)
 	const char		*wpassfile = NULL, *logpath = NULL;
 	char			*disk = NULL, *passphrase = NULL;
 	char			*luks_uuid = NULL, *rel = NULL, *self = NULL;
+	char			*swap_uuid = NULL;
+	unsigned long		 swap_mib = 0;
 	char			*conf = NULL;
 	int			 dry = 0, force = 0, allow_real = 0, batch = 0, i = 1;
 	int			 which = 0;
@@ -520,26 +584,29 @@ cmd_install(int argc, char **argv)
 	}
 
 	/*
-	 * byol is always encrypted, by its one password: the login's (the
-	 * plan's hash), its boot's and the disk's.  The password comes out
-	 * of band (never the answer file) and must be the hash's; and a
-	 * pinned LUKS uuid.
+	 * byol is always encrypted, by its one password: the login's, its
+	 * boot's and the disk's.  The password comes out of band (never the
+	 * answer file): asked at the terminal as a dom0's, or handed in.  A
+	 * plan's password_hash, if any, must be of it; with none, install
+	 * makes the login's hash.  And a pinned LUKS uuid.
 	 */
 	byol = !worlds;
 	if (byol && dry) {
 		/*
 		 * A dry run touches no disk and must not require the real
-		 * secret; a placeholder lets the plan render its crypt steps.
+		 * secret; placeholders let the plan render its steps.
 		 */
-		if ((passphrase = strdup("<passphrase>")) == NULL)
+		if ((passphrase = strdup("<passphrase>")) == NULL ||
+		    (ans.password_hash == NULL &&
+		    (ans.password_hash = strdup("<hash>")) == NULL))
 			err(1, "strdup");
 	} else if (byol) {
 		passphrase = read_passphrase(passfile);
 		/* None handed in: asked at the terminal (the media's). */
 		if (passphrase == NULL && passfile == NULL && !batch &&
 		    isatty(STDIN_FILENO)) {
-			if ((passphrase = ask_passphrase(ans.password_hash)) ==
-			    NULL) {
+			if ((passphrase = ask_passphrase(ans.user,
+			    ans.password_hash)) == NULL) {
 				warnx("byol: no password given");
 				goto out;
 			}
@@ -549,7 +616,8 @@ cmd_install(int argc, char **argv)
 			    "(set SWM_LUKS_PASSPHRASE or --passphrase-file)");
 			goto out;
 		}
-		if (!pass_is_hash(passphrase, ans.password_hash)) {
+		if (ans.password_hash != NULL &&
+		    !pass_is_hash(passphrase, ans.password_hash)) {
 			warnx("byol: the password is not the one "
 			    "password_hash is of");
 			goto out;
@@ -563,13 +631,23 @@ cmd_install(int argc, char **argv)
 		}
 		if (strlen(passphrase) < INSTALL_PASSPHRASE_ADVISE)
 			warnx("Insecure password: use at least %d "
-			    "characters", INSTALL_PASSPHRASE_ADVISE);
+			    "characters, or a passphrase",
+			    INSTALL_PASSPHRASE_ADVISE);
 		/* Keep it off swap for its brief life (best effort). */
 		if (mlock(passphrase, strlen(passphrase) + 1) != 0)
 			warn("mlock passphrase");
+		if (ans.password_hash == NULL &&
+		    (ans.password_hash = make_hash(passphrase)) == NULL)
+			goto out;
 	}
 	if (byol && (luks_uuid = gen_luks_uuid()) == NULL) {
 		warnx("could not generate a LUKS uuid");
+		goto out;
+	}
+	/* byol's swap, as a dom0's (appliance_swap_mib), its partition's uuid. */
+	if (byol && (swap_mib = appliance_swap_mib(ans.swap,
+	    appliance_ram())) != 0 && (swap_uuid = gen_luks_uuid()) == NULL) {
+		warnx("could not generate the swap's uuid");
 		goto out;
 	}
 
@@ -638,7 +716,7 @@ cmd_install(int argc, char **argv)
 		/* byol: its root filled from the release's byol tree. */
 		if ((conf = appliance_byol_conf(&ans)) == NULL ||
 		    plan_compute(&ans, disk, target, self, rel, conf,
-		    passphrase, luks_uuid, &plan) != 0)
+		    passphrase, luks_uuid, swap_mib, swap_uuid, &plan) != 0)
 			goto out;
 	}
 	have_plan = 1;
@@ -723,6 +801,7 @@ out:
 	free(conf);
 	wipe_free(&passphrase);		/* only set if we goto'd before the wipe */
 	free(luks_uuid);
+	free(swap_uuid);
 	if (diskfd >= 0)
 		(void)close(diskfd);	/* the disk, held to here */
 	if (logfd >= 0) {

@@ -135,6 +135,7 @@ build_image() {
 		printf 'timezone = UTC\n'
 		[ -z "${MIRROR:-}" ] || printf 'repo = %s\n' "$MIRROR"
 		printf 'serial_console = ttyS0,115200\n'
+		printf 'swap = 1G\n'
 	} > "$_ans"
 
 	if sudo -n env "SWM_LUKS_PASSPHRASE=$CRYPT_PASS" SWM_TARGET="$_target" \

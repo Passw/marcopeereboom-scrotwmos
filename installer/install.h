@@ -316,6 +316,7 @@ enum step_kind {
 struct step {
 	enum step_kind	  kind;
 	char		 *desc;		/* one-line label for the dry run */
+	char		 *heading;	/* what the screen says, or NULL  */
 	char		**argv;		/* STEP_CMD: NULL-terminated	  */
 	char		 *input;	/* STEP_CMD: stdin data, or NULL	  */
 	char		 *outpath;	/* STEP_CMD: capture stdout here	  */
@@ -351,14 +352,15 @@ struct plan {
  * sessions' roots its worlds' repo and kernels), its compositor's config
  * conf (appliance_byol_conf).  plan is zeroed first.  byol is always
  * encrypted: passphrase is its one password (the login's, the boot's,
- * the disk's) and luks_uuid the container's pinned uuid.
+ * the disk's) and luks_uuid the container's pinned uuid; swap_mib of swap
+ * (0: none) on a partition of the pinned uuid swap_uuid.
  * Returns 0, or -1 (said) when either is NULL; allocation failure calls
  * err(3) and exits.
  */
 int	plan_compute(const struct install_answer *ans, const char *disk,
 	    const char *target, const char *tool, const char *rel,
 	    const char *conf, const char *passphrase, const char *luks_uuid,
-	    struct plan *plan);
+	    unsigned long swap_mib, const char *swap_uuid, struct plan *plan);
 /*
  * Where byol keeps session s (INSTALL_BYOL_DATA): into root, a container's
  * directory or a VM's disk, and home, a container's ("" for a VM), each

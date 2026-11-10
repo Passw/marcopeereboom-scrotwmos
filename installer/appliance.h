@@ -214,6 +214,13 @@ int	appliance_worlds(const struct install_answer *ans, const char *fill,
 
 /* The machine's RAM in bytes (MemTotal), or 0 if it cannot be read. */
 unsigned long long	appliance_ram(void);
+/*
+ * The swap an answer's swap names, in MiB: none 0; auto the RAM ram (bytes)
+ * and a tenth, rounded up to a GiB, at least one, room for a dump of all of
+ * RAM; or the size, which the answer's rule holds to INSTALL_SWAP_MIN_MIB.
+ * A dom0's and a byol's alike.
+ */
+unsigned long	appliance_swap_mib(const char *swap, unsigned long long ram);
 
 /*
  * Each slot's password: from file (lines "username password", bound by

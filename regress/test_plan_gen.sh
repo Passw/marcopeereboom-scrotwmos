@@ -62,7 +62,7 @@
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 . "$ROOT/regress/tally.sh"
-PLAN=64
+PLAN=60
 
 [ -x "$SWMTOOL" ] || skip "swmtool not built (make -C installer)"
 
@@ -151,8 +151,9 @@ printf '%s\n' \
     "" > "$W/dom0.in"
 _ls0=$(ls -d "$W"/swmrepo.* 2>/dev/null)
 wizard "$W/dom0.in" "$W/dom0.out" "$W/dom0.plan"
-[ "$_rc" = 0 ] && grep -qx "The plan is valid." "$W/dom0.out" &&
-    pass "dom0: the wizard writes a plan that validates" ||
+[ "$_rc" = 0 ] && [ -s "$W/dom0.plan" ] &&
+    ! grep -q "The plan is valid\|Not done yet" "$W/dom0.out" &&
+    pass "dom0: the wizard writes a plan that validates, says nothing more" ||
     { show "$W/dom0.out"; fail "dom0: the wizard failed (rc $_rc)"; }
 ! grep -q "Held GPU" "$W/dom0.out" && ! grep -q "_gpu\[" "$W/dom0.plan" &&
     pass "dom0: no GPU past the display GPU: no question, no line" ||
@@ -365,13 +366,13 @@ ls -a "$W" | grep -q '^\.swmplan' &&
     pass "no temp plan is left beside the plan"
 
 # --- byol ----------------------------------------------------------------
-# A password with a '-' and a '!': no crypt hash ([./0-9A-Za-z$]) holds it
-# by chance, so finding it in the plan means the cleartext is there.
-_clear='clear-text-9!'
+# No password asked: install asks it, as a dom0's.  The advanced
+# questions: the serial console (a VT refused), the swap and its fill, no
+# hotplug (a dom0's policy), the repo.
 printf '%s\n' \
-    byol "" "" u "$_clear" "$_clear" "" "" \
+    byol "" "" u "" "" \
     "shell,go-development" \
-    yes tty2 ttyS0,115200 yes "" "" > "$W/byol.in"
+    yes tty2 ttyS0,115200 4G no "" "" > "$W/byol.in"
 off_media
 wizard "$W/byol.in" "$W/byol.out" "$W/byol.plan"
 [ "$_rc" = 0 ] && grep -q "Wrote and validated" "$W/byol.out" &&
@@ -379,22 +380,24 @@ wizard "$W/byol.in" "$W/byol.out" "$W/byol.plan"
     { show "$W/byol.out"; fail "byol: the wizard failed (rc $_rc)"; }
 _head="swmtool plan -- answer the install questions; writes $W/byol.plan"
 [ "$(sed -n 1p "$W/byol.out")" = "$_head" ] &&
-    grep -qx \
-    "Install it:  swmtool install --passphrase-file <file> $W/byol.plan" \
-    "$W/byol.out" &&
+    grep -qx "Install it:  swmtool install $W/byol.plan" "$W/byol.out" &&
     ! grep -q "The install questions\|The plan is valid" "$W/byol.out" &&
     pass "off the media: the tool's heading, and how to install the plan" ||
     { show "$W/byol.out"; fail "off the media the tool's words are wrong"; }
 grep -qx "packages       = shell,go-development" "$W/byol.plan" &&
     grep -qx "user           = u" "$W/byol.plan" &&
-    grep -q "^password_hash  = \\\$6\\\$" "$W/byol.plan" &&
-    pass "byol: a login with a hash, and its package sets" ||
+    ! grep -q "Password" "$W/byol.out" &&
+    pass "byol: a login and its package sets, no password asked" ||
     { show "$W/byol.plan"; fail "byol: the login or packages are wrong"; }
-! grep -q "^world" "$W/byol.plan" && ! grep -qF "$_clear" "$W/byol.plan" &&
-    pass "byol: no world, and no cleartext password" ||
-    fail "byol: worlds or the cleartext password in the plan"
+! grep -q "^world\|^password" "$W/byol.plan" &&
+    ! grep -q "The plan is valid\|Not done yet\|offline-crackable" \
+    "$W/byol.out" &&
+    pass "byol: no world, no password in the plan, no narration" ||
+    { show "$W/byol.out"; fail "byol: worlds, a password or narration"; }
 grep -qx "serial_console = ttyS0,115200" "$W/byol.plan" &&
-    grep -qx "allow_hotplug  = yes" "$W/byol.plan" &&
+    grep -qx "swap           = 4G" "$W/byol.plan" &&
+    grep -qx "swap_fill      = no" "$W/byol.plan" &&
+    ! grep -q "allow_hotplug\|Allow hotplug" "$W/byol.plan" "$W/byol.out" &&
     grep -qx "repo           = https://repo-fastly.voidlinux.org/current" \
     "$W/byol.plan" &&
     pass "byol: the advanced answers are written" ||
@@ -413,8 +416,8 @@ on_media
 wizard "$W/mbyol.in" "$W/mbyol.out" "$W/mbyol.plan"
 off_media
 MEDIA_BASE=
-[ "$_rc" = 0 ] && grep -qx "The plan is valid." "$W/mbyol.out" &&
-    ! grep -q "swmtool\|Install it" "$W/mbyol.out" &&
+[ "$_rc" = 0 ] && [ -s "$W/mbyol.plan" ] &&
+    ! grep -q "swmtool\|Install it\|The plan is valid" "$W/mbyol.out" &&
     grep -qx "base           = byol" "$W/mbyol.plan" &&
     grep -qx "keyboard       = us" "$W/mbyol.plan" &&
     grep -qx "user           = u" "$W/mbyol.plan" &&
@@ -427,7 +430,7 @@ MEDIA_BASE=
 # VM whose workspace another has asked again, with no network and an
 # app; each written as session keys, and the plan installs (dry run).
 printf '%s\n' \
-    byol "" "" u "$_clear" "$_clear" "" "" "" no \
+    byol "" "" u "" "" "" no \
     host dev-a 3-4 "" "" "" "" yes \
     dev-b 4 5 vm none "" htop "" no "" > "$W/bs.in"
 wizard "$W/bs.in" "$W/bs.out" "$W/bs.plan"
@@ -460,8 +463,8 @@ wizard "$W/bs.in" "$W/bs.out" "$W/bs.plan"
 # with none: each said and asked again; then the mirror's /current.
 mkdir -p "$W/repo-empty" "$W/repo-dir"
 : > "$W/repo-dir/$_arch"
-printf '%s\n' byol "" "" u pw-9-long pw-9-long "" "" "" \
-    "shell,go-development" yes ttyS0,115200 yes http://mirror.test \
+printf '%s\n' byol "" "" u "" "" \
+    "shell,go-development" yes ttyS0,115200 "" "" http://mirror.test \
     "$W/repo-empty" http://mirror.test/current "" > "$W/mirror.in"
 wizard "$W/mirror.in" "$W/mirror.out" "$W/mirror.plan"
 [ "$_rc" = 0 ] &&
@@ -472,59 +475,15 @@ wizard "$W/mirror.in" "$W/mirror.out" "$W/mirror.plan"
     ! grep -q "plain http" "$W/mirror.out" &&
     pass "a repo without the packages is said, and the repo asked again" ||
     { show "$W/mirror.out"; fail "a repo without the packages was taken"; }
-printf '%s\n' byol "" "" u pw-9-long pw-9-long "" "" "" \
-    "shell,go-development" yes ttyS0,115200 yes "$W/repo-dir" "" \
+printf '%s\n' byol "" "" u "" "" \
+    "shell,go-development" yes ttyS0,115200 "" "" "$W/repo-dir" "" \
     > "$W/rdir.in"
 wizard "$W/rdir.in" "$W/rdir.out" "$W/rdir.plan"
 [ "$_rc" = 0 ] && grep -qx "repo           = $W/repo-dir" "$W/rdir.plan" &&
     pass "a directory with the repodata is taken as the repo" ||
     { show "$W/rdir.out"; fail "a directory with the repodata was refused"; }
 
-# --- byol's password at the boot prompt's cap is taken; one past, refused -
-# byol's one password is the boot's too: KEYS_WORLD_PASS_MAX, 128.  Its
-# hash is SHA512crypt at the install's cost (INSTALL_HASH_ROUNDS).
-_pw128=$(printf '%128s' '' | tr ' ' a)
-_pw129="${_pw128}a"
-_pw256=$(printf '%256s' '' | tr ' ' a)
-_pw257="${_pw256}a"
-printf '%s\n' byol "" "" u "$_pw128" "$_pw128" "" "" \
-    "shell,go-development" yes ttyS0,115200 yes "" "" > "$W/cap128.in"
-wizard "$W/cap128.in" "$W/cap128.out" "$W/cap128.plan"
-[ "$_rc" = 0 ] &&
-    grep -q "^password_hash  = \\\$6\\\$rounds=1000000\\\$" "$W/cap128.plan" &&
-    pass "a password of 128 characters, the boot's cap, is taken, at cost" ||
-    { show "$W/cap128.out"; fail "a 128-character password was refused"; }
-printf '%s\n' byol "" "" u "$_pw129" > "$W/cap129.in"
-wizard "$W/cap129.in" "$W/cap129.out" "$W/cap129.plan"
-[ "$_rc" != 0 ] &&
-    grep -q "1 to 128 characters of printable ASCII" "$W/cap129.out" &&
-    [ ! -e "$W/cap129.plan" ] &&
-    pass "a password past the boot's cap is refused, asked again" ||
-    { show "$W/cap129.out"; fail "a 129-character password was taken"; }
-printf '%s\n' byol "" "" u "$_pw257" "$_pw257" "" "" \
-    "shell,go-development" yes ttyS0,115200 yes "" > "$W/cap257.in"
-wizard "$W/cap257.in" "$W/cap257.out" "$W/cap257.plan"
 on_media
-[ "$_rc" != 0 ] &&
-    grep -q "longer than 256 characters: refused" "$W/cap257.out" &&
-    [ ! -e "$W/cap257.plan" ] &&
-    pass "a password past the cap is refused, and no plan is written" ||
-    { show "$W/cap257.out"; fail "a 257-character password was taken"; }
-# A NUL typed: refused, not kept -- the wipe (strlen) stops at a NUL.
-{
-	printf '%s\n' byol "" "" u
-	printf 'pw\000tail-9!\n'
-	printf 'pw\000tail-9!\n'
-	printf '%s\n' "" "" "" "shell,go-development" yes ttyS0,115200 yes "" \
-	    ""
-} > "$W/nul.in"
-off_media
-wizard "$W/nul.in" "$W/nul.out" "$W/nul.plan"
-on_media
-[ "$_rc" != 0 ] && grep -q "a NUL character: refused" "$W/nul.out" &&
-    [ ! -e "$W/nul.plan" ] &&
-    pass "a password holding a NUL is refused, and no plan is written" ||
-    { show "$W/nul.out"; fail "a password holding a NUL was taken"; }
 
 # --- dom0's advanced repo: the worlds' packages, so the glibc mirror ------
 # swap (a size here) and swap_fill (no here) asked after allow_hotplug,
@@ -569,10 +528,12 @@ wizard "$W/dom0n.in" "$W/dom0n.out" "$W/dom0n.plan"
     ! grep -q swap_fill "$W/dom0n.plan" &&
     pass "dom0: swap none asks no fill" ||
     { show "$W/dom0n.out"; fail "dom0: swap none still asked the fill"; }
-! grep -q "Fill the swap" "$W/dom0.out" "$W/byol.out" &&
-    ! grep -q swap_fill "$W/dom0.plan" "$W/byol.plan" &&
-    pass "swap_fill is not asked without advanced, nor of a byol" ||
-    fail "swap_fill was asked of a byol, or without advanced"
+! grep -q "Fill the swap" "$W/dom0.out" "$W/bs.out" &&
+    ! grep -q swap_fill "$W/dom0.plan" "$W/bs.plan" &&
+    grep -q "Fill the swap with random data (no/yes) \[yes\]: " \
+    "$W/byol.out" &&
+    pass "swap_fill is not asked without advanced; a byol's is, as a dom0's" ||
+    fail "swap_fill asked without advanced, or not of a byol"
 
 # --- other packages: a repo on a path; no network --------------------------
 # A path's own index is asked (nothing fetched); a name not there, again.

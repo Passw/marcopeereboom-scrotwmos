@@ -171,8 +171,11 @@ test_worlds(void)
 	tally_check(!parses(D) &&
 	    !parses(D "user = u\npassword_hash = " HASH "\n"),
 	    "worlds: a dom0 with no world is refused, a login or not");
-	tally_check(parses(B) && !parses(B "swap = 1G\n"),
-	    "swap: refused for a byol (which parses without)");
+	tally_check(parses(B) && parses(B "swap = 1G\n") &&
+	    parses("base = byol\n" D "user = u\n") &&
+	    !parses(B "allow_hotplug = no\n"),
+	    "byol: swap taken, a plan with no hash taken (install asks), "
+	    "allow_hotplug refused (a dom0's)");
 	tally_check(parse(D W4, &ans) == 0 && streq(ans.swap_fill, "yes"),
 	    "worlds: swap_fill defaults to yes");
 	answer_free(&ans);
@@ -187,8 +190,10 @@ test_worlds(void)
 	    !parses(D W4 "swap_fill = YES\n") &&
 	    !parses(D W4 "swap_fill = no\nswap_fill = no\n"),
 	    "swap_fill: empty, 1, YES and a second one are refused");
-	tally_check(!parses(B "swap_fill = yes\n"),
-	    "swap_fill: refused for a byol");
+	tally_check(parse(B "swap_fill = no\n", &ans) == 0 &&
+	    streq(ans.swap_fill, "no") && streq(ans.swap, "auto"),
+	    "byol: swap_fill taken, swap auto by default, as a dom0's");
+	answer_free(&ans);
 	tally_check(parse(D W4 "points = no\n", &ans) == 0 &&
 	    streq(ans.points, "no"), "points = no is taken");
 	answer_free(&ans);

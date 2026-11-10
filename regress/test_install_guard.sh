@@ -37,7 +37,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 
 . "$ROOT/regress/tally.sh"
-PLAN=36
+PLAN=37
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 command -v openssl > /dev/null 2>&1 || skip "no openssl"
@@ -307,6 +307,17 @@ rc=$?
     echo "$out" | grep -q "the password is not the one password_hash is of" \
 	&& pass "a password not the hash's is refused (exit 3)" \
 	|| fail "a password not the hash's was taken" "$out"
+
+# 5b: a plan with no hash: install takes the password and makes the
+#     login's hash itself, as a dom0's are asked; the disk's checks then
+#     refuse this one.
+grep -v '^password_hash' "$WORK/answer" > "$WORK/nohash"
+out=$("$SWMTOOL" install -S "$WORK/sys" "$WORK/nohash" 2>&1)
+rc=$?
+[ $rc -eq 3 ] && echo "$out" | grep -q "not a loop device" &&
+    ! echo "$out" | grep -q "password" \
+	&& pass "a plan with no hash: the password taken, the disk refused" \
+	|| fail "a plan with no hash was refused for its password" "$out"
 
 # 6: a short passphrase is taken, said (no floor past one character,
 # 305f18f): the install goes on to the disk's checks, which refuse this one.

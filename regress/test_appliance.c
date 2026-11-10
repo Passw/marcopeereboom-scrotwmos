@@ -1275,7 +1275,7 @@ byol_sessions_lay(const char *conf, const struct install_answer *ans)
 	(void)snprintf(sh, sizeof(sh), "%s/etc/scrotwmos", target);
 	if (mkdirs(sh, 0755) != 0 || plan_compute(ans, "/dev/sdz", target,
 	    tool, rel, conf, "s3kr1t",
-	    "abcd1234-0000-4000-8000-0123456789ab", &pl) != 0)
+	    "abcd1234-0000-4000-8000-0123456789ab", 0, NULL, &pl) != 0)
 		return (-1);
 	for (k = 0; k < pl.n && strcmp(pl.step[k].desc, "write the "
 	    "compositor's config, its sessions'") != 0; k++)
