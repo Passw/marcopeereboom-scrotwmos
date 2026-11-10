@@ -3033,6 +3033,33 @@ device_gpu_hold(const char *sysroot, const char *iomem, const char *cmdline)
 }
 
 /*
+ * byol's GPUs (doc/design-byol-sessions.md, "What it costs": a VM session
+ * draws on the GPU by native context).  byol's swm-wl is no PID 1 and
+ * its kernel, Void's, has no pci-stub: nothing is held or released, every
+ * GPU keeps its driver.  The box is read as the hold reads it -- the
+ * display GPU, the gate's fixed facts, each GPU's table rows -- so the
+ * gate and the VMs' shared paths see the GPUs; without it every VM fell
+ * to software rendering.  No whole GPU goes to a VM: none is held.
+ */
+static void
+device_gpu_read(const char *sysroot, const char *iomem, const char *cmdline)
+{
+	struct dev_box	*box = &devs;
+	long long	 t0;
+
+	dev_box_free(box);
+	if (dev_box_read(sysroot, iomem, box) != 0) {
+		warn("gpu: the PCI devices");
+		return;
+	}
+	t0 = monitor_now_ms();
+	dev_box_facts(sysroot, cmdline, box);
+	warnx("gpu: the fixed facts in %lld ms", monitor_now_ms() - t0);
+	dev_box_rows(box);
+	(void)gpu_report(sysroot, box, 1);
+}
+
+/*
  * One pass under sysroot (/sys) at now, into *out: 0 for not yet its
  * time, 1 for a pass done (privsep.h, its unit test's).  A hwmon's fans
  * are its own files, or its device's where an old driver registered it
@@ -8273,6 +8300,8 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 			    ALERT_OBJ_NONE, NULL, (uint64_t)monitor_now_ms());
 		}
 	}
+	if (privsep_byol)
+		device_gpu_read("/sys", "/proc/iomem", "/proc/cmdline");
 	monitor_gpu_gate();
 	monitor_gpu_dir_open();
 	mon_gfxvm_init(&monitor_gfxvm);
