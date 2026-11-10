@@ -183,6 +183,14 @@ run_cmd(const struct step *s, char *const envp[])
 				warn("%s: stderr to the log", s->argv[0]);
 				_exit(126);
 			}
+		} else if (s->ignore_fail) {
+			/* No log: a step allowed to fail says nothing. */
+			int	nul = open("/dev/null", O_WRONLY);
+
+			if (nul >= 0) {
+				(void)dup2(nul, STDERR_FILENO);
+				(void)close(nul);
+			}
 		}
 		/* The tool inherits stdio only, never an installer fd. */
 		closefrom(STDERR_FILENO + 1);
