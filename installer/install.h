@@ -616,6 +616,11 @@ int	cmd_install(int argc, char **argv);
 int	cmd_plan(int argc, char **argv);
 /* byol's boot stub's keys (preboot.c). */
 int	cmd_preboot(int argc, char **argv);
+/*
+ * swmtool preboot tpm (tpm.c): what "on", "off" or "seal", byol's ESP at
+ * esp.  0, -1 said, or -2 for another what.
+ */
+int	preboot_tpm(const char *what, const char *esp);
 
 /* A copy of s, or the installer ends. */
 static inline char *

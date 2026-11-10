@@ -156,6 +156,9 @@ plan_byol_paths(const struct install_session *s, char *root, char *home,
  * files would land in the root's empty /boot/efi.  A kernel is made
  * beside its old copy and moved in; the stub and the command line are
  * refreshed each run; past PLAN_PREBOOT_KEEP kernels, the oldest go.
+ * With the TPM on, each kernel listed is sealed again last (swmtool
+ * preboot tpm seal): a kernel, an initrd or a command line changed is
+ * a boot the TPM must learn.
  */
 #define PLAN_PREBOOT_KEEP	"3"
 /* The swap's mapper, opened by runit at each boot under a new key. */
@@ -200,7 +203,13 @@ static const char	plan_preboot_hook[] =
 	"\tfi\n"
 	"\techo \"$v\"\n"
 	"done > \"$d/kernels.new\" &&\n"
-	"    mv -f \"$d/kernels.new\" \"$d/kernels\"\n";
+	"    mv -f \"$d/kernels.new\" \"$d/kernels\" || exit 1\n"
+	"# The TPM on: each kernel sealed to what its boot will measure.\n"
+	"# A failure costs the next boot the password, not the kernel.\n"
+	"[ -e /etc/swm/tpm.kek ] || exit 0\n"
+	"/usr/local/bin/swmtool preboot tpm seal ||\n"
+	"    echo \"$0: the TPM not sealed: the next boot asks the password\" >&2\n"
+	"exit 0\n";
 
 /*
  * byol's sessions laid under target, as a dom0's world session is

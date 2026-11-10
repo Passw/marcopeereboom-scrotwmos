@@ -59,6 +59,7 @@
  */
 
 #include "installer/appliance.h"
+#include "lib/libkeys/keys.h"		/* KEYS_BYOL_TPM_ARG */
 #include "lib/libsession/beneath.h"
 #include "lib/libsession/session.h"	/* SESSION_IMAGE_ROOT */
 #include "lib/libsession/session_uid.h"	/* SESSION_UID_FLOOR */
@@ -984,6 +985,37 @@ byol_lock(int rootfd)
 	return (rc);
 }
 
+/*
+ * byol's TPM seal at each boot (doc/design-byol-tpm.md): a boot the
+ * password opened, with the TPM on, seals each kernel again to what
+ * this boot measured, so the next boots by the TPM after a stub, a
+ * firmware or a TPM that changed.  A boot the TPM opened needs none.
+ * Once a boot, beside the desktop's start, not before it; then down.
+ */
+static const char	byol_tpm_seal[] = "#!/bin/sh\n"
+    "exec 2>&1\n"
+    "if [ -e /etc/swm/tpm.kek ] && ! grep -qw " KEYS_BYOL_TPM_ARG
+    " /proc/cmdline; then\n"
+    "\t/usr/local/bin/swmtool preboot tpm seal\n"
+    "fi\n"
+    "exec sv down swm-tpm-seal\n";
+
+static int
+byol_tpm(int rootfd)
+{
+	int	d, rc;
+
+	if (dirs_in(rootfd, "etc/sv/swm-tpm-seal") != 0 ||
+	    (d = dir_in(rootfd, "etc/sv/swm-tpm-seal")) < 0) {
+		warn("etc/sv/swm-tpm-seal in the image");
+		return (-1);
+	}
+	rc = fill_file_at(d, "run", byol_tpm_seal, strlen(byol_tpm_seal),
+	    0755);
+	(void)close(d);
+	return (rc);
+}
+
 /* byol's sudoers.d/wheel: the login user is in wheel. */
 static const char	byol_sudoers[] = "%wheel ALL=(ALL:ALL) ALL\n";
 
@@ -1108,13 +1140,14 @@ fill_byol_files(int rootfd, const char *mnt, const char *user,
 	rc = fill_file_at(d, "wheel", byol_sudoers, strlen(byol_sudoers),
 	    0440);
 	(void)close(d);
-	if (rc != 0 || (rc = byol_lock(rootfd)) != 0)
+	if (rc != 0 || (rc = byol_lock(rootfd)) != 0 ||
+	    (rc = byol_tpm(rootfd)) != 0)
 		goto out;
 	/*
 	 * The services: the compositor, dhcpcd (byol is on the host's DHCP;
 	 * base-system carries it and its service), openntpd and acpid (their
 	 * packages, in byol_base; acpid's handler powers off on the power
-	 * button).  VT 2 is the
+	 * button), the TPM's seal (byol_tpm_seal).  VT 2 is the
 	 * compositor's: its getty goes, the others stay, for the users.  Its
 	 * down file keeps it gone: runit-void's post-install links
 	 * agetty-tty1..4 again at every reconfigure, but for one that has it.
@@ -1128,6 +1161,8 @@ fill_byol_files(int rootfd, const char *mnt, const char *user,
 	    "/etc/sv/openntpd") != 0 ||
 	    link_in(rootfd, "etc/runit/runsvdir/default", "acpid",
 	    "/etc/sv/acpid") != 0 ||
+	    link_in(rootfd, "etc/runit/runsvdir/default", "swm-tpm-seal",
+	    "/etc/sv/swm-tpm-seal") != 0 ||
 	    (serial != NULL && byol_getty(rootfd, serial) != 0))
 		goto out;
 	if (dirs_in(rootfd, "etc/sv/agetty-tty2") != 0 ||

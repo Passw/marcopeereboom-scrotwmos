@@ -64,7 +64,8 @@ preboot_usage(void)
 	    "<luks-device>\n"
 	    "       (the disk's passphrase on stdin)\n"
 	    "       swmtool preboot passwd [--esp <dir>] [--luks <dev>] "
-	    "<user>\n");
+	    "<user>\n"
+	    "       swmtool preboot tpm on|off|seal [--esp <dir>]\n");
 }
 
 /* The passphrase: stdin's first line, without its newline. */
@@ -417,6 +418,13 @@ cmd_preboot(int argc, char **argv)
 	(void)setvbuf(stdin, NULL, _IONBF, 0);
 	if (argc == 5 && strcmp(argv[1], "make") == 0)
 		return (preboot_make(argv[2], argv[3], argv[4]) == 0 ? 0 : 1);
+	if ((argc == 3 || (argc == 5 && strcmp(argv[3], "--esp") == 0)) &&
+	    strcmp(argv[1], "tpm") == 0) {
+		if (argc == 5)
+			esp = argv[4];
+		if ((i = preboot_tpm(argv[2], esp)) != -2)
+			return (i == 0 ? 0 : 1);
+	}
 	if (argc >= 3 && strcmp(argv[1], "passwd") == 0) {
 		for (i = 2; i + 1 < argc; i += 2) {
 			if (strcmp(argv[i], "--esp") == 0)
