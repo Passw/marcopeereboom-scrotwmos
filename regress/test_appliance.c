@@ -10164,6 +10164,17 @@ main(int argc, char **argv)
 		    "%wheel ALL=(ALL:ALL) ALL\n", 25) == 0 &&
 		    stat(p, &sb) == 0 && (sb.st_mode & 07777) == 0440;
 		free(got);
+		/* The lock: swaylock's config, zzz's hook. */
+		at("fb/etc/swaylock/config", p, sizeof(p));
+		got = ok ? slurp(p, &glen) : NULL;
+		ok = got != NULL && strstr((char *)got, "daemonize\n") != NULL;
+		free(got);
+		at("fb/etc/zzz.d/suspend/10-scrotwmos-lock", p, sizeof(p));
+		got = ok ? slurp(p, &glen) : NULL;
+		ok = got != NULL && strstr((char *)got,
+		    "pkill -USR1 -x swayidle") != NULL &&
+		    stat(p, &sb) == 0 && (sb.st_mode & 0777) == 0755;
+		free(got);
 		ok = ok &&
 		    is("fb/etc/runit/runsvdir/default/swm-wl", S_IFLNK) &&
 		    is("fb/etc/runit/runsvdir/default/agetty-tty1", S_IFLNK) &&
@@ -10248,7 +10259,8 @@ main(int argc, char **argv)
 	TEST("byol's config: each session's lines at byol's paths, the share");
 	{
 		static const char *const	want[] = {
-		    "session_default\t\t= host\nbyol\t\t\t= 1\n",
+		    "session_default\t\t= host\nbyol\t\t\t= 1\n"
+		    "autorun\t\t\t= ws[-1]:swayidle -w timeout 300 swaylock\n",
 		    "session_isolation[dev-a]\t= container\n",
 		    "session_rootfs[dev-a]\t= /srv/dev-a\n",
 		    "session_uid[dev-a]\t= 500001\n",

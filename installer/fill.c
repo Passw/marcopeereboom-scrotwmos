@@ -91,12 +91,13 @@ static const char *const	rescue_base[] = { "base-container",
  * of the ESP, fstab's /boot/efi), and the glibc compositor's runtime --
  * wlroots0.20 brings its libraries, fontconfig and xkeyboard-config its
  * font and keymap lookups; openntpd its clock (no dom0 or net VM keeps
- * it); acpid the power button, sudo root for wheel.
+ * it); acpid the power button, sudo root for wheel; swaylock and
+ * swayidle the screen's lock (byol_lock), xdg-utils a link's browser.
  */
 static const char *const	byol_base[] = {
 	"base-system", "linux7.3", "linux-base", "device-mapper", "dosfstools",
 	"wlroots0.20", "fontconfig", "xkeyboard-config", "openntpd", "acpid",
-	"sudo", NULL
+	"sudo", "swaylock", "swayidle", "xdg-utils", NULL
 };
 
 static int	copy_tree(const char *, const char *, uid_t);
@@ -761,6 +762,47 @@ static const char	byol_run[] =
     "exec stdbuf -oL -eL /usr/local/bin/swm-wl -f "
     "/etc/scrotwmos/swm-wl.conf > /var/log/swm-wl.log 2>&1\n";
 
+/*
+ * byol's lock: swaylock black and in the background (the config's
+ * autorun runs it bare: autorun has no quoting), after five idle minutes
+ * (swayidle), and zzz's suspend hook locks first, through swayidle
+ * (SIGUSR1: idle now), so a lid opened never shows an unlocked screen.
+ * No logind, so no before-sleep.  The login's password unlocks it:
+ * byol's one password.
+ */
+static const char	byol_swaylock[] = "# scrotwmos\ncolor=000000\n"
+    "daemonize\n";
+static const char	byol_zzz_lock[] = "#!/bin/sh\n"
+    "# scrotwmos: lock the screen before the box sleeps.\n"
+    "pkill -USR1 -x swayidle && sleep 1\n"
+    "exit 0\n";
+
+static int
+byol_lock(int rootfd)
+{
+	int	d, rc;
+
+	if (dirs_in(rootfd, "etc/swaylock") != 0 ||
+	    (d = dir_in(rootfd, "etc/swaylock")) < 0) {
+		warn("etc/swaylock in the image");
+		return (-1);
+	}
+	rc = fill_file_at(d, "config", byol_swaylock, strlen(byol_swaylock),
+	    0644);
+	(void)close(d);
+	if (rc != 0)
+		return (-1);
+	if (dirs_in(rootfd, "etc/zzz.d/suspend") != 0 ||
+	    (d = dir_in(rootfd, "etc/zzz.d/suspend")) < 0) {
+		warn("etc/zzz.d/suspend in the image");
+		return (-1);
+	}
+	rc = fill_file_at(d, "10-scrotwmos-lock", byol_zzz_lock,
+	    strlen(byol_zzz_lock), 0755);
+	(void)close(d);
+	return (rc);
+}
+
 /* byol's sudoers.d/wheel: the login user is in wheel. */
 static const char	byol_sudoers[] = "%wheel ALL=(ALL:ALL) ALL\n";
 
@@ -885,7 +927,7 @@ fill_byol_files(int rootfd, const char *mnt, const char *user,
 	rc = fill_file_at(d, "wheel", byol_sudoers, strlen(byol_sudoers),
 	    0440);
 	(void)close(d);
-	if (rc != 0)
+	if (rc != 0 || (rc = byol_lock(rootfd)) != 0)
 		goto out;
 	/*
 	 * The services: the compositor, dhcpcd (byol is on the host's DHCP;

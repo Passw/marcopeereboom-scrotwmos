@@ -579,6 +579,7 @@ appliance_byol_conf(const struct install_answer *ans)
 	    "modkey\t\t\t= Mod4\n"
 	    "session_default\t\t= host\n"
 	    "byol\t\t\t= 1\n"
+	    "autorun\t\t\t= ws[-1]:swayidle -w timeout 300 swaylock\n"
 	    "bar_enabled\t\t= 1\n"
 	    "bar_font\t\t= Terminus:style=Bold:pixelsize=20\n"
 	    "program[term]\t\t= foot\n"
