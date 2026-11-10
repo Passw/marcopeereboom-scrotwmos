@@ -10250,6 +10250,34 @@ main(int argc, char **argv)
 		    "pkill -USR1 -x swayidle") != NULL &&
 		    stat(p, &sb) == 0 && (sb.st_mode & 0777) == 0755;
 		free(got);
+		/*
+		 * The TPM's boot (doc/design-byol-tpm.md): the compositor
+		 * under its cover and swaylock at once after one, and the
+		 * seal once a boot the password opened.
+		 */
+		at("fb/etc/sv/swm-wl/run", p, sizeof(p));
+		got = ok ? slurp(p, &glen) : NULL;
+		ok = got != NULL && strstr((char *)got, "grep -qw swm.tpm=1 "
+		    "/proc/cmdline && export SWM_LOCKED=1\n") != NULL;
+		free(got);
+		at("fb/etc/scrotwmos/lock-start", p, sizeof(p));
+		got = ok ? slurp(p, &glen) : NULL;
+		ok = got != NULL && strstr((char *)got, "grep -qw swm.tpm=1 "
+		    "/proc/cmdline || exit 0\nexec swaylock\n") != NULL &&
+		    stat(p, &sb) == 0 && (sb.st_mode & 0777) == 0755;
+		free(got);
+		at("fb/etc/sv/swm-tpm-seal/run", p, sizeof(p));
+		got = ok ? slurp(p, &glen) : NULL;
+		ok = got != NULL && strstr((char *)got,
+		    "if [ -e /etc/swm/tpm.kek ] && ! grep -qw swm.tpm=1 "
+		    "/proc/cmdline; then\n\t/usr/local/bin/swmtool preboot "
+		    "tpm seal\nfi\nexec sv down swm-tpm-seal\n") != NULL &&
+		    stat(p, &sb) == 0 && (sb.st_mode & 0777) == 0755;
+		free(got);
+		at("fb/etc/runit/runsvdir/default/swm-tpm-seal", p, sizeof(p));
+		l = readlink(p, q, sizeof(q) - 1);
+		q[l > 0 ? l : 0] = '\0';
+		ok = ok && strcmp(q, "/etc/sv/swm-tpm-seal") == 0;
 		ok = ok &&
 		    is("fb/etc/runit/runsvdir/default/swm-wl", S_IFLNK) &&
 		    is("fb/etc/runit/runsvdir/default/agetty-tty1", S_IFLNK) &&
@@ -10373,7 +10401,8 @@ main(int argc, char **argv)
 	{
 		static const char *const	want[] = {
 		    "session_default\t\t= host\nbyol\t\t\t= 1\n"
-		    "autorun\t\t\t= ws[-1]:swayidle -w timeout 300 swaylock\n",
+		    "autorun\t\t\t= ws[-1]:swayidle -w timeout 300 swaylock\n"
+		    "autorun\t\t\t= ws[-1]:/etc/scrotwmos/lock-start\n",
 		    "session_isolation[dev-a]\t= container\n",
 		    "session_rootfs[dev-a]\t= /srv/dev-a\n",
 		    "session_uid[dev-a]\t= 500001\n",

@@ -59,6 +59,11 @@ struct wlr_scene_tree			*lock_tree;
 static struct wlr_session_lock_manager_v1 *lock_mgr;
 static struct wlr_session_lock_v1	*current_lock;
 static bool				 locked;
+/*
+ * Locked from the start (lock_at_start): the black cover alone, no lock
+ * client yet, until one takes the lock and its unlock ends it.
+ */
+static bool				 cover;
 
 /* --- Compositor-native locker (M7 Design A screensaver) state ------------ */
 
@@ -697,6 +702,7 @@ lock_unlock_handler(struct wl_listener *listener, void *data)
 	(void)data;
 
 	locked = false;
+	cover = false;
 	lock_outputs_destroy_all();
 
 	lock_show_normal();
@@ -868,8 +874,8 @@ lock_new_output(struct wlr_output *output)
 
 	if (!locked)
 		return;
-	/* One of the two lockers must own the screen. */
-	if (current_lock == NULL && !dom0_active)
+	/* One of the two lockers, or the start's cover, owns the screen. */
+	if (current_lock == NULL && !dom0_active && !cover)
 		return;
 
 	/* Already have a lock_output for this output. */
@@ -898,6 +904,26 @@ lock_new_output(struct wlr_output *output)
 	/* Native locker: draw the prompt on the freshly covered output too. */
 	if (dom0_active)
 		dom0_lock_render_output(lo);
+}
+
+/*
+ * Start locked: byol's boot the TPM opened (SWM_LOCKED, its runit run
+ * script, from swm.tpm=1; doc/design-byol-tpm.md), where no one typed a
+ * password.  Before the backend starts, so before any output: each one
+ * is covered black as it comes (lock_new_output) and the desktop is
+ * never drawn.  The seat is taken: nothing typed reaches a window.  The
+ * state is the one a lock client that died leaves: a lock client, the
+ * swaylock the config's autorun starts, takes the lock (new_lock_handler
+ * takes one when none holds it), and its unlock ends it.
+ */
+void
+lock_at_start(void)
+{
+	locked = true;
+	cover = true;
+	lock_hide_normal();
+	lock_cover_all_outputs();
+	warnx("lock: locked from the start, the cover until a lock client");
 }
 
 /* --- Compositor-native locker (M7 Design A screensaver) ------------------ */

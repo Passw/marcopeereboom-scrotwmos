@@ -27,7 +27,7 @@ LOCK_CLIENT="$(dirname "$TEST_CLIENT")/wl_lock_client"
 VKBD="$(dirname "$TEST_CLIENT")/wl_vkbd"
 XCLIENT="$(dirname "$TEST_CLIENT")/x11_test_client"
 
-PLAN=92
+PLAN=95
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 CLIENT_PID=""
@@ -1446,6 +1446,92 @@ else
 	fi
 	leg_stop "$KLOCK" "$KAPP" "$KWM"
 	rm -rf "$KWORK"
+fi
+
+# ── Test 9r: started locked, black until a locker unlocks ───────────
+#
+# byol's boot the TPM opened starts its compositor with SWM_LOCKED=1
+# (doc/design-byol-tpm.md): no one typed a password, so nothing may be
+# drawn but black until a lock client takes the lock and unlocks.  A
+# window maps meanwhile; its color must not show until the unlock, and
+# then must.
+echo ""
+echo "--- test 9r: started locked: black until a locker unlocks ---"
+
+if [ -z "$GRIM" ] || [ ! -x "$TESTAPP" ] || [ ! -x "$LOCK_CLIENT" ] ||
+    [ ! -x "$PPM_REGION" ]; then
+	skip_note "need grim, ppm_region, wl_testapp and wl_lock_client" 3
+else
+	SWORK=$(mktemp -d /tmp/swmslk.XXXXXX)
+	leg_dir "$SWORK"
+	leg_conf "$SWORK"
+	SWM_LOCKED=1 \
+	WLR_BACKENDS=headless \
+	WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+	XDG_RUNTIME_DIR="$SWORK" \
+	"$SWM_WL" -f "$SWORK/swm.conf" > "$SWORK/wm.log" 2>&1 &
+	SWM=$!
+	leg_started "$SWM"
+	SAPP=""
+	senv() {
+		env -u DISPLAY WAYLAND_DISPLAY="$SSOCK" \
+		    XDG_RUNTIME_DIR="$SWORK" "$@" 2>> "$SWORK/wm.log"
+	}
+	SSOCK=$(wl_socket "$SWORK/wm.log" "$SWORK" 100) || true
+	if [ -z "$SSOCK" ]; then
+		fail "started locked: a window behind it never shows"
+		fail "started locked: a locker takes the lock and unlocks"
+		fail "started locked: after the unlock the window shows"
+	else
+		leg_spawn "$SWORK" "$SSOCK" \
+		    "$TESTAPP" -t slk -c 336699 -d 30000 \
+		    > "$SWORK/app.log" &
+		SAPP=$!
+		leg_started "$SAPP"
+		wait_log '^MAPPED\|^CONFIGURED\|^FOCUS' "$SWORK/app.log" 50 ||
+		    true
+		sleep 0.5
+		# Locked: no pixel of the window, black where it is.
+		senv "$GRIM" -c -t ppm "$SWORK/locked.ppm" || true
+		if grep -q 'locked from the start' "$SWORK/wm.log" &&
+		    "$PPM_REGION" -c 000000 "$SWORK/locked.ppm" \
+		    100 100 1180 700 99 > /dev/null 2>&1; then
+			pass "started locked: a window behind it never shows"
+		else
+			"$PPM_REGION" -c 336699 "$SWORK/locked.ppm" \
+			    100 100 1180 700 2>&1 | sed 's/^/    /'
+			fail "started locked: a window behind it never shows"
+		fi
+		senv timeout 20 "$LOCK_CLIENT" -u -d 1000 \
+		    > "$SWORK/lock.log" 2>&1 || true
+		if grep -q '^LOCKED' "$SWORK/lock.log" &&
+		    grep -q '^UNLOCKED' "$SWORK/lock.log" &&
+		    ! grep -q '^FINISHED' "$SWORK/lock.log"; then
+			pass "started locked: a locker takes the lock and unlocks"
+		else
+			sed 's/^/    /' "$SWORK/lock.log" | tail -4
+			fail "started locked: a locker takes the lock and unlocks"
+		fi
+		_seen=0
+		_i=0
+		while [ "$_i" -lt 30 ]; do
+			senv "$GRIM" -c -t ppm "$SWORK/open.ppm" || true
+			# The test window is half its color, half a darker
+			# shade of it.
+			"$PPM_REGION" -c 336699 "$SWORK/open.ppm" \
+			    100 100 1180 700 25 > /dev/null 2>&1 &&
+			    _seen=1 && break
+			_i=$((_i + 1))
+			sleep 0.1
+		done
+		if [ "$_seen" -eq 1 ]; then
+			pass "started locked: after the unlock the window shows"
+		else
+			fail "started locked: after the unlock the window shows"
+		fi
+	fi
+	leg_stop "$SAPP" "$SWM"
+	rm -rf "$SWORK"
 fi
 
 # ── Test 9l: a menu opened under the lock does not keep the seat ────

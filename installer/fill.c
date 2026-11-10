@@ -922,6 +922,10 @@ static const char	byol_run[] =
     "    CHROME_FLAGS=\n"
     "export CHROME_FLAGS\n"
     "\n"
+    "# A boot the TPM opened: no one typed the password, so the screen\n"
+    "# is locked before the first frame (doc/design-byol-tpm.md).\n"
+    "grep -qw " KEYS_BYOL_TPM_ARG " /proc/cmdline && export SWM_LOCKED=1\n"
+    "\n"
     "# VT 2, shown; the compositor's words to its log, line-buffered,\n"
     "# the log truncated per start.\n"
     "export SWM_VT=2\n"
@@ -936,7 +940,9 @@ static const char	byol_run[] =
  * (SIGUSR1: idle now), and waits till swaylock has locked, so a lid
  * opened never shows an unlocked screen.
  * No logind, so no before-sleep.  The login's password unlocks it:
- * byol's one password.
+ * byol's one password.  After a boot the TPM opened the compositor
+ * starts under its black cover (SWM_LOCKED) and the config's second
+ * autorun, lock-start, runs swaylock at once to take the lock.
  */
 static const char	byol_swaylock[] = "# scrotwmos\ncolor=000000\n"
     "daemonize\n";
@@ -959,10 +965,26 @@ static const char	byol_zzz_lock[] = "#!/bin/sh\n"
     "done\n"
     "exit 0\n";
 
+static const char	byol_lock_start[] = "#!/bin/sh\n"
+    "# scrotwmos: after a boot the TPM opened, the lock at once; the\n"
+    "# compositor holds the screen black until it takes the lock.\n"
+    "grep -qw " KEYS_BYOL_TPM_ARG " /proc/cmdline || exit 0\n"
+    "exec swaylock\n";
+
 static int
 byol_lock(int rootfd)
 {
 	int	d, rc;
+
+	if ((d = dir_in(rootfd, "etc/scrotwmos")) < 0) {
+		warn("etc/scrotwmos in the image");
+		return (-1);
+	}
+	rc = fill_file_at(d, "lock-start", byol_lock_start,
+	    strlen(byol_lock_start), 0755);
+	(void)close(d);
+	if (rc != 0)
+		return (-1);
 
 	if (dirs_in(rootfd, "etc/swaylock") != 0 ||
 	    (d = dir_in(rootfd, "etc/swaylock")) < 0) {

@@ -10689,6 +10689,11 @@ main(int argc, char **argv)
 	/* Children are told this; the compositor's own env is not. */
 	wl_socket_name = socket;
 
+	/* Locked before the first output, when the start says so. */
+	if (getenv("SWM_LOCKED") != NULL &&
+	    strcmp(getenv("SWM_LOCKED"), "1") == 0)
+		lock_at_start();
+
 	if (!wlr_backend_start(backend)) {
 		restore_console();
 		errx(1, "the backend could not be started");

@@ -339,6 +339,7 @@ int	layer_give_keyboard(void);
 void	lock_setup(struct wl_display *);
 void	lock_cleanup(void);
 void	lock_new_output(struct wlr_output *);
+void	lock_at_start(void);
 /* The layout changed: each cover follows its output. */
 void	lock_layout(void);
 bool	session_locked(void);

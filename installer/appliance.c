@@ -582,6 +582,7 @@ appliance_byol_conf(const struct install_answer *ans)
 	    "session_default\t\t= host\n"
 	    "byol\t\t\t= 1\n"
 	    "autorun\t\t\t= ws[-1]:swayidle -w timeout 300 swaylock\n"
+	    "autorun\t\t\t= ws[-1]:/etc/scrotwmos/lock-start\n"
 	    "bar_enabled\t\t= 1\n", f);
 	/* The fonts by the screen's density, as a dom0 world's (slot_conf). */
 	px = fill_font_px("/sys");
