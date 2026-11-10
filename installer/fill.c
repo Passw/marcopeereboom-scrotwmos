@@ -35,7 +35,7 @@
  *
  *   swmtool fill byol <repo> <sets> <user> <keyboard> <tree> <mnt> [serial]
  *	A byol root, filled as a world root is: the Void base with its
- *	kernel and GRUB, the session essentials, the rescue set, the sets
+ *	kernel, the session essentials, the rescue set, the sets
  *	and the compositor's runtime (packages_script); in C the locales,
  *	foot's font, the scrotwmos tree (tree: the release's byol, laid
  *	out as the launcher walks it), the compositor's config directory

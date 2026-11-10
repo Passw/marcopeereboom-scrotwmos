@@ -121,7 +121,9 @@ LOOP=$(sudo -n losetup -fP --show "$IMG") || {
 # Build the answer file naming the loop device explicitly (it is blank).
 # byol by name: an unset base is dom0, which takes worlds.  The login's
 # hash is the password's: byol's one password, handed to install by env.
-_hash=$(printf '%s\n' "$PW" | openssl passwd -6 -stdin) || {
+# SHA512crypt at the install's cost (INSTALL_HASH_ROUNDS), as the wizard's.
+_salt="rounds=1000000\$$(openssl rand -hex 8)"
+_hash=$(printf '%s\n' "$PW" | openssl passwd -6 -salt "$_salt" -stdin) || {
 	skip_note "openssl passwd -6 failed" "$PLAN"
 	tally_done
 }

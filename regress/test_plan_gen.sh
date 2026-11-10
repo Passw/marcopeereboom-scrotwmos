@@ -379,7 +379,8 @@ wizard "$W/byol.in" "$W/byol.out" "$W/byol.plan"
     { show "$W/byol.out"; fail "byol: the wizard failed (rc $_rc)"; }
 _head="swmtool plan -- answer the install questions; writes $W/byol.plan"
 [ "$(sed -n 1p "$W/byol.out")" = "$_head" ] &&
-    grep -qx "Install it:  swmtool install --passphrase-file <file> $W/byol.plan" \
+    grep -qx \
+    "Install it:  swmtool install --passphrase-file <file> $W/byol.plan" \
     "$W/byol.out" &&
     ! grep -q "The install questions\|The plan is valid" "$W/byol.out" &&
     pass "off the media: the tool's heading, and how to install the plan" ||
@@ -479,16 +480,28 @@ wizard "$W/rdir.in" "$W/rdir.out" "$W/rdir.plan"
     pass "a directory with the repodata is taken as the repo" ||
     { show "$W/rdir.out"; fail "a directory with the repodata was refused"; }
 
-# --- a password at ask_secret's cap (crypt's) is taken; one past, refused -
+# --- byol's password at the boot prompt's cap is taken; one past, refused -
+# byol's one password is the boot's too: KEYS_WORLD_PASS_MAX, 128.  Its
+# hash is SHA512crypt at the install's cost (INSTALL_HASH_ROUNDS).
+_pw128=$(printf '%128s' '' | tr ' ' a)
+_pw129="${_pw128}a"
 _pw256=$(printf '%256s' '' | tr ' ' a)
 _pw257="${_pw256}a"
-printf '%s\n' byol "" "" u "$_pw256" "$_pw256" "" "" "" \
-    "shell,go-development" yes ttyS0,115200 yes "" "" > "$W/cap256.in"
-wizard "$W/cap256.in" "$W/cap256.out" "$W/cap256.plan"
-[ "$_rc" = 0 ] && grep -q "^password_hash  = \\\$6\\\$" "$W/cap256.plan" &&
-    pass "a password of 256 characters, the cap (crypt), is taken" ||
-    { show "$W/cap256.out"; fail "a 256-character password was refused"; }
-printf '%s\n' byol "" "" u "$_pw257" "$_pw257" "" "" "" \
+printf '%s\n' byol "" "" u "$_pw128" "$_pw128" "" "" \
+    "shell,go-development" yes ttyS0,115200 yes "" "" > "$W/cap128.in"
+wizard "$W/cap128.in" "$W/cap128.out" "$W/cap128.plan"
+[ "$_rc" = 0 ] &&
+    grep -q "^password_hash  = \\\$6\\\$rounds=1000000\\\$" "$W/cap128.plan" &&
+    pass "a password of 128 characters, the boot's cap, is taken, at cost" ||
+    { show "$W/cap128.out"; fail "a 128-character password was refused"; }
+printf '%s\n' byol "" "" u "$_pw129" > "$W/cap129.in"
+wizard "$W/cap129.in" "$W/cap129.out" "$W/cap129.plan"
+[ "$_rc" != 0 ] &&
+    grep -q "1 to 128 characters of printable ASCII" "$W/cap129.out" &&
+    [ ! -e "$W/cap129.plan" ] &&
+    pass "a password past the boot's cap is refused, asked again" ||
+    { show "$W/cap129.out"; fail "a 129-character password was taken"; }
+printf '%s\n' byol "" "" u "$_pw257" "$_pw257" "" "" \
     "shell,go-development" yes ttyS0,115200 yes "" > "$W/cap257.in"
 wizard "$W/cap257.in" "$W/cap257.out" "$W/cap257.plan"
 on_media

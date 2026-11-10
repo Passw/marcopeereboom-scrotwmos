@@ -2805,7 +2805,8 @@ release-files: $(RELEASE_FILES)
 	@for f in swmstub.efi swmstub.signed dom0.signed keymaps/us.xkb \
 	    byol/scripts/kernel-verify.sh byol/build/bin/swm-wl/swm-wl \
 	    byol/build/static/swmtool byol/build/vmm-gfx/vmm-gfx \
-	    byol/build/swmstub/byolstub.efi repo/x86_64-repodata kernels/index kernels/index.sig; do \
+	    byol/build/swmstub/byolstub.efi repo/x86_64-repodata \
+	    kernels/index kernels/index.sig; do \
 	    [ -s $(REL)/$$f ] || \
 	    { echo "release: $$f is missing" >&2; exit 1; }; done
 

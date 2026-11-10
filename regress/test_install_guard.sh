@@ -61,7 +61,8 @@ answer() {
 		printf 'disk = /dev/swmtool-guard-not-a-real-disk\n'
 		printf 'hostname = guardbox\nuser = guard\n'
 		printf 'password_hash = %s\n' \
-		    "$(printf '%s\n' "$1" | openssl passwd -6 -stdin)"
+		    "$(printf '%s\n' "$1" | openssl passwd -6 \
+		    -salt "rounds=1000000\$$(openssl rand -hex 8)" -stdin)"
 		printf 'timezone = UTC\n'
 	} > "$2"
 }

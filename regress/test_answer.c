@@ -38,6 +38,9 @@
 #include <string.h>
 #include <unistd.h>
 
+/* byol's password_hash at the install's cost (INSTALL_HASH_ROUNDS). */
+#define HASH	"$6$rounds=1000000$abc$def"
+
 #define WATCHDOG_S	20
 
 
@@ -164,9 +167,9 @@ test_worlds(void)
 	    !parses(D W4 "swap = 010G\n"),
 	    "swap: under the floor, no unit, another unit, seven digits, "
 	    "a sign, a leading zero are refused");
-#define B	"base = byol\n" D "user = u\npassword_hash = $6$abc$def\n"
+#define B	"base = byol\n" D "user = u\npassword_hash = " HASH "\n"
 	tally_check(!parses(D) &&
-	    !parses(D "user = u\npassword_hash = $6$abc$def\n"),
+	    !parses(D "user = u\npassword_hash = " HASH "\n"),
 	    "worlds: a dom0 with no world is refused, a login or not");
 	tally_check(parses(B) && !parses(B "swap = 1G\n"),
 	    "swap: refused for a byol (which parses without)");
@@ -321,7 +324,7 @@ test_worlds(void)
 
 	/* byol is one OS: no worlds; its own package sets. */
 #define B	"base = byol\nkeyboard = us\ndisk = largest-nvme\nuser = u\n" \
-		"password_hash = $6$abc$def\ntimezone = UTC\n"
+		"password_hash = " HASH "\ntimezone = UTC\n"
 	tally_check(refused_with(B "world_users[ab] = a,b\nworld[ab] = ab\n",
 	    "byol takes no worlds: world ab"),
 	    "byol: a world is refused by its name");
@@ -568,7 +571,7 @@ test_world_sessions(void)
 	    "network; lan and full taken with one");
 	tally_check(!parses(D V1) &&
 	    !parses("base = byol\nkeyboard = us\ndisk = largest-nvme\n"
-	    "user = u\npassword_hash = $6$abc$def\ntimezone = UTC\n" V1),
+	    "user = u\npassword_hash = " HASH "\ntimezone = UTC\n" V1),
 	    "refused: a session with no worlds, on byol");
 	off = (size_t)snprintf(many, sizeof(many), "%s%s", D, W4);
 	for (i = 1; i <= INSTALL_SESSIONS_MAX; i++)
@@ -599,7 +602,7 @@ test_byol_sessions(void)
 	size_t			off;
 	int			i;
 
-#define B	"base = byol\n" D "user = u\npassword_hash = $6$abc$def\n"
+#define B	"base = byol\n" D "user = u\npassword_hash = " HASH "\n"
 #define CA	"session[dev-a] = container\nsession_ws[dev-a] = 3-4\n"
 #define VB	"session[dev-b] = vm\nsession_ws[dev-b] = 5,7\n"
 #define ST	"network = static\naddress = 192.168.1.20/24\n" \
@@ -776,7 +779,7 @@ test_edges(void)
 	    !parses(D "world[ab] = ab\nworld_users[ab] = a,_swm\n") &&
 	    !parses(D "world[ab] = ab\nworld_users[ab] = nobody,b\n") &&
 	    !parses("base = byol\nkeyboard = us\ndisk = largest-nvme\n"
-	    "user = root\npassword_hash = $6$abc$def\ntimezone = UTC\n"),
+	    "user = root\npassword_hash = " HASH "\ntimezone = UTC\n"),
 	    "edges: root, nobody and _names are no install's users");
 	tally_check(!parses(D "world[ab] = ab\nworld_users[ab] = a,b\n"
 	    "encrypt = no\n") &&
@@ -823,7 +826,7 @@ static const char *good =
 	"disk = largest-nvme\n"
 	"hostname = echo\n"
 	"user = marco\n"
-	"password_hash = $6$abc$def\n"
+	"password_hash = " HASH "\n"
 	"timezone = UTC\n";
 
 int
@@ -832,7 +835,7 @@ main(void)
 	struct install_answer	ans;
 	struct sigaction	sa;
 
-	tally_plan(141);
+	tally_plan(142);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -845,7 +848,7 @@ main(void)
 	    streq(ans.disk, "largest-nvme") &&
 	    streq(ans.hostname, "echo") &&
 	    streq(ans.user, "marco") &&
-	    streq(ans.password_hash, "$6$abc$def") &&
+	    streq(ans.password_hash, HASH) &&
 	    streq(ans.timezone, "UTC"),
 	    "a complete answer parses field for field");
 	answer_free(&ans);
@@ -861,7 +864,7 @@ main(void)
 	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nuser = u\n"
-	    "password_hash = $6$abc$def\ntimezone = UTC\n", &ans) == 0 &&
+	    "password_hash = " HASH "\ntimezone = UTC\n", &ans) == 0 &&
 	    streq(ans.repo, INSTALL_REPO_DEFAULT),
 	    "an unset repo defaults to the public glibc mirror for byol");
 	answer_free(&ans);
@@ -876,7 +879,7 @@ main(void)
 	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nuser = u\n"
-	    "password_hash = $6$abc$def\ntimezone = UTC\n", &ans) == 0 &&
+	    "password_hash = " HASH "\ntimezone = UTC\n", &ans) == 0 &&
 	    streq(ans.base, "byol"),
 	    "byol with user/password_hash parses");
 	answer_free(&ans);
@@ -892,7 +895,7 @@ main(void)
 	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nhostname = h\n"
-	    "user = u\npassword_hash = $6$abc$def\ntimezone = UTC\n"
+	    "user = u\npassword_hash = " HASH "\ntimezone = UTC\n"
 	    "repo = /mnt/mirror/current\n", &ans) == 0 &&
 	    streq(ans.repo, "/mnt/mirror/current"),
 	    "an explicit repo is kept");
@@ -906,7 +909,7 @@ main(void)
 	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\n"
-	    "user = u\npassword_hash = $6$abc$def\n", &ans) == -1,
+	    "user = u\npassword_hash = " HASH "\n", &ans) == -1,
 	    "a missing required key (timezone) is refused");
 	answer_free(&ans);
 
@@ -922,7 +925,8 @@ main(void)
 	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nhostname = h\nuser = u\n"
-	    "password_hash = $6$abc$def\ntimezone = UTC\nnonsense = 1\n", &ans) == -1,
+	    "password_hash = " HASH "\ntimezone = UTC\nnonsense = 1\n",
+	    &ans) == -1,
 	    "an unknown key is refused");
 	answer_free(&ans);
 
@@ -930,7 +934,8 @@ main(void)
 	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\nkeyboard = de\ndisk = largest-nvme\n"
-	    "hostname = h\nuser = u\npassword_hash = $6$abc$def\ntimezone = UTC\n",
+	    "hostname = h\nuser = u\npassword_hash = " HASH
+	    "\ntimezone = UTC\n",
 	    &ans) == -1,
 	    "a duplicate key is refused");
 	answer_free(&ans);
@@ -939,7 +944,7 @@ main(void)
 	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk[nvme] = largest\nhostname = h\nuser = u\n"
-	    "password_hash = $6$abc$def\ntimezone = UTC\n", &ans) == -1,
+	    "password_hash = " HASH "\ntimezone = UTC\n", &ans) == -1,
 	    "a [selector] is refused");
 	answer_free(&ans);
 
@@ -947,7 +952,7 @@ main(void)
 	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk += largest\nhostname = h\nuser = u\n"
-	    "password_hash = $6$abc$def\ntimezone = UTC\n", &ans) == -1,
+	    "password_hash = " HASH "\ntimezone = UTC\n", &ans) == -1,
 	    "a += operator is refused");
 	answer_free(&ans);
 
@@ -962,26 +967,45 @@ main(void)
 	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nhostname =\n"
-	    "user = u\npassword_hash = $6$abc$def\ntimezone = UTC\n",
+	    "user = u\npassword_hash = " HASH "\ntimezone = UTC\n",
 	    &ans) == -1,
 	    "an empty required value is refused");
 	answer_free(&ans);
 
-	/* A real crypt hash carries '=' (yescrypt/rounds); it survives whole. */
+	/* A real crypt hash carries '=' (rounds); it survives whole. */
 	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nhostname = h\nuser = u\n"
-	    "password_hash = $6$rounds=4096$salt$0123456789abcdef\n"
+	    "password_hash = $6$rounds=2000000$salt$0123456789abcdef\n"
 	    "timezone = UTC\n", &ans) == 0 &&
-	    streq(ans.password_hash, "$6$rounds=4096$salt$0123456789abcdef"),
+	    streq(ans.password_hash, "$6$rounds=2000000$salt$0123456789abcdef"),
 	    "a hash containing '=' is preserved whole");
+	answer_free(&ans);
+	/*
+	 * The hash is of the disk's password too: below INSTALL_HASH_ROUNDS,
+	 * crypt's default, or not SHA512crypt, it is refused.
+	 */
+	tally_check(parse(
+	    "base = byol\n"
+	    "keyboard = us\ndisk = largest-nvme\nhostname = h\nuser = u\n"
+	    "password_hash = $6$rounds=999999$salt$0123456789abcdef\n"
+	    "timezone = UTC\n", &ans) == -1 && parse(
+	    "base = byol\n"
+	    "keyboard = us\ndisk = largest-nvme\nhostname = h\nuser = u\n"
+	    "password_hash = $6$salt$0123456789abcdef\n"
+	    "timezone = UTC\n", &ans) == -1 && parse(
+	    "base = byol\n"
+	    "keyboard = us\ndisk = largest-nvme\nhostname = h\nuser = u\n"
+	    "password_hash = $1$salt$0123456789abcdef\n"
+	    "timezone = UTC\n", &ans) == -1,
+	    "a hash cheaper than INSTALL_HASH_ROUNDS is refused");
 	answer_free(&ans);
 
 	/* Shell metacharacters in keyboard are refused (the RCE vector). */
 	tally_check(parse(
 	    "base = byol\nkeyboard = us; rm -rf /\ndisk = largest-nvme\n"
 	    "hostname = h\n"
-	    "user = u\npassword_hash = $6$abc$def\ntimezone = UTC\n",
+	    "user = u\npassword_hash = " HASH "\ntimezone = UTC\n",
 	    &ans) == -1,
 	    "a keyboard value with shell metacharacters is refused");
 	answer_free(&ans);
@@ -990,7 +1014,7 @@ main(void)
 	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nhostname = h\n"
-	    "user = -oPasswordAuthentication\npassword_hash = $6$abc$def\n"
+	    "user = -oPasswordAuthentication\npassword_hash = " HASH "\n"
 	    "timezone = UTC\n", &ans) == -1,
 	    "a user value starting with '-' is refused");
 	answer_free(&ans);
@@ -999,7 +1023,7 @@ main(void)
 	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nhostname = h\nuser = u\n"
-	    "password_hash = $6$abc$def\ntimezone = ../../etc/shadow\n",
+	    "password_hash = " HASH "\ntimezone = ../../etc/shadow\n",
 	    &ans) == -1,
 	    "a timezone with '..' is refused");
 	answer_free(&ans);
@@ -1008,7 +1032,7 @@ main(void)
 	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk = whatever\nhostname = h\nuser = u\n"
-	    "password_hash = $6$abc$def\ntimezone = UTC\n", &ans) == -1,
+	    "password_hash = " HASH "\ntimezone = UTC\n", &ans) == -1,
 	    "a disk that is neither a rule nor a /dev path is refused");
 	answer_free(&ans);
 
@@ -1016,7 +1040,7 @@ main(void)
 	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nhostname = h\nuser = u\n"
-	    "password_hash = $6$abc$def\ntimezone = UTC\n"
+	    "password_hash = " HASH "\ntimezone = UTC\n"
 	    "repo = http://evil/`reboot`\n", &ans) == -1,
 	    "a repo with shell metacharacters is refused");
 	answer_free(&ans);
@@ -1025,13 +1049,13 @@ main(void)
 	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nhostname = h\nuser = u\n"
-	    "password_hash = $6$abc$def\ntimezone = UTC\nencrypt = yes\n",
+	    "password_hash = " HASH "\ntimezone = UTC\nencrypt = yes\n",
 	    &ans) == -1, "encrypt = yes is refused: byol is always encrypted");
 	answer_free(&ans);
 	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nhostname = h\nuser = u\n"
-	    "password_hash = $6$abc$def\ntimezone = UTC\nencrypt = no\n",
+	    "password_hash = " HASH "\ntimezone = UTC\nencrypt = no\n",
 	    &ans) == -1, "encrypt = no is refused");
 	answer_free(&ans);
 

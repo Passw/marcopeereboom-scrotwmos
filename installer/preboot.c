@@ -241,12 +241,14 @@ secret_free(char *p)
 
 /*
  * The login's password: chpasswd, "user:new" on its stdin (never argv),
- * hashed as the installer's (SHA512, crypt(3)'s $6$).  0, or -1 said.
+ * hashed as the installer's (SHA512crypt at INSTALL_HASH_ROUNDS: it is
+ * the disk's password too).  0, or -1 said.
  */
 static int
 login_passwd(const char *user, const char *nw)
 {
-	const char *const av[] = { "chpasswd", "-c", "SHA512", NULL };
+	const char *const av[] = { "chpasswd", "-c", "SHA512", "-s",
+	    INSTALL_HASH_ROUNDS_S, NULL };
 	char		*line;
 	size_t		 n;
 	int		 rc;
@@ -265,27 +267,14 @@ login_passwd(const char *user, const char *nw)
 	return (rc);
 }
 
-/*
- * The disk's passphrase from old to new (on stdin and in nk).  When old
- * does not open it but new does, an earlier run changed it and stopped
- * before keys.wrap: it is done.  0, or -1 said.
- */
+/* 1 when the disk opens with the passphrase in k (its memfd), else 0. */
 static int
-luks_passwd(const char *dev, char *old, const struct secret *nk)
+disk_takes(const char *dev, const struct secret *k)
 {
-	const char *const change[] = { "cryptsetup", "luksChangeKey",
-	    "--batch-mode", "--key-file", "-", dev, nk->path, NULL };
 	const char *const test[] = { "cryptsetup", "open",
-	    "--test-passphrase", "--key-file", nk->path, dev, NULL };
+	    "--test-passphrase", "--key-file", k->path, dev, NULL };
 
-	if (run_tool("luksChangeKey", change, old) == 0)
-		return (0);
-	if (run_tool("the new password on the disk", test, NULL) == 0) {
-		printf("preboot passwd: the disk takes the new password "
-		    "already\n");
-		return (0);
-	}
-	return (-1);
+	return (run_tool("the password on the disk", test, NULL) == 0);
 }
 
 static int
@@ -293,14 +282,16 @@ preboot_passwd(const char *esp, const char *luks, const char *user)
 {
 	struct prov_sig	 sig;
 	struct keys_wrap kw;
-	struct secret	 nk = { -1, NULL, 0, "" };
+	struct secret	 ok = { -1, NULL, 0, "" }, nk = { -1, NULL, 0, "" };
 	char		 path[PATH_MAX], dev[PATH_MAX];
 	char		*old = NULL, *n1 = NULL, *n2 = NULL;
 	uint8_t		 mu[KEYS_MASTER_LEN], mr[KEYS_MASTER_LEN];
 	uint8_t		 wrap[KEYS_WRAP_WIRE_LEN];
 	uint8_t		*in;
 	size_t		 wlen;
-	int		 dirfd = -1, held = 0, iu, ir, bad, rc = -1;
+	const char *const change[] = { "cryptsetup", "luksChangeKey",
+	    "--batch-mode", "--key-file", ok.path, dev, nk.path, NULL };
+	int		 dirfd = -1, held = 0, iu, ir, bad, on, rc = -1;
 
 	if (geteuid() != 0) {
 		warnx("preboot passwd: as root (it writes the login's "
@@ -362,35 +353,46 @@ preboot_passwd(const char *esp, const char *luks, const char *user)
 		goto out;
 	held = 1;
 	/*
-	 * The login's first: when it fails, nothing changed.  Then the
-	 * disk's, then keys.wrap: when either fails, the boot still takes
-	 * the password now, so running it again with the same answers
-	 * finishes it.
+	 * The disk must open with the password now, or with the new one (an
+	 * earlier run changed it and stopped): else nothing is changed, as
+	 * a run again could not finish it.  Then the login's, the disk's
+	 * and keys.wrap: when one fails, the boot still takes the password
+	 * now, so running it again with the same answers finishes it.
 	 */
+	if (secret_open(&ok, (const uint8_t *)old, strlen(old)) != 0 ||
+	    secret_open(&nk, (const uint8_t *)n1, strlen(n1)) != 0)
+		goto out;
+	if (!(on = disk_takes(dev, &ok)) && !disk_takes(dev, &nk)) {
+		warnx("preboot passwd: %s opens with neither the password now "
+		    "nor the new one; nothing changed", dev);
+		goto out;
+	}
 	if (login_passwd(user, n1) != 0) {
 		warnx("preboot passwd: %s's login password did not change; "
 		    "nothing changed", user);
 		goto out;
 	}
-	if (secret_open(&nk, (const uint8_t *)n1, strlen(n1)) != 0)
-		goto out;
-	if (luks_passwd(dev, old, &nk) != 0) {
+	if (!on)
+		printf("preboot passwd: the disk takes the new password "
+		    "already\n");
+	else if (run_tool("luksChangeKey", change, NULL) != 0) {
 		warnx("preboot passwd: the login takes the new password, the "
 		    "disk and the boot the old: run swmtool preboot passwd "
-		    "again");
+		    "again, with the same new password");
 		goto out;
 	}
 	if (provision_replace_at(dirfd, PROVISION_WRAP_NAME, wrap, wlen,
 	    NULL) != 0) {
 		warnx("preboot passwd: the login and the disk take the new "
 		    "password, the boot the old: run swmtool preboot passwd "
-		    "again");
+		    "again, with the same new password");
 		goto out;
 	}
 	printf("preboot passwd: the login, the disk and the boot (%s, %s) "
 	    "take the new password\n", user, KEYS_RESCUE_USER);
 	rc = 0;
 out:
+	secret_close(&ok);
 	secret_close(&nk);
 	if (dirfd != -1)
 		close(dirfd);

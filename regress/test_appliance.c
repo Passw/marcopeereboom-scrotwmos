@@ -247,6 +247,9 @@
 
 #include "kernels_fixture.h"
 
+/* byol's password_hash at the install's cost (INSTALL_HASH_ROUNDS). */
+#define HASH	"$6$rounds=1000000$abc$def"
+
 static const char	*tcase;		/* the case under test */
 
 #define TEST(name)	(tcase = (name))
@@ -1225,7 +1228,7 @@ byol_in(void *arg)
  */
 static const char	byol_sessions[] = "base = byol\nkeyboard = us\n"
     "disk = /dev/sdz\ntimezone = UTC\nuser = u\n"
-    "password_hash = $6$abc$def\n"
+    "password_hash = " HASH "\n"
     "session[dev-a] = container\nsession_ws[dev-a] = 3-4\n"
     "session_share[dev-a] = yes\n"
     "session[dev-b] = vm\nsession_ws[dev-b] = 5\n"
@@ -11141,7 +11144,7 @@ main(int argc, char **argv)
 		at("byol.conf", p, sizeof(p));
 		puts_to(p, "base = byol\nkeyboard = us\ndisk = /dev/sdz\n"
 		    "timezone = UTC\nhostname = h\nuser = u\n"
-		    "password_hash = $6$abc$def\n", 0600);
+		    "password_hash = " HASH "\n", 0600);
 		av[2] = w_dry;
 		av[3] = w_passwords;
 		av[4] = pwf;

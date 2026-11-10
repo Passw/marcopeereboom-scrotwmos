@@ -28,8 +28,9 @@
 /*
  * swmtool install -- the disk half of a Void install, packaged as
  * stage 2 of the MVP-rides-Void direction.  A byol: it partitions a
- * blank disk and fills the root (swmtool fill byol), then lays GRUB and
- * the login; a dom0 is the appliance (plan_appliance).  This header is
+ * blank disk, encrypts and fills the root (swmtool fill byol), then lays
+ * the boot stub and the login; a dom0 is the appliance (plan_appliance).
+ * This header is
  * the seam the unit tests reach through: an answer file parses to a
  * struct, a struct plus a resolved disk computes to an ordered plan, and
  * only the last step -- running the plan -- needs root and a real disk.
@@ -44,6 +45,18 @@
  */
 #define INSTALL_PASSPHRASE_MIN		1
 #define INSTALL_PASSPHRASE_ADVISE	12
+
+/*
+ * byol's password_hash: SHA512crypt (the static swmtool's musl reads no
+ * other) at INSTALL_HASH_ROUNDS at least, "$6$rounds=<n>$".  The hash is
+ * of byol's one password, the disk's too: a plan that leaks must cost an
+ * attacker as the disk does, not crypt's default 5000 rounds.  About half
+ * a second on a laptop: the login and the screen lock wait it.
+ */
+#define INSTALL_HASH_ROUNDS		1000000
+#define INSTALL_STR_(x)			#x
+#define INSTALL_STR(x)			INSTALL_STR_(x)
+#define INSTALL_HASH_ROUNDS_S		INSTALL_STR(INSTALL_HASH_ROUNDS)
 
 /*
  * swmtool install's exit when it refused before writing anything to the
@@ -166,11 +179,10 @@ struct install_answer {
  */
 /* Does value pass key's check?  key is any answer key, world keys too. */
 int	answer_valid(const char *key, const char *value);
-/* serial_console split: its port, speed and GRUB unit ("" for none). */
+/* serial_console split: its port and speed. */
 struct serial_console {
 	char	port[32];
 	char	speed[32];
-	char	unit[32];
 };
 int	answer_serial(const char *s, struct serial_console *c);
 /*

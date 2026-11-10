@@ -2947,8 +2947,8 @@ check-install: $(B)/runbox $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/swm-wl/
 
 # The serial console driver: a small C expect-alike that watches the
 # guest serial and types a reply when a prompt appears.  Shared by the
-# encrypted-boot test (LUKS passphrase at GRUB/dracut) and the swmstub
-# test (username/password at the stub).  C, so the regress tree needs no
+# encrypted-boot test (username/password at byol's stub) and the swmstub
+# test (username/password at the appliance's stub).  C, so the regress tree needs no
 # interpreter.
 $(B)/qemu_console: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ qemu_console.c ../lib/libcompat/rw.c
 $(B)/qemu_console: qemu_console.c ../lib/libcompat/rw.c FORCE | $(B)

@@ -76,7 +76,8 @@ path16(CHAR16 *out, UINTN cap, const char *a, const char *b)
 				out[0] = 0;
 				return (-1);
 			}
-			out[n++] = *c == '/' ? u'\\' : (CHAR16)(unsigned char)*c;
+			out[n++] = *c == '/' ? u'\\' :
+			    (CHAR16)(unsigned char)*c;
 		}
 	out[n] = 0;
 	return (0);

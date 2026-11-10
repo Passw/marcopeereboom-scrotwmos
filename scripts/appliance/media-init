@@ -668,12 +668,16 @@ fi
 if [ -n "$PROOF" ]; then
 	# The proof: handed in, nothing asked.  The passwords are read where
 	# fw_cfg holds them (root's, 0400): no copy of them anywhere.  A
-	# byol plan has no worlds and takes none; a dom0's without them is
-	# install's refusal (--batch never asks).
+	# dom0's are its worlds' (swmpass); a byol's is its one password
+	# (swmpassphrase), the one its plan's hash is of.  Without them
+	# install refuses (--batch never asks).
 	( umask 077; cat "$FW/swmplan/raw" > /run/plan )
 	if [ -r "$FW/swmpass/raw" ]; then
 		set -- --passwords "$FW/swmpass/raw"
 		say "the plan and the passwords came by fw_cfg (a test)"
+	elif [ -r "$FW/swmpassphrase/raw" ]; then
+		set -- --passphrase-file "$FW/swmpassphrase/raw"
+		say "the plan and the password came by fw_cfg (a test)"
 	else
 		set --
 		say "the plan came by fw_cfg (a test)"

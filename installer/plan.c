@@ -185,7 +185,8 @@ static const char	plan_preboot_hook[] =
 	"cp /etc/kernel/cmdline \"$d/cmdline.new\" &&\n"
 	"    mv -f \"$d/cmdline.new\" \"$d/cmdline\" || exit 1\n"
 	"cp \"$stub\" \"$esp/EFI/BOOT/BOOTX64.EFI.new\" &&\n"
-	"    mv -f \"$esp/EFI/BOOT/BOOTX64.EFI.new\" \"$esp/EFI/BOOT/BOOTX64.EFI\" ||\n"
+	"    mv -f \"$esp/EFI/BOOT/BOOTX64.EFI.new\" \\\n"
+	"    \"$esp/EFI/BOOT/BOOTX64.EFI\" ||\n"
 	"    exit 1\n"
 	"n=0\n"
 	"for v in $(ls \"$d\" | sort -rV); do\n"
@@ -196,7 +197,8 @@ static const char	plan_preboot_hook[] =
 	"\t\tcontinue\n"
 	"\tfi\n"
 	"\techo \"$v\"\n"
-	"done > \"$d/kernels.new\" && mv -f \"$d/kernels.new\" \"$d/kernels\"\n";
+	"done > \"$d/kernels.new\" &&\n"
+	"    mv -f \"$d/kernels.new\" \"$d/kernels\"\n";
 
 /*
  * byol's sessions laid under target, as a dom0's world session is

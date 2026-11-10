@@ -37,9 +37,11 @@
 #   world opens the stick's swmdata, the one on the disk the stub
 #   booted from, and names the other as not taken.
 #
-# BASE=byol: the media lays a byol instead (a login, the shell set, no
-#   passwords file), and phase 2 boots the disk through its own GRUB on a
-#   NIC, then reads it: swm-wl came up on its display, dhcpcd took a lease
+# BASE=byol: the media lays a byol instead (a login, the shell set, its
+#   one password by fw_cfg or swm/passphrase, no passwords file), and
+#   phase 2 boots the disk through its amber stub on a NIC, the login
+#   typed at the stub's prompts, then opens its root with the password
+#   and reads it: swm-wl came up on its display, dhcpcd took a lease
 #   (byol is on the host's DHCP), the login is bash, a getty asked for a
 #   login on the serial console, the session essentials, the shell and
 #   rescue sets and swm-wl's runtime are there, and swmtool on the PATH is
@@ -133,13 +135,15 @@ cleanup() {
 	[ -z "$NBPID" ] || kill "$NBPID" 2>/dev/null || true
 	if [ -n "$LOOP" ]; then
 		sudo -n umount "$W/root" 2>/dev/null || true
+		[ ! -e /dev/mapper/swmproofroot ] ||
+		    sudo -n cryptsetup close swmproofroot 2>/dev/null || true
 		sudo -n losetup -d "$LOOP" 2>/dev/null || true
 	fi
 	# A kept disk outside W outlives W; one in it keeps W, the rest gone.
 	if [ "$KEEP_DISK" = 1 ]; then
 		case $DISK in
-		"$W"/*)	rm -f "$W/plan" "$W/pw" "$W/vars.fd" "$W/log" \
-			    "$W/stick.img" ;;
+		"$W"/*)	rm -f "$W/plan" "$W/pw" "$W/passphrase" \
+			    "$W/vars.fd" "$W/log" "$W/stick.img" ;;
 		*)	rm -rf "$W" ;;
 		esac
 		echo "run-install-proof: the target disk is kept: $DISK"
@@ -167,19 +171,20 @@ else
 fi
 
 if [ "$BASE" = byol ]; then
-	# The login's hash is a stand-in: nothing logs in.
-	cat > "$W/plan" <<'EOF'
-base = byol
-keyboard = us
-disk = /dev/nvme0n1
-timezone = UTC
-hostname = orchard
-user = marco
-password_hash = $6$rounds=4096$abcd$0123456789
-packages = shell
-serial_console = ttyS0,115200
-repo = https://repo-fastly.voidlinux.org/current
-EOF
+	# byol's one password, marco's: the plan holds its hash at the
+	# install's cost (INSTALL_HASH_ROUNDS); the password itself goes by
+	# fw_cfg or swm/passphrase, and the stub, the root and the login
+	# take it.
+	_salt="rounds=1000000\$$(openssl rand -hex 8)"
+	_hash=$(printf '%s\n' "$SWM_WPASS1" |
+	    openssl passwd -6 -salt "$_salt" -stdin) ||
+	    die "openssl passwd -6 failed"
+	printf '%s\n' "base = byol" "keyboard = us" "disk = /dev/nvme0n1" \
+	    "timezone = UTC" "hostname = orchard" "user = marco" \
+	    "password_hash = $_hash" "packages = shell" \
+	    "serial_console = ttyS0,115200" \
+	    "repo = https://repo-fastly.voidlinux.org/current" > "$W/plan"
+	( umask 077; printf '%s\n' "$SWM_WPASS1" > "$W/passphrase" )
 else
 	cat > "$W/plan" <<'EOF'
 base = dom0
@@ -226,9 +231,9 @@ cp "$OVMF_VARS" "$W/vars.fd"
 rm -f "$DISK"
 truncate -s "${DISK_GB}G" "$DISK"
 
-# A byol takes no passwords file: it has no worlds.
+# A byol takes no passwords file, it has no worlds: its one password.
 PWCFG="name=opt/swmpass,file=$W/pw"
-[ "$BASE" = dom0 ] || PWCFG=
+[ "$BASE" = dom0 ] || PWCFG="name=opt/swmpassphrase,file=$W/passphrase"
 # By fw_cfg, or STICK=1: on a copy of the stick, as a user puts them
 # there, and nothing by fw_cfg.
 PLANCFG="name=opt/swmplan,file=$W/plan"
@@ -246,12 +251,14 @@ if [ "$STICK" = 1 ]; then
 		{ mount "${loop}p1" "$mnt" && mkdir -p "$mnt/swm" &&
 		  cp "$2" "$mnt/swm/plan" &&
 		  { [ -z "$3" ] || cp "$3" "$mnt/swm/passwords"; } &&
+		  { [ -z "$4" ] || cp "$4" "$mnt/swm/passphrase"; } &&
 		  sync; } || rc=1
 		umount "$mnt" 2>/dev/null
 		rmdir "$mnt"
 		losetup -d "$loop"
 		exit $rc' sh "$W/stick.img" "$W/plan" \
-	    "$([ "$BASE" = dom0 ] && echo "$W/pw")" ||
+	    "$([ "$BASE" = dom0 ] && echo "$W/pw")" \
+	    "$([ "$BASE" = byol ] && echo "$W/passphrase")" ||
 	    die "the plan not put on the stick's copy"
 	PLANCFG=
 	PWCFG=
@@ -337,35 +344,33 @@ if [ "$BASE" = byol ]; then
 	BSERIAL="$OUTDIR/byol-boot.log"
 	rm -f "$BSERIAL"
 	cp "$OVMF_VARS" "$W/vars.fd"
-	qemu-system-x86_64 -enable-kvm -machine q35 -cpu host -smp 4 -m 4G \
-	    -drive if=pflash,format=raw,readonly=on,file="$OVMF" \
-	    -drive if=pflash,format=raw,file="$W/vars.fd" \
-	    -drive if=none,id=target,format=raw,file="$DISK" \
-	    -device nvme,drive=target,serial=swmtarget \
-	    -netdev user,id=n0 $NIC \
-	    -vga std -display none -serial file:"$BSERIAL" -no-reboot &
-	QPID=$!
-	# The lease on the console (runit's dhcpcd), then a minute and a
-	# half for swm-wl to start and the page cache to reach the disk:
-	# the boot is cut off, and the root's log replayed at the mount.
-	_t=0
-	while [ "$_t" -lt 300 ] && kill -0 "$QPID" 2>/dev/null &&
-	    ! grep -aq 'leased' "$BSERIAL" 2>/dev/null; do
-		sleep 5
-		_t=$(( _t + 5 ))
-	done
-	kill -0 "$QPID" 2>/dev/null ||
-	    die "phase 2: the byol boot ended (see $BSERIAL)"
-	sleep 90
-	kill "$QPID"
-	wait "$QPID" 2>/dev/null || true
-	QPID=
+	# The stub's login typed at its prompts, marco's password from the
+	# environment (off argv), as test_boot types it; dracut must ask
+	# nothing.  Then the lease on the console (runit's dhcpcd), and a
+	# minute and a half for swm-wl to start and the page cache to reach
+	# the disk: the boot is cut off, and the root's log replayed at the
+	# mount.
+	timeout 600 "$BUILD/regress/qemu_console" --img "$DISK" --nvme-disk \
+	    --ovmf "$OVMF" --vars "$W/vars.fd" --net --vga-std --mem 4096 \
+	    --expect "USERNAME: " --send marco \
+	    --expect "PASSWORD: " --send-env SWM_WPASS1 \
+	    --nogo "Enter passphrase for" \
+	    --done "leased" --timeout 300 --wait 90 \
+	    > "$BSERIAL" 2> "$W/byol-driver.log" ||
+	    { sed 's/^/    /' "$W/byol-driver.log" | tail -10
+	      die "phase 2: the byol did not boot through its stub (see" \
+		  "$BSERIAL)"; }
 	LOOP=$(sudo -n losetup -fP --show "$DISK") || die "losetup $DISK"
 	sudo -n udevadm settle
-	_dev=$(sudo -n blkid -o device -t LABEL=void-root "$LOOP"p*) ||
-	    die "phase 2: no void-root on $DISK"
+	# The root is LUKS: opened with byol's one password, then read.
+	_dev=$(sudo -n blkid -o device -t TYPE=crypto_LUKS "$LOOP"p*) ||
+	    die "phase 2: no LUKS root on $DISK"
+	printf '%s' "$SWM_WPASS1" | sudo -n cryptsetup open --key-file - \
+	    "$_dev" swmproofroot ||
+	    die "phase 2: the password did not open $_dev"
 	mkdir -p "$W/root"
-	sudo -n mount -o ro "$_dev" "$W/root" || die "mount $_dev"
+	sudo -n mount -o ro /dev/mapper/swmproofroot "$W/root" ||
+	    die "mount the root"
 	R=$W/root
 	_fail=0
 	# check <what> <command>: said either way; a failure fails the phase.

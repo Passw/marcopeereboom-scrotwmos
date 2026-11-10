@@ -33,6 +33,9 @@
 #include <string.h>
 #include <unistd.h>
 
+/* byol's password_hash at the install's cost (INSTALL_HASH_ROUNDS). */
+#define HASH	"$6$rounds=1000000$abc$def"
+
 #define WATCHDOG_S	20
 #define UUID		"abcd1234-0000-4000-8000-0123456789ab"
 
@@ -127,7 +130,7 @@ static const char *good =
 	"disk = largest-nvme\n"		/* plan_compute takes the disk arg */
 	"hostname = echo\n"
 	"user = marco\n"
-	"password_hash = $6$abc$def\n"
+	"password_hash = " HASH "\n"
 	"timezone = UTC\n";
 
 int
@@ -265,10 +268,10 @@ main(void)
 
 		tally_check(ip >= 0 && cmd_has(&p.step[ip], "--encrypted") &&
 		    p.step[ip].input != NULL &&
-		    strstr(p.step[ip].input, "$6$abc$def") != NULL &&
+		    strstr(p.step[ip].input, HASH) != NULL &&
 		    p.step[ip].secret == 1,
 		    "the password hash is set via chpasswd stdin (secret, off argv)");
-		tally_check(!cmd_has(&p.step[ip], "$6$abc$def"),
+		tally_check(!cmd_has(&p.step[ip], HASH),
 		    "the password hash is never in argv");
 	}
 
@@ -349,7 +352,7 @@ main(void)
 	{
 		struct install_answer	*ans4 = answer_from(
 		    "base = byol\nkeyboard = us\ndisk = largest\n"
-		    "user = u\npassword_hash = $6$a$b\ntimezone = UTC\n"
+		    "user = u\npassword_hash = " HASH "\ntimezone = UTC\n"
 		    "session[dev-a] = container\nsession_ws[dev-a] = 3-4\n"
 		    "session_share[dev-a] = yes\n"
 		    "session[dev-b] = vm\nsession_ws[dev-b] = 5\n"
@@ -412,7 +415,7 @@ main(void)
 		struct install_answer	*ans2 = answer_from(
 		    "base = byol\nkeyboard = us\ndisk = largest\nhostname = h\n"
 		    "user = u\n"
-		    "password_hash = $6$a$b\ntimezone = UTC\n"
+		    "password_hash = " HASH "\ntimezone = UTC\n"
 		    "serial_console = ttyS0,115200\n");
 		struct plan		 sp;
 		int			 ig;
@@ -451,10 +454,11 @@ main(void)
 		struct install_answer	*ans3 = answer_from(
 		    "base = byol\nkeyboard = us\ndisk = largest\nhostname = h\n"
 		    "user = u\n"
-		    "password_hash = $6$a$b\ntimezone = UTC\n");
+		    "password_hash = " HASH "\ntimezone = UTC\n");
 		struct plan		 ep;
 		const char		*uuid = "abcd1234-0000-4000-8000-0123456789ab";
-		int			 i_fmt, i_open, i_mkroot2, i_mount2, i_cmd2;
+		int			 i_fmt, i_open, i_mkroot2, i_mount2;
+		int			 i_cmd2;
 		int			 i_ct, i_close, i_umnt2;
 
 		tally_check(plan_compute(ans3, "/dev/vda", "/mnt", "t", "r",
@@ -473,14 +477,16 @@ main(void)
 					break;
 				}
 		}
-		tally_check(i_fmt >= 0 && cmd_has(&ep.step[i_fmt], "argon2id") &&
+		tally_check(i_fmt >= 0 &&
+		    cmd_has(&ep.step[i_fmt], "argon2id") &&
 		    cmd_has(&ep.step[i_fmt], uuid) &&
 		    cmd_has(&ep.step[i_fmt], "/dev/vda2") &&
 		    cmd_has(&ep.step[i_fmt], "aes-xts-plain64") &&
 		    ep.step[i_fmt].input != NULL &&
 		    strcmp(ep.step[i_fmt].input, "s3kr1t") == 0 &&
 		    ep.step[i_fmt].secret == 1,
-		    "root is luksFormat'd (argon2id, pinned uuid, cipher, secret stdin)");
+		    "root is luksFormat'd (argon2id, pinned uuid, cipher, "
+		    "secret stdin)");
 
 		/* An idempotent teardown 'close' precedes format for re-runs. */
 		tally_check(find_cmd(&ep, "cryptsetup") < i_fmt &&
@@ -537,7 +543,8 @@ main(void)
 		    strstr(ep.step[i_cmd2].content, uuid) &&
 		    strstr(ep.step[i_cmd2].content,
 		    " rd.luks.key=/swm-root.key:/") != NULL,
-		    "preboot: the cmdline names the root, the container, the key");
+		    "preboot: the cmdline names the root, the container, "
+		    "the key");
 		tally_check(find_chroot(&ep, "grub-install") < 0 &&
 		    find_chroot(&ep, "grub-mkconfig") < 0 &&
 		    find_write(&ep, "/etc/default/grub") < 0,
@@ -603,7 +610,8 @@ main(void)
 			    "preboot: the same hook on a kernel's removal");
 			tally_check(ipb > irc && ipb < iumnt &&
 			    strcmp(ep.step[ipb].argv[2], "make") == 0 &&
-			    strcmp(ep.step[ipb].argv[3], "/mnt/boot/efi") == 0 &&
+			    strcmp(ep.step[ipb].argv[3],
+			    "/mnt/boot/efi") == 0 &&
 			    strcmp(ep.step[ipb].argv[4], "u") == 0 &&
 			    strcmp(ep.step[ipb].argv[5], "/dev/vda2") == 0 &&
 			    ep.step[ipb].secret && ep.step[ipb].input != NULL &&
@@ -620,8 +628,8 @@ main(void)
 			    strcmp(ep.step[ipb + 1].argv[0], "test") == 0 &&
 			    strcmp(ep.step[ipb + 2].argv[0], "test") == 0 &&
 			    strcmp(ep.step[ipb + 3].argv[0], "test") == 0,
-			    "preboot: anti-brick, the boot file, a kernel listed "
-			    "and the keys");
+			    "preboot: anti-brick, the boot file, a kernel "
+			    "listed and the keys");
 		}
 
 		/* the mapper is closed after the final unmount (last close step) */

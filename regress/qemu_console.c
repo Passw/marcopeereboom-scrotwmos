@@ -21,18 +21,18 @@
  * python: the regress tree is C + POSIX sh, no interpreter dep).
  *
  * Two callers today:
- *   - the encrypted-boot test types the LUKS passphrase at the GRUB and
- *     dracut prompts (--img the disk, one rule that fires on every
- *     "Enter passphrase for");
+ *   - the encrypted-boot test types a username then a password at
+ *     byol's stub (--img the disk, one rule per prompt), and a --nogo
+ *     on dracut's "Enter passphrase for", which must never come;
  *   - the swmstub test types a username then a password at the stub's
  *     console prompts (--esp the ESP, one rule per prompt).
  *
  * A "rule" is --expect PAT followed by a reply (--send LITERAL or
  * --send-env VAR for a secret, kept off argv).  Each rule fires on every
  * fresh occurrence of its pattern, up to --max-answers total, and the
- * reply is written with a trailing carriage return -- GRUB reads the
- * serial raw and takes CR (not NL) as Enter, the kernel tty maps CR->NL,
- * and the EFI console takes CR too.  Success is --done MARKER appearing
+ * reply is written with a trailing carriage return -- the EFI console
+ * takes CR (not NL) as Enter, and the kernel tty maps CR->NL.  Success is
+ * --done MARKER appearing
  * (exit 0).  An optional --nogo MARKER (repeatable) is a negative test's
  * expected failure line: seeing one exits 3 at once, so a negative leg
  * need not wait out the timeout -- positive and negative tests stay fast
@@ -1541,8 +1541,8 @@ main(int argc, char **argv)
 			/*
 			 * Fire each rule on every fresh occurrence of its
 			 * pattern, in log order, up to the global cap.  A rule
-			 * whose pattern recurs (GRUB then dracut, or a
-			 * wrong-key re-prompt) answers each time; a per-prompt
+			 * whose pattern recurs (a wrong-key re-prompt)
+			 * answers each time; a per-prompt
 			 * rule (the stub's username/password) answers once.
 			 * Rules scan independently, so keep patterns
 			 * non-overlapping: if one were a substring of another,
@@ -1553,10 +1553,8 @@ main(int argc, char **argv)
 				const char	*reply;
 
 				/*
-				 * Case-insensitive: the same LUKS prompt is
-				 * "Enter passphrase for" from GRUB but
-				 * lowercase from dracut, and one rule must
-				 * catch both.
+				 * Case-insensitive: a prompt's case is the
+				 * firmware's or the guest's, not the rule's.
 				 */
 				while (answers < max_answers &&
 				    rules[r].from <= loglen &&

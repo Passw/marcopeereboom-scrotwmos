@@ -207,10 +207,16 @@ ask_passphrase(const char *hash)
 static char *
 read_passphrase(const char *file)
 {
-	const char	*e = getenv("SWM_LUKS_PASSPHRASE");
+	char		*e = getenv("SWM_LUKS_PASSPHRASE");
 	char		*p = file == NULL && e != NULL ? strdup(e) : NULL;
 	size_t		 n;
 
+	/*
+	 * unsetenv drops the pointer alone: the bytes stay in the process's
+	 * environment, which /proc/<pid>/environ shows.  Wipe them first.
+	 */
+	if (e != NULL)
+		explicit_bzero(e, strlen(e));
 	(void)unsetenv("SWM_LUKS_PASSPHRASE");
 	if (file != NULL) {
 		char	*line = NULL;
@@ -288,8 +294,8 @@ byol_release_why(const char *rel, int sessions)
 }
 
 /*
- * A pinned random (v4) UUID for the LUKS container, so fstab, crypttab and
- * the kernel cmdline can name it without depending on a value cryptsetup
+ * A pinned random (v4) UUID for the LUKS container, so the kernel cmdline
+ * can name it without depending on a value cryptsetup
  * produced -- and so it can later be the keys.wrap binding id.  Caller frees.
  */
 static char *

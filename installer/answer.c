@@ -98,13 +98,27 @@ v_hostname(const char *s)
 	return (charset(s, LOWER UPPER DIGIT ".-", 63));
 }
 
-/* A crypt(3) hash: starts with '$', the crypt charset, no whitespace. */
+/*
+ * byol's password_hash: "$6$rounds=<n>$<salt>$<hash>", n at least
+ * INSTALL_HASH_ROUNDS, in the crypt charset: it is of the disk's password
+ * too, so a cheaper one is refused (install.h).
+ */
 static int
 v_hash(const char *s)
 {
-	if (s[0] != '$')
+	static const char	 pre[] = "$6$rounds=";
+	unsigned long		 n = 0;
+	const char		*d;
+
+	if (charset(s, LOWER UPPER DIGIT "./$=", 256) != 0 ||
+	    strncmp(s, pre, sizeof(pre) - 1) != 0)
 		return (-1);
-	return (charset(s, LOWER UPPER DIGIT "./$=,_+-", 256));
+	for (d = s + sizeof(pre) - 1; *d >= '0' && *d <= '9' &&
+	    n < INSTALL_HASH_ROUNDS; d++)
+		n = n * 10 + (unsigned long)(*d - '0');
+	while (*d >= '0' && *d <= '9')
+		d++;
+	return (n >= INSTALL_HASH_ROUNDS && *d == '$' ? 0 : -1);
 }
 
 /*
@@ -178,8 +192,7 @@ v_repo(const char *s)
  * (its name after tty starts with a letter: ttyS0, ttyAMA0, ttyUSB0),
  * then optionally a comma and the speed's digits, with the kernel's
  * parity, bits and flow after them if any (115200, 115200n8r).  With no
- * speed it is the kernel's, 9600.  GRUB's serial unit is the n of a
- * ttyS<n>; another port has none.
+ * speed it is the kernel's, 9600.
  */
 int
 answer_serial(const char *s, struct serial_console *c)
@@ -199,10 +212,6 @@ answer_serial(const char *s, struct serial_console *c)
 	c->port[port] = '\0';
 	memcpy(c->speed, speed, n);
 	c->speed[n] = '\0';
-	c->unit[0] = '\0';
-	if (strncmp(c->port, "ttyS", 4) == 0 && c->port[4] != '\0' &&
-	    strspn(c->port + 4, DIGIT) == strlen(c->port + 4))
-		(void)snprintf(c->unit, sizeof(c->unit), "%s", c->port + 4);
 	speed += n;
 	if (*speed != '\0' && strchr("noe", *speed) != NULL)
 		speed++;
@@ -896,7 +905,15 @@ answer_apply(const char *name, const char *selector, enum conf_asop op,
 
 	/* The wall: an out-of-allowlist value never reaches a root command. */
 	if (f->validate(value) != 0) {
-		if (asprintf(emsg, "%s: invalid value", name) == -1)
+		int	r;
+
+		if (f->validate == v_hash)
+			r = asprintf(emsg, "%s: not $6$rounds=<n>$... with n "
+			    "at least " INSTALL_HASH_ROUNDS_S " (it is of the "
+			    "disk's password too)", name);
+		else
+			r = asprintf(emsg, "%s: invalid value", name);
+		if (r == -1)
 			*emsg = NULL;
 		return (-1);
 	}

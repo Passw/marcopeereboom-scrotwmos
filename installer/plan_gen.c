@@ -30,6 +30,7 @@
 
 #include "installer/appliance.h"
 #include "installer/install.h"
+#include "installer/provision.h"	/* provision_pass_ok */
 #include "lib/libsession/gpu.h"
 
 #include <sys/stat.h>		/* fchmod on the plan file */
@@ -314,15 +315,21 @@ ask_secret(const char *prompt)
 	return (line);
 }
 
-/* $6$ (SHA-512) crypt of a typed password, salt from /dev/urandom.  Prompts
- * twice and refuses a mismatch or an empty password.  Caller frees. */
+/*
+ * byol's one password, the login's, the boot's and the disk's, as its
+ * crypt(3) hash: SHA512crypt at INSTALL_HASH_ROUNDS, salt from
+ * /dev/urandom.  Prompts twice; refuses a mismatch, and a password the
+ * boot prompt cannot type (provision_pass_ok), which install would
+ * refuse.  Caller frees.
+ */
 static char *
 ask_password_hash(void)
 {
 	static const char	 set[] =
 	    "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+	static const char	 pre[] = "$6$rounds=" INSTALL_HASH_ROUNDS_S "$";
 	unsigned char		 rnd[16];
-	char			 salt[3 + 16 + 1];
+	char			 salt[sizeof(pre) - 1 + 16 + 1];
 	char			*p1, *p2, *hash, *out;
 	FILE			*u;
 	size_t			 i;
@@ -331,9 +338,12 @@ ask_password_hash(void)
 		p1 = ask_secret("Password");
 		if (p1 == NULL)			/* EOF: abort, do not spin */
 			errx(1, "aborted");
-		if (p1[0] == '\0') {
+		if (!provision_pass_ok(p1)) {
+			explicit_bzero(p1, strlen(p1));
 			free(p1);
-			say("password must not be empty");
+			say("%d to %d characters of printable ASCII: the boot "
+			    "prompt types no other", INSTALL_PASSPHRASE_MIN,
+			    KEYS_WORLD_PASS_MAX);
 			continue;
 		}
 		p2 = ask_secret("Confirm password");
@@ -358,10 +368,10 @@ ask_password_hash(void)
 	if (u == NULL || fread(rnd, 1, sizeof(rnd), u) != sizeof(rnd))
 		err(1, "read /dev/urandom");
 	(void)fclose(u);
-	(void)memcpy(salt, "$6$", 3);
+	(void)memcpy(salt, pre, sizeof(pre) - 1);
 	for (i = 0; i < sizeof(rnd); i++)
-		salt[3 + i] = set[rnd[i] % (sizeof(set) - 1)];
-	salt[3 + sizeof(rnd)] = '\0';
+		salt[sizeof(pre) - 1 + i] = set[rnd[i] % (sizeof(set) - 1)];
+	salt[sizeof(pre) - 1 + sizeof(rnd)] = '\0';
 
 	hash = crypt(p1, salt);
 	explicit_bzero(p1, strlen(p1));

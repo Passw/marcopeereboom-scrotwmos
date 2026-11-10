@@ -215,7 +215,8 @@ unlock(EFI_SYSTEM_TABLE *st, const struct con_look *look, const CHAR16 *warn,
 		 */
 		if (++tries == DENY_TRIES) {
 			(void)st->ConOut->ClearScreen(st->ConOut);
-			puts16(st, u"?TOO MANY TRIES -- power off to retry\r\n");
+			puts16(st,
+			    u"?TOO MANY TRIES -- power off to retry\r\n");
 			lockout(st);
 		}
 		/* Ask again after the wait; the screen keeps no username. */
@@ -238,7 +239,8 @@ blob_read(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, const CHAR16 *dir,
 	*blob = NULL;
 	*blob_len = 0;
 	for (n = 0; dir[n] != 0; n++) {
-		if (n + KEYS_BLOB_NAME_LEN + 1 >= sizeof(path) / sizeof(path[0]))
+		if (n + KEYS_BLOB_NAME_LEN + 1 >=
+		    sizeof(path) / sizeof(path[0]))
 			return (-1);
 		path[n] = dir[n];
 	}

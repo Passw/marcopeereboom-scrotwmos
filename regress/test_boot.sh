@@ -70,7 +70,10 @@ sudo -n xbps-install -S -n > /dev/null 2>&1 || skip "no reachable xbps repo"
 
 # byol's one password: the login's hash in the answer, the password itself
 # by env to the install, which checks the one is the other's.
-CRYPT_HASH=$(printf '%s\n' "$CRYPT_PASS" | openssl passwd -6 -stdin) ||
+# SHA512crypt at the install's cost (INSTALL_HASH_ROUNDS), as the wizard's.
+_salt="rounds=1000000\$$(openssl rand -hex 8)"
+CRYPT_HASH=$(printf '%s\n' "$CRYPT_PASS" |
+    openssl passwd -6 -salt "$_salt" -stdin) ||
     skip "openssl passwd -6 failed"
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/boot.XXXXXX")
@@ -179,7 +182,7 @@ grep -aq 'BYOL -- BRING YOUR OWN LINUX' "$ELOG" 2>/dev/null &&
 	     fail "encrypted: no boot stub's prompt seen"; }
 
 [ $ERC -eq 0 ] \
-	&& pass "encrypted: the login unlocked and booted, dracut asked nothing" \
+	&& pass "encrypted: the login booted, dracut asked nothing" \
 	|| { sed 's/^/    /' "$ELOG" 2>/dev/null | tail -20; \
 	     fail "encrypted: did not unlock+reach userspace (rc=$ERC)"; }
 
@@ -196,7 +199,7 @@ SWM_TEST_PASS="$CRYPT_PASS" timeout $((CBOOT + 60)) "$DRIVER" \
     > "$RLOG" 2>"$WORK/crypt-rescue-driver.log"
 RRC=$?
 [ $RRC -eq 0 ] && grep -aq 'RESCUE KERNELS:' "$RLOG" \
-	&& pass "encrypted: rescue listed the kernels and booted the one picked" \
+	&& pass "encrypted: rescue listed the kernels, booted the one picked" \
 	|| { sed 's/^/    /' "$RLOG" 2>/dev/null | tail -20; \
 	     fail "encrypted: rescue did not boot (rc=$RRC)"; }
 
