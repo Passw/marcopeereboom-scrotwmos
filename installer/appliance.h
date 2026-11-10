@@ -260,6 +260,14 @@ unsigned long	appliance_esp_mib(const struct appliance *a);
 int	appliance_shred(void *arg);
 int	appliance_parts(void *arg);
 int	appliance_laydown(void *arg);
+/*
+ * appliance_laydown's last files, on the ESP mounted at esp: the layout
+ * chosen, a->keymap, as KEYS_KEYMAP_ESP, which the stub serves over the
+ * image's own (US too: an image built with another layout is never the
+ * desktop's); then the stub, at the firmware's removable-media path (no
+ * NVRAM entry to lose), synced.  0; or -1 said, neither left.
+ */
+int	appliance_esp_boot(const struct appliance *a, const char *esp);
 
 /* Free a, wiping every password and config first. */
 void	appliance_free(struct appliance *a);

@@ -606,6 +606,20 @@ unbuild(struct built *b)
 	answer_free(&b->ans);
 }
 
+/* appliance_esp_boot, for caught. */
+struct esp_boot {
+	const struct appliance	*a;
+	const char		*esp;
+};
+
+static int
+esp_boot(void *arg)
+{
+	struct esp_boot	*e = arg;
+
+	return (appliance_esp_boot(e->a, e->esp));
+}
+
 /*
  * Does every entry under top -- and top itself when self: a FAT root has
  * no directory entry, so no time to hold -- carry the modify time t, or,
@@ -9339,6 +9353,75 @@ main(int argc, char **argv)
 		PASS();
 	else
 		FAILM("taken, or refused for another reason");
+
+	/*
+	 * The ESP's last files (appliance_laydown's): the layout's keymap,
+	 * US too, then the stub.  A stub that fails leaves neither.
+	 */
+	TEST("the ESP keymap: de and us written, gone on a later failure");
+	ok = 1;
+	{
+		static const char	*kbd[] = { "de", "us" };
+		struct esp_boot		 e;
+		struct stat		 sb;
+		char			 esp[512], km[600], ld[600], cmd[1400];
+		char			 want[64], *stub;
+		char			 nostub[] = "/nonexistent/swmstub.efi";
+		uint8_t			*got;
+		size_t			 glen;
+
+		at("espkm", esp, sizeof(esp));
+		(void)snprintf(km, sizeof(km), "%s/" KEYS_KEYMAP_ESP, esp);
+		(void)snprintf(ld, sizeof(ld), "%s/" APPLIANCE_ESP_BOOT_DIR "/"
+		    APPLIANCE_ESP_LOADER, esp);
+		for (i = 0; i < sizeof(kbd) / sizeof(kbd[0]); i++) {
+			(void)snprintf(cmd, sizeof(cmd), "rm -rf '%s' && "
+			    "mkdir '%s'", esp, esp);
+			answer_at("akm.conf", kbd[i], FAKE_DISK, "UTC", REPO,
+			    NULL);
+			b.answer = "akm.conf";
+			if (system(cmd) != 0 ||
+			    caught(build, &b, buf, sizeof(buf)) != 0) {
+				printf("\n    %s: %s", kbd[i], buf);
+				ok = 0;
+				unbuild(&b);
+				continue;
+			}
+			(void)snprintf(want, sizeof(want),
+			    "xkb_keymap { %s };\n", kbd[i]);
+			e.a = &b.app;
+			e.esp = esp;
+			got = NULL;
+			if (caught(esp_boot, &e, buf, sizeof(buf)) != 0 ||
+			    (got = slurp(km, &glen)) == NULL ||
+			    glen != strlen(want) ||
+			    memcmp(got, want, glen) != 0 ||
+			    stat(ld, &sb) != 0) {
+				printf("\n    %s: not laid: %s", kbd[i], buf);
+				ok = 0;
+			}
+			free(got);
+			/* A stub that is not there: neither file left. */
+			stub = b.app.media.stub;
+			b.app.media.stub = nostub;
+			(void)snprintf(cmd, sizeof(cmd), "rm -rf '%s' && "
+			    "mkdir '%s'", esp, esp);
+			if (system(cmd) != 0 ||
+			    caught(esp_boot, &e, buf, sizeof(buf)) == 0 ||
+			    stat(km, &sb) == 0 || stat(ld, &sb) == 0) {
+				printf("\n    %s: left after a failure",
+				    kbd[i]);
+				ok = 0;
+			}
+			b.app.media.stub = stub;
+			unbuild(&b);
+		}
+		b.answer = "a.conf";
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM("the ESP's keymap or stub is wrong");
 
 	TEST("no hotplug: the network stays; a static address: none");
 	answer_at("ns.conf", "us", FAKE_DISK, "UTC", REPO,

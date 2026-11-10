@@ -1284,6 +1284,47 @@ appliance_parts(void *arg)
 	return (rc);
 }
 
+/* The paths appliance_esp_boot lays under esp.  0, or -1 said. */
+static int
+esp_paths(const char *esp, char dir[PATH_MAX], char boot[PATH_MAX],
+    char espkm[PATH_MAX])
+{
+	if (snprintf(dir, PATH_MAX, "%s/" APPLIANCE_ESP_BOOT_DIR, esp) >=
+	    PATH_MAX || snprintf(boot, PATH_MAX, "%s/" APPLIANCE_ESP_LOADER,
+	    dir) >= PATH_MAX || snprintf(espkm, PATH_MAX, "%s/" KEYS_KEYMAP_ESP,
+	    esp) >= PATH_MAX) {
+		warnx("%s: too long", esp);
+		return (-1);
+	}
+	return (0);
+}
+
+int
+appliance_esp_boot(const struct appliance *a, const char *esp)
+{
+	char	 dir[PATH_MAX], boot[PATH_MAX], espkm[PATH_MAX];
+	int	 rc = -1, fd;
+
+	if (esp_paths(esp, dir, boot, espkm) != 0)
+		return (-1);
+	if (copy_file(a->keymap, AT_FDCWD, espkm, 0644) == 0 &&
+	    mkdirs(dir, 0755) == 0 &&
+	    copy_file(a->media.stub, AT_FDCWD, boot, 0644) == 0) {
+		if ((fd = open(boot, O_RDONLY | O_CLOEXEC)) >= 0 &&
+		    fsync(fd) == 0)
+			rc = 0;
+		else
+			warn("fsync %s", boot);
+		if (fd >= 0)
+			(void)close(fd);
+	}
+	if (rc != 0) {
+		(void)unlink(boot);
+		(void)unlink(espkm);
+	}
+	return (rc);
+}
+
 int
 appliance_laydown(void *arg)
 {
@@ -1294,14 +1335,8 @@ appliance_laydown(void *arg)
 	size_t			 i;
 	int			 rc = -1, fd, made = 0;
 
-	if (snprintf(dir, sizeof(dir), "%s/" APPLIANCE_ESP_BOOT_DIR, a->esp) >=
-	    (int)sizeof(dir) || snprintf(boot, sizeof(boot),
-	    "%s/" APPLIANCE_ESP_LOADER, dir) >= (int)sizeof(boot) ||
-	    snprintf(espkm, sizeof(espkm), "%s/" KEYS_KEYMAP_ESP, a->esp) >=
-	    (int)sizeof(espkm)) {
-		warnx("%s: too long", a->esp);
+	if (esp_paths(a->esp, dir, boot, espkm) != 0)
 		return (-1);
-	}
 	/*
 	 * A mount namespace of the lay-down's own, private all the way down:
 	 * the ESP, swmdata and each image mount here and nowhere else.  None
@@ -1335,27 +1370,13 @@ appliance_laydown(void *arg)
 	}
 	/*
 	 * provision: the blobs, swmdata and its images, keys.wrap last.
-	 * Then the stub, at the firmware's removable-media path (no NVRAM
-	 * entry to lose): last of all, and removed again on any failure after
-	 * it, so a failed install is never booted.
+	 * Then the keymap and the stub (appliance_esp_boot), last of all,
+	 * and removed again on any failure after them, so a failed install
+	 * is never booted.
 	 */
-	/*
-	 * The layout chosen, the ESP's one keymap file (KEYS_KEYMAP_ESP),
-	 * which the stub serves over the image's own: US too, so an image
-	 * built with another layout is never the desktop's.
-	 */
-	if (provision(&a->in) == 0 &&
-	    copy_file(a->keymap, AT_FDCWD, espkm, 0644) == 0 &&
-	    mkdirs(dir, 0755) == 0 &&
-	    copy_file(a->media.stub, AT_FDCWD, boot, 0644) == 0) {
+	if (provision(&a->in) == 0 && appliance_esp_boot(a, a->esp) == 0) {
 		made = 1;
-		if ((fd = open(boot, O_RDONLY | O_CLOEXEC)) >= 0 &&
-		    fsync(fd) == 0)
-			rc = 0;
-		else
-			warn("fsync %s", boot);
-		if (fd >= 0)
-			(void)close(fd);
+		rc = 0;
 	}
 	/*
 	 * Then every file on the ESP written again, in name order, and every
@@ -1372,13 +1393,17 @@ appliance_laydown(void *arg)
 		if (fd >= 0)
 			(void)close(fd);
 	}
-	if (rc != 0 && made)
+	if (rc != 0 && made) {
 		(void)unlink(boot);
+		(void)unlink(espkm);
+	}
 	if (umount2(a->esp, UMOUNT_NOFOLLOW) != 0) {
 		/* Still mounted: the stub goes, the install failed. */
 		warn("umount %s", a->esp);
-		if (made)
+		if (made) {
 			(void)unlink(boot);
+			(void)unlink(espkm);
+		}
 		return (-1);
 	}
 	/*
