@@ -1194,7 +1194,7 @@ files_in(void *arg)
 	    sizeof(kern));
 	if ((fd = open(r, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
 		return (-1);
-	rc = fill_root_files(fd, r, own, kern, "ab", f->home, f->rescue);
+	rc = fill_root_files(fd, r, own, kern, "ab", f->home, f->rescue, 1);
 	(void)close(fd);
 	return (rc);
 }
@@ -6546,8 +6546,9 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		    logged("lsg", "session vm2: its root gets the GPU's packages") &&
 		    root_holds(smnt, m, vm2, "etc/xbps.d/" ROOT_NVIDIA_FILE, got,
 		    sizeof(got)) && strcmp(got, ROOT_NVIDIA_IGNORE) == 0 &&
-		    root_holds(smnt, m, vm2, "etc/xbps.d/00-repository-main.conf",
-		    got, sizeof(got)) && strcmp(got, "repository="
+		    root_holds(smnt, m, vm2,
+		    "etc/xbps.d/00-repository-main.conf", got, sizeof(got)) &&
+		    strcmp(got, "repository="
 		    INSTALL_REPO_DEFAULT "\nrepository=" INSTALL_REPO_DEFAULT
 		    "/nonfree\n") == 0 &&
 		    root_holds(smnt, m, vm2, "added", got, sizeof(got)) &&
@@ -9160,7 +9161,7 @@ main(int argc, char **argv)
 		rc = tty_passwords(&tl);
 		ok = rc == 0 && strcmp(tl.out, want) == 0 &&
 		    count_of(tl.err, "again") == 1 &&
-		    strstr(tl.err, "slot 1: the password must be 1-") !=
+		    strstr(tl.err, "the password must be 1-") !=
 		    NULL && secrets_none(tl.err);
 		/* The empty entry is in every string: the rest are not. */
 		for (i = 1; ok && i < tl.ntyped; i++)
@@ -10174,20 +10175,20 @@ main(int argc, char **argv)
 		    "%wheel ALL=(ALL:ALL) ALL\n", 25) == 0 &&
 		    stat(p, &sb) == 0 && (sb.st_mode & 07777) == 0440;
 		free(got);
-		/* The font by the screen's density, at each start. */
+		/*
+		 * The host's desktop at each start by fill host, the one
+		 * rule; nothing written into a session's tree.
+		 */
 		at("fb/etc/sv/swm-wl/run", p, sizeof(p));
 		got = ok ? slurp(p, &glen) : NULL;
 		ok = got != NULL && strstr((char *)got,
-		    "-ge 170 ] && px=28 ff=1.5\n") != NULL &&
-		    strstr((char *)got, "/srv/*/etc/xdg/foot/foot.ini") != NULL &&
-		    strstr((char *)got, "export CHROME_FLAGS=\"--force-device-"
-		    "scale-factor=$ff\"\n") != NULL &&
-		    strstr((char *)got, "[ -e /etc/scrotwmos/dark ] && dark=1\n")
-		    != NULL &&
-		    strstr((char *)got, "s/^\\(program\\[term\\][[:space:]]*= "
-		    "foot\\).*\\$/\\1 -o ") != NULL &&
-		    strstr((char *)got, "for r in /srv/*; do\n") != NULL &&
-		    strstr((char *)got, "\texport GTK_THEME=Adwaita:dark\n") != NULL;
+		    "px=$(swmtool fill host \"$d\") || px=18\n") != NULL &&
+		    strstr((char *)got,
+		    "[ -e /etc/scrotwmos/dark ] && d=dark\n") != NULL &&
+		    strstr((char *)got, "CHROME_FLAGS=$(cat "
+		    "/etc/scrotwmos/chromium-flags") != NULL &&
+		    strstr((char *)got, "/srv/") == NULL &&
+		    strstr((char *)got, "edid") == NULL;
 		free(got);
 		/* The lock: swaylock's config, zzz's hook. */
 		at("fb/etc/swaylock/config", p, sizeof(p));

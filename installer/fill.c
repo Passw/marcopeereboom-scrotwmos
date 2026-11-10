@@ -115,6 +115,7 @@ fill_usage(void)
 	    "<session> <sets> <apps> <home|nohome> <mnt> [dark|light]\n"
 	    "       swmtool fill byol <repo> <sets> <user> <keyboard> <tree> "
 	    "<mnt> [serial]\n"
+	    "       swmtool fill host <dark|light>\n"
 	    "       swmtool fill home <uid> <mnt>\n"
 	    "       swmtool fill share <gid> <mnt>\n"
 	    "       swmtool fill kernels <kernels> <mnt>\n");
@@ -415,10 +416,6 @@ done:
 	return (rc);
 }
 
-/*
- * The desktop: bitmap fonts allowed (Terminus is one), foot's font, and
- * the resolver file there for the dom0's to be bound over.
- */
 /* <dir>/<card>/<leaf> into p; 0, or -1 when it does not fit. */
 static int
 drm_path(char *p, size_t cap, const char *dir, const char *card,
@@ -483,8 +480,14 @@ fill_font_px(const char *sysroot)
  * Firefox's policy, its theme, its UI and the pages' preference when
  * dark, and its scale by the screen's density (fill_font_px) either way.
  */
+const char *
+fill_scale(int px)
+{
+	return (px == FILL_FONT_PX_HIDPI ? "1.5" : "1.0");
+}
+
 static int
-root_dark(int rootfd, int dark)
+root_dark(int rootfd, int dark, int px)
 {
 	static const char	gtk[] = "[Settings]\n"
 	    "gtk-application-prefer-dark-theme=1\n";
@@ -517,7 +520,7 @@ root_dark(int rootfd, int dark)
 	    "%s  \"layout.css.devPixelsPerPx\":\n"
 	    "    { \"Value\": \"%s\", \"Status\": \"default\" }\n"
 	    "} } }\n", dark ? theme : "",
-	    fill_font_px("/sys") == FILL_FONT_PX_HIDPI ? "1.5" : "1.0");
+	    fill_scale(px));
 	if (dirs_in(rootfd, "etc/firefox/policies") != 0 ||
 	    (d = dir_in(rootfd, "etc/firefox/policies")) < 0) {
 		warn("etc/firefox/policies in the image");
@@ -533,7 +536,7 @@ root_dark(int rootfd, int dark)
 	 * session (its chromium_flags), a VM's too.
 	 */
 	(void)snprintf(pol, sizeof(pol), "--force-device-scale-factor=%s%s\n",
-	    fill_font_px("/sys") == FILL_FONT_PX_HIDPI ? "1.5" : "1.0",
+	    fill_scale(px),
 	    dark ? " --force-dark-mode" : "");
 	if (dirs_in(rootfd, KEYS_CONFIG_CONF_DIR) != 0 ||
 	    (d = dir_in(rootfd, KEYS_CONFIG_CONF_DIR)) < 0) {
@@ -545,8 +548,12 @@ root_dark(int rootfd, int dark)
 	return (rc);
 }
 
+/*
+ * The desktop: bitmap fonts allowed (Terminus is one), foot's font, and
+ * the resolver file there for the dom0's to be bound over.
+ */
 static int
-root_desktop(int rootfd)
+root_desktop(int rootfd, int px)
 {
 	static const char *const	nobitmaps[] = { "70-no-bitmaps.conf",
 	    "70-no-bitmaps-and-emoji.conf", "70-no-bitmaps-except-emoji.conf" };
@@ -576,7 +583,7 @@ root_desktop(int rootfd)
 	    "login-shell=yes\n"
 	    "\n"
 	    "[scrollback]\n"
-	    "lines=10000\n", fill_font_px("/sys"));
+	    "lines=10000\n", px);
 	if (dirs_in(rootfd, "etc/xdg/foot") != 0)
 		return (-1);
 	if ((d = dir_in(rootfd, "etc/xdg/foot")) < 0) {
@@ -835,8 +842,7 @@ fill_root(int argc, char **argv)
 		return (1);
 	}
 	rc = fill_root_files(rootfd, mnt, own, kernels, session, strcmp(home,
-	    "home") == 0, rescue) != 0 || root_dark(rootfd, dark) != 0 ?
-	    1 : 0;
+	    "home") == 0, rescue, dark) != 0 ? 1 : 0;
 	(void)close(rootfd);
 	/* The locale fill_root_files enabled, generated. */
 	if (rc == 0) {
@@ -897,60 +903,22 @@ static const char	byol_run[] =
     "\t[ -w \"$f\" ] && echo 100 2>/dev/null > \"$f\" || true\n"
     "done\n"
     "\n"
-    "# The screen's density, from its EDID (byte 21: its width in cm): at\n"
-    "# 170 dpi or more the bigger font, in foot (the host's and each\n"
-    "# session's), the bar, Firefox and Chromium.  Only the lines the\n"
-    "# install wrote change; a font set by hand stays.\n"
-    "px=18 ff=1.0\n"
-    "for c in /sys/class/drm/card*-*; do\n"
-    "\t[ \"$(cat \"$c/status\" 2>/dev/null)\" = connected ] || continue\n"
-    "\tw=$(sed -n '1s/x.*//p' \"$c/modes\" 2>/dev/null)\n"
-    "\tcm=$(od -An -tu1 -j21 -N1 \"$c/edid\" 2>/dev/null | tr -d ' ')\n"
-    "\t[ -n \"$w\" ] && [ -n \"$cm\" ] && [ \"$cm\" -gt 0 ] &&\n"
-    "\t    [ $((w * 254 / (cm * 100))) -ge 170 ] && px=28 ff=1.5\n"
-    "\tbreak\n"
-    "done\n"
-    "for f in /etc/xdg/foot/foot.ini /srv/*/etc/xdg/foot/foot.ini; do\n"
-    "\t[ -f \"$f\" ] && sed -i \"s/^font=Terminus:style=Bold:pixelsize=\"\\\n"
-    "\"[0-9]*\\$/font=Terminus:style=Bold:pixelsize=$px/\" \"$f\"\n"
-    "done\n"
-    "sed -i \"s/^\\(bar_font[[:space:]]*= Terminus:style=Bold:pixelsize=\\)\"\\\n"
-    "\"[0-9]*\\$/\\1$px/\" /etc/scrotwmos/swm-wl.conf\n"
-    "# The terminal binding names the font too: a VM's foot.ini is in its\n"
-    "# disk image, out of reach, and the binding starts foot in every\n"
-    "# session alike.\n"
-    "sed -i \"s/^\\(program\\[term\\][[:space:]]*= foot\\).*\\$/\\1 -o \"\\\n"
-    "\"font=Terminus:style=Bold:pixelsize=$px/\" /etc/scrotwmos/swm-wl.conf\n"
-    "# Dark when the install was asked so (FILL_DARK): Firefox's theme, its\n"
-    "# UI and the pages' preference by its policy; GTK's (gvim, menus);\n"
-    "# Chromium's.\n"
-    "dark=\n"
-    "[ -e " FILL_DARK " ] && dark=1\n"
-    "mkdir -p /etc/firefox/policies\n"
-    "{\n"
-    "\tprintf '{ \"policies\": { \"Preferences\": {\\n'\n"
-    "\t[ -z \"$dark\" ] || printf '%s\\n' \\\n"
-    "\t    '  \"ui.systemUsesDarkTheme\":' \\\n"
-    "\t    '    { \"Value\": 1, \"Status\": \"default\" },' \\\n"
-    "\t    '  \"layout.css.prefers-color-scheme.content-override\":' \\\n"
-    "\t    '    { \"Value\": 0, \"Status\": \"default\" },' \\\n"
-    "\t    '  \"extensions.activeThemeID\":' \\\n"
-    "\t    '    { \"Value\": \"firefox-compact-dark@mozilla.org\",' \\\n"
-    "\t    '      \"Status\": \"default\" },'\n"
-    "\tprintf '  \"layout.css.devPixelsPerPx\":\\n'\n"
-    "\tprintf '    { \"Value\": \"%s\", \"Status\": \"default\" }\\n} } }\\n' \"$ff\"\n"
-    "} > /etc/firefox/policies/policies.json\n"
-    "# Each container's Firefox, the host's policy (a VM's is in its image).\n"
-    "for r in /srv/*; do\n"
-    "\t[ -d \"$r/etc\" ] && mkdir -p \"$r/etc/firefox/policies\" &&\n"
-    "\t    cp /etc/firefox/policies/policies.json \"$r/etc/firefox/policies/\"\n"
-    "done\n"
-    "# Chromium's scale, Firefox's: Void's chromium reads CHROME_FLAGS.\n"
-    "export CHROME_FLAGS=\"--force-device-scale-factor=$ff\"\n"
-    "if [ -n \"$dark\" ]; then\n"
-    "\tCHROME_FLAGS=\"$CHROME_FLAGS --force-dark-mode\"\n"
-    "\texport GTK_THEME=Adwaita:dark\n"
-    "fi\n"
+    "# The host's desktop at each start, by the code that fills a session's\n"
+    "# root (swmtool fill host): the screen's density read now into foot's\n"
+    "# font and, dark or light as the install was asked (FILL_DARK), GTK's,\n"
+    "# Firefox's and Chromium's settings.  It says the font's size, for the\n"
+    "# bar and the terminal binding the install wrote; a font set by hand\n"
+    "# stays.  The host's programs take Chromium's flags from that one file.\n"
+    "d=light\n"
+    "[ -e " FILL_DARK " ] && d=dark\n"
+    "px=$(swmtool fill host \"$d\") || px=" FILL_FONT_PX_S "\n"
+    "t='Terminus:style=Bold:pixelsize='\n"
+    "sed -i -e \"s/^\\(bar_font[[:space:]]*= $t\\)[0-9]*\\$/\\1$px/\" \\\n"
+    "    -e \"s/^\\(program\\[term\\][[:space:]]*= foot -o \"\\\n"
+    "\"font=$t\\)[0-9]*\\$/\\1$px/\" /etc/scrotwmos/swm-wl.conf\n"
+    "CHROME_FLAGS=$(cat /etc/scrotwmos/chromium-flags 2>/dev/null) ||\n"
+    "    CHROME_FLAGS=\n"
+    "export CHROME_FLAGS\n"
     "\n"
     "# VT 2, shown; the compositor's words to its log, line-buffered,\n"
     "# the log truncated per start.\n"
@@ -963,15 +931,30 @@ static const char	byol_run[] =
  * byol's lock: swaylock black and in the background (the config's
  * autorun runs it bare: autorun has no quoting), after five idle minutes
  * (swayidle), and zzz's suspend hook locks first, through swayidle
- * (SIGUSR1: idle now), so a lid opened never shows an unlocked screen.
+ * (SIGUSR1: idle now), and waits till swaylock has locked, so a lid
+ * opened never shows an unlocked screen.
  * No logind, so no before-sleep.  The login's password unlocks it:
  * byol's one password.
  */
 static const char	byol_swaylock[] = "# scrotwmos\ncolor=000000\n"
     "daemonize\n";
 static const char	byol_zzz_lock[] = "#!/bin/sh\n"
-    "# scrotwmos: lock the screen before the box sleeps.\n"
-    "pkill -USR1 -x swayidle && sleep 1\n"
+    "# scrotwmos: lock the screen before the box sleeps, and wait till it\n"
+    "# is locked, 5 s at most: swaylock daemonizes once it has locked, so\n"
+    "# its parent is then PID 1 (swayidle runs it through sh).\n"
+    "locked() {\n"
+    "\tfor p in $(pgrep -x swaylock); do\n"
+    "\t\t[ \"$(ps -o ppid= -p \"$p\" | tr -d ' ')\" = 1 ] && return 0\n"
+    "\tdone\n"
+    "\treturn 1\n"
+    "}\n"
+    "locked && exit 0\n"
+    "pkill -USR1 -x swayidle || exit 0\n"
+    "i=0\n"
+    "while [ $i -lt 50 ] && ! locked; do\n"
+    "\tsleep 0.1\n"
+    "\ti=$((i + 1))\n"
+    "done\n"
     "exit 0\n";
 
 static int
@@ -1212,7 +1195,8 @@ fill_byol(int argc, char **argv)
 		goto out;
 	}
 	/* The locale enabled: the plan's xbps-reconfigure generates it. */
-	if (root_locale(rootfd) == 0 && root_desktop(rootfd) == 0 &&
+	if (root_locale(rootfd) == 0 &&
+	    root_desktop(rootfd, fill_font_px("/sys")) == 0 &&
 	    fill_byol_files(rootfd, mnt, user, keyboard, tree, serial) == 0)
 		rc = 0;
 	(void)close(rootfd);
@@ -1249,9 +1233,13 @@ root_prompt(int rootfd, const char *session)
 
 int
 fill_root_files(int rootfd, const char *mnt, const char *own,
-    const char *kernels, const char *session, int home, int rescue)
+    const char *kernels, const char *session, int home, int rescue, int dark)
 {
-	if (root_locale(rootfd) != 0 || root_desktop(rootfd) != 0 ||
+	/* The screen's density, read once for the whole root. */
+	int	px = fill_font_px("/sys");
+
+	if (root_locale(rootfd) != 0 || root_desktop(rootfd, px) != 0 ||
+	    root_dark(rootfd, dark, px) != 0 ||
 	    root_prompt(rootfd, session) != 0 ||
 	    root_session(rootfd, mnt, own, kernels, session, home,
 	    rescue) != 0)
@@ -1379,6 +1367,36 @@ fill_home(int argc, char **argv, int share)
 	return (0);
 }
 
+/*
+ * byol's host at each start of its compositor (byol_run): the screen's
+ * density, read now (fill_font_px), into foot's font and, dark or light
+ * (the install's choice, FILL_DARK), GTK's, Firefox's and Chromium's
+ * settings -- the files fill root lays in a session's root, by the same
+ * code, beneath / and never through a link.  The font's size on stdout,
+ * for the run script's config lines.
+ */
+static int
+fill_host(const char *mode)
+{
+	int	rootfd, px, rc;
+
+	if (strcmp(mode, "dark") != 0 && strcmp(mode, "light") != 0) {
+		fill_usage();
+		return (2);
+	}
+	if ((rootfd = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) {
+		warn("/");
+		return (1);
+	}
+	px = fill_font_px("/sys");
+	rc = root_desktop(rootfd, px) != 0 ||
+	    root_dark(rootfd, strcmp(mode, "dark") == 0, px) != 0 ? 1 : 0;
+	(void)close(rootfd);
+	if (rc == 0)
+		printf("%d\n", px);
+	return (rc);
+}
+
 int
 cmd_fill(int argc, char **argv)
 {
@@ -1386,6 +1404,8 @@ cmd_fill(int argc, char **argv)
 		return (fill_root(argc - 1, argv + 1));
 	if (argc >= 2 && strcmp(argv[1], "byol") == 0)
 		return (fill_byol(argc - 1, argv + 1));
+	if (argc == 3 && strcmp(argv[1], "host") == 0)
+		return (fill_host(argv[2]));
 	/*
 	 * jail: fill root's own words, run by rescue's swmtool in a jail of
 	 * rescue's tools around the image (upgrade_fill_jail), its package

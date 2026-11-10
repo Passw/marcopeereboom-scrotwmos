@@ -182,6 +182,14 @@ int		 appliance_not_release(void);
 char	*appliance_keymap_path(const char *dir, const char *layout);
 
 /*
+ * A password at the terminal, a dom0's world's or byol's: "Password for
+ * <user>", then "Again, for <user>", until the two agree and the boot
+ * prompt can type it (provision_pass_ok).  NULL when the terminal ends.
+ * stdin unbuffered first, by the caller.  Caller wipes and frees.
+ */
+char	*appliance_ask_password(const char *user);
+
+/*
  * Build a's provision input from ans (a dom0 with worlds) and a->media for
  * t: the disk laid out (a->layout) -- the ESP (appliance_esp_mib), swap
  * (ans->swap; auto: RAM and a tenth, rounded up to a GiB, at least
@@ -221,6 +229,14 @@ unsigned long long	appliance_ram(void);
  * A dom0's and a byol's alike.
  */
 unsigned long	appliance_swap_mib(const char *swap, unsigned long long ram);
+/*
+ * Whether disk's disk_bytes hold the ESP, the swap and min bytes of what
+ * comes after them (what: "swmdata", "the root"), a dom0's as a byol's:
+ * 0, or -1 said, a swap asked smaller.
+ */
+int	appliance_room(const char *disk, unsigned long long disk_bytes,
+	    unsigned long esp_mib, unsigned long swap_mib,
+	    unsigned long long min, const char *what);
 
 /*
  * Each slot's password: from file (lines "username password", bound by
@@ -411,7 +427,8 @@ int	cmd_release(int argc, char **argv);
  * swmtool came as packages.  0, or -1 with the reason on stderr.
  */
 int	fill_root_files(int rootfd, const char *mnt, const char *own,
-	    const char *kernels, const char *session, int home, int rescue);
+	    const char *kernels, const char *session, int home, int rescue,
+	    int dark);
 /*
  * len bytes of buf as name in the directory dirfd, mode: never through a
  * link or into a FIFO, a regular file made or emptied first.  0, or -1

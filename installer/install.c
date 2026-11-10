@@ -184,37 +184,17 @@ pass_is_hash(const char *pass, const char *hash)
 static char *
 ask_passphrase(const char *user, const char *hash)
 {
-	char	 prompt[KEYS_WORLD_USER_MAX + 32], *p, *p2;
-	int	 same;
+	char	 prompt[KEYS_WORLD_USER_MAX + 32], *p;
 
-	(void)setvbuf(stdin, NULL, _IONBF, 0);
+	if (hash == NULL)
+		return (appliance_ask_password(user));
 	for (;;) {
 		(void)snprintf(prompt, sizeof(prompt), "Password for %s", user);
 		if ((p = ask_secret(prompt)) == NULL)
 			return (NULL);
-		if (hash != NULL) {
-			if (pass_is_hash(p, hash))
-				return (p);
-			warnx("not the plan's password; again");
-		} else if (!provision_pass_ok(p))
-			warnx("the password must be %d-%d printable ASCII "
-			    "chars; again", INSTALL_PASSPHRASE_MIN,
-			    KEYS_WORLD_PASS_MAX);
-		else {
-			(void)snprintf(prompt, sizeof(prompt), "Again, for %s",
-			    user);
-			if ((p2 = ask_secret(prompt)) == NULL) {
-				explicit_bzero(p, strlen(p));
-				free(p);
-				return (NULL);
-			}
-			same = strcmp(p, p2) == 0;
-			explicit_bzero(p2, strlen(p2));
-			free(p2);
-			if (same)
-				return (p);
-			warnx("they differ; again");
-		}
+		if (pass_is_hash(p, hash))
+			return (p);
+		warnx("not the plan's password; again");
 		explicit_bzero(p, strlen(p));
 		free(p);
 	}
@@ -591,6 +571,21 @@ cmd_install(int argc, char **argv)
 	 * makes the login's hash.  And a pinned LUKS uuid.
 	 */
 	byol = !worlds;
+	/*
+	 * byol's swap, as a dom0's (appliance_swap_mib), and the root room
+	 * beside it, before anything is asked: a disk too small for it asks
+	 * a smaller swap.  A size not read (0) is no disk: the gates below
+	 * refuse it.
+	 */
+	if (byol) {
+		unsigned long long	size = disk_bytes(sysroot, disk);
+
+		swap_mib = appliance_swap_mib(ans.swap, appliance_ram());
+		if (!dry && size != 0 && appliance_room(disk, size,
+		    INSTALL_BYOL_ESP_MIB, swap_mib, INSTALL_BYOL_ROOT_MIN,
+		    "the root") != 0)
+			goto out;
+	}
 	if (byol && dry) {
 		/*
 		 * A dry run touches no disk and must not require the real
@@ -607,6 +602,9 @@ cmd_install(int argc, char **argv)
 		 * The login user and its password together, at the end: a
 		 * plan with no user has it asked here, beside the password.
 		 */
+		/* No stdio buffer keeps what is typed: before any read. */
+		if (!batch && isatty(STDIN_FILENO))
+			(void)setvbuf(stdin, NULL, _IONBF, 0);
 		if (ans.user == NULL) {
 			if (batch || !isatty(STDIN_FILENO)) {
 				warnx("byol: the plan names no user (--batch "
@@ -659,9 +657,7 @@ cmd_install(int argc, char **argv)
 		warnx("could not generate a LUKS uuid");
 		goto out;
 	}
-	/* byol's swap, as a dom0's (appliance_swap_mib), its partition's uuid. */
-	if (byol && (swap_mib = appliance_swap_mib(ans.swap,
-	    appliance_ram())) != 0 && (swap_uuid = gen_luks_uuid()) == NULL) {
+	if (byol && swap_mib != 0 && (swap_uuid = gen_luks_uuid()) == NULL) {
 		warnx("could not generate the swap's uuid");
 		goto out;
 	}

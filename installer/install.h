@@ -133,15 +133,21 @@ struct install_session {
  * run script makes Firefox, GTK and Chromium dark at each start.
  */
 #define FILL_DARK		"/etc/scrotwmos/dark"
+/* byol's ESP, MiB (plan_compute's), and the least its root takes. */
+#define INSTALL_BYOL_ESP_MIB	512
+#define INSTALL_BYOL_ROOT_MIN	(4ULL << 30)
 /*
  * The terminal's and the bar's font size, pixels: FILL_FONT_PX, or
  * FILL_FONT_PX_HIDPI on a screen of FILL_HIDPI_DPI or more (its EDID's
  * width in cm against its mode's in pixels), read at install on the box.
  */
 #define FILL_FONT_PX		18
+#define FILL_FONT_PX_S		"18"
 #define FILL_FONT_PX_HIDPI	28
 #define FILL_HIDPI_DPI		170
 int	fill_font_px(const char *sysroot);
+/* The browsers' scale at that size: "1.5" at FILL_FONT_PX_HIDPI, else 1.0. */
+const char	*fill_scale(int px);
 
 struct install_answer {
 	char	*base;		/* "dom0" (the appliance, its worlds;

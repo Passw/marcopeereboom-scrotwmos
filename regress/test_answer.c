@@ -176,6 +176,12 @@ test_worlds(void)
 	    !parses(B "allow_hotplug = no\n"),
 	    "byol: swap taken, a plan with no hash taken (install asks), "
 	    "allow_hotplug refused (a dom0's)");
+	tally_check(refused_with("base = byol\n" D "user = u\n"
+	    "password_hash = $6$rounds=5000$salt$x\n",
+	    "password_hash: not $6$rounds=<n>$... with n at least "
+	    INSTALL_HASH_ROUNDS_S) &&
+	    refused_with(D W4 "swap = 1T\n", "swap: invalid value"),
+	    "a refusal: password_hash's own words, else invalid value");
 	tally_check(parse(D W4, &ans) == 0 && streq(ans.swap_fill, "yes"),
 	    "worlds: swap_fill defaults to yes");
 	answer_free(&ans);
@@ -846,7 +852,7 @@ main(void)
 	struct install_answer	ans;
 	struct sigaction	sa;
 
-	tally_plan(143);
+	tally_plan(144);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);

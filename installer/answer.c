@@ -695,6 +695,26 @@ static const struct field fields[] = {
 
 #define NFIELDS	(sizeof(fields) / sizeof(fields[0]))
 
+/* A refusal's words, where "invalid value" says too little. */
+static const struct {
+	const char	*name;
+	const char	*hint;
+} hints[] = {
+	{ "password_hash", "not $6$rounds=<n>$... with n at least "
+	    INSTALL_HASH_ROUNDS_S " (it is of the disk's password too)" },
+};
+
+static const char *
+field_hint(const char *name)
+{
+	size_t	i;
+
+	for (i = 0; i < sizeof(hints) / sizeof(hints[0]); i++)
+		if (strcmp(hints[i].name, name) == 0)
+			return (hints[i].hint);
+	return ("invalid value");
+}
+
 /*
  * The world keys: each takes the world's name as its selector, and fills
  * a field of that world -- world[ab] = ab, world_users[ab] = marco,marcob.
@@ -908,12 +928,7 @@ answer_apply(const char *name, const char *selector, enum conf_asop op,
 	if (f->validate(value) != 0) {
 		int	r;
 
-		if (f->validate == v_hash)
-			r = asprintf(emsg, "%s: not $6$rounds=<n>$... with n "
-			    "at least " INSTALL_HASH_ROUNDS_S " (it is of the "
-			    "disk's password too)", name);
-		else
-			r = asprintf(emsg, "%s: invalid value", name);
+		r = asprintf(emsg, "%s: %s", name, field_hint(f->name));
 		if (r == -1)
 			*emsg = NULL;
 		return (-1);

@@ -106,6 +106,22 @@ log_only(const char *fmt, ...)
 	va_end(ap);
 }
 
+/*
+ * A line for the log alone, none without one: what the screen's
+ * headings stand for (plan_execute), which the screen does not repeat.
+ */
+static void __attribute__((format(printf, 1, 2)))
+log_file(const char *fmt, ...)
+{
+	va_list	ap;
+
+	if (tool_log < 0)
+		return;
+	va_start(ap, fmt);
+	(void)vdprintf(tool_log, fmt, ap);
+	va_end(ap);
+}
+
 int
 run_cmd(const struct step *s, char *const envp[])
 {
@@ -204,12 +220,7 @@ run_cmd(const struct step *s, char *const envp[])
 	if (WIFEXITED(status)) {
 		if (WEXITSTATUS(status) == 0)
 			rc = 0;
-		else if (s->ignore_fail) {	/* the log's alone */
-			if (tool_log >= 0)
-				log_only("swmtool: %s exited %d\n",
-				    s->argv[0], WEXITSTATUS(status));
-		}
-		else
+		else if (!s->ignore_fail)	/* plan_execute says that one */
 			warnx("%s exited %d", s->argv[0], WEXITSTATUS(status));
 	} else if (WIFSIGNALED(status)) {
 		warnx("%s killed by signal %d", s->argv[0], WTERMSIG(status));
@@ -284,8 +295,7 @@ plan_execute(struct plan *p)
 			if (s->heading != NULL)
 				fprintf(stderr, "[%zu/%zu] %s\n", ++k, nhead,
 				    s->heading);
-			if (tool_log >= 0)	/* the screen keeps its own */
-				log_only("step %zu: %s\n", i + 1, s->desc);
+			log_file("step %zu: %s\n", i + 1, s->desc);
 		}
 		if (s->kind == STEP_WRITE) {
 			rc = write_file(s);
@@ -324,9 +334,8 @@ plan_execute(struct plan *p)
 		}
 		if (rc != 0 && s->ignore_fail) {
 			/* Best-effort step (e.g. tearing down a stale mapper). */
-			if (tool_log >= 0)
-				log_only("      (non-fatal: step %zu failed, "
-				    "continuing)\n", i + 1);
+			log_only("      (non-fatal: step %zu, %s, failed; "
+			    "continuing)\n", i + 1, s->desc);
 			continue;
 		}
 		if (rc != 0) {

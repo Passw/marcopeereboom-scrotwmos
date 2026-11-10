@@ -968,8 +968,9 @@ ask_advanced(FILE *f, int dom0, const char *fetch)
 		}
 		/*
 		 * The swap, a dom0's or a byol's, auto by default (the RAM
-		 * and a tenth: room for a dump of all of RAM; a disk too
-		 * small for it asks a size); none asks no fill.
+		 * and a tenth: room for a dump of all of RAM); install
+		 * refuses a disk too small for it (appliance_room), asking
+		 * a smaller swap; none asks no fill.
 		 */
 		s = ask_valid("Swap (auto/none/8G/4096M)", "auto", "swap", 0,
 		    "auto, none, or 1-6 digits and M or G");
@@ -1182,8 +1183,6 @@ cmd_plan(int argc, char **argv)
 	fprintf(f, "base           = %s\n", base);
 	fprintf(f, "keyboard       = %s\n", kbd);
 	fprintf(f, "disk           = %s\n", disk);
-	if (!dom0) {
-	}
 	fprintf(f, "hostname       = %s\n", host);
 	fprintf(f, "timezone       = %s\n", tz);
 	/*

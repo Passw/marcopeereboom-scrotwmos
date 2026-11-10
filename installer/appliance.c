@@ -582,10 +582,12 @@ appliance_byol_conf(const struct install_answer *ans)
 	    "session_default\t\t= host\n"
 	    "byol\t\t\t= 1\n"
 	    "autorun\t\t\t= ws[-1]:swayidle -w timeout 300 swaylock\n"
-	    "bar_enabled\t\t= 1\n"
-	    "bar_font\t\t= Terminus:style=Bold:pixelsize=20\n"
-	    "program[term]\t\t= foot\n"
-	    "bind[term]\t\t= MOD+Shift+Return\n", f);
+	    "bar_enabled\t\t= 1\n", f);
+	/* The fonts by the screen's density, as a dom0 world's (slot_conf). */
+	fprintf(f, "bar_font\t\t= Terminus:style=Bold:pixelsize=%d\n"
+	    "program[term]\t\t= foot -o font=Terminus:style=Bold:pixelsize=%d\n"
+	    "bind[term]\t\t= MOD+Shift+Return\n", fill_font_px("/sys"),
+	    fill_font_px("/sys"));
 	for (i = 0; i < ans->nsession; i++) {
 		s = &ans->session[i];
 		plan_byol_paths(s, root, home, sizeof(root));
@@ -704,6 +706,24 @@ label_new(void)
 	return (l);
 }
 
+int
+appliance_room(const char *disk, unsigned long long disk_bytes,
+    unsigned long esp_mib, unsigned long swap_mib, unsigned long long min,
+    const char *what)
+{
+	const unsigned long long	mib = 1ULL << 20;
+	/* A MiB before the ESP, and one for the backup GPT at the end. */
+	unsigned long long		used = 2 * mib + esp_mib * mib +
+					    swap_mib * mib;
+
+	if (disk_bytes >= used + min)
+		return (0);
+	warnx("disk %s: %llu MiB leave no room for %s beside the ESP (%lu "
+	    "MiB) and swap (%lu MiB)%s", disk, disk_bytes / mib, what, esp_mib,
+	    swap_mib, swap_mib != 0 ? ": answer a smaller swap" : "");
+	return (-1);
+}
+
 unsigned long
 appliance_swap_mib(const char *swap, unsigned long long ram)
 {
@@ -734,21 +754,16 @@ layout_of(const struct install_answer *ans, const struct appliance_target *t,
     struct appliance *a)
 {
 	const unsigned long long	mib = 1ULL << 20;
-	unsigned long long		swap, used;
+	unsigned long long		swap;
 
 	a->layout.esp_mib = appliance_esp_mib(a);
 	a->layout.swap_mib = appliance_swap_mib(ans->swap, t->ram_bytes);
 	swap = (unsigned long long)a->layout.swap_mib * mib;
 	a->layout.swap_fill = strcmp(ans->swap_fill, "yes") == 0;
 	/* A MiB before the ESP, and one for the backup GPT at the end. */
-	used = 2 * mib + a->layout.esp_mib * mib + swap;
-	if (t->disk_bytes < used + APPLIANCE_SWMDATA_MIN_BYTES) {
-		warnx("disk %s: %llu MiB leave no room for swmdata beside the "
-		    "ESP (%lu MiB) and swap (%lu MiB)%s", t->disk,
-		    t->disk_bytes / mib, a->layout.esp_mib, a->layout.swap_mib,
-		    swap != 0 ? ": answer a smaller swap" : "");
+	if (appliance_room(t->disk, t->disk_bytes, a->layout.esp_mib,
+	    a->layout.swap_mib, APPLIANCE_SWMDATA_MIN_BYTES, "swmdata") != 0)
 		return (-1);
-	}
 	a->layout.esp = part_name(t->disk, 1);
 	a->layout.swap = swap != 0 ? part_name(t->disk, 2) : NULL;
 	a->layout.swmdata = part_name(t->disk, swap != 0 ? 3 : 2);
@@ -1109,43 +1124,14 @@ out:
 static int
 passwords_tty(struct appliance *a)
 {
-	char	 prompt[KEYS_WORLD_USER_MAX + 32], *p1, *p2;
+	char	*p1;
 	size_t	 n;
-	int	 same;
 
 	/* No stdio buffer keeps what is typed: only ask_secret's, wiped. */
 	(void)setvbuf(stdin, NULL, _IONBF, 0);
 	for (n = 0; n < a->nslot; n++) {
-		for (;;) {
-			(void)snprintf(prompt, sizeof(prompt),
-			    "Password for %s", a->user[n]);
-			if ((p1 = ask_secret(prompt)) == NULL)
-				return (-1);
-			if (!provision_pass_ok(p1)) {
-				explicit_bzero(p1, strlen(p1));
-				free(p1);
-				warnx("slot %zu: the password must be %d-%d "
-				    "printable ASCII chars; again", n + 1,
-				    INSTALL_PASSPHRASE_MIN,
-				    KEYS_WORLD_PASS_MAX);
-				continue;
-			}
-			(void)snprintf(prompt, sizeof(prompt),
-			    "Again, for %s", a->user[n]);
-			if ((p2 = ask_secret(prompt)) == NULL) {
-				explicit_bzero(p1, strlen(p1));
-				free(p1);
-				return (-1);
-			}
-			same = strcmp(p1, p2) == 0;
-			explicit_bzero(p2, strlen(p2));
-			free(p2);
-			if (same)
-				break;
-			explicit_bzero(p1, strlen(p1));
-			free(p1);
-			warnx("they differ; again");
-		}
+		if ((p1 = appliance_ask_password(a->user[n])) == NULL)
+			return (-1);
 		if (keep_pass(a, n, p1) != 0) {
 			free(p1);
 			return (-1);
@@ -1153,6 +1139,42 @@ passwords_tty(struct appliance *a)
 		free(p1);
 	}
 	return (0);
+}
+
+char *
+appliance_ask_password(const char *user)
+{
+	char	 prompt[KEYS_WORLD_USER_MAX + 32], *p1, *p2;
+	int	 same;
+
+	for (;;) {
+		(void)snprintf(prompt, sizeof(prompt), "Password for %s", user);
+		if ((p1 = ask_secret(prompt)) == NULL)
+			return (NULL);
+		if (!provision_pass_ok(p1)) {
+			explicit_bzero(p1, strlen(p1));
+			free(p1);
+			/* Never the username: a dom0's picks a world. */
+			warnx("the password must be %d-%d printable ASCII "
+			    "chars; again", INSTALL_PASSPHRASE_MIN,
+			    KEYS_WORLD_PASS_MAX);
+			continue;
+		}
+		(void)snprintf(prompt, sizeof(prompt), "Again, for %s", user);
+		if ((p2 = ask_secret(prompt)) == NULL) {
+			explicit_bzero(p1, strlen(p1));
+			free(p1);
+			return (NULL);
+		}
+		same = strcmp(p1, p2) == 0;
+		explicit_bzero(p2, strlen(p2));
+		free(p2);
+		if (same)
+			return (p1);
+		explicit_bzero(p1, strlen(p1));
+		free(p1);
+		warnx("they differ; again");
+	}
 }
 
 int

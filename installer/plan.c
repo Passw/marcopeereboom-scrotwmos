@@ -560,8 +560,8 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	    "          0 1\n"
 	    "LABEL=" INSTALL_LABEL_ESP "        /boot/efi  vfat  "
 	    "noatime,umask=0077  0 2\n%s", swap != NULL ?
-	    "/dev/mapper/" PLAN_SWAP_MAPPER "  none  swap  defaults  0 0\n" :
-	    ""), 0644);
+	    "/dev/mapper/" PLAN_SWAP_MAPPER "  none  swap  defaults,nofail"
+	    "  0 0\n" : ""), 0644);
 	/*
 	 * The swap's crypttab line, the only one: runit opens it at each
 	 * boot under a new key from /dev/urandom and makes it swap.  The
