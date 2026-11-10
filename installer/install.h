@@ -128,6 +128,11 @@ struct install_session {
 #define INSTALL_BYOL_DATA	"/var/lib/scrotwmos"
 #define INSTALL_BYOL_DISK	"32G"
 #define INSTALL_BYOL_TREE	"usr/lib/scrotwmos"
+/*
+ * byol dark (the answer's dark = yes): this file there, the compositor's
+ * run script makes Firefox, GTK and Chromium dark at each start.
+ */
+#define FILL_DARK		"/etc/scrotwmos/dark"
 
 struct install_answer {
 	char	*base;		/* "dom0" (the appliance, its worlds;
@@ -157,11 +162,13 @@ struct install_answer {
 				   boot, input and NICs alike		*/
 	char	*points;	/* "yes"/"no" (default yes): a home's
 				   points, each hour			*/
-	char	*swap;		/* dom0 with worlds: "auto" (default), "none",
+	char	*swap;		/* dom0 or byol: "auto" (default), "none",
 				   or a size, "8G"/"512M"		*/
-	char	*swap_fill;	/* dom0 with worlds: "yes" (default) fills
+	char	*swap_fill;	/* dom0 or byol: "yes" (default) fills
 				   the swap with ciphertext; "no" leaves
 				   that part of the disk as it was	*/
+	char	*dark;		/* byol: "yes" (default) dark Firefox,
+				   GTK and Chromium (FILL_DARK)	*/
 	char	*packages;	/* byol: package sets on top of the base;
 				   default "shell".  dom0: per world	*/
 	struct install_world	world[INSTALL_WORLDS_MAX];

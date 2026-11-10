@@ -10168,10 +10168,13 @@ main(int argc, char **argv)
 		at("fb/etc/sv/swm-wl/run", p, sizeof(p));
 		got = ok ? slurp(p, &glen) : NULL;
 		ok = got != NULL && strstr((char *)got,
-		    "-ge 170 ] && px=28 ff=1.25\n") != NULL &&
+		    "-ge 170 ] && px=28 ff=1.5\n") != NULL &&
 		    strstr((char *)got, "/srv/*/etc/xdg/foot/foot.ini") != NULL &&
 		    strstr((char *)got, "export CHROME_FLAGS=\"--force-device-"
-		    "scale-factor=$ff\"\n") != NULL;
+		    "scale-factor=$ff\"\n") != NULL &&
+		    strstr((char *)got, "[ -e /etc/scrotwmos/dark ] && dark=1\n")
+		    != NULL &&
+		    strstr((char *)got, "\texport GTK_THEME=Adwaita:dark\n") != NULL;
 		free(got);
 		/* The lock: swaylock's config, zzz's hook. */
 		at("fb/etc/swaylock/config", p, sizeof(p));

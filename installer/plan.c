@@ -570,6 +570,10 @@ plan_compute(const struct install_answer *ans, const char *disk,
 		    "\n" PLAN_SWAP_MAPPER "  PARTUUID=%s  /dev/urandom  "
 		    "swap,cipher=aes-xts-plain64,size=512\n", swap_uuid),
 		    0600);
+	/* Dark, the user's choice: the run script reads it (FILL_DARK). */
+	if (strcmp(ans->dark, "yes") == 0)
+		step_write(p, "mark the desktop dark",
+		    xasprintf("%s" FILL_DARK, target), xstrdup(""), 0644);
 	step_write(p, "write the hostname",
 	    xasprintf("%s/etc/hostname", target),
 	    xasprintf("%s\n", ans->hostname), 0644);

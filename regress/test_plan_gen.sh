@@ -372,7 +372,7 @@ ls -a "$W" | grep -q '^\.swmplan' &&
 printf '%s\n' \
     byol "" "" u "" "" \
     "shell,go-development" \
-    yes tty2 ttyS0,115200 4G no "" "" > "$W/byol.in"
+    yes tty2 ttyS0,115200 4G no no "" "" > "$W/byol.in"
 off_media
 wizard "$W/byol.in" "$W/byol.out" "$W/byol.plan"
 [ "$_rc" = 0 ] && grep -q "Wrote and validated" "$W/byol.out" &&
@@ -397,6 +397,7 @@ grep -qx "packages       = shell,go-development" "$W/byol.plan" &&
 grep -qx "serial_console = ttyS0,115200" "$W/byol.plan" &&
     grep -qx "swap           = 4G" "$W/byol.plan" &&
     grep -qx "swap_fill      = no" "$W/byol.plan" &&
+    grep -qx "dark           = no" "$W/byol.plan" &&
     ! grep -q "allow_hotplug\|Allow hotplug" "$W/byol.plan" "$W/byol.out" &&
     grep -qx "repo           = https://repo-fastly.voidlinux.org/current" \
     "$W/byol.plan" &&
@@ -464,7 +465,7 @@ wizard "$W/bs.in" "$W/bs.out" "$W/bs.plan"
 mkdir -p "$W/repo-empty" "$W/repo-dir"
 : > "$W/repo-dir/$_arch"
 printf '%s\n' byol "" "" u "" "" \
-    "shell,go-development" yes ttyS0,115200 "" "" http://mirror.test \
+    "shell,go-development" yes ttyS0,115200 "" "" "" http://mirror.test \
     "$W/repo-empty" http://mirror.test/current "" > "$W/mirror.in"
 wizard "$W/mirror.in" "$W/mirror.out" "$W/mirror.plan"
 [ "$_rc" = 0 ] &&
@@ -476,7 +477,7 @@ wizard "$W/mirror.in" "$W/mirror.out" "$W/mirror.plan"
     pass "a repo without the packages is said, and the repo asked again" ||
     { show "$W/mirror.out"; fail "a repo without the packages was taken"; }
 printf '%s\n' byol "" "" u "" "" \
-    "shell,go-development" yes ttyS0,115200 "" "" "$W/repo-dir" "" \
+    "shell,go-development" yes ttyS0,115200 "" "" "" "$W/repo-dir" "" \
     > "$W/rdir.in"
 wizard "$W/rdir.in" "$W/rdir.out" "$W/rdir.plan"
 [ "$_rc" = 0 ] && grep -qx "repo           = $W/repo-dir" "$W/rdir.plan" &&

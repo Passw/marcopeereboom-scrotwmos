@@ -986,6 +986,12 @@ ask_advanced(FILE *f, int dom0, const char *fetch)
 			fprintf(f, "swap_fill      = %s\n", s);
 			free(s);
 		}
+		/* byol's desktop, its user's choice. */
+		if (!dom0) {
+			s = ask_choice("Dark mode", yesno, "yes");
+			fprintf(f, "dark           = %s\n", s);
+			free(s);
+		}
 		/* Asked again until it holds the packages: never at the end. */
 		for (;;) {
 			s = ask_valid("Package repository",

@@ -688,6 +688,7 @@ static const struct field fields[] = {
 	{ "points",		offsetof(struct install_answer, points),	0, v_yesno },
 	{ "swap",		offsetof(struct install_answer, swap),		0, v_swap },
 	{ "swap_fill",		offsetof(struct install_answer, swap_fill),	0, v_yesno },
+	{ "dark",		offsetof(struct install_answer, dark),		0, v_yesno },
 	/* byol's package sets; a dom0 world names its own (world_packages). */
 	{ "packages",		offsetof(struct install_answer, packages),	0, v_pkgsets },
 };
@@ -1350,6 +1351,14 @@ answer_parse(const char *path, struct install_answer *ans)
 	 */
 	answer_default(&ans->swap, "auto");
 	answer_default(&ans->swap_fill, "yes");
+	/* Dark is byol's desktop's, its user's choice; a dom0's is its own. */
+	if (ans->dark != NULL && dom0) {
+		warnx("%s: dark is a byol's", path);
+		answer_free(ans);
+		return (-1);
+	}
+	if (!dom0)
+		answer_default(&ans->dark, "yes");
 
 	/* hostname is advanced; default it when unset. */
 	answer_default(&ans->hostname, "scrotwmos");
@@ -1388,6 +1397,7 @@ answer_free(struct install_answer *ans)
 	free(ans->points);
 	free(ans->swap);
 	free(ans->swap_fill);
+	free(ans->dark);
 	free(ans->packages);
 	for (i = 0; i < ans->nworld; i++) {
 		free(ans->world[i].name);

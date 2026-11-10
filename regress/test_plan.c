@@ -144,7 +144,7 @@ main(void)
 	int			 i_part, i_mkroot, i_xbps, i_rc;
 	int			 i_umount, i_user, i_fstab;
 
-	tally_plan(60);
+	tally_plan(61);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -267,6 +267,9 @@ main(void)
 	    strstr(p.step[i_fstab].content,
 	    "/dev/mapper/swmswap  none  swap") != NULL,
 	    "the swap: a partition, a new key each boot, in fstab");
+	/* --- dark by default: the run script's marker --- */
+	tally_check(find_write(&p, "/mnt/etc/scrotwmos/dark") >= 0,
+	    "dark by default: its marker written");
 	/* --- the screen: five headings, as a dom0's install --- */
 	{
 		size_t	k;

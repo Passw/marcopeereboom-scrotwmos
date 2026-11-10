@@ -191,8 +191,14 @@ test_worlds(void)
 	    !parses(D W4 "swap_fill = no\nswap_fill = no\n"),
 	    "swap_fill: empty, 1, YES and a second one are refused");
 	tally_check(parse(B "swap_fill = no\n", &ans) == 0 &&
-	    streq(ans.swap_fill, "no") && streq(ans.swap, "auto"),
-	    "byol: swap_fill taken, swap auto by default, as a dom0's");
+	    streq(ans.swap_fill, "no") && streq(ans.swap, "auto") &&
+	    streq(ans.dark, "yes"),
+	    "byol: swap_fill taken, swap auto by default, as a dom0's; dark");
+	answer_free(&ans);
+	tally_check(parse(B "dark = no\n", &ans) == 0 &&
+	    streq(ans.dark, "no") && !parses(D W4 "dark = yes\n") &&
+	    !parses(B "dark = maybe\n"),
+	    "dark: a byol's, yes or no; a dom0's refused");
 	answer_free(&ans);
 	tally_check(parse(D W4 "points = no\n", &ans) == 0 &&
 	    streq(ans.points, "no"), "points = no is taken");
@@ -840,7 +846,7 @@ main(void)
 	struct install_answer	ans;
 	struct sigaction	sa;
 
-	tally_plan(142);
+	tally_plan(143);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
