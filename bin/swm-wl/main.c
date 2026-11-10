@@ -6171,11 +6171,14 @@ new_keyboard(struct wlr_input_device *device, enum key_trust trust)
 	wlkb->wlr_keyboard = kb;
 	wlkb->trust = trust;
 
-	/* Set up the XKB keymap.  Prefer a precompiled keymap: the dom0 UKI
-	 * ships only the layout chosen at install, compiled once into
-	 * /etc/scrotwmos/keymap.xkb, so no /usr/share/X11/xkb tree (~3MB) rides
-	 * in the image.  Where that file is absent (dev, byol -- the data tree
-	 * is present there) fall back to compiling from the RMLVO defaults. */
+	/*
+	 * The XKB keymap.  The dom0 has no /usr/share/X11/xkb tree (~3MB):
+	 * its layout is precompiled, /etc/scrotwmos/keymap.xkb (the stub
+	 * serves the install's from the ESP, unauthenticated, over the
+	 * image's).  A file that fails to load falls back to the image's US
+	 * keymap (keymap_us), which needs no data tree.  With neither file
+	 * (dev, byol: the data tree is there), the RMLVO defaults.
+	 */
 	xkb_ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
 	if (xkb_ctx == NULL) {
 		warnx("xkb_context_new failed");
@@ -6188,9 +6191,11 @@ new_keyboard(struct wlr_input_device *device, enum key_trust trust)
 		keymap = xkb_keymap_new_from_file(xkb_ctx, kf,
 		    XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS);
 		(void)fclose(kf);
-		if (keymap == NULL)
-			warnx("precompiled keymap failed to load; "
-			    "falling back to xkb data");
+		if (keymap == NULL && keymap_us() != NULL) {
+			warnx("keymap.xkb failed to load; US keymap");
+			keymap = xkb_keymap_ref(keymap_us());
+		} else if (keymap == NULL)
+			warnx("keymap.xkb failed to load; xkb data");
 	}
 	if (keymap == NULL)
 		keymap = xkb_keymap_new_from_names(xkb_ctx, NULL,

@@ -361,8 +361,8 @@ config_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
  * ESP's KEYS_KEYMAP_ESP, a compiled keymap, laid unread as
  * KEYS_KEYMAP_FILE after the world's config, over the image's US keymap
  * at that name.  No file, or one out of bounds: nothing laid, US.  It is
- * never parsed here; passwords are typed as US, so a changed one gives
- * another layout and no other unlock.
+ * never parsed here: a changed one is another layout, or US where it
+ * does not load (swm-wl); passwords are typed as US, so no other unlock.
  */
 static void
 keymap_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
