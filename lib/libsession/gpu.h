@@ -479,6 +479,11 @@ int	dev_box_read(const char *sysroot, const char *iomem,
  * display, and the net VM is its one role.  1 or 0.
  */
 int	dev_box_usable(const struct dev_box *box, size_t g);
+/*
+ * Whether the box gives the display GPU's shared paths: read, held or
+ * not (GPU_BOX_READ, GPU_BOX_SHARED).  1 or 0.
+ */
+int	dev_box_shares(const struct dev_box *box);
 /* Each GPU's where and its row per path, on drv as now read.  Pure. */
 void	dev_box_rows(struct dev_box *box);
 /*

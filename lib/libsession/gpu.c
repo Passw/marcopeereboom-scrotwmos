@@ -604,6 +604,12 @@ dev_box_usable(const struct dev_box *box, size_t g)
 	    g < box->ng && gpu_is_net(&box->fn[box->g[g].fi])));
 }
 
+int
+dev_box_shares(const struct dev_box *box)
+{
+	return (box->box == GPU_BOX_READ || box->box == GPU_BOX_SHARED);
+}
+
 void
 dev_box_rows(struct dev_box *box)
 {
@@ -761,8 +767,8 @@ gpu_tree(const struct dev_box *box, const struct gpu_vm *vm,
 
 	memset(pick, 0, sizeof(*pick));
 	pick->path = GPU_NONE;
-	if (box->box != GPU_BOX_READ && box->box != GPU_BOX_NO_DISPLAY &&
-	    box->box != GPU_BOX_SHARED) {
+	/* No display GPU: its NICs still (dev_box_usable). */
+	if (!dev_box_shares(box) && box->box != GPU_BOX_NO_DISPLAY) {
 		if (vm->gpu != NULL)
 			pick->fell = GPU_FELL_NO_BOX;
 		return;
@@ -1633,9 +1639,12 @@ gpu_status_paths(const struct dev_box *box, size_t g)
 		vm.gfxvm = 0;
 		gpu_tree(box, &vm, NULL, &pk);
 		paths |= pk.path;
-		/* A guest with no native context, a slot of the gfx VM free. */
+		/*
+		 * A guest with no native context, a slot of the gfx VM free:
+		 * none on byol's shared box, where no gfx VM starts.
+		 */
 		vm.nctx = 0;
-		vm.gfxvm = 1;
+		vm.gfxvm = box->box != GPU_BOX_SHARED;
 		gpu_tree(box, &vm, NULL, &pk);
 		paths |= pk.path;
 	} else {
@@ -2146,8 +2155,7 @@ gpu_hang_gate(const char *sysroot, const char *proc, const char *release,
 		return (0);
 	}
 	/* byol's shared box too: its VMs' native context is gated alike. */
-	if ((box->box != GPU_BOX_READ && box->box != GPU_BOX_SHARED) ||
-	    box->disp < 0) {
+	if (!dev_box_shares(box) || box->disp < 0) {
 		(void)snprintf(why, len, "no display GPU");
 		return (0);
 	}

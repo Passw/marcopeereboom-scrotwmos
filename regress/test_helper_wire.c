@@ -2517,7 +2517,7 @@ test_device(void)
 int
 main(void)
 {
-	tally_plan(73);
+	tally_plan(74);
 	printf("=== helper_wire round-trip tests ===\n");
 
 	test_bus_mode_minimal();
@@ -4102,7 +4102,17 @@ code_cases(void)
 		for (j = i + 1; j < nitems(box); j++)
 			ASSERT(box[i] != box[j], "two box codes the same");
 	ASSERT(GPU_BOX_NOT_PID1 == 0, "a box never set: not PID 1");
-	PASS("gpu: the fell codes and the box codes are distinct");
+	ASSERT(nitems(box) == GPU_BOX_MAX + 1, "a box code not listed");
+	for (i = 0; i < nitems(box); i++) {
+		struct dev_box	b;
+
+		memset(&b, 0, sizeof(b));
+		b.box = box[i];
+		ASSERT(dev_box_shares(&b) == (box[i] == GPU_BOX_READ ||
+		    box[i] == GPU_BOX_SHARED), "dev_box_shares: a box code");
+	}
+	PASS("gpu: the fell codes and the box codes are distinct; "
+	    "read and shared share");
 }
 
 /* The doc's driver column for row r: "held", or the list joined. */
@@ -4612,6 +4622,31 @@ unit_cases(void)
 	ASSERT(row_of(&b, 1, GPU_VFIO) == NULL,
 	    "a NIC on Thunderbolt: no row, not a GPU's");
 	PASS("gpu: a NIC's unit is its group; its row is its own");
+}
+
+/*
+ * F9's paths (GPU_STATUS): a held box's display GPU gives native context
+ * and the gfx VM; byol's shared box native context alone, no gfx VM.
+ */
+static void
+shared_status_cases(void)
+{
+	static struct helper_gpu_status	 s;
+	struct gpu_fn			 fn[1];
+	struct dev_box			 b;
+
+	mem_fn(&fn[0], "0000:00:02.0", 0x8086, 0x9a49, "i915",
+	    GPU_PARENT_ROOT, 0);
+	mem_box(&b, fn, 1, 0);
+	gpu_status_pack(&b, &s);
+	ASSERT(gpu_status_check(&s) == 0 && s.n == 1 &&
+	    s.g[0].paths == (GPU_NCTX | GPU_GFXVM),
+	    "held: native context and the gfx VM");
+	b.box = GPU_BOX_SHARED;
+	gpu_status_pack(&b, &s);
+	ASSERT(gpu_status_check(&s) == 0 && s.n == 1 &&
+	    s.g[0].paths == GPU_NCTX, "shared: native context, no gfx VM");
+	PASS("gpu: F9's paths: byol's shared box shows no gfx VM");
 }
 
 /* One tree per check, each failing that check alone. */
@@ -5591,6 +5626,7 @@ test_gpu_hold(void)
 	table_doc_cases("../doc/gpu.md");
 	gate_cases();
 	unit_cases();
+	shared_status_cases();
 	swmtool_cases();
 	test_gpu_status();
 	test_gpu_approve();

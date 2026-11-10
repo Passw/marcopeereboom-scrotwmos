@@ -8127,8 +8127,8 @@ monitor_hang_rec(const char *buf, size_t len, void *arg)
 
 	(void)arg;
 	/* A user's record, skipped before any parse. */
-	if (!mon_hang_kernel(buf, len) || (devs.box != GPU_BOX_READ &&
-	    devs.box != GPU_BOX_SHARED) || devs.disp < 0)
+	if (!mon_hang_kernel(buf, len) || !dev_box_shares(&devs) ||
+	    devs.disp < 0)
 		return;
 	d = &devs.fn[devs.disp];
 	if (mon_hang_parse(buf, len, d->addr, d->drv, &r) == MON_HANG_NONE)
