@@ -880,12 +880,15 @@ main(void)
 	    "an unset repo defaults to the public glibc mirror for byol");
 	answer_free(&ans);
 
-	/* byol is a normal OS: it requires a login user + password_hash. */
+	/*
+	 * byol is a normal OS with a login user, which install asks beside
+	 * its password when the plan names none (as the wizard writes it).
+	 */
 	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\ntimezone = UTC\n",
-	    &ans) == -1,
-	    "byol without user/password_hash is refused");
+	    &ans) == 0 && ans.user == NULL && ans.password_hash == NULL,
+	    "byol without user/password_hash parses: install asks them");
 	answer_free(&ans);
 	tally_check(parse(
 	    "base = byol\n"

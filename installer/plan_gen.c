@@ -346,7 +346,7 @@ suggest_timezones(const char *bad)
  * Ask until the answer passes the parser's own check for key, or, when
  * empty_ok, is empty.  Caller frees.
  */
-static char *
+char *
 ask_valid(const char *prompt, const char *def, const char *key,
     int empty_ok, const char *hint)
 {
@@ -591,10 +591,7 @@ ask_sessions(FILE *f, const char *world, int share, const char *pdef,
 		(void)snprintf(q, sizeof(q), "Add a session to %s, or Enter "
 		    "for none", world);
 	else {
-		printf("\nSessions.  Each is a container or a VM, its own uid "
-		    "and root, on workspaces\nof its own; the host keeps the "
-		    "rest.\n");
-		(void)snprintf(q, sizeof(q), "Add a session, or Enter for "
+		(void)snprintf(q, sizeof(q), "\nAdd a session, or Enter for "
 		    "none");
 	}
 	for (i = 0, used = 0; i < max &&
@@ -1081,7 +1078,6 @@ cmd_plan(int argc, char **argv)
 	char		*base, *kbd, *disk, *tz, *host, *pk, *plan = NULL;
 	char		*kp = NULL;
 	char		*rel, *repo;
-	char		*user = NULL;
 	size_t		 plen = 0, i;
 	FILE		*f;
 	int		 ai, dom0, media, decoy = 0, rc = 0;
@@ -1163,10 +1159,6 @@ cmd_plan(int argc, char **argv)
 	}
 	free(kp);
 	disk = ask_disk(sysroot, devroot);
-	if (!dom0) {			/* byol: a real login account */
-		user = ask_valid("Login user", "swm", "user", 0,
-		    "a lowercase name, [a-z][a-z0-9_-], not root or nobody");
-	}
 	host = ask_valid("Hostname", "scrotwmos", "hostname", 0,
 	    "letters, digits, dots and hyphens");
 	if (dom0) {
@@ -1191,7 +1183,6 @@ cmd_plan(int argc, char **argv)
 	fprintf(f, "keyboard       = %s\n", kbd);
 	fprintf(f, "disk           = %s\n", disk);
 	if (!dom0) {
-		fprintf(f, "user           = %s\n", user);
 	}
 	fprintf(f, "hostname       = %s\n", host);
 	fprintf(f, "timezone       = %s\n", tz);
@@ -1246,7 +1237,6 @@ cmd_plan(int argc, char **argv)
 	free(rel);
 	free(kbd);
 	free(disk);
-	free(user);
 	free(host);
 	free(tz);
 	for (i = 0; i < ntaken; i++)

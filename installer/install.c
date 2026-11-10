@@ -598,10 +598,25 @@ cmd_install(int argc, char **argv)
 		 */
 		if ((passphrase = strdup("<passphrase>")) == NULL ||
 		    (ans.password_hash == NULL &&
-		    (ans.password_hash = strdup("<hash>")) == NULL))
+		    (ans.password_hash = strdup("<hash>")) == NULL) ||
+		    (ans.user == NULL && (ans.user = strdup("<user>")) == NULL))
 			err(1, "strdup");
 	} else if (byol) {
 		passphrase = read_passphrase(passfile);
+		/*
+		 * The login user and its password together, at the end: a
+		 * plan with no user has it asked here, beside the password.
+		 */
+		if (ans.user == NULL) {
+			if (batch || !isatty(STDIN_FILENO)) {
+				warnx("byol: the plan names no user (--batch "
+				    "never asks)");
+				goto out;
+			}
+			ans.user = ask_valid("Login user", "swm", "user", 0,
+			    "a lowercase name, [a-z][a-z0-9_-], not root or "
+			    "nobody");
+		}
 		/* None handed in: asked at the terminal (the media's). */
 		if (passphrase == NULL && passfile == NULL && !batch &&
 		    isatty(STDIN_FILENO)) {

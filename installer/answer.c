@@ -1285,17 +1285,11 @@ answer_parse(const char *path, struct install_answer *ans)
 		return (-1);
 	}
 	/*
-	 * byol is a normal OS: it needs a login account.  dom0 has none --
-	 * the boot username is the world selector, not a unix user -- so
-	 * user/password_hash are meaningless there and stay unset.  After
-	 * the keys of the wrong base, so a dom0's plan given base=byol is
-	 * told that first.
+	 * byol is a normal OS with a login account: its user, when the plan
+	 * names none, is asked at install, beside its password.  dom0 has
+	 * none -- the boot username is the world selector, not a unix user
+	 * -- so user/password_hash are meaningless there and stay unset.
 	 */
-	if (!dom0 && ans->user == NULL) {
-		warnx("%s: base=byol requires user", path);
-		answer_free(ans);
-		return (-1);
-	}
 	if (dom0 && ans->nworld == 0) {
 		warnx("%s: a dom0 is its worlds, one at least; this file "
 		    "has no world key", path);

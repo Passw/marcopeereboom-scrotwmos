@@ -202,6 +202,12 @@ int	tmp_path(char *tmp, size_t cap, const char *name);
 
 /* Read a secret from stdin, echo off on a terminal (plan_gen.c); NULL: EOF. */
 char	*ask_secret(const char *prompt);
+/*
+ * Ask until the answer passes the parser's own check for key (empty_ok:
+ * or is empty), saying hint when it does not (plan_gen.c).  Caller frees.
+ */
+char	*ask_valid(const char *prompt, const char *def, const char *key,
+	    int empty_ok, const char *hint);
 /* A line asked, def on an empty one, NULL at EOF; the caller frees. */
 char	*ask_line(const char *prompt, const char *def);
 /* Ask until one of a NULL-terminated choice list; the caller frees. */

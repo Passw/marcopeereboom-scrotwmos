@@ -370,7 +370,7 @@ ls -a "$W" | grep -q '^\.swmplan' &&
 # questions: the serial console (a VT refused), the swap and its fill, no
 # hotplug (a dom0's policy), the repo.
 printf '%s\n' \
-    byol "" "" u "" "" \
+    byol "" "" "" "" \
     "shell,go-development" \
     yes tty2 ttyS0,115200 4G no no "" "" > "$W/byol.in"
 off_media
@@ -385,9 +385,9 @@ _head="swmtool plan -- answer the install questions; writes $W/byol.plan"
     pass "off the media: the tool's heading, and how to install the plan" ||
     { show "$W/byol.out"; fail "off the media the tool's words are wrong"; }
 grep -qx "packages       = shell,go-development" "$W/byol.plan" &&
-    grep -qx "user           = u" "$W/byol.plan" &&
-    ! grep -q "Password" "$W/byol.out" &&
-    pass "byol: a login and its package sets, no password asked" ||
+    ! grep -q "^user" "$W/byol.plan" &&
+    ! grep -q "Password\|Login user\|Sessions\.  Each" "$W/byol.out" &&
+    pass "byol: its package sets; the login and its password asked at install" ||
     { show "$W/byol.plan"; fail "byol: the login or packages are wrong"; }
 ! grep -q "^world\|^password" "$W/byol.plan" &&
     ! grep -q "The plan is valid\|Not done yet\|offline-crackable" \
@@ -421,9 +421,8 @@ MEDIA_BASE=
     ! grep -q "swmtool\|Install it\|The plan is valid" "$W/mbyol.out" &&
     grep -qx "base           = byol" "$W/mbyol.plan" &&
     grep -qx "keyboard       = us" "$W/mbyol.plan" &&
-    grep -qx "user           = u" "$W/mbyol.plan" &&
     grep -qx "packages       = shell,go-development" "$W/mbyol.plan" &&
-    pass "the install media: a byol, its keyboard, login and sets asked" ||
+    pass "the install media: a byol, its keyboard and sets asked" ||
     { show "$W/mbyol.out"; fail "the media does not lay a byol"; }
 
 # A byol's sessions: host refused as a name, a container on 3-4 (the
@@ -431,7 +430,7 @@ MEDIA_BASE=
 # VM whose workspace another has asked again, with no network and an
 # app; each written as session keys, and the plan installs (dry run).
 printf '%s\n' \
-    byol "" "" u "" "" "" no \
+    byol "" "" "" "" "" no \
     host dev-a 3-4 "" "" "" "" yes \
     dev-b 4 5 vm none "" htop "" no "" > "$W/bs.in"
 wizard "$W/bs.in" "$W/bs.out" "$W/bs.plan"
@@ -464,7 +463,7 @@ wizard "$W/bs.in" "$W/bs.out" "$W/bs.plan"
 # with none: each said and asked again; then the mirror's /current.
 mkdir -p "$W/repo-empty" "$W/repo-dir"
 : > "$W/repo-dir/$_arch"
-printf '%s\n' byol "" "" u "" "" \
+printf '%s\n' byol "" "" "" "" \
     "shell,go-development" yes ttyS0,115200 "" "" "" http://mirror.test \
     "$W/repo-empty" http://mirror.test/current "" > "$W/mirror.in"
 wizard "$W/mirror.in" "$W/mirror.out" "$W/mirror.plan"
@@ -476,7 +475,7 @@ wizard "$W/mirror.in" "$W/mirror.out" "$W/mirror.plan"
     ! grep -q "plain http" "$W/mirror.out" &&
     pass "a repo without the packages is said, and the repo asked again" ||
     { show "$W/mirror.out"; fail "a repo without the packages was taken"; }
-printf '%s\n' byol "" "" u "" "" \
+printf '%s\n' byol "" "" "" "" \
     "shell,go-development" yes ttyS0,115200 "" "" "" "$W/repo-dir" "" \
     > "$W/rdir.in"
 wizard "$W/rdir.in" "$W/rdir.out" "$W/rdir.plan"

@@ -37,7 +37,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 
 . "$ROOT/regress/tally.sh"
-PLAN=37
+PLAN=39
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 command -v openssl > /dev/null 2>&1 || skip "no openssl"
@@ -318,6 +318,20 @@ rc=$?
     ! echo "$out" | grep -q "password" \
 	&& pass "a plan with no hash: the password taken, the disk refused" \
 	|| fail "a plan with no hash was refused for its password" "$out"
+
+# 5c: a plan with no user: asked at install, beside its password; with
+#     no terminal (or --batch) it is refused before anything.
+grep -v '^user' "$WORK/answer" > "$WORK/nouser"
+out=$("$SWMTOOL" install -S "$WORK/sys" "$WORK/nouser" < /dev/null 2>&1)
+rc=$?
+[ $rc -eq 3 ] && echo "$out" | grep -q "the plan names no user" \
+	&& pass "a plan with no user, no terminal: refused (exit 3)" \
+	|| fail "a plan with no user was taken with no terminal" "$out"
+out=$("$SWMTOOL" install -S "$WORK/sys" --dry-run "$WORK/nouser" 2>&1)
+rc=$?
+[ $rc -eq 0 ] && echo "$out" | grep -q "<user>" \
+	&& pass "the dry run of a plan with no user names <user>" \
+	|| fail "the dry run of a plan with no user" "$out"
 
 # 6: a short passphrase is taken, said (no floor past one character,
 # 305f18f): the install goes on to the disk's checks, which refuse this one.
