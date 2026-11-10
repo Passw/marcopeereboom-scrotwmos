@@ -144,7 +144,7 @@ main(void)
 	int			 i_part, i_mkroot, i_xbps, i_rc;
 	int			 i_umount, i_user, i_fstab;
 
-	tally_plan(63);
+	tally_plan(66);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -531,6 +531,44 @@ main(void)
 		answer_free(ans5);
 	}
 
+	/* --- tpm = yes: the TPM's slot right after the boot keys --- */
+	{
+		struct install_answer	*ans7 = answer_from(
+		    "base = byol\nkeyboard = us\ndisk = largest\nhostname = h\n"
+		    "user = u\ntpm = yes\n"
+		    "password_hash = " HASH "\ntimezone = UTC\n");
+		struct plan		 tp;
+		size_t			 k;
+		int			 imk = -1, ird = -1;
+
+		tally_check(plan_compute(ans7, "/dev/vda", "/mnt", "t", "r",
+		    "c", "s3kr1t", "abcd1234-0000-4000-8000-0123456789ab", 0,
+		    NULL, &tp) == 0, "tpm = yes: plan_compute succeeds");
+		for (k = 0; k < tp.n; k++) {
+			if (tp.step[k].kind != STEP_CMD ||
+			    strcmp(tp.step[k].argv[0], "t") != 0 ||
+			    !cmd_has(&tp.step[k], "preboot"))
+				continue;
+			if (strcmp(tp.step[k].argv[2], "make") == 0)
+				imk = (int)k;
+			else if (strcmp(tp.step[k].argv[2], "tpm") == 0)
+				ird = (int)k;
+		}
+		tally_check(imk >= 0 && ird == imk + 1 &&
+		    strcmp(tp.step[ird].argv[3], "ready") == 0 &&
+		    strcmp(tp.step[ird].argv[4], "--esp") == 0 &&
+		    strcmp(tp.step[ird].argv[5], "/mnt/boot/efi") == 0 &&
+		    strcmp(tp.step[ird].argv[6], "--root") == 0 &&
+		    strcmp(tp.step[ird].argv[7], "/mnt") == 0 &&
+		    tp.step[ird].argv[8] == NULL && tp.step[ird].secret &&
+		    tp.step[ird].input != NULL &&
+		    strcmp(tp.step[ird].input, "s3kr1t") == 0,
+		    "tpm = yes: the TPM's slot after the keys, the root's KEK, "
+		    "the passphrase on stdin, a secret");
+		plan_free(&tp);
+		answer_free(ans7);
+	}
+
 	/* --- encrypted: LUKS the root, and the plan reflects it end to end --- */
 	{
 		struct install_answer	*ans3 = answer_from(
@@ -712,6 +750,29 @@ main(void)
 			    strcmp(ep.step[ipb + 3].argv[0], "test") == 0,
 			    "preboot: anti-brick, the boot file, a kernel "
 			    "listed and the keys");
+		}
+
+		/*
+		 * The TPM: the hook seals last when the root has its KEK, and
+		 * a failed seal fails no kernel; tpm = no adds no step.
+		 */
+		{
+			int	ih = find_write(&ep,
+				    "/mnt/etc/kernel.d/post-install/"
+				    "60-scrotwmos-efi");
+			const char *h = ih >= 0 ? ep.step[ih].content : "";
+			size_t	k;
+			int	tpm = 0;
+
+			for (k = 0; k < ep.n; k++)
+				if (ep.step[k].kind == STEP_CMD &&
+				    cmd_has(&ep.step[k], "tpm"))
+					tpm = 1;
+			tally_check(strstr(h, "[ -e /etc/swm/tpm.kek ] || "
+			    "exit 0\n/usr/local/bin/swmtool preboot tpm seal "
+			    "||") != NULL && strstr(h, "exit 0\n") != NULL &&
+			    !tpm, "tpm: the hook seals with the TPM on; no "
+			    "TPM step when it is off");
 		}
 
 		/* the mapper is closed after the final unmount (last close step) */

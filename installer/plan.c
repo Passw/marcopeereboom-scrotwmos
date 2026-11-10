@@ -668,6 +668,18 @@ plan_compute(const struct install_answer *ans, const char *disk,
 		    root, (char *)NULL);
 		step_mark_secret(p);
 		/*
+		 * The TPM's slot and its KEK on the target's root; nothing
+		 * sealed: the installer's kernel has no TPM driver.  The
+		 * first boot asks the password, says why, and the target's
+		 * seal service seals (doc/design-byol-tpm.md).
+		 */
+		if (strcmp(ans->tpm, "yes") == 0) {
+			step_cmd(p, "the TPM's slot (swmtool preboot tpm ready)",
+			    passphrase, tool, "preboot", "tpm", "ready",
+			    "--esp", efidir, "--root", target, (char *)NULL);
+			step_mark_secret(p);
+		}
+		/*
 		 * Anti-brick: a UEFI box with empty NVRAM boots only the
 		 * removable path, \EFI\BOOT\BOOTX64.EFI.  Assert it, a
 		 * kernel listed and the keys before we ever reboot -- a

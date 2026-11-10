@@ -21,10 +21,14 @@
  *	swmtool preboot tpm on [--esp <dir>]	the password once
  *	swmtool preboot tpm off [--esp <dir>]
  *	swmtool preboot tpm seal [--esp <dir>]
+ *	swmtool preboot tpm ready --esp <dir> --root <dir>	install's
  *
  * on: keys.wrap's TPM slot, the master under a new random KEK; the KEK
  * kept on the encrypted root, TPM_KEK, root's, 0600; then seal.  The
  * password slots stay: the password is the fallback.
+ * ready: on's slot and KEK, the KEK under the install's root, nothing
+ * sealed (the installer's kernel has no TPM driver): the first boot
+ * asks the password, and its seal service seals.
  * off: the slot out of keys.wrap first (the TPM opens nothing after),
  * then each kernel's sealed file and the KEK.
  * seal: each listed kernel's KEK sealed to the PCRs its boot gives
@@ -395,22 +399,26 @@ tpm_slot(const struct keys_wrap *kw)
 }
 
 static int
-tpm_on(const char *esp)
+tpm_on(const char *esp, const char *root, int seal)
 {
 	struct keys_wrap kw;
 	uint8_t		 master[KEYS_MASTER_LEN], kek[KEYS_KEK_LEN];
+	char		 kdir[PATH_MAX];
 	char		*pass = NULL;
 	int		 dirfd = -1, kfd = -1, rc = -1;
 
+	if ((size_t)snprintf(kdir, sizeof(kdir), "%s" TPM_KEK_DIR, root) >=
+	    sizeof(kdir))
+		return (-1);
 	if ((dirfd = byol_open(esp)) == -1 || wrap_read(dirfd, &kw) != 0)
 		goto out;
 	if (tpm_slot(&kw) >= 0) {
-		printf("preboot tpm: the TPM slot is there already; sealing "
-		    "again\n");
-		rc = tpm_seal(esp);
+		printf("preboot tpm: the TPM slot is there already%s\n",
+		    seal ? "; sealing again" : "");
+		rc = seal ? tpm_seal(esp) : 0;
 		goto out;
 	}
-	if (access(TPM_DEV, R_OK | W_OK) != 0) {
+	if (seal && access(TPM_DEV, R_OK | W_OK) != 0) {
 		warn("preboot tpm: %s", TPM_DEV);
 		goto out;
 	}
@@ -427,19 +435,19 @@ tpm_on(const char *esp)
 		goto out;
 	}
 	/* The KEK first: a keys.wrap with a slot no KEK opens seals nothing. */
-	if ((mkdir(TPM_KEK_DIR, 0700) != 0 && errno != EEXIST) ||
-	    (kfd = open(TPM_KEK_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	if ((mkdir(kdir, 0700) != 0 && errno != EEXIST) ||
+	    (kfd = open(kdir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
 	    O_CLOEXEC)) == -1 ||
 	    provision_replace_at(kfd, TPM_KEK_NAME, kek, sizeof(kek),
 	    NULL) != 0) {
-		warn("preboot tpm: " TPM_KEK_DIR "/" TPM_KEK_NAME);
+		warn("preboot tpm: %s/" TPM_KEK_NAME, kdir);
 		goto out;
 	}
 	if (wrap_write(dirfd, &kw) != 0)
 		goto out;
 	printf("preboot tpm: the TPM slot is in keys.wrap; the password "
 	    "slots stay\n");
-	rc = tpm_seal(esp);
+	rc = seal ? tpm_seal(esp) : 0;
 out:
 	if (pass != NULL) {
 		explicit_bzero(pass, strlen(pass));
@@ -499,15 +507,19 @@ out:
 }
 
 int
-preboot_tpm(const char *what, const char *esp)
+preboot_tpm(const char *what, const char *esp, const char *root)
 {
 	if (geteuid() != 0) {
 		warnx("preboot tpm: as root (the TPM, the ESP, the root's "
 		    "key)");
 		return (-1);
 	}
+	if (strcmp(what, "ready") == 0)
+		return (root != NULL ? tpm_on(esp, root, 0) : -2);
+	if (root != NULL)
+		return (-2);
 	if (strcmp(what, "on") == 0)
-		return (tpm_on(esp));
+		return (tpm_on(esp, "", 1));
 	if (strcmp(what, "off") == 0)
 		return (tpm_off(esp));
 	if (strcmp(what, "seal") == 0)

@@ -150,6 +150,10 @@ int	fill_font_px(const char *sysroot);
 /* The browsers' scale at that size: "1.5" at FILL_FONT_PX_HIDPI, else 1.0. */
 const char	*fill_scale(int px);
 
+/* The ACPI table a TPM 2.0 is announced in: the installer's kernel has no
+ * TPM driver, so no /dev/tpm0 says it. */
+#define INSTALL_TPM_ACPI	"/sys/firmware/acpi/tables/TPM2"
+
 struct install_answer {
 	char	*base;		/* "dom0" (the appliance, its worlds;
 				   default) or "byol" (Void base-system
@@ -185,6 +189,10 @@ struct install_answer {
 				   that part of the disk as it was	*/
 	char	*dark;		/* byol: "yes" (default) dark Firefox,
 				   GTK and Chromium (FILL_DARK)	*/
+	char	*tpm;		/* byol: "yes" the TPM opens the disk
+				   with no password, the password the
+				   fallback; "no" (default) the password
+				   (doc/design-byol-tpm.md)		*/
 	char	*packages;	/* byol: package sets on top of the base;
 				   default "shell".  dom0: per world	*/
 	struct install_world	world[INSTALL_WORLDS_MAX];
@@ -618,9 +626,10 @@ int	cmd_plan(int argc, char **argv);
 int	cmd_preboot(int argc, char **argv);
 /*
  * swmtool preboot tpm (tpm.c): what "on", "off" or "seal", byol's ESP at
- * esp.  0, -1 said, or -2 for another what.
+ * esp; or "ready", the install's, root its root.  0, -1 said, or -2 for
+ * another what, or a root with any but ready.
  */
-int	preboot_tpm(const char *what, const char *esp);
+int	preboot_tpm(const char *what, const char *esp, const char *root);
 
 /* A copy of s, or the installer ends. */
 static inline char *

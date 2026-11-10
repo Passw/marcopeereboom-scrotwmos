@@ -65,7 +65,9 @@ preboot_usage(void)
 	    "       (the disk's passphrase on stdin)\n"
 	    "       swmtool preboot passwd [--esp <dir>] [--luks <dev>] "
 	    "<user>\n"
-	    "       swmtool preboot tpm on|off|seal [--esp <dir>]\n");
+	    "       swmtool preboot tpm on|off|seal [--esp <dir>]\n"
+	    "       swmtool preboot tpm ready --esp <dir> --root <dir>\n"
+	    "       (the password on stdin)\n");
 }
 
 /* The passphrase: stdin's first line, without its newline. */
@@ -418,11 +420,18 @@ cmd_preboot(int argc, char **argv)
 	(void)setvbuf(stdin, NULL, _IONBF, 0);
 	if (argc == 5 && strcmp(argv[1], "make") == 0)
 		return (preboot_make(argv[2], argv[3], argv[4]) == 0 ? 0 : 1);
-	if ((argc == 3 || (argc == 5 && strcmp(argv[3], "--esp") == 0)) &&
-	    strcmp(argv[1], "tpm") == 0) {
-		if (argc == 5)
-			esp = argv[4];
-		if ((i = preboot_tpm(argv[2], esp)) != -2)
+	if (argc >= 3 && strcmp(argv[1], "tpm") == 0) {
+		const char	*root = NULL;
+
+		for (i = 3; i + 1 < argc; i += 2) {
+			if (strcmp(argv[i], "--esp") == 0)
+				esp = argv[i + 1];
+			else if (strcmp(argv[i], "--root") == 0)
+				root = argv[i + 1];
+			else
+				break;
+		}
+		if (i == argc && (i = preboot_tpm(argv[2], esp, root)) != -2)
 			return (i == 0 ? 0 : 1);
 	}
 	if (argc >= 3 && strcmp(argv[1], "passwd") == 0) {

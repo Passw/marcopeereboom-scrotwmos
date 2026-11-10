@@ -724,7 +724,17 @@ cmd_install(int argc, char **argv)
 		if (plan_appliance(disk, &app.layout, &calls, &plan) != 0)
 			goto out;
 	} else {
-		/* byol: its root filled from the release's byol tree. */
+		/*
+		 * byol: its root filled from the release's byol tree.  A
+		 * plan's TPM on a box with none is refused before the disk
+		 * is touched; a test's loop device has none to look at.
+		 */
+		if (strcmp(ans.tpm, "yes") == 0 && !dry &&
+		    !disk_is_loop(disk) && access(INSTALL_TPM_ACPI, F_OK) != 0) {
+			warnx("the plan says tpm = yes, and this box has no "
+			    "TPM 2.0 (" INSTALL_TPM_ACPI ")");
+			goto out;
+		}
 		if ((conf = appliance_byol_conf(&ans)) == NULL ||
 		    plan_compute(&ans, disk, target, self, rel, conf,
 		    passphrase, luks_uuid, swap_mib, swap_uuid, &plan) != 0)

@@ -210,6 +210,14 @@ test_worlds(void)
 	    !parses(B "dark = maybe\n"),
 	    "dark: a byol's, yes or no; a dom0's refused");
 	answer_free(&ans);
+	tally_check(parse(B "", &ans) == 0 && streq(ans.tpm, "no"),
+	    "tpm: a byol's is no by default, the password alone");
+	answer_free(&ans);
+	tally_check(parse(B "tpm = yes\n", &ans) == 0 &&
+	    streq(ans.tpm, "yes") && !parses(D W4 "tpm = yes\n") &&
+	    !parses(B "tpm = on\n"),
+	    "tpm: a byol's, yes or no; a dom0's refused");
+	answer_free(&ans);
 	tally_check(parse(D W4 "points = no\n", &ans) == 0 &&
 	    streq(ans.points, "no"), "points = no is taken");
 	answer_free(&ans);
@@ -856,7 +864,7 @@ main(void)
 	struct install_answer	ans;
 	struct sigaction	sa;
 
-	tally_plan(144);
+	tally_plan(146);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);

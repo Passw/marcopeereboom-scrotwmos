@@ -62,7 +62,7 @@
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 . "$ROOT/regress/tally.sh"
-PLAN=61
+PLAN=63
 
 [ -x "$SWMTOOL" ] || skip "swmtool not built (make -C installer)"
 
@@ -408,6 +408,21 @@ grep -q "'tty2' will not do: a serial port, not a VT" "$W/byol.out" &&
     ! grep -q "tty2" "$W/byol.plan" &&
     pass "byol: a VT for the serial console is asked again, no tool named" ||
     { show "$W/byol.out"; fail "byol: a VT was taken for the serial console"; }
+# The TPM: asked on a box whose ACPI announces one (the -G sysfs), after
+# dark, its line said first; on a box with none, neither.
+mkdir -p "$W/tpmsys/firmware/acpi/tables"
+: > "$W/tpmsys/firmware/acpi/tables/TPM2"
+! grep -q "^tpm" "$W/byol.plan" && ! grep -q "TPM" "$W/byol.out" &&
+    pass "byol: no TPM on the box, no TPM asked" ||
+    { show "$W/byol.out"; fail "byol: the TPM asked on a box with none"; }
+awk '{ print } $0 == "no" && ++n == 2 { print "yes" }' "$W/byol.in" \
+    > "$W/tbyol.in"
+GPUS="$W/tpmsys" wizard "$W/tbyol.in" "$W/tbyol.out" "$W/tbyol.plan"
+[ "$_rc" = 0 ] && grep -qx "tpm            = yes" "$W/tbyol.plan" &&
+    grep -q "This box has a TPM" "$W/tbyol.out" &&
+    grep -q "The password still opens the disk" "$W/tbyol.out" &&
+    pass "byol: a box with a TPM is asked, its risk said, yes written" ||
+    { show "$W/tbyol.out"; fail "byol: the TPM question is wrong"; }
 # The media installs a byol too: its keyboard asked (no image's keymap),
 # its login and sets, and the media's words (no tool, no "Install it");
 # the VT not given, its refusal names the tool.

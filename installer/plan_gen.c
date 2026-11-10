@@ -524,6 +524,8 @@ ask_pkgs(const char *pdef, const char *fetch, const char *query,
 
 /* The box's GPUs past the display GPU, plan_gpu's word. */
 static int	box_gpu;
+/* The box has a TPM 2.0: its ACPI table under the sysfs -G names. */
+static int	box_tpm;
 
 int
 plan_gpu(const char *sys)
@@ -990,6 +992,22 @@ ask_advanced(FILE *f, int dom0, const char *fetch)
 			fprintf(f, "dark           = %s\n", s);
 			free(s);
 		}
+		/*
+		 * byol's boot by the TPM, asked only when the box has one
+		 * (its ACPI table: the installer's kernel has no TPM
+		 * driver).  The password stays, the fallback.
+		 */
+		if (!dom0 && box_tpm) {
+			printf("This box has a TPM.  With it the box boots on "
+			    "its own after a power cut,\nthe screen locked; "
+			    "but whoever takes the box gets it as far as the "
+			    "lock\nscreen.  The password still opens the disk "
+			    "when the TPM does not.\n");
+			s = ask_choice("Boot without the password, by the TPM",
+			    yesno, "no");
+			fprintf(f, "tpm            = %s\n", s);
+			free(s);
+		}
 		/* Asked again until it holds the packages: never at the end. */
 		for (;;) {
 			s = ask_valid("Package repository",
@@ -1091,7 +1109,7 @@ cmd_plan(int argc, char **argv)
 		else if (strcmp(argv[ai], "-D") == 0 && ai + 1 < argc)
 			devroot = argv[++ai];	/* its nodes, the tests' */
 		else if (strcmp(argv[ai], "-G") == 0 && ai + 1 < argc)
-			gpusys = argv[++ai];	/* the GPUs' sysfs, the tests' */
+			gpusys = argv[++ai];	/* the GPUs' and TPM's sysfs */
 		else if (strcmp(argv[ai], "-R") == 0 && ai + 1 < argc)
 			release = argv[++ai];	/* the media's, for the tests */
 		else if (strcmp(argv[ai], "-M") == 0 && ai + 1 < argc)
@@ -1110,6 +1128,13 @@ cmd_plan(int argc, char **argv)
 		}
 	}
 	box_gpu = plan_gpu(gpusys);
+	{
+		char	tpm[PATH_MAX];
+
+		box_tpm = (size_t)snprintf(tpm, sizeof(tpm), "%s%s", gpusys,
+		    INSTALL_TPM_ACPI + strlen("/sys")) < sizeof(tpm) &&
+		    access(tpm, F_OK) == 0;
+	}
 	/* The labels from /dev with /sys/block; a fixture's from -D alone. */
 	if (devroot == NULL && strcmp(sysroot, "/sys/block") == 0)
 		devroot = "/dev";
