@@ -29,7 +29,8 @@ in(const char *set, char c)
 int
 chromium_flags_ok(const char *line)
 {
-	static const char	name[] = "abcdefghijklmnopqrstuvwxyz0123456789-";
+	static const char	name[] =
+	    "abcdefghijklmnopqrstuvwxyz0123456789-";
 	static const char	value[] = "0123456789.";
 	const char		*p = line;
 
