@@ -7558,7 +7558,11 @@ monitor_gfxvm_tick(void)
 			    i + 1);
 	if (mon_gfxvm_end_due(&monitor_gfxvm))
 		monitor_gfxvm_end("no slot left in it");
-	allowed = !monitor_quit && monitor_hang_gate_ok &&
+	/*
+	 * byol's VMs draw by native context; its tree carries no gfx VM's
+	 * kernel: none starts.
+	 */
+	allowed = !monitor_quit && !privsep_byol && monitor_hang_gate_ok &&
 	    !monitor_hang_trip.tripped && gpu_gfxvm_allowed(&devs);
 	if (mon_gfxvm_due_ms(&monitor_gfxvm, allowed, now) == 0)
 		monitor_gfxvm_start(now);
@@ -7733,13 +7737,19 @@ monitor_screen_tick(void)
 		monitor_gfx_node(&gpu, node, sizeof(node));
 		render = gpu.minor >= 0;
 	}
-	off = mon_screen_off(device_box(), render, monitor_hang_gate_ok,
-	    monitor_hang_book.why, monitor_hang_trip.tripped, why,
-	    sizeof(why));
 	/*
 	 * Off PID 1 (byol, a dev run) there is no screen VM to start, and
-	 * the compositor draws as it can: nothing to say.
+	 * the compositor draws as it can: nothing to say.  byol reads its
+	 * GPUs (device_gpu_read) for its VMs' native context, but its tree
+	 * carries no screen VM's kernel: off, as a dev run's.
 	 */
+	if (privsep_byol) {
+		off = MON_SCREEN_OFF_DEV;
+		(void)strlcpy(why, "byol has no screen VM", sizeof(why));
+	} else
+		off = mon_screen_off(device_box(), render,
+		    monitor_hang_gate_ok, monitor_hang_book.why,
+		    monitor_hang_trip.tripped, why, sizeof(why));
 	if (off != 0 && off != MON_SCREEN_OFF_DEV && !said && !monitor_quit) {
 		said = 1;
 		warnx("screen: not started: %s; the desktop draws with the "
