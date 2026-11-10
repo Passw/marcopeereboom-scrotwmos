@@ -524,7 +524,7 @@ const char	*gpu_state_words(uint8_t state);
 #define GPU_FELL_ABSENT		0x21	/* no such GPU */
 #define GPU_FELL_NOT_HELD	0x22
 #define GPU_FELL_NO_ROW		0x23	/* no allowed VFIO row */
-#define GPU_FELL_NO_BOX		0x24	/* the box is not GPU_BOX_READ */
+#define GPU_FELL_NO_BOX		0x24	/* a box gpu_tree takes none of */
 /* The gfx VM's row is allowed, but no slot of a running one is free. */
 #define GPU_FELL_GFXVM		0x25
 

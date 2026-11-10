@@ -2975,24 +2975,6 @@ gpu_report(const char *sysroot, struct dev_box *box, int released)
 }
 
 /*
- * The GPUs at boot (doc/gpu.md, the driver policy).  The kernel's
- * pci-stub holds every display-class and
- * accelerator-class device (host.fragment's command line); this pass,
- * PID 1's bringup (bin/swm-wl/main.c) as soon as /sys and /dev are up,
- * before anything looks for the display GPU, releases the display
- * GPU to its own driver and keeps the rest for VMs: every other GPU, and
- * the functions of its card in its slot (its vendor's audio, USB-C or
- * UCSI: an AMD APU's slot also holds the CPU's USB and PSP, another
- * vendor's, which keep their drivers).  No display GPU found: every GPU
- * released, nothing held.  No pci-stub (a kernel that holds none):
- * nothing written.  The ids not removed: nothing released (it would go
- * back to pci-stub).  The gate's fixed facts are read before the hold,
- * while every port is awake under pci-stub (cmdline: /proc/cmdline, NULL
- * for none).  Each GPU's table rows are matched after the
- * release, on the drivers then bound, and the box kept.  Returns the
- * functions held, read back, or -1 when the PCI devices cannot be read.
- */
-/*
  * The box read and its gate's fixed facts, the hold's and byol's
  * (device_gpu_read) alike: 0, or -1 said, the PCI devices unreadable.
  */
@@ -3012,6 +2994,24 @@ device_box_scan(const char *sysroot, const char *iomem, const char *cmdline,
 	return (0);
 }
 
+/*
+ * The GPUs at boot (doc/gpu.md, the driver policy).  The kernel's
+ * pci-stub holds every display-class and
+ * accelerator-class device (host.fragment's command line); this pass,
+ * PID 1's bringup (bin/swm-wl/main.c) as soon as /sys and /dev are up,
+ * before anything looks for the display GPU, releases the display
+ * GPU to its own driver and keeps the rest for VMs: every other GPU, and
+ * the functions of its card in its slot (its vendor's audio, USB-C or
+ * UCSI: an AMD APU's slot also holds the CPU's USB and PSP, another
+ * vendor's, which keep their drivers).  No display GPU found: every GPU
+ * released, nothing held.  No pci-stub (a kernel that holds none):
+ * nothing written.  The ids not removed: nothing released (it would go
+ * back to pci-stub).  The gate's fixed facts are read before the hold,
+ * while every port is awake under pci-stub (cmdline: /proc/cmdline, NULL
+ * for none).  Each GPU's table rows are matched after the
+ * release, on the drivers then bound, and the box kept.  Returns the
+ * functions held, read back, or -1 when the PCI devices cannot be read.
+ */
 int
 device_gpu_hold(const char *sysroot, const char *iomem, const char *cmdline)
 {
