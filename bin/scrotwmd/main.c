@@ -1868,6 +1868,65 @@ env_allowed(const char *var)
 	return (0);
 }
 
+/*
+ * The root's Chromium flags (fill root writes them: the screen's scale,
+ * dark): /etc/scrotwmos/chromium-flags, one line of at most
+ * CHROMIUM_FLAGS_MAX bytes, each word --name or --name=value of
+ * [a-z0-9-] and a value of [0-9.].  Void's chromium reads CHROME_FLAGS;
+ * a session's programs take no environment from the host in a VM, and a
+ * container's names only what its config says, so the root says it.
+ * "CHROME_FLAGS=..." in buf, or 0 for none: no file, or one off that
+ * shape, said once.
+ */
+#define CHROMIUM_FLAGS_FILE	"/etc/scrotwmos/chromium-flags"
+#define CHROMIUM_FLAGS_MAX	256
+static int
+chromium_flags(char *buf, size_t len)
+{
+	static int	said;
+	char		line[CHROMIUM_FLAGS_MAX + 2];
+	const char	*p;
+	FILE		*f;
+	size_t		n;
+	int		ok, word = 0, val = 0;
+
+	if ((f = fopen(CHROMIUM_FLAGS_FILE, "re")) == NULL)
+		return (0);
+	ok = fgets(line, sizeof(line), f) != NULL;
+	(void)fclose(f);
+	if (!ok)
+		return (0);
+	n = strcspn(line, "\n");
+	ok = n > 0 && n <= CHROMIUM_FLAGS_MAX && line[n] == '\n';
+	line[n] = '\0';
+	for (p = line; ok && *p != '\0'; p++) {
+		if (!word) {
+			/* A word starts "--", after one space or the start. */
+			ok = p[0] == '-' && p[1] == '-' && p[2] != '\0';
+			word = 1;
+			val = 0;
+			p++;
+			continue;
+		}
+		if (*p == ' ')
+			word = 0;
+		else if (*p == '=' && !val)
+			val = 1;
+		else
+			ok = val ? (*p >= '0' && *p <= '9') || *p == '.' :
+			    (*p >= 'a' && *p <= 'z') ||
+			    (*p >= '0' && *p <= '9') || *p == '-';
+	}
+	ok = ok && word;
+	if (!ok) {
+		if (!said++)
+			wlr_log(WLR_ERROR, "%s: not one line of --flags: "
+			    "Chromium takes none", CHROMIUM_FLAGS_FILE);
+		return (0);
+	}
+	return ((size_t)snprintf(buf, len, "CHROME_FLAGS=%s", line) < len);
+}
+
 static int
 spawn_build_envp(char **out, int max, const char *token)
 {
@@ -1940,6 +1999,15 @@ spawn_build_envp(char **out, int max, const char *token)
 				have_user = 1;
 			out[ei++] = environ[i];
 		}
+	}
+
+	/* The root's Chromium flags, as CHROME_FLAGS (chromium_flags). */
+	{
+		char	cbuf[sizeof("CHROME_FLAGS=") + CHROMIUM_FLAGS_MAX];
+
+		if (ei < max - 4 && chromium_flags(cbuf, sizeof(cbuf)) &&
+		    (out[ei] = strdup(cbuf)) != NULL)
+			ei++;
 	}
 
 	/*

@@ -525,6 +525,23 @@ root_dark(int rootfd, int dark)
 	}
 	rc = fill_file_at(d, "policies.json", pol, strlen(pol), 0644);
 	(void)close(d);
+	if (rc != 0)
+		return (-1);
+	/*
+	 * Chromium's, as Firefox's: its scale and dark.  Void's chromium
+	 * reads CHROME_FLAGS, which scrotwmd sets from this file in every
+	 * session (its chromium_flags), a VM's too.
+	 */
+	(void)snprintf(pol, sizeof(pol), "--force-device-scale-factor=%s%s\n",
+	    fill_font_px("/sys") == FILL_FONT_PX_HIDPI ? "1.5" : "1.0",
+	    dark ? " --force-dark-mode" : "");
+	if (dirs_in(rootfd, KEYS_CONFIG_CONF_DIR) != 0 ||
+	    (d = dir_in(rootfd, KEYS_CONFIG_CONF_DIR)) < 0) {
+		warn("etc/scrotwmos in the image");
+		return (-1);
+	}
+	rc = fill_file_at(d, "chromium-flags", pol, strlen(pol), 0644);
+	(void)close(d);
 	return (rc);
 }
 
