@@ -4091,7 +4091,7 @@ code_cases(void)
 	};
 	static const int	box[] = {
 		GPU_BOX_NOT_PID1, GPU_BOX_NO_STUB, GPU_BOX_SCAN_FAILED,
-		GPU_BOX_NO_DISPLAY, GPU_BOX_READ
+		GPU_BOX_NO_DISPLAY, GPU_BOX_READ, GPU_BOX_SHARED
 	};
 	size_t			i, j, n = nitems(fell);
 
@@ -5400,7 +5400,7 @@ test_gpu_status(void)
 				memset(sent.g[1].addr, '0', HELPER_GPU_ADDR);
 				break;
 			case 17:
-				sent.box = GPU_BOX_READ + 1;
+				sent.box = GPU_BOX_MAX + 1;
 				break;
 			case 18:
 				sent.more = HELPER_GPU_MORE + 1;

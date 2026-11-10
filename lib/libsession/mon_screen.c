@@ -72,6 +72,11 @@ mon_screen_off(const struct dev_box *box, int render, int gate_ok,
 		(void)snprintf(why, len, "a dev run holds no GPU");
 		return (MON_SCREEN_OFF_DEV);
 	}
+	/* byol shares its GPUs with its own OS: no screen VM, nothing said. */
+	if (box->box == GPU_BOX_SHARED) {
+		(void)snprintf(why, len, "byol shares its GPUs");
+		return (MON_SCREEN_OFF_DEV);
+	}
 	/*
 	 * The screen draws on native context alone: the display GPU's row
 	 * of the GPU table allows it (i915's generation 12 parts), and its

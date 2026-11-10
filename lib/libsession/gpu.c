@@ -761,7 +761,8 @@ gpu_tree(const struct dev_box *box, const struct gpu_vm *vm,
 
 	memset(pick, 0, sizeof(*pick));
 	pick->path = GPU_NONE;
-	if (box->box != GPU_BOX_READ && box->box != GPU_BOX_NO_DISPLAY) {
+	if (box->box != GPU_BOX_READ && box->box != GPU_BOX_NO_DISPLAY &&
+	    box->box != GPU_BOX_SHARED) {
 		if (vm->gpu != NULL)
 			pick->fell = GPU_FELL_NO_BOX;
 		return;
@@ -1989,7 +1990,7 @@ gpu_status_check(struct helper_gpu_status *s)
 	struct helper_gpu	*h;
 	uint32_t		 i, p;
 
-	if (s->n > HELPER_GPUS || s->box > GPU_BOX_READ || s->pad != 0 ||
+	if (s->n > HELPER_GPUS || s->box > GPU_BOX_MAX || s->pad != 0 ||
 	    s->more > HELPER_GPU_MORE)
 		return (-1);
 	for (i = 0; i < s->n; i++) {

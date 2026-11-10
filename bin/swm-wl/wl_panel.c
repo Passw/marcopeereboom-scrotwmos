@@ -3600,6 +3600,8 @@ f9_gpu_sample(void)
 		f9_gpu_add("  %-8s none (PCI not read)", "gpus");
 	else if (sp->box == GPU_BOX_NO_DISPLAY)
 		f9_gpu_add("  %-8s none (no display GPU)", "gpus");
+	else if (sp->box == GPU_BOX_SHARED)
+		f9_gpu_add("  %-8s %s (shared, none held)", "gpus", w);
 	else
 		f9_gpu_add("  %-8s %s", "gpus", w);
 	for (i = 0; ok && i < sp->n; i++)

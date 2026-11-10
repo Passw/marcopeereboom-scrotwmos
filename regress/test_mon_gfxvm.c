@@ -245,6 +245,15 @@ test_tree(void)
 	gpu_tree(&b, &vm, NULL, &p);
 	tally_check(p.path == GPU_GFXVM && p.fell == GPU_FELL_ABSENT,
 	    "tree: a named GPU not there: its fall kept, the display's path");
+	/* byol's: native context on the display GPU, no gfx VM, none whole. */
+	box_of(&b, &fn, 0x4c8a, &on, &on, &on);
+	b.box = GPU_BOX_SHARED;
+	vm.gpu = NULL;
+	vm.gfxvm = 0;
+	vm.nctx = 1;
+	gpu_tree(&b, &vm, NULL, &p);
+	tally_check(p.path == GPU_NCTX && !gpu_gfxvm_allowed(&b),
+	    "tree: byol's shared box: native context, no gfx VM");
 }
 
 static void
@@ -650,7 +659,7 @@ test_port(void)
 int
 main(void)
 {
-	tally_plan(66);
+	tally_plan(67);
 	fprintf(stderr, "=== mon_gfxvm ===\n");
 	(void)signal(SIGPIPE, SIG_IGN);
 	test_tree();

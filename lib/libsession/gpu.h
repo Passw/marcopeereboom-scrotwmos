@@ -161,12 +161,18 @@ struct gpu_idlist {
 extern const struct gpu_idlist	gpu_idlists[];
 extern const size_t		gpu_nidlists;
 
-/* The box's verdict: every code but GPU_BOX_READ gives no VM a GPU. */
+/*
+ * The box's verdict: every code but GPU_BOX_READ gives no VM a whole GPU;
+ * GPU_BOX_SHARED gives the display GPU's shared paths (native context)
+ * alone: no screen VM, no gfx VM, nothing held.
+ */
 #define GPU_BOX_NOT_PID1	0	/* the hold never ran: a dev run */
 #define GPU_BOX_NO_STUB		1	/* no pci-stub: GPUs not held */
 #define GPU_BOX_SCAN_FAILED	2	/* the PCI devices unreadable */
 #define GPU_BOX_NO_DISPLAY	3	/* no display GPU found */
 #define GPU_BOX_READ		4	/* GPUs read */
+#define GPU_BOX_SHARED		5	/* read, none held: byol's */
+#define GPU_BOX_MAX		GPU_BOX_SHARED
 
 #define DEV_MAX			16
 #define GPU_GATE_NOT_RUN	255	/* first: the gate has not run */

@@ -377,6 +377,10 @@ test_off(void)
 	tally_check(mon_screen_off(&box, 1, 1, "", 0, why, sizeof(why)) ==
 	    MON_SCREEN_OFF_DEV && strstr(why, "dev run") != NULL,
 	    "off: a dev run: no start, no band");
+	box.box = GPU_BOX_SHARED;
+	tally_check(mon_screen_off(&box, 1, 1, "", 0, why, sizeof(why)) ==
+	    MON_SCREEN_OFF_DEV && strstr(why, "byol") != NULL,
+	    "off: byol's shared GPUs: no start, no band");
 	box.box = GPU_BOX_NO_DISPLAY;
 	tally_check(mon_screen_off(&box, 1, 1, "", 0, why, sizeof(why)) ==
 	    ALERT_SCREEN_OFF_GPU, "off: no display GPU: its band");
@@ -470,7 +474,7 @@ test_ends(void)
 int
 main(void)
 {
-	tally_plan(60);
+	tally_plan(61);
 	test_config();
 	test_book();
 	test_named();

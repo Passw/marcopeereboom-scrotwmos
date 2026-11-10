@@ -2990,6 +2990,26 @@ gpu_report(const char *sysroot, struct dev_box *box, int released)
  * release, on the drivers then bound, and the box kept.  Returns the
  * functions held, read back, or -1 when the PCI devices cannot be read.
  */
+/*
+ * The box read and its gate's fixed facts, the hold's and byol's
+ * (device_gpu_read) alike: 0, or -1 said, the PCI devices unreadable.
+ */
+static int
+device_box_scan(const char *sysroot, const char *iomem, const char *cmdline,
+    struct dev_box *box)
+{
+	long long	t0;
+
+	if (dev_box_read(sysroot, iomem, box) != 0) {
+		warn("gpu: the PCI devices");
+		return (-1);
+	}
+	t0 = monitor_now_ms();
+	dev_box_facts(sysroot, cmdline, box);
+	warnx("gpu: the fixed facts in %lld ms", monitor_now_ms() - t0);
+	return (0);
+}
+
 int
 device_gpu_hold(const char *sysroot, const char *iomem, const char *cmdline)
 {
@@ -2999,20 +3019,14 @@ device_gpu_hold(const char *sysroot, const char *iomem, const char *cmdline)
 	char		 p[PATH_MAX];
 	size_t		 i;
 	int		 found, released;
-	long long	 t0;
 
 	dev_box_free(box);
 	box->box = GPU_BOX_NO_STUB;
 	if (snprintf(p, sizeof(p), "%s/bus/pci/drivers/pci-stub", sysroot) >=
 	    (int)sizeof(p) || stat(p, &st) != 0)
 		return (0);
-	if (dev_box_read(sysroot, iomem, box) != 0) {
-		warn("gpu: the PCI devices");
+	if (device_box_scan(sysroot, iomem, cmdline, box) != 0)
 		return (-1);
-	}
-	t0 = monitor_now_ms();
-	dev_box_facts(sysroot, cmdline, box);
-	warnx("gpu: the fixed facts in %lld ms", monitor_now_ms() - t0);
 	if (gpu_test_nic)
 		warnx("gpu: a TEST release: qemu's e1000e is given whole to "
 		    "the net VM; never ship it");
@@ -3039,22 +3053,20 @@ device_gpu_hold(const char *sysroot, const char *iomem, const char *cmdline)
  * GPU keeps its driver.  The box is read as the hold reads it -- the
  * display GPU, the gate's fixed facts, each GPU's table rows -- so the
  * gate and the VMs' shared paths see the GPUs; without it every VM fell
- * to software rendering.  No whole GPU goes to a VM: none is held.
+ * to software rendering.  No whole GPU goes to a VM: none is held, and
+ * the box is GPU_BOX_SHARED, so no screen VM or gfx VM starts.
  */
 static void
 device_gpu_read(const char *sysroot, const char *iomem, const char *cmdline)
 {
 	struct dev_box	*box = &devs;
-	long long	 t0;
 
 	dev_box_free(box);
-	if (dev_box_read(sysroot, iomem, box) != 0) {
-		warn("gpu: the PCI devices");
+	if (device_box_scan(sysroot, iomem, cmdline, box) != 0)
 		return;
-	}
-	t0 = monitor_now_ms();
-	dev_box_facts(sysroot, cmdline, box);
-	warnx("gpu: the fixed facts in %lld ms", monitor_now_ms() - t0);
+	/* Shared, none held: the gates go by it (GPU_BOX_SHARED). */
+	if (box->box == GPU_BOX_READ)
+		box->box = GPU_BOX_SHARED;
 	dev_box_rows(box);
 	(void)gpu_report(sysroot, box, 1);
 }
@@ -7558,11 +7570,8 @@ monitor_gfxvm_tick(void)
 			    i + 1);
 	if (mon_gfxvm_end_due(&monitor_gfxvm))
 		monitor_gfxvm_end("no slot left in it");
-	/*
-	 * byol's VMs draw by native context; its tree carries no gfx VM's
-	 * kernel: none starts.
-	 */
-	allowed = !monitor_quit && !privsep_byol && monitor_hang_gate_ok &&
+	/* byol's box is GPU_BOX_SHARED: gpu_gfxvm_allowed starts none. */
+	allowed = !monitor_quit && monitor_hang_gate_ok &&
 	    !monitor_hang_trip.tripped && gpu_gfxvm_allowed(&devs);
 	if (mon_gfxvm_due_ms(&monitor_gfxvm, allowed, now) == 0)
 		monitor_gfxvm_start(now);
@@ -7739,17 +7748,11 @@ monitor_screen_tick(void)
 	}
 	/*
 	 * Off PID 1 (byol, a dev run) there is no screen VM to start, and
-	 * the compositor draws as it can: nothing to say.  byol reads its
-	 * GPUs (device_gpu_read) for its VMs' native context, but its tree
-	 * carries no screen VM's kernel: off, as a dev run's.
+	 * the compositor draws as it can: nothing to say (mon_screen_off:
+	 * GPU_BOX_NOT_PID1, GPU_BOX_SHARED).
 	 */
-	if (privsep_byol) {
-		off = MON_SCREEN_OFF_DEV;
-		(void)strlcpy(why, "byol has no screen VM", sizeof(why));
-	} else
-		off = mon_screen_off(device_box(), render,
-		    monitor_hang_gate_ok, monitor_hang_book.why,
-		    monitor_hang_trip.tripped, why, sizeof(why));
+	off = mon_screen_off(device_box(), render, monitor_hang_gate_ok,
+	    monitor_hang_book.why, monitor_hang_trip.tripped, why, sizeof(why));
 	if (off != 0 && off != MON_SCREEN_OFF_DEV && !said && !monitor_quit) {
 		said = 1;
 		warnx("screen: not started: %s; the desktop draws with the "
