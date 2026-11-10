@@ -192,7 +192,7 @@ VENUS = $(A)/venus.o
 MESA_VER := $(shell awk '$$1 == "mesa" { print $$2 }' ../swm-wl/upstream)
 MESA_INC = $(DOM0)/src/mesa-$(MESA_VER)/include
 AGENT_OBJS = $(A)/obj/main.o $(A)/obj/bufs.o $(A)/obj/frame_copy.o \
-	$(A)/obj/frame_give.o \
+	$(A)/obj/frame_give.o $(A)/obj/chromium_flags.o \
 	$(A)/obj/guest.o \
 	$(A)/obj/guest_frame.o \
 	$(A)/obj/guest_gpu.o $(A)/obj/guest_kms.o $(A)/obj/guest_mesa.o \
