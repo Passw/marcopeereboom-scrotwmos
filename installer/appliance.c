@@ -571,7 +571,7 @@ appliance_byol_conf(const struct install_answer *ans)
 	size_t				 len = 0, i;
 	FILE				*f;
 	int				 n = 1 + INSTALL_SESSIONS_MAX;
-	int				 share = 0;
+	int				 share = 0, px;
 
 	if ((f = open_memstream(&buf, &len)) == NULL) {
 		warn("open_memstream");
@@ -584,10 +584,10 @@ appliance_byol_conf(const struct install_answer *ans)
 	    "autorun\t\t\t= ws[-1]:swayidle -w timeout 300 swaylock\n"
 	    "bar_enabled\t\t= 1\n", f);
 	/* The fonts by the screen's density, as a dom0 world's (slot_conf). */
+	px = fill_font_px("/sys");
 	fprintf(f, "bar_font\t\t= Terminus:style=Bold:pixelsize=%d\n"
 	    "program[term]\t\t= foot -o font=Terminus:style=Bold:pixelsize=%d\n"
-	    "bind[term]\t\t= MOD+Shift+Return\n", fill_font_px("/sys"),
-	    fill_font_px("/sys"));
+	    "bind[term]\t\t= MOD+Shift+Return\n", px, px);
 	for (i = 0; i < ans->nsession; i++) {
 		s = &ans->session[i];
 		plan_byol_paths(s, root, home, sizeof(root));
