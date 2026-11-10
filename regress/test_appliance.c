@@ -10169,7 +10169,9 @@ main(int argc, char **argv)
 		got = ok ? slurp(p, &glen) : NULL;
 		ok = got != NULL && strstr((char *)got,
 		    "-ge 170 ] && px=28 ff=1.25\n") != NULL &&
-		    strstr((char *)got, "/srv/*/etc/xdg/foot/foot.ini") != NULL;
+		    strstr((char *)got, "/srv/*/etc/xdg/foot/foot.ini") != NULL &&
+		    strstr((char *)got, "export CHROME_FLAGS=\"--force-device-"
+		    "scale-factor=$ff\"\n") != NULL;
 		free(got);
 		/* The lock: swaylock's config, zzz's hook. */
 		at("fb/etc/swaylock/config", p, sizeof(p));
