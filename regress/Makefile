@@ -60,7 +60,7 @@ TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_ga
 	$(B)/test_conflex $(B)/test_answer \
 	$(B)/test_plan \
 	$(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_keys_place $(B)/test_firmware \
-	$(B)/test_media_key
+	$(B)/test_media_key $(B)/test_tpm2
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
 SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_net_dns $(B)/test_net_time $(B)/test_swap_part $(B)/test_swm_ntp $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_mon_gfx $(B)/test_dom0_floor $(B)/test_mon_gfxvm $(B)/test_mon_screen $(B)/test_mon_log $(B)/test_mon_netfw $(B)/test_net_wifi $(B)/test_mon_wifi $(B)/test_mon_points $(B)/test_mon_tm $(B)/test_qz $(B)/test_libtt $(B)/test_mon_place_wire $(B)/test_backup_place $(B)/test_backup_wire $(B)/test_points_root $(B)/test_libtt_root $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
 NET_DHCP = $(B)/net_dhcp_run $(B)/dhcp_serve $(B)/ntp_serve $(B)/ntp_launch $(B)/test_dhcp_link $(B)/test_net_dhcp_wire
@@ -398,6 +398,11 @@ $(B)/test_mon_wifi: private CFLAGS += $(UBSAN)
 $(B)/test_net_wifi: ../lib/libsession/net_wifi.c ../lib/libsession/net_wifi.h \
     $(LIBBUS) $(LIBCOMPAT)
 $(B)/test_net_wifi: private CFLAGS += $(UBSAN)
+
+# The TPM's commands, freestanding, as the stub and swmtool build them.
+$(B)/test_tpm2: ../lib/libtpm/tpm2.c ../lib/libdigest/sha256.c \
+    ../lib/libtpm/tpm2.h ../lib/libdigest/sha256.h
+$(B)/test_tpm2: private CFLAGS += -D_GNU_SOURCE $(UBSAN)
 
 # The trunk's firmware archive: a tree's files as the stub lays them.
 $(B)/test_mon_netfw: ../lib/libsession/mon_netfw.c ../lib/libdigest/sha256.c \
@@ -1817,6 +1822,7 @@ SUITES = test_tally \
 	test_dep_names \
 	test_keys \
 	test_keys_place \
+	test_tpm2 \
 	test_firmware \
 	test_home_keys \
 	test_ping_range \
@@ -2125,6 +2131,15 @@ $(OK)/test_plan_gen: test_plan_gen.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 $(OK)/test_release_stamp: test_release_stamp.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo "=== Running release key stamp test (a key change rebuilds) ==="
 	@sh test_release_stamp.sh
+	@echo ""
+	@touch $@
+
+# The TPM's commands: without TPM2_DEV their offline half alone; with a
+# resource-managed device (/dev/tpmrm0, as root) all of it
+# (doc/testing.md).
+$(OK)/test_tpm2: $(B)/test_tpm2 | $(OK)
+	@echo "=== Running TPM 2.0 command tests ==="
+	@$(B)/test_tpm2
 	@echo ""
 	@touch $@
 
