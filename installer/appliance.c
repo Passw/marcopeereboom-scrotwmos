@@ -388,7 +388,7 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 	size_t	 len = 0, i, k = 0;
 	FILE	*f;
 	int	 container = strcmp(w->isolation, "container") == 0, share;
-	int	 rescue;
+	int	 rescue, px;
 
 	if ((f = open_memstream(&buf, &len)) == NULL) {
 		warn("open_memstream");
@@ -397,14 +397,16 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 	/* How many slots the world has: rescue removes it only whole. */
 	fprintf(f, "# world_slots\t\t= %d\n", strchr(w->users, ',') != NULL ?
 	    2 : 1);
+	/* The fonts by the screen's density, read on the box at install. */
+	px = fill_font_px("/sys");
 	fprintf(f,
 	    "modkey\t\t\t= Mod4\n"
 	    "session_default\t\t= %s\n"
 	    "bar_enabled\t\t= 1\n"
-	    "bar_font\t\t= Terminus:style=Bold:pixelsize=20\n"
+	    "bar_font\t\t= Terminus:style=Bold:pixelsize=%d\n"
 	    "bar_format\t\t= %s:+E:+I   %%a %%b %%e  %%H:%%M %%Z\n"
-	    "program[term]\t\t= foot\n"
-	    "bind[term]\t\t= MOD+Shift+Return\n", w->name, user);
+	    "program[term]\t\t= foot -o font=Terminus:style=Bold:pixelsize=%d\n"
+	    "bind[term]\t\t= MOD+Shift+Return\n", w->name, px, user, px);
 	if (answer_has_set(w->packages, "shell"))
 		fprintf(f, "program[edit]\t\t= gvim\n"
 		    "bind[edit]\t\t= MOD+Shift+g\n");

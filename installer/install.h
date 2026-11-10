@@ -133,6 +133,15 @@ struct install_session {
  * run script makes Firefox, GTK and Chromium dark at each start.
  */
 #define FILL_DARK		"/etc/scrotwmos/dark"
+/*
+ * The terminal's and the bar's font size, pixels: FILL_FONT_PX, or
+ * FILL_FONT_PX_HIDPI on a screen of FILL_HIDPI_DPI or more (its EDID's
+ * width in cm against its mode's in pixels), read at install on the box.
+ */
+#define FILL_FONT_PX		18
+#define FILL_FONT_PX_HIDPI	28
+#define FILL_HIDPI_DPI		170
+int	fill_font_px(const char *sysroot);
 
 struct install_answer {
 	char	*base;		/* "dom0" (the appliance, its worlds;

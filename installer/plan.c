@@ -203,32 +203,6 @@ static const char	plan_preboot_hook[] =
 	"    mv -f \"$d/kernels.new\" \"$d/kernels\"\n";
 
 /*
- * A session's root made dark (byol's dark = yes): GTK 3's and 4's
- * settings, and Firefox's policy: its theme, its UI, the pages'
- * preference.  <root>
- */
-static const char	plan_dark_script[] =
-	"set -eu\n"
-	"r=$1\n"
-	"mkdir -p \"$r/etc/gtk-3.0\" \"$r/etc/gtk-4.0\" "
-	"\"$r/etc/firefox/policies\"\n"
-	"for v in 3.0 4.0; do\n"
-	"\tprintf '[Settings]\\ngtk-application-prefer-dark-theme=1\\n' \\\n"
-	"\t    > \"$r/etc/gtk-$v/settings.ini\"\n"
-	"done\n"
-	"cat > \"$r/etc/firefox/policies/policies.json\" <<'EOF'\n"
-	"{ \"policies\": { \"Preferences\": {\n"
-	"  \"ui.systemUsesDarkTheme\":\n"
-	"    { \"Value\": 1, \"Status\": \"default\" },\n"
-	"  \"layout.css.prefers-color-scheme.content-override\":\n"
-	"    { \"Value\": 0, \"Status\": \"default\" },\n"
-	"  \"extensions.activeThemeID\":\n"
-	"    { \"Value\": \"firefox-compact-dark@mozilla.org\",\n"
-	"      \"Status\": \"default\" }\n"
-	"} } }\n"
-	"EOF\n";
-
-/*
  * byol's sessions laid under target, as a dom0's world session is
  * (appliance_worlds): each root filled by swmtool fill root from repo and
  * own, the worlds' repo, which brings the agent -- a container's a
@@ -279,23 +253,16 @@ plan_byol_sessions(const struct install_answer *ans, const char *target,
 			    (char *)NULL);
 		free(desc);
 		desc = xasprintf("fill %s's root (swmtool fill root)", s->name);
+		/*
+		 * Dark, the user's choice, in the session's root too (fill
+		 * root's dark or light): a VM takes no environment from the
+		 * host and its root is its image.
+		 */
 		step_cmd(p, desc, NULL, tool, "fill", "root", ans->repo, own,
 		    kernels, s->name, s->packages, s->apps, vm ? "nohome" :
-		    "home", vm ? mnt : at, (char *)NULL);
+		    "home", vm ? mnt : at, strcmp(ans->dark, "yes") == 0 ?
+		    "dark" : "light", (char *)NULL);
 		free(desc);
-		/*
-		 * Dark, the user's choice, in the session's root too: GTK's
-		 * (gvim, Firefox's UI, Chromium) and Firefox's policy.  A VM
-		 * takes no environment from the host and its root is its
-		 * image, so its files are written here; a container's
-		 * Firefox policy the run script keeps at each start.
-		 */
-		if (strcmp(ans->dark, "yes") == 0) {
-			desc = xasprintf("make %s's root dark", s->name);
-			step_cmd(p, desc, NULL, "sh", "-c", plan_dark_script,
-			    "dark", vm ? mnt : at, (char *)NULL);
-			free(desc);
-		}
 		if (vm) {
 			step_cmd(p, "unmount it", NULL, "umount", mnt,
 			    (char *)NULL);

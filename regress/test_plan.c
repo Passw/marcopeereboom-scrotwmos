@@ -407,13 +407,13 @@ main(void)
 		    "session_share[dev-a] = yes\n"
 		    "session[dev-b] = vm\nsession_ws[dev-b] = 5\n"
 		    "session_apps[dev-b] = htop\ndark = no\n");
-		static const char *const	want[][12] = {
+		static const char *const	want[][13] = {
 		    { "mkdir", "-p", "/mnt/var/lib/scrotwmos/vm" },
 		    { "mkdir", "-p", "/mnt/mnt" },
 		    { "mkdir", "-p", "/mnt/srv/dev-a" },
 		    { "t", "fill", "root", INSTALL_REPO_DEFAULT, "r/repo",
 		      "r/kernels", "dev-a", "shell", "", "home",
-		      "/mnt/srv/dev-a" },
+		      "/mnt/srv/dev-a", "light" },
 		    { "mkdir", "-p", "/mnt/var/lib/scrotwmos/home/dev-a" },
 		    { "t", "fill", "home", "500001",
 		      "/mnt/var/lib/scrotwmos/home/dev-a" },
@@ -424,7 +424,7 @@ main(void)
 		      "/mnt/var/lib/scrotwmos/vm/dev-b.img", "/mnt/mnt" },
 		    { "t", "fill", "root", INSTALL_REPO_DEFAULT, "r/repo",
 		      "r/kernels", "dev-b", "shell", "htop", "nohome",
-		      "/mnt/mnt" },
+		      "/mnt/mnt", "light" },
 		    { "umount", "/mnt/mnt" },
 		    { "chown", "500002:500002",
 		      "/mnt/var/lib/scrotwmos/vm/dev-b.img" },
@@ -460,8 +460,8 @@ main(void)
 		answer_free(ans4);
 	}
 	/*
-	 * Dark by default: each session's root made dark after its fill, a
-	 * VM's while its image is mounted, before its unmount.
+	 * Dark by default: each session's root filled dark (fill root's
+	 * dark), a VM's in its image.
 	 */
 	{
 		struct install_answer	*ans6 = answer_from(
@@ -470,8 +470,8 @@ main(void)
 		    "session[dev-a] = container\nsession_ws[dev-a] = 3-4\n"
 		    "session[dev-b] = vm\nsession_ws[dev-b] = 5\n");
 		struct plan		 sp;
-		int			 ia = -1, ib = -1, iu = -1;
-		size_t			 k;
+		size_t			 k, j;
+		int			 nd = 0;
 
 		tally_check(plan_compute(ans6, "/dev/vda", "/mnt", "t", "r",
 		    "c", "s3kr1t", UUID, 0, NULL, &sp) == 0,
@@ -479,22 +479,15 @@ main(void)
 		for (k = 0; k < sp.n; k++) {
 			const struct step	*st = &sp.step[k];
 
-			if (st->kind != STEP_CMD)
+			if (st->kind != STEP_CMD ||
+			    strcmp(st->argv[0], "t") != 0 ||
+			    strcmp(st->argv[2], "root") != 0)
 				continue;
-			if (strcmp(st->desc, "make dev-a's root dark") == 0 &&
-			    cmd_has(st, "/mnt/srv/dev-a"))
-				ia = (int)k;
-			if (strcmp(st->desc, "make dev-b's root dark") == 0 &&
-			    cmd_has(st, "/mnt/mnt"))
-				ib = (int)k;
-			if (ib >= 0 && iu < 0 &&
-			    strcmp(st->argv[0], "umount") == 0)
-				iu = (int)k;
+			for (j = 0; st->argv[j] != NULL; j++)
+				;
+			nd += j == 12 && strcmp(st->argv[11], "dark") == 0;
 		}
-		tally_check(ia >= 0 && ib > ia && iu > ib &&
-		    strstr(sp.step[ib].argv[2],
-		    "gtk-application-prefer-dark-theme=1") != NULL,
-		    "dark: each session's root, a VM's before its unmount");
+		tally_check(nd == 2, "dark: each session's root filled dark");
 		plan_free(&sp);
 		answer_free(ans6);
 	}

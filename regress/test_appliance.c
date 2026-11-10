@@ -8651,12 +8651,18 @@ main(int argc, char **argv)
 		FAILM("the parser refused a slot's config, or took a bad one");
 
 	TEST("a program is bound only when its set brings it");
+	/* The terminal and the bar by the screen's density (fill_font_px). */
+	(void)snprintf(p, sizeof(p), "program[term]\t\t= foot -o "
+	    "font=Terminus:style=Bold:pixelsize=%d\n", fill_font_px("/sys"));
+	(void)snprintf(q, sizeof(q), "bar_font\t\t= Terminus:style=Bold:"
+	    "pixelsize=%d\n", fill_font_px("/sys"));
 	if (strstr(b.app.conf[0], "program[ff]\t\t= firefox\n") != NULL &&
 	    strstr(b.app.conf[0], "program[edit]\t\t= gvim\n") != NULL &&
 	    strstr(b.app.conf[0], "program[cr]") == NULL &&
 	    strstr(b.app.conf[2], "program[ff]") == NULL &&
 	    strstr(b.app.conf[2], "program[edit]\t\t= gvim\n") != NULL &&
-	    strstr(b.app.conf[2], "program[term]\t\t= foot\n") != NULL)
+	    strstr(b.app.conf[2], p) != NULL &&
+	    strstr(b.app.conf[2], q) != NULL)
 		PASS();
 	else
 		FAILM("a binding is wrong");
@@ -10274,6 +10280,44 @@ main(int argc, char **argv)
 	else
 		FAILM("a link was followed");
 #undef BYOL_HEAD
+
+	TEST("fill_font_px: 18 px, 28 at 170 dpi or more, by the EDID");
+	{
+		char		sys[600], c[600];
+		uint8_t		edid[22];
+		int		a, b2, d, e;
+
+#define FPX	"fpx/class/drm/card0-eDP-1"
+		at("fpx", sys, sizeof(sys));
+		at(FPX, c, sizeof(c));
+		ok = mkdirs(c, 0755) == 0;
+		at(FPX "/status", p, sizeof(p));
+		puts_to(p, "connected\n", 0644);
+		at(FPX "/modes", p, sizeof(p));
+		puts_to(p, "2560x1600\n1920x1200\n", 0644);
+		memset(edid, 0, sizeof(edid));
+		edid[21] = 30;		/* 2560 px over 30 cm: 216 dpi */
+		at(FPX "/edid", p, sizeof(p));
+		put(p, edid, sizeof(edid), 0644);
+		a = fill_font_px(sys);
+		edid[21] = 60;		/* over 60 cm: 108 dpi */
+		put(p, edid, sizeof(edid), 0644);
+		b2 = fill_font_px(sys);
+		edid[21] = 30;
+		put(p, edid, sizeof(edid), 0644);
+		at(FPX "/status", p, sizeof(p));
+		puts_to(p, "disconnected\n", 0644);
+		d = fill_font_px(sys);
+#undef FPX
+		at("fpx-none", c, sizeof(c));
+		e = fill_font_px(c);
+		ok = ok && a == FILL_FONT_PX_HIDPI && b2 == FILL_FONT_PX &&
+		    d == FILL_FONT_PX && e == FILL_FONT_PX;
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM("the font size is not the screen's");
 
 	TEST("byol's config: each session's lines at byol's paths, the share");
 	{

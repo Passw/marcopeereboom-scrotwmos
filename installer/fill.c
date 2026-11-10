@@ -112,7 +112,7 @@ static void
 fill_usage(void)
 {
 	fprintf(stderr, "usage: swmtool fill root <repo> <own> <kernels> "
-	    "<session> <sets> <apps> <home|nohome> <mnt>\n"
+	    "<session> <sets> <apps> <home|nohome> <mnt> [dark|light]\n"
 	    "       swmtool fill byol <repo> <sets> <user> <keyboard> <tree> "
 	    "<mnt> [serial]\n"
 	    "       swmtool fill home <uid> <mnt>\n"
@@ -419,17 +419,121 @@ done:
  * The desktop: bitmap fonts allowed (Terminus is one), foot's font, and
  * the resolver file there for the dom0's to be bound over.
  */
+/* <dir>/<card>/<leaf> into p; 0, or -1 when it does not fit. */
+static int
+drm_path(char *p, size_t cap, const char *dir, const char *card,
+    const char *leaf)
+{
+	return ((size_t)snprintf(p, cap, "%s/%s/%s", dir, card, leaf) >= cap ?
+	    -1 : 0);
+}
+
+int
+fill_font_px(const char *sysroot)
+{
+	char		 dir[PATH_MAX], p[PATH_MAX], line[64];
+	unsigned char	 edid[22];
+	struct dirent	*de;
+	unsigned long	 w;
+	DIR		*d;
+	FILE		*f;
+	int		 px = FILL_FONT_PX, fd, on;
+	ssize_t		 n;
+
+	if ((size_t)snprintf(dir, sizeof(dir), "%s/class/drm", sysroot) >=
+	    sizeof(dir) || (d = opendir(dir)) == NULL)
+		return (px);
+	while ((de = readdir(d)) != NULL) {
+		if (strncmp(de->d_name, "card", 4) != 0 ||
+		    strchr(de->d_name, '-') == NULL ||
+		    drm_path(p, sizeof(p), dir, de->d_name, "status") != 0 ||
+		    (f = fopen(p, "re")) == NULL)
+			continue;
+		on = fgets(line, sizeof(line), f) != NULL &&
+		    strcmp(line, "connected\n") == 0;
+		(void)fclose(f);
+		if (!on)
+			continue;
+		/* The first connected screen: its mode's width, its cm. */
+		w = 0;
+		if (drm_path(p, sizeof(p), dir, de->d_name, "modes") == 0 &&
+		    (f = fopen(p, "re")) != NULL) {
+			if (fgets(line, sizeof(line), f) != NULL)
+				w = strtoul(line, NULL, 10);
+			(void)fclose(f);
+		}
+		n = 0;
+		if (drm_path(p, sizeof(p), dir, de->d_name, "edid") == 0 &&
+		    (fd = open(p, O_RDONLY | O_CLOEXEC)) >= 0) {
+			n = read(fd, edid, sizeof(edid));
+			(void)close(fd);
+		}
+		/* EDID byte 21: the screen's width in cm. */
+		if (w > 0 && n == (ssize_t)sizeof(edid) && edid[21] > 0 &&
+		    w * 254 / ((unsigned long)edid[21] * 100) >= FILL_HIDPI_DPI)
+			px = FILL_FONT_PX_HIDPI;
+		break;
+	}
+	(void)closedir(d);
+	return (px);
+}
+
+/*
+ * A root dark (dark) or not: GTK 3's and 4's prefer-dark settings, and
+ * Firefox's policy, its theme, its UI and the pages' preference when
+ * dark, and its scale by the screen's density (fill_font_px) either way.
+ */
+static int
+root_dark(int rootfd, int dark)
+{
+	static const char	gtk[] = "[Settings]\n"
+	    "gtk-application-prefer-dark-theme=1\n";
+	static const char	theme[] =
+	    "  \"ui.systemUsesDarkTheme\":\n"
+	    "    { \"Value\": 1, \"Status\": \"default\" },\n"
+	    "  \"layout.css.prefers-color-scheme.content-override\":\n"
+	    "    { \"Value\": 0, \"Status\": \"default\" },\n"
+	    "  \"extensions.activeThemeID\":\n"
+	    "    { \"Value\": \"firefox-compact-dark@mozilla.org\",\n"
+	    "      \"Status\": \"default\" },\n";
+	char			pol[1024];
+	const char *const	gtkdir[] = { "etc/gtk-3.0", "etc/gtk-4.0" };
+	size_t			i;
+	int			d, rc = 0;
+
+	for (i = 0; dark && rc == 0 && i < 2; i++) {
+		if (dirs_in(rootfd, gtkdir[i]) != 0 ||
+		    (d = dir_in(rootfd, gtkdir[i])) < 0) {
+			warn("%s in the image", gtkdir[i]);
+			return (-1);
+		}
+		rc = fill_file_at(d, "settings.ini", gtk, strlen(gtk), 0644);
+		(void)close(d);
+	}
+	if (rc != 0)
+		return (-1);
+	(void)snprintf(pol, sizeof(pol),
+	    "{ \"policies\": { \"Preferences\": {\n"
+	    "%s  \"layout.css.devPixelsPerPx\":\n"
+	    "    { \"Value\": \"%s\", \"Status\": \"default\" }\n"
+	    "} } }\n", dark ? theme : "",
+	    fill_font_px("/sys") == FILL_FONT_PX_HIDPI ? "1.5" : "1.0");
+	if (dirs_in(rootfd, "etc/firefox/policies") != 0 ||
+	    (d = dir_in(rootfd, "etc/firefox/policies")) < 0) {
+		warn("etc/firefox/policies in the image");
+		return (-1);
+	}
+	rc = fill_file_at(d, "policies.json", pol, strlen(pol), 0644);
+	(void)close(d);
+	return (rc);
+}
+
 static int
 root_desktop(int rootfd)
 {
 	static const char *const	nobitmaps[] = { "70-no-bitmaps.conf",
 	    "70-no-bitmaps-and-emoji.conf", "70-no-bitmaps-except-emoji.conf" };
-	const char	*foot = "[main]\n"
-	    "font=Terminus:style=Bold:pixelsize=18\n"
-	    "login-shell=yes\n"
-	    "\n"
-	    "[scrollback]\n"
-	    "lines=10000\n";
+	char		 foot[160];
 	struct stat	 sb;
 	size_t		 i;
 	int		 d, rc;
@@ -449,6 +553,13 @@ root_desktop(int rootfd)
 		warn("etc/fonts/conf.d in the image");
 		return (-1);
 	}
+	/* The font by the screen's density, as the run script's. */
+	(void)snprintf(foot, sizeof(foot), "[main]\n"
+	    "font=Terminus:style=Bold:pixelsize=%d\n"
+	    "login-shell=yes\n"
+	    "\n"
+	    "[scrollback]\n"
+	    "lines=10000\n", fill_font_px("/sys"));
 	if (dirs_in(rootfd, "etc/xdg/foot") != 0)
 		return (-1);
 	if ((d = dir_in(rootfd, "etc/xdg/foot")) < 0) {
@@ -669,9 +780,12 @@ fill_root(int argc, char **argv)
 {
 	const char	*repo, *own, *kernels, *session, *sets, *apps, *home;
 	const char	*mnt;
-	int		 rootfd, rc, rescue;
+	int		 rootfd, rc, rescue, dark = 1;
 
-	if (argc != 9) {
+	/* Dark unless told light: a dom0's worlds always, a byol's asked. */
+	if (argc == 10 && strcmp(argv[9], "light") == 0)
+		dark = 0;
+	else if (argc != 9 && (argc != 10 || strcmp(argv[9], "dark") != 0)) {
 		fill_usage();
 		return (2);
 	}
@@ -704,7 +818,8 @@ fill_root(int argc, char **argv)
 		return (1);
 	}
 	rc = fill_root_files(rootfd, mnt, own, kernels, session, strcmp(home,
-	    "home") == 0, rescue) != 0 ? 1 : 0;
+	    "home") == 0, rescue) != 0 || root_dark(rootfd, dark) != 0 ?
+	    1 : 0;
 	(void)close(rootfd);
 	/* The locale fill_root_files enabled, generated. */
 	if (rc == 0) {
