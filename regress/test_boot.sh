@@ -32,6 +32,12 @@
 # Test box only: root, the Void toolchain, a repo, /dev/kvm and the edk2
 # firmware -- each a clean skip when absent.
 #
+# With swtpm, a second install, tpm = yes, boots under a TPM
+# (doc/design-byol-tpm.md): the first boot asks the password and says
+# why, and the box seals; the next boots asks nothing; a changed command
+# line on the ESP is refused by the TPM, the password asked, the box
+# seals again; and the boot after asks nothing again.
+#
 # usage: sh test_boot.sh
 #   env: MIRROR  the repo the install fetches from (default the
 #                installer's, repo-fastly.voidlinux.org)
@@ -48,7 +54,7 @@ CRYPT_PASS="correct horse battery staple"
 
 . "$ROOT/regress/tally.sh"
 . "$ROOT/regress/repo_check.sh"
-PLAN=5
+PLAN=10
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 # byol's tree, the one list (mk-byol-tree.sh): its binaries built.
@@ -80,6 +86,7 @@ CRYPT_HASH=$(printf '%s\n' "$CRYPT_PASS" |
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/boot.XXXXXX")
 LOOP=""
 QPID=""
+TPID=""
 
 cleanup() {
 	# A second signal ends what cleanup runs, never cleanup: the signal
@@ -87,6 +94,8 @@ cleanup() {
 	# commands below still take a signal.
 	trap : INT TERM HUP
 	[ -n "$QPID" ] && kill "$QPID" 2>/dev/null || true
+	[ -n "$TPID" ] && kill "$TPID" 2>/dev/null || true
+	sudo -n umount "$WORK/tesp" 2>/dev/null || true
 	sudo -n umount -R "$WORK"/target-* 2>/dev/null || true
 	# A crypt install that died mid-way can leave the mapper open, holding
 	# the loop device; close it (named by its partition) before detaching.
@@ -116,12 +125,13 @@ trap 'exit 1' INT TERM HUP
 sh "$ROOT/scripts/appliance/mk-byol-tree.sh" "$WORK/release/byol" ||
     { fail "mk-byol-tree.sh failed"; exit 1; }
 
-# build_image <tag> <img> <hostname> -- writes an answer, installs onto a
-# fresh loop-backed image, detaches the loop.  Returns 0 on a completed
-# install.  The password is passed by env, never on argv; the answer holds
-# its hash, as the login's.
+# build_image <tag> <img> <hostname> [line] -- writes an answer, installs
+# onto a fresh loop-backed image, detaches the loop.  Returns 0 on a
+# completed install.  The password is passed by env, never on argv; the
+# answer holds its hash, as the login's.  line, when given, is one more
+# answer line.
 build_image() {
-	_tag=$1; _img=$2; _host=$3
+	_tag=$1; _img=$2; _host=$3; _more=${4:-}
 	_target="$WORK/target-$_tag"
 	_ans="$WORK/answer-$_tag"
 	_ilog="$WORK/install-$_tag.log"
@@ -141,6 +151,7 @@ build_image() {
 		[ -z "${MIRROR:-}" ] || printf 'repo = %s\n' "$MIRROR"
 		printf 'serial_console = ttyS0,115200\n'
 		printf 'swap = 1G\n'
+		[ -z "$_more" ] || printf '%s\n' "$_more"
 	} > "$_ans"
 
 	if sudo -n env "SWM_LUKS_PASSPHRASE=$CRYPT_PASS" SWM_TARGET="$_target" \
@@ -227,5 +238,94 @@ NRC=$?
 	&& pass "encrypted: a WRONG password does NOT unlock (key required)" \
 	|| { sed 's/^/    /' "$NLOG" 2>/dev/null | tail -20; \
 	     fail "encrypted: a wrong password was not refused (rc=$NRC)"; }
+
+# ---- the TPM: tpm = yes, booted under swtpm ----
+# One swtpm a boot, its state kept in one directory: a reboot resets
+# the PCRs and keeps the TPM.  Started and stopped by its pid, ours.
+tpm_start() {
+	mkdir -p "$WORK/tpm"
+	rm -f "$WORK/tpm.sock"
+	swtpm socket --tpm2 --tpmstate dir="$WORK/tpm" \
+	    --ctrl type=unixio,path="$WORK/tpm.sock" \
+	    > "$WORK/swtpm.log" 2>&1 &
+	TPID=$!
+	_i=0
+	while [ ! -S "$WORK/tpm.sock" ] && [ $_i -lt 50 ]; do
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+}
+tpm_stop() {
+	[ -z "$TPID" ] || { kill "$TPID" 2>/dev/null; wait "$TPID" 2>/dev/null; }
+	TPID=""
+}
+# tpm_boot <name> <driver args...>: one boot of the TPM image, its log
+# $WORK/tpm-<name>.log, its rc in TRC.
+TVARS="$WORK/tpm-vars.fd"
+tpm_boot() {
+	_n=$1
+	shift
+	tpm_start
+	SWM_TEST_PASS="$CRYPT_PASS" timeout $((CBOOT + 120)) "$DRIVER" \
+	    --img "$TIMG" --ovmf "$OVMF" --vars "$TVARS" \
+	    --tpm "$WORK/tpm.sock" --nogo "Enter passphrase for" "$@" \
+	    --timeout "$((CBOOT + 60))" \
+	    > "$WORK/tpm-$_n.log" 2>"$WORK/tpm-$_n-driver.log"
+	TRC=$?
+	tpm_stop
+}
+tpm_said() {
+	sed 's/^/    /' "$WORK/tpm-$1.log" 2>/dev/null | tail -20
+}
+
+TIMG="$WORK/tpm.img"
+if ! command -v swtpm > /dev/null 2>&1; then
+	skip_note "no swtpm: the TPM's boots" 5
+elif ! build_image tpm "$TIMG" qtpmbox "tpm = yes"; then
+	fail "tpm: swmtool install (tpm = yes) failed"
+	skip_note "no TPM image to boot" 4
+else
+	pass "tpm: swmtool install (tpm = yes) produced the image"
+	cp "$OVMF_VARS" "$TVARS"
+
+	# The first boot: nothing sealed yet; the note, the password, and
+	# the seal service seals what this boot measured.
+	tpm_boot first \
+	    --expect "USERNAME: " --send marco \
+	    --expect "PASSWORD: " --send-env SWM_TEST_PASS \
+	    --nogo "not sealed" --done "sealed in /boot/efi"
+	grep -aq 'THIS IS THE FIRST BOOT WITH THE TPM' "$WORK/tpm-first.log" &&
+	    [ $TRC -eq 0 ] &&
+	    pass "tpm: the first boot says why, takes the password, seals" ||
+	    { tpm_said first; fail "tpm: the first boot (rc=$TRC)"; }
+
+	# Then the TPM opens the disk: no prompt.
+	tpm_boot second --nogo "USERNAME: " --nogo "TPM ERROR" \
+	    --done "hostname to 'qtpmbox'"
+	[ $TRC -eq 0 ] && pass "tpm: the next boot asks nothing" ||
+	    { tpm_said second; fail "tpm: the second boot asked (rc=$TRC)"; }
+
+	# A command line changed on the ESP: the TPM refuses, the stub
+	# says so and asks; the box seals what it booted.
+	TLOOP=$(sudo -n losetup -fP --show "$TIMG") &&
+	    mkdir -p "$WORK/tesp" &&
+	    sudo -n mount "${TLOOP}p1" "$WORK/tesp" &&
+	    sudo -n sed -i 's/$/ panic=30/' \
+	    "$WORK/tesp/EFI/scrotwmos/cmdline" &&
+	    sudo -n umount "$WORK/tesp"
+	[ -z "${TLOOP:-}" ] || sudo -n losetup -d "$TLOOP" 2>/dev/null || true
+	tpm_boot changed \
+	    --expect "USERNAME: " --send marco \
+	    --expect "PASSWORD: " --send-env SWM_TEST_PASS \
+	    --nogo "not sealed" --done "sealed in /boot/efi"
+	grep -aq 'THE TPM DID NOT OPEN THE DISK' "$WORK/tpm-changed.log" &&
+	    [ $TRC -eq 0 ] &&
+	    pass "tpm: a changed command line is refused, asked, sealed again" ||
+	    { tpm_said changed; fail "tpm: a changed boot (rc=$TRC)"; }
+	tpm_boot after --nogo "USERNAME: " --nogo "TPM ERROR" \
+	    --done "hostname to 'qtpmbox'"
+	[ $TRC -eq 0 ] && pass "tpm: after the new seal, it asks nothing" ||
+	    { tpm_said after; fail "tpm: the boot after asked (rc=$TRC)"; }
+fi
 
 tally_done

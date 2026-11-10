@@ -55,7 +55,7 @@
  *                     [--net]
  *                     [--lan] [--tap IFNAME] [--no-nic]
  *                     [--nic MODEL] [--s3] [--vga-std] [--gpu2]
- *                     [--hostdev ADDR] [--aw-bits N]
+ *                     [--hostdev ADDR] [--aw-bits N] [--tpm SOCK]
  *                     [--key CHORD | --keyshot F | --type-env VAR |
  *                      --type-file F | --move | --memdump F | --wait N |
  *                      --until LINE | --until-next LINE |
@@ -140,6 +140,10 @@
  * --aw-bits N makes its address width N, no wider than the host IOMMU's,
  * or qemu refuses the device (often 39).
  *
+ * --tpm SOCK: a TPM 2.0 on the CRB interface, qemu's emulator device fed
+ * by the swtpm listening on the unix socket SOCK (swtpm socket --tpm2
+ * --ctrl type=unixio,path=SOCK): byol's TPM boot, end to end.
+ *
  * --s3: the q35 chipset offers ACPI S3 (ICH9-LPC.disable_s3=0), so the
  * guest's "mem" sleep is a real suspend to RAM and qemu's status turns
  * "suspended".
@@ -200,8 +204,8 @@
 #define END_SECS	10	/* --powershot: frames for at most this long */
 #define WANT_SECS	30	/* the --want lines not yet shown, past the steps */
 /* 27 fixed (kvm+qmp) + 6 usb + 4 usb disk (or 2 nvme disk) + 12 viommu +
- * 6 net + 2 s3 + 4 gpu2 + 4 hostdev + 2*8 --disk + 6 place + NULL */
-#define QARGV_MAX	88
+ * 6 net + 2 s3 + 4 gpu2 + 4 hostdev + 6 tpm + 2*8 --disk + 6 place + NULL */
+#define QARGV_MAX	94
 #define MAX_RULES	8
 #define MAX_WANTS	8
 #define MAX_NOGOS	4
@@ -981,8 +985,8 @@ main(int argc, char **argv)
 	int		 nonic = 0;
 	char		 taparg[96];
 	int		 vga_std = 0, gpu2 = 0;
-	const char	*hostdev = NULL, *awbits = NULL;
-	static char	 hostarg[64], iommuarg[64];
+	const char	*hostdev = NULL, *awbits = NULL, *tpm = NULL;
+	static char	 hostarg[64], iommuarg[64], tpmarg[PATH_MAX + 64];
 	int		 inpipe[2], outpipe[2];
 	int		 i, d, qn, answers = 0, rc = 1, child_exited = 0;
 	int		 closed = 0, s3 = 0, failed = 0;
@@ -1086,6 +1090,8 @@ main(int argc, char **argv)
 			gpu2 = 1;
 		else if (strcmp(argv[i], "--hostdev") == 0)
 			hostdev = arg_after(argc, argv, &i, "--hostdev");
+		else if (strcmp(argv[i], "--tpm") == 0)
+			tpm = arg_after(argc, argv, &i, "--tpm");
 		else if (strcmp(argv[i], "--aw-bits") == 0)
 			awbits = arg_after(argc, argv, &i, "--aw-bits");
 		else if (strcmp(argv[i], "--usb-disk") == 0)
@@ -1206,6 +1212,7 @@ main(int argc, char **argv)
 		    "[--net] [--lan] [--tap IFNAME] [--no-nic] "
 		    "[--nic MODEL] "
 		    "[--s3] [--vga-std] [--gpu2] [--hostdev ADDR] [--aw-bits N] "
+		    "[--tpm SOCK] "
 		    "[--key CHORD | --keyshot F | "
 		    "--type-env VAR | --type-file F | --move | --memdump F | --wait N | --until LINE | --sleep-wake N | "
 		    "--powerdown | --plug | --unplug | --cut]...");
@@ -1424,6 +1431,18 @@ main(int argc, char **argv)
 		    "x-speed=5,slot=10,hotplug=off,addr=0x12");
 		qadd(qargv, &qn, (char *)"-device");
 		qadd(qargv, &qn, hostarg);
+	}
+	/* --tpm: swtpm's socket, qemu's emulator, the CRB interface. */
+	if (tpm != NULL) {
+		if (snprintf(tpmarg, sizeof(tpmarg), "socket,id=chrtpm,path=%s",
+		    tpm) >= (int)sizeof(tpmarg))
+			errx(2, "--tpm too long");
+		qadd(qargv, &qn, (char *)"-chardev");
+		qadd(qargv, &qn, tpmarg);
+		qadd(qargv, &qn, (char *)"-tpmdev");
+		qadd(qargv, &qn, (char *)"emulator,id=tpm0,chardev=chrtpm");
+		qadd(qargv, &qn, (char *)"-device");
+		qadd(qargv, &qn, (char *)"tpm-crb,tpmdev=tpm0");
 	}
 	qadd(qargv, &qn, (char *)"-display");
 	qadd(qargv, &qn, (char *)"none");
