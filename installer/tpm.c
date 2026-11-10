@@ -174,6 +174,41 @@ bad:
 	return (-1);
 }
 
+/*
+ * The event log, read to its end: a sysfs file says 0 for its size, so
+ * nothing that trusts st_size reads it.  A malloc'd buffer, its length
+ * in *len; NULL said.
+ */
+static uint8_t *
+evlog_read(size_t *len)
+{
+	uint8_t	*b;
+	ssize_t	 n;
+	int	 fd;
+
+	*len = 0;
+	if ((fd = open(TPM_EVLOG, O_RDONLY | O_CLOEXEC)) == -1) {
+		warn("preboot tpm: %s", TPM_EVLOG);
+		return (NULL);
+	}
+	if ((b = malloc(EVLOG_MAX)) == NULL) {
+		warn("preboot tpm: the event log");
+		close(fd);
+		return (NULL);
+	}
+	while (*len < EVLOG_MAX &&
+	    (n = read(fd, b + *len, EVLOG_MAX - *len)) > 0)
+		*len += (size_t)n;
+	close(fd);
+	if (*len == 0 || *len == EVLOG_MAX) {
+		warnx("preboot tpm: %s: empty, or more than %u bytes",
+		    TPM_EVLOG, EVLOG_MAX);
+		free(b);
+		return (NULL);
+	}
+	return (b);
+}
+
 /* SHA-256 of the regular file path under dirfd, read in pieces. */
 static int
 hash_file(int dirfd, const char *path, uint8_t out[SHA256_LEN])
@@ -282,8 +317,7 @@ tpm_seal(const char *esp)
 
 	if (kek_read(kek) != 0 || (dirfd = byol_open(esp)) == -1)
 		goto out;
-	if ((log = provision_read(AT_FDCWD, TPM_EVLOG, "the event log", 1,
-	    EVLOG_MAX, &len)) == NULL ||
+	if ((log = evlog_read(&len)) == NULL ||
 	    evlog_replay(log, len, full, cut) != 0)
 		goto out;
 	if ((tfd = open(TPM_DEV, O_RDWR | O_CLOEXEC)) == -1) {
