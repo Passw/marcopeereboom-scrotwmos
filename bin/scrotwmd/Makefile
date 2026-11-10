@@ -101,6 +101,7 @@ GUEST_SRCS = ../../kernel/fb_cmdline.c ../../kernel/count.c \
 # swm-wl's own: the seat's clipboard (wl_clip.h), the log sink (wl_log.h).
 CLIP_SRCS = ../swm-wl/wl_clip.c ../swm-wl/wl_log.c
 OBJS = $(B)/main.o $(B)/bufs.o $(B)/frame_copy.o $(B)/frame_give.o \
+	$(B)/chromium_flags.o \
 	$(B)/guest.o \
 	$(B)/guest_frame.o \
 	$(B)/guest_gpu.o \

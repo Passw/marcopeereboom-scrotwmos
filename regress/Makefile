@@ -44,7 +44,7 @@ COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_gate $(B)/test_f11_screen \
 	$(B)/test_alert $(B)/test_mon_hang $(B)/test_mon_scrub $(B)/test_mon_warm \
 	$(B)/test_gpu_rom \
-	$(B)/test_frame_copy \
+	$(B)/test_frame_copy $(B)/test_chromium_flags \
 	$(B)/test_vm_d0 \
 	$(B)/test_gpu_cfg $(B)/test_fbuf \
 	$(B)/test_vm_frames \
@@ -123,6 +123,11 @@ $(B)/test_alert: private CFLAGS += $(UBSAN)
 $(B)/test_frame_copy: ../bin/scrotwmd/frame_copy.c \
     ../bin/scrotwmd/frame_copy.h
 $(B)/test_frame_copy: private CFLAGS += $(UBSAN)
+
+# The root's Chromium flags' shape (bin/scrotwmd/chromium_flags.c).
+$(B)/test_chromium_flags: ../bin/scrotwmd/chromium_flags.c \
+    ../bin/scrotwmd/chromium_flags.h
+$(B)/test_chromium_flags: private CFLAGS += $(UBSAN)
 
 # A held GPU's ROM record and note (doc/design-gpu-handoff.md).
 $(B)/test_gpu_rom: $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT)
@@ -1782,6 +1787,7 @@ SUITES = test_tally \
 	test_mon_warm \
 	test_gpu_rom \
 	test_frame_copy \
+	test_chromium_flags \
 	test_vm_d0 \
 	test_gpu_cfg \
 	test_fbuf \
@@ -1973,6 +1979,12 @@ $(OK)/test_mon_hang: $(B)/test_mon_hang $(wildcard mon_hang/*.kmsg) | $(OK)
 $(OK)/test_frame_copy: $(B)/test_frame_copy | $(OK)
 	@echo "=== Running copy mode's read that never waits (fake GL) ==="
 	@$(B)/test_frame_copy
+	@echo ""
+	@touch $@
+
+$(OK)/test_chromium_flags: $(B)/test_chromium_flags | $(OK)
+	@echo "=== Running the root's Chromium flags' shape ==="
+	@$(B)/test_chromium_flags
 	@echo ""
 	@touch $@
 
