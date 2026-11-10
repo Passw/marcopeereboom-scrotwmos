@@ -225,7 +225,9 @@ struct wl_output {
 #define KEY_BITSET_SIZE		((768 + 7) / 8)
 
 struct wl_keyboard {
+	struct wl_list		link;		/* keyboards */
 	struct wlr_keyboard	*wlr_keyboard;
+	struct xkb_keymap	*own;		/* its layout, held */
 	struct wl_listener	modifiers;
 	struct wl_listener	key;
 	struct wl_listener	destroy;
@@ -627,5 +629,12 @@ const struct bus_session *bus_buffer_given(struct wlr_buffer *);
 int	bus_session_send_spawn(struct bus_session *, const char *cmd, int ws);
 
 extern uint64_t	next_handle;	/* shared with wl_session.c */
+
+/*
+ * Every keyboard's keymap US (an outside lock client's, us) or its own
+ * again (main.c): passwords are typed as US (doc/design-settings.md,
+ * its keyboard part).
+ */
+void	keyboards_lock_keymap(bool us);
 
 #endif /* _WL_H_ */

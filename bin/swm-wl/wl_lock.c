@@ -709,6 +709,7 @@ lock_unlock_handler(struct wl_listener *listener, void *data)
 	 */
 	lock_remove_per_lock_listeners();
 	current_lock = NULL;
+	keyboards_lock_keymap(false);
 
 	/* Restore normal stacking and focus. */
 	do_stack();
@@ -761,6 +762,8 @@ new_lock_handler(struct wl_listener *listener, void *data)
 
 	current_lock = lock;
 	locked = true;
+	/* Its password typed as US, as the stub reads it. */
+	keyboards_lock_keymap(true);
 
 	lock_hide_normal();
 

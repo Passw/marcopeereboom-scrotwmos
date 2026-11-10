@@ -5470,6 +5470,8 @@ keyboard_handle_destroy(struct wl_listener *listener, void *data)
 	wl_list_remove(&wlkb->modifiers.link);
 	wl_list_remove(&wlkb->key.link);
 	wl_list_remove(&wlkb->destroy.link);
+	wl_list_remove(&wlkb->link);
+	xkb_keymap_unref(wlkb->own);
 	free(wlkb);
 
 	/*
@@ -6091,6 +6093,67 @@ seat_request_cursor_handler(struct wl_listener *listener, void *data)
 
 static void	settings_device(struct wlr_input_device *);
 
+/*
+ * The real keyboards, each with its own layout held
+ * (keyboards_lock_keymap); a program's is not here.
+ */
+static struct wl_list	keyboards = { &keyboards, &keyboards };
+/* An outside lock client holds the session: the keyboards are US. */
+static bool		keyboards_us;
+
+/*
+ * The US keymap, loaded once: the image's (keymap-us.xkb, as
+ * password_utf8's), else xkb's us layout (byol, a dev run).  NULL said.
+ */
+static struct xkb_keymap *
+keymap_us(void)
+{
+	static struct xkb_keymap	*us;
+	static bool			 tried;
+	const struct xkb_rule_names	 names = { .layout = "us" };
+	struct xkb_context		*xc;
+	FILE				*kf;
+
+	if (tried)
+		return (us);
+	tried = true;
+	if ((xc = xkb_context_new(XKB_CONTEXT_NO_FLAGS)) == NULL)
+		return (NULL);
+	if ((kf = fopen("/etc/scrotwmos/keymap-us.xkb", "r")) != NULL) {
+		us = xkb_keymap_new_from_file(xc, kf,
+		    XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS);
+		(void)fclose(kf);
+	}
+	if (us == NULL)
+		us = xkb_keymap_new_from_names(xc, &names,
+		    XKB_KEYMAP_COMPILE_NO_FLAGS);
+	xkb_context_unref(xc);
+	if (us == NULL)
+		warnx("no US keymap: an outside lock reads the layout's keys");
+	return (us);
+}
+
+/*
+ * An outside lock client (byol's swaylock) reads its password through the
+ * keymap the seat gives it.  The stub reads the same password through the
+ * firmware, as US: while the client holds the lock, every keyboard is
+ * US; its own layout comes back at the unlock.  The dom0's own lock reads
+ * its password as US already (password_utf8).
+ */
+void
+keyboards_lock_keymap(bool us)
+{
+	struct wl_keyboard	*wlkb;
+	struct xkb_keymap	*km = us ? keymap_us() : NULL;
+
+	if (us && km == NULL)
+		return;
+	keyboards_us = us;
+	wl_list_for_each(wlkb, &keyboards, link)
+		wlr_keyboard_set_keymap(wlkb->wlr_keyboard, us ? km :
+		    wlkb->own);
+}
+
 static void
 new_keyboard(struct wlr_input_device *device, enum key_trust trust)
 {
@@ -6138,9 +6201,21 @@ new_keyboard(struct wlr_input_device *device, enum key_trust trust)
 		free(wlkb);
 		return;
 	}
-	wlr_keyboard_set_keymap(kb, keymap);
-	xkb_keymap_unref(keymap);
+	/*
+	 * A real keyboard's own layout held, US while an outside lock
+	 * client holds.  A program's (a virtual keyboard) types through
+	 * the keymap it uploads: never swapped, never listed.
+	 */
+	wlkb->own = keymap;
+	if (trust != KEY_PROGRAM && keyboards_us && keymap_us() != NULL)
+		wlr_keyboard_set_keymap(kb, keymap_us());
+	else
+		wlr_keyboard_set_keymap(kb, keymap);
 	xkb_context_unref(xkb_ctx);
+	if (trust != KEY_PROGRAM)
+		wl_list_insert(&keyboards, &wlkb->link);
+	else
+		wl_list_init(&wlkb->link);
 
 	settings_device(device);
 
