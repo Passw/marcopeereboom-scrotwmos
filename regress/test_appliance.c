@@ -9312,7 +9312,7 @@ main(int argc, char **argv)
 		answer_at("abad.conf", "de", FAKE_DISK, "UTC",
 		    "https://m.example/current", NULL);
 		if (caught(build, &b, buf, sizeof(buf)) != 0 ||
-		    b.app.keymap_us || b.app.keymap == NULL ||
+		    b.app.keymap == NULL ||
 		    strstr(b.app.keymap, "/de.xkb") == NULL) {
 			printf("\n    de: %s", buf);
 			ok = 0;

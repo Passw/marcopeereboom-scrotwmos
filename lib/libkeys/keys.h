@@ -668,10 +668,11 @@ int	keys_firmware_rec(uint8_t *out, size_t cap, size_t *len,
 /*
  * The layout chosen at install (doc/design-settings.md, decision 3): one
  * well-known file on the ESP, KEYS_KEYMAP_ESP, a compiled keymap the
- * stub serves unread as KEYS_KEYMAP_FILE, over the image's US keymap at
- * that name.  Bounded, never parsed: a changed one that loads is another
- * layout, one that does not is US (swm-wl); passwords are typed as US,
- * so the unlock is not hit.
+ * stub serves unread as KEYS_KEYMAP_FILE, over the image's own keymap at
+ * that name.  Install always writes it, US too; with none (an install
+ * from before), the image's.  Bounded, never parsed: a changed one that
+ * loads is another layout, one that does not is US (swm-wl); passwords
+ * are typed as US, so the unlock is not hit.
  */
 #define KEYS_KEYMAP_ESP		"keymap.xkb"
 #define KEYS_KEYMAP_FILE	"etc/scrotwmos/keymap.xkb"

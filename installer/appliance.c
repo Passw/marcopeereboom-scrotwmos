@@ -756,7 +756,6 @@ appliance_compute(const struct install_answer *ans,
 		    ans->keyboard);
 		return (-1);
 	}
-	a->keymap_us = strcmp(ans->keyboard, "us") == 0;
 	if (strcmp(ans->timezone, "UTC") != 0) {
 		warnx("timezone %s: a dom0 with worlds runs UTC (a zone of "
 		    "its own is not laid down yet)", ans->timezone);
@@ -1342,10 +1341,11 @@ appliance_laydown(void *arg)
 	 */
 	/*
 	 * The layout chosen, the ESP's one keymap file (KEYS_KEYMAP_ESP),
-	 * which the stub serves over the image's US: none for US.
+	 * which the stub serves over the image's own: US too, so an image
+	 * built with another layout is never the desktop's.
 	 */
-	if (provision(&a->in) == 0 && (a->keymap_us ||
-	    copy_file(a->keymap, AT_FDCWD, espkm, 0644) == 0) &&
+	if (provision(&a->in) == 0 &&
+	    copy_file(a->keymap, AT_FDCWD, espkm, 0644) == 0 &&
 	    mkdirs(dir, 0755) == 0 &&
 	    copy_file(a->media.stub, AT_FDCWD, boot, 0644) == 0) {
 		made = 1;

@@ -126,7 +126,6 @@ struct appliance {
 	struct appliance_media	 media;
 	struct appliance_disk	 layout;
 	char			*keymap;	/* the layout's keymap file */
-	int			 keymap_us;	/* US: no ESP file */
 	struct prov_install	 in;
 	struct prov_world	 world[PROV_WORLDS_MAX];
 	struct prov_image	 image[PROVISION_IMAGES_MAX];

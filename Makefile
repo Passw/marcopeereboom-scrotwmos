@@ -213,7 +213,9 @@ agent: $(BUILDDIR)/agent/scrotwmd
 #               static swm-screen alone as /init, the screen VM's
 #               (doc/design-gfx-all-vm.md; x86_64 only)
 #   host        the dom0's: the scrotwmos package's tree, swm-wl as /init,
-#               and the keymap SWM_KEYMAP_LAYOUT names (default us)
+#               and the keymap SWM_KEYMAP_LAYOUT names (default us): an
+#               install's ESP keymap.xkb is served over it; an install
+#               from before has none and gets this one
 #   installer   the host's config and kernel/installer.fragment; the live
 #               installer's tree, INSTALLER_ROOT, as its initramfs
 #               (make install-media)
@@ -2811,7 +2813,8 @@ $(REL)/swmstub.efi: $(STUB_EFI)
 	install -m 0644 $< $@
 # The layouts an install may pick (doc/design-settings.md, decision 3),
 # each compiled once by mkkeymap: the installer asks one, and puts its
-# file on the ESP for the stub to serve over the image's US keymap.
+# file on the ESP for the stub to serve over the image's own keymap (US
+# too: an image built with another layout is never an install's desktop).
 SWM_KEYMAPS ?= us gb de fr es it nl pt se no dk fi be ch br
 $(REL)/keymaps/.made: $(KOUT)/mkkeymap release-stamps
 	@for l in $(SWM_KEYMAPS); do \
