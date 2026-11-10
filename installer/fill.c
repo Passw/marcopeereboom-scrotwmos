@@ -942,7 +942,8 @@ static const char	byol_run[] =
  * No logind, so no before-sleep.  The login's password unlocks it:
  * byol's one password.  After a boot the TPM opened the compositor
  * starts under its black cover (SWM_LOCKED) and the config's second
- * autorun, lock-start, runs swaylock at once to take the lock.
+ * autorun, lock-start, runs swaylock at once to take the lock, its ring
+ * shown before a key: the screen says it is locked.
  */
 static const char	byol_swaylock[] = "# scrotwmos\ncolor=000000\n"
     "daemonize\n";
@@ -967,9 +968,11 @@ static const char	byol_zzz_lock[] = "#!/bin/sh\n"
 
 static const char	byol_lock_start[] = "#!/bin/sh\n"
     "# scrotwmos: after a boot the TPM opened, the lock at once; the\n"
-    "# compositor holds the screen black until it takes the lock.\n"
+    "# compositor holds the screen black until it takes the lock.  Its\n"
+    "# ring shown, amber, before a key: no one typed a password at this\n"
+    "# boot, and a black screen alone looks like one that hung.\n"
     "grep -qw " KEYS_BYOL_TPM_ARG " /proc/cmdline || exit 0\n"
-    "exec swaylock\n";
+    "exec swaylock --indicator-idle-visible --ring-color ffb000\n";
 
 static int
 byol_lock(int rootfd)

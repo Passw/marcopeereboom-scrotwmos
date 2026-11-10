@@ -10263,7 +10263,8 @@ main(int argc, char **argv)
 		at("fb/etc/scrotwmos/lock-start", p, sizeof(p));
 		got = ok ? slurp(p, &glen) : NULL;
 		ok = got != NULL && strstr((char *)got, "grep -qw swm.tpm=1 "
-		    "/proc/cmdline || exit 0\nexec swaylock\n") != NULL &&
+		    "/proc/cmdline || exit 0\nexec swaylock "
+		    "--indicator-idle-visible --ring-color ffb000\n") != NULL &&
 		    stat(p, &sb) == 0 && (sb.st_mode & 0777) == 0755;
 		free(got);
 		at("fb/etc/sv/swm-tpm-seal/run", p, sizeof(p));
