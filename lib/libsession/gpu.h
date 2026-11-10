@@ -456,6 +456,7 @@ struct dev_box {
 	size_t		 n;
 	int		 disp;		/* the display GPU's fn index, -1 */
 	int		 box;		/* GPU_BOX_* */
+	int		 nohold;	/* no hold runs on it: byol's */
 	struct dev_one	 g[DEV_MAX];
 	size_t		 ng, more;	/* GPUs kept; GPUs past DEV_MAX */
 	int		 irq_remap;	/* some interrupt chip is IR- */

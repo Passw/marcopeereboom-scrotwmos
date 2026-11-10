@@ -68,13 +68,16 @@ mon_screen_off(const struct dev_box *box, int render, int gate_ok,
 	size_t			 i;
 	int			 slot;
 
-	if (box->box == GPU_BOX_NOT_PID1) {
-		(void)snprintf(why, len, "a dev run holds no GPU");
+	/*
+	 * byol holds no GPU, whatever its box's verdict: no screen VM,
+	 * nothing said.
+	 */
+	if (box->nohold || box->box == GPU_BOX_SHARED) {
+		(void)snprintf(why, len, "byol shares its GPUs");
 		return (MON_SCREEN_OFF_DEV);
 	}
-	/* byol shares its GPUs with its own OS: no screen VM, nothing said. */
-	if (box->box == GPU_BOX_SHARED) {
-		(void)snprintf(why, len, "byol shares its GPUs");
+	if (box->box == GPU_BOX_NOT_PID1) {
+		(void)snprintf(why, len, "a dev run holds no GPU");
 		return (MON_SCREEN_OFF_DEV);
 	}
 	/*

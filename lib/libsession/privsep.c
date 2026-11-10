@@ -3060,9 +3060,13 @@ static void
 device_gpu_read(const char *sysroot, const char *iomem, const char *cmdline)
 {
 	struct dev_box	*box = &devs;
+	int		 ok;
 
 	dev_box_free(box);
-	if (device_box_scan(sysroot, iomem, cmdline, box) != 0)
+	ok = device_box_scan(sysroot, iomem, cmdline, box) == 0;
+	/* Every verdict: the screen's band reads it (mon_screen_off). */
+	box->nohold = 1;
+	if (!ok)
 		return;
 	/* Shared, none held: the gates go by it (GPU_BOX_SHARED). */
 	if (box->box == GPU_BOX_READ)
@@ -7749,7 +7753,8 @@ monitor_screen_tick(void)
 	/*
 	 * Off PID 1 (byol, a dev run) there is no screen VM to start, and
 	 * the compositor draws as it can: nothing to say (mon_screen_off:
-	 * GPU_BOX_NOT_PID1, GPU_BOX_SHARED).
+	 * byol's box, nohold, on every verdict; a dev run's,
+	 * GPU_BOX_NOT_PID1).
 	 */
 	off = mon_screen_off(device_box(), render, monitor_hang_gate_ok,
 	    monitor_hang_book.why, monitor_hang_trip.tripped, why, sizeof(why));

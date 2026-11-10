@@ -86,10 +86,10 @@ void	mon_screen_init(struct mon_screen *s);
  * (render: the display GPU's was found);
  * ALERT_SCREEN_OFF_GATE, it fails the GPU sharing gate, gate_why its
  * reason; ALERT_GPU_HANGS_OFF, hangs tripped the shared paths off,
- * whose band the trip raised -- or MON_SCREEN_OFF_DEV, a dev run, which
- * holds no GPU and raises no band.  None of these changes before
- * reboot: the monitor makes no start and waits for none.  why gets the
- * log's words.
+ * whose band the trip raised -- or MON_SCREEN_OFF_DEV, a dev run or
+ * byol (nohold, any verdict), which holds no GPU and raises no band.
+ * None of these changes before reboot: the monitor makes no start and
+ * waits for none.  why gets the log's words.
  */
 #define MON_SCREEN_OFF_DEV	1U
 uint32_t	mon_screen_off(const struct dev_box *box, int render,

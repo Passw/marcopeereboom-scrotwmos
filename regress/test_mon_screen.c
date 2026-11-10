@@ -381,6 +381,16 @@ test_off(void)
 	tally_check(mon_screen_off(&box, 1, 1, "", 0, why, sizeof(why)) ==
 	    MON_SCREEN_OFF_DEV && strstr(why, "byol") != NULL,
 	    "off: byol's shared GPUs: no start, no band");
+	box.nohold = 1;
+	box.box = GPU_BOX_NO_DISPLAY;
+	tally_check(mon_screen_off(&box, 1, 1, "", 0, why, sizeof(why)) ==
+	    MON_SCREEN_OFF_DEV && strstr(why, "byol") != NULL,
+	    "off: byol, no display GPU: no start, no band");
+	box.box = GPU_BOX_SCAN_FAILED;
+	tally_check(mon_screen_off(&box, 1, 1, "", 0, why, sizeof(why)) ==
+	    MON_SCREEN_OFF_DEV && strstr(why, "byol") != NULL,
+	    "off: byol, the PCI devices unreadable: no start, no band");
+	box.nohold = 0;
 	box.box = GPU_BOX_NO_DISPLAY;
 	tally_check(mon_screen_off(&box, 1, 1, "", 0, why, sizeof(why)) ==
 	    ALERT_SCREEN_OFF_GPU, "off: no display GPU: its band");
@@ -474,7 +484,7 @@ test_ends(void)
 int
 main(void)
 {
-	tally_plan(61);
+	tally_plan(63);
 	test_config();
 	test_book();
 	test_named();
