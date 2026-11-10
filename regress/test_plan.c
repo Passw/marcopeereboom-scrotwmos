@@ -144,7 +144,7 @@ main(void)
 	int			 i_part, i_mkroot, i_xbps, i_rc;
 	int			 i_umount, i_user, i_fstab;
 
-	tally_plan(61);
+	tally_plan(63);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -406,7 +406,7 @@ main(void)
 		    "session[dev-a] = container\nsession_ws[dev-a] = 3-4\n"
 		    "session_share[dev-a] = yes\n"
 		    "session[dev-b] = vm\nsession_ws[dev-b] = 5\n"
-		    "session_apps[dev-b] = htop\n");
+		    "session_apps[dev-b] = htop\ndark = no\n");
 		static const char *const	want[][12] = {
 		    { "mkdir", "-p", "/mnt/var/lib/scrotwmos/vm" },
 		    { "mkdir", "-p", "/mnt/mnt" },
@@ -458,6 +458,45 @@ main(void)
 		    "the disk's unmount is retried, as the target's");
 		plan_free(&sp);
 		answer_free(ans4);
+	}
+	/*
+	 * Dark by default: each session's root made dark after its fill, a
+	 * VM's while its image is mounted, before its unmount.
+	 */
+	{
+		struct install_answer	*ans6 = answer_from(
+		    "base = byol\nkeyboard = us\ndisk = largest\n"
+		    "user = u\npassword_hash = " HASH "\ntimezone = UTC\n"
+		    "session[dev-a] = container\nsession_ws[dev-a] = 3-4\n"
+		    "session[dev-b] = vm\nsession_ws[dev-b] = 5\n");
+		struct plan		 sp;
+		int			 ia = -1, ib = -1, iu = -1;
+		size_t			 k;
+
+		tally_check(plan_compute(ans6, "/dev/vda", "/mnt", "t", "r",
+		    "c", "s3kr1t", UUID, 0, NULL, &sp) == 0,
+		    "plan_compute succeeds, dark by default");
+		for (k = 0; k < sp.n; k++) {
+			const struct step	*st = &sp.step[k];
+
+			if (st->kind != STEP_CMD)
+				continue;
+			if (strcmp(st->desc, "make dev-a's root dark") == 0 &&
+			    cmd_has(st, "/mnt/srv/dev-a"))
+				ia = (int)k;
+			if (strcmp(st->desc, "make dev-b's root dark") == 0 &&
+			    cmd_has(st, "/mnt/mnt"))
+				ib = (int)k;
+			if (ib >= 0 && iu < 0 &&
+			    strcmp(st->argv[0], "umount") == 0)
+				iu = (int)k;
+		}
+		tally_check(ia >= 0 && ib > ia && iu > ib &&
+		    strstr(sp.step[ib].argv[2],
+		    "gtk-application-prefer-dark-theme=1") != NULL,
+		    "dark: each session's root, a VM's before its unmount");
+		plan_free(&sp);
+		answer_free(ans6);
 	}
 
 	/* With serial_console set, the console rides onto the kernel cmdline. */

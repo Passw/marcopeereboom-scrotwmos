@@ -10178,6 +10178,9 @@ main(int argc, char **argv)
 		    "scale-factor=$ff\"\n") != NULL &&
 		    strstr((char *)got, "[ -e /etc/scrotwmos/dark ] && dark=1\n")
 		    != NULL &&
+		    strstr((char *)got, "s/^\\(program\\[term\\][[:space:]]*= "
+		    "foot\\).*\\$/\\1 -o ") != NULL &&
+		    strstr((char *)got, "for r in /srv/*; do\n") != NULL &&
 		    strstr((char *)got, "\texport GTK_THEME=Adwaita:dark\n") != NULL;
 		free(got);
 		/* The lock: swaylock's config, zzz's hook. */
