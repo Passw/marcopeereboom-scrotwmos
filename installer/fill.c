@@ -475,17 +475,17 @@ fill_font_px(const char *sysroot)
 	return (px);
 }
 
-/*
- * A root dark (dark) or not: GTK 3's and 4's prefer-dark settings, and
- * Firefox's policy, its theme, its UI and the pages' preference when
- * dark, and its scale by the screen's density (fill_font_px) either way.
- */
 const char *
 fill_scale(int px)
 {
 	return (px == FILL_FONT_PX_HIDPI ? "1.5" : "1.0");
 }
 
+/*
+ * A root dark (dark) or not: GTK 3's and 4's prefer-dark settings, and
+ * Firefox's policy, its theme, its UI and the pages' preference when
+ * dark, and its scale by the screen's density (fill_font_px) either way.
+ */
 static int
 root_dark(int rootfd, int dark, int px)
 {
