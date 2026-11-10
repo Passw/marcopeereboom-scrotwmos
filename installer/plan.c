@@ -412,8 +412,8 @@ plan_compute(const struct install_answer *ans, const char *disk,
 		    "type=linux, name=\"" INSTALL_LABEL_ROOT "\"\n", sw);
 		free(sw);
 	}
-	step_head(p, xstrdup(swap != NULL ? "Partitioning the disk: boot, "
-	    "swap and root" : "Partitioning the disk: boot and root"));
+	step_head(p, xstrdup(swap != NULL ? "Partitioning: boot, swap and "
+	    "root" : "Partitioning: boot and root"));
 
 	/*
 	 * sfdisk re-reads the partition table (BLKRRPART), but the /dev nodes for
@@ -441,11 +441,10 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	    format_script, "format", esp, swap != NULL &&
 	    strcmp(ans->swap_fill, "yes") == 0 ? swap : "-", (char *)NULL);
 	p->step[p->n - 1].clean = 1;
-	step_head(p, swap == NULL ? xstrdup("Formatting the boot partition "
-	    "and the encrypted root") : xasprintf("Formatting the boot "
-	    "partition, the encrypted root and %lu MiB of swap%s", swap_mib,
-	    strcmp(ans->swap_fill, "yes") == 0 ? ", filled with random data" :
-	    ""));
+	step_head(p, swap == NULL ? xstrdup("Formatting: boot, encrypted "
+	    "root") : xasprintf("Formatting: boot, encrypted root, %lu MiB "
+	    "swap%s", swap_mib, strcmp(ans->swap_fill, "yes") == 0 ?
+	    ", random fill" : ""));
 
 	/*
 	 * Encrypt the root partition.  LUKS2 with an argon2id keyslot (no
@@ -501,7 +500,7 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	 */
 	step_cmd(p, "make the target xbps.d dir", NULL,
 	    "mkdir", "-p", xbpsd, (char *)NULL);
-	step_head(p, xstrdup("Installing Void and scrotwmos"));
+	step_head(p, xstrdup("Void and scrotwmos"));
 	step_write(p, "pin the kernel series to 7.3",
 	    xasprintf("%s/etc/xbps.d/00-kernel-7.3.conf", target),
 	    xstrdup(
@@ -633,7 +632,7 @@ plan_compute(const struct install_answer *ans, const char *disk,
 		step_write(p, "write the kernel hook that lays the boot stub",
 		    xasprintf("%s/etc/kernel.d/post-install/60-scrotwmos-efi",
 		    target), xstrdup(plan_preboot_hook), 0755);
-		step_head(p, xstrdup("Laying down the boot stub and its keys"));
+		step_head(p, xstrdup("Boot stub and keys"));
 		step_cmd(p, "make the kernel's remove hooks' dir", NULL,
 		    "mkdir", "-p", rmdir, (char *)NULL);
 		step_cmd(p, "the same hook on a kernel's removal", NULL,
@@ -674,7 +673,7 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	step_cmd(p, "set the timezone", NULL,
 	    "chroot", target, "ln", "-sf", zone, "/etc/localtime",
 	    (char *)NULL);
-	step_head(p, xstrdup("Setting up the login"));
+	step_head(p, xstrdup("Login"));
 
 	/*
 	 * Identity.  byol is a normal OS with a login account: the kvm group

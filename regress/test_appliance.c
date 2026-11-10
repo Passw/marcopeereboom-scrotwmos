@@ -6546,6 +6546,10 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		    logged("lsg", "session vm2: its root gets the GPU's packages") &&
 		    root_holds(smnt, m, vm2, "etc/xbps.d/" ROOT_NVIDIA_FILE, got,
 		    sizeof(got)) && strcmp(got, ROOT_NVIDIA_IGNORE) == 0 &&
+		    root_holds(smnt, m, vm2, "etc/xbps.d/00-repository-main.conf",
+		    got, sizeof(got)) && strcmp(got, "repository="
+		    INSTALL_REPO_DEFAULT "\nrepository=" INSTALL_REPO_DEFAULT
+		    "/nonfree\n") == 0 &&
 		    root_holds(smnt, m, vm2, "added", got, sizeof(got)) &&
 		    strlen(got) > strlen(nv) && strcmp(got + strlen(got) -
 		    strlen(nv), nv) == 0 && no_mappers();

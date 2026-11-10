@@ -256,7 +256,11 @@ read_at(int dirfd, const char *name, size_t *lenp)
  * local one; "" for none; first, so no mirror's package of a name of
  * ours stands in for it) into root, fetched into cache: a world's, this
  * system's, so a second world installs locally; a byol's, its own disk's,
- * never the install media's memory.
+ * never the install media's memory.  The root's own repositories are the
+ * mirror it was filled from and its nonfree, whose indexes the fill
+ * synced: its first xbps-install finds its packages, no -S first.  A
+ * local repo (a path) is no repository for the root: Void's default
+ * stays.
  */
 static const char	packages_script[] =
 	"set -eu\n"
@@ -265,6 +269,12 @@ static const char	packages_script[] =
 	"mkdir -p \"$root/var/db/xbps/keys\"\n"
 	"cp /var/db/xbps/keys/*.plist \"$root/var/db/xbps/keys/\"\n"
 	"mkdir -p \"$root/etc/xbps.d\"\n"
+	"case $repo in\n"
+	"http://*|https://*)\n"
+	"\tprintf 'repository=%s\\nrepository=%s/nonfree\\n' \"$repo\" "
+	"\"$repo\" \\\n"
+	"\t    > \"$root/etc/xbps.d/00-repository-main.conf\" ;;\n"
+	"esac\n"
 	"printf '" ROOT_NVIDIA_IGNORE "' > "
 	"\"$root/etc/xbps.d/" ROOT_NVIDIA_FILE "\"\n"
 	"xbps-install -S -y -r \"$root\" ${own:+-R \"$own\"} -R \"$repo\" "
