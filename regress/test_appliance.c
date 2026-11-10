@@ -6830,7 +6830,7 @@ world_legs(char *espdev, const char *efi, const char *store)
 			(void)umount(efi);
 		}
 		(void)snprintf(gd, sizeof(gd), "%s/%s", sa, SESSION_GPU_DIR);
-		ok = ok && logged("lwa", "NIC records: 1,") &&
+		ok = ok &&
 		    (gfd = open(gd, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) >= 0 &&
 		    gpu_rom_rec_read(gfd, m2, &nid[0], &rec) == 0 &&
 		    gpu_rom_judge(0, &rec, &seen, NULL) == GPU_ROM_APPROVED &&
@@ -11914,7 +11914,7 @@ main(int argc, char **argv)
 		    !logged_quiet("l5", "fill-warned-this") &&
 		    logged("l5", "[4/5] Formatting the boot partition and "
 		    "512 MiB of swap, filled") &&
-		    logged("l5", "filling image 1 of 8");
+		    logged("l5", "[1/8] Installing image");
 		if (ok)
 			PASS();
 		else

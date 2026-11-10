@@ -861,7 +861,8 @@ filling_of(char *out, size_t cap)
 		if ((e = strchr(l, '\n')) == NULL)
 			e = l + strlen(l);
 		len = (size_t)(e - l);
-		if ((strncmp(l, "filling ", 8) != 0 &&
+		if ((!(l[0] == '[' && len > 18 &&
+		    memcmp(e - 18, "] Installing image", 18) == 0) &&
 		    strncmp(l, FILL_RAN, strlen(FILL_RAN)) != 0) ||
 		    off + len + 2 > cap)
 			continue;
@@ -2063,13 +2064,13 @@ main(void)
 		char	got[2048], want[2048];
 
 		filling_of(got, sizeof(got));
-		(void)snprintf(want, sizeof(want), "filling image 1 of 8\n"
+		(void)snprintf(want, sizeof(want), "[1/8] Installing image\n"
 		    FILL_RAN "mark\n"
-		    "filling image 2 of 8\n" FILL_RAN "flags\n"
-		    "filling image 3 of 8\n" FILL_RAN "home\n"
-		    "filling image 5 of 8\n" FILL_RAN "argv\n"
-		    "filling image 6 of 8\nfilling image 7 of 8\n"
-		    "filling image 8 of 8\n");
+		    "[2/8] Installing image\n" FILL_RAN "flags\n"
+		    "[3/8] Installing image\n" FILL_RAN "home\n"
+		    "[5/8] Installing image\n" FILL_RAN "argv\n"
+		    "[6/8] Installing image\n[7/8] Installing image\n"
+		    "[8/8] Installing image\n");
 		if (strcmp(got, want) == 0)
 			PASS();
 		else {

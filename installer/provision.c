@@ -783,7 +783,7 @@ fill_image(const struct prov_install *in, size_t idx, const char *mnt)
 	av[n++] = mnt;
 	av[n] = NULL;
 	/* Not its name: it would tie a store name to its place in the list. */
-	printf("filling image %zu of %zu\n", idx + 1, in->nimage);
+	printf("[%zu/%zu] Installing image\n", idx + 1, in->nimage);
 	(void)fflush(stdout);	/* before the fill's words, on a pipe */
 	(void)snprintf(desc, sizeof(desc), "fill (image %zu)", idx);
 	return (run_tool(desc, av, NULL));
@@ -1805,7 +1805,7 @@ nic_records(struct prov_keys *k, const struct prov_install *in)
 		warn("fsync swmdata/%s", SESSION_GPU_DIR);
 		goto out;
 	}
-	printf("NIC records: %zu, no ROM image, for each world\n", in->nnic);
+	log_only("NIC records: %zu, no ROM image, for each world\n", in->nnic);
 	rc = 0;
 out:
 	if (gfd >= 0)
