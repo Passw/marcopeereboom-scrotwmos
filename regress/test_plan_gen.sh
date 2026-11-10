@@ -62,7 +62,7 @@
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 . "$ROOT/regress/tally.sh"
-PLAN=60
+PLAN=61
 
 [ -x "$SWMTOOL" ] || skip "swmtool not built (make -C installer)"
 
