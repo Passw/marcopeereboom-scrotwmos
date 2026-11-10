@@ -346,16 +346,17 @@ if [ "$BASE" = byol ]; then
 	cp "$OVMF_VARS" "$W/vars.fd"
 	# The stub's login typed at its prompts, marco's password from the
 	# environment (off argv), as test_boot types it; dracut must ask
-	# nothing.  Then the lease on the console (runit's dhcpcd), and a
-	# minute and a half for swm-wl to start and the page cache to reach
-	# the disk: the boot is cut off, and the root's log replayed at the
-	# mount.
+	# nothing.  Then the serial getty's login, and two and a half
+	# minutes for dhcpcd's lease, swm-wl to start and the page cache to
+	# reach the disk: the boot is cut off, and the root's log replayed
+	# at the mount, where the lease and swm-wl's log are read.
 	timeout 600 "$BUILD/regress/qemu_console" --img "$DISK" --nvme-disk \
-	    --ovmf "$OVMF" --vars "$W/vars.fd" --net --vga-std --mem 4096 \
+	    --ovmf "$OVMF" --vars "$W/vars.fd" --net --nic e1000e --vga-std \
+	    --mem 4096 \
 	    --expect "USERNAME: " --send marco \
 	    --expect "PASSWORD: " --send-env SWM_WPASS1 \
 	    --nogo "Enter passphrase for" \
-	    --done "leased" --timeout 300 --wait 90 \
+	    --done "orchard login:" --timeout 480 --wait 150 \
 	    > "$BSERIAL" 2> "$W/byol-driver.log" ||
 	    { sed 's/^/    /' "$W/byol-driver.log" | tail -10
 	      die "phase 2: the byol did not boot through its stub (see" \
