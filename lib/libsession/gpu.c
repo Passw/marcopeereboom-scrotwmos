@@ -2145,7 +2145,9 @@ gpu_hang_gate(const char *sysroot, const char *proc, const char *release,
 		    pin);
 		return (0);
 	}
-	if (box->box != GPU_BOX_READ || box->disp < 0) {
+	/* byol's shared box too: its VMs' native context is gated alike. */
+	if ((box->box != GPU_BOX_READ && box->box != GPU_BOX_SHARED) ||
+	    box->disp < 0) {
 		(void)snprintf(why, len, "no display GPU");
 		return (0);
 	}

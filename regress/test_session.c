@@ -3500,6 +3500,42 @@ test_vm_gpu_gate(void)
 	ASSERT(gpu_hang_gate(sys, proc, "7.3.1_1", NULL, &box, why,
 	    sizeof(why)) == 1 && why[0] == '\0',
 	    "gate: byol, no pin: Void's 7.3.1_1 passes");
+	box.box = GPU_BOX_SHARED;
+	ASSERT(gpu_hang_gate(sys, proc, "7.3.1_1", NULL, &box, why,
+	    sizeof(why)) == 1 && why[0] == '\0',
+	    "gate: byol's shared box passes as a held one");
+	/*
+	 * byol's whole chain, as a VM session starts (privsep.c): the shared
+	 * box, the gate, the pick, the path given.  A VM with native-context
+	 * Mesa gets nctx; a box status the gate refuses fails here, not on
+	 * a VM's screen (a Meteor Lake laptop: llvmpipe in V1).
+	 */
+	{
+		static struct gpu_row	nrow;
+		struct gpu_vm		vm = { NULL, 1, 0 };
+		struct gpu_pick		pick;
+		const char		*given;
+		char			line[GPU_VMM_LINE_MAX];
+
+		nrow.paths = GPU_NCTX;
+		nrow.state = GPU_ALLOWED;
+		box.ng = 1;
+		box.g[0].fi = 0;
+		box.g[0].row[gpu_path_slot(GPU_NCTX)] = &nrow;
+		gate = gpu_hang_gate(sys, proc, "7.3.1_1", NULL, &box, why,
+		    sizeof(why));
+		gpu_tree(&box, &vm, NULL, &pick);
+		ASSERT(gate == 1 && pick.path == GPU_NCTX &&
+		    gpu_vmm_path(&pick, "v1", gpu_shared(gate, 0), &given,
+		    line, sizeof(line)) == 0 && strcmp(given, "nctx") == 0,
+		    "gate: byol's chain: shared box, gate, pick: nctx given");
+		box.ng = 0;
+	}
+	box.box = GPU_BOX_NOT_PID1;
+	ASSERT(gpu_hang_gate(sys, proc, "7.3.1_1", NULL, &box, why,
+	    sizeof(why)) == 0 && strstr(why, "no display GPU") != NULL,
+	    "gate: a box not read fails");
+	box.box = GPU_BOX_READ;
 	(void)strlcpy(fn.drv, "xe", sizeof(fn.drv));
 	ASSERT(gpu_hang_gate(sys, proc, "7.3.0", pin, &box, why, sizeof(why)) ==
 	    0 && strstr(why, "xe, not i915") != NULL, "gate: a driver xe");
