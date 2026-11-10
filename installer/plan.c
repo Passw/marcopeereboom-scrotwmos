@@ -412,10 +412,12 @@ plan_compute(const struct install_answer *ans, const char *disk,
 
 		step_cmd(p, "partition the disk (GPT: ESP, swap, root)",
 		    NULL, "sfdisk", disk, (char *)NULL);
+		/* The ESP install's room check counts (appliance_room). */
 		p->step[p->n - 1].input = xasprintf("label: gpt\n"
-		    "size=512MiB, type=uefi, name=\"EFI System\"\n"
+		    "size=%dMiB, type=uefi, name=\"EFI System\"\n"
 		    "%s"
-		    "type=linux, name=\"" INSTALL_LABEL_ROOT "\"\n", sw);
+		    "type=linux, name=\"" INSTALL_LABEL_ROOT "\"\n",
+		    INSTALL_BYOL_ESP_MIB, sw);
 		free(sw);
 	}
 	step_head(p, xstrdup(swap != NULL ? "Partitioning: boot, swap and "
