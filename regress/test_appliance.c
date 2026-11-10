@@ -201,6 +201,7 @@
  */
 
 #include "installer/appliance.h"
+#include "installer/install.h"
 #include "lib/libsession/dmcrypt.h"
 #include "tally.h"
 #include "lib/libsession/dom0_fstab.h"	/* dom0_label_dev */
@@ -568,6 +569,21 @@ caught(int (*f)(void *), void *arg, char *buf, size_t cap)
 	buf[n] = '\0';
 	(void)close(fd);
 	return (rc);
+}
+
+/* appliance_room's arguments, for caught: byol's ESP and root floor. */
+struct room {
+	unsigned long long	disk;
+	unsigned long		swap;
+};
+
+static int
+room_in(void *arg)
+{
+	const struct room	*r = arg;
+
+	return (appliance_room("/dev/fake", r->disk, INSTALL_BYOL_ESP_MIB,
+	    r->swap, INSTALL_BYOL_ROOT_MIN, "the root"));
 }
 
 /* An appliance from answer and release, for a disk and RAM; 0, or -1. */
@@ -9311,6 +9327,38 @@ main(int argc, char **argv)
 		PASS();
 	else
 		FAILM("taken, or refused for another reason");
+
+	/*
+	 * byol's room (install.c, before the password is asked): the ESP,
+	 * the swap and 4 GiB of root, a MiB before and after; refused
+	 * short of it, the root named, a smaller swap asked if any.
+	 */
+	TEST("byol's room: the root fits or is refused, a smaller swap asked");
+	{
+		const unsigned long long	need = 2 * MIB +
+		    INSTALL_BYOL_ESP_MIB * MIB + INSTALL_BYOL_ROOT_MIN;
+		struct room			r;
+
+		r.swap = 1024;
+		r.disk = need + 1024 * MIB;
+		ok = caught(room_in, &r, buf, sizeof(buf)) == 0 &&
+		    buf[0] == '\0';
+		r.disk--;
+		ok = ok && caught(room_in, &r, buf, sizeof(buf)) == -1 &&
+		    strstr(buf, "no room for the root") != NULL &&
+		    strstr(buf, "answer a smaller swap") != NULL;
+		r.swap = 0;
+		r.disk = need;
+		ok = ok && caught(room_in, &r, buf, sizeof(buf)) == 0;
+		r.disk = need - 1;
+		ok = ok && caught(room_in, &r, buf, sizeof(buf)) == -1 &&
+		    strstr(buf, "no room for the root") != NULL &&
+		    strstr(buf, "smaller swap") == NULL;
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM(buf);
 
 	/* ---- the answer's refusals ---- */
 	TEST("a layout the media has not, another zone: refused; de, plain "

@@ -37,7 +37,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 
 . "$ROOT/regress/tally.sh"
-PLAN=39
+PLAN=40
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 command -v openssl > /dev/null 2>&1 || skip "no openssl"
@@ -332,6 +332,21 @@ rc=$?
 [ $rc -eq 0 ] && echo "$out" | grep -q "<user>" \
 	&& pass "the dry run of a plan with no user names <user>" \
 	|| fail "the dry run of a plan with no user" "$out"
+
+# 5d: a disk too small for byol's root (4 GiB beside the ESP and swap) is
+#     refused before the password is asked: none is handed in here.
+mkdir -p "$WORK/sys/swmtool-guard-small"
+echo 8388608 > "$WORK/sys/swmtool-guard-small/size"
+echo 0 > "$WORK/sys/swmtool-guard-small/removable"
+sed 's|^disk = .*|disk = /dev/swmtool-guard-small|' "$WORK/answer" \
+    > "$WORK/small"
+out=$(SWM_LUKS_PASSPHRASE= "$SWMTOOL" install -S "$WORK/sys" "$WORK/small" \
+    < /dev/null 2>&1)
+rc=$?
+[ $rc -ne 0 ] && echo "$out" | grep -q "no room for the root" &&
+    ! echo "$out" | grep -q "password" \
+	&& pass "a 4 GiB disk: no room for the root, before the password" \
+	|| fail "a 4 GiB disk was not refused before the password" "$out"
 
 # 6: a short passphrase is taken, said (no floor past one character,
 # 305f18f): the install goes on to the disk's checks, which refuse this one.
