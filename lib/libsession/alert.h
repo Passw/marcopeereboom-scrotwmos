@@ -248,6 +248,7 @@ struct alert_words {
 	uint32_t	 code;
 	const char	*what;		/* what happened */
 	const char	*todo;		/* what to do */
+	const char	*byol;		/* what to do on a byol; NULL: todo */
 };
 
 /* An alert about no object: never 0, never a session's slot + 1. */
@@ -266,8 +267,9 @@ const char	*alert_name_kind(uint32_t code);
 /* A code's words; NULL for a code the table does not have, 0 included. */
 const struct alert_words	*alert_words(uint32_t code);
 /*
- * What to do, on a byol: its own words where the dom0's speak of worlds,
- * rescue or the stick, else the dom0's; NULL as alert_words.
+ * What to do, on a byol: its own words (the table's byol column) where
+ * the dom0's speak of worlds, rescue, the stick or the F menu, else the
+ * dom0's; NULL as alert_words.
  */
 const char	*alert_byol_todo(uint32_t code);
 /* byol's log, which its band names: the alerts and why. */

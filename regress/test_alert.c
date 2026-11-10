@@ -139,18 +139,27 @@ table_legs(void)
 
 		bt = alert_table(&bn);
 		for (bk = 0; bk < bn; bk++) {
+			/* Every code, its own words or the dom0's. */
 			b = alert_byol_todo(bt[bk].code);
 			ok = ok && b != NULL;
-			if (b == NULL || b == bt[bk].todo)
+			if (b == NULL)
 				continue;
-			own++;
-			ok = ok && strstr(b, "world") == NULL &&
-			    strstr(b, "rescue") == NULL &&
-			    strstr(b, "stick") == NULL;
+			if (b != bt[bk].todo)
+				own++;
+			if (strstr(b, "world") != NULL ||
+			    strstr(b, "rescue") != NULL ||
+			    strstr(b, "stick") != NULL ||
+			    strstr(b, "F9") != NULL ||
+			    strstr(b, "F10") != NULL) {
+				fprintf(stderr, "    %#010x: %s\n",
+				    bt[bk].code, b);
+				ok = 0;
+			}
 		}
 		tally_check(ok && own > 0 && alert_byol_todo(ALERT_END_CRASH) !=
 		    alert_words(ALERT_END_CRASH)->todo,
-		    "byol's words: its own name no world, rescue or stick");
+		    "byol's words, every code's: no world, rescue, stick or F "
+		    "key");
 		tally_check(alert_byol_todo(ALERT_LOST) ==
 		    alert_words(ALERT_LOST)->todo && alert_byol_todo(0) == NULL,
 		    "byol's words: the dom0's where byol has none of its own");
