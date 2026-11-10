@@ -27,7 +27,8 @@
  * path, LoadFile2 for the size, then to fill.  The initrd is two archives:
  * the world's config (two directories and three fixed files, root, the
  * boot partition when the stub named one, then a trailer), whose hostname
- * and partition it prints for the test to match, and the
+ * and partition it prints for the test to match, the layout's keymap
+ * when the ESP has one (its first line printed), and the
  * handoff when the stub built one.  It checks both shapes and proves the
  * stub gave it once: a third call finds nothing.  It proves the stub kept
  * no copy: it follows its own LoadedImage ParentHandle to the stub's
@@ -237,6 +238,59 @@ config_len(const UINT8 *buf, UINTN len)
 	return (off);
 }
 
+/* The keymap's first line, from its archive, for the verdict. */
+static CHAR16	km_line[64];
+
+/*
+ * The keymap archive at the front of the len bytes at buf, when the stub
+ * served one (keys_keymap_cpio): etc and etc/scrotwmos, root 0755
+ * directories (ino 2, 3), KEYS_KEYMAP_FILE, root 0644, 1 to
+ * KEYS_KEYMAP_MAX bytes (ino 4), the trailer.  Its first line (at most
+ * 63 bytes) lands in km_line.  Returns the archive's length, 0 if the
+ * front is not that archive.
+ */
+static UINTN
+keymap_len(const UINT8 *buf, UINTN len)
+{
+	static const char *const	 names[4] = { KEYS_CONFIG_ETC_DIR,
+					    KEYS_CONFIG_CONF_DIR,
+					    KEYS_KEYMAP_FILE,
+					    KEYS_CPIO_TRAILER };
+	static const long		 modes[4] = { 040755, 040755,
+					    0100644, 0 };
+	UINTN				 off = 0, i, k, nsz, fsz, koff = 0;
+	UINTN				 klen = 0;
+	const UINT8			*h;
+
+	for (i = 0; i < 4; i++) {
+		if (len - off < KEYS_CPIO_HDR_LEN)
+			return (0);
+		h = buf + off;
+		nsz = strlen(names[i]) + 1;
+		if (!same(h, "070701", 6) ||
+		    field(h, 6) != (i < 3 ? (long)(2 + i) : 0) ||
+		    field(h, 14) != modes[i] || field(h, 94) != (long)nsz ||
+		    (fsz = (UINTN)field(h, 54)) > len ||
+		    (i != 2 && fsz != 0) ||
+		    (i == 2 && (fsz == 0 || fsz > KEYS_KEYMAP_MAX)) ||
+		    len - off < KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + nsz) ||
+		    !same(h + KEYS_CPIO_HDR_LEN, names[i], nsz))
+			return (0);
+		off += KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + nsz);
+		if (len - off < KEYS_CPIO_ALIGN(fsz))
+			return (0);
+		if (i == 2) {
+			koff = off;
+			klen = fsz;
+		}
+		off += KEYS_CPIO_ALIGN(fsz);
+	}
+	for (k = 0; k < klen && k < 63 && buf[koff + k] != '\n'; k++)
+		km_line[k] = buf[koff + k];
+	km_line[k] = 0;
+	return (off);
+}
+
 /*
  * The firmware archive at the front, when the stub served one: entries up
  * to the trailer, each newc, none with a name outside lib/ or kernel/.
@@ -309,8 +363,8 @@ static int	home_flag = -1;
 
 /*
  * Take the initrd as the kernel does: the firmware archive when there is
- * one, the config archive, then the handoff archive, or the config alone
- * when the stub built no handoff.
+ * one, the config archive, the keymap archive when there is one, then the
+ * handoff archive, or none when the stub built no handoff.
  * Returns the verdict to print.
  */
 static const CHAR16 *
@@ -324,6 +378,7 @@ take_handoff(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	EFI_HANDLE			 h;
 	UINT8				*buf;
 	UINTN				 size = 0, want, cfg = 0, fw = 0;
+	UINTN				 km = 0;
 	int				 ok, held = 0;
 
 	dp = (EFI_DEVICE_PATH_PROTOCOL *)&initrd_dp;
@@ -333,7 +388,8 @@ take_handoff(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		return (u"chainload_test: handoff FAIL no LoadFile2\r\n");
 	if (lf2->LoadFile(lf2, dp, 0, &size, (VOID *)0) !=
 	    EFI_BUFFER_TOO_SMALL || size == 0 ||
-	    size > CHAIN_FW_MAX + KEYS_CONFIG_CPIO_MAX + KEYS_HANDOFF_CPIO_LEN)
+	    size > CHAIN_FW_MAX + KEYS_CONFIG_CPIO_MAX +
+	    KEYS_KEYMAP_CPIO_MAX + KEYS_HANDOFF_CPIO_LEN)
 		return (u"chainload_test: handoff FAIL size query\r\n");
 	want = size;
 	if (bs->AllocatePool(EfiLoaderData, size, (VOID **)&buf) !=
@@ -344,11 +400,14 @@ take_handoff(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	if (ok) {
 		fw = fw_len(buf, size);
 		cfg = fw + config_len(buf + fw, size - fw);
+		if (cfg > fw)
+			km = keymap_len(buf + cfg, size - cfg);
 	}
-	ok = ok && cfg > fw && (size == cfg ||
-	    (size - cfg == KEYS_HANDOFF_CPIO_LEN && archive_ok(buf + cfg)));
-	if (ok && size > cfg) {
-		const UINT8	*pl = buf + cfg + KEYS_CPIO_ALIGN(
+	ok = ok && cfg > fw && (size == cfg + km ||
+	    (size - cfg - km == KEYS_HANDOFF_CPIO_LEN &&
+	    archive_ok(buf + cfg + km)));
+	if (ok && size > cfg + km) {
+		const UINT8	*pl = buf + cfg + km + KEYS_CPIO_ALIGN(
 				    KEYS_CPIO_HDR_LEN + sizeof(KEYS_HANDOFF_FILE));
 
 		held = stub_holds(st, image, pl);
@@ -369,7 +428,11 @@ take_handoff(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	if (fw_test)
 		say(st, u"chainload_test: firmware initrd first, swm-test.fw "
 		    u"in it\r\n");
-	if (want == cfg)
+	if (km == 0)
+		km_line[0] = 0;
+	else if (km_line[0] == 0)
+		km_line[0] = u'-';
+	if (want == cfg + km)
 		return (u"chainload_test: config initrd OK, no handoff, "
 		    u"served once\r\n");
 	return (u"chainload_test: handoff initrd OK, served once, "
@@ -392,6 +455,11 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		say(st, u"\r\n");
 		say(st, u"chainload_test: config boot partition ");
 		say(st, cfg_part[0] != 0 ? cfg_part : u"none");
+		say(st, u"\r\n");
+	}
+	if (km_line[0] != 0) {
+		say(st, u"chainload_test: keymap after the config: ");
+		say(st, km_line);
 		say(st, u"\r\n");
 	}
 	if (home_flag == 1)

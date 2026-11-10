@@ -65,7 +65,7 @@ WRONG_USER=mallory				# not a slot in the container
 WD_WAIT=25		# watching a halt, past watchdog.efi's 10 s
 
 . "$ROOT/regress/tally.sh"
-PLAN=65
+PLAN=69
 
 [ -f "$STUB" ] || skip "no swmstub.efi (make stub)"
 [ -f "$INSTALL" ] || skip "no swminstall.efi (make stub)"
@@ -222,6 +222,56 @@ grep -aqF "chainload_test: handoff home key: yes" "$PHOME" 2>/dev/null &&
 	&& pass "swmstub: a world's home key rides the handoff, served once, no copy" \
 	|| { grep -aE 'chainload_test|HOME|UNLOCK' "$PHOME" | sed 's/^/    /'; \
 	     fail "swmstub: the home key did not ride the handoff"; }
+
+# The layout's keymap (KEYS_KEYMAP_ESP, keymap_build): served unread after
+# the config, before the handoff; none on the ESP, none served; one over
+# KEYS_KEYMAP_MAX (256 KiB), refused, the boot goes on.
+# km_leg <leg> [<bytes>]: the first ESP, with a keymap of that many bytes.
+km_leg() {
+	rm -rf "$WORK/esp-$1"
+	cp -R "$WORK/esp" "$WORK/esp-$1"
+	if [ -n "${2:-}" ]; then
+		head -c "$2" /dev/zero | tr '\0' 'k' > "$WORK/esp-$1/keymap.xkb"
+	else
+		printf 'xkb_keymap { de };\n' > "$WORK/esp-$1/keymap.xkb"
+	fi
+	cp "$OVMF_VARS" "$WORK/vars-$1.fd"
+	SWM_TEST_PASS="$TEST_PASS" timeout $((BOOT_SECS + 30)) "$DRIVER" \
+	    --esp "$WORK/esp-$1" --ovmf "$OVMF" --vars "$WORK/vars-$1.fd" $KVM \
+	    --expect "username: " --send "$TEST_USER" \
+	    --expect "password: " --send-env SWM_TEST_PASS \
+	    --done "chainload_test: payload OK" --timeout "$BOOT_SECS" \
+	    > "$WORK/$1.log" 2>/dev/null
+	rm -rf "$WORK/esp-$1"
+}
+! grep -aqF "chainload_test: keymap" "$POK" 2>/dev/null &&
+    grep -aqF "$HO_OK image" "$POK" 2>/dev/null \
+	&& pass "swmstub: no keymap on the ESP: none served" \
+	|| fail "swmstub: a keymap served with none on the ESP"
+km_leg km
+tr -d '\r' < "$WORK/km.log" |
+    grep -aqx "chainload_test: keymap after the config: xkb_keymap { de };" &&
+    grep -aqF "$HO_OK image" "$WORK/km.log" &&
+    tr -d '\r' < "$WORK/km.log" |
+    grep -aqx "chainload_test: config hostname $TEST_HOST" \
+	&& pass "swmstub: the ESP keymap is served after the config, before the handoff" \
+	|| { grep -a 'chainload_test' "$WORK/km.log" | sed 's/^/    /'; \
+	     fail "swmstub: the ESP keymap was not served"; }
+km_leg kmbig $((256 * 1024 + 1))
+grep -aqF "chainload_test: payload OK" "$WORK/kmbig.log" &&
+    ! grep -aqF "chainload_test: keymap" "$WORK/kmbig.log" &&
+    grep -aqF "$HO_OK image" "$WORK/kmbig.log" \
+	&& pass "swmstub: a keymap over KEYS_KEYMAP_MAX is refused, the boot goes on" \
+	|| { grep -a 'chainload_test' "$WORK/kmbig.log" | sed 's/^/    /'; \
+	     fail "swmstub: a keymap over KEYS_KEYMAP_MAX was served or stopped the boot"; }
+# At the bound: served.
+km_leg kmmax $((256 * 1024))
+tr -d '\r' < "$WORK/kmmax.log" |
+    grep -aq "^chainload_test: keymap after the config: k\{63\}$" &&
+    grep -aqF "$HO_OK image" "$WORK/kmmax.log" \
+	&& pass "swmstub: a keymap of KEYS_KEYMAP_MAX is served" \
+	|| { grep -a 'chainload_test' "$WORK/kmmax.log" | sed 's/^/    /'; \
+	     fail "swmstub: a keymap of KEYS_KEYMAP_MAX was not served"; }
 
 # The machine's firmware (MKKEYS_FIRMWARE): one blob from the disk key,
 # named in every world's config by its digest, served first, ahead of the
