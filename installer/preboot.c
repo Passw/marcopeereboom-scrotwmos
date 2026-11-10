@@ -29,14 +29,16 @@
  * the ESP as it was.  The passphrase's own keyslot stays: dracut asks
  * for it when the stub's key does not open the root.
  *
- * passwd changes the password, on the box, as root: both slots of
- * keys.wrap (the master is the same, nothing is encrypted again) and the
- * root's LUKS passphrase, so dracut's question takes the same one.  It
- * asks the password now and the new one twice (or reads three lines).
- * The ESP is /boot/efi, the LUKS device the one /etc/kernel/cmdline's
- * rd.luks.uuid names.  The disk first, then keys.wrap; a run stopped
- * between the two is finished by running it again with the same answers:
- * the disk that already takes the new password is left as it is.
+ * passwd changes byol's one password, on the box, as root: the login's
+ * (chpasswd: the screen lock and the login take it), the root's LUKS
+ * passphrase (dracut's question) and both slots of keys.wrap (the boot's;
+ * the master is the same, nothing is encrypted again).  It asks the
+ * password now and the new one twice (or reads three lines).  The ESP is
+ * /boot/efi, the LUKS device the one /etc/kernel/cmdline's rd.luks.uuid
+ * names.  The login first, then the disk, keys.wrap last: until keys.wrap
+ * changes the password now still opens it, so a run stopped anywhere is
+ * finished by running it again with the same answers -- the login set
+ * again, the disk that already takes the new password left as it is.
  */
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -238,6 +240,32 @@ secret_free(char *p)
 }
 
 /*
+ * The login's password: chpasswd, "user:new" on its stdin (never argv),
+ * hashed as the installer's (SHA512, crypt(3)'s $6$).  0, or -1 said.
+ */
+static int
+login_passwd(const char *user, const char *nw)
+{
+	const char *const av[] = { "chpasswd", "-c", "SHA512", NULL };
+	char		*line;
+	size_t		 n;
+	int		 rc;
+
+	n = strlen(user) + strlen(nw) + 3;
+	if ((line = malloc(n)) == NULL) {
+		warn("preboot passwd");
+		return (-1);
+	}
+	if (mlock(line, n) != 0)
+		warn("preboot passwd: mlock");	/* on, as make */
+	(void)snprintf(line, n, "%s:%s\n", user, nw);
+	rc = run_tool("chpasswd", av, line);
+	explicit_bzero(line, n);
+	free(line);
+	return (rc);
+}
+
+/*
  * The disk's passphrase from old to new (on stdin and in nk).  When old
  * does not open it but new does, an earlier run changed it and stopped
  * before keys.wrap: it is done.  0, or -1 said.
@@ -275,8 +303,8 @@ preboot_passwd(const char *esp, const char *luks, const char *user)
 	int		 dirfd = -1, held = 0, iu, ir, bad, rc = -1;
 
 	if (geteuid() != 0) {
-		warnx("preboot passwd: as root (it writes the ESP and the "
-		    "disk's keyslot)");
+		warnx("preboot passwd: as root (it writes the login's "
+		    "password, the ESP and the disk's keyslot)");
 		return (-1);
 	}
 	if (luks != NULL) {
@@ -334,25 +362,33 @@ preboot_passwd(const char *esp, const char *luks, const char *user)
 		goto out;
 	held = 1;
 	/*
-	 * The disk's passphrase first: when it fails, nothing changed.  When
-	 * keys.wrap then fails, the boot still takes the old password and
-	 * the disk the new: running it again finishes it.
+	 * The login's first: when it fails, nothing changed.  Then the
+	 * disk's, then keys.wrap: when either fails, the boot still takes
+	 * the password now, so running it again with the same answers
+	 * finishes it.
 	 */
+	if (login_passwd(user, n1) != 0) {
+		warnx("preboot passwd: %s's login password did not change; "
+		    "nothing changed", user);
+		goto out;
+	}
 	if (secret_open(&nk, (const uint8_t *)n1, strlen(n1)) != 0)
 		goto out;
 	if (luks_passwd(dev, old, &nk) != 0) {
-		warnx("preboot passwd: the disk's passphrase did not change; "
-		    "nothing changed");
+		warnx("preboot passwd: the login takes the new password, the "
+		    "disk and the boot the old: run swmtool preboot passwd "
+		    "again");
 		goto out;
 	}
 	if (provision_replace_at(dirfd, PROVISION_WRAP_NAME, wrap, wlen,
 	    NULL) != 0) {
-		warnx("preboot passwd: the disk takes the new password, the "
-		    "boot the old: run swmtool preboot passwd again");
+		warnx("preboot passwd: the login and the disk take the new "
+		    "password, the boot the old: run swmtool preboot passwd "
+		    "again");
 		goto out;
 	}
-	printf("preboot passwd: the boot (%s, %s) and the disk take the new "
-	    "password\n", user, KEYS_RESCUE_USER);
+	printf("preboot passwd: the login, the disk and the boot (%s, %s) "
+	    "take the new password\n", user, KEYS_RESCUE_USER);
 	rc = 0;
 out:
 	secret_close(&nk);
