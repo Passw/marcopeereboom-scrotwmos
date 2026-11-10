@@ -176,7 +176,7 @@ main(void)
 	char			fpath[64], marker[64], sink[64];
 	struct stat		st;
 
-	tally_plan(30);
+	tally_plan(32);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -424,6 +424,34 @@ sigdone:
 		    "with no log, a tool writes to the caller's stdout and "
 		    "stderr");
 		plan_free(&p);
+
+		/*
+		 * A failed best-effort step's note is for the log alone:
+		 * with no log, the screen gets none of it.
+		 */
+		memset(&p, 0, sizeof(p));
+		add_cmd(&p, "best-effort, no log", NULL, "false", (char *)NULL);
+		p.step[0].ignore_fail = 1;
+		tally_check(caught_run(&p, NULL, scr) == 0 &&
+		    !file_has(scr, "non-fatal"),
+		    "with no log, a failed ignore_fail step's note is not "
+		    "on the screen");
+		plan_free(&p);
+
+		if ((lfd = open(logp, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC,
+		    0600)) < 0)
+			err(1, "%s", logp);
+		exec_log(lfd);
+		memset(&p, 0, sizeof(p));
+		add_cmd(&p, "best-effort, logged", NULL, "false", (char *)NULL);
+		p.step[0].ignore_fail = 1;
+		tally_check(caught_run(&p, NULL, scr) == 0 &&
+		    file_has(logp, "(non-fatal: step 1, best-effort, logged, "
+		    "failed; continuing)\n") && !file_has(scr, "non-fatal"),
+		    "with the log, a failed ignore_fail step's note is in it");
+		plan_free(&p);
+		exec_log(-1);
+		(void)close(lfd);
 		(void)unlink(logp);
 		(void)unlink(scr);
 	}

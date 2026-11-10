@@ -342,7 +342,7 @@ plan_execute(struct plan *p)
 		}
 		if (rc != 0 && s->ignore_fail) {
 			/* Best-effort step (e.g. tearing down a stale mapper). */
-			log_only("      (non-fatal: step %zu, %s, failed; "
+			log_file("      (non-fatal: step %zu, %s, failed; "
 			    "continuing)\n", i + 1, s->desc);
 			continue;
 		}
