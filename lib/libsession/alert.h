@@ -265,6 +265,13 @@ const struct alert_words	*alert_table(size_t *n);
 const char	*alert_name_kind(uint32_t code);
 /* A code's words; NULL for a code the table does not have, 0 included. */
 const struct alert_words	*alert_words(uint32_t code);
+/*
+ * What to do, on a byol: its own words where the dom0's speak of worlds,
+ * rescue or the stick, else the dom0's; NULL as alert_words.
+ */
+const char	*alert_byol_todo(uint32_t code);
+/* byol's log, which its band names: the alerts and why. */
+#define ALERT_BYOL_LOG		"/var/log/swm-wl.log"
 /* 1 if the code is a dead end. */
 int				 alert_dead(uint32_t code);
 /* A code's subsystem (its S) in a word: "disk", "gpu"; "?" for none. */

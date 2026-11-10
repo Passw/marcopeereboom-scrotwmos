@@ -131,6 +131,30 @@ table_legs(void)
 	    "each code's D is 0 or 8, and S, CC and EEEE none 0");
 	tally_check(alert_words(0) == NULL && alert_words(0xffffffffU) == NULL,
 	    "a code the table does not have has no words");
+	{
+		const struct alert_words	*bt;
+		const char			*b;
+		size_t				 bn, bk;
+		int				 ok = 1, own = 0;
+
+		bt = alert_table(&bn);
+		for (bk = 0; bk < bn; bk++) {
+			b = alert_byol_todo(bt[bk].code);
+			ok = ok && b != NULL;
+			if (b == NULL || b == bt[bk].todo)
+				continue;
+			own++;
+			ok = ok && strstr(b, "world") == NULL &&
+			    strstr(b, "rescue") == NULL &&
+			    strstr(b, "stick") == NULL;
+		}
+		tally_check(ok && own > 0 && alert_byol_todo(ALERT_END_CRASH) !=
+		    alert_words(ALERT_END_CRASH)->todo,
+		    "byol's words: its own name no world, rescue or stick");
+		tally_check(alert_byol_todo(ALERT_LOST) ==
+		    alert_words(ALERT_LOST)->todo && alert_byol_todo(0) == NULL,
+		    "byol's words: the dom0's where byol has none of its own");
+	}
 }
 
 /*
@@ -421,7 +445,7 @@ doc_legs(const char *path)
 int
 main(int argc, char *argv[])
 {
-	tally_plan(46);
+	tally_plan(48);
 	printf("dom0 alerts: the code table, the id, a session's end, "
 	    "the docs:\n");
 	table_legs();

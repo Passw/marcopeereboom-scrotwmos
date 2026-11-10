@@ -259,6 +259,38 @@ alert_words(uint32_t code)
 	return (NULL);
 }
 
+/*
+ * byol's words for what to do, where the dom0's speak of worlds, rescue
+ * or the stick: a byol has none of them, its sessions are its own, and
+ * its log is /var/log/swm-wl.log (the band names it).
+ */
+static const struct alert_words	byol_table[] = {
+	{ ALERT_END_HOSTILE, NULL,
+	    "Treat the session as compromised; do not start it again." },
+	{ ALERT_END_CRASH, NULL,
+	    "Start it again from its workspace; the log says why." },
+	{ ALERT_END_FILTER, NULL,
+	    "Do not start it again: a hole in the filter, or an escape." },
+	{ ALERT_END_FAILED, NULL,
+	    "Start it again from its workspace; the log says why." },
+	{ ALERT_BUF_REFUSED, NULL,
+	    "Suspect the session: its frames are copied from now on." },
+	{ ALERT_SPAWN_DOM0, NULL,
+	    "Route the workspace to a session, or run it on the host." },
+};
+
+const char *
+alert_byol_todo(uint32_t code)
+{
+	const struct alert_words	*w = alert_words(code);
+	size_t				 i;
+
+	for (i = 0; i < sizeof(byol_table) / sizeof(byol_table[0]); i++)
+		if (byol_table[i].code == code)
+			return (byol_table[i].todo);
+	return (w != NULL ? w->todo : NULL);
+}
+
 const char *
 alert_name_kind(uint32_t code)
 {

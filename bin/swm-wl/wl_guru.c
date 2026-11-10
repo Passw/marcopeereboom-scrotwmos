@@ -33,6 +33,7 @@
 #include "wl.h"
 #include "bin/swm-wl/guru_set.h"
 #include "lib/libsession/alert.h"
+#include "lib/libsession/privsep.h"		/* privsep_byol */
 #include "lib/libswm/safe_text.h"
 
 #include <linux/input-event-codes.h>	/* BTN_LEFT */
@@ -148,12 +149,14 @@ guru_line(char *buf, size_t len, int idx, const struct guru_alert *a,
 		    "continue.");
 		break;
 	case 1:
+		/* A byol has no F3: the band names its log. */
 		if (waiting > 1)
 			(void)snprintf(raw, sizeof(raw), "Guru Meditation %s"
-			    "    (%d waiting)", id, waiting - 1);
+			    "    (%d waiting)%s", id, waiting - 1,
+			    privsep_byol ? "    log: " ALERT_BYOL_LOG : "");
 		else
-			(void)snprintf(raw, sizeof(raw), "Guru Meditation %s",
-			    id);
+			(void)snprintf(raw, sizeof(raw), "Guru Meditation %s%s",
+			    id, privsep_byol ? "    log: " ALERT_BYOL_LOG : "");
 		break;
 	case 2:
 		/* A GPU's alert names the GPU; the net VM's OOM its limit. */
@@ -168,7 +171,8 @@ guru_line(char *buf, size_t len, int idx, const struct guru_alert *a,
 		    a->count > 1 ? "  (more than once)" : "");
 		break;
 	default:
-		(void)snprintf(raw, sizeof(raw), "%s", w->todo);
+		(void)snprintf(raw, sizeof(raw), "%s", privsep_byol ?
+		    alert_byol_todo(a->code) : w->todo);
 		break;
 	}
 	(void)safe_text(esc, sizeof(esc), raw);
