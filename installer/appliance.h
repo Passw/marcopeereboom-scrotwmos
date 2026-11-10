@@ -36,7 +36,7 @@
 #define APPLIANCE_ESP_BOOT_DIR	"EFI/BOOT"	/* the firmware's removable path */
 #define APPLIANCE_ESP_LOADER	"BOOTX64.EFI"	/* the stub, in that directory */
 #define APPLIANCE_IMAGE		"dom0.signed"	/* [sig || header || dom0 image] */
-#define APPLIANCE_KEYMAP	"keymap"	/* the layout the image has */
+#define APPLIANCE_KEYMAPS	"keymaps"	/* <layout>.xkb, compiled */
 /*
  * Where a rescue root carries swmtool, from its root: on the rescue
  * shell's PATH (session.c's), so swmtool is found by its name.
@@ -107,7 +107,7 @@ struct appliance_media {
 	char		*kernels;	/* the VM kernels: its path */
 	uint8_t		*image;		/* [sig || header || image] */
 	size_t		 imagelen;
-	char		*keymap;
+	char		*keymaps;	/* the release: its keymaps/ beside */
 };
 
 /*
@@ -125,6 +125,8 @@ struct appliance_target {
 struct appliance {
 	struct appliance_media	 media;
 	struct appliance_disk	 layout;
+	char			*keymap;	/* the layout's keymap file */
+	int			 keymap_us;	/* US: no ESP file */
 	struct prov_install	 in;
 	struct prov_world	 world[PROV_WORLDS_MAX];
 	struct prov_image	 image[PROVISION_IMAGES_MAX];
@@ -174,10 +176,11 @@ const uint8_t	*appliance_installer_key(void);
 int		 appliance_not_release(void);
 
 /*
- * The keymap the release directory dir says its image carries (one layout
- * name, by the answer's rule).  Caller frees; NULL with the reason said.
+ * The release dir's compiled keymap for layout
+ * (APPLIANCE_KEYMAPS/<layout>.xkb, a regular file of 1 to KEYS_KEYMAP_MAX
+ * bytes), or NULL: no such layout.  Caller frees.
  */
-char	*appliance_keymap(const char *dir);
+char	*appliance_keymap_path(const char *dir, const char *layout);
 
 /*
  * Build a's provision input from ans (a dom0 with worlds) and a->media for

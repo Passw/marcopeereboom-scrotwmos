@@ -429,8 +429,13 @@ release_of(const char *name, int sigflip, unsigned int version,
 	(void)snprintf(p, sizeof(p), "%s/%s", d, APPLIANCE_KERNELS_NAME);
 	if (kernels_fixture(p, 2, 4096, 'k', NULL) != 0)
 		errx(1, "kernels_fixture");
-	(void)snprintf(p, sizeof(p), "%s/%s", d, APPLIANCE_KEYMAP);
-	puts_to(p, "us\n", 0644);
+	/* The layouts an install may pick: us and de, compiled stand-ins. */
+	(void)snprintf(p, sizeof(p), "%s/%s", d, APPLIANCE_KEYMAPS);
+	(void)mkdir(p, 0755);
+	(void)snprintf(p, sizeof(p), "%s/%s/us.xkb", d, APPLIANCE_KEYMAPS);
+	puts_to(p, "xkb_keymap { us };\n", 0644);
+	(void)snprintf(p, sizeof(p), "%s/%s/de.xkb", d, APPLIANCE_KEYMAPS);
+	puts_to(p, "xkb_keymap { de };\n", 0644);
 	for (i = 0; i < sizeof(raw); i++)
 		raw[i] = (uint8_t)(i * 7);
 	(void)snprintf(pay, sizeof(pay), "%s/payload", d);
@@ -7913,7 +7918,7 @@ main(int argc, char **argv)
 	b.answer = "a.conf";
 	b.release = "rel";
 	ok = caught(build, &b, buf, sizeof(buf)) == 0 &&
-	    strcmp(b.app.media.keymap, "us") == 0 &&
+	    b.app.media.keymaps != NULL &&
 	    b.app.media.imagelen == 4096 + KEYS_IMAGE_PREFIX_LEN;
 	if (ok)
 		PASS();
@@ -8036,14 +8041,6 @@ main(int argc, char **argv)
 			    0, 0, "the worlds' repo" },
 			{ APPLIANCE_REPO_NAME "/x86_64-repodata", LINK, NULL,
 			    0, 0, "the worlds' repo" },
-			{ APPLIANCE_KEYMAP, PUT, "u s\n", 4, 0644,
-			    "not a keyboard layout" },
-			{ APPLIANCE_KEYMAP, PUT, "\n", 1, 0644,
-			    "not a keyboard layout" },
-			{ APPLIANCE_KEYMAP, GONE, NULL, 0, 0,
-			    APPLIANCE_KEYMAP },
-			{ APPLIANCE_KEYMAP, LINK, NULL, 0, 0,
-			    APPLIANCE_KEYMAP },
 			{ APPLIANCE_IMAGE, PUT, "short", 5, 0644,
 			    APPLIANCE_IMAGE },
 			{ APPLIANCE_IMAGE, LINK, NULL, 0, 0, APPLIANCE_IMAGE },
@@ -9287,14 +9284,15 @@ main(int argc, char **argv)
 		FAILM("taken, or refused for another reason");
 
 	/* ---- the answer's refusals ---- */
-	TEST("another keyboard, another zone: refused; plain http taken");
+	TEST("a layout the media has not, another zone: refused; de, plain "
+	    "http taken");
 	ok = 1;
 	{
 		static const struct {
 			const char	*kbd, *tz, *repo, *want;
 		} bad[] = {
-			{ "de", "UTC", "https://m.example/current",
-			    "the install media's image has us" },
+			{ "fr", "UTC", "https://m.example/current",
+			    "the install media has no such layout" },
 			{ "us", "Europe/Amsterdam", "https://m.example/current",
 			    "runs UTC" },
 		};
@@ -9310,6 +9308,16 @@ main(int argc, char **argv)
 			}
 			unbuild(&b);
 		}
+		/* A layout the media compiled: taken. */
+		answer_at("abad.conf", "de", FAKE_DISK, "UTC",
+		    "https://m.example/current", NULL);
+		if (caught(build, &b, buf, sizeof(buf)) != 0 ||
+		    b.app.keymap_us || b.app.keymap == NULL ||
+		    strstr(b.app.keymap, "/de.xkb") == NULL) {
+			printf("\n    de: %s", buf);
+			ok = 0;
+		}
+		unbuild(&b);
 		answer_at("abad.conf", "us", FAKE_DISK, "UTC",
 		    "/srv/void-repo", NULL);
 		if (caught(build, &b, buf, sizeof(buf)) != 0) {

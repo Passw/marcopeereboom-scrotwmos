@@ -1686,6 +1686,63 @@ test_ab_slots(void)
  * the archive the stub makes of them -- only firmware and the microcode
  * files, never a name that lands elsewhere in the rootfs.
  */
+/*
+ * The layout's keymap (decision 3): one archive, its two directories and
+ * the file, as served unread; out of bounds or a short out refused.
+ */
+static void
+test_keymap_cpio(void)
+{
+	static uint8_t	 km[1000], arc[2048];
+	static const struct {
+		const char	*n;
+		uint32_t	 m, sz;
+	} want[] = {
+		{ KEYS_CONFIG_ETC_DIR, 040755, 0 },
+		{ KEYS_CONFIG_CONF_DIR, 040755, 0 },
+		{ KEYS_KEYMAP_FILE, 0100644, sizeof(km) - 1 },
+		{ KEYS_CPIO_TRAILER, 0, 0 },
+	};
+	size_t		 need, alen, off, nl, fl, i;
+	int		 ok;
+
+	for (i = 0; i < sizeof(km); i++)
+		km[i] = (uint8_t)('a' + i % 26);
+	need = keys_keymap_cpio(km, sizeof(km) - 1, NULL, 0);
+	memset(arc, 0xee, sizeof(arc));
+	alen = keys_keymap_cpio(km, sizeof(km) - 1, arc, sizeof(arc));
+	tally_check(need > 0 && alen == need && alen % 4 == 0 &&
+	    arc[alen] == 0xee,
+	    "keymap cpio: the length it said, 4-aligned, nothing past it");
+	for (i = 0, off = 0, ok = 1; i < sizeof(want) / sizeof(want[0]);
+	    i++) {
+		if (off + 110 > alen || memcmp(arc + off, "070701", 6) != 0) {
+			ok = 0;
+			break;
+		}
+		nl = (size_t)cpio_field(arc + off, 94);
+		fl = (size_t)cpio_field(arc + off, 54);
+		if (strcmp((const char *)arc + off + 110, want[i].n) != 0 ||
+		    cpio_field(arc + off, 14) != want[i].m ||
+		    fl != want[i].sz)
+			ok = 0;
+		if (i == 2 && memcmp(arc + off + KEYS_CPIO_ALIGN(110 + nl), km,
+		    fl) != 0)
+			ok = 0;
+		off += KEYS_CPIO_ALIGN(110 + nl) + KEYS_CPIO_ALIGN(fl);
+	}
+	tally_check(ok && off == alen,
+	    "keymap cpio: etc, etc/scrotwmos, the keymap whole, 0644; "
+	    "the trailer");
+	tally_check(keys_keymap_cpio(km, sizeof(km) - 1, arc, alen - 1) == 0 &&
+	    keys_keymap_cpio(km, 0, NULL, 0) == 0 &&
+	    keys_keymap_cpio(km, (size_t)KEYS_KEYMAP_MAX + 1, NULL, 0) == 0 &&
+	    keys_keymap_cpio(km, (size_t)KEYS_KEYMAP_MAX, NULL, 0) <=
+	    KEYS_KEYMAP_CPIO_MAX,
+	    "keymap cpio: a short out, an empty or oversized keymap refused; "
+	    "the largest within KEYS_KEYMAP_CPIO_MAX");
+}
+
 static void
 test_firmware(void)
 {
@@ -2253,7 +2310,7 @@ main(void)
 	uint8_t			buf[KEYS_WRAP_WIRE_LEN];
 	uint8_t			id1[KEYS_ID_LEN], id2[KEYS_ID_LEN];
 
-	tally_plan(338);
+	tally_plan(341);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -2285,6 +2342,7 @@ main(void)
 	test_config();
 	/* The machine's firmware, one blob for every world */
 	test_firmware();
+	test_keymap_cpio();
 
 	/* --- AEAD directly (with associated data) --- */
 	{

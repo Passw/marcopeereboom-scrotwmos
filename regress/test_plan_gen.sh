@@ -46,22 +46,23 @@
 # questions ask the swap size (auto by default; a bad one asked again)
 # and the fill (yes by
 # default; not asked when the swap is none); a byol, or a run without
-# them, is asked neither.  A dom0 is not asked its keyboard or timezone,
-# nor told them: they are the install media's keymap and UTC, and with no
-# keymap on the media the wizard refuses.  The wizard never offers the
+# them, is asked neither.  A dom0 is asked its keyboard after the base,
+# as a byol is, and only a layout the release compiled (keymaps/) is
+# taken; with none on the media the wizard refuses.  Its timezone is UTC,
+# not asked or said.  The wizard never offers the
 # static address install refuses, and install still refuses one in a
 # plan.  On the media (its mark, -M), which runs the install itself, the
 # screen never names the tool: a plain heading, and at the end only that
 # the plan is valid; off it, the tool's heading and how to install the
 # plan -- a build box too, whose release directory beside the wizard
-# gives a dom0 its keymap and nothing more.
+# gives a dom0 its keymaps and nothing more.
 #
 # usage: test_plan_gen.sh [swmtool]
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 . "$ROOT/regress/tally.sh"
-PLAN=63
+PLAN=64
 
 [ -x "$SWMTOOL" ] || skip "swmtool not built (make -C installer)"
 
@@ -82,9 +83,12 @@ echo 0 > "$W/sys/sdx/removable"
 mkdir -p "$W/sys/sdy"
 echo 268435456 > "$W/sys/sdy/size"
 echo 1 > "$W/sys/sdy/removable"
-# The install media's release directory: its image's keymap, "de".
-mkdir -p "$W/rel" "$W/norel"
-echo de > "$W/rel/keymap"
+# The install media's release directory: the layouts it compiled
+# (keymaps/, the Makefile's SWM_KEYMAPS), a dom0's keyboard one of them.
+mkdir -p "$W/rel/keymaps" "$W/norel"
+for _k in us de; do
+	echo "xkb_keymap { $_k };" > "$W/rel/keymaps/$_k.xkb"
+done
 # The media's mark, as the media has it; nomedia is not there.
 echo key=test > "$W/media"
 # xbps-fetch's stand-in: -o <out> <url>, and <url> must be in fetch.ok;
@@ -110,12 +114,15 @@ show() { sed 's/^/    /' "$1"; }
 # The release directory beside the wizard, REL, and the media's mark,
 # MARK: on the media by default; off it (nomedia) a byol run has no
 # release (norel).  The base is asked on both: on the media the wizard
-# answers it MEDIA_BASE first ("", dom0, unless named).
+# answers it MEDIA_BASE first ("", dom0, unless named), then a dom0's
+# keyboard MEDIA_KBD (de unless named).
 on_media() { REL="$W/rel"; MARK="$W/media"; }
 off_media() { REL="$W/norel"; MARK="$W/nomedia"; }
 on_media
 wizard() {
 	{ [ "$MARK" != "$W/media" ] || printf '%s\n' "${MEDIA_BASE:-}"
+	  [ "$MARK" != "$W/media" ] || [ "${MEDIA_BASE:-}" = byol ] ||
+	      printf '%s\n' "${MEDIA_KBD-de}"
 	  cat "$1"; } > "$W/wizard.in"
 	if [ -n "${3:-}" ]; then
 		"$SWMTOOL" plan -S "$W/sys" -G "${GPUS:-$W/nogpu}" -R "$REL" \
@@ -299,16 +306,27 @@ grep -q "^Install (dom0" "$W/dom0.out" &&
     { show "$W/dom0.out"; fail "the media did not ask the base, or laid another"; }
 grep -qx "keyboard       = de" "$W/dom0.plan" &&
     grep -qx "timezone       = UTC" "$W/dom0.plan" &&
-    ! grep -q "Keyboard\|Timezone" "$W/dom0.out" &&
-    pass "dom0: keyboard the media's keymap, timezone UTC, neither said" ||
+    grep -q "^Install (dom0/byol) \[dom0\]: Keyboard layout \[us\]: " \
+    "$W/dom0.out" && ! grep -q "Timezone" "$W/dom0.out" &&
+    pass "dom0: the keyboard asked after the base; timezone UTC, unsaid" ||
     { show "$W/dom0.out"; fail "dom0: the keyboard or timezone is wrong"; }
+MEDIA_KBD='xx
+us'
+wizard "$W/dom0.in" "$W/kbd.out" "$W/kbd.plan"
+MEDIA_KBD=
+unset MEDIA_KBD
+[ "$_rc" = 0 ] &&
+    grep -q "'xx' will not do: the install media has no such layout" \
+    "$W/kbd.out" && grep -qx "keyboard       = us" "$W/kbd.plan" &&
+    pass "dom0: a layout the release did not compile is asked again" ||
+    { show "$W/kbd.out"; fail "dom0: a layout not on the media was taken"; }
 if "$SWMTOOL" plan -S "$W/sys" -R "$W/norel" -M "$W/media" \
     -o "$W/norel.plan" < "$W/dom0.in" > "$W/norel.out" 2>&1; then
-	fail "dom0: the wizard ran with no keymap on the media"
+	fail "dom0: the wizard ran with no keymaps on the media"
 else
-	grep -q "release directory has no keymap" "$W/norel.out" &&
+	grep -q "release directory has no keymaps" "$W/norel.out" &&
 	    [ ! -e "$W/norel.plan" ] &&
-	    pass "dom0: no keymap on the media: refused, no plan written" ||
+	    pass "dom0: no keymaps on the media: refused, no plan written" ||
 	    { show "$W/norel.out"; fail "dom0: refused for another reason"; }
 fi
 grep -q "sdy .*removable" "$W/dom0.out" &&
@@ -586,8 +604,9 @@ wizard "$W/sdxm.in" "$W/sdxm.out" "$W/sdxm.plan"
     pass "the media: a disk with data is taken, no more said" ||
     { show "$W/sdxm.out"; fail "the media's disk with data is wrong"; }
 # A build box: the release beside the wizard, no mark.  Off the media: the
-# base asked, the tool's words, a dom0's keymap still the release's.
-printf '%s\n' "" sdx "" "" "" a b "" "" "" "" "" "" "" "" done > "$W/box.in"
+# base asked, the tool's words, a dom0's keyboard one the release has.
+printf '%s\n' "" de sdx "" "" "" a b "" "" "" "" "" "" "" "" done \
+    > "$W/box.in"
 REL="$W/rel"
 MARK="$W/nomedia"
 wizard "$W/box.in" "$W/box.out" "$W/box.plan"

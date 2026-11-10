@@ -122,9 +122,6 @@ static const uint8_t	*const kernel_pk = kernel_key;
 static const uint8_t	*const kernel_pk = NULL;
 #endif
 
-/* The keymap file: one layout name and a newline, no more. */
-#define APPLIANCE_KEYMAP_MAX	64
-
 /* <dir>/<name>, or NULL. */
 static char *
 media_path(const char *dir, const char *name)
@@ -139,28 +136,20 @@ media_path(const char *dir, const char *name)
 }
 
 char *
-appliance_keymap(const char *dir)
+appliance_keymap_path(const char *dir, const char *layout)
 {
-	uint8_t	*km;
-	char	*path;
-	size_t	 len;
+	struct stat	 sb;
+	char		*path;
 
-	if ((path = media_path(dir, APPLIANCE_KEYMAP)) == NULL)
+	if (!answer_valid("keyboard", layout) || asprintf(&path,
+	    "%s/" APPLIANCE_KEYMAPS "/%s.xkb", dir, layout) < 0)
 		return (NULL);
-	if ((km = provision_read(AT_FDCWD, path, path, 1, APPLIANCE_KEYMAP_MAX,
-	    &len)) != NULL) {
-		if (km[len - 1] == '\n')
-			km[--len] = '\0';
-		/* The answer's own rule for a layout. */
-		if (strlen((char *)km) != len ||
-		    !answer_valid("keyboard", (char *)km)) {
-			warnx("%s: not a keyboard layout", path);
-			free(km);
-			km = NULL;
-		}
+	if (stat(path, &sb) != 0 || !S_ISREG(sb.st_mode) ||
+	    sb.st_size == 0 || (uint64_t)sb.st_size > KEYS_KEYMAP_MAX) {
+		free(path);
+		return (NULL);
 	}
-	free(path);
-	return ((char *)km);
+	return (path);
 }
 
 const uint8_t *
@@ -266,8 +255,10 @@ appliance_media(const char *dir, struct appliance_media *m)
 	    KEYS_IMAGE_PREFIX_LEN + 1, KEYS_BOOT_BLOB_MAX - KEYS_BLOB_OVERHEAD,
 	    &m->imagelen)) == NULL)
 		goto out;
-	if ((m->keymap = appliance_keymap(dir)) == NULL)
+	if ((m->keymaps = strdup(dir)) == NULL) {
+		warn("strdup");
 		goto out;
+	}
 	rc = 0;
 out:
 	free(impath);
@@ -758,11 +749,14 @@ appliance_compute(const struct install_answer *ans,
     const struct appliance_target *t, struct appliance *a)
 {
 	a->diskfd = -1;
-	if (strcmp(ans->keyboard, a->media.keymap) != 0) {
-		warnx("keyboard %s: the install media's image has %s",
-		    ans->keyboard, a->media.keymap);
+	/* The layouts the release compiled (doc/design-settings.md, 3). */
+	if ((a->keymap = appliance_keymap_path(a->media.keymaps,
+	    ans->keyboard)) == NULL) {
+		warnx("keyboard %s: the install media has no such layout",
+		    ans->keyboard);
 		return (-1);
 	}
+	a->keymap_us = strcmp(ans->keyboard, "us") == 0;
 	if (strcmp(ans->timezone, "UTC") != 0) {
 		warnx("timezone %s: a dom0 with worlds runs UTC (a zone of "
 		    "its own is not laid down yet)", ans->timezone);
@@ -1296,13 +1290,16 @@ appliance_laydown(void *arg)
 {
 	struct appliance	*a = arg;
 	char			 dir[PATH_MAX], boot[PATH_MAX];
+	char			 espkm[PATH_MAX];
 	uint64_t		 bytes = 0;
 	size_t			 i;
 	int			 rc = -1, fd, made = 0;
 
 	if (snprintf(dir, sizeof(dir), "%s/" APPLIANCE_ESP_BOOT_DIR, a->esp) >=
 	    (int)sizeof(dir) || snprintf(boot, sizeof(boot),
-	    "%s/" APPLIANCE_ESP_LOADER, dir) >= (int)sizeof(boot)) {
+	    "%s/" APPLIANCE_ESP_LOADER, dir) >= (int)sizeof(boot) ||
+	    snprintf(espkm, sizeof(espkm), "%s/" KEYS_KEYMAP_ESP, a->esp) >=
+	    (int)sizeof(espkm)) {
 		warnx("%s: too long", a->esp);
 		return (-1);
 	}
@@ -1343,7 +1340,13 @@ appliance_laydown(void *arg)
 	 * entry to lose): last of all, and removed again on any failure after
 	 * it, so a failed install is never booted.
 	 */
-	if (provision(&a->in) == 0 && mkdirs(dir, 0755) == 0 &&
+	/*
+	 * The layout chosen, the ESP's one keymap file (KEYS_KEYMAP_ESP),
+	 * which the stub serves over the image's US: none for US.
+	 */
+	if (provision(&a->in) == 0 && (a->keymap_us ||
+	    copy_file(a->keymap, AT_FDCWD, espkm, 0644) == 0) &&
+	    mkdirs(dir, 0755) == 0 &&
 	    copy_file(a->media.stub, AT_FDCWD, boot, 0644) == 0) {
 		made = 1;
 		if ((fd = open(boot, O_RDONLY | O_CLOEXEC)) >= 0 &&
@@ -1456,7 +1459,8 @@ appliance_free(struct appliance *a)
 	free(a->media.repo);
 	free(a->media.kernels);
 	free(a->media.image);
-	free(a->media.keymap);
+	free(a->media.keymaps);
+	free(a->keymap);
 	free(a->fw);
 	memset(a, 0, sizeof(*a));
 }

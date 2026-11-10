@@ -2510,7 +2510,7 @@ MEDIA_KEY = $(or $(RELEASE_KEY),test)
 # rule's prerequisites as it reads the rule.
 RELEASE_OUT ?= $(BUILDDIR)/release
 REL = $(RELEASE_OUT)
-RELEASE_FILES = $(REL)/swmstub.efi $(REL)/swmstub.signed $(REL)/keymap \
+RELEASE_FILES = $(REL)/swmstub.efi $(REL)/swmstub.signed $(REL)/keymaps/.made \
 	$(REL)/dom0.signed $(REL)/byol/.made $(REL)/repo/x86_64-repodata \
 	$(REL)/kernels/index.sig
 MEDIA_DIR = $(BUILDDIR)/media
@@ -2622,7 +2622,9 @@ $(LIVE)/.staged: $(LIVE)/.base $(SWMTOOL_STATIC) $(MEDIA_DIR)/media-key \
 	rm -rf $(LIVE)/opt/scrotwmos/release
 	install -d $(LIVE)/opt/scrotwmos/release
 	install -m 0644 $(REL)/swmstub.efi $(REL)/swmstub.signed \
-	    $(REL)/dom0.signed $(REL)/keymap $(LIVE)/opt/scrotwmos/release/
+	    $(REL)/dom0.signed $(LIVE)/opt/scrotwmos/release/
+	cp -R $(REL)/keymaps $(LIVE)/opt/scrotwmos/release/keymaps
+	rm -f $(LIVE)/opt/scrotwmos/release/keymaps/.made
 	cp -R $(REL)/byol $(LIVE)/opt/scrotwmos/release/byol
 	rm -f $(LIVE)/opt/scrotwmos/release/byol/.made
 	cp -R $(REL)/repo $(LIVE)/opt/scrotwmos/release/repo
@@ -2733,7 +2735,7 @@ media-stamps:
 #   dom0.signed   [sig || header || the host kernel with the dom0 OS]; the
 #                 header's version is release/VERSION, a.b.c as keys.h
 #                 packs it, its date the commit's
-#   keymap        the layout baked into that image (SWM_KEYMAP_LAYOUT)
+#   keymaps/     each layout an install may pick, compiled (SWM_KEYMAPS)
 #   byol/         byol's scrotwmos tree, as swmtool fill byol copies it
 #                 (mk-byol-tree.sh)
 #   repo/         the worlds' own xbps repo: scrotwmd, every root's agent,
@@ -2797,7 +2799,7 @@ release: release-files
 # worlds' repo when what they carry changes.
 release-files: $(RELEASE_FILES)
 	@scripts/version.sh > /dev/null
-	@for f in swmstub.efi swmstub.signed dom0.signed keymap \
+	@for f in swmstub.efi swmstub.signed dom0.signed keymaps/us.xkb \
 	    byol/scripts/kernel-verify.sh byol/build/bin/swm-wl/swm-wl \
 	    byol/build/static/swmtool byol/build/vmm-gfx/vmm-gfx \
 	    repo/x86_64-repodata kernels/index kernels/index.sig; do \
@@ -2807,10 +2809,20 @@ release-files: $(RELEASE_FILES)
 $(REL)/swmstub.efi: $(STUB_EFI)
 	@mkdir -p $(@D)
 	install -m 0644 $< $@
-$(REL)/keymap: release-stamps
-	@mkdir -p $(@D)
-	@printf '%s\n' '$(SWM_KEYMAP_LAYOUT)' | cmp -s - $@ 2>/dev/null || \
-	    printf '%s\n' '$(SWM_KEYMAP_LAYOUT)' > $@
+# The layouts an install may pick (doc/design-settings.md, decision 3),
+# each compiled once by mkkeymap: the installer asks one, and puts its
+# file on the ESP for the stub to serve over the image's US keymap.
+SWM_KEYMAPS ?= us gb de fr es it nl pt se no dk fi be ch br
+$(REL)/keymaps/.made: $(KOUT)/mkkeymap release-stamps
+	@for l in $(SWM_KEYMAPS); do \
+	    case $$l in '' | *[!a-z0-9_-]*) echo "release: '$$l' is not" \
+	    "a layout" >&2; exit 1 ;; esac; done
+	rm -rf $(@D)
+	mkdir -p $(@D)
+	for l in $(SWM_KEYMAPS); do \
+	    $(KOUT)/mkkeymap $$l > $(@D)/$$l.xkb && [ -s $(@D)/$$l.xkb ] || \
+	    { echo "release: mkkeymap $$l failed" >&2; exit 1; }; done
+	touch $@
 # What a signing says besides the image: the version, the commit's date,
 # the key.
 $(REL)/.sign: release-stamps

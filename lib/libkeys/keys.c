@@ -997,6 +997,37 @@ keys_firmware_rec(uint8_t *out, size_t cap, size_t *len, const char *name,
 }
 
 size_t
+keys_keymap_cpio(const uint8_t *km, size_t len, uint8_t *out, size_t outcap)
+{
+	size_t	 need;
+	uint8_t	*p = out;
+
+	if (len == 0 || len > KEYS_KEYMAP_MAX)
+		return (0);
+	need =
+	    KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CONFIG_ETC_DIR)) +
+	    KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CONFIG_CONF_DIR)) +
+	    KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_KEYMAP_FILE)) +
+	    KEYS_CPIO_ALIGN(len) +
+	    KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CPIO_TRAILER));
+	if (out == NULL)
+		return (need);
+	if (outcap < need)
+		return (0);
+	p = cpio_entry(p, 2, 040755, 0, KEYS_CONFIG_ETC_DIR,
+	    sizeof(KEYS_CONFIG_ETC_DIR));
+	p = cpio_entry(p, 3, 040755, 0, KEYS_CONFIG_CONF_DIR,
+	    sizeof(KEYS_CONFIG_CONF_DIR));
+	p = cpio_entry(p, 4, 0100644, (uint32_t)len, KEYS_KEYMAP_FILE,
+	    sizeof(KEYS_KEYMAP_FILE));
+	memcpy(p, km, len);
+	p = cpio_pad(p, len);
+	(void)cpio_entry(p, 0, 0, 0, KEYS_CPIO_TRAILER,
+	    sizeof(KEYS_CPIO_TRAILER));
+	return (need);
+}
+
+size_t
 keys_firmware_cpio(const uint8_t *pt, size_t len, uint8_t *out,
     size_t outcap)
 {

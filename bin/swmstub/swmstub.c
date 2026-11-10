@@ -197,6 +197,7 @@ static struct {
 	int			live;
 	size_t			len;	/* the bytes of buf in use */
 	uint8_t			buf[KEYS_CONFIG_CPIO_MAX +
+				    KEYS_KEYMAP_CPIO_MAX +
 				    KEYS_HANDOFF_CPIO_LEN];
 	EFI_BOOT_SERVICES	*bs;	/* fw's pool */
 	uint8_t			*fw;	/* the firmware archive, or NULL */
@@ -353,6 +354,30 @@ config_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
 	}
 	blob_free(st, blob, blob_len);
 	return (handoff.len > 0 ? 0 : -1);
+}
+
+/*
+ * The layout chosen at install (doc/design-settings.md, decision 3): the
+ * ESP's KEYS_KEYMAP_ESP, a compiled keymap, laid unread as
+ * KEYS_KEYMAP_FILE after the world's config, over the image's US keymap
+ * at that name.  No file, or one out of bounds: nothing laid, US.  It is
+ * never parsed here; passwords are typed as US, so a changed one gives
+ * another layout and no other unlock.
+ */
+static void
+keymap_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
+{
+	void	*km;
+	UINTN	 len;
+	size_t	 n;
+
+	if (esp_read(image, st, u"" KEYS_KEYMAP_ESP, KEYS_KEYMAP_MAX, &km,
+	    &len) != EFI_SUCCESS)
+		return;
+	n = keys_keymap_cpio(km, len, handoff.buf + handoff.len,
+	    sizeof(handoff.buf) - handoff.len);
+	handoff.len += n;
+	st->BootServices->FreePool(km);
 }
 
 /*
@@ -628,6 +653,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		stack_wipe();
 		halt();
 	}
+	keymap_build(image, st);
 	if (hashed)
 		handoff_build(image, st, master, screen_hash);
 	else

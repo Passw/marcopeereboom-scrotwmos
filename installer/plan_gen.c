@@ -1164,6 +1164,7 @@ cmd_plan(int argc, char **argv)
 	const char	*mark = WIZARD_MEDIA_MARK, *fetch = "xbps-fetch";
 	const char	*query = "xbps-query";
 	char		*base, *kbd, *disk, *tz, *host, *pk, *plan = NULL;
+	char		*kp = NULL;
 	char		*rel, *repo;
 	char		*encrypt = NULL, *user = NULL, *pass = NULL;
 	size_t		 plen = 0, i;
@@ -1223,18 +1224,29 @@ cmd_plan(int argc, char **argv)
 		    "%s\n", out != NULL ? out : "the plan to stdout");
 	base = ask_choice("Install", bases, "dom0");
 	dom0 = strcmp(base, "dom0") == 0;
-	if (dom0) {
-		/*
-		 * The appliance's keyboard is the one its signed image
-		 * carries, and its clock UTC: not asked, since install would
-		 * refuse any other.
-		 */
-		if (rel == NULL || (kbd = appliance_keymap(rel)) == NULL)
-			errx(1, "the install media's release directory has no "
-			    "keymap: nothing to lay an appliance down from");
-	} else
+	/*
+	 * The keyboard, a dom0's as a byol's, here.  A dom0's is one the
+	 * release compiled (its keymaps/): the stub serves it, and its
+	 * passwords are typed as US.
+	 * A release with none, not even US's, lays no appliance down.
+	 */
+	if (dom0 && (rel == NULL || (kp = appliance_keymap_path(rel,
+	    "us")) == NULL))
+		errx(1, "the install media's release directory has no "
+		    "keymaps: nothing to lay an appliance down from");
+	free(kp);
+	kp = NULL;
+	for (;;) {
 		kbd = ask_valid("Keyboard layout", "us", "keyboard", 0,
 		    "an xkb layout, e.g. us or de");
+		if (!dom0 || (rel != NULL && (kp = appliance_keymap_path(rel,
+		    kbd)) != NULL))
+			break;
+		say("'%s' will not do: the install media has no such layout",
+		    kbd);
+		free(kbd);
+	}
+	free(kp);
 	disk = ask_disk(sysroot, devroot);
 	if (!dom0) {			/* byol: a real login account */
 		user = ask_valid("Login user", "swm", "user", 0,

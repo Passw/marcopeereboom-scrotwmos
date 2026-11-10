@@ -665,6 +665,29 @@ void	keys_firmware_master(const uint8_t disk[KEYS_DISK_KEY_LEN],
 	    uint8_t out[KEYS_MASTER_LEN]);
 int	keys_firmware_rec(uint8_t *out, size_t cap, size_t *len,
 	    const char *name, const uint8_t *data, uint32_t dlen);
+/*
+ * The layout chosen at install (doc/design-settings.md, decision 3): one
+ * well-known file on the ESP, KEYS_KEYMAP_ESP, a compiled keymap the
+ * stub serves unread as KEYS_KEYMAP_FILE, over the image's US keymap at
+ * that name.  Bounded, never parsed: a changed one gives another layout;
+ * passwords are typed as US, so the unlock is not hit.
+ */
+#define KEYS_KEYMAP_ESP		"keymap.xkb"
+#define KEYS_KEYMAP_FILE	"etc/scrotwmos/keymap.xkb"
+#define KEYS_KEYMAP_MAX		(256U << 10)
+#define KEYS_KEYMAP_CPIO_MAX \
+	(KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CONFIG_ETC_DIR)) + \
+	 KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CONFIG_CONF_DIR)) + \
+	 KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_KEYMAP_FILE)) + \
+	 KEYS_CPIO_ALIGN((size_t)KEYS_KEYMAP_MAX) + \
+	 KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CPIO_TRAILER)))
+/*
+ * The keymap km (1 to KEYS_KEYMAP_MAX bytes) as one newc archive: its
+ * two directories and KEYS_KEYMAP_FILE, 0644.  Its length; with out NULL
+ * the length it needs; 0 for a keymap out of bounds or outcap short.
+ */
+size_t	keys_keymap_cpio(const uint8_t *km, size_t len, uint8_t *out,
+	    size_t outcap);
 size_t	keys_firmware_cpio(const uint8_t *pt, size_t len, uint8_t *out,
 	    size_t outcap);
 void	keys_firmware_digest(const uint8_t *pt, size_t len,
