@@ -2353,7 +2353,7 @@ main(void)
 	uint8_t			buf[KEYS_WRAP_WIRE_LEN];
 	uint8_t			id1[KEYS_ID_LEN], id2[KEYS_ID_LEN];
 
-	tally_plan(347);
+	tally_plan(358);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -2577,6 +2577,61 @@ main(void)
 		bad[0] ^= 0xff;
 		tally_check(keys_deserialize(&kw2, bad, sizeof(bad)) == -1,
 		    "deserialize rejects a bad magic");
+	}
+
+	/* --- the TPM slot: the master under the key the TPM seals --- */
+	{
+		struct keys_wrap	t, t2;
+		uint8_t			kek[KEYS_KEK_LEN], kek2[KEYS_KEK_LEN];
+		uint8_t			tb[KEYS_WRAP_WIRE_LEN];
+		size_t			slot1 = 8 + 4 + 4 + KEYS_ID_LEN +
+					    (1 + 4 + KEYS_SALT_LEN + KEYS_NONCE_LEN +
+					    KEYS_MASTER_LEN + KEYS_TAG_LEN);
+		int			ti;
+
+		memset(kek, 0x42, sizeof(kek));
+		memset(kek2, 0x43, sizeof(kek2));
+		keys_init(&t);
+		(void)keys_set_id(&t, id1, KEYS_ID_LEN);
+		(void)keys_slot_add(&t, KEYS_SLOT_PASSWORD, master, "u", "p",
+		    R);
+		ti = keys_slot_add_tpm(&t, master, kek);
+		tally_check(ti == 1 && t.slot[1].type == KEYS_SLOT_TPM &&
+		    t.slot[1].rounds == 0, "tpm: the slot added, rounds 0");
+		tally_check(keys_slot_add_tpm(&t, master, kek) == -1,
+		    "tpm: a second TPM slot refused");
+		tally_check(keys_unwrap_tpm(&t, kek, out) == 1 &&
+		    eq(out, master, KEYS_MASTER_LEN),
+		    "tpm: the TPM's key opens the master");
+		tally_check(keys_unwrap_tpm(&t, kek2, out) == -1 &&
+		    all_zero(out, KEYS_MASTER_LEN),
+		    "tpm: another key opens nothing, the master zero");
+		tally_check(keys_unwrap(&t, "u", "p", out) == 0 &&
+		    eq(out, master, KEYS_MASTER_LEN),
+		    "tpm: the password opens its own slot, the TPM's beside it");
+		tally_check(keys_rewrap(&t, 1, master, "u", "p", R) == -1 &&
+		    keys_slot_add(&t, KEYS_SLOT_TPM, master, "u", "p", R) ==
+		    -1, "tpm: no password wraps a TPM slot");
+		tally_check(keys_serialize(&t, tb, sizeof(tb)) ==
+		    KEYS_WRAP_WIRE_LEN && keys_deserialize(&t2, tb,
+		    sizeof(tb)) == 0 && keys_unwrap_tpm(&t2, kek, out) == 1 &&
+		    eq(out, master, KEYS_MASTER_LEN),
+		    "tpm: it opens after a round trip");
+		tb[slot1 + 1] = KEYS_MIN_ROUNDS;
+		tally_check(keys_deserialize(&t2, tb, sizeof(tb)) == -1,
+		    "tpm: a TPM slot with rounds refused");
+		tb[slot1 + 1] = 0;
+		tb[slot1] = KEYS_SLOT_TPM_PASSWORD;
+		tally_check(keys_deserialize(&t2, tb, sizeof(tb)) == 0 &&
+		    keys_unwrap(&t2, "u", "p", out) == 0 &&
+		    keys_unwrap_tpm(&t2, kek, out) == -1,
+		    "tpm: a reserved slot read and kept, never opened");
+		tb[slot1] = KEYS_SLOT_RECOVERY_CODE;
+		tally_check(keys_deserialize(&t2, tb, sizeof(tb)) == 0,
+		    "tpm: the recovery code's reserved slot read");
+		tb[slot1] = 2;
+		tally_check(keys_deserialize(&t2, tb, sizeof(tb)) == -1,
+		    "tpm: 2, the old RECOVERY, still refused");
 	}
 
 	/* Boot-blob derivations: deterministic, master-dependent, domain-separated. */

@@ -97,13 +97,21 @@
  * decoy world is just a username+password world, so slots are uniform and
  * reveal nothing.  TPM stays distinct only because it is a different
  * unlock path (auto, not a typed credential), not a different kind of
- * world.  Value 2 was RECOVERY, now folded into PASSWORD and left
- * reserved so an old container carrying it is refused.
+ * world: the master under a random key the TPM seals to the boot's PCRs
+ * (doc/design-byol-tpm.md), no bcrypt, rounds 0.  Value 2 was RECOVERY,
+ * now folded into PASSWORD and left reserved so an old container carrying
+ * it is refused.
+ *
+ * 4 and 5 are the TPM-and-password mode's, later: read and kept, never
+ * opened, so a keys.wrap that has them still opens here by its other
+ * slots.
  */
 enum keys_slot_type {
 	KEYS_SLOT_UNUSED	= 0,
 	KEYS_SLOT_PASSWORD	= 1,	/* a username+password world	*/
-	KEYS_SLOT_TPM		= 3	/* reserved: TPM-sealed (later)	*/
+	KEYS_SLOT_TPM		= 3,	/* the TPM's sealed key		*/
+	KEYS_SLOT_TPM_PASSWORD	= 4,	/* reserved: TPM and password	*/
+	KEYS_SLOT_RECOVERY_CODE	= 5	/* reserved: its recovery code	*/
 };
 
 struct keys_slot {
@@ -156,8 +164,9 @@ int	keys_gen_master(uint8_t master[KEYS_MASTER_LEN]);
 /*
  * Add a slot that wraps master under (user, pass).  rounds 0 uses the
  * default; a non-zero rounds is clamped to [KEYS_MIN_ROUNDS,
- * KEYS_MAX_ROUNDS].  Returns the new slot index, or -1 (no free slot /
- * RNG / crypto failure).  user may be "" but not NULL.
+ * KEYS_MAX_ROUNDS].  Returns the new slot index, or -1 (a type not
+ * KEYS_SLOT_PASSWORD / no free slot / RNG / crypto failure).  user may be
+ * "" but not NULL.
  */
 int	keys_slot_add(struct keys_wrap *kw, enum keys_slot_type type,
 	    const uint8_t master[KEYS_MASTER_LEN], const char *user,
@@ -176,6 +185,22 @@ int	keys_unwrap(const struct keys_wrap *kw, const char *user,
 	    const char *pass, uint8_t master_out[KEYS_MASTER_LEN]);
 
 /*
+ * The TPM slot opened by the key the TPM gave back: its index, master_out
+ * the master; or -1, master_out zero.  Password slots are not tried.
+ */
+int	keys_unwrap_tpm(const struct keys_wrap *kw,
+	    const uint8_t kek[KEYS_KEK_LEN], uint8_t master_out[KEYS_MASTER_LEN]);
+
+/*
+ * Add the TPM slot: master under kek (random, the caller's, the key the
+ * TPM seals).  Its index, or -1: there is one already, the table is full,
+ * the container has no id, or no randomness.
+ */
+int	keys_slot_add_tpm(struct keys_wrap *kw,
+	    const uint8_t master[KEYS_MASTER_LEN],
+	    const uint8_t kek[KEYS_KEK_LEN]);
+
+/*
  * Remove slot, the slots after it moved down one (keys_slot_add takes the
  * next index), the last wiped.  Returns 0, or -1 on a bad index.
  */
@@ -186,7 +211,8 @@ int	keys_slot_del(struct keys_wrap *kw, unsigned int slot);
  * change): the master is unchanged, so no data is re-encrypted.  Atomic --
  * the existing slot is preserved and only replaced once the new wrap
  * succeeds, so a failed change never destroys a working keyslot.  Returns
- * 0, or -1 on a bad index / RNG / crypto failure.
+ * 0, or -1 on a bad index, a slot not a password's, RNG / crypto
+ * failure.
  */
 int	keys_rewrap(struct keys_wrap *kw, unsigned int slot,
 	    const uint8_t master[KEYS_MASTER_LEN], const char *user,

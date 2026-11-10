@@ -200,8 +200,8 @@ keys_slot_add(struct keys_wrap *kw, enum keys_slot_type type,
 	 * is the blob binding, and a zero id would make that binding a silent
 	 * no-op.  keys_set_id must run first.
 	 */
-	if (user == NULL || pass == NULL || kw->nslots >= KEYS_MAX_SLOTS ||
-	    id_is_zero(kw->id))
+	if (type != KEYS_SLOT_PASSWORD || user == NULL || pass == NULL ||
+	    kw->nslots >= KEYS_MAX_SLOTS || id_is_zero(kw->id))
 		return (-1);
 	idx = kw->nslots;
 	s = &kw->slot[idx];
@@ -212,6 +212,30 @@ keys_slot_add(struct keys_wrap *kw, enum keys_slot_type type,
 	}
 	kw->nslots++;
 	return ((int)idx);
+}
+
+int
+keys_slot_add_tpm(struct keys_wrap *kw, const uint8_t master[KEYS_MASTER_LEN],
+    const uint8_t kek[KEYS_KEK_LEN])
+{
+	struct keys_slot	*s;
+	unsigned int		 i;
+
+	if (kw->nslots >= KEYS_MAX_SLOTS || id_is_zero(kw->id))
+		return (-1);
+	for (i = 0; i < kw->nslots; i++)
+		if (kw->slot[i].type == KEYS_SLOT_TPM)
+			return (-1);
+	s = &kw->slot[kw->nslots];
+	memset(s, 0, sizeof(*s));
+	if (keys_random(s->nonce, KEYS_NONCE_LEN) != 0 ||
+	    aead_seal(kek, s->nonce, kw->id, KEYS_ID_LEN, master,
+	    KEYS_MASTER_LEN, s->wrapped, s->tag) != 0) {
+		explicit_bzero(s, sizeof(*s));
+		return (-1);
+	}
+	s->type = KEYS_SLOT_TPM;
+	return ((int)kw->nslots++);
 }
 
 int
@@ -239,7 +263,7 @@ keys_rewrap(struct keys_wrap *kw, unsigned int slot,
 	    slot >= KEYS_MAX_SLOTS)
 		return (-1);
 	s = &kw->slot[slot];
-	if (s->type == KEYS_SLOT_UNUSED)
+	if (s->type != KEYS_SLOT_PASSWORD)
 		return (-1);
 	type = (enum keys_slot_type)s->type;
 

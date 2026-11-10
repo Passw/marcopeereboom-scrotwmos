@@ -121,7 +121,8 @@ static int
 type_known(uint8_t t)
 {
 	return (t == KEYS_SLOT_UNUSED || t == KEYS_SLOT_PASSWORD ||
-	    t == KEYS_SLOT_TPM);
+	    t == KEYS_SLOT_TPM || t == KEYS_SLOT_TPM_PASSWORD ||
+	    t == KEYS_SLOT_RECOVERY_CODE);
 }
 
 /*
@@ -1403,7 +1404,7 @@ keys_unwrap(const struct keys_wrap *kw, const char *user, const char *pass,
 		uint8_t			 scratch[KEYS_MASTER_LEN];
 		int			 ok;
 
-		if (s->type == KEYS_SLOT_UNUSED)
+		if (s->type != KEYS_SLOT_PASSWORD)
 			continue;
 		if (keys_slot_kek(user, pass, s->salt, s->rounds, kek) != 0) {
 			explicit_bzero(kek, sizeof(kek));
@@ -1426,6 +1427,26 @@ keys_unwrap(const struct keys_wrap *kw, const char *user, const char *pass,
 		explicit_bzero(scratch, sizeof(scratch));
 	}
 	return (found);
+}
+
+int
+keys_unwrap_tpm(const struct keys_wrap *kw, const uint8_t kek[KEYS_KEK_LEN],
+    uint8_t master_out[KEYS_MASTER_LEN])
+{
+	unsigned int	i;
+
+	explicit_bzero(master_out, KEYS_MASTER_LEN);
+	for (i = 0; i < kw->nslots && i < KEYS_MAX_SLOTS; i++) {
+		const struct keys_slot	*s = &kw->slot[i];
+
+		if (s->type != KEYS_SLOT_TPM)
+			continue;
+		if (aead_open(kek, s->nonce, kw->id, KEYS_ID_LEN, s->wrapped,
+		    KEYS_MASTER_LEN, s->tag, master_out) == 0)
+			return ((int)i);
+		explicit_bzero(master_out, KEYS_MASTER_LEN);
+	}
+	return (-1);
 }
 
 int
@@ -1465,14 +1486,18 @@ keys_deserialize(struct keys_wrap *kw, const uint8_t *buf, size_t buflen)
 		memcpy(s->tag, p, KEYS_TAG_LEN);
 		p += KEYS_TAG_LEN;
 		/*
-		 * Reject a malformed slot: an unknown type, or -- for a live
-		 * slot -- a rounds outside the sane band (a from-disk
-		 * 0xFFFFFFFF would otherwise hang bcrypt_pbkdf at unlock).
+		 * Reject a malformed slot: an unknown type, or -- for a
+		 * password slot -- a rounds outside the sane band (a from-disk
+		 * 0xFFFFFFFF would otherwise hang bcrypt_pbkdf at unlock); a
+		 * TPM slot runs no bcrypt, its rounds 0.  The reserved types
+		 * are never opened here: their fields are theirs.
 		 */
 		if (!type_known(s->type))
 			return (-1);
-		if (s->type != KEYS_SLOT_UNUSED &&
+		if (s->type == KEYS_SLOT_PASSWORD &&
 		    (s->rounds < KEYS_MIN_ROUNDS || s->rounds > KEYS_MAX_ROUNDS))
+			return (-1);
+		if (s->type == KEYS_SLOT_TPM && s->rounds != 0)
 			return (-1);
 	}
 	return (0);
