@@ -906,9 +906,10 @@ static const char	byol_run[] =
     "# The host's desktop at each start, by the code that fills a session's\n"
     "# root (swmtool fill host): the screen's density read now into foot's\n"
     "# font and, dark or light as the install was asked (FILL_DARK), GTK's,\n"
-    "# Firefox's and Chromium's settings.  It says the font's size, for the\n"
-    "# bar and the terminal binding the install wrote; a font set by hand\n"
-    "# stays.  The host's programs take Chromium's flags from that one file.\n"
+    "# Firefox's and Chromium's settings.  foot.ini is rewritten each start.\n"
+    "# It says the font's size, for the bar and the terminal binding the\n"
+    "# install wrote; a font set by hand in swm-wl.conf stays.  The host's\n"
+    "# programs take Chromium's flags from that one file.\n"
     "d=light\n"
     "[ -e " FILL_DARK " ] && d=dark\n"
     "px=$(swmtool fill host \"$d\") || px=" FILL_FONT_PX_S "\n"
@@ -1373,7 +1374,8 @@ fill_home(int argc, char **argv, int share)
  * (the install's choice, FILL_DARK), GTK's, Firefox's and Chromium's
  * settings -- the files fill root lays in a session's root, by the same
  * code, beneath / and never through a link.  The font's size on stdout,
- * for the run script's config lines.
+ * for the run script's config lines, once foot's font is written: a dark
+ * or light setting not written is said, and the size still printed.
  */
 static int
 fill_host(const char *mode)
@@ -1389,11 +1391,12 @@ fill_host(const char *mode)
 		return (1);
 	}
 	px = fill_font_px("/sys");
-	rc = root_desktop(rootfd, px) != 0 ||
-	    root_dark(rootfd, strcmp(mode, "dark") == 0, px) != 0 ? 1 : 0;
-	(void)close(rootfd);
-	if (rc == 0)
+	if ((rc = root_desktop(rootfd, px) != 0 ? 1 : 0) == 0) {
+		if (root_dark(rootfd, strcmp(mode, "dark") == 0, px) != 0)
+			warnx("fill host: the %s settings not written", mode);
 		printf("%d\n", px);
+	}
+	(void)close(rootfd);
 	return (rc);
 }
 
