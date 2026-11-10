@@ -248,6 +248,50 @@ typedef EFI_STATUS (EFIAPI *EFI_SET_WATCHDOG_TIMER)(UINTN Timeout,
 
 #define EfiLoaderData	2	/* EFI_MEMORY_TYPE for AllocatePool */
 
+/* LocateProtocol: the first instance of a protocol, by its GUID. */
+typedef EFI_STATUS (EFIAPI *EFI_LOCATE_PROTOCOL)(EFI_GUID *Protocol,
+    VOID *Registration, VOID **Interface);
+
+/*
+ * EFI_TCG2_PROTOCOL (TCG EFI Protocol Specification, 6): the firmware's
+ * TPM 2.0.  HashLogExtendEvent hashes a buffer into a PCR in every active
+ * bank and logs the event; SubmitCommand passes a TPM command through.
+ * byolstub's TPM boot (tpm.c) uses those two.
+ */
+#define EFI_TCG2_PROTOCOL_GUID \
+	{ 0x607f766c, 0x7455, 0x42be, \
+	    { 0x93, 0x0b, 0xe4, 0xd7, 0x6d, 0xb2, 0x72, 0x0f } }
+#define EV_IPL			0x0000000d	/* an event the loader made */
+#define EFI_TCG2_EVENT_HEADER_VERSION	1
+
+typedef struct __attribute__((packed)) {
+	UINT32	HeaderSize;		/* this header's: 14 */
+	UINT16	HeaderVersion;
+	UINT32	PCRIndex;
+	UINT32	EventType;
+} EFI_TCG2_EVENT_HEADER;
+
+typedef struct __attribute__((packed)) {
+	UINT32			Size;	/* all of it, Event's bytes too */
+	EFI_TCG2_EVENT_HEADER	Header;
+	UINT8			Event[];
+} EFI_TCG2_EVENT;
+
+typedef struct _EFI_TCG2_PROTOCOL EFI_TCG2_PROTOCOL;
+struct _EFI_TCG2_PROTOCOL {
+	VOID	*GetCapability;
+	VOID	*GetEventLog;
+	EFI_STATUS (EFIAPI *HashLogExtendEvent)(EFI_TCG2_PROTOCOL *This,
+	    UINT64 Flags, UINT64 DataToHash, UINT64 DataToHashLen,
+	    EFI_TCG2_EVENT *EfiTcgEvent);
+	EFI_STATUS (EFIAPI *SubmitCommand)(EFI_TCG2_PROTOCOL *This,
+	    UINT32 InputParameterBlockSize, UINT8 *InputParameterBlock,
+	    UINT32 OutputParameterBlockSize, UINT8 *OutputParameterBlock);
+	VOID	*GetActivePcrBanks;
+	VOID	*SetActivePcrBanks;
+	VOID	*GetResultOfSetActivePcrBanks;
+};
+
 struct _EFI_BOOT_SERVICES {
 	EFI_TABLE_HEADER	Hdr;
 	VOID		       *RaiseTPL;
@@ -287,7 +331,7 @@ struct _EFI_BOOT_SERVICES {
 	VOID		       *OpenProtocolInformation;
 	VOID		       *ProtocolsPerHandle;
 	VOID		       *LocateHandleBuffer;
-	VOID		       *LocateProtocol;
+	EFI_LOCATE_PROTOCOL	LocateProtocol;
 	EFI_INSTALL_MULTIPLE_PROTOCOL_INTERFACES
 				InstallMultipleProtocolInterfaces;
 	/* remaining members elided; add in spec order as needed */
@@ -441,6 +485,12 @@ _Static_assert(offsetof(EFI_BOOT_SERVICES, InstallProtocolInterface) == 128,
     "InstallProtocolInterface offset");
 _Static_assert(offsetof(EFI_BOOT_SERVICES, LocateDevicePath) == 184,
     "LocateDevicePath offset");
+_Static_assert(offsetof(EFI_BOOT_SERVICES, LocateProtocol) == 320,
+    "LocateProtocol offset");
+_Static_assert(sizeof(EFI_TCG2_EVENT_HEADER) == 14, "TCG2 event header");
+_Static_assert(offsetof(EFI_TCG2_EVENT, Event) == 18, "TCG2 event data");
+_Static_assert(offsetof(EFI_TCG2_PROTOCOL, SubmitCommand) == 24,
+    "SubmitCommand offset");
 _Static_assert(offsetof(EFI_LOAD_FILE2_PROTOCOL, LoadFile) == 0,
     "LoadFile offset");
 _Static_assert(sizeof(EFI_DEVICE_PATH_PROTOCOL) == 4, "device path node");
@@ -529,6 +579,18 @@ void	welcome(EFI_SYSTEM_TABLE *, const struct con_look *, const CHAR16 *);
 UINTN	con_read_line(EFI_SYSTEM_TABLE *, char *, UINTN, int);
 void	con_drain(EFI_SYSTEM_TABLE *);
 void	con_halt(void) __attribute__((noreturn));
+
+/*
+ * byol's TPM boot (tpm.c, doc/design-byol-tpm.md).  tpm_measure hashes a
+ * buffer into KEYS_BYOL_TPM_PCR, what names it in the log; tpm_cap
+ * extends it once more, so nothing after it unseals what the boot's
+ * values open.  Both do nothing with no TPM.  tpm_unseal: the sealed
+ * file's KEK, 0, or -1 with kek zero.
+ */
+void	tpm_measure(EFI_BOOT_SERVICES *, const void *, UINTN, const char *what);
+void	tpm_cap(EFI_BOOT_SERVICES *);
+int	tpm_unseal(EFI_BOOT_SERVICES *, const void *file, UINTN len,
+	    UINT8 *kek, UINTN kek_len);
 
 /* The Linux initrd hand-over (initrd.c). */
 int	initrd_foreign(EFI_BOOT_SERVICES *);

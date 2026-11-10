@@ -45,6 +45,7 @@
  * The key goes to whatever kernel the ESP holds.
  */
 #include "unlock.h"
+#include "lib/libtpm/tpm2.h"
 
 #define KERNEL_MAX	(256U << 20)		/* vmlinuz */
 #define INITRD_MAX	(512U << 20)		/* dracut's initramfs */
@@ -192,6 +193,68 @@ must_read(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, const char *a,
 	}
 }
 
+/* The notes the TPM boot shows over the prompt; the prompt repeats them. */
+static const CHAR16	first_boot[] =
+    u"THIS IS THE FIRST BOOT WITH THE TPM.  THE TPM CAN LEARN THIS BOOT\r\n"
+    u"ONLY AFTER THE DISK IS OPEN, SO TYPE YOUR PASSWORD THIS ONE TIME.\r\n"
+    u"FROM THE NEXT BOOT THE BOX STARTS ON ITS OWN, ITS SCREEN LOCKED.";
+static const CHAR16	tpm_refused[] =
+    u"?TPM ERROR -- THE TPM DID NOT OPEN THE DISK.  THE BOOT OR THE TPM\r\n"
+    u"CHANGED: TYPE YOUR PASSWORD.  THE BOX SEALS ITS BOOT AGAIN AFTER, AND\r\n"
+    u"THE NEXT BOOT STARTS ON ITS OWN.";
+
+/* Free kernel k's vmlinuz and initrd, if read. */
+static void
+kernel_free(EFI_BOOT_SERVICES *bs, void **kern, void **rd)
+{
+	if (*kern != NULL)
+		bs->FreePool(*kern);
+	if (*rd != NULL)
+		bs->FreePool(*rd);
+	*kern = *rd = NULL;
+}
+
+/* keys.wrap has a TPM slot. */
+static int
+has_tpm_slot(const struct keys_wrap *kw)
+{
+	unsigned int	i;
+
+	for (i = 0; i < kw->nslots && i < KEYS_MAX_SLOTS; i++)
+		if (kw->slot[i].type == KEYS_SLOT_TPM)
+			return (1);
+	return (0);
+}
+
+/*
+ * The TPM's try: ver's sealed KEK unsealed, the master opened with it.
+ * 0 with master; 1 when ver has no sealed file (the first boot); -1 when
+ * it did not open.
+ */
+static int
+tpm_try(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, const struct keys_wrap *kw,
+    const char *ver, uint8_t master[KEYS_MASTER_LEN])
+{
+	CHAR16	path[PATH_MAX16];
+	uint8_t	kek[KEYS_KEK_LEN];
+	void	*buf;
+	UINTN	len;
+	int	rc = -1;
+
+	if (path16(path, PATH_MAX16, ver, "/" KEYS_BYOL_TPM_FILE) != 0)
+		return (-1);
+	if (esp_read(image, st, path, TPM2_SEALED_MAX, &buf, &len) !=
+	    EFI_SUCCESS)
+		return (1);
+	if (tpm_unseal(st->BootServices, buf, len, kek, sizeof(kek)) == 0 &&
+	    keys_unwrap_tpm(kw, kek, master) >= 0)
+		rc = 0;
+	st->BootServices->FreePool(buf);
+	explicit_bzero(kek, sizeof(kek));
+	stack_wipe();
+	return (rc);
+}
+
 EFI_STATUS EFIAPI
 efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 {
@@ -200,25 +263,32 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 					    EFI_LOADED_IMAGE_PROTOCOL_GUID;
 	EFI_BOOT_SERVICES		*bs = st->BootServices;
 	EFI_LOADED_IMAGE_PROTOCOL	*li;
+	EFI_INPUT_KEY			 key;
 	struct keys_wrap		 kw;
 	char				 user[UNLOCK_USER_MAX];
 	char				 vers[KERNELS_MAX][VER_MAX + 1];
 	CHAR16				 dir[PATH_MAX16];
 	uint8_t				 master[KEYS_MASTER_LEN];
 	uint8_t				*disk;
-	void				*buf, *kern;
-	UINTN				 len, kern_len, rd_len, n, i, k;
+	char				*cmd;
+	void				*buf, *kern = NULL, *rd = NULL;
+	const CHAR16			*note = (const CHAR16 *)0;
+	UINTN				 len, cmd_len, kern_len, rd_len, n;
+	UINTN				 i, k, arg;
 	CHAR16				*cmd16;
 	size_t				 disk_len;
 	EFI_HANDLE			 child;
 	EFI_STATUS			 s;
-	int				 rc, rescue;
+	int				 rc, rescue = 0, held, by_tpm = 0;
 
 	rt_init(bs);
 	handoff_init(bs, rootkey, sizeof(rootkey));
 	/* The firmware's watchdog off: the prompt waits (swmstub.c). */
 	(void)bs->SetWatchdogTimer(0, 0, 0, (CHAR16 *)0);
 	welcome(st, &look, (const CHAR16 *)0);
+	/* A key pressed while the banner typed: the password, not the TPM. */
+	held = st->ConIn->ReadKeyStroke(st->ConIn, &key) == EFI_SUCCESS;
+	explicit_bzero(&key, sizeof(key));
 
 	must_read(image, st, "keys.wrap", NULL, ESP_KEYS_MAX, &buf, &len);
 	if (keys_deserialize(&kw, buf, len) != 0) {
@@ -228,11 +298,54 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	}
 	bs->FreePool(buf);
 
-	(void)unlock(st, &look, (const CHAR16 *)0, &kw, user, master, NULL,
-	    NULL);
-	rescue = strlen(user) == sizeof(KEYS_RESCUE_USER) - 1 &&
-	    memcmp(user, KEYS_RESCUE_USER, sizeof(KEYS_RESCUE_USER)) == 0;
-	explicit_bzero(user, sizeof(user));
+	/* The kernels, the newest first, and the command line. */
+	must_read(image, st, "kernels", NULL, TEXT_MAX, &buf, &len);
+	n = kernels_parse(buf, len, vers);
+	bs->FreePool(buf);
+	if (n == 0) {
+		puts16(st, u"?FILE NOT FOUND  ERROR -- no kernel listed\r\n");
+		unlock_halt();
+	}
+	must_read(image, st, "cmdline", NULL, TEXT_MAX, (void **)&cmd,
+	    &cmd_len);
+	while (cmd_len > 0 && (cmd[cmd_len - 1] == '\n' ||
+	    cmd[cmd_len - 1] == '\r'))
+		cmd_len--;
+
+	/*
+	 * With a TPM slot: the newest kernel read and measured, the TPM
+	 * asked, then the cap, whatever it answered, so the booted system
+	 * cannot unseal.  Not when a key was held: rescue, or the password.
+	 */
+	k = 0;
+	if (has_tpm_slot(&kw)) {
+		must_read(image, st, vers[k], "/vmlinuz", KERNEL_MAX, &kern,
+		    &kern_len);
+		must_read(image, st, vers[k], "/initrd", INITRD_MAX, &rd,
+		    &rd_len);
+		tpm_measure(bs, kern, kern_len, "scrotwmos kernel");
+		tpm_measure(bs, rd, rd_len, "scrotwmos initrd");
+		tpm_measure(bs, cmd, cmd_len, "scrotwmos cmdline");
+		if (!held) {
+			rc = tpm_try(image, st, &kw, vers[k], master);
+			by_tpm = rc == 0;
+			note = rc == 1 ? first_boot : rc < 0 ? tpm_refused :
+			    (const CHAR16 *)0;
+		}
+		tpm_cap(bs);
+	}
+
+	if (!by_tpm) {
+		if (note != (const CHAR16 *)0) {
+			puts16(st, note);
+			puts16(st, u"\r\n\r\n");
+		}
+		(void)unlock(st, &look, note, &kw, user, master, NULL, NULL);
+		rescue = strlen(user) == sizeof(KEYS_RESCUE_USER) - 1 &&
+		    memcmp(user, KEYS_RESCUE_USER,
+		    sizeof(KEYS_RESCUE_USER)) == 0;
+		explicit_bzero(user, sizeof(user));
+	}
 	explicit_bzero(&kw, sizeof(kw));
 	(void)st->ConOut->ClearScreen(st->ConOut);
 
@@ -258,37 +371,39 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	teletype(st, u"ACCESS GRANTED.\r\n", TTY_TEXT_US);
 
 	/* The kernel: the newest, or rescue's pick. */
-	must_read(image, st, "kernels", NULL, TEXT_MAX, &buf, &len);
-	n = kernels_parse(buf, len, vers);
-	bs->FreePool(buf);
-	if (n == 0) {
-		puts16(st, u"?FILE NOT FOUND  ERROR -- no kernel listed\r\n");
-		unlock_halt();
-	}
-	k = rescue ? pick(st, vers, n) : 0;
+	if (rescue && (k = pick(st, vers, n)) != 0)
+		kernel_free(bs, &kern, &rd);
 
-	/* Its command line, a line of ASCII, as the kernel's UTF-16. */
-	must_read(image, st, "cmdline", NULL, TEXT_MAX, &buf, &len);
-	while (len > 0 && (((char *)buf)[len - 1] == '\n' ||
-	    ((char *)buf)[len - 1] == '\r'))
-		len--;
-	if (bs->AllocatePool(EfiLoaderData, (len + 1) * sizeof(CHAR16),
-	    (void **)&cmd16) != EFI_SUCCESS) {
+	/*
+	 * Its command line, a line of ASCII, as the kernel's UTF-16; after a
+	 * TPM boot, KEYS_BYOL_TPM_ARG after it: the session starts locked.
+	 */
+	arg = by_tpm ? sizeof(KEYS_BYOL_TPM_ARG) : 0;	/* ' ' and it */
+	if (bs->AllocatePool(EfiLoaderData, (cmd_len + arg + 1) *
+	    sizeof(CHAR16), (void **)&cmd16) != EFI_SUCCESS) {
 		puts16(st, u"?OUT OF MEMORY  ERROR\r\n");
 		unlock_halt();
 	}
-	for (i = 0; i < len; i++)
-		cmd16[i] = (CHAR16)((unsigned char *)buf)[i];
-	cmd16[len] = 0;
-	bs->FreePool(buf);
+	for (i = 0; i < cmd_len; i++)
+		cmd16[i] = (CHAR16)(unsigned char)cmd[i];
+	if (arg > 0) {
+		cmd16[i++] = u' ';
+		for (len = 0; len < arg - 1; len++)
+			cmd16[i++] = (CHAR16)KEYS_BYOL_TPM_ARG[len];
+	}
+	cmd16[i] = 0;
+	bs->FreePool(cmd);
 
 	teletype(st, u"LOADING ", TTY_TEXT_US);
 	puts8(st, vers[k]);
 	puts16(st, u"\r\n");
-	must_read(image, st, vers[k], "/vmlinuz", KERNEL_MAX, &kern,
-	    &kern_len);
-	must_read(image, st, vers[k], "/initrd", INITRD_MAX, &buf, &rd_len);
-	handoff_prefix(buf, rd_len);
+	if (kern == NULL) {
+		must_read(image, st, vers[k], "/vmlinuz", KERNEL_MAX, &kern,
+		    &kern_len);
+		must_read(image, st, vers[k], "/initrd", INITRD_MAX, &rd,
+		    &rd_len);
+	}
+	handoff_prefix(rd, rd_len);
 
 	/*
 	 * Start it: the kernel from memory, its command line in its load
@@ -306,7 +421,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		unlock_halt();
 	}
 	li->LoadOptions = cmd16;
-	li->LoadOptionsSize = (UINT32)((len + 1) * sizeof(CHAR16));
+	li->LoadOptionsSize = (UINT32)((i + 1) * sizeof(CHAR16));
 	handoff_offer(st, sizeof(rootkey));
 	s = bs->StartImage(child, (UINTN *)0, (CHAR16 **)0);
 	puts16(st, u"?BREAK  ERROR -- the kernel returned\r\n");

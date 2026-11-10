@@ -151,8 +151,11 @@ INSTALL_OBJS = $(B)/swminstall.o $(B)/key-installer.o $(SHARED_OBJS) \
 $(INSTALL): $(INSTALL_OBJS) FORCE | $(B)
 	$(call if_changed,ld)
 
-BYOL_OBJS = $(B)/byolstub.o $(SHARED_OBJS) $(UNLOCK_OBJS) $(KEYS_OBJS) \
-    $(VEND_OBJS)
+# The TPM boot: the firmware's TCG2 protocol (tpm.c), lib/libtpm's
+# commands, and the SHA-256 they compute a policy with.
+TPM_OBJS = $(B)/tpm.o $(B)/tpm2.o $(B)/sha256.o
+BYOL_OBJS = $(B)/byolstub.o $(SHARED_OBJS) $(UNLOCK_OBJS) $(TPM_OBJS) \
+    $(KEYS_OBJS) $(VEND_OBJS)
 $(BYOL): $(BYOL_OBJS) FORCE | $(B)
 	$(call if_changed,ld)
 
@@ -194,6 +197,12 @@ OWN_OBJS = $(B)/keys.o $(B)/aead.o $(B)/secretbox.o
 $(OWN_OBJS): cmd_cc = $(CC) $(OWN_CFLAGS) -c $< -o $@
 $(OWN_OBJS): $(B)/%.o: $(TOP)/lib/libkeys/%.c FORCE | $(B)
 	$(call if_changed,cc)
+# explicit_bzero: string.h declares it with _GNU_SOURCE (rt.c has it).
+$(B)/tpm2.o: cmd_cc = $(CC) $(STUB_CFLAGS) -D_GNU_SOURCE -c $< -o $@
+$(B)/tpm2.o: $(TOP)/lib/libtpm/tpm2.c FORCE | $(B)
+	$(call if_changed,cc)
+$(B)/sha256.o: $(TOP)/lib/libdigest/sha256.c FORCE | $(B)
+	$(call if_changed,cc)
 $(B)/sha512.o: cmd_cc = $(CC) $(VEND_CFLAGS) -DSHA512_SMALL -c $< -o $@
 $(B)/sha512.o: $(TOP)/lib/libsignify/sha512.c FORCE | $(B)
 	$(call if_changed,cc)
@@ -212,7 +221,7 @@ $(B):
 
 clean:
 	rm -f $(OBJS) $(PROG) $(B)/swminstall.o $(B)/key-installer.o $(INSTALL) \
-	    $(B)/byolstub.o $(BYOL) \
+	    $(B)/byolstub.o $(TPM_OBJS) $(BYOL) \
 	    $(B)/chainload_test.o $(PAYLOAD) \
 	    $(B)/rogue_initrd.o $(ROGUE) $(B)/watchdog.o $(WATCHDOG) \
 	    $(B)/release.key $(B)/*.cmd
