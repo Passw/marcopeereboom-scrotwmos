@@ -1318,22 +1318,20 @@ rows(const char *name, int y0, int y1)
 #define F10_FOURTH	222, 238
 #define F10_THIRD	182, 198	/* row 9: under the lock, power off */
 /*
- * F9, one row apart: its iommu line, line 2, row 6: y
- * 122..138; its GPU part, line 12, row 16: y 322..338; then the ME's
- * note, as many lines as the compositor printed ("panel 9: note N
- * lines"), and a line; then the devices' header, and the first device:
- * at line 13 past those, y 342..358 with none, each next device 20
- * pixels below.
+ * F9, a line each 20 pixels: line l at y F9_Y(l) to 16
+ * below, its iommu line, 2, at 122.  The rest moves with this host's
+ * units and groups: the approval on the line the compositor printed
+ * ("panel 9: approve line N"), a line under the groups; its GPU part two
+ * lines under the approval, as many lines as printed ("panel 9: gpu part
+ * N lines"); then the ME's note, as many as printed ("panel 9: note N
+ * lines"), and a line; then the devices' header, and the devices.
  */
-#define F9_IOMMU_Y	122
-#define F9_GPU_Y	322
-#define F9_DEV_Y	342
-/*
- * Its device rows: the body's, lines 13 to 33 (rows 17 to 37, the body's
- * last at 40 rows), past the header on line 12; 20 before the body set
- * the page.
- */
-#define F9_DEV_ROWS	21
+#define F9_Y(l)		(82 + 20 * (l))
+#define F9_IOMMU_Y	F9_Y(2)
+/* The body's last line, 33 (row 37, the body's last at 40 rows). */
+#define F9_BODY_END	33
+/* The approval when nothing waits, the words F9 draws. */
+#define F9_NOWAIT	((int)sizeof("  APPROVE  nothing waits") - 1)
 /* F9's GPU part's header words: no monitor; a monitor, not PID 1. */
 #define G9_NOMON	\
 	((int)sizeof("not read (no monitor, or a bad reply)") - 1)
@@ -1342,43 +1340,22 @@ rows(const char *name, int y0, int y1)
 #define F9_NOTE_COLS	120
 
 /*
- * F9's GPU part's length in lines, as the compositor printed it ("panel
- * 9: gpu part N lines"), the last; -1 when it never did.  The devices
- * come below it.
+ * What F9 said of its lines, the last time ("panel 9: <what> N"): its
+ * approve line, its GPU part's length, its note's; -1 when it never did.
  */
 static int
-gpu_part(const char *log)
+f9_said(const char *log, const char *what)
 {
 	FILE	*f;
-	char	 line[1024], *p;
+	char	 line[1024], pre[64], *p;
 	int	 n = -1;
 
+	(void)snprintf(pre, sizeof(pre), "panel 9: %s ", what);
 	if ((f = fopen(log, "r")) == NULL)
 		return (-1);
 	while (fgets(line, sizeof(line), f) != NULL)
-		if ((p = strstr(line, "panel 9: gpu part ")) != NULL)
-			(void)sscanf(p, "panel 9: gpu part %d lines", &n);
-	(void)fclose(f);
-	return (n);
-}
-
-/*
- * F9's ME note's length in lines, as the compositor printed it ("panel 9:
- * note N lines"), the last; -1 when it never did.  It comes after the GPU
- * part, a line under it, then the devices.
- */
-static int
-note_part(const char *log)
-{
-	FILE	*f;
-	char	 line[1024], *p;
-	int	 n = -1;
-
-	if ((f = fopen(log, "r")) == NULL)
-		return (-1);
-	while (fgets(line, sizeof(line), f) != NULL)
-		if ((p = strstr(line, "panel 9: note ")) != NULL)
-			(void)sscanf(p, "panel 9: note %d lines", &n);
+		if ((p = strstr(line, pre)) != NULL)
+			(void)sscanf(p + strlen(pre), "%d", &n);
 	(void)fclose(f);
 	return (n);
 }
@@ -1654,7 +1631,8 @@ panel_legs(void)
 	char	win[PATH_MAX + 16], out[PATH_MAX + 16];
 	pid_t	cw, lk;
 	char	more[sizeof(panel_conf) + 64];
-	int	fi, fo, g = 0, g9, gm, gp, i, n9, nk, nl, ok, r, s, sh, y;
+	int	a9, dy, fi, fo, g = 0, g9, gm, gp, gy, i, n9, nk, nl, ok, r;
+	int	rows9, s, sh, y;
 	char	nm[32], sp[PATH_MAX + 32];
 
 	(void)snprintf(conf, sizeof(conf), "%s/p.conf", work);
@@ -1737,32 +1715,55 @@ panel_legs(void)
 	    cells("p9iommupast", (F8_TEXT_COL + i) * 10, F9_IOMMU_Y, 1270,
 	    F9_IOMMU_Y + 16) == 0, "F9 names this host's IOMMU and its units");
 	/*
+	 * The approval is under this host's units and groups, a line under
+	 * them, not at a line set for the most units: its words end to the
+	 * cell, the line above them is blank and the one above that is not.
+	 */
+	a9 = f9_said(log, "approve line");
+	printf("  (F9: the approval on line %d)\n", a9);
+	check(a9 >= 4 && a9 < F9_BODY_END - 2 &&
+	    cells("p9appr", (F8_TEXT_COL + F9_NOWAIT - 3) * 10, F9_Y(a9),
+	    (F8_TEXT_COL + F9_NOWAIT) * 10, F9_Y(a9) + 16) == 1 &&
+	    cells("p9apprpast", (F8_TEXT_COL + F9_NOWAIT) * 10, F9_Y(a9),
+	    1270, F9_Y(a9) + 16) == 0 &&
+	    cells("p9apprgap", F8_TEXT_COL * 10, F9_Y(a9 - 1), 1270,
+	    F9_Y(a9 - 1) + 16) == 0 &&
+	    cells("p9apprup", F8_TEXT_COL * 10, F9_Y(a9 - 2), 1270,
+	    F9_Y(a9 - 2) + 16) == 1,
+	    "F9's approval says nothing waits, a line under the groups");
+	/* Not placed: the GPU part and the devices are not looked for. */
+	if (a9 < 4 || a9 >= F9_BODY_END - 2)
+		goto f9keys;
+	gy = F9_Y(a9 + 2);
+	dy = F9_Y(a9 + 3);
+	rows9 = F9_BODY_END - (a9 + 2);
+	/*
 	 * Its GPU part first: as a user no monitor answers, as root under
 	 * one it is no PID 1; its header line ends where those words do.
 	 */
-	g9 = gpu_part(log);
-	gm = cells("p9gpu", (F8_TEXT_COL + 11 + G9_NOMON - 3) * 10, F9_GPU_Y,
-	    (F8_TEXT_COL + 11 + G9_NOMON) * 10, F9_GPU_Y + 16) == 1 &&
-	    cells("p9gpupast", (F8_TEXT_COL + 11 + G9_NOMON) * 10, F9_GPU_Y,
-	    1270, F9_GPU_Y + 16) == 0;
-	gp = cells("p9gpu1", (F8_TEXT_COL + 11 + G9_NOPID1 - 3) * 10, F9_GPU_Y,
-	    (F8_TEXT_COL + 11 + G9_NOPID1) * 10, F9_GPU_Y + 16) == 1 &&
+	g9 = f9_said(log, "gpu part");
+	gm = cells("p9gpu", (F8_TEXT_COL + 11 + G9_NOMON - 3) * 10, gy,
+	    (F8_TEXT_COL + 11 + G9_NOMON) * 10, gy + 16) == 1 &&
+	    cells("p9gpupast", (F8_TEXT_COL + 11 + G9_NOMON) * 10, gy,
+	    1270, gy + 16) == 0;
+	gp = cells("p9gpu1", (F8_TEXT_COL + 11 + G9_NOPID1 - 3) * 10, gy,
+	    (F8_TEXT_COL + 11 + G9_NOPID1) * 10, gy + 16) == 1 &&
 	    cells("p9gpu1past", (F8_TEXT_COL + 11 + G9_NOPID1) * 10,
-	    F9_GPU_Y, 1270, F9_GPU_Y + 16) == 0;
-	check(g9 >= 1 && g9 < F9_DEV_ROWS && (gm || gp),
+	    gy, 1270, gy + 16) == 0;
+	check(g9 >= 1 && g9 < rows9 && (gm || gp),
 	    "F9's GPU part heads its list: no monitor, or not PID 1");
 	printf("  (F9: the GPU part, %d lines)\n", g9);
-	if (g9 < 1 || g9 >= F9_DEV_ROWS)
+	if (g9 < 1 || g9 >= rows9)
 		g9 = 0;
 	/* The ME's note and the line under it come before the devices. */
-	if ((n9 = note_part(log)) >= 1 && g9 + n9 + 1 < F9_DEV_ROWS)
+	if ((n9 = f9_said(log, "note")) >= 1 && g9 + n9 + 1 < rows9)
 		g9 += n9 + 1;
-	for (ok = 1, sh = -1, r = 0; r < F9_DEV_ROWS - g9 && ok; r++) {
+	for (ok = 1, sh = -1, r = 0; r < rows9 - g9 && ok; r++) {
 		if ((i = iommu_dev_len(r, &s)) == 0)
 			break;
 		if (s && sh < 0)
 			sh = r;
-		y = F9_DEV_Y + 20 * (g9 + r);
+		y = dy + 20 * (g9 + r);
 		(void)snprintf(nm, sizeof(nm), "p9dev%dend", r);
 		ok = cells(nm, (F8_TEXT_COL + i - 3) * 10, y,
 		    (F8_TEXT_COL + i) * 10, y + 16) == 1;
@@ -1778,13 +1779,13 @@ panel_legs(void)
 	 * More devices than rows: Down scrolls a row, Up back, seen on the
 	 * first row whose length the scroll changes.
 	 */
-	for (r = 0; r < F9_DEV_ROWS - g9 - 1 &&
-	    iommu_dev_len(F9_DEV_ROWS - g9, &s) > 0 &&
+	for (r = 0; r < rows9 - g9 - 1 &&
+	    iommu_dev_len(rows9 - g9, &s) > 0 &&
 	    iommu_dev_len(r, &s) == iommu_dev_len(r + 1, &s); r++)
 		;
-	if (r < F9_DEV_ROWS - g9 - 1 &&
-	    iommu_dev_len(F9_DEV_ROWS - g9, &s) > 0) {
-		y = F9_DEV_Y + 20 * (g9 + r);
+	if (r < rows9 - g9 - 1 &&
+	    iommu_dev_len(rows9 - g9, &s) > 0) {
+		y = dy + 20 * (g9 + r);
 		i = iommu_dev_len(r + 1, &s);
 		check(run((const char *[]){ "wtype", "-k", "Down", NULL }) ==
 		    0 && cells("p9down", (F8_TEXT_COL + i - 3) * 10, y,
@@ -1799,6 +1800,7 @@ panel_legs(void)
 		    cells("p9uppast", (F8_TEXT_COL + i) * 10, y, 1270,
 		    y + 16) == 0, "and Up scrolls it back");
 	}
+f9keys:
 	check(run((const char *[]){ "wtype", "-k", "Delete", NULL }) == 0 &&
 	    seen(log, "panel 9: a client's keyboard evicts nothing", 0),
 	    "F9: a program's Delete evicts no ROM record");
@@ -2146,7 +2148,8 @@ root_panel_legs(void)
 	    seen(log, "panel 8: closed", 0) && alt("F9") == 0 &&
 	    seen(log, "panel 9: open", 0);
 	/* The note under the GPU part, its last line blank. */
-	me = F9_GPU_Y + 20 * gpu_part(log);
+	me = F9_Y(f9_said(log, "approve line") + 2) +
+	    20 * f9_said(log, "gpu part");
 	check(ok && cells("PF9gap", F8_TEXT_COL * 10, me - 20, 1270,
 	    me - 4) == 0 &&
 	    cells("PF9me", (F8_TEXT_COL + i - 3) * 10, me,

@@ -3271,12 +3271,11 @@ f5_line(char *raw, size_t len, int idx)
 #define F9_UNITS	3
 #define F9_DEVS		96
 /*
- * The fixed lines: the CPU, the IOMMU and its units, the groups; the
- * approval, alone (F9_APPROVE), always said; then the scrolled lines:
- * the GPU part, the ME's note, the devices' table, a line apart each.
+ * The fixed lines: the CPU, the IOMMU and its units, the groups, as many
+ * as this host has; a line under them the approval, alone (f9_appr_l),
+ * always said; then the scrolled lines, from f9_dev0: the GPU part, the
+ * ME's note, the devices' table, a line apart each.
  */
-#define F9_APPROVE	10
-#define F9_DEV0		12	/* the first scrolled line */
 
 struct f9_unit {
 	char		name[16];
@@ -3300,6 +3299,7 @@ static char		f9_kind[8];	/* "VT-d", "AMD-Vi", "" */
 static struct f9_unit	f9u[F9_UNITS];
 static int		f9u_n, f9u_more;
 static int		f9_ngroups;
+static int		f9_appr_l, f9_dev0;	/* f9_sample's */
 static int		f9_types[5];	/* DMA, DMA-FQ, identity, blocked, ? */
 static struct f9_dev	f9d[F9_DEVS];
 static int		f9d_n, f9d_more, f9_top;
@@ -3317,11 +3317,11 @@ static int		f9g_n;
 static int		f9_note_n;	/* the ME's note's lines, as last drawn */
 static int		f9_gpu_n(void);
 
-/* The devices' rows: the body's from F9_DEV0 down, 0 when it ends above. */
+/* The devices' rows: the body's from f9_dev0 down, 0 when it ends above. */
 static int
 f9_rows(void)
 {
-	return (panel_body >= F9_DEV0 ? panel_body - F9_DEV0 + 1 : 0);
+	return (panel_body >= f9_dev0 ? panel_body - f9_dev0 + 1 : 0);
 }
 
 /*
@@ -3703,6 +3703,7 @@ f9_sample(void)
 	static char		 cpu[8192];	/* /proc/cpuinfo's start */
 	char			 path[PATH_MAX], v[64], *p, *e;
 	size_t			 cn;
+	static int		 said = -1;
 	int			 i, j, k;
 
 	/* The cpu's flags: vmx or svm, the first cpu's, its line whole. */
@@ -3789,6 +3790,14 @@ f9_sample(void)
 			f9_types[k]++;
 		}
 		(void)closedir(d);
+	}
+	/* The approval a line under the groups; the GPU part under it. */
+	f9_appr_l = (f9u_n > 0 ? 4 + f9u_n + (f9u_more > 0) : 3) +
+	    (f9_ngroups > 0) + 1;
+	f9_dev0 = f9_appr_l + 2;
+	if (said != f9_appr_l) {
+		warnx("panel 9: approve line %d", f9_appr_l);
+		said = f9_appr_l;
 	}
 
 	/* The devices, each its group, slot, class and driver (gpu_scan). */
@@ -4037,19 +4046,19 @@ f9_line(char *raw, size_t len, int idx)
 		    u->cap >> 59 & 1 ? "yes" : "no",
 		    u->used[0] != '\0' ? u->used : "?",
 		    u->supp[0] != '\0' ? u->supp : "?");
-	} else if (idx == 4 + F9_UNITS && f9u_more > 0)
+	} else if (idx == 4 + f9u_n && f9u_more > 0)
 		(void)snprintf(raw, len, "  and %d more", f9u_more);
-	else if (idx == 8 && f9_ngroups > 0) {
+	else if (idx == f9_appr_l - 2 && f9_ngroups > 0) {
 		(void)snprintf(raw, len, "  %-8s %d:", "groups", f9_ngroups);
 		for (k = 0, i = 0; k < 5; k++)
 			if (f9_types[k] > 0)
 				(void)snprintf(raw + strlen(raw), len -
 				    strlen(raw), "%s %d %s", i++ > 0 ? "," :
 				    "", f9_types[k], type[k]);
-	} else if (idx == F9_APPROVE)
+	} else if (idx == f9_appr_l)
 		(void)snprintf(raw, len, "%s", f9_appr);
-	else if (idx >= F9_DEV0 && idx - F9_DEV0 < f9_rows()) {
-		i = f9_top + idx - F9_DEV0;
+	else if (idx >= f9_dev0 && idx - f9_dev0 < f9_rows()) {
+		i = f9_top + idx - f9_dev0;
 		for (k = 0; k < f9g_n; k++) {
 			if (i < (n = f9_gpu_wrap(k, 0, NULL, 0))) {
 				(void)f9_gpu_wrap(k, i, raw, len);
