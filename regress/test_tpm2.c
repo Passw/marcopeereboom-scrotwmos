@@ -22,7 +22,8 @@
  * file's round trip and its refusals.
  *
  * With one, named by TPM2_DEV (a resource-managed device, /dev/tpmrm0,
- * whose handles are this process's alone): every PCR read, in the TPM's
+ * whose handles are this process's alone, or the unix socket of an
+ * swtpm of the test's own, tpm2_swtpm.sh): every PCR read, in the TPM's
  * chunks of 8; a secret sealed to PCR 7 and 8 as they are now, through
  * its file, unsealed; sealed to a PCR 8 it does not hold, refused; a
  * sealed object with a byte changed, refused; and after each, no
@@ -32,6 +33,10 @@
 
 #include "lib/libtpm/tpm2.h"
 #include "tally.h"
+
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
 
 #include <err.h>
 #include <fcntl.h>
@@ -163,6 +168,31 @@ none_left(int fd, const char *after)
 	    "%s: no object and no session left", after);
 }
 
+/* dev opened: a device, or an swtpm's unix socket.  The fd, or -1. */
+static int
+tpm_open(const char *dev)
+{
+	struct sockaddr_un	sun;
+	struct stat		sb;
+	int			fd;
+
+	if (stat(dev, &sb) == -1)
+		return (-1);
+	if (!S_ISSOCK(sb.st_mode))
+		return (open(dev, O_RDWR | O_CLOEXEC));
+	memset(&sun, 0, sizeof(sun));
+	sun.sun_family = AF_UNIX;
+	if (strlcpy(sun.sun_path, dev, sizeof(sun.sun_path)) >=
+	    sizeof(sun.sun_path) || (fd = socket(AF_UNIX, SOCK_STREAM |
+	    SOCK_CLOEXEC, 0)) == -1)
+		return (-1);
+	if (connect(fd, (struct sockaddr *)&sun, sizeof(sun)) == -1) {
+		(void)close(fd);
+		return (-1);
+	}
+	return (fd);
+}
+
 static void
 with_tpm(const char *dev)
 {
@@ -175,7 +205,7 @@ with_tpm(const char *dev)
 	size_t			len, flen = 0;
 	int			fd, rc;
 
-	if ((fd = open(dev, O_RDWR | O_CLOEXEC)) == -1)
+	if ((fd = tpm_open(dev)) == -1)
 		err(1, "%s", dev);
 	tpm2_init(&t, xfer_fd, &fd);
 

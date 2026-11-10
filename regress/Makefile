@@ -404,6 +404,13 @@ $(B)/test_tpm2: ../lib/libtpm/tpm2.c ../lib/libdigest/sha256.c \
     ../lib/libtpm/tpm2.h ../lib/libdigest/sha256.h
 $(B)/test_tpm2: private CFLAGS += -D_GNU_SOURCE $(UBSAN)
 
+# test_boot's unseal in the guest, static: the guest has no lib/libtpm.
+$(B)/tpm_unseal: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE -static \
+    -o $@ tpm_unseal.c ../lib/libtpm/tpm2.c ../lib/libdigest/sha256.c
+$(B)/tpm_unseal: tpm_unseal.c ../lib/libtpm/tpm2.c ../lib/libdigest/sha256.c \
+    ../lib/libtpm/tpm2.h ../lib/libdigest/sha256.h FORCE | $(B)
+	$(call if_changed,cc)
+
 # The trunk's firmware archive: a tree's files as the stub lays them.
 $(B)/test_mon_netfw: ../lib/libsession/mon_netfw.c ../lib/libdigest/sha256.c \
     ../lib/libsession/mon_netfw.h $(LIBKEYS) $(LIBCOMPAT)
@@ -2134,12 +2141,12 @@ $(OK)/test_release_stamp: test_release_stamp.sh $(BUILD_TREE) $(SRC_TREE) | $(OK
 	@echo ""
 	@touch $@
 
-# The TPM's commands: without TPM2_DEV their offline half alone; with a
-# resource-managed device (/dev/tpmrm0, as root) all of it
-# (doc/testing.md).
-$(OK)/test_tpm2: $(B)/test_tpm2 | $(OK)
+# The TPM's commands: all of them against an swtpm of the test's own
+# (tpm2_swtpm.sh), or TPM2_DEV's (/dev/tpmrm0, as root); with neither,
+# their offline half alone (doc/testing.md).
+$(OK)/test_tpm2: $(B)/test_tpm2 tpm2_swtpm.sh | $(OK)
 	@echo "=== Running TPM 2.0 command tests ==="
-	@$(B)/test_tpm2
+	@sh tpm2_swtpm.sh $(B)/test_tpm2
 	@echo ""
 	@touch $@
 
@@ -2984,7 +2991,7 @@ $(B)/qemu_console: qemu_console.c ../lib/libcompat/rw.c FORCE | $(B)
 # Boots the installed image under qemu/OVMF and reads the serial console.
 # Test box only (root, kvm, edk2, a repo); skips cleanly otherwise.
 check-boot: $(B)/runbox $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/scrotwmd/scrotwmd \
-    $(B)/qemu_console
+    $(B)/qemu_console $(B)/tpm_unseal
 	@echo "=== Running swmtool install boot test (qemu/OVMF) ==="
 	@$(BOXU) sh test_boot.sh
 

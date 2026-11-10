@@ -34,9 +34,13 @@
 #
 # With swtpm, a second install, tpm = yes, boots under a TPM
 # (doc/design-byol-tpm.md): the first boot asks the password and says
-# why, and the box seals; the next boots asks nothing; a changed command
-# line on the ESP is refused by the TPM, the password asked, the box
-# seals again; and the boot after asks nothing again.
+# why, and the box seals; the next boots asks nothing, its session
+# locked, and the booted system cannot unseal (the stub's cap); a
+# changed command line on the ESP is refused by the TPM, the password
+# asked, the session not locked and the unseal still refused, the box
+# seals again; and the boot after asks nothing again.  A check service
+# put in the root (tpmcheck_lay) says the session's lock and the unseal
+# (tpm_unseal) on the serial console.
 #
 # usage: sh test_boot.sh
 #   env: MIRROR  the repo the install fetches from (default the
@@ -47,6 +51,7 @@ set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="$ROOT/build/installer/swmtool"
 DRIVER="$ROOT/build/regress/qemu_console"
+UNSEAL="$ROOT/build/regress/tpm_unseal"
 OVMF=/usr/share/qemu/edk2-x86_64-code.fd
 OVMF_VARS=/usr/share/qemu/edk2-i386-vars.fd
 BOOT_SECS="${BOOT_SECS:-90}"
@@ -54,7 +59,7 @@ CRYPT_PASS="correct horse battery staple"
 
 . "$ROOT/regress/tally.sh"
 . "$ROOT/regress/repo_check.sh"
-PLAN=10
+PLAN=12
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 # byol's tree, the one list (mk-byol-tree.sh): its binaries built.
@@ -68,6 +73,7 @@ sudo -n true 2>/dev/null || skip "no passwordless sudo"
 [ -e /dev/kvm ] || skip "no /dev/kvm"
 command -v qemu-system-x86_64 > /dev/null 2>&1 || skip "no qemu"
 [ -x "$DRIVER" ] || skip "no qemu_console driver (make -C regress)"
+[ -x "$UNSEAL" ] || skip "no tpm_unseal (make -C regress)"
 [ -f "$OVMF" ] && [ -f "$OVMF_VARS" ] || skip "no edk2 firmware"
 for t in losetup sfdisk mkfs.vfat mkfs.xfs xbps-install chroot cryptsetup \
     openssl; do
@@ -278,12 +284,70 @@ tpm_said() {
 	sed 's/^/    /' "$WORK/tpm-$1.log" 2>/dev/null | tail -20
 }
 
+# The check service, run once a boot after the seal service is done:
+# "TPMCHECK tpm=<the stub's arg> locked=<swm-wl's SWM_LOCKED>
+# unseal=<refused|opened> swm-wl=<seen>" on the console, then "TPMCHECK
+# end", what a boot waits for.
+cat > "$WORK/tpmcheck" <<'CHECK'
+#!/bin/sh
+exec > /dev/console 2>&1
+sleep 3
+i=0
+while sv status swm-tpm-seal 2>/dev/null | grep -q '^run' &&
+    [ $i -lt 120 ]; do
+	sleep 1
+	i=$((i + 1))
+done
+tpm=0
+grep -qw swm.tpm=1 /proc/cmdline && tpm=1
+locked=0 seen=0 i=0
+while [ $seen -eq 0 ] && [ $i -lt 60 ]; do
+	for c in /proc/[0-9]*/comm; do
+		[ "$(cat "$c" 2>/dev/null)" = swm-wl ] || continue
+		seen=1
+		tr '\0' '\n' < "${c%/comm}/environ" |
+		    grep -qx SWM_LOCKED=1 && locked=1
+	done
+	[ $seen -eq 1 ] || sleep 1
+	i=$((i + 1))
+done
+v=$(head -n 1 /boot/efi/EFI/scrotwmos/kernels)
+u=$(/usr/local/bin/tpm_unseal "/boot/efi/EFI/scrotwmos/$v/tpm" 2>&1)
+echo "TPMCHECK tpm=$tpm locked=$locked $u swm-wl=$seen"
+echo "TPMCHECK end"
+exec sv down tpmcheck
+CHECK
+
+# tpmcheck_lay: the check service and tpm_unseal in the TPM image's root,
+# opened with the password, under the mapper name cleanup closes.
+tpmcheck_lay() {
+	LOOP=$(sudo -n losetup -fP --show "$TIMG") || return 1
+	_m="swmroot-${LOOP#/dev/}p3"
+	_r="$WORK/troot"
+	mkdir -p "$_r"
+	printf '%s' "$CRYPT_PASS" | sudo -n cryptsetup open "${LOOP}p3" \
+	    "$_m" --key-file - &&
+	    sudo -n mount "/dev/mapper/$_m" "$_r" &&
+	    sudo -n install -D -m 0755 "$WORK/tpmcheck" \
+	    "$_r/etc/sv/tpmcheck/run" &&
+	    sudo -n install -D -m 0755 "$UNSEAL" \
+	    "$_r/usr/local/bin/tpm_unseal" &&
+	    sudo -n ln -sfn /etc/sv/tpmcheck \
+	    "$_r/etc/runit/runsvdir/default/tpmcheck"
+	_rc=$?
+	sudo -n umount "$_r" 2>/dev/null
+	sudo -n cryptsetup close "$_m" 2>/dev/null
+	sudo -n losetup -d "$LOOP" 2>/dev/null
+	LOOP=""
+	return $_rc
+}
+
 TIMG="$WORK/tpm.img"
 if ! command -v swtpm > /dev/null 2>&1; then
-	skip_note "no swtpm: the TPM's boots" 5
+	skip_note "no swtpm: the TPM's boots" 7
 elif ! build_image tpm "$TIMG" qtpmbox "tpm = yes"; then
 	fail "tpm: swmtool install (tpm = yes) failed"
-	skip_note "no TPM image to boot" 4
+	skip_note "no TPM image to boot" 6
 else
 	pass "tpm: swmtool install (tpm = yes) produced the image"
 	cp "$OVMF_VARS" "$TVARS"
@@ -299,11 +363,18 @@ else
 	    pass "tpm: the first boot says why, takes the password, seals" ||
 	    { tpm_said first; fail "tpm: the first boot (rc=$TRC)"; }
 
-	# Then the TPM opens the disk: no prompt.
+	# Then the TPM opens the disk: no prompt; the session locked, and
+	# the booted system cannot unseal.
+	tpmcheck_lay || fail "tpm: the check service not laid"
 	tpm_boot second --nogo "USERNAME: " --nogo "TPM ERROR" \
-	    --done "hostname to 'qtpmbox'"
+	    --done "TPMCHECK end"
 	[ $TRC -eq 0 ] && pass "tpm: the next boot asks nothing" ||
 	    { tpm_said second; fail "tpm: the second boot asked (rc=$TRC)"; }
+	grep -aq 'TPMCHECK tpm=1 locked=1 unseal=refused swm-wl=1' \
+	    "$WORK/tpm-second.log" &&
+	    pass "tpm: a TPM boot starts locked; its system cannot unseal" ||
+	    { grep -a TPMCHECK "$WORK/tpm-second.log";
+	    fail "tpm: a TPM boot not locked, or its unseal opened"; }
 
 	# A command line changed on the ESP: the TPM refuses, the stub
 	# says so and asks; the box seals what it booted.
@@ -317,11 +388,17 @@ else
 	tpm_boot changed \
 	    --expect "USERNAME: " --send marco \
 	    --expect "PASSWORD: " --send-env SWM_TEST_PASS \
-	    --nogo "not sealed" --done "sealed in /boot/efi"
+	    --nogo "not sealed" --done "TPMCHECK end"
 	grep -aq 'THE TPM DID NOT OPEN THE DISK' "$WORK/tpm-changed.log" &&
+	    grep -aq 'sealed in /boot/efi' "$WORK/tpm-changed.log" &&
 	    [ $TRC -eq 0 ] &&
 	    pass "tpm: a changed command line is refused, asked, sealed again" ||
 	    { tpm_said changed; fail "tpm: a changed boot (rc=$TRC)"; }
+	grep -aq 'TPMCHECK tpm=0 locked=0 unseal=refused swm-wl=1' \
+	    "$WORK/tpm-changed.log" &&
+	    pass "tpm: a password boot is not locked; it cannot unseal" ||
+	    { grep -a TPMCHECK "$WORK/tpm-changed.log";
+	    fail "tpm: a password boot locked, or its unseal opened"; }
 	tpm_boot after --nogo "USERNAME: " --nogo "TPM ERROR" \
 	    --done "hostname to 'qtpmbox'"
 	[ $TRC -eq 0 ] && pass "tpm: after the new seal, it asks nothing" ||
