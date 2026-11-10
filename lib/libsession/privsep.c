@@ -2902,7 +2902,7 @@ monitor_gpu_gate(void)
 /*
  * Each GPU's rows said, one line a path: what it can give a VM -- the
  * GPUs and NICs of a box read, a box with no display GPU its NICs alone
- * (dev_box_usable).
+ * (dev_box_usable), byol's shared box its display GPU (native context).
  */
 static void
 gpu_report_rows(const struct dev_box *box)
@@ -2913,14 +2913,16 @@ gpu_report_rows(const struct dev_box *box)
 	int			 any, notrun;
 
 	for (i = 0; i < box->ng; i++) {
-		if (!dev_box_usable(box, i))
-			continue;
 		g = &box->g[i];
+		if (!dev_box_usable(box, i) && (box->box != GPU_BOX_SHARED ||
+		    (int)g->fi != box->disp))
+			continue;
 		for (any = 0, p = 0; p < GPU_PATHS; p++) {
 			if ((r = g->row[p]) == NULL)
 				continue;
 			any = 1;
-			notrun = r->state == GPU_ALLOWED &&
+			notrun = box->box != GPU_BOX_SHARED &&
+			    r->state == GPU_ALLOWED &&
 			    (int)p == gpu_path_slot(GPU_VFIO) &&
 			    g->first == GPU_GATE_NOT_RUN;
 			warnx("gpu: %s row '%s': %s %s%s",
