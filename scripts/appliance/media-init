@@ -444,7 +444,7 @@ dmesg -n 1
 # A plan on the stick, on metal: swm/plan on its FAT partition (labelled
 # SWMINSTALL, as make install-media labels it), and beside it, if there,
 # swm/passwords (a dom0's worlds, as --passwords reads them) and
-# swm/passphrase (byol's encrypt = yes).  Each copied to /run, root's and
+# swm/passphrase (byol's password).  Each copied to /run, root's and
 # 0600, and the stick let go: nothing reads it after.  One stick alone:
 # sticks written from one image are alike, and two give none.  The plan's
 # repo is the mirror the network step proves; unattended = yes installs

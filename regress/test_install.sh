@@ -17,11 +17,12 @@
 # swmtool install, end to end, against a file standing in for a disk.
 #
 # A blank image on a loop device is the disk; swmtool install partitions
-# it and fills the root (swmtool fill byol: the Void base with a kernel
-# and GRUB, the userland, scrotwmos from the release's byol tree) -- the
-# whole real, destructive path.  Then the image is mounted back and read
-# like a schema: the ESP carries a removable GRUB, the root a kernel, an
-# initramfs and grub.cfg, fstab names the label, the login user (bash) and
+# it, encrypts the root and fills it (swmtool fill byol: the Void base
+# with a kernel, the userland, scrotwmos from the release's byol tree) --
+# the whole real, destructive path.  Then the image is opened and mounted
+# back and read like a schema: the ESP carries byol's boot stub, a kernel
+# for it and its keys, the root a kernel and an initramfs, fstab names
+# the label, the login user (bash) and
 # its group exist, the rescue set is there, and the scrotwmos tree and
 # its swm-wl service (the glibc compositor, the keyboard on its launch
 # env) are in place, swmtool on the PATH (the tree's static one), dhcpcd
@@ -43,6 +44,8 @@ SWMTOOL="$ROOT/build/installer/swmtool"
 USER_NAME=installtest
 KBD=us
 HOSTNAME=installbox
+PW="install test password"
+MAPPER=swminstalltest
 
 . "$ROOT/regress/tally.sh"
 PLAN=19
@@ -56,8 +59,8 @@ for _b in bin/swm-wl/swm-wl bin/scrotwmctl/scrotwmctl agent/scrotwmd \
 done
 [ -f "$ROOT/build/kernel/index" ] || skip "no guest blob (make kernel)"
 sudo -n true 2>/dev/null || skip "no passwordless sudo"
-for t in losetup sfdisk mkfs.vfat mkfs.xfs xbps-install grub-install \
-    grub-mkconfig chroot; do
+for t in losetup sfdisk mkfs.vfat mkfs.xfs xbps-install chroot cryptsetup \
+    openssl; do
 	command -v "$t" > /dev/null 2>&1 || skip "no $t"
 done
 # xbps needs a reachable repo; probe the default mirror's index cheaply.
@@ -84,6 +87,12 @@ cleanup() {
 	# a mountpoint -- leak the temp dir loudly instead of eating /dev.
 	sudo -n umount -R "$CHECK" 2>/dev/null || true
 	sudo -n umount -R "$TARGET" 2>/dev/null || true
+	[ ! -e "/dev/mapper/$MAPPER" ] ||
+	    sudo -n cryptsetup close "$MAPPER" 2>/dev/null || true
+	# The install's own mapper, if it died with it open.
+	[ -n "$LOOP" ] && [ -e "/dev/mapper/swmroot-${LOOP#/dev/}p2" ] &&
+	    sudo -n cryptsetup close "swmroot-${LOOP#/dev/}p2" 2>/dev/null ||
+	    true
 	[ -n "$LOOP" ] && sudo -n losetup -d "$LOOP" 2>/dev/null || true
 	if grep -q " $WORK" /proc/mounts 2>/dev/null; then
 		echo "test_install: WARNING: mounts remain under $WORK;" \
@@ -110,14 +119,19 @@ LOOP=$(sudo -n losetup -fP --show "$IMG") || {
 }
 
 # Build the answer file naming the loop device explicitly (it is blank).
-# byol by name: an unset base is dom0, which takes worlds.
+# byol by name: an unset base is dom0, which takes worlds.  The login's
+# hash is the password's: byol's one password, handed to install by env.
+_hash=$(printf '%s\n' "$PW" | openssl passwd -6 -stdin) || {
+	skip_note "openssl passwd -6 failed" "$PLAN"
+	tally_done
+}
 cat > "$WORK/answer" <<EOF
 base = byol
 keyboard = $KBD
 disk = $LOOP
 hostname = $HOSTNAME
 user = $USER_NAME
-password_hash = \$6\$rounds=4096\$abcd\$0123456789
+password_hash = $_hash
 timezone = UTC
 EOF
 [ -z "${MIRROR:-}" ] || echo "repo = $MIRROR" >> "$WORK/answer"
@@ -129,8 +143,8 @@ _held=""
 if sudo -n mkswap "$LOOP" > /dev/null 2>&1 &&
     sudo -n swapon "$LOOP" 2>/dev/null; then
 	_held=1
-	sudo -n env SWM_TARGET="$TARGET" SWM_RELEASE="$WORK/release" \
-	    "$SWMTOOL" install "$WORK/answer" \
+	sudo -n env SWM_LUKS_PASSPHRASE="$PW" SWM_TARGET="$TARGET" \
+	    SWM_RELEASE="$WORK/release" "$SWMTOOL" install "$WORK/answer" \
 	    > "$WORK/held.log" 2>&1
 	_rc=$?
 	sudo -n swapoff "$LOOP" 2>/dev/null || true
@@ -144,8 +158,8 @@ if sudo -n mkswap "$LOOP" > /dev/null 2>&1 &&
 fi
 [ -n "$_held" ] || skip_note "mkswap/swapon on the loop failed" 1
 
-if sudo -n env SWM_TARGET="$TARGET" SWM_RELEASE="$WORK/release" \
-    "$SWMTOOL" install "$WORK/answer" \
+if sudo -n env SWM_LUKS_PASSPHRASE="$PW" SWM_TARGET="$TARGET" \
+    SWM_RELEASE="$WORK/release" "$SWMTOOL" install "$WORK/answer" \
     > "$LOG" 2>&1; then
 	pass "swmtool install ran to completion"
 else
@@ -155,20 +169,29 @@ else
 	tally_done
 fi
 
-# Mount the installed image back for inspection.
-sudo -n mount "${LOOP}p2" "$CHECK" 2>/dev/null
+# Open and mount the installed image back for inspection: the password
+# opens the root, as the stub's keys do at boot.
+printf '%s' "$PW" | sudo -n cryptsetup open --key-file - "${LOOP}p2" \
+    "$MAPPER" 2>/dev/null
+sudo -n mount "/dev/mapper/$MAPPER" "$CHECK" 2>/dev/null
 sudo -n mkdir -p "$CHECK/boot/efi"
 sudo -n mount "${LOOP}p1" "$CHECK/boot/efi" 2>/dev/null
 
 # --- read the disk like a schema ---
 
-sudo -n test -f "$CHECK/boot/efi/EFI/BOOT/BOOTX64.EFI" \
-	&& pass "the ESP carries a removable GRUB (EFI/BOOT/BOOTX64.EFI)" \
-	|| fail "no removable GRUB on the ESP"
+sudo -n cmp -s "$CHECK/boot/efi/EFI/BOOT/BOOTX64.EFI" \
+    "$CHECK/usr/lib/scrotwmos/build/swmstub/byolstub.efi" \
+	&& pass "the ESP carries byol's stub (EFI/BOOT/BOOTX64.EFI)" \
+	|| fail "no byol stub at the ESP's removable path"
 
-sudo -n test -f "$CHECK/boot/grub/grub.cfg" \
-	&& pass "grub.cfg is on the root" \
-	|| fail "no grub.cfg"
+_v=$(sudo -n sed -n 1p "$CHECK/boot/efi/EFI/scrotwmos/kernels" 2>/dev/null)
+[ -n "$_v" ] &&
+    sudo -n test -s "$CHECK/boot/efi/EFI/scrotwmos/$_v/vmlinuz" &&
+    sudo -n test -s "$CHECK/boot/efi/EFI/scrotwmos/$_v/initrd" &&
+    sudo -n test -s "$CHECK/boot/efi/EFI/scrotwmos/keys.wrap" &&
+    ! sudo -n test -e "$CHECK/boot/grub" \
+	&& pass "the stub's kernel and keys are on the ESP, no GRUB" \
+	|| fail "the stub has no kernel or keys, or GRUB is there"
 
 if sudo -n sh -c 'ls "$1"/boot/vmlinuz-* >/dev/null 2>&1' _ "$CHECK"; then
 	pass "a kernel is installed under /boot"

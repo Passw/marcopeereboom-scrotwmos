@@ -381,17 +381,13 @@ ask_password_hash(void)
  * complain about the gaps, never about what already works.
  */
 static void
-warn_deferred(const char *encrypt)
+warn_deferred(void)
 {
-	int	enc = strcmp(encrypt, "yes") == 0;
-
 	fprintf(stderr, "\nNot done yet:\n");
-	if (enc)
-		fprintf(stderr,
-		    "  * TPM sealing: none.  The password is asked at each "
-		    "boot.\n"
-		    "  * Recovery key: none.  A forgotten password loses the "
-		    "data.\n");
+	fprintf(stderr,
+	    "  * TPM sealing: none.  The password is asked at each boot.\n"
+	    "  * Recovery key: none.  A forgotten password loses the "
+	    "data.\n");
 	fprintf(stderr, "  * Backups: none.\n");
 }
 
@@ -1158,7 +1154,6 @@ int
 cmd_plan(int argc, char **argv)
 {
 	const char	*const bases[] = { "dom0", "byol", NULL };
-	const char	*const yesno[] = { "no", "yes", NULL };
 	const char	*out = NULL, *sysroot = "/sys/block", *release = NULL;
 	const char	*devroot = NULL, *gpusys = "/sys";
 	const char	*mark = WIZARD_MEDIA_MARK, *fetch = "xbps-fetch";
@@ -1166,7 +1161,7 @@ cmd_plan(int argc, char **argv)
 	char		*base, *kbd, *disk, *tz, *host, *pk, *plan = NULL;
 	char		*kp = NULL;
 	char		*rel, *repo;
-	char		*encrypt = NULL, *user = NULL, *pass = NULL;
+	char		*user = NULL, *pass = NULL;
 	size_t		 plen = 0, i;
 	FILE		*f;
 	int		 ai, dom0, media, decoy = 0, rc = 0;
@@ -1291,19 +1286,18 @@ cmd_plan(int argc, char **argv)
 		fprintf(f, "network        = dhcp\n");
 
 	/*
-	 * byol: one OS, its disk encrypted or not, its package sets on top of
-	 * the Void base.  dom0: the appliance is always encrypted; its worlds
+	 * byol: one OS, its disk encrypted by its login's password, its
+	 * package sets on top of the Void base.  dom0: the appliance is
+	 * always encrypted too; its worlds
 	 * each name their own sets.
 	 */
 	if (!dom0) {
-		encrypt = ask_choice("Encrypt the disk", yesno, "no");
-		fprintf(f, "encrypt        = %s\n", encrypt);
 		pk = ask_sets("shell", "packages");
 		fprintf(f, "packages       = %s\n", pk);
 		free(pk);
 		/* On the media, install asks it at the terminal. */
-		if (strcmp(encrypt, "yes") == 0 && !media)
-			printf("\nNote: the LUKS passphrase is entered at "
+		if (!media)
+			printf("\nNote: the password is entered again at "
 			    "install time (swmtool install --passphrase-file), "
 			    "never stored here.\n");
 	}
@@ -1325,8 +1319,7 @@ cmd_plan(int argc, char **argv)
 	else if (out != NULL) {
 		printf("\nWrote and validated %s.\n", out);
 		printf("Install it:  swmtool install%s %s\n",
-		    encrypt != NULL && strcmp(encrypt, "yes") == 0 ?
-		    " --passphrase-file <file>" : "", out);
+		    !dom0 ? " --passphrase-file <file>" : "", out);
 	}
 
 	/* A byol plan carries an offline-crackable login hash: not shareable. */
@@ -1339,7 +1332,7 @@ cmd_plan(int argc, char **argv)
 		fprintf(stderr, "\nThis plan names a decoy world -- keep it "
 		    "private: whoever reads it knows the decoy is one.\n");
 
-	warn_deferred(dom0 ? "yes" : encrypt);
+	warn_deferred();
 
  done:
 	repo_done();
@@ -1358,7 +1351,6 @@ cmd_plan(int argc, char **argv)
 	free(user);
 	free(host);
 	free(tz);
-	free(encrypt);
 	for (i = 0; i < ntaken; i++)
 		free(taken[i]);
 	for (i = 0; i < nnames; i++)

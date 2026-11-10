@@ -17,10 +17,10 @@
 /*
  * plan_compute turns a byol answer and a blank disk into the ordered list
  * of steps that installs a bootable Void with scrotwm: partition the
- * disk, fill the root (swmtool fill byol: the base, the kernel and GRUB,
- * the userland, scrotwmos), write fstab, install GRUB and give the
- * machine its identity.  The layout is the future-proof one -- an ESP
- * and one root, /boot inside the root.  Computing
+ * disk, encrypt the root, fill it (swmtool fill byol: the base, the
+ * kernel, the userland, scrotwmos), write fstab, lay byol's boot stub and
+ * its keys and give the machine its identity.  The layout is the
+ * future-proof one -- an ESP and one LUKS root, /boot inside it.  Computing
  * is pure and touches no disk; only plan_execute (elsewhere) runs it.
  */
 
@@ -324,27 +324,26 @@ plan_compute(const struct install_answer *ans, const char *disk,
 			    target);
 	char		*zone = xasprintf("/usr/share/zoneinfo/%s", ans->timezone);
 	char		*creds;
+	int		 rc = -1;
 	/*
-	 * Encryption (at-rest FDE): the root partition becomes a LUKS2
+	 * byol is always encrypted: the root partition becomes a LUKS2
 	 * container, and everything downstream -- mkfs, mount, fstab --
 	 * refers to the opened mapper, not the raw partition.  The ESP stays
 	 * plaintext (firmware must read it): byol's stub boots from it, each
-	 * kernel beside it, and hands dracut the root's key.
-	 * passphrase == NULL leaves everything plaintext.
-	 */
-	int		 encrypt = passphrase != NULL;
-	/*
-	 * The mapper's name: the installed box's (crypttab), and the
-	 * install's own, its partition's, so installs to two disks at once
+	 * kernel beside it, and hands dracut the root's key.  The install's
+	 * mapper is named by its partition, so installs to two disks at once
 	 * never meet and a re-run to one closes what it left.
 	 */
-	const char	*bootname = "swmroot", *leaf = strrchr(root, '/');
-	char		*mapname = xasprintf("%s-%s", bootname, leaf != NULL ?
+	const char	*leaf = strrchr(root, '/');
+	char		*mapname = xasprintf("swmroot-%s", leaf != NULL ?
 			    leaf + 1 : root);
-	char		*rootdev = encrypt ?
-	    xasprintf("/dev/mapper/%s", mapname) : xstrdup(root);
+	char		*rootdev = xasprintf("/dev/mapper/%s", mapname);
 
 	memset(p, 0, sizeof(*p));
+	if (passphrase == NULL || luks_uuid == NULL) {
+		warnx("byol: no password or no LUKS uuid");
+		goto out;
+	}
 
 	/*
 	 * The disk: a GPT with an ESP and one root, /boot on the root.
@@ -378,57 +377,40 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	    (char *)NULL);
 
 	/*
-	 * Encrypt the root partition, if asked.  LUKS2 with an argon2id
-	 * keyslot (no boot loader reads the container), a pinned UUID so
-	 * crypttab and the kernel cmdline can name it without depending on a
-	 * produced value, and the passphrase fed on stdin (never argv, so it
-	 * never shows in the plan).  Then open it; the mapper is what gets a
-	 * filesystem.
+	 * Encrypt the root partition.  LUKS2 with an argon2id keyslot (no
+	 * boot loader reads the container), a pinned UUID so the kernel
+	 * cmdline can name it without depending on a produced value, and
+	 * the passphrase fed on stdin (never argv, so it never shows in the
+	 * plan).  Then open it; the mapper is what gets a
+	 * filesystem.  First tear down any mapper left open by a previous,
+	 * half-finished run so a re-run is idempotent; harmless (ignored)
+	 * when none is active.
 	 */
-	if (encrypt) {
-		/*
-		 * Tear down any mapper left open by a previous, half-finished
-		 * run so a re-run is idempotent; harmless (ignored) when none
-		 * is active.
-		 */
-		step_cmd(p, "close any stale mapper (idempotent)", NULL,
-		    "cryptsetup", "close", mapname, (char *)NULL);
-		p->step[p->n - 1].ignore_fail = 1;
+	step_cmd(p, "close any stale mapper (idempotent)", NULL,
+	    "cryptsetup", "close", mapname, (char *)NULL);
+	p->step[p->n - 1].ignore_fail = 1;
 
-		/*
-		 * argon2id; a pinned UUID; cipher and key size pinned for
-		 * auditability and to survive a defaults change; a raised
-		 * iter-time so a fast build box does not bake a weak cost into
-		 * the header.  The passphrase is on
-		 * stdin (never argv), and the step is marked secret so its
-		 * stored copy is wiped when the plan is freed.
-		 */
-		step_cmd(p, "encrypt the root (LUKS2, argon2id)",
-		    passphrase,
-		    "cryptsetup", "luksFormat", "--type", "luks2",
-		    "--pbkdf", "argon2id", "--iter-time", "5000",
-		    "--cipher", "aes-xts-plain64", "--key-size", "512",
-		    "--uuid", luks_uuid, "--batch-mode", root, (char *)NULL);
-		step_mark_secret(p);
-		step_cmd(p, "open the encrypted root", passphrase,
-		    "cryptsetup", "open", "--type", "luks2", root, mapname,
-		    (char *)NULL);
-		step_mark_secret(p);
-	}
 	/*
-	 * GRUB reads /boot from this root, so the xfs must use only
-	 * features GRUB understands.  mkfs.xfs turns on newer incompat
-	 * superblock features by default (exchange-range, parent
-	 * pointers, 64-bit extent counters); GRUB 2.12 rejects an xfs
-	 * that carries them with "unsupported incompatible features" and
-	 * grub-install fails with "unknown filesystem".  Turn those three
-	 * off; what remains (ftype, sparse inodes, bigtime, and the
-	 * read-only-compat finobt/rmapbt/reflink) GRUB reads.  This is the
-	 * same fs GRUB will read from inside the LUKS root later.
+	 * argon2id; a pinned UUID; cipher and key size pinned for
+	 * auditability and to survive a defaults change; a raised
+	 * iter-time so a fast build box does not bake a weak cost into
+	 * the header.  The passphrase is on stdin (never argv), and the
+	 * step is marked secret so its stored copy is wiped when the plan
+	 * is freed.
 	 */
-	step_cmd(p, "format the root (xfs, GRUB-readable feature set)", NULL,
-	    "mkfs.xfs", "-q", "-f", "-i", "exchange=0,nrext64=0",
-	    "-n", "parent=0", "-L", INSTALL_LABEL_ROOT, rootdev,
+	step_cmd(p, "encrypt the root (LUKS2, argon2id)",
+	    passphrase,
+	    "cryptsetup", "luksFormat", "--type", "luks2",
+	    "--pbkdf", "argon2id", "--iter-time", "5000",
+	    "--cipher", "aes-xts-plain64", "--key-size", "512",
+	    "--uuid", luks_uuid, "--batch-mode", root, (char *)NULL);
+	step_mark_secret(p);
+	step_cmd(p, "open the encrypted root", passphrase,
+	    "cryptsetup", "open", "--type", "luks2", root, mapname,
+	    (char *)NULL);
+	step_mark_secret(p);
+	step_cmd(p, "format the root (xfs)", NULL,
+	    "mkfs.xfs", "-q", "-f", "-L", INSTALL_LABEL_ROOT, rootdev,
 	    (char *)NULL);
 
 	step_cmd(p, "mount the root", NULL,
@@ -457,7 +439,7 @@ plan_compute(const struct install_answer *ans, const char *disk,
 
 	/*
 	 * The root, filled as a world root is (swmtool fill): the Void base,
-	 * the kernel and GRUB, the session essentials, the rescue set, the
+	 * the kernel, the session essentials, the rescue set, the
 	 * answer's sets and the compositor's runtime from the repo; then in
 	 * C the scrotwmos tree, the compositor's config and service, the
 	 * network, and the serial console's getty.  The user, the keyboard
@@ -490,8 +472,9 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	p->step[p->n - 1].ignore_fail = 1;
 
 	/*
-	 * fstab and the bootloader reference the filesystem labels, not
-	 * UUIDs, so nothing here depends on a value a command produced.
+	 * fstab and the kernel's command line reference the filesystem
+	 * labels, not UUIDs, so nothing here depends on a value a command
+	 * produced.  The ESP holds the stub's keys: root's alone.
 	 */
 	step_write(p, "write fstab (by label)",
 	    xasprintf("%s/etc/fstab", target),
@@ -505,48 +488,12 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	    xasprintf("%s/etc/hostname", target),
 	    xasprintf("%s\n", ans->hostname), 0644);
 
-	/*
-	 * A controlled /etc/default/grub, so grub-mkconfig produces a
-	 * deterministic grub.cfg (reproducibility) and, when the answer
-	 * asks for it, a serial console -- kept alongside tty0 so real
-	 * glass still works, and mirrored to the GRUB menu for a headless
-	 * box when GRUB has a unit for the port (a ttyS<n>), at its speed.
-	 * Written before grub-mkconfig so it is picked up.  Encrypted, byol
-	 * boots its stub, not GRUB: the kernel's command line is written
-	 * for the stub's kernel hook (plan_preboot_hook) instead.
-	 */
-	if (!encrypt) {
-		struct serial_console	 c;
-		const char		*sc = ans->serial_console;
-		int			 grub_serial = sc != NULL &&
-		    answer_serial(sc, &c) == 0 && c.unit[0] != '\0';
-		const char		*term = grub_serial ?
-		    "serial console" : "console";
-		char			*cons = sc != NULL ?
-		    xasprintf(" console=tty0 console=%s", sc) : xstrdup("");
-		char			*scmd = grub_serial ? xasprintf(
-		    "GRUB_SERIAL_COMMAND=\"serial --unit=%s --speed=%s\"\n",
-		    c.unit, c.speed) : xstrdup("");
-
-		step_write(p, "write /etc/default/grub",
-		    xasprintf("%s/etc/default/grub", target),
-		    xasprintf(
-		    "# /etc/default/grub -- generated by swmtool install\n"
-		    "GRUB_DEFAULT=0\n"
-		    "GRUB_TIMEOUT=2\n"
-		    "GRUB_DISTRIBUTOR=\"scrotwmos\"\n"
-		    "GRUB_CMDLINE_LINUX_DEFAULT=\"loglevel=4%s\"\n"
-		    "GRUB_TERMINAL_INPUT=\"%s\"\n"
-		    "GRUB_TERMINAL_OUTPUT=\"%s\"\n"
-		    "%s", cons, term, term, scmd), 0644);
-		free(cons);
-		free(scmd);
-	} else {
+	{
 		/*
 		 * The stub's command line: the root by its label; the
 		 * container by its pinned UUID, opened by dracut with the
-		 * root's key from the stub's initrd; the serial console beside
-		 * tty0, as GRUB's.
+		 * root's key from the stub's initrd; the answer's serial
+		 * console beside tty0, so real glass still works.
 		 */
 		const char	*sc = ans->serial_console;
 		char		*cons = sc != NULL ?
@@ -566,45 +513,19 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	}
 
 	/*
-	 * The crypt plumbing the kernel side needs: crypttab names the mapper
-	 * by the pinned LUKS UUID, and a dracut drop-in forces the crypt
-	 * module into the initramfs (host-only detection in a chroot would see
-	 * the build host, not the target, so make it explicit).
+	 * The crypt plumbing the kernel side needs: a dracut drop-in forces
+	 * the crypt module into the initramfs (host-only detection in a
+	 * chroot would see the build host, not the target, so make it
+	 * explicit).  No crypttab: dracut opens the root by rd.luks.uuid and
+	 * the stub's key, and runit's stage 1 opens each crypttab line again,
+	 * asking the passphrase for a root already open.
 	 */
-	if (encrypt) {
-		step_write(p, "write /etc/crypttab",
-		    xasprintf("%s/etc/crypttab", target),
-		    xasprintf("# /etc/crypttab -- generated by swmtool install\n"
-		    "%s  UUID=%s  none  luks\n", bootname, luks_uuid), 0644);
-		step_write(p, "force the dracut crypt module",
-		    xasprintf("%s/etc/dracut.conf.d/10-swm-crypt.conf", target),
-		    xstrdup("# generated by swmtool install\n"
-		    "add_dracutmodules+=\" crypt dm rootfs-block \"\n"), 0644);
-	}
+	step_write(p, "force the dracut crypt module",
+	    xasprintf("%s/etc/dracut.conf.d/10-swm-crypt.conf", target),
+	    xstrdup("# generated by swmtool install\n"
+	    "add_dracutmodules+=\" crypt dm rootfs-block \"\n"), 0644);
 
-	if (!encrypt) {
-		step_cmd(p, "install GRUB to the ESP", NULL,
-		    "chroot", target, "grub-install", "--target=x86_64-efi",
-		    "--efi-directory=/boot/efi", "--bootloader-id=Void",
-		    "--removable", (char *)NULL);
-		/*
-		 * Anti-brick: grub-install exiting 0 does not guarantee the
-		 * removable boot file landed.  A UEFI box with empty NVRAM
-		 * boots ONLY \EFI\BOOT\BOOTX64.EFI (the removable fallback),
-		 * so assert it exists before we ever reboot -- a failure here
-		 * halts the installer (never reboots) instead of leaving an
-		 * unbootable disk.  The ESP is still mounted at
-		 * target/boot/efi at this point.
-		 */
-		step_cmd(p,
-		    "verify the removable EFI boot file exists (anti-brick)",
-		    NULL, "test", "-f", bootx64, (char *)NULL);
-		step_cmd(p, "generate grub.cfg", NULL,
-		    "chroot", target, "grub-mkconfig", "-o",
-		    "/boot/grub/grub.cfg", (char *)NULL);
-		step_cmd(p, "reconfigure the base (kernel, initramfs)", NULL,
-		    "chroot", target, "xbps-reconfigure", "-fa", (char *)NULL);
-	} else {
+	{
 		char	*rmdir, *rmhook, *list, *wrap;
 
 		rmdir = xasprintf("%s/etc/kernel.d/post-remove", target);
@@ -640,8 +561,11 @@ plan_compute(const struct install_answer *ans, const char *disk,
 		    root, (char *)NULL);
 		step_mark_secret(p);
 		/*
-		 * Anti-brick, as GRUB's: the removable boot file, a kernel
-		 * listed and the keys, before we ever reboot.
+		 * Anti-brick: a UEFI box with empty NVRAM boots only the
+		 * removable path, \EFI\BOOT\BOOTX64.EFI.  Assert it, a
+		 * kernel listed and the keys before we ever reboot -- a
+		 * failure halts the installer instead of leaving an
+		 * unbootable disk.
 		 */
 		step_cmd(p,
 		    "verify the removable EFI boot file exists (anti-brick)",
@@ -707,12 +631,12 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	p->step[p->n - 1].retries = 10;
 
 	/* Close the LUKS mapper so the loop/disk is free for the caller. */
-	if (encrypt) {
-		step_cmd(p, "close the encrypted root", NULL,
-		    "cryptsetup", "close", mapname, (char *)NULL);
-		p->step[p->n - 1].retries = 10;
-	}
+	step_cmd(p, "close the encrypted root", NULL,
+	    "cryptsetup", "close", mapname, (char *)NULL);
+	p->step[p->n - 1].retries = 10;
+	rc = 0;
 
+ out:
 	free(tree);
 	free(own);
 	free(kernels);
@@ -728,7 +652,7 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	free(xbpsd);
 	free(bootx64);
 	free(zone);
-	return (0);
+	return (rc);
 }
 
 /*

@@ -370,7 +370,7 @@ ls -a "$W" | grep -q '^\.swmplan' &&
 _clear='clear-text-9!'
 printf '%s\n' \
     byol "" "" u "$_clear" "$_clear" "" "" \
-    "" "shell,go-development" \
+    "shell,go-development" \
     yes tty2 ttyS0,115200 yes "" "" > "$W/byol.in"
 off_media
 wizard "$W/byol.in" "$W/byol.out" "$W/byol.plan"
@@ -379,7 +379,8 @@ wizard "$W/byol.in" "$W/byol.out" "$W/byol.plan"
     { show "$W/byol.out"; fail "byol: the wizard failed (rc $_rc)"; }
 _head="swmtool plan -- answer the install questions; writes $W/byol.plan"
 [ "$(sed -n 1p "$W/byol.out")" = "$_head" ] &&
-    grep -qx "Install it:  swmtool install $W/byol.plan" "$W/byol.out" &&
+    grep -qx "Install it:  swmtool install --passphrase-file <file> $W/byol.plan" \
+    "$W/byol.out" &&
     ! grep -q "The install questions\|The plan is valid" "$W/byol.out" &&
     pass "off the media: the tool's heading, and how to install the plan" ||
     { show "$W/byol.out"; fail "off the media the tool's words are wrong"; }
@@ -425,7 +426,7 @@ MEDIA_BASE=
 # VM whose workspace another has asked again, with no network and an
 # app; each written as session keys, and the plan installs (dry run).
 printf '%s\n' \
-    byol "" "" u "$_clear" "$_clear" "" "" "" "" no \
+    byol "" "" u "$_clear" "$_clear" "" "" "" no \
     host dev-a 3-4 "" "" "" "" yes \
     dev-b 4 5 vm none "" htop "" no "" > "$W/bs.in"
 wizard "$W/bs.in" "$W/bs.out" "$W/bs.plan"

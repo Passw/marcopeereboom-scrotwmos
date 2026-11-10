@@ -37,9 +37,10 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 
 . "$ROOT/regress/tally.sh"
-PLAN=35
+PLAN=36
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
+command -v openssl > /dev/null 2>&1 || skip "no openssl"
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/insguard.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
@@ -50,17 +51,23 @@ echo 134217728 > "$WORK/sys/swmtool-guard-not-a-real-disk/size"
 echo 0 > "$WORK/sys/swmtool-guard-not-a-real-disk/removable"
 trap 'exit 1' INT TERM HUP
 
-# A well-formed answer naming a real (non-loop) device that does not
-# exist on this box, so nothing can be harmed even if the guard failed.
-cat > "$WORK/answer" <<'EOF'
-base = byol
-keyboard = us
-disk = /dev/swmtool-guard-not-a-real-disk
-hostname = guardbox
-user = guard
-password_hash = $6$abc$0123456789
-timezone = UTC
-EOF
+# answer <password> <file>: a well-formed answer naming a real (non-loop)
+# device that does not exist on this box, so nothing can be harmed even
+# if the guard failed; its login's hash is the password's, byol's one
+# password, handed to install by SWM_LUKS_PASSPHRASE.
+answer() {
+	{
+		printf 'base = byol\nkeyboard = us\n'
+		printf 'disk = /dev/swmtool-guard-not-a-real-disk\n'
+		printf 'hostname = guardbox\nuser = guard\n'
+		printf 'password_hash = %s\n' \
+		    "$(printf '%s\n' "$1" | openssl passwd -6 -stdin)"
+		printf 'timezone = UTC\n'
+	} > "$2"
+}
+GPASS=guard-password-1
+answer "$GPASS" "$WORK/answer"
+export SWM_LUKS_PASSPHRASE="$GPASS"
 
 # 1: a real-disk target is refused before anything happens.
 out=$("$SWMTOOL" install -S "$WORK/sys" "$WORK/answer" 2>&1)
@@ -284,44 +291,46 @@ rc=$?
 	&& pass "a static address is refused (exit 3)" \
 	|| fail "a static address exited $rc, not 3" "$out"
 
-# 5: encrypt = yes with no passphrase is refused (before any disk work).
-cat > "$WORK/enc" <<'EOF'
-base = byol
-keyboard = us
-disk = /dev/swmtool-guard-not-a-real-disk
-hostname = guardbox
-user = guard
-password_hash = $6$abc$0123456789
-timezone = UTC
-encrypt = yes
-EOF
-out=$(SWM_LUKS_PASSPHRASE= "$SWMTOOL" install -S "$WORK/sys" "$WORK/enc" 2>&1)
+# 5: byol is always encrypted: no password is refused (before any disk
+#    work), and so is one that is not the one the hash is of.
+out=$(SWM_LUKS_PASSPHRASE= "$SWMTOOL" install -S "$WORK/sys" "$WORK/answer" \
+    2>&1)
 rc=$?
-[ $rc -eq 3 ] && echo "$out" | grep -q "no passphrase supplied" \
-	&& pass "encrypt with an empty passphrase is refused (exit 3)" \
-	|| fail "empty passphrase not refused" "$out"
+[ $rc -eq 3 ] && echo "$out" | grep -q "no password supplied" \
+	&& pass "an empty password is refused (exit 3)" \
+	|| fail "empty password not refused" "$out"
+out=$(SWM_LUKS_PASSPHRASE=not-the-password "$SWMTOOL" install -S \
+    "$WORK/sys" "$WORK/answer" 2>&1)
+rc=$?
+[ $rc -eq 3 ] &&
+    echo "$out" | grep -q "the password is not the one password_hash is of" \
+	&& pass "a password not the hash's is refused (exit 3)" \
+	|| fail "a password not the hash's was taken" "$out"
 
 # 6: a short passphrase is taken, said (no floor past one character,
 # 305f18f): the install goes on to the disk's checks, which refuse this one.
+answer short "$WORK/enc"
 out=$(SWM_LUKS_PASSPHRASE=short "$SWMTOOL" install -S "$WORK/sys" "$WORK/enc" 2>&1)
 rc=$?
-[ $rc -eq 3 ] && echo "$out" | grep -q "Insecure passphrase: use at least 12" &&
+[ $rc -eq 3 ] && echo "$out" | grep -q "Insecure password: use at least 12" &&
     echo "$out" | grep -q "not a loop device" \
 	&& pass "a short passphrase is taken with a warning, then the disk refused (exit 3)" \
 	|| fail "a short passphrase was not taken with a warning" "$out"
 
 # 6a-6b: the advice's boundary (INSTALL_PASSPHRASE_ADVISE, 12): eleven
 # characters are advised against, twelve are not; both go on to the guard.
+answer abcdefghijk "$WORK/enc"
 out=$(SWM_LUKS_PASSPHRASE=abcdefghijk "$SWMTOOL" install -S "$WORK/sys" \
     "$WORK/enc" 2>&1)
 rc=$?
-[ $rc -eq 3 ] && echo "$out" | grep -q "Insecure passphrase" \
+[ $rc -eq 3 ] && echo "$out" | grep -q "Insecure password" \
 	&& pass "eleven characters: advised against, taken (exit 3)" \
 	|| fail "eleven characters not advised against" "$out"
+answer abcdefghijkl "$WORK/enc"
 out=$(SWM_LUKS_PASSPHRASE=abcdefghijkl "$SWMTOOL" install -S "$WORK/sys" \
     "$WORK/enc" 2>&1)
 rc=$?
-[ $rc -eq 3 ] && ! echo "$out" | grep -q "Insecure passphrase" \
+[ $rc -eq 3 ] && ! echo "$out" | grep -q "Insecure password" \
 	&& echo "$out" | grep -q "not a loop device" \
 	&& pass "twelve characters: taken, no advice (exit 3, the guard)" \
 	|| fail "twelve characters advised against" "$out"
@@ -330,17 +339,17 @@ rc=$?
 printf '\n' > "$WORK/pp"
 out=$("$SWMTOOL" install -S "$WORK/sys" --passphrase-file "$WORK/pp" "$WORK/enc" 2>&1)
 rc=$?
-[ $rc -eq 3 ] && echo "$out" | grep -q "no passphrase supplied" \
+[ $rc -eq 3 ] && echo "$out" | grep -q "no password supplied" \
 	&& pass "a blank passphrase file is refused (exit 3)" \
 	|| fail "blank passphrase file not refused" "$out"
 
-# 8: the dry run of an encrypted install leaks NO secret (passphrase or hash).
-out=$(SWM_LUKS_PASSPHRASE=correcthorsebattery "$SWMTOOL" install -S "$WORK/sys" --dry-run \
-	"$WORK/enc" 2>&1)
-if echo "$out" | grep -qE 'correcthorsebattery|0123456789'; then
+# 8: the dry run of an install leaks NO secret (password or hash).
+_hash=$(sed -n 's/^password_hash = //p' "$WORK/answer")
+out=$("$SWMTOOL" install -S "$WORK/sys" --dry-run "$WORK/answer" 2>&1)
+if echo "$out" | grep -qF -e "$GPASS" -e "$_hash"; then
 	fail "the dry run leaked a secret" "$out"
 else
-	pass "the dry run of an encrypted install leaks no secret"
+	pass "the dry run of an install leaks no secret"
 fi
 
 tally_done

@@ -221,7 +221,7 @@ v_serial(const char *s)
 	return (answer_serial(s, &c));
 }
 
-/* encrypt: strictly "yes" or "no". */
+/* A flag: strictly "yes" or "no". */
 static int
 v_yesno(const char *s)
 {
@@ -669,7 +669,6 @@ static const struct field fields[] = {
 	{ "timezone",		offsetof(struct install_answer, timezone),	1, v_timezone },
 	{ "repo",		offsetof(struct install_answer, repo),		0, v_repo },
 	{ "serial_console",	offsetof(struct install_answer, serial_console),0, v_serial },
-	{ "encrypt",		offsetof(struct install_answer, encrypt),	0, v_yesno },
 	/* The network: dhcp, or static with the three below (checked after
 	 * the walk). */
 	{ "network",		offsetof(struct install_answer, network),	0, v_network },
@@ -805,6 +804,13 @@ answer_known(const char *name, void *arg, char **emsg)
 	if (strcmp(name, "password") == 0) {
 		if (asprintf(emsg, "plaintext password not allowed; hash it "
 		    "into password_hash") == -1)
+			*emsg = NULL;
+		return (-1);
+	}
+	/* Gone: byol, as a dom0, is always encrypted. */
+	if (strcmp(name, "encrypt") == 0) {
+		if (asprintf(emsg, "encrypt: byol and dom0 are always "
+		    "encrypted") == -1)
 			*emsg = NULL;
 		return (-1);
 	}
@@ -1289,10 +1295,9 @@ answer_parse(const char *path, struct install_answer *ans)
 	 * are its worlds.  byol's keys have no meaning there, and taking one
 	 * silently would misstate the install.
 	 */
-	if (dom0 && (ans->encrypt != NULL || ans->user != NULL ||
-	    ans->password_hash != NULL)) {
-		warnx("%s: a dom0 takes no encrypt, user or password_hash: it "
-		    "is always encrypted, and its worlds are its logins", path);
+	if (dom0 && (ans->user != NULL || ans->password_hash != NULL)) {
+		warnx("%s: a dom0 takes no user or password_hash: its worlds "
+		    "are its logins", path);
 		answer_free(ans);
 		return (-1);
 	}
@@ -1358,7 +1363,6 @@ answer_free(struct install_answer *ans)
 	free(ans->timezone);
 	free(ans->repo);
 	free(ans->serial_console);
-	free(ans->encrypt);
 	free(ans->network);
 	free(ans->address);
 	free(ans->gateway);

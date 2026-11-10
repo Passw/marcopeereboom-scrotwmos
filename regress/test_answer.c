@@ -782,7 +782,7 @@ test_edges(void)
 	    "encrypt = no\n") &&
 	    !parses(D "world[ab] = ab\nworld_users[ab] = a,b\nuser = u\n") &&
 	    !parses(DW "session = container\n") && !parses(DW "gpu = yes\n"),
-	    "edges: a dom0 takes no encrypt or user; session needs a name, "
+	    "edges: no encrypt, a dom0 takes no user; session needs a name, "
 	    "gpu is no key");
 #define S	"network = static\n"
 	tally_check(!parses(DW S "address = 192.168.1.20/24\n"
@@ -1021,19 +1021,18 @@ main(void)
 	    "a repo with shell metacharacters is refused");
 	answer_free(&ans);
 
-	/* encrypt accepts only yes/no. */
+	/* encrypt is gone: byol, as a dom0, is always encrypted. */
 	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nhostname = h\nuser = u\n"
 	    "password_hash = $6$abc$def\ntimezone = UTC\nencrypt = yes\n",
-	    &ans) == 0 && streq(ans.encrypt, "yes"),
-	    "encrypt = yes is accepted");
+	    &ans) == -1, "encrypt = yes is refused: byol is always encrypted");
 	answer_free(&ans);
 	tally_check(parse(
 	    "base = byol\n"
 	    "keyboard = us\ndisk = largest-nvme\nhostname = h\nuser = u\n"
-	    "password_hash = $6$abc$def\ntimezone = UTC\nencrypt = maybe\n",
-	    &ans) == -1, "encrypt = maybe is refused");
+	    "password_hash = $6$abc$def\ntimezone = UTC\nencrypt = no\n",
+	    &ans) == -1, "encrypt = no is refused");
 	answer_free(&ans);
 
 	test_worlds();

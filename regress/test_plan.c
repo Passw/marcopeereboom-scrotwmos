@@ -34,6 +34,7 @@
 #include <unistd.h>
 
 #define WATCHDOG_S	20
+#define UUID		"abcd1234-0000-4000-8000-0123456789ab"
 
 
 static void
@@ -136,10 +137,10 @@ main(void)
 	struct plan		 p;
 	struct sigaction	 sa;
 	char			*s;
-	int			 i_part, i_mkroot, i_xbps, i_grub;
+	int			 i_part, i_mkroot, i_xbps, i_rc;
 	int			 i_umount, i_user, i_fstab;
 
-	tally_plan(60);
+	tally_plan(57);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -163,7 +164,7 @@ main(void)
 
 	ans = answer_from(good);
 	tally_check(plan_compute(ans, "/dev/vda", "/mnt", "/opt/swmtool",
-	    "/rel", "# the config\n", NULL, NULL, &p) == 0,
+	    "/rel", "# the config\n", "s3kr1t", UUID, &p) == 0,
 	    "plan_compute succeeds");
 
 	/* --- partition --- */
@@ -182,14 +183,14 @@ main(void)
 	    cmd_has(&p.step[find_cmd(&p, "mkfs.vfat")], INSTALL_LABEL_ESP),
 	    "the ESP is vfat, on vda1, labelled ESP");
 	i_mkroot = find_cmd(&p, "mkfs.xfs");
-	tally_check(i_mkroot >= 0 && cmd_has(&p.step[i_mkroot], "/dev/vda2") &&
+	tally_check(i_mkroot >= 0 &&
+	    cmd_has(&p.step[i_mkroot], "/dev/mapper/swmroot-vda2") &&
 	    cmd_has(&p.step[i_mkroot], INSTALL_LABEL_ROOT),
-	    "the root is xfs, on vda2, labelled void-root");
-	/* The xfs must stay GRUB-readable: no exchrange/parent/nrext64. */
-	tally_check(i_mkroot >= 0 && cmd_has(&p.step[i_mkroot],
-	    "exchange=0,nrext64=0")
-	    && cmd_has(&p.step[i_mkroot], "parent=0"),
-	    "the root xfs disables the incompat features GRUB cannot read");
+	    "the root is xfs, on vda2's mapper, labelled void-root");
+	/* No boot loader reads the xfs: mkfs.xfs's own features. */
+	tally_check(i_mkroot >= 0 && !cmd_has(&p.step[i_mkroot],
+	    "exchange=0,nrext64=0") && !cmd_has(&p.step[i_mkroot], "parent=0"),
+	    "the root xfs keeps mkfs.xfs's features");
 
 	/* --- the root, filled as a world root is --- */
 	i_xbps = find_cmd(&p, "/opt/swmtool");
@@ -239,26 +240,15 @@ main(void)
 	    strstr(p.step[find_write(&p, "/etc/hostname")].content, "echo"),
 	    "the hostname is written");
 
-	/* --- bootloader: GRUB, removable, Void --- */
-	i_grub = find_chroot(&p, "grub-install");
-	tally_check(i_grub >= 0 && cmd_has(&p.step[i_grub], "--removable") &&
-	    cmd_has(&p.step[i_grub], "--bootloader-id=Void"),
-	    "GRUB is installed to the ESP, removable, id Void");
-	tally_check(find_chroot(&p, "grub-mkconfig") >= 0,
-	    "grub.cfg is generated");
-	tally_check(find_chroot(&p, "xbps-reconfigure") >= 0,
-	    "the base is reconfigured (kernel + initramfs hooks)");
-	{
-		size_t	k;
-		int	pb = 0;
-
-		for (k = 0; k < p.n; k++)
-			pb |= p.step[k].kind == STEP_CMD &&
-			    cmd_has(&p.step[k], "preboot");
-		tally_check(!pb && find_write(&p,
-		    "/kernel.d/post-install/60-scrotwmos-efi") < 0,
-		    "plaintext: GRUB, no boot stub");
-	}
+	/* --- the boot: byol's stub, no boot loader --- */
+	tally_check(find_chroot(&p, "grub-install") < 0 &&
+	    find_chroot(&p, "grub-mkconfig") < 0 &&
+	    find_write(&p, "/etc/default/grub") < 0,
+	    "no GRUB");
+	i_rc = find_chroot(&p, "xbps-reconfigure");
+	tally_check(i_rc >= 0 && find_write(&p,
+	    "/mnt/etc/kernel.d/post-install/60-scrotwmos-efi") < i_rc,
+	    "the stub's kernel hook, then the base is reconfigured");
 
 	/* --- identity is the tool's --- */
 	tally_check(find_chroot(&p, "groupadd") >= 0,
@@ -284,10 +274,13 @@ main(void)
 
 	/* --- order: a real install could run it front to back --- */
 	i_umount = find_cmd(&p, "umount");
-	tally_check(i_part < i_mkroot && i_mkroot < i_xbps && i_xbps < i_grub &&
-	    i_grub < i_user && i_user < i_umount,
-	    "partition < mkfs < fill < grub < user < umount");
-	tally_check(i_umount == (int)p.n - 1, "the unmount is the last step");
+	tally_check(i_part < i_mkroot && i_mkroot < i_xbps && i_xbps < i_rc &&
+	    i_rc < i_user && i_user < i_umount,
+	    "partition < mkfs < fill < kernels < user < umount");
+	tally_check(i_umount == (int)p.n - 2 &&
+	    strcmp(p.step[p.n - 1].argv[0], "cryptsetup") == 0 &&
+	    cmd_has(&p.step[p.n - 1], "close"),
+	    "the unmount, then the mapper's close, last");
 
 	/*
 	 * Mount ordering: the base must never be laid into an unmounted
@@ -305,7 +298,8 @@ main(void)
 			if (st->kind != STEP_CMD)
 				continue;
 			if (strcmp(st->argv[0], "mount") == 0 &&
-			    cmd_has(st, "/dev/vda2") && cmd_has(st, "/mnt"))
+			    cmd_has(st, "/dev/mapper/swmroot-vda2") &&
+			    cmd_has(st, "/mnt"))
 				i_mroot = (int)k;
 			else if (strcmp(st->argv[0], "mount") == 0 &&
 			    cmd_has(st, "/dev/vda1"))
@@ -331,17 +325,16 @@ main(void)
 		    "the resolved package manifest is captured to a file");
 	}
 
-	/* A controlled /etc/default/grub; no serial without the answer key. */
+	/* The stub's command line; no serial without the answer key. */
 	{
-		int	ig = find_write(&p, "/etc/default/grub");
+		int	ik = find_write(&p, "/mnt/etc/kernel/cmdline");
 
-		tally_check(ig >= 0 &&
-		    strstr(p.step[ig].content, "GRUB_DISTRIBUTOR=\"scrotwmos\"")
-		    && strstr(p.step[ig].content, "console=ttyS") == NULL,
-		    "a controlled /etc/default/grub, no serial by default");
-		/* It must precede grub-mkconfig so it is picked up. */
-		tally_check(ig < find_chroot(&p, "grub-mkconfig"),
-		    "/etc/default/grub is written before grub-mkconfig");
+		tally_check(ik >= 0 &&
+		    strstr(p.step[ik].content, "console=ttyS") == NULL,
+		    "the kernel's command line, no serial by default");
+		/* It must precede the hook's first run, which copies it. */
+		tally_check(ik < i_rc,
+		    "the command line is written before the kernels");
 	}
 
 	plan_free(&p);
@@ -390,7 +383,7 @@ main(void)
 		int			 same = 1;
 
 		tally_check(plan_compute(ans4, "/dev/vda", "/mnt", "t", "r",
-		    "c", NULL, NULL, &sp) == 0,
+		    "c", "s3kr1t", UUID, &sp) == 0,
 		    "plan_compute succeeds with sessions");
 		at = (size_t)find_write(&sp, "/etc/scrotwmos/swm-wl.conf") + 1;
 		for (k = 0; same && k < sizeof(want) / sizeof(want[0]); k++) {
@@ -425,14 +418,12 @@ main(void)
 		int			 ig;
 
 		tally_check(plan_compute(ans2, "/dev/vda", "/mnt", "t", "r",
-		    "c", NULL, NULL, &sp) == 0,
+		    "c", "s3kr1t", UUID, &sp) == 0,
 		    "plan_compute succeeds with a serial console");
-		ig = find_write(&sp, "/etc/default/grub");
-		tally_check(ig >= 0 &&
-		    strstr(sp.step[ig].content, "console=ttyS0,115200") &&
-		    strstr(sp.step[ig].content,
-		    "serial --unit=0 --speed=115200"),
-		    "serial_console adds console=ttyS0 and a GRUB serial command");
+		ig = find_write(&sp, "/mnt/etc/kernel/cmdline");
+		tally_check(ig >= 0 && strstr(sp.step[ig].content,
+		    " console=tty0 console=ttyS0,115200 ") != NULL,
+		    "serial_console adds console=ttyS0 beside tty0");
 		ig = find_cmd(&sp, "t");
 		tally_check(ig >= 0 &&
 		    strcmp(sp.step[ig].argv[2], "byol") == 0 &&
@@ -443,37 +434,16 @@ main(void)
 		answer_free(ans2);
 	}
 
-	/* GRUB's unit and speed are the console's; a port GRUB lacks: none. */
+	/* byol is always encrypted: no password, no plan. */
 	{
-		static const char *const	con[][2] = {
-			{ "ttyS1,57600n8", "serial --unit=1 --speed=57600" },
-			{ "ttyAMA0", NULL }
-		};
-		struct install_answer	*ans4;
-		struct plan		 sp;
-		char			 body[256];
-		size_t			 i;
-		int			 ig, ok;
+		struct install_answer	*ans5 = answer_from(good);
+		struct plan		 np;
 
-		for (i = 0; i < sizeof(con) / sizeof(con[0]); i++) {
-			(void)snprintf(body, sizeof(body), "base = byol\n"
-			    "keyboard = us\ndisk = largest\nhostname = h\n"
-			    "user = u\npassword_hash = $6$a$b\n"
-			    "timezone = UTC\nserial_console = %s\n", con[i][0]);
-			ans4 = answer_from(body);
-			ok = plan_compute(ans4, "/dev/vda", "/mnt", "t", "r",
-			    "c", NULL, NULL, &sp) == 0 &&
-			    (ig = find_write(&sp, "/etc/default/grub")) >= 0 &&
-			    (con[i][1] != NULL ?
-			    strstr(sp.step[ig].content, con[i][1]) != NULL :
-			    strstr(sp.step[ig].content,
-			    "GRUB_SERIAL_COMMAND") == NULL);
-			tally_check(ok, con[i][1] != NULL ?
-			    "serial_console: GRUB's unit and speed, ttyS1" :
-			    "serial_console: no GRUB serial for ttyAMA0");
-			plan_free(&sp);
-			answer_free(ans4);
-		}
+		tally_check(plan_compute(ans5, "/dev/vda", "/mnt", "t", "r",
+		    "c", NULL, NULL, &np) == -1 && np.n == 0,
+		    "no password: no plan, byol is always encrypted");
+		plan_free(&np);
+		answer_free(ans5);
 	}
 
 	/* --- encrypted: LUKS the root, and the plan reflects it end to end --- */
@@ -481,7 +451,7 @@ main(void)
 		struct install_answer	*ans3 = answer_from(
 		    "base = byol\nkeyboard = us\ndisk = largest\nhostname = h\n"
 		    "user = u\n"
-		    "password_hash = $6$a$b\ntimezone = UTC\nencrypt = yes\n");
+		    "password_hash = $6$a$b\ntimezone = UTC\n");
 		struct plan		 ep;
 		const char		*uuid = "abcd1234-0000-4000-8000-0123456789ab";
 		int			 i_fmt, i_open, i_mkroot2, i_mount2, i_cmd2;
@@ -584,9 +554,8 @@ main(void)
 		    "the fill (cryptsetup, rescue's) precedes the initramfs");
 
 		i_ct = find_write(&ep, "/etc/crypttab");
-		tally_check(i_ct >= 0 && strstr(ep.step[i_ct].content, uuid) &&
-		    strstr(ep.step[i_ct].content, "\nswmroot  "),
-		    "crypttab names the mapper by the pinned uuid");
+		tally_check(i_ct < 0,
+		    "no crypttab: dracut opens the root, runit would again");
 		tally_check(find_write(&ep, "dracut.conf.d") >= 0,
 		    "a dracut drop-in forces the crypt module");
 

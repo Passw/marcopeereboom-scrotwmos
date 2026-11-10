@@ -14,19 +14,16 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
-# The installed disk actually boots -- two legs sharing one machinery:
-#   plaintext: swmtool install writes a file standing in for a disk, and
-#     we boot it under qemu/OVMF and read the serial line: firmware -> our
-#     removable GRUB -> the Void kernel -> our provisioned userspace.
-#   encrypted: the same, with encrypt = yes: byol's boot stub asks the
-#     login over the serial console (the qemu_console C driver), and its
-#     key opens the root at dracut with no question; rescue boots the
-#     kernel it picks; a wrong password is refused -- proving the
-#     encrypted image really unlocks and boots, not just that the on-disk
-#     artifacts look right.
+# The installed disk actually boots: swmtool install writes a file
+# standing in for a disk, and we boot it under qemu/OVMF.  byol's boot
+# stub asks the login over the serial console (the qemu_console C
+# driver), and its key opens the root at dracut with no question; rescue
+# boots the kernel it picks; a wrong password is refused -- proving the
+# encrypted image really unlocks and boots OUR install, not just that the
+# on-disk artifacts look right.
 #
-# The install is a byol (the Void base, its kernel, and GRUB or byol's
-# boot stub, filled by swmtool fill byol from a byol tree made here).
+# The install is a byol (the Void base, its kernel and byol's boot stub,
+# filled by swmtool fill byol from a byol tree made here).
 # serial_console is a real install answer, so nothing is tampered with
 # after the install.  swm-wl itself does not composite headless (no
 # VT/DRM to observe here); that is proven on real glass, not in this
@@ -50,7 +47,7 @@ BOOT_SECS="${BOOT_SECS:-90}"
 CRYPT_PASS="correct horse battery staple"
 
 . "$ROOT/regress/tally.sh"
-PLAN=8
+PLAN=5
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 # byol's tree, the one list (mk-byol-tree.sh): its binaries built.
@@ -65,11 +62,16 @@ sudo -n true 2>/dev/null || skip "no passwordless sudo"
 command -v qemu-system-x86_64 > /dev/null 2>&1 || skip "no qemu"
 [ -x "$DRIVER" ] || skip "no qemu_console driver (make -C regress)"
 [ -f "$OVMF" ] && [ -f "$OVMF_VARS" ] || skip "no edk2 firmware"
-for t in losetup sfdisk mkfs.vfat mkfs.xfs xbps-install grub-install chroot \
-    cryptsetup; do
+for t in losetup sfdisk mkfs.vfat mkfs.xfs xbps-install chroot cryptsetup \
+    openssl; do
 	command -v "$t" > /dev/null 2>&1 || skip "no $t"
 done
 sudo -n xbps-install -S -n > /dev/null 2>&1 || skip "no reachable xbps repo"
+
+# byol's one password: the login's hash in the answer, the password itself
+# by env to the install, which checks the one is the other's.
+CRYPT_HASH=$(printf '%s\n' "$CRYPT_PASS" | openssl passwd -6 -stdin) ||
+    skip "openssl passwd -6 failed"
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/boot.XXXXXX")
 LOOP=""
@@ -106,12 +108,12 @@ trap 'exit 1' INT TERM HUP
 sh "$ROOT/scripts/appliance/mk-byol-tree.sh" "$WORK/release/byol" ||
     { fail "mk-byol-tree.sh failed"; exit 1; }
 
-# build_image <tag> <img> <hostname> <encrypt:yes|no> -- writes an answer,
-# installs onto a fresh loop-backed image, detaches the loop.  Returns 0 on
-# a completed install.  The passphrase (encrypted case) is passed by env,
-# never on argv.
+# build_image <tag> <img> <hostname> -- writes an answer, installs onto a
+# fresh loop-backed image, detaches the loop.  Returns 0 on a completed
+# install.  The password is passed by env, never on argv; the answer holds
+# its hash, as the login's.
 build_image() {
-	_tag=$1; _img=$2; _host=$3; _enc=$4
+	_tag=$1; _img=$2; _host=$3
 	_target="$WORK/target-$_tag"
 	_ans="$WORK/answer-$_tag"
 	_ilog="$WORK/install-$_tag.log"
@@ -126,19 +128,13 @@ build_image() {
 		printf 'disk = %s\n' "$LOOP"
 		printf 'hostname = %s\n' "$_host"
 		printf 'user = marco\n'
-		printf 'password_hash = $6$rounds=4096$abcd$0123456789\n'
+		printf 'password_hash = %s\n' "$CRYPT_HASH"
 		printf 'timezone = UTC\n'
 		[ -z "${MIRROR:-}" ] || printf 'repo = %s\n' "$MIRROR"
 		printf 'serial_console = ttyS0,115200\n'
-		[ "$_enc" = yes ] && printf 'encrypt = yes\n'
 	} > "$_ans"
 
-	if [ "$_enc" = yes ]; then
-		_penv="SWM_LUKS_PASSPHRASE=$CRYPT_PASS"
-	else
-		_penv="SWM_IGNORED=1"
-	fi
-	if sudo -n env "$_penv" SWM_TARGET="$_target" \
+	if sudo -n env "SWM_LUKS_PASSPHRASE=$CRYPT_PASS" SWM_TARGET="$_target" \
 	    SWM_RELEASE="$WORK/release" "$SWMTOOL" install "$_ans" \
 	    > "$_ilog" 2>&1; then
 		_rc=0
@@ -151,49 +147,14 @@ build_image() {
 	return $_rc
 }
 
-# ---- leg 1: plaintext ----
-PIMG="$WORK/plain.img"
-if build_image plain "$PIMG" qbootbox no; then
-	pass "plaintext: swmtool install produced the image"
-else
-	fail "plaintext: swmtool install failed"
-	skip_note "no plaintext image to boot" 2
-	PLAINSKIP=1
-fi
-
-if [ "${PLAINSKIP:-0}" != 1 ]; then
-	PVARS="$WORK/plain-vars.fd"; PSER="$WORK/plain-serial.log"
-	cp "$OVMF_VARS" "$PVARS"
-	timeout "$BOOT_SECS" qemu-system-x86_64 -M q35 -cpu host -m 2048 \
-	    -enable-kvm \
-	    -drive if=pflash,unit=0,format=raw,readonly=on,file="$OVMF" \
-	    -drive if=pflash,unit=1,format=raw,file="$PVARS" \
-	    -drive file="$PIMG",format=raw,if=virtio \
-	    -device virtio-gpu -display none \
-	    -serial file:"$PSER" -no-reboot < /dev/null > "$WORK/pq.log" 2>&1 &
-	QPID=$!
-	wait "$QPID" 2>/dev/null || true
-	QPID=""
-	# Key off guest-controlled markers, not a firmware debug print that a
-	# release OVMF may omit: "Welcome to Void" proves GRUB -> kernel ->
-	# runit; the hostname proves it was OUR install.
-	grep -aq 'Welcome to Void' "$PSER" 2>/dev/null \
-		&& pass "plaintext: GRUB -> Void kernel -> userspace" \
-		|| { sed 's/^/    /' "$PSER" 2>/dev/null | tail -20; \
-		     fail "plaintext: did not reach Void userspace"; }
-	grep -aq "hostname to 'qbootbox'" "$PSER" 2>/dev/null \
-		&& pass "plaintext: booted OUR install (hostname from the answer)" \
-		|| fail "plaintext: did not apply our hostname"
-fi
-
-# ---- leg 2: encrypted (unlock at GRUB + dracut over serial) ----
-CBOOT=$((BOOT_SECS + 60))	# encrypted boot: two pbkdf2 unlocks, slower
+# ---- the install, then its boots ----
+CBOOT=$((BOOT_SECS + 60))	# encrypted boot: the stub's unwrap, slower
 EIMG="$WORK/crypt.img"
-if build_image crypt "$EIMG" qcryptbox yes; then
+if build_image crypt "$EIMG" qcryptbox; then
 	pass "encrypted: swmtool install produced the LUKS image"
 else
 	fail "encrypted: swmtool install failed"
-	skip_note "no encrypted image to boot" 3
+	skip_note "no encrypted image to boot" 4
 	tally_done
 fi
 

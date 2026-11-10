@@ -136,7 +136,6 @@ struct install_answer {
 	char	*timezone;	/* e.g. "UTC", "America/Chicago"	*/
 	char	*repo;		/* xbps repo URL or local path		*/
 	char	*serial_console;/* e.g. "ttyS0,115200"; unset = graphical	*/
-	char	*encrypt;	/* "yes" to LUKS the root; unset = plaintext */
 	char	*network;	/* "dhcp" (default) or "static"		*/
 	char	*address;	/* static: CIDR, "192.168.1.20/24"	*/
 	char	*gateway;	/* static: "192.168.1.1"		*/
@@ -338,10 +337,11 @@ struct plan {
  * path), assembled under the mountpoint target, its root filled by tool
  * (swmtool fill byol) from the release rel (its byol tree, and for the
  * sessions' roots its worlds' repo and kernels), its compositor's config
- * conf (appliance_byol_conf).  plan is zeroed first.
- * Returns 0; the only failure is allocation, on which it calls err(3) and
- * exits (the int return is kept for callers and a future fallible
- * variant).
+ * conf (appliance_byol_conf).  plan is zeroed first.  byol is always
+ * encrypted: passphrase is its one password (the login's, the boot's,
+ * the disk's) and luks_uuid the container's pinned uuid.
+ * Returns 0, or -1 (said) when either is NULL; allocation failure calls
+ * err(3) and exits.
  */
 int	plan_compute(const struct install_answer *ans, const char *disk,
 	    const char *target, const char *tool, const char *rel,

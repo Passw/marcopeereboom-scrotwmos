@@ -24,11 +24,13 @@
 #include "installer/appliance.h"
 #include "installer/firmware.h"
 #include "installer/install.h"
+#include "lib/libcompat/timingsafe.h"
 
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
 
+#include <crypt.h>
 #include <err.h>
 #include <fcntl.h>
 #include <libgen.h>
@@ -149,35 +151,48 @@ install_usage(void)
 }
 
 /*
- * The LUKS passphrase at the terminal, twice, until the two agree and it
- * is not empty; NULL when ask_secret refuses a line (the terminal ended,
- * a line too long or holding a NUL: said).  No stdio buffer keeps what is
- * typed: only ask_secret's, wiped.  Caller wipes and frees.
+ * byol's one password: the login's, its boot's (the stub's keys) and the
+ * disk's.  The plan holds only its crypt(3) hash; the password itself
+ * comes out of band and must be the one the hash is of.  1 when it is.
+ */
+static int
+pass_is_hash(const char *pass, const char *hash)
+{
+	struct crypt_data	*cd;
+	const char		*h;
+	int			 ok;
+
+	if ((cd = calloc(1, sizeof(*cd))) == NULL)
+		err(1, "calloc");
+	h = crypt_r(pass, hash, cd);
+	ok = h != NULL && h[0] != '*' && strlen(h) == strlen(hash) &&
+	    timingsafe_bcmp(h, hash, strlen(hash)) == 0;
+	explicit_bzero(cd, sizeof(*cd));
+	free(cd);
+	return (ok);
+}
+
+/*
+ * The password at the terminal, until it is the plan's (its hash is the
+ * confirmation, so it is asked once); NULL when ask_secret refuses a line
+ * (the terminal ended, a line too long or holding a NUL: said).  No stdio
+ * buffer keeps what is typed: only ask_secret's, wiped.  Caller wipes and
+ * frees.
  */
 static char *
-ask_passphrase(void)
+ask_passphrase(const char *hash)
 {
-	char	*p1, *p2;
-	int	 same;
+	char	*p;
 
 	(void)setvbuf(stdin, NULL, _IONBF, 0);
 	for (;;) {
-		if ((p1 = ask_secret("Disk passphrase (LUKS)")) == NULL)
+		if ((p = ask_secret("Password")) == NULL)
 			return (NULL);
-		if ((p2 = ask_secret("Again")) == NULL) {
-			explicit_bzero(p1, strlen(p1));
-			free(p1);
-			return (NULL);
-		}
-		same = strcmp(p1, p2) == 0;
-		explicit_bzero(p2, strlen(p2));
-		free(p2);
-		if (same && *p1 != '\0')
-			return (p1);
-		warnx(same ? "the passphrase is empty; again" :
-		    "they differ; again");
-		explicit_bzero(p1, strlen(p1));
-		free(p1);
+		if (pass_is_hash(p, hash))
+			return (p);
+		warnx("not the plan's password; again");
+		explicit_bzero(p, strlen(p));
+		free(p);
 	}
 }
 
@@ -334,7 +349,7 @@ cmd_install(int argc, char **argv)
 	char			*conf = NULL;
 	int			 dry = 0, force = 0, allow_real = 0, batch = 0, i = 1;
 	int			 which = 0;
-	int			 encrypt, have_plan = 0, worlds, fwlater = 0;
+	int			 byol, have_plan = 0, worlds, fwlater = 0;
 	int			 rc = INSTALL_EXIT_UNWRITTEN;
 	int			 diskfd = -1, logfd = -1;
 	unsigned long long	 diskseq = 0;
@@ -499,47 +514,55 @@ cmd_install(int argc, char **argv)
 	}
 
 	/*
-	 * Encryption inputs, when the answer asks for it: the passphrase from
-	 * out of band (never the answer file) and a pinned LUKS uuid.
+	 * byol is always encrypted, by its one password: the login's (the
+	 * plan's hash), its boot's and the disk's.  The password comes out
+	 * of band (never the answer file) and must be the hash's; and a
+	 * pinned LUKS uuid.
 	 */
-	encrypt = ans.encrypt != NULL && strcmp(ans.encrypt, "yes") == 0;
-	if (encrypt && dry) {
+	byol = !worlds;
+	if (byol && dry) {
 		/*
 		 * A dry run touches no disk and must not require the real
 		 * secret; a placeholder lets the plan render its crypt steps.
 		 */
 		if ((passphrase = strdup("<passphrase>")) == NULL)
 			err(1, "strdup");
-	} else if (encrypt) {
+	} else if (byol) {
 		passphrase = read_passphrase(passfile);
 		/* None handed in: asked at the terminal (the media's). */
 		if (passphrase == NULL && passfile == NULL && !batch &&
 		    isatty(STDIN_FILENO)) {
-			if ((passphrase = ask_passphrase()) == NULL) {
-				warnx("encrypt = yes: no passphrase given");
+			if ((passphrase = ask_passphrase(ans.password_hash)) ==
+			    NULL) {
+				warnx("byol: no password given");
 				goto out;
 			}
 		}
 		if (passphrase == NULL) {
-			warnx("encrypt = yes but no passphrase supplied "
+			warnx("byol: no password supplied "
 			    "(set SWM_LUKS_PASSPHRASE or --passphrase-file)");
+			goto out;
+		}
+		if (!pass_is_hash(passphrase, ans.password_hash)) {
+			warnx("byol: the password is not the one "
+			    "password_hash is of");
 			goto out;
 		}
 		if (!provision_pass_ok(passphrase)) {
 			/* byol's boot stub types it (swmtool preboot make). */
-			warnx("the passphrase is not %d to %d bytes of "
+			warnx("the password is not %d to %d bytes of "
 			    "printable ASCII, all the boot prompt can type",
 			    INSTALL_PASSPHRASE_MIN, KEYS_WORLD_PASS_MAX);
 			goto out;
 		}
 		if (strlen(passphrase) < INSTALL_PASSPHRASE_ADVISE)
-			warnx("Insecure passphrase: use at least %d "
+			warnx("Insecure password: use at least %d "
 			    "characters", INSTALL_PASSPHRASE_ADVISE);
 		/* Keep it off swap for its brief life (best effort). */
 		if (mlock(passphrase, strlen(passphrase) + 1) != 0)
 			warn("mlock passphrase");
 	}
-	if (encrypt && (luks_uuid = gen_luks_uuid()) == NULL) {
+	if (byol && (luks_uuid = gen_luks_uuid()) == NULL) {
 		warnx("could not generate a LUKS uuid");
 		goto out;
 	}
