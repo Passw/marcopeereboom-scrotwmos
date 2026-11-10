@@ -89,9 +89,13 @@ cleanup() {
 	[ ! -e "/dev/mapper/$MAPPER" ] ||
 	    sudo -n cryptsetup close "$MAPPER" 2>/dev/null || true
 	# The install's own mapper, if it died with it open.
-	[ -n "$LOOP" ] && [ -e "/dev/mapper/swmroot-${LOOP#/dev/}p2" ] &&
-	    sudo -n cryptsetup close "swmroot-${LOOP#/dev/}p2" 2>/dev/null ||
-	    true
+	# Every partition's, not one number: the root is p3, after the swap.
+	if [ -n "$LOOP" ]; then
+		for _m in /dev/mapper/swmroot-"${LOOP#/dev/}"p*; do
+			[ -e "$_m" ] && sudo -n cryptsetup close \
+			    "${_m#/dev/mapper/}" 2>/dev/null
+		done
+	fi
 	[ -n "$LOOP" ] && sudo -n losetup -d "$LOOP" 2>/dev/null || true
 	if grep -q " $WORK" /proc/mounts 2>/dev/null; then
 		echo "test_install: WARNING: mounts remain under $WORK;" \
