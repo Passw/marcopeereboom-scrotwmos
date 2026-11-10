@@ -74,8 +74,8 @@
  * type/rounds/salt/nonce) is not itself authenticated: the AEAD stops a
  * forged master, but an attacker who can write the file can still strip a
  * slot or roll back to an older copy.  Nothing catches that: the box
- * keeps no counter off the disk, and the TPM is deferred
- * (doc/open-questions.html).
+ * keeps no counter off the disk, and byol's TPM boot writes no TPM NV
+ * (doc/design-byol-tpm.md), so it keeps none either.
  */
 
 #define KEYS_MASTER_LEN		32
