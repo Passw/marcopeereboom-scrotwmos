@@ -67,6 +67,7 @@
 
 /* The smallest swap there is: an answer asks for none, or at least this. */
 #define INSTALL_SWAP_MIN_MIB	256
+#define INSTALL_SWAP_MIN_MIB_S	INSTALL_STR(INSTALL_SWAP_MIN_MIB)
 
 /*
  * The answer file: flat key = value, the config idiom (lib/libswm's

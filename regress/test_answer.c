@@ -180,8 +180,12 @@ test_worlds(void)
 	    "password_hash = $6$rounds=5000$salt$x\n",
 	    "password_hash: not $6$rounds=<n>$... with n at least "
 	    INSTALL_HASH_ROUNDS_S) &&
-	    refused_with(D W4 "swap = 1T\n", "swap: invalid value"),
-	    "a refusal: password_hash's own words, else invalid value");
+	    refused_with(D W4 "swap = 1T\n", "swap: not auto, none, or 1-6 "
+	    "digits and M or G, at least 256M") &&
+	    refused_with(D W4 "serial_console = x\n",
+	    "serial_console: invalid value"),
+	    "a refusal: password_hash's and swap's own words, else invalid "
+	    "value");
 	tally_check(parse(D W4, &ans) == 0 && streq(ans.swap_fill, "yes"),
 	    "worlds: swap_fill defaults to yes");
 	answer_free(&ans);

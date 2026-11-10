@@ -702,6 +702,9 @@ static const struct {
 } hints[] = {
 	{ "password_hash", "not $6$rounds=<n>$... with n at least "
 	    INSTALL_HASH_ROUNDS_S " (it is of the disk's password too)" },
+	/* plan_gen's question: "Swap (auto/none/8G/4096M)". */
+	{ "swap", "not auto, none, or 1-6 digits and M or G, at least "
+	    INSTALL_SWAP_MIN_MIB_S "M" },
 };
 
 static const char *

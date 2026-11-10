@@ -9295,7 +9295,8 @@ main(int argc, char **argv)
 			const char		*swap, *want;
 		} bad[] = {
 			/* The answer's rule holds the floor. */
-			{ 64 * GIB, "255M", "swap: invalid value" },
+			{ 64 * GIB, "255M", "swap: not auto, none, or 1-6 "
+			    "digits and M or G, at least 256M" },
 			{ 1 * GIB, "none", "no room for swmdata" },
 			{ ROOM - MIB, "none", "no room for swmdata" },
 			{ 64 * GIB, "63G", "no room for swmdata" },
