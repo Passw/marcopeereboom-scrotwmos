@@ -71,6 +71,7 @@ static const char swap_name_label[] = "swm-swap-blob-name";
 static const char fw_name_label[] = "swm-fw-blob-name";
 static const char gpu_name_label[] = "swm-gpu-blob-name";
 static const char gpu_note_label[] = "swm-gpu-note-name";
+static const char nic_name_label[] = "swm-nic-blob-name";
 static const char kernels_name_label[] = "swm-kernel-blob-name";
 static const char point_name_label[] = "swm-point-name";
 static const char place_name_label[] = "swm-place-blob-name";
@@ -87,6 +88,7 @@ _Static_assert(sizeof(blob_name_label) <= NAME_LABEL_MAX &&
     sizeof(fw_name_label) <= NAME_LABEL_MAX &&
     sizeof(gpu_name_label) <= NAME_LABEL_MAX &&
     sizeof(gpu_note_label) <= NAME_LABEL_MAX &&
+    sizeof(nic_name_label) <= NAME_LABEL_MAX &&
     sizeof(kernels_name_label) <= NAME_LABEL_MAX &&
     sizeof(point_name_label) <= NAME_LABEL_MAX &&
     sizeof(place_name_label) <= NAME_LABEL_MAX &&
@@ -266,8 +268,9 @@ keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
 	 * label || le64(ulen) || user)[:8] -- the typed username picks the
 	 * slot's image (D2).  config: the same, under its own label -- each
 	 * slot has its own config.  gpu and its note: the same, the GPU's
-	 * identity as the user, so a record names one GPU in one world.  The
-	 * le64 frames the user as in keys_blob_key.
+	 * identity as the user, so a record names one GPU in one world; a
+	 * NIC's measurement the same, under its own label.  The le64
+	 * frames the user as in keys_blob_key.
 	 * The master is a uniform secret, so a hash suffices.
 	 */
 	if (kind == KEYS_BLOB_DISK || kind == KEYS_BLOB_HOME ||
@@ -291,10 +294,12 @@ keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
 		if (user != NULL)
 			return (-1);
 	} else if (kind == KEYS_BLOB_BOOT || kind == KEYS_BLOB_CONFIG ||
-	    kind == KEYS_BLOB_GPU || kind == KEYS_BLOB_GPU_NOTE) {
+	    kind == KEYS_BLOB_GPU || kind == KEYS_BLOB_GPU_NOTE ||
+	    kind == KEYS_BLOB_NIC) {
 		label = kind == KEYS_BLOB_BOOT ? blob_name_label :
 		    kind == KEYS_BLOB_CONFIG ? config_name_label :
-		    kind == KEYS_BLOB_GPU ? gpu_name_label : gpu_note_label;
+		    kind == KEYS_BLOB_GPU ? gpu_name_label :
+		    kind == KEYS_BLOB_NIC ? nic_name_label : gpu_note_label;
 		if (user == NULL)
 			return (-1);
 	} else {

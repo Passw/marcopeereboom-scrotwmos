@@ -35,7 +35,10 @@
 
 #define REC_MAGIC	"SGRR"		/* the record's */
 #define NOTE_MAGIC	"SGRN"		/* the note's */
+#define NIC_MAGIC	"SGNM"		/* a NIC measured here */
 #define ROM_VERSION	1
+_Static_assert(GPU_NIC_REC_LEN <= GPU_ROM_NOTE_LEN &&
+    GPU_ROM_REC_LEN <= GPU_ROM_NOTE_LEN, "blob_open_named reads the note's length");
 
 /* The ROM's walk (drivers/pci/rom.c). */
 #define ROM_SECTOR		512
@@ -172,6 +175,45 @@ gpu_rom_note_parse(const uint8_t *in, size_t len, struct gpu_rom_note *n)
 	n->changed = le_get32(in + 80);
 	memcpy(n->sha, in + 84, GPU_ROM_SHA);
 	return (0);
+}
+
+void
+gpu_nic_rec_pack(const struct gpu_nic_rec *r, uint8_t out[GPU_NIC_REC_LEN])
+{
+	memset(out, 0, GPU_NIC_REC_LEN);
+	memcpy(out, NIC_MAGIC, 4);
+	le_put32(out + 4, ROM_VERSION);
+	id_pack(&r->id, out + 8);
+	le_put32(out + 40, r->group);
+	memcpy(out + 48, r->kernel, GPU_ROM_SHA);
+	le_put64(out + 80, r->when);
+}
+
+int
+gpu_nic_rec_parse(const uint8_t *in, size_t len, struct gpu_nic_rec *r)
+{
+	memset(r, 0, sizeof(*r));
+	if (len != GPU_NIC_REC_LEN || memcmp(in, NIC_MAGIC, 4) != 0 ||
+	    le_get32(in + 4) != ROM_VERSION || id_parse(in + 8, &r->id) != 0 ||
+	    !zero(in + 44, 4))
+		return (-1);
+	r->group = le_get32(in + 40);
+	memcpy(r->kernel, in + 48, GPU_ROM_SHA);
+	r->when = le_get64(in + 80);
+	return (0);
+}
+
+int
+gpu_nic_rec_holds(const struct gpu_nic_rec *rec, const struct gpu_rom_id *id,
+    int group, const uint8_t kernel[GPU_ROM_SHA])
+{
+	if (!id_same(&rec->id, id))
+		return (GPU_NIC_REC_DEVICE);
+	if (group < 0 || rec->group != (uint32_t)group)
+		return (GPU_NIC_REC_GROUP);
+	if (memcmp(rec->kernel, kernel, GPU_ROM_SHA) != 0)
+		return (GPU_NIC_REC_KERNEL);
+	return (GPU_NIC_REC_HOLDS);
 }
 
 uint64_t
@@ -313,6 +355,64 @@ gpu_rom_rec_list(int dirfd, const uint8_t master[KEYS_MASTER_LEN],
 }
 
 int
+gpu_nic_rec_list(int dirfd, const uint8_t master[KEYS_MASTER_LEN],
+    struct gpu_nic_rec *out, size_t max, size_t *n, size_t *more)
+{
+	uint8_t			 pt[GPU_NIC_REC_LEN];
+	char			 name[KEYS_BLOB_NAME_LEN + 1];
+	struct gpu_nic_rec	 rec;
+	struct dirent		*de;
+	DIR			*d;
+	size_t			 i;
+	int			 fd;
+
+	*n = *more = 0;
+	if ((fd = openat(dirfd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
+		return (-1);
+	if ((d = fdopendir(fd)) == NULL) {
+		(void)close(fd);
+		return (-1);
+	}
+	while ((de = readdir(d)) != NULL) {
+		if (strlen(de->d_name) != KEYS_BLOB_NAME_LEN ||
+		    blob_open_named(dirfd, master, de->d_name, pt,
+		    sizeof(pt)) != 0 ||
+		    gpu_nic_rec_parse(pt, sizeof(pt), &rec) != 0 ||
+		    blob_name(master, KEYS_BLOB_NIC, &rec.id, name) != 0 ||
+		    strcmp(name, de->d_name) != 0)
+			continue;
+		if (*n == max) {
+			(*more)++;
+			continue;
+		}
+		for (i = *n; i > 0 && strcmp(out[i - 1].id.addr,
+		    rec.id.addr) > 0; i--)
+			out[i] = out[i - 1];
+		out[i] = rec;
+		(*n)++;
+	}
+	(void)closedir(d);
+	explicit_bzero(pt, sizeof(pt));
+	return (0);
+}
+
+int
+gpu_nic_rec_read(int dirfd, const uint8_t master[KEYS_MASTER_LEN],
+    const struct gpu_rom_id *id, struct gpu_nic_rec *rec)
+{
+	uint8_t	pt[GPU_NIC_REC_LEN];
+	int	rc;
+
+	if ((rc = blob_read(dirfd, master, KEYS_BLOB_NIC, id, pt,
+	    sizeof(pt))) != 0)
+		return (rc);
+	if (gpu_nic_rec_parse(pt, sizeof(pt), rec) != 0 ||
+	    !id_same(&rec->id, id))
+		return (-1);
+	return (0);
+}
+
+int
 gpu_rom_rec_read(int dirfd, const uint8_t master[KEYS_MASTER_LEN],
     const struct gpu_rom_id *id, struct gpu_rom_rec *rec)
 {
@@ -395,6 +495,25 @@ gpu_rom_note_seal(const uint8_t master[KEYS_MASTER_LEN],
 	gpu_rom_note_pack(note, pt);
 	return (seal(master, KEYS_BLOB_GPU_NOTE, &note->id, pt, sizeof(pt),
 	    name, out, cap));
+}
+
+size_t
+gpu_nic_rec_seal(const uint8_t master[KEYS_MASTER_LEN],
+    const struct gpu_nic_rec *rec, char name[KEYS_BLOB_NAME_LEN + 1],
+    uint8_t *out, size_t cap)
+{
+	uint8_t	pt[GPU_NIC_REC_LEN];
+
+	gpu_nic_rec_pack(rec, pt);
+	return (seal(master, KEYS_BLOB_NIC, &rec->id, pt, sizeof(pt), name,
+	    out, cap));
+}
+
+int
+gpu_nic_rec_name(const uint8_t master[KEYS_MASTER_LEN],
+    const struct gpu_rom_id *id, char name[KEYS_BLOB_NAME_LEN + 1])
+{
+	return (blob_name(master, KEYS_BLOB_NIC, id, name));
 }
 
 int

@@ -131,6 +131,53 @@ int	gpu_rom_rec_list(int dirfd, const uint8_t master[KEYS_MASTER_LEN],
 	    struct gpu_rom_rec *out, size_t max, size_t *n, size_t *more);
 
 /*
+ * A network card measured on its box and approved there
+ * (doc/design-nic-measure.md): KEYS_BLOB_NIC, beside the ROM records in
+ * the same directory, named by the card's identity as they are.  It binds
+ * the card's ids and address (its name), its IOMMU group and the net
+ * VM's kernel, the sha256 of its signed blob.
+ */
+#define GPU_NIC_REC_LEN		88	/* its plaintext */
+struct gpu_nic_rec {
+	struct gpu_rom_id	id;
+	uint32_t		group;		/* its IOMMU group */
+	uint8_t			kernel[GPU_ROM_SHA];	/* the net VM's */
+	uint64_t		when;		/* the approval, s since 1970 */
+};
+
+void	gpu_nic_rec_pack(const struct gpu_nic_rec *,
+	    uint8_t out[GPU_NIC_REC_LEN]);
+/* Parsed: 0, or -1 (a length, magic, version, address or pad). */
+int	gpu_nic_rec_parse(const uint8_t *, size_t, struct gpu_nic_rec *);
+/* As gpu_rom_rec_seal, gpu_rom_rec_name and gpu_rom_rec_list. */
+size_t	gpu_nic_rec_seal(const uint8_t master[KEYS_MASTER_LEN],
+	    const struct gpu_nic_rec *rec, char name[KEYS_BLOB_NAME_LEN + 1],
+	    uint8_t *out, size_t cap);
+int	gpu_nic_rec_name(const uint8_t master[KEYS_MASTER_LEN],
+	    const struct gpu_rom_id *id, char name[KEYS_BLOB_NAME_LEN + 1]);
+int	gpu_nic_rec_list(int dirfd, const uint8_t master[KEYS_MASTER_LEN],
+	    struct gpu_nic_rec *out, size_t max, size_t *n, size_t *more);
+/*
+ * The record of card id in dirfd, as gpu_rom_rec_read: 0 with *rec, 1
+ * none (another card, another address, another world), -1 one that does
+ * not open as its own.
+ */
+int	gpu_nic_rec_read(int dirfd, const uint8_t master[KEYS_MASTER_LEN],
+	    const struct gpu_rom_id *id, struct gpu_nic_rec *rec);
+
+/*
+ * Whether rec holds for card id in group, under the net VM's kernel:
+ * GPU_NIC_REC_HOLDS, or the first that differs.
+ */
+#define GPU_NIC_REC_HOLDS	0
+#define GPU_NIC_REC_DEVICE	1	/* ids or address */
+#define GPU_NIC_REC_GROUP	2
+#define GPU_NIC_REC_KERNEL	3
+int	gpu_nic_rec_holds(const struct gpu_nic_rec *rec,
+	    const struct gpu_rom_id *id, int group,
+	    const uint8_t kernel[GPU_ROM_SHA]);
+
+/*
  * A probe's reading against the record and the note.  0 is no answer,
  * never approved: a zeroed state holds the GPU.
  */

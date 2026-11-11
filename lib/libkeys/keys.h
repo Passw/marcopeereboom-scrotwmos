@@ -288,6 +288,9 @@ int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
  *                   reads.
  *   KEYS_BLOB_GPU_NOTE the note beside it: which guest was last given
  *                   that GPU, until a probe after it matches the record.
+ *   KEYS_BLOB_NIC   a network card measured on its box and approved
+ *                   there (doc/design-nic-measure.md), one per card and
+ *                   master, beside the GPU records in /swmdata/gpu.
  *   KEYS_BLOB_KERNELS not a blob: the name of the world's kernel store,
  *                   one image per master in the image store on swmdata,
  *                   under keys_data_key(master, that name): the VM
@@ -313,6 +316,7 @@ int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
 #define KEYS_BLOB_GPU_NOTE	8
 #define KEYS_BLOB_KERNELS	9
 #define KEYS_BLOB_PLACE		10
+#define KEYS_BLOB_NIC		11
 #define KEYS_DISK_KEY_LEN	64	/* raw aes-256-xts volume key */
 #define KEYS_HOME_KEY_LEN	64	/* raw aes-256-xts volume key */
 #define KEYS_SHARE_KEY_LEN	64	/* raw aes-256-xts volume key */
@@ -326,10 +330,11 @@ _Static_assert(KEYS_HOME_KEY_LEN == KEYS_DISK_KEY_LEN,
 /*
  * Derive a blob filename of the given kind into out (KEYS_BLOB_NAME_LEN hex
  * chars plus a NUL).  user is the typed username for KEYS_BLOB_BOOT and
- * KEYS_BLOB_CONFIG, and the GPU's identity for KEYS_BLOB_GPU and
- * KEYS_BLOB_GPU_NOTE ("0000:01:00.0 10de:28b8 1458:4108": its address,
- * its ids and its subsystem's), no longer than KEYS_WORLD_USER_MAX; it
- * is framed by its length in the hash, as a username is.  It must be NULL
+ * KEYS_BLOB_CONFIG, and the device's identity for KEYS_BLOB_GPU,
+ * KEYS_BLOB_GPU_NOTE and KEYS_BLOB_NIC ("0000:01:00.0 10de:28b8
+ * 1458:4108": its address, its ids and its subsystem's), no longer
+ * than KEYS_WORLD_USER_MAX; it is framed by its length in the hash, as a
+ * username is.  It must be NULL
  * for KEYS_BLOB_DISK, KEYS_BLOB_HOME, KEYS_BLOB_SHARE, KEYS_BLOB_SWAP,
  * KEYS_BLOB_KERNELS and KEYS_BLOB_FIRMWARE (whose "master" is
  * keys_firmware_master's).
