@@ -33,7 +33,8 @@
 # packages; four at most; the decoy and rescue none.  A hand-written plan
 # naming nat for a VM on a dom0 with no network is refused by name.  A
 # byol run answers a login, its package sets and the advanced questions,
-# off the media and on it (the base is asked on both), and is not asked
+# off the media and on it (the base asked off it; on it the stick asked
+# it first and gives it, -B), and is not asked
 # a network: dhcp; and its sessions, each written as session keys (a
 # name, workspaces of its own, the host keeping one, a container or a VM,
 # its network, sets and packages, the share), the plan installing in a
@@ -46,8 +47,8 @@
 # questions ask the swap size (auto by default; a bad one asked again)
 # and the fill (yes by
 # default; not asked when the swap is none); a byol, or a run without
-# them, is asked neither.  A dom0 is asked its keyboard after the base,
-# as a byol is, and only a layout the release compiled (keymaps/) is
+# them, is asked neither.  A dom0 is asked its keyboard after the base
+# (first on the media, the base given), as a byol is, and only a layout the release compiled (keymaps/) is
 # taken; with none on the media the wizard refuses.  Its timezone is UTC,
 # not asked or said.  The wizard never offers the
 # static address install refuses, and install still refuses one in a
@@ -62,7 +63,7 @@
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 . "$ROOT/regress/tally.sh"
-PLAN=63
+PLAN=64
 
 [ -x "$SWMTOOL" ] || skip "swmtool not built (make -C installer)"
 
@@ -113,24 +114,26 @@ show() { sed 's/^/    /' "$1"; }
 # <in> <out> [plan]: run the wizard; its rc in _rc.
 # The release directory beside the wizard, REL, and the media's mark,
 # MARK: on the media by default; off it (nomedia) a byol run has no
-# release (norel).  The base is asked on both: on the media the wizard
-# answers it MEDIA_BASE first ("", dom0, unless named), then a dom0's
-# keyboard MEDIA_KBD (de unless named).
+# release (norel).  Off the media the base is asked; on it the stick
+# asked it first and gives it, -B MEDIA_BASE (dom0 unless named), and the
+# wizard answers a dom0's keyboard MEDIA_KBD first (de unless named).
 on_media() { REL="$W/rel"; MARK="$W/media"; }
 off_media() { REL="$W/norel"; MARK="$W/nomedia"; }
 on_media
 wizard() {
-	{ [ "$MARK" != "$W/media" ] || printf '%s\n' "${MEDIA_BASE:-}"
-	  [ "$MARK" != "$W/media" ] || [ "${MEDIA_BASE:-}" = byol ] ||
+	_b=
+	[ "$MARK" != "$W/media" ] || _b="-B ${MEDIA_BASE:-dom0}"
+	{ [ "$MARK" != "$W/media" ] || [ "${MEDIA_BASE:-}" = byol ] ||
 	      printf '%s\n' "${MEDIA_KBD-de}"
 	  cat "$1"; } > "$W/wizard.in"
+	# shellcheck disable=SC2086
 	if [ -n "${3:-}" ]; then
-		"$SWMTOOL" plan -S "$W/sys" -G "${GPUS:-$W/nogpu}" -R "$REL" \
+		"$SWMTOOL" plan $_b -S "$W/sys" -G "${GPUS:-$W/nogpu}" -R "$REL" \
 		    -M "$MARK" \
 		    -F "${FETCH:-$W/fetch}" -Q "$W/query" -o "$3" \
 		    < "$W/wizard.in" > "$2" 2>&1
 	else
-		"$SWMTOOL" plan -S "$W/sys" -G "${GPUS:-$W/nogpu}" -R "$REL" \
+		"$SWMTOOL" plan $_b -S "$W/sys" -G "${GPUS:-$W/nogpu}" -R "$REL" \
 		    -M "$MARK" \
 		    -F "${FETCH:-$W/fetch}" -Q "$W/query" \
 		    < "$W/wizard.in" > "$2" 2>&1
@@ -203,7 +206,7 @@ GPUS="$W/amd" wizard "$W/gpu.in" "$W/amd.out" "$W/amd.plan"
     ! grep -q "^network\|^address\|^gateway\|^dns" "$W/dom0.plan" &&
     pass "dom0: no network asked or said: the install type gives it" ||
     { show "$W/dom0.out"; fail "dom0: a network was asked or written"; }
-sed -n 1p "$W/dom0.out" | grep -q "^Install (dom0/byol) \[dom0\]: " &&
+sed -n 1p "$W/dom0.out" | grep -q "^Keyboard layout \[us\]: " &&
     ! grep -q "swmtool plan\|swmtool install\|Install it\|Wrote and" \
     "$W/dom0.out" &&
     pass "the install media: no heading, and the tool never named" ||
@@ -301,15 +304,22 @@ grep -q "Add a session to ab, or Enter for none: " "$W/dom0.out" &&
     fail "dom0: the plan carries byol keys"
 [ "$(stat -c %a "$W/dom0.plan")" = 600 ] &&
     pass "dom0: the plan is 0600" || fail "dom0: the plan is not 0600"
-grep -q "^Install (dom0" "$W/dom0.out" &&
+! grep -q "Install (" "$W/dom0.out" &&
     grep -qx "base           = dom0" "$W/dom0.plan" &&
-    pass "the install media: the base asked, dom0 by default" ||
-    { show "$W/dom0.out"; fail "the media did not ask the base, or laid another"; }
+    pass "the install media: the base given (-B), not asked again" ||
+    { show "$W/dom0.out"; fail "the media asked the base, or laid another"; }
+"$SWMTOOL" plan -B update -S "$W/sys" -R "$W/rel" -M "$W/media" \
+    < /dev/null > "$W/badb.out" 2>&1
+_rc=$?
+[ "$_rc" = 2 ] && grep -q "usage: swmtool plan .*\[-B dom0|byol\]" \
+    "$W/badb.out" &&
+    pass "-B takes dom0 or byol alone: another is a usage error" ||
+    { show "$W/badb.out"; fail "-B took a base that is none (rc $_rc)"; }
 grep -qx "keyboard       = de" "$W/dom0.plan" &&
     grep -qx "timezone       = UTC" "$W/dom0.plan" &&
-    grep -q "^Install (dom0/byol) \[dom0\]: Keyboard layout \[us\]: " \
-    "$W/dom0.out" && ! grep -q "Timezone" "$W/dom0.out" &&
-    pass "dom0: the keyboard asked after the base; timezone UTC, unsaid" ||
+    sed -n 1p "$W/dom0.out" | grep -q "^Keyboard layout \[us\]: " &&
+    ! grep -q "Timezone" "$W/dom0.out" &&
+    pass "dom0: the keyboard asked first, the base given; timezone UTC" ||
     { show "$W/dom0.out"; fail "dom0: the keyboard or timezone is wrong"; }
 MEDIA_KBD='xx
 us'

@@ -704,7 +704,7 @@ usage(void)
 {
 	fprintf(stderr,
 	    "usage: swmtool survey [--json]\n"
-	    "       swmtool plan [-o <file>]\n"
+	    "       swmtool plan [-B dom0|byol] [-o <file>]\n"
 	    "       swmtool install [--dry-run | --which-disk] [--force]\n"
 	    "                       [--allow-real-disk]\n"
 	    "                       [--passphrase-file <file>]\n"

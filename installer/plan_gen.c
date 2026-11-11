@@ -1093,7 +1093,7 @@ cmd_plan(int argc, char **argv)
 	const char	*out = NULL, *sysroot = "/sys/block", *release = NULL;
 	const char	*devroot = NULL, *gpusys = "/sys";
 	const char	*mark = WIZARD_MEDIA_MARK, *fetch = "xbps-fetch";
-	const char	*query = "xbps-query";
+	const char	*query = "xbps-query", *given = NULL;
 	char		*base, *kbd, *disk, *tz, *host, *pk, *plan = NULL;
 	char		*kp = NULL;
 	char		*rel, *repo;
@@ -1118,8 +1118,13 @@ cmd_plan(int argc, char **argv)
 			fetch = argv[++ai];	/* the repo's fetch, the tests' */
 		else if (strcmp(argv[ai], "-Q") == 0 && ai + 1 < argc)
 			query = argv[++ai];	/* the packages' query, tests' */
+		else if (strcmp(argv[ai], "-B") == 0 && ai + 1 < argc &&
+		    (strcmp(argv[ai + 1], "dom0") == 0 ||
+		    strcmp(argv[ai + 1], "byol") == 0))
+			given = argv[++ai];	/* the base, the stick's */
 		else {
 			fprintf(stderr, "usage: swmtool plan [-o <file>] "
+			    "[-B dom0|byol] "
 			    "[-S <sysfs block dir>] [-D <dev dir>] "
 			    "[-G <sysfs>] "
 			    "[-R <release dir>] [-M <media mark>] "
@@ -1159,7 +1164,12 @@ cmd_plan(int argc, char **argv)
 	if (!media)
 		printf("swmtool plan -- answer the install questions; writes "
 		    "%s\n", out != NULL ? out : "the plan to stdout");
-	base = ask_choice("Install", bases, "dom0");
+	/* The base given (-B: the stick asked it first), or asked. */
+	if (given != NULL) {
+		if ((base = strdup(given)) == NULL)
+			err(1, "strdup");
+	} else
+		base = ask_choice("Install", bases, "dom0");
 	dom0 = strcmp(base, "dom0") == 0;
 	/*
 	 * The keyboard, a dom0's as a byol's, here.  A dom0's is one the
