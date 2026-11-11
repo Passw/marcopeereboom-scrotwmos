@@ -1626,7 +1626,8 @@ test_pick(void)
 	struct mon_scrub_job	j;
 	struct mon_scrub	s;
 	struct dev_one		o;
-	int			ok;
+	size_t			r;
+	int			ok, g;
 
 	printf("which GPU, and who may have it:\n");
 	faults_off();
@@ -1692,6 +1693,45 @@ test_pick(void)
 	check(gpu_name(&box, GPU_ROLE_GUEST) == -1 &&
 	    gpu_name(&box, GPU_ROLE_NET) == 1, "no display GPU found: no "
 	    "guest is named a GPU, the net VM its NIC");
+
+	/*
+	 * The uplink F5 and the alert name: a NUC's Wi-Fi scanned before
+	 * its wired, both on the network row that is not measured.
+	 */
+	box_of(&box, fn, 3);
+	fn[0].cls = 0x028000;
+	fn[1].cls = 0x020000;
+	for (r = 0; r < gpu_nrows && (gpu_rows[r].where != GPU_NET ||
+	    gpu_rows[r].state != GPU_UNMEASURED); r++)
+		;
+	box.g[0].where = box.g[1].where = GPU_NET;
+	box.g[0].row[gpu_path_slot(GPU_VFIO)] = &gpu_rows[r];
+	box.g[1].row[gpu_path_slot(GPU_VFIO)] = &gpu_rows[r];
+	check(r < gpu_nrows && mon_scrub_uplink(&box, &g) ==
+	    HELPER_NET_UPLINK_REFUSED && g == 1, "uplink: both refused, "
+	    "wired before Wi-Fi scanned first");
+	fn[0].held = 0;
+	check(mon_scrub_uplink(&box, &g) == HELPER_NET_UPLINK_REFUSED &&
+	    g == 1, "uplink: Wi-Fi in a shared group, wired held: wired");
+	fn[0].held = 1;
+	fn[1].held = 0;
+	check(mon_scrub_uplink(&box, &g) == HELPER_NET_UPLINK_REFUSED &&
+	    g == 0, "uplink: the furthest first, Wi-Fi held, wired not");
+	fn[0].held = 0;
+	check(mon_scrub_uplink(&box, &g) == HELPER_NET_UPLINK_GROUP &&
+	    g == 1, "uplink: neither held, wired before Wi-Fi");
+	box.box = GPU_BOX_NO_DISPLAY;
+	fn[0].held = fn[1].held = 1;
+	box.g[0].row[gpu_path_slot(GPU_VFIO)] = NULL;
+	check(mon_scrub_uplink(&box, &g) == HELPER_NET_UPLINK_REFUSED &&
+	    g == 1, "uplink: no row is not as far as a row");
+	fn[1].cls = 0x028000;
+	box.g[1].row[gpu_path_slot(GPU_VFIO)] = NULL;
+	check(mon_scrub_uplink(&box, &g) == HELPER_NET_UPLINK_UNLISTED &&
+	    g == 0, "uplink: two alike, the first scanned");
+	box_of(&box, fn, 1);
+	check(mon_scrub_uplink(&box, &g) == HELPER_NET_UPLINK_GROUP &&
+	    g == -1, "uplink: no NIC in the box, none named");
 
 	box_of(&box, fn, 1);
 	check(mon_scrub_job_of(&box, 0, &j) == 0 && j.nfn == 1 &&
@@ -1948,7 +1988,7 @@ test_f9(void)
 int
 main(void)
 {
-	tally_plan(135);
+	tally_plan(142);
 	printf("the monitor's GPU hand-off:\n");
 	test_routine();
 	test_probe();

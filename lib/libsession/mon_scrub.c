@@ -568,6 +568,52 @@ mon_scrub_cycles(const struct dev_box *box, size_t g)
 	    o->boot_fails == 0 && r != NULL && r->state == GPU_ALLOWED);
 }
 
+/* A NIC's rank among the NICs as far: held, then wired. */
+static uint32_t
+mon_scrub_uplink_rank(const struct gpu_fn *f, uint32_t why)
+{
+	return (why << 2 | (f->held ? 2 : 0) |
+	    ((f->cls >> 8) == GPU_NET_WIRED ? 1 : 0));
+}
+
+uint32_t
+mon_scrub_uplink(const struct dev_box *box, int *g)
+{
+	const struct dev_one	*o;
+	const struct gpu_fn	*f;
+	const struct gpu_row	*r;
+	uint32_t		 why, rank, best = 0;
+	size_t			 i;
+
+	*g = -1;
+	for (i = 0; i < box->ng; i++) {
+		o = &box->g[i];
+		f = &box->fn[o->fi];
+		if (!gpu_is_net(f))
+			continue;
+		r = o->row[gpu_path_slot(GPU_VFIO)];
+		if (!dev_box_usable(box, i) || !f->held)
+			why = HELPER_NET_UPLINK_GROUP;
+		else if (r == NULL)
+			why = HELPER_NET_UPLINK_UNLISTED;
+		else if (r->state != GPU_ALLOWED)
+			why = HELPER_NET_UPLINK_REFUSED;
+		else if (o->first != 0 || o->fails != 0 || o->boot_fails != 0)
+			why = HELPER_NET_UPLINK_GATE;
+		else if (o->hand_why == GPU_HELD_NO_RECORD ||
+		    o->hand_why == GPU_HELD_ROM_CHANGED ||
+		    o->hand_why == GPU_HELD_RECORD_BAD)
+			why = HELPER_NET_UPLINK_ROM;
+		else
+			why = HELPER_NET_UPLINK_NOT;
+		if ((rank = mon_scrub_uplink_rank(f, why)) > best) {
+			best = rank;
+			*g = (int)i;
+		}
+	}
+	return (*g < 0 ? HELPER_NET_UPLINK_GROUP : best >> 2);
+}
+
 int
 mon_scrub_net_settled(const struct dev_box *box)
 {

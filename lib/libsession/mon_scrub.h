@@ -178,6 +178,15 @@ int	mon_scrub_sleep_kills(const struct dev_box *, const char *sysroot);
 int	mon_scrub_cycles(const struct dev_box *, size_t g);
 
 /*
+ * Why no NIC is given (HELPER_NET_UPLINK_*), of the box's NIC that came
+ * furthest towards it, its index in the box in *g (-1 with no NIC):
+ * mon_scrub_cycles's steps, in its order; past them, a ROM to approve, or
+ * held for its hand-off.  Of two as far: one held (its group NICs alone)
+ * before one not, then wired before wireless, then the first scanned.
+ */
+uint32_t	mon_scrub_uplink(const struct dev_box *, int *g);
+
+/*
  * Whether every NIC that goes round the cycle has come to rest: ready,
  * held or in use, none taken, probed or held mid-way.  The trunk starts
  * only then, as it takes its NICs once, at its start.  1 or 0.

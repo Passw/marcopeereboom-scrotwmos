@@ -26,6 +26,7 @@
 #include "lib/libsession/alert.h"
 #include "lib/libsession/gpu.h"
 #include "lib/libsession/helper.h"
+#include "lib/libsession/mon_scrub.h"
 #include "lib/libsession/privsep.h"
 #include "tally.h"
 
@@ -2517,7 +2518,7 @@ test_device(void)
 int
 main(void)
 {
-	tally_plan(74);
+	tally_plan(75);
 	printf("=== helper_wire round-trip tests ===\n");
 
 	test_bus_mode_minimal();
@@ -4575,6 +4576,79 @@ first_bit(unsigned int v)
 	} while (0)
 
 /*
+ * A NUC's tree (an i5-1135G7): the display; the chipset's xHCI and
+ * memory in group 7, its CNVi Wi-Fi in group wifi; the I225 alone in 17.
+ */
+static int
+nuc_tree(char *r, char *io, size_t len, int wifi)
+{
+	return (gpu_root(r, io, len) != 0 ||
+	    fake_topo(r, "pci0000:00/0000:00:02.0", "0x030000", "0x8086",
+	    "0x9a49", "1", 0, "pci-stub") != 0 ||
+	    fake_topo(r, "pci0000:00/0000:00:14.0", "0x0c0330", "0x8086",
+	    "0xa0ed", "", 7, "xhci_hcd") != 0 ||
+	    fake_topo(r, "pci0000:00/0000:00:14.2", "0x050000", "0x8086",
+	    "0xa0ef", "", 7, "") != 0 ||
+	    fake_topo(r, "pci0000:00/0000:00:14.3", "0x028000", "0x8086",
+	    "0xa0f0", "", wifi, "") != 0 ||
+	    fake_topo(r, "pci0000:00/0000:00:1c.0", "0x060400", "0x8086",
+	    "0xa0bc", "", 16, "pcieport") != 0 ||
+	    fake_topo(r, "pci0000:00/0000:00:1c.0/0000:59:00.0", "0x020000",
+	    "0x8086", "0x15f3", "", 17, "") != 0 ? -1 : 0);
+}
+
+/* Whether addr is held in the kept box. */
+static int
+nuc_held(const char *addr)
+{
+	const struct dev_box	*kb = device_box();
+	size_t			 j;
+
+	for (j = 0; j < kb->n && strcmp(kb->fn[j].addr, addr) != 0; j++)
+		;
+	return (j < kb->n && kb->fn[j].held);
+}
+
+/*
+ * A NUC's two NICs: the Wi-Fi in a group with more than NICs is not
+ * held, nor its group's members; the I225, alone, is, and is the uplink
+ * named.  The Wi-Fi in its own group: both held, the wired named.
+ */
+static void
+nuc_cases(void)
+{
+	const struct dev_box	*kb;
+	char			 r[96], io[96];
+	int			 g;
+
+	ASSERT(nuc_tree(r, io, sizeof(r), 7) == 0, "a NUC, Wi-Fi in group 7");
+	(void)device_gpu_hold(r, io, NULL);
+	kb = device_box();
+	ASSERT(!nuc_held("0000:00:14.3") && !nuc_held("0000:00:14.0") &&
+	    !nuc_held("0000:00:14.2") && nuc_held("0000:59:00.0"),
+	    "Wi-Fi with xHCI and memory: none held; I225 held");
+	ASSERT_STR(pci_got(r, "0000:00:14.3", "driver_override"), "",
+	    "Wi-Fi: no override");
+	ASSERT_STR(pci_got(r, "0000:00:14.0", "driver_override"), "",
+	    "xHCI: no override");
+	ASSERT_STR(pci_got(r, "0000:59:00.0", "driver_override"), "pci-stub",
+	    "I225: pci-stub's");
+	ASSERT(mon_scrub_uplink(kb, &g) == HELPER_NET_UPLINK_REFUSED &&
+	    g >= 0 && strcmp(kb->fn[kb->g[g].fi].addr, "0000:59:00.0") == 0,
+	    "uplink named: I225, its row not measured");
+
+	ASSERT(nuc_tree(r, io, sizeof(r), 8) == 0, "a NUC, Wi-Fi in group 8");
+	(void)device_gpu_hold(r, io, NULL);
+	kb = device_box();
+	ASSERT(nuc_held("0000:00:14.3") && !nuc_held("0000:00:14.0") &&
+	    nuc_held("0000:59:00.0"), "Wi-Fi alone in its group: held");
+	ASSERT(mon_scrub_uplink(kb, &g) == HELPER_NET_UPLINK_REFUSED &&
+	    g >= 0 && strcmp(kb->fn[kb->g[g].fi].addr, "0000:59:00.0") == 0,
+	    "uplink named: wired before Wi-Fi scanned first");
+	PASS("gpu: a NUC's NICs: shared group not held; wired uplink");
+}
+
+/*
  * A network function's unit is its IOMMU group, but the port in it and
  * a member whose class did not read; a GPU row never matches it, nor a
  * network row on Thunderbolt; GPU_STATUS carries it.
@@ -5626,6 +5700,7 @@ test_gpu_hold(void)
 	table_doc_cases("../doc/gpu.md");
 	gate_cases();
 	unit_cases();
+	nuc_cases();
 	shared_status_cases();
 	swmtool_cases();
 	test_gpu_status();

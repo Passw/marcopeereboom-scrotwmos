@@ -390,45 +390,18 @@ monitor_nics_ok(void)
 
 /*
  * Why no NIC is given (HELPER_NET_UPLINK_*), of the box's NIC that came
- * furthest towards it, and its address in *at ("" with no NIC in the
- * box): the one reason F5 and the alert say.  Its steps are
- * mon_scrub_cycles's, in its order; past them, a ROM to approve, or
- * held for its hand-off.
+ * furthest towards it (mon_scrub_uplink), and its address in *at (""
+ * with no NIC in the box): the one reason F5 and the alert say.
  */
 static uint32_t
 monitor_uplink_why(const char **at)
 {
-	const struct dev_one	*o;
-	const struct gpu_row	*r;
-	uint32_t		 why, best = HELPER_NET_UPLINK_GROUP;
-	size_t			 g;
+	uint32_t	why;
+	int		g;
 
-	*at = "";
-	for (g = 0; g < devs.ng; g++) {
-		o = &devs.g[g];
-		if (!gpu_is_net(&devs.fn[o->fi]))
-			continue;
-		r = o->row[gpu_path_slot(GPU_VFIO)];
-		if (!dev_box_usable(&devs, g) || !devs.fn[o->fi].held)
-			why = HELPER_NET_UPLINK_GROUP;
-		else if (r == NULL)
-			why = HELPER_NET_UPLINK_UNLISTED;
-		else if (r->state != GPU_ALLOWED)
-			why = HELPER_NET_UPLINK_REFUSED;
-		else if (o->first != 0 || o->fails != 0 || o->boot_fails != 0)
-			why = HELPER_NET_UPLINK_GATE;
-		else if (o->hand_why == GPU_HELD_NO_RECORD ||
-		    o->hand_why == GPU_HELD_ROM_CHANGED ||
-		    o->hand_why == GPU_HELD_RECORD_BAD)
-			why = HELPER_NET_UPLINK_ROM;
-		else
-			why = HELPER_NET_UPLINK_NOT;
-		if ((*at)[0] == '\0' || why > best) {
-			best = why;
-			*at = devs.fn[o->fi].addr;
-		}
-	}
-	return (best);
+	why = mon_scrub_uplink(&devs, &g);
+	*at = g >= 0 ? devs.fn[devs.g[g].fi].addr : "";
+	return (why);
 }
 
 /*
