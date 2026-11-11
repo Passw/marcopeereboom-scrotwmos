@@ -237,7 +237,7 @@ PWCFG="name=opt/swmpass,file=$W/pw"
 # By fw_cfg, or STICK=1: on a copy of the stick, as a user puts them
 # there, and nothing by fw_cfg.
 PLANCFG="name=opt/swmplan,file=$W/plan"
-TAKEN='swm-install: the plan.* came by fw_cfg'
+TAKEN='swm-install: PLAN.*: fw_cfg'
 if [ "$STICK" = 1 ]; then
 	sed -i 's|^disk = .*|disk = only|' "$W/plan"
 	echo "unattended = yes" >> "$W/plan"
@@ -262,7 +262,7 @@ if [ "$STICK" = 1 ]; then
 	    die "the plan not put on the stick's copy"
 	PLANCFG=
 	PWCFG=
-	TAKEN='swm-install: plan: from the stick, unattended'
+	TAKEN='swm-install: PLAN: stick, unattended'
 fi
 # The plan installed onto the blank disk $1, its serial log $2, its
 # firmware's vars $3.

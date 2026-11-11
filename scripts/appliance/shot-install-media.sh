@@ -21,7 +21,10 @@
 # media-init draws on the first console (the boot is quiet), and the
 # wizard under the page and the glossary once the network is up (nothing
 # cleared), still running then: its start is the last word on the serial.
-# Then Ctrl-C, a shell, and man swmtool paged by Space and ended by q.
+# The first question is the task (Install, dom0 by Enter), then the
+# network (wired by Enter), then the address.
+# Then Ctrl-C, a shell, and man swmtool paged by Space and ended by q;
+# the shell's exit asks the task again, and the network, up, is not.
 # Then the power button (ACPI, by QMP), which must power it off.  Each
 # shot must be green on black: green pixels, and no white one (the
 # palette took).  The splash must come before media-init said a word, the
@@ -29,14 +32,23 @@
 #
 # Then the network's retry, a second boot: the NIC's link is down from
 # the first instruction (the guest started paused, the link cut, then
-# run), and media-init must say it has no address; with the link up and
-# Enter pressed, it must take one, reach the mirror and start the wizard.
-# Each boot takes DHCP at the address question, by Enter.
+# run).  Ctrl-C at the network question: a shell, as at the wizard's; its
+# exit asks the task again.  Then media-init must say it has no address
+# and ask the network again, none offered: none, and the install is not
+# started (NO NETWORK) but the task asked again; with the link up, wired,
+# it must take an address, reach the mirror and start the wizard.  Each
+# boot takes DHCP at the address question, by Enter.
 #
 # Then an address typed in, a third boot: one with no prefix refused and
 # asked again; the address, its route and a name server not there, the
-# mirror not found and the address taken off; the address again with a
-# name server that answers; no lease asked for, the wizard started.
+# mirror not found and the address taken off; the network asked again,
+# then the address again with a name server that answers; no lease asked
+# for, the wizard started.
+#
+# Then update with no network, a fourth boot: update, none; swmtool
+# update runs (no wizard) and, on a blank disk, finds no partition
+# labelled ESP (the stick's FAT is SWMINSTALL): it exits 1 before any
+# question (upgrade.c esp_of), UPDATE FAILED: exit 1, a shell.
 #
 # usage: sh scripts/appliance/shot-install-media.sh [outdir]
 #   env: MEDIA  the media image (default build/install-media.img)
@@ -59,6 +71,7 @@ command -v convert >/dev/null || die "no convert (ImageMagick)"
 mkdir -p "$OUTDIR"
 # This run's serials and shots only: an old serial would answer the waits.
 rm -f "$OUTDIR/serial" "$OUTDIR/serial-retry" "$OUTDIR/serial-static" \
+    "$OUTDIR/serial-update" \
     "$OUTDIR"/*.png
 W=$(mktemp -d /var/tmp/swm-media-shot.XXXXXX)
 QPID=
@@ -100,6 +113,17 @@ stop() {
 	wait "$QPID" 2>/dev/null || true
 	QPID=
 }
+
+# <marker> <n>: Enter at the nth question the serial names.
+enter_at() {
+	until_count "$1" "$2" 120
+	sleep 0.5
+	"$W/qmp" "$W/qmp.sock" key ret >/dev/null || die "qmp key ret failed"
+}
+
+# The task and the network questions, as the serial names them.
+TASK='swm-install: install: dom0/byol/update'
+NETQ='swm-install: network: wired/'
 
 # <marker> <seconds>: wait for the serial to say it, looking every 0.1 s
 # (swminstall's LOADING is up for well under a second under kvm).
@@ -186,11 +210,11 @@ _after=$(tr -d '\r' < "$SER" | sed -n '/LOADING/,$p' | sed 1d |
 verdict splash "swminstall's splash, green on black"
 
 # The boot is quiet: the first screen is the page media-init draws, up
-# while it asks for an address; nothing clears it after.
-# DHCP: Enter at the address question.
-until_serial 'swm-install: network: address or dhcp' 90
-sleep 1
-"$W/qmp" "$W/qmp.sock" key ret >/dev/null || die "qmp key ret failed"
+# while it asks the task, the network and the address; nothing clears it
+# after.  dom0, wired and DHCP: Enter at each.
+enter_at "$TASK" 1
+enter_at "$NETQ" 1
+enter_at 'swm-install: network: address or dhcp' 1
 until_serial 'swm-install: acquiring address' 30
 shot page
 verdict page "the page, green on black"
@@ -220,6 +244,7 @@ cmp -s "$W/man1.ppm" "$W/man2.ppm" &&
 "$W/qmp" "$W/qmp.sock" key q >/dev/null || die "qmp key q failed"
 sleep 1
 "$W/qmp" "$W/qmp.sock" type "exit" >/dev/null || die "qmp type failed"
+enter_at "$TASK" 2
 _t=0
 until [ "$(grep -ac 'swm-install: wizard: started' "$SER")" = 2 ] ||
     [ "$_t" -ge 300 ]; do
@@ -240,7 +265,7 @@ done
 _why=
 if kill -0 "$QPID" 2>/dev/null; then
 	_why="still up 30 s after the power button"
-elif ! grep -aq 'swm-install: the power button: powering off' "$SER"; then
+elif ! grep -aq 'swm-install: POWER BUTTON: powering off' "$SER"; then
 	_why="off, but not by the watcher"
 fi
 verdict power "the power button powered it off"
@@ -259,24 +284,41 @@ done
 "$W/qmp" "$W/qmp.sock" set_link nic0 off >/dev/null ||
     die "qmp set_link off failed"
 "$W/qmp" "$W/qmp.sock" cont >/dev/null || die "qmp cont failed"
-# DHCP, then dhcpcd waits 60 s for a lease.
-until_count 'swm-install: network: address or dhcp' 1 90
-"$W/qmp" "$W/qmp.sock" key ret >/dev/null || die "qmp key ret failed"
+# dom0; Ctrl-C at the network question: a shell; its exit, the task again.
+_why=
+enter_at "$TASK" 1
+until_count "$NETQ" 1 120
+sleep 0.5
+"$W/qmp" "$W/qmp.sock" key ctrl c >/dev/null || die "qmp key ctrl c failed"
+until_serial 'swm-install: STOPPED: nothing written' 30
+sleep 1
+"$W/qmp" "$W/qmp.sock" type "exit" >/dev/null || die "qmp type failed"
+enter_at "$TASK" 2
+# Wired, DHCP, then dhcpcd waits 60 s for a lease.
+enter_at "$NETQ" 2
+enter_at 'swm-install: network: address or dhcp' 1
 until_serial 'swm-install: no address' 180
-# The cable plugged, and Enter once media-init waits for it; DHCP again.
+# The network asked again: none; an install needs it: the task again.
+until_count "$NETQ" 3 30
+grep -a "$NETQ" "$SER" | tail -1 | grep -aq '/none' ||
+    _why="none not offered after no address"
+sleep 0.5
+"$W/qmp" "$W/qmp.sock" type "none" >/dev/null || die "qmp type failed"
+until_serial 'swm-install: NO NETWORK: MIRROR NEEDED' 30
+# The cable plugged; dom0, wired, DHCP again.
 "$W/qmp" "$W/qmp.sock" set_link nic0 on >/dev/null ||
     die "qmp set_link on failed"
-sleep 2
-"$W/qmp" "$W/qmp.sock" key ret >/dev/null || die "qmp key ret failed"
-until_count 'swm-install: network: address or dhcp' 2 30
-"$W/qmp" "$W/qmp.sock" key ret >/dev/null || die "qmp key ret failed"
+enter_at "$TASK" 3
+enter_at "$NETQ" 4
+enter_at 'swm-install: network: address or dhcp' 2
 until_serial 'swm-install: network: [^;]* on [[:alnum:]]*[[:cntrl:]]*$' 180
 sleep 4
-_why=
 [ "$(grep -ac 'swm-install: acquiring address' "$SER")" = 2 ] ||
-    _why="the network was not asked for twice"
+    _why="${_why:+$_why; }the network was not asked for twice"
+[ "$(grep -ac 'swm-install: STOPPED: nothing written' "$SER")" = 1 ] ||
+    _why="${_why:+$_why; }Ctrl-C at the network gave no shell"
 wizard_up
-verdict retry "no address with the link down; on Enter, the mirror"
+verdict retry "Ctrl-C at the network, a shell; no address, none; the mirror"
 stop
 
 # An address typed in, qemu's user network's.  One with no prefix first,
@@ -288,6 +330,8 @@ stop
 # mirror answers and the wizard starts.  No lease is asked for.
 SER="$OUTDIR/serial-static"
 boot
+enter_at "$TASK" 1
+enter_at "$NETQ" 1
 # <marker> <n> <text>: the nth question, answered (type ends with Enter).
 answer() {
 	until_count "$1" "$2" 120
@@ -298,9 +342,8 @@ answer 'swm-install: network: address or dhcp' 1 10.0.2.15
 answer 'swm-install: network: address or dhcp' 2 10.0.2.15/24
 answer 'swm-install: network: route' 1 10.0.2.2
 answer 'swm-install: network: dns' 1 10.0.2.99
-until_serial 'swm-install: the mirror does not answer' 180
-sleep 1
-"$W/qmp" "$W/qmp.sock" key ret >/dev/null || die "qmp key ret failed"
+until_serial 'swm-install: MIRROR: no answer' 180
+enter_at "$NETQ" 2
 answer 'swm-install: network: address or dhcp' 3 10.0.2.15/24
 answer 'swm-install: network: route' 2 10.0.2.2
 answer 'swm-install: network: dns' 2 10.0.2.3
@@ -311,7 +354,7 @@ grep -aq 'swm-install: address: 10.0.2.15: a.b.c.d/n' "$SER" ||
     _why="the address with no prefix was not refused"
 grep -aq 'swm-install: network: 10.0.2.15/24 via 10.0.2.2, dns 10.0.2.99' \
     "$SER" || _why="${_why:+$_why; }the first typed address was not put on"
-grep -aq 'swm-install: the mirror does not answer' "$SER" ||
+grep -aq 'swm-install: MIRROR: no answer' "$SER" ||
     _why="${_why:+$_why; }the mirror answered by a name server not there"
 grep -aq 'swm-install: network: 10.0.2.15/24 via 10.0.2.2, dns 10.0.2.3' \
     "$SER" || _why="${_why:+$_why; }the address was not put on again"
@@ -321,6 +364,23 @@ grep -aq 'swm-install: network: 10.0.2.15/24 via 10.0.2.2, dns 10.0.2.3' \
     _why="${_why:+$_why; }a lease was asked for"
 wizard_up
 verdict static "an address typed in, its route and name server; the mirror"
+stop
+
+# update, no network: swmtool update runs, no wizard; a blank disk has
+# no ESP: exit 1 before any question, UPDATE FAILED, a shell.
+SER="$OUTDIR/serial-update"
+boot
+answer "$TASK" 1 update
+answer "$NETQ" 1 none
+until_serial 'swm-install: UPDATE FAILED: exit 1 ' 60
+_why=
+grep -aq 'swm-install: install: update' "$SER" ||
+    _why="the task was not update"
+grep -aq 'swm-install: update: started' "$SER" ||
+    _why="${_why:+$_why; }swmtool update did not start"
+! grep -aq 'swm-install: acquiring address\|swm-install: wizard: started' \
+    "$SER" || _why="${_why:+$_why; }an address or the wizard was asked"
+verdict update "update with network none: swmtool update, no wizard"
 stop
 
 echo "shot-install-media: shots in $OUTDIR"

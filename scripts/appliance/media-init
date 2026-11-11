@@ -23,17 +23,19 @@
 #   fw_cfg (the proof): swmtool install --batch, nothing asked;
 #   on metal, a plan on the stick (swm/plan): with unattended = yes,
 #   swmtool install --batch, nothing asked, and a power-off; without it,
-#   its disk confirmed by typing its name;
-#   on metal, nothing on the stick: the wizard (swmtool plan) runs on the
-#   first console, the disk it names is confirmed by typing its name, and
-#   swmtool install asks each world's password twice.
+#   the network asked, and its disk confirmed by typing its name;
+#   on metal, nothing on the stick: the task asked first (dom0, byol or
+#   update), then the network (none for none); update runs swmtool update,
+#   no wizard; an install needs the mirror: the wizard (swmtool plan -B)
+#   runs on the first console, the disk it names is confirmed by typing
+#   its name, and swmtool install asks each world's password twice.
 #
 # What refuses before anything is written comes back to the wizard;
-# Ctrl-C before then leaves a shell, and the wizard again after it.  A
-# success says so, and Esc reboots (the media out) or Enter powers off
-# (the proof, handed in, powers off: its harness reads that); a failure
-# after the disk was touched says so and never reboots into what it half
-# wrote: it leaves a shell.
+# Ctrl-C at any question before then leaves a shell, and the wizard again
+# after it.  A success says so, and Esc reboots (the media out) or Enter
+# powers off (the proof, handed in, powers off: its harness reads that);
+# a failure after the disk was touched says so and never reboots into
+# what it half wrote: it leaves a shell.
 # PID 1 never exits (that is a panic).
 
 PATH=/opt/scrotwmos/bin:/usr/bin:/usr/sbin:/bin:/sbin
@@ -49,6 +51,8 @@ NOTHING=3
 # Not confirmed at the prompt, or the wizard stopped: nothing written.
 NOTCONFIRMED=10
 WIZARD=11
+# The network step's answer none: no network.
+NONET=12
 
 # To the serial console (the tests read it) and the log, not the screen.
 tell() {
@@ -126,7 +130,7 @@ powerwatch() {
 				[ -n "$_e" ] || exit 0
 				case $_e in
 				*0100740001000000)
-					say "the power button: powering off"
+					say "POWER BUTTON: powering off"
 					exec /opt/scrotwmos/bin/poweroff ;;
 				esac
 			done
@@ -203,7 +207,7 @@ ask_address() {
 		say "address: $_a: a.b.c.d/n, n 8 to 30, or dhcp"
 		return 1
 	fi
-	[ -n "$1" ] || { say "network: no link for the address"; return 1; }
+	[ -n "$1" ] || { say "NO LINK"; return 1; }
 	tell "network: route"
 	printf '\033[0;32m    %s ' "route:" > "$TTY"
 	read -r _g < "$TTY"
@@ -238,7 +242,7 @@ wifi_join() {
 	ip link set "$_if" up >> "$LOG" 2>&1
 	pgrep -x wpa_supplicant > /dev/null 2>&1 ||
 	    wpa_supplicant -B -q -i "$_if" -c /run/wpa/base.conf \
-	    > /dev/null 2>&1 || { say "the Wi-Fi supplicant did not start"; \
+	    > /dev/null 2>&1 || { say "WI-FI: supplicant not started"; \
 	    return 1; }
 	tell "Wi-Fi: scanning"
 	$_c scan > /dev/null 2>&1
@@ -253,7 +257,7 @@ wifi_join() {
 	fi
 	printf '\033[0;32m    %s\n' "networks:" > "$TTY"
 	nl -w6 -s'  ' /run/wpa/seen > "$TTY"
-	printf '\033[0;32m    %s ' "enter network number:" > "$TTY"
+	printf '\033[0;32m    %s ' "network number:" > "$TTY"
 	read -r _n < "$TTY"
 	case $_n in
 	'' | *[!0-9]*) _ssid= ;;
@@ -261,7 +265,7 @@ wifi_join() {
 	esac
 	rm -f /run/wpa/seen
 	if [ -z "$_ssid" ]; then
-		printf '\033[0;32m    %s\n' "no such network" > "$TTY"
+		printf '\033[0;32m    %s\n' "NO SUCH NETWORK" > "$TTY"
 		return 1
 	fi
 	printf '\033[0;32m    %s ' "passphrase:" > "$TTY"
@@ -293,9 +297,149 @@ wifi_join() {
 		return 0
 	fi
 	$_c remove_network all > /dev/null 2>&1
-	tell "Wi-Fi: not joined (the passphrase, or the network)"
-	printf '\033[0;32m    %s\n' "not joined: check the passphrase" > "$TTY"
+	tell "Wi-Fi: not joined"
+	printf '\033[0;32m    %s\n' "NOT JOINED: passphrase or network" > "$TTY"
 	return 1
+}
+
+# One try of the address and the mirror: DHCP, unless an address was
+# typed in (STATIC); the address said; the mirror asked.  Each DHCP try
+# is one dhcpcd that asks on every interface, one that comes late too,
+# waits for a lease and exits (-1): nothing of a failed try is left to
+# answer the next.  With the mirror answering, one dhcpcd stays to renew
+# the lease: the kernel drops an address whose lease runs out, and an
+# install can outlast one.  (No daemons is the dom0's rule; this is the
+# installer.)  The serial console and the log keep their lines (the
+# tests read them): "network: <address>", "no address".  0 with the
+# mirror answering; else 1, a typed address taken off: the next try
+# starts from no address, as a lease's does.
+net_try() {
+	if [ -z "$STATIC" ]; then
+		say_open "acquiring address:"
+		dhcpcd -4 -1 -p -w \
+		    -t "$([ -n "$(wifi_if)" ] && echo 30 || echo 60)" \
+		    >> "$LOG" 2>&1
+	fi
+	_addr=$(ip -4 -o addr show scope global | sed -n \
+	    '1s/^[0-9]*: *\([^ ]*\) *inet \([^ ]*\).*/\2 on \1/p')
+	[ -z "$STATIC" ] || say_open "address:"
+	if [ -z "$_addr" ]; then
+		say_end "no address" "none"
+	elif ! xbps-install -S -r /run/probe -R "$MIRROR" \
+	    -c /run/probe/cache >> "$LOG" 2>&1; then
+		say_end "network: $_addr" "$_addr"
+		say "MIRROR: no answer ($MIRROR)"
+	else
+		say_end "network: $_addr" "$_addr"
+		printf '\n' > "$TTY" 2>/dev/null
+		[ -n "$STATIC" ] || dhcpcd -4 -p -b >> "$LOG" 2>&1
+		return 0
+	fi
+	[ -z "$STATIC" ] || addr_off "$STATIC"
+	return 1
+}
+
+# The step "net": wired, Wi-Fi (on a box with a radio) or none, then the
+# address, DHCP or typed in; asked again after each failure, none still
+# offered.  What an earlier step left (Ctrl-C) taken off first: a
+# dhcpcd -- none runs while the network is not up, so one is a stray,
+# started just before the Ctrl-C -- and the links' addresses.  Exit 0
+# with the mirror answering, $NONET for none, $WIZARD at the end of
+# input.
+net_ask() {
+	pkill -x dhcpcd 2>/dev/null
+	for _l in $(wired_if) $(wifi_if); do
+		addr_off "$_l" 2>/dev/null
+	done
+	while :; do
+		_link=$(wired_if)
+		_c=wired/none
+		[ -z "$(wifi_if)" ] || _c=wired/wifi/none
+		tell "network: $_c"
+		printf '\033[0;32m    %s ' "Network ($_c) [wired]:" > "$TTY"
+		read -r _k < "$TTY" || exit "$WIZARD"
+		case $_k in
+		'' | wired) ;;
+		wifi)	[ -n "$(wifi_if)" ] || continue
+			wifi_join || continue
+			_link=$(wifi_if) ;;
+		none)	tell "network: none"; exit "$NONET" ;;
+		*)	continue ;;
+		esac
+		until ask_address "$_link"; do :; done
+		net_try && exit 0
+	done
+}
+
+# The step "task", the wizard's first question: dom0, byol or update,
+# into /run/task.  Exit 0, or $WIZARD at the end of input.
+ask_task() {
+	while :; do
+		tell "install: dom0/byol/update"
+		printf '\033[0;32m    %s ' \
+		    "Install (dom0/byol/update) [dom0]:" > "$TTY"
+		read -r _t < "$TTY" || exit "$WIZARD"
+		case $_t in
+		'') _t=dom0 ;;
+		dom0 | byol | update) ;;
+		*) continue ;;
+		esac
+		tell "install: $_t"
+		echo "$_t" > /run/task
+		exit 0
+	done
+}
+
+# <step>: this script again as the step (task, net), a session of its own
+# on the first console: Ctrl-C ends it, as it ends the wizard (PID 1 takes
+# no signal it does not catch).  Its exit.
+step() {
+	SWM_STEP=$1 SWM_MIRROR=$MIRROR setsid -c "$0" < "$TTY" > "$TTY" 2>&1
+}
+
+# <what>: a success said; Esc reboots (the media out), Enter powers off.
+ok_end() {
+	say "$1: remove install media"
+	say "Esc: reboot, Enter: power off"
+	while :; do
+		case $(key) in
+		1b)	reboot_now ;;
+		0d | 0a) off ;;
+		'')	sleep 1; continue ;;	# not readable: no spin
+		esac
+		printf '\033[0;32m    %s\n' "Esc: reboot, Enter: power off" \
+		    > "$TTY"
+	done
+}
+
+# <exit>: an update that failed: said, and a shell -- never a reboot.
+update_failed() {
+	stty sane < "$TTY" 2>/dev/null
+	say "UPDATE FAILED: exit $1 (see $LOG)"
+	say "SHELL: swmtool update, poweroff, reboot"
+	while :; do
+		setsid -c sh -i <> "$TTY" >&0 2>&0
+	done
+}
+
+# The task "update": swmtool update finds the installed disk, byol's or
+# dom0's, and asks what it needs; no wizard.  An update is never stopped
+# halfway: Ctrl-C is ignored from before its session starts (a subshell
+# ignores it, then execs), so it ends no shell before swmtool either.  A
+# password prompt (ask_secret) catches it and refuses, so the update
+# fails, nothing written; at any other question (the repository) Ctrl-C
+# does nothing and Ctrl-D ends the update.  It ends as an install does.
+update_now() {
+	tell "update: started"
+	: > /run/urc
+	( trap '' INT QUIT
+	  LOG=$LOG exec setsid -c sh -c '
+		{ swmtool update 2>&1; echo $? > /run/urc; } | tee -a "$LOG"
+	' ) < "$TTY" > "$TTY" 2>&1
+	_rc=$(cat /run/urc)
+	rm -f /run/urc
+	[ "$_rc" = 0 ] || update_failed "${_rc:-none}"
+	ok_end "UPDATE OK"
 }
 
 # Stopped before anything was written: said, and a shell; the wizard
@@ -313,10 +457,10 @@ stopped() {
 failed() {
 	stty sane < "$TTY" 2>/dev/null
 	say "INSTALL FAILED: $*"
-	say "nothing boots from a failed install (see $LOG)"
-	say "again: swmtool install --allow-real-disk --force --log $LOG" \
+	say "DISK: does not boot; LOG: $LOG"
+	say "AGAIN: swmtool install --allow-real-disk --force --log $LOG" \
 	    "/run/plan"
-	say "or: poweroff, halt, reboot -- or the power button"
+	say "OR: poweroff, halt, reboot, power button"
 	while :; do
 		setsid -c sh -i <> "$TTY" >&0 2>&0
 	done
@@ -337,12 +481,11 @@ glossary() {
 EOF
 }
 
-# What Ctrl-C is for, said just before the wizard's first question (dom0
-# or byol): the installed disk's work.
+# What Ctrl-C is for, said just before the wizard's first question
+# (Install): the installed disk's work.
 ctrlc() {
-	printf '\033[1;32m    %s\n    %s\n\n\033[0;32m' \
-	    "Ctrl-C at a question: a shell, for an installed disk --" \
-	    "swmtool update, swmtool help, man swmtool" > "$TTY"
+	printf '\033[1;32m    %s\n\n\033[0;32m' \
+	    "CTRL-C: shell (swmtool help, man swmtool)" > "$TTY"
 }
 
 # The banner, in the greens the kernel booted in (vt.default_*): the page,
@@ -394,6 +537,17 @@ consoles() {
 	setsid -c dmesg -w < /dev/tty3 > /dev/tty3 2>&1 &
 	( while :; do setsid -c sh -i <> /dev/tty4 >&0 2>&0; done ) &
 }
+
+# A step, this script run again by step(): its questions, and its exit.
+if [ "$$" != 1 ] && [ -n "${SWM_STEP:-}" ]; then
+	MIRROR=${SWM_MIRROR:-$MIRROR}
+	STATIC=
+	case $SWM_STEP in
+	task)	ask_task ;;
+	net)	net_ask ;;
+	esac
+	exit 2
+fi
 
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
@@ -494,17 +648,12 @@ if [ -z "$PROOF" ]; then
 		[ -z "$_r" ] || MIRROR=$_r
 		sed -n 's/^[[:space:]]*unattended[[:space:]]*=[[:space:]]*//p' \
 		    /run/plan | grep -q '^yes' && UNATTENDED=1
-		say "plan: from the stick${UNATTENDED:+, unattended}"
+		say "PLAN: stick${UNATTENDED:+, unattended}"
 	fi
 fi
 
-# An address, IPv4 only, and the mirror answering, before anything is
-# asked: once, then again on Enter.  Each try is one dhcpcd that asks on
-# every interface, one that comes late too, waits for a lease and exits
-# (-1): nothing of a failed try is left to answer the next.  With the
-# mirror answering, one dhcpcd stays to renew the lease: the kernel drops
-# an address whose lease runs out, and an install can outlast one.  (No
-# daemons is the dom0's rule; this is the installer.)
+# The network, IPv4 only: here in the proof and an unattended install,
+# nothing asked; on metal the wizard's second question (net_ask).
 for _f in /proc/sys/net/ipv6/conf/all/disable_ipv6 \
     /proc/sys/net/ipv6/conf/default/disable_ipv6; do
 	echo 1 > "$_f" 2>/dev/null
@@ -529,55 +678,19 @@ if [ -z "$(wifi_if)" ]; then
 	    dmesg | grep -iE 'firmware|wlan|ath1|iwlwifi|mt7|rtw' | tail -20
 	} >> "$LOG" 2>&1
 fi
-# Wired or Wi-Fi, asked on a box with a radio (wired the default), then
-# the address, DHCP or typed in; first and again after each failure.  In
-# the proof and in an unattended install, nothing is asked: wired, DHCP.
-# The serial console and the log keep their lines (the tests read them):
-# "network: <address>", "no address".
-while :; do
-	_link=$(wired_if)
-	if [ -n "$(wifi_if)" ] && [ -z "$PROOF" ] && [ -z "$UNATTENDED" ]; then
-		tell "network: wired or wifi"
-		printf '\033[0;32m    %s ' "network wired or wifi [wired]:" > "$TTY"
-		read -r _k < "$TTY"
-		case $_k in
-		'' | wired) ;;
-		wifi) wifi_join || continue; _link=$(wifi_if) ;;
-		*) continue ;;
-		esac
-	fi
-	if [ -z "$PROOF" ] && [ -z "$UNATTENDED" ]; then
-		until ask_address "$_link"; do :; done
-	fi
-	if [ -z "$STATIC" ]; then
-		say_open "acquiring address:"
-		dhcpcd -4 -1 -p -w \
-		    -t "$([ -n "$(wifi_if)" ] && echo 30 || echo 60)" \
-		    >> "$LOG" 2>&1
-	fi
-	_addr=$(ip -4 -o addr show scope global | sed -n \
-	    '1s/^[0-9]*: *\([^ ]*\) *inet \([^ ]*\).*/\2 on \1/p')
-	[ -z "$STATIC" ] || say_open "address:"
-	if [ -z "$_addr" ]; then
-		say_end "no address: the worlds' packages come from the mirror" \
-		    "none"
-	elif ! xbps-install -S -r /run/probe -R "$MIRROR" \
-	    -c /run/probe/cache >> "$LOG" 2>&1; then
-		say_end "network: $_addr" "$_addr"
-		say "the mirror does not answer ($MIRROR)"
-	else
-		say_end "network: $_addr" "$_addr"
-		printf '\n' > "$TTY" 2>/dev/null
-		[ -n "$STATIC" ] || dhcpcd -4 -p -b >> "$LOG" 2>&1
-		break
-	fi
-	# A typed address that did not reach the mirror is taken off: the
-	# next try starts from no address, as a lease's does.
-	[ -z "$STATIC" ] || addr_off "$STATIC"
-	[ -z "$PROOF" ] || failed "no network (the proof)"
-	[ -n "$(wifi_if)" ] ||
-	    enter "plug in a wired cable, then press Enter to try again"
-done
+# The proof and an unattended install: wired, DHCP, nothing asked, until
+# the mirror answers; again on Enter on a box with no radio.  NET is up
+# with the mirror answering, none when the wizard was told none.
+NET=
+STATIC=
+if [ -n "$PROOF" ] || [ -n "$UNATTENDED" ]; then
+	until net_try; do
+		[ -z "$PROOF" ] || failed "no network (the proof)"
+		[ -n "$(wifi_if)" ] ||
+		    enter "NO LINK: plug cable, Enter: retry"
+	done
+	NET=up
+fi
 
 # The update proof, TEST media only: "repo <url>", "essentials <pkg>...",
 # "drop <pkg>" and then "<user> <password> [<session>...]" lines by
@@ -616,7 +729,7 @@ if [ -n "$PROOF" ] && [ -r "$FW/swmupdate/raw" ]; then
 		    say "essentials dropped: $1${2:+/$2}: $_drop"
 		"$SWMTOOL" close "$1" >> "$LOG" 2>&1 || failed "close $1"
 	}
-	say "the update list came by fw_cfg (a test)"
+	say "UPDATE LIST: fw_cfg (test)"
 	_first=1
 	sed -n '/^repo /d; /^essentials /d; /^drop /d; p' "$FW/swmupdate/raw" |
 	    while read -r _u _p _ss; do
@@ -670,13 +783,13 @@ if [ -n "$PROOF" ]; then
 	( umask 077; cat "$FW/swmplan/raw" > /run/plan )
 	if [ -r "$FW/swmpass/raw" ]; then
 		set -- --passwords "$FW/swmpass/raw"
-		say "the plan and the passwords came by fw_cfg (a test)"
+		say "PLAN, PASSWORDS: fw_cfg (test)"
 	elif [ -r "$FW/swmpassphrase/raw" ]; then
 		set -- --passphrase-file "$FW/swmpassphrase/raw"
-		say "the plan and the password came by fw_cfg (a test)"
+		say "PLAN, PASSWORD: fw_cfg (test)"
 	else
 		set --
-		say "the plan came by fw_cfg (a test)"
+		say "PLAN: fw_cfg (test)"
 	fi
 	"$SWMTOOL" install --batch --allow-real-disk --log "$LOG" "$@" \
 	    /run/plan >> "$LOG" 2>&1
@@ -707,7 +820,7 @@ if [ -n "$UNATTENDED" ]; then
 	chvt 1 2>/dev/null
 	if _disk=$("$SWMTOOL" install --which-disk --allow-real-disk \
 	    /run/plan 2> /run/which); then
-		say "unattended: installing to $_disk"
+		say "UNATTENDED: installing to $_disk"
 		: > /run/rc
 		# shellcheck disable=SC2086
 		{ "$SWMTOOL" install --batch --allow-real-disk --log "$LOG" \
@@ -716,25 +829,27 @@ if [ -n "$UNATTENDED" ]; then
 		_rc=$(cat /run/rc)
 		rm -f /run/passwords /run/passphrase /run/rc
 		case $_rc in
-		0)	say "INSTALL OK: unattended; powering off"
+		0)	say "INSTALL OK: unattended, powering off"
 			off ;;
 		"$NOTHING" | 2)
-			say "the stick's plan was refused (above): nothing" \
-			    "was written; the wizard instead" ;;
+			say "STICK PLAN: refused, nothing written" ;;
 		*)	failed "swmtool install exited $_rc" ;;
 		esac
 	else
 		cat /run/which > "$TTY"
 		cat /run/which >> "$LOG"
-		say "the stick's plan was refused (above): nothing was" \
-		    "written; the wizard instead"
+		say "STICK PLAN: refused, nothing written"
 	fi
 	rm -f /run/which /run/passwords /run/passphrase
 	STICK=
 	STICKARGS=
 fi
 
-# Metal: the wizard on the first console, the disk confirmed by name;
+# Metal: the task first (dom0, byol or update; a stick's plan is an
+# install), then the network until it is up (none for none), each a step
+# Ctrl-C stops (a shell).  An update needs no wizard, nor the network; an
+# install needs the mirror, and is asked again without it.
+# Then the wizard on the first console, the disk confirmed by name;
 # swmtool's own words (its steps, its questions) to the screen and the
 # log both, the tools' to the log only (--log): the second console has
 # everything.  tee passes a prompt with no newline through at once.
@@ -750,77 +865,86 @@ fi
 # Each outcome is said to the serial console too.
 chvt 1 2>/dev/null
 while :; do
-	rm -f /run/rc
+	rm -f /run/rc /run/task
 	ctrlc
-	tell "wizard: started"
-	LOG=$LOG NOTCONFIRMED=$NOTCONFIRMED WIZARD=$WIZARD \
-	    VERSION=${VERSION:-?} BUILT=${BUILT:-?} STICK=$STICK \
-	    STICKARGS=$STICKARGS setsid -c sh -c '
-		if [ -n "$STICK" ]; then
-			printf "\nThe plan from the stick (swm/plan):\n\n"
-			sed "/^[[:space:]]*password_hash/d; s/^/    /" /run/plan
-			disk=$(swmtool install --which-disk --force \
-			    --allow-real-disk /run/plan) || {
-				echo "the plan from the stick was refused (above)"
-				exit "$WIZARD"
-			}
-		else
-			swmtool plan -o /run/plan || exit "$WIZARD"
-			disk=$(sed -n "s/^disk *= *//p" /run/plan)
-		fi
-		name=${disk#/dev/}
-		model=$(cat "/sys/block/$name/device/model" 2>/dev/null)
-		sz=$(cat "/sys/block/$name/size" 2>/dev/null || echo 0)
-		printf "\nThis ERASES %s (%s, %s GiB): %s\n" "$name" \
-		    "${model:-no model}" "$(( sz / 2097152 ))" \
-		    "everything on it is lost."
-		printf "Type its name (%s) to install, %s: " "$name" \
-		    "anything else to start again"
-		read -r ans || exit "$WIZARD"
-		[ "$ans" = "$name" ] || [ "$ans" = "$disk" ] ||
-		    exit "$NOTCONFIRMED"
-		trap "" INT QUIT
-		: > /run/rc
-		{ swmtool install --allow-real-disk --force --log "$LOG" \
-		      $STICKARGS /run/plan 2>&1
-		  echo $? > /run/rc; } | tee -a "$LOG"
-	' < "$TTY" > "$TTY" 2>&1
-	_rc=$?
-	# The stick's plan is asked once: again, the wizard.
-	[ -z "$STICK" ] || { rm -f /run/passwords /run/passphrase
-	    STICK=; STICKARGS=; }
+	TASK=
+	_rc=0
+	if [ -z "$STICK" ]; then
+		step task
+		_rc=$?
+		[ "$_rc" != 0 ] || TASK=$(cat /run/task)
+	fi
+	if [ "$_rc" = 0 ] && [ "$NET" != up ]; then
+		step net
+		_rc=$?
+		case $_rc in
+		0)	NET=up ;;
+		"$NONET") NET=none; _rc=0 ;;
+		esac
+	fi
+	[ "$_rc" != 0 ] || [ "$TASK" != update ] || update_now
+	if [ "$_rc" = 0 ] && [ "$NET" != up ]; then
+		say "NO NETWORK: MIRROR NEEDED"
+		continue
+	fi
+	if [ "$_rc" = 0 ]; then
+		tell "wizard: started"
+		LOG=$LOG NOTCONFIRMED=$NOTCONFIRMED WIZARD=$WIZARD \
+		    VERSION=${VERSION:-?} BUILT=${BUILT:-?} STICK=$STICK \
+		    STICKARGS=$STICKARGS BASE=$TASK setsid -c sh -c '
+			if [ -n "$STICK" ]; then
+				printf "\n%s\n\n" "STICK PLAN (swm/plan):"
+				sed "/^[[:space:]]*password_hash/d
+				    s/^/    /" /run/plan
+				disk=$(swmtool install --which-disk --force \
+				    --allow-real-disk /run/plan) || {
+					echo "STICK PLAN: refused"
+					exit "$WIZARD"
+				}
+			else
+				swmtool plan -B "$BASE" -o /run/plan ||
+				    exit "$WIZARD"
+				disk=$(sed -n "s/^disk *= *//p" /run/plan)
+			fi
+			name=${disk#/dev/}
+			model=$(cat "/sys/block/$name/device/model" 2>/dev/null)
+			sz=$(cat "/sys/block/$name/size" 2>/dev/null || echo 0)
+			printf "\nERASES: %s (%s, %s GiB), all data lost\n" \
+			    "$name" "${model:-no model}" "$(( sz / 2097152 ))"
+			printf "CONFIRM: type %s to install, else restart: " \
+			    "$name"
+			read -r ans || exit "$WIZARD"
+			[ "$ans" = "$name" ] || [ "$ans" = "$disk" ] ||
+			    exit "$NOTCONFIRMED"
+			trap "" INT QUIT
+			: > /run/rc
+			{ swmtool install --allow-real-disk --force \
+			      --log "$LOG" $STICKARGS /run/plan 2>&1
+			  echo $? > /run/rc; } | tee -a "$LOG"
+		' < "$TTY" > "$TTY" 2>&1
+		_rc=$?
+		# The stick's plan is asked once: again, the wizard.
+		[ -z "$STICK" ] || { rm -f /run/passwords /run/passphrase
+		    STICK=; STICKARGS=; }
+	fi
 	if [ -e /run/rc ]; then
 		_rc=$(cat /run/rc)
 		case $_rc in
-		0)	say "INSTALL OK: remove the install media;" \
-			    "Esc to reboot, Enter to power off"
-			while :; do
-				case $(key) in
-				1b)	reboot_now ;;
-				0d | 0a) off ;;
-				'')	sleep 1; continue ;;	# not readable: no spin
-				esac
-				printf '\033[0;32m    %s\n' \
-				    "Esc to reboot, Enter to power off" > "$TTY"
-			done ;;
+		0)	ok_end "INSTALL OK" ;;
 		"$NOTHING")
-			tell "refused: nothing was written (exit $_rc)"
-			enter "refused (above): nothing was written. " \
-			    "Enter to start again" ;;
+			tell "REFUSED: nothing written (exit $_rc)"
+			enter "REFUSED: nothing written. Enter: restart" ;;
 		'')	failed "swmtool install left no exit status" ;;
 		*)	failed "swmtool install exited $_rc" ;;
 		esac
 	else
 		case $_rc in
 		"$NOTCONFIRMED")
-			tell "not confirmed: nothing was written (exit $_rc)"
-			enter "not confirmed: nothing was written. " \
-			    "Enter to start again" ;;
+			tell "NOT CONFIRMED: nothing written (exit $_rc)"
+			enter "NOT CONFIRMED: nothing written. Enter: restart" ;;
 		"$WIZARD")
-			tell "the wizard stopped: nothing was written" \
-			    "(exit $_rc)"
-			enter "the wizard stopped: nothing was written. " \
-			    "Enter to start again" ;;
+			tell "STOPPED: nothing written (exit $_rc)"
+			enter "STOPPED: nothing written. Enter: restart" ;;
 		*)	stopped "$_rc" ;;
 		esac
 	fi

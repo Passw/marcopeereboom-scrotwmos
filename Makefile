@@ -2531,7 +2531,7 @@ MEDIA_PKGS = base-files glibc libxcrypt bash coreutils sed grep util-linux \
 LIVE_TOOLS = sh setsid chvt stty sed tee dmesg udevd udevadm ip dhcpcd \
 	sfdisk blockdev blkdiscard mkfs.vfat mkfs.xfs cryptsetup xbps-install \
 	xbps-reconfigure chroot vim scp ssh strings readelf less lspci mandoc \
-	wpa_supplicant wpa_cli pgrep nl
+	wpa_supplicant wpa_cli pgrep pkill nl
 
 # The appliance from this tree (doc/building.md), one graph: the install
 # media, from the live tree, the release and swmtool it stages; the
