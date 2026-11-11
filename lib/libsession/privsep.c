@@ -5192,7 +5192,8 @@ handle_gpu_approve(int ctl_fd)
 	}
 	body.addr[sizeof(body.addr) - 1] = '\0';
 	status = gpu_addr_ok(body.addr) ? mon_scrub_approve(&monitor_scrub,
-	    &devs, body.addr, (uint64_t)time(NULL)) : HELPER_APPROVE_NONE;
+	    &devs, body.addr, body.vendor, body.device,
+	    (uint64_t)time(NULL)) : HELPER_APPROVE_NONE;
 	if (status != HELPER_APPROVE_OK)
 		warnx("gpu: %s: %s", body.addr, gpu_approve_words(status));
 	/*

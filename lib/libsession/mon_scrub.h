@@ -407,14 +407,16 @@ void	mon_scrub_end(struct dev_box *box, size_t g, int why, int check,
 int	mon_scrub_end_why(int status, int *check, uint32_t *alert);
 
 /*
- * F9's approval of the GPU at addr (doc/design-gpu-approval.md): held
+ * F9's approval of the GPU at addr (doc/design-gpu-approval.md), the
+ * card of vendor and device there and in its last reading, else
+ * HELPER_APPROVE_OTHER: held
  * for its ROM (no record, changed, or a record that does not open), its
  * last probe's reading, as of now (s since 1970), recorded through
  * ops->record; then "to check", whose probe finds the record.  A ROM changed after a guest is refused in this boot.
  * HELPER_APPROVE_OK, or the refusal (helper.h HELPER_APPROVE_*).
  */
 int	mon_scrub_approve(struct mon_scrub *, struct dev_box *box,
-	    const char *addr, uint64_t now);
+	    const char *addr, uint16_t vendor, uint16_t device, uint64_t now);
 
 /*
  * F9's evict: the record of GPU id removed by ops->record_drop.  The

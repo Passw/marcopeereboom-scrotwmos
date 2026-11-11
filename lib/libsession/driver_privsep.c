@@ -1016,7 +1016,7 @@ out:
 }
 
 int
-privsep_gpu_approve(const char *addr)
+privsep_gpu_approve(const char *addr, uint16_t vendor, uint16_t device)
 {
 	struct helper_gpu_approve	body;
 	char				err[HELPER_ERR_MAX + 1];
@@ -1025,6 +1025,8 @@ privsep_gpu_approve(const char *addr)
 	memset(&body, 0, sizeof(body));
 	if (strlcpy(body.addr, addr, sizeof(body.addr)) >= sizeof(body.addr))
 		return (-1);
+	body.vendor = vendor;
+	body.device = device;
 	if ((rc = privsep_call(HELPER_OP_GPU_APPROVE, &body, sizeof(body),
 	    NULL, 0, err, sizeof(err))) < 0)
 		warnx("driver-privsep: GPU_APPROVE: %s", err);

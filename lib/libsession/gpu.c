@@ -2219,6 +2219,7 @@ gpu_approve_words(uint32_t code)
 		    "swmdata to record it in",
 		[HELPER_APPROVE_WRITE] = "not approved: the record could "
 		    "not be written",
+		[HELPER_APPROVE_OTHER] = "refused: other card at address",
 	};
 
 	return (code <= HELPER_APPROVE_MAX ? w[code] : "not approved: no "

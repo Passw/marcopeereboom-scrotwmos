@@ -86,12 +86,23 @@ struct f9_detail {
 	int		top;		/* first screen line shown */
 	bool		waits;		/* its ROM waits: Enter asks */
 	bool		ask;		/* asked: y approves */
+	uint16_t	ask_vendor, ask_device;	/* the card asked about */
 };
 
 #define F9_UP		1
 #define F9_DOWN		2
 #define F9_PGUP		3
 #define F9_PGDN		4
+#define F9_ENTER	5
+#define F9_YES		6	/* y */
+#define F9_OTHER	7	/* any other key */
+
+/* What a key on a row's detail asks of the panel (f9_detail_press). */
+#define F9_DK_NONE	0
+#define F9_DK_DRAW	1	/* drawn again */
+#define F9_DK_REFUSED	2	/* a program's key: approves nothing */
+#define F9_DK_APPROVE	3	/* y: sample, then f9_detail_confirm */
+#define F9_DK_NO	4	/* asked, not y: not approved */
 
 /*
  * The table of gpu_scan's nfn functions by address, each its state from
@@ -151,6 +162,18 @@ void	f9_detail_line(const struct f9_detail *, int, int, int, char *,
 	    size_t);
 /* An F9_* key on d, rows lines at w columns; 1 when it moved. */
 int	f9_detail_key(struct f9_detail *, int, int, int);
+/*
+ * An F9_* key on d, rows lines at w columns; real: a real keyboard's on
+ * an F9 a real keyboard opened and drew.  Enter on a row whose ROM waits
+ * asks, a real keyboard's alone; asked, y approves and any other key
+ * does not, the question gone either way.  An F9_DK_*.
+ */
+int	f9_detail_press(struct f9_detail *, int, bool, int, int);
+/*
+ * After F9_DK_APPROVE and a sample of now: whether d's row still waits,
+ * the card asked about at its address.  Only then does F9 approve it.
+ */
+bool	f9_detail_confirm(const struct f9_detail *);
 /* Whether d's lines are past its view, above and below. */
 void	f9_detail_more(const struct f9_detail *, int, int, bool *, bool *);
 

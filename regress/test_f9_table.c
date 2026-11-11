@@ -316,7 +316,7 @@ main(void)
 	bool		 ok, above, below;
 	int		 i, k, rows, h;
 
-	tally_plan(20);
+	tally_plan(21);
 	nuc_fill();
 	nuc_status();
 	f9_table_fill(&t, fn, NUC, &gs);
@@ -611,6 +611,50 @@ detail_tests(void)
 	    "checked again");
 	tally_check(ok, "detail: held GPU, ROM waits: gate, cycle, Enter "
 	    "asks, answer under device");
+
+	/*
+	 * The panel's keys (f9_detail_press): a program's Enter approves
+	 * nothing; a real Enter asks, y approves once a sample of now
+	 * still has the card waiting; any other key does not.
+	 */
+	tower_fill();
+	(void)open_at("0000:01:00.0", NULL, NULL);
+	ok = f9_detail_press(&d, F9_ENTER, false, WIDTH, 20) ==
+	    F9_DK_REFUSED && !d.ask &&
+	    f9_detail_press(&d, F9_ENTER, true, WIDTH, 20) == F9_DK_DRAW &&
+	    d.ask && f9_detail_press(&d, F9_OTHER, true, WIDTH, 20) ==
+	    F9_DK_NO && !d.ask;
+	(void)f9_detail_press(&d, F9_ENTER, true, WIDTH, 20);
+	ok = ok && f9_detail_press(&d, F9_YES, false, WIDTH, 20) ==
+	    F9_DK_NO;
+	(void)f9_detail_press(&d, F9_ENTER, true, WIDTH, 20);
+	ok = ok && f9_detail_press(&d, F9_YES, true, WIDTH, 20) ==
+	    F9_DK_APPROVE && !d.ask;
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
+	ok = ok && f9_detail_confirm(&d);
+	/* Ready in the sample after y: it waits no more, not approved. */
+	gs.g[0].hand = GPU_HAND_READY;
+	f9_table_fill(&t, fn, TOWER, &gs);
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
+	ok = ok && !f9_detail_confirm(&d);
+	/* Another card at its address while asked: the question gone. */
+	tower_fill();
+	(void)open_at("0000:01:00.0", NULL, NULL);
+	(void)f9_detail_press(&d, F9_ENTER, true, WIDTH, 20);
+	fn[1].device = 0x2704;
+	gs.g[0].device = 0x2704;
+	f9_table_fill(&t, fn, TOWER, &gs);
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
+	ok = ok && d.waits && !d.ask && !f9_detail_confirm(&d);
+	/* Gone while asked: the question gone, nothing confirmed. */
+	tower_fill();
+	(void)open_at("0000:01:00.0", NULL, NULL);
+	(void)f9_detail_press(&d, F9_ENTER, true, WIDTH, 20);
+	f9_table_fill(&t, fn, 1, &gs);
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
+	ok = ok && !d.ask && !d.waits && !f9_detail_confirm(&d);
+	tally_check(ok, "keys: program's Enter refused; Enter, y approves "
+	    "only card still waiting; swapped or gone: not");
 
 	/* The NIC in the net VM, its record approved at install. */
 	nuc_fill();

@@ -559,7 +559,9 @@ f9_detail_fill(struct f9_detail *d, const struct f9_table *t,
 	h = f9_status(gs, v->addr);
 	/* Its ROM waits (gpu_approvable): Enter here asks. */
 	d->waits = h != NULL && gpu_approvable(h);
-	if (!d->waits)
+	/* A question of a card no longer waiting, or not this one, goes. */
+	if (!d->waits || d->vendor != d->ask_vendor ||
+	    d->device != d->ask_device)
 		d->ask = false;
 	f9_dadd(d, "device", "%s  %s  %04x:%04x  %s", v->addr,
 	    v->wifi ? "wifi" : gpu_kind(v->cls), v->vendor, v->device,
@@ -654,4 +656,32 @@ f9_detail_more(const struct f9_detail *d, int w, int rows, bool *above,
 
 	*above = top > 0;
 	*below = top + rows < f9_detail_lines(d, w);
+}
+
+int
+f9_detail_press(struct f9_detail *d, int key, bool real, int w, int rows)
+{
+	if (d->ask) {
+		d->ask = false;
+		return (key == F9_YES && real ? F9_DK_APPROVE : F9_DK_NO);
+	}
+	if (key == F9_ENTER && !real)
+		return (F9_DK_REFUSED);
+	if (key == F9_ENTER && d->waits) {
+		d->ask = true;
+		d->ask_vendor = d->vendor;
+		d->ask_device = d->device;
+		return (F9_DK_DRAW);
+	}
+	if (key >= F9_UP && key <= F9_PGDN &&
+	    f9_detail_key(d, w, rows, key))
+		return (F9_DK_DRAW);
+	return (F9_DK_NONE);
+}
+
+bool
+f9_detail_confirm(const struct f9_detail *d)
+{
+	return (d->waits && d->vendor == d->ask_vendor &&
+	    d->device == d->ask_device);
 }

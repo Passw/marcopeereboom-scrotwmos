@@ -2024,7 +2024,7 @@ mon_scrub_end(struct dev_box *box, size_t g, int why, int check,
 
 int
 mon_scrub_approve(struct mon_scrub *s, struct dev_box *box, const char *addr,
-    uint64_t now)
+    uint16_t vendor, uint16_t device, uint64_t now)
 {
 	struct gpu_rom_rec	 rec;
 	struct dev_one		*o = NULL;
@@ -2035,6 +2035,12 @@ mon_scrub_approve(struct mon_scrub *s, struct dev_box *box, const char *addr,
 			o = &box->g[g];
 	if (o == NULL)
 		return (HELPER_APPROVE_NONE);
+	/* The card F9 showed, at addr now and in the reading recorded. */
+	if (box->fn[o->fi].vendor != vendor ||
+	    box->fn[o->fi].device != device ||
+	    (strcmp(o->rom.id.addr, addr) == 0 &&
+	    (o->rom.id.vendor != vendor || o->rom.id.device != device)))
+		return (HELPER_APPROVE_OTHER);
 	if (o->hand != GPU_HAND_HELD ||
 	    strcmp(o->rom.id.addr, addr) != 0)
 		return (HELPER_APPROVE_NOT_ROM);

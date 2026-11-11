@@ -3552,11 +3552,13 @@ f9_gpu_preempt(const char *addr)
 
 /*
  * F9's approval (doc/design-gpu-approval.md): the last answer's words,
- * until F9 closes, and the row they are of.
+ * and the row they are of, on the sample after it (f9_answer_new), gone
+ * at the next or at Enter.
  */
 static struct helper_gpu_status	 f9_gs;
 static bool			 f9_gs_ok;
 static char			 f9_answer[96];
+static bool			 f9_answer_new;
 static char			 f9_answer_at[HELPER_GPU_ADDR];
 static const char		*f9_answer_tag = "APPROVE";
 /*
@@ -3691,6 +3693,10 @@ f9_sample(void)
 	size_t			 cn;
 	static int		 said = -1;
 	int			 k;
+
+	if (!f9_answer_new)
+		f9_answer[0] = f9_answer_at[0] = '\0';
+	f9_answer_new = false;
 
 	/* The cpu's flags: vmx or svm, the first cpu's, its line whole. */
 	f9_cpu[0] = '\0';
@@ -3937,6 +3943,7 @@ f9_evict_key(xkb_keysym_t sym, bool real)
 			    sizeof(f9_answer));
 		warnx("panel 9: %s: %s", f9_ev.addr, f9_answer);
 		f9_ev.addr[0] = '\0';
+		f9_answer_new = true;
 		f9_sample();
 		panel_draw();
 		return (true);
@@ -3962,46 +3969,56 @@ f9_evict_key(xkb_keysym_t sym, bool real)
 }
 
 /*
- * A key on a row's detail.  On a GPU whose ROM waits, Enter asks to
- * approve it; y then approves it (GPU_APPROVE), any other key asks no
- * more.  A real keyboard's alone, on an F9 a real keyboard opened and
- * drew, as F10's Enter.  Up, Down, Page Up and Page Down scroll it.
+ * A key on a row's detail (f9_detail_press).  On a GPU whose ROM waits,
+ * Enter asks to approve it; y then approves it (GPU_APPROVE), any other
+ * key asks no more.  A real keyboard's alone, on an F9 a real keyboard
+ * opened and drew, as F10's Enter.  Before it approves, F9 samples
+ * again: the card asked about must still wait at its address, and the
+ * monitor is given its ids, so another card there is refused too.  Up,
+ * Down, Page Up and Page Down scroll it.
  */
 static void
 f9_detail_keys(xkb_keysym_t sym, bool real)
 {
 	int	key, rc;
 
-	if (f9d.ask) {
-		f9d.ask = false;
-		if (sym == XKB_KEY_y && real && panel_real && panel_drawn) {
-			rc = privsep_gpu_approve(f9d.addr);
-			f9_answer_tag = "APPROVE";
+	key = sym == XKB_KEY_Up ? F9_UP : sym == XKB_KEY_Down ? F9_DOWN :
+	    sym == XKB_KEY_Prior ? F9_PGUP : sym == XKB_KEY_Next ? F9_PGDN :
+	    sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter ? F9_ENTER :
+	    sym == XKB_KEY_y ? F9_YES : F9_OTHER;
+	switch (f9_detail_press(&f9d, key, real && panel_real && panel_drawn,
+	    panel_width, panel_body)) {
+	case F9_DK_DRAW:
+		panel_draw();
+		break;
+	case F9_DK_REFUSED:
+		warnx("panel 9: a client's keyboard approves nothing");
+		break;
+	case F9_DK_NO:
+		warnx("panel 9: %s: not approved", f9d.addr);
+		f9_sample();
+		panel_draw();
+		break;
+	case F9_DK_APPROVE:
+		f9_sample();
+		if (f9_detail_confirm(&f9d)) {
+			rc = privsep_gpu_approve(f9d.addr, f9d.ask_vendor,
+			    f9d.ask_device);
 			(void)strlcpy(f9_answer, gpu_approve_words(rc < 0 ?
 			    HELPER_APPROVE_MAX + 1 : (uint32_t)rc),
 			    sizeof(f9_answer));
-			(void)strlcpy(f9_answer_at, f9d.addr,
-			    sizeof(f9_answer_at));
-			warnx("panel 9: %s: %s", f9d.addr, f9_answer);
 		} else
-			warnx("panel 9: %s: not approved", f9d.addr);
+			(void)strlcpy(f9_answer, "refused: no longer waits",
+			    sizeof(f9_answer));
+		warnx("panel 9: %s: %s", f9d.addr, f9_answer);
+		/* Its answer on this sample's lines, gone at the next. */
+		f9_answer_tag = "APPROVE";
+		(void)strlcpy(f9_answer_at, f9d.addr, sizeof(f9_answer_at));
+		f9_answer_new = true;
 		f9_sample();
 		panel_draw();
-		return;
+		break;
 	}
-	if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) {
-		if (!real || !panel_real || !panel_drawn)
-			warnx("panel 9: a client's keyboard approves nothing");
-		else if (f9d.waits) {
-			f9d.ask = true;
-			panel_draw();
-		}
-		return;
-	}
-	key = sym == XKB_KEY_Up ? F9_UP : sym == XKB_KEY_Down ? F9_DOWN :
-	    sym == XKB_KEY_Prior ? F9_PGUP : sym == XKB_KEY_Next ? F9_PGDN : 0;
-	if (key != 0 && f9_detail_key(&f9d, panel_width, panel_body, key))
-		panel_draw();
 }
 
 /*
@@ -4029,6 +4046,8 @@ f9_key(xkb_keysym_t sym, bool real)
 	if ((sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) &&
 	    f9_detail_open(&f9d, &f9t, f9v.sel) == 0) {
 		warnx("panel 9: opening device %s", f9d.addr);
+		f9_answer[0] = f9_answer_at[0] = '\0';
+		f9_appr_build();
 		f9_detail_sample();
 		panel_draw();
 		return;

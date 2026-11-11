@@ -505,6 +505,8 @@ main(void)
 				    box->fn[box->g[g].fi].addr,
 				    (unsigned)mon_scrub_approve(&s, box,
 				    box->fn[box->g[g].fi].addr,
+				    (uint16_t)box->fn[box->g[g].fi].vendor,
+				    (uint16_t)box->fn[box->g[g].fi].device,
 				    (uint64_t)time(NULL)));
 				wrote = 1;
 			}

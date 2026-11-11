@@ -52,7 +52,10 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		51	/* v51: GPU_STATUS's net, each
+#define HELPER_VERSION		52	/* v52: GPU_APPROVE's vendor and
+					 * device, the card's at addr; the
+					 * refusal OTHER;
+					 * v51: GPU_STATUS's net, each
 					 * network function's reason, and
 					 * wifi, F5's Wi-Fi card; the
 					 * reason MEASURING;
@@ -1006,20 +1009,25 @@ _Static_assert(sizeof(struct helper_gpu_hangs) ==
 
 /*
  * GPU_APPROVE (F9, doc/design-gpu-approval.md): the held GPU at addr, its
- * ROM as its last probe read it, recorded as approved.  The reply is a
- * helper_resp whose status is 0, approved, or the refusal, one of
- * HELPER_APPROVE_*; gpu.c has their words.
+ * ROM as its last probe read it, recorded as approved.  vendor and device
+ * are the card F9 showed: another card at addr is refused (OTHER).  The
+ * reply is a helper_resp whose status is 0, approved, or the refusal,
+ * one of HELPER_APPROVE_*; gpu.c has their words.
  */
 struct helper_gpu_approve {
 	char		addr[HELPER_GPU_ADDR];	/* dddd:bb:dd.f, NUL'd */
+	uint16_t	vendor, device;
 };
+_Static_assert(sizeof(struct helper_gpu_approve) == HELPER_GPU_ADDR + 4,
+    "helper_gpu_approve is packed");
 #define HELPER_APPROVE_OK	0
 #define HELPER_APPROVE_NONE	1	/* no such GPU */
 #define HELPER_APPROVE_NOT_ROM	2	/* not held for its ROM */
 #define HELPER_APPROVE_AFTER_VM	3	/* changed after a guest: power off */
 #define HELPER_APPROVE_NO_WORLD	4	/* no world's master, no swmdata */
 #define HELPER_APPROVE_WRITE	5	/* the record not written */
-#define HELPER_APPROVE_MAX	5
+#define HELPER_APPROVE_OTHER	6	/* another card at addr now */
+#define HELPER_APPROVE_MAX	6
 
 /*
  * GPU_ROMS (F9): every ROM record of the world's on swmdata, each as F9

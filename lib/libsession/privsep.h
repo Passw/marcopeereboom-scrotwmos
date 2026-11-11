@@ -363,10 +363,12 @@ int	privsep_device(const char *name, uint32_t mode, uint32_t id);
  */
 int	privsep_screen_scene(const char *const *names, size_t n);
 /*
- * F9's approval of the held GPU at addr (GPU_APPROVE): the monitor's
- * answer, HELPER_APPROVE_*, or -1 with no answer.
+ * F9's approval of the held GPU at addr, the card of vendor and device
+ * F9 showed (GPU_APPROVE): the monitor's answer, HELPER_APPROVE_*, or -1
+ * with no answer.
  */
-int	privsep_gpu_approve(const char *addr);
+int	privsep_gpu_approve(const char *addr, uint16_t vendor,
+	    uint16_t device);
 /*
  * F9's records (GPU_ROMS), checked (gpu_roms_check), into *r: 0, or -1
  * with *r zeroed.

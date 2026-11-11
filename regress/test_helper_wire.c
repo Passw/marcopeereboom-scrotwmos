@@ -5577,7 +5577,7 @@ gpu_status_box(struct helper_gpu_status *s)
 
 /*
  * GPU_APPROVE against a fake monitor: the command and the GPU's address
- * whole; the monitor's answer, approved or each refusal, returned; an
+ * whole, its vendor and device; the monitor's answer, approved or each refusal, returned; an
  * answer past HELPER_APPROVE_MAX refused (-1).
  */
 static void
@@ -5604,7 +5604,8 @@ test_gpu_approve(void)
 			    cmd.version != HELPER_VERSION ||
 			    cmd.op != HELPER_OP_GPU_APPROVE ||
 			    fake_readn(sv[1], &body, sizeof(body)) != 0 ||
-			    strcmp(body.addr, "0000:01:00.0") != 0)
+			    strcmp(body.addr, "0000:01:00.0") != 0 ||
+			    body.vendor != 0x10de || body.device != 0x2684)
 				_exit(1);
 			memset(&resp, 0, sizeof(resp));
 			resp.magic = HELPER_MAGIC_RESP;
@@ -5615,13 +5616,13 @@ test_gpu_approve(void)
 		}
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
-		rv = privsep_gpu_approve("0000:01:00.0");
+		rv = privsep_gpu_approve("0000:01:00.0", 0x10de, 0x2684);
 		privsep_monitor_fd = -1;
 		(void)close(sv[0]);
 		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
 			;
 		ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0,
-		    "gpu: GPU_APPROVE: the command and the address whole");
+		    "gpu: GPU_APPROVE: the command, the address and ids whole");
 		ASSERT(answer[i] <= HELPER_APPROVE_MAX ?
 		    rv == (int)answer[i] : rv == -1,
 		    "gpu: GPU_APPROVE: the answer returned, one past the "
