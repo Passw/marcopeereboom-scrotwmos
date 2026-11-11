@@ -48,6 +48,7 @@ PW="install test password"
 MAPPER=swminstalltest
 
 . "$ROOT/regress/tally.sh"
+. "$ROOT/regress/repo_check.sh"
 PLAN=20
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
@@ -62,9 +63,7 @@ sudo -n true 2>/dev/null || skip "no passwordless sudo"
 for t in losetup sfdisk mkfs.vfat mkfs.xfs xbps-install chroot cryptsetup; do
 	command -v "$t" > /dev/null 2>&1 || skip "no $t"
 done
-# xbps needs a reachable repo; probe the default mirror's index cheaply.
-sudo -n xbps-install -S -n > /dev/null 2>&1 || \
-    skip "no reachable xbps repo (network)"
+repo_reachable || skip "no reachable xbps repo (network)"
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/install.XXXXXX")
 IMG="$WORK/disk.img"

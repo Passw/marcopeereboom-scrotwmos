@@ -47,6 +47,7 @@ BOOT_SECS="${BOOT_SECS:-90}"
 CRYPT_PASS="correct horse battery staple"
 
 . "$ROOT/regress/tally.sh"
+. "$ROOT/regress/repo_check.sh"
 PLAN=5
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
@@ -66,7 +67,7 @@ for t in losetup sfdisk mkfs.vfat mkfs.xfs xbps-install chroot cryptsetup \
     openssl; do
 	command -v "$t" > /dev/null 2>&1 || skip "no $t"
 done
-sudo -n xbps-install -S -n > /dev/null 2>&1 || skip "no reachable xbps repo"
+repo_reachable || skip "no reachable xbps repo"
 
 # byol's one password: the login's hash in the answer, the password itself
 # by env to the install, which checks the one is the other's.
