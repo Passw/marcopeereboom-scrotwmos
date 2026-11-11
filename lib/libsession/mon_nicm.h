@@ -76,7 +76,7 @@ struct mon_nicm {
 	int			 phase;		/* MON_NICM_* */
 	int			 g;		/* the card, -1 none */
 	uint32_t		 step;		/* HELPER_NICM_STEP_* */
-	uint32_t		 fail;		/* FAILED: the step not reached */
+	uint32_t		 fail;		/* FAILED: the step short */
 	struct gpu_rom_id	 id;		/* its address and ids */
 	int			 group;
 	pid_t			 pid;		/* the scratch VM's, or -1 */
@@ -95,6 +95,21 @@ void	mon_nicm_init(struct mon_nicm *, const struct mon_nicm_ops *);
  */
 uint32_t	mon_nicm_start(struct mon_nicm *, struct dev_box *,
 		    const char *addr);
+
+/*
+ * Whether F5's START may run at all: only a box with no network for want
+ * of a measurement -- no trunk on an allowed NIC (trunk_nic 0), the
+ * uplink's reason (HELPER_NET_UPLINK_*) "not measured".  HELPER_NICM_OK,
+ * or HELPER_NICM_BUSY.
+ */
+uint32_t	mon_nicm_start_gate(int trunk_nic, uint32_t uplink_why);
+
+/*
+ * Whether the compositor raises ALERT_SLEEP_REFUSED for a refused sleep,
+ * why the monitor's words: once a measurement for "sleep refused: NIC
+ * measuring" (*said kept between asks), every other.  1 or 0.
+ */
+int	mon_nicm_sleep_alert(const char *why, int *said);
 
 /* Whether one runs: the trunk waits, its name the scratch VM's.  1 or 0. */
 int	mon_nicm_busy(const struct mon_nicm *);

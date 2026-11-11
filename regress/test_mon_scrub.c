@@ -2574,6 +2574,37 @@ test_nicm(void)
 	    "nicm: past its bound with a scratch VM: killed, busy till its "
 	    "reap, the card to the hold");
 
+	/* F5's START: only a box with no network for want of a measurement. */
+	check(mon_nicm_start_gate(0, HELPER_NET_UPLINK_UNMEASURED) ==
+	    HELPER_NICM_OK && mon_nicm_start_gate(1,
+	    HELPER_NET_UPLINK_UNMEASURED) == HELPER_NICM_BUSY &&
+	    mon_nicm_start_gate(0, HELPER_NET_UPLINK_HELD) ==
+	    HELPER_NICM_BUSY && mon_nicm_start_gate(0,
+	    HELPER_NET_UPLINK_GATE) == HELPER_NICM_BUSY &&
+	    mon_nicm_start_gate(0, HELPER_NET_UPLINK_ROM) ==
+	    HELPER_NICM_BUSY && mon_nicm_start_gate(0,
+	    HELPER_NET_UPLINK_NONE) == HELPER_NICM_BUSY,
+	    "nicm: START: busy with a trunk on an allowed NIC, or another "
+	    "reason than not measured");
+	/* A lid shut meanwhile: one alert a measurement, not each ask. */
+	{
+		int	said = 0;
+
+		ok = mon_nicm_sleep_alert("sleep refused: NIC measuring",
+		    &said) == 1 && mon_nicm_sleep_alert("sleep refused: NIC "
+		    "measuring", &said) == 0 && mon_nicm_sleep_alert(
+		    "sleep refused: NIC measuring", &said) == 0;
+		ok = ok && mon_nicm_sleep_alert(NULL, &said) == 0 &&
+		    mon_nicm_sleep_alert("sleep refused: NIC measuring",
+		    &said) == 1;
+		check(ok && mon_nicm_sleep_alert("sleep refused: GPU "
+		    "0000:01:00.0 in VM, power cut", &said) == 1 &&
+		    mon_nicm_sleep_alert("sleep refused: GPU 0000:01:00.0 "
+		    "in VM, power cut", &said) == 1 && said == 0,
+		    "nicm: a sleep refused for it: one alert till a sleep or "
+		    "another refusal; any other, each time");
+	}
+
 	check(strcmp(mon_nicm_words(HELPER_NICM_STEP_AGAIN), "given again") ==
 	    0 && strcmp(mon_nicm_words(HELPER_NICM_STEP_MAX + 1), "?") == 0 &&
 	    strcmp(mon_nicm_answer(HELPER_NICM_ROW), "release row wins") == 0,
@@ -2591,7 +2622,8 @@ test_nicm(void)
 	rec.group = 17;
 	memset(rec.kernel, 0xc3, sizeof(rec.kernel));
 	memset(rec.box, 0x5e, sizeof(rec.box));
-	ok = mon_nicm_apply(&box, 1, &id, 1, &rec, k, bx, &why) == 0 && why == -1;
+	ok = mon_nicm_apply(&box, 1, &id, 1, &rec, k, bx, &why) == 0 &&
+	    why == -1;
 	box.fn[1].group = 18;
 	ok = ok && mon_nicm_apply(&box, 1, &id, 0, &rec, k, bx, &why) == 0 &&
 	    why == GPU_NIC_REC_GROUP;
@@ -2611,7 +2643,8 @@ test_nicm(void)
 	check(ok && mon_nicm_apply(&box, 1, &id, 0, &rec, k, bx, &why) == 1 &&
 	    why == GPU_NIC_REC_HOLDS && dev_box_is_here(&box, 1) &&
 	    mon_scrub_cycles(&box, 1), "nicm at boot: no record, another "
-	    "group, kernel, box or card: the release row; one that holds: allowed");
+	    "group, kernel, box or card: the release row; one that holds: "
+	    "allowed");
 	nicm_box(&box, fn);
 	box.g[1].row[gpu_path_slot(GPU_VFIO)] = &gpu_rows[r];
 	check(mon_nicm_apply(&box, 1, &id, 0, &rec, k, bx, &why) == 0 &&
@@ -2792,7 +2825,7 @@ test_nicm_seam(void)
 int
 main(void)
 {
-	tally_plan(195);
+	tally_plan(197);
 	printf("the monitor's GPU hand-off:\n");
 	test_routine();
 	test_probe();

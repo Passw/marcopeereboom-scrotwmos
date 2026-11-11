@@ -324,35 +324,72 @@ put_rel(int dfd, const char *rel, const char *v)
 	return (put_file(dfd, rel, (const uint8_t *)v, strlen(v)));
 }
 
+/* The box's identity with its DMI files as given, NULL none: 0 or -1. */
+static int
+box_with(int dfd, const char *uuid, const char *serial, const char *name,
+    uint8_t out[GPU_ROM_SHA])
+{
+	static const char *const	 f[] = { "product_uuid", "board_serial",
+					    "product_name" };
+	const char			*v[] = { uuid, serial, name };
+	char				 rel[64], sys[64];
+	size_t				 i;
+
+	for (i = 0; i < 3; i++) {
+		(void)snprintf(rel, sizeof(rel), "sys/class/dmi/id/%s", f[i]);
+		(void)unlinkat(dfd, rel, 0);
+		if (v[i] != NULL && put_rel(dfd, rel, v[i]) != 0)
+			return (-2);
+	}
+	(void)snprintf(sys, sizeof(sys), "%s/sys", ndir);
+	return (gpu_box_ident(sys, out));
+}
+
 /*
- * The box a record binds: product_uuid; with none, board_serial and
- * product_name; with neither, none.
+ * The box a record binds: a good product_uuid; each placeholder UUID
+ * none, then board_serial and product_name, each placeholder serial
+ * none; neither: none.
  */
 static void
 box_ident_cases(int dfd)
 {
-	char	sys[64];
-	uint8_t	a[GPU_ROM_SHA], b[GPU_ROM_SHA], c[GPU_ROM_SHA];
-	int	ok;
+	static const char *const	 baduuid[] = {
+		"00000000-0000-0000-0000-000000000000",
+		"FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF",
+		"03000200-0400-0500-0006-000700080009",
+		"4c4c4544-0042",
+		"4c4c4544-0042-4810-8052-b4c04f4d3g32",
+		"",
+	};
+	static const char *const	 badser[] = {
+		"Not Settable", "not specified", "Default string",
+		"To be filled by O.E.M.", "SYSTEM SERIAL NUMBER", "0123456789",
+		"None", "   ", "", "00000000", "XXXXXXXX",
+	};
+	static const char		 good[] =
+					    "4C4C4544-0042-4810-8052-B4C04F4D3532";
+	uint8_t				 a[GPU_ROM_SHA], b[GPU_ROM_SHA];
+	size_t				 i;
 
-	(void)snprintf(sys, sizeof(sys), "%s/sys", ndir);
-	ok = gpu_box_ident(sys, a) == -1;
-	ok = ok && put_rel(dfd, "sys/class/dmi/id/board_serial", "B1\n") ==
-	    0 && gpu_box_ident(sys, a) == -1;
-	ok = ok && put_rel(dfd, "sys/class/dmi/id/product_name", "NUC\n") ==
-	    0 && gpu_box_ident(sys, a) == 0;
-	ok = ok && put_rel(dfd, "sys/class/dmi/id/board_serial", "B2\n") ==
-	    0 && gpu_box_ident(sys, b) == 0 && memcmp(a, b, sizeof(a)) != 0;
-	ok = ok && put_rel(dfd, "sys/class/dmi/id/product_uuid",
-	    "4c4c4544-0042\n") == 0 && gpu_box_ident(sys, c) == 0 &&
-	    memcmp(c, b, sizeof(c)) != 0 &&
-	    put_rel(dfd, "sys/class/dmi/id/board_serial", "B1\n") == 0 &&
-	    gpu_box_ident(sys, b) == 0 && memcmp(c, b, sizeof(c)) == 0;
-	tally_check(ok, "the box: none readable, none; board serial and "
-	    "product; its uuid first, the serial then not counted");
-	(void)unlinkat(dfd, "sys/class/dmi/id/product_uuid", 0);
-	(void)unlinkat(dfd, "sys/class/dmi/id/board_serial", 0);
-	(void)unlinkat(dfd, "sys/class/dmi/id/product_name", 0);
+	tally_check(box_with(dfd, good, NULL, NULL, a) == 0 &&
+	    box_with(dfd, good, "B1", "NUC", b) == 0 &&
+	    memcmp(a, b, sizeof(a)) == 0, "the box: a good uuid, the serial "
+	    "then not counted");
+	for (i = 0; i < sizeof(baduuid) / sizeof(baduuid[0]); i++)
+		tally_check(box_with(dfd, baduuid[i], NULL, "NUC", a) == -1 &&
+		    box_with(dfd, baduuid[i], "BTNH84300A1F", "NUC", b) == 0,
+		    "the box: uuid \"%s\" a placeholder: none; the serial "
+		    "then", baduuid[i]);
+	for (i = 0; i < sizeof(badser) / sizeof(badser[0]); i++)
+		tally_check(box_with(dfd, NULL, badser[i], "NUC", a) == -1,
+		    "the box: serial \"%s\" a placeholder: none", badser[i]);
+	tally_check(box_with(dfd, NULL, "B1", "NUC", a) == 0 &&
+	    box_with(dfd, NULL, "B2", "NUC", b) == 0 &&
+	    memcmp(a, b, sizeof(a)) != 0 &&
+	    box_with(dfd, NULL, "B1", NULL, a) == -1 &&
+	    box_with(dfd, NULL, NULL, NULL, a) == -1, "the box: two serials "
+	    "two boxes; a serial with no product, or nothing: none");
+	(void)box_with(dfd, NULL, NULL, NULL, a);
 	(void)unlinkat(dfd, "sys/class/dmi/id", AT_REMOVEDIR);
 	(void)unlinkat(dfd, "sys/class/dmi", AT_REMOVEDIR);
 	(void)unlinkat(dfd, "sys/class", AT_REMOVEDIR);
@@ -362,7 +399,8 @@ box_ident_cases(int dfd)
 static void
 test_nic(void)
 {
-	uint8_t			master[KEYS_MASTER_LEN], world2[KEYS_MASTER_LEN];
+	uint8_t			master[KEYS_MASTER_LEN];
+	uint8_t			world2[KEYS_MASTER_LEN];
 	uint8_t			env[GPU_ROM_NOTE_LEN + KEYS_BLOB_OVERHEAD];
 	uint8_t			b[GPU_NIC_REC_LEN], k[GPU_ROM_SHA];
 	uint8_t			bx[GPU_ROM_SHA];
@@ -406,7 +444,8 @@ test_nic(void)
 	tally_check(gpu_nic_rec_parse(env, GPU_NIC_REC_LEN, &got) == -1,
 	    "a ROM record is no NIC record");
 
-	tally_check(gpu_nic_rec_holds(&r, &i225, 17, k, bx) == GPU_NIC_REC_HOLDS,
+	tally_check(gpu_nic_rec_holds(&r, &i225, 17, k, bx) ==
+	    GPU_NIC_REC_HOLDS,
 	    "holds: its card, address, group and kernel");
 	id = i225;
 	id.device = 0x125c;
@@ -419,7 +458,8 @@ test_nic(void)
 	tally_check(ok && gpu_nic_rec_holds(&r, &id, 17, k, bx) ==
 	    GPU_NIC_REC_DEVICE, "another device, subsystem or address: "
 	    "refused");
-	tally_check(gpu_nic_rec_holds(&r, &i225, 18, k, bx) == GPU_NIC_REC_GROUP &&
+	tally_check(gpu_nic_rec_holds(&r, &i225, 18, k, bx) ==
+	    GPU_NIC_REC_GROUP &&
 	    gpu_nic_rec_holds(&r, &i225, -1, k, bx) == GPU_NIC_REC_GROUP,
 	    "another IOMMU group, or none: refused");
 	bx[0] ^= 1;
@@ -678,7 +718,7 @@ test_no_write(const char *src)
 int
 main(int argc, char *argv[])
 {
-	tally_plan(71);
+	tally_plan(89);
 	printf("a held GPU's ROM record:\n");
 	test_format();
 	test_reader();

@@ -59,10 +59,32 @@ mon_nicm_busy(const struct mon_nicm *m)
 	return (m->phase != MON_NICM_IDLE || m->pid != -1);
 }
 
+uint32_t
+mon_nicm_start_gate(int trunk_nic, uint32_t uplink_why)
+{
+	return (!trunk_nic && uplink_why == HELPER_NET_UPLINK_UNMEASURED ?
+	    HELPER_NICM_OK : HELPER_NICM_BUSY);
+}
+
+#define SLEEP_NICM	"sleep refused: NIC measuring"
+
+int
+mon_nicm_sleep_alert(const char *why, int *said)
+{
+	if (why == NULL || strcmp(why, SLEEP_NICM) != 0) {
+		*said = 0;
+		return (why != NULL);
+	}
+	if (*said)
+		return (0);
+	*said = 1;
+	return (1);
+}
+
 const char *
 mon_nicm_sleep_refused(const struct mon_nicm *m)
 {
-	return (mon_nicm_busy(m) ? "sleep refused: NIC measuring" : NULL);
+	return (mon_nicm_busy(m) ? SLEEP_NICM : NULL);
 }
 
 /* The box's card at addr, or -1. */
@@ -208,8 +230,9 @@ mon_nicm_tick(struct mon_nicm *m, struct dev_box *box)
 		if (m->killed)
 			break;
 		if (now - m->at < MON_NICM_SETTLE_MS)
-			return ((int)(MON_NICM_SETTLE_MS - (now - m->at) < 1000 ?
-			    MON_NICM_SETTLE_MS - (now - m->at) : 1000));
+			return (MON_NICM_SETTLE_MS - (now - m->at) < 1000 ?
+			    (int)(MON_NICM_SETTLE_MS - (now - m->at)) :
+			    1000);
 		m->step = m->phase == MON_NICM_VM1 ? HELPER_NICM_STEP_GIVEN :
 		    HELPER_NICM_STEP_AGAIN;
 		say(m, "%s", mon_nicm_words(m->step));

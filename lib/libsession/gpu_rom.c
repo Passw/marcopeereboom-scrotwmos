@@ -26,12 +26,15 @@
 
 #include <dirent.h>
 
+#include <ctype.h>
+
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 
 #define REC_MAGIC	"SGRR"		/* the record's */
@@ -39,7 +42,8 @@
 #define NIC_MAGIC	"SGNM"		/* a NIC measured here */
 #define ROM_VERSION	1
 _Static_assert(GPU_NIC_REC_LEN <= GPU_ROM_NOTE_LEN &&
-    GPU_ROM_REC_LEN <= GPU_ROM_NOTE_LEN, "blob_open_named reads the note's length");
+    GPU_ROM_REC_LEN <= GPU_ROM_NOTE_LEN,
+    "blob_open_named reads the note's length");
 
 /* The ROM's walk (drivers/pci/rom.c). */
 #define ROM_SECTOR		512
@@ -222,6 +226,59 @@ gpu_nic_rec_holds(const struct gpu_nic_rec *rec, const struct gpu_rom_id *id,
 	return (GPU_NIC_REC_HOLDS);
 }
 
+/* Whether a UUID is one: 32 hex digits, dashes between, not a placeholder. */
+static int
+box_uuid_ok(const char *v)
+{
+	static const char *const	bad[] = {
+		"00000000000000000000000000000000",
+		"ffffffffffffffffffffffffffffffff",
+		"03000200040005000006000700080009",
+	};
+	char	hex[33];
+	size_t	i, n = 0;
+
+	for (; *v != '\0'; v++) {
+		if (*v == '-')
+			continue;
+		if (!isxdigit((unsigned char)*v) || n == 32)
+			return (0);
+		hex[n++] = (char)tolower((unsigned char)*v);
+	}
+	hex[n] = '\0';
+	if (n != 32)
+		return (0);
+	for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+		if (strcmp(hex, bad[i]) == 0)
+			return (0);
+	return (1);
+}
+
+/* Whether a serial is one: no firmware placeholder, not one char over. */
+static int
+box_serial_ok(const char *v)
+{
+	static const char *const	bad[] = {
+		"Not Settable", "Not Specified", "Default string",
+		"To be filled by O.E.M.", "System Serial Number",
+		"0123456789", "None",
+	};
+	size_t	i;
+	int	same = 1;
+
+	while (isspace((unsigned char)*v))
+		v++;
+	if (*v == '\0')
+		return (0);
+	for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+		if (strcasecmp(v, bad[i]) == 0)
+			return (0);
+	for (i = 1; v[i] != '\0'; i++)
+		if (v[i] != v[0])
+			same = 0;
+	return (!same);
+}
+
 int
 gpu_box_ident(const char *sysroot, uint8_t out[GPU_ROM_SHA])
 {
@@ -231,10 +288,11 @@ gpu_box_ident(const char *sysroot, uint8_t out[GPU_ROM_SHA])
 	if (snprintf(dir, sizeof(dir), "%s/class/dmi/id", sysroot) >=
 	    (int)sizeof(dir))
 		return (-1);
-	if (sys_line(dir, "product_uuid", v, sizeof(v)) == 0 && v[0] != '\0')
+	if (sys_line(dir, "product_uuid", v, sizeof(v)) == 0 &&
+	    box_uuid_ok(v))
 		(void)snprintf(line, sizeof(line), "uuid %s", v);
 	else if (sys_line(dir, "board_serial", serial, sizeof(serial)) == 0 &&
-	    serial[0] != '\0' && sys_line(dir, "product_name", v,
+	    box_serial_ok(serial) && sys_line(dir, "product_name", v,
 	    sizeof(v)) == 0 && v[0] != '\0')
 		(void)snprintf(line, sizeof(line), "board %s|%s", serial, v);
 	else

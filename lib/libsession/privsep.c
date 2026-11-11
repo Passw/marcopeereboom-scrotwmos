@@ -5524,8 +5524,7 @@ monitor_nicm_box(uint8_t out[GPU_ROM_SHA])
 {
 	if (gpu_box_ident("/sys", out) == 0)
 		return (0);
-	warnx("nicm: no product_uuid, no board_serial and product_name: "
-	    "no record");
+	warnx("nicm: no box identity: no record");
 	return (-1);
 }
 
@@ -5592,7 +5591,7 @@ monitor_nic_here(void)
 	struct gpu_rom_id	 id;
 	off_t			 n;
 	size_t			 g;
-	int			 fd, rc, why;
+	int			 fd, rc, why, have_box = -1;
 
 	memset(boxid, 0, sizeof(boxid));
 	for (g = 0; g < devs.ng; g++) {
@@ -5610,11 +5609,13 @@ monitor_nic_here(void)
 			(void)close(fd);
 			if (monitor_hex32(hash, monitor_netvm_kernel) != 0)
 				return;
-			if (gpu_box_ident("/sys", boxid) != 0) {
-				warnx("nicm: no box identity: no record used");
-				return;
-			}
 			monitor_netvm_kernel_ok = 1;
+		}
+		/* The box, read once, with the first NIC that may use it. */
+		if (have_box < 0 && (have_box = gpu_box_ident("/sys",
+		    boxid) == 0) == 0) {
+			warnx("nicm: no box identity: no record used");
+			return;
 		}
 		monitor_nic_id(g, &id);
 		rc = monitor_keys_nic(monitor_gpu_dir, &id, &rec);
@@ -5673,7 +5674,8 @@ monitor_nic_revoke(const struct gpu_rom_id *id)
 		mon_scrub_end(&devs, g, GPU_HELD_NONE, 0, 0);
 	for (i = 0; i < SESSION_VFIO_GROUPS; i++)
 		if (monitor_trunk_nic[i] == (int)g)
-			monitor_trunk_kill("ends: a NIC's record deleted in F9");
+			monitor_trunk_kill("ends: a NIC's record deleted "
+			    "in F9");
 	return (HELPER_REVOKE_OK);
 }
 
@@ -5702,10 +5704,9 @@ handle_nic_measure(int ctl_fd)
 		 * Only for no network for want of a measurement: a trunk on
 		 * an allowed NIC is not ended for one.
 		 */
-		if (monitor_trunk_nic[0] >= 0 || monitor_uplink_why(&nic) !=
-		    HELPER_NET_UPLINK_UNMEASURED)
-			status = HELPER_NICM_BUSY;
-		else
+		status = mon_nicm_start_gate(monitor_trunk_nic[0] >= 0,
+		    monitor_uplink_why(&nic));
+		if (status == HELPER_NICM_OK)
 			status = mon_nicm_start(&monitor_nicm, &devs,
 			    body.addr);
 		if (status == HELPER_NICM_OK)

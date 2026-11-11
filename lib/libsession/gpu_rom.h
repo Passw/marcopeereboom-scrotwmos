@@ -149,8 +149,13 @@ struct gpu_nic_rec {
 /*
  * The box under sysroot (/sys), as a record binds it: sha256 of "uuid "
  * and the firmware's product_uuid (class/dmi/id, root's alone to read),
- * or with none, of "board ", board_serial, "|" and product_name.  0, or
- * -1 when neither reads: no record is written or used.
+ * or with none, of "board ", board_serial, "|" and product_name.  A
+ * placeholder is none: a UUID not 32 hex digits, all 0, all f or the
+ * 03000200-0400-0500-0006-000700080009 of unset firmware; a serial
+ * empty, one char over, or "Not Settable", "Not Specified", "Default
+ * string", "To be filled by O.E.M.", "System Serial Number",
+ * "0123456789", "None", any case.  0, or -1 with neither: no record is
+ * written or used ("no box identity").
  */
 int	gpu_box_ident(const char *sysroot, uint8_t out[GPU_ROM_SHA]);
 

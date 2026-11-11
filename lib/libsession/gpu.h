@@ -103,7 +103,7 @@ int	gpu_is_held(const char *sysroot, const struct gpu_fn *f);
 #define GPU_ONBOARD		3	/* held, on a root bus */
 #define GPU_SECOND		4	/* held, behind a bridge */
 #define GPU_NET			5	/* a network function, not on Thunderbolt */
-#define GPU_HERE		6	/* no device: dev_box_here's row alone */
+#define GPU_HERE		6	/* no device: dev_box_here's alone */
 
 /* The paths, a set in a row; one in a pick. */
 #define GPU_NONE		0x00	/* the guest draws with its CPU */

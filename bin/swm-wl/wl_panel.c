@@ -2833,7 +2833,8 @@ f5_wifi_line(char *raw, size_t len, int idx)
 	    n->net.sec & BUS_WIFI_SEC_OPEN ? 1 : 0;
 	if (n->seen)
 		(void)snprintf(raw, len, "%s %-32s  %-6s %-7s %s",
-		    i == f5_sel && !f5_on_measure ? ">" : " ", s, n->known ? "saved" : "",
+		    i == f5_sel && !f5_on_measure ? ">" : " ", s,
+		    n->known ? "saved" : "",
 		    sec[k], f5_signal(n->net.signal));
 	else
 		(void)snprintf(raw, len, "%s %-32s  %-6s %-7s %s",

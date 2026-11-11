@@ -35,6 +35,7 @@
 
 #include "wl.h"
 
+#include "lib/libsession/mon_nicm.h"
 #include "lib/libsession/alert.h"
 #include "lib/libsession/helper.h"	/* HELPER_ERR_MAX */
 #include "lib/libsession/privsep.h"
@@ -1527,6 +1528,9 @@ sleep_stop(void)
 	sleep_pending = false;
 }
 
+/* ALERT_SLEEP_REFUSED raised for this NIC measurement (mon_nicm). */
+static int	sleep_nicm_said;
+
 static int
 sleep_again(void *data)
 {
@@ -1550,10 +1554,15 @@ sleep_go(void)
 	if (privsep_sleep(sleep_last, sizeof(sleep_last)) != 0) {
 		sleep_asked = false;
 		warnx("sleep: not slept: %s", sleep_last);
-		guru_raise(ALERT_SLEEP_REFUSED, ALERT_OBJ_NONE, NULL, 1);
-		guru_refresh();
+		/* A NIC's measurement: once, not at each lid's ask again. */
+		if (mon_nicm_sleep_alert(sleep_last, &sleep_nicm_said)) {
+			guru_raise(ALERT_SLEEP_REFUSED, ALERT_OBJ_NONE, NULL,
+			    1);
+			guru_refresh();
+		}
 		return;
 	}
+	(void)mon_nicm_sleep_alert(NULL, &sleep_nicm_said);
 	sleep_asked = false;
 	sleep_woke = true;
 	sleep_woke_ms = session_now_ms();
