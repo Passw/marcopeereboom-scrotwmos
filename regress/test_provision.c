@@ -1311,37 +1311,36 @@ main(void)
 	/* The boot image: one the stub reads and runs. */
 	stick(w);
 	w[2].slot[0].image = NULL;
-	REFUSE("a slot with no image is refused", "world 2 slot 0: no boot");
+	REFUSE("a slot with no image is refused", "world 2 slot 0: boot image: none");
 	stick(w);
 	w[2].slot[0].imagelen = KEYS_IMAGE_PREFIX_LEN;
 	REFUSE("an image with no room past its signature and header is refused",
-	    "world 2 slot 0: no boot");
+	    "world 2 slot 0: boot image: none");
 	stick(w);
 	/* Only the length is looked at: it is refused before any read. */
 	w[2].slot[0].imagelen = KEYS_BOOT_BLOB_MAX - KEYS_BLOB_OVERHEAD + 1;
 	REFUSE("an image too large for the stub is refused",
-	    "world 2 slot 0: no boot");
+	    "world 2 slot 0: boot image: none");
 	stick(w);
 	in.release_pk = wrongpk;
 	REFUSE("an image not signed by the release key is refused",
-	    "not signed by the release key");
+	    "not signed by release key");
 	in.release_pk = pk;
 	stick(w);
 	/* Signed right, but not for this stub: it would refuse it. */
 	w[2].slot[0].image = signed_arch;
 	w[2].slot[0].imagelen = signed_archlen;
 	REFUSE("an image signed for another architecture is refused",
-	    "world 2 slot 0: the boot image is for another architecture");
+	    "world 2 slot 0: boot image: other architecture");
 	stick(w);
 	w[2].slot[0].image = signed_hand;
 	w[2].slot[0].imagelen = signed_handlen;
 	REFUSE("an image signed for another handoff version is refused",
-	    "world 2 slot 0: the boot image is for another architecture or "
-	    "handoff");
+	    "world 2 slot 0: boot image: other architecture or handoff");
 	stick(w);
 	signed_img[3][3] ^= 0x01;
 	REFUSE("an image whose signature is broken is refused",
-	    "world 2 slot 0: the boot image is not signed");
+	    "world 2 slot 0: boot image: not signed");
 	signed_img[3][3] ^= 0x01;
 
 	/* The config the stub would refuse. */
@@ -1978,7 +1977,7 @@ main(void)
 		    { "a kernel store, a blob not a zstd frame: refused",
 		      "not a zstd frame|fill (image 5) failed" },
 		    { "a kernel store, a blob not its digest: refused",
-		      "does not unpack to the digest|fill (image 5) failed" },
+		      "digest not index's|fill (image 5) failed" },
 		};
 		char	cmd[2048];
 		size_t	l;

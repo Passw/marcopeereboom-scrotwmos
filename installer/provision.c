@@ -993,7 +993,7 @@ provision_image_bad(const uint8_t *release_pk, const uint8_t *img,
 	/* One the stub reads: the blob within its cap. */
 	if (img == NULL || len <= KEYS_IMAGE_PREFIX_LEN ||
 	    len > KEYS_BOOT_BLOB_MAX - KEYS_BLOB_OVERHEAD)
-		return ("no boot image, or one too large for the stub");
+		return ("boot image: none, or too large for stub");
 	/*
 	 * Release-signed under the key the stub trusts, for its architecture
 	 * and handoff: the stub holds it to the same (keys_image_accept).
@@ -1002,10 +1002,9 @@ provision_image_bad(const uint8_t *release_pk, const uint8_t *img,
 	case 0:
 		return (NULL);
 	case -2:
-		return ("the boot image is for another architecture or "
-		    "handoff");
+		return ("boot image: other architecture or handoff");
 	default:
-		return ("the boot image is not signed by the release key");
+		return ("boot image: not signed by release key");
 	}
 }
 

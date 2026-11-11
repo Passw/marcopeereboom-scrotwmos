@@ -476,7 +476,7 @@ mount_child(int out, const char *scratch)
 	    dom0_fstab_next(f, &e) != 1)
 		_exit(2);
 	(void)fclose(f);
-	r[0] = dom0_fstab_mount_one(&e, "tmpfs") == 0 &&
+	r[0] = dom0_fstab_mount_one(&e, "tmpfs", "dom0 init") == 0 &&
 	    statvfs("/srv/probe", &sv) == 0 && (sv.f_flag & ST_NOEXEC) &&
 	    (sv.f_flag & ST_NOSUID) && (sv.f_flag & ST_NODEV) ? '1' : '0';
 	/* A program there, mode 0755: noexec refuses it before it loads. */

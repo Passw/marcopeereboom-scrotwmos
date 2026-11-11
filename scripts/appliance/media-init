@@ -398,6 +398,8 @@ step() {
 }
 
 # <what>: a success said; Esc reboots (the media out), Enter powers off.
+# Any other key, an arrow's or a function key's sequence too, does
+# nothing: the line is on the screen once.
 ok_end() {
 	say "$1: remove install media"
 	say "Esc: reboot, Enter: power off"
@@ -405,10 +407,8 @@ ok_end() {
 		case $(key) in
 		1b)	reboot_now ;;
 		0d | 0a) off ;;
-		'')	sleep 1; continue ;;	# not readable: no spin
+		'')	sleep 1 ;;	# not readable: no spin
 		esac
-		printf '\033[0;32m    %s\n' "Esc: reboot, Enter: power off" \
-		    > "$TTY"
 	done
 }
 

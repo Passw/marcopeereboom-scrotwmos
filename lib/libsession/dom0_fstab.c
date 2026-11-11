@@ -352,18 +352,25 @@ dom0_fstab_resolve(const struct dom0_fstab_ent *e, const char *boot,
 }
 
 int
-dom0_fstab_mount_one(const struct dom0_fstab_ent *e, const char *src)
+dom0_fstab_mount_one(const struct dom0_fstab_ent *e, const char *src,
+    const char *who)
 {
 	if (mkdir_beneath(AT_FDCWD, e->mnt, 0755) != 0 ||
 	    mount(src, e->mnt, e->fs, e->flags, NULL) != 0) {
-		warn("dom0 init: mount %s (%s) at %s", e->dev, src, e->mnt);
+		warn("%s: mount %s (%s) at %s", who, e->dev, src, e->mnt);
 		return (-1);
 	}
-	warnx("dom0 init: mounted %s (%s) at %s (%s%s%s,nosuid,nodev,noexec,"
-	    "noatime)",
-	    e->dev, src, e->mnt, e->fs, (e->flags & MS_RDONLY) ? ",ro" : "",
-	    e->crypt ? ",crypt" : "");
 	return (0);
+}
+
+void
+dom0_fstab_mounted(const struct dom0_fstab_ent *e, const char *src)
+{
+	const char	*ro = (e->flags & MS_RDONLY) ? ",ro" : "";
+	const char	*crypt = e->crypt ? ",crypt" : "";
+
+	warnx("dom0 init: mounted %s (%s) at %s (%s%s%s,nosuid,nodev,noexec,"
+	    "noatime)", e->dev, src, e->mnt, e->fs, ro, crypt);
 }
 
 int
@@ -392,8 +399,9 @@ dom0_fstab_mount_plain(void)
 	while ((rc = dom0_fstab_next(ff, &e)) != 0) {
 		if (rc < 0 || e.crypt)
 			continue;	/* the monitor opens it with the key */
-		if (dom0_fstab_resolve(&e, bp, src, sizeof(src)) == 0)
-			(void)dom0_fstab_mount_one(&e, src);
+		if (dom0_fstab_resolve(&e, bp, src, sizeof(src)) == 0 &&
+		    dom0_fstab_mount_one(&e, src, "dom0 init") == 0)
+			dom0_fstab_mounted(&e, src);
 	}
 	(void)fclose(ff);
 }

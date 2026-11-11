@@ -2758,7 +2758,7 @@ stall_dumpable(const char *log, char *uv[])
 	if (!gone && waitpid(pid, &st, 0) != pid)
 		return (0);
 	return ((root || geteuid() == 0) && WIFEXITED(st) &&
-	    WEXITSTATUS(st) == 1 && logged(log, "fetch the release failed"));
+	    WEXITSTATUS(st) == 1 && logged(log, "fetch release failed"));
 }
 
 /* How many fetched releases the run's TMPDIR holds (update-boot's). */
@@ -3123,7 +3123,8 @@ passwd_legs(void)
 		FAILM("taken");
 	TEST("passwd refused: an ESP time not whole, even seconds");
 	cw.stamp = UP_STAMP + 1;
-	if (chpw_refused(&cw, "no time for the ESP", buf, sizeof(buf)))
+	if (chpw_refused(&cw, "ESP time: not whole even seconds", buf,
+	    sizeof(buf)))
 		PASS();
 	else
 		FAILM("taken");
@@ -3164,8 +3165,8 @@ passwd_legs(void)
 		put(p, keep, klen, 0600);
 		free(keep);
 	}
-	ok = ok && chpw_refused(&cw, "passwd: " PROVISION_WRAP_NAME " does "
-	    "not parse", buf, sizeof(buf));
+	ok = ok && chpw_refused(&cw, "passwd: " PROVISION_WRAP_NAME ": "
+	    "unparsable", buf, sizeof(buf));
 	if (ok)
 		PASS();
 	else
@@ -4528,7 +4529,7 @@ open_legs(const char *espdev, const char *smnt, const char *store,
 		    w_passwords, pf, (char *)users[0], (char *)"htop", NULL };
 
 		if (run_log("lo2", NULL, NULL, av) != 1 ||
-		    !logged("lo2", "the root: not in the store, or in use"))
+		    !logged("lo2", "root: not in store, or in use"))
 			bad |= 1 << 1;
 	}
 	if (open_run("lo3", espdev, pf, "close", users[0], "", 0) != 0 ||
@@ -4549,7 +4550,7 @@ open_legs(const char *espdev, const char *smnt, const char *store,
 	    !logged("lo6", "that world is not open"))
 		bad |= 1 << 4;
 	if (open_run("lo7", espdev, pf, "open", users[1], "wrong1234", 0) !=
-	    1 || !logged("lo7", "no world opens with that username") ||
+	    1 || !logged("lo7", "wrong username or password") ||
 	    stat("/mnt/marcob", &sb) == 0)
 		bad |= 1 << 5;
 	(void)snprintf(img, sizeof(img), "%s/%s", store, roots[1]);
@@ -4706,11 +4707,11 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	av[8] = NULL;
 	puts_to(pf, "marco banana13\n", 0600);
 	ok = run_log("la2", NULL, NULL, av) == 1 &&
-	    logged("la2", "no world opens with that username and password");
+	    logged("la2", "wrong username or password");
 	puts_to(pf, "nobody banana12\n", 0600);
 	av[6] = (char *)"nobody";
 	ok = ok && run_log("la3", NULL, NULL, av) == 1 &&
-	    logged("la3", "no world opens") && !logged_quiet("la3", "nobody") &&
+	    logged("la3", "wrong username or password") && !logged_quiet("la3", "nobody") &&
 	    dev_hash(espdev) == h0 && no_mappers();
 	if (ok)
 		PASS();
@@ -4730,7 +4731,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	rc = run_log("lu0", NULL, NULL, av);
 	ok = rc == 0 &&
 	    logged("lu0", "swmtool: updating VM kernels\n") &&
-	    logged("lu0", "swmtool: package update complete\n") &&
+	    logged("lu0", "swmtool: packages: updated\n") &&
 	    !logged_quiet("lu0", "xbps: done") &&
 	    no_mappers() && store_one_time(store) && dev_hash(espdev) == h0 &&
 	    root_holds(smnt, master, roots[0], "added", got, sizeof(got)) &&
@@ -4787,7 +4788,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	puts_to(pf, "rescue rescue12\n", 0600);
 	av[8] = (char *)users[2];
 	ok = ok && run_log("lu2", NULL, NULL, av) == 0 &&
-	    logged("lu2", "swmtool: package update complete\n") &&
+	    logged("lu2", "swmtool: packages: updated\n") &&
 	    !logged_quiet("lu2", "xbps: done") &&
 	    logged("lu2", "swmtool: rescue repo and kernels: current\n") &&
 	    root_holds(smnt, wm[1], roots[2], APPLIANCE_REPO_DIR "/"
@@ -4806,7 +4807,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	av[8] = (char *)users[3];
 	/* The store's times before this test's own reads move them. */
 	ok = ok && run_log("lu3", NULL, NULL, av) == 0 &&
-	    logged("lu3", "swmtool: package update complete\n") &&
+	    logged("lu3", "swmtool: packages: updated\n") &&
 	    !logged_quiet("lu3", "xbps: done") &&
 	    !logged_quiet("lu3", "rescue repo") &&
 	    no_mappers() && store_one_time(store) && dev_hash(espdev) == h0 &&
@@ -4838,8 +4839,8 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	ok = root_plant(smnt, wm[2], roots[3], "broke", "\n") == 0 &&
 	    run_log("lux", NULL, NULL, av) == 1 &&
 	    logged("lux", "xbps: broke\n") &&
-	    logged("lux", "the root: xbps-install failed") &&
-	    !logged_quiet("lux", "package update complete") &&
+	    logged("lux", "root: xbps-install failed") &&
+	    !logged_quiet("lux", "packages: updated") &&
 	    !root_has(smnt, wm[2], roots[3], "broke") && no_mappers() &&
 	    dev_hash(espdev) == h0;
 	av[1] = w_add;
@@ -4882,7 +4883,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	fd = open(img, O_RDONLY | O_CLOEXEC);
 	ok = fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) == 0 &&
 	    run_log("la5", NULL, NULL, av) == 1 &&
-	    logged("la5", "the root: not in the store, or in use") &&
+	    logged("la5", "root: not in store, or in use") &&
 	    !logged_quiet("la5", "xbps: done") && no_mappers();
 	if (fd >= 0)
 		(void)close(fd);
@@ -4896,7 +4897,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	av[7] = (char *)"fail-now";
 	rc = run_log("la9", NULL, NULL, av);
 	ok = rc == 1 && logged("la9", "xbps: broke") &&
-	    logged("la9", "the root: xbps-install failed") &&
+	    logged("la9", "root: xbps-install failed") &&
 	    !logged_quiet("la9", "still mapped") &&
 	    !logged_quiet("la9", ": ok\n") && no_mappers() &&
 	    store_one_time(store) && dev_hash(espdev) == h0;
@@ -4914,7 +4915,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	rc = run_log("la6", NULL, NULL, av);
 	fd = open(img, O_RDONLY | O_CLOEXEC);
 	ok = rc == 1 && logged("la6", "xbps: broke") &&
-	    logged("la6", "the root: xbps-install failed") &&
+	    logged("la6", "root: xbps-install failed") &&
 	    !logged_quiet("la6", "still mapped") &&
 	    !logged_quiet("la6", ": ok\n") && no_mappers() &&
 	    store_one_time(store) && fd >= 0 &&
@@ -4959,7 +4960,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	if (pid > 0)
 		ok = waitpid(pid, &rc, 0) == pid && WIFEXITED(rc) &&
 		    WEXITSTATUS(rc) == 1 && ok && fd >= 0 &&
-		    logged("la10", "the root is still mapped: reboot rescue") &&
+		    logged("la10", "root: still mapped; reboot rescue") &&
 		    !logged_quiet("la10", ": ok\n");
 	if (fd >= 0)
 		(void)close(fd);
@@ -4985,7 +4986,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	ok = mkdir(got, 0700) == 0 &&
 	    root_etc(smnt, master, roots[1], got) == 0 &&
 	    run_log("la11", NULL, NULL, av) == 1 &&
-	    logged("la11", "add: the sandbox") &&
+	    logged("la11", "add: sandbox") &&
 	    !logged_quiet("la11", "xbps: done") && no_mappers();
 	/* Put back either way; the directory empty: nothing made there. */
 	ok = root_etc(smnt, master, roots[1], NULL) == 0 && rmdir(got) == 0 &&
@@ -5995,10 +5996,10 @@ share_wizard_legs(void)
 	TEST("swmtool share refused: decoy, rescue, in, out, none, wrong");
 	ok = ok && sw_refused("lsw3", p, esp, store, &s4, "decoy decoy123\n"
 	    "rescue rescue12\n", "join", "decoy", "decoy",
-	    "A and B are not one world") &&
+	    "slots A, B: not one world") &&
 	    sw_refused("lsw4", p, esp, store, &s4, "rescue rescue12\n"
 	    "decoy decoy123\n", "join", "rescue", "rescue",
-	    "A and B are not one world") &&
+	    "slots A, B: not one world") &&
 	    sw_refused("lsw5", p, esp, store, &s4, "ann apple123\n"
 	    "annb grape123\n", "join", "ann", "work",
 	    "share: work: in the share already") &&
@@ -6007,10 +6008,10 @@ share_wizard_legs(void)
 	    "share: ab: not in the share") &&
 	    sw_refused("lsw7", p, esp, store, &s4, "lee melon123\n"
 	    "marcob cherry12\n", "join", "lee", "lab",
-	    "A and B are not one world") &&
+	    "slots A, B: not one world") &&
 	    sw_refused("lsw8", p, esp, store, &s4, "marco banana13\n"
 	    "marcob cherry12\n", "join", "marco", "ab",
-	    "slot A: no world opens with that username and password") &&
+	    "slot A: wrong username or password") &&
 	    sw_refused("lsw9", p, esp, store, &s4, "ann apple123\n"
 	    "marcob cherry12\n", "part", "marco", "ab",
 	    "no \"username password\" line of slot A") &&
@@ -6615,7 +6616,7 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		(void)setenv("SWM_XBPS", ADD_STANDIN, 1);
 		ok = ok && run_log("lu4", NULL, NULL, uv) == 0 &&
 		    logged("lu4", "swmtool: root 3 of 3\n") &&
-		    logged("lu4", "swmtool: package update complete\n") &&
+		    logged("lu4", "swmtool: packages: updated\n") &&
 		    !logged_quiet("lu4", "xbps: done") &&
 		    root_holds(smnt, m, own, "added", got, sizeof(got)) &&
 		    strcmp(got, UPDATED) == 0 &&
@@ -6709,11 +6710,11 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		ok = script_run("lu5", "ftp://nope\n\n", NULL, uv) == 1 &&
 		    logged("lu5", "Package repository [" INSTALL_REPO_DEFAULT
 		    "]: ") && logged("lu5", "'ftp://nope': not https URL") &&
-		    logged("lu5", "the repo: " INSTALL_REPO_DEFAULT "\n") &&
+		    logged("lu5", "swmtool: repo: " INSTALL_REPO_DEFAULT "\n") &&
 		    logged("lu5", "no terminal to ask on");
 		ok = ok && script_run("lu6", "https://mirror.lan/current\n",
 		    NULL, uv) == 1 &&
-		    logged("lu6", "the repo: https://mirror.lan/current\n");
+		    logged("lu6", "swmtool: repo: https://mirror.lan/current\n");
 		uv[2] = w_repo;
 		uv[3] = (char *)"https://mirror.lan/current";
 		uv[4] = w_esp;
@@ -6722,7 +6723,7 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		uv[7] = NULL;
 		ok = ok && script_run("lu7", "\n", NULL, uv) == 1 &&
 		    !logged_quiet("lu7", "Package repository") &&
-		    !logged_quiet("lu7", "the repo:") &&
+		    !logged_quiet("lu7", "swmtool: repo:") &&
 		    logged("lu7", "no terminal to ask on") && no_mappers();
 	}
 	if (ok && !mounted_under(efi))
@@ -6760,7 +6761,7 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		uv[4] = rel;
 		uv[5] = NULL;
 		ok = script_run("lu8", "\n", NULL, uv) != 0 &&
-		    logged("lu8", "update: swmdata is open") &&
+		    logged("lu8", "update: swmdata open already") &&
 		    !logged_quiet("lu8", "Package repository") &&
 		    !logged_quiet("lu8", "no terminal to ask on");
 		uv[4] = w_repo;
@@ -6770,8 +6771,8 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		uv[8] = rel;
 		uv[9] = NULL;
 		ok = ok && run_log("lu9", NULL, NULL, uv) != 0 &&
-		    logged("lu9", "update: swmdata is open") &&
-		    !logged_quiet("lu9", "opening slot A") &&
+		    logged("lu9", "update: swmdata open already") &&
+		    !logged_quiet("lu9", "slot A before") &&
 		    !logged_quiet("lu9", "swmtool: slot A ") && no_mappers();
 		(void)unsetenv("SWM_SWMDATA");
 	}
@@ -7554,7 +7555,7 @@ firmware_legs(char *espdev, const char *efi)
 	/* A wrong password: refused before the pick is fetched. */
 	puts_to(pf, "marco wrong1234\n", 0600);
 	ok = ok && run_log("lfw6", NULL, NULL, fv) != 0 &&
-	    logged("lfw6", "no world opens") &&
+	    logged("lfw6", "wrong username or password") &&
 	    !logged_quiet("lfw6", "bytes picked") &&
 	    esp_files(espdev, efi) == n1 + 1;
 	fw_over[0] = '\0';
@@ -7639,18 +7640,18 @@ unlock_leg(char *espdev, const char *efi, const char *dev)
 	upv[8] = rel;
 	upv[9] = NULL;
 	ok = run_log("lunb", NULL, "fill", upv) != 0 &&
-	    logged("lunb", "slot B: no world opens") &&
-	    !logged_quiet("lunb", "swmdata open at") &&
+	    logged("lunb", "slot B: wrong username or password") &&
+	    !logged_quiet("lunb", "swmdata: open at") &&
 	    lstat(unode, &sb) != 0 && !mounted_under(top);
 	puts_to(pf, "marco banana12\nmarcob cherry12\n", 0600);
 	ok = ok && run_log("lunu", NULL, "fill", upv) == 0 &&
-	    logged("lunu", "swmtool: package update complete\n") &&
-	    logged("lunu", "swmtool: swmdata closed\n") &&
+	    logged("lunu", "swmtool: packages: updated\n") &&
+	    logged("lunu", "swmtool: swmdata: closed\n") &&
 	    lstat(unode, &sb) != 0 && !mounted_under(top);
 	at("lunu", p, sizeof(p));
 	lg = slurp(p, &len);
 	ok = ok && lg != NULL && (o = strstr((char *)lg,
-	    "swmtool: swmdata open at")) != NULL &&
+	    "swmtool: swmdata: open at")) != NULL &&
 	    strstr(o, "swmtool: slot A ") != NULL;
 	free(lg);
 	/* session, as after an update on the stick: no unlock first. */
@@ -7662,9 +7663,9 @@ unlock_leg(char *espdev, const char *efi, const char *dev)
 	sv[5] = espdev;
 	sv[6] = NULL;
 	ok2 = session_run("luns", "done\n", sv) == 0 &&
-	    logged("luns", "swmtool: swmdata open at") &&
+	    logged("luns", "swmtool: swmdata: open at") &&
 	    logged("luns", "nothing changed") &&
-	    logged("luns", "swmtool: swmdata closed\n") &&
+	    logged("luns", "swmtool: swmdata: closed\n") &&
 	    lstat(unode, &sb) != 0 && !mounted_under(top);
 	(void)unsetenv("SWM_XBPS");
 	(void)unsetenv("SWM_STORE");
@@ -7698,18 +7699,18 @@ unlock_leg(char *espdev, const char *efi, const char *dev)
 	uv[7] = NULL;
 	puts_to(pf, "marco banana13\n", 0600);
 	ok = run_log("lunw", NULL, "fill", uv) != 0 &&
-	    logged("lunw", "no world opens") && !mounted_under(top);
+	    logged("lunw", "wrong username or password") && !mounted_under(top);
 	puts_to(pf, "marco banana12\n", 0600);
 	ok = ok && run_log("lun", NULL, "fill", uv) == 0 &&
-	    logged("lun", "swmtool: swmdata open at");
+	    logged("lun", "swmtool: swmdata: open at");
 	(void)snprintf(p, sizeof(p), "%s/images", top);
 	ok = ok && stat(p, &sb) == 0 && S_ISDIR(sb.st_mode) &&
 	    run_log("lun2", NULL, "fill", uv) != 0 &&
-	    logged("lun2", "is open already");
+	    logged("lun2", "swmdata open already");
 	/* update after an unlock: refused, it opens and closes its own. */
 	puts_to(pf, "marco banana12\nmarcob cherry12\n", 0600);
 	ok = ok && run_log("lunx", NULL, "fill", upv) != 0 &&
-	    logged("lunx", "update: swmdata is open") &&
+	    logged("lunx", "update: swmdata open already") &&
 	    !logged_quiet("lunx", "swmtool: slot A ") && mounted_under(top);
 	puts_to(pf, "marco banana12\n", 0600);
 	/*
@@ -7734,15 +7735,15 @@ unlock_leg(char *espdev, const char *efi, const char *dev)
 	rv[8] = user;
 	rv[9] = NULL;
 	ok = ok && run_log("luno", NULL, "fill", rv) != 0 &&
-	    logged("luno", "is not on the disk of") &&
-	    !logged_quiet("luno", "package update complete");
+	    logged("luno", "not on disk of") &&
+	    !logged_quiet("luno", "packages: updated");
 	(void)unsetenv("SWM_STORE");
 	if (odev[0] != '\0')
 		loop_free(odev);
 	/* Unmounted, still mapped: refused too. */
 	(void)umount(top);
 	ok = ok && run_log("lun3", NULL, "fill", uv) != 0 &&
-	    logged("lun3", "is open already") && !mounted_under(top);
+	    logged("lun3", "swmdata open already") && !mounted_under(top);
 	unlock_close(unode);
 	(void)unsetenv("SWM_SWMDATA_DEV");
 	(void)unsetenv("SWM_SWMDATA");
@@ -7870,7 +7871,7 @@ add_session(char *espdev, const char *efi, const char *smnt,
 	/* No session nope: refused, nothing installed. */
 	av[7] = (char *)"nope";
 	ok = ok && run_log("las1", NULL, NULL, av) == 1 &&
-	    logged("las1", "add: that world has no session nope") &&
+	    logged("las1", "add: no session nope") &&
 	    !logged_quiet("las1", "xbps: done") && no_mappers() &&
 	    !root_has(smnt, master, root, "added");
 	/* update-root updates every root: --session is add's alone. */
@@ -8231,7 +8232,8 @@ main(int argc, char **argv)
 		uint8_t			 ka[32], kb[32];
 		uint8_t			 env[KEYS_BLOB_OVERHEAD +
 					     GPU_NIC_REC_LEN];
-		char			 gd[400];
+		char			 gd[400], sy[400], sv[400], sn[400];
+		char			 sd[600];
 		char			 nm[KEYS_BLOB_NAME_LEN + 1];
 		size_t			 len, nu = 99;
 		int			 gfd = -1, o1;
@@ -8250,7 +8252,32 @@ main(int argc, char **argv)
 		r0.when = 1794355200;
 		r0.how = GPU_ROM_HOW_INSTALL;
 		at("upnic", gd, sizeof(gd));
-		ok = mkdirs(gd, 0700) == 0 && (gfd = open(gd, O_RDONLY |
+		/* The card on the box: its interface and its driver. */
+		at("upnicsys", sy, sizeof(sy));
+		(void)snprintf(sd, sizeof(sd), "%s/bus/pci/devices/0000:59:00.0",
+		    sy);
+		ok = mkdirs(sd, 0755) == 0;
+		(void)snprintf(sd, sizeof(sd), "%s/bus/pci/devices/0000:59:00.0"
+		    "/net/enp89s0", sy);
+		ok = ok && mkdirs(sd, 0755) == 0;
+		/* Two netdevs: the first by name, whatever readdir's order. */
+		(void)snprintf(sd, sizeof(sd), "%s/bus/pci/devices/0000:59:00.0"
+		    "/net/eth9", sy);
+		ok = ok && mkdirs(sd, 0755) == 0;
+		(void)snprintf(sd, sizeof(sd), "%s/bus/pci/devices/0000:59:00.0"
+		    "/driver", sy);
+		ok = ok && symlink("../../../bus/pci/drivers/igc", sd) == 0;
+		/* Held by vfio-pci, no netdev: address and ids alone. */
+		at("upnicvfio", sv, sizeof(sv));
+		(void)snprintf(sd, sizeof(sd), "%s/bus/pci/devices/0000:59:00.0",
+		    sv);
+		ok = ok && mkdirs(sd, 0755) == 0;
+		(void)snprintf(sd, sizeof(sd), "%s/bus/pci/devices/0000:59:00.0"
+		    "/driver", sv);
+		ok = ok && symlink("../../../bus/pci/drivers/vfio-pci", sd) == 0;
+		/* Not on this box's bus at all: the same. */
+		at("upnicnone", sn, sizeof(sn));
+		ok = ok && mkdirs(gd, 0700) == 0 && (gfd = open(gd, O_RDONLY |
 		    O_DIRECTORY | O_CLOEXEC)) >= 0 &&
 		    (len = gpu_nic_rec_seal(m, &r0, nm, env, sizeof(env))) != 0;
 		if (ok) {
@@ -8280,9 +8307,10 @@ main(int argc, char **argv)
 				(void)close(cf);
 			}
 		}
-		ok = ok && upgrade_nic_reseal(gfd, m, kb, r0.box, un,
+		ok = ok && upgrade_nic_reseal(gfd, m, kb, r0.box, sy, un,
 		    UPGRADE_NICS_MAX, &nu) == 0 && nu == 1 &&
-		    strcmp(un[0].addr, "0000:59:00.0") == 0 &&
+		    strcmp(un[0].label, "0000:59:00.0 8086:15f3 enp89s0 igc") ==
+		    0 &&
 		    upgrade_nic_put(gfd, un, nu) == 0;
 		(void)fflush(stdout);
 		if (o1 >= 0) {
@@ -8294,7 +8322,8 @@ main(int argc, char **argv)
 			uint8_t	*said = slurp(q, &sl);
 
 			ok = ok && said != NULL && strcmp((char *)said,
-			    "NIC 0000:59:00.0: approval kept\n") == 0;
+			    "swmtool: NIC 0000:59:00.0 8086:15f3 enp89s0 igc: "
+			    "approval kept\n") == 0;
 			free(said);
 		}
 		ok = ok && gpu_nic_rec_read(gfd, m, &r0.id, &got) == 0 &&
@@ -8304,10 +8333,17 @@ main(int argc, char **argv)
 		    GPU_NIC_REC_KERNEL && got.how == GPU_ROM_HOW_INSTALL &&
 		    got.when == r0.when && got.group == 12;
 		/* Already B's: nothing to write. */
-		ok = ok && upgrade_nic_reseal(gfd, m, kb, r0.box, un,
+		ok = ok && upgrade_nic_reseal(gfd, m, kb, r0.box, sy, un,
 		    UPGRADE_NICS_MAX, &nu) == 0 && nu == 0 &&
 		    gpu_nic_rec_read(gfd, m, &r1.id, &got) == 0 &&
 		    memcmp(got.kernel, ka, sizeof(ka)) == 0;
+		/* Its label with no netdev, held or gone: as F5 names it. */
+		ok = ok && upgrade_nic_reseal(gfd, m, ka, r0.box, sv, un,
+		    UPGRADE_NICS_MAX, &nu) == 0 && nu == 1 &&
+		    strcmp(un[0].label, "0000:59:00.0 8086:15f3") == 0 &&
+		    upgrade_nic_reseal(gfd, m, ka, r0.box, sn, un,
+		    UPGRADE_NICS_MAX, &nu) == 0 && nu == 1 &&
+		    strcmp(un[0].label, "0000:59:00.0 8086:15f3") == 0;
 		if (gfd >= 0)
 			(void)close(gfd);
 	}
@@ -8483,7 +8519,7 @@ main(int argc, char **argv)
 	pw.batch = 1;
 	ok = ok && caught(pw_read, &pw, buf, sizeof(buf)) == 0 &&
 	    caught(check_in, &b.app.in, buf, sizeof(buf)) != 0 &&
-	    strstr(buf, "not signed by the release key") != NULL;
+	    strstr(buf, "not signed by release key") != NULL;
 	unbuild(&b);
 	b.release = "rel";
 	if (ok)
@@ -10329,7 +10365,7 @@ main(int argc, char **argv)
 		    dir_of("kn"), dir_of("kb2"), dir_of("kb2"), kn[2]);
 		ok = ok && system(cmd) == 0 &&
 		    lay("kb2", "km", -1, buf, sizeof(buf)) != 0 &&
-		    strstr(buf, "not a zstd frame") != NULL &&
+		    strstr(buf, "not zstd frame") != NULL &&
 		    store_is("km", "kl", ks, 3) &&
 		    absent("km/" KERNELS_DIR ".new");
 		(void)snprintf(cmd, sizeof(cmd), "rm -rf '%s' && cp -R '%s' "
@@ -10338,7 +10374,7 @@ main(int argc, char **argv)
 		    dir_of("kb3"), kn[2]);
 		ok = ok && system(cmd) == 0 &&
 		    lay("kb3", "km", -1, buf, sizeof(buf)) != 0 &&
-		    strstr(buf, "does not unpack to the digest") != NULL &&
+		    strstr(buf, "digest not index's") != NULL &&
 		    store_is("km", "kl", ks, 3) &&
 		    absent("km/" KERNELS_DIR ".new");
 		if (ok)
@@ -10429,7 +10465,7 @@ main(int argc, char **argv)
 					_exit(2);
 				_exit(lay("kbig", "kroom", img, buf,
 				    sizeof(buf)) != 0 &&
-				    strstr(buf, "swmdata has") != NULL &&
+				    strstr(buf, "kernels: swmdata: ") != NULL &&
 				    absent("kroom/" KERNELS_DIR) &&
 				    absent("kroom/" KERNELS_DIR ".new") ?
 				    0 : 1);
@@ -11407,21 +11443,21 @@ main(int argc, char **argv)
 			errx(1, "esp_at up2");
 		TEST("update-boot refused: a release not the release key's");
 		u.rel = "r6bad";
-		if (up_refused(&u, "the release: the boot image is not signed "
-		    "by the release key", buf, sizeof(buf)))
+		if (up_refused(&u, "release: boot image: not signed by "
+		    "release key", buf, sizeof(buf)))
 			PASS();
 		else
 			FAILM("taken");
 		TEST("update-boot refused: a release for another architecture");
 		u.rel = "r6arch";
-		if (up_refused(&u, "the release: the boot image is for another "
-		    "architecture or handoff", buf, sizeof(buf)))
+		if (up_refused(&u, "release: boot image: other architecture "
+		    "or handoff", buf, sizeof(buf)))
 			PASS();
 		else
 			FAILM("taken");
 		TEST("update-boot refused: a release for another handoff");
 		u.rel = "r6hand";
-		if (up_refused(&u, "another architecture or handoff", buf,
+		if (up_refused(&u, "other architecture or handoff", buf,
 		    sizeof(buf)))
 			PASS();
 		else
@@ -11434,8 +11470,8 @@ main(int argc, char **argv)
 			errx(1, "esp_at up2hash");
 		esp_conf_extra = NULL;
 		u.rel = "r6";
-		if (up_refused(&u, "slot A's config writes a session color as "
-		    "#rrggbb", buf, sizeof(buf)))
+		if (up_refused(&u, "slot A config: session color #rrggbb",
+		    buf, sizeof(buf)))
 			PASS();
 		else
 			FAILM("taken");
@@ -11448,21 +11484,21 @@ main(int argc, char **argv)
 			errx(1, "esp_at up2hashb");
 		esp_conf_extra = NULL;
 		esp_conf_slot = 0;
-		if (up_refused(&u, "slot B's config writes a session color as "
-		    "#rrggbb", buf, sizeof(buf)))
+		if (up_refused(&u, "slot B config: session color #rrggbb",
+		    buf, sizeof(buf)))
 			PASS();
 		else
 			FAILM("taken");
 		u.esp = "up2";
 		TEST("update-boot refused: an older version than A's");
 		u.rel = "r4";
-		if (up_refused(&u, "older than slot A's", buf, sizeof(buf)))
+		if (up_refused(&u, "older than slot A ", buf, sizeof(buf)))
 			PASS();
 		else
 			FAILM("taken");
 		TEST("update-boot refused: A's version, an older date");
 		u.rel = "r5old";
-		if (up_refused(&u, "older than slot A's", buf, sizeof(buf)))
+		if (up_refused(&u, "older than slot A ", buf, sizeof(buf)))
 			PASS();
 		else
 			FAILM("taken");
@@ -11470,7 +11506,7 @@ main(int argc, char **argv)
 		    "an ESP time not whole, even seconds");
 		u.rel = "r6";
 		u.stamp = UP_STAMP + 1;
-		if (up_refused(&u, "no time for the ESP", buf, sizeof(buf)))
+		if (up_refused(&u, "ESP time: not whole even seconds", buf, sizeof(buf)))
 			PASS();
 		else
 			FAILM("taken");
@@ -11478,7 +11514,7 @@ main(int argc, char **argv)
 		/* One update at a time: another's lock, nothing read. */
 		TEST("update-boot refused: another update holds the ESP");
 		held = esp_held("up2");
-		if (held >= 0 && up_refused(&u, "another update holds the ESP",
+		if (held >= 0 && up_refused(&u, "ESP held by another update",
 		    buf, sizeof(buf)))
 			PASS();
 		else
@@ -11488,7 +11524,7 @@ main(int argc, char **argv)
 		TEST("update-boot refused: A and B one username");
 		u.user[1] = users[0];
 		u.pass[1] = passes[0];
-		if (up_refused(&u, "slot B's username is slot A's", buf,
+		if (up_refused(&u, "slot B username: same as slot A", buf,
 		    sizeof(buf)))
 			PASS();
 		else
@@ -11498,8 +11534,8 @@ main(int argc, char **argv)
 		    "a wrong password for A, no name said");
 		u.pass[0] = "wrong-one";
 		u.pass[1] = passes[1];
-		if (up_refused(&u, "slot A: no world opens with that username "
-		    "and password", buf, sizeof(buf)))
+		if (up_refused(&u, "slot A: wrong username or password", buf,
+		    sizeof(buf)))
 			PASS();
 		else
 			FAILM("taken");
@@ -11507,8 +11543,8 @@ main(int argc, char **argv)
 		    "a wrong password for B, no name said");
 		u.pass[0] = passes[0];
 		u.pass[1] = "wrong-one";
-		if (up_refused(&u, "slot B: no world opens with that username "
-		    "and password", buf, sizeof(buf)))
+		if (up_refused(&u, "slot B: wrong username or password", buf,
+		    sizeof(buf)))
 			PASS();
 		else
 			FAILM("taken");
@@ -11521,7 +11557,7 @@ main(int argc, char **argv)
 		u.user[1] = users[3];
 		u.pass[1] = passes[3];
 		if (esp_at("up3", UP_VERSION, UP_DATE, 1, "") == 0 &&
-		    up_refused(&u, "A and B are not one world", buf,
+		    up_refused(&u, "slots A, B: not one world", buf,
 		    sizeof(buf)))
 			PASS();
 		else
@@ -11533,9 +11569,8 @@ main(int argc, char **argv)
 		    "A's boot image not the release key's");
 		u.esp = "up4";
 		if (esp_at("up4", UP_VERSION, UP_DATE, 0,
-		    "MKKEYS_OTHERKEY=1") == 0 && up_refused(&u, "slot A: the "
-		    "boot image is not signed by the release key", buf,
-		    sizeof(buf)))
+		    "MKKEYS_OTHERKEY=1") == 0 && up_refused(&u, "slot A: boot "
+		    "image: not signed by release key", buf, sizeof(buf)))
 			PASS();
 		else
 			FAILM("taken");
@@ -11560,7 +11595,7 @@ main(int argc, char **argv)
 			put(p, keep, klen, 0600);
 			free(keep);
 		}
-		if (ok && up_refused(&u, "keys.wrap does not parse", buf,
+		if (ok && up_refused(&u, "keys.wrap: unparsable", buf,
 		    sizeof(buf)))
 			PASS();
 		else
@@ -11572,8 +11607,8 @@ main(int argc, char **argv)
 		    up_blob_name("up6", KEYS_BLOB_BOOT, 0, bn) == 0;
 		(void)snprintf(q, sizeof(q), "up6/%s", bn);
 		at(q, p, sizeof(p));
-		if (ok && unlink(p) == 0 && up_refused(&u, "slot A's boot blob "
-		    "is not there, or does not open", buf, sizeof(buf)))
+		if (ok && unlink(p) == 0 && up_refused(&u, "slot A boot blob: "
+		    "missing or unreadable", buf, sizeof(buf)))
 			PASS();
 		else
 			FAILM("taken");
@@ -11584,8 +11619,8 @@ main(int argc, char **argv)
 		    up_blob_name("up13", KEYS_BLOB_CONFIG, 1, bn) == 0;
 		(void)snprintf(q, sizeof(q), "up13/%s", bn);
 		at(q, p, sizeof(p));
-		if (ok && unlink(p) == 0 && up_refused(&u, "slot B's config is "
-		    "not there", buf, sizeof(buf)))
+		if (ok && unlink(p) == 0 && up_refused(&u, "slot B config: "
+		    "missing or unreadable", buf, sizeof(buf)))
 			PASS();
 		else
 			FAILM("taken");
@@ -11645,9 +11680,9 @@ main(int argc, char **argv)
 			ok = ok && caught(up_run, &u, buf, sizeof(buf)) != 0 &&
 			    u.wiped && strstr(buf, "remove a stale blob") !=
 			    NULL && strstr(buf, "marco") == NULL &&
-			    strstr(buf, k < 2 ? "slot B is not written whole; "
-			    "slot A is as it was" : "slot A is not written "
-			    "whole; slot B boots A's old boot image") != NULL &&
+			    strstr(buf, k < 2 ? "slot B: not written whole; "
+			    "slot A unchanged" : "slot A: not written whole; "
+			    "slot B boots old image") != NULL &&
 			    up_state_of(esps[k], &is) == 0 &&
 			    is.bootlen[1] == was.bootlen[bw] &&
 			    memcmp(is.boot[1], was.boot[bw],
@@ -11789,7 +11824,7 @@ main(int argc, char **argv)
 			u.esp = "up1decoyo";
 			u.rel = "r4";
 			if (esp_at("up1decoyo", UP_VERSION, UP_DATE, 1, "") == 0 &&
-			    up_refused(&u, "is older than slot A's", buf,
+			    up_refused(&u, "older than slot A ", buf,
 			    sizeof(buf)))
 				PASS();
 			else
@@ -11798,7 +11833,7 @@ main(int argc, char **argv)
 			    "password");
 			u.rel = "r6";
 			u.pass[0] = passes[0];
-			if (up_refused(&u, "slot A: no world opens", buf,
+			if (up_refused(&u, "slot A: wrong username", buf,
 			    sizeof(buf)))
 				PASS();
 			else
@@ -11834,9 +11869,9 @@ main(int argc, char **argv)
 			(void)gmtime_r(&ut, &tm);
 			(void)strftime(d, sizeof(d), "%Y-%m-%d %H:%M UTC",
 			    &tm);
-			(void)snprintf(q, sizeof(q), "slot A's boot image "
-			    "(version " KEYS_IMAGE_VERSION_FMT ", %s) is older "
-			    "than slot B's (version " KEYS_IMAGE_VERSION_FMT,
+			(void)snprintf(q, sizeof(q), "slot A "
+			    KEYS_IMAGE_VERSION_FMT " %s older than slot B "
+			    KEYS_IMAGE_VERSION_FMT,
 			    KEYS_IMAGE_VERSION_ARGS(UP_VERSION), d,
 			    KEYS_IMAGE_VERSION_ARGS(UP_VERSION + 1));
 		}
@@ -12007,7 +12042,7 @@ main(int argc, char **argv)
 
 			_exit(session_caps_drop_phase2(0) == 0 &&
 			    setrlimit(RLIMIT_MEMLOCK, &rl) == 0 &&
-			    up_refused(&u, "mlock the update's keys", buf,
+			    up_refused(&u, "mlock update keys", buf,
 			    sizeof(buf)) ? 0 : 1);
 		}
 		if (pid > 0 && waitpid(pid, &st, 0) == pid &&
@@ -12320,12 +12355,8 @@ main(int argc, char **argv)
 				ov[1] = w_upgrade;
 				ov[2] = NULL;
 				if (run_log("ulo", NULL, NULL, ov) == 1 &&
-				    logged("ulo",
-				    "swmtool: release: ") &&
-				    logged("ulo", "own/bin/../release/"
-				    APPLIANCE_IMAGE) &&
-				    logged("ulo", "not signed by the release "
-				    "key") &&
+				    logged("ulo", "update-boot: release: "
+				    "boot image: not signed by release key") &&
 				    !logged_quiet("ulo", "TEST release key"))
 					PASS();
 				else
@@ -12341,7 +12372,7 @@ main(int argc, char **argv)
 			uv[3] = NULL;
 			if (run_log("uln", NULL, NULL, uv) == 1 &&
 			    logged("uln", "built with no release key") &&
-			    !logged_quiet("uln", "the release"))
+			    !logged_quiet("uln", "release: "))
 				PASS();
 			else
 				FAILM("taken");
@@ -12350,8 +12381,8 @@ main(int argc, char **argv)
 			TEST("swmtool update-boot: "
 			    "a release not there, said once");
 			if (run_log("ulr", NULL, NULL, uv) == 1 &&
-			    logged("ulr", "the release: No such file") &&
-			    !logged_quiet("ulr", "no boot image"))
+			    logged("ulr", "swmtool: release: No such file") &&
+			    !logged_quiet("ulr", "boot image: none"))
 				PASS();
 			else
 				FAILM("taken, or said twice");
@@ -12365,8 +12396,8 @@ main(int argc, char **argv)
 			uv[4] = rel;
 			uv[5] = NULL;
 			if (run_log("ul0", NULL, NULL, uv) == 1 &&
-			    logged("ul0", "the release: the boot image is not "
-			    "signed by the release key") &&
+			    logged("ul0", "release: boot image: not signed "
+			    "by release key") &&
 			    !logged_quiet("ul0", "--passwords"))
 				PASS();
 			else
@@ -12384,9 +12415,9 @@ main(int argc, char **argv)
 			uv[6] = rel;
 			uv[7] = NULL;
 			ok = run_log("ul1", NULL, NULL, uv) == 1 &&
-			    !logged_quiet("ul1", "the release:");
+			    logged_quiet("ul1", "swmtool: release: 0.0.6 ");
 			if (geteuid() != 0)
-				ok = ok && logged("ul1", "must run as root") &&
+				ok = ok && logged("ul1", "root only") &&
 				    !logged_quiet("ul1", "--passwords");
 			else
 				ok = ok && logged("ul1", "--passwords");
@@ -12405,9 +12436,9 @@ main(int argc, char **argv)
 			dv[k + 1] = NULL;
 			ok = run_log("uld", NULL, NULL, dv) == 1 &&
 			    !logged_quiet("uld", "usage") &&
-			    !logged_quiet("uld", "the release:");
+			    logged_quiet("uld", "swmtool: release: 0.0.6 ");
 			if (geteuid() != 0)
-				ok = ok && logged("uld", "must run as root");
+				ok = ok && logged("uld", "root only");
 			else
 				ok = ok && logged("uld", "--passwords");
 			if (ok)
@@ -12454,12 +12485,12 @@ main(int argc, char **argv)
 			if (system("command -v curl >/dev/null 2>&1") != 0)
 				SKIPM("no curl");
 			else if (fetched("r6bad", "ul2", uv, 0) &&
-			    logged("ul2", "the release: the boot image is not "
-			    "signed by the release key") &&
+			    logged("ul2", "release: boot image: not signed "
+			    "by release key") &&
 			    !logged_quiet("ul2", "--passwords") &&
 			    fetched("r6", "ul3", uv, 0) &&
-			    !logged_quiet("ul3", "the release:") &&
-			    logged("ul3", geteuid() != 0 ? "must run as root" :
+			    logged_quiet("ul3", "swmtool: release: 0.0.6 ") &&
+			    logged("ul3", geteuid() != 0 ? "root only" :
 			    "--passwords") && fetched_left() == left)
 				PASS();
 			else
@@ -12471,9 +12502,9 @@ main(int argc, char **argv)
 			if (system("command -v curl >/dev/null 2>&1") != 0)
 				SKIPM("no curl");
 			else if (fetched("r6", "ul5", uv, 1) &&
-			    !logged_quiet("ul5", "the release:") &&
-			    !logged_quiet("ul5", "fetch the release failed") &&
-			    logged("ul5", geteuid() != 0 ? "must run as root" :
+			    logged_quiet("ul5", "swmtool: release: 0.0.6 ") &&
+			    !logged_quiet("ul5", "fetch release failed") &&
+			    logged("ul5", geteuid() != 0 ? "root only" :
 			    "--passwords") && fetched_left() == left)
 				PASS();
 			else
@@ -12486,8 +12517,8 @@ main(int argc, char **argv)
 			if (system("command -v curl >/dev/null 2>&1") != 0)
 				SKIPM("no curl");
 			else if (run_log("ul4", NULL, NULL, uv) == 1 &&
-			    logged("ul4", "fetch the release failed") &&
-			    !logged_quiet("ul4", "the release:") &&
+			    logged("ul4", "fetch release failed") &&
+			    !logged_quiet("ul4", "release: ") &&
 			    fetched_left() == left)
 				PASS();
 			else
@@ -12506,7 +12537,7 @@ main(int argc, char **argv)
 			uv[5] = nopw;
 			uv[6] = NULL;
 			ok = ok && run_log("pwc1", NULL, NULL, uv) == 1 &&
-			    logged("pwc1", geteuid() != 0 ? "must run as root" :
+			    logged("pwc1", geteuid() != 0 ? "root only" :
 			    "--passwords");
 			if (geteuid() != 0)
 				ok = ok && !logged_quiet("pwc1", "--passwords");
@@ -12575,12 +12606,12 @@ main(int argc, char **argv)
 				puts_to(pf, "marcob cherry12\n", 0600);
 				ok = ok && run_log("ad3", NULL, NULL, aw) ==
 				    1 && logged("ad3", geteuid() != 0 ?
-				    "must run as root" : "swmdata is not open") &&
+				    "root only" : "swmdata not open") &&
 				    !logged_quiet("ad3", "marcob");
 				puts_to(pf, "marco banana12\nmarco x\n", 0600);
 				ok = ok && run_log("ad4", NULL, NULL, aw) ==
 				    1 && logged("ad4", geteuid() != 0 ?
-				    "must run as root" : "swmdata is not open");
+				    "root only" : "swmdata not open");
 				if (geteuid() != 0)
 					ok = ok && !logged_quiet("ad4",
 					    "--passwords");
@@ -12595,7 +12626,7 @@ main(int argc, char **argv)
 					err(1, "stdin");
 				ok = ok && run_log("ad5", NULL, NULL, aw) ==
 				    1 && logged("ad5", geteuid() != 0 ?
-				    "must run as root" : "swmdata is not open");
+				    "root only" : "swmdata not open");
 				if (dup2(fd0, STDIN_FILENO) < 0 ||
 				    close(fd0) != 0)
 					err(1, "stdin back");
@@ -12783,7 +12814,7 @@ main(int argc, char **argv)
 			    install("i.conf", "pw", "relbad", "fill",
 			    "l3", 0) == INSTALL_EXIT_UNWRITTEN &&
 			    untouched(dev) &&
-			    logged("l3", "not signed by the release key");
+			    logged("l3", "not signed by release key");
 			/* Held by another, the way a mount holds it. */
 			if (ok && (hold = open(dev, O_RDONLY | O_EXCL |
 			    O_CLOEXEC)) >= 0) {
@@ -13530,7 +13561,7 @@ main(int argc, char **argv)
 			(void)umount(mnt);
 			(void)setenv("SWM_EFI", efi, 1);
 			ok = ok && run_log("lud", NULL, NULL, uv) == 1 &&
-			    logged("lud", "older than slot A's") &&
+			    logged("lud", "older than slot A ") &&
 			    mount(espdev, mnt, "vfat", MS_RDONLY, NULL) == 0;
 			ok = ok && up_state_of("esp", &ui) == 0 &&
 			    memcmp(&uw, &ui, sizeof(uw)) == 0;

@@ -79,6 +79,7 @@
 #include "lib/libsession/beneath.h"
 #include "lib/libsession/dmcrypt.h"	/* dmcrypt_open: open's mappings */
 #include "lib/libsession/dom0_fstab.h"	/* dom0_label_dev */
+#include "lib/libsession/gpu.h"	/* gpu_driver */
 #include "lib/libsession/gpu_rom.h"	/* GPU_ROM_NOTE_LEN */
 #include "lib/libsession/mon_place.h"	/* a place's header */
 #include "lib/libsession/mon_points.h"	/* a home's points */
@@ -189,11 +190,11 @@ static int
 blob_open(int espfd, const uint8_t master[KEYS_MASTER_LEN], int kind,
     const char *user, int s, size_t max, struct upgrade_blob *b)
 {
-	static const char *const	whose[] = { "slot A's", "slot B's",
-	    "the" };	/* s UPGRADE_SLOTS: no slot */
+	static const char *const	whose[] = { "slot A ", "slot B ",
+	    "" };	/* s UPGRADE_SLOTS: no slot */
 	char				what[32];
 
-	(void)snprintf(what, sizeof(what), "%s %s blob", whose[s],
+	(void)snprintf(what, sizeof(what), "%s%s blob", whose[s],
 	    kind == KEYS_BLOB_BOOT ? "boot" : kind == KEYS_BLOB_SHARE ?
 	    "share" : kind == KEYS_BLOB_SWAP ? "swap" : kind == KEYS_BLOB_DISK ?
 	    "disk" : kind == KEYS_BLOB_FIRMWARE ? "firmware" :
@@ -303,7 +304,7 @@ hdr_said(int said, const char *who, const struct keys_image_hdr *h)
 
 	if (!said)
 		return;
-	printf("swmtool: %s: version " KEYS_IMAGE_VERSION_FMT ", %s\n", who,
+	printf("swmtool: %s: " KEYS_IMAGE_VERSION_FMT " %s\n", who,
 	    KEYS_IMAGE_VERSION_ARGS(h->version), hdr_date(h, d, sizeof(d)));
 	(void)fflush(stdout);
 }
@@ -333,9 +334,9 @@ older_said(const char *a, const struct keys_image_hdr *ha, const char *b,
 {
 	char	da[40], db[40];
 
-	warnx("update-boot: %s (version " KEYS_IMAGE_VERSION_FMT ", %s) "
-	    "is older than slot %s's (version " KEYS_IMAGE_VERSION_FMT
-	    ", %s): refused without --force", a,
+	warnx("update-boot: %s " KEYS_IMAGE_VERSION_FMT " %s older than "
+	    "slot %s " KEYS_IMAGE_VERSION_FMT " %s: refused without --force",
+	    a,
 	    KEYS_IMAGE_VERSION_ARGS(ha->version), hdr_date(ha, da, sizeof(da)),
 	    b, KEYS_IMAGE_VERSION_ARGS(hb->version),
 	    hdr_date(hb, db, sizeof(db)));
@@ -389,7 +390,7 @@ static int
 stamp_bad(const struct timespec *t)
 {
 	if (t->tv_sec <= 0 || t->tv_nsec != 0 || t->tv_sec % 2 != 0) {
-		warnx("update-boot: no time for the ESP (whole, even seconds)");
+		warnx("update-boot: ESP time: not whole even seconds");
 		return (1);
 	}
 	return (0);
@@ -406,7 +407,7 @@ static int
 update_lock(int espfd)
 {
 	if (flock(espfd, LOCK_EX | LOCK_NB) != 0) {
-		warn("update-boot: another update holds the ESP: refused");
+		warn("update-boot: ESP held by another update: refused");
 		return (-1);
 	}
 	return (0);
@@ -438,7 +439,7 @@ wrap_open(int espfd, const char *who, struct keys_wrap *kw)
 	explicit_bzero(wrap, wlen);
 	free(wrap);
 	if (rc != 0) {
-		warnx("%s: %s does not parse", who, PROVISION_WRAP_NAME);
+		warnx("%s: %s: unparsable", who, PROVISION_WRAP_NAME);
 		explicit_bzero(kw, sizeof(*kw));
 		return (-1);
 	}
@@ -449,12 +450,11 @@ wrap_open(int espfd, const char *who, struct keys_wrap *kw)
  * A's and B's credentials open keys.wrap on espfd to one world's master,
  * into k->master[UPGRADE_A]: each password wiped at its last use, B's copy
  * of the master at once.  One username is one slot, and two masters are
- * two worlds: refused.  Said by slot, never by username, and each slot
- * as it opens if said.  0, or -1.
+ * two worlds: refused.  Said by slot, never by username.  0, or -1.
  */
 static int
 world_open(int espfd, const char *const user[UPGRADE_SLOTS],
-    char *const pass[UPGRADE_SLOTS], int ns, int said, struct upgrade_keys *k)
+    char *const pass[UPGRADE_SLOTS], int ns, struct upgrade_keys *k)
 {
 	struct keys_wrap	 kw;
 	int			 s, rc;
@@ -462,8 +462,7 @@ world_open(int espfd, const char *const user[UPGRADE_SLOTS],
 	/* One username is one slot: A and B would be one pair of blobs. */
 	if (ns == UPGRADE_SLOTS &&
 	    strcmp(user[UPGRADE_A], user[UPGRADE_B]) == 0) {
-		warnx("slot B's username is slot A's: give slot B's own, or "
-		    "leave it empty");
+		warnx("slot B username: same as slot A (empty: none)");
 		return (-1);
 	}
 	if (wrap_open(espfd, "update-boot", &kw) != 0)
@@ -472,20 +471,18 @@ world_open(int espfd, const char *const user[UPGRADE_SLOTS],
 	for (s = 0; s < ns; s++) {
 		int	slot;
 
-		phase(said, s == UPGRADE_A ? "swmtool: opening slot A" :
-		    "swmtool: opening slot B");
 		slot = keys_unwrap(&kw, user[s], pass[s], k->master[s]);
 
 		explicit_bzero(pass[s], strlen(pass[s]));
 		if (slot < 0) {
-			warnx("slot %s: no world opens with that "
-			    "username and password", slot_name[s]);
+			warnx("slot %s: wrong username or password",
+			    slot_name[s]);
 			goto out;
 		}
 	}
 	if (ns == UPGRADE_SLOTS && timingsafe_bcmp(k->master[UPGRADE_A],
 	    k->master[UPGRADE_B], KEYS_MASTER_LEN) != 0) {
-		warnx("A and B are not one world");
+		warnx("slots A, B: not one world");
 		goto out;
 	}
 	rc = 0;
@@ -507,8 +504,8 @@ configs_open(int espfd, const uint8_t master[KEYS_MASTER_LEN],
 		if (blob_open(espfd, master, KEYS_BLOB_CONFIG, user[s], s,
 		    KEYS_CONFIG_MAX + KEYS_BLOB_OVERHEAD, &cfg[s]) != 0 ||
 		    keys_config_parse(cfg[s].pt, cfg[s].ptlen, &c[s]) != 0) {
-			warnx("slot %s's config is not there, or does "
-			    "not open or parse", slot_name[s]);
+			warnx("slot %s config: missing or unreadable",
+			    slot_name[s]);
 			return (-1);
 		}
 	return (0);
@@ -539,10 +536,9 @@ config_hash_color(const struct keys_config *c, const char *slot)
 		for (v++; v < nl && (*v == ' ' || *v == '\t'); v++)
 			;
 		if (v < nl && *v == '#') {
-			warnx("update-boot: "
-			    "slot %s's config writes a session color "
-			    "as #rrggbb, which this release reads as a comment: "
-			    "reinstall the world; nothing done", slot);
+			warnx("update-boot: slot %s config: session color "
+			    "#rrggbb, now a comment: reinstall world; nothing "
+			    "done", slot);
 			return (1);
 		}
 	}
@@ -564,12 +560,11 @@ upgrade_stub_bad(const uint8_t *release_pk, const struct keys_image_hdr *h,
 	    KEYS_IMAGE_NO_HANDOFF)) != NULL)
 		return (why);
 	if (hs->version != h->version || hs->date != h->date)
-		return ("the stub is not this release's: its version or date "
-		    "is another's");
+		return ("stub: version or date not release's");
 	if (memmem(stub + KEYS_IMAGE_PREFIX_LEN, (size_t)hs->image_len,
 	    release_pk, KEYS_SIGN_PK_LEN) == NULL)
-		return ("the stub does not pin the release key the slots are "
-		    "signed with; a key rotation is a new install");
+		return ("stub: release key not pinned (key rotation: new "
+		    "install)");
 	return (NULL);
 }
 
@@ -590,20 +585,17 @@ stub_write(int espfd, const struct upgrade_in *in)
 		warn("update-boot: " APPLIANCE_ESP_BOOT_DIR);
 		return (-1);
 	}
-	have = provision_read(bfd, APPLIANCE_ESP_LOADER, "the loader", 1,
+	have = provision_read(bfd, APPLIANCE_ESP_LOADER, "loader", 1,
 	    KEYS_BOOT_BLOB_MAX, &len);
 	if (have != NULL && len == in->stublen &&
 	    memcmp(have, in->stub, len) == 0) {
-		phase(in->said, "swmtool: the loader is the release's stub "
-		    "already");
-	} else {
-		phase(in->said, "swmtool: writing the stub");
-		if ((rc = provision_replace_at(bfd, APPLIANCE_ESP_LOADER, in->stub,
-		    in->stublen, NULL)) != 0)
-			warnx("update-boot: the stub is not written whole; the "
-			    "loader there boots the slots, which are as they "
-			    "were");
-	}
+		phase(in->said, "swmtool: loader: current");
+	} else if ((rc = provision_replace_at(bfd, APPLIANCE_ESP_LOADER,
+	    in->stub, in->stublen, NULL)) != 0)
+		warnx("update-boot: loader: not written whole; slots "
+		    "unchanged");
+	else
+		phase(in->said, "swmtool: loader: updated");
 	free(have);
 	(void)close(bfd);
 	return (rc);
@@ -629,23 +621,21 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	/* The release, as the stub would run it: before anything else. */
 	if ((why = provision_image_bad(in->release_pk, in->image,
 	    in->imagelen, &hnew, KEYS_HANDOFF_VERSION)) != NULL) {
-		warnx("update-boot: the release: %s", why);
+		warnx("update-boot: release: %s", why);
 		goto early;
 	}
 	if (stamp_bad(&in->stamp) || update_lock(espfd) != 0 ||
 	    provision_hold(&sig) != 0)
 		goto early;
-	if ((k = provision_pages(sizeof(*k), "the update's keys")) == NULL ||
-	    world_open(espfd, in->user, in->pass, in->nslot, in->said, k) != 0)
+	if ((k = provision_pages(sizeof(*k), "update keys")) == NULL ||
+	    world_open(espfd, in->user, in->pass, in->nslot, k) != 0)
 		goto out;
 
-	phase(in->said, "swmtool: reading boot slot A");
 	/* A's boot image now, as the stub runs it: B's to be. */
 	if (blob_open(espfd, k->master[UPGRADE_A], KEYS_BLOB_BOOT,
 	    in->user[UPGRADE_A], UPGRADE_A, KEYS_BOOT_BLOB_MAX, &aboot) != 0) {
-		warnx("update-boot: "
-		    "slot A's boot blob is not there, or does not "
-		    "open");
+		warnx("update-boot: slot A boot blob: missing or "
+		    "unreadable");
 		goto out;
 	}
 	if ((why = provision_image_bad(in->release_pk, aboot.pt, aboot.ptlen,
@@ -659,20 +649,24 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	 * B's image now, said with A's before either refusal.  One B cannot
 	 * open or run is overwritten as it is.
 	 */
-	if (in->nslot == UPGRADE_SLOTS)
-		phase(in->said, "swmtool: reading boot slot B");
-	bruns = in->nslot == UPGRADE_SLOTS && blob_open(espfd,
+	why = NULL;
+	if (in->nslot == UPGRADE_SLOTS && blob_open(espfd,
 	    k->master[UPGRADE_A], KEYS_BLOB_BOOT, in->user[UPGRADE_B],
-	    UPGRADE_B, KEYS_BOOT_BLOB_MAX, &bboot) == 0 &&
-	    provision_image_bad(in->release_pk, bboot.pt, bboot.ptlen,
-	    &hb, KEYS_HANDOFF_VERSION) == NULL;
+	    UPGRADE_B, KEYS_BOOT_BLOB_MAX, &bboot) != 0)
+		why = "unreadable";
+	else if (in->nslot == UPGRADE_SLOTS)
+		why = provision_image_bad(in->release_pk, bboot.pt,
+		    bboot.ptlen, &hb, KEYS_HANDOFF_VERSION);
+	bruns = in->nslot == UPGRADE_SLOTS && why == NULL;
 	hdr_said(in->said, "slot A before", &hold);
 	if (bruns)
 		hdr_said(in->said, "slot B before", &hb);
-	else if (in->nslot == UPGRADE_SLOTS)
-		phase(in->said, "swmtool: slot B before: none that runs");
+	else if (why != NULL && in->said) {
+		printf("swmtool: slot B before: %s\n", why);
+		(void)fflush(stdout);
+	}
 	if (older(&hnew, &hold) && !in->downgrade) {
-		older_said("the release", &hnew, "A", &hold);
+		older_said("release", &hnew, "A", &hold);
 		goto out;
 	}
 	/*
@@ -680,7 +674,7 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	 * one B runs is A and B named the other way round.
 	 */
 	if (bruns && older(&hold, &hb) && !in->downgrade) {
-		older_said("slot A's boot image", &hold, "B", &hb);
+		older_said("slot A", &hold, "B", &hb);
 		goto out;
 	}
 	blob_free(&bboot);
@@ -697,9 +691,8 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	if (keys_image_hdr_digest(aboot.pt, aboot.ptlen, dg) != 0 ||
 	    timingsafe_bcmp(c[UPGRADE_A].f[KEYS_CONFIG_BOOT], dg,
 	    sizeof(dg)) != 0) {
-		warnx("update-boot: slot A's boot image and config are not one "
-		    "pair (a crash inside its update): mend it by hand; "
-		    "nothing done");
+		warnx("update-boot: slot A: boot image, config not one pair "
+		    "(crash in update): mend by hand; nothing done");
 		goto out;
 	}
 	if (config_hash_color(&c[UPGRADE_A], "A") ||
@@ -711,7 +704,7 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	    aboot.ptlen, k->cfg[UPGRADE_B])) == 0) ||
 	    (n[UPGRADE_A] = provision_config(&c[UPGRADE_A], in->image,
 	    in->imagelen, k->cfg[UPGRADE_A])) == 0) {
-		warnx("update-boot: a config the stub would refuse");
+		warnx("update-boot: config: stub would refuse");
 		goto out;
 	}
 
@@ -733,9 +726,8 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 		    blob_write(espfd, k->master[UPGRADE_A], KEYS_BLOB_CONFIG,
 		    in->user[UPGRADE_B], k->cfg[UPGRADE_B],
 		    n[UPGRADE_B]) != 0) {
-			warnx("update-boot: "
-			    "slot B is not written whole; slot A is as it "
-			    "was");
+			warnx("update-boot: slot B: not written whole; "
+			    "slot A unchanged");
 			goto out;
 		}
 	}
@@ -744,10 +736,10 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	    in->user[UPGRADE_A], in->image, in->imagelen) != 0 ||
 	    blob_write(espfd, k->master[UPGRADE_A], KEYS_BLOB_CONFIG,
 	    in->user[UPGRADE_A], k->cfg[UPGRADE_A], n[UPGRADE_A]) != 0) {
-		warnx(in->nslot == UPGRADE_SLOTS ? "update-boot: slot A is not "
-		    "written whole; slot B boots A's old boot image" :
-		    "update-boot: slot A is not written whole; run the "
-		    "update again");
+		warnx(in->nslot == UPGRADE_SLOTS ? "update-boot: slot A: not "
+		    "written whole; slot B boots old image" :
+		    "update-boot: slot A: not written whole; run update "
+		    "again");
 		goto out;
 	}
 	rc = 0;
@@ -757,7 +749,7 @@ out:
 	 * whole or not: none says which world changed.
 	 */
 	if (wrote && provision_stamp_tree(espfd, ts) != 0) {
-		warnx("update-boot: the ESP's times are not one");
+		warnx("update-boot: ESP times: not one");
 		rc = -1;
 	}
 	blob_free(&aboot);
@@ -930,9 +922,8 @@ creds(const char *file, int lo, int hi, char *user[UPGRADE_SLOTS],
 			break;
 		/* Each slot has its own username: asked again at once. */
 		if (s > 0 && strcmp(user[s], user[0]) == 0) {
-			warnx("slot %s's username is slot %s's: give slot "
-			    "%s's own, or leave it empty", slot_name[s],
-			    slot_name[0], slot_name[s]);
+			warnx("slot %s username: same as slot %s (empty: "
+			    "none)", slot_name[s], slot_name[0]);
 			cred_free(user[s], ulen[s]);
 			user[s] = NULL;
 			ulen[s] = 0;
@@ -1043,7 +1034,7 @@ as_root(const char *verb, const char *why)
 	(void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
 	if (geteuid() == 0)
 		return (0);
-	warnx("%s must run as root (%s)", verb, why);
+	warnx("%s: root only (%s)", verb, why);
 	return (-1);
 }
 
@@ -1174,10 +1165,10 @@ swmdata_shut(const char *mnt, struct dmcrypt *dc)
 	if (umount2(mnt, UMOUNT_NOFOLLOW) != 0)
 		warn("umount %s", mnt);
 	if (dmcrypt_close(dc) != 0) {
-		warnx("swmdata is not closed: power off");
+		warnx("swmdata: not closed; power off");
 		return (-1);
 	}
-	printf("swmtool: swmdata closed\n");
+	printf("swmtool: swmdata: closed\n");
 	return (0);
 }
 
@@ -1220,12 +1211,12 @@ store_on(const char *esp)
 
 	store = hook(esp, "SWM_STORE", SESSION_IMAGE_ROOT, "the store is");
 	if (access(store, F_OK) != 0) {
-		warnx("%s: swmdata is not open: swmtool unlock first", store);
+		warnx("%s: swmdata not open: swmtool unlock first", store);
 		return (NULL);
 	}
 	if (store_disk(store, sd) != 0 || sys_disk_of(UPGRADE_BLOCK,
 	    dev_base(esp), ed) != 0 || strcmp(sd, ed) != 0) {
-		warnx("%s: swmdata open is not on the disk of %s: refused",
+		warnx("%s: swmdata open, not on disk of %s: refused",
 		    store, esp);
 		return (NULL);
 	}
@@ -1253,8 +1244,8 @@ own_repo(const char *esp, int kernels, char **p)
 	    "the VM kernels are" : "the worlds' repo is");
 	if ((kernels ? kernels_is(own) : repo_is(own)) != 0) {
 		warnx("%s: %s", own, kernels ? "no VM kernels beside swmtool "
-		    "(make release)" : "no worlds' repo beside swmtool (its "
-		    "packages: the agent, rescue's swmtool)");
+		    "(make release)" : "no worlds' repo beside swmtool (agent, "
+		    "rescue swmtool)");
 		return (NULL);
 	}
 	return (own);
@@ -1350,7 +1341,7 @@ repo_ask(void)
 	while ((asked = ask_line("Package repository",
 	    INSTALL_REPO_DEFAULT)) != NULL) {
 		if (answer_valid("repo", asked)) {
-			printf("the repo: %s\n", asked);
+			printf("swmtool: repo: %s\n", asked);
 			return (asked);
 		}
 		warnx("'%s': not https URL or absolute path", asked);
@@ -1372,7 +1363,7 @@ boot_on(int espfd, void *arg)
 
 	if (upgrade_boot(espfd, in) != 0)
 		return (-1);
-	phase(in->said, "swmtool: flushing ESP to disk");
+	phase(in->said, "swmtool: flushing ESP");
 	return (0);
 }
 
@@ -1399,9 +1390,9 @@ creds_on(int espfd, void *arg)
 		if (p[s] == NULL)
 			goto out;
 	}
-	if ((k = provision_pages(sizeof(*k), "the update's keys")) == NULL)
+	if ((k = provision_pages(sizeof(*k), "update keys")) == NULL)
 		goto out;
-	rc = world_open(espfd, in->user, p, in->nslot, 0, k);
+	rc = world_open(espfd, in->user, p, in->nslot, k);
 	provision_pages_free(k, sizeof(*k));
 out:
 	for (s = 0; s < UPGRADE_SLOTS; s++)
@@ -1723,23 +1714,19 @@ cmd_upgrade(int argc, char **argv)
 	/* The release, whole and checked, before anything is asked. */
 	if ((in.release_pk = appliance_release_key(&test)) == NULL)
 		return (1);
-	if (i == argc) {
-		if ((own = exe_near(UPGRADE_OWN_RELEASE)) == NULL) {
-			warn("exe_near");
-			return (1);
-		}
-		printf("swmtool: release: %s\n", own);
+	if (i == argc && (own = exe_near(UPGRADE_OWN_RELEASE)) == NULL) {
+		warn("exe_near");
+		return (1);
 	}
 	rel = own != NULL ? own : argv[i];
-	phase(1, "swmtool: reading and checking release");
-	if ((img = release_read(rel, "the release", &len)) == NULL)
+	if ((img = release_read(rel, "release", &len)) == NULL)
 		goto out;
 	if ((why = provision_image_bad(in.release_pk, img, len, &h,
 	    KEYS_HANDOFF_VERSION)) != NULL) {
-		warnx("update-boot: the release: %s", why);
+		warnx("update-boot: release: %s", why);
 		goto out;
 	}
-	hdr_said(in.said, "new release", &h);
+	hdr_said(in.said, "release", &h);
 	in.image = img;
 	in.imagelen = len;
 	/*
@@ -1752,19 +1739,18 @@ cmd_upgrade(int argc, char **argv)
 	    sizeof(sib)) == 0)
 		sgiven = sib;
 	if (sgiven == NULL ||
-	    (stub = release_read(sgiven, "the stub", &stublen)) == NULL) {
+	    (stub = release_read(sgiven, "stub", &stublen)) == NULL) {
 		if (sgiven != NULL && sgiven != sib)
 			goto out;
-		printf("swmtool: the stub is left: none beside the release "
+		printf("swmtool: stub: none beside release, loader kept "
 		    "(--stub names one)\n");
 	} else {
-		printf("swmtool: stub: %s\n", sgiven);
 		if ((why = upgrade_stub_bad(in.release_pk, &h, stub, stublen,
 		    &hs)) != NULL) {
-			warnx("update-boot: the stub: %s", why);
+			warnx("update-boot: %s", why);
 			goto out;
 		}
-		hdr_said(in.said, "the stub", &hs);
+		hdr_said(in.said, "stub", &hs);
 		in.stub = stub + KEYS_IMAGE_PREFIX_LEN;
 		in.stublen = (size_t)hs.image_len;
 	}
@@ -1778,8 +1764,8 @@ cmd_upgrade(int argc, char **argv)
 	 */
 	if (roots && swmdata_open(mnt = hook(esp, "SWM_SWMDATA",
 	    SESSION_SWMDATA_ROOT, "swmdata mounts at"), unlock_node(esp))) {
-		warnx("update: swmdata is open: update opens and closes its "
-		    "own; power off, or run update-boot and update-root");
+		warnx("update: swmdata open already: power off, or "
+		    "update-boot, then update-root");
 		goto out;
 	}
 	/* update's roots: the worlds' repo and the repo, before a password. */
@@ -2281,7 +2267,7 @@ firmware_refresh(int espfd, struct fw_in *in, struct upgrade_keys *k)
 	memset(cfg, 0, sizeof(cfg));
 	memset(&disk, 0, sizeof(disk));
 	memset(fwm, 0, sizeof(fwm));
-	if (world_open(espfd, in->user, in->pass, in->nslot, 1, k) != 0 ||
+	if (world_open(espfd, in->user, in->pass, in->nslot, k) != 0 ||
 	    configs_open(espfd, k->master[UPGRADE_A], in->user, in->nslot,
 	    cfg, c) != 0)
 		goto early;
@@ -3079,7 +3065,7 @@ session_on(int espfd, void *arg)
 		goto out;
 	}
 	if ((k = provision_pages(sizeof(*k), "the session's keys")) == NULL ||
-	    world_open(espfd, in->user, in->pass, in->nslot, 0, k) != 0 ||
+	    world_open(espfd, in->user, in->pass, in->nslot, k) != 0 ||
 	    configs_open(espfd, k->master[UPGRADE_A], in->user, in->nslot,
 	    cfg, c) != 0)
 		goto out;
@@ -4246,10 +4232,52 @@ out:
 	return (rc);
 }
 
+/* A netdev's name, IFNAMSIZ's bound; a driver's, the link's last part. */
+#define NIC_IFNAME_LEN		16
+#define NIC_DRIVER_LEN		32
+
+/* scandir's: a netdev, not . or .. */
+static int
+nic_netdev(const struct dirent *de)
+{
+	return (de->d_name[0] != '.');
+}
+
+/*
+ * A NIC as F5 and the install name it, address and vendor:device, into
+ * buf (UPGRADE_NIC_LABEL_LEN); then its netdev on the box under sys, the
+ * first by name, if it has one; then its driver, unless it is held
+ * (vfio-pci, pci-stub): a held card's driver names no card.
+ */
+static void
+nic_label(const char *sys, const struct gpu_rom_id *id,
+    char buf[UPGRADE_NIC_LABEL_LEN])
+{
+	struct dirent	**de = NULL;
+	char		  p[PATH_MAX], ifn[NIC_IFNAME_LEN] = "";
+	char		  drv[NIC_DRIVER_LEN];
+	int		  i, n = -1;
+
+	if (snprintf(p, sizeof(p), "%s/bus/pci/devices/%s/net", sys,
+	    id->addr) < (int)sizeof(p))
+		n = scandir(p, &de, nic_netdev, alphasort);
+	if (n > 0)
+		(void)strlcpy(ifn, de[0]->d_name, sizeof(ifn));
+	for (i = 0; i < n; i++)
+		free(de[i]);
+	free(de);
+	gpu_driver(sys, id->addr, drv, sizeof(drv));
+	if (strcmp(drv, "vfio-pci") == 0 || strcmp(drv, "pci-stub") == 0)
+		drv[0] = '\0';
+	(void)snprintf(buf, UPGRADE_NIC_LABEL_LEN, "%s %04x:%04x%s%s%s%s",
+	    id->addr, id->vendor, id->device, ifn[0] != '\0' ? " " : "", ifn,
+	    drv[0] != '\0' ? " " : "", drv);
+}
+
 int
 upgrade_nic_reseal(int gfd, const uint8_t master[KEYS_MASTER_LEN],
     const uint8_t kernel[GPU_ROM_SHA], const uint8_t box[GPU_ROM_SHA],
-    struct upgrade_nic *out, size_t max, size_t *n)
+    const char *sys, struct upgrade_nic *out, size_t max, size_t *n)
 {
 	struct gpu_nic_rec	 rec[UPGRADE_NICS_MAX];
 	size_t			 i, got, more, left = 0;
@@ -4257,7 +4285,7 @@ upgrade_nic_reseal(int gfd, const uint8_t master[KEYS_MASTER_LEN],
 	*n = 0;
 	if (gpu_nic_rec_list(gfd, master, rec, UPGRADE_NICS_MAX, &got,
 	    &more) != 0) {
-		warnx("update: the NIC records do not read");
+		warnx("update: NIC records: unreadable");
 		return (-1);
 	}
 	for (i = 0; i < got; i++) {
@@ -4270,11 +4298,10 @@ upgrade_nic_reseal(int gfd, const uint8_t master[KEYS_MASTER_LEN],
 			continue;
 		}
 		memcpy(rec[i].kernel, kernel, GPU_ROM_SHA);
-		(void)strlcpy(out[*n].addr, rec[i].id.addr,
-		    sizeof(out[*n].addr));
+		nic_label(sys, &rec[i].id, out[*n].label);
 		if ((out[*n].len = gpu_nic_rec_seal(master, &rec[i],
 		    out[*n].name, out[*n].env, sizeof(out[*n].env))) == 0) {
-			warnx("update: NIC %s: not sealed", rec[i].id.addr);
+			warnx("update: NIC %s: not sealed", out[*n].label);
 			explicit_bzero(rec, sizeof(rec));
 			return (-1);
 		}
@@ -4295,11 +4322,11 @@ upgrade_nic_put(int gfd, const struct upgrade_nic *nic, size_t n)
 	for (i = 0; i < n; i++) {
 		if (provision_replace_at(gfd, nic[i].name, nic[i].env,
 		    nic[i].len, &renamed) != 0) {
-			warnx("NIC %s: approval lost: F5", nic[i].addr);
+			warnx("NIC %s: approval lost: F5", nic[i].label);
 			rc = -1;
 			continue;
 		}
-		printf("NIC %s: approval kept\n", nic[i].addr);
+		printf("swmtool: NIC %s: approval kept\n", nic[i].label);
 	}
 	if (n > 0 && fsync(gfd) != 0) {
 		warn("update: swmdata/%s", SESSION_GPU_DIR);
@@ -4326,7 +4353,7 @@ add_nics_on(struct add_in *in, const uint8_t *master)
 	if (kernels_flavor_sha(in->kernels, "netvm", kernel) != 0)
 		return (0);
 	/* This box's records alone: a record binds its box. */
-	if (gpu_box_ident(in->sys != NULL ? in->sys : "/sys", box) != 0) {
+	if (gpu_box_ident(in->sys, box) != 0) {
 		warnx("NIC records: no box identity: not kept");
 		return (0);
 	}
@@ -4338,8 +4365,8 @@ add_nics_on(struct add_in *in, const uint8_t *master)
 	(void)close(up);
 	if (in->gfd < 0)
 		return (0);
-	return (upgrade_nic_reseal(in->gfd, master, kernel, box, in->nic,
-	    UPGRADE_NICS_MAX, &in->nnic));
+	return (upgrade_nic_reseal(in->gfd, master, kernel, box, in->sys,
+	    in->nic, UPGRADE_NICS_MAX, &in->nnic));
 }
 
 /*
@@ -4359,7 +4386,7 @@ add_kernels_on(struct add_in *in, const uint8_t *master)
 	}
 	if ((in->kr.fd = openat(in->sfd, label, O_RDWR | O_NOFOLLOW |
 	    O_CLOEXEC)) < 0 && errno == ENOENT) {
-		phase(1, "swmtool: create kernel store");
+		phase(1, "swmtool: creating kernel store");
 		if (fstatvfs(in->sfd, &sv) != 0 || provision_image_make(in->sfd,
 		    master, NULL, label, (uint64_t)sv.f_blocks * sv.f_frsize,
 		    NULL) != 0)
@@ -4368,8 +4395,7 @@ add_kernels_on(struct add_in *in, const uint8_t *master)
 		    O_CLOEXEC);
 	}
 	if (in->kr.fd < 0 || flock(in->kr.fd, LOCK_EX | LOCK_NB) != 0) {
-		warn("update: the world's kernel store: not in the store, or "
-		    "in use");
+		warn("update: kernel store: not in store, or in use");
 		return (-1);
 	}
 	return (provision_image_open(in->kr.fd, master, label, in->kr.map,
@@ -4754,7 +4780,7 @@ add_on(int espfd, void *arg)
 	int			 ok, rc = -1;
 
 	memset(&cfg, 0, sizeof(cfg));
-	if ((master = provision_pages(KEYS_MASTER_LEN, "the world's master")) ==
+	if ((master = provision_pages(KEYS_MASTER_LEN, "world master")) ==
 	    NULL || wrap_open(espfd, "add", &kw) != 0)
 		goto out;
 	ok = keys_unwrap(&kw, in->user, in->pass, master) >= 0;
@@ -4763,13 +4789,13 @@ add_on(int espfd, void *arg)
 		explicit_bzero(in->pass, strlen(in->pass));
 	explicit_bzero(&kw, sizeof(kw));
 	if (!ok) {
-		warnx("no world opens with that username and password");
+		warnx("wrong username or password");
 		goto out;
 	}
 	if (blob_open(espfd, master, KEYS_BLOB_CONFIG, in->user, UPGRADE_SLOTS,
 	    KEYS_CONFIG_MAX + KEYS_BLOB_OVERHEAD, &cfg) != 0 ||
 	    keys_config_parse(cfg.pt, cfg.ptlen, &c) != 0) {
-		warnx("the config does not open or parse");
+		warnx("config: unreadable");
 		goto out;
 	}
 	/* unlock's: the world's dom0.fstab and the disk key. */
@@ -4781,7 +4807,7 @@ add_on(int espfd, void *arg)
 		if (blob_open(espfd, master, KEYS_BLOB_DISK, NULL,
 		    UPGRADE_SLOTS, KEYS_DISK_KEY_LEN + KEYS_BLOB_OVERHEAD,
 		    &cfg) != 0 || cfg.ptlen != KEYS_DISK_KEY_LEN) {
-			warnx("unlock: the world's disk key does not open");
+			warnx("unlock: disk key: does not open");
 			goto out;
 		}
 		memcpy(in->keys, cfg.pt, KEYS_DISK_KEY_LEN);
@@ -4792,7 +4818,7 @@ add_on(int espfd, void *arg)
 	for (in->lex = 0; in->lex < 2; in->lex++)
 		if ((fp = fmemopen((void *)c.f[KEYS_CONFIG_CONF],
 		    c.len[KEYS_CONFIG_CONF], "r")) == NULL || conf_lex(fp,
-		    "the dom0.conf", conf_any, conf_take, in) != 0)
+		    "dom0.conf", conf_any, conf_take, in) != 0)
 			goto out;
 	/*
 	 * The config's and the username's last use.  A VM's root is a root
@@ -4801,7 +4827,7 @@ add_on(int espfd, void *arg)
 	blob_free(&cfg);
 	explicit_bzero(in->user, strlen(in->user));
 	if (in->sess != NULL && in->img[0] == '\0') {
-		warnx("add: that world has no session %s", in->sess);
+		warnx("add: no session %s", in->sess);
 		goto out;
 	}
 	(void)strlcpy(in->r[0].img, in->img, sizeof(in->r[0].img));
@@ -4869,7 +4895,7 @@ add_on(int espfd, void *arg)
 	 */
 	if ((in->sfd = open(in->store, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
 	    O_CLOEXEC)) < 0) {
-		warn("add: the store");
+		warn("add: store");
 		goto out;
 	}
 	for (k = 0; k < in->nr; k++) {
@@ -4878,11 +4904,10 @@ add_on(int espfd, void *arg)
 		    O_CLOEXEC)) < 0 || flock(in->r[k].fd, LOCK_EX |
 		    LOCK_NB) != 0) {
 			if (in->nr > 1)
-				warn("add: the world's root %zu: not in the "
-				    "store, or in use", k + 1);
+				warn("add: root %zu: not in store, or in use",
+				    k + 1);
 			else
-				warn("add: the root: not in the store, or in "
-				    "use");
+				warn("add: root: not in store, or in use");
 			goto out;
 		}
 		if (provision_image_open(in->r[k].fd, master, label,
@@ -5027,7 +5052,7 @@ jail_exec(const char *root, const char *target, const char *own,
 		if (st != 0 || unshare(CLONE_NEWNS | CLONE_NEWPID) != 0 ||
 		    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0 ||
 		    (pid = fork()) < 0) {
-			warn("%s: the sandbox", who);
+			warn("%s: sandbox", who);
 			_exit(1);
 		}
 		if (pid > 0)
@@ -5037,7 +5062,7 @@ jail_exec(const char *root, const char *target, const char *own,
 		    add_jail(root, sb, own) != 0 ||
 		    session_caps_drop_phase1(keep) != 0 ||
 		    session_caps_drop_phase2(keep) != 0 || setsid() < 0) {
-			warn("%s: the sandbox", who);
+			warn("%s: sandbox", who);
 			_exit(1);
 		}
 		_exit(run_tool(what, av, NULL) != 0);
@@ -5082,7 +5107,7 @@ add_xbps_run(struct add_in *in, const char *mnt, char *const *pkg,
 	}
 	memcpy(av + n, pkg, (npkg + 1) * sizeof(*av));
 	rc = jail_exec(mnt, NULL, in->own, av, ADD_CAPS_KEEP, "add",
-	    "the root: xbps-install");
+	    "root: xbps-install");
 	/* Its mount point: the jail's namespace and the bind are gone. */
 	if ((size_t)snprintf(at, sizeof(at), "%s%s", mnt, ADD_OWN_AT) >=
 	    sizeof(at) || (rmdir(at) != 0 && errno != ENOENT)) {
@@ -5111,7 +5136,7 @@ add_nvidia_conf(const char *mnt)
 	    write_exact(fd, conf, strlen(conf), NULL) == 0)
 		rc = 0;
 	if (rc != 0)
-		warn("the root's xbps config");
+		warn("root xbps config");
 	if (fd >= 0)
 		(void)close(fd);
 	if (root >= 0)
@@ -5368,7 +5393,7 @@ add_unlock(struct add_in *in, const char *esp, const char *efi)
 	FILE			*ff = NULL;
 	int			 ns, fd, r, got = 0, rc;
 
-	if ((in->keys = provision_pages(KEYS_DISK_KEY_LEN, "the disk key")) ==
+	if ((in->keys = provision_pages(KEYS_DISK_KEY_LEN, "disk key")) ==
 	    NULL)
 		return (1);
 	if ((ns = open("/proc/self/ns/mnt", O_RDONLY | O_CLOEXEC)) < 0) {
@@ -5389,7 +5414,7 @@ add_unlock(struct add_in *in, const char *esp, const char *efi)
 		(void)fclose(ff);
 	explicit_bzero(in->fstab, sizeof(in->fstab));
 	if (rc == 0 && !got) {
-		warnx("unlock: the world's fstab has no crypt line for %s",
+		warnx("unlock: fstab: no crypt line for %s",
 		    SESSION_SWMDATA_ROOT);
 		rc = 1;
 	}
@@ -5397,7 +5422,7 @@ add_unlock(struct add_in *in, const char *esp, const char *efi)
 	    "at");
 	(void)snprintf(e.mnt, sizeof(e.mnt), "%s", mnt);
 	if (rc == 0 && swmdata_open(mnt, node)) {
-		warnx("unlock: swmdata is open already");
+		warnx("unlock: swmdata open already");
 		rc = 1;
 	}
 	/*
@@ -5413,7 +5438,7 @@ add_unlock(struct add_in *in, const char *esp, const char *efi)
 	else if (rc == 0 && (snprintf(dir, sizeof(dir), "%s/%s",
 	    UPGRADE_BLOCK, dev_base(esp)) >= (int)sizeof(dir) ||
 	    sys_uevent(dir, "PARTUUID", part, sizeof(part)) != 0)) {
-		warnx("unlock: %s: no partition of a GPT disk", esp);
+		warnx("unlock: %s: not GPT partition", esp);
 		rc = 1;
 	} else if (rc == 0 && dom0_fstab_resolve(&e, part, src,
 	    sizeof(src)) != 0)
@@ -5423,17 +5448,17 @@ add_unlock(struct add_in *in, const char *esp, const char *efi)
 	    dmcrypt_open(fd, in->keys, KEYS_DISK_KEY_LEN,
 	    DMCRYPT_LUKS2_OFFSET_SECTORS, node,
 	    DMCRYPT_OPEN_PREFIX, &dc) != 0)) {
-		warnx("unlock: swmdata does not open");
+		warnx("unlock: swmdata: does not open");
 		rc = 1;
 	}
 	provision_pages_free(in->keys, KEYS_DISK_KEY_LEN);
 	in->keys = NULL;
-	if (rc == 0 && dom0_fstab_mount_one(&e, dc.node) != 0) {
+	if (rc == 0 && dom0_fstab_mount_one(&e, dc.node, "unlock") != 0) {
 		(void)dmcrypt_close(&dc);
 		rc = 1;
 	}
 	if (rc == 0)
-		printf("swmtool: swmdata open at %s\n", mnt);
+		printf("swmtool: swmdata: open at %s\n", mnt);
 	if (rc == 0 && in->dc != NULL)
 		*in->dc = dc;
 	return (rc);
@@ -5563,7 +5588,7 @@ share_on(int espfd, void *arg)
 	}
 	m = k->w.master[UPGRADE_A];
 	if (world_open(espfd, (const char *const *)in->user, in->pass,
-	    UPGRADE_SLOTS, 0, &k->w) != 0 || configs_open(espfd, m,
+	    UPGRADE_SLOTS, &k->w) != 0 || configs_open(espfd, m,
 	    (const char *const *)in->user, UPGRADE_SLOTS, cfg, c) != 0 ||
 	    (s = share_read(sfd, m, k->pt, lab)) < 0) {
 		warnx("share: the world: refused");
@@ -5743,8 +5768,7 @@ add_close_roots(struct add_in *in)
 		    provision_image_close(r->mnt, r->map, 1) != 0)
 			rc = 1;
 		if (r->map[0] != '\0' || access(dm, F_OK) == 0) {
-			warnx("the root is still mapped: reboot rescue before "
-			    "using it");
+			warnx("root: still mapped; reboot rescue before use");
 			exit(1);
 		}
 		if (r->fd >= 0)
@@ -5752,7 +5776,7 @@ add_close_roots(struct add_in *in)
 		r->fd = -1;
 	}
 	if (in->sfd >= 0 && session_store_stamp(in->sfd) != 0) {
-		warnx("add: the store's times are not one");
+		warnx("add: store times: not one");
 		rc = 1;
 	}
 	if (in->sfd >= 0)
@@ -5848,7 +5872,7 @@ update_roots(const char *esp, const char *efi, const char *own,
 	} else if (in.pass != NULL && !unlock)
 		rc = add_roots(&in, esp, efi);
 	if (rc == 0 && !unlock)
-		printf("swmtool: package update complete\n");
+		printf("swmtool: packages: updated\n");
 	cred_free(in.user, ulen);
 	cred_free(in.pass, plen);
 	return (rc);
@@ -8551,7 +8575,7 @@ cmd_add(int argc, char **argv)
 	} else if (in.pass != NULL)
 		rc = add_roots(&in, esp, efi);
 	if (rc == 0 && in.update)
-		printf("swmtool: package update complete\n");
+		printf("swmtool: packages: updated\n");
 	else if (rc == 0 && !in.open && !in.unlock && !in.points)
 		for (i = 0; in.pkg[i] != NULL; i++)
 			printf("%s: ok\n", in.pkg[i]);

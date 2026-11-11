@@ -581,20 +581,24 @@ int	kernels_flavor_sha(const char *src, const char *flavor,
  * directory gfd, bound to this box (box) and to a net VM kernel not
  * kernel, sealed again for it, its card, address, group, box and how as
  * they were, into out (at most max, *n of them; those past it said, "NIC
- * records: N not kept").  Another box's: left.  0, or -1 said.
- * upgrade_nic_put: each written over its old one, "NIC <addr>: approval
+ * records: N not kept"), each labelled as F5 names it, address and
+ * vendor:device, with its netdev and driver on the box under sys when it
+ * has them.  Another box's: left.  0, or -1 said.
+ * upgrade_nic_put: each written over its old one, "NIC <label>: approval
  * kept" said, the directory synced.  0, or -1 said.
  */
 #define UPGRADE_NICS_MAX	16
+/* "dddd:bb:dd.f vvvv:dddd", a netdev and a driver: room for all four. */
+#define UPGRADE_NIC_LABEL_LEN	96
 struct upgrade_nic {
 	char	name[KEYS_BLOB_NAME_LEN + 1];
 	uint8_t	env[KEYS_BLOB_OVERHEAD + GPU_NIC_REC_LEN];
 	size_t	len;
-	char	addr[16];
+	char	label[UPGRADE_NIC_LABEL_LEN];
 };
 int	upgrade_nic_reseal(int gfd, const uint8_t master[KEYS_MASTER_LEN],
 	    const uint8_t kernel[GPU_ROM_SHA], const uint8_t box[GPU_ROM_SHA],
-	    struct upgrade_nic *out, size_t max, size_t *n);
+	    const char *sys, struct upgrade_nic *out, size_t max, size_t *n);
 int	upgrade_nic_put(int gfd, const struct upgrade_nic *nic, size_t n);
 
 /*

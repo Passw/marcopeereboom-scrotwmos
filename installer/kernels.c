@@ -117,12 +117,12 @@ index_parse(struct kernels_lay *l)
 	size_t	i;
 
 	if (strlen((char *)l->index) != l->ilen) {
-		warnx("kernels: the index holds a NUL");
+		warnx("kernels: index: holds a NUL");
 		return (-1);
 	}
 	for (line = (char *)l->index; *line != '\0'; line = nl) {
 		if ((nl = strchr(line, '\n')) == NULL) {
-			warnx("kernels: the index's last line has no newline");
+			warnx("kernels: index: last line has no newline");
 			return (-1);
 		}
 		*nl = '\0';
@@ -131,8 +131,8 @@ index_parse(struct kernels_lay *l)
 		    strspn(h, "0123456789abcdef") != SHA256_HEX - 1 ||
 		    strcmp(h, b) != 0) {
 			*nl = '\n';
-			warnx("kernels: an index line is not a flavor, its "
-			    "version and its blob by its digest");
+			warnx("kernels: index line: not flavor, version, "
+			    "blob digest");
 			return (-1);
 		}
 		*nl++ = '\n';
@@ -161,7 +161,7 @@ index_parse(struct kernels_lay *l)
 		memcpy(l->ent[l->nent++].sha, h, SHA256_HEX);
 	}
 	if (l->nent == 0) {
-		warnx("kernels: the index names no blob");
+		warnx("kernels: index: no blob");
 		return (-1);
 	}
 	return (0);
@@ -178,7 +178,7 @@ room(int fd, const char *what, uint64_t need)
 		return (-1);
 	}
 	if ((uint64_t)sv.f_bavail * sv.f_frsize < need) {
-		warnx("kernels: %s has %llu KiB free, the kernels need %llu",
+		warnx("kernels: %s: %llu KiB free, %llu KiB needed",
 		    what, (unsigned long long)sv.f_bavail * sv.f_frsize >> 10,
 		    (unsigned long long)need >> 10);
 		return (-1);
@@ -232,8 +232,8 @@ plan_blobs(struct kernels_lay *l, int srcfd, int oldfd, int newfd)
 		if (n == ZSTD_CONTENTSIZE_ERROR ||
 		    n == ZSTD_CONTENTSIZE_UNKNOWN || n == 0 ||
 		    n > KERNELS_BLOB_MAX) {
-			warnx("kernels: %s: not a zstd frame of 1 to %llu "
-			    "bytes that says its size", zst,
+			warnx("kernels: %s: not zstd frame, sized, 1 to %llu "
+			    "bytes", zst,
 			    (unsigned long long)KERNELS_BLOB_MAX);
 			return (-1);
 		}
@@ -241,7 +241,7 @@ plan_blobs(struct kernels_lay *l, int srcfd, int oldfd, int newfd)
 		need += n;
 	}
 	/* The store's image is sparse: swmdata gives it its blocks. */
-	if (room(newfd, "the store", need) != 0 ||
+	if (room(newfd, "store", need) != 0 ||
 	    (l->host >= 0 && room(l->host, "swmdata", need) != 0))
 		return (-1);
 	return (0);
@@ -289,8 +289,7 @@ unzstd(int zfd, int fd, uint64_t size, char hex[SHA256_HEX],
 		/* Until the input is used and none is held back. */
 		do {
 			if (z == 0) {
-				warnx("kernels: %s: bytes past its frame",
-				    what);
+				warnx("kernels: %s: bytes past frame", what);
 				goto out;
 			}
 			out.dst = obuf;
@@ -303,8 +302,8 @@ unzstd(int zfd, int fd, uint64_t size, char hex[SHA256_HEX],
 				goto out;
 			}
 			if (out.pos > size - got) {
-				warnx("kernels: %s: unpacks past its %llu "
-				    "bytes", what, (unsigned long long)size);
+				warnx("kernels: %s: unpacks past %llu bytes",
+				    what, (unsigned long long)size);
 				goto out;
 			}
 			if (write_exact(fd, obuf, out.pos, NULL) != 0) {
@@ -357,8 +356,7 @@ unpack(const struct kernels_ent *e, int srcfd, int newfd)
 	if (unzstd(zfd, fd, e->size, hex, zst) != 0)
 		goto out;
 	if (strcmp(hex, e->sha) != 0) {
-		warnx("kernels: %s: does not unpack to the digest the index "
-		    "names", zst);
+		warnx("kernels: %s: digest not index's", zst);
 		goto out;
 	}
 	if (fsync(fd) != 0) {
@@ -429,7 +427,7 @@ read_back(const struct kernels_lay *l, const char *next, int newfd)
 			(void)close(fd);
 		}
 		if (!good) {
-			warnx("kernels: %s read back is not its digest",
+			warnx("kernels: %s: read back, digest differs",
 			    l->ent[i].sha);
 			return (-1);
 		}
@@ -443,7 +441,7 @@ read_back(const struct kernels_lay *l, const char *next, int newfd)
 	    l->index, l->ilen, why, sizeof(why)) == 0;
 	(void)close(fd);
 	if (!good) {
-		warnx("kernels: the index laid: %s", why);
+		warnx("kernels: index laid: %s", why);
 		return (-1);
 	}
 	return (0);
@@ -508,7 +506,7 @@ index_read(int dirfd, struct kernels_lay *l, const uint8_t *pub,
 	char		why[256];
 	int		sigfd, good;
 
-	l->index = provision_read(dirfd, "index", "kernels: the index", 1,
+	l->index = provision_read(dirfd, "index", "kernels: index", 1,
 	    KERNELS_INDEX_MAX, &l->ilen);
 	sigfd = blob_openat(dirfd, "index.sig", "index.sig", O_RDONLY,
 	    KERNELS_SIG_MAX, &st, why, sizeof(why));
@@ -553,8 +551,8 @@ kernels_lay(const char *src, const char *mnt, int host, const uint8_t *pub,
 		warn("kernels: %s", src);
 		return (-1);
 	}
-	good = index_read(srcfd, &l, pub, publen, "the index");
-	l.sig = provision_read(srcfd, "index.sig", "kernels: its signature",
+	good = index_read(srcfd, &l, pub, publen, "index");
+	l.sig = provision_read(srcfd, "index.sig", "kernels: index.sig",
 	    1, KERNELS_SIG_MAX, &l.slen);
 	(void)close(srcfd);
 	if (!good || l.sig == NULL)
@@ -585,7 +583,7 @@ kernels_flavor_sha(const char *src, const char *flavor, uint8_t out[32])
 		warn("kernels: %s", src);
 		return (-1);
 	}
-	if (!index_read(srcfd, &l, pub, publen, "the index") ||
+	if (!index_read(srcfd, &l, pub, publen, "index") ||
 	    strlen((char *)l.index) != l.ilen) {
 		(void)close(srcfd);
 		goto out;
@@ -607,7 +605,7 @@ kernels_flavor_sha(const char *src, const char *flavor, uint8_t out[32])
 		}
 	}
 	if (rc != 0)
-		warnx("kernels: %s: not in the index", flavor);
+		warnx("kernels: %s: not in index", flavor);
 out:
 	free(l.index);
 	return (rc);
@@ -620,7 +618,7 @@ fill_kernels(const char *src, const char *mnt, int host)
 	size_t		 publen;
 
 	if (src[0] != '/' || mnt[0] != '/') {
-		warnx("fill kernels: the kernels and a mount by absolute path");
+		warnx("fill kernels: kernels, mount: absolute paths only");
 		return (2);
 	}
 	if ((pub = appliance_kernel_key(&publen)) == NULL)

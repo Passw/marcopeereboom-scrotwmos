@@ -4483,12 +4483,14 @@ monitor_disks_open(int sync_fd)
 			    ALERT_DISK_LINE);
 			continue;
 		}
-		if (dom0_fstab_mount_one(&e, monitor_disks[n].node) != 0) {
+		if (dom0_fstab_mount_one(&e, monitor_disks[n].node,
+		    "dom0 init") != 0) {
 			(void)dmcrypt_close(&monitor_disks[n]);
 			monitor_disk_alert(sync_fd, swm ? ALERT_SWMDATA_OPEN :
 			    ALERT_DISK_LINE);
 			continue;
 		}
+		dom0_fstab_mounted(&e, monitor_disks[n].node);
 		(void)snprintf(monitor_disk_mnt[n], sizeof(monitor_disk_mnt[n]),
 		    "%s", e.mnt);
 		/* Its disk holds the swap (monitor_swap_open). */
