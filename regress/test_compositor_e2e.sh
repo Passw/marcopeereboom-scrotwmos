@@ -27,7 +27,7 @@ LOCK_CLIENT="$(dirname "$TEST_CLIENT")/wl_lock_client"
 VKBD="$(dirname "$TEST_CLIENT")/wl_vkbd"
 XCLIENT="$(dirname "$TEST_CLIENT")/x11_test_client"
 
-PLAN=100
+PLAN=102
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 CLIENT_PID=""
@@ -2227,17 +2227,15 @@ EOF2
 	HXA=""
 	HXB=""
 	if [ -n "$HDISP" ]; then
-		# One at a time: two X clients mapping at once, one is
-		# never managed (its map event never comes), as before.
 		env DISPLAY="$HDISP" "$XCLIENT" -D -t end_xdel -d 60000 \
 		    > "$HWORK/xa.out" 2>&1 &
 		HXA=$!
 		leg_started "$HXA"
-		wait_log '^FOCUS_IN' "$HWORK/xa.out" 50 || true
 		env DISPLAY="$HDISP" "$XCLIENT" -t end_xkeep -d 60000 \
 		    > "$HWORK/xb.out" 2>&1 &
 		HXB=$!
 		leg_started "$HXB"
+		wait_log '^FOCUS_IN' "$HWORK/xa.out" 50 || true
 		wait_log '^FOCUS_IN' "$HWORK/xb.out" 50 || true
 	fi
 	wait_log '^MAPPED' "$HWORK/wl.out" 50 || true
@@ -2286,6 +2284,87 @@ EOF2
 	fi
 	leg_stop $HXA $HXB
 	rm -rf "$HWORK"
+fi
+
+# ── Test 11i: X windows mapped at once, each managed ──
+#
+# Xwayland pairs an X window with its wl_surface through two sockets:
+# the X11 WL_SURFACE_SERIAL message and the Wayland commit.  With
+# windows mapped together the xwm reads a serial after the commit that
+# carried the buffer; a window that draws once never commits again, and
+# wlroots, which maps on a commit, never mapped it.  Two clients at once,
+# then six; every one takes WM_DELETE_WINDOW (-D), so the end's count of
+# windows asked is the count of windows managed, and each says CLOSED.
+
+echo ""
+echo "--- test 11i: X windows mapped at once, each managed ---"
+
+if [ ! -x "$XCLIENT" ] || ! command -v Xwayland > /dev/null 2>&1; then
+	skip_note "need Xwayland and x11_test_client" 2
+else
+	MWORK=$(mktemp -d /tmp/swmxmap.XXXXXX)
+	leg_dir "$MWORK"
+	leg_conf "$MWORK"
+	WLR_BACKENDS=headless \
+	WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+	XDG_RUNTIME_DIR="$MWORK" \
+	"$SWM_WL" -f "$MWORK/swm.conf" > "$MWORK/wm.log" 2>&1 &
+	MWM=$!
+	leg_started "$MWM"
+	MDISP=""
+	wait_log 'XWayland ready on :' "$MWORK/wm.log" 100 &&
+	    MDISP=$(sed -n 's/.*XWayland ready on \(:[0-9]*\).*/\1/p' \
+	    "$MWORK/wm.log" | head -1)
+	MXP=""
+	# _xmap <first> <last>: clients first..last, started together.
+	_xmap() {
+		_n=$1
+		while [ "$_n" -le "$2" ]; do
+			env DISPLAY="$MDISP" "$XCLIENT" -D -t "xmap$_n" \
+			    -d 60000 > "$MWORK/x$_n.out" 2>&1 &
+			MXP="$MXP $!"
+			leg_started "$!"
+			_n=$((_n + 1))
+		done
+		_n=$1
+		while [ "$_n" -le "$2" ]; do
+			wait_log '^FOCUS_IN' "$MWORK/x$_n.out" 50 || true
+			_n=$((_n + 1))
+		done
+	}
+	if [ -n "$MDISP" ]; then
+		_xmap 1 2
+		_xmap 3 8
+	fi
+	kill "$MWM" 2>/dev/null || true
+	wait "$MWM" 2>/dev/null || true
+	LEG_PIDS=$(echo " $LEG_PIDS " | sed "s/ $MWM / /; s/^ *//; s/ *$//")
+	_asked=$(sed -n 's/.*stop: \([0-9]*\) windows asked to close/\1/p' \
+	    "$MWORK/wm.log" | awk '{ n += $1 } END { print n + 0 }')
+	# _closed <first> <last>: how many of first..last said CLOSED.
+	_closed() {
+		_c=0
+		_n=$1
+		while [ "$_n" -le "$2" ]; do
+			grep -q '^CLOSED' "$MWORK/x$_n.out" && _c=$((_c + 1))
+			_n=$((_n + 1))
+		done
+		echo "$_c"
+	}
+	if [ "$(_closed 1 2)" -eq 2 ]; then
+		pass "two X windows mapped at once, each managed"
+	else
+		echo "    $(_closed 1 2) of 2 closed, $_asked asked"
+		fail "two X windows mapped at once, each managed"
+	fi
+	if [ "$(_closed 3 8)" -eq 6 ] && [ "$_asked" -eq 8 ]; then
+		pass "six X windows mapped at once, each managed"
+	else
+		echo "    $(_closed 3 8) of 6 closed, $_asked asked"
+		fail "six X windows mapped at once, each managed"
+	fi
+	leg_stop $MXP
+	rm -rf "$MWORK"
 fi
 
 # ── Test 12: manual regions (region = screen[N]:WxH+X+Y) ────────────

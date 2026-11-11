@@ -293,21 +293,32 @@ xwayland_new_surface_handler(struct wl_listener *listener, void *data)
 /*
  * Associate: the wlr_surface is now valid.
  * Set up map/unmap listeners on the underlying wlr_surface.
+ *
+ * wlroots maps the surface on a commit with a buffer, and hears its
+ * commits only once associated.  The pair is made from two sockets: the
+ * X11 WL_SURFACE_SERIAL message and the Wayland commit.  With X windows
+ * mapped together the xwm reads a serial late, after the commit that
+ * carried the buffer, and a window that draws once never commits again.
+ * Map it here.
  */
 static void
 xwayland_surface_associate(struct wl_listener *listener, void *data)
 {
-	struct wl_win	*ww;
+	struct wl_win		*ww;
+	struct wlr_surface	*surface;
 
 	(void)data;
 	ww = wl_container_of(listener, ww, associate);
+	surface = ww->xwayland_surface->surface;
 
 	ww->map.notify = xwayland_surface_map;
-	wl_signal_add(&ww->xwayland_surface->surface->events.map, &ww->map);
+	wl_signal_add(&surface->events.map, &ww->map);
 
 	ww->unmap.notify = xwayland_surface_unmap;
-	wl_signal_add(&ww->xwayland_surface->surface->events.unmap,
-	    &ww->unmap);
+	wl_signal_add(&surface->events.unmap, &ww->unmap);
+
+	if (wlr_surface_has_buffer(surface))
+		wlr_surface_map(surface);
 }
 
 /*
