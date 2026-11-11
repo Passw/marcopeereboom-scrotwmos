@@ -820,7 +820,9 @@ if [ -n "$UNATTENDED" ]; then
 	chvt 1 2>/dev/null
 	if _disk=$("$SWMTOOL" install --which-disk --allow-real-disk \
 	    /run/plan 2> /run/which); then
-		say "UNATTENDED: installing to $_disk"
+		_bk=$(printf '%s\n' "$_disk" | sed -n 2p)
+		_disk=$(printf '%s\n' "$_disk" | sed -n 1p)
+		say "UNATTENDED: installing to $_disk${_bk:+, backup disk $_bk}"
 		: > /run/rc
 		# shellcheck disable=SC2086
 		{ "$SWMTOOL" install --batch --allow-real-disk --log "$LOG" \
@@ -896,26 +898,36 @@ while :; do
 				printf "\n%s\n\n" "STICK PLAN (swm/plan):"
 				sed "/^[[:space:]]*password_hash/d
 				    s/^/    /" /run/plan
-				disk=$(swmtool install --which-disk --force \
-				    --allow-real-disk /run/plan) || {
-					echo "STICK PLAN: refused"
-					exit "$WIZARD"
-				}
 			else
 				swmtool plan -B "$BASE" -o /run/plan ||
 				    exit "$WIZARD"
-				disk=$(sed -n "s/^disk *= *//p" /run/plan)
 			fi
-			name=${disk#/dev/}
-			model=$(cat "/sys/block/$name/device/model" 2>/dev/null)
-			sz=$(cat "/sys/block/$name/size" 2>/dev/null || echo 0)
-			printf "\nERASES: %s (%s, %s GiB), all data lost\n" \
-			    "$name" "${model:-no model}" "$(( sz / 2097152 ))"
-			printf "CONFIRM: type %s to install, else restart: " \
-			    "$name"
-			read -r ans || exit "$WIZARD"
-			[ "$ans" = "$name" ] || [ "$ans" = "$disk" ] ||
-			    exit "$NOTCONFIRMED"
+			# The disk, then the backup disk if any, as the
+			# install resolves them: each confirmed below.
+			disks=$(swmtool install --which-disk --force \
+			    --allow-real-disk /run/plan) || {
+				echo "PLAN: refused"
+				exit "$WIZARD"
+			}
+			# Each disk the install erases, typed by its name.
+			confirm() {
+				name=${1#/dev/}
+				model=$(cat "/sys/block/$name/device/model" \
+				    2>/dev/null)
+				sz=$(cat "/sys/block/$name/size" 2>/dev/null ||
+				    echo 0)
+				printf "\nERASES: %s (%s, %s GiB), %s\n" "$name" \
+				    "${model:-no model}" "$(( sz / 2097152 ))" \
+				    "all data lost"
+				printf "CONFIRM: type %s to install, %s: " \
+				    "$name" "else restart"
+				read -r ans || exit "$WIZARD"
+				[ "$ans" = "$name" ] || [ "$ans" = "$1" ] ||
+				    exit "$NOTCONFIRMED"
+			}
+			for d in $disks; do
+				confirm "$d"
+			done
 			trap "" INT QUIT
 			: > /run/rc
 			{ swmtool install --allow-real-disk --force \

@@ -120,6 +120,9 @@ struct appliance_target {
 	unsigned long long	 ram_bytes;
 	const char		*esp;
 	const char		*fill;
+	/* The backup disk the gates passed, and its new UUID; NULL none. */
+	const char		*backup;
+	const char		*backup_uuid;
 };
 
 struct appliance {

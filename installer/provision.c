@@ -63,6 +63,8 @@
 
 #include "installer/install.h"
 #include "installer/provision.h"
+#include "lib/libsession/mon_place.h"	/* place_rec_store, _sess_path */
+#include "lib/libsession/mon_points.h"	/* POINTS_STORE_DIR */
 #include "lib/libsession/session.h"	/* session_image_label_valid */
 
 #include <sys/mman.h>
@@ -139,6 +141,8 @@ struct prov_keys {
 	size_t			nsblob;
 	/* Each world's kernel store's name, from its master. */
 	char			kname[PROV_WORLDS_MAX][KEYS_BLOB_NAME_LEN + 1];
+	/* Each backed-up world's place and its record (provision_place_*). */
+	struct keys_place_rec	place[PROV_WORLDS_MAX];
 	int			espfd;
 	int			swmfd;
 	int			storefd;
@@ -1117,6 +1121,18 @@ image_ok(const struct prov_install *in, size_t i)
 	return (1);
 }
 
+/* World w's home image's label: its first home image's, or NULL. */
+static const char *
+home_label(const struct prov_install *in, size_t w)
+{
+	size_t	i;
+
+	for (i = 0; i < in->nimage; i++)
+		if (in->images[i].world == w && in->images[i].home)
+			return (in->images[i].label);
+	return (NULL);
+}
+
 /*
  * Every input, before a key is made or a file written.  pt is
  * KEYS_CONFIG_MAX of scratch.  1 if the install can be laid.
@@ -1125,6 +1141,7 @@ static int
 install_ok(const struct prov_install *in, uint8_t *pt)
 {
 	const char	*user[KEYS_MAX_SLOTS];
+	char		 sp[KEYS_PLACE_ADDR_MAX];
 	size_t		 nslot = 0, w, i, j, n;
 
 	if (in->release_pk == NULL || in->esp == NULL ||
@@ -1196,7 +1213,126 @@ install_ok(const struct prov_install *in, uint8_t *pt)
 			return (0);
 		}
 	}
+	/* A backed-up world: its home image, its session's name, a place. */
+	for (w = 0; w < in->nworld; w++)
+		if (in->worlds[w].backup != NULL && (in->backup_uuid == NULL ||
+		    home_label(in, w) == NULL || place_sess_path("",
+		    in->worlds[w].backup, sp, sizeof(sp)) != 0)) {
+			warnx("BACKUP DISK: world %zu: no home image, "
+			    "session or disk", w);
+			return (0);
+		}
 	return (1);
+}
+
+int
+provision_place_make(const uint8_t master[KEYS_MASTER_LEN],
+    const uint8_t home[KEYS_HOME_KEY_LEN], const char *label,
+    const char *session, const char *uuid, const char *pass,
+    struct keys_place_rec *r)
+{
+	char	sp[KEYS_PLACE_ADDR_MAX];
+
+	memset(r, 0, sizeof(*r));
+	r->kind = KEYS_PLACE_USB;
+	if (place_sess_path("", session, sp, sizeof(sp)) != 0 ||
+	    snprintf(r->addr, sizeof(r->addr), "usb:%s/%s", uuid, sp) >=
+	    (int)sizeof(r->addr) || keys_place_new(&r->place, home,
+	    label) != 0 || keys_place_header(&r->place, pass, r->hdr,
+	    sizeof(r->hdr)) != sizeof(r->hdr) ||
+	    keys_screen_hash(master, pass, r->screen) != 0) {
+		warnx("BACKUP DISK: %s: no place keys", session);
+		explicit_bzero(r, sizeof(*r));
+		return (-1);
+	}
+	return (0);
+}
+
+int
+provision_place_put(int storefd, int placefd,
+    const uint8_t master[KEYS_MASTER_LEN], const char *session,
+    const struct keys_place_rec *r, const struct timespec ts[2])
+{
+	static const char *const	hn[2] = { "h1", "h0" };
+	uint8_t				m[KEYS_MASTER_LEN];
+	char				sp[KEYS_PLACE_ADDR_MAX];
+	char				dir[KEYS_TT_DIR_LEN + 1];
+	int				pfd = -1, tfd = -1, dfd = -1, fd, i;
+	int				rc = -1;
+
+	if (place_sess_path("", session, sp, sizeof(sp)) != 0 ||
+	    keys_tt_dir(master, session, dir) != 0) {
+		warnx("BACKUP DISK: %s: no session name", session);
+		return (-1);
+	}
+	/* The place: the session's directory, h1 then h0, as a make. */
+	if ((mkdirat(placefd, sp, 0700) != 0 && errno != EEXIST) ||
+	    (pfd = openat(placefd, sp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0) {
+		warn("BACKUP DISK: %s", sp);
+		goto out;
+	}
+	for (i = 0; i < 2; i++) {
+		if ((fd = openat(pfd, hn[i], O_WRONLY | O_CREAT | O_EXCL |
+		    O_NOFOLLOW | O_CLOEXEC, 0600)) < 0 ||
+		    write_exact(fd, r->hdr, sizeof(r->hdr), NULL) != 0 ||
+		    fsync(fd) != 0) {
+			warn("BACKUP DISK: %s/%s", sp, hn[i]);
+			if (fd >= 0)
+				(void)close(fd);
+			goto out;
+		}
+		(void)close(fd);
+	}
+	if (fsync(pfd) != 0 || fsync(placefd) != 0) {
+		warn("BACKUP DISK: %s", sp);
+		goto out;
+	}
+	/* The record: the session's, in its directory in the store's tt/. */
+	if ((mkdirat(storefd, POINTS_STORE_DIR, 0700) != 0 &&
+	    errno != EEXIST) || (tfd = openat(storefd, POINTS_STORE_DIR,
+	    O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0 ||
+	    (mkdirat(tfd, dir, 0700) != 0 && errno != EEXIST) ||
+	    (dfd = openat(tfd, dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0 || keys_tt_master(master, dir, m) != 0 ||
+	    place_rec_store(dfd, PLACE_REC, m, r) != 0 ||
+	    utimensat(dfd, PLACE_REC, ts, AT_SYMLINK_NOFOLLOW) != 0 ||
+	    futimens(dfd, ts) != 0 || futimens(tfd, ts) != 0 ||
+	    fsync(tfd) != 0 || fsync(storefd) != 0) {
+		warnx("BACKUP DISK: %s: no record", session);
+		goto out;
+	}
+	rc = 0;
+out:
+	explicit_bzero(m, sizeof(m));
+	if (pfd >= 0)
+		(void)close(pfd);
+	if (tfd >= 0)
+		(void)close(tfd);
+	if (dfd >= 0)
+		(void)close(dfd);
+	return (rc);
+}
+
+/*
+ * Each backed-up world's place on the backup disk and its record in the
+ * store (provision_place_put), each wiped once laid.  0, or -1.
+ */
+static int
+place_puts(struct prov_keys *k, const struct prov_install *in)
+{
+	struct timespec	ts[2];
+	size_t		w;
+	int		rc = 0;
+
+	ts[0] = ts[1] = in->stamp;
+	for (w = 0; rc == 0 && w < in->nworld; w++)
+		if (in->worlds[w].backup != NULL)
+			rc = provision_place_put(k->storefd, in->backup_fd,
+			    k->master[w], in->worlds[w].backup, &k->place[w],
+			    ts);
+	explicit_bzero(k->place, sizeof(k->place));
+	return (rc);
 }
 
 uint8_t *
@@ -1943,6 +2079,11 @@ provision(const struct prov_install *in)
 				    w, i);
 				goto out;
 			}
+		/* Its backup place's keys and header: slot A's password. */
+		if (wo->backup != NULL && provision_place_make(k->master[w],
+		    k->home[w], home_label(in, w), wo->backup,
+		    in->backup_uuid, wo->slot[0].pass, &k->place[w]) != 0)
+			goto out;
 	}
 	if ((wlen = keys_serialize(&k->kw, k->wrapbuf,
 	    sizeof(k->wrapbuf))) == 0) {
@@ -2036,7 +2177,8 @@ provision(const struct prov_install *in)
 	if ((k->swmfd >= 0 && (swmdata_make(k) != 0 ||
 	    nic_records(k, in) != 0)) ||
 	    (k->storefd >= 0 && (share_blobs(k, in) != 0 ||
-	    swap_blobs(k, in) != 0 || place_blobs(k, in) != 0)))
+	    swap_blobs(k, in) != 0 || place_blobs(k, in) != 0 ||
+	    place_puts(k, in) != 0)))
 		goto out;
 	worlds_done(k, in, 0);
 

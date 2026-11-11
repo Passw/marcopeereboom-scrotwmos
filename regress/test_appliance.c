@@ -77,7 +77,9 @@
  *     leaves the mapping fails the step, after one more; a close that
  *     fails is closed again by the trap), or, swap_fill = no, the swap
  *     partition made and nothing filled or opened, the lay-down (C); the
- *     scripts in a clean environment;
+ *     scripts in a clean environment; with a backup disk, still five
+ *     steps, the format's line saying it, the disk erased (wipefs) and
+ *     made one xfs of its UUID;
  *   - a root's own files, laid under its root fd (under the umask the
  *     install gives each fill, 022): the locale, the fonts, foot, the
  *     resolver file (a link there kept), the root 0755, .old_root, the
@@ -607,6 +609,7 @@ build(void *arg)
 	at(b->release, r, sizeof(r));
 	if (answer_parse(a, &b->ans) != 0)
 		return (-1);
+	memset(&t, 0, sizeof(t));
 	t.disk = b->disk;
 	t.disk_bytes = b->disk_bytes;
 	t.ram_bytes = b->ram_bytes;
@@ -1565,6 +1568,7 @@ static char	swmtool[1024];
 static char	w_install[] = "install", w_batch[] = "--batch",
 		w_force[] = "--force", w_passwords[] = "--passwords",
 		w_dry[] = "--dry-run", w_sys[] = "-S", w_log[] = "--log",
+		w_devroot[] = "-D",
 		w_upgrade[] = "update-boot", w_esp[] = "--esp",
 		w_passwd[] = "passwd",
 		w_add[] = "add", w_update[] = "update-root",
@@ -8884,6 +8888,81 @@ main(int argc, char **argv)
 	else
 		FAILM("the plan's steps are wrong");
 
+#define BK_UUID	"0b1d2e3f-4a5b-4c6d-8e7f-a0b1c2d3e4f5"
+	/*
+	 * A backup disk (backup_disk): the format step erases it whole and
+	 * makes it one xfs of its UUID, the place's address; still five
+	 * steps.  Run with stand-in tools, no swap: nothing mapped.
+	 */
+	TEST("the plan with a backup disk: erased, one xfs of its uuid");
+	{
+		static const char	 bu[] = BK_UUID;
+		struct appliance_disk	 d = b.app.layout;
+		struct appliance_calls	 c;
+		struct plan		 plan;
+		char *const		*fv;
+		char			 fake[512], sc[512], lg[512];
+		char			 cmd[4096], p2[] = FAKE_DISK "p2";
+		char			 bk[] = "/dev/sdq", bid[sizeof(bu)];
+		uint8_t			*got;
+		size_t			 glen;
+		const char		*m;
+		int			 st;
+
+		c.shred = appliance_shred;
+		c.parts = appliance_parts;
+		c.laydown = appliance_laydown;
+		c.arg = &b.app;
+		c.what = "lay";
+		(void)snprintf(bid, sizeof(bid), "%s", bu);
+		d.swap_mib = 0;
+		d.swap = NULL;
+		d.swmdata = p2;
+		d.backup = bk;
+		d.backup_uuid = bid;
+		ok = plan_appliance(FAKE_DISK, &d, &c, &plan) == 0 &&
+		    plan.n == 5;
+		fv = ok ? plan.step[3].argv : NULL;
+		ok = ok && strcmp(plan.step[3].desc,
+		    "Formatting: boot, backup disk") == 0 &&
+		    strcmp(fv[4], FAKE_DISK "p1") == 0 &&
+		    strcmp(fv[5], "-") == 0 && strcmp(fv[6], bk) == 0 &&
+		    strcmp(fv[7], bu) == 0 && fv[8] == NULL;
+		at("bkfake", fake, sizeof(fake));
+		(void)mkdir(fake, 0755);
+		at("bkformat.sh", sc, sizeof(sc));
+		at("bkformat.log", lg, sizeof(lg));
+		if (ok)
+			puts_to(sc, fv[2], 0644);
+		(void)snprintf(buf, sizeof(buf), "#!/bin/sh\n"
+		    "echo \"${0##*/} $*\" >> '%s'\n", lg);
+		(void)snprintf(cmd, sizeof(cmd), "%s/mkfs.vfat", fake);
+		puts_to(cmd, buf, 0755);
+		(void)snprintf(cmd, sizeof(cmd), "%s/wipefs", fake);
+		puts_to(cmd, buf, 0755);
+		(void)snprintf(cmd, sizeof(cmd), "%s/mkfs.xfs", fake);
+		puts_to(cmd, buf, 0755);
+		(void)unlink(lg);
+		(void)snprintf(cmd, sizeof(cmd), "env -i "
+		    "PATH='%s:/usr/bin:/bin' sh '%s' " FAKE_DISK "p1 - '%s' "
+		    "'%s' >/dev/null 2>&1", fake, sc, bk, bu);
+		st = ok ? system(cmd) : -1;
+		got = slurp(lg, &glen);
+		m = got != NULL ? (char *)got : "";
+		ok = ok && st == 0 && strcmp(m, "mkfs.vfat -F 32 -n ESP "
+		    FAKE_DISK "p1\nwipefs -a -q /dev/sdq\n"
+		    "mkfs.xfs -q -f -m uuid=" BK_UUID " /dev/sdq\n") == 0;
+		if (!ok)
+			printf("\n    log: %s", m);
+		free(got);
+		if (plan.n > 0)
+			plan_free(&plan);
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM("the backup disk not erased, or not its xfs");
+
 	/*
 	 * The format script itself, run with the arguments the plan gives
 	 * it and stand-in tools on its PATH, each saying its arguments to a
@@ -9536,6 +9615,7 @@ main(int argc, char **argv)
 		struct appliance_target	 t;
 		unsigned long		 esp0 = b.app.layout.esp_mib;
 
+		memset(&t, 0, sizeof(t));
 		t.disk = b.disk;
 		t.disk_bytes = b.disk_bytes;
 		t.ram_bytes = b.ram_bytes;
@@ -11673,6 +11753,74 @@ main(int argc, char **argv)
 			PASS();
 		else
 			FAILM("the dry run failed");
+
+		/*
+		 * A backup disk, a USB disk by its by-id name (-D, the
+		 * fixture's /dev): the dry run formats it; the loop guard
+		 * holds it as the disk's, so a loop install with a backup
+		 * disk that is no loop is refused, naming it, nothing run.
+		 */
+		TEST("a backup disk: in the dry run; the loop guard holds it");
+		{
+			char	*dv[11], bsys[600], bdev[600];
+
+			at("bsys/usb1/1-1/block/sdu", p, sizeof(p));
+			(void)mkdirs(p, 0755);
+			at("bsys/blk", bsys, sizeof(bsys));
+			(void)mkdir(bsys, 0755);
+			at("bsys/blk/sdu", p, sizeof(p));
+			(void)symlink("../usb1/1-1/block/sdu", p);
+			at("bsys/blk/sdu/size", p, sizeof(p));
+			puts_to(p, "134217728\n", 0644);
+			at("bsys/blk/sdu/removable", p, sizeof(p));
+			puts_to(p, "1\n", 0644);
+			at("bsys/blk/loop9999", p, sizeof(p));
+			(void)mkdir(p, 0755);
+			at("bsys/blk/loop9999/size", p, sizeof(p));
+			puts_to(p, "134217728\n", 0644);
+			at("bsys/blk/loop9999/removable", p, sizeof(p));
+			puts_to(p, "0\n", 0644);
+			at("bdev/disk/by-id", p, sizeof(p));
+			(void)mkdirs(p, 0755);
+			at("bdev/disk/by-id/usb-WD_Elements_SU-0:0", p,
+			    sizeof(p));
+			(void)symlink("../../sdu", p);
+			at("bdev", bdev, sizeof(bdev));
+			answer_at("bk.conf", "us", FAKE_DISK, "UTC", REPO,
+			    "swap = 1G\nbackup_disk = "
+			    "/dev/disk/by-id/usb-WD_Elements_SU-0:0\n");
+			at("bk.conf", q, sizeof(q));
+			dv[0] = mine;
+			dv[1] = w_install;
+			dv[2] = w_dry;
+			dv[3] = w_passwords;
+			dv[4] = pwf;
+			dv[5] = w_sys;
+			dv[6] = bsys;
+			dv[7] = w_devroot;
+			dv[8] = bdev;
+			dv[9] = q;
+			dv[10] = NULL;
+			ok = run_log("bkdry", NULL, NULL, dv) == 0 &&
+			    logged("bkdry", "4. Formatting: boot, 1024 MiB "
+			    "swap, random fill, backup disk") &&
+			    logged("bkdry", "/dev/sdu");
+			dv[2] = w_passwords;
+			dv[3] = pwf;
+			dv[4] = w_sys;
+			dv[5] = bsys;
+			dv[6] = w_devroot;
+			dv[7] = bdev;
+			dv[8] = q;
+			dv[9] = NULL;
+			ok = ok && run_log("bkloop", NULL, NULL, dv) == 3 &&
+			    logged("bkloop", "refusing to install to /dev/sdu: "
+			    "it is not a loop device");
+		}
+		if (ok)
+			PASS();
+		else
+			FAILM("not in the dry run, or past the loop guard");
 
 		/*
 		 * The fill's words, as appliance_compute makes them, to swmtool

@@ -155,19 +155,27 @@ v_timezone(const char *s)
 /*
  * A disk: a rule word, a /dev path with a safe charset, or a name under
  * /dev/disk/by-id (INSTALL_DISK_BYID), one component: the serial's dots
- * and colons too.
+ * and colons too.  The backup disk by that name alone: sdX moves.
  */
 static int
-v_disk(const char *s)
+v_byid(const char *s)
 {
 	const size_t	n = sizeof(INSTALL_DISK_BYID) - 1;
 
+	if (strncmp(s, INSTALL_DISK_BYID, n) != 0 || strcmp(s + n, ".") == 0 ||
+	    strcmp(s + n, "..") == 0)
+		return (-1);
+	return (charset(s + n, LOWER UPPER DIGIT "_-.:", 128));
+}
+
+static int
+v_disk(const char *s)
+{
 	if (strcmp(s, "largest") == 0 || strcmp(s, "largest-nvme") == 0 ||
 	    strcmp(s, "only") == 0)
 		return (0);
-	if (strncmp(s, INSTALL_DISK_BYID, n) == 0)
-		return (strcmp(s + n, ".") == 0 || strcmp(s + n, "..") == 0 ?
-		    -1 : charset(s + n, LOWER UPPER DIGIT "_-.:", 128));
+	if (strncmp(s, INSTALL_DISK_BYID, sizeof(INSTALL_DISK_BYID) - 1) == 0)
+		return (v_byid(s));
 	if (strncmp(s, "/dev/", 5) != 0)
 		return (-1);
 	return (charset(s, LOWER UPPER DIGIT "/_-", 128));
@@ -669,6 +677,14 @@ answer_has_set(const char *sets, const char *set)
 }
 
 int
+answer_world_backup(const struct install_answer *ans,
+    const struct install_world *w)
+{
+	return (ans->backup_disk != NULL && strcmp(w->kind, "ab") == 0 &&
+	    strcmp(w->isolation, "container") == 0);
+}
+
+int
 answer_world_shares(const struct install_answer *ans,
     const struct install_world *w)
 {
@@ -718,6 +734,7 @@ static const struct field fields[] = {
 	{ "dns",		offsetof(struct install_answer, dns),		0, v_dns },
 	{ "allow_hotplug",	offsetof(struct install_answer, allow_hotplug),	0, v_yesno },
 	{ "points",		offsetof(struct install_answer, points),	0, v_yesno },
+	{ "backup_disk",	offsetof(struct install_answer, backup_disk),	0, v_byid },
 	{ "swap",		offsetof(struct install_answer, swap),		0, v_swap },
 	{ "swap_fill",		offsetof(struct install_answer, swap_fill),	0, v_yesno },
 	{ "dark",		offsetof(struct install_answer, dark),		0, v_yesno },
@@ -738,6 +755,7 @@ static const struct {
 	/* plan_gen's question: "Swap (auto/none/8G/4096M)". */
 	{ "swap", "not auto, none, or 1-6 digits and M or G, at least "
 	    INSTALL_SWAP_MIN_MIB_S "M" },
+	{ "backup_disk", "not " INSTALL_DISK_BYID "<name>" },
 };
 
 static const char *
@@ -1282,6 +1300,33 @@ answer_network(const char *path, struct install_answer *ans)
 	return (0);
 }
 
+/*
+ * The backup disk: a dom0's, not the install disk, and a world to back
+ * up.  0, or -1 said.
+ */
+static int
+answer_backup(const char *path, const struct install_answer *ans, int dom0)
+{
+	size_t	w;
+
+	if (!dom0) {
+		warnx("%s: backup_disk: dom0 only", path);
+		return (-1);
+	}
+	if (strcmp(ans->backup_disk, ans->disk) == 0) {
+		warnx("%s: backup_disk: install disk", path);
+		return (-1);
+	}
+	for (w = 0; w < ans->nworld && !answer_world_backup(ans,
+	    &ans->world[w]); w++)
+		;
+	if (w == ans->nworld) {
+		warnx("%s: backup_disk: no A/B container world", path);
+		return (-1);
+	}
+	return (0);
+}
+
 int
 answer_parse(const char *path, struct install_answer *ans)
 {
@@ -1395,6 +1440,14 @@ answer_parse(const char *path, struct install_answer *ans)
 	if (dom0)
 		answer_default(&ans->points, "yes");
 	/*
+	 * The backup disk: a dom0's (byol has no backup place), another
+	 * disk than the install's, for an A/B world with a home.
+	 */
+	if (ans->backup_disk != NULL && answer_backup(path, ans, dom0) != 0) {
+		answer_free(ans);
+		return (-1);
+	}
+	/*
 	 * Swap, a dom0's or a byol's: partition 2 of its disk, or none;
 	 * filled with random data or left as the disk had it.
 	 */
@@ -1452,6 +1505,7 @@ answer_free(struct install_answer *ans)
 	free(ans->erase);
 	free(ans->unattended);
 	free(ans->points);
+	free(ans->backup_disk);
 	free(ans->swap);
 	free(ans->swap_fill);
 	free(ans->dark);

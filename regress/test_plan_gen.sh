@@ -47,7 +47,15 @@
 # questions ask the swap size (auto by default; a bad one asked again)
 # and the fill (yes by
 # default; not asked when the swap is none); a byol, or a run without
-# them, is asked neither.  A dom0 is asked its keyboard after the base
+# them, is asked neither.  A dom0's advanced questions ask a backup disk
+# last, after the worlds, only when an A/B world is a container and a
+# USB disk other than the install disk and the stick (the media, by its
+# label) has a by-id name: the install disk, a SATA disk, the stick and
+# a disk with no name asked again, each by name, the plan naming the
+# disk by its serial's by-id name (never wwn-, a partition or sdX), none
+# writing no key; with no such disk, no A/B container, or a byol,
+# nothing asked.  A dom0 is asked
+# its keyboard after the base
 # (first on the media, the base given), as a byol is, and only a layout the release compiled (keymaps/) is
 # taken; with none on the media the wizard refuses.  Its timezone is UTC,
 # not asked or said.  The wizard never offers the
@@ -63,7 +71,7 @@
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 . "$ROOT/regress/tally.sh"
-PLAN=64
+PLAN=68
 
 [ -x "$SWMTOOL" ] || skip "swmtool not built (make -C installer)"
 
@@ -127,13 +135,17 @@ wizard() {
 	      printf '%s\n' "${MEDIA_KBD-de}"
 	  cat "$1"; } > "$W/wizard.in"
 	# shellcheck disable=SC2086
+	# DEVROOT: the disks' /dev, by-id links in it; none by default.
+	[ -z "${DEVROOT:-}" ] || _b="$_b -D $DEVROOT"
 	if [ -n "${3:-}" ]; then
-		"$SWMTOOL" plan $_b -S "$W/sys" -G "${GPUS:-$W/nogpu}" -R "$REL" \
+		"$SWMTOOL" plan $_b -S "${SYS:-$W/sys}" \
+		    -G "${GPUS:-$W/nogpu}" -R "$REL" \
 		    -M "$MARK" \
 		    -F "${FETCH:-$W/fetch}" -Q "$W/query" -o "$3" \
 		    < "$W/wizard.in" > "$2" 2>&1
 	else
-		"$SWMTOOL" plan $_b -S "$W/sys" -G "${GPUS:-$W/nogpu}" -R "$REL" \
+		"$SWMTOOL" plan $_b -S "${SYS:-$W/sys}" \
+		    -G "${GPUS:-$W/nogpu}" -R "$REL" \
 		    -M "$MARK" \
 		    -F "${FETCH:-$W/fetch}" -Q "$W/query" \
 		    < "$W/wizard.in" > "$2" 2>&1
@@ -560,6 +572,87 @@ wizard "$W/dom0n.in" "$W/dom0n.out" "$W/dom0n.plan"
     "$W/byol.out" &&
     pass "swap_fill is not asked without advanced; a byol's is, as a dom0's" ||
     fail "swap_fill asked without advanced, or not of a byol"
+
+# --- dom0's backup disk: a USB disk, by its by-id name, after the worlds --
+# A box of its own (SYS, DEVROOT): sdz the install disk, sdx a SATA disk,
+# sdu a USB disk, sdv a USB disk udev names nothing, sdm the stick (USB,
+# its partition labelled as the media's); udev's links, a partition's
+# and a wwn- one among them.  dev1 has sdz's alone.
+# <dir> <name> <sectors> <removable>: a disk, on USB when dir is usb.
+bdisk() {
+	if [ "$1" = usb ]; then
+		mkdir -p "$W/bdev/usb1/1-1/block/$2"
+		ln -s "../bdev/usb1/1-1/block/$2" "$W/bsys/$2"
+	else
+		mkdir -p "$W/bsys/$2"
+	fi
+	echo "$3" > "$W/bsys/$2/size"
+	echo "$4" > "$W/bsys/$2/removable"
+}
+mkdir -p "$W/bsys" "$W/dev/disk/by-id" "$W/dev1/disk/by-id"
+bdisk ata sdz 134217728 0
+bdisk ata sdx 67108864 0
+bdisk usb sdu 268435456 1
+bdisk usb sdv 268435456 1
+bdisk usb sdm 16777216 1
+mkdir -p "$W/bsys/sdm/sdm1"
+# sdm1's node: a FAT32 boot sector labelled SWMINSTALL.
+head -c 512 /dev/zero > "$W/dev/sdm1"
+printf 'SWMINSTALL ' | dd of="$W/dev/sdm1" bs=1 seek=71 conv=notrunc 2>/dev/null
+printf 'FAT32   ' | dd of="$W/dev/sdm1" bs=1 seek=82 conv=notrunc 2>/dev/null
+printf '\125\252' | dd of="$W/dev/sdm1" bs=1 seek=510 conv=notrunc 2>/dev/null
+ln -s ../../sdz "$W/dev/disk/by-id/ata-Fixture_Disk_SZ"
+ln -s ../../sdx "$W/dev/disk/by-id/ata-Data_Disk_SX"
+ln -s ../../sdu "$W/dev/disk/by-id/wwn-0x5000c500a1b2c3d4"
+ln -s ../../sdu "$W/dev/disk/by-id/usb-WD_Elements_SU-0:0"
+ln -s ../../sdu1 "$W/dev/disk/by-id/usb-WD_Elements_SU-0:0-part1"
+ln -s ../../sdm "$W/dev/disk/by-id/usb-Stick_SM-0:0"
+ln -s ../../sdz "$W/dev1/disk/by-id/ata-Fixture_Disk_SZ"
+# After the worlds: the install disk, the SATA disk, the stick and the
+# disk with no name each refused by name, then sdu, its serial's link.
+printf '%s\n' "" "" yes "" "" "" "" "" a b "" "" "" "" "" "" "" done \
+    sdz sdx sdm sdv sdu > "$W/bk.in"
+SYS="$W/bsys" DEVROOT="$W/dev" wizard "$W/bk.in" "$W/bk.out" "$W/bk.plan"
+[ "$_rc" = 0 ] && grep -q "Backup disk (none/sdu) \[none\]: " "$W/bk.out" &&
+    grep -q "'sdz': install disk" "$W/bk.out" &&
+    grep -q "'sdx': not USB" "$W/bk.out" &&
+    grep -q "'sdm': THIS STICK" "$W/bk.out" &&
+    grep -q "'sdv': no by-id name" "$W/bk.out" &&
+    grep -qx "backup_disk    = /dev/disk/by-id/usb-WD_Elements_SU-0:0" \
+    "$W/bk.plan" &&
+    [ "$(sed -n '$p' "$W/bk.plan")" = \
+    "backup_disk    = /dev/disk/by-id/usb-WD_Elements_SU-0:0" ] &&
+    pass "dom0: a USB backup disk asked after the worlds, by-id in the plan" ||
+    { show "$W/bk.out"; fail "dom0: the backup disk not asked or not written"; }
+printf '%s\n' "" "" yes "" "" "" "" "" a b "" "" "" "" "" "" "" done "" \
+    > "$W/bkn.in"
+SYS="$W/bsys" DEVROOT="$W/dev" wizard "$W/bkn.in" "$W/bkn.out" "$W/bkn.plan"
+[ "$_rc" = 0 ] && grep -q "Backup disk (none/" "$W/bkn.out" &&
+    ! grep -q backup_disk "$W/bkn.plan" &&
+    pass "dom0: backup disk none by default, no key" ||
+    { show "$W/bkn.out"; fail "dom0: backup disk none wrote a key"; }
+# No second USB disk by id; no advanced; an A/B world a VM: none asked.
+printf '%s\n' "" "" yes "" "" "" "" "" a b "" "" "" "" "" "" "" done \
+    > "$W/bk1.in"
+SYS="$W/bsys" DEVROOT="$W/dev1" wizard "$W/bk1.in" "$W/bk1.out" "$W/bk1.plan"
+printf '%s\n' "" "" yes "" "" "" "" "" a b vm "" "" "" "" "" done \
+    > "$W/bkv.in"
+SYS="$W/bsys" DEVROOT="$W/dev" wizard "$W/bkv.in" "$W/bkv.out" "$W/bkv.plan"
+[ "$_rc" = 0 ] && ! grep -q "Backup disk" "$W/bk1.out" "$W/dom0r.out" \
+    "$W/bkv.out" &&
+    ! grep -q backup_disk "$W/bk1.plan" "$W/dom0r.plan" "$W/bkv.plan" &&
+    grep -qx "world_isolation\[ab\]	= vm" "$W/bkv.plan" &&
+    pass "dom0: no USB disk by id, or no A/B home: none asked" ||
+    { show "$W/bkv.out"; fail "dom0: backup disk asked with nothing to back"; }
+MEDIA_BASE=byol
+SYS="$W/bsys" DEVROOT="$W/dev" wizard "$W/mbyol.in" "$W/bkb.out" \
+    "$W/bkb.plan"
+MEDIA_BASE=
+[ "$_rc" = 0 ] && grep -q "Swap (auto" "$W/bkb.out" &&
+    ! grep -q "Backup disk" "$W/bkb.out" &&
+    ! grep -q backup_disk "$W/bkb.plan" &&
+    pass "byol: advanced asks no backup disk" ||
+    { show "$W/bkb.out"; fail "byol: a backup disk asked"; }
 
 # --- other packages: a repo on a path; no network --------------------------
 # A path's own index is asked (nothing fetched); a name not there, again.

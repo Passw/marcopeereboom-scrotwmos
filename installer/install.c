@@ -144,7 +144,8 @@ install_usage(void)
 	    "[--allow-real-disk] [--batch]\n"
 	    "                       [--passphrase-file <file>] [--passwords <file>]\n"
 	    "                       [--log <file>]\n"
-	    "                       [-S <block dir, a fixture: never runs>]\n"
+	    "                       [-S <block dir, a fixture: never runs> "
+	    "[-D <its /dev>]]\n"
 	    "                       <answer-file>\n"
 	    "exit: 0 installed, 1 failed once the disk was written, 2 a misuse,\n"
 	    "      3 refused before anything was written\n");
@@ -381,6 +382,32 @@ machine_firmware(const struct install_answer *ans,
 	    plan_appliance(t->disk, &a->layout, c, p) != 0 ? -1 : 0);
 }
 
+/*
+ * The plan's backup disk through the gates the disk passes (a whole disk,
+ * not the stick, not in use, one with data only with force: the same
+ * confirm or erase = yes), a USB disk as F11's p takes one (the monitor
+ * finds a place on USB alone; a loop, a test's), never the install disk.
+ * Its /dev path, or NULL said.
+ */
+static char *
+backup_resolve(const struct install_answer *ans, const char *disk, int force,
+    const char *sysroot, const char *devroot)
+{
+	char	*b;
+
+	if ((b = disk_resolve(ans->backup_disk, force, sysroot,
+	    sysroot != NULL ? "/dev/null" : NULL, devroot)) == NULL)
+		return (NULL);
+	if (strcmp(b, disk) == 0)
+		warnx("backup_disk %s: install disk", b);
+	else if (!disk_usb(sysroot, b) && !disk_is_loop(b))
+		warnx("backup_disk %s: not USB", b);
+	else
+		return (b);
+	free(b);
+	return (NULL);
+}
+
 int
 cmd_install(int argc, char **argv)
 {
@@ -392,19 +419,22 @@ cmd_install(int argc, char **argv)
 	char			 what[160];
 	const char		*target, *passfile = NULL, *sysroot = NULL;
 	const char		*wpassfile = NULL, *logpath = NULL;
+	const char		*devroot = NULL;
 	char			*disk = NULL, *passphrase = NULL;
 	char			*luks_uuid = NULL, *rel = NULL, *self = NULL;
 	char			*swap_uuid = NULL;
+	char			*backup = NULL, *backup_uuid = NULL;
 	unsigned long		 swap_mib = 0;
 	char			*conf = NULL;
 	int			 dry = 0, force = 0, allow_real = 0, batch = 0, i = 1;
 	int			 which = 0;
 	int			 byol, have_plan = 0, worlds, fwlater = 0;
 	int			 rc = INSTALL_EXIT_UNWRITTEN;
-	int			 diskfd = -1, logfd = -1;
-	unsigned long long	 diskseq = 0;
+	int			 diskfd = -1, logfd = -1, backupfd = -1;
+	unsigned long long	 diskseq = 0, backupseq = 0;
 
 	memset(&app, 0, sizeof(app));
+	memset(&t, 0, sizeof(t));
 	/*
 	 * What the install lays down has the modes it gives, not its caller's
 	 * umask: 022, which only ever takes bits away (a 0600 file stays so).
@@ -453,10 +483,18 @@ cmd_install(int argc, char **argv)
 				return (2);
 			}
 			sysroot = argv[++i];
+		} else if (strcmp(argv[i], "-D") == 0) {
+			/* The fixture's /dev, its by-id links: with -S. */
+			if (i + 1 >= argc) {
+				install_usage();
+				return (2);
+			}
+			devroot = argv[++i];
 		} else
 			break;
 	}
-	if (argc - i != 1 || (dry && which)) {
+	if (argc - i != 1 || (dry && which) || (devroot != NULL &&
+	    sysroot == NULL)) {
 		install_usage();
 		return (2);
 	}
@@ -502,9 +540,13 @@ cmd_install(int argc, char **argv)
 	 */
 	if (which) {
 		if ((disk = disk_resolve(ans.disk, force, sysroot,
-		    sysroot != NULL ? "/dev/null" : NULL)) == NULL)
+		    sysroot != NULL ? "/dev/null" : NULL, devroot)) == NULL ||
+		    (ans.backup_disk != NULL && (backup = backup_resolve(&ans,
+		    disk, force, sysroot, devroot)) == NULL))
 			goto out;
 		printf("%s\n", disk);
+		if (backup != NULL)
+			printf("%s\n", backup);
 		rc = 0;
 		goto out;
 	}
@@ -526,10 +568,17 @@ cmd_install(int argc, char **argv)
 	 * refusal to select a disk that already holds data.
 	 */
 	if ((disk = disk_resolve(ans.disk, force, sysroot,
-	    sysroot != NULL ? "/dev/null" : NULL)) == NULL)
+	    sysroot != NULL ? "/dev/null" : NULL, devroot)) == NULL)
 		goto out;
 	/* Which disk the gates passed, by the kernel: the claim holds it. */
 	diskseq = disk_seq(sysroot, disk);
+	/* The backup disk the same, its erase gated as the disk's. */
+	if (ans.backup_disk != NULL) {
+		if ((backup = backup_resolve(&ans, disk, force, sysroot,
+		    devroot)) == NULL)
+			goto out;
+		backupseq = disk_seq(sysroot, backup);
+	}
 
 	/*
 	 * What the install lays down from: the release beside this binary
@@ -702,6 +751,15 @@ cmd_install(int argc, char **argv)
 		t.ram_bytes = appliance_ram();
 		t.esp = target;
 		t.fill = self;
+		/* The backup disk's xfs: a new UUID, its place's address. */
+		if (backup != NULL) {
+			if ((backup_uuid = gen_luks_uuid()) == NULL) {
+				warnx("backup_disk: no uuid");
+				goto out;
+			}
+			t.backup = backup;
+			t.backup_uuid = backup_uuid;
+		}
 		ok = appliance_media(rel, &app.media) == 0 &&
 		    appliance_compute(&ans, &t, &app) == 0;
 		if (!ok)
@@ -749,7 +807,8 @@ cmd_install(int argc, char **argv)
 	if (dry) {
 		plan_render(&plan, stdout);
 		rc = 0;
-	} else if (!allow_real && !disk_is_loop(disk)) {
+	} else if (!allow_real && (!disk_is_loop(disk) || (backup != NULL &&
+	    !disk_is_loop(backup)))) {
 		/*
 		 * Death-proofing: the executor partitions and formats.  By
 		 * default it will only do that to a loop device -- a file
@@ -758,7 +817,7 @@ cmd_install(int argc, char **argv)
 		 * with --allow-real-disk, deliberately.
 		 */
 		warnx("refusing to install to %s: it is not a loop device.",
-		    disk);
+		    disk_is_loop(disk) ? backup : disk);
 		warnx("test against a file (losetup -fP), or pass "
 		    "--allow-real-disk to install to a real disk on purpose.");
 	} else if (sysroot != NULL) {
@@ -771,9 +830,11 @@ cmd_install(int argc, char **argv)
 	} else if (geteuid() != 0) {
 		/* The plan partitions and formats a disk; that needs root. */
 		warnx("install must run as root (it partitions %s)", disk);
-	} else if (!disk_is_block(disk)) {
+	} else if (!disk_is_block(disk) || (backup != NULL &&
+	    !disk_is_block(backup))) {
 		/* Verify the target is really a block device, not a name. */
-		warnx("refusing to install to %s: not a block device", disk);
+		warnx("refusing to install to %s: not a block device",
+		    disk_is_block(disk) ? backup : disk);
 	} else if (worlds && (appliance_passwords(&app, wpassfile, batch) != 0 ||
 	    (fwlater && machine_firmware(&ans, &t, &app, &calls, &plan) != 0) ||
 	    provision_check(&app.in) != 0)) {
@@ -788,13 +849,16 @@ cmd_install(int argc, char **argv)
 		 * byol's tree, from the release: with none, the install would
 		 * erase the disk and then fail.  Refused before the disk.
 		 */
-	} else if ((diskfd = disk_claim(disk, diskseq, worlds)) < 0) {
+	} else if ((diskfd = disk_claim(disk, diskseq, worlds)) < 0 ||
+	    (backup != NULL && (backupfd = disk_claim(backup, backupseq,
+	    0)) < 0)) {
 		/*
 		 * Not the disk the gates passed, or the kernel holds it: in
 		 * use in a way sysfs did not show.  Claimed last, just before
 		 * it is written, and held until the install ends; the
 		 * appliance's locked too, so udev leaves it be -- byol's not,
-		 * since its boot finds its root through udev's links.
+		 * since its boot finds its root through udev's links.  The
+		 * backup disk held too, plain: its xfs is made by name.
 		 */
 	} else {
 		/* From here the disk is written: a failure is a 1. */
@@ -815,8 +879,12 @@ out:
 	wipe_free(&passphrase);		/* only set if we goto'd before the wipe */
 	free(luks_uuid);
 	free(swap_uuid);
+	free(backup);
+	free(backup_uuid);
 	if (diskfd >= 0)
 		(void)close(diskfd);	/* the disk, held to here */
+	if (backupfd >= 0)
+		(void)close(backupfd);	/* the backup disk, the same */
 	if (logfd >= 0) {
 		exec_log(-1);
 		(void)close(logfd);

@@ -130,7 +130,7 @@ mkdev(const char *name, const char *sectors, const char *removable,
 static int
 resolves_to(const char *rule, int force, const char *want)
 {
-	char	*got = disk_resolve(rule, force, sysroot, mounts);
+	char	*got = disk_resolve(rule, force, sysroot, mounts, NULL);
 	int	 ok;
 
 	if (got == NULL)
@@ -638,7 +638,7 @@ main(void)
 		(void)snprintf(sysroot, sizeof(sysroot), "%s", save);
 		free(save);
 
-		got = disk_resolve("largest", 0, tb, em);
+		got = disk_resolve("largest", 0, tb, em, NULL);
 		tally_check(got != NULL && strcmp(got, "/dev/sdb") == 0,
 		    "a size tie breaks to the smaller name (sdb < sdz)");
 		free(got);
@@ -648,7 +648,7 @@ main(void)
 			err(1, "mkdtemp");
 		(void)snprintf(em, sizeof(em), "%s/mounts", empty);
 		put(em, "");
-		tally_check(disk_resolve("largest", 0, empty, em) == NULL,
+		tally_check(disk_resolve("largest", 0, empty, em, NULL) == NULL,
 		    "an empty /sys/block resolves no disk");
 
 		(void)snprintf(cmd, sizeof(cmd), "rm -rf '%s' '%s' '%s'",
@@ -718,7 +718,7 @@ main(void)
 		    strcmp(devs[sata].model, "Samsung SSD 870") == 0 &&
 		    usb >= 0 && devs[usb].model[0] == '\0',
 		    "the model is read and trimmed; none is \"\"");
-		tally_check(disk_resolve("largest", 0, fx, em) != NULL &&
+		tally_check(disk_resolve("largest", 0, fx, em, NULL) != NULL &&
 		    resolves_to("largest", 0, "/dev/sdv"),
 		    "'largest' passes over a bigger USB disk to the SATA one");
 		tally_check(resolves_to("only", 0, "/dev/sdv"),

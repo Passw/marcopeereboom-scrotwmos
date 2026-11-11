@@ -129,6 +129,12 @@ struct prov_world {
 	int			 home;		/* the world has a home */
 	int			 share;		/* the world shares space */
 	int			 swap;		/* a swap key (never the decoy) */
+	/*
+	 * Its session's name when its home is backed up to the install's
+	 * backup place (backup_uuid): a home of its own, an A/B world's;
+	 * NULL none.
+	 */
+	const char		*backup;
 };
 struct prov_image {
 	size_t			 world;		/* its world, by index */
@@ -198,8 +204,37 @@ struct prov_install {
 	size_t			 nnic;
 	const char		*swmdata_dir;
 	int			 crash_test;	/* a test: PROVISION_CRASH_* */
+	/*
+	 * The backup disk's file system, made by the install (one xfs of
+	 * this UUID) and mounted, its root open as backup_fd: each world
+	 * with backup gets its place there and its record of it in the
+	 * store, as F11's p makes one (provision_place_make, _put).  NULL:
+	 * none, backup_fd unused.
+	 */
+	const char		*backup_uuid;
+	int			 backup_fd;
 };
 int	provision(const struct prov_install *in);
+/*
+ * A world's backup place made as F11's p and swmtool place init make one
+ * (doc/design-timemachine-place.md), with no backup VM: the install made
+ * its file system.  provision_place_make: new place keys for the home
+ * (its key home, its image label), its header under pass (slot A's), into
+ * r with the address usb:<uuid>/<session> and the screen hash of pass
+ * under master.  provision_place_put: the session's directory made on
+ * the place's file system placefd, h1 then h0 there holding r's header,
+ * each synced; then r sealed as the session's record in the store
+ * storefd (tt/<keys_tt_dir>/record under keys_tt_master), so the first
+ * boot's monitor finds the place made; every file and directory made
+ * given ts.  0, or -1 said.
+ */
+int	provision_place_make(const uint8_t master[KEYS_MASTER_LEN],
+	    const uint8_t home[KEYS_HOME_KEY_LEN], const char *label,
+	    const char *session, const char *uuid, const char *pass,
+	    struct keys_place_rec *r);
+int	provision_place_put(int storefd, int placefd,
+	    const uint8_t master[KEYS_MASTER_LEN], const char *session,
+	    const struct keys_place_rec *r, const struct timespec ts[2]);
 /*
  * A world added and cut off before its keys.wrap (a crash, a power cut):
  * the store's journal PROVISION_ADDING names its files and keys.wrap's

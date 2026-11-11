@@ -636,32 +636,85 @@ disk_byid(const char *link, char *out, size_t cap)
 	return (0);
 }
 
+int
+disk_byid_name(const char *devroot, const char *name, char *out, size_t cap)
+{
+	DIR		*d;
+	struct dirent	*e;
+	char		 dir[PATH_MAX], link[PATH_MAX], to[PATH_MAX];
+	char		 best[NAME_MAX + 1];
+	const char	*base;
+	ssize_t		 len;
+	int		 w, wwn = 1;
+
+	best[0] = '\0';
+	if (snprintf(dir, sizeof(dir), "%s/disk/by-id", devroot) >=
+	    (int)sizeof(dir) || (d = opendir(dir)) == NULL)
+		return (-1);
+	/* udev's names in name order, one by serial over a wwn- one. */
+	while ((e = readdir(d)) != NULL) {
+		if (e->d_name[0] == '.' || snprintf(link, sizeof(link), "%s/%s",
+		    dir, e->d_name) >= (int)sizeof(link) ||
+		    (len = readlink(link, to, sizeof(to) - 1)) < 0)
+			continue;
+		to[len] = '\0';
+		base = strrchr(to, '/') != NULL ? strrchr(to, '/') + 1 : to;
+		if (strcmp(base, name) != 0)
+			continue;
+		w = strncmp(e->d_name, "wwn-", 4) == 0;
+		if (best[0] == '\0' || w < wwn || (w == wwn &&
+		    strcmp(e->d_name, best) < 0)) {
+			wwn = w;
+			(void)snprintf(best, sizeof(best), "%s", e->d_name);
+		}
+	}
+	(void)closedir(d);
+	if (best[0] == '\0' || snprintf(out, cap, INSTALL_DISK_BYID "%s",
+	    best) >= (int)cap)
+		return (-1);
+	return (0);
+}
+
+int
+disk_usb(const char *sysroot, const char *path)
+{
+	char	dir[PATH_MAX], bus[8];
+
+	if (disk_dir(sysroot, path, dir, sizeof(dir)) != 0)
+		return (0);
+	bus_of(dir, bus, sizeof(bus));
+	return (strcmp(bus, "usb") == 0);
+}
+
 char *
 disk_resolve(const char *rule, int force, const char *sysroot,
-    const char *mounts)
+    const char *mounts, const char *devroot)
 {
 	struct blockdev	 devs[INSTALL_DISKS_MAX];
 	struct blockdev	*pick = NULL;
-	const char	*name, *devroot = NULL;
-	char		 path[80], byid[80];
+	const char	*name;
+	char		 path[80], byid[80], link[PATH_MAX];
 	int		 n, i, found;
 
+	if (sysroot == NULL)
+		devroot = "/dev";	/* the box's; a fixture's its own */
 	/*
 	 * A disk named by its serial (udev's by-id link): the whole disk it
 	 * points at, then every check of a /dev path below.
 	 */
 	if (strncmp(rule, INSTALL_DISK_BYID, sizeof(INSTALL_DISK_BYID) - 1) ==
 	    0) {
-		if (disk_byid(rule, byid, sizeof(byid)) != 0)
+		if (snprintf(link, sizeof(link), "%s/disk/by-id/%s", devroot !=
+		    NULL ? devroot : "/dev", rule +
+		    sizeof(INSTALL_DISK_BYID) - 1) >= (int)sizeof(link) ||
+		    disk_byid(link, byid, sizeof(byid)) != 0)
 			return (NULL);
 		warnx("%s is %s", rule, byid);
 		rule = byid;
 	}
 
-	if (sysroot == NULL) {
+	if (sysroot == NULL)
 		sysroot = "/sys/block";
-		devroot = "/dev";	/* a fixture has no nodes */
-	}
 	if (mounts == NULL)
 		mounts = "/proc/mounts";
 

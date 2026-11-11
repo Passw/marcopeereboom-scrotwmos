@@ -46,7 +46,13 @@
  *     hold two different keys, the decoy has none;
  *   - the edges are accepted: eight slots as four A/B worlds, eight worlds
  *     with homes (the most blobs), the longest username and password, an
- *     empty username, a password of exactly 8, a fill of the most words.
+ *     empty username, a password of exactly 8, a fill of the most words;
+ *   - a backup with no backup disk or home image is refused; a world's
+ *     backup place laid as F11's p makes one (provision_place_make,
+ *     _put): h1 and h0 in the session's directory, slot A's password
+ *     opening them to the home's key and label, the session's record in
+ *     the store's tt/ naming usb:<uuid>/<session>, its header and screen
+ *     hash, the install's time; laid twice, refused, the headers kept.
  * As root: swmdata and images, then
  *   - with /tmp on a disk, an install leaves it empty and no key open (a
  *     key reaches cryptsetup only in a locked memfd);
@@ -79,6 +85,8 @@
 
 #include "installer/provision.h"
 #include "lib/libsession/dmcrypt.h"
+#include "lib/libsession/mon_place.h"	/* place_rec_load, PLACE_REC */
+#include "lib/libsession/mon_points.h"	/* POINTS_STORE_DIR */
 #include "lib/libsession/session.h"
 #include "kernels_fixture.h"
 #include "tally.h"
@@ -964,6 +972,120 @@ count_all(const char *dirpath)
 	return (n);
 }
 
+/* A backup disk's xfs UUID, as the install makes one. */
+#define BK_UUID	"0b1d2e3f-4a5b-4c6d-8e7f-a0b1c2d3e4f5"
+
+/* The whole of file path, exactly len bytes, into buf: 1, or 0. */
+static int
+read_len(const char *path, uint8_t *buf, size_t len)
+{
+	ssize_t	n;
+	int	fd;
+
+	if ((fd = open(path, O_RDONLY | O_CLOEXEC)) < 0)
+		return (0);
+	n = read(fd, buf, len + 1);
+	(void)close(fd);
+	return (n == (ssize_t)len);
+}
+
+/*
+ * A world's backup place as the install lays one (provision_place_make,
+ * _put), with no root: the session's directory on the place holding h1
+ * and h0, its header, which slot A's password opens to the home's key
+ * and label; the session's record in the store's tt/, under its tt
+ * master, naming the place by the disk's UUID and holding that header
+ * and the password's screen hash, given the install's time; a second
+ * lay-down onto the same place refused, its headers kept.
+ */
+static void
+backup_place(void)
+{
+	static const char		 uuid[] = BK_UUID;
+	static struct keys_place_rec	 r, q;
+	struct keys_place		 p;
+	struct timespec			 ts[2];
+	struct stat			 sb;
+	uint8_t				 master[KEYS_MASTER_LEN];
+	uint8_t				 home[KEYS_HOME_KEY_LEN];
+	uint8_t				 m[KEYS_MASTER_LEN];
+	uint8_t				 h[2][KEYS_PLACE_HDR_LEN];
+	uint8_t				 sh[KEYS_SCREEN_HASH_LEN];
+	char				 store[600], place[600], path[800];
+	char				 td[KEYS_TT_DIR_LEN + 1];
+	int				 sfd = -1, pfd = -1, dfd = -1, ok;
+
+	TEST("a backup place laid as F11's p makes one, its record in the "
+	    "store");
+	ts[0].tv_sec = ts[1].tv_sec = TEST_STAMP;
+	ts[0].tv_nsec = ts[1].tv_nsec = 0;
+	ok = keys_random(master, sizeof(master)) == 0 &&
+	    keys_random(home, sizeof(home)) == 0 &&
+	    fresh("bkstore", store, sizeof(store)) &&
+	    fresh("bkplace", place, sizeof(place)) &&
+	    (sfd = open(store, O_RDONLY | O_DIRECTORY)) >= 0 &&
+	    (pfd = open(place, O_RDONLY | O_DIRECTORY)) >= 0 &&
+	    provision_place_make(master, home, "homelabel", "ab", uuid,
+	    "banana12", &r) == 0 &&
+	    provision_place_put(sfd, pfd, master, "ab", &r, ts) == 0;
+	(void)snprintf(path, sizeof(path), "%s/ab", place);
+	ok = ok && mode_is(path, 0700) &&
+	    (snprintf(path, sizeof(path), "%s/ab/h0", place),
+	    read_len(path, h[0], sizeof(h[0]))) && mode_is(path, 0600) &&
+	    (snprintf(path, sizeof(path), "%s/ab/h1", place),
+	    read_len(path, h[1], sizeof(h[1]))) &&
+	    memcmp(h[0], r.hdr, sizeof(r.hdr)) == 0 &&
+	    memcmp(h[1], r.hdr, sizeof(r.hdr)) == 0 &&
+	    count_all(place) == 1 &&
+	    keys_place_open(h[0], sizeof(h[0]), "banana12", NULL, &p) == 0 &&
+	    memcmp(p.home, home, sizeof(home)) == 0 &&
+	    strcmp(p.label, "homelabel") == 0 && p.gen == 1 &&
+	    keys_place_open(h[0], sizeof(h[0]), "cherry12", NULL, &p) != 0;
+	/* The record, where the monitor's libtt finds the session's. */
+	ok = ok && keys_tt_dir(master, "ab", td) == 0 &&
+	    keys_tt_master(master, td, m) == 0 &&
+	    (snprintf(path, sizeof(path), "%s/" POINTS_STORE_DIR "/%s",
+	    store, td), (dfd = open(path, O_RDONLY | O_DIRECTORY)) >= 0) &&
+	    place_rec_load(dfd, PLACE_REC, m, &q) == 0 &&
+	    q.kind == KEYS_PLACE_USB &&
+	    strcmp(q.addr, "usb:" BK_UUID "/ab") == 0 &&
+	    memcmp(q.hdr, r.hdr, sizeof(r.hdr)) == 0 &&
+	    memcmp(q.place.master, r.place.master, KEYS_PLACE_KEY_LEN) == 0 &&
+	    q.flags == 0 && q.anchor.copy[0] == '\0' &&
+	    keys_screen_hash(master, "banana12", sh) == 0 &&
+	    memcmp(q.screen, sh, sizeof(sh)) == 0 &&
+	    fstatat(dfd, PLACE_REC, &sb, AT_SYMLINK_NOFOLLOW) == 0 &&
+	    sb.st_mtime == TEST_STAMP;
+	/* Another world's master does not open it. */
+	master[0] ^= 1;
+	ok = ok && keys_tt_master(master, td, m) == 0 &&
+	    place_rec_load(dfd, PLACE_REC, m, &q) < 0;
+	master[0] ^= 1;
+	if (ok)
+		PASS();
+	else
+		FAILM("not laid, or not as a make lays it");
+
+	TEST("a backup place laid twice is refused, its headers kept");
+	(void)snprintf(path, sizeof(path), "%s/ab/h1", place);
+	if (provision_place_make(master, home, "homelabel", "ab", uuid,
+	    "banana12", &q) == 0 && provision_place_put(sfd, pfd, master,
+	    "ab", &q, ts) != 0 && read_len(path, h[1], sizeof(h[1])) &&
+	    memcmp(h[1], r.hdr, sizeof(r.hdr)) == 0)
+		PASS();
+	else
+		FAILM("laid over the place");
+	explicit_bzero(&r, sizeof(r));
+	explicit_bzero(&q, sizeof(q));
+	explicit_bzero(&p, sizeof(p));
+	if (dfd >= 0)
+		(void)close(dfd);
+	if (sfd >= 0)
+		(void)close(sfd);
+	if (pfd >= 0)
+		(void)close(pfd);
+}
+
 int
 main(void)
 {
@@ -1098,6 +1220,13 @@ main(void)
 	stick(w);
 	w[1].nslot = PROV_SLOTS_MAX + 1;
 	REFUSE("a world with three slots is refused", "world 1: 1 or 2 slots");
+	/* A backup is a home image's, on a backup disk: neither here. */
+	stick(w);
+	w[0].backup = "ab";
+	in = install_of(esp, w, NWORLD);
+	REFUSE("a backup with no backup disk or home image is refused",
+	    "BACKUP DISK: world 0: no home image");
+	stick(w);
 	memset(bad, 0, sizeof(bad));
 	stick(w);
 	for (i = 0; i < PROV_WORLDS_MAX; i++) {
@@ -1688,6 +1817,8 @@ main(void)
 		PASS();
 	else
 		FAILM("refused, or does not unwrap");
+
+	backup_place();
 
 	/* ---- the images: root only ---- */
 	if (geteuid() != 0) {

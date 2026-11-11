@@ -28,6 +28,8 @@
 # user's alone, is refused before anything (3, as a passphrase file that
 # cannot be read: the command line is well formed; the file is not there
 # to write).  A caller's closed stdout or stderr never becomes the log.
+# The backup disk passes the disk's gates, USB alone, never the install
+# disk by another link; --which-disk prints it after the disk.
 #
 # usage: sh test_install_guard.sh [swmtool]
 
@@ -37,7 +39,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 
 . "$ROOT/regress/tally.sh"
-PLAN=40
+PLAN=44
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 command -v openssl > /dev/null 2>&1 || skip "no openssl"
@@ -172,6 +174,78 @@ rc=$?
 [ $rc -eq 3 ] && echo "$out" | grep -q "need exactly one eligible disk, found 2" &&
 	pass "only refuses two eligible disks (exit 3)" ||
 	fail "only took one of two disks (rc $rc)" "$out"
+
+# 3h: the backup disk, through --which-disk (the stick's confirm reads it:
+#     the disk, then the backup disk): a USB disk by its by-id name, on a
+#     fixture box (-S) with its /dev (-D, udev's links).  The install disk
+#     by another link (wwn-), a partition's link, the stick, a busy disk
+#     and a SATA one refused; one with data only with erase, as the disk.
+B="$WORK/bsys"
+# <name> <usb|ata> [part] [holder]: a 64 GiB disk.
+bdisk() {
+	if [ "$2" = usb ]; then
+		mkdir -p "$WORK/bdevs/usb1/1-1/block/$1"
+		ln -s "../bdevs/usb1/1-1/block/$1" "$B/$1"
+	else
+		mkdir -p "$B/$1"
+	fi
+	echo 134217728 > "$B/$1/size"
+	echo 1 > "$B/$1/removable"
+	[ -z "${3:-}" ] || mkdir -p "$B/$1/$3"
+	[ -z "${4:-}" ] || mkdir -p "$B/$1/holders/$4"
+}
+mkdir -p "$B" "$WORK/dev/disk/by-id"
+bdisk sdz ata
+echo 0 > "$B/sdz/removable"
+bdisk sdu usb
+bdisk sdx ata
+bdisk sdm usb sdm1
+bdisk sdb usb "" dm-0
+bdisk sdp usb sdp1
+head -c 512 /dev/zero > "$WORK/dev/sdm1"
+printf 'SWMINSTALL ' | dd of="$WORK/dev/sdm1" bs=1 seek=71 conv=notrunc \
+    2> /dev/null
+printf 'FAT32   ' | dd of="$WORK/dev/sdm1" bs=1 seek=82 conv=notrunc \
+    2> /dev/null
+printf '\125\252' | dd of="$WORK/dev/sdm1" bs=1 seek=510 conv=notrunc \
+    2> /dev/null
+for _l in usb-U:sdu wwn-0x5000:sdz ata-Z:sdz usb-U-part1:sdu1 \
+    usb-Stick:sdm usb-Busy:sdb ata-X:sdx usb-Data:sdp; do
+	ln -s "../../${_l#*:}" "$WORK/dev/disk/by-id/${_l%%:*}"
+done
+# bk <link> [extra]: a dom0 plan installing to sdz, backing up to link.
+bk() {
+	printf '%s\n' "keyboard = us" "disk = /dev/sdz" "timezone = UTC" \
+	    "world[ab] = ab" "world_users[ab] = a,b" \
+	    "backup_disk = /dev/disk/by-id/$1" ${2:+"$2"} > "$WORK/bk"
+	out=$("$SWMTOOL" install -S "$B" -D "$WORK/dev" --which-disk \
+	    "$WORK/bk" 2>&1)
+	rc=$?
+}
+bk usb-U
+[ $rc -eq 0 ] && [ "$(printf '%s\n' "$out" | grep '^/dev/')" = \
+    "$(printf '%s\n' /dev/sdz /dev/sdu)" ] &&
+	pass "--which-disk prints the disk, then the backup disk" ||
+	fail "--which-disk with a backup disk exited $rc" "$out"
+_ok=1
+for _c in "wwn-0x5000:install disk" "usb-U-part1:not a whole disk" \
+    "usb-Stick:the install media" "usb-Busy:in use" "ata-X:not USB" \
+    "usb-Data:not blank"; do
+	bk "${_c%%:*}"
+	{ [ $rc -eq 3 ] && echo "$out" | grep -q "${_c#*:}" &&
+	    ! echo "$out" | grep -qx /dev/sdz; } ||
+		{ _ok=0; echo "    ${_c%%:*}: rc $rc: $out"; }
+done
+[ $_ok = 1 ] &&
+	pass "backup disk: install disk, part, stick, busy, SATA, data refused" ||
+	fail "a backup disk was taken that is refused"
+bk usb-Data "erase = yes"
+[ $rc -eq 0 ] && echo "$out" | grep -qx /dev/sdp &&
+	pass "erase = yes takes a backup disk holding data, as the disk" ||
+	fail "erase = yes did not take the backup disk (rc $rc)" "$out"
+"$SWMTOOL" install -D "$WORK/dev" --which-disk "$WORK/bk" > /dev/null 2>&1
+[ $? -eq 2 ] && pass "-D without -S is a misuse (exit 2)" ||
+	fail "-D without -S was not a misuse"
 
 # 4: a malformed invocation is a usage error, not a partial run.
 "$SWMTOOL" install > /dev/null 2>&1

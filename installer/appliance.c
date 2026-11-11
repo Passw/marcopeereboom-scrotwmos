@@ -819,10 +819,20 @@ appliance_layout(const struct install_answer *ans,
 	free(a->layout.esp);
 	free(a->layout.swap);
 	free(a->layout.swmdata);
+	free(a->layout.backup);
+	free(a->layout.backup_uuid);
 	memset(&a->layout, 0, sizeof(a->layout));
 	if (layout_of(ans, t, a) != 0)
 		return (-1);
 	a->in.swmdata = a->layout.swmdata;
+	/* The backup disk, made one xfs of its UUID by the format step. */
+	if (t->backup != NULL && ((a->layout.backup = strdup(t->backup)) ==
+	    NULL || (a->layout.backup_uuid = strdup(t->backup_uuid)) ==
+	    NULL)) {
+		warn("strdup");
+		return (-1);
+	}
+	a->in.backup_uuid = a->layout.backup_uuid;
 	/* Swap for every world but the decoy, on a disk with swap. */
 	for (w = 0; w < ans->nworld && w < PROV_WORLDS_MAX; w++)
 		a->world[w].swap = a->layout.swap != NULL &&
@@ -853,6 +863,8 @@ appliance_worlds(const struct install_answer *ans, const char *fill,
 		}
 		container = strcmp(aw->isolation, "container") == 0;
 		pw->home = container;
+		/* Its home's backup place, an A/B world's (backup_disk). */
+		pw->backup = answer_world_backup(ans, aw) ? aw->name : NULL;
 		pw->share = answer_world_shares(ans, aw);
 		if (container && (home = label_new()) == NULL)
 			return (-1);
@@ -1365,12 +1377,61 @@ appliance_esp_boot(const struct appliance *a, const char *esp)
 	return (rc);
 }
 
+/*
+ * The backup disk's xfs, the format step's, mounted in the lay-down's
+ * namespace at a new directory mnt, its root open into a->in.backup_fd:
+ * provision lays each world's place in it.  0, or -1 said.
+ */
+static int
+backup_mount(struct appliance *a, char *mnt)
+{
+	if (mkdtemp(mnt) == NULL) {
+		warn("mkdtemp %s", mnt);
+		return (-1);
+	}
+	if (mount(a->layout.backup, mnt, "xfs", MS_NOSUID | MS_NODEV |
+	    MS_NOEXEC, NULL) != 0) {
+		warn("mount %s", a->layout.backup);
+		(void)rmdir(mnt);
+		return (-1);
+	}
+	if ((a->in.backup_fd = open(mnt, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0) {
+		warn("%s", mnt);
+		(void)umount2(mnt, UMOUNT_NOFOLLOW);
+		(void)rmdir(mnt);
+		return (-1);
+	}
+	return (0);
+}
+
+/* The backup disk synced and unmounted: 0, or -1 said. */
+static int
+backup_umount(struct appliance *a, char *mnt)
+{
+	int	rc = 0;
+
+	if (syncfs(a->in.backup_fd) != 0) {
+		warn("sync %s", a->layout.backup);
+		rc = -1;
+	}
+	(void)close(a->in.backup_fd);
+	a->in.backup_fd = -1;
+	if (umount2(mnt, UMOUNT_NOFOLLOW) != 0) {
+		warn("umount %s", a->layout.backup);
+		return (-1);
+	}
+	(void)rmdir(mnt);
+	return (rc);
+}
+
 int
 appliance_laydown(void *arg)
 {
 	struct appliance	*a = arg;
 	char			 dir[PATH_MAX], boot[PATH_MAX];
 	char			 espkm[PATH_MAX];
+	char			 bmnt[] = PROVISION_MNT_TEMPLATE;
 	uint64_t		 bytes = 0;
 	size_t			 i;
 	int			 rc = -1, fd, made = 0;
@@ -1414,10 +1475,16 @@ appliance_laydown(void *arg)
 	 * and removed again on any failure after them, so a failed install
 	 * is never booted.
 	 */
+	if (a->layout.backup != NULL && backup_mount(a, bmnt) != 0) {
+		(void)umount2(a->esp, UMOUNT_NOFOLLOW);
+		return (-1);
+	}
 	if (provision(&a->in) == 0 && appliance_esp_boot(a, a->esp) == 0) {
 		made = 1;
 		rc = 0;
 	}
+	if (a->layout.backup != NULL && backup_umount(a, bmnt) != 0)
+		rc = -1;
 	/*
 	 * Then every file on the ESP written again, in name order, and every
 	 * file and directory given the install's one time: no creation time
@@ -1520,6 +1587,8 @@ appliance_free(struct appliance *a)
 	free(a->layout.esp);
 	free(a->layout.swap);
 	free(a->layout.swmdata);
+	free(a->layout.backup);
+	free(a->layout.backup_uuid);
 	free(a->media.stub);
 	free(a->media.repo);
 	free(a->media.kernels);

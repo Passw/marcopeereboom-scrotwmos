@@ -21,7 +21,9 @@
  * password, an unknown or duplicate key, a selector or an operator the
  * flat grammar does not allow — is refused.  A world's session fields
  * come from their menus, default by kind, and each refusal holds; so do
- * an A/B world's VM sessions, their workspace lists and networks.  Links
+ * an A/B world's VM sessions, their workspace lists and networks.  The
+ * backup disk is a dom0's, by its by-id name alone, never the install
+ * disk, for an A/B container world, none by default.  Links
  * answer.c and conflex.c and nothing else; the run sits under a watchdog.
  *
  * The negative cases make the parser print diagnostics to stderr; that
@@ -223,6 +225,39 @@ test_worlds(void)
 	answer_free(&ans);
 	tally_check(!parses(D W4 "points = 0\n") && !parses(B "points = yes\n"),
 	    "points: 0 refused, and refused for a byol");
+	/*
+	 * The backup disk: by its by-id name alone, a dom0's, never the
+	 * install disk, for an A/B world with a home; none by default.
+	 */
+#define BK	"backup_disk = /dev/disk/by-id/usb-WD_Elements_25A3:0\n"
+	tally_check(parse(D W4 BK, &ans) == 0 &&
+	    streq(ans.backup_disk, "/dev/disk/by-id/usb-WD_Elements_25A3:0") &&
+	    answer_world_backup(&ans, &ans.world[0]) &&
+	    !answer_world_backup(&ans, &ans.world[1]) &&
+	    !answer_world_backup(&ans, &ans.world[2]),
+	    "backup_disk: a by-id name taken, the A/B world's home backed up");
+	answer_free(&ans);
+	tally_check(parse(D W4, &ans) == 0 && ans.backup_disk == NULL &&
+	    !answer_world_backup(&ans, &ans.world[0]),
+	    "backup_disk: none by default, no world backed up");
+	answer_free(&ans);
+	tally_check(!parses(D W4 "backup_disk = /dev/sdb\n") &&
+	    !parses(D W4 "backup_disk = sdb\n") &&
+	    !parses(D W4 "backup_disk = none\n") &&
+	    !parses(D W4 "backup_disk = /dev/disk/by-id/..\n") &&
+	    !parses(D W4 "backup_disk = /dev/disk/by-id/a/b\n") &&
+	    !parses(D W4 "backup_disk = /dev/disk/by-id/a;b\n") &&
+	    refused_with(D W4 "backup_disk = /dev/sdb\n",
+	    "not /dev/disk/by-id/<name>"),
+	    "backup_disk: sdX, none, a path or a metachar refused");
+	tally_check(refused_with("keyboard = us\ndisk = "
+	    "/dev/disk/by-id/usb-WD_Elements_25A3:0\ntimezone = UTC\n" W4 BK,
+	    "backup_disk: install disk") &&
+	    refused_with(B BK, "backup_disk: dom0 only") &&
+	    refused_with(D W4 "world_isolation[ab] = vm\n" BK,
+	    "backup_disk: no A/B container world"),
+	    "backup_disk: the install disk, a byol, no A/B home refused");
+#undef BK
 #define W5	W4 "world[work] = ab\nworld_users[work] = wa,wb\n"
 	/*
 	 * Each world's own share, each session in it
@@ -900,7 +935,7 @@ main(void)
 	struct install_answer	ans;
 	struct sigaction	sa;
 
-	tally_plan(151);
+	tally_plan(155);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);

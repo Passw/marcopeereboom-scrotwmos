@@ -55,6 +55,8 @@
 #define ASK_SECRET_MAX	256
 /* A prompt built of a list, the package sets' (ask_sets). */
 #define ASK_PROMPT_MAX	512
+/* A disk's by-id path, as answer.c takes one. */
+#define ASK_BYID_MAX	(sizeof(INSTALL_DISK_BYID) + 128)
 
 /* Read a line from stdin into a malloc'd string (newline stripped).  Returns
  * NULL on EOF.  On empty input returns a copy of def (which may be NULL). */
@@ -395,6 +397,8 @@ ask_user(const char *prompt)
 }
 
 /* The worlds' names, so no name is given twice. */
+/* An A/B container world asked: a home the backup disk backs up. */
+static int	 ab_home;
 static char	*names[INSTALL_WORLDS_MAX];
 static size_t	 nnames;
 static char	*vnames[INSTALL_WORLDS_MAX * INSTALL_SESSIONS_MAX];
@@ -674,6 +678,7 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 	fprintf(f, "world_users[%s]\t= %s%s%s\n", name, u1,
 	    u2 != NULL ? "," : "", u2 != NULL ? u2 : "");
 	fprintf(f, "world_isolation[%s]\t= %s\n", name, iso);
+	ab_home |= ab && strcmp(iso, "container") == 0;
 	/*
 	 * Its session fields, rescue's pinned (the dom0's network), and a
 	 * decoy's: it reaches the internet only.
@@ -914,18 +919,85 @@ repo_has(const char *fetch, const char *query, const char *repo, char *arch,
 }
 
 /*
+ * A dom0's backup disk, after its worlds, when one is an A/B container (a
+ * home to back up): asked only when a USB disk other than the install
+ * disk and this stick has a by-id name, as F11's p takes a USB disk and
+ * the plan never names sdX (names move between boots).  none writes no
+ * key.
+ */
+static void
+ask_backup(FILE *f, const char *sysroot, const char *devroot,
+    const char *disk)
+{
+	struct blockdev	 devs[INSTALL_DISKS_MAX];
+	char		 byid[INSTALL_DISKS_MAX][ASK_BYID_MAX];
+	char		 list[ASK_PROMPT_MAX], p[ASK_PROMPT_MAX + 32];
+	char		*s, *name;
+	int		 offer[INSTALL_DISKS_MAX], n, i, k = 0, m;
+	size_t		 off;
+
+	if (devroot == NULL || (n = block_scan(sysroot, devroot, devs,
+	    INSTALL_DISKS_MAX)) <= 0)
+		return;
+	off = (size_t)snprintf(list, sizeof(list), "none");
+	for (i = 0; i < n; i++) {
+		offer[i] = 0;
+		if (devs[i].media || strcmp(disk + 5, devs[i].name) == 0 ||
+		    strcmp(devs[i].bus, "usb") != 0 ||
+		    disk_byid_name(devroot, devs[i].name, byid[i],
+		    sizeof(byid[i])) != 0 || off + strlen(devs[i].name) + 2 >
+		    sizeof(list))
+			continue;
+		offer[i] = 1;
+		off += (size_t)snprintf(list + off, sizeof(list) - off, "/%s",
+		    devs[i].name);
+		k++;
+	}
+	if (k == 0)
+		return;
+	(void)snprintf(p, sizeof(p), "\nBackup disk (%s)", list);
+	for (;;) {
+		if ((s = ask(p, "none")) == NULL)
+			errx(1, "aborted");
+		if (strcmp(s, "none") == 0) {
+			free(s);
+			return;
+		}
+		name = strncmp(s, "/dev/", 5) == 0 ? s + 5 : s;
+		for (m = 0; m < n && strcmp(name, devs[m].name) != 0; m++)
+			;
+		if (m < n && offer[m])
+			break;
+		if (m == n)
+			say("'%s': not %s", s, list);
+		else if (devs[m].media)
+			say("'%s': THIS STICK", s);
+		else if (strcmp(disk + 5, devs[m].name) == 0)
+			say("'%s': install disk", s);
+		else if (strcmp(devs[m].bus, "usb") != 0)
+			say("'%s': not USB", s);
+		else
+			say("'%s': no by-id name", s);
+		free(s);
+	}
+	fprintf(f, "backup_disk    = %s\n", byid[m]);
+	free(s);
+}
+
+/*
  * The advanced questions, each with its default; skipped unless asked.
  * The repo, given or the worlds' default, for their packages; caller frees.
  */
 static char *
-ask_advanced(FILE *f, int dom0, const char *fetch)
+ask_advanced(FILE *f, int dom0, const char *fetch, int *advp)
 {
 	const char *const	 yesno[] = { "no", "yes", NULL };
 	char			*adv, *s = NULL, *bad, arch[64];
 	int			 fill;
 
 	adv = ask_choice("\nAdvanced", yesno, "no");
-	if (strcmp(adv, "yes") == 0) {
+	*advp = strcmp(adv, "yes") == 0;
+	if (*advp) {
 		/* byol's alone: a dom0 has no use for it. */
 		if (!dom0) {
 			s = ask_valid("Serial console (ttyS0,115200) [none]",
@@ -1064,7 +1136,7 @@ cmd_plan(int argc, char **argv)
 	char		*rel, *repo;
 	size_t		 plen = 0, i;
 	FILE		*f;
-	int		 ai, dom0, media, decoy = 0, rc = 0;
+	int		 ai, dom0, media, decoy = 0, rc = 0, adv;
 
 	for (ai = 1; ai < argc; ai++) {
 		if (strcmp(argv[ai], "-o") == 0 && ai + 1 < argc)
@@ -1199,10 +1271,13 @@ cmd_plan(int argc, char **argv)
 		fprintf(f, "packages       = %s\n", pk);
 		free(pk);
 	}
-	repo = ask_advanced(f, dom0, fetch);
-	if (dom0)
+	repo = ask_advanced(f, dom0, fetch, &adv);
+	if (dom0) {
 		decoy = ask_worlds(f, fetch, query, repo);
-	else
+		/* Advanced's last, a dom0's: byol has no backup place. */
+		if (adv && ab_home)
+			ask_backup(f, sysroot, devroot, disk);
+	} else
 		ask_sessions(f, NULL, 1, "shell", 0, fetch, query, repo);
 	free(repo);
 
@@ -1240,5 +1315,6 @@ cmd_plan(int argc, char **argv)
 	for (i = 0; i < nvnames; i++)
 		free(vnames[i]);
 	ntaken = nnames = nvnames = 0;
+	ab_home = 0;
 	return (rc);
 }

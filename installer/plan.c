@@ -338,7 +338,9 @@ part_name(const char *disk, int n)
 }
 
 /*
- * The ESP made vfat, and the swap named filled with ciphertext under a key
+ * The ESP made vfat; a dom0's backup disk, when named, erased whole and
+ * made one xfs of the UUID given (its place's address names it); and the
+ * swap named filled with ciphertext under a key
  * read from /dev/urandom and never kept (the key size is what is read), so
  * what is used and what is not look alike.  "-" fills nothing: there is no
  * swap, or it is left as it was (swap_fill = no).  After the fill udev is
@@ -347,12 +349,16 @@ part_name(const char *disk, int n)
  * cryptsetup still knows after that is closed once more and stops the
  * step, and so the install.  Until that close, a failure -- the close's
  * own included -- settles and closes it (the EXIT trap):
- *   <esp> <swap to fill|->
+ *   <esp> <swap to fill|-> [<backup disk> <its uuid>]
  */
 static const char	format_script[] =
 	"set -eu\n"
-	"esp=$1 swap=$2\n"
+	"esp=$1 swap=$2 bk=${3:--} bku=${4:-}\n"
 	"mkfs.vfat -F 32 -n " INSTALL_LABEL_ESP " \"$esp\" >/dev/null\n"
+	"if [ \"$bk\" != - ]; then\n"
+	"\twipefs -a -q \"$bk\"\n"
+	"\tmkfs.xfs -q -f -m uuid=\"$bku\" \"$bk\"\n"
+	"fi\n"
 	"[ \"$swap\" = - ] && exit 0\n"
 	"m=swmfill-$$\n"
 	"trap 'exit 1' HUP INT TERM\n"
@@ -949,12 +955,14 @@ plan_appliance(const char *disk, const struct appliance_disk *d,
 	s->arg = c->arg;
 
 	if (d->swap == NULL)
-		fdesc = xstrdup("Formatting: boot");
+		fdesc = xasprintf("Formatting: boot%s", d->backup != NULL ?
+		    ", backup disk" : "");
 	else
-		fdesc = xasprintf("Formatting: boot, %lu MiB swap%s",
-		    d->swap_mib, d->swap_fill ? ", random fill" : "");
+		fdesc = xasprintf("Formatting: boot, %lu MiB swap%s%s",
+		    d->swap_mib, d->swap_fill ? ", random fill" : "",
+		    d->backup != NULL ? ", backup disk" : "");
 	step_cmd(p, fdesc, NULL, "sh", "-c", format_script, "format",
-	    d->esp, fill, (char *)NULL);
+	    d->esp, fill, d->backup, d->backup_uuid, (char *)NULL);
 	p->step[p->n - 1].clean = 1;
 	free(fdesc);
 

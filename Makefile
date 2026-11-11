@@ -2529,9 +2529,9 @@ MEDIA_PKGS = base-files glibc libxcrypt bash coreutils sed grep util-linux \
 # What swmtool and media-init run, and the mirror's TLS roots: all there,
 # or the media fails on metal only, after the erase.
 LIVE_TOOLS = sh setsid chvt stty sed tee dmesg udevd udevadm ip dhcpcd \
-	sfdisk blockdev blkdiscard mkfs.vfat mkfs.xfs cryptsetup xbps-install \
-	xbps-reconfigure chroot vim scp ssh strings readelf less lspci mandoc \
-	wpa_supplicant wpa_cli pgrep pkill nl
+	sfdisk blockdev blkdiscard wipefs mkfs.vfat mkfs.xfs cryptsetup \
+	xbps-install xbps-reconfigure chroot vim scp ssh strings readelf less \
+	lspci mandoc wpa_supplicant wpa_cli pgrep pkill nl readlink
 
 # The appliance from this tree (doc/building.md), one graph: the install
 # media, from the live tree, the release and swmtool it stages; the

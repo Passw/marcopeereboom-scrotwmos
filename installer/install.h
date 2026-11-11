@@ -182,6 +182,9 @@ struct install_answer {
 				   boot, input and NICs alike		*/
 	char	*points;	/* "yes"/"no" (default yes): a home's
 				   points, each hour			*/
+	char	*backup_disk;	/* dom0: a /dev/disk/by-id/ disk erased
+				   and made the A/B worlds' backup place;
+				   NULL none				*/
 	char	*swap;		/* dom0 or byol: "auto" (default), "none",
 				   or a size, "8G"/"512M"		*/
 	char	*swap_fill;	/* dom0 or byol: "yes" (default) fills
@@ -316,6 +319,12 @@ extern const char *const	answer_essentials[];
 int	answer_has_set(const char *sets, const char *set);
 /* Has world w a share: a session of it, its own or one added, in it?  1/0. */
 int	answer_world_shares(const struct install_answer *ans,
+	    const struct install_world *w);
+/*
+ * Is world w's home backed up to the plan's backup_disk: an A/B world
+ * with a home (a container's)?  1 or 0.
+ */
+int	answer_world_backup(const struct install_answer *ans,
 	    const struct install_world *w);
 /*
  * The packages' mirror: glibc, as a byol and the worlds are.  The dom0's
@@ -453,6 +462,9 @@ struct appliance_disk {
 	char		*esp;		/* partition 1 */
 	char		*swap;		/* partition 2, or NULL */
 	char		*swmdata;	/* partition 3 (2 with no swap) */
+	/* The backup disk, whole, and its file system's UUID; NULL none. */
+	char		*backup;
+	char		*backup_uuid;
 };
 
 /* The appliance's steps in C, each call(arg), and what the last does. */
@@ -471,6 +483,8 @@ struct appliance_calls {
  * proves each new partition the held disk's, where d puts it, before any
  * is written, and zeroes the ESP; one script makes the ESP vfat and, as
  * d->swap_fill says, fills swap with ciphertext under a key thrown away;
+ * with d->backup, one script erases that disk and makes it one xfs of
+ * d->backup_uuid, the backup place's (laydown fills it);
  * c->laydown lays the rest down (provision, keys.wrap, the stub last).
  * swmdata is left bare for provision.  plan is zeroed first.  Pure, as
  * plan_compute: 0, or err(3).
@@ -584,12 +598,16 @@ int	block_scan(const char *sysroot, const char *devroot,
  * removable disk.  A disk in use (mounted, or another device built on it)
  * is always refused, and the install media always; one with partitions
  * unless force is set.  sysroot and mounts default to /sys/block and
- * /proc/mounts when NULL (parameters for the tests); a fixture's labels
- * are not read.
+ * /proc/mounts when NULL (parameters for the tests); devroot, the nodes'
+ * /dev (its labels and its disk/by-id links), is /dev with sysroot NULL,
+ * else the fixture's own, or none: a fixture's labels are not read, and
+ * a by-id link is read from /dev.
  * Returns a malloc'd /dev path, or NULL with a reason on stderr.
  */
 char	*disk_resolve(const char *rule, int force, const char *sysroot,
-	    const char *mounts);
+	    const char *mounts, const char *devroot);
+/* Is the disk /dev/<name> under sysroot (NULL: /sys/block) on USB?  1/0. */
+int	disk_usb(const char *sysroot, const char *path);
 /*
  * The ESP to update: the partitions labelled ESP that block_scan finds
  * under sysroot, their nodes under devroot.  One is taken.  Two or more
@@ -613,6 +631,13 @@ int	esp_pick(const char *sysroot, const char *devroot, FILE *in,
  * 0, or -1 with the reason on stderr.
  */
 int	disk_byid(const char *link, char *out, size_t cap);
+/*
+ * The by-id link to the whole disk name under devroot/disk/by-id, as
+ * INSTALL_DISK_BYID and its name, into out: in name order, one by serial
+ * over a wwn- one.  0, or -1: none.
+ */
+int	disk_byid_name(const char *devroot, const char *name, char *out,
+	    size_t cap);
 
 /*
  * True if path is a loop device (/dev/loop and digits to the end, never a
