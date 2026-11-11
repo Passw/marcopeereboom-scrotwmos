@@ -5577,8 +5577,8 @@ gpu_status_box(struct helper_gpu_status *s)
 
 /*
  * GPU_APPROVE against a fake monitor: the command and the GPU's address
- * whole, its vendor and device; the monitor's answer, approved or each refusal, returned; an
- * answer past HELPER_APPROVE_MAX refused (-1).
+ * whole, its vendor and device; the monitor's answer, approved or each
+ * refusal, returned; an answer past HELPER_APPROVE_MAX refused (-1).
  */
 static void
 test_gpu_approve(void)
@@ -5698,8 +5698,8 @@ test_gpu_revoke(void)
 	}
 	ASSERT(strncmp(gpu_revoke_words(HELPER_REVOKE_OK), "evicted", 7) ==
 	    0 && strncmp(gpu_revoke_words(HELPER_REVOKE_BUSY),
-	    "not evicted", 11) == 0 && strcmp(gpu_revoke_words(
-	    HELPER_REVOKE_MAX + 1), "not evicted: no answer") == 0,
+	    "refused", 7) == 0 && strcmp(gpu_revoke_words(
+	    HELPER_REVOKE_MAX + 1), "refused: no answer") == 0,
 	    "gpu: GPU_REVOKE's words, one past the codes none");
 	PASS("gpu: GPU_REVOKE, its GPU and its answers");
 }
@@ -6217,7 +6217,7 @@ test_gpu_hang_lines(void)
 	static struct helper_gpu_status	s;
 	static const char *const	want[] = {
 		"shared paths: on",
-		"hangs: VM 3, container 0, dom0 0, no one 1",
+		"VM 3, container 0, dom0 0, no one 1",
 		"records lost 1, full resets 2",
 		"41.200 s  VM work",
 		"3.000 s  no one",
@@ -6245,25 +6245,26 @@ test_gpu_hang_lines(void)
 	(void)strlcpy(s.hangs.why, "engine rcs0's preempt timeout is 640 ms, "
 	    "not 100", sizeof(s.hangs.why));
 	ok = ok && gpu_hang_line(&s.hangs, 0, buf, sizeof(buf)) &&
-	    strcmp(buf, "shared paths: off (box: engine rcs0's preempt "
-	    "timeout is 640 ms, not 100)") == 0;
+	    strcmp(buf, "shared paths: off: box engine rcs0's preempt "
+	    "timeout is 640 ms, not 100") == 0;
 	s.hangs.shared = HELPER_SHARED_TRIP;
 	ok = ok && gpu_hang_line(&s.hangs, 0, buf, sizeof(buf)) &&
-	    strcmp(buf, "shared paths: off (three GPU hangs in a minute "
-	    "named no VM)") == 0;
+	    strcmp(buf, "shared paths: off: 3 hangs/min, no VM named") == 0;
 	s.hangs.shared = HELPER_SHARED_WEDGE;
 	ok = ok && gpu_hang_line(&s.hangs, 0, buf, sizeof(buf)) &&
-	    strcmp(buf, "shared paths: off (the GPU is wedged)") == 0;
+	    strcmp(buf, "shared paths: off: GPU wedged") == 0;
 	s.hangs.shared = HELPER_SHARED_WEDGE + 1;
 	ok = ok && !gpu_hang_line(&s.hangs, 0, buf, sizeof(buf));
 	memset(s.hangs.count, 0, sizeof(s.hangs.count));
 	s.hangs.lost = s.hangs.full = s.hangs.nlast = 0;
 	s.hangs.shared = HELPER_SHARED_ON;
 	ok = ok && gpu_hang_line(&s.hangs, 0, buf, sizeof(buf)) &&
-	    strcmp(buf, "none this boot; shared paths: on") == 0 &&
-	    !gpu_hang_line(&s.hangs, 1, buf, sizeof(buf));
+	    strcmp(buf, "none this boot") == 0 &&
+	    gpu_hang_line(&s.hangs, 1, buf, sizeof(buf)) &&
+	    strcmp(buf, "shared paths: on") == 0 &&
+	    !gpu_hang_line(&s.hangs, 2, buf, sizeof(buf));
 	ASSERT(ok, "gpu: the shared paths' state in each word; a bad one "
-	    "none; no hangs: one line");
+	    "none; no hangs: their word, the paths' state");
 	PASS("gpu: F9's hang part from a fixture status");
 }
 

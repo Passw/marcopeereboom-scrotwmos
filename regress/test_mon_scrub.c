@@ -1495,20 +1495,24 @@ test_hand(void)
 	    hbox.g[0].hand_why == GPU_HELD_NONE && mon_scrub_pick(&hbox) == 0,
 	    "approve: its last reading recorded, as of now; to check, "
 	    "for the full cycle");
-	check(mon_scrub_approve(&s, &hbox, GPU0, PCI_VENDOR_NVIDIA, 0x28b8, 8) ==
+	check(mon_scrub_approve(&s, &hbox, GPU0, PCI_VENDOR_NVIDIA,
+	    0x28b8, 8) ==
 	    HELPER_APPROVE_NOT_ROM && nrecord == 1,
 	    "approve: a GPU not held for its ROM: refused");
 	hbox.g[0].hand = GPU_HAND_HELD;
 	hbox.g[0].hand_why = GPU_HELD_ROM_CHANGED_VM;
-	check(mon_scrub_approve(&s, &hbox, GPU0, PCI_VENDOR_NVIDIA, 0x28b8, 8) ==
+	check(mon_scrub_approve(&s, &hbox, GPU0, PCI_VENDOR_NVIDIA,
+	    0x28b8, 8) ==
 	    HELPER_APPROVE_AFTER_VM && nrecord == 1,
 	    "approve: changed after a guest: refused in this boot");
 	hbox.g[0].hand_why = GPU_HELD_RESET;
-	check(mon_scrub_approve(&s, &hbox, GPU0, PCI_VENDOR_NVIDIA, 0x28b8, 8) ==
+	check(mon_scrub_approve(&s, &hbox, GPU0, PCI_VENDOR_NVIDIA,
+	    0x28b8, 8) ==
 	    HELPER_APPROVE_NOT_ROM, "approve: held for its reset: refused");
 	hbox.g[0].hand_why = GPU_HELD_ROM_CHANGED;
 	f_record = 1;
-	check(mon_scrub_approve(&s, &hbox, GPU0, PCI_VENDOR_NVIDIA, 0x28b8, 8) == HELPER_APPROVE_WRITE &&
+	check(mon_scrub_approve(&s, &hbox, GPU0, PCI_VENDOR_NVIDIA,
+	    0x28b8, 8) == HELPER_APPROVE_WRITE &&
 	    hbox.g[0].hand == GPU_HAND_HELD, "approve: the record not "
 	    "written: still held");
 	f_record = 0;
@@ -1517,7 +1521,8 @@ test_hand(void)
 
 		no.record = NULL;
 		mon_scrub_init(&s, &no, sysr, devr);
-		check(mon_scrub_approve(&s, &hbox, GPU0, PCI_VENDOR_NVIDIA, 0x28b8, 8) ==
+		check(mon_scrub_approve(&s, &hbox, GPU0,
+		    PCI_VENDOR_NVIDIA, 0x28b8, 8) ==
 		    HELPER_APPROVE_NO_WORLD, "approve: no world: refused");
 	}
 	if (hbox.g[0].ready[0] >= 0)
@@ -1623,8 +1628,7 @@ test_hand(void)
 	    one.hand_why == GPU_HELD_ROM_CHANGED_VM && ndrop == 0 &&
 	    nnote == 1 && notes[0].changed &&
 	    strcmp(notes[0].session, "work") == 0 &&
-	    strcmp(w, "held: ROM changed after work: power off, then "
-	    "approve") == 0,
+	    strcmp(w, "held: ROM changed after work; power off") == 0,
 	    "a ROM changed after a guest: its note written again with the "
 	    "change, F9 names the guest");
 	faults_off();
@@ -1965,7 +1969,7 @@ test_f9(void)
 	h->first = 0;
 	h->hand = GPU_HAND_READY;
 	gpu_hand_status_line(h, b, sizeof(b));
-	check(strcmp(b, "ready for a VM with session_gpu = graphics") == 0 &&
+	check(strcmp(b, "ready: graphics") == 0 &&
 	    gpu_status_check(&st) == 0, "\"ready\": for a VM that asks");
 	h->hand = GPU_HAND_IN_USE;
 	(void)strlcpy(h->user, "work", sizeof(h->user));
@@ -1983,22 +1987,22 @@ test_f9(void)
 	h->bar_kib = 1024;
 	h->user[0] = '\0';
 	gpu_hand_status_line(h, b, sizeof(b));
-	check(strcmp(b, "held: no recorded ROM (Enter to approve); ROM "
-	    "watched: 62 of 1024 KiB") == 0 && gpu_status_check(&st) == 0,
+	check(strcmp(b, "held: no ROM record; ROM watched: 62 of 1024 KiB") ==
+	    0 && gpu_status_check(&st) == 0,
 	    "no record: what an approval records, the card's ROM watched");
 	(void)strlcpy(h->user, "work", sizeof(h->user));
 	h->hand_why = GPU_HELD_ROM_CHANGED;
 	h->rom_src = GPU_ROM_SRC_BOOT;
 	gpu_hand_status_line(h, b, sizeof(b));
-	check(strcmp(b, "held: ROM changed (Enter to approve); boot copy: "
-	    "checked once a boot; last given to work") == 0,
+	check(strcmp(b, "held: ROM changed; boot copy: checked each boot; "
+	    "last guest: work") == 0,
 	    "a changed ROM, the boot copy: its words, the last guest named");
 	h->hand_why = GPU_HELD_ROM_CHANGED_VM;
 	h->rom_src = GPU_ROM_SRC_NONE;
 	h->rom_kib = 0;
 	gpu_hand_status_line(h, b, sizeof(b));
-	check(strcmp(b, "held: ROM changed after work: power off, then "
-	    "approve; no ROM image: firmware not watched") == 0,
+	check(strcmp(b, "held: ROM changed after work; power off; "
+	    "firmware: not watched") == 0,
 	    "changed after a guest: power off first; no ROM image");
 	h->hand_why = GPU_HELD_REFUSED;
 	h->hand_check = GPU_GATE_ATS;
@@ -2010,16 +2014,16 @@ test_f9(void)
 	    "attach\"");
 	h->hand_why = GPU_HELD_FD_LIVES;
 	gpu_hand_status_line(h, b, sizeof(b));
-	check(strcmp(b, "held: a descriptor outlives its VM") == 0,
-	    "\"held: a descriptor outlives its VM\"");
+	check(strcmp(b, "held: descriptor outlives VM") == 0,
+	    "\"held: descriptor outlives VM\"");
 	h->hand_why = GPU_HELD_TAKEN;
 	gpu_hand_status_line(h, b, sizeof(b));
-	check(strcmp(b, "held: taken by another") == 0,
-	    "\"held: taken by another\"");
+	check(strcmp(b, "held: taken by other driver") == 0,
+	    "\"held: taken by other driver\"");
 	h->hand_why = GPU_HELD_USED;
 	gpu_hand_status_line(h, b, sizeof(b));
-	check(strcmp(b, "held: used this boot; power off to give it to "
-	    "another VM") == 0 && gpu_status_check(&st) == 0 &&
+	check(strcmp(b, "held: used this boot; power off to reassign") ==
+	    0 && gpu_status_check(&st) == 0 &&
 	    !gpu_approvable(h), "\"held: used this boot\", not approvable");
 #define REFUSED(what, set, unset) do {					\
 		set;							\
@@ -2056,7 +2060,7 @@ test_f9(void)
 	check(ok && !gpu_approvable(h) &&
 	    strncmp(gpu_approve_words(HELPER_APPROVE_OK), "approved", 8) == 0 &&
 	    strstr(gpu_approve_words(HELPER_APPROVE_AFTER_VM), "power off") !=
-	    NULL && strcmp(gpu_approve_words(99), "not approved: no answer") ==
+	    NULL && strcmp(gpu_approve_words(99), "refused: no answer") ==
 	    0, "F9 asks only for a GPU held for its ROM (none after a guest); "
 	    "each answer in words");
 	check(gpu_approve_wait(&st, b, sizeof(b)) == -1 && b[0] == '\0',
@@ -2064,11 +2068,11 @@ test_f9(void)
 	h->hand = GPU_HAND_HELD;
 	h->hand_why = GPU_HELD_NO_RECORD;
 	check(gpu_approve_wait(&st, b, sizeof(b)) == 0 && strcmp(b,
-	    "0000:01:00.0: its ROM is not recorded") == 0, "one waits: F9's "
+	    "0000:01:00.0: no ROM record") == 0, "one waits: F9's "
 	    "line says which and why");
 	h->hand_why = GPU_HELD_ROM_CHANGED;
 	check(gpu_approve_wait(&st, b, sizeof(b)) == 0 &&
-	    strstr(b, "its ROM changed") != NULL, "a changed ROM: said");
+	    strstr(b, "ROM changed") != NULL, "a changed ROM: said");
 	h->hand_why = GPU_HELD_ROM_CHANGED_VM;
 	check(gpu_approve_wait(&st, b, sizeof(b)) == -1,
 	    "changed after a guest: power off first, no approve line");

@@ -1334,9 +1334,8 @@ rows(const char *name, int y0, int y1)
 /* The approval when nothing waits, the words F9 draws. */
 #define F9_NOWAIT	((int)sizeof("  APPROVE  nothing waits") - 1)
 /* F9's gpus line's words: no monitor; a monitor, not PID 1. */
-#define G9_NOMON	\
-	((int)sizeof("not read (no monitor, or a bad reply)") - 1)
-#define G9_NOPID1	((int)sizeof("not held (not PID 1)") - 1)
+#define G9_NOMON	((int)sizeof("not read: no monitor") - 1)
+#define G9_NOPID1	((int)sizeof("not held: not PID 1") - 1)
 /* The ME's note wraps at the body's columns, 128 less 6, less its indent. */
 #define F9_NOTE_COLS	120
 #define F9_CLASS_END	19
@@ -1807,6 +1806,12 @@ panel_legs(void)
 		    cells("p9classpast", (F8_TEXT_COL + F9_CLASS_END) * 10,
 		    F9_IOMMU_Y, 1270, F9_IOMMU_Y + 16) == 0,
 		    "Enter opens F9's device: its lines, its class");
+		check(run((const char *[]){ "wtype", "-k", "Return", "-k",
+		    "y", NULL }) == 0 &&
+		    seen(log, "panel 9: a client's keyboard approves nothing",
+		    0) && lines(log, "approved: ") == 0 &&
+		    lines(log, "panel 9: opening device") == 1,
+		    "F9's device: a client's Enter and y approve nothing");
 		i = iommu_line_len();
 		check(run((const char *[]){ "wtype", "-k", "Escape", NULL }) ==
 		    0 && seen(log, "panel 9: back to the devices", 0) &&

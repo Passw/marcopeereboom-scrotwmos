@@ -576,52 +576,6 @@ test_judge(void)
 }
 
 /*
- * F9's line for a record: a ROM read, "approved" with its size and
- * digest; no ROM image (an install's NIC record), "no ROM, recorded",
- * no size, no digest.
- */
-static void
-test_f9_line(void)
-{
-	struct helper_gpu_rom	r;
-	char			buf[256];
-
-	memset(&r, 0, sizeof(r));
-	(void)strlcpy(r.addr, "0000:01:00.0", sizeof(r.addr));
-	r.vendor = 0x10de;
-	r.device = 0x28b8;
-	r.subvendor = 0x1458;
-	r.subdevice = 0x4108;
-	r.src = GPU_ROM_SRC_CARD;
-	r.len = 1 << 20;
-	r.watched = 62 * 1024;
-	r.when = 1793000000;	/* 2026-10-26 */
-	r.sha[0] = 0xab;
-	gpu_rom_line(&r, "here", buf, sizeof(buf));
-	tally_check(strcmp(buf, "0000:01:00.0 10de:28b8 1458:4108, card, 62 "
-	    "of 1024 KiB watched, sha256 ab000000, approved 2026-10-26, "
-	    "here") == 0, "F9: a ROM's record, approved");
-	memset(&r, 0, sizeof(r));
-	(void)strlcpy(r.addr, "0000:59:00.0", sizeof(r.addr));
-	r.vendor = 0x8086;
-	r.device = 0x15f3;
-	r.subvendor = 0x8086;
-	r.subdevice = 0x0000;
-	r.src = GPU_ROM_SRC_NONE;
-	r.when = 1793000000;
-	gpu_rom_line(&r, "not in box", buf, sizeof(buf));
-	tally_check(strcmp(buf, "0000:59:00.0 8086:15f3 8086:0000, no ROM, "
-	    "recorded 2026-10-26, not in box") == 0,
-	    "F9: a NIC's record with no ROM: recorded, no size, no digest");
-	r.kind = HELPER_ROM_KIND_NIC;
-	r.when = 1794355200;
-	gpu_rom_line(&r, "here", buf, sizeof(buf));
-	tally_check(strcmp(buf, "0000:59:00.0 8086:15f3 8086:0000, measured "
-	    "here 2026-11-11, approved, here") == 0,
-	    "F9: a NIC measured here: its day, approved");
-}
-
-/*
  * Approved at install (doc/design-nic-measure.md, "At install"): each
  * record keeps its how, F9 says it, GPU_ROMS carries it; another how,
  * or the wire's pad set, refused.
@@ -633,7 +587,6 @@ test_install(void)
 	struct gpu_nic_rec	n, q;
 	struct helper_gpu_roms	w;
 	uint8_t			b[GPU_ROM_NOTE_LEN];
-	char			buf[256];
 	char			dir2[] = "/tmp/test_gpu_rom_id.XXXXXX";
 	char			path[300];
 	struct gpu_rom_id	id;
@@ -682,14 +635,8 @@ test_install(void)
 	w.r[1].sha[0] = 0xab;
 	w.r[1].how = GPU_ROM_HOW_INSTALL;
 	w.r[1].when = 1794355200;
-	ok = gpu_roms_check(&w) == 0;
-	gpu_rom_line(&w.r[0], "here", buf, sizeof(buf));
-	ok = ok && strcmp(buf, "0000:59:00.0 8086:15f3 8086:0000, approved "
-	    "at install 2026-11-11, here") == 0;
-	gpu_rom_line(&w.r[1], "here", buf, sizeof(buf));
-	tally_check(ok && strcmp(buf, "0000:01:00.0 10de:28b8 0000:0000, card, "
-	    "62 of 1024 KiB watched, sha256 ab000000, approved at install "
-	    "2026-11-11, here") == 0, "F9: approved at install, its day");
+	tally_check(gpu_roms_check(&w) == 0, "GPU_ROMS: approved at install, "
+	    "a NIC's and a ROM's");
 	w.r[1].how = 2;
 	ok = gpu_roms_check(&w) == -1;
 	w.r[1].how = GPU_ROM_HOW_INSTALL;
@@ -823,14 +770,13 @@ test_no_write(const char *src)
 int
 main(int argc, char *argv[])
 {
-	tally_plan(94);
+	tally_plan(91);
 	printf("a held GPU's ROM record:\n");
 	test_format();
 	test_reader();
 	test_list();
 	test_nic();
 	test_judge();
-	test_f9_line();
 	test_install();
 	test_walk();
 	test_no_write(argc > 1 ? argv[1] : "../lib/libsession/gpu_rom.c");

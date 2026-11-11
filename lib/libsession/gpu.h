@@ -362,16 +362,9 @@ void	gpu_hand_label(const struct helper_gpu *h, char *buf, size_t len);
 void	gpu_hand_status_line(const struct helper_gpu *h, char *buf,
 	    size_t len);
 /*
- * F9's line for a ROM record, into buf: its GPU, its ids, and state, the
- * GPU's in this boot.  A ROM read: its source, how much is watched, the
- * digest's start, the approval's day.  No ROM image (an install's NIC
- * record, or an approval of a card with none): "no ROM", the day it was
- * recorded; no size, no digest.  A NIC measured here
- * (HELPER_ROM_KIND_NIC): "measured here", the day, "approved".
+ * h's row in the GPU table, F9's: its last path's that has one, or NULL.
  */
-struct helper_gpu_rom;
-void	gpu_rom_line(const struct helper_gpu_rom *r, const char *state,
-	    char *buf, size_t len);
+const struct gpu_row	*gpu_status_row(const struct helper_gpu *h);
 /*
  * Whether F9 may ask to approve h's ROM: held for it, no record, a
  * changed ROM, or a record that does not open.  1 or 0.
@@ -401,7 +394,8 @@ struct helper_gpu_hangs;
 /*
  * F9's hang part, line k into buf: 0 the shared paths' state, 1 the
  * hangs by owner, 2 the records lost and the full resets, then the last
- * hangs, the newest first.  1, or 0 past its last line.
+ * hangs, the newest first; with none this boot, "none this boot" and the
+ * shared paths' state.  1, or 0 past its last line.
  */
 int	gpu_hang_line(const struct helper_gpu_hangs *h, int k, char *buf,
 	    size_t len);

@@ -46,6 +46,8 @@ struct f9_dev {
 	char		drv[24];		/* "" none */
 	char		given[HELPER_GPU_USER];	/* "dom0", a VM, "" none */
 	char		state[32];
+	int		rom;		/* its record in roms, -1 */
+	bool		absent;		/* a record's row: no card */
 };
 
 struct f9_bridge {
@@ -76,17 +78,22 @@ struct f9_view {
 #define F9_DLINES	64
 #define F9_DCOLS	256
 #define F9_DLABEL	10
-#define F9_DHANG	(2 + F9_DLABEL + 1)	/* a wrapped line's text */
+#define F9_WRAP_INDENT	2	/* a line's first cell */
+#define F9_WRAP_MIN	8	/* the columns a line has at least */
+#define F9_WRAP_MAX	16	/* a line's wrapped lines; ~ past them */
+#define F9_DHANG	(F9_WRAP_INDENT + F9_DLABEL + 1)	/* its text */
+#define F9_DMORE	16	/* room for ", and NN more" */
 
 struct f9_detail {
 	char		addr[16];	/* the row open; "" the table */
 	uint16_t	vendor, device;
+	bool		absent;		/* a record's row */
 	char		l[F9_DLINES][F9_DCOLS];
 	int		n;
 	int		top;		/* first screen line shown */
 	bool		waits;		/* its ROM waits: Enter asks */
 	bool		ask;		/* asked: y approves */
-	uint16_t	ask_vendor, ask_device;	/* the card asked about */
+	uint16_t	ask_vendor, ask_device;	/* the card asked */
 };
 
 #define F9_UP		1
@@ -105,13 +112,16 @@ struct f9_detail {
 #define F9_DK_NO	4	/* asked, not y: not approved */
 
 /*
- * The table of gpu_scan's nfn functions by address, each its state from
- * GPU_STATUS gs (NULL: not read): a network function's dev_net_state
- * words, a GPU's gpu_hand_label, the others' by driver.  Its group's
- * share and who has it from every function; past F9_DEVS counted.
+ * The table of gpu_scan's nfn functions by address, and any of GPU_STATUS
+ * gs (NULL: not read) the scan missed, each its state from gs: a network
+ * function's dev_net_state words, a GPU's gpu_hand_label, the others' by
+ * driver.  Its group's share and who has it from every function.  Each
+ * row its record in GPU_ROMS roms (NULL: not read); a record of a card
+ * not in the box a row last, kind "record", state "not in box".  Past
+ * F9_DEVS counted.
  */
 void	f9_table_fill(struct f9_table *, const struct gpu_fn *, size_t,
-	    const struct helper_gpu_status *);
+	    const struct helper_gpu_status *, const struct helper_gpu_roms *);
 /*
  * Of rows scrolled lines, under a part of part lines, the table's:
  * all it needs when the part leaves room, else the half at least.
@@ -135,11 +145,17 @@ void	f9_view_more(const struct f9_view *, const struct f9_table *, int,
 /* A path set in words: "native context, gfx VM (Venus)", "no path". */
 void	f9_paths(char *, size_t, uint8_t);
 /*
+ * The header's gpus line of GPU_STATUS gs (NULL: not read): the paths a
+ * VM can get, or why none; the GPUs past its answer counted.
+ */
+void	f9_gpus_line(const struct helper_gpu_status *, char *, size_t);
+/*
  * Line k of s wrapped at w columns, at spaces (a word longer than w is
  * cut), the first indented two, the rest hang; "" past its last line.
+ * At most F9_WRAP_MAX lines, the last ending in ~ when text is left.
  */
 void	f9_wrap(const char *, int, int, int, char *, size_t);
-/* The lines s takes wrapped at w, as f9_wrap wraps it; at most 16. */
+/* The lines s takes wrapped at w, as f9_wrap wraps it; F9_WRAP_MAX. */
 int	f9_wrap_n(const char *, int, int);
 
 /* Opens t's row sel in d, scrolled to its top; -1 for no row. */

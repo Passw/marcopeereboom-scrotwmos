@@ -40,6 +40,15 @@
  *            (class, driver, given to); a row gone
  *   nav      Enter opens the row selected, Esc leaves the table's view
  *            as it was; the detail scrolls, every line reachable
+ *   records  a record of a card here on its row; one of a card not in
+ *            the box, or of other ids at an address, a row last; a row
+ *            with no GPU_STATUS keeps its record; a GPU the scan missed
+ *            a row; the GPUs past GPU_STATUS counted; a group past its
+ *            line's room, "and N more"; a line past its wraps, a ~
+ *   labels   every word F9 says of a GPU that waits or of an answer:
+ *            each held reason, each cycle, approve and evict answer,
+ *            hang state, gpus line, the question and the keys: no
+ *            "the", no "a", no parenthesis, no sentence
  */
 
 #include "bin/swm-wl/wl_f9.h"
@@ -227,7 +236,7 @@ tower_fill(void)
 	h->rom_kib = 62;
 	h->bar_kib = 1024;
 	(void)snprintf(h->user, sizeof(h->user), "gpu-vm");
-	f9_table_fill(&t, fn, TOWER, &gs);
+	f9_table_fill(&t, fn, TOWER, &gs, &roms);
 }
 
 /* d opened on addr in t, filled; its lines told. */
@@ -305,6 +314,8 @@ head(int rows, int part)
 }
 
 static void	detail_tests(void);
+static void	record_tests(void);
+static void	words_tests(void);
 
 int
 main(void)
@@ -316,10 +327,10 @@ main(void)
 	bool		 ok, above, below;
 	int		 i, k, rows, h;
 
-	tally_plan(21);
+	tally_plan(28);
 	nuc_fill();
 	nuc_status();
-	f9_table_fill(&t, fn, NUC, &gs);
+	f9_table_fill(&t, fn, NUC, &gs, &roms);
 	memset(&v, 0, sizeof(v));
 	f9_view_fix(&v, &t, 40, 0);
 	for (i = 0; i < 40; i++) {
@@ -374,28 +385,28 @@ main(void)
 	gs.g[1].first = 0;
 	gs.g[1].hand = GPU_HAND_HELD;
 	gs.g[1].hand_why = GPU_HELD_NO_RECORD;
-	f9_table_fill(&t, fn, NUC, &gs);
+	f9_table_fill(&t, fn, NUC, &gs, &roms);
 	(void)snprintf(raw, sizeof(raw), "%s", row("0000:00:0b.0")->state);
 	tally_detail("held for its ROM: %s", raw);
-	ok = ok && (strcmp(raw, "held: no ROM") == 0 ||
+	ok = ok && (strcmp(raw, "held: no ROM record") == 0 ||
 	    strncmp(raw, "held: row ", 10) == 0);
 	gs.g[1].hand = GPU_HAND_READY;
-	f9_table_fill(&t, fn, NUC, &gs);
+	f9_table_fill(&t, fn, NUC, &gs, &roms);
 	tally_detail("ready: %s", row("0000:00:0b.0")->state);
 	ok = ok && (strcmp(row("0000:00:0b.0")->state, "ready: graphics") ==
 	    0 || strncmp(row("0000:00:0b.0")->state, "held: row ", 10) == 0);
 	gs.g[1].held = 0;
-	f9_table_fill(&t, fn, NUC, &gs);
+	f9_table_fill(&t, fn, NUC, &gs, &roms);
 	ok = ok && strcmp(row("0000:00:0b.0")->state, "released") == 0;
 	gs.g[1].held = 1;
 	gs.g[1].hand = GPU_HAND_IN_USE;
 	(void)snprintf(gs.g[1].user, sizeof(gs.g[1].user),
 	    "accel-batch-long");
-	f9_table_fill(&t, fn, NUC, &gs);
+	f9_table_fill(&t, fn, NUC, &gs, &roms);
 	(void)f9_view_line(&v, &t, 40, 0, h + 2, raw, sizeof(raw));
 	tally_detail("%s", raw);
 	ok = ok && strstr(raw, "  accel-batch~  ") != NULL;
-	f9_table_fill(&t, fn, NUC, NULL);
+	f9_table_fill(&t, fn, NUC, NULL, &roms);
 	ok = ok && strcmp(row("0000:00:02.0")->state, "in use") == 0 &&
 	    strcmp(row("0000:00:0b.0")->state, "held") == 0 &&
 	    strcmp(row("0000:00:14.3")->state, "no driver") == 0 &&
@@ -409,7 +420,7 @@ main(void)
 	 * header, 8 rows, the bridges; Down reaches every row.
 	 */
 	nuc_status();
-	f9_table_fill(&t, fn, NUC, &gs);
+	f9_table_fill(&t, fn, NUC, &gs, &roms);
 	memset(&v, 0, sizeof(v));
 	rows = 20;
 	f9_view_fix(&v, &t, rows, 30);
@@ -451,10 +462,10 @@ main(void)
 	/* A table that shrank, lines that shrank: the selection kept in. */
 	v.sel = ROWS - 1;
 	f9_view_fix(&v, &t, rows, 30);
-	f9_table_fill(&t, fn, 5, &gs);
+	f9_table_fill(&t, fn, 5, NULL, &roms);
 	f9_view_fix(&v, &t, rows, 30);
 	ok = t.n == 3 && v.sel == 2 && v.btop == 0;
-	f9_table_fill(&t, fn, NUC, &gs);
+	f9_table_fill(&t, fn, NUC, &gs, &roms);
 	v.sel = ROWS - 1;
 	f9_view_fix(&v, &t, 40, 0);
 	f9_view_fix(&v, &t, 6, 30);
@@ -496,14 +507,14 @@ main(void)
 	gs_add(fn[2].addr, GPU_CLASS_DISPLAY, GPU_SECOND, 0)->hand =
 	    GPU_HAND_IN_USE;
 	(void)snprintf(gs.g[0].user, sizeof(gs.g[0].user), "vm1");
-	f9_table_fill(&t, fn, F9_DEVS + 8, &gs);
+	f9_table_fill(&t, fn, F9_DEVS + 8, &gs, &roms);
 	memset(&v, 0, sizeof(v));
 	f9_view_fix(&v, &t, 20, 0);
 	ok = t.n == F9_DEVS && t.more == 6 && t.bridges == 2 &&
 	    strcmp(t.d[0].addr, "0000:01:00.0") == 0 && t.d[0].shared &&
 	    strcmp(t.d[0].given, "vm1") == 0 && !t.d[1].shared &&
 	    line_is(&v, 20, 0, 19, "  and 6 more, 2 bridges");
-	f9_table_fill(&t, fn, 0, NULL);
+	f9_table_fill(&t, fn, 0, NULL, &roms);
 	f9_view_fix(&v, &t, 20, 0);
 	ok = ok && f9_table_lines(&t, 20, 0) == 2 &&
 	    line_is(&v, 20, 0, 19, "  no devices") && v.sel == 0;
@@ -512,7 +523,7 @@ main(void)
 
 	nuc_fill();
 	nuc_status();
-	f9_table_fill(&t, fn, NUC, &gs);
+	f9_table_fill(&t, fn, NUC, &gs, &roms);
 	memset(&v, 0, sizeof(v));
 	for (ok = true, i = 0; i < 40; i++) {
 		(void)f9_view_line(&v, &t, 40, 0, i, raw, sizeof(raw));
@@ -522,6 +533,8 @@ main(void)
 	tally_check(ok, "words: labels only, within %d columns", WIDTH);
 
 	detail_tests();
+	record_tests();
+	words_tests();
 	return (tally_done());
 }
 
@@ -552,7 +565,7 @@ detail_tests(void)
 	    "dev-a");
 	gs.hangs.last[1].usec = 512000000;
 	gs.hangs.last[1].kind = HELPER_HANG_DOM0;
-	f9_table_fill(&t, fn, NUC, &gs);
+	f9_table_fill(&t, fn, NUC, &gs, &roms);
 	(void)snprintf(raw, sizeof(raw), "  row        '%s'",
 	    gpu_rows[h->row[0]].gpu);
 	ok = open_at("0000:00:02.0", "bcs0 100ms, rcs0 100ms", NULL) &&
@@ -568,7 +581,7 @@ detail_tests(void)
 	    "  record     none",
 	    "  preempt    bcs0 100ms, rcs0 100ms",
 	    "  hangs      shared paths: on",
-	    "             hangs: VM 2, container 0, dom0 0, no one 0",
+	    "             VM 2, container 0, dom0 0, no one 0",
 	    "             records lost 0, full resets 0",
 	    "             812.345 s  VM dev-a",
 	    "             512.000 s  dom0",
@@ -582,8 +595,9 @@ detail_tests(void)
 	    gpu_rows[gs.g[0].row[2]].gpu);
 	ok = gs.g[0].row[2] != GPU_ROW_NONE &&
 	    open_at("0000:01:00.0", NULL, NULL) &&
-	    detail_is("Enter approves (y confirms)    Esc: devices",
+	    detail_is("Enter: approve    Esc: devices",
 	    (const char *const[]){
+	    "  waits      ROM approval",
 	    "  device     0000:01:00.0  gpu  10de:2684  vfio-pci",
 	    "  class      030000",
 	    "  group      1 shared: 0000:01:00.0, 0000:01:00.1 audio "
@@ -594,21 +608,23 @@ detail_tests(void)
 	    raw,
 	    "  paths      VFIO",
 	    "  gate       passed",
-	    "  cycle      held: no recorded ROM (Enter to approve)",
+	    "  cycle      held: no ROM record",
 	    "             ROM watched: 62 of 1024 KiB",
-	    "             last given to gpu-vm",
+	    "             last guest: gpu-vm",
 	    "  record     none",
+	    "  hangs      none this boot",
+	    "             shared paths: on",
 	    NULL }) && d.waits;
 	d.ask = true;
 	ok = ok && dline_is(20, -1, "approve 0000:01:00.0 10de:2684 ROM?   "
-	    "y yes   other key: no");
+	    "y: yes");
 	/* Approved: the answer under the device, its ask gone. */
 	gs.g[0].hand = GPU_HAND_READY;
-	f9_detail_fill(&d, &t, &gs, &roms, NULL, "approved: its ROM "
-	    "recorded; it is checked again");
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, gpu_approve_words(
+	    HELPER_APPROVE_OK));
 	ok = ok && !d.waits && !d.ask && dline_is(20, -1, "Esc: devices") &&
-	    dline_is(20, 1, "  approve    approved: its ROM recorded; it is "
-	    "checked again");
+	    dline_is(20, 1, "  approve    approved: ROM recorded, checked "
+	    "again");
 	tally_check(ok, "detail: held GPU, ROM waits: gate, cycle, Enter "
 	    "asks, answer under device");
 
@@ -634,7 +650,7 @@ detail_tests(void)
 	ok = ok && f9_detail_confirm(&d);
 	/* Ready in the sample after y: it waits no more, not approved. */
 	gs.g[0].hand = GPU_HAND_READY;
-	f9_table_fill(&t, fn, TOWER, &gs);
+	f9_table_fill(&t, fn, TOWER, &gs, &roms);
 	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
 	ok = ok && !f9_detail_confirm(&d);
 	/* Another card at its address while asked: the question gone. */
@@ -643,14 +659,15 @@ detail_tests(void)
 	(void)f9_detail_press(&d, F9_ENTER, true, WIDTH, 20);
 	fn[1].device = 0x2704;
 	gs.g[0].device = 0x2704;
-	f9_table_fill(&t, fn, TOWER, &gs);
+	f9_table_fill(&t, fn, TOWER, &gs, &roms);
 	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
 	ok = ok && d.waits && !d.ask && !f9_detail_confirm(&d);
 	/* Gone while asked: the question gone, nothing confirmed. */
 	tower_fill();
 	(void)open_at("0000:01:00.0", NULL, NULL);
 	(void)f9_detail_press(&d, F9_ENTER, true, WIDTH, 20);
-	f9_table_fill(&t, fn, 1, &gs);
+	gs.n = 0;
+	f9_table_fill(&t, fn, 1, &gs, &roms);
 	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
 	ok = ok && !d.ask && !d.waits && !f9_detail_confirm(&d);
 	tally_check(ok, "keys: program's Enter refused; Enter, y approves "
@@ -670,7 +687,7 @@ detail_tests(void)
 	roms.r[0].kind = HELPER_ROM_KIND_NIC;
 	roms.r[0].how = GPU_ROM_HOW_INSTALL;
 	roms.r[0].when = 1790000000;
-	f9_table_fill(&t, fn, NUC, &gs);
+	f9_table_fill(&t, fn, NUC, &gs, &roms);
 	ok = open_at("0000:59:00.0", NULL, NULL) &&
 	    detail_is("Esc: devices", (const char *const[]){
 	    "  device     0000:59:00.0  wired  8086:15f3  vfio-pci",
@@ -683,8 +700,8 @@ detail_tests(void)
 	    "  row        not in table",
 	    "  paths      no path",
 	    "  gate       not run",
-	    "  record     0000:59:00.0 8086:15f3 0000:0000, approved at "
-	    "install 2026-09-21, here",
+	    "  record     NIC approved at install 2026-09-21",
+	    "  subsystem  0000:0000",
 	    NULL });
 	tally_check(ok, "detail: NIC in net VM, its state and record");
 
@@ -726,7 +743,7 @@ detail_tests(void)
 	    "  given to   -",
 	    "  state      no driver",
 	    NULL });
-	f9_table_fill(&t, fn, 5, &gs);
+	f9_table_fill(&t, fn, 5, &gs, &roms);
 	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
 	ok = ok && detail_is("Esc: devices", (const char *const[]){
 	    "  device     0000:00:1f.3 gone", NULL });
@@ -734,7 +751,7 @@ detail_tests(void)
 	    "given to; row gone");
 
 	/* Enter opens the row selected; Esc leaves the table as it was. */
-	f9_table_fill(&t, fn, NUC, &gs);
+	f9_table_fill(&t, fn, NUC, &gs, &roms);
 	memset(&v, 0, sizeof(v));
 	for (k = 0; k < 5; k++)
 		(void)f9_view_key(&v, &t, 20, 12, F9_DOWN);
@@ -746,7 +763,8 @@ detail_tests(void)
 	ok = ok && v.sel == 5 && line_is(&v, 20, 12, head(20, 12) + 1 +
 	    v.sel - v.btop, "> 0000:00:14.3  wifi         8086:7e40  -     "
 	    "         7 shared    -             IOMMU group shared");
-	f9_table_fill(&t, fn, 0, NULL);
+	memset(&roms, 0, sizeof(roms));
+	f9_table_fill(&t, fn, 0, NULL, &roms);
 	ok = ok && f9_detail_open(&d, &t, 0) == -1;
 	tally_check(ok, "nav: Enter opens row selected, Esc back to it; no "
 	    "row, none opened");
@@ -758,7 +776,7 @@ detail_tests(void)
 	for (k = 0; k < 8; k++)
 		gs.hangs.last[k].kind = HELPER_HANG_DOM0;
 	gs.hangs.count[HELPER_HANG_DOM0] = 8;
-	f9_table_fill(&t, fn, NUC, &gs);
+	f9_table_fill(&t, fn, NUC, &gs, &roms);
 	(void)open_at("0000:00:02.0", "rcs0 100ms", NULL);
 	n = f9_detail_lines(&d, WIDTH);
 	f9_detail_more(&d, WIDTH, 6, &above, &below);
@@ -789,10 +807,10 @@ detail_tests(void)
 	/* A group past the width wraps under its text. */
 	tower_fill();
 	(void)open_at("0000:01:00.0", NULL, NULL);
-	ok = dline_is(40, 2, "  group      1 shared: 0000:01:00.0, "
+	ok = dline_is(40, 3, "  group      1 shared: 0000:01:00.0, "
 	    "0000:01:00.1 audio vfio-pci, 0000:00:01.0 bridge");
 	n = f9_detail_lines(&d, 60);
-	f9_detail_line(&d, 60, n, 3, raw, sizeof(raw));
+	f9_detail_line(&d, 60, n, 4, raw, sizeof(raw));
 	tally_detail("at 60: \"%s\"", raw);
 	ok = ok && strncmp(raw, "             ", 13) == 0 && raw[13] != ' ' &&
 	    n > f9_detail_lines(&d, WIDTH);
@@ -801,7 +819,7 @@ detail_tests(void)
 	/* Words: labels, within the width, every kind. */
 	nuc_fill();
 	nuc_status();
-	f9_table_fill(&t, fn, NUC, &gs);
+	f9_table_fill(&t, fn, NUC, &gs, &roms);
 	for (ok = true, i = 0; i < t.n; i++) {
 		(void)f9_detail_open(&d, &t, i);
 		f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
@@ -815,4 +833,227 @@ detail_tests(void)
 	}
 	tally_check(ok, "detail words: labels only, within %d columns",
 	    WIDTH);
+}
+
+/* Record i of roms: a ROM of the card at addr, vendor:device. */
+static void
+rom_add(const char *addr, uint16_t vendor, uint16_t device, uint32_t kind)
+{
+	struct helper_gpu_rom	*r = &roms.r[roms.n++];
+
+	memset(r, 0, sizeof(*r));
+	(void)snprintf(r->addr, sizeof(r->addr), "%s", addr);
+	r->vendor = vendor;
+	r->device = device;
+	r->kind = kind;
+	r->src = kind == HELPER_ROM_KIND_NIC ? GPU_ROM_SRC_NONE :
+	    GPU_ROM_SRC_CARD;
+	r->len = kind == HELPER_ROM_KIND_NIC ? 0 : 1 << 20;
+	r->watched = kind == HELPER_ROM_KIND_NIC ? 0 : 62 * 1024;
+	r->sha[0] = 0xab;
+	r->sha[31] = 0xcd;
+	r->subvendor = 0x1458;
+	r->subdevice = 0x4108;
+	r->when = 1793000000;	/* 2026-10-26 */
+}
+
+static void
+record_tests(void)
+{
+	struct helper_gpu	*h;
+	char			 raw[RAW], big[4 * F9_DCOLS];
+	bool			 ok;
+	int			 i, n;
+
+	/*
+	 * The tower: its GPU's record; one of a card not in the box; one
+	 * of other ids at its audio's address.
+	 */
+	memset(&roms, 0, sizeof(roms));
+	rom_add("0000:01:00.0", 0x10de, 0x2684, HELPER_ROM_KIND_ROM);
+	rom_add("0000:02:00.0", 0x1002, 0x73bf, HELPER_ROM_KIND_ROM);
+	rom_add("0000:01:00.1", 0x10de, 0x1111, HELPER_ROM_KIND_ROM);
+	tower_fill();
+	ok = t.n == 4 && t.d[0].rom == 0 && t.d[1].rom == -1 &&
+	    t.d[2].absent && t.d[2].rom == 1 && t.d[3].absent &&
+	    t.d[3].rom == 2;
+	(void)f9_view_line(&(struct f9_view){ 0, 0, 0 }, &t, 20, 0,
+	    20 - f9_table_lines(&t, 20, 0) + 3, raw, sizeof(raw));
+	tally_detail("%s", raw);
+	ok = ok && strcmp(raw, "  0000:02:00.0  record       1002:73bf  -  "
+	    "            -           -             not in box") == 0;
+	ok = ok && open_at("0000:02:00.0", NULL, NULL) &&
+	    detail_is("Esc: devices", (const char *const[]){
+	    "  device     0000:02:00.0  record  1002:73bf",
+	    "  state      not in box",
+	    "  record     ROM approved 2026-10-26",
+	    "  source     card",
+	    "  watched    62 of 1024 KiB",
+	    "  sha256     ab00000000000000000000000000000000000000000000000"
+	    "0000000000000cd",
+	    "  subsystem  1458:4108",
+	    NULL });
+	tally_check(ok, "records: card not in box, other ids: rows last; "
+	    "Enter: source, watched, sha256, day");
+
+	/* Its audio, no GPU_STATUS: the other ids said; the GPU's kept. */
+	ok = open_at("0000:01:00.1", NULL, NULL) &&
+	    dline_is(20, 4, "  state      held") &&
+	    dline_is(20, 5, "  record     other ids 10de:1111");
+	gs.n = 0;
+	f9_table_fill(&t, fn, TOWER, &gs, &roms);
+	ok = ok && open_at("0000:01:00.0", NULL, NULL) &&
+	    dline_is(20, 4, "  state      held") &&
+	    dline_is(20, 5, "  record     ROM approved 2026-10-26") &&
+	    dline_is(20, 6, "  source     card") &&
+	    f9_detail_lines(&d, WIDTH) == 10;
+	/* Opened on the record row: its own, not its address's card. */
+	tower_fill();
+	(void)f9_detail_open(&d, &t, 3);
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
+	ok = ok && dline_is(20, 0, "  device     0000:01:00.1  record  "
+	    "10de:1111");
+	tally_check(ok, "records: other ids at address said; no GPU_STATUS, "
+	    "record kept; record row opens its own");
+
+	/* A GPU the monitor has, the scan not: a row of its own. */
+	memset(&roms, 0, sizeof(roms));
+	tower_fill();
+	h = gs_add("0000:03:00.0", GPU_CLASS_ACCEL, GPU_SECOND, 0);
+	h->vendor = 0x8086;
+	h->device = 0x0bd5;
+	f9_table_fill(&t, fn, TOWER, &gs, &roms);
+	ok = t.n == 3 && strcmp(t.d[2].addr, "0000:03:00.0") == 0 &&
+	    t.d[2].group == -1 && open_at("0000:03:00.0", NULL, NULL) &&
+	    dline_is(20, 0, "  device     0000:03:00.0  accel  8086:0bd5  "
+	    "no driver") && dline_is(20, 2, "  group      none");
+	tally_check(ok, "GPU_STATUS's GPU the scan missed: a row");
+
+	/* The gpus line: not read; the GPUs past GPU_STATUS counted. */
+	f9_gpus_line(NULL, raw, sizeof(raw));
+	tally_detail("%s", raw);
+	ok = strcmp(raw, "not read: no monitor") == 0;
+	gs.more = 3;
+	f9_gpus_line(&gs, raw, sizeof(raw));
+	tally_detail("%s", raw);
+	ok = ok && strcmp(raw, "VFIO, and 3 more GPUs") == 0;
+	gs.more = 0;
+	tally_check(ok, "gpus line: not read; GPUs past answer counted");
+
+	/* 40 functions in one group: the line's room, then "and N more". */
+	memset(fn, 0, sizeof(fn));
+	for (i = 0; i < 40; i++) {
+		(void)snprintf(fn[i].addr, sizeof(fn[i].addr),
+		    "0000:%02x:00.0", i + 1);
+		fn[i].cls = 0x0c0330;
+		fn[i].group = 3;
+		(void)snprintf(fn[i].drv, sizeof(fn[i].drv), "xhci_hcd");
+	}
+	gs.n = 0;
+	f9_table_fill(&t, fn, 40, NULL, &roms);
+	(void)open_at("0000:01:00.0", NULL, NULL);
+	n = (int)strlen(d.l[2]);
+	tally_detail("group: %d, its end \"%s\"", n, d.l[2] + n - 16);
+	ok = strncmp(d.l[2], "group      3 shared: 0000:01:00.0, ", 35) ==
+	    0 && n < F9_DCOLS - 1 && strstr(d.l[2], " more") != NULL &&
+	    strcmp(d.l[2] + n - 13, ", and 33 more") == 0;
+	tally_check(ok, "group: past its room, and N more");
+
+	/* A line past F9_WRAP_MAX wraps: the last kept ends in ~. */
+	for (i = 0; i < (int)sizeof(big) - 1; i++)
+		big[i] = i % 6 == 5 ? ' ' : 'x';
+	big[sizeof(big) - 1] = '\0';
+	f9_wrap(big, 30, F9_DHANG, F9_WRAP_MAX - 1, raw, sizeof(raw));
+	tally_detail("%s", raw);
+	ok = f9_wrap_n(big, 30, F9_DHANG) == F9_WRAP_MAX &&
+	    raw[strlen(raw) - 1] == '~';
+	f9_wrap(big, 30, F9_DHANG, F9_WRAP_MAX, raw, sizeof(raw));
+	ok = ok && raw[0] == '\0';
+	f9_wrap("short words", 30, F9_DHANG, 0, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  short words") == 0;
+	tally_check(ok, "wrap: at most F9_WRAP_MAX lines, ~ when cut");
+}
+
+/* s is labels: no "the" or "a", no parenthesis, no sentence. */
+static bool
+label_ok(const char *s)
+{
+	size_t	n = strlen(s);
+
+	if (strstr(s, " the ") != NULL || strncmp(s, "the ", 4) == 0 ||
+	    strstr(s, " a ") != NULL || strncmp(s, "a ", 2) == 0 ||
+	    strchr(s, '(') != NULL || strchr(s, ')') != NULL ||
+	    strstr(s, ". ") != NULL || (n > 0 && s[n - 1] == '.')) {
+		tally_detail("not labels: \"%s\"", s);
+		return (false);
+	}
+	return (true);
+}
+
+static void
+words_tests(void)
+{
+	static const uint8_t	hands[] = { GPU_HAND_READY, GPU_HAND_IN_USE,
+				    GPU_HAND_PROBING, GPU_HAND_HELD };
+	static const uint8_t	boxes[] = { GPU_BOX_READ, GPU_BOX_NOT_PID1,
+				    GPU_BOX_NO_STUB, GPU_BOX_SCAN_FAILED,
+				    GPU_BOX_NO_DISPLAY, GPU_BOX_SHARED };
+	struct helper_gpu	*h;
+	char			 raw[RAW];
+	bool			 ok = true;
+	size_t			 i, j;
+	uint32_t		 c;
+	int			 k;
+
+	tower_fill();
+	h = &gs.g[0];
+	for (i = 0; i < sizeof(hands); i++)
+		for (c = 0; c <= GPU_HELD_MAX; c++) {
+			h->hand = hands[i];
+			h->hand_why = (uint8_t)c;
+			h->hand_check = GPU_GATE_RESET;
+			for (j = 0; j < 3; j++) {
+				h->rom_src = (uint8_t)j;
+				gpu_hand_status_line(h, raw, sizeof(raw));
+				ok = label_ok(raw) && ok;
+				gpu_hand_label(h, raw, sizeof(raw));
+				ok = label_ok(raw) && ok;
+			}
+			if (gpu_approve_wait(&gs, raw, sizeof(raw)) >= 0)
+				ok = label_ok(raw) && ok;
+		}
+	for (c = 0; c <= HELPER_APPROVE_MAX + 1; c++)
+		ok = label_ok(gpu_approve_words(c)) && ok;
+	for (c = 0; c <= HELPER_REVOKE_MAX + 1; c++)
+		ok = label_ok(gpu_revoke_words(c)) && ok;
+	for (i = 0; i < gpu_nchecks; i++)
+		ok = label_ok(gpu_checks[i].words) && (gpu_checks[i].unproven ==
+		    NULL || label_ok(gpu_checks[i].unproven)) && ok;
+	gs.hangs.count[HELPER_HANG_VM] = 1;
+	gs.hangs.nlast = 1;
+	gs.hangs.last[0].kind = HELPER_HANG_VM;
+	(void)snprintf(gs.hangs.why, sizeof(gs.hangs.why), "kernel 6.1");
+	for (c = HELPER_SHARED_ON; c <= HELPER_SHARED_WEDGE; c++) {
+		gs.hangs.shared = c;
+		for (k = 0; gpu_hang_line(&gs.hangs, k, raw, sizeof(raw)); k++)
+			ok = label_ok(raw) && ok;
+	}
+	f9_gpus_line(NULL, raw, sizeof(raw));
+	ok = label_ok(raw) && ok;
+	for (i = 0; i < sizeof(boxes); i++) {
+		gs.box = boxes[i];
+		f9_gpus_line(&gs, raw, sizeof(raw));
+		ok = label_ok(raw) && ok;
+	}
+	/* The question, the keys of a row that waits. */
+	tower_fill();
+	(void)open_at("0000:01:00.0", NULL, NULL);
+	f9_detail_line(&d, WIDTH, 2, -1, raw, sizeof(raw));
+	ok = label_ok(raw) && ok;
+	(void)f9_detail_press(&d, F9_ENTER, true, WIDTH, 20);
+	f9_detail_line(&d, WIDTH, 2, -1, raw, sizeof(raw));
+	ok = strcmp(raw, "approve 0000:01:00.0 10de:2684 ROM?   y: yes") ==
+	    0 && ok;
+	tally_check(ok, "labels: waiting and answer words, no the, a, "
+	    "parenthesis or sentence");
 }

@@ -3563,12 +3563,11 @@ static char			 f9_answer_at[HELPER_GPU_ADDR];
 static const char		*f9_answer_tag = "APPROVE";
 /*
  * F9's ROM records (GPU_ROMS), read with GPU_STATUS; the record Delete
- * asked to evict, its address "" for none, and its index for Tab.
+ * asked to evict, its row's, its address "" for none.
  */
 static struct helper_gpu_roms	 f9_roms;
 static bool			 f9_roms_ok;
 static struct helper_gpu_rom	 f9_ev;
-static uint32_t			 f9_ev_i;
 
 /*
  * GPU_STATUS and GPU_ROMS from the monitor; the paths line, and the
@@ -3578,33 +3577,12 @@ static void
 f9_gpu_sample(void)
 {
 	struct helper_gpu_status	*sp = &f9_gs;
-	char				 w[96];
-	uint32_t			 i, gave = 0;
+	uint32_t			 i;
 	int				 ok;
 
 	f9_preempt[0] = '\0';
 	ok = f9_gs_ok = privsep_gpu_status(sp) == 0;
-	for (i = 0; ok && i < sp->n; i++)
-		gave |= sp->g[i].paths;
-	f9_paths(w, sizeof(w), (uint8_t)gave);
-	if (!ok)
-		(void)strlcpy(f9_gpus, "not read (no monitor, or a bad reply)",
-		    sizeof(f9_gpus));
-	else if (sp->box == GPU_BOX_NOT_PID1)
-		(void)strlcpy(f9_gpus, "not held (not PID 1)", sizeof(f9_gpus));
-	else if (sp->box == GPU_BOX_NO_STUB)
-		(void)strlcpy(f9_gpus, "not held (no pci-stub)",
-		    sizeof(f9_gpus));
-	else if (sp->box == GPU_BOX_SCAN_FAILED)
-		(void)strlcpy(f9_gpus, "none (PCI not read)", sizeof(f9_gpus));
-	else if (sp->box == GPU_BOX_NO_DISPLAY)
-		(void)strlcpy(f9_gpus, "none (no display GPU)",
-		    sizeof(f9_gpus));
-	else if (sp->box == GPU_BOX_SHARED)
-		(void)snprintf(f9_gpus, sizeof(f9_gpus), "%s (shared, none "
-		    "held)", w);
-	else
-		(void)strlcpy(f9_gpus, w, sizeof(f9_gpus));
+	f9_gpus_line(ok ? sp : NULL, f9_gpus, sizeof(f9_gpus));
 	for (i = 0; ok && i < sp->n; i++)
 		if (sp->g[i].where == GPU_DISPLAY)
 			f9_gpu_preempt(sp->g[i].addr);
@@ -3621,12 +3599,8 @@ static char		f9_appr[F9_DCOLS];
 static void
 f9_dev_name(const struct helper_gpu *h, char *buf, size_t len)
 {
-	const struct gpu_row	*r = NULL;
-	size_t			 p;
+	const struct gpu_row	*r = gpu_status_row(h);
 
-	for (p = HELPER_GPU_PATHS; r == NULL && p-- > 0;)
-		if (h->row[p] != GPU_ROW_NONE)
-			r = &gpu_rows[h->row[p]];
 	if (r != NULL)
 		(void)snprintf(buf, len, "%.*s", (int)strcspn(r->gpu, ","),
 		    r->gpu);
@@ -3642,27 +3616,25 @@ f9_appr_build(void)
 	char				 name[64], w[96];
 	int				 k;
 
-	if (f9_ev.addr[0] != '\0' && f9_ev.kind == HELPER_ROM_KIND_NIC)
-		(void)snprintf(f9_appr, sizeof(f9_appr), "  DELETE   %s "
-		    "%04x:%04x: %s     y yes   %sother key: no",
-		    f9_ev.addr, f9_ev.vendor, f9_ev.device,
-		    f9_ev.how == GPU_ROM_HOW_INSTALL ? "approved at install" :
-		    "measured here", f9_roms.n > 1 ?
-		    "Tab next   " : "");
-	else if (f9_ev.addr[0] != '\0')
-		(void)snprintf(f9_appr, sizeof(f9_appr), "  EVICT    %s "
-		    "%04x:%04x: remove its ROM record? the GPU is held until "
-		    "approved again     y yes   %sother key: no",
-		    f9_ev.addr, f9_ev.vendor, f9_ev.device, f9_roms.n > 1 ?
-		    "Tab next   " : "");
+	k = gpu_approve_wait(sp, w, sizeof(w));
+	if (k >= 0)
+		f9_dev_name(&sp->g[k], name, sizeof(name));
+	if (f9_ev.addr[0] != '\0')
+		(void)snprintf(f9_appr, sizeof(f9_appr), "  %-7s  %s %04x:%04x "
+		    "%s record?   y: yes", f9_ev.kind == HELPER_ROM_KIND_NIC ?
+		    "DELETE" : "EVICT", f9_ev.addr, f9_ev.vendor, f9_ev.device,
+		    f9_ev.kind == HELPER_ROM_KIND_NIC ? "NIC" : "ROM");
+	else if (f9_answer[0] != '\0' && k >= 0)
+		/* The answer, and the next that waits: none hidden. */
+		(void)snprintf(f9_appr, sizeof(f9_appr), "  %-7s  %s     "
+		    "%s: Enter", f9_answer_tag, f9_answer, sp->g[k].addr);
 	else if (f9_answer[0] != '\0')
 		(void)snprintf(f9_appr, sizeof(f9_appr), "  %-7s  %s",
 		    f9_answer_tag, f9_answer);
-	else if ((k = gpu_approve_wait(sp, w, sizeof(w))) >= 0) {
-		f9_dev_name(&sp->g[k], name, sizeof(name));
-		(void)snprintf(f9_appr, sizeof(f9_appr), "  APPROVE  %s (%s)"
-		    "     its row: Enter, Enter", name, w);
-	} else
+	else if (k >= 0)
+		(void)snprintf(f9_appr, sizeof(f9_appr), "  APPROVE  %s  %s: "
+		    "Enter", name, sp->g[k].addr);
+	else
 		(void)snprintf(f9_appr, sizeof(f9_appr), "  APPROVE  nothing "
 		    "waits");
 }
@@ -3796,7 +3768,7 @@ f9_sample(void)
 	f9_gpu_sample();
 	fn = gpu_scan("/sys", &fnn);
 	f9_table_fill(&f9t, fn, fn != NULL ? fnn : 0, f9_gs_ok ? &f9_gs :
-	    NULL);
+	    NULL, f9_roms_ok ? &f9_roms : NULL);
 	free(fn);
 	f9_appr_build();
 	f9_detail_sample();
@@ -3856,7 +3828,7 @@ f9_line(char *raw, size_t len, int idx)
 		/* Drawn first: the selection kept in the table as it is now. */
 		f9_view_fix(&f9v, &f9t, f9_rows(), f9_part());
 		(void)snprintf(raw, len, "Up/Down selects    Enter opens    "
-		    "PgUp PgDn scroll    Esc closes");
+		    "Delete evicts    PgUp PgDn scroll    Esc closes");
 	}
 	else if (idx == 1)
 		(void)snprintf(raw, len, "  %-8s %s", "cpu", f9_cpu[0] != '\0' ?
@@ -3912,10 +3884,10 @@ f9_line(char *raw, size_t len, int idx)
 }
 
 /*
- * Delete asks to evict the first ROM record; Tab the next, round to the
- * first; y then evicts it (GPU_REVOKE), any other key asks no more.  A
- * real keyboard's alone, on an F9 a real keyboard opened and drew, as
- * the approval's.
+ * Delete asks to evict the selected row's record, a card's here or one
+ * not in the box; y then evicts it (GPU_REVOKE), any other key asks no
+ * more.  A real keyboard's alone, on an F9 a real keyboard opened and
+ * drew, as the approval's.
  */
 static bool
 f9_evict_key(xkb_keysym_t sym, bool real)
@@ -3923,13 +3895,6 @@ f9_evict_key(xkb_keysym_t sym, bool real)
 	int	rc;
 
 	if (f9_ev.addr[0] != '\0') {
-		if (sym == XKB_KEY_Tab && f9_roms.n > 1) {
-			f9_ev_i = (f9_ev_i + 1) % f9_roms.n;
-			f9_ev = f9_roms.r[f9_ev_i];
-			f9_appr_build();
-			panel_draw();
-			return (true);
-		}
 		f9_answer_tag = f9_ev.kind == HELPER_ROM_KIND_NIC ? "DELETE" :
 		    "EVICT";
 		f9_answer_at[0] = '\0';
@@ -3956,13 +3921,11 @@ f9_evict_key(xkb_keysym_t sym, bool real)
 	}
 	f9_answer_tag = "EVICT";
 	f9_answer[0] = '\0';
-	if (!f9_roms_ok || f9_roms.n == 0)
-		(void)strlcpy(f9_answer, "no ROM record to evict",
-		    sizeof(f9_answer));
-	else {
-		f9_ev_i = 0;
-		f9_ev = f9_roms.r[0];
-	}
+	if (!f9_roms_ok || f9v.sel >= f9t.n || f9t.d[f9v.sel].rom < 0 ||
+	    (uint32_t)f9t.d[f9v.sel].rom >= f9_roms.n)
+		(void)strlcpy(f9_answer, "no record", sizeof(f9_answer));
+	else
+		f9_ev = f9_roms.r[f9t.d[f9v.sel].rom];
 	f9_appr_build();
 	panel_draw();
 	return (true);

@@ -1829,17 +1829,17 @@ gpu_check_ats(const char *sysroot, const struct dev_box *box, size_t g)
 
 const struct gpu_check	gpu_checks[] = {
 	{ GPU_GATE_HELD, "not held by pci-stub", NULL, gpu_check_held },
-	{ GPU_GATE_TRANSLATE, "its IOMMU group is not DMA (strict)", NULL,
+	{ GPU_GATE_TRANSLATE, "IOMMU group: not DMA strict", NULL,
 	    gpu_check_translate },
 	{ GPU_GATE_IRQ, "interrupts not fenced", "remapping: checked at "
 	    "attach", gpu_check_irq },
-	{ GPU_GATE_DIRECT, "a direct region in its IOMMU group", NULL,
+	{ GPU_GATE_DIRECT, "IOMMU group: direct region", NULL,
 	    gpu_check_direct },
-	{ GPU_GATE_RESET, "no reset of its own", "reset not proven: bus only",
+	{ GPU_GATE_RESET, "reset: none of own", "reset not proven: bus only",
 	    gpu_check_reset },
-	{ GPU_GATE_FIXED, "removable, hot-plug or Thunderbolt on its path",
+	{ GPU_GATE_FIXED, "path: removable, hot-plug or Thunderbolt",
 	    NULL, gpu_check_fixed },
-	{ GPU_GATE_GROUP, "its IOMMU group or slot is shared", NULL,
+	{ GPU_GATE_GROUP, "IOMMU group or slot: shared", NULL,
 	    gpu_check_group },
 	{ GPU_GATE_ATS, "ATS capable", NULL, gpu_check_ats },
 };
@@ -2105,13 +2105,12 @@ gpu_hand_check(const struct helper_gpu *h)
 /* The held reasons' words (GPU_HELD_*), a table as the checks' are. */
 static const char *const	gpu_held_words[] = {
 	[GPU_HELD_NONE] = "",
-	[GPU_HELD_NO_RECORD] = "no recorded ROM (Enter to approve)",
-	[GPU_HELD_ROM_CHANGED] = "ROM changed (Enter to approve)",
-	[GPU_HELD_ROM_CHANGED_VM] = "ROM changed after its last guest: "
-	    "power off, then approve",
+	[GPU_HELD_NO_RECORD] = "no ROM record",
+	[GPU_HELD_ROM_CHANGED] = "ROM changed",
+	[GPU_HELD_ROM_CHANGED_VM] = "ROM changed after last guest; "
+	    "power off",
 	[GPU_HELD_ROM_UNREAD] = "ROM unreadable",
-	[GPU_HELD_RECORD_BAD] = "record does not open, swmdata may be "
-	    "tampered (Enter to approve)",
+	[GPU_HELD_RECORD_BAD] = "record unreadable",
 	[GPU_HELD_RESET] = "reset failed",
 	[GPU_HELD_SETUP] = "setup failed",
 	[GPU_HELD_WEDGED] = "hand-off wedged",
@@ -2119,10 +2118,10 @@ static const char *const	gpu_held_words[] = {
 	[GPU_HELD_REFUSED] = "refused at attach",
 	[GPU_HELD_LEFT] = "left on vfio-pci",
 	[GPU_HELD_HANDOFF] = "hand-off",
-	[GPU_HELD_GATE] = "the gate failed",
-	[GPU_HELD_FD_LIVES] = "a descriptor outlives its VM",
-	[GPU_HELD_TAKEN] = "taken by another",
-	[GPU_HELD_USED] = "used this boot; power off to give it to another VM",
+	[GPU_HELD_GATE] = "gate failed",
+	[GPU_HELD_FD_LIVES] = "descriptor outlives VM",
+	[GPU_HELD_TAKEN] = "taken by other driver",
+	[GPU_HELD_USED] = "used this boot; power off to reassign",
 	[GPU_HELD_MEASURED] = "measured; F5: approve",
 };
 
@@ -2137,8 +2136,7 @@ hand_words(const struct hand_w *h, char *buf, size_t len)
 {
 	switch (h->hand) {
 	case GPU_HAND_READY:
-		(void)strlcpy(buf, "ready for a VM with session_gpu = graphics",
-		    len);
+		(void)strlcpy(buf, "ready: graphics", len);
 		return;
 	case GPU_HAND_IN_USE:
 		(void)snprintf(buf, len, "in use by %s", h->user);
@@ -2149,15 +2147,15 @@ hand_words(const struct hand_w *h, char *buf, size_t len)
 		(void)strlcpy(buf, "checking", len);
 		return;
 	}
-	if (h->why > GPU_HELD_MAX)
+	if (h->why > GPU_HELD_MAX || gpu_held_words[h->why] == NULL)
 		(void)strlcpy(buf, "held: ?", len);
 	else if (h->why == GPU_HELD_REFUSED || h->why == GPU_HELD_GATE)
 		(void)snprintf(buf, len, "held: %u: %s%s", h->check,
 		    gpu_check_words(h->check, h->why7),
 		    h->why == GPU_HELD_REFUSED ? ", refused at attach" : "");
 	else if (h->why == GPU_HELD_ROM_CHANGED_VM && h->user[0] != '\0')
-		(void)snprintf(buf, len, "held: ROM changed after %s: power "
-		    "off, then approve", h->user);
+		(void)snprintf(buf, len, "held: ROM changed after %s; power "
+		    "off", h->user);
 	else
 		(void)snprintf(buf, len, "held: %s", gpu_held_words[h->why]);
 }
@@ -2175,6 +2173,17 @@ gpu_hand_line(const struct dev_one *o, char *buf, size_t len)
 	hand_words(&h, buf, len);
 }
 
+const struct gpu_row *
+gpu_status_row(const struct helper_gpu *h)
+{
+	size_t	p;
+
+	for (p = HELPER_GPU_PATHS; p-- > 0;)
+		if (h->row[p] != GPU_ROW_NONE && h->row[p] < gpu_nrows)
+			return (&gpu_rows[h->row[p]]);
+	return (NULL);
+}
+
 int
 gpu_approvable(const struct helper_gpu *h)
 {
@@ -2188,9 +2197,9 @@ int
 gpu_approve_wait(const struct helper_gpu_status *s, char *buf, size_t len)
 {
 	static const char *const	why[] = {
-		[GPU_HELD_NO_RECORD] = "its ROM is not recorded",
-		[GPU_HELD_ROM_CHANGED] = "its ROM changed",
-		[GPU_HELD_RECORD_BAD] = "its record does not open",
+		[GPU_HELD_NO_RECORD] = "no ROM record",
+		[GPU_HELD_ROM_CHANGED] = "ROM changed",
+		[GPU_HELD_RECORD_BAD] = "record unreadable",
 	};
 	uint32_t	i;
 
@@ -2208,40 +2217,32 @@ const char *
 gpu_approve_words(uint32_t code)
 {
 	static const char *const	w[] = {
-		[HELPER_APPROVE_OK] = "approved: its ROM recorded; it is "
-		    "checked again",
-		[HELPER_APPROVE_NONE] = "not approved: no such GPU",
-		[HELPER_APPROVE_NOT_ROM] = "not approved: it is not held "
-		    "for its ROM",
-		[HELPER_APPROVE_AFTER_VM] = "not approved: its ROM changed "
-		    "after a guest; power off first",
-		[HELPER_APPROVE_NO_WORLD] = "not approved: no world's "
-		    "swmdata to record it in",
-		[HELPER_APPROVE_WRITE] = "not approved: the record could "
-		    "not be written",
+		[HELPER_APPROVE_OK] = "approved: ROM recorded, checked again",
+		[HELPER_APPROVE_NONE] = "refused: no such GPU",
+		[HELPER_APPROVE_NOT_ROM] = "refused: not held for ROM",
+		[HELPER_APPROVE_AFTER_VM] = "refused: ROM changed after "
+		    "guest; power off",
+		[HELPER_APPROVE_NO_WORLD] = "refused: no world swmdata",
+		[HELPER_APPROVE_WRITE] = "refused: record not written",
 		[HELPER_APPROVE_OTHER] = "refused: other card at address",
 	};
 
-	return (code <= HELPER_APPROVE_MAX ? w[code] : "not approved: no "
-	    "answer");
+	return (code <= HELPER_APPROVE_MAX ? w[code] : "refused: no answer");
 }
 
 const char *
 gpu_revoke_words(uint32_t code)
 {
 	static const char *const	w[] = {
-		[HELPER_REVOKE_OK] = "evicted: its record removed; the GPU, "
-		    "if here, is held",
-		[HELPER_REVOKE_NONE] = "not evicted: no such record",
-		[HELPER_REVOKE_BUSY] = "not evicted: the GPU is being "
-		    "checked; try again",
-		[HELPER_REVOKE_NO_WORLD] = "not evicted: no world's swmdata",
-		[HELPER_REVOKE_WRITE] = "not evicted: the record could not "
-		    "be removed",
+		[HELPER_REVOKE_OK] = "evicted: record removed; GPU held if "
+		    "here",
+		[HELPER_REVOKE_NONE] = "refused: no such record",
+		[HELPER_REVOKE_BUSY] = "refused: GPU checking; try again",
+		[HELPER_REVOKE_NO_WORLD] = "refused: no world swmdata",
+		[HELPER_REVOKE_WRITE] = "refused: record not removed",
 	};
 
-	return (code <= HELPER_REVOKE_MAX ? w[code] : "not evicted: no "
-	    "answer");
+	return (code <= HELPER_REVOKE_MAX ? w[code] : "refused: no answer");
 }
 
 int
@@ -2302,27 +2303,26 @@ gpu_hand_status_line(const struct helper_gpu *g, char *buf, size_t len)
 		(void)snprintf(w, sizeof(w), "; ROM watched: %u of %u KiB",
 		    g->rom_kib, g->bar_kib);
 	else if (g->rom_src == GPU_ROM_SRC_BOOT)
-		(void)strlcpy(w, "; boot copy: checked once a boot", sizeof(w));
+		(void)strlcpy(w, "; boot copy: checked each boot", sizeof(w));
 	else
-		(void)strlcpy(w, "; no ROM image: firmware not watched",
-		    sizeof(w));
+		(void)strlcpy(w, "; firmware: not watched", sizeof(w));
 	n = strlen(buf);
 	if (n < len)
 		(void)strlcpy(buf + n, w, len - n);
 	if (g->user[0] != '\0' && g->hand_why != GPU_HELD_ROM_CHANGED_VM &&
 	    (n = strlen(buf)) < len)
-		(void)snprintf(buf + n, len - n, "; last given to %s",
+		(void)snprintf(buf + n, len - n, "; last guest: %s",
 		    g->user);
 }
 
 /* gpu_held_words's, a word or two for F9's table. */
 static const char *const	gpu_held_labels[] = {
 	[GPU_HELD_NONE] = "held",
-	[GPU_HELD_NO_RECORD] = "held: no ROM",
+	[GPU_HELD_NO_RECORD] = "held: no ROM record",
 	[GPU_HELD_ROM_CHANGED] = "held: ROM changed",
 	[GPU_HELD_ROM_CHANGED_VM] = "held: ROM changed",
 	[GPU_HELD_ROM_UNREAD] = "held: ROM unread",
-	[GPU_HELD_RECORD_BAD] = "held: record bad",
+	[GPU_HELD_RECORD_BAD] = "held: record unreadable",
 	[GPU_HELD_RESET] = "held: reset failed",
 	[GPU_HELD_SETUP] = "held: setup failed",
 	[GPU_HELD_WEDGED] = "held: wedged",
@@ -2376,41 +2376,6 @@ gpu_hand_label(const struct helper_gpu *h, char *buf, size_t len)
 		(void)snprintf(buf, len, "held: check %u", h->hand_check);
 	else
 		(void)strlcpy(buf, gpu_held_labels[h->hand_why], len);
-}
-
-void
-gpu_rom_line(const struct helper_gpu_rom *r, const char *state, char *buf,
-    size_t len)
-{
-	struct tm	tm;
-	time_t		t = (time_t)r->when;
-	char		day[16];
-
-	if (gmtime_r(&t, &tm) == NULL || strftime(day, sizeof(day),
-	    "%Y-%m-%d", &tm) == 0)
-		(void)strlcpy(day, "?", sizeof(day));
-	if (r->kind == HELPER_ROM_KIND_NIC && r->how == GPU_ROM_HOW_INSTALL)
-		(void)snprintf(buf, len, "%s %04x:%04x %04x:%04x, approved at "
-		    "install %s, %s", r->addr, r->vendor, r->device,
-		    r->subvendor, r->subdevice, day, state);
-	else if (r->kind == HELPER_ROM_KIND_NIC)
-		(void)snprintf(buf, len, "%s %04x:%04x %04x:%04x, measured "
-		    "here %s, approved, %s", r->addr, r->vendor, r->device,
-		    r->subvendor, r->subdevice, day, state);
-	else if (r->src == GPU_ROM_SRC_NONE)
-		(void)snprintf(buf, len, "%s %04x:%04x %04x:%04x, no ROM, "
-		    "recorded %s, %s", r->addr, r->vendor, r->device,
-		    r->subvendor, r->subdevice, day, state);
-	else
-		(void)snprintf(buf, len, "%s %04x:%04x %04x:%04x, %s, %llu of "
-		    "%llu KiB watched, sha256 %02x%02x%02x%02x, approved %s%s, "
-		    "%s", r->addr, r->vendor, r->device, r->subvendor,
-		    r->subdevice,
-		    gpu_rom_src_words(r->src),
-		    (unsigned long long)(r->watched / 1024),
-		    (unsigned long long)(r->len / 1024), r->sha[0], r->sha[1],
-		    r->sha[2], r->sha[3], r->how == GPU_ROM_HOW_INSTALL ?
-		    "at install " : "", day, state);
 }
 
 /*
@@ -2649,34 +2614,37 @@ gpu_hang_line(const struct helper_gpu_hangs *h, int k, char *buf, size_t len)
 		"no one", "VM", "container", "dom0"
 	};
 	static const char *const	state[] = {
-		"on", "off (box)",
-		"off (three GPU hangs in a minute named no VM)",
-		"off (the GPU is wedged)"
+		"on", "off: box", "off: 3 hangs/min, no VM named",
+		"off: GPU wedged"
 	};
 	const struct helper_gpu_hang	*l;
-	const char			*none;
+	int				 none;
 
 	buf[0] = '\0';
 	if (k < 0 || h->shared > HELPER_SHARED_WEDGE ||
 	    h->nlast > HELPER_HANGS_LAST)
 		return (0);
-	/* No hang this boot: one line, not rows of zeros. */
+	/* No hang this boot: its word, then the shared paths alone. */
 	none = (h->count[0] | h->count[1] | h->count[2] | h->count[3] |
-	    h->lost | h->full | h->nlast) == 0 ? "none this boot; " : "";
-	if (k > 0 && none[0] != '\0')
+	    h->lost | h->full | h->nlast) == 0;
+	if (none && k == 0) {
+		(void)strlcpy(buf, "none this boot", len);
+		return (1);
+	}
+	if (none && k > 1)
 		return (0);
-	switch (k) {
+	switch (none ? 0 : k) {
 	case 0:
 		if (h->shared == HELPER_SHARED_BOX)
-			(void)snprintf(buf, len, "%sshared paths: off (box: "
-			    "%s)", none, h->why);
+			(void)snprintf(buf, len, "shared paths: off: box %s",
+			    h->why);
 		else
-			(void)snprintf(buf, len, "%sshared paths: %s", none,
+			(void)snprintf(buf, len, "shared paths: %s",
 			    state[h->shared]);
 		return (1);
 	case 1:
-		(void)snprintf(buf, len, "hangs: VM %u, container %u, dom0 "
-		    "%u, no one %u", h->count[HELPER_HANG_VM],
+		(void)snprintf(buf, len, "VM %u, container %u, dom0 %u, no one "
+		    "%u", h->count[HELPER_HANG_VM],
 		    h->count[HELPER_HANG_CONTAINER], h->count[HELPER_HANG_DOM0],
 		    h->count[HELPER_HANG_NOONE]);
 		return (1);
