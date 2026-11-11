@@ -1964,14 +1964,17 @@ handle_net_status(int ctl_fd)
 	now = (uint64_t)monitor_now_ms();
 	/*
 	 * The uplink: none without net_uplink = auto; else the trunk's first
-	 * NIC, or none given and why, with that NIC's address, if any.
+	 * NIC, or one ready for the next trunk (the trunk's state says why
+	 * none runs: no switch port live), or none given and why, with that
+	 * NIC's address, if any (mon_scrub_net_uplink).
 	 */
 	out.uplink = HELPER_NET_UPLINK_NONE;
-	if (monitor_trunk_nic[0] >= 0) {
-		out.uplink = HELPER_NET_UPLINK_HELD;
-		f = &devs.fn[devs.g[monitor_trunk_nic[0]].fi];
-	} else if (privsep_uplink)
-		out.uplink = monitor_uplink_why(&f);
+	if (privsep_uplink || monitor_trunk_nic[0] >= 0) {
+		out.uplink = mon_scrub_net_uplink(&devs, monitor_trunk_nic[0],
+		    &i);
+		if (i >= 0)
+			f = &devs.fn[devs.g[i].fi];
+	}
 	if (f != NULL) {
 		(void)strlcpy(out.uplink_name, f->addr,
 		    sizeof(out.uplink_name));

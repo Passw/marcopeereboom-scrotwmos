@@ -291,7 +291,7 @@ _Static_assert(sizeof(struct helper_log_tail) ==
  * order, as the lease's (net_dhcp.h).
  */
 #define HELPER_NET_UPLINK_NONE	1	/* no net_uplink = auto: no network */
-#define HELPER_NET_UPLINK_HELD	2	/* given whole to the net VM */
+#define HELPER_NET_UPLINK_HELD	2	/* the net VM's, or ready for it */
 /*
  * None given, and why, of the box's NIC that came furthest towards it
  * (monitor_uplink_why), in the order a NIC gets there: the name "" when

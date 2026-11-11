@@ -267,6 +267,14 @@ int	mon_scrub_cycles(const struct dev_box *, size_t g);
 uint32_t	mon_scrub_uplink(const struct dev_box *, int *g);
 
 /*
+ * F5's uplink: HELPER_NET_UPLINK_HELD with the trunk's NIC (trunk, its
+ * index in the box, -1 none) or, with none, a NIC the cycle made ready
+ * for the next trunk (gpu_name) -- the trunk's state says why none runs;
+ * else mon_scrub_uplink's reason.  The NIC's index in *g, -1 none.
+ */
+uint32_t	mon_scrub_net_uplink(const struct dev_box *, int trunk, int *g);
+
+/*
  * Whether every NIC that goes round the cycle has come to rest: ready,
  * held or in use, none taken, probed or held mid-way.  The trunk starts
  * only then, as it takes its NICs once, at its start.  1 or 0.

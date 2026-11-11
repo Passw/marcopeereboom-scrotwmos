@@ -3198,8 +3198,7 @@ f5_standby(char *raw, size_t len)
 
 	settings_now(&s);
 	if (s.uplink - 1 != BUS_NET_MODE_BOTH)
-		(void)snprintf(raw, len, "  Standby    none: the uplink "
-		    "both alone keeps one");
+		(void)snprintf(raw, len, "  Standby    none");
 	else if (u->state != BUS_NET_UPLINK_LEASE || u->sb_kind == 0)
 		(void)snprintf(raw, len, "  Standby    none yet: the other "
 		    "link holds no lease");

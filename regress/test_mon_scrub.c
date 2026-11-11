@@ -2754,14 +2754,68 @@ seam_gate_world(void)
 	(void)mkfile(sysr, "class/iommu/dmar0/x", "");
 }
 
+/* The cycle stepped as the loop steps it, till the card comes to rest. */
+static void
+seam_drive(struct mon_scrub *s, struct mon_nicm *m)
+{
+	struct pollfd	pfd;
+	int		i, rc;
+
+	for (i = 0; i < 4000; i++) {
+		pfd.fd = mon_scrub_ch(s);
+		pfd.events = POLLIN;
+		pfd.revents = 0;
+		rc = poll(&pfd, 1, 5);
+		reap(s);
+		(void)mon_scrub_tick(s, seam_box, pfd.fd >= 0 &&
+		    pfd.revents != 0);
+		(void)mon_nicm_tick(m, seam_box);
+		if (s->phase == MON_SCRUB_IDLE && s->child == -1 &&
+		    (seam_box->g[0].hand == GPU_HAND_READY ||
+		    seam_box->g[0].hand == GPU_HAND_HELD ||
+		    seam_box->g[0].hand == GPU_HAND_CHECK) &&
+		    mon_scrub_pick(seam_box) == -1)
+			break;
+		if (rc == 0 && s->child == -1)
+			clk += 500;
+	}
+	reap(s);
+}
+
+/*
+ * The trunk's start on a ready NIC: at rest, F5's uplink it before the
+ * trunk runs; gpu_name names it, given whole under the trunk's name, as
+ * monitor_trunk_nics does; F5's uplink it after.  Whether all held.
+ */
+static int
+seam_trunk(struct dev_box *box, struct mon_scrub *s)
+{
+	uint8_t	k[GPU_ROM_SHA];
+	int	g, ok, gives = seam_gives;
+
+	ok = box->g[0].hand == GPU_HAND_READY && mon_scrub_cycles(box, 0) &&
+	    mon_scrub_net_settled(box) &&
+	    mon_scrub_net_uplink(box, -1, &g) == HELPER_NET_UPLINK_HELD &&
+	    g == 0 && mon_scrub_uplink(box, &g) == HELPER_NET_UPLINK_NOT;
+	ok = ok && gpu_name(box, GPU_ROLE_NET) == 0 &&
+	    seam_launch(0, k) != -1 && seam_gives == gives + 1;
+	return (ok && box->g[0].hand == GPU_HAND_IN_USE &&
+	    strcmp(box->g[0].user, NET_TRUNK_NAME) == 0 &&
+	    mon_scrub_net_uplink(box, 0, &g) == HELPER_NET_UPLINK_HELD &&
+	    g == 0 && mon_scrub_net_uplink(box, -1, &g) ==
+	    HELPER_NET_UPLINK_NOT && s->phase == MON_SCRUB_IDLE);
+}
+
 static void
 test_nicm_seam(void)
 {
 	struct mon_scrub	 s;
 	struct mon_nicm		 m;
 	struct pollfd		 pfd;
+	struct gpu_rom_id	 id;
+	uint8_t			 bx[GPU_ROM_SHA];
 	size_t			 r;
-	int			 i, rc, held_used = 0, takes;
+	int			 i, rc, held_used = 0, takes, ok, why;
 
 	printf("a NIC measured on its box, through the hand-off:\n");
 	faults_off();
@@ -2843,8 +2897,31 @@ test_nicm_seam(void)
 	    "seam: held, given under the trunk's name, reset, taken again "
 	    "(never held as used), given again, back on pci-stub: OK");
 	check(mon_nicm_approve(&m, &hbox, GPU0, PCI_VENDOR_NVIDIA, 0x28b8,
-	    1794355200) == HELPER_NICM_OK && mon_scrub_pick(&hbox) == 0,
-	    "seam: approved, the cycle takes it for the net VM");
+	    1794355200) == HELPER_NICM_OK && mon_scrub_pick(&hbox) == 0 &&
+	    dev_box_is_here(&hbox, 0) && !mon_nicm_busy(&m),
+	    "seam: approved: its row the here row, to check, not busy");
+	/*
+	 * No reboot: the cycle takes it to ready; the next trunk takes it
+	 * (monitor_trunk_nics: gpu_name, then the give under its name).
+	 */
+	seam_drive(&s, &m);
+	check(seam_trunk(&hbox, &s), "seam: approved, the cycle makes it "
+	    "ready; F5's uplink it; the trunk takes it whole: in use");
+
+	/* The next boot: its record applied at the monitor's start. */
+	mon_scrub_end(&hbox, 0, GPU_HELD_NONE, 0, 0);
+	(void)dev_box_here(&hbox, 0, 0);
+	seam_drive(&s, &m);
+	ok = hbox.g[0].hand == GPU_HAND_CHECK && !mon_scrub_cycles(&hbox, 0) &&
+	    mon_scrub_net_uplink(&hbox, -1, &i) ==
+	    HELPER_NET_UPLINK_UNMEASURED;
+	id = nicm_rec.id;
+	memset(bx, 0x5e, sizeof(bx));
+	ok = ok && mon_nicm_apply(&hbox, 0, &id, 0, &nicm_rec, nicm_rec.kernel,
+	    bx, &why) == 1 && mon_scrub_pick(&hbox) == 0;
+	seam_drive(&s, &m);
+	check(ok && seam_trunk(&hbox, &s), "seam: the next boot: its record "
+	    "applied, the cycle makes it ready, the trunk takes it whole");
 	faults_off();
 	(void)nftw(root, rm_one, 16, FTW_DEPTH | FTW_PHYS);
 	root[0] = '\0';
@@ -2853,7 +2930,7 @@ test_nicm_seam(void)
 int
 main(void)
 {
-	tally_plan(203);
+	tally_plan(205);
 	printf("the monitor's GPU hand-off:\n");
 	test_routine();
 	test_probe();

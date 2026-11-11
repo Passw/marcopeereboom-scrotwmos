@@ -987,6 +987,14 @@ mon_scrub_uplink(const struct dev_box *box, int *g)
 	return (*g < 0 ? HELPER_NET_UPLINK_GROUP : best >> 2);
 }
 
+uint32_t
+mon_scrub_net_uplink(const struct dev_box *box, int trunk, int *g)
+{
+	if ((*g = trunk) >= 0 || (*g = gpu_name(box, GPU_ROLE_NET)) >= 0)
+		return (HELPER_NET_UPLINK_HELD);
+	return (mon_scrub_uplink(box, g));
+}
+
 int
 mon_scrub_net_settled(const struct dev_box *box)
 {
