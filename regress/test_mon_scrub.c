@@ -2060,7 +2060,7 @@ test_sleep_why(void)
 {
 	struct mon_sleep_stats	st, af;
 	struct mon_sleep_why	w;
-	char			procr[PATH_MAX];
+	char			procr[PATH_MAX], buf[PATH_MAX];
 
 	world();
 	(void)snprintf(procr, sizeof(procr), "%s/proc", root);
@@ -2135,18 +2135,47 @@ test_sleep_why(void)
 	check(w.n == 1 &&
 	    strcmp(w.line[0], "woken by irq 77 (gpe 6D 13) after 1 s") == 0,
 	    "sleep: two gpes rose, no irq name: the largest rise first");
+	(void)mkfile(sysr, "bus/pci/devices/0000:00:14.3/power/"
+	    "wakeup_active_count", "2\n");
+	(void)mkfile(sysr, "bus/pci/devices/0000:00:14.0/power/"
+	    "wakeup_active_count", "5\n");
+	(void)mkfile(sysr, "power/pm_wakeup_irq", "9\n");
+	mon_sleep_stats(sysr, &st);
+	check(st.npci == 2 && strcmp(st.pci[0], "0000:00:14.0") == 0 &&
+	    st.woke[0] == 5, "sleep: wake counts read, by address");
+	(void)mkfile(sysr, "firmware/acpi/interrupts/gpe6D",
+	    "      11  EN     enabled      unmasked\n");
+	(void)mkfile(sysr, "bus/pci/devices/0000:00:14.3/power/"
+	    "wakeup_active_count", "3\n");
+	mon_sleep_stats(sysr, &af);
+	mon_sleep_why(sysr, procr, &st, &af, 1, 0, 0, &w);
+	check(w.n == 1 && strcmp(w.line[0],
+	    "woken by irq 9 (acpi, gpe 6D: 0000:00:14.3) after 0 s") == 0,
+	    "sleep: woke at 0 s: the gpe and the functions whose count rose");
+	mon_sleep_why(sysr, procr, &st, &af, 1, 0, 3, &w);
+	check(w.n == 1 &&
+	    strcmp(w.line[0], "woken by irq 9 (acpi, gpe 6D) after 3 s") == 0,
+	    "sleep: woke after 3 s: the gpe alone");
+	(void)unlink(strcat(strcpy(buf, sysr), "/power/pm_wakeup_irq"));
+	mon_sleep_why(sysr, procr, &st, &af, 1, 0, 0, &w);
+	check(w.n == 1 && strcmp(w.line[0],
+	    "slept 0 s (gpe 6D: 0000:00:14.3)") == 0,
+	    "sleep: slept 0 s, no irq: the gpe and its functions");
+	mon_sleep_why(sysr, procr, &st, &af, 1, EBUSY, 0, &w);
+	check(w.n == 1 && strcmp(w.line[0],
+	    "write failed: EBUSY, gpe 6D: 0000:00:14.3") == 0,
+	    "sleep: refused: the gpe and its functions");
 }
 
 /*
- * Wake off for a sleep: only the held functions with no driver or
- * pci-stub, wakeup "enabled", get "disabled"; back after.  No wakeup
- * file: skipped.  The ACPI wake list: its enabled devices.
+ * Wake off for a sleep: every PCI function, held or not, with no driver
+ * or pci-stub, wakeup "enabled", gets "disabled"; back after.  A function
+ * with a driver: untouched.  No wakeup file: skipped.  The ACPI wake
+ * list: its enabled devices.
  */
 static void
 test_sleep_wake(void)
 {
-	struct dev_box		box;
-	struct gpu_fn		fn[5];
 	struct mon_sleep_wake	wk, wk0;
 	char			p[PATH_MAX], t[PATH_MAX], v[32], buf[256];
 	char			procr[PATH_MAX];
@@ -2156,9 +2185,7 @@ test_sleep_wake(void)
 	size_t			i;
 
 	world();
-	box_of(&box, fn, 5);
 	for (i = 0; i < 5; i++) {
-		(void)strlcpy(fn[i].addr, a[i], sizeof(fn[i].addr));
 		if (i != 4) {
 			(void)snprintf(t, sizeof(t),
 			    "bus/pci/devices/%s/power/wakeup", a[i]);
@@ -2170,41 +2197,43 @@ test_sleep_wake(void)
 			(void)mkfile(sysr, t, "auto\n");
 		}
 	}
-	/* 59:00.0 on pci-stub, 14.3 no driver; 14.0 xhci_hcd, not held. */
+	/*
+	 * 59:00.0 on pci-stub; 14.3 no driver, held by none (the Wi-Fi in
+	 * the xHCI's IOMMU group); 14.0 xhci_hcd, the keyboard's.
+	 */
 	(void)snprintf(p, sizeof(p), "%s/bus/pci/devices/%s/driver", sysr,
 	    a[0]);
 	(void)symlink("../../../../bus/pci/drivers/pci-stub", p);
 	(void)snprintf(p, sizeof(p), "%s/bus/pci/devices/%s/driver", sysr,
 	    a[2]);
 	(void)symlink("../../../../bus/pci/drivers/xhci_hcd", p);
-	fn[2].held = 0;
-	mon_sleep_wake_off(&box, sysr, &wk);
+	mon_sleep_wake_off(sysr, &wk);
 	check(wk.n == 2 && strcmp(wk.line,
-	    "wake off: 0000:59:00.0 0000:00:14.3") == 0,
-	    "sleep: wake off for the held functions with no driver");
+	    "wake off: 0000:00:14.3 0000:59:00.0") == 0,
+	    "sleep: wake off for every function with no driver, held or not");
 	wk0 = wk;
 	for (i = 0; i < 4; i++) {
 		(void)snprintf(t, sizeof(t), "%s/bus/pci/devices/%s/power",
 		    sysr, a[i]);
 		(void)sys_line(t, "wakeup", v, sizeof(v));
 		check(strcmp(v, i == 2 ? "enabled" : "disabled") == 0,
-		    "sleep: wake off: held no driver off, driver's kept");
+		    "sleep: wake off: no driver off, the driver's kept");
 	}
 	(void)snprintf(t, sizeof(t), "%s/bus/pci/devices/%s/power", sysr,
 	    a[4]);
 	check(access(t, F_OK) == 0 && sys_line(t, "wakeup", v,
 	    sizeof(v)) != 0, "sleep: no wakeup file: skipped, none made");
-	fn[2].held = 1;
-	mon_sleep_wake_off(&box, sysr, &wk);
+	mon_sleep_wake_off(sysr, &wk);
 	check(wk.n == 0 && wk.line[0] == '\0',
-	    "sleep: a held function with a driver: never touched");
+	    "sleep: a function with a driver: never touched");
 	/* sysfs takes a write whole: the fake files cut first. */
 	for (i = 0; i < 2; i++) {
 		(void)snprintf(p, sizeof(p),
 		    "%s/bus/pci/devices/%s/power/wakeup", sysr, a[i]);
 		(void)truncate(p, 0);
 	}
-	mon_sleep_wake_back(sysr, &wk0);
+	check(mon_sleep_wake_back(sysr, &wk0) == 0,
+	    "sleep: wake back: all restored");
 	for (i = 0; i < 4; i++) {
 		(void)snprintf(t, sizeof(t), "%s/bus/pci/devices/%s/power",
 		    sysr, a[i]);
@@ -2215,8 +2244,7 @@ test_sleep_wake(void)
 	/* A driver link that reads as neither: taken as a driver. */
 	(void)snprintf(t, sizeof(t), "bus/pci/devices/%s/driver", a[1]);
 	(void)mkfile(sysr, t, "");
-	fn[2].held = 0;
-	mon_sleep_wake_off(&box, sysr, &wk);
+	mon_sleep_wake_off(sysr, &wk);
 	check(wk.n == 1 && strcmp(wk.addr[0], a[0]) == 0,
 	    "sleep: a driver link not read (EINVAL): never touched");
 	(void)snprintf(p, sizeof(p), "%s/bus/pci/devices/%s/power/wakeup",
@@ -2825,7 +2853,7 @@ test_nicm_seam(void)
 int
 main(void)
 {
-	tally_plan(197);
+	tally_plan(203);
 	printf("the monitor's GPU hand-off:\n");
 	test_routine();
 	test_probe();

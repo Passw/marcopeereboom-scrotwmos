@@ -27,6 +27,7 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -557,14 +558,57 @@ mon_scrub_sleep_kills(const struct dev_box *box, const char *sysroot)
 	return ((int)g);
 }
 
+static int
+mon_sleep_addr_cmp(const void *a, const void *b)
+{
+	return (strcmp(a, b));
+}
+
+/*
+ * The PCI functions <sysroot>/bus/pci/devices has, by address, into
+ * a[max]: their count.  None when the directory does not open.
+ */
+static int
+mon_sleep_pci(const char *sysroot, char (*a)[MON_SLEEP_ADDR], int max)
+{
+	char		 dir[PATH_MAX];
+	struct dirent	*de;
+	DIR		*d;
+	int		 n = 0;
+
+	(void)snprintf(dir, sizeof(dir), "%s/bus/pci/devices", sysroot);
+	if ((d = opendir(dir)) == NULL)
+		return (0);
+	while (n < max && (de = readdir(d)) != NULL)
+		if (strlen(de->d_name) < MON_SLEEP_ADDR &&
+		    gpu_addr_ok(de->d_name))
+			(void)strlcpy(a[n++], de->d_name, MON_SLEEP_ADDR);
+	(void)closedir(d);
+	qsort(a, (size_t)n, MON_SLEEP_ADDR, mon_sleep_addr_cmp);
+	return (n);
+}
+
 void
 mon_sleep_stats(const char *sysroot, struct mon_sleep_stats *st)
 {
-	char	dir[PATH_MAX], name[8];
-	int	i;
+	char			dir[PATH_MAX], name[8];
+	char			a[MON_SLEEP_PCI_SEEN][MON_SLEEP_ADDR];
+	unsigned long long	c;
+	int			i, n;
 
 	(void)snprintf(dir, sizeof(dir), "%s/power/suspend_stats", sysroot);
 	st->fail = sys_num(dir, "fail", 0);
+	st->npci = 0;
+	n = mon_sleep_pci(sysroot, a, MON_SLEEP_PCI_SEEN);
+	for (i = 0; i < n && st->npci < MON_SLEEP_PCI; i++) {
+		if (snprintf(dir, sizeof(dir), "%s/bus/pci/devices/%s/power",
+		    sysroot, a[i]) >= (int)sizeof(dir) ||
+		    (c = sys_num(dir, "wakeup_active_count", ULLONG_MAX)) ==
+		    ULLONG_MAX)
+			continue;
+		(void)strlcpy(st->pci[st->npci], a[i], MON_SLEEP_ADDR);
+		st->woke[st->npci++] = c;
+	}
 	memset(st->gpe, 0, sizeof(st->gpe));
 	(void)snprintf(dir, sizeof(dir), "%s/firmware/acpi/interrupts",
 	    sysroot);
@@ -605,6 +649,30 @@ mon_sleep_gpes(const struct mon_sleep_stats *before,
 		(void)snprintf(one, sizeof(one), " %02X", best & 0xff);
 		(void)strlcat(buf, n == 0 ? "gpe" : "", len);
 		(void)strlcat(buf, one, len);
+	}
+}
+
+/*
+ * The GPEs that rose, and the PCI functions whose wakeup_active_count
+ * rose with them: "gpe 6D: 0000:00:14.3", "gpe 6D", "".
+ */
+static void
+mon_sleep_gpe_devs(const struct mon_sleep_stats *before,
+    const struct mon_sleep_stats *after, char *buf, size_t len)
+{
+	int	i, j, n = 0;
+
+	mon_sleep_gpes(before, after, buf, len);
+	if (buf[0] == '\0')
+		return;
+	for (i = 0; i < after->npci && n < MON_SLEEP_GPE_SAID; i++) {
+		for (j = 0; j < before->npci &&
+		    strcmp(before->pci[j], after->pci[i]) != 0; j++)
+			;
+		if (j == before->npci || after->woke[i] <= before->woke[j])
+			continue;
+		(void)strlcat(buf, n++ == 0 ? ": " : " ", len);
+		(void)strlcat(buf, after->pci[i], len);
 	}
 }
 
@@ -694,8 +762,8 @@ mon_sleep_why(const char *sysroot, const char *procroot,
     long long slept_s, struct mon_sleep_why *w)
 {
 	char			dir[PATH_MAX], dev[64], step[32], eno[16];
-	char			irqs[24], name[48], ebuf[24], gpes[32];
-	char			paren[96];
+	char			irqs[24], name[48], ebuf[24], gpes[96];
+	char			paren[MON_SLEEP_LINE];
 	long			irq = -1;
 	char			*e;
 
@@ -720,6 +788,11 @@ mon_sleep_why(const char *sysroot, const char *procroot,
 		(void)snprintf(w->line[w->n++], MON_SLEEP_LINE, "%s: %s",
 		    opened ? "write failed" : "state not opened",
 		    mon_sleep_errno(werr, ebuf, sizeof(ebuf)));
+		mon_sleep_gpe_devs(before, after, gpes, sizeof(gpes));
+		if (gpes[0] != '\0') {
+			(void)strlcat(w->line[0], ", ", MON_SLEEP_LINE);
+			(void)strlcat(w->line[0], gpes, MON_SLEEP_LINE);
+		}
 		return;
 	}
 	(void)snprintf(dir, sizeof(dir), "%s/power", sysroot);
@@ -730,7 +803,10 @@ mon_sleep_why(const char *sysroot, const char *procroot,
 	}
 	if (irq >= 0) {
 		mon_sleep_irq_name(procroot, irq, name, sizeof(name));
-		mon_sleep_gpes(before, after, gpes, sizeof(gpes));
+		if (slept_s == 0)
+			mon_sleep_gpe_devs(before, after, gpes, sizeof(gpes));
+		else
+			mon_sleep_gpes(before, after, gpes, sizeof(gpes));
 		paren[0] = '\0';
 		if (name[0] != '\0' || gpes[0] != '\0')
 			(void)snprintf(paren, sizeof(paren), " (%s%s%s)", name,
@@ -738,9 +814,14 @@ mon_sleep_why(const char *sysroot, const char *procroot,
 			    gpes);
 		(void)snprintf(w->line[w->n++], MON_SLEEP_LINE,
 		    "woken by irq %ld%s after %lld s", irq, paren, slept_s);
-	} else
-		(void)snprintf(w->line[w->n++], MON_SLEEP_LINE, "slept %lld s",
-		    slept_s);
+	} else {
+		gpes[0] = '\0';
+		if (slept_s == 0)
+			mon_sleep_gpe_devs(before, after, gpes, sizeof(gpes));
+		(void)snprintf(w->line[w->n++], MON_SLEEP_LINE,
+		    "slept %lld s%s%s%s", slept_s, gpes[0] != '\0' ? " (" : "",
+		    gpes, gpes[0] != '\0' ? ")" : "");
+	}
 }
 
 /*
@@ -770,35 +851,31 @@ mon_sleep_driver(const char *sysroot, const char *addr, char *drv,
 }
 
 void
-mon_sleep_wake_off(const struct dev_box *box, const char *sysroot,
-    struct mon_sleep_wake *wk)
+mon_sleep_wake_off(const char *sysroot, struct mon_sleep_wake *wk)
 {
-	const struct gpu_fn	*f;
-	char			 dir[PATH_MAX], path[PATH_MAX], drv[NAME_MAX + 1];
-	char			 v[32];
-	size_t			 i;
+	char	a[MON_SLEEP_PCI_SEEN][MON_SLEEP_ADDR];
+	char	dir[PATH_MAX], path[PATH_MAX], drv[NAME_MAX + 1], v[32];
+	int	i, n;
 
 	memset(wk, 0, sizeof(*wk));
-	for (i = 0; i < box->n && wk->n < MON_SLEEP_WAKE_MAX; i++) {
-		f = &box->fn[i];
-		if (!f->held || !gpu_addr_ok(f->addr))
-			continue;
-		if (mon_sleep_driver(sysroot, f->addr, drv, sizeof(drv)) != 0 ||
+	n = mon_sleep_pci(sysroot, a, MON_SLEEP_PCI_SEEN);
+	for (i = 0; i < n && wk->n < MON_SLEEP_WAKE_MAX; i++) {
+		if (mon_sleep_driver(sysroot, a[i], drv, sizeof(drv)) != 0 ||
 		    (drv[0] != '\0' && strcmp(drv, "pci-stub") != 0))
 			continue;
 		if (snprintf(dir, sizeof(dir), "%s/bus/pci/devices/%s/power",
-		    sysroot, f->addr) >= (int)sizeof(dir) ||
+		    sysroot, a[i]) >= (int)sizeof(dir) ||
 		    snprintf(path, sizeof(path), "%s/wakeup", dir) >=
 		    (int)sizeof(path))
 			continue;
 		if (sys_line(dir, "wakeup", v, sizeof(v)) != 0 ||
 		    strcmp(v, "enabled") != 0 || sys_put(path, "disabled") != 0)
 			continue;
-		(void)strlcpy(wk->addr[wk->n++], f->addr, sizeof(wk->addr[0]));
+		(void)strlcpy(wk->addr[wk->n++], a[i], sizeof(wk->addr[0]));
 		(void)strlcat(wk->line, wk->n == 1 ? "wake off:" : "",
 		    sizeof(wk->line));
 		(void)strlcat(wk->line, " ", sizeof(wk->line));
-		(void)strlcat(wk->line, f->addr, sizeof(wk->line));
+		(void)strlcat(wk->line, a[i], sizeof(wk->line));
 	}
 }
 

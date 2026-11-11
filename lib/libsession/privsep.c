@@ -2561,7 +2561,7 @@ monitor_sleep_gap(void)
  * in a guest refuses a sleep that cuts its power; the trunk's NICs end
  * with the trunk first (monitor_trunk_sleep_end).  After the write,
  * the kernel's reason, a line each (mon_sleep_why).  Wake off for the
- * held functions with no driver across the write, back after it
+ * PCI functions with no driver across the write, back after it
  * (mon_sleep_wake_off); the ACPI wake list said at the first sleep.
  */
 _Static_assert(MON_SLEEP_LINE <= HELPER_SLEEP_WHY &&
@@ -2606,7 +2606,7 @@ handle_sleep(int ctl_fd)
 	}
 	if (uevent_fd < 0)
 		uevent_fd = uevent_relay_open();
-	mon_sleep_wake_off(&devs, "/sys", &wk);
+	mon_sleep_wake_off("/sys", &wk);
 	if (wk.n > 0)
 		warnx("monitor: sleep: %s", wk.line);
 	if (!said_wake && mon_sleep_wake_enabled("/proc", wake,

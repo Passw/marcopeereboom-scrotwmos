@@ -184,6 +184,10 @@ int	mon_scrub_sleep_kills(const struct dev_box *, const char *sysroot);
  * opened: ENOENT" alone.  opened is whether /sys/power/state opened,
  * werr the errno, 0 when the write took; slept_s the seconds asleep.
  * line[0] goes to F10 (HELPER_SLEEP_WHY).  No GPE files: no GPEs read.
+ * A wake at 0 s, or a refusal, names the PCI functions whose
+ * power/wakeup_active_count rose with the GPEs: "woken by irq 9 (acpi,
+ * gpe 6D: 0000:00:14.3) after 0 s", "slept 0 s (gpe 6D)", "write failed:
+ * EBUSY, gpe 6D" (on line[0], the refusal's when there is one).
  */
 #define MON_SLEEP_LINE	160
 #define MON_SLEEP_LINES	3
@@ -191,9 +195,16 @@ int	mon_scrub_sleep_kills(const struct dev_box *, const char *sysroot);
 #define MON_SLEEP_GPES	256	/* gpe00 to gpeFF */
 #define MON_SLEEP_GPE_SAID 4	/* a line's GPEs, at most */
 
+#define MON_SLEEP_ADDR	16	/* "0000:00:14.3" and its NUL */
+#define MON_SLEEP_PCI	64	/* the functions with a wake count, kept */
+#define MON_SLEEP_PCI_SEEN 256	/* the PCI functions looked at */
+
 struct mon_sleep_stats {
 	unsigned long long	fail;
 	unsigned long long	gpe[MON_SLEEP_GPES];
+	int			npci;
+	char			pci[MON_SLEEP_PCI][MON_SLEEP_ADDR];
+	unsigned long long	woke[MON_SLEEP_PCI];	/* wakeup_active_count */
 };
 
 struct mon_sleep_why {
@@ -208,12 +219,14 @@ void	mon_sleep_why(const char *sysroot, const char *procroot,
 	    long long slept_s, struct mon_sleep_why *);
 
 /*
- * Wake off for a sleep: each function the box holds with no driver
- * (none, or pci-stub, read live) whose <sysroot>/bus/pci/devices/ADDR/
+ * Wake off for a sleep: each PCI function in <sysroot>/bus/pci/devices,
+ * held or not, with no driver (none, or pci-stub, read live) whose
  * power/wakeup reads "enabled" gets "disabled" (a NIC dom0 has no driver
- * for wakes the box at once).  A function with a driver is never touched:
- * the keyboard's USB controller still wakes the box.  No wakeup file:
- * skipped.  line is "wake off: ADDR ...", empty when none was set.
+ * for, or a Wi-Fi in the USB controller's IOMMU group, wakes the box at
+ * once by its PME).  A function with a driver is never touched: the
+ * keyboard's USB controller still wakes the box.  No wakeup file:
+ * skipped.  line is "wake off: ADDR ...", by address, empty when none
+ * was set.
  * mon_sleep_wake_back writes "enabled" back to each after the wake:
  * the count not restored, lost[i] 1 for each.  A driver link that reads
  * neither as one nor as none (an error not ENOENT) is taken as a driver.
@@ -222,13 +235,12 @@ void	mon_sleep_why(const char *sysroot, const char *procroot,
 
 struct mon_sleep_wake {
 	int	n;
-	char	addr[MON_SLEEP_WAKE_MAX][16];
+	char	addr[MON_SLEEP_WAKE_MAX][MON_SLEEP_ADDR];
 	int	lost[MON_SLEEP_WAKE_MAX];
 	char	line[16 + MON_SLEEP_WAKE_MAX * 14];
 };
 
-void	mon_sleep_wake_off(const struct dev_box *, const char *sysroot,
-	    struct mon_sleep_wake *);
+void	mon_sleep_wake_off(const char *sysroot, struct mon_sleep_wake *);
 int	mon_sleep_wake_back(const char *sysroot, struct mon_sleep_wake *);
 /*
  * The ACPI devices <procroot>/acpi/wakeup has enabled (Device, Status
