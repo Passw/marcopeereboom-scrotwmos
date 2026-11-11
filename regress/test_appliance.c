@@ -10660,8 +10660,9 @@ main(int argc, char **argv)
 		ok = got != NULL && strncmp((char *)got, BYOL_HEAD,
 		    sizeof(BYOL_HEAD) - 1) == 0 &&
 		    strstr((char *)got, "-f /etc/scrotwmos/swm-wl.conf") &&
-		    strstr((char *)got, "\nchvt 2\nexec stdbuf -oL -eL "
-		    "/usr/local/bin/swm-wl ") &&
+		    strstr((char *)got, "\nchvt 2\n[ -s /var/log/swm-wl.log ] "
+		    "&& mv -f /var/log/swm-wl.log /var/log/swm-wl.log.0\n"
+		    "exec stdbuf -oL -eL /usr/local/bin/swm-wl ") &&
 		    strstr((char *)got, "openvt") == NULL &&
 		    strstr((char *)got, "no user $SWM_USER") &&
 		    strstr((char *)got, "\nexport LANG=en_US.UTF-8\n"

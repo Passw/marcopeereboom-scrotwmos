@@ -29,7 +29,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="$ROOT/build/installer/swmtool"
 
 . "$ROOT/regress/tally.sh"
-PLAN=16
+PLAN=18
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 
@@ -70,6 +70,14 @@ update && said "swm-wl.conf: line added" && grep -q "$LOCK" \
     pass "no record: none made" || fail "no record: one was made"
 [ "$(stat -c %a "$R/etc/sudoers.d/wheel")" = 440 ] &&
     pass "sudoers' wheel laid 0440" || fail "sudoers' wheel's mode"
+grep -q '^sv -w 40 force-stop /var/service/swm-wl$' \
+    "$R/etc/runit/shutdown.d/05-swm-wl.sh" 2>/dev/null &&
+    pass "the power off's hook laid: the compositor stopped first" ||
+    fail "no power off hook on an update"
+L=/var/log/swm-wl.log
+grep -qxF "[ -s $L ] && mv -f $L $L.0" "$R/etc/sv/swm-wl/run" &&
+    pass "the run script written again: the last start's log kept" ||
+    fail "the run script: the last start's log not kept"
 cp "$R/etc/swaylock/config" "$W/swaylock"
 cp "$R/etc/sudoers.d/wheel" "$W/wheel"
 update && ! said "added" && ! said ": new" && ! said "rewritten" &&

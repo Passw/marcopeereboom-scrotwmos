@@ -1029,10 +1029,13 @@ static const char	byol_run[] =
     "# is locked before the first frame (doc/design-byol-tpm.md).\n"
     "grep -qw " KEYS_BYOL_TPM_ARG " /proc/cmdline && export SWM_LOCKED=1\n"
     "\n"
-    "# VT 2, shown; the compositor's words to its log, line-buffered,\n"
-    "# the log truncated per start.\n"
+    "# VT 2, shown; the compositor's words to its log, line-buffered, a\n"
+    "# log a start.  The last start's, its end's lines in it, kept: one\n"
+    "# before.\n"
     "export SWM_VT=2\n"
     "chvt 2\n"
+    "[ -s /var/log/swm-wl.log ] && mv -f /var/log/swm-wl.log "
+    "/var/log/swm-wl.log.0\n"
     "exec stdbuf -oL -eL /usr/local/bin/swm-wl -f "
     "/etc/scrotwmos/swm-wl.conf > /var/log/swm-wl.log 2>&1\n";
 
