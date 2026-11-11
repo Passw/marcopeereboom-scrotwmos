@@ -32,16 +32,19 @@
  * off: the slot out of keys.wrap first (the TPM opens nothing after),
  * then each kernel's sealed file and the KEK.
  * seal: each listed kernel's KEK sealed to the PCRs its boot gives
- * (KEYS_BYOL_TPM_PCRS): PCR 8 computed, as the stub measures it; PCR 4
- * (the stub) and 7 (Secure Boot) replayed from this boot's event log,
- * up to the first boot application, the stub, after the log's whole
- * replay was found equal to the TPM's PCRs.  Nothing on the TPM is
- * written: the TPM seals with a key it makes again and flushes
+ * (KEYS_BYOL_TPM_PCRS): PCR 8 computed, as the stub measures it; PCR 7
+ * (Secure Boot) replayed from this boot's event log up to the first
+ * boot application, the stub, and PCR 4 up to just before it, then
+ * extended with the ESP's stub's Authenticode digest (pcr4): a stub an
+ * update laid is sealed for, not the one that booted.  The log's whole
+ * replay is checked first against the TPM's PCRs.  Nothing on the TPM
+ * is written: the TPM seals with a key it makes again and flushes
  * (lib/libtpm).
  *
- * A boot not from this stub, or after the stub changed, seals PCR 4
- * values the next boot does not give: that boot asks the password,
- * and its seal (the runit service) seals what it booted.
+ * A boot whose first boot application was not the stub (the firmware's
+ * boot manager app) seals PCR 4 values the next boot does not give:
+ * that boot asks the password, and its seal (the runit service) seals
+ * what it booted.
  */
 #include <sys/stat.h>
 
@@ -103,12 +106,14 @@ le16(const uint8_t *p)
  * SHA-1 header event, its Spec ID event naming each bank's digest size,
  * then TCG_PCR_EVENT2s.  The SHA-256 bank replayed into full, every PCR;
  * cut: full as it was after the first EV_EFI_BOOT_SERVICES_APPLICATION
- * in PCR 4, the stub.  0, or -1 said.
+ * in PCR 4, the stub; pre4, PCR 4 just before it, and app, its digest.
+ * 0, or -1 said.
  */
 static int
 evlog_replay(const uint8_t *p, size_t len,
     uint8_t full[TPM2_PCRS][TPM2_DIGEST_LEN],
-    uint8_t cut[TPM2_PCRS][TPM2_DIGEST_LEN])
+    uint8_t cut[TPM2_PCRS][TPM2_DIGEST_LEN], uint8_t pre4[TPM2_DIGEST_LEN],
+    uint8_t app[TPM2_DIGEST_LEN])
 {
 	uint16_t	size[16], alg[16];
 	uint32_t	nalg, i, j, pcr, type, count, esz;
@@ -157,6 +162,11 @@ evlog_replay(const uint8_t *p, size_t len,
 			continue;
 		if (d == SIZE_MAX)
 			goto bad;
+		if (!have_cut && pcr == 4 &&
+		    type == EV_EFI_BOOT_SERVICES_APPLICATION) {
+			memcpy(pre4, full[4], TPM2_DIGEST_LEN);
+			memcpy(app, p + d, TPM2_DIGEST_LEN);
+		}
 		tpm2_extend(full[pcr], p + d);
 		if (!have_cut && pcr == 4 &&
 		    type == EV_EFI_BOOT_SERVICES_APPLICATION) {
@@ -264,6 +274,164 @@ pcr8(int dirfd, const char *ver, const uint8_t *cmd, size_t cmd_len,
 	return (0);
 }
 
+/* The most sections pe_hash takes: the stub has 16. */
+#define PE_SECTIONS_MAX	96
+/* The ESP's stub, the coming boot's first boot application. */
+#define TPM_STUB	"EFI/BOOT/BOOTX64.EFI"
+#define TPM_STUB_MAX	(16U << 20)
+
+/* b[off, off + n) hashed into c when it is inside len: 0, or -1. */
+static int
+pe_part(struct sha256_ctx *c, const uint8_t *b, size_t len, size_t off,
+    size_t n)
+{
+	if (off > len || n > len - off)
+		return (-1);
+	sha256_update(c, b + off, n);
+	return (0);
+}
+
+/*
+ * The Authenticode SHA-256 of the PE image b, len bytes, the digest the
+ * firmware logs for a boot application (the PE/COFF specification,
+ * "Calculating the PE Image Hash"): the headers but the checksum and the
+ * certificate table's entry, each section's raw data by its file offset,
+ * then what is after them but the certificate table.  0, or -1: not a PE
+ * image this reads.
+ */
+static int
+pe_hash(const uint8_t *b, size_t len, uint8_t out[SHA256_LEN])
+{
+	struct sha256_ctx	 c;
+	size_t			 sec[PE_SECTIONS_MAX], pe, opt, sum, csum;
+	size_t			 cert = 0, hdr, i, j, t, nsec, ndir, at, n;
+
+	if (len < 0x40 || b[0] != 'M' || b[1] != 'Z' ||
+	    (pe = le32(b + 0x3c)) > len - 24 || memcmp(b + pe, "PE\0\0", 4))
+		return (-1);
+	nsec = le16(b + pe + 6);
+	opt = pe + 24;
+	if (nsec > PE_SECTIONS_MAX || le16(b + pe + 20) > len - opt ||
+	    len - opt < 112)
+		return (-1);
+	switch (le16(b + opt)) {
+	case 0x10b:			/* PE32 */
+		ndir = le32(b + opt + 92);
+		at = opt + 96;
+		break;
+	case 0x20b:			/* PE32+ */
+		ndir = le32(b + opt + 108);
+		at = opt + 112;
+		break;
+	default:
+		return (-1);
+	}
+	csum = opt + 64;
+	hdr = le32(b + opt + 60);
+	if (ndir > 4)
+		cert = at + 4 * 8;
+	sha256_init(&c);
+	if (pe_part(&c, b, len, 0, csum) != 0 || (ndir > 4 ?
+	    cert + 8 > hdr || pe_part(&c, b, len, csum + 4, cert - csum - 4) !=
+	    0 || pe_part(&c, b, len, cert + 8, hdr - cert - 8) != 0 :
+	    csum + 4 > hdr || pe_part(&c, b, len, csum + 4, hdr - csum - 4) !=
+	    0))
+		return (-1);
+	/* The section table, after the optional header, by file offset. */
+	at = opt + le16(b + pe + 20);
+	if (nsec * 40 > len - at)
+		return (-1);
+	for (i = 0; i < nsec; i++) {
+		sec[i] = at + 40 * i;
+		for (j = i; j > 0 && le32(b + sec[j - 1] + 20) >
+		    le32(b + sec[j] + 20); j--) {
+			t = sec[j];
+			sec[j] = sec[j - 1];
+			sec[j - 1] = t;
+		}
+	}
+	for (sum = hdr, i = 0; i < nsec; i++) {
+		if ((n = le32(b + sec[i] + 16)) == 0)
+			continue;
+		if (pe_part(&c, b, len, le32(b + sec[i] + 20), n) != 0)
+			return (-1);
+		sum += n;
+	}
+	n = ndir > 4 ? le32(b + cert + 4) : 0;
+	if (len > sum && len - sum > n &&
+	    pe_part(&c, b, len, sum, len - sum - n) != 0)
+		return (-1);
+	sha256_final(&c, out);
+	return (0);
+}
+
+/*
+ * PCR 4 as the coming boot leaves it after the stub: pre4, this boot's
+ * before its stub, extended with the ESP's stub's digest.  That is this
+ * boot's when the stub is the one that booted; after an update, the
+ * new one's.  app is this boot's stub's digest, to say which.  0, or -1
+ * said.
+ */
+static int
+pcr4(const char *esp, const uint8_t pre4[TPM2_DIGEST_LEN],
+    const uint8_t app[TPM2_DIGEST_LEN], uint8_t out[TPM2_DIGEST_LEN])
+{
+	uint8_t	*b, d[SHA256_LEN];
+	char	 path[PATH_MAX];
+	size_t	 n;
+	int	 rc;
+
+	if ((size_t)snprintf(path, sizeof(path), "%s/" TPM_STUB, esp) >=
+	    sizeof(path) || (b = provision_read(AT_FDCWD, path, "the stub",
+	    1, TPM_STUB_MAX, &n)) == NULL)
+		return (-1);
+	rc = pe_hash(b, n, d);
+	free(b);
+	if (rc != 0) {
+		warnx("preboot tpm: %s: not a PE image", path);
+		return (-1);
+	}
+	if (memcmp(d, app, SHA256_LEN) != 0)
+		printf("preboot tpm: the ESP's stub is not the one that "
+		    "booted: sealed to it\n");
+	memcpy(out, pre4, TPM2_DIGEST_LEN);
+	tpm2_extend(out, d);
+	return (0);
+}
+
+/*
+ * The tree's stub under root laid at the ESP's TPM_STUB, as the kernel
+ * hook lays it: a keys.wrap with a TPM slot is read only by a stub that
+ * knows the slot (an older one halts on it), so the slot comes after.
+ * 0, or -1 said.
+ */
+static int
+stub_lay(const char *esp, const char *root)
+{
+	uint8_t	*b, d[SHA256_LEN];
+	char	 path[PATH_MAX];
+	size_t	 n;
+	int	 fd = -1, rc = -1;
+
+	if ((size_t)snprintf(path, sizeof(path), "%s/" INSTALL_BYOL_TREE
+	    "/build/swmstub/byolstub.efi", root) >= sizeof(path) ||
+	    (b = provision_read(AT_FDCWD, path, "the tree's stub", 1,
+	    TPM_STUB_MAX, &n)) == NULL)
+		return (-1);
+	if (pe_hash(b, n, d) != 0)
+		warnx("preboot tpm: %s: not a PE image", path);
+	else if ((size_t)snprintf(path, sizeof(path), "%s/EFI/BOOT", esp) >=
+	    sizeof(path) || (fd = open(path, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) == -1)
+		warn("preboot tpm: %s", path);
+	else if (provision_replace_at(fd, "BOOTX64.EFI", b, n, NULL) == 0)
+		rc = 0;
+	if (fd != -1)
+		close(fd);
+	free(b);
+	return (rc);
+}
+
 /* The KEK off the root: 0, or -1 said. */
 static int
 kek_read(uint8_t kek[KEYS_KEK_LEN])
@@ -308,6 +476,7 @@ tpm_seal(const char *esp)
 	static uint8_t		 now[TPM2_PCRS][TPM2_DIGEST_LEN];
 	static uint8_t		 vals[TPM2_PCRS][TPM2_DIGEST_LEN];
 	static struct tpm2	 t;
+	uint8_t			 pre4[TPM2_DIGEST_LEN], app[TPM2_DIGEST_LEN];
 	struct tpm2_sealed	 s;
 	uint8_t			 kek[KEYS_KEK_LEN], file[TPM2_SEALED_MAX];
 	uint8_t			*log = NULL, *list = NULL, *cmd = NULL;
@@ -318,7 +487,7 @@ tpm_seal(const char *esp)
 	if (kek_read(kek) != 0 || (dirfd = byol_open(esp)) == -1)
 		goto out;
 	if ((log = evlog_read(&len)) == NULL ||
-	    evlog_replay(log, len, full, cut) != 0)
+	    evlog_replay(log, len, full, cut, pre4, app) != 0)
 		goto out;
 	if ((tfd = open(TPM_DEV, O_RDWR | O_CLOEXEC)) == -1) {
 		warn("preboot tpm: %s", TPM_DEV);
@@ -335,7 +504,8 @@ tpm_seal(const char *esp)
 		    "TPM's PCR 4 and 7: nothing sealed");
 		goto out;
 	}
-	memcpy(vals[4], cut[4], TPM2_DIGEST_LEN);
+	if (pcr4(esp, pre4, app, vals[4]) != 0)
+		goto out;
 	memcpy(vals[7], cut[7], TPM2_DIGEST_LEN);
 
 	if ((list = provision_read(dirfd, "kernels", "the kernels", 1, 4096,
@@ -477,7 +647,7 @@ tpm_on(const char *esp, const char *root, int seal)
 		warn("preboot tpm: %s/" TPM_KEK_NAME, kdir);
 		goto out;
 	}
-	if (wrap_write(dirfd, &kw) != 0)
+	if (stub_lay(esp, root) != 0 || wrap_write(dirfd, &kw) != 0)
 		goto out;
 	printf("preboot tpm: the TPM slot is in keys.wrap; the password "
 	    "slots stay\n");
