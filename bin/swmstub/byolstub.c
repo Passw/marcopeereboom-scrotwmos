@@ -198,6 +198,9 @@ static const CHAR16	first_boot[] =
     u"THIS IS THE FIRST BOOT WITH THE TPM.  THE TPM CAN LEARN THIS BOOT\r\n"
     u"ONLY AFTER THE DISK IS OPEN, SO TYPE YOUR PASSWORD THIS ONE TIME.\r\n"
     u"FROM THE NEXT BOOT THE BOX STARTS ON ITS OWN, ITS SCREEN LOCKED.";
+static const CHAR16	tpm_uncapped[] =
+    u"?TPM ERROR -- THE TPM DID NOT TAKE THE BOOT'S LAST MEASURE: TYPE\r\n"
+    u"YOUR PASSWORD.";
 static const CHAR16	tpm_refused[] =
     u"?TPM ERROR -- THE TPM DID NOT OPEN THE DISK.  THE BOOT OR THE TPM\r\n"
     u"CHANGED: TYPE YOUR PASSWORD.  THE BOX SEALS ITS BOOT AGAIN AFTER, AND\r\n"
@@ -285,8 +288,12 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	handoff_init(bs, rootkey, sizeof(rootkey));
 	/* The firmware's watchdog off: the prompt waits (swmstub.c). */
 	(void)bs->SetWatchdogTimer(0, 0, 0, (CHAR16 *)0);
+	/*
+	 * A key pressed while the banner typed: the password, not the TPM.
+	 * What the firmware left (its boot menu's Enter) thrown away first.
+	 */
+	con_drain(st);
 	welcome(st, &look, (const CHAR16 *)0);
-	/* A key pressed while the banner typed: the password, not the TPM. */
 	held = st->ConIn->ReadKeyStroke(st->ConIn, &key) == EFI_SUCCESS;
 	explicit_bzero(&key, sizeof(key));
 
@@ -316,6 +323,10 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	 * With a TPM slot: the newest kernel read and measured, the TPM
 	 * asked, then the cap, whatever it answered, so the booted system
 	 * cannot unseal.  Not when a key was held: rescue, or the password.
+	 * A cap that fails leaves PCR 8 as sealed: the master the TPM gave
+	 * is wiped and the password asked, so no boot the TPM alone opened
+	 * runs with the KEK still unsealable (a password boot's root holds
+	 * the KEK already).
 	 */
 	k = 0;
 	if (has_tpm_slot(&kw)) {
@@ -323,16 +334,20 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		    &kern_len);
 		must_read(image, st, vers[k], "/initrd", INITRD_MAX, &rd,
 		    &rd_len);
-		tpm_measure(bs, kern, kern_len, "scrotwmos kernel");
-		tpm_measure(bs, rd, rd_len, "scrotwmos initrd");
-		tpm_measure(bs, cmd, cmd_len, "scrotwmos cmdline");
+		(void)tpm_measure(bs, kern, kern_len, "scrotwmos kernel");
+		(void)tpm_measure(bs, rd, rd_len, "scrotwmos initrd");
+		(void)tpm_measure(bs, cmd, cmd_len, "scrotwmos cmdline");
 		if (!held) {
 			rc = tpm_try(image, st, &kw, vers[k], master);
 			by_tpm = rc == 0;
 			note = rc == 1 ? first_boot : rc < 0 ? tpm_refused :
 			    (const CHAR16 *)0;
 		}
-		tpm_cap(bs);
+		if (tpm_cap(bs) != 0 && by_tpm) {
+			explicit_bzero(master, sizeof(master));
+			by_tpm = 0;
+			note = tpm_uncapped;
+		}
 	}
 
 	if (!by_tpm) {

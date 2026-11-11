@@ -584,11 +584,11 @@ void	con_halt(void) __attribute__((noreturn));
  * byol's TPM boot (tpm.c, doc/design-byol-tpm.md).  tpm_measure hashes a
  * buffer into KEYS_BYOL_TPM_PCR, what names it in the log; tpm_cap
  * extends it once more, so nothing after it unseals what the boot's
- * values open.  Both do nothing with no TPM.  tpm_unseal: the sealed
- * file's KEK, 0, or -1 with kek zero.
+ * values open.  Each 0, or -1: no TPM, or the extend failed.
+ * tpm_unseal: the sealed file's KEK, 0, or -1 with kek zero.
  */
-void	tpm_measure(EFI_BOOT_SERVICES *, const void *, UINTN, const char *what);
-void	tpm_cap(EFI_BOOT_SERVICES *);
+int	tpm_measure(EFI_BOOT_SERVICES *, const void *, UINTN, const char *what);
+int	tpm_cap(EFI_BOOT_SERVICES *);
 int	tpm_unseal(EFI_BOOT_SERVICES *, const void *file, UINTN len,
 	    UINT8 *kek, UINTN kek_len);
 

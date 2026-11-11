@@ -42,7 +42,7 @@ tcg2(EFI_BOOT_SERVICES *bs)
 	return (p);
 }
 
-void
+int
 tpm_measure(EFI_BOOT_SERVICES *bs, const void *buf, UINTN len,
     const char *what)
 {
@@ -54,20 +54,21 @@ tpm_measure(EFI_BOOT_SERVICES *bs, const void *buf, UINTN len,
 	UINTN			 n = strlen(what);
 
 	if ((p = tcg2(bs)) == (EFI_TCG2_PROTOCOL *)0 || n > 64)
-		return;
+		return (-1);
 	ev.e.Size = (UINT32)(sizeof(EFI_TCG2_EVENT) + n);
 	ev.e.Header.HeaderSize = sizeof(EFI_TCG2_EVENT_HEADER);
 	ev.e.Header.HeaderVersion = EFI_TCG2_EVENT_HEADER_VERSION;
 	ev.e.Header.PCRIndex = KEYS_BYOL_TPM_PCR;
 	ev.e.Header.EventType = EV_IPL;
 	memcpy(ev.e.Event, what, n);
-	(void)p->HashLogExtendEvent(p, 0, (UINT64)(UINTN)buf, len, &ev.e);
+	return (p->HashLogExtendEvent(p, 0, (UINT64)(UINTN)buf, len,
+	    &ev.e) == EFI_SUCCESS ? 0 : -1);
 }
 
-void
+int
 tpm_cap(EFI_BOOT_SERVICES *bs)
 {
-	tpm_measure(bs, cap, sizeof(cap) - 1, "scrotwmos cap");
+	return (tpm_measure(bs, cap, sizeof(cap) - 1, "scrotwmos cap"));
 }
 
 /* lib/libtpm's transport: SubmitCommand, the response's size its own. */
