@@ -611,7 +611,7 @@ for _u in marco rescue decoy; do
 	tr -d '\r' < "$USERIAL" |
 	    grep -aqE "swm-install: update: $_u: scrotwmd-0\.[0-9]+_2\$" ||
 	    die "phase 3: $_u's root has no scrotwmd at revision 2 (see $USERIAL)"
-	tr -d '\r' < "$USERIAL" | grep -aqE "swm-install: update-boot: $_u: slot A [0-9.]+ [0-9-]+ [0-9:]+ UTC, slot B unchanged\$" ||
+	tr -d '\r' < "$USERIAL" | grep -aqE "swm-install: update-boot: $_u: slot A [0-9.]+ [0-9-]+ [0-9:]+ UTC \(was [0-9.]+ [0-9-]+ [0-9:]+ UTC\)\$" ||
 	    die "phase 3: $_u's boot was not updated, one slot alone (see $USERIAL)"
 done
 echo "run-install-proof: phase 3 PASS -- each world's root updated: scrotwmd at revision 2; each world's boot, one slot alone"

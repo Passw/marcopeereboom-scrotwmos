@@ -140,12 +140,18 @@
 
 static const char *const	slot_name[UPGRADE_SLOTS] = { "A", "B" };
 
+/*
+ * The steps each part of swmtool update says (step_next), from which
+ * its screen's count: add_unlock's, swmdata; add_roots' on an update,
+ * the VM kernels and the roots; upgrade_boot's, one a slot.
+ */
+#define UNLOCK_STEPS		1
+#define ADD_ROOTS_STEPS		2
+
 /* A phase of a long command, said as it starts: it is not hung. */
 static void
-phase(int said, const char *what)
+phase(const char *what)
 {
-	if (!said)
-		return;
 	printf("%s\n", what);
 	(void)fflush(stdout);
 }
@@ -296,16 +302,24 @@ hdr_date(const struct keys_image_hdr *h, char *buf, size_t len)
 	return (buf);
 }
 
-/* A release's version and date, said: whose, what. */
-static void
-hdr_said(int said, const char *who, const struct keys_image_hdr *h)
+/* A release's version and date, into buf: a step's words. */
+static const char *
+hdr_words(const struct keys_image_hdr *h, char *buf, size_t len)
 {
 	char	d[40];
 
-	if (!said)
-		return;
-	printf("swmtool: %s: " KEYS_IMAGE_VERSION_FMT " %s\n", who,
+	(void)snprintf(buf, len, KEYS_IMAGE_VERSION_FMT " %s",
 	    KEYS_IMAGE_VERSION_ARGS(h->version), hdr_date(h, d, sizeof(d)));
+	return (buf);
+}
+
+/* A release's version and date, said: whose, what. */
+static void
+hdr_said(const char *who, const struct keys_image_hdr *h)
+{
+	char	v[64];
+
+	printf("swmtool: %s: %s\n", who, hdr_words(h, v, sizeof(v)));
 	(void)fflush(stdout);
 }
 
@@ -568,35 +582,56 @@ upgrade_stub_bad(const uint8_t *release_pk, const struct keys_image_hdr *h,
 	return (NULL);
 }
 
+/* The ESP's boot directory, opened; -1 said. */
+static int
+stub_dir(int espfd)
+{
+	int	bfd;
+
+	if ((bfd = openat(espfd, APPLIANCE_ESP_BOOT_DIR, O_RDONLY |
+	    O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0)
+		warn("update-boot: " APPLIANCE_ESP_BOOT_DIR);
+	return (bfd);
+}
+
 /*
- * The release's stub as the loader, when the loader is not it already;
- * before the slots (the header comment).  A loader missing or unreadable
- * is said and written all the same.
+ * Whether the loader is the release's stub: 1, 0 when it is not (or is
+ * missing or unreadable, said), -1 said.
+ */
+static int
+stub_current(int espfd, const struct upgrade_in *in)
+{
+	uint8_t	*have;
+	size_t	 len = 0;
+	int	 bfd, rc;
+
+	if ((bfd = stub_dir(espfd)) < 0)
+		return (-1);
+	have = provision_read(bfd, APPLIANCE_ESP_LOADER, "loader", 1,
+	    KEYS_BOOT_BLOB_MAX, &len);
+	rc = have != NULL && len == in->stublen &&
+	    memcmp(have, in->stub, len) == 0;
+	free(have);
+	(void)close(bfd);
+	return (rc);
+}
+
+/*
+ * The release's stub as the loader, before the slots (the header
+ * comment).  0, or -1 said (its step failed).
  */
 static int
 stub_write(int espfd, const struct upgrade_in *in)
 {
-	uint8_t	*have;
-	size_t	 len = 0;
-	int	 bfd, rc = 0;
+	int	bfd, rc = 0;
 
-	if ((bfd = openat(espfd, APPLIANCE_ESP_BOOT_DIR, O_RDONLY | O_DIRECTORY |
-	    O_NOFOLLOW | O_CLOEXEC)) < 0) {
-		warn("update-boot: " APPLIANCE_ESP_BOOT_DIR);
+	if ((bfd = stub_dir(espfd)) < 0)
 		return (-1);
+	if (provision_replace_at(bfd, APPLIANCE_ESP_LOADER, in->stub,
+	    in->stublen, NULL) != 0) {
+		step_fail("loader not written whole; slots unchanged");
+		rc = -1;
 	}
-	have = provision_read(bfd, APPLIANCE_ESP_LOADER, "loader", 1,
-	    KEYS_BOOT_BLOB_MAX, &len);
-	if (have != NULL && len == in->stublen &&
-	    memcmp(have, in->stub, len) == 0) {
-		phase(in->said, "swmtool: loader: current");
-	} else if ((rc = provision_replace_at(bfd, APPLIANCE_ESP_LOADER,
-	    in->stub, in->stublen, NULL)) != 0)
-		warnx("update-boot: loader: not written whole; slots "
-		    "unchanged");
-	else
-		phase(in->said, "swmtool: loader: updated");
-	free(have);
 	(void)close(bfd);
 	return (rc);
 }
@@ -612,8 +647,9 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	struct timespec		 ts[2];
 	const char		*why;
 	uint8_t			 dg[KEYS_IMAGE_SHA_LEN];
+	char			 a_new[64], a_was[64], b_was[64];
 	size_t			 n[UPGRADE_SLOTS] = { 0 };
-	int			 s, bruns, wrote = 0, rc = -1;
+	int			 s, bruns, wrote = 0, cur = 1, rc = -1;
 
 	memset(&aboot, 0, sizeof(aboot));
 	memset(&bboot, 0, sizeof(bboot));
@@ -643,11 +679,9 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 		warnx("update-boot: slot A: %s", why);
 		goto out;
 	}
-	if (in->was != NULL)
-		*in->was = hold;
 	/*
-	 * B's image now, said with A's before either refusal.  One B cannot
-	 * open or run is overwritten as it is.
+	 * B's image now, read before either refusal.  One B cannot open or
+	 * run is overwritten as it is.
 	 */
 	why = NULL;
 	if (in->nslot == UPGRADE_SLOTS && blob_open(espfd,
@@ -658,13 +692,6 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 		why = provision_image_bad(in->release_pk, bboot.pt,
 		    bboot.ptlen, &hb, KEYS_HANDOFF_VERSION);
 	bruns = in->nslot == UPGRADE_SLOTS && why == NULL;
-	hdr_said(in->said, "slot A before", &hold);
-	if (bruns)
-		hdr_said(in->said, "slot B before", &hb);
-	else if (why != NULL && in->said) {
-		printf("swmtool: slot B before: %s\n", why);
-		(void)fflush(stdout);
-	}
 	if (older(&hnew, &hold) && !in->downgrade) {
 		older_said("release", &hnew, "A", &hold);
 		goto out;
@@ -717,29 +744,50 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	 */
 	ts[0] = ts[1] = in->stamp;
 	wrote = 1;
-	if (in->stub != NULL && stub_write(espfd, in) != 0)
+	/*
+	 * The loader, when it is not the stub, written under the first
+	 * slot's step: B's when there is one, else A's.  B gets A's image
+	 * (a_was), A the release's (a_new).
+	 */
+	if (in->stub != NULL && (cur = stub_current(espfd, in)) < 0)
+		goto out;
+	(void)hdr_words(&hold, a_was, sizeof(a_was));
+	(void)hdr_words(&hnew, a_new, sizeof(a_new));
+	if (bruns)
+		(void)hdr_words(&hb, b_was, sizeof(b_was));
+	else
+		(void)strlcpy(b_was, why != NULL ? why : "none",
+		    sizeof(b_was));
+	if (in->nslot == UPGRADE_SLOTS)
+		step_next("Writing %sslot B %s (was %s)", cur ? "" :
+		    "loader, ", a_was, b_was);
+	else
+		step_next("Writing %sslot A %s (was %s)", cur ? "" :
+		    "loader, ", a_new, a_was);
+	if (!cur && stub_write(espfd, in) != 0)
 		goto out;
 	if (in->nslot == UPGRADE_SLOTS) {
-		phase(in->said, "swmtool: writing slot B");
 		if (blob_write(espfd, k->master[UPGRADE_A], KEYS_BLOB_BOOT,
 		    in->user[UPGRADE_B], aboot.pt, aboot.ptlen) != 0 ||
 		    blob_write(espfd, k->master[UPGRADE_A], KEYS_BLOB_CONFIG,
 		    in->user[UPGRADE_B], k->cfg[UPGRADE_B],
 		    n[UPGRADE_B]) != 0) {
-			warnx("update-boot: slot B: not written whole; "
-			    "slot A unchanged");
+			step_fail("slot B not written whole; slot A "
+			    "unchanged");
 			goto out;
 		}
+		step_next("Writing slot A %s (was %s)", a_new, a_was);
 	}
-	phase(in->said, "swmtool: writing slot A");
 	if (blob_write(espfd, k->master[UPGRADE_A], KEYS_BLOB_BOOT,
 	    in->user[UPGRADE_A], in->image, in->imagelen) != 0 ||
 	    blob_write(espfd, k->master[UPGRADE_A], KEYS_BLOB_CONFIG,
 	    in->user[UPGRADE_A], k->cfg[UPGRADE_A], n[UPGRADE_A]) != 0) {
-		warnx(in->nslot == UPGRADE_SLOTS ? "update-boot: slot A: not "
-		    "written whole; slot B boots old image" :
-		    "update-boot: slot A: not written whole; run update "
-		    "again");
+		if (in->nslot == UPGRADE_SLOTS)
+			step_fail("slot A not written whole; slot B boots "
+			    "old image");
+		else
+			step_fail("slot A not written whole; run update "
+			    "again");
 		goto out;
 	}
 	rc = 0;
@@ -1361,10 +1409,7 @@ boot_on(int espfd, void *arg)
 {
 	const struct upgrade_in	*in = arg;
 
-	if (upgrade_boot(espfd, in) != 0)
-		return (-1);
-	phase(in->said, "swmtool: flushing ESP");
-	return (0);
+	return (upgrade_boot(espfd, in) != 0 ? -1 : 0);
 }
 
 /*
@@ -1526,31 +1571,103 @@ byol_shut(const char *target, const char *map)
 	return (run_tool("close root", argv, NULL) != 0 ? -1 : 0);
 }
 
+/* A vmlinuz-<version> in /boot, for scandir. */
+static int
+byol_vmlinuz(const struct dirent *de)
+{
+	return (strncmp(de->d_name, "vmlinuz-", 8) == 0 &&
+	    de->d_name[8] != '\0');
+}
+
+/* The newest first, for scandir. */
+static int
+byol_newest(const struct dirent **a, const struct dirent **b)
+{
+	return (strverscmp((*b)->d_name, (*a)->d_name));
+}
+
+/*
+ * The kernels in the root at target's /boot, each one's version, the
+ * newest first, ", " between, into out ("": none): each vmlinuz-<ver> a
+ * regular file, a link to one too, as the kernel hook takes them
+ * (update_hook_script's [ -f ]).
+ */
+static void
+byol_kernels(const char *target, char *out, size_t cap)
+{
+	struct dirent	**de;
+	struct stat	  sb;
+	char		  boot[PATH_MAX];
+	int		  i, n, d;
+
+	out[0] = '\0';
+	(void)snprintf(boot, sizeof(boot), "%s/boot", target);
+	if ((d = open(boot, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
+		return;
+	if ((n = scandir(boot, &de, byol_vmlinuz, byol_newest)) < 0) {
+		(void)close(d);
+		return;
+	}
+	for (i = 0; i < n; i++) {
+		if (fstatat(d, de[i]->d_name, &sb, 0) == 0 &&
+		    S_ISREG(sb.st_mode)) {
+			if (out[0] != '\0')
+				(void)strlcat(out, ", ", cap);
+			(void)strlcat(out, de[i]->d_name + 8, cap);
+		}
+		free(de[i]);
+	}
+	free(de);
+	(void)close(d);
+}
+
+/* byol_update's last step, a STEP_CALL: the sessions' packages. */
+struct byol_sessions {
+	const char	*esp, *target, *own;
+	int		 host;		/* the host's steps done */
+};
+
+static int
+byol_sessions_call(void *arg)
+{
+	struct byol_sessions	*b = arg;
+
+	b->host = 1;
+	return (byol_roots(b->esp, b->target, b->own) == 0 ? 0 : -1);
+}
+
 /*
  * swmtool update on a byol: -1 when esp's disk is not one (the caller
- * goes on, dom0's), else 0 or 1, said.  The stick's release laid as
- * plan_byol_update says, then the root unmounted and closed whatever
- * happened.
+ * goes on, dom0's), else 0 or 1, said.  The root opened (plan_byol_open),
+ * its versions checked (fill_byol_versions: an older stick refused but
+ * with force) and its steps named by what it has (plan_byol_name), then
+ * the stick's release laid and the sessions' packages updated as
+ * plan_byol_update says: one screen of both plans' steps.  The root
+ * unmounted and closed whatever happened.
  */
 static int
 byol_update(const char *esp, const char *efi, const char *passfile,
     int force)
 {
-	struct plan		 plan;
-	char			 root[UPGRADE_DEV_MAX], *rel, *self;
+	struct plan		 open, up;
+	struct byol_sessions	 bs;
+	char			 root[UPGRADE_DEV_MAX], *rel, *self, *tree = NULL;
+	char			 now[128], was[128], kern[256];
 	char			*map = NULL, *pass = NULL;
 	char			*dm = NULL, *own = NULL;
 	const char		*target;
 	size_t			 plen = 0;
 	int			 b[2] = { 0, 0 }, rc = 1, closed = 1;
-	int			 host = 0, roots = 0;
+	int			 refused = 0;
 
-	memset(&plan, 0, sizeof(plan));
+	memset(&open, 0, sizeof(open));
+	memset(&up, 0, sizeof(up));
+	memset(&bs, 0, sizeof(bs));
 	rel = exe_near("../release");
 	self = exe_near(NULL);
 	if (rel == NULL || self == NULL || asprintf(&own, "%s/"
-	    APPLIANCE_REPO_NAME, rel) < 0) {
-		own = NULL;
+	    APPLIANCE_REPO_NAME, rel) < 0 || asprintf(&tree, "%s/"
+	    APPLIANCE_BYOL_NAME, rel) < 0) {
 		warnx("RELEASE: not beside swmtool");
 		goto out;
 	}
@@ -1562,12 +1679,7 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 	}
 	if (byol_root_of(esp, root, sizeof(root)) != 0)
 		goto out;
-	printf("BYOL: ESP %s, ROOT %s\n"
-	    "UPDATE: tree, scripts, boot stub, initrds, session packages\n",
-	    esp, root);
-	/* The kernel hook lays each kernel again, its seal not with it. */
-	if (b[1])
-		printf("TPM: next boot asks password once\n");
+	printf("BYOL: root %s, ESP %s\n", dev_base(root), dev_base(esp));
 	(void)fflush(stdout);
 	if ((pass = byol_pass(passfile, &plen)) == NULL)
 		goto out;
@@ -1584,14 +1696,27 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 	}
 	if (byol_stale(map, dm) != 0)
 		goto out;
-	(void)plan_byol_update(root, esp, map, target, self, rel, force,
-	    pass, &plan);
+	bs.esp = esp;
+	bs.target = target;
+	bs.own = own;
+	(void)plan_byol_open(root, map, target, pass, &open);
 	cred_free(pass, plen);
 	pass = NULL;
-	/* The host's half done, a session root that fails is its own. */
-	if ((host = plan_execute(&plan) == 0) &&
-	    (roots = byol_roots(esp, target, own)) == 0)
-		rc = 0;
+	(void)plan_byol_update(esp, target, self, rel, byol_sessions_call,
+	    &bs, &up);
+	step_begin(plan_steps(&open) + plan_steps(&up));
+	if (plan_execute(&open) == 0) {
+		if (fill_byol_versions(tree, target, force, now, was,
+		    sizeof(now)) != 0)
+			refused = 1;
+		else {
+			byol_kernels(target, kern, sizeof(kern));
+			plan_byol_name(&up, now, was, kern);
+			if (plan_execute(&up) == 0)
+				rc = 0;
+		}
+	}
+	step_end();
 	/*
 	 * Taken down, after a failure too; the root not opened (a wrong
 	 * password) mounted nothing.
@@ -1613,22 +1738,17 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 	 * Under the stick the kernel hook seals nothing (no event log) and
 	 * lays each kernel's directory again, its seal not with it.
 	 */
-	if (host && b[1])
-		printf("TPM: boot stub and kernels laid again; type password "
-		    "at next boot, then TPM again\n");
-	if (host && roots != 0)
-		warnx("SESSION roots: not all updated; run swmtool update "
-		    "again");
-	if (rc == 0 || (host && roots != 0))
-		printf("UPDATED: reboot\n");
-	else if (rc != 0 && closed)
-		warnx("STOPPED: box still boots; run swmtool update again "
-		    "(older stick: --force)");
+	if (bs.host && b[1])
+		printf("TPM: password at next boot, then sealed\n");
+	if (rc != 0 && !bs.host && !refused && closed)
+		warnx("STOPPED: box still boots; swmtool update again");
 out:
 	cred_free(pass, plen);
-	plan_free(&plan);
+	plan_free(&open);
+	plan_free(&up);
 	free(dm);
 	free(own);
+	free(tree);
 	free(map);
 	free(rel);
 	free(self);
@@ -1639,9 +1759,9 @@ int
 cmd_upgrade(int argc, char **argv)
 {
 	struct upgrade_in	 in;
-	struct keys_image_hdr	 h, was;
+	struct keys_image_hdr	 h;
 	struct dmcrypt		 dc;
-	char			 dev[UPGRADE_DEV_MAX], d[40];
+	char			 dev[UPGRADE_DEV_MAX];
 	char			*user[UPGRADE_SLOTS] = { NULL, NULL };
 	char			*pass[UPGRADE_SLOTS] = { NULL, NULL };
 	const char		*passfile = NULL, *esp = NULL, *efi, *why;
@@ -1664,8 +1784,6 @@ cmd_upgrade(int argc, char **argv)
 	int			 roots = strcmp(argv[0], "update") == 0;
 
 	memset(&in, 0, sizeof(in));
-	in.was = &was;
-	in.said = 1;
 	memset(&dc, 0, sizeof(dc));
 	dc.img_fd = dc.loop_fd = -1;
 	for (i = 1; i < argc; i++) {
@@ -1726,7 +1844,7 @@ cmd_upgrade(int argc, char **argv)
 		warnx("update-boot: release: %s", why);
 		goto out;
 	}
-	hdr_said(in.said, "release", &h);
+	hdr_said("release", &h);
 	in.image = img;
 	in.imagelen = len;
 	/*
@@ -1750,7 +1868,7 @@ cmd_upgrade(int argc, char **argv)
 			warnx("update-boot: %s", why);
 			goto out;
 		}
-		hdr_said(in.said, "stub", &hs);
+		hdr_said("stub", &hs);
 		in.stub = stub + KEYS_IMAGE_PREFIX_LEN;
 		in.stublen = (size_t)hs.image_len;
 	}
@@ -1786,6 +1904,12 @@ cmd_upgrade(int argc, char **argv)
 		in.user[s] = user[s];
 		in.pass[s] = pass[s];
 	}
+	/*
+	 * The steps: update's swmdata (UNLOCK_STEPS), each slot's
+	 * (upgrade_boot), update's VM kernels and roots (ADD_ROOTS_STEPS).
+	 */
+	step_begin((size_t)in.nslot + (roots ? UNLOCK_STEPS +
+	    ADD_ROOTS_STEPS : 0));
 	/* Both slots' credentials, before swmdata opens. */
 	if (roots && upgrade_mounted(esp, efi, creds_on, &in) != 0)
 		goto out;
@@ -1812,14 +1936,6 @@ cmd_upgrade(int argc, char **argv)
 	if (provision_now(&in.stamp) != 0 ||
 	    upgrade_mounted(esp, efi, boot_on, &in) != 0)
 		goto out;
-	printf("swmtool: slot A " KEYS_IMAGE_VERSION_FMT " %s, ",
-	    KEYS_IMAGE_VERSION_ARGS(h.version), hdr_date(&h, d, sizeof(d)));
-	if (in.nslot == UPGRADE_SLOTS)
-		printf("slot B " KEYS_IMAGE_VERSION_FMT " %s\n",
-		    KEYS_IMAGE_VERSION_ARGS(was.version),
-		    hdr_date(&was, d, sizeof(d)));
-	else
-		printf("slot B unchanged\n");
 	/* Then the world's roots, opened by slot A's credentials. */
 	if (roots && update_roots(esp, efi, ownr, kern, repo, rk[2], rk[3],
 	    NULL) !=
@@ -1828,6 +1944,7 @@ cmd_upgrade(int argc, char **argv)
 	ok_said(img, &h);
 	rc = 0;
 out:
+	step_end();
 	if (swmdata_shut(mnt, &dc) != 0)
 		rc = 1;
 	for (s = 0; s < UPGRADE_SLOTS; s++) {
@@ -2277,7 +2394,7 @@ firmware_refresh(int espfd, struct fw_in *in, struct upgrade_keys *k)
 		warnx("firmware: the world's disk key does not open");
 		goto early;
 	}
-	phase(1, "swmtool: fetching the firmware for this machine");
+	phase("swmtool: fetching the firmware for this machine");
 	if (firmware_pick(in->esp, in->repo, &in->fw, &in->fwlen) != 0 ||
 	    (s = firmware_said(in->fw, in->fwlen, 1)) < 0)
 		goto early;
@@ -4386,7 +4503,6 @@ add_kernels_on(struct add_in *in, const uint8_t *master)
 	}
 	if ((in->kr.fd = openat(in->sfd, label, O_RDWR | O_NOFOLLOW |
 	    O_CLOEXEC)) < 0 && errno == ENOENT) {
-		phase(1, "swmtool: creating kernel store");
 		if (fstatvfs(in->sfd, &sv) != 0 || provision_image_make(in->sfd,
 		    master, NULL, label, (uint64_t)sv.f_blocks * sv.f_frsize,
 		    NULL) != 0)
@@ -5396,6 +5512,7 @@ add_unlock(struct add_in *in, const char *esp, const char *efi)
 	if ((in->keys = provision_pages(KEYS_DISK_KEY_LEN, "disk key")) ==
 	    NULL)
 		return (1);
+	step_next("Unlocking swmdata");
 	if ((ns = open("/proc/self/ns/mnt", O_RDONLY | O_CLOEXEC)) < 0) {
 		provision_pages_free(in->keys, KEYS_DISK_KEY_LEN);
 		return (1);
@@ -5457,8 +5574,11 @@ add_unlock(struct add_in *in, const char *esp, const char *efi)
 		(void)dmcrypt_close(&dc);
 		rc = 1;
 	}
-	if (rc == 0)
+	/* update's step said it; unlock's, session's, here. */
+	if (rc == 0 && !step_on())
 		printf("swmtool: swmdata: open at %s\n", mnt);
+	else if (rc != 0)
+		step_fail("swmdata not open");
 	if (rc == 0 && in->dc != NULL)
 		*in->dc = dc;
 	return (rc);
@@ -5799,14 +5919,23 @@ add_roots(struct add_in *in, const char *esp, const char *efi)
 
 	if (provision_hold(&sig) != 0)
 		return (1);
+	/*
+	 * update's VM kernels before its packages, each its step
+	 * (ADD_ROOTS_STEPS): the world opened, its kernel store made when
+	 * it has none, under the first.
+	 */
+	if (in->update)
+		step_next("Updating VM kernels");
 	rc = upgrade_mounted(esp, efi, add_on, in) != 0;
-	/* update's VM kernels before its packages: each stands alone. */
+	if (rc != 0 && in->update)
+		step_fail("world not open");
 	if (rc == 0 && in->update) {
-		phase(1, "swmtool: updating VM kernels");
 		rc = fill_kernels(in->kernels, in->kr.mnt, in->kr.fd) != 0;
 		/* The kernels laid: the NICs' approvals bound to them. */
 		if (rc == 0 && in->gfd >= 0)
 			rc = upgrade_nic_put(in->gfd, in->nic, in->nnic) != 0;
+		if (rc != 0)
+			step_fail("kernel store");
 	}
 	if (in->update) {
 		explicit_bzero(in->nic, sizeof(in->nic));
@@ -5814,13 +5943,15 @@ add_roots(struct add_in *in, const char *esp, const char *efi)
 			(void)close(in->gfd);
 		in->gfd = -1;
 	}
+	if (rc == 0 && in->update && in->nr > 1)
+		step_next("Updating roots 1-%zu", in->nr);
+	else if (rc == 0 && in->update)
+		step_next("Updating root");
 	for (n = 0; rc == 0 && n < in->nr; n++) {
-		if (in->nr > 1) {
-			printf("swmtool: root %zu of %zu\n", n + 1, in->nr);
-			(void)fflush(stdout);	/* before xbps's */
-		}
 		rc = add_xbps(in, in->r[n].mnt) != 0 ||
 		    (in->update && add_repo_refresh(in, in->r[n].mnt) != 0);
+		if (rc != 0 && in->update)
+			step_fail("root %zu", n + 1);
 	}
 	if (add_close_roots(in) != 0)
 		rc = 1;
@@ -5871,8 +6002,6 @@ update_roots(const char *esp, const char *efi, const char *own,
 		provision_release(&sig);
 	} else if (in.pass != NULL && !unlock)
 		rc = add_roots(&in, esp, efi);
-	if (rc == 0 && !unlock)
-		printf("swmtool: packages: updated\n");
 	cred_free(in.user, ulen);
 	cred_free(in.pass, plen);
 	return (rc);
@@ -6795,7 +6924,7 @@ byol_session(const char *esp, const char *efi, const char *passfile,
 	}
 	if (byol_root_of(esp, root, sizeof(root)) != 0)
 		goto out;
-	printf("BYOL: ESP %s, ROOT %s\n", esp, root);
+	printf("BYOL: root %s, ESP %s\n", dev_base(root), dev_base(esp));
 	(void)fflush(stdout);
 	if ((pass = byol_pass(passfile, &plen)) == NULL)
 		goto out;
@@ -8572,11 +8701,13 @@ cmd_add(int argc, char **argv)
 		rc = in.unlock ? add_unlock(&in, esp, efi) : add_open(&in, esp,
 		    efi, top);
 		provision_release(&sig);
-	} else if (in.pass != NULL)
+	} else if (in.pass != NULL) {
+		if (in.update)
+			step_begin(ADD_ROOTS_STEPS);
 		rc = add_roots(&in, esp, efi);
-	if (rc == 0 && in.update)
-		printf("swmtool: packages: updated\n");
-	else if (rc == 0 && !in.open && !in.unlock && !in.points)
+		step_end();
+	}
+	if (rc == 0 && !in.update && !in.open && !in.unlock && !in.points)
 		for (i = 0; in.pkg[i] != NULL; i++)
 			printf("%s: ok\n", in.pkg[i]);
 out:

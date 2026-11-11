@@ -827,7 +827,8 @@ int
 plan_byol_open(const char *root, const char *mapname, const char *target,
     const char *passphrase, struct plan *p)
 {
-	char	*rootdev = xasprintf("/dev/mapper/%s", mapname);
+	char		*rootdev = xasprintf("/dev/mapper/%s", mapname);
+	const char	*base = strrchr(root, '/');
 
 	memset(p, 0, sizeof(*p));
 	/*
@@ -838,7 +839,8 @@ plan_byol_open(const char *root, const char *mapname, const char *target,
 	    "cryptsetup", "open", "--type", "luks2", root, mapname,
 	    (char *)NULL);
 	step_mark_secret(p);
-	step_head(p, xstrdup("Disk"));
+	step_head(p, xasprintf("Unlocking root %s",
+	    base != NULL ? base + 1 : root));
 	step_cmd(p, "make mountpoint", NULL, "mkdir", "-p", target,
 	    (char *)NULL);
 	step_cmd(p, "mount root", NULL, "mount", rootdev, target,
@@ -848,28 +850,27 @@ plan_byol_open(const char *root, const char *mapname, const char *target,
 }
 
 int
-plan_byol_update(const char *root, const char *esp, const char *mapname,
-    const char *target, const char *tool, const char *rel, int force,
-    const char *passphrase, struct plan *p)
+plan_byol_update(const char *esp, const char *target, const char *tool,
+    const char *rel, int (*sessions)(void *), void *arg, struct plan *p)
 {
-	char	*tree = xasprintf("%s/" APPLIANCE_BYOL_NAME, rel);
-	char	*efidir = xasprintf("%s/boot/efi", target);
-	char	*devdir = xasprintf("%s/dev", target);
-	char	*procdir = xasprintf("%s/proc", target);
-	char	*sysdir = xasprintf("%s/sys", target);
+	char		*tree = xasprintf("%s/" APPLIANCE_BYOL_NAME, rel);
+	char		*efidir = xasprintf("%s/boot/efi", target);
+	char		*devdir = xasprintf("%s/dev", target);
+	char		*procdir = xasprintf("%s/proc", target);
+	char		*sysdir = xasprintf("%s/sys", target);
+	struct step	*s;
 
-	(void)plan_byol_open(root, mapname, target, passphrase, p);
+	memset(p, 0, sizeof(*p));
 	step_cmd(p, "mount ESP", NULL, "mount", esp, efidir,
 	    (char *)NULL);
+	step_head(p, xstrdup(""));		/* plan_byol_name's */
 	/* What install laid from the release, laid again (fill byol). */
 	step_cmd(p, "tree, scripts, config (swmtool fill byol-update)", NULL,
-	    tool, "fill", "byol-update",
-	    force ? "--force" : tree, force ? tree : target,
-	    force ? target : (char *)NULL, (char *)NULL);
-	step_head(p, xstrdup("Tree and scripts"));
+	    tool, "fill", "byol-update", tree, target, (char *)NULL);
 	step_write(p, "write kernel hook",
 	    xasprintf("%s/etc/kernel.d/post-install/60-scrotwmos-efi",
 	    target), xstrdup(plan_preboot_hook), 0755);
+	step_head(p, xstrdup(""));		/* plan_byol_name's */
 	step_cmd(p, "bind /dev", NULL,
 	    "mount", "--rbind", "/dev", devdir, (char *)NULL);
 	step_cmd(p, "bind /proc", NULL,
@@ -878,13 +879,48 @@ plan_byol_update(const char *root, const char *esp, const char *mapname,
 	    "mount", "--rbind", "/sys", sysdir, (char *)NULL);
 	step_cmd(p, "kernel hook, each kernel (initrd, stub, list)", NULL,
 	    "chroot", target, "sh", "-c", update_hook_script, (char *)NULL);
-	step_head(p, xstrdup("Boot stub and kernels"));
+	s = plan_push(p);
+	s->kind = STEP_CALL;
+	s->desc = xstrdup("session roots");
+	s->call = sessions;
+	s->arg = arg;
+	step_head(p, xstrdup("Updating session packages"));
+	plan_byol_name(p, "", "", "");
 	free(tree);
 	free(efidir);
 	free(devdir);
 	free(procdir);
 	free(sysdir);
 	return (0);
+}
+
+void
+plan_byol_name(struct plan *p, const char *now, const char *was,
+    const char *kernels)
+{
+	const char	*many = strchr(kernels, ',') != NULL ? "s" : "";
+	char		*h[2];
+	size_t		 i, k;
+
+	if (now[0] == '\0')
+		h[0] = xstrdup("Installing scrotwmos");
+	else if (was[0] == '\0')
+		h[0] = xasprintf("Installing scrotwmos %s", now);
+	else if (strcmp(was, now) == 0)
+		h[0] = xasprintf("Reinstalling scrotwmos %s", now);
+	else
+		h[0] = xasprintf("Installing scrotwmos %s (was %s)", now, was);
+	if (kernels[0] == '\0')
+		h[1] = xstrdup("Installing boot stub");
+	else
+		h[1] = xasprintf("Installing kernel%s %s, initrd%s, boot stub",
+		    many, kernels, many);
+	/* The release's step and the boot's: the first two headed. */
+	for (i = 0, k = 0; i < p->n && k < 2; i++)
+		if (p->step[i].heading != NULL) {
+			free(p->step[i].heading);
+			p->step[i].heading = h[k++];
+		}
 }
 
 /*
@@ -976,6 +1012,16 @@ plan_appliance(const char *disk, const struct appliance_disk *d,
 	free(mib);
 	free(smib);
 	return (0);
+}
+
+size_t
+plan_steps(const struct plan *p)
+{
+	size_t	i, n;
+
+	for (i = 0, n = 0; i < p->n; i++)
+		n += p->step[i].heading != NULL;
+	return (n != 0 ? n : p->n);
 }
 
 void

@@ -81,6 +81,29 @@ add_cmd(struct plan *p, const char *desc, const char *input, ...)
 	va_end(ap);
 }
 
+/* Append a STEP_CALL step to p. */
+static void
+add_call(struct plan *p, const char *desc, int (*call)(void *))
+{
+	struct step	*s;
+
+	p->step = realloc(p->step, (p->n + 1) * sizeof(*p->step));
+	if (p->step == NULL)
+		err(1, "realloc");
+	s = &p->step[p->n++];
+	memset(s, 0, sizeof(*s));
+	s->kind = STEP_CALL;
+	s->desc = xstrdup(desc);
+	s->call = call;
+}
+
+/* A STEP_CALL that fails. */
+static int
+fail_call(void *arg)
+{
+	return (arg == NULL ? -1 : 0);
+}
+
 static void
 add_write(struct plan *p, const char *desc, const char *path,
     const char *content, unsigned int mode)
@@ -176,7 +199,7 @@ main(void)
 	char			fpath[64], marker[64], sink[64];
 	struct stat		st;
 
-	tally_plan(32);
+	tally_plan(34);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -394,6 +417,53 @@ sigdone:
 		    !file_has(scr, "tool-out") && !file_has(scr, "tool-err"),
 		    "with the log, a tool's stdout and stderr go to it, not "
 		    "the screen");
+		plan_free(&p);
+
+		/*
+		 * byol's update's screen: two plans' headings, one count
+		 * (step_begin), the last a call that fails: its heading's
+		 * line again, its label why.
+		 */
+		{
+			struct plan	 q;
+
+			memset(&p, 0, sizeof(p));
+			add_cmd(&p, "open root", NULL, "true", (char *)NULL);
+			p.step[0].heading = xstrdup("Unlocking root vda3");
+			memset(&q, 0, sizeof(q));
+			add_cmd(&q, "mount ESP", NULL, "true", (char *)NULL);
+			q.step[0].heading = xstrdup("Installing scrotwmos 2");
+			add_cmd(&q, "fill", NULL, "true", (char *)NULL);
+			add_cmd(&q, "hook", NULL, "true", (char *)NULL);
+			q.step[2].heading = xstrdup("Installing boot stub");
+			add_call(&q, "session roots", fail_call);
+			q.step[3].heading = xstrdup("Updating session packages");
+			step_begin(plan_steps(&p) + plan_steps(&q));
+			tally_check(caught_run(&p, NULL, scr) == 0 &&
+			    file_has(scr, "[1/4] Unlocking root vda3\n") &&
+			    caught_run(&q, NULL, scr) == -1 &&
+			    file_has(scr, "[2/4] Installing scrotwmos 2\n"
+			    "[3/4] Installing boot stub\n"
+			    "[4/4] Updating session packages\n"
+			    "[4/4] Updating session packages: failed: "
+			    "session roots\n") &&
+			    !file_has(scr, "fill") && !file_has(scr, "stopped"),
+			    "one screen across two plans, a failure on its "
+			    "heading's line");
+			step_end();
+			plan_free(&p);
+			plan_free(&q);
+		}
+
+		/* With no headings, the failed step's own line again. */
+		memset(&p, 0, sizeof(p));
+		add_cmd(&p, "first", NULL, "true", (char *)NULL);
+		add_cmd(&p, "second", NULL, "false", (char *)NULL);
+		tally_check(caught_run(&p, NULL, scr) == -1 &&
+		    file_has(scr, "[1/2] first\n[2/2] second\n") &&
+		    file_has(scr, "[2/2] second: failed\n") &&
+		    !file_has(scr, "stopped") && !step_on(),
+		    "no headings: each step, a failure on its line again");
 		plan_free(&p);
 
 		memset(&p, 0, sizeof(p));

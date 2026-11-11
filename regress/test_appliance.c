@@ -575,6 +575,32 @@ caught(int (*f)(void *), void *arg, char *buf, size_t cap)
 	return (rc);
 }
 
+/* fill_byol_versions' arguments, for caught. */
+struct versions {
+	const char	*tree, *root;
+	int		 force;
+	char		*now, *was;
+};
+
+static int
+versions_in(void *arg)
+{
+	const struct versions	*v = arg;
+
+	return (fill_byol_versions(v->tree, v->root, v->force, v->now, v->was,
+	    64));
+}
+
+/* fill_byol_versions, what it says in buf. */
+static int
+caught_versions(const char *tree, const char *root, int force, char *now,
+    char *was, char *buf, size_t cap)
+{
+	struct versions	v = { tree, root, force, now, was };
+
+	return (caught(versions_in, &v, buf, cap));
+}
+
 /* appliance_room's arguments, for caught: byol's ESP and root floor. */
 struct room {
 	unsigned long long	disk;
@@ -4730,8 +4756,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	puts_to(pf, "marco banana12\n", 0600);
 	rc = run_log("lu0", NULL, NULL, av);
 	ok = rc == 0 &&
-	    logged("lu0", "swmtool: updating VM kernels\n") &&
-	    logged("lu0", "swmtool: packages: updated\n") &&
+	    logged("lu0", "[1/2] Updating VM kernels\n[2/2] Updating root") &&
 	    !logged_quiet("lu0", "xbps: done") &&
 	    no_mappers() && store_one_time(store) && dev_hash(espdev) == h0 &&
 	    root_holds(smnt, master, roots[0], "added", got, sizeof(got)) &&
@@ -4788,7 +4813,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	puts_to(pf, "rescue rescue12\n", 0600);
 	av[8] = (char *)users[2];
 	ok = ok && run_log("lu2", NULL, NULL, av) == 0 &&
-	    logged("lu2", "swmtool: packages: updated\n") &&
+	    logged("lu2", "[2/2] Updating root") &&
 	    !logged_quiet("lu2", "xbps: done") &&
 	    logged("lu2", "swmtool: rescue repo and kernels: current\n") &&
 	    root_holds(smnt, wm[1], roots[2], APPLIANCE_REPO_DIR "/"
@@ -4807,7 +4832,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	av[8] = (char *)users[3];
 	/* The store's times before this test's own reads move them. */
 	ok = ok && run_log("lu3", NULL, NULL, av) == 0 &&
-	    logged("lu3", "swmtool: packages: updated\n") &&
+	    logged("lu3", "[2/2] Updating root") &&
 	    !logged_quiet("lu3", "xbps: done") &&
 	    !logged_quiet("lu3", "rescue repo") &&
 	    no_mappers() && store_one_time(store) && dev_hash(espdev) == h0 &&
@@ -4840,7 +4865,6 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	    run_log("lux", NULL, NULL, av) == 1 &&
 	    logged("lux", "xbps: broke\n") &&
 	    logged("lux", "root: xbps-install failed") &&
-	    !logged_quiet("lux", "packages: updated") &&
 	    !root_has(smnt, wm[2], roots[3], "broke") && no_mappers() &&
 	    dev_hash(espdev) == h0;
 	av[1] = w_add;
@@ -6615,8 +6639,7 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		uv[7] = NULL;
 		(void)setenv("SWM_XBPS", ADD_STANDIN, 1);
 		ok = ok && run_log("lu4", NULL, NULL, uv) == 0 &&
-		    logged("lu4", "swmtool: root 3 of 3\n") &&
-		    logged("lu4", "swmtool: packages: updated\n") &&
+		    logged("lu4", "[2/2] Updating roots 1-3\n") &&
 		    !logged_quiet("lu4", "xbps: done") &&
 		    root_holds(smnt, m, own, "added", got, sizeof(got)) &&
 		    strcmp(got, UPDATED) == 0 &&
@@ -6772,8 +6795,7 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		uv[9] = NULL;
 		ok = ok && run_log("lu9", NULL, NULL, uv) != 0 &&
 		    logged("lu9", "update: swmdata open already") &&
-		    !logged_quiet("lu9", "slot A before") &&
-		    !logged_quiet("lu9", "swmtool: slot A ") && no_mappers();
+		    !logged_quiet("lu9", "] Writing ") && no_mappers();
 		(void)unsetenv("SWM_SWMDATA");
 	}
 	if (ok && !mounted_under(efi))
@@ -7641,18 +7663,18 @@ unlock_leg(char *espdev, const char *efi, const char *dev)
 	upv[9] = NULL;
 	ok = run_log("lunb", NULL, "fill", upv) != 0 &&
 	    logged("lunb", "slot B: wrong username or password") &&
-	    !logged_quiet("lunb", "swmdata: open at") &&
+	    !logged_quiet("lunb", "Unlocking swmdata") &&
 	    lstat(unode, &sb) != 0 && !mounted_under(top);
 	puts_to(pf, "marco banana12\nmarcob cherry12\n", 0600);
 	ok = ok && run_log("lunu", NULL, "fill", upv) == 0 &&
-	    logged("lunu", "swmtool: packages: updated\n") &&
+	    logged("lunu", "[4/5] Updating VM kernels\n[5/5] Updating root") &&
 	    logged("lunu", "swmtool: swmdata: closed\n") &&
 	    lstat(unode, &sb) != 0 && !mounted_under(top);
 	at("lunu", p, sizeof(p));
 	lg = slurp(p, &len);
 	ok = ok && lg != NULL && (o = strstr((char *)lg,
-	    "swmtool: swmdata: open at")) != NULL &&
-	    strstr(o, "swmtool: slot A ") != NULL;
+	    "[1/5] Unlocking swmdata\n")) != NULL &&
+	    strstr(o, "[3/5] Writing slot A ") != NULL;
 	free(lg);
 	/* session, as after an update on the stick: no unlock first. */
 	sv[0] = swmtool;
@@ -7711,7 +7733,7 @@ unlock_leg(char *espdev, const char *efi, const char *dev)
 	puts_to(pf, "marco banana12\nmarcob cherry12\n", 0600);
 	ok = ok && run_log("lunx", NULL, "fill", upv) != 0 &&
 	    logged("lunx", "update: swmdata open already") &&
-	    !logged_quiet("lunx", "swmtool: slot A ") && mounted_under(top);
+	    !logged_quiet("lunx", "] Writing ") && mounted_under(top);
 	puts_to(pf, "marco banana12\n", 0600);
 	/*
 	 * update-root with that swmdata open, --esp another disk's (a
@@ -7736,7 +7758,7 @@ unlock_leg(char *espdev, const char *efi, const char *dev)
 	rv[9] = NULL;
 	ok = ok && run_log("luno", NULL, "fill", rv) != 0 &&
 	    logged("luno", "not on disk of") &&
-	    !logged_quiet("luno", "packages: updated");
+	    !logged_quiet("luno", "] Updating root");
 	(void)unsetenv("SWM_STORE");
 	if (odev[0] != '\0')
 		loop_free(odev);
@@ -9791,6 +9813,63 @@ main(int argc, char **argv)
 		FAILM("taken, or refused for another reason");
 
 	/*
+	 * byol's update's versions on the screen (fill_version_short): the
+	 * version word, its commit's hex cut to 7, .dirty kept; and the box's
+	 * and the stick's read once, an older stick refused in one line.
+	 */
+	TEST("byol update: versions short; an older stick refused, --force");
+	{
+		static const struct {
+			const char	*v, *want;
+		} vs[] = {
+		    { "0.0.1+g83367b501749 2026-11-11", "0.0.1+g83367b5" },
+		    { "0.0.1+g83367b501749.dirty 2026-11-11",
+		      "0.0.1+g83367b5.dirty" },
+		    { "0.0.1+g83367b5 2026-11-11", "0.0.1+g83367b5" },
+		    { "0.0.1+g8336 2026-11-11", "0.0.1+g8336" },
+		    { "0.0.1+nogit 2026-11-11", "0.0.1+nogit" },
+		    { "0.0.2 2026-11-11", "0.0.2" },
+		    { "0.0.2", "0.0.2" },
+		    { "", "" } };
+		char	tree[600], root[600], f[700], now[64], was[64];
+		size_t	k;
+
+		ok = 1;
+		for (k = 0; k < sizeof(vs) / sizeof(vs[0]); k++) {
+			fill_version_short(vs[k].v, now, sizeof(now));
+			if (strcmp(now, vs[k].want) != 0) {
+				(void)snprintf(buf, sizeof(buf), "%s: %s",
+				    vs[k].v, now);
+				ok = 0;
+			}
+		}
+		at("bv-tree", tree, sizeof(tree));
+		at("bv-root", root, sizeof(root));
+		(void)snprintf(f, sizeof(f), "%s/" INSTALL_BYOL_TREE, root);
+		ok = ok && mkdirs(tree, 0755) == 0 && mkdirs(f, 0755) == 0;
+		(void)snprintf(f, sizeof(f), "%s/VERSION", tree);
+		puts_to(f, "0.0.1+g7ae172bb9470 2026-11-10\n", 0644);
+		(void)snprintf(f, sizeof(f), "%s/" INSTALL_BYOL_TREE "/VERSION",
+		    root);
+		puts_to(f, "0.0.2+g83367b501749 2026-11-11\n", 0644);
+		ok = ok && caught_versions(tree, root, 0, now, was, buf,
+		    sizeof(buf)) == -1 && strstr(buf, ": refused: stick "
+		    "0.0.1+g7ae172b older than box 0.0.2+g83367b5; --force\n")
+		    != NULL && strchr(buf, '\n')[1] == '\0' && caught_versions(tree, root, 1, now, was, buf,
+		    sizeof(buf)) == 0 && buf[0] == '\0' &&
+		    strcmp(now, "0.0.1+g7ae172b") == 0 &&
+		    strcmp(was, "0.0.2+g83367b5") == 0;
+		/* A box from before VERSION: none, and any stick taken. */
+		(void)unlink(f);
+		ok = ok && caught_versions(tree, root, 0, now, was, buf,
+		    sizeof(buf)) == 0 && was[0] == '\0';
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM(buf);
+
+	/*
 	 * byol's room (install.c, before the password is asked): the ESP,
 	 * the swap and 4 GiB of root, a MiB before and after; refused
 	 * short of it, the root named, a smaller swap asked if any.
@@ -11681,8 +11760,8 @@ main(int argc, char **argv)
 			ok = ok && caught(up_run, &u, buf, sizeof(buf)) != 0 &&
 			    u.wiped && strstr(buf, "remove a stale blob") !=
 			    NULL && strstr(buf, "marco") == NULL &&
-			    strstr(buf, k < 2 ? "slot B: not written whole; "
-			    "slot A unchanged" : "slot A: not written whole; "
+			    strstr(buf, k < 2 ? "slot B not written whole; "
+			    "slot A unchanged" : "slot A not written whole; "
 			    "slot B boots old image") != NULL &&
 			    up_state_of(esps[k], &is) == 0 &&
 			    is.bootlen[1] == was.bootlen[bw] &&
@@ -13501,7 +13580,7 @@ main(int argc, char **argv)
 			rc = run_log("lu", NULL, NULL, uv);
 			(void)unsetenv("SWM_EFI");
 			ok = ok && rc == 0 && logged("lu", "SWM_EFI: a test "
-			    "hook") && logged("lu", "swmtool: slot A ") &&
+			    "hook") && logged("lu", "[2/2] Writing slot A ") &&
 			    !mounted_under(dir);
 			/* Unmounted: the device is no one's. */
 			fd = open(espdev, O_RDONLY | O_EXCL | O_CLOEXEC);
@@ -13568,7 +13647,7 @@ main(int argc, char **argv)
 			    memcmp(&uw, &ui, sizeof(uw)) == 0;
 			(void)umount(mnt);
 			ok = ok && run_log("lud2", NULL, NULL, dv) == 0 &&
-			    logged("lud2", "swmtool: slot A ") &&
+			    logged("lud2", "[2/2] Writing slot A ") &&
 			    mount(espdev, mnt, "vfat", MS_RDONLY, NULL) == 0;
 			(void)unsetenv("SWM_EFI");
 			ok = ok && up_state_of("esp", &uw) == 0 &&

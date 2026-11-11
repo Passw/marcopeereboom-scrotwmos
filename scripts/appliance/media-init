@@ -524,9 +524,9 @@ EOF
 	printf '\033[1;32m    scrotwmos %s, built %s\n\n' "${VERSION:-?}" \
 	    "${BUILT:-?}" > "$TTY"
 	[ "$KEY" = test ] && printf '\033[1;32m    %s\n\n' \
-	    "TEST MEDIA: the test key and test probes.  Never ship." > "$TTY"
+	    "TEST MEDIA: test key, test probes; never ship" > "$TTY"
 	[ "$NOTREL" = no ] && printf '\033[1;32m    %s\n\n' \
-	    "NIGHTLY MEDIA: not a release.  For testing only." > "$TTY"
+	    "NIGHTLY MEDIA: not release; testing only" > "$TTY"
 	printf '\033[0;32m' > "$TTY"
 }
 
@@ -754,13 +754,13 @@ if [ -n "$PROOF" ] && [ -r "$FW/swmupdate/raw" ]; then
 		# Its boot too, the stick's release, by its one credential:
 		# B left empty (rescue, the decoy; marco's B as it is).
 		"$SWMTOOL" update-boot --passwords /run/upw \
-		    > /run/upb 2>> "$LOG" ||
+		    > /run/upb 2>&1 ||
 		    { rm -f /run/upw; cat /run/upb >> "$LOG"
 		    tail -20 "$LOG" > /dev/console; failed "update-boot $_u"; }
 		cat /run/upb >> "$LOG"
-		# The outcome's line, not the "slot A before" swmtool says first.
-		_s=$(sed -n -e '/^swmtool: slot A before/d' \
-		    -e 's/^swmtool: \(slot A \)/\1/p' /run/upb)
+		# Its steps' slots, each "slot A <new> (was <old>)", "; " between.
+		_s=$(sed -n 's/^\[[0-9/]*\] Writing \(loader, \)\{0,1\}//p' \
+		    /run/upb | tr '\n' ';' | sed 's/;$//; s/;/; /g')
 		say "update-boot: $_u: $_s"
 		rm -f /run/upb
 		"$SWMTOOL" open --passwords /run/upw "$_u" >> "$LOG" 2>&1 ||

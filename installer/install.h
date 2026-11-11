@@ -161,6 +161,20 @@ struct install_dev {
 int	fill_font_px(const char *sysroot);
 /* The browsers' scale at that size: "1.5" at FILL_FONT_PX_HIDPI, else 1.0. */
 const char	*fill_scale(int px);
+/*
+ * A VERSION (scripts/version.sh, a tree's with its date after a space)
+ * for the screen, into out: its version word, the date dropped, a
+ * commit's hex cut to 7, what follows it kept: "0.0.1",
+ * "0.0.1+nogit", "0.0.1+g83367b5", "0.0.1+g83367b5.dirty".
+ */
+void	fill_version_short(const char *v, char *out, size_t cap);
+/*
+ * A byol update's versions: the stick's tree's (tree) and the box's
+ * root's, short (fill_version_short), into now and was ("": none); a
+ * stick older than the box refused, said, unless force.  0, or -1.
+ */
+int	fill_byol_versions(const char *tree, const char *root, int force,
+	    char *now, char *was, size_t cap);
 
 /* The ACPI table a TPM 2.0 is announced in: the installer's kernel has no
  * TPM driver, so no /dev/tpm0 says it. */
@@ -424,22 +438,28 @@ int	plan_compute(const struct install_answer *ans, const char *disk,
 	    const char *conf, const char *passphrase, const char *luks_uuid,
 	    unsigned long swap_mib, const char *swap_uuid, struct plan *plan);
 /*
- * byol's update (swmtool update, by the stick), its root partition root
- * and ESP esp: the root opened by passphrase as mapname and mounted at
- * target, the ESP under it; the release rel's tree, scripts and config
- * steps laid by tool (swmtool fill byol-update, --force with force: an
- * older release taken); the kernel hook written
- * again and run in the root for each kernel.  The caller unmounts target
- * and closes mapname, after a failure too.  plan is zeroed first.  0, or
- * err(3).
+ * byol's update (swmtool update, by the stick), its root opened and
+ * mounted at target first (plan_byol_open): the ESP esp under it; the
+ * release rel's tree, scripts and config steps laid by tool (swmtool
+ * fill byol-update); the kernel hook written again and run in the root
+ * for each kernel; then sessions(arg), the sessions' packages.  Its
+ * steps named by plan_byol_name once the root is open.  The caller
+ * unmounts target and closes the root, after a failure too.  plan is
+ * zeroed first.  0, or err(3).
  */
-int	plan_byol_update(const char *root, const char *esp,
-	    const char *mapname, const char *target, const char *tool,
-	    const char *rel, int force, const char *passphrase,
-	    struct plan *plan);
+int	plan_byol_update(const char *esp, const char *target,
+	    const char *tool, const char *rel, int (*sessions)(void *),
+	    void *arg, struct plan *plan);
+/*
+ * plan_byol_update's steps named: the release's by its version now and
+ * the root's was ("": none; now "": unknown), the boot's by the root's
+ * kernels (", " between, "": none).
+ */
+void	plan_byol_name(struct plan *plan, const char *now, const char *was,
+	    const char *kernels);
 /*
  * byol's root partition root opened by passphrase as mapname and mounted
- * at target: plan_byol_update's first steps, swmtool session's on the
+ * at target: before plan_byol_update, and swmtool session's on the
  * stick.  plan is zeroed first.  0, or err(3).
  */
 int	plan_byol_open(const char *root, const char *mapname,
@@ -522,6 +542,22 @@ void	plan_render(const struct plan *plan, FILE *out);
  * completes, so a passphrase never outlives its single use.
  */
 int	plan_execute(struct plan *plan);
+/*
+ * A long command's steps on the screen (stderr, stdout flushed first),
+ * one counter: plan_execute's headings and a command's own steps.
+ * step_begin opens a screen of n steps, step_end closes it; step_on
+ * says whether one is open.  step_next says the next, "[k/n] what",
+ * what a verb and its object (nothing with none open); step_fail says
+ * the open one again, "[k/n] what: failed: why" (fmt NULL: "failed"
+ * alone), or why alone as warnx(3) with none said.  plan_steps: the
+ * steps a plan says, its headings or with none every step.
+ */
+void	step_begin(size_t n);
+void	step_end(void);
+int	step_on(void);
+void	step_next(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void	step_fail(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+size_t	plan_steps(const struct plan *plan);
 
 /*
  * Run one STEP_CMD step: fork, exec argv with envp, and reap.  argv[0] is

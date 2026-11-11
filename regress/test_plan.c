@@ -134,6 +134,13 @@ static const char *good =
 	"password_hash = " HASH "\n"
 	"timezone = UTC\n";
 
+/* plan_byol_update's sessions call, never run here. */
+static int
+sessions_none(void *arg)
+{
+	return (arg != NULL ? 0 : -1);
+}
+
 int
 main(void)
 {
@@ -144,7 +151,7 @@ main(void)
 	int			 i_part, i_mkroot, i_xbps, i_rc;
 	int			 i_umount, i_user, i_fstab;
 
-	tally_plan(72);
+	tally_plan(75);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -804,25 +811,21 @@ main(void)
 		answer_free(ans3);
 	}
 
-	/* --- byol's update: the password first, then the steps in order --- */
+	/*
+	 * byol's update: the ESP, the fill, the kernel hook, then the
+	 * sessions' call; its steps named once the root is open.
+	 */
 	{
 		static const char *const	want[][9] = {
-		    { "cryptsetup", "open", "--type", "luks2", "/dev/vda3",
-		      "swmupdate-vda3" },
-		    { "mkdir", "-p", "/mnt" },
-		    { "mount", "/dev/mapper/swmupdate-vda3", "/mnt" },
 		    { "mount", "/dev/vda1", "/mnt/boot/efi" },
 		    { "t", "fill", "byol-update", "r/byol", "/mnt" } };
 		struct plan	 up;
 		size_t		 k, j;
 		int		 same = 1, i_hook, i_bind, i_run;
 
-		tally_check(plan_byol_update("/dev/vda3", "/dev/vda1",
-		    "swmupdate-vda3", "/mnt", "t", "r", 0, "s3kr1t", &up) == 0 &&
-		    up.n > 0 && up.step[0].kind == STEP_CMD &&
-		    up.step[0].input != NULL &&
-		    strcmp(up.step[0].input, "s3kr1t") == 0 && up.step[0].secret,
-		    "update: the password opens the root first, a secret");
+		tally_check(plan_byol_update("/dev/vda1", "/mnt", "t", "r",
+		    sessions_none, &up, &up) == 0 && up.n > 0 &&
+		    plan_steps(&up) == 3, "update: planned, three steps");
 		for (k = 0; same && k < sizeof(want) / sizeof(want[0]); k++) {
 			same = k < up.n && up.step[k].kind == STEP_CMD;
 			for (j = 0; same && want[k][j] != NULL; j++)
@@ -834,20 +837,38 @@ main(void)
 		i_hook = find_write(&up, "/post-install/60-scrotwmos-efi");
 		i_bind = i_hook + 1;
 		i_run = find_cmd(&up, "chroot");
-		tally_check(same, "update: open, mount, the ESP, then the fill");
-		tally_check(i_hook == 5 && up.n == 10 &&
+		tally_check(same, "update: the ESP, then the fill");
+		tally_check(i_hook == 2 && up.n == 8 &&
 		    cmd_has(&up.step[i_bind], "--rbind") &&
 		    cmd_has(&up.step[i_bind + 2], "--rbind") &&
-		    i_run == (int)up.n - 1,
-		    "update: the hook written, the binds, the hook run last");
-		plan_free(&up);
-		tally_check(plan_byol_update("/dev/vda3", "/dev/vda1",
-		    "swmupdate-vda3", "/mnt", "t", "r", 1, "s3kr1t", &up) == 0 &&
-		    up.n > 4 && cmd_has(&up.step[4], "--force") &&
-		    strcmp(up.step[4].argv[3], "--force") == 0 &&
-		    strcmp(up.step[4].argv[4], "r/byol") == 0 &&
-		    strcmp(up.step[4].argv[5], "/mnt") == 0,
-		    "update --force: the fill takes the older tree");
+		    i_run == (int)up.n - 2 && up.step[up.n - 1].kind ==
+		    STEP_CALL && up.step[up.n - 1].call == sessions_none &&
+		    up.step[up.n - 1].heading != NULL &&
+		    strcmp(up.step[up.n - 1].heading,
+		    "Updating session packages") == 0,
+		    "update: the hook written, the binds, its run, sessions");
+		tally_check(strcmp(up.step[0].heading, "Installing scrotwmos")
+		    == 0 && strcmp(up.step[i_hook].heading,
+		    "Installing boot stub") == 0, "update: unnamed yet");
+		plan_byol_name(&up, "0.0.2+g7ae172b", "0.0.1+g83367b5",
+		    "6.12.9, 6.12.8");
+		tally_check(strcmp(up.step[0].heading, "Installing scrotwmos "
+		    "0.0.2+g7ae172b (was 0.0.1+g83367b5)") == 0 &&
+		    strcmp(up.step[i_hook].heading, "Installing kernels "
+		    "6.12.9, 6.12.8, initrds, boot stub") == 0 &&
+		    plan_steps(&up) == 3,
+		    "update: its steps name the versions and kernels");
+		plan_byol_name(&up, "0.0.1", "0.0.1", "6.12.9");
+		tally_check(strcmp(up.step[0].heading,
+		    "Reinstalling scrotwmos 0.0.1") == 0 &&
+		    strcmp(up.step[i_hook].heading, "Installing kernel 6.12.9, "
+		    "initrd, boot stub") == 0, "update: the same version, "
+		    "one kernel");
+		plan_byol_name(&up, "0.0.1", "", "");
+		tally_check(strcmp(up.step[0].heading,
+		    "Installing scrotwmos 0.0.1") == 0 &&
+		    strcmp(up.step[i_hook].heading, "Installing boot stub") ==
+		    0, "update: no version on the box, no kernel");
 		plan_free(&up);
 	}
 
@@ -884,7 +905,10 @@ main(void)
 		tally_check(plan_byol_open("/dev/vda3", "swmsession-vda3",
 		    "/mnt", "s3kr1t", &sp) == 0 && sp.n == 3 &&
 		    sp.step[0].secret && strcmp(sp.step[0].input, "s3kr1t") ==
-		    0 && strcmp(sp.step[2].argv[0], "mount") == 0 &&
+		    0 && strcmp(sp.step[0].argv[4], "/dev/vda3") == 0 &&
+		    sp.step[0].heading != NULL &&
+		    strcmp(sp.step[0].heading, "Unlocking root vda3") == 0 &&
+		    strcmp(sp.step[2].argv[0], "mount") == 0 &&
 		    strcmp(sp.step[2].argv[1], "/dev/mapper/swmsession-vda3") ==
 		    0 && strcmp(sp.step[2].argv[2], "/mnt") == 0,
 		    "session: the root opened by the password, mounted");

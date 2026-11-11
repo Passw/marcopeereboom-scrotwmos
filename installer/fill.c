@@ -44,10 +44,9 @@
  *	not, wheel root's by sudoers.d/wheel, and with serial (the
  *	answer's serial_console) a getty on that port at its speed.
  *
- *   swmtool fill byol-update [--force] <tree> <mnt>
- *	A byol root's update (swmtool update): an older tree refused but
- *	with --force (each tree's VERSION); the tree laid again from
- *	tree, the scripts install wrote written again, and the config a
+ *   swmtool fill byol-update <tree> <mnt>
+ *	A byol root's update (swmtool update, which refused an older tree:
+ *	fill_byol_versions): the tree laid again from tree, the scripts install wrote written again, and the config a
  *	user may edit brought to the release's: by the install's record
  *	(/etc/scrotwmos/generated), a file as written is written again
  *	(or takes the release's steps), an edited one is left and what it
@@ -132,7 +131,7 @@ fill_usage(void)
 	    "[dark|light]\n"
 	    "       swmtool fill byol <repo> <sets> <user> <keyboard> <tree> "
 	    "<mnt> [serial]\n"
-	    "       swmtool fill byol-update [--force] <tree> <mnt>\n"
+	    "       swmtool fill byol-update <tree> <mnt>\n"
 	    "       swmtool fill byol-generated <mnt>\n"
 	    "       swmtool fill host <dark|light>\n"
 	    "       swmtool fill home <uid> <mnt>\n"
@@ -1797,6 +1796,21 @@ tree_version(int d, char *out, size_t cap)
 	(void)close(d);
 }
 
+void
+fill_version_short(const char *v, char *out, size_t cap)
+{
+	const char	*g;
+	size_t		 n = strcspn(v, " "), h;
+
+	/* A commit's hex past its 7th dropped, what follows it kept. */
+	if ((g = strstr(v, "+g")) != NULL && (size_t)(g - v) < n &&
+	    (h = strspn(g + 2, "0123456789abcdef")) > 7)
+		(void)snprintf(out, cap, "%.*s%.*s", (int)(g + 9 - v), v,
+		    (int)(n - (size_t)(g + 2 + h - v)), g + 2 + h);
+	else
+		(void)snprintf(out, cap, "%.*s", (int)n, v);
+}
+
 int
 fill_byol_conf(int rootfd, const char *conf)
 {
@@ -1871,24 +1885,44 @@ version_cmp(const char *a, const char *b)
 	return (strcmp(da != NULL ? da + 1 : "", db != NULL ? db + 1 : ""));
 }
 
+int
+fill_byol_versions(const char *tree, const char *root, int force,
+    char *now, char *was, size_t cap)
+{
+	char	n[128], w[128];
+	int	rootfd;
+
+	w[0] = '\0';
+	if ((rootfd = open(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) >= 0) {
+		tree_version(dir_in(rootfd, INSTALL_BYOL_TREE), w, sizeof(w));
+		(void)close(rootfd);
+	}
+	tree_version(open(tree, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC), n, sizeof(n));
+	fill_version_short(n, now, cap);
+	fill_version_short(w, was, cap);
+	if (w[0] != '\0' && version_cmp(n, w) < 0 && !force) {
+		warnx("refused: stick %s older than box %s; --force",
+		    now[0] != '\0' ? now : "unknown", was);
+		return (-1);
+	}
+	return (0);
+}
+
 /*
- * A byol root's update (swmtool update, by the stick): an older release
- * than the box's refused but with --force; what install laid from the
- * release laid again from tree, the scripts written again for the user
+ * A byol root's update (swmtool update, by the stick, its versions
+ * checked: fill_byol_versions): what install laid from the release laid
+ * again from tree, the scripts written again for the user
  * and keyboard their service names, the config's steps.
  */
 static int
 fill_byol_update(int argc, char **argv)
 {
-	char	 user[64], keyboard[64], was[128], now[128], *run;
+	char	 user[64], keyboard[64], *run;
 	size_t	 len;
-	int	 rootfd, d, force = 0, rc = 1;
+	int	 rootfd, d, rc = 1;
 
-	if (argc == 4 && strcmp(argv[1], "--force") == 0) {
-		force = 1;
-		argc--;
-		argv++;
-	}
 	if (argc != 3 || argv[1][0] != '/' || argv[2][0] != '/') {
 		fill_usage();
 		return (2);
@@ -1896,16 +1930,6 @@ fill_byol_update(int argc, char **argv)
 	if ((rootfd = open(argv[2], O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
 	    O_CLOEXEC)) < 0) {
 		warn("%s", argv[2]);
-		return (1);
-	}
-	tree_version(dir_in(rootfd, INSTALL_BYOL_TREE), was, sizeof(was));
-	tree_version(open(argv[1], O_RDONLY | O_DIRECTORY | O_CLOEXEC), now,
-	    sizeof(now));
-	printf("BOX: %s   STICK: %s\n", was[0] != '\0' ? was : "unknown",
-	    now[0] != '\0' ? now : "unknown");
-	if (was[0] != '\0' && version_cmp(now, was) < 0 && !force) {
-		warnx("STICK older than BOX: not laid (--force)");
-		(void)close(rootfd);
 		return (1);
 	}
 	if ((d = dir_in(rootfd, "etc/sv/swm-wl")) < 0) {

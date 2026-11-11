@@ -261,10 +261,73 @@ write_file(const struct step *s)
 	return (0);
 }
 
+/*
+ * The screen's steps: the one open now, k of n, its words; n 0: none
+ * open.  One counter for a plan's headings and a command's own steps.
+ */
+static size_t	step_k, step_n;
+static char	step_what[256];
+
+void
+step_begin(size_t n)
+{
+	step_k = 0;
+	step_n = n;
+}
+
+void
+step_end(void)
+{
+	step_k = step_n = 0;
+}
+
+int
+step_on(void)
+{
+	return (step_n != 0);
+}
+
+void
+step_next(const char *fmt, ...)
+{
+	va_list	ap;
+
+	if (step_n == 0)
+		return;
+	va_start(ap, fmt);
+	(void)vsnprintf(step_what, sizeof(step_what), fmt, ap);
+	va_end(ap);
+	(void)fflush(stdout);
+	fprintf(stderr, "[%zu/%zu] %s\n", ++step_k, step_n, step_what);
+}
+
+void
+step_fail(const char *fmt, ...)
+{
+	char	why[256] = "";
+	va_list	ap;
+
+	if (fmt != NULL) {
+		va_start(ap, fmt);
+		(void)vsnprintf(why, sizeof(why), fmt, ap);
+		va_end(ap);
+	}
+	(void)fflush(stdout);
+	if (step_k == 0)
+		warnx("%s", why[0] != '\0' ? why : "failed");
+	else if (why[0] == '\0')
+		fprintf(stderr, "[%zu/%zu] %s: failed\n", step_k, step_n,
+		    step_what);
+	else
+		fprintf(stderr, "[%zu/%zu] %s: failed: %s\n", step_k, step_n,
+		    step_what, why);
+}
+
 int
 plan_execute(struct plan *p)
 {
-	size_t	i, k, nhead;
+	size_t	i;
+	int	nhead, own = !step_on(), rc = -1;
 
 	/*
 	 * A child that exits before draining the sfdisk pipe would raise
@@ -288,21 +351,25 @@ plan_execute(struct plan *p)
 
 	/*
 	 * A plan whose steps carry headings shows those alone, each on the
-	 * step that starts it, "[k/N]"; every step's own label goes to the
-	 * log.  One with none shows each step.
+	 * step that starts it, "[k/N]", and a failure on its heading's line
+	 * again; every step's own label goes to the log.  One with none
+	 * shows each step.  Its steps are a screen of their own, or the
+	 * next of one the caller opened (step_begin: one screen's steps
+	 * across plans).
 	 */
-	for (i = 0, nhead = 0; i < p->n; i++)
-		nhead += p->step[i].heading != NULL;
-	for (i = 0, k = 0; i < p->n; i++) {
+	for (i = 0, nhead = 0; i < p->n && !nhead; i++)
+		nhead = p->step[i].heading != NULL;
+	if (own)
+		step_begin(plan_steps(p));
+	for (i = 0; i < p->n; i++) {
 		struct step	*s = &p->step[i];
-		int		 rc, try;
+		int		 try;
 
-		if (nhead == 0)
-			fprintf(stderr, "[%zu/%zu] %s\n", i + 1, p->n, s->desc);
+		if (!nhead)
+			step_next("%s", s->desc);
 		else {
 			if (s->heading != NULL)
-				fprintf(stderr, "[%zu/%zu] %s\n", ++k, nhead,
-				    s->heading);
+				step_next("%s", s->heading);
 			log_file("step %zu: %s\n", i + 1, s->desc);
 		}
 		if (s->kind == STEP_WRITE) {
@@ -347,12 +414,19 @@ plan_execute(struct plan *p)
 			continue;
 		}
 		if (rc != 0) {
-			warnx("stopped at step %zu: %s", i + 1,
-			    s->desc);
-			return (-1);
+			/* Its heading's line again, the step's label why. */
+			if (nhead)
+				step_fail("%s", s->desc);
+			else
+				step_fail(NULL);
+			goto out;
 		}
 	}
-	return (0);
+	rc = 0;
+ out:
+	if (own)
+		step_end();
+	return (rc);
 }
 
 int

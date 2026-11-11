@@ -337,9 +337,7 @@ struct upgrade_in {
 	char		*pass[UPGRADE_SLOTS];	/* wiped at their last use */
 	int		 nslot;		/* 2: A's and B's; 1: A's, B left */
 	int		 downgrade;
-	int		 said;		/* each phase said as it starts */
 	struct timespec	 stamp;		/* provision_now's: whole, even */
-	struct keys_image_hdr *was;	/* A's image before, or NULL */
 };
 int	upgrade_boot(int espfd, const struct upgrade_in *in);
 const char *upgrade_stub_bad(const uint8_t *release_pk,
