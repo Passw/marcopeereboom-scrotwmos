@@ -82,6 +82,8 @@ static struct wl_event_source	*sleep_timer;
 static bool			 sleep_asked;	/* the monitor has it now */
 static bool			 sleep_woke;	/* a sleep has woken, at: */
 static uint64_t			 sleep_woke_ms;
+/* The last sleep's line, the monitor's (privsep_sleep), for F10. */
+static char			 sleep_last[HELPER_ERR_MAX + 1];
 static struct wl_event_source	*sleep_again_timer;
 static char			 dom0_pass[KEYS_SCREEN_PASS_MAX + 1];
 static size_t			 dom0_pass_len;	/* bytes held in dom0_pass */
@@ -1538,8 +1540,6 @@ static void
 sleep_go(void)
 {
 	struct lock_output	*lo;
-	char			 err[HELPER_ERR_MAX + 1];
-
 	sleep_stop();
 	if (!locked) {
 		warnx("sleep: the lock is gone; not sleeping");
@@ -1547,9 +1547,9 @@ sleep_go(void)
 	}
 	warnx("sleep: the lock is shown; asking the monitor");
 	sleep_asked = true;
-	if (privsep_sleep(err, sizeof(err)) != 0) {
+	if (privsep_sleep(sleep_last, sizeof(sleep_last)) != 0) {
 		sleep_asked = false;
-		warnx("sleep: not slept: %s", err);
+		warnx("sleep: not slept: %s", sleep_last);
 		guru_raise(ALERT_SLEEP_REFUSED, ALERT_OBJ_NONE, NULL, 1);
 		guru_refresh();
 		return;
@@ -1566,6 +1566,13 @@ sleep_go(void)
 	if (sleep_again_timer != NULL)
 		(void)wl_event_source_timer_update(sleep_again_timer,
 		    SLEEP_AGAIN_MS);
+}
+
+/* The last sleep's line, empty before one. */
+const char *
+dom0_sleep_last(void)
+{
+	return (sleep_last);
 }
 
 /* The power key does nothing now: a sleep is being entered, or woke. */

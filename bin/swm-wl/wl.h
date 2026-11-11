@@ -388,6 +388,8 @@ void	dom0_lock_mark(const struct world_mark *);
 void	dom0_sleep(const char *why);
 /* The power key does nothing while a sleep is entered or just woke. */
 bool	dom0_sleep_quiet(void);
+/* The last sleep's line, the monitor's why, for F10; empty before one. */
+const char	*dom0_sleep_last(void);
 /* Whether a lid is closed (main.c; false off the dom0 build). */
 bool	lid_closed(void);
 int	dom0_lock_active(void);

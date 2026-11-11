@@ -132,7 +132,7 @@ privsep_call(uint32_t op, const void *body, size_t blen, void *reply,
 	int			fd;
 
 	if (privsep_monitor_fd < 0) {
-		(void)snprintf(err, errlen, "no monitor to ask");
+		(void)snprintf(err, errlen, "no monitor");
 		return (-1);
 	}
 	memset(&cmd, 0, sizeof(cmd));
@@ -143,13 +143,13 @@ privsep_call(uint32_t op, const void *body, size_t blen, void *reply,
 	    (blen > 0 &&
 	    write_exact(privsep_monitor_fd, body, blen, NULL) != 0) ||
 	    recv_resp(privsep_monitor_fd, &resp, &fd, NULL) != 0) {
-		(void)snprintf(err, errlen, "the monitor did not answer");
+		(void)snprintf(err, errlen, "monitor not answering");
 		return (-1);
 	}
 	if (fd >= 0)
 		(void)close(fd);
 	if (resp.magic != HELPER_MAGIC_RESP || resp.errlen > HELPER_ERR_MAX) {
-		(void)snprintf(err, errlen, "a bad answer from the monitor");
+		(void)snprintf(err, errlen, "bad monitor answer");
 		return (-1);
 	}
 	/* Its words or its record cut short: it went away mid-answer. */
@@ -157,14 +157,14 @@ privsep_call(uint32_t op, const void *body, size_t blen, void *reply,
 	    read_exact(privsep_monitor_fd, msg, resp.errlen, NULL) != 0) ||
 	    (resp.status == 0 && resp.errlen == 0 && rlen > 0 &&
 	    read_exact(privsep_monitor_fd, reply, rlen, NULL) != 0)) {
-		(void)snprintf(err, errlen, "the monitor did not answer");
+		(void)snprintf(err, errlen, "monitor not answering");
 		return (-1);
 	}
 	if (resp.status == 0 && resp.errlen == 0)
 		return (0);
 	msg[resp.errlen] = '\0';
 	(void)snprintf(err, errlen, "%s", msg[0] != '\0' ? msg :
-	    "the monitor refused");
+	    "monitor refused");
 	return (resp.status != 0 ? (int)resp.status : -1);
 }
 
@@ -623,15 +623,28 @@ bad:
 }
 
 /*
- * SLEEP: ask the monitor to sleep the machine; it answers on the wake.
- * 0, or -1 with the monitor's reason, or why it could not be asked, in
- * err.  An error's words are read whole, so the stream stays in step.
+ * SLEEP: ask the monitor to sleep the machine; it answers on the wake,
+ * with its line of why.  0, or -1 with the monitor's reason, or why it
+ * could not be asked, in msg.  An error's words are read whole, so the
+ * stream stays in step.  The reason alone: F10 says "last sleep: " before
+ * it, so a leading "sleep refused: " is "refused: ", a "sleep: " gone.
  */
 int
-privsep_sleep(char *err, size_t errlen)
+privsep_sleep(char *msg, size_t len)
 {
-	return (privsep_call(HELPER_OP_SLEEP, NULL, 0, NULL, 0, err,
-	    errlen) == 0 ? 0 : -1);
+	char	why[HELPER_SLEEP_WHY];
+	size_t	cut;
+
+	if (privsep_call(HELPER_OP_SLEEP, NULL, 0, why, sizeof(why), msg,
+	    len) != 0) {
+		cut = strncmp(msg, "sleep refused: ", 15) == 0 ? 6 :
+		    strncmp(msg, "sleep: ", 7) == 0 ? 7 : 0;
+		memmove(msg, msg + cut, strlen(msg + cut) + 1);
+		return (-1);
+	}
+	why[sizeof(why) - 1] = '\0';
+	(void)snprintf(msg, len, "%s", why);
+	return (0);
 }
 
 /* session into a request's field, zero past it; -1 when it does not fit. */
@@ -726,7 +739,7 @@ privsep_tm_list(const char *session, int share, const char *path, uint32_t off,
 	}
 	if (r->n > HELPER_TM_ROWS || r->n > r->count) {
 		memset(r, 0, sizeof(*r));
-		(void)snprintf(err, errlen, "a bad answer from the monitor");
+		(void)snprintf(err, errlen, "bad monitor answer");
 		return (-1);
 	}
 	for (i = 0; i < r->n; i++) {
@@ -864,7 +877,7 @@ privsep_settings(uint32_t mode, struct keys_settings *s, char *err,
 	    errlen) != 0)
 		return (-1);
 	if (b.mode != mode || b.zero != 0 || !keys_settings_ok(&b.s)) {
-		(void)snprintf(err, errlen, "a bad answer from the monitor");
+		(void)snprintf(err, errlen, "bad monitor answer");
 		return (-1);
 	}
 	*s = b.s;
@@ -890,7 +903,7 @@ privsep_wifi(struct helper_wifi *b, char *err, size_t errlen)
 	if (b->mode != mode || b->zero != 0 || (mode == HELPER_WIFI_CHOOSE &&
 	    bus_msg_validate_net_wifi_join(&b->join) != 0)) {
 		explicit_bzero(b, sizeof(*b));
-		(void)snprintf(err, errlen, "a bad answer from the monitor");
+		(void)snprintf(err, errlen, "bad monitor answer");
 		return (-1);
 	}
 	return (0);

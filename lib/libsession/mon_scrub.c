@@ -557,6 +557,146 @@ mon_scrub_sleep_kills(const struct dev_box *box, const char *sysroot)
 	return ((int)g);
 }
 
+void
+mon_sleep_stats(const char *sysroot, struct mon_sleep_stats *st)
+{
+	char	dir[PATH_MAX];
+
+	(void)snprintf(dir, sizeof(dir), "%s/power/suspend_stats", sysroot);
+	st->fail = sys_num(dir, "fail", 0);
+}
+
+/* The errno's name, as errno.h has it; its number when not one of these. */
+static const char *
+mon_sleep_errno(int e, char *buf, size_t len)
+{
+	static const struct { int e; const char *n; }	t[] = {
+		{ EBUSY, "EBUSY" }, { EAGAIN, "EAGAIN" }, { EINVAL, "EINVAL" },
+		{ EIO, "EIO" }, { ENOMEM, "ENOMEM" }, { EPERM, "EPERM" },
+		{ EACCES, "EACCES" }, { ENODEV, "ENODEV" }, { ENOENT, "ENOENT" },
+		{ EINTR, "EINTR" }, { ETIMEDOUT, "ETIMEDOUT" },
+		{ ENOSYS, "ENOSYS" }, { ECANCELED, "ECANCELED" },
+	};
+	size_t	i;
+
+	for (i = 0; i < sizeof(t) / sizeof(t[0]); i++)
+		if (t[i].e == e)
+			return (t[i].n);
+	(void)snprintf(buf, len, "errno %d", e);
+	return (buf);
+}
+
+/*
+ * irq's name in <procroot>/interrupts, its row's last word, into name[len]
+ * (empty when not found).  Read a byte at a time, at most 1 MB: a row is
+ * long on a box of many CPUs, and only its start and its end count.
+ */
+static void
+mon_sleep_irq_name(const char *procroot, long irq, char *name, size_t len)
+{
+	char	path[PATH_MAX], num[24], word[64];
+	size_t	nn = 0, nw = 0, total = 0;
+	int	c, at = 1, match = 0, inword = 0;
+	FILE	*fp;
+
+	name[0] = '\0';
+	(void)snprintf(path, sizeof(path), "%s/interrupts", procroot);
+	if ((fp = fopen(path, "re")) == NULL)
+		return;
+	while ((c = getc(fp)) != EOF && total++ < (1U << 20)) {
+		if (c == '\n') {
+			if (match) {
+				word[nw] = '\0';
+				(void)strlcpy(name, word, len);
+				break;
+			}
+			at = 1;
+			nn = nw = 0;
+			inword = 0;
+			continue;
+		}
+		if (at) {
+			/* The row's start: spaces, then "N:". */
+			if (c == ' ' && nn == 0)
+				continue;
+			if (c == ':') {
+				num[nn] = '\0';
+				match = nn > 0 && strtol(num, NULL, 10) == irq;
+				at = 0;
+			} else if (c >= '0' && c <= '9' && nn < sizeof(num) - 1)
+				num[nn++] = (char)c;
+			else
+				at = 0;
+			continue;
+		}
+		if (!match)
+			continue;
+		if (c == ' ' || c == '\t') {
+			inword = 0;
+			continue;
+		}
+		if (!inword) {
+			inword = 1;
+			nw = 0;
+		}
+		if (nw < sizeof(word) - 1)
+			word[nw++] = (char)c;
+	}
+	(void)fclose(fp);
+}
+
+void
+mon_sleep_why(const char *sysroot, const char *procroot,
+    const struct mon_sleep_stats *before, int opened, int werr,
+    long long slept_s, struct mon_sleep_why *w)
+{
+	struct mon_sleep_stats	after;
+	char			dir[PATH_MAX], dev[64], step[32], eno[16];
+	char			irqs[24], name[48], ebuf[24];
+	long			irq = -1;
+	char			*e;
+
+	memset(w, 0, sizeof(*w));
+	if (slept_s < 0)
+		slept_s = 0;
+	(void)snprintf(dir, sizeof(dir), "%s/power/suspend_stats", sysroot);
+	if (werr != 0) {
+		mon_sleep_stats(sysroot, &after);
+		if (opened && after.fail > before->fail) {
+			(void)sys_line(dir, "last_failed_dev", dev,
+			    sizeof(dev));
+			(void)sys_line(dir, "last_failed_step", step,
+			    sizeof(step));
+			(void)sys_line(dir, "last_failed_errno", eno,
+			    sizeof(eno));
+			(void)snprintf(w->line[w->n++], MON_SLEEP_LINE,
+			    "refused%s%s (step %s, %s)",
+			    dev[0] != '\0' ? " by " : "", dev,
+			    step[0] != '\0' ? step : "unread",
+			    eno[0] != '\0' ? eno : "unread");
+		}
+		(void)snprintf(w->line[w->n++], MON_SLEEP_LINE, "%s: %s",
+		    opened ? "write failed" : "state not opened",
+		    mon_sleep_errno(werr, ebuf, sizeof(ebuf)));
+		return;
+	}
+	(void)snprintf(dir, sizeof(dir), "%s/power", sysroot);
+	if (sys_line(dir, "pm_wakeup_irq", irqs, sizeof(irqs)) == 0) {
+		irq = strtol(irqs, &e, 10);
+		if (e == irqs || irq < 0)
+			irq = -1;
+	}
+	if (irq >= 0) {
+		mon_sleep_irq_name(procroot, irq, name, sizeof(name));
+		(void)snprintf(w->line[w->n++], MON_SLEEP_LINE,
+		    "woken by irq %ld%s%s%s after %lld s", irq,
+		    name[0] != '\0' ? " (" : "", name,
+		    name[0] != '\0' ? ")" : "", slept_s);
+	} else
+		(void)snprintf(w->line[w->n++], MON_SLEEP_LINE, "slept %lld s",
+		    slept_s);
+}
+
 int
 mon_scrub_cycles(const struct dev_box *box, size_t g)
 {

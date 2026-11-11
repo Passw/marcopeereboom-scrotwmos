@@ -52,7 +52,8 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		43	/* v43: NET_STATUS's uplink ids
+#define HELPER_VERSION		44	/* v44: SLEEP's why line;
+					 * v43: NET_STATUS's uplink ids
 					 * and class; UNMEASURED;
 					 * v42: GPU_ROMS and GPU_REVOKE,
 					 * F9's records and their evict;
@@ -132,6 +133,12 @@
 
 /* Maximum error message length in helper_resp. */
 #define HELPER_ERR_MAX		256
+/*
+ * SLEEP: no request body; on the wake, a helper_resp (status 0) then
+ * HELPER_SLEEP_WHY bytes, the monitor's line of why the sleep ended,
+ * NUL-padded (mon_sleep_why); a refusal is an error's words.
+ */
+#define HELPER_SLEEP_WHY	160
 
 /*
  * Request: compositor → helper.

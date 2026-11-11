@@ -2002,15 +2002,71 @@ test_f9(void)
 	    "class and the hand-off's");
 }
 
+/*
+ * Why a sleep ended (handle_sleep): a fake sysfs and procfs.  No new
+ * failure, no wake irq: the time slept; a new failure: its device, step
+ * and errno; a wake irq: its number and name; the write's own errno.
+ */
+static void
+test_sleep_why(void)
+{
+	struct mon_sleep_stats	st;
+	struct mon_sleep_why	w;
+	char			procr[PATH_MAX];
+
+	world();
+	(void)snprintf(procr, sizeof(procr), "%s/proc", root);
+	(void)mkfile(sysr, "power/suspend_stats/fail", "2\n");
+	(void)mkfile(sysr, "power/suspend_stats/last_failed_dev",
+	    "0000:59:00.0\n");
+	(void)mkfile(sysr, "power/suspend_stats/last_failed_step",
+	    "suspend\n");
+	(void)mkfile(sysr, "power/suspend_stats/last_failed_errno", "-16\n");
+	(void)mkfile(procr, "interrupts",
+	    "            CPU0       CPU1\n"
+	    "   9:          0          4  IR-IO-APIC    9-fasteoi   acpi\n"
+	    " 123:         17          0  IR-PCI-MSI 327680-edge      "
+	    "xhci_hcd\n"
+	    "NMI:          0          0   Non-maskable interrupts\n");
+	mon_sleep_stats(sysr, &st);
+	mon_sleep_why(sysr, procr, &st, 1, 0, 42, &w);
+	check(st.fail == 2 && w.n == 1 && strcmp(w.line[0], "slept 42 s") == 0,
+	    "sleep: no new failure, no wake irq: slept 42 s");
+	(void)mkfile(sysr, "power/suspend_stats/fail", "3\n");
+	mon_sleep_why(sysr, procr, &st, 1, EBUSY, 0, &w);
+	check(w.n == 2 && strcmp(w.line[0],
+	    "refused by 0000:59:00.0 (step suspend, -16)") == 0 &&
+	    strcmp(w.line[1], "write failed: EBUSY") == 0,
+	    "sleep: a new failure: refused by its device, then the write's "
+	    "errno");
+	mon_sleep_why(sysr, procr, &st, 0, ENOENT, 0, &w);
+	check(w.n == 1 && strcmp(w.line[0], "state not opened: ENOENT") == 0,
+	    "sleep: state file not opened: that alone, no refusal");
+	mon_sleep_why(sysr, procr, &st, 1, 0, 7, &w);
+	check(w.n == 1 && strcmp(w.line[0], "slept 7 s") == 0,
+	    "sleep: a new failure, write took: no refusal, slept first");
+	mon_sleep_stats(sysr, &st);
+	(void)mkfile(sysr, "power/pm_wakeup_irq", "123\n");
+	mon_sleep_why(sysr, procr, &st, 1, 0, 0, &w);
+	check(w.n == 1 &&
+	    strcmp(w.line[0], "woken by irq 123 (xhci_hcd) after 0 s") == 0,
+	    "sleep: a wake irq: woken by it, its name from interrupts");
+	(void)mkfile(sysr, "power/pm_wakeup_irq", "77\n");
+	mon_sleep_why(sysr, procr, &st, 1, 0, 5, &w);
+	check(w.n == 1 && strcmp(w.line[0], "woken by irq 77 after 5 s") == 0,
+	    "sleep: a wake irq not in interrupts: its number alone");
+}
+
 int
 main(void)
 {
-	tally_plan(143);
+	tally_plan(149);
 	printf("the monitor's GPU hand-off:\n");
 	test_routine();
 	test_probe();
 	test_pick();
 	test_hand();
 	test_f9();
+	test_sleep_why();
 	return (tally_done());
 }

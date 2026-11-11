@@ -2513,6 +2513,19 @@ monitor_trunk_sleep_end(void)
 static struct mon_wifi_given	monitor_wifi_given;
 static int			monitor_wifi_slept;
 
+/* CLOCK_BOOTTIME less CLOCK_MONOTONIC, in ms: what the box slept so far. */
+static long long
+monitor_sleep_gap(void)
+{
+	struct timespec	b, m;
+
+	if (clock_gettime(CLOCK_BOOTTIME, &b) != 0 ||
+	    clock_gettime(CLOCK_MONOTONIC, &m) != 0)
+		return (0);
+	return (((long long)b.tv_sec - m.tv_sec) * 1000 +
+	    ((long long)b.tv_nsec - m.tv_nsec) / 1000000);
+}
+
 /*
  * SLEEP: "mem" to
  * /sys/power/state, which returns on the wake; the machine chooses what
@@ -2524,29 +2537,35 @@ static int			monitor_wifi_slept;
  * says of a resume's devices while userspace is frozen waits in its
  * socket, and runs MONITOR_WAKE_MS after the wake.  A GPU
  * in a guest refuses a sleep that cuts its power; the trunk's NICs end
- * with the trunk first (monitor_trunk_sleep_end).
+ * with the trunk first (monitor_trunk_sleep_end).  After the write,
+ * the kernel's reason, a line each (mon_sleep_why).
  */
+_Static_assert(MON_SLEEP_LINE <= HELPER_SLEEP_WHY &&
+    HELPER_SLEEP_WHY <= HELPER_ERR_MAX, "a sleep's line fits the reply");
+
 static int
 handle_sleep(int ctl_fd)
 {
+	struct mon_sleep_stats	 st;
+	struct mon_sleep_why	 why;
 	char			 err[HELPER_ERR_MAX];
-	int			 fd, g;
+	long long		 gap;
+	int			 fd, g, i, opened, werr;
 
 	if (!monitor_time_init) {
-		warnx("monitor: sleep refused: not the box's init");
-		send_error(ctl_fd, "sleep is the appliance's");
+		warnx("monitor: sleep refused: not box init");
+		send_error(ctl_fd, "sleep refused: not box init");
 		return (0);
 	}
 	if ((g = mon_scrub_sleep_kills(&devs, "/sys")) >= 0) {
-		(void)snprintf(err, sizeof(err), "sleep refused: this box's "
-		    "sleep cuts the power of %s, in a VM",
-		    devs.fn[devs.g[g].fi].addr);
+		(void)snprintf(err, sizeof(err), "sleep refused: GPU %s in VM, "
+		    "power cut", devs.fn[devs.g[g].fi].addr);
 		warnx("monitor: %s", err);
 		send_error(ctl_fd, err);
 		return (0);
 	}
 	if (mon_scrub_sleep_cuts("/sys") && monitor_trunk_sleep_end() != 0) {
-		(void)strlcpy(err, "sleep refused: the net VM did not end",
+		(void)strlcpy(err, "sleep refused: net VM not ended",
 		    sizeof(err));
 		warnx("monitor: %s", err);
 		send_error(ctl_fd, err);
@@ -2554,18 +2573,23 @@ handle_sleep(int ctl_fd)
 	}
 	if (uevent_fd < 0)
 		uevent_fd = uevent_relay_open();
+	mon_sleep_stats("/sys", &st);
+	gap = monitor_sleep_gap();
 	warnx("monitor: sleeping");
+	werr = errno = 0;
 	if ((fd = open("/sys/power/state", O_WRONLY | O_CLOEXEC)) < 0 ||
-	    write(fd, "mem", 3) != 3) {
-		(void)snprintf(err, sizeof(err), "sleep: /sys/power/state: %s",
-		    strerror(errno));
-		if (fd >= 0)
-			(void)close(fd);
-		warnx("monitor: %s", err);
-		send_error(ctl_fd, err);
+	    write(fd, "mem", 3) != 3)
+		werr = errno != 0 ? errno : EIO;
+	if ((opened = fd >= 0))
+		(void)close(fd);
+	mon_sleep_why("/sys", "/proc", &st, opened, werr,
+	    (monitor_sleep_gap() - gap) / 1000, &why);
+	for (i = 0; i < why.n; i++)
+		warnx("monitor: sleep: %s", why.line[i]);
+	if (werr != 0) {
+		send_error(ctl_fd, why.line[0]);
 		return (0);
 	}
-	(void)close(fd);
 	warnx("monitor: awake");
 	monitor_wifi_slept = 1;
 	if (!privsep_allow_hotplug && uevent_fd >= 0) {
@@ -2574,7 +2598,9 @@ handle_sleep(int ctl_fd)
 		warnx("monitor: the stamped devices back for %d s",
 		    MONITOR_WAKE_MS / 1000);
 	}
-	return (send_status(ctl_fd, 0));
+	memset(err, 0, sizeof(err));
+	(void)strlcpy(err, why.line[0], HELPER_SLEEP_WHY);
+	return (send_record(ctl_fd, err, HELPER_SLEEP_WHY));
 }
 
 _Static_assert(HELPER_DISK_SESSIONS == MONITOR_MAX_SESSIONS,

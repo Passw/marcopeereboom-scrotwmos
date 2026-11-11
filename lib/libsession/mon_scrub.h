@@ -171,6 +171,35 @@ int	mon_scrub_sleep_cuts(const char *sysroot);
 int	mon_scrub_sleep_kills(const struct dev_box *, const char *sysroot);
 
 /*
+ * Why a sleep ended as it did: the kernel's failed suspends before the
+ * write (<sysroot>/power/suspend_stats/fail), so only a new failure is
+ * said.  After the write, mon_sleep_why makes each line said, "sleep: "
+ * left off.  A write that took: "woken by irq N (NAME) after S s"
+ * (<sysroot>/power/pm_wakeup_irq, its name from <procroot>/interrupts),
+ * or "slept S s".  One that failed: "refused by DEV (step STEP, ERRNO)"
+ * on a new failure, then "write failed: EBUSY"; a state file not opened,
+ * "state not opened: ENOENT" alone.  opened is whether
+ * /sys/power/state opened, werr the errno, 0 when the write took;
+ * slept_s the seconds asleep.  line[0] goes to F10 (HELPER_SLEEP_WHY).
+ */
+#define MON_SLEEP_LINE	160
+#define MON_SLEEP_LINES	3
+
+struct mon_sleep_stats {
+	unsigned long long	fail;
+};
+
+struct mon_sleep_why {
+	int	n;
+	char	line[MON_SLEEP_LINES][MON_SLEEP_LINE];
+};
+
+void	mon_sleep_stats(const char *sysroot, struct mon_sleep_stats *);
+void	mon_sleep_why(const char *sysroot, const char *procroot,
+	    const struct mon_sleep_stats *before, int opened, int werr,
+	    long long slept_s, struct mon_sleep_why *);
+
+/*
  * Whether GPU g goes round the cycle at all: held, its gate run at boot
  * with no check failed, its VFIO row allowed, not the display GPU, its
  * box usable for it (dev_box_usable).  1 or 0.

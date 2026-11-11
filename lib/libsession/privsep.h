@@ -335,10 +335,11 @@ int	privsep_settings(uint32_t mode, struct keys_settings *s, char *err,
 struct helper_wifi;
 int	privsep_wifi(struct helper_wifi *b, char *err, size_t errlen);
 /*
- * SLEEP: the machine to sleep; returns on the wake.  0, or -1 with the
- * monitor's reason (or why it could not be asked) in err.
+ * SLEEP: the machine to sleep; returns on the wake.  0 with the monitor's
+ * line of why it ended in msg ("woken by irq 123 (xhci_hcd) after 0 s"),
+ * or -1 with its reason (or why it could not be asked) there.
  */
-int	privsep_sleep(char *err, size_t errlen);
+int	privsep_sleep(char *msg, size_t len);
 /*
  * DEVICE, mode
  * a HELPER_DEVICE_*: CHECK asks whether the stamp of the device name names

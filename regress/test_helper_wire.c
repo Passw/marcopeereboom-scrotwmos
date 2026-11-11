@@ -1836,12 +1836,12 @@ test_tm_set_refused(void)
 		const char	*body;	/* what follows the reply */
 		const char	*why;
 	} rows[] = {
-		{ ~HELPER_MAGIC_RESP, 0, 0, "", "a bad answer from the monitor" },
+		{ ~HELPER_MAGIC_RESP, 0, 0, "", "bad monitor answer" },
 		{ HELPER_MAGIC_RESP, 1, HELPER_ERR_MAX + 1, "",
-		    "a bad answer from the monitor" },
-		{ HELPER_MAGIC_RESP, 1, 0, "", "the monitor refused" },
-		{ HELPER_MAGIC_RESP, 1, 20, "busy", "the monitor did not answer" },
-		{ 0, 0, 0, NULL, "the monitor did not answer" },
+		    "bad monitor answer" },
+		{ HELPER_MAGIC_RESP, 1, 0, "", "monitor refused" },
+		{ HELPER_MAGIC_RESP, 1, 20, "busy", "monitor not answering" },
+		{ 0, 0, 0, NULL, "monitor not answering" },
 	};
 	struct helper_resp	resp;
 	struct helper_cmd	cmd;
@@ -1927,11 +1927,11 @@ test_settings(void)
 		{ HELPER_SETTINGS_SET, HELPER_SETTINGS_SET, 0, 0, 3, NULL },
 		{ HELPER_SETTINGS_GET, HELPER_SETTINGS_GET, 0, 0, 4, NULL },
 		{ HELPER_SETTINGS_GET, HELPER_SETTINGS_GET, 0, 0,
-		    KEYS_SET_SPEED_MAX + 1, "a bad answer from the monitor" },
+		    KEYS_SET_SPEED_MAX + 1, "bad monitor answer" },
 		{ HELPER_SETTINGS_SET, HELPER_SETTINGS_GET, 0, 0, 3,
-		    "a bad answer from the monitor" },
+		    "bad monitor answer" },
 		{ HELPER_SETTINGS_GET, HELPER_SETTINGS_GET, 0, 1, 3,
-		    "a bad answer from the monitor" },
+		    "bad monitor answer" },
 		{ HELPER_SETTINGS_SET, HELPER_SETTINGS_SET, 1, 0, 0,
 		    "the record does not open" },
 	};
@@ -2016,36 +2016,51 @@ test_settings(void)
 static void
 test_sleep(void)
 {
-	static const char	 no[] = "sleep is the appliance's";
+	static const char	*no[] = { "sleep refused: GPU busy",
+				    "sleep: net VM gone" };
+	static const char	*said[] = { "refused: GPU busy",
+				    "net VM gone" };
 	struct helper_resp	 resp;
 	struct helper_cmd	 cmd;
 	char			 err[HELPER_ERR_MAX + 1];
+	char			 why[HELPER_SLEEP_WHY];
 	pid_t			 pid;
 	int			 sv[2], status, rv[3];
+	size_t			 i;
 
 	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
 		ASSERT(0, "socketpair");
 	if ((pid = fork()) == 0) {
 		(void)close(sv[0]);
-		/* A refusal, then a wake, then an errlen past the bound. */
-		if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
-		    cmd.magic != HELPER_MAGIC_REQ ||
-		    cmd.version != HELPER_VERSION || cmd.op != HELPER_OP_SLEEP)
-			_exit(1);
-		memset(&resp, 0, sizeof(resp));
-		resp.magic = HELPER_MAGIC_RESP;
-		resp.status = 1;
-		resp.pid = -1;
-		resp.errlen = sizeof(no) - 1;
-		if (write(sv[1], &resp, sizeof(resp)) != (ssize_t)sizeof(resp) ||
-		    write(sv[1], no, sizeof(no) - 1) != (ssize_t)sizeof(no) - 1)
-			_exit(1);
+		/*
+		 * Two refusals, then a wake and its line, then an errlen
+		 * past the bound.
+		 */
+		for (i = 0; i < 2; i++) {
+			if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+			    cmd.magic != HELPER_MAGIC_REQ ||
+			    cmd.version != HELPER_VERSION ||
+			    cmd.op != HELPER_OP_SLEEP)
+				_exit(1);
+			memset(&resp, 0, sizeof(resp));
+			resp.magic = HELPER_MAGIC_RESP;
+			resp.status = 1;
+			resp.pid = -1;
+			resp.errlen = (uint32_t)strlen(no[i]);
+			if (write(sv[1], &resp, sizeof(resp)) !=
+			    (ssize_t)sizeof(resp) || write(sv[1], no[i],
+			    resp.errlen) != (ssize_t)resp.errlen)
+				_exit(1);
+		}
 		if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
 		    cmd.op != HELPER_OP_SLEEP)
 			_exit(1);
 		resp.status = 0;
 		resp.errlen = 0;
-		if (write(sv[1], &resp, sizeof(resp)) != (ssize_t)sizeof(resp))
+		memset(why, 0, sizeof(why));
+		(void)strlcpy(why, "slept 3 s", sizeof(why));
+		if (write(sv[1], &resp, sizeof(resp)) != (ssize_t)sizeof(resp) ||
+		    write(sv[1], why, sizeof(why)) != (ssize_t)sizeof(why))
 			_exit(1);
 		if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0)
 			_exit(1);
@@ -2057,11 +2072,15 @@ test_sleep(void)
 	}
 	(void)close(sv[1]);
 	privsep_monitor_fd = sv[0];
-	rv[0] = privsep_sleep(err, sizeof(err));
-	ASSERT(rv[0] == -1, "a refusal is -1");
-	ASSERT_STR(err, no, "and says the monitor's words");
+	for (i = 0; i < 2; i++) {
+		rv[0] = privsep_sleep(err, sizeof(err));
+		ASSERT(rv[0] == -1, "a refusal is -1");
+		ASSERT_STR(err, said[i], "and says the monitor's reason, no "
+		    "\"sleep\" before it: F10 says \"last sleep: \"");
+	}
 	rv[1] = privsep_sleep(err, sizeof(err));
 	ASSERT(rv[1] == 0, "a wake after it is 0: the refusal was read whole");
+	ASSERT_STR(err, "slept 3 s", "and says the monitor's line of why");
 	rv[2] = privsep_sleep(err, sizeof(err));
 	ASSERT(rv[2] == -1, "an errlen past the bound is refused");
 	privsep_monitor_fd = -1;
@@ -2071,7 +2090,7 @@ test_sleep(void)
 	ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0,
 	    "the requests on the wire were malformed");
 	ASSERT(privsep_sleep(err, sizeof(err)) == -1 &&
-	    strcmp(err, "no monitor to ask") == 0,
+	    strcmp(err, "no monitor") == 0,
 	    "no monitor: -1, and says so");
 	PASS("test_sleep");
 }

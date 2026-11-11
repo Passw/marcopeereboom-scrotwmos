@@ -2186,7 +2186,7 @@ main(int argc, char *argv[])
 		    (const char *[]){ "runtime hotplug allowed",
 		    "the copy child died", "a scrub is due", "copied, whole",
 		    "its base read back whole first",
-		    "the monitor refused", NULL });
+		    "monitor refused", NULL });
 	(void)snprintf(why, sizeof(why), "%s", boot_why(14));
 	if (why[0] == '\0')
 		f7_why(why, sizeof(why));

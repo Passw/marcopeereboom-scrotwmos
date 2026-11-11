@@ -2167,7 +2167,8 @@ f4_key(xkb_keysym_t sym, bool real)
 /*
  * F10 power, a menu (#open-panels-v3): lock the screen, sleep (the lock
  * first), reboot, power off, each on Enter; under the
- * lock, no lock.  Enter acts only when a real keyboard opened F10,
+ * lock, no lock; under the items, the last sleep's line, the monitor's
+ * why it ended.  Enter acts only when a real keyboard opened F10,
  * pressed it, and F10 is drawn, as the power off alone did.  None of
  * these is 0.  The selection is the item, never its place: a client
  * that locks or unlocks changes the list, and a real Enter must never
@@ -2223,14 +2224,15 @@ f10_line(char *raw, size_t len, int idx)
 		    '>' : ' ', it[idx - 1] == F10_LOCK ? "lock the screen" :
 		    it[idx - 1] == F10_SLEEP ? "sleep" :
 		    it[idx - 1] == F10_REBOOT ? "reboot" : "power off",
-		    it[idx - 1] == F10_LOCK ? "the world's password unlocks it" :
-		    it[idx - 1] == F10_SLEEP ? "locked first; it wakes to the "
-		    "lock" : "every session is stopped first");
+		    it[idx - 1] == F10_LOCK ? "world password unlocks" :
+		    it[idx - 1] == F10_SLEEP ? "locks first, wakes to lock" :
+		    "stops sessions first");
 		return;
 	}
 	if (idx == n + 2)
-		(void)snprintf(raw, len, "  Only a real keyboard's Enter, on a "
-		    "panel a real keyboard opened.");
+		(void)snprintf(raw, len, "  real keyboard only");
+	else if (idx == n + 3 && dom0_sleep_last()[0] != '\0')
+		(void)snprintf(raw, len, "  last sleep: %s", dom0_sleep_last());
 }
 
 static void
