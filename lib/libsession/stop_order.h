@@ -20,22 +20,25 @@
 #include <sys/types.h>
 
 /*
- * A session's programs stopped in order: SIGHUP (a terminal, a shell, a
- * program that saves on hangup), a wait, SIGTERM (Chromium writes its
- * profile and drops its lock), a wait, SIGKILL, a wait for the reap.
- * Only then may a caller cut the display, halt the VM or end the
- * namespace.  Each wait ends early once every target is gone.
+ * A session's programs stopped in order: SIGHUP to each leader alone (a
+ * terminal, a shell, Chromium's browser, which saves its profile and
+ * closes its own children), half the wait for them, SIGHUP to the rest,
+ * the other half, SIGTERM, a wait, SIGKILL, a wait for the reap.  Only
+ * then may a caller cut the display, halt the VM or end the namespace.
+ * Each wait ends early once every target is gone.
  *
- * A target is a process group, or STOP_ALL: kill(-1, ...), every process
- * the caller may signal but itself, for a caller that is PID 1 (a VM's,
- * a namespace's): it is done once the caller has no child left, and it
+ * A target is a process group, its leader the process of its id, or
+ * STOP_ALL: kill(-1, ...), every process the caller may signal but
+ * itself, for a caller that is PID 1 (a VM's, a namespace's), its
+ * leaders the caller's children in /proc (none without the namespace's
+ * own /proc): it is done once the caller has no child left, and it
  * reaps them.
  */
 #define STOP_ALL	((pid_t)1)
 #define STOP_STEP_MS	100
 
 struct stop_plan {
-	int	hup_ms;		/* wait after SIGHUP */
+	int	hup_ms;		/* wait after SIGHUP, the leaders' half first */
 	int	term_ms;	/* wait after SIGTERM */
 	int	kill_ms;	/* wait after SIGKILL */
 };

@@ -126,9 +126,12 @@ $(B)/test_frame_copy: ../bin/scrotwmd/frame_copy.c \
     ../bin/scrotwmd/frame_copy.h
 $(B)/test_frame_copy: private CFLAGS += $(UBSAN)
 
-# A session's programs stopped in order (lib/libsession/stop_order.c).
+# A session's programs stopped in order (lib/libsession/stop_order.c),
+# a reaper's under its own filter (lib/libsession/seccomp_relay.c).
 $(B)/test_stop_order: ../lib/libsession/stop_order.c \
-    ../lib/libsession/stop_order.h
+    ../lib/libsession/stop_order.h ../lib/libsession/seccomp_relay.c \
+    ../lib/libsession/seccomp_relay.h ../lib/libsession/seccomp.c \
+    ../lib/libsession/seccomp.h
 $(B)/test_stop_order: private CFLAGS += -D_GNU_SOURCE $(UBSAN)
 
 # The root's Chromium flags' shape (bin/scrotwmd/chromium_flags.c).

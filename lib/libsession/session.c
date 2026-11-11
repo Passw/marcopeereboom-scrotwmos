@@ -23,6 +23,7 @@
 #include "lib/libsession/session_uid.h"
 #include "lib/libsession/seccomp.h"
 #include "lib/libsession/seccomp_app.h"
+#include "lib/libsession/seccomp_relay.h"
 #include "lib/libsession/kernel_blob.h"
 #include "lib/libsession/mon_gfx.h"
 #include "lib/libsession/net_nl.h"
@@ -801,31 +802,17 @@ become(uid_t uid, gid_t gid, const gid_t *groups, size_t ngroups,
  * SECCOMP_RET_ERRNO(EPERM) because browsers probe for syscalls
  * (clone3, io_uring_setup, etc.) and expect graceful failure.
  *
- * The lists live here; the program that installs one is
+ * The program that installs a list is
  * lib/libsession/seccomp.c, shared with the VMM, and opens every
  * filter with an architecture check that kills on a mismatch and, on
  * x86_64, a rejection of x32 ABI syscall numbers.
  */
 
 /*
- * Relay/reaper allowlist: waitpid + signal forwarding loop.
- * Both roles do the same work after seccomp is installed.
+ * The relay's and the reaper's filters, and their installers, live in
+ * lib/libsession/seccomp_relay.c, the reaper's with what its stop
+ * (stop_order.c) reads and signals by, which its test arms as is.
  */
-static const int seccomp_relay[] = {
-	SYS_wait4,
-	SYS_kill,
-	SYS_clock_gettime,	/* the reaper's stop (stop_order.c) */
-	SYS_clock_nanosleep,
-	SYS_tgkill,
-	SYS_tkill,		/* older glibc raise() uses tkill, not tgkill */
-	SYS_getpid,
-	SYS_gettid,
-	SYS_rt_sigaction,
-	SYS_rt_sigprocmask,
-	SYS_rt_sigreturn,
-	SYS_exit_group,
-	SYS_restart_syscall,
-};
 
 /*
  * App allowlist: the full Wayland + GPU + browser syscall set, and
@@ -836,13 +823,6 @@ static const int seccomp_relay[] = {
  * fork and execve, covers the compositor and every client it spawns.
  * The host's VM launcher (below) and the guest arm one census.
  */
-
-/* Named element count — avoids repeating sizeof at each call site. */
-#define NSECCOMP_RELAY	\
-	(int)(sizeof(seccomp_relay) / sizeof(seccomp_relay[0]))
-
-_Static_assert(sizeof(seccomp_relay) / sizeof(seccomp_relay[0])
-    <= SECCOMP_MAX_RULES, "seccomp_relay exceeds SECCOMP_MAX_RULES");
 
 int	session_allow_host_rootfs;
 
@@ -4374,11 +4354,9 @@ reaper_exec(const struct session_config *cfg, const sigset_t *oldmask)
 	 * first arm in child_setup(). */
 	if (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0)
 		_exit(SESSION_EXIT_PDEATH);
-	if (cfg->seccomp != SESSION_SECCOMP_NONE) {
-		if (seccomp_install(seccomp_relay, NSECCOMP_RELAY,
-		    SECCOMP_RET_KILL_PROCESS) != 0)
-			_exit(SESSION_EXIT_SECCOMP);
-	}
+	if (cfg->seccomp != SESSION_SECCOMP_NONE &&
+	    seccomp_reaper_install() != 0)
+		_exit(SESSION_EXIT_SECCOMP);
 
 	reaper_app_pid = pid;
 	install_fwd_handlers(reaper_signal, oldmask);
@@ -5884,11 +5862,9 @@ child_setup(const struct session_config *cfg, int sync_fd, int root)
 		 */
 		if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0)
 			_exit(SESSION_EXIT_CAPS);
-		if (cfg->seccomp != SESSION_SECCOMP_NONE) {
-			if (seccomp_install(seccomp_relay, NSECCOMP_RELAY,
-			    SECCOMP_RET_KILL_PROCESS) != 0)
-				_exit(SESSION_EXIT_SECCOMP);
-		}
+		if (cfg->seccomp != SESSION_SECCOMP_NONE &&
+		    seccomp_relay_install() != 0)
+			_exit(SESSION_EXIT_SECCOMP);
 		relay_and_exit(pid, &old);
 		/* NOTREACHED */
 	}
