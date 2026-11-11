@@ -1867,6 +1867,7 @@ mon_scrub_approve(struct mon_scrub *s, struct dev_box *box, const char *addr,
 		return (HELPER_APPROVE_NO_WORLD);
 	rec = o->rom;
 	rec.when = now;
+	rec.how = GPU_ROM_HOW_HERE;
 	if (s->ops->record(&rec) != 0)
 		return (HELPER_APPROVE_WRITE);
 	/* The full cycle again: its first probe finds the record. */

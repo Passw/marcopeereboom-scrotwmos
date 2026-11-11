@@ -19,7 +19,8 @@
  * (installer/kernels.c reads it): n blobs of bytes bytes each, blob i all
  * seed + i, so no two are alike and seed + 1 shares all but one blob with
  * seed; each zstd-compressed (zstd(1)) as <sha256>.zst; the index, a line
- * "kf<i> 1 <sha256> <sha256>" each; index.sig by KF_SEC (signify(1)), the
+ * "kf<i> 1 <sha256> <sha256>" each, then "netvm" naming kf0's blob (the
+ * net VM's kernel a NIC's record binds); index.sig by KF_SEC (signify(1)), the
  * TEST kernel key swmtool-test and the in-process tests are built with.
  * dir is made afresh, and the test runs in regress/.  Each blob's digest
  * into sha (n of them; NULL: not wanted).  0, or -1 said on stderr.
@@ -43,6 +44,7 @@ kernels_fixture(const char *dir, size_t n, size_t bytes, int seed,
     char (*sha)[SHA256_HEX])
 {
 	char		 cmd[2048], raw[1024], hex[SHA256_HEX];
+	char		 first[SHA256_HEX];
 	unsigned char	*b;
 	FILE		*f, *ix;
 	size_t		 i;
@@ -71,7 +73,11 @@ kernels_fixture(const char *dir, size_t n, size_t bytes, int seed,
 		if (system(cmd) != 0)
 			goto close;
 		fprintf(ix, "kf%zu 1 %s %s\n", i, hex, hex);
+		if (i == 0)
+			memcpy(first, hex, sizeof(first));
 	}
+	if (n > 0)
+		fprintf(ix, "netvm 1 %s %s\n", first, first);
 	if (fclose(ix) != 0) {
 		ix = NULL;
 		goto out;

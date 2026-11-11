@@ -32,6 +32,7 @@
  */
 
 #include "installer/appliance.h"
+#include "lib/libdigest/sha256.h"
 #include "lib/libsession/gpu.h"	/* gpu_scan, gpu_is_net */
 #include "lib/libsession/session.h"	/* SESSION_IMAGE_ROOT, _AGENT_PATH */
 #include "lib/libsession/sysfs.h"	/* sys_line */
@@ -40,8 +41,10 @@
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/vfs.h>
 
 #include <linux/fs.h>	/* BLKGETSIZE64 */
+#include <linux/magic.h>	/* SYSFS_MAGIC */
 
 #include <err.h>
 #include <errno.h>
@@ -1597,4 +1600,201 @@ appliance_free(struct appliance *a)
 	free(a->keymap);
 	free(a->fw);
 	memset(a, 0, sizeof(*a));
+}
+
+int
+appliance_devs(const char *sys, struct dev_box *b)
+{
+	if (dev_box_read(sys, NULL, b) != 0)
+		return (-1);
+	dev_box_facts(sys, NULL, b);
+	dev_box_rows_by_id(b);
+	return (0);
+}
+
+/* The ROM file's enable, sysfs's alone: a test's tree is read as it is. */
+static int
+rom_enable(int fd, int on)
+{
+	struct statfs	sf;
+
+	if (fstatfs(fd, &sf) != 0)
+		return (-1);
+	if (sf.f_type != SYSFS_MAGIC)
+		return (0);
+	return (pwrite(fd, on ? "1" : "0", 1, 0) == 1 ? 0 : -1);
+}
+
+int
+appliance_rom_read(const char *sysroot, const char *addr,
+    struct gpu_rom_rec *rec)
+{
+	unsigned long long	 lo, hi, fl;
+	uint8_t			*buf;
+	char			 rom[PATH_MAX], res[PATH_MAX], line[128];
+	FILE			*f;
+	uint64_t		 len, off = 0;
+	ssize_t			 n;
+	int			 fd, i = 0, rc = -1;
+
+	memset(rec, 0, sizeof(*rec));
+	if (gpu_rom_id_read(sysroot, addr, &rec->id) != 0 ||
+	    snprintf(rom, sizeof(rom), "%s/bus/pci/devices/%s/rom", sysroot,
+	    addr) >= (int)sizeof(rom) || snprintf(res, sizeof(res),
+	    "%s/bus/pci/devices/%s/resource", sysroot, addr) >=
+	    (int)sizeof(res))
+		return (-1);
+	if (access(rom, F_OK) != 0)
+		return (errno == ENOENT ? 1 : -1);
+	/* The seventh line of resource, the ROM BAR, as rom_read reads it. */
+	if ((f = fopen(res, "re")) == NULL)
+		return (-1);
+	for (; i < 7 && fgets(line, sizeof(line), f) != NULL; i++)
+		;
+	(void)fclose(f);
+	if (i != 7 || sscanf(line, "%llx %llx %llx", &lo, &hi, &fl) != 3)
+		return (-1);
+	if (hi == 0 || hi < lo)
+		return (1);
+	len = hi - lo + 1;
+	if (len > GPU_ROM_MAX || (buf = malloc(len)) == NULL)
+		return (-1);
+	memset(buf, 0xff, len);
+	if ((fd = open(rom, O_RDWR | O_CLOEXEC | O_NOFOLLOW)) < 0 &&
+	    (fd = open(rom, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)) < 0)
+		goto out;
+	if (rom_enable(fd, 1) == 0) {
+		while (off < len && (n = pread(fd, buf + off, len - off,
+		    (off_t)off)) > 0)
+			off += (uint64_t)n;
+		(void)rom_enable(fd, 0);
+	}
+	(void)close(fd);
+	if (off == 0)
+		goto out;
+	rec->src = lo == 0 || (fl & GPU_ROM_SHADOW) ? GPU_ROM_SRC_BOOT :
+	    GPU_ROM_SRC_CARD;
+	rec->len = len;
+	rec->watched = gpu_rom_walk(buf, len);
+	sha256(buf, len, rec->sha);
+	rc = 0;
+out:
+	free(buf);
+	return (rc);
+}
+
+int
+appliance_rom_asked(const struct dev_box *b, size_t g, int nic)
+{
+	const struct gpu_row	*r;
+
+	if (g >= b->ng || (int)b->g[g].fi == b->disp || !dev_box_usable(b, g))
+		return (0);
+	if (nic)
+		return (1);
+	r = b->g[g].row[gpu_path_slot(GPU_VFIO)];
+	return (r != NULL && r->state == GPU_ALLOWED);
+}
+
+/* The box's device at addr, kept (dev_box_read): its index, or b->ng. */
+static size_t
+dev_at(const struct dev_box *b, const char *addr)
+{
+	size_t	g;
+
+	for (g = 0; g < b->ng; g++)
+		if (strcmp(b->fn[b->g[g].fi].addr, addr) == 0)
+			break;
+	return (g);
+}
+
+int
+appliance_approvals(const struct install_answer *ans, const char *sys,
+    const char *kernels, uint64_t now, struct appliance *app)
+{
+	struct dev_box		 b;
+	struct gpu_nic_rec	*n;
+	struct gpu_rom_rec	*r;
+	const char		*addr;
+	uint8_t			 kernel[GPU_ROM_SHA], boxid[GPU_ROM_SHA];
+	char			 ids[32], hex[2 * GPU_ROM_SHA + 1];
+	size_t			 i, g, j;
+	int			 k, rc = -1;
+
+	if (ans->nnic_allow == 0 && ans->nrom_approve == 0)
+		return (0);
+	if (appliance_devs(sys, &b) != 0) {
+		warnx("nic_allow, rom_approve: PCI devices unread");
+		return (-1);
+	}
+	if (ans->nnic_allow > 0 && gpu_box_ident(sys, boxid) != 0) {
+		warnx("nic_allow: no box identity");
+		goto out;
+	}
+	if (ans->nnic_allow > 0 && kernels_flavor_sha(kernels, "netvm",
+	    kernel) != 0) {
+		warnx("nic_allow: no net VM kernel");
+		goto out;
+	}
+	for (i = 0; i < ans->nnic_allow; i++) {
+		addr = ans->nic_allow[i].addr;
+		n = &app->nicrec[i];
+		memset(n, 0, sizeof(*n));
+		if ((g = dev_at(&b, addr)) == b.ng ||
+		    !dev_box_installable(&b, g) ||
+		    gpu_rom_id_read(sys, addr, &n->id) != 0) {
+			warnx("nic_allow[%s]: not allowed here", addr);
+			goto out;
+		}
+		(void)snprintf(ids, sizeof(ids), "%04x:%04x:%04x:%04x",
+		    n->id.vendor, n->id.device, n->id.subvendor,
+		    n->id.subdevice);
+		if (strcmp(ids, ans->nic_allow[i].value) != 0) {
+			warnx("nic_allow[%s]: %s here", addr, ids);
+			goto out;
+		}
+		n->group = (uint32_t)b.fn[b.g[g].fi].group;
+		memcpy(n->kernel, kernel, sizeof(n->kernel));
+		memcpy(n->box, boxid, sizeof(n->box));
+		n->when = now;
+		n->how = GPU_ROM_HOW_INSTALL;
+	}
+	for (i = 0; i < ans->nrom_approve; i++) {
+		addr = ans->rom_approve[i].addr;
+		r = &app->rom[i];
+		if ((g = dev_at(&b, addr)) == b.ng ||
+		    (int)b.g[g].fi == b.disp) {
+			warnx("rom_approve[%s]: no such device", addr);
+			goto out;
+		}
+		/* Only what the wizard asks: the release's, or allowed here. */
+		for (j = 0; j < ans->nnic_allow &&
+		    strcmp(ans->nic_allow[j].addr, addr) != 0; j++)
+			;
+		if (!appliance_rom_asked(&b, g, j < ans->nnic_allow)) {
+			warnx("rom_approve[%s]: not askable", addr);
+			goto out;
+		}
+		if ((k = appliance_rom_read(sys, addr, r)) != 0) {
+			warnx("rom_approve[%s]: %s", addr, k > 0 ? "no ROM" :
+			    "ROM unread");
+			goto out;
+		}
+		for (j = 0; j < GPU_ROM_SHA; j++)
+			(void)snprintf(hex + 2 * j, 3, "%02x", r->sha[j]);
+		if (strcmp(hex, ans->rom_approve[i].value) != 0) {
+			warnx("rom_approve[%s]: ROM differs", addr);
+			goto out;
+		}
+		r->when = now;
+		r->how = GPU_ROM_HOW_INSTALL;
+	}
+	app->in.nicrec = app->nicrec;
+	app->in.nnicrec = ans->nnic_allow;
+	app->in.rom = app->rom;
+	app->in.nrom = ans->nrom_approve;
+	rc = 0;
+out:
+	dev_box_free(&b);
+	return (rc);
 }

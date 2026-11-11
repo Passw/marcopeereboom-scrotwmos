@@ -428,7 +428,7 @@ test_nic(void)
 	    memcmp(got.box, bx, sizeof(bx)) == 0 &&
 	    strcmp(got.id.addr, i225.addr) == 0, "packed and parsed back");
 	ok = gpu_nic_rec_parse(b, sizeof(b) - 1, &got) == -1;
-	b[44] = 1;
+	b[44] = 2;
 	ok = ok && gpu_nic_rec_parse(b, sizeof(b), &got) == -1;
 	gpu_nic_rec_pack(&r, b);
 	b[0] = 'X';
@@ -505,6 +505,7 @@ test_nic(void)
 	    "a changed byte: does not open");
 	len = gpu_nic_rec_seal(master, &r, name, env, sizeof(env));
 	ok = len != 0 && put_file(dfd, name, env, len) == 0;
+	memset(&rr, 0, sizeof(rr));
 	rr.id = ada;
 	rr.src = GPU_ROM_SRC_NONE;
 	rr.len = rr.watched = 0;
@@ -620,6 +621,110 @@ test_f9_line(void)
 	    "F9: a NIC measured here: its day, approved");
 }
 
+/*
+ * Approved at install (doc/design-nic-measure.md, "At install"): each
+ * record keeps its how, F9 says it, GPU_ROMS carries it; another how,
+ * or the wire's pad set, refused.
+ */
+static void
+test_install(void)
+{
+	struct gpu_rom_rec	r, p;
+	struct gpu_nic_rec	n, q;
+	struct helper_gpu_roms	w;
+	uint8_t			b[GPU_ROM_NOTE_LEN];
+	char			buf[256];
+	char			dir2[] = "/tmp/test_gpu_rom_id.XXXXXX";
+	char			path[300];
+	struct gpu_rom_id	id;
+	FILE			*f;
+	int			ok;
+
+	printf("approved at install:\n");
+	rec_of(&r, GPU_ROM_SRC_CARD);
+	r.how = GPU_ROM_HOW_INSTALL;
+	gpu_rom_rec_pack(&r, b);
+	ok = gpu_rom_rec_parse(b, GPU_ROM_REC_LEN, &p) == 0 &&
+	    p.how == GPU_ROM_HOW_INSTALL;
+	r.how = GPU_ROM_HOW_HERE;
+	gpu_rom_rec_pack(&r, b);
+	ok = ok && gpu_rom_rec_parse(b, GPU_ROM_REC_LEN, &p) == 0 &&
+	    p.how == GPU_ROM_HOW_HERE;
+	b[100] = 2;
+	tally_check(ok && gpu_rom_rec_parse(b, GPU_ROM_REC_LEN, &p) == -1,
+	    "a ROM record's how kept; another refused");
+	memset(&n, 0, sizeof(n));
+	n.id = i225;
+	n.group = 17;
+	n.how = GPU_ROM_HOW_INSTALL;
+	gpu_nic_rec_pack(&n, b);
+	ok = gpu_nic_rec_parse(b, GPU_NIC_REC_LEN, &q) == 0 &&
+	    q.how == GPU_ROM_HOW_INSTALL && q.group == 17;
+	b[44] = 2;
+	tally_check(ok && gpu_nic_rec_parse(b, GPU_NIC_REC_LEN, &q) == -1,
+	    "a NIC record's how kept; another refused");
+
+	memset(&w, 0, sizeof(w));
+	w.n = 2;
+	(void)strlcpy(w.r[0].addr, "0000:59:00.0", sizeof(w.r[0].addr));
+	w.r[0].vendor = 0x8086;
+	w.r[0].device = 0x15f3;
+	w.r[0].subvendor = 0x8086;
+	w.r[0].kind = HELPER_ROM_KIND_NIC;
+	w.r[0].how = GPU_ROM_HOW_INSTALL;
+	w.r[0].when = 1794355200;
+	(void)strlcpy(w.r[1].addr, "0000:01:00.0", sizeof(w.r[1].addr));
+	w.r[1].vendor = 0x10de;
+	w.r[1].device = 0x28b8;
+	w.r[1].src = GPU_ROM_SRC_CARD;
+	w.r[1].len = 1 << 20;
+	w.r[1].watched = 62 * 1024;
+	w.r[1].sha[0] = 0xab;
+	w.r[1].how = GPU_ROM_HOW_INSTALL;
+	w.r[1].when = 1794355200;
+	ok = gpu_roms_check(&w) == 0;
+	gpu_rom_line(&w.r[0], "here", buf, sizeof(buf));
+	ok = ok && strcmp(buf, "0000:59:00.0 8086:15f3 8086:0000, approved "
+	    "at install 2026-11-11, here") == 0;
+	gpu_rom_line(&w.r[1], "here", buf, sizeof(buf));
+	tally_check(ok && strcmp(buf, "0000:01:00.0 10de:28b8 0000:0000, card, "
+	    "62 of 1024 KiB watched, sha256 ab000000, approved at install "
+	    "2026-11-11, here") == 0, "F9: approved at install, its day");
+	w.r[1].how = 2;
+	ok = gpu_roms_check(&w) == -1;
+	w.r[1].how = GPU_ROM_HOW_INSTALL;
+	w.r[1].pad = 1;
+	tally_check(ok && gpu_roms_check(&w) == -1,
+	    "GPU_ROMS: another how, or its pad set, refused");
+
+	/* The identity read from sysfs: its ids and its subsystem's. */
+	ok = mkdtemp(dir2) != NULL;
+	(void)snprintf(path, sizeof(path), "mkdir -p "
+	    "%s/bus/pci/devices/0000:59:00.0", dir2);
+	ok = ok && system(path) == 0;
+	(void)snprintf(path, sizeof(path), "%s/bus/pci/devices/0000:59:00.0/"
+	    "vendor", dir2);
+	ok = ok && (f = fopen(path, "w")) != NULL &&
+	    fputs("0x8086\n", f) >= 0 && fclose(f) == 0;
+	(void)snprintf(path, sizeof(path), "%s/bus/pci/devices/0000:59:00.0/"
+	    "device", dir2);
+	ok = ok && (f = fopen(path, "w")) != NULL &&
+	    fputs("0x15f3\n", f) >= 0 && fclose(f) == 0;
+	(void)snprintf(path, sizeof(path), "%s/bus/pci/devices/0000:59:00.0/"
+	    "subsystem_vendor", dir2);
+	ok = ok && (f = fopen(path, "w")) != NULL &&
+	    fputs("0x1458\n", f) >= 0 && fclose(f) == 0;
+	tally_check(ok && gpu_rom_id_read(dir2, "0000:59:00.0", &id) == 0 &&
+	    id.vendor == 0x8086 && id.device == 0x15f3 &&
+	    id.subvendor == 0x1458 && id.subdevice == 0 &&
+	    strcmp(id.addr, "0000:59:00.0") == 0 &&
+	    gpu_rom_id_read(dir2, "0000:5a:00.0", &id) == -1 &&
+	    gpu_rom_id_read(dir2, "nonsense", &id) == -1,
+	    "an identity read from sysfs; none of a device not there");
+	(void)snprintf(path, sizeof(path), "rm -rf '%s'", dir2);
+	(void)system(path);
+}
+
 /* An image at rom + at: n sectors, last or not, its PCIR at 0x1c. */
 static void
 image(uint8_t *rom, size_t at, uint16_t n, int last)
@@ -718,7 +823,7 @@ test_no_write(const char *src)
 int
 main(int argc, char *argv[])
 {
-	tally_plan(89);
+	tally_plan(94);
 	printf("a held GPU's ROM record:\n");
 	test_format();
 	test_reader();
@@ -726,6 +831,7 @@ main(int argc, char *argv[])
 	test_nic();
 	test_judge();
 	test_f9_line();
+	test_install();
 	test_walk();
 	test_no_write(argc > 1 ? argv[1] : "../lib/libsession/gpu_rom.c");
 	return (tally_done());

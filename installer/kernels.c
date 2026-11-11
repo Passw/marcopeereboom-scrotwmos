@@ -569,6 +569,51 @@ out:
 }
 
 int
+kernels_flavor_sha(const char *src, const char *flavor, uint8_t out[32])
+{
+	struct kernels_lay	 l;
+	const uint8_t		*pub;
+	char			 f[64], v[64], h[128], b[128], *line, *nl;
+	size_t			 publen, i;
+	unsigned int		 x;
+	int			 srcfd, rc = -1;
+
+	memset(&l, 0, sizeof(l));
+	if ((pub = appliance_kernel_key(&publen)) == NULL)
+		return (-1);
+	if ((srcfd = open(src, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) {
+		warn("kernels: %s", src);
+		return (-1);
+	}
+	if (!index_read(srcfd, &l, pub, publen, "the index") ||
+	    strlen((char *)l.index) != l.ilen) {
+		(void)close(srcfd);
+		goto out;
+	}
+	(void)close(srcfd);
+	for (line = (char *)l.index; *line != '\0'; line = nl + 1) {
+		if ((nl = strchr(line, '\n')) == NULL)
+			break;
+		*nl = '\0';
+		if (sscanf(line, "%63s %63s %127s %127s", f, v, h, b) == 4 &&
+		    strcmp(f, flavor) == 0 && strlen(h) == SHA256_HEX - 1 &&
+		    strspn(h, "0123456789abcdef") == SHA256_HEX - 1) {
+			for (i = 0; i < 32; i++) {
+				(void)sscanf(h + 2 * i, "%2x", &x);
+				out[i] = (uint8_t)x;
+			}
+			rc = 0;
+			break;
+		}
+	}
+	if (rc != 0)
+		warnx("kernels: %s: not in the index", flavor);
+out:
+	free(l.index);
+	return (rc);
+}
+
+int
 fill_kernels(const char *src, const char *mnt, int host)
 {
 	const uint8_t	*pub;

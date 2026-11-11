@@ -44,6 +44,8 @@
 #define GPU_ROM_SRC_NONE	0	/* "no image" */
 #define GPU_ROM_SRC_CARD	1	/* the card's ROM BAR */
 #define GPU_ROM_SRC_BOOT	2	/* the firmware's boot copy */
+/* resource's flags: IORESOURCE_ROM_SHADOW, the boot copy in RAM. */
+#define GPU_ROM_SHADOW		0x2
 
 /* A GPU, as the record names it. */
 struct gpu_rom_id {
@@ -51,6 +53,14 @@ struct gpu_rom_id {
 	uint32_t	vendor, device;
 	uint32_t	subvendor, subdevice;
 };
+
+/*
+ * Where a record was approved: on the running box (F9's ROM, F5's NIC),
+ * or at install, the wizard's question (doc/design-nic-measure.md, "At
+ * install"): only F9's words differ.
+ */
+#define GPU_ROM_HOW_HERE	0
+#define GPU_ROM_HOW_INSTALL	1
 
 /* What a record holds, or what a probe read. */
 struct gpu_rom_rec {
@@ -60,6 +70,7 @@ struct gpu_rom_rec {
 	uint64_t		watched;	/* bytes the walk covers */
 	uint8_t			sha[GPU_ROM_SHA];
 	uint64_t		when;		/* the approval, s since 1970 */
+	uint32_t		how;		/* GPU_ROM_HOW_* */
 };
 
 /* Who was last given the GPU, and whether its ROM changed after. */
@@ -144,6 +155,7 @@ struct gpu_nic_rec {
 	uint8_t			kernel[GPU_ROM_SHA];	/* the net VM's */
 	uint8_t			box[GPU_ROM_SHA];	/* gpu_box_ident's */
 	uint64_t		when;		/* the approval, s since 1970 */
+	uint32_t		how;		/* GPU_ROM_HOW_* */
 };
 
 /*
@@ -227,5 +239,13 @@ const char	*gpu_rom_src_words(uint32_t src);
 #define GPU_ROM_NICS_MAX	16
 int	gpu_rom_nics(const char *sysroot, struct gpu_rom_id *out,
 	    size_t max);
+
+/*
+ * The function at addr under sysroot (/sys): its identity into id, its
+ * ids and its subsystem's.  0, or -1 when its vendor or device does not
+ * read.
+ */
+int	gpu_rom_id_read(const char *sysroot, const char *addr,
+	    struct gpu_rom_id *id);
 
 #endif /* _SESSION_GPU_ROM_H_ */

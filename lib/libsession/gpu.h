@@ -529,6 +529,15 @@ int	dev_box_is_here(const struct dev_box *box, size_t g);
  * here).  1 or 0.
  */
 int	dev_box_measurable(const struct dev_box *box, size_t g);
+/*
+ * Whether NIC g may be allowed at install (doc/design-nic-measure.md, "At
+ * install"): the box read on the stick, its facts (dev_box_facts) and
+ * its rows by id (dev_box_rows_by_id); a network function on no
+ * Thunderbolt, its box usable for it, its release row "none" or
+ * "deferred"; its IOMMU group read whole, each member but a port a
+ * network function of its own card (its slot).  1 or 0.
+ */
+int	dev_box_installable(const struct dev_box *box, size_t g);
 void	dev_box_free(struct dev_box *box);
 /*
  * Whether fn[j] is in GPU g's unit: g itself; for a network function,

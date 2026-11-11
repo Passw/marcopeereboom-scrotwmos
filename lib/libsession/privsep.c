@@ -5167,6 +5167,7 @@ handle_gpu_roms(int ctl_fd)
 		r.r[i].len = rec[i].len;
 		r.r[i].watched = rec[i].watched;
 		r.r[i].when = rec[i].when;
+		r.r[i].how = rec[i].how;
 		memcpy(r.r[i].sha, rec[i].sha, sizeof(r.r[i].sha));
 	}
 	/* Then the NICs measured here, in the room the ROMs left. */
@@ -5182,6 +5183,7 @@ handle_gpu_roms(int ctl_fd)
 			r.r[r.n].kind = HELPER_ROM_KIND_NIC;
 			r.r[r.n].src = GPU_ROM_SRC_NONE;
 			r.r[r.n].when = nic[i].when;
+			r.r[r.n].how = nic[i].how;
 			memcpy(r.r[r.n].sha, nic[i].kernel,
 			    sizeof(r.r[r.n].sha));
 		}
@@ -5646,8 +5648,9 @@ monitor_nic_here(void)
 		rc = monitor_keys_nic(monitor_gpu_dir, &id, &rec);
 		if (mon_nicm_apply(&devs, g, &id, rc, &rec,
 		    monitor_netvm_kernel, boxid, &why))
-			warnx("nicm: %s: measured here, approved: allowed",
-			    id.addr);
+			warnx("nicm: %s: %s: allowed", id.addr,
+			    rec.how == GPU_ROM_HOW_INSTALL ?
+			    "approved at install" : "measured here, approved");
 		else if (why >= GPU_NIC_REC_DEVICE && why <= GPU_NIC_REC_BOX)
 			warnx("nicm: %s: its record: %s: not used", id.addr,
 			    w[why]);

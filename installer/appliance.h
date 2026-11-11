@@ -146,6 +146,8 @@ struct appliance {
 	char			*esp;		/* where it mounts */
 	uint8_t			*fw;		/* in.fw: firmware_collect's */
 	struct gpu_rom_id	 nic[GPU_ROM_NICS_MAX];	/* in.nic */
+	struct gpu_rom_rec	 rom[INSTALL_DEVS_MAX];	/* in.rom */
+	struct gpu_nic_rec	 nicrec[INSTALL_DEVS_MAX]; /* in.nicrec */
 };
 
 /*
@@ -564,6 +566,77 @@ int	kernels_fetch(const char *url, const char *dir);
  * none is.
  */
 const uint8_t	*appliance_kernel_key(size_t *len);
+/*
+ * The sha256 of flavor's blob in the release's VM kernels at src, as
+ * its index names it, the index verified under the kernel key built in:
+ * the digest the monitor reads from the world's kernel store laid from
+ * it (kernel_blob_resolve).  0, or -1 said.
+ */
+int	kernels_flavor_sha(const char *src, const char *flavor,
+	    uint8_t out[32]);
+
+/*
+ * swmtool update's NIC approvals kept (doc/design-nic-measure.md,
+ * "Updates"): each NIC record of a world, under its master in the GPU
+ * directory gfd, bound to this box (box) and to a net VM kernel not
+ * kernel, sealed again for it, its card, address, group, box and how as
+ * they were, into out (at most max, *n of them; those past it said, "NIC
+ * records: N not kept").  Another box's: left.  0, or -1 said.
+ * upgrade_nic_put: each written over its old one, "NIC <addr>: approval
+ * kept" said, the directory synced.  0, or -1 said.
+ */
+#define UPGRADE_NICS_MAX	16
+struct upgrade_nic {
+	char	name[KEYS_BLOB_NAME_LEN + 1];
+	uint8_t	env[KEYS_BLOB_OVERHEAD + GPU_NIC_REC_LEN];
+	size_t	len;
+	char	addr[16];
+};
+int	upgrade_nic_reseal(int gfd, const uint8_t master[KEYS_MASTER_LEN],
+	    const uint8_t kernel[GPU_ROM_SHA], const uint8_t box[GPU_ROM_SHA],
+	    struct upgrade_nic *out, size_t max, size_t *n);
+int	upgrade_nic_put(int gfd, const struct upgrade_nic *nic, size_t n);
+
+/*
+ * The devices at install (doc/design-nic-measure.md, "At install"): the
+ * box under sys (/sys) read as the boot reads it, its fixed facts, its
+ * rows by id.  0, or -1 with the PCI devices unreadable.
+ */
+struct dev_box;
+int	appliance_devs(const char *sys, struct dev_box *b);
+/*
+ * The ROM of the function at addr under sysroot as the probe reads it
+ * through VFIO (mon_probe.c, rom_read), read through sysfs instead: the
+ * install's reading, which the first boot's probe must match.  Its
+ * source by the ROM BAR's resource line (a start of 0 or the shadow
+ * flag: the boot copy); its length the BAR's, as VFIO's ROM region; the
+ * images the kernel maps (the rom file, enabled first when it is
+ * sysfs's), 0xff past them as VFIO serves them; the digest and the walk
+ * over that length.  Its identity (gpu_rom_id_read) and the reading into
+ * rec, when 0.  0 read; 1 no ROM image; -1 not read.
+ */
+int	appliance_rom_read(const char *sysroot, const char *addr,
+	    struct gpu_rom_rec *rec);
+
+/*
+ * Whether the install asks of device g's ROM: not the display GPU, its
+ * box usable for it, its whole-device row allowed by the release, or
+ * (nic) allowed at this install.  1 or 0.
+ */
+int	appliance_rom_asked(const struct dev_box *b, size_t g, int nic);
+/*
+ * The plan's nic_allow and rom_approve as records into app (app->in.rom,
+ * .nicrec), approved at install (GPU_ROM_HOW_INSTALL) on day now: each
+ * NIC one the box under sys may allow at install (dev_box_installable),
+ * its ids the plan's, bound to its group, the box (gpu_box_ident) and the
+ * net VM's kernel of the release's kernels (kernels_flavor_sha); each
+ * ROM one the wizard asks (appliance_rom_asked), the device's
+ * (appliance_rom_read), its sha256 the plan's.  None:
+ * 0.  0, or -1 said, a plan another box's: nothing laid.
+ */
+int	appliance_approvals(const struct install_answer *ans,
+	    const char *sys, const char *kernels, uint64_t now,
+	    struct appliance *app);
 /*
  * What C lays in a byol root, rootfd mounted at mnt (swmtool fill byol):
  * the tree under /usr/lib/scrotwmos, root's, swm-wl and scrotwmctl on

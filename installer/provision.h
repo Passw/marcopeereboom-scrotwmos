@@ -202,6 +202,16 @@ struct prov_install {
 	 */
 	const struct gpu_rom_id	*nic;
 	size_t			 nnic;
+	/*
+	 * The devices approved at install (appliance_approvals): each ROM
+	 * record (KEYS_BLOB_GPU) and each NIC record (KEYS_BLOB_NIC) sealed
+	 * for each world made beside the NICs' above, as F9's and F5's
+	 * approvals seal them; their first boot applies them.
+	 */
+	const struct gpu_rom_rec *rom;
+	size_t			 nrom;
+	const struct gpu_nic_rec *nicrec;
+	size_t			 nnicrec;
 	const char		*swmdata_dir;
 	int			 crash_test;	/* a test: PROVISION_CRASH_* */
 	/*

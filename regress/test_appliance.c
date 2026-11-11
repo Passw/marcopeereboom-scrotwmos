@@ -207,7 +207,9 @@
 #include "lib/libsession/dmcrypt.h"
 #include "tally.h"
 #include "lib/libsession/dom0_fstab.h"	/* dom0_label_dev */
+#include "lib/libsession/gpu.h"
 #include "lib/libsession/gpu_rom.h"
+#include "lib/libsession/mon_nicm.h"	/* mon_nicm_apply */
 #include "lib/libsession/mon_place.h"	/* a place's record */
 #include "lib/libsession/mon_points.h"	/* a home's points */
 #include "lib/libsession/session.h"	/* session_store_stamp */
@@ -2285,6 +2287,8 @@ up_state_of(const char *esp, struct up_state *s)
 	size_t	 k;
 	int	 rc = -1;
 
+	/* Whole, its bytes past each length too: up_one_done compares it. */
+	memset(s, 0, sizeof(*s));
 	at(esp, e, sizeof(e));
 	(void)snprintf(p, sizeof(p), "%s/%s", e, PROVISION_WRAP_NAME);
 	if ((w = slurp(p, &s->wraplen)) == NULL ||
@@ -6337,6 +6341,102 @@ gpu_sys(const char *name, const char *vendor)
 	}
 }
 
+/* One PCI function under the sysfs d, in IOMMU group grp. */
+static void
+dev_fn(const char *d, const char *addr, const char *cls, const char *vd,
+    const char *dv, int grp)
+{
+	char	p[700], g[700];
+
+	(void)snprintf(p, sizeof(p), "%s/bus/pci/devices/%s", d, addr);
+	(void)mkdirs(p, 0755);
+	(void)snprintf(g, sizeof(g), "%s/kernel/iommu_groups/%d/devices", d,
+	    grp);
+	(void)mkdirs(g, 0755);
+	(void)snprintf(p, sizeof(p), "%s/kernel/iommu_groups/%d/devices/%s", d,
+	    grp, addr);
+	puts_to(p, "", 0644);
+	(void)snprintf(p, sizeof(p), "%s/bus/pci/devices/%s/iommu_group", d,
+	    addr);
+	(void)snprintf(g, sizeof(g), "../../../kernel/iommu_groups/%d", grp);
+	if (symlink(g, p) != 0)
+		err(1, "symlink %s", p);
+#define DEV_PUT(f, v) do { \
+	(void)snprintf(p, sizeof(p), "%s/bus/pci/devices/%s/" f, d, addr); \
+	puts_to(p, v, 0644); \
+} while (0)
+	DEV_PUT("class", cls);
+	DEV_PUT("vendor", vd);
+	DEV_PUT("device", dv);
+	DEV_PUT("subsystem_vendor", "0x8086\n");
+	DEV_PUT("subsystem_device", "0x0000\n");
+	DEV_PUT("boot_vga", strcmp(cls, "0x030000\n") == 0 ? "1\n" : "0\n");
+	/* A 512-byte image in a 64 KiB ROM BAR. */
+	DEV_PUT("resource", "0x0 0x0 0x0\n0x0 0x0 0x0\n0x0 0x0 0x0\n"
+	    "0x0 0x0 0x0\n0x0 0x0 0x0\n0x0 0x0 0x0\n"
+	    "0x00000000fe000000 0x00000000fe00ffff 0x0000000000046200\n");
+#undef DEV_PUT
+	{
+		uint8_t	rom[512];
+
+		memset(rom, 0, sizeof(rom));
+		rom[0] = 0x55;
+		rom[1] = 0xaa;
+		memcpy(rom + 2, addr, strlen(addr));
+		(void)snprintf(p, sizeof(p), "%s/bus/pci/devices/%s/rom", d,
+		    addr);
+		put(p, rom, sizeof(rom), 0600);
+	}
+}
+
+/*
+ * name, a box of a display GPU, an excluded GPU (10de:1000) and NIC
+ * 0000:59:00.0 (8086:15f3, the catch-all row, "none"), each with a ROM,
+ * the NIC alone in group 12, or shared with a USB controller; its
+ * identity, a product_uuid.  Its sysfs into d.
+ */
+static void
+dev_sys(const char *name, int shared, char *d, size_t cap)
+{
+	char	p[700], cmd[800];
+
+	at(name, d, cap);
+	(void)snprintf(cmd, sizeof(cmd), "rm -rf '%s'", d);
+	(void)system(cmd);
+	dev_fn(d, "0000:00:02.0", "0x030000\n", "0x8086\n", "0x9a49\n", 1);
+	dev_fn(d, "0000:59:00.0", "0x020000\n", "0x8086\n", "0x15f3\n", 12);
+	/* An NVIDIA before Turing: its row excluded, its ROM never asked. */
+	dev_fn(d, "0000:01:00.0", "0x030200\n", "0x10de\n", "0x1000\n", 2);
+	if (shared)
+		dev_fn(d, "0000:5b:00.0", "0x0c0330\n", "0x1b21\n",
+		    "0x1242\n", 12);
+	(void)snprintf(p, sizeof(p), "%s/class/dmi/id", d);
+	(void)mkdirs(p, 0755);
+	(void)snprintf(p, sizeof(p), "%s/class/dmi/id/product_uuid", d);
+	puts_to(p, "4c4c4544-0042-3510-8051-b4c04f4e3432\n", 0644);
+}
+
+/* appliance_approvals with its refusal's words kept off the screen. */
+static int
+caught_approvals(const struct install_answer *ans, const char *sys,
+    const char *ks, struct appliance *app)
+{
+	int	o2, nul, rc;
+
+	(void)fflush(stderr);
+	o2 = dup(STDERR_FILENO);
+	if ((nul = open("/dev/null", O_WRONLY | O_CLOEXEC)) >= 0) {
+		(void)dup2(nul, STDERR_FILENO);
+		(void)close(nul);
+	}
+	rc = appliance_approvals(ans, sys, ks, 1794355200, app);
+	if (o2 >= 0) {
+		(void)dup2(o2, STDERR_FILENO);
+		(void)close(o2);
+	}
+	return (rc);
+}
+
 /*
  * name, a box of two network functions, as SWM_SYS: an RTL8111 with no ROM
  * image, which the install records, and a Wi-Fi card with one, which it
@@ -7964,6 +8064,257 @@ main(int argc, char **argv)
 	else
 		FAILM(buf);
 	unbuild(&b);
+
+	/* ---- the devices approved at install (nic_allow, rom_approve) ---- */
+	TEST("approvals: F5's NIC record and F9's ROM record, at install");
+	{
+		struct install_answer	 ans;
+		struct appliance	 app;
+		struct gpu_nic_rec	 nr;
+		struct gpu_rom_rec	 rr, seen;
+		struct dev_box		 db;
+		struct gpu_rom_id	 nid;
+		uint8_t			 m[KEYS_MASTER_LEN];
+		uint8_t			 kern[32], bx[32];
+		uint8_t			 env[KEYS_BLOB_OVERHEAD +
+					     GPU_ROM_NOTE_LEN];
+		char			 sys[512], ks[600], hex[65];
+		char			 gd[400], extra[600];
+		char			 nm[KEYS_BLOB_NAME_LEN + 1];
+		size_t			 len, g;
+		int			 gfd = -1, why;
+
+		dev_sys("apsys", 0, sys, sizeof(sys));
+		at("rel/" APPLIANCE_KERNELS_NAME, ks, sizeof(ks));
+		ok = appliance_rom_read(sys, "0000:59:00.0", &seen) == 0 &&
+		    seen.src == GPU_ROM_SRC_CARD && seen.len == 65536 &&
+		    seen.watched == 0;
+		for (i = 0; i < 32; i++)
+			(void)snprintf(hex + 2 * i, 3, "%02x", seen.sha[i]);
+		(void)snprintf(extra, sizeof(extra), "%s"
+		    "nic_allow[0000:59:00.0] = 8086:15f3:8086:0000\n"
+		    "rom_approve[0000:59:00.0] = %s\n", EXTRA_DEFAULT, hex);
+		answer_at("ap.conf", "us", FAKE_DISK, "UTC", REPO, extra);
+		at("ap.conf", p, sizeof(p));
+		memset(&app, 0, sizeof(app));
+		ok = ok && answer_parse(p, &ans) == 0;
+		ok = ok && appliance_approvals(&ans, sys, ks, 1794355200,
+		    &app) == 0 && app.in.nnicrec == 1 && app.in.nrom == 1 &&
+		    kernels_flavor_sha(ks, "netvm", kern) == 0 &&
+		    gpu_box_ident(sys, bx) == 0 &&
+		    app.nicrec[0].group == 12 &&
+		    app.nicrec[0].how == GPU_ROM_HOW_INSTALL &&
+		    app.nicrec[0].when == 1794355200 &&
+		    memcmp(app.nicrec[0].kernel, kern, 32) == 0 &&
+		    memcmp(app.nicrec[0].box, bx, 32) == 0 &&
+		    app.rom[0].how == GPU_ROM_HOW_INSTALL &&
+		    memcmp(app.rom[0].sha, seen.sha, 32) == 0;
+		/* Sealed as provision seals them, opened as the monitor. */
+		memset(m, 0x6d, sizeof(m));
+		at("apgpu", gd, sizeof(gd));
+		ok = ok && mkdirs(gd, 0700) == 0 && (gfd = open(gd, O_RDONLY |
+		    O_DIRECTORY | O_CLOEXEC)) >= 0 &&
+		    (len = gpu_nic_rec_seal(m, &app.nicrec[0], nm, env,
+		    sizeof(env))) != 0;
+		if (ok) {
+			(void)snprintf(p, sizeof(p), "%s/%s", gd, nm);
+			put(p, env, len, 0600);
+			ok = (len = gpu_rom_rec_seal(m, &app.rom[0], nm, env,
+			    sizeof(env))) != 0;
+		}
+		if (ok) {
+			(void)snprintf(p, sizeof(p), "%s/%s", gd, nm);
+			put(p, env, len, 0600);
+		}
+		ok = ok && gpu_rom_id_read(sys, "0000:59:00.0", &nid) == 0 &&
+		    gpu_nic_rec_read(gfd, m, &nid, &nr) == 0 &&
+		    memcmp(&nr.id, &app.nicrec[0].id, sizeof(nr.id)) == 0 &&
+		    nr.group == 12 && nr.how == GPU_ROM_HOW_INSTALL &&
+		    gpu_rom_rec_read(gfd, m, &nid, &rr) == 0 &&
+		    rr.how == GPU_ROM_HOW_INSTALL &&
+		    gpu_rom_judge(0, &rr, &seen, NULL) == GPU_ROM_APPROVED;
+		/* The boot's apply: the box held as the hold holds it. */
+		ok = ok && appliance_devs(sys, &db) == 0;
+		for (g = 0; ok && g < db.ng; g++)
+			if (strcmp(db.fn[db.g[g].fi].addr, "0000:59:00.0") == 0)
+				break;
+		if (ok && g < db.ng) {
+			db.fn[db.g[g].fi].held = 1;
+			ok = mon_nicm_apply(&db, g, &nid, 0, &nr, kern, bx,
+			    &why) == 1 && dev_box_is_here(&db, g);
+		} else
+			ok = 0;
+		if (ok)
+			dev_box_free(&db);
+		if (gfd >= 0)
+			(void)close(gfd);
+		answer_free(&ans);
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM("a record not made, not sealed, or not applied");
+
+	TEST("approvals refused: another card, ROM, address or a shared group");
+	{
+		static const char *const	 bad[] = {
+			"nic_allow[0000:59:00.0] = 8086:15f3:8086:0001\n",
+			"nic_allow[0000:5a:00.0] = 8086:15f3:8086:0000\n",
+			"nic_allow[0000:59:00.0] = 8086:15f3:8086:0000\n"
+			    "rom_approve[0000:59:00.0] = 00000000000000000000"
+			    "00000000000000000000000000000000000000000000\n",
+			"rom_approve[0000:00:02.0] = 00000000000000000000"
+			    "00000000000000000000000000000000000000000000\n",
+			/* Not askable: an excluded GPU's, a NIC not allowed. */
+			"rom_approve[0000:01:00.0] = ",
+			"rom_approve[0000:59:00.0] = ",
+		};
+		struct install_answer	 ans;
+		struct appliance	 app;
+		char			 sys[512], ks[600], extra[600];
+
+		dev_sys("apsys", 0, sys, sizeof(sys));
+		at("rel/" APPLIANCE_KERNELS_NAME, ks, sizeof(ks));
+		for (i = 0, ok = 1; ok && i < sizeof(bad) / sizeof(bad[0]);
+		    i++) {
+			struct gpu_rom_rec	 rd;
+			char			 rh[65], line[200];
+			size_t			 x;
+
+			/* The ROM's own digest: refused for what it is. */
+			(void)snprintf(line, sizeof(line), "0000:%s:00.0",
+			    i == 4 ? "01" : "59");
+			ok = appliance_rom_read(sys, line, &rd) == 0;
+			for (x = 0; x < 32; x++)
+				(void)snprintf(rh + 2 * x, 3, "%02x",
+				    rd.sha[x]);
+			(void)snprintf(line, sizeof(line), "%s%s", bad[i],
+			    i >= 4 ? rh : "");
+			if (i >= 4)
+				(void)strlcat(line, "\n", sizeof(line));
+			(void)snprintf(extra, sizeof(extra), "%s%s",
+			    EXTRA_DEFAULT, line);
+			answer_at("ap.conf", "us", FAKE_DISK, "UTC", REPO,
+			    extra);
+			at("ap.conf", p, sizeof(p));
+			memset(&app, 0, sizeof(app));
+			ok = answer_parse(p, &ans) == 0 &&
+			    caught_approvals(&ans, sys, ks, &app) != 0;
+			answer_free(&ans);
+		}
+		dev_sys("apsys2", 1, sys, sizeof(sys));
+		(void)snprintf(extra, sizeof(extra), "%s%s", EXTRA_DEFAULT,
+		    "nic_allow[0000:59:00.0] = 8086:15f3:8086:0000\n");
+		answer_at("ap.conf", "us", FAKE_DISK, "UTC", REPO, extra);
+		at("ap.conf", p, sizeof(p));
+		memset(&app, 0, sizeof(app));
+		ok = ok && answer_parse(p, &ans) == 0 && caught_approvals(&ans,
+		    sys, ks, &app) != 0 && app.in.nnicrec == 0;
+		answer_free(&ans);
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM("a plan another box's was taken");
+
+	/*
+	 * An update keeps the approvals (doc/design-nic-measure.md,
+	 * "Updates"): a record sealed for net VM kernel A, sealed again for
+	 * B, opens holding under B, not under A; its card, address, group,
+	 * box and how kept; one already B's, or another box's, left.
+	 */
+	TEST("update: this box's NIC record sealed again for the new kernel");
+	{
+		struct gpu_nic_rec	 r0, r1, got;
+		struct upgrade_nic	 un[UPGRADE_NICS_MAX];
+		uint8_t			 m[KEYS_MASTER_LEN];
+		uint8_t			 ka[32], kb[32];
+		uint8_t			 env[KEYS_BLOB_OVERHEAD +
+					     GPU_NIC_REC_LEN];
+		char			 gd[400];
+		char			 nm[KEYS_BLOB_NAME_LEN + 1];
+		size_t			 len, nu = 99;
+		int			 gfd = -1, o1;
+
+		memset(m, 0x4e, sizeof(m));
+		memset(ka, 0xaa, sizeof(ka));
+		memset(kb, 0xbb, sizeof(kb));
+		memset(&r0, 0, sizeof(r0));
+		(void)strlcpy(r0.id.addr, "0000:59:00.0", sizeof(r0.id.addr));
+		r0.id.vendor = 0x8086;
+		r0.id.device = 0x15f3;
+		r0.id.subvendor = 0x8086;
+		r0.group = 12;
+		memcpy(r0.kernel, ka, sizeof(ka));
+		memset(r0.box, 0x5e, sizeof(r0.box));
+		r0.when = 1794355200;
+		r0.how = GPU_ROM_HOW_INSTALL;
+		at("upnic", gd, sizeof(gd));
+		ok = mkdirs(gd, 0700) == 0 && (gfd = open(gd, O_RDONLY |
+		    O_DIRECTORY | O_CLOEXEC)) >= 0 &&
+		    (len = gpu_nic_rec_seal(m, &r0, nm, env, sizeof(env))) != 0;
+		if (ok) {
+			(void)snprintf(p, sizeof(p), "%s/%s", gd, nm);
+			put(p, env, len, 0600);
+		}
+		/* Another box's record (a disk moved): left as it is. */
+		r1 = r0;
+		(void)strlcpy(r1.id.addr, "0000:5a:00.0", sizeof(r1.id.addr));
+		memset(r1.box, 0x77, sizeof(r1.box));
+		ok = ok && (len = gpu_nic_rec_seal(m, &r1, nm, env,
+		    sizeof(env))) != 0;
+		if (ok) {
+			(void)snprintf(p, sizeof(p), "%s/%s", gd, nm);
+			put(p, env, len, 0600);
+		}
+		/* Its line caught, as the update says it. */
+		(void)fflush(stdout);
+		o1 = dup(STDOUT_FILENO);
+		at("upnic.out", q, sizeof(q));
+		{
+			int	cf = open(q, O_WRONLY | O_CREAT | O_TRUNC |
+			    O_CLOEXEC, 0600);
+
+			if (cf >= 0) {
+				(void)dup2(cf, STDOUT_FILENO);
+				(void)close(cf);
+			}
+		}
+		ok = ok && upgrade_nic_reseal(gfd, m, kb, r0.box, un,
+		    UPGRADE_NICS_MAX, &nu) == 0 && nu == 1 &&
+		    strcmp(un[0].addr, "0000:59:00.0") == 0 &&
+		    upgrade_nic_put(gfd, un, nu) == 0;
+		(void)fflush(stdout);
+		if (o1 >= 0) {
+			(void)dup2(o1, STDOUT_FILENO);
+			(void)close(o1);
+		}
+		{
+			size_t	 sl;
+			uint8_t	*said = slurp(q, &sl);
+
+			ok = ok && said != NULL && strcmp((char *)said,
+			    "NIC 0000:59:00.0: approval kept\n") == 0;
+			free(said);
+		}
+		ok = ok && gpu_nic_rec_read(gfd, m, &r0.id, &got) == 0 &&
+		    gpu_nic_rec_holds(&got, &r0.id, 12, kb, r0.box) ==
+		    GPU_NIC_REC_HOLDS &&
+		    gpu_nic_rec_holds(&got, &r0.id, 12, ka, r0.box) ==
+		    GPU_NIC_REC_KERNEL && got.how == GPU_ROM_HOW_INSTALL &&
+		    got.when == r0.when && got.group == 12;
+		/* Already B's: nothing to write. */
+		ok = ok && upgrade_nic_reseal(gfd, m, kb, r0.box, un,
+		    UPGRADE_NICS_MAX, &nu) == 0 && nu == 0 &&
+		    gpu_nic_rec_read(gfd, m, &r1.id, &got) == 0 &&
+		    memcmp(got.kernel, ka, sizeof(ka)) == 0;
+		if (gfd >= 0)
+			(void)close(gfd);
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM("the record not sealed again, or not for B alone");
 
 	/* The version and date given to mkkeys -r, in the signed header. */
 	TEST("mkkeys -r signs the version and date it is given");

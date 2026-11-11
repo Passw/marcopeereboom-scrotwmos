@@ -3736,8 +3736,10 @@ f9_appr_build(void)
 	f9_waits = false;
 	if (f9_ev.addr[0] != '\0' && f9_ev.kind == HELPER_ROM_KIND_NIC)
 		(void)snprintf(f9_appr, sizeof(f9_appr), "  DELETE   %s "
-		    "%04x:%04x: measured here     y yes   %sother key: no",
-		    f9_ev.addr, f9_ev.vendor, f9_ev.device, f9_roms.n > 1 ?
+		    "%04x:%04x: %s     y yes   %sother key: no",
+		    f9_ev.addr, f9_ev.vendor, f9_ev.device,
+		    f9_ev.how == GPU_ROM_HOW_INSTALL ? "approved at install" :
+		    "measured here", f9_roms.n > 1 ?
 		    "Tab next   " : "");
 	else if (f9_ev.addr[0] != '\0')
 		(void)snprintf(f9_appr, sizeof(f9_appr), "  EVICT    %s "

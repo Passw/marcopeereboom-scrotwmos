@@ -707,6 +707,7 @@ cmd_install(int argc, char **argv)
 	if (worlds) {
 		/* The appliance: the worlds made into provision's input. */
 		const char	*nics;
+		size_t		 dv;
 		int		 ok, n;
 
 		/*
@@ -760,10 +761,23 @@ cmd_install(int argc, char **argv)
 			t.backup = backup;
 			t.backup_uuid = backup_uuid;
 		}
+		/*
+		 * The devices the plan approves (nic_allow, rom_approve), held
+		 * to this box's before the disk is touched; a dry run says.
+		 */
 		ok = appliance_media(rel, &app.media) == 0 &&
-		    appliance_compute(&ans, &t, &app) == 0;
+		    appliance_compute(&ans, &t, &app) == 0 && (dry ||
+		    appliance_approvals(&ans, nics != NULL ? nics : "/sys",
+		    app.media.kernels, (uint64_t)app.in.stamp.tv_sec,
+		    &app) == 0);
 		if (!ok)
 			goto out;
+		for (dv = 0; dry && dv < ans.nnic_allow; dv++)
+			printf("NIC %s: allowed at install\n",
+			    ans.nic_allow[dv].addr);
+		for (dv = 0; dry && dv < ans.nrom_approve; dv++)
+			printf("ROM %s: approved at install\n",
+			    ans.rom_approve[dv].addr);
 		(void)snprintf(what, sizeof(what), "Boot loader, %zu worlds, "
 		    "%zu images", app.in.nworld, app.in.nimage);
 		calls.shred = appliance_shred;

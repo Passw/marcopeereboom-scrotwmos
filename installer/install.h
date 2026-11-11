@@ -126,6 +126,18 @@ struct install_session {
  * INSTALL_BYOL_TREE, under its root.
  */
 #define INSTALL_BYOL_SESSIONS_MAX	(INSTALL_WS_MAX - 1)
+
+/*
+ * A device approved at install (doc/design-nic-measure.md, "At install"):
+ * nic_allow[<addr>] = <vvvv:dddd:ssss:ssss>, a network card the release
+ * has not measured, allowed for the net VM; rom_approve[<addr>] =
+ * <sha256>, an option ROM approved as F9 approves one.  A dom0's.
+ */
+#define INSTALL_DEVS_MAX	16
+struct install_dev {
+	char	*addr;		/* dddd:bb:dd.f, the selector */
+	char	*value;		/* the ids, or the ROM's sha256 */
+};
 #define INSTALL_BYOL_DATA	"/var/lib/scrotwmos"
 #define INSTALL_BYOL_DISK	"32G"
 #define INSTALL_BYOL_TREE	"usr/lib/scrotwmos"
@@ -205,6 +217,10 @@ struct install_answer {
 	/* byol's sessions (session[<s>]): no world, no gpu */
 	struct install_session	session[INSTALL_BYOL_SESSIONS_MAX];
 	size_t			nsession;
+	struct install_dev	nic_allow[INSTALL_DEVS_MAX];
+	size_t			nnic_allow;
+	struct install_dev	rom_approve[INSTALL_DEVS_MAX];
+	size_t			nrom_approve;
 };
 
 /*

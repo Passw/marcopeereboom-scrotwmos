@@ -985,6 +985,64 @@ ask_backup(FILE *f, const char *sysroot, const char *devroot,
 }
 
 /*
+ * What a dom0's first boot gives with no F5 or F9 (at
+ * install; only a device plugged in later is asked there): the box on
+ * the stick (sys) read as the boot reads it; each network card the
+ * release has not measured, alone in its IOMMU group, allowed; then each
+ * option ROM of a device its release row or this install allows,
+ * approved.  yes by default; each yes a key, nic_allow or rom_approve.
+ * A box with no identity is asked no card: no record binds one there.
+ */
+static void
+ask_devices(FILE *f, const char *sys)
+{
+	const char *const	 yesno[] = { "yes", "no", NULL };
+	struct dev_box		 b;
+	struct gpu_rom_id	 id;
+	struct gpu_rom_rec	 rom;
+	uint8_t			 boxid[GPU_ROM_SHA];
+	char			 p[ASK_PROMPT_MAX];
+	char			 hex[2 * GPU_ROM_SHA + 1], *a;
+	const char		*addr;
+	int			 allow[DEV_MAX], ident;
+	size_t			 g, j;
+
+	if (appliance_devs(sys, &b) != 0)
+		return;
+	ident = gpu_box_ident(sys, boxid) == 0;
+	for (g = 0; g < b.ng; g++) {
+		allow[g] = 0;
+		addr = b.fn[b.g[g].fi].addr;
+		if (!ident || !dev_box_installable(&b, g) ||
+		    gpu_rom_id_read(sys, addr, &id) != 0)
+			continue;
+		(void)snprintf(p, sizeof(p), "Network card %s %04x:%04x: allow",
+		    addr, id.vendor, id.device);
+		a = ask_choice(p, yesno, "yes");
+		if ((allow[g] = strcmp(a, "yes") == 0))
+			fprintf(f, "nic_allow[%s]\t= %04x:%04x:%04x:%04x\n",
+			    addr, id.vendor, id.device, id.subvendor,
+			    id.subdevice);
+		free(a);
+	}
+	for (g = 0; g < b.ng; g++) {
+		addr = b.fn[b.g[g].fi].addr;
+		if (!appliance_rom_asked(&b, g, allow[g]) ||
+		    appliance_rom_read(sys, addr, &rom) != 0)
+			continue;
+		for (j = 0; j < GPU_ROM_SHA; j++)
+			(void)snprintf(hex + 2 * j, 3, "%02x", rom.sha[j]);
+		(void)snprintf(p, sizeof(p), "ROM %s %04x:%04x %.8s: approve",
+		    addr, rom.id.vendor, rom.id.device, hex);
+		a = ask_choice(p, yesno, "yes");
+		if (strcmp(a, "yes") == 0)
+			fprintf(f, "rom_approve[%s]\t= %s\n", addr, hex);
+		free(a);
+	}
+	dev_box_free(&b);
+}
+
+/*
  * The advanced questions, each with its default; skipped unless asked.
  * The repo, given or the worlds' default, for their packages; caller frees.
  */
@@ -1277,6 +1335,9 @@ cmd_plan(int argc, char **argv)
 		/* Advanced's last, a dom0's: byol has no backup place. */
 		if (adv && ab_home)
 			ask_backup(f, sysroot, devroot, disk);
+		/* The box's own cards: on the stick alone, the box it lays. */
+		if (media)
+			ask_devices(f, gpusys);
 	} else
 		ask_sessions(f, NULL, 1, "shell", 0, fetch, query, repo);
 	free(repo);

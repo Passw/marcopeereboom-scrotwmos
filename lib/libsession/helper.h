@@ -52,7 +52,9 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		46	/* v46: NET_STATUS's measure_ends;
+#define HELPER_VERSION		47	/* v47: GPU_ROMS's how: a
+					 * record approved at install;
+					 * v46: NET_STATUS's measure_ends;
 					 * v45: NIC_MEASURE, a NIC
 					 * measured on its box (F5);
 					 * NET_STATUS's measurement;
@@ -920,7 +922,7 @@ struct helper_gpu_approve {
  * GPU_ROMS (F9): every ROM record of the world's on swmdata, each as F9
  * approved it, by address, then each NIC measured on this box and
  * approved in F5 (HELPER_ROM_KIND_NIC); GPUs no longer in the box among
- * them.  The
+ * them; each one's how, approved on the box or at install.  The
  * reply's status says why there is none; F9 finds which are in the box
  * by GPU_STATUS.
  */
@@ -930,6 +932,8 @@ struct helper_gpu_rom {
 	uint32_t	vendor, device, subvendor, subdevice;
 	uint32_t	src;		/* gpu_rom.h GPU_ROM_SRC_* */
 	uint32_t	kind;		/* HELPER_ROM_KIND_* */
+	uint32_t	how;		/* gpu_rom.h GPU_ROM_HOW_* */
+	uint32_t	pad;		/* 0 */
 	uint64_t	len, watched;	/* bytes read, bytes the walk covers */
 	uint64_t	when;		/* the approval, s since 1970 */
 	uint8_t		sha[32];	/* a NIC's: its net VM kernel's */
@@ -948,9 +952,9 @@ struct helper_gpu_roms {
 	uint32_t		pad;	/* 0 */
 	struct helper_gpu_rom	r[HELPER_GPU_ROMS];
 };
-_Static_assert(sizeof(struct helper_gpu_rom) == 96,
+_Static_assert(sizeof(struct helper_gpu_rom) == 104,
     "helper_gpu_rom is packed");
-_Static_assert(sizeof(struct helper_gpu_roms) == 16 + 16 * 96,
+_Static_assert(sizeof(struct helper_gpu_roms) == 16 + 16 * 104,
     "helper_gpu_roms is packed");
 
 /*

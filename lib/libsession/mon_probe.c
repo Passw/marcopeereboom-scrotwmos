@@ -41,8 +41,6 @@
 /* The command register, and its Memory Space Enable. */
 #define CFG_COMMAND		0x04
 #define CMD_MEMORY		0x0002
-/* resource's flags: IORESOURCE_ROM_SHADOW, the boot copy in RAM. */
-#define ROM_SHADOW		0x2
 /* Devices a hot-reset answer may list. */
 #define HOT_MAX			16
 
@@ -211,7 +209,7 @@ rom_read(const char *sysroot, const struct mon_vfio_ops *ops, int dev,
 		a->rom = MON_ROM_UNREAD;
 		return;
 	}
-	a->read.src = lo == 0 || (fl & ROM_SHADOW) ? GPU_ROM_SRC_BOOT :
+	a->read.src = lo == 0 || (fl & GPU_ROM_SHADOW) ? GPU_ROM_SRC_BOOT :
 	    GPU_ROM_SRC_CARD;
 	/* Memory Space Enable, through VFIO's config region: VFIO serves. */
 	memset(&cfg, 0, sizeof(cfg));

@@ -1823,7 +1823,8 @@ provision_image_open(int fd, const uint8_t master[KEYS_MASTER_LEN],
  * Whether an add seals its NIC records past keys.wrap (nic_records):
  * its masters' last use, then, not its last image.
  */
-#define NICS_PAST_WRAP(in)	((in)->wrap != NULL && (in)->nnic > 0 && \
+#define NICS_PAST_WRAP(in)	((in)->wrap != NULL && ((in)->nnic > 0 || \
+				    (in)->nrom > 0 || (in)->nnicrec > 0) && \
 				    (in)->swmdata_dir != NULL)
 
 /*
@@ -1897,7 +1898,10 @@ swmdata_make(struct prov_keys *k)
  * the worlds made -- an install's every one, an add's one -- sealed under
  * its master into swmdata's SESSION_GPU_DIR, root's, 0700, as F9's
  * approval seals one: its first boot's probe reads "no ROM image" and
- * finds it approved.  An install's into its swmdata, before its images;
+ * finds it approved.  Then the devices approved at install: each ROM's
+ * record (in->rom) as F9's, each NIC's (in->nicrec, KEYS_BLOB_NIC) as
+ * F5's; the monitor's start applies them (monitor_nic_here) before any
+ * session.  An install's into its swmdata, before its images;
  * an add's into swmdata_dir, past keys.wrap (provision); neither, none.
  * 0, or -1.
  */
@@ -1906,6 +1910,7 @@ nic_records(struct prov_keys *k, const struct prov_install *in)
 {
 	struct gpu_rom_rec	rec;
 	uint8_t			pt[GPU_ROM_REC_LEN];
+	uint8_t			npt[GPU_NIC_REC_LEN];
 	char			ident[GPU_ROM_ID_LEN];
 	char			name[KEYS_BLOB_NAME_LEN + 1];
 	const char		*mnt;
@@ -1914,7 +1919,8 @@ nic_records(struct prov_keys *k, const struct prov_install *in)
 	int			dfd, gfd = -1, made, rc = -1;
 
 	mnt = k->swmfd >= 0 ? k->swmmnt : in->swmdata_dir;
-	if (in->nnic == 0 || mnt == NULL)
+	if ((in->nnic == 0 && in->nrom == 0 && in->nnicrec == 0) ||
+	    mnt == NULL)
 		return (0);
 	if ((dfd = open(mnt, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
 	    O_CLOEXEC)) < 0) {
@@ -1945,11 +1951,34 @@ nic_records(struct prov_keys *k, const struct prov_install *in)
 			    ident, pt, sizeof(pt)) != 0)
 				goto out;
 		}
+	for (w = 0; w < in->nworld; w++) {
+		for (i = 0; i < in->nrom; i++) {
+			gpu_rom_rec_pack(&in->rom[i], pt);
+			if (gpu_rom_ident(&in->rom[i].id, ident,
+			    sizeof(ident)) != 0 || seal_into(gfd, name,
+			    k->master[w], KEYS_BLOB_GPU, ident, pt,
+			    sizeof(pt)) != 0)
+				goto out;
+		}
+		for (i = 0; i < in->nnicrec; i++) {
+			gpu_nic_rec_pack(&in->nicrec[i], npt);
+			if (gpu_rom_ident(&in->nicrec[i].id, ident,
+			    sizeof(ident)) != 0 || seal_into(gfd, name,
+			    k->master[w], KEYS_BLOB_NIC, ident, npt,
+			    sizeof(npt)) != 0)
+				goto out;
+		}
+	}
 	if (fsync(gfd) != 0) {
 		warn("fsync swmdata/%s", SESSION_GPU_DIR);
 		goto out;
 	}
 	log_only("NIC records: %zu, no ROM image, for each world\n", in->nnic);
+	for (i = 0; i < in->nnicrec; i++)
+		log_only("NIC %s: approved at install\n",
+		    in->nicrec[i].id.addr);
+	for (i = 0; i < in->nrom; i++)
+		log_only("ROM %s: approved at install\n", in->rom[i].id.addr);
 	rc = 0;
 out:
 	if (gfd >= 0)

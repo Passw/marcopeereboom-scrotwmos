@@ -673,6 +673,41 @@ dev_box_measurable(const struct dev_box *box, size_t g)
 }
 
 int
+dev_box_installable(const struct dev_box *box, size_t g)
+{
+	const struct gpu_facts	*fa;
+	const struct gpu_fn	*gf, *f;
+	const struct gpu_row	*r;
+	size_t			 i, j;
+
+	if (g >= box->ng)
+		return (0);
+	gf = &box->fn[box->g[g].fi];
+	fa = &box->g[g].facts;
+	if (!gpu_is_net(gf) || box->g[g].where != GPU_NET ||
+	    !dev_box_usable(box, g) || gf->group < 0 || fa->mem_bad ||
+	    fa->nmem == 0)
+		return (0);
+	r = dev_box_release(box, g);
+	if (r == NULL || (r->state != GPU_UNMEASURED &&
+	    r->state != GPU_DEFERRED))
+		return (0);
+	for (i = 0; i < fa->nmem; i++) {
+		for (j = 0; j < box->n && strcmp(box->fn[j].addr,
+		    fa->mem[i]) != 0; j++)
+			;
+		if (j == box->n || !box->fn[j].cls_ok)
+			return (0);
+		f = &box->fn[j];
+		if ((f->cls >> 8) == PCI_CLASS_BRIDGE_PCI)
+			continue;
+		if (!gpu_is_net(f) || !gpu_same_slot(gf->addr, f->addr))
+			return (0);
+	}
+	return (1);
+}
+
+int
 dev_box_here(struct dev_box *box, size_t g, int on)
 {
 	struct dev_one	*o;
@@ -1983,6 +2018,7 @@ gpu_roms_check(struct helper_gpu_roms *r)
 		    NULL || !gpu_addr_ok(r->r[i].addr) ||
 		    r->r[i].src > GPU_ROM_SRC_BOOT ||
 		    r->r[i].kind > HELPER_ROM_KIND_NIC ||
+		    r->r[i].how > GPU_ROM_HOW_INSTALL || r->r[i].pad != 0 ||
 		    (r->r[i].kind == HELPER_ROM_KIND_NIC &&
 		    (r->r[i].src != GPU_ROM_SRC_NONE || r->r[i].len != 0 ||
 		    r->r[i].watched != 0)) ||
@@ -2050,7 +2086,11 @@ gpu_rom_line(const struct helper_gpu_rom *r, const char *state, char *buf,
 	if (gmtime_r(&t, &tm) == NULL || strftime(day, sizeof(day),
 	    "%Y-%m-%d", &tm) == 0)
 		(void)strlcpy(day, "?", sizeof(day));
-	if (r->kind == HELPER_ROM_KIND_NIC)
+	if (r->kind == HELPER_ROM_KIND_NIC && r->how == GPU_ROM_HOW_INSTALL)
+		(void)snprintf(buf, len, "%s %04x:%04x %04x:%04x, approved at "
+		    "install %s, %s", r->addr, r->vendor, r->device,
+		    r->subvendor, r->subdevice, day, state);
+	else if (r->kind == HELPER_ROM_KIND_NIC)
 		(void)snprintf(buf, len, "%s %04x:%04x %04x:%04x, measured "
 		    "here %s, approved, %s", r->addr, r->vendor, r->device,
 		    r->subvendor, r->subdevice, day, state);
@@ -2060,12 +2100,14 @@ gpu_rom_line(const struct helper_gpu_rom *r, const char *state, char *buf,
 		    r->subvendor, r->subdevice, day, state);
 	else
 		(void)snprintf(buf, len, "%s %04x:%04x %04x:%04x, %s, %llu of "
-		    "%llu KiB watched, sha256 %02x%02x%02x%02x, approved %s, %s",
-		    r->addr, r->vendor, r->device, r->subvendor, r->subdevice,
+		    "%llu KiB watched, sha256 %02x%02x%02x%02x, approved %s%s, "
+		    "%s", r->addr, r->vendor, r->device, r->subvendor,
+		    r->subdevice,
 		    gpu_rom_src_words(r->src),
 		    (unsigned long long)(r->watched / 1024),
 		    (unsigned long long)(r->len / 1024), r->sha[0], r->sha[1],
-		    r->sha[2], r->sha[3], day, state);
+		    r->sha[2], r->sha[3], r->how == GPU_ROM_HOW_INSTALL ?
+		    "at install " : "", day, state);
 }
 
 /*

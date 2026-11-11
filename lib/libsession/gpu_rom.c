@@ -132,6 +132,7 @@ gpu_rom_rec_pack(const struct gpu_rom_rec *r, uint8_t out[GPU_ROM_REC_LEN])
 	le_put64(out + 52, r->watched);
 	memcpy(out + 60, r->sha, GPU_ROM_SHA);
 	le_put64(out + 92, r->when);
+	le_put32(out + 100, r->how);
 }
 
 int
@@ -140,8 +141,9 @@ gpu_rom_rec_parse(const uint8_t *in, size_t len, struct gpu_rom_rec *r)
 	memset(r, 0, sizeof(*r));
 	if (len != GPU_ROM_REC_LEN || memcmp(in, REC_MAGIC, 4) != 0 ||
 	    le_get32(in + 4) != ROM_VERSION || id_parse(in + 8, &r->id) != 0 ||
-	    !zero(in + 100, 4))
+	    le_get32(in + 100) > GPU_ROM_HOW_INSTALL)
 		return (-1);
+	r->how = le_get32(in + 100);
 	r->src = le_get32(in + 40);
 	r->len = le_get64(in + 44);
 	r->watched = le_get64(in + 52);
@@ -190,6 +192,7 @@ gpu_nic_rec_pack(const struct gpu_nic_rec *r, uint8_t out[GPU_NIC_REC_LEN])
 	le_put32(out + 4, ROM_VERSION);
 	id_pack(&r->id, out + 8);
 	le_put32(out + 40, r->group);
+	le_put32(out + 44, r->how);
 	memcpy(out + 48, r->kernel, GPU_ROM_SHA);
 	memcpy(out + 80, r->box, GPU_ROM_SHA);
 	le_put64(out + 112, r->when);
@@ -201,9 +204,10 @@ gpu_nic_rec_parse(const uint8_t *in, size_t len, struct gpu_nic_rec *r)
 	memset(r, 0, sizeof(*r));
 	if (len != GPU_NIC_REC_LEN || memcmp(in, NIC_MAGIC, 4) != 0 ||
 	    le_get32(in + 4) != ROM_VERSION || id_parse(in + 8, &r->id) != 0 ||
-	    !zero(in + 44, 4))
+	    le_get32(in + 44) > GPU_ROM_HOW_INSTALL)
 		return (-1);
 	r->group = le_get32(in + 40);
+	r->how = le_get32(in + 44);
 	memcpy(r->kernel, in + 48, GPU_ROM_SHA);
 	memcpy(r->box, in + 80, GPU_ROM_SHA);
 	r->when = le_get64(in + 112);
@@ -649,10 +653,32 @@ gpu_rom_src_words(uint32_t src)
 }
 
 int
+gpu_rom_id_read(const char *sysroot, const char *addr, struct gpu_rom_id *id)
+{
+	char	dir[PATH_MAX], v[32];
+
+	memset(id, 0, sizeof(*id));
+	if (!addr_ok(addr) || snprintf(dir, sizeof(dir),
+	    "%s/bus/pci/devices/%s", sysroot, addr) >= (int)sizeof(dir) ||
+	    sys_line(dir, "vendor", v, sizeof(v)) != 0)
+		return (-1);
+	id->vendor = (uint32_t)strtoul(v, NULL, 16);
+	if (sys_line(dir, "device", v, sizeof(v)) != 0)
+		return (-1);
+	id->device = (uint32_t)strtoul(v, NULL, 16);
+	(void)strlcpy(id->addr, addr, sizeof(id->addr));
+	if (sys_line(dir, "subsystem_vendor", v, sizeof(v)) == 0)
+		id->subvendor = (uint32_t)strtoul(v, NULL, 16);
+	if (sys_line(dir, "subsystem_device", v, sizeof(v)) == 0)
+		id->subdevice = (uint32_t)strtoul(v, NULL, 16);
+	return (0);
+}
+
+int
 gpu_rom_nics(const char *sysroot, struct gpu_rom_id *out, size_t max)
 {
 	struct gpu_fn	*fn;
-	char		 dir[PATH_MAX], rom[PATH_MAX], v[32];
+	char		 rom[PATH_MAX];
 	size_t		 n, i;
 	int		 k = 0;
 
@@ -660,23 +686,14 @@ gpu_rom_nics(const char *sysroot, struct gpu_rom_id *out, size_t max)
 		return (-1);
 	for (i = 0; i < n && (size_t)k < max; i++) {
 		if (!fn[i].cls_ok || !gpu_is_net(&fn[i]) ||
-		    snprintf(dir, sizeof(dir), "%s/bus/pci/devices/%s",
-		    sysroot, fn[i].addr) >= (int)sizeof(dir) ||
-		    snprintf(rom, sizeof(rom), "%s/rom", dir) >=
-		    (int)sizeof(rom))
+		    snprintf(rom, sizeof(rom), "%s/bus/pci/devices/%s/rom",
+		    sysroot, fn[i].addr) >= (int)sizeof(rom))
 			continue;
-		/* A ROM: F9 asks at its first use. */
+		/* A ROM: the wizard's question, or F9 at its first use. */
 		if (access(rom, F_OK) == 0 || errno != ENOENT)
 			continue;
-		memset(&out[k], 0, sizeof(out[k]));
-		(void)strlcpy(out[k].addr, fn[i].addr, sizeof(out[k].addr));
-		out[k].vendor = fn[i].vendor;
-		out[k].device = fn[i].device;
-		if (sys_line(dir, "subsystem_vendor", v, sizeof(v)) == 0)
-			out[k].subvendor = (uint32_t)strtoul(v, NULL, 16);
-		if (sys_line(dir, "subsystem_device", v, sizeof(v)) == 0)
-			out[k].subdevice = (uint32_t)strtoul(v, NULL, 16);
-		k++;
+		if (gpu_rom_id_read(sysroot, fn[i].addr, &out[k]) == 0)
+			k++;
 	}
 	free(fn);
 	return (k);

@@ -699,6 +699,44 @@ answer_world_shares(const struct install_answer *ans,
 	return (0);
 }
 
+/* n lowercase hex digits at s. */
+static int
+hexn(const char *s, size_t n)
+{
+	size_t	i;
+
+	for (i = 0; i < n; i++)
+		if (!((s[i] >= '0' && s[i] <= '9') ||
+		    (s[i] >= 'a' && s[i] <= 'f')))
+			return (0);
+	return (1);
+}
+
+/* A PCI address as sysfs names one, lowercase: dddd:bb:dd.f, f 0-7. */
+static int
+v_pciaddr(const char *s)
+{
+	return (strlen(s) == 12 && hexn(s, 4) && s[4] == ':' &&
+	    hexn(s + 5, 2) && s[7] == ':' && hexn(s + 8, 2) && s[10] == '.' &&
+	    s[11] >= '0' && s[11] <= '7' ? 0 : -1);
+}
+
+/* nic_allow's: vendor:device:subvendor:subdevice, four hex each. */
+static int
+v_nicids(const char *s)
+{
+	return (strlen(s) == 19 && hexn(s, 4) && s[4] == ':' &&
+	    hexn(s + 5, 4) && s[9] == ':' && hexn(s + 10, 4) &&
+	    s[14] == ':' && hexn(s + 15, 4) ? 0 : -1);
+}
+
+/* rom_approve's: the ROM's sha256, 64 lowercase hex. */
+static int
+v_sha256(const char *s)
+{
+	return (strlen(s) == 64 && hexn(s, 64) ? 0 : -1);
+}
+
 /*
  * The schema: a key name, the offset of the char* field it fills,
  * whether it is required, and how its value is validated.  A table, not
@@ -864,6 +902,10 @@ answer_valid(const char *key, const char *value)
 {
 	const struct field	*f;
 
+	if (strcmp(key, "nic_allow") == 0)
+		return (v_nicids(value) == 0);
+	if (strcmp(key, "rom_approve") == 0)
+		return (v_sha256(value) == 0);
 	if ((f = field_in(fields, NFIELDS, key)) == NULL &&
 	    (f = field_in(world_fields, NWORLD_FIELDS, key)) == NULL &&
 	    (f = field_in(session_fields, NSESSION_FIELDS, key)) == NULL &&
@@ -902,12 +944,55 @@ answer_known(const char *name, void *arg, char **emsg)
 	    field_in(world_fields, NWORLD_FIELDS, name) == NULL &&
 	    field_in(session_fields, NSESSION_FIELDS, name) == NULL &&
 	    field_in(byol_session_fields, NBYOL_SESSION_FIELDS,
-	    name) == NULL) {
+	    name) == NULL && strcmp(name, "nic_allow") != 0 &&
+	    strcmp(name, "rom_approve") != 0) {
 		if (asprintf(emsg, "unknown key: %s", name) == -1)
 			*emsg = NULL;
 		return (-1);
 	}
 	return (0);
+}
+
+/*
+ * A device approved at install: nic_allow[<addr>] = <ids> or
+ * rom_approve[<addr>] = <sha256>, one an address, INSTALL_DEVS_MAX each.
+ */
+static int
+answer_dev(struct install_answer *ans, const char *name, const char *selector,
+    const char *value, char **emsg)
+{
+	struct install_dev	*d;
+	size_t			*n, i;
+	int			 nic = strcmp(name, "nic_allow") == 0, r;
+
+	d = nic ? ans->nic_allow : ans->rom_approve;
+	n = nic ? &ans->nnic_allow : &ans->nrom_approve;
+	if (selector == NULL || v_pciaddr(selector) != 0)
+		r = asprintf(emsg, "%s: needs a PCI address, %s[dddd:bb:dd.f]",
+		    name, name);
+	else if ((nic ? v_nicids(value) : v_sha256(value)) != 0)
+		r = asprintf(emsg, "%s[%s]: %s", name, selector, nic ?
+		    "not vvvv:dddd:ssss:ssss" : "not a sha256 (64 hex)");
+	else {
+		for (i = 0; i < *n && strcmp(d[i].addr, selector) != 0; i++)
+			;
+		if (i < *n)
+			r = asprintf(emsg, "duplicate key: %s[%s]", name,
+			    selector);
+		else if (*n == INSTALL_DEVS_MAX)
+			r = asprintf(emsg, "%s: more than %d", name,
+			    INSTALL_DEVS_MAX);
+		else {
+			if ((d[*n].addr = strdup(selector)) == NULL ||
+			    (d[*n].value = strdup(value)) == NULL)
+				err(1, "strdup");
+			(*n)++;
+			return (0);
+		}
+	}
+	if (r == -1)
+		*emsg = NULL;
+	return (-1);
 }
 
 static int
@@ -925,6 +1010,8 @@ answer_apply(const char *name, const char *selector, enum conf_asop op,
 		return (-1);
 	}
 
+	if (strcmp(name, "nic_allow") == 0 || strcmp(name, "rom_approve") == 0)
+		return (answer_dev(ans, name, selector, value, emsg));
 	if ((f = field_in(fields, NFIELDS, name)) != NULL) {
 		/* A flat key: no selector. */
 		if (selector != NULL) {
@@ -1422,6 +1509,16 @@ answer_parse(const char *path, struct install_answer *ans)
 	}
 	if (!dom0)
 		answer_default(&ans->packages, "shell");
+	/*
+	 * The devices approved at install: a dom0's, whose monitor gives
+	 * them; byol's own OS drives its cards.
+	 */
+	if (!dom0 && (ans->nnic_allow > 0 || ans->nrom_approve > 0)) {
+		warnx("%s: %s is a dom0's", path, ans->nnic_allow > 0 ?
+		    "nic_allow" : "rom_approve");
+		answer_free(ans);
+		return (-1);
+	}
 	/* Hotplug is a dom0's policy; byol's is its own OS's. */
 	if (ans->allow_hotplug != NULL && !dom0) {
 		warnx("%s: allow_hotplug is a dom0's", path);
@@ -1525,6 +1622,14 @@ answer_free(struct install_answer *ans)
 		free(ans->session[i].name);
 		for (j = 0; j < NSESSION_FIELDS; j++)
 			free(*field_slot(&ans->session[i], &session_fields[j]));
+	}
+	for (i = 0; i < ans->nnic_allow; i++) {
+		free(ans->nic_allow[i].addr);
+		free(ans->nic_allow[i].value);
+	}
+	for (i = 0; i < ans->nrom_approve; i++) {
+		free(ans->rom_approve[i].addr);
+		free(ans->rom_approve[i].value);
 	}
 	memset(ans, 0, sizeof(*ans));
 }

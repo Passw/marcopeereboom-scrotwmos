@@ -258,6 +258,66 @@ test_worlds(void)
 	    "backup_disk: no A/B container world"),
 	    "backup_disk: the install disk, a byol, no A/B home refused");
 #undef BK
+	/*
+	 * The devices approved at install (doc/design-nic-measure.md, "At
+	 * install"): nic_allow[<addr>] = its ids, rom_approve[<addr>] = its
+	 * ROM's sha256, each a dom0's, one an address.
+	 */
+#define NA	"nic_allow[0000:59:00.0] = 8086:15f3:8086:0000\n"
+#define RA	"rom_approve[0000:59:00.0] = " \
+		"0123456789abcdef0123456789abcdef" \
+		"0123456789abcdef0123456789abcdef\n"
+	tally_check(parse(D W4 NA RA "nic_allow[0000:02:00.0] = "
+	    "10ec:8168:1458:e000\n", &ans) == 0 && ans.nnic_allow == 2 &&
+	    ans.nrom_approve == 1 &&
+	    streq(ans.nic_allow[0].addr, "0000:59:00.0") &&
+	    streq(ans.nic_allow[0].value, "8086:15f3:8086:0000") &&
+	    streq(ans.nic_allow[1].addr, "0000:02:00.0") &&
+	    streq(ans.rom_approve[0].addr, "0000:59:00.0") &&
+	    strlen(ans.rom_approve[0].value) == 64 &&
+	    answer_valid("nic_allow", "8086:15f3:8086:0000") &&
+	    answer_valid("rom_approve", ans.rom_approve[0].value),
+	    "nic_allow, rom_approve: a dom0's, each by its address");
+	answer_free(&ans);
+	tally_check(parse(D W4, &ans) == 0 && ans.nnic_allow == 0 &&
+	    ans.nrom_approve == 0, "nic_allow, rom_approve: none by default");
+	answer_free(&ans);
+	tally_check(!parses(D W4 "nic_allow = 8086:15f3:8086:0000\n") &&
+	    !parses(D W4 "nic_allow[59:00.0] = 8086:15f3:8086:0000\n") &&
+	    !parses(D W4 "nic_allow[0000:59:00.8] = 8086:15f3:8086:0000\n") &&
+	    !parses(D W4 "nic_allow[0000:59:00.0] = 8086:15F3:8086:0000\n") &&
+	    !parses(D W4 "nic_allow[0000:59:00.0] = 8086:15f3\n") &&
+	    !parses(D W4 "nic_allow[0000:59:00.0] = yes\n") &&
+	    !parses(D W4 "rom_approve[0000:59:00.0] = abcd\n") &&
+	    !parses(D W4 "rom_approve[0000:59:00.0] = "
+	    "0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef"
+	    "\n") &&
+	    !parses(D W4 "nic_allow[0000:59:00.0] += 8086:15f3:8086:0000\n") &&
+	    !answer_valid("nic_allow", "8086:15f3") &&
+	    refused_with(D W4 NA NA,
+	    "duplicate key: nic_allow[0000:59:00.0]") &&
+	    refused_with(D W4 "nic_allow = 8086:15f3:8086:0000\n",
+	    "needs a PCI address") &&
+	    refused_with(D W4 "rom_approve[0000:59:00.0] = x\n",
+	    "not a sha256"),
+	    "nic_allow, rom_approve: bad address, ids, digest, twice refused");
+	tally_check(refused_with(B NA, "nic_allow is a dom0's") &&
+	    refused_with(B RA, "rom_approve is a dom0's"),
+	    "nic_allow, rom_approve: refused for a byol");
+	{
+		char	devs[4096];
+		size_t	o = 0, d;
+
+		o += (size_t)snprintf(devs, sizeof(devs), "%s", D W4);
+		for (d = 0; d <= INSTALL_DEVS_MAX; d++)
+			o += (size_t)snprintf(devs + o, sizeof(devs) - o,
+			    "nic_allow[0000:%02zx:00.0] = "
+			    "8086:15f3:8086:0000\n", d);
+		tally_check(refused_with(devs, "nic_allow: more than"),
+		    "nic_allow: past INSTALL_DEVS_MAX refused");
+	}
+#undef NA
+#undef RA
 #define W5	W4 "world[work] = ab\nworld_users[work] = wa,wb\n"
 	/*
 	 * Each world's own share, each session in it
@@ -935,7 +995,7 @@ main(void)
 	struct install_answer	ans;
 	struct sigaction	sa;
 
-	tally_plan(155);
+	tally_plan(160);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);

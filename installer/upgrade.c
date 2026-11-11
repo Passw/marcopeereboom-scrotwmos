@@ -4140,6 +4140,11 @@ struct add_in {
 	size_t		 nr;
 	const char	*kernels;	/* update's: the release's VM kernels */
 	struct add_root	 kr;		/* update's: the world's kernel store */
+	/* update's: the world's NIC records for the new net VM kernel. */
+	struct upgrade_nic	 nic[UPGRADE_NICS_MAX];
+	size_t		 nnic;
+	int		 gfd;		/* swmdata's gpu/, or -1 */
+	const char	*sys;		/* the box's sysfs: its id */
 };
 /* The root's own xbps-install, its root /. */
 #define ADD_XBPS	"/usr/bin/xbps-install"
@@ -4239,6 +4244,102 @@ points_all_gone(int tfd)
 out:
 	free(f);
 	return (rc);
+}
+
+int
+upgrade_nic_reseal(int gfd, const uint8_t master[KEYS_MASTER_LEN],
+    const uint8_t kernel[GPU_ROM_SHA], const uint8_t box[GPU_ROM_SHA],
+    struct upgrade_nic *out, size_t max, size_t *n)
+{
+	struct gpu_nic_rec	 rec[UPGRADE_NICS_MAX];
+	size_t			 i, got, more, left = 0;
+
+	*n = 0;
+	if (gpu_nic_rec_list(gfd, master, rec, UPGRADE_NICS_MAX, &got,
+	    &more) != 0) {
+		warnx("update: the NIC records do not read");
+		return (-1);
+	}
+	for (i = 0; i < got; i++) {
+		/* Another box's (a disk moved), or already this kernel's. */
+		if (memcmp(rec[i].box, box, GPU_ROM_SHA) != 0 ||
+		    memcmp(rec[i].kernel, kernel, GPU_ROM_SHA) == 0)
+			continue;
+		if (*n == max) {
+			left++;
+			continue;
+		}
+		memcpy(rec[i].kernel, kernel, GPU_ROM_SHA);
+		(void)strlcpy(out[*n].addr, rec[i].id.addr,
+		    sizeof(out[*n].addr));
+		if ((out[*n].len = gpu_nic_rec_seal(master, &rec[i],
+		    out[*n].name, out[*n].env, sizeof(out[*n].env))) == 0) {
+			warnx("update: NIC %s: not sealed", rec[i].id.addr);
+			explicit_bzero(rec, sizeof(rec));
+			return (-1);
+		}
+		(*n)++;
+	}
+	explicit_bzero(rec, sizeof(rec));
+	if (left + more > 0)
+		warnx("NIC records: %zu not kept: F5", left + more);
+	return (0);
+}
+
+int
+upgrade_nic_put(int gfd, const struct upgrade_nic *nic, size_t n)
+{
+	size_t	i;
+	int	renamed, rc = 0;
+
+	for (i = 0; i < n; i++) {
+		if (provision_replace_at(gfd, nic[i].name, nic[i].env,
+		    nic[i].len, &renamed) != 0) {
+			warnx("NIC %s: approval lost: F5", nic[i].addr);
+			rc = -1;
+			continue;
+		}
+		printf("NIC %s: approval kept\n", nic[i].addr);
+	}
+	if (n > 0 && fsync(gfd) != 0) {
+		warn("update: swmdata/%s", SESSION_GPU_DIR);
+		rc = -1;
+	}
+	(void)fflush(stdout);
+	return (rc);
+}
+
+/*
+ * update's: each NIC record of the world, approved at install or in F5,
+ * sealed again for the release's net VM kernel (kernels_flavor_sha) into
+ * in->nic, its card, address, group and box as they were: written once
+ * the kernels are laid (add_roots), so an update never asks the approval
+ * again.  A release with no net VM kernel, or no GPU directory: none.
+ * 0, or -1 said.
+ */
+static int
+add_nics_on(struct add_in *in, const uint8_t *master)
+{
+	uint8_t	kernel[GPU_ROM_SHA], box[GPU_ROM_SHA];
+	int	up;
+
+	if (kernels_flavor_sha(in->kernels, "netvm", kernel) != 0)
+		return (0);
+	/* This box's records alone: a record binds its box. */
+	if (gpu_box_ident(in->sys != NULL ? in->sys : "/sys", box) != 0) {
+		warnx("NIC records: no box identity: not kept");
+		return (0);
+	}
+	if ((up = openat(in->sfd, "..", O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0)
+		return (0);
+	in->gfd = openat(up, SESSION_GPU_DIR, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC);
+	(void)close(up);
+	if (in->gfd < 0)
+		return (0);
+	return (upgrade_nic_reseal(in->gfd, master, kernel, box, in->nic,
+	    UPGRADE_NICS_MAX, &in->nnic));
 }
 
 /*
@@ -4788,7 +4889,8 @@ add_on(int espfd, void *arg)
 		    in->r[k].map, in->r[k].mnt) != 0)
 			goto out;
 	}
-	if (in->update && add_kernels_on(in, master) != 0)
+	if (in->update && (add_kernels_on(in, master) != 0 ||
+	    add_nics_on(in, master) != 0))
 		goto out;
 	rc = 0;
 out:
@@ -5678,6 +5780,15 @@ add_roots(struct add_in *in, const char *esp, const char *efi)
 	if (rc == 0 && in->update) {
 		phase(1, "swmtool: updating VM kernels");
 		rc = fill_kernels(in->kernels, in->kr.mnt, in->kr.fd) != 0;
+		/* The kernels laid: the NICs' approvals bound to them. */
+		if (rc == 0 && in->gfd >= 0)
+			rc = upgrade_nic_put(in->gfd, in->nic, in->nnic) != 0;
+	}
+	if (in->update) {
+		explicit_bzero(in->nic, sizeof(in->nic));
+		if (in->gfd >= 0)
+			(void)close(in->gfd);
+		in->gfd = -1;
 	}
 	for (n = 0; rc == 0 && n < in->nr; n++) {
 		if (in->nr > 1) {
@@ -5717,7 +5828,9 @@ update_roots(const char *esp, const char *efi, const char *own,
 	for (n = 0; n < ADD_ROOTS_MAX; n++)
 		in.r[n].fd = -1;
 	in.kr.fd = -1;
+	in.gfd = -1;
 	in.update = 1;
+	in.sys = hook(esp, "SWM_SYS", "/sys", "the box is read from");
 	in.unlock = unlock;
 	in.dc = dc;
 	in.pkg = none;
@@ -5835,6 +5948,7 @@ byol_root_xbps(const char *esp, const char *target, const char *own,
 	for (i = 0; i < ADD_ROOTS_MAX; i++)
 		in.r[i].fd = -1;
 	in.kr.fd = -1;
+	in.gfd = -1;
 	in.update = pkg == NULL;
 	in.pkg = pkg == NULL ? none : pkg;
 	in.npkg = npkg;
@@ -6720,6 +6834,7 @@ add_stack(const char *esp, const char *efi, const struct sess_in *si,
 	for (n = 0; n < ADD_ROOTS_MAX; n++)
 		in.r[n].fd = -1;
 	in.kr.fd = -1;
+	in.gfd = -1;
 	(void)strlcpy(set, answer_pkgset_packages("nvidia"), sizeof(set));
 	for (in.npkg = 0, pk[0] = strtok(set, " "); pk[in.npkg] != NULL;
 	    pk[++in.npkg] = strtok(NULL, " "))
@@ -8295,8 +8410,10 @@ cmd_add(int argc, char **argv)
 	for (n = 0; n < ADD_ROOTS_MAX; n++)
 		in.r[n].fd = -1;
 	in.kr.fd = -1;
+	in.gfd = -1;
 	in.open = strcmp(argv[0], "open") == 0;
 	in.update = strcmp(argv[0], "update-root") == 0;
+	in.sys = "/sys";
 	in.unlock = strcmp(argv[0], "unlock") == 0;
 	in.points = strcmp(argv[0], "points") == 0;
 	/* points --share: the world's share's points, not its home's. */

@@ -71,7 +71,7 @@
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 . "$ROOT/regress/tally.sh"
-PLAN=68
+PLAN=72
 
 [ -x "$SWMTOOL" ] || skip "swmtool not built (make -C installer)"
 
@@ -214,6 +214,89 @@ GPUS="$W/amd" wizard "$W/gpu.in" "$W/amd.out" "$W/amd.plan"
     grep -qx "world_session_packages\[vm1\]	= shell,firefox" "$W/amd.plan" &&
     pass "another vendor's GPU held: asked, no NVIDIA set" ||
     { show "$W/amd.out"; fail "the AMD box's plan is wrong"; }
+# The box's cards at install (doc/design-nic-measure.md, "At install"):
+# an Intel display GPU; NIC A (8086:15f3, the catch-all row, "none"),
+# alone in group 12 but for a port, with a ROM; NIC B, the same row, in
+# group 13 with a USB controller, with a ROM; an RTL8111, its own row
+# allowed, with a ROM.  The box has an identity (product_uuid).
+# <dir>: the box; <dir>.sha: NIC A's ROM's sha256 as the probe reads it.
+dev_fn() {	# <dir> <addr> <class> <vendor> <device> <group>
+	_d="$1/bus/pci/devices/$2"
+	mkdir -p "$_d" "$1/kernel/iommu_groups/$6/devices"
+	echo "$3" > "$_d/class"
+	echo "$4" > "$_d/vendor"
+	echo "$5" > "$_d/device"
+	echo 0x8086 > "$_d/subsystem_vendor"
+	echo 0x0000 > "$_d/subsystem_device"
+	echo 0 > "$_d/boot_vga"
+	ln -s "../../../kernel/iommu_groups/$6" "$_d/iommu_group"
+	: > "$1/kernel/iommu_groups/$6/devices/$2"
+}
+dev_rom() {	# <dir> <addr>: a 512-byte image in a 64 KiB ROM BAR
+	_d="$1/bus/pci/devices/$2"
+	{ i=0; while [ $i -lt 6 ]; do echo "0x0 0x0 0x0"; i=$((i + 1)); done
+	  echo "0x00000000fe000000 0x00000000fe00ffff 0x0000000000046200"
+	} > "$_d/resource"
+	printf 'U\252%s' "$2" | dd bs=512 conv=sync 2>/dev/null > "$_d/rom"
+}
+dev_box() {
+	dev_fn "$1" 0000:00:02.0 0x030000 0x8086 0x9a49 1
+	echo 1 > "$1/bus/pci/devices/0000:00:02.0/boot_vga"
+	dev_fn "$1" 0000:59:00.0 0x020000 0x8086 0x15f3 12
+	dev_fn "$1" 0000:00:1c.0 0x060400 0x8086 0x43bc 12
+	dev_fn "$1" 0000:5a:00.0 0x020000 0x8086 0x10d3 13
+	dev_fn "$1" 0000:5b:00.0 0x0c0330 0x1b21 0x1242 13
+	dev_fn "$1" 0000:02:00.0 0x020000 0x10ec 0x8168 14
+	for _a in 0000:59:00.0 0000:5a:00.0 0000:02:00.0; do
+		dev_rom "$1" $_a
+	done
+	mkdir -p "$1/class/dmi/id"
+	echo 4c4c4544-0042-3510-8051-b4c04f4e3432 > \
+	    "$1/class/dmi/id/product_uuid"
+	{ cat "$1/bus/pci/devices/0000:59:00.0/rom"
+	  head -c 65024 /dev/zero | tr '\0' '\377'; } | sha256sum |
+	    cut -d' ' -f1 > "$1.sha"
+}
+dev_box "$W/devs"
+_sha=$(cat "$W/devs.sha")
+{ cat "$W/gpu.in"; printf '%s\n' "" "" "" "" "" ""; } > "$W/devs.in"
+GPUS="$W/devs" wizard "$W/devs.in" "$W/devs.out" "$W/devs.plan"
+[ "$_rc" = 0 ] &&
+    [ "$(grep -c 'Network card ' "$W/devs.out")" = 1 ] &&
+    grep -q "Network card 0000:59:00.0 8086:15f3: allow (yes/no) \[yes\]: " \
+    "$W/devs.out" &&
+    grep -qx "nic_allow\[0000:59:00.0\]	= 8086:15f3:8086:0000" \
+    "$W/devs.plan" &&
+    [ "$(grep -c '^nic_allow' "$W/devs.plan")" = 1 ] &&
+    pass "install: a card alone and unmeasured asked, yes by default" ||
+    { show "$W/devs.out"; cat "$W/devs.plan"; fail "install: the cards asked wrong"; }
+[ "$_rc" = 0 ] &&
+    [ "$(grep -o 'ROM 0000:[0-9a-f:.]* [0-9a-f:]* [0-9a-f]*: approve' \
+    "$W/devs.out" | wc -l)" = 2 ] &&
+    grep -q "ROM 0000:59:00.0 8086:15f3 $(echo "$_sha" | cut -c1-8): approve (yes/no) \[yes\]: " \
+    "$W/devs.out" &&
+    grep -q "ROM 0000:02:00.0 10ec:8168 " "$W/devs.out" &&
+    ! grep -q "ROM 0000:5a:00.0" "$W/devs.out" &&
+    grep -qx "rom_approve\[0000:59:00.0\]	= $_sha" "$W/devs.plan" &&
+    grep -q "^rom_approve\[0000:02:00.0\]	= [0-9a-f]\{64\}$" \
+    "$W/devs.plan" &&
+    pass "install: the ROMs of an allowed card and an allowed row asked" ||
+    { show "$W/devs.out"; cat "$W/devs.plan"; fail "install: the ROMs asked wrong"; }
+# No to each: no key; the ROM of a card not allowed not asked.
+{ cat "$W/gpu.in"; printf '%s\n' no no no no; } > "$W/devno.in"
+GPUS="$W/devs" wizard "$W/devno.in" "$W/devno.out" "$W/devno.plan"
+[ "$_rc" = 0 ] && ! grep -q "^nic_allow\|^rom_approve" "$W/devno.plan" &&
+    [ "$(grep -c 'ROM 0000:' "$W/devno.out")" = 1 ] &&
+    ! grep -q "ROM 0000:59:00.0" "$W/devno.out" &&
+    pass "install: no writes no key; a card refused, its ROM not asked" ||
+    { show "$W/devno.out"; cat "$W/devno.plan"; fail "install: a no wrote a key"; }
+# No identity: no card asked (no record binds it); off the media, none.
+rm "$W/devs/class/dmi/id/product_uuid"
+GPUS="$W/devs" wizard "$W/devs.in" "$W/devid.out" "$W/devid.plan"
+[ "$_rc" = 0 ] && ! grep -q "Network card" "$W/devid.out" &&
+    ! grep -q "^nic_allow" "$W/devid.plan" &&
+    pass "install: a box with no identity is asked no card" ||
+    { show "$W/devid.out"; fail "install: a card asked with no identity"; }
 ! grep -q "Network (none\|Network: \|static" "$W/dom0.out" &&
     ! grep -q "^network\|^address\|^gateway\|^dns" "$W/dom0.plan" &&
     pass "dom0: no network asked or said: the install type gives it" ||
