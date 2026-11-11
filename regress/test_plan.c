@@ -775,8 +775,10 @@ main(void)
 				    cmd_has(&ep.step[k], "tpm"))
 					tpm = 1;
 			tally_check(strstr(h, "[ -e /etc/swm/tpm.kek ] || "
-			    "exit 0\n/usr/local/bin/swmtool preboot tpm seal "
-			    "||") != NULL && strstr(h, "exit 0\n") != NULL &&
+			    "exit 0\n") != NULL && strstr(h, "[ -e /sys/kernel/"
+			    "security/tpm0/binary_bios_measurements ] || exit 0\n"
+			    "/usr/local/bin/swmtool preboot tpm seal ||") !=
+			    NULL && strstr(h, "exit 0\n") != NULL &&
 			    !tpm, "tpm: the hook seals with the TPM on; no "
 			    "TPM step when it is off");
 		}

@@ -61,9 +61,9 @@ sha() {
 
 # ---- no record ----
 root_new
-update && said "swm-wl.conf: adds" && grep -q "$LOCK" \
-    "$R/etc/scrotwmos/swm-wl.conf" && said "swaylock/config: laid" &&
-    said "sudoers.d/wheel: laid" &&
+update && said "swm-wl.conf: line added" && grep -q "$LOCK" \
+    "$R/etc/scrotwmos/swm-wl.conf" && said "swaylock/config: new" &&
+    said "sudoers.d/wheel: new" &&
     pass "no record: the line added, the missing files laid" ||
     { cat "$W/out"; fail "no record: the steps and the files"; }
 [ ! -e "$R/etc/scrotwmos/generated" ] &&
@@ -72,7 +72,7 @@ update && said "swm-wl.conf: adds" && grep -q "$LOCK" \
     pass "sudoers' wheel laid 0440" || fail "sudoers' wheel's mode"
 cp "$R/etc/swaylock/config" "$W/swaylock"
 cp "$R/etc/sudoers.d/wheel" "$W/wheel"
-update && ! said "adds" && ! said "laid" && ! said "written" &&
+update && ! said "added" && ! said ": new" && ! said "rewritten" &&
     pass "no record: a second run changes nothing" ||
     { cat "$W/out"; fail "no record: a second run changed something"; }
 [ "$(grep -c "$LOCK" "$R/etc/scrotwmos/swm-wl.conf")" -eq 1 ] &&
@@ -84,11 +84,11 @@ mkdir -p "$R/etc/swaylock" "$R/etc/sudoers.d"
 printf '# an older release\n' > "$R/etc/swaylock/config"
 cp "$W/wheel" "$R/etc/sudoers.d/wheel"
 "$SWMTOOL" fill byol-generated "$R" > /dev/null 2>&1
-update && said "swaylock/config: written again" &&
+update && said "swaylock/config: rewritten" &&
     cmp -s "$R/etc/swaylock/config" "$W/swaylock" &&
     pass "as written: the release's words" ||
     { cat "$W/out"; fail "as written: not written again"; }
-said "swm-wl.conf: adds" && grep -q "$LOCK" "$R/etc/scrotwmos/swm-wl.conf" &&
+said "swm-wl.conf: line added" && grep -q "$LOCK" "$R/etc/scrotwmos/swm-wl.conf" &&
     pass "as written: swm-wl.conf takes its line" ||
     fail "as written: swm-wl.conf's line"
 grep -q "^$(sha "$R/etc/swaylock/config")  /etc/swaylock/config$" \
@@ -98,7 +98,7 @@ grep -q "^$(sha "$R/etc/swaylock/config")  /etc/swaylock/config$" \
     [ "$(wc -l < "$R/etc/scrotwmos/generated")" -eq 3 ] &&
     pass "as written: the record follows, one line a file" ||
     { cat "$R/etc/scrotwmos/generated"; fail "as written: the record"; }
-update && ! said "adds" && ! said "laid" && ! said "written" &&
+update && ! said "added" && ! said ": new" && ! said "rewritten" &&
     ! said "edited" && pass "as written: a second run changes nothing" ||
     { cat "$W/out"; fail "as written: a second run changed something"; }
 
@@ -109,11 +109,11 @@ rm "$R/etc/swaylock/config"
 printf 'modkey = Mod1\n' > "$R/etc/scrotwmos/swm-wl.conf"
 cp "$R/etc/sudoers.d/wheel" "$W/wheel.edited"
 cp "$R/etc/scrotwmos/generated" "$W/rec"
-update && said "sudoers.d/wheel: edited, so not changed" &&
+update && said "sudoers.d/wheel: edited, kept" &&
     cmp -s "$R/etc/sudoers.d/wheel" "$W/wheel.edited" &&
     pass "edited: left, and said" ||
     { cat "$W/out"; fail "edited: changed, or not said"; }
-said "swm-wl.conf: edited, so not changed; this release adds" &&
+said "swm-wl.conf: edited, kept; add by hand" &&
     ! grep -q "$LOCK" "$R/etc/scrotwmos/swm-wl.conf" &&
     pass "edited swm-wl.conf: its line said, not added" ||
     { cat "$W/out"; fail "edited swm-wl.conf"; }
@@ -133,7 +133,7 @@ printf '# the oldest\n' > "$R/etc/swaylock/config"
 printf '# the next\n' > "$R/etc/swaylock/config"
 printf '%s  /etc/swaylock/config\n' "$(sha "$R/etc/swaylock/config")" >> \
     "$R/etc/scrotwmos/generated"
-update && said "swaylock/config: written again" &&
+update && said "swaylock/config: rewritten" &&
     cmp -s "$R/etc/swaylock/config" "$W/swaylock" &&
     pass "a cut update's record: either hash is as written" ||
     { cat "$W/out"; fail "a cut update's record: taken for edited"; }

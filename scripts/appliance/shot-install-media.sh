@@ -207,7 +207,7 @@ verdict wizard "the banner and the wizard, green, the wizard up"
 # swmtool's pager (more) takes its keys: Space turns the page (the screen
 # changes), q ends it, and the shell's exit starts the wizard again.
 "$W/qmp" "$W/qmp.sock" key ctrl c >/dev/null || die "qmp key ctrl c failed"
-until_serial 'swm-install: stopped: nothing was written' 30
+until_serial 'swm-install: STOPPED: nothing written' 30
 sleep 1
 "$W/qmp" "$W/qmp.sock" type "man swmtool" >/dev/null || die "qmp type failed"
 sleep 3

@@ -172,7 +172,7 @@ static const char	plan_preboot_hook[] =
 	"stub=/" INSTALL_BYOL_TREE "/build/swmstub/byolstub.efi\n"
 	"keep=" PLAN_PREBOOT_KEEP "\n"
 	"mountpoint -q \"$esp\" || {\n"
-	"\techo \"$0: $esp is not mounted: the boot is as it was\" >&2\n"
+	"\techo \"$0: $esp not mounted; boot unchanged\" >&2\n"
 	"\texit 1\n"
 	"}\n"
 	"mkdir -p \"$d\" \"$esp/EFI/BOOT\" || exit 1\n"
@@ -208,10 +208,13 @@ static const char	plan_preboot_hook[] =
 	"done > \"$d/kernels.new\" &&\n"
 	"    mv -f \"$d/kernels.new\" \"$d/kernels\" || exit 1\n"
 	"# The TPM on: each kernel sealed to what its boot will measure.\n"
-	"# A failure costs the next boot the password, not the kernel.\n"
+	"# A failure costs the next boot the password, not the kernel.  No\n"
+	"# event log (under the stick: no TPM driver): nothing to seal from,\n"
+	"# and swmtool update says what the next boot asks.\n"
 	"[ -e /etc/swm/tpm.kek ] || exit 0\n"
+	"[ -e /sys/kernel/security/tpm0/binary_bios_measurements ] || exit 0\n"
 	"/usr/local/bin/swmtool preboot tpm seal ||\n"
-	"    echo \"$0: the TPM not sealed: the next boot asks the password\" >&2\n"
+	"    echo \"$0: TPM seal failed; next boot asks password\" >&2\n"
 	"exit 0\n";
 
 /*
@@ -798,12 +801,12 @@ static const char	update_hook_script[] =
 	"\"${k#vmlinuz-}\"; then\n"
 	"\t\tok=1\n"
 	"\telse\n"
-	"\t\techo \"${k#vmlinuz-}: not laid on the ESP\" >&2\n"
+	"\t\techo \"KERNEL ${k#vmlinuz-}: failed, skipped\" >&2\n"
 	"\t\tbad=1\n"
 	"\tfi\n"
 	"done\n"
 	"[ $ok -eq 1 ] || [ $bad -eq 1 ] ||\n"
-	"    echo \"no kernel in /boot: none laid on the ESP\" >&2\n"
+	"    echo \"KERNEL: none in /boot\" >&2\n"
 	"[ $ok -eq 1 ] || [ $bad -eq 0 ]\n";
 
 int
@@ -823,33 +826,33 @@ plan_byol_update(const char *root, const char *esp, const char *mapname,
 	 * The password opens the root first: a wrong one stops the plan
 	 * here, nothing written.
 	 */
-	step_cmd(p, "open the encrypted root", passphrase,
+	step_cmd(p, "open root", passphrase,
 	    "cryptsetup", "open", "--type", "luks2", root, mapname,
 	    (char *)NULL);
 	step_mark_secret(p);
-	step_head(p, xstrdup("Opening the disk"));
-	step_cmd(p, "make the mountpoint", NULL, "mkdir", "-p", target,
+	step_head(p, xstrdup("Disk"));
+	step_cmd(p, "make mountpoint", NULL, "mkdir", "-p", target,
 	    (char *)NULL);
-	step_cmd(p, "mount the root", NULL, "mount", rootdev, target,
+	step_cmd(p, "mount root", NULL, "mount", rootdev, target,
 	    (char *)NULL);
-	step_cmd(p, "mount the ESP", NULL, "mount", esp, efidir,
+	step_cmd(p, "mount ESP", NULL, "mount", esp, efidir,
 	    (char *)NULL);
 	/* What install laid from the release, laid again (fill byol). */
-	step_cmd(p, "the tree, the scripts, the config's steps (swmtool fill "
-	    "byol-update)", NULL, tool, "fill", "byol-update",
+	step_cmd(p, "tree, scripts, config (swmtool fill byol-update)", NULL,
+	    tool, "fill", "byol-update",
 	    force ? "--force" : tree, force ? tree : target,
 	    force ? target : (char *)NULL, (char *)NULL);
-	step_head(p, xstrdup("scrotwmos: the tree and the scripts"));
-	step_write(p, "write the kernel hook that lays the boot stub",
+	step_head(p, xstrdup("Tree and scripts"));
+	step_write(p, "write kernel hook",
 	    xasprintf("%s/etc/kernel.d/post-install/60-scrotwmos-efi",
 	    target), xstrdup(plan_preboot_hook), 0755);
-	step_cmd(p, "bind /dev into the root", NULL,
+	step_cmd(p, "bind /dev", NULL,
 	    "mount", "--rbind", "/dev", devdir, (char *)NULL);
-	step_cmd(p, "bind /proc into the root", NULL,
+	step_cmd(p, "bind /proc", NULL,
 	    "mount", "--rbind", "/proc", procdir, (char *)NULL);
-	step_cmd(p, "bind /sys into the root", NULL,
+	step_cmd(p, "bind /sys", NULL,
 	    "mount", "--rbind", "/sys", sysdir, (char *)NULL);
-	step_cmd(p, "the kernel hook, each kernel (initrd, stub, list)", NULL,
+	step_cmd(p, "kernel hook, each kernel (initrd, stub, list)", NULL,
 	    "chroot", target, "sh", "-c", update_hook_script, (char *)NULL);
 	step_head(p, xstrdup("Boot stub and kernels"));
 	free(tree);

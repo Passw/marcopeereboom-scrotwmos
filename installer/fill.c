@@ -1545,12 +1545,11 @@ byol_conf_steps_on(const char *old, size_t oldlen, size_t i, int edited,
 			continue;
 		line = byol_conf_steps[k].line;
 		if (edited) {
-			printf("swmtool: /%s: edited, so not changed; this "
-			    "release adds this line:\n    %s",
-			    byol_conf_steps[k].file, line);
+			printf("CONFIG /%s: edited, kept; add by hand:\n"
+			    "    %s", byol_conf_steps[k].file, line);
 			continue;
 		}
-		printf("swmtool: /%s: adds %s", byol_conf_steps[k].file, line);
+		printf("CONFIG /%s: line added\n", byol_conf_steps[k].file);
 		if (f == NULL) {
 			if ((f = open_memstream(&out, &len)) == NULL) {
 				warn("open_memstream");
@@ -1612,21 +1611,21 @@ byol_conf_update(int rootfd)
 		edited[i] = !norec && !absent && strcmp(rec[i], now[i]) != 0 &&
 		    (rec2[i][0] == '\0' || strcmp(rec2[i], now[i]) != 0);
 		if (absent && words != NULL) {
-			printf("swmtool: /%s: laid\n", byol_generated[i].file);
+			printf("CONFIG /%s: new\n", byol_generated[i].file);
 			rc = (out[i] = strdup(words)) == NULL ? -1 : 0;
 			outlen[i] = strlen(words);
 		} else if (!norec && !edited[i] && words != NULL) {
 			sha256_hex(words, strlen(words), next[i]);
 			if (strcmp(next[i], now[i]) == 0)
 				continue;
-			printf("swmtool: /%s: written again\n",
+			printf("CONFIG /%s: rewritten\n",
 			    byol_generated[i].file);
 			rc = (out[i] = strdup(words)) == NULL ? -1 : 0;
 			outlen[i] = strlen(words);
 		} else {
 			if (edited[i] && words != NULL)
-				printf("swmtool: /%s: edited, so not "
-				    "changed\n", byol_generated[i].file);
+				printf("CONFIG /%s: edited, kept\n",
+				    byol_generated[i].file);
 			if (byol_open_dir(rootfd, byol_generated[i].file, &d,
 			    &dir, &name) != 0)
 				rc = -1;
@@ -1769,17 +1768,15 @@ fill_byol_update(int argc, char **argv)
 	tree_version(dir_in(rootfd, INSTALL_BYOL_TREE), was, sizeof(was));
 	tree_version(open(argv[1], O_RDONLY | O_DIRECTORY | O_CLOEXEC), now,
 	    sizeof(now));
-	printf("swmtool: the box's scrotwmos: %s\nswmtool: the stick's: %s\n",
-	    was[0] != '\0' ? was : "from before VERSION", now[0] != '\0' ?
-	    now : "no VERSION");
+	printf("BOX: %s   STICK: %s\n", was[0] != '\0' ? was : "unknown",
+	    now[0] != '\0' ? now : "unknown");
 	if (was[0] != '\0' && version_cmp(now, was) < 0 && !force) {
-		warnx("the stick's scrotwmos is older than the box's: not "
-		    "laid (--force lays it)");
+		warnx("STICK older than BOX: not laid (--force)");
 		(void)close(rootfd);
 		return (1);
 	}
 	if ((d = dir_in(rootfd, "etc/sv/swm-wl")) < 0) {
-		warn("etc/sv/swm-wl: not a byol's root");
+		warn("etc/sv/swm-wl: not a byol root");
 		(void)close(rootfd);
 		return (1);
 	}
