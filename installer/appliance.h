@@ -376,6 +376,52 @@ int	cmd_add(int argc, char **argv);
 int	cmd_place(int argc, char **argv);
 /* `swmtool session ...': a world's sessions changed, in rescue. */
 int	cmd_session(int argc, char **argv);
+/*
+ * swmtool session on byol: its swm-wl.conf's session lines, conf, each
+ * changed into a new string (conf freed; NULL on no memory).
+ *
+ * byol_session_bad: with name, why it cannot name a new session (not a
+ * world name, host, taken, a menu word); else with ws, why those
+ * workspaces cannot be its (another's, or none left for host); else why
+ * no session can be added (full, uids spent).  NULL: none.
+ * byol_session_add: session s's lines (appliance_byol_session) at the
+ * next uid ever given, its place in *u, the first free color, lang a
+ * container's; the share's lines with the first in it.
+ * byol_session_set: name's what, "network" or "share" (val yes/no), val.
+ * byol_session_del: name's lines and workspaces gone, its uid kept given.
+ */
+const char	*byol_session_bad(const char *conf, const char *name,
+		    unsigned int ws);
+char	*byol_session_add(char *conf, const struct install_session *s,
+	    const char *lang, int *u);
+char	*byol_session_set(char *conf, const char *name, const char *what,
+	    const char *val);
+char	*byol_session_del(char *conf, const char *name);
+/*
+ * byol_session_kept: what of name's places (plan_byol_paths: a
+ * container's root and home, a VM's disk) is there under target, its
+ * path past target in out (cap bytes), or NULL: a removed session's
+ * kept files, never built over.
+ * byol_session_running: is name running, its cgroup under cgroot
+ * (SESSION_CGROUP_ROOT, where swm-wl keeps each session's processes, a
+ * VM's VMM too) populated; cgroot NULL (the stick's): no.
+ * byol_session_line: config line l a session's isolation, its name in
+ * nm and isolation in iso: 1; not one: 0; a name the compositor refuses
+ * or past 63: -1.
+ * byol_session_unbuild: what plan_byol_sessions made of s under target
+ * removed, a VM's disk unmounted from target/mnt first.
+ * byol_session_edit: the editor on the root at root ("": /), cgroot
+ * and own (the worlds' repo, NULL none) as byol_session gives them:
+ * 0, or 1 when anything failed or was refused.
+ */
+const char	*byol_session_kept(const char *target, const char *name,
+		    char *out, size_t cap);
+int	byol_session_running(const char *cgroot, const char *name);
+int	byol_session_line(const char *l, char nm[64], char iso[16]);
+void	byol_session_unbuild(const char *target,
+	    const struct install_session *s);
+int	byol_session_edit(const char *root, const char *cgroot,
+	    const char *own, int mode);
 /* `swmtool world ...': a world added or removed, in rescue. */
 int	cmd_world(int argc, char **argv);
 
@@ -396,6 +442,13 @@ void	appliance_session_lines(FILE *f, const char *s, const char *iso,
 	    const char *gpu);
 /* Session s's workspace_session lines, one for each bit n - 1 of ws. */
 void	appliance_ws_lines(FILE *f, const char *s, unsigned int ws);
+/*
+ * byol session s's lines (appliance_byol_conf's, swmtool session's): at
+ * its byol paths (plan_byol_paths), uid place u, color c of slot's, a
+ * container's language lang and its process limit its menu's default.
+ */
+void	appliance_byol_session(FILE *f, const struct install_session *s,
+	    int u, int slot, int c, const char *lang);
 /*
  * byol's swm-wl.conf, its sessions' lines in it; malloc'd, or NULL said.
  */
@@ -455,9 +508,24 @@ int	fill_dir_replace(const char *path, const char *next,
 	    int (*make)(const char *, void *), void *arg);
 /*
  * The directory path gone: its entries, a directory's own first, never
- * through a link, then it.  One not there is gone already.  0, or -1.
+ * through a link nor into another file system, then it; refused, said,
+ * with anything mounted at or under it.  One not there is gone already.
+ * 0, or -1.
  */
 int	fill_dir_gone(const char *path);
+/*
+ * byol's swm-wl.conf in the root rootfd replaced whole by conf
+ * (swmtool session's); the install's record of it following when the
+ * file was as recorded, so an update still takes it for as written.  0,
+ * or -1 said.
+ */
+int	fill_byol_conf(int rootfd, const char *conf);
+/*
+ * The root rootfd's keyboard, its compositor's service's, in buf (cap
+ * bytes): a byol session's language (answer_lang), never asked; "us"
+ * when unread.
+ */
+const char	*fill_byol_keyboard(int rootfd, char *buf, size_t cap);
 /*
  * The kernel store at mnt/KERNELS_DIR laid from src, a release's VM
  * kernels (APPLIANCE_KERNELS_NAME): its index verified under pub (publen

@@ -413,6 +413,26 @@ int	plan_byol_update(const char *root, const char *esp,
 	    const char *rel, int force, const char *passphrase,
 	    struct plan *plan);
 /*
+ * byol's root partition root opened by passphrase as mapname and mounted
+ * at target: plan_byol_update's first steps, swmtool session's on the
+ * stick.  plan is zeroed first.  0, or err(3).
+ */
+int	plan_byol_open(const char *root, const char *mapname,
+	    const char *target, const char *passphrase, struct plan *plan);
+/*
+ * byol's sessions of ans laid under target (the install's, swmtool
+ * session's one added): each root filled by tool (swmtool fill root)
+ * from ans->repo and own, the worlds' repo, kernels beside it, a
+ * container's home, the share when one is in it; each uid by its place
+ * past base.  Appended to plan.
+ */
+void	plan_byol_sessions(const struct install_answer *ans, size_t base,
+	    const char *target, const char *tool, const char *own,
+	    const char *kernels, struct plan *plan);
+/* byol's share under target, made and filled by tool: appended to plan. */
+void	plan_byol_share(const char *target, const char *tool,
+	    struct plan *plan);
+/*
  * Where byol keeps session s (INSTALL_BYOL_DATA): into root, a container's
  * directory or a VM's disk, and home, a container's ("" for a VM), each
  * cap bytes.

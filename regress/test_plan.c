@@ -144,7 +144,7 @@ main(void)
 	int			 i_part, i_mkroot, i_xbps, i_rc;
 	int			 i_umount, i_user, i_fstab;
 
-	tally_plan(70);
+	tally_plan(72);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -849,6 +849,61 @@ main(void)
 		    strcmp(up.step[4].argv[5], "/mnt") == 0,
 		    "update --force: the fill takes the older tree");
 		plan_free(&up);
+	}
+
+	/*
+	 * swmtool session on byol: the root opened as update opens it, and
+	 * one session added on the running box (target ""), its uid past
+	 * every one given, laid as the install lays it.
+	 */
+	{
+		struct install_answer	*ans5 = answer_from(
+		    "base = byol\nkeyboard = de\ndisk = largest\n"
+		    "user = u\npassword_hash = " HASH "\ntimezone = UTC\n"
+		    "session[dev-c] = vm\nsession_ws[dev-c] = 6\n"
+		    "session_share[dev-c] = yes\n");
+		static const char *const	want[][14] = {
+		    { "mkdir", "-p", "/var/lib/scrotwmos/vm" },
+		    { "mkdir", "-p", "/mnt" },
+		    { "truncate", "-s", "32G", "/var/lib/scrotwmos/vm/dev-c.img" },
+		    { "mkfs.xfs", "-q", "/var/lib/scrotwmos/vm/dev-c.img" },
+		    { "mount", "-o", "loop", "/var/lib/scrotwmos/vm/dev-c.img",
+		      "/mnt" },
+		    { "t", "fill", "root", INSTALL_REPO_DEFAULT, "r/repo",
+		      "r/kernels", "dev-c", "shell", "", "nohome",
+		      "de_DE.UTF-8", "/mnt", "dark" },
+		    { "umount", "/mnt" },
+		    { "chown", "500005:500005", "/var/lib/scrotwmos/vm/dev-c.img" },
+		    { "chmod", "0600", "/var/lib/scrotwmos/vm/dev-c.img" },
+		    { "mkdir", "-p", "/share" },
+		    { "t", "fill", "share", "510000", "/share" } };
+		struct plan		 sp;
+		size_t			 k, j;
+		int			 same;
+
+		tally_check(plan_byol_open("/dev/vda3", "swmsession-vda3",
+		    "/mnt", "s3kr1t", &sp) == 0 && sp.n == 3 &&
+		    sp.step[0].secret && strcmp(sp.step[0].input, "s3kr1t") ==
+		    0 && strcmp(sp.step[2].argv[0], "mount") == 0 &&
+		    strcmp(sp.step[2].argv[1], "/dev/mapper/swmsession-vda3") ==
+		    0 && strcmp(sp.step[2].argv[2], "/mnt") == 0,
+		    "session: the root opened by the password, mounted");
+		plan_free(&sp);
+		memset(&sp, 0, sizeof(sp));
+		plan_byol_sessions(ans5, 4, "", "t", "r/repo", "r/kernels",
+		    &sp);
+		same = sp.n == sizeof(want) / sizeof(want[0]);
+		for (k = 0; same && k < sp.n; k++) {
+			same = sp.step[k].kind == STEP_CMD;
+			for (j = 0; same && want[k][j] != NULL; j++)
+				same = sp.step[k].argv[j] != NULL &&
+				    strcmp(sp.step[k].argv[j], want[k][j]) == 0;
+			same = same && sp.step[k].argv[j] == NULL;
+		}
+		tally_check(same, "session: one added on the box, uid past "
+		    "base, as the install lays it, the share with it");
+		plan_free(&sp);
+		answer_free(ans5);
 	}
 
 	return (tally_done());

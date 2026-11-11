@@ -715,12 +715,14 @@ root_session(int rootfd, const char *mnt, const char *own,
 
 /*
  * The directory fd's entries gone, a directory's own first, never
- * through a link; fd is closed.  0, or -1.
+ * through a link nor into another file system than dev's; fd is closed.
+ * 0, or -1.
  */
 static int
-entries_gone(int fd)
+entries_gone(int fd, dev_t dev)
 {
 	struct dirent	*de;
+	struct stat	 sb;
 	DIR		*d;
 	int		 sub, rc = 0;
 
@@ -734,8 +736,16 @@ entries_gone(int fd)
 		    unlinkat(dirfd(d), de->d_name, 0) == 0)
 			continue;
 		if (errno != EISDIR || (sub = openat(dirfd(d), de->d_name,
-		    O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0 ||
-		    entries_gone(sub) != 0 ||
+		    O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
+			rc = -1;
+			continue;
+		}
+		if (fstat(sub, &sb) != 0 || sb.st_dev != dev) {
+			(void)close(sub);
+			rc = -1;
+			continue;
+		}
+		if (entries_gone(sub, dev) != 0 ||
 		    unlinkat(dirfd(d), de->d_name, AT_REMOVEDIR) != 0)
 			rc = -1;
 	}
@@ -743,15 +753,49 @@ entries_gone(int fd)
 	return (rc);
 }
 
+/*
+ * Is anything mounted at path or under it (this namespace's
+ * /proc/self/mountinfo, its fifth field)?  Unread: yes.
+ */
+static int
+mounted_under(const char *path)
+{
+	char	 real[PATH_MAX], *line = NULL, *f;
+	size_t	 cap = 0, n;
+	FILE	*mi;
+	int	 i, r = 0;
+
+	if (realpath(path, real) == NULL ||
+	    (mi = fopen("/proc/self/mountinfo", "re")) == NULL)
+		return (1);
+	n = strlen(real);
+	while (!r && getline(&line, &cap, mi) > 0) {
+		for (f = line, i = 0; f != NULL && i < 4; i++)
+			if ((f = strchr(f, ' ')) != NULL)
+				f++;
+		r = f != NULL && strncmp(f, real, n) == 0 &&
+		    (f[n] == ' ' || f[n] == '/');
+	}
+	free(line);
+	(void)fclose(mi);
+	return (r);
+}
+
 int
 fill_dir_gone(const char *path)
 {
-	int	fd, rc;
+	struct stat	sb;
+	int		fd, rc;
 
 	if ((fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
 	    O_CLOEXEC)) < 0)
 		return (errno == ENOENT ? 0 : -1);
-	rc = entries_gone(fd);
+	if (fstat(fd, &sb) != 0 || mounted_under(path)) {
+		warnx("%s: mounted under it; nothing removed", path);
+		(void)close(fd);
+		return (-1);
+	}
+	rc = entries_gone(fd, sb.st_dev);
 	if (rmdir(path) != 0)
 		rc = -1;
 	return (rc);
@@ -1724,6 +1768,60 @@ tree_version(int d, char *out, size_t cap)
 		free(buf);
 	}
 	(void)close(d);
+}
+
+int
+fill_byol_conf(int rootfd, const char *conf)
+{
+	char	rec[BYOL_NGENERATED][SHA256_HEX];
+	char	rec2[BYOL_NGENERATED][SHA256_HEX];
+	char	now[BYOL_NGENERATED][SHA256_HEX], next[SHA256_HEX];
+	char	*dir, *name;
+	int	norec, kept, d, rc;
+
+	/* swm-wl.conf is byol_generated's first. */
+	if ((norec = byol_hashes(rootfd, 1, rec, rec2)) < 0 ||
+	    byol_hashes(rootfd, 0, now, NULL) != 0)
+		return (-1);
+	kept = !norec && now[0][0] != '\0' && (strcmp(rec[0], now[0]) == 0 ||
+	    strcmp(rec2[0], now[0]) == 0);
+	sha256_hex(conf, strlen(conf), next);
+	/* As written: the record names both until the file is swapped. */
+	(void)strlcpy(rec[0], now[0], sizeof(rec[0]));
+	(void)strlcpy(rec2[0], next, sizeof(rec2[0]));
+	if (kept && byol_record_write(rootfd, rec, rec2) != 0)
+		return (-1);
+	if (byol_open_dir(rootfd, byol_generated[0].file, &d, &dir,
+	    &name) != 0)
+		return (-1);
+	rc = fill_file_swap(d, name, conf, strlen(conf),
+	    byol_generated[0].mode);
+	(void)close(d);
+	free(dir);
+	if (rc != 0 || !kept)
+		return (rc);
+	(void)strlcpy(rec[0], next, sizeof(rec[0]));
+	rec2[0][0] = '\0';
+	return (byol_record_write(rootfd, rec, rec2));
+}
+
+const char *
+fill_byol_keyboard(int rootfd, char *buf, size_t cap)
+{
+	char		*run;
+	size_t		 len;
+	const char	*kb = "us";
+	int		 d;
+
+	if ((d = dir_in(rootfd, "etc/sv/swm-wl")) < 0)
+		return (kb);
+	if ((run = read_at(d, "run", &len)) != NULL &&
+	    run_word(run, "SWM_KEYBOARD", buf, cap) == 0 &&
+	    answer_valid("keyboard", buf))
+		kb = buf;
+	free(run);
+	(void)close(d);
+	return (kb);
 }
 
 /*

@@ -1502,6 +1502,40 @@ byol_pass(const char *passfile, size_t *lenp)
 }
 
 /*
+ * A run killed before its close left byol's root open as map (dm its
+ * node): closed first.  Its mounts were its namespace's, gone with it
+ * (upgrade_mounted); one mounted elsewhere keeps it in use.  0, or -1
+ * said.
+ */
+static int
+byol_stale(const char *map, const char *dm)
+{
+	const char	*argv[4] = { "cryptsetup", "close", map, NULL };
+
+	if (access(dm, F_OK) != 0 || run_tool("close stale root", argv,
+	    NULL) == 0)
+		return (0);
+	warnx("%s: in use; nothing changed", dm);
+	return (-1);
+}
+
+/* byol's root at target unmounted, then map closed.  0, or -1 said. */
+static int
+byol_shut(const char *target, const char *map)
+{
+	const char	*argv[4] = { "umount", "-R", target, NULL };
+	int		 i;
+
+	for (i = 0; i < 10 && run_tool("unmount root", argv, NULL) != 0;
+	    i++)
+		(void)usleep(300000);
+	argv[0] = "cryptsetup";
+	argv[1] = "close";
+	argv[2] = map;
+	return (run_tool("close root", argv, NULL) != 0 ? -1 : 0);
+}
+
+/*
  * swmtool update on a byol: -1 when esp's disk is not one (the caller
  * goes on, dom0's), else 0 or 1, said.  The stick's release laid as
  * plan_byol_update says, then the root unmounted and closed whatever
@@ -1515,9 +1549,9 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 	char			 root[UPGRADE_DEV_MAX], *rel, *self;
 	char			*map = NULL, *pass = NULL;
 	char			*dm = NULL, *own = NULL;
-	const char		*argv[5], *target;
+	const char		*target;
 	size_t			 plen = 0;
-	int			 b[2] = { 0, 0 }, i, rc = 1, closed = 1;
+	int			 b[2] = { 0, 0 }, rc = 1, closed = 1;
 	int			 host = 0, roots = 0;
 
 	memset(&plan, 0, sizeof(plan));
@@ -1557,21 +1591,8 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 		dm = NULL;
 		goto out;
 	}
-	/*
-	 * A run killed before its close left the root open: closed first.
-	 * Its mounts were its namespace's, gone with it (upgrade_mounted);
-	 * one mounted elsewhere keeps it in use, and nothing is changed.
-	 */
-	if (access(dm, F_OK) == 0) {
-		argv[0] = "cryptsetup";
-		argv[1] = "close";
-		argv[2] = map;
-		argv[3] = NULL;
-		if (run_tool("close stale root", argv, NULL) != 0) {
-			warnx("%s: in use; nothing changed", dm);
-			goto out;
-		}
-	}
+	if (byol_stale(map, dm) != 0)
+		goto out;
 	(void)plan_byol_update(root, esp, map, target, self, rel, force,
 	    pass, &plan);
 	cred_free(pass, plen);
@@ -1588,17 +1609,7 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 		warnx("DISK: not opened; nothing changed");
 		goto out;
 	}
-	argv[0] = "umount";
-	argv[1] = "-R";
-	argv[2] = target;
-	argv[3] = NULL;
-	for (i = 0; i < 10 && run_tool("unmount root", argv, NULL) != 0;
-	    i++)
-		(void)usleep(300000);
-	argv[0] = "cryptsetup";
-	argv[1] = "close";
-	argv[2] = map;
-	if (run_tool("close root", argv, NULL) != 0) {
+	if (byol_shut(target, map) != 0) {
 		/* What was laid is laid: the root is open still, no more. */
 		if (rc == 0) {
 			warnx("%s: still open; reboot", dm);
@@ -2544,9 +2555,10 @@ conf_line(FILE *f, const char *key, const char *sel, const char *pre,
 
 /*
  * conf with key[sel]'s line (sel NULL: key's), the one whose value starts
- * pre, set to val (appended when there is none), or with every line of
- * selector sel and every workspace_session naming sel dropped (val NULL).
- * A new string, conf freed; NULL on no memory.
+ * pre, set to val (appended when there is none), or (val NULL) each such
+ * line dropped; key NULL too, every line of selector sel and every
+ * workspace_session naming sel dropped.  A new string, conf freed; NULL
+ * on no memory.
  */
 static char *
 conf_edit(char *conf, const char *key, const char *sel, const char *pre,
@@ -2569,7 +2581,7 @@ conf_edit(char *conf, const char *key, const char *sel, const char *pre,
 			nl++;
 		/* Within the line: its first '[', and its '='. */
 		b = l + strcspn(l, "[\n");
-		if (val == NULL)
+		if (key == NULL)
 			drop = (strncmp(l, "session_", 8) == 0 && *b == '[' &&
 			    strncmp(b, sb, strlen(sb)) == 0) ||
 			    (strncmp(l, "workspace_session[", 18) == 0 &&
@@ -2577,7 +2589,7 @@ conf_edit(char *conf, const char *key, const char *sel, const char *pre,
 			    (v = line_val(l, &vlen), vlen == strlen(sel) &&
 			    strncmp(v, sel, vlen) == 0));
 		else
-			drop = !set && line_is(l, key, sel) &&
+			drop = (val == NULL || !set) && line_is(l, key, sel) &&
 			    (v = line_val(l, &vlen), strncmp(v, pre,
 			    strlen(pre)) == 0);
 		if (drop && val != NULL) {
@@ -2733,6 +2745,24 @@ conf_lang(const char *conf, char *buf, size_t cap)
 	return ("C.UTF-8");
 }
 
+/* Does a session of conf have color col? */
+static int
+color_taken(const char *conf, const char *col)
+{
+	const char	*l, *v;
+	size_t		 n;
+
+	for (l = conf; *l != '\0'; l = NEXT_LINE(l)) {
+		if (strncmp(l, "session_color[", 14) != 0 ||
+		    l[strcspn(l, "=\n")] != '=')
+			continue;
+		v = line_val(l, &n);
+		if (n == strlen(col) && memcmp(v, col, n) == 0)
+			return (1);
+	}
+	return (0);
+}
+
 /*
  * The first of slot's colors no session of conf has (a uid is never given
  * again, so a place no longer names a color): one is always free, a world
@@ -2741,24 +2771,10 @@ conf_lang(const char *conf, char *buf, size_t cap)
 static int
 color_free(const char *conf, int slot)
 {
-	const char	*l, *v, *col;
-	unsigned int	 used = 0;
-	size_t		 n;
-	int		 c;
+	int	c;
 
-	for (l = conf; *l != '\0'; l = NEXT_LINE(l)) {
-		if (strncmp(l, "session_color[", 14) != 0 ||
-		    l[strcspn(l, "=\n")] != '=')
-			continue;
-		v = line_val(l, &n);
-		for (c = 0; c < 1 + INSTALL_SESSIONS_MAX; c++) {
-			col = appliance_color(slot, c);
-			if (n == strlen(col) && memcmp(v, col, n) == 0)
-				used |= 1U << c;
-		}
-	}
 	for (c = 0; c < 1 + INSTALL_SESSIONS_MAX; c++)
-		if ((used & 1U << c) == 0)
+		if (!color_taken(conf, appliance_color(slot, c)))
 			return (c);
 	return (0);
 }
@@ -3240,6 +3256,9 @@ early:
 static int	update_roots(const char *, const char *, const char *,
 		    const char *, const char *, char *, char *,
 		    struct dmcrypt *);
+static int	byol_here(void);
+static int	byol_session(const char *, const char *, const char *,
+		    const char *, const char *, int);
 
 int
 cmd_session(int argc, char **argv)
@@ -3249,7 +3268,7 @@ cmd_session(int argc, char **argv)
 	char		*user[UPGRADE_SLOTS] = { NULL, NULL };
 	char		*pass[UPGRADE_SLOTS] = { NULL, NULL };
 	const char	*passfile = NULL, *esp = NULL, *efi, *store;
-	const char	*mnt = NULL;
+	const char	*mnt = NULL, *rel = NULL;
 	struct dmcrypt	 dc;
 	char		*self = NULL, *ou = NULL, *op = NULL;
 	char		*ownp = NULL, *kernp = NULL, *kept = NULL, *cp;
@@ -3269,20 +3288,32 @@ cmd_session(int argc, char **argv)
 		else if (strcmp(argv[i], "--repo") == 0 && i + 1 < argc &&
 		    answer_valid("repo", argv[i + 1]))
 			in.repo = argv[++i];
+		else if (strcmp(argv[i], "--release") == 0 && i + 1 < argc &&
+		    argv[i + 1][0] == '/')
+			rel = argv[++i];
 		else if (i == argc - 1 && (strcmp(argv[i], "list") == 0 ||
 		    strcmp(argv[i], "dump") == 0))
 			in.mode = argv[i][0];
 		else {
 			fprintf(stderr, "usage: swmtool session [--passwords "
 			    "<file>] [--esp <dev>] [--repo <url>] "
-			    "[list | dump]\n");
+			    "[--release <dir>] [list | dump]\n");
 			return (2);
 		}
 	}
 	if (as_root("session", "it mounts the ESP") != 0)
 		return (1);
+	/* byol: the box itself, or its disk under the stick. */
+	if (byol_here())
+		return (byol_session(NULL, NULL, passfile, in.repo, rel,
+		    in.mode));
 	if ((esp = esp_of("session", esp, dev, &efi)) == NULL)
 		goto out;
+	if ((i = byol_session(esp, efi, passfile, in.repo, rel,
+	    in.mode)) >= 0) {
+		rc = i;
+		goto out;
+	}
 	store = hook(esp, "SWM_STORE", SESSION_IMAGE_ROOT, "the store is");
 	if (in.mode == 0 && access(store, F_OK) == 0 &&
 	    (in.store = store_on(esp)) == NULL)
@@ -5747,27 +5778,101 @@ byol_conf_read(const char *target)
 }
 
 /*
- * byol's sessions' roots, as update-root updates a world's (add_xbps,
- * each in its jail, own the stick's repo, first): each session of
- * target's config at the place the install gives it, a container's
- * directory or a VM's disk, mounted at target/mnt.  A headless VM updates
- * itself, and a root elsewhere is the user's: each said and left.  Every
- * root tried.  0, or 1 said.
+ * Session nm's root (vm: a VM's disk, else a container's directory) at
+ * the place the install gives it, under target, into at (PATH_MAX): 0, or
+ * -1 when conf names another place or there is none there.
+ */
+static int
+byol_root_at(const char *conf, const char *target, const char *nm, int vm,
+    char *at)
+{
+	struct stat	 sb;
+	char		 b[PATH_MAX], want[PATH_MAX];
+	const char	*path;
+	int		 n;
+
+	(void)snprintf(want, sizeof(want), vm ? INSTALL_BYOL_DATA
+	    "/vm/%s.img" : SESSION_ROOTS_ROOT "/%s", nm);
+	path = conf_get(conf, vm ? "session_disk" : "session_rootfs", nm, "",
+	    "", b, sizeof(b));
+	n = snprintf(at, PATH_MAX, "%s%s", target, want);
+	return (strcmp(path, want) != 0 || n < 0 || n >= PATH_MAX ||
+	    lstat(at, &sb) != 0 || (vm ? !S_ISREG(sb.st_mode) :
+	    !S_ISDIR(sb.st_mode)) ? -1 : 0);
+}
+
+/*
+ * Session nm's root at (byol_root_at) mounted at target/mnt, as a world's
+ * root (the jail pivots to it), its packages by its own xbps (add_xbps,
+ * each in its jail, own the worlds' repo first): with pkg NULL every
+ * package, update's, else the npkg of pkg.  0, 1 said, or -1 said: still
+ * mounted.
+ */
+static int
+byol_root_xbps(const char *esp, const char *target, const char *own,
+    const char *nm, int vm, const char *at, char *const *pkg, size_t npkg)
+{
+	static char *const	 none[] = { NULL };
+	struct add_in		 in;
+	char			 mnt[PATH_MAX];
+	const char		*av[6];
+	int			 i, rc = 0;
+
+	(void)snprintf(mnt, sizeof(mnt), "%s/mnt", target);
+	av[0] = "mount";
+	av[1] = "-o";
+	av[2] = vm ? "loop,nodev,nosuid" : "bind,nodev,nosuid";
+	av[3] = at;
+	av[4] = mnt;
+	av[5] = NULL;
+	if ((mkdir(mnt, 0755) != 0 && errno != EEXIST) ||
+	    run_tool("mount session root", av, NULL) != 0) {
+		warnx("SESSION %s: root not mounted", nm);
+		return (1);
+	}
+	memset(&in, 0, sizeof(in));
+	in.sfd = -1;
+	for (i = 0; i < ADD_ROOTS_MAX; i++)
+		in.r[i].fd = -1;
+	in.kr.fd = -1;
+	in.update = pkg == NULL;
+	in.pkg = pkg == NULL ? none : pkg;
+	in.npkg = npkg;
+	in.own = own;
+	in.xbps = hook(esp, "SWM_XBPS", ADD_XBPS, "xbps-install is");
+	if (add_xbps(&in, mnt) != 0) {
+		warnx("SESSION %s: not updated", nm);
+		rc = 1;
+	}
+	av[0] = "umount";
+	av[1] = mnt;
+	av[2] = NULL;
+	for (i = 0; i < 10 && run_tool("unmount session root", av,
+	    NULL) != 0; i++)
+		(void)usleep(300000);
+	if (i == 10) {
+		warnx("SESSION %s: root still mounted", nm);
+		rc = -1;
+	}
+	return (rc);
+}
+
+/*
+ * byol's sessions' roots, as update-root updates a world's: each session
+ * of target's config at the place the install gives it (byol_root_at),
+ * every package (byol_root_xbps).  A headless VM updates itself, and a
+ * root elsewhere is the user's: each said and left.  Every root tried.
+ * 0, or 1 said.
  */
 static int
 byol_roots(const char *esp, const char *target, const char *own)
 {
-	static char *const	 none[] = { NULL };
-	struct add_in		 in;
-	struct stat		 sb;
-	char			 nm[64], iso[16], b[PATH_MAX], want[PATH_MAX];
-	char			 at[PATH_MAX], mnt[PATH_MAX], *conf, *l;
-	const char		*av[6], *path;
-	int			 vm, i, n, rc = 0;
+	char		 nm[64], iso[16], b[PATH_MAX], at[PATH_MAX];
+	char		*conf, *l;
+	int		 r, rc = 0;
 
 	if ((conf = byol_conf_read(target)) == NULL)
 		return (1);
-	(void)snprintf(mnt, sizeof(mnt), "%s/mnt", target);
 	for (l = conf; *l != '\0'; l = NEXT_LINE(l)) {
 		if (sscanf(l, "session_isolation[%63[^]]] = %15s", nm, iso) !=
 		    2 || !session_name_valid(nm))
@@ -5777,60 +5882,823 @@ byol_roots(const char *esp, const char *target, const char *own)
 			printf("SESSION %s: headless, skipped\n", nm);
 			continue;
 		}
-		vm = strcmp(iso, "vm") == 0;
-		(void)snprintf(want, sizeof(want), vm ? INSTALL_BYOL_DATA
-		    "/vm/%s.img" : SESSION_ROOTS_ROOT "/%s", nm);
-		path = conf_get(conf, vm ? "session_disk" : "session_rootfs",
-		    nm, "", "", b, sizeof(b));
-		n = snprintf(at, sizeof(at), "%s%s", target, want);
-		if (strcmp(path, want) != 0 || n < 0 ||
-		    (size_t)n >= sizeof(at) || lstat(at, &sb) != 0 ||
-		    (vm ? !S_ISREG(sb.st_mode) : !S_ISDIR(sb.st_mode))) {
+		if (byol_root_at(conf, target, nm, strcmp(iso, "vm") == 0,
+		    at) != 0) {
 			printf("SESSION %s: root not at %s, skipped\n", nm,
-			    want);
+			    at + strlen(target));
 			continue;
 		}
 		printf("SESSION %s: packages\n", nm);
 		(void)fflush(stdout);
-		/* Each a mount, as a world's root: the jail pivots to it. */
-		av[0] = "mount";
-		av[1] = "-o";
-		av[2] = vm ? "loop,nodev,nosuid" : "bind,nodev,nosuid";
-		av[3] = at;
-		av[4] = mnt;
-		av[5] = NULL;
-		if ((mkdir(mnt, 0755) != 0 && errno != EEXIST) ||
-		    run_tool("mount session root", av, NULL) != 0) {
-			warnx("SESSION %s: root not mounted", nm);
+		if ((r = byol_root_xbps(esp, target, own, nm, strcmp(iso,
+		    "vm") == 0, at, NULL, 0)) != 0)
 			rc = 1;
-			continue;
-		}
-		memset(&in, 0, sizeof(in));
-		in.sfd = -1;
-		for (i = 0; i < ADD_ROOTS_MAX; i++)
-			in.r[i].fd = -1;
-		in.kr.fd = -1;
-		in.update = 1;
-		in.pkg = none;
-		in.own = own;
-		in.xbps = hook(esp, "SWM_XBPS", ADD_XBPS, "xbps-install is");
-		if (add_xbps(&in, mnt) != 0) {
-			warnx("SESSION %s: not updated", nm);
-			rc = 1;
-		}
-		av[0] = "umount";
-		av[1] = mnt;
-		av[2] = NULL;
-		for (i = 0; i < 10 && run_tool("unmount session root", av,
-		    NULL) != 0; i++)
-			(void)usleep(300000);
-		if (i == 10) {
-			warnx("SESSION %s: root still mounted", nm);
-			rc = 1;
+		if (r < 0)
 			break;
-		}
 	}
 	free(conf);
+	return (rc);
+}
+
+/*
+ * swmtool session on byol (doc/design-byol-sessions.md): the sessions'
+ * lines of the root's BYOL_CONF changed in place, every other kept, and
+ * a new session's root built as the install builds it (plan_byol_sessions).
+ * The pure halves first, the tests'.
+ */
+
+/* A menu's words a session name would shadow. */
+static const char *const	byol_words[] = { "add", "done", NULL };
+
+const char *
+byol_session_bad(const char *conf, const char *name, unsigned int ws)
+{
+	const char	*l;
+	char		 probe[96];
+	unsigned int	 used = 0, w;
+	size_t		 i;
+	int		 n;
+
+	if (name != NULL) {
+		if (!answer_valid_world_name(name))
+			return ("host, or not [a-z][a-z0-9-] up to 16");
+		(void)snprintf(probe, sizeof(probe), "session_isolation[%s]",
+		    name);
+		for (i = 0; byol_words[i] != NULL; i++)
+			if (strcmp(name, byol_words[i]) == 0)
+				return ("taken");
+		for (l = conf; *l != '\0'; l = NEXT_LINE(l))
+			if (strncmp(l, probe, strlen(probe)) == 0)
+				return ("taken");
+		return (NULL);
+	}
+	if (ws != 0) {
+		for (l = conf; *l != '\0'; l = NEXT_LINE(l))
+			if (sscanf(l, "workspace_session[%u]", &w) == 1 &&
+			    w >= 1 && w <= INSTALL_WS_MAX)
+				used |= 1U << (w - 1);
+		if ((ws & used) != 0)
+			return ("taken");
+		if ((ws | used) == (1U << INSTALL_WS_MAX) - 1)
+			return ("none left for host");
+		return (NULL);
+	}
+	(void)uid_top(conf, &n);
+	if (n >= INSTALL_BYOL_SESSIONS_MAX)
+		return ("full");
+	if (APPLIANCE_SESSION_UID + uid_top(conf, NULL) + 1 >=
+	    APPLIANCE_SHARE_GID)
+		return ("uids spent");
+	return (NULL);
+}
+
+char *
+byol_session_add(char *conf, const struct install_session *s,
+    const char *lang, int *up)
+{
+	char	*out = NULL, b[16];
+	size_t	 olen;
+	FILE	*f;
+	int	 n, u, slot, c = 0;
+
+	/* Past every uid given: none given yet, the install's first. */
+	u = uid_top(conf, &n);
+	u = n == 0 && conf_get(conf, UID_TOP, NULL, "", NULL, b,
+	    sizeof(b)) == NULL ? 0 : u + 1;
+	/* The first color no session has, the slots' in turn. */
+	for (slot = 0; slot < 2; slot++) {
+		for (c = 0; c < 1 + INSTALL_SESSIONS_MAX; c++)
+			if (!color_taken(conf, appliance_color(slot, c)))
+				break;
+		if (c < 1 + INSTALL_SESSIONS_MAX)
+			break;
+	}
+	if (slot == 2)
+		slot = c = 0;
+	if ((f = open_memstream(&out, &olen)) == NULL) {
+		free(conf);
+		return (NULL);
+	}
+	fputs(conf, f);
+	appliance_byol_session(f, s, u, slot, c, lang);
+	if (strcmp(s->share, "yes") == 0 && strstr(conf, "\nshare_dir") ==
+	    NULL)
+		appliance_share_lines(f, NULL);
+	free(conf);
+	if (fclose(f) != 0) {
+		free(out);
+		return (NULL);
+	}
+	*up = u;
+	return (uid_top_set(out, u));
+}
+
+char *
+byol_session_set(char *conf, const char *name, const char *what,
+    const char *val)
+{
+	char	*out = NULL;
+	size_t	 olen;
+	FILE	*f;
+
+	if (strcmp(what, "network") == 0)
+		return (conf_edit(conf, "session_net", name, "", val));
+	if (strcmp(val, "yes") != 0)
+		return (conf_edit(conf, "session_share", name, "", NULL));
+	if ((conf = conf_edit(conf, "session_share", name, "", "1")) == NULL ||
+	    strstr(conf, "\nshare_dir") != NULL)
+		return (conf);
+	if ((f = open_memstream(&out, &olen)) == NULL) {
+		free(conf);
+		return (NULL);
+	}
+	fputs(conf, f);
+	appliance_share_lines(f, NULL);
+	free(conf);
+	if (fclose(f) != 0) {
+		free(out);
+		return (NULL);
+	}
+	return (out);
+}
+
+char *
+byol_session_del(char *conf, const char *name)
+{
+	/* Its uid kept as given: never again. */
+	if ((conf = uid_top_set(conf, uid_top(conf, NULL))) == NULL)
+		return (NULL);
+	return (conf_edit(conf, NULL, name, NULL, NULL));
+}
+
+const char *
+byol_session_kept(const char *target, const char *name, char *out,
+    size_t cap)
+{
+	static const char *const	 kinds[] = { "container", "vm" };
+	struct install_session		 s;
+	struct stat			 sb;
+	char				 p[3][PATH_MAX];
+	size_t				 i, k;
+
+	memset(&s, 0, sizeof(s));
+	s.name = (char *)name;
+	for (k = 0; k < 2; k++) {
+		s.kind = (char *)kinds[k];
+		plan_byol_paths(&s, p[0], p[1], sizeof(p[0]));
+		for (i = 0; i < 2; i++) {
+			if (p[i][0] == '\0')
+				continue;
+			(void)snprintf(out, cap, "%s%s", target, p[i]);
+			if (lstat(out, &sb) == 0)
+				return (out + strlen(target));
+		}
+	}
+	return (NULL);
+}
+
+int
+byol_session_running(const char *cgroot, const char *name)
+{
+	char	p[PATH_MAX], buf[512];
+	ssize_t	n;
+	int	fd;
+
+	if (cgroot == NULL)
+		return (0);
+	(void)snprintf(p, sizeof(p), "%s/%s/cgroup.events", cgroot, name);
+	if ((fd = open(p, O_RDONLY | O_CLOEXEC)) < 0)
+		return (errno != ENOENT);
+	n = read(fd, buf, sizeof(buf) - 1);
+	(void)close(fd);
+	if (n < 0)
+		return (1);
+	buf[n] = '\0';
+	return (strncmp(buf, "populated 1", 11) == 0 ||
+	    strstr(buf, "\npopulated 1") != NULL);
+}
+
+int
+byol_session_line(const char *l, char nm[64], char iso[16])
+{
+	size_t	k;
+
+	if (strncmp(l, "session_isolation[", 18) != 0)
+		return (0);
+	l += 18;
+	k = strcspn(l, "]\n");
+	(void)snprintf(nm, 64, "%.*s", (int)(k < 63 ? k : 63), l);
+	if (l[k] != ']' || k == 0 || k >= 64 || !session_name_valid(nm) ||
+	    sscanf(l + k, "] = %15s", iso) != 1)
+		return (-1);
+	return (1);
+}
+
+void
+byol_session_unbuild(const char *target, const struct install_session *s)
+{
+	char	rel[PATH_MAX], home[PATH_MAX], at[PATH_MAX];
+
+	plan_byol_paths(s, rel, home, sizeof(rel));
+	(void)snprintf(at, sizeof(at), "%s%s", target, rel);
+	if (strcmp(s->kind, "vm") == 0) {
+		/* Its disk unmounted first, when the fill left it so. */
+		(void)snprintf(rel, sizeof(rel), "%s/mnt", target);
+		(void)umount2(rel, UMOUNT_NOFOLLOW);
+		(void)unlink(at);
+		return;
+	}
+	(void)fill_dir_gone(at);
+	(void)snprintf(at, sizeof(at), "%s%s", target, home);
+	(void)fill_dir_gone(at);
+}
+
+/* Each session of conf: its name, isolation, network, workspaces, share. */
+static void
+byol_show(const char *conf)
+{
+	char		 nm[64], iso[16], b[64];
+	const char	*l, *q, *v;
+	size_t		 n;
+	int		 k;
+
+	for (l = conf; *l != '\0'; l = NEXT_LINE(l)) {
+		if ((k = byol_session_line(l, nm, iso)) < 0)
+			printf("SESSION '%s': invalid, skipped\n", nm);
+		if (k <= 0)
+			continue;
+		printf("  %s: %s, network %s, workspaces", nm, iso,
+		    conf_get(conf, "session_net", nm, "", "guest", b,
+		    sizeof(b)));
+		for (q = conf; *q != '\0'; q = NEXT_LINE(q))
+			if (strncmp(q, "workspace_session[", 18) == 0 &&
+			    (v = line_val(q, &n), n == strlen(nm) &&
+			    strncmp(v, nm, n) == 0))
+				printf(" %d", atoi(q + 18));
+		printf("%s\n", conf_get(conf, "session_share", nm, "", NULL, b,
+		    sizeof(b)) != NULL ? ", share" : "");
+	}
+}
+
+/* What swmtool session on byol works on. */
+struct byol_sess {
+	const char	*root;		/* "": the running box's; the stick's */
+	const char	*esp;		/* the stick's, or "" */
+	const char	*repo, *tool;
+	const char	*own, *kernels;	/* the release's; own NULL: none */
+	const char	*cgroot;	/* the running box's sessions' cgroups */
+	char		*conf;
+	char		 kb[64];	/* the box's keyboard */
+	int		 changed;
+};
+
+/* conf as the root's BYOL_CONF, then b's; else freed.  0, or -1 said. */
+static int
+byol_put(struct byol_sess *b, char *conf)
+{
+	int	fd, rc;
+
+	if ((fd = open(b->root[0] != '\0' ? b->root : "/", O_RDONLY |
+	    O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
+		warn("%s", b->root);
+		free(conf);
+		return (-1);
+	}
+	rc = fill_byol_conf(fd, conf);
+	(void)close(fd);
+	if (rc != 0) {
+		warnx("CONFIG /" BYOL_CONF ": not written");
+		free(conf);
+		return (rc);
+	}
+	free(b->conf);
+	b->conf = conf;
+	b->changed = 1;
+	return (0);
+}
+
+/*
+ * Sets and packages asked, as the install asks them (def the sets'
+ * default), into words, each set's packages and each other one, space
+ * between; each word in pkg, max at most, then NULL.  How many.
+ */
+static size_t
+byol_pkgs(const struct byol_sess *b, const char *def, char **words,
+    char *pkg[], size_t max)
+{
+	char	*sets, *apps, *t, *save;
+	size_t	 n = 0, olen;
+	FILE	*f;
+
+	plan_pkgs(def, b->repo, &sets, &apps);
+	*words = NULL;
+	if ((f = open_memstream(words, &olen)) != NULL) {
+		for (t = strtok_r(sets, ",", &save); t != NULL;
+		    t = strtok_r(NULL, ",", &save))
+			fprintf(f, "%s ", answer_pkgset_packages(t));
+		for (t = strtok_r(apps, ",", &save); t != NULL;
+		    t = strtok_r(NULL, ",", &save))
+			fprintf(f, "%s ", t);
+		if (fclose(f) != 0) {
+			free(*words);
+			*words = NULL;
+		}
+	}
+	free(sets);
+	free(apps);
+	for (t = *words != NULL ? strtok_r(*words, " ", &save) : NULL;
+	    t != NULL && n < max; t = strtok_r(NULL, " ", &save))
+		pkg[n++] = t;
+	pkg[n] = NULL;
+	return (n);
+}
+
+/* No worlds' repo: the release not beside swmtool nor given.  Said. */
+static int
+byol_no_own(const struct byol_sess *b)
+{
+	if (b->own != NULL)
+		return (0);
+	warnx("RELEASE: no worlds' repo (--release DIR)");
+	return (1);
+}
+
+/*
+ * A session added: the install's questions, its root built and filled
+ * (plan_byol_sessions), its lines written.  0, 1 refused or failed
+ * (said), or -1.
+ */
+static int
+byol_add(struct byol_sess *b)
+{
+	static const char *const	 isos[] = { "container", "vm", NULL };
+	static const char *const	 yesno[] = { "no", "yes", NULL };
+	struct install_session		 s;
+	struct install_answer		 ans;
+	const struct world_menu		*m;
+	struct plan			 p;
+	char				*nm = NULL, *iso = NULL, *ws = NULL;
+	char				*net = NULL, *sets = NULL, *apps = NULL;
+	char				*sh = NULL, *conf, at[PATH_MAX];
+	char				 q[96], dark[4];
+	const char			*why;
+	size_t				 i;
+	int				 u, rc = -1;
+
+	if ((why = byol_session_bad(b->conf, NULL, 0)) != NULL) {
+		warnx("SESSIONS: %s", why);
+		return (1);
+	}
+	if (byol_no_own(b))
+		return (1);
+	for (;;) {
+		if ((nm = ask_line("Session name", NULL)) == NULL)
+			goto out;
+		/* A root, disk or home a removed one kept: not built over. */
+		if ((why = byol_session_bad(b->conf, nm, 0)) == NULL &&
+		    (why = byol_session_kept(b->root, nm, at, sizeof(at))) ==
+		    NULL)
+			break;
+		if (why == at + strlen(b->root))
+			warnx("'%s': %s kept; remove it first", nm, why);
+		else
+			warnx("'%s': %s", nm, why);
+		free(nm);
+	}
+	iso = ask_choice("Isolation", isos, "container");
+	for (;;) {
+		if ((ws = ask_line("Workspaces (3-5, 4,6)", NULL)) == NULL)
+			goto out;
+		why = answer_ws(ws) == 0 ? "not 1-10, each once" :
+		    byol_session_bad(b->conf, NULL, answer_ws(ws));
+		if (why == NULL)
+			break;
+		warnx("'%s': %s", ws, why);
+		free(ws);
+	}
+	for (i = 0; (m = world_menu(i)) != NULL; i++)
+		if (strcmp(m->key, "world_net") == 0 && m->vm ==
+		    (strcmp(iso, "vm") == 0))
+			break;
+	net = ask_choice(m->ask, m->v, m->def);
+	plan_pkgs("shell", b->repo, &sets, &apps);
+	(void)snprintf(q, sizeof(q), "%s in share", nm);
+	sh = ask_choice(q, yesno, "no");
+	memset(&s, 0, sizeof(s));
+	s.name = nm;
+	s.ws = ws;
+	s.net = net;
+	s.kind = iso;
+	s.packages = sets;
+	s.apps = apps;
+	s.share = sh;
+	if ((conf = strdup(b->conf)) == NULL ||
+	    (conf = byol_session_add(conf, &s, answer_lang(b->kb), &u)) ==
+	    NULL) {
+		warn("byol_session_add");
+		goto out;
+	}
+	/* Its root, as the install builds it, under the root. */
+	memset(&ans, 0, sizeof(ans));
+	ans.repo = (char *)b->repo;
+	ans.keyboard = b->kb;
+	(void)snprintf(at, sizeof(at), "%s" FILL_DARK, b->root);
+	(void)strlcpy(dark, access(at, F_OK) == 0 ? "yes" : "no",
+	    sizeof(dark));
+	ans.dark = dark;
+	ans.session[0] = s;
+	ans.nsession = 1;
+	memset(&p, 0, sizeof(p));
+	plan_byol_sessions(&ans, (size_t)u, b->root, b->tool, b->own,
+	    b->kernels, &p);
+	if (p.n > 0 && asprintf(&p.step[0].heading, "Session %s", nm) < 0)
+		p.step[0].heading = NULL;
+	(void)fflush(stdout);
+	/*
+	 * Nothing at its places (byol_session_kept, the lock held): what a
+	 * failure leaves there is this run's alone, and goes.
+	 */
+	if ((why = byol_session_kept(b->root, nm, at, sizeof(at))) != NULL) {
+		warnx("'%s': %s kept; remove it first", nm, why);
+		plan_free(&p);
+		free(conf);
+		rc = 1;
+		goto out;
+	}
+	if (plan_execute(&p) != 0) {
+		warnx("SESSION %s: root not built; nothing written", nm);
+		byol_session_unbuild(b->root, &s);
+		plan_free(&p);
+		free(conf);
+		rc = 1;
+		goto out;
+	}
+	plan_free(&p);
+	if ((rc = byol_put(b, conf)) == 0)
+		printf("SESSION %s: added\n", nm);
+	else {
+		warnx("SESSION %s: root removed", nm);
+		byol_session_unbuild(b->root, &s);
+		rc = 1;
+	}
+out:
+	free(nm);
+	free(iso);
+	free(ws);
+	free(net);
+	free(sets);
+	free(apps);
+	free(sh);
+	return (rc);
+}
+
+/*
+ * Session nm (isolation iso) changed: its network, packages added to
+ * its root, its share, or it removed, its root only as asked.  0, 1
+ * failed (said), or -1.
+ */
+static int
+byol_change(struct byol_sess *b, const char *nm, const char *iso)
+{
+	static const char *const	 what[] = { "network", "packages",
+	    "share", "remove", "done", NULL };
+	static const char *const	 yesno[] = { "no", "yes", NULL };
+	const struct world_menu		*m;
+	char				*pick, *v = NULL, *words = NULL;
+	char				*conf, *pkg[65];
+	char				 b2[64], q[PATH_MAX + 32], at[PATH_MAX];
+	size_t				 i, n;
+	int				 vm = strcmp(iso, "vm") == 0, rc = 0;
+
+	pick = ask_choice("Change", what, "done");
+	/*
+	 * Its root in use: a container's files under it, a VM's xfs live
+	 * in its guest (a second mount of it corrupts it).  swm-wl keeps
+	 * each session's processes, a VM's VMM too, in its cgroup.
+	 */
+	if ((strcmp(pick, "packages") == 0 || strcmp(pick, "remove") == 0) &&
+	    byol_session_running(b->cgroot, nm)) {
+		warnx("SESSION %s: running; stop it first", nm);
+		rc = 1;
+		goto out;
+	}
+	if (strcmp(pick, "network") == 0) {
+		for (i = 0; (m = world_menu(i)) != NULL; i++)
+			if (strcmp(m->key, "world_net") == 0 && m->vm == vm)
+				break;
+		v = ask_choice(m->ask, m->v, conf_get(b->conf, "session_net",
+		    nm, "", m->def, b2, sizeof(b2)));
+	} else if (strcmp(pick, "share") == 0) {
+		(void)snprintf(q, sizeof(q), "%s in share", nm);
+		v = ask_choice(q, yesno, conf_get(b->conf, "session_share", nm,
+		    "", NULL, b2, sizeof(b2)) != NULL ? "yes" : "no");
+	}
+	if (v != NULL) {
+		if ((conf = strdup(b->conf)) == NULL ||
+		    (conf = byol_session_set(conf, nm, pick, v)) == NULL) {
+			rc = -1;
+			goto out;
+		}
+		if ((rc = byol_put(b, conf)) == 0)
+			printf("SESSION %s: %s %s\n", nm, pick, v);
+		rc = rc != 0;
+		/* The first in it makes the share, as the install does. */
+		(void)snprintf(at, sizeof(at), "%s" SESSION_SHARE_ROOT,
+		    b->root);
+		if (rc == 0 && strcmp(v, "yes") == 0 && strcmp(pick, "share") ==
+		    0 && access(at, F_OK) != 0) {
+			struct plan	p;
+
+			memset(&p, 0, sizeof(p));
+			plan_byol_share(b->root, b->tool, &p);
+			if (plan_execute(&p) != 0) {
+				warnx("SHARE " SESSION_SHARE_ROOT ": not made");
+				rc = 1;
+			}
+			plan_free(&p);
+		}
+	} else if (strcmp(pick, "packages") == 0) {
+		if ((rc = byol_no_own(b)) != 0)
+			goto out;
+		if ((n = byol_pkgs(b, "", &words, pkg, 64)) == 0)
+			goto out;
+		if (byol_root_at(b->conf, b->root, nm, vm, at) != 0) {
+			warnx("SESSION %s: root not at its place", nm);
+			rc = 1;
+			goto out;
+		}
+		if ((rc = byol_root_xbps(b->esp, b->root, b->own, nm, vm, at,
+		    pkg, n)) == 0)
+			printf("SESSION %s: packages added\n", nm);
+		rc = rc != 0;
+	} else if (strcmp(pick, "remove") == 0) {
+		/* Its root and home looked for before its lines go. */
+		i = byol_root_at(b->conf, b->root, nm, vm, at) == 0;
+		if ((conf = strdup(b->conf)) == NULL ||
+		    (conf = byol_session_del(conf, nm)) == NULL) {
+			rc = -1;
+			goto out;
+		}
+		if (byol_put(b, conf) != 0) {
+			rc = 1;
+			goto out;
+		}
+		printf("SESSION %s: removed\n", nm);
+		if (!i)
+			goto out;
+		(void)snprintf(q, sizeof(q), "Remove root %s",
+		    at + strlen(b->root));
+		v = ask_choice(q, yesno, "no");
+		if (strcmp(v, "yes") != 0)
+			printf("ROOT %s: kept\n", at + strlen(b->root));
+		else if (vm ? unlink(at) != 0 : fill_dir_gone(at) != 0) {
+			warn("ROOT %s: not removed", at + strlen(b->root));
+			rc = 1;
+		} else
+			printf("ROOT %s: removed\n", at + strlen(b->root));
+		if (!vm)
+			printf("HOME " INSTALL_BYOL_DATA "/home/%s: kept\n", nm);
+	}
+out:
+	free(pick);
+	free(v);
+	free(words);
+	return (rc);
+}
+
+/*
+ * The lock on the config's directory, one run at a time: file-scope, so
+ * byol_atexit lets it go before it unmounts the root it is on.
+ */
+static int	byol_lock_fd = -1;
+
+static void
+byol_unlock(void)
+{
+	if (byol_lock_fd >= 0)
+		(void)close(byol_lock_fd);
+	byol_lock_fd = -1;
+}
+
+/*
+ * The editor on b's root: its sessions listed, then one picked to
+ * change, or one added, until done.  0, or 1 said.
+ */
+static int
+byol_edit(struct byol_sess *b, int mode)
+{
+	const char	*name[INSTALL_BYOL_SESSIONS_MAX + 3];
+	char		 nm[INSTALL_BYOL_SESSIONS_MAX][64];
+	char		 iso[INSTALL_BYOL_SESSIONS_MAX][16];
+	char		*pick, *l, lk[PATH_MAX];
+	size_t		 n, i;
+	int		 fd, r = 0, failed = 0;
+
+	/* One run at a time: the config's directory held. */
+	(void)snprintf(lk, sizeof(lk), "%s/etc/scrotwmos", b->root);
+	if (mode == 0 && ((byol_lock_fd = open(lk, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0 || flock(byol_lock_fd, LOCK_EX |
+	    LOCK_NB) != 0)) {
+		warnx("SESSION: %s", byol_lock_fd < 0 ? "no /etc/scrotwmos" :
+		    "another swmtool session runs");
+		byol_unlock();
+		return (1);
+	}
+	if ((b->conf = byol_conf_read(b->root[0] != '\0' ? b->root : "/")) ==
+	    NULL) {
+		byol_unlock();
+		return (1);
+	}
+	if (mode == 'd')
+		fputs(b->conf, stdout);
+	if (mode == 'l')
+		byol_show(b->conf);
+	if (mode != 0)
+		goto out;
+	if ((fd = open(b->root[0] != '\0' ? b->root : "/", O_RDONLY |
+	    O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) >= 0) {
+		(void)fill_byol_keyboard(fd, b->kb, sizeof(b->kb));
+		(void)close(fd);
+	}
+	if (b->kb[0] == '\0')
+		(void)strlcpy(b->kb, "us", sizeof(b->kb));
+	for (;;) {
+		printf("SESSIONS\n");
+		byol_show(b->conf);
+		for (n = 0, l = b->conf; *l != '\0' &&
+		    n < INSTALL_BYOL_SESSIONS_MAX; l = NEXT_LINE(l))
+			if (byol_session_line(l, nm[n], iso[n]) > 0) {
+				name[n] = nm[n];
+				n++;
+			}
+		name[n] = "add";
+		name[n + 1] = "done";
+		name[n + 2] = NULL;
+		pick = ask_choice("Session", name, "done");
+		for (i = 0; i < n + 1 && strcmp(name[i], pick) != 0; i++)
+			;
+		free(pick);
+		if (i == n + 1)
+			break;
+		if ((r = i == n ? byol_add(b) : byol_change(b, nm[i],
+		    iso[i])) < 0)
+			break;
+		failed |= r != 0;
+	}
+out:
+	free(b->conf);
+	b->conf = NULL;
+	byol_unlock();
+	return (r < 0 || failed);
+}
+
+int
+byol_session_edit(const char *root, const char *cgroot, const char *own,
+    int mode)
+{
+	struct byol_sess	b;
+
+	memset(&b, 0, sizeof(b));
+	b.root = root;
+	b.esp = "";
+	b.repo = INSTALL_REPO_DEFAULT;
+	b.cgroot = cgroot;
+	b.own = own;
+	return (byol_edit(&b, mode));
+}
+
+/*
+ * The stick's byol root, open as map at target until byol_shut: shut at
+ * exit too, as when a question meets the end of its input (errx).
+ */
+static char	byol_open_map[64], byol_open_at[PATH_MAX];
+static pid_t	byol_open_pid;		/* the opener's: never a child's */
+
+static void
+byol_atexit(void)
+{
+	byol_unlock();
+	if (byol_open_map[0] != '\0' && getpid() == byol_open_pid &&
+	    byol_shut(byol_open_at,
+	    byol_open_map) != 0)
+		warnx("/dev/mapper/%s: still open; reboot", byol_open_map);
+	byol_open_map[0] = '\0';
+}
+
+/* Is this box a byol, its config at / saying so? */
+static int
+byol_here(void)
+{
+	char	*conf, b[8];
+	int	 r;
+
+	if (access("/" BYOL_CONF, F_OK) != 0 ||
+	    (conf = byol_conf_read("/")) == NULL)
+		return (0);
+	r = strcmp(conf_get(conf, "byol", NULL, "", "0", b, sizeof(b)),
+	    "1") == 0;
+	free(conf);
+	return (r);
+}
+
+/*
+ * swmtool session on byol: esp NULL, the running box's own root; else
+ * the disk of esp when it is a byol's (byol_look_on), its root opened by
+ * its one password (byol_pass) and mounted as update mounts it, then
+ * unmounted and closed.  rel the release (NULL: beside swmtool).  -1
+ * when esp's disk is no byol (the caller goes on, dom0's), else 0 or 1.
+ */
+static int
+byol_session(const char *esp, const char *efi, const char *passfile,
+    const char *repo, const char *rel, int mode)
+{
+	struct byol_sess	 b;
+	struct plan		 plan;
+	char			 root[UPGRADE_DEV_MAX], *self = NULL;
+	char			*myrel = NULL, *own = NULL, *kern = NULL;
+	char			*map = NULL, *dm = NULL, *pass = NULL;
+	size_t			 plen = 0;
+	int			 lk[2] = { 0, 0 }, rc = 1;
+
+	memset(&b, 0, sizeof(b));
+	memset(&plan, 0, sizeof(plan));
+	b.esp = esp != NULL ? esp : "";
+	b.repo = repo;
+	if (esp != NULL) {
+		if (upgrade_mounted(esp, efi, byol_look_on, lk) != 0)
+			return (1);
+		if (!lk[0])
+			return (-1);
+	} else if (unshare(CLONE_NEWNS) != 0 ||
+	    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0) {
+		/* Its mounts (a VM's disk at /mnt) its own. */
+		warn("a mount namespace of its own");
+		return (1);
+	}
+	if ((self = exe_near(NULL)) == NULL || (rel == NULL &&
+	    (rel = myrel = exe_near("../release")) == NULL) ||
+	    asprintf(&own, "%s/" APPLIANCE_REPO_NAME, rel) < 0 ||
+	    asprintf(&kern, "%s/" APPLIANCE_KERNELS_NAME, rel) < 0) {
+		warn("swmtool's place");
+		goto out;
+	}
+	b.tool = hook(b.esp, "SWM_FILL", self, "the roots are filled by");
+	b.own = hook(b.esp, "SWM_OWN_REPO", own, "the worlds' repo is");
+	b.kernels = hook(b.esp, "SWM_KERNELS", kern, "the VM kernels are");
+	if (access(b.own, F_OK) != 0 || repo_is(b.own) != 0)
+		b.own = NULL;
+	if (esp == NULL) {
+		b.root = "";
+		b.cgroot = SESSION_CGROUP_ROOT;
+		printf("BYOL: this box\n");
+		if ((rc = byol_edit(&b, mode)) == 0 && b.changed)
+			printf("RESTART: swm-wl\n");
+		goto out;
+	}
+	if (byol_root_of(esp, root, sizeof(root)) != 0)
+		goto out;
+	printf("BYOL: ESP %s, ROOT %s\n", esp, root);
+	(void)fflush(stdout);
+	if ((pass = byol_pass(passfile, &plen)) == NULL)
+		goto out;
+	b.root = hook(esp, "SWM_TARGET", INSTALL_TARGET, "the root mounts at");
+	if (asprintf(&map, "swmsession-%s", dev_base(root)) < 0 ||
+	    asprintf(&dm, "/dev/mapper/%s", map) < 0) {
+		warn("asprintf");
+		goto out;
+	}
+	if (byol_stale(map, dm) != 0)
+		goto out;
+	(void)plan_byol_open(root, map, b.root, pass, &plan);
+	cred_free(pass, plen);
+	pass = NULL;
+	(void)strlcpy(byol_open_map, map, sizeof(byol_open_map));
+	(void)strlcpy(byol_open_at, b.root, sizeof(byol_open_at));
+	byol_open_pid = getpid();
+	if (atexit(byol_atexit) != 0) {
+		warn("atexit");
+		byol_open_map[0] = '\0';
+	} else if (plan_execute(&plan) == 0)
+		rc = byol_edit(&b, mode);
+	/* Taken down, after a failure too; a wrong password opened none. */
+	if (access(dm, F_OK) != 0) {
+		byol_open_map[0] = '\0';
+		warnx("DISK: not opened; nothing changed");
+	} else if (byol_shut(b.root, map) != 0) {
+		warnx("%s: still open; reboot", dm);
+		rc = 1;
+	}
+	byol_open_map[0] = '\0';
+	(void)sync();
+out:
+	cred_free(pass, plen);
+	plan_free(&plan);
+	free(map);
+	free(dm);
+	free(own);
+	free(kern);
+	free(myrel);
+	free(self);
 	return (rc);
 }
 

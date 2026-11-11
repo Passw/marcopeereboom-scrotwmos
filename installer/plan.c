@@ -217,23 +217,38 @@ static const char	plan_preboot_hook[] =
 	"    echo \"$0: TPM seal failed; next boot asks password\" >&2\n"
 	"exit 0\n";
 
+void
+plan_byol_share(const char *target, const char *tool, struct plan *p)
+{
+	char	*share = xasprintf("%s" SESSION_SHARE_ROOT, target);
+	char	*gid = xasprintf("%d", APPLIANCE_SHARE_GID);
+
+	step_cmd(p, "make the share", NULL, "mkdir", "-p", share,
+	    (char *)NULL);
+	step_cmd(p, "fill the share (swmtool fill share)", NULL, tool,
+	    "fill", "share", gid, share, (char *)NULL);
+	free(share);
+	free(gid);
+}
+
 /*
  * byol's sessions laid under target, as a dom0's world session is
  * (appliance_worlds): each root filled by swmtool fill root from repo and
  * own, the worlds' repo, which brings the agent -- a container's a
  * directory, a VM's an xfs on a thin disk file, filled mounted at
  * target/mnt, then given to its uid, which opens it; a container's home
- * from skel; the share when a session is in it.  uid by place, as a
- * world's sessions are.
+ * from skel; the share when a session is in it.  uid by place past base,
+ * as a world's sessions are.
  */
-static void
-plan_byol_sessions(const struct install_answer *ans, const char *target,
-    const char *tool, const char *own, const char *kernels, struct plan *p)
+void
+plan_byol_sessions(const struct install_answer *ans, size_t base,
+    const char *target, const char *tool, const char *own,
+    const char *kernels, struct plan *p)
 {
 	const struct install_session	*s;
 	char				 root[PATH_MAX], home[PATH_MAX];
 	char				*at, *hat, *mnt, *vms, *uid, *ugid;
-	char				*desc, *share;
+	char				*desc;
 	size_t				 i;
 	int				 vm, shared = 0;
 
@@ -252,7 +267,7 @@ plan_byol_sessions(const struct install_answer *ans, const char *target,
 		vm = strcmp(s->kind, "vm") == 0;
 		plan_byol_paths(s, root, home, sizeof(root));
 		at = xasprintf("%s%s", target, root);
-		uid = xasprintf("%zu", APPLIANCE_SESSION_UID + i);
+		uid = xasprintf("%zu", APPLIANCE_SESSION_UID + base + i);
 		ugid = xasprintf("%s:%s", uid, uid);
 		desc = xasprintf("make %s's %s", s->name, vm ? "disk (thin)" :
 		    "root");
@@ -307,16 +322,8 @@ plan_byol_sessions(const struct install_answer *ans, const char *target,
 		free(uid);
 		free(ugid);
 	}
-	if (shared) {
-		share = xasprintf("%s" SESSION_SHARE_ROOT, target);
-		uid = xasprintf("%d", APPLIANCE_SHARE_GID);
-		step_cmd(p, "make the share", NULL, "mkdir", "-p", share,
-		    (char *)NULL);
-		step_cmd(p, "fill the share (swmtool fill share)", NULL, tool,
-		    "fill", "share", uid, share, (char *)NULL);
-		free(share);
-		free(uid);
-	}
+	if (shared)
+		plan_byol_share(target, tool, p);
 	free(mnt);
 	free(vms);
 }
@@ -550,7 +557,7 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	step_cmd(p, "record the config as written (swmtool fill "
 	    "byol-generated)", NULL, tool, "fill", "byol-generated", target,
 	    (char *)NULL);
-	plan_byol_sessions(ans, target, tool, own, kernels, p);
+	plan_byol_sessions(ans, 0, target, tool, own, kernels, p);
 
 	/* The chroot needs the kernel interfaces bound in. */
 	step_cmd(p, "bind /dev into the target", NULL,
@@ -811,16 +818,10 @@ static const char	update_hook_script[] =
 	"[ $ok -eq 1 ] || [ $bad -eq 0 ]\n";
 
 int
-plan_byol_update(const char *root, const char *esp, const char *mapname,
-    const char *target, const char *tool, const char *rel, int force,
+plan_byol_open(const char *root, const char *mapname, const char *target,
     const char *passphrase, struct plan *p)
 {
-	char	*tree = xasprintf("%s/" APPLIANCE_BYOL_NAME, rel);
 	char	*rootdev = xasprintf("/dev/mapper/%s", mapname);
-	char	*efidir = xasprintf("%s/boot/efi", target);
-	char	*devdir = xasprintf("%s/dev", target);
-	char	*procdir = xasprintf("%s/proc", target);
-	char	*sysdir = xasprintf("%s/sys", target);
 
 	memset(p, 0, sizeof(*p));
 	/*
@@ -836,6 +837,22 @@ plan_byol_update(const char *root, const char *esp, const char *mapname,
 	    (char *)NULL);
 	step_cmd(p, "mount root", NULL, "mount", rootdev, target,
 	    (char *)NULL);
+	free(rootdev);
+	return (0);
+}
+
+int
+plan_byol_update(const char *root, const char *esp, const char *mapname,
+    const char *target, const char *tool, const char *rel, int force,
+    const char *passphrase, struct plan *p)
+{
+	char	*tree = xasprintf("%s/" APPLIANCE_BYOL_NAME, rel);
+	char	*efidir = xasprintf("%s/boot/efi", target);
+	char	*devdir = xasprintf("%s/dev", target);
+	char	*procdir = xasprintf("%s/proc", target);
+	char	*sysdir = xasprintf("%s/sys", target);
+
+	(void)plan_byol_open(root, mapname, target, passphrase, p);
 	step_cmd(p, "mount ESP", NULL, "mount", esp, efidir,
 	    (char *)NULL);
 	/* What install laid from the release, laid again (fill byol). */
@@ -857,7 +874,6 @@ plan_byol_update(const char *root, const char *esp, const char *mapname,
 	    "chroot", target, "sh", "-c", update_hook_script, (char *)NULL);
 	step_head(p, xstrdup("Boot stub and kernels"));
 	free(tree);
-	free(rootdev);
 	free(efidir);
 	free(devdir);
 	free(procdir);

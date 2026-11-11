@@ -555,6 +555,21 @@ menu_def(const char *key)
 	return (m->def);
 }
 
+void
+appliance_byol_session(FILE *f, const struct install_session *s, int u,
+    int slot, int c, const char *lang)
+{
+	char	root[PATH_MAX], home[PATH_MAX];
+
+	plan_byol_paths(s, root, home, sizeof(root));
+	appliance_session_lines(f, s->name, s->kind, root, slot, s->net, u, c,
+	    strcmp(s->share, "yes") == 0, NULL);
+	if (strcmp(s->kind, "container") == 0)
+		appliance_container_lines(f, s->name, lang,
+		    menu_def("world_pids_max"), home, 0);
+	appliance_ws_lines(f, s->name, answer_ws(s->ws));
+}
+
 /*
  * byol's swm-wl.conf: the host the default session, byol set (a container
  * no net VM routes shares the host's network), and each session as a
@@ -567,8 +582,7 @@ char *
 appliance_byol_conf(const struct install_answer *ans)
 {
 	const struct install_session	*s;
-	char				*buf = NULL, root[PATH_MAX];
-	char				 home[PATH_MAX];
+	char				*buf = NULL;
 	size_t				 len = 0, i;
 	FILE				*f;
 	int				 n = 1 + INSTALL_SESSIONS_MAX;
@@ -592,15 +606,8 @@ appliance_byol_conf(const struct install_answer *ans)
 	    "bind[term]\t\t= MOD+Shift+Return\n", px, px);
 	for (i = 0; i < ans->nsession; i++) {
 		s = &ans->session[i];
-		plan_byol_paths(s, root, home, sizeof(root));
-		appliance_session_lines(f, s->name, s->kind, root, (int)i / n,
-		    s->net, (int)i, (int)i % n, strcmp(s->share, "yes") == 0,
-		    NULL);
-		if (strcmp(s->kind, "container") == 0)
-			appliance_container_lines(f, s->name,
-			    answer_lang(ans->keyboard),
-			    menu_def("world_pids_max"), home, 0);
-		appliance_ws_lines(f, s->name, answer_ws(s->ws));
+		appliance_byol_session(f, s, (int)i, (int)i / n, (int)i % n,
+		    answer_lang(ans->keyboard));
 		share |= strcmp(s->share, "yes") == 0;
 	}
 	if (share)

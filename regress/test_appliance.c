@@ -10487,6 +10487,415 @@ main(int argc, char **argv)
 	else
 		FAILM(buf);
 
+	TEST("byol's session editor: a name, workspaces, room refused as the "
+	    "install refuses them");
+	{
+		struct install_answer	 ans;
+		struct install_session	 x;
+		const char		*w;
+		char			*bconf, xn[8];
+		int			 u, k;
+
+		ok = (bconf = byol_sessions_conf(&ans)) != NULL;
+		(void)snprintf(buf, sizeof(buf), "a name");
+		ok = ok && (w = byol_session_bad(bconf, "dev-a", 0)) != NULL &&
+		    strcmp(w, "taken") == 0 &&
+		    byol_session_bad(bconf, "host", 0) != NULL &&
+		    byol_session_bad(bconf, "Dev", 0) != NULL &&
+		    byol_session_bad(bconf, "dev", 0) == NULL &&
+		    (w = byol_session_bad(bconf, "add", 0)) != NULL &&
+		    strcmp(w, "taken") == 0 &&
+		    byol_session_bad(bconf, "dev-c", 0) == NULL;
+		if (ok)
+			(void)snprintf(buf, sizeof(buf), "workspaces");
+		ok = ok && (w = byol_session_bad(bconf, NULL,
+		    answer_ws("4"))) != NULL && strcmp(w, "taken") == 0 &&
+		    (w = byol_session_bad(bconf, NULL,
+		    answer_ws("1-2,6-10"))) != NULL &&
+		    strcmp(w, "none left for host") == 0 &&
+		    byol_session_bad(bconf, NULL, answer_ws("6-9")) == NULL &&
+		    byol_session_bad(bconf, NULL, 0) == NULL;
+		memset(&x, 0, sizeof(x));
+		x.name = xn;
+		x.ws = (char *)"";
+		x.net = (char *)"none";
+		x.kind = (char *)"vm";
+		x.share = (char *)"no";
+		for (k = 0; ok && k < INSTALL_BYOL_SESSIONS_MAX - 2; k++) {
+			(void)snprintf(xn, sizeof(xn), "x%d", k);
+			ok = (bconf = byol_session_add(bconf, &x, "C.UTF-8",
+			    &u)) != NULL && u == k + 2;
+		}
+		if (ok)
+			(void)snprintf(buf, sizeof(buf), "room");
+		ok = ok && (w = byol_session_bad(bconf, NULL, 0)) != NULL &&
+		    strcmp(w, "full") == 0;
+		if (bconf != NULL) {
+			free(bconf);
+			answer_free(&ans);
+		}
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM(buf);
+
+	TEST("byol's session editor: add, change, remove, each line in place, "
+	    "a uid never given twice");
+	{
+		static const char *const	added[] = {
+		    "session_isolation[dev-c]\t= container\n",
+		    "session_rootfs[dev-c]\t= /srv/dev-c\n",
+		    "session_uid[dev-c]\t= 500003\n",
+		    "session_net[dev-c]\t= full\n",
+		    "session_env[dev-c]\t= LANG=de_DE.UTF-8\n",
+		    "session_mount[dev-c]\t= /var/lib/scrotwmos/home/dev-c "
+		    "/home/dev-c rw\n",
+		    "workspace_session[6]\t= dev-c\n",
+		    "workspace_session[7]\t= dev-c\n",
+		    "# session_uid_top\t\t= 2\n",
+		    "share_dir\t\t= /share\n" };
+		struct install_answer	 ans;
+		struct install_session	 s;
+		char			*bconf, *was = NULL, line[1400];
+		int			 u = -1;
+
+		ok = (bconf = byol_sessions_conf(&ans)) != NULL &&
+		    (was = strdup(bconf)) != NULL;
+		memset(&s, 0, sizeof(s));
+		s.name = (char *)"dev-c";
+		s.ws = (char *)"6-7";
+		s.net = (char *)"full";
+		s.kind = (char *)"container";
+		s.share = (char *)"no";
+		ok = ok && (bconf = byol_session_add(bconf, &s,
+		    "de_DE.UTF-8", &u)) != NULL && u == 2 &&
+		    strncmp(bconf, was, strlen(was)) == 0;
+		(void)snprintf(buf, sizeof(buf), "added: the old lines first");
+		for (i = 0; ok && i < sizeof(added) / sizeof(added[0]); i++)
+			if (count_of(bconf, added[i]) != 1) {
+				(void)snprintf(buf, sizeof(buf), "not once: %s",
+				    added[i]);
+				ok = 0;
+			}
+		/* The next color, A's third; a config the compositor takes. */
+		if (ok) {
+			(void)snprintf(line, sizeof(line), "session_color[dev-c]"
+			    "\t= %s\n", appliance_color(0, 2));
+			ok = strstr(bconf, line) != NULL;
+			(void)snprintf(buf, sizeof(buf), "dev-c's color");
+		}
+		if (ok) {
+			at("byol-edit.conf", p, sizeof(p));
+			puts_to(p, bconf, 0600);
+			(void)snprintf(line, sizeof(line),
+			    "'%s/conf_check' '%s' 2>&1", bindir, p);
+			ok = system(line) == 0;
+			(void)snprintf(buf, sizeof(buf),
+			    "conf_check refused it");
+		}
+		/* Its network changed in place; shares in and out. */
+		if (ok) {
+			ok = (bconf = byol_session_set(bconf, "dev-c", "network",
+			    "none")) != NULL &&
+			    count_of(bconf, "session_net[dev-c]\t= none\n") == 1 &&
+			    count_of(bconf, "session_net[dev-c]") == 1 &&
+			    (bconf = byol_session_set(bconf, "dev-b", "share",
+			    "yes")) != NULL &&
+			    count_of(bconf, "session_share[dev-b]\t= 1\n") == 1 &&
+			    count_of(bconf, "share_dir") == 1 &&
+			    (bconf = byol_session_set(bconf, "dev-a", "share",
+			    "no")) != NULL &&
+			    count_of(bconf, "session_share[dev-a]") == 0 &&
+			    count_of(bconf, "session_share[dev-b]") == 1;
+			(void)snprintf(buf, sizeof(buf), "network or share");
+		}
+		/* dev-a gone, every line and workspace; the rest as they were. */
+		if (ok) {
+			ok = (bconf = byol_session_del(bconf, "dev-a")) != NULL &&
+			    strstr(bconf, "[dev-a]") == NULL &&
+			    strstr(bconf, "= dev-a\n") == NULL &&
+			    count_of(bconf, "session_isolation[") == 2 &&
+			    count_of(bconf, "workspace_session[5]\t= dev-b\n") ==
+			    1 && count_of(bconf, "workspace_session[") == 3 &&
+			    count_of(bconf, "# session_uid_top\t\t= 2\n") == 1 &&
+			    count_of(bconf, "session_default\t\t= host\n") == 1;
+			(void)snprintf(buf, sizeof(buf), "dev-a not removed");
+		}
+		/* A new one: a uid past every one given, dev-a's color free. */
+		if (ok) {
+			s.name = (char *)"dev-d";
+			s.ws = (char *)"3";
+			s.kind = (char *)"vm";
+			ok = (bconf = byol_session_add(bconf, &s, "C.UTF-8",
+			    &u)) != NULL && u == 3 &&
+			    count_of(bconf, "session_uid[dev-d]\t= 500004\n") ==
+			    1 && count_of(bconf, "session_disk[dev-d]\t= "
+			    "/var/lib/scrotwmos/vm/dev-d.img\n") == 1 &&
+			    count_of(bconf, "session_env[dev-d]") == 0;
+			(void)snprintf(line, sizeof(line), "session_color[dev-d]"
+			    "\t= %s\n", appliance_color(0, 0));
+			ok = ok && strstr(bconf, line) != NULL;
+			(void)snprintf(buf, sizeof(buf), "dev-d: uid or color");
+		}
+		/* A box with none: the install's first uid. */
+		free(bconf);
+		if (ok) {
+			ok = (bconf = strdup("byol\t\t\t= 1\n")) != NULL &&
+			    (bconf = byol_session_add(bconf, &s, "C.UTF-8",
+			    &u)) != NULL && u == 0 && count_of(bconf,
+			    "session_uid[dev-d]\t= 500001\n") == 1;
+			free(bconf);
+			(void)snprintf(buf, sizeof(buf), "the first uid");
+		}
+		free(was);
+		answer_free(&ans);
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM(buf);
+
+	TEST("byol's session editor: the config written in its root, the "
+	    "record following, the box's keyboard read");
+	{
+		static const char	c0[] = "byol\t\t\t= 1\n";
+		static const char	c1[] = "byol\t\t\t= 1\nmodkey\t\t\t= Mod4\n";
+		static const char	c2[] = "byol\t\t\t= 1\n# mine\n";
+		static const char	c3[] = "byol\t\t\t= 1\n# mine\nbar_enabled"
+					    "\t\t= 1\n";
+		char			 hex[SHA256_HEX], kb[64], rec[200];
+		char			 q2[700];
+		uint8_t			*got;
+		size_t			 glen;
+		int			 fd = -1;
+
+		at("bse/etc/scrotwmos", p, sizeof(p));
+		ok = mkdirs(p, 0755) == 0;
+		at("bse/etc/scrotwmos/swm-wl.conf", p, sizeof(p));
+		puts_to(p, c0, 0644);
+		sha256_hex(c0, strlen(c0), hex);
+		(void)snprintf(rec, sizeof(rec), "%s  /etc/scrotwmos/swm-wl.conf"
+		    "\n", hex);
+		at("bse/etc/scrotwmos/generated", q2, sizeof(q2));
+		puts_to(q2, rec, 0644);
+		at("bse", p, sizeof(p));
+		ok = ok && (fd = open(p, O_RDONLY | O_DIRECTORY)) >= 0;
+		/* No service: us. */
+		ok = ok && strcmp(fill_byol_keyboard(fd, kb, sizeof(kb)), "us") ==
+		    0;
+		(void)snprintf(buf, sizeof(buf), "no keyboard: not us");
+		/* As written: the record follows the new file. */
+		ok = ok && fill_byol_conf(fd, c1) == 0;
+		at("bse/etc/scrotwmos/swm-wl.conf", p, sizeof(p));
+		got = ok ? slurp(p, &glen) : NULL;
+		ok = got != NULL && strcmp((char *)got, c1) == 0;
+		free(got);
+		sha256_hex(c1, strlen(c1), hex);
+		(void)snprintf(rec, sizeof(rec), "%s  /etc/scrotwmos/swm-wl.conf"
+		    "\n", hex);
+		got = ok ? slurp(q2, &glen) : NULL;
+		ok = got != NULL && strcmp((char *)got, rec) == 0;
+		free(got);
+		if (!ok)
+			(void)snprintf(buf, sizeof(buf), "as written: the record "
+			    "not the new file's");
+		/* Edited by hand: written, the record left (still edited). */
+		if (ok) {
+			puts_to(p, c2, 0644);
+			ok = fill_byol_conf(fd, c3) == 0 &&
+			    (got = slurp(p, &glen)) != NULL &&
+			    strcmp((char *)got, c3) == 0;
+			free(got);
+			got = ok ? slurp(q2, &glen) : NULL;
+			ok = got != NULL && strcmp((char *)got, rec) == 0;
+			free(got);
+			(void)snprintf(buf, sizeof(buf), "edited: the record "
+			    "changed");
+		}
+		/* The service's keyboard. */
+		if (ok) {
+			at("bse/etc/sv/swm-wl", p, sizeof(p));
+			ok = mkdirs(p, 0755) == 0;
+			at("bse/etc/sv/swm-wl/run", p, sizeof(p));
+			puts_to(p, "#!/bin/sh\nSWM_USER='u'\nSWM_KEYBOARD='de'\n",
+			    0755);
+			ok = ok && strcmp(fill_byol_keyboard(fd, kb, sizeof(kb)),
+			    "de") == 0 && strcmp(answer_lang(kb),
+			    "de_DE.UTF-8") == 0;
+			(void)snprintf(buf, sizeof(buf), "the keyboard: not de");
+		}
+		if (fd >= 0)
+			(void)close(fd);
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM(buf);
+
+	TEST("byol's session editor: a removed session's kept root, disk or "
+	    "home refuses its name; a failed add removes what it built");
+	{
+		struct install_session	 s;
+		const char		*w;
+		char			 out[PATH_MAX], root[600];
+
+		at("bsk", root, sizeof(root));
+		at("bsk/srv/x", p, sizeof(p));
+		ok = mkdirs(p, 0755) == 0 &&
+		    (w = byol_session_kept(root, "x", out, sizeof(out))) !=
+		    NULL && strcmp(w, "/srv/x") == 0 &&
+		    byol_session_kept(root, "y", out, sizeof(out)) == NULL;
+		(void)rmdir(p);
+		at("bsk/var/lib/scrotwmos/vm", p, sizeof(p));
+		ok = ok && mkdirs(p, 0755) == 0;
+		at("bsk/var/lib/scrotwmos/vm/x.img", p, sizeof(p));
+		puts_to(p, "", 0600);
+		ok = ok && (w = byol_session_kept(root, "x", out,
+		    sizeof(out))) != NULL &&
+		    strcmp(w, "/var/lib/scrotwmos/vm/x.img") == 0;
+		(void)unlink(p);
+		at("bsk/var/lib/scrotwmos/home/x", p, sizeof(p));
+		ok = ok && mkdirs(p, 0755) == 0 && (w = byol_session_kept(root,
+		    "x", out, sizeof(out))) != NULL &&
+		    strcmp(w, "/var/lib/scrotwmos/home/x") == 0;
+		(void)snprintf(buf, sizeof(buf), "kept: not found");
+		/* Unbuilt: a container's root and home, a VM's disk. */
+		memset(&s, 0, sizeof(s));
+		s.name = (char *)"x";
+		s.kind = (char *)"container";
+		at("bsk/srv/x/usr/bin", p, sizeof(p));
+		ok = ok && mkdirs(p, 0755) == 0;
+		at("bsk/srv/x/usr/bin/sh", p, sizeof(p));
+		puts_to(p, "x", 0755);
+		if (ok) {
+			byol_session_unbuild(root, &s);
+			ok = byol_session_kept(root, "x", out, sizeof(out)) ==
+			    NULL;
+			at("bsk/var/lib/scrotwmos/vm/x.img", p, sizeof(p));
+			puts_to(p, "", 0600);
+			s.kind = (char *)"vm";
+			byol_session_unbuild(root, &s);
+			ok = ok && byol_session_kept(root, "x", out,
+			    sizeof(out)) == NULL && is("bsk/var/lib/scrotwmos/vm",
+			    S_IFDIR);
+			(void)snprintf(buf, sizeof(buf), "unbuilt: left");
+		}
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM(buf);
+
+	TEST("byol's session editor: a conf's session names checked, a running "
+	    "one not changed, a refusal exits 1");
+	{
+		struct install_answer	 ans;
+		char			 nm[64], iso[16], root[600], cg[600];
+		char			 log[600], in[600], line[200];
+		char			*bconf, *before = NULL;
+		uint8_t			*got;
+		size_t			 glen;
+		int			 st;
+		pid_t			 pid;
+		static const struct {
+			const char	*in;
+			int		 rc;
+			const char	*says;
+		}			 run[] = {
+		    { "dev-a\nremove\ndone\n", 1,
+		      "SESSION dev-a: running; stop it first" },
+		    { "dev-a\npackages\ndone\n", 1,
+		      "SESSION dev-a: running; stop it first" },
+		    { "dev-b\npackages\ndone\n", 1,
+		      "RELEASE: no worlds' repo" },
+		    { "add\ndone\n", 1, "RELEASE: no worlds' repo" },
+		    { "done\n", 0, "SESSION '..x/y': invalid, skipped" },
+		    /* Twice in one process: the first run's lock let go. */
+		    { "done\ndone\n", 0, "SESSIONS" } };
+
+		(void)memset(line, 'a', sizeof(line));
+		(void)snprintf(line, sizeof(line), "session_isolation[%.*s]\t= "
+		    "vm\n", 70, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		    "aaaaaaaaaaaaaaaaaaaaaaaaa");
+		ok = byol_session_line("session_isolation[dev-a]\t= container\n",
+		    nm, iso) == 1 && strcmp(nm, "dev-a") == 0 &&
+		    strcmp(iso, "container") == 0 &&
+		    byol_session_line("session_isolation[..x/y]\t= vm\n", nm,
+		    iso) == -1 && byol_session_line(line, nm, iso) == -1 &&
+		    byol_session_line("session_uid[dev-a]\t= 500001\n", nm,
+		    iso) == 0;
+		(void)snprintf(buf, sizeof(buf), "a session's line");
+		/* swm-wl's cgroup of each: dev-a's populated. */
+		at("bcg/dev-a", cg, sizeof(cg));
+		ok = ok && mkdirs(cg, 0755) == 0;
+		at("bcg/dev-a/cgroup.events", p, sizeof(p));
+		puts_to(p, "populated 1\nfrozen 0\n", 0644);
+		at("bcg/dev-b", cg, sizeof(cg));
+		ok = ok && mkdirs(cg, 0755) == 0;
+		at("bcg/dev-b/cgroup.events", p, sizeof(p));
+		puts_to(p, "populated 0\nfrozen 0\n", 0644);
+		at("bcg", cg, sizeof(cg));
+		ok = ok && byol_session_running(cg, "dev-a") == 1 &&
+		    byol_session_running(cg, "dev-b") == 0 &&
+		    byol_session_running(cg, "dev-c") == 0 &&
+		    byol_session_running(NULL, "dev-a") == 0;
+		if (ok)
+			(void)snprintf(buf, sizeof(buf), "running");
+		/* The editor itself, its answers on stdin. */
+		at("bse2/etc/scrotwmos", p, sizeof(p));
+		ok = ok && mkdirs(p, 0755) == 0 &&
+		    (bconf = byol_sessions_conf(&ans)) != NULL &&
+		    asprintf(&before, "%ssession_isolation[..x/y]\t= vm\n",
+		    bconf) > 0;
+		if (ok) {
+			free(bconf);
+			answer_free(&ans);
+		}
+		at("bse2/etc/scrotwmos/swm-wl.conf", p, sizeof(p));
+		at("bse2", root, sizeof(root));
+		at("bse2.log", log, sizeof(log));
+		at("bse2.in", in, sizeof(in));
+		for (i = 0; ok && i < sizeof(run) / sizeof(run[0]); i++) {
+			puts_to(p, before, 0644);
+			puts_to(in, run[i].in, 0600);
+			(void)fflush(NULL);
+			if ((pid = fork()) == 0) {
+				if (freopen(in, "r", stdin) == NULL ||
+				    freopen(log, "w", stdout) == NULL ||
+				    dup2(STDOUT_FILENO, STDERR_FILENO) < 0)
+					_exit(99);
+				st = byol_session_edit(root, cg, NULL, 0);
+				if (st == 0 && strcmp(run[i].in, "done\ndone\n") ==
+				    0)
+					st = byol_session_edit(root, cg, NULL,
+					    0);
+				(void)fflush(NULL);
+				/* Not exit: the test's own cleanup is atexit's. */
+				_exit(st);
+			}
+			ok = pid > 0 && waitpid(pid, &st, 0) == pid &&
+			    WIFEXITED(st) && WEXITSTATUS(st) == run[i].rc;
+			got = slurp(log, &glen);
+			ok = ok && got != NULL &&
+			    strstr((char *)got, run[i].says) != NULL;
+			free(got);
+			got = ok ? slurp(p, &glen) : NULL;
+			ok = got != NULL && strcmp((char *)got, before) == 0;
+			free(got);
+			if (!ok) {
+				(void)snprintf(buf, sizeof(buf), "run %zu: %s",
+				    i, run[i].says);
+				show_log("bse2.log");
+			}
+		}
+		free(before);
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM(buf);
+
 	/* ---- the boot update: upgrade_boot on an ESP directory ---- */
 	{
 		struct up_state	 was, is;
