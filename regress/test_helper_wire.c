@@ -2576,7 +2576,7 @@ test_device(void)
 int
 main(void)
 {
-	tally_plan(76);
+	tally_plan(77);
 	printf("=== helper_wire round-trip tests ===\n");
 
 	test_bus_mode_minimal();
@@ -5460,6 +5460,119 @@ test_nic_measure(void)
 }
 
 /*
+ * F5's measure line and keys (mon_nicm_f5_line, mon_nicm_f5_key) over
+ * NET_STATUS as the monitor fills it: an I225 not measured, m;
+ * each step's line; OK, Enter its approval with its ids; FAILED; another
+ * card not measured after one failed; then m's act through a fake
+ * monitor, the card F5 showed on the wire.
+ */
+static void
+test_nic_f5(void)
+{
+	struct helper_net_status	s;
+	struct helper_nic_measure	body;
+	struct helper_resp		resp;
+	struct helper_cmd		cmd;
+	char				line[160], addr[HELPER_NET_NAME];
+	uint16_t			v, d;
+	uint32_t			act;
+	pid_t				pid;
+	int				sv[2], status, rv;
+
+	memset(&s, 0, sizeof(s));
+	s.uplink = HELPER_NET_UPLINK_UNMEASURED;
+	(void)strlcpy(s.uplink_name, "0000:59:00.0", sizeof(s.uplink_name));
+	s.uplink_vendor = 0x8086;
+	s.uplink_device = 0x15f3;
+	mon_nicm_f5_line(&s, line, sizeof(line));
+	ASSERT_STR(line, "  MEASURE 0000:59:00.0 8086:15f3    m: measure",
+	    "f5: not measured: the card, m");
+	ASSERT(mon_nicm_f5_key(&s, '\r', addr, &v, &d) == 0 &&
+	    mon_nicm_f5_key(&s, 'm', addr, &v, &d) == HELPER_NICM_START &&
+	    strcmp(addr, "0000:59:00.0") == 0 && v == 0x8086 && d == 0x15f3,
+	    "f5: m starts it, the card shown; Enter nothing");
+	(void)strlcpy(s.measure_addr, "0000:59:00.0", sizeof(s.measure_addr));
+	s.measure_vendor = 0x8086;
+	s.measure_device = 0x15f3;
+	s.measure_step = HELPER_NICM_STEP_AGAIN;
+	mon_nicm_f5_line(&s, line, sizeof(line));
+	ASSERT(strcmp(line, "  MEASURE 0000:59:00.0: given again") == 0 &&
+	    mon_nicm_f5_key(&s, 'm', addr, &v, &d) == 0 &&
+	    mon_nicm_f5_key(&s, '\r', addr, &v, &d) == 0,
+	    "f5: measuring: its step, no key");
+	s.measure_step = HELPER_NICM_STEP_OK;
+	mon_nicm_f5_line(&s, line, sizeof(line));
+	ASSERT_STR(line, "  MEASURE 0000:59:00.0: OK    Enter: approve "
+	    "0000:59:00.0 8086:15f3", "f5: OK: Enter approve, its ids");
+	ASSERT(mon_nicm_f5_key(&s, '\r', addr, &v, &d) == HELPER_NICM_APPROVE &&
+	    strcmp(addr, "0000:59:00.0") == 0 && d == 0x15f3 &&
+	    mon_nicm_f5_key(&s, 'm', addr, &v, &d) == 0,
+	    "f5: Enter approves that card; m nothing");
+	s.measure_step = HELPER_NICM_STEP_FAILED;
+	s.measure_fail = HELPER_NICM_STEP_RESET;
+	mon_nicm_f5_line(&s, line, sizeof(line));
+	ASSERT(strcmp(line, "  MEASURE 0000:59:00.0: FAILED: reset    m: "
+	    "again") == 0 && mon_nicm_f5_key(&s, 'm', addr, &v, &d) ==
+	    HELPER_NICM_START && strcmp(addr, "0000:59:00.0") == 0,
+	    "f5: FAILED: its step; m again (a ROM approved in F9 meanwhile)");
+	(void)strlcpy(s.uplink_name, "0000:00:14.3", sizeof(s.uplink_name));
+	s.uplink_device = 0x7af0;
+	mon_nicm_f5_line(&s, line, sizeof(line));
+	ASSERT(strcmp(line, "  MEASURE 0000:00:14.3 8086:7af0    m: measure") ==
+	    0 && mon_nicm_f5_key(&s, 'm', addr, &v, &d) == HELPER_NICM_START &&
+	    strcmp(addr, "0000:00:14.3") == 0, "f5: one failed, the Wi-Fi "
+	    "not measured: m for it");
+	s.uplink = HELPER_NET_UPLINK_HELD;
+	s.measure_step = HELPER_NICM_STEP_APPROVED;
+	s.measure_fail = 0;
+	mon_nicm_f5_line(&s, line, sizeof(line));
+	ASSERT(strcmp(line, "  MEASURE 0000:59:00.0: approved") == 0 &&
+	    mon_nicm_f5_key(&s, 'm', addr, &v, &d) == 0,
+	    "f5: approved, the uplink held: no key");
+	memset(&s, 0, sizeof(s));
+	s.uplink = HELPER_NET_UPLINK_GATE;
+	(void)strlcpy(s.uplink_name, "0000:59:00.0", sizeof(s.uplink_name));
+	mon_nicm_f5_line(&s, line, sizeof(line));
+	ASSERT(line[0] == '\0' && mon_nicm_f5_key(&s, 'm', addr, &v, &d) ==
+	    0, "f5: another reason: no line, no key");
+
+	/* m's act on the wire, as F5 sends it. */
+	s.uplink = HELPER_NET_UPLINK_UNMEASURED;
+	s.uplink_vendor = 0x8086;
+	s.uplink_device = 0x15f3;
+	act = mon_nicm_f5_key(&s, 'm', addr, &v, &d);
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		ASSERT(0, "socketpair");
+	if ((pid = fork()) == 0) {
+		(void)close(sv[0]);
+		if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+		    cmd.op != HELPER_OP_NIC_MEASURE ||
+		    fake_readn(sv[1], &body, sizeof(body)) != 0 ||
+		    body.act != HELPER_NICM_START ||
+		    strcmp(body.addr, "0000:59:00.0") != 0 ||
+		    body.device != 0x15f3)
+			_exit(1);
+		memset(&resp, 0, sizeof(resp));
+		resp.magic = HELPER_MAGIC_RESP;
+		resp.pid = -1;
+		resp.status = HELPER_NICM_BUSY;
+		_exit(write(sv[1], &resp, sizeof(resp)) ==
+		    (ssize_t)sizeof(resp) ? 0 : 1);
+	}
+	(void)close(sv[1]);
+	privsep_monitor_fd = sv[0];
+	rv = privsep_nic_measure(act, addr, v, d);
+	privsep_monitor_fd = -1;
+	(void)close(sv[0]);
+	while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+		;
+	ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0 &&
+	    rv == HELPER_NICM_BUSY && strcmp(mon_nicm_answer((uint32_t)rv),
+	    "busy") == 0, "f5: m on the wire, its card; the answer's word");
+	PASS("nic: F5's measure line and keys");
+}
+
+/*
  * GPU_ROMS against a fake monitor: the bare command; 16 records whole;
  * each field out of range refused, zeroed.
  */
@@ -5851,6 +5964,7 @@ test_gpu_hold(void)
 	test_gpu_approve();
 	test_gpu_revoke();
 	test_nic_measure();
+	test_nic_f5();
 	test_gpu_roms();
 	test_gpu_hang_lines();
 	gpu_root_rm();

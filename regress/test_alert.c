@@ -149,6 +149,7 @@ table_legs(void)
 			if (strstr(b, "world") != NULL ||
 			    strstr(b, "rescue") != NULL ||
 			    strstr(b, "stick") != NULL ||
+			    strstr(b, "F5") != NULL ||
 			    strstr(b, "F9") != NULL ||
 			    strstr(b, "F10") != NULL) {
 				fprintf(stderr, "    %#010x: %s\n",
@@ -163,6 +164,12 @@ table_legs(void)
 		tally_check(alert_byol_todo(ALERT_LOST) ==
 		    alert_words(ALERT_LOST)->todo && alert_byol_todo(0) == NULL,
 		    "byol's words: the dom0's where byol has none of its own");
+		tally_check(strcmp(alert_words(ALERT_NET_NIC_UNMEASURED)->todo,
+		    "F5: measure.") == 0 &&
+		    strcmp(alert_byol_todo(ALERT_NET_NIC_UNMEASURED),
+		    "Update scrotwmos for a release that measured it.") == 0,
+		    "a card not measured: F5 measures it on dom0; byol's "
+		    "update");
 	}
 }
 
@@ -455,7 +462,7 @@ doc_legs(const char *path)
 int
 main(int argc, char *argv[])
 {
-	tally_plan(48);
+	tally_plan(49);
 	printf("dom0 alerts: the code table, the id, a session's end, "
 	    "the docs:\n");
 	table_legs();

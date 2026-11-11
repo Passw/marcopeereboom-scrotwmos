@@ -132,4 +132,20 @@ const char	*mon_nicm_words(uint32_t step);
 /* NIC_MEASURE's answer in F5's words. */
 const char	*mon_nicm_answer(uint32_t code);
 
+/*
+ * F5's measure line from NET_STATUS s into buf ("" none), and the act
+ * its key takes (HELPER_NICM_START on m, HELPER_NICM_APPROVE on Enter),
+ * or 0: none.  A card not measured as the uplink's reason: "MEASURE
+ * <addr> <vvvv:dddd>  m: measure"; one measuring: "MEASURE <addr>:
+ * <step>"; passed: "... OK  Enter: approve <addr> <vvvv:dddd>"; failed:
+ * "... FAILED: <step>", and "m: again" while it is the uplink's.  key
+ * is 'm' or '\r'; the card's address and ids into addr
+ * (HELPER_NET_NAME), *vendor, *device.
+ */
+struct helper_net_status;
+void		mon_nicm_f5_line(const struct helper_net_status *s, char *buf,
+		    size_t len);
+uint32_t	mon_nicm_f5_key(const struct helper_net_status *s, int key,
+		    char *addr, uint16_t *vendor, uint16_t *device);
+
 #endif /* _SESSION_MON_NICM_H_ */

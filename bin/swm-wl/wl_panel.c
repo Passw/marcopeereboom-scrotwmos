@@ -38,6 +38,7 @@
 #include "lib/libsession/alert.h"
 #include "lib/libsession/gpu.h"
 #include "lib/libsession/helper.h"
+#include "lib/libsession/mon_nicm.h"
 #include "lib/libsession/privsep.h"
 #include "lib/libsession/net_relay.h"
 #include "lib/libsession/session.h"
@@ -2508,6 +2509,7 @@ static bool			 f5_ok;
 #define F5_WIFI		5	/* the Wi-Fi's link */
 #define F5_UPLINK	6	/* the uplink's mode, U's */
 #define F5_STANDBY	7	/* multihome's other lease */
+#define F5_MEASURE	9	/* a NIC measured here (mon_nicm_f5_line) */
 #define F5_WIFI_FIRST	11	/* the first network's line */
 #define F5_LINES	(F5_WIFI_FIRST + F5_WIFI_ROWS + 2)
 struct f5_net {
@@ -2844,6 +2846,37 @@ f5_edit(uint8_t *buf, size_t n, size_t max, xkb_keysym_t sym)
 }
 
 /*
+ * m measures the card not measured (NIC_MEASURE, START); Enter approves
+ * the one that passed, as F5 shows it (APPROVE).  f5_key's real keyboard
+ * alone.  1 the key was the measurement's, else 0.
+ */
+static int
+f5_measure_key(xkb_keysym_t sym)
+{
+	char		addr[HELPER_NET_NAME];
+	uint16_t	vendor, device;
+	uint32_t	act;
+	int		rc;
+
+	act = mon_nicm_f5_key(&f5, sym == XKB_KEY_m || sym == XKB_KEY_M ?
+	    'm' : sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter ? '\r' :
+	    0, addr, &vendor, &device);
+	if (act == 0)
+		return (0);
+	rc = privsep_nic_measure(act, addr, vendor, device);
+	if (rc != HELPER_NICM_OK)
+		(void)snprintf(f5_msg, sizeof(f5_msg), "MEASURE %s: %s", addr,
+		    mon_nicm_answer(rc < 0 ? HELPER_NICM_MAX + 1 :
+		    (uint32_t)rc));
+	warnx("panel 5: %s %s: %s", act == HELPER_NICM_START ? "measure" :
+	    "approve", addr, mon_nicm_answer(rc < 0 ? HELPER_NICM_MAX + 1 :
+	    (uint32_t)rc));
+	f5_sample();
+	panel_draw();
+	return (1);
+}
+
+/*
  * A key on F5's networks: a real keyboard's alone.  Typing, printable
  * keys and Backspace edit the hidden network's name, Enter ending it, or
  * the passphrase, Enter saving it with the
@@ -2902,6 +2935,8 @@ f5_key(xkb_keysym_t sym, enum key_trust key)
 		return;
 	}
 	f5_msg[0] = '\0';
+	if (f5_measure_key(sym))
+		return;
 	switch (sym) {
 	case XKB_KEY_Up:
 		if (f5_sel > 0)
@@ -3168,11 +3203,16 @@ f5_line(char *raw, size_t len, int idx)
 	char				 c[INET_ADDRSTRLEN];
 	uint32_t			 addr, mask, router, ndns;
 	uint64_t			 state;
+	uint16_t			 v, d;
+	char				 m[HELPER_NET_NAME];
 	bool				 lease;
 
 	if (idx == 0) {
 		state = trunk_relay()->wifi_link.state;
-		(void)snprintf(raw, len, "%s%s%s%s", f5_typing ? "Enter saves    "
+		(void)snprintf(raw, len, "%s%s%s%s%s", f5_typing ? "" :
+		    mon_nicm_f5_key(&f5, '\r', m, &v, &d) != 0 ?
+		    "Enter approve    " : mon_nicm_f5_key(&f5, 'm', m, &v,
+		    &d) != 0 ? "m measure    " : "", f5_typing ? "Enter saves    "
 		    "Esc drops" : "Up Down pick    Enter join    Delete "
 		    "forgets    ", f5_typing || state == 0 ? "" :
 		    trunk_wifi_asked_off() ? "W Wi-Fi on    " :
@@ -3250,6 +3290,9 @@ f5_line(char *raw, size_t len, int idx)
 	case F5_STANDBY + 1:
 		(void)snprintf(raw, len, "  Sessions   %u online, %u without "
 		    "a network", f5.on_switch + f5.on_tap, f5.without);
+		break;
+	case F5_MEASURE:
+		mon_nicm_f5_line(&f5, raw, len);
 		break;
 	default:
 		if (idx >= F5_WIFI)
@@ -3662,7 +3705,12 @@ f9_appr_build(void)
 	int				 k;
 
 	f9_waits = false;
-	if (f9_ev.addr[0] != '\0')
+	if (f9_ev.addr[0] != '\0' && f9_ev.kind == HELPER_ROM_KIND_NIC)
+		(void)snprintf(f9_appr, sizeof(f9_appr), "  DELETE   %s "
+		    "%04x:%04x: measured here     y yes   %sany other key no",
+		    f9_ev.addr, f9_ev.vendor, f9_ev.device, f9_roms.n > 1 ?
+		    "Tab next   " : "");
+	else if (f9_ev.addr[0] != '\0')
 		(void)snprintf(f9_appr, sizeof(f9_appr), "  EVICT    %s "
 		    "%04x:%04x: remove its ROM record? the GPU is held until "
 		    "approved again     y yes   %sany other key no",
@@ -4134,7 +4182,8 @@ f9_evict_key(xkb_keysym_t sym, bool real)
 			panel_draw();
 			return (true);
 		}
-		f9_answer_tag = "EVICT";
+		f9_answer_tag = f9_ev.kind == HELPER_ROM_KIND_NIC ? "DELETE" :
+		    "EVICT";
 		if (sym == XKB_KEY_y && real && panel_real && panel_drawn) {
 			rc = privsep_gpu_revoke(&f9_ev);
 			(void)strlcpy(f9_answer, gpu_revoke_words(rc < 0 ?

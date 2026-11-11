@@ -145,7 +145,7 @@ static const struct alert_words	table[] = {
 	    "Move it to another slot, or put in another network card.", NULL },
 	{ ALERT_NET_NIC_UNMEASURED,
 	    "Network card not measured: no network.",
-	    "Update by stick for a release that measured it.",
+	    "F5: measure.",
 	    "Update scrotwmos for a release that measured it." },
 	{ ALERT_NET_NIC_IMPOSSIBLE,
 	    "Kernel cannot pass network card: no network.",
