@@ -404,7 +404,12 @@ test_worlds(void)
 static void
 test_world_fields(void)
 {
+	/* The Makefile's SWM_KEYMAPS. */
+	const char *const	layouts[] = { "us", "gb", "de", "fr", "es",
+	    "it", "nl", "pt", "se", "no", "dk", "fi", "be", "ch", "br" };
 	struct install_answer	ans;
+	size_t			i;
+	int			ok;
 
 #define ST	"network = static\naddress = 192.168.1.20/24\n" \
 		"gateway = 192.168.1.1\ndns = 192.168.1.1\n"
@@ -448,11 +453,40 @@ test_world_fields(void)
 	    streq(ans.world[2].net, "none"),
 	    "fields: each from its menu; a vm with no dom0 network, none");
 	answer_free(&ans);
-	tally_check(!answer_valid("world_lang", "de_DE.UTF-8") &&
+	tally_check(!answer_valid("world_lang", "xx_XX.UTF-8") &&
 	    answer_valid("world_pids_max", "16384") &&
 	    !parses(D W4 "world_pids_max[ab] = 512\n") &&
 	    !parses(D W4 "world_lang[ab] = guest\n"),
 	    "refused: a value on no menu, or not on its kind's");
+	/* The language the keyboard's when not given: one question. */
+	tally_check(parse(D W4, &ans) == 0 &&
+	    streq(ans.world[0].lang, "C.UTF-8") &&
+	    streq(ans.world[1].lang, "C.UTF-8"),
+	    "language: us gives C.UTF-8");
+	answer_free(&ans);
+	tally_check(parse("keyboard = de\ndisk = largest-nvme\n"
+	    "timezone = UTC\n" W4, &ans) == 0 &&
+	    streq(ans.world[0].lang, "de_DE.UTF-8") &&
+	    streq(ans.world[1].lang, "de_DE.UTF-8") &&
+	    ans.world[2].lang == NULL,
+	    "language: de gives de_DE.UTF-8, rescue's too; a VM none");
+	answer_free(&ans);
+	tally_check(parse("keyboard = de\ndisk = largest-nvme\n"
+	    "timezone = UTC\n" W4 "world_lang[ab] = en_US.UTF-8\n", &ans) ==
+	    0 && streq(ans.world[0].lang, "en_US.UTF-8"),
+	    "language: an old plan's world_lang kept");
+	answer_free(&ans);
+	tally_check(streq(answer_lang("de"), "de_DE.UTF-8") &&
+	    streq(answer_lang("be"), "fr_BE.UTF-8") &&
+	    streq(answer_lang("se"), "sv_SE.UTF-8") &&
+	    streq(answer_lang("gb,us"), "en_GB.UTF-8") &&
+	    streq(answer_lang("us,de"), "C.UTF-8") &&
+	    streq(answer_lang("dvorak"), "C.UTF-8") &&
+	    streq(answer_lang("d"), "C.UTF-8"),
+	    "language: a layout's own locale, its first's; any other C");
+	for (i = 0, ok = 1; i < sizeof(layouts) / sizeof(layouts[0]); i++)
+		ok &= answer_valid("world_lang", answer_lang(layouts[i]));
+	tally_check(ok, "language: each compiled layout's on the menu");
 	tally_check(!parses(D W4 "world_lang[decoy] = C.UTF-8\n") &&
 	    !parses(D W4 "world_pids_max[decoy] = 8192\n"),
 	    "refused: a language or a process limit on a vm");
@@ -864,7 +898,7 @@ main(void)
 	struct install_answer	ans;
 	struct sigaction	sa;
 
-	tally_plan(146);
+	tally_plan(151);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);

@@ -291,6 +291,8 @@ struct world_menu {
 const struct world_menu	*world_menu(size_t i);
 /* The languages, world_lang's menu: the locales fill enables. */
 extern const char *const	answer_langs[];
+/* The language keyboard gives (its first layout's): world_lang's default. */
+const char	*answer_lang(const char *keyboard);
 /* Is gateway another host on the subnet of address (a CIDR)? */
 int	answer_valid_gateway(const char *address, const char *gateway);
 /* Is s a world's name (the world keys' selector)? */

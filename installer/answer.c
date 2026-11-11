@@ -499,13 +499,32 @@ v_pkgsets(const char *s)
  * menu, never free text: a config the compositor refuses costs both
  * slots.  A container's network, language and process limit (512 is too
  * few for firefox); a VM's network alone, its locale in its image.
+ * The language is the keyboard's (answer_lang), the wizard asks none.
  * The network is what the session reaches: guest,
  * the default, the internet alone; lan, the LAN alone; full, both;
  * none, 127.0.0.1 alone.  Where it comes from is the kind's: the switch
  * the net VM routes for an A/B world (net_uplink = auto).  A dom0 with
  * no network has none alone on its menu.
  */
-const char *const	answer_langs[] = { "C.UTF-8", "en_US.UTF-8", NULL };
+const char *const	answer_langs[] = { "C.UTF-8", "en_US.UTF-8",
+    "en_GB.UTF-8", "de_DE.UTF-8", "fr_FR.UTF-8", "es_ES.UTF-8",
+    "it_IT.UTF-8", "nl_NL.UTF-8", "pt_PT.UTF-8", "sv_SE.UTF-8",
+    "nb_NO.UTF-8", "da_DK.UTF-8", "fi_FI.UTF-8", "fr_BE.UTF-8",
+    "de_CH.UTF-8", "pt_BR.UTF-8", NULL };
+/*
+ * The language a keyboard layout gives, one question for both: each
+ * compiled layout's (SWM_KEYMAPS) own UTF-8 locale, be's fr_BE; us's,
+ * and any other, C.UTF-8.  Each on answer_langs, which fill generates.
+ */
+static const char *const	kbd_langs[][2] = {
+	{ "gb", "en_GB.UTF-8" }, { "de", "de_DE.UTF-8" },
+	{ "fr", "fr_FR.UTF-8" }, { "es", "es_ES.UTF-8" },
+	{ "it", "it_IT.UTF-8" }, { "nl", "nl_NL.UTF-8" },
+	{ "pt", "pt_PT.UTF-8" }, { "se", "sv_SE.UTF-8" },
+	{ "no", "nb_NO.UTF-8" }, { "dk", "da_DK.UTF-8" },
+	{ "fi", "fi_FI.UTF-8" }, { "be", "fr_BE.UTF-8" },
+	{ "ch", "de_CH.UTF-8" }, { "br", "pt_BR.UTF-8" },
+};
 static const char *const	net_menu[] = { "guest", "lan", "full", "none",
     NULL };
 static const char *const	net_none[] = { "none", NULL };
@@ -523,6 +542,19 @@ static const struct world_menu	menus[] = {
 };
 
 #define NMENUS	(sizeof(menus) / sizeof(menus[0]))
+
+/* The first layout of keyboard's language (kbd_langs). */
+const char *
+answer_lang(const char *keyboard)
+{
+	size_t	i, n = strcspn(keyboard, ",");
+
+	for (i = 0; i < sizeof(kbd_langs) / sizeof(kbd_langs[0]); i++)
+		if (strlen(kbd_langs[i][0]) == n &&
+		    strncmp(keyboard, kbd_langs[i][0], n) == 0)
+			return (kbd_langs[i][1]);
+	return ("C.UTF-8");
+}
 
 const struct world_menu *
 world_menu(size_t i)
@@ -953,13 +985,15 @@ answer_default(char **slot, const char *def)
 
 /*
  * One world's shape: its kind and users, its isolation, its session
- * fields (dhcp: the dom0 has a network).  -1: why, printed.
+ * fields (dhcp: the dom0 has a network; lang the keyboard's language,
+ * world_lang's default).  -1: why, printed.
  */
 static int
-world_shape(const char *path, struct install_world *w, int dhcp)
+world_shape(const char *path, struct install_world *w, int dhcp,
+    const char *lang)
 {
 	const struct world_menu	*m;
-	const char		*net_def;
+	const char		*def, *net_def;
 	char			 buf[128], *u[2], **s;
 	int			 nu, decoy, rescue, vm;
 	size_t			 j;
@@ -1040,8 +1074,9 @@ world_shape(const char *path, struct install_world *w, int dhcp)
 			return (-1);
 		}
 		if (m < menus + NMENUS) {
+			def = strcmp(m->key, "world_lang") == 0 ? lang : m->def;
 			net_def = (dhcp && !rescue) ||
-			    on_menu(m->nonet, m->def) ? m->def : m->nonet[0];
+			    on_menu(m->nonet, def) ? def : m->nonet[0];
 			answer_default(s, net_def);
 		}
 	}
@@ -1160,7 +1195,8 @@ answer_worlds(const char *path, struct install_answer *ans)
 
 	for (i = 0; i < ans->nworld; i++) {
 		if (world_shape(path, &ans->world[i],
-		    strcmp(ans->network, "dhcp") == 0) != 0)
+		    strcmp(ans->network, "dhcp") == 0,
+		    answer_lang(ans->keyboard)) != 0)
 			return (-1);
 		if (strcmp(ans->world[i].kind, "ab") == 0)
 			nab++;

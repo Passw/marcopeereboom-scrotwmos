@@ -702,7 +702,9 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 	if (decoy)
 		printf("A decoy reaches the internet only (guest).\n");
 	for (i = 0; !rescue && (m = world_menu(i)) != NULL; i++) {
-		if (decoy || m->vm != (strcmp(iso, "vm") == 0))
+		/* The language the keyboard's (answer_lang), never asked. */
+		if (decoy || m->vm != (strcmp(iso, "vm") == 0) ||
+		    strcmp(m->key, "world_lang") == 0)
 			continue;
 		if (m->say != NULL)
 			printf("%s\n", m->say);

@@ -560,7 +560,8 @@ menu_def(const char *key)
  * no net VM routes shares the host's network), and each session as a
  * world's is (appliance_session_lines), at its path
  * (doc/design-byol-sessions.md): its uid by its place, a container's
- * language and process limit its menus' defaults.  NULL on failure.
+ * language the keyboard's, its process limit its menu's default.  NULL
+ * on failure.
  */
 char *
 appliance_byol_conf(const struct install_answer *ans)
@@ -597,8 +598,8 @@ appliance_byol_conf(const struct install_answer *ans)
 		    NULL);
 		if (strcmp(s->kind, "container") == 0)
 			appliance_container_lines(f, s->name,
-			    menu_def("world_lang"), menu_def("world_pids_max"),
-			    home, 0);
+			    answer_lang(ans->keyboard),
+			    menu_def("world_pids_max"), home, 0);
 		appliance_ws_lines(f, s->name, answer_ws(s->ws));
 		share |= strcmp(s->share, "yes") == 0;
 	}

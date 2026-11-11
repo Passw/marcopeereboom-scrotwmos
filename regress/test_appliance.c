@@ -9615,7 +9615,8 @@ main(int argc, char **argv)
 	(void)mkdir(p, 0755);
 	at("fr/etc/default/libc-locales", p, sizeof(p));
 	puts_to(p, "#C.UTF-8 UTF-8  \n#en_US.UTF-8 UTF-8  \n"
-	    "#de_DE.UTF-8 UTF-8\n#en_US.UTF-8 ISO-8859-1\n", 0644);
+	    "#ja_JP.UTF-8 UTF-8\n#de_DE.UTF-8 UTF-8\n"
+	    "#en_US.UTF-8 ISO-8859-1\n", 0644);
 	fl.root = "fr";
 	fl.home = 1;
 	/*
@@ -9651,12 +9652,21 @@ main(int argc, char **argv)
 		ok = got != NULL &&
 		    strcmp((char *)got, "LANG=en_US.UTF-8\nLC_COLLATE=C\n") == 0;
 		free(got);
-		/* Each language's line enabled, plain; the other as it was. */
+		/*
+		 * Each language's line enabled, plain, the missing ones
+		 * added; the other as it was.
+		 */
 		at("fr/etc/default/libc-locales", p, sizeof(p));
 		got = slurp(p, &glen);
 		ok = ok && got != NULL && strcmp((char *)got, "C.UTF-8 UTF-8\n"
-		    "en_US.UTF-8 UTF-8\n#de_DE.UTF-8 UTF-8\n"
-		    "#en_US.UTF-8 ISO-8859-1\n") == 0;
+		    "en_US.UTF-8 UTF-8\n#ja_JP.UTF-8 UTF-8\n"
+		    "de_DE.UTF-8 UTF-8\n#en_US.UTF-8 ISO-8859-1\n"
+		    "en_GB.UTF-8 UTF-8\n"
+		    "fr_FR.UTF-8 UTF-8\nes_ES.UTF-8 UTF-8\nit_IT.UTF-8 UTF-8\n"
+		    "nl_NL.UTF-8 UTF-8\npt_PT.UTF-8 UTF-8\nsv_SE.UTF-8 UTF-8\n"
+		    "nb_NO.UTF-8 UTF-8\nda_DK.UTF-8 UTF-8\nfi_FI.UTF-8 UTF-8\n"
+		    "fr_BE.UTF-8 UTF-8\nde_CH.UTF-8 UTF-8\n"
+		    "pt_BR.UTF-8 UTF-8\n") == 0;
 		free(got);
 		at("fr/etc/fonts/conf.d/70-yes-bitmaps.conf", p, sizeof(p));
 		l = readlink(p, q, sizeof(q) - 1);
@@ -9717,7 +9727,13 @@ main(int argc, char **argv)
 		at("fr2/etc/default/libc-locales", p, sizeof(p));
 		got = slurp(p, &glen);
 		ok = got != NULL && strcmp((char *)got,
-		    "C.UTF-8 UTF-8\nen_US.UTF-8 UTF-8\n") == 0;
+		    "C.UTF-8 UTF-8\nen_US.UTF-8 UTF-8\n"
+		    "en_GB.UTF-8 UTF-8\nde_DE.UTF-8 UTF-8\n"
+		    "fr_FR.UTF-8 UTF-8\nes_ES.UTF-8 UTF-8\nit_IT.UTF-8 UTF-8\n"
+		    "nl_NL.UTF-8 UTF-8\npt_PT.UTF-8 UTF-8\nsv_SE.UTF-8 UTF-8\n"
+		    "nb_NO.UTF-8 UTF-8\nda_DK.UTF-8 UTF-8\nfi_FI.UTF-8 UTF-8\n"
+		    "fr_BE.UTF-8 UTF-8\nde_CH.UTF-8 UTF-8\n"
+		    "pt_BR.UTF-8 UTF-8\n") == 0;
 		free(got);
 		/*
 		 * The worlds' repo, copied beside rescue's swmtool (a
@@ -10393,7 +10409,8 @@ main(int argc, char **argv)
 	else
 		FAILM("the font size is not the screen's");
 
-	TEST("byol's config: each session's lines at byol's paths, the share");
+	TEST("byol's config: each session's lines at byol's paths, the share, "
+	    "the keyboard's language");
 	{
 		static const char *const	want[] = {
 		    "session_default\t\t= host\nbyol\t\t\t= 1\n"
@@ -10458,6 +10475,17 @@ main(int argc, char **argv)
 			ok = system(line) == 0;
 			(void)snprintf(buf, sizeof(buf),
 			    "conf_check refused it");
+		}
+		/* A container's language the keyboard's: de's de_DE. */
+		if (ok) {
+			free(ans.keyboard);
+			if ((ans.keyboard = strdup("de")) == NULL)
+				err(1, "strdup");
+			free(bconf);
+			ok = (bconf = appliance_byol_conf(&ans)) != NULL &&
+			    count_of(bconf, "session_env[dev-a]\t= "
+			    "LANG=de_DE.UTF-8\n") == 1;
+			(void)snprintf(buf, sizeof(buf), "de's language");
 		}
 		if (bconf != NULL) {
 			free(bconf);

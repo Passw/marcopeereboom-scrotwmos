@@ -24,9 +24,9 @@
 # not there, not a name or given already asked again, even with no
 # network.  A dom0 is asked no network, nor told one: the install type
 # gives it.  An A/B container is asked its network (nat by default; host,
-# off the menu beside the switch, asked again), language and process
-# limit, each from its menu; the decoy, a VM, its network alone, nat by
-# default; the rescue world nothing.  An A/B world is
+# off the menu beside the switch, asked again) and process limit, each
+# from its menu, its language the keyboard's, not asked; the decoy, a VM,
+# its network alone, nat by default; the rescue world nothing.  An A/B world is
 # asked its VM sessions: a world's name or host asked again, workspaces
 # out of range, another session's or the world's last asked again, a
 # VM's network, its own package sets (its world's by default) and other
@@ -145,7 +145,7 @@ wizard() {
 printf '%s\n' \
     "" "" \
     "" \
-    "" root marco marco marcob "" host none "" 16384 "shell,emacs" \
+    "" root marco marco marcob "" host none 16384 "shell,emacs" \
     "shell,firefox,c-development" "htop mpv" nosuch htop mpv htop "" yes yes \
     ab host vm1 11 3-5 "" "" "" "" "" \
     vm1 vm2 4,6 1-2,6-10 6-7 container none shell mpv "" yes "" \
@@ -178,7 +178,7 @@ gpu_box() {
 printf '%s\n' \
     "" "" \
     "" \
-    "" marco marcob "" host none "" 16384 "shell,firefox" "" yes yes \
+    "" marco marcob "" host none 16384 "shell,firefox" "" yes yes \
     ab host vm1 3-5 "" "" "" "" "" "" \
     vm2 6-7 vm none shell "" "" yes "" \
     "" "" rescue "" "" \
@@ -250,7 +250,8 @@ grep -qx "world\[ab\]	= ab" "$W/dom0.plan" &&
     pass "dom0: A/B and rescue, with their defaults; rescue is not asked its isolation" ||
     { show "$W/dom0.plan"; fail "dom0: the worlds are wrong"; }
 # A container asked its network (host, on no menu, asked again), the
-# ladder said first, guest by default, language and process limit; a
+# ladder said first, guest by default, and process limit, its language
+# the keyboard's, not asked; a
 # decoy VM nothing, guest said; rescue none.
 _say="guest: the internet only; lan: the LAN only; full: both; none: no"
 _say="$_say network."
@@ -258,7 +259,7 @@ grep -q "Network (guest/lan/full/none) \[guest\]" "$W/dom0.out" &&
     grep -qF "$_say" "$W/dom0.out" &&
     grep -q "please answer one of: guest/lan/full/none" "$W/dom0.out" &&
     grep -qx "world_net\[ab\]	= none" "$W/dom0.plan" &&
-    grep -qx "world_lang\[ab\]	= C.UTF-8" "$W/dom0.plan" &&
+    ! grep -q "^Language\|^world_lang" "$W/dom0.out" "$W/dom0.plan" &&
     grep -qx "world_pids_max\[ab\]	= 16384" "$W/dom0.plan" &&
     pass "dom0: an A/B container is asked its session fields from menus" ||
     { show "$W/dom0.out"; fail "dom0: the A/B session fields are wrong"; }
@@ -513,7 +514,7 @@ on_media
 # --- dom0's advanced repo: the worlds' packages, so the glibc mirror ------
 # swap (a size here) and swap_fill (no here) asked after allow_hotplug,
 # a dom0's only.
-printf '%s\n' "" "" yes "" 8G no "" "" a b "" "" "" "" "" "" "" "" done \
+printf '%s\n' "" "" yes "" 8G no "" "" a b "" "" "" "" "" "" "" done \
     > "$W/dom0r.in"
 wizard "$W/dom0r.in" "$W/dom0r.out" "$W/dom0r.plan"
 [ "$_rc" = 0 ] &&
@@ -530,7 +531,7 @@ grep -q "Fill the swap with random data (no/yes) \[yes\]: " "$W/dom0r.out" &&
     ! grep -q serial_console "$W/dom0r.plan" &&
     pass "dom0: advanced asks no serial console, byol's alone" ||
     { show "$W/dom0r.out"; fail "dom0: the serial console was asked"; }
-printf '%s\n' "" "" yes "" "" "" "" "" a b "" "" "" "" "" "" "" "" done \
+printf '%s\n' "" "" yes "" "" "" "" "" a b "" "" "" "" "" "" "" done \
     > "$W/dom0f.in"
 wizard "$W/dom0f.in" "$W/dom0f.out" "$W/dom0f.plan"
 [ "$_rc" = 0 ] && grep -qx "swap_fill      = yes" "$W/dom0f.plan" &&
@@ -542,7 +543,7 @@ grep -qx "swap           = 8G" "$W/dom0r.plan" &&
     { show "$W/dom0r.plan";
       fail "dom0: the swap size not asked or not written"; }
 # A bad size is asked again; none asks no fill.
-printf '%s\n' "" "" yes "" 7 none "" "" a b "" "" "" "" "" "" "" "" done \
+printf '%s\n' "" "" yes "" 7 none "" "" a b "" "" "" "" "" "" "" done \
     > "$W/dom0n.in"
 wizard "$W/dom0n.in" "$W/dom0n.out" "$W/dom0n.plan"
 [ "$_rc" = 0 ] && grep -qx "swap           = none" "$W/dom0n.plan" &&
@@ -562,7 +563,7 @@ wizard "$W/dom0n.in" "$W/dom0n.out" "$W/dom0n.plan"
 
 # --- other packages: a repo on a path; no network --------------------------
 # A path's own index is asked (nothing fetched); a name not there, again.
-printf '%s\n' "" "" yes "" "" "" "$W/repo-dir" "" a b "" "" "" "" \
+printf '%s\n' "" "" yes "" "" "" "$W/repo-dir" "" a b "" "" "" \
     "" nosuch htop "" "" "" done > "$W/appdir.in"
 wizard "$W/appdir.in" "$W/appdir.out" "$W/appdir.plan"
 [ "$_rc" = 0 ] && grep -q "'nosuch' is not in $W/repo-dir" "$W/appdir.out" &&
@@ -571,7 +572,7 @@ wizard "$W/appdir.in" "$W/appdir.out" "$W/appdir.plan"
     { show "$W/appdir.out"; fail "other packages from a path repo are wrong"; }
 # No network (the fetch fails): a name cannot be found, so is asked again;
 # empty asks nothing of the repo, and is taken.
-printf '%s\n' "" "" "" "" a b "" "" "" "" "" htop "" "" "" done > "$W/nonet.in"
+printf '%s\n' "" "" "" "" a b "" "" "" "" htop "" "" "" done > "$W/nonet.in"
 FETCH=false
 wizard "$W/nonet.in" "$W/nonet.out" "$W/nonet.plan"
 FETCH=
@@ -597,7 +598,7 @@ grep -q "^Select a disk that will be wiped \[sdz\]: " "$W/byol.out" &&
     pass "the disk prompt says it is wiped, the blank disk the default" ||
     { show "$W/byol.out"; fail "the disk prompt is wrong"; }
 # On the media, which runs the install itself: taken, no more said.
-printf '%s\n' sdx "" "" "" a b "" "" "" "" "" "" "" "" done > "$W/sdxm.in"
+printf '%s\n' sdx "" "" "" a b "" "" "" "" "" "" "" done > "$W/sdxm.in"
 wizard "$W/sdxm.in" "$W/sdxm.out" "$W/sdxm.plan"
 [ "$_rc" = 0 ] && ! grep -q "holds data\|erases\|--force" "$W/sdxm.out" &&
     grep -qx "disk           = /dev/sdx" "$W/sdxm.plan" &&
@@ -605,7 +606,7 @@ wizard "$W/sdxm.in" "$W/sdxm.out" "$W/sdxm.plan"
     { show "$W/sdxm.out"; fail "the media's disk with data is wrong"; }
 # A build box: the release beside the wizard, no mark.  Off the media: the
 # base asked, the tool's words, a dom0's keyboard one the release has.
-printf '%s\n' "" de sdx "" "" "" a b "" "" "" "" "" "" "" "" done \
+printf '%s\n' "" de sdx "" "" "" a b "" "" "" "" "" "" "" done \
     > "$W/box.in"
 REL="$W/rel"
 MARK="$W/nomedia"
@@ -655,7 +656,7 @@ wizard "$W/short.in" "$W/short.out" "$W/old.plan"
     fail "an abort touched the plan or left a temp file"
 
 # --- stdout: the plan printed whole, after the questions -----------------
-printf '%s\n' sdy "" "" "" a b "" "" "" "" "" "" "" "" done > "$W/std.in"
+printf '%s\n' sdy "" "" "" a b "" "" "" "" "" "" "" done > "$W/std.in"
 wizard "$W/std.in" "$W/std.out"
 sed -n '/^# ---- the plan ----$/,$p' "$W/std.out" > "$W/std.plan"
 [ "$_rc" = 0 ] && grep -qx "world_users\[ab\]	= a,b" "$W/std.plan" &&
@@ -670,13 +671,13 @@ grep -qx "disk           = /dev/sdy" "$W/std.plan" &&
 
 # --- the world cap: an A/B world and seven more, then no more asked ------
 {
-	printf '%s\n' "" "" "" "" a0 b0 "" "" "" "" "" "" yes yes ""
+	printf '%s\n' "" "" "" "" a0 b0 "" "" "" "" "" yes yes ""
 	# The first extra world is first given the name already taken, "ab",
 	# and four VM sessions, the most: a fifth is not asked.
-	printf '%s\n' ab ab w1 a1 b1 "" "" "" "" "" "" yes no s1 1 "" "" "" "" \
+	printf '%s\n' ab ab w1 a1 b1 "" "" "" "" "" yes no s1 1 "" "" "" "" \
 	    yes s2 2 "" "" "" "" "" s3 3 "" "" "" "" "" s4 4 "" "" "" "" ""
 	for _i in 2 3 4 5 6 7; do
-		printf '%s\n' ab "w$_i" "a$_i" "b$_i" "" "" "" "" "" "" "" ""
+		printf '%s\n' ab "w$_i" "a$_i" "b$_i" "" "" "" "" "" "" ""
 	done
 } > "$W/cap.in"
 wizard "$W/cap.in" "$W/cap.out" "$W/cap.plan"
