@@ -34,6 +34,7 @@
 #include "wl.h"
 #include "bin/swm-wl/guru_set.h"
 #include "bin/swm-wl/wl_f11.h"
+#include "bin/swm-wl/wl_f6.h"
 #include "bin/swm-wl/wl_gate.h"
 #include "lib/libsession/alert.h"
 #include "lib/libsession/gpu.h"
@@ -607,25 +608,10 @@ static char			 f6_open[NAME_MAX + 1];	/* "" the list */
 /*
  * The sessions' images, from the monitor (DISK_STATUS): each session's
  * root (a VM's disk) and home, what each takes on swmdata, its du, and
- * its reads and writes a second (/sys/dev/block/M:m/stat); a session
- * with none, one row.  Asked on open and once a second while F6 is
- * open, as F5's; no rings.
+ * its reads and writes a second and since the session started
+ * (/sys/dev/block/M:m/stat); a session with none, one row (wl_f6.c).
+ * Asked on open and once a second while F6 is open, as F5's; no rings.
  */
-#define F6_IMG_NONE	1	/* the session has no image */
-#define F6_IMG_ROOT	2
-#define F6_IMG_DISK	3	/* a VM's */
-#define F6_IMG_HOME	4
-
-struct f6_img {
-	char		session[SWM_SESSION_NAME_MAX];
-	uint32_t	kind;		/* HELPER_DISK_* */
-	int		which;		/* F6_IMG_* */
-	uint64_t	dev;
-	long long	mib;		/* its du; F2_NONE */
-	long long	rd, wr;		/* sectors; F2_NONE */
-	int		kib[2];		/* read, written a second; F2_NONE */
-};
-
 static struct helper_disk_status f6ds;
 static struct f6_img		 f6i[F6_IMAGES];
 static int			 f6i_n, f6i_more;
@@ -703,39 +689,6 @@ f6_sample(void)
 		r->removable = f6_sys(de->d_name, "removable") == 1;
 	}
 	(void)closedir(d);
-}
-
-/*
- * A block device's stat at path (fields 3 and 7, 512-byte sectors): its
- * reads and writes since *rd and *wr, dt ms ago, in KiB a second into
- * kib (F2_NONE when not known), and *rd and *wr the counts now.
- */
-static void
-f6_io(const char *path, long long *rd, long long *wr, uint64_t dt,
-    int kib[2])
-{
-	FILE		*f;
-	long long	 now[2] = { F2_NONE, F2_NONE }, was[2], v;
-	int		 j;
-
-	if ((f = fopen(path, "re")) != NULL) {
-		if (fscanf(f, "%*s %*s %lld %*s %*s %*s %lld", &now[0],
-		    &now[1]) != 2)
-			now[0] = now[1] = F2_NONE;
-		(void)fclose(f);
-	}
-	was[0] = *rd;
-	was[1] = *wr;
-	for (j = 0; j < 2; j++) {
-		kib[j] = F2_NONE;
-		if (now[j] == F2_NONE || was[j] == F2_NONE ||
-		    now[j] < was[j] || dt == 0)
-			continue;
-		v = (now[j] - was[j]) * 1000 / 2 / (long long)dt;
-		kib[j] = v > INT_MAX ? INT_MAX : (int)v;
-	}
-	*rd = now[0];
-	*wr = now[1];
 }
 
 /* One second onto F6's rings: each disk's reads and writes. */
@@ -975,23 +928,6 @@ f6_parts(const char *disk)
 /* A ring's newest sample. */
 #define F6_LAST(h, n)	((n) > 0 ? (h)[(n) - 1] : F2_NONE)
 
-/* KiB a second as words, or "-". */
-static const char *
-f6_rate(char *buf, size_t len, int kib)
-{
-	if (kib == F2_NONE)
-		return ("-");
-	if (kib < 1024)
-		(void)snprintf(buf, len, "%d KiB/s", kib);
-	else if (kib < 1024 * 1024)
-		(void)snprintf(buf, len, "%d.%d MiB/s", kib / 1024,
-		    kib % 1024 * 10 / 1024);
-	else
-		(void)snprintf(buf, len, "%d.%d GiB/s", kib / (1024 * 1024),
-		    kib % (1024 * 1024) * 10 / (1024 * 1024));
-	return (buf);
-}
-
 /*
  * The focused workspace's session's name into out, "" when it has none:
  * the session F11 and F6's place line are about.
@@ -1034,7 +970,6 @@ f6_line(char *raw, size_t len, int idx)
 {
 	const struct f6_row	*r;
 	const struct f6_mount	*m;
-	const struct f6_img	*im;
 	char			 a[32], b[32], c[32];
 	int			 more;
 
@@ -1076,20 +1011,10 @@ f6_line(char *raw, size_t len, int idx)
 	else if (idx == 16 && f6i_n == 0)
 		(void)snprintf(raw, len, "  the sessions' images: no sessions");
 	else if (idx == 16)
-		(void)snprintf(raw, len, "  %-12s %-9s %-5s %10s %11s %11s",
-		    "session", "kind", "image", "du", "read/s", "write/s");
-	else if (idx >= 17 && idx - 17 < f6i_n) {
-		im = &f6i[idx - 17];
-		(void)snprintf(raw, len, "  %-12.12s %-9s %-5s %10s %11s %11s",
-		    im->session, im->kind == HELPER_DISK_VM ? "vm" :
-		    im->kind == HELPER_DISK_CONTAINER ? "container" : "daemon",
-		    im->which == F6_IMG_ROOT ? "root" :
-		    im->which == F6_IMG_DISK ? "disk" :
-		    im->which == F6_IMG_HOME ? "home" : "-",
-		    panel_gib(a, sizeof(a), im->mib),
-		    f6_rate(b, sizeof(b), im->kib[0]),
-		    f6_rate(c, sizeof(c), im->kib[1]));
-	} else if (idx == 17 + F6_IMAGES && f6i_more > 0)
+		f6_img_head(raw, len);
+	else if (idx >= 17 && idx - 17 < f6i_n)
+		f6_img_line(raw, len, &f6i[idx - 17]);
+	else if (idx == 17 + F6_IMAGES && f6i_more > 0)
 		(void)snprintf(raw, len, "  and %d more", f6i_more);
 	else if (idx == 18 + F6_IMAGES && f6i_ok)
 		f6_place(raw, len);
