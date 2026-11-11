@@ -2434,6 +2434,24 @@ uplink_lease_say(int afd, const struct net_dhcp *nd, const struct net_dhcp *sb,
 }
 
 /*
+ * The counters, F5's network top, to the agent on afd each
+ * GUEST_UPLINK_TICK_MS (net_agent_stats, BUS_MSG_NET_STATS): the uplink's
+ * and each port's on trunk.  Sent without a wait; one that did not go is
+ * the next second's.
+ */
+static void
+stats_say(int afd, const char *trunk, const char *uplink)
+{
+	static struct net_agent_rec	r;
+
+	memset(&r, 0, sizeof(r));
+	r.type = BUS_MSG_NET_STATS;
+	net_agent_stats("/sys/class/net", trunk, uplink, session_now_ms(),
+	    &r.u.stats);
+	(void)send(afd, &r, sizeof(r), MSG_DONTWAIT | MSG_NOSIGNAL);
+}
+
+/*
  * The uplink, from net_watch each GUEST_UPLINK_TICK_MS with both a wired
  * NIC and a radio, by F5's mode (BUS_NET_MODE_*): WIRED_ONLY or
  * WIFI_ONLY, that one at once; WIRED or WIFI, that one, the first, while
@@ -2631,7 +2649,8 @@ both(const struct guest_wifi *wf, const char *wired, const char *radio)
  * the net VM's time, each pass (ntp_tick): swm-ntp on the lease's
  * servers, its log relayed (ntp_log).  On a 1 s deadline, the uplink
  * picked between wired and radio (uplink_pick) and its carrier (its
- * uplink_tick); its lease said to the agent (uplink_lease_say).  The
+ * uplink_tick); its lease said to the agent (uplink_lease_say); and the
+ * counters, uplink or none, each second (stats_say).  The
  * agent's status when it ends, or -1 when it cannot be reaped, a port or
  * its flush fails, or the resolver's or the time servers' rules do not
  * commit.
@@ -2649,7 +2668,7 @@ net_watch(pid_t agent, int s, const char *trunk, char *uplink,
 	struct bus_net_uplink	said;
 	struct uplink_hold	hold = { NULL, 0, -1, 0 };
 	struct pollfd		pfd[6];
-	uint64_t		next = 0, snext = 0, tick = 0;
+	uint64_t		next = 0, snext = 0, tick = 0, stick = 0;
 	uint32_t		in_force = 0;
 	pid_t			p;
 	int			st;
@@ -2680,6 +2699,10 @@ net_watch(pid_t agent, int s, const char *trunk, char *uplink,
 				    wf->mode, &lim, &next, &in_force, &hold);
 			}
 			uplink_tick(&nd, uplink, &lim);
+		}
+		if (session_now_ms() >= stick) {
+			stick = session_now_ms() + GUEST_UPLINK_TICK_MS;
+			stats_say(wf->afd, trunk, uplink);
 		}
 		pfd[1].fd = nd.fd;		/* -1: poll ignores it */
 		pfd[1].events = POLLIN;

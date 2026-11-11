@@ -745,6 +745,56 @@ test_net_time_record(void)
 	    !bus_msg_net_vm_only(0), "net vm only: nothing else");
 }
 
+/*
+ * NET_STATS (F5's network top): the net VM's alone; a count held has its
+ * ifindex, one not held is zeros, held within the ports.
+ */
+static void
+test_net_stats(void)
+{
+	static struct bus_net_stats	s;
+
+	tally_check(BUS_VERSION_MINOR >= BUS_MINOR_NET_STATS &&
+	    bus_msg_direction(BUS_MSG_NET_STATS) == BUS_DIR_TO_COMPOSITOR &&
+	    bus_msg_net_vm_only(BUS_MSG_NET_STATS) &&
+	    bus_msg_payload_len(BUS_MSG_NET_STATS, NULL) == sizeof(s) &&
+	    strcmp(bus_msg_type_name(BUS_MSG_NET_STATS), "NET_STATS") == 0,
+	    "stats: the net VM's alone, to the compositor, its size and name");
+	memset(&s, 0, sizeof(s));
+	tally_check(bus_msg_validate_net_stats(NULL) == -1 &&
+	    bus_msg_validate_net_stats(&s) == 0, "stats: NULL refused; none "
+	    "held taken");
+	s.uplink = 1;
+	tally_check(bus_msg_validate_net_stats(&s) == -1,
+	    "stats: the uplink with no ifindex, refused");
+	s.up.ifindex = 2;
+	s.up.rx_bytes = 9;
+	s.held = 1ULL | 1ULL << (BUS_NET_STATS_PORTS - 1);
+	s.port[0].ifindex = 3;
+	s.port[BUS_NET_STATS_PORTS - 1].ifindex = 4;
+	s.port[0].drops = 1;
+	tally_check(bus_msg_validate_net_stats(&s) == 0,
+	    "stats: the uplink, the first port and the last");
+	s.uplink = 2;
+	tally_check(bus_msg_validate_net_stats(&s) == -1,
+	    "stats: uplink 2, refused");
+	s.uplink = 0;
+	tally_check(bus_msg_validate_net_stats(&s) == -1,
+	    "stats: no uplink with its counts, refused");
+	s.uplink = 1;
+	s.held |= 1ULL << BUS_NET_STATS_PORTS;
+	tally_check(bus_msg_validate_net_stats(&s) == -1,
+	    "stats: a port past the switch's, refused");
+	s.held &= ~(1ULL << BUS_NET_STATS_PORTS);
+	s.port[1].tx_pkts = 1;
+	tally_check(bus_msg_validate_net_stats(&s) == -1,
+	    "stats: a port not held with a count, refused");
+	s.port[1].tx_pkts = 0;
+	s.port[0].ifindex = 0;
+	tally_check(bus_msg_validate_net_stats(&s) == -1,
+	    "stats: a port held with no ifindex, refused");
+}
+
 /* NET_UPLINK: the net VM's alone, its state one. */
 static void
 test_net_uplink(void)
@@ -2123,7 +2173,7 @@ test_buf_bounds(void)
 int
 main(void)
 {
-	tally_plan(371);
+	tally_plan(380);
 	fprintf(stderr, "--- test_bus_msg ---\n");
 
 	test_payload_len_known();
@@ -2148,6 +2198,7 @@ main(void)
 	test_net_time_record();
 	test_net_wifi_records();
 	test_net_uplink();
+	test_net_stats();
 	test_net_uplink_mode();
 	test_buf_records();
 	test_buf_give_records();

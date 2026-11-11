@@ -38,7 +38,7 @@
 
 /* Protocol version.  Bump major on breaking changes. */
 #define BUS_VERSION_MAJOR	3
-#define BUS_VERSION_MINOR	11	/* 1: NET_PORT_ADD, _DEL; 2:
+#define BUS_VERSION_MINOR	12	/* 1: NET_PORT_ADD, _DEL; 2:
 					 * NET_PORT_DROPPED, every DEL
 					 * answered; 3: NET_TIME; 4:
 					 * CLIP_SYNC; 5: BUF_*; 6: frames
@@ -47,13 +47,15 @@
 					 * reach; 9: the scene; 10:
 					 * NET_WIFI_*, NET_UPLINK; 11:
 					 * NET_UPLINK_MODE, NET_UPLINK's
-					 * standby lease */
+					 * standby lease; 12: NET_STATS */
 /* The minor the net VM's Wi-Fi types need, both ways (see below). */
 #define BUS_MINOR_NET_WIFI	10
 /* The minor NET_UPLINK needs from the compositor (see below). */
 #define BUS_MINOR_NET_UPLINK	10
 /* The minor NET_UPLINK_MODE needs from the net VM (see below). */
 #define BUS_MINOR_NET_MODE	11
+/* The minor NET_STATS needs from the compositor (see below). */
+#define BUS_MINOR_NET_STATS	12
 /* The minor the net VM's port types need, both ways (see below). */
 #define BUS_MINOR_NET_PORT	2
 /*
@@ -273,6 +275,13 @@
  * BUS_MINOR_NET_MODE or more.
  */
 #define BUS_MSG_NET_UPLINK_MODE	0x0608	/* compositor -> net VM */
+
+/*
+ * The net VM's counters, F5's network top: its agent alone sends them,
+ * once a second, at minor BUS_MINOR_NET_STATS or more; the compositor
+ * keeps the last two and makes the rates.  Never relayed to the monitor.
+ */
+#define BUS_MSG_NET_STATS	0x0609	/* net VM -> compositor */
 
 /* --- Pixel formats ------------------------------------------------------- */
 
@@ -820,6 +829,36 @@ struct bus_net_uplink {
 };
 
 /*
+ * BUS_MSG_NET_STATS -- the net VM's counters at ms, its CLOCK_MONOTONIC
+ * then: the uplink's own, and each switch port's, its VLAN device in the
+ * net VM, rx and tx as the session sees them (the device's tx is the
+ * session's rx).  Each count carries its device's ifindex: a new one is
+ * a new device, its counters from 0.  drops: the device's rx_dropped and
+ * tx_dropped.  A port whose bit is not in held, and the uplink with
+ * uplink 0, are zeros.  BUS_NET_STATS_PORTS is the switch's
+ * NET_SWITCH_PORTS.
+ */
+#define BUS_NET_STATS_PORTS	33
+struct bus_net_count {
+	uint64_t	ifindex;	/* not 0 */
+	uint64_t	rx_bytes;
+	uint64_t	rx_pkts;
+	uint64_t	tx_bytes;
+	uint64_t	tx_pkts;
+	uint64_t	drops;
+};
+struct bus_net_stats {
+	uint64_t		ms;
+	uint64_t		uplink;		/* 1: up counted; 0 none */
+	uint64_t		held;		/* bit tag - 1 */
+	struct bus_net_count	up;
+	struct bus_net_count	port[BUS_NET_STATS_PORTS];
+};
+_Static_assert(sizeof(struct bus_net_count) == 48 &&
+    sizeof(struct bus_net_stats) == 24 + 48 * (1 + BUS_NET_STATS_PORTS),
+    "the counters are packed");
+
+/*
  * BUS_MSG_NET_UPLINK_MODE -- which of a wired NIC and a radio, both in
  * the net VM, carries the uplink: WIRED, the wired one while its cable
  * has carrier, else Wi-Fi; WIFI, Wi-Fi while it is joined, else wired;
@@ -908,6 +947,7 @@ struct bus_msg {
 		struct bus_net_wifi_join	net_wifi_join;
 		struct bus_net_uplink		net_uplink;
 		struct bus_net_uplink_mode	net_uplink_mode;
+		struct bus_net_stats		net_stats;
 	} u;
 };
 _Static_assert(sizeof(struct bus_wifi_net) == 40 &&
@@ -1097,6 +1137,11 @@ int		bus_wifi_ssid_cmp(const uint8_t *a, size_t alen,
 int		bus_msg_validate_net_uplink(const struct bus_net_uplink *u);
 int		bus_msg_validate_net_uplink_mode(
 		    const struct bus_net_uplink_mode *m);
+/*
+ * NET_STATS: held within the ports, an ifindex for each count held and
+ * the uplink's when counted, every other count zeros.  0 or -1.
+ */
+int		bus_msg_validate_net_stats(const struct bus_net_stats *s);
 /* A mode in words, "wired first"; "?" past BUS_NET_MODE_MAX. */
 const char	*bus_net_mode_name(uint64_t mode);
 
@@ -1163,8 +1208,8 @@ int		bus_msg_carries_fd(uint64_t type);
 
 /*
  * Whether type is one only the net VM's agent sends: NET_PORT_DROPPED,
- * NET_TIME, NET_WIFI_SCAN, NET_WIFI_LINK, NET_UPLINK.  Any other session
- * that sends one loses its bus.  1 or 0.
+ * NET_TIME, NET_WIFI_SCAN, NET_WIFI_LINK, NET_UPLINK, NET_STATS.  Any
+ * other session that sends one loses its bus.  1 or 0.
  */
 int		bus_msg_net_vm_only(uint64_t type);
 

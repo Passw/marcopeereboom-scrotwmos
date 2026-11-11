@@ -50,6 +50,13 @@ struct net_relay {
 	struct bus_net_wifi_link	wifi_link;
 	/* The uplink's lease as it last said it (minor 10), for F5. */
 	struct bus_net_uplink		uplink;
+	/*
+	 * Its counters, the last two it said (minor 12), for F5's network
+	 * top: nstats of them, 0 to 2, stats the newer.
+	 */
+	struct bus_net_stats		stats;
+	struct bus_net_stats		stats_was;
+	int				nstats;
 };
 _Static_assert(NET_SWITCH_PORTS <= 64, "dels holds a bit a tag");
 
@@ -81,7 +88,8 @@ int	net_relay_from_mon(struct net_relay *r, const struct mon_sync_rec *in,
  * a NET_PORT_DROPPED of a tag in dels, which is cleared and gives
  * DROPPED; or a NET_TIME that bus_msg_validate_net_time takes (minor 3,
  * which 8 holds), which gives TIME; or a NET_WIFI_SCAN or NET_WIFI_LINK
- * the bus takes, kept in wifi_scan or wifi_link, which gives nothing (0)
+ * the bus takes, kept in wifi_scan or wifi_link, or a NET_STATS, kept
+ * in stats (the one before in stats_was), which give nothing (0)
  * -- one per NET_RELAY_TIME_MS by now
  * (ms of CLOCK_BOOTTIME, the monitor's clock); one sooner is dropped (0) and
  * counted in drops, never queued, so no flood of them fills the sync
@@ -93,6 +101,37 @@ int	net_relay_from_mon(struct net_relay *r, const struct mon_sync_rec *in,
 #define NET_RELAY_TIME_MS	32000
 int	net_relay_from_trunk(struct net_relay *r, struct bus_conn *c,
 	    const struct bus_msg *m, uint64_t now, struct mon_sync_rec *out);
+
+/*
+ * A port's rates, or the uplink's (tag 0), from the last two NET_STATS:
+ * KiB and packets a second each way, as the session sees them, and the
+ * drops counted now; each NET_RATE_NONE when not known -- fewer than two
+ * samples, the device not in both or not the same device (its ifindex),
+ * the time not gone forward, or a counter gone back: a reset, not a
+ * wrap, as a uint64_t wraps only past 2^63 of a delta.  0 when the port
+ * or uplink is in the newer sample, -1 when not.
+ */
+#define NET_RATE_NONE	(-1)
+struct net_rate {
+	int		rx_kib;
+	int		tx_kib;
+	int		rx_pps;
+	int		tx_pps;
+	long long	drops;
+	uint64_t	ifindex;	/* the newer sample's; 0 none */
+};
+int	net_relay_rate(const struct net_relay *r, uint32_t tag,
+	    struct net_rate *out);
+
+/*
+ * One counter's rate: (now - was) a second over ms, by unit (1024: KiB;
+ * 1: packets), capped at INT_MAX; NET_RATE_NONE for ms 0, ms past
+ * NET_RATE_MS_MAX (the net VM's clock, which says it, is not trusted to
+ * keep ms * 1000 in 64 bits), or a delta past 2^63, a counter gone
+ * back.  Modulo 2^64: a counter that wrapped is a small delta.
+ */
+#define NET_RATE_MS_MAX	3600000ULL	/* an hour between samples */
+int	net_rate_of(uint64_t was, uint64_t now, uint64_t ms, uint64_t unit);
 
 /* A LOST record of the relay's generation, for the monitor. */
 void	net_relay_lost(const struct net_relay *r, struct mon_sync_rec *out);

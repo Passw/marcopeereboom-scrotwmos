@@ -1957,6 +1957,7 @@ handle_log_tail(int ctl_fd)
 
 _Static_assert(HELPER_NET_NAME == IFNAMSIZ, "an interface's name");
 _Static_assert(HELPER_NET_DNS == NET_DHCP_DNS_MAX, "a lease's name servers");
+_Static_assert(HELPER_NET_PORTS == NET_SWITCH_PORTS, "a name a port");
 
 /*
  * NET_STATUS: the network as the monitor holds it -- the uplink, the net
@@ -2015,11 +2016,16 @@ handle_net_status(int ctl_fd)
 		if (msessions[i].port.fd >= 0) {
 			out.on_switch++;
 			live++;
+			(void)strlcpy(out.port_name[i], msessions[i].name,
+			    sizeof(out.port_name[i]));
 		} else if (msessions[i].nat)
 			out.on_tap++;
 		else
 			out.without++;
 	}
+	if (monitor_backup.fd >= 0)
+		(void)strlcpy(out.port_name[NET_TAG_BACKUP - 1], "(backup)",
+		    sizeof(out.port_name[0]));
 	out.gen = monitor_trunk.gen;
 	out.fails = monitor_trunk.rs.fails;
 	if (monitor_trunk.pid != -1) {

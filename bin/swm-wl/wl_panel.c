@@ -1078,8 +1078,8 @@ f6_line(char *raw, size_t len, int idx)
 		(void)snprintf(raw, len, "%c %-10.10s %10s %11s %11s  %-9s",
 		    idx - 2 == f6_sel ? '>' : ' ', r->name,
 		    panel_gib(a, sizeof(a), r->mib),
-		    f6_rate(b, sizeof(b), F6_LAST(r->rd_hist, r->nhist)),
-		    f6_rate(c, sizeof(c), F6_LAST(r->wr_hist, r->nhist)),
+		    panel_rate(b, sizeof(b), F6_LAST(r->rd_hist, r->nhist)),
+		    panel_rate(c, sizeof(c), F6_LAST(r->wr_hist, r->nhist)),
 		    r->removable ? "removable" : "");
 	} else if (idx == F6_ROWS + 2 && f6_more > 0)
 		(void)snprintf(raw, len, "  and %d more", f6_more);
@@ -1142,10 +1142,10 @@ f6_detail_line(char *raw, size_t len, int idx)
 		    r->removable ? "   removable" : "");
 	else if (idx == 2)
 		(void)snprintf(raw, len, "  reads   %11s",
-		    f6_rate(a, sizeof(a), F6_LAST(r->rd_hist, r->nhist)));
+		    panel_rate(a, sizeof(a), F6_LAST(r->rd_hist, r->nhist)));
 	else if (idx == 3)
 		(void)snprintf(raw, len, "  writes  %11s",
-		    f6_rate(a, sizeof(a), F6_LAST(r->wr_hist, r->nhist)));
+		    panel_rate(a, sizeof(a), F6_LAST(r->wr_hist, r->nhist)));
 	else if (idx == 5)
 		(void)snprintf(raw, len, "  %-12s %10s  %-6s %-20s %10s %10s "
 		    "%10s", "partition", "size", "fs", "on", "size", "used",
@@ -2527,13 +2527,34 @@ static bool			 f5_ok;
 #define F5_STANDBY	7	/* multihome's other lease */
 #define F5_MEASURE	9	/* a NIC measured here (mon_nicm_f5_line) */
 #define F5_WIFI_FIRST	11	/* the first network's line */
-#define F5_LINES	(F5_WIFI_FIRST + F5_WIFI_ROWS + 2)
+/*
+ * The network top (f5_top_line) sits a line under what is typed, the
+ * Wi-Fi's last line, in the rows the body has left (panel_net_at): no
+ * Wi-Fi row and no passphrase is ever pushed off by it.
+ */
+#define F5_LINES	(F5_WIFI_FIRST + F5_WIFI_ROWS + 4 + HELPER_NET_PORTS + 1)
 struct f5_net {
 	struct bus_wifi_net	net;
 	bool			known;
 	bool			seen;
 	bool			other;	/* the last row: one named by hand */
 };
+/*
+ * The network top's rows: the uplink's, then each port a session has, by
+ * tag, f5_nrow of them.  Each tag's last minute, rx and tx
+ * KiB/s, filled as the net VM's counters come (panel_net_sampled), a
+ * device's alone: a new ifindex starts it again.  [0] the uplink's.
+ */
+struct f5_ring {
+	int		rx[PANEL_HIST];
+	int		tx[PANEL_HIST];
+	int		n;
+	uint64_t	ifindex;
+};
+_Static_assert(NET_RATE_NONE == F2_NONE, "a rate not known, a gap");
+static struct f5_ring		 f5_ring[1 + HELPER_NET_PORTS];
+static uint32_t			 f5_tag[1 + HELPER_NET_PORTS];
+static int			 f5_nrow;
 static struct f5_net		 f5_net[F5_WIFI_ROWS];
 static size_t			 f5_nnet;
 static size_t			 f5_sel;
@@ -2674,6 +2695,78 @@ f5_wifi_sample(void)
 	explicit_bzero(&b, sizeof(b));
 }
 
+/* The top's rows: the uplink, then each port NET_STATUS names. */
+static void
+f5_top_sample(void)
+{
+	uint32_t	tag;
+	int		n = 0;
+
+	f5_tag[n++] = 0;
+	for (tag = 1; f5_ok && tag <= HELPER_NET_PORTS; tag++)
+		if (f5.port_name[tag - 1][0] != '\0')
+			f5_tag[n++] = tag;
+	f5_nrow = n;
+}
+
+void
+panel_net_sampled(void)
+{
+	struct net_rate	 rt;
+	struct f5_ring	*g;
+	uint32_t	 tag;
+	int		 n;
+
+	for (tag = 0; tag <= HELPER_NET_PORTS; tag++) {
+		g = &f5_ring[tag];
+		(void)net_relay_rate(trunk_relay(), tag, &rt);
+		if (rt.ifindex != g->ifindex) {
+			g->n = 0;
+			g->ifindex = rt.ifindex;
+		}
+		if (g->ifindex == 0)
+			continue;
+		n = g->n;
+		panel_hist_push(g->rx, &n, rt.rx_kib);
+		panel_hist_push(g->tx, &g->n, rt.tx_kib);
+	}
+}
+
+static int	f5_typed_line(void);
+
+/* The top's header line: one under the line of what is typed. */
+static int
+f5_top_first(void)
+{
+	return (f5_typed_line() + 2);
+}
+
+/* Line idx of the top into raw, "" when none. */
+static void
+f5_top_line(char *raw, size_t len, int idx)
+{
+	struct net_rate	rt;
+	uint32_t	tag;
+	int		row;
+
+	switch (panel_net_at(idx, f5_top_first(), panel_body, f5_nrow, &row)) {
+	case PANEL_NET_HEAD:
+		panel_net_head(raw, len);
+		break;
+	case PANEL_NET_ROW:
+		tag = f5_tag[row];
+		(void)net_relay_rate(trunk_relay(), tag, &rt);
+		panel_net_row(raw, len, tag == 0 ? "uplink" :
+		    f5.port_name[tag - 1], &rt);
+		break;
+	case PANEL_NET_MORE:
+		(void)snprintf(raw, len, "  and %d more", row);
+		break;
+	default:
+		break;
+	}
+}
+
 static void
 f5_sample(void)
 {
@@ -2681,6 +2774,7 @@ f5_sample(void)
 	uint16_t	v, d;
 
 	f5_ok = privsep_net_status(&f5) == 0;
+	f5_top_sample();
 	f5_wifi_sample();
 	/* Selectable while its approval waits; alone, selected. */
 	if (mon_nicm_f5_key(&f5, '\r', a, &v, &d) == 0)
@@ -3230,7 +3324,8 @@ f5_standby(char *raw, size_t len)
 /*
  * Line idx of F5 into raw: the Internet, its address, route and name
  * servers -- the net VM's lease, else the dom0's own -- the Wi-Fi, the
- * sessions; a line apart, the networks, and what is typed under them.
+ * sessions; a line apart, the networks, and what is typed under them;
+ * a line apart again, the network top, in the rows left.
  */
 static void
 f5_line(char *raw, size_t len, int idx)
@@ -3283,6 +3378,11 @@ f5_line(char *raw, size_t len, int idx)
 		router = f5.router;
 		ndns = f5.ndns;
 		dns = f5.dns;
+	}
+	/* The top, under the Wi-Fi's lines. */
+	if (idx >= f5_top_first()) {
+		f5_top_line(raw, len, idx);
+		return;
 	}
 	switch (idx) {
 	case 1:
@@ -5472,15 +5572,15 @@ panel_graph(const struct panel_grid *g, int row, int col, const int *hist,
 
 /*
  * The open panel's graphs, beside its words: F2's cpu for each session
- * that is up, its scale one cpu or the most the window saw; F6's
- * reads and writes; F8's cpu, its temperature, and its memory as a
- * bar, used then cache, dim.
+ * that is up, its scale one cpu or the most the window saw; F5's
+ * traffic; F6's reads and writes; F8's cpu, its temperature, and its
+ * memory as a bar, used then cache, dim.
  */
 static void
 panel_graphs(const struct panel_grid *g, const float fg[4],
     const float dim[4])
 {
-	int	j, i, max, r, cells, x0, w, used, cache, hh, y;
+	int	j, i, k, max, r, cells, x0, w, used, cache, hh, y;
 	int	sum[PANEL_HIST], bx, bw, bh, busy;
 
 	if (panel_open == 2)
@@ -5537,6 +5637,30 @@ panel_graphs(const struct panel_grid *g, const float fg[4],
 			    (r = 6 + j) <= g->rows - 3)
 				panel_graph(g, r, F6_GRAPH_COL, sum,
 				    f6[j].nhist, max, fg, dim);
+		}
+	/*
+	 * F5's: each top row's rx and tx together, F6's scale, on its line
+	 * (panel_net_at), one row apart, while the monitor answered.
+	 */
+	if (panel_open == 5 && f5_ok)
+		for (k = f5_top_first() + 1; k <= panel_body; k++) {
+			const struct f5_ring	*f;
+
+			if (panel_net_at(k, f5_top_first(), panel_body,
+			    f5_nrow, &j) != PANEL_NET_ROW)
+				continue;
+			f = &f5_ring[f5_tag[j]];
+			for (i = 0, max = F6_RATE_MIN; i < f->n; i++) {
+				sum[i] = f->rx[i] == F2_NONE ||
+				    f->tx[i] == F2_NONE ? F2_NONE :
+				    f->rx[i] > INT_MAX - f->tx[i] ? INT_MAX :
+				    f->rx[i] + f->tx[i];
+				if (sum[i] > max)
+					max = sum[i];
+			}
+			if ((r = 4 + k) <= g->rows - 3)
+				panel_graph(g, r, PANEL_NET_GRAPH_COL, sum,
+				    f->n, max, fg, dim);
 		}
 	if (panel_open != 8)
 		return;

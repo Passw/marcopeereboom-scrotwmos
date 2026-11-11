@@ -20,7 +20,7 @@
  */
 
 #include "bin/swm-wl/wl_f6.h"
-#include "bin/swm-wl/wl_f11.h"		/* panel_gib */
+#include "bin/swm-wl/wl_f11.h"		/* panel_gib, panel_rate */
 
 #include <limits.h>
 #include <stdio.h>
@@ -82,23 +82,6 @@ f6_bytes(char *buf, size_t len, long long sectors)
 	return (buf);
 }
 
-/* KiB a second as words, or "-". */
-const char *
-f6_rate(char *buf, size_t len, int kib)
-{
-	if (kib == F2_NONE)
-		return ("-");
-	if (kib < 1024)
-		(void)snprintf(buf, len, "%d KiB/s", kib);
-	else if (kib < 1024 * 1024)
-		(void)snprintf(buf, len, "%d.%d MiB/s", kib / 1024,
-		    kib % 1024 * 10 / 1024);
-	else
-		(void)snprintf(buf, len, "%d.%d GiB/s", kib / (1024 * 1024),
-		    kib % (1024 * 1024) * 10 / (1024 * 1024));
-	return (buf);
-}
-
 #define F6_IMG_ROW	"  %-12.12s %-9s %-5s %10s %11s %11s %10s %10s"
 
 void
@@ -120,8 +103,8 @@ f6_img_line(char *raw, size_t len, const struct f6_img *im)
 	    im->which == F6_IMG_DISK ? "disk" :
 	    im->which == F6_IMG_HOME ? "home" : "-",
 	    panel_gib(a, sizeof(a), im->mib),
-	    f6_rate(b, sizeof(b), im->kib[0]),
-	    f6_rate(c, sizeof(c), im->kib[1]),
+	    panel_rate(b, sizeof(b), im->kib[0]),
+	    panel_rate(c, sizeof(c), im->kib[1]),
 	    f6_bytes(d, sizeof(d), im->rd),
 	    f6_bytes(e, sizeof(e), im->wr));
 }

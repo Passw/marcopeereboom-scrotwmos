@@ -458,6 +458,8 @@ void			 trunk_wifi_again(void);
 bool			 trunk_wifi_toggle(void);
 bool			 trunk_wifi_asked_off(void);
 void			 trunk_mode_again(void);
+/* The net VM's counters came (NET_STATS): F5's rings take a second. */
+void			 panel_net_sampled(void);
 
 /*
  * The input devices the backend handed the compositor (main.c), for F7

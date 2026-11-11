@@ -44,7 +44,8 @@ struct net_agent {
 
 /*
  * A record between PID 1 and the agent, on their uplink socket: up, the
- * supplicant's SCAN and LINK and the uplink's UPLINK, to be sent on the
+ * supplicant's SCAN and LINK, the uplink's UPLINK and the counters'
+ * STATS, to be sent on the
  * bus; down, a JOIN and an UPLINK_MODE as the compositor sent them.
  * type the bus's BUS_MSG_NET_*, the payload its own.
  */
@@ -56,15 +57,17 @@ struct net_agent_rec {
 		struct bus_net_wifi_join	join;
 		struct bus_net_uplink		uplink;
 		struct bus_net_uplink_mode	mode;
+		struct bus_net_stats		stats;
 	} u;
 };
 
 /*
  * A record of n bytes from PID 1 on the uplink socket: a SCAN or a LINK
- * the bus takes, for a compositor at BUS_MINOR_NET_WIFI or more, or an
- * UPLINK, at BUS_MINOR_NET_UPLINK or more, into *out.  Anything else is
- * said and dropped.  1 when *out is to be sent, 0 when nothing is, -1
- * when the socket failed.
+ * the bus takes, for a compositor at BUS_MINOR_NET_WIFI or more, an
+ * UPLINK, at BUS_MINOR_NET_UPLINK or more, or a STATS, at
+ * BUS_MINOR_NET_STATS or more, into *out.  Anything else is said and
+ * dropped; a STATS to an older compositor is dropped unsaid.  1 when
+ * *out is to be sent, 0 when nothing is, -1 when the socket failed.
  */
 int	net_agent_rec(struct net_agent *a, const void *buf, ssize_t n,
 	    struct bus_msg *out);
@@ -126,6 +129,15 @@ int	net_agent_port_serve(int fd, int s, const char *lower,
  */
 int	net_agent_time(struct net_agent *a, const void *buf, ssize_t n,
 	    struct bus_msg *out);
+
+/*
+ * PID 1's counters for F5's network top (BUS_MSG_NET_STATS), read from
+ * sys (/sys/class/net): uplink's own, when it is named and has a device,
+ * and each port's VLAN on lower that has one (net_port_name), swapped to
+ * the session's rx and tx; ms as given.  A device not there is not held.
+ */
+void	net_agent_stats(const char *sys, const char *lower, const char *uplink,
+	    uint64_t ms, struct bus_net_stats *s);
 
 /*
  * The agent's cage, entered once its wire is open and its connection

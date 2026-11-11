@@ -45,6 +45,75 @@ panel_gib(char *buf, size_t len, long long mib)
 	return (buf);
 }
 
+const char *
+panel_rate(char *buf, size_t len, int kib)
+{
+	if (kib < 0)
+		return ("-");
+	if (kib < 1024)
+		(void)snprintf(buf, len, "%d KiB/s", kib);
+	else if (kib < 1024 * 1024)
+		(void)snprintf(buf, len, "%d.%d MiB/s", kib / 1024,
+		    kib % 1024 * 10 / 1024);
+	else
+		(void)snprintf(buf, len, "%d.%d GiB/s", kib / (1024 * 1024),
+		    kib % (1024 * 1024) * 10 / (1024 * 1024));
+	return (buf);
+}
+
+/* A count, or "-" below 0. */
+static const char *
+panel_count(char *buf, size_t len, long long v)
+{
+	if (v < 0)
+		return ("-");
+	(void)snprintf(buf, len, "%lld", v);
+	return (buf);
+}
+
+void
+panel_net_head(char *raw, size_t len)
+{
+	(void)snprintf(raw, len, "  %-12s %11s %11s %9s %9s %8s  last minute",
+	    "port", "rx/s", "tx/s", "rx pkt/s", "tx pkt/s", "drops");
+}
+
+void
+panel_net_row(char *raw, size_t len, const char *name,
+    const struct net_rate *rt)
+{
+	char	a[32], b[32], c[24], d[24], e[24];
+
+	(void)snprintf(raw, len, "  %-12.12s %11s %11s %9s %9s %8s", name,
+	    panel_rate(a, sizeof(a), rt->rx_kib),
+	    panel_rate(b, sizeof(b), rt->tx_kib),
+	    panel_count(c, sizeof(c), rt->rx_pps),
+	    panel_count(d, sizeof(d), rt->tx_pps),
+	    panel_count(e, sizeof(e), rt->drops));
+}
+
+int
+panel_net_at(int idx, int first, int last, int nrow, int *row)
+{
+	int	room = last - first, k = idx - first - 1;
+
+	*row = 0;
+	if (idx < first || idx > last || room < 1)
+		return (PANEL_NET_NONE);
+	if (idx == first)
+		return (PANEL_NET_HEAD);
+	if (nrow <= room) {
+		*row = k;
+		return (k < nrow ? PANEL_NET_ROW : PANEL_NET_NONE);
+	}
+	if (k < room - 1) {
+		*row = k;
+		return (PANEL_NET_ROW);
+	}
+	*row = nrow - (room - 1);
+	return (PANEL_NET_MORE);
+}
+
 static const char *
 f11_gib(char *buf, size_t len, uint64_t b)
 {

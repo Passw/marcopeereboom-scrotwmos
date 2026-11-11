@@ -465,13 +465,14 @@ privsep_log_tail(uint32_t boot, uint64_t end, uint32_t back,
 
 /*
  * The F5 panel's network: NET_STATUS, into *s.  0, or -1 with *s zeroed
- * (no monitor, a broken reply, a state out of range).  The names are made
- * NUL-terminated and ndns capped here whatever came.
+ * (no monitor, a broken reply, a state out of range).  The names, the
+ * ports' too, are made NUL-terminated and ndns capped here whatever came.
  */
 int
 privsep_net_status(struct helper_net_status *s)
 {
 	char	err[HELPER_ERR_MAX + 1];
+	int	i;
 
 	memset(s, 0, sizeof(*s));
 	if (privsep_call(HELPER_OP_NET_STATUS, NULL, 0, s, sizeof(*s), err,
@@ -497,6 +498,8 @@ privsep_net_status(struct helper_net_status *s)
 	s->uplink_name[HELPER_NET_NAME - 1] = '\0';
 	s->dom0_if[HELPER_NET_NAME - 1] = '\0';
 	s->measure_addr[HELPER_NET_NAME - 1] = '\0';
+	for (i = 0; i < HELPER_NET_PORTS; i++)
+		s->port_name[i][SESSION_NAME_MAX - 1] = '\0';
 	if (s->ndns > HELPER_NET_DNS)
 		s->ndns = HELPER_NET_DNS;
 	return (0);

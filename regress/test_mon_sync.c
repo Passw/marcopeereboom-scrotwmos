@@ -42,6 +42,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -752,6 +753,145 @@ test_relay_uplink(void)
 	    "relay uplink: state 0: close");
 }
 
+/* A NET_STATS at ms: the uplink and port 3 with these counts. */
+static struct bus_msg
+nstats(uint64_t ms, uint64_t rx, uint64_t tx, uint64_t ifindex)
+{
+	struct bus_msg	m;
+
+	memset(&m, 0, sizeof(m));
+	m.hdr.type = BUS_MSG_NET_STATS;
+	m.hdr.len = sizeof(m.u.net_stats);
+	m.u.net_stats.ms = ms;
+	m.u.net_stats.uplink = 1;
+	m.u.net_stats.up.ifindex = 2;
+	m.u.net_stats.up.rx_bytes = rx * 2;
+	m.u.net_stats.up.tx_bytes = tx * 2;
+	m.u.net_stats.up.drops = 7;
+	m.u.net_stats.held = 1ULL << 2;
+	m.u.net_stats.port[2].ifindex = ifindex;
+	m.u.net_stats.port[2].rx_bytes = rx;
+	m.u.net_stats.port[2].tx_bytes = tx;
+	m.u.net_stats.port[2].rx_pkts = rx / 1000;
+	m.u.net_stats.port[2].tx_pkts = tx / 1000;
+	return (m);
+}
+
+/*
+ * NET_STATS through the relay, F5's network top: kept, never the
+ * monitor's; the rates from the last two samples, the net VM's ms
+ * apart: KiB and packets a second; a wrap of a counter a small delta;
+ * one gone back a reset, "-"; a port not in a sample, a new device, the
+ * time not forward, a first sample, "-" each.
+ */
+static void
+test_relay_stats(void)
+{
+	struct net_relay	r;
+	struct bus_conn		c;
+	struct mon_sync_rec	out;
+	struct net_rate		rt;
+	struct bus_msg		m;
+
+	bus_conn_init(&c, -1, BUS_ROLE_COMPOSITOR);
+	net_relay_trunk(&r, 3);
+	m = ack(BUS_MINOR_NET_MODE);
+	(void)net_relay_from_trunk(&r, &c, &m, 0, &out);
+	tally_check(net_relay_rate(&r, 0, &rt) == -1 &&
+	    rt.rx_kib == NET_RATE_NONE && rt.drops == NET_RATE_NONE &&
+	    rt.ifindex == 0, "stats: none yet: the uplink not known");
+	m = nstats(1000, 1024 * 1024, 2048, 5);
+	tally_check(net_relay_from_trunk(&r, &c, &m, 1000, &out) == 0 &&
+	    out.op == 0 && r.nstats == 1, "stats: kept, nothing to the "
+	    "monitor");
+	tally_check(net_relay_rate(&r, 3, &rt) == 0 &&
+	    rt.rx_kib == NET_RATE_NONE && rt.tx_pps == NET_RATE_NONE &&
+	    rt.drops == 0 && rt.ifindex == 5,
+	    "stats: one sample: held, its rates not known");
+	m = nstats(3000, 3 * 1024 * 1024, 4096, 5);
+	(void)net_relay_from_trunk(&r, &c, &m, 3000, &out);
+	tally_check(net_relay_rate(&r, 3, &rt) == 0 && rt.rx_kib == 1024 &&
+	    rt.tx_kib == 1 && rt.rx_pps == 1048 && rt.tx_pps == 1 &&
+	    rt.drops == 0, "stats: two samples 2 s apart: KiB and packets a "
+	    "second");
+	tally_check(net_relay_rate(&r, 0, &rt) == 0 && rt.rx_kib == 2048 &&
+	    rt.tx_kib == 2 && rt.drops == 7,
+	    "stats: the uplink's own, its drops as counted");
+	r.stats.up.drops = UINT64_MAX;
+	tally_check(net_relay_rate(&r, 0, &rt) == 0 && rt.drops == LLONG_MAX,
+	    "stats: drops past a long long: capped");
+	r.stats.up.drops = 7;
+	tally_check(net_relay_rate(&r, 4, &rt) == -1 &&
+	    rt.rx_kib == NET_RATE_NONE && rt.drops == NET_RATE_NONE,
+	    "stats: a port with no device: not known");
+	tally_check(net_relay_rate(&r, NET_SWITCH_PORTS + 1, &rt) == -1,
+	    "stats: a tag past the ports: not known");
+
+	/* A counter wraps: modulo 2^64, a small delta. */
+	m = nstats(4000, UINT64_MAX - 1023, 4096, 5);
+	(void)net_relay_from_trunk(&r, &c, &m, 4000, &out);
+	m = nstats(5000, 1024 * 1024 - 1024, 4096, 5);
+	(void)net_relay_from_trunk(&r, &c, &m, 5000, &out);
+	tally_check(net_relay_rate(&r, 3, &rt) == 0 && rt.rx_kib == 1024 &&
+	    rt.tx_kib == 0, "stats: a counter that wrapped: its delta");
+	/* One gone back: the device's counters started again. */
+	m = nstats(6000, 1000, 4096, 5);
+	(void)net_relay_from_trunk(&r, &c, &m, 6000, &out);
+	tally_check(net_relay_rate(&r, 3, &rt) == 0 &&
+	    rt.rx_kib == NET_RATE_NONE && rt.tx_kib == 0,
+	    "stats: a counter gone back: a reset, not known");
+	/* A new device on the tag: not compared with the old. */
+	m = nstats(7000, 5000000, 9000, 6);
+	(void)net_relay_from_trunk(&r, &c, &m, 7000, &out);
+	tally_check(net_relay_rate(&r, 3, &rt) == 0 &&
+	    rt.rx_kib == NET_RATE_NONE && rt.tx_kib == NET_RATE_NONE &&
+	    rt.ifindex == 6, "stats: a new ifindex: not known");
+	/* The time not forward. */
+	m = nstats(7000, 6000000, 9000, 6);
+	(void)net_relay_from_trunk(&r, &c, &m, 7000, &out);
+	tally_check(net_relay_rate(&r, 3, &rt) == 0 &&
+	    rt.rx_kib == NET_RATE_NONE, "stats: the same ms: not known");
+	/* The port gone from the newer; then back, not in the older. */
+	m = nstats(8000, 6000000, 9000, 6);
+	m.u.net_stats.held = 0;
+	memset(&m.u.net_stats.port[2], 0, sizeof(m.u.net_stats.port[2]));
+	m.u.net_stats.uplink = 0;
+	memset(&m.u.net_stats.up, 0, sizeof(m.u.net_stats.up));
+	(void)net_relay_from_trunk(&r, &c, &m, 8000, &out);
+	tally_check(net_relay_rate(&r, 3, &rt) == -1 &&
+	    net_relay_rate(&r, 0, &rt) == -1,
+	    "stats: the port and the uplink gone: not known");
+	m = nstats(9000, 7000000, 9000, 6);
+	(void)net_relay_from_trunk(&r, &c, &m, 9000, &out);
+	tally_check(net_relay_rate(&r, 3, &rt) == 0 &&
+	    rt.rx_kib == NET_RATE_NONE, "stats: back, not in the older: "
+	    "not known");
+	m.u.net_stats.held |= 1ULL << NET_SWITCH_PORTS;
+	tally_check(net_relay_from_trunk(&r, &c, &m, 9000, &out) == -1,
+	    "stats: one the bus refuses: close");
+	net_relay_trunk(&r, 4);
+	tally_check(r.nstats == 0 && net_relay_rate(&r, 3, &rt) == -1,
+	    "stats: a new trunk: none kept");
+
+	tally_check(net_rate_of(0, 1000, 0, 1) == NET_RATE_NONE &&
+	    net_rate_of(10, 5, 1000, 1) == NET_RATE_NONE &&
+	    net_rate_of(UINT64_MAX, 9, 1000, 1) == 10 &&
+	    net_rate_of(0, 1500, 1000, 1) == 1500 &&
+	    net_rate_of(0, 3, 2000, 1) == 1 &&
+	    net_rate_of(0, (uint64_t)INT_MAX * 2, 1000, 1) == INT_MAX &&
+	    net_rate_of(0, 2147483999, 1000, 1) == INT_MAX &&
+	    net_rate_of(0, 4096, 1000, 1024) == 4,
+	    "rate: ms 0, gone back, a wrap, the second's share, a cap at "
+	    "INT_MAX, by unit");
+	tally_check(net_rate_of(0, 3600, NET_RATE_MS_MAX, 1) == 1 &&
+	    net_rate_of(0, UINT64_MAX / 2, NET_RATE_MS_MAX + 1, 1) ==
+	    NET_RATE_NONE && net_rate_of(0, UINT64_MAX / 2,
+	    UINT64_MAX / 1000 + 1, 1) == NET_RATE_NONE &&
+	    net_rate_of(0, 5, UINT64_MAX, 1) == NET_RATE_NONE,
+	    "rate: an hour apart taken; past it, and ms whose * 1000 would "
+	    "overflow, not known");
+}
+
 /*
  * NET_TIME through the relay: only after READY, only from a peer
  * at minor 3; one per NET_RELAY_TIME_MS, the rest dropped (0), never
@@ -935,7 +1075,7 @@ test_pair_refused(void)
 int
 main(void)
 {
-	tally_plan(145);
+	tally_plan(163);
 	fprintf(stderr, "=== mon_sync ===\n");
 	test_pair();
 	test_transport();
@@ -946,6 +1086,7 @@ main(void)
 	test_relay_wifi();
 	test_relay_time();
 	test_relay_uplink();
+	test_relay_stats();
 	test_bus_pair();
 	test_bus_valid();
 	test_pair_refused();

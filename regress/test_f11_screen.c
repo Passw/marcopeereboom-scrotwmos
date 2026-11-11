@@ -235,7 +235,7 @@ main(void)
 	/* So the clock's words are the same on every box. */
 	(void)setenv("TZ", "UTC", 1);
 	tzset();
-	tally_plan(14);
+	tally_plan(18);
 
 	/* width, words, rows: every state drawn. */
 	why[0] = '\0';
@@ -647,5 +647,90 @@ main(void)
 	ok = ok && raw[0] == '\0';
 	tally_check(ok, "session: line 1 names the session; a workspace with "
 	    "none says so, and nothing else is drawn");
+	/*
+	 * F5's network top, F6's columns: the header; a row of rates as F6
+	 * says them; one not known, each column "-"; every row within the
+	 * graph's column.
+	 */
+	{
+		struct net_rate	rt = { 1258, 80, 900, 120, 0, 2 };
+		struct net_rate	none = { NET_RATE_NONE, NET_RATE_NONE,
+				    NET_RATE_NONE, NET_RATE_NONE,
+				    NET_RATE_NONE, 0 };
+		char		head[RAW], up[RAW], s1[RAW], s2[RAW];
+
+		panel_net_head(head, sizeof(head));
+		panel_net_row(up, sizeof(up), "uplink", &rt);
+		rt.drops = 3;
+		rt.rx_kib = 2 * 1024 * 1024;
+		panel_net_row(s1, sizeof(s1), "work", &rt);
+		panel_net_row(s2, sizeof(s2), "web-but-much-longer", &none);
+		printf("    %s\n    %s\n    %s\n    %s\n", head, up, s1, s2);
+		tally_check(strcmp(head, "  port                rx/s        "
+		    "tx/s  rx pkt/s  tx pkt/s    drops  last minute") == 0 &&
+		    strcmp(up, "  uplink         1.2 MiB/s    80 KiB/s       900 "
+		    "      120        0") == 0 &&
+		    strcmp(s1, "  work           2.0 GiB/s    80 KiB/s       900 "
+		    "      120        3") == 0 &&
+		    strcmp(s2, "  web-but-much           -           -         - "
+		    "        -        -") == 0,
+		    "net top: the header, a row's rates, F6's words; one not "
+		    "known, \"-\"; a long name cut");
+		tally_check(strlen(head) - strlen("last minute") + 3 <=
+		    PANEL_NET_GRAPH_COL && strlen(up) + 3 + 2 <=
+		    PANEL_NET_GRAPH_COL, "net top: words end before the graph");
+	}
+	/*
+	 * F5's layout with 33 ports, the uplink's row too: on a small
+	 * panel (36 rows, its body's last line 29), ten Wi-Fi networks
+	 * (lines 11 to 20) and the typed line (22): the top no line of
+	 * theirs, its header at 24, four rows, "and 30 more" on the last;
+	 * a full Wi-Fi list leaves it no line; a tall panel, every row.
+	 */
+	{
+		const int	typed = 11 + 10 + 1, first = typed + 2;
+		int		k, row, kind, nhead = 0, nrow = 0, more = -1;
+		bool		lay = true;
+		char		l[RAW];
+
+		for (k = 0; k <= 29; k++) {
+			kind = panel_net_at(k, first, 29, 34, &row);
+			if (k <= typed && kind != PANEL_NET_NONE)
+				lay = false;
+			nhead += kind == PANEL_NET_HEAD;
+			nrow += kind == PANEL_NET_ROW;
+			if (kind == PANEL_NET_MORE)
+				more = k == 29 ? row : -2;
+			if (kind == PANEL_NET_HEAD)
+				panel_net_head(l, sizeof(l));
+			else if (kind == PANEL_NET_MORE)
+				(void)snprintf(l, sizeof(l), "  and %d more",
+				    row);
+			else if (kind == PANEL_NET_ROW)
+				(void)snprintf(l, sizeof(l), "  (row %d)",
+				    row);
+			if (kind != PANEL_NET_NONE)
+				printf("    %2d %s\n", k, l);
+		}
+		lay = lay && nhead == 1 && nrow == 4 && more == 30 &&
+		    panel_net_at(30, first, 29, 34, &row) == PANEL_NET_NONE;
+		for (k = 0; k <= 29; k++)
+			if (panel_net_at(k, 11 + 65 + 1 + 2, 29, 34, &row) !=
+			    PANEL_NET_NONE)
+				lay = false;
+		for (k = first, nrow = 0; k <= 60; k++)
+			if ((kind = panel_net_at(k, first, 60, 34, &row)) ==
+			    PANEL_NET_MORE)
+				lay = false;
+			else
+				nrow += kind == PANEL_NET_ROW;
+		tally_check(lay && nrow == 34, "net top: below the Wi-Fi and "
+		    "its typed line, never on them; cut to the body with "
+		    "\"and N more\"; all rows on a tall panel");
+		tally_check(panel_net_at(first, first, first, 34, &row) ==
+		    PANEL_NET_NONE && panel_net_at(first + 1, first,
+		    first + 1, 1, &row) == PANEL_NET_ROW && row == 0,
+		    "net top: no room for a row, no header; one row, one line");
+	}
 	return (tally_done());
 }

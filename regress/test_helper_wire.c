@@ -1217,6 +1217,8 @@ test_net_status(void)
 			sent.gen = 3;
 			sent.ndns = 2;
 			sent.on_switch = 2;
+			(void)snprintf(sent.port_name[2], SESSION_NAME_MAX,
+			    "work");
 			(void)snprintf(sent.measure_addr, HELPER_NET_NAME,
 			    "0000:00:14.3");
 			sent.measure_vendor = 0x8086;
@@ -1228,6 +1230,8 @@ test_net_status(void)
 				memset(sent.uplink_name, 'x', HELPER_NET_NAME);
 				memset(sent.dom0_if, 'y', HELPER_NET_NAME);
 				memset(sent.measure_addr, 'z', HELPER_NET_NAME);
+				memset(sent.port_name[HELPER_NET_PORTS - 1], 'w',
+				    SESSION_NAME_MAX);
 				sent.ndns = 99;
 				break;
 			case 6:
@@ -1288,11 +1292,16 @@ test_net_status(void)
 			    s.measure_step == HELPER_NICM_STEP_FAILED &&
 			    s.measure_fail == HELPER_NICM_STEP_RESET,
 			    "the measurement: its card, its step, its fail");
+			ASSERT(strcmp(s.port_name[2], "work") == 0 &&
+			    s.port_name[3][0] == '\0',
+			    "each port's session, by tag - 1");
 		} else if (i == 1) {
 			ASSERT(rv == 0, "a reply with long names is taken");
 			ASSERT(strlen(s.uplink_name) == HELPER_NET_NAME - 1 &&
 			    strlen(s.dom0_if) == HELPER_NET_NAME - 1 &&
-			    strlen(s.measure_addr) == HELPER_NET_NAME - 1,
+			    strlen(s.measure_addr) == HELPER_NET_NAME - 1 &&
+			    strlen(s.port_name[HELPER_NET_PORTS - 1]) ==
+			    SESSION_NAME_MAX - 1,
 			    "a name with no NUL is cut, not read past");
 			ASSERT(s.ndns == HELPER_NET_DNS, "ndns capped");
 		} else

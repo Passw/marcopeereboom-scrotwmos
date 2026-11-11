@@ -2569,6 +2569,8 @@ trunk_msg(void *arg, struct bus_msg *msg)
 		return (-1);
 	if (msg->hdr.type == BUS_MSG_NET_WIFI_SCAN && trunk_wifi() != 0)
 		return (-1);
+	if (msg->hdr.type == BUS_MSG_NET_STATS)
+		panel_net_sampled();
 	/* A new net VM told F5's radio off at its handshake, not its scan. */
 	if (rv == 1 && r.op == MON_SYNC_READY && trunk_wifi_off &&
 	    trunk.conn.peer_minor >= BUS_MINOR_NET_WIFI && trunk_wifi() != 0)

@@ -53,7 +53,6 @@ struct f6_img {
 void		 f6_io(const char *, long long *, long long *, uint64_t,
 		    int [2]);
 const char	*f6_bytes(char *, size_t, long long);
-const char	*f6_rate(char *, size_t, int);
 void		 f6_img_head(char *, size_t);
 void		 f6_img_line(char *, size_t, const struct f6_img *);
 

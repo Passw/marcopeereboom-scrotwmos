@@ -16,6 +16,7 @@
 
 #include <sys/socket.h>
 
+#include <limits.h>
 #include <string.h>
 
 #include "lib/libsession/net_relay.h"
@@ -44,6 +45,9 @@ net_relay_trunk(struct net_relay *r, uint64_t gen)
 	memset(&r->wifi_scan, 0, sizeof(r->wifi_scan));
 	memset(&r->wifi_link, 0, sizeof(r->wifi_link));
 	memset(&r->uplink, 0, sizeof(r->uplink));
+	memset(&r->stats, 0, sizeof(r->stats));
+	memset(&r->stats_was, 0, sizeof(r->stats_was));
+	r->nstats = 0;
 }
 
 int
@@ -139,6 +143,16 @@ net_relay_from_trunk(struct net_relay *r, struct bus_conn *c,
 			memset(&r->wifi_scan, 0, sizeof(r->wifi_scan));
 		return (0);
 	}
+	/* The counters: the last two, for F5's rates. */
+	if (m->hdr.type == BUS_MSG_NET_STATS) {
+		if (bus_msg_validate_net_stats(&m->u.net_stats) != 0)
+			return (-1);
+		r->stats_was = r->stats;
+		r->stats = m->u.net_stats;
+		if (r->nstats < 2)
+			r->nstats++;
+		return (0);
+	}
 	if (m->hdr.type != BUS_MSG_NET_PORT_DROPPED ||
 	    bus_msg_validate_net_port_dropped(&m->u.net_port_dropped,
 	    NET_SWITCH_PORTS) != 0)
@@ -150,6 +164,65 @@ net_relay_from_trunk(struct net_relay *r, struct bus_conn *c,
 	out->op = MON_SYNC_DROPPED;
 	out->tag = tag;
 	return (1);
+}
+
+_Static_assert(NET_SWITCH_PORTS == BUS_NET_STATS_PORTS,
+    "NET_STATS has a count a port");
+
+int
+net_rate_of(uint64_t was, uint64_t now, uint64_t ms, uint64_t unit)
+{
+	uint64_t	d = now - was, v;
+
+	if (ms == 0 || ms > NET_RATE_MS_MAX || d > INT64_MAX)
+		return (NET_RATE_NONE);
+	d /= unit;
+	if (d / ms > INT_MAX / 1000)
+		return (INT_MAX);
+	/* d * 1000 / ms, without the product's overflow. */
+	v = d / ms * 1000 + d % ms * 1000 / ms;
+	return (v > INT_MAX ? INT_MAX : (int)v);
+}
+
+int
+net_relay_rate(const struct net_relay *r, uint32_t tag,
+    struct net_rate *out)
+{
+	const struct bus_net_count	*now, *was;
+	int				 in_now, in_was;
+	uint64_t			 ms;
+
+	out->rx_kib = out->tx_kib = NET_RATE_NONE;
+	out->rx_pps = out->tx_pps = NET_RATE_NONE;
+	out->drops = NET_RATE_NONE;
+	out->ifindex = 0;
+	if (tag > NET_SWITCH_PORTS || r->nstats < 1)
+		return (-1);
+	if (tag == 0) {
+		now = &r->stats.up;
+		was = &r->stats_was.up;
+		in_now = r->stats.uplink == 1;
+		in_was = r->stats_was.uplink == 1;
+	} else {
+		now = &r->stats.port[tag - 1];
+		was = &r->stats_was.port[tag - 1];
+		in_now = (r->stats.held >> (tag - 1)) & 1;
+		in_was = (r->stats_was.held >> (tag - 1)) & 1;
+	}
+	if (!in_now)
+		return (-1);
+	out->ifindex = now->ifindex;
+	out->drops = now->drops > LLONG_MAX ? LLONG_MAX :
+	    (long long)now->drops;
+	if (r->nstats < 2 || !in_was || was->ifindex != now->ifindex ||
+	    r->stats.ms <= r->stats_was.ms)
+		return (0);
+	ms = r->stats.ms - r->stats_was.ms;
+	out->rx_kib = net_rate_of(was->rx_bytes, now->rx_bytes, ms, 1024);
+	out->tx_kib = net_rate_of(was->tx_bytes, now->tx_bytes, ms, 1024);
+	out->rx_pps = net_rate_of(was->rx_pkts, now->rx_pkts, ms, 1);
+	out->tx_pps = net_rate_of(was->tx_pkts, now->tx_pkts, ms, 1);
+	return (0);
 }
 
 void

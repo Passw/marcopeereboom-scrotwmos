@@ -52,7 +52,9 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		48	/* v48: GPU_TOP, F2's GPU;
+#define HELPER_VERSION		49	/* v49: NET_STATUS's port names,
+					 * F5's network top;
+					 * v48: GPU_TOP, F2's GPU;
 					 * v47: GPU_ROMS's how: a
 					 * record approved at install;
 					 * v46: NET_STATUS's measure_ends;
@@ -359,6 +361,7 @@ _Static_assert(sizeof(struct helper_log_tail) ==
 
 #define HELPER_NET_NAME		16	/* IFNAMSIZ */
 #define HELPER_NET_DNS		3	/* NET_DHCP_DNS_MAX */
+#define HELPER_NET_PORTS	33	/* NET_SWITCH_PORTS */
 struct helper_net_status {
 	uint32_t	uplink;		/* HELPER_NET_UPLINK_* */
 	uint32_t	trunk;		/* HELPER_NET_TRUNK_* */
@@ -386,9 +389,16 @@ struct helper_net_status {
 	uint32_t	measure_step;	/* HELPER_NICM_STEP_* */
 	uint32_t	measure_fail;	/* FAILED: the step not reached */
 	uint32_t	measure_ends;	/* OK: the sessions approval ends */
+	/*
+	 * Each switch port's session, by tag - 1, while it has its port:
+	 * F5's network top names the net VM's counters by them; "(backup)"
+	 * the backup VM's, NET_TAG_BACKUP; "" none.
+	 */
+	char		port_name[HELPER_NET_PORTS][SESSION_NAME_MAX];
 };
 _Static_assert(sizeof(struct helper_net_status) ==
-    32 + 3 * HELPER_NET_NAME + 24 + 4 * HELPER_NET_DNS + 12 + 16,
+    32 + 3 * HELPER_NET_NAME + 24 + 4 * HELPER_NET_DNS + 12 + 16 +
+    HELPER_NET_PORTS * SESSION_NAME_MAX,
     "helper_net_status is packed");
 
 /*

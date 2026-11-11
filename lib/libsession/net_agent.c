@@ -21,7 +21,9 @@
 #include <linux/seccomp.h>
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -36,6 +38,8 @@ static int	mode_down(struct net_agent *,
 		    const struct bus_net_uplink_mode *);
 
 _Static_assert(NET_SWITCH_PORTS <= 64, "held has a bit a tag");
+_Static_assert(NET_SWITCH_PORTS == BUS_NET_STATS_PORTS,
+    "NET_STATS has a count a port");
 
 static void
 say(struct net_agent *a, const char *what, uint64_t tag)
@@ -293,6 +297,15 @@ net_agent_rec(struct net_agent *a, const void *buf, ssize_t n,
 		out->u.net_uplink = r.u.uplink;
 		return (1);
 	}
+	if (r.type == BUS_MSG_NET_STATS &&
+	    bus_msg_validate_net_stats(&r.u.stats) == 0) {
+		if (a->peer_minor < BUS_MINOR_NET_STATS)
+			return (0);
+		out->hdr.type = BUS_MSG_NET_STATS;
+		out->hdr.len = sizeof(out->u.net_stats);
+		out->u.net_stats = r.u.stats;
+		return (1);
+	}
 	if (a->peer_minor < BUS_MINOR_NET_WIFI)
 		return (0);
 	if (r.type == BUS_MSG_NET_WIFI_SCAN &&
@@ -311,4 +324,61 @@ net_agent_rec(struct net_agent *a, const void *buf, ssize_t n,
 	}
 	a->say("net: uplink: a record refused\n");
 	return (0);
+}
+
+/* sys/dev/statistics/file's number (or sys/dev/file's), 0 none. */
+static uint64_t
+stat_num(const char *sys, const char *dev, const char *file)
+{
+	char		path[160], buf[32], *end;
+	uint64_t	v;
+	ssize_t		n;
+	int		fd;
+
+	if (snprintf(path, sizeof(path), "%s/%s/%s%s", sys, dev,
+	    strcmp(file, "ifindex") == 0 ? "" : "statistics/", file) >=
+	    (int)sizeof(path) || (fd = open(path, O_RDONLY | O_CLOEXEC)) == -1)
+		return (0);
+	n = read(fd, buf, sizeof(buf) - 1);
+	(void)close(fd);
+	if (n <= 0)
+		return (0);
+	buf[n] = '\0';
+	errno = 0;
+	v = strtoull(buf, &end, 10);
+	return (errno != 0 || end == buf ? 0 : v);
+}
+
+/* dev's counters into *c, rx and tx swapped when swap; 0, or -1: none. */
+static int
+count_read(const char *sys, const char *dev, int swap,
+    struct bus_net_count *c)
+{
+	memset(c, 0, sizeof(*c));
+	if ((c->ifindex = stat_num(sys, dev, "ifindex")) == 0)
+		return (-1);
+	c->rx_bytes = stat_num(sys, dev, swap ? "tx_bytes" : "rx_bytes");
+	c->rx_pkts = stat_num(sys, dev, swap ? "tx_packets" : "rx_packets");
+	c->tx_bytes = stat_num(sys, dev, swap ? "rx_bytes" : "tx_bytes");
+	c->tx_pkts = stat_num(sys, dev, swap ? "rx_packets" : "tx_packets");
+	c->drops = stat_num(sys, dev, "rx_dropped") +
+	    stat_num(sys, dev, "tx_dropped");
+	return (0);
+}
+
+void
+net_agent_stats(const char *sys, const char *lower, const char *uplink,
+    uint64_t ms, struct bus_net_stats *s)
+{
+	char		name[IFNAMSIZ];
+	uint32_t	tag;
+
+	memset(s, 0, sizeof(*s));
+	s->ms = ms;
+	if (uplink[0] != '\0' && count_read(sys, uplink, 0, &s->up) == 0)
+		s->uplink = 1;
+	for (tag = 1; tag <= NET_SWITCH_PORTS; tag++)
+		if (net_port_name(name, sizeof(name), lower, tag) == 0 &&
+		    count_read(sys, name, 1, &s->port[tag - 1]) == 0)
+			s->held |= 1ULL << (tag - 1);
 }

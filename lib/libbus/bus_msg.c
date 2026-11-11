@@ -119,6 +119,8 @@ static const struct msg_info msg_table[] = {
 	    "NET_UPLINK",	BUS_DIR_TO_COMPOSITOR },
 	{ BUS_MSG_NET_UPLINK_MODE,	sizeof(struct bus_net_uplink_mode),
 	    "NET_UPLINK_MODE",	BUS_DIR_TO_SESSION },
+	{ BUS_MSG_NET_STATS,		sizeof(struct bus_net_stats),
+	    "NET_STATS",	BUS_DIR_TO_COMPOSITOR },
 };
 
 #define MSG_TABLE_LEN	(sizeof(msg_table) / sizeof(msg_table[0]))
@@ -429,6 +431,31 @@ bus_msg_validate_net_uplink_mode(const struct bus_net_uplink_mode *m)
 	return (m != NULL && m->mode <= BUS_NET_MODE_MAX ? 0 : -1);
 }
 
+/* A count held has its ifindex; one not held is zeros. */
+static int
+net_count_ok(const struct bus_net_count *c, int held)
+{
+	static const struct bus_net_count	zero;
+
+	return (held ? c->ifindex != 0 :
+	    memcmp(c, &zero, sizeof(zero)) == 0);
+}
+
+int
+bus_msg_validate_net_stats(const struct bus_net_stats *s)
+{
+	int	i;
+
+	if (s == NULL || s->uplink > 1 ||
+	    (s->held >> BUS_NET_STATS_PORTS) != 0 ||
+	    !net_count_ok(&s->up, s->uplink == 1))
+		return (-1);
+	for (i = 0; i < BUS_NET_STATS_PORTS; i++)
+		if (!net_count_ok(&s->port[i], (s->held >> i) & 1))
+			return (-1);
+	return (0);
+}
+
 const char *
 bus_net_mode_name(uint64_t mode)
 {
@@ -483,7 +510,7 @@ bus_msg_net_vm_only(uint64_t type)
 {
 	return (type == BUS_MSG_NET_PORT_DROPPED || type == BUS_MSG_NET_TIME ||
 	    type == BUS_MSG_NET_WIFI_SCAN || type == BUS_MSG_NET_WIFI_LINK ||
-	    type == BUS_MSG_NET_UPLINK);
+	    type == BUS_MSG_NET_UPLINK || type == BUS_MSG_NET_STATS);
 }
 
 int

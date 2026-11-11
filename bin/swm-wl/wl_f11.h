@@ -24,6 +24,7 @@
 #define SWM_WL_F11_H
 
 #include "lib/libsession/helper.h"	/* helper_tm_status, HELPER_TM_* */
+#include "lib/libsession/net_relay.h"	/* struct net_rate */
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -100,6 +101,28 @@ void		f11_listed(struct f11 *, int rc, const char *err);
 
 /* F6's words too: MiB as GiB ("-" for none), the backup place's state. */
 const char	*panel_gib(char *buf, size_t len, long long mib);
+/* KiB a second as words, KiB/s, MiB/s or GiB/s; "-" below 0. */
+const char	*panel_rate(char *buf, size_t len, int kib);
+/*
+ * F5's network top, F6's columns: its header, "last minute" over the
+ * graphs; a row, name's rates (net_relay_rate), "-" each not known.
+ */
+#define PANEL_NET_GRAPH_COL	72	/* col 3, 67 of words, 2 */
+/*
+ * What line idx of F5 is, its top's header at line first and the body's
+ * last line last, for nrow rows (the uplink's and a port's each): NONE,
+ * HEAD, a ROW (*row its index), or MORE in the last line when the rows
+ * do not fit (*row those not shown), as F6's "and N more".
+ */
+#define PANEL_NET_NONE		0
+#define PANEL_NET_HEAD		1
+#define PANEL_NET_ROW		2
+#define PANEL_NET_MORE		3
+int		 panel_net_at(int idx, int first, int last, int nrow,
+		    int *row);
+void		 panel_net_head(char *raw, size_t len);
+void		 panel_net_row(char *raw, size_t len, const char *name,
+		    const struct net_rate *rt);
 /* A size in bytes as a person reads it: B, KiB, MiB, GiB or TiB. */
 const char	*panel_bytes(char *buf, size_t len, uint64_t b);
 void		 panel_place(char *raw, size_t len,
