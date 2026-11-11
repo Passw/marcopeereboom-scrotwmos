@@ -103,6 +103,7 @@ int	gpu_is_held(const char *sysroot, const struct gpu_fn *f);
 #define GPU_ONBOARD		3	/* held, on a root bus */
 #define GPU_SECOND		4	/* held, behind a bridge */
 #define GPU_NET			5	/* a network function, not on Thunderbolt */
+#define GPU_HERE		6	/* no device: dev_box_here's row alone */
 
 /* The paths, a set in a row; one in a pick. */
 #define GPU_NONE		0x00	/* the guest draws with its CPU */
@@ -151,6 +152,11 @@ struct gpu_row {
 };
 extern const struct gpu_row	gpu_rows[];
 extern const size_t		gpu_nrows;
+/*
+ * The table's last row, "Network card measured on this box": no device
+ * matches it (GPU_HERE); dev_box_here puts it in a NIC's VFIO slot.
+ */
+extern const struct gpu_row *const	gpu_row_here;
 /* A TEST release's: qemu's e1000e given whole (GPU_TEST_NIC); said at boot. */
 extern const int		gpu_test_nic;
 
@@ -460,6 +466,8 @@ struct dev_one {
 	uint32_t		 end_alert;	/* raised after the hold */
 	char			 user[GPU_ROM_SESSION];	/* given to, last */
 	uint8_t			 ats;	/* GPU_CFG_*, GPU_STATUS's */
+	const struct gpu_row	*release;	/* the VFIO row gpu_row_here
+						 * stands in for, or NULL */
 };
 
 /* The box's GPUs and network functions. */
@@ -504,6 +512,21 @@ void	dev_box_rows(struct dev_box *box);
  * survey run outside the dom0 (swmtool), where no GPU is held.
  */
 void	dev_box_rows_by_id(struct dev_box *box);
+/*
+ * A NIC measured on this box (doc/design-nic-measure.md): on, its VFIO
+ * row becomes gpu_row_here, allowed -- only a network function whose
+ * release row is "none" or "deferred": the release's row wins over any
+ * other, -1.  Off, its release row back.  0, or -1.
+ */
+int	dev_box_here(struct dev_box *box, size_t g, int on);
+/* Whether g's VFIO row is gpu_row_here.  1 or 0. */
+int	dev_box_is_here(const struct dev_box *box, size_t g);
+/*
+ * Whether g may be measured on this box: a held network function, its
+ * box usable for it, its release row "none" or "deferred" (or already
+ * here).  1 or 0.
+ */
+int	dev_box_measurable(const struct dev_box *box, size_t g);
 void	dev_box_free(struct dev_box *box);
 /*
  * Whether fn[j] is in GPU g's unit: g itself; for a network function,

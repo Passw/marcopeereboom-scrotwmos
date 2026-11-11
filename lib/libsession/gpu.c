@@ -461,8 +461,16 @@ const struct gpu_row	gpu_rows[] = {
 	{ GPU_VENDOR_ANY, ANYID, GPU_NET, GPU_DRV_HELD, GPU_VFIO, GPU_UNMEASURED,
 	    "Any PCI network function", "not measured; the net VM's, its "
 	    "IOMMU group whole (open-questions.html, open-devroute)", NULL },
+	/* dev_box_here's alone: the last, matching no device. */
+	{ GPU_VENDOR_ANY, ANYID, GPU_HERE, GPU_DRV_HELD, GPU_VFIO, GPU_ALLOWED,
+	    "Network card measured on this box", "held, gated, given whole, "
+	    "reset, given again, on its box; approved there "
+	    "(design-nic-measure.md)", NULL },
 };
 const size_t	gpu_nrows = sizeof(gpu_rows) / sizeof(gpu_rows[0]);
+const struct gpu_row *const	gpu_row_here =
+				    &gpu_rows[sizeof(gpu_rows) /
+				    sizeof(gpu_rows[0]) - 1];
 
 int
 gpu_path_slot(uint8_t path)
@@ -629,6 +637,7 @@ dev_box_rows(struct dev_box *box)
 			    gpu_is_net(f) ? GPU_NET :
 			    f->parent == GPU_PARENT_ROOT ? GPU_ONBOARD :
 			    GPU_SECOND;
+		g->release = NULL;
 		for (p = 0; p < GPU_PATHS; p++) {
 			g->row[p] = NULL;
 			for (r = 0; r < gpu_nrows && g->row[p] == NULL; r++)
@@ -637,6 +646,61 @@ dev_box_rows(struct dev_box *box)
 					g->row[p] = &gpu_rows[r];
 		}
 	}
+}
+
+/* g's release row for VFIO: the one gpu_row_here stands in for. */
+static const struct gpu_row *
+dev_box_release(const struct dev_box *box, size_t g)
+{
+	const struct dev_one	*o = &box->g[g];
+
+	return (o->row[gpu_path_slot(GPU_VFIO)] == gpu_row_here ? o->release :
+	    o->row[gpu_path_slot(GPU_VFIO)]);
+}
+
+int
+dev_box_measurable(const struct dev_box *box, size_t g)
+{
+	const struct gpu_row	*r;
+
+	if (g >= box->ng || !gpu_is_net(&box->fn[box->g[g].fi]) ||
+	    box->g[g].where != GPU_NET || !box->fn[box->g[g].fi].held ||
+	    !dev_box_usable(box, g))
+		return (0);
+	r = dev_box_release(box, g);
+	return (r != NULL && (r->state == GPU_UNMEASURED ||
+	    r->state == GPU_DEFERRED));
+}
+
+int
+dev_box_here(struct dev_box *box, size_t g, int on)
+{
+	struct dev_one	*o;
+	int		 s = gpu_path_slot(GPU_VFIO);
+
+	if (g >= box->ng)
+		return (-1);
+	o = &box->g[g];
+	if (!on) {
+		if (o->row[s] == gpu_row_here)
+			o->row[s] = o->release;
+		o->release = NULL;
+		return (0);
+	}
+	if (!dev_box_measurable(box, g))
+		return (-1);
+	if (o->row[s] != gpu_row_here) {
+		o->release = o->row[s];
+		o->row[s] = gpu_row_here;
+	}
+	return (0);
+}
+
+int
+dev_box_is_here(const struct dev_box *box, size_t g)
+{
+	return (g < box->ng &&
+	    box->g[g].row[gpu_path_slot(GPU_VFIO)] == gpu_row_here);
 }
 
 void

@@ -1751,6 +1751,51 @@ test_pick(void)
 	check(mon_scrub_uplink(&box, &g) == HELPER_NET_UPLINK_GROUP &&
 	    g == -1, "uplink: no NIC in the box, none named");
 
+	/*
+	 * A NIC measured on this box (dev_box_here): its release row "none"
+	 * or "deferred" alone turns allowed, round the cycle; off, its
+	 * release row back.  An excluded or impossible row wins.
+	 */
+	box_of(&box, fn, 2);
+	fn[1].cls = 0x020000;
+	box.g[1].where = GPU_NET;
+	box.g[1].row[gpu_path_slot(GPU_VFIO)] = &gpu_rows[r];
+	check(!dev_box_measurable(&box, 0) && dev_box_here(&box, 0, 1) == -1 &&
+	    dev_box_measurable(&box, 1) && !mon_scrub_cycles(&box, 1) &&
+	    mon_scrub_uplink(&box, &g) == HELPER_NET_UPLINK_UNMEASURED &&
+	    g == 1, "here: a NIC not measured may be, a GPU never");
+	check(dev_box_here(&box, 1, 1) == 0 && dev_box_is_here(&box, 1) &&
+	    gpu_row_here->state == GPU_ALLOWED && mon_scrub_cycles(&box, 1) &&
+	    mon_scrub_uplink(&box, &g) == HELPER_NET_UPLINK_NOT && g == 1 &&
+	    dev_box_measurable(&box, 1) && dev_box_here(&box, 1, 1) == 0 &&
+	    box.g[1].release == &gpu_rows[r], "here: approved, its row "
+	    "allowed, round the cycle; twice, the release row kept");
+	check(dev_box_here(&box, 1, 0) == 0 && !dev_box_is_here(&box, 1) &&
+	    box.g[1].row[gpu_path_slot(GPU_VFIO)] == &gpu_rows[r] &&
+	    !mon_scrub_cycles(&box, 1), "here: deleted, the release row back");
+	for (k = 0; k < gpu_nrows && gpu_rows[k].state != GPU_EXCLUDED; k++)
+		;
+	box.g[1].row[gpu_path_slot(GPU_VFIO)] = &gpu_rows[k];
+	ok = dev_box_here(&box, 1, 1) == -1 && !mon_scrub_cycles(&box, 1) &&
+	    box.g[1].row[gpu_path_slot(GPU_VFIO)] == &gpu_rows[k];
+	for (k = 0; k < gpu_nrows && gpu_rows[k].state != GPU_IMPOSSIBLE;
+	    k++)
+		;
+	box.g[1].row[gpu_path_slot(GPU_VFIO)] = &gpu_rows[k];
+	ok = ok && dev_box_here(&box, 1, 1) == -1 &&
+	    mon_scrub_uplink(&box, &g) == HELPER_NET_UPLINK_IMPOSSIBLE;
+	box.g[1].row[gpu_path_slot(GPU_VFIO)] = NULL;
+	ok = ok && dev_box_here(&box, 1, 1) == -1;
+	for (k = 0; k < gpu_nrows && gpu_rows[k].state != GPU_DEFERRED; k++)
+		;
+	box.g[1].row[gpu_path_slot(GPU_VFIO)] = &gpu_rows[k];
+	check(ok && dev_box_here(&box, 1, 1) == 0, "here: an excluded, "
+	    "impossible or no row refused, the release's kept; deferred "
+	    "taken");
+	(void)dev_box_here(&box, 1, 0);
+	fn[1].held = 0;
+	check(dev_box_here(&box, 1, 1) == -1, "here: a NIC not held: refused");
+
 	box_of(&box, fn, 1);
 	check(mon_scrub_job_of(&box, 0, &j) == 0 && j.nfn == 1 &&
 	    strcmp(j.fn[0], "0000:01:00.0") == 0 && j.group == 20 &&
@@ -2201,7 +2246,7 @@ test_sleep_wake(void)
 int
 main(void)
 {
-	tally_plan(168);
+	tally_plan(173);
 	printf("the monitor's GPU hand-off:\n");
 	test_routine();
 	test_probe();
