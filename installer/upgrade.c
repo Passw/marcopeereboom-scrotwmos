@@ -2608,7 +2608,7 @@ struct sess_in {
 	char		*pass[UPGRADE_SLOTS];	/* wiped at their last use */
 	int		 nslot;			/* the world's: 1 or 2 */
 	int		 mode;			/* list, dump, or 0: change */
-	int		 gpu;			/* the box's: PLAN_GPU_* */
+	struct plan_held gpu;			/* the box's second GPU */
 	char		 stack[SESSION_MAX][64];/* roots to get the nvidia set */
 	size_t		 nstack;
 	struct timespec	 stamp;
@@ -2802,13 +2802,13 @@ sess_ask(struct sess_in *in, char *conf[UPGRADE_SLOTS], const char *s, int vm)
 			}
 		free(v);
 	}
-	if (!vm || in->gpu == PLAN_GPU_NONE)
+	if (!vm || in->gpu.kind == PLAN_GPU_NONE)
 		return (0);
 	cur = conf_get(conf[UPGRADE_A], "session_gpu", s, "", "none", buf,
 	    sizeof(buf));
-	plan_ask_gpu(in->gpu, strcmp(cur, "compute") == 0 ? "compute" :
+	plan_ask_gpu(&in->gpu, strcmp(cur, "compute") == 0 ? "compute" :
 	    strcmp(cur, "graphics") == 0 ? "graphics" : "none", &v, NULL);
-	sess_stack(in, s, in->gpu == PLAN_GPU_NVIDIA &&
+	sess_stack(in, s, in->gpu.kind == PLAN_GPU_NVIDIA &&
 	    strcmp(v, "none") != 0);
 	for (t = 0; t < UPGRADE_SLOTS; t++)
 		if (conf[t] != NULL && (conf[t] = conf_edit(conf[t],
@@ -3019,8 +3019,8 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 		v[x] = ask_choice(m->ask, menu, def);
 	}
 	plan_pkgs("shell", in->repo, &pk, &ap);
-	if (vm && in->gpu != PLAN_GPU_NONE)
-		plan_ask_gpu(in->gpu, strstr(conf[UPGRADE_A], "= graphics\n") ==
+	if (vm && in->gpu.kind != PLAN_GPU_NONE)
+		plan_ask_gpu(&in->gpu, strstr(conf[UPGRADE_A], "= graphics\n") ==
 		    NULL && strstr(conf[UPGRADE_A], "= compute\n") == NULL ?
 		    "graphics" : "none", &gpu, &pk);
 	/* In the world's share only as asked; swmtool share join, later. */
@@ -3430,7 +3430,8 @@ cmd_session(int argc, char **argv)
 	    (in.kernels = own_repo(esp, 1, &kernp)) == NULL)))
 		goto out;
 	in.fill = hook(esp, "SWM_FILL", self, "the images are filled by");
-	in.gpu = plan_gpu(hook(esp, "SWM_SYS", "/sys", "the GPUs are read from"));
+	plan_gpu(hook(esp, "SWM_SYS", "/sys", "the GPUs are read from"),
+	    &in.gpu);
 	/* One credential for a one-slot world (the decoy, rescue). */
 	if ((in.nslot = creds(passfile, 1, UPGRADE_SLOTS, user, ulen, pass,
 	    plen)) < 1)
@@ -3456,7 +3457,7 @@ cmd_session(int argc, char **argv)
 			goto out;
 	}
 	/* session_on wipes the passwords; a VM's root needs A's after it. */
-	if (in.gpu == PLAN_GPU_NVIDIA && in.mode == 0 && ((cp =
+	if (in.gpu.kind == PLAN_GPU_NVIDIA && in.mode == 0 && ((cp =
 	    strdup(pass[UPGRADE_A])) == NULL || (kept = cred_keep(cp,
 	    &klen), free(cp), kept == NULL)))
 		goto out;
@@ -3503,7 +3504,7 @@ struct world_in {
 	char		*user, *pass;		/* the opener's, wiped */
 	struct timespec	 stamp;
 	int		 crash;			/* SWM_CRASH, a test's */
-	int		 gpu;			/* the box's: PLAN_GPU_* */
+	struct plan_held gpu;			/* the box's second GPU */
 };
 
 /* The keys world holds, in pages of their own: the opener's, then two. */
@@ -3554,7 +3555,7 @@ world_add(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 	    (int)c->len[KEYS_CONFIG_HOST], (const char *)c->f[KEYS_CONFIG_HOST],
 	    strstr(conf, "\nallow_hotplug\t\t= 1\n") != NULL ? "yes" : "no",
 	    strstr(conf, "\npoints\t\t\t= 0\n") != NULL ? "no" : "yes");
-	(void)plan_world(f, in->repo, in->gpu);
+	(void)plan_world(f, in->repo, &in->gpu);
 	if (fclose(f) != 0)
 		goto out;
 	(void)snprintf(path, sizeof(path), "/proc/self/fd/%d", fd =
@@ -4140,7 +4141,7 @@ cmd_world(int argc, char **argv)
 	in.fill = hook(esp, "SWM_FILL", self, "the images are filled by");
 	in.nics = hook(esp, "SWM_SYS", "/sys",
 	    "the GPUs and NICs are read from");
-	in.gpu = plan_gpu(in.nics);
+	plan_gpu(in.nics, &in.gpu);
 	/* A loop's ESP, a test's: its NICs SWM_SYS's alone, as an install's. */
 	if (esp_is_loop(esp) && getenv("SWM_SYS") == NULL)
 		in.nics = NULL;

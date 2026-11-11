@@ -6704,7 +6704,7 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		gpu_sys("nvbox", "0x10de\n");
 		(void)setenv("SWM_XBPS", ADD_STANDIN, 1);
 		ok = ok && session_run("lsg", "vm2\nno\nguest\n\ndone\n", sv) ==
-		    0 && logged("lsg", "Held GPU") &&
+		    0 && logged("lsg", "Held GPU 0000:01:00.0 10de:1234 ") &&
 		    logged("lsg", "session vm2: its root gets the GPU's packages") &&
 		    root_holds(smnt, m, vm2, "etc/xbps.d/" ROOT_NVIDIA_FILE, got,
 		    sizeof(got)) && strcmp(got, ROOT_NVIDIA_IGNORE) == 0 &&

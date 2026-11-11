@@ -520,35 +520,48 @@ ask_pkgs(const char *pdef, const char *fetch, const char *query,
 	}
 }
 
-/* The box's GPUs past the display GPU, plan_gpu's word. */
-static int	box_gpu;
+/* The box's second GPU, plan_gpu's. */
+static struct plan_held	box_gpu;
 /* The box has a TPM 2.0: its ACPI table under the sysfs -G names. */
 static int	box_tpm;
 
-int
-plan_gpu(const char *sys)
+void
+plan_gpu(const char *sys, struct plan_held *h)
 {
-	struct dev_box	b;
-	size_t		g;
-	int		r = PLAN_GPU_NONE;
+	struct dev_box		 b;
+	const struct gpu_fn	*f;
+	size_t			 g;
+	int			 k;
 
+	memset(h, 0, sizeof(*h));
 	if (dev_box_read(sys, NULL, &b) == 0 && b.box == GPU_BOX_READ)
-		for (g = 0; g < b.ng; g++)
-			if ((int)b.g[g].fi != b.disp && r != PLAN_GPU_NVIDIA)
-				r = b.fn[b.g[g].fi].vendor == PCI_VENDOR_NVIDIA ?
-				    PLAN_GPU_NVIDIA : PLAN_GPU_OTHER;
+		for (g = 0; g < b.ng && h->kind != PLAN_GPU_NVIDIA; g++) {
+			f = &b.fn[b.g[g].fi];
+			if ((int)b.g[g].fi == b.disp ||
+			    (f->cls >> 16) != GPU_CLASS_DISPLAY)
+				continue;
+			k = f->vendor == PCI_VENDOR_NVIDIA ? PLAN_GPU_NVIDIA :
+			    PLAN_GPU_OTHER;
+			if (k > h->kind) {
+				h->kind = k;
+				(void)snprintf(h->name, sizeof(h->name),
+				    "%s %04x:%04x", f->addr, f->vendor,
+				    f->device);
+			}
+		}
 	dev_box_free(&b);
-	return (r);
 }
 
 void
-plan_ask_gpu(int box, const char *def, char **v, char **pk)
+plan_ask_gpu(const struct plan_held *h, const char *def, char **v,
+    char **pk)
 {
-	char	*p;
+	char	*p, q[80];
 
-	if ((*v = ask_choice("Held GPU", answer_gpu_menu, def)) == NULL)
+	(void)snprintf(q, sizeof(q), "Held GPU %s", h->name);
+	if ((*v = ask_choice(q, answer_gpu_menu, def)) == NULL)
 		err(1, "ask_choice");
-	if (pk == NULL || box != PLAN_GPU_NVIDIA ||
+	if (pk == NULL || h->kind != PLAN_GPU_NVIDIA ||
 	    strcmp(*v, "none") == 0 || answer_has_set(*pk, "nvidia"))
 		return;
 	if (asprintf(&p, "%s%snvidia", *pk, **pk != '\0' ? "," : "") < 0)
@@ -605,9 +618,9 @@ ask_sessions(FILE *f, const char *world, int share, const char *pdef,
 		m = strcmp(sk, "vm") == 0 ? vn : cn;
 		cp = ask_choice(m->ask, m->v, m->def);
 		ask_pkgs(pdef, fetch, query, repo, &spk, &sap);
-		if (world != NULL && box_gpu != PLAN_GPU_NONE &&
+		if (world != NULL && box_gpu.kind != PLAN_GPU_NONE &&
 		    strcmp(sk, "vm") == 0) {
-			plan_ask_gpu(box_gpu, onit ? "none" : "graphics", &g,
+			plan_ask_gpu(&box_gpu, onit ? "none" : "graphics", &g,
 			    &spk);
 			fprintf(f, "world_session_gpu[%s]\t= %s\n", vs, g);
 			onit |= strcmp(g, "none") != 0;
@@ -694,8 +707,8 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 	}
 	ask_pkgs(rescue ? "shell,rescue" : "shell,firefox", fetch, query,
 	    repo, &pk, &apps);
-	if (ab && box_gpu != PLAN_GPU_NONE && strcmp(iso, "vm") == 0) {
-		plan_ask_gpu(box_gpu, "graphics", &g, &pk);
+	if (ab && box_gpu.kind != PLAN_GPU_NONE && strcmp(iso, "vm") == 0) {
+		plan_ask_gpu(&box_gpu, "graphics", &g, &pk);
 		fprintf(f, "world_gpu[%s]\t= %s\n", name, g);
 		onit = strcmp(g, "none") != 0;
 		free(g);
@@ -772,12 +785,12 @@ plan_pkgs(const char *pdef, const char *repo, char **pk, char **apps)
 }
 
 int
-plan_world(FILE *f, const char *repo, int gpu)
+plan_world(FILE *f, const char *repo, const struct plan_held *gpu)
 {
 	const char *const	 kinds[] = { "ab", "decoy", "rescue", NULL };
 	char			*k;
 
-	box_gpu = gpu;
+	box_gpu = *gpu;
 	k = ask_choice("Kind", kinds, "ab");
 	ask_world(f, k, "xbps-fetch", "xbps-query", repo);
 	free(k);
@@ -1227,7 +1240,7 @@ cmd_plan(int argc, char **argv)
 			return (2);
 		}
 	}
-	box_gpu = plan_gpu(gpusys);
+	plan_gpu(gpusys, &box_gpu);
 	{
 		char	tpm[PATH_MAX];
 

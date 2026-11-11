@@ -270,30 +270,40 @@ char	*ask_line(const char *prompt, const char *def);
 /* Ask until one of a NULL-terminated choice list; the caller frees. */
 char	*ask_choice(const char *prompt, const char *const *choices,
 	    const char *def);
+/* The box's second GPU, plan_gpu's. */
+#define PLAN_GPU_NONE	0
+#define PLAN_GPU_OTHER	1	/* one or more, none NVIDIA's */
+#define PLAN_GPU_NVIDIA	2	/* NVIDIA's among them */
+struct plan_held {
+	int	kind;			/* PLAN_GPU_* */
+	char	name[48];		/* "dddd:bb:dd.f vvvv:dddd", "" none */
+};
 /*
  * One world's questions, the install's (ask_world): its kind -- A/B,
  * decoy or rescue -- then its world keys, written to f; its packages
  * checked against repo.  0.
  */
-int	plan_world(FILE *f, const char *repo, int gpu);
+int	plan_world(FILE *f, const char *repo, const struct plan_held *gpu);
 /*
  * A session's package sets (pdef the default) and its other packages,
  * one a line, each checked against repo, as the wizard asks a world's.
  * Caller frees.
  */
 void	plan_pkgs(const char *pdef, const char *repo, char **pk, char **apps);
-/* The GPUs past the display GPU under sysfs root sys. */
-#define PLAN_GPU_NONE	0
-#define PLAN_GPU_OTHER	1	/* one or more, none NVIDIA's */
-#define PLAN_GPU_NVIDIA	2	/* NVIDIA's among them */
-int	plan_gpu(const char *sys);
 /*
- * Whether a VM takes the held GPU of a box plan_gpu calls box, and for
- * what (none, graphics, compute; def the choice offered), on the
- * answer: into *v (the caller frees), with the nvidia set added to *pk
- * (pk NULL: a root already filled) where the box needs it.
+ * The box's second GPU under sysfs root sys: a display-class function
+ * past the display GPU, NVIDIA's first.  An accelerator (class 0x12, an
+ * NPU) is held too, but no VM is given one (doc/gpu.md): never named.
  */
-void	plan_ask_gpu(int box, const char *def, char **v, char **pk);
+void	plan_gpu(const char *sys, struct plan_held *h);
+/*
+ * Whether a VM takes the held GPU h names, and for what (none, graphics,
+ * compute; def the choice offered), on the answer: into *v (the caller
+ * frees), with the nvidia set added to *pk (pk NULL: a root already
+ * filled) where the GPU needs it.
+ */
+void	plan_ask_gpu(const struct plan_held *h, const char *def, char **v,
+	    char **pk);
 /* A held GPU's menu. */
 extern const char *const	answer_gpu_menu[];
 /*

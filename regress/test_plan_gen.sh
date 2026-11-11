@@ -71,7 +71,7 @@
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 . "$ROOT/regress/tally.sh"
-PLAN=72
+PLAN=74
 
 [ -x "$SWMTOOL" ] || skip "swmtool not built (make -C installer)"
 
@@ -199,7 +199,8 @@ printf '%s\n' \
 gpu_box "$W/nv" 0x10de
 GPUS="$W/nv" wizard "$W/gpu.in" "$W/nv.out" "$W/nv.plan"
 [ "$_rc" = 0 ] && [ "$(grep -o 'Held GPU' "$W/nv.out" | wc -l)" = 2 ] &&
-    grep -q "Held GPU .*\[graphics\]" "$W/nv.out" &&
+    grep -q "Held GPU 0000:01:00.0 10de:1234 (none/graphics/compute) \[graphics\]: " \
+    "$W/nv.out" &&
     grep -qx "world_session_gpu\[vm1\]	= graphics" "$W/nv.plan" &&
     grep -qx "world_session_packages\[vm1\]	= shell,firefox,nvidia" \
     "$W/nv.plan" &&
@@ -214,12 +215,18 @@ GPUS="$W/amd" wizard "$W/gpu.in" "$W/amd.out" "$W/amd.plan"
     grep -qx "world_session_packages\[vm1\]	= shell,firefox" "$W/amd.plan" &&
     pass "another vendor's GPU held: asked, no NVIDIA set" ||
     { show "$W/amd.out"; fail "the AMD box's plan is wrong"; }
-# The box's cards at install (doc/design-nic-measure.md, "At install"):
-# an Intel display GPU; NIC A (8086:15f3, the catch-all row, "none"),
-# alone in group 12 but for a port, with a ROM; NIC B, the same row, in
-# group 13 with a USB controller, with a ROM; an RTL8111, its own row
-# allowed, with a ROM.  The box has an identity (product_uuid).
-# <dir>: the box; <dir>.sha: NIC A's ROM's sha256 as the probe reads it.
+# The answers of gpu.in less the two Held GPU ones: a box with no second
+# GPU is asked none.
+printf '%s\n' \
+    "" "" \
+    "" \
+    "" marco marcob "" host none 16384 "shell,firefox" "" yes yes \
+    ab host vm1 3-5 "" "" "" "" "" \
+    vm2 6-7 vm none shell "" yes "" \
+    "" "" rescue "" "" \
+    decoy "" orchid guest "" "" \
+    "" > "$W/noheld.in"
+# A box of its display GPU alone: no question.
 dev_fn() {	# <dir> <addr> <class> <vendor> <device> <group>
 	_d="$1/bus/pci/devices/$2"
 	mkdir -p "$_d" "$1/kernel/iommu_groups/$6/devices"
@@ -232,6 +239,29 @@ dev_fn() {	# <dir> <addr> <class> <vendor> <device> <group>
 	ln -s "../../../kernel/iommu_groups/$6" "$_d/iommu_group"
 	: > "$1/kernel/iommu_groups/$6/devices/$2"
 }
+dev_fn "$W/disp" 0000:00:02.0 0x030000 0x8086 0x7d55 1
+echo 1 > "$W/disp/bus/pci/devices/0000:00:02.0/boot_vga"
+GPUS="$W/disp" wizard "$W/noheld.in" "$W/disp.out" "$W/disp.plan"
+[ "$_rc" = 0 ] && ! grep -q "Held" "$W/disp.out" &&
+    ! grep -q "_gpu\[" "$W/disp.plan" &&
+    pass "a display GPU alone: no held GPU asked, no line" ||
+    { show "$W/disp.out"; fail "a display GPU alone: a held GPU asked"; }
+# A NUC: its display GPU, an NPU (class 0x12, held, no VM is given one)
+# and a NIC: no second GPU, no question.
+cp -R "$W/disp" "$W/nuc"
+dev_fn "$W/nuc" 0000:00:0b.0 0x120000 0x8086 0x7d1d 2
+dev_fn "$W/nuc" 0000:57:00.0 0x020000 0x8086 0x125c 3
+GPUS="$W/nuc" wizard "$W/noheld.in" "$W/nuc.out" "$W/nuc.plan"
+[ "$_rc" = 0 ] && ! grep -q "Held" "$W/nuc.out" &&
+    ! grep -q "_gpu\[" "$W/nuc.plan" &&
+    pass "a NUC: an NPU and a NIC are no held GPU, none asked" ||
+    { show "$W/nuc.out"; fail "a NUC: a held GPU asked"; }
+# The box's cards at install (doc/design-nic-measure.md, "At install"):
+# an Intel display GPU; NIC A (8086:15f3, the catch-all row, "none"),
+# alone in group 12 but for a port, with a ROM; NIC B, the same row, in
+# group 13 with a USB controller, with a ROM; an RTL8111, its own row
+# allowed, with a ROM.  The box has an identity (product_uuid).
+# <dir>: the box; <dir>.sha: NIC A's ROM's sha256 as the probe reads it.
 dev_rom() {	# <dir> <addr>: a 512-byte image in a 64 KiB ROM BAR
 	_d="$1/bus/pci/devices/$2"
 	{ i=0; while [ $i -lt 6 ]; do echo "0x0 0x0 0x0"; i=$((i + 1)); done
@@ -259,7 +289,7 @@ dev_box() {
 }
 dev_box "$W/devs"
 _sha=$(cat "$W/devs.sha")
-{ cat "$W/gpu.in"; printf '%s\n' "" "" "" "" "" ""; } > "$W/devs.in"
+{ cat "$W/noheld.in"; printf '%s\n' "" "" "" "" "" ""; } > "$W/devs.in"
 GPUS="$W/devs" wizard "$W/devs.in" "$W/devs.out" "$W/devs.plan"
 [ "$_rc" = 0 ] &&
     [ "$(grep -c 'Network card ' "$W/devs.out")" = 1 ] &&
@@ -283,7 +313,7 @@ GPUS="$W/devs" wizard "$W/devs.in" "$W/devs.out" "$W/devs.plan"
     pass "install: the ROMs of an allowed card and an allowed row asked" ||
     { show "$W/devs.out"; cat "$W/devs.plan"; fail "install: the ROMs asked wrong"; }
 # No to each: no key; the ROM of a card not allowed not asked.
-{ cat "$W/gpu.in"; printf '%s\n' no no no no; } > "$W/devno.in"
+{ cat "$W/noheld.in"; printf '%s\n' no no no no; } > "$W/devno.in"
 GPUS="$W/devs" wizard "$W/devno.in" "$W/devno.out" "$W/devno.plan"
 [ "$_rc" = 0 ] && ! grep -q "^nic_allow\|^rom_approve" "$W/devno.plan" &&
     [ "$(grep -c 'ROM 0000:' "$W/devno.out")" = 1 ] &&
