@@ -2521,6 +2521,8 @@ struct f5_net {
 static struct f5_net		 f5_net[F5_WIFI_ROWS];
 static size_t			 f5_nnet;
 static size_t			 f5_sel;
+/* The MEASURE row selected, Enter's: only while its approval waits. */
+static bool			 f5_on_measure;
 static int			 f5_typing;	/* 0, F5_NAME or F5_PASS */
 #define F5_NAME		1		/* a hidden network's name */
 #define F5_PASS		2
@@ -2659,8 +2661,16 @@ f5_wifi_sample(void)
 static void
 f5_sample(void)
 {
+	char		a[HELPER_NET_NAME];
+	uint16_t	v, d;
+
 	f5_ok = privsep_net_status(&f5) == 0;
 	f5_wifi_sample();
+	/* Selectable while its approval waits; alone, selected. */
+	if (mon_nicm_f5_key(&f5, '\r', a, &v, &d) == 0)
+		f5_on_measure = false;
+	else if (f5_nnet == 0)
+		f5_on_measure = true;
 }
 
 /* An SSID as F5 shows it: its printable ASCII, "?" for any other byte. */
@@ -2813,7 +2823,7 @@ f5_wifi_line(char *raw, size_t len, int idx)
 	n = &f5_net[i];
 	if (n->other) {
 		(void)snprintf(raw, len, "%s Other network: type its name "
-		    "(WPA2)", i == f5_sel ? ">" : " ");
+		    "(WPA2)", i == f5_sel && !f5_on_measure ? ">" : " ");
 		return;
 	}
 	f5_ssid(s, sizeof(s), &n->net);
@@ -2823,11 +2833,11 @@ f5_wifi_line(char *raw, size_t len, int idx)
 	    n->net.sec & BUS_WIFI_SEC_OPEN ? 1 : 0;
 	if (n->seen)
 		(void)snprintf(raw, len, "%s %-32s  %-6s %-7s %s",
-		    i == f5_sel ? ">" : " ", s, n->known ? "saved" : "",
+		    i == f5_sel && !f5_on_measure ? ">" : " ", s, n->known ? "saved" : "",
 		    sec[k], f5_signal(n->net.signal));
 	else
 		(void)snprintf(raw, len, "%s %-32s  %-6s %-7s %s",
-		    i == f5_sel ? ">" : " ", s, "saved", "",
+		    i == f5_sel && !f5_on_measure ? ">" : " ", s, "saved", "",
 		    f5_unseen());
 }
 
@@ -2846,9 +2856,10 @@ f5_edit(uint8_t *buf, size_t n, size_t max, xkb_keysym_t sym)
 }
 
 /*
- * m measures the card not measured (NIC_MEASURE, START); Enter approves
- * the one that passed, as F5 shows it (APPROVE).  f5_key's real keyboard
- * alone.  1 the key was the measurement's, else 0.
+ * m measures the card not measured (NIC_MEASURE, START); Enter on the
+ * MEASURE row approves the one that passed, as F5 shows it (APPROVE);
+ * Up from the first network, or Down from the row, moves on or off it.
+ * f5_key's real keyboard alone.  1 the key was the measurement's, else 0.
  */
 static int
 f5_measure_key(xkb_keysym_t sym)
@@ -2858,9 +2869,20 @@ f5_measure_key(xkb_keysym_t sym)
 	uint32_t	act;
 	int		rc;
 
+	if (mon_nicm_f5_key(&f5, '\r', addr, &vendor, &device) != 0 &&
+	    ((sym == XKB_KEY_Up && !f5_on_measure && f5_sel == 0) ||
+	    (sym == XKB_KEY_Down && f5_on_measure && f5_nnet > 0))) {
+		f5_on_measure = sym == XKB_KEY_Up;
+		panel_draw();
+		return (1);
+	}
+	/* On the row, the networks' keys are not its. */
+	if (f5_on_measure && (sym == XKB_KEY_Up || sym == XKB_KEY_Delete ||
+	    sym == XKB_KEY_KP_Delete || sym == XKB_KEY_BackSpace))
+		return (1);
 	act = mon_nicm_f5_key(&f5, sym == XKB_KEY_m || sym == XKB_KEY_M ?
-	    'm' : sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter ? '\r' :
-	    0, addr, &vendor, &device);
+	    'm' : (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) &&
+	    f5_on_measure ? '\r' : 0, addr, &vendor, &device);
 	if (act == 0)
 		return (0);
 	rc = privsep_nic_measure(act, addr, vendor, device);
@@ -3209,10 +3231,15 @@ f5_line(char *raw, size_t len, int idx)
 
 	if (idx == 0) {
 		state = trunk_relay()->wifi_link.state;
+		/* One Enter, the selected row's. */
+		if (f5_on_measure && !f5_typing) {
+			(void)snprintf(raw, len, "Up Down pick    Enter approve"
+			    "    Esc closes");
+			return;
+		}
 		(void)snprintf(raw, len, "%s%s%s%s%s", f5_typing ? "" :
-		    mon_nicm_f5_key(&f5, '\r', m, &v, &d) != 0 ?
-		    "Enter approve    " : mon_nicm_f5_key(&f5, 'm', m, &v,
-		    &d) != 0 ? "m measure    " : "", f5_typing ? "Enter saves    "
+		    mon_nicm_f5_key(&f5, 'm', m, &v, &d) != 0 ?
+		    "m measure    " : "", f5_typing ? "Enter saves    "
 		    "Esc drops" : "Up Down pick    Enter join    Delete "
 		    "forgets    ", f5_typing || state == 0 ? "" :
 		    trunk_wifi_asked_off() ? "W Wi-Fi on    " :
@@ -3293,6 +3320,8 @@ f5_line(char *raw, size_t len, int idx)
 		break;
 	case F5_MEASURE:
 		mon_nicm_f5_line(&f5, raw, len);
+		if (f5_on_measure && raw[0] != '\0')
+			raw[0] = '>';
 		break;
 	default:
 		if (idx >= F5_WIFI)
@@ -3707,13 +3736,13 @@ f9_appr_build(void)
 	f9_waits = false;
 	if (f9_ev.addr[0] != '\0' && f9_ev.kind == HELPER_ROM_KIND_NIC)
 		(void)snprintf(f9_appr, sizeof(f9_appr), "  DELETE   %s "
-		    "%04x:%04x: measured here     y yes   %sany other key no",
+		    "%04x:%04x: measured here     y yes   %sother key: no",
 		    f9_ev.addr, f9_ev.vendor, f9_ev.device, f9_roms.n > 1 ?
 		    "Tab next   " : "");
 	else if (f9_ev.addr[0] != '\0')
 		(void)snprintf(f9_appr, sizeof(f9_appr), "  EVICT    %s "
 		    "%04x:%04x: remove its ROM record? the GPU is held until "
-		    "approved again     y yes   %sany other key no",
+		    "approved again     y yes   %sother key: no",
 		    f9_ev.addr, f9_ev.vendor, f9_ev.device, f9_roms.n > 1 ?
 		    "Tab next   " : "");
 	else if (f9_ask[0] != '\0') {
@@ -3723,8 +3752,8 @@ f9_appr_build(void)
 			if (strcmp(sp->g[i].addr, f9_ask) == 0)
 				f9_dev_name(&sp->g[i], name, sizeof(name));
 		(void)snprintf(f9_appr, sizeof(f9_appr), "  APPROVE  %s: "
-		    "record its ROM as it reads now?     y yes   any other "
-		    "key no", name);
+		    "record its ROM as it reads now?     y yes   other key: "
+		    "no", name);
 	} else if (f9_answer[0] != '\0')
 		(void)snprintf(f9_appr, sizeof(f9_appr), "  %-7s  %s",
 		    f9_answer_tag, f9_answer);
