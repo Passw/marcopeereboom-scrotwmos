@@ -275,8 +275,9 @@ plan_byol_sessions(const struct install_answer *ans, const char *target,
 		 */
 		step_cmd(p, desc, NULL, tool, "fill", "root", ans->repo, own,
 		    kernels, s->name, s->packages, s->apps, vm ? "nohome" :
-		    "home", vm ? mnt : at, strcmp(ans->dark, "yes") == 0 ?
-		    "dark" : "light", (char *)NULL);
+		    "home", answer_lang(ans->keyboard), vm ? mnt : at,
+		    strcmp(ans->dark, "yes") == 0 ? "dark" : "light",
+		    (char *)NULL);
 		free(desc);
 		if (vm) {
 			step_cmd(p, "unmount it", NULL, "umount", mnt,

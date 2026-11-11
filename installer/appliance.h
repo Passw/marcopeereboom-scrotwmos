@@ -417,8 +417,8 @@ int	cmd_fill(int argc, char **argv);
 int	cmd_release(int argc, char **argv);
 /*
  * A world root's own files, once its packages are in, under the root open
- * as rootfd and never through a link or into a FIFO in it: each
- * language's locale enabled in libc-locales, one made the default, the
+ * as rootfd and never through a link or into a FIFO in it: C.UTF-8, the
+ * fill's default and lang enabled in libc-locales, the default made it, the
  * desktop's fonts and foot, the resolver file, the root 0755, .old_root,
  * the home's mount point when home, swmdata and efi when rescue, and
  * when rescue own, the worlds' repo, and kernels, the release's VM
@@ -427,8 +427,8 @@ int	cmd_release(int argc, char **argv);
  * swmtool came as packages.  0, or -1 with the reason on stderr.
  */
 int	fill_root_files(int rootfd, const char *mnt, const char *own,
-	    const char *kernels, const char *session, int home, int rescue,
-	    int dark);
+	    const char *kernels, const char *session, const char *lang,
+	    int home, int rescue, int dark);
 /*
  * len bytes of buf as name in the directory dirfd, mode: never through a
  * link or into a FIFO, a regular file made or emptied first.  0, or -1

@@ -410,12 +410,12 @@ main(void)
 		    "session_share[dev-a] = yes\n"
 		    "session[dev-b] = vm\nsession_ws[dev-b] = 5\n"
 		    "session_apps[dev-b] = htop\ndark = no\n");
-		static const char *const	want[][13] = {
+		static const char *const	want[][14] = {
 		    { "mkdir", "-p", "/mnt/var/lib/scrotwmos/vm" },
 		    { "mkdir", "-p", "/mnt/mnt" },
 		    { "mkdir", "-p", "/mnt/srv/dev-a" },
 		    { "t", "fill", "root", INSTALL_REPO_DEFAULT, "r/repo",
-		      "r/kernels", "dev-a", "shell", "", "home",
+		      "r/kernels", "dev-a", "shell", "", "home", "C.UTF-8",
 		      "/mnt/srv/dev-a", "light" },
 		    { "mkdir", "-p", "/mnt/var/lib/scrotwmos/home/dev-a" },
 		    { "t", "fill", "home", "500001",
@@ -427,7 +427,7 @@ main(void)
 		      "/mnt/var/lib/scrotwmos/vm/dev-b.img", "/mnt/mnt" },
 		    { "t", "fill", "root", INSTALL_REPO_DEFAULT, "r/repo",
 		      "r/kernels", "dev-b", "shell", "htop", "nohome",
-		      "/mnt/mnt", "light" },
+		      "C.UTF-8", "/mnt/mnt", "light" },
 		    { "umount", "/mnt/mnt" },
 		    { "chown", "500002:500002",
 		      "/mnt/var/lib/scrotwmos/vm/dev-b.img" },
@@ -491,7 +491,7 @@ main(void)
 				continue;
 			for (j = 0; st->argv[j] != NULL; j++)
 				;
-			nd += j == 12 && strcmp(st->argv[11], "dark") == 0;
+			nd += j == 13 && strcmp(st->argv[12], "dark") == 0;
 		}
 		tally_check(nd == 2, "dark: each session's root filled dark");
 		plan_free(&sp);

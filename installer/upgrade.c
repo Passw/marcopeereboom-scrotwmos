@@ -1353,8 +1353,7 @@ repo_ask(void)
 			printf("the repo: %s\n", asked);
 			return (asked);
 		}
-		warnx("'%s' will not do: an https URL or an absolute path",
-		    asked);
+		warnx("'%s': not https URL or absolute path", asked);
 		free(asked);
 	}
 	return (NULL);
@@ -2071,7 +2070,7 @@ passwd_creds(const char *file, char **user, char **old, char **new,
 		explicit_bzero(again, strlen(again));
 		free(again);
 		if (!same) {
-			warnx("passwd: they differ; nothing done");
+			fprintf(stderr, "PASSWORDS DIFFER\n");
 			return (-1);
 		}
 	}
@@ -2670,8 +2669,9 @@ sess_ask(struct sess_in *in, char *conf[UPGRADE_SLOTS], const char *s, int vm)
 	size_t			 i, j;
 	int			 t;
 
+	/* The language its world's (conf_lang), never asked. */
 	for (i = 0; (m = world_menu(i)) != NULL; i++) {
-		if (m->vm != vm)
+		if (m->vm != vm || strcmp(m->key, "world_lang") == 0)
 			continue;
 		for (j = 0; strcmp(sess_key[j][0], m->key) != 0; j++)
 			;
@@ -2708,6 +2708,30 @@ sess_ask(struct sess_in *in, char *conf[UPGRADE_SLOTS], const char *s, int vm)
 /* The next line of conf after l. */
 #define NEXT_LINE(l)	((l) + strcspn((l), "\n") + ((l)[strcspn((l), "\n")] == \
 			    '\n'))
+
+/*
+ * The language a world's config gives its containers, the box's: its
+ * first session's LANG on the menu, in buf; else C.UTF-8.
+ */
+static const char *
+conf_lang(const char *conf, char *buf, size_t cap)
+{
+	const char	*l, *v;
+	size_t		 n;
+
+	for (l = conf; *l != '\0'; l = NEXT_LINE(l)) {
+		if (strncmp(l, "session_env[", 12) != 0)
+			continue;
+		v = line_val(l, &n);
+		if (n <= 5 || n - 5 >= cap || strncmp(v, "LANG=", 5) != 0)
+			continue;
+		memcpy(buf, v + 5, n - 5);
+		buf[n - 5] = '\0';
+		if (answer_valid("world_lang", buf))
+			return (buf);
+	}
+	return ("C.UTF-8");
+}
 
 /*
  * The first of slot's colors no session of conf has (a uid is never given
@@ -2801,7 +2825,7 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 	const struct world_menu		*m;
 	struct upgrade_blob		 hb;
 	struct statvfs			 sv;
-	const char			*fill[11];
+	const char			*fill[12];
 	char				*nm = NULL, *iso = NULL, *ws = NULL;
 	char				*pk = NULL, *ap = NULL, *out, *l, *sh;
 	char				*gpu = NULL;
@@ -2809,7 +2833,7 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 	const char *const		*menu;
 	char				*v[3] = { NULL, NULL, NULL };
 	char				*lab[UPGRADE_SLOTS + 1] = { NULL };
-	char				 probe[96], uid[16];
+	char				 probe[96], uid[16], lb[64];
 	unsigned int			 used = 0, mask, w;
 	size_t				 olen, j;
 	int				 x, t, u, n, vm, share, rc = -1;
@@ -2834,7 +2858,7 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 		return (1);
 	}
 	for (;;) {
-		if ((nm = ask_line("Its name", NULL)) == NULL)
+		if ((nm = ask_line("Session name", NULL)) == NULL)
 			goto out;
 		(void)snprintf(probe, sizeof(probe), "session_isolation[%s]",
 		    nm);
@@ -2842,21 +2866,20 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 		    0 && strlen(nm) < 64 && strstr(conf[UPGRADE_A], probe) ==
 		    NULL)
 			break;
-		warnx("'%s': a name of letters and digits, not host, not a "
-		    "session's already", nm);
+		warnx("'%s': taken, host, or not [a-z0-9]", nm);
 		free(nm);
 	}
 	iso = ask_choice("Isolation", isos, "vm");
 	vm = strcmp(iso, "vm") == 0;
 	for (;;) {
-		if ((ws = ask_line("Its workspaces, e.g. 3-5", NULL)) == NULL)
+		if ((ws = ask_line("Workspaces (3-5, 4,6)", NULL)) == NULL)
 			goto out;
 		mask = answer_ws(ws);
 		if (mask != 0 && (mask & used) == 0 && (mask | used) !=
 		    (1U << INSTALL_WS_MAX) - 1)
 			break;
-		warnx("'%s': 1 to %d, none another session's, one left to the "
-		    "world", ws, INSTALL_WS_MAX);
+		warnx("'%s': not 1-%d, taken, or none left", ws,
+		    INSTALL_WS_MAX);
 		free(ws);
 	}
 	for (j = 0; (m = world_menu(j)) != NULL; j++) {
@@ -2864,6 +2887,13 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 			continue;
 		for (x = 0; strcmp(sess_key[x][0], m->key) != 0; x++)
 			;
+		/* The language its world's, never asked. */
+		if (strcmp(m->key, "world_lang") == 0) {
+			if ((v[x] = strdup(conf_lang(conf[UPGRADE_A], lb,
+			    sizeof(lb)))) == NULL)
+				goto out;
+			continue;
+		}
 		/* The menu with no network: its first, none, if not v. */
 		menu = conf_menu(conf[UPGRADE_A], m);
 		def = menu == m->v ? m->def : menu[0];
@@ -2878,8 +2908,8 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 	share = conf_get(conf[UPGRADE_A], "share_dir", NULL, "", NULL, probe,
 	    sizeof(probe)) != NULL;
 	if (share) {
-		if ((sh = ask_choice("Join this session to the share", yesno,
-		    "no")) == NULL)
+		(void)snprintf(probe, sizeof(probe), "%s in share", nm);
+		if ((sh = ask_choice(probe, yesno, "no")) == NULL)
 			goto out;
 		share = strcmp(sh, "yes") == 0;
 		free(sh);
@@ -2908,7 +2938,9 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 			fill[7] = pk;
 			fill[8] = ap;
 			fill[9] = vm ? "nohome" : "home";
-			fill[10] = NULL;
+			fill[10] = vm ? conf_lang(conf[UPGRADE_A], lb,
+			    sizeof(lb)) : v[1];
+			fill[11] = NULL;
 		} else {
 			fill[2] = "home";
 			fill[3] = uid;
@@ -3365,7 +3397,7 @@ world_add(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 	struct statvfs		 ev, sv;
 	unsigned long long	 need, room;
 	uint8_t			 m[KEYS_MASTER_LEN];
-	char			*plan = NULL, *conf, path[64];
+	char			*plan = NULL, *conf, path[64], lb[64];
 	size_t			 plen = 0, i;
 	int			 fd = -1, test, parsed = 0, hit, sw, n, rc = -1;
 	FILE			*f;
@@ -3403,6 +3435,14 @@ world_add(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 		goto out;
 	rc = -1;
 	parsed = 1;
+	/* Its language the box's (the plan's keyboard is no one's). */
+	for (i = 0; i < ans.nworld; i++)
+		if (ans.world[i].lang != NULL) {
+			free(ans.world[i].lang);
+			if ((ans.world[i].lang = strdup(conf_lang(conf, lb,
+			    sizeof(lb)))) == NULL)
+				goto out;
+		}
 	if ((a = calloc(1, sizeof(*a))) == NULL ||
 	    (a->media.repo = strdup(in->own)) == NULL ||
 	    (a->media.kernels = strdup(in->kernels)) == NULL) {

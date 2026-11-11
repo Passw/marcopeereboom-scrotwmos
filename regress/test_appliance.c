@@ -81,8 +81,8 @@
  *   - a root's own files, laid under its root fd (under the umask the
  *     install gives each fill, 022): the locale, the fonts, foot, the
  *     resolver file (a link there kept), the root 0755, .old_root, the
- *     home's mount point only with a home, the agent, and each language's
- *     locale line enabled in libc-locales (the answer's one list); a link
+ *     home's mount point only with a home, the agent, and C.UTF-8's,
+ *     en_US's and the root's language's line enabled in libc-locales; a link
  *     in the image never sends a write out of it, and a planted link, FIFO
  *     or oversize locale file is refused;
  *   - swmtool: built with no release key it refuses; a test hook is not
@@ -1210,7 +1210,8 @@ files_in(void *arg)
 	    sizeof(kern));
 	if ((fd = open(r, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
 		return (-1);
-	rc = fill_root_files(fd, r, own, kern, "ab", f->home, f->rescue, 1);
+	rc = fill_root_files(fd, r, own, kern, "ab", "de_DE.UTF-8", f->home,
+	    f->rescue, 1);
 	(void)close(fd);
 	return (rc);
 }
@@ -6390,7 +6391,7 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 	int		 ok, s, i;
 
 	TEST("swmtool session add: a container and a VM, list, dump");
-	ok = session_run("lsa", "add\nbox\ncontainer\n6\n\n\n\n\n\n"
+	ok = session_run("lsa", "add\nbox\ncontainer\n6\n\n\n\n\n"
 	    "add\nvm3\nvm\n7\n\n\n\ndone\n", sv) == 0 &&
 	    logged("lsa", "session: written");
 	for (s = 0; ok && s < 2; s++)
@@ -6454,11 +6455,11 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 	 * what box2 left in a share is no new session's.  box3 goes too.
 	 */
 	TEST("swmtool session: a uid once given, never given again");
-	ok = ok && session_run("lsu0", "add\nbox2\ncontainer\n6\n\n\n\n\n\n"
+	ok = ok && session_run("lsu0", "add\nbox2\ncontainer\n6\n\n\n\n\n"
 	    "done\n", sv) == 0 && conf_of(espdev, efi, 0, c[0], sizeof(c[0]),
 	    b) == 0 && strstr(c[0], "session_uid[box2]\t= 500006\n") != NULL;
 	ok = ok && session_run("lsu1", "box2\nyes\ndone\n", sv) == 0 &&
-	    session_run("lsu2", "add\nbox3\ncontainer\n6\n\n\n\n\n\n"
+	    session_run("lsu2", "add\nbox3\ncontainer\n6\n\n\n\n\n"
 	    "done\n", sv) == 0;
 	for (s = 0; ok && s < 2; s++)
 		ok = conf_of(espdev, efi, s, c[s], sizeof(c[s]), b) == 0 &&
@@ -6720,7 +6721,7 @@ static void
 world_legs(char *espdev, const char *efi, const char *store)
 {
 	static const char	 add[] = "add\nab\nw2\nw2a\nw2b\ncontainer\n"
-	    "\n\n\n\n\nyes\nyes\n\n";
+	    "\n\n\n\nyes\nyes\n\n";
 	char			 pf[600], nf[600], c[2][4096], lab[4][64];
 	char			 td[POINTS_DIR_MAX + 1], tdp[PATH_MAX];
 	char			 tf[PATH_MAX + 16];
@@ -7036,7 +7037,7 @@ world_legs(char *espdev, const char *efi, const char *store)
 	TEST("swmtool world: a credential that opens a world is refused");
 	puts_to(nf, "marco banana12\nw3b lemon123\n", 0600);
 	ok = ok && session_run("lwr", "add\nab\nw3\nmarco\nw3b\ncontainer\n"
-	    "\n\n\n\n\nyes\nyes\n\n", wv) != 0 &&
+	    "\n\n\n\nyes\nyes\n\n", wv) != 0 &&
 	    logged("lwr", "open a world already");
 	if (ok && !mounted_under(efi))
 		PASS();
@@ -7170,11 +7171,11 @@ session_one_slot(char *espdev, const char *efi)
 	ok = session_run("ls1h", "done\n", sv) != 0 &&
 	    logged("ls1h", "says two slots: give each of them");
 	puts_to(pf, "rescue rescue12\n", 0600);
-	ok = ok && session_run("ls1r", "rescue\nnone\nen_US.UTF-8\n"
-	    "16384\ndone\n", sv) == 0 && logged("ls1r", "session: written") &&
+	ok = ok && session_run("ls1r", "rescue\nnone\n16384\ndone\n", sv) ==
+	    0 && logged("ls1r", "session: written") &&
 	    conf_as(espdev, efi, "rescue", "rescue12", c, sizeof(c), b) == 0 &&
 	    strstr(c, "session_net[rescue]\t= none\n") != NULL &&
-	    strstr(c, "session_env[rescue]\t= LANG=en_US.UTF-8\n") != NULL;
+	    strstr(c, "session_env[rescue]\t= LANG=C.UTF-8\n") != NULL;
 	puts_to(pf, "decoy decoy123\n", 0600);
 	sv[6] = (char *)"list";
 	ok = ok && session_run("ls1d", "", sv) == 0 &&
@@ -7258,7 +7259,7 @@ session_change(char *espdev, const char *efi, const char *store,
 	ok = ok && rc == 0 && logged("lss0", "nothing changed");
 	gpu_sys("amdbox", "0x1002\n");
 	rc = session_run("lss", "vm1\nyes\nvm2\nno\nguest\ngraphics\nab\n"
-	    "host\nnone\nen_US.UTF-8\n16384\ndone\n", sv);
+	    "host\nnone\n16384\ndone\n", sv);
 	at("nogpu", p, sizeof(p));
 	(void)setenv("SWM_SYS", p, 1);
 	ok = ok && rc == 0 && logged("lss", "session: written") &&
@@ -7270,7 +7271,7 @@ session_change(char *espdev, const char *efi, const char *store,
 		    strstr(c1[s], "= vm1\n") == NULL &&
 		    strstr(c1[s], "session_net[vm2]\t= guest\n") != NULL &&
 		    strstr(c1[s], "session_net[ab]\t= none\n") != NULL &&
-		    strstr(c1[s], "session_env[ab]\t= LANG=en_US.UTF-8\n") !=
+		    strstr(c1[s], "session_env[ab]\t= LANG=C.UTF-8\n") !=
 		    NULL && strstr(c1[s], "session_env[ab]\t= TERM=foot\n") !=
 		    NULL && strstr(c1[s], "session_pids_max[ab]\t= 16384\n") !=
 		    NULL && strstr(c1[s], "session_image[vm2]") != NULL &&
@@ -8178,7 +8179,8 @@ main(int argc, char **argv)
 		    strcmp(b.app.image[0].fill[7], "shell,firefox") == 0 &&
 		    strcmp(b.app.image[0].fill[8], "htop,mpv") == 0 &&
 		    strcmp(b.app.image[0].fill[9], "home") == 0 &&
-		    b.app.image[0].fill[10] == NULL &&
+		    strcmp(b.app.image[0].fill[10], "C.UTF-8") == 0 &&
+		    b.app.image[0].fill[11] == NULL &&
 		    strcmp(b.app.image[4].fill[6], "orchid") == 0 &&
 		    strcmp(b.app.image[4].fill[8], "") == 0 &&
 		    strcmp(b.app.image[4].fill[9], "nohome") == 0 &&
@@ -9606,8 +9608,9 @@ main(int argc, char **argv)
 	at("fr/etc/fonts/conf.d/70-no-bitmaps.conf", p, sizeof(p));
 	puts_to(p, "no\n", 0644);
 	/*
-	 * libc-locales: each language's line commented out, trailing space;
-	 * another; one that starts as a language's, its charset another.
+	 * libc-locales: C's and en_US's lines commented out, trailing space;
+	 * another; the root's language's; one that starts as a language's,
+	 * its charset another.
 	 */
 	at("fr/etc/default", p, sizeof(p));
 	(void)mkdir(p, 0755);
@@ -9651,20 +9654,14 @@ main(int argc, char **argv)
 		    strcmp((char *)got, "LANG=en_US.UTF-8\nLC_COLLATE=C\n") == 0;
 		free(got);
 		/*
-		 * Each language's line enabled, plain, the missing ones
-		 * added; the other as it was.
+		 * C.UTF-8's, en_US's and the root's language's line enabled,
+		 * plain; the others as they were, no other added.
 		 */
 		at("fr/etc/default/libc-locales", p, sizeof(p));
 		got = slurp(p, &glen);
 		ok = ok && got != NULL && strcmp((char *)got, "C.UTF-8 UTF-8\n"
 		    "en_US.UTF-8 UTF-8\n#ja_JP.UTF-8 UTF-8\n"
-		    "de_DE.UTF-8 UTF-8\n#en_US.UTF-8 ISO-8859-1\n"
-		    "en_GB.UTF-8 UTF-8\n"
-		    "fr_FR.UTF-8 UTF-8\nes_ES.UTF-8 UTF-8\nit_IT.UTF-8 UTF-8\n"
-		    "nl_NL.UTF-8 UTF-8\npt_PT.UTF-8 UTF-8\nsv_SE.UTF-8 UTF-8\n"
-		    "nb_NO.UTF-8 UTF-8\nda_DK.UTF-8 UTF-8\nfi_FI.UTF-8 UTF-8\n"
-		    "fr_BE.UTF-8 UTF-8\nde_CH.UTF-8 UTF-8\n"
-		    "pt_BR.UTF-8 UTF-8\n") == 0;
+		    "de_DE.UTF-8 UTF-8\n#en_US.UTF-8 ISO-8859-1\n") == 0;
 		free(got);
 		at("fr/etc/fonts/conf.d/70-yes-bitmaps.conf", p, sizeof(p));
 		l = readlink(p, q, sizeof(q) - 1);
@@ -9721,17 +9718,12 @@ main(int argc, char **argv)
 		size_t		 glen, wlen;
 		struct stat	 sb;
 
-		/* No libc-locales at all: made, each language's line. */
+		/* No libc-locales at all: made, the three languages' lines. */
 		at("fr2/etc/default/libc-locales", p, sizeof(p));
 		got = slurp(p, &glen);
 		ok = got != NULL && strcmp((char *)got,
 		    "C.UTF-8 UTF-8\nen_US.UTF-8 UTF-8\n"
-		    "en_GB.UTF-8 UTF-8\nde_DE.UTF-8 UTF-8\n"
-		    "fr_FR.UTF-8 UTF-8\nes_ES.UTF-8 UTF-8\nit_IT.UTF-8 UTF-8\n"
-		    "nl_NL.UTF-8 UTF-8\npt_PT.UTF-8 UTF-8\nsv_SE.UTF-8 UTF-8\n"
-		    "nb_NO.UTF-8 UTF-8\nda_DK.UTF-8 UTF-8\nfi_FI.UTF-8 UTF-8\n"
-		    "fr_BE.UTF-8 UTF-8\nde_CH.UTF-8 UTF-8\n"
-		    "pt_BR.UTF-8 UTF-8\n") == 0;
+		    "de_DE.UTF-8 UTF-8\n") == 0;
 		free(got);
 		/*
 		 * The worlds' repo, copied beside rescue's swmtool (a
@@ -11297,7 +11289,7 @@ main(int argc, char **argv)
 				fv[k] = b.app.fill[0][k];
 			fv[k++] = fmnt;
 			fv[k] = NULL;
-			ok = k == 11 && run_log("fillr", NULL, NULL, fv) == 1 &&
+			ok = k == 12 && run_log("fillr", NULL, NULL, fv) == 1 &&
 			    !logged_quiet("fillr", "usage");
 			/* Its own packages not xbps names: a misuse. */
 			fv[8] = w_bad_apps;

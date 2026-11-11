@@ -861,7 +861,7 @@ appliance_worlds(const struct install_answer *ans, const char *fill,
 		for (k = 0; k <= ans->nvm; k++) {
 			if ((k == 0 || strcmp(ans->vm[k - 1].world,
 			    aw->name) == 0) && add_image(a, w,
-			    label_new(), 0, 0, argv_of(10, fill, "fill",
+			    label_new(), 0, 0, argv_of(11, fill, "fill",
 			    how, ans->repo, a->media.repo, a->media.kernels,
 			    k > 0 ?
 			    ans->vm[k - 1].name : aw->name,
@@ -869,7 +869,8 @@ appliance_worlds(const struct install_answer *ans, const char *fill,
 			    k > 0 ? ans->vm[k - 1].apps : aw->apps,
 			    (k == 0 ? container :
 			    strcmp(ans->vm[k - 1].kind, "container") ==
-			    0) ? "home" : "nohome")) != 0) {
+			    0) ? "home" : "nohome", aw->lang != NULL ?
+			    aw->lang : answer_lang(ans->keyboard))) != 0) {
 				free(home);
 				return (-1);
 			}

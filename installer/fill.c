@@ -128,7 +128,8 @@ static void
 fill_usage(void)
 {
 	fprintf(stderr, "usage: swmtool fill root <repo> <own> <kernels> "
-	    "<session> <sets> <apps> <home|nohome> <mnt> [dark|light]\n"
+	    "<session> <sets> <apps> <home|nohome> <lang> <mnt> "
+	    "[dark|light]\n"
 	    "       swmtool fill byol <repo> <sets> <user> <keyboard> <tree> "
 	    "<mnt> [serial]\n"
 	    "       swmtool fill byol-update [--force] <tree> <mnt>\n"
@@ -364,15 +365,17 @@ out:
 }
 
 /*
- * The locales, each language's (answer_langs): its line enabled in
+ * The root's locales, C.UTF-8, FILL_LOCALE and lang (the session's, on
+ * answer_langs), alone: each its line enabled in
  * etc/default/libc-locales -- a line of it, commented out or not, made
  * the plain line, or the line added -- for xbps-reconfigure to generate;
  * and locale.conf naming FILL_LOCALE the default.
  */
 static int
-root_locale(int rootfd)
+root_locale(int rootfd, const char *lang)
 {
 	const char	*conf = "LANG=" FILL_LOCALE "\nLC_COLLATE=C\n";
+	const char	*want[] = { "C.UTF-8", FILL_LOCALE, lang, NULL };
 	const char	*l;
 	char		*in, *out = NULL, *line, *next, *p;
 	size_t		 inlen, outlen = 0, i, n;
@@ -400,7 +403,7 @@ root_locale(int rootfd)
 			next = line + strlen(line);
 		for (p = line; *p == '#'; p++)
 			;
-		for (i = 0; (l = answer_langs[i]) != NULL; i++)
+		for (i = 0; (l = want[i]) != NULL; i++)
 			if (strncmp(p, l, n = strlen(l)) == 0 &&
 			    strncmp(p + n, " UTF-8", 6) == 0)
 				break;
@@ -410,8 +413,10 @@ root_locale(int rootfd)
 		} else
 			fprintf(f, "%s\n", line);
 	}
-	for (i = 0; (l = answer_langs[i]) != NULL; i++)
-		if ((found & 1U << i) == 0)
+	/* lang FILL_LOCALE or C.UTF-8: added once. */
+	for (i = 0; (l = want[i]) != NULL; i++)
+		if ((found & 1U << i) == 0 && (i < 2 ||
+		    (strcmp(l, want[0]) != 0 && strcmp(l, want[1]) != 0)))
 			fprintf(f, "%s UTF-8\n", l);
 	if (fclose(f) != 0) {
 		warn("fclose");
@@ -855,13 +860,14 @@ static int
 fill_root(int argc, char **argv)
 {
 	const char	*repo, *own, *kernels, *session, *sets, *apps, *home;
-	const char	*mnt;
+	const char	*lang, *mnt;
 	int		 rootfd, rc, rescue, dark = 1;
 
 	/* Dark unless told light: a dom0's worlds always, a byol's asked. */
-	if (argc == 10 && strcmp(argv[9], "light") == 0)
+	if (argc == 11 && strcmp(argv[10], "light") == 0)
 		dark = 0;
-	else if (argc != 9 && (argc != 10 || strcmp(argv[9], "dark") != 0)) {
+	else if (argc != 10 && (argc != 11 || strcmp(argv[10], "dark") !=
+	    0)) {
 		fill_usage();
 		return (2);
 	}
@@ -872,16 +878,18 @@ fill_root(int argc, char **argv)
 	sets = argv[5];
 	apps = argv[6];
 	home = argv[7];
-	mnt = argv[8];
+	lang = argv[8];
+	mnt = argv[9];
 	if (mnt[0] != '/' || own[0] != '/' || kernels[0] != '/' ||
 	    !answer_valid_world_name(session) ||
 	    !answer_valid("world_packages", sets) ||
 	    !answer_valid("world_apps", apps) ||
 	    !answer_valid("repo", repo) ||
-	    (strcmp(home, "home") != 0 && strcmp(home, "nohome") != 0)) {
+	    (strcmp(home, "home") != 0 && strcmp(home, "nohome") != 0) ||
+	    !answer_valid("world_lang", lang)) {
 		warnx("fill root: a repo, the worlds' repo, the kernels and "
 		    "a mount by absolute path, a world name, its package sets, "
-		    "its own packages (or none), home or nohome");
+		    "its own packages (or none), home or nohome, a language");
 		return (2);
 	}
 	rescue = answer_has_set(sets, "rescue");
@@ -893,8 +901,8 @@ fill_root(int argc, char **argv)
 		warn("%s", mnt);
 		return (1);
 	}
-	rc = fill_root_files(rootfd, mnt, own, kernels, session, strcmp(home,
-	    "home") == 0, rescue, dark) != 0 ? 1 : 0;
+	rc = fill_root_files(rootfd, mnt, own, kernels, session, lang,
+	    strcmp(home, "home") == 0, rescue, dark) != 0 ? 1 : 0;
 	(void)close(rootfd);
 	/* The locale fill_root_files enabled, generated. */
 	if (rc == 0) {
@@ -1837,7 +1845,7 @@ fill_byol(int argc, char **argv)
 		goto out;
 	}
 	/* The locale enabled: the plan's xbps-reconfigure generates it. */
-	if (root_locale(rootfd) == 0 &&
+	if (root_locale(rootfd, answer_lang(keyboard)) == 0 &&
 	    root_desktop(rootfd, fill_font_px("/sys")) == 0 &&
 	    fill_byol_files(rootfd, mnt, user, keyboard, tree, serial) == 0)
 		rc = 0;
@@ -1875,12 +1883,14 @@ root_prompt(int rootfd, const char *session)
 
 int
 fill_root_files(int rootfd, const char *mnt, const char *own,
-    const char *kernels, const char *session, int home, int rescue, int dark)
+    const char *kernels, const char *session, const char *lang, int home,
+    int rescue, int dark)
 {
 	/* The screen's density, read once for the whole root. */
 	int	px = fill_font_px("/sys");
 
-	if (root_locale(rootfd) != 0 || root_desktop(rootfd, px) != 0 ||
+	if (root_locale(rootfd, lang) != 0 ||
+	    root_desktop(rootfd, px) != 0 ||
 	    root_dark(rootfd, dark, px) != 0 ||
 	    root_prompt(rootfd, session) != 0 ||
 	    root_session(rootfd, mnt, own, kernels, session, home,
@@ -2059,12 +2069,13 @@ cmd_fill(int argc, char **argv)
 	 * rescue's tools around the image (upgrade_fill_jail), its package
 	 * scripts never reaching the rest of rescue.
 	 */
-	if (argc == 10 && strcmp(argv[1], "jail") == 0) {
+	if (argc == 11 && strcmp(argv[1], "jail") == 0) {
 		const char	*av[] = { "/" APPLIANCE_TOOL_DIR "/"
 		    APPLIANCE_TOOL, "fill", "root", argv[2], argv[3], argv[4],
-		    argv[5], argv[6], argv[7], argv[8], "/target", NULL };
+		    argv[5], argv[6], argv[7], argv[8], argv[9], "/target",
+		    NULL };
 
-		return (upgrade_fill_jail(argv[9], av) != 0);
+		return (upgrade_fill_jail(argv[10], av) != 0);
 	}
 	if (argc == 4 && strcmp(argv[1], "kernels") == 0)
 		return (fill_kernels(argv[2], argv[3], -1));
