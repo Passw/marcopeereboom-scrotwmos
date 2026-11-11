@@ -35,6 +35,7 @@
  */
 
 #include "bin/scrotwmd/chromium_flags.h"
+#include "bin/scrotwmd/spawn_cmd.h"
 #include "bin/scrotwmd/frame_copy.h"
 #include "bin/scrotwmd/frame_give.h"
 #include "bin/scrotwmd/bufs.h"
@@ -2062,6 +2063,7 @@ bus_handle_spawn(struct bus_msg *msg)
 	const char		*cmd;
 	pid_t			 pid;
 	char			 tokbuf[128];
+	char			 run[BUS_SPAWN_CMD_MAX + sizeof("exec ")];
 	int			 logpipe[2];
 
 	/*
@@ -2084,6 +2086,8 @@ bus_handle_spawn(struct bus_msg *msg)
 	}
 
 	wlr_log(WLR_INFO, "spawn: %s", cmd);
+	if (spawn_cmd_exec(cmd, run, sizeof(run)) < 0)
+		return;
 
 	/*
 	 * Create pipe for capturing child stdout+stderr.
@@ -2181,11 +2185,11 @@ bus_handle_spawn(struct bus_msg *msg)
 
 		argv[0] = (char *)shell;
 		argv[1] = (char *)"-c";
-		argv[2] = (char *)cmd;
+		argv[2] = run;
 		argv[3] = NULL;
 
 		wlr_log(WLR_INFO, "spawn: child exec: %s -c '%s'",
-		    shell, cmd);
+		    shell, run);
 
 		execve(shell, argv, envp);
 		_exit(127);

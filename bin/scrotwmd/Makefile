@@ -102,7 +102,7 @@ GUEST_SRCS = ../../kernel/fb_cmdline.c ../../kernel/count.c \
 # swm-wl's own: the seat's clipboard (wl_clip.h), the log sink (wl_log.h).
 CLIP_SRCS = ../swm-wl/wl_clip.c ../swm-wl/wl_log.c
 OBJS = $(B)/main.o $(B)/bufs.o $(B)/frame_copy.o $(B)/frame_give.o \
-	$(B)/chromium_flags.o \
+	$(B)/chromium_flags.o $(B)/spawn_cmd.o \
 	$(B)/guest.o \
 	$(B)/guest_frame.o \
 	$(B)/guest_gpu.o \
@@ -193,7 +193,7 @@ VENUS = $(A)/venus.o
 MESA_VER := $(shell awk '$$1 == "mesa" { print $$2 }' ../swm-wl/upstream)
 MESA_INC = $(DOM0)/src/mesa-$(MESA_VER)/include
 AGENT_OBJS = $(A)/obj/main.o $(A)/obj/bufs.o $(A)/obj/frame_copy.o \
-	$(A)/obj/frame_give.o $(A)/obj/chromium_flags.o \
+	$(A)/obj/frame_give.o $(A)/obj/chromium_flags.o $(A)/obj/spawn_cmd.o \
 	$(A)/obj/guest.o \
 	$(A)/obj/guest_frame.o \
 	$(A)/obj/guest_gpu.o $(A)/obj/guest_kms.o $(A)/obj/guest_mesa.o \
