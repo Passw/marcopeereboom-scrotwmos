@@ -136,6 +136,19 @@ int	monitor_keys_gpu_rec_name(const struct gpu_rom_id *id, char *name);
  */
 int	monitor_keys_gpu_list(int dirfd, struct gpu_rom_rec *out, size_t max,
 	    size_t *n, size_t *more);
+/*
+ * A NIC measured on its box (gpu_rom.h, gpu_nic_rec): its record read
+ * (gpu_nic_rec_read's 0, 1 or -1; no master, 1), sealed (its length, or
+ * 0), named (0, or -1), and the world's listed (as monitor_keys_gpu_list).
+ */
+struct gpu_nic_rec;
+int	monitor_keys_nic(int dirfd, const struct gpu_rom_id *id,
+	    struct gpu_nic_rec *rec);
+size_t	monitor_keys_nic_rec(const struct gpu_nic_rec *rec, char *name,
+	    uint8_t *out, size_t cap);
+int	monitor_keys_nic_name(const struct gpu_rom_id *id, char *name);
+int	monitor_keys_nic_list(int dirfd, struct gpu_nic_rec *out, size_t max,
+	    size_t *n, size_t *more);
 
 /*
  * The world's share (KEYS_BLOB_SHARE): open its blob, named by the held

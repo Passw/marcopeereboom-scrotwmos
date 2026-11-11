@@ -376,6 +376,42 @@ monitor_keys_gpu_list(int dirfd, struct gpu_rom_rec *out, size_t max,
 }
 
 int
+monitor_keys_nic(int dirfd, const struct gpu_rom_id *id,
+    struct gpu_nic_rec *rec)
+{
+	if (!monitor_keys_have() || dirfd < 0)
+		return (1);
+	return (gpu_nic_rec_read(dirfd, ms->master, id, rec));
+}
+
+size_t
+monitor_keys_nic_rec(const struct gpu_nic_rec *rec, char *name, uint8_t *out,
+    size_t cap)
+{
+	if (!monitor_keys_have())
+		return (0);
+	return (gpu_nic_rec_seal(ms->master, rec, name, out, cap));
+}
+
+int
+monitor_keys_nic_name(const struct gpu_rom_id *id, char *name)
+{
+	if (!monitor_keys_have())
+		return (-1);
+	return (gpu_nic_rec_name(ms->master, id, name));
+}
+
+int
+monitor_keys_nic_list(int dirfd, struct gpu_nic_rec *out, size_t max,
+    size_t *n, size_t *more)
+{
+	*n = *more = 0;
+	if (!monitor_keys_have())
+		return (1);
+	return (gpu_nic_rec_list(dirfd, ms->master, out, max, n, more));
+}
+
+int
 monitor_keys_share(int storefd, uint8_t *key, size_t keylen, char *label,
     size_t labellen)
 {

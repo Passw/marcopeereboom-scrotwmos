@@ -52,7 +52,12 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		44	/* v44: SLEEP's why line;
+#define HELPER_VERSION		45	/* v45: NIC_MEASURE, a NIC
+					 * measured on its box (F5);
+					 * NET_STATUS's measurement;
+					 * GPU_ROMS's and GPU_REVOKE's
+					 * kind; GPU_HELD_MEASURED;
+					 * v44: SLEEP's why line;
 					 * v43: NET_STATUS's uplink ids
 					 * and class; UNMEASURED;
 					 * v42: GPU_ROMS and GPU_REVOKE,
@@ -127,6 +132,7 @@
 #define HELPER_OP_WIFI		18	/* F5: the world's networks, a choice */
 #define HELPER_OP_GPU_ROMS	19	/* F9: the world's ROM records */
 #define HELPER_OP_GPU_REVOKE	20	/* F9: a ROM record evicted */
+#define HELPER_OP_NIC_MEASURE	21	/* F5: a NIC measured, approved */
 
 /* Maximum total size of the string table (64 KiB). */
 #define HELPER_STR_MAX		(64 * 1024)
@@ -367,9 +373,16 @@ struct helper_net_status {
 	uint32_t	on_switch;	/* sessions on a switch port */
 	uint32_t	on_tap;		/* on the dom0's tap */
 	uint32_t	without;	/* on neither */
+	/* The NIC measured on this box this boot (mon_nicm), "" none. */
+	char		measure_addr[HELPER_NET_NAME];
+	uint16_t	measure_vendor;
+	uint16_t	measure_device;
+	uint32_t	measure_step;	/* HELPER_NICM_STEP_* */
+	uint32_t	measure_fail;	/* FAILED: the step not reached */
+	uint32_t	measure_pad;	/* 0 */
 };
 _Static_assert(sizeof(struct helper_net_status) ==
-    32 + 2 * HELPER_NET_NAME + 24 + 4 * HELPER_NET_DNS + 12,
+    32 + 3 * HELPER_NET_NAME + 24 + 4 * HELPER_NET_DNS + 12 + 16,
     "helper_net_status is packed");
 
 /*
@@ -903,7 +916,9 @@ struct helper_gpu_approve {
 
 /*
  * GPU_ROMS (F9): every ROM record of the world's on swmdata, each as F9
- * approved it, by address; GPUs no longer in the box among them.  The
+ * approved it, by address, then each NIC measured on this box and
+ * approved in F5 (HELPER_ROM_KIND_NIC); GPUs no longer in the box among
+ * them.  The
  * reply's status says why there is none; F9 finds which are in the box
  * by GPU_STATUS.
  */
@@ -912,11 +927,14 @@ struct helper_gpu_rom {
 	char		addr[HELPER_GPU_ADDR];	/* dddd:bb:dd.f, NUL'd */
 	uint32_t	vendor, device, subvendor, subdevice;
 	uint32_t	src;		/* gpu_rom.h GPU_ROM_SRC_* */
-	uint32_t	pad;		/* 0 */
+	uint32_t	kind;		/* HELPER_ROM_KIND_* */
 	uint64_t	len, watched;	/* bytes read, bytes the walk covers */
 	uint64_t	when;		/* the approval, s since 1970 */
-	uint8_t		sha[32];
+	uint8_t		sha[32];	/* a NIC's: its net VM kernel's */
 };
+#define HELPER_ROM_KIND_ROM	0	/* a ROM approved in F9 */
+#define HELPER_ROM_KIND_NIC	1	/* a NIC measured here: no ROM, no
+					 * size, src GPU_ROM_SRC_NONE */
 #define HELPER_ROMS_OK		0
 #define HELPER_ROMS_NO_WORLD	1	/* no world's master, no swmdata */
 #define HELPER_ROMS_UNREAD	2	/* /swmdata/gpu did not read */
@@ -942,7 +960,27 @@ _Static_assert(sizeof(struct helper_gpu_roms) == 16 + 16 * 96,
 struct helper_gpu_revoke {
 	char		addr[HELPER_GPU_ADDR];	/* dddd:bb:dd.f, NUL'd */
 	uint32_t	vendor, device, subvendor, subdevice;
+	uint32_t	kind;		/* HELPER_ROM_KIND_*: which record */
 };
+_Static_assert(sizeof(struct helper_gpu_revoke) == HELPER_GPU_ADDR + 20,
+    "helper_gpu_revoke is packed");
+
+/*
+ * NIC_MEASURE (F5, doc/design-nic-measure.md): START measures the NIC at
+ * addr on this box (mon_nicm_start); APPROVE records the one that
+ * passed, vendor:device as F5 showed it (mon_nicm_approve).  The reply
+ * is a helper_resp whose status is HELPER_NICM_*; its progress is
+ * NET_STATUS's.
+ */
+#define HELPER_NICM_START	1
+#define HELPER_NICM_APPROVE	2
+struct helper_nic_measure {
+	uint32_t	act;		/* HELPER_NICM_START, _APPROVE */
+	char		addr[HELPER_GPU_ADDR];	/* dddd:bb:dd.f, NUL'd */
+	uint16_t	vendor, device;
+};
+_Static_assert(sizeof(struct helper_nic_measure) == 4 + HELPER_GPU_ADDR + 4,
+    "helper_nic_measure is packed");
 #define HELPER_REVOKE_OK	0
 #define HELPER_REVOKE_NONE	1	/* no record of it */
 #define HELPER_REVOKE_BUSY	2	/* its check is running */

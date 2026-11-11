@@ -1981,7 +1981,11 @@ gpu_roms_check(struct helper_gpu_roms *r)
 	for (i = 0; i < r->n; i++)
 		if (memchr(r->r[i].addr, '\0', sizeof(r->r[i].addr)) ==
 		    NULL || !gpu_addr_ok(r->r[i].addr) ||
-		    r->r[i].src > GPU_ROM_SRC_BOOT || r->r[i].pad != 0 ||
+		    r->r[i].src > GPU_ROM_SRC_BOOT ||
+		    r->r[i].kind > HELPER_ROM_KIND_NIC ||
+		    (r->r[i].kind == HELPER_ROM_KIND_NIC &&
+		    (r->r[i].src != GPU_ROM_SRC_NONE || r->r[i].len != 0 ||
+		    r->r[i].watched != 0)) ||
 		    r->r[i].vendor > 0xffff || r->r[i].device > 0xffff ||
 		    r->r[i].subvendor > 0xffff || r->r[i].subdevice > 0xffff)
 			return (-1);
@@ -2046,7 +2050,11 @@ gpu_rom_line(const struct helper_gpu_rom *r, const char *state, char *buf,
 	if (gmtime_r(&t, &tm) == NULL || strftime(day, sizeof(day),
 	    "%Y-%m-%d", &tm) == 0)
 		(void)strlcpy(day, "?", sizeof(day));
-	if (r->src == GPU_ROM_SRC_NONE)
+	if (r->kind == HELPER_ROM_KIND_NIC)
+		(void)snprintf(buf, len, "%s %04x:%04x %04x:%04x, measured "
+		    "here %s, approved, %s", r->addr, r->vendor, r->device,
+		    r->subvendor, r->subdevice, day, state);
+	else if (r->src == GPU_ROM_SRC_NONE)
 		(void)snprintf(buf, len, "%s %04x:%04x %04x:%04x, no ROM, "
 		    "recorded %s, %s", r->addr, r->vendor, r->device,
 		    r->subvendor, r->subdevice, day, state);

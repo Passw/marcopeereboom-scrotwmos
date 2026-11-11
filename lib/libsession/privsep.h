@@ -373,6 +373,13 @@ int	privsep_gpu_roms(struct helper_gpu_roms *r);
  * HELPER_REVOKE_*, or -1 with no answer.
  */
 int	privsep_gpu_revoke(const struct helper_gpu_rom *rom);
+/*
+ * F5's measurement of the NIC at addr on this box, or its approval with
+ * vendor:device as F5 showed them (NIC_MEASURE, act HELPER_NICM_START or
+ * _APPROVE): the monitor's answer, HELPER_NICM_*, or -1 with no answer.
+ */
+int	privsep_nic_measure(uint32_t act, const char *addr, uint16_t vendor,
+	    uint16_t device);
 
 /*
  * The monitor's side of DEVICE (privsep.c), and its unit test's, under

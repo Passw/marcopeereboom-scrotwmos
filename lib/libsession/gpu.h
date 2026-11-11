@@ -353,7 +353,8 @@ void	gpu_hand_status_line(const struct helper_gpu *h, char *buf,
  * GPU's in this boot.  A ROM read: its source, how much is watched, the
  * digest's start, the approval's day.  No ROM image (an install's NIC
  * record, or an approval of a card with none): "no ROM", the day it was
- * recorded; no size, no digest.
+ * recorded; no size, no digest.  A NIC measured here
+ * (HELPER_ROM_KIND_NIC): "measured here", the day, "approved".
  */
 struct helper_gpu_rom;
 void	gpu_rom_line(const struct helper_gpu_rom *r, const char *state,

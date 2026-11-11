@@ -484,13 +484,18 @@ privsep_net_status(struct helper_net_status *s)
 	    s->trunk < HELPER_NET_TRUNK_OFF ||
 	    s->trunk > HELPER_NET_TRUNK_MAX ||
 	    s->dom0 < HELPER_NET_DOM0_HOST ||
-	    s->dom0 > HELPER_NET_DOM0_BOUND) {
+	    s->dom0 > HELPER_NET_DOM0_BOUND ||
+	    s->measure_step > HELPER_NICM_STEP_MAX ||
+	    s->measure_fail > HELPER_NICM_STEP_MAX ||
+	    (s->measure_step == HELPER_NICM_STEP_FAILED) !=
+	    (s->measure_fail != 0) || s->measure_pad != 0) {
 		warnx("driver-privsep: bad net-status response");
 		memset(s, 0, sizeof(*s));
 		return (-1);
 	}
 	s->uplink_name[HELPER_NET_NAME - 1] = '\0';
 	s->dom0_if[HELPER_NET_NAME - 1] = '\0';
+	s->measure_addr[HELPER_NET_NAME - 1] = '\0';
 	if (s->ndns > HELPER_NET_DNS)
 		s->ndns = HELPER_NET_DNS;
 	return (0);
@@ -1011,10 +1016,31 @@ privsep_gpu_revoke(const struct helper_gpu_rom *rom)
 	body.device = rom->device;
 	body.subvendor = rom->subvendor;
 	body.subdevice = rom->subdevice;
+	body.kind = rom->kind;
 	if ((rc = privsep_call(HELPER_OP_GPU_REVOKE, &body, sizeof(body),
 	    NULL, 0, err, sizeof(err))) < 0)
 		warnx("driver-privsep: GPU_REVOKE: %s", err);
 	return (rc < 0 || rc > HELPER_REVOKE_MAX ? -1 : rc);
+}
+
+int
+privsep_nic_measure(uint32_t act, const char *addr, uint16_t vendor,
+    uint16_t device)
+{
+	struct helper_nic_measure	body;
+	char				err[HELPER_ERR_MAX + 1];
+	int				rc;
+
+	memset(&body, 0, sizeof(body));
+	if (strlcpy(body.addr, addr, sizeof(body.addr)) >= sizeof(body.addr))
+		return (-1);
+	body.act = act;
+	body.vendor = vendor;
+	body.device = device;
+	if ((rc = privsep_call(HELPER_OP_NIC_MEASURE, &body, sizeof(body),
+	    NULL, 0, err, sizeof(err))) < 0)
+		warnx("driver-privsep: NIC_MEASURE: %s", err);
+	return (rc < 0 || rc > HELPER_NICM_MAX ? -1 : rc);
 }
 
 const struct session_driver session_driver_privsep = {

@@ -48,6 +48,7 @@
 #include "lib/libsession/mon_place.h"
 #include "lib/libsession/mon_tm.h"
 #include "lib/libsession/mon_scrub.h"
+#include "lib/libsession/mon_nicm.h"
 #include "lib/libsession/mon_netfw.h"
 #include "lib/libsession/mon_wifi.h"
 #include "lib/libsession/mon_warm.h"
@@ -340,6 +341,16 @@ static struct dev_box	devs = { .disp = -1 };
 static struct mon_scrub		monitor_scrub = { .phase = MON_SCRUB_IDLE,
 				    .child = -1, .ch = -1 };
 /*
+ * A NIC measured on this box (mon_nicm.h, doc/design-nic-measure.md):
+ * F5's; its scratch VM's control end, kept till its reap (-1 none); the
+ * net VM's kernel digest, which a record binds (ok 0: none read).
+ */
+static struct mon_nicm		monitor_nicm = { .g = -1, .pid = -1,
+				    .group = -1 };
+static int			monitor_nicm_ctl = -1;
+static uint8_t			monitor_netvm_kernel[GPU_ROM_SHA];
+static int			monitor_netvm_kernel_ok;
+/*
  * The gfx VM (mon_gfxvm.h, doc/design-gfx-vm.md): the monitor's own child,
  * its display backend, its slots' vmm-gfx beside it; its VMM's stderr and
  * each slot's vmm-gfx's.  mon_gfxvm_init at the loop's start, before any
@@ -433,6 +444,8 @@ static int	monitor_trunk_can_run(void);
 static void	monitor_gfx_find(void);
 static void	monitor_trunk_nics_end(int status);
 static void	monitor_trunk_gone(int status, uint32_t code, int raise);
+static uint32_t	monitor_nic_revoke(const struct gpu_rom_id *id);
+static void	monitor_nicm_gone(void);
 
 /*
  * The trunk's VMM, or a VM's vmm-gfx, is a file the operator's tree may
@@ -1965,6 +1978,15 @@ handle_net_status(int ctl_fd)
 		out.uplink_vendor = (uint16_t)f->vendor;
 		out.uplink_device = (uint16_t)f->device;
 		out.uplink_cls = f->cls;
+	}
+	/* The NIC measured on this box, this boot's last. */
+	if (monitor_nicm.g >= 0) {
+		(void)strlcpy(out.measure_addr, monitor_nicm.id.addr,
+		    sizeof(out.measure_addr));
+		out.measure_vendor = (uint16_t)monitor_nicm.id.vendor;
+		out.measure_device = (uint16_t)monitor_nicm.id.device;
+		out.measure_step = monitor_nicm.step;
+		out.measure_fail = monitor_nicm.fail;
 	}
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 		if (!msessions[i].active)
@@ -3988,6 +4010,12 @@ reap_sessions(void)
 		/* The hand-off's take, probe or hold child. */
 		if (mon_scrub_reaped(&monitor_scrub, pid, status))
 			continue;
+		/* A NIC's measurement's scratch VM: the hold next. */
+		if (mon_nicm_reaped(&monitor_nicm, &devs, pid, status)) {
+			warnx("nicm: scratch VM pid %d ended", (int)pid);
+			monitor_nicm_gone();
+			continue;
+		}
 		if ((code = net_trunk_reaped(&monitor_trunk, pid, status,
 		    (uint64_t)monitor_now_ms())) != 0) {
 			monitor_trunk_gone(status, code, 1);
@@ -4068,6 +4096,12 @@ kill_all_sessions(void)
 		(void)session_cleanup(NET_TRUNK_NAME);
 	}
 	monitor_held_free_all();
+	/* A NIC's measurement's scratch VM, for good. */
+	if (monitor_nicm.pid != -1) {
+		(void)session_kill(monitor_nicm.pid, 0, 5000, NULL);
+		monitor_nicm.pid = -1;
+		monitor_nicm_gone();
+	}
 	/* The gfx VM and its slots' vmm-gfx, for good. */
 	monitor_gfxvm_stop();
 	/* The screen VM and its vmm-gfx, for good. */
@@ -5075,8 +5109,9 @@ static int
 handle_gpu_roms(int ctl_fd)
 {
 	struct gpu_rom_rec	 rec[HELPER_GPU_ROMS];
+	struct gpu_nic_rec	 nic[HELPER_GPU_ROMS];
 	struct helper_gpu_roms	 r;
-	size_t			 i, n = 0, more = 0;
+	size_t			 i, n = 0, more = 0, nn = 0, nmore = 0;
 	int			 rc;
 
 	memset(&r, 0, sizeof(r));
@@ -5101,6 +5136,24 @@ handle_gpu_roms(int ctl_fd)
 		r.r[i].watched = rec[i].watched;
 		r.r[i].when = rec[i].when;
 		memcpy(r.r[i].sha, rec[i].sha, sizeof(r.r[i].sha));
+	}
+	/* Then the NICs measured here, in the room the ROMs left. */
+	if (rc == 0 && monitor_keys_nic_list(monitor_gpu_dir, nic,
+	    HELPER_GPU_ROMS - n, &nn, &nmore) == 0) {
+		for (i = 0; i < nn; i++, r.n++) {
+			(void)strlcpy(r.r[r.n].addr, nic[i].id.addr,
+			    sizeof(r.r[r.n].addr));
+			r.r[r.n].vendor = nic[i].id.vendor;
+			r.r[r.n].device = nic[i].id.device;
+			r.r[r.n].subvendor = nic[i].id.subvendor;
+			r.r[r.n].subdevice = nic[i].id.subdevice;
+			r.r[r.n].kind = HELPER_ROM_KIND_NIC;
+			r.r[r.n].src = GPU_ROM_SRC_NONE;
+			r.r[r.n].when = nic[i].when;
+			memcpy(r.r[r.n].sha, nic[i].kernel,
+			    sizeof(r.r[r.n].sha));
+		}
+		r.more += (uint32_t)nmore;
 	}
 	return (send_record(ctl_fd, &r, sizeof(r)));
 }
@@ -5127,8 +5180,15 @@ handle_gpu_revoke(int ctl_fd)
 	id.device = body.device;
 	id.subvendor = body.subvendor;
 	id.subdevice = body.subdevice;
-	status = gpu_addr_ok(body.addr) ? mon_scrub_revoke(&monitor_scrub,
-	    &devs, &id) : HELPER_REVOKE_NONE;
+	if (body.kind == HELPER_ROM_KIND_NIC)
+		status = gpu_addr_ok(body.addr) ? monitor_nic_revoke(&id) :
+		    HELPER_REVOKE_NONE;
+	else if (body.kind != HELPER_ROM_KIND_ROM)
+		status = HELPER_REVOKE_NONE;
+	else
+		status = gpu_addr_ok(body.addr) ?
+		    mon_scrub_revoke(&monitor_scrub, &devs, &id) :
+		    HELPER_REVOKE_NONE;
 	if (status != HELPER_REVOKE_OK)
 		warnx("gpu: %s: %s", body.addr, gpu_revoke_words(status));
 	return (send_status(ctl_fd, status));
@@ -5322,6 +5382,310 @@ monitor_trunk_nics_end(int status)
 		    devs.fn[devs.g[monitor_trunk_nic[i]].fi].addr);
 		monitor_trunk_nic[i] = -1;
 	}
+}
+
+/* A VM's functions on -F for the scratch VM of a NIC's measurement. */
+static char	monitor_nicm_fns[MON_SCRUB_FNS * MON_SCRUB_ADDR];
+
+/* 64 hex digits into out: 0, or -1. */
+static int
+monitor_hex32(const char *hex, uint8_t out[GPU_ROM_SHA])
+{
+	unsigned int	v;
+	size_t		i;
+
+	if (strlen(hex) != 2 * GPU_ROM_SHA)
+		return (-1);
+	for (i = 0; i < GPU_ROM_SHA; i++) {
+		if (!isxdigit((unsigned char)hex[2 * i]) ||
+		    !isxdigit((unsigned char)hex[2 * i + 1]) ||
+		    sscanf(hex + 2 * i, "%2x", &v) != 1)
+			return (-1);
+		out[i] = (uint8_t)v;
+	}
+	return (0);
+}
+
+/*
+ * A NIC's measurement's scratch VM (mon_nicm.h): the trunk's config and
+ * kernel, the net VM's, NIC g given whole as the trunk's are
+ * (monitor_give_whole), no port ever sent; its control end kept till its
+ * reap.  Its pid and its kernel's digest, or -1: the card ready, or
+ * ended to the hold.
+ */
+static pid_t
+monitor_nicm_launch(size_t g, uint8_t kernel[GPU_ROM_SHA])
+{
+	struct session_config	cfg;
+	struct gpu_pick		pick;
+	char			errbuf[256], bad[SESSION_PATH_MAX] = "";
+	pid_t			pid;
+	int			c, gr, ctl;
+
+	if (!monitor_trunk_can_run() ||
+	    !monitor_tree_bin_ok(monitor_trunk_vmm, bad, sizeof(bad))) {
+		warnx("nicm: no swm-vmm the net VM may run%s%s",
+		    bad[0] != '\0' ? ": " : "", bad);
+		return (-1);
+	}
+	if (net_trunk_config(&cfg, monitor_trunk_vmm, errbuf,
+	    sizeof(errbuf)) != 0 ||
+	    session_vm_files_open(&cfg, errbuf, sizeof(errbuf)) != 0) {
+		warnx("nicm: %s", errbuf);
+		return (-1);
+	}
+	if (monitor_hex32(cfg.kernel_hash, kernel) != 0 ||
+	    session_net_open(&cfg, errbuf, sizeof(errbuf)) != 0) {
+		warnx("nicm: the scratch VM: %s", cfg.kernel_hash[0] == '\0' ?
+		    "no kernel digest" : errbuf);
+		session_vm_files_close(&cfg);
+		return (-1);
+	}
+	ctl = cfg.net_port;
+	cfg.net_port = 0;
+	if (monitor_give_whole(g, "nicm", NET_TRUNK_NAME, &pick, &c, &gr,
+	    monitor_nicm_fns, sizeof(monitor_nicm_fns)) != 0) {
+		(void)close(ctl);
+		session_vm_files_close(&cfg);
+		session_net_close(&cfg);
+		return (-1);
+	}
+	cfg.net_port = ctl;
+	cfg.vfio_container = c;
+	cfg.vfio_group[0] = gr;
+	cfg.vfio_fns = monitor_nicm_fns;
+	if (mon_netfw_open("/" KEYS_FIRMWARE_DIR KEYS_FIRMWARE_NETVM, &cfg,
+	    errbuf, sizeof(errbuf)) == 0 && errbuf[0] != '\0')
+		warnx("nicm: no firmware: %s", errbuf);
+	cfg.net_dns = privsep_dns;
+	memcpy(cfg.net_ntp, privsep_ntp.a, sizeof(cfg.net_ntp));
+	cfg.net_ntp_n = privsep_ntp.n;
+	pid = monitor_launch(&cfg);
+	cfg.net_port = 0;
+	session_vm_files_close(&cfg);
+	session_net_close(&cfg);
+	if (pid < 0) {
+		(void)close(ctl);
+		(void)session_cleanup(NET_TRUNK_NAME);
+		mon_scrub_end(&devs, g, GPU_HELD_NONE, 0, 0);
+		warnx("nicm: the scratch VM's launch failed");
+		return (-1);
+	}
+	monitor_nicm_ctl = ctl;
+	monitor_out_take(&monitor_trunk_out, &monitor_out_main, "nicm");
+	return (pid);
+}
+
+static uint64_t
+monitor_nicm_now(void)
+{
+	return ((uint64_t)monitor_now_ms());
+}
+
+static void
+monitor_nicm_kill(pid_t pid)
+{
+	(void)kill(pid, SIGKILL);
+}
+
+/*
+ * F5's approval: the NIC's record sealed and written here, the user's
+ * answer waiting on it, as F9's ROM record (monitor_gpu_record).
+ */
+static int
+monitor_nicm_record(const struct gpu_nic_rec *rec)
+{
+	uint8_t	blob[KEYS_BLOB_OVERHEAD + GPU_NIC_REC_LEN];
+	char	name[KEYS_BLOB_NAME_LEN + 1];
+	size_t	n;
+	int	rc;
+
+	if (monitor_gpu_dir < 0 || (n = monitor_keys_nic_rec(rec, name, blob,
+	    sizeof(blob))) == 0)
+		return (-1);
+	rc = monitor_gpu_put(monitor_gpu_dir, name, blob, n);
+	explicit_bzero(blob, sizeof(blob));
+	warnx("nicm: %s %04x:%04x: %s", rec->id.addr, rec->id.vendor,
+	    rec->id.device, rc == 0 ? "approved in F5, recorded" :
+	    "the approval's record not written");
+	return (rc);
+}
+
+static const struct mon_nicm_ops	monitor_nicm_ops = {
+	.now = monitor_nicm_now,
+	.launch = monitor_nicm_launch,
+	.kill = monitor_nicm_kill,
+	.say = monitor_scrub_say,
+	.record = monitor_nicm_record,
+};
+
+/* Its scratch VM reaped: its control end, its output, its cgroup. */
+static void
+monitor_nicm_gone(void)
+{
+	if (monitor_nicm_ctl >= 0)
+		(void)close(monitor_nicm_ctl);
+	monitor_nicm_ctl = -1;
+	monitor_out_close(&monitor_trunk_out);
+	(void)session_cleanup(NET_TRUNK_NAME);
+}
+
+/* NIC g's identity: its address, its ids and its subsystem's (sysfs). */
+static void
+monitor_nic_id(size_t g, struct gpu_rom_id *id)
+{
+	const struct gpu_fn	*f = &devs.fn[devs.g[g].fi];
+	char			 dir[PATH_MAX], v[32];
+
+	memset(id, 0, sizeof(*id));
+	(void)strlcpy(id->addr, f->addr, sizeof(id->addr));
+	id->vendor = f->vendor;
+	id->device = f->device;
+	if (snprintf(dir, sizeof(dir), "/sys/bus/pci/devices/%s", f->addr) >=
+	    (int)sizeof(dir))
+		return;
+	if (sys_line(dir, "subsystem_vendor", v, sizeof(v)) == 0)
+		id->subvendor = (uint32_t)strtoul(v, NULL, 16);
+	if (sys_line(dir, "subsystem_device", v, sizeof(v)) == 0)
+		id->subdevice = (uint32_t)strtoul(v, NULL, 16);
+}
+
+/*
+ * The NICs measured here and approved (doc/design-nic-measure.md), at the
+ * loop's start: each NIC its release row leaves unmeasured, its record
+ * read; one that holds for its card, address, group and the net VM's
+ * kernel is allowed for the boot (mon_nicm_apply), each said.  The
+ * kernel's digest read once, only with such a NIC in the box.
+ */
+static void
+monitor_nic_here(void)
+{
+	static const char *const	 w[] = {
+		[GPU_NIC_REC_DEVICE] = "another card",
+		[GPU_NIC_REC_GROUP] = "another IOMMU group",
+		[GPU_NIC_REC_KERNEL] = "another net VM kernel",
+	};
+	char			 root[SESSION_PATH_MAX], blob[SESSION_PATH_MAX];
+	char			 hash[SESSION_HASH_MAX], err[256];
+	struct gpu_nic_rec	 rec;
+	struct gpu_rom_id	 id;
+	off_t			 n;
+	size_t			 g;
+	int			 fd, rc, why;
+
+	for (g = 0; g < devs.ng; g++) {
+		if (!dev_box_measurable(&devs, g))
+			continue;
+		if (!monitor_netvm_kernel_ok) {
+			if (session_launcher_tree(root, sizeof(root), NULL, err,
+			    sizeof(err)) != 0 || (fd = kernel_blob_resolve(root,
+			    NULL, "netvm", (off_t)SESSION_VM_FILE_MAX, blob,
+			    sizeof(blob), hash, sizeof(hash), &n, err,
+			    sizeof(err))) < 0) {
+				warnx("nicm: the net VM's kernel: %s", err);
+				return;
+			}
+			(void)close(fd);
+			if (monitor_hex32(hash, monitor_netvm_kernel) != 0)
+				return;
+			monitor_netvm_kernel_ok = 1;
+		}
+		monitor_nic_id(g, &id);
+		rc = monitor_keys_nic(monitor_gpu_dir, &id, &rec);
+		if (mon_nicm_apply(&devs, g, &id, rc, &rec,
+		    monitor_netvm_kernel, &why))
+			warnx("nicm: %s: measured here, approved: allowed",
+			    id.addr);
+		else if (why >= GPU_NIC_REC_DEVICE &&
+		    why <= GPU_NIC_REC_KERNEL)
+			warnx("nicm: %s: its record: %s: not used", id.addr,
+			    w[why]);
+		else if (rc < 0)
+			warnx("nicm: %s: its record does not open", id.addr);
+	}
+}
+
+/*
+ * F9's delete of a NIC's record: removed, as a ROM record is
+ * (monitor_gpu_record_drop's way); the card, if in the box, its release
+ * row back; ready, to the hold; the trunk's, the trunk ended.
+ * HELPER_REVOKE_*.
+ */
+static uint32_t
+monitor_nic_revoke(const struct gpu_rom_id *id)
+{
+	char	name[KEYS_BLOB_NAME_LEN + 1];
+	size_t	g, i;
+
+	if (monitor_gpu_dir < 0 || monitor_keys_nic_name(id, name) != 0)
+		return (HELPER_REVOKE_NO_WORLD);
+	for (g = 0; g < devs.ng; g++)
+		if (strcmp(devs.fn[devs.g[g].fi].addr, id->addr) == 0)
+			break;
+	if (g < devs.ng && (devs.g[g].hand == GPU_HAND_TAKING ||
+	    devs.g[g].hand == GPU_HAND_PROBING ||
+	    devs.g[g].hand == GPU_HAND_HOLDING || ((int)g == monitor_nicm.g &&
+	    mon_nicm_busy(&monitor_nicm))))
+		return (HELPER_REVOKE_BUSY);
+	if (unlinkat(monitor_gpu_dir, name, 0) != 0) {
+		if (errno == ENOENT)
+			return (HELPER_REVOKE_NONE);
+		warn("nicm: %s: its record stays", id->addr);
+		return (HELPER_REVOKE_WRITE);
+	}
+	if (fsync(monitor_gpu_dir) != 0)
+		warn("nicm: %s: its record's removal not synced", id->addr);
+	warnx("nicm: %s %04x:%04x: its record deleted in F9", id->addr,
+	    id->vendor, id->device);
+	if (g == devs.ng || devs.fn[devs.g[g].fi].vendor != id->vendor ||
+	    devs.fn[devs.g[g].fi].device != id->device ||
+	    !dev_box_is_here(&devs, g))
+		return (HELPER_REVOKE_OK);
+	(void)dev_box_here(&devs, g, 0);
+	if ((int)g == monitor_nicm.g)
+		monitor_nicm.step = HELPER_NICM_STEP_NONE;
+	if (devs.g[g].hand == GPU_HAND_READY)
+		mon_scrub_end(&devs, g, GPU_HELD_NONE, 0, 0);
+	for (i = 0; i < SESSION_VFIO_GROUPS; i++)
+		if (monitor_trunk_nic[i] == (int)g)
+			monitor_trunk_kill("ends: a NIC's record deleted in F9");
+	return (HELPER_REVOKE_OK);
+}
+
+/*
+ * NIC_MEASURE (F5): START measures the NIC named on this box, the trunk
+ * ended first -- its scratch VMs are the trunk's name; APPROVE records
+ * the one that passed, and the trunk ended, so the next one takes it.
+ * The reply's status is the answer.
+ */
+static int
+handle_nic_measure(int ctl_fd)
+{
+	struct helper_nic_measure	body;
+	uint32_t			status;
+
+	if (readn(ctl_fd, &body, sizeof(body)) != 0) {
+		warnx("monitor: failed to read NIC_MEASURE body");
+		return (-1);	/* stream dead */
+	}
+	body.addr[sizeof(body.addr) - 1] = '\0';
+	if (!gpu_addr_ok(body.addr) || !privsep_uplink)
+		status = HELPER_NICM_NONE;
+	else if (body.act == HELPER_NICM_START) {
+		status = mon_nicm_start(&monitor_nicm, &devs, body.addr);
+		if (status == HELPER_NICM_OK)
+			monitor_trunk_kill("ends: a NIC measured in F5");
+	} else if (body.act == HELPER_NICM_APPROVE) {
+		status = mon_nicm_approve(&monitor_nicm, &devs, body.addr,
+		    body.vendor, body.device, (uint64_t)time(NULL));
+		if (status == HELPER_NICM_OK)
+			monitor_trunk_kill("ends: a NIC approved in F5, the "
+			    "next trunk takes it");
+	} else
+		status = HELPER_NICM_NONE;
+	if (status != HELPER_NICM_OK)
+		warnx("nicm: %s: %s", body.addr, mon_nicm_answer(status));
+	return (send_status(ctl_fd, status));
 }
 
 /*
@@ -7352,7 +7716,9 @@ monitor_trunk_tick(void)
 	reach[NET_TAG_BACKUP - 1] = monitor_backup.reach;
 	if (ports[NET_TAG_BACKUP - 1] >= 0)
 		live++;
-	startable = monitor_trunk_can_run() && mon_scrub_net_settled(&devs);
+	/* A NIC's measurement runs its scratch VMs by the trunk's name. */
+	startable = monitor_trunk_can_run() && mon_scrub_net_settled(&devs) &&
+	    !mon_nicm_busy(&monitor_nicm);
 	if (startable && net_trunk_due_ms(&monitor_trunk, live, now) == 0) {
 		pid = -1;
 		if (!monitor_tree_bin_ok(monitor_trunk_vmm, bad, sizeof(bad))) {
@@ -8284,6 +8650,7 @@ static const struct {
 	{ HELPER_OP_WIFI, handle_wifi },
 	{ HELPER_OP_GPU_ROMS, handle_gpu_roms },
 	{ HELPER_OP_GPU_REVOKE, handle_gpu_revoke },
+	{ HELPER_OP_NIC_MEASURE, handle_nic_measure },
 	{ HELPER_OP_TM_SET, handle_tm_set },
 	{ HELPER_OP_TM_LIST, handle_tm_list },
 	{ HELPER_OP_SLEEP, handle_sleep },
@@ -8339,8 +8706,10 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	}
 	if (privsep_byol)
 		device_gpu_read("/sys", "/proc/iomem", "/proc/cmdline");
-	monitor_gpu_gate();
 	monitor_gpu_dir_open();
+	/* The NICs measured here, before the gate says which has none. */
+	monitor_nic_here();
+	monitor_gpu_gate();
 	mon_gfxvm_init(&monitor_gfxvm);
 	mon_log_init(&monitor_gfxvm_out);
 	mon_screen_init(&monitor_screen);
@@ -8431,6 +8800,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	mon_log_init(&monitor_trunk_out);
 	/* The hand-off, on the box's held GPUs. */
 	mon_scrub_init(&monitor_scrub, &monitor_scrub_ops, "/sys", "/dev");
+	mon_nicm_init(&monitor_nicm, &monitor_nicm_ops);
 	mon_log_init(&monitor_place_out);
 	/* Its mappings' tag, before a child that maps one is forked. */
 	if (dmcrypt_tag() == NULL)
@@ -8553,6 +8923,16 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		    mon_scrub_tick(&monitor_scrub, &devs, 0);
 		if (hand_wait < trunk_wait)
 			trunk_wait = hand_wait;
+		/*
+		 * A NIC's measurement: its next step, after the hand-off's,
+		 * the trunk it ended reaped first (its scratch VMs take the
+		 * trunk's name).
+		 */
+		if (!monitor_quit && monitor_trunk.pid == -1) {
+			hand_wait = mon_nicm_tick(&monitor_nicm, &devs);
+			if (hand_wait < trunk_wait)
+				trunk_wait = hand_wait;
+		}
 		/* The gfx VM: its DELs, its end, its start (mon_gfxvm.h). */
 		gfxvm_wait = monitor_gfxvm_tick();
 		if (gfxvm_wait < trunk_wait)

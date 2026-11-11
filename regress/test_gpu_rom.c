@@ -517,6 +517,12 @@ test_f9_line(void)
 	tally_check(strcmp(buf, "0000:59:00.0 8086:15f3 8086:0000, no ROM, "
 	    "recorded 2026-10-26, not in box") == 0,
 	    "F9: a NIC's record with no ROM: recorded, no size, no digest");
+	r.kind = HELPER_ROM_KIND_NIC;
+	r.when = 1794355200;
+	gpu_rom_line(&r, "here", buf, sizeof(buf));
+	tally_check(strcmp(buf, "0000:59:00.0 8086:15f3 8086:0000, measured "
+	    "here 2026-11-11, approved, here") == 0,
+	    "F9: a NIC measured here: its day, approved");
 }
 
 /* An image at rom + at: n sectors, last or not, its PCIR at 0x1c. */
@@ -617,7 +623,7 @@ test_no_write(const char *src)
 int
 main(int argc, char *argv[])
 {
-	tally_plan(68);
+	tally_plan(69);
 	printf("a held GPU's ROM record:\n");
 	test_format();
 	test_reader();

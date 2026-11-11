@@ -27,6 +27,7 @@
 #include "lib/libsession/gpu.h"
 #include "lib/libsession/helper.h"
 #include "lib/libsession/mon_scrub.h"
+#include "lib/libsession/mon_nicm.h"
 #include "lib/libsession/privsep.h"
 #include "tally.h"
 
@@ -1190,7 +1191,7 @@ test_net_status(void)
 	pid_t				pid;
 	int				sv[2], i, status, rv;
 
-	for (i = 0; i < 6; i++) {
+	for (i = 0; i < 10; i++) {
 		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
 			ASSERT(0, "socketpair");
 		if ((pid = fork()) == 0) {
@@ -1216,11 +1217,30 @@ test_net_status(void)
 			sent.gen = 3;
 			sent.ndns = 2;
 			sent.on_switch = 2;
+			(void)snprintf(sent.measure_addr, HELPER_NET_NAME,
+			    "0000:00:14.3");
+			sent.measure_vendor = 0x8086;
+			sent.measure_device = 0x7af0;
+			sent.measure_step = HELPER_NICM_STEP_FAILED;
+			sent.measure_fail = HELPER_NICM_STEP_RESET;
 			switch (i) {
 			case 1:
 				memset(sent.uplink_name, 'x', HELPER_NET_NAME);
 				memset(sent.dom0_if, 'y', HELPER_NET_NAME);
+				memset(sent.measure_addr, 'z', HELPER_NET_NAME);
 				sent.ndns = 99;
+				break;
+			case 6:
+				sent.measure_step = HELPER_NICM_STEP_MAX + 1;
+				break;
+			case 7:
+				sent.measure_fail = HELPER_NICM_STEP_MAX + 1;
+				break;
+			case 8:
+				sent.measure_step = HELPER_NICM_STEP_OK;
+				break;
+			case 9:
+				sent.measure_pad = 1;
 				break;
 			case 2:
 				sent.uplink = 0;
@@ -1263,16 +1283,24 @@ test_net_status(void)
 			ASSERT(s.uplink_vendor == 0x8086 &&
 			    s.uplink_device == 0x15f3 &&
 			    s.uplink_cls == 0x020000, "its ids and class");
+			ASSERT(strcmp(s.measure_addr, "0000:00:14.3") == 0 &&
+			    s.measure_device == 0x7af0 &&
+			    s.measure_step == HELPER_NICM_STEP_FAILED &&
+			    s.measure_fail == HELPER_NICM_STEP_RESET,
+			    "the measurement: its card, its step, its fail");
 		} else if (i == 1) {
 			ASSERT(rv == 0, "a reply with long names is taken");
 			ASSERT(strlen(s.uplink_name) == HELPER_NET_NAME - 1 &&
-			    strlen(s.dom0_if) == HELPER_NET_NAME - 1,
+			    strlen(s.dom0_if) == HELPER_NET_NAME - 1 &&
+			    strlen(s.measure_addr) == HELPER_NET_NAME - 1,
 			    "a name with no NUL is cut, not read past");
 			ASSERT(s.ndns == HELPER_NET_DNS, "ndns capped");
 		} else
 			ASSERT(rv == -1 && s.uplink == 0 && s.trunk == 0 &&
 			    s.dom0 == 0 && s.uplink_name[0] == '\0',
-			    "a state of 0 or out of range: refused, zeroed");
+			    "a state of 0 or out of range, a step past its "
+			    "last, a fail without FAILED, a pad: refused, "
+			    "zeroed");
 	}
 	privsep_monitor_fd = -1;
 	ASSERT(privsep_net_status(&s) == -1 && s.trunk == 0,
@@ -2548,7 +2576,7 @@ test_device(void)
 int
 main(void)
 {
-	tally_plan(75);
+	tally_plan(76);
 	printf("=== helper_wire round-trip tests ===\n");
 
 	test_bus_mode_minimal();
@@ -5318,6 +5346,7 @@ test_gpu_revoke(void)
 	rom.device = 0x28b8;
 	rom.subvendor = 0x1458;
 	rom.subdevice = 0x4108;
+	rom.kind = HELPER_ROM_KIND_NIC;
 	for (i = 0; i < sizeof(answer) / sizeof(answer[0]); i++) {
 		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
 			ASSERT(0, "socketpair");
@@ -5331,7 +5360,8 @@ test_gpu_revoke(void)
 			    strcmp(body.addr, "0000:01:00.0") != 0 ||
 			    body.vendor != 0x10de || body.device != 0x28b8 ||
 			    body.subvendor != 0x1458 ||
-			    body.subdevice != 0x4108)
+			    body.subdevice != 0x4108 ||
+			    body.kind != HELPER_ROM_KIND_NIC)
 				_exit(1);
 			memset(&resp, 0, sizeof(resp));
 			resp.magic = HELPER_MAGIC_RESP;
@@ -5348,7 +5378,8 @@ test_gpu_revoke(void)
 		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
 			;
 		ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0,
-		    "gpu: GPU_REVOKE: the command and the GPU whole");
+		    "gpu: GPU_REVOKE: the command and the GPU whole, its "
+		    "record's kind");
 		ASSERT(answer[i] <= HELPER_REVOKE_MAX ?
 		    rv == (int)answer[i] : rv == -1,
 		    "gpu: GPU_REVOKE: the answer returned, one past the "
@@ -5363,6 +5394,72 @@ test_gpu_revoke(void)
 }
 
 /*
+ * NIC_MEASURE against a fake monitor: START and APPROVE, each with its
+ * card whole; each answer returned, one past HELPER_NICM_MAX refused
+ * (-1); an address too long never sent; the words of each.
+ */
+static void
+test_nic_measure(void)
+{
+	static const uint32_t		answer[] = { HELPER_NICM_OK,
+					    HELPER_NICM_ROW, HELPER_NICM_BUSY,
+					    HELPER_NICM_WRITE,
+					    HELPER_NICM_MAX + 1 };
+	struct helper_nic_measure	body;
+	struct helper_resp		resp;
+	struct helper_cmd		cmd;
+	pid_t				pid;
+	size_t				i;
+	uint32_t			act;
+	int				sv[2], status, rv;
+
+	for (i = 0; i < sizeof(answer) / sizeof(answer[0]); i++) {
+		act = i % 2 == 0 ? HELPER_NICM_START : HELPER_NICM_APPROVE;
+		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+			ASSERT(0, "socketpair");
+		if ((pid = fork()) == 0) {
+			(void)close(sv[0]);
+			if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+			    cmd.magic != HELPER_MAGIC_REQ ||
+			    cmd.version != HELPER_VERSION ||
+			    cmd.op != HELPER_OP_NIC_MEASURE ||
+			    fake_readn(sv[1], &body, sizeof(body)) != 0 ||
+			    body.act != act ||
+			    strcmp(body.addr, "0000:59:00.0") != 0 ||
+			    body.vendor != 0x8086 || body.device != 0x15f3)
+				_exit(1);
+			memset(&resp, 0, sizeof(resp));
+			resp.magic = HELPER_MAGIC_RESP;
+			resp.pid = -1;
+			resp.status = answer[i];
+			_exit(write(sv[1], &resp, sizeof(resp)) ==
+			    (ssize_t)sizeof(resp) ? 0 : 1);
+		}
+		(void)close(sv[1]);
+		privsep_monitor_fd = sv[0];
+		rv = privsep_nic_measure(act, "0000:59:00.0", 0x8086, 0x15f3);
+		privsep_monitor_fd = -1;
+		(void)close(sv[0]);
+		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+			;
+		ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+		    "nic: NIC_MEASURE: the command, its act and its card");
+		ASSERT(answer[i] <= HELPER_NICM_MAX ?
+		    rv == (int)answer[i] : rv == -1,
+		    "nic: NIC_MEASURE: the answer returned, one past the "
+		    "refusals refused");
+	}
+	ASSERT(privsep_nic_measure(HELPER_NICM_START,
+	    "0000:59:00.0-much-too-long", 0x8086, 0x15f3) == -1,
+	    "nic: NIC_MEASURE: an address past its field never sent");
+	ASSERT(strcmp(mon_nicm_answer(HELPER_NICM_OK), "OK") == 0 &&
+	    strcmp(mon_nicm_answer(HELPER_NICM_GATE), "failed DMA checks") ==
+	    0 && strcmp(mon_nicm_answer(HELPER_NICM_MAX + 1), "no monitor") ==
+	    0, "nic: NIC_MEASURE's words, one past the codes no monitor");
+	PASS("nic: NIC_MEASURE, its card and its answers");
+}
+
+/*
  * GPU_ROMS against a fake monitor: the bare command; 16 records whole;
  * each field out of range refused, zeroed.
  */
@@ -5374,7 +5471,7 @@ test_gpu_roms(void)
 	struct helper_cmd		cmd;
 	pid_t				pid;
 	int				sv[2], i, k, status, rv;
-	const int			cases = 10;
+	const int			cases = 13;
 
 	for (i = 0; i < cases; i++) {
 		memset(&sent, 0, sizeof(sent));
@@ -5417,10 +5514,25 @@ test_gpu_roms(void)
 			sent.r[3].src = GPU_ROM_SRC_BOOT + 1;
 			break;
 		case 8:
-			sent.r[3].pad = 1;
+			sent.r[3].kind = HELPER_ROM_KIND_NIC + 1;
 			break;
 		case 9:
 			sent.r[3].subdevice = 0x10000;
+			break;
+		case 10:
+			/* A NIC measured here, its source a card's ROM. */
+			sent.r[3].kind = HELPER_ROM_KIND_NIC;
+			break;
+		case 11:
+			sent.r[3].kind = HELPER_ROM_KIND_NIC;
+			sent.r[3].src = GPU_ROM_SRC_NONE;
+			sent.r[3].len = 0;
+			break;
+		case 12:
+			/* Its record whole: no ROM, no size, its kernel. */
+			sent.r[3].kind = HELPER_ROM_KIND_NIC;
+			sent.r[3].src = GPU_ROM_SRC_NONE;
+			sent.r[3].len = sent.r[3].watched = 0;
 			break;
 		default:
 			break;
@@ -5450,15 +5562,17 @@ test_gpu_roms(void)
 			;
 		ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0,
 		    "gpu: GPU_ROMS: the bare command");
-		if (i == 0)
+		if (i == 0 || i == 12)
 			ASSERT(rv == 0 && memcmp(&r, &sent, sizeof(r)) == 0,
-			    "gpu: GPU_ROMS: 16 records arrive whole");
+			    "gpu: GPU_ROMS: 16 records arrive whole, a NIC's "
+			    "among them");
 		else
 			ASSERT(rv == -1 && r.n == 0 && r.r[0].addr[0] == '\0',
 			    "gpu: GPU_ROMS: a field out of range refused, "
 			    "zeroed");
 	}
-	PASS("gpu: GPU_ROMS, 16 records whole, each bad field refused");
+	PASS("gpu: GPU_ROMS, 16 records whole, each bad field refused, a "
+	    "NIC's with a ROM's size refused");
 }
 
 /*
@@ -5736,6 +5850,7 @@ test_gpu_hold(void)
 	test_gpu_status();
 	test_gpu_approve();
 	test_gpu_revoke();
+	test_nic_measure();
 	test_gpu_roms();
 	test_gpu_hang_lines();
 	gpu_root_rm();
