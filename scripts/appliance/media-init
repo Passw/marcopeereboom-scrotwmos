@@ -353,7 +353,7 @@ net_try() {
 # dhcpcd -- none runs while the network is not up, so one is a stray,
 # started just before the Ctrl-C -- and the links' addresses.  A Wi-Fi
 # card the installed dom0 cannot use (swmtool survey --nic, F5's words)
-# said above the question: the stick drives it, the box will not.  Exit 0
+# said above the question: works now, none after install.  Exit 0
 # with the mirror answering, $NONET for none, $WIZARD at the end of
 # input.
 net_ask() {
@@ -363,7 +363,7 @@ net_ask() {
 	done
 	_w=$(wifi_dev)
 	[ -z "$_w" ] || _w=$("$SWMTOOL" survey --nic "${_w%% *}" 2>/dev/null)
-	[ -z "$_w" ] || say "Wi-Fi: stick only ($_w)"
+	[ -z "$_w" ] || say "Wi-Fi after install: none ($_w)"
 	while :; do
 		_link=$(wired_if)
 		_c=wired/none
