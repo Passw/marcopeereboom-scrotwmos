@@ -190,9 +190,18 @@ struct monitor_session {
 	 * waited on: its VMM's exit runs VFIO's close reset, which can wait
 	 * 60 s.  A destroy sends SIGTERM at gpu_term_at and SIGKILL at
 	 * gpu_kill_at (ms, 0 done) from the loop, and its reap gives the GPU
-	 * back (monitor_vm_gpu_end); gpu_sig is the last signal sent.
+	 * back (monitor_vm_gpu_end); gpu_sig is the last signal sent.  A
+	 * session ended for an uplink (monitor_nic_waits_end) the same.
 	 */
 	int		gpu;
+	/*
+	 * Its config asked a network, and it got none for want of a NIC
+	 * (net_trunk_nic_waits): ended when F5 approves one, by the
+	 * destroy's signals below, so its next start is on the switch;
+	 * uplink_end once so, its end no alert of its own.
+	 */
+	int		nic_waits;
+	int		uplink_end;
 	int		gpu_destroy;
 	int		gpu_sig;
 	uint64_t	gpu_term_at;
@@ -446,6 +455,7 @@ static void	monitor_trunk_nics_end(int status);
 static void	monitor_trunk_gone(int status, uint32_t code, int raise);
 static uint32_t	monitor_nic_revoke(const struct gpu_rom_id *id);
 static void	monitor_nicm_gone(void);
+static void	monitor_waiters(struct net_trunk_waiter *);
 
 /*
  * The trunk's VMM, or a VM's vmm-gfx, is a file the operator's tree may
@@ -1971,7 +1981,7 @@ handle_net_status(int ctl_fd)
 	out.uplink = HELPER_NET_UPLINK_NONE;
 	if (privsep_uplink || monitor_trunk_nic[0] >= 0) {
 		out.uplink = mon_scrub_net_uplink(&devs, monitor_trunk_nic[0],
-		    &i);
+		    mon_nicm_busy(&monitor_nicm) ? monitor_nicm.g : -1, &i);
 		if (i >= 0)
 			f = &devs.fn[devs.g[i].fi];
 	}
@@ -1990,6 +2000,13 @@ handle_net_status(int ctl_fd)
 		out.measure_device = (uint16_t)monitor_nicm.id.device;
 		out.measure_step = monitor_nicm.step;
 		out.measure_fail = monitor_nicm.fail;
+		if (monitor_nicm.step == HELPER_NICM_STEP_OK) {
+			struct net_trunk_waiter	w[MONITOR_MAX_SESSIONS];
+
+			monitor_waiters(w);
+			out.measure_ends = (uint32_t)net_trunk_waits_n(w,
+			    MONITOR_MAX_SESSIONS);
+		}
 	}
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 		if (!msessions[i].active)
@@ -3936,6 +3953,11 @@ monitor_session_ended(struct monitor_session *ms, int status)
 	if (ms->gpu_destroy && WIFSIGNALED(status) &&
 	    WTERMSIG(status) == ms->gpu_sig)
 		return;
+	/* So is an approval's, however its VMM exits: its alert was raised. */
+	if (ms->uplink_end) {
+		warnx("session %s: ended for the uplink", ms->name);
+		return;
+	}
 	if (WIFEXITED(status) && WEXITSTATUS(status) != 0) {
 		es = session_end_str(ms->kind == SESSION_KIND_VM,
 		    WEXITSTATUS(status));
@@ -5683,6 +5705,61 @@ monitor_nic_revoke(const struct gpu_rom_id *id)
 }
 
 /*
+ * A NIC approved in F5: each session that has no network for want of one
+ * (nic_waits) ended, as a destroy ends a VM with a GPU -- SIGTERM now,
+ * SIGKILL 5 s on, from the loop, its reap the end -- its alert
+ * (ALERT_END_UPLINK) now, its name the session's, none at its end.  A
+ * VM's NIC is made at its launch, never added after, so the compositor
+ * starts it again at its next spawn (spawn_custom), on the switch.  A
+ * record applied at the monitor's start needs none: it comes before any
+ * session.
+ */
+/* The sessions as an approval sees them (net_trunk_waits_n), into w. */
+static void
+monitor_waiters(struct net_trunk_waiter *w)
+{
+	int	i;
+
+	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
+		w[i].name = msessions[i].name;
+		w[i].active = msessions[i].active;
+		w[i].waits = msessions[i].nic_waits;
+		w[i].ending = msessions[i].gpu_destroy ||
+		    msessions[i].uplink_end;
+	}
+}
+
+static void
+monitor_nic_waits_end(void)
+{
+	struct net_trunk_waiter	 w[MONITOR_MAX_SESSIONS];
+	struct monitor_session	*ms;
+	char			 names[256];
+	uint64_t		 now = (uint64_t)monitor_now_ms();
+	int			 i;
+
+	monitor_waiters(w);
+	if (net_trunk_waits_end(w, MONITOR_MAX_SESSIONS, names,
+	    sizeof(names)) == 0)
+		return;
+	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
+		ms = &msessions[i];
+		if (!ms->nic_waits || w[i].waits)
+			continue;
+		ms->nic_waits = 0;
+		ms->uplink_end = 1;
+		ms->gpu_destroy = 1;
+		ms->gpu_term_at = now;
+		ms->gpu_kill_at = now + 5000;
+		warnx("session %s: ended for the uplink; its next spawn starts "
+		    "it on the switch", ms->name);
+		mon_async_raise(&monitor_alerts, ALERT_END_UPLINK,
+		    monitor_slot_tag(ms), ms->name, now);
+	}
+	warnx("NET: sessions restarted for uplink: %s", names);
+}
+
+/*
  * NIC_MEASURE (F5): START measures the NIC named on this box, the trunk
  * ended first -- its scratch VMs are the trunk's name; APPROVE records
  * the one that passed, and the trunk ended, so the next one takes it.
@@ -5717,9 +5794,11 @@ handle_nic_measure(int ctl_fd)
 	} else if (body.act == HELPER_NICM_APPROVE) {
 		status = mon_nicm_approve(&monitor_nicm, &devs, body.addr,
 		    body.vendor, body.device, (uint64_t)time(NULL));
-		if (status == HELPER_NICM_OK)
+		if (status == HELPER_NICM_OK) {
 			monitor_trunk_kill("ends: a NIC approved in F5, the "
 			    "next trunk takes it");
+			monitor_nic_waits_end();
+		}
 	} else
 		status = HELPER_NICM_NONE;
 	if (status != HELPER_NICM_OK)
@@ -6341,6 +6420,9 @@ handle_create(int ctl_fd)
 		cfg.net = net_trunk_nat_path(ct, monitor_trunk_can_run(),
 		    monitor_nics_ok(), monitor_nat_nic, privsep_byol,
 		    cfg.run_uid);
+		ms->nic_waits = cfg.net == SESSION_NET_NONE &&
+		    net_trunk_nic_waits(ct, monitor_trunk_can_run(),
+		    monitor_nat_nic, privsep_byol, cfg.run_uid);
 		if (cfg.net == SESSION_NET_SWITCH)
 			warnx("session %s: %s, on the switch: the net VM "
 			    "routes it", cfg.name != NULL ? cfg.name : "-",

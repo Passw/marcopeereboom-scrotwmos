@@ -218,6 +218,38 @@ void	net_trunk_killed(struct net_trunk *t, int ours);
  * SESSION_NET_SWITCH, SESSION_NET_NAT (the dom0's tap),
  * SESSION_NET_HOST or SESSION_NET_NONE.
  */
+/*
+ * Whether a nat session has no network for want of a NIC alone: none now
+ * (net_trunk_nat_path with no NIC), the switch once the net VM has one.
+ * Such a session is ended when a NIC is approved (F5), so its next start
+ * is on the switch.  1 or 0.
+ */
+int	net_trunk_nic_waits(int container, int can_run, int dom0_lease,
+	    int byol, uid_t run_uid);
+
+/*
+ * A session as an approval sees it: its name, whether it runs, waits
+ * for a NIC (net_trunk_nic_waits at its start), and is ending already
+ * (a destroy's signals sent or due).
+ */
+struct net_trunk_waiter {
+	const char	*name;
+	int		 active;
+	int		 waits;
+	int		 ending;
+};
+
+/* How many of w[0..n) an approval ends: running, waiting, not ending. */
+size_t	net_trunk_waits_n(const struct net_trunk_waiter *w, size_t n);
+
+/*
+ * The approval's ends: each of w[0..n) net_trunk_waits_n counts, waits
+ * cleared and ending set; their names, ", " between, into names (len
+ * bytes, at least 1; cut short at its end; "" none).  How many.
+ */
+size_t	net_trunk_waits_end(struct net_trunk_waiter *w, size_t n,
+	    char *names, size_t len);
+
 int	net_trunk_nat_path(int container, int can_run, int nic,
 	    int dom0_lease, int byol, uid_t run_uid);
 

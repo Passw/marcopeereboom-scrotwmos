@@ -439,6 +439,42 @@ test_reap_end(void)
 	    net_trunk_nat_path(0, 1, 1, 0, 0, 0) == SESSION_NET_SWITCH,
 	    "nat path: a VM on the switch with a trunk and a NIC; else "
 	    "the dom0's tap with a lease; else none");
+	/* Which sessions an approval ends: running, waiting, not ending. */
+	{
+		struct net_trunk_waiter	w[] = {
+			{ "work", 1, 1, 0 },	/* ended */
+			{ "dev", 1, 0, 0 },	/* on the switch, a tap */
+			{ "mail", 1, 1, 1 },	/* a destroy under way */
+			{ "gone", 0, 1, 0 },	/* its slot free */
+			{ "play", 1, 1, 0 },	/* ended */
+		};
+		char			names[16];
+
+		tally_check(net_trunk_waits_n(w, 5) == 2 &&
+		    net_trunk_waits_end(w, 5, names, sizeof(names)) == 2 &&
+		    strcmp(names, "work, play") == 0 && !w[0].waits &&
+		    w[0].ending && w[4].ending && !w[1].ending &&
+		    w[2].waits && w[3].waits && !w[3].ending &&
+		    net_trunk_waits_n(w, 5) == 0 &&
+		    net_trunk_waits_end(w, 5, names, sizeof(names)) == 0 &&
+		    names[0] == '\0', "nic waits: an approval ends each "
+		    "running session that waits, not one ending already, "
+		    "not twice; their names");
+		w[0].waits = w[4].waits = 1;
+		w[0].ending = w[4].ending = 0;
+		tally_check(net_trunk_waits_end(w, 5, names, 8) == 2 &&
+		    strcmp(names, "work, p") == 0, "nic waits: the names "
+		    "cut short, every one ended");
+	}
+	tally_check(net_trunk_nic_waits(0, 1, 0, 0, 1000) &&
+	    net_trunk_nic_waits(1, 1, 0, 0, 1000) &&
+	    !net_trunk_nic_waits(0, 1, 1, 0, 1000) &&
+	    !net_trunk_nic_waits(1, 1, 0, 1, 1000) &&
+	    !net_trunk_nic_waits(0, 0, 0, 0, 1000) &&
+	    !net_trunk_nic_waits(1, 1, 0, 0, 0),
+	    "nic waits: none for want of a NIC alone, a VM's or a "
+	    "container's; not one on the dom0's tap or the host's, with no "
+	    "trunk, or a container as uid 0");
 	tally_check(net_trunk_nat_path(1, 1, 1, 0, 0,
 	    1000) == SESSION_NET_SWITCH &&
 	    net_trunk_nat_path(1, 1, 0, 1, 0, 1000) == SESSION_NET_NONE &&
@@ -1053,7 +1089,7 @@ test_guards(void)
 int
 main(void)
 {
-	tally_plan(100);
+	tally_plan(103);
 
 	fprintf(stderr, "=== net_trunk ===\n");
 	test_start();

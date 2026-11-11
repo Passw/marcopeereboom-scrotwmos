@@ -1240,7 +1240,7 @@ test_net_status(void)
 				sent.measure_step = HELPER_NICM_STEP_OK;
 				break;
 			case 9:
-				sent.measure_pad = 1;
+				sent.measure_ends = 1;
 				break;
 			case 2:
 				sent.uplink = 0;
@@ -5504,6 +5504,16 @@ test_nic_f5(void)
 	mon_nicm_f5_line(&s, line, sizeof(line));
 	ASSERT_STR(line, "  MEASURE 0000:59:00.0: OK    Enter: approve "
 	    "0000:59:00.0 8086:15f3", "f5: OK: Enter approve, its ids");
+	s.measure_ends = 3;
+	mon_nicm_f5_line(&s, line, sizeof(line));
+	ASSERT_STR(line, "  MEASURE 0000:59:00.0: OK    Enter: approve "
+	    "0000:59:00.0 8086:15f3, ends 3 sessions", "f5: OK: Enter "
+	    "approve, the sessions it ends");
+	s.measure_ends = 1;
+	mon_nicm_f5_line(&s, line, sizeof(line));
+	ASSERT_STR(line, "  MEASURE 0000:59:00.0: OK    Enter: approve "
+	    "0000:59:00.0 8086:15f3, ends 1 session", "f5: OK: one session");
+	s.measure_ends = 0;
 	ASSERT(mon_nicm_f5_key(&s, '\r', addr, &v, &d) == HELPER_NICM_APPROVE &&
 	    strcmp(addr, "0000:59:00.0") == 0 && d == 0x15f3 &&
 	    mon_nicm_f5_key(&s, 'm', addr, &v, &d) == 0,

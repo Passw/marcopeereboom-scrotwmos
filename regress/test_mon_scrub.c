@@ -2795,14 +2795,14 @@ seam_trunk(struct dev_box *box, struct mon_scrub *s)
 
 	ok = box->g[0].hand == GPU_HAND_READY && mon_scrub_cycles(box, 0) &&
 	    mon_scrub_net_settled(box) &&
-	    mon_scrub_net_uplink(box, -1, &g) == HELPER_NET_UPLINK_HELD &&
+	    mon_scrub_net_uplink(box, -1, -1, &g) == HELPER_NET_UPLINK_HELD &&
 	    g == 0 && mon_scrub_uplink(box, &g) == HELPER_NET_UPLINK_NOT;
 	ok = ok && gpu_name(box, GPU_ROLE_NET) == 0 &&
 	    seam_launch(0, k) != -1 && seam_gives == gives + 1;
 	return (ok && box->g[0].hand == GPU_HAND_IN_USE &&
 	    strcmp(box->g[0].user, NET_TRUNK_NAME) == 0 &&
-	    mon_scrub_net_uplink(box, 0, &g) == HELPER_NET_UPLINK_HELD &&
-	    g == 0 && mon_scrub_net_uplink(box, -1, &g) ==
+	    mon_scrub_net_uplink(box, 0, -1, &g) == HELPER_NET_UPLINK_HELD &&
+	    g == 0 && mon_scrub_net_uplink(box, -1, -1, &g) ==
 	    HELPER_NET_UPLINK_NOT && s->phase == MON_SCRUB_IDLE);
 }
 
@@ -2815,7 +2815,8 @@ test_nicm_seam(void)
 	struct gpu_rom_id	 id;
 	uint8_t			 bx[GPU_ROM_SHA];
 	size_t			 r;
-	int			 i, rc, held_used = 0, takes, ok, why;
+	int			 i, rc, held_used = 0, takes, ok, why, g;
+	int			 ready_seen = 0, ready_up = 0;
 
 	printf("a NIC measured on its box, through the hand-off:\n");
 	faults_off();
@@ -2873,6 +2874,15 @@ test_nicm_seam(void)
 		reap(&s);
 		(void)mon_scrub_tick(&s, &hbox, pfd.fd >= 0 &&
 		    pfd.revents != 0);
+		/* Ready for its scratch VM: never F5's uplink. */
+		if (mon_nicm_busy(&m) && hbox.g[0].hand == GPU_HAND_READY) {
+			ready_seen++;
+			if (mon_scrub_net_uplink(&hbox, -1, m.g, &g) ==
+			    HELPER_NET_UPLINK_HELD ||
+			    mon_scrub_net_uplink(&hbox, -1, -1, &g) !=
+			    HELPER_NET_UPLINK_HELD)
+				ready_up++;
+		}
 		(void)mon_nicm_tick(&m, &hbox);
 		if (hbox.g[0].hand == GPU_HAND_HELD &&
 		    hbox.g[0].hand_why == GPU_HELD_USED)
@@ -2896,6 +2906,8 @@ test_nicm_seam(void)
 	    !dev_box_is_here(&hbox, 0) && strcmp(drv_of(GPU0), "") == 0,
 	    "seam: held, given under the trunk's name, reset, taken again "
 	    "(never held as used), given again, back on pci-stub: OK");
+	check(ready_seen > 0 && ready_up == 0, "seam: ready for a scratch "
+	    "VM while measured: never F5's uplink");
 	check(mon_nicm_approve(&m, &hbox, GPU0, PCI_VENDOR_NVIDIA, 0x28b8,
 	    1794355200) == HELPER_NICM_OK && mon_scrub_pick(&hbox) == 0 &&
 	    dev_box_is_here(&hbox, 0) && !mon_nicm_busy(&m),
@@ -2913,7 +2925,7 @@ test_nicm_seam(void)
 	(void)dev_box_here(&hbox, 0, 0);
 	seam_drive(&s, &m);
 	ok = hbox.g[0].hand == GPU_HAND_CHECK && !mon_scrub_cycles(&hbox, 0) &&
-	    mon_scrub_net_uplink(&hbox, -1, &i) ==
+	    mon_scrub_net_uplink(&hbox, -1, -1, &i) ==
 	    HELPER_NET_UPLINK_UNMEASURED;
 	id = nicm_rec.id;
 	memset(bx, 0x5e, sizeof(bx));
@@ -2930,7 +2942,7 @@ test_nicm_seam(void)
 int
 main(void)
 {
-	tally_plan(205);
+	tally_plan(206);
 	printf("the monitor's GPU hand-off:\n");
 	test_routine();
 	test_probe();

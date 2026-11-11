@@ -357,6 +357,50 @@ net_trunk_nat_path(int container, int can_run, int nic, int dom0_lease,
 }
 
 int
+net_trunk_nic_waits(int container, int can_run, int dom0_lease, int byol,
+    uid_t run_uid)
+{
+	return (net_trunk_nat_path(container, can_run, 0, dom0_lease, byol,
+	    run_uid) == SESSION_NET_NONE && net_trunk_nat_path(container,
+	    can_run, 1, dom0_lease, byol, run_uid) == SESSION_NET_SWITCH);
+}
+
+static int
+waiter_ends(const struct net_trunk_waiter *w)
+{
+	return (w->active && w->waits && !w->ending);
+}
+
+size_t
+net_trunk_waits_n(const struct net_trunk_waiter *w, size_t n)
+{
+	size_t	i, k = 0;
+
+	for (i = 0; i < n; i++)
+		k += waiter_ends(&w[i]);
+	return (k);
+}
+
+size_t
+net_trunk_waits_end(struct net_trunk_waiter *w, size_t n, char *names,
+    size_t len)
+{
+	size_t	i, k = 0;
+
+	names[0] = '\0';
+	for (i = 0; i < n; i++) {
+		if (!waiter_ends(&w[i]))
+			continue;
+		w[i].waits = 0;
+		w[i].ending = 1;
+		if (k++ != 0)
+			(void)strlcat(names, ", ", len);
+		(void)strlcat(names, w[i].name, len);
+	}
+	return (k);
+}
+
+int
 net_trunk_exiting(const char *stat)
 {
 	const char	*p;

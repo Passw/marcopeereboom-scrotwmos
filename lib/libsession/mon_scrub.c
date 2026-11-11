@@ -988,10 +988,24 @@ mon_scrub_uplink(const struct dev_box *box, int *g)
 }
 
 uint32_t
-mon_scrub_net_uplink(const struct dev_box *box, int trunk, int *g)
+mon_scrub_net_uplink(const struct dev_box *box, int trunk, int measuring,
+    int *g)
 {
-	if ((*g = trunk) >= 0 || (*g = gpu_name(box, GPU_ROLE_NET)) >= 0)
+	const struct gpu_row	*r;
+	size_t			 i;
+
+	if ((*g = trunk) >= 0)
 		return (HELPER_NET_UPLINK_HELD);
+	/* A READY card with an allowed row: a release row or a record. */
+	for (i = 0; i < box->ng; i++)
+		if ((int)i != measuring && dev_box_usable(box, i) &&
+		    box->g[i].hand == GPU_HAND_READY &&
+		    gpu_is_net(&box->fn[box->g[i].fi]) &&
+		    (r = box->g[i].row[gpu_path_slot(GPU_VFIO)]) != NULL &&
+		    r->state == GPU_ALLOWED) {
+			*g = (int)i;
+			return (HELPER_NET_UPLINK_HELD);
+		}
 	return (mon_scrub_uplink(box, g));
 }
 

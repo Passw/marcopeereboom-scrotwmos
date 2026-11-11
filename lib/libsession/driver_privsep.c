@@ -488,7 +488,8 @@ privsep_net_status(struct helper_net_status *s)
 	    s->measure_step > HELPER_NICM_STEP_MAX ||
 	    s->measure_fail > HELPER_NICM_STEP_MAX ||
 	    (s->measure_step == HELPER_NICM_STEP_FAILED) !=
-	    (s->measure_fail != 0) || s->measure_pad != 0) {
+	    (s->measure_fail != 0) || s->measure_ends > HELPER_DISK_SESSIONS ||
+	    (s->measure_ends != 0 && s->measure_step != HELPER_NICM_STEP_OK)) {
 		warnx("driver-privsep: bad net-status response");
 		memset(s, 0, sizeof(*s));
 		return (-1);

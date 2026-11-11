@@ -416,6 +416,12 @@ mon_nicm_f5_line(const struct helper_net_status *s, char *buf, size_t len)
 			(void)snprintf(buf, len, "  MEASURE %s: FAILED: %s%s",
 			    s->measure_addr, mon_nicm_words(s->measure_fail),
 			    f5_startable(s) ? "    m: again" : "");
+		else if (s->measure_step == HELPER_NICM_STEP_OK && s->measure_ends)
+			(void)snprintf(buf, len, "  MEASURE %s: OK    Enter: "
+			    "approve %s %04x:%04x, ends %u session%s",
+			    s->measure_addr, s->measure_addr, s->measure_vendor,
+			    s->measure_device, s->measure_ends,
+			    s->measure_ends == 1 ? "" : "s");
 		else if (s->measure_step == HELPER_NICM_STEP_OK)
 			(void)snprintf(buf, len, "  MEASURE %s: OK    Enter: "
 			    "approve %s %04x:%04x", s->measure_addr,

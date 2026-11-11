@@ -269,10 +269,14 @@ uint32_t	mon_scrub_uplink(const struct dev_box *, int *g);
 /*
  * F5's uplink: HELPER_NET_UPLINK_HELD with the trunk's NIC (trunk, its
  * index in the box, -1 none) or, with none, a NIC the cycle made ready
- * for the next trunk (gpu_name) -- the trunk's state says why none runs;
- * else mon_scrub_uplink's reason.  The NIC's index in *g, -1 none.
+ * for the next trunk -- the trunk's state says why none runs; else
+ * mon_scrub_uplink's reason.  Never measuring, the card a measurement
+ * has (mon_nicm_busy; -1 none): its row is the measurement's, not an
+ * allowed release row or an applied record.  The NIC's index in *g, -1
+ * none.
  */
-uint32_t	mon_scrub_net_uplink(const struct dev_box *, int trunk, int *g);
+uint32_t	mon_scrub_net_uplink(const struct dev_box *, int trunk,
+		    int measuring, int *g);
 
 /*
  * Whether every NIC that goes round the cycle has come to rest: ready,

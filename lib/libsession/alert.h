@@ -69,6 +69,8 @@
 #define ALERT_END_KILLED	ALERT_CODE(0, ALERT_S_SESSION, 2, 2)
 /* Killed by its cgroup, out of memory at its memory.max (memory.events). */
 #define ALERT_END_OOM		ALERT_CODE(0, ALERT_S_SESSION, 2, 3)
+/* Ended by F5's approval of a NIC, to start again on it: one a session. */
+#define ALERT_END_UPLINK	ALERT_CODE(0, ALERT_S_SESSION, 2, 4)
 /* A session that did not start at boot: the compositor's, no object. */
 #define ALERT_START_FAILED	ALERT_CODE(0, ALERT_S_SESSION, 3, 1)
 /*

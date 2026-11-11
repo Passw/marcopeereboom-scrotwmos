@@ -52,7 +52,8 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		45	/* v45: NIC_MEASURE, a NIC
+#define HELPER_VERSION		46	/* v46: NET_STATUS's measure_ends;
+					 * v45: NIC_MEASURE, a NIC
 					 * measured on its box (F5);
 					 * NET_STATUS's measurement;
 					 * GPU_ROMS's and GPU_REVOKE's
@@ -380,7 +381,7 @@ struct helper_net_status {
 	uint16_t	measure_device;
 	uint32_t	measure_step;	/* HELPER_NICM_STEP_* */
 	uint32_t	measure_fail;	/* FAILED: the step not reached */
-	uint32_t	measure_pad;	/* 0 */
+	uint32_t	measure_ends;	/* OK: the sessions approval ends */
 };
 _Static_assert(sizeof(struct helper_net_status) ==
     32 + 3 * HELPER_NET_NAME + 24 + 4 * HELPER_NET_DNS + 12 + 16,
