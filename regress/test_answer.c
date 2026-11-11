@@ -480,6 +480,8 @@ test_world_fields(void)
 	    streq(answer_lang("be"), "fr_BE.UTF-8") &&
 	    streq(answer_lang("se"), "sv_SE.UTF-8") &&
 	    streq(answer_lang("gb,us"), "en_GB.UTF-8") &&
+	    streq(answer_lang("de+nodeadkeys"), "de_DE.UTF-8") &&
+	    streq(answer_lang("fr_oss"), "fr_FR.UTF-8") &&
 	    streq(answer_lang("us,de"), "C.UTF-8") &&
 	    streq(answer_lang("dvorak"), "C.UTF-8") &&
 	    streq(answer_lang("d"), "C.UTF-8"),

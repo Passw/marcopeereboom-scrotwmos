@@ -540,11 +540,14 @@ static const struct world_menu	menus[] = {
 
 #define NMENUS	(sizeof(menus) / sizeof(menus[0]))
 
-/* The first layout of keyboard's language (kbd_langs). */
+/*
+ * The first layout of keyboard's language (kbd_langs): its name up to a
+ * variant or the next layout, de of de+nodeadkeys.
+ */
 const char *
 answer_lang(const char *keyboard)
 {
-	size_t	i, n = strcspn(keyboard, ",");
+	size_t	i, n = strcspn(keyboard, ",+-_");
 
 	for (i = 0; i < sizeof(kbd_langs) / sizeof(kbd_langs[0]); i++)
 		if (strlen(kbd_langs[i][0]) == n &&
