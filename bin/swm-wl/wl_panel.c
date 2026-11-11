@@ -3534,9 +3534,7 @@ f9_rom_part(void)
 {
 	const struct helper_gpu_rom	*r;
 	const struct helper_gpu		*h;
-	struct tm			 tm;
-	time_t				 t;
-	char				 day[16], hw[160];
+	char				 hw[160], line[F9_GPU_COLS];
 	uint32_t			 i;
 
 	f9_roms_ok = privsep_gpu_roms(&f9_roms) == 0;
@@ -3560,21 +3558,13 @@ f9_rom_part(void)
 			return;
 		}
 		r = &f9_roms.r[i];
-		t = (time_t)r->when;
-		if (gmtime_r(&t, &tm) == NULL || strftime(day, sizeof(day),
-		    "%Y-%m-%d", &tm) == 0)
-			(void)strlcpy(day, "?", sizeof(day));
 		if ((h = f9_rom_gpu(r)) != NULL)
 			gpu_hand_status_line(h, hw, sizeof(hw));
 		else
 			(void)strlcpy(hw, "not in this box", sizeof(hw));
-		f9_gpu_add("  %-8s %s %04x:%04x %04x:%04x, %s, %llu of %llu "
-		    "KiB watched, sha256 %02x%02x%02x%02x, approved %s, %s",
-		    "", r->addr, r->vendor, r->device, r->subvendor,
-		    r->subdevice, gpu_rom_src_words(r->src),
-		    (unsigned long long)(r->watched / 1024),
-		    (unsigned long long)(r->len / 1024), r->sha[0], r->sha[1],
-		    r->sha[2], r->sha[3], day, hw[0] != '\0' ? hw : "here");
+		gpu_rom_line(r, hw[0] != '\0' ? hw : "here", line,
+		    sizeof(line));
+		f9_gpu_add("  %-8s %s", "", line);
 	}
 	if (f9_roms_ok && f9_roms.more > 0)
 		f9_gpu_add("  %-8s and %u more", "", f9_roms.more);

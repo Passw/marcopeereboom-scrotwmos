@@ -344,6 +344,16 @@ void	gpu_hand_line(const struct dev_one *o, char *buf, size_t len);
 void	gpu_hand_status_line(const struct helper_gpu *h, char *buf,
 	    size_t len);
 /*
+ * F9's line for a ROM record, into buf: its GPU, its ids, and state, the
+ * GPU's in this boot.  A ROM read: its source, how much is watched, the
+ * digest's start, the approval's day.  No ROM image (an install's NIC
+ * record, or an approval of a card with none): "no ROM", the day it was
+ * recorded; no size, no digest.
+ */
+struct helper_gpu_rom;
+void	gpu_rom_line(const struct helper_gpu_rom *r, const char *state,
+	    char *buf, size_t len);
+/*
  * Whether F9 may ask to approve h's ROM: held for it, no record, a
  * changed ROM, or a record that does not open.  1 or 0.
  */

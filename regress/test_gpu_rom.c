@@ -31,6 +31,8 @@
 #define _GNU_SOURCE	/* mkdtemp */
 
 #include "lib/libsession/gpu_rom.h"
+#include "lib/libsession/gpu.h"
+#include "lib/libsession/helper.h"
 #include "tally.h"
 
 #include <sys/stat.h>
@@ -351,6 +353,46 @@ test_judge(void)
 	    GPU_ROM_SRC_BOOT), "boot copy") == 0, "their words");
 }
 
+/*
+ * F9's line for a record: a ROM read, "approved" with its size and
+ * digest; no ROM image (an install's NIC record), "no ROM, recorded",
+ * no size, no digest.
+ */
+static void
+test_f9_line(void)
+{
+	struct helper_gpu_rom	r;
+	char			buf[256];
+
+	memset(&r, 0, sizeof(r));
+	(void)strlcpy(r.addr, "0000:01:00.0", sizeof(r.addr));
+	r.vendor = 0x10de;
+	r.device = 0x28b8;
+	r.subvendor = 0x1458;
+	r.subdevice = 0x4108;
+	r.src = GPU_ROM_SRC_CARD;
+	r.len = 1 << 20;
+	r.watched = 62 * 1024;
+	r.when = 1793000000;	/* 2026-10-26 */
+	r.sha[0] = 0xab;
+	gpu_rom_line(&r, "here", buf, sizeof(buf));
+	tally_check(strcmp(buf, "0000:01:00.0 10de:28b8 1458:4108, card, 62 "
+	    "of 1024 KiB watched, sha256 ab000000, approved 2026-10-26, "
+	    "here") == 0, "F9: a ROM's record, approved");
+	memset(&r, 0, sizeof(r));
+	(void)strlcpy(r.addr, "0000:59:00.0", sizeof(r.addr));
+	r.vendor = 0x8086;
+	r.device = 0x15f3;
+	r.subvendor = 0x8086;
+	r.subdevice = 0x0000;
+	r.src = GPU_ROM_SRC_NONE;
+	r.when = 1793000000;
+	gpu_rom_line(&r, "not in this box", buf, sizeof(buf));
+	tally_check(strcmp(buf, "0000:59:00.0 8086:15f3 8086:0000, no ROM, "
+	    "recorded 2026-10-26, not in this box") == 0,
+	    "F9: a NIC's record with no ROM: recorded, no size, no digest");
+}
+
 /* An image at rom + at: n sectors, last or not, its PCIR at 0x1c. */
 static void
 image(uint8_t *rom, size_t at, uint16_t n, int last)
@@ -449,12 +491,13 @@ test_no_write(const char *src)
 int
 main(int argc, char *argv[])
 {
-	tally_plan(53);
+	tally_plan(55);
 	printf("a held GPU's ROM record:\n");
 	test_format();
 	test_reader();
 	test_list();
 	test_judge();
+	test_f9_line();
 	test_walk();
 	test_no_write(argc > 1 ? argv[1] : "../lib/libsession/gpu_rom.c");
 	return (tally_done());

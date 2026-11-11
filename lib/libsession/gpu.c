@@ -37,6 +37,7 @@ _Static_assert(DEV_MAX == HELPER_GPUS, "GPU_STATUS carries every GPU kept");
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "lib/libcompat/strl.h"
 #include <unistd.h>
 
@@ -1967,6 +1968,31 @@ gpu_hand_status_line(const struct helper_gpu *g, char *buf, size_t len)
 	    (n = strlen(buf)) < len)
 		(void)snprintf(buf + n, len - n, "; last given to %s",
 		    g->user);
+}
+
+void
+gpu_rom_line(const struct helper_gpu_rom *r, const char *state, char *buf,
+    size_t len)
+{
+	struct tm	tm;
+	time_t		t = (time_t)r->when;
+	char		day[16];
+
+	if (gmtime_r(&t, &tm) == NULL || strftime(day, sizeof(day),
+	    "%Y-%m-%d", &tm) == 0)
+		(void)strlcpy(day, "?", sizeof(day));
+	if (r->src == GPU_ROM_SRC_NONE)
+		(void)snprintf(buf, len, "%s %04x:%04x %04x:%04x, no ROM, "
+		    "recorded %s, %s", r->addr, r->vendor, r->device,
+		    r->subvendor, r->subdevice, day, state);
+	else
+		(void)snprintf(buf, len, "%s %04x:%04x %04x:%04x, %s, %llu of "
+		    "%llu KiB watched, sha256 %02x%02x%02x%02x, approved %s, %s",
+		    r->addr, r->vendor, r->device, r->subvendor, r->subdevice,
+		    gpu_rom_src_words(r->src),
+		    (unsigned long long)(r->watched / 1024),
+		    (unsigned long long)(r->len / 1024), r->sha[0], r->sha[1],
+		    r->sha[2], r->sha[3], day, state);
 }
 
 /*
