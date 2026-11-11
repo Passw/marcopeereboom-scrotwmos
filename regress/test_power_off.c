@@ -64,7 +64,7 @@
 #define RUN_MS		(600 * 1000)
 #define STOP_MS		10000
 
-#define RE_END		"the end: [0-9]+ session\\(s\\) told to stop"
+#define RE_END		"end: [0-9]+ sessions told to stop"
 #define RE_DESTROY	"session decoy: destroying"
 #define RE_OFF		"swm-vmm: guest powered off"
 #define RE_SIGNAL	"swm-vmm: signal [0-9]+, stopping guest"

@@ -2179,9 +2179,9 @@ if [ "$_exited" -eq 1 ]; then
 else
 	fail "compositor did not exit within 30 seconds"
 fi
-if grep -q 'the end: [1-9][0-9]* session(s) told to stop' \
+if grep -q 'end: [1-9][0-9]* sessions told to stop' \
     "$WORKDIR/wm.log" &&
-    grep -q 'the end: 1 session(s) not stopped, ended' "$WORKDIR/wm.log"
+    grep -q 'end: 1 sessions not stopped, ended' "$WORKDIR/wm.log"
 then
 	pass "SIGTERM: the sessions told to stop, the one left ended"
 else

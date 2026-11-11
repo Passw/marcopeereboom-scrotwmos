@@ -346,7 +346,7 @@ the_end(void)
 #ifndef SWM_DOM0
 	if (term_requested && session_bus_left() > 0) {
 		session_bus_stop_all();
-		warnx("the end: %d session(s) told to stop",
+		warnx("end: %d sessions told to stop",
 		    session_bus_left());
 		hold = 1;
 	}
@@ -354,14 +354,14 @@ the_end(void)
 	n = spawn_pid_take(pg, SPAWN_PIDS_END);
 	if (n > 0) {
 		stop_order(pg, n, &end_plan, end_dispatch, NULL, &res);
-		warnx("stop: %d programs closed, %d killed",
+		warnx("stop: %d closed, %d killed",
 		    res.hup + res.term, res.killed);
 	}
 	while (hold && session_bus_left() > 0 &&
 	    session_now_ms() - t0 < END_WAIT_MS)
 		end_dispatch(NULL, END_STEP_MS);
 	if (hold && session_bus_left() > 0) {
-		warnx("the end: %d session(s) not stopped, ended",
+		warnx("end: %d sessions not stopped, ended",
 		    session_bus_left());
 		session_bus_hurry();
 	}

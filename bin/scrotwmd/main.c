@@ -5058,7 +5058,7 @@ main(int argc, char *argv[])
 			pg[i] = spawn_table[i].pgid;
 		stop_order(pg, spawn_count, &swd_stop_plan, stop_dispatch,
 		    NULL, &res);
-		wlr_log(WLR_INFO, "stop: %d programs closed, %d killed",
+		wlr_log(WLR_INFO, "stop: %d closed, %d killed",
 		    res.hup + res.term, res.killed);
 	}
 

@@ -1745,7 +1745,7 @@ test_stop_order(void)
 	(void)snprintf(p, sizeof(p), "%s/term-display", tmpdir);
 	ASSERT(stat(p, &sb) == 0, "the second had its display at SIGTERM");
 	ASSERT(took >= 10000, "the ignorer waited for, SIGKILL at the end");
-	ASSERT(log_has("stop: 2 programs closed, 1 killed"),
+	ASSERT(log_has("stop: 2 closed, 1 killed"),
 	    "the log says the stop");
 	printf("    stop took %lld ms\n", (long long)took);
 

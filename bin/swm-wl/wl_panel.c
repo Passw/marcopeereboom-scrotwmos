@@ -6281,7 +6281,7 @@ eye_tick(void *data)
 	if (eye_flash == 0 && ((left == 0 && t >= EYE_BEAT_MS) ||
 	    t >= EYE_WAIT_MS)) {
 		if (left > 0) {
-			warnx("the end: %d session(s) not stopped, ended",
+			warnx("end: %d sessions not stopped, ended",
 			    left);
 			session_bus_hurry();
 		}
@@ -6315,7 +6315,7 @@ panel_the_end(void)
 
 	panel_close();
 	session_bus_stop_all();
-	warnx("the end: %d session(s) told to stop", session_bus_left());
+	warnx("end: %d sessions told to stop", session_bus_left());
 	argb_to_float(PANEL_BLACK, black);
 	if (panel_tree != NULL)
 		tree = wlr_scene_tree_create(panel_tree);
