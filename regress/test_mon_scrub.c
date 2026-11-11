@@ -26,6 +26,7 @@
 
 #include "lib/libsession/mon_scrub.h"
 #include "lib/libsession/mon_nicm.h"
+#include "lib/libsession/session.h"
 #include "lib/libsession/alert.h"
 #include "lib/libsession/helper.h"
 #include "lib/libsession/sysfs.h"
@@ -2618,10 +2619,180 @@ test_nicm(void)
 	    "nicm at boot: a release row excluded wins over a record");
 }
 
+/*
+ * The seam: the real hand-off (mon_scrub_tick, its take, probe and hold
+ * children on the fake world) under mon_nicm_tick, the card the fake
+ * GPU's functions as a NIC on the network row not measured, from START
+ * to OK.  The scratch VM's give is the trunk's: the tree with the
+ * probe's proofs names it whole (gpu_tree), then mon_scrub_give under
+ * NET_TRUNK_NAME, as monitor_give_whole does.
+ */
+static struct mon_scrub		*seam_s;
+static struct dev_box		*seam_box;
+static int			 seam_gives, seam_tree_ok;
+static pid_t			 seam_pid;
+
+static pid_t
+seam_launch(size_t g, uint8_t kernel[GPU_ROM_SHA])
+{
+	struct gpu_pick	pick;
+	struct gpu_vm	vm;
+	char		fns[MON_SCRUB_FNS * MON_SCRUB_ADDR];
+	int		c, gr;
+
+	memset(&vm, 0, sizeof(vm));
+	vm.gpu = seam_box->fn[seam_box->g[g].fi].addr;
+	gpu_tree(seam_box, &vm, &seam_box->g[g].hand_at, &pick);
+	seam_tree_ok += pick.path == GPU_VFIO;
+	if (pick.path != GPU_VFIO || mon_scrub_give(seam_s, seam_box, g,
+	    NET_TRUNK_NAME, 1, &c, &gr, fns, sizeof(fns)) != 0)
+		return (-1);
+	(void)close(c);
+	(void)close(gr);
+	seam_gives++;
+	memset(kernel, 0xc3, GPU_ROM_SHA);
+	seam_pid = 6100 + seam_gives;
+	return (seam_pid);
+}
+
+static void
+seam_kill(pid_t pid)
+{
+	nicm_killed = pid;
+}
+
+static const struct mon_nicm_ops	seam_ops = {
+	.now = fk_now,
+	.launch = seam_launch,
+	.kill = seam_kill,
+	.say = fk_say,
+	.record = nicm_record,
+	.box = nicm_box_id,
+};
+
+/* What the gate before each take reads, passing: the group's own. */
+static void
+seam_gate_world(void)
+{
+	char	p[PATH_MAX], t[PATH_MAX];
+	int	i;
+
+	for (i = 0; i < 2; i++) {
+		(void)snprintf(p, sizeof(p), "%s/bus/pci/devices/%s/"
+		    "iommu_group", sysr, hfn[i].addr);
+		(void)snprintf(t, sizeof(t), "../../../../kernel/iommu_groups/"
+		    "%d", GROUP);
+		(void)symlink(t, p);
+	}
+	(void)snprintf(t, sizeof(t), "kernel/iommu_groups/%d/type", GROUP);
+	(void)mkfile(sysr, t, "DMA\n");
+	(void)snprintf(t, sizeof(t), "kernel/iommu_groups/%d/reserved_regions",
+	    GROUP);
+	(void)mkfile(sysr, t, "0x00000000fee00000 0x00000000feefffff msi\n");
+	(void)mkfile(sysr, "kernel/irq/24/chip_name", "IR-PCI-MSI\n");
+	(void)mkfile(sysr, "class/iommu/dmar0/x", "");
+}
+
+static void
+test_nicm_seam(void)
+{
+	struct mon_scrub	 s;
+	struct mon_nicm		 m;
+	struct pollfd		 pfd;
+	size_t			 r;
+	int			 i, rc, held_used = 0, takes;
+
+	printf("a NIC measured on its box, through the hand-off:\n");
+	faults_off();
+	world();
+	hand_box();
+	/* The NIC's functions back on pci-stub, as the hold left them. */
+	for (i = 0; i < 2; i++) {
+		char	p[PATH_MAX], t[PATH_MAX];
+
+		(void)snprintf(p, sizeof(p), "%s/bus/pci/devices/%s/driver",
+		    sysr, hfn[i].addr);
+		(void)unlink(p);
+		(void)symlink("../../../../bus/pci/drivers/pci-stub", p);
+		(void)snprintf(t, sizeof(t), "bus/pci/devices/%s/"
+		    "driver_override", hfn[i].addr);
+		(void)mkfile(sysr, t, "pci-stub\n");
+	}
+	(void)close(hbox.g[0].ready[0]);
+	(void)close(hbox.g[0].ready[1]);
+	hbox.g[0].ready[0] = hbox.g[0].ready[1] = -1;
+	seam_gate_world();
+	/* The boot's facts: remapping live, its group the two functions. */
+	hbox.irq_remap = 1;
+	(void)strlcpy(hbox.g[0].facts.mem[0], GPU0,
+	    sizeof(hbox.g[0].facts.mem[0]));
+	(void)strlcpy(hbox.g[0].facts.mem[1], AUD0,
+	    sizeof(hbox.g[0].facts.mem[1]));
+	hbox.g[0].facts.nmem = 2;
+	hbox.g[0].facts.nbr = 0;	/* the fake tree's path: no bridge */
+	hfn[0].cls = 0x020000;
+	hfn[1].cls = 0x020000;
+	hbox.g[0].where = GPU_NET;
+	hbox.g[0].hand = GPU_HAND_CHECK;
+	for (r = 0; r < gpu_nrows && (gpu_rows[r].where != GPU_NET ||
+	    gpu_rows[r].state != GPU_UNMEASURED); r++)
+		;
+	hbox.g[0].row[gpu_path_slot(GPU_VFIO)] = &gpu_rows[r];
+	mon_scrub_init(&s, &fk_ops, sysr, devr);
+	mon_nicm_init(&m, &seam_ops);
+	seam_s = &s;
+	seam_box = &hbox;
+	seam_gives = seam_tree_ok = 0;
+	nicm_killed = -1;
+	nalert = nline = 0;
+	check(mon_scrub_pick(&hbox) == -1 &&
+	    mon_nicm_start(&m, &hbox, GPU0) == HELPER_NICM_OK &&
+	    mon_scrub_pick(&hbox) == 0, "seam: not measured, never taken; "
+	    "started, the cycle's");
+	for (i = 0; i < 4000 && m.step != HELPER_NICM_STEP_OK &&
+	    m.step != HELPER_NICM_STEP_FAILED; i++) {
+		pfd.fd = mon_scrub_ch(&s);
+		pfd.events = POLLIN;
+		pfd.revents = 0;
+		rc = poll(&pfd, 1, 5);
+		reap(&s);
+		(void)mon_scrub_tick(&s, &hbox, pfd.fd >= 0 &&
+		    pfd.revents != 0);
+		(void)mon_nicm_tick(&m, &hbox);
+		if (hbox.g[0].hand == GPU_HAND_HELD &&
+		    hbox.g[0].hand_why == GPU_HELD_USED)
+			held_used = 1;
+		/* The scratch VM killed: its end, as the loop reaps it. */
+		if (nicm_killed != -1 && nicm_killed == m.pid) {
+			(void)mon_nicm_reaped(&m, &hbox, nicm_killed, SIGKILL);
+			nicm_killed = -1;
+		}
+		if (rc == 0 && s.child == -1)
+			clk += 500;
+	}
+	reap(&s);
+	takes = 0;
+	for (r = 0; r < nline; r++)
+		takes += strstr(lines[r], "taken: ") != NULL;
+	check(m.step == HELPER_NICM_STEP_OK && seam_gives == 2 &&
+	    seam_tree_ok == 2 && !held_used && takes >= 2 &&
+	    hbox.g[0].hand == GPU_HAND_HELD &&
+	    hbox.g[0].hand_why == GPU_HELD_MEASURED &&
+	    !dev_box_is_here(&hbox, 0) && strcmp(drv_of(GPU0), "") == 0,
+	    "seam: held, given under the trunk's name, reset, taken again "
+	    "(never held as used), given again, back on pci-stub: OK");
+	check(mon_nicm_approve(&m, &hbox, GPU0, PCI_VENDOR_NVIDIA, 0x28b8,
+	    1794355200) == HELPER_NICM_OK && mon_scrub_pick(&hbox) == 0,
+	    "seam: approved, the cycle takes it for the net VM");
+	faults_off();
+	(void)nftw(root, rm_one, 16, FTW_DEPTH | FTW_PHYS);
+	root[0] = '\0';
+}
+
 int
 main(void)
 {
-	tally_plan(192);
+	tally_plan(195);
 	printf("the monitor's GPU hand-off:\n");
 	test_routine();
 	test_probe();
@@ -2631,5 +2802,6 @@ main(void)
 	test_sleep_why();
 	test_sleep_wake();
 	test_nicm();
+	test_nicm_seam();
 	return (tally_done());
 }
