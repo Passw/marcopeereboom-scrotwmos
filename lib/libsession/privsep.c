@@ -6865,9 +6865,12 @@ monitor_stdout_null(void)
  * the loop.  If the compositor does not finish within a deadline, the
  * monitor kills everything itself — killing the monitor must never
  * leave root-owned session children behind that the user cannot
- * signal.
+ * signal.  The deadline is past the compositor's own end (byol's power
+ * off: runit's SIGTERM, bin/swm-wl/main.c the_end): its sessions 19 s at
+ * most, then its teardown.  Reached first, the sessions would be killed
+ * here (kill_all_sessions), the crash path, before they had stopped.
  */
-#define MONITOR_QUIT_DEADLINE_MS	10000
+#define MONITOR_QUIT_DEADLINE_MS	30000
 
 /*
  * Kernel uevent relay -- for the run when privsep_allow_hotplug

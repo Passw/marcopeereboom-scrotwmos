@@ -78,6 +78,7 @@
 #include "lib/libsession/session.h"
 #include "lib/libsession/session_caps.h"
 #include "lib/libsession/session_uid.h"
+#include "lib/libsession/stop_order.h"
 #include "lib/libcompat/strl.h"
 
 #include <sys/ioctl.h>
@@ -152,8 +153,12 @@
 #define GUEST_ARGV0	"scrotwmd"
 #define GUEST_OPTION	"-g"
 
-/* The sweep before the root goes read-only: how long the SIGTERM gets. */
-#define SWEEP_MS	2000
+/*
+ * The sweep before the root goes read-only (stop_order.h): SIGHUP, then
+ * SIGTERM, then SIGKILL.  5 s at most: after the compositor's own 12 s
+ * (main.c swd_stop_plan), below dom0's 19 s.
+ */
+static const struct stop_plan	sweep_plan = { 1000, 2000, 2000 };
 
 /*
  * The compositor's console lines come through PID 1, under a prefix
@@ -1507,17 +1512,10 @@ disk_say(uint64_t born, uint64_t *last)
 static void __attribute__((__noreturn__))
 guest_end(int status)
 {
-	char	line[96];
-	pid_t	p;
-	int	st, i;
+	struct stop_res	res;
+	char		line[96];
+	pid_t		all = STOP_ALL;
 
-	(void)kill(-1, SIGTERM);
-	for (i = 0; i < SWEEP_MS / TICK_MS; i++) {
-		p = waitpid(-1, &st, WNOHANG);
-		if (p < 0 && errno == ECHILD)
-			break;
-		(void)poll(NULL, 0, TICK_MS);
-	}
 	/*
 	 * The drain is bounded like every other wait in this file.  A
 	 * task in uninterruptible sleep does not leave on SIGKILL
@@ -1529,15 +1527,9 @@ guest_end(int status)
 	 * still not dead when the deadline passes; the difference is
 	 * that the volume is clean.
 	 */
-	(void)kill(-1, SIGKILL);
-	for (i = 0; i < SWEEP_MS / TICK_MS; i++) {
-		p = waitpid(-1, &st, WNOHANG);
-		if (p < 0 && errno == ECHILD)
-			break;
-		if (p > 0)
-			continue;
-		(void)poll(NULL, 0, TICK_MS);
-	}
+	stop_order(&all, 1, &sweep_plan, stop_reap_wait, NULL, &res);
+	if (res.killed != 0)
+		guest_say("sweep: killed what SIGHUP and SIGTERM left\n");
 
 	if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
 		guest_halt(RB_POWER_OFF);

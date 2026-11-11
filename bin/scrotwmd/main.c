@@ -48,6 +48,7 @@
 #include "lib/libbus/bus_msg.h"
 #include "lib/libsession/net_dhcp.h"
 #include "lib/libsession/seccomp_app.h"
+#include "lib/libsession/stop_order.h"
 
 #include <err.h>
 #include <errno.h>
@@ -301,6 +302,7 @@ struct spawn_track {
 
 static struct spawn_track	 spawn_table[SPAWN_TRACK_MAX];
 static int			 spawn_count;
+static int			 stopping;	/* the stop runs */
 
 /* Listeners declared at file scope (wl_signal_add needs stable addresses). */
 static struct wl_listener		 new_toplevel_listener;
@@ -2075,6 +2077,11 @@ bus_handle_spawn(struct bus_msg *msg)
 		wlr_log(WLR_ERROR, "spawn: empty command");
 		return;
 	}
+	/* The stop has its groups: one started now would outlive it. */
+	if (stopping) {
+		wlr_log(WLR_ERROR, "spawn: %s: stopping", cmd);
+		return;
+	}
 
 	wlr_log(WLR_INFO, "spawn: %s", cmd);
 
@@ -2382,9 +2389,15 @@ bus_readable(int fd, uint32_t mask, void *data)
 	struct bus_msg	msg;
 	int		rv;
 
+	/*
+	 * The bus gone: its source removed too, as the stop runs the loop
+	 * on (stop_order) and a hung-up fd would be ready at each turn.
+	 */
 	if (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) {
 		wlr_log(WLR_ERROR, "bus fd hangup/error");
 		wl_display_terminate(wl_dpy);
+		wl_event_source_remove(bus_source);
+		bus_source = NULL;
 		return (0);
 	}
 
@@ -2400,6 +2413,8 @@ bus_readable(int fd, uint32_t mask, void *data)
 		/* rv == -1: error or EOF. */
 		wlr_log(WLR_ERROR, "bus recv error, shutting down");
 		wl_display_terminate(wl_dpy);
+		wl_event_source_remove(bus_source);
+		bus_source = NULL;
 		break;
 	}
 
@@ -4613,6 +4628,24 @@ xwl_start(void)
 	    xwl_display, (int)p);
 }
 
+/*
+ * The session's stop: below dom0's wait for a session (19 s, EYE_WAIT_MS)
+ * less the guest's own sweep after it (guest_end, 5 s at most).
+ */
+static const struct stop_plan	swd_stop_plan = { 4000, 6000, 2000 };
+
+/*
+ * The stop's turn of the loop (stop_order): what wl_display_run does, for
+ * at most ms.  SIGCHLD reaps (sigchld_handler); the app logs drain.
+ */
+static void
+stop_dispatch(void *arg, int ms)
+{
+	(void)arg;
+	wl_display_flush_clients(wl_dpy);
+	(void)wl_event_loop_dispatch(event_loop, ms);
+}
+
 static void
 xwl_stop(void)
 {
@@ -5004,29 +5037,32 @@ main(int argc, char *argv[])
 	wlr_log(WLR_INFO, "entering event loop");
 	wl_display_run(wl_dpy);
 
-	xwl_stop();
-
-	/*
-	 * Cleanup — reverse order.
-	 */
 	wlr_log(WLR_INFO, "shutting down");
 
 	/*
-	 * Terminate spawned app trees: our Wayland display dies with
-	 * us, so any client left behind would linger disconnected
-	 * forever.  Each spawn setsid()s, so killing the group reaches
-	 * shell wrappers and grandchildren still in it.  A slot
-	 * outlives its reaped leader while the log pipe stays open;
-	 * the reaper clears pgids of groups that emptied, so the
-	 * sweep only signals groups that are still ours.
+	 * Stop the spawned app trees while the display and the loop are
+	 * still up: SIGHUP, SIGTERM, SIGKILL in turn (stop_order.h), so a
+	 * program closes with its display there, as on its own.  Each
+	 * spawn setsid()s, so its group reaches shell wrappers and
+	 * grandchildren, X11 programs among them: the satellite stays
+	 * until they are gone.  The reaper clears pgids of groups that
+	 * emptied, so the stop signals only groups that are still ours.
 	 */
 	{
-		int	i;
+		pid_t			pg[SPAWN_TRACK_MAX];
+		struct stop_res		res;
+		int			i;
 
+		stopping = 1;
 		for (i = 0; i < spawn_count; i++)
-			if (spawn_table[i].pgid > 0)
-				(void)kill(-spawn_table[i].pgid, SIGTERM);
+			pg[i] = spawn_table[i].pgid;
+		stop_order(pg, spawn_count, &swd_stop_plan, stop_dispatch,
+		    NULL, &res);
+		wlr_log(WLR_INFO, "stop: %d programs closed, %d killed",
+		    res.hup + res.term, res.killed);
 	}
+
+	xwl_stop();
 
 	if (bus_source != NULL)
 		wl_event_source_remove(bus_source);

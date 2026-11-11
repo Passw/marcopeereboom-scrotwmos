@@ -32,6 +32,7 @@
 #include "lib/libsession/net_switch.h"
 #include "lib/libsession/net_ntp.h"
 #include "lib/libsession/sysfs.h"
+#include "lib/libsession/stop_order.h"
 #include "lib/libdigest/sha256.h"
 #include "lib/libkeys/keys.h"		/* KEYS_FIRMWARE_CPIO_MAX */
 #include "vmm/vgpu_wire.h"			/* GFX_NOFILE */
@@ -813,6 +814,8 @@ become(uid_t uid, gid_t gid, const gid_t *groups, size_t ngroups,
 static const int seccomp_relay[] = {
 	SYS_wait4,
 	SYS_kill,
+	SYS_clock_gettime,	/* the reaper's stop (stop_order.c) */
+	SYS_clock_nanosleep,
 	SYS_tgkill,
 	SYS_tkill,		/* older glibc raise() uses tkill, not tgkill */
 	SYS_getpid,
@@ -4308,6 +4311,12 @@ child_exec(const struct session_config *cfg, pid_t launcher, int exefd);
  */
 static volatile sig_atomic_t	reaper_app_pid;
 
+/*
+ * The namespace's sweep once the app is gone: 5 s at most, after a
+ * compositor's own 12 s (bin/scrotwmd/main.c), below dom0's 19 s.
+ */
+static const struct stop_plan	reaper_stop_plan = { 1000, 2000, 2000 };
+
 static void
 reaper_signal(int sig)
 {
@@ -4388,6 +4397,21 @@ reaper_exec(const struct session_config *cfg, const sigset_t *oldmask)
 		if (pid == reaper_app_pid)
 			break;
 		/* Reaped an orphan; continue. */
+	}
+
+	/*
+	 * The app gone, the rest of the namespace in order before this
+	 * process ends it: the kernel's SIGKILL to each is the last step
+	 * (stop_order.h), not the first.  A signal forwarded now has no
+	 * target: the app's pid may be another's.
+	 */
+	reaper_app_pid = 0;
+	{
+		struct stop_res	res;
+		pid_t		all = STOP_ALL;
+
+		stop_order(&all, 1, &reaper_stop_plan, stop_reap_wait, NULL,
+		    &res);
 	}
 
 	propagate_exit(status, SESSION_EXIT_REAPER);

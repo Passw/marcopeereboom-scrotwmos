@@ -52,6 +52,7 @@
 #include "lib/libsession/helper.h"	/* HELPER_DEVICE_* */
 #include "lib/libsession/privsep.h"
 #include "lib/libsession/session.h"	/* session_allow_host_rootfs */
+#include "lib/libsession/stop_order.h"
 #ifdef SWM_DOM0
 #include "lib/libsession/seat.h"	/* SEAT_SOCK_PATH for the PID 1 bringup */
 #include <sys/mount.h>			/* Linux mount(2) for the PID 1 bringup */
@@ -289,11 +290,14 @@ static int			reboot_requested;
 static void	restack_ws(struct swm_screen *, struct swm_region *);
 static void	win_group_reparent(struct swm_win *, struct wlr_scene_tree *);
 
+static int	term_requested;		/* SIGINT/SIGTERM ended the loop */
+
 /*
  * Handle SIGINT/SIGTERM: terminate the event loop so the cleanup path
  * (wlr_backend_destroy, wl_display_destroy) runs.  Without this, a
  * Ctrl-C or kill leaves the VT in graphics mode and DRM master held,
- * preventing subsequent X server or compositor starts.
+ * preventing subsequent X server or compositor starts.  It asks the end
+ * of the sessions too (the_end).
  */
 static int
 sigterm_handler(int signal, void *data)
@@ -301,8 +305,66 @@ sigterm_handler(int signal, void *data)
 	(void)signal;
 	(void)data;
 
+	term_requested = 1;
 	wl_display_terminate(wl_dpy);
 	return (0);
+}
+
+/*
+ * The end's programs, the loop run on so the display stays while they
+ * stop: SIGHUP, SIGTERM, SIGKILL in turn (stop_order.h), as a session's
+ * compositor stops its own (bin/scrotwmd/main.c).
+ */
+static const struct stop_plan	end_plan = { 4000, 6000, 2000 };
+#define END_WAIT_MS	19000	/* as dom0's eye, EYE_WAIT_MS */
+#define END_STEP_MS	100
+
+static void
+end_dispatch(void *arg, int ms)
+{
+	(void)arg;
+	wl_display_flush_clients(wl_dpy);
+	(void)wl_event_loop_dispatch(wl_display_get_event_loop(wl_dpy), ms);
+}
+
+/*
+ * After the loop: SIGTERM (runit's stop of byol's swm-wl at power off)
+ * tells every session to stop at once, as dom0's power off does
+ * (panel_the_end), and the host's programs stop in order meanwhile.  The
+ * loop runs on till each session is gone, END_WAIT_MS at most; one left
+ * then is hurried, and the teardown ends it.  The dom0 has its eye for
+ * this; its SIGTERM is its monitor's end, with nothing to wait for.
+ */
+static void
+the_end(void)
+{
+	pid_t		pg[SPAWN_PIDS_END];
+	struct stop_res	res;
+	uint64_t	t0 = session_now_ms();
+	int		n, hold = 0;
+
+#ifndef SWM_DOM0
+	if (term_requested && session_bus_left() > 0) {
+		session_bus_stop_all();
+		warnx("the end: %d session(s) told to stop",
+		    session_bus_left());
+		hold = 1;
+	}
+#endif
+	n = spawn_pid_take(pg, SPAWN_PIDS_END);
+	if (n > 0) {
+		stop_order(pg, n, &end_plan, end_dispatch, NULL, &res);
+		warnx("stop: %d programs closed, %d killed",
+		    res.hup + res.term, res.killed);
+	}
+	while (hold && session_bus_left() > 0 &&
+	    session_now_ms() - t0 < END_WAIT_MS)
+		end_dispatch(NULL, END_STEP_MS);
+	if (hold && session_bus_left() > 0) {
+		warnx("the end: %d session(s) not stopped, ended",
+		    session_bus_left());
+		session_bus_hurry();
+	}
 }
 
 /*
@@ -10766,10 +10828,10 @@ main(int argc, char **argv)
 	wl_display_run(wl_dpy);
 
 	/*
-	 * Terminate spawned app trees first: our display dies with us,
-	 * so clients left behind would linger disconnected forever.
+	 * Stop spawned app trees and sessions first, the display still
+	 * up: clients left behind would linger disconnected forever.
 	 */
-	spawn_pid_killall();
+	the_end();
 
 	/* Cleanup: remove server-level listeners before destroying owners. */
 	if (sigchld_source != NULL)

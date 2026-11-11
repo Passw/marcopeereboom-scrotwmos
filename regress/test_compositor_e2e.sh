@@ -27,7 +27,7 @@ LOCK_CLIENT="$(dirname "$TEST_CLIENT")/wl_lock_client"
 VKBD="$(dirname "$TEST_CLIENT")/wl_vkbd"
 XCLIENT="$(dirname "$TEST_CLIENT")/x11_test_client"
 
-PLAN=95
+PLAN=96
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 CLIENT_PID=""
@@ -2149,6 +2149,11 @@ else
 fi
 
 # ── Test 11: compositor shutdown cleans up session ──────────────────
+#
+# SIGTERM is byol's power off (runit's stop): every session told to
+# stop at once, the loop run on till each is gone, 19 s at most
+# (main.c the_end).  The linger session never stops by itself: it is
+# waited for, then ended.  30 s: the 19, the teardown, and room.
 
 echo ""
 echo "--- test 11: compositor shutdown ---"
@@ -2158,7 +2163,7 @@ kill "$WM_PID" 2>/dev/null || true
 # Wait for clean exit.
 _tries=0
 _exited=0
-while [ "$_tries" -lt 50 ]; do
+while [ "$_tries" -lt 300 ]; do
 	if ! kill -0 "$WM_PID" 2>/dev/null; then
 		_exited=1
 		break
@@ -2172,7 +2177,15 @@ WM_PID=""
 if [ "$_exited" -eq 1 ]; then
 	pass "compositor exited cleanly"
 else
-	fail "compositor did not exit within 5 seconds"
+	fail "compositor did not exit within 30 seconds"
+fi
+if grep -q 'the end: [1-9][0-9]* session(s) told to stop' \
+    "$WORKDIR/wm.log" &&
+    grep -q 'the end: 1 session(s) not stopped, ended' "$WORKDIR/wm.log"
+then
+	pass "SIGTERM: the sessions told to stop, the one left ended"
+else
+	fail "SIGTERM: no ordered end of the sessions in the log"
 fi
 
 # ── Test 12: manual regions (region = screen[N]:WxH+X+Y) ────────────

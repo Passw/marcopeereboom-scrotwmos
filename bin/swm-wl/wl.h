@@ -535,7 +535,8 @@ void		spawn_host(int, char **, unsigned int);
 void		spawn_export_display(void);
 void		spawn_pid_register(pid_t);
 void		spawn_pid_reaped(pid_t);
-void		spawn_pid_killall(void);
+#define SPAWN_PIDS_END	128	/* the spawned groups the end stops */
+int		spawn_pid_take(pid_t *, int);
 int		spawn_ws_token(int, char *, size_t);
 
 #ifdef SWM_DOM0

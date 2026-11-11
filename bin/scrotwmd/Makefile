@@ -97,7 +97,8 @@ GUEST_SRCS = ../../kernel/fb_cmdline.c ../../kernel/count.c \
 	../../lib/libsession/net_nat.c \
 	../../lib/libsession/net_nl.c \
 	../../lib/libsession/net_wifi.c \
-	../../lib/libsession/qz.c
+	../../lib/libsession/qz.c \
+	../../lib/libsession/stop_order.c
 # swm-wl's own: the seat's clipboard (wl_clip.h), the log sink (wl_log.h).
 CLIP_SRCS = ../swm-wl/wl_clip.c ../swm-wl/wl_log.c
 OBJS = $(B)/main.o $(B)/bufs.o $(B)/frame_copy.o $(B)/frame_give.o \

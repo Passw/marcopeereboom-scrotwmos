@@ -10671,6 +10671,12 @@ main(int argc, char **argv)
 		    strstr((char *)got, "/srv/") == NULL &&
 		    strstr((char *)got, "edid") == NULL;
 		free(got);
+		/* The power off: the compositor stopped first, its wait. */
+		at("fb/etc/runit/shutdown.d/05-swm-wl.sh", p, sizeof(p));
+		got = ok ? slurp(p, &glen) : NULL;
+		ok = got != NULL && strstr((char *)got, "\nsv -w 40 "
+		    "force-stop /var/service/swm-wl\n") != NULL;
+		free(got);
 		/* The lock: swaylock's config, zzz's hook. */
 		at("fb/etc/swaylock/config", p, sizeof(p));
 		got = ok ? slurp(p, &glen) : NULL;

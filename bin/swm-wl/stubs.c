@@ -38,15 +38,26 @@
  * sweep.  Unlike spectrwm on X11, compositor exit kills the display,
  * so orphaned clients are useless — terminate them with us.
  */
-#define SPAWN_PIDS_MAX	128
+#define SPAWN_PIDS_MAX	SPAWN_PIDS_END
 static pid_t	spawn_pids[SPAWN_PIDS_MAX];
 static int	spawn_npids;
+static int	spawn_closed;
 
 void
 spawn_pid_register(pid_t pid)
 {
 	if (pid <= 0)
 		return;
+	/*
+	 * Forked after the end took the table (the search launcher, a
+	 * key during the stop): no sweep would reach it, so it goes now.
+	 * The pid is alive, so a group -pid can only be its own.
+	 */
+	if (spawn_closed) {
+		(void)kill(-pid, SIGKILL);
+		(void)kill(pid, SIGKILL);
+		return;
+	}
 	if (spawn_npids >= SPAWN_PIDS_MAX) {
 		warnx("spawn: pid table full, %d not tracked for shutdown",
 		    (int)pid);
@@ -79,14 +90,21 @@ spawn_pid_reaped(pid_t pid)
 	}
 }
 
-void
-spawn_pid_killall(void)
+/*
+ * The end's groups, at most max into pg: how many.  The table is then
+ * closed: a program forked after it is killed on register.
+ */
+
+int
+spawn_pid_take(pid_t *pg, int max)
 {
 	int	i;
 
-	for (i = 0; i < spawn_npids; i++)
-		(void)kill(-spawn_pids[i], SIGTERM);
+	for (i = 0; i < spawn_npids && i < max; i++)
+		pg[i] = spawn_pids[i];
 	spawn_npids = 0;
+	spawn_closed = 1;
+	return (i);
 }
 
 /*
@@ -158,6 +176,10 @@ spawn_host(int ws, char **argv, unsigned int flags)
 	pid_t	pid;
 	char	tokbuf[128];
 
+	if (spawn_closed) {
+		warnx("spawn: %s: stopping", argv[0]);
+		return;
+	}
 	tokbuf[0] = '\0';
 	if (ws >= 0)
 		(void)spawn_ws_token(ws, tokbuf, sizeof(tokbuf));

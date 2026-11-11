@@ -49,6 +49,7 @@ TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_ga
 	$(B)/test_gpu_cfg $(B)/test_fbuf \
 	$(B)/test_vm_frames \
 	$(B)/test_frame_give \
+	$(B)/test_stop_order \
 	$(B)/test_screen_draw \
 	$(B)/test_wl_scene \
 	$(B)/test_wl_screen \
@@ -123,6 +124,11 @@ $(B)/test_alert: private CFLAGS += $(UBSAN)
 $(B)/test_frame_copy: ../bin/scrotwmd/frame_copy.c \
     ../bin/scrotwmd/frame_copy.h
 $(B)/test_frame_copy: private CFLAGS += $(UBSAN)
+
+# A session's programs stopped in order (lib/libsession/stop_order.c).
+$(B)/test_stop_order: ../lib/libsession/stop_order.c \
+    ../lib/libsession/stop_order.h
+$(B)/test_stop_order: private CFLAGS += -D_GNU_SOURCE $(UBSAN)
 
 # The root's Chromium flags' shape (bin/scrotwmd/chromium_flags.c).
 $(B)/test_chromium_flags: ../bin/scrotwmd/chromium_flags.c \
@@ -1816,6 +1822,7 @@ SUITES = test_tally \
 	test_fbuf \
 	test_vm_frames \
 	test_frame_give \
+	test_stop_order \
 	test_screen_draw \
 	test_wl_scene \
 	test_wl_screen \
@@ -2034,6 +2041,12 @@ $(OK)/test_vm_frames: $(B)/test_vm_frames | $(OK)
 $(OK)/test_frame_give: $(B)/test_frame_give | $(OK)
 	@echo "=== Running the buffers dom0 gives tests (scrotwmd's store) ==="
 	@$(B)/test_frame_give
+	@echo ""
+	@touch $@
+
+$(OK)/test_stop_order: $(B)/test_stop_order | $(OK)
+	@echo "=== Running a session's stop in order (SIGHUP, SIGTERM, SIGKILL) ==="
+	@$(B)/test_stop_order
 	@echo ""
 	@touch $@
 

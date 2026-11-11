@@ -1037,6 +1037,19 @@ static const char	byol_run[] =
     "/etc/scrotwmos/swm-wl.conf > /var/log/swm-wl.log 2>&1\n";
 
 /*
+ * byol's power off and reboot: runit's stage 3 stops every service with
+ * sv force-stop, 7 s and then SIGKILL, too soon for the compositor's
+ * end: its sessions told to stop, 19 s at most, then each destroyed
+ * (bin/swm-wl/main.c the_end), the root monitor's deadline for it 30 s
+ * (privsep.c MONITOR_QUIT_DEADLINE_MS).  Before that script
+ * (10-sv-stop.sh), the compositor alone, with a wait past both.
+ */
+#define BYOL_STOP_WAIT_S	"40"
+static const char	byol_sv_stop[] = "# scrotwmos: the compositor ends its "
+    "sessions first.\n"
+    "sv -w " BYOL_STOP_WAIT_S " force-stop /var/service/swm-wl\n";
+
+/*
  * byol's lock: swaylock black and in the background (the config's
  * autorun runs it bare: autorun has no quoting), after five idle minutes
  * (swayidle), and zzz's suspend hook locks first, through swayidle
@@ -1258,6 +1271,17 @@ byol_scripts(int rootfd, const char *user, const char *keyboard)
 		goto out;
 	}
 	rc = fill_file_at(d, "run", run, strlen(run), 0755);
+	(void)close(d);
+	if (rc != 0)
+		goto out;
+	if (dirs_in(rootfd, "etc/runit/shutdown.d") != 0 ||
+	    (d = dir_in(rootfd, "etc/runit/shutdown.d")) < 0) {
+		warn("etc/runit/shutdown.d in the image");
+		rc = -1;
+		goto out;
+	}
+	rc = fill_file_at(d, "05-swm-wl.sh", byol_sv_stop,
+	    strlen(byol_sv_stop), 0644);
 	(void)close(d);
 	if (rc != 0 || (rc = byol_lock(rootfd)) != 0 ||
 	    (rc = byol_tpm(rootfd)) != 0)

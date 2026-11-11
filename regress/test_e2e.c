@@ -1664,6 +1664,101 @@ test_spawn_grandchild(void)
 }
 
 /*
+ * The stop in order (bin/scrotwmd/main.c, lib/libsession/stop_order.c):
+ * SHUTDOWN with three programs up -- one that saves on SIGHUP, one that
+ * ends on SIGTERM alone, one that ignores both -- while the display is
+ * still there for each.  The saver finds its socket at its SIGHUP, the
+ * second at its SIGTERM, after SIGHUP's wait; the third is killed at the
+ * deadline, and only then does scrotwmd exit.
+ */
+#define STOP_E2E_EXIT_MS	20000	/* the stop's 12 s, and room */
+
+static int
+log_has(const char *needle)
+{
+	FILE	*f;
+	char	 line[512];
+	int	 found = 0;
+
+	if ((f = fopen(logpath, "r")) == NULL)
+		return (0);
+	while (!found && fgets(line, (int)sizeof(line), f) != NULL)
+		found = strstr(line, needle) != NULL;
+	(void)fclose(f);
+	return (found);
+}
+
+static void
+test_stop_order(void)
+{
+	static const char *const	cmds[] = {
+		"trap 'touch $T/hup; [ -S \"$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY\" ] "
+		    "&& touch $T/hup-display; exit 0' HUP; trap '' TERM; "
+		    "touch $T/up1; while :; do sleep 0.1; done",
+		"trap '' HUP; trap 'touch $T/term; [ -S "
+		    "\"$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY\" ] && "
+		    "touch $T/term-display; exit 0' TERM; "
+		    "touch $T/up2; while :; do sleep 0.1; done",
+		"trap '' HUP TERM; touch $T/up3; "
+		    "while :; do sleep 0.1; done",
+	};
+	struct bus_msg	msg;
+	struct stat	sb;
+	char		cmd[512], p[512], up[8];
+	int64_t		t0, took;
+	size_t		i;
+	int		rv;
+
+	if (scene_up(0, 0, 0) != 0)
+		return;
+	for (i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++) {
+		(void)snprintf(cmd, sizeof(cmd), "T='%s'; %s", tmpdir,
+		    cmds[i]);
+		memset(&msg, 0, sizeof(msg));
+		msg.hdr.type = BUS_MSG_SPAWN;
+		msg.hdr.len = sizeof(msg.u.spawn);
+		strlcpy((char *)msg.u.spawn.cmd, cmd,
+		    sizeof(msg.u.spawn.cmd));
+		ASSERT(bus_conn_send(&bus, &msg) == 0, "send SPAWN");
+		(void)snprintf(up, sizeof(up), "up%zu", i + 1);
+		ASSERT(wait_for_file(tmpdir, up, SOCKET_TIMEOUT_MS) == 0,
+		    "the program is up, its traps set");
+	}
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	ASSERT(bus_conn_send(&bus, &msg) == 0, "send SHUTDOWN");
+	t0 = now_ms();
+	rv = -1;
+	while (now_ms() - t0 < STOP_E2E_EXIT_MS) {
+		if (waitpid(scrotwmd_pid, NULL, WNOHANG) > 0) {
+			scrotwmd_pid = -1;
+			rv = 0;
+			break;
+		}
+		(void)poll(NULL, 0, POLL_STEP_MS);
+	}
+	took = now_ms() - t0;
+	ASSERT(rv == 0, "scrotwmd exited after the stop");
+	(void)snprintf(p, sizeof(p), "%s/hup-display", tmpdir);
+	ASSERT(stat(p, &sb) == 0, "the saver had its display at SIGHUP");
+	(void)snprintf(p, sizeof(p), "%s/term-display", tmpdir);
+	ASSERT(stat(p, &sb) == 0, "the second had its display at SIGTERM");
+	ASSERT(took >= 10000, "the ignorer waited for, SIGKILL at the end");
+	ASSERT(log_has("stop: 2 programs closed, 1 killed"),
+	    "the log says the stop");
+	printf("    stop took %lld ms\n", (long long)took);
+
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+
+	PASS("stop_order");
+}
+
+/*
  * Full integration test for the wmenu-run launch path:
  *
  *   BUS_MSG_SPAWN -> scrotwmd fork/exec -> parent backgrounds child
@@ -4893,6 +4988,7 @@ main(void)
 	test_spawn();
 	test_spawn_grim();
 	test_spawn_grandchild();
+	test_stop_order();
 	test_spawn_wayland_surface();
 	test_spawn_no_token();
 	test_rapid_create_destroy();
