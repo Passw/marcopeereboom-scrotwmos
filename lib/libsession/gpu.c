@@ -708,6 +708,197 @@ dev_box_installable(const struct dev_box *box, size_t g)
 }
 
 int
+dev_net_alone(const struct dev_box *box, size_t g, int *with)
+{
+	const struct gpu_fn	*gf = &box->fn[box->g[g].fi], *f;
+	size_t			 j;
+
+	*with = -1;
+	for (j = 0; j < box->n; j++) {
+		f = &box->fn[j];
+		/* A member whose class did not read: not a NIC, fail closed. */
+		if (((gf->group >= 0 && f->group == gf->group && !f->cls_ok) ||
+		    (dev_of_unit(box, g, j) && !gpu_is_net(f))) &&
+		    (*with < 0 ||
+		    strcmp(f->addr, box->fn[*with].addr) < 0))
+			*with = (int)j;
+	}
+	return (*with < 0 && gf->group >= 0);
+}
+
+uint32_t
+dev_net_why(const struct dev_box *box, size_t g, int *with)
+{
+	const struct dev_one	*o = &box->g[g];
+	const struct gpu_row	*r = o->row[gpu_path_slot(GPU_VFIO)];
+
+	*with = -1;
+	if (!dev_box_usable(box, g))
+		return (box->box == GPU_BOX_SCAN_FAILED ?
+		    HELPER_NET_UPLINK_UNREAD : box->box == GPU_BOX_NO_STUB ?
+		    HELPER_NET_UPLINK_NO_STUB : HELPER_NET_UPLINK_HOST);
+	if (!dev_net_alone(box, g, with))
+		return (*with >= 0 ? HELPER_NET_UPLINK_GROUP :
+		    HELPER_NET_UPLINK_NO_GROUP);
+	if (!box->fn[o->fi].held)
+		return (HELPER_NET_UPLINK_NOT_HELD);
+	if (r == NULL)
+		return (HELPER_NET_UPLINK_UNLISTED);
+	if (r->state == GPU_UNMEASURED || r->state == GPU_DEFERRED)
+		return (HELPER_NET_UPLINK_UNMEASURED);
+	if (r->state == GPU_IMPOSSIBLE)
+		return (HELPER_NET_UPLINK_IMPOSSIBLE);
+	if (r->state != GPU_ALLOWED)
+		return (HELPER_NET_UPLINK_REFUSED);
+	if (o->first != 0 || o->fails != 0 || o->boot_fails != 0)
+		return (HELPER_NET_UPLINK_GATE);
+	if (o->hand_why == GPU_HELD_NO_RECORD ||
+	    o->hand_why == GPU_HELD_ROM_CHANGED ||
+	    o->hand_why == GPU_HELD_RECORD_BAD)
+		return (HELPER_NET_UPLINK_ROM);
+	return (HELPER_NET_UPLINK_NOT);
+}
+
+int
+dev_net_unwired(const struct dev_box *box)
+{
+	const struct gpu_fn	*f;
+	size_t			 g;
+	int			 w = -1;
+
+	for (g = 0; g < box->ng; g++) {
+		f = &box->fn[box->g[g].fi];
+		if (gpu_is_net(f) && (f->cls >> 8) != GPU_NET_WIRED &&
+		    (w < 0 || strcmp(f->addr, box->fn[box->g[w].fi].addr) < 0))
+			w = (int)g;
+	}
+	return (w);
+}
+
+const char *
+gpu_kind(unsigned int cls)
+{
+	static const struct {
+		unsigned int	 cls, mask;
+		const char	*word;
+	} k[] = {
+		{ GPU_NET_WIRED << 8, 0xffff00, "wired" },
+		{ GPU_CLASS_DISPLAY << 16, 0xff0000, "gpu" },
+		{ GPU_CLASS_ACCEL << 16, 0xff0000, "accel" },
+		{ 0x010800, 0xffff00, "nvme" },
+		{ 0x010000, 0xff0000, "storage" },
+		{ 0x0c0300, 0xffff00, "usb" },
+		{ 0x040000, 0xff0000, "audio" },
+		{ 0x050000, 0xff0000, "ram" },
+		{ 0x060000, 0xff0000, "bridge" },
+		{ 0x0c0500, 0xffff00, "smbus" },
+	};
+	size_t	i;
+
+	for (i = 0; i < sizeof(k) / sizeof(k[0]); i++)
+		if ((cls & k[i].mask) == k[i].cls)
+			return (k[i].word);
+	return ("other");
+}
+
+const char *
+gpu_net_words(uint32_t why)
+{
+	static const char *const	w[HELPER_NET_UPLINK_MAX + 1] = {
+		[HELPER_NET_UPLINK_HELD] = "in net VM",
+		[HELPER_NET_UPLINK_UNREAD] = "PCI devices unread",
+		[HELPER_NET_UPLINK_HOST] = "host's",
+		[HELPER_NET_UPLINK_NO_STUB] = "no pci-stub",
+		[HELPER_NET_UPLINK_GROUP] = "IOMMU group shared",
+		[HELPER_NET_UPLINK_NO_GROUP] = "no IOMMU group",
+		[HELPER_NET_UPLINK_NOT_HELD] = "not held",
+		[HELPER_NET_UPLINK_UNLISTED] = "not listed",
+		[HELPER_NET_UPLINK_REFUSED] = "excluded",
+		[HELPER_NET_UPLINK_IMPOSSIBLE] = "kernel cannot pass it",
+		[HELPER_NET_UPLINK_UNMEASURED] = "not measured",
+		[HELPER_NET_UPLINK_GATE] = "failed DMA checks",
+		[HELPER_NET_UPLINK_ROM] = "ROM not approved",
+		[HELPER_NET_UPLINK_NOT] = "held, not given",
+	};
+
+	return (why <= HELPER_NET_UPLINK_MAX ? w[why] : NULL);
+}
+
+void
+dev_net_card(const struct dev_box *box, size_t g, int with,
+    struct helper_net_card *c)
+{
+	const struct gpu_fn	*f = &box->fn[box->g[g].fi];
+
+	memset(c, 0, sizeof(*c));
+	(void)strlcpy(c->name, f->addr, sizeof(c->name));
+	c->vendor = (uint16_t)f->vendor;
+	c->device = (uint16_t)f->device;
+	c->cls = f->cls;
+	if (with >= 0) {
+		(void)strlcpy(c->with, box->fn[with].addr, sizeof(c->with));
+		c->with_cls = box->fn[with].cls;
+	}
+}
+
+void
+gpu_net_line(char *buf, size_t len, uint32_t why,
+    const struct helper_net_card *c)
+{
+	const char	*w = gpu_net_words(why);
+
+	if (why == HELPER_NET_UPLINK_GROUP && c->with[0] != '\0')
+		(void)snprintf(buf, len, "%s %04x:%04x: %s with %s %s",
+		    c->name, c->vendor, c->device, w, c->with,
+		    gpu_kind(c->with_cls));
+	else
+		(void)snprintf(buf, len, "%s %04x:%04x: %s", c->name,
+		    c->vendor, c->device, w != NULL ? w : "?");
+}
+
+/* An F5 line of a card: head, gpu_net_line, more, F9 to look. */
+static void
+gpu_net_f5(char *buf, size_t len, const char *head, uint32_t why,
+    const struct helper_net_card *c, const char *more)
+{
+	char	line[128];
+
+	gpu_net_line(line, sizeof(line), why, c);
+	(void)snprintf(buf, len, "%s%s%s    F9", head, line, more);
+}
+
+void
+gpu_net_f5_off(const struct helper_net_status *s, char *buf, size_t len)
+{
+	if (s->uplink == HELPER_NET_UPLINK_UNREAD)
+		(void)snprintf(buf, len, "  Internet   off: %s",
+		    gpu_net_words(s->uplink));
+	else if (s->up.name[0] == '\0' || gpu_net_words(s->uplink) == NULL)
+		(void)snprintf(buf, len, "  Internet   off: no network card");
+	else
+		gpu_net_f5(buf, len, "  Internet   off: ", s->uplink, &s->up,
+		    "");
+}
+
+void
+gpu_net_f5_wifi(const struct helper_net_status *s, char *buf, size_t len)
+{
+	if (s->wifi == 0)
+		(void)snprintf(buf, len, "  Wi-Fi      none: no Wi-Fi card");
+	else if (s->wifi == HELPER_NET_UPLINK_UNREAD)
+		(void)snprintf(buf, len, "  Wi-Fi      unknown: %s",
+		    gpu_net_words(s->wifi));
+	else if (s->wifi != HELPER_NET_UPLINK_HELD)
+		gpu_net_f5(buf, len, "  Wi-Fi      ", s->wifi, &s->wifi_card,
+		    "");
+	else if (s->trunk == HELPER_NET_TRUNK_READY)
+		gpu_net_f5(buf, len, "  Wi-Fi      ", s->wifi, &s->wifi_card,
+		    ", no driver");
+	else
+		(void)snprintf(buf, len, "  Wi-Fi      not up yet");
+}
+
+int
 dev_box_here(struct dev_box *box, size_t g, int on)
 {
 	struct dev_one	*o;
@@ -1672,11 +1863,17 @@ gpu_gate_alert(const struct dev_box *box, size_t g)
 void
 dev_box_rows_by_id(struct dev_box *box)
 {
-	size_t	i;
+	struct gpu_fn	*f;
+	size_t		 i;
+	int		 with;
 
-	for (i = 0; i < box->ng; i++)
+	for (i = 0; i < box->ng; i++) {
+		f = &box->fn[box->g[i].fi];
 		if ((int)box->g[i].fi != box->disp)
-			box->fn[box->g[i].fi].drv[0] = '\0';
+			f->drv[0] = '\0';
+		if (gpu_is_net(f))
+			f->held = dev_net_alone(box, i, &with);
+	}
 	dev_box_rows(box);
 }
 

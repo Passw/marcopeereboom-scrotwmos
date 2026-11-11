@@ -52,7 +52,11 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		49	/* v49: NET_STATUS's port names,
+#define HELPER_VERSION		50	/* v50: NET_STATUS's Wi-Fi card,
+					 * each card's group sharer; the
+					 * reasons UNREAD, HOST, NO_STUB,
+					 * NO_GROUP, NOT_HELD;
+					 * v49: NET_STATUS's port names,
 					 * F5's network top;
 					 * v48: GPU_TOP, F2's GPU;
 					 * v47: GPU_ROMS's how: a
@@ -300,19 +304,25 @@ _Static_assert(sizeof(struct helper_log_tail) ==
 #define HELPER_NET_UPLINK_NONE	1	/* no net_uplink = auto: no network */
 #define HELPER_NET_UPLINK_HELD	2	/* the net VM's, or ready for it */
 /*
- * None given, and why, of the box's NIC that came furthest towards it
- * (monitor_uplink_why), in the order a NIC gets there: the name "" when
- * the box has none (HELPER_NET_UPLINK_GROUP, its smallest).
+ * None given, and why (gpu.h dev_net_why), of the box's NIC that came
+ * furthest towards it (monitor_uplink_why), in the order a NIC gets
+ * there: the name "" when the box has none.  The Wi-Fi card's too
+ * (wifi): UNREAD with no box scan, no card named.
  */
-#define HELPER_NET_UPLINK_GROUP	3	/* shares its IOMMU group: not held */
-#define HELPER_NET_UPLINK_UNLISTED 4	/* no row in this release's table */
-#define HELPER_NET_UPLINK_REFUSED 5	/* its row: unsafe, to no VM */
-#define HELPER_NET_UPLINK_IMPOSSIBLE 6	/* its row: the kernel cannot */
-#define HELPER_NET_UPLINK_UNMEASURED 7	/* its row: not measured, so off */
-#define HELPER_NET_UPLINK_GATE	8	/* it failed the gate's checks */
-#define HELPER_NET_UPLINK_ROM	9	/* its ROM waits for an approval */
-#define HELPER_NET_UPLINK_NOT	10	/* held for its hand-off: not now */
-#define HELPER_NET_UPLINK_MAX	10
+#define HELPER_NET_UPLINK_UNREAD 3	/* the box's PCI scan failed */
+#define HELPER_NET_UPLINK_HOST	4	/* no hold ran: dev run, byol */
+#define HELPER_NET_UPLINK_NO_STUB 5	/* no pci-stub: nothing held */
+#define HELPER_NET_UPLINK_GROUP	6	/* its IOMMU group shared */
+#define HELPER_NET_UPLINK_NO_GROUP 7	/* in no IOMMU group: not held */
+#define HELPER_NET_UPLINK_NOT_HELD 8	/* its group alone, not held */
+#define HELPER_NET_UPLINK_UNLISTED 9	/* no row in this release's table */
+#define HELPER_NET_UPLINK_REFUSED 10	/* its row: excluded, to no VM */
+#define HELPER_NET_UPLINK_IMPOSSIBLE 11	/* its row: the kernel cannot */
+#define HELPER_NET_UPLINK_UNMEASURED 12 /* its row: not measured, off */
+#define HELPER_NET_UPLINK_GATE	13	/* it failed the gate */
+#define HELPER_NET_UPLINK_ROM	14	/* its ROM waits for approval */
+#define HELPER_NET_UPLINK_NOT	15	/* held for its hand-off */
+#define HELPER_NET_UPLINK_MAX	15
 
 /*
  * A NIC measured on its box (doc/design-nic-measure.md, mon_nicm.h):
@@ -362,6 +372,18 @@ _Static_assert(sizeof(struct helper_log_tail) ==
 #define HELPER_NET_NAME		16	/* IFNAMSIZ */
 #define HELPER_NET_DNS		3	/* NET_DHCP_DNS_MAX */
 #define HELPER_NET_PORTS	33	/* NET_SWITCH_PORTS */
+/*
+ * A network function F5 names: its address ("" none), ids and class; the
+ * function its IOMMU group shares (dev_net_alone), "" none, and its class.
+ */
+struct helper_net_card {
+	char		name[HELPER_NET_NAME];
+	uint16_t	vendor;
+	uint16_t	device;
+	uint32_t	cls;		/* its class, subclass, prog-if */
+	uint32_t	with_cls;
+	char		with[HELPER_NET_NAME];
+};
 struct helper_net_status {
 	uint32_t	uplink;		/* HELPER_NET_UPLINK_* */
 	uint32_t	trunk;		/* HELPER_NET_TRUNK_* */
@@ -369,10 +391,7 @@ struct helper_net_status {
 	uint32_t	fails;		/* the trunk's ends in a row */
 	uint64_t	gen;		/* the trunk's generation */
 	uint64_t	up_s;		/* the running trunk's age; 0: none */
-	char		uplink_name[HELPER_NET_NAME];	/* its address */
-	uint16_t	uplink_vendor;	/* its ids, with its address */
-	uint16_t	uplink_device;
-	uint32_t	uplink_cls;	/* its class, subclass, prog-if */
+	struct helper_net_card up;	/* the uplink's NIC */
 	char		dom0_if[HELPER_NET_NAME];	/* DOM0_WAIT, _BOUND */
 	uint32_t	addr;		/* DOM0_BOUND: the lease's */
 	uint32_t	mask;
@@ -395,10 +414,20 @@ struct helper_net_status {
 	 * the backup VM's, NET_TAG_BACKUP; "" none.
 	 */
 	char		port_name[HELPER_NET_PORTS][SESSION_NAME_MAX];
+	/*
+	 * The box's Wi-Fi card, the network function F5 names for it
+	 * (dev_net_unwired): HELPER_NET_UPLINK_HELD in the net VM's trunk,
+	 * else why not (dev_net_why); 0 with none; UNREAD with no scan.
+	 */
+	uint32_t	wifi;
+	uint32_t	pad;		/* 0 */
+	struct helper_net_card wifi_card;
 };
+_Static_assert(sizeof(struct helper_net_card) == 2 * HELPER_NET_NAME + 12,
+    "helper_net_card is packed");
 _Static_assert(sizeof(struct helper_net_status) ==
-    32 + 3 * HELPER_NET_NAME + 24 + 4 * HELPER_NET_DNS + 12 + 16 +
-    HELPER_NET_PORTS * SESSION_NAME_MAX,
+    32 + 2 * sizeof(struct helper_net_card) + 2 * HELPER_NET_NAME + 16 +
+    4 * HELPER_NET_DNS + 12 + 16 + HELPER_NET_PORTS * SESSION_NAME_MAX + 8,
     "helper_net_status is packed");
 
 /*

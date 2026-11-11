@@ -389,7 +389,7 @@ f5_shown(const struct helper_net_status *s)
 	return (s->measure_step != HELPER_NICM_STEP_NONE &&
 	    s->measure_addr[0] != '\0' &&
 	    (s->uplink != HELPER_NET_UPLINK_UNMEASURED ||
-	    strcmp(s->uplink_name, s->measure_addr) == 0 ||
+	    strcmp(s->up.name, s->measure_addr) == 0 ||
 	    s->measure_step != HELPER_NICM_STEP_FAILED));
 }
 
@@ -402,7 +402,7 @@ static int
 f5_startable(const struct helper_net_status *s)
 {
 	return (s->uplink == HELPER_NET_UPLINK_UNMEASURED &&
-	    s->uplink_name[0] != '\0' && (s->measure_step ==
+	    s->up.name[0] != '\0' && (s->measure_step ==
 	    HELPER_NICM_STEP_NONE || s->measure_step ==
 	    HELPER_NICM_STEP_FAILED));
 }
@@ -432,7 +432,7 @@ mon_nicm_f5_line(const struct helper_net_status *s, char *buf, size_t len)
 			    s->measure_addr, mon_nicm_words(s->measure_step));
 	} else if (f5_startable(s))
 		(void)snprintf(buf, len, "  MEASURE %s %04x:%04x    m: measure",
-		    s->uplink_name, s->uplink_vendor, s->uplink_device);
+		    s->up.name, s->up.vendor, s->up.device);
 }
 
 uint32_t
@@ -449,9 +449,9 @@ mon_nicm_f5_key(const struct helper_net_status *s, int key, char *addr,
 		return (HELPER_NICM_APPROVE);
 	}
 	if (key == 'm' && f5_startable(s)) {
-		(void)strlcpy(addr, s->uplink_name, HELPER_NET_NAME);
-		*vendor = s->uplink_vendor;
-		*device = s->uplink_device;
+		(void)strlcpy(addr, s->up.name, HELPER_NET_NAME);
+		*vendor = s->up.vendor;
+		*device = s->up.device;
 		return (HELPER_NICM_START);
 	}
 	return (0);

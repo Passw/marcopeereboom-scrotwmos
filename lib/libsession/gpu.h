@@ -40,7 +40,10 @@
 #define GPU_CLASS_ACCEL		0x12
 /* A network function's: its unit is its IOMMU group, not a card. */
 #define GPU_CLASS_NETWORK	0x02
-/* Its base and subclass when wired (Ethernet). */
+/*
+ * Its base and subclass when wired (Ethernet).  Any other is "other":
+ * 0x0280 is Wi-Fi only with a wireless driver, and the dom0 binds none.
+ */
 #define GPU_NET_WIRED		0x0200
 
 /* A PCI function. */
@@ -510,8 +513,10 @@ int	dev_box_shares(const struct dev_box *box);
 void	dev_box_rows(struct dev_box *box);
 /*
  * The rows a box read by another program would get: each GPU but the
- * display as the dom0 holds it (no driver), then dev_box_rows.  For a
- * survey run outside the dom0 (swmtool), where no GPU is held.
+ * display as the dom0 holds it (no driver), each network function held
+ * as the dom0 holds it (dev_net_alone), then
+ * dev_box_rows.  For a survey run outside the dom0 (swmtool), where
+ * nothing is held.
  */
 void	dev_box_rows_by_id(struct dev_box *box);
 /*
@@ -538,6 +543,58 @@ int	dev_box_measurable(const struct dev_box *box, size_t g);
  * network function of its own card (its slot).  1 or 0.
  */
 int	dev_box_installable(const struct dev_box *box, size_t g);
+/*
+ * The dom0's hold rule for network function g (net_hold_groups, as
+ * dev_box_rows_by_id and dev_net_why read it): held only alone in an
+ * IOMMU group, no member of it (dev_of_unit) but a network function; a
+ * member whose class did not read is not one.
+ * The lowest-address member that is not, in *with (-1 none).  1 alone,
+ * else 0: *with names the sharer, -1 for no group at all.
+ */
+int	dev_net_alone(const struct dev_box *box, size_t g, int *with);
+/*
+ * Why network function g goes to no VM (helper.h HELPER_NET_UPLINK_*,
+ * UNREAD to NOT), in the order a NIC gets there: its box (unread, the
+ * host's, no pci-stub), its group (dev_net_alone), its hold, its VFIO
+ * row, its gate, its ROM; NOT past them all, held for its hand-off.  The
+ * function its group shares in *with, -1.  One reason for F5's uplink and
+ * Wi-Fi lines, the alert and the stick.
+ */
+uint32_t	dev_net_why(const struct dev_box *box, size_t g, int *with);
+/*
+ * The network function F5's Wi-Fi line names: the lowest-address one not
+ * wired (GPU_NET_WIRED; the dom0 cannot tell Wi-Fi itself).  Its index,
+ * or -1.
+ */
+int	dev_net_unwired(const struct dev_box *box);
+/* A PCI class, the whole 24 bits, as one kind word: "usb", "wired". */
+const char	*gpu_kind(unsigned int cls);
+/* dev_net_why's words, HELD's too; NULL for any other code. */
+const char	*gpu_net_words(uint32_t why);
+struct helper_net_card;
+struct helper_net_status;
+/*
+ * Network function g as NET_STATUS carries it: address, ids, class; with,
+ * dev_net_why's, the function its group shares (-1 none).
+ */
+void	dev_net_card(const struct dev_box *box, size_t g, int with,
+	    struct helper_net_card *c);
+/*
+ * A network function and why, into buf: "<addr> <vendor>:<device>:
+ * <words>", GROUP's with " with <with> <kind>" when it has one.
+ */
+void	gpu_net_line(char *buf, size_t len, uint32_t why,
+	    const struct helper_net_card *c);
+/*
+ * F5's Internet line when the uplink is off for its card's reason, and
+ * F5's Wi-Fi line with no link: the card and why (gpu_net_line), then
+ * F9; a card in the net VM's trunk that brings no link, "no driver";
+ * none, "no Wi-Fi card"; the devices unread, "unknown".
+ */
+void	gpu_net_f5_off(const struct helper_net_status *s, char *buf,
+	    size_t len);
+void	gpu_net_f5_wifi(const struct helper_net_status *s, char *buf,
+	    size_t len);
 void	dev_box_free(struct dev_box *box);
 /*
  * Whether fn[j] is in GPU g's unit: g itself; for a network function,

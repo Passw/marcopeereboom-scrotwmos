@@ -117,11 +117,11 @@
  * No PCI NIC goes to the net VM at power-on (open-questions.html
  * #open-devroute), and why, of the NIC that came furthest
  * (HELPER_NET_UPLINK_*, monitor_uplink_why): none in the box, it shares
- * its IOMMU group, this release has no row for it, its row refuses it as
- * unsafe (excluded), its row says the kernel cannot pass it
- * (impossible), its row is not measured (unmeasured, deferred), or it
- * failed the gate.  A ROM to approve raises the GPU's
- * own alert.  Name ".", object ALERT_OBJ_NONE.
+ * its IOMMU group, it is in none, its group alone but not held, this
+ * release has no row for it, its row refuses it as unsafe (excluded),
+ * its row says the kernel cannot pass it (impossible), its row is not
+ * measured (unmeasured, deferred), or it failed the gate.  A ROM to
+ * approve raises the GPU's own alert.  Name ".", object ALERT_OBJ_NONE.
  */
 #define ALERT_NET_NO_NIC	ALERT_CODE(0, ALERT_S_NET, 5, 1)
 #define ALERT_NET_NIC_GROUP	ALERT_CODE(0, ALERT_S_NET, 5, 2)
@@ -130,6 +130,8 @@
 #define ALERT_NET_NIC_GATE	ALERT_CODE(0, ALERT_S_NET, 5, 5)
 #define ALERT_NET_NIC_UNMEASURED ALERT_CODE(0, ALERT_S_NET, 5, 6)
 #define ALERT_NET_NIC_IMPOSSIBLE ALERT_CODE(0, ALERT_S_NET, 5, 7)
+#define ALERT_NET_NIC_NO_GROUP	ALERT_CODE(0, ALERT_S_NET, 5, 8)
+#define ALERT_NET_NIC_NOT_HELD	ALERT_CODE(0, ALERT_S_NET, 5, 9)
 
 /* Sleep: the monitor refused it, or was not asked. */
 #define ALERT_SLEEP_REFUSED	ALERT_CODE(0, ALERT_S_POWER, 1, 1)

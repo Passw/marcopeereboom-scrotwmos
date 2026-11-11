@@ -2868,12 +2868,7 @@ f5_wifi_line(char *raw, size_t len, int idx)
 		}
 		switch (r->wifi_link.state) {
 		case 0:
-			if (f5.trunk == HELPER_NET_TRUNK_READY)
-				(void)snprintf(raw, len, "  Wi-Fi      none: "
-				    "the net VM has no Wi-Fi card");
-			else
-				(void)snprintf(raw, len, "  Wi-Fi      not up "
-				    "yet");
+			gpu_net_f5_wifi(&f5, raw, len);
 			break;
 		case BUS_WIFI_LINK_OFF:
 			(void)snprintf(raw, len, "  Wi-Fi      on, not joined");
@@ -3104,7 +3099,7 @@ f5_key(xkb_keysym_t sym, enum key_trust key)
 	case XKB_KEY_W:
 		if (trunk_relay()->wifi_link.state == 0) {
 			(void)snprintf(f5_msg, sizeof(f5_msg), "No Wi-Fi card "
-			    "in the net VM");
+			    "in net VM");
 			break;
 		}
 		warnx("panel 5: Wi-Fi turning %s", trunk_wifi_toggle() ?
@@ -3114,7 +3109,7 @@ f5_key(xkb_keysym_t sym, enum key_trust key)
 	case XKB_KEY_U:
 		if (trunk_relay()->wifi_link.state == 0) {
 			(void)snprintf(f5_msg, sizeof(f5_msg), "No Wi-Fi card "
-			    "in the net VM: wired is the one uplink");
+			    "in net VM: wired only");
 			break;
 		}
 		/* The next mode, saved in the world's settings and sent. */
@@ -3183,11 +3178,11 @@ f5_internet(char *raw, size_t len)
 	/* A dom0 with a network of its own: a dev run's, a byol's. */
 	switch (f5.dom0) {
 	case HELPER_NET_DOM0_HOST:
-		(void)snprintf(raw, len, "  Internet   the host's: %s",
+		(void)snprintf(raw, len, "  Internet   host's: %s",
 		    privsep_run());
 		return;
 	case HELPER_NET_DOM0_BOUND:
-		(void)snprintf(raw, len, "  Internet   up: the dom0's own, %s",
+		(void)snprintf(raw, len, "  Internet   up: dom0's own, %s",
 		    f5.dom0_if);
 		return;
 	case HELPER_NET_DOM0_WAIT:
@@ -3203,24 +3198,7 @@ f5_internet(char *raw, size_t len)
 		return;
 	}
 	if (f5.uplink != HELPER_NET_UPLINK_HELD) {
-		static const char *const	why[HELPER_NET_UPLINK_MAX + 1] = {
-			[HELPER_NET_UPLINK_GROUP] = "shares IOMMU group",
-			[HELPER_NET_UPLINK_UNLISTED] = "not listed",
-			[HELPER_NET_UPLINK_REFUSED] = "unsafe",
-			[HELPER_NET_UPLINK_IMPOSSIBLE] = "kernel cannot pass it",
-			[HELPER_NET_UPLINK_UNMEASURED] = "not measured",
-			[HELPER_NET_UPLINK_GATE] = "failed DMA checks",
-			[HELPER_NET_UPLINK_ROM] = "ROM not approved: F9",
-			[HELPER_NET_UPLINK_NOT] = "held, not given",
-		};
-
-		if (f5.uplink_name[0] == '\0' || why[f5.uplink] == NULL)
-			(void)snprintf(raw, len, "  Internet   off: no network "
-			    "card");
-		else
-			(void)snprintf(raw, len, "  Internet   off: %s %04x:%04x "
-			    "%s", f5.uplink_name, f5.uplink_vendor,
-			    f5.uplink_device, why[f5.uplink]);
+		gpu_net_f5_off(&f5, raw, len);
 		return;
 	}
 	switch (f5.trunk) {
@@ -3264,9 +3242,7 @@ f5_internet(char *raw, size_t len)
 
 /*
  * F5's Uplink line: the mode, the world's settings', U's; with no Wi-Fi
- * link, the net VM's NIC and its kind, or none.  Wired by its class
- * (0x0200), as the uplink's rank; any other class "other": 0x0280 is
- * Wi-Fi only with a wireless driver, and the dom0 binds none.
+ * link, the net VM's NIC and its kind by its class (gpu_kind), or none.
  */
 static void
 f5_uplink(char *raw, size_t len)
@@ -3285,8 +3261,7 @@ f5_uplink(char *raw, size_t len)
 			(void)snprintf(raw, len, "  Uplink     none");
 		else
 			(void)snprintf(raw, len, "  Uplink     %s %s",
-			    f5.uplink_name, (f5.uplink_cls >> 8) ==
-			    GPU_NET_WIRED ? "wired" : "other");
+			    f5.up.name, gpu_kind(f5.up.cls));
 		return;
 	}
 	settings_now(&s);

@@ -170,6 +170,14 @@ table_legs(void)
 		    "Update scrotwmos for a release that measured it.") == 0,
 		    "a card not measured: F5 measures it on dom0; byol's "
 		    "update");
+		tally_check(strstr(alert_words(ALERT_NET_NIC_NO_GROUP)->what,
+		    "no IOMMU group") != NULL &&
+		    strstr(alert_words(ALERT_NET_NIC_NOT_HELD)->what,
+		    "not held") != NULL &&
+		    strstr(alert_words(ALERT_NET_NIC_NO_GROUP)->todo, "ACS") ==
+		    NULL && strstr(alert_words(ALERT_NET_NIC_NOT_HELD)->todo,
+		    "ACS") == NULL, "a NIC in no group, one not held: their "
+		    "own words, not the shared group's ACS");
 	}
 }
 
@@ -198,6 +206,7 @@ defined_legs(void)
 		ALERT_NET_NO_NIC, ALERT_NET_NIC_GROUP, ALERT_NET_NIC_UNLISTED,
 		ALERT_NET_NIC_REFUSED, ALERT_NET_NIC_GATE,
 		ALERT_NET_NIC_UNMEASURED, ALERT_NET_NIC_IMPOSSIBLE,
+		ALERT_NET_NIC_NO_GROUP, ALERT_NET_NIC_NOT_HELD,
 		ALERT_SLEEP_REFUSED, ALERT_BATTERY_LOW, ALERT_BATTERY_OFF,
 		ALERT_DOM0_CRASH, ALERT_CURSOR_PLANE,
 		ALERT_GPU_HELD, ALERT_GPU_TRANSLATE, ALERT_GPU_IRQ,
@@ -462,7 +471,7 @@ doc_legs(const char *path)
 int
 main(int argc, char *argv[])
 {
-	tally_plan(49);
+	tally_plan(50);
 	printf("dom0 alerts: the code table, the id, a session's end, "
 	    "the docs:\n");
 	table_legs();

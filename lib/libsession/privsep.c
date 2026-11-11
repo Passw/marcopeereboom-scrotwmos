@@ -420,7 +420,7 @@ monitor_uplink_why(const struct gpu_fn **f)
 	uint32_t	why;
 	int		g;
 
-	why = mon_scrub_uplink(&devs, &g);
+	why = mon_scrub_uplink(&devs, &g, NULL);
 	*f = g >= 0 ? &devs.fn[devs.g[g].fi] : NULL;
 	return (why);
 }
@@ -1968,9 +1968,8 @@ static int
 handle_net_status(int ctl_fd)
 {
 	struct helper_net_status	 out;
-	const struct gpu_fn		*f = NULL;
 	uint64_t			 now;
-	int				 i, live = 0;
+	int				 i, wifi, with, live = 0;
 
 	memset(&out, 0, sizeof(out));
 	now = (uint64_t)monitor_now_ms();
@@ -1983,17 +1982,16 @@ handle_net_status(int ctl_fd)
 	out.uplink = HELPER_NET_UPLINK_NONE;
 	if (privsep_uplink || monitor_trunk_nic[0] >= 0) {
 		out.uplink = mon_scrub_net_uplink(&devs, monitor_trunk_nic[0],
-		    mon_nicm_busy(&monitor_nicm) ? monitor_nicm.g : -1, &i);
+		    mon_nicm_busy(&monitor_nicm) ? monitor_nicm.g : -1, &i,
+		    &with);
 		if (i >= 0)
-			f = &devs.fn[devs.g[i].fi];
+			dev_net_card(&devs, (size_t)i, with, &out.up);
 	}
-	if (f != NULL) {
-		(void)strlcpy(out.uplink_name, f->addr,
-		    sizeof(out.uplink_name));
-		out.uplink_vendor = (uint16_t)f->vendor;
-		out.uplink_device = (uint16_t)f->device;
-		out.uplink_cls = f->cls;
-	}
+	/* The Wi-Fi card F5 names: the trunk's, or why no VM has it. */
+	out.wifi = mon_scrub_net_wifi(&devs, monitor_trunk_nic,
+	    SESSION_VFIO_GROUPS, &wifi, &with);
+	if (wifi >= 0)
+		dev_net_card(&devs, (size_t)wifi, with, &out.wifi_card);
 	/* The NIC measured on this box, this boot's last. */
 	if (monitor_nicm.g >= 0) {
 		(void)strlcpy(out.measure_addr, monitor_nicm.id.addr,
@@ -2842,19 +2840,16 @@ net_hold_groups(const char *sysroot, struct dev_box *box)
 {
 	struct dev_one	*o;
 	size_t		 g, j;
-	int		 mixed;
+	int		 with;
 
 	for (g = 0; g < box->ng; g++) {
 		o = &box->g[g];
 		if (!gpu_is_net(&box->fn[o->fi]))
 			continue;
-		for (mixed = 0, j = 0; j < box->n && !mixed; j++)
-			mixed = dev_of_unit(box, g, j) &&
-			    !gpu_is_net(&box->fn[j]);
-		if (mixed || box->fn[o->fi].group < 0) {
+		if (!dev_net_alone(box, g, &with)) {
 			warnx("gpu: %s: %s: not held, no VM gets it",
-			    box->fn[o->fi].addr, mixed ? "its IOMMU group holds "
-			    "more than NICs" : "no IOMMU group");
+			    box->fn[o->fi].addr, with >= 0 ? "its IOMMU group "
+			    "holds more than NICs" : "no IOMMU group");
 			continue;
 		}
 		for (j = 0; j < box->n; j++)
@@ -2936,6 +2931,8 @@ monitor_gpu_gate(void)
 {
 	static const uint32_t	 nic_code[HELPER_NET_UPLINK_MAX + 1] = {
 		[HELPER_NET_UPLINK_GROUP] = ALERT_NET_NIC_GROUP,
+		[HELPER_NET_UPLINK_NO_GROUP] = ALERT_NET_NIC_NO_GROUP,
+		[HELPER_NET_UPLINK_NOT_HELD] = ALERT_NET_NIC_NOT_HELD,
 		[HELPER_NET_UPLINK_UNLISTED] = ALERT_NET_NIC_UNLISTED,
 		[HELPER_NET_UPLINK_REFUSED] = ALERT_NET_NIC_REFUSED,
 		[HELPER_NET_UPLINK_IMPOSSIBLE] = ALERT_NET_NIC_IMPOSSIBLE,
@@ -2966,19 +2963,21 @@ monitor_gpu_gate(void)
 	/*
 	 * No NIC for the net VM: no network, said once with why, as F5 says
 	 * it (#open-devroute).  One that cycles is past these: its ROM's
-	 * approval raises the GPU's own alert.
+	 * approval raises the GPU's own alert; a reason with no code of
+	 * its own is said in the log alone.
 	 */
 	if (privsep_uplink && (devs.box == GPU_BOX_READ ||
 	    devs.box == GPU_BOX_NO_DISPLAY) && !monitor_nics_ok()) {
 		why = monitor_uplink_why(&nic);
-		code = nic == NULL ? ALERT_NET_NO_NIC : nic_code[why] != 0 ?
-		    nic_code[why] : ALERT_NET_NIC_GROUP;
-		warnx("trunk: no NIC can go to the net VM: no network%s%s",
+		code = nic == NULL ? ALERT_NET_NO_NIC : nic_code[why];
+		warnx("trunk: no NIC can go to the net VM: no network%s%s%s%s",
 		    nic != NULL ? "; the furthest " : "",
-		    nic != NULL ? nic->addr : "");
-		mon_async_raise(&monitor_alerts, code,
-		    ALERT_OBJ_NONE, MON_ASYNC_NAME_NONE,
-		    (uint64_t)monitor_now_ms());
+		    nic != NULL ? nic->addr : "", nic != NULL ? ": " : "",
+		    nic != NULL ? gpu_net_words(why) : "");
+		if (code != 0)
+			mon_async_raise(&monitor_alerts, code,
+			    ALERT_OBJ_NONE, MON_ASYNC_NAME_NONE,
+			    (uint64_t)monitor_now_ms());
 	}
 }
 

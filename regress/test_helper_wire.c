@@ -1179,8 +1179,11 @@ test_log_tail_saved(void)
 
 /*
  * NET_STATUS against a fake monitor: the request is the bare command, and
- * a good reply arrives whole; a hostile one's names with no NUL are cut and
- * its ndns capped; a state of 0 or past its last is refused, all zeroed.
+ * a good reply arrives whole, the Wi-Fi card and its group's other member
+ * too; a hostile one's names with no NUL are cut and its ndns capped; a
+ * state of 0 or past its last, a Wi-Fi reason NONE or past its last or
+ * with no card named, a pad not 0, is refused, all zeroed; UNREAD names
+ * no card.
  */
 static void
 test_net_status(void)
@@ -1191,7 +1194,7 @@ test_net_status(void)
 	pid_t				pid;
 	int				sv[2], i, status, rv;
 
-	for (i = 0; i < 10; i++) {
+	for (i = 0; i < 15; i++) {
 		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
 			ASSERT(0, "socketpair");
 		if ((pid = fork()) == 0) {
@@ -1208,11 +1211,11 @@ test_net_status(void)
 			sent.uplink = HELPER_NET_UPLINK_HELD;
 			sent.trunk = HELPER_NET_TRUNK_READY;
 			sent.dom0 = HELPER_NET_DOM0_BOUND;
-			(void)snprintf(sent.uplink_name, HELPER_NET_NAME,
+			(void)snprintf(sent.up.name, HELPER_NET_NAME,
 			    "0000:59:00.0");
-			sent.uplink_vendor = 0x8086;
-			sent.uplink_device = 0x15f3;
-			sent.uplink_cls = 0x020000;
+			sent.up.vendor = 0x8086;
+			sent.up.device = 0x15f3;
+			sent.up.cls = 0x020000;
 			(void)snprintf(sent.dom0_if, HELPER_NET_NAME, "eth0");
 			sent.gen = 3;
 			sent.ndns = 2;
@@ -1225,9 +1228,43 @@ test_net_status(void)
 			sent.measure_device = 0x7af0;
 			sent.measure_step = HELPER_NICM_STEP_FAILED;
 			sent.measure_fail = HELPER_NICM_STEP_RESET;
+			/* The NUC's: Wi-Fi in group 7 with its xHCI. */
+			sent.wifi = HELPER_NET_UPLINK_GROUP;
+			(void)snprintf(sent.wifi_card.name, HELPER_NET_NAME,
+			    "0000:00:14.3");
+			sent.wifi_card.vendor = 0x8086;
+			sent.wifi_card.device = 0xa0f0;
+			sent.wifi_card.cls = 0x028000;
+			(void)snprintf(sent.wifi_card.with, HELPER_NET_NAME,
+			    "0000:00:14.0");
+			sent.wifi_card.with_cls = 0x0c0330;
 			switch (i) {
+			case 10:
+				sent.wifi = HELPER_NET_UPLINK_NONE;
+				break;
+			case 11:
+				sent.wifi = HELPER_NET_UPLINK_MAX + 1;
+				break;
+			case 12:
+				sent.pad = 1;
+				break;
+			case 13:
+				memset(&sent.wifi_card, 0,
+				    sizeof(sent.wifi_card));
+				break;
+			case 14:
+				/* No scan: unknown, no card named; taken. */
+				sent.wifi = HELPER_NET_UPLINK_UNREAD;
+				memset(&sent.wifi_card, 0,
+				    sizeof(sent.wifi_card));
+				break;
 			case 1:
-				memset(sent.uplink_name, 'x', HELPER_NET_NAME);
+				memset(sent.up.name, 'x', HELPER_NET_NAME);
+				memset(sent.up.with, 'v', HELPER_NET_NAME);
+				memset(sent.wifi_card.name, 'u',
+				    HELPER_NET_NAME);
+				memset(sent.wifi_card.with, 't',
+				    HELPER_NET_NAME);
 				memset(sent.dom0_if, 'y', HELPER_NET_NAME);
 				memset(sent.measure_addr, 'z', HELPER_NET_NAME);
 				memset(sent.port_name[HELPER_NET_PORTS - 1], 'w',
@@ -1282,11 +1319,11 @@ test_net_status(void)
 			ASSERT(s.trunk == HELPER_NET_TRUNK_READY && s.gen == 3 &&
 			    s.on_switch == 2 && s.ndns == 2,
 			    "the reply arrives whole");
-			ASSERT_STR(s.uplink_name, "0000:59:00.0",
+			ASSERT_STR(s.up.name, "0000:59:00.0",
 			    "the uplink's address");
-			ASSERT(s.uplink_vendor == 0x8086 &&
-			    s.uplink_device == 0x15f3 &&
-			    s.uplink_cls == 0x020000, "its ids and class");
+			ASSERT(s.up.vendor == 0x8086 &&
+			    s.up.device == 0x15f3 &&
+			    s.up.cls == 0x020000, "its ids and class");
 			ASSERT(strcmp(s.measure_addr, "0000:00:14.3") == 0 &&
 			    s.measure_device == 0x7af0 &&
 			    s.measure_step == HELPER_NICM_STEP_FAILED &&
@@ -1295,9 +1332,24 @@ test_net_status(void)
 			ASSERT(strcmp(s.port_name[2], "work") == 0 &&
 			    s.port_name[3][0] == '\0',
 			    "each port's session, by tag - 1");
+			ASSERT(s.wifi == HELPER_NET_UPLINK_GROUP &&
+			    strcmp(s.wifi_card.name, "0000:00:14.3") == 0 &&
+			    s.wifi_card.vendor == 0x8086 &&
+			    s.wifi_card.device == 0xa0f0 &&
+			    s.wifi_card.cls == 0x028000 &&
+			    strcmp(s.wifi_card.with, "0000:00:14.0") == 0 &&
+			    s.wifi_card.with_cls == 0x0c0330,
+			    "the Wi-Fi card, why, its group's other member");
+		} else if (i == 14) {
+			ASSERT(rv == 0 && s.wifi == HELPER_NET_UPLINK_UNREAD &&
+			    s.wifi_card.name[0] == '\0',
+			    "Wi-Fi unread, no card named: taken");
 		} else if (i == 1) {
 			ASSERT(rv == 0, "a reply with long names is taken");
-			ASSERT(strlen(s.uplink_name) == HELPER_NET_NAME - 1 &&
+			ASSERT(strlen(s.up.name) == HELPER_NET_NAME - 1 &&
+			    strlen(s.up.with) == HELPER_NET_NAME - 1 &&
+			    strlen(s.wifi_card.name) == HELPER_NET_NAME - 1 &&
+			    strlen(s.wifi_card.with) == HELPER_NET_NAME - 1 &&
 			    strlen(s.dom0_if) == HELPER_NET_NAME - 1 &&
 			    strlen(s.measure_addr) == HELPER_NET_NAME - 1 &&
 			    strlen(s.port_name[HELPER_NET_PORTS - 1]) ==
@@ -1306,10 +1358,11 @@ test_net_status(void)
 			ASSERT(s.ndns == HELPER_NET_DNS, "ndns capped");
 		} else
 			ASSERT(rv == -1 && s.uplink == 0 && s.trunk == 0 &&
-			    s.dom0 == 0 && s.uplink_name[0] == '\0',
+			    s.dom0 == 0 && s.up.name[0] == '\0',
 			    "a state of 0 or out of range, a step past its "
-			    "last, a fail without FAILED, a pad: refused, "
-			    "zeroed");
+			    "last, a fail without FAILED, a pad, a Wi-Fi "
+			    "reason NONE, past its last or with no card: "
+			    "refused, zeroed");
 	}
 	privsep_monitor_fd = -1;
 	ASSERT(privsep_net_status(&s) == -1 && s.trunk == 0,
@@ -2585,7 +2638,7 @@ test_device(void)
 int
 main(void)
 {
-	tally_plan(77);
+	tally_plan(78);
 	printf("=== helper_wire round-trip tests ===\n");
 
 	test_bus_mode_minimal();
@@ -4700,7 +4753,7 @@ nuc_cases(void)
 	    "xHCI: no override");
 	ASSERT_STR(pci_got(r, "0000:59:00.0", "driver_override"), "pci-stub",
 	    "I225: pci-stub's");
-	ASSERT(mon_scrub_uplink(kb, &g) == HELPER_NET_UPLINK_UNMEASURED &&
+	ASSERT(mon_scrub_uplink(kb, &g, NULL) == HELPER_NET_UPLINK_UNMEASURED &&
 	    g >= 0 && strcmp(kb->fn[kb->g[g].fi].addr, "0000:59:00.0") == 0,
 	    "uplink named: I225, its row not measured");
 
@@ -4709,7 +4762,7 @@ nuc_cases(void)
 	kb = device_box();
 	ASSERT(nuc_held("0000:00:14.3") && !nuc_held("0000:00:14.0") &&
 	    nuc_held("0000:59:00.0"), "Wi-Fi alone in its group: held");
-	ASSERT(mon_scrub_uplink(kb, &g) == HELPER_NET_UPLINK_UNMEASURED &&
+	ASSERT(mon_scrub_uplink(kb, &g, NULL) == HELPER_NET_UPLINK_UNMEASURED &&
 	    g >= 0 && strcmp(kb->fn[kb->g[g].fi].addr, "0000:59:00.0") == 0,
 	    "uplink named: wired before Wi-Fi scanned first");
 	PASS("gpu: a NUC's NICs: shared group not held; wired uplink");
@@ -5139,6 +5192,204 @@ survey_tree(char *r, char *io, size_t len)
 	    fake_cfg(r, "pci0000:00/0000:00:02.0", 0, 0, 0, 0) != 0 ? -1 : 0);
 }
 
+/* The box's network function at addr: its index in b->g, or -1. */
+static int
+net_at(const struct dev_box *b, const char *addr)
+{
+	size_t	g;
+
+	for (g = 0; g < b->ng; g++)
+		if (strcmp(b->fn[b->g[g].fi].addr, addr) == 0)
+			return ((int)g);
+	return (-1);
+}
+
+/*
+ * Why a network function goes to no VM (dev_net_why), one reason for the
+ * monitor's F5 and the stick, on a NUC's tree: the Wi-Fi in group 7 with
+ * the xHCI and memory, named with its sharer; in no group; alone, its
+ * row's; an excluded row; the box's own states.  One hold rule
+ * (dev_net_alone) for the monitor's hold, the stick's box and the reason.
+ * F5's Wi-Fi and Internet lines from NET_STATUS as the monitor fills it
+ * (mon_scrub_net_wifi): HELD in the trunk, "no driver" with no link; the
+ * stick's swmtool survey --nic on the same trees.
+ */
+static void
+net_why_cases(void)
+{
+	static const char *const	 nuc[] = { "0000:00:14.3",
+					    "0000:59:00.0" };
+	struct helper_net_status	 s;
+	const struct dev_box		*kb;
+	struct dev_box			 b;
+	const struct gpu_row		*r0;
+	char				 r[96], io[96], line[160];
+	static char			 out[1024];
+	size_t				 k;
+	int				 g, w, with, trunk[2] = { -1, -1 };
+	int				 grp, same;
+
+	/* One rule, three readers: the hold, the stick's box, the reason. */
+	for (grp = 7, same = 1; grp <= 8; grp++) {
+		ASSERT(nuc_tree(r, io, sizeof(r), grp) == 0, "a NUC tree");
+		(void)device_gpu_hold(r, io, NULL);
+		kb = device_box();
+		ASSERT(dev_box_read(r, NULL, &b) == 0, "its box");
+		dev_box_rows_by_id(&b);
+		for (k = 0; k < nitems(nuc); k++) {
+			g = net_at(kb, nuc[k]);
+			w = net_at(&b, nuc[k]);
+			same = same && g >= 0 && w >= 0 &&
+			    kb->fn[kb->g[g].fi].held ==
+			    dev_net_alone(kb, (size_t)g, &with) &&
+			    b.fn[b.g[w].fi].held ==
+			    dev_net_alone(&b, (size_t)w, &with) &&
+			    kb->fn[kb->g[g].fi].held == b.fn[b.g[w].fi].held &&
+			    (dev_net_why(kb, (size_t)g, &with) ==
+			    HELPER_NET_UPLINK_GROUP) ==
+			    !kb->fn[kb->g[g].fi].held;
+		}
+		dev_box_free(&b);
+	}
+	ASSERT(same, "one hold rule: the monitor's hold, the stick's box and "
+	    "the reason agree, group 7 and 8");
+
+	ASSERT(nuc_tree(r, io, sizeof(r), 7) == 0, "a NUC, Wi-Fi in group 7");
+	(void)device_gpu_hold(r, io, NULL);
+	kb = device_box();
+	memset(&s, 0, sizeof(s));
+	s.trunk = HELPER_NET_TRUNK_READY;
+	s.wifi = mon_scrub_net_wifi(kb, trunk, nitems(trunk), &w, &with);
+	ASSERT(w >= 0 && strcmp(kb->fn[kb->g[w].fi].addr, "0000:00:14.3") ==
+	    0, "why: the card not wired named for Wi-Fi");
+	ASSERT(s.wifi == HELPER_NET_UPLINK_GROUP && with >= 0 &&
+	    strcmp(kb->fn[with].addr, "0000:00:14.0") == 0,
+	    "why: group 7 shared, the xHCI named");
+	dev_net_card(kb, (size_t)w, with, &s.wifi_card);
+	gpu_net_f5_wifi(&s, line, sizeof(line));
+	ASSERT_STR(line, "  Wi-Fi      0000:00:14.3 8086:a0f0: IOMMU group "
+	    "shared with 0000:00:14.0 usb    F9", "f5: Wi-Fi: card, why, F9");
+	s.uplink = mon_scrub_net_uplink(kb, -1, -1, &g, &with);
+	ASSERT(g >= 0 && with == -1, "the uplink's NIC, alone");
+	dev_net_card(kb, (size_t)g, with, &s.up);
+	gpu_net_f5_off(&s, line, sizeof(line));
+	ASSERT_STR(line, "  Internet   off: 0000:59:00.0 8086:15f3: not "
+	    "measured    F9", "f5: Internet off: same function, same words");
+	trunk[0] = w;
+	s.wifi = mon_scrub_net_wifi(kb, trunk, nitems(trunk), &w, &with);
+	ASSERT(s.wifi == HELPER_NET_UPLINK_HELD && with == -1,
+	    "why: the Wi-Fi in the trunk: HELD");
+	gpu_net_f5_wifi(&s, line, sizeof(line));
+	ASSERT_STR(line, "  Wi-Fi      0000:00:14.3 8086:a0f0: in net VM, "
+	    "no driver    F9", "f5: Wi-Fi in net VM, no link: no driver");
+	s.trunk = HELPER_NET_TRUNK_START;
+	gpu_net_f5_wifi(&s, line, sizeof(line));
+	ASSERT_STR(line, "  Wi-Fi      not up yet", "f5: net VM starting");
+	s.wifi = 0;
+	gpu_net_f5_wifi(&s, line, sizeof(line));
+	ASSERT_STR(line, "  Wi-Fi      none: no Wi-Fi card", "f5: no card");
+	memset(&s.up, 0, sizeof(s.up));
+	gpu_net_f5_off(&s, line, sizeof(line));
+	ASSERT_STR(line, "  Internet   off: no network card",
+	    "f5: no NIC named");
+
+	/* The stick: the same reason on the box as the dom0 holds it. */
+	ASSERT(survey_of(r, "--nic 0000:00:14.3", out, sizeof(out)) == 0,
+	    "stick: survey --nic");
+	ASSERT_STR(out, "0000:00:14.3 8086:a0f0: IOMMU group shared with "
+	    "0000:00:14.0 usb\n", "stick: Wi-Fi, group 7 shared");
+	ASSERT(survey_of(r, "--nic 0000:59:00.0", out, sizeof(out)) == 0 &&
+	    out[0] == '\0', "stick: I225 not measured, allowed at install: "
+	    "nothing");
+	ASSERT(survey_of(r, "--nic 0000:00:14.0", out, sizeof(out)) != 0,
+	    "stick: the xHCI is no network function");
+	ASSERT(survey_of(r, "--json --nic 0000:00:14.3", out, sizeof(out)) !=
+	    0 && strstr(out, "usage") != NULL, "stick: --json with --nic "
+	    "refused");
+
+	/* In no IOMMU group. */
+	ASSERT(nuc_tree(r, io, sizeof(r), -1) == 0, "a NUC, Wi-Fi in none");
+	ASSERT(dev_box_read(r, NULL, &b) == 0, "its box");
+	dev_box_rows_by_id(&b);
+	ASSERT((w = net_at(&b, "0000:00:14.3")) >= 0 &&
+	    dev_net_why(&b, (size_t)w, &with) == HELPER_NET_UPLINK_NO_GROUP &&
+	    with == -1 && !dev_net_alone(&b, (size_t)w, &with),
+	    "why: no IOMMU group, not alone");
+	dev_box_free(&b);
+	ASSERT(survey_of(r, "--nic 0000:00:14.3", out, sizeof(out)) == 0,
+	    "stick: survey --nic, no group");
+	ASSERT_STR(out, "0000:00:14.3 8086:a0f0: no IOMMU group\n",
+	    "stick: Wi-Fi in no group");
+
+	/* Alone: held as the dom0 holds it; its row's reason, then excluded. */
+	ASSERT(nuc_tree(r, io, sizeof(r), 8) == 0, "a NUC, Wi-Fi in group 8");
+	ASSERT(dev_box_read(r, NULL, &b) == 0, "its box");
+	dev_box_rows_by_id(&b);
+	ASSERT((w = net_at(&b, "0000:00:14.3")) >= 0 &&
+	    b.fn[b.g[w].fi].held, "stick's box: Wi-Fi alone, held as dom0 "
+	    "would");
+	r0 = b.g[w].row[gpu_path_slot(GPU_VFIO)];
+	ASSERT(dev_net_why(&b, (size_t)w, &with) == (r0 == NULL ?
+	    HELPER_NET_UPLINK_UNLISTED : HELPER_NET_UPLINK_UNMEASURED) &&
+	    with == -1, "why: alone, its row's");
+	for (k = 0; k < gpu_nrows && gpu_rows[k].state != GPU_EXCLUDED; k++)
+		;
+	ASSERT(k < gpu_nrows, "an excluded row");
+	b.g[w].row[gpu_path_slot(GPU_VFIO)] = &gpu_rows[k];
+	memset(&s, 0, sizeof(s));
+	s.wifi = dev_net_why(&b, (size_t)w, &with);
+	dev_net_card(&b, (size_t)w, with, &s.wifi_card);
+	gpu_net_f5_wifi(&s, line, sizeof(line));
+	ASSERT(s.wifi == HELPER_NET_UPLINK_REFUSED && strcmp(line, "  Wi-Fi   "
+	    "   0000:00:14.3 8086:a0f0: excluded    F9") == 0,
+	    "why: an excluded row, F5's words");
+	b.fn[b.g[w].fi].held = 0;
+	ASSERT(dev_net_why(&b, (size_t)w, &with) == HELPER_NET_UPLINK_NOT_HELD,
+	    "why: alone, not held");
+	/* The box's own states come first: byol's, no pci-stub, unread. */
+	b.box = GPU_BOX_SHARED;
+	ASSERT(dev_net_why(&b, (size_t)w, &with) == HELPER_NET_UPLINK_HOST &&
+	    strcmp(gpu_net_words(HELPER_NET_UPLINK_HOST), "host's") == 0,
+	    "why: byol's box: host's, not \"not held\"");
+	b.box = GPU_BOX_NO_STUB;
+	ASSERT(dev_net_why(&b, (size_t)w, &with) == HELPER_NET_UPLINK_NO_STUB,
+	    "why: no pci-stub");
+	b.box = GPU_BOX_SCAN_FAILED;
+	trunk[0] = -1;
+	memset(&s, 0, sizeof(s));
+	s.wifi = mon_scrub_net_wifi(&b, trunk, nitems(trunk), &g, &with);
+	s.uplink = mon_scrub_net_uplink(&b, -1, -1, &g, &with);
+	gpu_net_f5_wifi(&s, line, sizeof(line));
+	ASSERT(s.wifi == HELPER_NET_UPLINK_UNREAD && g == -1 && strcmp(line,
+	    "  Wi-Fi      unknown: PCI devices unread") == 0, "f5: no scan: "
+	    "Wi-Fi unknown, no card named");
+	gpu_net_f5_off(&s, line, sizeof(line));
+	ASSERT_STR(line, "  Internet   off: PCI devices unread",
+	    "f5: no scan: the uplink unread, not \"no network card\"");
+	dev_box_free(&b);
+	ASSERT(survey_of(r, "--nic 0000:00:14.3", out, sizeof(out)) == 0,
+	    "stick: survey --nic, alone");
+	ASSERT(r0 != NULL ? out[0] == '\0' : strcmp(out, "0000:00:14.3 "
+	    "8086:a0f0: not listed\n") == 0, "stick: Wi-Fi alone: unlisted "
+	    "said, not measured not");
+	ASSERT(strcmp(gpu_kind(0x0c0330), "usb") == 0 &&
+	    strcmp(gpu_kind(0x028000), "other") == 0 &&
+	    strcmp(gpu_kind(0x020000), "wired") == 0 &&
+	    strcmp(gpu_kind(0x050000), "ram") == 0 &&
+	    strcmp(gpu_kind(0xff0000), "other") == 0, "kinds by class: 0x0280 "
+	    "other, Wi-Fi only with a wireless driver");
+	ASSERT(gpu_net_words(0) == NULL &&
+	    gpu_net_words(HELPER_NET_UPLINK_NONE) == NULL &&
+	    gpu_net_words(HELPER_NET_UPLINK_MAX + 1) == NULL, "no words for "
+	    "no reason");
+	for (k = HELPER_NET_UPLINK_HELD; k <= HELPER_NET_UPLINK_MAX; k++)
+		ASSERT(gpu_net_words((uint32_t)k) != NULL &&
+		    strncmp(gpu_net_words((uint32_t)k), "the ", 4) != 0,
+		    "each reason its words, labels");
+	PASS("gpu: why a network function goes to no VM; F5's and the "
+	    "stick's words");
+}
+
 /*
  * swmtool on the shared scan: its rows by id are dev_box_rows_by_id's
  * on the same tree; no gate, no verdict, no SR-IOV or mdev offer, no
@@ -5490,9 +5741,9 @@ test_nic_f5(void)
 
 	memset(&s, 0, sizeof(s));
 	s.uplink = HELPER_NET_UPLINK_UNMEASURED;
-	(void)strlcpy(s.uplink_name, "0000:59:00.0", sizeof(s.uplink_name));
-	s.uplink_vendor = 0x8086;
-	s.uplink_device = 0x15f3;
+	(void)strlcpy(s.up.name, "0000:59:00.0", sizeof(s.up.name));
+	s.up.vendor = 0x8086;
+	s.up.device = 0x15f3;
 	mon_nicm_f5_line(&s, line, sizeof(line));
 	ASSERT_STR(line, "  MEASURE 0000:59:00.0 8086:15f3    m: measure",
 	    "f5: not measured: the card, m");
@@ -5534,8 +5785,8 @@ test_nic_f5(void)
 	    "again") == 0 && mon_nicm_f5_key(&s, 'm', addr, &v, &d) ==
 	    HELPER_NICM_START && strcmp(addr, "0000:59:00.0") == 0,
 	    "f5: FAILED: its step; m again (a ROM approved in F9 meanwhile)");
-	(void)strlcpy(s.uplink_name, "0000:00:14.3", sizeof(s.uplink_name));
-	s.uplink_device = 0x7af0;
+	(void)strlcpy(s.up.name, "0000:00:14.3", sizeof(s.up.name));
+	s.up.device = 0x7af0;
 	mon_nicm_f5_line(&s, line, sizeof(line));
 	ASSERT(strcmp(line, "  MEASURE 0000:00:14.3 8086:7af0    m: measure") ==
 	    0 && mon_nicm_f5_key(&s, 'm', addr, &v, &d) == HELPER_NICM_START &&
@@ -5550,15 +5801,15 @@ test_nic_f5(void)
 	    "f5: approved, the uplink held: no key");
 	memset(&s, 0, sizeof(s));
 	s.uplink = HELPER_NET_UPLINK_GATE;
-	(void)strlcpy(s.uplink_name, "0000:59:00.0", sizeof(s.uplink_name));
+	(void)strlcpy(s.up.name, "0000:59:00.0", sizeof(s.up.name));
 	mon_nicm_f5_line(&s, line, sizeof(line));
 	ASSERT(line[0] == '\0' && mon_nicm_f5_key(&s, 'm', addr, &v, &d) ==
 	    0, "f5: another reason: no line, no key");
 
 	/* m's act on the wire, as F5 sends it. */
 	s.uplink = HELPER_NET_UPLINK_UNMEASURED;
-	s.uplink_vendor = 0x8086;
-	s.uplink_device = 0x15f3;
+	s.up.vendor = 0x8086;
+	s.up.device = 0x15f3;
 	act = mon_nicm_f5_key(&s, 'm', addr, &v, &d);
 	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
 		ASSERT(0, "socketpair");
@@ -5977,6 +6228,7 @@ test_gpu_hold(void)
 	gate_cases();
 	unit_cases();
 	nuc_cases();
+	net_why_cases();
 	shared_status_cases();
 	swmtool_cases();
 	test_gpu_status();

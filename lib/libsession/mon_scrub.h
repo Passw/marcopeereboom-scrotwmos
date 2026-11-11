@@ -291,12 +291,14 @@ int	mon_scrub_cycles(const struct dev_box *, size_t g);
 
 /*
  * Why no NIC is given (HELPER_NET_UPLINK_*), of the box's NIC that came
- * furthest towards it, its index in the box in *g (-1 with no NIC):
- * mon_scrub_cycles's steps, in its order; past them, a ROM to approve, or
- * held for its hand-off.  Of two as far: one held (its group NICs alone)
- * before one not, then wired before wireless, then the first scanned.
+ * furthest towards it, its index in the box in *g (-1 with no NIC, UNREAD
+ * with no scan of the box): each
+ * NIC's dev_net_why, mon_scrub_cycles's steps in its order.  Of two as
+ * far: one held (its group NICs alone) before one not, then wired before
+ * wireless, then the first scanned.  Its dev_net_why's with in *with
+ * (-1; with may be NULL).
  */
-uint32_t	mon_scrub_uplink(const struct dev_box *, int *g);
+uint32_t	mon_scrub_uplink(const struct dev_box *, int *g, int *with);
 
 /*
  * F5's uplink: HELPER_NET_UPLINK_HELD with the trunk's NIC (trunk, its
@@ -305,10 +307,19 @@ uint32_t	mon_scrub_uplink(const struct dev_box *, int *g);
  * mon_scrub_uplink's reason.  Never measuring, the card a measurement
  * has (mon_nicm_busy; -1 none): its row is the measurement's, not an
  * allowed release row or an applied record.  The NIC's index in *g, -1
- * none.
+ * none; mon_scrub_uplink's with in *with, -1 held (with may be NULL).
  */
 uint32_t	mon_scrub_net_uplink(const struct dev_box *, int trunk,
-		    int measuring, int *g);
+		    int measuring, int *g, int *with);
+
+/*
+ * F5's Wi-Fi card, dev_net_unwired's, its index in *g (-1 none):
+ * HELPER_NET_UPLINK_HELD when one of the trunk's n NICs (trunk, -1 none),
+ * else dev_net_why's reason and with in *with (-1); 0 with no such card;
+ * UNREAD with no scan of the box.
+ */
+uint32_t	mon_scrub_net_wifi(const struct dev_box *, const int *trunk,
+		    size_t n, int *g, int *with);
 
 /*
  * Whether every NIC that goes round the cycle has come to rest: ready,

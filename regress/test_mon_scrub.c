@@ -1630,7 +1630,7 @@ test_pick(void)
 	struct mon_scrub	s;
 	struct dev_one		o;
 	size_t			r, k;
-	int			ok, g;
+	int			ok, g, with;
 
 	printf("which GPU, and who may have it:\n");
 	faults_off();
@@ -1710,47 +1710,71 @@ test_pick(void)
 	box.g[0].where = box.g[1].where = GPU_NET;
 	box.g[0].row[gpu_path_slot(GPU_VFIO)] = &gpu_rows[r];
 	box.g[1].row[gpu_path_slot(GPU_VFIO)] = &gpu_rows[r];
-	check(r < gpu_nrows && mon_scrub_uplink(&box, &g) ==
+	check(r < gpu_nrows && mon_scrub_uplink(&box, &g, NULL) ==
 	    HELPER_NET_UPLINK_UNMEASURED && g == 1, "uplink: both not "
 	    "measured, wired before Wi-Fi scanned first");
 	fn[0].held = 0;
-	check(mon_scrub_uplink(&box, &g) == HELPER_NET_UPLINK_UNMEASURED &&
-	    g == 1, "uplink: Wi-Fi in a shared group, wired held: wired");
+	check(mon_scrub_uplink(&box, &g, NULL) ==
+	    HELPER_NET_UPLINK_UNMEASURED &&
+	    g == 1, "uplink: Wi-Fi not held, wired held: wired");
 	fn[0].held = 1;
 	fn[1].held = 0;
-	check(mon_scrub_uplink(&box, &g) == HELPER_NET_UPLINK_UNMEASURED &&
+	check(mon_scrub_uplink(&box, &g, NULL) ==
+	    HELPER_NET_UPLINK_UNMEASURED &&
 	    g == 0, "uplink: the furthest first, Wi-Fi held, wired not");
 	fn[0].held = 0;
-	check(mon_scrub_uplink(&box, &g) == HELPER_NET_UPLINK_GROUP &&
+	check(mon_scrub_uplink(&box, &g, NULL) == HELPER_NET_UPLINK_NOT_HELD &&
 	    g == 1, "uplink: neither held, wired before Wi-Fi");
+	fn[2].cls = 0x0c0330;
+	fn[2].group = fn[0].group;
+	fn[0].held = fn[1].held = 1;
+	check(mon_scrub_uplink(&box, &g, NULL) ==
+	    HELPER_NET_UPLINK_UNMEASURED &&
+	    g == 1, "uplink: Wi-Fi's group shared with an xHCI, wired named");
+	fn[1].group = fn[0].group;
+	check(mon_scrub_uplink(&box, &g, NULL) == HELPER_NET_UPLINK_GROUP &&
+	    g == 1, "uplink: both share the xHCI's group, wired named");
+	fn[1].group = 21;
+	fn[2].group = 21;
+	fn[2].cls_ok = 0;
+	fn[2].cls = 0;
+	check(!dev_net_alone(&box, 1, &with) && with == 2 &&
+	    dev_net_why(&box, 1, &with) == HELPER_NET_UPLINK_GROUP &&
+	    with == 2, "uplink: a group member whose class did not read: "
+	    "shared, fail closed");
+	fn[2].cls_ok = 1;
+	fn[2].group = 22;
+	fn[2].cls = 0x030000;
+	fn[0].held = fn[1].held = 0;
 	box.box = GPU_BOX_NO_DISPLAY;
 	fn[0].held = fn[1].held = 1;
 	box.g[0].row[gpu_path_slot(GPU_VFIO)] = NULL;
-	check(mon_scrub_uplink(&box, &g) == HELPER_NET_UPLINK_UNMEASURED &&
+	check(mon_scrub_uplink(&box, &g, NULL) ==
+	    HELPER_NET_UPLINK_UNMEASURED &&
 	    g == 1, "uplink: no row is not as far as a row");
 	for (k = 0; k < gpu_nrows && gpu_rows[k].state != GPU_EXCLUDED; k++)
 		;
 	box.g[1].row[gpu_path_slot(GPU_VFIO)] = &gpu_rows[k];
-	ok = k < gpu_nrows && mon_scrub_uplink(&box, &g) ==
+	ok = k < gpu_nrows && mon_scrub_uplink(&box, &g, NULL) ==
 	    HELPER_NET_UPLINK_REFUSED && g == 1;
 	for (k = 0; k < gpu_nrows && gpu_rows[k].state != GPU_IMPOSSIBLE;
 	    k++)
 		;
 	box.g[1].row[gpu_path_slot(GPU_VFIO)] = &gpu_rows[k];
-	ok = ok && k < gpu_nrows && mon_scrub_uplink(&box, &g) ==
+	ok = ok && k < gpu_nrows && mon_scrub_uplink(&box, &g, NULL) ==
 	    HELPER_NET_UPLINK_IMPOSSIBLE && g == 1;
 	for (k = 0; k < gpu_nrows && gpu_rows[k].state != GPU_DEFERRED; k++)
 		;
 	box.g[1].row[gpu_path_slot(GPU_VFIO)] = &gpu_rows[k];
-	check(ok && k < gpu_nrows && mon_scrub_uplink(&box, &g) ==
+	check(ok && k < gpu_nrows && mon_scrub_uplink(&box, &g, NULL) ==
 	    HELPER_NET_UPLINK_UNMEASURED && g == 1, "uplink: an excluded row "
-	    "unsafe; impossible its own; a deferred one not measured");
+	    "refused; impossible its own; a deferred one not measured");
 	fn[1].cls = 0x028000;
 	box.g[1].row[gpu_path_slot(GPU_VFIO)] = NULL;
-	check(mon_scrub_uplink(&box, &g) == HELPER_NET_UPLINK_UNLISTED &&
+	check(mon_scrub_uplink(&box, &g, NULL) == HELPER_NET_UPLINK_UNLISTED &&
 	    g == 0, "uplink: two alike, the first scanned");
 	box_of(&box, fn, 1);
-	check(mon_scrub_uplink(&box, &g) == HELPER_NET_UPLINK_GROUP &&
+	check(mon_scrub_uplink(&box, &g, NULL) == HELPER_NET_UPLINK_GROUP &&
 	    g == -1, "uplink: no NIC in the box, none named");
 
 	/*
@@ -1764,11 +1788,12 @@ test_pick(void)
 	box.g[1].row[gpu_path_slot(GPU_VFIO)] = &gpu_rows[r];
 	check(!dev_box_measurable(&box, 0) && dev_box_here(&box, 0, 1) == -1 &&
 	    dev_box_measurable(&box, 1) && !mon_scrub_cycles(&box, 1) &&
-	    mon_scrub_uplink(&box, &g) == HELPER_NET_UPLINK_UNMEASURED &&
+	    mon_scrub_uplink(&box, &g, NULL) == HELPER_NET_UPLINK_UNMEASURED &&
 	    g == 1, "here: a NIC not measured may be, a GPU never");
 	check(dev_box_here(&box, 1, 1) == 0 && dev_box_is_here(&box, 1) &&
 	    gpu_row_here->state == GPU_ALLOWED && mon_scrub_cycles(&box, 1) &&
-	    mon_scrub_uplink(&box, &g) == HELPER_NET_UPLINK_NOT && g == 1 &&
+	    mon_scrub_uplink(&box, &g, NULL) == HELPER_NET_UPLINK_NOT &&
+	    g == 1 &&
 	    dev_box_measurable(&box, 1) && dev_box_here(&box, 1, 1) == 0 &&
 	    box.g[1].release == &gpu_rows[r], "here: approved, its row "
 	    "allowed, round the cycle; twice, the release row kept");
@@ -1785,7 +1810,7 @@ test_pick(void)
 		;
 	box.g[1].row[gpu_path_slot(GPU_VFIO)] = &gpu_rows[k];
 	ok = ok && dev_box_here(&box, 1, 1) == -1 &&
-	    mon_scrub_uplink(&box, &g) == HELPER_NET_UPLINK_IMPOSSIBLE;
+	    mon_scrub_uplink(&box, &g, NULL) == HELPER_NET_UPLINK_IMPOSSIBLE;
 	box.g[1].row[gpu_path_slot(GPU_VFIO)] = NULL;
 	ok = ok && dev_box_here(&box, 1, 1) == -1;
 	for (k = 0; k < gpu_nrows && gpu_rows[k].state != GPU_DEFERRED; k++)
@@ -2635,7 +2660,7 @@ test_nicm(void)
 	    box.g[1].hand == GPU_HAND_HELD &&
 	    box.g[1].hand_why == GPU_HELD_MEASURED &&
 	    mon_scrub_pick(&box) == -1 && gpu_name(&box, GPU_ROLE_NET) == -1 &&
-	    mon_scrub_uplink(&box, &why) == HELPER_NET_UPLINK_UNMEASURED,
+	    mon_scrub_uplink(&box, &why, NULL) == HELPER_NET_UPLINK_UNMEASURED,
 	    "nicm: OK: held, no cycle, no net VM till approved");
 
 	ok = mon_nicm_approve(&m, &box, fn[1].addr, 0x8086, 0x125c, 7) ==
@@ -2972,14 +2997,16 @@ seam_trunk(struct dev_box *box, struct mon_scrub *s)
 
 	ok = box->g[0].hand == GPU_HAND_READY && mon_scrub_cycles(box, 0) &&
 	    mon_scrub_net_settled(box) &&
-	    mon_scrub_net_uplink(box, -1, -1, &g) == HELPER_NET_UPLINK_HELD &&
-	    g == 0 && mon_scrub_uplink(box, &g) == HELPER_NET_UPLINK_NOT;
+	    mon_scrub_net_uplink(box, -1, -1, &g, NULL) ==
+	    HELPER_NET_UPLINK_HELD &&
+	    g == 0 && mon_scrub_uplink(box, &g, NULL) == HELPER_NET_UPLINK_NOT;
 	ok = ok && gpu_name(box, GPU_ROLE_NET) == 0 &&
 	    seam_launch(0, k) != -1 && seam_gives == gives + 1;
 	return (ok && box->g[0].hand == GPU_HAND_IN_USE &&
 	    strcmp(box->g[0].user, NET_TRUNK_NAME) == 0 &&
-	    mon_scrub_net_uplink(box, 0, -1, &g) == HELPER_NET_UPLINK_HELD &&
-	    g == 0 && mon_scrub_net_uplink(box, -1, -1, &g) ==
+	    mon_scrub_net_uplink(box, 0, -1, &g, NULL) ==
+	    HELPER_NET_UPLINK_HELD &&
+	    g == 0 && mon_scrub_net_uplink(box, -1, -1, &g, NULL) ==
 	    HELPER_NET_UPLINK_NOT && s->phase == MON_SCRUB_IDLE);
 }
 
@@ -3054,9 +3081,9 @@ test_nicm_seam(void)
 		/* Ready for its scratch VM: never F5's uplink. */
 		if (mon_nicm_busy(&m) && hbox.g[0].hand == GPU_HAND_READY) {
 			ready_seen++;
-			if (mon_scrub_net_uplink(&hbox, -1, m.g, &g) ==
+			if (mon_scrub_net_uplink(&hbox, -1, m.g, &g, NULL) ==
 			    HELPER_NET_UPLINK_HELD ||
-			    mon_scrub_net_uplink(&hbox, -1, -1, &g) !=
+			    mon_scrub_net_uplink(&hbox, -1, -1, &g, NULL) !=
 			    HELPER_NET_UPLINK_HELD)
 				ready_up++;
 		}
@@ -3102,7 +3129,7 @@ test_nicm_seam(void)
 	(void)dev_box_here(&hbox, 0, 0);
 	seam_drive(&s, &m);
 	ok = hbox.g[0].hand == GPU_HAND_CHECK && !mon_scrub_cycles(&hbox, 0) &&
-	    mon_scrub_net_uplink(&hbox, -1, -1, &i) ==
+	    mon_scrub_net_uplink(&hbox, -1, -1, &i, NULL) ==
 	    HELPER_NET_UPLINK_UNMEASURED;
 	id = nicm_rec.id;
 	memset(bx, 0x5e, sizeof(bx));
@@ -3119,7 +3146,7 @@ test_nicm_seam(void)
 int
 main(void)
 {
-	tally_plan(206);
+	tally_plan(209);
 	printf("the monitor's GPU hand-off:\n");
 	test_routine();
 	test_probe();

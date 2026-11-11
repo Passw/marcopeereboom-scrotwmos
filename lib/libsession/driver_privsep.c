@@ -465,7 +465,8 @@ privsep_log_tail(uint32_t boot, uint64_t end, uint32_t back,
 
 /*
  * The F5 panel's network: NET_STATUS, into *s.  0, or -1 with *s zeroed
- * (no monitor, a broken reply, a state out of range).  The names, the
+ * (no monitor, a broken reply, a state out of range, a pad not 0, a Wi-Fi
+ * reason with no card named).  The names, the
  * ports' too, are made NUL-terminated and ndns capped here whatever came.
  */
 int
@@ -482,6 +483,10 @@ privsep_net_status(struct helper_net_status *s)
 	}
 	if (s->uplink < HELPER_NET_UPLINK_NONE ||
 	    s->uplink > HELPER_NET_UPLINK_MAX ||
+	    s->wifi == HELPER_NET_UPLINK_NONE ||
+	    s->wifi > HELPER_NET_UPLINK_MAX || s->pad != 0 ||
+	    (s->wifi != 0 && s->wifi != HELPER_NET_UPLINK_UNREAD &&
+	    s->wifi_card.name[0] == '\0') ||
 	    s->trunk < HELPER_NET_TRUNK_OFF ||
 	    s->trunk > HELPER_NET_TRUNK_MAX ||
 	    s->dom0 < HELPER_NET_DOM0_HOST ||
@@ -495,7 +500,10 @@ privsep_net_status(struct helper_net_status *s)
 		memset(s, 0, sizeof(*s));
 		return (-1);
 	}
-	s->uplink_name[HELPER_NET_NAME - 1] = '\0';
+	s->up.name[HELPER_NET_NAME - 1] = '\0';
+	s->up.with[HELPER_NET_NAME - 1] = '\0';
+	s->wifi_card.name[HELPER_NET_NAME - 1] = '\0';
+	s->wifi_card.with[HELPER_NET_NAME - 1] = '\0';
 	s->dom0_if[HELPER_NET_NAME - 1] = '\0';
 	s->measure_addr[HELPER_NET_NAME - 1] = '\0';
 	for (i = 0; i < HELPER_NET_PORTS; i++)

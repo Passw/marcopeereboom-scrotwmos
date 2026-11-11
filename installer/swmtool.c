@@ -46,6 +46,7 @@
 
 #include "installer/appliance.h"
 #include "lib/libsession/gpu.h"
+#include "lib/libsession/helper.h"
 #include "lib/libsession/sysfs.h"
 #include "installer/install.h"
 
@@ -699,11 +700,48 @@ cmd_survey(void)
 	return (0);
 }
 
+/*
+ * survey --nic ADDR, the stick's network question: why the dom0 cannot
+ * use network function ADDR, in F5's words (dev_net_why on the box as
+ * the dom0 holds it, gpu_net_line): "<address> <ids>: <why>"; nothing
+ * when it can, its row allowed or not measured (allowed at install).
+ * 0; 1 with no such network function.
+ */
+static int
+cmd_nic(const char *addr)
+{
+	struct helper_net_card	c;
+	char			line[128];
+	size_t			g;
+	uint32_t		why;
+	int			with;
+
+	if (dev_box_read(sysroot, NULL, &box) != 0) {
+		warnx("survey: PCI devices unread");
+		return (1);
+	}
+	dev_box_rows_by_id(&box);
+	for (g = 0; g < box.ng && (strcmp(box.fn[box.g[g].fi].addr, addr) !=
+	    0 || !gpu_is_net(&box.fn[box.g[g].fi])); g++)
+		;
+	if (g == box.ng) {
+		warnx("survey: %s: no network function", addr);
+		return (1);
+	}
+	why = dev_net_why(&box, g, &with);
+	if (why < HELPER_NET_UPLINK_UNMEASURED) {
+		dev_net_card(&box, g, with, &c);
+		gpu_net_line(line, sizeof(line), why, &c);
+		printf("%s\n", line);
+	}
+	return (0);
+}
+
 static void
 usage(void)
 {
 	fprintf(stderr,
-	    "usage: swmtool survey [--json]\n"
+	    "usage: swmtool survey [--json | --nic <address>]\n"
 	    "       swmtool plan [-B dom0|byol] [-o <file>]\n"
 	    "       swmtool install [--dry-run | --which-disk] [--force]\n"
 	    "                       [--allow-real-disk]\n"
@@ -812,7 +850,8 @@ help(void)
 int
 main(int argc, char **argv)
 {
-	int	i, nul;
+	const char	*nic = NULL;
+	int		 i, nul;
 
 	/*
 	 * 0, 1 and 2 open before anything else is (on /dev/null, when the
@@ -843,6 +882,9 @@ main(int argc, char **argv)
 		for (i = 2; i < argc; i++) {
 			if (strcmp(argv[i], "--json") == 0)
 				want_json = 1;
+			else if (strcmp(argv[i], "--nic") == 0 &&
+			    i + 1 < argc)
+				nic = argv[++i];
 			else if (strcmp(argv[i], "--sys") == 0 &&
 			    i + 1 < argc && survey_sys_ok())
 				sysroot = argv[++i];
@@ -851,7 +893,11 @@ main(int argc, char **argv)
 				return (2);
 			}
 		}
-		return (cmd_survey());
+		if (nic != NULL && want_json) {
+			usage();
+			return (2);
+		}
+		return (nic != NULL ? cmd_nic(nic) : cmd_survey());
 	}
 	if (strcmp(argv[1], "install") == 0)
 		return (cmd_install(argc - 1, argv + 1));

@@ -1125,55 +1125,43 @@ mon_scrub_uplink_rank(const struct gpu_fn *f, uint32_t why)
 }
 
 uint32_t
-mon_scrub_uplink(const struct dev_box *box, int *g)
+mon_scrub_uplink(const struct dev_box *box, int *g, int *with)
 {
-	const struct dev_one	*o;
 	const struct gpu_fn	*f;
-	const struct gpu_row	*r;
-	uint32_t		 why, rank, best = 0;
+	uint32_t		 rank, best = 0;
 	size_t			 i;
+	int			 w, bw = -1;
 
 	*g = -1;
+	if (with != NULL)
+		*with = -1;
+	if (box->box == GPU_BOX_SCAN_FAILED)
+		return (HELPER_NET_UPLINK_UNREAD);
 	for (i = 0; i < box->ng; i++) {
-		o = &box->g[i];
-		f = &box->fn[o->fi];
+		f = &box->fn[box->g[i].fi];
 		if (!gpu_is_net(f))
 			continue;
-		r = o->row[gpu_path_slot(GPU_VFIO)];
-		if (!dev_box_usable(box, i) || !f->held)
-			why = HELPER_NET_UPLINK_GROUP;
-		else if (r == NULL)
-			why = HELPER_NET_UPLINK_UNLISTED;
-		else if (r->state == GPU_UNMEASURED ||
-		    r->state == GPU_DEFERRED)
-			why = HELPER_NET_UPLINK_UNMEASURED;
-		else if (r->state == GPU_IMPOSSIBLE)
-			why = HELPER_NET_UPLINK_IMPOSSIBLE;
-		else if (r->state != GPU_ALLOWED)
-			why = HELPER_NET_UPLINK_REFUSED;
-		else if (o->first != 0 || o->fails != 0 || o->boot_fails != 0)
-			why = HELPER_NET_UPLINK_GATE;
-		else if (o->hand_why == GPU_HELD_NO_RECORD ||
-		    o->hand_why == GPU_HELD_ROM_CHANGED ||
-		    o->hand_why == GPU_HELD_RECORD_BAD)
-			why = HELPER_NET_UPLINK_ROM;
-		else
-			why = HELPER_NET_UPLINK_NOT;
-		if ((rank = mon_scrub_uplink_rank(f, why)) > best) {
+		rank = mon_scrub_uplink_rank(f, dev_net_why(box, i, &w));
+		if (rank > best) {
 			best = rank;
+			bw = w;
 			*g = (int)i;
 		}
 	}
+	if (with != NULL)
+		*with = bw;
 	return (*g < 0 ? HELPER_NET_UPLINK_GROUP : best >> 2);
 }
 
 uint32_t
 mon_scrub_net_uplink(const struct dev_box *box, int trunk, int measuring,
-    int *g)
+    int *g, int *with)
 {
 	const struct gpu_row	*r;
 	size_t			 i;
 
+	if (with != NULL)
+		*with = -1;
 	if ((*g = trunk) >= 0)
 		return (HELPER_NET_UPLINK_HELD);
 	/* A READY card with an allowed row: a release row or a record. */
@@ -1186,7 +1174,25 @@ mon_scrub_net_uplink(const struct dev_box *box, int trunk, int measuring,
 			*g = (int)i;
 			return (HELPER_NET_UPLINK_HELD);
 		}
-	return (mon_scrub_uplink(box, g));
+	return (mon_scrub_uplink(box, g, with));
+}
+
+uint32_t
+mon_scrub_net_wifi(const struct dev_box *box, const int *trunk, size_t n,
+    int *g, int *with)
+{
+	size_t	i;
+
+	*with = -1;
+	*g = -1;
+	if (box->box == GPU_BOX_SCAN_FAILED)
+		return (HELPER_NET_UPLINK_UNREAD);
+	if ((*g = dev_net_unwired(box)) < 0)
+		return (0);
+	for (i = 0; i < n; i++)
+		if (trunk[i] == *g)
+			return (HELPER_NET_UPLINK_HELD);
+	return (dev_net_why(box, (size_t)*g, with));
 }
 
 int

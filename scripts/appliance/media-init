@@ -144,12 +144,20 @@ enter() {
 	read -r _ < "$TTY"
 }
 
-# The stick's radio: the first
-# wireless interface udev named, or nothing.
-wifi_if() {
+# The stick's radio: its device's
+# address and the interface, of the wireless interface on the lowest
+# address -- the card the dom0's F5 names (dev_net_unwired) -- or nothing.
+wifi_dev() {
 	for _i in /sys/class/net/*; do
-		[ -d "$_i/wireless" ] && { echo "${_i##*/}"; return; }
-	done
+		[ -d "$_i/wireless" ] || continue
+		_d=$(readlink -f "$_i/device")
+		echo "${_d##*/} ${_i##*/}"
+	done | sort | sed -n 1p
+}
+
+# The stick's radio's interface, or nothing.
+wifi_if() {
+	wifi_dev | sed 's/.* //'
 }
 
 # The wired link an address typed in goes on: the first Ethernet one with
@@ -343,7 +351,9 @@ net_try() {
 # address, DHCP or typed in; asked again after each failure, none still
 # offered.  What an earlier step left (Ctrl-C) taken off first: a
 # dhcpcd -- none runs while the network is not up, so one is a stray,
-# started just before the Ctrl-C -- and the links' addresses.  Exit 0
+# started just before the Ctrl-C -- and the links' addresses.  A Wi-Fi
+# card the installed dom0 cannot use (swmtool survey --nic, F5's words)
+# said above the question: the stick drives it, the box will not.  Exit 0
 # with the mirror answering, $NONET for none, $WIZARD at the end of
 # input.
 net_ask() {
@@ -351,6 +361,9 @@ net_ask() {
 	for _l in $(wired_if) $(wifi_if); do
 		addr_off "$_l" 2>/dev/null
 	done
+	_w=$(wifi_dev)
+	[ -z "$_w" ] || _w=$("$SWMTOOL" survey --nic "${_w%% *}" 2>/dev/null)
+	[ -z "$_w" ] || say "Wi-Fi: stick only ($_w)"
 	while :; do
 		_link=$(wired_if)
 		_c=wired/none
