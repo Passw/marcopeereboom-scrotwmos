@@ -1321,6 +1321,7 @@ repo_ask(void)
 	return (NULL);
 }
 
+static int	byol_roots(const char *, const char *, const char *);
 static int	update_roots(const char *, const char *, const char *,
 		    const char *, const char *, char *, char *,
 		    struct dmcrypt *);
@@ -1476,15 +1477,18 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 	struct plan		 plan;
 	char			 root[UPGRADE_DEV_MAX], *rel, *self;
 	char			*map = NULL, *pass = NULL;
-	char			*dm = NULL;
+	char			*dm = NULL, *own = NULL;
 	const char		*argv[5], *target;
 	size_t			 plen = 0;
 	int			 b[2] = { 0, 0 }, i, rc = 1, closed = 1;
+	int			 host = 0, roots = 0;
 
 	memset(&plan, 0, sizeof(plan));
 	rel = exe_near("../release");
 	self = exe_near(NULL);
-	if (rel == NULL || self == NULL) {
+	if (rel == NULL || self == NULL || asprintf(&own, "%s/"
+	    APPLIANCE_REPO_NAME, rel) < 0) {
+		own = NULL;
 		warnx("no release directory beside swmtool, or no swmtool");
 		goto out;
 	}
@@ -1498,8 +1502,9 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 		goto out;
 	printf("swmtool: byol: its ESP %s, its root %s\n"
 	    "swmtool: the update lays this stick's scrotwmos (%s): the "
-	    "tree,\n  the scripts, the boot stub, each kernel's initrd.  "
-	    "Nothing of yours changes.\n", esp, root, rel);
+	    "tree,\n  the scripts, the boot stub, each kernel's initrd, "
+	    "each session's packages.\n  Nothing of yours changes.\n", esp,
+	    root, rel);
 	/* The kernel hook lays each kernel again, its seal not with it. */
 	if (b[1])
 		printf("\nThe TPM opens this disk.  After this update the next "
@@ -1541,7 +1546,9 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 	    pass, &plan);
 	cred_free(pass, plen);
 	pass = NULL;
-	if (plan_execute(&plan) == 0)
+	/* The host's half done, a session root that fails is its own. */
+	if ((host = plan_execute(&plan) == 0) &&
+	    (roots = byol_roots(esp, target, own)) == 0)
 		rc = 0;
 	/*
 	 * Taken down, after a failure too; the root not opened (a wrong
@@ -1571,11 +1578,14 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 		rc = 1;
 	}
 	(void)sync();
-	if (rc == 0)
+	if (rc == 0 || (host && roots != 0))
 		printf("swmtool: byol updated: it takes effect at the next "
 		    "boot.%s\n", b[1] ? "  The next boot asks the password "
 		    "once." : "");
-	else if (closed)
+	if (host && roots != 0)
+		warnx("byol: a session's root was not updated (above); "
+		    "swmtool update again tries it");
+	else if (rc != 0 && closed)
 		warnx("byol: the update stopped (above); the box still boots, "
 		    "and swmtool update again finishes it (a stick older than "
 		    "the box: with --force)");
@@ -1583,6 +1593,7 @@ out:
 	cred_free(pass, plen);
 	plan_free(&plan);
 	free(dm);
+	free(own);
 	free(map);
 	free(rel);
 	free(self);
@@ -5627,6 +5638,131 @@ update_roots(const char *esp, const char *efi, const char *own,
 		printf("swmtool: package update complete\n");
 	cred_free(in.user, ulen);
 	cred_free(in.pass, plen);
+	return (rc);
+}
+
+/* byol's config, under its root, and the most of it read. */
+#define BYOL_CONF	"etc/scrotwmos/swm-wl.conf"
+#define BYOL_CONF_MAX	(1 << 20)
+
+/* The whole of target's BYOL_CONF, NUL after it; NULL said. */
+static char *
+byol_conf_read(const char *target)
+{
+	char	*buf;
+	ssize_t	 r = 0;
+	size_t	 len = 0;
+	int	 root, fd = -1;
+
+	if ((buf = malloc(BYOL_CONF_MAX + 1)) == NULL) {
+		warn("malloc");
+		return (NULL);
+	}
+	if ((root = open(target, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) >= 0 && (fd = openat_beneath(root, BYOL_CONF,
+	    O_RDONLY, 0, 0)) >= 0)
+		while (len <= BYOL_CONF_MAX && (r = read(fd, buf + len,
+		    BYOL_CONF_MAX + 1 - len)) > 0)
+			len += (size_t)r;
+	if (root < 0 || fd < 0 || r < 0 || len > BYOL_CONF_MAX) {
+		warn("byol: /%s", BYOL_CONF);
+		free(buf);
+		buf = NULL;
+	} else
+		buf[len] = '\0';
+	if (fd >= 0)
+		(void)close(fd);
+	if (root >= 0)
+		(void)close(root);
+	return (buf);
+}
+
+/*
+ * byol's sessions' roots, as update-root updates a world's (add_xbps,
+ * each in its jail, own the stick's repo, first): each session of
+ * target's config at the place the install gives it, a container's
+ * directory or a VM's disk, mounted at target/mnt.  A headless VM updates
+ * itself, and a root elsewhere is the user's: each said and left.  Every
+ * root tried.  0, or 1 said.
+ */
+static int
+byol_roots(const char *esp, const char *target, const char *own)
+{
+	static char *const	 none[] = { NULL };
+	struct add_in		 in;
+	struct stat		 sb;
+	char			 nm[64], iso[16], b[PATH_MAX], want[PATH_MAX];
+	char			 at[PATH_MAX], mnt[PATH_MAX], *conf, *l;
+	const char		*av[6], *path;
+	int			 vm, i, n, rc = 0;
+
+	if ((conf = byol_conf_read(target)) == NULL)
+		return (1);
+	(void)snprintf(mnt, sizeof(mnt), "%s/mnt", target);
+	for (l = conf; *l != '\0'; l = NEXT_LINE(l)) {
+		if (sscanf(l, "session_isolation[%63[^]]] = %15s", nm, iso) !=
+		    2 || !session_name_valid(nm))
+			continue;
+		if (atoi(conf_get(conf, "session_headless", nm, "", "0", b,
+		    sizeof(b))) != 0) {
+			printf("swmtool: %s: headless, it updates itself\n",
+			    nm);
+			continue;
+		}
+		vm = strcmp(iso, "vm") == 0;
+		(void)snprintf(want, sizeof(want), vm ? INSTALL_BYOL_DATA
+		    "/vm/%s.img" : SESSION_ROOTS_ROOT "/%s", nm);
+		path = conf_get(conf, vm ? "session_disk" : "session_rootfs",
+		    nm, "", "", b, sizeof(b));
+		n = snprintf(at, sizeof(at), "%s%s", target, want);
+		if (strcmp(path, want) != 0 || n < 0 ||
+		    (size_t)n >= sizeof(at) || lstat(at, &sb) != 0 ||
+		    (vm ? !S_ISREG(sb.st_mode) : !S_ISDIR(sb.st_mode))) {
+			printf("swmtool: %s: its root is not the install's "
+			    "(%s): left\n", nm, want);
+			continue;
+		}
+		printf("swmtool: %s's root: its packages\n", nm);
+		(void)fflush(stdout);
+		/* Each a mount, as a world's root: the jail pivots to it. */
+		av[0] = "mount";
+		av[1] = "-o";
+		av[2] = vm ? "loop,nodev,nosuid" : "bind,nodev,nosuid";
+		av[3] = at;
+		av[4] = mnt;
+		av[5] = NULL;
+		if ((mkdir(mnt, 0755) != 0 && errno != EEXIST) ||
+		    run_tool("mount the root", av, NULL) != 0) {
+			warnx("byol: %s: its root did not mount", nm);
+			rc = 1;
+			continue;
+		}
+		memset(&in, 0, sizeof(in));
+		in.sfd = -1;
+		for (i = 0; i < ADD_ROOTS_MAX; i++)
+			in.r[i].fd = -1;
+		in.kr.fd = -1;
+		in.update = 1;
+		in.pkg = none;
+		in.own = own;
+		in.xbps = hook(esp, "SWM_XBPS", ADD_XBPS, "xbps-install is");
+		if (add_xbps(&in, mnt) != 0) {
+			warnx("byol: %s: its root not updated", nm);
+			rc = 1;
+		}
+		av[0] = "umount";
+		av[1] = mnt;
+		av[2] = NULL;
+		for (i = 0; i < 10 && run_tool("unmount the root", av,
+		    NULL) != 0; i++)
+			(void)usleep(300000);
+		if (i == 10) {
+			warnx("byol: %s: its root stays mounted", nm);
+			rc = 1;
+			break;
+		}
+	}
+	free(conf);
 	return (rc);
 }
 
