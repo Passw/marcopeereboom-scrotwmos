@@ -1962,6 +1962,23 @@ open_blob(const char *esp, const uint8_t master[KEYS_MASTER_LEN], int kind,
 /* A signed image here: a payload of 4096 bytes and its prefix. */
 #define UP_IMG_MAX	8192
 
+/*
+ * The release an update takes, one version past the ESP's, and the same
+ * not signed by the release key: laid once a run, for update-boot's leg
+ * and swmtool update-boot's.
+ */
+static void
+releases_up(void)
+{
+	static int	laid;
+
+	if (laid)
+		return;
+	laid = 1;
+	release_of("r6", 0, UP_VERSION + 1, UP_DATE, "");
+	release_of("r6bad", 1, UP_VERSION + 1, UP_DATE, "");
+}
+
 /* A line esp_at adds to slot esp_conf_slot's config (a test's), or NULL. */
 static const char	*esp_conf_extra;
 static size_t		 esp_conf_slot;
@@ -3077,7 +3094,7 @@ esp_kept(const char *name, const char *was, const char *skip)
  * after it the new one does, each said; each way the ESP one time.
  */
 static void
-passwd_legs(void)
+passwd_legs(struct built *b)
 {
 	struct chpw	cw;
 	uint8_t		m0[KEYS_MASTER_LEN], m1[KEYS_MASTER_LEN], *keep;
@@ -8027,68 +8044,37 @@ session_legs(void)
 	}
 }
 
-int
-main(int argc, char **argv)
+/* The release directory read whole. */
+static void
+release_dir(struct built *b)
 {
-	struct built	 b;
-	struct pw	 pw;
-	struct files	 fl = { 0 };
-	char		 buf[8192], p[600], q[600], *conf;
-	struct byol_fill bf;
-	size_t		 i, n;
-	int		 ok, j;
+	char		 buf[8192];
+	int		 ok;
 
-	tally_unplanned();
-	if (argc == 3 && strcmp(argv[1], "--labels") == 0)
-		return (labels_of(argv[2]));
-#ifdef APPLIANCE_RELEASE_PK_IS_TEST
-	printf("appliance (a dom0 with worlds, laid down):\n");
-#else
-	printf("appliance, a release build (its slot configs):\n");
-#endif
-	if (mkdtemp(dir) == NULL)
-		err(1, "mkdtemp");
-	(void)chmod(dir, 0755);
-	(void)snprintf(unode, sizeof(unode), "/dev/.swo-swmdata-%ld",
-	    (long)getpid());
-	if (setenv("TMPDIR", dir, 1) != 0 ||
-	    setenv("SWM_UNLOCK_NODE", unode, 1) != 0)
-		err(1, "setenv");
-	fw_fixture();
-	if (atexit(cleanup) != 0)
-		err(1, "atexit");
-	/* A run that hangs is a failure, not a wait. */
-	(void)signal(SIGALRM, watchdog);
-	(void)alarm(WATCHDOG_S);
-	{
-		ssize_t	l = readlink("/proc/self/exe", bindir,
-		    sizeof(bindir) - 1);
-
-		if (l < 0)
-			err(1, "readlink");
-		bindir[l] = '\0';
-		*strrchr(bindir, '/') = '\0';
-	}
-	release_at("rel", 0);
-	answer_at("a.conf", "us", FAKE_DISK, "UTC", REPO, NULL);
-	b.disk = FAKE_DISK;
-	b.disk_bytes = 64 * GIB;
-	b.ram_bytes = 4 * GIB;
-
-	/* ---- the release directory ---- */
 	TEST("the release directory is read");
-	b.answer = "a.conf";
-	b.release = "rel";
-	ok = caught(build, &b, buf, sizeof(buf)) == 0 &&
-	    b.app.media.keymaps != NULL &&
-	    b.app.media.imagelen == 4096 + KEYS_IMAGE_PREFIX_LEN;
+	b->answer = "a.conf";
+	b->release = "rel";
+	ok = caught(build, b, buf, sizeof(buf)) == 0 &&
+	    b->app.media.keymaps != NULL &&
+	    b->app.media.imagelen == 4096 + KEYS_IMAGE_PREFIX_LEN;
 	if (ok)
 		PASS();
 	else
 		FAILM(buf);
-	unbuild(&b);
+	unbuild(b);
+}
 
-	/* ---- the devices approved at install (nic_allow, rom_approve) ---- */
+/*
+ * The devices approved at install (nic_allow, rom_approve), and an
+ * update's reseal of a NIC record for the new net VM kernel.
+ */
+static void
+nic_rom(struct built *b)
+{
+	char		 p[600], q[600];
+	size_t		 i;
+	int		 ok;
+
 	TEST("approvals: F5's NIC record and F9's ROM record, at install");
 	{
 		struct install_answer	 ans;
@@ -8373,6 +8359,16 @@ main(int argc, char **argv)
 		PASS();
 	else
 		FAILM("the record not sealed again, or not for B alone");
+}
+
+/* mkkeys -r's header, and a release or image the installer refuses. */
+static void
+release_refused(struct built *b)
+{
+	struct pw	 pw;
+	char		 buf[8192], p[600];
+	size_t		 i, n;
+	int		 ok;
 
 	/* The version and date given to mkkeys -r, in the signed header. */
 	TEST("mkkeys -r signs the version and date it is given");
@@ -8516,15 +8512,15 @@ main(int argc, char **argv)
 			    ftruncate(fd, (off_t)bad[i].len) != 0 ||
 			    close(fd) != 0))
 				err(1, "%s", p);
-			b.release = "rbad";
-			if (caught(build, &b, buf, sizeof(buf)) == 0 ||
+			b->release = "rbad";
+			if (caught(build, b, buf, sizeof(buf)) == 0 ||
 			    strstr(buf, bad[i].want) == NULL) {
 				printf("\n    leg %zu: %s", i, buf);
 				ok = 0;
 			}
-			unbuild(&b);
+			unbuild(b);
 		}
-		b.release = "rel";
+		b->release = "rel";
 	}
 	if (ok)
 		PASS();
@@ -8534,49 +8530,61 @@ main(int argc, char **argv)
 	TEST("an image not signed by the release key: refused, no root");
 	release_at("relbad", 1);
 	passwords_at("pw", 0600, 0);
-	b.release = "relbad";
-	ok = caught(build, &b, buf, sizeof(buf)) == 0;
-	pw.b = &b;
+	b->release = "relbad";
+	ok = caught(build, b, buf, sizeof(buf)) == 0;
+	pw.b = b;
 	pw.file = "pw";
 	pw.batch = 1;
 	ok = ok && caught(pw_read, &pw, buf, sizeof(buf)) == 0 &&
-	    caught(check_in, &b.app.in, buf, sizeof(buf)) != 0 &&
+	    caught(check_in, &b->app.in, buf, sizeof(buf)) != 0 &&
 	    strstr(buf, "not signed by release key") != NULL;
-	unbuild(&b);
-	b.release = "rel";
+	unbuild(b);
+	b->release = "rel";
 	if (ok)
 		PASS();
 	else
 		FAILM(buf);
+}
 
-	/* ---- the answer made into the lay-down ---- */
-	b.answer = "a.conf";
-	(void)caught(build, &b, buf, sizeof(buf));
+/*
+ * The answer made into the lay-down: slots, images, configs, the ESP's
+ * size, the plan and its scripts; then the passwords file bound to it.
+ */
+static void
+lay_down(struct built *b)
+{
+	struct pw	 pw;
+	char		 buf[8192], p[600], q[600], *conf;
+	size_t		 i, n;
+	int		 ok, j;
+
+	b->answer = "a.conf";
+	(void)caught(build, b, buf, sizeof(buf));
 	TEST("three worlds: four slots, five images and three stores, filled");
 	{
 		static const int		home[BASE_IMAGES] = {
 		    0, 1, 0, 1, 0 };
 
-		ok = b.app.nslot == 4 && b.app.in.nworld == 3 &&
-		    b.app.in.nimage == BASE_IMAGES + BASE_STORES &&
-		    b.app.world[0].nslot == 2 &&
-		    b.app.world[0].home && b.app.world[1].home &&
-		    !b.app.world[2].home;
+		ok = b->app.nslot == 4 && b->app.in.nworld == 3 &&
+		    b->app.in.nimage == BASE_IMAGES + BASE_STORES &&
+		    b->app.world[0].nslot == 2 &&
+		    b->app.world[0].home && b->app.world[1].home &&
+		    !b->app.world[2].home;
 		/*
 		 * Every image named anew: random hex and nothing else, so no
 		 * world's name and no count, and no two alike.
 		 */
 		for (i = 0; ok && i < BASE_IMAGES; i++) {
-			ok = label_is_new(b.app.image[i].label);
+			ok = label_is_new(b->app.image[i].label);
 			for (n = 0; ok && n < i; n++)
-				ok = strcmp(b.app.image[i].label,
-				    b.app.image[n].label) != 0;
+				ok = strcmp(b->app.image[i].label,
+				    b->app.image[n].label) != 0;
 		}
 		for (i = 0; ok && i < BASE_IMAGES; i++)
-			ok = b.app.image[i].home == home[i] &&
-			    b.app.image[i].fill != NULL &&
-			    strcmp(b.app.image[i].fill[0], "/fill") == 0 &&
-			    strcmp(b.app.image[i].fill[2],
+			ok = b->app.image[i].home == home[i] &&
+			    b->app.image[i].fill != NULL &&
+			    strcmp(b->app.image[i].fill[0], "/fill") == 0 &&
+			    strcmp(b->app.image[i].fill[2],
 			    home[i] ? "home" : "root") == 0;
 		/*
 		 * A root's fill: repo, the worlds' repo, session, its sets,
@@ -8585,41 +8593,41 @@ main(int argc, char **argv)
 		 */
 		at("rel/" APPLIANCE_REPO_NAME, p, sizeof(p));
 		at("rel/" APPLIANCE_KERNELS_NAME, q, sizeof(q));
-		ok = ok && strcmp(b.app.image[0].fill[3], REPO) == 0 &&
-		    strcmp(b.app.image[0].fill[4], p) == 0 &&
-		    strcmp(b.app.image[0].fill[5], q) == 0 &&
-		    strcmp(b.app.image[0].fill[6], "ab") == 0 &&
-		    strcmp(b.app.image[0].fill[7], "shell,firefox") == 0 &&
-		    strcmp(b.app.image[0].fill[8], "htop,mpv") == 0 &&
-		    strcmp(b.app.image[0].fill[9], "home") == 0 &&
-		    strcmp(b.app.image[0].fill[10], "C.UTF-8") == 0 &&
-		    b.app.image[0].fill[11] == NULL &&
-		    strcmp(b.app.image[4].fill[6], "orchid") == 0 &&
-		    strcmp(b.app.image[4].fill[8], "") == 0 &&
-		    strcmp(b.app.image[4].fill[9], "nohome") == 0 &&
-		    strcmp(b.app.image[1].fill[3], "500001") == 0 &&
-		    b.app.image[1].fill[4] == NULL &&
-		    strcmp(b.app.in.swmdata, FAKE_DISK "p3") == 0 &&
-		    strcmp(b.app.layout.swap, FAKE_DISK "p2") == 0 &&
-		    strcmp(b.app.layout.esp, FAKE_DISK "p1") == 0 &&
-		    b.app.diskfd == -1;
+		ok = ok && strcmp(b->app.image[0].fill[3], REPO) == 0 &&
+		    strcmp(b->app.image[0].fill[4], p) == 0 &&
+		    strcmp(b->app.image[0].fill[5], q) == 0 &&
+		    strcmp(b->app.image[0].fill[6], "ab") == 0 &&
+		    strcmp(b->app.image[0].fill[7], "shell,firefox") == 0 &&
+		    strcmp(b->app.image[0].fill[8], "htop,mpv") == 0 &&
+		    strcmp(b->app.image[0].fill[9], "home") == 0 &&
+		    strcmp(b->app.image[0].fill[10], "C.UTF-8") == 0 &&
+		    b->app.image[0].fill[11] == NULL &&
+		    strcmp(b->app.image[4].fill[6], "orchid") == 0 &&
+		    strcmp(b->app.image[4].fill[8], "") == 0 &&
+		    strcmp(b->app.image[4].fill[9], "nohome") == 0 &&
+		    strcmp(b->app.image[1].fill[3], "500001") == 0 &&
+		    b->app.image[1].fill[4] == NULL &&
+		    strcmp(b->app.in.swmdata, FAKE_DISK "p3") == 0 &&
+		    strcmp(b->app.layout.swap, FAKE_DISK "p2") == 0 &&
+		    strcmp(b->app.layout.esp, FAKE_DISK "p1") == 0 &&
+		    b->app.diskfd == -1;
 		/*
 		 * Then each world's kernel store, in world order: no label,
 		 * no home or share, filled from the release's kernels.
 		 */
 		for (i = BASE_IMAGES; ok && i < BASE_IMAGES + BASE_STORES; i++)
-			ok = b.app.image[i].kernels &&
-			    b.app.image[i].world == i - BASE_IMAGES &&
-			    b.app.image[i].label == NULL &&
-			    !b.app.image[i].home && !b.app.image[i].share &&
-			    strcmp(b.app.image[i].fill[2], "kernels") == 0 &&
-			    strcmp(b.app.image[i].fill[3], q) == 0 &&
-			    b.app.image[i].fill[4] == NULL;
+			ok = b->app.image[i].kernels &&
+			    b->app.image[i].world == i - BASE_IMAGES &&
+			    b->app.image[i].label == NULL &&
+			    !b->app.image[i].home && !b->app.image[i].share &&
+			    strcmp(b->app.image[i].fill[2], "kernels") == 0 &&
+			    strcmp(b->app.image[i].fill[3], q) == 0 &&
+			    b->app.image[i].fill[4] == NULL;
 		for (i = 0; ok && i < BASE_IMAGES; i++)
-			ok = !b.app.image[i].kernels;
+			ok = !b->app.image[i].kernels;
 		/* Thin: no image has a size before the lay-down. */
 		for (i = 0; ok && i < BASE_IMAGES + BASE_STORES; i++)
-			ok = b.app.image[i].bytes == 0;
+			ok = b->app.image[i].bytes == 0;
 	}
 	if (ok)
 		PASS();
@@ -8649,24 +8657,24 @@ main(int argc, char **argv)
 
 	TEST("each slot's config: its world's root, home+agent or VM, tint");
 	ok = 1;
-	conf = b.app.conf[1];		/* marcob: A/B's slot B, A's root */
+	conf = b->app.conf[1];	/* marcob: A/B's slot B, A's root */
 	ok = conf_label(conf, "session_image", "ab", p, sizeof(p)) == 0 &&
-	    strcmp(p, b.app.image[0].label) == 0 &&
+	    strcmp(p, b->app.image[0].label) == 0 &&
 	    conf_label(conf, "session_home", "ab", p, sizeof(p)) == 0 &&
-	    strcmp(p, b.app.image[1].label) == 0 &&
+	    strcmp(p, b->app.image[1].label) == 0 &&
 	    strstr(conf, "session_daemon[ab]\t= /opt/scrotwmd/scrotwmd\n") !=
 	    NULL &&
 	    strstr(conf, "session_uid[ab]\t= 500001\n") != NULL &&
 	    strstr(conf, "session_pids_max[ab]\t= 8192\n") != NULL &&
 	    strstr(conf, "bar_format\t\t= marcob:+E:+I   ") != NULL &&
-	    conf_label(b.app.conf[0], "session_image", "ab", p,
-	    sizeof(p)) == 0 && strcmp(p, b.app.image[0].label) == 0;
-	conf = b.app.conf[3];		/* decoy: the VM */
+	    conf_label(b->app.conf[0], "session_image", "ab", p,
+	    sizeof(p)) == 0 && strcmp(p, b->app.image[0].label) == 0;
+	conf = b->app.conf[3];		/* decoy: the VM */
 	ok = ok && strstr(conf, "session_isolation[orchid]\t= vm\n") != NULL &&
 	    strstr(conf, "session_daemon[orchid]\t= /usr/local/bin/swm-vmm\n")
 	    != NULL && strstr(conf, "session_home") == NULL &&
 	    conf_label(conf, "session_image", "orchid", p, sizeof(p)) == 0 &&
-	    strcmp(p, b.app.image[4].label) == 0;
+	    strcmp(p, b->app.image[4].label) == 0;
 	/*
 	 * Each slot's color tints its session only: the bar keeps the
 	 * compositor's default, so no slot sets bar_color.  The color is
@@ -8680,21 +8688,21 @@ main(int argc, char **argv)
 		    "session_color[rescue]\t= rgb:2e/8b/c0\n",
 		    "session_color[orchid]\t= rgb:2e/8b/c0\n" };
 
-		ok = strcmp(b.app.host[i], "orchard") == 0 &&
-		    strcmp(b.app.fstab[i],
+		ok = strcmp(b->app.host[i], "orchard") == 0 &&
+		    strcmp(b->app.fstab[i],
 		    "LABEL=swmdata /swmdata xfs rw,noexec,crypt\n") == 0 &&
-		    strstr(b.app.conf[i], "allow_hotplug\t\t= 1\n") != NULL &&
-		    (i != 2 ? strstr(b.app.conf[i], "\nnet_uplink\t\t= auto\n")
-		    != NULL && strstr(b.app.conf[i], "dom0_net") == NULL :
-		    strstr(b.app.conf[i], "\ndom0_net\t\t= dhcp\n") != NULL &&
-		    strstr(b.app.conf[i], "net_uplink") == NULL) &&
-		    strstr(b.app.conf[i], tint[i]) != NULL &&
-		    strstr(b.app.conf[i], "bar_color") == NULL &&
-		    (i == 2 ? strstr(b.app.conf[i],
+		    strstr(b->app.conf[i], "allow_hotplug\t\t= 1\n") != NULL &&
+		    (i != 2 ? strstr(b->app.conf[i], "\nnet_uplink\t\t= auto\n")
+		    != NULL && strstr(b->app.conf[i], "dom0_net") == NULL :
+		    strstr(b->app.conf[i], "\ndom0_net\t\t= dhcp\n") != NULL &&
+		    strstr(b->app.conf[i], "net_uplink") == NULL) &&
+		    strstr(b->app.conf[i], tint[i]) != NULL &&
+		    strstr(b->app.conf[i], "bar_color") == NULL &&
+		    (i == 2 ? strstr(b->app.conf[i],
 		    "\nrescue\t\t\t= rescue\n") != NULL :
-		    strstr(b.app.conf[i], "\nrescue\t") == NULL) &&
+		    strstr(b->app.conf[i], "\nrescue\t") == NULL) &&
 		    /* The decoy's VM disk takes no points: off, it alone. */
-		    (strstr(b.app.conf[i], "\npoints\t\t\t= 0\n") != NULL) ==
+		    (strstr(b->app.conf[i], "\npoints\t\t\t= 0\n") != NULL) ==
 		    (i == 3);
 	}
 	if (ok)
@@ -8716,9 +8724,9 @@ main(int argc, char **argv)
 
 		(void)snprintf(want, sizeof(want),
 		    "session_default\t\t= %s\n", world[i]);
-		ok = strstr(b.app.conf[i], want) != NULL &&
-		    strstr(b.app.conf[i], "workspace_session") == NULL &&
-		    strstr(b.app.conf[i], "session_default\t\t= host") == NULL;
+		ok = strstr(b->app.conf[i], want) != NULL &&
+		    strstr(b->app.conf[i], "workspace_session") == NULL &&
+		    strstr(b->app.conf[i], "session_default\t\t= host") == NULL;
 	}
 	if (ok)
 		PASS();
@@ -8755,10 +8763,10 @@ main(int argc, char **argv)
 		for (k = 0; ok && k < sizeof(leg) / sizeof(leg[0]); k++) {
 			memset(&nb, 0, sizeof(nb));
 			nb.answer = "sf.conf";
-			nb.release = b.release;
-			nb.disk = b.disk;
-			nb.disk_bytes = b.disk_bytes;
-			nb.ram_bytes = b.ram_bytes;
+			nb.release = b->release;
+			nb.disk = b->disk;
+			nb.disk_bytes = b->disk_bytes;
+			nb.ram_bytes = b->ram_bytes;
 			answer_at("sf.conf", "us", FAKE_DISK, "UTC", REPO,
 			    leg[k].extra);
 			ok = caught(build, &nb, buf, sizeof(buf)) == 0;
@@ -8826,10 +8834,10 @@ main(int argc, char **argv)
 
 		memset(&nb, 0, sizeof(nb));
 		nb.answer = "vm.conf";
-		nb.release = b.release;
-		nb.disk = b.disk;
-		nb.disk_bytes = b.disk_bytes;
-		nb.ram_bytes = b.ram_bytes;
+		nb.release = b->release;
+		nb.disk = b->disk;
+		nb.disk_bytes = b->disk_bytes;
+		nb.ram_bytes = b->ram_bytes;
 		answer_at("vm.conf", "us", FAKE_DISK, "UTC", REPO,
 		    EXTRA_DEFAULT VMS "world_session_packages[vm2] = shell\n"
 		    "world_session_apps[vm2] = mpv\n");
@@ -8938,10 +8946,10 @@ main(int argc, char **argv)
 
 		memset(&nb, 0, sizeof(nb));
 		nb.answer = "ct.conf";
-		nb.release = b.release;
-		nb.disk = b.disk;
-		nb.disk_bytes = b.disk_bytes;
-		nb.ram_bytes = b.ram_bytes;
+		nb.release = b->release;
+		nb.disk = b->disk;
+		nb.disk_bytes = b->disk_bytes;
+		nb.ram_bytes = b->ram_bytes;
 		answer_at("ct.conf", "us", FAKE_DISK, "UTC", REPO,
 		    EXTRA_DEFAULT "world_session[box] = ab\n"
 		    "world_session_ws[box] = 8\n"
@@ -8991,32 +8999,32 @@ main(int argc, char **argv)
 	/* Built with the TEST key: the verifier's probes. */
 	TEST("the TEST key's build lays the verifier's probes, as the stick");
 	ok = 1;
-	for (i = 0; ok && i < b.app.nslot; i++)
-		ok = strstr(b.app.conf[i], "boot_log\t\t= 1\n") != NULL &&
-		    strstr(b.app.conf[i], "bind[probe]\t\t= MOD+Shift+F9\n") !=
+	for (i = 0; ok && i < b->app.nslot; i++)
+		ok = strstr(b->app.conf[i], "boot_log\t\t= 1\n") != NULL &&
+		    strstr(b->app.conf[i], "bind[probe]\t\t= MOD+Shift+F9\n") !=
 		    NULL &&
-		    strstr(b.app.conf[i], "bind[netprobe]\t\t= MOD+Shift+F10\n")
-		    != NULL &&
-		    strstr(b.app.conf[i], "bind[webprobe]\t\t= MOD+Shift+F11\n")
-		    != NULL &&
-		    strstr(b.app.conf[i], "bind[wiki]\t\t= MOD+Shift+F12\n") !=
+		    strstr(b->app.conf[i],
+		    "bind[netprobe]\t\t= MOD+Shift+F10\n") != NULL &&
+		    strstr(b->app.conf[i],
+		    "bind[webprobe]\t\t= MOD+Shift+F11\n") != NULL &&
+		    strstr(b->app.conf[i], "bind[wiki]\t\t= MOD+Shift+F12\n") !=
 		    NULL &&
-		    strstr(b.app.conf[i], "date -u +%Y%m%dT%HZ >> "
+		    strstr(b->app.conf[i], "date -u +%Y%m%dT%HZ >> "
 		    "\"$HOME/travel.log\"") != NULL &&
-		    strstr(b.app.conf[i], "bind[travel]\t\t= MOD+Shift+F6\n")
+		    strstr(b->app.conf[i], "bind[travel]\t\t= MOD+Shift+F6\n")
 		    != NULL &&
-		    strstr(b.app.conf[i], "> \"$HOME/mnt.probe\"; if touch "
+		    strstr(b->app.conf[i], "> \"$HOME/mnt.probe\"; if touch "
 		    "/.probe") != NULL &&
-		    strstr(b.app.conf[i], "curl -s -m 3 http://10.0.2.100/") !=
+		    strstr(b->app.conf[i], "curl -s -m 3 http://10.0.2.100/") !=
 		    NULL &&
-		    strstr(b.app.conf[i], "-w \"%{http_code}\\n\" https://") !=
+		    strstr(b->app.conf[i], "-w \"%{http_code}\\n\" https://") !=
 		    NULL &&
 		    /* The share's probes: a sharing world's slots alone. */
-		    (strstr(b.app.conf[i], "share_dir\t\t= ") != NULL) ==
-		    (strstr(b.app.conf[i],
+		    (strstr(b->app.conf[i], "share_dir\t\t= ") != NULL) ==
+		    (strstr(b->app.conf[i],
 		    "bind[shareprobe]\t= MOD+Shift+F8\n") != NULL) &&
-		    (strstr(b.app.conf[i], "share_dir\t\t= ") != NULL) ==
-		    (strstr(b.app.conf[i],
+		    (strstr(b->app.conf[i], "share_dir\t\t= ") != NULL) ==
+		    (strstr(b->app.conf[i],
 		    "bind[chprobe]\t\t= MOD+Shift+F7\n") != NULL);
 	if (ok)
 		PASS();
@@ -9033,9 +9041,9 @@ main(int argc, char **argv)
 
 		ok = 1;
 		n = sizeof(probes) / sizeof(probes[0]);
-		for (i = 0; i < b.app.nslot; i++)
+		for (i = 0; i < b->app.nslot; i++)
 			for (k = 0; k < n; k++) {
-				if (strstr(b.app.conf[i], probes[k]) == NULL)
+				if (strstr(b->app.conf[i], probes[k]) == NULL)
 					continue;
 				printf("\n    slot %zu: %s", i, probes[k]);
 				ok = 0;
@@ -9054,10 +9062,10 @@ main(int argc, char **argv)
 
 		off = (size_t)snprintf(cmd, sizeof(cmd), "'%s/conf_check'",
 		    bindir);
-		for (i = 0; i < b.app.nslot; i++) {
+		for (i = 0; i < b->app.nslot; i++) {
 			(void)snprintf(nm, sizeof(nm), "conf.%zu", i);
 			at(nm, p, sizeof(p));
-			puts_to(p, b.app.conf[i], 0600);
+			puts_to(p, b->app.conf[i], 0600);
 			off += (size_t)snprintf(cmd + off, sizeof(cmd) - off,
 			    " '%s'", p);
 		}
@@ -9066,7 +9074,7 @@ main(int argc, char **argv)
 		/* And it refuses: a config with a key it does not know. */
 		at("conf.bad", p, sizeof(p));
 		(void)snprintf(buf, sizeof(buf), "%sbogus_key\t\t= 1\n",
-		    b.app.conf[0]);
+		    b->app.conf[0]);
 		puts_to(p, buf, 0600);
 		(void)snprintf(cmd, sizeof(cmd), "'%s/conf_check' '%s' "
 		    ">/dev/null 2>&1", bindir, p);
@@ -9083,13 +9091,13 @@ main(int argc, char **argv)
 	    "font=Terminus:style=Bold:pixelsize=%d\n", fill_font_px("/sys"));
 	(void)snprintf(q, sizeof(q), "bar_font\t\t= Terminus:style=Bold:"
 	    "pixelsize=%d\n", fill_font_px("/sys"));
-	if (strstr(b.app.conf[0], "program[ff]\t\t= firefox\n") != NULL &&
-	    strstr(b.app.conf[0], "program[edit]\t\t= gvim\n") != NULL &&
-	    strstr(b.app.conf[0], "program[cr]") == NULL &&
-	    strstr(b.app.conf[2], "program[ff]") == NULL &&
-	    strstr(b.app.conf[2], "program[edit]\t\t= gvim\n") != NULL &&
-	    strstr(b.app.conf[2], p) != NULL &&
-	    strstr(b.app.conf[2], q) != NULL)
+	if (strstr(b->app.conf[0], "program[ff]\t\t= firefox\n") != NULL &&
+	    strstr(b->app.conf[0], "program[edit]\t\t= gvim\n") != NULL &&
+	    strstr(b->app.conf[0], "program[cr]") == NULL &&
+	    strstr(b->app.conf[2], "program[ff]") == NULL &&
+	    strstr(b->app.conf[2], "program[edit]\t\t= gvim\n") != NULL &&
+	    strstr(b->app.conf[2], p) != NULL &&
+	    strstr(b->app.conf[2], q) != NULL)
 		PASS();
 	else
 		FAILM("a binding is wrong");
@@ -9141,8 +9149,8 @@ main(int argc, char **argv)
 			    "session_share[work]") == NULL :
 			    strstr(s.app.conf[i], "share") == NULL;
 		}
-		for (i = 0; ok && i < b.app.nslot; i++)
-			ok = strstr(b.app.conf[i], "share") == NULL;
+		for (i = 0; ok && i < b->app.nslot; i++)
+			ok = strstr(b->app.conf[i], "share") == NULL;
 		at("conf.share", p, sizeof(p));
 		if (ok)
 			puts_to(p, s.app.conf[0], 0600);
@@ -9161,25 +9169,25 @@ main(int argc, char **argv)
 	 * A release build (test_appliance_release) is here for the slot
 	 * configs a release lays down, and for no leg past them.
 	 */
-	unbuild(&b);
-	goto done;
+	unbuild(b);
+	return;
 #endif
 
 	TEST("the ESP is sized for every slot's image: the floor, here");
-	n = appliance_esp_mib(&b.app);
+	n = appliance_esp_mib(&b->app);
 	/* The fixture's image is small: the floor. */
-	if (n == APPLIANCE_ESP_MIN_MIB && b.app.layout.esp_mib == n)
+	if (n == APPLIANCE_ESP_MIN_MIB && b->app.layout.esp_mib == n)
 		PASS();
 	else
 		FAILM("not the floor");
 
 	TEST("a large image: the ESP grows past its floor, with room");
 	{
-		size_t	save = b.app.media.imagelen;
+		size_t	save = b->app.media.imagelen;
 
-		b.app.media.imagelen = 300 * MIB;
-		n = appliance_esp_mib(&b.app);
-		b.app.media.imagelen = save;
+		b->app.media.imagelen = 300 * MIB;
+		n = appliance_esp_mib(&b->app);
+		b->app.media.imagelen = save;
 		/*
 		 * Four slots of 300 MiB, a quarter again, and one image more
 		 * for the stamp's copy: no less, and no more than the
@@ -9194,7 +9202,7 @@ main(int argc, char **argv)
 
 	TEST("the plan: shred, GPT, prove, format, lay down; scripts clean");
 	{
-		struct appliance_disk	 d = b.app.layout;
+		struct appliance_disk	 d = b->app.layout;
 		struct appliance_calls	 c;
 		struct plan		 plan;
 		struct built		 nb;
@@ -9205,7 +9213,7 @@ main(int argc, char **argv)
 		c.shred = appliance_shred;
 		c.parts = appliance_parts;
 		c.laydown = appliance_laydown;
-		c.arg = &b.app;
+		c.arg = &b->app;
 		c.what = "lay";
 		ok = plan_appliance(FAKE_DISK, &d, &c, &plan) == 0 &&
 		    plan.n == 5;
@@ -9219,8 +9227,9 @@ main(int argc, char **argv)
 		    plan.step[4].kind == STEP_CALL &&
 		    plan.step[4].call == appliance_laydown &&
 		    strcmp(plan.step[4].desc, "lay") == 0 &&
-		    plan.step[0].arg == &b.app && plan.step[2].arg == &b.app &&
-		    plan.step[4].arg == &b.app;
+		    plan.step[0].arg == &b->app &&
+		    plan.step[2].arg == &b->app &&
+		    plan.step[4].arg == &b->app;
 		/* The GPT: it writes nothing but the table. */
 		ok = ok && plan.step[1].kind == STEP_CMD &&
 		    plan.step[1].clean &&
@@ -9257,10 +9266,10 @@ main(int argc, char **argv)
 		 */
 		memset(&nb, 0, sizeof(nb));
 		nb.answer = "nf.conf";
-		nb.release = b.release;
-		nb.disk = b.disk;
-		nb.disk_bytes = b.disk_bytes;
-		nb.ram_bytes = b.ram_bytes;
+		nb.release = b->release;
+		nb.disk = b->disk;
+		nb.disk_bytes = b->disk_bytes;
+		nb.ram_bytes = b->ram_bytes;
 		answer_at("nf.conf", "us", FAKE_DISK, "UTC", REPO,
 		    "allow_hotplug = yes\nswap_fill = no\n");
 		planned = ok && d.swap_fill &&
@@ -9306,7 +9315,7 @@ main(int argc, char **argv)
 	TEST("the plan with a backup disk: erased, one xfs of its uuid");
 	{
 		static const char	 bu[] = BK_UUID;
-		struct appliance_disk	 d = b.app.layout;
+		struct appliance_disk	 d = b->app.layout;
 		struct appliance_calls	 c;
 		struct plan		 plan;
 		char *const		*fv;
@@ -9321,7 +9330,7 @@ main(int argc, char **argv)
 		c.shred = appliance_shred;
 		c.parts = appliance_parts;
 		c.laydown = appliance_laydown;
-		c.arg = &b.app;
+		c.arg = &b->app;
 		c.what = "lay";
 		(void)snprintf(bid, sizeof(bid), "%s", bu);
 		d.swap_mib = 0;
@@ -9415,14 +9424,14 @@ main(int argc, char **argv)
 		c.shred = appliance_shred;
 		c.parts = appliance_parts;
 		c.laydown = appliance_laydown;
-		c.arg = &b.app;
+		c.arg = &b->app;
 		c.what = "lay";
 		memset(&nb, 0, sizeof(nb));
 		nb.answer = "nf.conf";
-		nb.release = b.release;
-		nb.disk = b.disk;
-		nb.disk_bytes = b.disk_bytes;
-		nb.ram_bytes = b.ram_bytes;
+		nb.release = b->release;
+		nb.disk = b->disk;
+		nb.disk_bytes = b->disk_bytes;
+		nb.ram_bytes = b->ram_bytes;
 		ok = caught(build, &nb, buf, sizeof(buf)) == 0;
 		at("fake", fake, sizeof(fake));
 		(void)mkdir(fake, 0755);
@@ -9446,7 +9455,7 @@ main(int argc, char **argv)
 		puts_to(cmd, buf, 0755);
 		for (k = 0; ok && k < sizeof(leg) / sizeof(leg[0]); k++) {
 			ok = plan_appliance(FAKE_DISK, leg[k].nofill ?
-			    &nb.app.layout : &b.app.layout, &c, &plan) == 0;
+			    &nb.app.layout : &b->app.layout, &c, &plan) == 0;
 			if (ok) {
 				puts_to(sc, plan.step[3].argv[2], 0644);
 				(void)snprintf(esp, sizeof(esp), "%s",
@@ -9536,47 +9545,47 @@ main(int argc, char **argv)
 	/* ---- the passwords ---- */
 	TEST("the passwords file is taken, bound by name");
 	passwords_at("pw", 0600, 0);
-	pw.b = &b;
+	pw.b = b;
 	pw.file = "pw";
 	pw.batch = 1;
 	ok = caught(pw_read, &pw, buf, sizeof(buf)) == 0;
 	for (j = 0; ok && j < 2; j++)
-		ok = strcmp(b.app.world[0].slot[j].pass, passes[j]) == 0;
-	ok = ok && strcmp(b.app.world[1].slot[0].pass, passes[2]) == 0 &&
-	    strcmp(b.app.world[2].slot[0].pass, passes[3]) == 0 &&
-	    caught(check_in, &b.app.in, buf, sizeof(buf)) == 0;
+		ok = strcmp(b->app.world[0].slot[j].pass, passes[j]) == 0;
+	ok = ok && strcmp(b->app.world[1].slot[0].pass, passes[2]) == 0 &&
+	    strcmp(b->app.world[2].slot[0].pass, passes[3]) == 0 &&
+	    caught(check_in, &b->app.in, buf, sizeof(buf)) == 0;
 	if (ok)
 		PASS();
 	else
 		FAILM(buf);
-	unbuild(&b);
+	unbuild(b);
 
 	TEST("a passwords file in another order binds each by its name");
-	(void)caught(build, &b, buf, sizeof(buf));
+	(void)caught(build, b, buf, sizeof(buf));
 	at("pwrev", p, sizeof(p));
 	puts_to(p, "decoy decoy123\nrescue rescue12\nmarcob cherry12\n"
 	    "marco banana12\n", 0600);
 	pw.file = "pwrev";
 	ok = caught(pw_read, &pw, buf, sizeof(buf)) == 0;
 	for (j = 0; ok && j < 2; j++)
-		ok = strcmp(b.app.world[0].slot[j].pass, passes[j]) == 0;
-	ok = ok && strcmp(b.app.world[1].slot[0].pass, passes[2]) == 0 &&
-	    strcmp(b.app.world[2].slot[0].pass, passes[3]) == 0;
+		ok = strcmp(b->app.world[0].slot[j].pass, passes[j]) == 0;
+	ok = ok && strcmp(b->app.world[1].slot[0].pass, passes[2]) == 0 &&
+	    strcmp(b->app.world[2].slot[0].pass, passes[3]) == 0;
 	if (ok)
 		PASS();
 	else
 		FAILM(buf);
-	unbuild(&b);
+	unbuild(b);
 
 	/* No floor but one character: under 12 is said, each, and taken. */
 	TEST("a short password is taken and said, no username named");
-	(void)caught(build, &b, buf, sizeof(buf));
+	(void)caught(build, b, buf, sizeof(buf));
 	at("pwshort", p, sizeof(p));
 	puts_to(p, "marco b\nmarcob cherry-orchard-12\nrescue rescue12\n"
 	    "decoy decoy123\n", 0600);
 	pw.file = "pwshort";
 	ok = caught(pw_read, &pw, buf, sizeof(buf)) == 0 &&
-	    strcmp(b.app.world[0].slot[0].pass, "b") == 0 &&
+	    strcmp(b->app.world[0].slot[0].pass, "b") == 0 &&
 	    count_of(buf, "WEAK PASSWORD: under 12 characters\n") == 3 &&
 	    strstr(buf, "marco") == NULL && strstr(buf, "rescue") == NULL &&
 	    strstr(buf, "decoy") == NULL;
@@ -9584,7 +9593,7 @@ main(int argc, char **argv)
 		PASS();
 	else
 		FAILM(buf);
-	unbuild(&b);
+	unbuild(b);
 
 	TEST("a bad passwords file is refused, naming no username");
 	ok = 1;
@@ -9606,7 +9615,7 @@ main(int argc, char **argv)
 		};
 
 		for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
-			(void)caught(build, &b, buf, sizeof(buf));
+			(void)caught(build, b, buf, sizeof(buf));
 			at("pwbad", p, sizeof(p));
 			puts_to(p, bad[i].text, bad[i].mode);
 			pw.file = "pwbad";
@@ -9616,7 +9625,7 @@ main(int argc, char **argv)
 				printf("\n    leg %zu: %s", i, buf);
 				ok = 0;
 			}
-			unbuild(&b);
+			unbuild(b);
 		}
 	}
 	if (ok)
@@ -9626,7 +9635,7 @@ main(int argc, char **argv)
 		    "a user");
 
 	TEST("--batch with no file never asks: refused");
-	(void)caught(build, &b, buf, sizeof(buf));
+	(void)caught(build, b, buf, sizeof(buf));
 	pw.file = NULL;
 	pw.batch = 1;
 	if (caught(pw_read, &pw, buf, sizeof(buf)) != 0 &&
@@ -9634,14 +9643,14 @@ main(int argc, char **argv)
 		PASS();
 	else
 		FAILM(buf);
-	unbuild(&b);
+	unbuild(b);
 
 	/*
 	 * Asked on a terminal: an empty password first, asked
 	 * again at once for the same slot, then each slot's twice.
 	 */
 	TEST("asked on a terminal: twice each, an empty one asked again");
-	(void)caught(build, &b, buf, sizeof(buf));
+	(void)caught(build, b, buf, sizeof(buf));
 	{
 		static const char *const	typed[] = { "",
 		    "banana12", "banana12", "cherry12", "cherry12",
@@ -9655,7 +9664,7 @@ main(int argc, char **argv)
 		static struct tty_leg		tl;
 		int				rc;
 
-		tl.b = &b;
+		tl.b = b;
 		tl.typed = typed;
 		tl.ntyped = sizeof(typed) / sizeof(typed[0]);
 		rc = tty_passwords(&tl);
@@ -9675,7 +9684,7 @@ main(int argc, char **argv)
 		PASS();
 	else
 		FAILM("a slot's password, a prompt, or what was said is wrong");
-	unbuild(&b);
+	unbuild(b);
 
 	/*
 	 * Ctrl-C at a prompt (media-init): the prompt gives nothing and the
@@ -9683,14 +9692,14 @@ main(int argc, char **argv)
 	 * which the install could not tell from one past the disk.
 	 */
 	TEST("Ctrl-C at a password: refused, not killed, the echo back");
-	(void)caught(build, &b, buf, sizeof(buf));
+	(void)caught(build, b, buf, sizeof(buf));
 	{
 		static const char *const	typed[] = { "banana12",
 		    TTY_INTR };
 		static struct tty_leg		tl;
 		int				rc;
 
-		tl.b = &b;
+		tl.b = b;
 		tl.typed = typed;
 		tl.ntyped = sizeof(typed) / sizeof(typed[0]);
 		rc = tty_passwords(&tl);
@@ -9705,21 +9714,29 @@ main(int argc, char **argv)
 		PASS();
 	else
 		FAILM("Ctrl-C at a prompt was not a refusal");
-	unbuild(&b);
+	unbuild(b);
 
 	TEST("a password the stub cannot type is refused before the disk");
-	(void)caught(build, &b, buf, sizeof(buf));
+	(void)caught(build, b, buf, sizeof(buf));
 	passwords_at("pwbad", 0600, 1);
 	pw.file = "pwbad";
 	if (caught(pw_read, &pw, buf, sizeof(buf)) == 0 &&
-	    caught(check_in, &b.app.in, buf, sizeof(buf)) != 0 &&
+	    caught(check_in, &b->app.in, buf, sizeof(buf)) != 0 &&
 	    strstr(buf, "the password must be 1-") != NULL)
 		PASS();
 	else
 		FAILM(buf);
-	unbuild(&b);
+	unbuild(b);
+}
 
-	/* ---- the layout ---- */
+/* The layout: swap and swmdata on the disk, and a disk too small. */
+static void
+layout(struct built *b)
+{
+	char		 buf[8192], q[600];
+	size_t		 i;
+	int		 ok;
+
 	TEST("swap: auto, none or sized, partition 2; swmdata after it");
 	ok = 1;
 	{
@@ -9748,21 +9765,21 @@ main(int argc, char **argv)
 			(void)snprintf(q, sizeof(q), "swap = %s\n",
 			    lay[i].swap);
 			answer_at("sw.conf", "us", FAKE_DISK, "UTC", REPO, q);
-			b.answer = "sw.conf";
-			b.disk_bytes = lay[i].disk;
-			b.ram_bytes = lay[i].ram;
-			if (caught(build, &b, buf, sizeof(buf)) != 0 ||
-			    b.app.layout.swap_mib != lay[i].mib ||
-			    b.app.layout.esp_mib != APPLIANCE_ESP_MIN_MIB ||
-			    strcmp(b.app.layout.esp, FAKE_DISK "p1") != 0 ||
-			    (lay[i].mib != 0) != (b.app.layout.swap != NULL) ||
-			    strcmp(b.app.layout.swmdata, lay[i].mib != 0 ?
+			b->answer = "sw.conf";
+			b->disk_bytes = lay[i].disk;
+			b->ram_bytes = lay[i].ram;
+			if (caught(build, b, buf, sizeof(buf)) != 0 ||
+			    b->app.layout.swap_mib != lay[i].mib ||
+			    b->app.layout.esp_mib != APPLIANCE_ESP_MIN_MIB ||
+			    strcmp(b->app.layout.esp, FAKE_DISK "p1") != 0 ||
+			    (lay[i].mib != 0) != (b->app.layout.swap != NULL) ||
+			    strcmp(b->app.layout.swmdata, lay[i].mib != 0 ?
 			    FAKE_DISK "p3" : FAKE_DISK "p2") != 0) {
 				printf("\n    leg %zu: swap %lu MiB: %s", i,
-				    b.app.layout.swap_mib, buf);
+				    b->app.layout.swap_mib, buf);
 				ok = 0;
 			}
-			unbuild(&b);
+			unbuild(b);
 		}
 	}
 	if (ok)
@@ -9791,9 +9808,9 @@ main(int argc, char **argv)
 			(void)snprintf(q, sizeof(q), "swap = %s\n",
 			    bad[i].swap);
 			answer_at("sw.conf", "us", FAKE_DISK, "UTC", REPO, q);
-			b.answer = "sw.conf";
-			b.disk_bytes = bad[i].disk;
-			if (caught(build, &b, buf, sizeof(buf)) == 0 ||
+			b->answer = "sw.conf";
+			b->disk_bytes = bad[i].disk;
+			if (caught(build, b, buf, sizeof(buf)) == 0 ||
 			    strstr(buf, bad[i].want) == NULL ||
 			    /* No swap: nothing smaller to answer. */
 			    (strcmp(bad[i].swap, "none") == 0 &&
@@ -9801,16 +9818,24 @@ main(int argc, char **argv)
 				printf("\n    leg %zu: %s", i, buf);
 				ok = 0;
 			}
-			unbuild(&b);
+			unbuild(b);
 		}
 	}
-	b.answer = "a.conf";
-	b.disk_bytes = 64 * GIB;
-	b.ram_bytes = 4 * GIB;
+	b->answer = "a.conf";
+	b->disk_bytes = 64 * GIB;
+	b->ram_bytes = 4 * GIB;
 	if (ok)
 		PASS();
 	else
 		FAILM("taken, or refused for another reason");
+}
+
+/* byol's update's versions, and its room on the disk. */
+static void
+byol_update(struct built *b)
+{
+	char		 buf[8192];
+	int		 ok;
 
 	/*
 	 * byol's update's versions on the screen (fill_version_short): the
@@ -9900,8 +9925,16 @@ main(int argc, char **argv)
 		PASS();
 	else
 		FAILM(buf);
+}
 
-	/* ---- the answer's refusals ---- */
+/* The answer's refusals and the choices it makes. */
+static void
+answers(struct built *b)
+{
+	char		 buf[8192], p[600];
+	size_t		 i;
+	int		 ok;
+
 	TEST("a layout the media has not, another zone: refused; de, plain "
 	    "http taken");
 	ok = 1;
@@ -9918,40 +9951,40 @@ main(int argc, char **argv)
 		for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
 			answer_at("abad.conf", bad[i].kbd, FAKE_DISK,
 			    bad[i].tz, bad[i].repo, NULL);
-			b.answer = "abad.conf";
-			if (caught(build, &b, buf, sizeof(buf)) == 0 ||
+			b->answer = "abad.conf";
+			if (caught(build, b, buf, sizeof(buf)) == 0 ||
 			    strstr(buf, bad[i].want) == NULL) {
 				printf("\n    leg %zu: %s", i, buf);
 				ok = 0;
 			}
-			unbuild(&b);
+			unbuild(b);
 		}
 		/* A layout the media compiled: taken. */
 		answer_at("abad.conf", "de", FAKE_DISK, "UTC",
 		    "https://m.example/current", NULL);
-		if (caught(build, &b, buf, sizeof(buf)) != 0 ||
-		    b.app.keymap == NULL ||
-		    strstr(b.app.keymap, "/de.xkb") == NULL) {
+		if (caught(build, b, buf, sizeof(buf)) != 0 ||
+		    b->app.keymap == NULL ||
+		    strstr(b->app.keymap, "/de.xkb") == NULL) {
 			printf("\n    de: %s", buf);
 			ok = 0;
 		}
-		unbuild(&b);
+		unbuild(b);
 		answer_at("abad.conf", "us", FAKE_DISK, "UTC",
 		    "/srv/void-repo", NULL);
-		if (caught(build, &b, buf, sizeof(buf)) != 0) {
+		if (caught(build, b, buf, sizeof(buf)) != 0) {
 			printf("\n    a local repo: %s", buf);
 			ok = 0;
 		}
-		unbuild(&b);
+		unbuild(b);
 		/* A LAN mirror over plain http: taken. */
 		answer_at("abad.conf", "us", FAKE_DISK, "UTC",
 		    "http://m.example/current", NULL);
-		if (caught(build, &b, buf, sizeof(buf)) != 0) {
+		if (caught(build, b, buf, sizeof(buf)) != 0) {
 			printf("\n    a plain-http mirror: %s", buf);
 			ok = 0;
 		}
-		unbuild(&b);
-		b.answer = "a.conf";
+		unbuild(b);
+		b->answer = "a.conf";
 	}
 	if (ok)
 		PASS();
@@ -9983,17 +10016,17 @@ main(int argc, char **argv)
 			    "mkdir '%s'", esp, esp);
 			answer_at("akm.conf", kbd[i], FAKE_DISK, "UTC", REPO,
 			    NULL);
-			b.answer = "akm.conf";
+			b->answer = "akm.conf";
 			if (system(cmd) != 0 ||
-			    caught(build, &b, buf, sizeof(buf)) != 0) {
+			    caught(build, b, buf, sizeof(buf)) != 0) {
 				printf("\n    %s: %s", kbd[i], buf);
 				ok = 0;
-				unbuild(&b);
+				unbuild(b);
 				continue;
 			}
 			(void)snprintf(want, sizeof(want),
 			    "xkb_keymap { %s };\n", kbd[i]);
-			e.a = &b.app;
+			e.a = &b->app;
 			e.esp = esp;
 			got = NULL;
 			if (caught(esp_boot, &e, buf, sizeof(buf)) != 0 ||
@@ -10006,8 +10039,8 @@ main(int argc, char **argv)
 			}
 			free(got);
 			/* A stub that is not there: neither file left. */
-			stub = b.app.media.stub;
-			b.app.media.stub = nostub;
+			stub = b->app.media.stub;
+			b->app.media.stub = nostub;
 			(void)snprintf(cmd, sizeof(cmd), "rm -rf '%s' && "
 			    "mkdir '%s'", esp, esp);
 			if (system(cmd) != 0 ||
@@ -10017,10 +10050,10 @@ main(int argc, char **argv)
 				    kbd[i]);
 				ok = 0;
 			}
-			b.app.media.stub = stub;
-			unbuild(&b);
+			b->app.media.stub = stub;
+			unbuild(b);
 		}
-		b.answer = "a.conf";
+		b->answer = "a.conf";
 	}
 	if (ok)
 		PASS();
@@ -10030,25 +10063,25 @@ main(int argc, char **argv)
 	TEST("no hotplug: the network stays; a static address: none");
 	answer_at("ns.conf", "us", FAKE_DISK, "UTC", REPO,
 	    "allow_hotplug = no\n");
-	b.answer = "ns.conf";
-	ok = caught(build, &b, buf, sizeof(buf)) == 0;
-	for (i = 0; ok && i < b.app.nslot; i++)
-		ok = strstr(b.app.conf[i], "allow_hotplug") == NULL &&
-		    strstr(b.app.conf[i], i != 2 ? "\nnet_uplink\t\t= auto\n" :
+	b->answer = "ns.conf";
+	ok = caught(build, b, buf, sizeof(buf)) == 0;
+	for (i = 0; ok && i < b->app.nslot; i++)
+		ok = strstr(b->app.conf[i], "allow_hotplug") == NULL &&
+		    strstr(b->app.conf[i], i != 2 ? "\nnet_uplink\t\t= auto\n" :
 		    "\ndom0_net\t\t= dhcp\n") != NULL;
-	unbuild(&b);
+	unbuild(b);
 	answer_at("ns.conf", "us", FAKE_DISK, "UTC", REPO,
 	    "allow_hotplug = yes\nnetwork = static\n"
 	    "address = 192.168.1.20/24\ngateway = 192.168.1.1\n"
 	    "dns = 192.168.1.1\n");
-	ok = ok && caught(build, &b, buf, sizeof(buf)) == 0;
-	for (i = 0; ok && i < b.app.nslot; i++)
-		ok = strstr(b.app.conf[i], "allow_hotplug\t\t= 1\n") != NULL &&
-		    strstr(b.app.conf[i], "dom0_net") == NULL &&
-		    strstr(b.app.conf[i], "net_uplink") == NULL &&
-		    strstr(b.app.conf[i], "dhcp") == NULL;
-	unbuild(&b);
-	b.answer = "a.conf";
+	ok = ok && caught(build, b, buf, sizeof(buf)) == 0;
+	for (i = 0; ok && i < b->app.nslot; i++)
+		ok = strstr(b->app.conf[i], "allow_hotplug\t\t= 1\n") != NULL &&
+		    strstr(b->app.conf[i], "dom0_net") == NULL &&
+		    strstr(b->app.conf[i], "net_uplink") == NULL &&
+		    strstr(b->app.conf[i], "dhcp") == NULL;
+	unbuild(b);
+	b->answer = "a.conf";
 	if (ok)
 		PASS();
 	else
@@ -10057,18 +10090,18 @@ main(int argc, char **argv)
 	TEST("points: on by default, no line but the decoy's 0; points = no, "
 	    "each slot's 0");
 	answer_at("np.conf", "us", FAKE_DISK, "UTC", REPO, "points = no\n");
-	b.answer = "np.conf";
-	ok = caught(build, &b, buf, sizeof(buf)) == 0;
-	for (i = 0; ok && i < b.app.nslot; i++)
-		ok = strstr(b.app.conf[i], "\npoints\t\t\t= 0\n") != NULL;
-	unbuild(&b);
-	b.answer = "a.conf";
-	ok = ok && caught(build, &b, buf, sizeof(buf)) == 0;
+	b->answer = "np.conf";
+	ok = caught(build, b, buf, sizeof(buf)) == 0;
+	for (i = 0; ok && i < b->app.nslot; i++)
+		ok = strstr(b->app.conf[i], "\npoints\t\t\t= 0\n") != NULL;
+	unbuild(b);
+	b->answer = "a.conf";
+	ok = ok && caught(build, b, buf, sizeof(buf)) == 0;
 	/* The decoy's slot, the last: its VM's disk takes none. */
-	for (i = 0; ok && i < b.app.nslot; i++)
-		ok = i == 3 ? strstr(b.app.conf[i], "\npoints\t\t\t= 0\n") !=
-		    NULL : strstr(b.app.conf[i], "\npoints") == NULL;
-	unbuild(&b);
+	for (i = 0; ok && i < b->app.nslot; i++)
+		ok = i == 3 ? strstr(b->app.conf[i], "\npoints\t\t\t= 0\n") !=
+		    NULL : strstr(b->app.conf[i], "\npoints") == NULL;
+	unbuild(b);
 	if (ok)
 		PASS();
 	else
@@ -10076,27 +10109,27 @@ main(int argc, char **argv)
 
 	/* install.c's machine_firmware: the firmware after the passwords. */
 	TEST("the firmware fetched last: the disk laid out again, the ESP its");
-	ok = caught(build, &b, buf, sizeof(buf)) == 0;
+	ok = caught(build, b, buf, sizeof(buf)) == 0;
 	{
 		struct appliance_target	 t;
-		unsigned long		 esp0 = b.app.layout.esp_mib;
+		unsigned long		 esp0 = b->app.layout.esp_mib;
 
 		memset(&t, 0, sizeof(t));
-		t.disk = b.disk;
-		t.disk_bytes = b.disk_bytes;
-		t.ram_bytes = b.ram_bytes;
+		t.disk = b->disk;
+		t.disk_bytes = b->disk_bytes;
+		t.ram_bytes = b->ram_bytes;
 		t.esp = "/mnt";
 		t.fill = "/fill";
 		/* Past the ESP's floor (APPLIANCE_ESP_MIN_MIB), so it grows. */
-		b.app.in.fw_len = APPLIANCE_ESP_MIN_MIB * MIB;
-		ok = ok && appliance_layout(&b.ans, &t, &b.app) == 0 &&
-		    b.app.layout.esp_mib > esp0 &&
-		    b.app.layout.esp_mib == appliance_esp_mib(&b.app) &&
-		    b.app.in.swmdata == b.app.layout.swmdata &&
-		    b.app.layout.swmdata != NULL;
-		b.app.in.fw_len = 0;
+		b->app.in.fw_len = APPLIANCE_ESP_MIN_MIB * MIB;
+		ok = ok && appliance_layout(&b->ans, &t, &b->app) == 0 &&
+		    b->app.layout.esp_mib > esp0 &&
+		    b->app.layout.esp_mib == appliance_esp_mib(&b->app) &&
+		    b->app.in.swmdata == b->app.layout.swmdata &&
+		    b->app.layout.swmdata != NULL;
+		b->app.in.fw_len = 0;
 	}
-	unbuild(&b);
+	unbuild(b);
 	if (ok)
 		PASS();
 	else
@@ -10119,29 +10152,41 @@ main(int argc, char **argv)
 				    "world_users[w%zu] = u%zua,u%zub\n",
 				    i, i, i, i);
 			puts_to(p, buf, 0600);
-			b.answer = "cap.conf";
+			b->answer = "cap.conf";
 			if (nw == 4)
-				ok = caught(build, &b, buf, sizeof(buf)) == 0 &&
-				    b.app.nslot == KEYS_MAX_SLOTS &&
+				ok = caught(build, b, buf, sizeof(buf)) == 0 &&
+				    b->app.nslot == KEYS_MAX_SLOTS &&
 				    /*
 				     * Root and home: no session in a share;
 				     * and a kernel store a world.
 				     */
-				    b.app.in.nimage == 8 + 4;
+				    b->app.in.nimage == 8 + 4;
 			else
-				ok = ok && caught(build, &b, buf,
+				ok = ok && caught(build, b, buf,
 				    sizeof(buf)) != 0 &&
 				    strstr(buf, "too many slots") != NULL;
-			unbuild(&b);
+			unbuild(b);
 		}
 	}
-	b.answer = "a.conf";
+	b->answer = "a.conf";
 	if (ok)
 		PASS();
 	else
 		FAILM(buf);
+}
 
-	/* ---- a root's own files, under its fd ---- */
+/*
+ * A root's own files under its fd, rescue's copies, a world's kernel
+ * store (kernels_lay), and the links and caps a fill refuses.
+ */
+static void
+root_files(struct built *b)
+{
+	struct files	 fl = { 0 };
+	char		 buf[8192], p[600], q[600];
+	size_t		 i;
+	int		 ok;
+
 	TEST("a root's own files: modes, locale, agent");
 	at("fr", p, sizeof(p));
 	(void)mkdir(p, 0700);
@@ -10673,6 +10718,16 @@ main(int argc, char **argv)
 		PASS();
 	else
 		FAILM("a link was followed");
+}
+
+/* byol's root, its font size, its config and its session editor. */
+static void
+byol_fill(struct built *b)
+{
+	struct byol_fill bf;
+	char		 buf[8192], p[600], q[600];
+	size_t		 i;
+	int		 ok;
 
 #define BYOL_HEAD	"#!/bin/sh\nSWM_USER='marco'\nSWM_KEYBOARD='de'\n"
 	TEST("byol's root: the tree, PATH, its config dir, services, getty");
@@ -11448,8 +11503,15 @@ main(int argc, char **argv)
 		PASS();
 	else
 		FAILM(buf);
+}
 
-	/* ---- the boot update: upgrade_boot on an ESP directory ---- */
+/* The boot update: upgrade_boot on an ESP directory. */
+static void
+update_boot(struct built *b)
+{
+	char		 buf[8192], p[600], q[600];
+	int		 ok;
+
 	{
 		struct up_state	 was, is;
 		struct up	 u;
@@ -11462,8 +11524,7 @@ main(int argc, char **argv)
 		pid_t		 pid;
 		int		 st, held;
 
-		release_of("r6", 0, UP_VERSION + 1, UP_DATE, "");
-		release_of("r6bad", 1, UP_VERSION + 1, UP_DATE, "");
+		releases_up();
 		(void)snprintf(env, sizeof(env), "SWM_IMAGE_ARCH=%u",
 		    KEYS_IMAGE_ARCH == 1 ? 2 : 1);
 		release_of("r6arch", 0, UP_VERSION + 1, UP_DATE, env);
@@ -11629,7 +11690,6 @@ main(int argc, char **argv)
 		else
 			FAILM("taken");
 
-		passwd_legs();
 		u.pass[1] = passes[1];
 
 		TEST("update-boot refused: A and B of two worlds");
@@ -12133,8 +12193,15 @@ main(int argc, char **argv)
 		explicit_bzero(&was, sizeof(was));
 		explicit_bzero(&is, sizeof(is));
 	}
+}
 
-	/* ---- swmtool itself, without root: -S names a fixture ---- */
+/* swmtool itself, without root: -S names a fixture. */
+static void
+swmtool_cli(struct built *b)
+{
+	char		 buf[8192], p[600], q[600];
+	int		 ok;
+
 	{
 		char	sys[600], ans[600], mine[600], pwf[600];
 		char	*av[10];
@@ -12152,7 +12219,9 @@ main(int argc, char **argv)
 		answer_at("s.conf", "us", "/dev/sdz", "UTC", REPO,
 		    "swap = 1G\n");
 		at("s.conf", ans, sizeof(ans));
+		passwords_at("pw", 0600, 0);
 		at("pw", pwf, sizeof(pwf));
+		releases_up();
 
 		TEST("swmtool built with no release key lays nothing down");
 		(void)snprintf(mine, sizeof(mine), "%s/swmtool-nokey",
@@ -12302,8 +12371,8 @@ main(int argc, char **argv)
 		TEST("a root's fill argv is the one swmtool fill root takes");
 		answer_at("loc.conf", "us", FAKE_DISK, "UTC",
 		    "/nonexistent-repo", NULL);
-		b.answer = "loc.conf";
-		ok = caught(build, &b, buf, sizeof(buf)) == 0;
+		b->answer = "loc.conf";
+		ok = caught(build, b, buf, sizeof(buf)) == 0;
 		if (ok) {
 			char	*fv[13], fmnt[600], tool[600];
 			char	 w_bad_apps[] = "htop;id";
@@ -12314,8 +12383,8 @@ main(int argc, char **argv)
 			at("fillmnt", fmnt, sizeof(fmnt));
 			(void)mkdir(fmnt, 0755);
 			fv[0] = tool;
-			for (k = 1; b.app.fill[0][k] != NULL && k < 12; k++)
-				fv[k] = b.app.fill[0][k];
+			for (k = 1; b->app.fill[0][k] != NULL && k < 12; k++)
+				fv[k] = b->app.fill[0][k];
 			fv[k++] = fmnt;
 			fv[k] = NULL;
 			ok = k == 12 && run_log("fillr", NULL, NULL, fv) == 1 &&
@@ -12324,15 +12393,15 @@ main(int argc, char **argv)
 			fv[8] = w_bad_apps;
 			ok = ok && run_log("fillr3", NULL, NULL, fv) == 2 &&
 			    logged("fillr3", "its own packages");
-			fv[8] = b.app.fill[0][8];
+			fv[8] = b->app.fill[0][8];
 			/* One word short: a misuse. */
 			fv[k - 2] = fmnt;
 			fv[k - 1] = NULL;
 			ok = ok && run_log("fillr2", NULL, NULL, fv) == 2 &&
 			    logged("fillr2", "usage");
 		}
-		unbuild(&b);
-		b.answer = "a.conf";
+		unbuild(b);
+		b->answer = "a.conf";
 		if (ok)
 			PASS();
 		else
@@ -12722,6 +12791,14 @@ main(int argc, char **argv)
 				FAILM("taken, or root not first");
 		}
 	}
+}
+
+/* byol's sessions laid down, as root. */
+static void
+byol_laid(struct built *b)
+{
+	char		 buf[8192], p[600], q[600];
+	int		 ok;
 
 	TEST("byol's sessions laid down: roots, disk, homes, share, config");
 	if (geteuid() != 0)
@@ -12789,9 +12866,17 @@ main(int argc, char **argv)
 		else
 			FAILM(buf);
 	}
+}
+
+/* As root: swmtool install on a loop disk, and what runs on it. */
+static void
+install_loop(struct built *b)
+{
+	char		 buf[8192], p[600], q[600];
+	size_t		 n;
+	int		 ok, j;
 
 	/*
-	 * ---- as root: swmtool install on a loop disk ----
 	 * The worlds' repo the rescue commands bind in and copy: the fake
 	 * release's (SWM_OWN_REPO, honoured on a loop device alone).
 	 */
@@ -12802,7 +12887,7 @@ main(int argc, char **argv)
 	if (geteuid() != 0) {
 		TEST("swmtool install lays the worlds down on a loop disk");
 		SKIPM("needs root (loop, cryptsetup, dm-crypt, mounts)");
-		goto done;
+		return;
 	}
 	{
 		char		 dev[64], log[600], fill[600];
@@ -12870,6 +12955,7 @@ main(int argc, char **argv)
 		/* Each refusal before the disk leaves it zeros. */
 		TEST("refused before the disk: the disk is left as it was");
 		/* Fixtures first: an err() after loop_disk leaks nothing. */
+		passwords_at("pw", 0600, 0);
 		passwords_at("pwbad", 0600, 1);
 		passwords_at("pw644", 0644, 0);
 		release_at("relbad", 1);
@@ -13014,7 +13100,7 @@ main(int argc, char **argv)
 			}
 			FAILM("the install failed");
 			loop_free(dev);
-			goto done;
+			return;
 		}
 
 		/*
@@ -13778,21 +13864,21 @@ main(int argc, char **argv)
 			}
 			answer_at("pp.conf", "us", dev, "UTC", REPO,
 			    "allow_hotplug = yes\nswap = none\n");
-			b.answer = "pp.conf";
-			b.disk = dev;
-			b.disk_bytes = DISK_BYTES;
-			ok = ok && caught(build, &b, buf, sizeof(buf)) == 0 &&
-			    (b.app.diskfd = open(dev, O_RDONLY |
+			b->answer = "pp.conf";
+			b->disk = dev;
+			b->disk_bytes = DISK_BYTES;
+			ok = ok && caught(build, b, buf, sizeof(buf)) == 0 &&
+			    (b->app.diskfd = open(dev, O_RDONLY |
 			    O_CLOEXEC)) >= 0;
-			ok = ok && caught(appliance_parts, &b.app, buf,
+			ok = ok && caught(appliance_parts, &b->app, buf,
 			    sizeof(buf)) != 0 &&
 			    strstr(buf, "not the ones laid out") != NULL;
-			if (b.app.diskfd >= 0)
-				(void)close(b.app.diskfd);
-			unbuild(&b);
-			b.answer = "a.conf";
-			b.disk = FAKE_DISK;
-			b.disk_bytes = 64 * GIB;
+			if (b->app.diskfd >= 0)
+				(void)close(b->app.diskfd);
+			unbuild(b);
+			b->answer = "a.conf";
+			b->disk = FAKE_DISK;
+			b->disk_bytes = 64 * GIB;
 			if (ok && (fd = open(dev, O_RDONLY | O_CLOEXEC)) >= 0) {
 				ok = pread(fd, bk, sizeof(bk),
 				    (off_t)(100 * MIB)) ==
@@ -13909,7 +13995,159 @@ main(int argc, char **argv)
 		else
 			FAILM("something stayed");
 	}
-done:
+}
+
+/*
+ * The legs, in the order a whole run takes them: here a leg is an area of
+ * the installer, its name one or more of these functions.  Each runs from
+ * the fixtures main lays and its own, so a leg runs alone (TA_LEGS) as it
+ * runs in the whole.
+ */
+static const struct leg {
+	const char	*name;
+	void		(*run)(struct built *);
+} legs[] = {
+	{ "release",	release_dir },
+	{ "nicrom",	nic_rom },
+	{ "release",	release_refused },
+	{ "plan",	lay_down },
+	{ "layout",	layout },
+	{ "byol",	byol_update },
+	{ "answer",	answers },
+	{ "fill",	root_files },
+	{ "byol",	byol_fill },
+	{ "update",	update_boot },
+	{ "passwd",	passwd_legs },
+	{ "cli",	swmtool_cli },
+	{ "byol",	byol_laid },
+	{ "install",	install_loop },
+};
+#define NLEGS	(sizeof(legs) / sizeof(legs[0]))
+
+/* Is name a word of the space list? */
+static int
+leg_named(const char *list, const char *name)
+{
+	size_t	n = strlen(name);
+
+	for (; *list != '\0'; list += strcspn(list, " "),
+	    list += *list == ' ')
+		if (strncmp(list, name, n) == 0 &&
+		    (list[n] == ' ' || list[n] == '\0'))
+			return (1);
+	return (0);
+}
+
+/*
+ * The legs this build runs: a release build (test_appliance_release) is
+ * here for the slot configs a release lays down, and for no leg past
+ * them.
+ */
+static size_t
+legs_here(void)
+{
+#ifdef APPLIANCE_RELEASE_PK_IS_TEST
+	return (NLEGS);
+#else
+	size_t	i;
+
+	for (i = 0; legs[i].run != lay_down; i++)
+		;
+	return (i + 1);
+#endif
+}
+
+/*
+ * The legs a run takes: TA_LEGS, a comma list of their names, or every
+ * leg this build runs when it is unset or empty.  The names are
+ * TA_LEG_NAMES, regress/Makefile's TA_LEGS_ALL, in legs[]'s order: a leg
+ * in one and not the other fails every run.  A name no leg here has is a
+ * usage error, not a run of nothing.
+ */
+static void
+legs_pick(int on[NLEGS], size_t here)
+{
+	const char	*w = getenv("TA_LEGS"), *s;
+	char		 names[200] = "";
+	size_t		 i, n;
+	int		 hit;
+
+	for (i = 0; i < NLEGS; i++)
+		if (!leg_named(names, legs[i].name)) {
+			if (*names != '\0')
+				(void)strlcat(names, " ", sizeof(names));
+			(void)strlcat(names, legs[i].name, sizeof(names));
+		}
+	if (strcmp(names, TA_LEG_NAMES) != 0)
+		errx(2, "legs[] (%s) are not TA_LEG_NAMES (%s)", names,
+		    TA_LEG_NAMES);
+	for (i = 0; i < NLEGS; i++)
+		on[i] = i < here && (w == NULL || *w == '\0');
+	for (s = w; s != NULL && *s != '\0'; s += n + (s[n] == ',')) {
+		n = strcspn(s, ",");
+		for (i = 0, hit = 0; i < here; i++)
+			if (strlen(legs[i].name) == n &&
+			    strncmp(s, legs[i].name, n) == 0)
+				on[i] = hit = 1;
+		if (!hit)
+			errx(2, "TA_LEGS: no leg %.*s in this build", (int)n,
+			    s);
+	}
+}
+
+int
+main(int argc, char **argv)
+{
+	struct built	 b;
+	char		 p[600];
+	size_t		 i, here;
+	int		 on[NLEGS];
+
+	tally_unplanned();
+	if (argc == 3 && strcmp(argv[1], "--labels") == 0)
+		return (labels_of(argv[2]));
+	here = legs_here();
+	legs_pick(on, here);
+#ifdef APPLIANCE_RELEASE_PK_IS_TEST
+	printf("appliance (a dom0 with worlds, laid down):\n");
+#else
+	printf("appliance, a release build (its slot configs):\n");
+#endif
+	if (mkdtemp(dir) == NULL)
+		err(1, "mkdtemp");
+	(void)chmod(dir, 0755);
+	(void)snprintf(unode, sizeof(unode), "/dev/.swo-swmdata-%ld",
+	    (long)getpid());
+	if (setenv("TMPDIR", dir, 1) != 0 ||
+	    setenv("SWM_UNLOCK_NODE", unode, 1) != 0)
+		err(1, "setenv");
+	fw_fixture();
+	if (atexit(cleanup) != 0)
+		err(1, "atexit");
+	/* A run that hangs is a failure, not a wait. */
+	(void)signal(SIGALRM, watchdog);
+	(void)alarm(WATCHDOG_S);
+	{
+		ssize_t	l = readlink("/proc/self/exe", bindir,
+		    sizeof(bindir) - 1);
+
+		if (l < 0)
+			err(1, "readlink");
+		bindir[l] = '\0';
+		*strrchr(bindir, '/') = '\0';
+	}
+	release_at("rel", 0);
+	answer_at("a.conf", "us", FAKE_DISK, "UTC", REPO, NULL);
+	b.disk = FAKE_DISK;
+	b.disk_bytes = 64 * GIB;
+	b.ram_bytes = 4 * GIB;
+	b.answer = "a.conf";
+	b.release = "rel";
+
+	for (i = 0; i < here; i++)
+		if (on[i])
+			legs[i].run(&b);
+
 	(void)snprintf(p, sizeof(p), "rm -rf --one-file-system '%s'", dir);
 	(void)system(p);
 	(void)argv;

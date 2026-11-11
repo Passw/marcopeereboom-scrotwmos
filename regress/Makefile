@@ -248,7 +248,7 @@ $(B)/test_libswm: test_libswm.c $(RO)/tally.o stubs.c $(LIBSWM) $(LIBCOMPAT) FOR
 	$(call if_changed,cc)
 
 # Loads a configuration the way the compositor does (test_appliance).
-$(B)/conf_check: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ conf_check.c stubs.c $(LIBSWM) $(COMPAT) $(KEYSYM)
+$(B)/conf_check: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) $(TA_MAP) -o $@ conf_check.c stubs.c $(LIBSWM) $(COMPAT) $(KEYSYM)
 $(B)/conf_check: conf_check.c stubs.c $(LIBSWM) $(LIBCOMPAT) FORCE | $(B)
 	$(call if_changed,cc)
 
@@ -552,7 +552,7 @@ $(B)/keys_data_key_file: keys_data_key_file.c $(LIBKEYS) FORCE | $(B)
 	$(call if_changed,cc)
 
 # Recovers a test stick's swmdata disk key the stub's way (read-boot-log.sh).
-$(B)/keys_open_disk: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ keys_open_disk.c ../lib/libsession/mon_points.c ../lib/libsession/dmcrypt.c ../lib/libsession/beneath.c $(LIBKEYS) $(COMPAT)
+$(B)/keys_open_disk: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) $(TA_MAP) -o $@ keys_open_disk.c ../lib/libsession/mon_points.c ../lib/libsession/dmcrypt.c ../lib/libsession/beneath.c $(LIBKEYS) $(COMPAT)
 $(B)/keys_open_disk: keys_open_disk.c ../lib/libsession/mon_points.c ../lib/libsession/mon_points.h ../lib/libsession/dmcrypt.c ../lib/libsession/beneath.c $(LIBKEYS) $(LIBCOMPAT) FORCE | $(B)
 	$(call if_changed,cc)
 
@@ -621,7 +621,7 @@ APPLIANCE_SIG = ../lib/libsignify/verify.c \
 	-Wl,-Bstatic -lzstd -Wl,-Bdynamic
 APPLIANCE_TEST_KEY = $(APPLIANCE_KEY) -DAPPLIANCE_RELEASE_PK_IS_TEST
 APPLIANCE_SRCS = ../installer/appliance.c ../installer/fill.c ../installer/kernels.c ../installer/upgrade.c ../installer/provision.c ../installer/execute.c ../installer/answer.c ../installer/plan.c ../installer/plan_gen.c ../installer/disk.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c
-$(B)/test_appliance: private cmd_cc = $(CC) $(CFLAGS) $(APPLIANCE_TEST_KEY) -DREGRESS_DIR=\"$(CURDIR)\" -D_GNU_SOURCE $(LDFLAGS) -o $@ test_appliance.c place_fixture.c $(RO)/tally.o $(APPLIANCE_SRCS) $(APPLIANCE_SIG) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
+$(B)/test_appliance: private cmd_cc = $(CC) $(CFLAGS) $(TA_LEG_NAMES) $(APPLIANCE_TEST_KEY) -DREGRESS_DIR=\"$(CURDIR)\" -D_GNU_SOURCE $(LDFLAGS) $(TA_MAP) -o $@ test_appliance.c place_fixture.c $(RO)/tally.o $(APPLIANCE_SRCS) $(APPLIANCE_SIG) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
 $(B)/test_appliance: test_appliance.c place_fixture.c $(RO)/tally.o $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/provision.h kernels_fixture.h place_fixture.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) FORCE | $(B) $(B)/mkkeys $(B)/conf_check $(B)/xbps_standin $(B)/keys_open_disk swmtool-test swmtool-nokey
 	$(call if_changed,cc)
 
@@ -639,7 +639,7 @@ $(B)/xbps_standin: xbps_standin.c FORCE | $(B)
 # The same file built with the TEST key's value and without its flag, as a
 # release swmtool is: the slot configs a release lays down (no verifier
 # probes, and they still parse), and no leg past them.
-$(B)/test_appliance_release: private cmd_cc = $(CC) $(CFLAGS) $(APPLIANCE_KEY) -DREGRESS_DIR=\"$(CURDIR)\" -D_GNU_SOURCE $(LDFLAGS) -o $@ test_appliance.c place_fixture.c $(RO)/tally.o $(APPLIANCE_SRCS) $(APPLIANCE_SIG) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
+$(B)/test_appliance_release: private cmd_cc = $(CC) $(CFLAGS) $(TA_LEG_NAMES) $(APPLIANCE_KEY) -DREGRESS_DIR=\"$(CURDIR)\" -D_GNU_SOURCE $(LDFLAGS) -o $@ test_appliance.c place_fixture.c $(RO)/tally.o $(APPLIANCE_SRCS) $(APPLIANCE_SIG) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
 $(B)/test_appliance_release: test_appliance.c place_fixture.c $(RO)/tally.o $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/provision.h kernels_fixture.h place_fixture.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) FORCE | $(B) $(B)/mkkeys $(B)/conf_check swmtool-test
 	$(call if_changed,cc)
 
@@ -1022,7 +1022,7 @@ $(B)/ns_verifier: ns_verifier.c FORCE | $(B)
 # scrotwm/<session> cgroups on the host: one run of them at a time.
 BOX = sudo -n --preserve-env $(B)/runbox
 BOXU = $(BOX) -u
-$(B)/runbox: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ runbox.c $(COMPAT)
+$(B)/runbox: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) $(TA_MAP) -o $@ runbox.c $(COMPAT)
 $(B)/runbox: runbox.c $(LIBCOMPAT) FORCE | $(B)
 	$(call if_changed,cc)
 
@@ -2560,11 +2560,56 @@ $(OK)/test_provision: $(B)/test_provision $(BUILD_TREE) | $(OK)
 	@echo ""
 	@touch $@
 
-$(OK)/test_appliance: $(B)/test_appliance ../scripts/appliance/read-boot-log.sh $(B)/mkkeys $(B)/conf_check $(B)/xbps_standin $(BUILD_TREE) | $(OK)
-	@echo "=== Running the appliance lay-down test (its install half needs root) ==="
-	@$(B)/test_appliance
+# test_appliance's legs (TA_LEGS; legs[] in test_appliance.c), an area of
+# the installer each: each leg its own run and stamp, so make -j runs them
+# at once and a run after a failure runs only the legs not passed since.
+# Every leg passed is every check one whole run makes.  check-ta-<leg>
+# runs one leg, check-ta every leg, check-ta-pr the legs a change touches;
+# check-ta-root-<leg>, check-ta-root and check-ta-root-pr the same as root.
+TA_LEGS_ALL = release nicrom plan layout byol answer fill update passwd cli \
+	install
+# test_appliance holds its legs[] to this list: a leg in one alone fails.
+TA_LEG_NAMES = -DTA_LEG_NAMES='"$(TA_LEGS_ALL)"'
+TA_IN = $(B)/test_appliance ../scripts/appliance/read-boot-log.sh \
+	$(B)/mkkeys $(B)/conf_check $(B)/xbps_standin
+TA_OKS = $(TA_LEGS_ALL:%=$(OK)/test_appliance-%)
+$(OK)/test_appliance: $(TA_OKS)
+	@touch $@
+$(TA_OKS): $(OK)/test_appliance-%: $(TA_IN) $(BUILD_TREE) | $(OK)
+	@echo "=== Running the appliance lay-down test's $* leg (its root half skips) ==="
+	@TA_LEGS=$* $(B)/test_appliance
 	@echo ""
 	@touch $@
+TA_CHECKS = $(TA_LEGS_ALL:%=check-ta-%)
+check-ta: $(TA_CHECKS)
+$(TA_CHECKS): check-ta-%: $(TA_IN)
+	@echo "=== Running the appliance lay-down test's $* leg ==="
+	@TA_LEGS=$* $(B)/test_appliance
+
+# The legs a change runs (check-ta-pr): ta_pick.sh, from git diff against
+# the merge base with TA_BASE and what each binary a leg runs was built
+# from (ta_deps.sh: its kept command, its objects' dependency files and
+# its link map), then those legs; a pick of none makes none.
+# check-ta-root-pr picks as root, runbox's and keys_open_disk's too.
+TA_BASE = origin/main
+TA_MAP = -Wl,-Map=$@.map
+TA_DEPS = $(addprefix $(B)/,$(addsuffix .tadeps,test_appliance mkkeys \
+	swmtool-test swmtool-nokey conf_check xbps_standin swm-vmm))
+TA_ROOT_DEPS = $(B)/runbox.tadeps $(B)/keys_open_disk.tadeps
+$(B)/%.tadeps: $(B)/% ta_deps.sh
+	sh ta_deps.sh $(BUILDDIR) $< > $@.new && mv $@.new $@
+# swm-vmm when it is built: the install leg's place runs it.
+$(B)/swm-vmm.tadeps: $(wildcard $(BUILDDIR)/vmm/swm-vmm) ta_deps.sh
+	$(if $(filter %swm-vmm,$^),sh ta_deps.sh $(BUILDDIR) $< > $@.new && \
+	    mv $@.new $@,: > $@)
+check-ta-pr: $(TA_DEPS)
+check-ta-root-pr: $(TA_DEPS) $(TA_ROOT_DEPS)
+check-ta-pr check-ta-root-pr:
+	@legs=$$(TA_LEGS_ALL='$(TA_LEGS_ALL)' sh ta_pick.sh $(B) $(TA_BASE) \
+	    $(if $(findstring root,$@),root,user)) && \
+	    echo "=== test_appliance legs for the change from $(TA_BASE): $${legs:-none} ===" && \
+	    for l in $$legs; do echo $(subst -pr,,$@)-$$l; done | \
+	    xargs -r $(MAKE)
 
 $(OK)/test_appliance_release: $(B)/test_appliance_release $(BUILD_TREE) | $(OK)
 	@echo "=== Running the appliance's slot configs, as a release build ==="
@@ -3084,7 +3129,7 @@ check-boot: $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/scrotwmd/scrotwmd \
 # mkkeys lays a test ESP through the installer's provisioner (provision.c)
 # and reads back what a harness needs the way the stub does: the stub
 # unwraps what the installer writes, and the round trip is the test.
-$(B)/mkkeys: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ mkkeys.c ../installer/provision.c ../installer/execute.c -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
+$(B)/mkkeys: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) $(TA_MAP) -o $@ mkkeys.c ../installer/provision.c ../installer/execute.c -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
 $(B)/mkkeys: mkkeys.c ../installer/provision.c ../installer/execute.c $(LIBSESSION) ../installer/install.h ../installer/provision.h ../lib/libkeys/keys.h ../lib/libsession/session.h $(LIBKEYS) $(LIBCOMPAT) FORCE | $(B)
 	$(call if_changed,cc)
 
@@ -3360,14 +3405,24 @@ $(ROOT_OK)/test_provision: $(B)/runbox $(B)/test_provision $(B)/swmtool-test \
 	@echo ""
 	@touch $@
 
-$(ROOT_OK)/test_appliance: $(B)/runbox $(B)/test_appliance $(B)/mkkeys \
-    $(B)/conf_check $(B)/xbps_standin $(B)/keys_open_disk $(B)/swmtool-test \
-    $(B)/swmtool-nokey ../scripts/appliance/read-boot-log.sh \
-    $(wildcard $(BUILDDIR)/kernel/index $(BUILDDIR)/vmm/swm-vmm) | $(ROOT_OK)
-	@echo "=== Running appliance lay-down test as root (swmtool install, loop) ==="
-	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_appliance
+# Each leg its own stamp, FAIL_ON_SKIP each: a leg that skips fails, and
+# with it check-root, as a skip in the whole run did.
+TA_ROOT_IN = $(B)/runbox $(TA_IN) $(B)/keys_open_disk $(B)/swmtool-test \
+    $(B)/swmtool-nokey \
+    $(wildcard $(BUILDDIR)/kernel/index $(BUILDDIR)/vmm/swm-vmm)
+TA_ROOT_OKS = $(TA_LEGS_ALL:%=$(ROOT_OK)/test_appliance-%)
+$(ROOT_OK)/test_appliance: $(TA_ROOT_OKS)
+	@touch $@
+$(TA_ROOT_OKS): $(ROOT_OK)/test_appliance-%: $(TA_ROOT_IN) | $(ROOT_OK)
+	@echo "=== Running appliance lay-down test's $* leg as root (swmtool install, loop) ==="
+	@$(BOX) env FAIL_ON_SKIP=1 TA_LEGS=$* $(B)/test_appliance
 	@echo ""
 	@touch $@
+TA_ROOT_CHECKS = $(TA_LEGS_ALL:%=check-ta-root-%)
+check-ta-root: $(TA_ROOT_CHECKS)
+$(TA_ROOT_CHECKS): check-ta-root-%: $(TA_ROOT_IN)
+	@echo "=== Running appliance lay-down test's $* leg as root ==="
+	@$(BOX) env FAIL_ON_SKIP=1 TA_LEGS=$* $(B)/test_appliance
 
 $(ROOT_OK)/test_monitor_keys: $(B)/runbox $(B)/test_monitor_keys | $(ROOT_OK)
 	@echo "=== Running monitor_keys tests as root (a foreign owner) ==="
@@ -3470,7 +3525,7 @@ clean:
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 	rm -rf $(COVER) $(B)/fuzz_check
 
-.PHONY: netplace-vm check-months check-gfxvm-fuzz check-mon-flood check-tsan vmm-brk vmm-pcitest ada-probes measure-volume measure-files nested-handoff check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-backup-vm check-vm-dmabuf check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
+.PHONY: check-ta check-ta-root check-ta-pr check-ta-root-pr $(TA_CHECKS) $(TA_ROOT_CHECKS) netplace-vm check-months check-gfxvm-fuzz check-mon-flood check-tsan vmm-brk vmm-pcitest ada-probes measure-volume measure-files nested-handoff check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-backup-vm check-vm-dmabuf check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
 
 # A recipe that fails leaves no target behind for the next make to trust.
 .DELETE_ON_ERROR:
