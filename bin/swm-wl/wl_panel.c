@@ -942,7 +942,11 @@ panel_session(char *out, size_t len)
 	(void)strlcpy(out, ss != NULL ? ss->name : "", len);
 }
 
-/* F6's last line: the focused workspace's session's backup place. */
+/*
+ * F6's last line: the focused workspace's session's backup place, as
+ * F11's Backup field; none, its record names none.  A session the
+ * monitor does not run (host, or none) has no place: no line.
+ */
 static void
 f6_place(char *raw, size_t len)
 {
@@ -954,11 +958,10 @@ f6_place(char *raw, size_t len)
 		if (strcmp(f6ds.s[i].name, name) == 0) {
 			panel_place(pl, sizeof(pl), &f6ds.s[i].place,
 			    time(NULL));
-			(void)snprintf(raw, len, "  place of %s: %s", name, pl);
+			(void)snprintf(raw, len, "  backup of %s: %s", name,
+			    pl);
 			return;
 		}
-	(void)snprintf(raw, len, "  place of %s: none", name[0] != '\0' ?
-	    name : "this workspace");
 }
 
 /*
@@ -1006,10 +1009,9 @@ f6_line(char *raw, size_t len, int idx)
 	    (more = f6m_n - F6_MROWS + f6m_more) > 0)
 		(void)snprintf(raw, len, "  and %d more", more);
 	else if (idx == 16 && !f6i_ok)
-		(void)snprintf(raw, len, "  the sessions' images: no monitor "
-		    "to ask");
+		(void)snprintf(raw, len, "  session images: no monitor");
 	else if (idx == 16 && f6i_n == 0)
-		(void)snprintf(raw, len, "  the sessions' images: no sessions");
+		(void)snprintf(raw, len, "  session images: none");
 	else if (idx == 16)
 		f6_img_head(raw, len);
 	else if (idx >= 17 && idx - 17 < f6i_n)
@@ -1037,7 +1039,7 @@ f6_detail_line(char *raw, size_t len, int idx)
 		if (strcmp(f6[i].name, f6_open) == 0)
 			r = &f6[i];
 	if (idx == 0) {
-		(void)snprintf(raw, len, "Esc back to the disks");
+		(void)snprintf(raw, len, "Esc: disks");
 		return;
 	}
 	if (r == NULL) {
