@@ -153,6 +153,9 @@ test_worlds(void)
 	    streq(ans.points, "yes"),
 	    "worlds: A/B, rescue and decoy parse, with their defaults");
 	answer_free(&ans);
+	tally_check(streq(answer_pkgset_packages("chromium"),
+	    "chromium pciutils"),
+	    "worlds: chromium's set has libpci, its GPU ids' source");
 	tally_check(parse(D W4, &ans) == 0 && streq(ans.swap, "auto"),
 	    "worlds: swap defaults to auto");
 	answer_free(&ans);
@@ -995,7 +998,7 @@ main(void)
 	struct install_answer	ans;
 	struct sigaction	sa;
 
-	tally_plan(160);
+	tally_plan(161);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);

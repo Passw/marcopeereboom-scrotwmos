@@ -440,7 +440,12 @@ static const struct {
 	const char	*packages;	/* space-separated */
 } pkgsets[] = {
 	{ "firefox",		"firefox" },
-	{ "chromium",		"chromium" },
+	/*
+	 * Chromium reads its GPU's PCI ids through libpci, which it opens
+	 * by name (ANGLE's SystemInfo_libpci.cpp); Void's chromium does not
+	 * depend on pciutils, so without it chrome://gpu shows 0x0000.
+	 */
+	{ "chromium",		"chromium pciutils" },
 	{ "c-development",	"base-devel clang gdb git ctags cscope vim" },
 	{ "go-development",	"go gopls delve git vim" },
 	{ "office",		"libreoffice zathura zathura-pdf-mupdf" },
