@@ -14,11 +14,16 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 
-/* The root's Chromium flags' shape (chromium_flags.h). */
+/*
+ * The root's Chromium flags' shape; the profile's stale lock
+ * (chromium_flags.h).
+ */
 
 #include "bin/scrotwmd/chromium_flags.h"
 
+#include <fcntl.h>
 #include <string.h>
+#include <unistd.h>
 
 static int
 in(const char *set, char c)
@@ -55,4 +60,32 @@ chromium_flags_ok(const char *line)
 		if (*p++ != ' ')
 			return (0);
 	}
+}
+
+int
+chromium_unlock(int homefd)
+{
+	static const char	*profile[] = {
+	    "chromium", "google-chrome" };
+	static const char	*single[] = {
+	    "SingletonLock", "SingletonCookie", "SingletonSocket" };
+	size_t			 i, j;
+	int			 cfd, pfd, n = 0;
+
+	cfd = openat(homefd, ".config", O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC);
+	if (cfd < 0)
+		return (0);
+	for (i = 0; i < sizeof(profile) / sizeof(profile[0]); i++) {
+		pfd = openat(cfd, profile[i], O_RDONLY | O_DIRECTORY |
+		    O_NOFOLLOW | O_CLOEXEC);
+		if (pfd < 0)
+			continue;
+		for (j = 0; j < sizeof(single) / sizeof(single[0]); j++)
+			if (unlinkat(pfd, single[j], 0) == 0)
+				n++;
+		(void)close(pfd);
+	}
+	(void)close(cfd);
+	return (n);
 }

@@ -46,6 +46,7 @@
  * power-off, anything else a reboot, which the VMM tells apart.
  */
 
+#include "bin/scrotwmd/chromium_flags.h"
 #include "bin/scrotwmd/guest.h"
 #include "bin/scrotwmd/guest_gpu.h"
 #include "bin/scrotwmd/guest_kms.h"
@@ -3651,8 +3652,22 @@ guest_init(void)
 		guest_say("net: an unknown swm_net role\n");
 		guest_halt(RB_POWER_OFF);
 	}
+	/*
+	 * The session's name as the hostname, before any program: a
+	 * browser's profile lock names it, and one the next boot sees
+	 * as another computer's is never taken back.
+	 */
+	if (sethostname(u.name, strlen(u.name)) != 0)
+		say_err("hostname", errno);
 	share_mount(cmdline);
 	user_places(&u);
+	/* A lock a killed browser left, while nothing runs to hold one. */
+	if ((fd = open(u.home, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) >= 0) {
+		if (chromium_unlock(fd) > 0)
+			guest_say("chromium: stale lock removed\n");
+		(void)close(fd);
+	}
 	if (gnv >= 0 && !nv)
 		gnv = nouveau_ready(gnv);
 	gpu_node(&u);

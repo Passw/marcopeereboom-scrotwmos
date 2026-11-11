@@ -32,4 +32,14 @@
  */
 int	chromium_flags_ok(const char *line);
 
+/*
+ * Remove the profile's singleton files (SingletonLock, SingletonCookie,
+ * SingletonSocket) of Chromium and Chrome under the home open at homefd,
+ * as PID 1 before any program of the session runs: a lock a killed
+ * browser left names a hostname and a pid of an earlier boot, and the
+ * browser refuses the profile.  No link on the way is followed, and the
+ * entries are unlinked themselves.  The number removed.
+ */
+int	chromium_unlock(int homefd);
+
 #endif
