@@ -1047,22 +1047,68 @@ as_root(const char *verb, const char *why)
 	return (-1);
 }
 
+/* esp_of asks which ESP of two or more: not with --passwords (scripted). */
+static int	esp_ask = 1;
+
+/*
+ * The kind of install on the ESP part, for esp_pick's list: its own
+ * mount namespace in a child, the ESP read-only at UPGRADE_EFI, byol's
+ * keys.wrap (KEYS_BYOL_DIR) or dom0's (the root's); "-" with neither or
+ * unread.
+ */
+static const char *
+esp_kind(const char *part, void *arg)
+{
+	pid_t	pid;
+	int	st, fd, k = 0;
+
+	(void)arg;
+	(void)fflush(NULL);
+	if ((pid = fork()) < 0)
+		return ("-");
+	if (pid == 0) {
+		if (unshare(CLONE_NEWNS) != 0 ||
+		    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0 ||
+		    mount(part, UPGRADE_EFI, "vfat", MS_RDONLY | MS_NOSUID |
+		    MS_NODEV | MS_NOEXEC | MS_NOATIME, NULL) != 0)
+			_exit(0);
+		if ((fd = open(UPGRADE_EFI, O_RDONLY | O_DIRECTORY |
+		    O_CLOEXEC)) >= 0) {
+			if (faccessat(fd, KEYS_BYOL_DIR "/" PROVISION_WRAP_NAME,
+			    F_OK, AT_SYMLINK_NOFOLLOW) == 0)
+				k = 2;
+			else if (faccessat(fd, PROVISION_WRAP_NAME, F_OK,
+			    AT_SYMLINK_NOFOLLOW) == 0)
+				k = 1;
+			(void)close(fd);
+		}
+		(void)umount2(UPGRADE_EFI, UMOUNT_NOFOLLOW);
+		_exit(k);
+	}
+	while (waitpid(pid, &st, 0) < 0)
+		if (errno != EINTR)
+			return ("-");
+	k = WIFEXITED(st) ? WEXITSTATUS(st) : 0;
+	return (k == 2 ? "byol" : k == 1 ? "dom0" : "-");
+}
+
 /*
  * The ESP of verb: esp, --esp (sdc1 is /dev/sdc1), or else the one
  * partition labelled as the installer labels it, into dev; and where it
  * mounts, into *efi (/efi, but SWM_EFI on a loop device: a test's).  A
  * name that is not there is refused here, before a question or a
- * password; with none or more labelled, each disk that holds one is
- * named by its size, its bus and its model, as the installer's disk
- * step names it.  NULL, said.
+ * password.  Two or more labelled: on a terminal (no --passwords) each
+ * listed with its disk and kind and one asked (esp_pick); else refused,
+ * "ESP: <n> found; --esp <part>".  None among the disks: the labels read
+ * whole (dom0_label_dev: a loop device, a test's), else "ESP: none".
+ * NULL, said.
  */
 static const char *
 esp_of(const char *verb, const char *esp, char dev[UPGRADE_DEV_MAX],
     const char **efi)
 {
-	struct blockdev	 devs[INSTALL_DISKS_MAX];
 	struct stat	 sb;
-	int		 n, i;
+	int		 rc;
 
 	if (esp != NULL) {
 		if (strchr(esp, '/') == NULL && snprintf(dev, UPGRADE_DEV_MAX,
@@ -1072,23 +1118,16 @@ esp_of(const char *verb, const char *esp, char dev[UPGRADE_DEV_MAX],
 			warnx("--esp %s: no such partition", esp);
 			return (NULL);
 		}
-	} else if (dom0_label_dev(verb, INSTALL_LABEL_ESP, DOM0_LABEL_VFAT,
-	    NULL, 0, dev, UPGRADE_DEV_MAX) == 0)
+	} else if ((rc = esp_pick("/sys/block", "/dev", esp_ask &&
+	    isatty(STDIN_FILENO) ? stdin : NULL, stdout, esp_kind, NULL, dev,
+	    UPGRADE_DEV_MAX)) == 0)
+		esp = dev;
+	else if (rc == -1 && (rc = dom0_label_dev(verb, INSTALL_LABEL_ESP,
+	    DOM0_LABEL_VFAT, NULL, 0, dev, UPGRADE_DEV_MAX)) == 0)
 		esp = dev;
 	else {
-		warnx("no one partition labelled %s: name it (--esp):",
-		    INSTALL_LABEL_ESP);
-		n = block_scan("/sys/block", "/dev", devs, INSTALL_DISKS_MAX);
-		for (i = 0; i < n; i++)
-			if (devs[i].esp[0] != '\0')
-				fprintf(stderr,
-				    "  %-10s on %-8s %7.1f GiB  %-6s %s\n",
-				    devs[i].esp, devs[i].name,
-				    (double)devs[i].size /
-				    (1024.0 * 1024.0 * 1024.0),
-				    devs[i].bus[0] != '\0' ? devs[i].bus : "-",
-				    devs[i].model[0] != '\0' ? devs[i].model :
-				    "-");
+		if (rc == -1)
+			warnx("ESP: none");
 		return (NULL);
 	}
 	*efi = hook(esp, "SWM_EFI", UPGRADE_EFI, "the ESP mounts at");
@@ -1631,9 +1670,10 @@ cmd_upgrade(int argc, char **argv)
 	for (i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--force") == 0)
 			in.downgrade = 1;
-		else if (strcmp(argv[i], "--passwords") == 0 && i + 1 < argc)
+		else if (strcmp(argv[i], "--passwords") == 0 && i + 1 < argc) {
 			passfile = argv[++i];
-		else if (strcmp(argv[i], "--esp") == 0 && i + 1 < argc)
+			esp_ask = 0;	/* scripted: no ESP asked */
+		} else if (strcmp(argv[i], "--esp") == 0 && i + 1 < argc)
 			esp = argv[++i];
 		else if (roots && strcmp(argv[i], "--repo") == 0 &&
 		    i + 1 < argc && answer_valid("repo", argv[i + 1]))
@@ -2062,7 +2102,7 @@ cmd_passwd(int argc, char **argv)
 	memset(&in, 0, sizeof(in));
 	for (i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--passwords") == 0 && i + 1 < argc)
-			passfile = argv[++i];
+			passfile = argv[++i], esp_ask = 0;
 		else if (strcmp(argv[i], "--esp") == 0 && i + 1 < argc)
 			esp = argv[++i];
 		else {
@@ -2375,7 +2415,7 @@ firmware_args(int argc, char **argv, struct fw_args *a)
 			a->repo = argv[++i];
 		else if (a->refresh && strcmp(argv[i], "--passwords") == 0 &&
 		    i + 1 < argc)
-			a->passfile = argv[++i];
+			a->passfile = argv[++i], esp_ask = 0;
 		else if (a->refresh && strcmp(argv[i], "--esp") == 0 &&
 		    i + 1 < argc)
 			a->esp = argv[++i];
@@ -3197,7 +3237,7 @@ cmd_session(int argc, char **argv)
 	in.repo = INSTALL_REPO_DEFAULT;
 	for (i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--passwords") == 0 && i + 1 < argc)
-			passfile = argv[++i];
+			passfile = argv[++i], esp_ask = 0;
 		else if (strcmp(argv[i], "--esp") == 0 && i + 1 < argc)
 			esp = argv[++i];
 		else if (strcmp(argv[i], "--repo") == 0 && i + 1 < argc &&
@@ -3903,7 +3943,7 @@ cmd_world(int argc, char **argv)
 	in.repo = INSTALL_REPO_DEFAULT;
 	for (i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--passwords") == 0 && i + 1 < argc)
-			passfile = argv[++i];
+			passfile = argv[++i], esp_ask = 0;
 		else if (strcmp(argv[i], "--new") == 0 && i + 1 < argc)
 			in.newfile = argv[++i];
 		else if (strcmp(argv[i], "--esp") == 0 && i + 1 < argc)
@@ -7179,7 +7219,7 @@ cmd_place(int argc, char **argv)
 	(void)appliance_release_key(&test);
 	for (i = 2; i + 1 < argc && argv[i][0] == '-'; i++)
 		if (strcmp(argv[i], "--passwords") == 0)
-			passfile = argv[++i];
+			passfile = argv[++i], esp_ask = 0;
 		else if (strcmp(argv[i], "--esp") == 0)
 			esp = argv[++i];
 		else if (strcmp(argv[i], "--store") == 0)
@@ -7391,7 +7431,7 @@ cmd_add(int argc, char **argv)
 	}
 	for (i = 1; i + 2 < argc && argv[i][0] == '-'; i++)
 		if (strcmp(argv[i], "--passwords") == 0)
-			passfile = argv[++i];
+			passfile = argv[++i], esp_ask = 0;
 		else if (strcmp(argv[i], "--esp") == 0)
 			esp = argv[++i];
 		else if (strcmp(argv[i], "--repo") == 0)

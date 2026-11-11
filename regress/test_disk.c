@@ -36,6 +36,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -307,13 +308,104 @@ claim_legs(void)
 	claim_cleanup();
 }
 
+/* esp_pick's kind: sdv1 a dom0's, any other a byol's. */
+static const char *
+fake_kind(const char *part, void *arg)
+{
+	size_t	n = strlen(part);
+
+	(void)arg;
+	return (n >= 4 && strcmp(part + n - 4, "sdv1") == 0 ? "dom0" : "byol");
+}
+
+/* <in>: esp_pick on fx with a second ESP; its rc, dev, out. */
+static int
+pick(const char *fx, const char *dv, const char *in, char *dev,
+    size_t cap, char *out, size_t ocap)
+{
+	FILE	*fi = NULL, *fo;
+	size_t	 n;
+	int	 rc;
+
+	if ((fo = tmpfile()) == NULL)
+		err(1, "tmpfile");
+	if (in != NULL && (fi = fmemopen((void *)(uintptr_t)in, strlen(in),
+	    "r")) == NULL)
+		err(1, "fmemopen");
+	dev[0] = '\0';
+	rc = esp_pick(fx, dv, fi, fo, fake_kind, NULL, dev, cap);
+	rewind(fo);
+	n = fread(out, 1, ocap - 1, fo);
+	out[n] = '\0';
+	(void)fclose(fo);
+	if (fi != NULL)
+		(void)fclose(fi);
+	return (rc);
+}
+
+/*
+ * The ESP to update: one taken; a second disk's (sdy1, a byol's beside
+ * sdv1, a dom0's): refused with no terminal; on one, listed with its
+ * disk, size, bus, model and kind, and asked: a name not listed asked
+ * again, /dev/ and a name taken, Enter the first, the end refused.
+ */
+static void
+esp_tests(const char *fx, const char *dv)
+{
+	char	p[400], q[600], want[600], dev[600], out[4096];
+	int	rc;
+
+	rc = pick(fx, dv, NULL, dev, sizeof(dev), out, sizeof(out));
+	(void)snprintf(want, sizeof(want), "%s/sdv1", dv);
+	tally_check(rc == 0 && strcmp(dev, want) == 0 && out[0] == '\0',
+	    "one ESP: taken, nothing asked");
+	(void)snprintf(p, sizeof(p), "%s/devices/pci0/ata2/sdy", fx);
+	(void)snprintf(q, sizeof(q), "mkdir -p '%s/device'", p);
+	if (system(q) != 0)
+		errx(1, "%s", q);
+	(void)snprintf(q, sizeof(q), "%s/size", p);
+	put(q, "200000000");
+	(void)snprintf(q, sizeof(q), "%s/removable", p);
+	put(q, "0");
+	(void)snprintf(q, sizeof(q), "%s/device/model", p);
+	put(q, "WD Blue\n");
+	(void)snprintf(q, sizeof(q), "%s/sdy", fx);
+	if (symlink("devices/pci0/ata2/sdy", q) != 0)
+		err(1, "symlink");
+	(void)snprintf(p, sizeof(p), "%s/devices/pci0/ata2/sdy/sdy1", fx);
+	(void)snprintf(q, sizeof(q), "%s/sdy1", dv);
+	mkpart(p, "EFI System", q, "ESP");
+	rc = pick(fx, dv, NULL, dev, sizeof(dev), out, sizeof(out));
+	tally_check(rc == -2 && out[0] == '\0',
+	    "two ESPs, no terminal: refused, nothing asked");
+	rc = pick(fx, dv, "bogus\n/dev/sdy1\n", dev, sizeof(dev), out,
+	    sizeof(out));
+	(void)snprintf(want, sizeof(want), "%s/sdy1", dv);
+	if (!tally_check(rc == 0 && strcmp(dev, want) == 0 &&
+	    strstr(out, "sdv1       sdv") != NULL &&
+	    strstr(out, "Samsung SSD 870") != NULL &&
+	    strstr(out, " dom0\n") != NULL &&
+	    strstr(out, "sdy1       sdy") != NULL &&
+	    strstr(out, "WD Blue") != NULL && strstr(out, " byol\n") != NULL &&
+	    strstr(out, "Update [sdv1]: 'bogus': not listed\n") != NULL,
+	    "two ESPs on a terminal: listed, kind each; one not listed "
+	    "asked again, /dev/sdy1 taken"))
+		printf("%s", out);
+	rc = pick(fx, dv, "\n", dev, sizeof(dev), out, sizeof(out));
+	(void)snprintf(want, sizeof(want), "%s/sdv1", dv);
+	tally_check(rc == 0 && strcmp(dev, want) == 0,
+	    "two ESPs: Enter takes the first, by name");
+	rc = pick(fx, dv, "", dev, sizeof(dev), out, sizeof(out));
+	tally_check(rc == -2, "two ESPs: the end of input takes none");
+}
+
 int
 main(void)
 {
 	struct sigaction	sa;
 	char			mpath[64];
 
-	tally_plan(77);
+	tally_plan(82);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -705,6 +797,7 @@ main(void)
 		    strcmp(devs[sata].esp, "sdv1") == 0 && usb >= 0 &&
 		    devs[usb].esp[0] == '\0',
 		    "an install: a partition named swmdata, its ESP by label");
+		esp_tests(fx, dv);
 		n = block_scan(fx, NULL, devs, 8);
 		for (i = 0, usb = -1; i < n; i++)
 			if (strcmp(devs[i].name, "sdu") == 0)

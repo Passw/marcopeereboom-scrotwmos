@@ -570,6 +570,20 @@ int	block_scan(const char *sysroot, const char *devroot,
  */
 char	*disk_resolve(const char *rule, int force, const char *sysroot,
 	    const char *mounts);
+/*
+ * The ESP to update: the partitions labelled ESP that block_scan finds
+ * under sysroot, their nodes under devroot.  One is taken.  Two or more
+ * are refused with in NULL (no terminal, a scripted run): "ESP: <n>
+ * found; --esp <part>"; else each is listed on out, a line each (its
+ * partition, disk, size, bus, model and kind(part, arg): dom0, byol or
+ * "-"), and "Update [<first>]:" asked on in until a listed partition (or
+ * /dev/ and its name) or Enter, the first.  The path (devroot/<part>)
+ * into dev.  0; -1 none found (nothing said); -2 refused or ended, said.
+ */
+int	esp_pick(const char *sysroot, const char *devroot, FILE *in,
+	    FILE *out, const char *(*kind)(const char *, void *), void *arg,
+	    char *dev, size_t cap);
+
 /* Where a plan's disk may be named by its serial: udev's links. */
 #define INSTALL_DISK_BYID	"/dev/disk/by-id/"
 /*

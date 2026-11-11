@@ -727,3 +727,77 @@ disk_resolve(const char *rule, int force, const char *sysroot,
 		return (NULL);
 	return (xstrdup(path));
 }
+
+/* The ESP to update, picked: install.h. */
+int
+esp_pick(const char *sysroot, const char *devroot, FILE *in, FILE *out,
+    const char *(*kind)(const char *, void *), void *arg, char *dev,
+    size_t cap)
+{
+	struct blockdev	 devs[INSTALL_DISKS_MAX];
+	char		 line[128], *a;
+	int		 n, i, e[INSTALL_DISKS_MAX], ne = 0, pick = -1;
+	size_t		 len, dl = strlen(devroot);
+
+	n = block_scan(sysroot, devroot, devs, INSTALL_DISKS_MAX);
+	for (i = 0; i < n; i++) {
+		int	j;
+
+		if (devs[i].esp[0] == '\0')
+			continue;
+		/* By name: the first, the default, is the same each time. */
+		for (j = ne++; j > 0 && strcmp(devs[e[j - 1]].esp,
+		    devs[i].esp) > 0; j--)
+			e[j] = e[j - 1];
+		e[j] = i;
+	}
+	if (ne == 0)
+		return (-1);
+	if (ne == 1)
+		pick = e[0];
+	else if (in == NULL) {
+		warnx("ESP: %d found; --esp <part>", ne);
+		return (-2);
+	} else {
+		for (i = 0; i < ne; i++) {
+			const struct blockdev	*b = &devs[e[i]];
+			char			 p[PATH_MAX];
+
+			(void)snprintf(p, sizeof(p), "%s/%s", devroot, b->esp);
+			fprintf(out, "  %-10s %-8s %7.1f GiB  %-6s %-24s %s\n",
+			    b->esp, b->name,
+			    (double)b->size / (1024.0 * 1024.0 * 1024.0),
+			    b->bus[0] != '\0' ? b->bus : "-",
+			    b->model[0] != '\0' ? b->model : "-",
+			    kind != NULL ? kind(p, arg) : "-");
+		}
+		while (pick < 0) {
+			fprintf(out, "Update [%s]: ", devs[e[0]].esp);
+			(void)fflush(out);
+			if (fgets(line, sizeof(line), in) == NULL) {
+				fprintf(out, "\n");
+				warnx("ESP: none taken");
+				return (-2);
+			}
+			line[strcspn(line, "\r\n")] = '\0';
+			a = line;
+			if (strncmp(a, devroot, dl) == 0 && a[dl] == '/')
+				a += dl + 1;
+			else if (strncmp(a, "/dev/", 5) == 0)
+				a += 5;
+			if (*a == '\0')
+				pick = e[0];
+			for (i = 0; pick < 0 && i < ne; i++)
+				if (strcmp(a, devs[e[i]].esp) == 0)
+					pick = e[i];
+			if (pick < 0)
+				fprintf(out, "'%s': not listed\n", line);
+		}
+	}
+	len = (size_t)snprintf(dev, cap, "%s/%s", devroot, devs[pick].esp);
+	if (len >= cap) {
+		warnx("ESP: %s: name too long", devs[pick].esp);
+		return (-2);
+	}
+	return (0);
+}
