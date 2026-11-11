@@ -431,7 +431,8 @@ struct gpu_attach {
 #define GPU_HELD_FD_LIVES	15	/* a descriptor outlives its VM */
 #define GPU_HELD_TAKEN		16	/* taken by another */
 #define GPU_HELD_USED		17	/* a guest had it: until power-off */
-#define GPU_HELD_MAX		17
+#define GPU_HELD_MEASURED	18	/* measured here: F5's approval waits */
+#define GPU_HELD_MAX		18
 
 /*
  * Who asks gpu_name for a device: a guest VM is named a GPU, the net VM

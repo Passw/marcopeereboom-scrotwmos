@@ -1849,6 +1849,7 @@ static const char *const	gpu_held_words[] = {
 	[GPU_HELD_FD_LIVES] = "a descriptor outlives its VM",
 	[GPU_HELD_TAKEN] = "taken by another",
 	[GPU_HELD_USED] = "used this boot; power off to give it to another VM",
+	[GPU_HELD_MEASURED] = "measured; F5: approve",
 };
 
 /* What the hand-off's words are made of: the box's, or GPU_STATUS's. */

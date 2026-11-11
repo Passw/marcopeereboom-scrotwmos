@@ -301,6 +301,33 @@ _Static_assert(sizeof(struct helper_log_tail) ==
 #define HELPER_NET_UPLINK_NOT	10	/* held for its hand-off: not now */
 #define HELPER_NET_UPLINK_MAX	10
 
+/*
+ * A NIC measured on its box (doc/design-nic-measure.md, mon_nicm.h):
+ * how far the measurement came, in its order; FAILED with the step it
+ * did not reach.
+ */
+#define HELPER_NICM_STEP_NONE	0	/* none this boot */
+#define HELPER_NICM_STEP_START	1	/* started: the take, the probe */
+#define HELPER_NICM_STEP_HELD	2	/* held, gated, taken: ready */
+#define HELPER_NICM_STEP_GIVEN	3	/* given whole to a scratch VM */
+#define HELPER_NICM_STEP_RESET	4	/* reset, taken again: ready */
+#define HELPER_NICM_STEP_AGAIN	5	/* given again */
+#define HELPER_NICM_STEP_OK	6	/* back, held: the approval waits */
+#define HELPER_NICM_STEP_APPROVED 7	/* recorded: the net VM's */
+#define HELPER_NICM_STEP_FAILED	8	/* its fail step not reached */
+#define HELPER_NICM_STEP_MAX	8
+
+/* NIC_MEASURE's answers (mon_nicm_start, mon_nicm_approve). */
+#define HELPER_NICM_OK		0
+#define HELPER_NICM_NONE	1	/* no such card */
+#define HELPER_NICM_ROW		2	/* its release row wins: not measured */
+#define HELPER_NICM_BUSY	3	/* a measurement runs, or not at rest */
+#define HELPER_NICM_GATE	4	/* it failed the gate at boot */
+#define HELPER_NICM_NOT_OK	5	/* approve: no measurement passed */
+#define HELPER_NICM_NO_WORLD	6	/* no world's master, no swmdata */
+#define HELPER_NICM_WRITE	7	/* the record not written */
+#define HELPER_NICM_MAX		7
+
 #define HELPER_NET_TRUNK_OFF	1	/* cannot run: the monitor ending, or
 					 * no channel (monitor_trunk_can_run) */
 #define HELPER_NET_TRUNK_NO_VMM	2	/* no swm-vmm the trunk may run */
