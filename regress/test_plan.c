@@ -231,10 +231,13 @@ main(void)
 		    strcmp(p.step[ic].content, "# the config\n") == 0 &&
 		    p.step[ic].mode == 0644,
 		    "the compositor's config, the caller's, after the fill");
-		tally_check(find_cmd(&p, "truncate") < 0 && ic + 1 < (int)p.n &&
-		    strcmp(p.step[ic + 1].argv[0], "mount") == 0 &&
-		    cmd_has(&p.step[ic + 1], "--rbind"),
-		    "no session: no session step");
+		tally_check(find_cmd(&p, "truncate") < 0 && ic + 2 < (int)p.n &&
+		    p.step[ic + 1].kind == STEP_CMD &&
+		    cmd_has(&p.step[ic + 1], "byol-generated") &&
+		    cmd_has(&p.step[ic + 1], "/mnt") &&
+		    strcmp(p.step[ic + 2].argv[0], "mount") == 0 &&
+		    cmd_has(&p.step[ic + 2], "--rbind"),
+		    "no session: the config recorded, then no session step");
 	}
 	{
 		int	ik = find_write(&p, "/etc/xbps.d/00-kernel-7.3.conf");
@@ -438,7 +441,10 @@ main(void)
 		tally_check(plan_compute(ans4, "/dev/vda", "/mnt", "t", "r",
 		    "c", "s3kr1t", UUID, 0, NULL, &sp) == 0,
 		    "plan_compute succeeds with sessions");
-		at = (size_t)find_write(&sp, "/etc/scrotwmos/swm-wl.conf") + 1;
+		/* After the config and its record (fill byol-generated). */
+		at = (size_t)find_write(&sp, "/etc/scrotwmos/swm-wl.conf") + 2;
+		same = at < sp.n && sp.step[at - 1].kind == STEP_CMD &&
+		    cmd_has(&sp.step[at - 1], "byol-generated");
 		for (k = 0; same && k < sizeof(want) / sizeof(want[0]); k++) {
 			const struct step	*st = &sp.step[at + k];
 

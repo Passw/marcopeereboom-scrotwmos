@@ -1825,6 +1825,7 @@ SUITES = test_tally \
 	test_world_repo \
 	test_media_key \
 	test_plan_gen \
+	test_byol_conf \
 	test_release_stamp \
 	test_dep_names \
 	test_keys \
@@ -2132,6 +2133,14 @@ $(OK)/test_dep_names: test_dep_names.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 $(OK)/test_plan_gen: test_plan_gen.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo "=== Running install wizard test (scripted answers, fixture disk) ==="
 	@sh test_plan_gen.sh
+	@echo ""
+	@touch $@
+
+# byol's config on an update: as written, edited, no record (a plain
+# directory, as the user).
+$(OK)/test_byol_conf: test_byol_conf.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
+	@echo "=== Running byol's config update test ==="
+	@sh test_byol_conf.sh
 	@echo ""
 	@touch $@
 

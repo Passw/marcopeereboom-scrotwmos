@@ -47,8 +47,16 @@
  *   swmtool fill byol-update [--force] <tree> <mnt>
  *	A byol root's update (swmtool update): an older tree refused but
  *	with --force (each tree's VERSION); the tree laid again from
- *	tree, the scripts install wrote written again, and the release's
- *	steps on the config a user may edit, each only adding a line.
+ *	tree, the scripts install wrote written again, and the config a
+ *	user may edit brought to the release's: by the install's record
+ *	(/etc/scrotwmos/generated), a file as written is written again
+ *	(or takes the release's steps), an edited one is left and what it
+ *	lacks said; with no record, the steps alone, each only adding a
+ *	line.
+ *
+ *   swmtool fill byol-generated <mnt>
+ *	The install's record of the config a user may edit, each file's
+ *	SHA-256, after the plan wrote the last of it (swm-wl.conf).
  *
  *   swmtool fill home <uid> <mnt>
  *	A world home: /etc/skel copied in, all of it uid's, the top 0700.
@@ -65,6 +73,7 @@
  */
 
 #include "installer/appliance.h"
+#include "lib/libdigest/sha256.h"
 #include "lib/libkeys/keys.h"		/* KEYS_BYOL_TPM_ARG */
 #include "lib/libsession/beneath.h"
 #include "lib/libsession/session.h"	/* SESSION_IMAGE_ROOT */
@@ -123,6 +132,7 @@ fill_usage(void)
 	    "       swmtool fill byol <repo> <sets> <user> <keyboard> <tree> "
 	    "<mnt> [serial]\n"
 	    "       swmtool fill byol-update [--force] <tree> <mnt>\n"
+	    "       swmtool fill byol-generated <mnt>\n"
 	    "       swmtool fill host <dark|light>\n"
 	    "       swmtool fill home <uid> <mnt>\n"
 	    "       swmtool fill share <gid> <mnt>\n"
@@ -1288,9 +1298,29 @@ fill_byol_files(int rootfd, const char *mnt, const char *user,
 }
 
 /*
- * A release's change to config a user may edit (byol_config, the plan's
- * swm-wl.conf): in file, line added when no line holds has.  Each only
- * adds; a line the user changed is the user's.
+ * The config a user may edit that a byol's install writes: the plan's
+ * swm-wl.conf (made from the answer, so never written again), and
+ * byol_config's, written again whole from words when the box's is as
+ * written.  The install records each one's SHA-256 in BYOL_GENERATED,
+ * sha256sum's form, "<hex>  /<file>"; an update tells an edited file
+ * from one as written by it.  A box installed before has no record:
+ * its files take byol_conf_steps alone, as an edited one does.
+ */
+#define BYOL_GENERATED		"etc/scrotwmos/generated"
+static const struct {
+	const char	*file;
+	const char	*words;		/* NULL: the steps alone */
+	mode_t		 mode;		/* the install's */
+}			byol_generated[] = {
+	{ "etc/scrotwmos/swm-wl.conf", NULL, 0644 },
+	{ "etc/swaylock/config", byol_swaylock, 0644 },
+	{ "etc/sudoers.d/wheel", byol_sudoers, 0440 }
+};
+#define BYOL_NGENERATED	(sizeof(byol_generated) / sizeof(byol_generated[0]))
+
+/*
+ * A release's change to config a user may edit: in file, line added when
+ * no line holds has.  On an edited file, said for the user to add.
  */
 static const struct {
 	const char	*file;
@@ -1301,53 +1331,345 @@ static const struct {
 	    "autorun\t\t\t= ws[-1]:/etc/scrotwmos/lock-start\n" }
 };
 
-/* byol_conf_steps on rootfd, each said when it adds.  0, or -1. */
+/*
+ * The file rel in the root, its directory's fd in *dp, made when the
+ * root has none (a box installed before the file was), and its name in
+ * *namep (rel's copy, caller frees *dirp).  0, or -1 said.
+ */
 static int
-byol_conf_update(int rootfd)
+byol_open_dir(int rootfd, const char *rel, int *dp, char **dirp,
+    char **namep)
 {
-	char		*buf, *dir, *name;
-	size_t		 i, len;
-	int		 d, fd, rc = 0;
+	if ((*dirp = strdup(rel)) == NULL) {
+		warn("strdup");
+		return (-1);
+	}
+	*namep = strrchr(*dirp, '/');
+	*(*namep)++ = '\0';
+	if (dirs_in(rootfd, *dirp) != 0 ||
+	    (*dp = dir_in(rootfd, *dirp)) < 0) {
+		warn("/%s in the image", *dirp);
+		free(*dirp);
+		return (-1);
+	}
+	return (0);
+}
 
-	for (i = 0; rc == 0 && i < sizeof(byol_conf_steps) /
-	    sizeof(byol_conf_steps[0]); i++) {
-		if ((dir = strdup(byol_conf_steps[i].file)) == NULL) {
-			warn("strdup");
+/*
+ * name in the directory d replaced whole by buf, mode mode: written
+ * beside as .<name>.new, synced, renamed over name, d synced.  A cut
+ * leaves the old file or the new one, never part of one (a sudoers file
+ * cut short is no sudo).  0, or -1 said.
+ */
+static int
+fill_file_swap(int d, const char *name, const void *buf, size_t len,
+    mode_t mode)
+{
+	char	tmp[NAME_MAX + 1];
+	int	fd, rc = -1;
+
+	if ((size_t)snprintf(tmp, sizeof(tmp), ".%s.new", name) >=
+	    sizeof(tmp)) {
+		warnx("%s: too long", name);
+		return (-1);
+	}
+	(void)unlinkat(d, tmp, 0);
+	if ((fd = openat(d, tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
+	    O_CLOEXEC, mode)) < 0) {
+		warn("%s in the image", tmp);
+		return (-1);
+	}
+	if (write(fd, buf, len) == (ssize_t)len && fchmod(fd, mode) == 0 &&
+	    fsync(fd) == 0)
+		rc = 0;
+	if (close(fd) != 0)
+		rc = -1;
+	if (rc == 0 && (renameat(d, tmp, d, name) != 0 || fsync(d) != 0))
+		rc = -1;
+	if (rc != 0) {
+		warn("%s in the image", name);
+		(void)unlinkat(d, tmp, 0);
+	}
+	return (rc);
+}
+
+/*
+ * The record of byol_generated written to BYOL_GENERATED: each file's
+ * hex[i], and its also[i] when also is not NULL ("" for none); a file
+ * with two is as written by either (an update between its two writes).
+ * 0, or -1 said.
+ */
+static int
+byol_record_write(int rootfd, char hex[][SHA256_HEX], char also[][SHA256_HEX])
+{
+	char	buf[2 * BYOL_NGENERATED * (SHA256_HEX + PATH_MAX)];
+	size_t	i, k, len = 0;
+	int	d, rc, n;
+
+	for (i = 0; i < BYOL_NGENERATED; i++)
+		for (k = 0; k < 2; k++) {
+			/* A file not yet recorded gets its line after. */
+			const char	*h = k == 0 ? hex[i] : also != NULL &&
+			    hex[i][0] != '\0' ? also[i] : "";
+
+			if (h[0] == '\0' || (k == 1 && strcmp(h, hex[i]) == 0))
+				continue;
+			n = snprintf(buf + len, sizeof(buf) - len, "%s  /%s\n",
+			    h, byol_generated[i].file);
+			if (n < 0 || (size_t)n >= sizeof(buf) - len) {
+				warnx("/" BYOL_GENERATED ": too long");
+				return (-1);
+			}
+			len += (size_t)n;
+		}
+	if ((d = dir_in(rootfd, "etc/scrotwmos")) < 0) {
+		warn("/etc/scrotwmos in the image");
+		return (-1);
+	}
+	rc = fill_file_swap(d, "generated", buf, len, 0644);
+	(void)close(d);
+	return (rc);
+}
+
+/*
+ * Each byol_generated file's SHA-256 into hex[i] ("" when it is not
+ * there); with rec, BYOL_GENERATED's instead, the first two it names for
+ * the file in hex[i] and also[i] ("" for none), and 1 returned when there
+ * is no record at all.  0, 1, or -1 said.
+ */
+static int
+byol_hashes(int rootfd, int rec, char hex[][SHA256_HEX],
+    char also[][SHA256_HEX])
+{
+	char	*buf, *dir, *name, *at, want[PATH_MAX];
+	size_t	 i, k;
+	size_t	 len;
+	int	 d, rc = 0;
+
+	for (i = 0; i < BYOL_NGENERATED; i++) {
+		hex[i][0] = '\0';
+		if (also != NULL)
+			also[i][0] = '\0';
+	}
+	if (rec) {
+		if ((d = dir_in(rootfd, "etc/scrotwmos")) < 0) {
+			warn("/etc/scrotwmos in the image");
 			return (-1);
 		}
-		name = strrchr(dir, '/');
-		*name++ = '\0';
-		buf = NULL;
-		if ((d = dir_in(rootfd, dir)) < 0) {
-			warn("%s in the image", dir);
-			rc = -1;
-		} else if ((buf = read_at(d, name, &len)) == NULL)
-			rc = -1;
-		else if (strstr(buf, byol_conf_steps[i].has) == NULL) {
-			printf("swmtool: /%s: adds %s", byol_conf_steps[i].file,
-			    byol_conf_steps[i].line);
-			if ((fd = regular_at(d, name, O_WRONLY | O_APPEND, 0)) <
-			    0)
-				rc = -1;
-			else {
-				if ((len > 0 && buf[len - 1] != '\n' &&
-				    write(fd, "\n", 1) != 1) ||
-				    write(fd, byol_conf_steps[i].line,
-				    strlen(byol_conf_steps[i].line)) !=
-				    (ssize_t)strlen(byol_conf_steps[i].line)) {
-					warn("/%s", byol_conf_steps[i].file);
-					rc = -1;
-				}
-				if (close(fd) != 0)
-					rc = -1;
+		buf = read_at(d, "generated", &len);
+		(void)close(d);
+		if (buf == NULL)
+			return (-1);
+		if (len == 0)
+			rc = 1;
+		for (i = 0; rc == 0 && i < BYOL_NGENERATED; i++) {
+			(void)snprintf(want, sizeof(want), "  /%s\n",
+			    byol_generated[i].file);
+			k = 0;
+			for (at = strstr(buf, want); k < 2 && at != NULL &&
+			    at - buf >= SHA256_HEX - 1; at = strstr(at + 1,
+			    want)) {
+				if (at - buf != SHA256_HEX - 1 &&
+				    at[-(SHA256_HEX - 1) - 1] != '\n')
+					continue;
+				memcpy(k == 0 ? hex[i] : also[i],
+				    at - (SHA256_HEX - 1), SHA256_HEX - 1);
+				(k == 0 ? hex[i] : also[i])[SHA256_HEX - 1] =
+				    '\0';
+				if (++k == 1 && also == NULL)
+					break;
 			}
 		}
-		if (d >= 0)
-			(void)close(d);
 		free(buf);
+		return (rc);
+	}
+	for (i = 0; rc == 0 && i < BYOL_NGENERATED; i++) {
+		if (byol_open_dir(rootfd, byol_generated[i].file, &d, &dir,
+		    &name) != 0)
+			return (-1);
+		if ((buf = read_at(d, name, &len)) == NULL)
+			rc = -1;
+		else if (len > 0 || faccessat(d, name, F_OK,
+		    AT_SYMLINK_NOFOLLOW) == 0)
+			sha256_hex(buf, len, hex[i]);
+		free(buf);
+		(void)close(d);
 		free(dir);
 	}
 	return (rc);
+}
+
+/* swmtool fill byol-generated <mnt>: the install's record, made. */
+static int
+fill_byol_generated(int argc, char **argv)
+{
+	char	hex[BYOL_NGENERATED][SHA256_HEX];
+	int	rootfd, rc = 1;
+
+	if (argc != 2 || argv[1][0] != '/') {
+		fill_usage();
+		return (2);
+	}
+	if ((rootfd = open(argv[1], O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0) {
+		warn("%s", argv[1]);
+		return (1);
+	}
+	if (byol_hashes(rootfd, 0, hex, NULL) == 0 &&
+	    byol_record_write(rootfd, hex, NULL) == 0)
+		rc = 0;
+	(void)close(rootfd);
+	return (rc);
+}
+
+/*
+ * byol_conf_steps on file i of byol_generated, old its words (oldlen):
+ * the file with each line it lacks added, in *outp (malloc'd), or NULL
+ * when it lacks none.  On an edited file each is said instead, and
+ * *outp NULL.  0, or -1 said.
+ */
+static int
+byol_conf_steps_on(const char *old, size_t oldlen, size_t i, int edited,
+    char **outp, size_t *outlenp)
+{
+	const char	*line;
+	char		*out = NULL;
+	size_t		 k, len = 0;
+	FILE		*f = NULL;
+
+	*outp = NULL;
+	for (k = 0; k < sizeof(byol_conf_steps) / sizeof(byol_conf_steps[0]);
+	    k++) {
+		if (strcmp(byol_conf_steps[k].file, byol_generated[i].file) !=
+		    0 || strstr(old, byol_conf_steps[k].has) != NULL)
+			continue;
+		line = byol_conf_steps[k].line;
+		if (edited) {
+			printf("swmtool: /%s: edited, so not changed; this "
+			    "release adds this line:\n    %s",
+			    byol_conf_steps[k].file, line);
+			continue;
+		}
+		printf("swmtool: /%s: adds %s", byol_conf_steps[k].file, line);
+		if (f == NULL) {
+			if ((f = open_memstream(&out, &len)) == NULL) {
+				warn("open_memstream");
+				return (-1);
+			}
+			(void)fwrite(old, 1, oldlen, f);
+			if (oldlen > 0 && old[oldlen - 1] != '\n')
+				(void)fputc('\n', f);
+		}
+		(void)fputs(line, f);
+	}
+	if (f != NULL && fclose(f) != 0) {
+		warn("open_memstream");
+		free(out);
+		return (-1);
+	}
+	*outp = out;
+	*outlenp = len;
+	return (0);
+}
+
+/*
+ * The config a user may edit, brought to this release's: with the
+ * install's record, a file as written takes the release's words whole
+ * (or its steps, swm-wl.conf), an edited one is left and said, and the
+ * record follows what was written; with none, every file takes its
+ * steps and no record is made (what is there now may be the user's).
+ * A file the box lacks and the record does not name, the install never
+ * wrote (a box from before it): laid, as a cold install lays it.
+ *
+ * Each new file is made first, in memory; the record then names its new
+ * SHA-256 beside its old one, so a cut between the writes leaves no file
+ * taken for edited; each written whole (fill_file_swap); the record last,
+ * the new alone.  0, or -1 said.
+ */
+static int
+byol_conf_update(int rootfd)
+{
+	char		 rec[BYOL_NGENERATED][SHA256_HEX];
+	char		 rec2[BYOL_NGENERATED][SHA256_HEX];
+	char		 now[BYOL_NGENERATED][SHA256_HEX];
+	char		 next[BYOL_NGENERATED][SHA256_HEX];
+	char		*out[BYOL_NGENERATED], *old, *dir, *name;
+	size_t		 outlen[BYOL_NGENERATED], i, oldlen;
+	const char	*words;
+	int		 d, norec, absent, edited[BYOL_NGENERATED], rc = 0;
+
+	if ((norec = byol_hashes(rootfd, 1, rec, rec2)) < 0 ||
+	    byol_hashes(rootfd, 0, now, NULL) != 0)
+		return (-1);
+	/* What each file becomes: out[i], NULL when it stays. */
+	for (i = 0; i < BYOL_NGENERATED; i++) {
+		out[i] = NULL;
+		next[i][0] = '\0';
+	}
+	for (i = 0; rc == 0 && i < BYOL_NGENERATED; i++) {
+		words = byol_generated[i].words;
+		absent = now[i][0] == '\0' && rec[i][0] == '\0';
+		edited[i] = !norec && !absent && strcmp(rec[i], now[i]) != 0 &&
+		    (rec2[i][0] == '\0' || strcmp(rec2[i], now[i]) != 0);
+		if (absent && words != NULL) {
+			printf("swmtool: /%s: laid\n", byol_generated[i].file);
+			rc = (out[i] = strdup(words)) == NULL ? -1 : 0;
+			outlen[i] = strlen(words);
+		} else if (!norec && !edited[i] && words != NULL) {
+			sha256_hex(words, strlen(words), next[i]);
+			if (strcmp(next[i], now[i]) == 0)
+				continue;
+			printf("swmtool: /%s: written again\n",
+			    byol_generated[i].file);
+			rc = (out[i] = strdup(words)) == NULL ? -1 : 0;
+			outlen[i] = strlen(words);
+		} else {
+			if (edited[i] && words != NULL)
+				printf("swmtool: /%s: edited, so not "
+				    "changed\n", byol_generated[i].file);
+			if (byol_open_dir(rootfd, byol_generated[i].file, &d,
+			    &dir, &name) != 0)
+				rc = -1;
+			else {
+				if ((old = read_at(d, name, &oldlen)) == NULL ||
+				    byol_conf_steps_on(old, oldlen, i,
+				    edited[i], &out[i], &outlen[i]) != 0)
+					rc = -1;
+				free(old);
+				(void)close(d);
+				free(dir);
+			}
+		}
+		if (out[i] != NULL)
+			sha256_hex(out[i], outlen[i], next[i]);
+	}
+	/* The record: the old and the coming, until each is written. */
+	if (rc == 0 && !norec)
+		rc = byol_record_write(rootfd, rec, next);
+	for (i = 0; rc == 0 && i < BYOL_NGENERATED; i++) {
+		if (out[i] == NULL)
+			continue;
+		if (byol_open_dir(rootfd, byol_generated[i].file, &d, &dir,
+		    &name) != 0)
+			rc = -1;
+		else {
+			rc = fill_file_swap(d, name, out[i], outlen[i],
+			    byol_generated[i].mode);
+			(void)close(d);
+			free(dir);
+		}
+	}
+	for (i = 0; i < BYOL_NGENERATED; i++)
+		free(out[i]);
+	if (rc != 0 || norec)
+		return (rc);
+	/* Each file as it is now, an edited one's as it was recorded. */
+	if (byol_hashes(rootfd, 0, now, NULL) != 0)
+		return (-1);
+	for (i = 0; i < BYOL_NGENERATED; i++)
+		if (edited[i])
+			(void)strlcpy(now[i], rec[i], sizeof(now[i]));
+	return (byol_record_write(rootfd, now, NULL));
 }
 
 /*
@@ -1731,6 +2053,8 @@ cmd_fill(int argc, char **argv)
 		return (fill_byol(argc - 1, argv + 1));
 	if (argc >= 2 && strcmp(argv[1], "byol-update") == 0)
 		return (fill_byol_update(argc - 1, argv + 1));
+	if (argc >= 2 && strcmp(argv[1], "byol-generated") == 0)
+		return (fill_byol_generated(argc - 1, argv + 1));
 	if (argc == 3 && strcmp(argv[1], "host") == 0)
 		return (fill_host(argv[2]));
 	/*

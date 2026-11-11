@@ -543,6 +543,9 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	step_write(p, "write the compositor's config, its sessions'",
 	    xasprintf("%s/etc/scrotwmos/swm-wl.conf", target), xstrdup(conf),
 	    0644);
+	step_cmd(p, "record the config as written (swmtool fill "
+	    "byol-generated)", NULL, tool, "fill", "byol-generated", target,
+	    (char *)NULL);
 	plan_byol_sessions(ans, target, tool, own, kernels, p);
 
 	/* The chroot needs the kernel interfaces bound in. */
