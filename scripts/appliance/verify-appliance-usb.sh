@@ -654,7 +654,7 @@ panel_why() {
 # release's "test: " rows (qemu's e1000e) aside: its GPU
 # column, its path (the table's "any" for every path, "any shared" for
 # native context and Venus) and its state; a held GPU among them; and
-# the panel said its GPU part ("panel 9: gpu part N lines").
+# the panel placed its lines ("panel 9: approve line N").
 gpu_f9_why() {
 	[ -s "$2" ] || { echo "no F9 shot $2"; return; }
 	tr -d '\r' < "$1" > "$1.gpu"
@@ -664,8 +664,8 @@ gpu_f9_why() {
 		echo "no GPU held"
 	elif ! grep -aq "gpu: $_held row '" "$1.gpu"; then
 		echo "the held GPU $_held has no row"
-	elif ! grep -aqE 'panel 9: gpu part [0-9]+ lines' "$1.gpu"; then
-		echo "F9 did not draw its GPU part"
+	elif ! grep -aqE 'panel 9: approve line [0-9]+' "$1.gpu"; then
+		echo "F9 did not draw"
 	else
 		awk -F'|' '
 		FNR == NR {

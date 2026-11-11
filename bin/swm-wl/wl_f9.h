@@ -17,9 +17,10 @@
 /*
  * wl_f9.h -- F9's device table (doc/design-panels.md, "The order", 4):
  * one row a PCI function, bridges counted, from gpu_scan and GPU_STATUS;
- * the scrolled lines it shares with the GPU part above it, its selection
- * and its lines, with no compositor in them (regress/test_f9_table.c).
- * wl_panel.c reads the box, draws the GPU part and the lines.
+ * the scrolled lines it shares with the ME's note above it, its
+ * selection and its lines; a row's detail, Enter's: all F9 says of
+ * that device, its GPU lines too; with no compositor in them
+ * (regress/test_f9_table.c).  wl_panel.c reads the box and draws.
  */
 
 #ifndef SWM_WL_F9_H
@@ -47,18 +48,44 @@ struct f9_dev {
 	char		state[32];
 };
 
+struct f9_bridge {
+	char		addr[16];
+	int		group;
+};
+
 struct f9_table {
 	struct f9_dev	d[F9_DEVS];
 	int		n, more;	/* rows; functions past F9_DEVS */
 	int		bridges;	/* counted, no rows */
+	struct f9_bridge br[F9_DEVS];	/* for a group's detail */
+	int		nbr;
 };
 
 /*
- * Where F9's scrolled lines are: the GPU part's first line shown, the
+ * Where F9's scrolled lines are: the note's first line shown, the
  * table's first row shown, the row selected.
  */
 struct f9_view {
 	int		top, btop, sel;
+};
+
+/*
+ * A row's detail (Enter): its lines, a label of F9_DLABEL cells and its
+ * text each, wrapped to the panel, scrolled from top.
+ */
+#define F9_DLINES	64
+#define F9_DCOLS	256
+#define F9_DLABEL	10
+#define F9_DHANG	(2 + F9_DLABEL + 1)	/* a wrapped line's text */
+
+struct f9_detail {
+	char		addr[16];	/* the row open; "" the table */
+	uint16_t	vendor, device;
+	char		l[F9_DLINES][F9_DCOLS];
+	int		n;
+	int		top;		/* first screen line shown */
+	bool		waits;		/* its ROM waits: Enter asks */
+	bool		ask;		/* asked: y approves */
 };
 
 #define F9_UP		1
@@ -75,7 +102,7 @@ struct f9_view {
 void	f9_table_fill(struct f9_table *, const struct gpu_fn *, size_t,
 	    const struct helper_gpu_status *);
 /*
- * Of rows scrolled lines, under a GPU part of part lines, the table's:
+ * Of rows scrolled lines, under a part of part lines, the table's:
  * all it needs when the part leaves room, else the half at least.
  */
 int	f9_table_lines(const struct f9_table *, int, int);
@@ -85,7 +112,7 @@ void	f9_view_fix(struct f9_view *, const struct f9_table *, int, int);
 int	f9_view_key(struct f9_view *, const struct f9_table *, int, int,
 	    int);
 /*
- * Scrolled line i: the GPU part's line, its index returned, or -1 and
+ * Scrolled line i: the part's line, its index returned, or -1 and
  * the table's line in raw ("" none).
  */
 int	f9_view_line(const struct f9_view *, const struct f9_table *, int,
@@ -93,5 +120,38 @@ int	f9_view_line(const struct f9_view *, const struct f9_table *, int,
 /* Whether lines are past the view, above and below. */
 void	f9_view_more(const struct f9_view *, const struct f9_table *, int,
 	    int, bool *, bool *);
+
+/* A path set in words: "native context, gfx VM (Venus)", "no path". */
+void	f9_paths(char *, size_t, uint8_t);
+/*
+ * Line k of s wrapped at w columns, at spaces (a word longer than w is
+ * cut), the first indented two, the rest hang; "" past its last line.
+ */
+void	f9_wrap(const char *, int, int, int, char *, size_t);
+/* The lines s takes wrapped at w, as f9_wrap wraps it; at most 16. */
+int	f9_wrap_n(const char *, int, int);
+
+/* Opens t's row sel in d, scrolled to its top; -1 for no row. */
+int	f9_detail_open(struct f9_detail *, const struct f9_table *, int);
+/*
+ * d's lines for its row in t: what it is, its group's functions, who has
+ * it; a network function's state, any's in GPU_STATUS gs its role, ATS,
+ * row, paths, gate and cycle (F9's GPU part's, moved), its record in
+ * roms (NULL: not read); the display GPU's preempt (the panel's, "" none)
+ * and gs's hangs.  answer: the last approval's of this row, or NULL.
+ * "<addr> gone" for a row no longer in t.
+ */
+void	f9_detail_fill(struct f9_detail *, const struct f9_table *,
+	    const struct helper_gpu_status *, const struct helper_gpu_roms *,
+	    const char *, const char *);
+/* d's lines wrapped at the body's w columns. */
+int	f9_detail_lines(const struct f9_detail *, int);
+/* d's screen line i of rows at w columns, its foot's keys at -1. */
+void	f9_detail_line(const struct f9_detail *, int, int, int, char *,
+	    size_t);
+/* An F9_* key on d, rows lines at w columns; 1 when it moved. */
+int	f9_detail_key(struct f9_detail *, int, int, int);
+/* Whether d's lines are past its view, above and below. */
+void	f9_detail_more(const struct f9_detail *, int, int, bool *, bool *);
 
 #endif

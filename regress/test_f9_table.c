@@ -26,15 +26,24 @@
  *            in table, held: no ROM, ready: graphics); the others' by
  *            driver; no GPU_STATUS, by driver alone
  *   view     Up and Down reach every row, the body scrolled under a
- *            fixed header; Page Up and Down scroll the GPU part, the
+ *            fixed header; Page Up and Down scroll the part above, the
  *            arrows never; the selection clamped to a table that shrank
  *            and to lines that shrank
  *   more     "and N more" only past F9_DEVS; shared and given to from
  *            every function, not the rows kept
  *   words    labels only, every line within F9's width
+ *   detail   Enter's, a row each kind: the display GPU (role, row,
+ *            paths, preempt, hangs), a held GPU whose ROM waits (gate,
+ *            cycle, record, Enter asks), a NIC in the net VM (its state,
+ *            its record), the Wi-Fi card in a shared group (each
+ *            function of it), an accel not in the table, any other
+ *            (class, driver, given to); a row gone
+ *   nav      Enter opens the row selected, Esc leaves the table's view
+ *            as it was; the detail scrolls, every line reachable
  */
 
 #include "bin/swm-wl/wl_f9.h"
+#include "lib/libsession/gpu_rom.h"	/* GPU_ROM_* */
 #include "lib/libsession/session.h"	/* NET_TRUNK_NAME */
 #include "regress/tally.h"
 
@@ -150,6 +159,129 @@ row(const char *addr)
 	return (NULL);
 }
 
+/*
+ * A tower: an NVIDIA card, its audio, held; a bridge in its group; the
+ * GPU held for its ROM, no record.
+ */
+static const struct {
+	const char	*addr;
+	unsigned int	 vendor, device, cls;
+	int		 group;
+	const char	*drv;
+} tower[] = {
+	{ "0000:00:01.0", 0x8086, 0x7e4d, 0x060400, 1, "pcieport" },
+	{ "0000:01:00.0", 0x10de, 0x2684, 0x030000, 1, "vfio-pci" },
+	{ "0000:01:00.1", 0x10de, 0x22ba, 0x040300, 1, "vfio-pci" },
+};
+#define TOWER	(sizeof(tower) / sizeof(tower[0]))
+
+static struct f9_detail		d;
+static struct helper_gpu_roms	roms;
+
+/* The first row of gpu_rows of vendor at where, allowed, with path. */
+static uint16_t
+row_of(uint16_t vendor, uint8_t where, uint8_t path)
+{
+	size_t	i;
+
+	for (i = 0; i < gpu_nrows; i++)
+		if (gpu_rows[i].vendor == vendor &&
+		    gpu_rows[i].where == where &&
+		    gpu_rows[i].state == GPU_ALLOWED &&
+		    (gpu_rows[i].paths & path))
+			return ((uint16_t)i);
+	return (GPU_ROW_NONE);
+}
+
+static void
+tower_fill(void)
+{
+	struct helper_gpu	*h;
+	size_t			 i;
+
+	memset(fn, 0, sizeof(fn));
+	for (i = 0; i < TOWER; i++) {
+		(void)snprintf(fn[i].addr, sizeof(fn[i].addr), "%s",
+		    tower[i].addr);
+		fn[i].vendor = tower[i].vendor;
+		fn[i].device = tower[i].device;
+		fn[i].cls = tower[i].cls;
+		fn[i].cls_ok = 1;
+		fn[i].group = tower[i].group;
+		(void)snprintf(fn[i].drv, sizeof(fn[i].drv), "%s",
+		    tower[i].drv);
+	}
+	memset(&gs, 0, sizeof(gs));
+	gs.box = GPU_BOX_READ;
+	h = gs_add("0000:01:00.0", GPU_CLASS_DISPLAY, GPU_SECOND, 0);
+	h->vendor = 0x10de;
+	h->device = 0x2684;
+	(void)snprintf(h->drv, sizeof(h->drv), "vfio-pci");
+	h->held = 1;
+	h->first = 0;
+	h->paths = GPU_VFIO;
+	h->row[2] = row_of(PCI_VENDOR_NVIDIA, GPU_SECOND, GPU_VFIO);
+	h->hand = GPU_HAND_HELD;
+	h->hand_why = GPU_HELD_NO_RECORD;
+	h->rom_src = GPU_ROM_SRC_CARD;
+	h->rom_kib = 62;
+	h->bar_kib = 1024;
+	(void)snprintf(h->user, sizeof(h->user), "gpu-vm");
+	f9_table_fill(&t, fn, TOWER, &gs);
+}
+
+/* d opened on addr in t, filled; its lines told. */
+static bool
+open_at(const char *addr, const char *preempt, const char *answer)
+{
+	char	raw[RAW];
+	int	i, n;
+
+	for (i = 0; i < t.n && strcmp(t.d[i].addr, addr) != 0; i++)
+		;
+	if (f9_detail_open(&d, &t, i) != 0)
+		return (false);
+	f9_detail_fill(&d, &t, &gs, &roms, preempt, answer);
+	n = f9_detail_lines(&d, WIDTH);
+	tally_detail("%s, %d lines:", addr, n);
+	for (i = -1; i < n; i++) {
+		f9_detail_line(&d, WIDTH, n, i, raw, sizeof(raw));
+		tally_detail("%s", raw);
+	}
+	return (true);
+}
+
+/* d's screen line i of rows is want. */
+static bool
+dline_is(int rows, int i, const char *want)
+{
+	char	raw[RAW];
+
+	f9_detail_line(&d, WIDTH, rows, i, raw, sizeof(raw));
+	if (strcmp(raw, want) == 0 && strlen(raw) <= WIDTH)
+		return (true);
+	tally_detail("detail %d: \"%s\"", i, raw);
+	tally_detail("    want: \"%s\"", want);
+	return (false);
+}
+
+/* d's lines, all of them shown, are want, NULL ended; its foot foot. */
+static bool
+detail_is(const char *foot, const char *const *want)
+{
+	bool	ok;
+	int	i, n = f9_detail_lines(&d, WIDTH);
+
+	ok = dline_is(n, -1, foot);
+	for (i = 0; want[i] != NULL; i++)
+		ok = dline_is(n, i, want[i]) && ok;
+	if (i != n) {
+		tally_detail("%d lines, want %d", n, i);
+		ok = false;
+	}
+	return (ok);
+}
+
 /* Scrolled line i of rows, part lines above, is the table's want. */
 static bool
 line_is(const struct f9_view *v, int rows, int part, int i,
@@ -172,6 +304,8 @@ head(int rows, int part)
 	return (rows - f9_table_lines(&t, rows, part));
 }
 
+static void	detail_tests(void);
+
 int
 main(void)
 {
@@ -182,7 +316,7 @@ main(void)
 	bool		 ok, above, below;
 	int		 i, k, rows, h;
 
-	tally_plan(11);
+	tally_plan(20);
 	nuc_fill();
 	nuc_status();
 	f9_table_fill(&t, fn, NUC, &gs);
@@ -271,7 +405,7 @@ main(void)
 	    "GPU_STATUS, by driver alone");
 
 	/*
-	 * 20 scrolled lines under a GPU part of 30: the table has half,
+	 * 20 scrolled lines under a part of 30 lines: the table has half,
 	 * header, 8 rows, the bridges; Down reaches every row.
 	 */
 	nuc_status();
@@ -297,7 +431,7 @@ main(void)
 	ok = ok && v.sel == 0 && v.btop == 0 && v.top == 0 &&
 	    f9_view_key(&v, &t, rows, 30, F9_UP) == 0;
 	tally_check(ok, "view: Up and Down reach every row, the body under "
-	    "its header; the GPU part stays");
+	    "its header; the part above stays");
 
 	ok = f9_view_key(&v, &t, rows, 30, F9_PGDN) == 1 && v.top == 9 &&
 	    v.sel == 0 && f9_view_line(&v, &t, rows, 30, 0, raw,
@@ -311,7 +445,7 @@ main(void)
 	(void)f9_view_key(&v, &t, rows, 30, F9_PGUP);
 	(void)f9_view_key(&v, &t, rows, 30, F9_PGUP);
 	ok = ok && v.top == 0 && v.sel == 1;
-	tally_check(ok, "view: Page Up and Down scroll the GPU part, the "
+	tally_check(ok, "view: Page Up and Down scroll the part above, the "
 	    "arrows never");
 
 	/* A table that shrank, lines that shrank: the selection kept in. */
@@ -386,5 +520,255 @@ main(void)
 		    strstr(raw, " a ") == NULL && strlen(raw) <= WIDTH;
 	}
 	tally_check(ok, "words: labels only, within %d columns", WIDTH);
+
+	detail_tests();
 	return (tally_done());
+}
+
+static void
+detail_tests(void)
+{
+	struct f9_view	 v;
+	struct helper_gpu *h;
+	char		 raw[RAW];
+	bool		 ok, above, below;
+	int		 i, k, n;
+
+	/* The display GPU: its row, paths, the preempt and the hangs. */
+	nuc_fill();
+	nuc_status();
+	memset(&roms, 0, sizeof(roms));
+	h = &gs.g[0];
+	h->vendor = 0x8086;
+	h->device = 0x7d55;
+	(void)snprintf(h->drv, sizeof(h->drv), "i915");
+	h->paths = GPU_NCTX | GPU_GFXVM;
+	h->row[0] = row_of(PCI_VENDOR_INTEL, GPU_DISPLAY, GPU_NCTX);
+	gs.hangs.count[HELPER_HANG_VM] = 2;
+	gs.hangs.nlast = 2;
+	gs.hangs.last[0].usec = 812345678;
+	gs.hangs.last[0].kind = HELPER_HANG_VM;
+	(void)snprintf(gs.hangs.last[0].name, sizeof(gs.hangs.last[0].name),
+	    "dev-a");
+	gs.hangs.last[1].usec = 512000000;
+	gs.hangs.last[1].kind = HELPER_HANG_DOM0;
+	f9_table_fill(&t, fn, NUC, &gs);
+	(void)snprintf(raw, sizeof(raw), "  row        '%s'",
+	    gpu_rows[h->row[0]].gpu);
+	ok = open_at("0000:00:02.0", "bcs0 100ms, rcs0 100ms", NULL) &&
+	    detail_is("Esc: devices", (const char *const[]){
+	    "  device     0000:00:02.0  gpu  8086:7d55  i915",
+	    "  class      030000",
+	    "  group      0: 0000:00:02.0",
+	    "  given to   dom0",
+	    "  role       display",
+	    "  ATS        no ATS",
+	    raw,
+	    "  paths      native context, gfx VM (Venus)",
+	    "  record     none",
+	    "  preempt    bcs0 100ms, rcs0 100ms",
+	    "  hangs      shared paths: on",
+	    "             hangs: VM 2, container 0, dom0 0, no one 0",
+	    "             records lost 0, full resets 0",
+	    "             812.345 s  VM dev-a",
+	    "             512.000 s  dom0",
+	    NULL }) && !d.waits;
+	tally_check(ok, "detail: display GPU, GPU part's lines, preempt and "
+	    "hangs");
+
+	/* A held GPU whose ROM waits: the gate, its cycle, Enter asks. */
+	tower_fill();
+	(void)snprintf(raw, sizeof(raw), "  row        '%s'",
+	    gpu_rows[gs.g[0].row[2]].gpu);
+	ok = gs.g[0].row[2] != GPU_ROW_NONE &&
+	    open_at("0000:01:00.0", NULL, NULL) &&
+	    detail_is("Enter approves (y confirms)    Esc: devices",
+	    (const char *const[]){
+	    "  device     0000:01:00.0  gpu  10de:2684  vfio-pci",
+	    "  class      030000",
+	    "  group      1 shared: 0000:01:00.0, 0000:01:00.1 audio "
+	    "vfio-pci, 0000:00:01.0 bridge",
+	    "  given to   -",
+	    "  role       held",
+	    "  ATS        no ATS",
+	    raw,
+	    "  paths      VFIO",
+	    "  gate       passed",
+	    "  cycle      held: no recorded ROM (Enter to approve)",
+	    "             ROM watched: 62 of 1024 KiB",
+	    "             last given to gpu-vm",
+	    "  record     none",
+	    NULL }) && d.waits;
+	d.ask = true;
+	ok = ok && dline_is(20, -1, "approve 0000:01:00.0 10de:2684 ROM?   "
+	    "y yes   other key: no");
+	/* Approved: the answer under the device, its ask gone. */
+	gs.g[0].hand = GPU_HAND_READY;
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, "approved: its ROM "
+	    "recorded; it is checked again");
+	ok = ok && !d.waits && !d.ask && dline_is(20, -1, "Esc: devices") &&
+	    dline_is(20, 1, "  approve    approved: its ROM recorded; it is "
+	    "checked again");
+	tally_check(ok, "detail: held GPU, ROM waits: gate, cycle, Enter "
+	    "asks, answer under device");
+
+	/* The NIC in the net VM, its record approved at install. */
+	nuc_fill();
+	nuc_status();
+	gs.g[4].vendor = 0x8086;
+	gs.g[4].device = 0x15f3;
+	memset(&roms, 0, sizeof(roms));
+	roms.n = 1;
+	(void)snprintf(roms.r[0].addr, sizeof(roms.r[0].addr),
+	    "0000:59:00.0");
+	roms.r[0].vendor = 0x8086;
+	roms.r[0].device = 0x15f3;
+	roms.r[0].kind = HELPER_ROM_KIND_NIC;
+	roms.r[0].how = GPU_ROM_HOW_INSTALL;
+	roms.r[0].when = 1790000000;
+	f9_table_fill(&t, fn, NUC, &gs);
+	ok = open_at("0000:59:00.0", NULL, NULL) &&
+	    detail_is("Esc: devices", (const char *const[]){
+	    "  device     0000:59:00.0  wired  8086:15f3  vfio-pci",
+	    "  class      020000",
+	    "  group      14: 0000:59:00.0",
+	    "  given to   net VM",
+	    "  state      in net VM",
+	    "  role       held",
+	    "  ATS        no ATS",
+	    "  row        not in table",
+	    "  paths      no path",
+	    "  gate       not run",
+	    "  record     0000:59:00.0 8086:15f3 0000:0000, approved at "
+	    "install 2026-09-21, here",
+	    NULL });
+	tally_check(ok, "detail: NIC in net VM, its state and record");
+
+	/* The Wi-Fi card: its group's every function, its reason. */
+	ok = open_at("0000:00:14.3", NULL, NULL) &&
+	    detail_is("Esc: devices", (const char *const[]){
+	    "  device     0000:00:14.3  wifi  8086:7e40  no driver",
+	    "  class      028000",
+	    "  group      7 shared: 0000:00:14.3, 0000:00:14.0 usb xhci_hcd "
+	    "dom0, 0000:00:14.2 ram",
+	    "  given to   -",
+	    "  state      IOMMU group shared",
+	    "  role       released",
+	    "  ATS        no ATS",
+	    "  row        not in table",
+	    "  record     none",
+	    NULL });
+	tally_check(ok, "detail: Wi-Fi, shared group's functions, reason");
+
+	/* An accel held, not in the table; any other; a row gone. */
+	ok = open_at("0000:00:0b.0", NULL, NULL) &&
+	    detail_is("Esc: devices", (const char *const[]){
+	    "  device     0000:00:0b.0  accel  8086:7d1d  pci-stub",
+	    "  class      120000",
+	    "  group      2: 0000:00:0b.0",
+	    "  given to   -",
+	    "  role       held",
+	    "  ATS        no ATS",
+	    "  row        not in table",
+	    "  paths      no path",
+	    "  gate       not run",
+	    "  record     none",
+	    NULL }) && !d.waits;
+	ok = ok && open_at("0000:00:1f.3", NULL, NULL) &&
+	    detail_is("Esc: devices", (const char *const[]){
+	    "  device     0000:00:1f.3  audio  8086:7e28  no driver",
+	    "  class      040300",
+	    "  group      12: 0000:00:1f.3",
+	    "  given to   -",
+	    "  state      no driver",
+	    NULL });
+	f9_table_fill(&t, fn, 5, &gs);
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
+	ok = ok && detail_is("Esc: devices", (const char *const[]){
+	    "  device     0000:00:1f.3 gone", NULL });
+	tally_check(ok, "detail: accel not in table; audio: class, driver, "
+	    "given to; row gone");
+
+	/* Enter opens the row selected; Esc leaves the table as it was. */
+	f9_table_fill(&t, fn, NUC, &gs);
+	memset(&v, 0, sizeof(v));
+	for (k = 0; k < 5; k++)
+		(void)f9_view_key(&v, &t, 20, 12, F9_DOWN);
+	ok = f9_detail_open(&d, &t, v.sel) == 0 &&
+	    strcmp(d.addr, "0000:00:14.3") == 0 && d.top == 0 && !d.ask;
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
+	d.addr[0] = '\0';	/* Esc, as wl_panel.c's */
+	f9_view_fix(&v, &t, 20, 12);
+	ok = ok && v.sel == 5 && line_is(&v, 20, 12, head(20, 12) + 1 +
+	    v.sel - v.btop, "> 0000:00:14.3  wifi         8086:7e40  -     "
+	    "         7 shared    -             IOMMU group shared");
+	f9_table_fill(&t, fn, 0, NULL);
+	ok = ok && f9_detail_open(&d, &t, 0) == -1;
+	tally_check(ok, "nav: Enter opens row selected, Esc back to it; no "
+	    "row, none opened");
+
+	/* Scrolled in 6 lines: every line reached, the marks of more. */
+	nuc_fill();
+	nuc_status();
+	gs.hangs.nlast = 8;
+	for (k = 0; k < 8; k++)
+		gs.hangs.last[k].kind = HELPER_HANG_DOM0;
+	gs.hangs.count[HELPER_HANG_DOM0] = 8;
+	f9_table_fill(&t, fn, NUC, &gs);
+	(void)open_at("0000:00:02.0", "rcs0 100ms", NULL);
+	n = f9_detail_lines(&d, WIDTH);
+	f9_detail_more(&d, WIDTH, 6, &above, &below);
+	ok = n == 20 && !above && below && dline_is(6, -1,
+	    "Up/Down scrolls    Esc: devices") &&
+	    dline_is(6, 0, "  device     0000:00:02.0  gpu  8086:7d55  i915") &&
+	    f9_detail_key(&d, WIDTH, 6, F9_UP) == 0;
+	for (k = 0; k < n; k++)
+		(void)f9_detail_key(&d, WIDTH, 6, F9_DOWN);
+	f9_detail_more(&d, WIDTH, 6, &above, &below);
+	ok = ok && d.top == n - 6 && above && !below &&
+	    f9_detail_key(&d, WIDTH, 6, F9_DOWN) == 0 &&
+	    dline_is(6, 5, "             0.000 s  dom0");
+	(void)f9_detail_key(&d, WIDTH, 6, F9_PGUP);
+	ok = ok && d.top == n - 6 - 5;
+	(void)f9_detail_key(&d, WIDTH, 6, F9_PGUP);
+	(void)f9_detail_key(&d, WIDTH, 6, F9_PGUP);
+	(void)f9_detail_key(&d, WIDTH, 6, F9_PGUP);
+	ok = ok && d.top == 0;
+	(void)f9_detail_key(&d, WIDTH, 6, F9_PGDN);
+	ok = ok && d.top == 5;
+	/* Lines that grew: the top kept in them. */
+	ok = ok && dline_is(n, 0, "  device     0000:00:02.0  gpu  8086:7d55  "
+	    "i915");
+	tally_check(ok, "nav: detail scrolls, every line reached, top kept "
+	    "in lines");
+
+	/* A group past the width wraps under its text. */
+	tower_fill();
+	(void)open_at("0000:01:00.0", NULL, NULL);
+	ok = dline_is(40, 2, "  group      1 shared: 0000:01:00.0, "
+	    "0000:01:00.1 audio vfio-pci, 0000:00:01.0 bridge");
+	n = f9_detail_lines(&d, 60);
+	f9_detail_line(&d, 60, n, 3, raw, sizeof(raw));
+	tally_detail("at 60: \"%s\"", raw);
+	ok = ok && strncmp(raw, "             ", 13) == 0 && raw[13] != ' ' &&
+	    n > f9_detail_lines(&d, WIDTH);
+	tally_check(ok, "detail: long line wraps under its text");
+
+	/* Words: labels, within the width, every kind. */
+	nuc_fill();
+	nuc_status();
+	f9_table_fill(&t, fn, NUC, &gs);
+	for (ok = true, i = 0; i < t.n; i++) {
+		(void)f9_detail_open(&d, &t, i);
+		f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
+		n = f9_detail_lines(&d, WIDTH);
+		for (k = -1; k < n; k++) {
+			f9_detail_line(&d, WIDTH, n, k, raw, sizeof(raw));
+			ok = ok && strstr(raw, " the ") == NULL &&
+			    strstr(raw, " a ") == NULL &&
+			    strlen(raw) <= WIDTH;
+		}
+	}
+	tally_check(ok, "detail words: labels only, within %d columns",
+	    WIDTH);
 }

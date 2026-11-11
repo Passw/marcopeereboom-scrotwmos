@@ -336,12 +336,12 @@ WHY=$(SWM_WPASS="$TEST_PASS" ram_why "$SCAN" "$RAM/ram.elf" "$WORK/esp" \
 # 1280x800, 8-pixel cells from x 8) and dark past them -- and the two non-bridge
 # functions of the ICH9 device (00:1f.2, 00:1f.3), one group, marked
 # shared (x 624..672).  The panel's body line i is at y 64 + 16 * i (its
-# iommu line, 2, at 96..112).  Its rows are not fixed: the GPU part, of
-# as many lines as the panel says it drew ("panel 9: gpu part N lines",
-# in the console's log), starts two lines under the approval ("panel 9:
-# approve line N"), then the ME's note ("panel 9: note N lines",
-# none when not said) and a line under it, then the devices' header, then
-# the seven devices, 00:1f.2 and 00:1f.3 the last two.
+# iommu line, 2, at 96..112).  Its rows are not fixed: the ME's note, of
+# as many lines as the panel says it drew ("panel 9: note N lines", in
+# the console's log, none when not said), starts two lines under the
+# approval ("panel 9: approve line N"), a line under it, then the
+# devices' header, then the seven devices, 00:1f.2 and 00:1f.3 the last
+# two.
 # dark: ppm_region's share under its band (exit 1), not an error (2).
 dark() {
 	"$PPM" "$@" 0.01 100 >/dev/null 2>&1
@@ -355,12 +355,10 @@ f9_ok() {
 f9_dev_y() {
 	_a=$(grep -a 'panel 9: approve line [0-9]*' "$1" | tail -1 |
 	    sed 's/.*panel 9: approve line \([0-9]*\).*/\1/')
-	_n=$(grep -a 'panel 9: gpu part [0-9]* lines' "$1" | tail -1 |
-	    sed 's/.*panel 9: gpu part \([0-9]*\) lines.*/\1/')
 	_m=$(grep -a 'panel 9: note [0-9]* lines' "$1" | tail -1 |
 	    sed 's/.*panel 9: note \([0-9]*\) lines.*/\1/')
-	[ -n "$_a" ] && [ -n "$_n" ] &&
-	    echo $((64 + 16 * (_a + 2 + _n + ${_m:-0} + 1 + $2)))
+	[ -n "$_a" ] &&
+	    echo $((64 + 16 * (_a + 2 + ${_m:-0} + 1 + $2)))
 }
 _y=$(f9_dev_y "$LOG" 6)
 f9_ok "$WORK/f9.ppm" 208 212 && [ -n "$_y" ] &&
