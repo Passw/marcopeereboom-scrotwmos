@@ -52,7 +52,11 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		50	/* v50: NET_STATUS's Wi-Fi card,
+#define HELPER_VERSION		51	/* v51: GPU_STATUS's net, each
+					 * network function's reason, and
+					 * wifi, F5's Wi-Fi card; the
+					 * reason MEASURING;
+					 * v50: NET_STATUS's Wi-Fi card,
 					 * each card's group sharer; the
 					 * reasons UNREAD, HOST, NO_STUB,
 					 * NO_GROUP, NOT_HELD;
@@ -322,7 +326,8 @@ _Static_assert(sizeof(struct helper_log_tail) ==
 #define HELPER_NET_UPLINK_GATE	13	/* it failed the gate */
 #define HELPER_NET_UPLINK_ROM	14	/* its ROM waits for approval */
 #define HELPER_NET_UPLINK_NOT	15	/* held for its hand-off */
-#define HELPER_NET_UPLINK_MAX	15
+#define HELPER_NET_UPLINK_MEASURING 16	/* GPU_STATUS's: measured now */
+#define HELPER_NET_UPLINK_MAX	16
 
 /*
  * A NIC measured on its box (doc/design-nic-measure.md, mon_nicm.h):
@@ -933,7 +938,14 @@ struct helper_gpu {
 	uint16_t	ats;		/* HELPER_ATS_*, the GPU's own */
 	char		drv[HELPER_GPU_DRV];	/* "" for none */
 	uint8_t		cls;		/* gpu.h GPU_CLASS_*, F9's word */
-	uint8_t		pad[3];		/* 0 */
+	/*
+	 * A network function's HELPER_NET_UPLINK_* (gpu.h dev_net_state):
+	 * MEASURING, HELD in the net VM's trunk, else why not; 0 for any
+	 * other.  wifi: 1 for the card F5 names Wi-Fi (dev_net_unwired).
+	 */
+	uint8_t		net;
+	uint8_t		wifi;
+	uint8_t		pad;		/* 0 */
 	/*
 	 * Its hand-off (doc/design-gpu-handoff.md, "What F4, F9 and the log
 	 * show"): gpu.h GPU_HAND_* and GPU_HELD_*, the check a hold names,

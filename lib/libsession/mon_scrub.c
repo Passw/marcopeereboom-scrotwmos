@@ -1181,18 +1181,13 @@ uint32_t
 mon_scrub_net_wifi(const struct dev_box *box, const int *trunk, size_t n,
     int *g, int *with)
 {
-	size_t	i;
-
 	*with = -1;
 	*g = -1;
 	if (box->box == GPU_BOX_SCAN_FAILED)
 		return (HELPER_NET_UPLINK_UNREAD);
 	if ((*g = dev_net_unwired(box)) < 0)
 		return (0);
-	for (i = 0; i < n; i++)
-		if (trunk[i] == *g)
-			return (HELPER_NET_UPLINK_HELD);
-	return (dev_net_why(box, (size_t)*g, with));
+	return (dev_net_state(box, trunk, n, -1, (size_t)*g, with));
 }
 
 int

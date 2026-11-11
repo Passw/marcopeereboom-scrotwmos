@@ -759,6 +759,21 @@ dev_net_why(const struct dev_box *box, size_t g, int *with)
 	return (HELPER_NET_UPLINK_NOT);
 }
 
+uint32_t
+dev_net_state(const struct dev_box *box, const int *trunk, size_t n,
+    int measuring, size_t g, int *with)
+{
+	size_t	i;
+
+	*with = -1;
+	if ((int)g == measuring)
+		return (HELPER_NET_UPLINK_MEASURING);
+	for (i = 0; trunk != NULL && i < n; i++)
+		if (trunk[i] == (int)g)
+			return (HELPER_NET_UPLINK_HELD);
+	return (dev_net_why(box, g, with));
+}
+
 int
 dev_net_unwired(const struct dev_box *box)
 {
@@ -782,16 +797,38 @@ gpu_kind(unsigned int cls)
 		unsigned int	 cls, mask;
 		const char	*word;
 	} k[] = {
+		/* A subclass the box has many of, first; then the base. */
 		{ GPU_NET_WIRED << 8, 0xffff00, "wired" },
-		{ GPU_CLASS_DISPLAY << 16, 0xff0000, "gpu" },
-		{ GPU_CLASS_ACCEL << 16, 0xff0000, "accel" },
 		{ 0x010800, 0xffff00, "nvme" },
-		{ 0x010000, 0xff0000, "storage" },
+		{ 0x010600, 0xffff00, "sata" },
+		{ 0x040300, 0xffff00, "audio" },
+		{ 0x070000, 0xffff00, "uart" },
+		{ 0x078000, 0xffff00, "mei" },
+		{ 0x0c0340, 0xffffff, "thunderbolt" },
 		{ 0x0c0300, 0xffff00, "usb" },
-		{ 0x040000, 0xff0000, "audio" },
+		{ 0x0c0500, 0xffff00, "smbus" },
+		{ 0x0c8000, 0xffff00, "serial" },
+		{ 0x000000, 0xff0000, "unclassed" },
+		{ 0x010000, 0xff0000, "storage" },
+		{ 0x020000, 0xff0000, "net" },
+		{ GPU_CLASS_DISPLAY << 16, 0xff0000, "gpu" },
+		{ 0x040000, 0xff0000, "media" },
 		{ 0x050000, 0xff0000, "ram" },
 		{ 0x060000, 0xff0000, "bridge" },
-		{ 0x0c0500, 0xffff00, "smbus" },
+		{ 0x070000, 0xff0000, "comm" },
+		{ 0x080000, 0xff0000, "system" },
+		{ 0x090000, 0xff0000, "input" },
+		{ 0x0a0000, 0xff0000, "dock" },
+		{ 0x0b0000, 0xff0000, "cpu" },
+		{ 0x0c0000, 0xff0000, "bus" },
+		{ 0x0d0000, 0xff0000, "radio" },
+		{ 0x0e0000, 0xff0000, "i2o" },
+		{ 0x0f0000, 0xff0000, "satellite" },
+		{ 0x100000, 0xff0000, "crypto" },
+		{ 0x110000, 0xff0000, "signal" },
+		{ GPU_CLASS_ACCEL << 16, 0xff0000, "accel" },
+		{ 0x130000, 0xff0000, "instrument" },
+		{ 0xff0000, 0xff0000, "vendor" },
 	};
 	size_t	i;
 
@@ -819,6 +856,7 @@ gpu_net_words(uint32_t why)
 		[HELPER_NET_UPLINK_GATE] = "failed DMA checks",
 		[HELPER_NET_UPLINK_ROM] = "ROM not approved",
 		[HELPER_NET_UPLINK_NOT] = "held, not given",
+		[HELPER_NET_UPLINK_MEASURING] = "measuring",
 	};
 
 	return (why <= HELPER_NET_UPLINK_MAX ? w[why] : NULL);
@@ -1956,13 +1994,14 @@ gpu_status_paths(const struct dev_box *box, size_t g)
 }
 
 void
-gpu_status_pack(const struct dev_box *box, struct helper_gpu_status *s)
+gpu_status_pack(const struct dev_box *box, const int *trunk, size_t n,
+    int measuring, struct helper_gpu_status *s)
 {
 	struct helper_gpu	*h;
 	const struct dev_one	*o;
 	const struct gpu_fn	*f;
 	size_t			 i, p;
-	int			 slot;
+	int			 slot, with, wifi = dev_net_unwired(box);
 
 	memset(s, 0, sizeof(*s));
 	s->box = (uint32_t)box->box;
@@ -1976,6 +2015,9 @@ gpu_status_pack(const struct dev_box *box, struct helper_gpu_status *s)
 		h->vendor = (uint16_t)f->vendor;
 		h->device = (uint16_t)f->device;
 		h->cls = (uint8_t)(f->cls >> 16);
+		h->net = gpu_is_net(f) ? (uint8_t)dev_net_state(box, trunk, n,
+		    measuring, i, &with) : 0;
+		h->wifi = (int)i == wifi;
 		h->where = o->where;
 		h->held = f->held ? 1 : 0;
 		h->first = o->first;
@@ -2272,6 +2314,69 @@ gpu_hand_status_line(const struct helper_gpu *g, char *buf, size_t len)
 		    g->user);
 }
 
+/* gpu_held_words's, a word or two for F9's table. */
+static const char *const	gpu_held_labels[] = {
+	[GPU_HELD_NONE] = "held",
+	[GPU_HELD_NO_RECORD] = "held: no ROM",
+	[GPU_HELD_ROM_CHANGED] = "held: ROM changed",
+	[GPU_HELD_ROM_CHANGED_VM] = "held: ROM changed",
+	[GPU_HELD_ROM_UNREAD] = "held: ROM unread",
+	[GPU_HELD_RECORD_BAD] = "held: record bad",
+	[GPU_HELD_RESET] = "held: reset failed",
+	[GPU_HELD_SETUP] = "held: setup failed",
+	[GPU_HELD_WEDGED] = "held: wedged",
+	[GPU_HELD_TOPOLOGY] = "held: topology",
+	[GPU_HELD_REFUSED] = "held: check",
+	[GPU_HELD_LEFT] = "held: vfio-pci",
+	[GPU_HELD_HANDOFF] = "held: hand-off",
+	[GPU_HELD_GATE] = "held: check",
+	[GPU_HELD_FD_LIVES] = "held: fd lives",
+	[GPU_HELD_TAKEN] = "held: taken",
+	[GPU_HELD_USED] = "held: used",
+	[GPU_HELD_MEASURED] = "held: measured",
+};
+_Static_assert(sizeof(gpu_held_labels) / sizeof(gpu_held_labels[0]) ==
+    GPU_HELD_MAX + 1, "a label each held reason");
+
+void
+gpu_hand_label(const struct helper_gpu *h, char *buf, size_t len)
+{
+	const struct gpu_row	*r = NULL;
+	size_t			 p;
+
+	for (p = 0; p < HELPER_GPU_PATHS; p++)
+		if (status_path[p] == GPU_VFIO && h->row[p] != GPU_ROW_NONE &&
+		    h->row[p] < gpu_nrows)
+			r = &gpu_rows[h->row[p]];
+	if (h->where == GPU_DISPLAY)
+		(void)strlcpy(buf, "display", len);
+	else if (!h->held)
+		(void)strlcpy(buf, "released", len);
+	else if (r == NULL)
+		(void)strlcpy(buf, "held: not in table", len);
+	else if (r->state != GPU_ALLOWED)
+		(void)snprintf(buf, len, "held: row %s",
+		    gpu_state_words(r->state));
+	else if (h->first == GPU_GATE_NOT_RUN)
+		(void)strlcpy(buf, "held: gate not run", len);
+	else if (h->hand == GPU_HAND_CHECK && h->fails != 0)
+		(void)snprintf(buf, len, "held: check %u", h->first);
+	else if (h->hand == GPU_HAND_READY)
+		(void)strlcpy(buf, "ready: graphics", len);
+	else if (h->hand == GPU_HAND_IN_USE)
+		(void)strlcpy(buf, "in use", len);
+	else if (h->hand != GPU_HAND_HELD)
+		(void)strlcpy(buf, "checking", len);
+	else if (h->hand_why > GPU_HELD_MAX ||
+	    gpu_held_labels[h->hand_why] == NULL)
+		(void)strlcpy(buf, "held: ?", len);
+	else if (h->hand_why == GPU_HELD_REFUSED ||
+	    h->hand_why == GPU_HELD_GATE)
+		(void)snprintf(buf, len, "held: check %u", h->hand_check);
+	else
+		(void)strlcpy(buf, gpu_held_labels[h->hand_why], len);
+}
+
 void
 gpu_rom_line(const struct helper_gpu_rom *r, const char *state, char *buf,
     size_t len)
@@ -2356,7 +2461,10 @@ gpu_status_check(struct helper_gpu_status *s)
 		    (h->ats & ~(HELPER_ATS_CAP | HELPER_ATS_ON |
 		    HELPER_ATS_UNREAD)) != 0 ||
 		    ((h->ats & HELPER_ATS_ON) && !(h->ats & HELPER_ATS_CAP)) ||
-		    h->pad[0] != 0 || h->pad[1] != 0 || h->pad[2] != 0 ||
+		    (h->cls == GPU_CLASS_NETWORK ?
+		    h->net < HELPER_NET_UPLINK_HELD ||
+		    h->net > HELPER_NET_UPLINK_MAX : h->net != 0) ||
+		    h->wifi > (h->cls == GPU_CLASS_NETWORK) || h->pad != 0 ||
 		    gpu_hand_check(h) != 0)
 			return (-1);
 		for (p = 0; p < HELPER_GPU_PATHS; p++)

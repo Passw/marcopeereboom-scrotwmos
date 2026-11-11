@@ -35,6 +35,7 @@
 #include "bin/swm-wl/guru_set.h"
 #include "bin/swm-wl/wl_f11.h"
 #include "bin/swm-wl/wl_f6.h"
+#include "bin/swm-wl/wl_f9.h"
 #include "bin/swm-wl/wl_gate.h"
 #include "lib/libsession/alert.h"
 #include "lib/libsession/gpu.h"
@@ -3430,24 +3431,20 @@ f5_line(char *raw, size_t len, int idx)
  * AMD-Vi unit's features as hex; the groups' domain types counted, DMA-FQ
  * said lazy; the Intel ME or the AMD PSP, from the monitor's FW_STATUS:
  * each reads every page and no IOMMU stops it, so F9 says so whenever
- * one answered; then each PCI device by its group, its address, its
- * slot's name, its class and its driver.  A group of more than one
- * function, its bridges not counted, is marked shared, with its group in
- * hex to tell two such groups apart: none of them is kept from the
- * others' memory.  A group a guest's VMM has (vfio) is marked with the
- * VM's session, from GPU_STATUS.  Sampled on open from sysfs, plain
+ * one answered; then the device table (wl_f9.c): a row each PCI
+ * function, bridges counted.  Sampled on open from sysfs, plain
  * attributes, no
  * device lock (a group's type takes the group's mutex, held while a
- * device joins or leaves it, not through a probe); Up and Down scroll the devices a row, Page Up and Page
- * Down a page, a real keyboard's alone on an F9 one opened, as F1.
+ * device joins or leaves it, not through a probe); Up and Down select a
+ * row, Page Up and Page Down scroll a page, a real keyboard's alone on
+ * an F9 one opened, as F1.
  */
 #define F9_UNITS	3
-#define F9_DEVS		96
 /*
  * The fixed lines: the CPU, the IOMMU and its units, the groups, as many
  * as this host has; a line under them the approval, alone (f9_appr_l),
  * always said; then the scrolled lines, from f9_dev0: the GPU part, the
- * ME's note, the devices' table, a line apart each.
+ * ME's note, the device table, a line apart each.
  */
 
 struct f9_unit {
@@ -3457,16 +3454,6 @@ struct f9_unit {
 	uint64_t	cap, ecap;	/* VT-d's; AMD-Vi's features in ecap */
 };
 
-struct f9_dev {
-	char		addr[16];
-	char		slot[16];
-	char		drv[24];
-	unsigned int	cls;
-	int		group;		/* -1: none */
-	bool		shared;
-	char		vm[HELPER_GPU_USER];	/* its group's VM, or "" */
-};
-
 static char		f9_cpu[16];
 static char		f9_kind[8];	/* "VT-d", "AMD-Vi", "" */
 static struct f9_unit	f9u[F9_UNITS];
@@ -3474,8 +3461,8 @@ static int		f9u_n, f9u_more;
 static int		f9_ngroups;
 static int		f9_appr_l, f9_dev0;	/* f9_sample's */
 static int		f9_types[5];	/* DMA, DMA-FQ, identity, blocked, ? */
-static struct f9_dev	f9d[F9_DEVS];
-static int		f9d_n, f9d_more, f9_top;
+static struct f9_table	f9t;
+static struct f9_view	f9v;
 /*
  * The GPU part, the first lines F9 scrolls: the monitor's box (GPU_STATUS,
  * the gate's results), each GPU and what a VM gets on it, in words from
@@ -3490,7 +3477,7 @@ static int		f9g_n;
 static int		f9_note_n;	/* the ME's note's lines, as last drawn */
 static int		f9_gpu_n(void);
 
-/* The devices' rows: the body's from f9_dev0 down, 0 when it ends above. */
+/* The scrolled lines: the body's from f9_dev0 down, 0 when it ends above. */
 static int
 f9_rows(void)
 {
@@ -3498,13 +3485,13 @@ f9_rows(void)
 }
 
 /*
- * The lines F9 scrolls: the GPU part, the ME's note and a line, the
- * devices' header, each device, "and N more".
+ * The part above the device table, its lines: the GPU part, the ME's
+ * note and a line.
  */
 static int
-f9_len(void)
+f9_part(void)
 {
-	return (f9_gpu_n() + f9_note_n + 1 + 1 + f9d_n + (f9d_more > 0));
+	return (f9_gpu_n() + f9_note_n + 1);
 }
 
 /* A path set in words: "native context, gfx VM (Venus)", "no path". */
@@ -3665,6 +3652,7 @@ f9_gpu_one(const struct helper_gpu *h)
  * "" none; the last answer's words, until F9 closes.
  */
 static struct helper_gpu_status	 f9_gs;
+static bool			 f9_gs_ok;
 static char			 f9_ask[HELPER_GPU_ADDR];
 static char			 f9_answer[96];
 static const char		*f9_answer_tag = "APPROVE";
@@ -3748,7 +3736,7 @@ f9_gpu_sample(void)
 	int				 ok, nh, k;
 
 	f9g_n = 0;
-	ok = privsep_gpu_status(sp) == 0;
+	ok = f9_gs_ok = privsep_gpu_status(sp) == 0;
 	for (i = 0; ok && i < sp->n; i++)
 		gave |= sp->g[i].paths;
 	f9_paths(w, sizeof(w), (uint8_t)gave);
@@ -3865,10 +3853,8 @@ f9_sample(void)
 {
 	static const char	*dtype[] = { "DMA", "DMA-FQ", "identity",
 				    "blocked" };
-	struct f9_dev		 t;
-	const struct helper_gpu	*h;
 	struct gpu_fn		*fn;
-	size_t			 fnn, fi;
+	size_t			 fnn;
 	struct dirent		*de;
 	DIR			*d;
 	FILE			*f;
@@ -3876,7 +3862,7 @@ f9_sample(void)
 	char			 path[PATH_MAX], v[64], *p, *e;
 	size_t			 cn;
 	static int		 said = -1;
-	int			 i, j, k;
+	int			 k;
 
 	/* The cpu's flags: vmx or svm, the first cpu's, its line whole. */
 	f9_cpu[0] = '\0';
@@ -3972,96 +3958,13 @@ f9_sample(void)
 		said = f9_appr_l;
 	}
 
-	/* The devices, each its group, slot, class and driver (gpu_scan). */
-	f9d_n = f9d_more = 0;
-	if ((fn = gpu_scan("/sys", &fnn)) != NULL) {
-		for (fi = 0; fi < fnn; fi++) {
-			if (f9d_n == F9_DEVS) {
-				f9d_more++;
-				continue;
-			}
-			memset(&t, 0, sizeof(t));
-			(void)strlcpy(t.addr, fn[fi].addr, sizeof(t.addr));
-			t.cls = fn[fi].cls;
-			t.group = fn[fi].group;
-			(void)strlcpy(t.drv, fn[fi].drv[0] != '\0' ?
-			    fn[fi].drv : "none", sizeof(t.drv));
-			f9d[f9d_n++] = t;
-		}
-		free(fn);
-	}
+	/* The GPU part, then the device table on its GPU_STATUS. */
 	f9_gpu_sample();
-	/* A slot names its bus and device: domain:bus:dev, no function. */
-	if ((d = opendir("/sys/bus/pci/slots")) != NULL) {
-		while ((de = readdir(d)) != NULL) {
-			if (de->d_name[0] == '.')
-				continue;
-			(void)snprintf(path, sizeof(path),
-			    "/sys/bus/pci/slots/%s/address", de->d_name);
-			f7_read(path, v, sizeof(v));
-			for (i = 0; v[0] != '\0' && i < f9d_n; i++)
-				if (strncmp(f9d[i].addr, v, strlen(v)) == 0 &&
-				    f9d[i].addr[strlen(v)] == '.')
-					(void)strlcpy(f9d[i].slot, de->d_name,
-					    sizeof(f9d[i].slot));
-		}
-		(void)closedir(d);
-	}
-	/* By group, then address; none last. */
-	for (i = 1; i < f9d_n; i++)
-		for (j = i; j > 0 && ((unsigned int)f9d[j - 1].group >
-		    (unsigned int)f9d[j].group || (f9d[j - 1].group ==
-		    f9d[j].group && strcmp(f9d[j - 1].addr, f9d[j].addr) >
-		    0)); j--) {
-			t = f9d[j];
-			f9d[j] = f9d[j - 1];
-			f9d[j - 1] = t;
-		}
-	/* Shared: more than one function in its group, bridges not. */
-	for (i = 0; i < f9d_n; i++) {
-		for (j = k = 0; j < f9d_n; j++)
-			if (f9d[j].group == f9d[i].group &&
-			    f9d[j].cls >> 16 != 0x06)
-				k++;
-		f9d[i].shared = f9d[i].group >= 0 && f9d[i].cls >> 16 !=
-		    0x06 && k > 1;
-	}
-	/* A VM's: the group a guest's VMM has, its functions but bridges. */
-	for (fi = 0; fi < f9_gs.n; fi++) {
-		h = &f9_gs.g[fi];
-		if (h->hand != GPU_HAND_IN_USE || h->user[0] == '\0')
-			continue;
-		for (j = 0; j < f9d_n && strcmp(f9d[j].addr, h->addr) != 0;
-		    j++)
-			;
-		for (i = 0; i < f9d_n; i++)
-			if (i == j || (j < f9d_n && f9d[j].group >= 0 &&
-			    f9d[i].group == f9d[j].group &&
-			    f9d[i].cls >> 16 != 0x06))
-				(void)strlcpy(f9d[i].vm, h->user,
-				    sizeof(f9d[i].vm));
-	}
+	fn = gpu_scan("/sys", &fnn);
+	f9_table_fill(&f9t, fn, fn != NULL ? fnn : 0, f9_gs_ok ? &f9_gs :
+	    NULL);
+	free(fn);
 	f9_appr_build();
-}
-
-/* A PCI device's base class (the PCI SIG's codes), in words. */
-static const char *
-f9_class(unsigned int cls)
-{
-	static const char *const	base[] = { "unclassified", "storage",
-					    "network", "display", "multimedia",
-					    "memory", "bridge", "communication",
-					    "system peripheral", "input",
-					    "docking station", "processor",
-					    "serial bus", "wireless",
-					    "intelligent i/o", "satellite",
-					    "encryption", "signal processing",
-					    "accelerator", "instrumentation" };
-
-	cls >>= 16;
-	if (cls < sizeof(base) / sizeof(base[0]))
-		return (base[cls]);
-	return (cls == 0xff ? "vendor's own" : "unknown");
 }
 
 /*
@@ -4175,18 +4078,20 @@ f9_line(char *raw, size_t len, int idx)
 				    "identity: not translated", "blocked",
 				    "unknown" };
 	const struct f9_unit	*u;
-	const struct f9_dev	*p;
 	char			 note[256];
-	char			 g[16], with[64];
 	int			 i, k, n;
 
 	f9_note(note, sizeof(note));
 	if ((k = f9_wrap_n(note, panel_width - 2, 2)) != f9_note_n)
 		warnx("panel 9: note %d lines", k);
 	f9_note_n = k;
-	if (idx == 0)
-		(void)snprintf(raw, len, "%sUp Down PgUp PgDn scroll    Esc "
-		    "closes", f9_waits ? "Enter approves    " : "");
+	if (idx == 0) {
+		/* Drawn first: the selection kept in the table as it is now. */
+		f9_view_fix(&f9v, &f9t, f9_rows(), f9_part());
+		(void)snprintf(raw, len, "Up/Down selects    %sPgUp PgDn "
+		    "scroll    Esc closes", f9_waits ? "Enter: approve GPU    " :
+		    "");
+	}
 	else if (idx == 1)
 		(void)snprintf(raw, len, "  %-8s %s", "cpu", f9_cpu[0] != '\0' ?
 		    f9_cpu : "none, or off in the firmware");
@@ -4230,8 +4135,9 @@ f9_line(char *raw, size_t len, int idx)
 	} else if (idx == f9_appr_l)
 		(void)snprintf(raw, len, "%s", f9_appr);
 	else if (idx >= f9_dev0 && idx - f9_dev0 < f9_rows()) {
-		i = f9_top + idx - f9_dev0;
-		for (k = 0; k < f9g_n; k++) {
+		i = f9_view_line(&f9v, &f9t, f9_rows(), f9_part(),
+		    idx - f9_dev0, raw, len);
+		for (k = 0; i >= 0 && k < f9g_n; k++) {
 			if (i < (n = f9_gpu_wrap(k, 0, NULL, 0))) {
 				(void)f9_gpu_wrap(k, i, raw, len);
 				return;
@@ -4239,52 +4145,11 @@ f9_line(char *raw, size_t len, int idx)
 			i -= n;
 		}
 		/* The ME's note, last before the devices, a line under it. */
-		if (i < f9_note_n) {
+		if (i >= 0 && i < f9_note_n)
 			f9_wrap(note, panel_width - 2, 2, i, raw, len);
-			return;
-		}
-		i -= f9_note_n;
-		if (i == 0)
-			return;
-		i--;
-		if (i == 0) {
-			(void)snprintf(raw, len, "  %5s  %-13s  %-8s  %-17s  "
-			    "%-20s", "group", "address", "slot", "class",
-			    "driver");
-			if (f9_len() > f9_rows())
-				(void)snprintf(raw + strlen(raw), len -
-				    strlen(raw), "  (%d of %d)", f9_top + 1,
-				    f9_len());
-			return;
-		}
-		i--;
-		if (i == f9d_n && f9d_more > 0) {
-			(void)snprintf(raw, len, "  and %d more", f9d_more);
-			return;
-		}
-		if (i >= f9d_n)
-			return;
-		p = &f9d[i];
-		if (p->group >= 0)
-			(void)snprintf(g, sizeof(g), "%d", p->group);
-		else
-			(void)strlcpy(g, "-", sizeof(g));
-		with[0] = '\0';
-		if (p->shared)
-			f9_cat(with, sizeof(with), "  shared [%x]", p->group);
-		if (p->vm[0] != '\0')
-			f9_cat(with, sizeof(with), "  vm [%s]", p->vm);
-		(void)snprintf(raw, len, "  %5s  %-13.13s  %-8.8s  %-17s  "
-		    "%-20.20s%s", g, p->addr, p->slot[0] != '\0' ? p->slot :
-		    "-", f9_class(p->cls), p->drv, with);
 	}
 }
 
-/*
- * A key on F9: Up and Down scroll the devices a row, Page Up and Page
- * Down a page; only a real keyboard's on an F9 a real keyboard opened,
- * as F1's.
- */
 /*
  * Delete asks to evict the first ROM record; Tab the next, round to the
  * first; y then evicts it (GPU_REVOKE), any other key asks no more.  A
@@ -4386,10 +4251,16 @@ f9_approve_key(xkb_keysym_t sym, bool real)
 	return (true);
 }
 
+/*
+ * A key on F9: Up and Down select a row of the device table, its body
+ * scrolled under its header to it; Page Up and Page Down scroll the GPU
+ * part above it; only a real keyboard's on an F9 a real keyboard opened,
+ * as F1's.
+ */
 static void
 f9_key(xkb_keysym_t sym, bool real)
 {
-	int	max = f9_len() - f9_rows(), page;
+	int	key;
 
 	if (panel_real && !real) {
 		warnx("panel 9: a client's keyboard cannot scroll");
@@ -4397,20 +4268,10 @@ f9_key(xkb_keysym_t sym, bool real)
 	}
 	if (f9_approve_key(sym, real))
 		return;
-	if (max < 0)
-		max = 0;
-	page = f9_rows() > 1 ? f9_rows() - 1 : 1;
-	if (sym == XKB_KEY_Up && f9_top > 0)
-		f9_top--;
-	else if (sym == XKB_KEY_Down && f9_top < max)
-		f9_top++;
-	else if (sym == XKB_KEY_Next && f9_top < max)
-		f9_top = f9_top + page < max ? f9_top + page : max;
-	else if (sym == XKB_KEY_Prior && f9_top > 0)
-		f9_top = f9_top > page ? f9_top - page : 0;
-	else
-		return;
-	panel_draw();
+	key = sym == XKB_KEY_Up ? F9_UP : sym == XKB_KEY_Down ? F9_DOWN :
+	    sym == XKB_KEY_Prior ? F9_PGUP : sym == XKB_KEY_Next ? F9_PGDN : 0;
+	if (key != 0 && f9_view_key(&f9v, &f9t, f9_rows(), f9_part(), key))
+		panel_draw();
 }
 
 /*
@@ -5847,10 +5708,12 @@ panel_draw(void)
 	}
 	if (panel_open == 3 && f3_ok)
 		panel_more(&g, f3_back + f3_shown() < f3.total, f3_back > 0);
-	else if (panel_open == 9)
-		panel_more(&g, f9_top > 0,
-		    f9_top + f9_rows() < f9_len());
-	else if (panel_open == 1 && f1_sel != F1_ABOUT)
+	else if (panel_open == 9) {
+		bool	above, below;
+
+		f9_view_more(&f9v, &f9t, f9_rows(), f9_part(), &above, &below);
+		panel_more(&g, above, below);
+	} else if (panel_open == 1 && f1_sel != F1_ABOUT)
 		panel_more(&g, f1_top > 0, f1_top + f1_rows() < f1_text_len());
 	else if (panel_open == PANEL_UNICONIFY) {
 		struct un_rows	u;
@@ -6415,7 +6278,7 @@ panel_toggle(int n, bool real)
 		f8_sample();
 		break;
 	case 9:
-		f9_top = 0;
+		memset(&f9v, 0, sizeof(f9v));
 		f9_ask[0] = f9_answer[0] = '\0';
 		f9_ev.addr[0] = '\0';
 		f9_sample();

@@ -4777,8 +4777,10 @@ static void
 unit_cases(void)
 {
 	static struct helper_gpu_status	 s;
+	static const int		 trunk[] = { 2 };
 	struct gpu_fn			 fn[5];
 	struct dev_box			 b;
+	int				 with;
 
 	mem_fn(&fn[0], "0000:00:02.0", 0x8086, 0x9a49, "i915",
 	    GPU_PARENT_ROOT, 0);
@@ -4807,10 +4809,49 @@ unit_cases(void)
 	    row_of(&b, 1, GPU_VFIO)->state == GPU_UNMEASURED &&
 	    row_of(&b, 2, GPU_VFIO) == NULL,
 	    "held: the network row, not measured; on r8169: no row");
-	gpu_status_pack(&b, &s);
+	gpu_status_pack(&b, NULL, 0, -1, &s);
 	ASSERT(gpu_status_check(&s) == 0 && s.n == 3 &&
 	    s.g[1].cls == GPU_CLASS_NETWORK && s.g[1].where == GPU_NET &&
 	    s.g[1].paths == 0, "GPU_STATUS carries the NIC, no path");
+	ASSERT(s.g[0].net == 0 && s.g[1].net == HELPER_NET_UPLINK_GROUP &&
+	    s.g[2].net == HELPER_NET_UPLINK_NOT_HELD,
+	    "GPU_STATUS: each NIC's dev_net_why, none for a GPU");
+	s.g[0].net = HELPER_NET_UPLINK_GROUP;
+	ASSERT(gpu_status_check(&s) != 0, "a GPU's reason: refused");
+	s.g[0].net = 0;
+	s.g[1].net = 0;
+	ASSERT(gpu_status_check(&s) != 0, "a NIC with no reason: refused");
+	s.g[1].net = HELPER_NET_UPLINK_MAX + 1;
+	ASSERT(gpu_status_check(&s) != 0, "a reason past MAX: refused");
+	/* One rule a card is in the net VM, GPU_STATUS's and F5's. */
+	gpu_status_pack(&b, trunk, nitems(trunk), 1, &s);
+	ASSERT(gpu_status_check(&s) == 0 &&
+	    s.g[2].net == HELPER_NET_UPLINK_HELD &&
+	    s.g[1].net == HELPER_NET_UPLINK_MEASURING &&
+	    s.g[0].net == 0 && s.g[0].wifi == 0 && s.g[1].wifi == 0 &&
+	    s.g[2].wifi == 0, "GPU_STATUS: the trunk's NIC HELD, the "
+	    "one measuring MEASURING, no Wi-Fi card wired");
+	ASSERT(dev_net_state(&b, trunk, nitems(trunk), -1, 2, &with) ==
+	    HELPER_NET_UPLINK_HELD && with == -1 &&
+	    dev_net_state(&b, NULL, 0, -1, 1, &with) ==
+	    dev_net_why(&b, 1, &with) &&
+	    dev_net_state(&b, trunk, nitems(trunk), 2, 2, &with) ==
+	    HELPER_NET_UPLINK_MEASURING, "dev_net_state: measuring, "
+	    "then the trunk, then dev_net_why");
+	b.g[1].hand = GPU_HAND_READY;
+	gpu_status_pack(&b, NULL, 0, -1, &s);
+	ASSERT(s.g[1].net != HELPER_NET_UPLINK_HELD,
+	    "a READY card not in the trunk: not in net VM");
+	b.g[1].hand = 0;
+	s.g[0].wifi = 1;
+	ASSERT(gpu_status_check(&s) != 0, "a GPU as Wi-Fi: refused");
+	s.g[0].wifi = 0;
+	fn[1].cls = 0x028000;
+	gpu_status_pack(&b, NULL, 0, -1, &s);
+	ASSERT(s.g[1].wifi == 1 && s.g[2].wifi == 0 &&
+	    gpu_status_check(&s) == 0, "GPU_STATUS: F5's Wi-Fi card "
+	    "marked");
+	fn[1].cls = 0x020000;
 	b.g[1].where = GPU_EXTERNAL;
 	dev_box_rows(&b);
 	ASSERT(row_of(&b, 1, GPU_VFIO) == NULL,
@@ -4832,12 +4873,12 @@ shared_status_cases(void)
 	mem_fn(&fn[0], "0000:00:02.0", 0x8086, 0x9a49, "i915",
 	    GPU_PARENT_ROOT, 0);
 	mem_box(&b, fn, 1, 0);
-	gpu_status_pack(&b, &s);
+	gpu_status_pack(&b, NULL, 0, -1, &s);
 	ASSERT(gpu_status_check(&s) == 0 && s.n == 1 &&
 	    s.g[0].paths == (GPU_NCTX | GPU_GFXVM),
 	    "held: native context and the gfx VM");
 	b.box = GPU_BOX_SHARED;
-	gpu_status_pack(&b, &s);
+	gpu_status_pack(&b, NULL, 0, -1, &s);
 	ASSERT(gpu_status_check(&s) == 0 && s.n == 1 &&
 	    s.g[0].paths == GPU_NCTX, "shared: native context, no gfx VM");
 	PASS("gpu: F9's paths: byol's shared box shows no gfx VM");
@@ -5373,11 +5414,20 @@ net_why_cases(void)
 	    "8086:a0f0: not listed\n") == 0, "stick: Wi-Fi alone: unlisted "
 	    "said, not measured not");
 	ASSERT(strcmp(gpu_kind(0x0c0330), "usb") == 0 &&
-	    strcmp(gpu_kind(0x028000), "other") == 0 &&
+	    strcmp(gpu_kind(0x028000), "net") == 0 &&
 	    strcmp(gpu_kind(0x020000), "wired") == 0 &&
 	    strcmp(gpu_kind(0x050000), "ram") == 0 &&
-	    strcmp(gpu_kind(0xff0000), "other") == 0, "kinds by class: 0x0280 "
-	    "other, Wi-Fi only with a wireless driver");
+	    strcmp(gpu_kind(0x078000), "mei") == 0 &&
+	    strcmp(gpu_kind(0x0c0340), "thunderbolt") == 0 &&
+	    strcmp(gpu_kind(0x0c8000), "serial") == 0 &&
+	    strcmp(gpu_kind(0x010802), "nvme") == 0 &&
+	    strcmp(gpu_kind(0x040300), "audio") == 0 &&
+	    strcmp(gpu_kind(0x038000), "gpu") == 0 &&
+	    strcmp(gpu_kind(0x120000), "accel") == 0 &&
+	    strcmp(gpu_kind(0x088000), "system") == 0 &&
+	    strcmp(gpu_kind(0xff0000), "vendor") == 0 &&
+	    strcmp(gpu_kind(0x200000), "other") == 0, "kinds by class: 0x0280 "
+	    "net (F9 says wifi for F5's card), other only past the classes");
 	ASSERT(gpu_net_words(0) == NULL &&
 	    gpu_net_words(HELPER_NET_UPLINK_NONE) == NULL &&
 	    gpu_net_words(HELPER_NET_UPLINK_MAX + 1) == NULL, "no words for "
@@ -5509,7 +5559,7 @@ gpu_status_box(struct helper_gpu_status *s)
 	b.g[3].first = 0;
 	b.g[3].unproven = 1U << 8;
 	fn[5].cls = 0x120000;	/* an NPU: F9 says "accel" */
-	gpu_status_pack(&b, s);
+	gpu_status_pack(&b, NULL, 0, -1, s);
 	/* This boot's hangs: a VM's, then no one's, the newest first. */
 	s->hangs.count[HELPER_HANG_VM] = 3;
 	s->hangs.count[HELPER_HANG_NOONE] = 1;

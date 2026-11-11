@@ -314,9 +314,8 @@ uint32_t	mon_scrub_net_uplink(const struct dev_box *, int trunk,
 
 /*
  * F5's Wi-Fi card, dev_net_unwired's, its index in *g (-1 none):
- * HELPER_NET_UPLINK_HELD when one of the trunk's n NICs (trunk, -1 none),
- * else dev_net_why's reason and with in *with (-1); 0 with no such card;
- * UNREAD with no scan of the box.
+ * dev_net_state on the trunk's n NICs (trunk), its with in *with (-1);
+ * 0 with no such card; UNREAD with no scan of the box.
  */
 uint32_t	mon_scrub_net_wifi(const struct dev_box *, const int *trunk,
 		    size_t n, int *g, int *with);

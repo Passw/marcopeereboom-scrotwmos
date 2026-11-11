@@ -1417,45 +1417,40 @@ iommu_line_len(void)
 }
 
 /*
- * The length, in cells, of F9's device row row (0 the first) on this
- * host, 0 for none, as F9 lists them: each PCI device by its group (none
- * last), then its address.  34 cells to the class, padded to 17 (no class
- * word is longer), two, then the driver ("none" for none), or, when the
- * device's group has more than one function not a bridge (class 06) and
- * it is not one, the driver padded to 20 and "  shared [<group, hex>]".
- * *shared says which.  No VM has a device here: no "  vm [..]".
+ * F9's device table on this host (bin/swm-wl/wl_f9.c), as F9 lists it
+ * with no GPU_STATUS entry (no monitor, or one not PID 1, holds none):
+ * each function not a bridge (class 06) by address, its row's length in
+ * cells into len[], 81 cells to its state, then the state by its driver
+ * ("no driver", "held" for pci-stub or vfio-pci, else "in use").  The
+ * rows, at most max; the bridges into *bridges.
  */
+#define F9_STATE_COL	81
 static int
-iommu_dev_len(int row, int *shared)
+iommu_rows(int len[], int max, int *bridges)
 {
-	static char	 addr[128][16], drv[128][24];
-	static int	 grp[128], bridge[128], at[128];
+	static char	 addr[128][16];
+	char		 drv[128][24];
 	struct dirent	*de;
 	DIR		*d;
-	char		 path[PATH_MAX], v[64], l[256], *p;
+	char		 path[PATH_MAX], v[64], l[256], t[16], *p;
 	ssize_t		 n;
-	int		 i, j, k, t, nd = 0;
+	int		 i, j, nd = 0;
 
-	*shared = 0;
+	*bridges = 0;
 	if ((d = opendir("/sys/bus/pci/devices")) == NULL)
 		return (0);
-	while ((de = readdir(d)) != NULL && nd < 128) {
+	while ((de = readdir(d)) != NULL && nd < 128 && nd < max) {
 		if (de->d_name[0] == '.')
 			continue;
-		(void)strlcpy(addr[nd], de->d_name, sizeof(addr[nd]));
 		(void)snprintf(path, sizeof(path),
 		    "/sys/bus/pci/devices/%s/class", de->d_name);
 		sys_line(path, v, sizeof(v));
-		bridge[nd] = strtoul(v, NULL, 16) >> 16 == 0x06;
-		grp[nd] = -1;
-		(void)snprintf(path, sizeof(path),
-		    "/sys/bus/pci/devices/%s/iommu_group", de->d_name);
-		if ((n = readlink(path, l, sizeof(l) - 1)) > 0) {
-			l[n] = '\0';
-			p = strrchr(l, '/');
-			grp[nd] = (int)strtol(p != NULL ? p + 1 : l, NULL, 10);
+		if (strtoul(v, NULL, 16) >> 16 == 0x06) {
+			(*bridges)++;
+			continue;
 		}
-		(void)strlcpy(drv[nd], "none", sizeof(drv[nd]));
+		(void)strlcpy(addr[nd], de->d_name, sizeof(addr[nd]));
+		drv[nd][0] = '\0';
 		(void)snprintf(path, sizeof(path),
 		    "/sys/bus/pci/devices/%s/driver", de->d_name);
 		if ((n = readlink(path, l, sizeof(l) - 1)) > 0) {
@@ -1464,29 +1459,22 @@ iommu_dev_len(int row, int *shared)
 			(void)strlcpy(drv[nd], p != NULL ? p + 1 : l,
 			    sizeof(drv[nd]));
 		}
-		at[nd] = nd;
+		len[nd] = F9_STATE_COL + (int)strlen(drv[nd][0] == '\0' ?
+		    "no driver" : strcmp(drv[nd], "pci-stub") == 0 ||
+		    strcmp(drv[nd], "vfio-pci") == 0 ? "held" : "in use");
 		nd++;
 	}
 	(void)closedir(d);
 	for (i = 1; i < nd; i++)
-		for (j = i; j > 0 && ((unsigned int)grp[at[j - 1]] >
-		    (unsigned int)grp[at[j]] || (grp[at[j - 1]] ==
-		    grp[at[j]] && strcmp(addr[at[j - 1]], addr[at[j]]) > 0));
-		    j--) {
-			t = at[j];
-			at[j] = at[j - 1];
-			at[j - 1] = t;
+		for (j = i; j > 0 && strcmp(addr[j - 1], addr[j]) > 0; j--) {
+			(void)strlcpy(t, addr[j], sizeof(t));
+			(void)strlcpy(addr[j], addr[j - 1], sizeof(addr[j]));
+			(void)strlcpy(addr[j - 1], t, sizeof(addr[j - 1]));
+			n = len[j];
+			len[j] = len[j - 1];
+			len[j - 1] = (int)n;
 		}
-	if (row >= nd)
-		return (0);
-	i = at[row];
-	for (j = k = 0; j < nd; j++)
-		if (grp[j] == grp[i] && !bridge[j])
-			k++;
-	*shared = grp[i] >= 0 && !bridge[i] && k > 1;
-	return (*shared ? 34 + 17 + 2 + 20 + 8 + snprintf(NULL, 0, " [%x]",
-	    grp[i]) :
-	    34 + 17 + 2 + (int)strnlen(drv[i], 20));
+	return (nd);
 }
 
 /*
@@ -1632,7 +1620,7 @@ panel_legs(void)
 	pid_t	cw, lk;
 	char	more[sizeof(panel_conf) + 64];
 	int	a9, dy, fi, fo, g = 0, g9, gm, gp, gy, i, n9, nk, nl, ok, r;
-	int	rows9, s, sh, y;
+	int	rows9, s, sh, y, y0, nd, nb, n, t9, dl[128];
 	char	nm[32], sp[PATH_MAX + 32];
 
 	(void)snprintf(conf, sizeof(conf), "%s/p.conf", work);
@@ -1704,8 +1692,8 @@ panel_legs(void)
 	/*
 	 * F9 is the IOMMU (About is F1's): its iommu line and
 	 * its device rows end where this host's do, to the cell -- each
-	 * device's driver, or a shared group's mark past it -- below its GPU
-	 * part, moved down by the length the compositor printed.
+	 * device's state -- below its GPU part, moved down by the length the
+	 * compositor printed.
 	 */
 	check(alt("F9") == 0 && seen(log, "panel 9: open", 0) &&
 	    green("p9") == 1, "MOD+F9 draws iommu");
@@ -1758,47 +1746,54 @@ panel_legs(void)
 	/* The ME's note and the line under it come before the devices. */
 	if ((n9 = f9_said(log, "note")) >= 1 && g9 + n9 + 1 < rows9)
 		g9 += n9 + 1;
-	for (ok = 1, sh = -1, r = 0; r < rows9 - g9 && ok; r++) {
-		if ((i = iommu_dev_len(r, &s)) == 0)
-			break;
-		if (s && sh < 0)
-			sh = r;
-		y = dy + 20 * (g9 + r);
+	/*
+	 * The table, F9's scrolled lines rows9 + 1: its rows as many as fit
+	 * with the header and the last line, "and N more" (wl_f9.c).
+	 */
+	/*
+	 * The table under the part above it (g9 lines) in F9's scrolled
+	 * lines, rows9 + 1: all it needs when the part leaves room, else the
+	 * half; its header, its rows, the bridges last (wl_f9.c).
+	 */
+	nd = iommu_rows(dl, 128, &nb);
+	n = 1 + (nd > 0 ? nd : 1) + (nb > 0);
+	t9 = n <= rows9 + 1 - g9 ? n : rows9 + 1 - g9 > (rows9 + 2) / 2 ?
+	    rows9 + 1 - g9 : (rows9 + 2) / 2;
+	t9 = t9 > n ? n : t9;
+	sh = t9 - 1 - (nb > 0 && t9 >= 3);
+	/* Row r's y: the header rows9 + 1 - t9 lines down. */
+	y0 = dy + 20 * (rows9 + 1 - t9);
+	for (ok = 1, r = 0; r < sh && r < nd && ok; r++) {
+		i = dl[r];
+		y = y0 + 20 * r;
 		(void)snprintf(nm, sizeof(nm), "p9dev%dend", r);
 		ok = cells(nm, (F8_TEXT_COL + i - 3) * 10, y,
 		    (F8_TEXT_COL + i) * 10, y + 16) == 1;
 		(void)snprintf(nm, sizeof(nm), "p9dev%dpast", r);
 		ok = ok && cells(nm, (F8_TEXT_COL + i) * 10, y, 1270,
 		    y + 16) == 0;
+		(void)snprintf(nm, sizeof(nm), "p9dev%dmark", r);
+		ok = ok && cells(nm, F8_TEXT_COL * 10, y,
+		    (F8_TEXT_COL + 1) * 10, y + 16) == (r == 0);
 	}
-	printf("  (F9: %d device rows looked at, the first shared: %d)\n",
-	    r, sh);
-	check(ok && r > 0, "F9 lists this host's devices by group, each its "
-	    "driver, a shared group's marked");
-	/*
-	 * More devices than rows: Down scrolls a row, Up back, seen on the
-	 * first row whose length the scroll changes.
-	 */
-	for (r = 0; r < rows9 - g9 - 1 &&
-	    iommu_dev_len(rows9 - g9, &s) > 0 &&
-	    iommu_dev_len(r, &s) == iommu_dev_len(r + 1, &s); r++)
-		;
-	if (r < rows9 - g9 - 1 &&
-	    iommu_dev_len(rows9 - g9, &s) > 0) {
-		y = dy + 20 * (g9 + r);
-		i = iommu_dev_len(r + 1, &s);
+	printf("  (F9: %d of %d device rows looked at, %d bridges)\n", r,
+	    nd, nb);
+	check(ok && r > 0, "F9 lists this host's devices by address, each "
+	    "its state, the first marked");
+	/* Down selects the second row, Up the first: the mark moves. */
+	if (sh >= 2 && nd >= 2) {
 		check(run((const char *[]){ "wtype", "-k", "Down", NULL }) ==
-		    0 && cells("p9down", (F8_TEXT_COL + i - 3) * 10, y,
-		    (F8_TEXT_COL + i) * 10, y + 16) == 1 &&
-		    cells("p9downpast", (F8_TEXT_COL + i) * 10, y, 1270,
-		    y + 16) == 0,
-		    "Down scrolls F9's devices a row");
-		i = iommu_dev_len(r, &s);
+		    0 && cells("p9down1", F8_TEXT_COL * 10, y0 + 20,
+		    (F8_TEXT_COL + 1) * 10, y0 + 36) == 1 &&
+		    cells("p9down0", F8_TEXT_COL * 10, y0,
+		    (F8_TEXT_COL + 1) * 10, y0 + 16) == 0,
+		    "Down selects F9's second device");
 		check(run((const char *[]){ "wtype", "-k", "Up", NULL }) ==
-		    0 && cells("p9up", (F8_TEXT_COL + i - 3) * 10, y,
-		    (F8_TEXT_COL + i) * 10, y + 16) == 1 &&
-		    cells("p9uppast", (F8_TEXT_COL + i) * 10, y, 1270,
-		    y + 16) == 0, "and Up scrolls it back");
+		    0 && cells("p9up0", F8_TEXT_COL * 10, y0,
+		    (F8_TEXT_COL + 1) * 10, y0 + 16) == 1 &&
+		    cells("p9up1", F8_TEXT_COL * 10, y0 + 20,
+		    (F8_TEXT_COL + 1) * 10, y0 + 36) == 0,
+		    "and Up the first");
 	}
 f9keys:
 	check(run((const char *[]){ "wtype", "-k", "Delete", NULL }) == 0 &&

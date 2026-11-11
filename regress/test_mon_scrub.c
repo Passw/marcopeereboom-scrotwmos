@@ -1940,9 +1940,9 @@ test_f9(void)
 	h->cls = GPU_CLASS_DISPLAY;
 	check(gpu_status_check(&st) == 0, "a held GPU of an allowed VFIO "
 	    "row: taken as it is");
-	h->pad[1] = 1;
+	h->pad = 1;
 	check(gpu_status_check(&st) != 0, "a pad byte not 0: refused");
-	h->pad[1] = 0;
+	h->pad = 0;
 	h->fails = 1U << GPU_GATE_HELD;
 	h->first = GPU_GATE_HELD;
 	gpu_hand_status_line(h, b, sizeof(b));

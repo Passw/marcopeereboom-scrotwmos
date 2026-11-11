@@ -27,7 +27,7 @@ CFLAGS +=	-I$(B)
 LDFLAGS	=	-L$(BUILDDIR)/lib/libswm -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libsession -L$(BUILDDIR)/lib/libkeys -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections -Wl,-z,now
 LIBS	=	-lswm -lbus -lsession -lkeys -lcompat $(PC_LIBS) -lxcb -lm
 
-SRCS	= main.c stubs.c guru_set.c wl_bar.c wl_clip.c wl_close.c wl_cursor.c wl_dmabuf.c wl_fbuf.c wl_fchan.c wl_f6.c wl_f11.c wl_guru.c wl_import.c wl_layer.c wl_log.c wl_lock.c wl_panel.c wl_scene.c wl_screen.c wl_session.c wl_xwayland.c
+SRCS	= main.c stubs.c guru_set.c wl_bar.c wl_clip.c wl_close.c wl_cursor.c wl_dmabuf.c wl_fbuf.c wl_fchan.c wl_f6.c wl_f9.c wl_f11.c wl_guru.c wl_import.c wl_layer.c wl_log.c wl_lock.c wl_panel.c wl_scene.c wl_screen.c wl_session.c wl_xwayland.c
 OBJS	= $(addprefix $(B)/, $(SRCS:.c=.o))
 BIN	= $(B)/swm-wl
 
@@ -107,7 +107,7 @@ TEST_CRASH ?=	0
 DOM0_SRCS =	main.c stubs.c guru_set.c \
 		wl_bar.c wl_clip.c wl_close.c wl_cursor.c wl_dmabuf.c \
 		wl_guru.c wl_fbuf.c \
-		wl_f6.c wl_f11.c wl_fchan.c \
+		wl_f6.c wl_f9.c wl_f11.c wl_fchan.c \
 		wl_import.c wl_layer.c wl_scene.c wl_screen.c \
 		wl_log.c wl_lock.c wl_panel.c wl_session.c wl_xwayland_stub.c
 DOM0_OBJS =	$(addprefix $(D)/, $(DOM0_SRCS:.c=.o))

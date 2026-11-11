@@ -3591,7 +3591,8 @@ handle_fw_status(int ctl_fd)
 
 /*
  * GPU_STATUS: the box device_gpu_hold kept and the gate filled, as codes
- * (gpu_status_pack), and each GPU's ATS read now (gpu_status_ats); a dev
+ * (gpu_status_pack), each network function's state (dev_net_state),
+ * and each GPU's ATS read now (gpu_status_ats); a dev
  * run's box is GPU_BOX_NOT_PID1.  No body; the
  * reply is a status and the record.
  */
@@ -3599,8 +3600,12 @@ static int
 handle_gpu_status(int ctl_fd)
 {
 	struct helper_gpu_status	s;
+	size_t				n;
 
-	gpu_status_pack(&devs, &s);
+	for (n = 0; n < SESSION_VFIO_GROUPS && monitor_trunk_nic[n] >= 0; n++)
+		;
+	gpu_status_pack(&devs, monitor_trunk_nic, n,
+	    mon_nicm_busy(&monitor_nicm) ? monitor_nicm.g : -1, &s);
 	gpu_status_ats("/sys", &devs, mon_scrub_resetting(&monitor_scrub,
 	    &devs), &s);
 	/* This boot's hangs, and the shared paths' state, the trip first. */

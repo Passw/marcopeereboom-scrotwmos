@@ -313,9 +313,13 @@ const char	*gpu_check_words(uint8_t code, uint8_t why7);
 uint32_t	gpu_gate_alert(const struct dev_box *box, size_t g);
 
 struct helper_gpu_status;
-/* The box as GPU_STATUS carries it (helper.h): codes, no words. */
-void	gpu_status_pack(const struct dev_box *box,
-	    struct helper_gpu_status *s);
+/*
+ * The box as GPU_STATUS carries it (helper.h): codes, no words; each
+ * network function's dev_net_state on the trunk's n NICs and the card
+ * measuring (-1 none).
+ */
+void	gpu_status_pack(const struct dev_box *box, const int *trunk,
+	    size_t n, int measuring, struct helper_gpu_status *s);
 /*
  * Each GPU's own ATS in s, read from its config space under sysroot
  * (/sys) at the request: the capability, and whether the kernel
@@ -349,6 +353,12 @@ void	gpu_hand_line(const struct dev_one *o, char *buf, size_t len);
  * much of it is watched, and the guest it was last given to; "" for a
  * GPU that never goes round the cycle.
  */
+/*
+ * F9's table's state of a GPU, from GPU_STATUS, a label: "display",
+ * "released", "held: not in table", "held: no ROM", "ready: graphics",
+ * "in use", "checking", ...
+ */
+void	gpu_hand_label(const struct helper_gpu *h, char *buf, size_t len);
 void	gpu_hand_status_line(const struct helper_gpu *h, char *buf,
 	    size_t len);
 /*
@@ -562,12 +572,23 @@ int	dev_net_alone(const struct dev_box *box, size_t g, int *with);
  */
 uint32_t	dev_net_why(const struct dev_box *box, size_t g, int *with);
 /*
+ * Network function g's state, the one rule that a card is in the net VM:
+ * MEASURING when it is the card measuring names (mon_nicm, -1 none), HELD
+ * when one of the trunk's n NICs (trunk NULL, n 0: none runs), else
+ * dev_net_why's and its with.  GPU_STATUS's, and F5's Wi-Fi card's.
+ */
+uint32_t	dev_net_state(const struct dev_box *box, const int *trunk,
+		    size_t n, int measuring, size_t g, int *with);
+/*
  * The network function F5's Wi-Fi line names: the lowest-address one not
  * wired (GPU_NET_WIRED; the dom0 cannot tell Wi-Fi itself).  Its index,
  * or -1.
  */
 int	dev_net_unwired(const struct dev_box *box);
-/* A PCI class, the whole 24 bits, as one kind word: "usb", "wired". */
+/*
+ * A PCI class, the whole 24 bits, as one kind word: "usb", "wired",
+ * "net"; F9 says "wifi" for the card F5 names Wi-Fi.
+ */
 const char	*gpu_kind(unsigned int cls);
 /* dev_net_why's words, HELD's too; NULL for any other code. */
 const char	*gpu_net_words(uint32_t why);
