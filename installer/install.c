@@ -372,7 +372,7 @@ machine_firmware(const struct install_answer *ans,
 	printf("Firmware\n");
 	fflush(stdout);
 	if (firmware_collect(ans->repo, &a->fw, &a->in.fw_len) != 0) {
-		warnx("firmware: not collected: the install stops");
+		warnx("firmware: not collected; stopped");
 		return (-1);
 	}
 	a->in.fw = a->fw;
@@ -607,8 +607,7 @@ cmd_install(int argc, char **argv)
 			(void)setvbuf(stdin, NULL, _IONBF, 0);
 		if (ans.user == NULL) {
 			if (batch || !isatty(STDIN_FILENO)) {
-				warnx("byol: the plan names no user (--batch "
-				    "never asks)");
+				warnx("byol: no user");
 				goto out;
 			}
 			ans.user = ask_valid("Login user", "swm", "user", 0,
@@ -630,14 +629,12 @@ cmd_install(int argc, char **argv)
 		}
 		if (ans.password_hash != NULL &&
 		    !pass_is_hash(passphrase, ans.password_hash)) {
-			warnx("byol: the password is not the one "
-			    "password_hash is of");
+			warnx("byol: password: not password_hash's");
 			goto out;
 		}
 		if (!provision_pass_ok(passphrase)) {
 			/* byol's boot stub types it (swmtool preboot make). */
-			warnx("the password is not %d to %d bytes of "
-			    "printable ASCII, all the boot prompt can type",
+			warnx("PASSWORD: %d-%d printable ASCII",
 			    INSTALL_PASSPHRASE_MIN, KEYS_WORLD_PASS_MAX);
 			goto out;
 		}

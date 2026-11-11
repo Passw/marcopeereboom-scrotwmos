@@ -6604,7 +6604,7 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		uv[5] = NULL;
 		ok = script_run("lu5", "ftp://nope\n\n", NULL, uv) == 1 &&
 		    logged("lu5", "Package repository [" INSTALL_REPO_DEFAULT
-		    "]: ") && logged("lu5", "'ftp://nope' will not do") &&
+		    "]: ") && logged("lu5", "'ftp://nope': not https URL") &&
 		    logged("lu5", "the repo: " INSTALL_REPO_DEFAULT "\n") &&
 		    logged("lu5", "no terminal to ask on");
 		ok = ok && script_run("lu6", "https://mirror.lan/current\n",

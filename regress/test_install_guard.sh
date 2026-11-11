@@ -304,7 +304,7 @@ out=$(SWM_LUKS_PASSPHRASE=not-the-password "$SWMTOOL" install -S \
     "$WORK/sys" "$WORK/answer" 2>&1)
 rc=$?
 [ $rc -eq 3 ] &&
-    echo "$out" | grep -q "the password is not the one password_hash is of" \
+    echo "$out" | grep -q "byol: password: not password_hash's" \
 	&& pass "a password not the hash's is refused (exit 3)" \
 	|| fail "a password not the hash's was taken" "$out"
 
@@ -324,7 +324,7 @@ rc=$?
 grep -v '^user' "$WORK/answer" > "$WORK/nouser"
 out=$("$SWMTOOL" install -S "$WORK/sys" "$WORK/nouser" < /dev/null 2>&1)
 rc=$?
-[ $rc -eq 3 ] && echo "$out" | grep -q "the plan names no user" \
+[ $rc -eq 3 ] && echo "$out" | grep -q "byol: no user" \
 	&& pass "a plan with no user, no terminal: refused (exit 3)" \
 	|| fail "a plan with no user was taken with no terminal" "$out"
 out=$("$SWMTOOL" install -S "$WORK/sys" --dry-run "$WORK/nouser" 2>&1)

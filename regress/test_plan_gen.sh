@@ -216,7 +216,7 @@ grep -q "'root': reserved, or not \[a-z\]\[a-z0-9_-\]" "$W/dom0.out" &&
     grep -qx "world_users\[ab\]	= marco,marcob" "$W/dom0.plan" &&
     pass "dom0: a reserved username and a taken one are asked again" ||
     fail "dom0: the A/B users are wrong"
-grep -q "'shell,emacs': unknown set$" "$W/dom0.out" &&
+grep -q "'shell,emacs': unknown or repeated set$" "$W/dom0.out" &&
     grep -qx "world_packages\[ab\]	= shell,firefox,c-development" \
     "$W/dom0.plan" &&
     pass "dom0: an unknown package set is asked again" ||
@@ -658,10 +658,10 @@ wizard "$W/short.in" "$W/short.out" "$W/old.plan"
 # --- stdout: the plan printed whole, after the questions -----------------
 printf '%s\n' sdy "" "" "" a b "" "" "" "" "" "" "" done > "$W/std.in"
 wizard "$W/std.in" "$W/std.out"
-sed -n '/^# ---- the plan ----$/,$p' "$W/std.out" > "$W/std.plan"
+sed -n '/^# ---- plan ----$/,$p' "$W/std.out" > "$W/std.plan"
 [ "$_rc" = 0 ] && grep -qx "world_users\[ab\]	= a,b" "$W/std.plan" &&
-    ! sed -n '/^# ---- the plan ----$/,$p' "$W/std.out" | grep -q '\]: ' &&
-    ! sed -n '1,/^# ---- the plan ----$/p' "$W/std.out" |
+    ! sed -n '/^# ---- plan ----$/,$p' "$W/std.out" | grep -q '\]: ' &&
+    ! sed -n '1,/^# ---- plan ----$/p' "$W/std.out" |
     grep -q '^world' &&
     pass "stdout: the plan comes whole, after every question" ||
     { show "$W/std.out"; fail "stdout: the plan is mixed with the questions"; }

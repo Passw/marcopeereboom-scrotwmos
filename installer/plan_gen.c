@@ -164,7 +164,7 @@ ask_disk(const char *sysroot, const char *devroot)
 	 * between boots, these do not, and they tell the stick this runs
 	 * from and an install from the target disk.
 	 */
-	printf("\nDisks (name, size, bus, model, what is on it):\n");
+	printf("\nDISKS: name size bus model contents\n");
 	for (i = 0; i < n; i++) {
 		double	gib = (double)devs[i].size / (1024.0 * 1024.0 * 1024.0);
 
@@ -297,7 +297,7 @@ ask_secret(const char *prompt)
 	} else if (over)
 		say("longer than %d characters: refused", ASK_SECRET_MAX);
 	else if (nul)
-		say("a NUL character: refused");
+		say("NUL: refused");
 	if ((c == EOF && n == 0) || over || nul || secret_intr) {
 		explicit_bzero(line, ASK_SECRET_MAX + 1);
 		free(line);
@@ -459,10 +459,10 @@ ask_sets(const char *def, const char *key)
 		w = snprintf(p + off, sizeof(p) - off, "%s%s)", i > 0 ? "/" :
 		    "", s);
 		if (w < 0 || (size_t)w >= sizeof(p) - off)
-			errx(1, "the package sets: longer than a prompt");
+			errx(1, "package sets: past prompt");
 		off += (size_t)w - 1;	/* the ")" is the next one's */
 	}
-	return (ask_valid(p, def, key, 0, "unknown set"));
+	return (ask_valid(p, def, key, 0, "unknown or repeated set"));
 }
 
 static int	repo_has(const char *, const char *, const char *, char *,
@@ -1040,7 +1040,7 @@ plan_write(const char *out, const char *plan, size_t len)
 	answer_free(&chk);
 	if (out == NULL) {
 		(void)unlink(tmp);
-		printf("\n# ---- the plan ----\n%s", plan);
+		printf("\n# ---- plan ----\n%s", plan);
 		return (0);
 	}
 	if (rename(tmp, out) != 0) {
