@@ -2538,7 +2538,9 @@ monitor_sleep_gap(void)
  * socket, and runs MONITOR_WAKE_MS after the wake.  A GPU
  * in a guest refuses a sleep that cuts its power; the trunk's NICs end
  * with the trunk first (monitor_trunk_sleep_end).  After the write,
- * the kernel's reason, a line each (mon_sleep_why).
+ * the kernel's reason, a line each (mon_sleep_why).  Wake off for the
+ * held functions with no driver across the write, back after it
+ * (mon_sleep_wake_off); the ACPI wake list said at the first sleep.
  */
 _Static_assert(MON_SLEEP_LINE <= HELPER_SLEEP_WHY &&
     HELPER_SLEEP_WHY <= HELPER_ERR_MAX, "a sleep's line fits the reply");
@@ -2546,9 +2548,11 @@ _Static_assert(MON_SLEEP_LINE <= HELPER_SLEEP_WHY &&
 static int
 handle_sleep(int ctl_fd)
 {
-	struct mon_sleep_stats	 st;
+	struct mon_sleep_stats	 st, after;
 	struct mon_sleep_why	 why;
-	char			 err[HELPER_ERR_MAX];
+	struct mon_sleep_wake	 wk;
+	static int		 said_wake;
+	char			 err[HELPER_ERR_MAX], wake[512];
 	long long		 gap;
 	int			 fd, g, i, opened, werr;
 
@@ -2573,16 +2577,30 @@ handle_sleep(int ctl_fd)
 	}
 	if (uevent_fd < 0)
 		uevent_fd = uevent_relay_open();
-	mon_sleep_stats("/sys", &st);
+	mon_sleep_wake_off(&devs, "/sys", &wk);
+	if (wk.n > 0)
+		warnx("monitor: sleep: %s", wk.line);
+	if (!said_wake && mon_sleep_wake_enabled("/proc", wake,
+	    sizeof(wake)) == 0) {
+		warnx("monitor: sleep: %s", wake);
+		said_wake = 1;
+	}
 	gap = monitor_sleep_gap();
 	warnx("monitor: sleeping");
+	mon_sleep_stats("/sys", &st);
 	werr = errno = 0;
 	if ((fd = open("/sys/power/state", O_WRONLY | O_CLOEXEC)) < 0 ||
 	    write(fd, "mem", 3) != 3)
 		werr = errno != 0 ? errno : EIO;
 	if ((opened = fd >= 0))
 		(void)close(fd);
-	mon_sleep_why("/sys", "/proc", &st, opened, werr,
+	mon_sleep_stats("/sys", &after);
+	if (mon_sleep_wake_back("/sys", &wk) != 0)
+		for (i = 0; i < wk.n; i++)
+			if (wk.lost[i])
+				warnx("monitor: sleep: wake not restored: %s",
+				    wk.addr[i]);
+	mon_sleep_why("/sys", "/proc", &st, &after, opened, werr,
 	    (monitor_sleep_gap() - gap) / 1000, &why);
 	for (i = 0; i < why.n; i++)
 		warnx("monitor: sleep: %s", why.line[i]);

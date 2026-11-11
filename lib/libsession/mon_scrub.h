@@ -173,20 +173,27 @@ int	mon_scrub_sleep_kills(const struct dev_box *, const char *sysroot);
 /*
  * Why a sleep ended as it did: the kernel's failed suspends before the
  * write (<sysroot>/power/suspend_stats/fail), so only a new failure is
- * said.  After the write, mon_sleep_why makes each line said, "sleep: "
- * left off.  A write that took: "woken by irq N (NAME) after S s"
- * (<sysroot>/power/pm_wakeup_irq, its name from <procroot>/interrupts),
- * or "slept S s".  One that failed: "refused by DEV (step STEP, ERRNO)"
- * on a new failure, then "write failed: EBUSY"; a state file not opened,
- * "state not opened: ENOENT" alone.  opened is whether
- * /sys/power/state opened, werr the errno, 0 when the write took;
- * slept_s the seconds asleep.  line[0] goes to F10 (HELPER_SLEEP_WHY).
+ * said, and the GPE counts; both read again right after it (after).
+ * mon_sleep_why makes each line said, "sleep: " left off.  A write that
+ * took: "woken by irq N (NAME) after S s" (<sysroot>/power/pm_wakeup_irq,
+ * its name from <procroot>/interrupts), or "slept S s"; the GPEs whose
+ * counts rose (<sysroot>/firmware/acpi/interrupts/gpeXX), the largest
+ * rise first, in the parens: "woken by irq 9 (acpi, gpe 6D) after 0 s".
+ * One that failed: "refused by DEV (step STEP, ERRNO)" on a new failure,
+ * then "write failed: EBUSY"; a state file not opened, "state not
+ * opened: ENOENT" alone.  opened is whether /sys/power/state opened,
+ * werr the errno, 0 when the write took; slept_s the seconds asleep.
+ * line[0] goes to F10 (HELPER_SLEEP_WHY).  No GPE files: no GPEs read.
  */
 #define MON_SLEEP_LINE	160
 #define MON_SLEEP_LINES	3
 
+#define MON_SLEEP_GPES	256	/* gpe00 to gpeFF */
+#define MON_SLEEP_GPE_SAID 4	/* a line's GPEs, at most */
+
 struct mon_sleep_stats {
 	unsigned long long	fail;
+	unsigned long long	gpe[MON_SLEEP_GPES];
 };
 
 struct mon_sleep_why {
@@ -196,8 +203,40 @@ struct mon_sleep_why {
 
 void	mon_sleep_stats(const char *sysroot, struct mon_sleep_stats *);
 void	mon_sleep_why(const char *sysroot, const char *procroot,
-	    const struct mon_sleep_stats *before, int opened, int werr,
+	    const struct mon_sleep_stats *before,
+	    const struct mon_sleep_stats *after, int opened, int werr,
 	    long long slept_s, struct mon_sleep_why *);
+
+/*
+ * Wake off for a sleep: each function the box holds with no driver
+ * (none, or pci-stub, read live) whose <sysroot>/bus/pci/devices/ADDR/
+ * power/wakeup reads "enabled" gets "disabled" (a NIC dom0 has no driver
+ * for wakes the box at once).  A function with a driver is never touched:
+ * the keyboard's USB controller still wakes the box.  No wakeup file:
+ * skipped.  line is "wake off: ADDR ...", empty when none was set.
+ * mon_sleep_wake_back writes "enabled" back to each after the wake:
+ * the count not restored, lost[i] 1 for each.  A driver link that reads
+ * neither as one nor as none (an error not ENOENT) is taken as a driver.
+ */
+#define MON_SLEEP_WAKE_MAX	16
+
+struct mon_sleep_wake {
+	int	n;
+	char	addr[MON_SLEEP_WAKE_MAX][16];
+	int	lost[MON_SLEEP_WAKE_MAX];
+	char	line[16 + MON_SLEEP_WAKE_MAX * 14];
+};
+
+void	mon_sleep_wake_off(const struct dev_box *, const char *sysroot,
+	    struct mon_sleep_wake *);
+int	mon_sleep_wake_back(const char *sysroot, struct mon_sleep_wake *);
+/*
+ * The ACPI devices <procroot>/acpi/wakeup has enabled (Device, Status
+ * columns), as "wake enabled: XHC GLAN ...", "wake enabled: none" for
+ * none, into buf.  0, or -1 when the file does not open.  At most 512
+ * rows read.
+ */
+int	mon_sleep_wake_enabled(const char *procroot, char *buf, size_t len);
 
 /*
  * Whether GPU g goes round the cycle at all: held, its gate run at boot
