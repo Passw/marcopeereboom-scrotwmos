@@ -313,12 +313,59 @@ static const struct gpu_rom_id	i225 = {
 	"0000:59:00.0", 0x8086, 0x15f3, 0x8086, 0x0000
 };
 
+/* dfd's file rel holding v, its directories made: 0, or -1. */
+static int
+put_rel(int dfd, const char *rel, const char *v)
+{
+	(void)mkdirat(dfd, "sys", 0700);
+	(void)mkdirat(dfd, "sys/class", 0700);
+	(void)mkdirat(dfd, "sys/class/dmi", 0700);
+	(void)mkdirat(dfd, "sys/class/dmi/id", 0700);
+	return (put_file(dfd, rel, (const uint8_t *)v, strlen(v)));
+}
+
+/*
+ * The box a record binds: product_uuid; with none, board_serial and
+ * product_name; with neither, none.
+ */
+static void
+box_ident_cases(int dfd)
+{
+	char	sys[64];
+	uint8_t	a[GPU_ROM_SHA], b[GPU_ROM_SHA], c[GPU_ROM_SHA];
+	int	ok;
+
+	(void)snprintf(sys, sizeof(sys), "%s/sys", ndir);
+	ok = gpu_box_ident(sys, a) == -1;
+	ok = ok && put_rel(dfd, "sys/class/dmi/id/board_serial", "B1\n") ==
+	    0 && gpu_box_ident(sys, a) == -1;
+	ok = ok && put_rel(dfd, "sys/class/dmi/id/product_name", "NUC\n") ==
+	    0 && gpu_box_ident(sys, a) == 0;
+	ok = ok && put_rel(dfd, "sys/class/dmi/id/board_serial", "B2\n") ==
+	    0 && gpu_box_ident(sys, b) == 0 && memcmp(a, b, sizeof(a)) != 0;
+	ok = ok && put_rel(dfd, "sys/class/dmi/id/product_uuid",
+	    "4c4c4544-0042\n") == 0 && gpu_box_ident(sys, c) == 0 &&
+	    memcmp(c, b, sizeof(c)) != 0 &&
+	    put_rel(dfd, "sys/class/dmi/id/board_serial", "B1\n") == 0 &&
+	    gpu_box_ident(sys, b) == 0 && memcmp(c, b, sizeof(c)) == 0;
+	tally_check(ok, "the box: none readable, none; board serial and "
+	    "product; its uuid first, the serial then not counted");
+	(void)unlinkat(dfd, "sys/class/dmi/id/product_uuid", 0);
+	(void)unlinkat(dfd, "sys/class/dmi/id/board_serial", 0);
+	(void)unlinkat(dfd, "sys/class/dmi/id/product_name", 0);
+	(void)unlinkat(dfd, "sys/class/dmi/id", AT_REMOVEDIR);
+	(void)unlinkat(dfd, "sys/class/dmi", AT_REMOVEDIR);
+	(void)unlinkat(dfd, "sys/class", AT_REMOVEDIR);
+	(void)unlinkat(dfd, "sys", AT_REMOVEDIR);
+}
+
 static void
 test_nic(void)
 {
 	uint8_t			master[KEYS_MASTER_LEN], world2[KEYS_MASTER_LEN];
 	uint8_t			env[GPU_ROM_NOTE_LEN + KEYS_BLOB_OVERHEAD];
 	uint8_t			b[GPU_NIC_REC_LEN], k[GPU_ROM_SHA];
+	uint8_t			bx[GPU_ROM_SHA];
 	char			name[KEYS_BLOB_NAME_LEN + 1];
 	char			rname[KEYS_BLOB_NAME_LEN + 1];
 	struct gpu_nic_rec	r, got, out[4];
@@ -332,12 +379,15 @@ test_nic(void)
 	r.id = i225;
 	r.group = 17;
 	memset(r.kernel, 0xc3, sizeof(r.kernel));
+	memset(r.box, 0x5e, sizeof(r.box));
 	r.when = 1794355200;	/* 2026-11-11 */
 	memcpy(k, r.kernel, sizeof(k));
+	memcpy(bx, r.box, sizeof(bx));
 	gpu_nic_rec_pack(&r, b);
 	tally_check(memcmp(b, "SGNM", 4) == 0 &&
 	    gpu_nic_rec_parse(b, sizeof(b), &got) == 0 && got.group == 17 &&
 	    got.when == r.when && memcmp(got.kernel, k, sizeof(k)) == 0 &&
+	    memcmp(got.box, bx, sizeof(bx)) == 0 &&
 	    strcmp(got.id.addr, i225.addr) == 0, "packed and parsed back");
 	ok = gpu_nic_rec_parse(b, sizeof(b) - 1, &got) == -1;
 	b[44] = 1;
@@ -356,31 +406,36 @@ test_nic(void)
 	tally_check(gpu_nic_rec_parse(env, GPU_NIC_REC_LEN, &got) == -1,
 	    "a ROM record is no NIC record");
 
-	tally_check(gpu_nic_rec_holds(&r, &i225, 17, k) == GPU_NIC_REC_HOLDS,
+	tally_check(gpu_nic_rec_holds(&r, &i225, 17, k, bx) == GPU_NIC_REC_HOLDS,
 	    "holds: its card, address, group and kernel");
 	id = i225;
 	id.device = 0x125c;
-	ok = gpu_nic_rec_holds(&r, &id, 17, k) == GPU_NIC_REC_DEVICE;
+	ok = gpu_nic_rec_holds(&r, &id, 17, k, bx) == GPU_NIC_REC_DEVICE;
 	id = i225;
 	id.subdevice = 1;
-	ok = ok && gpu_nic_rec_holds(&r, &id, 17, k) == GPU_NIC_REC_DEVICE;
+	ok = ok && gpu_nic_rec_holds(&r, &id, 17, k, bx) == GPU_NIC_REC_DEVICE;
 	id = i225;
 	(void)strlcpy(id.addr, "0000:5a:00.0", sizeof(id.addr));
-	tally_check(ok && gpu_nic_rec_holds(&r, &id, 17, k) ==
+	tally_check(ok && gpu_nic_rec_holds(&r, &id, 17, k, bx) ==
 	    GPU_NIC_REC_DEVICE, "another device, subsystem or address: "
 	    "refused");
-	tally_check(gpu_nic_rec_holds(&r, &i225, 18, k) == GPU_NIC_REC_GROUP &&
-	    gpu_nic_rec_holds(&r, &i225, -1, k) == GPU_NIC_REC_GROUP,
+	tally_check(gpu_nic_rec_holds(&r, &i225, 18, k, bx) == GPU_NIC_REC_GROUP &&
+	    gpu_nic_rec_holds(&r, &i225, -1, k, bx) == GPU_NIC_REC_GROUP,
 	    "another IOMMU group, or none: refused");
+	bx[0] ^= 1;
+	tally_check(gpu_nic_rec_holds(&r, &i225, 17, k, bx) == GPU_NIC_REC_BOX,
+	    "another box (its disk moved): refused");
+	bx[0] ^= 1;
 	k[31] ^= 1;
-	tally_check(gpu_nic_rec_holds(&r, &i225, 17, k) == GPU_NIC_REC_KERNEL,
-	    "another release's kernel: refused");
+	tally_check(gpu_nic_rec_holds(&r, &i225, 17, k, bx) ==
+	    GPU_NIC_REC_KERNEL, "another release's kernel: refused");
 
 	if (mkdtemp(ndir) == NULL || (dfd = open(ndir, O_RDONLY |
 	    O_DIRECTORY)) < 0) {
 		tally_check(0, "a scratch directory");
 		return;
 	}
+	box_ident_cases(dfd);
 	memset(master, 0x5a, sizeof(master));
 	memset(world2, 0x5b, sizeof(world2));
 	tally_check(gpu_nic_rec_read(dfd, master, &i225, &got) == 1,
@@ -623,7 +678,7 @@ test_no_write(const char *src)
 int
 main(int argc, char *argv[])
 {
-	tally_plan(69);
+	tally_plan(71);
 	printf("a held GPU's ROM record:\n");
 	test_format();
 	test_reader();

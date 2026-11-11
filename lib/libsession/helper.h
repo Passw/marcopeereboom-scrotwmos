@@ -321,7 +321,8 @@ _Static_assert(sizeof(struct helper_log_tail) ==
 #define HELPER_NICM_STEP_OK	6	/* back, held: the approval waits */
 #define HELPER_NICM_STEP_APPROVED 7	/* recorded: the net VM's */
 #define HELPER_NICM_STEP_FAILED	8	/* its fail step not reached */
-#define HELPER_NICM_STEP_MAX	8
+#define HELPER_NICM_STEP_TIMEOUT 9	/* a fail's alone: past its bound */
+#define HELPER_NICM_STEP_MAX	9
 
 /* NIC_MEASURE's answers (mon_nicm_start, mon_nicm_approve). */
 #define HELPER_NICM_OK		0

@@ -134,16 +134,25 @@ int	gpu_rom_rec_list(int dirfd, const uint8_t master[KEYS_MASTER_LEN],
  * A network card measured on its box and approved there
  * (doc/design-nic-measure.md): KEYS_BLOB_NIC, beside the ROM records in
  * the same directory, named by the card's identity as they are.  It binds
- * the card's ids and address (its name), its IOMMU group and the net
- * VM's kernel, the sha256 of its signed blob.
+ * the card's ids and address (its name), the box (gpu_box_ident), its
+ * IOMMU group and the net VM's kernel, the sha256 of its signed blob.
  */
-#define GPU_NIC_REC_LEN		88	/* its plaintext */
+#define GPU_NIC_REC_LEN		120	/* its plaintext */
 struct gpu_nic_rec {
 	struct gpu_rom_id	id;
 	uint32_t		group;		/* its IOMMU group */
 	uint8_t			kernel[GPU_ROM_SHA];	/* the net VM's */
+	uint8_t			box[GPU_ROM_SHA];	/* gpu_box_ident's */
 	uint64_t		when;		/* the approval, s since 1970 */
 };
+
+/*
+ * The box under sysroot (/sys), as a record binds it: sha256 of "uuid "
+ * and the firmware's product_uuid (class/dmi/id, root's alone to read),
+ * or with none, of "board ", board_serial, "|" and product_name.  0, or
+ * -1 when neither reads: no record is written or used.
+ */
+int	gpu_box_ident(const char *sysroot, uint8_t out[GPU_ROM_SHA]);
 
 void	gpu_nic_rec_pack(const struct gpu_nic_rec *,
 	    uint8_t out[GPU_NIC_REC_LEN]);
@@ -166,16 +175,17 @@ int	gpu_nic_rec_read(int dirfd, const uint8_t master[KEYS_MASTER_LEN],
 	    const struct gpu_rom_id *id, struct gpu_nic_rec *rec);
 
 /*
- * Whether rec holds for card id in group, under the net VM's kernel:
- * GPU_NIC_REC_HOLDS, or the first that differs.
+ * Whether rec holds for card id in group on box, under the net VM's
+ * kernel: GPU_NIC_REC_HOLDS, or the first that differs.
  */
 #define GPU_NIC_REC_HOLDS	0
 #define GPU_NIC_REC_DEVICE	1	/* ids or address */
 #define GPU_NIC_REC_GROUP	2
 #define GPU_NIC_REC_KERNEL	3
+#define GPU_NIC_REC_BOX		4	/* another box: a disk moved */
 int	gpu_nic_rec_holds(const struct gpu_nic_rec *rec,
 	    const struct gpu_rom_id *id, int group,
-	    const uint8_t kernel[GPU_ROM_SHA]);
+	    const uint8_t kernel[GPU_ROM_SHA], const uint8_t box[GPU_ROM_SHA]);
 
 /*
  * A probe's reading against the record and the note.  0 is no answer,

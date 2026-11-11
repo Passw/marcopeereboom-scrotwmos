@@ -19,6 +19,7 @@
 #include "lib/libsession/gpu_rom.h"
 #include "lib/libsession/gpu.h"
 #include "lib/libsession/sysfs.h"
+#include "lib/libdigest/sha256.h"
 #include "lib/libcompat/le.h"
 
 #include <sys/stat.h>
@@ -186,7 +187,8 @@ gpu_nic_rec_pack(const struct gpu_nic_rec *r, uint8_t out[GPU_NIC_REC_LEN])
 	id_pack(&r->id, out + 8);
 	le_put32(out + 40, r->group);
 	memcpy(out + 48, r->kernel, GPU_ROM_SHA);
-	le_put64(out + 80, r->when);
+	memcpy(out + 80, r->box, GPU_ROM_SHA);
+	le_put64(out + 112, r->when);
 }
 
 int
@@ -199,21 +201,46 @@ gpu_nic_rec_parse(const uint8_t *in, size_t len, struct gpu_nic_rec *r)
 		return (-1);
 	r->group = le_get32(in + 40);
 	memcpy(r->kernel, in + 48, GPU_ROM_SHA);
-	r->when = le_get64(in + 80);
+	memcpy(r->box, in + 80, GPU_ROM_SHA);
+	r->when = le_get64(in + 112);
 	return (0);
 }
 
 int
 gpu_nic_rec_holds(const struct gpu_nic_rec *rec, const struct gpu_rom_id *id,
-    int group, const uint8_t kernel[GPU_ROM_SHA])
+    int group, const uint8_t kernel[GPU_ROM_SHA],
+    const uint8_t box[GPU_ROM_SHA])
 {
 	if (!id_same(&rec->id, id))
 		return (GPU_NIC_REC_DEVICE);
+	if (memcmp(rec->box, box, GPU_ROM_SHA) != 0)
+		return (GPU_NIC_REC_BOX);
 	if (group < 0 || rec->group != (uint32_t)group)
 		return (GPU_NIC_REC_GROUP);
 	if (memcmp(rec->kernel, kernel, GPU_ROM_SHA) != 0)
 		return (GPU_NIC_REC_KERNEL);
 	return (GPU_NIC_REC_HOLDS);
+}
+
+int
+gpu_box_ident(const char *sysroot, uint8_t out[GPU_ROM_SHA])
+{
+	char	dir[PATH_MAX], v[128], serial[128], line[300];
+
+	memset(out, 0, GPU_ROM_SHA);
+	if (snprintf(dir, sizeof(dir), "%s/class/dmi/id", sysroot) >=
+	    (int)sizeof(dir))
+		return (-1);
+	if (sys_line(dir, "product_uuid", v, sizeof(v)) == 0 && v[0] != '\0')
+		(void)snprintf(line, sizeof(line), "uuid %s", v);
+	else if (sys_line(dir, "board_serial", serial, sizeof(serial)) == 0 &&
+	    serial[0] != '\0' && sys_line(dir, "product_name", v,
+	    sizeof(v)) == 0 && v[0] != '\0')
+		(void)snprintf(line, sizeof(line), "board %s|%s", serial, v);
+	else
+		return (-1);
+	sha256(line, strlen(line), out);
+	return (0);
 }
 
 uint64_t

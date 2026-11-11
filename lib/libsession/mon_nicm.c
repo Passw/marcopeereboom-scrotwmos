@@ -59,6 +59,12 @@ mon_nicm_busy(const struct mon_nicm *m)
 	return (m->phase != MON_NICM_IDLE || m->pid != -1);
 }
 
+const char *
+mon_nicm_sleep_refused(const struct mon_nicm *m)
+{
+	return (mon_nicm_busy(m) ? "sleep refused: NIC measuring" : NULL);
+}
+
 /* The box's card at addr, or -1. */
 static int
 card(const struct dev_box *box, const char *addr)
@@ -81,10 +87,8 @@ fail(struct mon_nicm *m, struct dev_box *box, uint32_t step)
 {
 	m->step = HELPER_NICM_STEP_FAILED;
 	m->fail = step;
-	m->phase = MON_NICM_IDLE;
+	m->phase = MON_NICM_DRAIN;
 	(void)dev_box_here(box, (size_t)m->g, 0);
-	if (box->g[m->g].hand == GPU_HAND_READY)
-		mon_scrub_end(box, (size_t)m->g, GPU_HELD_NONE, 0, 0);
 	if (m->pid != -1 && !m->killed && m->ops->kill != NULL) {
 		m->ops->kill(m->pid);
 		m->killed = 1;
@@ -115,6 +119,7 @@ mon_nicm_start(struct mon_nicm *m, struct dev_box *box, const char *addr)
 	m->step = HELPER_NICM_STEP_START;
 	m->fail = 0;
 	m->killed = 0;
+	m->start = m->ops->now();
 	memset(&m->id, 0, sizeof(m->id));
 	(void)strlcpy(m->id.addr, addr, sizeof(m->id.addr));
 	m->id.vendor = box->fn[o->fi].vendor;
@@ -159,7 +164,22 @@ mon_nicm_tick(struct mon_nicm *m, struct dev_box *box)
 	if (m->phase == MON_NICM_IDLE || m->g < 0 || (size_t)m->g >= box->ng)
 		return (1000);
 	o = &box->g[m->g];
+	if (m->phase != MON_NICM_DRAIN &&
+	    m->ops->now() - m->start >= MON_NICM_DEADLINE_MS)
+		fail(m, box, HELPER_NICM_STEP_TIMEOUT);
 	switch (m->phase) {
+	case MON_NICM_DRAIN:
+		/*
+		 * Its release row back, the cycle takes it no more; one under
+		 * way ends, and a card it left ready goes to the hold, never
+		 * to the trunk.
+		 */
+		if (o->hand == GPU_HAND_TAKING || o->hand == GPU_HAND_PROBING)
+			break;
+		if (o->hand == GPU_HAND_READY)
+			mon_scrub_end(box, (size_t)m->g, GPU_HELD_NONE, 0, 0);
+		m->phase = MON_NICM_IDLE;
+		break;
 	case MON_NICM_READY1:
 	case MON_NICM_READY2:
 		if (o->hand == GPU_HAND_HELD) {
@@ -264,6 +284,8 @@ mon_nicm_approve(struct mon_nicm *m, struct dev_box *box, const char *addr,
 	if (m->ops->record == NULL)
 		return (HELPER_NICM_NO_WORLD);
 	memset(&rec, 0, sizeof(rec));
+	if (m->ops->box == NULL || m->ops->box(rec.box) != 0)
+		return (HELPER_NICM_WRITE);
 	rec.id = m->id;
 	rec.group = (uint32_t)m->group;
 	memcpy(rec.kernel, m->kernel, sizeof(rec.kernel));
@@ -283,13 +305,13 @@ mon_nicm_approve(struct mon_nicm *m, struct dev_box *box, const char *addr,
 int
 mon_nicm_apply(struct dev_box *box, size_t g, const struct gpu_rom_id *id,
     int rc, const struct gpu_nic_rec *rec, const uint8_t kernel[GPU_ROM_SHA],
-    int *why)
+    const uint8_t boxid[GPU_ROM_SHA], int *why)
 {
 	*why = -1;
 	if (rc != 0 || g >= box->ng)
 		return (0);
 	if ((*why = gpu_nic_rec_holds(rec, id, box->fn[box->g[g].fi].group,
-	    kernel)) != GPU_NIC_REC_HOLDS)
+	    kernel, boxid)) != GPU_NIC_REC_HOLDS)
 		return (0);
 	if (dev_box_here(box, g, 1) != 0) {
 		*why = MON_NICM_ROW_WINS;
@@ -311,6 +333,7 @@ mon_nicm_words(uint32_t step)
 		[HELPER_NICM_STEP_OK] = "OK",
 		[HELPER_NICM_STEP_APPROVED] = "approved",
 		[HELPER_NICM_STEP_FAILED] = "FAILED",
+		[HELPER_NICM_STEP_TIMEOUT] = "timeout",
 	};
 
 	return (step <= HELPER_NICM_STEP_MAX ? w[step] : "?");

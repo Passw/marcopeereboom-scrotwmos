@@ -39,13 +39,19 @@
 
 /* A scratch VM's run with the card, before its kill. */
 #define MON_NICM_SETTLE_MS	10000
+/*
+ * The whole measurement's bound, from its start: past it, FAILED:
+ * timeout, so the trunk it holds off never stays off for the boot.
+ */
+#define MON_NICM_DEADLINE_MS	120000
 
 /*
  * The monitor's parts, and the tests' fakes.  now: CLOCK_MONOTONIC in
  * ms.  launch: a scratch VM given card g whole (monitor_give_whole), its
  * kernel's sha256 into kernel; its VMM's pid, or -1 (the card then as
  * it was).  kill: SIGKILL to it.  say: a "nicm:" line.  record: the
- * approved record sealed and written, 0, or -1; NULL no world.
+ * approved record sealed and written, 0, or -1; NULL no world.  box:
+ * the box's identity (gpu_box_ident), 0, or -1 none.
  */
 struct mon_nicm_ops {
 	uint64_t	(*now)(void);
@@ -53,6 +59,7 @@ struct mon_nicm_ops {
 	void		(*kill)(pid_t);
 	void		(*say)(const char *);
 	int		(*record)(const struct gpu_nic_rec *);
+	int		(*box)(uint8_t out[GPU_ROM_SHA]);
 };
 
 /* Where a measurement is: what it waits on. */
@@ -62,6 +69,7 @@ struct mon_nicm_ops {
 #define MON_NICM_READY2		3	/* the hold, the take: "ready" */
 #define MON_NICM_VM2		4	/* the second scratch VM */
 #define MON_NICM_BACK		5	/* the last hold: "to check" */
+#define MON_NICM_DRAIN		6	/* failed: a take or probe's end */
 
 struct mon_nicm {
 	const struct mon_nicm_ops	*ops;
@@ -74,6 +82,7 @@ struct mon_nicm {
 	pid_t			 pid;		/* the scratch VM's, or -1 */
 	int			 killed;	/* the settle's kill sent */
 	uint64_t		 at;		/* its launch, ms */
+	uint64_t		 start;		/* the start, ms */
 	uint8_t			 kernel[GPU_ROM_SHA];	/* both VMs' */
 };
 
@@ -89,10 +98,17 @@ uint32_t	mon_nicm_start(struct mon_nicm *, struct dev_box *,
 
 /* Whether one runs: the trunk waits, its name the scratch VM's.  1 or 0. */
 int	mon_nicm_busy(const struct mon_nicm *);
+/*
+ * Why a sleep is refused while one runs: "sleep refused: NIC measuring"
+ * (its scratch VM has the card, the sleep would cut it); NULL none.
+ */
+const char	*mon_nicm_sleep_refused(const struct mon_nicm *);
 
 /*
  * Each pass: the card's hand-off state read, the next step started; a
- * VM's settle and kill.  The poll's wait, at most 1000 ms.
+ * VM's settle and kill; past MON_NICM_DEADLINE_MS, FAILED: timeout.  A
+ * failure waits for a take or probe under way to end, and sends a card
+ * it left ready to the hold.  The poll's wait, at most 1000 ms.
  */
 int	mon_nicm_tick(struct mon_nicm *, struct dev_box *);
 
@@ -106,7 +122,8 @@ int	mon_nicm_reaped(struct mon_nicm *, struct dev_box *, pid_t,
 /*
  * F5's approval of the card at addr, vendor:device as F5 showed them:
  * the measurement passed (HELPER_NICM_STEP_OK), the record written
- * (ops->record), its row allowed (dev_box_here) and the card to check:
+ * (ops->record, bound to ops->box's box: none, HELPER_NICM_WRITE), its
+ * row allowed (dev_box_here) and the card to check:
  * the cycle takes it for the net VM.  now: the day, s since 1970.
  * HELPER_NICM_*.
  */
@@ -117,14 +134,15 @@ uint32_t	mon_nicm_approve(struct mon_nicm *, struct dev_box *,
 /*
  * Card g's record read at the monitor's start (rc as gpu_nic_rec_read
  * returned it, rec its record): one that holds for its ids, address,
- * group and kernel turns its row allowed (dev_box_here).  1 it does, 0
+ * box, group and kernel turns its row allowed (dev_box_here).  1 it does, 0
  * not; *why GPU_NIC_REC_*, -1 no record, MON_NICM_ROW_WINS a release
  * row not "none" nor "deferred".
  */
 #define MON_NICM_ROW_WINS	(-2)
 int	mon_nicm_apply(struct dev_box *, size_t g, const struct gpu_rom_id *id,
 	    int rc, const struct gpu_nic_rec *rec,
-	    const uint8_t kernel[GPU_ROM_SHA], int *why);
+	    const uint8_t kernel[GPU_ROM_SHA], const uint8_t box[GPU_ROM_SHA],
+	    int *why);
 
 /* A step in F5's words: "held", "given", ... "FAILED". */
 const char	*mon_nicm_words(uint32_t step);

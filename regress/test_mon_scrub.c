@@ -2285,6 +2285,15 @@ nicm_say(const char *line)
 	printf("    %s\n", line);
 }
 
+static int	nicm_nobox;
+
+static int
+nicm_box_id(uint8_t out[GPU_ROM_SHA])
+{
+	memset(out, 0x5e, GPU_ROM_SHA);
+	return (nicm_nobox ? -1 : 0);
+}
+
 static int
 nicm_record(const struct gpu_nic_rec *rec)
 {
@@ -2299,6 +2308,7 @@ static const struct mon_nicm_ops	nicm_ops = {
 	.kill = nicm_kill,
 	.say = nicm_say,
 	.record = nicm_record,
+	.box = nicm_box_id,
 };
 
 /* A GPU and the NUC's I225, the I225 on the network row not measured. */
@@ -2346,11 +2356,12 @@ test_nicm(void)
 	struct gpu_nic_rec	 rec;
 	struct gpu_rom_id	 id;
 	const struct gpu_row	*rel;
-	uint8_t			 k[GPU_ROM_SHA];
+	uint8_t			 k[GPU_ROM_SHA], bx[GPU_ROM_SHA];
 	size_t			 r;
 	int			 ok, why;
 
 	printf("a NIC measured on its box:\n");
+	memset(bx, 0x5e, sizeof(bx));
 	nicm_box(&box, fn);
 	rel = box.g[1].row[gpu_path_slot(GPU_VFIO)];
 	mon_nicm_init(&m, &nicm_ops);
@@ -2433,6 +2444,11 @@ test_nicm(void)
 	check(ok, "nicm: another device or address: refused; a record not "
 	    "written: still waits");
 	nicm_rec_rc = 0;
+	nicm_nobox = 1;
+	ok = mon_nicm_approve(&m, &box, fn[1].addr, 0x8086, 0x15f3, 7) ==
+	    HELPER_NICM_WRITE && m.step == HELPER_NICM_STEP_OK;
+	nicm_nobox = 0;
+	check(ok, "nicm: no box identity: no record, still waits");
 	memset(k, 0xc3, sizeof(k));
 	check(mon_nicm_approve(&m, &box, fn[1].addr, 0x8086, 0x15f3,
 	    1794355200) == HELPER_NICM_OK && m.step ==
@@ -2442,6 +2458,7 @@ test_nicm(void)
 	    nicm_rec.id.device == 0x15f3 && nicm_rec.id.subvendor == 0x8086 &&
 	    nicm_rec.group == 17 && nicm_rec.when == 1794355200 &&
 	    memcmp(nicm_rec.kernel, k, sizeof(k)) == 0 &&
+	    memcmp(nicm_rec.box, bx, sizeof(bx)) == 0 &&
 	    mon_nicm_approve(&m, &box, fn[1].addr, 0x8086, 0x15f3, 7) ==
 	    HELPER_NICM_NOT_OK, "nicm: approved: its record (ids, address, "
 	    "group, kernel), its row allowed, to check for the net VM; once");
@@ -2452,14 +2469,18 @@ test_nicm(void)
 	(void)mon_nicm_start(&m, &box, fn[1].addr);
 	box.g[1].hand = GPU_HAND_HELD;
 	(void)mon_nicm_tick(&m, &box);
-	check(m.step == HELPER_NICM_STEP_FAILED && m.fail ==
+	ok = mon_nicm_busy(&m) && mon_nicm_sleep_refused(&m) != NULL;
+	(void)mon_nicm_tick(&m, &box);
+	check(ok && m.step == HELPER_NICM_STEP_FAILED && m.fail ==
 	    HELPER_NICM_STEP_HELD && !dev_box_is_here(&box, 1) &&
-	    !mon_nicm_busy(&m), "nicm: held by the probe: FAILED: held");
+	    !mon_nicm_busy(&m), "nicm: held by the probe: FAILED: held, "
+	    "then idle");
 	nicm_box(&box, fn);
 	mon_nicm_init(&m, &nicm_ops);
 	(void)mon_nicm_start(&m, &box, fn[1].addr);
 	box.g[1].hand = GPU_HAND_READY;
 	nicm_pid = -1;
+	(void)mon_nicm_tick(&m, &box);
 	(void)mon_nicm_tick(&m, &box);
 	check(m.step == HELPER_NICM_STEP_FAILED && m.fail ==
 	    HELPER_NICM_STEP_GIVEN && box.g[1].hand == GPU_HAND_ENDED &&
@@ -2508,6 +2529,50 @@ test_nicm(void)
 	check(ok && m.step == HELPER_NICM_STEP_FAILED &&
 	    m.fail == HELPER_NICM_STEP_AGAIN, "nicm: a reset that fails: "
 	    "FAILED: reset; another kernel the second time: FAILED");
+	/*
+	 * The deadline: a take that never ends fails at its bound, timeout;
+	 * the take ending ready after, to the hold, never the trunk's.  A
+	 * sleep is refused while it runs, taken once it is idle.
+	 */
+	nicm_box(&box, fn);
+	mon_nicm_init(&m, &nicm_ops);
+	ok = mon_nicm_sleep_refused(&m) == NULL;
+	(void)mon_nicm_start(&m, &box, fn[1].addr);
+	ok = ok && strcmp(mon_nicm_sleep_refused(&m),
+	    "sleep refused: NIC measuring") == 0;
+	box.g[1].hand = GPU_HAND_TAKING;
+	nicm_ms += MON_NICM_DEADLINE_MS - 1;
+	(void)mon_nicm_tick(&m, &box);
+	ok = ok && m.step == HELPER_NICM_STEP_START;
+	nicm_ms += 1;
+	(void)mon_nicm_tick(&m, &box);
+	ok = ok && m.step == HELPER_NICM_STEP_FAILED &&
+	    m.fail == HELPER_NICM_STEP_TIMEOUT && mon_nicm_busy(&m) &&
+	    !dev_box_is_here(&box, 1);
+	box.g[1].hand = GPU_HAND_READY;
+	(void)mon_nicm_tick(&m, &box);
+	check(ok && box.g[1].hand == GPU_HAND_ENDED && !mon_nicm_busy(&m) &&
+	    mon_nicm_sleep_refused(&m) == NULL &&
+	    gpu_name(&box, GPU_ROLE_NET) == -1 &&
+	    strcmp(mon_nicm_words(m.fail), "timeout") == 0, "nicm: past "
+	    "its bound: FAILED: timeout; its take's end to the hold; a sleep "
+	    "refused till then");
+	nicm_box(&box, fn);
+	mon_nicm_init(&m, &nicm_ops);
+	(void)mon_nicm_start(&m, &box, fn[1].addr);
+	box.g[1].hand = GPU_HAND_READY;
+	(void)mon_nicm_tick(&m, &box);
+	nicm_ms += MON_NICM_DEADLINE_MS;
+	(void)mon_nicm_tick(&m, &box);
+	ok = m.fail == HELPER_NICM_STEP_TIMEOUT && nicm_killed == 4242 &&
+	    mon_nicm_busy(&m);
+	(void)mon_nicm_tick(&m, &box);
+	ok = ok && mon_nicm_busy(&m);
+	check(ok && mon_nicm_reaped(&m, &box, 4242, SIGKILL) == 1 &&
+	    !mon_nicm_busy(&m) && box.g[1].hand == GPU_HAND_ENDED,
+	    "nicm: past its bound with a scratch VM: killed, busy till its "
+	    "reap, the card to the hold");
+
 	check(strcmp(mon_nicm_words(HELPER_NICM_STEP_AGAIN), "given again") ==
 	    0 && strcmp(mon_nicm_words(HELPER_NICM_STEP_MAX + 1), "?") == 0 &&
 	    strcmp(mon_nicm_answer(HELPER_NICM_ROW), "release row wins") == 0,
@@ -2524,26 +2589,31 @@ test_nicm(void)
 	rec.id = id;
 	rec.group = 17;
 	memset(rec.kernel, 0xc3, sizeof(rec.kernel));
-	ok = mon_nicm_apply(&box, 1, &id, 1, &rec, k, &why) == 0 && why == -1;
+	memset(rec.box, 0x5e, sizeof(rec.box));
+	ok = mon_nicm_apply(&box, 1, &id, 1, &rec, k, bx, &why) == 0 && why == -1;
 	box.fn[1].group = 18;
-	ok = ok && mon_nicm_apply(&box, 1, &id, 0, &rec, k, &why) == 0 &&
+	ok = ok && mon_nicm_apply(&box, 1, &id, 0, &rec, k, bx, &why) == 0 &&
 	    why == GPU_NIC_REC_GROUP;
 	box.fn[1].group = 17;
 	k[0] ^= 1;
-	ok = ok && mon_nicm_apply(&box, 1, &id, 0, &rec, k, &why) == 0 &&
+	ok = ok && mon_nicm_apply(&box, 1, &id, 0, &rec, k, bx, &why) == 0 &&
 	    why == GPU_NIC_REC_KERNEL;
 	k[0] ^= 1;
+	bx[0] ^= 1;
+	ok = ok && mon_nicm_apply(&box, 1, &id, 0, &rec, k, bx, &why) == 0 &&
+	    why == GPU_NIC_REC_BOX;
+	bx[0] ^= 1;
 	id.subdevice = 1;
-	ok = ok && mon_nicm_apply(&box, 1, &id, 0, &rec, k, &why) == 0 &&
+	ok = ok && mon_nicm_apply(&box, 1, &id, 0, &rec, k, bx, &why) == 0 &&
 	    why == GPU_NIC_REC_DEVICE && !dev_box_is_here(&box, 1);
 	id.subdevice = 0;
-	check(ok && mon_nicm_apply(&box, 1, &id, 0, &rec, k, &why) == 1 &&
+	check(ok && mon_nicm_apply(&box, 1, &id, 0, &rec, k, bx, &why) == 1 &&
 	    why == GPU_NIC_REC_HOLDS && dev_box_is_here(&box, 1) &&
 	    mon_scrub_cycles(&box, 1), "nicm at boot: no record, another "
-	    "group, kernel or card: the release row; one that holds: allowed");
+	    "group, kernel, box or card: the release row; one that holds: allowed");
 	nicm_box(&box, fn);
 	box.g[1].row[gpu_path_slot(GPU_VFIO)] = &gpu_rows[r];
-	check(mon_nicm_apply(&box, 1, &id, 0, &rec, k, &why) == 0 &&
+	check(mon_nicm_apply(&box, 1, &id, 0, &rec, k, bx, &why) == 0 &&
 	    why == MON_NICM_ROW_WINS && !mon_scrub_cycles(&box, 1),
 	    "nicm at boot: a release row excluded wins over a record");
 }
@@ -2551,7 +2621,7 @@ test_nicm(void)
 int
 main(void)
 {
-	tally_plan(189);
+	tally_plan(192);
 	printf("the monitor's GPU hand-off:\n");
 	test_routine();
 	test_probe();

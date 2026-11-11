@@ -2583,6 +2583,13 @@ handle_sleep(int ctl_fd)
 		send_error(ctl_fd, "sleep refused: not box init");
 		return (0);
 	}
+	if (mon_nicm_sleep_refused(&monitor_nicm) != NULL) {
+		(void)strlcpy(err, mon_nicm_sleep_refused(&monitor_nicm),
+		    sizeof(err));
+		warnx("monitor: %s", err);
+		send_error(ctl_fd, err);
+		return (0);
+	}
 	if ((g = mon_scrub_sleep_kills(&devs, "/sys")) >= 0) {
 		(void)snprintf(err, sizeof(err), "sleep refused: GPU %s in VM, "
 		    "power cut", devs.fn[devs.g[g].fi].addr);
@@ -5511,12 +5518,24 @@ monitor_nicm_record(const struct gpu_nic_rec *rec)
 	return (rc);
 }
 
+/* The box a record binds (gpu_box_ident): 0, or -1 none, said. */
+static int
+monitor_nicm_box(uint8_t out[GPU_ROM_SHA])
+{
+	if (gpu_box_ident("/sys", out) == 0)
+		return (0);
+	warnx("nicm: no product_uuid, no board_serial and product_name: "
+	    "no record");
+	return (-1);
+}
+
 static const struct mon_nicm_ops	monitor_nicm_ops = {
 	.now = monitor_nicm_now,
 	.launch = monitor_nicm_launch,
 	.kill = monitor_nicm_kill,
 	.say = monitor_scrub_say,
 	.record = monitor_nicm_record,
+	.box = monitor_nicm_box,
 };
 
 /* Its scratch VM reaped: its control end, its output, its cgroup. */
@@ -5564,7 +5583,9 @@ monitor_nic_here(void)
 		[GPU_NIC_REC_DEVICE] = "another card",
 		[GPU_NIC_REC_GROUP] = "another IOMMU group",
 		[GPU_NIC_REC_KERNEL] = "another net VM kernel",
+		[GPU_NIC_REC_BOX] = "another box",
 	};
+	uint8_t			 boxid[GPU_ROM_SHA];
 	char			 root[SESSION_PATH_MAX], blob[SESSION_PATH_MAX];
 	char			 hash[SESSION_HASH_MAX], err[256];
 	struct gpu_nic_rec	 rec;
@@ -5573,6 +5594,7 @@ monitor_nic_here(void)
 	size_t			 g;
 	int			 fd, rc, why;
 
+	memset(boxid, 0, sizeof(boxid));
 	for (g = 0; g < devs.ng; g++) {
 		if (!dev_box_measurable(&devs, g))
 			continue;
@@ -5588,16 +5610,19 @@ monitor_nic_here(void)
 			(void)close(fd);
 			if (monitor_hex32(hash, monitor_netvm_kernel) != 0)
 				return;
+			if (gpu_box_ident("/sys", boxid) != 0) {
+				warnx("nicm: no box identity: no record used");
+				return;
+			}
 			monitor_netvm_kernel_ok = 1;
 		}
 		monitor_nic_id(g, &id);
 		rc = monitor_keys_nic(monitor_gpu_dir, &id, &rec);
 		if (mon_nicm_apply(&devs, g, &id, rc, &rec,
-		    monitor_netvm_kernel, &why))
+		    monitor_netvm_kernel, boxid, &why))
 			warnx("nicm: %s: measured here, approved: allowed",
 			    id.addr);
-		else if (why >= GPU_NIC_REC_DEVICE &&
-		    why <= GPU_NIC_REC_KERNEL)
+		else if (why >= GPU_NIC_REC_DEVICE && why <= GPU_NIC_REC_BOX)
 			warnx("nicm: %s: its record: %s: not used", id.addr,
 			    w[why]);
 		else if (rc < 0)
@@ -5662,6 +5687,7 @@ static int
 handle_nic_measure(int ctl_fd)
 {
 	struct helper_nic_measure	body;
+	const struct gpu_fn		*nic;
 	uint32_t			status;
 
 	if (readn(ctl_fd, &body, sizeof(body)) != 0) {
@@ -5672,7 +5698,16 @@ handle_nic_measure(int ctl_fd)
 	if (!gpu_addr_ok(body.addr) || !privsep_uplink)
 		status = HELPER_NICM_NONE;
 	else if (body.act == HELPER_NICM_START) {
-		status = mon_nicm_start(&monitor_nicm, &devs, body.addr);
+		/*
+		 * Only for no network for want of a measurement: a trunk on
+		 * an allowed NIC is not ended for one.
+		 */
+		if (monitor_trunk_nic[0] >= 0 || monitor_uplink_why(&nic) !=
+		    HELPER_NET_UPLINK_UNMEASURED)
+			status = HELPER_NICM_BUSY;
+		else
+			status = mon_nicm_start(&monitor_nicm, &devs,
+			    body.addr);
 		if (status == HELPER_NICM_OK)
 			monitor_trunk_kill("ends: a NIC measured in F5");
 	} else if (body.act == HELPER_NICM_APPROVE) {
