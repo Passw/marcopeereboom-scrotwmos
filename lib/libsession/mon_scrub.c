@@ -599,6 +599,8 @@ mon_scrub_uplink(const struct dev_box *box, int *g)
 		else if (r->state == GPU_UNMEASURED ||
 		    r->state == GPU_DEFERRED)
 			why = HELPER_NET_UPLINK_UNMEASURED;
+		else if (r->state == GPU_IMPOSSIBLE)
+			why = HELPER_NET_UPLINK_IMPOSSIBLE;
 		else if (r->state != GPU_ALLOWED)
 			why = HELPER_NET_UPLINK_REFUSED;
 		else if (o->first != 0 || o->fails != 0 || o->boot_fails != 0)

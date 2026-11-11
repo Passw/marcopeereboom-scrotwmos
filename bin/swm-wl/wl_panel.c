@@ -3028,8 +3028,8 @@ f5_internet(char *raw, size_t len)
 		break;
 	}
 	if (f5.uplink == HELPER_NET_UPLINK_NONE) {
-		(void)snprintf(raw, len, "  Internet   off: this world has no "
-		    "network");
+		(void)snprintf(raw, len, "  Internet   off: no network in "
+		    "world");
 		return;
 	}
 	if (f5.uplink != HELPER_NET_UPLINK_HELD) {
@@ -3037,6 +3037,7 @@ f5_internet(char *raw, size_t len)
 			[HELPER_NET_UPLINK_GROUP] = "shares IOMMU group",
 			[HELPER_NET_UPLINK_UNLISTED] = "not listed",
 			[HELPER_NET_UPLINK_REFUSED] = "unsafe",
+			[HELPER_NET_UPLINK_IMPOSSIBLE] = "kernel cannot pass it",
 			[HELPER_NET_UPLINK_UNMEASURED] = "not measured",
 			[HELPER_NET_UPLINK_GATE] = "failed DMA checks",
 			[HELPER_NET_UPLINK_ROM] = "ROM not approved: F9",
@@ -3093,7 +3094,9 @@ f5_internet(char *raw, size_t len)
 
 /*
  * F5's Uplink line: the mode, the world's settings', U's; with no Wi-Fi
- * link, the net VM's NIC and its kind, or none.
+ * link, the net VM's NIC and its kind, or none.  Wired by its class
+ * (0x0200), as the uplink's rank; any other class "other": 0x0280 is
+ * Wi-Fi only with a wireless driver, and the dom0 binds none.
  */
 static void
 f5_uplink(char *raw, size_t len)
@@ -3113,7 +3116,7 @@ f5_uplink(char *raw, size_t len)
 		else
 			(void)snprintf(raw, len, "  Uplink     %s %s",
 			    f5.uplink_name, (f5.uplink_cls >> 8) ==
-			    GPU_NET_WIFI ? "Wi-Fi" : "wired");
+			    GPU_NET_WIRED ? "wired" : "other");
 		return;
 	}
 	settings_now(&s);
@@ -3223,11 +3226,11 @@ f5_line(char *raw, size_t len, int idx)
 		/* The net VM's: the one its clients go to, not the list. */
 		else if (u->state == BUS_NET_UPLINK_LEASE)
 			(void)snprintf(raw, len, "  DNS        %s", u->serve != 0 ?
-			    f5_ip(a, sizeof(a), u->serve) : "none: none of "
-			    "the lease's passed");
+			    f5_ip(a, sizeof(a), u->serve) : "none: lease DNS "
+			    "refused");
 		else if (ndns == 0)
-			(void)snprintf(raw, len, "  DNS        none: the lease "
-			    "names none");
+			(void)snprintf(raw, len, "  DNS        none: lease names "
+			    "none");
 		else
 			(void)snprintf(raw, len, "  DNS        %s%s%s%s%s",
 			    f5_ip(a, sizeof(a), dns[0]),
@@ -3561,7 +3564,7 @@ f9_rom_part(void)
 		if ((h = f9_rom_gpu(r)) != NULL)
 			gpu_hand_status_line(h, hw, sizeof(hw));
 		else
-			(void)strlcpy(hw, "not in this box", sizeof(hw));
+			(void)strlcpy(hw, "not in box", sizeof(hw));
 		gpu_rom_line(r, hw[0] != '\0' ? hw : "here", line,
 		    sizeof(line));
 		f9_gpu_add("  %-8s %s", "", line);

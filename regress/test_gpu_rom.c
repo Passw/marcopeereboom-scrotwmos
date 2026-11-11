@@ -387,9 +387,9 @@ test_f9_line(void)
 	r.subdevice = 0x0000;
 	r.src = GPU_ROM_SRC_NONE;
 	r.when = 1793000000;
-	gpu_rom_line(&r, "not in this box", buf, sizeof(buf));
+	gpu_rom_line(&r, "not in box", buf, sizeof(buf));
 	tally_check(strcmp(buf, "0000:59:00.0 8086:15f3 8086:0000, no ROM, "
-	    "recorded 2026-10-26, not in this box") == 0,
+	    "recorded 2026-10-26, not in box") == 0,
 	    "F9: a NIC's record with no ROM: recorded, no size, no digest");
 }
 

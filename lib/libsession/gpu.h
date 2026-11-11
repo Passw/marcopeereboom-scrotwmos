@@ -40,9 +40,8 @@
 #define GPU_CLASS_ACCEL		0x12
 /* A network function's: its unit is its IOMMU group, not a card. */
 #define GPU_CLASS_NETWORK	0x02
-/* Its base and subclass: wired (Ethernet), wireless (Wi-Fi). */
+/* Its base and subclass when wired (Ethernet). */
 #define GPU_NET_WIRED		0x0200
-#define GPU_NET_WIFI		0x0280
 
 /* A PCI function. */
 struct gpu_fn {

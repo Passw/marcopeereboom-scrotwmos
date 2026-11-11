@@ -1730,12 +1730,18 @@ test_pick(void)
 	box.g[1].row[gpu_path_slot(GPU_VFIO)] = &gpu_rows[k];
 	ok = k < gpu_nrows && mon_scrub_uplink(&box, &g) ==
 	    HELPER_NET_UPLINK_REFUSED && g == 1;
+	for (k = 0; k < gpu_nrows && gpu_rows[k].state != GPU_IMPOSSIBLE;
+	    k++)
+		;
+	box.g[1].row[gpu_path_slot(GPU_VFIO)] = &gpu_rows[k];
+	ok = ok && k < gpu_nrows && mon_scrub_uplink(&box, &g) ==
+	    HELPER_NET_UPLINK_IMPOSSIBLE && g == 1;
 	for (k = 0; k < gpu_nrows && gpu_rows[k].state != GPU_DEFERRED; k++)
 		;
 	box.g[1].row[gpu_path_slot(GPU_VFIO)] = &gpu_rows[k];
 	check(ok && k < gpu_nrows && mon_scrub_uplink(&box, &g) ==
 	    HELPER_NET_UPLINK_UNMEASURED && g == 1, "uplink: an excluded row "
-	    "unsafe; a deferred one not measured");
+	    "unsafe; impossible its own; a deferred one not measured");
 	fn[1].cls = 0x028000;
 	box.g[1].row[gpu_path_slot(GPU_VFIO)] = NULL;
 	check(mon_scrub_uplink(&box, &g) == HELPER_NET_UPLINK_UNLISTED &&

@@ -52,7 +52,9 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		42	/* v42: GPU_ROMS and GPU_REVOKE,
+#define HELPER_VERSION		43	/* v43: NET_STATUS's uplink ids
+					 * and class; UNMEASURED;
+					 * v42: GPU_ROMS and GPU_REVOKE,
 					 * F9's records and their evict;
 					 * v41: WIFI, F5's networks and the
 					 * net VM's one choice;
@@ -285,11 +287,12 @@ _Static_assert(sizeof(struct helper_log_tail) ==
 #define HELPER_NET_UPLINK_GROUP	3	/* shares its IOMMU group: not held */
 #define HELPER_NET_UPLINK_UNLISTED 4	/* no row in this release's table */
 #define HELPER_NET_UPLINK_REFUSED 5	/* its row: unsafe, to no VM */
-#define HELPER_NET_UPLINK_UNMEASURED 6	/* its row: not measured, so off */
-#define HELPER_NET_UPLINK_GATE	7	/* it failed the gate's checks */
-#define HELPER_NET_UPLINK_ROM	8	/* its ROM waits for an approval */
-#define HELPER_NET_UPLINK_NOT	9	/* held for its hand-off: not now */
-#define HELPER_NET_UPLINK_MAX	9
+#define HELPER_NET_UPLINK_IMPOSSIBLE 6	/* its row: the kernel cannot */
+#define HELPER_NET_UPLINK_UNMEASURED 7	/* its row: not measured, so off */
+#define HELPER_NET_UPLINK_GATE	8	/* it failed the gate's checks */
+#define HELPER_NET_UPLINK_ROM	9	/* its ROM waits for an approval */
+#define HELPER_NET_UPLINK_NOT	10	/* held for its hand-off: not now */
+#define HELPER_NET_UPLINK_MAX	10
 
 #define HELPER_NET_TRUNK_OFF	1	/* cannot run: the monitor ending, or
 					 * no channel (monitor_trunk_can_run) */
