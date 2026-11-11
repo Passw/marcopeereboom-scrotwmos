@@ -974,9 +974,7 @@ keep_pass(struct appliance *a, size_t n, char *s)
 {
 	size_t	len = strlen(s);
 
-	if (len < INSTALL_PASSPHRASE_ADVISE)
-		warnx("Insecure password: use at least %d characters, or a "
-		    "passphrase", INSTALL_PASSPHRASE_ADVISE);
+	provision_pass_weak(s);
 	if ((a->pass[n] = malloc(len + 1)) == NULL) {
 		warn("malloc");
 		explicit_bzero(s, len);
@@ -1157,9 +1155,8 @@ appliance_ask_password(const char *user)
 			explicit_bzero(p1, strlen(p1));
 			free(p1);
 			/* Never the username: a dom0's picks a world. */
-			warnx("the password must be %d-%d printable ASCII "
-			    "chars; again", INSTALL_PASSPHRASE_MIN,
-			    KEYS_WORLD_PASS_MAX);
+			fprintf(stderr, "PASSWORD: %d-%d printable ASCII\n",
+			    INSTALL_PASSPHRASE_MIN, KEYS_WORLD_PASS_MAX);
 			continue;
 		}
 		(void)snprintf(prompt, sizeof(prompt), "Again, for %s", user);
@@ -1175,7 +1172,7 @@ appliance_ask_password(const char *user)
 			return (p1);
 		explicit_bzero(p1, strlen(p1));
 		free(p1);
-		warnx("they differ; again");
+		fprintf(stderr, "PASSWORDS DIFFER\n");
 	}
 }
 

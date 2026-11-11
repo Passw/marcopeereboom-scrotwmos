@@ -353,7 +353,7 @@ rc=$?
 answer short "$WORK/enc"
 out=$(SWM_LUKS_PASSPHRASE=short "$SWMTOOL" install -S "$WORK/sys" "$WORK/enc" 2>&1)
 rc=$?
-[ $rc -eq 3 ] && echo "$out" | grep -q "Insecure password: use at least 12" &&
+[ $rc -eq 3 ] && echo "$out" | grep -qx "WEAK PASSWORD: under 12 characters" &&
     echo "$out" | grep -q "not a loop device" \
 	&& pass "a short passphrase is taken with a warning, then the disk refused (exit 3)" \
 	|| fail "a short passphrase was not taken with a warning" "$out"
@@ -364,14 +364,14 @@ answer abcdefghijk "$WORK/enc"
 out=$(SWM_LUKS_PASSPHRASE=abcdefghijk "$SWMTOOL" install -S "$WORK/sys" \
     "$WORK/enc" 2>&1)
 rc=$?
-[ $rc -eq 3 ] && echo "$out" | grep -q "Insecure password" \
+[ $rc -eq 3 ] && echo "$out" | grep -q "WEAK PASSWORD" \
 	&& pass "eleven characters: advised against, taken (exit 3)" \
 	|| fail "eleven characters not advised against" "$out"
 answer abcdefghijkl "$WORK/enc"
 out=$(SWM_LUKS_PASSPHRASE=abcdefghijkl "$SWMTOOL" install -S "$WORK/sys" \
     "$WORK/enc" 2>&1)
 rc=$?
-[ $rc -eq 3 ] && ! echo "$out" | grep -q "Insecure password" \
+[ $rc -eq 3 ] && ! echo "$out" | grep -q "WEAK PASSWORD" \
 	&& echo "$out" | grep -q "not a loop device" \
 	&& pass "twelve characters: taken, no advice (exit 3, the guard)" \
 	|| fail "twelve characters advised against" "$out"

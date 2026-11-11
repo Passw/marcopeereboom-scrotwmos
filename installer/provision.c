@@ -373,6 +373,14 @@ provision_pass_ok(const char *pass)
 	    KEYS_WORLD_PASS_MAX));
 }
 
+/* A password taken, said weak under INSTALL_PASSPHRASE_ADVISE. */
+void
+provision_pass_weak(const char *pass)
+{
+	if (strlen(pass) < INSTALL_PASSPHRASE_ADVISE)
+		fprintf(stderr, "WEAK PASSWORD: under %d characters\n",
+		    INSTALL_PASSPHRASE_ADVISE);
+}
 
 /*
  * The swmdata to format, opened once: a block device (the installer's

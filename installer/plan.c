@@ -435,8 +435,8 @@ plan_compute(const struct install_answer *ans, const char *disk,
 		    INSTALL_BYOL_ESP_MIB, sw);
 		free(sw);
 	}
-	step_head(p, xstrdup(swap != NULL ? "Partitioning: boot, swap and "
-	    "root" : "Partitioning: boot and root"));
+	step_head(p, xstrdup(swap != NULL ? "Partitioning: boot, swap, root" :
+	    "Partitioning: boot, root"));
 
 	/*
 	 * sfdisk re-reads the partition table (BLKRRPART), but the /dev nodes for
@@ -915,28 +915,27 @@ plan_appliance(const char *disk, const struct appliance_disk *d,
 	memset(p, 0, sizeof(*p));
 	s = plan_push(p);
 	s->kind = STEP_CALL;
-	s->desc = xstrdup("Erasing the old boot partition");
+	s->desc = xstrdup("Old boot partition");
 	s->call = c->shred;
 	s->arg = c->arg;
 
-	step_cmd(p, d->swap != NULL ? "Partitioning the disk: boot, swap and "
-	    "data" : "Partitioning the disk: boot and data", NULL, "sh", "-c",
+	step_cmd(p, d->swap != NULL ? "Partitioning: boot, swap, data" :
+	    "Partitioning: boot, data", NULL, "sh", "-c",
 	    part_script, "parts",
 	    disk, mib, smib, d->esp, swap, d->swmdata, (char *)NULL);
 	p->step[p->n - 1].clean = 1;
 
 	s = plan_push(p);
 	s->kind = STEP_CALL;
-	s->desc = xstrdup("Checking the new partitions");
+	s->desc = xstrdup("Partition check");
 	s->call = c->parts;
 	s->arg = c->arg;
 
 	if (d->swap == NULL)
-		fdesc = xstrdup("Formatting the boot partition");
+		fdesc = xstrdup("Formatting: boot");
 	else
-		fdesc = xasprintf("Formatting the boot partition and %lu "
-		    "MiB of swap%s", d->swap_mib, d->swap_fill ?
-		    ", filled with random data" : "");
+		fdesc = xasprintf("Formatting: boot, %lu MiB swap%s",
+		    d->swap_mib, d->swap_fill ? ", random fill" : "");
 	step_cmd(p, fdesc, NULL, "sh", "-c", format_script, "format",
 	    d->esp, fill, (char *)NULL);
 	p->step[p->n - 1].clean = 1;

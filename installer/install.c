@@ -194,7 +194,7 @@ ask_passphrase(const char *user, const char *hash)
 			return (NULL);
 		if (pass_is_hash(p, hash))
 			return (p);
-		warnx("not the plan's password; again");
+		fprintf(stderr, "PASSWORD: not plan's\n");
 		explicit_bzero(p, strlen(p));
 		free(p);
 	}
@@ -369,7 +369,7 @@ machine_firmware(const struct install_answer *ans,
     const struct appliance_target *t, struct appliance *a,
     const struct appliance_calls *c, struct plan *p)
 {
-	printf("Fetching firmware for this machine\n");
+	printf("Firmware\n");
 	fflush(stdout);
 	if (firmware_collect(ans->repo, &a->fw, &a->in.fw_len) != 0) {
 		warnx("firmware: not collected: the install stops");
@@ -612,8 +612,7 @@ cmd_install(int argc, char **argv)
 				goto out;
 			}
 			ans.user = ask_valid("Login user", "swm", "user", 0,
-			    "a lowercase name, [a-z][a-z0-9_-], not root or "
-			    "nobody");
+			    "reserved, or not [a-z][a-z0-9_-]");
 		}
 		/* None handed in: asked at the terminal (the media's). */
 		if (passphrase == NULL && passfile == NULL && !batch &&
@@ -642,10 +641,7 @@ cmd_install(int argc, char **argv)
 			    INSTALL_PASSPHRASE_MIN, KEYS_WORLD_PASS_MAX);
 			goto out;
 		}
-		if (strlen(passphrase) < INSTALL_PASSPHRASE_ADVISE)
-			warnx("Insecure password: use at least %d "
-			    "characters, or a passphrase",
-			    INSTALL_PASSPHRASE_ADVISE);
+		provision_pass_weak(passphrase);
 		/* Keep it off swap for its brief life (best effort). */
 		if (mlock(passphrase, strlen(passphrase) + 1) != 0)
 			warn("mlock passphrase");
@@ -713,9 +709,8 @@ cmd_install(int argc, char **argv)
 		    appliance_compute(&ans, &t, &app) == 0;
 		if (!ok)
 			goto out;
-		(void)snprintf(what, sizeof(what), "Creating the boot loader "
-		    "and %zu worlds in %zu disk images", app.in.nworld,
-		    app.in.nimage);
+		(void)snprintf(what, sizeof(what), "Boot loader, %zu worlds, "
+		    "%zu images", app.in.nworld, app.in.nimage);
 		calls.shred = appliance_shred;
 		calls.parts = appliance_parts;
 		calls.laydown = appliance_laydown;

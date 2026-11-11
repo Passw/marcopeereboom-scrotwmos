@@ -230,6 +230,8 @@ int	provision_check(const struct prov_install *in);
  * password asks again at once.  1 or 0.
  */
 int	provision_pass_ok(const char *pass);
+/* Says WEAK PASSWORD when pass is under INSTALL_PASSPHRASE_ADVISE. */
+void	provision_pass_weak(const char *pass);
 /* s: printable ASCII the stub can type, min to max bytes.  1 or 0. */
 int	stub_typeable(const char *s, size_t min, size_t max);
 

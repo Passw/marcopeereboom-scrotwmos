@@ -141,7 +141,7 @@ ask_choice(const char *prompt, const char *const *choices, const char *def)
 			if (strcmp(ans, choices[i]) == 0) { ok = 1; break; }
 		if (ok)
 			return (ans);
-		say("please answer one of: %s", buf);
+		say("'%s': not %s", ans, buf);
 		free(ans);
 	}
 }
@@ -172,8 +172,8 @@ ask_disk(const char *sysroot, const char *devroot)
 		    devs[i].bus[0] != '\0' ? devs[i].bus : "-",
 		    devs[i].model[0] != '\0' ? devs[i].model : "-",
 		    devs[i].removable ? "  removable" : "",
-		    devs[i].media ? "  THIS STICK: the install media, "
-		    "not a target" : devs[i].install ? "  scrotwmos install "
+		    devs[i].media ? "  THIS STICK" :
+		    devs[i].install ? "  scrotwmos install "
 		    "[has data]" : devs[i].has_parts ? "  [has data]" :
 		    "  blank");
 		/*
@@ -189,7 +189,7 @@ ask_disk(const char *sysroot, const char *devroot)
 			big = i;
 	}
 	for (;;) {
-		char	*pick = ask("\nSelect a disk that will be wiped",
+		char	*pick = ask("\nDisk to wipe",
 		    big >= 0 ? devs[big].name : NULL);
 		char	*name;
 
@@ -205,10 +205,9 @@ ask_disk(const char *sysroot, const char *devroot)
 			if (strcmp(name, devs[i].name) == 0)
 				break;
 		if (i == n)
-			say("'%s' is not one of the listed disks", pick);
+			say("'%s': unknown disk", pick);
 		else if (devs[i].media)
-			say("%s: the install media, the stick this runs "
-			    "from: never a target", devs[i].name);
+			say("%s: THIS STICK", devs[i].name);
 		else {
 			if (asprintf(&path, "/dev/%s", devs[i].name) < 0)
 				err(1, "asprintf");
@@ -357,7 +356,7 @@ ask_valid(const char *prompt, const char *def, const char *key,
 			errx(1, "aborted");
 		if ((empty_ok && ans[0] == '\0') || answer_valid(key, ans))
 			return (ans);
-		say("'%s' will not do: %s", ans, hint);
+		say("'%s': %s", ans, hint);
 		free(ans);
 	}
 }
@@ -383,12 +382,11 @@ ask_user(const char *prompt)
 	char	*u;
 
 	for (;;) {
-		u = ask_valid(prompt, NULL, "user", 0, "a lowercase name, "
-		    "[a-z][a-z0-9_-], not root or nobody");
+		u = ask_valid(prompt, NULL, "user", 0, "reserved, or not "
+		    "[a-z][a-z0-9_-]");
 		if (!user_taken(u))
 			break;
-		say("'%s' will not do: it is taken; a username picks one "
-		    "world", u);
+		say("'%s': taken", u);
 		free(u);
 	}
 	if ((taken[ntaken++] = strdup(u)) == NULL)
@@ -433,8 +431,8 @@ ask_world_name(const char *prompt, const char *def, int vm)
 		}
 		if (answer_valid_world_name(name) && !name_taken(name))
 			break;
-		say("'%s' will not do: a new short name, [a-z][a-z0-9-], "
-		    "up to 16, not host", name);
+		say("'%s': taken, host, or not [a-z][a-z0-9-] up to 16",
+		    name);
 		free(name);
 	}
 	if (vm)
@@ -464,8 +462,7 @@ ask_sets(const char *def, const char *key)
 			errx(1, "the package sets: longer than a prompt");
 		off += (size_t)w - 1;	/* the ")" is the next one's */
 	}
-	return (ask_valid(p, def, key, 0, "known sets, each once, comma "
-	    "separated"));
+	return (ask_valid(p, def, key, 0, "unknown set"));
 }
 
 static int	repo_has(const char *, const char *, const char *, char *,
@@ -488,9 +485,8 @@ ask_pkgs(const char *pdef, const char *fetch, const char *query,
 	if ((*apps = strdup("")) == NULL)
 		err(1, "strdup");
 	for (;;) {
-		if ((a = ask((*apps)[0] == '\0' ? "Add a package, or Enter for "
-		    "none" : "Add another package, or Enter when done",
-		    NULL)) == NULL)
+		if ((a = ask((*apps)[0] == '\0' ? "Package [none]" :
+		    "Package [done]", NULL)) == NULL)
 			errx(1, "aborted");
 		if (a[0] == '\0') {
 			free(a);
@@ -501,17 +497,15 @@ ask_pkgs(const char *pdef, const char *fetch, const char *query,
 			err(1, "asprintf");
 		if (strchr(a, ',') != NULL || !answer_valid("world_apps",
 		    next))
-			say("'%s' will not do: a package name not given "
-			    "already, 32 at most: letters, digits and ._+-", a);
+			say("'%s': given, past 32, or not letters, digits, "
+			    "._+-", a);
 		else if (!repo_has(fetch, query, repo, arch, sizeof(arch), a,
 		    &bad)) {
 			/* No name asked: the index itself was not read. */
 			if (bad == NULL)
-				say("%s: its %s could not be read (the "
-				    "network?); Enter asks nothing", repo,
-				    arch);
+				say("%s/%s: unreadable", repo, arch);
 			else
-				say("'%s' is not in %s", bad, repo);
+				say("'%s': not in %s", bad, repo);
 		} else {
 			free(*apps);
 			*apps = next;
@@ -548,9 +542,6 @@ plan_ask_gpu(int box, const char *def, char **v, char **pk)
 {
 	char	*p;
 
-	printf("graphics: the box's held GPU, given whole to this VM for its "
-	    "desktop, one VM a boot; compute: that, and CUDA on it; none: "
-	    "never.\n");
 	if ((*v = ask_choice("Held GPU", answer_gpu_menu, def)) == NULL)
 		err(1, "ask_choice");
 	if (pk == NULL || box != PLAN_GPU_NVIDIA ||
@@ -590,29 +581,24 @@ ask_sessions(FILE *f, const char *world, int share, const char *pdef,
 		cn = !m->vm && strcmp(m->key, "world_net") == 0 ? m : cn;
 	}
 	if (world != NULL)
-		(void)snprintf(q, sizeof(q), "Add a session to %s, or Enter "
-		    "for none", world);
-	else {
-		(void)snprintf(q, sizeof(q), "\nAdd a session, or Enter for "
-		    "none");
-	}
+		(void)snprintf(q, sizeof(q), "Session for %s [none]", world);
+	else
+		(void)snprintf(q, sizeof(q), "\nSession [none]");
 	for (i = 0, used = 0; i < max &&
 	    (vs = ask_world_name(q, NULL, 1)) != NULL; i++, free(v)) {
 		for (v = NULL; v == NULL || (answer_ws(v) & used) != 0 ||
 		    (answer_ws(v) | used) == (1U << INSTALL_WS_MAX) - 1;) {
 			if (v != NULL)
-				say("'%s' will not do: another session has "
-				    "one, or it leaves %s none", v,
-				    world != NULL ? world : "the host");
+				say("'%s': taken, or none left for %s", v,
+				    world != NULL ? world : "host");
 			free(v);
-			v = ask_valid("Its workspaces, e.g. 3-5 or 4,6", NULL,
-			    "session_ws", 0, "workspaces 1 to 10, none twice");
+			v = ask_valid("Workspaces (3-5, 4,6)", NULL,
+			    "session_ws", 0, "not 1-10, each once");
 		}
 		used |= answer_ws(v);
 		sk = ask_choice("Isolation", isos, world != NULL ? "vm" :
 		    "container");
 		m = strcmp(sk, "vm") == 0 ? vn : cn;
-		printf("%s\n", m->say);
 		cp = ask_choice(m->ask, m->v, m->def);
 		ask_pkgs(pdef, fetch, query, repo, &spk, &sap);
 		if (world != NULL && box_gpu != PLAN_GPU_NONE &&
@@ -623,8 +609,7 @@ ask_sessions(FILE *f, const char *world, int share, const char *pdef,
 			onit |= strcmp(g, "none") != 0;
 			free(g);
 		}
-		(void)snprintf(sq, sizeof(sq), "Join %s to the share%s", vs,
-		    world != NULL ? "" : " (/share)");
+		(void)snprintf(sq, sizeof(sq), "%s in share", vs);
 		sh = share ? ask_choice(sq, yesno, "no") : strdup("no");
 		if (sh == NULL)
 			err(1, NULL);
@@ -671,22 +656,16 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 	int			 share = 0, onit = 0;
 
 	printf("\n-- %s world --\n", ab ? "A/B" : kind);
-	if (decoy)
-		printf("Give it a name that does not say what it is: the plan "
-		    "and the disk carry it.\n");
 	name = ask_world_name("World name", decoy ? NULL : kind, 0);
 	if (ab) {
-		printf("Its own session is the default session.\n");
 		u1 = ask_user("Slot A username");
 		u2 = ask_user("Slot B username");
 	} else
 		u1 = ask_user("Username");
 	if (decoy) {
-		printf("A decoy is always a VM.\n");
 		if ((iso = strdup("vm")) == NULL)
 			err(1, "strdup");
 	} else if (rescue) {
-		printf("Rescue is root in a container.\n");
 		if ((iso = strdup("container")) == NULL)
 			err(1, "strdup");
 	} else
@@ -699,15 +678,11 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 	 * Its session fields, rescue's pinned (the dom0's network), and a
 	 * decoy's: it reaches the internet only.
 	 */
-	if (decoy)
-		printf("A decoy reaches the internet only (guest).\n");
 	for (i = 0; !rescue && (m = world_menu(i)) != NULL; i++) {
 		/* The language the keyboard's (answer_lang), never asked. */
 		if (decoy || m->vm != (strcmp(iso, "vm") == 0) ||
 		    strcmp(m->key, "world_lang") == 0)
 			continue;
-		if (m->say != NULL)
-			printf("%s\n", m->say);
 		v = ask_choice(m->ask, m->v, m->def);
 		fprintf(f, "%s[%s]\t= %s\n", m->key, name, v);
 		free(v);
@@ -728,10 +703,10 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 	 * name) first, none in it by default; no other world's ever sees it.
 	 */
 	if (ab) {
-		v = ask_choice("Enable sharing between sessions", yesno, "no");
+		v = ask_choice("Share between sessions", yesno, "no");
 		share = strcmp(v, "yes") == 0;
 		free(v);
-		(void)snprintf(sq, sizeof(sq), "Join %s to the share", name);
+		(void)snprintf(sq, sizeof(sq), "%s in share", name);
 		v = share ? ask_choice(sq, yesno, "no") : strdup("no");
 		if (v == NULL)
 			err(1, NULL);
@@ -760,10 +735,6 @@ ask_worlds(FILE *f, const char *fetch, const char *query, const char *repo)
 	char		*k;
 	int		 rescue = 0, decoy = 0, n;
 
-	printf("\nWorlds.  Each world is its own encrypted desktop; the "
-	    "username typed at\nboot picks one.  An A/B world is required; a "
-	    "rescue world is\nrecommended; a decoy is optional.  Passwords are "
-	    "asked at install time.\n");
 	ask_world(f, "ab", fetch, query, repo);
 	while (nnames < INSTALL_WORLDS_MAX) {
 		n = 0;
@@ -774,7 +745,7 @@ ask_worlds(FILE *f, const char *fetch, const char *query, const char *repo)
 		kinds[n++] = "ab";
 		kinds[n++] = "done";
 		kinds[n] = NULL;
-		k = ask_choice("\nAdd a world", kinds, rescue ? "done" :
+		k = ask_choice("\nNext world", kinds, rescue ? "done" :
 		    "rescue");
 		if (strcmp(k, "done") == 0) {
 			free(k);
@@ -802,7 +773,7 @@ plan_world(FILE *f, const char *repo, int gpu)
 	char			*k;
 
 	box_gpu = gpu;
-	k = ask_choice("Its kind", kinds, "ab");
+	k = ask_choice("Kind", kinds, "ab");
 	ask_world(f, k, "xbps-fetch", "xbps-query", repo);
 	free(k);
 	free(names[--nnames]);
@@ -953,20 +924,20 @@ ask_advanced(FILE *f, int dom0, const char *fetch)
 	char			*adv, *s = NULL, *bad, arch[64];
 	int			 fill;
 
-	adv = ask_choice("\nAdvanced questions", yesno, "no");
+	adv = ask_choice("\nAdvanced", yesno, "no");
 	if (strcmp(adv, "yes") == 0) {
 		/* byol's alone: a dom0 has no use for it. */
 		if (!dom0) {
-			s = ask_valid("Serial console, e.g. ttyS0,115200, or "
-			    "Enter for none", NULL, "serial_console", 1,
-			    "a serial port, not a VT: tty<name>[,speed]");
+			s = ask_valid("Serial console (ttyS0,115200) [none]",
+			    NULL, "serial_console", 1,
+			    "not tty<name>[,speed], or a VT");
 			if (s[0] != '\0')
 				fprintf(f, "serial_console = %s\n", s);
 			free(s);
 		}
 		/* A dom0's policy; byol's is its own OS's. */
 		if (dom0) {
-			s = ask_choice("Allow hotplug after boot", yesno, "no");
+			s = ask_choice("Hotplug after boot", yesno, "no");
 			fprintf(f, "allow_hotplug  = %s\n", s);
 			free(s);
 		}
@@ -977,14 +948,13 @@ ask_advanced(FILE *f, int dom0, const char *fetch)
 		 * a smaller swap; none asks no fill.
 		 */
 		s = ask_valid("Swap (auto/none/8G/4096M)", "auto", "swap", 0,
-		    "auto, none, or 1-6 digits and M or G");
+		    "not auto, none, <n>M or <n>G");
 		fprintf(f, "swap           = %s\n", s);
 		/* none: nothing to fill. */
 		fill = strcmp(s, "none") != 0;
 		free(s);
 		if (fill) {
-			s = ask_choice("Fill the swap with random data", yesno,
-			    "yes");
+			s = ask_choice("Swap random fill", yesno, "yes");
 			fprintf(f, "swap_fill      = %s\n", s);
 			free(s);
 		}
@@ -1000,13 +970,7 @@ ask_advanced(FILE *f, int dom0, const char *fetch)
 		 * driver).  The password stays, the fallback.
 		 */
 		if (!dom0 && box_tpm) {
-			printf("This box has a TPM.  With it the box boots on "
-			    "its own after a power cut,\nthe screen locked; "
-			    "but whoever takes the box gets it as far as the "
-			    "lock\nscreen.  The password still opens the disk "
-			    "when the TPM does not.\n");
-			s = ask_choice("Boot without the password, by the TPM",
-			    yesno, "no");
+			s = ask_choice("TPM boot, no password", yesno, "no");
 			fprintf(f, "tpm            = %s\n", s);
 			free(s);
 		}
@@ -1014,12 +978,11 @@ ask_advanced(FILE *f, int dom0, const char *fetch)
 		for (;;) {
 			s = ask_valid("Package repository",
 			    INSTALL_REPO_DEFAULT, "repo", 0,
-			    "an https URL or an absolute path");
+			    "not https URL or absolute path");
 			if (repo_has(fetch, NULL, s, arch, sizeof(arch),
 			    NULL, &bad))
 				break;
-			say("'%s' has no %s: not a package repository "
-			    "(a Void mirror's is under /current)", s, arch);
+			say("'%s': no %s", s, arch);
 			free(s);
 		}
 		fprintf(f, "repo           = %s\n", s);
@@ -1070,7 +1033,7 @@ plan_write(const char *out, const char *plan, size_t len)
 		return (-1);
 	}
 	if (answer_parse(tmp, &chk) != 0) {
-		say("the plan did not validate; see above");
+		say("PLAN INVALID");
 		(void)unlink(tmp);
 		return (-1);
 	}
@@ -1164,8 +1127,7 @@ cmd_plan(int argc, char **argv)
 		rel = exe_near("../release");
 	media = access(mark, F_OK) == 0;
 	if (!media)
-		printf("swmtool plan -- answer the install questions; writes "
-		    "%s\n", out != NULL ? out : "the plan to stdout");
+		printf("swmtool plan: %s\n", out != NULL ? out : "stdout");
 	/* The base given (-B: the stick asked it first), or asked. */
 	if (given != NULL) {
 		if ((base = strdup(given)) == NULL)
@@ -1181,24 +1143,22 @@ cmd_plan(int argc, char **argv)
 	 */
 	if (dom0 && (rel == NULL || (kp = appliance_keymap_path(rel,
 	    "us")) == NULL))
-		errx(1, "the install media's release directory has no "
-		    "keymaps: nothing to lay an appliance down from");
+		errx(1, "release: no keymaps");
 	free(kp);
 	kp = NULL;
 	for (;;) {
 		kbd = ask_valid("Keyboard layout", "us", "keyboard", 0,
-		    "an xkb layout, e.g. us or de");
+		    "unknown layout");
 		if (!dom0 || (rel != NULL && (kp = appliance_keymap_path(rel,
 		    kbd)) != NULL))
 			break;
-		say("'%s' will not do: the install media has no such layout",
-		    kbd);
+		say("'%s': unknown layout", kbd);
 		free(kbd);
 	}
 	free(kp);
 	disk = ask_disk(sysroot, devroot);
 	host = ask_valid("Hostname", "scrotwmos", "hostname", 0,
-	    "letters, digits, dots and hyphens");
+	    "not letters, digits, dots, hyphens");
 	if (dom0) {
 		if ((tz = strdup("UTC")) == NULL)
 			err(1, "strdup");
@@ -1209,8 +1169,7 @@ cmd_plan(int argc, char **argv)
 				errx(1, "aborted");
 			if (answer_valid("timezone", tz))
 				break;
-			say("'%s' is not a real timezone (e.g. UTC, "
-			    "Europe/Amsterdam; see /usr/share/zoneinfo)", tz);
+			say("'%s': unknown timezone", tz);
 			suggest_timezones(tz);
 			free(tz);
 		}
@@ -1254,14 +1213,13 @@ cmd_plan(int argc, char **argv)
 		goto done;		/* still free below */
 	}
 	if (!media && out != NULL) {
-		printf("\nWrote and validated %s.\n", out);
-		printf("Install it:  swmtool install %s\n", out);
+		printf("\nWROTE: %s\n", out);
+		printf("INSTALL: swmtool install %s\n", out);
 	}
 
 	/* A plan that names a decoy tells that there is one. */
 	if (decoy)
-		fprintf(stderr, "\nThis plan names a decoy world -- keep it "
-		    "private: whoever reads it knows the decoy is one.\n");
+		say("\nDECOY: keep plan private");
 
  done:
 	repo_done();

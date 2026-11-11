@@ -531,14 +531,11 @@ static const char *const	net_none[] = { "none", NULL };
 static const char *const	pids[] = { "4096", "8192", "16384", NULL };
 const char *const	answer_gpu_menu[] = { "none", "graphics", "compute",
     NULL };
-#define NET_SAY	"guest: the internet only; lan: the LAN only; full: both; " \
-		"none: no network."
 static const struct world_menu	menus[] = {
-	{ "world_net", "Network", NET_SAY, 0, "guest", net_menu, net_none },
-	{ "world_net", "Network", NET_SAY, 1, "guest", net_menu, net_none },
-	{ "world_lang", "Language", NULL, 0, "C.UTF-8", answer_langs,
-	    answer_langs },
-	{ "world_pids_max", "Process limit", NULL, 0, "8192", pids, pids },
+	{ "world_net", "Network", 0, "guest", net_menu, net_none },
+	{ "world_net", "Network", 1, "guest", net_menu, net_none },
+	{ "world_lang", "Language", 0, "C.UTF-8", answer_langs, answer_langs },
+	{ "world_pids_max", "Process limit", 0, "8192", pids, pids },
 };
 
 #define NMENUS	(sizeof(menus) / sizeof(menus[0]))

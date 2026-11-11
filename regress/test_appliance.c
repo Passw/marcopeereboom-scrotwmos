@@ -3282,7 +3282,7 @@ passwd_on_install(char *espdev, const char *efi, const char *mnt)
 	puts_to(pf, lines, 0600);
 	rc = run_log("lpw1", NULL, NULL, pv);
 	ok = ok && rc != 0 && logged("lpw1", "the new password must be 1-") &&
-	    !logged_quiet("lpw1", "Insecure password");
+	    !logged_quiet("lpw1", "WEAK PASSWORD");
 	(void)snprintf(lines, sizeof(lines), "%s %s\n%s a-new-one-42\n",
 	    users[0], passes[0], users[0]);
 	puts_to(pf, lines, 0600);
@@ -7262,7 +7262,7 @@ session_change(char *espdev, const char *efi, const char *store,
 	at("nogpu", p, sizeof(p));
 	(void)setenv("SWM_SYS", p, 1);
 	ok = ok && rc == 0 && logged("lss", "session: written") &&
-	    logged("lss", "please answer one of: guest/lan/full/none");
+	    logged("lss", "'host': not guest/lan/full/none");
 	for (s = 0; ok && s < 2; s++) {
 		ok = conf_of(espdev, efi, s, c1[s], sizeof(c1[s]), b1[s]) ==
 		    0 && memcmp(b0[s], b1[s], sizeof(b0[s])) == 0 &&
@@ -8834,8 +8834,7 @@ main(int argc, char **argv)
 		    strcmp(fv[4], FAKE_DISK "p1") == 0 &&
 		    strcmp(fv[5], FAKE_DISK "p2") == 0 && fv[6] == NULL &&
 		    strcmp(plan.step[3].desc,
-		    "Formatting the boot partition and 5120 MiB of swap, "
-		    "filled with random data") == 0;
+		    "Formatting: boot, 5120 MiB swap, random fill") == 0;
 		plan_free(&plan);
 		/*
 		 * swap_fill = no, from the answer: the GPT still makes the
@@ -8860,7 +8859,7 @@ main(int argc, char **argv)
 		    strcmp(fv[4], FAKE_DISK "p1") == 0 &&
 		    strcmp(fv[5], "-") == 0 && fv[6] == NULL &&
 		    strcmp(plan.step[3].desc,
-		    "Formatting the boot partition and 5120 MiB of swap") == 0;
+		    "Formatting: boot, 5120 MiB swap") == 0;
 		if (planned)
 			plan_free(&plan);
 		unbuild(&nb);
@@ -9088,7 +9087,7 @@ main(int argc, char **argv)
 	pw.file = "pwshort";
 	ok = caught(pw_read, &pw, buf, sizeof(buf)) == 0 &&
 	    strcmp(b.app.world[0].slot[0].pass, "b") == 0 &&
-	    count_of(buf, "Insecure password: use at least 12") == 3 &&
+	    count_of(buf, "WEAK PASSWORD: under 12 characters\n") == 3 &&
 	    strstr(buf, "marco") == NULL && strstr(buf, "rescue") == NULL &&
 	    strstr(buf, "decoy") == NULL;
 	if (ok)
@@ -9171,9 +9170,8 @@ main(int argc, char **argv)
 		tl.ntyped = sizeof(typed) / sizeof(typed[0]);
 		rc = tty_passwords(&tl);
 		ok = rc == 0 && strcmp(tl.out, want) == 0 &&
-		    count_of(tl.err, "again") == 1 &&
-		    strstr(tl.err, "the password must be 1-") !=
-		    NULL && secrets_none(tl.err);
+		    count_of(tl.err, "PASSWORD: 1-") == 1 &&
+		    secrets_none(tl.err);
 		/* The empty entry is in every string: the rest are not. */
 		for (i = 1; ok && i < tl.ntyped; i++)
 			ok = strstr(tl.out, typed[i]) == NULL &&
@@ -11265,12 +11263,11 @@ main(int argc, char **argv)
 			dv[8] = NULL;
 			ok = run_log("dry", NULL, NULL, dv) == 0;
 		}
-		if (ok && logged("dry", "1. Erasing the old boot partition") &&
-		    logged("dry", "2. Partitioning the disk: boot") &&
-		    logged("dry", "3. Checking the new partitions") &&
-		    logged("dry", "4. Formatting the boot partition") &&
-		    logged("dry", "5. Creating the boot loader and 3 "
-		    "worlds in 8 disk images") &&
+		if (ok && logged("dry", "1. Old boot partition") &&
+		    logged("dry", "2. Partitioning: boot") &&
+		    logged("dry", "3. Partition check") &&
+		    logged("dry", "4. Formatting: boot") &&
+		    logged("dry", "5. Boot loader, 3 worlds, 8 images") &&
 		    log_secret_free("dry"))
 			PASS();
 		else
@@ -11953,8 +11950,8 @@ main(int argc, char **argv)
 			(void)snprintf(q, sizeof(q), "%sp2", dev);
 			ok = ok && install("nfr.conf", "pw", "rel", "fill-bad",
 			    "l4n", 0) == 1 &&
-			    logged("l4n", "[4/5] Formatting the boot partition "
-			    "and 512 MiB of swap\n") &&
+			    logged("l4n", "[4/5] Formatting: boot, 512 MiB "
+			    "swap\n") &&
 			    logged("l4n", "fill (image 0) failed") &&
 			    part_bytes(q, &bytes) == 0 && bytes == 512 * MIB &&
 			    (fd = open(q, O_RDONLY | O_CLOEXEC)) >= 0;
@@ -12015,8 +12012,8 @@ main(int argc, char **argv)
 		    logged("t5", "fill-warned-this\n") &&
 		    !logged_quiet("l5", "fill-said-this") &&
 		    !logged_quiet("l5", "fill-warned-this") &&
-		    logged("l5", "[4/5] Formatting the boot partition and "
-		    "512 MiB of swap, filled") &&
+		    logged("l5", "[4/5] Formatting: boot, 512 MiB swap, "
+		    "random fill") &&
 		    logged("l5", "[1/8] Installing image");
 		if (ok)
 			PASS();

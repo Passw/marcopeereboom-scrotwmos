@@ -273,14 +273,12 @@ extern const char *const	answer_gpu_menu[];
 	"ignorepkg=nvidia-firmware\nignorepkg=nvidia-gtklibs\n"
 /*
  * A world's session field: its answer key, the
- * wizard's question and the line said before it (NULL for none), and a
- * container's menu or a VM's, and that menu when the dom0 has no
- * network; a kind with no row for a key takes none.
+ * wizard's question, a container's menu or a VM's, and that menu when
+ * the dom0 has no network; a kind with no row for a key takes none.
  */
 struct world_menu {
 	const char		*key;
 	const char		*ask;
-	const char		*say;
 	int			 vm;
 	const char		*def;	/* with a network */
 	const char *const	*v;	/* NULL-terminated */

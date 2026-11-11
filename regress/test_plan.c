@@ -281,7 +281,7 @@ main(void)
 		for (k = 0; k < p.n; k++)
 			nh += p.step[k].heading != NULL;
 		tally_check(nh == 5 && p.step[0].heading != NULL &&
-		    strcmp(p.step[0].heading, "Partitioning: boot, swap and "
+		    strcmp(p.step[0].heading, "Partitioning: boot, swap, "
 		    "root") == 0,
 		    "five headings on the screen, the first the partition");
 	}

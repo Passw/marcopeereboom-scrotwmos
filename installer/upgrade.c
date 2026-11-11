@@ -2077,9 +2077,7 @@ passwd_creds(const char *file, char **user, char **old, char **new,
 	}
 	if (newpass_bad(*new))
 		return (-1);
-	if (len[2] < INSTALL_PASSPHRASE_ADVISE)
-		warnx("Insecure password: use at least %d characters, or a "
-		    "passphrase", INSTALL_PASSPHRASE_ADVISE);
+	provision_pass_weak(*new);
 	return (0);
 }
 
@@ -2680,8 +2678,6 @@ sess_ask(struct sess_in *in, char *conf[UPGRADE_SLOTS], const char *s, int vm)
 		menu = conf_menu(conf[UPGRADE_A], m);
 		cur = conf_get(conf[UPGRADE_A], sess_key[j][1], s,
 		    sess_key[j][2], m->def, buf, sizeof(buf));
-		if (m->say != NULL)
-			printf("%s\n", m->say);
 		v = ask_choice(m->ask, menu, cur);
 		for (t = 0; t < UPGRADE_SLOTS; t++)
 			if (conf[t] != NULL && (conf[t] = conf_edit(conf[t],
@@ -2871,8 +2867,6 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 		/* The menu with no network: its first, none, if not v. */
 		menu = conf_menu(conf[UPGRADE_A], m);
 		def = menu == m->v ? m->def : menu[0];
-		if (m->say != NULL)
-			printf("%s\n", m->say);
 		v[x] = ask_choice(m->ask, menu, def);
 	}
 	plan_pkgs("shell", in->repo, &pk, &ap);
