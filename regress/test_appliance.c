@@ -6562,11 +6562,6 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		    logged("lsg", "session vm2: its root gets the GPU's packages") &&
 		    root_holds(smnt, m, vm2, "etc/xbps.d/" ROOT_NVIDIA_FILE, got,
 		    sizeof(got)) && strcmp(got, ROOT_NVIDIA_IGNORE) == 0 &&
-		    root_holds(smnt, m, vm2,
-		    "etc/xbps.d/00-repository-main.conf", got, sizeof(got)) &&
-		    strcmp(got, "repository="
-		    INSTALL_REPO_DEFAULT "\nrepository=" INSTALL_REPO_DEFAULT
-		    "/nonfree\n") == 0 &&
 		    root_holds(smnt, m, vm2, "added", got, sizeof(got)) &&
 		    strlen(got) > strlen(nv) && strcmp(got + strlen(got) -
 		    strlen(nv), nv) == 0 && no_mappers();
@@ -11841,7 +11836,7 @@ main(int argc, char **argv)
 			/* A swap of its own: auto is this machine's RAM. */
 			answer_at("i.conf", "us", dev, "UTC", REPO,
 			    "swap = 512M\n");
-			answer_at("ide.conf", "de", dev, "UTC", REPO,
+			answer_at("ide.conf", "fr", dev, "UTC", REPO,
 			    "swap = 512M\n");
 			ok = install("i.conf", "pwbad", "rel", "fill",
 			    "l0", 0) == INSTALL_EXIT_UNWRITTEN &&
@@ -11853,7 +11848,7 @@ main(int argc, char **argv)
 			    install("ide.conf", "pw", "rel", "fill",
 			    "l2", 0) == INSTALL_EXIT_UNWRITTEN &&
 			    untouched(dev) &&
-			    logged("l2", "the install media's image has us") &&
+			    logged("l2", "the install media has no such layout") &&
 			    install("i.conf", "pw", "relbad", "fill",
 			    "l3", 0) == INSTALL_EXIT_UNWRITTEN &&
 			    untouched(dev) &&

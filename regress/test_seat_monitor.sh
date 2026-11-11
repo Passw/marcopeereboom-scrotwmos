@@ -4,9 +4,10 @@
 #
 # test_seat.c proves the server's logic over a socketpair.  This
 # proves the wiring: that the monitor creates the seat before the
-# compositor can ask for it, serves a real libseat client from its
-# own poll loop, survives that client leaving, refuses a second one,
-# and takes the socket with it when it goes.
+# compositor can ask for it, serves it from its own poll loop to the
+# compositor's pid alone (a real libseat client
+# of another pid is refused at accept, twice, the monitor up), and
+# takes the socket with it when it goes.
 #
 # The system seat manager is stopped for the duration, because a test
 # that passes with seatd running has proved nothing about us.
@@ -106,23 +107,29 @@ _dmode=$(sudo -n stat -c '%a' "$SOCKDIR" 2>/dev/null)
 [ "$_dmode" = "700" ] && pass "the socket directory is 0700" \
 	|| fail "socket dir mode is $_dmode, want 700"
 
-# ── A real libseat client is served by the monitor's own loop ───────
-if SEATD_SOCK="$SOCK" LIBSEAT_BACKEND=seatd "$LIVE" > "$WORKDIR/live.log" \
-    2>&1; then
-	pass "real libseat is served by the monitor"
-	grep -c '^  PASS' "$WORKDIR/live.log" | \
-	    sed 's/^/    client assertions passed: /'
+# ── A real libseat client of another pid is refused at accept ──────
+# The seat serves the compositor's pid alone (seat_server_accept,
+# SO_PEERCRED): a program of the same uid never holds the display's
+# master file.  test_seat proves the compositor's own connect served;
+# here a real libseat, from a process of its own, is closed at accept:
+# its open of the seat fails, and the monitor stays up.
+refused() {
+	! SEATD_SOCK="$SOCK" LIBSEAT_BACKEND=seatd "$LIVE" > "$1" 2>&1 &&
+	    grep -q 'FAIL: real libseat opened our seat' "$1" &&
+	    sudo -n kill -0 "$WM_PID" 2>/dev/null && [ -S "$SOCK" ]
+}
+if refused "$WORKDIR/live.log"; then
+	pass "an outside libseat client is refused at accept, the monitor up"
 else
-	fail "real libseat was not served"
+	fail "an outside libseat client was served, or the monitor went"
 	sed 's/^/    /' "$WORKDIR/live.log"
 fi
 
-# ── The monitor survives that client leaving, and takes another ─────
-if SEATD_SOCK="$SOCK" LIBSEAT_BACKEND=seatd "$LIVE" \
-    > "$WORKDIR/live2.log" 2>&1; then
-	pass "a second client is served after the first disconnects"
+# ── Another after it: refused the same, the seat still listening ────
+if refused "$WORKDIR/live2.log"; then
+	pass "a second outside client is refused, the seat still listening"
 else
-	fail "the monitor did not recover from a client leaving"
+	fail "a second outside client was served, or the seat went"
 	sed 's/^/    /' "$WORKDIR/live2.log"
 fi
 

@@ -66,7 +66,12 @@ for _src in "$ROOT/kernel"/* "$ROOT/kernel/keys"/* \
 		skip "kernel artifacts older than $_src (rebuild: make kernel)"
 	fi
 done
-if [ "$ROOT/build/agent/scrotwmd" -nt "$OUT/.indexed-guest-std" ]; then
+# The blob holds the agent as $OUT/init, copied only when its bytes
+# change: an agent relinked to the same bytes (check-build relinks it)
+# is newer than the blob and still the blob's.  So the bytes are
+# compared, and the init's time with the blob's.
+if ! cmp -s "$ROOT/build/agent/scrotwmd" "$OUT/init" ||
+    [ "$OUT/init" -nt "$OUT/.indexed-guest-std" ]; then
 	skip "kernel artifacts older than the agent (rebuild: make kernel)"
 fi
 

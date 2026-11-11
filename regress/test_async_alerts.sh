@@ -163,11 +163,12 @@ seen 'Running on Wayland display' &&
     pass "the compositor starts, as root, in its own /run" ||
     fail "the compositor starts, as root, in its own /run"
 
-# The destroy: a daemon alive when the monitor kills it.  Its failed
-# launch raises the start alert (#02030001); whether the destroy raised
+# The destroy: a daemon alive when the monitor kills it.  Its start
+# fails at the handshake's deadline (the start waits for no handshake),
+# and raises the start alert (#02030001); whether the destroy raised
 # an end is read at the end, after the last alert: the channel is in
 # order, and this one was destroyed first.
-seen "session $SLEEP: launch failed" &&
+seen "session $SLEEP: no handshake in [0-9]+ s, session gone" &&
     seen "alert #02030001\.FFFFFFFF $SLEEP: A session did not start" &&
     pass "the sleeping daemon's launch fails, and the monitor destroys it" ||
     fail "the sleeping daemon's launch fails, and the monitor destroys it"

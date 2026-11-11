@@ -983,6 +983,11 @@ $(B)/ns_verifier: ns_verifier.c FORCE | $(B)
 # A root suite's own box: its cgroup, network, /run and /tmp (runbox.c).
 # BOX runs a root suite in one, as root; BOXU as the user, a suite that
 # calls sudo itself.  Two runs of a suite, one checkout's or two, at once.
+# The box's network is loopback alone, so a suite that needs the network
+# runs outside it, in the host's network namespace: test_install and
+# test_boot (the mirror), test_container_e2e (its host-net legs) and
+# test_vm_sandbox (DNS over the NAT).  Those make taps, nat entries and
+# scrotwm/<session> cgroups on the host: one run of them at a time.
 BOX = sudo -n --preserve-env $(B)/runbox
 BOXU = $(BOX) -u
 $(B)/runbox: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ runbox.c $(COMPAT)
@@ -2807,9 +2812,9 @@ check-x11-e2e: $(B)/x11_test_client $(B)/ppm_region $(BUILDDIR)/bin/swm-x11/swm-
 # Container e2e — the real deployment path: privsep launch, container
 # session, real apps, rendered-pixel verification.  Needs passwordless
 # sudo + a rootfs; skips cleanly otherwise.
-check-container: $(B)/runbox $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/x11_test_client $(B)/netprobe $(B)/secprobe $(B)/test_launch_app $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrotwmd/scrotwmd
+check-container: $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/x11_test_client $(B)/netprobe $(B)/secprobe $(B)/test_launch_app $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrotwmd/scrotwmd
 	@echo "=== Running container e2e tests ==="
-	@$(BOXU) sh test_container_e2e.sh \
+	@sh test_container_e2e.sh \
 		$(BUILDDIR)/bin/swm-wl/swm-wl \
 		$(BUILDDIR)/bin/scrotwmd/scrotwmd \
 		$(B)/wl_test_client
@@ -2935,7 +2940,7 @@ check-vm: $(B)/runbox $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_se
 	@ROOTFS=$(ROOTFS) $(BOXU) sh test_vm_balloon.sh $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo ""
 	@echo "=== Running VM sandbox (browser) tests ==="
-	@ROOTFS=$(ROOTFS) $(BOXU) sh test_vm_sandbox.sh $(BUILDDIR)/bin/swm-wl/swm-wl
+	@ROOTFS=$(ROOTFS) sh test_vm_sandbox.sh $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo ""
 	@echo "=== Running VM limits tests ==="
 	@ROOTFS=$(ROOTFS) $(BOXU) sh test_vm_limits.sh $(BUILDDIR)/bin/swm-wl/swm-wl
@@ -2984,9 +2989,9 @@ check-vm-dmabuf: $(B)/runbox $(B)/ppm_region
 # the Void install tools and a reachable xbps repo; it skips cleanly when
 # any is absent, so it is safe to leave in the ladder on a plain box but
 # only really runs on the test box.
-check-install: $(B)/runbox $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/swm-wl/swm-wl
+check-install: $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo "=== Running swmtool install integration test ==="
-	@$(BOXU) sh test_install.sh
+	@sh test_install.sh
 
 # The serial console driver: a small C expect-alike that watches the
 # guest serial and types a reply when a prompt appears.  Shared by the
@@ -2999,10 +3004,10 @@ $(B)/qemu_console: qemu_console.c ../lib/libcompat/rw.c FORCE | $(B)
 
 # Boots the installed image under qemu/OVMF and reads the serial console.
 # Test box only (root, kvm, edk2, a repo); skips cleanly otherwise.
-check-boot: $(B)/runbox $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/scrotwmd/scrotwmd \
+check-boot: $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/scrotwmd/scrotwmd \
     $(B)/qemu_console $(B)/tpm_unseal
 	@echo "=== Running swmtool install boot test (qemu/OVMF) ==="
-	@$(BOXU) sh test_boot.sh
+	@sh test_boot.sh
 
 # mkkeys lays a test ESP through the installer's provisioner (provision.c)
 # and reads back what a harness needs the way the stub does: the stub
