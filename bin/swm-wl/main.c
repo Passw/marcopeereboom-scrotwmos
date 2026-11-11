@@ -5195,6 +5195,11 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 	wlkb = wl_container_of(listener, wlkb, key);
 	kb = wlkb->wlr_keyboard;
 
+	/* The last real key up: a sleep waiting for it goes on. */
+	if (event->state == WL_KEYBOARD_KEY_STATE_RELEASED &&
+	    wlkb->trust != KEY_PROGRAM && !keyboards_held())
+		dom0_sleep_keys_up();
+
 	if (idle_notifier != NULL)
 		wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
 
@@ -5535,6 +5540,9 @@ keyboard_handle_destroy(struct wl_listener *listener, void *data)
 	wl_list_remove(&wlkb->link);
 	xkb_keymap_unref(wlkb->own);
 	free(wlkb);
+	/* Gone with a key held: no key up comes from it. */
+	if (!keyboards_held())
+		dom0_sleep_keys_up();
 
 	/*
 	 * Always advertise keyboard capability even when no physical
@@ -6216,6 +6224,18 @@ keyboards_lock_keymap(bool us)
 		    wlkb->own);
 }
 
+/* Whether a real keyboard holds a key down (a sleep waits it out). */
+bool
+keyboards_held(void)
+{
+	struct wl_keyboard	*wlkb;
+
+	wl_list_for_each(wlkb, &keyboards, link)
+		if (wlkb->wlr_keyboard->num_keycodes > 0)
+			return (true);
+	return (false);
+}
+
 static void
 new_keyboard(struct wlr_input_device *device, enum key_trust trust)
 {
@@ -6556,8 +6576,10 @@ lid_toggle_handler(struct wl_listener *listener, void *data)
 	if (ev->switch_type != WLR_SWITCH_TYPE_LID)
 		return;
 	l->closed = ev->switch_state == WLR_SWITCH_STATE_ON;
-	if (l->closed && l->adding == NULL)
-		dom0_sleep("the lid closed");
+	if (l->closed && l->adding == NULL) {
+		warnx("lid: closed");
+		dom0_sleep();
+	}
 }
 
 static void

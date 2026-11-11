@@ -27,6 +27,8 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 
+#include <linux/input-event-codes.h>
+
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -564,24 +566,36 @@ mon_sleep_addr_cmp(const void *a, const void *b)
 	return (strcmp(a, b));
 }
 
+/* Whether name is one of bus's devices: a PCI address; a USB device. */
+static int
+mon_sleep_name_ok(const char *bus, const char *name)
+{
+	if (strlen(name) >= MON_SLEEP_ADDR)
+		return (0);
+	if (strcmp(bus, "pci") == 0)
+		return (gpu_addr_ok(name));
+	return (name[0] != '.' && strchr(name, ':') == NULL);
+}
+
 /*
- * The PCI functions <sysroot>/bus/pci/devices has, by address, into
- * a[max]: their count.  None when the directory does not open.
+ * The devices <sysroot>/bus/<bus>/devices has (mon_sleep_name_ok), by
+ * name, into a[max]: their count.  None when the directory does not
+ * open.
  */
 static int
-mon_sleep_pci(const char *sysroot, char (*a)[MON_SLEEP_ADDR], int max)
+mon_sleep_devs(const char *sysroot, const char *bus,
+    char (*a)[MON_SLEEP_ADDR], int max)
 {
 	char		 dir[PATH_MAX];
 	struct dirent	*de;
 	DIR		*d;
 	int		 n = 0;
 
-	(void)snprintf(dir, sizeof(dir), "%s/bus/pci/devices", sysroot);
+	(void)snprintf(dir, sizeof(dir), "%s/bus/%s/devices", sysroot, bus);
 	if ((d = opendir(dir)) == NULL)
 		return (0);
 	while (n < max && (de = readdir(d)) != NULL)
-		if (strlen(de->d_name) < MON_SLEEP_ADDR &&
-		    gpu_addr_ok(de->d_name))
+		if (mon_sleep_name_ok(bus, de->d_name))
 			(void)strlcpy(a[n++], de->d_name, MON_SLEEP_ADDR);
 	(void)closedir(d);
 	qsort(a, (size_t)n, MON_SLEEP_ADDR, mon_sleep_addr_cmp);
@@ -591,23 +605,30 @@ mon_sleep_pci(const char *sysroot, char (*a)[MON_SLEEP_ADDR], int max)
 void
 mon_sleep_stats(const char *sysroot, struct mon_sleep_stats *st)
 {
+	static const struct { const char *bus; int max; } b[] = {
+		{ "pci", MON_SLEEP_PCI_SEEN }, { "usb", MON_SLEEP_USB_SEEN },
+	};
 	char			dir[PATH_MAX], name[8];
 	char			a[MON_SLEEP_PCI_SEEN][MON_SLEEP_ADDR];
 	unsigned long long	c;
+	size_t			j;
 	int			i, n;
 
 	(void)snprintf(dir, sizeof(dir), "%s/power/suspend_stats", sysroot);
 	st->fail = sys_num(dir, "fail", 0);
-	st->npci = 0;
-	n = mon_sleep_pci(sysroot, a, MON_SLEEP_PCI_SEEN);
-	for (i = 0; i < n && st->npci < MON_SLEEP_PCI; i++) {
-		if (snprintf(dir, sizeof(dir), "%s/bus/pci/devices/%s/power",
-		    sysroot, a[i]) >= (int)sizeof(dir) ||
-		    (c = sys_num(dir, "wakeup_active_count", ULLONG_MAX)) ==
-		    ULLONG_MAX)
-			continue;
-		(void)strlcpy(st->pci[st->npci], a[i], MON_SLEEP_ADDR);
-		st->woke[st->npci++] = c;
+	st->ndev = 0;
+	for (j = 0; j < sizeof(b) / sizeof(b[0]); j++) {
+		n = mon_sleep_devs(sysroot, b[j].bus, a, b[j].max);
+		for (i = 0; i < n && st->ndev < MON_SLEEP_DEVS; i++) {
+			if (snprintf(dir, sizeof(dir),
+			    "%s/bus/%s/devices/%s/power", sysroot, b[j].bus,
+			    a[i]) >= (int)sizeof(dir) ||
+			    (c = sys_num(dir, "wakeup_count", ULLONG_MAX)) ==
+			    ULLONG_MAX)
+				continue;
+			(void)strlcpy(st->dev[st->ndev], a[i], MON_SLEEP_ADDR);
+			st->woke[st->ndev++] = c;
+		}
 	}
 	memset(st->gpe, 0, sizeof(st->gpe));
 	(void)snprintf(dir, sizeof(dir), "%s/firmware/acpi/interrupts",
@@ -653,8 +674,8 @@ mon_sleep_gpes(const struct mon_sleep_stats *before,
 }
 
 /*
- * The GPEs that rose, and the PCI functions whose wakeup_active_count
- * rose with them: "gpe 6D: 0000:00:14.3", "gpe 6D", "".
+ * The GPEs that rose, then the devices whose wakeup_count rose: "gpe 6D:
+ * 0000:00:14.3", "gpe 6D", "1-2", "".
  */
 static void
 mon_sleep_gpe_devs(const struct mon_sleep_stats *before,
@@ -663,16 +684,15 @@ mon_sleep_gpe_devs(const struct mon_sleep_stats *before,
 	int	i, j, n = 0;
 
 	mon_sleep_gpes(before, after, buf, len);
-	if (buf[0] == '\0')
-		return;
-	for (i = 0; i < after->npci && n < MON_SLEEP_GPE_SAID; i++) {
-		for (j = 0; j < before->npci &&
-		    strcmp(before->pci[j], after->pci[i]) != 0; j++)
+	for (i = 0; i < after->ndev && n < MON_SLEEP_GPE_SAID; i++) {
+		for (j = 0; j < before->ndev &&
+		    strcmp(before->dev[j], after->dev[i]) != 0; j++)
 			;
-		if (j == before->npci || after->woke[i] <= before->woke[j])
+		if (j == before->ndev || after->woke[i] <= before->woke[j])
 			continue;
-		(void)strlcat(buf, n++ == 0 ? ": " : " ", len);
-		(void)strlcat(buf, after->pci[i], len);
+		(void)strlcat(buf, n++ > 0 ? " " : buf[0] != '\0' ? ": " : "",
+		    len);
+		(void)strlcat(buf, after->dev[i], len);
 	}
 }
 
@@ -824,72 +844,232 @@ mon_sleep_why(const char *sysroot, const char *procroot,
 	}
 }
 
+/* The last word of a sysfs bitmap ("120013", "3 0 0 fffffffffffffffe"). */
+static unsigned long long
+mon_sleep_bits(const char *dir, const char *file)
+{
+	char	buf[512], *w;
+
+	if (sys_line(dir, file, buf, sizeof(buf)) != 0)
+		return (0);
+	w = strrchr(buf, ' ');
+	return (strtoull(w != NULL ? w + 1 : buf, NULL, 16));
+}
+
+/* Whether a path of in[nin] is under real (real itself not). */
+static int
+mon_sleep_below(const char *real, char (*in)[PATH_MAX], int nin)
+{
+	size_t	len = strlen(real);
+	int	i;
+
+	for (i = 0; i < nin; i++)
+		if (strncmp(in[i], real, len) == 0 && in[i][len] == '/')
+			return (1);
+	return (0);
+}
+
+/* path resolved into in[*n] when there is room; *total counted. */
+static void
+mon_sleep_anchor(const char *path, char (*in)[PATH_MAX], int max, int *n,
+    int *total)
+{
+	if (*n < max && realpath(path, in[*n]) != NULL)
+		(*n)++;
+	(*total)++;
+}
+
 /*
- * addr's driver into drv, "" for none: 0.  -1 when its link reads
- * neither as a driver nor as none (any error but ENOENT): taken as one.
+ * What wake is kept under, resolved, into in[max]: each keyboard of
+ * <sysroot>/class/input (KEY_ESC to KEY_S, udev's input_id); with a
+ * Bluetooth keyboard through uhid (bus 0005 under devices/virtual), each
+ * USB Bluetooth adapter's interface (class e0).  Their count; *total
+ * how many were found, more than max at the cap.
  */
 static int
-mon_sleep_driver(const char *sysroot, const char *addr, char *drv,
-    size_t len)
+mon_sleep_anchors(const char *sysroot, char (*in)[PATH_MAX], int max,
+    int *total)
 {
-	char		 p[PATH_MAX], link[PATH_MAX];
-	const char	*slash;
-	ssize_t		 r;
+	const unsigned long long kbd = ((1ULL << (KEY_S + 1)) - 1) &
+				    ~((1ULL << KEY_ESC) - 1);
+	char			 dir[PATH_MAX], dev[PATH_MAX], caps[PATH_MAX];
+	char			 virt[PATH_MAX], real[PATH_MAX], v[16];
+	struct dirent		*de;
+	DIR			*d;
+	size_t			 vlen = 0;
+	int			 n = 0, bt = 0;
 
-	drv[0] = '\0';
-	if (snprintf(p, sizeof(p), "%s/bus/pci/devices/%s/driver", sysroot,
-	    addr) >= (int)sizeof(p))
-		return (-1);
-	if ((r = readlink(p, link, sizeof(link) - 1)) < 0)
-		return (errno == ENOENT ? 0 : -1);
-	if (r == 0)
-		return (-1);
-	link[r] = '\0';
-	slash = strrchr(link, '/');
-	(void)strlcpy(drv, slash != NULL ? slash + 1 : link, len);
-	return (0);
+	*total = 0;
+	(void)snprintf(dir, sizeof(dir), "%s/devices/virtual", sysroot);
+	if (realpath(dir, virt) != NULL)
+		vlen = strlen(virt);
+	(void)snprintf(dir, sizeof(dir), "%s/class/input", sysroot);
+	if ((d = opendir(dir)) != NULL) {
+		while ((de = readdir(d)) != NULL) {
+			if (strncmp(de->d_name, "input", 5) != 0 ||
+			    snprintf(dev, sizeof(dev), "%s/%s", dir,
+			    de->d_name) >= (int)sizeof(dev) ||
+			    snprintf(caps, sizeof(caps), "%s/capabilities",
+			    dev) >= (int)sizeof(caps))
+				continue;
+			if ((mon_sleep_bits(caps, "ev") &
+			    (1ULL << EV_KEY)) == 0 ||
+			    (mon_sleep_bits(caps, "key") & kbd) != kbd)
+				continue;
+			if (vlen > 0 && realpath(dev, real) != NULL &&
+			    strncmp(real, virt, vlen) == 0 &&
+			    real[vlen] == '/' && sys_line(dev, "id/bustype", v,
+			    sizeof(v)) == 0 && strtoul(v, NULL, 16) == 0x5)
+				bt = 1;
+			else
+				mon_sleep_anchor(dev, in, max, &n, total);
+		}
+		(void)closedir(d);
+	}
+	(void)snprintf(dir, sizeof(dir), "%s/bus/usb/devices", sysroot);
+	if (!bt || (d = opendir(dir)) == NULL)
+		return (n);
+	while ((de = readdir(d)) != NULL) {
+		if (strchr(de->d_name, ':') == NULL ||
+		    snprintf(dev, sizeof(dev), "%s/%s", dir, de->d_name) >=
+		    (int)sizeof(dev) || sys_line(dev, "bInterfaceClass", v,
+		    sizeof(v)) != 0 || strcmp(v, "e0") != 0)
+			continue;
+		mon_sleep_anchor(dev, in, max, &n, total);
+	}
+	(void)closedir(d);
+	return (n);
+}
+
+/*
+ * A device's identity, for its restore: "vendor:device" of a PCI
+ * function, "idVendor:idProduct[:serial]" of a USB device; "" unread.
+ */
+static void
+mon_sleep_id(const char *dev, const char *bus, char *id, size_t len)
+{
+	static const char	*f[2][3] = {
+		{ "vendor", "device", NULL },
+		{ "idVendor", "idProduct", "serial" },
+	};
+	const char		**k = f[strcmp(bus, "pci") == 0 ? 0 : 1];
+	char			 v[MON_SLEEP_ID];
+	int			 i;
+
+	id[0] = '\0';
+	for (i = 0; i < 3 && k[i] != NULL; i++) {
+		if (sys_line(dev, k[i], v, sizeof(v)) != 0)
+			continue;
+		if (i > 0)
+			(void)strlcat(id, ":", len);
+		(void)strlcat(id, v, len);
+	}
+}
+
+/* name on a "wake ...:" list, its label first. */
+static void
+mon_sleep_list(char *buf, size_t len, const char *label, const char *name)
+{
+	if (buf[0] == '\0')
+		(void)strlcpy(buf, label, len);
+	(void)strlcat(buf, " ", len);
+	(void)strlcat(buf, name, len);
+}
+
+/*
+ * One device's wake for a sleep (mon_sleep_wake_off): enabled, kept
+ * with a keyboard below it, else "disabled"; one not set, left on.
+ */
+static void
+mon_sleep_wake_one(const char *sysroot, const char *bus, const char *name,
+    char (*in)[PATH_MAX], int nin, struct mon_sleep_wake *wk)
+{
+	struct mon_sleep_dev	*o = &wk->dev[wk->n];
+	char			 dev[PATH_MAX], pw[PATH_MAX], real[PATH_MAX];
+	char			 path[PATH_MAX], v[32];
+
+	if (snprintf(dev, sizeof(dev), "%s/bus/%s/devices/%s", sysroot, bus,
+	    name) >= (int)sizeof(dev) ||
+	    snprintf(pw, sizeof(pw), "%s/power", dev) >= (int)sizeof(pw) ||
+	    snprintf(path, sizeof(path), "%s/wakeup", pw) >= (int)sizeof(path))
+		return;
+	if (sys_line(pw, "wakeup", v, sizeof(v)) != 0 ||
+	    strcmp(v, "enabled") != 0)
+		return;
+	if (realpath(dev, real) == NULL || strlen(real) >= sizeof(o->real) ||
+	    wk->n == MON_SLEEP_WAKE_MAX) {
+		mon_sleep_list(wk->left, sizeof(wk->left), "wake left on:",
+		    name);
+		return;
+	}
+	if (mon_sleep_below(real, in, nin)) {
+		mon_sleep_list(wk->kept, sizeof(wk->kept), "wake kept:", name);
+		return;
+	}
+	if (sys_put(path, "disabled") != 0) {
+		mon_sleep_list(wk->left, sizeof(wk->left), "wake left on:",
+		    name);
+		return;
+	}
+	(void)strlcpy(o->bus, bus, sizeof(o->bus));
+	(void)strlcpy(o->addr, name, sizeof(o->addr));
+	(void)strlcpy(o->real, real, sizeof(o->real));
+	mon_sleep_id(dev, bus, o->id, sizeof(o->id));
+	wk->n++;
+	mon_sleep_list(wk->off, sizeof(wk->off), "wake off:", name);
 }
 
 void
 mon_sleep_wake_off(const char *sysroot, struct mon_sleep_wake *wk)
 {
-	char	a[MON_SLEEP_PCI_SEEN][MON_SLEEP_ADDR];
-	char	dir[PATH_MAX], path[PATH_MAX], drv[NAME_MAX + 1], v[32];
-	int	i, n;
+	static const struct { const char *bus; int max; } b[] = {
+		{ "pci", MON_SLEEP_PCI_SEEN }, { "usb", MON_SLEEP_USB_SEEN },
+	};
+	_Static_assert(MON_SLEEP_USB_SEEN <= MON_SLEEP_PCI_SEEN,
+	    "a USB device's name fits a");
+	char	a[MON_SLEEP_PCI_SEEN][MON_SLEEP_ADDR], (*in)[PATH_MAX];
+	size_t	j;
+	int	i, n, nin, total;
 
 	memset(wk, 0, sizeof(*wk));
-	n = mon_sleep_pci(sysroot, a, MON_SLEEP_PCI_SEEN);
-	for (i = 0; i < n && wk->n < MON_SLEEP_WAKE_MAX; i++) {
-		if (mon_sleep_driver(sysroot, a[i], drv, sizeof(drv)) != 0 ||
-		    (drv[0] != '\0' && strcmp(drv, "pci-stub") != 0))
-			continue;
-		if (snprintf(dir, sizeof(dir), "%s/bus/pci/devices/%s/power",
-		    sysroot, a[i]) >= (int)sizeof(dir) ||
-		    snprintf(path, sizeof(path), "%s/wakeup", dir) >=
-		    (int)sizeof(path))
-			continue;
-		if (sys_line(dir, "wakeup", v, sizeof(v)) != 0 ||
-		    strcmp(v, "enabled") != 0 || sys_put(path, "disabled") != 0)
-			continue;
-		(void)strlcpy(wk->addr[wk->n++], a[i], sizeof(wk->addr[0]));
-		(void)strlcat(wk->line, wk->n == 1 ? "wake off:" : "",
-		    sizeof(wk->line));
-		(void)strlcat(wk->line, " ", sizeof(wk->line));
-		(void)strlcat(wk->line, a[i], sizeof(wk->line));
+	/* No room to tell a keyboard's path: nothing touched. */
+	if ((in = calloc(MON_SLEEP_INPUTS, sizeof(*in))) == NULL)
+		return;
+	nin = mon_sleep_anchors(sysroot, in, MON_SLEEP_INPUTS, &total);
+	if (total > nin)
+		wk->incap = total;
+	for (j = 0; j < sizeof(b) / sizeof(b[0]); j++) {
+		n = mon_sleep_devs(sysroot, b[j].bus, a, b[j].max);
+		for (i = 0; i < n; i++)
+			mon_sleep_wake_one(sysroot, b[j].bus, a[i], in, nin,
+			    wk);
 	}
+	free(in);
+	if (wk->kept[0] == '\0' && wk->left[0] == '\0')
+		(void)strlcpy(wk->kept, "wake kept: none", sizeof(wk->kept));
 }
 
 int
 mon_sleep_wake_back(const char *sysroot, struct mon_sleep_wake *wk)
 {
-	char	path[PATH_MAX];
-	int	i, lost = 0;
+	struct mon_sleep_dev	*o;
+	char			 dev[PATH_MAX], real[PATH_MAX], path[PATH_MAX];
+	char			 id[MON_SLEEP_ID];
+	int			 i, lost = 0;
 
 	for (i = 0; i < wk->n; i++) {
-		(void)snprintf(path, sizeof(path),
-		    "%s/bus/pci/devices/%s/power/wakeup", sysroot,
-		    wk->addr[i]);
-		if ((wk->lost[i] = sys_put(path, "enabled") != 0))
+		o = &wk->dev[i];
+		o->lost = 0;
+		(void)snprintf(dev, sizeof(dev), "%s/bus/%s/devices/%s",
+		    sysroot, o->bus, o->addr);
+		mon_sleep_id(dev, o->bus, id, sizeof(id));
+		if (snprintf(path, sizeof(path), "%s/power/wakeup", dev) >=
+		    (int)sizeof(path) || realpath(dev, real) == NULL ||
+		    strcmp(real, o->real) != 0 || strcmp(id, o->id) != 0)
+			o->lost = MON_SLEEP_LOST_CHANGED;
+		else if (sys_put(path, "enabled") != 0)
+			o->lost = MON_SLEEP_LOST_WRITE;
+		if (o->lost != 0)
 			lost++;
 	}
 	return (lost);

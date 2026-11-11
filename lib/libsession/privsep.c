@@ -2587,9 +2587,11 @@ monitor_sleep_gap(void)
  * socket, and runs MONITOR_WAKE_MS after the wake.  A GPU
  * in a guest refuses a sleep that cuts its power; the trunk's NICs end
  * with the trunk first (monitor_trunk_sleep_end).  After the write,
- * the kernel's reason, a line each (mon_sleep_why).  Wake off for the
- * PCI functions with no driver across the write, back after it
- * (mon_sleep_wake_off); the ACPI wake list said at the first sleep.
+ * the kernel's reason, a line each (mon_sleep_why).  Wake off across
+ * the write for each PCI function and USB device with no keyboard
+ * below it, back after it (mon_sleep_wake_off), what is off, kept and
+ * left on said; the ACPI wake list, what is still on, said at the first
+ * sleep.
  */
 _Static_assert(MON_SLEEP_LINE <= HELPER_SLEEP_WHY &&
     HELPER_SLEEP_WHY <= HELPER_ERR_MAX, "a sleep's line fits the reply");
@@ -2634,8 +2636,15 @@ handle_sleep(int ctl_fd)
 	if (uevent_fd < 0)
 		uevent_fd = uevent_relay_open();
 	mon_sleep_wake_off("/sys", &wk);
-	if (wk.n > 0)
-		warnx("monitor: sleep: %s", wk.line);
+	if (wk.incap > 0)
+		warnx("monitor: sleep: inputs cap: %d of %d", MON_SLEEP_INPUTS,
+		    wk.incap);
+	if (wk.off[0] != '\0')
+		warnx("monitor: sleep: %s", wk.off);
+	if (wk.kept[0] != '\0')
+		warnx("monitor: sleep: %s", wk.kept);
+	if (wk.left[0] != '\0')
+		warnx("monitor: sleep: %s", wk.left);
 	if (!said_wake && mon_sleep_wake_enabled("/proc", wake,
 	    sizeof(wake)) == 0) {
 		warnx("monitor: sleep: %s", wake);
@@ -2653,9 +2662,10 @@ handle_sleep(int ctl_fd)
 	mon_sleep_stats("/sys", &after);
 	if (mon_sleep_wake_back("/sys", &wk) != 0)
 		for (i = 0; i < wk.n; i++)
-			if (wk.lost[i])
-				warnx("monitor: sleep: wake not restored: %s",
-				    wk.addr[i]);
+			if (wk.dev[i].lost != 0)
+				warnx("monitor: sleep: wake not restored: %s%s",
+				    wk.dev[i].addr, wk.dev[i].lost ==
+				    MON_SLEEP_LOST_CHANGED ? " changed" : "");
 	mon_sleep_why("/sys", "/proc", &st, &after, opened, werr,
 	    (monitor_sleep_gap() - gap) / 1000, &why);
 	for (i = 0; i < why.n; i++)

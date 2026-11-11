@@ -385,7 +385,9 @@ int	output_commit_all(const char *);
 struct world_mark;
 void	dom0_lock_mark(const struct world_mark *);
 /* The lock, then the machine to sleep once the lock is shown (F10, lid). */
-void	dom0_sleep(const char *why);
+void	dom0_sleep(void);
+/* No real key held any more (main.c): a sleep waiting for it goes on. */
+void	dom0_sleep_keys_up(void);
 /* The power key does nothing while a sleep is entered or just woke. */
 bool	dom0_sleep_quiet(void);
 /* The last sleep's line, the monitor's why, for F10; empty before one. */
@@ -642,5 +644,7 @@ extern uint64_t	next_handle;	/* shared with wl_session.c */
  * its keyboard part).
  */
 void	keyboards_lock_keymap(bool us);
+/* Whether a real keyboard holds a key down (main.c). */
+bool	keyboards_held(void);
 
 #endif /* _WL_H_ */

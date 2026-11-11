@@ -2304,7 +2304,7 @@ f10_key(xkb_keysym_t sym, bool real)
 	case F10_SLEEP:
 		warnx("panel 10: sleeping");
 		panel_close();
-		dom0_sleep("panel 10");
+		dom0_sleep();
 		break;
 	case F10_REBOOT:
 		warnx("panel 10: rebooting");

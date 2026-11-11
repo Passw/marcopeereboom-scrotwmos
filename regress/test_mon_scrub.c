@@ -2136,17 +2136,19 @@ test_sleep_why(void)
 	    strcmp(w.line[0], "woken by irq 77 (gpe 6D 13) after 1 s") == 0,
 	    "sleep: two gpes rose, no irq name: the largest rise first");
 	(void)mkfile(sysr, "bus/pci/devices/0000:00:14.3/power/"
-	    "wakeup_active_count", "2\n");
+	    "wakeup_count", "2\n");
 	(void)mkfile(sysr, "bus/pci/devices/0000:00:14.0/power/"
-	    "wakeup_active_count", "5\n");
+	    "wakeup_count", "5\n");
+	(void)mkfile(sysr, "bus/usb/devices/1-2/power/wakeup_count", "4\n");
 	(void)mkfile(sysr, "power/pm_wakeup_irq", "9\n");
 	mon_sleep_stats(sysr, &st);
-	check(st.npci == 2 && strcmp(st.pci[0], "0000:00:14.0") == 0 &&
-	    st.woke[0] == 5, "sleep: wake counts read, by address");
+	check(st.ndev == 3 && strcmp(st.dev[0], "0000:00:14.0") == 0 &&
+	    st.woke[0] == 5 && strcmp(st.dev[2], "1-2") == 0 &&
+	    st.woke[2] == 4, "sleep: wake counts read, PCI then USB, by name");
 	(void)mkfile(sysr, "firmware/acpi/interrupts/gpe6D",
 	    "      11  EN     enabled      unmasked\n");
 	(void)mkfile(sysr, "bus/pci/devices/0000:00:14.3/power/"
-	    "wakeup_active_count", "3\n");
+	    "wakeup_count", "3\n");
 	mon_sleep_stats(sysr, &af);
 	mon_sleep_why(sysr, procr, &st, &af, 1, 0, 0, &w);
 	check(w.n == 1 && strcmp(w.line[0],
@@ -2165,13 +2167,90 @@ test_sleep_why(void)
 	check(w.n == 1 && strcmp(w.line[0],
 	    "write failed: EBUSY, gpe 6D: 0000:00:14.3") == 0,
 	    "sleep: refused: the gpe and its functions");
+	mon_sleep_stats(sysr, &st);
+	(void)mkfile(sysr, "bus/usb/devices/1-2/power/wakeup_count", "5\n");
+	mon_sleep_stats(sysr, &af);
+	mon_sleep_why(sysr, procr, &st, &af, 1, 0, 0, &w);
+	check(w.n == 1 && strcmp(w.line[0], "slept 0 s (1-2)") == 0,
+	    "sleep: no gpe rose, a USB device's count did: it alone named");
+}
+
+/* A link under the root to a dir under it: rel, link both under sysr. */
+static void
+wake_link(const char *rel, const char *link)
+{
+	char	p[PATH_MAX], t[PATH_MAX];
+
+	(void)snprintf(t, sizeof(t), "%s/%s", sysr, rel);
+	(void)snprintf(p, sizeof(p), "%s/%s", sysr, link);
+	(void)symlink(t, p);
 }
 
 /*
- * Wake off for a sleep: every PCI function, held or not, with no driver
- * or pci-stub, wakeup "enabled", gets "disabled"; back after.  A function
- * with a driver: untouched.  No wakeup file: skipped.  The ACPI wake
- * list: its enabled devices.
+ * An input under rel (under sysr) with capabilities ev and key, its bus
+ * type bus; linked as class/input/name.
+ */
+static void
+wake_input(const char *rel, const char *name, const char *ev,
+    const char *key, const char *bus)
+{
+	char	t[256], l[256];
+
+	(void)snprintf(t, sizeof(t), "%s/input/%s/capabilities/ev", rel,
+	    name);
+	(void)mkfile(sysr, t, ev);
+	(void)snprintf(t, sizeof(t), "%s/input/%s/capabilities/key", rel,
+	    name);
+	(void)mkfile(sysr, t, key);
+	(void)snprintf(t, sizeof(t), "%s/input/%s/id/bustype", rel, name);
+	(void)mkfile(sysr, t, bus);
+	(void)mkfile(sysr, "class/input/.made", "");
+	(void)snprintf(t, sizeof(t), "%s/input/%s", rel, name);
+	(void)snprintf(l, sizeof(l), "class/input/%s", name);
+	wake_link(t, l);
+}
+
+/* A wakeup file's value read back, "" when none. */
+static const char *
+wake_read(const char *rel, char *v, size_t len)
+{
+	char	t[PATH_MAX];
+
+	(void)snprintf(t, sizeof(t), "%s/%s/power", sysr, rel);
+	if (sys_line(t, "wakeup", v, len) != 0)
+		v[0] = '\0';
+	return (v);
+}
+
+/* sysfs takes a write whole: each fake wakeup file wk set, cut first. */
+static void
+wake_cut(const struct mon_sleep_wake *wk)
+{
+	char	p[PATH_MAX];
+	int	i;
+
+	for (i = 0; i < wk->n; i++) {
+		(void)snprintf(p, sizeof(p), "%s/bus/%s/devices/%s/power/"
+		    "wakeup", sysr, wk->dev[i].bus, wk->dev[i].addr);
+		(void)truncate(p, 0);
+	}
+}
+
+#define WAKE_KBD_KEYS	"1000000000007 ff800000000007ff " \
+			"febeffdff3cfffff fffffffffffffffe\n"
+#define WAKE_PCH	"bus/pci/devices/0000:00:14.0"
+
+/*
+ * Wake off for a sleep, the NUC's shape: the PCH xHCI 14.0 with a
+ * keyboard (1-2), a mouse (1-5), the sleep button's HID (1-3), a stick
+ * (1-4) and a Bluetooth adapter (1-7); the Thunderbolt xHCI 0d.0 with
+ * its root hub (usb3) and nothing on it; a root port (1c.4), the Wi-Fi
+ * (14.3).  Off: every enabled one with no keyboard below it, the mouse
+ * and the adapter too; kept: the keyboard's way up.  Disabled, an
+ * interface, no wakeup file: untouched.  Back after, the same device
+ * alone.  A Bluetooth keyboard through uhid: the adapter's way kept.
+ * No keyboard: all off, "wake kept: none".  Past the caps: said.  The
+ * ACPI wake list: its enabled devices.
  */
 static void
 test_sleep_wake(void)
@@ -2179,79 +2258,177 @@ test_sleep_wake(void)
 	struct mon_sleep_wake	wk, wk0;
 	char			p[PATH_MAX], t[PATH_MAX], v[32], buf[256];
 	char			procr[PATH_MAX];
-	static const char	*a[5] = { "0000:59:00.0", "0000:00:14.3",
-				    "0000:00:14.0", "0000:00:1f.6",
-				    "0000:03:00.0" };
+	/* Each one's wakeup before and while asleep. */
+	static const struct { const char *rel, *link, *v, *off; } d[] = {
+		{ WAKE_PCH, NULL, "enabled", "enabled" },
+		{ "bus/pci/devices/0000:00:0d.0", NULL, "enabled",
+		    "disabled" },
+		{ "bus/pci/devices/0000:00:1c.4", NULL, "enabled",
+		    "disabled" },
+		{ "bus/pci/devices/0000:00:14.3", NULL, "enabled",
+		    "disabled" },
+		{ "bus/pci/devices/0000:00:1f.6", NULL, "disabled",
+		    "disabled" },
+		{ WAKE_PCH "/usb1", "bus/usb/devices/usb1", "enabled",
+		    "enabled" },
+		{ WAKE_PCH "/usb1/1-2", "bus/usb/devices/1-2", "enabled",
+		    "enabled" },
+		{ WAKE_PCH "/usb1/1-3", "bus/usb/devices/1-3", "enabled",
+		    "disabled" },
+		{ WAKE_PCH "/usb1/1-4", "bus/usb/devices/1-4", "enabled",
+		    "disabled" },
+		{ WAKE_PCH "/usb1/1-4/1-4:1.0", "bus/usb/devices/1-4:1.0",
+		    "enabled", "enabled" },
+		{ WAKE_PCH "/usb1/1-5", "bus/usb/devices/1-5", "enabled",
+		    "disabled" },
+		{ WAKE_PCH "/usb1/1-6", "bus/usb/devices/1-6", "disabled",
+		    "disabled" },
+		{ WAKE_PCH "/usb1/1-7", "bus/usb/devices/1-7", "enabled",
+		    "disabled" },
+		{ "bus/pci/devices/0000:00:0d.0/usb3", "bus/usb/devices/usb3",
+		    "enabled", "disabled" },
+	};
 	size_t			i;
+	int			bad;
 
 	world();
-	for (i = 0; i < 5; i++) {
-		if (i != 4) {
-			(void)snprintf(t, sizeof(t),
-			    "bus/pci/devices/%s/power/wakeup", a[i]);
-			(void)mkfile(sysr, t, i == 3 ? "disabled\n" :
-			    "enabled\n");
-		} else {
-			(void)snprintf(t, sizeof(t),
-			    "bus/pci/devices/%s/power/control", a[i]);
-			(void)mkfile(sysr, t, "auto\n");
-		}
+	(void)mkfile(sysr, "bus/usb/devices/.made", "");
+	(void)mkfile(sysr, "devices/virtual/.made", "");
+	for (i = 0; i < sizeof(d) / sizeof(d[0]); i++) {
+		(void)snprintf(t, sizeof(t), "%s/power/wakeup", d[i].rel);
+		(void)snprintf(v, sizeof(v), "%s\n", d[i].v);
+		(void)mkfile(sysr, t, v);
+		if (d[i].link != NULL)
+			wake_link(d[i].rel, d[i].link);
 	}
-	/*
-	 * 59:00.0 on pci-stub; 14.3 no driver, held by none (the Wi-Fi in
-	 * the xHCI's IOMMU group); 14.0 xhci_hcd, the keyboard's.
-	 */
-	(void)snprintf(p, sizeof(p), "%s/bus/pci/devices/%s/driver", sysr,
-	    a[0]);
-	(void)symlink("../../../../bus/pci/drivers/pci-stub", p);
-	(void)snprintf(p, sizeof(p), "%s/bus/pci/devices/%s/driver", sysr,
-	    a[2]);
-	(void)symlink("../../../../bus/pci/drivers/xhci_hcd", p);
+	(void)mkfile(sysr, WAKE_PCH "/usb1/1-4/idVendor", "0781\n");
+	(void)mkfile(sysr, WAKE_PCH "/usb1/1-4/idProduct", "5583\n");
+	(void)mkfile(sysr, WAKE_PCH "/usb1/1-4/serial", "4C53\n");
+	(void)mkfile(sysr, WAKE_PCH "/usb1/1-7/1-7:1.0/bInterfaceClass",
+	    "e0\n");
+	wake_link(WAKE_PCH "/usb1/1-7/1-7:1.0", "bus/usb/devices/1-7:1.0");
+	(void)mkfile(sysr, "bus/pci/devices/0000:03:00.0/power/control",
+	    "auto\n");
+	/* A boot keyboard; a mouse; the sleep button's keys alone. */
+	wake_input(WAKE_PCH "/usb1/1-2/1-2:1.0/0003:046D:C31C.0001",
+	    "input3", "120013\n", WAKE_KBD_KEYS, "0003\n");
+	wake_input(WAKE_PCH "/usb1/1-5/1-5:1.0/0003:046D:C077.0002",
+	    "input5", "17\n", "70000 0 0 0 0\n", "0003\n");
+	wake_input(WAKE_PCH "/usb1/1-3/1-3:1.1/0003:8087:0A1E.0003",
+	    "input4", "13\n", "4000 0 0 0 0\n", "0003\n");
 	mon_sleep_wake_off(sysr, &wk);
-	check(wk.n == 2 && strcmp(wk.line,
-	    "wake off: 0000:00:14.3 0000:59:00.0") == 0,
-	    "sleep: wake off for every function with no driver, held or not");
+	check(wk.n == 8 && strcmp(wk.off, "wake off: 0000:00:0d.0 "
+	    "0000:00:14.3 0000:00:1c.4 1-3 1-4 1-5 1-7 usb3") == 0,
+	    "sleep: wake off: the TBT xHCI, its hub, a port, the Wi-Fi, the "
+	    "sleep button, a stick, a mouse, an adapter with no BT keyboard");
+	check(strcmp(wk.kept, "wake kept: 0000:00:14.0 1-2 usb1") == 0 &&
+	    wk.left[0] == '\0' && wk.incap == 0,
+	    "sleep: wake kept: the keyboard's way up; none left on");
+	for (bad = 0, i = 0; i < sizeof(d) / sizeof(d[0]); i++)
+		bad += strcmp(wake_read(d[i].rel, v, sizeof(v)), d[i].off) != 0;
+	check(bad == 0, "sleep: wake off: each as it should be asleep; "
+	    "disabled, an interface: untouched");
+	check(strcmp(wk.dev[4].addr, "1-4") == 0 &&
+	    strcmp(wk.dev[4].id, "0781:5583:4C53") == 0,
+	    "sleep: wake off: a USB device's vendor, product, serial kept");
 	wk0 = wk;
-	for (i = 0; i < 4; i++) {
-		(void)snprintf(t, sizeof(t), "%s/bus/pci/devices/%s/power",
-		    sysr, a[i]);
-		(void)sys_line(t, "wakeup", v, sizeof(v));
-		check(strcmp(v, i == 2 ? "enabled" : "disabled") == 0,
-		    "sleep: wake off: no driver off, the driver's kept");
-	}
-	(void)snprintf(t, sizeof(t), "%s/bus/pci/devices/%s/power", sysr,
-	    a[4]);
-	check(access(t, F_OK) == 0 && sys_line(t, "wakeup", v,
-	    sizeof(v)) != 0, "sleep: no wakeup file: skipped, none made");
-	mon_sleep_wake_off(sysr, &wk);
-	check(wk.n == 0 && wk.line[0] == '\0',
-	    "sleep: a function with a driver: never touched");
-	/* sysfs takes a write whole: the fake files cut first. */
-	for (i = 0; i < 2; i++) {
-		(void)snprintf(p, sizeof(p),
-		    "%s/bus/pci/devices/%s/power/wakeup", sysr, a[i]);
-		(void)truncate(p, 0);
-	}
+	wake_cut(&wk);
 	check(mon_sleep_wake_back(sysr, &wk0) == 0,
 	    "sleep: wake back: all restored");
-	for (i = 0; i < 4; i++) {
-		(void)snprintf(t, sizeof(t), "%s/bus/pci/devices/%s/power",
-		    sysr, a[i]);
-		(void)sys_line(t, "wakeup", v, sizeof(v));
-		check(strcmp(v, i == 3 ? "disabled" : "enabled") == 0,
-		    "sleep: wake back: the old value, others untouched");
-	}
-	/* A driver link that reads as neither: taken as a driver. */
-	(void)snprintf(t, sizeof(t), "bus/pci/devices/%s/driver", a[1]);
-	(void)mkfile(sysr, t, "");
+	for (bad = 0, i = 0; i < sizeof(d) / sizeof(d[0]); i++)
+		bad += strcmp(wake_read(d[i].rel, v, sizeof(v)), d[i].v) != 0;
+	check(bad == 0, "sleep: wake back: each its old value");
+	(void)snprintf(t, sizeof(t), "%s/bus/pci/devices/0000:03:00.0/power",
+	    sysr);
+	check(access(t, F_OK) == 0 && sys_line(t, "wakeup", v,
+	    sizeof(v)) != 0, "sleep: no wakeup file: skipped, none made");
+
+	/* Names reused while asleep: another stick, 1-3 moved. */
 	mon_sleep_wake_off(sysr, &wk);
-	check(wk.n == 1 && strcmp(wk.addr[0], a[0]) == 0,
-	    "sleep: a driver link not read (EINVAL): never touched");
-	(void)snprintf(p, sizeof(p), "%s/bus/pci/devices/%s/power/wakeup",
-	    sysr, a[0]);
+	wake_cut(&wk);
+	(void)mkfile(sysr, WAKE_PCH "/usb1/1-4/serial", "9F00\n");
+	(void)snprintf(p, sizeof(p), "%s/bus/usb/devices/1-3", sysr);
 	(void)unlink(p);
-	check(mon_sleep_wake_back(sysr, &wk) == 1 && wk.lost[0] == 1,
+	(void)mkfile(sysr, WAKE_PCH "/usb1/1-1/1-3/power/wakeup", "");
+	wake_link(WAKE_PCH "/usb1/1-1/1-3", "bus/usb/devices/1-3");
+	check(mon_sleep_wake_back(sysr, &wk) == 2 &&
+	    wk.dev[3].lost == MON_SLEEP_LOST_CHANGED &&
+	    wk.dev[4].lost == MON_SLEEP_LOST_CHANGED &&
+	    wk.dev[5].lost == 0 &&
+	    strcmp(wake_read(WAKE_PCH "/usb1/1-4", v, sizeof(v)), "") == 0 &&
+	    strcmp(wake_read(WAKE_PCH "/usb1/1-1/1-3", v, sizeof(v)), "") ==
+	    0, "sleep: wake back: a name another device has: not written, "
+	    "changed");
+	(void)mkfile(sysr, WAKE_PCH "/usb1/1-4/serial", "4C53\n");
+	(void)mkfile(sysr, WAKE_PCH "/usb1/1-4/power/wakeup", "enabled\n");
+	(void)unlink(p);
+	wake_link(WAKE_PCH "/usb1/1-3", "bus/usb/devices/1-3");
+	(void)mkfile(sysr, WAKE_PCH "/usb1/1-3/power/wakeup", "enabled\n");
+	(void)snprintf(p, sizeof(p), "%s/" WAKE_PCH "/usb1/1-5/power/wakeup",
+	    sysr);
+	(void)unlink(p);
+	check(mon_sleep_wake_back(sysr, &wk) == 1 &&
+	    wk.dev[3].lost == 0 && wk.dev[4].lost == 0 &&
+	    wk.dev[5].lost == MON_SLEEP_LOST_WRITE,
 	    "sleep: a restore write that fails: counted, lost set");
+	(void)mkfile(sysr, WAKE_PCH "/usb1/1-5/power/wakeup", "enabled\n");
+
+	/* A Bluetooth keyboard through uhid, no USB keyboard. */
+	(void)snprintf(p, sizeof(p), "%s/class/input/input3", sysr);
+	(void)unlink(p);
+	wake_input("devices/virtual/misc/uhid/0005:046D:B342.0004", "input20",
+	    "120013\n", WAKE_KBD_KEYS, "0005\n");
+	mon_sleep_wake_off(sysr, &wk);
+	check(strcmp(wk.kept, "wake kept: 0000:00:14.0 1-7 usb1") == 0 &&
+	    strcmp(wk.off, "wake off: 0000:00:0d.0 0000:00:14.3 "
+	    "0000:00:1c.4 1-2 1-3 1-4 1-5 usb3") == 0,
+	    "sleep: a BT keyboard through uhid: the adapter's way kept");
+	wake_cut(&wk);
+	(void)mon_sleep_wake_back(sysr, &wk);
+	/* The same keyboard on another bus under virtual: not Bluetooth. */
+	(void)mkfile(sysr, "devices/virtual/misc/uhid/0005:046D:B342.0004/"
+	    "input/input20/id/bustype", "0003\n");
+	mon_sleep_wake_off(sysr, &wk);
+	check(strcmp(wk.kept, "wake kept: none") == 0 && wk.n == 11 &&
+	    wk.left[0] == '\0' && strcmp(wk.dev[1].addr, "0000:00:14.0") == 0,
+	    "sleep: no keyboard to wake it: every enabled one off, none kept");
+	wake_cut(&wk);
+	(void)mon_sleep_wake_back(sysr, &wk);
+
+	/* Past MON_SLEEP_WAKE_MAX: the rest left on, no "none" said. */
+	for (i = 0; i < MON_SLEEP_WAKE_MAX; i++) {
+		(void)snprintf(t, sizeof(t), "bus/usb/devices/2-%zu/power/"
+		    "wakeup", i + 10);
+		(void)mkfile(sysr, t, "enabled\n");
+	}
+	mon_sleep_wake_off(sysr, &wk);
+	check(wk.n == MON_SLEEP_WAKE_MAX && wk.kept[0] == '\0' &&
+	    strcmp(wk.left, "wake left on: 2-33 2-34 2-35 2-36 2-37 2-38 "
+	    "2-39 2-40 2-41 usb1 usb3") == 0,
+	    "sleep: past the cap: the rest left on, said; no \"none\"");
+	wake_cut(&wk);
+	(void)mon_sleep_wake_back(sysr, &wk);
+	for (i = 0; i < MON_SLEEP_WAKE_MAX; i++) {
+		(void)snprintf(p, sizeof(p), "%s/bus/usb/devices/2-%zu/power/"
+		    "wakeup", sysr, i + 10);
+		(void)unlink(p);
+	}
+
+	/* More keyboards than MON_SLEEP_INPUTS: the count said. */
+	(void)snprintf(p, sizeof(p), "%s/class/input/input20", sysr);
+	(void)unlink(p);
+	for (i = 0; i < MON_SLEEP_INPUTS + 1; i++) {
+		(void)snprintf(t, sizeof(t), WAKE_PCH "/usb1/1-2/k%zu", i);
+		(void)snprintf(buf, sizeof(buf), "input%zu", 100 + i);
+		wake_input(t, buf, "120013\n", WAKE_KBD_KEYS, "0003\n");
+	}
+	mon_sleep_wake_off(sysr, &wk);
+	check(wk.incap == MON_SLEEP_INPUTS + 1 &&
+	    strcmp(wk.kept, "wake kept: 0000:00:14.0 1-2 usb1") == 0,
+	    "sleep: past the inputs cap: their count said");
+	wake_cut(&wk);
+	(void)mon_sleep_wake_back(sysr, &wk);
+
 	(void)snprintf(procr, sizeof(procr), "%s/proc", root);
 	check(mon_sleep_wake_enabled(procr, buf, sizeof(buf)) == -1,
 	    "sleep: no acpi/wakeup: -1");

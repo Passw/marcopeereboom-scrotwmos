@@ -80,6 +80,9 @@ static bool			 dom0_active;	/* our native locker is up */
 /* Sleep asked, waiting for the lock on the glass (dom0_sleep). */
 static bool			 sleep_pending;
 static struct wl_event_source	*sleep_timer;
+/* The lock on the glass, a key held: the wait for it up, from: */
+static bool			 sleep_keys_wait;
+static uint64_t			 sleep_shown_ms;
 static bool			 sleep_asked;	/* the monitor has it now */
 static bool			 sleep_woke;	/* a sleep has woken, at: */
 static uint64_t			 sleep_woke_ms;
@@ -1496,23 +1499,24 @@ dom0_lock_cleanup(void)
  * sleep only once each output has presented a frame committed after the
  * lock went up, so a wake shows the lock and never a frame from before
  * it.  An output that presents nothing in SLEEP_WAIT_MS (off, stalled)
- * is not waited for longer.  The monitor sleeps it (SLEEP) and answers
- * on the wake; a refusal is an alert, the screen still locked.  The
- * power key does nothing from the ask to SLEEP_QUIET_MS after the wake
- * (the press that woke it), and a wake with the lid still shut sleeps
- * again after SLEEP_AGAIN_MS, time to open it.  An unlock ends a sleep
- * not yet asked.
+ * is not waited for longer.  Then every real key up (main.c's
+ * keyboard_handle_key says the last one, dom0_sleep_keys_up): a key let
+ * go while the box sleeps (F10's Enter) is a USB keyboard's remote wake,
+ * and wakes it at once; a key held past SLEEP_KEYS_MS is asked over.  The monitor sleeps it (SLEEP)
+ * and answers on the wake; a refusal is an alert, the screen still
+ * locked.  The power key does nothing from the ask to SLEEP_QUIET_MS
+ * after the wake (the press that woke it), and a wake with the lid still
+ * shut sleeps again after SLEEP_AGAIN_MS, time to open it.  An unlock
+ * ends a sleep not yet asked.
  */
 #define SLEEP_WAIT_MS	2000
+#define SLEEP_KEYS_MS	5000
 #define SLEEP_QUIET_MS	5000
 #define SLEEP_AGAIN_MS	15000
 
-/*
- * A sleep not yet asked, ended: its listeners and its timer, and a wake's
- * sleep again, so an unlock keeps the machine up with its lid shut.
- */
+/* Each output's wait for its lock frame, ended. */
 static void
-sleep_stop(void)
+sleep_unwatch(void)
 {
 	struct lock_output	*lo;
 
@@ -1521,11 +1525,22 @@ sleep_stop(void)
 			wl_list_remove(&lo->sleep_present.link);
 			lo->sleep_waiting = false;
 		}
+}
+
+/*
+ * A sleep not yet asked, ended: its listeners and its timer, and a wake's
+ * sleep again, so an unlock keeps the machine up with its lid shut.
+ */
+static void
+sleep_stop(void)
+{
+	sleep_unwatch();
 	if (sleep_timer != NULL)
 		(void)wl_event_source_timer_update(sleep_timer, 0);
 	if (sleep_again_timer != NULL)
 		(void)wl_event_source_timer_update(sleep_again_timer, 0);
 	sleep_pending = false;
+	sleep_keys_wait = false;
 }
 
 /* ALERT_SLEEP_REFUSED raised for this NIC measurement (mon_nicm). */
@@ -1535,8 +1550,10 @@ static int
 sleep_again(void *data)
 {
 	(void)data;
-	if (lid_closed())
-		dom0_sleep("the lid is still closed");
+	if (lid_closed()) {
+		warnx("lid: still closed");
+		dom0_sleep();
+	}
 	return (0);
 }
 
@@ -1546,10 +1563,10 @@ sleep_go(void)
 	struct lock_output	*lo;
 	sleep_stop();
 	if (!locked) {
-		warnx("sleep: the lock is gone; not sleeping");
+		warnx("sleep: lock gone, not slept");
 		return;
 	}
-	warnx("sleep: the lock is shown; asking the monitor");
+	warnx("sleep: lock shown, monitor asked");
 	sleep_asked = true;
 	if (privsep_sleep(sleep_last, sizeof(sleep_last)) != 0) {
 		sleep_asked = false;
@@ -1592,6 +1609,49 @@ dom0_sleep_quiet(void)
 	    session_now_ms() - sleep_woke_ms < SLEEP_QUIET_MS));
 }
 
+/* The last key up, its event through: the machine asked. */
+static void
+sleep_keys_idle(void *data)
+{
+	(void)data;
+	if (!sleep_pending)
+		return;
+	warnx("sleep: keys up, %llu ms",
+	    (unsigned long long)(session_now_ms() - sleep_shown_ms));
+	sleep_go();
+}
+
+void
+dom0_sleep_keys_up(void)
+{
+	if (!sleep_pending || !sleep_keys_wait)
+		return;
+	sleep_keys_wait = false;
+	if (wl_event_loop_add_idle(wl_display_get_event_loop(wl_dpy),
+	    sleep_keys_idle, NULL) == NULL)
+		sleep_keys_idle(NULL);
+}
+
+/*
+ * Each output has its lock frame, or the wait for it is over: the
+ * machine asked now, or once every key is up.
+ */
+static void
+sleep_shown(void)
+{
+	sleep_unwatch();
+	if (!keyboards_held() || sleep_timer == NULL) {
+		warnx(keyboards_held() ? "sleep: keys held, asked anyway" :
+		    "sleep: keys up");
+		sleep_go();
+		return;
+	}
+	warnx("sleep: keys held, wait");
+	sleep_keys_wait = true;
+	sleep_shown_ms = session_now_ms();
+	(void)wl_event_source_timer_update(sleep_timer, SLEEP_KEYS_MS);
+}
+
 static void
 sleep_present_handler(struct wl_listener *listener, void *data)
 {
@@ -1607,23 +1667,27 @@ sleep_present_handler(struct wl_listener *listener, void *data)
 	wl_list_for_each(o, &lock_outputs, link)
 		if (o->sleep_waiting)
 			return;
-	sleep_go();
+	sleep_shown();
 }
 
 static int
 sleep_timeout(void *data)
 {
 	(void)data;
-	if (sleep_pending) {
-		warnx("sleep: an output did not show the lock in %d ms",
-		    SLEEP_WAIT_MS);
+	if (!sleep_pending)
+		return (0);
+	if (sleep_keys_wait) {
+		warnx("sleep: keys held %d ms, asked anyway", SLEEP_KEYS_MS);
 		sleep_go();
+	} else {
+		warnx("sleep: no lock frame in %d ms", SLEEP_WAIT_MS);
+		sleep_shown();
 	}
 	return (0);
 }
 
 void
-dom0_sleep(const char *why)
+dom0_sleep(void)
 {
 	struct lock_output	*lo;
 	int			 n = 0;
@@ -1632,9 +1696,9 @@ dom0_sleep(const char *why)
 	dom0_lock_activate();
 	if (sleep_pending)
 		return;
-	warnx("sleep: %s: the lock first", why);
+	warnx("sleep: lock first");
 	if (!locked) {
-		warnx("sleep: the screen could not be locked; not sleeping");
+		warnx("sleep: lock failed, not slept");
 		return;
 	}
 	sleep_pending = true;
@@ -1648,13 +1712,11 @@ dom0_sleep(const char *why)
 		wlr_output_schedule_frame(lo->output);
 		n++;
 	}
-	if (n == 0) {
-		sleep_go();
-		return;
-	}
 	if (sleep_timer == NULL)
 		sleep_timer = wl_event_loop_add_timer(
 		    wl_display_get_event_loop(wl_dpy), sleep_timeout, NULL);
-	if (sleep_timer != NULL)
+	if (n == 0)
+		sleep_shown();
+	else if (sleep_timer != NULL)
 		(void)wl_event_source_timer_update(sleep_timer, SLEEP_WAIT_MS);
 }
