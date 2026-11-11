@@ -144,7 +144,7 @@ main(void)
 	int			 i_part, i_mkroot, i_xbps, i_rc;
 	int			 i_umount, i_user, i_fstab;
 
-	tally_plan(66);
+	tally_plan(70);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -794,6 +794,53 @@ main(void)
 
 		plan_free(&ep);
 		answer_free(ans3);
+	}
+
+	/* --- byol's update: the password first, then the steps in order --- */
+	{
+		static const char *const	want[][9] = {
+		    { "cryptsetup", "open", "--type", "luks2", "/dev/vda3",
+		      "swmupdate-vda3" },
+		    { "mkdir", "-p", "/mnt" },
+		    { "mount", "/dev/mapper/swmupdate-vda3", "/mnt" },
+		    { "mount", "/dev/vda1", "/mnt/boot/efi" },
+		    { "t", "fill", "byol-update", "r/byol", "/mnt" } };
+		struct plan	 up;
+		size_t		 k, j;
+		int		 same = 1, i_hook, i_bind, i_run;
+
+		tally_check(plan_byol_update("/dev/vda3", "/dev/vda1",
+		    "swmupdate-vda3", "/mnt", "t", "r", 0, "s3kr1t", &up) == 0 &&
+		    up.n > 0 && up.step[0].kind == STEP_CMD &&
+		    up.step[0].input != NULL &&
+		    strcmp(up.step[0].input, "s3kr1t") == 0 && up.step[0].secret,
+		    "update: the password opens the root first, a secret");
+		for (k = 0; same && k < sizeof(want) / sizeof(want[0]); k++) {
+			same = k < up.n && up.step[k].kind == STEP_CMD;
+			for (j = 0; same && want[k][j] != NULL; j++)
+				same = up.step[k].argv[j] != NULL &&
+				    strcmp(up.step[k].argv[j], want[k][j]) == 0;
+			same = same && up.step[k].argv[j] == NULL;
+		}
+		/* After the fill: the hook written, /dev /proc /sys, its run. */
+		i_hook = find_write(&up, "/post-install/60-scrotwmos-efi");
+		i_bind = i_hook + 1;
+		i_run = find_cmd(&up, "chroot");
+		tally_check(same, "update: open, mount, the ESP, then the fill");
+		tally_check(i_hook == 5 && up.n == 10 &&
+		    cmd_has(&up.step[i_bind], "--rbind") &&
+		    cmd_has(&up.step[i_bind + 2], "--rbind") &&
+		    i_run == (int)up.n - 1,
+		    "update: the hook written, the binds, the hook run last");
+		plan_free(&up);
+		tally_check(plan_byol_update("/dev/vda3", "/dev/vda1",
+		    "swmupdate-vda3", "/mnt", "t", "r", 1, "s3kr1t", &up) == 0 &&
+		    up.n > 4 && cmd_has(&up.step[4], "--force") &&
+		    strcmp(up.step[4].argv[3], "--force") == 0 &&
+		    strcmp(up.step[4].argv[4], "r/byol") == 0 &&
+		    strcmp(up.step[4].argv[5], "/mnt") == 0,
+		    "update --force: the fill takes the older tree");
+		plan_free(&up);
 	}
 
 	return (tally_done());

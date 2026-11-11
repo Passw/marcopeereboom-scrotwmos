@@ -189,10 +189,13 @@ static const char	plan_preboot_hook[] =
 	"esac\n"
 	"cp /etc/kernel/cmdline \"$d/cmdline.new\" &&\n"
 	"    mv -f \"$d/cmdline.new\" \"$d/cmdline\" || exit 1\n"
-	"cp \"$stub\" \"$esp/EFI/BOOT/BOOTX64.EFI.new\" &&\n"
-	"    mv -f \"$esp/EFI/BOOT/BOOTX64.EFI.new\" \\\n"
-	"    \"$esp/EFI/BOOT/BOOTX64.EFI\" ||\n"
-	"    exit 1\n"
+	"# The stub laid only when it changed: each lay is a FAT rename.\n"
+	"cmp -s \"$stub\" \"$esp/EFI/BOOT/BOOTX64.EFI\" || {\n"
+	"\tcp \"$stub\" \"$esp/EFI/BOOT/BOOTX64.EFI.new\" &&\n"
+	"\t    mv -f \"$esp/EFI/BOOT/BOOTX64.EFI.new\" \\\n"
+	"\t    \"$esp/EFI/BOOT/BOOTX64.EFI\" ||\n"
+	"\t    exit 1\n"
+	"}\n"
 	"n=0\n"
 	"for v in $(ls \"$d\" | sort -rV); do\n"
 	"\t[ -f \"$d/$v/vmlinuz\" ] && [ -f \"$d/$v/initrd\" ] || continue\n"
@@ -774,6 +777,85 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	free(bootx64);
 	free(zone);
 	return (rc);
+}
+
+/*
+ * The kernel hook run in the root for each kernel there, as a kernel's
+ * install runs it: each initrd made again, the stub laid, the list.  A
+ * kernel that fails (a stale vmlinuz whose modules are gone) is said and
+ * the next one taken; the step fails only when one failed and none took,
+ * so one broken kernel does not fail every update after.
+ */
+static const char	update_hook_script[] =
+	"cd /boot || exit 1\n"
+	"ok=0 bad=0\n"
+	"for k in vmlinuz-*; do\n"
+	"\t[ -f \"$k\" ] || continue\n"
+	"\tif /etc/kernel.d/post-install/60-scrotwmos-efi linux "
+	"\"${k#vmlinuz-}\"; then\n"
+	"\t\tok=1\n"
+	"\telse\n"
+	"\t\techo \"${k#vmlinuz-}: not laid on the ESP\" >&2\n"
+	"\t\tbad=1\n"
+	"\tfi\n"
+	"done\n"
+	"[ $ok -eq 1 ] || [ $bad -eq 1 ] ||\n"
+	"    echo \"no kernel in /boot: none laid on the ESP\" >&2\n"
+	"[ $ok -eq 1 ] || [ $bad -eq 0 ]\n";
+
+int
+plan_byol_update(const char *root, const char *esp, const char *mapname,
+    const char *target, const char *tool, const char *rel, int force,
+    const char *passphrase, struct plan *p)
+{
+	char	*tree = xasprintf("%s/" APPLIANCE_BYOL_NAME, rel);
+	char	*rootdev = xasprintf("/dev/mapper/%s", mapname);
+	char	*efidir = xasprintf("%s/boot/efi", target);
+	char	*devdir = xasprintf("%s/dev", target);
+	char	*procdir = xasprintf("%s/proc", target);
+	char	*sysdir = xasprintf("%s/sys", target);
+
+	memset(p, 0, sizeof(*p));
+	/*
+	 * The password opens the root first: a wrong one stops the plan
+	 * here, nothing written.
+	 */
+	step_cmd(p, "open the encrypted root", passphrase,
+	    "cryptsetup", "open", "--type", "luks2", root, mapname,
+	    (char *)NULL);
+	step_mark_secret(p);
+	step_head(p, xstrdup("Opening the disk"));
+	step_cmd(p, "make the mountpoint", NULL, "mkdir", "-p", target,
+	    (char *)NULL);
+	step_cmd(p, "mount the root", NULL, "mount", rootdev, target,
+	    (char *)NULL);
+	step_cmd(p, "mount the ESP", NULL, "mount", esp, efidir,
+	    (char *)NULL);
+	/* What install laid from the release, laid again (fill byol). */
+	step_cmd(p, "the tree, the scripts, the config's steps (swmtool fill "
+	    "byol-update)", NULL, tool, "fill", "byol-update",
+	    force ? "--force" : tree, force ? tree : target,
+	    force ? target : (char *)NULL, (char *)NULL);
+	step_head(p, xstrdup("scrotwmos: the tree and the scripts"));
+	step_write(p, "write the kernel hook that lays the boot stub",
+	    xasprintf("%s/etc/kernel.d/post-install/60-scrotwmos-efi",
+	    target), xstrdup(plan_preboot_hook), 0755);
+	step_cmd(p, "bind /dev into the root", NULL,
+	    "mount", "--rbind", "/dev", devdir, (char *)NULL);
+	step_cmd(p, "bind /proc into the root", NULL,
+	    "mount", "--rbind", "/proc", procdir, (char *)NULL);
+	step_cmd(p, "bind /sys into the root", NULL,
+	    "mount", "--rbind", "/sys", sysdir, (char *)NULL);
+	step_cmd(p, "the kernel hook, each kernel (initrd, stub, list)", NULL,
+	    "chroot", target, "sh", "-c", update_hook_script, (char *)NULL);
+	step_head(p, xstrdup("Boot stub and kernels"));
+	free(tree);
+	free(rootdev);
+	free(efidir);
+	free(devdir);
+	free(procdir);
+	free(sysdir);
+	return (0);
 }
 
 /*

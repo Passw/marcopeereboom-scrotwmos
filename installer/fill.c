@@ -44,6 +44,12 @@
  *	not, wheel root's by sudoers.d/wheel, and with serial (the
  *	answer's serial_console) a getty on that port at its speed.
  *
+ *   swmtool fill byol-update [--force] <tree> <mnt>
+ *	A byol root's update (swmtool update): an older tree refused but
+ *	with --force (each tree's VERSION); the tree laid again from
+ *	tree, the scripts install wrote written again, and the release's
+ *	steps on the config a user may edit, each only adding a line.
+ *
  *   swmtool fill home <uid> <mnt>
  *	A world home: /etc/skel copied in, all of it uid's, the top 0700.
  *
@@ -116,6 +122,7 @@ fill_usage(void)
 	    "<session> <sets> <apps> <home|nohome> <mnt> [dark|light]\n"
 	    "       swmtool fill byol <repo> <sets> <user> <keyboard> <tree> "
 	    "<mnt> [serial]\n"
+	    "       swmtool fill byol-update [--force] <tree> <mnt>\n"
 	    "       swmtool fill host <dark|light>\n"
 	    "       swmtool fill home <uid> <mnt>\n"
 	    "       swmtool fill share <gid> <mnt>\n"
@@ -691,26 +698,45 @@ root_session(int rootfd, const char *mnt, const char *own,
 	return (0);
 }
 
-int
-fill_dir_gone(const char *path)
+/*
+ * The directory fd's entries gone, a directory's own first, never
+ * through a link; fd is closed.  0, or -1.
+ */
+static int
+entries_gone(int fd)
 {
 	struct dirent	*de;
 	DIR		*d;
-	int		 fd, rc = 0;
+	int		 sub, rc = 0;
 
-	if ((fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
-	    O_CLOEXEC)) < 0)
-		return (errno == ENOENT ? 0 : -1);
 	if ((d = fdopendir(fd)) == NULL) {
 		(void)close(fd);
 		return (-1);
 	}
-	while ((de = readdir(d)) != NULL)
-		if (strcmp(de->d_name, ".") != 0 &&
-		    strcmp(de->d_name, "..") != 0 &&
-		    unlinkat(dirfd(d), de->d_name, 0) != 0)
+	while ((de = readdir(d)) != NULL) {
+		if (strcmp(de->d_name, ".") == 0 ||
+		    strcmp(de->d_name, "..") == 0 ||
+		    unlinkat(dirfd(d), de->d_name, 0) == 0)
+			continue;
+		if (errno != EISDIR || (sub = openat(dirfd(d), de->d_name,
+		    O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0 ||
+		    entries_gone(sub) != 0 ||
+		    unlinkat(dirfd(d), de->d_name, AT_REMOVEDIR) != 0)
 			rc = -1;
+	}
 	(void)closedir(d);
+	return (rc);
+}
+
+int
+fill_dir_gone(const char *path)
+{
+	int	fd, rc;
+
+	if ((fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0)
+		return (errno == ENOENT ? 0 : -1);
+	rc = entries_gone(fd);
 	if (rmdir(path) != 0)
 		rc = -1;
 	return (rc);
@@ -727,8 +753,9 @@ fill_dir_replace(const char *path, const char *next,
 	 * Made beside, then swapped for the one there in one step
 	 * (RENAME_EXCHANGE): one cut off leaves that one whole, and is
 	 * gone at the next run's start; then the old one goes.  None
-	 * there: renamed into place.  The parent synced after, so the
-	 * swap is on the disk when this returns.
+	 * there: renamed into place.  The new one synced before the swap,
+	 * the parent after, so the swap is on the disk when this returns
+	 * and never before what it swaps in.
 	 */
 	if (strlcpy(up, path, sizeof(up)) >= sizeof(up) ||
 	    (slash = strrchr(up, '/')) == NULL) {
@@ -748,6 +775,20 @@ fill_dir_replace(const char *path, const char *next,
 		(void)fill_dir_gone(next);
 		return (-1);
 	}
+	/*
+	 * What make wrote, on the disk before the swap: a cut after the
+	 * swap must not leave the new one's files empty and the old one
+	 * gone (xfs writes the rename before delayed data).
+	 */
+	if ((fd = open(next, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0 ||
+	    syncfs(fd) != 0) {
+		warn("%s", next);
+		if (fd >= 0)
+			(void)close(fd);
+		(void)fill_dir_gone(next);
+		return (-1);
+	}
+	(void)close(fd);
 	if ((rc = renameat2(AT_FDCWD, next, AT_FDCWD, path,
 	    RENAME_EXCHANGE)) != 0 && errno == ENOENT)
 		rc = rename(next, path);
@@ -988,17 +1029,6 @@ byol_lock(int rootfd)
 	(void)close(d);
 	if (rc != 0)
 		return (-1);
-
-	if (dirs_in(rootfd, "etc/swaylock") != 0 ||
-	    (d = dir_in(rootfd, "etc/swaylock")) < 0) {
-		warn("etc/swaylock in the image");
-		return (-1);
-	}
-	rc = fill_file_at(d, "config", byol_swaylock, strlen(byol_swaylock),
-	    0644);
-	(void)close(d);
-	if (rc != 0)
-		return (-1);
 	if (dirs_in(rootfd, "etc/zzz.d/suspend") != 0 ||
 	    (d = dir_in(rootfd, "etc/zzz.d/suspend")) < 0) {
 		warn("etc/zzz.d/suspend in the image");
@@ -1116,21 +1146,22 @@ out:
 	return (rc);
 }
 
-int
-fill_byol_files(int rootfd, const char *mnt, const char *user,
-    const char *keyboard, const char *tree, const char *serial)
+/*
+ * byol's tree from the release's, tree: laid whole beside the one there
+ * and swapped for it (fill_dir_replace), root's -- as install runs it --
+ * and no one else's to write: the launcher refuses one others can write.
+ * Then its links on PATH.  0, or -1.
+ */
+static int
+byol_tree(int rootfd, const char *mnt, const char *tree)
 {
-	char	 path[PATH_MAX], to[PATH_MAX], *run = NULL;
-	size_t	 i;
-	int	 d, rc = -1;
+	char	path[PATH_MAX], next[PATH_MAX], to[PATH_MAX];
+	size_t	i;
 
-	/*
-	 * The tree, its filler's -- root's, as install runs -- and no one
-	 * else's to write: the launcher refuses one others can write.
-	 */
 	if (dirs_in(rootfd, INSTALL_BYOL_TREE) != 0 ||
 	    under(path, sizeof(path), mnt, INSTALL_BYOL_TREE) != 0 ||
-	    copy_tree(tree, path, geteuid()) != 0)
+	    under(next, sizeof(next), mnt, INSTALL_BYOL_TREE ".next") != 0 ||
+	    fill_dir_replace(path, next, copy_make, &tree) != 0)
 		return (-1);
 	for (i = 0; i < sizeof(byol_links) / sizeof(byol_links[0]); i++) {
 		(void)snprintf(to, sizeof(to), "/" INSTALL_BYOL_TREE "/%s",
@@ -1138,6 +1169,20 @@ fill_byol_files(int rootfd, const char *mnt, const char *user,
 		if (link_in(rootfd, "usr/local/bin", byol_links[i][0], to) != 0)
 			return (-1);
 	}
+	return (0);
+}
+
+/*
+ * byol's scripts, ours alone, nobody's to edit: the compositor's service
+ * for user with keyboard, the lock's, the TPM's seal; the services on,
+ * VT 2's getty off.  Install writes them and an update again.  0, or -1.
+ */
+static int
+byol_scripts(int rootfd, const char *user, const char *keyboard)
+{
+	char	*run = NULL;
+	int	 d, rc = -1;
+
 	if (dirs_in(rootfd, "etc/scrotwmos") != 0)
 		return (-1);
 	if (asprintf(&run, "#!/bin/sh\nSWM_USER='%s'\nSWM_KEYBOARD='%s'\n%s",
@@ -1145,25 +1190,12 @@ fill_byol_files(int rootfd, const char *mnt, const char *user,
 		warn("asprintf");
 		return (-1);
 	}
-	rc = -1;
 	if (dirs_in(rootfd, "etc/sv/swm-wl") != 0 ||
 	    (d = dir_in(rootfd, "etc/sv/swm-wl")) < 0) {
 		warn("etc/sv/swm-wl in the image");
 		goto out;
 	}
 	rc = fill_file_at(d, "run", run, strlen(run), 0755);
-	(void)close(d);
-	if (rc != 0)
-		goto out;
-	/* wheel is root's by sudo: Void's /etc/sudoers ships it off. */
-	rc = -1;
-	if (dirs_in(rootfd, "etc/sudoers.d") != 0 ||
-	    (d = dir_in(rootfd, "etc/sudoers.d")) < 0) {
-		warn("etc/sudoers.d in the image");
-		goto out;
-	}
-	rc = fill_file_at(d, "wheel", byol_sudoers, strlen(byol_sudoers),
-	    0440);
 	(void)close(d);
 	if (rc != 0 || (rc = byol_lock(rootfd)) != 0 ||
 	    (rc = byol_tpm(rootfd)) != 0)
@@ -1176,7 +1208,6 @@ fill_byol_files(int rootfd, const char *mnt, const char *user,
 	 * compositor's: its getty goes, the others stay, for the users.  Its
 	 * down file keeps it gone: runit-void's post-install links
 	 * agetty-tty1..4 again at every reconfigure, but for one that has it.
-	 * A serial console gets its getty.
 	 */
 	rc = -1;
 	if (link_in(rootfd, "etc/runit/runsvdir/default", "swm-wl",
@@ -1187,8 +1218,7 @@ fill_byol_files(int rootfd, const char *mnt, const char *user,
 	    link_in(rootfd, "etc/runit/runsvdir/default", "acpid",
 	    "/etc/sv/acpid") != 0 ||
 	    link_in(rootfd, "etc/runit/runsvdir/default", "swm-tpm-seal",
-	    "/etc/sv/swm-tpm-seal") != 0 ||
-	    (serial != NULL && byol_getty(rootfd, serial) != 0))
+	    "/etc/sv/swm-tpm-seal") != 0)
 		goto out;
 	if (dirs_in(rootfd, "etc/sv/agetty-tty2") != 0 ||
 	    (d = dir_in(rootfd, "etc/sv/agetty-tty2")) < 0) {
@@ -1211,6 +1241,238 @@ fill_byol_files(int rootfd, const char *mnt, const char *user,
 	(void)close(d);
 out:
 	free(run);
+	return (rc);
+}
+
+/*
+ * byol's config a user may edit, install's alone: wheel root's by sudo
+ * (Void's /etc/sudoers ships it off), swaylock's.  0, or -1.
+ */
+static int
+byol_config(int rootfd)
+{
+	int	d, rc;
+
+	if (dirs_in(rootfd, "etc/sudoers.d") != 0 ||
+	    (d = dir_in(rootfd, "etc/sudoers.d")) < 0) {
+		warn("etc/sudoers.d in the image");
+		return (-1);
+	}
+	rc = fill_file_at(d, "wheel", byol_sudoers, strlen(byol_sudoers),
+	    0440);
+	(void)close(d);
+	if (rc != 0)
+		return (-1);
+	if (dirs_in(rootfd, "etc/swaylock") != 0 ||
+	    (d = dir_in(rootfd, "etc/swaylock")) < 0) {
+		warn("etc/swaylock in the image");
+		return (-1);
+	}
+	rc = fill_file_at(d, "config", byol_swaylock, strlen(byol_swaylock),
+	    0644);
+	(void)close(d);
+	return (rc);
+}
+
+int
+fill_byol_files(int rootfd, const char *mnt, const char *user,
+    const char *keyboard, const char *tree, const char *serial)
+{
+	/* A serial console gets its getty. */
+	if (byol_tree(rootfd, mnt, tree) != 0 ||
+	    byol_scripts(rootfd, user, keyboard) != 0 ||
+	    byol_config(rootfd) != 0 ||
+	    (serial != NULL && byol_getty(rootfd, serial) != 0))
+		return (-1);
+	return (0);
+}
+
+/*
+ * A release's change to config a user may edit (byol_config, the plan's
+ * swm-wl.conf): in file, line added when no line holds has.  Each only
+ * adds; a line the user changed is the user's.
+ */
+static const struct {
+	const char	*file;
+	const char	*has;
+	const char	*line;
+}			byol_conf_steps[] = {
+	{ "etc/scrotwmos/swm-wl.conf", "/etc/scrotwmos/lock-start",
+	    "autorun\t\t\t= ws[-1]:/etc/scrotwmos/lock-start\n" }
+};
+
+/* byol_conf_steps on rootfd, each said when it adds.  0, or -1. */
+static int
+byol_conf_update(int rootfd)
+{
+	char		*buf, *dir, *name;
+	size_t		 i, len;
+	int		 d, fd, rc = 0;
+
+	for (i = 0; rc == 0 && i < sizeof(byol_conf_steps) /
+	    sizeof(byol_conf_steps[0]); i++) {
+		if ((dir = strdup(byol_conf_steps[i].file)) == NULL) {
+			warn("strdup");
+			return (-1);
+		}
+		name = strrchr(dir, '/');
+		*name++ = '\0';
+		buf = NULL;
+		if ((d = dir_in(rootfd, dir)) < 0) {
+			warn("%s in the image", dir);
+			rc = -1;
+		} else if ((buf = read_at(d, name, &len)) == NULL)
+			rc = -1;
+		else if (strstr(buf, byol_conf_steps[i].has) == NULL) {
+			printf("swmtool: /%s: adds %s", byol_conf_steps[i].file,
+			    byol_conf_steps[i].line);
+			if ((fd = regular_at(d, name, O_WRONLY | O_APPEND, 0)) <
+			    0)
+				rc = -1;
+			else {
+				if ((len > 0 && buf[len - 1] != '\n' &&
+				    write(fd, "\n", 1) != 1) ||
+				    write(fd, byol_conf_steps[i].line,
+				    strlen(byol_conf_steps[i].line)) !=
+				    (ssize_t)strlen(byol_conf_steps[i].line)) {
+					warn("/%s", byol_conf_steps[i].file);
+					rc = -1;
+				}
+				if (close(fd) != 0)
+					rc = -1;
+			}
+		}
+		if (d >= 0)
+			(void)close(d);
+		free(buf);
+		free(dir);
+	}
+	return (rc);
+}
+
+/*
+ * One of the compositor's service's words, name='value' on a line of its
+ * own as byol_scripts writes it, into out.  0, or -1 said.
+ */
+static int
+run_word(const char *run, const char *name, char *out, size_t cap)
+{
+	const char	*p, *e;
+	size_t		 n = strlen(name);
+
+	for (p = run; p != NULL && *p != '\0'; p = strchr(p, '\n'),
+	    p = p != NULL ? p + 1 : NULL) {
+		if (strncmp(p, name, n) != 0 || p[n] != '=' || p[n + 1] != '\'')
+			continue;
+		p += n + 2;
+		if ((e = strchr(p, '\'')) == NULL || (size_t)(e - p) >= cap)
+			break;
+		memcpy(out, p, (size_t)(e - p));
+		out[e - p] = '\0';
+		return (0);
+	}
+	warnx("/etc/sv/swm-wl/run: no %s", name);
+	return (-1);
+}
+
+/*
+ * The tree's VERSION (mk-byol-tree.sh: "<version> <YYYY-MM-DD>"), d the
+ * tree, closed here, into out: "" with none (a box installed before it).
+ */
+static void
+tree_version(int d, char *out, size_t cap)
+{
+	char	*buf, *nl;
+	size_t	 len;
+
+	out[0] = '\0';
+	if (d < 0)
+		return;
+	if ((buf = read_at(d, "VERSION", &len)) != NULL) {
+		if ((nl = strchr(buf, '\n')) != NULL)
+			*nl = '\0';
+		(void)strlcpy(out, buf, cap);
+		free(buf);
+	}
+	(void)close(d);
+}
+
+/*
+ * Two VERSIONs ("<release>[+g<commit>] <YYYY-MM-DD>", scripts/version.sh)
+ * ordered: the release (release/VERSION) by its numbers, then the
+ * commit's date.  The commit itself has no order: one day's two builds
+ * are the same age.  <0, 0, >0 as strcmp.
+ */
+static int
+version_cmp(const char *a, const char *b)
+{
+	char		 ra[64], rb[64];
+	const char	*da = strrchr(a, ' '), *db = strrchr(b, ' ');
+	int		 c;
+
+	(void)snprintf(ra, sizeof(ra), "%.*s", (int)strcspn(a, "+ "), a);
+	(void)snprintf(rb, sizeof(rb), "%.*s", (int)strcspn(b, "+ "), b);
+	if ((c = strverscmp(ra, rb)) != 0)
+		return (c);
+	return (strcmp(da != NULL ? da + 1 : "", db != NULL ? db + 1 : ""));
+}
+
+/*
+ * A byol root's update (swmtool update, by the stick): an older release
+ * than the box's refused but with --force; what install laid from the
+ * release laid again from tree, the scripts written again for the user
+ * and keyboard their service names, the config's steps.
+ */
+static int
+fill_byol_update(int argc, char **argv)
+{
+	char	 user[64], keyboard[64], was[128], now[128], *run;
+	size_t	 len;
+	int	 rootfd, d, force = 0, rc = 1;
+
+	if (argc == 4 && strcmp(argv[1], "--force") == 0) {
+		force = 1;
+		argc--;
+		argv++;
+	}
+	if (argc != 3 || argv[1][0] != '/' || argv[2][0] != '/') {
+		fill_usage();
+		return (2);
+	}
+	if ((rootfd = open(argv[2], O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0) {
+		warn("%s", argv[2]);
+		return (1);
+	}
+	tree_version(dir_in(rootfd, INSTALL_BYOL_TREE), was, sizeof(was));
+	tree_version(open(argv[1], O_RDONLY | O_DIRECTORY | O_CLOEXEC), now,
+	    sizeof(now));
+	printf("swmtool: the box's scrotwmos: %s\nswmtool: the stick's: %s\n",
+	    was[0] != '\0' ? was : "from before VERSION", now[0] != '\0' ?
+	    now : "no VERSION");
+	if (was[0] != '\0' && version_cmp(now, was) < 0 && !force) {
+		warnx("the stick's scrotwmos is older than the box's: not "
+		    "laid (--force lays it)");
+		(void)close(rootfd);
+		return (1);
+	}
+	if ((d = dir_in(rootfd, "etc/sv/swm-wl")) < 0) {
+		warn("etc/sv/swm-wl: not a byol's root");
+		(void)close(rootfd);
+		return (1);
+	}
+	run = read_at(d, "run", &len);
+	(void)close(d);
+	if (run != NULL && run_word(run, "SWM_USER", user, sizeof(user)) ==
+	    0 && run_word(run, "SWM_KEYBOARD", keyboard, sizeof(keyboard)) ==
+	    0 && answer_valid("user", user) &&
+	    answer_valid("keyboard", keyboard) &&
+	    byol_tree(rootfd, argv[2], argv[1]) == 0 &&
+	    byol_scripts(rootfd, user, keyboard) == 0 &&
+	    byol_conf_update(rootfd) == 0)
+		rc = 0;
+	free(run);
+	(void)close(rootfd);
 	return (rc);
 }
 
@@ -1467,6 +1729,8 @@ cmd_fill(int argc, char **argv)
 		return (fill_root(argc - 1, argv + 1));
 	if (argc >= 2 && strcmp(argv[1], "byol") == 0)
 		return (fill_byol(argc - 1, argv + 1));
+	if (argc >= 2 && strcmp(argv[1], "byol-update") == 0)
+		return (fill_byol_update(argc - 1, argv + 1));
 	if (argc == 3 && strcmp(argv[1], "host") == 0)
 		return (fill_host(argv[2]));
 	/*

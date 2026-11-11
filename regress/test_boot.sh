@@ -358,7 +358,7 @@ else
 	    --expect "USERNAME: " --send marco \
 	    --expect "PASSWORD: " --send-env SWM_TEST_PASS \
 	    --nogo "not sealed" --done "sealed in /boot/efi"
-	grep -aq 'THIS IS THE FIRST BOOT WITH THE TPM' "$WORK/tpm-first.log" &&
+	grep -aq 'THE TPM HAS NOT LEARNED THIS BOOT YET' "$WORK/tpm-first.log" &&
 	    [ $TRC -eq 0 ] &&
 	    pass "tpm: the first boot says why, takes the password, seals" ||
 	    { tpm_said first; fail "tpm: the first boot (rc=$TRC)"; }

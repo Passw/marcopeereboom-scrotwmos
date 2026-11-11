@@ -2851,7 +2851,7 @@ BYOL_INPUTS = scripts/appliance/mk-byol-tree.sh scripts/kernel-verify.sh \
 	kernel/keys/kernel.pub $(WL_BIN) $(SCROTWMCTL_BIN) \
 	$(BUILDDIR)/agent/scrotwmd $(SWMTOOL_STATIC) $(VMM_BIN) $(VM_KDONE) \
 	$(call KDONE,host) \
-	$(call KBLOB,guest-std) $(MUSL_GFX) $(BYOLSTUB_EFI)
+	$(call KBLOB,guest-std) $(MUSL_GFX) $(BYOLSTUB_EFI) $(DOM0_VER_STAMP)
 $(REL)/byol/.made: $(BYOL_INPUTS)
 	BUILDDIR=$(BUILDDIR) GFX=$(MUSL_GFX) \
 	    sh scripts/appliance/mk-byol-tree.sh $(REL)/byol

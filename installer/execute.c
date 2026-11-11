@@ -347,7 +347,7 @@ plan_execute(struct plan *p)
 			continue;
 		}
 		if (rc != 0) {
-			warnx("install stopped at step %zu: %s", i + 1,
+			warnx("stopped at step %zu: %s", i + 1,
 			    s->desc);
 			return (-1);
 		}

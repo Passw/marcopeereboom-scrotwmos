@@ -399,6 +399,20 @@ int	plan_compute(const struct install_answer *ans, const char *disk,
 	    const char *conf, const char *passphrase, const char *luks_uuid,
 	    unsigned long swap_mib, const char *swap_uuid, struct plan *plan);
 /*
+ * byol's update (swmtool update, by the stick), its root partition root
+ * and ESP esp: the root opened by passphrase as mapname and mounted at
+ * target, the ESP under it; the release rel's tree, scripts and config
+ * steps laid by tool (swmtool fill byol-update, --force with force: an
+ * older release taken); the kernel hook written
+ * again and run in the root for each kernel.  The caller unmounts target
+ * and closes mapname, after a failure too.  plan is zeroed first.  0, or
+ * err(3).
+ */
+int	plan_byol_update(const char *root, const char *esp,
+	    const char *mapname, const char *target, const char *tool,
+	    const char *rel, int force, const char *passphrase,
+	    struct plan *plan);
+/*
  * Where byol keeps session s (INSTALL_BYOL_DATA): into root, a container's
  * directory or a VM's disk, and home, a container's ("" for a VM), each
  * cap bytes.
@@ -630,6 +644,8 @@ int	cmd_preboot(int argc, char **argv);
  * another what, or a root with any but ready.
  */
 int	preboot_tpm(const char *what, const char *esp, const char *root);
+/* keys.wrap in byol's dirfd (KEYS_BYOL_DIR) has the TPM's slot: 1, 0, or -1. */
+int	preboot_tpm_is_on(int dirfd);
 
 /* A copy of s, or the installer ends. */
 static inline char *

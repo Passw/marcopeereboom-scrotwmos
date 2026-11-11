@@ -788,7 +788,9 @@ upgrade_usage(void)
 	    "the release, none named: " UPGRADE_OWN_RELEASE " beside swmtool "
 	    "(on the stick /opt/scrotwmos/release/" APPLIANCE_IMAGE "),\n"
 	    "and its stub, " APPLIANCE_STUB_SIGNED " beside the release, or "
-	    "what --stub names\n");
+	    "what --stub names;\n"
+	    "on a byol disk, update lays the stick's scrotwmos (--force: "
+	    "an older one too)\n");
 }
 
 /*
@@ -1368,6 +1370,225 @@ out:
 	return (rc);
 }
 
+/*
+ * byol's update (doc/design-byol-update.md): swmtool update finds byol's
+ * ESP by KEYS_BYOL_DIR's keys.wrap on it, where a dom0's has its own at
+ * the top.  upgrade_mounted's fn: into arg, an int[2], byol and the TPM
+ * on.  0; -1 said when byol's keys.wrap does not read: whether the TPM
+ * is on is not known, and a stub laid over a keys.wrap it cannot read
+ * would not boot.
+ */
+static int
+byol_look_on(int espfd, void *arg)
+{
+	int	*b = arg, d, on = 0;
+
+	if ((d = openat(espfd, KEYS_BYOL_DIR, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0)
+		return (0);
+	b[0] = faccessat(d, PROVISION_WRAP_NAME, F_OK,
+	    AT_SYMLINK_NOFOLLOW) == 0;
+	if (b[0] && (on = preboot_tpm_is_on(d)) < 0)
+		warnx("byol: this swmtool does not read the box's keys.wrap: "
+		    "nothing changed");
+	b[1] = on == 1;
+	(void)close(d);
+	return (on < 0 ? -1 : 0);
+}
+
+/*
+ * The byol root's partition on esp's disk: the last one of the install's
+ * (partition 3, or 2 with no swap) with a LUKS header, into out.  0, or
+ * -1 said.
+ */
+static int
+byol_root_of(const char *esp, char *out, size_t cap)
+{
+	char	 sys[PATH_MAX], dir[PATH_MAX], *disk, *part, magic[6];
+	int	 n, fd, got;
+
+	(void)snprintf(sys, sizeof(sys), "/sys/class/block/%s/..",
+	    dev_base(esp));
+	if (realpath(sys, dir) == NULL) {
+		warn("%s", sys);
+		return (-1);
+	}
+	if (asprintf(&disk, "/dev/%s", dev_base(dir)) < 0) {
+		warn("asprintf");
+		return (-1);
+	}
+	for (n = 3; n >= 2; n--) {
+		part = part_name(disk, n);
+		got = 0;
+		if ((fd = open(part, O_RDONLY | O_CLOEXEC)) >= 0) {
+			got = read(fd, magic, sizeof(magic)) ==
+			    (ssize_t)sizeof(magic) &&
+			    memcmp(magic, "LUKS\xba\xbe", 6) == 0;
+			(void)close(fd);
+		}
+		if (got)
+			(void)snprintf(out, cap, "%s", part);
+		free(part);
+		if (got) {
+			free(disk);
+			return (0);
+		}
+	}
+	warnx("%s: no encrypted root beside the ESP %s", disk, esp);
+	free(disk);
+	return (-1);
+}
+
+/* byol's one password: passfile's one line's, or asked.  NULL, said. */
+static char *
+byol_pass(const char *passfile, size_t *lenp)
+{
+	char	*buf, *cur, *u, *p, *pass = NULL;
+
+	*lenp = 0;
+	if (passfile == NULL) {
+		if (!isatty(STDIN_FILENO)) {
+			warnx("no --passwords file, and no terminal to ask on");
+			return (NULL);
+		}
+		(void)setvbuf(stdin, NULL, _IONBF, 0);
+		return (ask_keep("Password", lenp));
+	}
+	if ((buf = cur = appliance_passfile(passfile)) == NULL)
+		return (NULL);
+	if (appliance_passline(&cur, &u, &p) <= 0 ||
+	    (pass = cred_keep(p, lenp)) == NULL)
+		warnx("--passwords: no line");
+	appliance_passfile_free(buf);
+	return (pass);
+}
+
+/*
+ * swmtool update on a byol: -1 when esp's disk is not one (the caller
+ * goes on, dom0's), else 0 or 1, said.  The stick's release laid as
+ * plan_byol_update says, then the root unmounted and closed whatever
+ * happened.
+ */
+static int
+byol_update(const char *esp, const char *efi, const char *passfile,
+    int force)
+{
+	struct plan		 plan;
+	char			 root[UPGRADE_DEV_MAX], *rel, *self;
+	char			*map = NULL, *pass = NULL;
+	char			*dm = NULL;
+	const char		*argv[5], *target;
+	size_t			 plen = 0;
+	int			 b[2] = { 0, 0 }, i, rc = 1, closed = 1;
+
+	memset(&plan, 0, sizeof(plan));
+	rel = exe_near("../release");
+	self = exe_near(NULL);
+	if (rel == NULL || self == NULL) {
+		warnx("no release directory beside swmtool, or no swmtool");
+		goto out;
+	}
+	if (upgrade_mounted(esp, efi, byol_look_on, b) != 0)
+		goto out;
+	if (!b[0]) {
+		rc = -1;
+		goto out;
+	}
+	if (byol_root_of(esp, root, sizeof(root)) != 0)
+		goto out;
+	printf("swmtool: byol: its ESP %s, its root %s\n"
+	    "swmtool: the update lays this stick's scrotwmos (%s): the "
+	    "tree,\n  the scripts, the boot stub, each kernel's initrd.  "
+	    "Nothing of yours changes.\n", esp, root, rel);
+	/* The kernel hook lays each kernel again, its seal not with it. */
+	if (b[1])
+		printf("\nThe TPM opens this disk.  After this update the next "
+		    "boot asks the\npassword once; the boots after open by the "
+		    "TPM again.  Stay at the box\nfor the next boot.\n\n");
+	printf("The password opens the disk and starts the update; Ctrl-C "
+	    "stops it.\n");
+	(void)fflush(stdout);
+	if ((pass = byol_pass(passfile, &plen)) == NULL)
+		goto out;
+	if (asprintf(&map, "swmupdate-%s", dev_base(root)) < 0) {
+		warn("asprintf");
+		map = NULL;
+		goto out;
+	}
+	target = hook(esp, "SWM_TARGET", INSTALL_TARGET, "the root mounts at");
+	if (asprintf(&dm, "/dev/mapper/%s", map) < 0) {
+		warn("asprintf");
+		dm = NULL;
+		goto out;
+	}
+	/*
+	 * A run killed before its close left the root open: closed first.
+	 * Its mounts were its namespace's, gone with it (upgrade_mounted);
+	 * one mounted elsewhere keeps it in use, and nothing is changed.
+	 */
+	if (access(dm, F_OK) == 0) {
+		argv[0] = "cryptsetup";
+		argv[1] = "close";
+		argv[2] = map;
+		argv[3] = NULL;
+		if (run_tool("close a root left open", argv, NULL) != 0) {
+			warnx("byol: %s is open and in use: nothing changed",
+			    dm);
+			goto out;
+		}
+	}
+	(void)plan_byol_update(root, esp, map, target, self, rel, force,
+	    pass, &plan);
+	cred_free(pass, plen);
+	pass = NULL;
+	if (plan_execute(&plan) == 0)
+		rc = 0;
+	/*
+	 * Taken down, after a failure too; the root not opened (a wrong
+	 * password) mounted nothing.
+	 */
+	if (access(dm, F_OK) != 0) {
+		warnx("byol: the disk did not open: nothing changed");
+		goto out;
+	}
+	argv[0] = "umount";
+	argv[1] = "-R";
+	argv[2] = target;
+	argv[3] = NULL;
+	for (i = 0; i < 10 && run_tool("unmount the root", argv, NULL) != 0;
+	    i++)
+		(void)usleep(300000);
+	argv[0] = "cryptsetup";
+	argv[1] = "close";
+	argv[2] = map;
+	if (run_tool("close the encrypted root", argv, NULL) != 0) {
+		/* What was laid is laid: the root is open still, no more. */
+		if (rc == 0) {
+			warnx("byol: the update is done, but %s stays open: "
+			    "reboot", dm);
+			closed = 0;
+		}
+		rc = 1;
+	}
+	(void)sync();
+	if (rc == 0)
+		printf("swmtool: byol updated: it takes effect at the next "
+		    "boot.%s\n", b[1] ? "  The next boot asks the password "
+		    "once." : "");
+	else if (closed)
+		warnx("byol: the update stopped (above); the box still boots, "
+		    "and swmtool update again finishes it (a stick older than "
+		    "the box: with --force)");
+out:
+	cred_free(pass, plen);
+	plan_free(&plan);
+	free(dm);
+	free(map);
+	free(rel);
+	free(self);
+	return (rc);
+}
+
 int
 cmd_upgrade(int argc, char **argv)
 {
@@ -1430,6 +1651,18 @@ cmd_upgrade(int argc, char **argv)
 	 * our /proc entries root's too.
 	 */
 	(void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+
+	/*
+	 * A byol's disk takes byol's update (byol_update); a dom0's goes
+	 * on.  The stick's release is the one: no release named.
+	 */
+	if (roots && i == argc) {
+		if (as_root("update", "it mounts the ESP") != 0 ||
+		    (esp = esp_of("update", esp, dev, &efi)) == NULL)
+			return (1);
+		if ((s = byol_update(esp, efi, passfile, in.downgrade)) >= 0)
+			return (s);
+	}
 
 	/* The release, whole and checked, before anything is asked. */
 	if ((in.release_pk = appliance_release_key(&test)) == NULL)

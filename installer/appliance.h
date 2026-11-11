@@ -454,8 +454,8 @@ int	fill_repo_copy(int rootfd, const char *mnt, const char *from,
 int	fill_dir_replace(const char *path, const char *next,
 	    int (*make)(const char *, void *), void *arg);
 /*
- * The flat directory path gone: its entries, then it.  One not there is
- * gone already.  0, or -1.
+ * The directory path gone: its entries, a directory's own first, never
+ * through a link, then it.  One not there is gone already.  0, or -1.
  */
 int	fill_dir_gone(const char *path);
 /*

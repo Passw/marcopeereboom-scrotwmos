@@ -602,6 +602,19 @@ tpm_slot(const struct keys_wrap *kw)
 	return (-1);
 }
 
+int
+preboot_tpm_is_on(int dirfd)
+{
+	struct keys_wrap	kw;
+	int			on;
+
+	if (wrap_read(dirfd, &kw) != 0)
+		return (-1);
+	on = tpm_slot(&kw) >= 0;
+	explicit_bzero(&kw, sizeof(kw));
+	return (on);
+}
+
 static int
 tpm_on(const char *esp, const char *root, int seal)
 {
