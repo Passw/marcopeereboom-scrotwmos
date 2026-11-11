@@ -38,6 +38,7 @@
 #include "lib/libsession/dom0_fstab.h"
 #include "lib/libsession/kernel_blob.h"
 #include "lib/libsession/gpu.h"
+#include "lib/libsession/gpu_top.h"
 #include "lib/libsession/mon_async.h"
 #include "lib/libsession/mon_gfx.h"
 #include "lib/libsession/mon_gfxvm.h"
@@ -3901,6 +3902,58 @@ handle_disk_status(int ctl_fd)
 		out.nimg += s->nimg;
 		tt_place_status(monitor_tt, s->name, &s->place);
 	}
+	return (send_record(ctl_fd, &out, sizeof(out)));
+}
+
+/*
+ * GPU_TOP: F2's GPU (gpu_top.h).  The PMU's events stay open and the
+ * clients are kept from F2's first sample to its end; the walk has its
+ * budget a call.  A gfx VM slot's vmm-gfx is its client session's.
+ */
+static struct gpu_top	monitor_gpu_top;
+static int		monitor_gpu_top_init;
+
+static const char *
+monitor_gpu_slot(const char *leaf, void *arg)
+{
+	const char	*name;
+	int		 slot, c;
+
+	(void)arg;
+	for (slot = 1; slot <= GFXVM_SLOTS; slot++)
+		if ((name = mon_gfxvm_slot_name(slot)) != NULL &&
+		    strcmp(name, leaf) == 0) {
+			c = monitor_gfxvm.s[slot - 1].client;
+			return (c >= 0 && c < MONITOR_MAX_SESSIONS &&
+			    msessions[c].active ? msessions[c].name : NULL);
+		}
+	return (NULL);
+}
+
+static int
+handle_gpu_top(int ctl_fd)
+{
+	static struct helper_gpu_top	out;
+	struct helper_gpu_top_req	req;
+	struct timespec			ts;
+
+	if (readn(ctl_fd, &req, sizeof(req)) != 0) {
+		warnx("monitor: failed to read GPU_TOP body");
+		return (-1);	/* stream dead */
+	}
+	if (!monitor_gpu_top_init) {
+		gpu_top_init(&monitor_gpu_top);
+		monitor_gpu_top_init = 1;
+	}
+	memset(&out, 0, sizeof(out));
+	if (req.end) {
+		gpu_top_end(&monitor_gpu_top);
+		return (send_record(ctl_fd, &out, sizeof(out)));
+	}
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	gpu_top_sample(&monitor_gpu_top, "/sys", "/proc", NULL,
+	    monitor_gpu_slot, NULL, (uint64_t)ts.tv_sec * 1000000000 +
+	    (uint64_t)ts.tv_nsec, &out);
 	return (send_record(ctl_fd, &out, sizeof(out)));
 }
 
@@ -8769,6 +8822,7 @@ static const struct {
 	{ HELPER_OP_FW_STATUS, handle_fw_status },
 	{ HELPER_OP_GPU_STATUS, handle_gpu_status },
 	{ HELPER_OP_DISK_STATUS, handle_disk_status },
+	{ HELPER_OP_GPU_TOP, handle_gpu_top },
 	{ HELPER_OP_DEVICE, handle_device },
 	{ HELPER_OP_SCREEN_SCENE, handle_screen_scene },
 	{ HELPER_OP_GPU_APPROVE, handle_gpu_approve },

@@ -38,6 +38,7 @@
 #include "bin/swm-wl/wl_gate.h"
 #include "lib/libsession/alert.h"
 #include "lib/libsession/gpu.h"
+#include "lib/libsession/gpu_top.h"
 #include "lib/libsession/helper.h"
 #include "lib/libsession/mon_nicm.h"
 #include "lib/libsession/privsep.h"
@@ -112,13 +113,21 @@ static struct wlr_output *panel_where(void);
 /*
  * F2 top: a row per session the config names, its numbers from the
  * session's cgroup, never a name from inside it.  Sampled on open and
- * once a second while open, never otherwise.
+ * once a second while open, never otherwise.  Below them the display
+ * GPU's engines, a row each, and dom0's own GPU clients, from the
+ * monitor (GPU_TOP), while F2 is open alone: its PMU events are open as
+ * long as F2 is.
  */
 #define F2_ROWS		5
 #define F2_NONE		(-1)	/* a counter that could not be read */
 #define F2_TICK_MS	1000
 #define PANEL_HIST	60	/* a graph's samples, one a second */
-#define F2_GRAPH_COL	78	/* where F2's graph starts, past its words */
+#define F2_GRAPH_COL	85	/* where F2's graph starts, past its words */
+#define F2_GPU_LINE	8	/* the engines' header; rows below it */
+#define F2_LINES	(F2_GPU_LINE + 1 + HELPER_GPU_ENGINES + 1)
+/* The table's columns: the header's and each row's, sessions' and GPU's. */
+#define F2_FMT		"%c %-12.12s %-9s %8s %-5s %6s %6s %8s %6s %10s"
+_Static_assert(GPU_TOP_NONE == F2_NONE, "a busy not known is F2's");
 
 struct f2_row {
 	char		name[SWM_SESSION_NAME_MAX];
@@ -154,6 +163,11 @@ static int			 f2_n, f2_more, f2_sel;
 static char			 f2_ask[SWM_SESSION_NAME_MAX];
 static uint64_t			 f2_ms;		/* when f2 was sampled */
 static struct wl_event_source	*f2_timer;
+/* The GPU's last two samples, and each engine's busy, oldest first. */
+static struct helper_gpu_top	 f2g_was, f2g_now;
+static bool			 f2g_on;	/* sampled since F2 opened */
+static int			 f2g_hist[HELPER_GPU_ENGINES][PANEL_HIST];
+static int			 f2g_nhist[HELPER_GPU_ENGINES];
 
 /*
  * One counter of session name's cgroup: the file's first number, or the
@@ -263,12 +277,87 @@ f2_num(char *buf, size_t len, long long v)
 	return (buf);
 }
 
+/* Tenths of a percent, "12.3", or "-" when not known. */
+static const char *
+f2_tenths(char *buf, size_t len, int v)
+{
+	if (v == F2_NONE)
+		return ("-");
+	(void)snprintf(buf, len, "%d.%d", v / 10, v % 10);
+	return (buf);
+}
+
+/*
+ * The GPU from the monitor, onto each engine's graph; a reply refused or
+ * no monitor leaves none, so no GPU is drawn.
+ */
+static void
+f2_gpu_sample(void)
+{
+	uint32_t	i;
+
+	if (privsep_monitor_fd < 0)
+		return;
+	f2g_was = f2g_now;
+	if (privsep_gpu_top(&f2g_now, 0) != 0)
+		memset(&f2g_now, 0, sizeof(f2g_now));
+	f2g_on = true;
+	for (i = 0; i < f2g_now.neng; i++) {
+		if (i >= f2g_was.neng ||
+		    strcmp(f2g_was.eng[i].name, f2g_now.eng[i].name) != 0)
+			f2g_nhist[i] = 0;
+		panel_hist_push(f2g_hist[i], &f2g_nhist[i],
+		    gpu_top_engine(&f2g_was, &f2g_now, i));
+	}
+}
+
+/* F2 closed: the monitor's PMU events with it, the graphs anew. */
+static void
+f2_gpu_end(void)
+{
+	if (f2g_on)
+		(void)privsep_gpu_top(&f2g_now, 1);
+	f2g_on = false;
+	memset(&f2g_was, 0, sizeof(f2g_was));
+	memset(&f2g_now, 0, sizeof(f2g_now));
+	memset(f2g_nhist, 0, sizeof(f2g_nhist));
+}
+
+/*
+ * F2's GPU lines, idx from F2_GPU_LINE: the header, each engine and its
+ * busy, dom0's clients'.  None without a GPU: no PMU, no client.
+ */
+static void
+f2_gpu_line(char *raw, size_t len, int idx)
+{
+	char		busy[16];
+	uint32_t	i;
+
+	if (f2g_now.neng == 0 && f2g_now.n == 0)
+		return;
+	if (idx == F2_GPU_LINE) {
+		(void)snprintf(raw, len, F2_FMT "  gpu, last 60 s", ' ',
+		    "engine", "", "", "", "", "gpu %", "", "", "");
+		return;
+	}
+	i = (uint32_t)(idx - F2_GPU_LINE - 1);
+	if (i < f2g_now.neng)
+		(void)snprintf(raw, len, F2_FMT, ' ', f2g_now.eng[i].name, "",
+		    "", "", "", f2_tenths(busy, sizeof(busy),
+		    gpu_top_engine(&f2g_was, &f2g_now, i)), "", "", "");
+	else if (i == f2g_now.neng)
+		(void)snprintf(raw, len, F2_FMT, ' ', "dom0", "", "", "", "",
+		    f2_tenths(busy, sizeof(busy),
+		    gpu_top_owner_busy(&f2g_was, &f2g_now, "")), "", "", "");
+}
+
 /* Line idx of F2 into raw. */
 static void
 f2_line(char *raw, size_t len, int idx)
 {
 	const struct f2_row	*r;
-	char			 cpu[16], mem[24], pids[24], uid[16], up[24];
+	char			 cpu[16], gpu[16], mem[24], pids[24], uid[16];
+	char			 up[24];
 	long long		 s;
 
 	if (idx == 0 && f2_ask[0] != '\0') {
@@ -281,11 +370,15 @@ f2_line(char *raw, size_t len, int idx)
 		    "Delete ends (y confirms)    Esc closes");
 		return;
 	}
-	/* 73 columns of words; the graph from F2_GRAPH_COL, past them. */
+	/* 80 columns of words; the graph from F2_GRAPH_COL, past them. */
 	if (idx == 1) {
-		(void)snprintf(raw, len, "  %-12s %-9s %8s %-5s %6s %8s %6s "
-		    "%10s  cpu, last 60 s", "session", "kind", "uid", "state",
-		    "cpu %", "mem MiB", "tasks", "up");
+		(void)snprintf(raw, len, F2_FMT "  cpu, last 60 s", ' ',
+		    "session", "kind", "uid", "state", "cpu %", "gpu %",
+		    "mem MiB", "tasks", "up");
+		return;
+	}
+	if (idx >= F2_GPU_LINE) {
+		f2_gpu_line(raw, len, idx);
 		return;
 	}
 	if (f2_n == 0 && idx == 2) {
@@ -298,11 +391,6 @@ f2_line(char *raw, size_t len, int idx)
 		return;
 	}
 	r = &f2[idx - 2];
-	if (r->cpu == F2_NONE)
-		(void)snprintf(cpu, sizeof(cpu), "-");
-	else
-		(void)snprintf(cpu, sizeof(cpu), "%d.%d", r->cpu / 10,
-		    r->cpu % 10);
 	if (r->uid == 0)
 		(void)snprintf(uid, sizeof(uid), "-");
 	else
@@ -314,11 +402,12 @@ f2_line(char *raw, size_t len, int idx)
 		(void)snprintf(up, sizeof(up), "%lldd %02lld:%02lld",
 		    s / 86400, s % 86400 / 3600, s % 3600 / 60);
 	}
-	(void)snprintf(raw, len, "%c %-12.12s %-9s %8s %-5s %6s %8s %6s %10s",
-	    idx - 2 == f2_sel ? '>' : ' ', r->name,
-	    r->kind == SWM_SESSION_VM ? "vm" :
+	(void)snprintf(raw, len, F2_FMT, idx - 2 == f2_sel ? '>' : ' ',
+	    r->name, r->kind == SWM_SESSION_VM ? "vm" :
 	    r->kind == SWM_SESSION_CONTAINER ? "container" : "none", uid,
-	    r->up ? "up" : "down", cpu, f2_num(mem, sizeof(mem), r->mem),
+	    r->up ? "up" : "down", f2_tenths(cpu, sizeof(cpu), r->cpu),
+	    f2_tenths(gpu, sizeof(gpu), gpu_top_owner_busy(&f2g_was,
+	    &f2g_now, r->name)), f2_num(mem, sizeof(mem), r->mem),
 	    f2_num(pids, sizeof(pids), r->pids), up);
 }
 
@@ -5408,6 +5497,15 @@ panel_graphs(const struct panel_grid *g, const float fg[4],
 			    F2_GRAPH_COL, f2[j].hist, f2[j].nhist, max, fg,
 			    dim);
 		}
+	/* The GPU's engines, on their rows of the list; the scale 100 %. */
+	if (panel_open == 2 && f2_open[0] == '\0')
+		for (j = 0; j < (int)f2g_now.neng; j++) {
+			r = 5 + (F2_GPU_LINE + 1 + j - 1) * 2;
+			if (r > g->rows - 3)
+				break;
+			panel_graph(g, r, F2_GRAPH_COL, f2g_hist[j],
+			    f2g_nhist[j], 1000, fg, dim);
+		}
 	/*
 	 * F6's: a disk's reads and writes together on its row of the list,
 	 * apart on its own lines opened; the scale 1 MiB/s or the most the
@@ -5623,7 +5721,7 @@ panel_draw(void)
 	    panel_open == PANEL_UNICONIFY ? 1 + panel_body :
 	    panel_open == 3 ? F3_LINES :
 	    panel_open == 4 ? F4_LINES :
-	    panel_open == 2 && f2_open[0] != '\0' ? F2_DLINES :
+	    panel_open == 2 ? (f2_open[0] != '\0' ? F2_DLINES : F2_LINES) :
 	    panel_open == 6 ? (f6_open[0] != '\0' ? F6_DLINES : F6_LINES) :
 	    panel_open == 7 ? F7_LINES : panel_open == 8 ? F8_LINES :
 	    panel_open == 11 ? F11_LINES :
@@ -5708,6 +5806,8 @@ f2_tick(void *data)
 	f2_sample();
 	f6_ring();
 	f8_ring();
+	if (panel_open == 2)
+		f2_gpu_sample();
 	if (panel_open == 2 && f2_open[0] != '\0')
 		f2_proc_sample();
 	if (panel_open == 3 && f3_end == 0 && f3_boot == 0)
@@ -5963,6 +6063,7 @@ static void
 panel_drop(void)
 {
 	f2_arm(false);
+	f2_gpu_end();		/* the GPU's PMU events, the monitor's */
 	f2_ask[0] = '\0';	/* a question dies with its panel */
 	f2_open[0] = '\0';	/* and a session opened, the list next */
 	f6_open[0] = '\0';	/* a disk too */
@@ -6197,6 +6298,7 @@ panel_toggle(int n, bool real)
 		f2_ask[0] = '\0';
 		f2_open[0] = '\0';
 		f2_sample();
+		f2_gpu_sample();
 		break;
 	case 6:
 		f6_sel = 0;
@@ -6263,6 +6365,7 @@ panel_toggle(int n, bool real)
 	panel_draw();
 	if (sheet == NULL) {
 		warnx("panel %d: no output to draw it on", n);
+		panel_drop();	/* what it sampled, F2's GPU with it */
 		panel_open = PANEL_NONE;
 		panel_watch(NULL);
 		return;

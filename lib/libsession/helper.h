@@ -52,7 +52,8 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		47	/* v47: GPU_ROMS's how: a
+#define HELPER_VERSION		48	/* v48: GPU_TOP, F2's GPU;
+					 * v47: GPU_ROMS's how: a
 					 * record approved at install;
 					 * v46: NET_STATUS's measure_ends;
 					 * v45: NIC_MEASURE, a NIC
@@ -136,6 +137,7 @@
 #define HELPER_OP_GPU_ROMS	19	/* F9: the world's ROM records */
 #define HELPER_OP_GPU_REVOKE	20	/* F9: a ROM record evicted */
 #define HELPER_OP_NIC_MEASURE	21	/* F5: a NIC measured, approved */
+#define HELPER_OP_GPU_TOP	22	/* F2: the display GPU's busy */
 
 /* Maximum total size of the string table (64 KiB). */
 #define HELPER_STR_MAX		(64 * 1024)
@@ -458,6 +460,56 @@ _Static_assert(sizeof(struct helper_disk_session) ==
 _Static_assert(sizeof(struct helper_disk_status) ==
     8 + HELPER_DISK_SESSIONS * sizeof(struct helper_disk_session),
     "helper_disk_status is packed");
+
+/*
+ * GPU_TOP (the dom0's F2 panel): the display GPU's busy, as the monitor
+ * reads it -- the perf events and every process's fdinfo are root's.  The
+ * request is this body: end 0 samples, the PMU's events opened on the
+ * first; 1 closes them and forgets the clients, F2 closed, and its reply
+ * is the record zeroed.  The reply is a helper_resp (status 0) then a
+ * helper_gpu_top, zeroed and filled: ns, the monitor's monotonic clock at
+ * the read; each engine i915's PMU counts (rcs0, bcs0, vcs0, ...), its busy
+ * ns since the open; each owner of a DRM client of i915 or xe -- a
+ * session, by its cgroup, a VM's by its vmm-gfx, "" dom0 -- each engine
+ * class's busy ns since F2 opened, summed over its clients by the monitor
+ * and divided by the class's engines (gpu_top.h).  more: the processes,
+ * descriptors and clients the walk's budget left unread.  The compositor
+ * takes two samples' difference; it refuses an neng or an n past its
+ * bound, or an owner no session name, and makes each name NUL-terminated.
+ */
+#define HELPER_GPU_ENGINES	8	/* PMU engines read */
+#define HELPER_GPU_ENGINE_NAME	8	/* "vecs0" and a NUL */
+#define HELPER_GPU_OWNERS	40	/* MONITOR_MAX_SESSIONS, dom0, spare */
+#define HELPER_GPU_CLASSES	5	/* render, copy, video, enhance, compute */
+
+struct helper_gpu_top_req {
+	uint32_t	end;		/* 1: F2 closed, the events closed */
+};
+_Static_assert(sizeof(struct helper_gpu_top_req) == 4,
+    "helper_gpu_top_req is packed");
+
+struct helper_gpu_engine {
+	char		name[HELPER_GPU_ENGINE_NAME];
+	uint64_t	busy;		/* ns */
+};
+struct helper_gpu_owner {
+	char		name[SESSION_NAME_MAX];		/* "" dom0 */
+	uint64_t	busy[HELPER_GPU_CLASSES];	/* ns, per engine */
+};
+struct helper_gpu_top {
+	uint64_t			ns;
+	uint32_t			neng;	/* <= HELPER_GPU_ENGINES */
+	uint32_t			n;	/* <= HELPER_GPU_OWNERS */
+	uint32_t			more;	/* left unread */
+	uint32_t			pad;
+	struct helper_gpu_engine	eng[HELPER_GPU_ENGINES];
+	struct helper_gpu_owner		o[HELPER_GPU_OWNERS];
+};
+_Static_assert(sizeof(struct helper_gpu_owner) == SESSION_NAME_MAX +
+    8 * HELPER_GPU_CLASSES, "helper_gpu_owner is packed");
+_Static_assert(sizeof(struct helper_gpu_top) == 24 + 16 * HELPER_GPU_ENGINES +
+    HELPER_GPU_OWNERS * sizeof(struct helper_gpu_owner),
+    "helper_gpu_top is packed");
 
 /*
  * DEVICE (the dom0's devices):

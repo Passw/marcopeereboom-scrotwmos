@@ -270,6 +270,12 @@ int	privsep_net_status(struct helper_net_status *);
 /* The F6 panel's sessions' images, DISK_STATUS (helper.h); 0 or -1. */
 struct helper_disk_status;
 int	privsep_disk_status(struct helper_disk_status *);
+/*
+ * The F2 panel's GPU, GPU_TOP (helper.h), checked: end 0 a sample, 1 F2
+ * closed; 0 or -1.
+ */
+struct helper_gpu_top;
+int	privsep_gpu_top(struct helper_gpu_top *, uint32_t end);
 /* The F8 panel's fans, FAN_STATUS (helper.h); 0 or -1. */
 struct helper_fan_status;
 int	privsep_fan_status(struct helper_fan_status *);

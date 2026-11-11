@@ -542,6 +542,44 @@ bad:
 }
 
 /*
+ * The F2 panel's GPU: GPU_TOP, into *t.  0, or -1 with *t zeroed (no
+ * monitor, a broken reply, an neng or an n past its bound, an owner no
+ * session name).  The names are made
+ * NUL-terminated here whatever came.
+ */
+int
+privsep_gpu_top(struct helper_gpu_top *t, uint32_t end)
+{
+	struct helper_gpu_top_req	req;
+	uint32_t			i;
+	char				err[HELPER_ERR_MAX + 1];
+
+	memset(t, 0, sizeof(*t));
+	memset(&req, 0, sizeof(req));
+	req.end = end != 0;
+	if (privsep_call(HELPER_OP_GPU_TOP, &req, sizeof(req), t, sizeof(*t),
+	    err, sizeof(err)) != 0) {
+		warnx("driver-privsep: GPU_TOP: %s", err);
+		return (-1);
+	}
+	if (t->neng > HELPER_GPU_ENGINES || t->n > HELPER_GPU_OWNERS)
+		goto bad;
+	for (i = 0; i < t->neng; i++)
+		t->eng[i].name[HELPER_GPU_ENGINE_NAME - 1] = '\0';
+	for (i = 0; i < t->n; i++) {
+		t->o[i].name[SESSION_NAME_MAX - 1] = '\0';
+		if (t->o[i].name[0] != '\0' &&
+		    !session_name_valid(t->o[i].name))
+			goto bad;
+	}
+	return (0);
+bad:
+	warnx("driver-privsep: bad gpu-top response");
+	memset(t, 0, sizeof(*t));
+	return (-1);
+}
+
+/*
  * The F8 panel's fans: FAN_STATUS, into *s.  0, or -1 with *s zeroed (no
  * monitor, a broken reply, an n past HELPER_FANS, a chan of 0).  The
  * names are made NUL-terminated here whatever came.

@@ -63,7 +63,7 @@ TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_ga
 	$(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_keys_place $(B)/test_firmware \
 	$(B)/test_media_key $(B)/test_tpm2
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
-SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_net_dns $(B)/test_net_time $(B)/test_swap_part $(B)/test_swm_ntp $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_mon_gfx $(B)/test_dom0_floor $(B)/test_mon_gfxvm $(B)/test_mon_screen $(B)/test_mon_log $(B)/test_mon_netfw $(B)/test_net_wifi $(B)/test_mon_wifi $(B)/test_mon_points $(B)/test_mon_tm $(B)/test_qz $(B)/test_libtt $(B)/test_mon_place_wire $(B)/test_backup_place $(B)/test_backup_wire $(B)/test_points_root $(B)/test_libtt_root $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
+SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_net_dns $(B)/test_net_time $(B)/test_swap_part $(B)/test_swm_ntp $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_mon_gfx $(B)/test_dom0_floor $(B)/test_mon_gfxvm $(B)/test_mon_screen $(B)/test_mon_log $(B)/test_mon_netfw $(B)/test_net_wifi $(B)/test_mon_wifi $(B)/test_gpu_top $(B)/test_mon_points $(B)/test_mon_tm $(B)/test_qz $(B)/test_libtt $(B)/test_mon_place_wire $(B)/test_backup_place $(B)/test_backup_wire $(B)/test_points_root $(B)/test_libtt_root $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
 NET_DHCP = $(B)/net_dhcp_run $(B)/dhcp_serve $(B)/ntp_serve $(B)/ntp_launch $(B)/test_dhcp_link $(B)/test_net_dhcp_wire
 SCROTWMD_TESTS = $(B)/test_shm_alloc $(B)/test_gkms
 ISOLATION_TESTS = $(B)/test_isolation
@@ -404,6 +404,11 @@ $(B)/test_mon_log: private CFLAGS += $(UBSAN)
 $(B)/test_mon_wifi: ../lib/libsession/mon_wifi.c ../lib/libsession/mon_wifi.h \
     $(LIBKEYS) $(LIBBUS) $(LIBCOMPAT)
 $(B)/test_mon_wifi: private CFLAGS += $(UBSAN)
+
+# F2's GPU: fdinfo, the owner by cgroup, the PMU and /proc on fakes.
+$(B)/test_gpu_top: ../lib/libsession/gpu_top.c ../lib/libsession/gpu_top.h \
+    ../lib/libsession/helper.h $(LIBCOMPAT)
+$(B)/test_gpu_top: private CFLAGS += $(UBSAN)
 
 # The net VM's words with its supplicant: a scan read, a choice said.
 $(B)/test_net_wifi: ../lib/libsession/net_wifi.c ../lib/libsession/net_wifi.h \
@@ -1884,6 +1889,7 @@ SUITES = test_tally \
 	test_mon_netfw \
 	test_net_wifi \
 	test_mon_wifi \
+	test_gpu_top \
 	test_mon_points \
 	test_panel_gate \
 	test_f11_screen \
@@ -2412,6 +2418,12 @@ $(OK)/test_mon_log: $(B)/test_mon_log | $(OK)
 $(OK)/test_mon_wifi: $(B)/test_mon_wifi | $(OK)
 	@echo "=== Running the dom0's Wi-Fi choice tests ==="
 	@$(B)/test_mon_wifi
+	@echo ""
+	@touch $@
+
+$(OK)/test_gpu_top: $(B)/test_gpu_top | $(OK)
+	@echo "=== Running F2's GPU tests ==="
+	@$(B)/test_gpu_top
 	@echo ""
 	@touch $@
 
