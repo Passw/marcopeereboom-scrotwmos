@@ -1283,8 +1283,8 @@ byol_sessions_lay(const char *conf, const struct install_answer *ans)
 	at("rel", rel, sizeof(rel));
 	(void)snprintf(sh, sizeof(sh), "#!/bin/sh\n"
 	    "if [ \"$2\" = root ]; then\n"
-	    "\techo \"$6 $9 ${10}\" >> '%s/bsfill.log'\n"
-	    "\techo \"$6\" > \"${10}/filled\"\n"
+	    "\techo \"$6 $9 ${11}\" >> '%s/bsfill.log'\n"
+	    "\techo \"$6\" > \"${11}/filled\"\n"
 	    "\texit 0\n"
 	    "fi\n"
 	    "exec '%s/swmtool-test' \"$@\"\n", dir, bindir);
@@ -6883,7 +6883,7 @@ world_legs(char *espdev, const char *efi, const char *store)
 	(void)snprintf(ga, sizeof(ga), "%s/%s", sa, SESSION_GPU_DIR);
 	ng = entries(ga, NULL);
 	ok = ok && script_run("lwf", "add\nab\nw4\nw4a\nw4b\ncontainer\n"
-	    "\n\n\n\n\nyes\nyes\n\n", "fill-bad", wv) != 0 && ne > 0 &&
+	    "\n\n\n\nyes\nyes\n\n", "fill-bad", wv) != 0 && ne > 0 &&
 	    ns > 0 && entries(efi, espdev) == ne &&
 	    entries(store, NULL) == ns &&
 	    conf_as(espdev, efi, "w4a", "grape123", c[1], sizeof(c[1]), b) !=
@@ -6922,7 +6922,7 @@ world_legs(char *espdev, const char *efi, const char *store)
 		(void)snprintf(j, sizeof(j), "%s/%s", store, PROVISION_ADDING);
 		(void)setenv("SWM_CRASH", "1", 1);
 		cut = script_run("lwc", "add\nab\nw5\nw5a\nw5b\ncontainer\n"
-		    "\n\n\n\n\nyes\nyes\n\n", "fill", wv);
+		    "\n\n\n\nyes\nyes\n\n", "fill", wv);
 		(void)unsetenv("SWM_CRASH");
 		ok = ok && cut != 0 && lstat(j, &sb) == 0 &&
 		    entries(efi, espdev) > ne && entries(store, NULL) > ns &&
@@ -6950,7 +6950,7 @@ world_legs(char *espdev, const char *efi, const char *store)
 		puts_to(nf, "w6a grape123\nw6b lemon123\n", 0600);
 		(void)setenv("SWM_CRASH", "after", 1);
 		cut = script_run("lwk", "add\nab\nw6\nw6a\nw6b\ncontainer\n"
-		    "\n\n\n\n\nyes\nyes\n\n", "fill", wv);
+		    "\n\n\n\nyes\nyes\n\n", "fill", wv);
 		(void)unsetenv("SWM_CRASH");
 		ok = ok && cut != 0 && lstat(j, &sb) == 0 &&
 		    slots_of(espdev, efi) == n1 + 2;
@@ -11820,13 +11820,13 @@ main(int argc, char **argv)
 		(void)snprintf(buf, sizeof(buf), "#!/bin/sh\n"
 		    "echo fill-said-this; echo fill-warned-this >&2\n"
 		    "case $2 in\n"
-		    "root) mkdir -p \"${10}/var/db/xbps/keys\" &&\n"
-		    "    echo \"$4\" > \"${10}/own\" &&\n"
-		    "    echo \"$6 $7 $8 $9\" > \"${10}/mark\" &&\n"
-		    "    chmod 0755 \"${10}\" ;;\n"
-		    "jail) mkdir -p \"${10}/var/db/xbps/keys\" &&\n"
-		    "    echo \"$6 $7 $8 $9 jail\" > \"${10}/mark\" &&\n"
-		    "    chmod 0755 \"${10}\" ;;\n"
+		    "root) mkdir -p \"${11}/var/db/xbps/keys\" &&\n"
+		    "    echo \"$4\" > \"${11}/own\" &&\n"
+		    "    echo \"$6 $7 $8 $9\" > \"${11}/mark\" &&\n"
+		    "    chmod 0755 \"${11}\" ;;\n"
+		    "jail) mkdir -p \"${11}/var/db/xbps/keys\" &&\n"
+		    "    echo \"$6 $7 $8 $9 jail\" > \"${11}/mark\" &&\n"
+		    "    chmod 0755 \"${11}\" ;;\n"
 		    "home|share|kernels) exec '%s' fill \"$2\" \"$3\" "
 		    "\"$4\" ;;\n"
 		    "*) exit 2 ;;\n"
