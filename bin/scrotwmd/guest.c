@@ -48,6 +48,7 @@
 
 #include "bin/scrotwmd/chromium_flags.h"
 #include "bin/scrotwmd/guest.h"
+#include "bin/scrotwmd/stop_budget.h"
 #include "bin/scrotwmd/guest_gpu.h"
 #include "bin/scrotwmd/guest_kms.h"
 #include "lib/libsession/net_rec.h"
@@ -155,10 +156,14 @@
 
 /*
  * The sweep before the root goes read-only (stop_order.h): SIGHUP, then
- * SIGTERM, then SIGKILL.  5 s at most: after the compositor's own 12 s
- * (main.c swd_stop_plan), below dom0's 19 s.
+ * SIGTERM, then SIGKILL.  5 s at most: after the compositor's own stop
+ * and its X server's, below dom0's 19 s (stop_budget.h).
  */
-static const struct stop_plan	sweep_plan = { 1000, 2000, 2000 };
+static const struct stop_plan	sweep_plan = {
+	.hup_ms = GUEST_SWEEP_HUP_MS,
+	.term_ms = GUEST_SWEEP_TERM_MS,
+	.kill_ms = GUEST_SWEEP_KILL_MS,
+};
 
 /*
  * The compositor's console lines come through PID 1, under a prefix
@@ -1527,7 +1532,7 @@ guest_end(int status)
 	 * still not dead when the deadline passes; the difference is
 	 * that the volume is clean.
 	 */
-	stop_order(&all, 1, &sweep_plan, stop_reap_wait, NULL, &res);
+	stop_order(&all, 1, &sweep_plan, NULL, stop_reap_wait, NULL, &res);
 	if (res.killed != 0)
 		guest_say("sweep: killed what SIGHUP and SIGTERM left\n");
 

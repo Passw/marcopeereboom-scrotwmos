@@ -27,7 +27,7 @@ LOCK_CLIENT="$(dirname "$TEST_CLIENT")/wl_lock_client"
 VKBD="$(dirname "$TEST_CLIENT")/wl_vkbd"
 XCLIENT="$(dirname "$TEST_CLIENT")/x11_test_client"
 
-PLAN=96
+PLAN=100
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 CLIENT_PID=""
@@ -2186,6 +2186,106 @@ then
 	pass "SIGTERM: the sessions told to stop, the one left ended"
 else
 	fail "SIGTERM: no ordered end of the sessions in the log"
+fi
+
+# ── Test 11h: SIGTERM closes the host's windows before any signal ──
+#
+# The end asks each window to close first (main.c the_end, end_close),
+# as Firefox needs to save its session: a signal ends it unsaved.  The
+# host's autorun is a shell that starts wl_test_client and execs a hung
+# one (-H) that takes its close and stays: the group's leader, it holds
+# the close wait to its end.  Two X11 clients from outside: one takes
+# WM_DELETE_WINDOW (-D), one does not; that one is not killed for it
+# (wlroots' close would), it is left to the signals.  wl_test_client
+# and x11_test_client say CLOSED on their close, DONE as they exit on
+# their own; a SIGHUP first ends them with neither.
+
+echo ""
+echo "--- test 11h: SIGTERM: windows closed before any signal ---"
+
+if [ ! -x "$XCLIENT" ] || ! command -v Xwayland > /dev/null 2>&1; then
+	skip_note "need Xwayland and x11_test_client" 4
+else
+	HWORK=$(mktemp -d /tmp/swmend.XXXXXX)
+	leg_dir "$HWORK"
+	leg_conf "$HWORK"
+	cat > "$HWORK/client.sh" <<EOF2
+"$TEST_CLIENT" -t end_close -d 60000 > "$HWORK/wl.out" &
+exec "$TEST_CLIENT" -H -t end_hung -d 60000 > "$HWORK/hung.out"
+EOF2
+	echo "autorun = ws[1]:sh $HWORK/client.sh" >> "$HWORK/swm.conf"
+	WLR_BACKENDS=headless \
+	WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+	XDG_RUNTIME_DIR="$HWORK" \
+	"$SWM_WL" -f "$HWORK/swm.conf" > "$HWORK/wm.log" 2>&1 &
+	HWM=$!
+	leg_started "$HWM"
+	HDISP=""
+	wait_log 'XWayland ready on :' "$HWORK/wm.log" 100 &&
+	    HDISP=$(sed -n 's/.*XWayland ready on \(:[0-9]*\).*/\1/p' \
+	    "$HWORK/wm.log" | head -1)
+	HXA=""
+	HXB=""
+	if [ -n "$HDISP" ]; then
+		# One at a time: two X clients mapping at once, one is
+		# never managed (its map event never comes), as before.
+		env DISPLAY="$HDISP" "$XCLIENT" -D -t end_xdel -d 60000 \
+		    > "$HWORK/xa.out" 2>&1 &
+		HXA=$!
+		leg_started "$HXA"
+		wait_log '^FOCUS_IN' "$HWORK/xa.out" 50 || true
+		env DISPLAY="$HDISP" "$XCLIENT" -t end_xkeep -d 60000 \
+		    > "$HWORK/xb.out" 2>&1 &
+		HXB=$!
+		leg_started "$HXB"
+		wait_log '^FOCUS_IN' "$HWORK/xb.out" 50 || true
+	fi
+	wait_log '^MAPPED' "$HWORK/wl.out" 50 || true
+	wait_log '^MAPPED' "$HWORK/hung.out" 50 || true
+	_t0=$(date +%s)
+	kill "$HWM" 2>/dev/null || true
+	wait_log 'windows asked to close' "$HWORK/wm.log" 50 || true
+	sleep 1
+	_xb_up=0
+	[ -n "$HXB" ] && kill -0 "$HXB" 2>/dev/null && _xb_up=1
+	wait "$HWM" 2>/dev/null || true
+	_took=$(( $(date +%s) - _t0 ))
+	LEG_PIDS=$(echo " $LEG_PIDS " | sed "s/ $HWM / /; s/^ *//; s/ *$//")
+	_lines() {
+		grep -E '^(CLOSED|DONE)$' "$1" 2>/dev/null | tr '\n' ' '
+	}
+	# Asked in turns: a window that comes late has its own line.
+	_asked=$(sed -n 's/.*stop: \([0-9]*\) windows asked to close/\1/p' \
+	    "$HWORK/wm.log" | awk '{ n += $1 } END { print n + 0 }')
+	if [ "$(_lines "$HWORK/wl.out")" = "CLOSED DONE " ] &&
+	    [ "$_asked" -eq 3 ]; then
+		pass "SIGTERM: a host window closed, its program out on its own"
+	else
+		echo "    $_asked asked, wl: $(_lines "$HWORK/wl.out")"
+		fail "SIGTERM: a host window closed, its program out on its own"
+	fi
+	if [ "$(_lines "$HWORK/hung.out")" = "CLOSED " ] &&
+	    [ "$_took" -ge 4 ] && [ "$_took" -lt 19 ] &&
+	    grep -q 'stop: 1 closed, 0 killed' "$HWORK/wm.log"; then
+		pass "SIGTERM: a hung client holds the close wait, then SIGHUP"
+	else
+		echo "    took ${_took} s, hung: $(_lines "$HWORK/hung.out")"
+		fail "SIGTERM: a hung client holds the close wait, then SIGHUP"
+	fi
+	if [ "$(_lines "$HWORK/xa.out")" = "CLOSED DONE " ]; then
+		pass "SIGTERM: an X window that takes WM_DELETE_WINDOW closed"
+	else
+		sed 's/^/    /' "$HWORK/xa.out" | tail -4
+		fail "SIGTERM: an X window that takes WM_DELETE_WINDOW closed"
+	fi
+	if [ "$_xb_up" -eq 1 ] && ! grep -q '^CLOSED' "$HWORK/xb.out"; then
+		pass "SIGTERM: an X window that takes none is not killed for it"
+	else
+		sed 's/^/    /' "$HWORK/xb.out" | tail -4
+		fail "SIGTERM: an X window that takes none is not killed for it"
+	fi
+	leg_stop $HXA $HXB
+	rm -rf "$HWORK"
 fi
 
 # ── Test 12: manual regions (region = screen[N]:WxH+X+Y) ────────────

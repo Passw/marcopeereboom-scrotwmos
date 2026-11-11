@@ -36,6 +36,7 @@
  */
 
 #include "wl.h"
+#include "wl_close.h"
 
 /* wl.h no longer pulls the X11 stack in (it is cordoned here); this is
  * the one file that includes it and defines the xwl_* ops. */
@@ -949,6 +950,41 @@ void
 xwl_close(struct wl_win *ww)
 {
 	wlr_xwayland_surface_close(ww->xwayland_surface);
+}
+
+/*
+ * The end's close (main.c end_close), once a window: WM_DELETE_WINDOW to
+ * one that takes it, its program's pid watched (wl_close.h).  One that
+ * does not is left to the signals: wlroots' close would kill its client.
+ */
+int
+xwl_close_stop(struct wl_win *ww)
+{
+	static xcb_atom_t		 del = XCB_ATOM_NONE;
+	struct wlr_xwayland_surface	*xs = ww->xwayland_surface;
+	xcb_connection_t		*c;
+	xcb_intern_atom_reply_t		*r;
+	size_t				 i;
+
+	if (ww->close_asked || xs == NULL)
+		return (0);
+	if (del == XCB_ATOM_NONE &&
+	    (c = wlr_xwayland_get_xwm_connection(xwayland)) != NULL &&
+	    (r = xcb_intern_atom_reply(c, xcb_intern_atom(c, 1,
+	    sizeof("WM_DELETE_WINDOW") - 1, "WM_DELETE_WINDOW"),
+	    NULL)) != NULL) {
+		del = r->atom;
+		free(r);
+	}
+	for (i = 0; i < xs->protocols_len; i++)
+		if (del != XCB_ATOM_NONE && xs->protocols[i] == del)
+			break;
+	if (i == xs->protocols_len)
+		return (0);
+	ww->close_asked = true;
+	wlr_xwayland_surface_close(xs);
+	wl_close_pid(xs->pid);
+	return (1);
 }
 
 void

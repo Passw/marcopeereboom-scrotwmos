@@ -53,8 +53,19 @@ enum fake { HUP_SAVER, TERM_EXITER, IGNORER };
 #define KILL_MS		2000
 #define SAVE_MS		150	/* the browser's save after SIGHUP */
 #define NKID		2
+#define CLOSE_MS	1200
 
-static const struct stop_plan	plan = { HUP_MS, TERM_MS, KILL_MS };
+static const struct stop_plan	plan = {
+	.hup_ms = HUP_MS,
+	.term_ms = TERM_MS,
+	.kill_ms = KILL_MS,
+};
+static const struct stop_plan	close_plan = {
+	.close_ms = CLOSE_MS,
+	.hup_ms = HUP_MS,
+	.term_ms = TERM_MS,
+	.kill_ms = KILL_MS,
+};
 
 static struct {
 	pid_t	pid;
@@ -68,6 +79,7 @@ static int64_t	last_dispatch;
 static char			tdir[] = "/var/tmp/test_stop_order.XXXXXX";
 static char			saved[sizeof(tdir) + 8];
 static int			verdict[2];	/* a kid's byte at SIGHUP */
+static int			win[2];		/* a window's close */
 static volatile sig_atomic_t	hup_seen;
 
 /* A kid's note of a signal: which, and when, ms on the clock. */
@@ -202,6 +214,81 @@ browser_start(int own_group)
 	return (pid);
 }
 
+/*
+ * Firefox: its window's close (a byte on win) saves, SAVE_MS on, and
+ * exits 5; SIGHUP or SIGTERM ends it at once, nothing saved.  WIN_LINGER
+ * leaves a helper in its group till SIGHUP; WIN_CHILD's leader forks
+ * the window's process and goes at once, as sh -c 'firefox &'; WIN_HUNG
+ * takes its close and does nothing.  win_pid is the window's process.
+ */
+enum win_mode { WIN_SELF, WIN_LINGER, WIN_CHILD, WIN_HUNG };
+
+static pid_t	win_pid;
+
+static pid_t
+window_start(enum win_mode mode)
+{
+	int	p[2], fd;
+	pid_t	pid, w;
+	char	c;
+
+	if (pipe(p) != 0)
+		return (-1);
+	if ((pid = fork()) == 0) {
+		(void)setsid();
+		(void)signal(SIGHUP, SIG_DFL);
+		(void)signal(SIGTERM, SIG_DFL);
+		if (mode == WIN_LINGER && fork() == 0)
+			for (;;)
+				(void)pause();
+		if (mode == WIN_CHILD && (w = fork()) != 0) {
+			(void)write(p[1], &w, sizeof(w));
+			_exit(0);
+		}
+		if (mode != WIN_CHILD) {
+			w = getpid();
+			(void)write(p[1], &w, sizeof(w));
+		}
+		if (read(win[0], &c, 1) != 1)
+			_exit(11);
+		if (mode == WIN_HUNG)
+			for (;;)
+				(void)pause();
+		(void)poll(NULL, 0, SAVE_MS);
+		if ((fd = open(saved, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
+		    0600)) < 0)
+			_exit(10);
+		(void)close(fd);
+		_exit(5);
+	}
+	(void)close(p[1]);
+	win_pid = -1;
+	if (pid > 0 && read(p[0], &win_pid, sizeof(win_pid)) !=
+	    (ssize_t)sizeof(win_pid))
+		win_pid = -1;
+	(void)close(p[0]);
+	return (pid);
+}
+
+/*
+ * The caller's close: to the window, once, if arg says there is one
+ * (its flag, set once asked); the window's process up is one left.
+ */
+static int
+fake_close(void *arg)
+{
+	int	*asked = arg;
+	char	 c = 'c';
+
+	if (asked == NULL)
+		return (0);
+	if (!*asked) {
+		(void)write(win[1], &c, 1);
+		*asked = 1;
+	}
+	return (win_pid > 0 && kill(win_pid, 0) == 0);
+}
+
 /* A leader that ignores SIGHUP and ends on SIGTERM, NKID noting kids. */
 static pid_t
 deaf_start(void)
@@ -288,7 +375,7 @@ test_groups(void)
 	display_up = 1;
 	dispatched = down_seen = 0;
 	t0 = now_ms();
-	stop_order(pg, NFAKE + 1, &plan, fake_loop, NULL, &res);
+	stop_order(pg, NFAKE + 1, &plan, NULL, fake_loop, NULL, &res);
 	took = now_ms() - t0;
 	display_up = 0;
 	/* What the last turn did not reap. */
@@ -340,7 +427,7 @@ test_early(void)
 	fk[2].pid = -1;
 	display_up = 1;
 	t0 = now_ms();
-	stop_order(pg, 2, &plan, fake_loop, NULL, &res);
+	stop_order(pg, 2, &plan, NULL, fake_loop, NULL, &res);
 	took = now_ms() - t0;
 	tally_check(res.hup == 2 && res.term == 0 && res.killed == 0 &&
 	    took < HUP_MS / 2, "early: all gone on SIGHUP, done at once "
@@ -348,10 +435,96 @@ test_early(void)
 
 	t0 = now_ms();
 	pg[0] = pg[1] = -1;
-	stop_order(pg, 2, &plan, fake_loop, NULL, &res);
-	stop_order(NULL, 0, &plan, fake_loop, NULL, &res);
+	stop_order(pg, 2, &plan, NULL, fake_loop, NULL, &res);
+	stop_order(NULL, 0, &plan, NULL, fake_loop, NULL, &res);
 	tally_check(res.hup == 0 && res.killed == 0 && now_ms() - t0 < 50,
 	    "early: no group, nothing waited");
+}
+
+/*
+ * The windows' close first: the window saves and exits, no signal, and
+ * its process gone ends the wait, a leader's with no window too.  A
+ * leader that forked the window's process and went ends nothing; a hung
+ * window holds the wait to its end, the loop run and the display up.
+ * No window asked, no close wait.
+ */
+static void
+test_close(void)
+{
+	struct stop_res	res;
+	pid_t		pg[2];
+	int64_t		took;
+	int		asked;
+
+	(void)unlink(saved);
+	fk[0].pid = pg[0] = window_start(WIN_SELF);
+	fk[1].pid = pg[1] = fake_start(HUP_SAVER, 1);
+	fk[0].end = fk[1].end = -1;
+	fk[2].pid = -1;
+	display_up = 1;
+	asked = 0;
+	t0 = now_ms();
+	stop_order(pg, 2, &close_plan, fake_close, fake_loop, &asked, &res);
+	tally_check(ended(0, 5) && access(saved, F_OK) == 0 &&
+	    fk[0].end < CLOSE_MS,
+	    "close: the window saved and exited on its close (%lld ms)",
+	    (long long)fk[0].end);
+	tally_check(ended(1, 3) && fk[1].end >= fk[0].end &&
+	    fk[1].end < CLOSE_MS,
+	    "close: the windowless one's SIGHUP once the window is gone "
+	    "(%lld ms)", (long long)fk[1].end);
+	tally_check(res.close == 1 && res.hup == 1 && res.term == 0 &&
+	    res.killed == 0, "close: 1 on close, 1 on SIGHUP (%d %d %d %d)",
+	    res.close, res.hup, res.term, res.killed);
+
+	(void)unlink(saved);
+	fk[0].pid = pg[0] = window_start(WIN_LINGER);
+	fk[0].end = -1;
+	fk[1].pid = -1;
+	asked = 0;
+	t0 = now_ms();
+	stop_order(pg, 1, &close_plan, fake_close, fake_loop, &asked, &res);
+	took = now_ms() - t0;
+	tally_check(ended(0, 5) && access(saved, F_OK) == 0 &&
+	    res.close == 0 && res.hup == 1 && res.term == 0 &&
+	    took < CLOSE_MS, "close: the window quit, its helper's SIGHUP "
+	    "then (%d %d, %lld ms)", res.close, res.hup, (long long)took);
+
+	(void)unlink(saved);
+	fk[0].pid = pg[0] = window_start(WIN_CHILD);
+	fk[0].end = -1;
+	asked = 0;
+	t0 = now_ms();
+	stop_order(pg, 1, &close_plan, fake_close, fake_loop, &asked, &res);
+	took = now_ms() - t0;
+	tally_check(access(saved, F_OK) == 0 && res.close == 1 &&
+	    res.hup == 0 && took >= SAVE_MS && took < CLOSE_MS,
+	    "close: the leader gone at once, the window's process waited "
+	    "for, saved (%d %d, %lld ms)", res.close, res.hup,
+	    (long long)took);
+
+	fk[0].pid = pg[0] = window_start(WIN_HUNG);
+	fk[0].end = -1;
+	asked = 0;
+	dispatched = down_seen = 0;
+	t0 = now_ms();
+	stop_order(pg, 1, &close_plan, fake_close, fake_loop, &asked, &res);
+	took = now_ms() - t0;
+	tally_check(fk[0].end >= CLOSE_MS && WIFSIGNALED(fk[0].status) &&
+	    WTERMSIG(fk[0].status) == SIGHUP && res.close == 0 &&
+	    res.hup == 1 && dispatched > 0 && !down_seen &&
+	    took < CLOSE_MS + HUP_MS / 2, "close: a hung window, the wait "
+	    "bounded, the loop run, then SIGHUP (%lld ms)",
+	    (long long)fk[0].end);
+
+	fk[0].pid = pg[0] = fake_start(HUP_SAVER, 1);
+	fk[0].end = -1;
+	t0 = now_ms();
+	stop_order(pg, 1, &close_plan, fake_close, fake_loop, NULL, &res);
+	took = now_ms() - t0;
+	tally_check(ended(0, 3) && res.close == 0 && res.hup == 1 &&
+	    took < HUP_MS / 2, "close: no window, no close wait (%lld ms)",
+	    (long long)took);
 }
 
 /*
@@ -372,7 +545,7 @@ test_browser(void)
 	fk[1].pid = fk[2].pid = -1;
 	display_up = 1;
 	t0 = now_ms();
-	stop_order(pg, 1, &plan, fake_loop, NULL, &res);
+	stop_order(pg, 1, &plan, NULL, fake_loop, NULL, &res);
 	took = now_ms() - t0;
 
 	tally_check(ended(0, 3) && access(saved, F_OK) == 0,
@@ -403,7 +576,7 @@ test_deaf(void)
 	fk[1].pid = fk[2].pid = -1;
 	display_up = 1;
 	t0 = now_ms();
-	stop_order(pg, 1, &plan, fake_loop, NULL, &res);
+	stop_order(pg, 1, &plan, NULL, fake_loop, NULL, &res);
 	len = read(verdict[0], n, sizeof(n));
 	for (i = 0; len > 0 && i < (int)(len / (ssize_t)sizeof(n[0])); i++)
 		if (n[i].sig == SIGHUP) {
@@ -447,7 +620,7 @@ all_pid1(void)
 	}
 	(void)wait(NULL);
 	t0 = now_ms();
-	stop_order(&all, 1, &plan, stop_reap_wait, NULL, &res);
+	stop_order(&all, 1, &plan, NULL, stop_reap_wait, NULL, &res);
 	took = now_ms() - t0;
 	if (res.hup != 0 || res.term != 0 || res.killed != 1)
 		return (11);
@@ -485,7 +658,7 @@ all_reaper_pid1(void)
 	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 ||
 	    seccomp_reaper_install() != 0)
 		return (11);
-	stop_order(&all, 1, &plan, stop_reap_wait, NULL, &res);
+	stop_order(&all, 1, &plan, NULL, stop_reap_wait, NULL, &res);
 	if (res.hup != 0 || res.term != 1 || res.killed != 0)
 		return (12);
 	if (waitpid(-1, NULL, WNOHANG) != -1 || errno != ECHILD)
@@ -543,8 +716,9 @@ test_all(void)
 int
 main(void)
 {
-	tally_plan(17);
-	if (mkdtemp(tdir) == NULL || pipe2(verdict, O_NONBLOCK) != 0) {
+	tally_plan(24);
+	if (mkdtemp(tdir) == NULL || pipe2(verdict, O_NONBLOCK) != 0 ||
+	    pipe(win) != 0) {
 		perror("test_stop_order");
 		return (1);
 	}
@@ -553,6 +727,7 @@ main(void)
 	(void)prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0);
 	test_groups();
 	test_early();
+	test_close();
 	test_browser();
 	test_deaf();
 	test_all();

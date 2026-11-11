@@ -36,6 +36,7 @@
 
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
+#include "bin/scrotwmd/stop_budget.h"
 #include "tally.h"
 
 #include <linux/dma-buf.h>
@@ -1671,7 +1672,7 @@ test_spawn_grandchild(void)
  * second at its SIGTERM, after SIGHUP's wait; the third is killed at the
  * deadline, and only then does scrotwmd exit.
  */
-#define STOP_E2E_EXIT_MS	20000	/* the stop's 12 s, and room */
+#define STOP_E2E_EXIT_MS	(SWD_STOP_MS + 8000)	/* and room */
 
 static int
 log_has(const char *needle)
@@ -1744,7 +1745,9 @@ test_stop_order(void)
 	ASSERT(stat(p, &sb) == 0, "the saver had its display at SIGHUP");
 	(void)snprintf(p, sizeof(p), "%s/term-display", tmpdir);
 	ASSERT(stat(p, &sb) == 0, "the second had its display at SIGTERM");
-	ASSERT(took >= 10000, "the ignorer waited for, SIGKILL at the end");
+	ASSERT(took >= SWD_HUP_MS + SWD_TERM_MS &&
+	    took < SWD_HUP_MS + SWD_TERM_MS + SWD_KILL_MS,
+	    "the ignorer waited for, SIGKILL at the end, no close wait");
 	ASSERT(log_has("stop: 2 closed, 1 killed"),
 	    "the log says the stop");
 	printf("    stop took %lld ms\n", (long long)took);
@@ -1756,6 +1759,134 @@ test_stop_order(void)
 	cleanup_tmpdir();
 
 	PASS("stop_order");
+}
+
+/*
+ * The windows' close before any signal: wl_test_client saves on its
+ * close and dies on SIGHUP, as Firefox does.  It says CLOSED, then DONE
+ * as it exits on its own; a SIGHUP first ends it with neither.  Each run
+ * is one session: its command up (its window mapped, or its toplevel
+ * made when it maps none), SHUTDOWN, scrotwmd's exit; the client's
+ * CLOSED and DONE in out, the stop's ms the result.
+ */
+static int64_t
+stop_close_run(const char *args, int maps, const char *amp, char *out,
+    size_t outsz)
+{
+	struct bus_msg	msg;
+	FILE		*f;
+	char		cmd[1024], p[512];
+	int64_t		t0;
+	int		i, up = 0, rv;
+
+	if (scene_up(0, 0, 1) != 0)
+		return (-1);
+	(void)snprintf(p, sizeof(p), "%s/out", tmpdir);
+	(void)snprintf(cmd, sizeof(cmd), "%s -t stop_close -d 60000 %s > "
+	    "'%s'%s", client_path, args, p, amp);
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SPAWN;
+	msg.hdr.len = sizeof(msg.u.spawn);
+	strlcpy((char *)msg.u.spawn.cmd, cmd, sizeof(msg.u.spawn.cmd));
+	ASSERT_R(bus_conn_send(&bus, &msg) == 0, "send SPAWN", -1);
+	for (i = 0; i < 30 && !up; i++) {
+		if (maps) {
+			if (recv_timeout(&bus, &msg, MSG_TIMEOUT_MS) != 0)
+				break;
+			up = msg.hdr.type == BUS_MSG_SURFACE_CREATE;
+		} else {
+			(void)recv_timeout(&bus, &msg, POLL_STEP_MS);
+			up = log_has("new toplevel");
+		}
+	}
+	ASSERT_R(up, "the client's toplevel is up", -1);
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHUTDOWN;
+	ASSERT_R(bus_conn_send(&bus, &msg) == 0, "send SHUTDOWN", -1);
+	t0 = now_ms();
+	rv = -1;
+	while (now_ms() - t0 < STOP_E2E_EXIT_MS) {
+		if (waitpid(scrotwmd_pid, NULL, WNOHANG) > 0) {
+			scrotwmd_pid = -1;
+			rv = 0;
+			break;
+		}
+		(void)poll(NULL, 0, POLL_STEP_MS);
+	}
+	ASSERT_R(rv == 0, "scrotwmd exited after the stop", -1);
+	/* Its CLOSED and DONE lines, the rest passed over. */
+	out[0] = '\0';
+	if ((f = fopen(p, "r")) != NULL) {
+		while (fgets(cmd, (int)sizeof(cmd), f) != NULL)
+			if (strcmp(cmd, "CLOSED\n") == 0 ||
+			    strcmp(cmd, "DONE\n") == 0)
+				(void)strlcat(out, cmd, outsz);
+		(void)fclose(f);
+	}
+	return (now_ms() - t0);
+}
+
+static void
+stop_close_done(void)
+{
+	if (shm_base != MAP_FAILED)
+		munmap(shm_base, shm_size);
+	shm_base = MAP_FAILED;
+	(void)close(shm_fd);
+	shm_fd = -1;
+	(void)close(bus_fd);
+	bus_fd = -1;
+	cleanup_tmpdir();
+}
+
+static void
+test_stop_close(void)
+{
+	static const struct {
+		const char	*what, *args, *amp, *out;
+		int		 maps;
+	} runs[] = {
+		{ "a window", "", "", "CLOSED\nDONE\n", 1 },
+		/* The shell leads, forks the client and goes at once. */
+		{ "its leader gone", "", " &", "CLOSED\nDONE\n", 1 },
+		/* A second window mapped in the wait, asked too. */
+		{ "a prompt", "-Q", "", "CLOSED\nCLOSED\nDONE\n", 1 },
+		{ "a toplevel never mapped", "-U", "", "CLOSED\nDONE\n", 0 },
+	};
+	char		out[64];
+	int64_t		took;
+	size_t		i;
+
+	for (i = 0; i < sizeof(runs) / sizeof(runs[0]); i++) {
+		took = stop_close_run(runs[i].args, runs[i].maps, runs[i].amp,
+		    out, sizeof(out));
+		if (took < 0)
+			return;
+		printf("    %s: stop took %lld ms\n", runs[i].what,
+		    (long long)took);
+		ASSERT(strcmp(out, runs[i].out) == 0,
+		    "the client had its close, out on its own, no signal");
+		ASSERT(took < SWD_CLOSE_MS,
+		    "the client gone in the close wait");
+		ASSERT(log_has("stop: 1 windows asked to close"),
+		    "the log says the close");
+		ASSERT(log_has("stop: 1 closed, 0 killed"),
+		    "the log says the stop");
+		stop_close_done();
+	}
+
+	/* A hung client: the close wait to its end, then its SIGHUP. */
+	if ((took = stop_close_run("-H", 1, "", out, sizeof(out))) < 0)
+		return;
+	printf("    a hung client: stop took %lld ms\n", (long long)took);
+	ASSERT(strcmp(out, "CLOSED\n") == 0, "the hung client had its close");
+	ASSERT(took >= SWD_CLOSE_MS && took < SWD_CLOSE_MS + SWD_HUP_MS,
+	    "the close wait bounded, SIGHUP after it");
+	ASSERT(log_has("stop: 1 closed, 0 killed"), "the log says the stop");
+	stop_close_done();
+
+	PASS("stop_close");
 }
 
 /*
@@ -4989,6 +5120,7 @@ main(void)
 	test_spawn_grim();
 	test_spawn_grandchild();
 	test_stop_order();
+	test_stop_close();
 	test_spawn_wayland_surface();
 	test_spawn_no_token();
 	test_rapid_create_destroy();

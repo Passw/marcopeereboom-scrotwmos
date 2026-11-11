@@ -24,6 +24,7 @@
 
 #include "wl.h"
 #include "wl_clip.h"
+#include "wl_close.h"
 #include "wl_log.h"
 #include "lib/libbus/bus_msg.h"
 
@@ -312,12 +313,45 @@ sigterm_handler(int signal, void *data)
 
 /*
  * The end's programs, the loop run on so the display stays while they
- * stop: SIGHUP, SIGTERM, SIGKILL in turn (stop_order.h), as a session's
- * compositor stops its own (bin/scrotwmd/main.c).
+ * stop: each window's close, SIGHUP, SIGTERM, SIGKILL in turn
+ * (stop_order.h), as a session's compositor stops its own
+ * (bin/scrotwmd/main.c).  16 s, below END_WAIT_MS.
  */
-static const struct stop_plan	end_plan = { 4000, 6000, 2000 };
+static const struct stop_plan	end_plan = {
+	.close_ms = 4000,
+	.hup_ms = 4000,
+	.term_ms = 6000,
+	.kill_ms = 2000,
+};
 #define END_WAIT_MS	19000	/* as dom0's eye, EYE_WAIT_MS */
 #define END_STEP_MS	100
+
+/*
+ * The end's close (stop_order, wl_close.h): to each host program's
+ * toplevel, mapped or not, and each managed X11 window that takes
+ * WM_DELETE_WINDOW (xwl_close_stop).  A session's windows are its
+ * compositor's to close, in its own stop.
+ */
+static int
+end_close(void *arg)
+{
+	struct swm_workspace	*ws;
+	struct swm_win		*w;
+	int			 i, n;
+
+	(void)arg;
+	n = wl_close_toplevels(xdg_shell, 0);
+	for (i = 0; i < workspace_limit; i++) {
+		if ((ws = workspace_lookup(&wscr.base, i)) == NULL)
+			continue;
+		TAILQ_FOREACH(w, &ws->winlist, entry)
+			if (WL_WIN(w)->is_xwayland)
+				n += xwl_close_stop(WL_WIN(w));
+	}
+	if (n > 0)
+		warnx("stop: %d windows asked to close", n);
+	return (wl_close_left());
+}
 
 static void
 end_dispatch(void *arg, int ms)
@@ -352,11 +386,10 @@ the_end(void)
 	}
 #endif
 	n = spawn_pid_take(pg, SPAWN_PIDS_END);
-	if (n > 0) {
-		stop_order(pg, n, &end_plan, end_dispatch, NULL, &res);
+	stop_order(pg, n, &end_plan, end_close, end_dispatch, NULL, &res);
+	if (n > 0)
 		warnx("stop: %d closed, %d killed",
-		    res.hup + res.term, res.killed);
-	}
+		    res.close + res.hup + res.term, res.killed);
 	while (hold && session_bus_left() > 0 &&
 	    session_now_ms() - t0 < END_WAIT_MS)
 		end_dispatch(NULL, END_STEP_MS);
@@ -2165,11 +2198,22 @@ action_stack_balance(void)
 	stack_config_action(SWM_ARG_ID_STACKBALANCE);
 }
 
+/* A window's close: a session's, X11's or Wayland's own way. */
+static void
+win_close(struct wl_win *ww)
+{
+	if (wl_win_is_bus(ww))
+		bus_session_send_close(ww->bus_session, ww->bus_surface_id);
+	else if (ww->is_xwayland)
+		xwl_close(ww);
+	else if (ww->toplevel != NULL)
+		wlr_xdg_toplevel_send_close(ww->toplevel);
+}
+
 static void
 action_close_win(void)
 {
 	struct swm_screen	*s = &wscr.base;
-	struct wl_win		*ww;
 
 	/*
 	 * s->focus, not focused_win().  focused_win() refuses a dock
@@ -2184,18 +2228,7 @@ action_close_win(void)
 	if (s->focus == NULL)
 		return;
 
-	ww = WL_WIN(s->focus);
-
-	if (wl_win_is_bus(ww)) {
-		bus_session_send_close(ww->bus_session,
-		    ww->bus_surface_id);
-		return;
-	}
-
-	if (ww->is_xwayland)
-		xwl_close(ww);
-	else if (ww->toplevel != NULL)
-		wlr_xdg_toplevel_send_close(ww->toplevel);
+	win_close(WL_WIN(s->focus));
 }
 
 /*
@@ -7905,13 +7938,7 @@ ftl_handle_request_close(struct wl_listener *listener, void *data)
 	if (!ww->w.mapped || session_locked())
 		return;
 
-	if (wl_win_is_bus(ww))
-		bus_session_send_close(ww->bus_session,
-		    ww->bus_surface_id);
-	else if (ww->is_xwayland)
-		xwl_close(ww);
-	else if (ww->toplevel != NULL)
-		wlr_xdg_toplevel_send_close(ww->toplevel);
+	win_close(ww);
 }
 
 /*

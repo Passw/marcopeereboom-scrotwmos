@@ -72,6 +72,13 @@ xwl_close(struct wl_win *ww)
 	(void)ww;
 }
 
+int
+xwl_close_stop(struct wl_win *ww)
+{
+	(void)ww;
+	return (0);
+}
+
 void
 xwl_kill(struct wl_win *ww)
 {

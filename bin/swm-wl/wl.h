@@ -105,6 +105,7 @@ struct wlr_surface *xwl_surface(struct wl_win *);
 void	xwl_activate(struct wl_win *, int activated);
 void	xwl_configure(struct wl_win *, int x, int y, int w, int h);
 void	xwl_close(struct wl_win *);
+int	xwl_close_stop(struct wl_win *);
 void	xwl_kill(struct wl_win *);
 void	xwl_set_fullscreen(struct wl_win *, int on);
 void	xwl_set_maximized(struct wl_win *, int on);
@@ -118,6 +119,7 @@ struct wl_win {
 	struct wlr_xwayland_surface *xwayland_surface;
 	struct wlr_scene_tree	*scene_tree;
 	bool			is_xwayland;
+	bool			close_asked;	/* the end's close, sent */
 	bool			using_csd;	/* client-side decorations */
 
 	/*

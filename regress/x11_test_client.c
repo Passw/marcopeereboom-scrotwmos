@@ -62,6 +62,7 @@ static bool		 globally_active;
 static bool		 late_transient;
 static xcb_atom_t	 a_protocols;
 static xcb_atom_t	 a_take_focus;
+static xcb_atom_t	 a_delete;	/* -D: WM_DELETE_WINDOW taken */
 static uint32_t		 fill_color = 0x003366;
 static const char	*win_title = "x11_test";
 static int		 duration_ms = 2000;
@@ -157,6 +158,9 @@ create_win(int w, int h, const char *title, xcb_window_t transient_for)
 		xcb_change_property(conn, XCB_PROP_MODE_REPLACE, win,
 		    a_protocols, XCB_ATOM_ATOM, 32, 1, &a_take_focus);
 	}
+	if (a_delete != XCB_ATOM_NONE)
+		xcb_change_property(conn, XCB_PROP_MODE_APPEND, win,
+		    a_protocols, XCB_ATOM_ATOM, 32, 1, &a_delete);
 
 	xcb_map_window(conn, win);
 	return (win);
@@ -374,9 +378,10 @@ main(int argc, char **argv)
 {
 	xcb_generic_event_t	*ev;
 	long			 deadline;
+	bool			 want_delete = false;
 	int			 ch, screen_num;
 
-	while ((ch = getopt(argc, argv, "CSGLIU:W:c:t:d:e:")) != -1) {
+	while ((ch = getopt(argc, argv, "CDSGLIU:W:c:t:d:e:")) != -1) {
 		switch (ch) {
 		case 'C':
 			dialog_mode = true;
@@ -386,6 +391,9 @@ main(int argc, char **argv)
 			break;
 		case 'G':
 			globally_active = true;
+			break;
+		case 'D':
+			want_delete = true;
 			break;
 		case 'L':
 			late_transient = true;
@@ -415,9 +423,9 @@ main(int argc, char **argv)
 			script_next = script;
 			break;
 		default:
-			fprintf(stderr, "usage: x11_test_client [-C] [-S] [-G] [-L] [-I]"
-			    " [-U rows] [-W ms] [-c RRGGBB] [-t title] [-d ms]"
-			    " [-e cmds]\n");
+			fprintf(stderr, "usage: x11_test_client [-C] [-D] [-S] [-G] [-L]"
+			    " [-I] [-U rows] [-W ms] [-c RRGGBB] [-t title]"
+			    " [-d ms] [-e cmds]\n");
 			return (1);
 		}
 	}
@@ -441,6 +449,8 @@ main(int argc, char **argv)
 		a_take_focus = r ? r->atom : XCB_ATOM_NONE;
 		free(r);
 	}
+	if (want_delete)
+		a_delete = intern("WM_DELETE_WINDOW");
 	a_clipboard = intern("CLIPBOARD");
 	a_utf8 = intern("UTF8_STRING");
 	a_targets = intern("TARGETS");
@@ -570,6 +580,13 @@ main(int argc, char **argv)
 				    (xcb_client_message_event_t *)ev;
 
 				if (cm->type == a_protocols &&
+				    a_delete != XCB_ATOM_NONE &&
+				    cm->data.data32[0] == a_delete) {
+					/* The WM's close: out, as an app. */
+					printf("CLOSED\n");
+					fflush(stdout);
+					deadline = 0;
+				} else if (cm->type == a_protocols &&
 				    cm->data.data32[0] == a_take_focus) {
 					printf("TAKE_FOCUS %s time=%u\n",
 					    win_name(cm->window),

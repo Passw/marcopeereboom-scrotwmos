@@ -40,10 +40,12 @@
 #include "bin/scrotwmd/frame_give.h"
 #include "bin/scrotwmd/bufs.h"
 #include "bin/scrotwmd/guest.h"
+#include "bin/scrotwmd/stop_budget.h"
 #include "bin/scrotwmd/guest_frame.h"
 #include "bin/scrotwmd/guest_gpu.h"
 #include "bin/scrotwmd/guest_kms.h"
 #include "bin/swm-wl/wl_clip.h"
+#include "bin/swm-wl/wl_close.h"
 #include "bin/swm-wl/wl_log.h"
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
@@ -4567,8 +4569,7 @@ usage(void)
 }
 
 #define XWL_SATELLITE	"/usr/bin/xwayland-satellite"
-/* How long the stop waits for it to go, and how often it looks. */
-#define XWL_STOP_MS		1000
+/* How often the stop looks for it gone, XWL_STOP_MS at most. */
 #define XWL_STOP_STEP_MS	10
 
 /*
@@ -4633,10 +4634,33 @@ xwl_start(void)
 }
 
 /*
- * The session's stop: below dom0's wait for a session (19 s, EYE_WAIT_MS)
- * less the guest's own sweep after it (guest_end, 5 s at most).
+ * The session's stop (stop_budget.h): the windows' close 3 s, SIGHUP
+ * 2 s, SIGTERM 4 s, SIGKILL 2 s; 11 s, the satellite's 1 s after it
+ * (xwl_stop), the guest's sweep 5 s: 17 s, below dom0's 19 s.
  */
-static const struct stop_plan	swd_stop_plan = { 4000, 6000, 2000 };
+static const struct stop_plan	swd_stop_plan = {
+	.close_ms = SWD_CLOSE_MS,
+	.hup_ms = SWD_HUP_MS,
+	.term_ms = SWD_TERM_MS,
+	.kill_ms = SWD_KILL_MS,
+};
+
+/*
+ * The stop's close (stop_order, wl_close.h): to each toplevel, X11's
+ * too, each one of the satellite's, which passes the close on.  Whether
+ * an X11 window that takes no WM_DELETE_WINDOW is killed for it is the
+ * satellite's to say.
+ */
+static int
+stop_close(void *arg)
+{
+	int	n;
+
+	(void)arg;
+	if ((n = wl_close_toplevels(xdg_shell, xwl_pid)) > 0)
+		wlr_log(WLR_INFO, "stop: %d windows asked to close", n);
+	return (wl_close_left());
+}
 
 /*
  * The stop's turn of the loop (stop_order): what wl_display_run does, for
@@ -5045,12 +5069,13 @@ main(int argc, char *argv[])
 
 	/*
 	 * Stop the spawned app trees while the display and the loop are
-	 * still up: SIGHUP, SIGTERM, SIGKILL in turn (stop_order.h), so a
-	 * program closes with its display there, as on its own.  Each
-	 * spawn setsid()s, so its group reaches shell wrappers and
-	 * grandchildren, X11 programs among them: the satellite stays
-	 * until they are gone.  The reaper clears pgids of groups that
-	 * emptied, so the stop signals only groups that are still ours.
+	 * still up: each window's close, then SIGHUP, SIGTERM, SIGKILL in
+	 * turn (stop_order.h), so a program closes with its display
+	 * there, as on its own.  Each spawn setsid()s, so its group
+	 * reaches shell wrappers and grandchildren, X11 programs among
+	 * them: the satellite stays until they are gone.  The reaper
+	 * clears pgids of groups that emptied, so the stop signals only
+	 * groups that are still ours.
 	 */
 	{
 		pid_t			pg[SPAWN_TRACK_MAX];
@@ -5060,10 +5085,10 @@ main(int argc, char *argv[])
 		stopping = 1;
 		for (i = 0; i < spawn_count; i++)
 			pg[i] = spawn_table[i].pgid;
-		stop_order(pg, spawn_count, &swd_stop_plan, stop_dispatch,
-		    NULL, &res);
+		stop_order(pg, spawn_count, &swd_stop_plan, stop_close,
+		    stop_dispatch, NULL, &res);
 		wlr_log(WLR_INFO, "stop: %d closed, %d killed",
-		    res.hup + res.term, res.killed);
+		    res.close + res.hup + res.term, res.killed);
 	}
 
 	xwl_stop();

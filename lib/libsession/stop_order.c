@@ -212,14 +212,34 @@ stop_stage(pid_t *pg, int n, int sig, int ms, stop_wait_fn waitfn, void *arg)
 
 void
 stop_order(pid_t *pg, int n, const struct stop_plan *plan,
-    stop_wait_fn waitfn, void *arg, struct stop_res *res)
+    stop_close_fn closefn, stop_wait_fn waitfn, void *arg,
+    struct stop_res *res)
 {
 	struct stop_kids	k;
-	int64_t			t0;
+	int64_t			t0, end;
 	int			all, hup, term, i, t;
 
-	res->hup = res->term = res->killed = 0;
+	res->close = res->hup = res->term = res->killed = 0;
 	all = stop_left(pg, n);
+
+	/*
+	 * A close to each window first, as the user's: a signal is no
+	 * quit to a browser.  Firefox dies on SIGHUP or SIGTERM, its
+	 * session never saved; Chromium saves only on a SIGHUP to its
+	 * browser alone.  The wait ends once each client asked is gone,
+	 * in a group or not; a window that comes meanwhile is asked too.
+	 * A leader is no witness: a shell's that forked the program and
+	 * went, a program with no window.
+	 */
+	if (closefn != NULL && plan->close_ms > 0) {
+		end = stop_now_ms() + plan->close_ms;
+		while (closefn(arg) > 0 &&
+		    (t = (int)(end - stop_now_ms())) > 0)
+			waitfn(arg, t < STOP_STEP_MS ? t : STOP_STEP_MS);
+		t = stop_left(pg, n);
+		res->close = all - t;
+		all = t;
+	}
 	if (all == 0)
 		return;
 

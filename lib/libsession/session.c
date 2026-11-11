@@ -4293,9 +4293,13 @@ static volatile sig_atomic_t	reaper_app_pid;
 
 /*
  * The namespace's sweep once the app is gone: 5 s at most, after a
- * compositor's own 12 s (bin/scrotwmd/main.c), below dom0's 19 s.
+ * compositor's own 11 s (bin/scrotwmd/stop_budget.h), below dom0's 19 s.
  */
-static const struct stop_plan	reaper_stop_plan = { 1000, 2000, 2000 };
+static const struct stop_plan	reaper_stop_plan = {
+	.hup_ms = 1000,
+	.term_ms = 2000,
+	.kill_ms = 2000,
+};
 
 static void
 reaper_signal(int sig)
@@ -4388,8 +4392,8 @@ reaper_exec(const struct session_config *cfg, const sigset_t *oldmask)
 		struct stop_res	res;
 		pid_t		all = STOP_ALL;
 
-		stop_order(&all, 1, &reaper_stop_plan, stop_reap_wait, NULL,
-		    &res);
+		stop_order(&all, 1, &reaper_stop_plan, NULL, stop_reap_wait,
+		    NULL, &res);
 	}
 
 	propagate_exit(status, SESSION_EXIT_REAPER);

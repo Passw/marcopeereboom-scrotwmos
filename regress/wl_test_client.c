@@ -97,6 +97,12 @@ static bool			 animate_mode;
 static bool			 rows_mode;
 static bool			 rows_done;
 static bool			 dialog_mode;
+/* -Q: its close opens a second window, as a quit prompt; out on its. */
+static bool			 quit_mode;
+static bool			 quit_asked;
+/* -U: a toplevel never mapped, no buffer.  -H: a close taken, ignored. */
+static bool			 unmapped_mode;
+static bool			 hung_mode;
 static int			 duration_ms = 2000;
 static const char		*win_title = "wl_test";
 static int			 geom_inset;
@@ -356,15 +362,23 @@ xdg_toplevel_configure(void *data, struct xdg_toplevel *toplevel,
 	}
 }
 
+static void	create_dialog(void);
+
 static void
 xdg_toplevel_close(void *data, struct xdg_toplevel *toplevel)
 {
 	(void)data;
 	(void)toplevel;
 
-	closed = true;
 	printf("CLOSED\n");
 	fflush(stdout);
+	if (quit_mode && !quit_asked) {
+		quit_asked = true;
+		create_dialog();
+		return;
+	}
+	if (!hung_mode)
+		closed = true;
 }
 
 static void
@@ -393,8 +407,6 @@ static const struct xdg_toplevel_listener toplevel_listener = {
 	.wm_capabilities = xdg_toplevel_wm_capabilities,
 };
 
-static void	create_dialog(void);
-
 static void
 xdg_surface_configure(void *data, struct xdg_surface *xdg_surf,
     uint32_t serial)
@@ -405,6 +417,12 @@ xdg_surface_configure(void *data, struct xdg_surface *xdg_surf,
 	(void)data;
 
 	xdg_surface_ack_configure(xdg_surf, serial);
+	if (unmapped_mode) {
+		wl_surface_commit(surface);
+		printf("UNMAPPED\n");
+		fflush(stdout);
+		return;
+	}
 
 	w = conf_width > 0 ? conf_width : 200;
 	h = conf_height > 0 ? conf_height : 200;
@@ -454,6 +472,25 @@ static struct wl_surface	*dlg_surface;
 static struct xdg_surface	*dlg_xdg_surface;
 static struct xdg_toplevel	*dlg_toplevel;
 
+/* -Q's prompt: its close is the main window's. */
+static void
+dlg_toplevel_configure(void *data, struct xdg_toplevel *toplevel,
+    int32_t width, int32_t height, struct wl_array *states)
+{
+	(void)data;
+	(void)toplevel;
+	(void)width;
+	(void)height;
+	(void)states;
+}
+
+static const struct xdg_toplevel_listener dlg_toplevel_listener = {
+	.configure = dlg_toplevel_configure,
+	.close = xdg_toplevel_close,
+	.configure_bounds = xdg_toplevel_configure_bounds,
+	.wm_capabilities = xdg_toplevel_wm_capabilities,
+};
+
 static void
 dlg_surface_configure(void *data, struct xdg_surface *xdg_surf,
     uint32_t serial)
@@ -488,6 +525,9 @@ create_dialog(void)
 	xdg_surface_add_listener(dlg_xdg_surface, &dlg_surface_listener,
 	    NULL);
 	dlg_toplevel = xdg_surface_get_toplevel(dlg_xdg_surface);
+	if (quit_mode)
+		xdg_toplevel_add_listener(dlg_toplevel, &dlg_toplevel_listener,
+		    NULL);
 	xdg_toplevel_set_parent(dlg_toplevel, xdg_toplevel);
 	xdg_toplevel_set_title(dlg_toplevel, "dialog");
 	wl_surface_commit(dlg_surface);
@@ -812,7 +852,7 @@ main(int argc, char **argv)
 	long		deadline;
 	int		ch, ret, remaining;
 
-	while ((ch = getopt(argc, argv, "AaCFRl:c:t:d:g:")) != -1) {
+	while ((ch = getopt(argc, argv, "AaCFHQRUl:c:t:d:g:")) != -1) {
 		switch (ch) {
 		case 'A':
 			animate_mode = true;
@@ -825,6 +865,15 @@ main(int argc, char **argv)
 			break;
 		case 'F':
 			fullscreen_mode = true;
+			break;
+		case 'H':
+			hung_mode = true;
+			break;
+		case 'Q':
+			quit_mode = true;
+			break;
+		case 'U':
+			unmapped_mode = true;
 			break;
 		case 'R':
 			rows_mode = true;
@@ -853,7 +902,8 @@ main(int argc, char **argv)
 			break;
 		default:
 			fprintf(stderr,
-			    "usage: wl_test_client [-A] [-a] [-C] [-F] [-R]"
+			    "usage: wl_test_client [-A] [-a] [-C] [-F] [-H]"
+			    " [-Q] [-R] [-U]"
 			    " [-l layer] [-c RRGGBB] [-t title] [-d ms]"
 			    " [-g inset]\n");
 			return (1);
