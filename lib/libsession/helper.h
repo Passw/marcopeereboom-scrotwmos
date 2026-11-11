@@ -284,11 +284,12 @@ _Static_assert(sizeof(struct helper_log_tail) ==
  */
 #define HELPER_NET_UPLINK_GROUP	3	/* shares its IOMMU group: not held */
 #define HELPER_NET_UPLINK_UNLISTED 4	/* no row in this release's table */
-#define HELPER_NET_UPLINK_REFUSED 5	/* its row gives it to no VM */
-#define HELPER_NET_UPLINK_GATE	6	/* it failed the gate's checks */
-#define HELPER_NET_UPLINK_ROM	7	/* its ROM waits for an approval */
-#define HELPER_NET_UPLINK_NOT	8	/* held for its hand-off: not now */
-#define HELPER_NET_UPLINK_MAX	8
+#define HELPER_NET_UPLINK_REFUSED 5	/* its row: unsafe, to no VM */
+#define HELPER_NET_UPLINK_UNMEASURED 6	/* its row: not measured, so off */
+#define HELPER_NET_UPLINK_GATE	7	/* it failed the gate's checks */
+#define HELPER_NET_UPLINK_ROM	8	/* its ROM waits for an approval */
+#define HELPER_NET_UPLINK_NOT	9	/* held for its hand-off: not now */
+#define HELPER_NET_UPLINK_MAX	9
 
 #define HELPER_NET_TRUNK_OFF	1	/* cannot run: the monitor ending, or
 					 * no channel (monitor_trunk_can_run) */
@@ -317,6 +318,9 @@ struct helper_net_status {
 	uint64_t	gen;		/* the trunk's generation */
 	uint64_t	up_s;		/* the running trunk's age; 0: none */
 	char		uplink_name[HELPER_NET_NAME];	/* its address */
+	uint16_t	uplink_vendor;	/* its ids, with its address */
+	uint16_t	uplink_device;
+	uint32_t	uplink_cls;	/* its class, subclass, prog-if */
 	char		dom0_if[HELPER_NET_NAME];	/* DOM0_WAIT, _BOUND */
 	uint32_t	addr;		/* DOM0_BOUND: the lease's */
 	uint32_t	mask;
@@ -328,7 +332,7 @@ struct helper_net_status {
 	uint32_t	without;	/* on neither */
 };
 _Static_assert(sizeof(struct helper_net_status) ==
-    32 + 2 * HELPER_NET_NAME + 16 + 4 * HELPER_NET_DNS + 12,
+    32 + 2 * HELPER_NET_NAME + 24 + 4 * HELPER_NET_DNS + 12,
     "helper_net_status is packed");
 
 /*

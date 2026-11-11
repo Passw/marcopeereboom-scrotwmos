@@ -1190,7 +1190,7 @@ test_net_status(void)
 	pid_t				pid;
 	int				sv[2], i, status, rv;
 
-	for (i = 0; i < 5; i++) {
+	for (i = 0; i < 6; i++) {
 		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
 			ASSERT(0, "socketpair");
 		if ((pid = fork()) == 0) {
@@ -1207,7 +1207,11 @@ test_net_status(void)
 			sent.uplink = HELPER_NET_UPLINK_HELD;
 			sent.trunk = HELPER_NET_TRUNK_READY;
 			sent.dom0 = HELPER_NET_DOM0_BOUND;
-			(void)snprintf(sent.uplink_name, HELPER_NET_NAME, "eth1");
+			(void)snprintf(sent.uplink_name, HELPER_NET_NAME,
+			    "0000:59:00.0");
+			sent.uplink_vendor = 0x8086;
+			sent.uplink_device = 0x15f3;
+			sent.uplink_cls = 0x020000;
 			(void)snprintf(sent.dom0_if, HELPER_NET_NAME, "eth0");
 			sent.gen = 3;
 			sent.ndns = 2;
@@ -1220,6 +1224,9 @@ test_net_status(void)
 				break;
 			case 2:
 				sent.uplink = 0;
+				break;
+			case 5:
+				sent.uplink = HELPER_NET_UPLINK_MAX + 1;
 				break;
 			case 3:
 				sent.trunk = HELPER_NET_TRUNK_MAX + 1;
@@ -1251,7 +1258,11 @@ test_net_status(void)
 			ASSERT(s.trunk == HELPER_NET_TRUNK_READY && s.gen == 3 &&
 			    s.on_switch == 2 && s.ndns == 2,
 			    "the reply arrives whole");
-			ASSERT_STR(s.uplink_name, "eth1", "the uplink's name");
+			ASSERT_STR(s.uplink_name, "0000:59:00.0",
+			    "the uplink's address");
+			ASSERT(s.uplink_vendor == 0x8086 &&
+			    s.uplink_device == 0x15f3 &&
+			    s.uplink_cls == 0x020000, "its ids and class");
 		} else if (i == 1) {
 			ASSERT(rv == 0, "a reply with long names is taken");
 			ASSERT(strlen(s.uplink_name) == HELPER_NET_NAME - 1 &&
@@ -4633,7 +4644,7 @@ nuc_cases(void)
 	    "xHCI: no override");
 	ASSERT_STR(pci_got(r, "0000:59:00.0", "driver_override"), "pci-stub",
 	    "I225: pci-stub's");
-	ASSERT(mon_scrub_uplink(kb, &g) == HELPER_NET_UPLINK_REFUSED &&
+	ASSERT(mon_scrub_uplink(kb, &g) == HELPER_NET_UPLINK_UNMEASURED &&
 	    g >= 0 && strcmp(kb->fn[kb->g[g].fi].addr, "0000:59:00.0") == 0,
 	    "uplink named: I225, its row not measured");
 
@@ -4642,7 +4653,7 @@ nuc_cases(void)
 	kb = device_box();
 	ASSERT(nuc_held("0000:00:14.3") && !nuc_held("0000:00:14.0") &&
 	    nuc_held("0000:59:00.0"), "Wi-Fi alone in its group: held");
-	ASSERT(mon_scrub_uplink(kb, &g) == HELPER_NET_UPLINK_REFUSED &&
+	ASSERT(mon_scrub_uplink(kb, &g) == HELPER_NET_UPLINK_UNMEASURED &&
 	    g >= 0 && strcmp(kb->fn[kb->g[g].fi].addr, "0000:59:00.0") == 0,
 	    "uplink named: wired before Wi-Fi scanned first");
 	PASS("gpu: a NUC's NICs: shared group not held; wired uplink");

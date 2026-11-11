@@ -390,17 +390,17 @@ monitor_nics_ok(void)
 
 /*
  * Why no NIC is given (HELPER_NET_UPLINK_*), of the box's NIC that came
- * furthest towards it (mon_scrub_uplink), and its address in *at (""
- * with no NIC in the box): the one reason F5 and the alert say.
+ * furthest towards it (mon_scrub_uplink), and that NIC in *f (NULL with
+ * no NIC in the box): the one reason F5 and the alert say.
  */
 static uint32_t
-monitor_uplink_why(const char **at)
+monitor_uplink_why(const struct gpu_fn **f)
 {
 	uint32_t	why;
 	int		g;
 
 	why = mon_scrub_uplink(&devs, &g);
-	*at = g >= 0 ? devs.fn[devs.g[g].fi].addr : "";
+	*f = g >= 0 ? &devs.fn[devs.g[g].fi] : NULL;
 	return (why);
 }
 
@@ -1943,7 +1943,7 @@ static int
 handle_net_status(int ctl_fd)
 {
 	struct helper_net_status	 out;
-	const char			*at;
+	const struct gpu_fn		*f = NULL;
 	uint64_t			 now;
 	int				 i, live = 0;
 
@@ -1956,12 +1956,15 @@ handle_net_status(int ctl_fd)
 	out.uplink = HELPER_NET_UPLINK_NONE;
 	if (monitor_trunk_nic[0] >= 0) {
 		out.uplink = HELPER_NET_UPLINK_HELD;
-		(void)strlcpy(out.uplink_name,
-		    devs.fn[devs.g[monitor_trunk_nic[0]].fi].addr,
+		f = &devs.fn[devs.g[monitor_trunk_nic[0]].fi];
+	} else if (privsep_uplink)
+		out.uplink = monitor_uplink_why(&f);
+	if (f != NULL) {
+		(void)strlcpy(out.uplink_name, f->addr,
 		    sizeof(out.uplink_name));
-	} else if (privsep_uplink) {
-		out.uplink = monitor_uplink_why(&at);
-		(void)strlcpy(out.uplink_name, at, sizeof(out.uplink_name));
+		out.uplink_vendor = (uint16_t)f->vendor;
+		out.uplink_device = (uint16_t)f->device;
+		out.uplink_cls = f->cls;
 	}
 	for (i = 0; i < MONITOR_MAX_SESSIONS; i++) {
 		if (!msessions[i].active)
@@ -2821,10 +2824,17 @@ device_gpu_gate(const char *sysroot)
 static void
 monitor_gpu_gate(void)
 {
-	const char	*at;
-	uint32_t	code;
-	size_t		i;
-	int		f;
+	static const uint32_t	 nic_code[HELPER_NET_UPLINK_MAX + 1] = {
+		[HELPER_NET_UPLINK_GROUP] = ALERT_NET_NIC_GROUP,
+		[HELPER_NET_UPLINK_UNLISTED] = ALERT_NET_NIC_UNLISTED,
+		[HELPER_NET_UPLINK_REFUSED] = ALERT_NET_NIC_REFUSED,
+		[HELPER_NET_UPLINK_UNMEASURED] = ALERT_NET_NIC_UNMEASURED,
+		[HELPER_NET_UPLINK_GATE] = ALERT_NET_NIC_GATE,
+	};
+	const struct gpu_fn	*nic;
+	uint32_t		 code, why;
+	size_t			 i;
+	int			 f;
 
 	device_gpu_gate("/sys");
 	/* Whether the firmware fenced DMA before the kernel (Risk 6). */
@@ -2849,23 +2859,12 @@ monitor_gpu_gate(void)
 	 */
 	if (privsep_uplink && (devs.box == GPU_BOX_READ ||
 	    devs.box == GPU_BOX_NO_DISPLAY) && !monitor_nics_ok()) {
-		switch (monitor_uplink_why(&at)) {
-		case HELPER_NET_UPLINK_UNLISTED:
-			code = ALERT_NET_NIC_UNLISTED;
-			break;
-		case HELPER_NET_UPLINK_REFUSED:
-			code = ALERT_NET_NIC_REFUSED;
-			break;
-		case HELPER_NET_UPLINK_GATE:
-			code = ALERT_NET_NIC_GATE;
-			break;
-		default:
-			code = at[0] == '\0' ? ALERT_NET_NO_NIC :
-			    ALERT_NET_NIC_GROUP;
-			break;
-		}
+		why = monitor_uplink_why(&nic);
+		code = nic == NULL ? ALERT_NET_NO_NIC : nic_code[why] != 0 ?
+		    nic_code[why] : ALERT_NET_NIC_GROUP;
 		warnx("trunk: no NIC can go to the net VM: no network%s%s",
-		    at[0] != '\0' ? "; the furthest " : "", at);
+		    nic != NULL ? "; the furthest " : "",
+		    nic != NULL ? nic->addr : "");
 		mon_async_raise(&monitor_alerts, code,
 		    ALERT_OBJ_NONE, MON_ASYNC_NAME_NONE,
 		    (uint64_t)monitor_now_ms());

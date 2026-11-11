@@ -3034,25 +3034,22 @@ f5_internet(char *raw, size_t len)
 	}
 	if (f5.uplink != HELPER_NET_UPLINK_HELD) {
 		static const char *const	why[HELPER_NET_UPLINK_MAX + 1] = {
-			[HELPER_NET_UPLINK_GROUP] = "shares its IOMMU group: "
-			    "move it to another slot",
-			[HELPER_NET_UPLINK_UNLISTED] = "is not on this "
-			    "release's list: update by stick",
-			[HELPER_NET_UPLINK_REFUSED] = "is on this release's "
-			    "list as unsafe: no VM gets it",
-			[HELPER_NET_UPLINK_GATE] = "failed the DMA safety "
-			    "checks: no VM gets it",
-			[HELPER_NET_UPLINK_ROM] = "waits for its ROM: F9, its "
-			    "row, Enter",
-			[HELPER_NET_UPLINK_NOT] = "is held: not given yet",
+			[HELPER_NET_UPLINK_GROUP] = "shares IOMMU group",
+			[HELPER_NET_UPLINK_UNLISTED] = "not listed",
+			[HELPER_NET_UPLINK_REFUSED] = "unsafe",
+			[HELPER_NET_UPLINK_UNMEASURED] = "not measured",
+			[HELPER_NET_UPLINK_GATE] = "failed DMA checks",
+			[HELPER_NET_UPLINK_ROM] = "ROM not approved: F9",
+			[HELPER_NET_UPLINK_NOT] = "held, not given",
 		};
 
 		if (f5.uplink_name[0] == '\0' || why[f5.uplink] == NULL)
-			(void)snprintf(raw, len, "  Internet   off: this "
-			    "machine has no network card");
+			(void)snprintf(raw, len, "  Internet   off: no network "
+			    "card");
 		else
-			(void)snprintf(raw, len, "  Internet   off: the card at "
-			    "%s %s", f5.uplink_name, why[f5.uplink]);
+			(void)snprintf(raw, len, "  Internet   off: %s %04x:%04x "
+			    "%s", f5.uplink_name, f5.uplink_vendor,
+			    f5.uplink_device, why[f5.uplink]);
 		return;
 	}
 	switch (f5.trunk) {
@@ -3094,7 +3091,10 @@ f5_internet(char *raw, size_t len)
 	}
 }
 
-/* F5's Uplink line: the mode, the world's settings', U's. */
+/*
+ * F5's Uplink line: the mode, the world's settings', U's; with no Wi-Fi
+ * link, the net VM's NIC and its kind, or none.
+ */
 static void
 f5_uplink(char *raw, size_t len)
 {
@@ -3108,7 +3108,12 @@ f5_uplink(char *raw, size_t len)
 	struct keys_settings		s;
 
 	if (trunk_relay()->wifi_link.state == 0) {
-		(void)snprintf(raw, len, "  Uplink     the one network card");
+		if (f5.uplink != HELPER_NET_UPLINK_HELD)
+			(void)snprintf(raw, len, "  Uplink     none");
+		else
+			(void)snprintf(raw, len, "  Uplink     %s %s",
+			    f5.uplink_name, (f5.uplink_cls >> 8) ==
+			    GPU_NET_WIFI ? "Wi-Fi" : "wired");
 		return;
 	}
 	settings_now(&s);

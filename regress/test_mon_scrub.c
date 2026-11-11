@@ -1626,7 +1626,7 @@ test_pick(void)
 	struct mon_scrub_job	j;
 	struct mon_scrub	s;
 	struct dev_one		o;
-	size_t			r;
+	size_t			r, k;
 	int			ok, g;
 
 	printf("which GPU, and who may have it:\n");
@@ -1708,14 +1708,14 @@ test_pick(void)
 	box.g[0].row[gpu_path_slot(GPU_VFIO)] = &gpu_rows[r];
 	box.g[1].row[gpu_path_slot(GPU_VFIO)] = &gpu_rows[r];
 	check(r < gpu_nrows && mon_scrub_uplink(&box, &g) ==
-	    HELPER_NET_UPLINK_REFUSED && g == 1, "uplink: both refused, "
-	    "wired before Wi-Fi scanned first");
+	    HELPER_NET_UPLINK_UNMEASURED && g == 1, "uplink: both not "
+	    "measured, wired before Wi-Fi scanned first");
 	fn[0].held = 0;
-	check(mon_scrub_uplink(&box, &g) == HELPER_NET_UPLINK_REFUSED &&
+	check(mon_scrub_uplink(&box, &g) == HELPER_NET_UPLINK_UNMEASURED &&
 	    g == 1, "uplink: Wi-Fi in a shared group, wired held: wired");
 	fn[0].held = 1;
 	fn[1].held = 0;
-	check(mon_scrub_uplink(&box, &g) == HELPER_NET_UPLINK_REFUSED &&
+	check(mon_scrub_uplink(&box, &g) == HELPER_NET_UPLINK_UNMEASURED &&
 	    g == 0, "uplink: the furthest first, Wi-Fi held, wired not");
 	fn[0].held = 0;
 	check(mon_scrub_uplink(&box, &g) == HELPER_NET_UPLINK_GROUP &&
@@ -1723,8 +1723,19 @@ test_pick(void)
 	box.box = GPU_BOX_NO_DISPLAY;
 	fn[0].held = fn[1].held = 1;
 	box.g[0].row[gpu_path_slot(GPU_VFIO)] = NULL;
-	check(mon_scrub_uplink(&box, &g) == HELPER_NET_UPLINK_REFUSED &&
+	check(mon_scrub_uplink(&box, &g) == HELPER_NET_UPLINK_UNMEASURED &&
 	    g == 1, "uplink: no row is not as far as a row");
+	for (k = 0; k < gpu_nrows && gpu_rows[k].state != GPU_EXCLUDED; k++)
+		;
+	box.g[1].row[gpu_path_slot(GPU_VFIO)] = &gpu_rows[k];
+	ok = k < gpu_nrows && mon_scrub_uplink(&box, &g) ==
+	    HELPER_NET_UPLINK_REFUSED && g == 1;
+	for (k = 0; k < gpu_nrows && gpu_rows[k].state != GPU_DEFERRED; k++)
+		;
+	box.g[1].row[gpu_path_slot(GPU_VFIO)] = &gpu_rows[k];
+	check(ok && k < gpu_nrows && mon_scrub_uplink(&box, &g) ==
+	    HELPER_NET_UPLINK_UNMEASURED && g == 1, "uplink: an excluded row "
+	    "unsafe; a deferred one not measured");
 	fn[1].cls = 0x028000;
 	box.g[1].row[gpu_path_slot(GPU_VFIO)] = NULL;
 	check(mon_scrub_uplink(&box, &g) == HELPER_NET_UPLINK_UNLISTED &&
@@ -1988,7 +1999,7 @@ test_f9(void)
 int
 main(void)
 {
-	tally_plan(142);
+	tally_plan(143);
 	printf("the monitor's GPU hand-off:\n");
 	test_routine();
 	test_probe();
