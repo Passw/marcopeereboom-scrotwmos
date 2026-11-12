@@ -2485,7 +2485,8 @@ static bool			 f5_ok;
  * Wi-Fi's last line, in the rows the body has left (panel_net_at): no
  * Wi-Fi row and no passphrase is ever pushed off by it.
  */
-#define F5_LINES	(F5_WIFI_FIRST + F5_WIFI_ROWS + 4 + HELPER_NET_PORTS + 1)
+#define F5_LINES	(F5_WIFI_FIRST + F5_WIFI_ROWS + 4 + HELPER_NET_NICS + \
+			    HELPER_NET_PORTS + 1)
 struct f5_net {
 	struct bus_wifi_net	net;
 	bool			known;
@@ -2493,11 +2494,18 @@ struct f5_net {
 	bool			other;	/* the last row: one named by hand */
 };
 /*
- * The network top's rows: the uplink's, then each port a session has, by
- * tag, f5_nrow of them.  Each tag's last minute, rx and tx
- * KiB/s, filled as the net VM's counters come (panel_net_sampled), a
- * device's alone: a new ifindex starts it again.  [0] the uplink's.
+ * The network top's rows: each NIC the trunk has, its role
+ * (panel_nic_role), then each port a session has, by tag, f5_nrow of
+ * them, scrolled to f5_top.  Each tag's last minute, rx and tx KiB/s,
+ * filled as the net VM's counters come (panel_net_sampled), a device's
+ * alone: a new ifindex starts it again.  [0] the uplink's: the NIC whose
+ * role is uplink has it; another NIC's counters are not sent (-1).
  */
+struct f5_trow {
+	const char	*name;
+	const char	*role;
+	int		 tag;		/* the counters'; -1 none */
+};
 struct f5_ring {
 	int		rx[PANEL_HIST];
 	int		tx[PANEL_HIST];
@@ -2506,8 +2514,8 @@ struct f5_ring {
 };
 _Static_assert(NET_RATE_NONE == F2_NONE, "a rate not known, a gap");
 static struct f5_ring		 f5_ring[1 + HELPER_NET_PORTS];
-static uint32_t			 f5_tag[1 + HELPER_NET_PORTS];
-static int			 f5_nrow;
+static struct f5_trow		 f5_row[HELPER_NET_NICS + HELPER_NET_PORTS];
+static int			 f5_nrow, f5_top;
 static struct f5_net		 f5_net[F5_WIFI_ROWS];
 static size_t			 f5_nnet;
 static size_t			 f5_sel;
@@ -2648,17 +2656,36 @@ f5_wifi_sample(void)
 	explicit_bzero(&b, sizeof(b));
 }
 
-/* The top's rows: the uplink, then each port NET_STATUS names. */
+/*
+ * The top's rows: each NIC NET_STATUS names, by its address, and its
+ * role; with none, the uplink's alone; then each port NET_STATUS names.
+ */
 static void
 f5_top_sample(void)
 {
-	uint32_t	tag;
-	int		n = 0;
+	const char	*up;
+	uint32_t	 i, tag;
+	int		 n = 0, role;
 
-	f5_tag[n++] = 0;
+	up = f5.uplink == HELPER_NET_UPLINK_HELD ? f5.up.name : "";
+	for (i = 0; f5_ok && i < f5.nnic; i++) {
+		role = panel_nic_role(f5.nic, f5.nnic, i,
+		    &trunk_relay()->uplink, up);
+		f5_row[n].name = f5.nic[i].name;
+		f5_row[n].role = panel_nic_role_name(role);
+		f5_row[n++].tag = role == PANEL_NIC_UPLINK ? 0 : -1;
+	}
+	if (n == 0) {
+		f5_row[n].name = "uplink";
+		f5_row[n].role = panel_nic_role_name(PANEL_NIC_UPLINK);
+		f5_row[n++].tag = 0;
+	}
 	for (tag = 1; f5_ok && tag <= HELPER_NET_PORTS; tag++)
-		if (f5.port_name[tag - 1][0] != '\0')
-			f5_tag[n++] = tag;
+		if (f5.port_name[tag - 1][0] != '\0') {
+			f5_row[n].name = f5.port_name[tag - 1];
+			f5_row[n].role = "session";
+			f5_row[n++].tag = (int)tag;
+		}
 	f5_nrow = n;
 }
 
@@ -2694,26 +2721,42 @@ f5_top_first(void)
 	return (f5_typed_line() + 2);
 }
 
+/* Whether the top's rows are more than the body holds: it scrolls. */
+static bool
+f5_cut(void)
+{
+	return (f5_nrow > panel_body - f5_top_first());
+}
+
+/* The top a page up (dir -1) or down (1), held to its rows. */
+static void
+f5_scroll(int dir)
+{
+	int	page = panel_body - f5_top_first() - 1;
+
+	f5_top = panel_net_top(f5_top_first(), panel_body, f5_nrow,
+	    panel_net_top(f5_top_first(), panel_body, f5_nrow, f5_top) +
+	    dir * (page > 1 ? page : 1));
+}
+
 /* Line idx of the top into raw, "" when none. */
 static void
 f5_top_line(char *raw, size_t len, int idx)
 {
 	struct net_rate	rt;
-	uint32_t	tag;
 	int		row;
 
-	switch (panel_net_at(idx, f5_top_first(), panel_body, f5_nrow, &row)) {
+	switch (panel_net_at(idx, f5_top_first(), panel_body, f5_nrow, f5_top,
+	    &row)) {
 	case PANEL_NET_HEAD:
 		panel_net_head(raw, len);
 		break;
 	case PANEL_NET_ROW:
-		tag = f5_tag[row];
-		(void)net_relay_rate(trunk_relay(), tag, &rt);
-		panel_net_row(raw, len, tag == 0 ? "uplink" :
-		    f5.port_name[tag - 1], &rt);
-		break;
-	case PANEL_NET_MORE:
-		(void)snprintf(raw, len, "  and %d more", row);
+		/* No tag, no counters: every rate "-". */
+		(void)net_relay_rate(trunk_relay(), f5_row[row].tag < 0 ?
+		    UINT32_MAX : (uint32_t)f5_row[row].tag, &rt);
+		panel_net_row(raw, len, f5_row[row].name, f5_row[row].role,
+		    &rt);
 		break;
 	default:
 		break;
@@ -3027,6 +3070,10 @@ f5_key(xkb_keysym_t sym, enum key_trust key)
 		if (f5_sel + 1 < f5_nnet)
 			f5_sel++;
 		break;
+	case XKB_KEY_Prior:
+	case XKB_KEY_Next:
+		f5_scroll(sym == XKB_KEY_Prior ? -1 : 1);
+		break;
 	case XKB_KEY_Return:
 	case XKB_KEY_KP_Enter:
 		if (f5_sel >= f5_nnet)
@@ -3276,14 +3323,15 @@ f5_line(char *raw, size_t len, int idx)
 			    "    Esc closes");
 			return;
 		}
-		(void)snprintf(raw, len, "%s%s%s%s%s", f5_typing ? "" :
+		(void)snprintf(raw, len, "%s%s%s%s%s%s", f5_typing ? "" :
 		    mon_nicm_f5_key(&f5, 'm', m, &v, &d) != 0 ?
 		    "m measure    " : "", f5_typing ? "Enter saves    "
 		    "Esc drops" : "Up Down pick    Enter join    Delete "
 		    "forgets    ", f5_typing || state == 0 ? "" :
 		    trunk_wifi_asked_off() ? "W Wi-Fi on    " :
 		    "W Wi-Fi off    ", f5_typing || state == 0 ? "" :
-		    "U uplink    ", f5_typing ? "" : "Esc closes");
+		    "U uplink    ", f5_typing || !f5_cut() ? "" :
+		    "PgUp PgDn scroll    ", f5_typing ? "" : "Esc closes");
 		return;
 	}
 	if (!f5_ok) {
@@ -5187,9 +5235,10 @@ panel_graphs(const struct panel_grid *g, const float fg[4],
 			const struct f5_ring	*f;
 
 			if (panel_net_at(k, f5_top_first(), panel_body,
-			    f5_nrow, &j) != PANEL_NET_ROW)
+			    f5_nrow, f5_top, &j) != PANEL_NET_ROW ||
+			    f5_row[j].tag < 0)
 				continue;
-			f = &f5_ring[f5_tag[j]];
+			f = &f5_ring[f5_row[j].tag];
 			for (i = 0, max = F6_RATE_MIN; i < f->n; i++) {
 				sum[i] = f->rx[i] == F2_NONE ||
 				    f->tx[i] == F2_NONE ? F2_NONE :
@@ -5423,6 +5472,12 @@ panel_draw(void)
 			f9_view_more(&f9v, &f9t, f9_rows(), f9_part(), &above,
 			    &below);
 		panel_more(&g, above, below);
+	} else if (panel_open == 5 && f5_ok && f5_cut()) {
+		int	top = panel_net_top(f5_top_first(), panel_body,
+			    f5_nrow, f5_top);
+
+		panel_more(&g, top > 0, top + panel_body - f5_top_first() <
+		    f5_nrow);
 	} else if (panel_open == 1 && f1_sel != F1_ABOUT)
 		panel_more(&g, f1_top > 0, f1_top + f1_rows() < f1_text_len());
 	else if (panel_open == PANEL_UNICONIFY) {
@@ -6056,6 +6111,7 @@ panel_toggle(int n, bool real)
 		f3_clear();
 		break;
 	case 5:
+		f5_top = 0;
 		f5_sample();
 		break;
 	case 11:

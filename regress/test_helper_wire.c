@@ -1182,8 +1182,8 @@ test_log_tail_saved(void)
  * a good reply arrives whole, the Wi-Fi card and its group's other member
  * too; a hostile one's names with no NUL are cut and its ndns capped; a
  * state of 0 or past its last, a Wi-Fi reason NONE or past its last or
- * with no card named, a pad not 0, is refused, all zeroed; UNREAD names
- * no card.
+ * with no card named, a pad not 0, an nnic past HELPER_NET_NICS, is
+ * refused, all zeroed; UNREAD names no card.  Each trunk NIC, in order.
  */
 static void
 test_net_status(void)
@@ -1194,7 +1194,7 @@ test_net_status(void)
 	pid_t				pid;
 	int				sv[2], i, status, rv;
 
-	for (i = 0; i < 15; i++) {
+	for (i = 0; i < 17; i++) {
 		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
 			ASSERT(0, "socketpair");
 		if ((pid = fork()) == 0) {
@@ -1238,7 +1238,20 @@ test_net_status(void)
 			(void)snprintf(sent.wifi_card.with, HELPER_NET_NAME,
 			    "0000:00:14.0");
 			sent.wifi_card.with_cls = 0x0c0330;
+			/* The trunk's NICs: two wired and the radio. */
+			sent.nnic = 3;
+			sent.nic[0] = sent.up;
+			sent.nic[1] = sent.up;
+			(void)snprintf(sent.nic[1].name, HELPER_NET_NAME,
+			    "0000:5a:00.0");
+			sent.nic[2] = sent.wifi_card;
 			switch (i) {
+			case 15:
+				sent.nnic = HELPER_NET_NICS + 1;
+				break;
+			case 16:
+				sent.pad2 = 1;
+				break;
 			case 10:
 				sent.wifi = HELPER_NET_UPLINK_NONE;
 				break;
@@ -1269,6 +1282,8 @@ test_net_status(void)
 				memset(sent.measure_addr, 'z', HELPER_NET_NAME);
 				memset(sent.port_name[HELPER_NET_PORTS - 1], 'w',
 				    SESSION_NAME_MAX);
+				memset(sent.nic[HELPER_NET_NICS - 1].name, 's',
+				    HELPER_NET_NAME);
 				sent.ndns = 99;
 				break;
 			case 6:
@@ -1340,6 +1355,12 @@ test_net_status(void)
 			    strcmp(s.wifi_card.with, "0000:00:14.0") == 0 &&
 			    s.wifi_card.with_cls == 0x0c0330,
 			    "the Wi-Fi card, why, its group's other member");
+			ASSERT(s.nnic == 3 &&
+			    strcmp(s.nic[0].name, "0000:59:00.0") == 0 &&
+			    strcmp(s.nic[1].name, "0000:5a:00.0") == 0 &&
+			    strcmp(s.nic[2].name, "0000:00:14.3") == 0 &&
+			    s.nic[2].cls == 0x028000,
+			    "each trunk NIC, in its order: 2 wired, a radio");
 		} else if (i == 14) {
 			ASSERT(rv == 0 && s.wifi == HELPER_NET_UPLINK_UNREAD &&
 			    s.wifi_card.name[0] == '\0',
@@ -1353,7 +1374,9 @@ test_net_status(void)
 			    strlen(s.dom0_if) == HELPER_NET_NAME - 1 &&
 			    strlen(s.measure_addr) == HELPER_NET_NAME - 1 &&
 			    strlen(s.port_name[HELPER_NET_PORTS - 1]) ==
-			    SESSION_NAME_MAX - 1,
+			    SESSION_NAME_MAX - 1 &&
+			    strlen(s.nic[HELPER_NET_NICS - 1].name) ==
+			    HELPER_NET_NAME - 1,
 			    "a name with no NUL is cut, not read past");
 			ASSERT(s.ndns == HELPER_NET_DNS, "ndns capped");
 		} else
@@ -1361,8 +1384,8 @@ test_net_status(void)
 			    s.dom0 == 0 && s.up.name[0] == '\0',
 			    "a state of 0 or out of range, a step past its "
 			    "last, a fail without FAILED, a pad, a Wi-Fi "
-			    "reason NONE, past its last or with no card: "
-			    "refused, zeroed");
+			    "reason NONE, past its last or with no card, "
+			    "NICs past their bound: refused, zeroed");
 	}
 	privsep_monitor_fd = -1;
 	ASSERT(privsep_net_status(&s) == -1 && s.trunk == 0,

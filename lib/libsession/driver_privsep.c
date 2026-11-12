@@ -485,6 +485,7 @@ privsep_net_status(struct helper_net_status *s)
 	    s->uplink > HELPER_NET_UPLINK_MAX ||
 	    s->wifi == HELPER_NET_UPLINK_NONE ||
 	    s->wifi > HELPER_NET_UPLINK_MAX || s->pad != 0 ||
+	    s->nnic > HELPER_NET_NICS || s->pad2 != 0 ||
 	    (s->wifi != 0 && s->wifi != HELPER_NET_UPLINK_UNREAD &&
 	    s->wifi_card.name[0] == '\0') ||
 	    s->trunk < HELPER_NET_TRUNK_OFF ||
@@ -506,6 +507,10 @@ privsep_net_status(struct helper_net_status *s)
 	s->wifi_card.with[HELPER_NET_NAME - 1] = '\0';
 	s->dom0_if[HELPER_NET_NAME - 1] = '\0';
 	s->measure_addr[HELPER_NET_NAME - 1] = '\0';
+	for (i = 0; i < HELPER_NET_NICS; i++) {
+		s->nic[i].name[HELPER_NET_NAME - 1] = '\0';
+		s->nic[i].with[HELPER_NET_NAME - 1] = '\0';
+	}
 	for (i = 0; i < HELPER_NET_PORTS; i++)
 		s->port_name[i][SESSION_NAME_MAX - 1] = '\0';
 	if (s->ndns > HELPER_NET_DNS)

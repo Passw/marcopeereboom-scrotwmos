@@ -105,24 +105,39 @@ const char	*panel_gib(char *buf, size_t len, long long mib);
 const char	*panel_rate(char *buf, size_t len, int kib);
 /*
  * F5's network top, F6's columns: its header, "last minute" over the
- * graphs; a row, name's rates (net_relay_rate), "-" each not known.
+ * graphs; a row, name's role and rates (net_relay_rate), "-" each not
+ * known.
  */
-#define PANEL_NET_GRAPH_COL	72	/* col 3, 67 of words, 2 */
+#define PANEL_NET_GRAPH_COL	80	/* col 3, 75 of words, 2 */
 /*
  * What line idx of F5 is, its top's header at line first and the body's
- * last line last, for nrow rows (the uplink's and a port's each): NONE,
- * HEAD, a ROW (*row its index), or MORE in the last line when the rows
- * do not fit (*row those not shown), as F6's "and N more".
+ * last line last, for nrow rows (each NIC's, then each port's), the
+ * table scrolled to row top (panel_net_top): NONE, HEAD, or a ROW (*row
+ * its index).  Every row is reached by scrolling, none cut.
  */
 #define PANEL_NET_NONE		0
 #define PANEL_NET_HEAD		1
 #define PANEL_NET_ROW		2
-#define PANEL_NET_MORE		3
-int		 panel_net_at(int idx, int first, int last, int nrow,
+int		 panel_net_at(int idx, int first, int last, int nrow, int top,
 		    int *row);
+/* top held to the rows: 0 to the last that leaves the body full. */
+int		 panel_net_top(int first, int last, int nrow, int top);
 void		 panel_net_head(char *raw, size_t len);
 void		 panel_net_row(char *raw, size_t len, const char *name,
-		    const struct net_rate *rt);
+		    const char *role, const struct net_rate *rt);
+/*
+ * NIC i of the trunk's n, nic[], its role: the net VM's uplink takes the
+ * first wired NIC and the first radio (guest.c, net_links), so another
+ * of a kind is NONE.  With a lease (u), the uplink's kind is UPLINK and
+ * its standby's (multihome) STANDBY; before one, the NIC the monitor
+ * names the uplink, up ("" none), is UPLINK.
+ */
+#define PANEL_NIC_NONE		0
+#define PANEL_NIC_UPLINK	1
+#define PANEL_NIC_STANDBY	2
+int		 panel_nic_role(const struct helper_net_card *nic, uint32_t n,
+		    uint32_t i, const struct bus_net_uplink *u, const char *up);
+const char	*panel_nic_role_name(int role);
 /* A size in bytes as a person reads it: B, KiB, MiB, GiB or TiB. */
 const char	*panel_bytes(char *buf, size_t len, uint64_t b);
 void		 panel_place(char *raw, size_t len,

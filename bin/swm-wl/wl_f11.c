@@ -74,18 +74,19 @@ panel_count(char *buf, size_t len, long long v)
 void
 panel_net_head(char *raw, size_t len)
 {
-	(void)snprintf(raw, len, "  %-12s %11s %11s %9s %9s %8s  last minute",
-	    "port", "rx/s", "tx/s", "rx pkt/s", "tx pkt/s", "drops");
+	(void)snprintf(raw, len, "  %-12s %-7s %11s %11s %9s %9s %8s  "
+	    "last minute", "port", "role", "rx/s", "tx/s", "rx pkt/s",
+	    "tx pkt/s", "drops");
 }
 
 void
-panel_net_row(char *raw, size_t len, const char *name,
+panel_net_row(char *raw, size_t len, const char *name, const char *role,
     const struct net_rate *rt)
 {
 	char	a[32], b[32], c[24], d[24], e[24];
 
-	(void)snprintf(raw, len, "  %-12.12s %11s %11s %9s %9s %8s", name,
-	    panel_rate(a, sizeof(a), rt->rx_kib),
+	(void)snprintf(raw, len, "  %-12.12s %-7.7s %11s %11s %9s %9s %8s",
+	    name, role, panel_rate(a, sizeof(a), rt->rx_kib),
 	    panel_rate(b, sizeof(b), rt->tx_kib),
 	    panel_count(c, sizeof(c), rt->rx_pps),
 	    panel_count(d, sizeof(d), rt->tx_pps),
@@ -93,25 +94,64 @@ panel_net_row(char *raw, size_t len, const char *name,
 }
 
 int
-panel_net_at(int idx, int first, int last, int nrow, int *row)
+panel_net_top(int first, int last, int nrow, int top)
 {
-	int	room = last - first, k = idx - first - 1;
+	int	room = last - first, max = nrow - room;
+
+	if (max < 0)
+		max = 0;
+	return (top < 0 ? 0 : top > max ? max : top);
+}
+
+int
+panel_net_at(int idx, int first, int last, int nrow, int top, int *row)
+{
+	int	room = last - first, k;
 
 	*row = 0;
 	if (idx < first || idx > last || room < 1)
 		return (PANEL_NET_NONE);
 	if (idx == first)
 		return (PANEL_NET_HEAD);
-	if (nrow <= room) {
-		*row = k;
-		return (k < nrow ? PANEL_NET_ROW : PANEL_NET_NONE);
-	}
-	if (k < room - 1) {
-		*row = k;
-		return (PANEL_NET_ROW);
-	}
-	*row = nrow - (room - 1);
-	return (PANEL_NET_MORE);
+	k = panel_net_top(first, last, nrow, top) + idx - first - 1;
+	if (k >= nrow)
+		return (PANEL_NET_NONE);
+	*row = k;
+	return (PANEL_NET_ROW);
+}
+
+/* A NIC's kind as the net VM tells them: wired, or a radio. */
+static bool
+nic_wired(const struct helper_net_card *c)
+{
+	return ((c->cls >> 8) == 0x0200);	/* GPU_NET_WIRED */
+}
+
+int
+panel_nic_role(const struct helper_net_card *nic, uint32_t n, uint32_t i,
+    const struct bus_net_uplink *u, const char *up)
+{
+	uint32_t	j, kind;
+
+	if (i >= n)
+		return (PANEL_NIC_NONE);
+	for (j = 0; j < i; j++)
+		if (nic_wired(&nic[j]) == nic_wired(&nic[i]))
+			return (PANEL_NIC_NONE);	/* not the first */
+	if (u->state != BUS_NET_UPLINK_LEASE)
+		return (up[0] != '\0' && strcmp(nic[i].name, up) == 0 ?
+		    PANEL_NIC_UPLINK : PANEL_NIC_NONE);
+	kind = nic_wired(&nic[i]) ? BUS_NET_UPLINK_WIRED : BUS_NET_UPLINK_WIFI;
+	if (u->kind == kind)
+		return (PANEL_NIC_UPLINK);
+	return (u->sb_kind == kind ? PANEL_NIC_STANDBY : PANEL_NIC_NONE);
+}
+
+const char *
+panel_nic_role_name(int role)
+{
+	return (role == PANEL_NIC_UPLINK ? "uplink" :
+	    role == PANEL_NIC_STANDBY ? "standby" : "none");
 }
 
 static const char *

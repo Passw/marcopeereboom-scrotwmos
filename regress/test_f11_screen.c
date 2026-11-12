@@ -235,7 +235,7 @@ main(void)
 	/* So the clock's words are the same on every box. */
 	(void)setenv("TZ", "UTC", 1);
 	tzset();
-	tally_plan(18);
+	tally_plan(21);
 
 	/* width, words, rows: every state drawn. */
 	why[0] = '\0';
@@ -660,77 +660,129 @@ main(void)
 		char		head[RAW], up[RAW], s1[RAW], s2[RAW];
 
 		panel_net_head(head, sizeof(head));
-		panel_net_row(up, sizeof(up), "uplink", &rt);
+		panel_net_row(up, sizeof(up), "0000:59:00.0", "uplink", &rt);
 		rt.drops = 3;
 		rt.rx_kib = 2 * 1024 * 1024;
-		panel_net_row(s1, sizeof(s1), "work", &rt);
-		panel_net_row(s2, sizeof(s2), "web-but-much-longer", &none);
+		panel_net_row(s1, sizeof(s1), "work", "session", &rt);
+		panel_net_row(s2, sizeof(s2), "web-but-much-longer", "session",
+		    &none);
 		printf("    %s\n    %s\n    %s\n    %s\n", head, up, s1, s2);
-		tally_check(strcmp(head, "  port                rx/s        "
-		    "tx/s  rx pkt/s  tx pkt/s    drops  last minute") == 0 &&
-		    strcmp(up, "  uplink         1.2 MiB/s    80 KiB/s       900 "
-		    "      120        0") == 0 &&
-		    strcmp(s1, "  work           2.0 GiB/s    80 KiB/s       900 "
-		    "      120        3") == 0 &&
-		    strcmp(s2, "  web-but-much           -           -         - "
-		    "        -        -") == 0,
-		    "net top: the header, a row's rates, F6's words; one not "
-		    "known, \"-\"; a long name cut");
+		tally_check(strcmp(head, "  port         role           rx/s  "
+		    "      tx/s  rx pkt/s  tx pkt/s    drops  last minute") ==
+		    0 && strcmp(up, "  0000:59:00.0 uplink    1.2 MiB/s    80 "
+		    "KiB/s       900       120        0") == 0 &&
+		    strcmp(s1, "  work         session   2.0 GiB/s    80 KiB/s "
+		    "      900       120        3") == 0 &&
+		    strcmp(s2, "  web-but-much session           -           - "
+		    "        -         -        -") == 0,
+		    "net top: the header, a row's role and rates, F6's words; "
+		    "one not known, \"-\"; a long name cut");
 		tally_check(strlen(head) - strlen("last minute") + 3 <=
 		    PANEL_NET_GRAPH_COL && strlen(up) + 3 + 2 <=
 		    PANEL_NET_GRAPH_COL, "net top: words end before the graph");
 	}
 	/*
-	 * F5's layout with 33 ports, the uplink's row too: on a small
-	 * panel (36 rows, its body's last line 29), ten Wi-Fi networks
-	 * (lines 11 to 20) and the typed line (22): the top no line of
-	 * theirs, its header at 24, four rows, "and 30 more" on the last;
-	 * a full Wi-Fi list leaves it no line; a tall panel, every row.
+	 * F5's layout with 4 NICs and 33 ports: on a small panel (36
+	 * rows, its body's last line 29), ten Wi-Fi networks (lines 11 to
+	 * 20) and the typed line (22): the top no line of theirs, its header
+	 * at 24, five rows a page, no "and N more": scrolled, every row
+	 * reached once and in order, top held to the last full page; a full
+	 * Wi-Fi list leaves it no line; a tall panel, every row at top 0.
 	 */
 	{
 		const int	typed = 11 + 10 + 1, first = typed + 2;
-		int		k, row, kind, nhead = 0, nrow = 0, more = -1;
+		int		k, row, kind, top, nhead = 0, seen[37];
 		bool		lay = true;
-		char		l[RAW];
 
+		memset(seen, 0, sizeof(seen));
 		for (k = 0; k <= 29; k++) {
-			kind = panel_net_at(k, first, 29, 34, &row);
+			kind = panel_net_at(k, first, 29, 37, 0, &row);
 			if (k <= typed && kind != PANEL_NET_NONE)
 				lay = false;
 			nhead += kind == PANEL_NET_HEAD;
-			nrow += kind == PANEL_NET_ROW;
-			if (kind == PANEL_NET_MORE)
-				more = k == 29 ? row : -2;
-			if (kind == PANEL_NET_HEAD)
-				panel_net_head(l, sizeof(l));
-			else if (kind == PANEL_NET_MORE)
-				(void)snprintf(l, sizeof(l), "  and %d more",
-				    row);
-			else if (kind == PANEL_NET_ROW)
-				(void)snprintf(l, sizeof(l), "  (row %d)",
-				    row);
-			if (kind != PANEL_NET_NONE)
-				printf("    %2d %s\n", k, l);
+			if (kind == PANEL_NET_ROW && (k != first + 1 + row))
+				lay = false;
 		}
-		lay = lay && nhead == 1 && nrow == 4 && more == 30 &&
-		    panel_net_at(30, first, 29, 34, &row) == PANEL_NET_NONE;
+		for (top = 0; top < 40; top += 5)
+			for (k = first + 1; k <= 29; k++)
+				if (panel_net_at(k, first, 29, 37, top, &row) ==
+				    PANEL_NET_ROW && row >= 0 && row < 37 &&
+				    panel_net_top(first, 29, 37, top) ==
+				    (top < 32 ? top : 32))
+					seen[row]++;
+		for (k = 0; k < 37; k++)
+			lay = lay && seen[k] >= 1;
+		lay = lay && nhead == 1 &&
+		    panel_net_top(first, 29, 37, 99) == 32 &&
+		    panel_net_top(first, 29, 37, -3) == 0 &&
+		    panel_net_at(29, first, 29, 37, 32, &row) ==
+		    PANEL_NET_ROW && row == 36 &&
+		    panel_net_at(30, first, 29, 37, 0, &row) == PANEL_NET_NONE;
 		for (k = 0; k <= 29; k++)
-			if (panel_net_at(k, 11 + 65 + 1 + 2, 29, 34, &row) !=
+			if (panel_net_at(k, 11 + 65 + 1 + 2, 29, 37, 0, &row) !=
 			    PANEL_NET_NONE)
 				lay = false;
-		for (k = first, nrow = 0; k <= 60; k++)
-			if ((kind = panel_net_at(k, first, 60, 34, &row)) ==
-			    PANEL_NET_MORE)
-				lay = false;
-			else
-				nrow += kind == PANEL_NET_ROW;
-		tally_check(lay && nrow == 34, "net top: below the Wi-Fi and "
-		    "its typed line, never on them; cut to the body with "
-		    "\"and N more\"; all rows on a tall panel");
-		tally_check(panel_net_at(first, first, first, 34, &row) ==
+		memset(seen, 0, sizeof(seen));
+		for (k = first; k <= 70; k++)
+			if (panel_net_at(k, first, 70, 37, 9, &row) ==
+			    PANEL_NET_ROW)
+				seen[row]++;
+		for (k = 0; k < 37; k++)
+			lay = lay && seen[k] == 1;
+		tally_check(lay, "net top: below the Wi-Fi and its typed line, "
+		    "never on them; a page of the body, scrolled to every row, "
+		    "no \"and N more\"; all rows on a tall panel");
+		tally_check(panel_net_at(first, first, first, 34, 0, &row) ==
 		    PANEL_NET_NONE && panel_net_at(first + 1, first,
-		    first + 1, 1, &row) == PANEL_NET_ROW && row == 0,
+		    first + 1, 1, 0, &row) == PANEL_NET_ROW && row == 0,
 		    "net top: no room for a row, no header; one row, one line");
+	}
+	/*
+	 * A row a NIC, its role: two wired and a radio.  The net VM's
+	 * uplink takes the first wired and the first radio alone, so the
+	 * second wired is none; with a wired lease and a Wi-Fi standby,
+	 * uplink and standby; with the radio the uplink, the first wired
+	 * is standby or none; before a lease, the NIC the monitor names.
+	 */
+	{
+		struct helper_net_card	nic[HELPER_NET_NICS];
+		struct bus_net_uplink	u;
+
+		memset(nic, 0, sizeof(nic));
+		memset(&u, 0, sizeof(u));
+		(void)snprintf(nic[0].name, sizeof(nic[0].name),
+		    "0000:59:00.0");
+		nic[0].cls = 0x020000;
+		(void)snprintf(nic[1].name, sizeof(nic[1].name),
+		    "0000:5a:00.0");
+		nic[1].cls = 0x020000;
+		(void)snprintf(nic[2].name, sizeof(nic[2].name),
+		    "0000:00:14.3");
+		nic[2].cls = 0x028000;
+		u.state = BUS_NET_UPLINK_LEASE;
+		u.kind = BUS_NET_UPLINK_WIRED;
+		u.sb_kind = BUS_NET_UPLINK_WIFI;
+		tally_check(panel_nic_role(nic, 3, 0, &u, "") ==
+		    PANEL_NIC_UPLINK && panel_nic_role(nic, 3, 1, &u, "") ==
+		    PANEL_NIC_NONE && panel_nic_role(nic, 3, 2, &u, "") ==
+		    PANEL_NIC_STANDBY && panel_nic_role(nic, 3, 3, &u, "") ==
+		    PANEL_NIC_NONE,
+		    "nic: 2 wired and a radio, each its row: uplink, none (the "
+		    "net VM's second wired), standby");
+		u.kind = BUS_NET_UPLINK_WIFI;
+		u.sb_kind = 0;
+		tally_check(panel_nic_role(nic, 3, 0, &u, "") ==
+		    PANEL_NIC_NONE && panel_nic_role(nic, 3, 2, &u, "") ==
+		    PANEL_NIC_UPLINK, "nic: the radio the uplink, no standby");
+		u.state = 1;
+		tally_check(panel_nic_role(nic, 3, 0, &u, "0000:59:00.0") ==
+		    PANEL_NIC_UPLINK && panel_nic_role(nic, 3, 1, &u,
+		    "0000:59:00.0") == PANEL_NIC_NONE &&
+		    panel_nic_role(nic, 3, 2, &u, "0000:59:00.0") ==
+		    PANEL_NIC_NONE && strcmp(panel_nic_role_name(
+		    PANEL_NIC_STANDBY), "standby") == 0 &&
+		    strcmp(panel_nic_role_name(PANEL_NIC_NONE), "none") == 0,
+		    "nic: no lease yet: the monitor's uplink NIC alone");
 	}
 	return (tally_done());
 }

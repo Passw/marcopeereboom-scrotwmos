@@ -52,7 +52,9 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		53	/* v53: DEVICE's KEPT, F7's
+#define HELPER_VERSION		54	/* v54: NET_STATUS's nic, each
+					 * NIC the trunk has;
+					 * v53: DEVICE's KEPT, F7's
 					 * detail: a stamp kept, asked;
 					 * v52: GPU_APPROVE's vendor and
 					 * device, the card's at addr; the
@@ -382,6 +384,7 @@ _Static_assert(sizeof(struct helper_log_tail) ==
 #define HELPER_NET_NAME		16	/* IFNAMSIZ */
 #define HELPER_NET_DNS		3	/* NET_DHCP_DNS_MAX */
 #define HELPER_NET_PORTS	33	/* NET_SWITCH_PORTS */
+#define HELPER_NET_NICS		4	/* SESSION_VFIO_GROUPS */
 /*
  * A network function F5 names: its address ("" none), ids and class; the
  * function its IOMMU group shares (dev_net_alone), "" none, and its class.
@@ -432,12 +435,20 @@ struct helper_net_status {
 	uint32_t	wifi;
 	uint32_t	pad;		/* 0 */
 	struct helper_net_card wifi_card;
+	/*
+	 * Each NIC given to the trunk, in its order, nnic of them: F5's
+	 * network top, a row each (its role: panel_nic_role).
+	 */
+	uint32_t	nnic;		/* <= HELPER_NET_NICS */
+	uint32_t	pad2;		/* 0 */
+	struct helper_net_card nic[HELPER_NET_NICS];
 };
 _Static_assert(sizeof(struct helper_net_card) == 2 * HELPER_NET_NAME + 12,
     "helper_net_card is packed");
 _Static_assert(sizeof(struct helper_net_status) ==
     32 + 2 * sizeof(struct helper_net_card) + 2 * HELPER_NET_NAME + 16 +
-    4 * HELPER_NET_DNS + 12 + 16 + HELPER_NET_PORTS * SESSION_NAME_MAX + 8,
+    4 * HELPER_NET_DNS + 12 + 16 + HELPER_NET_PORTS * SESSION_NAME_MAX + 8 +
+    8 + HELPER_NET_NICS * sizeof(struct helper_net_card),
     "helper_net_status is packed");
 
 /*
