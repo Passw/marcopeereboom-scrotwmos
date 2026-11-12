@@ -91,7 +91,8 @@ void	mon_nicm_init(struct mon_nicm *, const struct mon_nicm_ops *);
 /*
  * The measurement of the box's card at addr started: a held NIC whose
  * release row is "none" or "deferred" (dev_box_measurable), its gate
- * passed at boot, to check (never taken), none running.  HELPER_NICM_*.
+ * passed at boot, to check (never taken), none running.  HELPER_NICM_*;
+ * its start said, or its refusal, the gate's by its first check.
  */
 uint32_t	mon_nicm_start(struct mon_nicm *, struct dev_box *,
 		    const char *addr);

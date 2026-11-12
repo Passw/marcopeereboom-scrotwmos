@@ -123,11 +123,37 @@ f9_meas(struct f9_dev *d, const struct helper_gpu *h,
 		    d->meas_w);
 		return;
 	}
-	if (h->net == HELPER_NET_UPLINK_UNMEASURED) {
-		d->meas = F9_MEAS_CAN;
-		if (d->meas_w[0] == '\0')
-			(void)strlcpy(d->meas_w, "not run", sizeof(d->meas_w));
-	}
+	if (h->net != HELPER_NET_UPLINK_UNMEASURED)
+		return;
+	d->meas = F9_MEAS_CAN;
+	/* The gate failed: the monitor refuses its START, by that check. */
+	if (h->first != 0 && h->first != GPU_GATE_NOT_RUN) {
+		(void)snprintf(d->meas_w, sizeof(d->meas_w),
+		    "FAILED: check %u: %s", h->first,
+		    gpu_check_words(h->first, GPU_WHY7_NONE));
+		(void)snprintf(d->state, sizeof(d->state),
+		    "measure FAILED: check %u", h->first);
+	} else if (d->meas_w[0] == '\0')
+		(void)strlcpy(d->meas_w, "not run", sizeof(d->meas_w));
+}
+
+void
+f9_meas_answer(char *buf, size_t len, uint32_t act, int rc,
+    const struct helper_gpu_status *gs, const char *addr)
+{
+	const struct helper_gpu	*h = f9_status(gs, addr);
+
+	if (rc == HELPER_NICM_OK)
+		(void)strlcpy(buf, act == HELPER_NICM_START ? "measuring" :
+		    "approved: NIC recorded", len);
+	else if (rc == HELPER_NICM_GATE && h != NULL && h->first != 0 &&
+	    h->first != GPU_GATE_NOT_RUN)
+		(void)snprintf(buf, len, "not measured: check %u: %s",
+		    h->first, gpu_check_words(h->first, GPU_WHY7_NONE));
+	else
+		(void)snprintf(buf, len, "%s: %s", act == HELPER_NICM_START ?
+		    "not measured" : "not approved", mon_nicm_answer(rc < 0 ?
+		    HELPER_NICM_MAX + 1 : (uint32_t)rc));
 }
 
 /*

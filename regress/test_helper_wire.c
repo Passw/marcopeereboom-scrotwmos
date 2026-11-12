@@ -2661,7 +2661,7 @@ test_device(void)
 int
 main(void)
 {
-	tally_plan(78);
+	tally_plan(79);
 	printf("=== helper_wire round-trip tests ===\n");
 
 	test_bus_mode_minimal();
@@ -4791,6 +4791,93 @@ nuc_cases(void)
 	PASS("gpu: a NUC's NICs: shared group not held; wired uplink");
 }
 
+/* A NUC's monitor for mon_nicm: its clock still. */
+static uint64_t
+nuc_now(void)
+{
+	return (1000);
+}
+
+static const struct mon_nicm_ops	nuc_nicm_ops = { .now = nuc_now };
+
+/*
+ * The NUC's CNVi Wi-Fi at 00:14.3, alone in group 8, its slot's xHCI
+ * and memory in group 7 on xhci_hcd: the gate as at boot passes check
+ * 7, the slot's others fenced in a group of their own, so F9's measure
+ * starts (the monitor's NIC_MEASURE: its card's reason, then
+ * mon_nicm_start).  The xHCI in no group: check 7 fails, and START is
+ * refused with it.
+ */
+static void
+nuc_wifi_gate_cases(void)
+{
+	struct mon_nicm		 m;
+	struct dev_box		 b;
+	char			 r[96], io[96], cl[PATH_MAX];
+	size_t			 i;
+	int			 g, with, pass;
+
+	for (pass = 0; pass < 2; pass++) {
+		ASSERT(gpu_root(r, io, sizeof(r)) == 0 &&
+		    fake_topo(r, "pci0000:00/0000:00:02.0", "0x030000",
+		    "0x8086", "0x9a49", "1", 0, "pci-stub") == 0 &&
+		    fake_topo(r, "pci0000:00/0000:00:14.0", "0x0c0330",
+		    "0x8086", "0xa0ed", "", pass == 0 ? 7 : -1,
+		    "xhci_hcd") == 0 &&
+		    fake_topo(r, "pci0000:00/0000:00:14.2", "0x050000",
+		    "0x8086", "0xa0ef", "", pass == 0 ? 7 : -1, "") == 0 &&
+		    fake_topo(r, "pci0000:00/0000:00:14.3", "0x028000",
+		    "0x8086", "0xa0f0", "", 8, "") == 0 &&
+		    fake_sys(r, "devices/pci0000:00/0000:00:14.3/"
+		    "driver_override", "pci-stub") == 0 &&
+		    fake_sys(r, "devices/pci0000:00/0000:00:14.3/"
+		    "reset_method", "flr bus") == 0 &&
+		    fake_cfg(r, "pci0000:00/0000:00:14.3", 0, 0, 0, 0) == 0 &&
+		    fake_member(r, 8, "0000:00:14.3",
+		    "pci0000:00/0000:00:14.3") == 0 &&
+		    fake_sys(r, "kernel/iommu_groups/8/reserved_regions",
+		    "0x00000000fee00000 0x00000000feefffff msi") == 0 &&
+		    fake_sys(r, "kernel/irq/24/chip_name", "IR-PCI-MSI") == 0 &&
+		    fake_sys(r, "class/iommu/dmar0/x", "") == 0 &&
+		    fake_sys(r, "module/vfio_iommu_type1/parameters/"
+		    "allow_unsafe_interrupts", "N") == 0 &&
+		    fake_sys(r, "cmdline", "ro") == 0, "a NUC's Wi-Fi tree");
+		(void)snprintf(cl, sizeof(cl), "%s/cmdline", r);
+		ASSERT(dev_box_read(r, NULL, &b) == 0, "the NUC's box read");
+		dev_box_facts(r, cl, &b);
+		dev_box_rows_by_id(&b);
+		for (i = 0, g = -1; i < b.ng; i++)
+			if (strcmp(b.fn[b.g[i].fi].addr, "0000:00:14.3") == 0)
+				g = (int)i;
+		ASSERT(g >= 0 && b.fn[b.g[g].fi].held &&
+		    dev_net_state(&b, NULL, 0, -1, (size_t)g, &with) ==
+		    HELPER_NET_UPLINK_UNMEASURED, "Wi-Fi: held, not measured");
+		gpu_gate(r, &b, (size_t)g, GPU_EXPECT_STUB);
+		mon_nicm_init(&m, &nuc_nicm_ops);
+		if (pass == 0) {
+			fprintf(stderr, "    Wi-Fi gate: fails %#x first %u\n",
+			    b.g[g].fails, b.g[g].first);
+			ASSERT(b.g[g].fails == 0 && b.g[g].first == 0,
+			    "Wi-Fi beside a fenced xHCI: the gate passes");
+			ASSERT(mon_nicm_start_gate(dev_net_state(&b, NULL, 0, -1,
+			    (size_t)g, &with)) == HELPER_NICM_OK &&
+			    mon_nicm_start(&m, &b, "0000:00:14.3") ==
+			    HELPER_NICM_OK && mon_nicm_busy(&m) &&
+			    m.step == HELPER_NICM_STEP_START,
+			    "F9's m, y on the Wi-Fi: its measure started");
+		} else {
+			ASSERT((b.g[g].fails & BIT(GPU_GATE_GROUP)) &&
+			    b.g[g].first == GPU_GATE_GROUP,
+			    "Wi-Fi beside an xHCI in no group: check 7 fails");
+			ASSERT(mon_nicm_start(&m, &b, "0000:00:14.3") ==
+			    HELPER_NICM_GATE && !mon_nicm_busy(&m),
+			    "F9's m, y: refused, check 7");
+		}
+		dev_box_free(&b);
+	}
+	PASS("gpu: a NUC's CNVi Wi-Fi: its slot's xHCI fenced, measured");
+}
+
 /*
  * A network function's unit is its IOMMU group, but the port in it and
  * a member whose class did not read; a GPU row never matches it, nor a
@@ -6225,6 +6312,7 @@ test_gpu_hold(void)
 	gate_cases();
 	unit_cases();
 	nuc_cases();
+	nuc_wifi_gate_cases();
 	net_why_cases();
 	shared_status_cases();
 	swmtool_cases();

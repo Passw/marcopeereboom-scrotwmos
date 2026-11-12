@@ -27,7 +27,7 @@
 #include "lib/libcompat/strl.h"
 
 static void
-say(const struct mon_nicm *m, const char *fmt, ...)
+say(const struct mon_nicm *m, const char *addr, const char *fmt, ...)
 {
 	char	line[160];
 	int	n;
@@ -35,7 +35,7 @@ say(const struct mon_nicm *m, const char *fmt, ...)
 
 	if (m->ops->say == NULL)
 		return;
-	n = snprintf(line, sizeof(line), "nicm: %s: ", m->id.addr);
+	n = snprintf(line, sizeof(line), "nicm: %s: ", addr);
 	va_start(ap, fmt);
 	if (n > 0 && (size_t)n < sizeof(line))
 		(void)vsnprintf(line + n, sizeof(line) - (size_t)n, fmt, ap);
@@ -115,7 +115,25 @@ fail(struct mon_nicm *m, struct dev_box *box, uint32_t step)
 		m->ops->kill(m->pid);
 		m->killed = 1;
 	}
-	say(m, "FAILED: %s", mon_nicm_words(step));
+	say(m, m->id.addr, "FAILED: %s", mon_nicm_words(step));
+}
+
+/* A START refused: its answer said, the gate's check by its number. */
+static uint32_t
+refused(const struct mon_nicm *m, const struct dev_box *box, int g,
+    const char *addr, uint32_t code)
+{
+	const struct dev_one	*o = g >= 0 ? &box->g[g] : NULL;
+
+	if (code == HELPER_NICM_GATE && o->first == GPU_GATE_NOT_RUN)
+		say(m, addr, "measure refused: the gate not run");
+	else if (code == HELPER_NICM_GATE)
+		say(m, addr, "measure refused: check %u: %s (fails %#x)",
+		    o->first, gpu_check_words(o->first, o->why7),
+		    (unsigned int)(o->fails | o->boot_fails));
+	else
+		say(m, addr, "measure refused: %s", mon_nicm_answer(code));
+	return (code);
 }
 
 uint32_t
@@ -125,17 +143,17 @@ mon_nicm_start(struct mon_nicm *m, struct dev_box *box, const char *addr)
 	int		 g;
 
 	if ((g = card(box, addr)) < 0 || !gpu_is_net(&box->fn[box->g[g].fi]))
-		return (HELPER_NICM_NONE);
+		return (refused(m, box, -1, addr, HELPER_NICM_NONE));
 	if (!dev_box_measurable(box, (size_t)g))
-		return (HELPER_NICM_ROW);
+		return (refused(m, box, g, addr, HELPER_NICM_ROW));
 	o = &box->g[g];
 	if (mon_nicm_busy(m) || dev_box_is_here(box, (size_t)g) ||
 	    o->hand != GPU_HAND_CHECK)
-		return (HELPER_NICM_BUSY);
+		return (refused(m, box, g, addr, HELPER_NICM_BUSY));
 	if (o->first != 0 || o->fails != 0 || o->boot_fails != 0)
-		return (HELPER_NICM_GATE);
+		return (refused(m, box, g, addr, HELPER_NICM_GATE));
 	if (dev_box_here(box, (size_t)g, 1) != 0)
-		return (HELPER_NICM_ROW);
+		return (refused(m, box, g, addr, HELPER_NICM_ROW));
 	m->g = g;
 	m->phase = MON_NICM_READY1;
 	m->step = HELPER_NICM_STEP_START;
@@ -148,7 +166,7 @@ mon_nicm_start(struct mon_nicm *m, struct dev_box *box, const char *addr)
 	m->id.device = box->fn[o->fi].device;
 	m->group = box->fn[o->fi].group;
 	memset(m->kernel, 0, sizeof(m->kernel));
-	say(m, "started");
+	say(m, m->id.addr, "measure started");
 	return (HELPER_NICM_OK);
 }
 
@@ -174,7 +192,7 @@ launch(struct mon_nicm *m, struct dev_box *box, int phase, uint32_t step)
 	}
 	m->at = m->ops->now();
 	m->phase = phase;
-	say(m, "scratch VM pid %d", (int)m->pid);
+	say(m, m->id.addr, "scratch VM pid %d", (int)m->pid);
 }
 
 int
@@ -216,11 +234,11 @@ mon_nicm_tick(struct mon_nicm *m, struct dev_box *box)
 			m->id.subvendor = o->rom.id.subvendor;
 			m->id.subdevice = o->rom.id.subdevice;
 			m->step = HELPER_NICM_STEP_HELD;
-			say(m, "held");
+			say(m, m->id.addr, "held");
 			launch(m, box, MON_NICM_VM1, HELPER_NICM_STEP_GIVEN);
 		} else {
 			m->step = HELPER_NICM_STEP_RESET;
-			say(m, "reset");
+			say(m, m->id.addr, "reset");
 			launch(m, box, MON_NICM_VM2, HELPER_NICM_STEP_AGAIN);
 		}
 		break;
@@ -235,7 +253,7 @@ mon_nicm_tick(struct mon_nicm *m, struct dev_box *box)
 			    1000);
 		m->step = m->phase == MON_NICM_VM1 ? HELPER_NICM_STEP_GIVEN :
 		    HELPER_NICM_STEP_AGAIN;
-		say(m, "%s", mon_nicm_words(m->step));
+		say(m, m->id.addr, "%s", mon_nicm_words(m->step));
 		m->ops->kill(m->pid);
 		m->killed = 1;
 		break;
@@ -251,7 +269,7 @@ mon_nicm_tick(struct mon_nicm *m, struct dev_box *box)
 		o->hand_why = GPU_HELD_MEASURED;
 		m->step = HELPER_NICM_STEP_OK;
 		m->phase = MON_NICM_IDLE;
-		say(m, "OK");
+		say(m, m->id.addr, "OK");
 		break;
 	}
 	return (1000);
@@ -321,7 +339,7 @@ mon_nicm_approve(struct mon_nicm *m, struct dev_box *box, const char *addr,
 	o->hand = GPU_HAND_CHECK;
 	o->hand_why = GPU_HELD_NONE;
 	m->step = HELPER_NICM_STEP_APPROVED;
-	say(m, "approved");
+	say(m, m->id.addr, "approved");
 	return (HELPER_NICM_OK);
 }
 

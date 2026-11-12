@@ -3949,14 +3949,8 @@ f9_act(const struct f9_detail *d)
 	act = d->ask_act == F9_ACT_NIC ? HELPER_NICM_APPROVE :
 	    HELPER_NICM_START;
 	rc = privsep_nic_measure(act, d->addr, d->ask_vendor, d->ask_device);
-	if (rc == HELPER_NICM_OK)
-		(void)strlcpy(f9_answer, act == HELPER_NICM_START ?
-		    "measuring" : "approved: NIC recorded", sizeof(f9_answer));
-	else
-		(void)snprintf(f9_answer, sizeof(f9_answer), "%s: %s",
-		    act == HELPER_NICM_START ? "not measured" : "not approved",
-		    mon_nicm_answer(rc < 0 ? HELPER_NICM_MAX + 1 :
-		    (uint32_t)rc));
+	f9_meas_answer(f9_answer, sizeof(f9_answer), act, rc, f9_gs_ok ?
+	    &f9_gs : NULL, d->addr);
 }
 
 /*

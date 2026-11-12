@@ -5889,7 +5889,7 @@ static int
 handle_nic_measure(int ctl_fd)
 {
 	struct helper_nic_measure	body;
-	uint32_t			status;
+	uint32_t			status, why;
 
 	if (readn(ctl_fd, &body, sizeof(body)) != 0) {
 		warnx("monitor: failed to read NIC_MEASURE body");
@@ -5899,11 +5899,17 @@ handle_nic_measure(int ctl_fd)
 	if (!gpu_addr_ok(body.addr) || !privsep_uplink)
 		status = HELPER_NICM_NONE;
 	else if (body.act == HELPER_NICM_START) {
-		/* Only a card not measured; a trunk on another runs on. */
-		status = mon_nicm_start_gate(monitor_card_why(body.addr));
-		if (status == HELPER_NICM_OK)
-			status = mon_nicm_start(&monitor_nicm, &devs,
-			    body.addr);
+		/*
+		 * Only a card not measured; a trunk on another runs on.
+		 * mon_nicm_start says its start or its refusal.
+		 */
+		why = monitor_card_why(body.addr);
+		if ((status = mon_nicm_start_gate(why)) == HELPER_NICM_OK)
+			return (send_status(ctl_fd, mon_nicm_start(
+			    &monitor_nicm, &devs, body.addr)));
+		warnx("nicm: %s: measure refused: %s", body.addr,
+		    gpu_net_words(why) != NULL ? gpu_net_words(why) : "?");
+		return (send_status(ctl_fd, status));
 	} else if (body.act == HELPER_NICM_APPROVE) {
 		status = mon_nicm_approve(&monitor_nicm, &devs, body.addr,
 		    body.vendor, body.device, (uint64_t)time(NULL));
@@ -9172,11 +9178,10 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		if (hand_wait < trunk_wait)
 			trunk_wait = hand_wait;
 		/*
-		 * A NIC's measurement: its next step, after the hand-off's,
-		 * the trunk it ended reaped first (its scratch VMs take the
-		 * trunk's name).
+		 * A NIC's measurement: its next step, after the hand-off's;
+		 * the trunk runs on beside its scratch VMs (net_nicm_config).
 		 */
-		if (!monitor_quit && monitor_trunk.pid == -1) {
+		if (!monitor_quit) {
 			hand_wait = mon_nicm_tick(&monitor_nicm, &devs);
 			if (hand_wait < trunk_wait)
 				trunk_wait = hand_wait;

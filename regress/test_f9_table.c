@@ -341,7 +341,7 @@ main(void)
 	bool		 ok, above, below;
 	int		 i, k, rows;
 
-	tally_plan(33);
+	tally_plan(34);
 	nuc_fill();
 	nuc_status();
 	f9_table_fill(&t, fn, NUC, &gs, &roms, NULL);
@@ -1083,6 +1083,7 @@ static void
 measure_tests(void)
 {
 	static struct helper_net_status	ns;
+	char				ans[96];
 	bool				ok;
 
 	tally_check(rom_table_ok(), "records: table of each record, ids, "
@@ -1193,6 +1194,47 @@ measure_tests(void)
 	    strcmp(row("0000:00:14.3")->state, "in net VM") == 0 &&
 	    strcmp(row("0000:00:14.3")->meas_w, "approved") == 0;
 	tally_check(ok, "measure: FAILED, again; another card's; approved");
+
+	/*
+	 * m, y on the Wi-Fi: the monitor's answer, then its row.  Its gate
+	 * failed: refused, the check named on the row and in the answer.
+	 */
+	memset(&ns, 0, sizeof(ns));
+	ns.uplink = HELPER_NET_UPLINK_HELD;
+	gs.g[2].net = HELPER_NET_UPLINK_UNMEASURED;
+	gs.g[2].first = GPU_GATE_GROUP;
+	f9_table_fill(&t, fn, NUC, &gs, &roms, &ns);
+	ok = row("0000:00:14.3")->meas == F9_MEAS_CAN &&
+	    strcmp(row("0000:00:14.3")->state, "measure FAILED: check 7") ==
+	    0 && open_at("0000:00:14.3", NULL, NULL) &&
+	    dline_is(20, 5, "  measure    FAILED: check 7: IOMMU group or "
+	    "slot: shared") &&
+	    f9_detail_press(&d, F9_ENTER, true, WIDTH, 20) == F9_DK_DRAW &&
+	    f9_detail_press(&d, F9_YES, true, WIDTH, 20) == F9_DK_APPROVE;
+	f9_meas_answer(ans, sizeof(ans), HELPER_NICM_START, HELPER_NICM_GATE,
+	    &gs, "0000:00:14.3");
+	ok = ok && strcmp(ans, "not measured: check 7: IOMMU group or slot: "
+	    "shared") == 0;
+	f9_meas_answer(ans, sizeof(ans), HELPER_NICM_START, HELPER_NICM_BUSY,
+	    &gs, "0000:00:14.3");
+	ok = ok && strcmp(ans, "not measured: busy") == 0;
+	/* Its gate passed: started, its row measuring. */
+	gs.g[2].first = 0;
+	f9_table_fill(&t, fn, NUC, &gs, &roms, &ns);
+	ok = ok && strcmp(row("0000:00:14.3")->state, "not measured") == 0;
+	f9_meas_answer(ans, sizeof(ans), HELPER_NICM_START, HELPER_NICM_OK,
+	    &gs, "0000:00:14.3");
+	ok = ok && strcmp(ans, "measuring") == 0;
+	(void)snprintf(ns.measure_addr, sizeof(ns.measure_addr),
+	    "0000:00:14.3");
+	ns.measure_step = HELPER_NICM_STEP_START;
+	gs.g[2].net = HELPER_NET_UPLINK_MEASURING;
+	f9_table_fill(&t, fn, NUC, &gs, &roms, &ns);
+	ok = ok && row("0000:00:14.3")->meas == F9_MEAS_RUN && t.measuring &&
+	    strcmp(row("0000:00:14.3")->state, "measuring: started") == 0;
+	gs.g[2].net = HELPER_NET_UPLINK_UNMEASURED;
+	tally_check(ok, "measure: m, y on a Wi-Fi its gate failed: refused, "
+	    "check named on its row; passed: measuring: started");
 }
 
 /* s is labels: no "the" or "a", no parenthesis, no sentence. */

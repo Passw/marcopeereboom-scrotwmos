@@ -59,7 +59,7 @@ struct f9_dev {
 	bool		absent;		/* a record's row: no card */
 	bool		bridge;		/* a bridge's row: last */
 	int		meas;		/* F9_MEAS_* */
-	char		meas_w[32];	/* its measure's step, "" none */
+	char		meas_w[64];	/* its measure's step, "" none */
 	uint32_t	ends;		/* F9_MEAS_OK: sessions it ends */
 };
 
@@ -216,6 +216,13 @@ int	f9_detail_press(struct f9_detail *, int, bool, int, int);
  * it.
  */
 bool	f9_detail_confirm(const struct f9_detail *);
+/*
+ * NIC_MEASURE's answer rc (privsep_nic_measure: HELPER_NICM_*, -1 none)
+ * to act (HELPER_NICM_START or APPROVE) on the card at addr, in F9's
+ * words into buf; a refusal by the gate names its first check (gs).
+ */
+void	f9_meas_answer(char *, size_t, uint32_t, int,
+	    const struct helper_gpu_status *, const char *);
 /* Whether d's lines are past its view, above and below. */
 void	f9_detail_more(const struct f9_detail *, int, int, bool *, bool *);
 

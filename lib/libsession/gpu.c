@@ -1778,9 +1778,28 @@ gpu_topology(const char *sysroot, const struct dev_box *box, size_t g,
 }
 
 /*
+ * Whether fn[j], in GPU g's slot, may stay another's: g on the root bus,
+ * where a slot is the chipset's and no card's, fn[j] not of its unit and
+ * in an IOMMU group of its own.  The kernel groups a slot's functions
+ * together unless ACS keeps each from reaching the others
+ * (pci_device_group): the xHCI beside a CNVi Wi-Fi at 00:14.3.  On a
+ * card, its functions reach each other inside it: never.
+ */
+static int
+gpu_slot_apart(const struct dev_box *box, size_t g, size_t j)
+{
+	const struct gpu_fn	*gf = &box->fn[box->g[g].fi];
+	const struct gpu_fn	*f = &box->fn[j];
+
+	return (gf->parent == GPU_PARENT_ROOT && !dev_of_unit(box, g, j) &&
+	    gf->group >= 0 && f->group >= 0 && f->group != gf->group);
+}
+
+/*
  * 7: a clean group and slot, the same as at boot: the topology's
  * compare (gpu_gate's, in why7), then each member of its group its
- * card's, held, or a port; each function in its slot its card's, held.
+ * card's, held, or a port; each function in its slot its card's, held,
+ * or in a group of its own (gpu_slot_apart).
  */
 static int
 gpu_check_group(const char *sysroot, const struct dev_box *box, size_t g)
@@ -1796,9 +1815,10 @@ gpu_check_group(const char *sysroot, const struct dev_box *box, size_t g)
 		return (GPU_FAIL);
 	for (j = 0; j < box->n && ok; j++)
 		if (gpu_same_slot(gf->addr, box->fn[j].addr))
-			ok = dev_of_unit(box, g, j) &&
+			ok = gpu_slot_apart(box, g, j) ||
+			    (dev_of_unit(box, g, j) &&
 			    gpu_held_now(sysroot, &box->fn[j],
-			    box->g[g].expect);
+			    box->g[g].expect));
 	if (!ok || gf->group < 0 || snprintf(dir, sizeof(dir),
 	    "%s/kernel/iommu_groups/%d/devices", sysroot, gf->group) >=
 	    (int)sizeof(dir) || (d = opendir(dir)) == NULL)
