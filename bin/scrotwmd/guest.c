@@ -2451,8 +2451,7 @@ stats_say(int afd, const char *trunk, const char *uplink)
 
 	memset(&r, 0, sizeof(r));
 	r.type = BUS_MSG_NET_STATS;
-	net_agent_stats("/sys/class/net", trunk, uplink, session_now_ms(),
-	    &r.u.stats);
+	net_agent_stats(trunk, uplink, session_now_ms(), &r.u.stats);
 	(void)send(afd, &r, sizeof(r), MSG_DONTWAIT | MSG_NOSIGNAL);
 }
 

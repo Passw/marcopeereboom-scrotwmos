@@ -131,13 +131,22 @@ int	net_agent_time(struct net_agent *a, const void *buf, ssize_t n,
 	    struct bus_msg *out);
 
 /*
- * PID 1's counters for F5's network top (BUS_MSG_NET_STATS), read from
- * sys (/sys/class/net): uplink's own, when it is named and has a device,
- * and each port's VLAN on lower that has one (net_port_name), swapped to
- * the session's rx and tx; ms as given.  A device not there is not held.
+ * PID 1's counters for F5's network top (BUS_MSG_NET_STATS), asked of
+ * rtnetlink (nl_link_get): the net VM keeps no sysfs (net_sys), and a
+ * netns's devices are its own.  uplink's own, when it is named and has a
+ * device, and each port's VLAN on lower that has one (net_port_name),
+ * swapped to the session's rx and tx; ms as given.  A device not there
+ * is not held.
  */
-void	net_agent_stats(const char *sys, const char *lower, const char *uplink,
-	    uint64_t ms, struct bus_net_stats *s);
+void	net_agent_stats(const char *lower, const char *uplink, uint64_t ms,
+	    struct bus_net_stats *s);
+/*
+ * One link's counters l into *c, rx and tx swapped when swap: 0, or -1
+ * when l has no index or no IFLA_STATS64.
+ */
+struct nl_link;
+int	net_agent_count(const struct nl_link *l, int swap,
+	    struct bus_net_count *c);
 
 /*
  * The agent's cage, entered once its wire is open and its connection

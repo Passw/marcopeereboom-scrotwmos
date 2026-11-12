@@ -186,10 +186,32 @@ nl_talk(int fd, const struct nlbuf *b, int want)
 }
 
 /*
+ * IFLA_STATS64's n bytes at p into l: its bytes, packets and drops, when
+ * n holds tx_dropped (a later kernel's is longer, never shorter).
+ */
+static void
+link_stats(struct nl_link *l, const void *p, size_t n)
+{
+	struct rtnl_link_stats64	st;
+
+	if (n < offsetof(struct rtnl_link_stats64, tx_dropped) +
+	    sizeof(st.tx_dropped))
+		return;
+	memset(&st, 0, sizeof(st));
+	memcpy(&st, p, n < sizeof(st) ? n : sizeof(st));
+	l->counted = 1;
+	l->rx_bytes = st.rx_bytes;
+	l->rx_pkts = st.rx_packets;
+	l->tx_bytes = st.tx_bytes;
+	l->tx_pkts = st.tx_packets;
+	l->drops = st.rx_dropped + st.tx_dropped;
+}
+
+/*
  * One RTM_NEWLINK message h into l: its index, name, type, flags, master,
- * carrier, carrier_up_count and MACs -- a MAC only at exactly ETH_ALEN,
- * zeros otherwise (the kernel omits IFLA_PERM_ADDRESS when it has none).
- * 0, or -1 when h is no link.
+ * carrier, carrier_up_count, counters and MACs -- a MAC only at exactly
+ * ETH_ALEN, zeros otherwise (the kernel omits IFLA_PERM_ADDRESS when it
+ * has none).  0, or -1 when h is no link.
  */
 static int
 link_parse(const struct nlmsghdr *h, struct nl_link *l)
@@ -239,6 +261,9 @@ link_parse(const struct nlmsghdr *h, struct nl_link *l)
 		case IFLA_PERM_ADDRESS:
 			if (n == NL_LINK_MAC)
 				memcpy(l->perm, RTA_DATA(a), NL_LINK_MAC);
+			break;
+		case IFLA_STATS64:
+			link_stats(l, RTA_DATA(a), n);
 			break;
 		default:
 			break;

@@ -21,13 +21,13 @@
 #include <linux/seccomp.h>
 
 #include <errno.h>
-#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
 #include "lib/libsession/net_agent.h"
+#include "lib/libsession/net_nl.h"
 #include "lib/libsession/net_switch.h"	/* NET_SWITCH_PORTS */
 #include "lib/libsession/net_tap.h"
 #include "lib/libsession/seccomp.h"
@@ -326,59 +326,46 @@ net_agent_rec(struct net_agent *a, const void *buf, ssize_t n,
 	return (0);
 }
 
-/* sys/dev/statistics/file's number (or sys/dev/file's), 0 none. */
-static uint64_t
-stat_num(const char *sys, const char *dev, const char *file)
-{
-	char		path[160], buf[32], *end;
-	uint64_t	v;
-	ssize_t		n;
-	int		fd;
-
-	if (snprintf(path, sizeof(path), "%s/%s/%s%s", sys, dev,
-	    strcmp(file, "ifindex") == 0 ? "" : "statistics/", file) >=
-	    (int)sizeof(path) || (fd = open(path, O_RDONLY | O_CLOEXEC)) == -1)
-		return (0);
-	n = read(fd, buf, sizeof(buf) - 1);
-	(void)close(fd);
-	if (n <= 0)
-		return (0);
-	buf[n] = '\0';
-	errno = 0;
-	v = strtoull(buf, &end, 10);
-	return (errno != 0 || end == buf ? 0 : v);
-}
-
-/* dev's counters into *c, rx and tx swapped when swap; 0, or -1: none. */
-static int
-count_read(const char *sys, const char *dev, int swap,
-    struct bus_net_count *c)
+int
+net_agent_count(const struct nl_link *l, int swap, struct bus_net_count *c)
 {
 	memset(c, 0, sizeof(*c));
-	if ((c->ifindex = stat_num(sys, dev, "ifindex")) == 0)
+	if (l->index <= 0 || !l->counted)
 		return (-1);
-	c->rx_bytes = stat_num(sys, dev, swap ? "tx_bytes" : "rx_bytes");
-	c->rx_pkts = stat_num(sys, dev, swap ? "tx_packets" : "rx_packets");
-	c->tx_bytes = stat_num(sys, dev, swap ? "rx_bytes" : "tx_bytes");
-	c->tx_pkts = stat_num(sys, dev, swap ? "rx_packets" : "tx_packets");
-	c->drops = stat_num(sys, dev, "rx_dropped") +
-	    stat_num(sys, dev, "tx_dropped");
+	c->ifindex = (uint64_t)l->index;
+	c->rx_bytes = swap ? l->tx_bytes : l->rx_bytes;
+	c->rx_pkts = swap ? l->tx_pkts : l->rx_pkts;
+	c->tx_bytes = swap ? l->rx_bytes : l->tx_bytes;
+	c->tx_pkts = swap ? l->rx_pkts : l->tx_pkts;
+	c->drops = l->drops;
 	return (0);
 }
 
+/* dev's counters, from rtnetlink, into *c: 0, or -1: none. */
+static int
+count_read(const char *dev, int swap, struct bus_net_count *c)
+{
+	struct nl_link	l;
+
+	memset(c, 0, sizeof(*c));
+	if (nl_link_get(dev, 0, &l) != 0)
+		return (-1);
+	return (net_agent_count(&l, swap, c));
+}
+
 void
-net_agent_stats(const char *sys, const char *lower, const char *uplink,
-    uint64_t ms, struct bus_net_stats *s)
+net_agent_stats(const char *lower, const char *uplink, uint64_t ms,
+    struct bus_net_stats *s)
 {
 	char		name[IFNAMSIZ];
 	uint32_t	tag;
 
 	memset(s, 0, sizeof(*s));
 	s->ms = ms;
-	if (uplink[0] != '\0' && count_read(sys, uplink, 0, &s->up) == 0)
+	if (uplink[0] != '\0' && count_read(uplink, 0, &s->up) == 0)
 		s->uplink = 1;
 	for (tag = 1; tag <= NET_SWITCH_PORTS; tag++)
 		if (net_port_name(name, sizeof(name), lower, tag) == 0 &&
-		    count_read(sys, name, 1, &s->port[tag - 1]) == 0)
+		    count_read(name, 1, &s->port[tag - 1]) == 0)
 			s->held |= 1ULL << (tag - 1);
 }

@@ -30,6 +30,7 @@
 #include "lib/libbus/bus_msg.h"
 #include "lib/libcompat/strl.h"
 #include "lib/libsession/net_agent.h"
+#include "lib/libsession/net_nl.h"
 #include "tally.h"
 #include "lib/libsession/net_switch.h"	/* NET_SWITCH_PORTS */
 #include "lib/libsession/net_tap.h"
@@ -1003,6 +1004,40 @@ test_cage(int s, const char *lower)
 }
 
 /*
+ * F5's counters as PID 1 reads them, live, in this test's own netns:
+ * lower as the uplink, its ports 1 and 2.  The net VM keeps no sysfs
+ * (net_sys), and a netns's devices are never in a sysfs mounted outside
+ * it, so a read of /sys/class/net finds none of these: the bus carried
+ * zeros, F5 drew "-" in every column.
+ */
+static void
+test_stats_live(const char *lower)
+{
+	struct bus_net_stats	st;
+	char			name[IFNAMSIZ];
+	unsigned int		up, p1, p2;
+
+	up = if_nametoindex(lower);
+	vlan_name(name, lower, 1);
+	p1 = if_nametoindex(name);
+	vlan_name(name, lower, 2);
+	p2 = if_nametoindex(name);
+	net_agent_stats(lower, lower, 7, &st);
+	tally_check(up != 0 && st.ms == 7 && st.uplink == 1 &&
+	    st.up.ifindex == up,
+	    "stats live: the uplink counted, by its ifindex");
+	tally_check(p1 != 0 && p2 != 0 && (st.held & 3) == 3 &&
+	    st.port[0].ifindex == p1 && st.port[1].ifindex == p2,
+	    "stats live: ports 1 and 2 held, each its VLAN's ifindex");
+	tally_check((st.held >> 2) == 0, "stats live: no other port held");
+	tally_check(bus_msg_validate_net_stats(&st) == 0,
+	    "stats live: what PID 1 reads, the bus takes");
+	net_agent_stats(lower, "", 7, &st);
+	tally_check(st.uplink == 0 && st.up.ifindex == 0 &&
+	    (st.held & 3) == 3, "stats live: no uplink: none counted");
+}
+
+/*
  * The net VM's side of a port, on the tap as the trunk's lower device
  * (a tap is an ethernet device, as the trunk's virtio NIC is): the
  * policy on conf/all and conf/default, then VLAN devices with their
@@ -1089,6 +1124,7 @@ test_ports(const char *lower)
 	tally_check(net_if_up(s, lower) == 0 && net_port_up(s, lower, 2) == 0 &&
 	    vlan_is(name, 2, lower),
 	    "port 2, the lower up again: a port");
+	test_stats_live(lower);
 	test_port_down(s, lower);
 	test_port_serve(s, lower);
 	test_agent(s, lower);
@@ -1368,54 +1404,11 @@ test_agent_wifi(void)
 	explicit_bzero(&got, sizeof(got));
 }
 
-/* name holds v, in dir/dev[/statistics]/name. */
-static void
-stat_put(const char *dir, const char *dev, const char *name,
-    unsigned long long v)
-{
-	char	path[PATH_MAX];
-	FILE	*f;
-
-	(void)snprintf(path, sizeof(path), "%s/%s", dir, dev);
-	(void)mkdir(path, 0755);
-	(void)snprintf(path, sizeof(path), "%s/%s/statistics", dir, dev);
-	(void)mkdir(path, 0755);
-	(void)snprintf(path, sizeof(path), "%s/%s/%s%s", dir, dev,
-	    strcmp(name, "ifindex") == 0 ? "" : "statistics/", name);
-	if ((f = fopen(path, "w")) != NULL) {
-		fprintf(f, "%llu\n", v);
-		(void)fclose(f);
-	}
-}
-
-/* What stat_put made for dev, gone. */
-static void
-stat_rm(const char *dir, const char *dev)
-{
-	static const char *const	name[] = { "rx_bytes", "tx_bytes",
-					    "rx_packets", "tx_packets",
-					    "rx_dropped", "tx_dropped" };
-	char				path[PATH_MAX];
-	size_t				i;
-
-	for (i = 0; i < sizeof(name) / sizeof(name[0]); i++) {
-		(void)snprintf(path, sizeof(path), "%s/%s/statistics/%s", dir,
-		    dev, name[i]);
-		(void)unlink(path);
-	}
-	(void)snprintf(path, sizeof(path), "%s/%s/statistics", dir, dev);
-	(void)rmdir(path);
-	(void)snprintf(path, sizeof(path), "%s/%s/ifindex", dir, dev);
-	(void)unlink(path);
-	(void)snprintf(path, sizeof(path), "%s/%s", dir, dev);
-	(void)rmdir(path);
-}
-
 /*
- * The counters PID 1 reads (F5's network top): from a sysfs made here,
- * the uplink's own; a port's VLAN's swapped to the session's rx and tx;
- * a port with no device, and an uplink not named or with none, not held;
- * then a STATS onto the bus at minor 12, none below.
+ * The counters PID 1 reads (F5's network top), one link's: the uplink's
+ * own; a port's VLAN's swapped to the session's rx and tx; a link with no
+ * index or no IFLA_STATS64 none.  The live read is test_stats_live's.
+ * Then a STATS onto the bus at minor 12, none below.
  */
 static void
 test_agent_stats(void)
@@ -1423,64 +1416,38 @@ test_agent_stats(void)
 	static struct net_agent_rec	r;
 	static struct bus_msg		out;
 	struct net_agent		a;
-	char				dir[PATH_MAX];
-	ssize_t				n;
+	struct nl_link			l;
+	struct bus_net_count		c;
 
-	n = readlink("/proc/self/exe", dir, sizeof(dir) - 32);
-	if (n <= 0) {
-		tally_check(0, "stats: where the test is");
-		return;
-	}
-	dir[n] = '\0';
-	(void)strlcpy(strrchr(dir, '/'), "/net-stats.XXXXXX",
-	    sizeof(dir) - (size_t)(strrchr(dir, '/') - dir));
-	if (mkdtemp(dir) == NULL) {
-		tally_check(0, "stats: mkdtemp");
-		return;
-	}
-	stat_put(dir, "wlan0", "ifindex", 3);
-	stat_put(dir, "wlan0", "rx_bytes", 5000);
-	stat_put(dir, "wlan0", "tx_bytes", 600);
-	stat_put(dir, "wlan0", "rx_packets", 50);
-	stat_put(dir, "wlan0", "tx_packets", 6);
-	stat_put(dir, "wlan0", "rx_dropped", 2);
-	stat_put(dir, "wlan0", "tx_dropped", 1);
-	stat_put(dir, "eth0.3", "ifindex", 9);
-	stat_put(dir, "eth0.3", "rx_bytes", 100);	/* from the session */
-	stat_put(dir, "eth0.3", "tx_bytes", 7000);	/* to it */
-	stat_put(dir, "eth0.3", "rx_packets", 1);
-	stat_put(dir, "eth0.3", "tx_packets", 70);
-	net_agent_stats(dir, "eth0", "wlan0", 1234, &r.u.stats);
-	tally_check(r.u.stats.ms == 1234 && r.u.stats.uplink == 1 &&
-	    r.u.stats.up.ifindex == 3 && r.u.stats.up.rx_bytes == 5000 &&
-	    r.u.stats.up.tx_pkts == 6 && r.u.stats.up.drops == 3,
+	memset(&l, 0, sizeof(l));
+	l.index = 3;
+	l.counted = 1;
+	l.rx_bytes = 5000;
+	l.tx_bytes = 600;
+	l.rx_pkts = 50;
+	l.tx_pkts = 6;
+	l.drops = 3;
+	tally_check(net_agent_count(&l, 0, &c) == 0 && c.ifindex == 3 &&
+	    c.rx_bytes == 5000 && c.tx_bytes == 600 && c.rx_pkts == 50 &&
+	    c.tx_pkts == 6 && c.drops == 3,
 	    "stats: the uplink's own, its drops both ways");
-	tally_check(r.u.stats.held == 1ULL << 2 &&
-	    r.u.stats.port[2].ifindex == 9 &&
-	    r.u.stats.port[2].rx_bytes == 7000 &&
-	    r.u.stats.port[2].tx_bytes == 100 &&
-	    r.u.stats.port[2].rx_pkts == 70 && r.u.stats.port[2].tx_pkts == 1 &&
-	    r.u.stats.port[2].drops == 0,
-	    "stats: port 3 alone, as the session sees it; a count not "
-	    "there 0");
-	tally_check(bus_msg_validate_net_stats(&r.u.stats) == 0,
-	    "stats: what PID 1 reads, the bus takes");
-	net_agent_stats(dir, "eth0", "", 1, &r.u.stats);
-	tally_check(r.u.stats.uplink == 0 && r.u.stats.up.ifindex == 0 &&
-	    r.u.stats.held == 1ULL << 2, "stats: no uplink: none counted");
-	net_agent_stats(dir, "eth1", "eth9", 1, &r.u.stats);
-	tally_check(r.u.stats.uplink == 0 && r.u.stats.held == 0,
-	    "stats: no device: none held");
-	stat_rm(dir, "wlan0");
-	stat_rm(dir, "eth0.3");
-	(void)rmdir(dir);
+	tally_check(net_agent_count(&l, 1, &c) == 0 && c.ifindex == 3 &&
+	    c.rx_bytes == 600 && c.tx_bytes == 5000 && c.rx_pkts == 6 &&
+	    c.tx_pkts == 50 && c.drops == 3,
+	    "stats: a port's, as the session sees it");
+	l.counted = 0;
+	tally_check(net_agent_count(&l, 0, &c) == -1 && c.ifindex == 0,
+	    "stats: no IFLA_STATS64: none");
+	l.counted = 1;
+	l.index = 0;
+	tally_check(net_agent_count(&l, 0, &c) == -1, "stats: no index: none");
 
 	memset(&a, 0, sizeof(a));
 	a.lower = "eth0";
 	a.say = agent_say;
 	a.peer_minor = BUS_MINOR_NET_STATS;
 	r.type = BUS_MSG_NET_STATS;
-	net_agent_stats("/nonexistent", "eth0", "eth0", 9, &r.u.stats);
+	net_agent_stats("swmnone", "swmnone", 9, &r.u.stats);
 	tally_check(net_agent_rec(&a, &r, sizeof(r), &out) == 1 &&
 	    out.hdr.type == BUS_MSG_NET_STATS && out.u.net_stats.ms == 9,
 	    "stats: a STATS from PID 1 onto the bus");
