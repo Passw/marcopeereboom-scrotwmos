@@ -33,8 +33,8 @@
  *     fill root takes that argv, the world's own packages in it (not xbps
  *     names: a misuse); each slot's config names its own root, a
  *     container its home and agent, the VM swm-vmm and no home, and parses
- *     (conf_check: its keys, its binds' key names); a program is bound only
- *     when its set is there; hotplug and dhcp follow the answer; each
+ *     (conf_check: its keys, its binds' key names); the keys spectrwm's,
+ *     the proof's apps TEST-key probes when their set is there; hotplug and dhcp follow the answer; each
  *     slot's color is its place in its world (A's, B's; a one-slot
  *     world's A's); the session_default owns every workspace, no
  *     workspace_session laid; a world's session fields, by default and
@@ -9096,7 +9096,7 @@ lay_down(struct built *b)
 	{
 		static const char *const	probes[] = { "boot_log",
 		    "program[probe]", "bind[probe]", "netprobe", "webprobe",
-		    "wiki", "probe" };
+		    "wiki", "probe", "program[edit]", "program[ff]" };
 		size_t				k;
 
 		ok = 1;
@@ -9145,19 +9145,35 @@ lay_down(struct built *b)
 	else
 		FAILM("the parser refused a slot's config, or took a bad one");
 
-	TEST("a program is bound only when its set brings it");
+	/*
+	 * The keys are spectrwm's: no app on a letter, and the lock key,
+	 * MOD+Shift+Delete, the default's alone.  The proof's apps are
+	 * TEST-key probes on the F-row, each only when its set brings it.
+	 */
+	TEST("the keys are spectrwm's; the proof's apps on its probe keys");
 	/* The terminal and the bar by the screen's density (fill_font_px). */
 	(void)snprintf(p, sizeof(p), "program[term]\t\t= foot -o "
 	    "font=Terminus:style=Bold:pixelsize=%d\n", fill_font_px("/sys"));
 	(void)snprintf(q, sizeof(q), "bar_font\t\t= Terminus:style=Bold:"
 	    "pixelsize=%d\n", fill_font_px("/sys"));
-	if (strstr(b->app.conf[0], "program[ff]\t\t= firefox\n") != NULL &&
-	    strstr(b->app.conf[0], "program[edit]\t\t= gvim\n") != NULL &&
-	    strstr(b->app.conf[0], "program[cr]") == NULL &&
+	ok = strstr(b->app.conf[2], p) != NULL &&
+	    strstr(b->app.conf[2], q) != NULL;
+	for (i = 0; i < b->app.nslot; i++)
+		ok = ok && strstr(b->app.conf[i], "MOD+Shift+g\n") == NULL &&
+		    strstr(b->app.conf[i], "MOD+Shift+f\n") == NULL &&
+		    strstr(b->app.conf[i], "MOD+Shift+c\n") == NULL &&
+		    strstr(b->app.conf[i], "program[cr]") == NULL &&
+		    strstr(b->app.conf[i], "Delete") == NULL;
+#ifdef APPLIANCE_RELEASE_PK_IS_TEST
+	ok = ok &&
+	    strstr(b->app.conf[0], "program[ff]\t\t= firefox\n"
+	    "bind[ff]\t\t= MOD+Shift+F4\n") != NULL &&
+	    strstr(b->app.conf[0], "program[edit]\t\t= gvim\n"
+	    "bind[edit]\t\t= MOD+Shift+F3\n") != NULL &&
 	    strstr(b->app.conf[2], "program[ff]") == NULL &&
-	    strstr(b->app.conf[2], "program[edit]\t\t= gvim\n") != NULL &&
-	    strstr(b->app.conf[2], p) != NULL &&
-	    strstr(b->app.conf[2], q) != NULL)
+	    strstr(b->app.conf[2], "program[edit]\t\t= gvim\n") != NULL;
+#endif
+	if (ok)
 		PASS();
 	else
 		FAILM("a binding is wrong");

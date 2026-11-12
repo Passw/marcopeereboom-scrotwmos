@@ -410,15 +410,6 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 	    "bar_format\t\t= %s:+E:+I   %%a %%b %%e  %%H:%%M %%Z\n"
 	    "program[term]\t\t= foot -o font=Terminus:style=Bold:pixelsize=%d\n"
 	    "bind[term]\t\t= MOD+Shift+Return\n", w->name, px, user, px);
-	if (answer_has_set(w->packages, "shell"))
-		fprintf(f, "program[edit]\t\t= gvim\n"
-		    "bind[edit]\t\t= MOD+Shift+g\n");
-	if (answer_has_set(w->packages, "firefox"))
-		fprintf(f, "program[ff]\t\t= firefox\n"
-		    "bind[ff]\t\t= MOD+Shift+f\n");
-	if (answer_has_set(w->packages, "chromium"))
-		fprintf(f, "program[cr]\t\t= chromium\n"
-		    "bind[cr]\t\t= MOD+Shift+c\n");
 	fprintf(f, "bind[poweroff]\t\t= XF86PowerOff\n");
 	share = answer_world_shares(ans, w);
 #ifdef APPLIANCE_RELEASE_PK_IS_TEST
@@ -433,8 +424,10 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 	 * MOD+Shift+F12 that page in firefox; MOD+Shift+F6 the hour by the
 	 * session's clock, a line added to travel.log, the file the time
 	 * travel leg reads back off each point; MOD+Shift+F5 the travel.log of
-	 * the point F11 opened at /points/open.  Each into its home.  A sharing
-	 * world's MOD+Shift+F8: the session in /share, named by its uid --
+	 * the point F11 opened at /points/open.  Each into its home.  The
+	 * apps the proof opens, when the world's sets bring them:
+	 * MOD+Shift+F3 gvim, MOD+Shift+F4 firefox.  A sharing world's
+	 * MOD+Shift+F8: the session in /share, named by its uid --
 	 * its groups; the share's and every file's owner, group and mode,
 	 * by number and by name; a file of its own the group may write
 	 * (.pub) and one it may not (.priv); each file it reads and appends
@@ -469,6 +462,12 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 	    "program[pointprobe]\t= sh -c 'cat /points/open/travel.log > "
 	    "\"$HOME/opened.probe\" 2>&1'\n"
 	    "bind[pointprobe]\t= MOD+Shift+F5\n");
+	if (answer_has_set(w->packages, "shell"))
+		fprintf(f, "program[edit]\t\t= gvim\n"
+		    "bind[edit]\t\t= MOD+Shift+F3\n");
+	if (answer_has_set(w->packages, "firefox"))
+		fprintf(f, "program[ff]\t\t= firefox\n"
+		    "bind[ff]\t\t= MOD+Shift+F4\n");
 	/* Short: a spawn's quoted argv is at most BUS_SPAWN_CMD_MAX. */
 	if (share)
 		fprintf(f,

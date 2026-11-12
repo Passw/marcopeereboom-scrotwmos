@@ -775,7 +775,7 @@ boot_world() {
 	    --until "No screen VM this boot" \
 	    ${_pd:+--until} ${_pd:+"new keyboard 'QEMU QEMU USB Keyboard'"} \
 	    --key esc \
-	    ${_pd:+--key} ${_pd:+"meta_l shift f"} \
+	    ${_pd:+--key} ${_pd:+"meta_l shift f4"} \
 	    ${_pd:+--until} ${_pd:+"session $_ss: surface 1 created"} \
 	    ${_pd:+--key} ${_pd:+"meta_l shift f9"} \
 	    ${_pd:+--key} ${_pd:+"meta_l shift f10"} \
@@ -821,7 +821,7 @@ boot_world() {
 	    ${_pd:+--keyshot} ${_pd:+"$_icon"} \
 	    ${_pd:+--key} ${_pd:+"meta_l shift w"} ${_pd:+--keyshot} ${_pd:+"$_unic"} \
 	    ${_pd:+--key} ${_pd:+"ret"} ${_pd:+--wait} ${_pd:+2} \
-	    --key "meta_l shift ret" --key "meta_l shift g" --keyshot "$_desk" \
+	    --key "meta_l shift ret" --key "meta_l shift f3" --keyshot "$_desk" \
 	    --key "meta_l shift delete" --keyshot "$_lock" \
 	    --type-env SWM_TEST_WRONG --until "lock: the password was refused" \
 	    --keyshot "$_deny" \

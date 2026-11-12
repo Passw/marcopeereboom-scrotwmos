@@ -27,7 +27,7 @@ LOCK_CLIENT="$(dirname "$TEST_CLIENT")/wl_lock_client"
 VKBD="$(dirname "$TEST_CLIENT")/wl_vkbd"
 XCLIENT="$(dirname "$TEST_CLIENT")/x11_test_client"
 
-PLAN=114
+PLAN=115
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 CLIENT_PID=""
@@ -1067,6 +1067,62 @@ else
 fi
 leg_stop "$UWM"
 rm -rf "$UWORK"
+
+# ── Test 9m: MOD+Shift+Delete locks, on the host ────────────────────
+#
+# The lock key is spectrwm's, "lock" on MOD+Shift+Delete.  byol's
+# workspaces belong to its sessions, and a spawn goes to the focused
+# workspace's session: the locker went there, to scrotwmd's display,
+# which has no session lock ("missing globals").  The lock is this
+# compositor's, so it runs on the host, as idle's does.  Here every
+# workspace is a scrotwmd session's, as byol's are.
+echo ""
+echo "--- test 9m: MOD+Shift+Delete locks, on the host ---"
+
+KWORK=$(mktemp -d /tmp/swmlkey.XXXXXX)
+leg_dir "$KWORK"
+KLOCK="$(cd "$(dirname "$LOCK_CLIENT")" && pwd)/$(basename "$LOCK_CLIENT")"
+cat > "$KWORK/swm.conf" <<EOF2
+modkey			= Mod1
+bar_enabled		= 0
+session_isolation[test]	= none
+session_daemon[test]	= $SCROTWMD
+session_default		= test
+program[lock]		= sh -c 'exec "$KLOCK" -u -d 1500 > "$KWORK/lock.log" 2>&1'
+EOF2
+WLR_BACKENDS=headless \
+WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+XDG_RUNTIME_DIR="$KWORK" \
+"$SWM_WL" -f "$KWORK/swm.conf" > "$KWORK/wm.log" 2>&1 &
+KWM=$!
+leg_started "$KWM"
+KSOCK=$(wl_socket "$KWORK/wm.log" "$KWORK" 100) || true
+if [ -z "$KSOCK" ]; then
+	tail -5 "$KWORK/wm.log" | sed 's/^/    /'
+	fail "MOD+Shift+Delete locks the screen"
+elif [ -z "$WTYPE" ]; then
+	skip_note "wtype missing; the lock key is not pressed" 1
+else
+	env -u DISPLAY WAYLAND_DISPLAY="$KSOCK" XDG_RUNTIME_DIR="$KWORK" \
+	    "$WTYPE" -M alt -M shift -k Delete -m shift -m alt \
+	    2>> "$KWORK/wm.log" || true
+	_i=0
+	while [ $_i -lt 100 ]; do
+		grep -q '^UNLOCKED' "$KWORK/lock.log" 2> /dev/null && break
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+	if grep -q '^LOCKED' "$KWORK/lock.log" 2> /dev/null &&
+	    grep -q '^UNLOCKED' "$KWORK/lock.log"; then
+		pass "MOD+Shift+Delete locks the screen"
+	else
+		sed 's/^/    /' "$KWORK/lock.log" 2> /dev/null | tail -4
+		grep 'spawn_custom' "$KWORK/wm.log" | sed 's/^/    /'
+		fail "MOD+Shift+Delete locks the screen"
+	fi
+fi
+leg_stop "$KWM"
+rm -rf "$KWORK"
 
 # ── Test 9i: a click behind the lock stays behind the lock ──────────
 #

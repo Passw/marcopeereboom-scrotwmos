@@ -3544,6 +3544,13 @@ action_spawn_custom(const char *name)
 		warnx("spawn_custom: no focused region; refusing the spawn");
 		return;
 	}
+	/*
+	 * The lock locks this compositor: it runs on the host, as idle's
+	 * does (autorun ws[-1]), never in the workspace's session, where
+	 * it could take no lock.
+	 */
+	if (strcmp(name, "lock") == 0)
+		goto host;
 	cs = ws_spawn_session(sr->ws);
 	if (cs == NULL) {
 		warnx("spawn_custom: workspace %d has no session and no "
@@ -3681,6 +3688,7 @@ toolong:
 	/*
 	 * No isolated session — direct fork+exec on the host.
 	 */
+host:
 	argc = spawn_expand(wscr.base.r_focus, sp, &real_args);
 
 	spawn_host(sr->ws->idx, real_args, spawn_child_flags(sp->flags));
