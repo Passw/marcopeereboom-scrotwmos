@@ -32,8 +32,8 @@
 #
 # What refuses before anything is written comes back to the wizard;
 # Ctrl-C at any question before then leaves a shell, and the wizard again
-# after it.  A success says so, and Esc reboots (the media out) or Enter
-# powers off (the proof, handed in, powers off: its harness reads that);
+# after it.  A success asks Done: reboot (the media out), shell or
+# shutdown (the proof, handed in, powers off: its harness reads that);
 # a failure after the disk was touched says so and never reboots into
 # what it half wrote: it leaves a shell.
 # PID 1 never exits (that is a panic).
@@ -88,29 +88,19 @@ reboot_now() {
 	exec /opt/scrotwmos/bin/reboot
 }
 
-# One key off the screen, not a line: its byte, in hex.  What was typed
-# before the question (a stray Enter or Esc in a long install) is thrown
-# away first.  An Esc is "1b" only alone: an arrow, a function key or an
-# Alt chord sends more bytes behind it inside a tenth of a second, and is
-# "1b+".  The tty is raw for this only; "" if it cannot be read.  One open
-# for all of it: a virtual console's settings go back to cooked at its last
-# close (the VT driver resets its termios), and after the wizard's session
-# ends nothing else holds tty1 open -- a stty in its own open was undone the
-# moment it exited, and Esc came back as ^[ and Enter as a line.
-key() {
-	exec 3< "$TTY"		# none: the subshell ends, and says ""
-	stty -icanon -echo min 0 time 0 <&3 2>/dev/null
+# One line off the screen.  What was typed before the question (a stray
+# Enter in a long install) is thrown away first.  One open for all of it:
+# a virtual console's settings go back to cooked at its last close (the
+# VT driver resets its termios), so a stty in an open of its own is
+# undone the moment it exits.  Exit 1 if it cannot be read (Ctrl-D too).
+line() {
+	exec 3< "$TTY" || exit 1
+	stty -icanon min 0 time 0 <&3 2>/dev/null
 	dd bs=64 <&3 > /dev/null 2>&1
-	stty min 1 time 0 <&3 2>/dev/null
-	_k=$(dd bs=1 count=1 <&3 2>/dev/null | od -An -tx1 | tr -d ' \n')
-	if [ "$_k" = 1b ]; then
-		stty min 0 time 1 <&3 2>/dev/null
-		[ -z "$(dd bs=16 count=1 <&3 2>/dev/null | od -An -tx1)" ] ||
-		    _k=1b+
-	fi
 	stty sane <&3 2>/dev/null
+	read -r _l <&3 || exit 1
 	exec 3<&-
-	echo "$_k"
+	echo "$_l"
 }
 
 # The power button powers the machine off, at any time: its input
@@ -239,7 +229,7 @@ ask_address() {
 # file or the log -- then wiped from the shell; WPA2 or WPA3, as the
 # network takes.  The echo is off on one open of the tty, held for the
 # read: a virtual console's settings go back to cooked at its last close
-# (key()), so a stty in its own open would be undone before the read.
+# (line()), so a stty in its own open would be undone before the read.
 # Nothing of the network is logged but how many were seen and that one
 # was joined, or not.  0 joined, else 1.
 wifi_join() {
@@ -410,17 +400,26 @@ step() {
 	SWM_STEP=$1 SWM_MIRROR=$MIRROR setsid -c "$0" < "$TTY" > "$TTY" 2>&1
 }
 
-# <what>: a success said; Esc reboots (the media out), Enter powers off.
-# Any other key, an arrow's or a function key's sequence too, does
-# nothing: the line is on the screen once.
-ok_end() {
-	say "$1: remove install media"
-	say "Esc: reboot, Enter: power off"
+# <what>: a success, to the serial console and the log; then asked:
+# reboot (Enter; the media out), shell (asked again at its exit) or
+# shutdown.  Any other answer asks again.
+done_ask() {
+	tell "$1"
 	while :; do
-		case $(key) in
-		1b)	reboot_now ;;
-		0d | 0a) off ;;
-		'')	sleep 1 ;;	# not readable: no spin
+		tell "done: reboot/shell/shutdown"
+		printf '\033[0;32m    %s ' \
+		    "Done (reboot/shell/shutdown) [reboot]:" > "$TTY" 2>/dev/null
+		_d=$(line) || { printf '\n' > "$TTY" 2>/dev/null; sleep 1
+		    continue; }
+		case $_d in
+		'' | reboot)
+			tell "done: reboot"
+			reboot_now ;;
+		shutdown)
+			tell "done: shutdown"
+			off ;;
+		shell)	tell "done: shell"
+			setsid -c sh -i <> "$TTY" >&0 2>&0 ;;
 		esac
 	done
 }
@@ -452,7 +451,7 @@ update_now() {
 	_rc=$(cat /run/urc)
 	rm -f /run/urc
 	[ "$_rc" = 0 ] || update_failed "${_rc:-none}"
-	ok_end "UPDATE OK"
+	done_ask "UPDATE OK"
 }
 
 # Stopped before anything was written: said, and a shell; the wizard
@@ -955,7 +954,7 @@ while :; do
 	if [ -e /run/rc ]; then
 		_rc=$(cat /run/rc)
 		case $_rc in
-		0)	ok_end "INSTALL OK" ;;
+		0)	done_ask "INSTALL OK" ;;
 		"$NOTHING")
 			tell "REFUSED: nothing written (exit $_rc)"
 			enter "REFUSED: nothing written. Enter: restart" ;;

@@ -5945,7 +5945,7 @@ add_roots(struct add_in *in, const char *esp, const char *efi)
 		in->gfd = -1;
 	}
 	if (rc == 0 && in->update && in->nr > 1)
-		step_next("Updating roots 1-%zu", in->nr);
+		step_next("Updating roots: %zu", in->nr);
 	else if (rc == 0 && in->update)
 		step_next("Updating root");
 	for (n = 0; rc == 0 && n < in->nr; n++) {

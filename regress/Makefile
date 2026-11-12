@@ -62,7 +62,7 @@ TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_ga
 	$(B)/test_conflex $(B)/test_answer \
 	$(B)/test_plan \
 	$(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_keys_place $(B)/test_firmware \
-	$(B)/test_media_key $(B)/test_tpm2
+	$(B)/test_media_done $(B)/test_tpm2
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
 SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_net_dns $(B)/test_net_time $(B)/test_swap_part $(B)/test_swm_ntp $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_mon_gfx $(B)/test_dom0_floor $(B)/test_mon_gfxvm $(B)/test_mon_screen $(B)/test_mon_log $(B)/test_mon_netfw $(B)/test_net_wifi $(B)/test_mon_wifi $(B)/test_gpu_top $(B)/test_mon_points $(B)/test_mon_tm $(B)/test_qz $(B)/test_libtt $(B)/test_mon_place_wire $(B)/test_backup_place $(B)/test_backup_wire $(B)/test_points_root $(B)/test_libtt_root $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
 NET_DHCP = $(B)/net_dhcp_run $(B)/dhcp_serve $(B)/ntp_serve $(B)/ntp_launch $(B)/test_dhcp_link $(B)/test_net_dhcp_wire
@@ -836,8 +836,8 @@ $(B)/test_fb_cmdline: ../kernel/fb_cmdline.c \
 
 $(B)/test_count: ../kernel/count.c ../kernel/count.h
 
-$(B)/test_media_key: ../scripts/appliance/media-init
-$(B)/test_media_key: private CFLAGS += -D_GNU_SOURCE
+$(B)/test_media_done: ../scripts/appliance/media-init
+$(B)/test_media_done: private CFLAGS += -D_GNU_SOURCE
 
 $(B)/test_modules: ../kernel/modules.c ../kernel/modules.h
 
@@ -1878,7 +1878,7 @@ SUITES = test_tally \
 	test_install_guard \
 	test_release_sign \
 	test_world_repo \
-	test_media_key \
+	test_media_done \
 	test_plan_gen \
 	test_byol_conf \
 	test_release_stamp \
@@ -2194,9 +2194,9 @@ $(OK)/test_world_repo: test_world_repo.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo ""
 	@touch $@
 
-$(OK)/test_media_key: $(B)/test_media_key | $(OK)
-	@echo "=== Running media-init key test (Esc reboots, Enter powers off) ==="
-	@$(B)/test_media_key
+$(OK)/test_media_done: $(B)/test_media_done | $(OK)
+	@echo "=== Running media-init Done test (reboot, shell, shutdown) ==="
+	@$(B)/test_media_done
 	@echo ""
 	@touch $@
 
@@ -3210,7 +3210,7 @@ check-session: $(B)/runbox $(B)/test_session $(B)/test_dom0_paths $(B)/test_moni
 	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_dmcrypt
 
 # The installer's tests alone: the answer file, the wizard, the lay-down.
-check-installer: $(B)/test_answer $(B)/test_appliance $(B)/test_appliance_release $(B)/test_provision $(B)/test_media_key
+check-installer: $(B)/test_answer $(B)/test_appliance $(B)/test_appliance_release $(B)/test_provision $(B)/test_media_done
 	@echo "=== Running answer-file parser tests ==="
 	@$(B)/test_answer
 	@echo "=== Running install wizard test (scripted answers, fixture disk) ==="
@@ -3221,8 +3221,8 @@ check-installer: $(B)/test_answer $(B)/test_appliance $(B)/test_appliance_releas
 	@$(B)/test_appliance_release
 	@echo "=== Running the provisioner test (its image half needs root) ==="
 	@$(B)/test_provision
-	@echo "=== Running media-init key test (Esc reboots, Enter powers off) ==="
-	@$(B)/test_media_key
+	@echo "=== Running media-init Done test (reboot, shell, shutdown) ==="
+	@$(B)/test_media_done
 
 # Boots the M6 EFI stub under qemu/OVMF and drives its console.
 # Needs only qemu + edk2 (no disk, no root, no kvm); skips otherwise.

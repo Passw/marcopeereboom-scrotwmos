@@ -6656,7 +6656,7 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		uv[7] = NULL;
 		(void)setenv("SWM_XBPS", ADD_STANDIN, 1);
 		ok = ok && run_log("lu4", NULL, NULL, uv) == 0 &&
-		    logged("lu4", "[2/2] Updating roots 1-3\n") &&
+		    logged("lu4", "[2/2] Updating roots: 3\n") &&
 		    !logged_quiet("lu4", "xbps: done") &&
 		    root_holds(smnt, m, own, "added", got, sizeof(got)) &&
 		    strcmp(got, UPDATED) == 0 &&
