@@ -1188,8 +1188,13 @@ test_export(void)
 		    "OK of its seq and R");
 		if (got != -1)
 			(void)close(got);
-	} else
+	} else {
+		/* The EXPORTX answered all the same, for the legs after. */
+		xanswer(1, seq, VGF_KIND, 9, -1);
+		frames();
+		(void)creply(comp1, 3, 70, &code, &got);
 		fprintf(stderr, "  skip: no /dev/udmabuf: the dma-buf leg\n");
+	}
 
 	/* A code not OK goes as it is: no EXPORTX. */
 	cexport(comp1, 4, 71);

@@ -1747,8 +1747,8 @@ main(void)
 					    "the VMM holds and no session does "
 					    "is refused by the server");
 				} else
-					printf("  (skip: no group held but "
-					    "our own to refuse)\n");
+					tally_skip_note(1, "no group held but "
+					    "our own to refuse");
 			}
 
 			memset(&rr, 0, sizeof(rr));

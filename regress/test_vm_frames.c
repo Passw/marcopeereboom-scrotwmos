@@ -649,7 +649,7 @@ dmabufs(void)
 	int			 peer, fd, buf, start;
 
 	if ((buf = udmabuf(2)) < 0) {
-		tally_skip_note(2, "/dev/udmabuf does not open (%s): a dma-buf "
+		tally_skip_note(3, "/dev/udmabuf does not open (%s): a dma-buf "
 		    "through the channel", strerror(errno));
 		return;
 	}

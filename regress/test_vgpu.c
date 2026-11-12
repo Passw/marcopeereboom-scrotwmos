@@ -2457,8 +2457,8 @@ test_map(void)
 	    "a sealed memfd a page short: the device ends, closed");
 	(void)close(mfd);
 	if ((fd2 = udmabuf_of(4096)) == -1)
-		printf("  skip: a dma-buf a page short: /dev/udmabuf does not "
-		    "open here\n");
+		tally_skip_note(1, "a dma-buf a page short: /dev/udmabuf "
+		    "does not open here");
 	else {
 		tally_check(map_refused(OK, VGW_CACHE_WC, 8192, &fd2, 1, 0),
 		    "a dma-buf a page short: the device ends, closed");

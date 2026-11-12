@@ -882,7 +882,7 @@ iris(void)
 
 	printf("\n--- iris's layout and dom0's make, on i915 ---\n");
 	if ((fd = i915_node()) < 0 || (g = gbm_create_device(fd)) == NULL) {
-		tally_skip_note(4, "no i915 render node: 4 modifiers");
+		tally_skip_note(5, "no i915 render node: 4 modifiers, the count made");
 		if (fd >= 0)
 			(void)close(fd);
 		return;

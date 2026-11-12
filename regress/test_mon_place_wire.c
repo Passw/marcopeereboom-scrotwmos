@@ -1443,6 +1443,11 @@ place_rows(void)
 		tally_check(0, "place: the place, its headers and a home");
 		return;
 	}
+	/* The home's points are its clones, as on dom0. */
+	if ((place_probe(pdfd) & BACKUP_P_CLONE) == 0) {
+		tally_skip_note(43, "place: no reflink here");
+		return;
+	}
 	rig_init(&r, PLACE_JOB_COPY, -1);
 	rc = pjob(&r, PLACE_JOB_COPY, 1);
 	tally_check(rc == PLACE_COPIED && r.o.whole && copy_is(1),
