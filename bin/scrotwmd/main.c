@@ -1484,8 +1484,16 @@ bus_handle_enter(struct bus_msg *msg)
 		bus_keyboard.xkb_state = fresh;
 	}
 
+	/*
+	 * Keyboard focus: the host's to give, so set past any grab.  An
+	 * open menu's grab ignores an enter (xdg_keyboard_grab_enter), so
+	 * the keys stayed with the menu's window after the host focused
+	 * another; the grab still forwards them to the focused surface
+	 * (xdg_keyboard_grab_key).  The menu stays open, and has the keys
+	 * again when its window is entered again.
+	 */
 	memset(&mods, 0, sizeof(mods));
-	wlr_seat_keyboard_notify_enter(seat, surface, NULL, 0, &mods);
+	wlr_seat_keyboard_enter(seat, surface, NULL, 0, &mods);
 
 	/*
 	 * The window the host's pointer coordinates now belong to.  Pointer
@@ -1503,7 +1511,7 @@ bus_handle_leave(struct bus_msg *msg)
 {
 	(void)msg;
 	ptr_ss = NULL;
-	wlr_seat_keyboard_notify_clear_focus(seat);
+	wlr_seat_keyboard_clear_focus(seat);	/* past any grab, as an enter */
 	wlr_seat_pointer_notify_clear_focus(seat);
 	wlr_seat_pointer_notify_frame(seat);
 }

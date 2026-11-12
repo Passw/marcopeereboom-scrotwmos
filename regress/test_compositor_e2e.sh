@@ -27,7 +27,7 @@ LOCK_CLIENT="$(dirname "$TEST_CLIENT")/wl_lock_client"
 VKBD="$(dirname "$TEST_CLIENT")/wl_vkbd"
 XCLIENT="$(dirname "$TEST_CLIENT")/x11_test_client"
 
-PLAN=108
+PLAN=114
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 CLIENT_PID=""
@@ -2148,6 +2148,125 @@ EOF2
 		leg_stop "$QAPP"
 	fi
 	leg_stop "$QWM"
+fi
+
+# ── Test 9u: the keyboard follows the pointer off an open menu ──────
+#
+# An open menu's grab kept the keyboard on its window whatever focus
+# was set (xdg_keyboard_grab_enter does nothing): with gvim's menu open
+# and the pointer on Firefox, the keys still went to gvim.  The menu
+# stays open; the keys go to the window the pointer focused, and back
+# to the menu's when the pointer is back.  In a session (scrotwmd sets
+# the focus the host gives) and on the host (byol's windows).
+echo ""
+echo "--- test 9u: the keyboard follows the pointer off an open menu ---"
+
+# menu_leg <socket> <what>: two windows on socket, a menu open in the
+# one on the left, the pointer to the right one and back.
+menu_leg() {
+	_ms="$1"; _mw="$2"
+	exec 8<> "$MFWORK/$_mw.a.cmd"
+	exec 9<> "$MFWORK/$_mw.b.cmd"
+	leg_spawn "$MFWORK" "$_ms" "$TESTAPP" -t first -d 30000 \
+	    < "$MFWORK/$_mw.a.cmd" > "$MFWORK/$_mw.a.log" &
+	MFA=$!
+	leg_started "$MFA"
+	wait_log '^CONFIGURED .*tiled' "$MFWORK/$_mw.a.log" 50 || true
+	leg_spawn "$MFWORK" "$_ms" "$TESTAPP" -t second -d 30000 \
+	    < "$MFWORK/$_mw.b.cmd" > "$MFWORK/$_mw.b.log" &
+	MFB=$!
+	leg_started "$MFB"
+	wait_log '^CONFIGURED .*tiled' "$MFWORK/$_mw.b.log" 50 || true
+	sleep 0.5
+	mfenv "$WLRCTL" pointer move -9000 -9000 || true
+	mfenv "$WLRCTL" pointer move 320 400 || true
+	mfenv "$WLRCTL" pointer click left || true
+	# The menu's window: the one the click on the left reached.
+	if wait_log '^BUTTON .* release' "$MFWORK/$_mw.a.log" 20; then
+		_mm=a; _mo=b; echo popup >&8
+	else
+		_mm=b; _mo=a; echo popup >&9
+	fi
+	wait_log '^POPUP_MAPPED' "$MFWORK/$_mw.$_mm.log" 50 || true
+
+	_ko=$(lines_matching "$MFWORK/$_mw.$_mo.log" '^KEY press')
+	_km=$(lines_matching "$MFWORK/$_mw.$_mm.log" '^KEY press')
+	mfenv "$WLRCTL" pointer move 640 0 || true
+	wait_log '^FOCUS_IN' "$MFWORK/$_mw.$_mo.log" 50 || true
+	mfenv "$WTYPE" -k x || true
+	if grep -q '^POPUP_MAPPED' "$MFWORK/$_mw.$_mm.log" &&
+	    wait_lines_above "$MFWORK/$_mw.$_mo.log" '^KEY press' "$_ko" 50 &&
+	    ! lines_above "$MFWORK/$_mw.$_mm.log" '^KEY press' "$_km"; then
+		pass "$_mw: keys reach the window the pointer moved to"
+	else
+		grep -v COMMITTED "$MFWORK/$_mw.a.log" "$MFWORK/$_mw.b.log" |
+		    sed 's/^/    /' | tail -8
+		fail "$_mw: keys reach the window the pointer moved to"
+	fi
+	if grep -q '^POPUP_MAPPED' "$MFWORK/$_mw.$_mm.log" &&
+	    ! grep -q '^POPUP_DONE' "$MFWORK/$_mw.$_mm.log"; then
+		pass "$_mw: the menu stays open"
+	else
+		fail "$_mw: the menu stays open"
+	fi
+
+	_km=$(lines_matching "$MFWORK/$_mw.$_mm.log" '^KEY press')
+	mfenv "$WLRCTL" pointer move -640 0 || true
+	sleep 0.5
+	mfenv "$WTYPE" -k y || true
+	if wait_lines_above "$MFWORK/$_mw.$_mm.log" '^KEY press' "$_km" 50 &&
+	    ! grep -q '^POPUP_DONE' "$MFWORK/$_mw.$_mm.log"; then
+		pass "$_mw: keys reach the menu's window again"
+	else
+		grep -v COMMITTED "$MFWORK/$_mw.$_mm.log" | sed 's/^/    /' |
+		    tail -6
+		fail "$_mw: keys reach the menu's window again"
+	fi
+	exec 8>&- 9>&-
+	leg_stop "$MFA"
+	leg_stop "$MFB"
+}
+
+if [ -z "$WTYPE" ] || [ -z "$WLRCTL" ] || [ ! -x "$TESTAPP" ]; then
+	skip_note "need wtype, wlrctl and wl_testapp" 6
+else
+	MFWORK=$(mktemp -d)
+	leg_dir "$MFWORK"
+	cat > "$MFWORK/swm.conf" <<EOF2
+bar_enabled		= 0
+wayland_output_width	= 1280
+wayland_output_height	= 800
+session_isolation[pop]	= none
+session_daemon[pop]	= $SCROTWMD
+session_default		= pop
+EOF2
+	WLR_BACKENDS=headless \
+	WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+	XDG_RUNTIME_DIR="$MFWORK" \
+	"$SWM_WL" -f "$MFWORK/swm.conf" > "$MFWORK/wm.log" 2>&1 &
+	MFWM=$!
+	leg_started "$MFWM"
+	mfenv() {
+		env -u DISPLAY WAYLAND_DISPLAY="$MFHOST" \
+		    XDG_RUNTIME_DIR="$MFWORK" "$@" 2>> "$MFWORK/wm.log"
+	}
+	MFHOST=$(wl_socket "$MFWORK/wm.log" "$MFWORK" 100) || true
+	wait_log "wayland socket:" "$MFWORK/wm.log" 100 || true
+	MFSOCK=$(sed -n 's/.*wayland socket: //p' "$MFWORK/wm.log" | head -1)
+	if [ -z "$MFHOST" ] || [ -z "$MFSOCK" ]; then
+		tail -5 "$MFWORK/wm.log" | sed 's/^/    /'
+		for _mw in session host; do
+			fail "$_mw: keys reach the window the pointer moved to"
+			fail "$_mw: the menu stays open"
+			fail "$_mw: keys reach the menu's window again"
+		done
+	else
+		mkfifo "$MFWORK/session.a.cmd" "$MFWORK/session.b.cmd" \
+		    "$MFWORK/host.a.cmd" "$MFWORK/host.b.cmd"
+		menu_leg "$MFSOCK" session
+		menu_leg "$MFHOST" host
+	fi
+	leg_stop "$MFWM"
 fi
 
 # ── Test 10: surface cleanup on client exit ──────────────────────────

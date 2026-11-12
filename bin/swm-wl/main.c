@@ -1103,7 +1103,7 @@ unfocus_current(void)
 	 * flipped.
 	 */
 	if (!session_locked())
-		wlr_seat_keyboard_notify_clear_focus(seat);
+		wlr_seat_keyboard_clear_focus(seat);
 }
 
 /*
@@ -1300,7 +1300,7 @@ focus_view(struct wl_win *ww)
 		deactivate_constraint();
 		bus_session_send_enter(ww->bus_session,
 		    ww->bus_surface_id);
-		wlr_seat_keyboard_notify_clear_focus(seat);
+		wlr_seat_keyboard_clear_focus(seat);
 	} else if (ww->is_xwayland)
 		xwl_activate(ww, 1);
 	else if (ww->toplevel != NULL && ww->toplevel->base != NULL &&
@@ -1313,10 +1313,19 @@ focus_view(struct wl_win *ww)
 
 	border_update(ww, true);
 
+	/*
+	 * The keyboard goes with the focus, set past any grab, here and
+	 * wherever the focus clears.  An open menu's grab ignores an enter
+	 * (xdg_keyboard_grab_enter), so the keys stayed with the menu's
+	 * window after the pointer focused another; the grab still
+	 * forwards them to the focused surface (xdg_keyboard_grab_key).
+	 * The menu stays open, and has the keys again when its window has
+	 * the focus again.
+	 */
 	if (!wl_win_is_bus(ww)) {
 		kb = wlr_seat_get_keyboard(seat);
 		if (kb != NULL) {
-			wlr_seat_keyboard_notify_enter(seat, surface,
+			wlr_seat_keyboard_enter(seat, surface,
 			    kb->keycodes, kb->num_keycodes, &kb->modifiers);
 		} else {
 			/*
@@ -1326,7 +1335,7 @@ focus_view(struct wl_win *ww)
 			 * when a focused client exists.
 			 */
 			struct wlr_keyboard_modifiers mods = {0};
-			wlr_seat_keyboard_notify_enter(seat, surface,
+			wlr_seat_keyboard_enter(seat, surface,
 			    NULL, 0, &mods);
 		}
 
@@ -6408,7 +6417,7 @@ new_keyboard(struct wlr_input_device *device, enum key_trust trust)
 
 		focused_surface = wl_win_surface(fw);
 		if (!wl_win_is_bus(fw) && focused_surface != NULL)
-			wlr_seat_keyboard_notify_enter(seat, focused_surface,
+			wlr_seat_keyboard_enter(seat, focused_surface,
 			    kb->keycodes, kb->num_keycodes, &kb->modifiers);
 	}
 }
