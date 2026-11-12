@@ -1865,11 +1865,15 @@ else
 	else
 		fail "the package carries a VM kernel, or no build/"
 	fi
-	# The GSP firmware, its gpu-fw line verified, its files NVIDIA's
-	# at the graft's version.
+	# The GSP firmware, made here as nctx-mesa is, for make kernel
+	# makes neither: its gpu-fw line verified, its files NVIDIA's at
+	# the graft's version.
 	_fv=$(cut -d' ' -f1 "$ROOT/kernel/nvidia/upstream")
 	_fw=gpu-fw-ga10x-$_fv.cpio.zst
 	_fwt=gpu-fw-tu10x-$_fv.cpio.zst
+	if ! (cd "$ROOT" && make gpu-fw) > "$WORK/gpufw.log" 2>&1; then
+		tail -3 "$WORK/gpufw.log" | sed 's/^/    /'
+	fi
 	if sh "$KV" gpu-fw-ga10x "$OUT" > /dev/null 2>&1 &&
 	    sh "$KV" gpu-fw-tu10x "$OUT" > /dev/null 2>&1 &&
 	    zstd -dcq "$OUT/$_fw" | cpio -it --quiet 2> /dev/null |
