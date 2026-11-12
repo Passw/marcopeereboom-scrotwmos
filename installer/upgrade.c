@@ -1679,7 +1679,6 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 	}
 	if (byol_root_of(esp, root, sizeof(root)) != 0)
 		goto out;
-	printf("BYOL: root %s, ESP %s\n", dev_base(root), dev_base(esp));
 	(void)fflush(stdout);
 	if ((pass = byol_pass(passfile, &plen)) == NULL)
 		goto out;
@@ -1739,7 +1738,7 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 	 * lays each kernel's directory again, its seal not with it.
 	 */
 	if (bs.host && b[1])
-		printf("TPM: password at next boot, then sealed\n");
+		printf("NOTE: password required at next boot to reseal TPM\n");
 	if (rc != 0 && !bs.host && !refused && closed)
 		warnx("STOPPED: box still boots; swmtool update again");
 out:
@@ -6925,7 +6924,6 @@ byol_session(const char *esp, const char *efi, const char *passfile,
 	}
 	if (byol_root_of(esp, root, sizeof(root)) != 0)
 		goto out;
-	printf("BYOL: root %s, ESP %s\n", dev_base(root), dev_base(esp));
 	(void)fflush(stdout);
 	if ((pass = byol_pass(passfile, &plen)) == NULL)
 		goto out;
