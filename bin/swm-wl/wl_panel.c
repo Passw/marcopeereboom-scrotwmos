@@ -165,11 +165,14 @@ static int			 f2_n, f2_more, f2_sel;
 static char			 f2_ask[SWM_SESSION_NAME_MAX];
 static uint64_t			 f2_ms;		/* when f2 was sampled */
 static struct wl_event_source	*f2_timer;
-/* The GPU's last two samples, and each engine's busy, oldest first. */
+/*
+ * The GPU's last two samples, and each engine's busy, oldest first, by
+ * its name: kept as F2 closes, as the CPU's are, its closed seconds gaps.
+ */
 static struct helper_gpu_top	 f2g_was, f2g_now;
 static bool			 f2g_on;	/* sampled since F2 opened */
-static int			 f2g_hist[HELPER_GPU_ENGINES][PANEL_HIST];
-static int			 f2g_nhist[HELPER_GPU_ENGINES];
+static struct gpu_top_hist	 f2g_hist;
+_Static_assert(GPU_TOP_HIST == PANEL_HIST, "a GPU graph is F2's minute");
 
 /*
  * One counter of session name's cgroup: the file's first number, or the
@@ -290,30 +293,25 @@ f2_tenths(char *buf, size_t len, int v)
 }
 
 /*
- * The GPU from the monitor, onto each engine's graph; a reply refused or
- * no monitor leaves none, so no GPU is drawn.
+ * The GPU from the monitor, onto each engine's graph (gpu_top_hist_push);
+ * a reply refused or no monitor leaves none, so no GPU is drawn.
  */
 static void
 f2_gpu_sample(void)
 {
-	uint32_t	i;
-
 	if (privsep_monitor_fd < 0)
 		return;
 	f2g_was = f2g_now;
 	if (privsep_gpu_top(&f2g_now, 0) != 0)
 		memset(&f2g_now, 0, sizeof(f2g_now));
 	f2g_on = true;
-	for (i = 0; i < f2g_now.neng; i++) {
-		if (i >= f2g_was.neng ||
-		    strcmp(f2g_was.eng[i].name, f2g_now.eng[i].name) != 0)
-			f2g_nhist[i] = 0;
-		panel_hist_push(f2g_hist[i], &f2g_nhist[i],
-		    gpu_top_engine(&f2g_was, &f2g_now, i));
-	}
+	gpu_top_hist_push(&f2g_hist, &f2g_was, &f2g_now, session_now_ms());
 }
 
-/* F2 closed: the monitor's PMU events with it, the graphs anew. */
+/*
+ * F2 closed: the monitor's PMU events with it; the graphs kept, the time
+ * it is closed their gaps.
+ */
 static void
 f2_gpu_end(void)
 {
@@ -322,7 +320,6 @@ f2_gpu_end(void)
 	f2g_on = false;
 	memset(&f2g_was, 0, sizeof(f2g_was));
 	memset(&f2g_now, 0, sizeof(f2g_now));
-	memset(f2g_nhist, 0, sizeof(f2g_nhist));
 }
 
 /*
@@ -5138,11 +5135,16 @@ panel_graphs(const struct panel_grid *g, const float fg[4],
 	/* The GPU's engines, on their rows of the list; the scale 100 %. */
 	if (panel_open == 2 && f2_open[0] == '\0')
 		for (j = 0; j < (int)f2g_now.neng; j++) {
+			const int	*h;
+			int		 hn;
+
 			r = 5 + (F2_GPU_LINE + 1 + j - 1) * 2;
 			if (r > g->rows - 3)
 				break;
-			panel_graph(g, r, F2_GRAPH_COL, f2g_hist[j],
-			    f2g_nhist[j], 1000, fg, dim);
+			if ((h = gpu_top_hist_of(&f2g_hist,
+			    f2g_now.eng[j].name, &hn)) != NULL)
+				panel_graph(g, r, F2_GRAPH_COL, h, hn, 1000,
+				    fg, dim);
 		}
 	/*
 	 * F6's: a disk's reads and writes together on its row of the list,

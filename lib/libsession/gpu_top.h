@@ -161,4 +161,32 @@ int	gpu_top_engine(const struct helper_gpu_top *was,
 int	gpu_top_owner_busy(const struct helper_gpu_top *was,
 	    const struct helper_gpu_top *now, const char *owner);
 
+/*
+ * The compositor's last minute of each engine, a sample a second, kept
+ * by the engine's name: F2 closed is the PMU's events closed (gpu_top_end)
+ * but never its history, and an engine not read one second costs its own
+ * second alone.  ms of the last push; 0 none.
+ */
+#define GPU_TOP_HIST	60
+struct gpu_top_hist {
+	char		name[HELPER_GPU_ENGINES][HELPER_GPU_ENGINE_NAME];
+	int		v[HELPER_GPU_ENGINES][GPU_TOP_HIST];	/* oldest first */
+	int		n[HELPER_GPU_ENGINES];
+	uint64_t	ms;
+};
+
+/*
+ * One sample at ms onto h: first a GPU_TOP_NONE for each whole second
+ * since the last push past the first, F2's closed time, onto every
+ * engine kept; then each of now's engines' busy (gpu_top_engine), one
+ * new to h in a slot no engine of now holds, from empty; an engine kept
+ * but not in now, a GPU_TOP_NONE.
+ */
+void	gpu_top_hist_push(struct gpu_top_hist *h,
+	    const struct helper_gpu_top *was, const struct helper_gpu_top *now,
+	    uint64_t ms);
+/* name's history in h, its length in *n; NULL, *n 0, when none. */
+const int *gpu_top_hist_of(const struct gpu_top_hist *h, const char *name,
+	    int *n);
+
 #endif /* _SESSION_GPU_TOP_H_ */

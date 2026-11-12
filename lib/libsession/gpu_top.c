@@ -608,3 +608,94 @@ gpu_top_owner_busy(const struct helper_gpu_top *was,
 	}
 	return ((int)best);
 }
+
+/* v onto a history of GPU_TOP_HIST, oldest first, the oldest dropped. */
+static void
+hist_put(int *hist, int *n, int v)
+{
+	if (*n < GPU_TOP_HIST) {
+		hist[(*n)++] = v;
+		return;
+	}
+	memmove(hist, hist + 1, sizeof(hist[0]) * (GPU_TOP_HIST - 1));
+	hist[GPU_TOP_HIST - 1] = v;
+}
+
+/* name's slot in h; -1 none. */
+static int
+hist_slot(const struct gpu_top_hist *h, const char *name)
+{
+	int	i;
+
+	for (i = 0; i < HELPER_GPU_ENGINES; i++)
+		if (h->name[i][0] != '\0' &&
+		    strncmp(h->name[i], name, HELPER_GPU_ENGINE_NAME) == 0)
+			return (i);
+	return (-1);
+}
+
+/* Whether name is one of now's engines. */
+static int
+hist_in(const struct helper_gpu_top *now, const char *name)
+{
+	uint32_t	i;
+
+	for (i = 0; i < now->neng && i < HELPER_GPU_ENGINES; i++)
+		if (strncmp(now->eng[i].name, name,
+		    HELPER_GPU_ENGINE_NAME) == 0)
+			return (1);
+	return (0);
+}
+
+void
+gpu_top_hist_push(struct gpu_top_hist *h, const struct helper_gpu_top *was,
+    const struct helper_gpu_top *now, uint64_t ms)
+{
+	uint64_t	gap = 0;
+	uint32_t	i;
+	int		k, put[HELPER_GPU_ENGINES];
+
+	if (h->ms != 0 && ms > h->ms)
+		gap = (ms - h->ms + 500) / 1000;
+	gap = gap > 1 ? gap - 1 : 0;
+	if (gap > GPU_TOP_HIST)
+		gap = GPU_TOP_HIST;
+	for (k = 0; k < HELPER_GPU_ENGINES; k++) {
+		put[k] = 0;
+		for (i = 0; h->name[k][0] != '\0' && i < gap; i++)
+			hist_put(h->v[k], &h->n[k], GPU_TOP_NONE);
+	}
+	for (i = 0; i < now->neng && i < HELPER_GPU_ENGINES; i++) {
+		if ((k = hist_slot(h, now->eng[i].name)) == -1) {
+			for (k = 0; k < HELPER_GPU_ENGINES &&
+			    h->name[k][0] != '\0' && hist_in(now, h->name[k]);
+			    k++)
+				;
+			if (k == HELPER_GPU_ENGINES)
+				continue;
+			memcpy(h->name[k], now->eng[i].name,
+			    HELPER_GPU_ENGINE_NAME);
+			h->name[k][HELPER_GPU_ENGINE_NAME - 1] = '\0';
+			h->n[k] = 0;
+		}
+		hist_put(h->v[k], &h->n[k], gpu_top_engine(was, now, i));
+		put[k] = 1;
+	}
+	for (k = 0; k < HELPER_GPU_ENGINES; k++)
+		if (h->name[k][0] != '\0' && !put[k])
+			hist_put(h->v[k], &h->n[k], GPU_TOP_NONE);
+	h->ms = ms;
+}
+
+const int *
+gpu_top_hist_of(const struct gpu_top_hist *h, const char *name, int *n)
+{
+	int	k;
+
+	if ((k = hist_slot(h, name)) == -1) {
+		*n = 0;
+		return (NULL);
+	}
+	*n = h->n[k];
+	return (h->v[k]);
+}

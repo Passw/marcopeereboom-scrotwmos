@@ -496,13 +496,87 @@ test_xe(void)
 	gpu_top_end(&g);
 }
 
+/*
+ * The compositor's last minute: kept as F2 closes and opens again (the
+ * monitor's samples start over, gpu_top_end), the closed seconds gaps;
+ * an engine kept by name, so one not read one second costs that second
+ * alone, never the others' history; a minute at most.
+ */
+static void
+test_hist(void)
+{
+	static struct gpu_top_hist	h;
+	static struct helper_gpu_top	was, now;
+	const int			*v;
+	uint64_t			 ms = 1000;
+	int				 i, n, m;
+
+	memset(&h, 0, sizeof(h));
+	memset(&was, 0, sizeof(was));
+	memset(&now, 0, sizeof(now));
+	now.neng = 2;
+	(void)strlcpy(now.eng[0].name, "rcs0", sizeof(now.eng[0].name));
+	(void)strlcpy(now.eng[1].name, "vcs0", sizeof(now.eng[1].name));
+	for (i = 0; i < 10; i++, ms += 1000) {
+		was = now;
+		now.ns = ms * 1000000;
+		now.eng[0].busy += 500000000;	/* half busy */
+		gpu_top_hist_push(&h, &was, &now, ms);
+	}
+	v = gpu_top_hist_of(&h, "rcs0", &n);
+	tally_check(v != NULL && n == 10 && v[0] == GPU_TOP_NONE &&
+	    v[1] == 500 && v[9] == 500, "hist: ten seconds, the first unknown");
+
+	/* F2 closed 5 s: the monitor's anew, the graph kept. */
+	ms += 5000;
+	memset(&was, 0, sizeof(was));
+	now.ns = ms * 1000000;
+	gpu_top_hist_push(&h, &was, &now, ms);
+	v = gpu_top_hist_of(&h, "rcs0", &n);
+	tally_check(v != NULL && n == 16 && v[9] == 500 &&
+	    v[10] == GPU_TOP_NONE && v[14] == GPU_TOP_NONE &&
+	    v[15] == GPU_TOP_NONE, "hist: F2 opened again: the minute kept, "
+	    "its closed seconds gaps");
+	ms += 1000;
+	was = now;
+	now.ns = ms * 1000000;
+	now.eng[0].busy += 1000000000;
+	gpu_top_hist_push(&h, &was, &now, ms);
+	v = gpu_top_hist_of(&h, "rcs0", &n);
+	tally_check(v != NULL && n == 17 && v[1] == 500 && v[16] == 1000,
+	    "hist: busy again: onto the same graph");
+
+	/* rcs0 not read one second: vcs0 shifts to index 0, kept. */
+	(void)gpu_top_hist_of(&h, "vcs0", &m);
+	ms += 1000;
+	was = now;
+	now.ns = ms * 1000000;
+	now.neng = 1;
+	now.eng[0] = was.eng[1];
+	gpu_top_hist_push(&h, &was, &now, ms);
+	(void)gpu_top_hist_of(&h, "vcs0", &n);
+	v = gpu_top_hist_of(&h, "rcs0", &i);
+	tally_check(n == m + 1 && v != NULL && i == 18 &&
+	    v[17] == GPU_TOP_NONE && v[16] == 1000,
+	    "hist: an engine not read: its gap alone, none other's lost");
+
+	for (i = 0; i < 100; i++, ms += 1000) {
+		now.ns = ms * 1000000;
+		gpu_top_hist_push(&h, &now, &now, ms);
+	}
+	v = gpu_top_hist_of(&h, "vcs0", &n);
+	tally_check(v != NULL && n == GPU_TOP_HIST &&
+	    gpu_top_hist_of(&h, "bcs0", &m) == NULL && m == 0,
+	    "hist: a minute at most; an engine never seen none");
+}
+
 int
 main(void)
 {
 	const char	*tmp = getenv("TMPDIR");
 	char		 cmd[PATH_MAX + 16];
 
-	tally_plan(29);
+	tally_plan(34);
 	printf("F2's GPU:\n");
 	(void)snprintf(root, sizeof(root), "%s/test_gpu_top.XXXXXX",
 	    tmp != NULL && *tmp != '\0' ? tmp : "/tmp");
@@ -516,6 +590,7 @@ main(void)
 	test_dirfd();
 	test_busy();
 	test_xe();
+	test_hist();
 	(void)snprintf(cmd, sizeof(cmd), "rm -rf '%s'", root);
 	if (system(cmd) != 0)
 		warnx("%s: not removed", root);
