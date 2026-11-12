@@ -56,7 +56,6 @@ struct f9_dev {
 	char		given[HELPER_GPU_USER];	/* "dom0", a VM, "" none */
 	char		state[32];
 	int		rom;		/* its record in roms, -1 */
-	bool		absent;		/* a record's row: no card */
 	bool		bridge;		/* a bridge's row: last */
 	int		meas;		/* F9_MEAS_* */
 	char		meas_w[64];	/* its measure's step, "" none */
@@ -67,11 +66,14 @@ struct f9_table {
 	struct f9_dev	d[F9_DEVS];
 	int		n, more;	/* rows; functions past F9_DEVS */
 	bool		measuring;	/* a NIC's measure runs */
+	int		nrec;		/* the records' table's rows */
+	int		rlines;		/* its lines (f9_rom_lines) */
 };
 
 /*
- * Where F9's scrolled lines are: the first shown, the row selected.
- * Past the table's header, the header stays on the first line.
+ * Where F9's scrolled lines are: the first shown, the row selected, one
+ * list: the records' rows, then the devices'.  Past the device table's
+ * header, the header stays on the first line.
  */
 struct f9_view {
 	int		top, sel;
@@ -93,7 +95,8 @@ struct f9_view {
 struct f9_detail {
 	char		addr[16];	/* the row open; "" the table */
 	uint16_t	vendor, device;
-	bool		absent;		/* a record's row */
+	bool		rec;		/* a record's: addr, ids and kind its */
+	uint32_t	kind;		/* HELPER_ROM_KIND_*, a record's */
 	char		l[F9_DLINES][F9_DCOLS];
 	int		n;
 	int		top;		/* first screen line shown */
@@ -130,24 +133,26 @@ struct f9_detail {
  * function's dev_net_state words, or its measure's in NET_STATUS ns
  * (NULL: not read), a GPU's gpu_hand_label, the others' by driver.  Its
  * group's share and who has it from every function.  Each row its record
- * in GPU_ROMS roms (NULL: not read); a record of a card not in the box a
- * row after them, kind "record", state "not in box"; the bridges last,
- * kind "bridge".  Past F9_DEVS counted.
+ * in GPU_ROMS roms (NULL: not read), the records' table's rows counted;
+ * the bridges last, kind "bridge".  Past F9_DEVS counted.
  */
 void	f9_table_fill(struct f9_table *, const struct gpu_fn *, size_t,
 	    const struct helper_gpu_status *, const struct helper_gpu_roms *,
 	    const struct helper_net_status *);
 /*
- * The records' table of roms (NULL: not read) in t: its lines, a title,
- * a header and a line each record; line k into raw.
+ * The records' table of roms (NULL: not read) in t: its lines, a header
+ * and a line each record, or why none; line k into raw, record sel
+ * marked with '>' (-1 none).  A record's state its card's row's, or
+ * "not in box".
  */
 int	f9_rom_lines(const struct helper_gpu_roms *);
 void	f9_rom_line(const struct helper_gpu_roms *, const struct f9_table *,
-	    int, char *, size_t);
+	    int, int, char *, size_t);
 /*
  * The scrolled lines, rows of them shown, part lines above the table:
- * the part's, the table's header, its rows, "and N more".  v within the
- * table and the lines.
+ * the part's, the records' table its last t->rlines but the line under
+ * it, the table's header, its rows, "and N more".  v within the records
+ * and the rows, and the lines.
  */
 void	f9_view_fix(struct f9_view *, const struct f9_table *, int, int);
 /*
@@ -163,6 +168,9 @@ int	f9_view_key(struct f9_view *, const struct f9_table *, int, int,
  */
 int	f9_view_line(const struct f9_view *, const struct f9_table *, int,
 	    int, int, char *, size_t);
+/* v's record selected, or -1; its device row selected, or -1. */
+int	f9_view_rec(const struct f9_view *, const struct f9_table *);
+int	f9_view_dev(const struct f9_view *, const struct f9_table *);
 /* Whether lines are past the view, above and below. */
 void	f9_view_more(const struct f9_view *, const struct f9_table *, int,
 	    int, bool *, bool *);
@@ -185,13 +193,17 @@ int	f9_wrap_n(const char *, int, int);
 
 /* Opens t's row sel in d, scrolled to its top; -1 for no row. */
 int	f9_detail_open(struct f9_detail *, const struct f9_table *, int);
+/* Opens roms's record k in d, scrolled to its top; -1 for none. */
+int	f9_detail_rec(struct f9_detail *, const struct helper_gpu_roms *,
+	    int);
 /*
  * d's lines for its row in t: what it is, its group's functions, who has
  * it; a network function's state and measure, any's in GPU_STATUS gs its
  * role, ATS, row, paths, gate and cycle (F9's GPU part's, moved), its
  * record in roms (NULL: not read); the display GPU's preempt (the
  * panel's, "" none) and gs's hangs.  answer: the last answer of this
- * row, or NULL.  "<addr> gone" for a row no longer in t.
+ * row, or NULL.  "<addr> gone" for a row no longer in t.  A record's:
+ * each of its fields, its state and the device it binds in t.
  */
 void	f9_detail_fill(struct f9_detail *, const struct f9_table *,
 	    const struct helper_gpu_status *, const struct helper_gpu_roms *,

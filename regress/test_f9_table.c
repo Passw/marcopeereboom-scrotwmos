@@ -38,15 +38,19 @@
  *            its record), the Wi-Fi card in a shared group (each
  *            function of it), an accel not in the table, any other
  *            (class, driver, given to); a row gone
- *   nav      Enter opens the row selected, Esc leaves the table's view
- *            as it was; the detail scrolls, every line reachable
- *   records  a record of a card here on its row; one of a card not in
- *            the box, or of other ids at an address, a row last; a row
- *            with no GPU_STATUS keeps its record; a GPU the scan missed
+ *   nav      records then devices one list: Down past a record to
+ *            the rows; Enter opens the row selected, Esc leaves the
+ *            table's view as it was; Up back to the record, marked; the
+ *            detail scrolls, every line reachable
+ *   records  a record of a card here on its row; none a device row;
+ *            Enter on a record: each field, the device it binds and
+ *            its state, or not in box; other ids at an address said; a
+ *            row with no GPU_STATUS keeps its record; a GPU the scan missed
  *            a row; the GPUs past GPU_STATUS counted; a group past its
  *            line's room, "and N more"; a line past its wraps, a ~;
- *            the records' table: each record, its ids, source, watched,
- *            digest's start, day, its card's state or not in box
+ *            the records' table: a header, each record, its ids,
+ *            source, watched, digest's start, day, its card's state or
+ *            not in box, the one selected marked; no count line
  *   measure  a NIC not measured: m's row, Enter asks, y confirms;
  *            the measure VM given to by its name; each step on its row;
  *            OK: its approval asked, the sessions it ends; FAILED: again
@@ -266,6 +270,25 @@ open_at(const char *addr, const char *preempt, const char *answer)
 	return (true);
 }
 
+/* Record k of roms opened in d, filled and said. */
+static bool
+rec_open(int k)
+{
+	char	raw[RAW];
+	int	i, n;
+
+	if (f9_detail_rec(&d, &roms, k) != 0)
+		return (false);
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
+	n = f9_detail_lines(&d, WIDTH);
+	tally_detail("record %d, %d lines:", k, n);
+	for (i = -1; i < n; i++) {
+		f9_detail_line(&d, WIDTH, n, i, raw, sizeof(raw));
+		tally_detail("%s", raw);
+	}
+	return (true);
+}
+
 /* d's screen line i of rows is want. */
 static bool
 dline_is(int rows, int i, const char *want)
@@ -328,6 +351,7 @@ sel_line(const struct f9_view *v, int rows, int part)
 
 static void	detail_tests(void);
 static void	record_tests(void);
+static void	rom_add(const char *, uint16_t, uint16_t, uint32_t);
 static void	measure_tests(void);
 static void	words_tests(void);
 
@@ -788,24 +812,41 @@ detail_tests(void)
 	tally_check(ok, "detail: accel not in table; audio: class, driver, "
 	    "given to; row gone");
 
-	/* Enter opens the row selected; Esc leaves the table as it was. */
+	/*
+	 * One list, a record first: Down past it to the devices; Enter
+	 * opens the row selected; Esc leaves the table as it was; Up back
+	 * to the record, marked in its table's line.
+	 */
+	memset(&roms, 0, sizeof(roms));
+	rom_add("0000:02:00.0", 0x1002, 0x73bf, HELPER_ROM_KIND_ROM);
 	f9_table_fill(&t, fn, NUC, &gs, &roms, NULL);
 	memset(&v, 0, sizeof(v));
-	for (k = 0; k < 5; k++)
+	f9_rom_line(&roms, &t, f9_view_rec(&v, &t), 1, raw, sizeof(raw));
+	ok = t.nrec == 1 && f9_view_rec(&v, &t) == 0 &&
+	    f9_view_dev(&v, &t) == -1 && raw[0] == '>';
+	for (k = 0; k < 6; k++)
 		(void)f9_view_key(&v, &t, 20, 12, F9_DOWN);
-	ok = f9_detail_open(&d, &t, v.sel) == 0 &&
+	ok = ok && f9_view_rec(&v, &t) == -1 &&
+	    f9_detail_open(&d, &t, f9_view_dev(&v, &t)) == 0 &&
 	    strcmp(d.addr, "0000:00:14.3") == 0 && d.top == 0 && !d.ask;
 	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
 	d.addr[0] = '\0';	/* Esc, as wl_panel.c's */
 	f9_view_fix(&v, &t, 20, 12);
-	ok = ok && v.sel == 5 && line_is(&v, 20, 12, sel_line(&v, 20, 12),
+	ok = ok && f9_view_dev(&v, &t) == 5 && line_is(&v, 20, 12,
+	    sel_line(&v, 20, 12),
 	    "> 0000:00:14.3  wifi         8086:7e40  -     "
 	    "         7 shared    -             IOMMU group shared");
+	for (k = 0; k < 6; k++)
+		(void)f9_view_key(&v, &t, 20, 12, F9_UP);
+	f9_rom_line(&roms, &t, f9_view_rec(&v, &t), 1, raw, sizeof(raw));
+	ok = ok && f9_view_rec(&v, &t) == 0 && v.top <= 10 &&
+	    strncmp(raw, "> 0000:02:00.0  ROM", 19) == 0 &&
+	    f9_detail_rec(&d, &roms, f9_view_rec(&v, &t)) == 0 && d.rec;
 	memset(&roms, 0, sizeof(roms));
 	f9_table_fill(&t, fn, 0, NULL, &roms, NULL);
 	ok = ok && f9_detail_open(&d, &t, 0) == -1;
-	tally_check(ok, "nav: Enter opens row selected, Esc back to it; no "
-	    "row, none opened");
+	tally_check(ok, "nav: records then devices one list; Enter opens "
+	    "row selected, Esc back to it; no row, none opened");
 
 	/* Scrolled in 6 lines: every line reached, the marks of more. */
 	nuc_fill();
@@ -912,27 +953,28 @@ record_tests(void)
 	rom_add("0000:02:00.0", 0x1002, 0x73bf, HELPER_ROM_KIND_ROM);
 	rom_add("0000:01:00.1", 0x10de, 0x1111, HELPER_ROM_KIND_ROM);
 	tower_fill();
-	ok = t.n == 5 && t.d[0].rom == 0 && t.d[1].rom == -1 &&
-	    t.d[2].absent && t.d[2].rom == 2 && t.d[3].absent &&
-	    t.d[3].rom == 1 && t.d[4].bridge;
-	(void)f9_view_line(&(struct f9_view){ 0, 0 }, &t, 20, 0, 4, raw,
-	    sizeof(raw));
-	tally_detail("%s", raw);
-	ok = ok && strcmp(raw, "  0000:02:00.0  record       1002:73bf  -  "
-	    "            -           -             not in box") == 0;
-	ok = ok && open_at("0000:02:00.0", NULL, NULL) &&
+	ok = t.n == 3 && t.d[0].rom == 0 && t.d[1].rom == -1 &&
+	    t.d[2].bridge && t.nrec == 3 && t.rlines == 4;
+	for (i = 0; i < t.n; i++)
+		ok = ok && strcmp(t.d[i].addr, "0000:02:00.0") != 0;
+	ok = ok && rec_open(1) &&
 	    detail_is("Esc: devices", (const char *const[]){
-	    "  device     0000:02:00.0  record  1002:73bf",
-	    "  state      not in box",
-	    "  record     ROM approved 2026-10-26",
+	    "  record     0000:02:00.0  ROM  1002:73bf",
+	    "  subsystem  1458:4108",
+	    "  approved   here 2026-10-26",
 	    "  source     card",
 	    "  watched    62 of 1024 KiB",
 	    "  sha256     ab00000000000000000000000000000000000000000000000"
 	    "0000000000000cd",
-	    "  subsystem  1458:4108",
+	    "  device     not in box",
+	    "  state      not in box",
 	    NULL });
-	tally_check(ok, "records: card not in box, other ids: rows last; "
-	    "Enter: source, watched, sha256, day");
+	ok = ok && rec_open(0) &&
+	    dline_is(20, 6, "  device     0000:01:00.0  gpu  10de:2684  "
+	    "vfio-pci") && dline_is(20, 7, "  state      held: no ROM "
+	    "record");
+	tally_check(ok, "records: no device rows; Enter on a record: each "
+	    "field, its device and state");
 
 	/* Its audio, no GPU_STATUS: the other ids said; the GPU's kept. */
 	ok = open_at("0000:01:00.1", NULL, NULL) &&
@@ -945,14 +987,13 @@ record_tests(void)
 	    dline_is(20, 5, "  record     ROM approved 2026-10-26") &&
 	    dline_is(20, 6, "  source     card") &&
 	    f9_detail_lines(&d, WIDTH) == 10;
-	/* Opened on the record row: its own, not its address's card. */
+	/* Opened on its record: its own, not its address's card. */
 	tower_fill();
-	(void)f9_detail_open(&d, &t, 2);
-	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
-	ok = ok && dline_is(20, 0, "  device     0000:01:00.1  record  "
-	    "10de:1111");
+	ok = ok && rec_open(2) && dline_is(20, 0, "  record     "
+	    "0000:01:00.1  ROM  10de:1111") &&
+	    dline_is(20, 6, "  device     not in box");
 	tally_check(ok, "records: other ids at address said; no GPU_STATUS, "
-	    "record kept; record row opens its own");
+	    "record kept; record opens its own");
 
 	/* A GPU the monitor has, the scan not: a row of its own. */
 	memset(&roms, 0, sizeof(roms));
@@ -1020,10 +1061,9 @@ static bool
 rom_table_ok(void)
 {
 	static const char *const	want[] = {
-		"  records  3",
 		"  record        kind  ids        source     watch KiB   "
 		    "sha256    approved            state",
-		"  0000:01:00.0  ROM   10de:2684  card       62 of 1024  "
+		"> 0000:01:00.0  ROM   10de:2684  card       62 of 1024  "
 		    "ab000000  here 2026-10-26     held: no ROM record",
 		"  0000:02:00.0  ROM   1002:73bf  card       62 of 1024  "
 		    "ab000000  here 2026-10-26     not in box",
@@ -1042,34 +1082,34 @@ rom_table_ok(void)
 	roms.r[2].how = GPU_ROM_HOW_INSTALL;
 	tower_fill();
 	n = f9_rom_lines(&roms);
-	ok = n == 5;
-	for (k = 0; k < n && k < 5; k++) {
-		f9_rom_line(&roms, &t, k, raw, sizeof(raw));
+	ok = n == 4;
+	for (k = 0; k < n && k < 4; k++) {
+		f9_rom_line(&roms, &t, 0, k, raw, sizeof(raw));
 		tally_detail("%s", raw);
 		if (strcmp(raw, want[k]) != 0 || strlen(raw) > WIDTH) {
 			tally_detail("    want: \"%s\"", want[k]);
 			ok = false;
 		}
 	}
-	f9_rom_line(&roms, &t, n, raw, sizeof(raw));
+	f9_rom_line(&roms, &t, 0, n, raw, sizeof(raw));
 	ok = ok && raw[0] == '\0';
+	f9_rom_line(&roms, &t, -1, 1, raw, sizeof(raw));
+	ok = ok && raw[0] == ' ';
 	roms.more = 2;
-	f9_rom_line(&roms, &t, 0, raw, sizeof(raw));
-	ok = ok && strcmp(raw, "  records  5") == 0 &&
-	    f9_rom_lines(&roms) == 6;
-	f9_rom_line(&roms, &t, 5, raw, sizeof(raw));
+	ok = ok && f9_rom_lines(&roms) == 5;
+	f9_rom_line(&roms, &t, 0, 4, raw, sizeof(raw));
 	ok = ok && strcmp(raw, "  and 2 more") == 0;
-	f9_rom_line(NULL, &t, 0, raw, sizeof(raw));
+	f9_rom_line(NULL, &t, -1, 0, raw, sizeof(raw));
 	ok = ok && f9_rom_lines(NULL) == 1 &&
 	    strcmp(raw, "  records  not read: no monitor") == 0;
-	f9_rom_line(NULL, &t, 1, raw, sizeof(raw));
+	f9_rom_line(NULL, &t, -1, 1, raw, sizeof(raw));
 	ok = ok && raw[0] == '\0';
 	roms.status = HELPER_ROMS_NO_WORLD;
-	f9_rom_line(&roms, &t, 0, raw, sizeof(raw));
+	f9_rom_line(&roms, &t, -1, 0, raw, sizeof(raw));
 	ok = ok && f9_rom_lines(&roms) == 1 &&
 	    strcmp(raw, "  records  none: no world swmdata") == 0;
 	memset(&roms, 0, sizeof(roms));
-	f9_rom_line(&roms, &t, 0, raw, sizeof(raw));
+	f9_rom_line(&roms, &t, -1, 0, raw, sizeof(raw));
 	ok = ok && strcmp(raw, "  records  none") == 0;
 	return (ok);
 }

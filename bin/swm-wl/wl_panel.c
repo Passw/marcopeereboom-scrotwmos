@@ -3818,8 +3818,8 @@ f9_part_line(int i, const char *note, char *raw, size_t len)
 		f9_wrap(note, panel_width - 2, 2, i, raw, len);
 		return;
 	}
-	f9_rom_line(f9_roms_ok ? &f9_roms : NULL, &f9t, i - f9_note_n - 1,
-	    raw, len);
+	f9_rom_line(f9_roms_ok ? &f9_roms : NULL, &f9t, f9_view_rec(&f9v,
+	    &f9t), i - f9_note_n - 1, raw, len);
 }
 
 static void
@@ -3848,10 +3848,12 @@ f9_line(char *raw, size_t len, int idx)
 	if (idx == 0) {
 		/* Drawn first: the selection kept in the table as it is now. */
 		f9_view_fix(&f9v, &f9t, f9_rows(), f9_part());
+		k = f9_view_dev(&f9v, &f9t);
 		(void)snprintf(raw, len, "Up/Down selects    Enter opens    "
-		    "%sDelete evicts    PgUp PgDn scroll    Esc closes",
-		    f9v.sel < f9t.n && f9t.d[f9v.sel].meas == F9_MEAS_CAN ?
-		    "m measures    " : "");
+		    "%s%sPgUp PgDn scroll    Esc closes",
+		    k >= 0 && f9t.d[k].meas == F9_MEAS_CAN ?
+		    "m measures    " : "",
+		    f9_view_rec(&f9v, &f9t) >= 0 ? "Delete evicts    " : "");
 	}
 	else if (idx == 1)
 		(void)snprintf(raw, len, "  %-8s %s", "cpu", f9_cpu[0] != '\0' ?
@@ -3880,10 +3882,10 @@ f9_line(char *raw, size_t len, int idx)
 }
 
 /*
- * Delete asks to evict the selected row's record, a card's here or one
- * not in the box; y then evicts it (GPU_REVOKE), any other key asks no
- * more.  A real keyboard's alone, on an F9 a real keyboard opened and
- * drew, as the approval's.
+ * Delete asks to evict the record selected in the records' table, a
+ * card's here or one not in the box; y then evicts it (GPU_REVOKE), any
+ * other key asks no more.  A real keyboard's alone, on an F9 a real
+ * keyboard opened and drew, as the approval's.
  */
 static bool
 f9_evict_key(xkb_keysym_t sym, bool real)
@@ -3917,11 +3919,11 @@ f9_evict_key(xkb_keysym_t sym, bool real)
 	}
 	f9_answer_tag = "EVICT";
 	f9_answer[0] = '\0';
-	if (!f9_roms_ok || f9v.sel >= f9t.n || f9t.d[f9v.sel].rom < 0 ||
-	    (uint32_t)f9t.d[f9v.sel].rom >= f9_roms.n)
+	/* A record's row of the records' table: its record. */
+	if (!f9_roms_ok || f9_view_rec(&f9v, &f9t) < 0)
 		(void)strlcpy(f9_answer, "no record", sizeof(f9_answer));
 	else
-		f9_ev = f9_roms.r[f9t.d[f9v.sel].rom];
+		f9_ev = f9_roms.r[f9_view_rec(&f9v, &f9t)];
 	f9_appr_build();
 	panel_draw();
 	return (true);
@@ -4005,17 +4007,18 @@ f9_detail_keys(xkb_keysym_t sym, bool real)
 }
 
 /*
- * A key on F9: Up and Down select a row of the device table, the lines
- * scrolled to it; Enter opens the row; m opens a network card not
- * measured and asks to measure it; Page Up and Page Down scroll a page;
- * only a real keyboard's on an F9 a real keyboard opened, as F1's.
+ * A key on F9: Up and Down select a record's row or a device's, one
+ * list, the lines scrolled to it; Enter opens it; m opens a network
+ * card not measured and asks to measure it; Page Up and Page Down
+ * scroll a page; only a real keyboard's on an F9 a real keyboard
+ * opened, as F1's.
  * Opened, f9_detail_keys; Esc (panel_key) goes back.
  */
 static void
 f9_key(xkb_keysym_t sym, bool real)
 {
 	bool	m;
-	int	key;
+	int	key, dev = f9_view_dev(&f9v, &f9t);
 
 	if (panel_real && !real) {
 		warnx("panel 9: a client's keyboard cannot scroll");
@@ -4027,10 +4030,20 @@ f9_key(xkb_keysym_t sym, bool real)
 	}
 	if (f9_evict_key(sym, real))
 		return;
-	m = sym == XKB_KEY_m && f9v.sel < f9t.n &&
-	    f9t.d[f9v.sel].meas == F9_MEAS_CAN;
+	m = sym == XKB_KEY_m && dev >= 0 && f9t.d[dev].meas == F9_MEAS_CAN;
+	/* Enter on a record's row: its record. */
+	if ((sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) &&
+	    f9_detail_rec(&f9d, f9_roms_ok ? &f9_roms : NULL,
+	    f9_view_rec(&f9v, &f9t)) == 0) {
+		warnx("panel 9: opening record %s", f9d.addr);
+		f9_answer[0] = f9_answer_at[0] = '\0';
+		f9_appr_build();
+		f9_detail_sample();
+		panel_draw();
+		return;
+	}
 	if ((sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter || m) &&
-	    f9_detail_open(&f9d, &f9t, f9v.sel) == 0) {
+	    f9_detail_open(&f9d, &f9t, dev) == 0) {
 		warnx("panel 9: opening device %s", f9d.addr);
 		f9_answer[0] = f9_answer_at[0] = '\0';
 		f9_appr_build();
