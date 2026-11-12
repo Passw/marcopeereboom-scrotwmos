@@ -608,8 +608,9 @@ own_ns(void)
 
 /*
  * In a mount namespace -- a user's own namespace when not root -- a
- * passwd line on the trunk's uid.  Skipped where no user namespace is
- * given (a kernel or an LSM refusing it).
+ * passwd line on the trunk's uid and one on a NIC measure's: each
+ * config refused.  Skipped where no user namespace is given (a kernel
+ * or an LSM refusing it).
  */
 static void
 test_config_real_user(void)
@@ -621,8 +622,10 @@ test_config_real_user(void)
 
 	if ((fd = mkstemp(path)) == -1 ||
 	    dprintf(fd, "root:x:0:0::/root:/bin/sh\n"
-	    "squat:x:%u:%u::/:/bin/sh\n", (unsigned)NET_TRUNK_UID,
-	    (unsigned)NET_TRUNK_UID) < 0)
+	    "squat:x:%u:%u::/:/bin/sh\n"
+	    "squat2:x:%u:%u::/:/bin/sh\n", (unsigned)NET_TRUNK_UID,
+	    (unsigned)NET_TRUNK_UID, (unsigned)NET_NICM_UID,
+	    (unsigned)NET_NICM_UID) < 0)
 		exit(1);
 	(void)close(fd);
 	if ((pid = fork()) == 0) {
@@ -633,7 +636,11 @@ test_config_real_user(void)
 		    mount(path, "/etc/passwd", NULL, MS_BIND, NULL) != 0)
 			_exit(2);
 		/* exit, not _exit: a coverage build writes its counts. */
-		exit(net_trunk_config(&cfg, "/x", err, sizeof(err)) == -1 &&
+		if (net_trunk_config(&cfg, "/x", err, sizeof(err)) != -1 ||
+		    strstr(err, "real user") == NULL)
+			exit(1);
+		err[0] = '\0';
+		exit(net_nicm_config(&cfg, "/x", err, sizeof(err)) == -1 &&
 		    strstr(err, "real user") != NULL ? 0 : 1);
 	}
 	st = -1;
@@ -645,7 +652,7 @@ test_config_real_user(void)
 		return;
 	}
 	tally_check(WIFEXITED(st) && WEXITSTATUS(st) == 0,
-	    "config: the trunk's uid in passwd: refused");
+	    "config: the trunk's uid, a NIC measure's, in passwd: refused");
 }
 
 /* --- the sync channel ----------------------------------------------------- */
