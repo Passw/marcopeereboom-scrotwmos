@@ -1093,20 +1093,115 @@ new_toplevel_handler(struct wl_listener *listener, void *data)
 	    (unsigned long long)ss->surface_id);
 }
 
+/*
+ * A menu: its own scene tree under its parent's, so it is drawn in the
+ * frame the host reads back and the pointer's hit test finds it.  A
+ * toplevel's base->data is its swd_surface, a popup's its tree.
+ */
+struct swd_popup {
+	struct wlr_xdg_popup	*popup;
+	struct wl_listener	 commit;
+	struct wl_listener	 tree_gone;
+	struct wl_listener	 destroy;
+};
+
+/*
+ * On the initial commit the popup has its configure, or it never maps
+ * (wlroots sends none of its own), placed inside its toplevel's window:
+ * the host shows that window's region alone.
+ */
+static void
+popup_handle_commit(struct wl_listener *listener, void *data)
+{
+	struct swd_popup	*sp;
+	struct wlr_xdg_surface	*top;
+	struct wlr_box		 box;
+
+	(void)data;
+	sp = wl_container_of(listener, sp, commit);
+	if (!sp->popup->base->initial_commit)
+		return;
+
+	top = sp->popup->base;
+	while (top != NULL && top->role == WLR_XDG_SURFACE_ROLE_POPUP)
+		top = top->popup->parent != NULL ?
+		    wlr_xdg_surface_try_from_wlr_surface(top->popup->parent) :
+		    NULL;
+	if (top != NULL) {
+		box = top->current.geometry;	/* surface-local */
+		if (box.width > 0 && box.height > 0) {
+			wlr_xdg_popup_unconstrain_from_box(sp->popup, &box);
+			return;
+		}
+	}
+	wlr_xdg_surface_schedule_configure(sp->popup->base);
+}
+
+/* Its tree went with its parent's: no child menu finds it any more. */
+static void
+popup_handle_tree_gone(struct wl_listener *listener, void *data)
+{
+	struct swd_popup	*sp;
+
+	(void)data;
+	sp = wl_container_of(listener, sp, tree_gone);
+	sp->popup->base->data = NULL;
+	wl_list_remove(&sp->tree_gone.link);
+	wl_list_init(&sp->tree_gone.link);
+}
+
+static void
+popup_handle_destroy(struct wl_listener *listener, void *data)
+{
+	struct swd_popup	*sp;
+
+	(void)data;
+	sp = wl_container_of(listener, sp, destroy);
+	wl_list_remove(&sp->commit.link);
+	wl_list_remove(&sp->tree_gone.link);
+	wl_list_remove(&sp->destroy.link);
+	free(sp);
+}
+
 static void
 new_popup_handler(struct wl_listener *listener, void *data)
 {
 	struct wlr_xdg_popup	*popup = data;
+	struct wlr_xdg_surface	*parent;
+	struct wlr_scene_tree	*parent_tree, *tree;
+	struct swd_surface	*ss;
+	struct swd_popup	*sp;
 
-	/*
-	 * For now, let the scene graph handle popups.  They render
-	 * as part of their parent surface's subtree and get frame-done
-	 * callbacks through the scene graph.
-	 *
-	 * Future: forward popup geometry to compositor for proper
-	 * positioning when the parent is tiled on the host side.
-	 */
-	(void)popup;
+	(void)listener;
+	parent = popup->parent != NULL ?
+	    wlr_xdg_surface_try_from_wlr_surface(popup->parent) : NULL;
+	if (parent == NULL || parent->data == NULL)
+		return;
+	if (parent->role == WLR_XDG_SURFACE_ROLE_TOPLEVEL) {
+		ss = parent->data;
+		parent_tree = ss->scene_tree;
+	} else
+		parent_tree = parent->data;
+	if (parent_tree == NULL)
+		return;
+
+	if ((sp = calloc(1, sizeof(*sp))) == NULL) {
+		wlr_log(WLR_ERROR, "popup: calloc failed");
+		return;
+	}
+	if ((tree = wlr_scene_xdg_surface_create(parent_tree,
+	    popup->base)) == NULL) {
+		free(sp);
+		return;
+	}
+	popup->base->data = tree;
+	sp->popup = popup;
+	sp->commit.notify = popup_handle_commit;
+	wl_signal_add(&popup->base->surface->events.commit, &sp->commit);
+	sp->tree_gone.notify = popup_handle_tree_gone;
+	wl_signal_add(&tree->node.events.destroy, &sp->tree_gone);
+	sp->destroy.notify = popup_handle_destroy;
+	wl_signal_add(&popup->events.destroy, &sp->destroy);
 }
 
 /* --- layer shell lifecycle ----------------------------------------------- */

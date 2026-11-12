@@ -27,7 +27,7 @@ LOCK_CLIENT="$(dirname "$TEST_CLIENT")/wl_lock_client"
 VKBD="$(dirname "$TEST_CLIENT")/wl_vkbd"
 XCLIENT="$(dirname "$TEST_CLIENT")/x11_test_client"
 
-PLAN=104
+PLAN=106
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 CLIENT_PID=""
@@ -2068,6 +2068,86 @@ EOF
 	kill "$OWM" 2> /dev/null || true
 	wait "$OWM" 2> /dev/null || true
 	rm -rf "$OWORK"
+fi
+
+# ── Test 9t: a session's menu maps and is drawn ─────────────────────
+#
+# An xdg_popup maps only after its configure, and the compositor sends
+# it: wlroots sends none of its own.  scrotwmd sent none, so no menu of
+# a session's program opened (gvim's, Firefox's, Chromium's).  The menu
+# is wl_testapp's, its top right marker green: no green is anywhere
+# else in that window's left part.
+echo ""
+echo "--- test 9t: a session's menu maps and is drawn ---"
+
+if [ -z "$GRIM" ] || [ -z "$WLRCTL" ] || [ ! -x "$TESTAPP" ]; then
+	skip_note "need grim, wlrctl and wl_testapp" 2
+else
+	QWORK=$(mktemp -d)
+	leg_dir "$QWORK"
+	cat > "$QWORK/swm.conf" <<EOF2
+bar_enabled		= 0
+wayland_output_width	= 1280
+wayland_output_height	= 800
+session_isolation[pop]	= none
+session_daemon[pop]	= $SCROTWMD
+session_default		= pop
+EOF2
+	WLR_BACKENDS=headless \
+	WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+	XDG_RUNTIME_DIR="$QWORK" \
+	"$SWM_WL" -f "$QWORK/swm.conf" > "$QWORK/wm.log" 2>&1 &
+	QWM=$!
+	leg_started "$QWM"
+	qenv() {
+		env -u DISPLAY WAYLAND_DISPLAY="$QHOST" \
+		    XDG_RUNTIME_DIR="$QWORK" "$@" 2>> "$QWORK/wm.log"
+	}
+	QHOST=$(wl_socket "$QWORK/wm.log" "$QWORK" 100) || true
+	wait_log "wayland socket:" "$QWORK/wm.log" 100 || true
+	QSOCK=$(sed -n 's/.*wayland socket: //p' "$QWORK/wm.log" | head -1)
+	if [ -z "$QHOST" ] || [ -z "$QSOCK" ]; then
+		tail -5 "$QWORK/wm.log" | sed 's/^/    /'
+		fail "a session's menu maps"
+		fail "a session's menu is drawn"
+	else
+		mkfifo "$QWORK/cmd"
+		exec 8<> "$QWORK/cmd"
+		env -u DISPLAY WAYLAND_DISPLAY="$QSOCK" \
+		    XDG_RUNTIME_DIR="$QWORK" \
+		    "$TESTAPP" -t menu -c 336699 -d 30000 \
+		    < "$QWORK/cmd" > "$QWORK/app.log" 2>&1 &
+		QAPP=$!
+		leg_started "$QAPP"
+		wait_log '^CONFIGURED .*tiled' "$QWORK/app.log" 50 || true
+		sleep 0.5
+		qenv "$WLRCTL" pointer move -9000 -9000 || true
+		qenv "$WLRCTL" pointer move 640 400 || true
+		qenv "$WLRCTL" pointer click left || true
+		wait_log '^BUTTON .* release' "$QWORK/app.log" 50 || true
+		echo popup >&8
+		if wait_log '^POPUP_MAPPED' "$QWORK/app.log" 50; then
+			pass "a session's menu maps"
+		else
+			grep -v COMMITTED "$QWORK/app.log" | sed 's/^/    /' |
+			    tail -4
+			fail "a session's menu maps"
+		fi
+		sleep 1
+		qenv "$GRIM" -t ppm "$QWORK/shot.ppm" || true
+		qenv "$GRIM" -t png "$SHOTS/e2e_9t_session_menu.png" || true
+		if [ -s "$QWORK/shot.ppm" ] &&
+		    "$PPM_REGION" -c 00ff00 "$QWORK/shot.ppm" \
+		    0 0 1200 790 0.01 100 > "$QWORK/pop.txt" 2>&1; then
+			pass "a session's menu is drawn"
+		else
+			sed 's/^/    /' "$QWORK/pop.txt" 2> /dev/null
+			fail "a session's menu is drawn"
+		fi
+		exec 8>&-
+		leg_stop "$QAPP"
+	fi
+	leg_stop "$QWM"
 fi
 
 # ── Test 10: surface cleanup on client exit ──────────────────────────
