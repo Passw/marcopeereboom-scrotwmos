@@ -2819,18 +2819,15 @@ test_nicm(void)
 	    "nicm: past its bound with a scratch VM: killed, busy till its "
 	    "reap, the card to the hold");
 
-	/* F5's START: only a box with no network for want of a measurement. */
-	check(mon_nicm_start_gate(0, HELPER_NET_UPLINK_UNMEASURED) ==
-	    HELPER_NICM_OK && mon_nicm_start_gate(1,
-	    HELPER_NET_UPLINK_UNMEASURED) == HELPER_NICM_BUSY &&
-	    mon_nicm_start_gate(0, HELPER_NET_UPLINK_HELD) ==
-	    HELPER_NICM_BUSY && mon_nicm_start_gate(0,
-	    HELPER_NET_UPLINK_GATE) == HELPER_NICM_BUSY &&
-	    mon_nicm_start_gate(0, HELPER_NET_UPLINK_ROM) ==
-	    HELPER_NICM_BUSY && mon_nicm_start_gate(0,
-	    HELPER_NET_UPLINK_NONE) == HELPER_NICM_BUSY,
-	    "nicm: START: busy with a trunk on an allowed NIC, or another "
-	    "reason than not measured");
+	/* F9's START: a card not measured, whatever the trunk has. */
+	check(mon_nicm_start_gate(HELPER_NET_UPLINK_UNMEASURED) ==
+	    HELPER_NICM_OK && mon_nicm_start_gate(HELPER_NET_UPLINK_HELD) ==
+	    HELPER_NICM_BUSY && mon_nicm_start_gate(HELPER_NET_UPLINK_GATE) ==
+	    HELPER_NICM_BUSY && mon_nicm_start_gate(HELPER_NET_UPLINK_ROM) ==
+	    HELPER_NICM_BUSY && mon_nicm_start_gate(HELPER_NET_UPLINK_GROUP) ==
+	    HELPER_NICM_BUSY && mon_nicm_start_gate(HELPER_NET_UPLINK_NONE) ==
+	    HELPER_NICM_BUSY,
+	    "nicm: START: a card not measured; any other reason busy");
 	/* A lid shut meanwhile: one alert a measurement, not each ask. */
 	{
 		int	said = 0;

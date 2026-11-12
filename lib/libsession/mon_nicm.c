@@ -60,10 +60,10 @@ mon_nicm_busy(const struct mon_nicm *m)
 }
 
 uint32_t
-mon_nicm_start_gate(int trunk_nic, uint32_t uplink_why)
+mon_nicm_start_gate(uint32_t card_why)
 {
-	return (!trunk_nic && uplink_why == HELPER_NET_UPLINK_UNMEASURED ?
-	    HELPER_NICM_OK : HELPER_NICM_BUSY);
+	return (card_why == HELPER_NET_UPLINK_UNMEASURED ? HELPER_NICM_OK :
+	    HELPER_NICM_BUSY);
 }
 
 #define SLEEP_NICM	"sleep refused: NIC measuring"
@@ -246,7 +246,7 @@ mon_nicm_tick(struct mon_nicm *m, struct dev_box *box)
 		}
 		if (o->hand != GPU_HAND_CHECK)
 			break;
-		/* Held till F5's approval: not the cycle's, not the trunk's. */
+		/* Held till F9's approval: not the cycle's, not the trunk's. */
 		o->hand = GPU_HAND_HELD;
 		o->hand_why = GPU_HELD_MEASURED;
 		m->step = HELPER_NICM_STEP_OK;
@@ -379,80 +379,3 @@ mon_nicm_answer(uint32_t code)
 	return (code <= HELPER_NICM_MAX ? w[code] : "no monitor");
 }
 
-/*
- * Whether F5 shows s's measurement: one this boot, unless it failed and
- * the uplink's reason is another card not measured, which m offers.
- */
-static int
-f5_shown(const struct helper_net_status *s)
-{
-	return (s->measure_step != HELPER_NICM_STEP_NONE &&
-	    s->measure_addr[0] != '\0' &&
-	    (s->uplink != HELPER_NET_UPLINK_UNMEASURED ||
-	    strcmp(s->up.name, s->measure_addr) == 0 ||
-	    s->measure_step != HELPER_NICM_STEP_FAILED));
-}
-
-/*
- * Whether m may start one: the uplink's card not measured, none runs.
- * After a failure too: a card held for its ROM, approved in F9, is to
- * check again; one held for the boot the monitor refuses (busy).
- */
-static int
-f5_startable(const struct helper_net_status *s)
-{
-	return (s->uplink == HELPER_NET_UPLINK_UNMEASURED &&
-	    s->up.name[0] != '\0' && (s->measure_step ==
-	    HELPER_NICM_STEP_NONE || s->measure_step ==
-	    HELPER_NICM_STEP_FAILED));
-}
-
-void
-mon_nicm_f5_line(const struct helper_net_status *s, char *buf, size_t len)
-{
-	buf[0] = '\0';
-	if (f5_shown(s)) {
-		if (s->measure_step == HELPER_NICM_STEP_FAILED)
-			(void)snprintf(buf, len, "  MEASURE %s: FAILED: %s%s",
-			    s->measure_addr, mon_nicm_words(s->measure_fail),
-			    f5_startable(s) ? "    m: again" : "");
-		else if (s->measure_step == HELPER_NICM_STEP_OK && s->measure_ends)
-			(void)snprintf(buf, len, "  MEASURE %s: OK    Enter: "
-			    "approve %s %04x:%04x, ends %u session%s",
-			    s->measure_addr, s->measure_addr, s->measure_vendor,
-			    s->measure_device, s->measure_ends,
-			    s->measure_ends == 1 ? "" : "s");
-		else if (s->measure_step == HELPER_NICM_STEP_OK)
-			(void)snprintf(buf, len, "  MEASURE %s: OK    Enter: "
-			    "approve %s %04x:%04x", s->measure_addr,
-			    s->measure_addr, s->measure_vendor,
-			    s->measure_device);
-		else
-			(void)snprintf(buf, len, "  MEASURE %s: %s",
-			    s->measure_addr, mon_nicm_words(s->measure_step));
-	} else if (f5_startable(s))
-		(void)snprintf(buf, len, "  MEASURE %s %04x:%04x    m: measure",
-		    s->up.name, s->up.vendor, s->up.device);
-}
-
-uint32_t
-mon_nicm_f5_key(const struct helper_net_status *s, int key, char *addr,
-    uint16_t *vendor, uint16_t *device)
-{
-	addr[0] = '\0';
-	*vendor = *device = 0;
-	if (key == '\r' && f5_shown(s) &&
-	    s->measure_step == HELPER_NICM_STEP_OK) {
-		(void)strlcpy(addr, s->measure_addr, HELPER_NET_NAME);
-		*vendor = s->measure_vendor;
-		*device = s->measure_device;
-		return (HELPER_NICM_APPROVE);
-	}
-	if (key == 'm' && f5_startable(s)) {
-		(void)strlcpy(addr, s->up.name, HELPER_NET_NAME);
-		*vendor = s->up.vendor;
-		*device = s->up.device;
-		return (HELPER_NICM_START);
-	}
-	return (0);
-}

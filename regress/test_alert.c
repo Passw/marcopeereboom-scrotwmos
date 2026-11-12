@@ -165,10 +165,10 @@ table_legs(void)
 		    alert_words(ALERT_LOST)->todo && alert_byol_todo(0) == NULL,
 		    "byol's words: the dom0's where byol has none of its own");
 		tally_check(strcmp(alert_words(ALERT_NET_NIC_UNMEASURED)->todo,
-		    "F5: measure.") == 0 &&
+		    "F9: measure.") == 0 &&
 		    strcmp(alert_byol_todo(ALERT_NET_NIC_UNMEASURED),
 		    "Update scrotwmos for a release that measured it.") == 0,
-		    "a card not measured: F5 measures it on dom0; byol's "
+		    "a card not measured: F9 measures it on dom0; byol's "
 		    "update");
 		tally_check(strstr(alert_words(ALERT_NET_NIC_NO_GROUP)->what,
 		    "no IOMMU group") != NULL &&

@@ -16,11 +16,14 @@
 
 /*
  * wl_f9.h -- F9's device table (doc/design-panels.md, "The order", 4):
- * one row a PCI function, bridges counted, from gpu_scan and GPU_STATUS;
- * the scrolled lines it shares with the ME's note above it, its
- * selection and its lines; a row's detail, Enter's: all F9 says of
- * that device, its GPU lines too; with no compositor in them
- * (regress/test_f9_table.c).  wl_panel.c reads the box and draws.
+ * one row a PCI function, bridges last, from gpu_scan, GPU_STATUS and
+ * NET_STATUS's measurement; the records' table (GPU_ROMS); the scrolled
+ * lines they share with the IOMMU's units and the ME's note above them,
+ * the table straight under them, its selection and its lines; a row's
+ * detail, Enter's (5): all F9 says of that device, its GPU lines too,
+ * and its approvals (6, 7): a ROM, a NIC's measure, a NIC's approval;
+ * with no compositor in them (regress/test_f9_table.c).  wl_panel.c
+ * reads the box and draws.
  */
 
 #ifndef SWM_WL_F9_H
@@ -33,8 +36,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define F9_DEVS		96
+#define F9_DEVS		192	/* rows, bridges among them */
 #define F9_GIVEN	12	/* given to's column, as F2's session */
+
+/* A network function's measure (doc/design-nic-measure.md). */
+#define F9_MEAS_NONE	0
+#define F9_MEAS_CAN	1	/* not measured: m starts it */
+#define F9_MEAS_RUN	2	/* measuring */
+#define F9_MEAS_OK	3	/* measured: its approval waits */
 
 struct f9_dev {
 	char		addr[16];
@@ -48,27 +57,25 @@ struct f9_dev {
 	char		state[32];
 	int		rom;		/* its record in roms, -1 */
 	bool		absent;		/* a record's row: no card */
-};
-
-struct f9_bridge {
-	char		addr[16];
-	int		group;
+	bool		bridge;		/* a bridge's row: last */
+	int		meas;		/* F9_MEAS_* */
+	char		meas_w[32];	/* its measure's step, "" none */
+	uint32_t	ends;		/* F9_MEAS_OK: sessions it ends */
 };
 
 struct f9_table {
 	struct f9_dev	d[F9_DEVS];
 	int		n, more;	/* rows; functions past F9_DEVS */
-	int		bridges;	/* counted, no rows */
-	struct f9_bridge br[F9_DEVS];	/* for a group's detail */
-	int		nbr;
+	bool		net_up;		/* a trunk has the network */
+	bool		measuring;	/* a NIC's measure runs */
 };
 
 /*
- * Where F9's scrolled lines are: the note's first line shown, the
- * table's first row shown, the row selected.
+ * Where F9's scrolled lines are: the first shown, the row selected.
+ * Past the table's header, the header stays on the first line.
  */
 struct f9_view {
-	int		top, btop, sel;
+	int		top, sel;
 };
 
 /*
@@ -91,10 +98,18 @@ struct f9_detail {
 	char		l[F9_DLINES][F9_DCOLS];
 	int		n;
 	int		top;		/* first screen line shown */
-	bool		waits;		/* its ROM waits: Enter asks */
-	bool		ask;		/* asked: y approves */
+	int		act;		/* F9_ACT_*: what Enter asks */
+	bool		net_up;		/* measuring ends the net VM */
+	bool		ask;		/* asked: y does it */
+	int		ask_act;	/* the act asked */
 	uint16_t	ask_vendor, ask_device;	/* the card asked */
 };
+
+/* What Enter asks on a row's detail, y does. */
+#define F9_ACT_NONE	0
+#define F9_ACT_ROM	1	/* its ROM waits: GPU_APPROVE */
+#define F9_ACT_MEASURE	2	/* not measured: NIC_MEASURE START */
+#define F9_ACT_NIC	3	/* measured: NIC_MEASURE APPROVE */
 
 #define F9_UP		1
 #define F9_DOWN		2
@@ -108,32 +123,44 @@ struct f9_detail {
 #define F9_DK_NONE	0
 #define F9_DK_DRAW	1	/* drawn again */
 #define F9_DK_REFUSED	2	/* a program's key: approves nothing */
-#define F9_DK_APPROVE	3	/* y: sample, then f9_detail_confirm */
+#define F9_DK_APPROVE	3	/* y: sample, confirm, do ask_act */
 #define F9_DK_NO	4	/* asked, not y: not approved */
 
 /*
  * The table of gpu_scan's nfn functions by address, and any of GPU_STATUS
  * gs (NULL: not read) the scan missed, each its state from gs: a network
- * function's dev_net_state words, a GPU's gpu_hand_label, the others' by
- * driver.  Its group's share and who has it from every function.  Each
- * row its record in GPU_ROMS roms (NULL: not read); a record of a card
- * not in the box a row last, kind "record", state "not in box".  Past
- * F9_DEVS counted.
+ * function's dev_net_state words, or its measure's in NET_STATUS ns
+ * (NULL: not read), a GPU's gpu_hand_label, the others' by driver.  Its
+ * group's share and who has it from every function.  Each row its record
+ * in GPU_ROMS roms (NULL: not read); a record of a card not in the box a
+ * row after them, kind "record", state "not in box"; the bridges last,
+ * kind "bridge".  Past F9_DEVS counted.
  */
 void	f9_table_fill(struct f9_table *, const struct gpu_fn *, size_t,
-	    const struct helper_gpu_status *, const struct helper_gpu_roms *);
+	    const struct helper_gpu_status *, const struct helper_gpu_roms *,
+	    const struct helper_net_status *);
 /*
- * Of rows scrolled lines, under a part of part lines, the table's:
- * all it needs when the part leaves room, else the half at least.
+ * The records' table of roms (NULL: not read) in t: its lines, a title,
+ * a header and a line each record; line k into raw.
  */
-int	f9_table_lines(const struct f9_table *, int, int);
-/* v within the table and the lines: the selection in view. */
+int	f9_rom_lines(const struct helper_gpu_roms *);
+void	f9_rom_line(const struct helper_gpu_roms *, const struct f9_table *,
+	    int, char *, size_t);
+/*
+ * The scrolled lines, rows of them shown, part lines above the table:
+ * the part's, the table's header, its rows, "and N more".  v within the
+ * table and the lines.
+ */
 void	f9_view_fix(struct f9_view *, const struct f9_table *, int, int);
-/* An F9_* key on v; 1 when it moved. */
+/*
+ * An F9_* key on v: Up and Down select a row, the lines scrolled to it;
+ * Page Up and Down scroll a page, the selection kept in what shows.  1
+ * when it moved.
+ */
 int	f9_view_key(struct f9_view *, const struct f9_table *, int, int,
 	    int);
 /*
- * Scrolled line i: the part's line, its index returned, or -1 and
+ * Screen line i: the part's line, its index returned, or -1 and
  * the table's line in raw ("" none).
  */
 int	f9_view_line(const struct f9_view *, const struct f9_table *, int,
@@ -162,11 +189,11 @@ int	f9_wrap_n(const char *, int, int);
 int	f9_detail_open(struct f9_detail *, const struct f9_table *, int);
 /*
  * d's lines for its row in t: what it is, its group's functions, who has
- * it; a network function's state, any's in GPU_STATUS gs its role, ATS,
- * row, paths, gate and cycle (F9's GPU part's, moved), its record in
- * roms (NULL: not read); the display GPU's preempt (the panel's, "" none)
- * and gs's hangs.  answer: the last approval's of this row, or NULL.
- * "<addr> gone" for a row no longer in t.
+ * it; a network function's state and measure, any's in GPU_STATUS gs its
+ * role, ATS, row, paths, gate and cycle (F9's GPU part's, moved), its
+ * record in roms (NULL: not read); the display GPU's preempt (the
+ * panel's, "" none) and gs's hangs.  answer: the last answer of this
+ * row, or NULL.  "<addr> gone" for a row no longer in t.
  */
 void	f9_detail_fill(struct f9_detail *, const struct f9_table *,
 	    const struct helper_gpu_status *, const struct helper_gpu_roms *,
@@ -180,14 +207,15 @@ void	f9_detail_line(const struct f9_detail *, int, int, int, char *,
 int	f9_detail_key(struct f9_detail *, int, int, int);
 /*
  * An F9_* key on d, rows lines at w columns; real: a real keyboard's on
- * an F9 a real keyboard opened and drew.  Enter on a row whose ROM waits
- * asks, a real keyboard's alone; asked, y approves and any other key
- * does not, the question gone either way.  An F9_DK_*.
+ * an F9 a real keyboard opened and drew.  Enter on a row with an act
+ * (F9_ACT_*) asks, a real keyboard's alone; asked, y does it and any
+ * other key does not, the question gone either way.  An F9_DK_*.
  */
 int	f9_detail_press(struct f9_detail *, int, bool, int, int);
 /*
- * After F9_DK_APPROVE and a sample of now: whether d's row still waits,
- * the card asked about at its address.  Only then does F9 approve it.
+ * After F9_DK_APPROVE and a sample of now: whether d's row still has the
+ * act asked, the card asked about at its address.  Only then does F9 do
+ * it.
  */
 bool	f9_detail_confirm(const struct f9_detail *);
 /* Whether d's lines are past its view, above and below. */

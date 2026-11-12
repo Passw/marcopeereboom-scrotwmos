@@ -25,7 +25,7 @@
  * probes it, "ready"; a scratch VM, the net VM's kernel, is given it and
  * killed after MON_NICM_SETTLE_MS; the hold resets it, the cycle takes
  * it again; a second scratch VM; the hold; then held, its release row
- * back, until F5's approval records it.  One at a time, never blocking:
+ * back, until F9's approval records it.  One at a time, never blocking:
  * the loop calls mon_nicm_tick each pass, after the hand-off's.
  */
 
@@ -97,12 +97,12 @@ uint32_t	mon_nicm_start(struct mon_nicm *, struct dev_box *,
 		    const char *addr);
 
 /*
- * Whether F5's START may run at all: only a box with no network for want
- * of a measurement -- no trunk on an allowed NIC (trunk_nic 0), the
- * uplink's reason (HELPER_NET_UPLINK_*) "not measured".  HELPER_NICM_OK,
+ * Whether F9's START may run at all on a card: its own reason
+ * (HELPER_NET_UPLINK_*, dev_net_state) "not measured".  A trunk on
+ * another card is ended for it, as F9 says when it asks.  HELPER_NICM_OK,
  * or HELPER_NICM_BUSY.
  */
-uint32_t	mon_nicm_start_gate(int trunk_nic, uint32_t uplink_why);
+uint32_t	mon_nicm_start_gate(uint32_t card_why);
 
 /*
  * Whether the compositor raises ALERT_SLEEP_REFUSED for a refused sleep,
@@ -135,7 +135,7 @@ int	mon_nicm_reaped(struct mon_nicm *, struct dev_box *, pid_t,
 	    int status);
 
 /*
- * F5's approval of the card at addr, vendor:device as F5 showed them:
+ * F9's approval of the card at addr, vendor:device as F9 showed them:
  * the measurement passed (HELPER_NICM_STEP_OK), the record written
  * (ops->record, bound to ops->box's box: none, HELPER_NICM_WRITE), its
  * row allowed (dev_box_here) and the card to check:
@@ -159,26 +159,10 @@ int	mon_nicm_apply(struct dev_box *, size_t g, const struct gpu_rom_id *id,
 	    const uint8_t kernel[GPU_ROM_SHA], const uint8_t box[GPU_ROM_SHA],
 	    int *why);
 
-/* A step in F5's words: "held", "given", ... "FAILED". */
+/* A step in F9's words: "held", "given", ... "FAILED". */
 const char	*mon_nicm_words(uint32_t step);
 
-/* NIC_MEASURE's answer in F5's words. */
+/* NIC_MEASURE's answer in F9's words. */
 const char	*mon_nicm_answer(uint32_t code);
-
-/*
- * F5's measure line from NET_STATUS s into buf ("" none), and the act
- * its key takes (HELPER_NICM_START on m, HELPER_NICM_APPROVE on Enter),
- * or 0: none.  A card not measured as the uplink's reason: "MEASURE
- * <addr> <vvvv:dddd>  m: measure"; one measuring: "MEASURE <addr>:
- * <step>"; passed: "... OK  Enter: approve <addr> <vvvv:dddd>"; failed:
- * "... FAILED: <step>", and "m: again" while it is the uplink's.  key
- * is 'm' or '\r'; the card's address and ids into addr
- * (HELPER_NET_NAME), *vendor, *device.
- */
-struct helper_net_status;
-void		mon_nicm_f5_line(const struct helper_net_status *s, char *buf,
-		    size_t len);
-uint32_t	mon_nicm_f5_key(const struct helper_net_status *s, int key,
-		    char *addr, uint16_t *vendor, uint16_t *device);
 
 #endif /* _SESSION_MON_NICM_H_ */

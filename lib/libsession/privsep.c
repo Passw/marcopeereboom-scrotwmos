@@ -5848,17 +5848,33 @@ monitor_nic_waits_end(void)
 	warnx("NET: sessions restarted for uplink: %s", names);
 }
 
+/* The network card at addr: its own reason (dev_net_state), or NONE. */
+static uint32_t
+monitor_card_why(const char *addr)
+{
+	size_t	g, n;
+	int	with;
+
+	for (n = 0; n < SESSION_VFIO_GROUPS && monitor_trunk_nic[n] >= 0; n++)
+		;
+	for (g = 0; g < devs.ng; g++)
+		if (gpu_is_net(&devs.fn[devs.g[g].fi]) &&
+		    strcmp(devs.fn[devs.g[g].fi].addr, addr) == 0)
+			return (dev_net_state(&devs, monitor_trunk_nic, n, -1,
+			    g, &with));
+	return (HELPER_NET_UPLINK_NONE);
+}
+
 /*
- * NIC_MEASURE (F5): START measures the NIC named on this box, the trunk
- * ended first -- its scratch VMs are the trunk's name; APPROVE records
- * the one that passed, and the trunk ended, so the next one takes it.
- * The reply's status is the answer.
+ * NIC_MEASURE (F9): START measures the NIC named on this box, one not
+ * measured, the trunk ended first -- its scratch VMs are the trunk's
+ * name; APPROVE records the one that passed, and the trunk ended, so the
+ * next one takes it.  The reply's status is the answer.
  */
 static int
 handle_nic_measure(int ctl_fd)
 {
 	struct helper_nic_measure	body;
-	const struct gpu_fn		*nic;
 	uint32_t			status;
 
 	if (readn(ctl_fd, &body, sizeof(body)) != 0) {
@@ -5869,22 +5885,18 @@ handle_nic_measure(int ctl_fd)
 	if (!gpu_addr_ok(body.addr) || !privsep_uplink)
 		status = HELPER_NICM_NONE;
 	else if (body.act == HELPER_NICM_START) {
-		/*
-		 * Only for no network for want of a measurement: a trunk on
-		 * an allowed NIC is not ended for one.
-		 */
-		status = mon_nicm_start_gate(monitor_trunk_nic[0] >= 0,
-		    monitor_uplink_why(&nic));
+		/* Only a card not measured; a trunk on another ends. */
+		status = mon_nicm_start_gate(monitor_card_why(body.addr));
 		if (status == HELPER_NICM_OK)
 			status = mon_nicm_start(&monitor_nicm, &devs,
 			    body.addr);
 		if (status == HELPER_NICM_OK)
-			monitor_trunk_kill("ends: a NIC measured in F5");
+			monitor_trunk_kill("ends: a NIC measured in F9");
 	} else if (body.act == HELPER_NICM_APPROVE) {
 		status = mon_nicm_approve(&monitor_nicm, &devs, body.addr,
 		    body.vendor, body.device, (uint64_t)time(NULL));
 		if (status == HELPER_NICM_OK) {
-			monitor_trunk_kill("ends: a NIC approved in F5, the "
+			monitor_trunk_kill("ends: a NIC approved in F9, the "
 			    "next trunk takes it");
 			monitor_nic_waits_end();
 		}

@@ -2478,7 +2478,6 @@ static bool			 f5_ok;
 #define F5_WIFI		5	/* the Wi-Fi's link */
 #define F5_UPLINK	6	/* the uplink's mode, U's */
 #define F5_STANDBY	7	/* multihome's other lease */
-#define F5_MEASURE	9	/* a NIC measured here (mon_nicm_f5_line) */
 #define F5_WIFI_FIRST	11	/* the first network's line */
 /*
  * The network top (f5_top_line) sits a line under what is typed, the
@@ -2519,8 +2518,6 @@ static int			 f5_nrow, f5_top;
 static struct f5_net		 f5_net[F5_WIFI_ROWS];
 static size_t			 f5_nnet;
 static size_t			 f5_sel;
-/* The MEASURE row selected, Enter's: only while its approval waits. */
-static bool			 f5_on_measure;
 static int			 f5_typing;	/* 0, F5_NAME or F5_PASS */
 #define F5_NAME		1		/* a hidden network's name */
 #define F5_PASS		2
@@ -2766,17 +2763,9 @@ f5_top_line(char *raw, size_t len, int idx)
 static void
 f5_sample(void)
 {
-	char		a[HELPER_NET_NAME];
-	uint16_t	v, d;
-
 	f5_ok = privsep_net_status(&f5) == 0;
 	f5_top_sample();
 	f5_wifi_sample();
-	/* Selectable while its approval waits; alone, selected. */
-	if (mon_nicm_f5_key(&f5, '\r', a, &v, &d) == 0)
-		f5_on_measure = false;
-	else if (f5_nnet == 0)
-		f5_on_measure = true;
 }
 
 /* An SSID as F5 shows it: its printable ASCII, "?" for any other byte. */
@@ -2924,7 +2913,7 @@ f5_wifi_line(char *raw, size_t len, int idx)
 	n = &f5_net[i];
 	if (n->other) {
 		(void)snprintf(raw, len, "%s Other network: type its name "
-		    "(WPA2)", i == f5_sel && !f5_on_measure ? ">" : " ");
+		    "(WPA2)", i == f5_sel ? ">" : " ");
 		return;
 	}
 	f5_ssid(s, sizeof(s), &n->net);
@@ -2934,12 +2923,12 @@ f5_wifi_line(char *raw, size_t len, int idx)
 	    n->net.sec & BUS_WIFI_SEC_OPEN ? 1 : 0;
 	if (n->seen)
 		(void)snprintf(raw, len, "%s %-32s  %-6s %-7s %s",
-		    i == f5_sel && !f5_on_measure ? ">" : " ", s,
+		    i == f5_sel ? ">" : " ", s,
 		    n->known ? "saved" : "",
 		    sec[k], f5_signal(n->net.signal));
 	else
 		(void)snprintf(raw, len, "%s %-32s  %-6s %-7s %s",
-		    i == f5_sel && !f5_on_measure ? ">" : " ", s, "saved", "",
+		    i == f5_sel ? ">" : " ", s, "saved", "",
 		    f5_unseen());
 }
 
@@ -2955,49 +2944,6 @@ f5_edit(uint8_t *buf, size_t n, size_t max, xkb_keysym_t sym)
 	else if (sym >= 0x20 && sym <= 0x7e && n < max)
 		buf[n++] = (uint8_t)sym;
 	return (n);
-}
-
-/*
- * m measures the card not measured (NIC_MEASURE, START); Enter on the
- * MEASURE row approves the one that passed, as F5 shows it (APPROVE);
- * Up from the first network, or Down from the row, moves on or off it.
- * f5_key's real keyboard alone.  1 the key was the measurement's, else 0.
- */
-static int
-f5_measure_key(xkb_keysym_t sym)
-{
-	char		addr[HELPER_NET_NAME];
-	uint16_t	vendor, device;
-	uint32_t	act;
-	int		rc;
-
-	if (mon_nicm_f5_key(&f5, '\r', addr, &vendor, &device) != 0 &&
-	    ((sym == XKB_KEY_Up && !f5_on_measure && f5_sel == 0) ||
-	    (sym == XKB_KEY_Down && f5_on_measure && f5_nnet > 0))) {
-		f5_on_measure = sym == XKB_KEY_Up;
-		panel_draw();
-		return (1);
-	}
-	/* On the row, the networks' keys are not its. */
-	if (f5_on_measure && (sym == XKB_KEY_Up || sym == XKB_KEY_Delete ||
-	    sym == XKB_KEY_KP_Delete || sym == XKB_KEY_BackSpace))
-		return (1);
-	act = mon_nicm_f5_key(&f5, sym == XKB_KEY_m || sym == XKB_KEY_M ?
-	    'm' : (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) &&
-	    f5_on_measure ? '\r' : 0, addr, &vendor, &device);
-	if (act == 0)
-		return (0);
-	rc = privsep_nic_measure(act, addr, vendor, device);
-	if (rc != HELPER_NICM_OK)
-		(void)snprintf(f5_msg, sizeof(f5_msg), "MEASURE %s: %s", addr,
-		    mon_nicm_answer(rc < 0 ? HELPER_NICM_MAX + 1 :
-		    (uint32_t)rc));
-	warnx("panel 5: %s %s: %s", act == HELPER_NICM_START ? "measure" :
-	    "approve", addr, mon_nicm_answer(rc < 0 ? HELPER_NICM_MAX + 1 :
-	    (uint32_t)rc));
-	f5_sample();
-	panel_draw();
-	return (1);
 }
 
 /*
@@ -3059,8 +3005,6 @@ f5_key(xkb_keysym_t sym, enum key_trust key)
 		return;
 	}
 	f5_msg[0] = '\0';
-	if (f5_measure_key(sym))
-		return;
 	switch (sym) {
 	case XKB_KEY_Up:
 		if (f5_sel > 0)
@@ -3311,23 +3255,13 @@ f5_line(char *raw, size_t len, int idx)
 	char				 c[INET_ADDRSTRLEN];
 	uint32_t			 addr, mask, router, ndns;
 	uint64_t			 state;
-	uint16_t			 v, d;
-	char				 m[HELPER_NET_NAME];
 	bool				 lease;
 
 	if (idx == 0) {
 		state = trunk_relay()->wifi_link.state;
-		/* One Enter, the selected row's. */
-		if (f5_on_measure && !f5_typing) {
-			(void)snprintf(raw, len, "Up Down pick    Enter approve"
-			    "    Esc closes");
-			return;
-		}
-		(void)snprintf(raw, len, "%s%s%s%s%s%s", f5_typing ? "" :
-		    mon_nicm_f5_key(&f5, 'm', m, &v, &d) != 0 ?
-		    "m measure    " : "", f5_typing ? "Enter saves    "
-		    "Esc drops" : "Up Down pick    Enter join    Delete "
-		    "forgets    ", f5_typing || state == 0 ? "" :
+		(void)snprintf(raw, len, "%s%s%s%s%s", f5_typing ?
+		    "Enter saves    Esc drops" : "Up Down pick    Enter join"
+		    "    Delete forgets    ", f5_typing || state == 0 ? "" :
 		    trunk_wifi_asked_off() ? "W Wi-Fi on    " :
 		    "W Wi-Fi off    ", f5_typing || state == 0 ? "" :
 		    "U uplink    ", f5_typing || !f5_cut() ? "" :
@@ -3410,11 +3344,6 @@ f5_line(char *raw, size_t len, int idx)
 		(void)snprintf(raw, len, "  Sessions   %u online, %u without "
 		    "a network", f5.on_switch + f5.on_tap, f5.without);
 		break;
-	case F5_MEASURE:
-		mon_nicm_f5_line(&f5, raw, len);
-		if (f5_on_measure && raw[0] != '\0')
-			raw[0] = '>';
-		break;
 	default:
 		if (idx >= F5_WIFI)
 			f5_wifi_line(raw, len, idx);
@@ -3425,27 +3354,29 @@ f5_line(char *raw, size_t len, int idx)
 /*
  * F9 iommu: what the machine has to keep a device from
  * the memory it was not given, and how it is set.  The cpu's
- * virtualization; the IOMMU's kind and each unit, a VT-d unit's
- * interrupt remapping, queued invalidation, pass-through, scalable mode
- * and posted interrupts from its cap and ecap (the VT-d spec's bits), an
- * AMD-Vi unit's features as hex; the groups' domain types counted, DMA-FQ
- * said lazy; the paths a VM can get on the GPUs (GPU_STATUS); the Intel
- * ME or the AMD PSP, from the monitor's FW_STATUS: each reads every page
- * and no IOMMU stops it, so F9 says so whenever one answered; then the
- * device table (wl_f9.c): a row each PCI function, bridges counted.
- * Enter opens a row's detail (wl_f9.c), a GPU's lines among it, Esc goes
- * back.  Sampled on open from sysfs, plain attributes, no
- * device lock (a group's type takes the group's mutex, held while a
- * device joins or leaves it, not through a probe); Up and Down select a
- * row, Page Up and Page Down scroll a page, a real keyboard's alone on
- * an F9 one opened, as F1.
+ * virtualization; the IOMMU's kind; the groups' domain types counted,
+ * DMA-FQ said lazy; the paths a VM can get on the GPUs (GPU_STATUS);
+ * then, scrolled, each unit, a VT-d unit's interrupt remapping, queued
+ * invalidation, pass-through, scalable mode and posted interrupts from
+ * its cap and ecap (the VT-d spec's bits), an AMD-Vi unit's features as
+ * hex; the Intel ME or the AMD PSP, from the monitor's FW_STATUS: each
+ * reads every page and no IOMMU stops it, so F9 says so whenever one
+ * answered; the approval records (GPU_ROMS); then the device table
+ * (wl_f9.c): a row each PCI function, the bridges last.  Enter opens a
+ * row's detail (wl_f9.c), a GPU's lines among it, Esc goes back; m on a
+ * network card not measured opens it and asks to measure it.  Sampled on
+ * open from sysfs, plain attributes, no device lock (a group's type
+ * takes the group's mutex, held while a device joins or leaves it, not
+ * through a probe), again each second while a measure runs; Up and Down
+ * select a row, Page Up and Page Down scroll a page, a real keyboard's
+ * alone on an F9 one opened, as F1.
  */
-#define F9_UNITS	3
+#define F9_UNITS	64
 /*
- * The fixed lines: the CPU, the IOMMU and its units, the groups, as many
- * as this host has, the GPUs' paths; a line under them the approval,
- * alone (f9_appr_l), always said; then the scrolled lines, from f9_dev0:
- * the ME's note, the device table, a line apart.
+ * The fixed lines: the CPU, the IOMMU, the groups, as this host has
+ * them, the GPUs' paths; a line under them the approval, alone
+ * (f9_appr_l), always said; then the scrolled lines, from f9_dev0: the
+ * units, the ME's note, the records, the device table, a line apart.
  */
 
 struct f9_unit {
@@ -3458,7 +3389,7 @@ struct f9_unit {
 static char		f9_cpu[16];
 static char		f9_kind[8];	/* "VT-d", "AMD-Vi", "" */
 static struct f9_unit	f9u[F9_UNITS];
-static int		f9u_n, f9u_more;
+static int		f9u_n;
 static int		f9_ngroups;
 static int		f9_appr_l, f9_dev0;	/* f9_sample's */
 static int		f9_types[5];	/* DMA, DMA-FQ, identity, blocked, ? */
@@ -3472,6 +3403,29 @@ static struct f9_detail	f9d;		/* the row Enter opened */
 static char		f9_gpus[128];
 static char		f9_preempt[F9_DCOLS];
 static int		f9_note_n;	/* the ME's note's lines, as last drawn */
+static int		f9_part_n = -1;	/* f9_part, as last said */
+
+/*
+ * F9's approval (doc/design-gpu-approval.md): the last answer's words,
+ * and the row they are of, on the sample after it (f9_answer_new), gone
+ * at the next or at Enter.
+ */
+static struct helper_gpu_status	 f9_gs;
+static bool			 f9_gs_ok;
+static char			 f9_answer[96];
+static bool			 f9_answer_new;
+static char			 f9_answer_at[HELPER_GPU_ADDR];
+static const char		*f9_answer_tag = "APPROVE";
+/*
+ * F9's ROM records (GPU_ROMS), read with GPU_STATUS; the record Delete
+ * asked to evict, its row's, its address "" for none.
+ */
+static struct helper_gpu_roms	 f9_roms;
+static bool			 f9_roms_ok;
+static struct helper_gpu_rom	 f9_ev;
+/* NET_STATUS's measure, read with GPU_STATUS: each network row's. */
+static struct helper_net_status	 f9_ns;
+static bool			 f9_ns_ok;
 
 /* The scrolled lines: the body's from f9_dev0 down, 0 when it ends above. */
 static int
@@ -3480,11 +3434,22 @@ f9_rows(void)
 	return (panel_body >= f9_dev0 ? panel_body - f9_dev0 + 1 : 0);
 }
 
-/* The part above the device table, its lines: the ME's note and a line. */
+/* The units' lines in the part: their header, each, a line under. */
+static int
+f9_units_n(void)
+{
+	return (f9u_n > 0 ? f9u_n + 2 : 0);
+}
+
+/*
+ * The part above the device table, its lines: the units, the ME's note,
+ * the records, a line under each.
+ */
 static int
 f9_part(void)
 {
-	return (f9_note_n + 1);
+	return (f9_units_n() + f9_note_n + 1 +
+	    f9_rom_lines(f9_roms_ok ? &f9_roms : NULL) + 1);
 }
 
 static void	f9_cat(char *, size_t, const char *, ...)
@@ -3551,27 +3516,8 @@ f9_gpu_preempt(const char *addr)
 }
 
 /*
- * F9's approval (doc/design-gpu-approval.md): the last answer's words,
- * and the row they are of, on the sample after it (f9_answer_new), gone
- * at the next or at Enter.
- */
-static struct helper_gpu_status	 f9_gs;
-static bool			 f9_gs_ok;
-static char			 f9_answer[96];
-static bool			 f9_answer_new;
-static char			 f9_answer_at[HELPER_GPU_ADDR];
-static const char		*f9_answer_tag = "APPROVE";
-/*
- * F9's ROM records (GPU_ROMS), read with GPU_STATUS; the record Delete
- * asked to evict, its row's, its address "" for none.
- */
-static struct helper_gpu_roms	 f9_roms;
-static bool			 f9_roms_ok;
-static struct helper_gpu_rom	 f9_ev;
-
-/*
- * GPU_STATUS and GPU_ROMS from the monitor; the paths line, and the
- * display GPU's preempt timeouts.
+ * GPU_STATUS, GPU_ROMS and NET_STATUS from the monitor; the paths line,
+ * and the display GPU's preempt timeouts.
  */
 static void
 f9_gpu_sample(void)
@@ -3587,11 +3533,13 @@ f9_gpu_sample(void)
 		if (sp->g[i].where == GPU_DISPLAY)
 			f9_gpu_preempt(sp->g[i].addr);
 	f9_roms_ok = privsep_gpu_roms(&f9_roms) == 0;
+	f9_ns_ok = privsep_net_status(&f9_ns) == 0;
 }
 
 /*
  * F9's approval line, always drawn alone: the record Delete asked about,
- * the last answer, the first GPU that waits by its name, or nothing.
+ * the last answer, the first GPU that waits by its name, else the first
+ * NIC measured, or nothing.
  */
 static char		f9_appr[F9_DCOLS];
 
@@ -3613,27 +3561,35 @@ static void
 f9_appr_build(void)
 {
 	const struct helper_gpu_status	*sp = &f9_gs;
+	const char			*at = NULL;
 	char				 name[64], w[96];
-	int				 k;
+	int				 i, k;
 
 	k = gpu_approve_wait(sp, w, sizeof(w));
-	if (k >= 0)
+	if (k >= 0) {
 		f9_dev_name(&sp->g[k], name, sizeof(name));
+		at = sp->g[k].addr;
+	}
+	for (i = 0; at == NULL && i < f9t.n; i++)
+		if (f9t.d[i].meas == F9_MEAS_OK) {
+			(void)snprintf(name, sizeof(name), "NIC");
+			at = f9t.d[i].addr;
+		}
 	if (f9_ev.addr[0] != '\0')
 		(void)snprintf(f9_appr, sizeof(f9_appr), "  %-7s  %s %04x:%04x "
 		    "%s record?   y: yes", f9_ev.kind == HELPER_ROM_KIND_NIC ?
 		    "DELETE" : "EVICT", f9_ev.addr, f9_ev.vendor, f9_ev.device,
 		    f9_ev.kind == HELPER_ROM_KIND_NIC ? "NIC" : "ROM");
-	else if (f9_answer[0] != '\0' && k >= 0)
+	else if (f9_answer[0] != '\0' && at != NULL)
 		/* The answer, and the next that waits: none hidden. */
 		(void)snprintf(f9_appr, sizeof(f9_appr), "  %-7s  %s     "
-		    "%s: Enter", f9_answer_tag, f9_answer, sp->g[k].addr);
+		    "%s: Enter", f9_answer_tag, f9_answer, at);
 	else if (f9_answer[0] != '\0')
 		(void)snprintf(f9_appr, sizeof(f9_appr), "  %-7s  %s",
 		    f9_answer_tag, f9_answer);
-	else if (k >= 0)
+	else if (at != NULL)
 		(void)snprintf(f9_appr, sizeof(f9_appr), "  APPROVE  %s  %s: "
-		    "Enter", name, sp->g[k].addr);
+		    "Enter", name, at);
 	else
 		(void)snprintf(f9_appr, sizeof(f9_appr), "  APPROVE  nothing "
 		    "waits");
@@ -3648,6 +3604,18 @@ f9_detail_sample(void)
 	f9_detail_fill(&f9d, &f9t, f9_gs_ok ? &f9_gs : NULL, f9_roms_ok ?
 	    &f9_roms : NULL, f9_preempt, strcmp(f9_answer_at, f9d.addr) ==
 	    0 ? f9_answer : NULL);
+}
+
+/* Units by name, a number's digits counted first: dmar2 before dmar10. */
+static int
+f9_unitcmp(const void *a, const void *b)
+{
+	const char	*x = ((const struct f9_unit *)a)->name;
+	const char	*y = ((const struct f9_unit *)b)->name;
+
+	if (strlen(x) != strlen(y))
+		return (strlen(x) < strlen(y) ? -1 : 1);
+	return (strcmp(x, y));
 }
 
 static void
@@ -3689,9 +3657,9 @@ f9_sample(void)
 		}
 	}
 
-	/* The units: dmarN (VT-d) or ivhdN (AMD-Vi). */
+	/* The units: dmarN (VT-d) or ivhdN (AMD-Vi), by number. */
 	f9_kind[0] = '\0';
-	f9u_n = f9u_more = 0;
+	f9u_n = 0;
 	if ((d = opendir("/sys/class/iommu")) != NULL) {
 		while ((de = readdir(d)) != NULL) {
 			if (de->d_name[0] == '.')
@@ -3703,10 +3671,8 @@ f9_sample(void)
 				    sizeof(f9_kind));
 			else
 				continue;
-			if (f9u_n == F9_UNITS) {
-				f9u_more++;
+			if (f9u_n == F9_UNITS)
 				continue;
-			}
 			(void)strlcpy(f9u[f9u_n].name, de->d_name,
 			    sizeof(f9u[f9u_n].name));
 			(void)snprintf(path, sizeof(path),
@@ -3736,6 +3702,7 @@ f9_sample(void)
 			f9u_n++;
 		}
 		(void)closedir(d);
+		qsort(f9u, (size_t)f9u_n, sizeof(f9u[0]), f9_unitcmp);
 	}
 
 	/* The groups' domain types. */
@@ -3756,8 +3723,7 @@ f9_sample(void)
 		(void)closedir(d);
 	}
 	/* The GPUs' paths under the groups, the approval a line under. */
-	f9_appr_l = (f9u_n > 0 ? 4 + f9u_n + (f9u_more > 0) : 3) +
-	    (f9_ngroups > 0) + 2;
+	f9_appr_l = 3 + (f9_ngroups > 0) + 2;
 	f9_dev0 = f9_appr_l + 2;
 	if (said != f9_appr_l) {
 		warnx("panel 9: approve line %d", f9_appr_l);
@@ -3768,7 +3734,7 @@ f9_sample(void)
 	f9_gpu_sample();
 	fn = gpu_scan("/sys", &fnn);
 	f9_table_fill(&f9t, fn, fn != NULL ? fnn : 0, f9_gs_ok ? &f9_gs :
-	    NULL, f9_roms_ok ? &f9_roms : NULL);
+	    NULL, f9_roms_ok ? &f9_roms : NULL, f9_ns_ok ? &f9_ns : NULL);
 	free(fn);
 	f9_appr_build();
 	f9_detail_sample();
@@ -3804,13 +3770,61 @@ f9_note(char *note, size_t len)
 		    psp ? "" : " The US government can.");
 }
 
+/* Unit k's line of the part, its header at -1. */
+static void
+f9_unit_line(int k, char *raw, size_t len)
+{
+	const struct f9_unit	*u = &f9u[k];
+
+	if (k == -1)
+		(void)snprintf(raw, len, "  %-8s %-5s %-10s %-13s %-13s "
+		    "%-9s %-11s %s", "unit", "ver", "irq remap", "queued inval",
+		    "pass-through", "scalable", "posted irq", "domains");
+	else if (strcmp(f9_kind, "AMD-Vi") == 0)
+		(void)snprintf(raw, len, "  %-8.8s features %016" PRIx64,
+		    u->name, u->ecap);
+	else
+		/* VT-d: ecap QI 1, IR 3, PT 6, SMTS 43; cap PI 59. */
+		(void)snprintf(raw, len, "  %-8.8s %-5.5s %-10s %-13s %-13s "
+		    "%-9s %-11s %s of %s", u->name, u->ver,
+		    u->ecap >> 3 & 1 ? "yes" : "no",
+		    u->ecap >> 1 & 1 ? "yes" : "no",
+		    u->ecap >> 6 & 1 ? "yes" : "no",
+		    u->ecap >> 43 & 1 ? "yes" : "no",
+		    u->cap >> 59 & 1 ? "yes" : "no",
+		    u->used[0] != '\0' ? u->used : "?",
+		    u->supp[0] != '\0' ? u->supp : "?");
+}
+
+/*
+ * The part's line i, above the device table: the units, the ME's note,
+ * the records (wl_f9.c), a line under each.
+ */
+static void
+f9_part_line(int i, const char *note, char *raw, size_t len)
+{
+	if (i < 0)
+		return;
+	if (i < f9_units_n()) {
+		if (i <= f9u_n)
+			f9_unit_line(i - 1, raw, len);
+		return;
+	}
+	i -= f9_units_n();
+	if (i < f9_note_n) {
+		f9_wrap(note, panel_width - 2, 2, i, raw, len);
+		return;
+	}
+	f9_rom_line(f9_roms_ok ? &f9_roms : NULL, &f9t, i - f9_note_n - 1,
+	    raw, len);
+}
+
 static void
 f9_line(char *raw, size_t len, int idx)
 {
 	static const char	*type[] = { "strict (DMA)", "lazy (DMA-FQ)",
 				    "identity: not translated", "blocked",
 				    "unknown" };
-	const struct f9_unit	*u;
 	char			 note[256];
 	int			 i, k;
 
@@ -3824,11 +3838,17 @@ f9_line(char *raw, size_t len, int idx)
 	if ((k = f9_wrap_n(note, panel_width - 2, 2)) != f9_note_n)
 		warnx("panel 9: note %d lines", k);
 	f9_note_n = k;
+	/* The device table's header this far down the scrolled lines. */
+	if ((k = f9_part()) != f9_part_n)
+		warnx("panel 9: part %d lines", k);
+	f9_part_n = k;
 	if (idx == 0) {
 		/* Drawn first: the selection kept in the table as it is now. */
 		f9_view_fix(&f9v, &f9t, f9_rows(), f9_part());
 		(void)snprintf(raw, len, "Up/Down selects    Enter opens    "
-		    "Delete evicts    PgUp PgDn scroll    Esc closes");
+		    "%sDelete evicts    PgUp PgDn scroll    Esc closes",
+		    f9v.sel < f9t.n && f9t.d[f9v.sel].meas == F9_MEAS_CAN ?
+		    "m measures    " : "");
 	}
 	else if (idx == 1)
 		(void)snprintf(raw, len, "  %-8s %s", "cpu", f9_cpu[0] != '\0' ?
@@ -3838,31 +3858,7 @@ f9_line(char *raw, size_t len, int idx)
 		    "all memory", "iommu");
 	else if (idx == 2)
 		(void)snprintf(raw, len, "  %-8s %s, %d unit%s", "iommu",
-		    f9_kind, f9u_n + f9u_more, f9u_n + f9u_more == 1 ? "" :
-		    "s");
-	else if (idx == 3 && f9u_n > 0)
-		(void)snprintf(raw, len, "  %-8s %-5s %-10s %-13s %-13s "
-		    "%-9s %-11s %s", "unit", "ver", "irq remap", "queued inval",
-		    "pass-through", "scalable", "posted irq", "domains");
-	else if (idx >= 4 && idx - 4 < f9u_n &&
-	    strcmp(f9_kind, "AMD-Vi") == 0) {
-		u = &f9u[idx - 4];
-		(void)snprintf(raw, len, "  %-8.8s features %016" PRIx64,
-		    u->name, u->ecap);
-	} else if (idx >= 4 && idx - 4 < f9u_n) {
-		/* VT-d: ecap QI 1, IR 3, PT 6, SMTS 43; cap PI 59. */
-		u = &f9u[idx - 4];
-		(void)snprintf(raw, len, "  %-8.8s %-5.5s %-10s %-13s %-13s "
-		    "%-9s %-11s %s of %s", u->name, u->ver,
-		    u->ecap >> 3 & 1 ? "yes" : "no",
-		    u->ecap >> 1 & 1 ? "yes" : "no",
-		    u->ecap >> 6 & 1 ? "yes" : "no",
-		    u->ecap >> 43 & 1 ? "yes" : "no",
-		    u->cap >> 59 & 1 ? "yes" : "no",
-		    u->used[0] != '\0' ? u->used : "?",
-		    u->supp[0] != '\0' ? u->supp : "?");
-	} else if (idx == 4 + f9u_n && f9u_more > 0)
-		(void)snprintf(raw, len, "  and %d more", f9u_more);
+		    f9_kind, f9u_n, f9u_n == 1 ? "" : "s");
 	else if (idx == f9_appr_l - 3 && f9_ngroups > 0) {
 		(void)snprintf(raw, len, "  %-8s %d:", "groups", f9_ngroups);
 		for (k = 0, i = 0; k < 5; k++)
@@ -3874,13 +3870,10 @@ f9_line(char *raw, size_t len, int idx)
 		(void)snprintf(raw, len, "  %-8s %s", "gpus", f9_gpus);
 	else if (idx == f9_appr_l)
 		(void)snprintf(raw, len, "%s", f9_appr);
-	else if (idx >= f9_dev0 && idx - f9_dev0 < f9_rows()) {
-		/* The ME's note, last before the devices, a line under it. */
-		i = f9_view_line(&f9v, &f9t, f9_rows(), f9_part(),
-		    idx - f9_dev0, raw, len);
-		if (i >= 0 && i < f9_note_n)
-			f9_wrap(note, panel_width - 2, 2, i, raw, len);
-	}
+	else if (idx >= f9_dev0 && idx - f9_dev0 < f9_rows())
+		/* The part, the device table straight under it. */
+		f9_part_line(f9_view_line(&f9v, &f9t, f9_rows(), f9_part(),
+		    idx - f9_dev0, raw, len), note, raw, len);
 }
 
 /*
@@ -3932,18 +3925,50 @@ f9_evict_key(xkb_keysym_t sym, bool real)
 }
 
 /*
- * A key on a row's detail (f9_detail_press).  On a GPU whose ROM waits,
- * Enter asks to approve it; y then approves it (GPU_APPROVE), any other
- * key asks no more.  A real keyboard's alone, on an F9 a real keyboard
- * opened and drew, as F10's Enter.  Before it approves, F9 samples
- * again: the card asked about must still wait at its address, and the
- * monitor is given its ids, so another card there is refused too.  Up,
- * Down, Page Up and Page Down scroll it.
+ * y on a row's detail, after a sample of now confirmed it (f9_detail_
+ * confirm): its ROM approved (GPU_APPROVE, its ids, so another card
+ * there is refused too); a NIC measured or approved (NIC_MEASURE); the
+ * answer into f9_answer.
+ */
+static void
+f9_act(const struct f9_detail *d)
+{
+	uint32_t	act;
+	int		rc;
+
+	if (d->ask_act == F9_ACT_ROM) {
+		rc = privsep_gpu_approve(d->addr, d->ask_vendor,
+		    d->ask_device);
+		(void)strlcpy(f9_answer, gpu_approve_words(rc < 0 ?
+		    HELPER_APPROVE_MAX + 1 : (uint32_t)rc), sizeof(f9_answer));
+		return;
+	}
+	act = d->ask_act == F9_ACT_NIC ? HELPER_NICM_APPROVE :
+	    HELPER_NICM_START;
+	rc = privsep_nic_measure(act, d->addr, d->ask_vendor, d->ask_device);
+	if (rc == HELPER_NICM_OK)
+		(void)strlcpy(f9_answer, act == HELPER_NICM_START ?
+		    "measuring" : "approved: NIC recorded", sizeof(f9_answer));
+	else
+		(void)snprintf(f9_answer, sizeof(f9_answer), "%s: %s",
+		    act == HELPER_NICM_START ? "not measured" : "not approved",
+		    mon_nicm_answer(rc < 0 ? HELPER_NICM_MAX + 1 :
+		    (uint32_t)rc));
+}
+
+/*
+ * A key on a row's detail (f9_detail_press).  On a row with an act
+ * (F9_ACT_*: a GPU whose ROM waits, a NIC not measured, one measured),
+ * Enter asks; y then does it, any other key asks no more.  A real
+ * keyboard's alone, on an F9 a real keyboard opened and drew, as F10's
+ * Enter.  Before it acts, F9 samples again: the card asked about must
+ * still have that act at its address.  Up, Down, Page Up and Page Down
+ * scroll it.
  */
 static void
 f9_detail_keys(xkb_keysym_t sym, bool real)
 {
-	int	key, rc;
+	int	key;
 
 	key = sym == XKB_KEY_Up ? F9_UP : sym == XKB_KEY_Down ? F9_DOWN :
 	    sym == XKB_KEY_Prior ? F9_PGUP : sym == XKB_KEY_Next ? F9_PGDN :
@@ -3958,24 +3983,22 @@ f9_detail_keys(xkb_keysym_t sym, bool real)
 		warnx("panel 9: a client's keyboard approves nothing");
 		break;
 	case F9_DK_NO:
-		warnx("panel 9: %s: not approved", f9d.addr);
+		warnx("panel 9: %s: not %s", f9d.addr,
+		    f9d.ask_act == F9_ACT_MEASURE ? "measured" : "approved");
 		f9_sample();
 		panel_draw();
 		break;
 	case F9_DK_APPROVE:
 		f9_sample();
-		if (f9_detail_confirm(&f9d)) {
-			rc = privsep_gpu_approve(f9d.addr, f9d.ask_vendor,
-			    f9d.ask_device);
-			(void)strlcpy(f9_answer, gpu_approve_words(rc < 0 ?
-			    HELPER_APPROVE_MAX + 1 : (uint32_t)rc),
-			    sizeof(f9_answer));
-		} else
+		if (f9_detail_confirm(&f9d))
+			f9_act(&f9d);
+		else
 			(void)strlcpy(f9_answer, "refused: no longer waits",
 			    sizeof(f9_answer));
 		warnx("panel 9: %s: %s", f9d.addr, f9_answer);
 		/* Its answer on this sample's lines, gone at the next. */
-		f9_answer_tag = "APPROVE";
+		f9_answer_tag = f9d.ask_act == F9_ACT_MEASURE ? "MEASURE" :
+		    "APPROVE";
 		(void)strlcpy(f9_answer_at, f9d.addr, sizeof(f9_answer_at));
 		f9_answer_new = true;
 		f9_sample();
@@ -3985,15 +4008,16 @@ f9_detail_keys(xkb_keysym_t sym, bool real)
 }
 
 /*
- * A key on F9: Up and Down select a row of the device table, its body
- * scrolled under its header to it; Enter opens the row; Page Up and Page
- * Down scroll the note above it; only a real keyboard's on an F9 a real
- * keyboard opened, as F1's.  Opened, f9_detail_keys; Esc (panel_key)
- * goes back.
+ * A key on F9: Up and Down select a row of the device table, the lines
+ * scrolled to it; Enter opens the row; m opens a network card not
+ * measured and asks to measure it; Page Up and Page Down scroll a page;
+ * only a real keyboard's on an F9 a real keyboard opened, as F1's.
+ * Opened, f9_detail_keys; Esc (panel_key) goes back.
  */
 static void
 f9_key(xkb_keysym_t sym, bool real)
 {
+	bool	m;
 	int	key;
 
 	if (panel_real && !real) {
@@ -4006,12 +4030,19 @@ f9_key(xkb_keysym_t sym, bool real)
 	}
 	if (f9_evict_key(sym, real))
 		return;
-	if ((sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) &&
+	m = sym == XKB_KEY_m && f9v.sel < f9t.n &&
+	    f9t.d[f9v.sel].meas == F9_MEAS_CAN;
+	if ((sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter || m) &&
 	    f9_detail_open(&f9d, &f9t, f9v.sel) == 0) {
 		warnx("panel 9: opening device %s", f9d.addr);
 		f9_answer[0] = f9_answer_at[0] = '\0';
 		f9_appr_build();
 		f9_detail_sample();
+		/* m: the measure asked, as Enter on the row opened asks. */
+		if (m && f9d.act == F9_ACT_MEASURE)
+			(void)f9_detail_press(&f9d, F9_ENTER, real &&
+			    panel_real && panel_drawn, panel_width,
+			    panel_body);
 		panel_draw();
 		return;
 	}
@@ -5547,6 +5578,8 @@ f2_tick(void *data)
 		f7_sample();	/* the scan's devices, as they come */
 	else if (panel_open == 8)
 		f8_sample();
+	else if (panel_open == 9 && f9t.measuring)
+		f9_sample();	/* a NIC's measure, step by step */
 	else if (panel_open == 11 && f11.ask == 0)
 		f11_sample();	/* a question's count held */
 	if (panel_open != PANEL_NONE)

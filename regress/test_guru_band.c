@@ -1320,12 +1320,14 @@ rows(const char *name, int y0, int y1)
 /*
  * F9, a line each 20 pixels: line l at y F9_Y(l) to 16
  * below, its iommu line, 2, at 122.  The rest moves with this host's
- * units and groups: the approval on the line the compositor printed
- * ("panel 9: approve line N"), a line under the gpus line, which is
- * under the groups; two lines under the approval the ME's note, as many
- * as printed ("panel 9: note N lines"), and a line; then the devices'
- * header, and the devices.  Enter opens a device: its lines from line 1,
- * its class on line 2, "  class      " and six hex digits, 19 cells.
+ * groups: the approval on the line the compositor printed ("panel 9:
+ * approve line N"), a line under the gpus line, which is under the
+ * groups; two lines under the approval the scrolled lines: the part
+ * above the devices (units, the ME's note, the records), as many lines
+ * as printed ("panel 9: part N lines"); then the devices' header, and
+ * the devices straight under it.  Enter opens a device: its lines from
+ * line 1, its class on line 2, "  class      " and six hex digits, 19
+ * cells.
  */
 #define F9_Y(l)		(82 + 20 * (l))
 #define F9_IOMMU_Y	F9_Y(2)
@@ -1620,8 +1622,8 @@ panel_legs(void)
 	char	win[PATH_MAX + 16], out[PATH_MAX + 16];
 	pid_t	cw, lk;
 	char	more[sizeof(panel_conf) + 64];
-	int	a9, dy, fi, fo, g = 0, g9, gm, gp, gy, i, n9, nk, nl, ok, r;
-	int	rows9, s, sh, y, y0, nd, nb, n, t9, dl[128];
+	int	a9, dy, fi, fo, g = 0, g9, gm, gp, gy, i, nk, nl, ok, r;
+	int	rows9, s, sh, y, y0, nd, nb, dl[128];
 	char	nm[32], sp[PATH_MAX + 32];
 
 	(void)snprintf(conf, sizeof(conf), "%s/p.conf", work);
@@ -1740,27 +1742,16 @@ panel_legs(void)
 	    gy, 1270, gy + 16) == 0;
 	check(gm || gp, "F9's gpus line over the approval: no monitor, or "
 	    "not PID 1");
-	/* The ME's note and the line under it come before the devices. */
-	g9 = 0;
-	if ((n9 = f9_said(log, "note")) >= 1 && n9 + 1 < rows9)
-		g9 = n9 + 1;
 	/*
-	 * The table, F9's scrolled lines rows9 + 1: its rows as many as fit
-	 * with the header and the last line, "and N more" (wl_f9.c).
+	 * The part above the devices (g9 lines) in F9's scrolled lines,
+	 * rows9 + 1 of them: the header straight under it, then the rows
+	 * as many as fit, the bridges after them (wl_f9.c).
 	 */
-	/*
-	 * The table under the part above it (g9 lines) in F9's scrolled
-	 * lines, rows9 + 1: all it needs when the part leaves room, else the
-	 * half; its header, its rows, the bridges last (wl_f9.c).
-	 */
+	g9 = f9_said(log, "part");
 	nd = iommu_rows(dl, 128, &nb);
-	n = 1 + (nd > 0 ? nd : 1) + (nb > 0);
-	t9 = n <= rows9 + 1 - g9 ? n : rows9 + 1 - g9 > (rows9 + 2) / 2 ?
-	    rows9 + 1 - g9 : (rows9 + 2) / 2;
-	t9 = t9 > n ? n : t9;
-	sh = t9 - 1 - (nb > 0 && t9 >= 3);
-	/* Row r's y: the header rows9 + 1 - t9 lines down. */
-	y0 = dy + 20 * (rows9 + 1 - t9);
+	sh = g9 >= 0 && g9 < rows9 ? rows9 - g9 : 0;
+	/* Row r's y: under the header, g9 lines down. */
+	y0 = dy + 20 * (g9 >= 0 ? g9 : 0);
 	for (ok = 1, r = 0; r < sh && r < nd && ok; r++) {
 		i = dl[r];
 		y = y0 + 20 * r;

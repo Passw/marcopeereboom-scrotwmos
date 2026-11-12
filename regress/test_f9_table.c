@@ -18,19 +18,19 @@
  * test_f9_table -- F9's device table (bin/swm-wl/wl_f9.c) on a NUC's
  * functions and its GPU_STATUS, made up here:
  *
- *   rows     one a function by address, bridges counted, no rows; kind
- *            by class (wifi the card F5 names), ids, driver, group
+ *   rows     one a function by address, bridges last, kind bridge;
+ *            kind by class (wifi the card F5 names), ids, driver, group
  *            ("shared" with another row), given to (cut with ~)
  *   state    a network function's dev_net_state words (in net VM, IOMMU
  *            group shared, measuring); a GPU's label (display, held: not
  *            in table, held: no ROM, ready: graphics); the others' by
  *            driver; no GPU_STATUS, by driver alone
- *   view     Up and Down reach every row, the body scrolled under a
- *            fixed header; Page Up and Down scroll the part above, the
- *            arrows never; the selection clamped to a table that shrank
- *            and to lines that shrank
- *   more     "and N more" only past F9_DEVS; shared and given to from
- *            every function, not the rows kept
+ *   view     the table straight under the part above it; Up and Down
+ *            reach every row, the lines scrolled to it, the header
+ *            pinned past it; Page Up and Down a page, the selection kept
+ *            in the rows shown; clamped to a table and lines that shrank
+ *   more     "and N more" only past F9_DEVS, bridges cut first; shared
+ *            and given to from every function, not the rows kept
  *   words    labels only, every line within F9's width
  *   detail   Enter's, a row each kind: the display GPU (role, row,
  *            paths, preempt, hangs), a held GPU whose ROM waits (gate,
@@ -44,7 +44,12 @@
  *            the box, or of other ids at an address, a row last; a row
  *            with no GPU_STATUS keeps its record; a GPU the scan missed
  *            a row; the GPUs past GPU_STATUS counted; a group past its
- *            line's room, "and N more"; a line past its wraps, a ~
+ *            line's room, "and N more"; a line past its wraps, a ~;
+ *            the records' table: each record, its ids, source, watched,
+ *            digest's start, day, its card's state or not in box
+ *   measure  a NIC not measured: m's row, Enter asks, y confirms, the
+ *            network off said while a trunk runs; each step on its row;
+ *            OK: its approval asked, the sessions it ends; FAILED: again
  *   labels   every word F9 says of a GPU that waits or of an answer:
  *            each held reason, each cycle, approve and evict answer,
  *            hang state, gpus line, the question and the keys: no
@@ -53,6 +58,7 @@
 
 #include "bin/swm-wl/wl_f9.h"
 #include "lib/libsession/gpu_rom.h"	/* GPU_ROM_* */
+#include "lib/libsession/mon_nicm.h"	/* mon_nicm_words */
 #include "lib/libsession/session.h"	/* NET_TRUNK_NAME */
 #include "regress/tally.h"
 
@@ -88,7 +94,7 @@ static const struct {
 	{ "0000:58:00.0", 0x8086, 0x125c, 0x020000, 13, "pci-stub" },
 };
 #define NUC	(sizeof(nuc) / sizeof(nuc[0]))
-#define ROWS	12	/* the NUC's functions not bridges */
+#define ROWS	12	/* the NUC's functions not bridges; 4 bridges */
 
 static struct gpu_fn		fn[F9_DEVS + 8];
 static struct helper_gpu_status	gs;
@@ -236,7 +242,7 @@ tower_fill(void)
 	h->rom_kib = 62;
 	h->bar_kib = 1024;
 	(void)snprintf(h->user, sizeof(h->user), "gpu-vm");
-	f9_table_fill(&t, fn, TOWER, &gs, &roms);
+	f9_table_fill(&t, fn, TOWER, &gs, &roms, NULL);
 }
 
 /* d opened on addr in t, filled; its lines told. */
@@ -306,15 +312,23 @@ line_is(const struct f9_view *v, int rows, int part, int i,
 	return (false);
 }
 
-/* The first scrolled line of the table: its header. */
+/* Screen line i of rows, part lines above, its row with '>': row r. */
 static int
-head(int rows, int part)
+sel_line(const struct f9_view *v, int rows, int part)
 {
-	return (rows - f9_table_lines(&t, rows, part));
+	char	raw[RAW];
+	int	i;
+
+	for (i = 0; i < rows; i++)
+		if (f9_view_line(v, &t, rows, part, i, raw, sizeof(raw)) ==
+		    -1 && raw[0] == '>')
+			return (i);
+	return (-1);
 }
 
 static void	detail_tests(void);
 static void	record_tests(void);
+static void	measure_tests(void);
 static void	words_tests(void);
 
 int
@@ -325,12 +339,12 @@ main(void)
 			    "         group       given to      state";
 	char		 raw[RAW];
 	bool		 ok, above, below;
-	int		 i, k, rows, h;
+	int		 i, k, rows;
 
-	tally_plan(28);
+	tally_plan(33);
 	nuc_fill();
 	nuc_status();
-	f9_table_fill(&t, fn, NUC, &gs, &roms);
+	f9_table_fill(&t, fn, NUC, &gs, &roms, NULL);
 	memset(&v, 0, sizeof(v));
 	f9_view_fix(&v, &t, 40, 0);
 	for (i = 0; i < 40; i++) {
@@ -339,167 +353,188 @@ main(void)
 			tally_detail("%s", raw);
 	}
 
-	h = head(40, 0);
-	ok = t.n == ROWS && t.bridges == 4 && t.more == 0 &&
-	    f9_table_lines(&t, 40, 0) == 1 + ROWS + 1 &&
-	    line_is(&v, 40, 0, h, hd) &&
-	    line_is(&v, 40, 0, h + 1, "> 0000:00:02.0  gpu          "
+	ok = t.n == ROWS + 4 && t.more == 0 &&
+	    line_is(&v, 40, 0, 0, hd) &&
+	    line_is(&v, 40, 0, 1, "> 0000:00:02.0  gpu          "
 	    "8086:7d55  i915           0           dom0          display") &&
-	    line_is(&v, 40, 0, h + ROWS + 1, "  and 4 bridges");
-	tally_check(ok, "rows: by address, bridges counted on the last line");
+	    line_is(&v, 40, 0, ROWS + 1, "  0000:00:00.0  bridge       "
+	    "8086:7d14  -              1           -             no driver") &&
+	    line_is(&v, 40, 0, ROWS + 2, "  0000:00:07.0  bridge       "
+	    "8086:7ec4  pcieport       3           dom0          in use") &&
+	    line_is(&v, 40, 0, ROWS + 4, "  0000:00:1f.0  bridge       "
+	    "8086:7e02  -              9           -             no driver") &&
+	    line_is(&v, 40, 0, ROWS + 5, "");
+	tally_check(ok, "rows: by address, bridges rows last, kind bridge");
 
-	ok = line_is(&v, 40, 0, h + 3, "  0000:00:0d.2  thunderbolt  "
+	ok = line_is(&v, 40, 0, 3, "  0000:00:0d.2  thunderbolt  "
 	    "8086:7ec2  thunderbolt    4           dom0          in use") &&
-	    line_is(&v, 40, 0, h + 7, "  0000:00:15.0  serial       "
+	    line_is(&v, 40, 0, 7, "  0000:00:15.0  serial       "
 	    "8086:7e78  intel-lpss     10          dom0          in use") &&
-	    line_is(&v, 40, 0, h + 8, "  0000:00:16.0  mei          "
+	    line_is(&v, 40, 0, 8, "  0000:00:16.0  mei          "
 	    "8086:7e70  mei_me         11          dom0          in use") &&
-	    line_is(&v, 40, 0, h + 9, "  0000:00:1f.3  audio        "
+	    line_is(&v, 40, 0, 9, "  0000:00:1f.3  audio        "
 	    "8086:7e28  -              12          -             no driver") &&
-	    line_is(&v, 40, 0, h + 10, "  0000:01:00.0  nvme         "
+	    line_is(&v, 40, 0, 10, "  0000:01:00.0  nvme         "
 	    "144d:a80a  nvme           15          dom0          in use");
 	tally_check(ok, "kind by class: thunderbolt, serial, mei, audio, nvme");
 
-	ok = line_is(&v, 40, 0, h + 4, "  0000:00:14.0  usb          "
+	ok = line_is(&v, 40, 0, 4, "  0000:00:14.0  usb          "
 	    "8086:7e7d  xhci_hcd       7 shared    dom0          in use") &&
-	    line_is(&v, 40, 0, h + 5, "  0000:00:14.2  ram          "
+	    line_is(&v, 40, 0, 5, "  0000:00:14.2  ram          "
 	    "8086:7e7f  -              7 shared    -             no driver") &&
-	    line_is(&v, 40, 0, h + 6, "  0000:00:14.3  wifi         "
+	    line_is(&v, 40, 0, 6, "  0000:00:14.3  wifi         "
 	    "8086:7e40  -              7 shared    -             "
 	    "IOMMU group shared");
 	tally_check(ok, "group 7: Wi-Fi shares with USB, each row says "
 	    "shared; Wi-Fi's kind F5's card, its reason dev_net_why's");
 
-	ok = line_is(&v, 40, 0, h + 11, "  0000:58:00.0  wired        "
+	ok = line_is(&v, 40, 0, 11, "  0000:58:00.0  wired        "
 	    "8086:125c  pci-stub       13          measure VM    measuring") &&
-	    line_is(&v, 40, 0, h + 12, "  0000:59:00.0  wired        "
-	    "8086:15f3  vfio-pci       14          net VM        in net VM");
+	    line_is(&v, 40, 0, 12, "  0000:59:00.0  wired        "
+	    "8086:15f3  vfio-pci       14          net VM        in net VM") &&
+	    t.measuring;
 	tally_check(ok, "NICs: approved one in net VM, plugged one measuring "
 	    "in its scratch VM");
 
 	/* A GPU's labels, gpu_hand_label's, short. */
-	ok = line_is(&v, 40, 0, h + 2, "  0000:00:0b.0  accel        "
+	ok = line_is(&v, 40, 0, 2, "  0000:00:0b.0  accel        "
 	    "8086:7d1d  pci-stub       2           -             "
 	    "held: not in table");
 	gs.g[1].row[2] = 0;	/* a VFIO row: gpu_rows[0] */
 	gs.g[1].first = 0;
 	gs.g[1].hand = GPU_HAND_HELD;
 	gs.g[1].hand_why = GPU_HELD_NO_RECORD;
-	f9_table_fill(&t, fn, NUC, &gs, &roms);
+	f9_table_fill(&t, fn, NUC, &gs, &roms, NULL);
 	(void)snprintf(raw, sizeof(raw), "%s", row("0000:00:0b.0")->state);
 	tally_detail("held for its ROM: %s", raw);
 	ok = ok && (strcmp(raw, "held: no ROM record") == 0 ||
 	    strncmp(raw, "held: row ", 10) == 0);
 	gs.g[1].hand = GPU_HAND_READY;
-	f9_table_fill(&t, fn, NUC, &gs, &roms);
+	f9_table_fill(&t, fn, NUC, &gs, &roms, NULL);
 	tally_detail("ready: %s", row("0000:00:0b.0")->state);
 	ok = ok && (strcmp(row("0000:00:0b.0")->state, "ready: graphics") ==
 	    0 || strncmp(row("0000:00:0b.0")->state, "held: row ", 10) == 0);
 	gs.g[1].held = 0;
-	f9_table_fill(&t, fn, NUC, &gs, &roms);
+	f9_table_fill(&t, fn, NUC, &gs, &roms, NULL);
 	ok = ok && strcmp(row("0000:00:0b.0")->state, "released") == 0;
 	gs.g[1].held = 1;
 	gs.g[1].hand = GPU_HAND_IN_USE;
 	(void)snprintf(gs.g[1].user, sizeof(gs.g[1].user),
 	    "accel-batch-long");
-	f9_table_fill(&t, fn, NUC, &gs, &roms);
-	(void)f9_view_line(&v, &t, 40, 0, h + 2, raw, sizeof(raw));
+	f9_table_fill(&t, fn, NUC, &gs, &roms, NULL);
+	(void)f9_view_line(&v, &t, 40, 0, 2, raw, sizeof(raw));
 	tally_detail("%s", raw);
 	ok = ok && strstr(raw, "  accel-batch~  ") != NULL;
-	f9_table_fill(&t, fn, NUC, NULL, &roms);
+	f9_table_fill(&t, fn, NUC, NULL, &roms, NULL);
 	ok = ok && strcmp(row("0000:00:02.0")->state, "in use") == 0 &&
 	    strcmp(row("0000:00:0b.0")->state, "held") == 0 &&
 	    strcmp(row("0000:00:14.3")->state, "no driver") == 0 &&
 	    strcmp(row("0000:59:00.0")->state, "held") == 0 &&
-	    row("0000:59:00.0")->given[0] == '\0';
+	    row("0000:59:00.0")->given[0] == '\0' && !t.measuring;
 	tally_check(ok, "state: a GPU's labels, given to cut with ~; no "
 	    "GPU_STATUS, by driver alone");
 
 	/*
-	 * 20 scrolled lines under a part of 30 lines: the table has half,
-	 * header, 8 rows, the bridges; Down reaches every row.
+	 * 20 lines, a part of 30 above: the table straight under it, no
+	 * gap; Down reaches every row, the lines scrolled to it.
 	 */
 	nuc_status();
-	f9_table_fill(&t, fn, NUC, &gs, &roms);
+	f9_table_fill(&t, fn, NUC, &gs, &roms, NULL);
 	memset(&v, 0, sizeof(v));
 	rows = 20;
 	f9_view_fix(&v, &t, rows, 30);
-	h = head(rows, 30);
-	ok = f9_table_lines(&t, rows, 30) == 10 && h == 10 &&
-	    f9_view_line(&v, &t, rows, 30, 0, raw, sizeof(raw)) == 0 &&
-	    f9_view_line(&v, &t, rows, 30, 9, raw, sizeof(raw)) == 9 &&
-	    line_is(&v, rows, 30, h, hd) &&
-	    line_is(&v, rows, 30, h + 9, "  and 4 bridges");
-	for (k = 0; k < ROWS + 3; k++)
+	ok = f9_view_line(&v, &t, rows, 30, 0, raw, sizeof(raw)) == 0 &&
+	    f9_view_line(&v, &t, rows, 30, 19, raw, sizeof(raw)) == 19;
+	v.top = 25;
+	ok = ok && f9_view_line(&v, &t, rows, 30, 4, raw, sizeof(raw)) ==
+	    29 && line_is(&v, rows, 30, 5, hd) &&
+	    line_is(&v, rows, 30, 6, "> 0000:00:02.0  gpu          "
+	    "8086:7d55  i915           0           dom0          display");
+	v.top = 0;
+	for (k = 0; k < ROWS + 6; k++)
 		(void)f9_view_key(&v, &t, rows, 30, F9_DOWN);
-	ok = ok && v.sel == ROWS - 1 && v.btop == ROWS - 8 && v.top == 0 &&
-	    line_is(&v, rows, 30, h, hd) &&
-	    line_is(&v, rows, 30, h + 8, "> 0000:59:00.0  wired        "
-	    "8086:15f3  vfio-pci       14          net VM        in net VM") &&
-	    line_is(&v, rows, 30, h + 9, "  and 4 bridges");
-	for (k = 0; k < ROWS + 3; k++)
+	ok = ok && v.sel == ROWS + 3 && v.top == 30 + 1 + ROWS + 4 - rows &&
+	    line_is(&v, rows, 30, 19, "> 0000:00:1f.0  bridge       "
+	    "8086:7e02  -              9           -             no driver") &&
+	    line_is(&v, rows, 30, 3, hd);
+	for (k = 0; k < ROWS + 6; k++)
 		(void)f9_view_key(&v, &t, rows, 30, F9_UP);
-	ok = ok && v.sel == 0 && v.btop == 0 && v.top == 0 &&
+	ok = ok && v.sel == 0 && v.top == 27 && sel_line(&v, rows, 30) == 4 &&
 	    f9_view_key(&v, &t, rows, 30, F9_UP) == 0;
-	tally_check(ok, "view: Up and Down reach every row, the body under "
-	    "its header; the part above stays");
+	tally_check(ok, "view: table straight under part, Up and Down reach "
+	    "every row, bridges too");
 
-	ok = f9_view_key(&v, &t, rows, 30, F9_PGDN) == 1 && v.top == 9 &&
-	    v.sel == 0 && f9_view_line(&v, &t, rows, 30, 0, raw,
-	    sizeof(raw)) == 9;
+	/* 10 lines: past the header, it stays on the first line. */
+	memset(&v, 0, sizeof(v));
+	for (k = 0; k < ROWS + 6; k++)
+		(void)f9_view_key(&v, &t, 10, 30, F9_DOWN);
+	ok = v.top == 30 + 1 + ROWS + 4 - 10 && line_is(&v, 10, 30, 0, hd) &&
+	    sel_line(&v, 10, 30) == 9;
+	for (k = 0; k < 9; k++)
+		(void)f9_view_key(&v, &t, 10, 30, F9_UP);
+	ok = ok && v.sel == ROWS + 3 - 9 && line_is(&v, 10, 30, 0, hd) &&
+	    sel_line(&v, 10, 30) == 1;
+	f9_view_more(&v, &t, 10, 30, &above, &below);
+	ok = ok && above && below;
+	tally_check(ok, "view: header pinned past it, selection under it");
+
+	/* Page Up and Down: a page, the selection kept in what shows. */
+	memset(&v, 0, sizeof(v));
+	ok = f9_view_key(&v, &t, rows, 30, F9_PGDN) == 1 && v.top == 18 &&
+	    v.sel == 0;
 	(void)f9_view_key(&v, &t, rows, 30, F9_PGDN);
-	(void)f9_view_key(&v, &t, rows, 30, F9_PGDN);
-	ok = ok && v.top == 30 - 10;
+	ok = ok && v.top == 30 + 1 + ROWS + 4 - rows && v.sel == 0;
 	(void)f9_view_key(&v, &t, rows, 30, F9_DOWN);
-	ok = ok && v.top == 20 && v.sel == 1;
-	(void)f9_view_key(&v, &t, rows, 30, F9_PGUP);
+	ok = ok && v.sel == 1;
 	(void)f9_view_key(&v, &t, rows, 30, F9_PGUP);
 	(void)f9_view_key(&v, &t, rows, 30, F9_PGUP);
 	ok = ok && v.top == 0 && v.sel == 1;
-	tally_check(ok, "view: Page Up and Down scroll the part above, the "
-	    "arrows never");
+	v.top = 30 + 1 + ROWS + 4 - 10;
+	v.sel = 0;
+	(void)f9_view_key(&v, &t, 10, 30, F9_PGDN);
+	ok = ok && v.sel == ROWS + 4 - 9 && sel_line(&v, 10, 30) == 1;
+	tally_check(ok, "view: Page Up and Down scroll a page, selection "
+	    "kept in rows shown");
 
 	/* A table that shrank, lines that shrank: the selection kept in. */
 	v.sel = ROWS - 1;
+	f9_table_fill(&t, fn, 5, NULL, &roms, NULL);
 	f9_view_fix(&v, &t, rows, 30);
-	f9_table_fill(&t, fn, 5, NULL, &roms);
-	f9_view_fix(&v, &t, rows, 30);
-	ok = t.n == 3 && v.sel == 2 && v.btop == 0;
-	f9_table_fill(&t, fn, NUC, &gs, &roms);
-	v.sel = ROWS - 1;
+	ok = t.n == 5 && v.sel == 4 && v.top <= 30 + 1 + 5 - rows + 20;
+	f9_table_fill(&t, fn, NUC, &gs, &roms, NULL);
+	v.top = 40;
 	f9_view_fix(&v, &t, 40, 0);
-	f9_view_fix(&v, &t, 6, 30);
-	ok = ok && v.sel == ROWS - 1 && f9_table_lines(&t, 6, 30) == 3 &&
-	    v.btop == ROWS - 1 && line_is(&v, 6, 30, 4, "> 0000:59:00.0  "
-	    "wired        8086:15f3  vfio-pci       14          net VM     "
-	    "   in net VM");
+	ok = ok && v.top == 0;
 	tally_check(ok, "view: the selection clamped to a table and to lines "
 	    "that shrank");
 
 	/* Every row reachable whatever the lines; the marks of more. */
 	for (ok = true, rows = 4; rows < 40; rows++) {
 		memset(&v, 0, sizeof(v));
-		for (k = 0; k < ROWS; k++)
+		for (k = 0; k < t.n; k++)
 			(void)f9_view_key(&v, &t, rows, 12, F9_DOWN);
 		f9_view_more(&v, &t, rows, 12, &above, &below);
-		ok = ok && v.sel == ROWS - 1 && above == (v.btop > 0);
-		(void)f9_view_line(&v, &t, rows, 12, head(rows, 12) + 1 +
-		    v.sel - v.btop, raw, sizeof(raw));
-		ok = ok && raw[0] == '>';
+		/* 29 lines: the part's 12, the header, 16 rows. */
+		ok = ok && v.sel == t.n - 1 && above == (rows < 29) &&
+		    !below && sel_line(&v, rows, 12) ==
+		    (rows < 29 ? rows : 29) - 1;
+		for (k = 0; k < t.n; k++)
+			(void)f9_view_key(&v, &t, rows, 12, F9_UP);
+		ok = ok && v.sel == 0 && sel_line(&v, rows, 12) >= 0;
 	}
-	tally_check(ok, "view: the last row selected and drawn from 4 lines "
-	    "to 39");
+	tally_check(ok, "view: first and last row selected and drawn from 4 "
+	    "lines to 39");
 
 	/*
-	 * Past F9_DEVS: 0000:01:00.0, kept, shares group 7 with
-	 * 0000:66:00.0, cut, which a VM has: both counted.
+	 * Past F9_DEVS: the bridges last, cut first; 0000:01:00.0, kept,
+	 * shares group 7 with 0000:c6:00.0, cut, which a VM has.
 	 */
 	memset(fn, 0, sizeof(fn));
 	for (i = 0; i < F9_DEVS + 8; i++) {
 		(void)snprintf(fn[i].addr, sizeof(fn[i].addr),
 		    "0000:%02x:00.0", F9_DEVS + 8 - i);
 		fn[i].cls = i < 2 ? 0x060400 : 0x0c0330;
-		fn[i].group = 100 + i;
+		fn[i].group = 300 + i;
 		(void)snprintf(fn[i].drv, sizeof(fn[i].drv), "xhci_hcd");
 	}
 	fn[2].group = fn[F9_DEVS + 7].group = 7;
@@ -507,23 +542,23 @@ main(void)
 	gs_add(fn[2].addr, GPU_CLASS_DISPLAY, GPU_SECOND, 0)->hand =
 	    GPU_HAND_IN_USE;
 	(void)snprintf(gs.g[0].user, sizeof(gs.g[0].user), "vm1");
-	f9_table_fill(&t, fn, F9_DEVS + 8, &gs, &roms);
+	f9_table_fill(&t, fn, F9_DEVS + 8, &gs, &roms, NULL);
 	memset(&v, 0, sizeof(v));
-	f9_view_fix(&v, &t, 20, 0);
-	ok = t.n == F9_DEVS && t.more == 6 && t.bridges == 2 &&
+	for (k = 0; k < F9_DEVS; k++)
+		(void)f9_view_key(&v, &t, 20, 0, F9_DOWN);
+	ok = t.n == F9_DEVS && t.more == 8 &&
 	    strcmp(t.d[0].addr, "0000:01:00.0") == 0 && t.d[0].shared &&
 	    strcmp(t.d[0].given, "vm1") == 0 && !t.d[1].shared &&
-	    line_is(&v, 20, 0, 19, "  and 6 more, 2 bridges");
-	f9_table_fill(&t, fn, 0, NULL, &roms);
+	    !t.d[F9_DEVS - 1].bridge && line_is(&v, 20, 0, 19, "  and 8 more");
+	f9_table_fill(&t, fn, 0, NULL, &roms, NULL);
 	f9_view_fix(&v, &t, 20, 0);
-	ok = ok && f9_table_lines(&t, 20, 0) == 2 &&
-	    line_is(&v, 20, 0, 19, "  no devices") && v.sel == 0;
-	tally_check(ok, "more only past F9_DEVS; shared, given to from every "
-	    "function; none: no devices");
+	ok = ok && line_is(&v, 20, 0, 1, "  no devices") && v.sel == 0;
+	tally_check(ok, "more only past F9_DEVS, bridges cut first; shared, "
+	    "given to from every function; none: no devices");
 
 	nuc_fill();
 	nuc_status();
-	f9_table_fill(&t, fn, NUC, &gs, &roms);
+	f9_table_fill(&t, fn, NUC, &gs, &roms, NULL);
 	memset(&v, 0, sizeof(v));
 	for (ok = true, i = 0; i < 40; i++) {
 		(void)f9_view_line(&v, &t, 40, 0, i, raw, sizeof(raw));
@@ -534,6 +569,7 @@ main(void)
 
 	detail_tests();
 	record_tests();
+	measure_tests();
 	words_tests();
 	return (tally_done());
 }
@@ -565,7 +601,7 @@ detail_tests(void)
 	    "dev-a");
 	gs.hangs.last[1].usec = 512000000;
 	gs.hangs.last[1].kind = HELPER_HANG_DOM0;
-	f9_table_fill(&t, fn, NUC, &gs, &roms);
+	f9_table_fill(&t, fn, NUC, &gs, &roms, NULL);
 	(void)snprintf(raw, sizeof(raw), "  row        '%s'",
 	    gpu_rows[h->row[0]].gpu);
 	ok = open_at("0000:00:02.0", "bcs0 100ms, rcs0 100ms", NULL) &&
@@ -585,7 +621,7 @@ detail_tests(void)
 	    "             records lost 0, full resets 0",
 	    "             812.345 s  VM dev-a",
 	    "             512.000 s  dom0",
-	    NULL }) && !d.waits;
+	    NULL }) && d.act == F9_ACT_NONE;
 	tally_check(ok, "detail: display GPU, GPU part's lines, preempt and "
 	    "hangs");
 
@@ -601,7 +637,7 @@ detail_tests(void)
 	    "  device     0000:01:00.0  gpu  10de:2684  vfio-pci",
 	    "  class      030000",
 	    "  group      1 shared: 0000:01:00.0, 0000:01:00.1 audio "
-	    "vfio-pci, 0000:00:01.0 bridge",
+	    "vfio-pci, 0000:00:01.0 bridge pcieport dom0",
 	    "  given to   -",
 	    "  role       held",
 	    "  ATS        no ATS",
@@ -614,7 +650,7 @@ detail_tests(void)
 	    "  record     none",
 	    "  hangs      none this boot",
 	    "             shared paths: on",
-	    NULL }) && d.waits;
+	    NULL }) && d.act == F9_ACT_ROM;
 	d.ask = true;
 	ok = ok && dline_is(20, -1, "approve 0000:01:00.0 10de:2684 ROM?   "
 	    "y: yes");
@@ -622,8 +658,9 @@ detail_tests(void)
 	gs.g[0].hand = GPU_HAND_READY;
 	f9_detail_fill(&d, &t, &gs, &roms, NULL, gpu_approve_words(
 	    HELPER_APPROVE_OK));
-	ok = ok && !d.waits && !d.ask && dline_is(20, -1, "Esc: devices") &&
-	    dline_is(20, 1, "  approve    approved: ROM recorded, checked "
+	ok = ok && d.act == F9_ACT_NONE && !d.ask &&
+	    dline_is(20, -1, "Esc: devices") &&
+	    dline_is(20, 1, "  answer     approved: ROM recorded, checked "
 	    "again");
 	tally_check(ok, "detail: held GPU, ROM waits: gate, cycle, Enter "
 	    "asks, answer under device");
@@ -650,7 +687,7 @@ detail_tests(void)
 	ok = ok && f9_detail_confirm(&d);
 	/* Ready in the sample after y: it waits no more, not approved. */
 	gs.g[0].hand = GPU_HAND_READY;
-	f9_table_fill(&t, fn, TOWER, &gs, &roms);
+	f9_table_fill(&t, fn, TOWER, &gs, &roms, NULL);
 	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
 	ok = ok && !f9_detail_confirm(&d);
 	/* Another card at its address while asked: the question gone. */
@@ -659,17 +696,18 @@ detail_tests(void)
 	(void)f9_detail_press(&d, F9_ENTER, true, WIDTH, 20);
 	fn[1].device = 0x2704;
 	gs.g[0].device = 0x2704;
-	f9_table_fill(&t, fn, TOWER, &gs, &roms);
+	f9_table_fill(&t, fn, TOWER, &gs, &roms, NULL);
 	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
-	ok = ok && d.waits && !d.ask && !f9_detail_confirm(&d);
+	ok = ok && d.act == F9_ACT_ROM && !d.ask && !f9_detail_confirm(&d);
 	/* Gone while asked: the question gone, nothing confirmed. */
 	tower_fill();
 	(void)open_at("0000:01:00.0", NULL, NULL);
 	(void)f9_detail_press(&d, F9_ENTER, true, WIDTH, 20);
 	gs.n = 0;
-	f9_table_fill(&t, fn, 1, &gs, &roms);
+	f9_table_fill(&t, fn, 1, &gs, &roms, NULL);
 	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
-	ok = ok && !d.ask && !d.waits && !f9_detail_confirm(&d);
+	ok = ok && !d.ask && d.act == F9_ACT_NONE &&
+	    !f9_detail_confirm(&d);
 	tally_check(ok, "keys: program's Enter refused; Enter, y approves "
 	    "only card still waiting; swapped or gone: not");
 
@@ -687,7 +725,7 @@ detail_tests(void)
 	roms.r[0].kind = HELPER_ROM_KIND_NIC;
 	roms.r[0].how = GPU_ROM_HOW_INSTALL;
 	roms.r[0].when = 1790000000;
-	f9_table_fill(&t, fn, NUC, &gs, &roms);
+	f9_table_fill(&t, fn, NUC, &gs, &roms, NULL);
 	ok = open_at("0000:59:00.0", NULL, NULL) &&
 	    detail_is("Esc: devices", (const char *const[]){
 	    "  device     0000:59:00.0  wired  8086:15f3  vfio-pci",
@@ -734,7 +772,7 @@ detail_tests(void)
 	    "  paths      no path",
 	    "  gate       not run",
 	    "  record     none",
-	    NULL }) && !d.waits;
+	    NULL }) && d.act == F9_ACT_NONE;
 	ok = ok && open_at("0000:00:1f.3", NULL, NULL) &&
 	    detail_is("Esc: devices", (const char *const[]){
 	    "  device     0000:00:1f.3  audio  8086:7e28  no driver",
@@ -743,7 +781,7 @@ detail_tests(void)
 	    "  given to   -",
 	    "  state      no driver",
 	    NULL });
-	f9_table_fill(&t, fn, 5, &gs, &roms);
+	f9_table_fill(&t, fn, 5, &gs, &roms, NULL);
 	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
 	ok = ok && detail_is("Esc: devices", (const char *const[]){
 	    "  device     0000:00:1f.3 gone", NULL });
@@ -751,7 +789,7 @@ detail_tests(void)
 	    "given to; row gone");
 
 	/* Enter opens the row selected; Esc leaves the table as it was. */
-	f9_table_fill(&t, fn, NUC, &gs, &roms);
+	f9_table_fill(&t, fn, NUC, &gs, &roms, NULL);
 	memset(&v, 0, sizeof(v));
 	for (k = 0; k < 5; k++)
 		(void)f9_view_key(&v, &t, 20, 12, F9_DOWN);
@@ -760,11 +798,11 @@ detail_tests(void)
 	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
 	d.addr[0] = '\0';	/* Esc, as wl_panel.c's */
 	f9_view_fix(&v, &t, 20, 12);
-	ok = ok && v.sel == 5 && line_is(&v, 20, 12, head(20, 12) + 1 +
-	    v.sel - v.btop, "> 0000:00:14.3  wifi         8086:7e40  -     "
+	ok = ok && v.sel == 5 && line_is(&v, 20, 12, sel_line(&v, 20, 12),
+	    "> 0000:00:14.3  wifi         8086:7e40  -     "
 	    "         7 shared    -             IOMMU group shared");
 	memset(&roms, 0, sizeof(roms));
-	f9_table_fill(&t, fn, 0, NULL, &roms);
+	f9_table_fill(&t, fn, 0, NULL, &roms, NULL);
 	ok = ok && f9_detail_open(&d, &t, 0) == -1;
 	tally_check(ok, "nav: Enter opens row selected, Esc back to it; no "
 	    "row, none opened");
@@ -776,7 +814,7 @@ detail_tests(void)
 	for (k = 0; k < 8; k++)
 		gs.hangs.last[k].kind = HELPER_HANG_DOM0;
 	gs.hangs.count[HELPER_HANG_DOM0] = 8;
-	f9_table_fill(&t, fn, NUC, &gs, &roms);
+	f9_table_fill(&t, fn, NUC, &gs, &roms, NULL);
 	(void)open_at("0000:00:02.0", "rcs0 100ms", NULL);
 	n = f9_detail_lines(&d, WIDTH);
 	f9_detail_more(&d, WIDTH, 6, &above, &below);
@@ -808,7 +846,7 @@ detail_tests(void)
 	tower_fill();
 	(void)open_at("0000:01:00.0", NULL, NULL);
 	ok = dline_is(40, 3, "  group      1 shared: 0000:01:00.0, "
-	    "0000:01:00.1 audio vfio-pci, 0000:00:01.0 bridge");
+	    "0000:01:00.1 audio vfio-pci, 0000:00:01.0 bridge pcieport dom0");
 	n = f9_detail_lines(&d, 60);
 	f9_detail_line(&d, 60, n, 4, raw, sizeof(raw));
 	tally_detail("at 60: \"%s\"", raw);
@@ -819,7 +857,7 @@ detail_tests(void)
 	/* Words: labels, within the width, every kind. */
 	nuc_fill();
 	nuc_status();
-	f9_table_fill(&t, fn, NUC, &gs, &roms);
+	f9_table_fill(&t, fn, NUC, &gs, &roms, NULL);
 	for (ok = true, i = 0; i < t.n; i++) {
 		(void)f9_detail_open(&d, &t, i);
 		f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
@@ -874,11 +912,11 @@ record_tests(void)
 	rom_add("0000:02:00.0", 0x1002, 0x73bf, HELPER_ROM_KIND_ROM);
 	rom_add("0000:01:00.1", 0x10de, 0x1111, HELPER_ROM_KIND_ROM);
 	tower_fill();
-	ok = t.n == 4 && t.d[0].rom == 0 && t.d[1].rom == -1 &&
-	    t.d[2].absent && t.d[2].rom == 1 && t.d[3].absent &&
-	    t.d[3].rom == 2;
-	(void)f9_view_line(&(struct f9_view){ 0, 0, 0 }, &t, 20, 0,
-	    20 - f9_table_lines(&t, 20, 0) + 3, raw, sizeof(raw));
+	ok = t.n == 5 && t.d[0].rom == 0 && t.d[1].rom == -1 &&
+	    t.d[2].absent && t.d[2].rom == 2 && t.d[3].absent &&
+	    t.d[3].rom == 1 && t.d[4].bridge;
+	(void)f9_view_line(&(struct f9_view){ 0, 0 }, &t, 20, 0, 4, raw,
+	    sizeof(raw));
 	tally_detail("%s", raw);
 	ok = ok && strcmp(raw, "  0000:02:00.0  record       1002:73bf  -  "
 	    "            -           -             not in box") == 0;
@@ -901,7 +939,7 @@ record_tests(void)
 	    dline_is(20, 4, "  state      held") &&
 	    dline_is(20, 5, "  record     other ids 10de:1111");
 	gs.n = 0;
-	f9_table_fill(&t, fn, TOWER, &gs, &roms);
+	f9_table_fill(&t, fn, TOWER, &gs, &roms, NULL);
 	ok = ok && open_at("0000:01:00.0", NULL, NULL) &&
 	    dline_is(20, 4, "  state      held") &&
 	    dline_is(20, 5, "  record     ROM approved 2026-10-26") &&
@@ -909,7 +947,7 @@ record_tests(void)
 	    f9_detail_lines(&d, WIDTH) == 10;
 	/* Opened on the record row: its own, not its address's card. */
 	tower_fill();
-	(void)f9_detail_open(&d, &t, 3);
+	(void)f9_detail_open(&d, &t, 2);
 	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
 	ok = ok && dline_is(20, 0, "  device     0000:01:00.1  record  "
 	    "10de:1111");
@@ -922,8 +960,8 @@ record_tests(void)
 	h = gs_add("0000:03:00.0", GPU_CLASS_ACCEL, GPU_SECOND, 0);
 	h->vendor = 0x8086;
 	h->device = 0x0bd5;
-	f9_table_fill(&t, fn, TOWER, &gs, &roms);
-	ok = t.n == 3 && strcmp(t.d[2].addr, "0000:03:00.0") == 0 &&
+	f9_table_fill(&t, fn, TOWER, &gs, &roms, NULL);
+	ok = t.n == 4 && strcmp(t.d[2].addr, "0000:03:00.0") == 0 &&
 	    t.d[2].group == -1 && open_at("0000:03:00.0", NULL, NULL) &&
 	    dline_is(20, 0, "  device     0000:03:00.0  accel  8086:0bd5  "
 	    "no driver") && dline_is(20, 2, "  group      none");
@@ -950,7 +988,7 @@ record_tests(void)
 		(void)snprintf(fn[i].drv, sizeof(fn[i].drv), "xhci_hcd");
 	}
 	gs.n = 0;
-	f9_table_fill(&t, fn, 40, NULL, &roms);
+	f9_table_fill(&t, fn, 40, NULL, &roms, NULL);
 	(void)open_at("0000:01:00.0", NULL, NULL);
 	n = (int)strlen(d.l[2]);
 	tally_detail("group: %d, its end \"%s\"", n, d.l[2] + n - 16);
@@ -972,6 +1010,186 @@ record_tests(void)
 	f9_wrap("short words", 30, F9_DHANG, 0, raw, sizeof(raw));
 	ok = ok && strcmp(raw, "  short words") == 0;
 	tally_check(ok, "wrap: at most F9_WRAP_MAX lines, ~ when cut");
+}
+
+/*
+ * The records' table, as F9 lists it above the devices: the tower's GPU
+ * record, a card not in the box, a NIC approved at install.
+ */
+static bool
+rom_table_ok(void)
+{
+	static const char *const	want[] = {
+		"  records  3",
+		"  record        kind  ids        source     watch KiB   "
+		    "sha256    approved            state",
+		"  0000:01:00.0  ROM   10de:2684  card       62 of 1024  "
+		    "ab000000  here 2026-10-26     held: no ROM record",
+		"  0000:02:00.0  ROM   1002:73bf  card       62 of 1024  "
+		    "ab000000  here 2026-10-26     not in box",
+		"  0000:59:00.0  NIC   8086:15f3  -          -           "
+		    "-         install 2026-10-26  not in box",
+	};
+	char	raw[RAW];
+	bool	ok;
+	int	k, n;
+
+	memset(&roms, 0, sizeof(roms));
+	roms.status = HELPER_ROMS_OK;
+	rom_add("0000:01:00.0", 0x10de, 0x2684, HELPER_ROM_KIND_ROM);
+	rom_add("0000:02:00.0", 0x1002, 0x73bf, HELPER_ROM_KIND_ROM);
+	rom_add("0000:59:00.0", 0x8086, 0x15f3, HELPER_ROM_KIND_NIC);
+	roms.r[2].how = GPU_ROM_HOW_INSTALL;
+	tower_fill();
+	n = f9_rom_lines(&roms);
+	ok = n == 5;
+	for (k = 0; k < n && k < 5; k++) {
+		f9_rom_line(&roms, &t, k, raw, sizeof(raw));
+		tally_detail("%s", raw);
+		if (strcmp(raw, want[k]) != 0 || strlen(raw) > WIDTH) {
+			tally_detail("    want: \"%s\"", want[k]);
+			ok = false;
+		}
+	}
+	f9_rom_line(&roms, &t, n, raw, sizeof(raw));
+	ok = ok && raw[0] == '\0';
+	roms.more = 2;
+	f9_rom_line(&roms, &t, 0, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  records  5") == 0 &&
+	    f9_rom_lines(&roms) == 6;
+	f9_rom_line(&roms, &t, 5, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  and 2 more") == 0;
+	f9_rom_line(NULL, &t, 0, raw, sizeof(raw));
+	ok = ok && f9_rom_lines(NULL) == 1 &&
+	    strcmp(raw, "  records  not read: no monitor") == 0;
+	f9_rom_line(NULL, &t, 1, raw, sizeof(raw));
+	ok = ok && raw[0] == '\0';
+	roms.status = HELPER_ROMS_NO_WORLD;
+	f9_rom_line(&roms, &t, 0, raw, sizeof(raw));
+	ok = ok && f9_rom_lines(&roms) == 1 &&
+	    strcmp(raw, "  records  none: no world swmdata") == 0;
+	memset(&roms, 0, sizeof(roms));
+	f9_rom_line(&roms, &t, 0, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  records  none") == 0;
+	return (ok);
+}
+
+/*
+ * A NIC's measure on its row (doc/design-nic-measure.md): the NUC's
+ * Wi-Fi not measured while the wired trunk runs; each step; OK, its
+ * approval; FAILED, again; another card's measure.
+ */
+static void
+measure_tests(void)
+{
+	static struct helper_net_status	ns;
+	bool				ok;
+
+	tally_check(rom_table_ok(), "records: table of each record, ids, "
+	    "source, watched, digest, day, state or not in box");
+
+	nuc_fill();
+	nuc_status();
+	memset(&roms, 0, sizeof(roms));
+	gs.g[3].net = HELPER_NET_UPLINK_NOT;	/* 0000:58:00.0 measured */
+	gs.g[2].net = HELPER_NET_UPLINK_UNMEASURED;
+	gs.g[2].vendor = 0x8086;
+	gs.g[2].device = 0x7e40;
+	memset(&ns, 0, sizeof(ns));
+	ns.uplink = HELPER_NET_UPLINK_HELD;
+	f9_table_fill(&t, fn, NUC, &gs, &roms, &ns);
+	ok = row("0000:00:14.3")->meas == F9_MEAS_CAN && t.net_up &&
+	    strcmp(row("0000:00:14.3")->state, "not measured") == 0 &&
+	    row("0000:59:00.0")->meas == F9_MEAS_NONE &&
+	    open_at("0000:00:14.3", NULL, NULL) &&
+	    detail_is("Enter: measure    Esc: devices",
+	    (const char *const[]){
+	    "  device     0000:00:14.3  wifi  8086:7e40  no driver",
+	    "  class      028000",
+	    "  group      7 shared: 0000:00:14.3, 0000:00:14.0 usb xhci_hcd "
+	    "dom0, 0000:00:14.2 ram",
+	    "  given to   -",
+	    "  state      not measured",
+	    "  measure    not run",
+	    "  role       released",
+	    "  ATS        no ATS",
+	    "  row        not in table",
+	    "  record     none",
+	    NULL }) && d.act == F9_ACT_MEASURE &&
+	    f9_detail_press(&d, F9_ENTER, true, WIDTH, 20) == F9_DK_DRAW &&
+	    d.ask && dline_is(20, -1, "measure 0000:00:14.3 8086:7e40?   "
+	    "network off till done   y: yes") &&
+	    f9_detail_press(&d, F9_YES, true, WIDTH, 20) == F9_DK_APPROVE;
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
+	ok = ok && f9_detail_confirm(&d) && d.ask_act == F9_ACT_MEASURE;
+	/* No trunk: the network not said. */
+	ns.uplink = HELPER_NET_UPLINK_UNMEASURED;
+	f9_table_fill(&t, fn, NUC, &gs, &roms, &ns);
+	(void)open_at("0000:00:14.3", NULL, NULL);
+	(void)f9_detail_press(&d, F9_ENTER, true, WIDTH, 20);
+	ok = ok && dline_is(20, -1, "measure 0000:00:14.3 8086:7e40?   "
+	    "y: yes");
+	tally_check(ok, "measure: Wi-Fi not measured, Enter asks, y "
+	    "confirms; network off said while trunk runs");
+
+	/* Measuring: its step on its row, no key; then OK. */
+	(void)snprintf(ns.measure_addr, sizeof(ns.measure_addr),
+	    "0000:00:14.3");
+	ns.measure_vendor = 0x8086;
+	ns.measure_device = 0x7e40;
+	ns.measure_step = HELPER_NICM_STEP_AGAIN;
+	gs.g[2].net = HELPER_NET_UPLINK_MEASURING;
+	f9_table_fill(&t, fn, NUC, &gs, &roms, &ns);
+	ok = row("0000:00:14.3")->meas == F9_MEAS_RUN && t.measuring &&
+	    strcmp(row("0000:00:14.3")->state, "measuring: given again") ==
+	    0 && strcmp(row("0000:00:14.3")->given, "measure VM") == 0;
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
+	ok = ok && d.act == F9_ACT_NONE && !d.ask &&
+	    !f9_detail_confirm(&d) && dline_is(20, -1, "Esc: devices") &&
+	    dline_is(20, 5, "  measure    given again");
+	ns.measure_step = HELPER_NICM_STEP_OK;
+	ns.measure_ends = 3;
+	gs.g[2].net = HELPER_NET_UPLINK_NOT;
+	f9_table_fill(&t, fn, NUC, &gs, &roms, &ns);
+	ok = ok && !t.measuring && open_at("0000:00:14.3", NULL, NULL) &&
+	    strcmp(row("0000:00:14.3")->state, "waits: approve") == 0 &&
+	    d.act == F9_ACT_NIC &&
+	    dline_is(20, 0, "  waits      NIC approval") &&
+	    dline_is(20, 6, "  measure    OK") &&
+	    dline_is(20, 7, "  approves   net VM gets card") &&
+	    dline_is(20, 8, "  ends       3 sessions") &&
+	    dline_is(20, -1, "Enter: approve    Esc: devices") &&
+	    f9_detail_press(&d, F9_ENTER, true, WIDTH, 20) == F9_DK_DRAW &&
+	    dline_is(20, -1, "approve 0000:00:14.3 8086:7e40 NIC?   y: yes") &&
+	    f9_detail_press(&d, F9_OTHER, true, WIDTH, 20) == F9_DK_NO;
+	tally_check(ok, "measure: each step on its row, no key; OK: "
+	    "approval asked, sessions it ends");
+
+	/* FAILED, the card still not measured: again. */
+	ns.measure_step = HELPER_NICM_STEP_FAILED;
+	ns.measure_fail = HELPER_NICM_STEP_RESET;
+	gs.g[2].net = HELPER_NET_UPLINK_UNMEASURED;
+	f9_table_fill(&t, fn, NUC, &gs, &roms, &ns);
+	ok = row("0000:00:14.3")->meas == F9_MEAS_CAN &&
+	    strcmp(row("0000:00:14.3")->state, "measure FAILED: reset") == 0 &&
+	    open_at("0000:00:14.3", NULL, NULL) && d.act == F9_ACT_MEASURE &&
+	    dline_is(20, 5, "  measure    FAILED: reset");
+	/* Another card's measure: this row's own. */
+	(void)snprintf(ns.measure_addr, sizeof(ns.measure_addr),
+	    "0000:58:00.0");
+	f9_table_fill(&t, fn, NUC, &gs, &roms, &ns);
+	ok = ok && strcmp(row("0000:00:14.3")->state, "not measured") == 0 &&
+	    strcmp(row("0000:00:14.3")->meas_w, "not run") == 0;
+	/* Approved: its reason the monitor's again. */
+	ns.measure_step = HELPER_NICM_STEP_APPROVED;
+	(void)snprintf(ns.measure_addr, sizeof(ns.measure_addr),
+	    "0000:00:14.3");
+	gs.g[2].net = HELPER_NET_UPLINK_HELD;
+	f9_table_fill(&t, fn, NUC, &gs, &roms, &ns);
+	ok = ok && row("0000:00:14.3")->meas == F9_MEAS_NONE &&
+	    strcmp(row("0000:00:14.3")->state, "in net VM") == 0 &&
+	    strcmp(row("0000:00:14.3")->meas_w, "approved") == 0;
+	tally_check(ok, "measure: FAILED, again; another card's; approved");
 }
 
 /* s is labels: no "the" or "a", no parenthesis, no sentence. */
@@ -1054,6 +1272,24 @@ words_tests(void)
 	f9_detail_line(&d, WIDTH, 2, -1, raw, sizeof(raw));
 	ok = strcmp(raw, "approve 0000:01:00.0 10de:2684 ROM?   y: yes") ==
 	    0 && ok;
+	/* A NIC's: its measure asked, its approval. */
+	nuc_fill();
+	nuc_status();
+	gs.g[2].net = HELPER_NET_UPLINK_UNMEASURED;
+	f9_table_fill(&t, fn, NUC, &gs, &roms, &(struct helper_net_status){
+	    .uplink = HELPER_NET_UPLINK_HELD });
+	(void)open_at("0000:00:14.3", NULL, NULL);
+	for (k = -1; k < d.n; k++) {
+		f9_detail_line(&d, WIDTH, d.n, k, raw, sizeof(raw));
+		ok = label_ok(raw) && ok;
+	}
+	(void)f9_detail_press(&d, F9_ENTER, true, WIDTH, 20);
+	f9_detail_line(&d, WIDTH, 2, -1, raw, sizeof(raw));
+	ok = label_ok(raw) && ok;
+	for (c = 0; c <= HELPER_NICM_STEP_MAX + 1; c++)
+		ok = label_ok(mon_nicm_words(c)) && ok;
+	for (c = 0; c <= HELPER_NICM_MAX + 1; c++)
+		ok = label_ok(mon_nicm_answer(c)) && ok;
 	tally_check(ok, "labels: waiting and answer words, no the, a, "
 	    "parenthesis or sentence");
 }
