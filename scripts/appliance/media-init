@@ -438,9 +438,11 @@ update_failed() {
 # dom0's, and asks what it needs; no wizard.  An update is never stopped
 # halfway: Ctrl-C is ignored from before its session starts (a subshell
 # ignores it, then execs), so it ends no shell before swmtool either.  A
-# password prompt (ask_secret) catches it and refuses, so the update
-# fails, nothing written; at any other question (the repository) Ctrl-C
-# does nothing and Ctrl-D ends the update.  It ends as an install does.
+# wrong password is asked again.  A password prompt (ask_secret) catches
+# Ctrl-C: nothing written, swmtool exits $NOTHING, and a shell (stopped);
+# its exit returns, the wizard again.  At any other question (the
+# repository) Ctrl-C does nothing and Ctrl-D ends the update.  Else it
+# ends as an install does.
 update_now() {
 	tell "update: started"
 	: > /run/urc
@@ -450,8 +452,11 @@ update_now() {
 	' ) < "$TTY" > "$TTY" 2>&1
 	_rc=$(cat /run/urc)
 	rm -f /run/urc
-	[ "$_rc" = 0 ] || update_failed "${_rc:-none}"
-	done_ask "UPDATE OK"
+	case $_rc in
+	0)		done_ask "UPDATE OK" ;;
+	"$NOTHING")	stopped "$_rc" ;;
+	*)		update_failed "${_rc:-none}" ;;
+	esac
 }
 
 # Stopped before anything was written: said, and a shell; the wizard
@@ -896,7 +901,12 @@ while :; do
 		"$NONET") NET=none; _rc=0 ;;
 		esac
 	fi
-	[ "$_rc" != 0 ] || [ "$TASK" != update ] || update_now
+	if [ "$_rc" = 0 ] && [ "$TASK" = update ]; then
+		update_now
+		chvt 1 2>/dev/null
+		banner short
+		continue
+	fi
 	if [ "$_rc" = 0 ] && [ "$NET" != up ]; then
 		say "NO NETWORK: MIRROR NEEDED"
 		continue

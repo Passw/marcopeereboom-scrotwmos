@@ -981,6 +981,8 @@ struct tty_leg {
 	char			 err[4096];	/* its stderr */
 	char			 echo[4096];	/* what the terminal echoed */
 	int			 echo_on;	/* the echo, after the child */
+	int			(*run)(void *);	/* the child's, else passwords */
+	void			*arg;
 };
 
 /* Monotonic milliseconds. */
@@ -1091,7 +1093,10 @@ drain(int fd, char *buf, size_t cap, size_t *len, int ms)
 	return (0);
 }
 
-/* The child: asked on the slave; 0 each slot its password, 1 not, 2 none. */
+/*
+ * The child: asked on the slave; 0 each slot its password, 1 not, 2 none;
+ * t->run's exit when it has one.
+ */
 static void
 tty_child(struct tty_leg *t, int slave, int out, int errfd)
 {
@@ -1103,6 +1108,11 @@ tty_child(struct tty_leg *t, int slave, int out, int errfd)
 	    dup2(errfd, STDERR_FILENO) < 0)
 		_exit(3);
 	closefrom(STDERR_FILENO + 1);
+	if (t->run != NULL) {
+		rc = t->run(t->arg);
+		(void)fflush(NULL);
+		_exit(rc);
+	}
 	if (appliance_passwords(a, NULL, 0) != 0)
 		rc = 2;
 	for (w = 0; rc == 0 && w < a->in.nworld; w++)
@@ -1147,7 +1157,8 @@ tty_passwords(struct tty_leg *t)
 	(void)close(po[1]);
 	for (i = 0; ok && i < t->ntyped; i++) {
 		/* Its prompt for line i, then the echo off. */
-		while (ok && count_of(t->out, ": ") < i + 1)
+		while (ok && count_of(t->out, ": ") -
+		    count_of(t->out, "(empty: ") < i + 1)
 			ok = now_ms() < end && drain(po[0], t->out,
 			    sizeof(t->out), &olen, TTY_READ_MS) == 0;
 		while (ok && (tcgetattr(sl, &tio) != 0 ||
@@ -1212,6 +1223,55 @@ secrets_none(const char *s)
 		if (strstr(s, more[i]) != NULL)
 			return (0);
 	return (1);
+}
+
+/*
+ * tty_leg runs: update's credentials (upgrade_creds) on dir/<arg>, an
+ * ESP whose slot A is users[0]'s; and a password asked until it is arg
+ * (upgrade_pass_until), as byol's until its root takes it.  Their exit:
+ * 0, 3 (INSTALL_EXIT_UNWRITTEN), 1 failed, 4 what was taken not the
+ * right one.
+ */
+static int
+tty_creds(void *arg)
+{
+	struct upgrade_in	 in;
+	char			*user[UPGRADE_SLOTS] = { NULL, NULL };
+	char			*pass[UPGRADE_SLOTS] = { NULL, NULL };
+	char			 e[512];
+	size_t			 ulen[UPGRADE_SLOTS], plen[UPGRADE_SLOTS];
+	int			 fd, r;
+
+	memset(&in, 0, sizeof(in));
+	at(arg, e, sizeof(e));
+	if ((fd = open(e, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
+		return (1);
+	r = upgrade_creds(fd, NULL, &in, user, ulen, pass, plen);
+	(void)close(fd);
+	if (r == 0 && (in.nslot != 1 || strcmp(user[0], users[0]) != 0 ||
+	    strcmp(pass[0], passes[0]) != 0))
+		r = 4;
+	return (r < 0 ? 1 : r);
+}
+
+static int
+pass_is(const char *pass, void *arg)
+{
+	return (strcmp(pass, arg) == 0 ? 0 : 1);
+}
+
+static int
+tty_pass_until(void *arg)
+{
+	char	*pass;
+	size_t	 len;
+	int	 r;
+
+	(void)setvbuf(stdin, NULL, _IONBF, 0);
+	r = upgrade_pass_until("Password", pass_is, arg, &pass, &len);
+	if (r == 0 && strcmp(pass, arg) != 0)
+		r = 4;
+	return (r < 0 ? 1 : r);
 }
 
 /*
@@ -11691,6 +11751,107 @@ update_boot(struct built *b)
 			FAILM("taken");
 
 		u.pass[1] = passes[1];
+
+		/*
+		 * update's credentials on a terminal: a wrong password said
+		 * and both slots asked again, the ESP as it was; Ctrl-C at a
+		 * password, exit 3 (nothing written), the echo back.  byol's
+		 * password the same, asked until its root takes it.
+		 */
+		TEST("update: a wrong password asked again, then taken");
+		{
+			static const char *const	typed[] = { "marco",
+			    "wrong-one", "", "marco", "banana12", "" };
+			static struct tty_leg		tl;
+			char				*s0, *s1;
+			size_t				 n0, n1;
+			int				 rc;
+
+			s0 = snap("up2", &n0);
+			tl.b = b;
+			tl.run = tty_creds;
+			tl.arg = (void *)"up2";
+			tl.typed = typed;
+			tl.ntyped = sizeof(typed) / sizeof(typed[0]);
+			rc = tty_passwords(&tl);
+			s1 = snap("up2", &n1);
+			ok = rc == 0 && count_of(tl.err,
+			    "slot A: wrong username or password") == 1 &&
+			    count_of(tl.out, "Slot A password: ") == 2 &&
+			    secrets_none(tl.err) && n0 == n1 &&
+			    memcmp(s0, s1, n0) == 0;
+			if (!ok)
+				printf("\n    exit %d; stdout:\n%s    stderr:\n"
+				    "%s\n", rc, tl.out, tl.err);
+			free(s0);
+			free(s1);
+		}
+		if (ok)
+			PASS();
+		else
+			FAILM("not asked again, or not taken");
+		TEST("update: Ctrl-C at a password, exit 3, nothing written");
+		{
+			static const char *const	typed[] = { "marco",
+			    TTY_INTR };
+			static struct tty_leg		tl;
+			char				*s0, *s1;
+			size_t				 n0, n1;
+			int				 rc;
+
+			s0 = snap("up2", &n0);
+			tl.b = b;
+			tl.run = tty_creds;
+			tl.arg = (void *)"up2";
+			tl.typed = typed;
+			tl.ntyped = sizeof(typed) / sizeof(typed[0]);
+			rc = tty_passwords(&tl);
+			s1 = snap("up2", &n1);
+			ok = rc == INSTALL_EXIT_UNWRITTEN && tl.echo_on &&
+			    strstr(tl.err, "interrupted: nothing taken") !=
+			    NULL && n0 == n1 && memcmp(s0, s1, n0) == 0;
+			if (!ok)
+				printf("\n    exit %d, echo %s; stderr:\n%s\n",
+				    rc, tl.echo_on ? "on" : "off", tl.err);
+			free(s0);
+			free(s1);
+		}
+		if (ok)
+			PASS();
+		else
+			FAILM("Ctrl-C at a password not exit 3");
+		TEST("byol update: a wrong password asked again; Ctrl-C, exit 3");
+		{
+			static const char *const	typed[] = { "wrong-one",
+			    "wrong-two", "banana12" }, *intr[] = { TTY_INTR };
+			static struct tty_leg		tl;
+			int				rc, rc2;
+
+			tl.b = b;
+			tl.run = tty_pass_until;
+			tl.arg = (void *)"banana12";
+			tl.typed = typed;
+			tl.ntyped = sizeof(typed) / sizeof(typed[0]);
+			rc = tty_passwords(&tl);
+			ok = rc == 0 && count_of(tl.err, "wrong password") ==
+			    2 && count_of(tl.out, "Password: ") == 3;
+			if (!ok)
+				printf("\n    exit %d; stderr:\n%s\n", rc,
+				    tl.err);
+			tl.typed = intr;
+			tl.ntyped = 1;
+			rc2 = tty_passwords(&tl);
+			ok = ok && rc2 == INSTALL_EXIT_UNWRITTEN &&
+			    tl.echo_on && strstr(tl.err,
+			    "interrupted: nothing taken") != NULL;
+			if (rc2 != INSTALL_EXIT_UNWRITTEN)
+				printf("\n    Ctrl-C: exit %d\n", rc2);
+		}
+		if (ok)
+			PASS();
+		else
+			FAILM("byol's password not asked again, or Ctrl-C not "
+			    "exit 3");
 
 		TEST("update-boot refused: A and B of two worlds");
 		u.esp = "up3";

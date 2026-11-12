@@ -340,6 +340,25 @@ struct upgrade_in {
 	struct timespec	 stamp;		/* provision_now's: whole, even */
 };
 int	upgrade_boot(int espfd, const struct upgrade_in *in);
+/*
+ * update's credentials, on the ESP open as espfd: creds' (file's, or
+ * asked on the terminal) until keys.wrap takes them; a wrong username or
+ * password said and both slots asked again, a file's not.  Into user and
+ * pass (caller wipes), in's set from them.  0; INSTALL_EXIT_UNWRITTEN, a
+ * prompt gave nothing (Ctrl-C, Ctrl-D); or -1 said.
+ */
+int	upgrade_creds(int espfd, const char *file, struct upgrade_in *in,
+	    char *user[UPGRADE_SLOTS], size_t ulen[UPGRADE_SLOTS],
+	    char *pass[UPGRADE_SLOTS], size_t plen[UPGRADE_SLOTS]);
+/*
+ * A password asked on the terminal under prompt until take(pass, arg)
+ * takes it (0), a miss (1) said "wrong password" and asked again, no
+ * limit: into *passp (cred_free's), its length in *lenp.  0;
+ * INSTALL_EXIT_UNWRITTEN, the prompt gave nothing; or -1, take failed.
+ */
+int	upgrade_pass_until(const char *prompt,
+	    int (*take)(const char *, void *), void *arg, char **passp,
+	    size_t *lenp);
 const char *upgrade_stub_bad(const uint8_t *release_pk,
 	    const struct keys_image_hdr *h, const uint8_t *stub, size_t len,
 	    struct keys_image_hdr *hs);

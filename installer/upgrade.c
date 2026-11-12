@@ -464,7 +464,8 @@ wrap_open(int espfd, const char *who, struct keys_wrap *kw)
  * A's and B's credentials open keys.wrap on espfd to one world's master,
  * into k->master[UPGRADE_A]: each password wiped at its last use, B's copy
  * of the master at once.  One username is one slot, and two masters are
- * two worlds: refused.  Said by slot, never by username.  0, or -1.
+ * two worlds: refused.  Said by slot, never by username.  0; 1, a
+ * wrong username or password; or -1.
  */
 static int
 world_open(int espfd, const char *const user[UPGRADE_SLOTS],
@@ -491,6 +492,7 @@ world_open(int espfd, const char *const user[UPGRADE_SLOTS],
 		if (slot < 0) {
 			warnx("slot %s: wrong username or password",
 			    slot_name[s]);
+			rc = 1;
 			goto out;
 		}
 	}
@@ -921,8 +923,10 @@ ask_keep(const char *prompt, size_t *lenp)
  * lines, "username password", A's then B's) or asked on the terminal,
  * each once, echo off, an empty username past lo the last.  Into user and
  * pass, cred_keep's, their lengths in ulen and plen.  Messages name a
- * slot by letter or a line by number, never a username.  How many, or -1.
+ * slot by letter or a line by number, never a username.  How many; -1;
+ * or CREDS_UNASKED, a prompt that gave nothing (Ctrl-C, Ctrl-D).
  */
+#define CREDS_UNASKED	(-2)
 static int
 creds(const char *file, int lo, int hi, char *user[UPGRADE_SLOTS],
     size_t ulen[UPGRADE_SLOTS], char *pass[UPGRADE_SLOTS],
@@ -965,7 +969,7 @@ creds(const char *file, int lo, int hi, char *user[UPGRADE_SLOTS],
 		(void)snprintf(prompt, sizeof(prompt), "Slot %s username%s",
 		    slot_name[s], s < lo ? "" : " (empty: none)");
 		if ((user[s] = ask_keep(prompt, &ulen[s])) == NULL)
-			return (-1);
+			return (CREDS_UNASKED);
 		if (s >= lo && user[s][0] == '\0')
 			break;
 		/* Each slot has its own username: asked again at once. */
@@ -981,9 +985,40 @@ creds(const char *file, int lo, int hi, char *user[UPGRADE_SLOTS],
 		(void)snprintf(prompt, sizeof(prompt), "Slot %s password",
 		    slot_name[s]);
 		if ((pass[s] = ask_keep(prompt, &plen[s])) == NULL)
-			return (-1);
+			return (CREDS_UNASKED);
 	}
 	return (s);
+}
+
+/*
+ * A password asked on the terminal under prompt (ask_keep) until
+ * take(pass, arg) takes it (0): into *passp, kept as cred_keep keeps it,
+ * its length in *lenp.  A miss (take 1) said, "wrong password", and
+ * asked again, no limit.  0; INSTALL_EXIT_UNWRITTEN, the prompt gave
+ * nothing (Ctrl-C, Ctrl-D); or -1, take failed (said).
+ */
+int
+upgrade_pass_until(const char *prompt, int (*take)(const char *, void *),
+    void *arg, char **passp, size_t *lenp)
+{
+	char	*pass;
+	int	 r;
+
+	*passp = NULL;
+	for (;;) {
+		*lenp = 0;
+		if ((pass = ask_keep(prompt, lenp)) == NULL)
+			return (INSTALL_EXIT_UNWRITTEN);
+		if ((r = take(pass, arg)) == 0) {
+			*passp = pass;
+			return (0);
+		}
+		cred_free(pass, *lenp);
+		*lenp = 0;
+		if (r != 1)
+			return (-1);
+		warnx("wrong password");
+	}
 }
 
 /*
@@ -1445,6 +1480,58 @@ out:
 	return (rc);
 }
 
+int
+upgrade_creds(int espfd, const char *file, struct upgrade_in *in,
+    char *user[UPGRADE_SLOTS], size_t ulen[UPGRADE_SLOTS],
+    char *pass[UPGRADE_SLOTS], size_t plen[UPGRADE_SLOTS])
+{
+	int	s, r;
+
+	for (;;) {
+		if ((r = creds(file, 1, UPGRADE_SLOTS, user, ulen, pass,
+		    plen)) < 1)
+			return (r == CREDS_UNASKED ? INSTALL_EXIT_UNWRITTEN :
+			    -1);
+		in->nslot = r;
+		for (s = 0; s < UPGRADE_SLOTS; s++) {
+			in->user[s] = user[s];
+			in->pass[s] = pass[s];
+		}
+		/* world_open's 1, said: asked again, on a terminal. */
+		if ((r = creds_on(espfd, in)) == 0)
+			return (0);
+		if (file != NULL || r != 1)
+			return (-1);
+		for (s = 0; s < UPGRADE_SLOTS; s++) {
+			cred_free(user[s], ulen[s]);
+			cred_free(pass[s], plen[s]);
+			user[s] = pass[s] = NULL;
+			ulen[s] = plen[s] = 0;
+			in->user[s] = NULL;
+			in->pass[s] = NULL;
+		}
+	}
+}
+
+/* upgrade_creds, upgrade_mounted's fn: its exit into rc. */
+struct creds_ask {
+	const char		*file;
+	struct upgrade_in	*in;
+	char			**user, **pass;
+	size_t			*ulen, *plen;
+	int			 rc;
+};
+
+static int
+creds_ask_on(int espfd, void *arg)
+{
+	struct creds_ask	*a = arg;
+
+	a->rc = upgrade_creds(espfd, a->file, a->in, a->user, a->ulen,
+	    a->pass, a->plen);
+	return (a->rc == 0 ? 0 : -1);
+}
+
 /*
  * byol's update (doc/design-byol-update.md): swmtool update finds byol's
  * ESP by KEYS_BYOL_DIR's keys.wrap on it, where a dom0's has its own at
@@ -1513,28 +1600,56 @@ byol_root_of(const char *esp, char *out, size_t cap)
 	return (-1);
 }
 
-/* byol's one password: passfile's one line's, or asked.  NULL, said. */
-static char *
-byol_pass(const char *passfile, size_t *lenp)
+/*
+ * Does byol's root (arg) open with pass: 0; 1, not (cryptsetup's 2, no
+ * key with it); or -1 said.  No mapping made.
+ */
+static int
+byol_takes(const char *pass, void *arg)
 {
-	char	*buf, *cur, *u, *p, *pass = NULL;
+	const char *const	argv[] = { "cryptsetup", "open",
+	    "--test-passphrase", "--type", "luks2", arg, NULL };
+	int			r;
 
+	if ((r = run_tool_exit(argv, (char *)pass)) == 0)
+		return (0);
+	if (r == 2)
+		return (1);
+	warnx("%s: does not open: cryptsetup exit %d", (const char *)arg, r);
+	return (-1);
+}
+
+/*
+ * byol's one password, into *passp, its length in *lenp: passfile's one
+ * line's, or asked until root takes it (upgrade_pass_until).  0;
+ * INSTALL_EXIT_UNWRITTEN, the prompt gave nothing; or 1 said.
+ */
+static int
+byol_pass(const char *passfile, const char *root, char **passp,
+    size_t *lenp)
+{
+	char	*buf, *cur, *u, *p;
+	int	 r;
+
+	*passp = NULL;
 	*lenp = 0;
 	if (passfile == NULL) {
 		if (!isatty(STDIN_FILENO)) {
 			warnx("PASSWORD: no --passwords, no terminal");
-			return (NULL);
+			return (1);
 		}
 		(void)setvbuf(stdin, NULL, _IONBF, 0);
-		return (ask_keep("Password", lenp));
+		r = upgrade_pass_until("Password", byol_takes, (void *)root,
+		    passp, lenp);
+		return (r < 0 ? 1 : r);
 	}
 	if ((buf = cur = appliance_passfile(passfile)) == NULL)
-		return (NULL);
+		return (1);
 	if (appliance_passline(&cur, &u, &p) <= 0 ||
-	    (pass = cred_keep(p, lenp)) == NULL)
+	    (*passp = cred_keep(p, lenp)) == NULL)
 		warnx("--passwords: no line");
 	appliance_passfile_free(buf);
-	return (pass);
+	return (*passp == NULL);
 }
 
 /*
@@ -1680,8 +1795,10 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 	if (byol_root_of(esp, root, sizeof(root)) != 0)
 		goto out;
 	(void)fflush(stdout);
-	if ((pass = byol_pass(passfile, &plen)) == NULL)
+	/* Asked: a wrong one asked again, before anything opens. */
+	if ((rc = byol_pass(passfile, root, &pass, &plen)) != 0)
 		goto out;
+	rc = 1;
 	if (asprintf(&map, "swmupdate-%s", dev_base(root)) < 0) {
 		warn("asprintf");
 		map = NULL;
@@ -1895,10 +2012,27 @@ cmd_upgrade(int argc, char **argv)
 			goto out;
 		repo = asked;
 	}
-	/* B's username left empty: A alone (the decoy, rescue, or A). */
-	if ((in.nslot = creds(passfile, 1, UPGRADE_SLOTS, user, ulen, pass,
-	    plen)) < 1)
+	/*
+	 * B's username left empty: A alone (the decoy, rescue, or A).
+	 * update's: both slots' checked before swmdata opens, a wrong one
+	 * asked again (upgrade_creds).  A prompt that gave nothing: nothing
+	 * written, INSTALL_EXIT_UNWRITTEN.
+	 */
+	if (roots) {
+		struct creds_ask	ca = { passfile, &in, user, pass, ulen,
+		    plen, -1 };
+
+		if (upgrade_mounted(esp, efi, creds_ask_on, &ca) != 0) {
+			if (ca.rc == INSTALL_EXIT_UNWRITTEN)
+				rc = ca.rc;
+			goto out;
+		}
+	} else if ((in.nslot = creds(passfile, 1, UPGRADE_SLOTS, user, ulen,
+	    pass, plen)) < 1) {
+		if (in.nslot == CREDS_UNASKED)
+			rc = INSTALL_EXIT_UNWRITTEN;
 		goto out;
+	}
 	for (s = 0; s < UPGRADE_SLOTS; s++) {
 		in.user[s] = user[s];
 		in.pass[s] = pass[s];
@@ -1909,9 +2043,6 @@ cmd_upgrade(int argc, char **argv)
 	 */
 	step_begin((size_t)in.nslot + (roots ? UNLOCK_STEPS +
 	    ADD_ROOTS_STEPS : 0));
-	/* Both slots' credentials, before swmdata opens. */
-	if (roots && upgrade_mounted(esp, efi, creds_on, &in) != 0)
-		goto out;
 	/*
 	 * The roots' credentials, slot A's, kept apart: the boot update
 	 * wipes its own at their last use; rk[0..1] open swmdata, rk[2..3]
@@ -6925,8 +7056,10 @@ byol_session(const char *esp, const char *efi, const char *passfile,
 	if (byol_root_of(esp, root, sizeof(root)) != 0)
 		goto out;
 	(void)fflush(stdout);
-	if ((pass = byol_pass(passfile, &plen)) == NULL)
+	/* Asked: a wrong one asked again, before anything opens. */
+	if ((rc = byol_pass(passfile, root, &pass, &plen)) != 0)
 		goto out;
+	rc = 1;
 	b.root = hook(esp, "SWM_TARGET", INSTALL_TARGET, "the root mounts at");
 	if (asprintf(&map, "swmsession-%s", dev_base(root)) < 0 ||
 	    asprintf(&dm, "/dev/mapper/%s", map) < 0) {

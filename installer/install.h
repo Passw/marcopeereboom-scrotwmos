@@ -601,6 +601,11 @@ void	log_only(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
  */
 int	run_tool(const char *desc, const char *const argv[], char *input);
 /*
+ * run_tool, quiet: nothing said of its exit, its words to the log or
+ * nowhere.  Its exit status, or -1 (not run, or killed).
+ */
+int	run_tool_exit(const char *const argv[], char *input);
+/*
  * Copy the regular file from to a new file to under dirfd (AT_FDCWD for a
  * path), mode, never through a link; a failure leaves no half copy.  0, or
  * -1.

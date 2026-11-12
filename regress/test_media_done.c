@@ -34,11 +34,19 @@
  *   stale     an Enter or a line typed before the question is thrown
  *	       away: the answer after it counts.
  *   sane      the tty is canonical after (the echo is the harness's).
+ *
+ * And update_now(), the task update, with this binary as swmtool (run
+ * by that name): a password prompt as ask_secret's, Ctrl-C caught,
+ * "banana12" taken, any other "wrong password" and asked again.
+ *   again     a wrong password, then the right one: UPDATE OK, Done.
+ *   ctrl-c    Ctrl-C at the password: STOPPED, a shell, then back to
+ *	       the wizard; swmtool's exit 3, nothing written.
  */
 
 #include <sys/wait.h>
 
 #include <err.h>
+#include <libgen.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <pty.h>
@@ -48,6 +56,7 @@
 #include <string.h>
 #include <termios.h>
 #include <time.h>
+#include <limits.h>
 #include <unistd.h>
 
 #include "tally.h"
@@ -58,7 +67,7 @@
 #define POLL_NS		5000000L	/* 5 ms */
 #define ANSWERS_MAX	3
 
-static const char	script[] =
+static const char	done_script[] =
     "eval \"$(sed -n '/^line() {/,/^}/p; /^done_ask() {/,/^}/p' \"$1\")\"\n"
     "exec 9>&1\n"
     "tell() { :; }\n"
@@ -66,6 +75,77 @@ static const char	script[] =
     "off() { echo shutdown >&9; exit 0; }\n"
     "setsid() { echo shell >&9; }\n"
     "done_ask 'INSTALL OK'\n";
+
+/*
+ * update_now() and what it runs, from the script; /run/ a directory of
+ * the test's ($RUN), swmtool this binary on PATH.  What ran to fd 9.
+ */
+static const char	update_script[] =
+    "eval \"$(sed -n '/^line() {/,/^}/p; /^done_ask() {/,/^}/p;"
+    " /^stopped() {/,/^}/p; /^update_failed() {/,/^}/p;"
+    " /^update_now() {/,/^}/p' \"$1\" | sed \"s|/run/|$RUN/|g\")\"\n"
+    "exec 9>&1\n"
+    "NOTHING=3\n"
+    "LOG=$RUN/log\n"
+    "tell() { :; }\n"
+    "say() { printf '%s\\n' \"$*\" > \"$TTY\"; }\n"
+    "reboot_now() { echo reboot >&9; exit 0; }\n"
+    "off() { echo shutdown >&9; exit 0; }\n"
+    "setsid() { echo shell >&9; }\n"
+    "update_now\n"
+    "echo wizard >&9\n";
+
+/* swmtool's stand-in: a password asked as ask_secret asks it. */
+static volatile sig_atomic_t	got_int;
+
+static void
+on_int(int sig)
+{
+	(void)sig;
+	got_int = 1;
+}
+
+static int
+swmtool(void)
+{
+	struct sigaction	sa;
+	struct termios		tio, off;
+	char			l[128];
+	size_t			n;
+	int			c = EOF, tty = tcgetattr(STDIN_FILENO, &tio) == 0;
+
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = on_int;
+	(void)sigaction(SIGINT, &sa, NULL);	/* no SA_RESTART */
+	off = tio;
+	off.c_lflag &= ~(tcflag_t)ECHO;
+	for (;;) {
+		if (tty)
+			(void)tcsetattr(STDIN_FILENO, TCSAFLUSH, &off);
+		printf("Password: ");
+		(void)fflush(stdout);
+		n = 0;
+		while (!got_int && (c = getchar()) != EOF && c != '\n')
+			if (n + 1 < sizeof(l))
+				l[n++] = (char)c;
+		l[n] = '\0';
+		if (c == EOF && n == 0 && !got_int)
+			return (3);
+		if (tty)
+			(void)tcsetattr(STDIN_FILENO, TCSAFLUSH, &tio);
+		printf("\n");
+		if (got_int) {
+			printf("interrupted: nothing taken\n");
+			return (3);
+		}
+		if (strcmp(l, "banana12") == 0)
+			return (0);
+		printf("swmtool: wrong password\n");
+	}
+}
+
+/* The last run's screen. */
+static char	last[8192];
 
 /* What the screen said: appended from the pty's master, nothing waited. */
 static void
@@ -77,6 +157,17 @@ drain(int m, char *scr, size_t cap, size_t *len)
 	    (n = read(m, scr + *len, cap - 1 - *len)) > 0)
 		*len += (size_t)n;
 	scr[*len] = '\0';
+}
+
+static size_t
+pw_prompts(const char *scr)
+{
+	const char	*p;
+	size_t		 n = 0;
+
+	for (p = scr; (p = strstr(p, "Password: ")) != NULL; p++)
+		n++;
+	return (n);
 }
 
 static int
@@ -98,21 +189,21 @@ prompts(const char *scr)
  * never ended.
  */
 static int
-run_done(const char *before, const char *const *answers, char *out,
-    size_t cap, int *asked, int *sane)
+run_done(const char *script, const char *before, const char *const *answers,
+    char *out, size_t cap, int *asked, int *sane)
 {
 	struct timespec	 pause = { 0, POLL_NS };
 	struct termios	 tio;
 	struct pollfd	 pfd;
 	long long	 end = now_ms() + WAIT_MS;
 	static char	 scr[8192];
-	size_t		 len = 0, slen = 0, i;
+	size_t		 len = 0, slen = 0, i, pw = 0;
 	ssize_t		 n;
 	pid_t		 pid, r;
 	int		 m, sl, po[2], st, ok = 1;
 	char		*name;
 
-	out[0] = '\0';
+	out[0] = scr[0] = '\0';
 	*sane = 0;
 	*asked = 0;
 	if (openpty(&m, &sl, NULL, NULL, NULL) != 0)
@@ -146,6 +237,21 @@ run_done(const char *before, const char *const *answers, char *out,
 	(void)close(po[1]);
 
 	for (i = 0; ok && answers[i] != NULL; i++) {
+		const char	*a = answers[i];
+
+		/* "P:": at swmtool's next password prompt. */
+		if (strncmp(a, "P:", 2) == 0) {
+			pw++;
+			while (ok && pw_prompts(scr) < pw) {
+				drain(m, scr, sizeof(scr), &slen);
+				ok = now_ms() < end;
+				(void)nanosleep(&pause, NULL);
+			}
+			a += 2;
+			if (ok && write(m, a, strlen(a)) != (ssize_t)strlen(a))
+				ok = 0;
+			continue;
+		}
 		/* line() waits: the echo back on. */
 		while (ok && (tcgetattr(sl, &tio) != 0 ||
 		    (tio.c_lflag & (ICANON | ECHO)) != (ICANON | ECHO))) {
@@ -155,8 +261,7 @@ run_done(const char *before, const char *const *answers, char *out,
 		}
 		tio.c_lflag &= ~ECHO;
 		if (ok && (tcsetattr(sl, TCSANOW, &tio) != 0 ||
-		    write(m, answers[i], strlen(answers[i])) !=
-		    (ssize_t)strlen(answers[i])))
+		    write(m, a, strlen(a)) != (ssize_t)strlen(a)))
 			ok = 0;
 	}
 
@@ -188,6 +293,7 @@ run_done(const char *before, const char *const *answers, char *out,
 	}
 	drain(m, scr, sizeof(scr), &slen);
 	*asked = prompts(scr);
+	(void)snprintf(last, sizeof(last), "%s", scr);
 	if (tcgetattr(sl, &tio) == 0)
 		*sane = (tio.c_lflag & ICANON) != 0;
 	(void)close(po[0]);
@@ -225,7 +331,7 @@ tty_opened_once(void)
 }
 
 int
-main(void)
+main(int argc, char **argv)
 {
 	static const struct {
 		const char	*before;
@@ -246,11 +352,16 @@ main(void)
 		{ "x\033[Ay\r", { "shutdown\r", NULL }, "shutdown",
 		    "a line typed before the question is thrown away", 1 },
 	};
-	char	out[64], what[256];
+	static const char *const	again[] = { "P:wrong-one\n",
+	    "P:banana12\n", "\r", NULL }, *intr[] = { "P:\003", NULL };
+	char	out[64], what[256], dir[] = "/var/tmp/media-done.XXXXXX";
+	char	self[PATH_MAX], p[PATH_MAX + 32], path[PATH_MAX * 2];
 	size_t	i;
 	int	sane, asked, rc;
 
-	tally_plan(22);
+	if (argc > 0 && strcmp(basename(argv[0]), "swmtool") == 0)
+		return (swmtool());
+	tally_plan(26);
 	if (access(MEDIA_INIT, R_OK) != 0)
 		err(1, "%s", MEDIA_INIT);
 	printf("=== media-init done_ask(): reboot, shell, shutdown ===\n");
@@ -258,7 +369,7 @@ main(void)
 	    "line() opens the tty once: a virtual console's "
 	    "settings go back to cooked at its last close");
 	for (i = 0; i < sizeof(legs) / sizeof(legs[0]); i++) {
-		rc = run_done(legs[i].before, legs[i].answers, out,
+		rc = run_done(done_script, legs[i].before, legs[i].answers, out,
 		    sizeof(out), &asked, &sane);
 		(void)snprintf(what, sizeof(what), "%s (ran \"%s\")",
 		    legs[i].what, out);
@@ -271,5 +382,38 @@ main(void)
 		    "%s", legs[i].what);
 		tally_check(rc == 0 && sane, "%s", what);
 	}
+
+	/* update_now(): this binary as swmtool, /run/ a directory. */
+	printf("=== media-init update_now(): wrong password, Ctrl-C ===\n");
+	if (realpath("/proc/self/exe", self) == NULL || mkdtemp(dir) == NULL)
+		err(1, "realpath, or mkdtemp");
+	(void)snprintf(p, sizeof(p), "%s/swmtool", dir);
+	if (symlink(self, p) != 0)
+		err(1, "symlink %s", p);
+	(void)snprintf(path, sizeof(path), "%s:%s", dir,
+	    getenv("PATH") != NULL ? getenv("PATH") : "/usr/bin:/bin");
+	if (setenv("PATH", path, 1) != 0 || setenv("RUN", dir, 1) != 0)
+		err(1, "setenv");
+	rc = run_done(update_script, "", again, out, sizeof(out), &asked,
+	    &sane);
+	tally_check(rc == 0 && strcmp(out, "reboot") == 0,
+	    "wrong password, then right: UPDATE OK, Done (ran \"%s\")", out);
+	tally_check(rc == 0 && strstr(last, "swmtool: wrong password") !=
+	    NULL && pw_prompts(last) == 2,
+	    "wrong password said, asked again");
+	rc = run_done(update_script, "", intr, out, sizeof(out), &asked,
+	    &sane);
+	tally_check(rc == 0 && strcmp(out, "shell,wizard") == 0,
+	    "Ctrl-C at password: shell, then wizard (ran \"%s\")", out);
+	tally_check(rc == 0 && strstr(last,
+	    "STOPPED: nothing written (exit 3)") != NULL &&
+	    strstr(last, "UPDATE FAILED") == NULL,
+	    "Ctrl-C at password: STOPPED, nothing written");
+	(void)unlink(p);
+	(void)snprintf(p, sizeof(p), "%s/log", dir);
+	(void)unlink(p);
+	(void)snprintf(p, sizeof(p), "%s/urc", dir);
+	(void)unlink(p);
+	(void)rmdir(dir);
 	return (tally_done());
 }

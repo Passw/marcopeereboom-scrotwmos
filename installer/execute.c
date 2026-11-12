@@ -122,6 +122,9 @@ log_file(const char *fmt, ...)
 	va_end(ap);
 }
 
+/* run_cmd's last child's exit status, or -1 (not run, or killed). */
+static int	cmd_exit = -1;
+
 int
 run_cmd(const struct step *s, char *const envp[])
 {
@@ -129,6 +132,7 @@ run_cmd(const struct step *s, char *const envp[])
 	pid_t	pid;
 	int	status, rc = -1;
 
+	cmd_exit = -1;
 	if (s->input != NULL && pipe(pfd) != 0) {
 		warn("pipe");
 		return (-1);
@@ -226,6 +230,7 @@ run_cmd(const struct step *s, char *const envp[])
 		}
 	}
 	if (WIFEXITED(status)) {
+		cmd_exit = WEXITSTATUS(status);
 		if (WEXITSTATUS(status) == 0)
 			rc = 0;
 		else if (!s->ignore_fail)	/* plan_execute says that one */
@@ -444,6 +449,21 @@ run_tool(const char *desc, const char *const argv[], char *input)
 		return (-1);
 	}
 	return (0);
+}
+
+int
+run_tool_exit(const char *const argv[], char *input)
+{
+	struct step	s;
+
+	memset(&s, 0, sizeof(s));
+	s.kind = STEP_CMD;
+	s.desc = (char *)argv[0];
+	s.argv = (char **)argv;
+	s.input = input;
+	s.ignore_fail = 1;
+	(void)run_cmd(&s, tool_envp);
+	return (cmd_exit);
 }
 
 /*
