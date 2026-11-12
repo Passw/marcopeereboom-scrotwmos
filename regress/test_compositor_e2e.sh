@@ -27,7 +27,7 @@ LOCK_CLIENT="$(dirname "$TEST_CLIENT")/wl_lock_client"
 VKBD="$(dirname "$TEST_CLIENT")/wl_vkbd"
 XCLIENT="$(dirname "$TEST_CLIENT")/x11_test_client"
 
-PLAN=102
+PLAN=104
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 CLIENT_PID=""
@@ -1446,6 +1446,90 @@ else
 	fi
 	leg_stop "$KLOCK" "$KAPP" "$KWM"
 	rm -rf "$KWORK"
+fi
+
+# ── Test 9s: a cursor shape a window asks for is drawn ──────────────
+#
+# Firefox hides the pointer while one types (set_cursor with no
+# surface) and shows it again by name (cursor-shape-v1 set_shape).  A
+# shape asked for was dropped: the pointer stayed hidden until it left
+# every window.  Hidden, the window's own color fills the square below
+# the pointer; once a shape is asked for, the theme's arrow is in it.
+echo ""
+echo "--- test 9s: a cursor shape a window asks for is drawn ---"
+
+if [ -z "$WLRCTL" ] || [ -z "$GRIM" ] || [ ! -x "$TESTAPP" ] ||
+    [ ! -x "$PPM_REGION" ]; then
+	skip_note "need wlrctl, grim, ppm_region, wl_testapp" 2
+else
+	SWORK=$(mktemp -d "${TMPDIR:-/tmp}/swmshape.XXXXXX")
+	leg_dir "$SWORK"
+	leg_conf "$SWORK"
+	WLR_BACKENDS=headless \
+	WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+	XDG_RUNTIME_DIR="$SWORK" \
+	"$SWM_WL" -f "$SWORK/swm.conf" > "$SWORK/wm.log" 2>&1 &
+	SWM=$!
+	leg_started "$SWM"
+	SAPP=""
+	senv() {
+		env -u DISPLAY WAYLAND_DISPLAY="$SSOCK" \
+		    XDG_RUNTIME_DIR="$SWORK" "$@" 2>> "$SWORK/wm.log"
+	}
+	# Exit 0 when the square below the pointer is in [$1, $2] percent
+	# the window's color, within 3 s.
+	shape_shot() {
+		_i=0
+		while [ "$_i" -lt 30 ]; do
+			senv "$GRIM" -c -t ppm "$SWORK/shot.ppm" || true
+			"$PPM_REGION" -c 336699 "$SWORK/shot.ppm" \
+			    640 400 660 420 "$1" "$2" > /dev/null 2>&1 &&
+			    return 0
+			_i=$((_i + 1))
+			sleep 0.1
+		done
+		return 1
+	}
+	SSOCK=$(wl_socket "$SWORK/wm.log" "$SWORK" 100) || true
+	if [ -z "$SSOCK" ]; then
+		fail "a hidden cursor is not drawn"
+		fail "a cursor shape a window asks for is drawn"
+	else
+		mkfifo "$SWORK/cmd"
+		exec 6<> "$SWORK/cmd"
+		leg_spawn "$SWORK" "$SSOCK" \
+		    "$TESTAPP" -t shape -c 336699 -p solid -d 60000 \
+		    < "$SWORK/cmd" > "$SWORK/app.log" &
+		SAPP=$!
+		leg_started "$SAPP"
+		wait_log '^FOCUS_IN' "$SWORK/app.log" 50 || true
+		senv "$WLRCTL" pointer move -9000 -9000 || true
+		senv "$WLRCTL" pointer move 640 400 || true
+		wait_log '^POINTER_ENTER' "$SWORK/app.log" 50 || true
+
+		echo hide >&6
+		wait_log '^OK hide' "$SWORK/app.log" 50 || true
+		if grep -q '^OK hide' "$SWORK/app.log" && shape_shot 99 100
+		then
+			pass "a hidden cursor is not drawn"
+		else
+			fail "a hidden cursor is not drawn"
+		fi
+
+		echo shape default >&6
+		wait_log '^OK shape' "$SWORK/app.log" 50 || true
+		if grep -q '^OK shape' "$SWORK/app.log" && shape_shot 1 95
+		then
+			pass "a cursor shape a window asks for is drawn"
+		else
+			"$PPM_REGION" -c 336699 "$SWORK/shot.ppm" \
+			    640 400 660 420 2>&1 | sed 's/^/    /'
+			fail "a cursor shape a window asks for is drawn"
+		fi
+		exec 6>&-
+	fi
+	leg_stop "$SAPP" "$SWM"
+	rm -rf "$SWORK"
 fi
 
 # ── Test 9r: started locked, black until a locker unlocks ───────────

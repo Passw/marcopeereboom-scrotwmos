@@ -36,6 +36,11 @@
  *   cursor                                   set its cursor image again
  *                                            (-C), as a window may at
  *                                            any time it has the pointer
+ *   hide                                     hide the cursor: set_cursor
+ *                                            with no surface, as Firefox
+ *                                            does while one types
+ *   shape default|crosshair|text             ask for a cursor shape by
+ *                                            name (cursor-shape-v1)
  *   fullscreen 0|1                           request state
  *   maximize 0|1                             request state
  *   title TEXT                               set toplevel title
@@ -98,6 +103,7 @@
 
 #include "xdg-shell-protocol.h"
 #include "primary-selection-protocol.h"
+#include "cursor-shape-v1-protocol.h"
 
 #define MARKER		24	/* corner marker size in px */
 
@@ -179,6 +185,8 @@ static int		 client_fd = -1;
 static struct wl_data_device_manager		*ddm;
 static struct wl_data_device			*ddev;
 static struct zwp_primary_selection_device_manager_v1	*pdm;
+static struct wp_cursor_shape_manager_v1	*shape_mgr;
+static struct wp_cursor_shape_device_v1		*shape_dev;
 static struct zwp_primary_selection_device_v1	*pdev;
 static struct wl_data_offer			*clip_offer;
 static struct zwp_primary_selection_offer_v1	*prim_offer;
@@ -505,6 +513,38 @@ set_own_cursor(void)
 	    CURSOR_SIZE);
 	wl_surface_commit(cursor_surface);
 	wl_pointer_set_cursor(pointer, enter_serial, cursor_surface, 0, 0);
+	return (true);
+}
+
+/*
+ * Ask for a cursor shape by name, with the serial of the last enter.
+ * False when the name is not known or there is no pointer or manager.
+ */
+static bool
+set_shape(const char *name)
+{
+	static const struct {
+		const char	*name;
+		uint32_t	 shape;
+	} shapes[] = {
+		{ "default", WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT },
+		{ "crosshair", WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_CROSSHAIR },
+		{ "text", WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_TEXT },
+	};
+	size_t	i;
+
+	if (name == NULL || pointer == NULL || shape_mgr == NULL)
+		return (false);
+	for (i = 0; i < sizeof(shapes) / sizeof(shapes[0]); i++)
+		if (strcmp(name, shapes[i].name) == 0)
+			break;
+	if (i == sizeof(shapes) / sizeof(shapes[0]))
+		return (false);
+	if (shape_dev == NULL)
+		shape_dev = wp_cursor_shape_manager_v1_get_pointer(shape_mgr,
+		    pointer);
+	wp_cursor_shape_device_v1_set_shape(shape_dev, enter_serial,
+	    shapes[i].shape);
 	return (true);
 }
 
@@ -993,6 +1033,9 @@ registry_global(void *data, struct wl_registry *reg, uint32_t name,
 	    zwp_primary_selection_device_manager_v1_interface.name) == 0)
 		pdm = wl_registry_bind(reg, name,
 		    &zwp_primary_selection_device_manager_v1_interface, 1);
+	else if (strcmp(iface, wp_cursor_shape_manager_v1_interface.name) == 0)
+		shape_mgr = wl_registry_bind(reg, name,
+		    &wp_cursor_shape_manager_v1_interface, 1);
 }
 
 static void
@@ -1481,6 +1524,18 @@ handle_command(char *line)
 			emit("OK cursor");
 		else
 			emit("ERR cursor");
+	} else if (strcmp(cmd, "hide") == 0) {
+		if (pointer == NULL)
+			emit("ERR hide");
+		else {
+			wl_pointer_set_cursor(pointer, enter_serial, NULL, 0, 0);
+			emit("OK hide");
+		}
+	} else if (strcmp(cmd, "shape") == 0) {
+		if (set_shape(arg))
+			emit("OK shape");
+		else
+			emit("ERR shape");
 	} else if (strcmp(cmd, "close_transient") == 0) {
 		dlg_wanted = false;
 		destroy_transient();

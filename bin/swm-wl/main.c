@@ -141,6 +141,7 @@ static struct wlr_gamma_control_manager_v1 *gamma_ctrl_mgr;
 static struct wl_listener gamma_set_listener;
 
 static struct wlr_pointer_constraints_v1 *pointer_constraints;
+static struct wlr_cursor_shape_manager_v1 *cursor_shape_mgr;
 static struct wlr_pointer_constraint_v1 *active_constraint;
 static struct wl_listener new_constraint_listener;
 static struct wl_listener constraint_commit_listener;
@@ -244,6 +245,7 @@ static struct wl_listener cursor_button_listener;
 static struct wl_listener cursor_axis_listener;
 static struct wl_listener cursor_frame_listener;
 static struct wl_listener seat_request_cursor_listener;
+static struct wl_listener cursor_shape_request_listener;
 static struct wl_listener new_xdg_decoration_listener;
 
 static struct wlr_xdg_decoration_manager_v1	*xdg_deco_mgr;
@@ -6192,6 +6194,27 @@ seat_request_cursor_handler(struct wl_listener *listener, void *data)
 	}
 }
 
+/*
+ * A shape a client asks for by name (cursor-shape-v1), as Firefox does
+ * to show its pointer again after it hid it with set_cursor(NULL): the
+ * same rules as a cursor image.
+ */
+static void
+cursor_shape_request_handler(struct wl_listener *listener, void *data)
+{
+	struct wlr_cursor_shape_manager_v1_request_set_shape_event *event = data;
+
+	(void)listener;
+
+	/* Don't let clients override the grab cursor. */
+	if (grab_mode != CURSOR_NORMAL)
+		return;
+
+	/* Only allow the focused client to set the cursor. */
+	if (seat->pointer_state.focused_client == event->seat_client)
+		cursor_shape(wlr_cursor_shape_v1_name(event->shape));
+}
+
 /* --- Input device events ------------------------------------------------- */
 
 static void	settings_device(struct wlr_input_device *);
@@ -10511,9 +10534,22 @@ main(int argc, char **argv)
 		    &new_constraint_listener);
 	}
 
-	/* Simple protocol globals (wlroots handles all events internally). */
-	if (wlr_cursor_shape_manager_v1_create(wl_dpy, 1) == NULL)
+	/*
+	 * A client's cursor shape: shown when it may set the cursor.  The
+	 * link is init'd first so the teardown remove is safe without it.
+	 */
+	wl_list_init(&cursor_shape_request_listener.link);
+	cursor_shape_mgr = wlr_cursor_shape_manager_v1_create(wl_dpy, 1);
+	if (cursor_shape_mgr == NULL)
 		warnx("wlr_cursor_shape_manager_v1_create failed");
+	else {
+		cursor_shape_request_listener.notify =
+		    cursor_shape_request_handler;
+		wl_signal_add(&cursor_shape_mgr->events.request_set_shape,
+		    &cursor_shape_request_listener);
+	}
+
+	/* Simple protocol globals (wlroots handles all events internally). */
 	if (wlr_xdg_output_manager_v1_create(wl_dpy, output_layout) == NULL)
 		warnx("wlr_xdg_output_manager_v1_create failed");
 	if (wlr_viewporter_create(wl_dpy) == NULL)
@@ -10947,6 +10983,7 @@ main(int argc, char **argv)
 	wl_list_remove(&cursor_axis_listener.link);
 	wl_list_remove(&cursor_frame_listener.link);
 	wl_list_remove(&seat_request_cursor_listener.link);
+	wl_list_remove(&cursor_shape_request_listener.link);
 	wl_clip_fini();
 
 	session_bus_cleanup();

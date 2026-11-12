@@ -1695,6 +1695,18 @@ $(B)/primary-selection-protocol.h: $(PRIMARY_PROTO_XML) | $(B)
 $(B)/primary-selection-protocol.c: $(PRIMARY_PROTO_XML) | $(B)
 	wayland-scanner private-code $< $@.tmp && mv $@.tmp $@
 
+# cursor-shape-v1 names zwp_tablet_tool_v2: its code links tablet-v2's.
+SHAPE_PROTO_XML = $(WP_DIR)/staging/cursor-shape/cursor-shape-v1.xml
+TABLET_PROTO_XML = $(WP_DIR)/stable/tablet/tablet-v2.xml
+$(B)/cursor-shape-v1-protocol.h: $(SHAPE_PROTO_XML) | $(B)
+	wayland-scanner client-header $< $@.tmp && mv $@.tmp $@
+
+$(B)/cursor-shape-v1-protocol.c: $(SHAPE_PROTO_XML) | $(B)
+	wayland-scanner private-code $< $@.tmp && mv $@.tmp $@
+
+$(B)/tablet-v2-protocol.c: $(TABLET_PROTO_XML) | $(B)
+	wayland-scanner private-code $< $@.tmp && mv $@.tmp $@
+
 LAYER_PROTO_XML = ../bin/swm-wl/wlr-layer-shell-unstable-v1.xml
 ACTIVATION_PROTO_XML = $(WP_DIR)/staging/xdg-activation/xdg-activation-v1.xml
 DECORATION_PROTO_XML = $(WP_DIR)/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml
@@ -1756,10 +1768,13 @@ $(B)/wl_testapp: private cmd_cc = $(CC) -Wall -Wextra -Werror $(WL_CFLAGS) \
 		$(shell pkg-config --cflags xkbcommon) -I.. -I$(B) \
 		-o $@ wl_testapp.c $(B)/xdg-shell-protocol.c \
 		$(B)/primary-selection-protocol.c \
+		$(B)/cursor-shape-v1-protocol.c $(B)/tablet-v2-protocol.c \
 		$(WL_LIBS) $(shell pkg-config --libs xkbcommon) $(COMPAT)
 $(B)/wl_testapp: wl_testapp.c $(B)/xdg-shell-protocol.h \
     $(B)/xdg-shell-protocol.c $(B)/primary-selection-protocol.h \
-    $(B)/primary-selection-protocol.c $(LIBCOMPAT) FORCE | $(B)
+    $(B)/primary-selection-protocol.c $(B)/cursor-shape-v1-protocol.h \
+    $(B)/cursor-shape-v1-protocol.c $(B)/tablet-v2-protocol.c \
+    $(LIBCOMPAT) FORCE | $(B)
 	$(call if_changed,cc)
 
 # A keyboard a test holds and types on when it says so.
