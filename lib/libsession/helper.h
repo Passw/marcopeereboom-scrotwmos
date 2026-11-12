@@ -52,7 +52,9 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		54	/* v54: NET_STATUS's nic, each
+#define HELPER_VERSION		55	/* v55: GPU_TOP's ENGINES, the
+					 * engines alone, F2 closed;
+					 * v54: NET_STATUS's nic, each
 					 * NIC the trunk has;
 					 * v53: DEVICE's KEPT, F7's
 					 * detail: a stamp kept, asked;
@@ -524,9 +526,11 @@ _Static_assert(sizeof(struct helper_disk_status) ==
 /*
  * GPU_TOP (the dom0's F2 panel): the display GPU's busy, as the monitor
  * reads it -- the perf events and every process's fdinfo are root's.  The
- * request is this body: end 0 samples, the PMU's events opened on the
- * first; 1 closes them and forgets the clients, F2 closed, and its reply
- * is the record zeroed.  The reply is a helper_resp (status 0) then a
+ * request is this body, what: SAMPLE, F2 open, the engines and the
+ * clients; ENGINES, the engines alone, once a second F2 open or not, for
+ * their graphs; END, F2 closed, the clients forgotten, its reply the
+ * record zeroed.  The PMU's events open on the first and stay open.
+ * Another what is refused.  The reply is a helper_resp (status 0) then a
  * helper_gpu_top, zeroed and filled: ns, the monitor's monotonic clock at
  * the read; each engine i915's PMU counts (rcs0, bcs0, vcs0, ...), its busy
  * ns since the open; each owner of a DRM client of i915 or xe -- a
@@ -542,8 +546,12 @@ _Static_assert(sizeof(struct helper_disk_status) ==
 #define HELPER_GPU_OWNERS	40	/* MONITOR_MAX_SESSIONS, dom0, spare */
 #define HELPER_GPU_CLASSES	5	/* render, copy, video, enhance, compute */
 
+#define HELPER_GPU_TOP_SAMPLE	0	/* the engines and the clients */
+#define HELPER_GPU_TOP_END	1	/* F2 closed: the clients forgotten */
+#define HELPER_GPU_TOP_ENGINES	2	/* the engines alone */
+
 struct helper_gpu_top_req {
-	uint32_t	end;		/* 1: F2 closed, the events closed */
+	uint32_t	what;		/* HELPER_GPU_TOP_* */
 };
 _Static_assert(sizeof(struct helper_gpu_top_req) == 4,
     "helper_gpu_top_req is packed");

@@ -3938,9 +3938,10 @@ handle_disk_status(int ctl_fd)
 }
 
 /*
- * GPU_TOP: F2's GPU (gpu_top.h).  The PMU's events stay open and the
- * clients are kept from F2's first sample to its end; the walk has its
- * budget a call.  A gfx VM slot's vmm-gfx is its client session's.
+ * GPU_TOP: F2's GPU (gpu_top.h).  The PMU's events stay open from the
+ * first call, the engines read once a second F2 open or not; the clients
+ * are kept from F2's first sample to its end; the walk has its budget a
+ * call.  A gfx VM slot's vmm-gfx is its client session's.
  */
 static struct gpu_top	monitor_gpu_top;
 static int		monitor_gpu_top_init;
@@ -3968,6 +3969,7 @@ handle_gpu_top(int ctl_fd)
 	static struct helper_gpu_top	out;
 	struct helper_gpu_top_req	req;
 	struct timespec			ts;
+	uint64_t			ns;
 
 	if (readn(ctl_fd, &req, sizeof(req)) != 0) {
 		warnx("monitor: failed to read GPU_TOP body");
@@ -3978,14 +3980,23 @@ handle_gpu_top(int ctl_fd)
 		monitor_gpu_top_init = 1;
 	}
 	memset(&out, 0, sizeof(out));
-	if (req.end) {
-		gpu_top_end(&monitor_gpu_top);
-		return (send_record(ctl_fd, &out, sizeof(out)));
-	}
 	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
-	gpu_top_sample(&monitor_gpu_top, "/sys", "/proc", NULL,
-	    monitor_gpu_slot, NULL, (uint64_t)ts.tv_sec * 1000000000 +
-	    (uint64_t)ts.tv_nsec, &out);
+	ns = (uint64_t)ts.tv_sec * 1000000000 + (uint64_t)ts.tv_nsec;
+	switch (req.what) {
+	case HELPER_GPU_TOP_END:
+		gpu_top_end(&monitor_gpu_top);
+		break;
+	case HELPER_GPU_TOP_ENGINES:
+		gpu_top_engines(&monitor_gpu_top, "/sys", NULL, ns, &out);
+		break;
+	case HELPER_GPU_TOP_SAMPLE:
+		gpu_top_sample(&monitor_gpu_top, "/sys", "/proc", NULL,
+		    monitor_gpu_slot, NULL, ns, &out);
+		break;
+	default:
+		send_error(ctl_fd, "GPU_TOP: what unknown");
+		return (0);
+	}
 	return (send_record(ctl_fd, &out, sizeof(out)));
 }
 

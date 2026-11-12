@@ -497,9 +497,8 @@ test_xe(void)
 }
 
 /*
- * The compositor's last minute: kept as F2 closes and opens again (the
- * monitor's samples start over, gpu_top_end), the closed seconds gaps;
- * an engine kept by name, so one not read one second costs that second
+ * The compositor's last minute: ticks missed its gaps; an engine kept by
+ * name, so one not read one second costs that second
  * alone, never the others' history; a minute at most.
  */
 static void
@@ -527,7 +526,7 @@ test_hist(void)
 	tally_check(v != NULL && n == 10 && v[0] == GPU_TOP_NONE &&
 	    v[1] == 500 && v[9] == 500, "hist: ten seconds, the first unknown");
 
-	/* F2 closed 5 s: the monitor's anew, the graph kept. */
+	/* No sample 5 s, the monitor's anew: the graph kept. */
 	ms += 5000;
 	memset(&was, 0, sizeof(was));
 	now.ns = ms * 1000000;
@@ -535,8 +534,8 @@ test_hist(void)
 	v = gpu_top_hist_of(&h, "rcs0", &n);
 	tally_check(v != NULL && n == 16 && v[9] == 500 &&
 	    v[10] == GPU_TOP_NONE && v[14] == GPU_TOP_NONE &&
-	    v[15] == GPU_TOP_NONE, "hist: F2 opened again: the minute kept, "
-	    "its closed seconds gaps");
+	    v[15] == GPU_TOP_NONE, "hist: ticks missed: the minute kept, "
+	    "their seconds gaps");
 	ms += 1000;
 	was = now;
 	now.ns = ms * 1000000;
@@ -570,13 +569,78 @@ test_hist(void)
 	    "hist: a minute at most; an engine never seen none");
 }
 
+/*
+ * The rings' tick, F2 closed a minute then opened: the engines alone each
+ * second (one PMU read, no walk), so F2 opens on 60 s of real samples, the
+ * same as the sessions' cpu; F2 closed again keeps the PMU open and the
+ * next second's busy known.
+ */
+static void
+test_always(void)
+{
+	static struct gpu_top		g;
+	static struct gpu_top_hist	h;
+	static struct helper_gpu_top	was, now;
+	char				proc[PATH_MAX], sys[PATH_MAX];
+	const int			*v;
+	uint64_t			ms = 1000;
+	uint32_t			gen;
+	int				i, n, real, opens;
+
+	(void)snprintf(proc, sizeof(proc), "%s/proc", root);
+	(void)snprintf(sys, sizeof(sys), "%s/sys", root);
+	memset(&h, 0, sizeof(h));
+	memset(&now, 0, sizeof(now));
+	memset(busy, 0, sizeof(busy));
+	nopen = 0;
+	fail_config = -1;
+	gpu_top_init(&g);
+	/* F2 closed: a tick a second, 70 s. */
+	for (i = 0; i < 70; i++, ms += 1000) {
+		was = now;
+		busy[0] += 250000000;		/* rcs0 a quarter busy */
+		gpu_top_engines(&g, sys, &fake, ms * 1000000, &now);
+		gpu_top_hist_push(&h, &was, &now, ms);
+	}
+	gen = g.gen;
+	tally_check(now.neng == 4 && now.n == 0 && gen == 0 && nopen == 4,
+	    "always: F2 closed, the engines alone: no walk, opened once");
+
+	/* F2 opened: the clients too, onto the same graphs. */
+	was = now;
+	busy[0] += 250000000;
+	gpu_top_sample(&g, sys, proc, &fake, NULL, NULL, ms * 1000000, &now);
+	gpu_top_hist_push(&h, &was, &now, ms);
+	v = gpu_top_hist_of(&h, "rcs0", &n);
+	for (i = real = 0; v != NULL && i < n; i++)
+		real += v[i] == 250;
+	tally_check(n == GPU_TOP_HIST && real == GPU_TOP_HIST &&
+	    now.n > 0 && g.gen == gen + 1,
+	    "always: F2 opened on 60 s of real samples, the clients walked");
+
+	/* F2 closed: the clients forgotten, the PMU kept, no gap. */
+	opens = nopen;
+	gpu_top_end(&g);
+	ms += 1000;
+	was = now;
+	busy[0] += 1000000000;
+	gpu_top_engines(&g, sys, &fake, ms * 1000000, &now);
+	gpu_top_hist_push(&h, &was, &now, ms);
+	v = gpu_top_hist_of(&h, "rcs0", &n);
+	tally_check(g.pmu.n == 4 && nopen == opens && !g.o[0].used &&
+	    v != NULL && n == GPU_TOP_HIST && v[n - 1] == 1000 &&
+	    v[n - 2] == 250, "always: F2 closed: the PMU kept, the next "
+	    "second known");
+	gpu_top_pmu_close(&g.pmu);
+}
+
 int
 main(void)
 {
 	const char	*tmp = getenv("TMPDIR");
 	char		 cmd[PATH_MAX + 16];
 
-	tally_plan(34);
+	tally_plan(37);
 	printf("F2's GPU:\n");
 	(void)snprintf(root, sizeof(root), "%s/test_gpu_top.XXXXXX",
 	    tmp != NULL && *tmp != '\0' ? tmp : "/tmp");
@@ -591,6 +655,7 @@ main(void)
 	test_busy();
 	test_xe();
 	test_hist();
+	test_always();
 	(void)snprintf(cmd, sizeof(cmd), "rm -rf '%s'", root);
 	if (system(cmd) != 0)
 		warnx("%s: not removed", root);

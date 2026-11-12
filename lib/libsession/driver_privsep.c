@@ -564,7 +564,7 @@ bad:
  * NUL-terminated here whatever came.
  */
 int
-privsep_gpu_top(struct helper_gpu_top *t, uint32_t end)
+privsep_gpu_top(struct helper_gpu_top *t, uint32_t what)
 {
 	struct helper_gpu_top_req	req;
 	uint32_t			i;
@@ -572,7 +572,7 @@ privsep_gpu_top(struct helper_gpu_top *t, uint32_t end)
 
 	memset(t, 0, sizeof(*t));
 	memset(&req, 0, sizeof(req));
-	req.end = end != 0;
+	req.what = what;
 	if (privsep_call(HELPER_OP_GPU_TOP, &req, sizeof(req), t, sizeof(*t),
 	    err, sizeof(err)) != 0) {
 		warnx("driver-privsep: GPU_TOP: %s", err);

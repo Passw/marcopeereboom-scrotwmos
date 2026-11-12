@@ -102,8 +102,17 @@ struct gpu_top {
 
 /* g empty, its budget GPU_TOP_*'s. */
 void	gpu_top_init(struct gpu_top *g);
-/* F2 closed: the PMU's events closed, the owners forgotten. */
+/*
+ * F2 closed: the owners forgotten, the PMU's events kept open for the
+ * engines' graphs (gpu_top_engines); a PMU not opened is tried again.
+ */
 void	gpu_top_end(struct gpu_top *g);
+/*
+ * The engines alone at ns into *t, F2 open or not: the PMU opened on the
+ * first and read, one read an engine; no process walked, no owner.
+ */
+void	gpu_top_engines(struct gpu_top *g, const char *sysroot,
+	    const struct gpu_top_ops *, uint64_t ns, struct helper_gpu_top *t);
 
 /*
  * One sample at ns into *t: the PMU opened on the first and read, then
@@ -162,10 +171,10 @@ int	gpu_top_owner_busy(const struct helper_gpu_top *was,
 	    const struct helper_gpu_top *now, const char *owner);
 
 /*
- * The compositor's last minute of each engine, a sample a second, kept
- * by the engine's name: F2 closed is the PMU's events closed (gpu_top_end)
- * but never its history, and an engine not read one second costs its own
- * second alone.  ms of the last push; 0 none.
+ * The compositor's last minute of each engine, a sample a second on the
+ * rings' tick, F2 open or not (gpu_top_engines), kept by the engine's
+ * name: an engine not read one second costs its own second alone.  ms
+ * of the last push; 0 none.
  */
 #define GPU_TOP_HIST	60
 struct gpu_top_hist {
@@ -177,8 +186,8 @@ struct gpu_top_hist {
 
 /*
  * One sample at ms onto h: first a GPU_TOP_NONE for each whole second
- * since the last push past the first, F2's closed time, onto every
- * engine kept; then each of now's engines' busy (gpu_top_engine), one
+ * since the last push past the first, a tick missed, onto every engine
+ * kept; then each of now's engines' busy (gpu_top_engine), one
  * new to h in a slot no engine of now holds, from empty; an engine kept
  * but not in now, a GPU_TOP_NONE.
  */

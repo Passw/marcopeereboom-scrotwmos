@@ -117,8 +117,8 @@ static struct wlr_output *panel_where(void);
  * session's cgroup, never a name from inside it.  Sampled on open and
  * once a second while open, never otherwise.  Below them the display
  * GPU's engines, a row each, and dom0's own GPU clients, from the
- * monitor (GPU_TOP), while F2 is open alone: its PMU events are open as
- * long as F2 is.
+ * monitor (GPU_TOP): the engines once a second on the rings' tick, F2
+ * open or not, as the sessions' cpu; the clients while F2 is open alone.
  */
 #define F2_ROWS		5
 #define F2_NONE		(-1)	/* a counter that could not be read */
@@ -167,10 +167,10 @@ static uint64_t			 f2_ms;		/* when f2 was sampled */
 static struct wl_event_source	*f2_timer;
 /*
  * The GPU's last two samples, and each engine's busy, oldest first, by
- * its name: kept as F2 closes, as the CPU's are, its closed seconds gaps.
+ * its name: sampled on the rings' tick, F2 open or not, as the CPU's.
  */
 static struct helper_gpu_top	 f2g_was, f2g_now;
-static bool			 f2g_on;	/* sampled since F2 opened */
+static bool			 f2g_on;	/* its clients asked, F2 open */
 static struct gpu_top_hist	 f2g_hist;
 _Static_assert(GPU_TOP_HIST == PANEL_HIST, "a GPU graph is F2's minute");
 
@@ -293,33 +293,36 @@ f2_tenths(char *buf, size_t len, int v)
 }
 
 /*
- * The GPU from the monitor, onto each engine's graph (gpu_top_hist_push);
- * a reply refused or no monitor leaves none, so no GPU is drawn.
+ * The GPU from the monitor, onto each engine's graph (gpu_top_hist_push):
+ * the engines alone, one PMU read, F2 closed; with the clients, F2 open.
+ * A reply refused or no monitor leaves none, so no GPU is drawn.
  */
 static void
-f2_gpu_sample(void)
+f2_gpu_sample(bool clients)
 {
 	if (privsep_monitor_fd < 0)
 		return;
 	f2g_was = f2g_now;
-	if (privsep_gpu_top(&f2g_now, 0) != 0)
+	if (privsep_gpu_top(&f2g_now, clients ? HELPER_GPU_TOP_SAMPLE :
+	    HELPER_GPU_TOP_ENGINES) != 0)
 		memset(&f2g_now, 0, sizeof(f2g_now));
-	f2g_on = true;
+	f2g_on = f2g_on || clients;
 	gpu_top_hist_push(&f2g_hist, &f2g_was, &f2g_now, session_now_ms());
 }
 
 /*
- * F2 closed: the monitor's PMU events with it; the graphs kept, the time
- * it is closed their gaps.
+ * F2 closed: the monitor forgets the clients; the engines' samples go on,
+ * so the next tick's busy is its second's.
  */
 static void
 f2_gpu_end(void)
 {
+	static struct helper_gpu_top	 none;	/* END's reply, zeroed */
+
 	if (f2g_on)
-		(void)privsep_gpu_top(&f2g_now, 1);
+		(void)privsep_gpu_top(&none, HELPER_GPU_TOP_END);
 	f2g_on = false;
-	memset(&f2g_was, 0, sizeof(f2g_was));
-	memset(&f2g_now, 0, sizeof(f2g_now));
+	f2g_now.n = 0;		/* its clients, F2's alone */
 }
 
 /*
@@ -5564,8 +5567,7 @@ f2_tick(void *data)
 	f2_sample();
 	f6_ring();
 	f8_ring();
-	if (panel_open == 2)
-		f2_gpu_sample();
+	f2_gpu_sample(panel_open == 2);
 	if (panel_open == 2 && f2_open[0] != '\0')
 		f2_proc_sample();
 	if (panel_open == 3 && f3_end == 0 && f3_boot == 0)
@@ -5862,7 +5864,7 @@ static void
 panel_drop(void)
 {
 	f2_arm(false);
-	f2_gpu_end();		/* the GPU's PMU events, the monitor's */
+	f2_gpu_end();		/* the GPU's clients, the monitor's */
 	f2_ask[0] = '\0';	/* a question dies with its panel */
 	f2_open[0] = '\0';	/* and a session opened, the list next */
 	f6_open[0] = '\0';	/* a disk too */
@@ -6098,7 +6100,7 @@ panel_toggle(int n, bool real)
 		f2_ask[0] = '\0';
 		f2_open[0] = '\0';
 		f2_sample();
-		f2_gpu_sample();
+		f2_gpu_sample(true);
 		break;
 	case 6:
 		f6_sel = 0;

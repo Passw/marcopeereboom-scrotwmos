@@ -369,10 +369,24 @@ void
 gpu_top_end(struct gpu_top *g)
 {
 	struct gpu_top_budget	b = g->b;
+	struct gpu_top_pmu	p = g->pmu;
 
-	gpu_top_pmu_close(&g->pmu);
+	/* A PMU never opened is tried again; one open stays open. */
+	if (p.n == 0)
+		gpu_top_pmu_close(&p);
 	gpu_top_init(g);
+	g->pmu = p;
 	g->b = b;
+}
+
+void
+gpu_top_engines(struct gpu_top *g, const char *sysroot,
+    const struct gpu_top_ops *ops, uint64_t ns, struct helper_gpu_top *t)
+{
+	memset(t, 0, sizeof(*t));
+	gpu_top_pmu_open(&g->pmu, sysroot, ops);
+	t->ns = ns;
+	gpu_top_pmu_read(&g->pmu, ops, t);
 }
 
 /* One owner's share of a budget, at least one. */
