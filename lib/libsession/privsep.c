@@ -2425,8 +2425,9 @@ uevent_wake_pass(const char *sysroot, const char *buf, size_t len)
  * ACCEPT only in a wake's or a scan's.  SCAN is the box's init's alone,
  * and only with allow_hotplug=0 ("No, as today"): authorization stays on
  * otherwise.  REMOVE is the box's init's, either way ("just mark it
- * removed").  TAKE and SHUT are the monitor's own now, refused.  A bad
- * body is a no; the stream stays in step.
+ * removed").  KEPT, a port's, at any time: F7's detail asks, nothing
+ * taken.  TAKE and SHUT are the monitor's own now, refused.  A bad body
+ * is a no; the stream stays in step.
  */
 /*
  * SCREEN_SCENE: the sessions, by name, whose sources the screen's last
@@ -2465,7 +2466,7 @@ static int
 handle_device(int ctl_fd)
 {
 	static const char	*what[] = { "a bad mode", "take", "check",
-				    "shut", "scan", "accept", "end", "remove" };
+				    "shut", "scan", "accept", "end", "remove", "kept" };
 	struct helper_device	body;
 	long long		now;
 	int			no = 1, gated, plain;
@@ -2506,8 +2507,11 @@ handle_device(int ctl_fd)
 		no = device_accept("/sys", body.name, body.id, body.mode);
 	else if (body.mode == HELPER_DEVICE_REMOVE && monitor_time_init)
 		no = device_accept("/sys", body.name, body.id, body.mode);
+	else if (plain && body.mode == HELPER_DEVICE_KEPT &&
+	    device_port_ok(body.name))
+		no = device_stamp_keep("/sys", body.name, HELPER_DEVICE_CHECK);
 	warnx("monitor: device %s: %s: %s", body.name,
-	    body.mode <= HELPER_DEVICE_REMOVE ? what[body.mode] : what[0],
+	    body.mode <= HELPER_DEVICE_KEPT ? what[body.mode] : what[0],
 	    no ? "no" : "yes");
 	return (send_status(ctl_fd, no ? 1 : 0));
 }

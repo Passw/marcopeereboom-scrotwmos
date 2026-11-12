@@ -352,7 +352,8 @@ int	privsep_sleep(char *msg, size_t len);
  * (an input node's sysname, or a USB port) is kept, taken in the boot;
  * SCAN opens F7's window and END ends it; ACCEPT takes the USB device at
  * port name if it is id (vendor << 16 | product; 0 for the other modes),
- * REMOVE puts it out.  0 for done; -1 for no, no monitor, or a wire
+ * REMOVE puts it out; KEPT asks whether a USB port's stamp is kept, at
+ * any time, taking nothing.  0 for done; -1 for no, no monitor, or a wire
  * error.
  */
 int	privsep_device(const char *name, uint32_t mode, uint32_t id);

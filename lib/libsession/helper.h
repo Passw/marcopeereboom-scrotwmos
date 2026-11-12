@@ -52,7 +52,9 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		52	/* v52: GPU_APPROVE's vendor and
+#define HELPER_VERSION		53	/* v53: DEVICE's KEPT, F7's
+					 * detail: a stamp kept, asked;
+					 * v52: GPU_APPROVE's vendor and
 					 * device, the card's at addr; the
 					 * refusal OTHER;
 					 * v51: GPU_STATUS's net, each
@@ -568,8 +570,9 @@ _Static_assert(sizeof(struct helper_gpu_top) == 24 + 16 * HELPER_GPU_ENGINES +
  * F7 closing).  ACCEPT, a port and the id F7 drew there, vendor << 16 |
  * product: that unauthorized USB device, if it still is that id, stamped
  * and authorized, inside a window.  REMOVE, the same: that authorized
- * one, its stamp dropped and its authorization off.  id is 0 for every
- * other mode.  TAKE and SHUT are the monitor's alone, refused on the
+ * one, its stamp dropped and its authorization off.  KEPT, a port: whether
+ * its stamp is kept, at any time, nothing taken (F7's detail).  id is 0
+ * for every other mode.  TAKE and SHUT are the monitor's alone, refused on the
  * wire.  The reply is a plain helper_resp, status 0 for done, 1 for no (a
  * full set, a bad body, another id, outside a window), no fd, no error.
  */
@@ -580,6 +583,7 @@ _Static_assert(sizeof(struct helper_gpu_top) == 24 + 16 * HELPER_GPU_ENGINES +
 #define HELPER_DEVICE_ACCEPT	5
 #define HELPER_DEVICE_END	6
 #define HELPER_DEVICE_REMOVE	7
+#define HELPER_DEVICE_KEPT	8
 #define HELPER_DEVICE_NAME	32
 
 /*

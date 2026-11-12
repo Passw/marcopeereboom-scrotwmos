@@ -41,7 +41,7 @@ LIBCOMPAT = $(BUILDDIR)/lib/libcompat/libcompat.a
 LIBKEYS = $(BUILDDIR)/lib/libkeys/libkeys.a
 COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
-TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_gate $(B)/test_f11_screen $(B)/test_f6_io $(B)/test_f9_table \
+TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_gate $(B)/test_f11_screen $(B)/test_f6_io $(B)/test_f7_detail $(B)/test_f9_table \
 	$(B)/test_alert $(B)/test_mon_hang $(B)/test_mon_scrub $(B)/test_mon_warm \
 	$(B)/test_gpu_rom \
 	$(B)/test_frame_copy $(B)/test_chromium_flags $(B)/test_chromium_lock \
@@ -951,6 +951,9 @@ $(B)/test_f11_screen: ../bin/swm-wl/wl_f11.c $(LIBSESSION) $(LIBKEYS) \
 # F6's sessions' images on fake block device stat files.
 $(B)/test_f6_io: ../bin/swm-wl/wl_f6.c ../bin/swm-wl/wl_f11.c $(LIBSESSION) \
     $(LIBKEYS) $(LIBCOMPAT) ../bin/swm-wl/wl_f6.h ../bin/swm-wl/wl_f11.h
+
+# F7's USB device detail on a fake sysfs.
+$(B)/test_f7_detail: ../bin/swm-wl/wl_f7.c $(LIBCOMPAT) ../bin/swm-wl/wl_f7.h
 
 # F9's device table on a NUC's functions and GPU_STATUS.
 $(B)/test_f9_table: ../bin/swm-wl/wl_f9.c $(LIBSESSION) $(LIBKEYS) \
@@ -1922,6 +1925,7 @@ SUITES = test_tally \
 	test_panel_gate \
 	test_f11_screen \
 	test_f6_io \
+	test_f7_detail \
 	test_f9_table \
 	test_mon_tm \
 	test_qz \
@@ -2502,6 +2506,11 @@ $(OK)/test_f11_screen: $(B)/test_f11_screen | $(OK)
 $(OK)/test_f6_io: $(B)/test_f6_io | $(OK)
 	@echo "=== Running test_f6_io ==="
 	@$(B)/test_f6_io
+	@touch $@
+
+$(OK)/test_f7_detail: $(B)/test_f7_detail | $(OK)
+	@echo "=== Running test_f7_detail ==="
+	@$(B)/test_f7_detail
 	@touch $@
 
 $(OK)/test_f9_table: $(B)/test_f9_table | $(OK)

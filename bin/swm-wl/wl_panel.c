@@ -35,6 +35,7 @@
 #include "bin/swm-wl/guru_set.h"
 #include "bin/swm-wl/wl_f11.h"
 #include "bin/swm-wl/wl_f6.h"
+#include "bin/swm-wl/wl_f7.h"
 #include "bin/swm-wl/wl_f9.h"
 #include "bin/swm-wl/wl_gate.h"
 #include "lib/libsession/alert.h"
@@ -1197,6 +1198,9 @@ f6_detail_line(char *raw, size_t len, int idx)
  * keyboard's alone.  F7 is not open under the lock, so neither is its
  * scan ("No, refused").  The keys first on the foot, so its cut never
  * takes one.
+ * Enter on a USB row, not one a scan accepts, opens its detail ("Enter
+ * should print more information about the usb device", wl_f7.c); Esc
+ * goes back.
  */
 #define F7_INPUTS	10
 #define F7_USBS		6
@@ -1244,6 +1248,7 @@ static uint64_t		f7_scan_until;		/* session_now_ms; 0 for none */
 #define F7_SCAN_MS	30000			/* the monitor's window */
 static struct f7_out	f7o[F7_OUTS];
 static int		f7o_n, f7o_more;
+static struct f7_detail	f7d;		/* the USB device Enter opened */
 
 /* The first line of path into buf, its newline cut; "" if none. */
 static void
@@ -1426,62 +1431,6 @@ f7_sample(void)
 	}
 }
 
-/* A USB device's or interface's class (usb.org's base class codes). */
-static const char *
-f7_class(unsigned int cls)
-{
-	switch (cls) {
-	case 0x01:
-		return ("audio");
-	case 0x02:
-		return ("communications");
-	case 0x03:
-		return ("human interface");
-	case 0x05:
-		return ("physical");
-	case 0x06:
-		return ("image");
-	case 0x07:
-		return ("printer");
-	case 0x08:
-		return ("mass storage");
-	case 0x09:
-		return ("hub");
-	case 0x0a:
-		return ("cdc data");
-	case 0x0b:
-		return ("smart card");
-	case 0x0d:
-		return ("content security");
-	case 0x0e:
-		return ("video");
-	case 0x0f:
-		return ("healthcare");
-	case 0x10:
-		return ("audio/video");
-	case 0x11:
-		return ("billboard");
-	case 0x12:
-		return ("usb-c bridge");
-	case 0x13:
-		return ("bulk display");
-	case 0x3c:
-		return ("i3c");
-	case 0xdc:
-		return ("diagnostic");
-	case 0xe0:
-		return ("wireless");
-	case 0xef:
-		return ("miscellaneous");
-	case 0xfe:
-		return ("application");
-	case 0xff:
-		return ("vendor's own");
-	default:
-		return ("unknown");
-	}
-}
-
 /*
  * Line idx of F7 into raw: the inputs from line 2, the USB devices from
  * line 15, the outputs from line 24.
@@ -1498,13 +1447,19 @@ f7_line(char *raw, size_t len, int idx)
 	uint64_t		 s, now;
 	int			 i;
 
+	if (f7d.port[0] != '\0') {
+		/* A device opened: its lines, its key at the foot. */
+		f7_detail_line(&f7d, idx, raw, len);
+		return;
+	}
 	now = session_now_ms();
 	if (idx == 0 && now < f7_scan_until)
 		(void)snprintf(raw, len, "scanning, %" PRIu64 " s left    "
 		    "Up Down mark    Enter accepts the device marked    Esc "
 		    "ends", (f7_scan_until - now + 999) / 1000);
 	else if (idx == 0)
-		(void)snprintf(raw, len, "Up Down mark    d delete    %sEsc "
+		(void)snprintf(raw, len, "Up Down mark    Enter opens    "
+		    "d delete    %sEsc "
 		    "closes    a device plugged in now: %s", allow_hotplug ? "" :
 		    "r rescan    ", allow_hotplug ? "taken" :
 		    "refused, once the boot's are in");
@@ -5430,7 +5385,8 @@ panel_draw(void)
 	    panel_open == 4 ? F4_LINES :
 	    panel_open == 2 ? (f2_open[0] != '\0' ? F2_DLINES : F2_LINES) :
 	    panel_open == 6 ? (f6_open[0] != '\0' ? F6_DLINES : F6_LINES) :
-	    panel_open == 7 ? F7_LINES : panel_open == 8 ? F8_LINES :
+	    panel_open == 7 ? (f7d.port[0] != '\0' ? 1 + F7_DLINES :
+	    F7_LINES) : panel_open == 8 ? F8_LINES :
 	    panel_open == 11 ? F11_LINES :
 	    panel_open == 12 ? F12_LINES : panel_open == 5 ? F5_LINES :
 	    PANEL_LINES;
@@ -5685,6 +5641,35 @@ f6_key(xkb_keysym_t sym, bool real)
 }
 
 /*
+ * The device f7d opened, read once: the inputs the compositor was handed,
+ * whether F7 removed it, and the monitor's stamp -- asked only while its
+ * strings read without a probe's lock (f7_detail_safe), as the monitor
+ * reads them to match.
+ */
+static void
+f7_detail_sample(void)
+{
+	const struct input_rec	*rec;
+	struct f7_take		 take[INPUT_RECS];
+	int			 i, n, kept = F7_KEPT_UNREAD;
+	bool			 removed = false;
+
+	rec = input_recs(&n);
+	for (i = 0; i < n && i < INPUT_RECS; i++) {
+		take[i].sysname = rec[i].sysname;
+		take[i].refused = rec[i].refused;
+		take[i].gone = rec[i].gone;
+	}
+	for (n = 0; n < f7_ngone; n++)
+		if (strcmp(f7_gone[n], f7d.port) == 0)
+			removed = true;
+	if (f7_detail_safe("/sys", f7d.port))
+		kept = privsep_device(f7d.port, HELPER_DEVICE_KEPT, 0) == 0 ?
+		    F7_KEPT : F7_KEPT_NONE;
+	f7_detail_fill(&f7d, "/sys", take, i, removed, kept);
+}
+
+/*
  * A key on F7, a real keyboard's only on an F7 a real
  * keyboard opened: Up and Down mark a USB device; d removes the one
  * marked if it has its driver,
@@ -5703,6 +5688,8 @@ f7_key(xkb_keysym_t sym, bool real)
 		    "remove");
 		return;
 	}
+	if (f7d.port[0] != '\0')
+		return;			/* a device open: Esc alone */
 	if (f7_sel < f7u_n)
 		id = (f7u[f7_sel].vid & 0xffff) << 16 |
 		    (f7u[f7_sel].pid & 0xffff);
@@ -5720,6 +5707,14 @@ f7_key(xkb_keysym_t sym, bool real)
 		break;
 	case XKB_KEY_Return:
 	case XKB_KEY_KP_Enter:
+		if ((now >= f7_scan_until || f7_sel >= f7u_wait) &&
+		    f7_sel < f7u_n &&
+		    f7_detail_open(&f7d, f7u[f7_sel].port) == 0) {
+			warnx("panel 7: opening usb %s", f7d.port);
+			f7_detail_sample();
+			panel_draw();
+			return;
+		}
 		if (now >= f7_scan_until || f7_sel >= f7u_wait)
 			return;
 		/* The id drawn: the monitor refuses another at the port. */
@@ -5784,6 +5779,7 @@ panel_drop(void)
 	f11_reset(&f11);	/* and F11's question, its password */
 	f5_type_end();		/* and a Wi-Fi passphrase half typed */
 	f7_scan_end();		/* and a scan, the monitor's window with it */
+	f7d.port[0] = '\0';	/* and a USB device opened */
 }
 
 static void
@@ -6024,6 +6020,7 @@ panel_toggle(int n, bool real)
 	case 7:
 		f7_sel = 0;
 		f7_scan_until = 0;
+		f7d.port[0] = '\0';
 		f7_sample();
 		break;
 	case 8:
@@ -6140,6 +6137,12 @@ panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 		if (panel_open == 3 && f3_typing) {
 			warnx("panel 3: the filter cleared");
 			f3_clear();
+			panel_draw();
+			return;
+		}
+		if (panel_open == 7 && f7d.port[0] != '\0') {
+			warnx("panel 7: back to usb");
+			f7d.port[0] = '\0';
 			panel_draw();
 			return;
 		}
