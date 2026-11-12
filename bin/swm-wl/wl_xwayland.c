@@ -967,6 +967,7 @@ xwl_close(struct wl_win *ww)
  * The end's close (main.c end_close), once a window: WM_DELETE_WINDOW to
  * one that takes it, its program's pid watched (wl_close.h).  One that
  * does not is left to the signals: wlroots' close would kill its client.
+ * A program that quits on SIGHUP alone has it instead (wl_close_hup).
  */
 int
 xwl_close_stop(struct wl_win *ww)
@@ -993,6 +994,8 @@ xwl_close_stop(struct wl_win *ww)
 	if (i == xs->protocols_len)
 		return (0);
 	ww->close_asked = true;
+	if (wl_close_hup(xs->pid))
+		return (1);
 	wlr_xwayland_surface_close(xs);
 	wl_close_pid(xs->pid);
 	return (1);

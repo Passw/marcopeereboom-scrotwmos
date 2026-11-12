@@ -19,7 +19,9 @@
  * close once, mapped or not, as the user's own close; the clients asked
  * watched till each is gone.  A proxy's toplevels (xwayland-satellite's,
  * each an X11 window of another program) are watched each, the proxy
- * itself staying; an X11 program, its pid.
+ * itself staying; an X11 program, its pid.  Chromium has SIGHUP to its
+ * browser instead: a close is no quit to it, each window closed is
+ * dropped from its session.
  */
 
 #ifndef WL_CLOSE_H
@@ -31,6 +33,13 @@ struct wlr_xdg_shell;
 
 /* Asks each toplevel of shell not asked yet to close; returns how many. */
 int	wl_close_toplevels(struct wlr_xdg_shell *, pid_t proxy);
+
+/*
+ * SIGHUP to pid, once, and its pid watched, if it is a program that
+ * quits on it alone and not on a close (Chromium's browser); 1 if so,
+ * its windows asked.  0: the close, as any program's.
+ */
+int	wl_close_hup(pid_t);
 
 /* An X11 program asked to close, watched by its pid. */
 void	wl_close_pid(pid_t);

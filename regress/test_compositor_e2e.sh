@@ -27,7 +27,7 @@ LOCK_CLIENT="$(dirname "$TEST_CLIENT")/wl_lock_client"
 VKBD="$(dirname "$TEST_CLIENT")/wl_vkbd"
 XCLIENT="$(dirname "$TEST_CLIENT")/x11_test_client"
 
-PLAN=106
+PLAN=108
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 CLIENT_PID=""
@@ -2529,6 +2529,79 @@ else
 	fi
 	leg_stop $MXP
 	rm -rf "$MWORK"
+fi
+
+# ── Test 11j: Chromium has SIGHUP at the end, no close ──
+#
+# Chromium's browser takes each window's close as the user's close of
+# that window and drops it from its session: only the last is restored.
+# The end sends SIGHUP to it alone instead (wl_close.c wl_close_hup),
+# its quit, which saves every window.  Two programs named chromium: an
+# X11 client that takes WM_DELETE_WINDOW, and a Wayland client.
+# Neither says CLOSED; each ends on SIGHUP (status 129).
+
+echo ""
+echo "--- test 11j: SIGTERM: Chromium has SIGHUP, no close ---"
+
+if [ ! -x "$XCLIENT" ] || ! command -v Xwayland > /dev/null 2>&1; then
+	skip_note "need Xwayland and x11_test_client" 2
+else
+	CWORK=$(mktemp -d /tmp/swmchr.XXXXXX)
+	leg_dir "$CWORK"
+	leg_conf "$CWORK"
+	mkdir "$CWORK/x" "$CWORK/w"
+	cp "$XCLIENT" "$CWORK/x/chromium"
+	cp "$TEST_CLIENT" "$CWORK/w/chromium"
+	WLR_BACKENDS=headless \
+	WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+	XDG_RUNTIME_DIR="$CWORK" \
+	"$SWM_WL" -f "$CWORK/swm.conf" > "$CWORK/wm.log" 2>&1 &
+	CWM=$!
+	leg_started "$CWM"
+	CDISP=""
+	wait_log 'XWayland ready on :' "$CWORK/wm.log" 100 &&
+	    CDISP=$(sed -n 's/.*XWayland ready on \(:[0-9]*\).*/\1/p' \
+	    "$CWORK/wm.log" | head -1)
+	CSOCK=$(wl_socket "$CWORK/wm.log" "$CWORK" 50 "$CWM") || CSOCK=""
+	CX=""
+	CW=""
+	if [ -n "$CDISP" ] && [ -n "$CSOCK" ]; then
+		env DISPLAY="$CDISP" "$CWORK/x/chromium" -D -t chr_x \
+		    -d 60000 > "$CWORK/x.out" 2>&1 &
+		CX=$!
+		leg_started "$CX"
+		env -u DISPLAY WAYLAND_DISPLAY="$CSOCK" \
+		    XDG_RUNTIME_DIR="$CWORK" \
+		    "$CWORK/w/chromium" -t chr_w -d 60000 > "$CWORK/w.out" 2>&1 &
+		CW=$!
+		leg_started "$CW"
+		wait_log '^FOCUS_IN' "$CWORK/x.out" 50 || true
+		wait_log '^MAPPED' "$CWORK/w.out" 50 || true
+	fi
+	kill "$CWM" 2>/dev/null || true
+	wait_log 'windows asked to close' "$CWORK/wm.log" 50 || true
+	_xst=0
+	_wst=0
+	[ -n "$CX" ] && { wait "$CX" 2>/dev/null || _xst=$?; }
+	[ -n "$CW" ] && { wait "$CW" 2>/dev/null || _wst=$?; }
+	wait "$CWM" 2>/dev/null || true
+	LEG_PIDS=$(echo " $LEG_PIDS " | sed "s/ $CWM / /; s/ $CX / /; \
+	    s/ $CW / /; s/^ *//; s/ *$//")
+	if [ "$_xst" -eq 129 ] && ! grep -q '^CLOSED' "$CWORK/x.out"; then
+		pass "SIGTERM: Chromium's X11 windows: SIGHUP, no close"
+	else
+		echo "    status $_xst"
+		sed 's/^/    /' "$CWORK/x.out" | tail -4
+		fail "SIGTERM: Chromium's X11 windows: SIGHUP, no close"
+	fi
+	if [ "$_wst" -eq 129 ] && ! grep -q '^CLOSED' "$CWORK/w.out"; then
+		pass "SIGTERM: Chromium's Wayland window: SIGHUP, no close"
+	else
+		echo "    status $_wst"
+		sed 's/^/    /' "$CWORK/w.out" | tail -4
+		fail "SIGTERM: Chromium's Wayland window: SIGHUP, no close"
+	fi
+	rm -rf "$CWORK"
 fi
 
 # ── Test 12: manual regions (region = screen[N]:WxH+X+Y) ────────────
