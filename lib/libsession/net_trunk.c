@@ -455,3 +455,15 @@ net_trunk_config(struct session_config *cfg, const char *daemon,
 	return (0);
 }
 
+int
+net_nicm_config(struct session_config *cfg, const char *daemon,
+    char *errbuf, size_t errlen)
+{
+	if (session_monitor_vm_config(cfg, NET_NICM_NAME, daemon,
+	    NET_NICM_UID, "a NIC measure", NET_TRUNK_RAM, NET_TRUNK_VMM_MEM,
+	    errbuf, errlen) != 0)
+		return (-1);
+	cfg->net = SESSION_NET_TRUNK;
+	return (0);
+}
+

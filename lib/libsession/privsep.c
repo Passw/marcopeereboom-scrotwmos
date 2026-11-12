@@ -352,12 +352,14 @@ static struct mon_scrub		monitor_scrub = { .phase = MON_SCRUB_IDLE,
 				    .child = -1, .ch = -1 };
 /*
  * A NIC measured on this box (mon_nicm.h, doc/design-nic-measure.md):
- * F5's; its scratch VM's control end, kept till its reap (-1 none); the
- * net VM's kernel digest, which a record binds (ok 0: none read).
+ * F9's; its scratch VM's control end, kept till its reap (-1 none), and
+ * its VMM's stderr, its own beside the trunk's; the net VM's kernel
+ * digest, which a record binds (ok 0: none read).
  */
 static struct mon_nicm		monitor_nicm = { .g = -1, .pid = -1,
 				    .group = -1 };
 static int			monitor_nicm_ctl = -1;
+static struct mon_log		monitor_nicm_out;
 static uint8_t			monitor_netvm_kernel[GPU_ROM_SHA];
 static int			monitor_netvm_kernel_ok;
 /*
@@ -5528,7 +5530,8 @@ monitor_hex32(const char *hex, uint8_t out[GPU_ROM_SHA])
 
 /*
  * A NIC's measurement's scratch VM (mon_nicm.h): the trunk's config and
- * kernel, the net VM's, NIC g given whole as the trunk's are
+ * kernel, the net VM's, under its own name and uid (net_nicm_config), so
+ * the trunk runs on beside it; NIC g given whole as the trunk's are
  * (monitor_give_whole), no port ever sent; its control end kept till its
  * reap.  Its pid and its kernel's digest, or -1: the card ready, or
  * ended to the hold.
@@ -5548,7 +5551,7 @@ monitor_nicm_launch(size_t g, uint8_t kernel[GPU_ROM_SHA])
 		    bad[0] != '\0' ? ": " : "", bad);
 		return (-1);
 	}
-	if (net_trunk_config(&cfg, monitor_trunk_vmm, errbuf,
+	if (net_nicm_config(&cfg, monitor_trunk_vmm, errbuf,
 	    sizeof(errbuf)) != 0 ||
 	    session_vm_files_open(&cfg, errbuf, sizeof(errbuf)) != 0) {
 		warnx("nicm: %s", errbuf);
@@ -5563,7 +5566,7 @@ monitor_nicm_launch(size_t g, uint8_t kernel[GPU_ROM_SHA])
 	}
 	ctl = cfg.net_port;
 	cfg.net_port = 0;
-	if (monitor_give_whole(g, "nicm", NET_TRUNK_NAME, &pick, &c, &gr,
+	if (monitor_give_whole(g, "nicm", NET_NICM_NAME, &pick, &c, &gr,
 	    monitor_nicm_fns, sizeof(monitor_nicm_fns)) != 0) {
 		(void)close(ctl);
 		session_vm_files_close(&cfg);
@@ -5586,13 +5589,13 @@ monitor_nicm_launch(size_t g, uint8_t kernel[GPU_ROM_SHA])
 	session_net_close(&cfg);
 	if (pid < 0) {
 		(void)close(ctl);
-		(void)session_cleanup(NET_TRUNK_NAME);
+		(void)session_cleanup(NET_NICM_NAME);
 		mon_scrub_end(&devs, g, GPU_HELD_NONE, 0, 0);
 		warnx("nicm: the scratch VM's launch failed");
 		return (-1);
 	}
 	monitor_nicm_ctl = ctl;
-	monitor_out_take(&monitor_trunk_out, &monitor_out_main, "nicm");
+	monitor_out_take(&monitor_nicm_out, &monitor_out_main, "nicm");
 	return (pid);
 }
 
@@ -5657,8 +5660,8 @@ monitor_nicm_gone(void)
 	if (monitor_nicm_ctl >= 0)
 		(void)close(monitor_nicm_ctl);
 	monitor_nicm_ctl = -1;
-	monitor_out_close(&monitor_trunk_out);
-	(void)session_cleanup(NET_TRUNK_NAME);
+	monitor_out_close(&monitor_nicm_out);
+	(void)session_cleanup(NET_NICM_NAME);
 }
 
 /* NIC g's identity: its address, its ids and its subsystem's (sysfs). */
@@ -5867,9 +5870,9 @@ monitor_card_why(const char *addr)
 
 /*
  * NIC_MEASURE (F9): START measures the NIC named on this box, one not
- * measured, the trunk ended first -- its scratch VMs are the trunk's
- * name; APPROVE records the one that passed, and the trunk ended, so the
- * next one takes it.  The reply's status is the answer.
+ * measured, the trunk running on beside its scratch VMs (their own name
+ * and uid); APPROVE records the one that passed, and the trunk ended, so
+ * the next one takes it.  The reply's status is the answer.
  */
 static int
 handle_nic_measure(int ctl_fd)
@@ -5885,13 +5888,11 @@ handle_nic_measure(int ctl_fd)
 	if (!gpu_addr_ok(body.addr) || !privsep_uplink)
 		status = HELPER_NICM_NONE;
 	else if (body.act == HELPER_NICM_START) {
-		/* Only a card not measured; a trunk on another ends. */
+		/* Only a card not measured; a trunk on another runs on. */
 		status = mon_nicm_start_gate(monitor_card_why(body.addr));
 		if (status == HELPER_NICM_OK)
 			status = mon_nicm_start(&monitor_nicm, &devs,
 			    body.addr);
-		if (status == HELPER_NICM_OK)
-			monitor_trunk_kill("ends: a NIC measured in F9");
 	} else if (body.act == HELPER_NICM_APPROVE) {
 		status = mon_nicm_approve(&monitor_nicm, &devs, body.addr,
 		    body.vendor, body.device, (uint64_t)time(NULL));
@@ -7941,7 +7942,11 @@ monitor_trunk_tick(void)
 	reach[NET_TAG_BACKUP - 1] = monitor_backup.reach;
 	if (ports[NET_TAG_BACKUP - 1] >= 0)
 		live++;
-	/* A NIC's measurement runs its scratch VMs by the trunk's name. */
+	/*
+	 * A measure's card is ready between its scratch VMs, its row
+	 * allowed for them: a trunk started meanwhile would take it.  One
+	 * that runs keeps running.
+	 */
 	startable = monitor_trunk_can_run() && mon_scrub_net_settled(&devs) &&
 	    !mon_nicm_busy(&monitor_nicm);
 	if (startable && net_trunk_due_ms(&monitor_trunk, live, now) == 0) {
@@ -8801,7 +8806,8 @@ monitor_hang_pass(void)
  */
 #define MONITOR_PFD_SCREEN	(MONITOR_PFD_GFXVM + 1 + 2 * GFXVM_SLOTS)
 #define MONITOR_PFD_PLACE	(MONITOR_PFD_SCREEN + 3)	/* its VMM's */
-#define MONITOR_PFD_N		(MONITOR_PFD_PLACE + 1)
+#define MONITOR_PFD_NICM	(MONITOR_PFD_PLACE + 1)	/* a measure's VMM's */
+#define MONITOR_PFD_N		(MONITOR_PFD_NICM + 1)
 
 /*
  * One pass of the sessions' output (mon_log.h): each pipe the poll found
@@ -8840,6 +8846,10 @@ monitor_out_pass(const struct pollfd *pfd)
 	k = MONITOR_PFD_PLACE;
 	if (pfd[k].fd >= 0 && pfd[k].revents != 0)
 		(void)mon_log_read(&monitor_place_out, now, &pass,
+		    monitor_out_line, NULL);
+	k = MONITOR_PFD_NICM;
+	if (pfd[k].fd >= 0 && pfd[k].revents != 0)
+		(void)mon_log_read(&monitor_nicm_out, now, &pass,
 		    monitor_out_line, NULL);
 	for (j = 0; j < MONITOR_MAX_SESSIONS; j++) {
 		i = (next + j) % MONITOR_MAX_SESSIONS;
@@ -9027,6 +9037,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	/* The hand-off, on the box's held GPUs. */
 	mon_scrub_init(&monitor_scrub, &monitor_scrub_ops, "/sys", "/dev");
 	mon_nicm_init(&monitor_nicm, &monitor_nicm_ops);
+	mon_log_init(&monitor_nicm_out);
 	mon_log_init(&monitor_place_out);
 	/* Its mappings' tag, before a child that maps one is forked. */
 	if (dmcrypt_tag() == NULL)
@@ -9289,6 +9300,12 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		k = MONITOR_PFD_PLACE;
 		pfd[k].fd = mon_log_wants(&monitor_place_out, lnow) ?
 		    monitor_place_out.fd : -1;
+		pfd[k].events = POLLIN;
+		pfd[k].revents = 0;
+		/* A NIC measure's scratch VM's VMM's stderr. */
+		k = MONITOR_PFD_NICM;
+		pfd[k].fd = mon_log_wants(&monitor_nicm_out, lnow) ?
+		    monitor_nicm_out.fd : -1;
 		pfd[k].events = POLLIN;
 		pfd[k].revents = 0;
 

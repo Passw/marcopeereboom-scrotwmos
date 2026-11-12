@@ -76,7 +76,12 @@ session_id_range_check(const char *what, const char *kind, unsigned long id,
  */
 #define NET_TRUNK_UID		(SESSION_UID_FLOOR - 2U)
 
-/* SESSION_UID_FLOOR - 3 is not used. */
+/*
+ * A NIC measure's scratch VMs' (doc/design-nic-measure.md): the net VM's
+ * config and kernel under a uid of their own, the monitor's alone, so a
+ * measure runs beside the trunk and shares nothing of its identity.
+ */
+#define NET_NICM_UID		(SESSION_UID_FLOOR - 3U)
 
 /*
  * The uids of the VMs' vmm-gfx processes (doc/design-vmm-gfx.md, decision

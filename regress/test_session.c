@@ -2536,6 +2536,22 @@ test_validate_net_nic(void)
 	ASSERT(session_uid_ok(NET_TRUNK_UID, SESSION_KIND_VM, NULL, 0,
 	    errbuf, sizeof(errbuf)) == -1,
 	    "no CREATE may name the trunk's uid (session_uid_ok)");
+	/* A NIC measure's name and uid pass; crossed with the trunk's not. */
+	cfg.net = SESSION_NET_TRUNK;
+	cfg.name = NET_NICM_NAME;
+	cfg.session_uid = NET_NICM_UID;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == 0,
+	    errbuf);
+	cfg.session_uid = NET_TRUNK_UID;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1,
+	    "a measure's name with the trunk's uid: refused");
+	cfg.name = NET_TRUNK_NAME;
+	cfg.session_uid = NET_NICM_UID;
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == -1,
+	    "the trunk's name with a measure's uid: refused");
+	ASSERT(session_uid_ok(NET_NICM_UID, SESSION_KIND_VM, NULL, 0,
+	    errbuf, sizeof(errbuf)) == -1,
+	    "no CREATE may name a measure's uid (session_uid_ok)");
 	for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
 		default_config(&cfg);
 		cfg.kind = t[i].kind;

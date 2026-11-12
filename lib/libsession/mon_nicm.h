@@ -99,8 +99,7 @@ uint32_t	mon_nicm_start(struct mon_nicm *, struct dev_box *,
 /*
  * Whether F9's START may run at all on a card: its own reason
  * (HELPER_NET_UPLINK_*, dev_net_state) "not measured".  A trunk on
- * another card is ended for it, as F9 says when it asks.  HELPER_NICM_OK,
- * or HELPER_NICM_BUSY.
+ * another card runs on beside it.  HELPER_NICM_OK, or HELPER_NICM_BUSY.
  */
 uint32_t	mon_nicm_start_gate(uint32_t card_why);
 

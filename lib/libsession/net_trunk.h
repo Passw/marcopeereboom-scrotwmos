@@ -282,5 +282,11 @@ uint32_t	net_trunk_reaped(struct net_trunk *t, pid_t pid, int status,
  */
 int	net_trunk_config(struct session_config *cfg, const char *daemon,
 	    char *errbuf, size_t errlen);
+/*
+ * A NIC measure's scratch VM's config: the trunk's, under its own name
+ * and uid (NET_NICM_NAME, NET_NICM_UID), so it runs beside the trunk.
+ */
+int	net_nicm_config(struct session_config *cfg, const char *daemon,
+	    char *errbuf, size_t errlen);
 
 #endif

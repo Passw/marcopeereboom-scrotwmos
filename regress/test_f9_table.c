@@ -47,8 +47,8 @@
  *            line's room, "and N more"; a line past its wraps, a ~;
  *            the records' table: each record, its ids, source, watched,
  *            digest's start, day, its card's state or not in box
- *   measure  a NIC not measured: m's row, Enter asks, y confirms, the
- *            network off said while a trunk runs; each step on its row;
+ *   measure  a NIC not measured: m's row, Enter asks, y confirms;
+ *            the measure VM given to by its name; each step on its row;
  *            OK: its approval asked, the sessions it ends; FAILED: again
  *   labels   every word F9 says of a GPU that waits or of an answer:
  *            each held reason, each cycle, approve and evict answer,
@@ -1098,7 +1098,7 @@ measure_tests(void)
 	memset(&ns, 0, sizeof(ns));
 	ns.uplink = HELPER_NET_UPLINK_HELD;
 	f9_table_fill(&t, fn, NUC, &gs, &roms, &ns);
-	ok = row("0000:00:14.3")->meas == F9_MEAS_CAN && t.net_up &&
+	ok = row("0000:00:14.3")->meas == F9_MEAS_CAN &&
 	    strcmp(row("0000:00:14.3")->state, "not measured") == 0 &&
 	    row("0000:59:00.0")->meas == F9_MEAS_NONE &&
 	    open_at("0000:00:14.3", NULL, NULL) &&
@@ -1118,19 +1118,12 @@ measure_tests(void)
 	    NULL }) && d.act == F9_ACT_MEASURE &&
 	    f9_detail_press(&d, F9_ENTER, true, WIDTH, 20) == F9_DK_DRAW &&
 	    d.ask && dline_is(20, -1, "measure 0000:00:14.3 8086:7e40?   "
-	    "network off till done   y: yes") &&
+	    "y: yes") &&
 	    f9_detail_press(&d, F9_YES, true, WIDTH, 20) == F9_DK_APPROVE;
 	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
 	ok = ok && f9_detail_confirm(&d) && d.ask_act == F9_ACT_MEASURE;
-	/* No trunk: the network not said. */
-	ns.uplink = HELPER_NET_UPLINK_UNMEASURED;
-	f9_table_fill(&t, fn, NUC, &gs, &roms, &ns);
-	(void)open_at("0000:00:14.3", NULL, NULL);
-	(void)f9_detail_press(&d, F9_ENTER, true, WIDTH, 20);
-	ok = ok && dline_is(20, -1, "measure 0000:00:14.3 8086:7e40?   "
-	    "y: yes");
-	tally_check(ok, "measure: Wi-Fi not measured, Enter asks, y "
-	    "confirms; network off said while trunk runs");
+	tally_check(ok, "measure: Wi-Fi not measured beside a running net "
+	    "VM, Enter asks, y confirms");
 
 	/* Measuring: its step on its row, no key; then OK. */
 	(void)snprintf(ns.measure_addr, sizeof(ns.measure_addr),
@@ -1162,8 +1155,18 @@ measure_tests(void)
 	    f9_detail_press(&d, F9_ENTER, true, WIDTH, 20) == F9_DK_DRAW &&
 	    dline_is(20, -1, "approve 0000:00:14.3 8086:7e40 NIC?   y: yes") &&
 	    f9_detail_press(&d, F9_OTHER, true, WIDTH, 20) == F9_DK_NO;
+
+	/* The scratch VM by its own name: the measure VM, not the net VM. */
+	gs.g[2].hand = GPU_HAND_IN_USE;
+	(void)snprintf(gs.g[2].user, sizeof(gs.g[2].user), "%s",
+	    NET_NICM_NAME);
+	f9_table_fill(&t, fn, NUC, &gs, &roms, &ns);
+	ok = ok && strcmp(row("0000:00:14.3")->given, "measure VM") == 0 &&
+	    strcmp(row("0000:59:00.0")->given, "net VM") == 0;
+	gs.g[2].hand = 0;
+	gs.g[2].user[0] = '\0';
 	tally_check(ok, "measure: each step on its row, no key; OK: "
-	    "approval asked, sessions it ends");
+	    "approval asked, sessions it ends; scratch VM its own name");
 
 	/* FAILED, the card still not measured: again. */
 	ns.measure_step = HELPER_NICM_STEP_FAILED;

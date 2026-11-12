@@ -61,6 +61,12 @@
  */
 #define NET_TRUNK_NAME		"net.trunk"
 /*
+ * A NIC measure's scratch VM's (doc/design-nic-measure.md): outside the
+ * grammar as the trunk's, and not the trunk's, so the trunk runs beside
+ * it, its cgroup apart.
+ */
+#define NET_NICM_NAME		"net.nicm"
+/*
  * The backup VM: its name, outside
  * the wire's grammar as the trunk's, its RAM, its VMM's own over it, and
  * its weight: a copy waits on the worlds.

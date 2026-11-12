@@ -1517,15 +1517,18 @@ session_config_validate(const struct session_config *cfg,
 	}
 
 	/*
-	 * The trunk (the monitor's own net VM) is the one session whose
-	 * name, uid and net mode no config can give: its name is outside
-	 * the wire's grammar (session_name_valid), its uid below the floor.
-	 * All three are checked here as one, so none passes alone.
+	 * The trunk (the monitor's own net VM) and a NIC measure's scratch
+	 * VM are the sessions whose name, uid and net mode no config can
+	 * give: each name outside the wire's grammar (session_name_valid),
+	 * each uid below the floor.  All three are checked here as one, so
+	 * none passes alone, nor one's name with the other's uid.
 	 */
 	if (cfg->net == SESSION_NET_TRUNK &&
 	    (cfg->kind != SESSION_KIND_VM ||
-	    strcmp(cfg->name, NET_TRUNK_NAME) != 0 ||
-	    cfg->session_uid != NET_TRUNK_UID)) {
+	    !((strcmp(cfg->name, NET_TRUNK_NAME) == 0 &&
+	    cfg->session_uid == NET_TRUNK_UID) ||
+	    (strcmp(cfg->name, NET_NICM_NAME) == 0 &&
+	    cfg->session_uid == NET_NICM_UID)))) {
 		if (errbuf != NULL)
 			snprintf(errbuf, errlen, "net trunk is the monitor's "
 			    "net VM alone");

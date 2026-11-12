@@ -66,7 +66,6 @@ struct f9_dev {
 struct f9_table {
 	struct f9_dev	d[F9_DEVS];
 	int		n, more;	/* rows; functions past F9_DEVS */
-	bool		net_up;		/* a trunk has the network */
 	bool		measuring;	/* a NIC's measure runs */
 };
 
@@ -99,7 +98,6 @@ struct f9_detail {
 	int		n;
 	int		top;		/* first screen line shown */
 	int		act;		/* F9_ACT_*: what Enter asks */
-	bool		net_up;		/* measuring ends the net VM */
 	bool		ask;		/* asked: y does it */
 	int		ask_act;	/* the act asked */
 	uint16_t	ask_vendor, ask_device;	/* the card asked */

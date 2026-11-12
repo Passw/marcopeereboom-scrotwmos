@@ -196,7 +196,6 @@ f9_table_fill(struct f9_table *t, const struct gpu_fn *fn, size_t nfn,
 	int				 i, j, m, n = 0;
 
 	memset(t, 0, sizeof(*t));
-	t->net_up = ns != NULL && ns->uplink == HELPER_NET_UPLINK_HELD;
 	if ((all = calloc(nfn + HELPER_GPUS + HELPER_GPU_ROMS,
 	    sizeof(*all))) == NULL)
 		return;
@@ -242,7 +241,8 @@ f9_table_fill(struct f9_table *t, const struct gpu_fn *fn, size_t nfn,
 			f9_give(all, n, j, "measure VM");
 		else if (h->hand == GPU_HAND_IN_USE && h->user[0] != '\0')
 			f9_give(all, n, j, strcmp(h->user, NET_TRUNK_NAME) == 0 ?
-			    "net VM" : h->user);
+			    "net VM" : strcmp(h->user, NET_NICM_NAME) == 0 ?
+			    "measure VM" : h->user);
 	}
 	for (i = 0; i < n; i++) {
 		f9_state(&all[i], f9_status(gs, all[i].addr), ns);
@@ -833,7 +833,6 @@ f9_detail_fill(struct f9_detail *d, const struct f9_table *t,
 
 	d->n = 0;
 	d->act = F9_ACT_NONE;
-	d->net_up = t->net_up;
 	/* Its row: a function by address; a record's by its ids too. */
 	for (i = 0; i < t->n && v == NULL; i++)
 		if (strcmp(t->d[i].addr, d->addr) == 0 &&
@@ -933,9 +932,8 @@ f9_detail_line(const struct f9_detail *d, int w, int rows, int i, char *raw,
 
 	raw[0] = '\0';
 	if (i == -1 && d->ask && d->ask_act == F9_ACT_MEASURE)
-		(void)snprintf(raw, len, "measure %s %04x:%04x?%s   y: yes",
-		    d->addr, d->vendor, d->device, d->net_up ?
-		    "   network off till done" : "");
+		(void)snprintf(raw, len, "measure %s %04x:%04x?   y: yes",
+		    d->addr, d->vendor, d->device);
 	else if (i == -1 && d->ask)
 		(void)snprintf(raw, len, "approve %s %04x:%04x %s?   y: yes",
 		    d->addr, d->vendor, d->device,

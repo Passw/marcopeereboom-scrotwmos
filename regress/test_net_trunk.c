@@ -558,6 +558,18 @@ test_config(void)
 	    "config: from nothing: the trunk's name, uid, mode, RAM, limits");
 	tally_check(session_config_validate(&cfg, err, sizeof(err)) == 0,
 	    "config: it passes session_config_validate");
+	/* A NIC measure's: the trunk's, its own name and uid. */
+	memset(&cfg, 0x5a, sizeof(cfg));
+	tally_check(net_nicm_config(&cfg, "/x/swm-vmm", err,
+	    sizeof(err)) == 0 &&
+	    strcmp(cfg.name, NET_NICM_NAME) == 0 &&
+	    strcmp(cfg.name, NET_TRUNK_NAME) != 0 &&
+	    cfg.kind == SESSION_KIND_VM && cfg.net == SESSION_NET_TRUNK &&
+	    cfg.session_uid == NET_NICM_UID && cfg.run_uid == NET_NICM_UID &&
+	    NET_NICM_UID != NET_TRUNK_UID &&
+	    cfg.vm_ram == NET_TRUNK_RAM &&
+	    session_config_validate(&cfg, err, sizeof(err)) == 0,
+	    "config: a NIC measure's, its own name and uid, valid");
 }
 
 /*
@@ -1089,7 +1101,7 @@ test_guards(void)
 int
 main(void)
 {
-	tally_plan(103);
+	tally_plan(104);
 
 	fprintf(stderr, "=== net_trunk ===\n");
 	test_start();
