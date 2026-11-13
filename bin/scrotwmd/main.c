@@ -46,6 +46,7 @@
 #include "bin/scrotwmd/guest_kms.h"
 #include "bin/swm-wl/wl_clip.h"
 #include "bin/swm-wl/wl_close.h"
+#include "bin/swm-wl/wl_menu.h"
 #include "bin/swm-wl/wl_log.h"
 #include "lib/libbus/bus_conn.h"
 #include "lib/libbus/bus_msg.h"
@@ -197,7 +198,8 @@ static struct wlr_scene			*scene;
 static struct wlr_scene_tree		*surface_tree;
 /*
  * The window the host's pointer was last over, NULL for none: a LEAVE
- * of another window leaves the pointer where it is.
+ * of another window leaves the pointer where it is, a hidden one never
+ * keeps it.
  */
 static struct swd_surface		*ptr_ss;
 static struct wlr_scene_output_layout	*scene_layout;
@@ -1373,19 +1375,28 @@ bus_handle_key(struct bus_msg *msg)
 	wlr_seat_keyboard_notify_key(seat, now_msec(), keycode, state);
 }
 
-/*
- * An open menu's grab of the pointer, NULL with none.
- */
-static struct wlr_xdg_popup_grab *
-menu_grab(void)
+/* The pointer off this session's windows: no surface has it. */
+static void
+pointer_drop(void)
 {
-	struct wlr_xdg_popup_grab	*g;
+	ptr_ss = NULL;
+	if (wl_menu_held())
+		return;		/* the press's surface keeps it */
+	wlr_seat_pointer_notify_clear_focus(seat);
+	wlr_seat_pointer_notify_frame(seat);
+}
 
-	wl_list_for_each(g, &xdg_shell->popup_grabs, link)
-		if (g->seat == seat &&
-		    seat->pointer_state.grab == &g->pointer_grab)
-			return (g);
-	return (NULL);
+/*
+ * The host's pointer on none of this session's windows; with press, a
+ * press there: an open menu closes (wl_menu_press), as it does on a
+ * press over another program here.
+ */
+static void
+pointer_outside(int press)
+{
+	if (press)
+		wl_menu_press(NULL);
+	pointer_drop();
 }
 
 /*
@@ -1413,7 +1424,9 @@ menu_grab(void)
  * message, not the one the host's ENTER gave the keys: the host sends
  * a motion onto another window before that window's ENTER, so the
  * motion was mapped onto the window left, and the window under the
- * pointer had no enter until the next motion.
+ * pointer had no enter until the next motion.  Surface 0 is none of
+ * this session's windows: the host's pointer is off them all, a press
+ * with it a press outside them (bus_msg.h).
  */
 static void
 pointer_deliver(uint64_t surface_id, double gx, double gy, int has_button,
@@ -1423,11 +1436,14 @@ pointer_deliver(uint64_t surface_id, double gx, double gy, int has_button,
 	struct wlr_scene_node		*node;
 	struct wlr_scene_buffer		*sbuf;
 	struct wlr_scene_surface	*ssurf;
-	struct wlr_xdg_popup_grab	*g;
 	int				 nx, ny;
 	double				 sx, sy;
-	bool				 other;
 
+	if (surface_id == 0) {
+		pointer_outside(has_button &&
+		    state == WL_POINTER_BUTTON_STATE_PRESSED);
+		return;
+	}
 	ss = surface_find(surface_id);
 	if (ss == NULL || !ss->mapped || ss->scene_tree == NULL)
 		return;
@@ -1450,29 +1466,11 @@ pointer_deliver(uint64_t surface_id, double gx, double gy, int has_button,
 		return;
 	}
 
-	/*
-	 * notify_enter is idempotent: it re-enters only on a surface
-	 * change.  Past an open menu's grab when the surface is another
-	 * program's: the grab clears the pointer focus there
-	 * (xdg_pointer_grab_enter), so with one program's menu open
-	 * another had no hover, scroll or click.  The menu stays open, as
-	 * it does for the keys.  A held button keeps the grab's way: the
-	 * press's surface has the pointer until the release.
-	 */
-	g = menu_grab();
-	other = g != NULL &&
-	    wl_resource_get_client(ssurf->surface->resource) != g->client;
-	if (other && seat->pointer_state.button_count == 0)
-		wlr_seat_pointer_enter(seat, ssurf->surface, sx, sy);
-	else
-		wlr_seat_pointer_notify_enter(seat, ssurf->surface, sx, sy);
+	/* The enter is idempotent; past an open menu's grab (wl_menu.h). */
+	wl_menu_pointer_enter(ssurf->surface, sx, sy);
 	wlr_seat_pointer_notify_motion(seat, now_msec(), sx, sy);
-	/*
-	 * A press outside the menu's program closes the menu (popup_done)
-	 * and goes on to the surface under the pointer.
-	 */
-	if (has_button && state == WL_POINTER_BUTTON_STATE_PRESSED && other)
-		wlr_seat_pointer_end_grab(seat);
+	if (has_button && state == WL_POINTER_BUTTON_STATE_PRESSED)
+		wl_menu_press(ssurf->surface);
 	if (has_button)
 		wlr_seat_pointer_notify_button(seat, now_msec(), button, state);
 	wlr_seat_pointer_notify_frame(seat);
@@ -1496,6 +1494,15 @@ bus_handle_pointer(struct bus_msg *msg)
 		pointer_deliver(msg->u.pointer.surface_id,
 		    (double)msg->u.pointer.x,
 		    (double)msg->u.pointer.y, 1, button, state);
+		/*
+		 * Counted once delivered, wherever it went: a press goes
+		 * to the surface the pointer is on, a release where the
+		 * held press's way says.  Surface 0's press is the host's
+		 * elsewhere, none held here.
+		 */
+		if (msg->u.pointer.surface_id != 0)
+			wl_menu_button(
+			    state == WL_POINTER_BUTTON_STATE_PRESSED);
 	}
 }
 
@@ -1556,9 +1563,7 @@ bus_handle_leave(struct bus_msg *msg)
 	if (ptr_ss == NULL ||
 	    ptr_ss != surface_find(msg->u.enter_leave.surface_id))
 		return;
-	ptr_ss = NULL;
-	wlr_seat_pointer_notify_clear_focus(seat);
-	wlr_seat_pointer_notify_frame(seat);
+	pointer_drop();
 }
 
 static void
@@ -1719,6 +1724,13 @@ bus_handle_configure(struct bus_msg *msg)
 		if (ss->scene_tree != NULL)
 			wlr_scene_node_set_enabled(
 			    &ss->scene_tree->node, false);
+		/*
+		 * A hidden window never keeps the pointer: the LEAVE of a
+		 * workspace switch names the window with the keys, which
+		 * need not be the one the pointer was on.
+		 */
+		if (ptr_ss == ss)
+			pointer_drop();
 		return;
 	}
 
@@ -5156,6 +5168,7 @@ main(int argc, char *argv[])
 
 	/* Seat. */
 	seat = wlr_seat_create(wl_dpy, "seat0");
+	wl_menu_init(xdg_shell, seat);
 	/* The clipboard, this session's alone: approved, and one with the
 	 * primary selection while clip_sync says so.  Data control too:
 	 * xwayland-satellite carries the X11 CLIPBOARD through it, and a

@@ -33,6 +33,8 @@
  *   close_transient                          unmap/destroy the dialog
  *   popup                                    open a menu that grabs the
  *                                            seat, as a real menu does
+ *   submenu                                  open a submenu off the menu,
+ *                                            grabbing too
  *   cursor                                   set its cursor image again
  *                                            (-C), as a window may at
  *                                            any time it has the pointer
@@ -62,8 +64,10 @@
  *   READY / MAPPED WxH / CONFIGURED WxH [flags] / COMMITTED WxH
  *   TRANSIENT_CONFIGURED WxH / TRANSIENT_MAPPED WxH
  *   FOCUS_IN / FOCUS_OUT / KEY press|release NAME code=N mods=M
- *   POINTER_ENTER / POINTER_LEAVE / BUTTON N press|release / AXIS A V
+ *   POINTER_ENTER main|dialog|popup|submenu / POINTER_LEAVE /
+ *   BUTTON N press|release / AXIS A V
  *   POPUP_MAPPED / POPUP_DONE (the compositor ended the menu's grab)
+ *   SUBMENU_MAPPED / SUBMENU_DONE (the same, for the submenu)
  *   PASTE text|none / PPASTE text|none
  *   CLOSED / OK cmd / ERR reason / DONE
  *
@@ -117,6 +121,8 @@ enum pattern {
 #define CURSOR_SIZE	24
 #define POPUP_W		200
 #define POPUP_H		150
+#define SUB_W		120
+#define SUB_H		100
 
 /* --- Globals ------------------------------------------------------------- */
 
@@ -141,6 +147,10 @@ static struct wl_surface	*pop_surface;
 static struct xdg_surface	*pop_xsurface;
 static struct xdg_popup		*pop;
 static bool			 pop_mapped;
+static struct wl_surface	*sub_surface;	/* a submenu off the menu */
+static struct xdg_surface	*sub_xsurface;
+static struct xdg_popup		*sub;
+static bool			 sub_mapped;
 static uint32_t			 last_serial;	/* a grab needs one */
 
 static struct wl_surface	*cursor_surface;
@@ -391,6 +401,8 @@ surf_name(struct wl_surface *surf)
 		return ("dialog");
 	if (surf == pop_surface)
 		return ("popup");
+	if (surf == sub_surface)
+		return ("submenu");
 	return ("other");
 }
 
@@ -554,11 +566,10 @@ ptr_enter(void *data, struct wl_pointer *p, uint32_t serial,
 {
 	(void)data;
 	(void)p;
-	(void)surf;
 	(void)sx;
 	(void)sy;
 	enter_serial = serial;
-	emit("POINTER_ENTER");
+	emit("POINTER_ENTER %s", surf_name(surf));
 	(void)set_own_cursor();
 }
 
@@ -798,8 +809,27 @@ create_transient(void)
 /* --- Popup menu ---------------------------------------------------------- */
 
 static void
+destroy_submenu(void)
+{
+	if (sub != NULL) {
+		xdg_popup_destroy(sub);
+		sub = NULL;
+	}
+	if (sub_xsurface != NULL) {
+		xdg_surface_destroy(sub_xsurface);
+		sub_xsurface = NULL;
+	}
+	if (sub_surface != NULL) {
+		wl_surface_destroy(sub_surface);
+		sub_surface = NULL;
+	}
+	sub_mapped = false;
+}
+
+static void
 destroy_popup(void)
 {
+	destroy_submenu();	/* the topmost menu goes first */
 	if (pop != NULL) {
 		xdg_popup_destroy(pop);
 		pop = NULL;
@@ -875,6 +905,61 @@ create_popup(void)
 	xdg_popup_grab(pop, seat, last_serial);
 	xdg_positioner_destroy(pos);
 	wl_surface_commit(pop_surface);
+}
+
+static void
+sub_xs_configure(void *data, struct xdg_surface *xs, uint32_t serial)
+{
+	struct wl_buffer	*b;
+
+	(void)data;
+	xdg_surface_ack_configure(xs, serial);
+	if ((b = create_buffer(SUB_W, SUB_H, PAT_STRIPES)) == NULL)
+		return;
+	wl_surface_attach(sub_surface, b, 0, 0);
+	wl_surface_damage_buffer(sub_surface, 0, 0, SUB_W, SUB_H);
+	wl_surface_commit(sub_surface);
+	if (!sub_mapped) {
+		sub_mapped = true;
+		emit("SUBMENU_MAPPED");
+	}
+}
+
+static const struct xdg_surface_listener sub_xs_listener = {
+	.configure = sub_xs_configure,
+};
+
+static void
+sub_done(void *data, struct xdg_popup *p)
+{
+	(void)data;
+	(void)p;
+	emit("SUBMENU_DONE");
+	destroy_submenu();
+}
+
+static const struct xdg_popup_listener sub_listener = {
+	.configure = pop_configure,
+	.popup_done = sub_done,
+};
+
+/* A submenu off the open menu, at its right edge, grabbing too. */
+static void
+create_submenu(void)
+{
+	struct xdg_positioner	*pos;
+
+	pos = xdg_wm_base_create_positioner(wm_base);
+	xdg_positioner_set_size(pos, SUB_W, SUB_H);
+	xdg_positioner_set_anchor_rect(pos, POPUP_W - 1, 10, 1, 1);
+	sub_surface = wl_compositor_create_surface(compositor);
+	sub_xsurface = xdg_wm_base_get_xdg_surface(wm_base, sub_surface);
+	xdg_surface_add_listener(sub_xsurface, &sub_xs_listener, NULL);
+	sub = xdg_surface_get_popup(sub_xsurface, pop_xsurface, pos);
+	xdg_popup_add_listener(sub, &sub_listener, NULL);
+	xdg_popup_grab(sub, seat, last_serial);
+	xdg_positioner_destroy(pos);
+	wl_surface_commit(sub_surface);
 }
 
 /* --- Main toplevel -------------------------------------------------------- */
@@ -1519,6 +1604,15 @@ handle_command(char *line)
 			destroy_popup();
 		create_popup();
 		emit("OK popup");
+	} else if (strcmp(cmd, "submenu") == 0) {
+		if (!pop_mapped) {
+			emit("ERR no menu");
+			return;
+		}
+		if (sub != NULL)
+			destroy_submenu();
+		create_submenu();
+		emit("OK submenu");
 	} else if (strcmp(cmd, "cursor") == 0) {
 		if (set_own_cursor())
 			emit("OK cursor");

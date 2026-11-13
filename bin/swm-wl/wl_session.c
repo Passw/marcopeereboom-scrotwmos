@@ -2799,6 +2799,14 @@ bus_session_send_keymap(struct bus_session *bs, struct wlr_keyboard *kb)
 	bs->sent_keymap = xkb_keymap_ref(kb->keymap);
 }
 
+/*
+ * The session the user last gave a press or a key, NULL for none.  A
+ * press anywhere else is said to it, once (bus_session_press_outside):
+ * a menu it has open closes, as a press outside a menu does here.  No
+ * other session hears of a press not its own.
+ */
+static struct bus_session	*input_bs;
+
 int
 bus_session_send_key(struct bus_session *bs, uint64_t surface_id,
     uint32_t keycode, uint32_t state, uint32_t mods)
@@ -2814,6 +2822,8 @@ bus_session_send_key(struct bus_session *bs, uint64_t surface_id,
 	msg.u.key.state = (state == WL_KEYBOARD_KEY_STATE_PRESSED) ?
 	    BUS_KEY_PRESSED : BUS_KEY_RELEASED;
 	msg.u.key.mods = mods;
+	if (state == WL_KEYBOARD_KEY_STATE_PRESSED)
+		input_bs = bs;
 
 	wlr_log(WLR_DEBUG, "bus tx KEY session=%s surface=%llu "
 	    "keycode=%u state=%s mods=0x%x",
@@ -2843,6 +2853,9 @@ bus_session_send_pointer(struct bus_session *bs, uint64_t surface_id,
 	msg.u.pointer.button = button;
 	msg.u.pointer.state = (state == WL_POINTER_BUTTON_STATE_PRESSED) ?
 	    BUS_BTN_PRESSED : BUS_BTN_RELEASED;
+	if (button != 0 && surface_id != 0 &&
+	    state == WL_POINTER_BUTTON_STATE_PRESSED)
+		input_bs = bs;
 
 	wlr_log(WLR_DEBUG, "bus tx POINTER session=%s surface=%llu "
 	    "pos=%.1f,%.1f btn=%u state=%s",
@@ -2853,6 +2866,24 @@ bus_session_send_pointer(struct bus_session *bs, uint64_t surface_id,
 	if (rv != 0)
 		warnx("session %s: send_pointer failed", bs->name);
 	return (rv);
+}
+
+/*
+ * A press of button, on a window of target (NULL: none of a session's):
+ * the session the user last gave a press or a key, if another, hears a
+ * press on surface 0, none of its windows (bus_msg.h).
+ */
+void
+bus_session_press_outside(struct bus_session *target, uint32_t button)
+{
+	struct bus_session	*bs;
+
+	bs = input_bs;
+	input_bs = NULL;
+	if (bs == NULL || bs == target)
+		return;
+	(void)bus_session_send_pointer(bs, 0, 0.0, 0.0, button,
+	    WL_POINTER_BUTTON_STATE_PRESSED);
 }
 
 int
@@ -3351,6 +3382,8 @@ static void
 bus_session_destroy(struct bus_session *bs)
 {
 	warnx("session %s: destroying", bs->name);
+	if (input_bs == bs)
+		input_bs = NULL;
 
 	/* Destroy all surfaces belonging to this session. */
 	bus_session_destroy_surfaces(bs);

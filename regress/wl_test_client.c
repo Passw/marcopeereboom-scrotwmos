@@ -23,6 +23,8 @@
  *
  * Usage: wl_test_client [-A] [-t title] [-d duration_ms]
  *
+ * -d 0: no deadline; the client lives until it is killed or closed.
+ *
  * -A animates: a new color at every frame callback.
  * -R: once shown, its first row red and its last blue, those damaged;
  *    "ROWS <w> <h>" said.
@@ -845,6 +847,18 @@ static const struct wl_registry_listener registry_listener = {
 
 /* --- Main ---------------------------------------------------------------- */
 
+/* The ms left before deadline: 0 past it, -1 (poll's forever) with -d 0. */
+static int
+time_left(long deadline)
+{
+	long	left;
+
+	if (duration_ms == 0)
+		return (-1);
+	left = deadline - now_ms();
+	return (left > 0 ? (int)left : 0);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1026,8 +1040,8 @@ main(int argc, char **argv)
 	pfd.events = POLLIN;
 
 	while (!closed) {
-		remaining = (int)(deadline - now_ms());
-		if (remaining <= 0)
+		remaining = time_left(deadline);
+		if (remaining == 0)
 			break;
 
 		/* Flush pending requests. */
@@ -1038,8 +1052,8 @@ main(int argc, char **argv)
 			pfd.events = POLLOUT;
 			poll(&pfd, 1, remaining);
 			pfd.events = POLLIN;
-			remaining = (int)(deadline - now_ms());
-			if (remaining <= 0)
+			remaining = time_left(deadline);
+			if (remaining == 0)
 				goto out;
 		}
 
@@ -1052,8 +1066,8 @@ main(int argc, char **argv)
 		while (wl_display_prepare_read(display) != 0)
 			wl_display_dispatch_pending(display);
 
-		remaining = (int)(deadline - now_ms());
-		if (remaining <= 0) {
+		remaining = time_left(deadline);
+		if (remaining == 0) {
 			wl_display_cancel_read(display);
 			break;
 		}

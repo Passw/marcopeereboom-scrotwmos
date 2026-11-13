@@ -496,7 +496,11 @@ struct bus_key {
 	uint64_t	mods;		/* modifier mask */
 };
 
-/* BUS_MSG_POINTER */
+/*
+ * BUS_MSG_POINTER.  surface_id 0 is none of the session's windows: a
+ * press there is a press outside them all, and closes a menu the
+ * session has open.
+ */
 struct bus_pointer {
 	uint64_t	surface_id;
 	uint64_t	x;

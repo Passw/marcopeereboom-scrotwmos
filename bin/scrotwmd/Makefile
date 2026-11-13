@@ -105,8 +105,9 @@ GUEST_SRCS = ../../kernel/fb_cmdline.c ../../kernel/count.c \
 	../../lib/libsession/qz.c \
 	../../lib/libsession/stop_order.c
 # swm-wl's own: the seat's clipboard (wl_clip.h), the log sink (wl_log.h),
-# the stop's close (wl_close.h).
-CLIP_SRCS = ../swm-wl/wl_clip.c ../swm-wl/wl_log.c ../swm-wl/wl_close.c
+# the stop's close (wl_close.h), an open menu and the pointer (wl_menu.h).
+CLIP_SRCS = ../swm-wl/wl_clip.c ../swm-wl/wl_log.c ../swm-wl/wl_close.c \
+	../swm-wl/wl_menu.c
 OBJS = $(B)/main.o $(B)/bufs.o $(B)/frame_copy.o $(B)/frame_give.o \
 	$(B)/chromium_flags.o $(B)/spawn_cmd.o \
 	$(B)/guest.o \

@@ -1812,6 +1812,22 @@ $(B)/wl_vkbd: wl_vkbd.c $(B)/virtual-keyboard-unstable-v1-client.h \
     $(B)/virtual-keyboard-unstable-v1-protocol.c FORCE | $(B)
 	$(call if_changed,cc)
 
+# A pointer button a test holds down while it says so.
+VPTR_PROTO_XML = wlr-virtual-pointer-unstable-v1.xml
+
+$(B)/wlr-virtual-pointer-unstable-v1-client.h: $(VPTR_PROTO_XML) | $(B)
+	wayland-scanner client-header $< $@.tmp && mv $@.tmp $@
+
+$(B)/wlr-virtual-pointer-unstable-v1-protocol.c: $(VPTR_PROTO_XML) | $(B)
+	wayland-scanner private-code $< $@.tmp && mv $@.tmp $@
+
+$(B)/wl_vptr: private cmd_cc = $(CC) $(CFLAGS) $(WL_CFLAGS) \
+		-I$(B) -o $@ wl_vptr.c \
+		$(B)/wlr-virtual-pointer-unstable-v1-protocol.c $(WL_LIBS)
+$(B)/wl_vptr: wl_vptr.c $(B)/wlr-virtual-pointer-unstable-v1-client.h \
+    $(B)/wlr-virtual-pointer-unstable-v1-protocol.c FORCE | $(B)
+	$(call if_changed,cc)
+
 # Screenshot region analyzer for compositor rendering tests.
 $(B)/ppm_region: private cmd_cc = $(CC) $(CFLAGS) -o $@ ppm_region.c
 $(B)/ppm_region: ppm_region.c FORCE | $(B)
@@ -2922,7 +2938,7 @@ check-e2e: $(E2E_TESTS)
 
 # Full compositor e2e — swm-wl + scrotwmd + test client through bus,
 # including rendered-pixel verification via grim (skipped if absent).
-check-compositor-e2e: $(B)/wl_lock_client $(B)/wl_vkbd $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/hup_probe $(B)/ignore_term $(B)/garbage_session $(B)/linger_session $(B)/x11_test_client $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/swm-x11/swm-x11 $(BUILDDIR)/bin/scrotwmd/scrotwmd
+check-compositor-e2e: $(B)/wl_lock_client $(B)/wl_vkbd $(B)/wl_vptr $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/hup_probe $(B)/ignore_term $(B)/garbage_session $(B)/linger_session $(B)/x11_test_client $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/swm-x11/swm-x11 $(BUILDDIR)/bin/scrotwmd/scrotwmd
 	@sh test_log_lines.sh $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrotwmd/scrotwmd
 	@echo "=== Running two-monitor tests ==="
 	@sh test_multihead.sh $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/wl_testapp

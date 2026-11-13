@@ -617,6 +617,7 @@ int	bus_session_send_key(struct bus_session *, uint64_t surface_id,
 	    uint32_t keycode, uint32_t state, uint32_t mods);
 int	bus_session_send_pointer(struct bus_session *, uint64_t surface_id,
 	    double x, double y, uint32_t button, uint32_t state);
+void	bus_session_press_outside(struct bus_session *, uint32_t button);
 int	bus_session_send_enter(struct bus_session *, uint64_t surface_id);
 int	bus_session_send_leave(struct bus_session *, uint64_t surface_id);
 int	bus_session_send_scroll(struct bus_session *, uint64_t surface_id,

@@ -25,6 +25,7 @@
 #include "wl.h"
 #include "wl_clip.h"
 #include "wl_close.h"
+#include "wl_menu.h"
 #include "wl_log.h"
 #include "lib/libbus/bus_msg.h"
 
@@ -5683,62 +5684,6 @@ new_kb_shortcuts_inhibitor_handler(struct wl_listener *listener, void *data)
 }
 
 /*
- * An open menu's grab of the pointer, NULL with none.
- */
-static struct wlr_xdg_popup_grab *
-menu_grab(void)
-{
-	struct wlr_xdg_popup_grab	*g;
-
-	wl_list_for_each(g, &xdg_shell->popup_grabs, link)
-		if (g->seat == seat &&
-		    seat->pointer_state.grab == &g->pointer_grab)
-			return (g);
-	return (NULL);
-}
-
-/*
- * The pointer enters the surface under it, past an open menu's grab.
- * The grab clears the pointer focus on another program's surface
- * (xdg_pointer_grab_enter): with gvim's menu open, Firefox had no
- * hover, scroll or click.  The menu stays open, as it does for the
- * keys.  A held button keeps the grab's way: the press's surface has
- * the pointer until the release.
- */
-static void
-pointer_enter(struct wlr_surface *surface, double sx, double sy)
-{
-	struct wlr_xdg_popup_grab	*g;
-
-	g = menu_grab();
-	if (g != NULL && seat->pointer_state.button_count == 0 &&
-	    wl_resource_get_client(surface->resource) != g->client)
-		wlr_seat_pointer_enter(seat, surface, sx, sy);
-	else
-		wlr_seat_pointer_notify_enter(seat, surface, sx, sy);
-}
-
-/*
- * A press outside an open menu's program closes the menu (popup_done)
- * and the press goes on to the surface under the pointer.  The grab
- * ends a menu only on a press over no surface (xdg_pointer_grab_button),
- * now that the pointer enters another program's surface.  surface is
- * the seat's surface under the pointer, NULL for none or a bus window.
- */
-static void
-menu_press_outside(struct wlr_surface *surface)
-{
-	struct wlr_xdg_popup_grab	*g;
-
-	if ((g = menu_grab()) == NULL)
-		return;
-	if (surface != NULL &&
-	    wl_resource_get_client(surface->resource) == g->client)
-		return;
-	wlr_seat_pointer_end_grab(seat);
-}
-
-/*
  * Re-evaluate pointer focus after the scene graph changes (e.g. a new
  * window maps and is raised on top of the surface that previously held
  * pointer focus).  Without this, the new surface never receives
@@ -5777,7 +5722,7 @@ recheck_pointer_focus(void)
 	}
 
 	if (surface != NULL)
-		pointer_enter(surface, sx, sy);
+		wl_menu_pointer_enter(surface, sx, sy);
 	else {
 		cursor_shape("default");
 		wlr_seat_pointer_notify_clear_focus(seat);
@@ -5956,7 +5901,7 @@ process_cursor_motion(uint32_t time)
 	}
 
 	if (surface != NULL) {
-		pointer_enter(surface, sx, sy);
+		wl_menu_pointer_enter(surface, sx, sy);
 		wlr_seat_pointer_notify_motion(seat, time, sx, sy);
 	} else {
 		wlr_seat_pointer_notify_clear_focus(seat);
@@ -6119,6 +6064,7 @@ cursor_button_handler(struct wl_listener *listener, void *data)
 
 	if (idle_notifier != NULL)
 		wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
+	wl_menu_button(event->state == WL_POINTER_BUTTON_STATE_PRESSED);
 
 	/*
 	 * A click on the guru's band continues, before any binding or a
@@ -6199,8 +6145,11 @@ passthrough:
 
 		if (!session_locked() && btn_ww != NULL &&
 		    wl_win_is_bus(btn_ww)) {
-			if (event->state == WL_POINTER_BUTTON_STATE_PRESSED)
-				menu_press_outside(NULL);
+			if (event->state == WL_POINTER_BUTTON_STATE_PRESSED) {
+				wl_menu_press(NULL);
+				bus_session_press_outside(
+				    btn_ww->bus_session, event->button);
+			}
 			/* Window-geometry-relative coordinates. */
 			bsx = cursor->x - btn_ww->w.g.x;
 			bsy = cursor->y - btn_ww->w.g.y;
@@ -6209,9 +6158,14 @@ passthrough:
 			    bsx, bsy,
 			    event->button, event->state);
 		} else {
-			if (event->state == WL_POINTER_BUTTON_STATE_PRESSED)
-				menu_press_outside(
+			if (event->state == WL_POINTER_BUTTON_STATE_PRESSED) {
+				wl_menu_press(
 				    seat->pointer_state.focused_surface);
+				/* Locked: no session hears of a press. */
+				if (!session_locked())
+					bus_session_press_outside(NULL,
+					    event->button);
+			}
 			wlr_seat_pointer_notify_button(seat,
 			    event->time_msec,
 			    event->button, event->state);
@@ -10809,6 +10763,7 @@ main(int argc, char **argv)
 	seat = wlr_seat_create(wl_dpy, "seat0");
 	if (seat == NULL)
 		errx(1, "wlr_seat_create failed");
+	wl_menu_init(xdg_shell, seat);
 
 	/*
 	 * Always advertise keyboard capability.  Clients must be able

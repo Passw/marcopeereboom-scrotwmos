@@ -1910,7 +1910,8 @@ MUSL_SCREEN_FULL = $(MUSLTREE)/agent/swm-screen.full
 AGENT_SRCS := Makefile bin/swm-wl/wlr-layer-shell-unstable-v1.xml mk/part.mk \
 	mk/cc.mk \
 	regress/test_vdrm.c regress/test_egl_name.c \
-	$(shell find bin/scrotwmd bin/swm-wl/wl_clip.[ch] bin/swm-wl/wl_log.[ch] kernel \
+	$(shell find bin/scrotwmd bin/swm-wl/wl_clip.[ch] bin/swm-wl/wl_log.[ch] \
+	bin/swm-wl/wl_menu.[ch] kernel \
 	lib/libbus lib/libcompat lib/libsession -maxdepth 1 -type f \
 	\( -name '*.[ch]' -o -name Makefile \))
 AGENT_BUILD = for l in libcompat libbus; do \
