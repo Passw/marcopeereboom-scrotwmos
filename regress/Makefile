@@ -117,7 +117,7 @@ KEYSYM =	$(call once,KEYSYM,pkg-config --libs xkbcommon)
 $(B)/test_safe_text: ../lib/libswm/safe_text.c ../lib/libswm/safe_text.h
 $(B)/test_safe_text: private CFLAGS += $(UBSAN)
 
-# The dom0's alert codes, against doc/installing.md's table.
+# The dom0's alert codes, against doc/scrotwmos.7's list.
 $(B)/test_alert: ../lib/libsession/alert.c ../lib/libsession/alert.h
 $(B)/test_alert: private CFLAGS += $(UBSAN)
 
@@ -1566,7 +1566,7 @@ cover: | $(B)
 	$(call cover_run,bus,test_bus_msg.c,../lib/libbus/bus_msg.c)
 	$(call cover_run,safe,test_safe_text.c,../lib/libswm/safe_text.c)
 	$(call cover_run,alert,test_alert.c,../lib/libsession/alert.c,, \
-	    ../doc/installing.md)
+	    ../doc/scrotwmos.7)
 	$(call cover_run,guru,test_guru_set.c,../bin/swm-wl/guru_set.c, \
 	    ../lib/libsession/alert.c $(COMPAT))
 	$(call cover_run,chan,test_mon_sync.c,../lib/libsession/mon_sync.c \
@@ -2154,9 +2154,9 @@ $(OK)/test_safe_text: $(B)/test_safe_text | $(OK)
 	@echo ""
 	@touch $@
 
-$(OK)/test_alert: $(B)/test_alert ../doc/installing.md | $(OK)
+$(OK)/test_alert: $(B)/test_alert ../doc/scrotwmos.7 | $(OK)
 	@echo "=== Running the dom0 alert codes tests ==="
-	@$(B)/test_alert ../doc/installing.md
+	@$(B)/test_alert ../doc/scrotwmos.7
 	@echo ""
 	@touch $@
 

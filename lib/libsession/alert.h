@@ -24,7 +24,7 @@
  * the error, 0001-FFFF.  None of S, CC and EEEE is 0, so no code is 0.
  * An alert's id is its code and the object it is about,
  * #DSCCEEEE.OOOOOOOO.  One table gives each code two lines: what
- * happened and what to do, there.  doc/installing.md carries the
+ * happened and what to do, there.  scrotwmos(7) carries the
  * same table; test_alert holds the two together.  The monitor raises
  * a dead end on the sync channel and the rest on the async pair -- the
  * net VM's end among them -- the compositor its refused spawns; the

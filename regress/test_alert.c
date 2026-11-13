@@ -19,9 +19,9 @@
  * order, each code once, none 0, two lines each of at most 64 columns, a
  * dead end only for swmdata.  The id's layout, and the alert each end
  * of a session raises, a hostile one only for a VM.  The docs:
- * doc/installing.md's alert table is the C table, row for row.
+ * doc/scrotwmos.7's alert list is the C table, row for row.
  *
- * usage: test_alert [path/to/installing.md]
+ * usage: test_alert [path/to/scrotwmos.7]
  */
 
 #include "lib/libsession/alert.h"
@@ -397,22 +397,14 @@ trunk_end_legs(void)
 	    "net: its filter's SIGSYS named, another signal a kill");
 }
 
-/* The next field of a markdown table row, trimmed; NULL at its end. */
-static char *
-field(char **p)
+/* The page's next line into buf, its newline gone; 0 at the end. */
+static int
+next_line(FILE *f, char *buf, size_t len)
 {
-	char	*s, *e;
-
-	s = *p;
-	if (s == NULL || (e = strchr(s, '|')) == NULL)
-		return (NULL);
-	*e = '\0';
-	*p = e + 1;
-	while (*s == ' ')
-		s++;
-	while (e > s && e[-1] == ' ')
-		*--e = '\0';
-	return (s);
+	if (fgets(buf, (int)len, f) == NULL)
+		return (0);
+	buf[strcspn(buf, "\n")] = '\0';
+	return (1);
 }
 
 /* 1 when the doc's field is the C table's; else say so, and 0. */
@@ -431,33 +423,30 @@ doc_legs(const char *path)
 {
 	const struct alert_words	*t;
 	FILE				*f;
-	char				 line[1024], want[16];
-	char				*p, *c, *w, *d;
+	char				 line[1024], w[1024], d[1024];
+	char				 want[32];
 	size_t				 n, i = 0;
 	int				 same = 1;
 
 	t = alert_table(&n);
 	if ((f = fopen(path, "r")) == NULL) {
-		tally_check(0, "doc/installing.md opens");
+		tally_check(0, "doc/scrotwmos.7 opens");
 		return;
 	}
-	while (fgets(line, sizeof(line), f) != NULL) {
-		if (strncmp(line, "| `#", 4) != 0)
+	/* An alert is three lines: .It Li #CODE, what happened, what to do. */
+	while (next_line(f, line, sizeof(line))) {
+		if (strncmp(line, ".It Li #", 8) != 0)
 			continue;
-		line[strcspn(line, "\n")] = '\0';
-		p = line + 1;
-		c = field(&p);
-		w = field(&p);
-		d = field(&p);
-		if (i >= n || c == NULL || w == NULL || d == NULL) {
+		if (i >= n || !next_line(f, w, sizeof(w)) ||
+		    !next_line(f, d, sizeof(d))) {
 			printf("    row %zu: %s\n", i, i >= n ? "extra" :
-			    "malformed");
+			    "cut short");
 			same = 0;
 			break;
 		}
-		(void)snprintf(want, sizeof(want), "`#%08X`",
+		(void)snprintf(want, sizeof(want), ".It Li #%08X",
 		    (unsigned)t[i].code);
-		same &= field_same(i, "code", c, want);
+		same &= field_same(i, "code", line, want);
 		same &= field_same(i, "what", w, t[i].what);
 		same &= field_same(i, "todo", d, t[i].todo);
 		i++;
@@ -466,7 +455,7 @@ doc_legs(const char *path)
 	if (same && i != n)
 		printf("    the doc has %zu rows, the C table %zu\n", i, n);
 	tally_check(same && i == n,
-	    "doc/installing.md's alert table is the C table");
+	    "doc/scrotwmos.7's alert list is the C table");
 }
 
 int
@@ -480,6 +469,6 @@ main(int argc, char *argv[])
 	id_legs();
 	end_legs();
 	trunk_end_legs();
-	doc_legs(argc > 1 ? argv[1] : "../doc/installing.md");
+	doc_legs(argc > 1 ? argv[1] : "../doc/scrotwmos.7");
 	return (tally_done());
 }

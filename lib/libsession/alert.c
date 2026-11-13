@@ -28,7 +28,7 @@
 	"No VM gets it whole; VMs get a shared GPU path or none."
 
 /*
- * In code order; doc/installing.md has the same rows.  The last column is
+ * In code order; scrotwmos(7) has the same rows.  The last column is
  * byol's what to do where the dom0's speak of worlds, rescue, the stick or
  * the F menu: a byol has none of them, its sessions are its own, and its
  * band names its log (ALERT_BYOL_LOG).  None: the dom0's words fit.
@@ -294,11 +294,11 @@ static const struct alert_words	table[] = {
 	    "No VM gets it this boot; power off and on to hold it again.",
 	    NULL },
 	{ ALERT_SWMDATA_TWO,
-	    "Two disks are labelled swmdata; the world did not open.",
+	    "Two disks are labeled swmdata; the world did not open.",
 	    "Remove the disk that is not this machine's, and power on.",
 	    "Nothing: byol has no swmdata." },
 	{ ALERT_SWMDATA_NONE,
-	    "No disk labelled swmdata came; the world did not open.",
+	    "No disk labeled swmdata came; the world did not open.",
 	    "Attach this machine's disk, and power on again.",
 	    "Nothing: byol has no swmdata." },
 	{ ALERT_SWMDATA_KEY,
