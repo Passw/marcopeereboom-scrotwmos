@@ -77,7 +77,7 @@ static int	tests;
 	}								\
 } while (0)
 
-#define PLAN		29		/* the checks every leg makes */
+#define PLAN		33		/* the checks every leg makes */
 #define MIN_MS		(NET_DHCP_BACKOFF_MIN * 1000)
 #define LEASE_ADDR	"10.9.0.50"
 
@@ -109,6 +109,7 @@ static struct {
 	long long	 bound_ms;	/* when the lease came */
 	long long	 edge[16];	/* when net_dhcp_link said an edge */
 	int		 nedge;
+	long long	 quiet_ms;	/* dhcp_serve answers from then; 0 */
 } L;
 
 /* ds0 up (1) or down (0), from S; back in C after. */
@@ -296,13 +297,16 @@ xid_before(uint32_t xid, long long ms)
 /*
  * A leg: two netns, the veth, dhcp_serve in S in mode with lease, the
  * address watch, and the engine started -- the carrier read before and
- * after the start, as net_watch reads it.  0, or -1.
+ * after the start, as net_watch reads it.  leg_upx: dhcp_serve quiet
+ * its first quiet seconds (0: never); dark, ds0 down through the start,
+ * so dc0 comes up with no carrier, as a NIC on metal does before its
+ * link is negotiated.  0, or -1.
  */
 static int
-leg_up(const char *mode, int lease)
+leg_upx(const char *mode, int lease, int quiet, int dark)
 {
 	struct sockaddr_nl	sa;
-	char			l[16], secs[16];
+	char			l[16], secs[16], q[16], *u;
 	int			p[2], n;
 
 	if (net_dhcp_init(&L.nd, NULL, "test") != 0)
@@ -314,6 +318,7 @@ leg_up(const char *mode, int lease)
 	L.nlog = L.dels = L.lost = L.dead = L.was_bound = L.nedge = 0;
 	L.del_ms = 0;
 	L.tick = 0;
+	L.quiet_ms = 0;
 	if ((L.ns_c = e2e_ns_new()) == -1 || (L.ns_s = e2e_ns_new()) == -1)
 		return (-1);
 	if (e2e_ns_enter(L.ns_c) != 0 ||
@@ -335,6 +340,7 @@ leg_up(const char *mode, int lease)
 		return (-1);
 	(void)snprintf(l, sizeof(l), "%d", lease);
 	(void)snprintf(secs, sizeof(secs), "%d", 120);
+	(void)snprintf(q, sizeof(q), "%d", quiet);
 	if ((L.srv = fork()) == -1)
 		return (-1);
 	if (L.srv == 0) {
@@ -342,7 +348,7 @@ leg_up(const char *mode, int lease)
 		    e2e_ns_enter(L.ns_s) != 0 || dup2(p[1], STDOUT_FILENO) == -1)
 			_exit(127);
 		execl(L.serve, "dhcp_serve", "ds0", mode, l, secs,
-		    (char *)NULL);
+		    quiet > 0 ? q : (char *)NULL, (char *)NULL);
 		_exit(127);
 	}
 	(void)close(p[1]);
@@ -358,7 +364,11 @@ leg_up(const char *mode, int lease)
 		} else
 			(void)poll(NULL, 0, 10);
 	}
+	if ((u = strstr(L.buf, "quiet until ")) != NULL)
+		L.quiet_ms = strtoll(u + strlen("quiet until "), NULL, 10);
 	L.blen = 0;
+	if ((quiet > 0 && L.quiet_ms == 0) || (dark && ds0(0) != 0))
+		return (-1);
 
 	/* As net_watch: a read before the start, the start, a read after. */
 	L.nedge += net_dhcp_link(&L.nd, net_dhcp_ups("dc0")) == 1;
@@ -366,6 +376,12 @@ leg_up(const char *mode, int lease)
 		return (-1);
 	L.tick = e2e_ms();
 	return (0);
+}
+
+static int
+leg_up(const char *mode, int lease)
+{
+	return (leg_upx(mode, lease, 0, 0));
 }
 
 static void
@@ -639,7 +655,7 @@ leg_dark(void)
 }
 
 /*
- * long: no server at all after the flap, past NET_DHCP_SELECT_MAX: the
+ * long: no server at all after the flap, for a minute and more: the
  * address held -- the engine with one never gives up for lack of a
  * server, only at a NAK, a new lease or expiry.
  */
@@ -655,48 +671,109 @@ leg_long(void)
 	t = e2e_ms();
 	if (flap(300) != 0)
 		return (leg_skip("long"));
-	(void)pump(NET_DHCP_REBOOT_TRIES * MIN_MS +
-	    NET_DHCP_SELECT_MAX * 1000 + 5000, NULL);
+	(void)pump(NET_DHCP_REBOOT_TRIES * MIN_MS + 65000, NULL);
 	CHECK(L.dels == 0 && L.lost == 0 && L.nd.bound && !L.dead &&
 	    count(NULL, t) >= 2,
-	    "long: no server past NET_DHCP_SELECT_MAX: the address held, the "
+	    "long: no server for a minute: the address held, the "
 	    "engine on");
 	leg_down();
 	return (0);
 }
 
-/* Has the engine ended (its socket gone)? */
-static int
-engine_dead(void)
+/*
+ * The longest a server that has just become reachable waits for the
+ * engine's next DISCOVER: the backoff's cap, 8 s (RFC 2131 4.1's
+ * doubling, capped low), and a second for the exchange and a loaded box.
+ */
+#define FIND_MS		9000
+
+/* The lease's time since ms: printed, for the before and after. */
+static long long
+took(const char *what, long long ms)
 {
-	return (L.dead);
+	long long	d = L.nd.bound ? L.bound_ms - ms : -1;
+
+	fprintf(stderr, "  time: %s: %lld ms\n", what, d);
+	return (d);
 }
 
 /*
- * flapping: no offer ever (silentdisc), no address, the link flapped
- * every FLAP_EVERY_MS, less than NET_DHCP_SELECT_MAX: the engine still
- * ends for no offer that long after its first DISCOVER, so the monitor
- * can pick another NIC -- an edge asks again, it does not restart the
- * wait.
+ * carrier: dc0 up with no carrier (ds0 down), its carrier CARRIER_MS
+ * later: the first DISCOVER goes at that edge, not before it into a link
+ * that drops it, so the lease comes within a tick and a second of the
+ * carrier, not at the first backoff.
  */
-#define FLAP_EVERY_MS	20000
+#define CARRIER_MS	1500
 static int
-leg_flapping(void)
+leg_carrier(void)
 {
-	long long	t, end;
-	int		flaps = 0;
+	long long	c, d;
 
-	if (leg_up("silentdisc", 3600) != 0)
-		return (leg_skip("flapping"));
-	t = e2e_ms();
-	end = t + NET_DHCP_SELECT_MAX * 1000 + NET_DHCP_BACKOFF_MAX * 1000;
-	while (!L.dead && e2e_ms() < end)
-		if (!pump(FLAP_EVERY_MS, engine_dead) && flap(300) == 0)
-			flaps++;
-	CHECK(L.dead && flaps >= NET_DHCP_SELECT_MAX * 1000 / FLAP_EVERY_MS -
-	    1 && L.nedge >= flaps && count(NULL, t) >= 2,
-	    "flapping: no offer, edges inside NET_DHCP_SELECT_MAX: the engine "
-	    "still ends, timed from its first DISCOVER");
+	if (leg_upx("ok", 3600, 0, 1) != 0)
+		return (leg_skip("carrier"));
+	(void)pump(CARRIER_MS, NULL);
+	c = e2e_ms();
+	if (ds0(1) != 0)
+		return (leg_skip("carrier"));
+	if (pump(10000, is_bound))
+		L.bound_ms = e2e_ms();
+	d = took("carrier late, carrier to lease", c);
+	CHECK(d >= 0 && d <= 2000,
+	    "carrier: no carrier at the start: the lease within 2 s of it");
+	leg_down();
+	return (0);
+}
+
+/*
+ * stp: the server quiet its first quiet seconds, as a switch port that
+ * forwards nothing until spanning tree lets it (about 30 s), or one
+ * down longer; PID 1 starts an engine again 5 s after one ends, as
+ * net_watch does (GUEST_DHCP_RETRY_MS).  One engine throughout, its
+ * DISCOVERs at most the cap apart, and the lease within FIND_MS of the
+ * server's first answer.
+ */
+static int
+leg_stp(int quiet)
+{
+	char		 name[96];
+	long long	 d, again = 0, gap = 0, end;
+	int		 i, ends = 0;
+	const struct seen *p = NULL;
+
+	if (leg_upx("ok", 3600, quiet, 0) != 0)
+		return (leg_skip("stp"));
+	end = L.quiet_ms + 30000;
+	while (!L.nd.bound && e2e_ms() < end) {
+		(void)pump(100, is_bound);
+		if (L.dead && L.nd.fd != -1) {
+			net_dhcp_stop(&L.nd);
+			ends++;
+			again = e2e_ms() + 5000;
+		}
+		if (L.nd.fd == -1 && e2e_ms() >= again) {
+			if (net_dhcp_start(&L.nd, "dc0", 0) != 0)
+				break;
+			L.dead = 0;
+		}
+	}
+	if (L.nd.bound)
+		L.bound_ms = e2e_ms();
+	for (i = 0; i < L.nlog; i++) {
+		if (!L.log[i].disc)
+			continue;
+		if (p != NULL && L.log[i].ms - p->ms > gap)
+			gap = L.log[i].ms - p->ms;
+		p = &L.log[i];
+	}
+	(void)snprintf(name, sizeof(name), "quiet %d s, answer to lease",
+	    quiet);
+	d = took(name, L.quiet_ms);
+	(void)snprintf(name, sizeof(name), "stp %d s: the lease within "
+	    "FIND_MS of the server's first answer", quiet);
+	CHECK(d >= 0 && d <= FIND_MS, name);
+	(void)snprintf(name, sizeof(name), "stp %d s: one engine, its "
+	    "DISCOVERs at most the cap apart", quiet);
+	CHECK(ends == 0 && gap <= NET_DHCP_BACKOFF_MAX * 1000 + 500, name);
 	leg_down();
 	return (0);
 }
@@ -962,7 +1039,9 @@ main(int argc, char *argv[])
 	skips += leg_dark();
 	skips += leg_foreign();
 	skips += leg_long();
-	skips += leg_flapping();
+	skips += leg_carrier();
+	skips += leg_stp(30);
+	skips += leg_stp(50);
 	skips += leg_expiry();
 	skips += leg_renew("renew", 0);
 	skips += leg_renew("rebind", 1);

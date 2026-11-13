@@ -59,19 +59,21 @@
 
 /*
  * The engine's timing (RFC 2131 4.1, capped low: one desk): a DISCOVER's
- * backoff in seconds; a REQUEST's and an INIT-REBOOT's tries, a
- * count; and the seconds an engine that holds no address looks for a
- * server before it exits (one that holds one looks until its expiry).
+ * backoff in seconds, doubled from MIN to MAX and from MIN again at each
+ * carrier edge; and a REQUEST's and an INIT-REBOOT's tries, a
+ * count.  An engine looks for a server for as long as it runs: MAX is
+ * the longest a server that becomes reachable (a switch port out of
+ * spanning tree, about 30 s after carrier) waits for the next DISCOVER.
  */
 #define NET_DHCP_BACKOFF_MIN	4
-#define NET_DHCP_BACKOFF_MAX	16
+#define NET_DHCP_BACKOFF_MAX	8
 #define NET_DHCP_REQUEST_TRIES	4
 #define NET_DHCP_REBOOT_TRIES	2
-#define NET_DHCP_SELECT_MAX	60
 
 /*
  * The one record the monitor sends the engine, one byte: the link
- * came up again.  Anything else on that socket ends the engine.
+ * has carrier -- at the start, or up again.  The engine sends nothing
+ * before the first.  Anything else on that socket ends the engine.
  */
 #define NET_DHCP_LINK_UP	1
 
@@ -148,12 +150,21 @@ int	net_dhcp_init(struct net_dhcp *nd, const char *resolv,
 /*
  * Pick the NIC (`ifname`, or NULL for a wired physical one: with carrier
  * first, then the lowest index), turn IPv6 off on it, bring it up and
- * start the engine on it.  `max_ifindex` > 0 accepts only NICs whose index
- * is at most that.  -2 when there is no NIC to take, -1 on a failure.
- * Stub: -1.
+ * start the engine on it; its carrier's count is nd->ups's baseline, and
+ * with carrier LINK_UP goes at once (without, at net_dhcp_link's edge).
+ * `max_ifindex` > 0 accepts only NICs whose index is at most that.  -2
+ * when there is no NIC to take, -1 on a failure.  Stub: -1.
  */
 int	net_dhcp_start(struct net_dhcp *nd, const char *ifname,
 	    int max_ifindex);
+
+/*
+ * Whether a picked NIC (net_dhcp_start with no name) should be picked
+ * again: its engine runs and holds no lease, it has no carrier, and the
+ * pick names another NIC that has.  An engine looks for a server for as
+ * long as it runs, so the caller stops it and starts one again.  Stub: 0.
+ */
+int	net_dhcp_moved(const struct net_dhcp *nd, int max_ifindex);
 
 /*
  * The highest interface index present now: every NIC that appears later

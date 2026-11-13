@@ -86,7 +86,6 @@ _Static_assert(NET_DHCP_UID != NET_TRUNK_UID,
 #define ENGINE_EXIT_MONITOR	0	/* the monitor hung up */
 #define ENGINE_EXIT_SETUP	2	/* bad argv, or the sandbox failed */
 #define ENGINE_EXIT_NIC		3	/* its NIC is gone */
-#define ENGINE_EXIT_NOOFFER	4	/* no server answered in time */
 #define ENGINE_EXIT_EXEC	5	/* the exec of the engine failed */
 
 /* The engine's CPU priority: the lowest. */
@@ -600,8 +599,6 @@ struct engine {
 	uint32_t		addr;
 	struct net_dhcp_reply	offer;
 	long long		next, t1, t2, expiry;	/* ms */
-	/* The first DISCOVER since the last lease (0: none yet), ms. */
-	long long		select_start;
 	long long		disc;			/* the last DISCOVER */
 };
 
@@ -705,7 +702,6 @@ engine_bind(struct engine *e, const struct net_dhcp_reply *rp, long long now)
 
 	e->addr = rp->yiaddr;
 	e->state = S_BOUND;
-	e->select_start = 0;
 	e->t1 = now + (long long)t1 * 1000;
 	e->t2 = now + (long long)t2 * 1000;
 	e->expiry = now + (long long)lease * 1000;
@@ -743,29 +739,18 @@ engine_timeout(struct engine *e, long long now)
 		engine_xid(e);
 		e->backoff = NET_DHCP_BACKOFF_MIN;
 		e->state = S_SELECTING;
-		/*
-		 * The wait for an offer runs from the first DISCOVER, not
-		 * from an edge: a link that flaps faster than
-		 * NET_DHCP_SELECT_MAX would hold a NIC with no server for
-		 * ever, and the monitor never picks another.  A lease
-		 * bound starts it again.
-		 */
-		if (e->select_start == 0)
-			e->select_start = now;
 		engine_send(e, NET_DHCP_DISCOVER, 0, 0, 0);
 		e->disc = now;
 		e->next = now + e->backoff * 1000;
 		break;
 	case S_SELECTING:
 		/*
-		 * No server: exit, so the monitor can pick a NIC again --
-		 * with no address held.  One held stays until a NAK, a new
-		 * lease or its expiry: a server that
-		 * starts late breaks no client flow.
+		 * No server: ask again, for as long as the engine runs,
+		 * at most the cap apart, so one that becomes reachable (a
+		 * switch port out of spanning tree, a server started late)
+		 * is found within the cap.  An address held stays until a
+		 * NAK, a new lease or its expiry.
 		 */
-		if (e->addr == 0 &&
-		    now - e->select_start >= NET_DHCP_SELECT_MAX * 1000)
-			_exit(ENGINE_EXIT_NOOFFER);
 		if (e->backoff < NET_DHCP_BACKOFF_MAX)
 			e->backoff *= 2;
 		engine_send(e, NET_DHCP_DISCOVER, 0, 0, 0);
@@ -813,10 +798,11 @@ engine_timeout(struct engine *e, long long now)
 }
 
 /*
- * The link came up again.  An address held, in any state: ask for
- * it again, INIT-REBOOT, the timers kept.  None: DISCOVER, from S_INIT,
- * at once -- but not sooner than NET_DHCP_BACKOFF_MIN after the last, so
- * a flap cannot storm.
+ * The link has carrier: the first time, or up again.  An address
+ * held, in any state: ask for it again, INIT-REBOOT, the timers kept.
+ * None: DISCOVER, from S_INIT, the backoff from its start, at once --
+ * but not sooner than NET_DHCP_BACKOFF_MIN after the last, so a flap
+ * cannot storm.
  */
 static void
 engine_link(struct engine *e, long long now)
@@ -1038,8 +1024,13 @@ engine_run(const uint8_t mac[ETH_ALEN], int ifindex, pid_t parent)
 	    sizeof(engine_rules[0])), SECCOMP_RET_KILL_PROCESS) != 0)
 		_exit(ENGINE_EXIT_SETUP);
 
+	/*
+	 * Nothing goes out before the monitor says the link has carrier
+	 * (LINK_UP, at the start or at its edge): a DISCOVER into a link
+	 * still negotiating is lost, and the next waits a backoff.
+	 */
 	e.state = S_INIT;
-	e.next = engine_now();
+	e.next = LLONG_MAX;
 	for (;;) {
 		now = engine_now();
 		if (now >= e.next)
@@ -1219,6 +1210,17 @@ net_dhcp_ifindex_max(void)
 	return (max > INT_MAX ? 0 : (int)max);
 }
 
+int
+net_dhcp_moved(const struct net_dhcp *nd, int max_ifindex)
+{
+	char	name[IFNAMSIZ];
+
+	if (nd->fd == -1 || nd->bound || net_dhcp_carrier(nd->ifname) != 0 ||
+	    net_if_pick(name, sizeof(name), max_ifindex, 0) != 0)
+		return (0);
+	return (strcmp(name, nd->ifname) != 0 && net_dhcp_carrier(name) == 1);
+}
+
 /*
  * Write the resolver file in place: a session's bind holds its inode, so
  * it is never replaced, and the new text is written over the old before
@@ -1352,7 +1354,6 @@ engine_status(const struct net_dhcp *nd, int status)
 		[ENGINE_EXIT_MONITOR] = "the monitor hung up",
 		[ENGINE_EXIT_SETUP] = "its setup failed",
 		[ENGINE_EXIT_NIC] = "its NIC is gone",
-		[ENGINE_EXIT_NOOFFER] = "no server answered",
 		[ENGINE_EXIT_EXEC] = "it could not be exec'd",
 	};
 	int			 c;
@@ -1411,17 +1412,19 @@ net_dhcp_start(struct net_dhcp *nd, const char *ifname, int max_ifindex)
 				    insns };
 	struct sockaddr_ll	 sll;
 	struct ifreq		 ifr;
+	struct nl_link		 l;
 	uint8_t			 mac[ETH_ALEN];
 	pid_t			 parent, pid;
+	uint8_t			 b = NET_DHCP_LINK_UP;
 	int			 s = -1, pkt = -1, sv[2] = { -1, -1 }, one = 1;
+	int			 carrier;
 
 	if (nd->fd != -1)
 		return (-1);
 	/*
 	 * No name: the wired NIC with a cable in, each brought up so its
-	 * carrier is read.  A second port with the cable is seen the next
-	 * time the monitor picks, after an engine on the first found no
-	 * server.
+	 * carrier is read.  A cable moved to another port is seen by
+	 * net_dhcp_moved, and that port picked then.
 	 */
 	if (ifname != NULL) {
 		if (strlcpy(nd->ifname, ifname, sizeof(nd->ifname)) >=
@@ -1454,6 +1457,19 @@ net_dhcp_start(struct net_dhcp *nd, const char *ifname, int max_ifindex)
 		goto fail;
 	(void)close(s);
 	s = -1;
+	/*
+	 * The carrier and its count now, up: the engine sends its first
+	 * DISCOVER at once with carrier, else at the count's next edge
+	 * (net_dhcp_link), which this reading is the baseline of.  None
+	 * read, or no count to see an edge by: at once, as with carrier.
+	 */
+	if (nl_link_get(nd->ifname, 0, &l) != 0) {
+		nd->ups = -1;
+		carrier = 1;
+	} else {
+		nd->ups = net_dhcp_ups_of(l.flags, l.ups);
+		carrier = l.carrier != 0 || nd->ups == -1;
+	}
 
 	/*
 	 * Protocol 0 until the filter is on: nothing queues unfiltered.
@@ -1483,6 +1499,11 @@ net_dhcp_start(struct net_dhcp *nd, const char *ifname, int max_ifindex)
 	(void)close(sv[1]);
 	nd->fd = sv[0];
 	nd->pid = pid;
+	/* Queued before the engine reads: a new socket's room takes it. */
+	if (carrier && send(nd->fd, &b, sizeof(b),
+	    MSG_DONTWAIT | MSG_NOSIGNAL) != (ssize_t)sizeof(b))
+		warn("%s: dhcp: %s: link up not sent to the engine", nd->who,
+		    nd->ifname);
 	warnx("%s: dhcp: %s", nd->who, nd->ifname);
 	return (0);
 fail:
@@ -1619,6 +1640,14 @@ net_dhcp_start(struct net_dhcp *nd, const char *ifname, int max_ifindex)
 int
 net_dhcp_ifindex_max(void)
 {
+	return (0);
+}
+
+int
+net_dhcp_moved(const struct net_dhcp *nd, int max_ifindex)
+{
+	(void)nd;
+	(void)max_ifindex;
 	return (0);
 }
 

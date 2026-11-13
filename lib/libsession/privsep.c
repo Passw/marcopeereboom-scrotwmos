@@ -7174,8 +7174,9 @@ static void	uevent_relay_pump(void) { }
  * monitor is PID 1.  With no engine running, try again: the NIC may
  * enumerate late
  * (USB) or come back after an unplug (with allow_hotplug on; off, a NIC
- * plugged in again is a new one).  An engine that ends without a lease,
- * or a start that fails on a NIC, waits MONITOR_DHCP_RETRY_MS, doubled
+ * plugged in again is a new one).  An engine looks for a server for as
+ * long as it runs; one that ends (its NIC gone, the protocol broken), or
+ * a start that fails on a NIC, waits MONITOR_DHCP_RETRY_MS, doubled
  * for each such end in a row, up to MONITOR_DHCP_BACKOFF_MS
  * (session_backoff), so a rogue server cannot keep the monitor
  * restarting it.  With allow_hotplug off, the NICs there
@@ -7186,12 +7187,16 @@ static void	uevent_relay_pump(void) { }
  * opened from outside (net_nat_uplink_close); if it cannot be, there is
  * no address.  Each MONITOR_DHCP_LINK_MS the NIC's carrier_up_count goes
  * to net_dhcp_link, as the net VM's PID 1 does (uplink_tick): an up edge,
- * after a resume or a cable plugged back, has the engine ask again.
+ * after a resume or a cable plugged back, has the engine ask again; and
+ * a cable moved to another NIC stops the engine, and that NIC is picked
+ * at once (net_dhcp_moved).
  */
 #define MONITOR_DHCP_RETRY_MS		5000
 #define MONITOR_DHCP_BACKOFF_MS		60000
 #define MONITOR_DHCP_COLDPLUG_MS	15000
 #define MONITOR_DHCP_LINK_MS		1000
+
+static void	monitor_dns_drop(void);
 
 /* Wait longer each time, up to MONITOR_DHCP_BACKOFF_MS. */
 static void
@@ -7219,6 +7224,15 @@ monitor_dhcp_tick(void)
 		    net_dhcp_ups(monitor_dhcp.ifname)) == -1)
 			warnx("monitor: dhcp: %s: link edge not sent to the "
 			    "engine", monitor_dhcp.ifname);
+		/* The cable on another port: that port, at once. */
+		if (monitor_dhcp.fd >= 0 &&
+		    net_dhcp_moved(&monitor_dhcp, monitor_dhcp_maxidx)) {
+			warnx("monitor: dhcp: %s: no carrier, another NIC "
+			    "has it", monitor_dhcp.ifname);
+			net_dhcp_stop(&monitor_dhcp);
+			monitor_dns_drop();
+			monitor_dhcp_next_ms = now;
+		}
 	}
 	if (monitor_dhcp.fd >= 0 || now < monitor_dhcp_next_ms)
 		return;

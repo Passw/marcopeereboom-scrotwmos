@@ -1981,9 +1981,9 @@ net_links(int s, char *trunk, char *wired, char *wifi)
 }
 
 /*
- * Between two DHCP engines on the uplink, a pause: each tries for a
- * minute before it gives up (net_dhcp.c), so a LAN with no server costs
- * an engine a minute and this.
+ * Between two DHCP engines on the uplink, a pause: an engine looks for a
+ * server for as long as it runs, so one ends only on a fault (its NIC
+ * gone, a lease refused), and this keeps a fault from spinning.
  */
 #define GUEST_DHCP_RETRY_MS	5000
 

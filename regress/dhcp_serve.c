@@ -53,9 +53,13 @@
  * It prints one line per message it answers; and before it, one per
  * DISCOVER or REQUEST it reads: "seen MS DISCOVER xid X", or "seen MS
  * REQUEST CLASS xid X ciaddr A req A sid A" (none for an absent option),
- * MS its CLOCK_MONOTONIC in ms.  It exits after SECONDS.
+ * MS its CLOCK_MONOTONIC in ms.  It exits after SECONDS.  QUIET, when
+ * given, is the seconds from its start that it answers nothing, as a
+ * switch port that forwards nothing until spanning tree lets it
+ * (test_dhcp_link.c): "quiet until MS" first; "seen" is said, then
+ * "quiet".
  *
- * usage: dhcp_serve IFNAME MODE LEASE SECONDS
+ * usage: dhcp_serve IFNAME MODE LEASE SECONDS [QUIET]
  */
 
 #include <sys/socket.h>
@@ -165,16 +169,19 @@ main(int argc, char *argv[])
 	char			b1[INET_ADDRSTRLEN], b2[INET_ADDRSTRLEN];
 	char			b3[INET_ADDRSTRLEN];
 	time_t			end;
+	long long		quiet = 0;
 	ssize_t			n;
 	uint32_t		lease, ciaddr, req, sid, xid;
 	int			s, one = 1, type, acks = 0, naks = 0, reboot;
 	int			reboots = 0;
 
-	if (argc != 5)
-		errx(2, "usage: dhcp_serve IFNAME MODE LEASE SECONDS");
+	if (argc != 5 && argc != 6)
+		errx(2, "usage: dhcp_serve IFNAME MODE LEASE SECONDS [QUIET]");
 	mode = argv[2];
 	lease = (uint32_t)strtoul(argv[3], NULL, 10);
 	end = time(NULL) + atoi(argv[4]);
+	if (argc == 6)
+		quiet = mono_ms() + atoi(argv[5]) * 1000LL;
 
 	if ((s = socket(AF_INET, SOCK_DGRAM, 0)) < 0)
 		err(1, "socket");
@@ -188,6 +195,8 @@ main(int argc, char *argv[])
 	sa.sin_port = htons(67);
 	if (bind(s, (struct sockaddr *)&sa, sizeof(sa)) != 0)
 		err(1, "bind");
+	if (quiet != 0)
+		printf("dhcp_serve: quiet until %lld\n", quiet);
 	printf("dhcp_serve: up on %s, mode %s\n", argv[1], mode);
 	fflush(stdout);
 
@@ -215,6 +224,11 @@ main(int argc, char *argv[])
 			    ntohl(xid), a4(ciaddr, b1), a4(req, b2),
 			    a4(sid, b3));
 		fflush(stdout);
+		if (mono_ms() < quiet) {
+			printf("dhcp_serve: quiet\n");
+			fflush(stdout);
+			continue;
+		}
 		if (type == 3 && strcmp(mode, "silent2") == 0 && acks >= 2) {
 			printf("dhcp_serve: REQUEST, silent\n");
 			fflush(stdout);
