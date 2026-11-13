@@ -24,6 +24,7 @@
  */
 
 #include "wl.h"
+#include "bin/swm-wl/wl_answer.h"
 #include "wl_dmabuf.h"
 #include "wl_fbuf.h"
 #include "wl_fchan.h"
@@ -166,8 +167,7 @@ struct bus_session {
 	 * not bus_sessions, till the answer (bus_session_created); dropped,
 	 * ended meanwhile, so the answer's session is destroyed.
 	 */
-	bool			 creating;
-	bool			 dropped;
+	struct ans_start	 start;		/* creating, dropped */
 	bool			 boot;		/* the boot's start */
 	bool			 vm;		/* a VM: its window first */
 	struct privsep_create_answer	 created;
@@ -2492,8 +2492,7 @@ static struct bus_wifi_net	trunk_wifi_last;	/* its SSID alone */
 static bool			trunk_wifi_off;		/* F5's W */
 
 static struct helper_wifi	trunk_wifi_b;	/* CHOOSE, and its reply */
-static bool			trunk_wifi_again_asked;
-static struct bus_net_wifi_scan	trunk_wifi_scan_asked;	/* CHOOSE asked on */
+static struct ans_wifi		trunk_wifi_ans;	/* CHOOSE out, on which scan */
 static int	trunk_wifi_send(struct helper_wifi *);
 static int	trunk_wifi(void);
 
@@ -2507,25 +2506,29 @@ static int	trunk_wifi(void);
 static void
 trunk_wifi_done(int rc, const char *err, void *arg)
 {
-	bool	stale;
+	static struct helper_wifi	b;
 
 	(void)err;
 	(void)arg;
-	stale = trunk_wifi_again_asked || trunk_wifi_off ||
-	    memcmp(&trunk_wifi_scan_asked, &trunk.relay.wifi_scan,
-	    sizeof(trunk_wifi_scan_asked)) != 0;
-	trunk_wifi_again_asked = false;
+	b = trunk_wifi_b;
+	explicit_bzero(&trunk_wifi_b, sizeof(trunk_wifi_b));
 	if (rc != 0)
 		/* No world's record: none to join, the radio on all the same. */
-		explicit_bzero(&trunk_wifi_b.join, sizeof(trunk_wifi_b.join));
-	if (!trunk.relay.ready)
-		stale = false;	/* nothing to send to: dropped */
-	else if (stale) {
+		explicit_bzero(&b.join, sizeof(b.join));
+	switch (ans_wifi_answer(&trunk_wifi_ans, trunk.relay.ready,
+	    trunk_wifi_off, &trunk.relay.wifi_scan)) {
+	case ANS_WIFI_SEND:
+		if (trunk_wifi_send(&b) != 0)
+			trunk_close("the Wi-Fi choice not sent");
+		break;
+	case ANS_WIFI_AGAIN:
 		if (trunk_wifi() != 0)
 			trunk_close("the Wi-Fi choice not sent");
-	} else if (trunk_wifi_send(&trunk_wifi_b) != 0)
-		trunk_close("the Wi-Fi choice not sent");
-	explicit_bzero(&trunk_wifi_b, sizeof(trunk_wifi_b));
+		break;
+	case ANS_WIFI_DROP:
+		break;
+	}
+	explicit_bzero(&b, sizeof(b));
 }
 
 static int
@@ -2535,14 +2538,11 @@ trunk_wifi(void)
 
 	if (!trunk_wifi_off) {
 		/* The world's choice on this scan, never waited on. */
-		if (privsep_async_pending(trunk_wifi_done)) {
-			trunk_wifi_again_asked = true;
-			return (0);
-		}
+		if (!ans_wifi_ask(&trunk_wifi_ans, &trunk.relay.wifi_scan))
+			return (0);	/* one out: asked again on its answer */
 		memset(&trunk_wifi_b, 0, sizeof(trunk_wifi_b));
 		trunk_wifi_b.mode = HELPER_WIFI_CHOOSE;
 		trunk_wifi_b.scan = trunk.relay.wifi_scan;
-		trunk_wifi_scan_asked = trunk.relay.wifi_scan;
 		privsep_async_wifi(&trunk_wifi_b, trunk_wifi_done, NULL);
 		return (0);
 	}
@@ -3780,30 +3780,31 @@ bus_session_created(int rc, const char *err, void *arg)
 	struct bus_session	*bs = arg;
 
 	wl_list_remove(&bs->clink);
-	bs->creating = false;
 	if (rc == 0) {
 		bs->pid = bs->created.pid;
 		bs->cfg.bus_fd = bs->created.bus_fd;
 		bs->cfg.gfx_frame = bs->created.frame_fd >= 0 ?
 		    bs->created.frame_fd : 0;
 	}
-	if (bs->dropped) {
-		if (rc == 0) {
-			(void)close(bs->created.bus_fd);
-			if (bs->created.frame_fd >= 0)
-				(void)close(bs->created.frame_fd);
-			bus_driver_destroy(bs->driver, bs->pid, bs->name,
-			    BUS_HURRY_TIMEOUT_MS);
-		}
+	switch (ans_start_answer(&bs->start, rc)) {
+	case ANS_START_DESTROY:
+		(void)close(bs->created.bus_fd);
+		if (bs->created.frame_fd >= 0)
+			(void)close(bs->created.frame_fd);
+		bus_driver_destroy(bs->driver, bs->pid, bs->name,
+		    BUS_HURRY_TIMEOUT_MS);
+		/* FALLTHROUGH */
+	case ANS_START_GONE:
 		warnx("session %s: ended while it was created", bs->name);
 		free(bs);
 		return;
-	}
-	if (rc != 0) {
+	case ANS_START_FAILED:
 		warnx("session %s: create failed: %s", bs->name, err);
 		bus_session_not_started(bs);
 		free(bs);
 		return;
+	case ANS_START_UP:
+		break;
 	}
 	if (bus_session_up(bs) != 0) {
 		bus_driver_destroy(bs->driver, bs->pid, bs->name,
@@ -4067,7 +4068,7 @@ session_bus_launch(struct swm_session *ss)
 	 * a start that fails is said there.
 	 */
 	if (strcmp(driver_name, "privsep") == 0) {
-		bs->creating = true;
+		(void)ans_start_begin(&bs->start);
 		wl_list_insert(bus_creating.prev, &bs->clink);
 		privsep_async_create(&bs->cfg, &bs->created,
 		    bus_session_created, bs);
@@ -4384,7 +4385,7 @@ session_bus_stop_all(void)
 
 	/* One whose CREATE is out: destroyed once its answer comes. */
 	wl_list_for_each(bs, &bus_creating, clink)
-		bs->dropped = true;
+		ans_start_drop(&bs->start);
 	/* One still starting hears nothing; the end does not wait for it. */
 	wl_list_for_each_safe(bs, tmp, &bus_sessions, link) {
 		if (!bs->ready)
@@ -4421,7 +4422,7 @@ session_bus_cleanup(void)
 	 * session destroyed (dropped); then every one up.
 	 */
 	wl_list_for_each(bs, &bus_creating, clink)
-		bs->dropped = true;
+		ans_start_drop(&bs->start);
 	privsep_async_drain();
 	wl_list_for_each_safe(bs, tmp, &bus_sessions, link)
 		bus_session_destroy(bs);

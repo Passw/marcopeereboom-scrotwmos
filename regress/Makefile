@@ -41,7 +41,7 @@ LIBCOMPAT = $(BUILDDIR)/lib/libcompat/libcompat.a
 LIBKEYS = $(BUILDDIR)/lib/libkeys/libkeys.a
 COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
-TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_gate $(B)/test_f11_screen $(B)/test_f2_engine $(B)/test_f6_io $(B)/test_f7_detail $(B)/test_f9_table \
+TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_gate $(B)/test_f11_screen $(B)/test_f2_engine $(B)/test_f6_io $(B)/test_f7_detail $(B)/test_f9_table $(B)/test_wl_answer \
 	$(B)/test_alert $(B)/test_mon_hang $(B)/test_mon_scrub $(B)/test_mon_warm \
 	$(B)/test_gpu_rom \
 	$(B)/test_frame_copy $(B)/test_chromium_flags $(B)/test_chromium_lock \
@@ -969,6 +969,10 @@ $(B)/test_f6_io: ../bin/swm-wl/wl_f6.c ../bin/swm-wl/wl_f11.c $(LIBSESSION) \
 
 # F7's USB device detail on a fake sysfs.
 $(B)/test_f7_detail: ../bin/swm-wl/wl_f7.c $(LIBCOMPAT) ../bin/swm-wl/wl_f7.h
+
+# The monitor's answers judged on now (wl_answer.c): its callers' rules.
+$(B)/test_wl_answer: ../bin/swm-wl/wl_answer.c $(LIBCOMPAT) \
+    ../bin/swm-wl/wl_answer.h
 
 # F9's device table on a NUC's functions and GPU_STATUS.
 $(B)/test_f9_table: ../bin/swm-wl/wl_f9.c $(LIBSESSION) $(LIBKEYS) \
@@ -1975,6 +1979,7 @@ SUITES = test_tally \
 	test_f6_io \
 	test_f7_detail \
 	test_f9_table \
+	test_wl_answer \
 	test_mon_tm \
 	test_qz \
 	test_libtt \
@@ -2582,6 +2587,11 @@ $(OK)/test_f7_detail: $(B)/test_f7_detail | $(OK)
 $(OK)/test_f9_table: $(B)/test_f9_table | $(OK)
 	@echo "=== Running test_f9_table ==="
 	@$(B)/test_f9_table
+	@touch $@
+
+$(OK)/test_wl_answer: $(B)/test_wl_answer | $(OK)
+	@echo "=== Running test_wl_answer ==="
+	@$(B)/test_wl_answer
 	@touch $@
 
 $(OK)/test_panel_gate: $(B)/test_panel_gate | $(OK)

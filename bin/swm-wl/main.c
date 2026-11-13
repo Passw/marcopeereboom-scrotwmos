@@ -23,6 +23,7 @@
  */
 
 #include "wl.h"
+#include "bin/swm-wl/wl_answer.h"
 #include "wl_clip.h"
 #include "wl_close.h"
 #include "wl_menu.h"
@@ -6961,17 +6962,18 @@ static void
 input_held_done(int rc, const char *err, void *arg)
 {
 	struct input_held	*h = arg;
+	enum ans_dev_do		 d;
 	bool			 kept, refused;
 	int			 i;
 
 	(void)err;
-	if (h->gone) {
+	if ((d = ans_dev_answer(h->gone, rc, allow_hotplug)) == ANS_DEV_DROP) {
 		free(h);
 		return;
 	}
 	wl_list_remove(&h->destroy.link);
-	kept = rc == 0;
-	refused = !allow_hotplug && !kept;
+	kept = d == ANS_DEV_WIRE_KEPT;
+	refused = d == ANS_DEV_REFUSE;
 	for (i = 0; i < input_nrec; i++)
 		if (!input_rec[i].gone && input_rec[i].dev == h->device)
 			input_rec[i].refused = refused;

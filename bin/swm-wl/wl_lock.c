@@ -34,6 +34,7 @@
  */
 
 #include "wl.h"
+#include "bin/swm-wl/wl_answer.h"
 
 #include "lib/libsession/mon_nicm.h"
 #include "lib/libsession/alert.h"
@@ -94,7 +95,7 @@ static size_t			 dom0_pass_len;	/* bytes held in dom0_pass */
 static bool			 dom0_pinned;	/* mlock/madvise done once */
 static int			 dom0_nchars;	/* codepoints, for the mask */
 static bool			 dom0_fail;	/* last attempt was denied */
-static bool			 dom0_verifying;	/* a verdict is out */
+static struct ans_lock		 dom0_ans;	/* its generation, a verdict out */
 /* The world's mark, from the monitor (MON_SYNC_MARK); none before. */
 static struct world_mark	 dom0_mark;
 static bool			 dom0_have_mark;
@@ -1016,12 +1017,7 @@ dom0_lock_line_text(int idx, char *buf, size_t buflen, uint32_t *fg)
 	}
 	case DOM0_LINE_STATUS:
 	default:
-		if (dom0_verifying)
-			strlcpy(buf, "CHECKING...", buflen);
-		else if (dom0_fail)
-			strlcpy(buf, "?ACCESS DENIED", buflen);
-		else
-			strlcpy(buf, "READY.", buflen);
+		strlcpy(buf, ans_lock_status(&dom0_ans, dom0_fail), buflen);
 		break;
 	}
 }
@@ -1278,15 +1274,14 @@ dom0_lock_deactivate(void)
  * The monitor's verdict on the password sent (SCREEN_VERIFY): unlocked,
  * or refused and still locked.  arg: the lock it was typed on, still up.
  */
-static uintptr_t	dom0_lock_gen;	/* each lock's, a verdict's arg */
 
 static void
 dom0_verify_done(int rv, const char *err, void *arg)
 {
 	(void)err;
-	if (!dom0_active || (uintptr_t)arg != dom0_lock_gen)
+	if (!dom0_active ||
+	    ans_lock_verdict(&dom0_ans, (uintptr_t)arg, rv) == ANS_LOCK_STALE)
 		return;	/* a verdict for a lock gone: never this one's */
-	dom0_verifying = false;
 	dom0_typed[DOM0_LINE_STATUS] = 0;	/* READY. or the failure */
 	dom0_tty_arm();
 	if (rv == 0) {
@@ -1301,6 +1296,13 @@ dom0_verify_done(int rv, const char *err, void *arg)
 	dom0_lock_update();
 }
 
+/* The password to the monitor (SCREEN_VERIFY), its lock's generation. */
+static void
+dom0_verify_send(const char *pass, uintptr_t gen)
+{
+	privsep_async_screen_verify(pass, dom0_verify_done, (void *)gen);
+}
+
 /*
  * Submit the typed password to the root monitor, never waited on: its
  * verdict comes to dom0_verify_done.  The compositor holds no secret;
@@ -1311,13 +1313,9 @@ dom0_verify_done(int rv, const char *err, void *arg)
 static void
 dom0_lock_submit(void)
 {
-	if (dom0_pass_len == 0 || dom0_verifying)
+	if (!ans_lock_submit(&dom0_ans, dom0_pass, sizeof(dom0_pass),
+	    &dom0_pass_len, dom0_verify_send))
 		return;
-	dom0_verifying = true;
-	privsep_async_screen_verify(dom0_pass, dom0_verify_done,
-	    (void *)dom0_lock_gen);
-	explicit_bzero(dom0_pass, sizeof(dom0_pass));
-	dom0_pass_len = 0;
 	dom0_nchars = 0;
 	dom0_typed[DOM0_LINE_STATUS] = 0;	/* CHECKING... */
 	dom0_tty_arm();
@@ -1370,8 +1368,7 @@ dom0_lock_activate(void)
 	locked = true;
 	warnx("lock: the screen is locked");
 	dom0_active = true;
-	dom0_lock_gen++;	/* a verdict out for a lock before: not this one's */
-	dom0_verifying = false;	/* its own: none out yet */
+	ans_lock_new(&dom0_ans);	/* a verdict out before: not this one's */
 	explicit_bzero(dom0_pass, sizeof(dom0_pass));
 	dom0_pass_len = 0;
 	dom0_nchars = 0;
@@ -1437,7 +1434,7 @@ dom0_lock_handle_key(xkb_keysym_t keysym, const char *utf8, size_t utf8_len)
 	if (!dom0_active)
 		return;
 	/* A verdict out: no key, so none is typed after a password sent. */
-	if (dom0_verifying)
+	if (!ans_lock_takes_keys(&dom0_ans))
 		return;
 	switch (keysym) {
 	case XKB_KEY_Return:

@@ -32,6 +32,7 @@
  */
 
 #include "wl.h"
+#include "bin/swm-wl/wl_answer.h"
 #include "bin/swm-wl/guru_set.h"
 #include "bin/swm-wl/wl_f11.h"
 #include "bin/swm-wl/wl_f2.h"
@@ -3791,13 +3792,9 @@ static struct helper_gpu_status	f9_gs_in;	/* the replies, as they come */
 static struct helper_gpu_roms	f9_roms_in;
 static struct helper_net_status	f9_ns_in;
 static bool			f9_again;	/* asked while one was out */
-static bool			f9_confirm;	/* y: act once sampled */
 static void	f9_sample(void);
 static void	f9_sample_rest(unsigned);
-static unsigned	f9_seq_sent;		/* the samples asked */
-static unsigned	f9_confirm_from;	/* y's: the first after it */
-static char	f9_act_addr[64];	/* the card acted on */
-static const char *f9_act_tag = "APPROVE";	/* and its act's tag */
+static struct ans_f9	f9_ans;	/* samples sent, y's, the card acted on */
 static void	f9_act(const struct f9_detail *);
 static void	f9_acted(void);
 
@@ -3867,9 +3864,8 @@ f9_gpu_sample(void)
 	}
 	privsep_async_gpu_status(&f9_gs_in, f9_gs_done, NULL);
 	privsep_async_gpu_roms(&f9_roms_in, f9_roms_done, NULL);
-	f9_seq_sent++;
 	privsep_async_net_status(&f9_ns_in, f9_ns_done,
-	    (void *)(uintptr_t)f9_seq_sent);
+	    (void *)(uintptr_t)ans_f9_sample(&f9_ans));
 }
 
 /*
@@ -4086,11 +4082,9 @@ f9_sample_rest(unsigned seq)
 	f9_appr_build();
 	f9_detail_sample();
 	/* y confirmed on a sample asked after it, never one out before. */
-	if (!f9_confirm || seq < f9_confirm_from)
+	if (!ans_f9_ready(&f9_ans, seq, f9d.addr, f9d.ask_act ==
+	    F9_ACT_MEASURE ? "MEASURE" : "APPROVE"))
 		return;
-	f9_confirm = false;
-	(void)strlcpy(f9_act_addr, f9d.addr, sizeof(f9_act_addr));
-	f9_act_tag = f9d.ask_act == F9_ACT_MEASURE ? "MEASURE" : "APPROVE";
 	if (f9_detail_confirm(&f9d))
 		f9_act(&f9d);
 	else {
@@ -4314,9 +4308,9 @@ f9_evict_key(xkb_keysym_t sym, bool real)
 static void
 f9_acted(void)
 {
-	warnx("panel 9: %s: %s", f9_act_addr, f9_answer);
-	f9_answer_tag = f9_act_tag;
-	(void)strlcpy(f9_answer_at, f9_act_addr, sizeof(f9_answer_at));
+	warnx("panel 9: %s: %s", f9_ans.addr, f9_answer);
+	f9_answer_tag = f9_ans.tag;
+	(void)strlcpy(f9_answer_at, f9_ans.addr, sizeof(f9_answer_at));
 	f9_answer_new = true;
 	f9_sample();
 	if (panel_open == 9)
@@ -4337,7 +4331,7 @@ f9_act_done(int rc, const char *err, void *arg)
 	else
 		f9_meas_answer(f9_answer, sizeof(f9_answer), f9_act_act,
 		    rc < 0 || rc > HELPER_NICM_MAX ? -1 : rc, f9_gs_ok ?
-		    &f9_gs : NULL, f9_act_addr);
+		    &f9_gs : NULL, f9_ans.addr);
 	f9_acted();
 }
 
@@ -4392,8 +4386,7 @@ f9_detail_keys(xkb_keysym_t sym, bool real)
 		break;
 	case F9_DK_APPROVE:
 		/* A sample asked now; once in, confirmed, then acted on. */
-		f9_confirm = true;
-		f9_confirm_from = f9_seq_sent + 1;
+		ans_f9_yes(&f9_ans);
 		f9_sample();
 		panel_draw();
 		break;
@@ -4919,14 +4912,7 @@ static bool		f11_pinned;
 static struct helper_tm_rows	f11_rows_in;	/* the replies, as they come */
 static struct helper_tm_status	f11_st_in;
 /* What the page and the state out were asked for. */
-static struct {
-	char		session[sizeof(f11.session)];
-	int		share;
-	char		path[sizeof(f11.path)];
-	__typeof__(f11.top) top;
-} f11_page_ctx;
-static char		f11_st_session[sizeof(f11.session)];
-static int		f11_st_share;
+static struct ans_for	f11_page_for, f11_st_for;
 static void	f11_page(void);
 static void	f11_sample(void);
 
@@ -4936,10 +4922,8 @@ f11_page_done(int rc, const char *err, void *arg)
 {
 	(void)arg;
 	/* Asked for another page than F11 shows now: dropped, asked again. */
-	if (strcmp(f11_page_ctx.session, f11.session) != 0 ||
-	    f11_page_ctx.share != f11.share ||
-	    strcmp(f11_page_ctx.path, f11.path) != 0 ||
-	    f11_page_ctx.top != f11.top) {
+	if (!ans_for_same(&f11_page_for, f11.session, f11.share, f11.path,
+	    (long long)f11.top)) {
 		if (f11_wants_list(&f11))
 			f11_page();
 		return;
@@ -4962,11 +4946,8 @@ f11_page(void)
 {
 	if (privsep_async_pending(f11_page_done))
 		return;
-	(void)strlcpy(f11_page_ctx.session, f11.session,
-	    sizeof(f11_page_ctx.session));
-	f11_page_ctx.share = f11.share;
-	(void)strlcpy(f11_page_ctx.path, f11.path, sizeof(f11_page_ctx.path));
-	f11_page_ctx.top = f11.top;
+	ans_for_set(&f11_page_for, f11.session, f11.share, f11.path,
+	    (long long)f11.top);
 	privsep_async_tm_list(f11.session, f11.share, f11.path,
 	    (uint32_t)f11.top, &f11_rows_in, f11_page_done, NULL);
 }
@@ -4978,8 +4959,7 @@ f11_sample_done(int rc, const char *err, void *arg)
 	(void)err;
 	(void)arg;
 	/* Asked for another session than F11 shows now: dropped, asked. */
-	if (strcmp(f11_st_session, f11.session) != 0 ||
-	    f11_st_share != f11.share) {
+	if (!ans_for_same(&f11_st_for, f11.session, f11.share, "", 0)) {
 		f11_sample();
 		return;
 	}
@@ -5010,8 +4990,7 @@ f11_sample(void)
 		f11_sampled(&f11);
 		return;
 	}
-	(void)strlcpy(f11_st_session, f11.session, sizeof(f11_st_session));
-	f11_st_share = f11.share;
+	ans_for_set(&f11_st_for, f11.session, f11.share, "", 0);
 	privsep_async_tm_status(f11.session, f11.share, &f11_st_in,
 	    f11_sample_done, NULL);
 }
@@ -5038,8 +5017,7 @@ f11_may(struct f11 *f, uint32_t mode, void *arg)
 static struct {
 	uint32_t	mode;
 	int		kind;		/* F11_SET, F11_LOOK, F11_POINT, F11_MAKE */
-	char		session[sizeof(f11.session)];	/* asked for */
-	int		share;
+	struct ans_for	f;		/* asked for */
 } f11_act_ctx;
 
 static void
@@ -5049,10 +5027,9 @@ f11_act_done(int rc, const char *err, void *arg)
 
 	(void)arg;
 	/* Asked for another F11 than this one now: said, never applied. */
-	if (strcmp(f11_act_ctx.session, f11.session) != 0 ||
-	    f11_act_ctx.share != f11.share) {
+	if (!ans_for_same(&f11_act_ctx.f, f11.session, f11.share, "", 0)) {
 		warnx("panel 11: %s: an answer for a session no longer shown: "
-		    "%s", f11_act_ctx.session, rc == 0 ? "done" : err);
+		    "%s", f11_act_ctx.f.session, rc == 0 ? "done" : err);
 		return;
 	}
 	rc = rc == 0 ? 0 : -1;
@@ -5083,9 +5060,7 @@ f11_act_sent(uint32_t mode, int kind)
 {
 	f11_act_ctx.mode = mode;
 	f11_act_ctx.kind = kind;
-	(void)strlcpy(f11_act_ctx.session, f11.session,
-	    sizeof(f11_act_ctx.session));
-	f11_act_ctx.share = f11.share;
+	ans_for_set(&f11_act_ctx.f, f11.session, f11.share, "", 0);
 }
 
 static void
