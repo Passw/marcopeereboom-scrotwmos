@@ -174,6 +174,7 @@ static struct wl_event_source	*f2_timer;
  * its name: sampled on the rings' tick, F2 open or not, as the CPU's.
  */
 static struct helper_gpu_top	 f2g_was, f2g_now;
+static struct helper_gpu_top	 f2g_in, f2g_end;	/* replies, as they come */
 static bool			 f2g_on;	/* its clients asked, F2 open */
 static struct gpu_top_hist	 f2g_hist;
 _Static_assert(GPU_TOP_HIST == PANEL_HIST, "a GPU graph is F2's minute");
@@ -389,22 +390,47 @@ f2_num(char *buf, size_t len, long long v)
 }
 
 /*
- * The GPU from the monitor, onto each engine's graph (gpu_top_hist_push):
- * the engines alone, one PMU read, F2 closed; with the clients, F2 open.
- * A reply refused or no monitor leaves none, so no GPU is drawn.
+ * The GPU's reply: onto each engine's graph (gpu_top_hist_push).  A reply
+ * refused leaves none, so no GPU is drawn; one asked with the clients
+ * that came after F2 closed, its clients dropped.
+ */
+static void
+f2_gpu_done(int rc)
+{
+	f2g_was = f2g_now;
+	if (rc == 0)
+		f2g_now = f2g_in;
+	else
+		memset(&f2g_now, 0, sizeof(f2g_now));
+	if (!f2g_on)
+		f2g_now.n = f2g_now.nc = 0;
+	gpu_top_hist_push(&f2g_hist, &f2g_was, &f2g_now, session_now_ms());
+	f2_sel_clamp();
+	if (panel_open == 2)
+		panel_draw();
+}
+
+/*
+ * The GPU from the monitor, never waited on (privsep_async_gpu_top): the
+ * engines alone, one PMU read, F2 closed; with the clients, F2 open.  Its
+ * reply comes to f2_gpu_done; one still to come skips this tick, so a
+ * slow monitor never holds the loop.
  */
 static void
 f2_gpu_sample(bool clients)
 {
-	if (privsep_monitor_fd < 0)
+	if (privsep_monitor_fd < 0 || privsep_async_pending(f2_gpu_done) ||
+	    privsep_async_gpu_top(&f2g_in, clients ? HELPER_GPU_TOP_SAMPLE :
+	    HELPER_GPU_TOP_ENGINES, f2_gpu_done) != 0)
 		return;
-	f2g_was = f2g_now;
-	if (privsep_gpu_top(&f2g_now, clients ? HELPER_GPU_TOP_SAMPLE :
-	    HELPER_GPU_TOP_ENGINES) != 0)
-		memset(&f2g_now, 0, sizeof(f2g_now));
 	f2g_on = f2g_on || clients;
-	gpu_top_hist_push(&f2g_hist, &f2g_was, &f2g_now, session_now_ms());
-	f2_sel_clamp();
+}
+
+/* END's reply: nothing in it. */
+static void
+f2_gpu_end_done(int rc)
+{
+	(void)rc;
 }
 
 /*
@@ -414,10 +440,9 @@ f2_gpu_sample(bool clients)
 static void
 f2_gpu_end(void)
 {
-	static struct helper_gpu_top	 none;	/* END's reply, zeroed */
-
 	if (f2g_on)
-		(void)privsep_gpu_top(&none, HELPER_GPU_TOP_END);
+		(void)privsep_async_gpu_top(&f2g_end, HELPER_GPU_TOP_END,
+		    f2_gpu_end_done);
 	f2g_on = false;
 	f2g_now.n = f2g_now.nc = 0;	/* its clients, F2's alone */
 }
@@ -1639,15 +1664,16 @@ static long long	 f8_swap, f8_swap_free;		/* MiB */
 static long long	 f8_up;			/* seconds */
 static char		 f8_model[128];
 static char		 f8_load[32];		/* /proc/loadavg's three */
-static int		 f8_bat = F2_NONE;	/* percent */
-static char		 f8_bat_status[16];
-static long long	 f8_bat_mw = F2_NONE;	/* its draw, milliwatts */
-static long long	 f8_bat_min = F2_NONE;	/* to empty or to full */
 /*
- * The sensors, from the monitor (SENSOR_STATUS): its last pass, each 5 s;
- * a row each hwmon, f8_srow[r] its first reading, f8_nsrow the rows.
+ * The sensors and the batteries, from the monitor (SENSOR_STATUS): its
+ * readers' last passes, the hwmons' each 5 s, the batteries' each 5 s
+ * while F8 is open; f8ss_in the reply as it comes; a row each hwmon,
+ * f8_srow[r] its first reading, f8_nsrow the rows.  None read here: the
+ * firmware runs through the EC for a battery's read and an ACPI zone's,
+ * seconds on some boxes ("all acpi reads and sensor reads must be
+ * async"); nor waited on: a monitor slow to answer holds no frame.
  */
-static struct helper_sensor_status	 f8ss;
+static struct helper_sensor_status	 f8ss, f8ss_in;
 static bool				 f8ss_ok;
 static uint32_t				 f8_srow[F8_SENS_ROWS];
 static uint32_t				 f8_nsrow;
@@ -1658,7 +1684,7 @@ static bool			 panel_fw_ok;
 /*
  * The graphs' rings, once a second: the whole machine's cpu in tenths
  * of a percent (/proc/stat), and the cpu's temperature in tenths of a
- * degree from the first hwmon sensor of a cpu kind, found once.
+ * degree from the monitor's last pass (f8_temp).
  */
 #define F8_GRAPH_COL	50
 #define F8_TEMP_MAX	1000	/* 100.0 C: a graph's full height */
@@ -1669,44 +1695,75 @@ static int		 f8_cpu_now = F2_NONE, f8_temp_now = F2_NONE;
 /* Each core's use since the last second; the cores the last had. */
 static long long	 f8_core_ptotal[F8_CORES], f8_core_pidle[F8_CORES];
 static int		 f8_core_now[F8_CORES], f8_ncore, f8_core_had;
-static char		 f8_temp_name[32], f8_temp_path[64];
-static bool		 f8_temp_looked;
+static char		 f8_temp_name[32];
+
+/* SENSOR_STATUS's reply into f8ss, and its rows; none refused. */
+static void
+f8_sensors_done(int rc)
+{
+	uint32_t	i;
+
+	f8ss_ok = rc == 0;
+	if (f8ss_ok)
+		f8ss = f8ss_in;
+	else
+		memset(&f8ss, 0, sizeof(f8ss));
+	for (i = 0, f8_nsrow = 0; i < f8ss.n; i++)
+		if (i == 0 || f8ss.s[i].hwmon != f8ss.s[i - 1].hwmon) {
+			if (f8_nsrow < F8_SENS_ROWS)
+				f8_srow[f8_nsrow] = i;
+			f8_nsrow++;
+		}
+	if (panel_open == 8)
+		panel_draw();
+}
 
 /*
- * The cpu's sensor, its temp1_input: the first of these kinds any hwmon
- * has, in this order.  Each is a register read; no ACPI zone (acpitz),
- * whose read runs the firmware, often through the EC, for tens of
- * milliseconds -- on the compositor's loop, once a second.
+ * The monitor's last passes asked, never waited on
+ * (privsep_async_sensor_status), F8 open or not, so its battery reader
+ * reads the draw while it is; the reply comes to f8_sensors_done, one
+ * still to come skips this tick.  None with no monitor.
  */
 static void
-f8_temp_find(void)
+f8_sensors(void)
 {
-	static const char	*cpu[] = { "coretemp", "k10temp", "zenpower",
-				    "cpu_thermal" };
-	char			 path[64], name[32];
-	FILE			*f;
-	size_t			 j;
-	int			 i;
+	if (privsep_monitor_fd < 0) {
+		f8ss_ok = false;
+		f8_nsrow = 0;
+		return;
+	}
+	if (!privsep_async_pending(f8_sensors_done))
+		(void)privsep_async_sensor_status(&f8ss_in, panel_open == 8,
+		    f8_sensors_done);
+}
 
-	f8_temp_looked = true;
+/*
+ * The cpu's temperature in tenths of a degree, or F2_NONE: the temp1 of
+ * the first hwmon of these kinds in f8ss, in this order, its name into
+ * f8_temp_name.  No ACPI zone (acpitz).
+ */
+static int
+f8_temp(void)
+{
+	static const char		*cpu[] = { "coretemp", "k10temp",
+					    "zenpower", "cpu_thermal" };
+	const struct helper_sensor	*s;
+	size_t				 j;
+	uint32_t			 i;
+
 	for (j = 0; j < sizeof(cpu) / sizeof(cpu[0]); j++)
-		for (i = 0; i < 32; i++) {
-			(void)snprintf(path, sizeof(path),
-			    "/sys/class/hwmon/hwmon%d/name", i);
-			if ((f = fopen(path, "re")) == NULL)
+		for (i = 0; i < f8ss.n; i++) {
+			s = &f8ss.s[i];
+			if (s->hwmon == HELPER_SENSOR_POWERCAP ||
+			    s->kind != HELPER_SENSOR_TEMP || s->chan != 1 ||
+			    strcmp(s->name, cpu[j]) != 0)
 				continue;
-			name[0] = '\0';
-			if (fgets(name, sizeof(name), f) != NULL)
-				name[strcspn(name, "\n")] = '\0';
-			(void)fclose(f);
-			if (strcmp(name, cpu[j]) != 0)
-				continue;
-			(void)snprintf(f8_temp_path, sizeof(f8_temp_path),
-			    "/sys/class/hwmon/hwmon%d/temp1_input", i);
-			(void)strlcpy(f8_temp_name, name,
+			(void)strlcpy(f8_temp_name, s->name,
 			    sizeof(f8_temp_name));
-			return;
+			return (s->value > 0 && s->value / 100 <= INT_MAX ?
+			    (int)(s->value / 100) : F2_NONE);
 		}
+	return (F2_NONE);
 }
 
 /* One second onto F8's graphs: the cpu since the last, and the heat. */
@@ -1757,129 +1814,9 @@ f8_ring(void)
 	}
 	f8_core_had = f8_ncore;
 	panel_hist_push(f8_cpu_hist, &f8_ncpu, f8_cpu_now);
-	if (!f8_temp_looked)
-		f8_temp_find();
-	f8_temp_now = F2_NONE;
-	if (f8_temp_path[0] != '\0' && (f = fopen(f8_temp_path, "re")) != NULL) {
-		if (fscanf(f, "%d", &i) == 1 && i > 0)
-			f8_temp_now = i / 100;
-		(void)fclose(f);
-	}
+	f8_sensors();
+	f8_temp_now = f8_temp();
 	panel_hist_push(f8_temp_hist, &f8_ntemp, f8_temp_now);
-}
-
-/* A number of /sys/class/power_supply/psy/file, not below 0, or F2_NONE. */
-static long long
-f8_psy(const char *psy, const char *file)
-{
-	char		 path[PATH_MAX];
-	FILE		*f;
-	long long	 v = F2_NONE;
-
-	if (snprintf(path, sizeof(path), "/sys/class/power_supply/%s/%s",
-	    psy, file) >= (int)sizeof(path) || (f = fopen(path, "re")) == NULL)
-		return (F2_NONE);
-	if (fscanf(f, "%lld", &v) != 1 || v < 0)
-		v = F2_NONE;
-	(void)fclose(f);
-	return (v);
-}
-
-/*
- * The battery's draw and its time to empty (discharging) or to full
- * (charging), from its energy in uWh and power in uW, or its charge in
- * uAh, current in uA and voltage in uV, whichever its driver has.
- */
-static void
-f8_draw(const char *psy)
-{
-	long long	 rate, now, full, uv;
-	bool		 charging;
-
-	f8_bat_mw = f8_bat_min = F2_NONE;
-	charging = strcmp(f8_bat_status, "Charging") == 0;
-	if ((rate = f8_psy(psy, "power_now")) != F2_NONE) {
-		now = f8_psy(psy, "energy_now");
-		full = f8_psy(psy, "energy_full");
-		f8_bat_mw = rate / 1000;
-	} else if ((rate = f8_psy(psy, "current_now")) != F2_NONE) {
-		now = f8_psy(psy, "charge_now");
-		full = f8_psy(psy, "charge_full");
-		if ((uv = f8_psy(psy, "voltage_now")) != F2_NONE)
-			f8_bat_mw = rate / 1000 * (uv / 1000) / 1000;
-	} else
-		return;
-	if (rate <= 0 || now == F2_NONE)
-		return;
-	if (charging && full != F2_NONE && full >= now)
-		f8_bat_min = (full - now) * 60 / rate;
-	else if (strcmp(f8_bat_status, "Discharging") == 0)
-		f8_bat_min = now * 60 / rate;
-}
-
-/* The first battery the kernel has: its charge and whether it drains. */
-static void
-f8_battery(void)
-{
-	struct dirent	*d;
-	DIR		*dir;
-	FILE		*f;
-	char		 path[PATH_MAX], v[32];
-	int		 n;
-
-	f8_bat = F2_NONE;
-	f8_bat_status[0] = '\0';
-	f8_bat_mw = f8_bat_min = F2_NONE;
-	if ((dir = opendir("/sys/class/power_supply")) == NULL)
-		return;
-	while (f8_bat == F2_NONE && (d = readdir(dir)) != NULL) {
-		if (d->d_name[0] == '.')
-			continue;
-		(void)snprintf(path, sizeof(path),
-		    "/sys/class/power_supply/%s/type", d->d_name);
-		if ((f = fopen(path, "re")) == NULL)
-			continue;
-		v[0] = '\0';
-		if (fgets(v, sizeof(v), f) != NULL)
-			v[strcspn(v, "\n")] = '\0';
-		(void)fclose(f);
-		if (strcmp(v, "Battery") != 0)
-			continue;
-		/*
-		 * Not a device's own (a HID mouse's, a BadUSB's): its
-		 * capacity is a control transfer to it, 5 s at most, on the
-		 * loop, each tick.
-		 */
-		(void)snprintf(path, sizeof(path),
-		    "/sys/class/power_supply/%s/scope", d->d_name);
-		if ((f = fopen(path, "re")) != NULL) {
-			v[0] = '\0';
-			if (fgets(v, sizeof(v), f) != NULL)
-				v[strcspn(v, "\n")] = '\0';
-			(void)fclose(f);
-			if (strcmp(v, "Device") == 0)
-				continue;
-		}
-		(void)snprintf(path, sizeof(path),
-		    "/sys/class/power_supply/%s/capacity", d->d_name);
-		if ((f = fopen(path, "re")) != NULL) {
-			if (fscanf(f, "%d", &n) == 1 && n >= 0 && n <= 100)
-				f8_bat = n;
-			(void)fclose(f);
-		}
-		(void)snprintf(path, sizeof(path),
-		    "/sys/class/power_supply/%s/status", d->d_name);
-		if ((f = fopen(path, "re")) != NULL) {
-			if (fgets(f8_bat_status, sizeof(f8_bat_status),
-			    f) != NULL)
-				f8_bat_status[strcspn(f8_bat_status,
-				    "\n")] = '\0';
-			(void)fclose(f);
-		}
-		if (f8_bat != F2_NONE)
-			f8_draw(d->d_name);
-	}
-	(void)closedir(dir);
 }
 
 /* The number after key in /proc/meminfo, in MiB, or F2_NONE. */
@@ -1908,7 +1845,6 @@ f8_sample(void)
 	char		 line[256], *p;
 	double		 up;
 	FILE		*f;
-	uint32_t	 i;
 
 	f8_cpus = sysconf(_SC_NPROCESSORS_ONLN);
 	f8_mem = f8_meminfo("MemTotal");
@@ -1916,13 +1852,6 @@ f8_sample(void)
 	f8_cache = f8_meminfo("Cached");
 	f8_swap = f8_meminfo("SwapTotal");
 	f8_swap_free = f8_meminfo("SwapFree");
-	f8ss_ok = privsep_sensor_status(&f8ss) == 0;
-	for (i = 0, f8_nsrow = 0; i < f8ss.n; i++)
-		if (i == 0 || f8ss.s[i].hwmon != f8ss.s[i - 1].hwmon) {
-			if (f8_nsrow < F8_SENS_ROWS)
-				f8_srow[f8_nsrow] = i;
-			f8_nsrow++;
-		}
 	panel_fw_ok = privsep_fw_status(&panel_fw) == 0;
 	f8_load[0] = '\0';
 	if ((f = fopen("/proc/loadavg", "re")) != NULL) {
@@ -1935,7 +1864,6 @@ f8_sample(void)
 		}
 		(void)fclose(f);
 	}
-	f8_battery();
 	f8_up = F2_NONE;
 	if ((f = fopen("/proc/uptime", "re")) != NULL) {
 		if (fscanf(f, "%lf", &up) == 1 && up >= 0)
@@ -2116,22 +2044,24 @@ f8_line(char *raw, size_t len, int idx)
 		    panel_gib(d, sizeof(d), f8_avail));
 		break;
 	case 6:
-		if (f8_bat == F2_NONE) {
+		if (!f8ss_ok || f8ss.p.pct < 0) {
 			(void)snprintf(raw, len, "  battery   none");
 			break;
 		}
 		a[0] = b[0] = '\0';
-		if (f8_bat_mw != F2_NONE)
+		if (f8ss.p.mw >= 0)
 			(void)snprintf(a, sizeof(a), ", %lld.%lld W",
-			    f8_bat_mw / 1000, f8_bat_mw % 1000 / 100);
-		if (f8_bat_min != F2_NONE)
+			    (long long)f8ss.p.mw / 1000,
+			    (long long)f8ss.p.mw % 1000 / 100);
+		if (f8ss.p.min >= 0)
 			(void)snprintf(b, sizeof(b), ", %lld:%02lld %s",
-			    f8_bat_min / 60, f8_bat_min % 60,
-			    strcmp(f8_bat_status, "Charging") == 0 ?
+			    (long long)f8ss.p.min / 60,
+			    (long long)f8ss.p.min % 60,
+			    strcmp(f8ss.p.status, "Charging") == 0 ?
 			    "to full" : "left");
 		(void)snprintf(raw, len, "  battery   %d %%, %.15s%s%s",
-		    f8_bat, f8_bat_status[0] != '\0' ? f8_bat_status : "-",
-		    a, b);
+		    (int)f8ss.p.pct, f8ss.p.status[0] != '\0' ?
+		    f8ss.p.status : "-", a, b);
 		break;
 	case 8:
 		(void)snprintf(raw, len, "  cores");
@@ -5510,7 +5440,7 @@ panel_graphs(const struct panel_grid *g, const float fg[4],
 	if (panel_open != 8)
 		return;
 	panel_graph(g, 7, F8_GRAPH_COL, f8_cpu_hist, f8_ncpu, 1000, fg, dim);
-	if (f8_temp_path[0] != '\0')
+	if (f8_temp_name[0] != '\0')
 		panel_graph(g, 9, F8_GRAPH_COL, f8_temp_hist, f8_ntemp,
 		    F8_TEMP_MAX, fg, dim);
 	cells = g->cols - 4 - F8_BAR_COL;
@@ -6377,6 +6307,7 @@ panel_toggle(int n, bool real)
 		f7_sample();
 		break;
 	case 8:
+		f8_sensors();
 		f8_sample();
 		break;
 	case 9:

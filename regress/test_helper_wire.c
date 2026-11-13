@@ -29,6 +29,7 @@
 #include "lib/libsession/mon_scrub.h"
 #include "lib/libsession/mon_nicm.h"
 #include "lib/libsession/privsep.h"
+#include "lib/libsession/session_uid.h"	/* SENSE_UID */
 #include "tally.h"
 
 #include <sys/socket.h>
@@ -40,17 +41,24 @@
 #include <fcntl.h>
 #include <ftw.h>
 #include <limits.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+
+#include <linux/capability.h>	/* CAP_DAC_READ_SEARCH */
+#include <linux/landlock.h>
 
 
 static void	test_battery(void);	/* at the end */
 static void	test_sensors(void);	/* at the end */
 static void	test_sensor_status(void);	/* at the end */
+static void	test_sense(void);	/* at the end */
+static void	test_async(void);
 static void	test_boot_log(void);	/* at the end */
 static void	test_firmware(void);	/* at the end */
 static void	test_fw_status(void);	/* at the end */
@@ -2868,7 +2876,7 @@ test_device(void)
 int
 main(void)
 {
-	tally_plan(81);
+	tally_plan(91);
 	printf("=== helper_wire round-trip tests ===\n");
 
 	test_bus_mode_minimal();
@@ -2905,6 +2913,8 @@ main(void)
 	test_settings();
 	test_battery();
 	test_sensors();
+	test_sense();
+	test_async();
 	test_sensor_status();
 	test_boot_log();
 	test_firmware();
@@ -2920,6 +2930,70 @@ main(void)
 }
 
 /* --- The battery's poll ------------------------------------------- */
+
+/* One poll: the power supplies under root read, then judged at now. */
+static int
+bat_poll(const char *root, long long now)
+{
+	struct helper_power	p;
+
+	monitor_power(root, &p, 0);
+	return (monitor_battery(&p, now));
+}
+
+/*
+ * F8's battery, from the same read: the first system battery's percent,
+ * status, draw and time left, from its energy and power, or its charge,
+ * current and voltage; to full while charging; a device's own passed
+ * over; none at all: -1 each, and no draw from a driver with neither.
+ */
+static void
+power_cases(const char *r)
+{
+	struct helper_power	p;
+
+	monitor_power(r, &p, 1);
+	ASSERT(p.full == -1 && p.pct == -1 && p.mw == -1 && p.min == -1 &&
+	    p.drain == 0 && p.status[0] == '\0', "no power supply: none");
+	ASSERT(fake_sys(r, "class/power_supply/mouse/type", "Battery") == 0 &&
+	    fake_sys(r, "class/power_supply/mouse/scope", "Device") == 0 &&
+	    fake_sys(r, "class/power_supply/mouse/capacity", "9") == 0 &&
+	    fake_sys(r, "class/power_supply/BAT0/type", "Battery") == 0 &&
+	    fake_sys(r, "class/power_supply/BAT0/capacity", "60") == 0 &&
+	    fake_sys(r, "class/power_supply/BAT0/status", "Discharging") ==
+	    0 && fake_sys(r, "class/power_supply/BAT0/power_now", "12000000")
+	    == 0 && fake_sys(r, "class/power_supply/BAT0/energy_now",
+	    "30000000") == 0 && fake_sys(r,
+	    "class/power_supply/BAT0/energy_full", "50000000") == 0,
+	    "a fake battery with energy and power, a mouse's");
+	monitor_power(r, &p, 1);
+	ASSERT(p.full == 60 && p.pct == 60 && p.drain == 1 &&
+	    p.mw == 12000 && p.min == 150,
+	    "12 W from 30 Wh: 2:30 left; the mouse passed over");
+	ASSERT_STR(p.status, "Discharging", "its status");
+	ASSERT(monitor_power_every(&p, 0) == 30000 &&
+	    monitor_power_every(&p, 1) == 5000,
+	    "read again in 30 s while draining, 5 s while F8 is open");
+	monitor_power(r, &p, 0);
+	ASSERT(p.pct == 60 && p.mw == -1 && p.min == -1,
+	    "F8 closed: no draw file read");
+	ASSERT(fake_sys(r, "class/power_supply/BAT0/status", "Charging") == 0,
+	    "charging");
+	monitor_power(r, &p, 1);
+	ASSERT(p.drain == 0 && p.min == 100, "20 Wh to full at 12 W: 1:40");
+	ASSERT(monitor_power_every(&p, 0) == 300000, "on AC: 5 min");
+	ASSERT(fake_sys(r, "class/power_supply/BAT0/power_now", "x") == 0 &&
+	    fake_sys(r, "class/power_supply/BAT0/current_now", "2000000") ==
+	    0 && fake_sys(r, "class/power_supply/BAT0/voltage_now",
+	    "11000000") == 0 && fake_sys(r, "class/power_supply/BAT0/charge_now",
+	    "1000000") == 0 && fake_sys(r,
+	    "class/power_supply/BAT0/charge_full", "4000000") == 0,
+	    "charge, current and voltage");
+	monitor_power(r, &p, 1);
+	ASSERT(p.mw == 22000 && p.min == 90, "2 A at 11 V: 22 W; 3 Ah to "
+	    "full at 2 A: 1:30");
+	PASS("test_power");
+}
 
 /* The fake battery's capacity and status. */
 static int
@@ -2946,7 +3020,7 @@ battery_cases(const char *r, const char *dev)
 	    0 && fake_sys(dev, "class/power_supply/BAT0/capacity", "100") ==
 	    0 && fake_sys(dev, "class/power_supply/BAT0/status",
 	    "Not charging") == 0, "two fake batteries");
-	ASSERT(monitor_battery(dev, 0) == 0,
+	ASSERT(bat_poll(dev, 0) == 0,
 	    "a device's own battery at 1% is never the machine's, nor one "
 	    "of two at 3% beside a full one");
 	ASSERT(fake_sys(dev, "class/power_supply/BAT1/capacity", "100") ==
@@ -2954,47 +3028,43 @@ battery_cases(const char *r, const char *dev)
 	    "Not charging") == 0 && fake_sys(dev,
 	    "class/power_supply/BAT0/capacity", "3") == 0 && fake_sys(dev,
 	    "class/power_supply/BAT0/status", "Discharging") == 0 &&
-	    monitor_battery(dev, 300000) == 0,
+	    bat_poll(dev, 300000) == 0,
 	    "nor the other of the two: whichever is listed first");
 	ASSERT(fake_sys(r, "class/power_supply/AC/type", "Mains") == 0 &&
 	    fake_sys(r, "class/power_supply/AC/online", "0") == 0 &&
 	    fake_sys(r, "class/power_supply/BAT0/type", "Battery") == 0 &&
 	    fake_sys(r, "class/power_supply/BAT0/scope", "System") == 0 &&
 	    fake_bat(r, "50", "Discharging") == 0, "the fake battery");
-	ASSERT(monitor_battery(r, 400000) == 0, "50% draining: nothing");
+	ASSERT(bat_poll(r, 400000) == 0, "50% draining: nothing");
 	ASSERT(fake_bat(r, "14", "Discharging") == 0 &&
-	    monitor_battery(r, 410000) == 0,
-	    "not due: 30 s between polls while draining");
-	ASSERT(monitor_battery(r, 430000) == (int)ALERT_BATTERY_LOW,
+	    bat_poll(r, 430000) == (int)ALERT_BATTERY_LOW,
 	    "14%: the low alert");
 	ASSERT(fake_bat(r, "12", "Discharging") == 0 &&
-	    monitor_battery(r, 460000) == 0, "and once a crossing");
+	    bat_poll(r, 460000) == 0, "and once a crossing");
 	ASSERT(fake_bat(r, "5", "Discharging") == 0 &&
-	    monitor_battery(r, 490000) == (int)ALERT_BATTERY_OFF,
+	    bat_poll(r, 490000) == (int)ALERT_BATTERY_OFF,
 	    "5%: the power-off next");
 	ASSERT(fake_bat(r, "4", "Discharging") == 0 &&
-	    monitor_battery(r, 520000) == 0, "and once a crossing");
+	    bat_poll(r, 520000) == 0, "and once a crossing");
 	ASSERT(fake_sys(r, "class/power_supply/AC/online", "1") == 0 &&
 	    fake_bat(r, "20", "Charging") == 0 &&
-	    monitor_battery(r, 550000) == 0, "charging back above 15%");
-	ASSERT(fake_bat(r, "14", "Discharging") == 0 &&
-	    monitor_battery(r, 800000) == 0, "on AC, 5 min between polls");
+	    bat_poll(r, 550000) == 0, "charging back above 15%");
 	ASSERT(fake_sys(r, "class/power_supply/AC/online", "0") == 0 &&
 	    fake_bat(r, "14", "Not charging") == 0 &&
-	    monitor_battery(r, 850000) == (int)ALERT_BATTERY_LOW,
+	    bat_poll(r, 850000) == (int)ALERT_BATTERY_LOW,
 	    "AC offline, the battery 'Not charging': draining, low again");
 	ASSERT(fake_bat(r, "3", "Discharging") == 0 &&
-	    monitor_battery(r, 880000) == (int)ALERT_BATTERY_OFF,
+	    bat_poll(r, 880000) == (int)ALERT_BATTERY_OFF,
 	    "3% once: the power-off's alert, not yet the power-off");
 	ASSERT(fake_bat(r, "10", "Discharging") == 0 &&
-	    monitor_battery(r, 910000) == 0,
+	    bat_poll(r, 910000) == 0,
 	    "the next poll above 3%: no power-off (a glitch)");
 	ASSERT(fake_bat(r, "3", "Discharging") == 0 &&
-	    monitor_battery(r, 940000) == (int)ALERT_BATTERY_OFF,
+	    bat_poll(r, 940000) == (int)ALERT_BATTERY_OFF,
 	    "3% again: said again");
-	ASSERT(monitor_battery(r, 970000) == 1,
+	ASSERT(bat_poll(r, 970000) == 1,
 	    "3% on the next poll too: the power-off begun");
-	ASSERT(monitor_battery(r, 1000000) == 0, "begun once");
+	ASSERT(bat_poll(r, 1000000) == 0, "begun once");
 	PASS("test_battery");
 }
 
@@ -3003,14 +3073,17 @@ test_battery(void)
 {
 	char	r[] = "/tmp/test_battery.XXXXXX";
 	char	d[] = "/tmp/test_battery.XXXXXX";
+	char	p[] = "/tmp/test_battery.XXXXXX";
 
-	if (mkdtemp(r) == NULL || mkdtemp(d) == NULL) {
+	if (mkdtemp(r) == NULL || mkdtemp(d) == NULL || mkdtemp(p) == NULL) {
 		tally_fail("test_battery: a temp dir");
 		return;
 	}
 	battery_cases(r, d);
+	power_cases(p);
 	(void)nftw(r, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS);
 	(void)nftw(d, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS);
+	(void)nftw(p, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS);
 }
 
 /* --- The sensors' pass (#open-fans) ------------------------------------ */
@@ -3210,11 +3283,679 @@ test_sensors(void)
 	(void)nftw(p, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS);
 }
 
+
+/* --- The sensors' readers (monitor_sense) ------------------------------ */
+
+#define SENSE_SLOW_MS	1000	/* a slow read's time: a NUC's EC's */
+#define SENSE_STEP_MS	200	/* the most a loop's step may take: a loaded box */
+#define SENSE_WRITER_MS	5000	/* a slow file's writer waits so long at most */
+/* The synchronous passes' clock: past every pass before, apart. */
+static long long	sense_clock = 10000000;
+
+static long long
+sense_now(void)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+}
+
+/* root/rel a FIFO, one there before removed: its open waits for a writer. */
+static int
+sense_fifo(const char *root, const char *rel, char *path, size_t len)
+{
+	if (snprintf(path, len, "%s/%s", root, rel) >= (int)len ||
+	    (unlink(path) != 0 && errno != ENOENT) ||
+	    fake_sys(root, rel, "0") != 0 || unlink(path) != 0 ||
+	    mkfifo(path, 0644) != 0)
+		return (-1);
+	return (0);
+}
+
 /*
- * SENSOR_STATUS against a fake monitor: the request is the bare command,
- * and a good reply arrives whole; a hostile one's names with no NUL are
- * cut; an n past HELPER_SENSORS, or a kind past the last, is refused, all
- * zeroed.
+ * A slow file: root/rel a FIFO, and a writer that opens it after
+ * SENSE_SLOW_MS and writes val: its pid.  The writer opens without
+ * waiting, again until its reader is there, at most SENSE_WRITER_MS: a
+ * reader that died first never holds it, nor the test on it.
+ */
+static pid_t
+sense_slow(const char *root, const char *rel, const char *val)
+{
+	char		path[PATH_MAX];
+	long long	t0;
+	pid_t		pid;
+	int		fd;
+
+	if (sense_fifo(root, rel, path, sizeof(path)) != 0)
+		return (-1);
+	if ((pid = fork()) != 0)
+		return (pid);
+	(void)usleep(SENSE_SLOW_MS * 1000);
+	t0 = sense_now();
+	while ((fd = open(path, O_WRONLY | O_NONBLOCK | O_CLOEXEC)) < 0) {
+		if (errno != ENXIO || sense_now() - t0 > SENSE_WRITER_MS)
+			_exit(1);
+		(void)usleep(10000);
+	}
+	if (write(fd, val, strlen(val)) != (ssize_t)strlen(val))
+		_exit(1);
+	_exit(0);
+}
+
+/*
+ * One kind's slow read (rel, a FIFO): the read itself, as the loop made
+ * it before the reader, takes SENSE_SLOW_MS; with the reader of kind,
+ * each step of the monitor's loop -- its end taken, never waiting -- is
+ * back in SENSE_STEP_MS while the reader waits, and the pass arrives
+ * once the read is done.  draw: F8 open, asked of the reader, whose
+ * first pass before the ask is passed over.  *s the record.
+ */
+static void
+sense_kind(const char *r, const char *rel, const char *val, int kind,
+    int draw, struct helper_sensor_status *s, const char *what)
+{
+	static struct helper_sensor_status	sync;
+	struct pollfd				pfd;
+	long long				t0, t, worst = 0;
+	pid_t					w, pid;
+	int					fd, got = 0, st;
+
+	w = sense_slow(r, rel, val);
+	t0 = sense_now();
+	sense_clock += 10000;
+	(void)monitor_sensors(r, sense_clock, &sync);
+	monitor_power(r, &sync.p, draw);
+	t = sense_now() - t0;
+	(void)waitpid(w, &st, 0);
+	ASSERT(w > 0 && t >= SENSE_SLOW_MS - 10, what);
+	printf("  %s: the read in the loop: %lld ms\n", what, t);
+
+	w = sense_slow(r, rel, val);
+	pid = monitor_sense_start(r, kind, &fd);
+	ASSERT(w > 0 && pid > 0 && fd >= 0, "the reader starts");
+	ASSERT(!draw || monitor_sense_ask(fd, 1, 0) == 0, "F8 open, asked");
+	t0 = sense_now();
+	while (sense_now() - t0 < SENSE_SLOW_MS + 3000) {
+		t = sense_now();
+		got = monitor_sense_take(fd, s);
+		t = sense_now() - t;
+		if (t > worst)
+			worst = t;
+		if (got < 0 || (got > 0 && !(draw && s->p.mw < 0)))
+			break;
+		pfd.fd = fd;
+		pfd.events = POLLIN;
+		(void)poll(&pfd, 1, 10);	/* the loop's other work */
+	}
+	t = sense_now() - t0;
+	printf("  %s: the loop's step at most %lld ms; the pass after "
+	    "%lld ms\n", what, worst, t);
+	ASSERT(got == 1 && worst <= SENSE_STEP_MS &&
+	    t >= SENSE_SLOW_MS - 10, "the loop never waits on the read; the "
+	    "pass arrives after it");
+	ASSERT(waitpid(pid, &st, WNOHANG) == 0, "the reader lives on (its "
+	    "filter holds what it does)");
+	(void)kill(pid, SIGKILL);
+	(void)waitpid(pid, &st, 0);
+	(void)waitpid(w, &st, 0);
+	(void)close(fd);
+}
+
+/* A record on fd within ms into *s: 1, 0 none, -1 its end. */
+static int
+sense_wait(int fd, struct helper_sensor_status *s, int ms)
+{
+	struct pollfd	pfd;
+
+	pfd.fd = fd;
+	pfd.events = POLLIN;
+	pfd.revents = 0;
+	if (poll(&pfd, 1, ms) != 1)
+		return (0);
+	return (monitor_sense_take(fd, s));
+}
+
+/*
+ * A record whose size is not one, or the reader's end closed: -1.  Each
+ * reader on a quick tree: its pass at once, the hwmons' or the
+ * batteries', then, its end closed, it exits 0 -- killed by its filter
+ * it would not.
+ */
+static void
+sense_end_cases(const char *r)
+{
+	static struct helper_sensor_status	s;
+	pid_t					pid;
+	int					sv[2], fd, st;
+	char					junk[8] = { 0 };
+
+	ASSERT(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) == 0 &&
+	    monitor_sense_take(sv[0], &s) == 0 &&
+	    send(sv[1], junk, sizeof(junk), 0) == (ssize_t)sizeof(junk) &&
+	    monitor_sense_take(sv[0], &s) == -1, "a short record: -1");
+	(void)close(sv[1]);
+	ASSERT(monitor_sense_take(sv[0], &s) == -1, "its end: -1");
+	(void)close(sv[0]);
+	ASSERT(fake_sys(r, "class/hwmon/hwmon0/name", "it8628") == 0 &&
+	    fake_sys(r, "class/hwmon/hwmon0/fan1_input", "1250") == 0 &&
+	    fake_sys(r, "class/power_supply/BAT0/type", "Battery") == 0 &&
+	    fake_sys(r, "class/power_supply/BAT0/capacity", "88") == 0,
+	    "a quick fake tree");
+	pid = monitor_sense_start(r, MONITOR_SENSE_HW, &fd);
+	ASSERT(pid > 0 && sense_wait(fd, &s, 3000) == 1 && s.n == 1 &&
+	    s.s[0].value == 1250, "the hwmons' reader's first pass at once");
+	(void)close(fd);
+	ASSERT(waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+	    WEXITSTATUS(st) == 0, "its end closed, the reader exits 0");
+	pid = monitor_sense_start(r, MONITOR_SENSE_BAT, &fd);
+	ASSERT(pid > 0 && sense_wait(fd, &s, 3000) == 1 && s.n == 0 &&
+	    s.p.full == 88 && s.p.pct == 88,
+	    "the battery's reader's first pass at once, the battery alone");
+	(void)close(fd);
+	ASSERT(waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+	    WEXITSTATUS(st) == 0, "its end closed, the reader exits 0");
+}
+
+/*
+ * The battery's reader asked (#open-wake-3): on AC its next read is 5 min
+ * on, so a change waits; a fresh read asked (a power_supply uevent) comes
+ * at once; F8 open, its draw read and sent at once.
+ */
+static void
+sense_ask_cases(const char *r)
+{
+	static struct helper_sensor_status	s;
+	pid_t					pid;
+	int					fd, st;
+
+	ASSERT(fake_sys(r, "class/power_supply/BAT0/type", "Battery") == 0 &&
+	    fake_sys(r, "class/power_supply/BAT0/capacity", "80") == 0 &&
+	    fake_sys(r, "class/power_supply/BAT0/status", "Charging") == 0 &&
+	    fake_sys(r, "class/power_supply/BAT0/power_now", "7000000") ==
+	    0, "a fake battery on AC");
+	pid = monitor_sense_start(r, MONITOR_SENSE_BAT, &fd);
+	ASSERT(pid > 0 && sense_wait(fd, &s, 3000) == 1 && s.p.full == 80 &&
+	    s.p.mw == -1, "its first pass: no draw read, F8 closed");
+	ASSERT(fake_sys(r, "class/power_supply/BAT0/capacity", "81") == 0 &&
+	    sense_wait(fd, &s, 1500) == 0, "on AC: no read for 5 min");
+	ASSERT(monitor_sense_ask(fd, 0, 1) == 0 &&
+	    sense_wait(fd, &s, 3000) == 1 && s.p.full == 81 && s.p.mw == -1,
+	    "a fresh read asked: at once");
+	ASSERT(monitor_sense_ask(fd, 1, 0) == 0 &&
+	    sense_wait(fd, &s, 3000) == 1 && s.p.mw == 7000,
+	    "F8 opened: its draw at once");
+	(void)close(fd);
+	(void)waitpid(pid, &st, 0);
+	PASS("the battery's reader: AC's rate, a fresh read, F8's draw");
+}
+
+/* /proc/pid/status's line key into v: 0, or -1. */
+static int
+sense_proc(pid_t pid, const char *key, char *v, size_t len)
+{
+	char	path[64], line[256];
+	FILE	*f;
+	size_t	kl = strlen(key);
+	int	rv = -1;
+
+	(void)snprintf(path, sizeof(path), "/proc/%d/status", (int)pid);
+	if ((f = fopen(path, "re")) == NULL)
+		return (-1);
+	while (fgets(line, sizeof(line), f) != NULL)
+		if (strncmp(line, key, kl) == 0 && line[kl] == ':') {
+			(void)snprintf(v, len, "%s", line + kl + 1 +
+			    strspn(line + kl + 1, " \t"));
+			v[strcspn(v, "\n")] = '\0';
+			rv = 0;
+			break;
+		}
+	(void)fclose(f);
+	return (rv);
+}
+
+/*
+ * The reader's cage.  A hwmon whose link points out of the tree: read
+ * from the loop, not from the reader -- as root it is chrooted to the
+ * tree, else Landlock reads the tree alone.  Its no_new_privs and its
+ * filter; as root SENSE_UID with CAP_DAC_READ_SEARCH alone, and a 0400
+ * root file read through that; else no capability at all.  A cage that
+ * fails (its tree not there) exits MONITOR_SENSE_CAGE.
+ */
+static void
+sense_cage_cases(const char *r, const char *out)
+{
+	static struct helper_sensor_status	s;
+	char					link[PATH_MAX], v[64];
+	pid_t					pid;
+	int					fd, st, root = geteuid() == 0;
+	long					abi;
+
+	abi = syscall(SYS_landlock_create_ruleset, NULL, 0,
+	    LANDLOCK_CREATE_RULESET_VERSION);
+	if (!root && abi < 1) {
+		tally_skip_note(1, "the reader's cage: not root and no "
+		    "Landlock here");
+		return;
+	}
+	ASSERT(fake_sys(out, "name", "it8628") == 0 &&
+	    fake_sys(out, "temp1_input", "33000") == 0 &&
+	    fake_sys(r, "class/hwmon/.keep", "") == 0 &&
+	    snprintf(link, sizeof(link), "%s/class/hwmon/hwmon0", r) <
+	    (int)sizeof(link) && symlink(out, link) == 0,
+	    "a hwmon linked out of the tree");
+	sense_clock += 10000;
+	ASSERT(monitor_sensors(r, sense_clock, &s) == 1 && s.n == 1 &&
+	    s.s[0].value == 33000, "the loop reads through the link");
+	pid = monitor_sense_start(r, MONITOR_SENSE_HW, &fd);
+	ASSERT(pid > 0 && sense_wait(fd, &s, 3000) == 1 && s.n == 0,
+	    "the reader does not: nothing out of its tree opens");
+	ASSERT(sense_proc(pid, "NoNewPrivs", v, sizeof(v)) == 0 &&
+	    strcmp(v, "1") == 0 && sense_proc(pid, "Seccomp", v,
+	    sizeof(v)) == 0 && strcmp(v, "2") == 0,
+	    "no_new_privs, and its filter");
+	if (root) {
+		ASSERT(sense_proc(pid, "Uid", v, sizeof(v)) == 0 &&
+		    (unsigned long)strtoul(v, NULL, 10) == SENSE_UID &&
+		    sense_proc(pid, "CapEff", v, sizeof(v)) == 0 &&
+		    strtoull(v, NULL, 16) == 1ULL << CAP_DAC_READ_SEARCH,
+		    "root: SENSE_UID, CAP_DAC_READ_SEARCH alone");
+	} else
+		ASSERT(sense_proc(pid, "CapEff", v, sizeof(v)) == 0 &&
+		    strtoull(v, NULL, 16) == 0, "no capability");
+	(void)close(fd);
+	(void)waitpid(pid, &st, 0);
+	if (root) {
+		ASSERT(unlink(link) == 0 &&
+		    fake_sys(r, "class/hwmon/hwmon0/name", "it8628") == 0 &&
+		    fake_sys(r, "class/hwmon/hwmon0/temp1_input", "41000") ==
+		    0 && snprintf(link, sizeof(link),
+		    "%s/class/hwmon/hwmon0/temp1_input", r) <
+		    (int)sizeof(link) && chmod(link, 0400) == 0,
+		    "a root file, 0400");
+		pid = monitor_sense_start(r, MONITOR_SENSE_HW, &fd);
+		ASSERT(pid > 0 && sense_wait(fd, &s, 3000) == 1 && s.n == 1 &&
+		    s.s[0].value == 41000,
+		    "root: read through CAP_DAC_READ_SEARCH, as RAPL's");
+		(void)close(fd);
+		(void)waitpid(pid, &st, 0);
+	}
+	pid = monitor_sense_start("/nonexistent/test_sense", MONITOR_SENSE_BAT,
+	    &fd);
+	ASSERT(pid > 0 && sense_wait(fd, &s, 3000) == -1 &&
+	    waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+	    WEXITSTATUS(st) == MONITOR_SENSE_CAGE,
+	    "a cage that fails: MONITOR_SENSE_CAGE, no record");
+	(void)close(fd);
+	printf("  the cage: %s\n", root ? "chroot, SENSE_UID" : "Landlock");
+	PASS("the reader's cage: its tree alone");
+}
+
+/* Steps until done says so or ms pass: done's last. */
+static int
+sense_until(const char *r, int ms, int late, struct monitor_sense_view *v,
+    int (*done)(const struct monitor_sense_view *))
+{
+	long long	t0 = sense_now();
+
+	do {
+		monitor_sense_step(r, 100, late, v);
+		if (done(v))
+			return (1);
+	} while (sense_now() - t0 < ms);
+	return (0);
+}
+
+static int	sense_want;	/* what the next done waits for */
+static pid_t	sense_old;	/* a reader killed: its pid */
+
+static int
+sense_both(const struct monitor_sense_view *v)
+{
+	return (v->n == 1 && v->p.full == sense_want);
+}
+
+static int
+sense_bat_is(const struct monitor_sense_view *v)
+{
+	return (v->p.full == sense_want);
+}
+
+static int
+sense_bat_down(const struct monitor_sense_view *v)
+{
+	return (v->pid[MONITOR_SENSE_BAT] == -1 &&
+	    v->fd[MONITOR_SENSE_BAT] == -1 && v->down_said[MONITOR_SENSE_BAT]);
+}
+
+static int
+sense_bat_back(const struct monitor_sense_view *v)
+{
+	return (v->pid[MONITOR_SENSE_BAT] > 0 &&
+	    !v->down_said[MONITOR_SENSE_BAT] && v->p.full == sense_want);
+}
+
+static int
+sense_hw_up(const struct monitor_sense_view *v)
+{
+	return (v->pid[MONITOR_SENSE_HW] > 0 &&
+	    v->pid[MONITOR_SENSE_HW] != sense_old);
+}
+
+static int
+sense_unread(const struct monitor_sense_view *v)
+{
+	return (v->unread_said);
+}
+
+static int
+sense_caged(const struct monitor_sense_view *v)
+{
+	return (v->cage_said[MONITOR_SENSE_BAT]);
+}
+
+/*
+ * The monitor's side (monitor_sense_step, its loop's steps): both readers
+ * started, their records kept; the battery judged on each record, a
+ * uevent's fresh read among them; a reader killed: reaped, said once,
+ * started again after its wait, which doubled, and back to 5 s on its
+ * record; a hwmon stuck in its read never holds the battery's; a battery
+ * stuck, unread once past its due (ALERT_BATTERY_UNREAD); a cage that
+ * fails, ALERT_BATTERY_CAGE once, and no unread beside it.
+ */
+static void
+sense_monitor_cases(const char *r)
+{
+	struct monitor_sense_view	v;
+	char				path[PATH_MAX];
+	pid_t				pid;
+
+	monitor_sense_stop();
+	ASSERT(fake_sys(r, "class/hwmon/hwmon0/name", "it8628") == 0 &&
+	    fake_sys(r, "class/hwmon/hwmon0/fan1_input", "1250") == 0 &&
+	    fake_sys(r, "class/power_supply/BAT0/type", "Battery") == 0 &&
+	    fake_sys(r, "class/power_supply/BAT0/capacity", "50") == 0 &&
+	    fake_sys(r, "class/power_supply/BAT0/status", "Discharging") == 0,
+	    "a fake tree, a battery draining");
+	sense_want = 50;
+	ASSERT(sense_until(r, 3000, 0, &v, sense_both) &&
+	    v.pid[MONITOR_SENSE_HW] > 0 && v.pid[MONITOR_SENSE_BAT] > 0 &&
+	    v.v0 == 1250 && v.judged == 0 && v.wait[MONITOR_SENSE_BAT] == 5000,
+	    "both readers started, both records kept, 50% judged: nothing");
+	ASSERT(fake_sys(r, "class/power_supply/BAT0/capacity", "14") == 0,
+	    "14%");
+	monitor_sense_uevent();
+	sense_want = 14;
+	ASSERT(sense_until(r, 3000, 0, &v, sense_bat_is) &&
+	    v.judged == (int)ALERT_BATTERY_LOW,
+	    "a uevent: a fresh read, judged on its record: the low alert");
+	PASS("the monitor: the readers' records, the battery judged on them");
+
+	pid = v.pid[MONITOR_SENSE_BAT];
+	ASSERT(kill(pid, SIGKILL) == 0 &&
+	    sense_until(r, 2000, 0, &v, sense_bat_down) &&
+	    v.wait[MONITOR_SENSE_BAT] == 10000,
+	    "the battery's reader killed: reaped, said, its wait doubled");
+	ASSERT(fake_sys(r, "class/power_supply/BAT0/capacity", "16") == 0,
+	    "16%");
+	sense_want = 16;
+	ASSERT(sense_until(r, 8000, 0, &v, sense_bat_back) &&
+	    v.pid[MONITOR_SENSE_BAT] != pid &&
+	    v.wait[MONITOR_SENSE_BAT] == 5000,
+	    "started again after 5 s; its record: back, its wait 5 s again");
+	PASS("the monitor: a reader's end, its restart and backoff");
+
+	sense_old = v.pid[MONITOR_SENSE_HW];
+	ASSERT(sense_fifo(r, "class/hwmon/hwmon0/fan1_input", path,
+	    sizeof(path)) == 0 && kill(sense_old, SIGKILL) == 0,
+	    "a hwmon stuck, its reader killed");
+	ASSERT(sense_until(r, 8000, 0, &v, sense_hw_up) &&
+	    v.down_said[MONITOR_SENSE_HW], "started again, stuck in its read");
+	ASSERT(fake_sys(r, "class/power_supply/BAT0/capacity", "13") == 0,
+	    "13%");
+	monitor_sense_uevent();
+	sense_want = 13;
+	ASSERT(sense_until(r, 8000, 0, &v, sense_bat_is) &&
+	    v.down_said[MONITOR_SENSE_HW],
+	    "the battery read beside it, at once");
+	PASS("the monitor: a hwmon stuck never holds the battery");
+
+	ASSERT(sense_fifo(r, "class/power_supply/BAT0/capacity", path,
+	    sizeof(path)) == 0, "the battery stuck");
+	monitor_sense_uevent();
+	ASSERT(sense_until(r, 9000, 1000, &v, sense_unread) &&
+	    v.alert == ALERT_BATTERY_UNREAD && v.p.full == 13,
+	    "no record past its due: ALERT_BATTERY_UNREAD, the last kept");
+	monitor_sense_stop();
+	PASS("the monitor: a battery unread, said");
+
+	if (geteuid() != 0 && syscall(SYS_landlock_create_ruleset, NULL, 0,
+	    LANDLOCK_CREATE_RULESET_VERSION) < 1) {
+		tally_skip_note(1, "a cage that fails: not root and no "
+		    "Landlock here");
+		return;
+	}
+	ASSERT(sense_until("/nonexistent/test_sense", 3000, 1000, &v,
+	    sense_caged) && v.alert == ALERT_BATTERY_CAGE &&
+	    !v.unread_said, "a cage that fails: ALERT_BATTERY_CAGE");
+	monitor_sense_step("/nonexistent/test_sense", 1500, 1000, &v);
+	ASSERT(v.alert == ALERT_BATTERY_CAGE && !v.unread_said,
+	    "and no unread beside it");
+	monitor_sense_stop();
+	PASS("the monitor: a battery reader's cage failed, said once");
+}
+
+/*
+ * Each slow kind (#open-fans, #open-wake-3): a hwmon's reading (a NUC's
+ * EC), a RAPL zone's energy, a battery's capacity and its power (F8
+ * open); then the ends, the asks, the cage and the monitor's side.
+ */
+static void
+test_sense(void)
+{
+	static struct helper_sensor_status	s;
+	char	h[] = "/tmp/test_sense.XXXXXX";
+	char	z[] = "/tmp/test_sense.XXXXXX";
+	char	b[] = "/tmp/test_sense.XXXXXX";
+	char	w[] = "/tmp/test_sense.XXXXXX";
+	char	e[] = "/tmp/test_sense.XXXXXX";
+	char	a[] = "/tmp/test_sense.XXXXXX";
+	char	c[] = "/tmp/test_sense.XXXXXX";
+	char	o[] = "/tmp/test_sense.XXXXXX";
+	char	m[] = "/tmp/test_sense.XXXXXX";
+
+	if (mkdtemp(h) == NULL || mkdtemp(z) == NULL || mkdtemp(b) == NULL ||
+	    mkdtemp(w) == NULL || mkdtemp(e) == NULL || mkdtemp(a) == NULL ||
+	    mkdtemp(c) == NULL || mkdtemp(o) == NULL || mkdtemp(m) == NULL) {
+		tally_fail("test_sense: a temp dir");
+		return;
+	}
+	ASSERT(fake_sys(h, "class/hwmon/hwmon0/name", "intel_nuc_ec") == 0,
+	    "the fake EC");
+	sense_kind(h, "class/hwmon/hwmon0/temp1_input", "42000\n",
+	    MONITOR_SENSE_HW, 0, &s, "a hwmon's reading");
+	ASSERT(s.n == 1 && s.s[0].value == 42000, "the EC's reading");
+	sense_kind(z, "class/powercap/intel-rapl:0/energy_uj", "1000\n",
+	    MONITOR_SENSE_HW, 0, &s, "a RAPL zone's energy");
+	ASSERT(s.n == 1 && s.s[0].hwmon == HELPER_SENSOR_POWERCAP,
+	    "the zone's row");
+	ASSERT(fake_sys(b, "class/power_supply/BAT0/type", "Battery") == 0 &&
+	    fake_sys(b, "class/power_supply/BAT0/status", "Full") == 0,
+	    "the fake battery");
+	sense_kind(b, "class/power_supply/BAT0/capacity", "97\n",
+	    MONITOR_SENSE_BAT, 0, &s, "a battery's capacity");
+	ASSERT(s.p.full == 97 && s.p.pct == 97, "the battery's percent");
+	ASSERT(fake_sys(w, "class/power_supply/BAT0/type", "Battery") == 0 &&
+	    fake_sys(w, "class/power_supply/BAT0/capacity", "50") == 0 &&
+	    fake_sys(w, "class/power_supply/BAT0/status", "Discharging") == 0,
+	    "the fake battery");
+	sense_kind(w, "class/power_supply/BAT0/power_now", "5000000\n",
+	    MONITOR_SENSE_BAT, 1, &s, "a battery's power, F8 open");
+	ASSERT(s.p.mw == 5000, "its draw");
+	sense_end_cases(e);
+	PASS("test_sense");
+	sense_ask_cases(a);
+	sense_cage_cases(c, o);
+	sense_monitor_cases(m);
+	(void)nftw(h, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS);
+	(void)nftw(z, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS);
+	(void)nftw(b, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS);
+	(void)nftw(w, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS);
+	(void)nftw(e, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS);
+	(void)nftw(a, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS);
+	(void)nftw(c, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS);
+	(void)nftw(o, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS);
+	(void)nftw(m, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS);
+}
+
+/* --- The calls not waited on (privsep_async_*) ------------------------- */
+
+static int	async_rc[4], async_n;
+
+static void
+async_done_a(int rc)
+{
+	async_rc[async_n++ & 3] = rc;
+}
+
+static void
+async_done_b(int rc)
+{
+	async_rc[async_n++ & 3] = 100 + rc;
+}
+
+static int	async_watched;
+
+static void
+async_watch(int on)
+{
+	async_watched = on;
+}
+
+/*
+ * A fake monitor slow to answer, as one whose loop is held: the call
+ * returns at once, its reply taken once the end is readable, its done
+ * called then with the record; one queued skips (pending); two queued
+ * come in order, GPU_TOP after SENSOR_STATUS; a sync call takes them
+ * first; the stream lost: each queued done with -1.  The loop is told
+ * when to watch the end.
+ */
+static void
+test_async(void)
+{
+	static struct helper_sensor_status	s, sent;
+	static struct helper_gpu_top		t, gt;
+	struct helper_resp			resp;
+	struct helper_cmd			cmd;
+	struct helper_sensor_req		req;
+	struct helper_gpu_top_req		greq;
+	struct pollfd				pfd;
+	long long				t0, took;
+	pid_t					pid;
+	int					sv[2], st;
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		ASSERT(0, "socketpair");
+	if ((pid = fork()) == 0) {
+		(void)close(sv[0]);
+		memset(&resp, 0, sizeof(resp));
+		resp.magic = HELPER_MAGIC_RESP;
+		resp.pid = -1;
+		/* SENSOR_STATUS, then GPU_TOP, each answered 1 s late. */
+		if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+		    cmd.op != HELPER_OP_SENSOR_STATUS ||
+		    fake_readn(sv[1], &req, sizeof(req)) != 0 || req.f8 != 1 ||
+		    fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+		    cmd.op != HELPER_OP_GPU_TOP ||
+		    fake_readn(sv[1], &greq, sizeof(greq)) != 0)
+			_exit(1);
+		(void)usleep(SENSE_SLOW_MS * 1000);
+		memset(&sent, 0, sizeof(sent));
+		sent.n = 1;
+		sent.s[0].value = 4242;
+		sent.p.full = sent.p.pct = 77;
+		memset(&gt, 0, sizeof(gt));
+		if (write(sv[1], &resp, sizeof(resp)) != (ssize_t)sizeof(resp) ||
+		    write(sv[1], &sent, sizeof(sent)) != (ssize_t)sizeof(sent) ||
+		    write(sv[1], &resp, sizeof(resp)) != (ssize_t)sizeof(resp) ||
+		    write(sv[1], &gt, HELPER_GPU_TOP_HEAD) !=
+		    (ssize_t)HELPER_GPU_TOP_HEAD)
+			_exit(1);
+		/* Then a queued one, a sync call behind it, then the end. */
+		if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+		    fake_readn(sv[1], &req, sizeof(req)) != 0)
+			_exit(1);
+		sent.s[0].value = 1;
+		if (write(sv[1], &resp, sizeof(resp)) != (ssize_t)sizeof(resp) ||
+		    write(sv[1], &sent, sizeof(sent)) != (ssize_t)sizeof(sent))
+			_exit(1);
+		if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+		    fake_readn(sv[1], &req, sizeof(req)) != 0)
+			_exit(1);
+		sent.s[0].value = 2;
+		if (write(sv[1], &resp, sizeof(resp)) != (ssize_t)sizeof(resp) ||
+		    write(sv[1], &sent, sizeof(sent)) != (ssize_t)sizeof(sent))
+			_exit(1);
+		if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+		    fake_readn(sv[1], &req, sizeof(req)) != 0 ||
+		    fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+		    fake_readn(sv[1], &greq, sizeof(greq)) != 0)
+			_exit(1);
+		_exit(0);	/* the last two: never answered */
+	}
+	(void)close(sv[1]);
+	privsep_monitor_fd = sv[0];
+	privsep_async_watch = async_watch;
+	async_n = 0;
+	t0 = sense_now();
+	ASSERT(privsep_async_sensor_status(&s, 1, async_done_a) == 0 &&
+	    async_watched == 1 && privsep_async_pending(async_done_a) &&
+	    !privsep_async_pending(async_done_b) &&
+	    privsep_async_gpu_top(&t, HELPER_GPU_TOP_ENGINES,
+	    async_done_b) == 0, "two calls sent, queued, the end watched");
+	took = sense_now() - t0;
+	printf("  a monitor 1 s slow: the calls returned in %lld ms\n", took);
+	ASSERT(took <= SENSE_STEP_MS && async_n == 0,
+	    "neither waits on the monitor");
+	pfd.fd = sv[0];
+	pfd.events = POLLIN;
+	ASSERT(poll(&pfd, 1, 0) == 0, "nothing yet to take");
+	ASSERT(poll(&pfd, 1, 5000) == 1 && privsep_async_take() == 1 &&
+	    async_n == 1 && async_rc[0] == 0 && s.n == 1 &&
+	    s.s[0].value == 4242 && s.p.full == 77 &&
+	    sense_now() - t0 >= SENSE_SLOW_MS - 10,
+	    "the reply, when it comes: taken, done called, the record in");
+	ASSERT(privsep_async_pending(async_done_b) && async_watched == 1 &&
+	    poll(&pfd, 1, 5000) == 1 && privsep_async_take() == 1 &&
+	    async_n == 2 && async_rc[1] == 100 && async_watched == 0 &&
+	    !privsep_async_pending(async_done_b),
+	    "the second in order; none queued: the end not watched");
+	ASSERT(privsep_async_sensor_status(&s, 0, async_done_a) == 0 &&
+	    privsep_sensor_status(&sent, 0) == 0 && async_n == 3 &&
+	    async_rc[2] == 0 && s.s[0].value == 1 && sent.s[0].value == 2,
+	    "a sync call takes the queued reply first, then its own");
+	ASSERT(privsep_async_sensor_status(&s, 0, async_done_a) == 0 &&
+	    privsep_async_gpu_top(&t, HELPER_GPU_TOP_ENGINES,
+	    async_done_b) == 0 && waitpid(pid, &st, 0) == pid &&
+	    WIFEXITED(st) && WEXITSTATUS(st) == 0, "the monitor gone");
+	ASSERT(privsep_async_take() == -1 && async_n == 5 &&
+	    async_rc[3] == -1 && async_rc[0] == 99 && async_watched == 0 &&
+	    !privsep_async_pending(async_done_a) &&
+	    !privsep_async_pending(async_done_b),
+	    "the stream lost: each queued done with -1, none left");
+	privsep_async_watch = NULL;
+	privsep_monitor_fd = -1;
+	(void)close(sv[0]);
+	ASSERT(privsep_async_sensor_status(&s, 0, async_done_a) == -1,
+	    "no monitor: -1");
+	PASS("test_async");
+}
+
+/*
+ * SENSOR_STATUS against a fake monitor: the request is the command and
+ * its body, F8 open or not, and a good reply arrives whole, its battery too; a hostile one's names
+ * and status with no NUL are cut; an n past HELPER_SENSORS, a kind past
+ * the last, or a percent past 100, is refused, all zeroed.
  */
 static void
 test_sensor_status(void)
@@ -3222,10 +3963,11 @@ test_sensor_status(void)
 	static struct helper_sensor_status	s, sent;
 	struct helper_resp			resp;
 	struct helper_cmd			cmd;
+	struct helper_sensor_req		req;
 	pid_t					pid;
 	int					sv[2], i, status, rv;
 
-	for (i = 0; i < 4; i++) {
+	for (i = 0; i < 6; i++) {
 		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
 			ASSERT(0, "socketpair");
 		if ((pid = fork()) == 0) {
@@ -3233,7 +3975,9 @@ test_sensor_status(void)
 			if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
 			    cmd.magic != HELPER_MAGIC_REQ ||
 			    cmd.version != HELPER_VERSION ||
-			    cmd.op != HELPER_OP_SENSOR_STATUS)
+			    cmd.op != HELPER_OP_SENSOR_STATUS ||
+			    fake_readn(sv[1], &req, sizeof(req)) != 0 ||
+			    req.f8 != (uint32_t)(i == 0))
 				_exit(1);
 			memset(&resp, 0, sizeof(resp));
 			resp.magic = HELPER_MAGIC_RESP;
@@ -3250,15 +3994,29 @@ test_sensor_status(void)
 			sent.s[1].kind = HELPER_SENSOR_TEMP;
 			sent.s[1].chan = 3;
 			sent.s[1].value = HELPER_SENSOR_UNREAD;
+			sent.p.full = 80;
+			sent.p.drain = 1;
+			sent.p.pct = 72;
+			sent.p.mw = 9100;
+			sent.p.min = 185;
+			(void)snprintf(sent.p.status, HELPER_POWER_STATUS,
+			    "Discharging");
 			switch (i) {
 			case 1:
 				memset(sent.s[1].name, 'x', HELPER_SENSOR_NAME);
+				memset(sent.p.status, 'x', HELPER_POWER_STATUS);
 				break;
 			case 2:
 				sent.n = HELPER_SENSORS + 1;
 				break;
 			case 3:
 				sent.s[1].kind = HELPER_SENSOR_KINDS;
+				break;
+			case 4:
+				sent.p.pct = 101;
+				break;
+			case 5:
+				sent.p.full = -2;
 				break;
 			default:
 				break;
@@ -3272,7 +4030,7 @@ test_sensor_status(void)
 		}
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
-		rv = privsep_sensor_status(&s);
+		rv = privsep_sensor_status(&s, i == 0);
 		privsep_monitor_fd = -1;
 		(void)close(sv[0]);
 		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
@@ -3288,18 +4046,24 @@ test_sensor_status(void)
 			    s.s[1].value == HELPER_SENSOR_UNREAD,
 			    "the reply arrives whole");
 			ASSERT_STR(s.s[1].name, "it8628", "a hwmon's name");
+			ASSERT(s.p.full == 80 && s.p.drain == 1 &&
+			    s.p.pct == 72 && s.p.mw == 9100 && s.p.min == 185,
+			    "the battery arrives whole");
+			ASSERT_STR(s.p.status, "Discharging", "its status");
 		} else if (i == 1) {
 			ASSERT(rv == 0, "a reply with a long name is taken");
-			ASSERT(strlen(s.s[1].name) == HELPER_SENSOR_NAME - 1,
-			    "a name with no NUL is cut, not read past");
+			ASSERT(strlen(s.s[1].name) == HELPER_SENSOR_NAME - 1 &&
+			    strlen(s.p.status) == HELPER_POWER_STATUS - 1,
+			    "a name or a status with no NUL is cut, not read "
+			    "past");
 		} else
 			ASSERT(rv == -1 && s.n == 0 && s.s[0].chan == 0 &&
-			    s.s[0].name[0] == '\0',
-			    "an n past HELPER_SENSORS, a kind past the last: "
-			    "refused, zeroed");
+			    s.s[0].name[0] == '\0' && s.p.pct == 0,
+			    "an n past HELPER_SENSORS, a kind past the last, a "
+			    "percent past 100 or below -1: refused, zeroed");
 	}
 	privsep_monitor_fd = -1;
-	ASSERT(privsep_sensor_status(&s) == -1 && s.n == 0,
+	ASSERT(privsep_sensor_status(&s, 0) == -1 && s.n == 0,
 	    "no monitor: -1 and nothing");
 	PASS("test_sensor_status");
 }

@@ -53,7 +53,11 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		59	/* v59: SENSOR_STATUS's rapl
+#define HELPER_VERSION		61	/* v61: SENSOR_STATUS's body,
+					 * f8;
+					 * v60: SENSOR_STATUS's
+					 * batteries, p;
+					 * v59: SENSOR_STATUS's rapl
 					 * row, the CPU's power;
 					 * v58: SENSOR_STATUS, every
 					 * hwmon reading, FAN_STATUS's;
@@ -928,7 +932,9 @@ _Static_assert(sizeof(struct helper_device) ==
 
 /*
  * SENSOR_STATUS (the dom0's F8 panel, doc/open-questions.html #open-fans):
- * no request body; the reply is a helper_resp (status 0, no fd, no error)
+ * the body, helper_sensor_req: f8 1 while F8 is open, so the reader reads
+ * the batteries' draw, each MONITOR_SENSOR_MS, as F8 shows them; the
+ * reply is a helper_resp (status 0, no fd, no error)
  * then this, zeroed and filled: every reading the kernel has, each
  * hwmon's fanN_input, tempN_input, inN_input, currN_input and
  * powerN_input, as the monitor read them on its last pass (each
@@ -940,9 +946,16 @@ _Static_assert(sizeof(struct helper_device) ==
  * hwmon's own unit (rpm, millidegrees C, mV, mA, uW),
  * HELPER_SENSOR_UNREAD where the read failed (a rapl zone's first pass),
  * or HELPER_SENSOR_ASLEEP where its device is runtime-suspended and was
- * not read.  The compositor
- * refuses an n past HELPER_SENSORS or a kind past the last, and makes
- * each name NUL-terminated.
+ * not read.  Then the batteries, p, from the battery reader's last pass:
+ * the fullest system battery's percent and whether one drains (the
+ * monitor's battery poll), the first's percent, status, and, while F8
+ * is open, its draw and time left.  The monitor's reader children read
+ * them (privsep.c, monitor_sense): one the hwmons and RAPL, one the
+ * batteries; the monitor hands on the last record of each.
+ * helper_sensor_status_ok refuses an n past HELPER_SENSORS, a kind past
+ * the last or a percent past 100, and makes each name and the status
+ * NUL-terminated: the monitor's check of its readers' records, the
+ * compositor's of the monitor's.
  */
 #define HELPER_SENSORS		128
 #define HELPER_SENSOR_NAME	32
@@ -965,16 +978,34 @@ struct helper_sensor {
 	uint32_t	pad;			/* 0 */
 	int64_t		value;			/* or HELPER_SENSOR_UNREAD */
 };
+#define HELPER_POWER_STATUS	16
+struct helper_power {
+	int32_t		full;		/* the fullest system battery's %, -1 */
+	uint32_t	drain;		/* 1: one discharges, or AC is offline */
+	int32_t		pct;		/* the first system battery's %, -1 */
+	uint32_t	pad;		/* 0 */
+	int64_t		mw;		/* its draw in mW, or -1 */
+	int64_t		min;		/* its minutes to empty or full, or -1 */
+	char		status[HELPER_POWER_STATUS];	/* its status */
+};
 struct helper_sensor_status {
 	uint32_t		n;		/* <= HELPER_SENSORS */
 	uint32_t		pad;		/* 0 */
 	struct helper_sensor	s[HELPER_SENSORS];
+	struct helper_power	p;
 };
 _Static_assert(sizeof(struct helper_sensor) == HELPER_SENSOR_NAME + 24,
     "helper_sensor is packed");
+_Static_assert(sizeof(struct helper_power) == 32 + HELPER_POWER_STATUS,
+    "helper_power is packed");
 _Static_assert(sizeof(struct helper_sensor_status) ==
-    8 + HELPER_SENSORS * sizeof(struct helper_sensor),
-    "helper_sensor_status is packed");
+    8 + HELPER_SENSORS * sizeof(struct helper_sensor) +
+    sizeof(struct helper_power), "helper_sensor_status is packed");
+struct helper_sensor_req {
+	uint32_t	f8;		/* 1: F8 is open */
+};
+_Static_assert(sizeof(struct helper_sensor_req) == 4,
+    "helper_sensor_req is packed");
 
 /*
  * FW_STATUS (the dom0's F8 panel, F9 and F1's About): no request body; the
@@ -1254,5 +1285,8 @@ int	helper_req_serialize(const struct session_config *cfg,
 int	helper_req_deserialize(const struct helper_req *hdr,
 	    const uint8_t *strtab, size_t strtab_len,
 	    struct session_config *cfg, char *errbuf, size_t errlen);
+
+/* A SENSOR_STATUS record checked, its strings ended: 0, or -1 (above). */
+int	helper_sensor_status_ok(struct helper_sensor_status *s);
 
 #endif /* _SESSION_HELPER_H_ */

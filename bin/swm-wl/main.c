@@ -404,20 +404,35 @@ the_end(void)
 }
 
 /*
- * The privsep monitor's end of the control socketpair hung up: the
- * root monitor is gone, so privileged session operations are dead and
- * root-owned session children have no keeper.  Shut down cleanly.
+ * The privsep monitor's end of the control socketpair: readable while a
+ * reply to a call not waited on is to come (privsep_async_watch), one
+ * taken (privsep_async_take).  Hung up: the root monitor is gone, so
+ * privileged session operations are dead and root-owned session
+ * children have no keeper.  Shut down cleanly.
  */
 static int
 privsep_monitor_hup_handler(int fd, uint32_t mask, void *data)
 {
 	(void)fd;
-	(void)mask;
 	(void)data;
 
+	if ((mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) == 0) {
+		if (mask & WL_EVENT_READABLE)
+			(void)privsep_async_take();
+		return (0);
+	}
 	warnx("privsep monitor died; shutting down");
 	wl_display_terminate(wl_dpy);
 	return (0);
+}
+
+/* A reply to come, or none: the monitor's end watched readable, or not. */
+static void
+privsep_monitor_watch(int on)
+{
+	if (privsep_watch_source != NULL)
+		(void)wl_event_source_fd_update(privsep_watch_source,
+		    on ? WL_EVENT_READABLE : 0);
 }
 
 /*
@@ -10404,6 +10419,8 @@ main(int argc, char **argv)
 		    0, privsep_monitor_hup_handler, NULL);
 		if (privsep_watch_source == NULL)
 			warnx("failed to watch privsep monitor fd");
+		else
+			privsep_async_watch = privsep_monitor_watch;
 	}
 
 	/*
@@ -11059,8 +11076,10 @@ main(int argc, char **argv)
 		wl_event_source_remove(sigterm_source);
 	if (sighup_source != NULL)
 		wl_event_source_remove(sighup_source);
+	privsep_async_watch = NULL;
 	if (privsep_watch_source != NULL)
 		wl_event_source_remove(privsep_watch_source);
+	privsep_watch_source = NULL;
 	bar_extra_stop();
 	if (bar_timer != NULL)
 		wl_event_source_remove(bar_timer);

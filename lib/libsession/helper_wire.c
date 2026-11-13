@@ -424,3 +424,20 @@ trunc:
 		(void)snprintf(errbuf, errlen, "string table truncated");
 	return (-1);
 }
+
+int
+helper_sensor_status_ok(struct helper_sensor_status *s)
+{
+	uint32_t	i;
+
+	if (s->n > HELPER_SENSORS || s->p.full < -1 || s->p.full > 100 ||
+	    s->p.pct < -1 || s->p.pct > 100)
+		return (-1);
+	for (i = 0; i < s->n; i++) {
+		if (s->s[i].kind >= HELPER_SENSOR_KINDS)
+			return (-1);
+		s->s[i].name[HELPER_SENSOR_NAME - 1] = '\0';
+	}
+	s->p.status[HELPER_POWER_STATUS - 1] = '\0';
+	return (0);
+}

@@ -114,35 +114,38 @@ recv_resp(int ctl_fd, struct helper_resp *resp, int *bus_fd, int *frame_fd)
 	return (0);
 }
 
-/*
- * One call to the monitor: op with its body (blen 0 for none), its
- * answer read whole so the stream stays in step -- a descriptor it
- * carries closed, an error's words into err -- and its record into
- * reply (rlen 0 for none) when it answered 0.  Returns the monitor's
- * status: 0, or its refusal, said in err; -1 when it could not be
- * asked, did not answer, or answered badly, with why in err.
- */
+/* The command op and its body (blen 0 for none) sent: 0, or -1. */
 static int
-privsep_call(uint32_t op, const void *body, size_t blen, void *reply,
-    size_t rlen, char *err, size_t errlen)
+privsep_send(uint32_t op, const void *body, size_t blen)
 {
 	struct helper_cmd	cmd;
-	struct helper_resp	resp;
-	char			msg[HELPER_ERR_MAX + 1];
-	int			fd;
 
-	if (privsep_monitor_fd < 0) {
-		(void)snprintf(err, errlen, "no monitor");
-		return (-1);
-	}
 	memset(&cmd, 0, sizeof(cmd));
 	cmd.magic = HELPER_MAGIC_REQ;
 	cmd.version = HELPER_VERSION;
 	cmd.op = op;
 	if (write_exact(privsep_monitor_fd, &cmd, sizeof(cmd), NULL) != 0 ||
 	    (blen > 0 &&
-	    write_exact(privsep_monitor_fd, body, blen, NULL) != 0) ||
-	    recv_resp(privsep_monitor_fd, &resp, &fd, NULL) != 0) {
+	    write_exact(privsep_monitor_fd, body, blen, NULL) != 0))
+		return (-1);
+	return (0);
+}
+
+/*
+ * The answer to the command sent before, read whole so the stream stays
+ * in step -- a descriptor it carries closed, an error's words into err --
+ * and its record into reply (rlen 0 for none) when it answered 0.  The
+ * monitor's status: 0, or its refusal, said in err; -1 when it did not
+ * answer, or answered badly, with why in err: the stream is lost then.
+ */
+static int
+privsep_answer(void *reply, size_t rlen, char *err, size_t errlen)
+{
+	struct helper_resp	resp;
+	char			msg[HELPER_ERR_MAX + 1];
+	int			fd;
+
+	if (recv_resp(privsep_monitor_fd, &resp, &fd, NULL) != 0) {
 		(void)snprintf(err, errlen, "monitor not answering");
 		return (-1);
 	}
@@ -166,6 +169,203 @@ privsep_call(uint32_t op, const void *body, size_t blen, void *reply,
 	(void)snprintf(err, errlen, "%s", msg[0] != '\0' ? msg :
 	    "monitor refused");
 	return (resp.status != 0 ? (int)resp.status : -1);
+}
+
+/*
+ * One call to the monitor: op with its body (blen 0 for none), every
+ * reply still to come for a call not waited on taken first
+ * (privsep_async_drain), then its answer (privsep_answer).  Returns the
+ * monitor's status: 0, or its refusal, said in err; -1 when it could not
+ * be asked, did not answer, or answered badly, with why in err.
+ */
+static int
+privsep_call(uint32_t op, const void *body, size_t blen, void *reply,
+    size_t rlen, char *err, size_t errlen)
+{
+
+	if (privsep_monitor_fd < 0) {
+		(void)snprintf(err, errlen, "no monitor");
+		return (-1);
+	}
+	privsep_async_drain();
+	if (privsep_send(op, body, blen) != 0) {
+		(void)snprintf(err, errlen, "monitor not answering");
+		return (-1);
+	}
+	return (privsep_answer(reply, rlen, err, errlen));
+}
+
+/*
+ * GPU_TOP's reply after its head, in t: the engines, the owners and the
+ * processes, as many as the head says, each bound first; the names made
+ * NUL-terminated.  0, or -1 with *t zeroed.
+ */
+static int
+privsep_gpu_top_rest(struct helper_gpu_top *t)
+{
+	uint32_t	i;
+
+	if (t->neng > HELPER_GPU_ENGINES || t->n > HELPER_GPU_OWNERS ||
+	    t->nc > HELPER_GPU_PROCS)
+		goto bad;
+	if (read_exact(privsep_monitor_fd, t->eng, t->neng * sizeof(t->eng[0]),
+	    NULL) != 0 || read_exact(privsep_monitor_fd, t->o, t->n *
+	    sizeof(t->o[0]), NULL) != 0 || read_exact(privsep_monitor_fd, t->p,
+	    t->nc * sizeof(t->p[0]), NULL) != 0) {
+		warnx("driver-privsep: GPU_TOP: monitor not answering");
+		memset(t, 0, sizeof(*t));
+		return (-1);
+	}
+	for (i = 0; i < t->neng; i++)
+		t->eng[i].name[HELPER_GPU_ENGINE_NAME - 1] = '\0';
+	for (i = 0; i < t->n; i++) {
+		t->o[i].name[SESSION_NAME_MAX - 1] = '\0';
+		if (t->o[i].name[0] != '\0' &&
+		    !session_name_valid(t->o[i].name))
+			goto bad;
+	}
+	for (i = 0; i < t->nc; i++) {
+		t->p[i].owner[SESSION_NAME_MAX - 1] = '\0';
+		t->p[i].comm[HELPER_GPU_COMM - 1] = '\0';
+		if (t->p[i].owner[0] != '\0' &&
+		    !session_name_valid(t->p[i].owner))
+			goto bad;
+	}
+	return (0);
+bad:
+	warnx("driver-privsep: bad gpu-top response");
+	memset(t, 0, sizeof(*t));
+	return (-1);
+}
+
+/*
+ * The calls not waited on (privsep.h): each one sent, then queued, its
+ * reply taken in order -- the monitor answers one command at a time --
+ * as the monitor's end turns readable (privsep_async_take, from the
+ * compositor's loop), its done called then.  privsep_async_watch, set by
+ * the compositor, is told when the queue fills from empty (1) and when it
+ * empties (0).  A sync call takes every reply still queued first, as its
+ * own answer comes after them.
+ */
+#define PRIVSEP_ASYNC_MAX	4
+static struct privsep_async {
+	uint32_t	 op;
+	void		*out;
+	privsep_done_fn	 done;
+} privsep_q[PRIVSEP_ASYNC_MAX];
+static int		 privsep_qn;
+void			(*privsep_async_watch)(int);
+
+static int
+privsep_async_call(uint32_t op, const void *body, size_t blen, void *out,
+    privsep_done_fn done)
+{
+	if (privsep_monitor_fd < 0 || privsep_qn == PRIVSEP_ASYNC_MAX ||
+	    privsep_send(op, body, blen) != 0)
+		return (-1);
+	privsep_q[privsep_qn].op = op;
+	privsep_q[privsep_qn].out = out;
+	privsep_q[privsep_qn].done = done;
+	if (privsep_qn++ == 0 && privsep_async_watch != NULL)
+		privsep_async_watch(1);
+	return (0);
+}
+
+int
+privsep_async_gpu_top(struct helper_gpu_top *t, uint32_t what,
+    privsep_done_fn done)
+{
+	struct helper_gpu_top_req	req;
+
+	memset(&req, 0, sizeof(req));
+	req.what = what;
+	return (privsep_async_call(HELPER_OP_GPU_TOP, &req, sizeof(req), t,
+	    done));
+}
+
+int
+privsep_async_sensor_status(struct helper_sensor_status *s, uint32_t f8,
+    privsep_done_fn done)
+{
+	struct helper_sensor_req	req;
+
+	memset(&req, 0, sizeof(req));
+	req.f8 = f8 != 0;
+	return (privsep_async_call(HELPER_OP_SENSOR_STATUS, &req, sizeof(req),
+	    s, done));
+}
+
+int
+privsep_async_pending(privsep_done_fn done)
+{
+	int	i;
+
+	for (i = 0; i < privsep_qn; i++)
+		if (privsep_q[i].done == done)
+			return (1);
+	return (0);
+}
+
+int
+privsep_async_take(void)
+{
+	struct privsep_async	a;
+	char			err[HELPER_ERR_MAX + 1];
+	int			rc;
+
+	err[0] = '\0';	/* none: said already */
+	if (privsep_qn == 0) {
+		if (privsep_async_watch != NULL)
+			privsep_async_watch(0);
+		return (0);
+	}
+	a = privsep_q[0];
+	memmove(&privsep_q[0], &privsep_q[1], (size_t)(privsep_qn - 1) *
+	    sizeof(privsep_q[0]));
+	if (--privsep_qn == 0 && privsep_async_watch != NULL)
+		privsep_async_watch(0);
+	if (a.op == HELPER_OP_GPU_TOP) {
+		memset(a.out, 0, sizeof(struct helper_gpu_top));
+		rc = privsep_answer(a.out, HELPER_GPU_TOP_HEAD, err,
+		    sizeof(err));
+		if (rc == 0 && privsep_gpu_top_rest(a.out) != 0)
+			rc = 1;
+	} else {
+		memset(a.out, 0, sizeof(struct helper_sensor_status));
+		rc = privsep_answer(a.out, sizeof(struct helper_sensor_status),
+		    err, sizeof(err));
+		if (rc == 0 && helper_sensor_status_ok(a.out) != 0) {
+			(void)snprintf(err, sizeof(err), "bad sensor-status "
+			    "response");
+			rc = 1;
+		}
+	}
+	if (rc != 0) {
+		if (err[0] != '\0')
+			warnx("driver-privsep: %s: %s", a.op ==
+			    HELPER_OP_GPU_TOP ? "GPU_TOP" : "SENSOR_STATUS", err);
+		memset(a.out, 0, a.op == HELPER_OP_GPU_TOP ?
+		    sizeof(struct helper_gpu_top) :
+		    sizeof(struct helper_sensor_status));
+	}
+	a.done(rc == 0 ? 0 : -1);
+	/* The stream lost: no reply queued after it comes whole. */
+	if (rc == -1 && privsep_qn > 0) {
+		while (privsep_qn > 0) {
+			a = privsep_q[--privsep_qn];
+			a.done(-1);
+		}
+		if (privsep_async_watch != NULL)
+			privsep_async_watch(0);
+	}
+	return (rc == 0 ? 1 : -1);
+}
+
+void
+privsep_async_drain(void)
+{
+	while (privsep_qn > 0)
+		(void)privsep_async_take();
 }
 
 /* ------------------------------------------------------------------ */
@@ -217,6 +417,7 @@ privsep_create(struct session_config *cfg)
 		return (-1);
 	}
 
+	privsep_async_drain();	/* their replies come first */
 	/* Send command header + request + string table. */
 	memset(&cmd, 0, sizeof(cmd));
 	cmd.magic = HELPER_MAGIC_REQ;
@@ -378,6 +579,7 @@ privsep_screen_verify(const char *pass)
 		return (-1);
 	}
 
+	privsep_async_drain();	/* their replies come first */
 	memset(&cmd, 0, sizeof(cmd));
 	cmd.magic = HELPER_MAGIC_REQ;
 	cmd.version = HELPER_VERSION;
@@ -575,7 +777,6 @@ int
 privsep_gpu_top(struct helper_gpu_top *t, uint32_t what)
 {
 	struct helper_gpu_top_req	req;
-	uint32_t			i;
 	char				err[HELPER_ERR_MAX + 1];
 
 	memset(t, 0, sizeof(*t));
@@ -586,66 +787,31 @@ privsep_gpu_top(struct helper_gpu_top *t, uint32_t what)
 		warnx("driver-privsep: GPU_TOP: %s", err);
 		return (-1);
 	}
-	/* The counts bound first, then as many of each as the head says. */
-	if (t->neng > HELPER_GPU_ENGINES || t->n > HELPER_GPU_OWNERS ||
-	    t->nc > HELPER_GPU_PROCS)
-		goto bad;
-	if (read_exact(privsep_monitor_fd, t->eng, t->neng * sizeof(t->eng[0]),
-	    NULL) != 0 || read_exact(privsep_monitor_fd, t->o, t->n *
-	    sizeof(t->o[0]), NULL) != 0 || read_exact(privsep_monitor_fd, t->p,
-	    t->nc * sizeof(t->p[0]), NULL) != 0) {
-		warnx("driver-privsep: GPU_TOP: monitor not answering");
-		memset(t, 0, sizeof(*t));
-		return (-1);
-	}
-	for (i = 0; i < t->neng; i++)
-		t->eng[i].name[HELPER_GPU_ENGINE_NAME - 1] = '\0';
-	for (i = 0; i < t->n; i++) {
-		t->o[i].name[SESSION_NAME_MAX - 1] = '\0';
-		if (t->o[i].name[0] != '\0' &&
-		    !session_name_valid(t->o[i].name))
-			goto bad;
-	}
-	for (i = 0; i < t->nc; i++) {
-		t->p[i].owner[SESSION_NAME_MAX - 1] = '\0';
-		t->p[i].comm[HELPER_GPU_COMM - 1] = '\0';
-		if (t->p[i].owner[0] != '\0' &&
-		    !session_name_valid(t->p[i].owner))
-			goto bad;
-	}
-	return (0);
-bad:
-	warnx("driver-privsep: bad gpu-top response");
-	memset(t, 0, sizeof(*t));
-	return (-1);
+	return (privsep_gpu_top_rest(t));
 }
 
 /*
- * The F8 panel's sensors: SENSOR_STATUS, into *s.  0, or -1 with *s
- * zeroed (no monitor, a broken reply, an n past HELPER_SENSORS, a kind
- * past the last).  The names are made NUL-terminated here whatever came.
+ * The F8 panel's sensors and batteries: SENSOR_STATUS, into *s.  0, or
+ * -1 with *s zeroed (no monitor, a broken reply, one
+ * helper_sensor_status_ok refuses).  The strings are made NUL-terminated
+ * here whatever came.  f8: F8 is open (helper_sensor_req).
  */
 int
-privsep_sensor_status(struct helper_sensor_status *s)
+privsep_sensor_status(struct helper_sensor_status *s, uint32_t f8)
 {
-	uint32_t	i;
-	char		err[HELPER_ERR_MAX + 1];
+	struct helper_sensor_req	req;
+	char				err[HELPER_ERR_MAX + 1];
 
 	memset(s, 0, sizeof(*s));
-	if (privsep_call(HELPER_OP_SENSOR_STATUS, NULL, 0, s, sizeof(*s), err,
-	    sizeof(err)) != 0) {
+	memset(&req, 0, sizeof(req));
+	req.f8 = f8 != 0;
+	if (privsep_call(HELPER_OP_SENSOR_STATUS, &req, sizeof(req), s,
+	    sizeof(*s), err, sizeof(err)) != 0) {
 		warnx("driver-privsep: SENSOR_STATUS: %s", err);
 		return (-1);
 	}
-	if (s->n > HELPER_SENSORS)
-		goto bad;
-	for (i = 0; i < s->n; i++) {
-		if (s->s[i].kind >= HELPER_SENSOR_KINDS)
-			goto bad;
-		s->s[i].name[HELPER_SENSOR_NAME - 1] = '\0';
-	}
-	return (0);
-bad:
+	if (helper_sensor_status_ok(s) == 0)
+		return (0);
 	warnx("driver-privsep: bad sensor-status response");
 	memset(s, 0, sizeof(*s));
 	return (-1);

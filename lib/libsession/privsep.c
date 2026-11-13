@@ -33,6 +33,8 @@
 #include "lib/libsession/helper.h"
 #include "lib/libsession/seat.h"
 #include "lib/libsession/session.h"
+#include "lib/libsession/session_caps.h"
+#include "lib/libsession/seccomp.h"
 #include "lib/libsession/alert.h"
 #include "lib/libsession/dmcrypt.h"
 #include "lib/libsession/dom0_fstab.h"
@@ -94,6 +96,7 @@
 
 #include <sys/inotify.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/reboot.h>
 #include <sys/socket.h>
@@ -112,6 +115,7 @@
 #include <linux/capability.h>
 #include <linux/fs.h>		/* BLKGETSIZE64: the swap's size */
 #include <linux/if_tun.h>
+#include <linux/landlock.h>	/* the sensors' readers' cage */
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>	/* RTMGRP_IPV4_IFADDR: byol's addresses */
 #endif
@@ -1457,13 +1461,17 @@ note_compositor_exit(int status)
 }
 
 /*
- * The battery: the monitor's, the
- * box's init alone, so the firmware run through the EC each read stalls
- * the monitor's loop, never the compositor's.  Every system battery
- * (type Battery, scope not Device: a HID mouse's capacity is a control
- * transfer to it), the fullest counted -- a ThinkPad drains one before
- * the other -- each MONITOR_BAT_DRAIN_MS while one discharges, each
- * MONITOR_BAT_AC_MS otherwise.  Discharging, at
+ * The battery (doc/open-questions.html #open-wake-3): the box's init's
+ * alone.  Every system battery (type Battery, scope not Device: a HID
+ * mouse's capacity is a control transfer to it), the fullest counted --
+ * a ThinkPad drains one before the other -- read each
+ * MONITOR_BAT_DRAIN_MS while one discharges, each MONITOR_BAT_AC_MS
+ * otherwise ("Every 5 min"), each MONITOR_BAT_F8_MS while F8 is open
+ * (its draw too, read then alone), and at once on a power_supply uevent
+ * (monitor_power_every): the firmware runs through the EC each read, so
+ * the battery's reader child reads them (monitor_power, monitor_sense),
+ * never a loop ("all acpi reads and sensor reads must be async"); each
+ * record it sends judged (monitor_battery).  Discharging, at
  * BAT_LOW_PCT or below ALERT_BATTERY_LOW, at BAT_OFF_PCT or below
  * ALERT_BATTERY_OFF, both amber ("Amber band, urgent words"), each once
  * a crossing and again only once it charged back above; at BAT_DOWN_PCT
@@ -1472,37 +1480,77 @@ note_compositor_exit(int status)
  */
 #define MONITOR_BAT_DRAIN_MS	30000
 #define MONITOR_BAT_AC_MS	300000
+#define MONITOR_BAT_F8_MS	5000
 #define BAT_LOW_PCT		15
 #define BAT_OFF_PCT		5
 #define BAT_DOWN_PCT		3
-static long long	monitor_bat_next;
 static int		monitor_bat_said;	/* the last level raised; 0 */
 static long long	monitor_bat_down;	/* when 3% was read; 0 none */
-static long long	monitor_bat_polled;	/* the last poll's time */
-#define MONITOR_BAT_EVENT_MS	5000	/* an event's poll: so far apart */
+#define MONITOR_BAT_EVENT_MS	5000	/* an event's read: so far apart */
+
+/* A number of a power supply's file dir/file, not below 0, or -1. */
+static long long
+monitor_psy_num(const char *dir, const char *file)
+{
+	char		v[32];
+	long long	n;
+
+	if (sys_line(dir, file, v, sizeof(v)) != 0 ||
+	    sscanf(v, "%lld", &n) != 1 || n < 0)
+		return (-1);
+	return (n);
+}
 
 /*
- * One poll under sysroot (/sys) at now: 0 for nothing done or no
- * battery, the alert code raised, or 1 for the power-off begun
- * (privsep.h, its unit test's).
+ * The battery dir's draw and its time to empty (discharging) or to full
+ * (charging), from its energy in uWh and power in uW, or its charge in
+ * uAh, current in uA and voltage in uV, whichever its driver has.
  */
-int
-monitor_battery(const char *sysroot, long long now)
+static void
+monitor_power_draw(const char *dir, struct helper_power *p)
+{
+	long long	rate, now, full, uv;
+
+	if ((rate = monitor_psy_num(dir, "power_now")) >= 0) {
+		now = monitor_psy_num(dir, "energy_now");
+		full = monitor_psy_num(dir, "energy_full");
+		p->mw = rate / 1000;
+	} else if ((rate = monitor_psy_num(dir, "current_now")) >= 0) {
+		now = monitor_psy_num(dir, "charge_now");
+		full = monitor_psy_num(dir, "charge_full");
+		if ((uv = monitor_psy_num(dir, "voltage_now")) >= 0)
+			p->mw = rate / 1000 * (uv / 1000) / 1000;
+	} else
+		return;
+	if (rate <= 0 || now < 0)
+		return;
+	if (strcmp(p->status, "Charging") == 0 && full >= now)
+		p->min = (full - now) * 60 / rate;
+	else if (strcmp(p->status, "Discharging") == 0)
+		p->min = now * 60 / rate;
+}
+
+/*
+ * The power supplies under sysroot (/sys) into *p (privsep.h, its unit
+ * test's): the fullest system battery's percent and whether one drains,
+ * or AC is offline ("AC offline means draining"); the first's percent and
+ * status, and with draw (F8 open) its draw and time left, F8's.
+ */
+void
+monitor_power(const char *sysroot, struct helper_power *p, int draw)
 {
 	struct dirent	*de;
 	DIR		*d;
 	char		 path[PATH_MAX];
 	FILE		*f;
-	int		 pct = -1, drain = 0, mains = 0, online = 0, i, rv = 0;
+	int		 mains = 0, online = 0, i;
 
-	if (now < monitor_bat_next)
-		return (0);
-	monitor_bat_polled = now;
+	memset(p, 0, sizeof(*p));
+	p->full = p->pct = -1;
+	p->mw = p->min = -1;
 	(void)snprintf(path, sizeof(path), "%s/class/power_supply", sysroot);
-	if ((d = opendir(path)) == NULL) {
-		monitor_bat_next = now + MONITOR_BAT_AC_MS;
-		return (0);
-	}
+	if ((d = opendir(path)) == NULL)
+		return;
 	while ((de = readdir(d)) != NULL) {
 		static const char *const	at[] = { "type", "scope",
 			"capacity", "status" };
@@ -1540,17 +1588,47 @@ monitor_battery(const char *sysroot, long long now)
 		}
 		if (i < 4 || a[2][0] == '\0')
 			continue;
-		i = (int)strtol(a[2], NULL, 10);
-		if (i >= 0 && i <= 100 && i > pct)
-			pct = i;
 		if (strcmp(a[3], "Discharging") == 0)
-			drain = 1;
+			p->drain = 1;
+		i = (int)strtol(a[2], NULL, 10);
+		if (i < 0 || i > 100)
+			continue;
+		if (i > p->full)
+			p->full = i;
+		if (p->pct >= 0)
+			continue;
+		p->pct = i;
+		(void)strlcpy(p->status, a[3], sizeof(p->status));
+		if (!draw)
+			continue;
+		(void)snprintf(path, sizeof(path), "%s/class/power_supply/%s",
+		    sysroot, de->d_name);
+		monitor_power_draw(path, p);
 	}
 	(void)closedir(d);
 	if (mains && !online)
-		drain = 1;	/* "AC offline means draining" */
-	monitor_bat_next = now + (drain ? MONITOR_BAT_DRAIN_MS :
-	    MONITOR_BAT_AC_MS);
+		p->drain = 1;
+}
+
+long long
+monitor_power_every(const struct helper_power *p, int f8)
+{
+
+	if (f8)
+		return (MONITOR_BAT_F8_MS);
+	return (p->drain ? MONITOR_BAT_DRAIN_MS : MONITOR_BAT_AC_MS);
+}
+
+/*
+ * One record of the reader, *p, judged at now: 0 for nothing done or no
+ * battery, the alert code raised, or 1 for the power-off begun
+ * (privsep.h, its unit test's).
+ */
+int
+monitor_battery(const struct helper_power *p, long long now)
+{
+	int	pct = p->full, drain = p->drain != 0, rv = 0;
+
 	if (pct < 0 || !drain || pct > BAT_DOWN_PCT)
 		monitor_bat_down = 0;
 	if (pct < 0)
@@ -2712,14 +2790,16 @@ monitor_disk_image(const struct dmcrypt *dc, struct helper_disk_image *img)
 }
 
 /*
- * The sensors (doc/open-questions.html #open-fans): the monitor's, so a
- * firmware's read -- Dell SMM, a ThinkPad's or a NUC's EC, an ASUS or HP
- * WMI method, an ACPI zone -- stalls the monitor's loop, never the
- * compositor's ("use monitor loop, stalls be damned").  Every hwmon's
- * every reading, fans, temperatures, voltages, currents and power, in one
- * pass each MONITOR_SENSOR_MS ("read all fans every 5 or 10 second"; "the
- * same for temps and other readings"), whether F8 is open or not ("always
- * so we can later react"); SENSOR_STATUS hands the last pass to F8.
+ * The sensors (doc/open-questions.html #open-fans): the monitor's reader
+ * child's (monitor_sense), as a firmware's read -- Dell SMM, a ThinkPad's
+ * or a NUC's EC, an ASUS or HP WMI method, an ACPI zone -- takes seconds,
+ * and a loop that waits on it waits with every client ("ec is dog slow
+ * and must run async").  Every hwmon's every reading, fans, temperatures,
+ * voltages, currents and power, then the batteries (monitor_power), in
+ * one pass each MONITOR_SENSOR_MS ("read all fans every 5 or 10 second";
+ * "the same for temps and other readings"), whether F8 is open or not
+ * ("always so we can later react"); SENSOR_STATUS hands the last pass
+ * the monitor took to F8.
  */
 #define MONITOR_SENSOR_MS	5000
 #define MONITOR_SENSOR_HWMONS	64	/* the hwmons looked at, in order */
@@ -3322,13 +3402,574 @@ monitor_sensors(const char *sysroot, long long now,
 }
 
 /*
- * SENSOR_STATUS: the sensors as the monitor's last pass read them, for
- * the F8 panel.  No body; the reply is a status and the record.
+ * The readers (monitor_sense_start): the monitor's children that read
+ * what the firmware may hold for seconds, and send each pass on their
+ * end, SENSE_FD, as one record; the monitor polls its ends and keeps the
+ * last record of each (monitor_sense_read), so a slow read holds a
+ * reader alone, never the monitor's loop nor a client waiting on it
+ * ("all acpi reads and sensor reads must be async").  Two, so a hwmon's
+ * read stuck in the kernel never starves the battery's: MONITOR_SENSE_HW, every
+ * hwmon and RAPL zone each MONITOR_SENSOR_MS; MONITOR_SENSE_BAT, the power
+ * supplies each monitor_power_every, and at once when the monitor asks
+ * (a power_supply uevent, F8 opened: struct sense_cmd).
+ *
+ * Its cage: its end alone, as the hand-off's children
+ * (doc/design-dom0-priority.md, Rule 3); the held master is not in its
+ * copy (MADV_WIPEONFORK, monitor_keys.c), nor is any other key (each is
+ * zeroed after its use).  As root, chroot to sysroot, so nothing but
+ * /sys is there to open; then SENSE_UID with CAP_DAC_READ_SEARCH alone
+ * (RAPL's energy_uj is root's, 0400), so it reads what root reads and
+ * writes nothing; it dies with the monitor; Landlock, where the kernel
+ * has it, reading sysroot alone; then its filter: open, read, a
+ * directory's entries, its memory, a send with no address to the
+ * monitor, the clock, a wait on its end, and exit.  A cage that fails
+ * exits MONITOR_SENSE_CAGE, before its first record.
+ */
+#define SENSE_FD	3
+#define SENSE_WAIT_MAX	300000	/* a reader's start again: at most so far */
+#define MONITOR_BAT_LATE_MS	30000	/* a battery record past its due */
+
+/* The monitor's ask, on the battery reader's end. */
+struct sense_cmd {
+	uint32_t	f8;		/* 1: F8 open: the draw read too */
+	uint32_t	fresh;		/* 1: a pass now */
+};
+
+static const struct seccomp_rule	sense_rules[] = {
+#ifdef SYS_open
+	SECCOMP_ALLOW(SYS_open),
+#endif
+	SECCOMP_ALLOW(SYS_openat),
+	SECCOMP_ALLOW(SYS_read),
+	SECCOMP_ALLOW(SYS_lseek),
+	SECCOMP_ALLOW(SYS_close),
+	SECCOMP_ALLOW(SYS_readv),		/* musl's stdio */
+	SECCOMP_ALLOW_ARG(SYS_fcntl, 1, F_SETFD),	/* musl's O_CLOEXEC */
+	SECCOMP_ALLOW(SYS_getdents64),
+#ifdef SYS_fstat
+	SECCOMP_ALLOW(SYS_fstat),
+#endif
+	SECCOMP_ALLOW_ARG(SYS_newfstatat, 3, AT_EMPTY_PATH),
+	SECCOMP_ALLOW_ARG(SYS_sendto, 4, 0),	/* dest_addr NULL */
+#ifdef SYS_poll
+	SECCOMP_ALLOW(SYS_poll),
+#endif
+	SECCOMP_ALLOW(SYS_ppoll),
+	SECCOMP_ALLOW_ARG(SYS_mmap, 2, PROT_NONE),
+	SECCOMP_ALLOW_ARG(SYS_mmap, 2, PROT_READ),
+	SECCOMP_ALLOW_ARG(SYS_mmap, 2, PROT_READ | PROT_WRITE),
+	SECCOMP_ALLOW_ARG(SYS_mprotect, 2, PROT_NONE),
+	SECCOMP_ALLOW_ARG(SYS_mprotect, 2, PROT_READ),
+	SECCOMP_ALLOW_ARG(SYS_mprotect, 2, PROT_READ | PROT_WRITE),
+	SECCOMP_ALLOW(SYS_munmap),
+	SECCOMP_ALLOW(SYS_mremap),
+	SECCOMP_ALLOW(SYS_brk),
+	SECCOMP_ALLOW(SYS_madvise),
+	SECCOMP_ALLOW(SYS_clock_gettime),
+	SECCOMP_ALLOW(SYS_rt_sigreturn),
+	SECCOMP_ALLOW(SYS_restart_syscall),
+	SECCOMP_ALLOW(SYS_exit),
+	SECCOMP_ALLOW(SYS_exit_group),
+};
+
+/*
+ * Landlock: dir and below read, nothing else opened, nothing written.
+ * 0, or 0 with nothing done where the kernel has no Landlock (dom0's:
+ * its chroot does it); -1 when the kernel has it and refused.
+ */
+static int
+sense_landlock(const char *dir)
+{
+#ifdef SYS_landlock_create_ruleset
+	struct landlock_ruleset_attr	ra;
+	struct landlock_path_beneath_attr	pb;
+	int				rs, rv = -1;
+
+	memset(&ra, 0, sizeof(ra));
+	ra.handled_access_fs = LANDLOCK_ACCESS_FS_EXECUTE |
+	    LANDLOCK_ACCESS_FS_WRITE_FILE | LANDLOCK_ACCESS_FS_READ_FILE |
+	    LANDLOCK_ACCESS_FS_READ_DIR | LANDLOCK_ACCESS_FS_REMOVE_DIR |
+	    LANDLOCK_ACCESS_FS_REMOVE_FILE | LANDLOCK_ACCESS_FS_MAKE_CHAR |
+	    LANDLOCK_ACCESS_FS_MAKE_DIR | LANDLOCK_ACCESS_FS_MAKE_REG |
+	    LANDLOCK_ACCESS_FS_MAKE_SOCK | LANDLOCK_ACCESS_FS_MAKE_FIFO |
+	    LANDLOCK_ACCESS_FS_MAKE_BLOCK | LANDLOCK_ACCESS_FS_MAKE_SYM;
+	rs = (int)syscall(SYS_landlock_create_ruleset, &ra, sizeof(ra), 0);
+	if (rs < 0)
+		return (errno == ENOSYS || errno == EOPNOTSUPP ? 0 : -1);
+	memset(&pb, 0, sizeof(pb));
+	pb.allowed_access = LANDLOCK_ACCESS_FS_READ_FILE |
+	    LANDLOCK_ACCESS_FS_READ_DIR;
+	if ((pb.parent_fd = open(dir, O_PATH | O_DIRECTORY | O_CLOEXEC)) >= 0 &&
+	    syscall(SYS_landlock_add_rule, rs, LANDLOCK_RULE_PATH_BENEATH, &pb,
+	    0) == 0 && syscall(SYS_landlock_restrict_self, rs, 0) == 0)
+		rv = 0;
+	if (pb.parent_fd >= 0)
+		(void)close(pb.parent_fd);
+	(void)close(rs);
+	return (rv);
+#else
+	(void)dir;
+	return (0);
+#endif
+}
+
+/*
+ * The reader's cage (above) on sysroot: the root it reads under from now,
+ * "" after the chroot; NULL when a step failed.
+ */
+static const char *
+sense_cage(const char *sysroot, pid_t parent)
+{
+	struct rlimit	zero = { 0, 0 };
+	const char	*root = sysroot;
+
+	if (geteuid() == 0) {
+		if (chroot(sysroot) != 0 || chdir("/") != 0 ||
+		    session_caps_become(SENSE_UID, SENSE_UID, NULL, 0,
+		    1ULL << CAP_DAC_READ_SEARCH) != 0)
+			return (NULL);
+		root = "";
+	}
+	if (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0 ||
+	    getppid() != parent ||
+	    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 ||
+	    sense_landlock(root[0] != '\0' ? root : "/") != 0 ||
+	    setrlimit(RLIMIT_NPROC, &zero) != 0 ||
+	    setrlimit(RLIMIT_FSIZE, &zero) != 0 ||
+	    seccomp_install_rules(sense_rules, (int)(sizeof(sense_rules) /
+	    sizeof(sense_rules[0])), SECCOMP_RET_KILL_PROCESS) != 0)
+		return (NULL);
+	return (root);
+}
+
+/*
+ * The reader's life: caged, then a pass when it is due -- MONITOR_SENSE_HW each
+ * MONITOR_SENSOR_MS, MONITOR_SENSE_BAT each monitor_power_every -- and the
+ * monitor's asks on its end; its end closed, it exits 0.
+ */
+static void __attribute__((noreturn))
+sense_run(const char *sysroot, int kind, pid_t parent)
+{
+	static struct helper_sensor_status	s;
+	struct sense_cmd			c;
+	struct pollfd				pfd;
+	const char				*root;
+	long long				wait, next = 0;
+	int					f8 = 0;
+
+	(void)signal(SIGTERM, SIG_DFL);
+	(void)signal(SIGINT, SIG_DFL);
+	if ((root = sense_cage(sysroot, parent)) == NULL)
+		_exit(MONITOR_SENSE_CAGE);
+	monitor_sensor_next = 0;	/* its first pass at once */
+	for (;;) {
+		if (kind == MONITOR_SENSE_HW) {
+			if (monitor_sensors(root, monitor_now_ms(), &s) == 1 &&
+			    send(SENSE_FD, &s, sizeof(s), MSG_NOSIGNAL) !=
+			    (ssize_t)sizeof(s))
+				_exit(0);
+			next = monitor_sensor_next;
+		} else if (monitor_now_ms() >= next) {
+			monitor_power(root, &s.p, f8);
+			if (send(SENSE_FD, &s, sizeof(s), MSG_NOSIGNAL) !=
+			    (ssize_t)sizeof(s))
+				_exit(0);
+			next = monitor_now_ms() + monitor_power_every(&s.p, f8);
+		}
+		wait = next - monitor_now_ms();
+		pfd.fd = SENSE_FD;
+		pfd.events = POLLIN;
+		pfd.revents = 0;
+		if (poll(&pfd, 1, wait < 0 ? 0 : (int)wait) <= 0)
+			continue;
+		/* An ask, or the monitor's end closed (0). */
+		if (read(SENSE_FD, &c, sizeof(c)) != (ssize_t)sizeof(c))
+			_exit(0);
+		if (c.fresh || (c.f8 && !f8))
+			next = 0;
+		f8 = c.f8 != 0;
+	}
+}
+
+pid_t
+monitor_sense_start(const char *sysroot, int kind, int *fd)
+{
+	pid_t	pid, parent = getpid();
+	int	sv[2], c;
+
+	*fd = -1;
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
+		return (-1);
+	if ((pid = fork()) == -1) {
+		c = errno;
+		(void)close(sv[0]);
+		(void)close(sv[1]);
+		errno = c;
+		return (-1);
+	}
+	if (pid == 0) {
+		if ((c = fcntl(sv[1], F_DUPFD_CLOEXEC, 10)) < 0 ||
+		    dup3(c, SENSE_FD, O_CLOEXEC) != SENSE_FD)
+			_exit(MONITOR_SENSE_CAGE);
+		closefrom(SENSE_FD + 1);
+		sense_run(sysroot, kind, parent);
+	}
+	(void)close(sv[1]);
+	*fd = sv[0];
+	return (pid);
+}
+
+int
+monitor_sense_take(int fd, struct helper_sensor_status *out)
+{
+	static struct helper_sensor_status	s;
+	ssize_t					n;
+	int					got = 0;
+
+	for (;;) {
+		n = recv(fd, &s, sizeof(s), MSG_DONTWAIT | MSG_TRUNC);
+		if (n < 0)
+			return (errno == EAGAIN || errno == EINTR ? got : -1);
+		/* Its end (0), or what is no record. */
+		if (n != (ssize_t)sizeof(s) || helper_sensor_status_ok(&s) != 0)
+			return (-1);
+		*out = s;
+		got = 1;
+	}
+}
+
+int
+monitor_sense_ask(int fd, int f8, int fresh)
+{
+	struct sense_cmd	c;
+
+	memset(&c, 0, sizeof(c));
+	c.f8 = f8 != 0;
+	c.fresh = fresh != 0;
+	return (send(fd, &c, sizeof(c), MSG_DONTWAIT | MSG_NOSIGNAL) ==
+	    (ssize_t)sizeof(c) ? 0 : -1);
+}
+
+/*
+ * The monitor's readers, MONITOR_SENSE_HW and MONITOR_SENSE_BAT: each one's pid and end,
+ * -1 none; its next start, and the wait before the one after it, which
+ * doubles each life with no record, to SENSE_WAIT_MAX, and is
+ * MONITOR_SENSOR_MS again after a record; its last end's status; whether
+ * its going was said, and its cage's failure (once each, till a record).
+ */
+static struct monitor_sense {
+	const char	*what;
+	pid_t		 pid;
+	int		 fd;
+	int		 status;	/* its exit's, -1 none */
+	int		 rec;		/* a record this life */
+	int		 down_said;
+	int		 cage_said;
+	long long	 next;
+	long long	 wait;
+} monitor_sense[MONITOR_SENSE_KINDS] = {
+	{ "sensors", -1, -1, -1, 0, 0, 0, 0, MONITOR_SENSOR_MS },
+	{ "battery", -1, -1, -1, 0, 0, 0, 0, MONITOR_SENSOR_MS },
+};
+
+/*
+ * The battery's reader's records (#open-wake-3): the last one's time,
+ * 0 none; when the next is due, past which the battery is unread
+ * (ALERT_BATTERY_UNREAD, once); F8 open, as the compositor last said;
+ * a fresh read wanted (a power_supply uevent), and the last asked.
+ */
+static long long	monitor_bat_rec;
+static long long	monitor_bat_due;
+static int		monitor_bat_unread_said;
+static int		monitor_bat_had;	/* the last record had one */
+static int		monitor_sense_f8;
+static int		monitor_bat_ask;
+static long long	monitor_bat_asked;
+static uint32_t		monitor_sense_alert;	/* the last raised, its test's */
+static int		monitor_bat_judged;	/* monitor_battery's last */
+/* Where the readers read, and a record's lateness: their unit test's too. */
+static const char	*monitor_sense_root = "/sys";
+static long long	monitor_sense_late = MONITOR_BAT_LATE_MS;
+static int		monitor_sense_judge;	/* judged, not the box's init */
+
+/* A reader's alert raised: on the async pair, and kept for its test. */
+static void
+monitor_sense_raise(uint32_t code, long long now)
+{
+	monitor_sense_alert = code;
+	mon_async_raise(&monitor_alerts, code, ALERT_OBJ_NONE, NULL,
+	    (uint64_t)now);
+}
+
+/* The battery's next record due by now + ms, unless due sooner. */
+static void
+monitor_bat_due_by(long long now, long long ms)
+{
+	if (monitor_bat_due == 0 || now + ms < monitor_bat_due)
+		monitor_bat_due = now + ms;
+}
+
+/* The battery's reader asked: F8's state, and a fresh read or not. */
+static void
+monitor_bat_ask_now(int fresh)
+{
+	long long	now = monitor_now_ms();
+
+	if (monitor_sense[MONITOR_SENSE_BAT].fd < 0 ||
+	    monitor_sense_ask(monitor_sense[MONITOR_SENSE_BAT].fd, monitor_sense_f8,
+	    fresh) != 0)
+		return;
+	if (fresh) {
+		monitor_bat_asked = now;
+		monitor_bat_ask = 0;
+		monitor_bat_due_by(now, monitor_sense_late);
+	}
+}
+
+/*
+ * Each reader started when its time comes; one gone said once a state
+ * (its cage's failure an alert, the battery's), its next start backed
+ * off.  Then the battery: a fresh read asked, at most each
+ * MONITOR_BAT_EVENT_MS (the firmware sends uevents in a burst); a record
+ * past its due, ALERT_BATTERY_UNREAD once -- the low alerts and the
+ * power-off wait on a record, so its policy stays as the last record
+ * left it, never cleared by no record.
+ */
+static void
+monitor_sense_tick(void)
+{
+	struct monitor_sense	*m;
+	long long		 now = monitor_now_ms();
+	int			 k, st;
+
+	if (monitor_bat_due == 0)
+		monitor_bat_due = now + monitor_sense_late;
+	for (k = 0; k < MONITOR_SENSE_KINDS; k++) {
+		m = &monitor_sense[k];
+		if (m->pid != -1 || m->fd != -1)
+			continue;
+		if (m->status != -1 || m->rec) {	/* a life ended */
+			st = m->status;
+			if (st != -1 && WIFEXITED(st) &&
+			    WEXITSTATUS(st) == MONITOR_SENSE_CAGE && !m->rec) {
+				if (!m->cage_said) {
+					warnx("monitor: %s: the reader's cage "
+					    "failed", m->what);
+					if (k == MONITOR_SENSE_BAT)
+						monitor_sense_raise(
+						    ALERT_BATTERY_CAGE, now);
+				}
+				m->cage_said = 1;
+			} else if (!m->down_said)
+				warnx("monitor: %s: the reader ended; again "
+				    "in %lld s, then backed off", m->what,
+				    m->wait / 1000);
+			m->down_said = 1;
+			m->next = now + m->wait;
+			m->wait = m->wait * 2 > SENSE_WAIT_MAX ?
+			    SENSE_WAIT_MAX : m->wait * 2;
+			m->status = -1;
+			m->rec = 0;
+		}
+		if (now < m->next)
+			continue;
+		if ((m->pid = monitor_sense_start(monitor_sense_root, k,
+		    &m->fd)) == -1) {
+			if (!m->down_said)
+				warn("monitor: %s: no reader", m->what);
+			m->down_said = 1;
+			m->next = now + m->wait;
+			continue;
+		}
+		if (k == MONITOR_SENSE_BAT && monitor_sense_f8)
+			monitor_bat_ask_now(0);
+	}
+	if (monitor_bat_ask && now - monitor_bat_asked >= MONITOR_BAT_EVENT_MS)
+		monitor_bat_ask_now(1);
+	if (now > monitor_bat_due && !monitor_bat_unread_said &&
+	    !monitor_sense[MONITOR_SENSE_BAT].cage_said &&
+	    (monitor_bat_had || monitor_bat_rec == 0)) {
+		monitor_bat_unread_said = 1;
+		warnx("monitor: battery: no record for %lld s: unread",
+		    (now - (monitor_bat_rec != 0 ? monitor_bat_rec :
+		    monitor_bat_due - monitor_sense_late)) / 1000);
+		monitor_sense_raise(ALERT_BATTERY_UNREAD, now);
+	}
+}
+
+/*
+ * Reader k's end readable: its last record kept, the hwmons' or the
+ * batteries' part of monitor_sensor_status; the battery's judged on it
+ * (the box's init's), its next due set.  Its end, or what is no record,
+ * closes it, the reader killed, reaped (monitor_sense_reaped) and started
+ * again (monitor_sense_tick).
+ */
+static void
+monitor_sense_read(int k)
+{
+	static struct helper_sensor_status	s;
+	struct monitor_sense			*m = &monitor_sense[k];
+	long long				now;
+	int					rc;
+
+	rc = monitor_sense_take(m->fd, &s);
+	if (rc > 0) {
+		now = monitor_now_ms();
+		if (m->down_said || m->cage_said)
+			warnx("monitor: %s: the reader reads again", m->what);
+		m->rec = 1;
+		m->down_said = m->cage_said = 0;
+		m->wait = MONITOR_SENSOR_MS;
+		if (k == MONITOR_SENSE_HW) {
+			monitor_sensor_status.n = s.n;
+			memcpy(monitor_sensor_status.s, s.s, sizeof(s.s));
+		} else {
+			monitor_sensor_status.p = s.p;
+			if (monitor_bat_unread_said)
+				warnx("monitor: battery: read again");
+			monitor_bat_unread_said = 0;
+			monitor_bat_rec = now;
+			monitor_bat_had = s.p.full >= 0;
+			monitor_bat_due = now + monitor_power_every(&s.p,
+			    monitor_sense_f8) + monitor_sense_late;
+			if (monitor_time_init || monitor_sense_judge)
+				monitor_bat_judged = monitor_battery(&s.p, now);
+		}
+	}
+	if (rc >= 0)
+		return;
+	(void)close(m->fd);
+	m->fd = -1;
+	if (m->pid != -1)
+		(void)kill(m->pid, SIGKILL);
+}
+
+/* pid one of the readers: its status kept, for its tick; 1, or 0. */
+static int
+monitor_sense_reaped(pid_t pid, int status)
+{
+	int	k;
+
+	for (k = 0; k < MONITOR_SENSE_KINDS; k++)
+		if (pid == monitor_sense[k].pid) {
+			monitor_sense[k].pid = -1;
+			monitor_sense[k].status = status;
+			if (WIFSIGNALED(status) && WTERMSIG(status) != SIGKILL)
+				warnx("monitor: %s: the reader killed by "
+				    "signal %d", monitor_sense[k].what,
+				    WTERMSIG(status));
+			return (1);
+		}
+	return (0);
+}
+
+void
+monitor_sense_set_f8(int f8)
+{
+	if ((f8 != 0) == monitor_sense_f8)
+		return;
+	monitor_sense_f8 = f8 != 0;
+	monitor_bat_ask_now(monitor_sense_f8);
+}
+
+void
+monitor_sense_uevent(void)
+{
+	monitor_bat_ask = 1;	/* its reader, a fresh read */
+}
+
+void
+monitor_sense_step(const char *sysroot, int ms, int late_ms,
+    struct monitor_sense_view *v)
+{
+	struct pollfd	pfd[MONITOR_SENSE_KINDS];
+	long long	end = monitor_now_ms() + ms;
+	pid_t		pid;
+	int		k, st;
+
+	monitor_sense_root = sysroot;
+	monitor_sense_late = late_ms > 0 ? late_ms : MONITOR_BAT_LATE_MS;
+	monitor_sense_judge = 1;
+	do {
+		for (k = 0; k < MONITOR_SENSE_KINDS; k++)
+			if (monitor_sense[k].pid != -1 &&
+			    (pid = waitpid(monitor_sense[k].pid, &st,
+			    WNOHANG)) > 0)
+				(void)monitor_sense_reaped(pid, st);
+		monitor_sense_tick();
+		for (k = 0; k < MONITOR_SENSE_KINDS; k++) {
+			pfd[k].fd = monitor_sense[k].fd;
+			pfd[k].events = POLLIN;
+			pfd[k].revents = 0;
+		}
+		(void)poll(pfd, MONITOR_SENSE_KINDS, 20);
+		for (k = 0; k < MONITOR_SENSE_KINDS; k++)
+			if (pfd[k].fd >= 0 && pfd[k].revents != 0)
+				monitor_sense_read(k);
+	} while (monitor_now_ms() < end);
+	memset(v, 0, sizeof(*v));
+	for (k = 0; k < MONITOR_SENSE_KINDS; k++) {
+		v->pid[k] = monitor_sense[k].pid;
+		v->fd[k] = monitor_sense[k].fd;
+		v->wait[k] = monitor_sense[k].wait;
+		v->next[k] = monitor_sense[k].next;
+		v->down_said[k] = monitor_sense[k].down_said;
+		v->cage_said[k] = monitor_sense[k].cage_said;
+	}
+	v->unread_said = monitor_bat_unread_said;
+	v->due = monitor_bat_due;
+	v->alert = monitor_sense_alert;
+	v->judged = monitor_bat_judged;
+	v->n = monitor_sensor_status.n;
+	v->v0 = monitor_sensor_status.n > 0 ?
+	    monitor_sensor_status.s[0].value : 0;
+	v->p = monitor_sensor_status.p;
+}
+
+void
+monitor_sense_stop(void)
+{
+	int	k, st;
+
+	for (k = 0; k < MONITOR_SENSE_KINDS; k++) {
+		if (monitor_sense[k].fd != -1)
+			(void)close(monitor_sense[k].fd);
+		if (monitor_sense[k].pid != -1) {
+			(void)kill(monitor_sense[k].pid, SIGKILL);
+			(void)waitpid(monitor_sense[k].pid, &st, 0);
+		}
+		monitor_sense[k].pid = -1;
+		monitor_sense[k].fd = -1;
+		monitor_sense[k].status = -1;
+		monitor_sense[k].rec = 0;
+		monitor_sense[k].down_said = monitor_sense[k].cage_said = 0;
+		monitor_sense[k].next = 0;
+		monitor_sense[k].wait = MONITOR_SENSOR_MS;
+	}
+	monitor_bat_rec = monitor_bat_due = monitor_bat_asked = 0;
+	monitor_bat_unread_said = monitor_bat_had = monitor_bat_ask = 0;
+	monitor_sense_f8 = 0;
+	monitor_sense_alert = 0;
+	monitor_bat_judged = 0;
+	memset(&monitor_sensor_status, 0, sizeof(monitor_sensor_status));
+}
+
+/*
+ * SENSOR_STATUS: the sensors and batteries as the readers' last passes
+ * read them, for the F8 panel.  Its body, F8 open or not: on a change
+ * the battery's reader told, F8's opening a fresh read with the draw.
+ * The reply is a status and the record.
  */
 static int
 handle_sensor_status(int ctl_fd)
 {
+	struct helper_sensor_req	req;
 
+	if (readn(ctl_fd, &req, sizeof(req)) != 0) {
+		warnx("monitor: failed to read SENSOR_STATUS body");
+		return (-1);	/* stream dead */
+	}
+	monitor_sense_set_f8(req.f8 != 0);
 	return (send_record(ctl_fd, &monitor_sensor_status,
 	    sizeof(monitor_sensor_status)));
 }
@@ -4215,6 +4856,8 @@ reap_sessions(void)
 			monitor_warm_pid = -1;	/* it said what it read */
 			continue;
 		}
+		if (monitor_sense_reaped(pid, status))
+			continue;	/* its tick starts it again */
 		if (tt_reaped(monitor_tt, pid, status))	/* its tick finishes it */
 			continue;
 		/* The hand-off's take, probe or hold child. */
@@ -7133,10 +7776,7 @@ uevent_relay_pump(void)
 		/* A battery's or AC's change: poll it now. */
 		if (strcmp(sys_uevent_field(buf, (size_t)n, "SUBSYSTEM"),
 		    "power_supply") == 0)
-			monitor_bat_next = monitor_bat_polled +
-			    MONITOR_BAT_EVENT_MS < monitor_bat_next ?
-			    monitor_bat_polled + MONITOR_BAT_EVENT_MS :
-			    monitor_bat_next;
+			monitor_sense_uevent();
 		/* A disk come or gone: the backup place's (privsep.c). */
 		tt_uevent(monitor_tt, buf, (size_t)n);
 		/* A started boot: a USB device's add holds it open. */
@@ -8932,10 +9572,10 @@ monitor_hang_pass(void)
 }
 
 /*
- * The monitor's own descriptors in its poll set, pfd[0] to pfd[12]; then
+ * The monitor's own descriptors in its poll set, pfd[0] to pfd[14]; then
  * each slot's VM end pipe, its output pipe and its vmm-gfx's.
  */
-#define MONITOR_PFD_OWN	13
+#define MONITOR_PFD_OWN	(13 + MONITOR_SENSE_KINDS)
 /*
  * Then the gfx VM's: its VMM's stderr, each slot's end pipe, each slot's
  * vmm-gfx's stderr.
@@ -9327,10 +9967,8 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		if (gfxvm_wait < trunk_wait)
 			trunk_wait = gfxvm_wait;
 		monitor_time_floor(0);
-		if (monitor_time_init)	/* the battery, the box's init's */
-			(void)monitor_battery("/sys", monitor_now_ms());
-		(void)monitor_sensors("/sys", monitor_now_ms(),
-		    &monitor_sensor_status);
+		/* The sensors' and batteries' readers, their ends polled. */
+		monitor_sense_tick();
 		/*
 		 * The boot is in: with allow_hotplug=0 USB authorization
 		 * off, every USB device stamped; said either way.
@@ -9375,6 +10013,12 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		pfd[12].fd = monitor_addrs.fd;	/* -1: poll ignores it */
 		pfd[12].events = POLLIN;
 		pfd[11].revents = pfd[12].revents = 0;
+		/* The readers: a pass, or an end. */
+		for (i = 0; i < MONITOR_SENSE_KINDS; i++) {
+			pfd[13 + i].fd = monitor_sense[i].fd;	/* -1: ignored */
+			pfd[13 + i].events = POLLIN;
+			pfd[13 + i].revents = 0;
+		}
 		/*
 		 * Each VM's end pipe, any event its end (mon_gfx.h); never
 		 * read.  At most one wake a VM: its first event closes it.
@@ -9537,6 +10181,11 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		 */
 		if (pfd[5].fd >= 0 && (pfd[5].revents & (POLLHUP | POLLERR)))
 			monitor_trunk_kill("hung up its control end");
+
+		/* A reader sent a pass, or ended. */
+		for (i = 0; i < MONITOR_SENSE_KINDS; i++)
+			if (pfd[13 + i].fd >= 0 && pfd[13 + i].revents != 0)
+				monitor_sense_read(i);
 
 		/* The hand-off's child answered. */
 		if (pfd[10].fd >= 0 && pfd[10].revents != 0)

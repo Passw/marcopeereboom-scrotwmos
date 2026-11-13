@@ -276,9 +276,35 @@ int	privsep_disk_status(struct helper_disk_status *);
  */
 struct helper_gpu_top;
 int	privsep_gpu_top(struct helper_gpu_top *, uint32_t what);
-/* The F8 panel's sensors, SENSOR_STATUS (helper.h); 0 or -1. */
+/*
+ * The F8 panel's sensors, SENSOR_STATUS (helper.h), f8 1 while F8 is open;
+ * 0 or -1.
+ */
 struct helper_sensor_status;
-int	privsep_sensor_status(struct helper_sensor_status *);
+int	privsep_sensor_status(struct helper_sensor_status *, uint32_t f8);
+
+/*
+ * The calls each second, never waited on (driver_privsep.c): F2's
+ * GPU_TOP and F8's SENSOR_STATUS, sent, their replies taken in order as
+ * the monitor's end turns readable, from the compositor's loop
+ * (privsep_async_take: 1 one taken, 0 none queued, -1 the stream lost),
+ * done called then with 0, or -1 and the record zeroed.  The record is
+ * written then, never before.  Each 0, or -1 (no monitor, the queue
+ * full, the send failed: done never called).  privsep_async_pending:
+ * one of done's is queued, so its caller skips its tick.
+ * privsep_async_watch, the compositor's: 1 when a reply is to come, 0
+ * when none is.  A sync call takes every queued reply first
+ * (privsep_async_drain).
+ */
+typedef void	(*privsep_done_fn)(int);
+int	privsep_async_gpu_top(struct helper_gpu_top *, uint32_t what,
+	    privsep_done_fn);
+int	privsep_async_sensor_status(struct helper_sensor_status *,
+	    uint32_t f8, privsep_done_fn);
+int	privsep_async_pending(privsep_done_fn);
+int	privsep_async_take(void);
+void	privsep_async_drain(void);
+extern void	(*privsep_async_watch)(int);
 
 /* The firmware's versions for F8 and F1, FW_STATUS (helper.h); 0 or -1. */
 struct helper_fw_status;
@@ -426,19 +452,76 @@ int	monitor_create_answer(int ctl_fd, pid_t pid,
 	    struct session_config *cfg);
 
 /*
- * The battery's poll (privsep.c), the monitor's, and its unit
- * test's: under sysroot (/sys) at now (ms), 0 for nothing done, the alert
- * code raised, or 1 for the power-off begun.
+ * The power supplies (#open-wake-3, privsep.c), the battery reader's, and
+ * its unit test's: under sysroot (/sys) into *p, with draw (F8 open) the
+ * first battery's draw and time left too; monitor_power_every, the ms to
+ * its next read after *p.  The battery's judge, the monitor's: the
+ * reader's record *p at now (ms), 0 for nothing done, the alert code
+ * raised, or 1 for the power-off begun.
  */
-int	monitor_battery(const char *sysroot, long long now);
+void		monitor_power(const char *sysroot, struct helper_power *p,
+		    int draw);
+long long	monitor_power_every(const struct helper_power *p, int f8);
+int		monitor_battery(const struct helper_power *p, long long now);
 
 /*
- * The sensors' pass (#open-fans, privsep.c), the monitor's, and its unit
+ * The sensors' pass (#open-fans, privsep.c), the reader's, and its unit
  * test's: under sysroot (/sys) at now (ms), every hwmon's readings into
  * *out; 0 for not yet its time, 1 for a pass done.
  */
 int	monitor_sensors(const char *sysroot, long long now,
 	    struct helper_sensor_status *out);
+
+/*
+ * The monitor's readers of the sensors and the batteries (privsep.c), and
+ * their unit test's.  monitor_sense_start forks one of kind on sysroot,
+ * MONITOR_SENSE_HW (the hwmons, RAPL) or MONITOR_SENSE_BAT (the power
+ * supplies): its pid, and *fd the monitor's end, which it polls; -1 when
+ * it could not start.  One whose cage failed exits MONITOR_SENSE_CAGE.
+ * monitor_sense_take, the end readable: the last record there into *out,
+ * never waiting; 1 one taken, 0 none there, -1 the reader is done (it
+ * ended, or sent what is no record).  monitor_sense_ask, on the battery
+ * reader's end: F8 open or not, and a fresh read now or not; 0, or -1
+ * (its end full or gone).
+ */
+#define MONITOR_SENSE_HW	0
+#define MONITOR_SENSE_BAT	1
+#define MONITOR_SENSE_KINDS	2
+#define MONITOR_SENSE_CAGE	3
+pid_t	monitor_sense_start(const char *sysroot, int kind, int *fd);
+int	monitor_sense_take(int fd, struct helper_sensor_status *out);
+int	monitor_sense_ask(int fd, int f8, int fresh);
+
+/*
+ * The monitor's side of the readers (privsep.c).  monitor_sense_set_f8,
+ * F8 open or not as SENSOR_STATUS said, told the battery's reader on a
+ * change; monitor_sense_uevent, a power_supply uevent: a fresh read
+ * asked.  Their unit test's: monitor_sense_step runs the loop's steps
+ * for them for ms under sysroot -- each reaped, the tick (starts, backs
+ * off, the battery unread late_ms past its due, 0 the monitor's), each
+ * end read, the battery judged on each record -- and shows their state
+ * in *v; monitor_sense_stop ends them and forgets it all.
+ */
+struct monitor_sense_view {
+	pid_t			pid[MONITOR_SENSE_KINDS];
+	int			fd[MONITOR_SENSE_KINDS];
+	long long		wait[MONITOR_SENSE_KINDS];
+	long long		next[MONITOR_SENSE_KINDS];
+	int			down_said[MONITOR_SENSE_KINDS];
+	int			cage_said[MONITOR_SENSE_KINDS];
+	int			unread_said;
+	long long		due;
+	uint32_t		alert;		/* the last raised, 0 none */
+	int			judged;		/* monitor_battery's last */
+	uint32_t		n;		/* the hwmons' readings */
+	int64_t			v0;		/* the first one's value */
+	struct helper_power	p;
+};
+void	monitor_sense_set_f8(int f8);
+void	monitor_sense_uevent(void);
+void	monitor_sense_step(const char *sysroot, int ms, int late_ms,
+	    struct monitor_sense_view *v);
+void	monitor_sense_stop(void);
 
 /*
  * The firmware's versions (FW_STATUS, privsep.c), the monitor's, and its

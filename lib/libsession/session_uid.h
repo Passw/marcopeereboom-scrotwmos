@@ -135,6 +135,16 @@ _Static_assert(BACKUP_UID < SCREEN_GFX_UID &&
     "the backup VM's uid is its own");
 
 /*
+ * The monitor's reader of the sensors and the batteries (privsep.c,
+ * monitor_sense): a uid of its own, the monitor's alone, so the reader
+ * owns nothing and no session's config can name it.
+ */
+#define SENSE_UID		(SESSION_UID_FLOOR - 8U)
+_Static_assert(SENSE_UID < BACKUP_UID &&
+    SENSE_UID > SESSION_GFX_UID_BASE + SESSION_GFX_UIDS,
+    "the sensors' reader's uid is its own");
+
+/*
  * A session name that can also be a user name and a home directory:
  * one path component of [A-Za-z0-9._-], 1..SESSION_USER_MAX bytes,
  * not starting with '-' (an option to anything) or '.' (hidden, or

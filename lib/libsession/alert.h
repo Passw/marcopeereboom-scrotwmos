@@ -143,6 +143,13 @@
  */
 #define ALERT_BATTERY_LOW	ALERT_CODE(0, ALERT_S_POWER, 2, 1)
 #define ALERT_BATTERY_OFF	ALERT_CODE(0, ALERT_S_POWER, 2, 2)
+/*
+ * The battery's reader (privsep.c, monitor_sense): no fresh battery record
+ * past its due time, so the low alerts and the 3% power-off wait on it;
+ * or its cage failed at its start.  Each once, till it reads again.
+ */
+#define ALERT_BATTERY_UNREAD	ALERT_CODE(0, ALERT_S_POWER, 2, 3)
+#define ALERT_BATTERY_CAGE	ALERT_CODE(0, ALERT_S_POWER, 2, 4)
 
 /*
  * The boot before ended in a compositor crash: the monitor marked it
