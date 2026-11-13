@@ -70,6 +70,7 @@
 #include <unistd.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -4671,7 +4672,10 @@ usage(void)
 	exit(1);
 }
 
+/* A test build names a stand-in (Makefile scrotwmd-xsat). */
+#ifndef XWL_SATELLITE
 #define XWL_SATELLITE	"/usr/bin/xwayland-satellite"
+#endif
 /* How often the stop looks for it gone, XWL_STOP_MS at most. */
 #define XWL_STOP_STEP_MS	10
 
@@ -4752,7 +4756,8 @@ static const struct stop_plan	swd_stop_plan = {
  * The stop's close (stop_order, wl_close.h): to each toplevel, X11's
  * too, each one of the satellite's, which passes the close on.  Whether
  * an X11 window that takes no WM_DELETE_WINDOW is killed for it is the
- * satellite's to say.
+ * satellite's to say.  An X11 Chromium has SIGHUP first, and the
+ * satellite's windows are asked once it is gone (wl_close.c).
  */
 static int
 stop_close(void *arg)
@@ -4890,6 +4895,14 @@ main(int argc, char *argv[])
 		shm_size = (size_t)gw.fb_size;
 		guest_card = gw.card;
 	}
+
+	/*
+	 * Orphans of what the session runs come to us, as a guest's do
+	 * (guest.c): a program that forked twice is ours still, and the
+	 * stop finds it (wl_close.c close_ours).
+	 */
+	if (!guest && prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0)
+		wlr_log(WLR_ERROR, "subreaper: %s", strerror(errno));
 
 	/* Ignore SIGPIPE before any write(). */
 	{

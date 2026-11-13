@@ -1054,6 +1054,12 @@ $(B)/ignore_term: private cmd_cc = $(CC) $(CFLAGS) -fPIE $(LDFLAGS) -static-pie 
 $(B)/ignore_term: ignore_term.c FORCE | $(B)
 	$(call if_changed,cc)
 
+# An X11 Chromium's browser, its SIGHUP's sender logged
+# (test_compositor_e2e 9x).
+$(B)/hup_probe: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ hup_probe.c
+$(B)/hup_probe: hup_probe.c FORCE | $(B)
+	$(call if_changed,cc)
+
 # A VMM's jail seen from inside (test_session's vm_jail): run as a VMM, in
 # a VMM's empty root, so static too.
 $(B)/vmjail_probe: private cmd_cc = $(CC) $(CFLAGS) -fPIE $(LDFLAGS) -static-pie -o $@ vmjail_probe.c
@@ -2916,7 +2922,7 @@ check-e2e: $(E2E_TESTS)
 
 # Full compositor e2e — swm-wl + scrotwmd + test client through bus,
 # including rendered-pixel verification via grim (skipped if absent).
-check-compositor-e2e: $(B)/wl_lock_client $(B)/wl_vkbd $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/ignore_term $(B)/garbage_session $(B)/linger_session $(B)/x11_test_client $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/swm-x11/swm-x11 $(BUILDDIR)/bin/scrotwmd/scrotwmd
+check-compositor-e2e: $(B)/wl_lock_client $(B)/wl_vkbd $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/hup_probe $(B)/ignore_term $(B)/garbage_session $(B)/linger_session $(B)/x11_test_client $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/swm-x11/swm-x11 $(BUILDDIR)/bin/scrotwmd/scrotwmd
 	@sh test_log_lines.sh $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrotwmd/scrotwmd
 	@echo "=== Running two-monitor tests ==="
 	@sh test_multihead.sh $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/wl_testapp
@@ -3555,7 +3561,7 @@ clean:
 	rm -f $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) \
 		$(E2E_TESTS) $(NS_TESTS) $(VMM_TESTS) $(B)/test_vmm_halt $(B)/test_vmm_load $(B)/vm_wire_test $(B)/test_signify \
 		$(B)/wl_test_client $(B)/wl_testapp $(B)/x11_test_client $(B)/netprobe $(B)/*.tmp \
-		$(B)/secprobe $(B)/ignore_term $(B)/garbage_session $(B)/linger_session \
+		$(B)/secprobe $(B)/ignore_term $(B)/hup_probe $(B)/garbage_session $(B)/linger_session \
 		$(B)/ppm_region $(B)/dmcrypt_luks_probe $(B)/keys_data_key_file \
 		$(B)/keys_open_disk $(B)/handoff_scan $(B)/test_vm_switch \
 		$(B)/xdg-shell-protocol.h $(B)/xdg-shell-protocol.c \

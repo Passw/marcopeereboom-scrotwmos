@@ -21,7 +21,8 @@
  * each an X11 window of another program) are watched each, the proxy
  * itself staying; an X11 program, its pid.  Chromium has SIGHUP to its
  * browser instead: a close is no quit to it, each window closed is
- * dropped from its session.
+ * dropped from its session.  Behind a proxy too: its browser found in
+ * /proc, its windows (by class) asked once it is gone.
  */
 
 #ifndef WL_CLOSE_H

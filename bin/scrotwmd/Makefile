@@ -49,12 +49,17 @@ GLSYNC_OBJS = $(B)/main-glsync.o $(filter-out $(B)/main.o,$(OBJS))
 NOREAD = $(B)/scrotwmd-noread
 NOREAD_OBJS = $(B)/main-noread.o $(filter-out $(B)/main.o,$(OBJS))
 
+# A test build whose xwayland-satellite is a stand-in in regress
+# (xsat_double.sh), for test_compositor_e2e's 9x.  Never shipped.
+XSAT = $(B)/scrotwmd-xsat
+XSAT_OBJS = $(B)/main-xsat.o $(filter-out $(B)/main.o,$(OBJS))
+
 # The screen: scrotwmd's screen role, a link of
 # its own with no input code, the scene executor on GLES2.
 SCREEN = $(B)/swm-screen
 SCREEN_OBJS = $(B)/screen.o $(B)/screen_draw.o $(B)/bufs.o
 
-all: $(PROG) $(GLSYNC) $(NOREAD) $(SCREEN)
+all: $(PROG) $(GLSYNC) $(NOREAD) $(XSAT) $(SCREEN)
 
 cmd_ld = $(CC) $(LDFLAGS) -o $@ $(filter %.o,$^) $(LDLIBS)
 
@@ -112,18 +117,22 @@ OBJS = $(B)/main.o $(B)/bufs.o $(B)/frame_copy.o $(B)/frame_give.o \
 	$(addprefix $(B)/, $(notdir $(GUEST_SRCS:.c=.o))) \
 	$(addprefix $(B)/, $(notdir $(CLIP_SRCS:.c=.o)))
 
-$(PROG) $(GLSYNC) $(NOREAD): $(BUILDDIR)/lib/libbus/libbus.a \
+$(PROG) $(GLSYNC) $(NOREAD) $(XSAT): $(BUILDDIR)/lib/libbus/libbus.a \
     $(BUILDDIR)/lib/libcompat/libcompat.a FORCE | $(B)
 	$(call if_changed,ld)
 $(PROG): $(OBJS)
 $(GLSYNC): $(GLSYNC_OBJS)
 $(NOREAD): $(NOREAD_OBJS)
+$(XSAT): $(XSAT_OBJS)
 
 $(B)/main.o: $(PROTO_HDR)
 
 $(B)/main-glsync.o: CFLAGS += -DSWD_COPY_GL_SYNC
 $(B)/main-noread.o: CFLAGS += -DSWD_COPY_NO_READ
-$(B)/main-glsync.o $(B)/main-noread.o: main.c $(PROTO_HDR) FORCE | $(B)
+$(B)/main-xsat.o: CFLAGS += \
+	-DXWL_SATELLITE='"$(abspath ../../regress/xsat_double.sh)"'
+$(B)/main-glsync.o $(B)/main-noread.o $(B)/main-xsat.o: main.c $(PROTO_HDR) \
+    FORCE | $(B)
 	$(call if_changed,cc)
 
 cmd_cc = $(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
@@ -140,7 +149,8 @@ $(B)/%.o: ../swm-wl/%.c FORCE | $(B)
 $(B)/%.o: ../../lib/libsession/%.c FORCE | $(B)
 	$(call if_changed,cc)
 
--include $(OBJS:.o=.d) $(B)/main-glsync.d $(B)/main-noread.d
+-include $(OBJS:.o=.d) $(B)/main-glsync.d $(B)/main-noread.d \
+	$(B)/main-xsat.d
 
 $(B):
 	mkdir -p $@
@@ -337,9 +347,10 @@ $(A)/obj:
 clean:
 	rm -f $(OBJS) $(OBJS:.o=.d) $(PROTO_HDR) $(PROTO_HDR).tmp $(PROG)
 	rm -f $(SCREEN) $(SCREEN_OBJS) $(SCREEN_OBJS:.o=.d)
-	rm -f $(GLSYNC) $(NOREAD) $(B)/main-glsync.o $(B)/main-noread.o \
-	    $(B)/main-glsync.d $(B)/main-noread.d
-	rm -f $(B)/*.o.cmd $(PROG).cmd $(GLSYNC).cmd $(NOREAD).cmd \
+	rm -f $(GLSYNC) $(NOREAD) $(XSAT) $(B)/main-glsync.o \
+	    $(B)/main-noread.o $(B)/main-xsat.o $(B)/main-glsync.d \
+	    $(B)/main-noread.d $(B)/main-xsat.d
+	rm -f $(B)/*.o.cmd $(PROG).cmd $(GLSYNC).cmd $(NOREAD).cmd $(XSAT).cmd \
 	    $(SCREEN).cmd $(A)/scrotwmd.full.cmd $(A)/scrotwmd-swap.full.cmd \
 	    $(A)/swm-screen.full.cmd $(A)/test_vdrm.cmd
 	rm -rf $(A)/obj $(A)/scrotwmd $(A)/scrotwmd.full $(A)/scrotwmd.debug \

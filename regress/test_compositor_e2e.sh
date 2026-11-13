@@ -27,7 +27,7 @@ LOCK_CLIENT="$(dirname "$TEST_CLIENT")/wl_lock_client"
 VKBD="$(dirname "$TEST_CLIENT")/wl_vkbd"
 XCLIENT="$(dirname "$TEST_CLIENT")/x11_test_client"
 
-PLAN=127
+PLAN=131
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 CLIENT_PID=""
@@ -2565,6 +2565,102 @@ EOF2
 		lm_ws
 	fi
 	leg_stop "$LMWM"
+fi
+
+# ── Test 9x: an X11 Chromium in a session has SIGHUP, no close ──────
+#
+# A session's X11 windows reach scrotwmd through xwayland-satellite:
+# each is a toplevel of the satellite's, not of its program.  The stop
+# asked each to close, the satellite passed it on as WM_DELETE_WINDOW,
+# and Chromium dropped each window but the last from its session.  Its
+# browser, found in /proc, has SIGHUP from scrotwmd (wl_close.c
+# close_proxy_hup); its windows, by class, are asked once it is gone;
+# another program's at once.  No xwayland-satellite here: scrotwmd-xsat
+# runs xsat_double.sh in its place, one toplevel of wl_testapp's, and
+# the browser is hup_probe named chromium, started by the satellite,
+# inside the session: forked twice (an orphan, ours as scrotwmd is a
+# subreaper), or under a parent that never reaps it (a zombie once it
+# ends, gone all the same).
+echo ""
+echo "--- test 9x: SIGTERM: a session's X11 Chromium has SIGHUP, no close ---"
+
+# xsat_leg <run> <class>: the HUP, GONE and CLOSED lines in order, _xo.
+xsat_leg() {
+	XWORK=$(mktemp -d /tmp/swmxsat.XXXXXX)
+	leg_dir "$XWORK"
+	mkdir "$XWORK/x"
+	cp "$HUPPROBE" "$XWORK/x/chromium"
+	cat > "$XWORK/swm.conf" <<EOF2
+modkey			= Mod1
+bar_enabled		= 0
+wayland_output_width	= 1280
+wayland_output_height	= 800
+session_isolation[xs]	= none
+session_daemon[xs]	= $XSATD
+session_default		= xs
+EOF2
+	WLR_BACKENDS=headless \
+	WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+	XDG_RUNTIME_DIR="$XWORK" \
+	SWM_XSAT_APP="$TESTAPP" \
+	SWM_XSAT_CHROMIUM="$XWORK/x/chromium" \
+	SWM_XSAT_RUN="$1" \
+	SWM_XSAT_CLASS="$2" \
+	"$SWM_WL" -f "$XWORK/swm.conf" > "$XWORK/wm.log" 2>&1 &
+	XWM=$!
+	leg_started "$XWM"
+	if wait_log '^UP' "$XWORK/order.log" 100 &&
+	    wait_log '^MAPPED' "$XWORK/order.log" 100; then
+		kill "$XWM" 2>/dev/null || true
+		wait "$XWM" 2>/dev/null || true
+		LEG_PIDS=$(echo " $LEG_PIDS " | sed "s/ $XWM / /; \
+		    s/^ *//; s/ *$//")
+		_xo=$(grep -E '^(HUP|GONE|CLOSED|TIMEOUT)' \
+		    "$XWORK/order.log" | tr '\n' ' ')
+	else
+		leg_stop $XWM
+		_xo="no start"
+	fi
+}
+
+XSATD="$(dirname "$SCROTWMD")/scrotwmd-xsat"
+HUPPROBE="$(dirname "$TEST_CLIENT")/hup_probe"
+if [ ! -x "$XSATD" ] || [ ! -x "$TESTAPP" ] || [ ! -x "$HUPPROBE" ]; then
+	skip_note "need scrotwmd-xsat, wl_testapp and hup_probe" 4
+else
+	xsat_leg twice Chromium
+	if [ "$_xo" = "HUP scrotwmd-xsat GONE CLOSED " ]; then
+		pass "9x: an orphan X11 Chromium: SIGHUP from scrotwmd, its window's close after it is gone"
+	else
+		echo "    order: $_xo"
+		fail "9x: an orphan X11 Chromium: SIGHUP from scrotwmd, its window's close after it is gone"
+	fi
+	xsat_leg zombie Chromium
+	if [ "$_xo" = "HUP scrotwmd-xsat GONE CLOSED " ]; then
+		pass "9x: an X11 Chromium left a zombie: its window's close once it ends"
+	else
+		echo "    order: $_xo"
+		fail "9x: an X11 Chromium left a zombie: its window's close once it ends"
+	fi
+	# Google Chrome beta's: its class a prefix's, not one listed.
+	xsat_leg twice Google-chrome-beta
+	if [ "$_xo" = "HUP scrotwmd-xsat GONE CLOSED " ]; then
+		pass "9x: Chrome beta's X11 window: its close after it is gone"
+	else
+		echo "    order: $_xo"
+		fail "9x: Chrome beta's X11 window: its close after it is gone"
+	fi
+	# Another program's window: the close at once, Chromium up still.
+	xsat_leg twice Other
+	case "$_xo" in
+	*"HUP scrotwmd-xsat"*CLOSED*GONE*|CLOSED*"HUP scrotwmd-xsat"*GONE*)
+		pass "9x: another X11 window has its close while Chromium is up"
+		;;
+	*)
+		echo "    order: $_xo"
+		fail "9x: another X11 window has its close while Chromium is up"
+		;;
+	esac
 fi
 
 # ── Test 10: surface cleanup on client exit ──────────────────────────

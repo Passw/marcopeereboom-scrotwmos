@@ -140,6 +140,8 @@ static const int seccomp_app[] = {
 	 * a terminal whose shell cannot wait is a dead terminal. */
 	SYS_rt_sigaction, SYS_rt_sigprocmask, SYS_rt_sigreturn,
 	SYS_sigaltstack, SYS_kill, SYS_tgkill,
+	SYS_pidfd_open,		/* the stop's SIGHUP to an X11 Chromium */
+	SYS_pidfd_send_signal,	/* (wl_close.c): kill(2)'s, by a pidfd */
 	SYS_tkill,		/* musl's pthread_kill and raise; the VMM's
 				 * kick on a musl dom0 */
 	SYS_rt_sigsuspend, SYS_rt_sigtimedwait, SYS_rt_sigpending,
