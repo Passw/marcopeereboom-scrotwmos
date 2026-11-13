@@ -534,28 +534,31 @@ _Static_assert(sizeof(struct helper_disk_status) ==
  * clients; ENGINES, the engines alone, once a second F2 open or not, for
  * their graphs; END, F2 closed, the clients forgotten, its reply the
  * record zeroed.  The PMU's events open on the first and stay open.
- * Another what is refused.  The reply is a helper_resp (status 0) then a
- * helper_gpu_top, zeroed and filled: ns, the monitor's monotonic clock at
- * the read; each engine i915's PMU counts (rcs0, bcs0, vcs0, ...), its
- * busy, wait and sema ns since the open, have the wait and sema read;
- * the GPU's actual and requested frequency (MHz times seconds) and rc6
- * (ns), have each read; each owner of a DRM client of i915 or xe -- a
- * session, by its cgroup, a VM's by its vmm-gfx, "" dom0 -- each engine
- * class's busy ns since F2 opened, summed over its clients by the monitor
- * and divided by the class's engines (gpu_top.h); each process with a
- * client, its owner, pid and comm (its own words), the classes its
- * clients have and each class's busy ns per engine in the dt since the
- * last SAMPLE, the busiest first.  more: the processes, descriptors and
- * clients the walk's budget left unread, and the processes past c.  The
- * compositor takes two samples' difference; it refuses an neng, an n or
- * an nc past its bound, or an owner no session name, and makes each name
- * NUL-terminated.
+ * Another what is refused.  The reply is a helper_resp (status 0) then
+ * helper_gpu_top's head (HELPER_GPU_TOP_HEAD bytes) and after it its
+ * neng engines, n owners and nc processes, no more: as long as what is
+ * there.  ns, the monitor's monotonic clock at the read; each engine
+ * i915's PMU counts (rcs0, bcs0, vcs0, ...), its busy, wait and sema ns
+ * since the open, have the wait and sema read; the GPU's actual and
+ * requested frequency (MHz times seconds) and rc6 (ns), have each read;
+ * each owner of a DRM client of i915 or xe -- a session, by its cgroup, a
+ * VM's by its vmm-gfx, "" dom0 -- each engine class's busy ns since F2
+ * opened, summed over its clients by the monitor and divided by the
+ * class's engines (gpu_top.h); each process with a client, its owner, pid
+ * and comm (its own words), the classes its clients have and each class's
+ * busy ns per engine in the dt since the last SAMPLE, the busiest first.
+ * more: the processes, descriptors and clients the walk's budget left
+ * unread.  The compositor takes two samples' difference; it refuses an
+ * neng, an n or an nc past its bound before it reads them, or an owner no
+ * session name, and makes each name NUL-terminated.
  */
-#define HELPER_GPU_ENGINES	8	/* PMU engines read */
+#define HELPER_GPU_ENGINES	16	/* PMU engines read */
 #define HELPER_GPU_ENGINE_NAME	8	/* "vecs0" and a NUL */
 #define HELPER_GPU_OWNERS	40	/* MONITOR_MAX_SESSIONS, dom0, spare */
 #define HELPER_GPU_CLASSES	5	/* render, copy, video, enhance, compute */
-#define HELPER_GPU_PROCS	128	/* processes with a client sent */
+#define HELPER_GPU_OWNER_CLIENTS 32	/* clients an owner keeps */
+/* Processes with a client: every one the owners' clients can be. */
+#define HELPER_GPU_PROCS	(HELPER_GPU_OWNERS * HELPER_GPU_OWNER_CLIENTS)
 #define HELPER_GPU_COMM		16	/* /proc/<pid>/comm's, NUL'd */
 
 #define HELPER_GPU_TOP_SAMPLE	0	/* the engines and the clients */
@@ -610,6 +613,9 @@ struct helper_gpu_top {
 	struct helper_gpu_owner		o[HELPER_GPU_OWNERS];
 	struct helper_gpu_proc		p[HELPER_GPU_PROCS];
 };
+/* The reply's head: helper_gpu_top to its first engine. */
+#define HELPER_GPU_TOP_HEAD	offsetof(struct helper_gpu_top, eng)
+_Static_assert(HELPER_GPU_TOP_HEAD == 64, "helper_gpu_top's head is packed");
 _Static_assert(sizeof(struct helper_gpu_engine) == 40,
     "helper_gpu_engine is packed");
 _Static_assert(sizeof(struct helper_gpu_owner) == SESSION_NAME_MAX +

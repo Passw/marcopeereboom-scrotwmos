@@ -573,14 +573,23 @@ privsep_gpu_top(struct helper_gpu_top *t, uint32_t what)
 	memset(t, 0, sizeof(*t));
 	memset(&req, 0, sizeof(req));
 	req.what = what;
-	if (privsep_call(HELPER_OP_GPU_TOP, &req, sizeof(req), t, sizeof(*t),
-	    err, sizeof(err)) != 0) {
+	if (privsep_call(HELPER_OP_GPU_TOP, &req, sizeof(req), t,
+	    HELPER_GPU_TOP_HEAD, err, sizeof(err)) != 0) {
 		warnx("driver-privsep: GPU_TOP: %s", err);
 		return (-1);
 	}
+	/* The counts bound first, then as many of each as the head says. */
 	if (t->neng > HELPER_GPU_ENGINES || t->n > HELPER_GPU_OWNERS ||
 	    t->nc > HELPER_GPU_PROCS)
 		goto bad;
+	if (read_exact(privsep_monitor_fd, t->eng, t->neng * sizeof(t->eng[0]),
+	    NULL) != 0 || read_exact(privsep_monitor_fd, t->o, t->n *
+	    sizeof(t->o[0]), NULL) != 0 || read_exact(privsep_monitor_fd, t->p,
+	    t->nc * sizeof(t->p[0]), NULL) != 0) {
+		warnx("driver-privsep: GPU_TOP: monitor not answering");
+		memset(t, 0, sizeof(*t));
+		return (-1);
+	}
 	for (i = 0; i < t->neng; i++)
 		t->eng[i].name[HELPER_GPU_ENGINE_NAME - 1] = '\0';
 	for (i = 0; i < t->n; i++) {

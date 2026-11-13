@@ -1266,7 +1266,7 @@ usb_line_len(int row)
  * is green; a line it did not, black.
  */
 static int
-rows(const char *name, int y0, int y1)
+rows_at(const char *name, int x0, int y0, int y1)
 {
 	static const char	*outs[2] = { "HEADLESS-1", "HEADLESS-2" };
 	char			 p[PATH_MAX + 32], n[64];
@@ -1276,10 +1276,17 @@ rows(const char *name, int y0, int y1)
 		(void)snprintf(n, sizeof(n), "%s-%d", name, i + 1);
 		if (shot(outs[i], n, p, sizeof(p)) != 0)
 			return (-1);
-		if (some(p, GREEN, 200, y0, 1000, y1))
+		if (some(p, GREEN, x0, y0, 1000, y1))
 			g = 1;
 	}
 	return (g);
+}
+
+/* The same from x 200, past a line's first words. */
+static int
+rows(const char *name, int y0, int y1)
+{
+	return (rows_at(name, 200, y0, y1));
 }
 
 /*
@@ -1481,8 +1488,8 @@ iommu_rows(int len[], int max, int *bridges)
 }
 
 /*
- * F2 opened on a session, one row apart: its processes' table header,
- * line 4, row 8: y 162..178.  The list's one session is line 2, row 6,
+ * F2 opened on a session, one row apart: its processes' table header, or
+ * "work: down", line 4, row 8: y 162..178, from x 30.  The list's one session is line 2, row 6,
  * and with no GPU no engine follows it, so row 8 is blank there.
  */
 #define F2_OPENED	162, 178
@@ -1843,7 +1850,7 @@ f9keys:
 	    "MOD+F2 draws top; a client's Delete and y end nothing, nor ask");
 	check(run((const char *[]){ "wtype", "-k", "Return", NULL }) == 0 &&
 	    seen(log, "panel 2: opening session work", 0) &&
-	    rows("p2open", F2_OPENED) == 1,
+	    rows_at("p2open", 30, F2_OPENED) == 1,
 	    "Enter opens the session: its processes' table is drawn");
 	check(run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 2: back to the sessions", 0) &&

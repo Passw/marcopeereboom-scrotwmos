@@ -709,12 +709,12 @@ gpu_top_sample(struct gpu_top *g, const char *sysroot, const char *procroot,
 		for (j = 0; j < o->n; j++)
 			np = proc_add(g, np, o->name, &o->c[j]);
 	}
-	/* The busiest processes sent, the rest counted. */
+	/* Every process sent, a client is in one: the busiest first. */
 	qsort(g->p, (size_t)np, sizeof(g->p[0]), proc_cmp);
-	t->nc = np < HELPER_GPU_PROCS ? (uint32_t)np : HELPER_GPU_PROCS;
+	t->nc = (uint32_t)np;
 	memcpy(t->p, g->p, t->nc * sizeof(t->p[0]));
 	t->dt = g->dt;
-	t->more = g->more + (uint32_t)np - t->nc;
+	t->more = g->more;
 }
 
 /* A count from a to b over dt ns, tenths of a percent, at most 1000. */

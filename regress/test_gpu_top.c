@@ -475,8 +475,8 @@ test_dirfd(void)
 }
 
 /*
- * Past HELPER_GPU_PROCS processes with a client: the busiest sent, the
- * rest counted.
+ * Many processes with a client, over five owners: every one sent, the
+ * busiest first.
  */
 static void
 test_procs(void)
@@ -485,7 +485,7 @@ test_procs(void)
 	static struct helper_gpu_top	t;
 	char				proc[PATH_MAX], sys[PATH_MAX];
 	char				path[64], text[1024];
-	int				pid, n = HELPER_GPU_PROCS + 2;
+	int				pid, n = 130;
 
 	(void)snprintf(proc, sizeof(proc), "%s/manyproc", root);
 	(void)snprintf(sys, sizeof(sys), "%s/nosys", root);
@@ -506,10 +506,10 @@ test_procs(void)
 	(void)snprintf(text, sizeof(text), i915_fd, 100, 300000000, 0);
 	put("manyproc/100/fdinfo/3", text);
 	gpu_top_sample(&g, sys, proc, &fake, NULL, NULL, 2000000000ULL, &t);
-	tally_check(t.nc == HELPER_GPU_PROCS && t.more == 2 &&
-	    t.p[0].pid == 100 && t.p[0].busy[0] == 300000000 &&
-	    t.p[1].pid == 101, "past the processes sent: the busiest, "
-	    "the rest counted");
+	tally_check(t.nc == 130 && t.more == 0 && t.p[0].pid == 100 &&
+	    t.p[0].busy[0] == 300000000 && t.p[1].pid == 101 &&
+	    t.p[129].pid == 229, "every process sent, none counted: the "
+	    "busiest first");
 	gpu_top_end(&g);
 }
 

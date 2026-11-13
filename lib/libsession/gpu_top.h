@@ -51,7 +51,7 @@
 #define GPU_TOP_FDS		8192	/* descriptors looked at a call */
 #define GPU_TOP_FDINFOS		512	/* DRM descriptors' fdinfo read */
 #define GPU_TOP_OWNER_SHARE	4	/* one owner's: a quarter of each */
-#define GPU_TOP_OWNER_CLIENTS	32	/* clients an owner keeps */
+#define GPU_TOP_OWNER_CLIENTS	HELPER_GPU_OWNER_CLIENTS
 
 /* The perf calls: NULL is the kernel's. */
 struct gpu_top_ops {
@@ -112,8 +112,8 @@ struct gpu_top {
 	struct gpu_top_owner	o[HELPER_GPU_OWNERS];
 	int			procs, fds, fdinfos;
 	uint32_t		more;
-	/* The processes' rows, before the busiest are sent. */
-	struct helper_gpu_proc	p[HELPER_GPU_OWNERS * GPU_TOP_OWNER_CLIENTS];
+	/* The processes' rows, sorted before they are sent. */
+	struct helper_gpu_proc	p[HELPER_GPU_PROCS];
 };
 
 /* g empty, its budget GPU_TOP_*'s. */

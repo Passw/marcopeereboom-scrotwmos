@@ -1394,12 +1394,42 @@ test_net_status(void)
 }
 
 /*
+ * GPU_TOP's reply as the monitor sends it: its head, then the engines,
+ * owners and processes there are, cut fewer; a count past its bound,
+ * the head alone.
+ */
+static void
+gpu_top_send(int fd, const struct helper_gpu_top *t, uint32_t cut)
+{
+	size_t		 n[4];
+	const void	*b[4];
+	int		 i;
+
+	b[0] = t;
+	n[0] = HELPER_GPU_TOP_HEAD;
+	b[1] = t->eng;
+	n[1] = t->neng * sizeof(t->eng[0]);
+	b[2] = t->o;
+	n[2] = t->n * sizeof(t->o[0]);
+	b[3] = t->p;
+	n[3] = (t->nc - cut) * sizeof(t->p[0]);
+	if (t->neng > HELPER_GPU_ENGINES || t->n > HELPER_GPU_OWNERS ||
+	    t->nc > HELPER_GPU_PROCS)
+		n[1] = n[2] = n[3] = 0;
+	for (i = 0; i < 4; i++)
+		if (write_exact(fd, b[i], n[i], NULL) != 0)
+			_exit(1);
+}
+
+/*
  * GPU_TOP against a fake monitor: the request is the command and its
- * what; a good reply arrives whole, each engine's wait and sema, the
- * GPU's counters, each process with its owner, pid and comm; a hostile
- * one's comm with no NUL is cut; an neng, an n or an nc past its bound,
- * or an owner or a process's owner no session name, is refused, all
- * zeroed.
+ * what; the reply is as long as what it holds -- an empty one its head
+ * alone, one of each, every bound full -- and is read to its end, no
+ * byte left; each engine's wait and sema, the GPU's counters, each
+ * process with its owner, pid and comm arrive; a hostile comm with no
+ * NUL is cut; an neng, an n or an nc past its bound, a process short of
+ * the count, or an owner or a process's owner no session name, is
+ * refused, all zeroed.
  */
 static void
 test_gpu_top_wire(void)
@@ -1409,9 +1439,11 @@ test_gpu_top_wire(void)
 	struct helper_resp		resp;
 	struct helper_cmd		cmd;
 	pid_t				pid;
-	int				sv[2], i, status, rv;
+	uint32_t			k;
+	char				c;
+	int				sv[2], i, status, rv, left;
 
-	for (i = 0; i < 7; i++) {
+	for (i = 0; i < 10; i++) {
 		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
 			ASSERT(0, "socketpair");
 		if ((pid = fork()) == 0) {
@@ -1468,27 +1500,40 @@ test_gpu_top_wire(void)
 				(void)snprintf(sent.p[0].owner,
 				    SESSION_NAME_MAX, "a b");
 				break;
+			case 7:		/* empty: the head alone */
+				sent.neng = sent.n = sent.nc = 0;
+				break;
+			case 8:		/* every bound full */
+				sent.neng = HELPER_GPU_ENGINES;
+				sent.n = HELPER_GPU_OWNERS;
+				sent.nc = HELPER_GPU_PROCS;
+				for (k = 0; k < HELPER_GPU_PROCS; k++)
+					sent.p[k].pid = k + 1;
+				break;
 			default:
 				break;
 			}
 			if (write(sv[1], &resp, sizeof(resp)) !=
-			    (ssize_t)sizeof(resp) ||
-			    write(sv[1], &sent, sizeof(sent)) !=
-			    (ssize_t)sizeof(sent))
+			    (ssize_t)sizeof(resp))
 				_exit(1);
+			/* 9: one process short of the count, then gone. */
+			gpu_top_send(sv[1], &sent, i == 9);
 			_exit(0);
 		}
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
 		rv = privsep_gpu_top(&t, HELPER_GPU_TOP_SAMPLE);
 		privsep_monitor_fd = -1;
-		(void)close(sv[0]);
 		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
 			;
+		/* What the reply left unread: 0 bytes, read to its end. */
+		left = (int)read(sv[0], &c, 1);
+		(void)close(sv[0]);
 		ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0,
 		    "the request on the wire was malformed");
 		if (i == 0) {
-			ASSERT(rv == 0, "a good reply is taken");
+			ASSERT(rv == 0 && left == 0, "a good reply is taken, "
+			    "to its end");
 			ASSERT(t.ns == 7 && t.neng == 1 && t.eng[0].wait == 11 &&
 			    t.eng[0].sema == 12 && t.eng[0].have ==
 			    (HELPER_GPU_WAIT | HELPER_GPU_SEMA) &&
@@ -1499,17 +1544,29 @@ test_gpu_top_wire(void)
 			    t.p[1].pid == 10 && t.p[1].owner[0] == '\0',
 			    "the reply arrives whole: engines, the GPU, "
 			    "owners, processes");
+			ASSERT_STR(t.eng[0].name, "vcs0", "an engine's name");
 			ASSERT_STR(t.p[0].comm, "mpv", "a process's comm");
 			ASSERT_STR(t.p[0].owner, "work", "a process's owner");
 		} else if (i == 1) {
 			ASSERT(rv == 0, "a reply with a long comm is taken");
 			ASSERT(strlen(t.p[1].comm) == HELPER_GPU_COMM - 1,
 			    "a comm with no NUL is cut, not read past");
+		} else if (i == 7) {
+			ASSERT(rv == 0 && left == 0 && t.ns == 7 &&
+			    t.neng == 0 && t.n == 0 && t.nc == 0,
+			    "an empty reply: its head alone");
+		} else if (i == 8) {
+			ASSERT(rv == 0 && left == 0 &&
+			    t.neng == HELPER_GPU_ENGINES &&
+			    t.n == HELPER_GPU_OWNERS &&
+			    t.nc == HELPER_GPU_PROCS &&
+			    t.p[HELPER_GPU_PROCS - 1].pid == HELPER_GPU_PROCS,
+			    "every bound full: each read, to its end");
 		} else
 			ASSERT(rv == -1 && t.neng == 0 && t.n == 0 &&
 			    t.nc == 0 && t.p[0].pid == 0,
-			    "a count past its bound, an owner no session "
-			    "name: refused, zeroed");
+			    "a count past its bound, one short, an owner no "
+			    "session name: refused, zeroed");
 	}
 	privsep_monitor_fd = -1;
 	ASSERT(privsep_gpu_top(&t, HELPER_GPU_TOP_SAMPLE) == -1 && t.nc == 0,

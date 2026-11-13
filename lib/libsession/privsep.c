@@ -3997,7 +3997,12 @@ handle_gpu_top(int ctl_fd)
 		send_error(ctl_fd, "GPU_TOP: what unknown");
 		return (0);
 	}
-	return (send_record(ctl_fd, &out, sizeof(out)));
+	/* Its head, then the engines, owners and processes there are. */
+	return (send_status(ctl_fd, 0) != 0 ||
+	    writen(ctl_fd, &out, HELPER_GPU_TOP_HEAD) != 0 ||
+	    writen(ctl_fd, out.eng, out.neng * sizeof(out.eng[0])) != 0 ||
+	    writen(ctl_fd, out.o, out.n * sizeof(out.o[0])) != 0 ||
+	    writen(ctl_fd, out.p, out.nc * sizeof(out.p[0])) != 0 ? -1 : 0);
 }
 
 void

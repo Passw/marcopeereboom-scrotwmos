@@ -120,16 +120,14 @@ static struct wlr_output *panel_where(void);
  * the display GPU's engines, a row each, and dom0's own GPU clients, from
  * the monitor (GPU_TOP): the engines once a second on the rings' tick, F2
  * open or not, as the sessions' cpu; the clients while F2 is open alone.
- * The rows follow each other; Up and Down select a session or an engine,
- * Enter opens it.
+ * A row each, as many as there are; the rows follow each other; Up and
+ * Down select a session or an engine, Enter opens it, and the list
+ * scrolls to the selection under its header.
  */
-#define F2_ROWS		5
 #define F2_NONE		(-1)	/* a counter that could not be read */
 #define F2_TICK_MS	1000
 #define PANEL_HIST	60	/* a graph's samples, one a second */
 #define F2_GRAPH_COL	85	/* where F2's graph starts, past its words */
-/* The most lines: keys, header, sessions, more, a line, engines, dom0. */
-#define F2_LINES	(2 + F2_ROWS + 2 + 1 + HELPER_GPU_ENGINES + 1)
 /* The table's columns: the header's and each row's, sessions' and GPU's. */
 #define F2_FMT		"%c %-12.12s %-9s %8s %-5s %6s %6s %8s %6s %10s"
 _Static_assert(GPU_TOP_NONE == F2_NONE, "a busy not known is F2's");
@@ -162,9 +160,11 @@ panel_hist_push(int *hist, int *n, int v)
 	hist[PANEL_HIST - 1] = v;
 }
 
-static struct f2_row		 f2[F2_ROWS];
-static int			 f2_n, f2_more;
+/* The rows, and the last sample's, f2_cap each. */
+static struct f2_row		*f2, *f2_old;
+static int			 f2_n, f2_cap;
 static int			 f2_sel;	/* a session's, then an engine's */
+static int			 f2_top;	/* the lines scrolled past */
 /* The session Delete asked to end, by name: rows move on each sample. */
 static char			 f2_ask[SWM_SESSION_NAME_MAX];
 static uint64_t			 f2_ms;		/* when f2 was sampled */
@@ -186,6 +186,14 @@ static int
 f2_rows(void)
 {
 	return (f2_n + (int)f2g_now.neng);
+}
+
+/* The selection on a row, the sessions' or the engines' as they are. */
+static void
+f2_sel_clamp(void)
+{
+	if (f2_sel >= f2_rows())
+		f2_sel = f2_rows() > 0 ? f2_rows() - 1 : 0;
 }
 
 /* The engine opened's processes, and how many the body shows. */
@@ -218,7 +226,46 @@ f2e_clamp(void)
 static int
 f2_gpu_head(void)
 {
-	return (2 + (f2_n > 0 ? f2_n : 1) + (f2_more > 0) + 1);
+	return (2 + (f2_n > 0 ? f2_n : 1) + 1);
+}
+
+/* The list's lines: to the engines' header, the engines and dom0's. */
+static int
+f2_lines(void)
+{
+	if (f2g_now.neng == 0 && f2g_now.n == 0)
+		return (f2_gpu_head());
+	return (f2_gpu_head() + 1 + (int)f2g_now.neng + 1);
+}
+
+/* The lines the body shows under the header, from line 2. */
+static int
+f2_shown(void)
+{
+	return (panel_body - 1 > 1 ? panel_body - 1 : 1);
+}
+
+/*
+ * The list scrolled so the selection is shown, and dom0's line with the
+ * last engine; never past the last line.
+ */
+static void
+f2_scroll(void)
+{
+	int	line, need, most;
+
+	line = f2_sel < f2_n ? 2 + f2_sel : f2_gpu_head() + 1 + f2_sel - f2_n;
+	need = f2_sel == f2_rows() - 1 && f2_sel >= f2_n ? f2_lines() - 1 :
+	    line;
+	if (line < 2 + f2_top)
+		f2_top = line - 2;
+	if (need > 1 + f2_top + f2_shown())
+		f2_top = need - 1 - f2_shown();
+	most = f2_lines() - 2 - f2_shown();
+	if (f2_top > most)
+		f2_top = most;
+	if (f2_top < 0)
+		f2_top = 0;
 }
 
 /*
@@ -263,24 +310,37 @@ static void
 f2_sample(void)
 {
 	struct swm_session	*ss;
-	struct f2_row		 old[F2_ROWS];
+	struct f2_row		*old, *p;
 	uint64_t		 now = session_now_ms(), dt;
 	long long		 mem;
-	int			 i, j, m, oldn = f2_n;
+	int			 i, j, m, n = 0, oldn = f2_n;
 
-	memcpy(old, f2, sizeof(old));
 	dt = now - f2_ms;
 	f2_ms = now;
-	f2_n = f2_more = 0;
-	if (ctx == NULL || ctx->num_screens < 1)
+	if (ctx == NULL || ctx->num_screens < 1) {
+		f2_n = 0;
 		return;
+	}
+	TAILQ_FOREACH(ss, &ctx->screens[0]->sessions, entry)
+		n += !ss->host && ss->defined;
+	/* Room for each, the last sample's kept beside. */
+	if (n > f2_cap) {
+		if ((p = reallocarray(f2_old, (size_t)n, sizeof(*p))) != NULL)
+			f2_old = p;
+		if (p != NULL &&
+		    (p = reallocarray(f2, (size_t)n, sizeof(*p))) != NULL) {
+			f2 = p;
+			f2_cap = n;
+		} else
+			warn("panel 2: %d sessions", n);
+	}
+	old = f2_old;
+	if (oldn > 0)
+		memcpy(old, f2, sizeof(*old) * (size_t)oldn);
+	f2_n = 0;
 	TAILQ_FOREACH(ss, &ctx->screens[0]->sessions, entry) {
-		if (ss->host || !ss->defined)
+		if (ss->host || !ss->defined || f2_n == f2_cap)
 			continue;
-		if (f2_n == F2_ROWS) {
-			f2_more++;
-			continue;
-		}
 		i = f2_n++;
 		(void)snprintf(f2[i].name, sizeof(f2[i].name), "%s",
 		    ss->name);
@@ -315,8 +375,7 @@ f2_sample(void)
 		panel_hist_push(f2[i].hist, &f2[i].nhist,
 		    f2[i].up ? f2[i].cpu : F2_NONE);
 	}
-	if (f2_sel >= f2_rows())
-		f2_sel = f2_rows() > 0 ? f2_rows() - 1 : 0;
+	f2_sel_clamp();
 }
 
 /* A number, or "-" when it could not be read. */
@@ -345,6 +404,7 @@ f2_gpu_sample(bool clients)
 		memset(&f2g_now, 0, sizeof(f2g_now));
 	f2g_on = f2g_on || clients;
 	gpu_top_hist_push(&f2g_hist, &f2g_was, &f2g_now, session_now_ms());
+	f2_sel_clamp();
 }
 
 /*
@@ -359,7 +419,7 @@ f2_gpu_end(void)
 	if (f2g_on)
 		(void)privsep_gpu_top(&none, HELPER_GPU_TOP_END);
 	f2g_on = false;
-	f2g_now.n = 0;		/* its clients, F2's alone */
+	f2g_now.n = f2g_now.nc = 0;	/* its clients, F2's alone */
 }
 
 /*
@@ -425,11 +485,8 @@ f2_line(char *raw, size_t len, int idx)
 		(void)snprintf(raw, len, "  no sessions");
 		return;
 	}
-	if (idx - 2 >= f2_n) {
-		if (idx - 2 == f2_n && f2_more > 0)
-			(void)snprintf(raw, len, "  and %d more", f2_more);
+	if (idx - 2 >= f2_n)
 		return;
-	}
 	r = &f2[idx - 2];
 	if (r->uid == 0)
 		(void)snprintf(uid, sizeof(uid), "-");
@@ -457,15 +514,14 @@ f2_line(char *raw, size_t len, int idx)
  * monitor made, root's, which the world cannot write) and /proc: each
  * its pid, its share of one cpu since the last sample, its resident
  * memory, its name (the world's own words, escaped when drawn) and how
- * long it has run; the busiest first, F2_PROCS rows about the selection.
- * At most F2_PIDS_MAX are read a sample, since a world makes as many as
- * its cap allows, and the rest are counted.  A VM is opaque: its
- * processes are the guest's.  Sampled on open and once a second, only
- * while open.  One row apart.
+ * long it has run; the busiest first, as many rows as the body holds
+ * about the selection.  At most F2_PIDS_MAX are read a sample, since a
+ * world makes as many as its cap allows; its tasks are on line 1.  A VM
+ * is opaque: its processes are the guest's.  Sampled on open and once a
+ * second, only while open.  One row apart.
  */
-#define F2_PROCS	20
 #define F2_PIDS_MAX	512
-#define F2_DLINES	(5 + F2_PROCS + 2)
+#define F2_DLINES	(5 + F2_PIDS_MAX)
 
 struct f2_proc {
 	pid_t		pid;
@@ -477,7 +533,7 @@ struct f2_proc {
 };
 
 static struct f2_proc	 f2p[F2_PIDS_MAX], f2p_old[F2_PIDS_MAX];
-static int		 f2p_n, f2p_oldn, f2p_more, f2p_sel;
+static int		 f2p_n, f2p_oldn, f2p_sel;
 static uint64_t		 f2p_ms;
 static char		 f2_open[SWM_SESSION_NAME_MAX];	/* "" for the list */
 
@@ -545,7 +601,7 @@ f2_proc_sample(void)
 	f2p_oldn = f2p_n;
 	dt = now - f2p_ms;
 	f2p_ms = now;
-	f2p_n = f2p_more = 0;
+	f2p_n = 0;
 	if (f2_open[0] == '\0' || hz < 1 || page < 1)
 		return;
 	/* A VM's processes are the guest's: no table, so nothing to read. */
@@ -564,10 +620,8 @@ f2_proc_sample(void)
 	while (fgets(line, sizeof(line), f) != NULL) {
 		if (sscanf(line, "%ld", &v) != 1 || v < 1)
 			continue;
-		if (f2p_n == F2_PIDS_MAX) {
-			f2p_more++;
-			continue;
-		}
+		if (f2p_n == F2_PIDS_MAX)
+			break;
 		if (f2_proc_read((pid_t)v, &f2p[f2p_n], hz, page, up) != 0)
 			continue;
 		for (j = 0; j < f2p_oldn; j++)
@@ -584,6 +638,20 @@ f2_proc_sample(void)
 		f2p_sel = f2p_n > 0 ? f2p_n - 1 : 0;
 }
 
+/* An opened session's process rows the body shows, from line 5. */
+static int
+f2p_shown(void)
+{
+	return (panel_body - 4 > 1 ? panel_body - 4 : 1);
+}
+
+/* The first shown, so the selection is. */
+static int
+f2p_top(void)
+{
+	return (f2p_sel < f2p_shown() ? 0 : f2p_sel - f2p_shown() + 1);
+}
+
 /* F2 opened: line idx into raw. */
 static void
 f2_detail_line(char *raw, size_t len, int idx)
@@ -597,14 +665,12 @@ f2_detail_line(char *raw, size_t len, int idx)
 		if (strcmp(f2[i].name, f2_open) == 0)
 			r = &f2[i];
 	if (idx == 0) {
-		(void)snprintf(raw, len, "Up/Down selects    Esc back to the "
-		    "sessions");
+		(void)snprintf(raw, len, "Up/Down selects    Esc: sessions");
 		return;
 	}
 	if (r == NULL) {
 		if (idx == 1)
-			(void)snprintf(raw, len, "  %s: no longer in the config",
-			    f2_open);
+			(void)snprintf(raw, len, "  %s: gone", f2_open);
 		return;
 	}
 	if (idx == 1) {
@@ -625,31 +691,28 @@ f2_detail_line(char *raw, size_t len, int idx)
 	}
 	if (r->kind == SWM_SESSION_VM) {
 		if (idx == 4)
-			(void)snprintf(raw, len, "  memory    %s MiB given, %s "
-			    "MiB resident (its VMM's), swap %s MiB",
+			(void)snprintf(raw, len, "  memory    given %s MiB   "
+			    "resident %s MiB (vmm)   swap %s MiB",
 			    f2_num(age, sizeof(age), r->ram),
 			    f2_num(mem, sizeof(mem), r->mem),
 			    f2_num(swap, sizeof(swap), r->swap));
-		else if (idx == 6)
-			(void)snprintf(raw, len, "  A VM is opaque: its "
-			    "processes are the guest's own business.");
-		else if (idx == 7)
-			(void)snprintf(raw, len, "  Its balloon: the pages its "
-			    "guest hands back leave the resident.");
+		else if (idx == 5)
+			(void)snprintf(raw, len, "  processes  guest, not read");
 		return;
 	}
-	/* The table's header, or, on its line, that there is none. */
+	/* The table's header; none, the session down or no processes. */
 	if (idx == 4) {
-		if (f2p_n == 0)
-			(void)snprintf(raw, len, "  no processes%s", r->up ?
-			    "" : ": the session is down");
+		if (f2p_n == 0 && !r->up)
+			(void)snprintf(raw, len, "  %s: down", r->name);
+		else if (f2p_n == 0)
+			(void)snprintf(raw, len, "  no processes");
 		else
 			(void)snprintf(raw, len, "  %7s  %6s  %9s  %-15s  %10s",
 			    "pid", "cpu %", "mem", "command", "since");
 		return;
 	}
-	if (idx >= 5 && idx < 5 + F2_PROCS) {
-		top = f2p_sel < F2_PROCS ? 0 : f2p_sel - F2_PROCS + 1;
+	if (idx >= 5) {
+		top = f2p_top();
 		i = top + idx - 5;
 		if (i >= f2p_n)
 			return;
@@ -667,12 +730,6 @@ f2_detail_line(char *raw, size_t len, int idx)
 			    p->cpu / 10, p->cpu % 10, mem, p->comm, age);
 		return;
 	}
-	if (idx == 5 + F2_PROCS && f2p_more > 0)
-		(void)snprintf(raw, len, "  and %d more, not read: the first "
-		    "%d are", f2p_more, F2_PIDS_MAX);
-	else if (idx == 5 + F2_PROCS + 1)
-		(void)snprintf(raw, len, "  %d processes; a name is the "
-		    "world's own words, escaped", f2p_n + f2p_more);
 }
 
 /*
@@ -5250,9 +5307,10 @@ panel_graphs(const struct panel_grid *g, const float fg[4],
 
 	if (panel_open == 2)
 		for (j = 0; j < f2_n; j++) {
-			/* Its line, 2 + j; opened, line 2. */
-			r = f2_open[0] != '\0' ? 6 : 6 + j;
-			if (!f2[j].up || r > g->rows - 3 || f2e_open[0] != '\0' ||
+			/* Its line, 2 + j, scrolled; opened, line 2. */
+			r = f2_open[0] != '\0' ? 6 : 6 + j - f2_top;
+			if (!f2[j].up || r < 6 || r > g->rows - 3 ||
+			    f2e_open[0] != '\0' ||
 			    (f2_open[0] != '\0' &&
 			    strcmp(f2[j].name, f2_open) != 0))
 				continue;
@@ -5276,7 +5334,9 @@ panel_graphs(const struct panel_grid *g, const float fg[4],
 			    strcmp(f2e_open, f2g_now.eng[j].name) != 0)
 				continue;
 			r = f2e_open[0] != '\0' ? 4 + F2E_GRAPH :
-			    5 + f2_gpu_head() + j;
+			    5 + f2_gpu_head() + j - f2_top;
+			if (r < 6)
+				continue;
 			if (r > g->rows - 3)
 				break;
 			if ((h = gpu_top_hist_of(&f2g_hist,
@@ -5411,6 +5471,7 @@ panel_draw(void)
 	char			 tab[32], host[256], clock[32];
 	float			 green[4], black[4], dim[4];
 	int			 i, c, r, n, w, t, fit, x0, x1, y0, y1, nl, step, skip;
+	int			 hold;
 
 	if (sheet != NULL)
 		wlr_scene_node_destroy(&sheet->node);
@@ -5525,7 +5586,7 @@ panel_draw(void)
 	    panel_open == 3 ? F3_LINES :
 	    panel_open == 4 ? F4_LINES :
 	    panel_open == 2 ? (f2_open[0] != '\0' ? F2_DLINES :
-	    f2e_open[0] != '\0' ? F2E_LINES : F2_LINES) :
+	    f2e_open[0] != '\0' ? F2E_LINES : f2_lines()) :
 	    panel_open == 6 ? (f6_open[0] != '\0' ? F6_DLINES : F6_LINES) :
 	    panel_open == 7 ? (f7d.port[0] != '\0' ? 1 + F7_DLINES :
 	    F7_LINES) : panel_open == 8 ? F8_LINES :
@@ -5534,9 +5595,17 @@ panel_draw(void)
 	    PANEL_LINES;
 	step = panel_open == 8 || panel_open == 10 || panel_open == 12 ? 2 :
 	    1;
+	/* F2's list scrolls under its header, line 1, held. */
+	hold = 0;
 	skip = panel_open == 3 && f3_ok ? (int)(f3.n - f3_shown()) : 0;
+	if (panel_open == 2 && f2_open[0] == '\0' && f2e_open[0] == '\0') {
+		f2_scroll();
+		hold = 1;
+		skip = f2_top;
+	}
 	for (i = 0; i < nl - skip; i++) {
-		panel_words(raw, sizeof(raw), panel_open, i == 0 ? 0 : i + skip);
+		panel_words(raw, sizeof(raw), panel_open, i <= hold ? i :
+		    i + skip);
 		if (raw[0] == '\0')
 			continue;
 		r = i == 0 ? g.rows - 1 : 5 + (i - 1) * step;
@@ -5553,6 +5622,11 @@ panel_draw(void)
 	else if (panel_open == 2 && f2e_open[0] != '\0')
 		panel_more(&g, f2e_top > 0, f2e_top + f2e_shown() <
 		    f2e_count());
+	else if (panel_open == 2 && f2_open[0] != '\0')
+		panel_more(&g, f2p_top() > 0, f2p_top() + f2p_shown() < f2p_n);
+	else if (panel_open == 2)
+		panel_more(&g, f2_top > 0, 1 + f2_top + f2_shown() <
+		    f2_lines() - 1);
 	else if (panel_open == 9) {
 		bool	above, below;
 
@@ -6124,7 +6198,7 @@ panel_toggle(int n, bool real)
 	if (n == panel_open) {
 		/* A real press takes a client's F2 over, from the top row. */
 		if (n == 2 && real && !panel_real) {
-			f2_sel = 0;
+			f2_sel = f2_top = 0;
 			f2_ask[0] = '\0';
 			f2_open[0] = '\0';
 			f2e_open[0] = '\0';
@@ -6176,7 +6250,7 @@ panel_toggle(int n, bool real)
 	panel_real = real;
 	switch (n) {
 	case 2:
-		f2_sel = 0;
+		f2_sel = f2_top = 0;
 		f2_ask[0] = '\0';
 		f2_open[0] = '\0';
 		f2e_open[0] = '\0';
