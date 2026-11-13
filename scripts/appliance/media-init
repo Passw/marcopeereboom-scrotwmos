@@ -300,6 +300,50 @@ wifi_join() {
 	return 1
 }
 
+# The wired links up, no address on them (IPv6 is off): at boot, so a
+# physical NIC's carrier (autonegotiation, seconds) comes while the
+# wizard asks, not in the DHCP try, and wired_if reads which one has
+# its cable in; again before each pick and each try, for a NIC that
+# came late (USB, firmware).  A link answers ARP only for its own
+# addresses and sends its own as the source (arp_ignore 1, arp_announce
+# 2): a link that is up, not picked, says nothing of the address on
+# another.
+links_up() {
+	for _f in all default; do
+		echo 1 > "/proc/sys/net/ipv4/conf/$_f/arp_ignore"
+		echo 2 > "/proc/sys/net/ipv4/conf/$_f/arp_announce"
+	done 2>/dev/null
+	for _i in /sys/class/net/*; do
+		[ "$(cat "$_i/type" 2>/dev/null)" = 1 ] &&
+		    [ ! -d "$_i/wireless" ] || continue
+		ip link set "${_i##*/}" up >> "$LOG" 2>&1
+	done
+}
+
+# [dhcpcd args]: dhcpcd, IPv4 only, the lease kept on exit (-p), bound
+# as it comes: no ARP probe of the address (-A), which costs 4 to 7 s
+# each lease (RFC 5227) and which the dom0's own client (net_dhcp) does
+# not do either; and no random wait before the first DISCOVER
+# (--nodelay), which net_dhcp sends at once too.  Every dhcpcd here
+# runs through it: the try and the one that renews.
+dhcp_run() {
+	dhcpcd -4 -p -A --nodelay "$@"
+}
+
+# [dhcpcd args]: one DHCP try: a lease, or none in DHCP_WAIT s, about as
+# long as a try with no server took when dhcpcd fell back to a
+# link-local address, which -A turns off.  A try that finds none is
+# asked again (net_ask, the proof's loop).  The address taken said to
+# the log, as a label.
+DHCP_WAIT=12
+dhcp_take() {
+	dhcp_run -1 -w -t "$DHCP_WAIT" "$@"
+	_r=$?
+	ip -4 -o addr show scope global |
+	    sed -n 's/^[0-9]*: *[^ ]* *inet \([^ ]*\).*/dhcp: \1 no ARP check/p'
+	return $_r
+}
+
 # One try of the address and the mirror: DHCP, unless an address was
 # typed in (STATIC); the address said; the mirror asked.  Each DHCP try
 # is one dhcpcd that asks on every interface, one that comes late too,
@@ -314,9 +358,8 @@ wifi_join() {
 net_try() {
 	if [ -z "$STATIC" ]; then
 		say_open "acquiring address:"
-		dhcpcd -4 -1 -p -w \
-		    -t "$([ -n "$(wifi_if)" ] && echo 30 || echo 60)" \
-		    >> "$LOG" 2>&1
+		links_up
+		dhcp_take >> "$LOG" 2>&1
 	fi
 	_addr=$(ip -4 -o addr show scope global | sed -n \
 	    '1s/^[0-9]*: *\([^ ]*\) *inet \([^ ]*\).*/\2 on \1/p')
@@ -330,7 +373,7 @@ net_try() {
 	else
 		say_end "network: $_addr" "$_addr"
 		printf '\n' > "$TTY" 2>/dev/null
-		[ -n "$STATIC" ] || dhcpcd -4 -p -b >> "$LOG" 2>&1
+		[ -n "$STATIC" ] || dhcp_run -b >> "$LOG" 2>&1
 		return 0
 	fi
 	[ -z "$STATIC" ] || addr_off "$STATIC"
@@ -355,6 +398,7 @@ net_ask() {
 	[ -z "$_w" ] || _w=$("$SWMTOOL" survey --nic "${_w%% *}" 2>/dev/null)
 	[ -z "$_w" ] || say "Wi-Fi after install: none ($_w)"
 	while :; do
+		links_up
 		_link=$(wired_if)
 		_c=wired/none
 		[ -z "$(wifi_if)" ] || _c=wired/wifi/none
@@ -676,6 +720,7 @@ for _f in /proc/sys/net/ipv6/conf/all/disable_ipv6 \
 	echo 1 > "$_f" 2>/dev/null
 done
 ip link set lo up
+links_up
 mkdir -p /run/probe/var/db/xbps/keys
 # No repo key: stop, or xbps would trust the mirror's own.
 cp /var/db/xbps/keys/*.plist /run/probe/var/db/xbps/keys/ ||

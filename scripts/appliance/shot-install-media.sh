@@ -294,7 +294,7 @@ until_serial 'swm-install: STOPPED: nothing written' 30
 sleep 1
 "$W/qmp" "$W/qmp.sock" type "exit" >/dev/null || die "qmp type failed"
 enter_at "$TASK" 2
-# Wired, DHCP, then dhcpcd waits 60 s for a lease.
+# Wired, DHCP, then dhcpcd waits 12 s for a lease (DHCP_WAIT).
 enter_at "$NETQ" 2
 enter_at 'swm-install: network: address or dhcp' 1
 until_serial 'swm-install: no address' 180
