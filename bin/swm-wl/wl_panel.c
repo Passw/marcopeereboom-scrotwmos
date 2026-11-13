@@ -5126,7 +5126,7 @@ f11_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 }
 
 /*
- * The iconified windows (MOD+Shift+W, doc/design-uniconify-list.md), a
+ * The iconified windows (MOD+Shift+W), a
  * panel with no Fn key: the dom0 runs no search program
  * (DOM0_RUNS_NOTHING).  Its rows are uniconify's (win_iconified_each),
  * each the window's session, by the dom0's name for it, then the

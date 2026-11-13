@@ -863,7 +863,7 @@ boot_world() {
 	[ -n "$_why" ] || [ -z "$_f12c" ] ||
 	    f12_same "$_f12c" "$OUTDIR/${SLOTS%%:*}-f12b.ppm" ||
 	    _why="F12's setting did not come back after the power off"
-	# Uniconify's list (doc/design-uniconify-list.md): a terminal
+	# Uniconify's list: a terminal
 	# iconified, MOD+Shift+W, Enter: the list opened and restored it.
 	[ -n "$_why" ] || [ -z "$_pd" ] || [ -s "$_unic" ] ||
 	    _why="no shot of uniconify's list"
