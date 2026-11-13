@@ -1100,9 +1100,11 @@ unfocus_current(void)
 	 * exiting, any guest surface going away -- would otherwise
 	 * leave the passphrase untypable.  Refusing to hand the seat on
 	 * and taking it away are the same mistake with the sign
-	 * flipped.
+	 * flipped.  A layer surface that holds the keyboard (a launcher)
+	 * keeps it the same way: the window under it closing is no
+	 * reason to take its keys.
 	 */
-	if (!session_locked())
+	if (!session_locked() && !layer_holds_keyboard())
 		wlr_seat_keyboard_clear_focus(seat);
 }
 
@@ -1195,12 +1197,17 @@ focus_view(struct wl_win *ww)
 
 	/*
 	 * A mapped EXCLUSIVE layer surface keeps the seat until it
-	 * unmaps.  Anything tiled asking for it -- the pointer crossing
-	 * one, a workspace switch restoring the MRU -- is turned back, so
-	 * a guest launcher is not left on screen with the keys elsewhere.
-	 * The surface being torn down cleared its own mapped first
-	 * (bus_surface_teardown), so its own close still refocuses.
+	 * unmaps.  Anything tiled asking for it -- a window mapping under
+	 * it, the pointer crossing one, a workspace switch restoring the
+	 * MRU -- is turned back, so a launcher is not left on screen over
+	 * the bar with the keys elsewhere and no Escape to close it.  The
+	 * surface being torn down cleared its own mapped first
+	 * (bus_surface_teardown, layer_surface_unmap), so its own close
+	 * still refocuses.  A guest's is a window in the focus list; a
+	 * native one is not (layer_holds_keyboard).
 	 */
+	if (layer_holds_keyboard())
+		return (false);
 	if (s->focus != NULL && s->focus != &ww->w &&
 	    win_kbd_exclusive(s->focus) && !win_kbd_exclusive(&ww->w))
 		return (false);
@@ -4241,13 +4248,6 @@ search_start(const char *spawn_name, int stdin_pipe[2], int stdout_pipe[2])
 		goto fail;
 	}
 
-	/*
-	 * Hide the bar completely so wmenu's layer surface occupies
-	 * the bar area cleanly.  bar_update() (via do_stack() when
-	 * wmenu exits) restores the bar.
-	 */
-	bar_blank();
-
 	pid = fork();
 	if (pid < 0) {
 		warn("search: fork");
@@ -4326,6 +4326,14 @@ search_start(const char *spawn_name, int stdin_pipe[2], int stdout_pipe[2])
 	if (search_timer != NULL)
 		wl_event_source_timer_update(search_timer, 30000);
 
+	/*
+	 * Hide the bar completely so wmenu's layer surface occupies
+	 * the bar area cleanly.  Only now, with the child running and
+	 * its pipe watched: search_cleanup, which every way out of the
+	 * search reaches from here on, restores the bar.  Blanked
+	 * before a fork or a watch that failed, it stayed blank.
+	 */
+	bar_blank();
 	return (0);
 
 fail:
@@ -5528,8 +5536,12 @@ forward:
 		return;
 	}
 
-	/* Forward to bus session if focused window is remote. */
-	if (!dom0_owns_input() && wscr.base.focus != NULL &&
+	/*
+	 * Forward to bus session if focused window is remote, and no
+	 * layer surface holds the keyboard: a launcher's keys are its.
+	 */
+	if (!dom0_owns_input() && !layer_holds_keyboard() &&
+	    wscr.base.focus != NULL &&
 	    wl_win_is_bus(WL_WIN(wscr.base.focus))) {
 		struct wl_win	*bw = WL_WIN(wscr.base.focus);
 		uint32_t	 bus_mods;
@@ -6409,7 +6421,8 @@ new_keyboard(struct wlr_input_device *device, enum key_trust trust)
 	 * it maps, and a compositor with no keyboard yet has nothing to
 	 * give it.  A headless one never does until a virtual keyboard
 	 * connects, which is to say until someone tries to type the
-	 * passphrase.
+	 * passphrase.  Unlocked, a layer surface that holds the keyboard
+	 * has it before the focus does (layer_give_keyboard).
 	 */
 	if (session_locked()) {
 		struct wlr_surface	*ls = lock_focus_surface();
@@ -6419,7 +6432,8 @@ new_keyboard(struct wlr_input_device *device, enum key_trust trust)
 			wlr_seat_keyboard_notify_enter(seat, ls,
 			    kb->keycodes, kb->num_keycodes, &kb->modifiers);
 		}
-	} else if (!dom0_owns_input() && wscr.base.focus != NULL) {
+	} else if (!dom0_owns_input() && !layer_give_keyboard() &&
+	    wscr.base.focus != NULL) {
 		struct wl_win		*fw = WL_WIN(wscr.base.focus);
 		struct wlr_surface	*focused_surface;
 

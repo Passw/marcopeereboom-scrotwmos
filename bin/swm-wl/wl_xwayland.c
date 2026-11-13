@@ -395,7 +395,7 @@ xwayland_surface_map(struct wl_listener *listener, void *data)
 		wlr_scene_node_set_enabled(&ww->scene_tree->node, true);
 		wlr_scene_node_raise_to_top(&ww->scene_tree->node);
 
-		if (!dom0_owns_input() &&
+		if (!dom0_owns_input() && !layer_holds_keyboard() &&
 		    wlr_xwayland_surface_override_redirect_wants_focus(
 		    xsurface)) {
 			struct wlr_keyboard	*kb;
@@ -505,10 +505,12 @@ xwayland_surface_unmap(struct wl_listener *listener, void *data)
 	 * tooltip closing under the lock would hand it, and the password
 	 * typed next, to the window behind (as the map side, above, is
 	 * gated the same way).  A dead end holds the seat the same way
-	 * (dom0_owns_input).
+	 * (dom0_owns_input).  A layer surface that holds the keyboard (a
+	 * launcher) has it back first (layer_give_keyboard).
 	 */
 	if (ww->w.ws == NULL) {
-		if (!dom0_owns_input() && s->focus != NULL) {
+		if (!dom0_owns_input() && !layer_give_keyboard() &&
+		    s->focus != NULL) {
 			struct wl_win		*fw = WL_WIN(s->focus);
 			struct wlr_keyboard	*kb;
 			struct wlr_surface	*surf;

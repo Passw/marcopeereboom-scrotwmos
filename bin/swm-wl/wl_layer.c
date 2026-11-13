@@ -279,27 +279,15 @@ layer_surface_map(struct wl_listener *listener, void *data)
 	do_stack();
 
 	/*
-	 * Handle keyboard interactivity: if EXCLUSIVE, grab keyboard
-	 * focus to this surface.
-	 *
-	 * Never steal focus while the dom0 owns the input: the lock
-	 * surface, or a dead end, has the keyboard exclusively.
+	 * EXCLUSIVE: the keyboard to the surface that holds it now,
+	 * this one unless one above it does (layer_give_keyboard).  Not
+	 * while the dom0 owns the input: the lock surface, or a dead
+	 * end, has the keyboard exclusively; seat_give_back gives it
+	 * after.
 	 */
-	if (dom0_owns_input())
-		return;
-
 	if (wlr_ls->current.keyboard_interactive ==
-	    ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE) {
-		struct wlr_keyboard	*kb;
-
-		kb = wlr_seat_get_keyboard(seat);
-		if (kb != NULL) {
-			wlr_seat_keyboard_notify_enter(seat,
-			    wlr_ls->surface,
-			    kb->keycodes, kb->num_keycodes,
-			    &kb->modifiers);
-		}
-	}
+	    ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE)
+		(void)layer_give_keyboard();
 }
 
 /*
@@ -322,31 +310,14 @@ layer_surface_unmap(struct wl_listener *listener, void *data)
 	do_stack();
 
 	/*
-	 * If this was an exclusive keyboard surface, restore focus
-	 * to the currently focused window (if any).
+	 * An exclusive keyboard surface gone gives the seat back: to
+	 * another that holds it, else to the focus, else to what the
+	 * workspace shown now would focus -- it may have changed under
+	 * the surface, and focus_view refused all of it meanwhile.
 	 */
 	if (wlr_ls->current.keyboard_interactive ==
-	    ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE &&
-	    !dom0_owns_input()) {
-		struct swm_win		*w;
-		struct wl_win		*ww;
-		struct wlr_surface	*surf;
-
-		w = wscr.base.focus;
-		if (w != NULL) {
-			ww = WL_WIN(w);
-			surf = wl_win_surface(ww);
-			if (surf != NULL) {
-				struct wlr_keyboard	*kb;
-
-				kb = wlr_seat_get_keyboard(seat);
-				if (kb != NULL)
-					wlr_seat_keyboard_notify_enter(seat,
-					    surf, kb->keycodes,
-					    kb->num_keycodes, &kb->modifiers);
-			}
-		}
-	}
+	    ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE)
+		seat_give_back();
 }
 
 /*
@@ -482,9 +453,46 @@ layer_setup(struct wl_display *display)
 }
 
 /*
- * The keyboard back to a layer surface that holds it exclusively, when
- * the dom0 gives the seat back (seat_give_back): the topmost mapped one,
- * the newest on a tie (the list is newest first), before any window: a
+ * The layer surface that holds the keyboard: the topmost mapped one that
+ * asked for it exclusively, the newest on a tie (the list is newest
+ * first).  Only on TOP and OVERLAY: below them the protocol makes
+ * EXCLUSIVE the same as ON_DEMAND.  NULL when none, or while the dom0
+ * owns the input.
+ */
+static struct layer_surface *
+layer_kbd_owner(void)
+{
+	struct layer_surface	*ls, *top = NULL;
+
+	if (dom0_owns_input())
+		return (NULL);
+	wl_list_for_each(ls, &layer_surface_list, link) {
+		if (!ls->mapped ||
+		    ls->current_layer < ZWLR_LAYER_SHELL_V1_LAYER_TOP ||
+		    ls->wlr_layer_surface->current.keyboard_interactive !=
+		    ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE)
+			continue;
+		if (top == NULL || ls->current_layer > top->current_layer)
+			top = ls;
+	}
+	return (top);
+}
+
+/*
+ * A layer surface holds the keyboard (a launcher, wmenu on MOD+p): no
+ * window takes it until the surface unmaps.  A window that maps under
+ * it, the pointer crossing one, a workspace switch: focus_view refuses
+ * them all, as it does for a session's launcher (win_kbd_exclusive).
+ */
+bool
+layer_holds_keyboard(void)
+{
+	return (layer_kbd_owner() != NULL);
+}
+
+/*
+ * The keyboard back to the layer surface that holds it (layer_kbd_owner),
+ * before any window, when the seat is given back (seat_give_back): a
  * launcher up when a band, the lock or a dead end came has it again
  * after, and one that mapped meanwhile (layer_surface_map refused it)
  * gets it.  1 when one took it; 0 when none, or while the dom0 still
@@ -493,23 +501,19 @@ layer_setup(struct wl_display *display)
 int
 layer_give_keyboard(void)
 {
-	struct layer_surface	*ls, *top = NULL;
+	struct layer_surface	*top;
 	struct wlr_keyboard	*kb;
 
-	if (dom0_owns_input())
+	if ((top = layer_kbd_owner()) == NULL)
 		return (0);
-	wl_list_for_each(ls, &layer_surface_list, link) {
-		if (!ls->mapped ||
-		    ls->wlr_layer_surface->current.keyboard_interactive !=
-		    ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE)
-			continue;
-		if (top == NULL || ls->current_layer > top->current_layer)
-			top = ls;
-	}
-	if (top == NULL)
-		return (0);
+	/*
+	 * Past any grab, as focus_view sets it: an open menu's grab
+	 * ignores an enter (xdg_keyboard_grab_enter), and a launcher
+	 * opened over another program's menu had no keys, while
+	 * focus_view refused every window that could take them.
+	 */
 	if ((kb = wlr_seat_get_keyboard(seat)) != NULL)
-		wlr_seat_keyboard_notify_enter(seat,
+		wlr_seat_keyboard_enter(seat,
 		    top->wlr_layer_surface->surface, kb->keycodes,
 		    kb->num_keycodes, &kb->modifiers);
 	return (1);

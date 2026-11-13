@@ -27,7 +27,7 @@ LOCK_CLIENT="$(dirname "$TEST_CLIENT")/wl_lock_client"
 VKBD="$(dirname "$TEST_CLIENT")/wl_vkbd"
 XCLIENT="$(dirname "$TEST_CLIENT")/x11_test_client"
 
-PLAN=115
+PLAN=127
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 CLIENT_PID=""
@@ -2323,6 +2323,248 @@ EOF2
 		menu_leg "$MFHOST" host
 	fi
 	leg_stop "$MFWM"
+fi
+
+# ── Test 9v: a window that maps under an open launcher ──────────────
+#
+# MOD+p opens a launcher (wmenu): a TOP layer surface over the bar
+# that takes the keyboard exclusively.  A window that maps while it is
+# open -- a program the launcher started a moment before -- went on
+# top of the focus and took the keys: the launcher stayed on screen
+# over the bar with no keyboard, and no Escape could close it.  The
+# launcher keeps the keys and stays on top; the window maps behind it.
+# The launcher closed, the keys go to a window and the bar is drawn.
+# Opened over another program's open menu, it has the keys too; a
+# workspace switch leaves them with it.  It is killed, not closed: a
+# launcher that crashes is gone the same way.
+# wl_test_client -l 2 is the launcher, wmenu's shape.  On the host
+# (byol's launcher) and in a session (a world's).
+echo ""
+echo "--- test 9v: a window that maps under an open launcher ---"
+
+LM_BAR=000080		# bar_color
+LM_MENU=ff00ff		# the launcher
+
+# lm_strip <color> <minpct> [maxpct]: the top strip, inside the bar and
+# the launcher both, read until it is that color.
+lm_strip() {
+	_j=0
+	while [ $_j -lt 20 ]; do
+		lmenv "$GRIM" -t ppm "$LMWORK/shot.ppm" || true
+		[ -s "$LMWORK/shot.ppm" ] &&
+		    "$PPM_REGION" -c "$1" "$LMWORK/shot.ppm" \
+		    4 4 1200 16 "$2" "${3:-100}" > "$LMWORK/strip.txt" 2>&1 &&
+		    return 0
+		sleep 0.2
+		_j=$((_j + 1))
+	done
+	return 1
+}
+
+# lm_leg <socket> <what>: a window, the launcher, a window under it.
+lm_leg() {
+	_ls="$1"; _lw="$2"
+	leg_spawn "$LMWORK" "$_ls" "$TEST_CLIENT" -t first -d 30000 \
+	    > "$LMWORK/$_lw.a.log" &
+	LMA=$!
+	leg_started "$LMA"
+	wait_log '^FOCUS_IN' "$LMWORK/$_lw.a.log" 50 || true
+	leg_spawn "$LMWORK" "$_ls" "$TEST_CLIENT" -l 2 -c "$LM_MENU" \
+	    -d 30000 > "$LMWORK/$_lw.m.log" &
+	LMM=$!
+	leg_started "$LMM"
+	wait_log '^FOCUS_IN' "$LMWORK/$_lw.m.log" 50 || true
+	leg_spawn "$LMWORK" "$_ls" "$TEST_CLIENT" -t second -d 30000 \
+	    > "$LMWORK/$_lw.b.log" &
+	LMB=$!
+	leg_started "$LMB"
+	wait_log '^MAPPED' "$LMWORK/$_lw.b.log" 50 || true
+	sleep 0.5
+
+	_ka=$(lines_matching "$LMWORK/$_lw.a.log" '^KEY .* pressed')
+	_kb=$(lines_matching "$LMWORK/$_lw.b.log" '^KEY .* pressed')
+	_km=$(lines_matching "$LMWORK/$_lw.m.log" '^KEY .* pressed')
+	lmenv "$WTYPE" -k x || true
+	if wait_lines_above "$LMWORK/$_lw.m.log" '^KEY .* pressed' "$_km" 30 &&
+	    ! lines_above "$LMWORK/$_lw.a.log" '^KEY .* pressed' "$_ka" &&
+	    ! lines_above "$LMWORK/$_lw.b.log" '^KEY .* pressed' "$_kb"; then
+		pass "$_lw: the launcher keeps the keys"
+	else
+		grep -E 'FOCUS|KEY .* pressed|MAPPED' "$LMWORK/$_lw.a.log" \
+		    "$LMWORK/$_lw.m.log" "$LMWORK/$_lw.b.log" |
+		    sed 's/^/    /' | tail -10
+		fail "$_lw: the launcher keeps the keys"
+	fi
+	if lm_strip "$LM_MENU" 90; then
+		pass "$_lw: the launcher stays on top"
+	else
+		sed 's/^/    /' "$LMWORK/strip.txt" 2> /dev/null
+		fail "$_lw: the launcher stays on top"
+	fi
+
+	# The launcher closes, as Escape or Return closes wmenu.
+	leg_stop "$LMM"
+	_ka=$(lines_matching "$LMWORK/$_lw.a.log" '^KEY .* pressed')
+	_kb=$(lines_matching "$LMWORK/$_lw.b.log" '^KEY .* pressed')
+	sleep 0.5
+	lmenv "$WTYPE" -k y || true
+	if wait_lines_above "$LMWORK/$_lw.b.log" '^KEY .* pressed' "$_kb" 30 ||
+	    lines_above "$LMWORK/$_lw.a.log" '^KEY .* pressed' "$_ka"; then
+		pass "$_lw: the launcher closed, the keys reach a window"
+	else
+		grep -E 'FOCUS|KEY .* pressed' "$LMWORK/$_lw.a.log" \
+		    "$LMWORK/$_lw.b.log" | sed 's/^/    /' | tail -8
+		fail "$_lw: the launcher closed, the keys reach a window"
+	fi
+	if lm_strip "$LM_BAR" 30 && ! lm_strip "$LM_MENU" 1; then
+		pass "$_lw: the launcher closed, the bar is back"
+	else
+		sed 's/^/    /' "$LMWORK/strip.txt" 2> /dev/null
+		fail "$_lw: the launcher closed, the bar is back"
+	fi
+	leg_stop "$LMA"
+	leg_stop "$LMB"
+}
+
+# lm_grab <socket> <what>: the launcher opened over another program's
+# open menu, whose grab ignores a keyboard enter: the keys are the
+# launcher's all the same.
+lm_grab() {
+	_ls="$1"; _lw="$2"
+	exec 8<> "$LMWORK/$_lw.g.cmd"
+	leg_spawn "$LMWORK" "$_ls" "$TESTAPP" -t menu -d 30000 \
+	    < "$LMWORK/$_lw.g.cmd" > "$LMWORK/$_lw.g.log" &
+	LMG=$!
+	leg_started "$LMG"
+	wait_log '^CONFIGURED .*tiled' "$LMWORK/$_lw.g.log" 50 || true
+	sleep 0.5
+	lmenv "$WLRCTL" pointer move -9000 -9000 || true
+	lmenv "$WLRCTL" pointer move 640 400 || true
+	lmenv "$WLRCTL" pointer click left || true
+	wait_log '^BUTTON .* release' "$LMWORK/$_lw.g.log" 50 || true
+	echo popup >&8
+	wait_log '^POPUP_MAPPED' "$LMWORK/$_lw.g.log" 50 || true
+	leg_spawn "$LMWORK" "$_ls" "$TEST_CLIENT" -l 2 -c "$LM_MENU" \
+	    -d 30000 > "$LMWORK/$_lw.gm.log" &
+	LMM=$!
+	leg_started "$LMM"
+	wait_log '^MAPPED' "$LMWORK/$_lw.gm.log" 50 || true
+	sleep 0.5
+	_kg=$(lines_matching "$LMWORK/$_lw.g.log" '^KEY press')
+	_km=$(lines_matching "$LMWORK/$_lw.gm.log" '^KEY .* pressed')
+	lmenv "$WTYPE" -k x || true
+	if grep -q '^POPUP_MAPPED' "$LMWORK/$_lw.g.log" &&
+	    wait_lines_above "$LMWORK/$_lw.gm.log" '^KEY .* pressed' \
+	    "$_km" 30 &&
+	    ! lines_above "$LMWORK/$_lw.g.log" '^KEY press' "$_kg"; then
+		pass "$_lw: a launcher over an open menu has the keys"
+	else
+		grep -vh COMMITTED "$LMWORK/$_lw.g.log" "$LMWORK/$_lw.gm.log" |
+		    sed 's/^/    /' | tail -8
+		fail "$_lw: a launcher over an open menu has the keys"
+	fi
+	leg_stop "$LMM"
+	exec 8>&-
+	leg_stop "$LMG"
+}
+
+# lm_ws: on the host, a workspace switch while the launcher is open
+# leaves it the keys; closed, they go to the workspace shown.
+lm_ws() {
+	lmenv "$WTYPE" -M alt -k 2 -m alt || true
+	sleep 0.5
+	leg_spawn "$LMWORK" "$LMHOST" "$TEST_CLIENT" -t third -d 30000 \
+	    > "$LMWORK/ws.c.log" &
+	LMC=$!
+	leg_started "$LMC"
+	wait_log '^FOCUS_IN' "$LMWORK/ws.c.log" 50 || true
+	lmenv "$WTYPE" -M alt -k 1 -m alt || true
+	sleep 0.5
+	leg_spawn "$LMWORK" "$LMHOST" "$TEST_CLIENT" -l 2 -c "$LM_MENU" \
+	    -d 30000 > "$LMWORK/ws.m.log" &
+	LMM=$!
+	leg_started "$LMM"
+	wait_log '^FOCUS_IN' "$LMWORK/ws.m.log" 50 || true
+	lmenv "$WTYPE" -M alt -k 2 -m alt || true
+	sleep 0.5
+	_kc=$(lines_matching "$LMWORK/ws.c.log" '^KEY .* pressed')
+	_km=$(lines_matching "$LMWORK/ws.m.log" '^KEY .* pressed')
+	lmenv "$WTYPE" -k x || true
+	if wait_lines_above "$LMWORK/ws.m.log" '^KEY .* pressed' "$_km" 30 &&
+	    ! lines_above "$LMWORK/ws.c.log" '^KEY .* pressed' "$_kc"; then
+		pass "host: a workspace switch leaves the launcher the keys"
+	else
+		grep -E 'FOCUS|KEY .* pressed' "$LMWORK/ws.c.log" \
+		    "$LMWORK/ws.m.log" | sed 's/^/    /' | tail -8
+		fail "host: a workspace switch leaves the launcher the keys"
+	fi
+	leg_stop "$LMM"
+	_kc=$(lines_matching "$LMWORK/ws.c.log" '^KEY .* pressed')
+	sleep 0.5
+	lmenv "$WTYPE" -k y || true
+	if wait_lines_above "$LMWORK/ws.c.log" '^KEY .* pressed' "$_kc" 30
+	then
+		pass "host: the launcher closed, the keys reach the workspace shown"
+	else
+		grep -E 'FOCUS|KEY .* pressed' "$LMWORK/ws.c.log" |
+		    sed 's/^/    /' | tail -6
+		fail "host: the launcher closed, the keys reach the workspace shown"
+	fi
+	leg_stop "$LMC"
+}
+
+if [ -z "$WTYPE" ] || [ -z "$GRIM" ]; then
+	skip_note "need wtype and grim" 12
+else
+	LMWORK=$(mktemp -d)
+	leg_dir "$LMWORK"
+	cat > "$LMWORK/swm.conf" <<EOF2
+bar_enabled		= 1
+bar_color		= rgb:00/00/80
+bar_font		= Terminus (TTF):pixelsize=22:antialias=false
+wayland_output_width	= 1280
+wayland_output_height	= 800
+session_isolation[lm]	= none
+session_daemon[lm]	= $SCROTWMD
+session_default		= lm
+EOF2
+	WLR_BACKENDS=headless \
+	WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+	XDG_RUNTIME_DIR="$LMWORK" \
+	"$SWM_WL" -f "$LMWORK/swm.conf" > "$LMWORK/wm.log" 2>&1 &
+	LMWM=$!
+	leg_started "$LMWM"
+	lmenv() {
+		env -u DISPLAY WAYLAND_DISPLAY="$LMHOST" \
+		    XDG_RUNTIME_DIR="$LMWORK" "$@" 2>> "$LMWORK/wm.log"
+	}
+	LMHOST=$(wl_socket "$LMWORK/wm.log" "$LMWORK" 100) || true
+	wait_log "wayland socket:" "$LMWORK/wm.log" 100 || true
+	LMSOCK=$(sed -n 's/.*wayland socket: //p' "$LMWORK/wm.log" | head -1)
+	if [ -z "$LMHOST" ] || [ -z "$LMSOCK" ]; then
+		tail -5 "$LMWORK/wm.log" | sed 's/^/    /'
+		for _lw in host session; do
+			fail "$_lw: the launcher keeps the keys"
+			fail "$_lw: the launcher stays on top"
+			fail "$_lw: the launcher closed, the keys reach a window"
+			fail "$_lw: the launcher closed, the bar is back"
+			fail "$_lw: a launcher over an open menu has the keys"
+		done
+		fail "host: a workspace switch leaves the launcher the keys"
+		fail "host: the launcher closed, the keys reach the workspace shown"
+	else
+		lm_leg "$LMHOST" host
+		lm_leg "$LMSOCK" session
+		if [ -z "$WLRCTL" ] || [ ! -x "$TESTAPP" ]; then
+			skip_note "need wlrctl and wl_testapp" 2
+		else
+			mkfifo "$LMWORK/host.g.cmd" "$LMWORK/session.g.cmd"
+			lm_grab "$LMHOST" host
+			lm_grab "$LMSOCK" session
+		fi
+		lm_ws
+	fi
+	leg_stop "$LMWM"
 fi
 
 # ── Test 10: surface cleanup on client exit ──────────────────────────
