@@ -621,32 +621,32 @@ bad:
 }
 
 /*
- * The F8 panel's fans: FAN_STATUS, into *s.  0, or -1 with *s zeroed (no
- * monitor, a broken reply, an n past HELPER_FANS, a chan of 0).  The
- * names are made NUL-terminated here whatever came.
+ * The F8 panel's sensors: SENSOR_STATUS, into *s.  0, or -1 with *s
+ * zeroed (no monitor, a broken reply, an n past HELPER_SENSORS, a kind
+ * past the last).  The names are made NUL-terminated here whatever came.
  */
 int
-privsep_fan_status(struct helper_fan_status *s)
+privsep_sensor_status(struct helper_sensor_status *s)
 {
 	uint32_t	i;
 	char		err[HELPER_ERR_MAX + 1];
 
 	memset(s, 0, sizeof(*s));
-	if (privsep_call(HELPER_OP_FAN_STATUS, NULL, 0, s, sizeof(*s), err,
+	if (privsep_call(HELPER_OP_SENSOR_STATUS, NULL, 0, s, sizeof(*s), err,
 	    sizeof(err)) != 0) {
-		warnx("driver-privsep: FAN_STATUS: %s", err);
+		warnx("driver-privsep: SENSOR_STATUS: %s", err);
 		return (-1);
 	}
-	if (s->n > HELPER_FANS)
+	if (s->n > HELPER_SENSORS)
 		goto bad;
 	for (i = 0; i < s->n; i++) {
-		if (s->f[i].chan == 0)
+		if (s->s[i].kind >= HELPER_SENSOR_KINDS)
 			goto bad;
-		s->f[i].name[HELPER_FAN_NAME - 1] = '\0';
+		s->s[i].name[HELPER_SENSOR_NAME - 1] = '\0';
 	}
 	return (0);
 bad:
-	warnx("driver-privsep: bad fan-status response");
+	warnx("driver-privsep: bad sensor-status response");
 	memset(s, 0, sizeof(*s));
 	return (-1);
 }

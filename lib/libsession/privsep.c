@@ -2712,22 +2712,23 @@ monitor_disk_image(const struct dmcrypt *dc, struct helper_disk_image *img)
 }
 
 /*
- * The fans: the monitor's, so a
- * firmware fan's read -- Dell SMM, a ThinkPad's EC, an ASUS or HP WMI
- * method -- stalls the monitor's loop, never the compositor's ("use
- * monitor loop").  Every hwmon's every fanN_input, each
- * MONITOR_FAN_MS, whether F8 is
- * open or not; FAN_STATUS hands the last
- * pass to F8.
+ * The sensors (doc/open-questions.html #open-fans): the monitor's, so a
+ * firmware's read -- Dell SMM, a ThinkPad's or a NUC's EC, an ASUS or HP
+ * WMI method, an ACPI zone -- stalls the monitor's loop, never the
+ * compositor's ("use monitor loop, stalls be damned").  Every hwmon's
+ * every reading, fans, temperatures, voltages, currents and power, in one
+ * pass each MONITOR_SENSOR_MS ("read all fans every 5 or 10 second"; "the
+ * same for temps and other readings"), whether F8 is open or not ("always
+ * so we can later react"); SENSOR_STATUS hands the last pass to F8.
  */
-#define MONITOR_FAN_MS		5000
-#define MONITOR_FAN_HWMONS	64	/* the hwmons looked at, in order */
-#define MONITOR_FAN_CHANS	16	/* fanN_input looked at, per hwmon */
-static struct helper_fan_status	monitor_fan_status;
-static long long		monitor_fan_next;
+#define MONITOR_SENSOR_MS	5000
+#define MONITOR_SENSOR_HWMONS	64	/* the hwmons looked at, in order */
+#define MONITOR_SENSOR_CHANS	32	/* a kind's files looked at, per hwmon */
+static struct helper_sensor_status	monitor_sensor_status;
+static long long			monitor_sensor_next;
 
 static int
-monitor_fan_cmp(const void *a, const void *b)
+monitor_sensor_cmp(const void *a, const void *b)
 {
 	unsigned int	x = *(const unsigned int *)a;
 	unsigned int	y = *(const unsigned int *)b;
@@ -2736,12 +2737,12 @@ monitor_fan_cmp(const void *a, const void *b)
 }
 
 /*
- * The numbers N of the names pre N suf ("hwmon" N, "fan" N "_input") in
+ * The numbers N of the names pre N suf ("hwmon" N, "temp" N "_input") in
  * the directory dir, into n[], in order, at most max: their count.  N is
  * digits alone, and suf ends the name.
  */
 static int
-monitor_fan_list(const char *dir, const char *pre, const char *suf,
+monitor_sensor_list(const char *dir, const char *pre, const char *suf,
     unsigned int *n, int max)
 {
 	struct dirent	*de;
@@ -2764,7 +2765,7 @@ monitor_fan_list(const char *dir, const char *pre, const char *suf,
 		n[k++] = (unsigned int)v;
 	}
 	(void)closedir(d);
-	qsort(n, (size_t)k, sizeof(n[0]), monitor_fan_cmp);
+	qsort(n, (size_t)k, sizeof(n[0]), monitor_sensor_cmp);
 	return (k);
 }
 
@@ -3173,87 +3174,92 @@ device_gpu_read(const char *sysroot, const char *iomem, const char *cmdline)
 
 /*
  * One pass under sysroot (/sys) at now, into *out: 0 for not yet its
- * time, 1 for a pass done (privsep.h, its unit test's).  A hwmon's fans
- * are its own files, or its device's where an old driver registered it
- * with no attributes of its own (f71882fg, w83627hf: hwmonN/device/
- * fanN_input, its name there too).  A fan whose device is runtime-
- * suspended is not read, as the read would wake it (an Intel Arc dGPU,
- * i915's fan1_input, never sleeping under a pass each 5 s): it is
- * HELPER_FAN_ASLEEP.
+ * time, 1 for a pass done (privsep.h, its unit test's).  A hwmon's
+ * readings of a kind are its own files, or its device's where an old
+ * driver registered it with no attributes of its own (f71882fg,
+ * w83627hf: hwmonN/device/fanN_input, its name there too).  A hwmon whose
+ * device is runtime-suspended is not read, as the read would wake it (an
+ * Intel Arc dGPU, i915's fan1_input, never sleeping under a pass each
+ * 5 s): each reading is HELPER_SENSOR_ASLEEP ("can we not read the fan
+ * selectively?").
  */
 int
-monitor_fans(const char *sysroot, long long now, struct helper_fan_status *out)
+monitor_sensors(const char *sysroot, long long now,
+    struct helper_sensor_status *out)
 {
-	unsigned int		 hw[MONITOR_FAN_HWMONS], ch[MONITOR_FAN_CHANS];
+	static const char	*kind[HELPER_SENSOR_KINDS] = { "fan", "temp",
+				    "in", "curr", "power" };
+	unsigned int		 hw[MONITOR_SENSOR_HWMONS];
+	unsigned int		 ch[MONITOR_SENSOR_CHANS];
 	char			 dir[PATH_MAX], fdir[PATH_MAX], path[PATH_MAX];
-	char			 name[HELPER_FAN_NAME], pm[16];
-	struct helper_fan	*f;
+	char			 name[HELPER_SENSOR_NAME], pm[16];
+	const char		*at;
+	struct helper_sensor	*r;
 	FILE			*fp;
-	int			 nhw, nch, i, j, asleep;
+	long long		 v;
+	int			 nhw, nch, i, j, k, asleep;
 
-	if (now < monitor_fan_next)
+	if (now < monitor_sensor_next)
 		return (0);
-	monitor_fan_next = now + MONITOR_FAN_MS;
+	monitor_sensor_next = now + MONITOR_SENSOR_MS;
 	memset(out, 0, sizeof(*out));
 	if (snprintf(dir, sizeof(dir), "%s/class/hwmon", sysroot) >=
 	    (int)sizeof(dir))
 		return (1);
-	nhw = monitor_fan_list(dir, "hwmon", "", hw, MONITOR_FAN_HWMONS);
-	for (i = 0; i < nhw && out->n < HELPER_FANS; i++) {
+	nhw = monitor_sensor_list(dir, "hwmon", "", hw, MONITOR_SENSOR_HWMONS);
+	for (i = 0; i < nhw && out->n < HELPER_SENSORS; i++) {
 		if (snprintf(dir, sizeof(dir), "%s/class/hwmon/hwmon%u",
 		    sysroot, hw[i]) >= (int)sizeof(dir) ||
 		    snprintf(fdir, sizeof(fdir), "%s/device", dir) >=
 		    (int)sizeof(fdir))
 			continue;
-		nch = monitor_fan_list(dir, "fan", "_input", ch,
-		    MONITOR_FAN_CHANS);
-		if (nch == 0 && (nch = monitor_fan_list(fdir, "fan", "_input",
-		    ch, MONITOR_FAN_CHANS)) == 0)
-			continue;
 		if (sys_line(dir, "name", name, sizeof(name)) != 0)
-			(void)sys_line(fdir, "name", name,
-			    sizeof(name));
+			(void)sys_line(fdir, "name", name, sizeof(name));
 		asleep = sys_line(fdir, "power/runtime_status", pm,
 		    sizeof(pm)) == 0 && strcmp(pm, "suspended") == 0;
-		for (j = 0; j < nch && out->n < HELPER_FANS; j++) {
-			if (ch[j] == 0)
-				continue;
-			f = &out->f[out->n++];
-			(void)strlcpy(f->name, name, sizeof(f->name));
-			f->chan = ch[j];
-			f->rpm = asleep ? HELPER_FAN_ASLEEP : HELPER_FAN_UNREAD;
-			if (asleep)
-				continue;
-			/* Its own file, else its device's. */
-			if (snprintf(path, sizeof(path), "%s/fan%u_input",
-			    dir, ch[j]) >= (int)sizeof(path))
-				continue;
-			if ((fp = fopen(path, "re")) == NULL) {
-				if (snprintf(path, sizeof(path),
-				    "%s/fan%u_input", fdir, ch[j]) >=
+		for (k = 0; k < HELPER_SENSOR_KINDS; k++) {
+			/* Its own files, else its device's. */
+			at = dir;
+			nch = monitor_sensor_list(dir, kind[k], "_input", ch,
+			    MONITOR_SENSOR_CHANS);
+			if (nch == 0) {
+				at = fdir;
+				nch = monitor_sensor_list(fdir, kind[k],
+				    "_input", ch, MONITOR_SENSOR_CHANS);
+			}
+			for (j = 0; j < nch && out->n < HELPER_SENSORS; j++) {
+				r = &out->s[out->n++];
+				(void)strlcpy(r->name, name, sizeof(r->name));
+				r->hwmon = hw[i];
+				r->kind = (uint32_t)k;
+				r->chan = ch[j];
+				r->value = asleep ? HELPER_SENSOR_ASLEEP :
+				    HELPER_SENSOR_UNREAD;
+				if (asleep || snprintf(path, sizeof(path),
+				    "%s/%s%u_input", at, kind[k], ch[j]) >=
 				    (int)sizeof(path) ||
 				    (fp = fopen(path, "re")) == NULL)
 					continue;
+				if (fscanf(fp, "%lld", &v) == 1 &&
+				    v > HELPER_SENSOR_ASLEEP)
+					r->value = v;
+				(void)fclose(fp);
 			}
-			if (fscanf(fp, "%u", &f->rpm) != 1 ||
-			    f->rpm >= HELPER_FAN_ASLEEP)
-				f->rpm = HELPER_FAN_UNREAD;
-			(void)fclose(fp);
 		}
 	}
 	return (1);
 }
 
 /*
- * FAN_STATUS: the fans as the monitor's last pass read them, for the F8
- * panel.  No body; the reply is a status and the record.
+ * SENSOR_STATUS: the sensors as the monitor's last pass read them, for
+ * the F8 panel.  No body; the reply is a status and the record.
  */
 static int
-handle_fan_status(int ctl_fd)
+handle_sensor_status(int ctl_fd)
 {
 
-	return (send_record(ctl_fd, &monitor_fan_status,
-	    sizeof(monitor_fan_status)));
+	return (send_record(ctl_fd, &monitor_sensor_status,
+	    sizeof(monitor_sensor_status)));
 }
 
 /*
@@ -8895,7 +8901,7 @@ static const struct {
 	{ HELPER_OP_DESTROY, handle_destroy },
 	{ HELPER_OP_LOG_TAIL, handle_log_tail },
 	{ HELPER_OP_NET_STATUS, handle_net_status },
-	{ HELPER_OP_FAN_STATUS, handle_fan_status },
+	{ HELPER_OP_SENSOR_STATUS, handle_sensor_status },
 	{ HELPER_OP_FW_STATUS, handle_fw_status },
 	{ HELPER_OP_GPU_STATUS, handle_gpu_status },
 	{ HELPER_OP_DISK_STATUS, handle_disk_status },
@@ -9210,8 +9216,8 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		monitor_time_floor(0);
 		if (monitor_time_init)	/* the battery, the box's init's */
 			(void)monitor_battery("/sys", monitor_now_ms());
-		(void)monitor_fans("/sys", monitor_now_ms(),
-		    &monitor_fan_status);
+		(void)monitor_sensors("/sys", monitor_now_ms(),
+		    &monitor_sensor_status);
 		/*
 		 * The boot is in: with allow_hotplug=0 USB authorization
 		 * off, every USB device stamped; said either way.

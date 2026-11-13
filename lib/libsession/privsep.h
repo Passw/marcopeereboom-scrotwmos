@@ -276,9 +276,9 @@ int	privsep_disk_status(struct helper_disk_status *);
  */
 struct helper_gpu_top;
 int	privsep_gpu_top(struct helper_gpu_top *, uint32_t what);
-/* The F8 panel's fans, FAN_STATUS (helper.h); 0 or -1. */
-struct helper_fan_status;
-int	privsep_fan_status(struct helper_fan_status *);
+/* The F8 panel's sensors, SENSOR_STATUS (helper.h); 0 or -1. */
+struct helper_sensor_status;
+int	privsep_sensor_status(struct helper_sensor_status *);
 
 /* The firmware's versions for F8 and F1, FW_STATUS (helper.h); 0 or -1. */
 struct helper_fw_status;
@@ -433,12 +433,12 @@ int	monitor_create_answer(int ctl_fd, pid_t pid,
 int	monitor_battery(const char *sysroot, long long now);
 
 /*
- * The fans' pass (privsep.c), the monitor's, and its unit
- * test's: under sysroot (/sys) at now (ms), every hwmon's fanN_input into
+ * The sensors' pass (#open-fans, privsep.c), the monitor's, and its unit
+ * test's: under sysroot (/sys) at now (ms), every hwmon's readings into
  * *out; 0 for not yet its time, 1 for a pass done.
  */
-int	monitor_fans(const char *sysroot, long long now,
-	    struct helper_fan_status *out);
+int	monitor_sensors(const char *sysroot, long long now,
+	    struct helper_sensor_status *out);
 
 /*
  * The firmware's versions (FW_STATUS, privsep.c), the monitor's, and its

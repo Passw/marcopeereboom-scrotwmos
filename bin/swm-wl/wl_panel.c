@@ -1618,16 +1618,19 @@ f7_line(char *raw, size_t len, int idx)
 
 /*
  * F8 machine: the cpus, each core's use, the memory and the
- * swap, the battery, its draw and its time left, the fan, and how long
- * it has been up, from /proc and /sys; never the kernel's command line.
- * Below, each firmware that says its version, as the monitor read it
- * (FW_STATUS): the BIOS, the microcode, a GPU's blobs, each disk's.
- * Sampled on open and once a second while open; the rings from the
- * start.  Each session's memory is on F2, opened or listed.
+ * swap, the battery, its draw and its time left, and how long it has
+ * been up, from /proc and /sys; never the kernel's command line.  Below,
+ * one row apart, each hwmon's readings, as the monitor read them
+ * (SENSOR_STATUS): its fans, temperatures, voltages, currents and power;
+ * then each firmware that says its version (FW_STATUS): the BIOS, the
+ * microcode, a GPU's blobs, each disk's.  Sampled on open and once a
+ * second while open; the rings from the start.  Each session's memory is
+ * F2's ("F2 opened, plus F2 list").
  */
-#define F8_FW_LINE	12	/* the firmware's first, then one row apart */
+#define F8_SENS_LINE	10	/* the sensors' first, then one row apart */
+#define F8_SENS_ROWS	16	/* the hwmons listed at most */
 #define F8_FW_ROWS	16	/* the firmware listed at most */
-#define F8_LINES	(F8_FW_LINE + 1 + F8_FW_ROWS)
+#define F8_LINES	(F8_SENS_LINE + F8_SENS_ROWS + 2 + 1 + F8_FW_ROWS)
 #define F8_CORES	64	/* the cores drawn a bar each */
 #define F8_BAR_COL	13	/* where the memory's and the cores' bars start */
 static long		 f8_cpus;
@@ -1640,9 +1643,14 @@ static int		 f8_bat = F2_NONE;	/* percent */
 static char		 f8_bat_status[16];
 static long long	 f8_bat_mw = F2_NONE;	/* its draw, milliwatts */
 static long long	 f8_bat_min = F2_NONE;	/* to empty or to full */
-/* The fans, from the monitor (FAN_STATUS): its last pass, each 5 s. */
-static struct helper_fan_status	 f8fs;
-static bool			 f8fs_ok;
+/*
+ * The sensors, from the monitor (SENSOR_STATUS): its last pass, each 5 s;
+ * a row each hwmon, f8_srow[r] its first reading, f8_nsrow the rows.
+ */
+static struct helper_sensor_status	 f8ss;
+static bool				 f8ss_ok;
+static uint32_t				 f8_srow[F8_SENS_ROWS];
+static uint32_t				 f8_nsrow;
 /* The firmware's versions, from the monitor (FW_STATUS): F8's and F1's. */
 static struct helper_fw_status	 panel_fw;
 static bool			 panel_fw_ok;
@@ -1900,6 +1908,7 @@ f8_sample(void)
 	char		 line[256], *p;
 	double		 up;
 	FILE		*f;
+	uint32_t	 i;
 
 	f8_cpus = sysconf(_SC_NPROCESSORS_ONLN);
 	f8_mem = f8_meminfo("MemTotal");
@@ -1907,7 +1916,13 @@ f8_sample(void)
 	f8_cache = f8_meminfo("Cached");
 	f8_swap = f8_meminfo("SwapTotal");
 	f8_swap_free = f8_meminfo("SwapFree");
-	f8fs_ok = privsep_fan_status(&f8fs) == 0;
+	f8ss_ok = privsep_sensor_status(&f8ss) == 0;
+	for (i = 0, f8_nsrow = 0; i < f8ss.n; i++)
+		if (i == 0 || f8ss.s[i].hwmon != f8ss.s[i - 1].hwmon) {
+			if (f8_nsrow < F8_SENS_ROWS)
+				f8_srow[f8_nsrow] = i;
+			f8_nsrow++;
+		}
 	panel_fw_ok = privsep_fw_status(&panel_fw) == 0;
 	f8_load[0] = '\0';
 	if ((f = fopen("/proc/loadavg", "re")) != NULL) {
@@ -1943,6 +1958,94 @@ f8_sample(void)
 }
 
 /*
+ * A reading in its kind's words: rpm, whole degrees, volts and amps to a
+ * hundredth, watts to a tenth; "-" for one not read or past them, and
+ * for a temperature under 20 K, a firmware's junk (an ACPI zone's _TMP
+ * of 10 K on a NUC11).
+ */
+static void
+f8_reading(char *buf, size_t len, uint32_t kind, int64_t v)
+{
+	static const int	 div[HELPER_SENSOR_KINDS] = { 1, 1000, 1000,
+				    1000, 1000000 };
+	static const int	 dec[HELPER_SENSOR_KINDS] = { 1, 1, 100, 100,
+				    10 };
+	long long		 a, q, r;
+
+	a = v < 0 ? -(long long)(v + 1) + 1 : (long long)v;
+	if (v <= HELPER_SENSOR_ASLEEP || a > LLONG_MAX / 100 ||
+	    (kind == HELPER_SENSOR_TEMP && v < -253150)) {
+		(void)snprintf(buf, len, "-");
+		return;
+	}
+	/* Rounded to the last digit shown, half away from zero. */
+	a = (a * dec[kind] + div[kind] / 2) / div[kind];
+	q = a / dec[kind];
+	r = a % dec[kind];
+	if (dec[kind] == 1)
+		(void)snprintf(buf, len, "%s%lld", v < 0 ? "-" : "", q);
+	else
+		(void)snprintf(buf, len, "%s%lld.%0*lld", v < 0 ? "-" : "", q,
+		    dec[kind] == 100 ? 2 : 1, r);
+}
+
+/*
+ * F8's sensor row row (0 the first): a hwmon's name, then each kind it
+ * has, its word, its readings and its unit: "nuc_ec  fan 1317 rpm  temp
+ * 73 57 C".  A hwmon asleep is that word once; past F8_SENS_ROWS, how
+ * many more.
+ */
+static void
+f8_sensor_row(char *raw, size_t len, uint32_t row)
+{
+	static const char		*word[HELPER_SENSOR_KINDS] = { "fan",
+					    "temp", "volt", "curr", "power" };
+	static const char		*unit[HELPER_SENSOR_KINDS] = { "rpm",
+					    "C", "V", "A", "W" };
+	const struct helper_sensor	*r;
+	char				 v[32];
+	size_t				 o;
+	uint32_t			 i, end;
+
+	if (!f8ss_ok) {
+		(void)snprintf(raw, len, "  sensors   not read: no monitor to "
+		    "ask");
+		return;
+	}
+	if (f8ss.n == 0) {
+		(void)snprintf(raw, len, "  sensors   none the kernel reads");
+		return;
+	}
+	if (row == F8_SENS_ROWS) {
+		(void)snprintf(raw, len, "            and %u more",
+		    f8_nsrow - F8_SENS_ROWS);
+		return;
+	}
+	i = f8_srow[row];
+	end = row + 1 < f8_nsrow && row + 1 < F8_SENS_ROWS ?
+	    f8_srow[row + 1] : f8ss.n;
+	o = (size_t)snprintf(raw, len, "  %-9s %-16s", row == 0 ?
+	    "sensors" : "", f8ss.s[i].name);
+	if (f8ss.s[i].value == HELPER_SENSOR_ASLEEP) {
+		if (o < len)
+			(void)snprintf(raw + o, len - o, " asleep");
+		return;
+	}
+	for (; i < end && o < len; i++) {
+		r = &f8ss.s[i];
+		if (i == f8_srow[row] || r->kind != r[-1].kind)
+			o += (size_t)snprintf(raw + o, len - o, "%s%s",
+			    i == f8_srow[row] ? " " : "  ", word[r->kind]);
+		f8_reading(v, sizeof(v), r->kind, r->value);
+		if (o < len)
+			o += (size_t)snprintf(raw + o, len - o, " %s", v);
+		if (o < len && (i + 1 == end || r[1].kind != r->kind))
+			o += (size_t)snprintf(raw + o, len - o, " %s",
+			    unit[r->kind]);
+	}
+}
+
+/*
  * Line idx of F8 into raw.  Lines 2 and 3 keep to 46 columns: their
  * graphs start at F8_GRAPH_COL; line 5 is the memory's bar, no words;
  * line 8's bars, a core each, start at F8_BAR_COL.
@@ -1951,8 +2054,7 @@ static void
 f8_line(char *raw, size_t len, int idx)
 {
 	char		a[64], b[64], c[32], d[32];
-	size_t		o;
-	uint32_t	i;
+	uint32_t	i, n;
 
 	switch (idx) {
 	case 0:
@@ -2019,38 +2121,6 @@ f8_line(char *raw, size_t len, int idx)
 			    F2_NONE : f8_swap - f8_swap_free),
 			    panel_gib(b, sizeof(b), f8_swap));
 		break;
-	case 10:
-		/* Each hwmon's name, then its fans: "dell_smm 3104 3087". */
-		if (!f8fs_ok) {
-			(void)snprintf(raw, len, "  fan       not read: no "
-			    "monitor to ask");
-			break;
-		}
-		if (f8fs.n == 0) {
-			(void)snprintf(raw, len, "  fan       none the kernel "
-			    "reads");
-			break;
-		}
-		o = (size_t)snprintf(raw, len, "  fan      ");
-		for (i = 0; i < f8fs.n && o < len; i++) {
-			if (i == 0 || strcmp(f8fs.f[i].name,
-			    f8fs.f[i - 1].name) != 0)
-				o += (size_t)snprintf(raw + o, len - o,
-				    " %.16s", f8fs.f[i].name);
-			if (o >= len)
-				break;
-			if (f8fs.f[i].rpm == HELPER_FAN_ASLEEP)
-				o += (size_t)snprintf(raw + o, len - o,
-				    " asleep");
-			else if (f8fs.f[i].rpm == HELPER_FAN_UNREAD)
-				o += (size_t)snprintf(raw + o, len - o, " -");
-			else
-				o += (size_t)snprintf(raw + o, len - o, " %u",
-				    f8fs.f[i].rpm);
-		}
-		if (o < len)
-			(void)snprintf(raw + o, len - o, " rpm");
-		break;
 	case 7:
 		if (f8_up == F2_NONE)
 			(void)snprintf(raw, len, "  up        -");
@@ -2060,10 +2130,20 @@ f8_line(char *raw, size_t len, int idx)
 			    f8_up % 86400 / 3600, f8_up % 3600 / 60);
 		break;
 	default:
-		/* The firmware, a line each: what, its version, the rest. */
-		i = (uint32_t)(idx - F8_FW_LINE);
-		if (idx < F8_FW_LINE)
+		/* The sensors, a hwmon a line; a blank; then the firmware. */
+		if (idx < F8_SENS_LINE)
 			break;
+		i = (uint32_t)(idx - F8_SENS_LINE);
+		n = !f8ss_ok || f8ss.n == 0 ? 1 : f8_nsrow > F8_SENS_ROWS ?
+		    F8_SENS_ROWS + 1 : f8_nsrow;
+		if (i < n) {
+			f8_sensor_row(raw, len, i);
+			break;
+		}
+		if (i == n)
+			break;
+		/* The firmware, a line each: what, its version, the rest. */
+		i -= n + 1;
 		if (!panel_fw_ok) {
 			if (i == 0)
 				(void)snprintf(raw, len, "  firmware  not read: "
@@ -5611,8 +5691,8 @@ panel_draw(void)
 		if (raw[0] == '\0')
 			continue;
 		r = i == 0 ? g.rows - 1 : 5 + (i - 1) * step;
-		if (panel_open == 8 && i > F8_FW_LINE)	/* the firmware's */
-			r = 5 + (F8_FW_LINE - 1) * step + i - F8_FW_LINE;
+		if (panel_open == 8 && i > F8_SENS_LINE)	/* one row apart */
+			r = 5 + (F8_SENS_LINE - 1) * step + i - F8_SENS_LINE;
 		if (r > g.rows - 3 && i != 0)
 			break;
 		if (panel_put(&g, r, i == 0 ? 2 : 3, g.cols - 6, raw,

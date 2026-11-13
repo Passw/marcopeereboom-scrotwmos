@@ -53,7 +53,9 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		57	/* v57: NET_STATUS's nic, each
+#define HELPER_VERSION		58	/* v58: SENSOR_STATUS, every
+					 * hwmon reading, FAN_STATUS's;
+					 * v57: NET_STATUS's nic, each
 					 * network function the trunk has,
 					 * and nic_at, where it is in the
 					 * net VM;
@@ -152,7 +154,7 @@
 #define HELPER_OP_DISK_STATUS	6	/* the sessions' images, their du */
 #define HELPER_OP_SLEEP		7	/* the machine to sleep, "mem" */
 #define HELPER_OP_DEVICE	8	/* the devices: stamps, the scan */
-#define HELPER_OP_FAN_STATUS	9	/* the fans, as the monitor read them */
+#define HELPER_OP_SENSOR_STATUS	9	/* the sensors, as the monitor read them */
 #define HELPER_OP_FW_STATUS	10	/* the firmware's versions */
 #define HELPER_OP_GPU_STATUS	11	/* the GPUs, their rows and gate */
 #define HELPER_OP_SCREEN_SCENE	12	/* whose sources the screen draws */
@@ -923,36 +925,48 @@ _Static_assert(sizeof(struct helper_device) ==
     8 + HELPER_DEVICE_NAME, "helper_device is packed");
 
 /*
- * FAN_STATUS (the dom0's F8 panel): no
- * request body; the reply is a helper_resp (status 0, no fd, no error)
- * then this, zeroed and filled: every fan the kernel reads, each hwmon's
- * fanN_input, as the monitor read them on its last pass (each
- * MONITOR_FAN_MS), in the hwmons' and the channels' order; its rpm,
- * HELPER_FAN_UNREAD where the read failed, or HELPER_FAN_ASLEEP where its
- * device is runtime-suspended and was not read.  chan is N, never 0; the
- * compositor refuses an n past HELPER_FANS or a chan of 0, and makes each
- * name NUL-terminated.
+ * SENSOR_STATUS (the dom0's F8 panel, doc/open-questions.html #open-fans):
+ * no request body; the reply is a helper_resp (status 0, no fd, no error)
+ * then this, zeroed and filled: every reading the kernel has, each
+ * hwmon's fanN_input, tempN_input, inN_input, currN_input and
+ * powerN_input, as the monitor read them on its last pass (each
+ * MONITOR_SENSOR_MS), in the hwmons' order, then the kinds', then the
+ * channels'.  value is the hwmon's own unit (rpm, millidegrees C, mV, mA,
+ * uW), HELPER_SENSOR_UNREAD where the read failed, or HELPER_SENSOR_ASLEEP
+ * where its device is runtime-suspended and was not read.  The compositor
+ * refuses an n past HELPER_SENSORS or a kind past the last, and makes
+ * each name NUL-terminated.
  */
-#define HELPER_FANS		16
-#define HELPER_FAN_NAME		32
-#define HELPER_FAN_UNREAD	UINT32_MAX	/* rpm: its read failed */
-#define HELPER_FAN_ASLEEP	(UINT32_MAX - 1) /* rpm: its device asleep */
+#define HELPER_SENSORS		128
+#define HELPER_SENSOR_NAME	32
+#define HELPER_SENSOR_UNREAD	INT64_MIN	/* value: its read failed */
+#define HELPER_SENSOR_ASLEEP	(INT64_MIN + 1)	/* value: its device asleep */
 
-struct helper_fan {
-	char		name[HELPER_FAN_NAME];	/* its hwmon's name */
-	uint32_t	chan;			/* N of fanN_input, >= 1 */
-	uint32_t	rpm;			/* or HELPER_FAN_UNREAD */
+#define HELPER_SENSOR_FAN	0	/* fanN_input, rpm */
+#define HELPER_SENSOR_TEMP	1	/* tempN_input, millidegrees C */
+#define HELPER_SENSOR_IN	2	/* inN_input, mV */
+#define HELPER_SENSOR_CURR	3	/* currN_input, mA */
+#define HELPER_SENSOR_POWER	4	/* powerN_input, uW */
+#define HELPER_SENSOR_KINDS	5
+
+struct helper_sensor {
+	char		name[HELPER_SENSOR_NAME];	/* its hwmon's name */
+	uint32_t	hwmon;			/* N of hwmonN */
+	uint32_t	kind;			/* HELPER_SENSOR_FAN ... */
+	uint32_t	chan;			/* N of its file's name */
+	uint32_t	pad;			/* 0 */
+	int64_t		value;			/* or HELPER_SENSOR_UNREAD */
 };
-struct helper_fan_status {
-	uint32_t		n;		/* <= HELPER_FANS */
+struct helper_sensor_status {
+	uint32_t		n;		/* <= HELPER_SENSORS */
 	uint32_t		pad;		/* 0 */
-	struct helper_fan	f[HELPER_FANS];
+	struct helper_sensor	s[HELPER_SENSORS];
 };
-_Static_assert(sizeof(struct helper_fan) == HELPER_FAN_NAME + 8,
-    "helper_fan is packed");
-_Static_assert(sizeof(struct helper_fan_status) ==
-    8 + HELPER_FANS * sizeof(struct helper_fan),
-    "helper_fan_status is packed");
+_Static_assert(sizeof(struct helper_sensor) == HELPER_SENSOR_NAME + 24,
+    "helper_sensor is packed");
+_Static_assert(sizeof(struct helper_sensor_status) ==
+    8 + HELPER_SENSORS * sizeof(struct helper_sensor),
+    "helper_sensor_status is packed");
 
 /*
  * FW_STATUS (the dom0's F8 panel, F9 and F1's About): no request body; the

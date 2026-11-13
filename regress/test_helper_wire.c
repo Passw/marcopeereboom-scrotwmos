@@ -49,8 +49,8 @@
 
 
 static void	test_battery(void);	/* at the end */
-static void	test_fans(void);	/* at the end */
-static void	test_fan_status(void);	/* at the end */
+static void	test_sensors(void);	/* at the end */
+static void	test_sensor_status(void);	/* at the end */
 static void	test_boot_log(void);	/* at the end */
 static void	test_firmware(void);	/* at the end */
 static void	test_fw_status(void);	/* at the end */
@@ -2904,8 +2904,8 @@ main(void)
 	test_tm_list();
 	test_settings();
 	test_battery();
-	test_fans();
-	test_fan_status();
+	test_sensors();
+	test_sensor_status();
 	test_boot_log();
 	test_firmware();
 	test_fw_status();
@@ -3013,21 +3013,26 @@ test_battery(void)
 	(void)nftw(d, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS);
 }
 
-/* --- The fans' pass ---------------------------------------------- */
+/* --- The sensors' pass (#open-fans) ------------------------------------ */
 
 /*
  * The monitor's pass under a fake sysroot: every hwmon's every fanN_input,
- * the hwmons and the channels in number order (hwmon10 after hwmon3,
- * fan10 after fan2); a hwmon with no fan, a name not exactly fanN_input or
- * hwmonN, left out; a read that fails HELPER_FAN_UNREAD; no name file an
- * empty name; nothing again before MONITOR_FAN_MS; HELPER_FANS at most.
+ * tempN_input, inN_input, currN_input and powerN_input, the hwmons, the
+ * kinds and the channels in that order (hwmon10 after hwmon3, fan10 after
+ * fan2, in0 a channel); a name not exactly kindN_input or hwmonN left
+ * out; a negative reading kept; a read that fails HELPER_SENSOR_UNREAD;
+ * no name file an empty name; nothing again before MONITOR_SENSOR_MS;
+ * HELPER_SENSORS at most.
  */
 static void
-fan_cases(const char *r)
+sensor_cases(const char *r)
 {
-	static struct helper_fan_status	s;
-	char				rel[64];
-	int				i;
+	static struct helper_sensor_status	s;
+	static const char	*kind[] = { "fan", "temp", "in", "curr",
+				    "power" };
+	char			 rel[64];
+	size_t			 k;
+	int			 i;
 
 	ASSERT(fake_sys(r, "class/hwmon/hwmon0/name", "acpitz") == 0 &&
 	    fake_sys(r, "class/hwmon/hwmon0/temp1_input", "28000") == 0 &&
@@ -3037,103 +3042,126 @@ fan_cases(const char *r)
 	    fake_sys(r, "class/hwmon/hwmon3/fan1_inputx", "1") == 0 &&
 	    fake_sys(r, "class/hwmon/hwmon3/fan_input", "1") == 0 &&
 	    fake_sys(r, "class/hwmon/hwmon3/fan+4_input", "1") == 0 &&
+	    fake_sys(r, "class/hwmon/hwmon3/intrusion0_alarm", "0") == 0 &&
+	    fake_sys(r, "class/hwmon/hwmon3/in0_input", "1050") == 0 &&
+	    fake_sys(r, "class/hwmon/hwmon3/curr1_input", "-1500") == 0 &&
+	    fake_sys(r, "class/hwmon/hwmon3/power1_input", "15000000") == 0 &&
 	    fake_sys(r, "class/hwmon/hwmon10/name", "dell_smm") == 0 &&
 	    fake_sys(r, "class/hwmon/hwmon10/fan10_input", "7") == 0 &&
 	    fake_sys(r, "class/hwmon/hwmon10/fan2_input", "3087") == 0 &&
 	    fake_sys(r, "class/hwmon/hwmon10/fan1_input", "3104") == 0 &&
+	    fake_sys(r, "class/hwmon/hwmon10/temp1_input", "-5000") == 0 &&
 	    fake_sys(r, "class/hwmon/hwmonx/fan1_input", "1") == 0,
 	    "the fake hwmons");
-	ASSERT(monitor_fans(r, 1000000, &s) == 1, "the first pass runs");
-	ASSERT(s.n == 5, "five fans, the temperature's hwmon and the "
-	    "near-names left out");
-	ASSERT_STR(s.f[0].name, "acpi_fan", "hwmon2 first");
-	ASSERT(s.f[0].chan == 1 && s.f[0].rpm == HELPER_FAN_UNREAD,
-	    "a read that fails is HELPER_FAN_UNREAD");
-	ASSERT_STR(s.f[1].name, "", "no name file: an empty name");
-	ASSERT(s.f[1].chan == 1 && s.f[1].rpm == 900, "hwmon3's fan");
-	ASSERT_STR(s.f[2].name, "dell_smm", "hwmon10 after hwmon3");
-	ASSERT(s.f[2].chan == 1 && s.f[2].rpm == 3104 && s.f[3].chan == 2 &&
-	    s.f[3].rpm == 3087 && s.f[4].chan == 10 && s.f[4].rpm == 7,
-	    "its fans in number order, fan10 after fan2");
+	ASSERT(monitor_sensors(r, 1000000, &s) == 1, "the first pass runs");
+	ASSERT(s.n == 10, "ten readings, the near-names left out");
+	ASSERT_STR(s.s[0].name, "acpitz", "hwmon0 first");
+	ASSERT(s.s[0].hwmon == 0 && s.s[0].kind == HELPER_SENSOR_TEMP &&
+	    s.s[0].chan == 1 && s.s[0].value == 28000,
+	    "a temperature, in millidegrees");
+	ASSERT_STR(s.s[1].name, "acpi_fan", "hwmon2 next");
+	ASSERT(s.s[1].kind == HELPER_SENSOR_FAN && s.s[1].chan == 1 &&
+	    s.s[1].value == HELPER_SENSOR_UNREAD,
+	    "a read that fails is HELPER_SENSOR_UNREAD");
+	ASSERT_STR(s.s[2].name, "", "no name file: an empty name");
+	ASSERT(s.s[2].hwmon == 3 && s.s[2].kind == HELPER_SENSOR_FAN &&
+	    s.s[2].value == 900 && s.s[3].kind == HELPER_SENSOR_IN &&
+	    s.s[3].chan == 0 && s.s[3].value == 1050 &&
+	    s.s[4].kind == HELPER_SENSOR_CURR && s.s[4].value == -1500 &&
+	    s.s[5].kind == HELPER_SENSOR_POWER && s.s[5].value == 15000000,
+	    "hwmon3's kinds in order, in0 a channel, a negative kept");
+	ASSERT_STR(s.s[6].name, "dell_smm", "hwmon10 after hwmon3");
+	ASSERT(s.s[6].chan == 1 && s.s[6].value == 3104 && s.s[7].chan == 2 &&
+	    s.s[7].value == 3087 && s.s[8].chan == 10 && s.s[8].value == 7 &&
+	    s.s[9].kind == HELPER_SENSOR_TEMP && s.s[9].value == -5000,
+	    "its fans in number order, fan10 after fan2, then its temperature");
 	ASSERT(fake_sys(r, "class/hwmon/hwmon10/fan1_input", "2000") == 0 &&
-	    monitor_fans(r, 1004999, &s) == 0 && s.f[2].rpm == 3104,
-	    "nothing before MONITOR_FAN_MS");
-	ASSERT(monitor_fans(r, 1005000, &s) == 1 && s.f[2].rpm == 2000,
-	    "the next pass at MONITOR_FAN_MS reads again");
-	for (i = 1; i <= 20; i++) {
-		(void)snprintf(rel, sizeof(rel),
-		    "class/hwmon/hwmon20/fan%d_input", i);
-		ASSERT(fake_sys(r, rel, "1") == 0, "a fan of hwmon20");
-	}
-	ASSERT(monitor_fans(r, 1010000, &s) == 1 && s.n == HELPER_FANS,
-	    "HELPER_FANS at most");
-	ASSERT(monitor_fans("/nonexistent", 1015000, &s) == 1 && s.n == 0,
+	    monitor_sensors(r, 1004999, &s) == 0 && s.s[6].value == 3104,
+	    "nothing before MONITOR_SENSOR_MS");
+	ASSERT(monitor_sensors(r, 1005000, &s) == 1 && s.s[6].value == 2000,
+	    "the next pass at MONITOR_SENSOR_MS reads again");
+	for (k = 0; k < sizeof(kind) / sizeof(kind[0]); k++)
+		for (i = 1; i <= 30; i++) {
+			(void)snprintf(rel, sizeof(rel),
+			    "class/hwmon/hwmon20/%s%d_input", kind[k], i);
+			ASSERT(fake_sys(r, rel, "1") == 0,
+			    "a reading of hwmon20");
+		}
+	ASSERT(monitor_sensors(r, 1010000, &s) == 1 && s.n == HELPER_SENSORS,
+	    "HELPER_SENSORS at most");
+	ASSERT(monitor_sensors("/nonexistent", 1015000, &s) == 1 && s.n == 0,
 	    "no hwmon class: none");
-	PASS("test_fans");
+	PASS("test_sensors");
 }
 
 /*
- * An old driver's hwmon (f71882fg, w83627hf) has its fans and its name on
- * its device, hwmonN/device/; a runtime-suspended device's fan is not
- * read, HELPER_FAN_ASLEEP (i915's on an Arc dGPU); an active one's is.
+ * An old driver's hwmon (f71882fg, w83627hf) has its readings and its
+ * name on its device, hwmonN/device/; a runtime-suspended device's
+ * readings are not read, HELPER_SENSOR_ASLEEP (i915's on an Arc dGPU), its
+ * fan and its temperature both; an active one's are.
  */
 static void
-fan_device_cases(const char *r)
+sensor_device_cases(const char *r)
 {
-	static struct helper_fan_status	s;
+	static struct helper_sensor_status	s;
 
 	ASSERT(fake_sys(r, "class/hwmon/hwmon5/device/name", "f71882fg") ==
 	    0 && fake_sys(r, "class/hwmon/hwmon5/device/fan2_input", "1100") ==
 	    0 && fake_sys(r, "class/hwmon/hwmon6/name", "i915") == 0 &&
 	    fake_sys(r, "class/hwmon/hwmon6/fan1_input", "1500") == 0 &&
+	    fake_sys(r, "class/hwmon/hwmon6/temp1_input", "45000") == 0 &&
 	    fake_sys(r, "class/hwmon/hwmon6/device/power/runtime_status",
 	    "suspended") == 0 && fake_sys(r, "class/hwmon/hwmon7/name",
 	    "thinkpad") == 0 && fake_sys(r, "class/hwmon/hwmon7/fan1_input",
 	    "2600") == 0 && fake_sys(r,
 	    "class/hwmon/hwmon7/device/power/runtime_status", "active") == 0,
 	    "the fake device hwmons");
-	ASSERT(monitor_fans(r, 2000000, &s) == 1 && s.n == 3,
-	    "three fans");
-	ASSERT_STR(s.f[0].name, "f71882fg", "an old driver's name, its "
+	ASSERT(monitor_sensors(r, 2000000, &s) == 1 && s.n == 4,
+	    "four readings");
+	ASSERT_STR(s.s[0].name, "f71882fg", "an old driver's name, its "
 	    "device's");
-	ASSERT(s.f[0].chan == 2 && s.f[0].rpm == 1100,
+	ASSERT(s.s[0].chan == 2 && s.s[0].value == 1100,
 	    "an old driver's fan, its device's file");
-	ASSERT(s.f[1].chan == 1 && s.f[1].rpm == HELPER_FAN_ASLEEP,
-	    "a suspended device's fan is not read: asleep");
-	ASSERT(s.f[2].chan == 1 && s.f[2].rpm == 2600,
+	ASSERT(s.s[1].kind == HELPER_SENSOR_FAN &&
+	    s.s[1].value == HELPER_SENSOR_ASLEEP &&
+	    s.s[2].kind == HELPER_SENSOR_TEMP &&
+	    s.s[2].value == HELPER_SENSOR_ASLEEP,
+	    "a suspended device's readings are not read: asleep");
+	ASSERT(s.s[3].chan == 1 && s.s[3].value == 2600,
 	    "an active device's fan is read");
-	PASS("test_fans_device");
+	PASS("test_sensors_device");
 }
 
 static void
-test_fans(void)
+test_sensors(void)
 {
-	char	r[] = "/tmp/test_fans.XXXXXX";
-	char	d[] = "/tmp/test_fans.XXXXXX";
+	char	r[] = "/tmp/test_sensors.XXXXXX";
+	char	d[] = "/tmp/test_sensors.XXXXXX";
 
 	if (mkdtemp(r) == NULL || mkdtemp(d) == NULL) {
-		tally_fail("test_fans: a temp dir");
+		tally_fail("test_sensors: a temp dir");
 		return;
 	}
-	fan_cases(r);
-	fan_device_cases(d);
+	sensor_cases(r);
+	sensor_device_cases(d);
 	(void)nftw(r, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS);
 	(void)nftw(d, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS);
 }
 
 /*
- * FAN_STATUS against a fake monitor: the request is the bare command, and
- * a good reply arrives whole; a hostile one's names with no NUL are cut;
- * an n past HELPER_FANS, or a chan of 0, is refused, all zeroed.
+ * SENSOR_STATUS against a fake monitor: the request is the bare command,
+ * and a good reply arrives whole; a hostile one's names with no NUL are
+ * cut; an n past HELPER_SENSORS, or a kind past the last, is refused, all
+ * zeroed.
  */
 static void
-test_fan_status(void)
+test_sensor_status(void)
 {
-	static struct helper_fan_status	s, sent;
-	struct helper_resp		resp;
-	struct helper_cmd		cmd;
-	pid_t				pid;
-	int				sv[2], i, status, rv;
+	static struct helper_sensor_status	s, sent;
+	struct helper_resp			resp;
+	struct helper_cmd			cmd;
+	pid_t					pid;
+	int					sv[2], i, status, rv;
 
 	for (i = 0; i < 4; i++) {
 		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
@@ -3143,30 +3171,32 @@ test_fan_status(void)
 			if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
 			    cmd.magic != HELPER_MAGIC_REQ ||
 			    cmd.version != HELPER_VERSION ||
-			    cmd.op != HELPER_OP_FAN_STATUS)
+			    cmd.op != HELPER_OP_SENSOR_STATUS)
 				_exit(1);
 			memset(&resp, 0, sizeof(resp));
 			resp.magic = HELPER_MAGIC_RESP;
 			resp.pid = -1;
 			memset(&sent, 0, sizeof(sent));
 			sent.n = 2;
-			(void)snprintf(sent.f[0].name, HELPER_FAN_NAME,
+			(void)snprintf(sent.s[0].name, HELPER_SENSOR_NAME,
 			    "it8628");
-			sent.f[0].chan = 1;
-			sent.f[0].rpm = 1250;
-			(void)snprintf(sent.f[1].name, HELPER_FAN_NAME,
+			sent.s[0].kind = HELPER_SENSOR_FAN;
+			sent.s[0].chan = 1;
+			sent.s[0].value = 1250;
+			(void)snprintf(sent.s[1].name, HELPER_SENSOR_NAME,
 			    "it8628");
-			sent.f[1].chan = 3;
-			sent.f[1].rpm = HELPER_FAN_UNREAD;
+			sent.s[1].kind = HELPER_SENSOR_TEMP;
+			sent.s[1].chan = 3;
+			sent.s[1].value = HELPER_SENSOR_UNREAD;
 			switch (i) {
 			case 1:
-				memset(sent.f[1].name, 'x', HELPER_FAN_NAME);
+				memset(sent.s[1].name, 'x', HELPER_SENSOR_NAME);
 				break;
 			case 2:
-				sent.n = HELPER_FANS + 1;
+				sent.n = HELPER_SENSORS + 1;
 				break;
 			case 3:
-				sent.f[1].chan = 0;
+				sent.s[1].kind = HELPER_SENSOR_KINDS;
 				break;
 			default:
 				break;
@@ -3180,7 +3210,7 @@ test_fan_status(void)
 		}
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
-		rv = privsep_fan_status(&s);
+		rv = privsep_sensor_status(&s);
 		privsep_monitor_fd = -1;
 		(void)close(sv[0]);
 		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
@@ -3189,25 +3219,27 @@ test_fan_status(void)
 		    "the request on the wire was malformed");
 		if (i == 0) {
 			ASSERT(rv == 0, "a good reply is taken");
-			ASSERT(s.n == 2 && s.f[0].chan == 1 &&
-			    s.f[0].rpm == 1250 && s.f[1].chan == 3 &&
-			    s.f[1].rpm == HELPER_FAN_UNREAD,
+			ASSERT(s.n == 2 && s.s[0].kind == HELPER_SENSOR_FAN &&
+			    s.s[0].chan == 1 && s.s[0].value == 1250 &&
+			    s.s[1].kind == HELPER_SENSOR_TEMP &&
+			    s.s[1].chan == 3 &&
+			    s.s[1].value == HELPER_SENSOR_UNREAD,
 			    "the reply arrives whole");
-			ASSERT_STR(s.f[1].name, "it8628", "a fan's name");
+			ASSERT_STR(s.s[1].name, "it8628", "a hwmon's name");
 		} else if (i == 1) {
 			ASSERT(rv == 0, "a reply with a long name is taken");
-			ASSERT(strlen(s.f[1].name) == HELPER_FAN_NAME - 1,
+			ASSERT(strlen(s.s[1].name) == HELPER_SENSOR_NAME - 1,
 			    "a name with no NUL is cut, not read past");
 		} else
-			ASSERT(rv == -1 && s.n == 0 && s.f[0].chan == 0 &&
-			    s.f[0].name[0] == '\0',
-			    "an n past HELPER_FANS, a chan of 0: refused, "
-			    "zeroed");
+			ASSERT(rv == -1 && s.n == 0 && s.s[0].chan == 0 &&
+			    s.s[0].name[0] == '\0',
+			    "an n past HELPER_SENSORS, a kind past the last: "
+			    "refused, zeroed");
 	}
 	privsep_monitor_fd = -1;
-	ASSERT(privsep_fan_status(&s) == -1 && s.n == 0,
+	ASSERT(privsep_sensor_status(&s) == -1 && s.n == 0,
 	    "no monitor: -1 and nothing");
-	PASS("test_fan_status");
+	PASS("test_sensor_status");
 }
 
 /* The log's syncs, counted: this stands in for libc's. */

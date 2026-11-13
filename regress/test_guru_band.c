@@ -1071,12 +1071,12 @@ cells(const char *name, int x0, int y0, int x1, int y1)
 /*
  * Its cores' bars, line 8, row 19, from column 13: a base at y 397, a bar
  * or a tick a core above it, the box x 131..729, y 382..398, no words; the
- * fan's line, line 10, row 23: y 462..478, drawn fan or none.
+ * sensors' first row, line 10, row 23: y 462..478, drawn a hwmon or none.
  */
 #define F8_CORE_CELLS	131, 382, 729, 398
-#define F8_FAN		462, 478
-#define F8_FAN_Y0	462
-#define F8_FAN_Y1	478
+#define F8_SENS		462, 478
+#define F8_SENS_Y0	462
+#define F8_SENS_Y1	478
 #define F8_TEXT_COL	3	/* a line's first cell: its text's column 0 */
 
 /* A sysfs file's first line, its newline cut, into buf ("" for none). */
@@ -1095,29 +1095,31 @@ sys_line(const char *path, char *buf, size_t len)
 }
 
 /*
- * The length, in cells, of the fan line F8 draws from the monitor's pass
- * on this host: "  fan      ", then each hwmon's name (16 at most) where
- * it changes and each fan's rpm, "-" or "asleep", then " rpm" -- the
- * hwmons and the fans in number order, HELPER_FANS (16) at most, a fan's
- * file its hwmon's or its device's, a suspended device's fan not read, as
- * monitor_fans takes them.  The line for no fan at all, "none the kernel
+ * The length, in cells, of F8's first sensor row on this host, from the
+ * monitor's pass as monitor_sensors takes it: the first hwmon in number
+ * order with a reading, "  sensors   ", its name padded to 16, then each
+ * kind it has (fan, temp, in, curr, power, its own files else its
+ * device's), " word" for the first and "  word" after, each reading as
+ * f8_reading writes it ("-" for none), and " unit"; a suspended device's
+ * hwmon " asleep" alone.  The row for no reading at all, "none the kernel
  * reads", is 33.
  */
 static int
-fan_line_len(void)
+sensor_row_len(void)
 {
-	char		 path[160], name[64], prev[64] = "", pm[16], v[32];
-	const char	*sub;
-	int		 h, c, n = 0, len = 11, own;
+	static const char	*kind[] = { "fan", "temp", "in", "curr",
+				    "power" };
+	static const char	*word[] = { "fan", "temp", "volt", "curr",
+				    "power" };
+	static const char	*unit[] = { "rpm", "C", "V", "A", "W" };
+	static const int	 div[] = { 1, 1000, 1000, 1000, 1000000 };
+	static const int	 dec[] = { 1, 1, 100, 100, 10 };
+	char			 path[160], name[64], pm[16], v[32];
+	const char		*sub;
+	long long		 x, a;
+	int			 h, k, c, n, m, head, len, own, asleep;
 
-	for (h = 0; h < 64 && n < 16; h++) {
-		own = 0;
-		for (c = 1; c <= 16 && !own; c++) {
-			(void)snprintf(path, sizeof(path),
-			    "/sys/class/hwmon/hwmon%d/fan%d_input", h, c);
-			own = access(path, F_OK) == 0;
-		}
-		sub = own ? "" : "/device";
+	for (h = 0; h < 64; h++) {
 		(void)snprintf(path, sizeof(path),
 		    "/sys/class/hwmon/hwmon%d/name", h);
 		if (access(path, F_OK) != 0)
@@ -1127,28 +1129,49 @@ fan_line_len(void)
 		(void)snprintf(path, sizeof(path),
 		    "/sys/class/hwmon/hwmon%d/device/power/runtime_status", h);
 		sys_line(path, pm, sizeof(pm));
-		for (c = 1; c <= 16 && n < 16; c++) {
-			(void)snprintf(path, sizeof(path),
-			    "/sys/class/hwmon/hwmon%d%s/fan%d_input", h, sub,
-			    c);
-			if (access(path, F_OK) != 0)
-				continue;
-			if (n == 0 || strcmp(name, prev) != 0)
-				len += 1 + (int)strnlen(name, 16);
-			(void)strlcpy(prev, name, sizeof(prev));
-			n++;
-			if (strcmp(pm, "suspended") == 0) {
-				len += 7;		/* " asleep" */
-				continue;
+		asleep = strcmp(pm, "suspended") == 0;
+		head = 12 + ((int)strlen(name) > 16 ? (int)strlen(name) : 16);
+		len = head;
+		for (k = 0, n = 0; k < 5; k++) {
+			own = 0;
+			for (c = 0; c < 32 && !own; c++) {
+				(void)snprintf(path, sizeof(path),
+				    "/sys/class/hwmon/hwmon%d/%s%d_input", h,
+				    kind[k], c);
+				own = access(path, F_OK) == 0;
 			}
-			sys_line(path, v, sizeof(v));
-			if (v[0] >= '0' && v[0] <= '9')
-				len += 1 + (int)strspn(v, "0123456789");
-			else
-				len += 2;		/* " -" */
+			sub = own ? "" : "/device";
+			for (c = 0, m = 0; c < 32; c++) {
+				(void)snprintf(path, sizeof(path),
+				    "/sys/class/hwmon/hwmon%d%s/%s%d_input", h,
+				    sub, kind[k], c);
+				if (access(path, F_OK) != 0)
+					continue;
+				if (m++ == 0)
+					len += (n == 0 ? 1 : 2) +
+					    (int)strlen(word[k]);
+				n++;
+				sys_line(path, v, sizeof(v));
+				if (sscanf(v, "%lld", &x) != 1 ||
+				    (k == 1 && x < -253150)) {
+					len += 2;	/* " -" */
+					continue;
+				}
+				a = x < 0 ? -x : x;
+				a = (a * dec[k] + div[k] / 2) / div[k];
+				(void)snprintf(v, sizeof(v), "%s%lld%s",
+				    x < 0 ? "-" : "", a / dec[k],
+				    dec[k] == 1 ? "" : dec[k] == 100 ?
+				    ".00" : ".0");
+				len += 1 + (int)strlen(v);
+			}
+			if (m > 0)
+				len += 1 + (int)strlen(unit[k]);
 		}
+		if (n > 0)
+			return (asleep ? head + 7 : len);	/* " asleep" */
 	}
-	return (n == 0 ? 33 : len + 4);
+	return (33);
 }
 
 /*
@@ -1948,8 +1971,9 @@ f9keys:
 	check(g == 1 && cells("p8mem", F8_MEM_CELLS) == 1,
 	    "F8 draws its cpu graph and its memory bar");
 	check(cells("p8cores", F8_CORE_CELLS) == 1 &&
-	    rows("p8fan", F8_FAN) == 1,
-	    "F8 draws a bar a core, and its fan's line (a fan, or none)");
+	    rows("p8sens", F8_SENS) == 1,
+	    "F8 draws a bar a core, and its sensors' first row (a hwmon, or "
+	    "none)");
 	check(run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 8: closed", 0), "Esc closes F8");
 	check(alt("F3") == 0 && seen(log, "panel 3: open", 0) &&
@@ -2148,22 +2172,23 @@ root_panel_legs(void)
 	    rows("PF6img", F6_IMAGE) == 1,
 	    "F6 has live's row among the sessions' images, from DISK_STATUS");
 	/*
-	 * F8's fans from the monitor's pass (FAN_STATUS): this
-	 * host's fans, read here as the monitor reads them, make the line F8
-	 * draws: its last cells lit and none past them, which the line with
-	 * no monitor (39 cells) is not, nor a line of other fans.  Its rpm
-	 * are read again by then: a digit more or less moves the end a cell.
+	 * F8's sensors from the monitor's pass (SENSOR_STATUS, #open-fans):
+	 * this host's first hwmon, read here as the monitor reads it, makes
+	 * the row F8 draws: its last cells lit and none past them, which the
+	 * row with no monitor (39 cells) is not, nor a row of another hwmon.
+	 * Its readings are read again by then: a digit more or less moves
+	 * the end a cell.
 	 */
-	i = fan_line_len();
+	i = sensor_row_len();
 	check(run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 6: closed", 0) && alt("F8") == 0 &&
 	    seen(log, "panel 8: open", 0) &&
-	    cells("PF8end", (F8_TEXT_COL + i - 3) * 10, F8_FAN_Y0,
-	    (F8_TEXT_COL + i) * 10, F8_FAN_Y1) == 1 &&
-	    cells("PF8past", (F8_TEXT_COL + i + 2) * 10, F8_FAN_Y0, 1270,
-	    F8_FAN_Y1) == 0 &&
-	    lines(log, "bad fan-status response") == 0,
-	    "F8 draws this host's fans from the monitor, each hwmon's");
+	    cells("PF8end", (F8_TEXT_COL + i - 3) * 10, F8_SENS_Y0,
+	    (F8_TEXT_COL + i) * 10, F8_SENS_Y1) == 1 &&
+	    cells("PF8past", (F8_TEXT_COL + i + 2) * 10, F8_SENS_Y0, 1270,
+	    F8_SENS_Y1) == 0 &&
+	    lines(log, "bad sensor-status response") == 0,
+	    "F8 draws this host's first hwmon's readings from the monitor");
 	/*
 	 * F9 says the ME from the monitor's FW_STATUS: its note, on this
 	 * host's version, read here as the monitor reads it, wrapped as F9
