@@ -395,8 +395,10 @@ f2_num(char *buf, size_t len, long long v)
  * that came after F2 closed, its clients dropped.
  */
 static void
-f2_gpu_done(int rc)
+f2_gpu_done(int rc, const char *err, void *arg)
 {
+	(void)err;
+	(void)arg;
 	f2g_was = f2g_now;
 	if (rc == 0)
 		f2g_now = f2g_in;
@@ -419,18 +421,20 @@ f2_gpu_done(int rc)
 static void
 f2_gpu_sample(bool clients)
 {
-	if (privsep_monitor_fd < 0 || privsep_async_pending(f2_gpu_done) ||
-	    privsep_async_gpu_top(&f2g_in, clients ? HELPER_GPU_TOP_SAMPLE :
-	    HELPER_GPU_TOP_ENGINES, f2_gpu_done) != 0)
+	if (privsep_monitor_fd < 0 || privsep_async_pending(f2_gpu_done))
 		return;
+	privsep_async_gpu_top(&f2g_in, clients ? HELPER_GPU_TOP_SAMPLE :
+	    HELPER_GPU_TOP_ENGINES, f2_gpu_done, NULL);
 	f2g_on = f2g_on || clients;
 }
 
 /* END's reply: nothing in it. */
 static void
-f2_gpu_end_done(int rc)
+f2_gpu_end_done(int rc, const char *err, void *arg)
 {
 	(void)rc;
+	(void)err;
+	(void)arg;
 }
 
 /*
@@ -442,7 +446,7 @@ f2_gpu_end(void)
 {
 	if (f2g_on)
 		(void)privsep_async_gpu_top(&f2g_end, HELPER_GPU_TOP_END,
-		    f2_gpu_end_done);
+		    f2_gpu_end_done, NULL);
 	f2g_on = false;
 	f2g_now.n = f2g_now.nc = 0;	/* its clients, F2's alone */
 }
@@ -823,7 +827,7 @@ static char			 f6_open[NAME_MAX + 1];	/* "" the list */
  * (/sys/dev/block/M:m/stat); a session with none, one row (wl_f6.c).
  * Asked on open and once a second while F6 is open, as F5's; no rings.
  */
-static struct helper_disk_status f6ds;
+static struct helper_disk_status f6ds, f6ds_in;	/* in: the reply as it comes */
 static struct f6_img		 f6i[F6_IMAGES];
 static int			 f6i_n, f6i_more;
 static bool			 f6i_ok;	/* the monitor answered */
@@ -1033,11 +1037,12 @@ f6_mounts(void)
 }
 
 /*
- * Ask the monitor for the sessions' images, and each one's reads and
- * writes since the last ask: an image listed then keeps its counts.
+ * The sessions' images from the monitor (DISK_STATUS's reply), and each
+ * one's reads and writes since the last: an image listed then keeps its
+ * counts.
  */
 static void
-f6_images(void)
+f6_images_done(int rc, const char *err, void *arg)
 {
 	struct f6_img				 old[F6_IMAGES], *im;
 	const struct helper_disk_session	*s;
@@ -1046,13 +1051,18 @@ f6_images(void)
 	uint32_t				 i;
 	int					 j, k, n, oldn;
 
+	(void)err;
+	(void)arg;
 	memcpy(old, f6i, sizeof(old));
 	oldn = f6i_n;
 	now = session_now_ms();
 	was = f6i_ms;
 	f6i_ms = now;
 	f6i_n = f6i_more = 0;
-	f6i_ok = privsep_disk_status(&f6ds) == 0;
+	f6i_ok = rc == 0;
+	f6ds = f6ds_in;
+	if (!f6i_ok)
+		memset(&f6ds, 0, sizeof(f6ds));
 	for (i = 0; i < f6ds.n; i++) {
 		s = &f6ds.s[i];
 		n = s->nimg == 0 ? 1 : (int)s->nimg;
@@ -1090,6 +1100,17 @@ f6_images(void)
 			f6_io(path, &im->rd, &im->wr, now - was, im->kib);
 		}
 	}
+	if (panel_open == 6)
+		panel_draw();
+}
+
+/* The monitor asked for the sessions' images, never waited on. */
+static void
+f6_images(void)
+{
+	if (privsep_async_pending(f6_images_done))
+		return;
+	privsep_async_disk_status(&f6ds_in, f6_images_done, NULL);
 }
 
 /* The opened disk's partitions by number; none, the disk itself. */
@@ -1677,9 +1698,32 @@ static struct helper_sensor_status	 f8ss, f8ss_in;
 static bool				 f8ss_ok;
 static uint32_t				 f8_srow[F8_SENS_ROWS];
 static uint32_t				 f8_nsrow;
-/* The firmware's versions, from the monitor (FW_STATUS): F8's and F1's. */
-static struct helper_fw_status	 panel_fw;
+/* The firmware's versions, from the monitor (FW_STATUS): F8's, F9's, F1's. */
+static struct helper_fw_status	 panel_fw, panel_fw_in;
 static bool			 panel_fw_ok;
+
+/* FW_STATUS's reply: the versions, and the panel drawn again. */
+static void
+panel_fw_done(int rc, const char *err, void *arg)
+{
+	(void)err;
+	(void)arg;
+	panel_fw_ok = rc == 0;
+	if (panel_fw_ok)
+		panel_fw = panel_fw_in;
+	else
+		memset(&panel_fw, 0, sizeof(panel_fw));
+	if (panel_open == 1 || panel_open == 8 || panel_open == 9)
+		panel_draw();
+}
+
+/* The firmware's versions asked, never waited on; one asked, none more. */
+static void
+panel_fw_ask(void)
+{
+	if (!privsep_async_pending(panel_fw_done))
+		privsep_async_fw_status(&panel_fw_in, panel_fw_done, NULL);
+}
 
 /*
  * The graphs' rings, once a second: the whole machine's cpu in tenths
@@ -1699,9 +1743,12 @@ static char		 f8_temp_name[32];
 
 /* SENSOR_STATUS's reply into f8ss, and its rows; none refused. */
 static void
-f8_sensors_done(int rc)
+f8_sensors_done(int rc, const char *err, void *arg)
 {
 	uint32_t	i;
+
+	(void)err;
+	(void)arg;
 
 	f8ss_ok = rc == 0;
 	if (f8ss_ok)
@@ -1734,7 +1781,7 @@ f8_sensors(void)
 	}
 	if (!privsep_async_pending(f8_sensors_done))
 		(void)privsep_async_sensor_status(&f8ss_in, panel_open == 8,
-		    f8_sensors_done);
+		    f8_sensors_done, NULL);
 }
 
 /*
@@ -1852,7 +1899,7 @@ f8_sample(void)
 	f8_cache = f8_meminfo("Cached");
 	f8_swap = f8_meminfo("SwapTotal");
 	f8_swap_free = f8_meminfo("SwapFree");
-	panel_fw_ok = privsep_fw_status(&panel_fw) == 0;
+	panel_fw_ask();
 	f8_load[0] = '\0';
 	if ((f = fopen("/proc/loadavg", "re")) != NULL) {
 		if (fgets(line, sizeof(line), f) != NULL &&
@@ -2434,11 +2481,44 @@ f3_rows(void)
 	    HELPER_LOG_LINES));
 }
 
+static struct helper_log_tail	f3_in;		/* the reply, as it comes */
+static bool			f3_again;	/* asked while one was out */
+static void	f3_sample(void);
+
+/* LOG_TAIL's reply: the page; one asked meanwhile, asked now. */
+static void
+f3_done(int rc, const char *err, void *arg)
+{
+	(void)err;
+	(void)arg;
+	/* Asked again meanwhile (scrolled, a match typed): this one stale. */
+	if (f3_again) {
+		f3_again = false;
+		f3_sample();
+		return;
+	}
+	f3_ok = rc == 0;
+	if (f3_ok)
+		f3 = f3_in;
+	else
+		memset(&f3, 0, sizeof(f3));
+	if (panel_open == 3)
+		panel_draw();
+}
+
+/*
+ * The log's page asked, never waited on: as the panel holds it now; one
+ * still out, asked again once it is in.
+ */
 static void
 f3_sample(void)
 {
-	f3_ok = privsep_log_tail(f3_boot, f3_end, f3_back, f3_match,
-	    &f3) == 0;
+	if (privsep_async_pending(f3_done)) {
+		f3_again = true;
+		return;
+	}
+	privsep_async_log_tail(f3_boot, f3_end, f3_back, f3_match, &f3_in,
+	    f3_done, NULL);
 }
 
 /* The lines drawn: the body's rows of the newest the reply holds. */
@@ -2723,13 +2803,14 @@ f5_keep(const struct net_relay *r)
  * The selection stays on its network as a new network joins the list: the
  * Enter, and a passphrase being typed, are for the network chosen.
  */
+static struct helper_wifi	f5_list;	/* WIFI LIST's reply, as it comes */
+
 static void
-f5_wifi_sample(void)
+f5_wifi_done(int rc, const char *err, void *arg)
 {
-	static struct helper_wifi	 b;
+	struct helper_wifi		*bp = &f5_list;
 	const struct net_relay		*r = trunk_relay();
 	struct bus_wifi_net		 sel;
-	char				 err[HELPER_ERR_MAX + 1];
 	size_t				 i, k;
 	bool				 listed, had = f5_sel < f5_nnet, other;
 
@@ -2737,9 +2818,9 @@ f5_wifi_sample(void)
 	had = had && !other;
 	if (had)
 		sel = f5_net[f5_sel].net;
-	memset(&b, 0, sizeof(b));
-	b.mode = HELPER_WIFI_LIST;
-	listed = privsep_wifi(&b, err, sizeof(err)) == 0;
+	(void)err;
+	(void)arg;
+	listed = rc == 0;
 	f5_nnet = 0;
 	/* Each row whole: a slot the last look's Other row held is not one. */
 	f5_keep(r);
@@ -2749,17 +2830,17 @@ f5_wifi_sample(void)
 		f5_net[f5_nnet++].seen = true;
 	}
 	for (k = 0; listed && k < KEYS_WIFI_SLOTS; k++) {
-		if (b.names[k].ssid_len == 0)
+		if (bp->names[k].ssid_len == 0)
 			continue;
 		for (i = 0; i < f5_nnet && bus_wifi_ssid_cmp(f5_net[i].net.ssid,
-		    f5_net[i].net.ssid_len, b.names[k].ssid,
-		    b.names[k].ssid_len) != 0; i++)
+		    f5_net[i].net.ssid_len, bp->names[k].ssid,
+		    bp->names[k].ssid_len) != 0; i++)
 			;
 		if (i == f5_nnet) {
 			memset(&f5_net[i], 0, sizeof(f5_net[i]));
-			memcpy(f5_net[i].net.ssid, b.names[k].ssid,
+			memcpy(f5_net[i].net.ssid, bp->names[k].ssid,
 			    KEYS_WIFI_SSID_MAX);
-			f5_net[i].net.ssid_len = b.names[k].ssid_len;
+			f5_net[i].net.ssid_len = bp->names[k].ssid_len;
 			f5_nnet++;
 		}
 		f5_net[i].known = true;
@@ -2781,7 +2862,20 @@ f5_wifi_sample(void)
 	}
 	if (f5_sel >= f5_nnet)
 		f5_sel = f5_nnet > 0 ? f5_nnet - 1 : 0;
-	explicit_bzero(&b, sizeof(b));
+	explicit_bzero(bp, sizeof(*bp));
+	if (panel_open == 5)
+		panel_draw();
+}
+
+/* The saved networks' names asked, never waited on (f5_wifi_done). */
+static void
+f5_wifi_sample(void)
+{
+	if (privsep_async_pending(f5_wifi_done))
+		return;
+	memset(&f5_list, 0, sizeof(f5_list));
+	f5_list.mode = HELPER_WIFI_LIST;
+	privsep_async_wifi(&f5_list, f5_wifi_done, NULL);
 }
 
 /*
@@ -2894,11 +2988,30 @@ f5_top_line(char *raw, size_t len, int idx)
 	}
 }
 
+static struct helper_net_status	f5_in;	/* NET_STATUS's reply, as it comes */
+
+/* NET_STATUS's reply: the network, its rows. */
+static void
+f5_done(int rc, const char *err, void *arg)
+{
+	(void)err;
+	(void)arg;
+	f5_ok = rc == 0;
+	if (f5_ok)
+		f5 = f5_in;
+	else
+		memset(&f5, 0, sizeof(f5));
+	f5_top_sample();
+	if (panel_open == 5)
+		panel_draw();
+}
+
+/* The network and the saved names asked, never waited on. */
 static void
 f5_sample(void)
 {
-	f5_ok = privsep_net_status(&f5) == 0;
-	f5_top_sample();
+	if (!privsep_async_pending(f5_done))
+		privsep_async_net_status(&f5_in, f5_done, NULL);
 	f5_wifi_sample();
 }
 
@@ -3080,6 +3193,45 @@ f5_edit(uint8_t *buf, size_t n, size_t max, xkb_keysym_t sym)
 	return (n);
 }
 
+/* F5's uplink asked: its save answered. */
+static uint8_t	f5_uplink_asked;
+
+static void
+f5_uplink_told(int rc, const char *err)
+{
+	if (rc != 0)
+		(void)snprintf(f5_msg, sizeof(f5_msg), "Not saved: %.80s", err);
+	else
+		warnx("panel 5: uplink %s",
+		    bus_net_mode_name(f5_uplink_asked - 1));
+	if (panel_open == 5)
+		panel_draw();
+}
+
+/* WIFI ADD's or FORGET's answer (arg 1 an ADD): said, the list asked again. */
+static void
+f5_wifi_told(int rc, const char *err, void *arg)
+{
+	bool	add = arg != NULL;
+
+	if (add)
+		explicit_bzero(arg, sizeof(struct helper_wifi));
+	if (rc == 0) {
+		(void)snprintf(f5_msg, sizeof(f5_msg), add ? "Saved" :
+		    "Forgotten");
+		trunk_wifi_again();
+	} else if (add)
+		(void)snprintf(f5_msg, sizeof(f5_msg), "Not saved: %.80s",
+		    err);
+	else
+		(void)snprintf(f5_msg, sizeof(f5_msg), "Not forgotten");
+	warnx("panel 5: a network %s", add ? (rc == 0 ? "saved" :
+	    "not saved") : (rc == 0 ? "forgotten" : "not forgotten"));
+	f5_sample();
+	if (panel_open == 5)
+		panel_draw();
+}
+
 /*
  * A key on F5's networks: a real keyboard's alone.  Typing, printable
  * keys and Backspace edit the hidden network's name, Enter ending it, or
@@ -3097,7 +3249,6 @@ f5_key(xkb_keysym_t sym, enum key_trust key)
 	static struct helper_wifi	 b;
 	struct keys_settings		 s;
 	const struct f5_net		*n = &f5_net[f5_sel];
-	char				 err[HELPER_ERR_MAX + 1];
 
 	if (!panel_may_act(key, KEY_REAL, panel_real, panel_drawn)) {
 		warnx("panel 5: a client's keyboard cannot use F5");
@@ -3117,17 +3268,8 @@ f5_key(xkb_keysym_t sym, enum key_trust key)
 			    (f5_hidden ? KEYS_WIFI_HIDDEN : 0);
 			(void)strlcpy(b.net.pass, f5_pass, sizeof(b.net.pass));
 			f5_type_end();
-			if (privsep_wifi(&b, err, sizeof(err)) != 0)
-				(void)snprintf(f5_msg, sizeof(f5_msg),
-				    "Not saved: %.80s", err);
-			else {
-				(void)snprintf(f5_msg, sizeof(f5_msg),
-				    "Saved");
-				trunk_wifi_again();
-			}
-			explicit_bzero(&b, sizeof(b));
-			warnx("panel 5: a network %s", f5_msg[0] == 'S' ?
-			    "saved" : "not saved");
+			privsep_async_wifi(&b, f5_wifi_told, &b);
+			explicit_bzero(&b, sizeof(b));	/* sent: the passphrase */
 		} else if (f5_typing == F5_NAME)
 			f5_for.ssid_len = (uint8_t)f5_edit(f5_for.ssid,
 			    f5_for.ssid_len, KEYS_WIFI_SSID_MAX, sym);
@@ -3193,12 +3335,10 @@ f5_key(xkb_keysym_t sym, enum key_trust key)
 		/* The next mode, saved in the world's settings and sent. */
 		settings_now(&s);
 		s.uplink = (uint8_t)(s.uplink % KEYS_SET_UPLINK_MAX + 1);
-		if (settings_set(&s, err, sizeof(err)) != 0)
+		f5_uplink_asked = s.uplink;
+		if (settings_set(&s, f5_uplink_told) != 0)
 			(void)snprintf(f5_msg, sizeof(f5_msg), "Not saved: "
-			    "%.80s", err);
-		else
-			warnx("panel 5: uplink %s",
-			    bus_net_mode_name(s.uplink - 1));
+			    "busy");
 		break;
 	case XKB_KEY_Delete:
 	case XKB_KEY_KP_Delete:
@@ -3209,14 +3349,8 @@ f5_key(xkb_keysym_t sym, enum key_trust key)
 		b.mode = HELPER_WIFI_FORGET;
 		memcpy(b.net.ssid, n->net.ssid, KEYS_WIFI_SSID_MAX);
 		b.net.ssid_len = n->net.ssid_len;
-		if (privsep_wifi(&b, err, sizeof(err)) == 0) {
-			(void)snprintf(f5_msg, sizeof(f5_msg), "Forgotten");
-			trunk_wifi_again();
-		} else
-			(void)snprintf(f5_msg, sizeof(f5_msg), "Not forgotten");
+		privsep_async_wifi(&b, f5_wifi_told, NULL);
 		explicit_bzero(&b, sizeof(b));
-		warnx("panel 5: a network %s", f5_msg[0] == 'F' ?
-		    "forgotten" : "not forgotten");
 		break;
 	default:
 		return;
@@ -3653,21 +3787,89 @@ f9_gpu_preempt(const char *addr)
  * GPU_STATUS, GPU_ROMS and NET_STATUS from the monitor; the paths line,
  * and the display GPU's preempt timeouts.
  */
+static struct helper_gpu_status	f9_gs_in;	/* the replies, as they come */
+static struct helper_gpu_roms	f9_roms_in;
+static struct helper_net_status	f9_ns_in;
+static bool			f9_again;	/* asked while one was out */
+static bool			f9_confirm;	/* y: act once sampled */
+static void	f9_sample(void);
+static void	f9_sample_rest(unsigned);
+static unsigned	f9_seq_sent;		/* the samples asked */
+static unsigned	f9_confirm_from;	/* y's: the first after it */
+static char	f9_act_addr[64];	/* the card acted on */
+static const char *f9_act_tag = "APPROVE";	/* and its act's tag */
+static void	f9_act(const struct f9_detail *);
+static void	f9_acted(void);
+
+/* GPU_STATUS's reply: the GPUs' line, the display GPU's timeouts. */
 static void
-f9_gpu_sample(void)
+f9_gs_done(int rc, const char *err, void *arg)
 {
 	struct helper_gpu_status	*sp = &f9_gs;
 	uint32_t			 i;
-	int				 ok;
 
+	(void)err;
+	(void)arg;
+	f9_gs_ok = rc == 0;
+	if (f9_gs_ok)
+		f9_gs = f9_gs_in;
+	else
+		memset(&f9_gs, 0, sizeof(f9_gs));
 	f9_preempt[0] = '\0';
-	ok = f9_gs_ok = privsep_gpu_status(sp) == 0;
-	f9_gpus_line(ok ? sp : NULL, f9_gpus, sizeof(f9_gpus));
-	for (i = 0; ok && i < sp->n; i++)
+	f9_gpus_line(f9_gs_ok ? sp : NULL, f9_gpus, sizeof(f9_gpus));
+	for (i = 0; f9_gs_ok && i < sp->n; i++)
 		if (sp->g[i].where == GPU_DISPLAY)
 			f9_gpu_preempt(sp->g[i].addr);
-	f9_roms_ok = privsep_gpu_roms(&f9_roms) == 0;
-	f9_ns_ok = privsep_net_status(&f9_ns) == 0;
+}
+
+static void
+f9_roms_done(int rc, const char *err, void *arg)
+{
+	(void)err;
+	(void)arg;
+	f9_roms_ok = rc == 0;
+	if (f9_roms_ok)
+		f9_roms = f9_roms_in;
+	else
+		memset(&f9_roms, 0, sizeof(f9_roms));
+}
+
+/* NET_STATUS's, the last of the three: the table on all three. */
+static void
+f9_ns_done(int rc, const char *err, void *arg)
+{
+	(void)err;
+	f9_ns_ok = rc == 0;
+	if (f9_ns_ok)
+		f9_ns = f9_ns_in;
+	else
+		memset(&f9_ns, 0, sizeof(f9_ns));
+	f9_sample_rest((unsigned)(uintptr_t)arg);
+	if (f9_again) {
+		f9_again = false;
+		f9_sample();
+	}
+	if (panel_open == 9)
+		panel_draw();
+}
+
+/*
+ * GPU_STATUS, GPU_ROMS and NET_STATUS asked, never waited on; their
+ * replies in order (f9_gs_done, f9_roms_done, f9_ns_done), the table
+ * filled on the last.  Three still out: asked again once they are in.
+ */
+static void
+f9_gpu_sample(void)
+{
+	if (privsep_async_pending(f9_ns_done)) {
+		f9_again = true;
+		return;
+	}
+	privsep_async_gpu_status(&f9_gs_in, f9_gs_done, NULL);
+	privsep_async_gpu_roms(&f9_roms_in, f9_roms_done, NULL);
+	f9_seq_sent++;
+	privsep_async_net_status(&f9_ns_in, f9_ns_done,
+	    (void *)(uintptr_t)f9_seq_sent);
 }
 
 /*
@@ -3757,8 +3959,6 @@ f9_sample(void)
 {
 	static const char	*dtype[] = { "DMA", "DMA-FQ", "identity",
 				    "blocked" };
-	struct gpu_fn		*fn;
-	size_t			 fnn;
 	struct dirent		*de;
 	DIR			*d;
 	FILE			*f;
@@ -3864,14 +4064,40 @@ f9_sample(void)
 		said = f9_appr_l;
 	}
 
-	/* GPU_STATUS, then the device table on it, the row open on both. */
+	/* GPU_STATUS and the rest; the device table once they are in. */
 	f9_gpu_sample();
+}
+
+/*
+ * The device table on GPU_STATUS, GPU_ROMS and NET_STATUS, the row open
+ * on all; then a y asked meanwhile: the card confirmed on this sample,
+ * then acted on (f9_act).
+ */
+static void
+f9_sample_rest(unsigned seq)
+{
+	struct gpu_fn	*fn;
+	size_t		 fnn;
+
 	fn = gpu_scan("/sys", &fnn);
 	f9_table_fill(&f9t, fn, fn != NULL ? fnn : 0, f9_gs_ok ? &f9_gs :
 	    NULL, f9_roms_ok ? &f9_roms : NULL, f9_ns_ok ? &f9_ns : NULL);
 	free(fn);
 	f9_appr_build();
 	f9_detail_sample();
+	/* y confirmed on a sample asked after it, never one out before. */
+	if (!f9_confirm || seq < f9_confirm_from)
+		return;
+	f9_confirm = false;
+	(void)strlcpy(f9_act_addr, f9d.addr, sizeof(f9_act_addr));
+	f9_act_tag = f9d.ask_act == F9_ACT_MEASURE ? "MEASURE" : "APPROVE";
+	if (f9_detail_confirm(&f9d))
+		f9_act(&f9d);
+	else {
+		(void)strlcpy(f9_answer, "refused: no longer waits",
+		    sizeof(f9_answer));
+		f9_acted();
+	}
 }
 
 /*
@@ -4018,20 +4244,35 @@ f9_line(char *raw, size_t len, int idx)
  * other key asks no more.  A real keyboard's alone, on an F9 a real
  * keyboard opened and drew, as the approval's.
  */
+/* GPU_REVOKE's answer (arg the record's address): said, F9 sampled. */
+static void
+f9_evict_done(int rc, const char *err, void *arg)
+{
+	(void)err;
+	(void)strlcpy(f9_answer, gpu_revoke_words(rc < 0 ||
+	    rc > HELPER_REVOKE_MAX ? HELPER_REVOKE_MAX + 1 : (uint32_t)rc),
+	    sizeof(f9_answer));
+	warnx("panel 9: %s: %s", (const char *)arg, f9_answer);
+	f9_answer_new = true;
+	f9_sample();
+	if (panel_open == 9)
+		panel_draw();
+}
+
 static bool
 f9_evict_key(xkb_keysym_t sym, bool real)
 {
-	int	rc;
+	static char	addr[sizeof(f9_ev.addr)];
 
 	if (f9_ev.addr[0] != '\0') {
 		f9_answer_tag = f9_ev.kind == HELPER_ROM_KIND_NIC ? "DELETE" :
 		    "EVICT";
 		f9_answer_at[0] = '\0';
 		if (sym == XKB_KEY_y && real && panel_real && panel_drawn) {
-			rc = privsep_gpu_revoke(&f9_ev);
-			(void)strlcpy(f9_answer, gpu_revoke_words(rc < 0 ?
-			    HELPER_REVOKE_MAX + 1 : (uint32_t)rc),
-			    sizeof(f9_answer));
+			(void)strlcpy(addr, f9_ev.addr, sizeof(addr));
+			privsep_async_gpu_revoke(&f9_ev, f9_evict_done, addr);
+			f9_ev.addr[0] = '\0';	/* asked: no more */
+			return (true);
 		} else
 			(void)strlcpy(f9_answer, "not evicted",
 			    sizeof(f9_answer));
@@ -4066,24 +4307,55 @@ f9_evict_key(xkb_keysym_t sym, bool real)
  * there is refused too); a NIC measured or approved (NIC_MEASURE); the
  * answer into f9_answer.
  */
+/*
+ * An act's answer in f9_answer: said, shown on this sample's lines (gone
+ * at the next), F9 sampled again.
+ */
+static void
+f9_acted(void)
+{
+	warnx("panel 9: %s: %s", f9_act_addr, f9_answer);
+	f9_answer_tag = f9_act_tag;
+	(void)strlcpy(f9_answer_at, f9_act_addr, sizeof(f9_answer_at));
+	f9_answer_new = true;
+	f9_sample();
+	if (panel_open == 9)
+		panel_draw();
+}
+
+static uint32_t	f9_act_act;	/* NIC_MEASURE's act asked */
+
+/* GPU_APPROVE's answer (arg non-NULL), or NIC_MEASURE's. */
+static void
+f9_act_done(int rc, const char *err, void *arg)
+{
+	(void)err;
+	if (arg != NULL)
+		(void)strlcpy(f9_answer, gpu_approve_words(rc < 0 ||
+		    rc > HELPER_APPROVE_MAX ? HELPER_APPROVE_MAX + 1 :
+		    (uint32_t)rc), sizeof(f9_answer));
+	else
+		f9_meas_answer(f9_answer, sizeof(f9_answer), f9_act_act,
+		    rc < 0 || rc > HELPER_NICM_MAX ? -1 : rc, f9_gs_ok ?
+		    &f9_gs : NULL, f9_act_addr);
+	f9_acted();
+}
+
+/* The act asked, never waited on; its answer to f9_act_done. */
 static void
 f9_act(const struct f9_detail *d)
 {
-	uint32_t	act;
-	int		rc;
+	static int	rom;
 
 	if (d->ask_act == F9_ACT_ROM) {
-		rc = privsep_gpu_approve(d->addr, d->ask_vendor,
-		    d->ask_device);
-		(void)strlcpy(f9_answer, gpu_approve_words(rc < 0 ?
-		    HELPER_APPROVE_MAX + 1 : (uint32_t)rc), sizeof(f9_answer));
+		privsep_async_gpu_approve(d->addr, d->ask_vendor,
+		    d->ask_device, f9_act_done, &rom);
 		return;
 	}
-	act = d->ask_act == F9_ACT_NIC ? HELPER_NICM_APPROVE :
+	f9_act_act = d->ask_act == F9_ACT_NIC ? HELPER_NICM_APPROVE :
 	    HELPER_NICM_START;
-	rc = privsep_nic_measure(act, d->addr, d->ask_vendor, d->ask_device);
-	f9_meas_answer(f9_answer, sizeof(f9_answer), act, rc, f9_gs_ok ?
-	    &f9_gs : NULL, d->addr);
+	privsep_async_nic_measure(f9_act_act, d->addr, d->ask_vendor,
+	    d->ask_device, f9_act_done, NULL);
 }
 
 /*
@@ -4119,18 +4391,9 @@ f9_detail_keys(xkb_keysym_t sym, bool real)
 		panel_draw();
 		break;
 	case F9_DK_APPROVE:
-		f9_sample();
-		if (f9_detail_confirm(&f9d))
-			f9_act(&f9d);
-		else
-			(void)strlcpy(f9_answer, "refused: no longer waits",
-			    sizeof(f9_answer));
-		warnx("panel 9: %s: %s", f9d.addr, f9_answer);
-		/* Its answer on this sample's lines, gone at the next. */
-		f9_answer_tag = f9d.ask_act == F9_ACT_MEASURE ? "MEASURE" :
-		    "APPROVE";
-		(void)strlcpy(f9_answer_at, f9d.addr, sizeof(f9_answer_at));
-		f9_answer_new = true;
+		/* A sample asked now; once in, confirmed, then acted on. */
+		f9_confirm = true;
+		f9_confirm_from = f9_seq_sent + 1;
 		f9_sample();
 		panel_draw();
 		break;
@@ -4653,33 +4916,104 @@ f1_key(xkb_keysym_t sym, bool real)
 static struct f11	f11;
 static bool		f11_pinned;
 
-/* The browse page F11 wants, from the monitor. */
-static void
-f11_page(void)
-{
-	char	err[HELPER_ERR_MAX + 1];
-	int	rc;
+static struct helper_tm_rows	f11_rows_in;	/* the replies, as they come */
+static struct helper_tm_status	f11_st_in;
+/* What the page and the state out were asked for. */
+static struct {
+	char		session[sizeof(f11.session)];
+	int		share;
+	char		path[sizeof(f11.path)];
+	__typeof__(f11.top) top;
+} f11_page_ctx;
+static char		f11_st_session[sizeof(f11.session)];
+static int		f11_st_share;
+static void	f11_page(void);
+static void	f11_sample(void);
 
-	err[0] = '\0';
-	rc = privsep_tm_list(f11.session, f11.share, f11.path,
-	    (uint32_t)f11.top, &f11.rows, err, sizeof(err));
+/* TM_LIST's reply: 0 the page, 1 being read, -1 refused (err). */
+static void
+f11_page_done(int rc, const char *err, void *arg)
+{
+	(void)arg;
+	/* Asked for another page than F11 shows now: dropped, asked again. */
+	if (strcmp(f11_page_ctx.session, f11.session) != 0 ||
+	    f11_page_ctx.share != f11.share ||
+	    strcmp(f11_page_ctx.path, f11.path) != 0 ||
+	    f11_page_ctx.top != f11.top) {
+		if (f11_wants_list(&f11))
+			f11_page();
+		return;
+	}
+	if (rc == 0 && f11_rows_in.reading)
+		rc = 1;
+	else if (rc > 0)
+		rc = -1;
+	f11.rows = f11_rows_in;
 	f11_listed(&f11, rc, err);
 	if (rc < 0)
 		warnx("panel 11: the point's directory: %s", err);
+	if (panel_open == 11)
+		panel_draw();
+}
+
+/* The browse page F11 wants, from the monitor, never waited on. */
+static void
+f11_page(void)
+{
+	if (privsep_async_pending(f11_page_done))
+		return;
+	(void)strlcpy(f11_page_ctx.session, f11.session,
+	    sizeof(f11_page_ctx.session));
+	f11_page_ctx.share = f11.share;
+	(void)strlcpy(f11_page_ctx.path, f11.path, sizeof(f11_page_ctx.path));
+	f11_page_ctx.top = f11.top;
+	privsep_async_tm_list(f11.session, f11.share, f11.path,
+	    (uint32_t)f11.top, &f11_rows_in, f11_page_done, NULL);
+}
+
+/* TM_STATUS's reply: the state; then the page, once an open is done. */
+static void
+f11_sample_done(int rc, const char *err, void *arg)
+{
+	(void)err;
+	(void)arg;
+	/* Asked for another session than F11 shows now: dropped, asked. */
+	if (strcmp(f11_st_session, f11.session) != 0 ||
+	    f11_st_share != f11.share) {
+		f11_sample();
+		return;
+	}
+	f11.ok = rc == 0 && f11.session[0] != '\0';
+	if (f11.ok)
+		f11.st = f11_st_in;
+	else
+		memset(&f11.st, 0, sizeof(f11.st));
+	f11_sampled(&f11);
+	if (f11_wants_list(&f11))
+		f11_page();
+	if (panel_open == 11)
+		panel_draw();
 }
 
 /*
- * F11's session's state, none asked for a workspace with no session;
- * then the browse page, once the open asked for is done.
+ * F11's session's state asked, never waited on, none for a workspace
+ * with no session; then the browse page (f11_sample_done).
  */
 static void
 f11_sample(void)
 {
-	f11.ok = f11.session[0] != '\0' &&
-	    privsep_tm_status(f11.session, f11.share, &f11.st) == 0;
-	f11_sampled(&f11);
-	if (f11_wants_list(&f11))
-		f11_page();
+	if (privsep_async_pending(f11_sample_done))
+		return;
+	if (f11.session[0] == '\0') {
+		f11.ok = false;
+		memset(&f11.st, 0, sizeof(f11.st));
+		f11_sampled(&f11);
+		return;
+	}
+	(void)strlcpy(f11_st_session, f11.session, sizeof(f11_st_session));
+	f11_st_share = f11.share;
+	privsep_async_tm_status(f11.session, f11.share, &f11_st_in,
+	    f11_sample_done, NULL);
 }
 
 /* f11_gate: arg the key's trust.  A keyboard not kept is told why. */
@@ -4700,19 +5034,70 @@ f11_may(struct f11 *f, uint32_t mode, void *arg)
 	return (false);
 }
 
+/* An F11 act's answer: the mode it answers, and its line's kind. */
+static struct {
+	uint32_t	mode;
+	int		kind;		/* F11_SET, F11_LOOK, F11_POINT, F11_MAKE */
+	char		session[sizeof(f11.session)];	/* asked for */
+	int		share;
+} f11_act_ctx;
+
+static void
+f11_act_done(int rc, const char *err, void *arg)
+{
+	const char	*ok;
+
+	(void)arg;
+	/* Asked for another F11 than this one now: said, never applied. */
+	if (strcmp(f11_act_ctx.session, f11.session) != 0 ||
+	    f11_act_ctx.share != f11.share) {
+		warnx("panel 11: %s: an answer for a session no longer shown: "
+		    "%s", f11_act_ctx.session, rc == 0 ? "done" : err);
+		return;
+	}
+	rc = rc == 0 ? 0 : -1;
+	f11_answer(&f11, f11_act_ctx.mode, rc, err);
+	switch (f11_act_ctx.kind) {
+	case F11_LOOK:
+		ok = "a look asked";
+		break;
+	case F11_POINT:
+		ok = "a point asked";
+		break;
+	case F11_MAKE:
+		ok = f11.msg[0] != '\0' ? f11.msg : "a place asked";
+		break;
+	default:
+		ok = f11.msg;
+		break;
+	}
+	warnx("panel 11: %s", rc != 0 ? f11.msg : ok);
+	f11_sample();
+	if (panel_open == 11)
+		panel_draw();
+}
+
+/* An F11 act about to be asked: what its answer answers, for whom. */
+static void
+f11_act_sent(uint32_t mode, int kind)
+{
+	f11_act_ctx.mode = mode;
+	f11_act_ctx.kind = kind;
+	(void)strlcpy(f11_act_ctx.session, f11.session,
+	    sizeof(f11_act_ctx.session));
+	f11_act_ctx.share = f11.share;
+}
+
 static void
 f11_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
     enum key_trust key)
 {
-	char		err[HELPER_ERR_MAX + 1];
 	uint32_t	asked = f11.ask;
-	int		rc;
 
 	if (panel_real && key == KEY_PROGRAM) {
 		warnx("panel 11: a client's keyboard cannot use F11");
 		return;
 	}
-	err[0] = '\0';
 	switch (f11_press(&f11, sym, utf8, utf8_len, f11_may, &key)) {
 	case F11_NONE:
 		return;
@@ -4731,38 +5116,28 @@ f11_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 		break;
 	case F11_SET:
 		panel_draw();
-		rc = privsep_tm_set(f11.session, f11.share, f11.ask, f11.ask ==
-		    HELPER_TM_DELETE ? f11.count : 0, err, sizeof(err));
-		f11_answer(&f11, asked, rc, err);
-		warnx("panel 11: %s", f11.msg);
-		f11_sample();
+		f11_act_sent(asked, F11_SET);
+		privsep_async_tm_set(f11.session, f11.share, f11.ask,
+		    f11.ask == HELPER_TM_DELETE ? f11.count : 0, f11_act_done,
+		    NULL);
 		break;
 	case F11_LOOK:
 		panel_draw();
-		rc = privsep_tm_look(f11.session, f11.share, f11.look_path, err,
-		    sizeof(err));
-		f11_answer(&f11, HELPER_TM_LOOK, rc, err);
-		warnx("panel 11: %s", rc != 0 ? f11.msg : "a look asked");
-		f11_sample();
+		f11_act_sent(HELPER_TM_LOOK, F11_LOOK);
+		privsep_async_tm_look(f11.session, f11.share,
+		    f11.look_path, f11_act_done, NULL);
 		break;
 	case F11_POINT:
 		panel_draw();
-		rc = privsep_tm_point(f11.session, f11.share, f11.ask,
-		    f11.hour, err,
-		    sizeof(err));
-		f11_answer(&f11, asked != 0 ? asked : f11.ask, rc, err);
-		warnx("panel 11: %s", rc != 0 ? f11.msg : "a point asked");
-		f11_sample();
+		f11_act_sent(asked != 0 ? asked : f11.ask, F11_POINT);
+		privsep_async_tm_point(f11.session, f11.share, f11.ask,
+		    f11.hour, f11_act_done, NULL);
 		break;
 	case F11_MAKE:
 		panel_draw();
-		rc = privsep_tm_place(f11.session, f11.share, f11.dev,
-		    f11.pass, err,
-		    sizeof(err));
-		f11_answer(&f11, HELPER_TM_PLACE, rc, err);
-		warnx("panel 11: %s", f11.msg[0] != '\0' ? f11.msg :
-		    "a place asked");
-		f11_sample();
+		f11_act_sent(HELPER_TM_PLACE, F11_MAKE);
+		privsep_async_tm_place(f11.session, f11.share, f11.dev,
+		    f11.pass, f11_act_done, NULL);
 		break;
 	}
 	panel_draw();
@@ -5068,11 +5443,23 @@ f12_step(struct keys_settings *s, int row, int dir)
 	}
 }
 
+/* A setting's save answered: not saved, the row says why. */
+static void
+f12_told(int rc, const char *err)
+{
+	if (rc != 0) {
+		warnx("panel 12: not saved: %s", err);
+		(void)snprintf(f12_msg, sizeof(f12_msg), "Not saved: %.*s",
+		    (int)(sizeof(f12_msg) - sizeof("Not saved: ")), err);
+	}
+	if (panel_open == 12)
+		panel_draw();
+}
+
 static void
 f12_key(xkb_keysym_t sym, enum key_trust key)
 {
 	struct keys_settings	s;
-	char			err[HELPER_ERR_MAX + 1];
 	int			dir;
 
 	if (panel_real && key == KEY_PROGRAM) {
@@ -5107,11 +5494,8 @@ f12_key(xkb_keysym_t sym, enum key_trust key)
 	settings_now(&s);
 	f12_step(&s, f12_sel, dir);
 	f12_msg[0] = '\0';
-	if (settings_set(&s, err, sizeof(err)) != 0) {
-		warnx("panel 12: not saved: %s", err);
-		(void)snprintf(f12_msg, sizeof(f12_msg), "Not saved: %.*s",
-		    (int)(sizeof(f12_msg) - sizeof("Not saved: ")), err);
-	}
+	if (settings_set(&s, f12_told) != 0)
+		(void)snprintf(f12_msg, sizeof(f12_msg), "Not saved: busy");
 	panel_draw();
 }
 
@@ -5927,11 +6311,11 @@ f6_key(xkb_keysym_t sym, bool real)
  * reads them to match.
  */
 static void
-f7_detail_sample(void)
+f7_detail_fill_now(int kept)
 {
 	const struct input_rec	*rec;
 	struct f7_take		 take[INPUT_RECS];
-	int			 i, n, kept = F7_KEPT_UNREAD;
+	int			 i, n;
 	bool			 removed = false;
 
 	rec = input_recs(&n);
@@ -5943,10 +6327,122 @@ f7_detail_sample(void)
 	for (n = 0; n < f7_ngone; n++)
 		if (strcmp(f7_gone[n], f7d.port) == 0)
 			removed = true;
-	if (f7_detail_safe("/sys", f7d.port))
-		kept = privsep_device(f7d.port, HELPER_DEVICE_KEPT, 0) == 0 ?
-		    F7_KEPT : F7_KEPT_NONE;
 	f7_detail_fill(&f7d, "/sys", take, i, removed, kept);
+}
+
+static char	f7_kept_port[sizeof(f7d.port)];	/* KEPT asked of */
+static int	f7_kept_last = F7_KEPT_UNREAD;	/* its last answer */
+
+/* DEVICE KEPT's answer: the detail filled, if its device is still open. */
+static void
+f7_kept_done(int rc, const char *err, void *arg)
+{
+	(void)err;
+	(void)arg;
+	if (strcmp(f7d.port, f7_kept_port) != 0)
+		return;
+	f7_kept_last = rc == 0 ? F7_KEPT : F7_KEPT_NONE;
+	f7_detail_fill_now(f7_kept_last);
+	if (panel_open == 7)
+		panel_draw();
+}
+
+/*
+ * The open device's detail: filled at once, kept as last answered for
+ * it (else unread), then asked of the monitor (DEVICE KEPT), never
+ * waited on (f7_kept_done).
+ */
+static void
+f7_detail_sample(void)
+{
+	if (strcmp(f7d.port, f7_kept_port) != 0)
+		f7_kept_last = F7_KEPT_UNREAD;
+	f7_detail_fill_now(f7_kept_last);
+	if (!f7_detail_safe("/sys", f7d.port) ||
+	    privsep_async_pending(f7_kept_done))
+		return;
+	(void)strlcpy(f7_kept_port, f7d.port, sizeof(f7_kept_port));
+	(void)privsep_async_device(f7d.port, HELPER_DEVICE_KEPT, 0,
+	    f7_kept_done, NULL);
+}
+
+/*
+ * F7's DEVICE acts' answers, never waited on: the act and its port and
+ * id, as asked (f7_act_ctx).
+ */
+static struct {
+	uint32_t	mode;
+	uint32_t	id;
+	char		port[sizeof(f7d.port)];
+} f7_act_ctx;
+
+static void
+f7_act_done(int rc, const char *err, void *arg)
+{
+	uint32_t	id = f7_act_ctx.id;
+
+	(void)err;
+	(void)arg;
+	switch (f7_act_ctx.mode) {
+	case HELPER_DEVICE_SCAN:
+		if (rc != 0) {
+			warnx("panel 7: the monitor refused the scan");
+			return;
+		}
+		warnx("panel 7: scanning for %d s", F7_SCAN_MS / 1000);
+		f7_scan_until = session_now_ms() + F7_SCAN_MS;
+		f7_ngone = 0;		/* a rescan brings them back */
+		f7_sel = 0;
+		f7_mark[0] = '\0';
+		break;
+	case HELPER_DEVICE_ACCEPT:
+		warnx("panel 7: usb %s %04x:%04x: %s", f7_act_ctx.port,
+		    id >> 16, id & 0xffff, rc == 0 ? "accepted" :
+		    "the monitor refused it");
+		break;
+	case HELPER_DEVICE_REMOVE:
+		if (rc != 0) {
+			warnx("panel 7: usb %s %04x:%04x: the monitor refused "
+			    "it", f7_act_ctx.port, id >> 16, id & 0xffff);
+			return;
+		}
+		warnx("panel 7: usb %s %04x:%04x: removed", f7_act_ctx.port,
+		    id >> 16, id & 0xffff);
+		if (f7_ngone < F7_USBS)
+			(void)strlcpy(f7_gone[f7_ngone++], f7_act_ctx.port,
+			    sizeof(f7_gone[0]));
+		break;
+	default:
+		return;
+	}
+	if (panel_open == 7) {
+		f7_sample();
+		panel_draw();
+	}
+}
+
+/* DEVICE END's answer. */
+static void
+f7_end_done(int rc, const char *err, void *arg)
+{
+	(void)err;
+	(void)arg;
+	if (rc != 0)
+		warnx("panel 7: the monitor did not end the scan");
+}
+
+/* A DEVICE act asked of port, never waited on; one out, refused. */
+static void
+f7_act(uint32_t mode, const char *port, uint32_t id)
+{
+	if (privsep_async_pending(f7_act_done)) {
+		warnx("panel 7: busy: the last act not answered yet");
+		return;
+	}
+	f7_act_ctx.mode = mode;
+	f7_act_ctx.id = id;
+	(void)strlcpy(f7_act_ctx.port, port, sizeof(f7_act_ctx.port));
+	privsep_async_device(port, mode, id, f7_act_done, NULL);
 }
 
 /*
@@ -5975,16 +6471,8 @@ f7_key(xkb_keysym_t sym, bool real)
 		    (f7u[f7_sel].pid & 0xffff);
 	switch (sym) {
 	case XKB_KEY_r:
-		if (privsep_device("", HELPER_DEVICE_SCAN, 0) != 0) {
-			warnx("panel 7: the monitor refused the scan");
-			return;
-		}
-		warnx("panel 7: scanning for %d s", F7_SCAN_MS / 1000);
-		f7_scan_until = now + F7_SCAN_MS;
-		f7_ngone = 0;		/* a rescan brings them back */
-		f7_sel = 0;
-		f7_mark[0] = '\0';
-		break;
+		f7_act(HELPER_DEVICE_SCAN, "", 0);
+		return;
 	case XKB_KEY_Return:
 	case XKB_KEY_KP_Enter:
 		if ((now >= f7_scan_until || f7_sel >= f7u_wait) &&
@@ -5998,26 +6486,13 @@ f7_key(xkb_keysym_t sym, bool real)
 		if (now >= f7_scan_until || f7_sel >= f7u_wait)
 			return;
 		/* The id drawn: the monitor refuses another at the port. */
-		warnx("panel 7: usb %s %04x:%04x: %s", f7u[f7_sel].port,
-		    id >> 16, id & 0xffff, privsep_device(f7u[f7_sel].port,
-		    HELPER_DEVICE_ACCEPT, id) == 0 ? "accepted" :
-		    "the monitor refused it");
-		break;
+		f7_act(HELPER_DEVICE_ACCEPT, f7u[f7_sel].port, id);
+		return;
 	case XKB_KEY_d:
 		if (f7_sel < f7u_wait || f7_sel >= f7u_n)
 			return;
-		if (privsep_device(f7u[f7_sel].port, HELPER_DEVICE_REMOVE,
-		    id) != 0) {
-			warnx("panel 7: usb %s %04x:%04x: the monitor refused "
-			    "it", f7u[f7_sel].port, id >> 16, id & 0xffff);
-			return;
-		}
-		warnx("panel 7: usb %s %04x:%04x: removed", f7u[f7_sel].port,
-		    id >> 16, id & 0xffff);
-		if (f7_ngone < F7_USBS)
-			(void)strlcpy(f7_gone[f7_ngone++], f7u[f7_sel].port,
-			    sizeof(f7_gone[0]));
-		break;
+		f7_act(HELPER_DEVICE_REMOVE, f7u[f7_sel].port, id);
+		return;
 	case XKB_KEY_Up:
 		if (f7_sel == 0)
 			return;
@@ -6041,16 +6516,42 @@ f7_key(xkb_keysym_t sym, bool real)
 static void
 f7_scan_end(void)
 {
-	if (session_now_ms() < f7_scan_until &&
-	    privsep_device("", HELPER_DEVICE_END, 0) != 0)
-		warnx("panel 7: the monitor did not end the scan");
+	if (session_now_ms() < f7_scan_until)
+		privsep_async_device("", HELPER_DEVICE_END, 0, f7_end_done,
+		    NULL);
 	f7_scan_until = 0;
+}
+
+/* SENSOR_STATUS with F8 closed: its reply, kept by no one. */
+static void
+f8_closed_done(int rc, const char *err, void *arg)
+{
+	(void)rc;
+	(void)err;
+	(void)arg;
+}
+
+/*
+ * F8 closed: the monitor told, so its battery reader reads no draw and
+ * goes back to its own rates -- on a build whose F8 asks nothing while
+ * it is closed (byol's), no tick would tell it.
+ */
+static void
+f8_closed(void)
+{
+	static struct helper_sensor_status	none;
+
+	if (privsep_monitor_fd >= 0)
+		(void)privsep_async_sensor_status(&none, 0, f8_closed_done,
+		    NULL);
 }
 
 /* What a panel held, dropped as it closes or another takes its place. */
 static void
 panel_drop(void)
 {
+	if (panel_open == 8)
+		f8_closed();
 	f2_arm(false);
 	f2_gpu_end();		/* the GPU's clients, the monitor's */
 	f2_ask[0] = '\0';	/* a question dies with its panel */
@@ -6316,13 +6817,13 @@ panel_toggle(int n, bool real)
 		f9_answer[0] = f9_answer_at[0] = '\0';
 		f9_ev.addr[0] = '\0';
 		f9_sample();
-		panel_fw_ok = privsep_fw_status(&panel_fw) == 0;
+		panel_fw_ask();
 		break;
 	case 1:
 		f1_sel = 0;
 		f1_top = 0;
 		f1_build();
-		panel_fw_ok = privsep_fw_status(&panel_fw) == 0;
+		panel_fw_ask();
 		break;
 	case 10:
 		f10_sel = session_locked() ? F10_SLEEP : F10_LOCK;

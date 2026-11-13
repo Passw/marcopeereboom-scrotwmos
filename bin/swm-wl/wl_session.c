@@ -161,6 +161,17 @@ static struct swm_workspace *ws_running_session(struct swm_screen *,
 
 struct bus_session {
 	char			 name[BUS_SESSION_NAME_MAX];
+	/*
+	 * Its CREATE out to the monitor (session_bus_launch): on bus_creating,
+	 * not bus_sessions, till the answer (bus_session_created); dropped,
+	 * ended meanwhile, so the answer's session is destroyed.
+	 */
+	bool			 creating;
+	bool			 dropped;
+	bool			 boot;		/* the boot's start */
+	bool			 vm;		/* a VM: its window first */
+	struct privsep_create_answer	 created;
+	struct wl_list		 clink;		/* bus_creating */
 	struct bus_conn		 conn;
 	struct wl_event_source	*bus_source;
 
@@ -236,6 +247,8 @@ struct bus_session {
 };
 
 static struct wl_list		 bus_sessions;
+static struct wl_list		 bus_creating;	/* CREATEs out */
+static bool			 bus_launch_boot;	/* the boot's launches */
 static struct wl_display	*session_dpy;
 static uint32_t			 session_count;
 /* What a destroy gives a session to end itself (session_bus_hurry). */
@@ -2478,23 +2491,76 @@ static bool			trunk_wifi_sent;
 static struct bus_wifi_net	trunk_wifi_last;	/* its SSID alone */
 static bool			trunk_wifi_off;		/* F5's W */
 
+static struct helper_wifi	trunk_wifi_b;	/* CHOOSE, and its reply */
+static bool			trunk_wifi_again_asked;
+static struct bus_net_wifi_scan	trunk_wifi_scan_asked;	/* CHOOSE asked on */
+static int	trunk_wifi_send(struct helper_wifi *);
+static int	trunk_wifi(void);
+
+/*
+ * CHOOSE's answer, judged on the state now, not the state it was asked
+ * in: the radio turned off since, F5 saving or forgetting a network
+ * since (asked again), a newer scan, or the net VM gone -- the answer is
+ * dropped and the choice made again on what is now (trunk_wifi).  Else
+ * the choice sent on (trunk_wifi_send); none, nothing to join.
+ */
+static void
+trunk_wifi_done(int rc, const char *err, void *arg)
+{
+	bool	stale;
+
+	(void)err;
+	(void)arg;
+	stale = trunk_wifi_again_asked || trunk_wifi_off ||
+	    memcmp(&trunk_wifi_scan_asked, &trunk.relay.wifi_scan,
+	    sizeof(trunk_wifi_scan_asked)) != 0;
+	trunk_wifi_again_asked = false;
+	if (rc != 0)
+		/* No world's record: none to join, the radio on all the same. */
+		explicit_bzero(&trunk_wifi_b.join, sizeof(trunk_wifi_b.join));
+	if (!trunk.relay.ready)
+		stale = false;	/* nothing to send to: dropped */
+	else if (stale) {
+		if (trunk_wifi() != 0)
+			trunk_close("the Wi-Fi choice not sent");
+	} else if (trunk_wifi_send(&trunk_wifi_b) != 0)
+		trunk_close("the Wi-Fi choice not sent");
+	explicit_bzero(&trunk_wifi_b, sizeof(trunk_wifi_b));
+}
+
 static int
 trunk_wifi(void)
 {
 	static struct helper_wifi	b;
+
+	if (!trunk_wifi_off) {
+		/* The world's choice on this scan, never waited on. */
+		if (privsep_async_pending(trunk_wifi_done)) {
+			trunk_wifi_again_asked = true;
+			return (0);
+		}
+		memset(&trunk_wifi_b, 0, sizeof(trunk_wifi_b));
+		trunk_wifi_b.mode = HELPER_WIFI_CHOOSE;
+		trunk_wifi_b.scan = trunk.relay.wifi_scan;
+		trunk_wifi_scan_asked = trunk.relay.wifi_scan;
+		privsep_async_wifi(&trunk_wifi_b, trunk_wifi_done, NULL);
+		return (0);
+	}
+	memset(&b, 0, sizeof(b));
+	b.mode = HELPER_WIFI_CHOOSE;
+	b.join.flags = BUS_WIFI_RADIO_OFF;
+	return (trunk_wifi_send(&b));
+}
+
+/* The choice in b sent to the net VM, when it is another than the last. */
+static int
+trunk_wifi_send(struct helper_wifi *bp)
+{
 	static struct bus_msg		out;
-	char				err[HELPER_ERR_MAX + 1];
+	struct helper_wifi		b = *bp;
 	uint64_t			st = trunk.relay.wifi_link.state;
 	int				rv = 0;
 
-	memset(&b, 0, sizeof(b));
-	b.mode = HELPER_WIFI_CHOOSE;
-	b.scan = trunk.relay.wifi_scan;
-	if (trunk_wifi_off)
-		b.join.flags = BUS_WIFI_RADIO_OFF;
-	else if (privsep_wifi(&b, err, sizeof(err)) != 0)
-		/* No world's record: none to join, the radio on all the same. */
-		explicit_bzero(&b.join, sizeof(b.join));
 	if (trunk_wifi_off ? !trunk_wifi_sent || st != BUS_WIFI_LINK_DOWN :
 	    !trunk_wifi_sent || trunk_wifi_last.ssid_len != b.join.ssid_len ||
 	    memcmp(trunk_wifi_last.ssid, b.join.ssid, b.join.ssid_len) != 0 ||
@@ -3398,6 +3464,23 @@ session_bus_clip_sync_changed(void)
 
 /* --- session lifecycle --------------------------------------------------- */
 
+/*
+ * A session's end told its driver: in the loop the monitor's DESTROY is
+ * never waited on (privsep_async_destroy, which may take its whole
+ * grace); out of it, at the end, the driver's own, waited on.
+ */
+static void
+bus_driver_destroy(const struct session_driver *drv, pid_t pid,
+    const char *name, int ms)
+{
+	if (strcmp(drv->name, "privsep") == 0 && privsep_sync_refused) {
+		privsep_async_destroy(name, ms);
+		return;
+	}
+	if (drv->destroy(pid, name, ms) != 0)
+		warnx("session %s: destroy failed", name);
+}
+
 static void
 bus_session_send_shutdown(struct bus_session *bs)
 {
@@ -3440,11 +3523,9 @@ bus_session_destroy(struct bus_session *bs)
 	 * session that never came up was told nothing and has nothing to
 	 * save: no grace for its own end, which would not come.
 	 */
-	if (bs->driver != NULL) {
-		if (bs->driver->destroy(bs->pid, bs->name,
-		    bs->ready ? destroy_ms : BUS_HURRY_TIMEOUT_MS) != 0)
-			warnx("session %s: destroy failed", bs->name);
-	}
+	if (bs->driver != NULL)
+		bus_driver_destroy(bs->driver, bs->pid, bs->name,
+		    bs->ready ? destroy_ms : BUS_HURRY_TIMEOUT_MS);
 
 	/* Its frame channel, then its buffers; the scene may keep one. */
 	bus_fchan_close(bs);
@@ -3596,12 +3677,159 @@ bus_session_hello(struct bus_session *bs, uint32_t mask)
 	return (0);
 }
 
+/*
+ * A session its driver started (bs->pid, cfg's bus end and frame
+ * channel): its bus watched, HELLO sent, on bus_sessions.  0, or -1 with
+ * what it opened closed, the session not yet ended (its caller's).
+ */
+static int
+bus_session_up(struct bus_session *bs)
+{
+	struct wl_event_loop	*event_loop;
+
+	/*
+	 * A VM's frame channel to its vmm-gfx (doc/design-vm-frames.md), in
+	 * the CREATE answer of a VM on a 3D path alone (driver_privsep.c).
+	 */
+	if (bs->cfg.gfx_frame > 0) {
+		fchan_init(&bs->fchan, bs->cfg.gfx_frame);
+		bs->cfg.gfx_frame = 0;
+	}
+
+	bs->bus_fd = bs->driver->get_bus_fd(&bs->cfg);
+	if (bs->bus_fd < 0) {
+		warnx("session %s: get_bus_fd failed", bs->name);
+		goto fail;
+	}
+
+	/*
+	 * The ACK is not read here: a VM's comes when its guest has
+	 * booted, and a wait parks the compositor.  The reader takes it
+	 * when it comes (bus_session_hello); hello_timer is the deadline.
+	 */
+	bs->fb_owed = bs->vm;
+	bus_conn_init(&bs->conn, bs->bus_fd, BUS_ROLE_COMPOSITOR);
+	if (bus_conn_set_nonblock(&bs->conn) != 0) {
+		warnx("session %s: set_nonblock failed", bs->name);
+		goto fail;
+	}
+	if (bus_conn_hello_send(&bs->conn) != 0) {
+		warnx("session %s: HELLO not sent", bs->name);
+		goto fail;
+	}
+
+	event_loop = wl_display_get_event_loop(session_dpy);
+	bs->bus_mask = WL_EVENT_READABLE | WL_EVENT_HANGUP | WL_EVENT_ERROR;
+	bs->bus_source = wl_event_loop_add_fd(event_loop, bs->bus_fd,
+	    bs->bus_mask, bus_session_readable, bs);
+	bs->hello_timer = wl_event_loop_add_timer(event_loop,
+	    bus_session_hello_timeout, bs);
+	if (bs->bus_source == NULL || bs->hello_timer == NULL ||
+	    wl_event_source_timer_update(bs->hello_timer,
+	    BUS_HANDSHAKE_TIMEOUT_S * 1000) != 0) {
+		warnx("session %s: its start not watched", bs->name);
+		goto fail;
+	}
+
+	/*
+	 * Append: iteration order is launch (config) order, so the
+	 * first *configured* session is the default spawn target for
+	 * workspaces without a session assignment.
+	 */
+	wl_list_insert(bus_sessions.prev, &bs->link);
+	session_count++;
+	warnx("session %s: starting (pid %d, bus fd %d)", bs->name,
+	    (int)bs->pid, bs->bus_fd);
+	return (0);
+
+fail:
+	if (bs->bus_source != NULL)
+		wl_event_source_remove(bs->bus_source);
+	bs->bus_source = NULL;
+	if (bs->hello_timer != NULL)
+		wl_event_source_remove(bs->hello_timer);
+	bs->hello_timer = NULL;
+	if (bs->bus_fd >= 0)
+		close(bs->bus_fd);
+	bs->bus_fd = -1;
+	fchan_close(&bs->fchan);
+	return (-1);
+}
+
+/*
+ * A start that never came up, said: the boot's raises its alert, as
+ * the boot did when the launch failed there and then.
+ */
+static void
+bus_session_not_started(struct bus_session *bs)
+{
+	warnx("session %s: launch failed -- skipping; a spawn on its "
+	    "workspace tries again", bs->name);
+	guru_raise(ALERT_START_FAILED, ALERT_OBJ_NONE, bs->name, 1);
+	guru_refresh();
+}
+
+/*
+ * CREATE's answer (privsep_async_create), never waited on: the session
+ * up (bus_session_up), or not started; one ended meanwhile (dropped)
+ * destroyed at once.
+ */
+static void
+bus_session_created(int rc, const char *err, void *arg)
+{
+	struct bus_session	*bs = arg;
+
+	wl_list_remove(&bs->clink);
+	bs->creating = false;
+	if (rc == 0) {
+		bs->pid = bs->created.pid;
+		bs->cfg.bus_fd = bs->created.bus_fd;
+		bs->cfg.gfx_frame = bs->created.frame_fd >= 0 ?
+		    bs->created.frame_fd : 0;
+	}
+	if (bs->dropped) {
+		if (rc == 0) {
+			(void)close(bs->created.bus_fd);
+			if (bs->created.frame_fd >= 0)
+				(void)close(bs->created.frame_fd);
+			bus_driver_destroy(bs->driver, bs->pid, bs->name,
+			    BUS_HURRY_TIMEOUT_MS);
+		}
+		warnx("session %s: ended while it was created", bs->name);
+		free(bs);
+		return;
+	}
+	if (rc != 0) {
+		warnx("session %s: create failed: %s", bs->name, err);
+		bus_session_not_started(bs);
+		free(bs);
+		return;
+	}
+	if (bus_session_up(bs) != 0) {
+		bus_driver_destroy(bs->driver, bs->pid, bs->name,
+		    BUS_DESTROY_TIMEOUT_MS);
+		bus_session_not_started(bs);
+		free(bs);
+	}
+}
+
+/* A session whose CREATE is out, by its name; NULL none. */
+struct bus_session *
+bus_session_starting(const char *name)
+{
+	struct bus_session	*bs;
+
+	wl_list_for_each(bs, &bus_creating, clink)
+		if (strcmp(bs->name, name) == 0)
+			return (bs);
+	return (NULL);
+}
+
 int
 session_bus_launch(struct swm_session *ss)
 {
 	const struct session_driver	*drv;
 	struct bus_session		*bs;
-	struct wl_event_loop		*event_loop;
 	const char			*driver_name;
 	int				 i, j;
 
@@ -3609,6 +3837,9 @@ session_bus_launch(struct swm_session *ss)
 		warnx("session_bus_launch: empty name");
 		return (-1);
 	}
+	/* One whose CREATE is out: starting already. */
+	if (bus_session_starting(ss->name) != NULL)
+		return (0);
 
 	if (session_count >= BUS_MAX_SESSIONS) {
 		warnx("session %s: session limit reached (%u)",
@@ -3827,77 +4058,32 @@ session_bus_launch(struct swm_session *ss)
 	bs->cfg.nenvp = i;
 
 	warnx("session %s: launching (driver=%s)", ss->name, driver_name);
+	bs->vm = ss->isolation == SWM_SESSION_VM;
+	bs->boot = bus_launch_boot;
+
+	/*
+	 * The monitor's CREATE is never waited on: the session waits on
+	 * bus_creating for its answer (bus_session_created).  0 is asked;
+	 * a start that fails is said there.
+	 */
+	if (strcmp(driver_name, "privsep") == 0) {
+		bs->creating = true;
+		wl_list_insert(bus_creating.prev, &bs->clink);
+		privsep_async_create(&bs->cfg, &bs->created,
+		    bus_session_created, bs);
+		return (0);
+	}
 
 	bs->pid = drv->create(&bs->cfg);
 	if (bs->pid <= 0) {
 		warnx("session %s: create failed", ss->name);
 		goto fail;
 	}
-	/*
-	 * A VM's frame channel to its vmm-gfx (doc/design-vm-frames.md), in
-	 * the CREATE answer of a VM on a 3D path alone (driver_privsep.c).
-	 */
-	if (bs->cfg.gfx_frame > 0) {
-		fchan_init(&bs->fchan, bs->cfg.gfx_frame);
-		bs->cfg.gfx_frame = 0;
-	}
-
-	bs->bus_fd = drv->get_bus_fd(&bs->cfg);
-	if (bs->bus_fd < 0) {
-		warnx("session %s: get_bus_fd failed", ss->name);
-		goto fail;
-	}
-
-	/*
-	 * The ACK is not read here: a VM's comes when its guest has
-	 * booted, and a wait parks the compositor.  The reader takes it
-	 * when it comes (bus_session_hello); hello_timer is the deadline.
-	 */
-	bs->fb_owed = ss->isolation == SWM_SESSION_VM;
-	bus_conn_init(&bs->conn, bs->bus_fd, BUS_ROLE_COMPOSITOR);
-	if (bus_conn_set_nonblock(&bs->conn) != 0) {
-		warnx("session %s: set_nonblock failed", ss->name);
-		goto fail;
-	}
-	if (bus_conn_hello_send(&bs->conn) != 0) {
-		warnx("session %s: HELLO not sent", ss->name);
-		goto fail;
-	}
-
-	event_loop = wl_display_get_event_loop(session_dpy);
-	bs->bus_mask = WL_EVENT_READABLE | WL_EVENT_HANGUP | WL_EVENT_ERROR;
-	bs->bus_source = wl_event_loop_add_fd(event_loop, bs->bus_fd,
-	    bs->bus_mask, bus_session_readable, bs);
-	bs->hello_timer = wl_event_loop_add_timer(event_loop,
-	    bus_session_hello_timeout, bs);
-	if (bs->bus_source == NULL || bs->hello_timer == NULL ||
-	    wl_event_source_timer_update(bs->hello_timer,
-	    BUS_HANDSHAKE_TIMEOUT_S * 1000) != 0) {
-		warnx("session %s: its start not watched", ss->name);
-		goto fail;
-	}
-
-	/*
-	 * Append: iteration order is launch (config) order, so the
-	 * first *configured* session is the default spawn target for
-	 * workspaces without a session assignment.
-	 */
-	wl_list_insert(bus_sessions.prev, &bs->link);
-	session_count++;
-	warnx("session %s: starting (pid %d, bus fd %d)", ss->name,
-	    (int)bs->pid, bs->bus_fd);
-	return (0);
+	if (bus_session_up(bs) == 0)
+		return (0);
+	bus_driver_destroy(drv, bs->pid, bs->name, BUS_DESTROY_TIMEOUT_MS);
 
 fail:
-	if (bs->bus_source != NULL)
-		wl_event_source_remove(bs->bus_source);
-	if (bs->hello_timer != NULL)
-		wl_event_source_remove(bs->hello_timer);
-	if (bs->bus_fd >= 0)
-		close(bs->bus_fd);
-	fchan_close(&bs->fchan);
-	if (bs->pid > 0)
-		drv->destroy(bs->pid, ss->name, BUS_DESTROY_TIMEOUT_MS);
 	free(bs);
 	return (-1);
 }
@@ -3907,6 +4093,7 @@ session_bus_init(struct wl_display *dpy)
 {
 	session_dpy = dpy;
 	wl_list_init(&bus_sessions);
+	wl_list_init(&bus_creating);
 	/*
 	 * The monitor's sync channel, under privsep (privsep.h): a
 	 * compositor that cannot read it ends.  Unread, what rides it would
@@ -4062,17 +4249,27 @@ session_bus_check_spawnable(void)
 			    "the config.");
 }
 
+static void	session_bus_launch_each(void);
+
 void
 session_bus_launch_configured(void)
+{
+	if (ctx == NULL)
+		return;
+	bus_launch_boot = true;
+	session_bus_launch_each();
+	bus_launch_boot = false;
+}
+
+/* Each configured session launched, the boot's (above). */
+static void
+session_bus_launch_each(void)
 {
 	struct swm_session	*ss;
 	int			 i;
 
-	if (ctx == NULL)
-		return;
-
 	/*
-	 * The session_uid refusal is session_bus_check_uids', run from
+	 * The session_uid refusal is session_bus_check_uids, run from
 	 * main() before the display socket exists.  Nothing re-parses
 	 * the config between there and here, and a reload cannot reach
 	 * this function, so a second copy of it here could never fire
@@ -4185,6 +4382,9 @@ session_bus_stop_all(void)
 {
 	struct bus_session	*bs, *tmp;
 
+	/* One whose CREATE is out: destroyed once its answer comes. */
+	wl_list_for_each(bs, &bus_creating, clink)
+		bs->dropped = true;
 	/* One still starting hears nothing; the end does not wait for it. */
 	wl_list_for_each_safe(bs, tmp, &bus_sessions, link) {
 		if (!bs->ready)
@@ -4216,6 +4416,13 @@ session_bus_cleanup(void)
 {
 	struct bus_session	*bs, *tmp;
 
+	/*
+	 * Out of the loop: a CREATE still out answered now, waited on, its
+	 * session destroyed (dropped); then every one up.
+	 */
+	wl_list_for_each(bs, &bus_creating, clink)
+		bs->dropped = true;
+	privsep_async_drain();
 	wl_list_for_each_safe(bs, tmp, &bus_sessions, link)
 		bus_session_destroy(bs);
 	trunk_close(NULL);

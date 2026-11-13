@@ -1248,9 +1248,32 @@ out_names(struct screen_out *so, const struct bus_scene_item *it,
 	}
 }
 
+/* SCREEN_SCENE asked, and asked again while one was out. */
+static char	scene_asked[HELPER_SCENE_NAMES][SESSION_NAME_MAX];
+static size_t	scene_nasked;
+static bool	scene_again;
+static void	scene_told(void);
+
+/* SCREEN_SCENE's answer: the set it was told kept; a change meanwhile told. */
+static void
+scene_done(int rc, const char *err, void *arg)
+{
+	(void)err;
+	(void)arg;
+	if (rc == 0) {
+		memcpy(screen.told, scene_asked, sizeof(scene_asked));
+		screen.ntold = scene_nasked;
+	}
+	if (scene_again) {
+		scene_again = false;
+		scene_told();
+	}
+}
+
 /*
  * The sessions whose sources the outputs' last SCENEs held: told the
- * monitor when they are not those it was told last (SCREEN_SCENE).
+ * monitor when they are not those it was told last (SCREEN_SCENE), never
+ * waited on (scene_done); one out, told again once it is in.
  */
 static void
 scene_told(void)
@@ -1275,10 +1298,13 @@ scene_told(void)
 		return;
 	for (i = 0; i < n; i++)
 		names[i] = set[i];
-	if (privsep_screen_scene(names, n) != 0)
+	if (privsep_async_pending(scene_done)) {
+		scene_again = true;
 		return;
-	memcpy(screen.told, set, sizeof(set));
-	screen.ntold = n;
+	}
+	memcpy(scene_asked, set, sizeof(set));
+	scene_nasked = n;
+	(void)privsep_async_screen_scene(names, n, scene_done, NULL);
 }
 
 void

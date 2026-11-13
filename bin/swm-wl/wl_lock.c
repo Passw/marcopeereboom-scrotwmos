@@ -94,6 +94,7 @@ static size_t			 dom0_pass_len;	/* bytes held in dom0_pass */
 static bool			 dom0_pinned;	/* mlock/madvise done once */
 static int			 dom0_nchars;	/* codepoints, for the mask */
 static bool			 dom0_fail;	/* last attempt was denied */
+static bool			 dom0_verifying;	/* a verdict is out */
 /* The world's mark, from the monitor (MON_SYNC_MARK); none before. */
 static struct world_mark	 dom0_mark;
 static bool			 dom0_have_mark;
@@ -1015,7 +1016,9 @@ dom0_lock_line_text(int idx, char *buf, size_t buflen, uint32_t *fg)
 	}
 	case DOM0_LINE_STATUS:
 	default:
-		if (dom0_fail)
+		if (dom0_verifying)
+			strlcpy(buf, "CHECKING...", buflen);
+		else if (dom0_fail)
 			strlcpy(buf, "?ACCESS DENIED", buflen);
 		else
 			strlcpy(buf, "READY.", buflen);
@@ -1272,24 +1275,20 @@ dom0_lock_deactivate(void)
 }
 
 /*
- * Submit the typed password to the root monitor.  The compositor holds no
- * secret; privsep_screen_verify() ships the password and returns the monitor's
- * verdict.  The password buffer is wiped the instant it is submitted, on both
- * outcomes.  An empty entry is ignored.
+ * The monitor's verdict on the password sent (SCREEN_VERIFY): unlocked,
+ * or refused and still locked.  arg: the lock it was typed on, still up.
  */
+static uintptr_t	dom0_lock_gen;	/* each lock's, a verdict's arg */
+
 static void
-dom0_lock_submit(void)
+dom0_verify_done(int rv, const char *err, void *arg)
 {
-	int	rv;
-
-	if (dom0_pass_len == 0)
-		return;
-
-	rv = privsep_screen_verify(dom0_pass);
-	explicit_bzero(dom0_pass, sizeof(dom0_pass));
-	dom0_pass_len = 0;
-	dom0_nchars = 0;
-
+	(void)err;
+	if (!dom0_active || (uintptr_t)arg != dom0_lock_gen)
+		return;	/* a verdict for a lock gone: never this one's */
+	dom0_verifying = false;
+	dom0_typed[DOM0_LINE_STATUS] = 0;	/* READY. or the failure */
+	dom0_tty_arm();
 	if (rv == 0) {
 		dom0_lock_deactivate();
 		return;
@@ -1299,6 +1298,29 @@ dom0_lock_submit(void)
 	warnx("lock: the password was refused");
 	dom0_status(true);
 	dom0_cursor_on = true;
+	dom0_lock_update();
+}
+
+/*
+ * Submit the typed password to the root monitor, never waited on: its
+ * verdict comes to dom0_verify_done.  The compositor holds no secret;
+ * the password buffer is wiped the instant it is sent, on every path.
+ * An empty entry is ignored; while the verdict is out the status says
+ * CHECKING... and no key is taken.
+ */
+static void
+dom0_lock_submit(void)
+{
+	if (dom0_pass_len == 0 || dom0_verifying)
+		return;
+	dom0_verifying = true;
+	privsep_async_screen_verify(dom0_pass, dom0_verify_done,
+	    (void *)dom0_lock_gen);
+	explicit_bzero(dom0_pass, sizeof(dom0_pass));
+	dom0_pass_len = 0;
+	dom0_nchars = 0;
+	dom0_typed[DOM0_LINE_STATUS] = 0;	/* CHECKING... */
+	dom0_tty_arm();
 	dom0_lock_update();
 }
 
@@ -1348,6 +1370,8 @@ dom0_lock_activate(void)
 	locked = true;
 	warnx("lock: the screen is locked");
 	dom0_active = true;
+	dom0_lock_gen++;	/* a verdict out for a lock before: not this one's */
+	dom0_verifying = false;	/* its own: none out yet */
 	explicit_bzero(dom0_pass, sizeof(dom0_pass));
 	dom0_pass_len = 0;
 	dom0_nchars = 0;
@@ -1411,6 +1435,9 @@ dom0_lock_handle_key(xkb_keysym_t keysym, const char *utf8, size_t utf8_len)
 	unsigned char	c0;
 
 	if (!dom0_active)
+		return;
+	/* A verdict out: no key, so none is typed after a password sent. */
+	if (dom0_verifying)
 		return;
 	switch (keysym) {
 	case XKB_KEY_Return:
@@ -1557,10 +1584,13 @@ sleep_again(void *data)
 	return (0);
 }
 
+/* SLEEP's reply: the monitor's line of why the sleep ended. */
+static char	sleep_why[HELPER_SLEEP_WHY];
+static void	sleep_done(int, const char *, void *);
+
 static void
 sleep_go(void)
 {
-	struct lock_output	*lo;
 	sleep_stop();
 	if (!locked) {
 		warnx("sleep: lock gone, not slept");
@@ -1568,7 +1598,26 @@ sleep_go(void)
 	}
 	warnx("sleep: lock shown, monitor asked");
 	sleep_asked = true;
-	if (privsep_sleep(sleep_last, sizeof(sleep_last)) != 0) {
+	privsep_async_sleep(sleep_why, sleep_done, NULL);
+}
+
+/*
+ * SLEEP's answer, once the machine woke, or the monitor refused: never
+ * waited on, so the loop draws and the clients run while the monitor
+ * readies the sleep.
+ */
+static void
+sleep_done(int rc, const char *err, void *arg)
+{
+	struct lock_output	*lo;
+
+	(void)arg;
+	if (rc != 0)
+		privsep_sleep_line(sleep_last, sizeof(sleep_last), err);
+	else
+		(void)snprintf(sleep_last, sizeof(sleep_last), "%s",
+		    sleep_why);
+	if (rc != 0) {
 		sleep_asked = false;
 		warnx("sleep: not slept: %s", sleep_last);
 		/* A NIC's measurement: once, not at each lid's ask again. */

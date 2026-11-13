@@ -3253,6 +3253,80 @@ device_gpu_read(const char *sysroot, const char *iomem, const char *cmdline)
 }
 
 /*
+ * RAPL's energy counters, energy_uj, root's and 0400: opened by the reader
+ * as root, before it drops every capability (monitor_rapl_open), then
+ * read through those (monitor_rapl_read), by the zone's name
+ * (intel-rapl:N, intel-rapl:N:M); a zone not opened so read by its path.
+ */
+#define MONITOR_RAPL_ZONE	48	/* "intel-rapl:" and two numbers */
+static struct {
+	char	zone[MONITOR_RAPL_ZONE];
+	int	fd;
+} monitor_rapl_fds[MONITOR_SENSOR_CHANS];
+static int	monitor_rapl_nfd;
+
+static void
+monitor_rapl_open_one(const char *dir, const char *zone)
+{
+	char	path[PATH_MAX];
+	int	fd;
+
+	if (monitor_rapl_nfd == MONITOR_SENSOR_CHANS ||
+	    strlen(zone) >= MONITOR_RAPL_ZONE ||
+	    snprintf(path, sizeof(path), "%s/%s/energy_uj", dir, zone) >=
+	    (int)sizeof(path) ||
+	    (fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)) < 0)
+		return;
+	(void)strlcpy(monitor_rapl_fds[monitor_rapl_nfd].zone, zone,
+	    MONITOR_RAPL_ZONE);
+	monitor_rapl_fds[monitor_rapl_nfd++].fd = fd;
+}
+
+static void
+monitor_rapl_open(const char *sysroot)
+{
+	unsigned int	pk[MONITOR_SENSOR_CHANS], sub[MONITOR_SENSOR_CHANS];
+	char		dir[PATH_MAX], pre[32], zone[MONITOR_RAPL_ZONE];
+	int		np, ns, i, j;
+
+	if (snprintf(dir, sizeof(dir), "%s/class/powercap", sysroot) >=
+	    (int)sizeof(dir))
+		return;
+	np = monitor_sensor_list(dir, "intel-rapl:", "", pk,
+	    MONITOR_SENSOR_CHANS);
+	for (i = 0; i < np; i++) {
+		(void)snprintf(zone, sizeof(zone), "intel-rapl:%u", pk[i]);
+		monitor_rapl_open_one(dir, zone);
+		(void)snprintf(pre, sizeof(pre), "intel-rapl:%u:", pk[i]);
+		ns = monitor_sensor_list(dir, pre, "", sub,
+		    MONITOR_SENSOR_CHANS);
+		for (j = 0; j < ns; j++) {
+			(void)snprintf(zone, sizeof(zone), "%s%u", pre, sub[j]);
+			monitor_rapl_open_one(dir, zone);
+		}
+	}
+}
+
+/* zone's energy_uj into v: through its fd opened as root, else its path. */
+static int
+monitor_rapl_read(const char *zdir, const char *zone, char *v, size_t len)
+{
+	ssize_t	n;
+	int	i;
+
+	for (i = 0; i < monitor_rapl_nfd; i++)
+		if (strcmp(monitor_rapl_fds[i].zone, zone) == 0) {
+			n = pread(monitor_rapl_fds[i].fd, v, len - 1, 0);
+			if (n <= 0)
+				return (-1);
+			v[n] = '\0';
+			v[strcspn(v, "\n")] = '\0';
+			return (0);
+		}
+	return (sys_line(zdir, "energy_uj", v, len));
+}
+
+/*
  * The CPU's power (kernel/host.fragment.x86_64), after the hwmons: a power
  * reading each powercap zone, intel-rapl:N then its intel-rapl:N:M, its
  * name the zone's (package-0, core, uncore, psys, dram; "zone" with no
@@ -3268,6 +3342,7 @@ monitor_sensor_rapl(const char *sysroot, long long now,
 	unsigned int		 pk[MONITOR_SENSOR_CHANS];
 	unsigned int		 sub[MONITOR_SENSOR_CHANS];
 	char			 dir[PATH_MAX], zone[PATH_MAX], pre[32], v[32];
+	char			 zname[MONITOR_RAPL_ZONE];
 	struct helper_sensor	*r;
 	long long		 e, d, max;
 	int			 np, ns, i, j, c = 0;
@@ -3290,10 +3365,14 @@ monitor_sensor_rapl(const char *sysroot, long long now,
 			r->kind = HELPER_SENSOR_POWER;
 			r->chan = (uint32_t)c;
 			r->value = HELPER_SENSOR_UNREAD;
-			if ((j < 0 ? snprintf(zone, sizeof(zone),
-			    "%s/intel-rapl:%u", dir, pk[i]) :
-			    snprintf(zone, sizeof(zone), "%s/%s%u", dir, pre,
-			    sub[j])) >= (int)sizeof(zone)) {
+			if (j < 0)
+				(void)snprintf(zname, sizeof(zname),
+				    "intel-rapl:%u", pk[i]);
+			else
+				(void)snprintf(zname, sizeof(zname), "%s%u",
+				    pre, sub[j]);
+			if (snprintf(zone, sizeof(zone), "%s/%s", dir, zname) >=
+			    (int)sizeof(zone)) {
 				was[c] = -1;
 				continue;
 			}
@@ -3301,7 +3380,7 @@ monitor_sensor_rapl(const char *sysroot, long long now,
 			    sizeof(r->name)) != 0)
 				(void)strlcpy(r->name, "zone",
 				    sizeof(r->name));
-			if (sys_line(zone, "energy_uj", v, sizeof(v)) != 0 ||
+			if (monitor_rapl_read(zone, zname, v, sizeof(v)) != 0 ||
 			    sscanf(v, "%lld", &e) != 1 || e < 0) {
 				was[c] = -1;
 				continue;
@@ -3417,16 +3496,18 @@ monitor_sensors(const char *sysroot, long long now,
  * (doc/design-dom0-priority.md, Rule 3); the held master is not in its
  * copy (MADV_WIPEONFORK, monitor_keys.c), nor is any other key (each is
  * zeroed after its use).  As root, chroot to sysroot, so nothing but
- * /sys is there to open; then SENSE_UID with CAP_DAC_READ_SEARCH alone
- * (RAPL's energy_uj is root's, 0400), so it reads what root reads and
- * writes nothing; it dies with the monitor; Landlock, where the kernel
- * has it, reading sysroot alone; then its filter: open, read, a
+ * /sys is there to open; RAPL's energy_uj, root's and 0400, opened then
+ * (monitor_rapl_open); then SENSE_UID with no capability, so it reads
+ * what anyone may and writes nothing; it dies with the monitor;
+ * Landlock, where the kernel has it, reading sysroot's class and devices
+ * alone; then its filter: open, read, a
  * directory's entries, its memory, a send with no address to the
  * monitor, the clock, a wait on its end, and exit.  A cage that fails
  * exits MONITOR_SENSE_CAGE, before its first record.
  */
 #define SENSE_FD	3
 #define SENSE_WAIT_MAX	300000	/* a reader's start again: at most so far */
+#define SENSE_LIVED	2	/* records a life that resets its wait */
 #define MONITOR_BAT_LATE_MS	30000	/* a battery record past its due */
 
 /* The monitor's ask, on the battery reader's end. */
@@ -3442,6 +3523,7 @@ static const struct seccomp_rule	sense_rules[] = {
 	SECCOMP_ALLOW(SYS_openat),
 	SECCOMP_ALLOW(SYS_read),
 	SECCOMP_ALLOW(SYS_lseek),
+	SECCOMP_ALLOW(SYS_pread64),		/* RAPL's counters, opened as root */
 	SECCOMP_ALLOW(SYS_close),
 	SECCOMP_ALLOW(SYS_readv),		/* musl's stdio */
 	SECCOMP_ALLOW_ARG(SYS_fcntl, 1, F_SETFD),	/* musl's O_CLOEXEC */
@@ -3473,7 +3555,9 @@ static const struct seccomp_rule	sense_rules[] = {
 };
 
 /*
- * Landlock: dir and below read, nothing else opened, nothing written.
+ * Landlock: dir/class and dir/devices read -- the classes the readers
+ * list and the devices their links lead to -- nothing else opened,
+ * nothing written; dir not there, refused.
  * 0, or 0 with nothing done where the kernel has no Landlock (dom0's:
  * its chroot does it); -1 when the kernel has it and refused.
  */
@@ -3481,9 +3565,10 @@ static int
 sense_landlock(const char *dir)
 {
 #ifdef SYS_landlock_create_ruleset
+	static const char		*sub[] = { "class", "devices" };
 	struct landlock_ruleset_attr	ra;
 	struct landlock_path_beneath_attr	pb;
-	int				rs, rv = -1;
+	int				rs, rv = -1, top, i, ok;
 
 	memset(&ra, 0, sizeof(ra));
 	ra.handled_access_fs = LANDLOCK_ACCESS_FS_EXECUTE |
@@ -3496,15 +3581,26 @@ sense_landlock(const char *dir)
 	rs = (int)syscall(SYS_landlock_create_ruleset, &ra, sizeof(ra), 0);
 	if (rs < 0)
 		return (errno == ENOSYS || errno == EOPNOTSUPP ? 0 : -1);
-	memset(&pb, 0, sizeof(pb));
-	pb.allowed_access = LANDLOCK_ACCESS_FS_READ_FILE |
-	    LANDLOCK_ACCESS_FS_READ_DIR;
-	if ((pb.parent_fd = open(dir, O_PATH | O_DIRECTORY | O_CLOEXEC)) >= 0 &&
-	    syscall(SYS_landlock_add_rule, rs, LANDLOCK_RULE_PATH_BENEATH, &pb,
-	    0) == 0 && syscall(SYS_landlock_restrict_self, rs, 0) == 0)
-		rv = 0;
-	if (pb.parent_fd >= 0)
+	if ((top = open(dir, O_PATH | O_DIRECTORY | O_CLOEXEC)) < 0)
+		goto out;
+	for (i = 0; i < 2; i++) {
+		memset(&pb, 0, sizeof(pb));
+		pb.allowed_access = LANDLOCK_ACCESS_FS_READ_FILE |
+		    LANDLOCK_ACCESS_FS_READ_DIR;
+		if ((pb.parent_fd = openat(top, sub[i], O_PATH | O_DIRECTORY |
+		    O_CLOEXEC)) < 0)
+			continue;	/* a tree with none: nothing there */
+		ok = syscall(SYS_landlock_add_rule, rs,
+		    LANDLOCK_RULE_PATH_BENEATH, &pb, 0) == 0;
 		(void)close(pb.parent_fd);
+		if (!ok)
+			goto out;
+	}
+	if (syscall(SYS_landlock_restrict_self, rs, 0) == 0)
+		rv = 0;
+out:
+	if (top >= 0)
+		(void)close(top);
 	(void)close(rs);
 	return (rv);
 #else
@@ -3517,19 +3613,27 @@ sense_landlock(const char *dir)
  * The reader's cage (above) on sysroot: the root it reads under from now,
  * "" after the chroot; NULL when a step failed.
  */
+static int	monitor_sense_cage_fails;	/* its unit test's: each fails */
+
 static const char *
-sense_cage(const char *sysroot, pid_t parent)
+sense_cage(const char *sysroot, int kind, pid_t parent)
 {
 	struct rlimit	zero = { 0, 0 };
 	const char	*root = sysroot;
 
+	if (monitor_sense_cage_fails)
+		return (NULL);
 	if (geteuid() == 0) {
-		if (chroot(sysroot) != 0 || chdir("/") != 0 ||
-		    session_caps_become(SENSE_UID, SENSE_UID, NULL, 0,
-		    1ULL << CAP_DAC_READ_SEARCH) != 0)
+		if (chroot(sysroot) != 0 || chdir("/") != 0)
 			return (NULL);
 		root = "";
 	}
+	/* RAPL's counters opened while it may, then no capability. */
+	if (kind == MONITOR_SENSE_HW)
+		monitor_rapl_open(root);
+	if (geteuid() == 0 && session_caps_become(SENSE_UID, SENSE_UID, NULL,
+	    0, 0) != 0)
+		return (NULL);
 	if (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0 ||
 	    getppid() != parent ||
 	    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 ||
@@ -3559,7 +3663,7 @@ sense_run(const char *sysroot, int kind, pid_t parent)
 
 	(void)signal(SIGTERM, SIG_DFL);
 	(void)signal(SIGINT, SIG_DFL);
-	if ((root = sense_cage(sysroot, parent)) == NULL)
+	if ((root = sense_cage(sysroot, kind, parent)) == NULL)
 		_exit(MONITOR_SENSE_CAGE);
 	monitor_sensor_next = 0;	/* its first pass at once */
 	for (;;) {
@@ -3653,8 +3757,9 @@ monitor_sense_ask(int fd, int f8, int fresh)
 /*
  * The monitor's readers, MONITOR_SENSE_HW and MONITOR_SENSE_BAT: each one's pid and end,
  * -1 none; its next start, and the wait before the one after it, which
- * doubles each life with no record, to SENSE_WAIT_MAX, and is
- * MONITOR_SENSOR_MS again after a record; its last end's status; whether
+ * doubles each life that ends, to SENSE_WAIT_MAX, and is
+ * MONITOR_SENSOR_MS again once one lived SENSE_LIVED records (one
+ * dying after its first never storms); its last end's status; whether
  * its going was said, and its cage's failure (once each, till a record).
  */
 static struct monitor_sense {
@@ -3662,7 +3767,7 @@ static struct monitor_sense {
 	pid_t		 pid;
 	int		 fd;
 	int		 status;	/* its exit's, -1 none */
-	int		 rec;		/* a record this life */
+	int		 nrec;		/* records this life */
 	int		 down_said;
 	int		 cage_said;
 	long long	 next;
@@ -3691,6 +3796,50 @@ static int		monitor_bat_judged;	/* monitor_battery's last */
 static const char	*monitor_sense_root = "/sys";
 static long long	monitor_sense_late = MONITOR_BAT_LATE_MS;
 static int		monitor_sense_judge;	/* judged, not the box's init */
+
+/* The battery's policy on: the box's init's (or its unit test's). */
+static int
+monitor_bat_policy(void)
+{
+	return (monitor_time_init || monitor_sense_judge);
+}
+
+/*
+ * A system battery in the box, for an alert with no record to say so:
+ * a power supply of type Battery, scope not Device -- its type and scope
+ * the kernel's own, read with no call to the firmware.  Asked once,
+ * again after a power_supply uevent.
+ */
+static int	monitor_bat_there = -1;
+
+static int
+monitor_bat_present(void)
+{
+	struct dirent	*de;
+	DIR		*d;
+	char		 dir[PATH_MAX], type[32], scope[32];
+
+	if (monitor_bat_there != -1)
+		return (monitor_bat_there);
+	monitor_bat_there = 0;
+	(void)snprintf(dir, sizeof(dir), "%s/class/power_supply",
+	    monitor_sense_root);
+	if ((d = opendir(dir)) == NULL)
+		return (0);
+	while ((de = readdir(d)) != NULL) {
+		if (de->d_name[0] == '.' ||
+		    snprintf(dir, sizeof(dir), "%s/class/power_supply/%s",
+		    monitor_sense_root, de->d_name) >= (int)sizeof(dir) ||
+		    sys_line(dir, "type", type, sizeof(type)) != 0 ||
+		    strcmp(type, "Battery") != 0)
+			continue;
+		if (sys_line(dir, "scope", scope, sizeof(scope)) != 0 ||
+		    strcmp(scope, "Device") != 0)
+			monitor_bat_there = 1;
+	}
+	(void)closedir(d);
+	return (monitor_bat_there);
+}
 
 /* A reader's alert raised: on the async pair, and kept for its test. */
 static void
@@ -3748,14 +3897,17 @@ monitor_sense_tick(void)
 		m = &monitor_sense[k];
 		if (m->pid != -1 || m->fd != -1)
 			continue;
-		if (m->status != -1 || m->rec) {	/* a life ended */
+		if (m->status != -1 || m->nrec > 0) {	/* a life ended */
 			st = m->status;
 			if (st != -1 && WIFEXITED(st) &&
-			    WEXITSTATUS(st) == MONITOR_SENSE_CAGE && !m->rec) {
+			    WEXITSTATUS(st) == MONITOR_SENSE_CAGE &&
+			    m->nrec == 0) {
 				if (!m->cage_said) {
 					warnx("monitor: %s: the reader's cage "
 					    "failed", m->what);
-					if (k == MONITOR_SENSE_BAT)
+					if (k == MONITOR_SENSE_BAT &&
+					    monitor_bat_policy() &&
+					    monitor_bat_present())
 						monitor_sense_raise(
 						    ALERT_BATTERY_CAGE, now);
 				}
@@ -3769,7 +3921,7 @@ monitor_sense_tick(void)
 			m->wait = m->wait * 2 > SENSE_WAIT_MAX ?
 			    SENSE_WAIT_MAX : m->wait * 2;
 			m->status = -1;
-			m->rec = 0;
+			m->nrec = 0;
 		}
 		if (now < m->next)
 			continue;
@@ -3787,8 +3939,8 @@ monitor_sense_tick(void)
 	if (monitor_bat_ask && now - monitor_bat_asked >= MONITOR_BAT_EVENT_MS)
 		monitor_bat_ask_now(1);
 	if (now > monitor_bat_due && !monitor_bat_unread_said &&
-	    !monitor_sense[MONITOR_SENSE_BAT].cage_said &&
-	    (monitor_bat_had || monitor_bat_rec == 0)) {
+	    !monitor_sense[MONITOR_SENSE_BAT].cage_said && monitor_bat_policy() &&
+	    (monitor_bat_had || (monitor_bat_rec == 0 && monitor_bat_present()))) {
 		monitor_bat_unread_said = 1;
 		warnx("monitor: battery: no record for %lld s: unread",
 		    (now - (monitor_bat_rec != 0 ? monitor_bat_rec :
@@ -3817,9 +3969,10 @@ monitor_sense_read(int k)
 		now = monitor_now_ms();
 		if (m->down_said || m->cage_said)
 			warnx("monitor: %s: the reader reads again", m->what);
-		m->rec = 1;
+		m->nrec++;
 		m->down_said = m->cage_said = 0;
-		m->wait = MONITOR_SENSOR_MS;
+		if (m->nrec >= SENSE_LIVED)
+			m->wait = MONITOR_SENSOR_MS;
 		if (k == MONITOR_SENSE_HW) {
 			monitor_sensor_status.n = s.n;
 			memcpy(monitor_sensor_status.s, s.s, sizeof(s.s));
@@ -3876,10 +4029,11 @@ void
 monitor_sense_uevent(void)
 {
 	monitor_bat_ask = 1;	/* its reader, a fresh read */
+	monitor_bat_there = -1;	/* a battery come or gone */
 }
 
 void
-monitor_sense_step(const char *sysroot, int ms, int late_ms,
+monitor_sense_step(const char *sysroot, int ms, int late_ms, int policy,
     struct monitor_sense_view *v)
 {
 	struct pollfd	pfd[MONITOR_SENSE_KINDS];
@@ -3889,7 +4043,7 @@ monitor_sense_step(const char *sysroot, int ms, int late_ms,
 
 	monitor_sense_root = sysroot;
 	monitor_sense_late = late_ms > 0 ? late_ms : MONITOR_BAT_LATE_MS;
-	monitor_sense_judge = 1;
+	monitor_sense_judge = policy != 0;
 	do {
 		for (k = 0; k < MONITOR_SENSE_KINDS; k++)
 			if (monitor_sense[k].pid != -1 &&
@@ -3927,6 +4081,12 @@ monitor_sense_step(const char *sysroot, int ms, int late_ms,
 }
 
 void
+monitor_sense_cage_fail(int fail)
+{
+	monitor_sense_cage_fails = fail != 0;
+}
+
+void
 monitor_sense_stop(void)
 {
 	int	k, st;
@@ -3941,7 +4101,7 @@ monitor_sense_stop(void)
 		monitor_sense[k].pid = -1;
 		monitor_sense[k].fd = -1;
 		monitor_sense[k].status = -1;
-		monitor_sense[k].rec = 0;
+		monitor_sense[k].nrec = 0;
 		monitor_sense[k].down_said = monitor_sense[k].cage_said = 0;
 		monitor_sense[k].next = 0;
 		monitor_sense[k].wait = MONITOR_SENSOR_MS;
@@ -3951,6 +4111,8 @@ monitor_sense_stop(void)
 	monitor_sense_f8 = 0;
 	monitor_sense_alert = 0;
 	monitor_bat_judged = 0;
+	monitor_bat_there = -1;
+	monitor_sense_judge = 0;
 	memset(&monitor_sensor_status, 0, sizeof(monitor_sensor_status));
 }
 
@@ -10254,6 +10416,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 			if (readn(ctl_fd, &cmd, sizeof(cmd)) != 0) {
 				/* EOF — compositor closed its end. */
 				child_gone = 1;
+				monitor_sense_set_f8(0);	/* its F8 with it */
 				kill_all_sessions();
 				break;
 			}
@@ -10279,6 +10442,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		} else if (pfd[0].revents & (POLLHUP | POLLERR)) {
 			/* Compositor died — kill all sessions and exit. */
 			child_gone = 1;
+			monitor_sense_set_f8(0);	/* its F8 with it */
 			kill_all_sessions();
 			break;
 		}

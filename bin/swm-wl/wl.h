@@ -503,7 +503,8 @@ const struct input_rec	*input_recs(int *);
  */
 struct keys_settings;
 void	settings_now(struct keys_settings *s);
-int	settings_set(const struct keys_settings *s, char *err, size_t len);
+int	settings_set(const struct keys_settings *s,
+	    void (*told)(int, const char *));
 
 /* What F9 says: the compositor's name, version and build (main.c). */
 extern const char	*buildstr;
@@ -627,6 +628,8 @@ int	bus_session_send_scroll(struct bus_session *, uint64_t surface_id,
 	    uint64_t delta_discrete);
 int	bus_session_send_close(struct bus_session *, uint64_t surface_id);
 struct bus_session *bus_session_for_name(const char *name);
+/* One whose CREATE is out, not yet up; NULL none (wl_session.c). */
+struct bus_session *bus_session_starting(const char *name);
 int	session_bus_end(const char *name);
 /*
  * May a window of this session (NULL: a native, host window) sit on

@@ -347,8 +347,9 @@ $(B)/test_session: test_session.c fail_on.h $(B)/ignore_term $(B)/vmjail_probe $
 $(B)/test_driver: $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) $(B)/ignore_term
 
 # Links libkeys too: privsep_screen_verify pulls in the monitor (privsep.o),
-# which holds the world master through libkeys.
-$(B)/test_helper_wire: $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT)
+# which holds the world master through libkeys; and libbus: a WIFI reply's
+# check (privsep_async_wifi) validates its join.
+$(B)/test_helper_wire: $(LIBSESSION) $(LIBKEYS) $(LIBBUS) $(LIBCOMPAT)
 $(B)/test_helper_wire: private CFLAGS += -DSWMTOOL_TEST='"$(abspath \
     $(B))/swmtool-test"' -DSWMTOOL_NOKEY='"$(abspath $(B))/swmtool-nokey"'
 

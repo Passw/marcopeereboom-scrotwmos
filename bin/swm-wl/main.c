@@ -426,6 +426,33 @@ privsep_monitor_hup_handler(int fd, uint32_t mask, void *data)
 	return (0);
 }
 
+/* Calls that failed before they were sent: their dones, from the loop. */
+static void
+privsep_monitor_flush(void *data)
+{
+	(void)data;
+	privsep_async_flush();
+}
+
+/* One failed: its done from an idle source, never inside its asker. */
+static void
+privsep_monitor_defer(void)
+{
+	if (wl_event_loop_add_idle(wl_display_get_event_loop(wl_dpy),
+	    privsep_monitor_flush, NULL) == NULL)
+		warnx("privsep: a failed call's answer not scheduled");
+}
+
+/* The stream to the monitor dead: said, raised; it is used no more. */
+static void
+privsep_monitor_dead(void)
+{
+	warnx("privsep: the stream to the monitor is out of step: no "
+	    "panel, session start or unlock through it");
+	guru_raise(ALERT_DOM0_MONITOR, ALERT_OBJ_NONE, NULL, 1);
+	guru_refresh();
+}
+
 /* A reply to come, or none: the monitor's end watched readable, or not. */
 static void
 privsep_monitor_watch(int on)
@@ -3592,7 +3619,8 @@ action_spawn_custom(const char *name)
 		 * session flipped to none by a reload while it was -- must
 		 * not fall through to the host.
 		 */
-		bs = bus_session_for_name(cs->name);
+		if ((bs = bus_session_for_name(cs->name)) == NULL)
+			bs = bus_session_starting(cs->name);
 		/*
 		 * A session that is down -- ended from F2, or its daemon
 		 * gone -- starts again here, the way the boot starts it
@@ -3616,8 +3644,10 @@ action_spawn_custom(const char *name)
 			else {
 				warnx("spawn_custom: session %s is down; "
 				    "starting it again", cs->name);
-				if (session_bus_launch(cs) == 0)
-					bs = bus_session_for_name(cs->name);
+				if (session_bus_launch(cs) == 0 &&
+				    (bs = bus_session_for_name(cs->name)) ==
+				    NULL)
+					bs = bus_session_starting(cs->name);
 			}
 		}
 		if (bs == NULL && (cs->daemon_path != NULL ||
@@ -6724,25 +6754,54 @@ settings_now(struct keys_settings *s)
 		s->uplink = KEYS_SET_UPLINK_WIRED;
 }
 
-int
-settings_set(const struct keys_settings *s, char *err, size_t len)
+/*
+ * SETTINGS SET's reply: the world's settings as saved, put to the devices,
+ * the cursor and the net VM; then the asker told (settings_set).
+ */
+static struct helper_settings	settings_req;
+static void			(*settings_told)(int, const char *);
+
+static void
+settings_set_done(int rc, const char *err, void *arg)
 {
-	struct keys_settings	w = *s;
+	void		(*told)(int, const char *) = settings_told;
+	struct keys_settings	w = settings_req.s;
 	int			i;
 	bool			mode;
 
-	if (privsep_settings(HELPER_SETTINGS_SET, &w, err, len) != 0)
+	(void)arg;
+	settings_told = NULL;
+	if (rc == 0) {
+		mode = w.uplink != settings.uplink;
+		settings = w;
+		for (i = 0; i < input_nrec; i++)
+			if (!input_rec[i].gone && !input_rec[i].refused &&
+			    input_rec[i].dev != NULL)
+				settings_device(input_rec[i].dev);
+		cursor_size(settings_cursor());
+		/* The net VM told only of its own: F12's rows are not its. */
+		if (mode)
+			trunk_mode_again();
+	}
+	if (told != NULL)
+		told(rc == 0 ? 0 : -1, err);
+}
+
+/*
+ * The world's settings s saved by the monitor, never waited on: 0 asked
+ * (told(0 or -1, why) once it answered, never before this returns), or
+ * -1 (one still out), told nothing.
+ */
+int
+settings_set(const struct keys_settings *s, void (*told)(int, const char *))
+{
+	if (settings_told != NULL || privsep_async_pending(settings_set_done))
 		return (-1);
-	mode = w.uplink != settings.uplink;
-	settings = w;
-	for (i = 0; i < input_nrec; i++)
-		if (!input_rec[i].gone && !input_rec[i].refused &&
-		    input_rec[i].dev != NULL)
-			settings_device(input_rec[i].dev);
-	cursor_size(settings_cursor());
-	/* The net VM told only of its own: F12's rows are not its. */
-	if (mode)
-		trunk_mode_again();
+	memset(&settings_req, 0, sizeof(settings_req));
+	settings_req.mode = HELPER_SETTINGS_SET;
+	settings_req.s = *s;
+	settings_told = told;
+	privsep_async_settings(&settings_req, settings_set_done, NULL);
 	return (0);
 }
 
@@ -6839,14 +6898,96 @@ lid_closed(void)
 	return (false);
 }
 
+/*
+ * A device wired, or not: refused, it is not wired to the seat or cursor,
+ * so its events reach nothing; kept, a keyboard does F11's acts.
+ */
+static void
+new_input_wire(struct wlr_input_device *device, bool kept, bool refused)
+{
+	if (refused) {
+		warnx("input: REFUSED runtime hotplug '%s' (allow_hotplug=0)",
+		    device->name != NULL ? device->name : "(unnamed)");
+		return;
+	}
+
+	switch (device->type) {
+	case WLR_INPUT_DEVICE_KEYBOARD:
+		new_keyboard(device, kept ? KEY_KEPT : KEY_REAL);
+		break;
+	case WLR_INPUT_DEVICE_POINTER:
+		wlr_cursor_attach_input_device(cursor, device);
+		settings_device(device);
+		break;
+#ifdef SWM_DOM0
+	case WLR_INPUT_DEVICE_SWITCH:
+		new_switch(device);
+		break;
+#endif
+	default:
+		break;
+	}
+
+	/* Always advertise pointer + keyboard capabilities. */
+	wlr_seat_set_capabilities(seat,
+	    WL_SEAT_CAPABILITY_POINTER | WL_SEAT_CAPABILITY_KEYBOARD);
+}
+
+#ifdef SWM_DOM0
+/*
+ * A device held for its DEVICE CHECK: not wired till the
+ * monitor answers, never waited on.  Its destroy before the answer drops
+ * the answer: the device is gone, nothing is wired.
+ */
+struct input_held {
+	struct wlr_input_device	*device;
+	struct wl_listener	 destroy;
+	bool			 gone;
+};
+
+static void
+input_held_gone(struct wl_listener *listener, void *data)
+{
+	struct input_held	*h = wl_container_of(listener, h, destroy);
+
+	(void)data;
+	h->gone = true;
+	h->device = NULL;
+	wl_list_remove(&h->destroy.link);
+}
+
+/* DEVICE CHECK's answer: kept, or not; the device wired, or refused. */
+static void
+input_held_done(int rc, const char *err, void *arg)
+{
+	struct input_held	*h = arg;
+	bool			 kept, refused;
+	int			 i;
+
+	(void)err;
+	if (h->gone) {
+		free(h);
+		return;
+	}
+	wl_list_remove(&h->destroy.link);
+	kept = rc == 0;
+	refused = !allow_hotplug && !kept;
+	for (i = 0; i < input_nrec; i++)
+		if (!input_rec[i].gone && input_rec[i].dev == h->device)
+			input_rec[i].refused = refused;
+	new_input_wire(h->device, kept, refused);
+	free(h);
+}
+#endif
+
 static void
 new_input_handler(struct wl_listener *listener, void *data)
 {
-#ifdef SWM_DOM0
-#endif
 	struct wlr_input_device	*device = data;
 	const char		*sys = NULL;
-	bool			 kept, refused;
+#ifdef SWM_DOM0
+	struct input_held	*h;
+#endif
 
 	(void)listener;
 
@@ -6875,39 +7016,30 @@ new_input_handler(struct wl_listener *listener, void *data)
 	 * unaffected, and keeps no keyboard.
 	 */
 #ifdef SWM_DOM0
-	kept = swm_is_pid1 && sys != NULL &&
-	    privsep_device(sys, HELPER_DEVICE_CHECK, 0) == 0;
-	refused = swm_is_pid1 && !allow_hotplug && !kept;
-#else
-	kept = refused = false;
-#endif
-	input_rec_add(device, sys, refused);
-	if (refused) {
-		warnx("input: REFUSED runtime hotplug '%s' (allow_hotplug=0)",
-		    device->name != NULL ? device->name : "(unnamed)");
+	/*
+	 * The monitor asked, never waited on: the device held, shown refused
+	 * till the answer (input_held_done).  One that cannot be held (no
+	 * memory): refused, failing closed.
+	 */
+	if (swm_is_pid1 && sys != NULL) {
+		input_rec_add(device, sys, true);
+		if ((h = calloc(1, sizeof(*h))) == NULL) {
+			new_input_wire(device, false, !allow_hotplug);
+			return;
+		}
+		h->device = device;
+		h->destroy.notify = input_held_gone;
+		wl_signal_add(&device->events.destroy, &h->destroy);
+		privsep_async_device(sys, HELPER_DEVICE_CHECK, 0,
+		    input_held_done, h);
 		return;
 	}
-
-	switch (device->type) {
-	case WLR_INPUT_DEVICE_KEYBOARD:
-		new_keyboard(device, kept ? KEY_KEPT : KEY_REAL);
-		break;
-	case WLR_INPUT_DEVICE_POINTER:
-		wlr_cursor_attach_input_device(cursor, device);
-		settings_device(device);
-		break;
-#ifdef SWM_DOM0
-	case WLR_INPUT_DEVICE_SWITCH:
-		new_switch(device);
-		break;
+	input_rec_add(device, sys, swm_is_pid1 && !allow_hotplug);
+	new_input_wire(device, false, swm_is_pid1 && !allow_hotplug);
+#else
+	input_rec_add(device, sys, false);
+	new_input_wire(device, false, false);
 #endif
-	default:
-		break;
-	}
-
-	/* Always advertise pointer + keyboard capabilities. */
-	wlr_seat_set_capabilities(seat,
-	    WL_SEAT_CAPABILITY_POINTER | WL_SEAT_CAPABILITY_KEYBOARD);
 }
 
 /*
@@ -10419,9 +10551,13 @@ main(int argc, char **argv)
 		    0, privsep_monitor_hup_handler, NULL);
 		if (privsep_watch_source == NULL)
 			warnx("failed to watch privsep monitor fd");
-		else
+		else {
 			privsep_async_watch = privsep_monitor_watch;
+			privsep_async_dead = privsep_monitor_dead;
+		}
 	}
+	/* A call not sent fails from the loop, a monitor or none. */
+	privsep_async_defer = privsep_monitor_defer;
 
 	/*
 	 * Force X11 backend when running under X11.  If WAYLAND_DISPLAY is
@@ -11058,8 +11194,13 @@ main(int argc, char **argv)
 	 */
 	startup_incomplete = 0;
 
-	/* Main event loop. */
+	/*
+	 * Main event loop.  A call to the monitor that waits is refused in it
+	 * (privsep_sync_refused): each is sent, its reply taken as it comes.
+	 */
+	privsep_sync_refused = 1;
 	wl_display_run(wl_dpy);
+	privsep_sync_refused = 0;
 
 	/*
 	 * Stop spawned app trees and sessions first, the display still
@@ -11077,6 +11218,7 @@ main(int argc, char **argv)
 	if (sighup_source != NULL)
 		wl_event_source_remove(sighup_source);
 	privsep_async_watch = NULL;
+	privsep_async_defer = NULL;
 	if (privsep_watch_source != NULL)
 		wl_event_source_remove(privsep_watch_source);
 	privsep_watch_source = NULL;

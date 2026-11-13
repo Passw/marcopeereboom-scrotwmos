@@ -42,6 +42,9 @@
 
 #include <sys/socket.h>
 
+/* privsep_answer's, and a check's: the stream lost, nothing after it whole. */
+#define PRIVSEP_LOST	(-2)
+
 /* Maximum sessions the compositor tracks. */
 #define MAX_PRIVSEP_SESSIONS	32
 
@@ -114,7 +117,12 @@ recv_resp(int ctl_fd, struct helper_resp *resp, int *bus_fd, int *frame_fd)
 	return (0);
 }
 
-/* The command op and its body (blen 0 for none) sent: 0, or -1. */
+static void	privsep_mark_dead(const char *);
+
+/*
+ * The command op and its body (blen 0 for none) sent: 0, or -1 with the
+ * stream dead -- a command half written puts it out of step.
+ */
 static int
 privsep_send(uint32_t op, const void *body, size_t blen)
 {
@@ -126,8 +134,10 @@ privsep_send(uint32_t op, const void *body, size_t blen)
 	cmd.op = op;
 	if (write_exact(privsep_monitor_fd, &cmd, sizeof(cmd), NULL) != 0 ||
 	    (blen > 0 &&
-	    write_exact(privsep_monitor_fd, body, blen, NULL) != 0))
+	    write_exact(privsep_monitor_fd, body, blen, NULL) != 0)) {
+		privsep_mark_dead("a command not sent whole");
 		return (-1);
+	}
 	return (0);
 }
 
@@ -135,8 +145,9 @@ privsep_send(uint32_t op, const void *body, size_t blen)
  * The answer to the command sent before, read whole so the stream stays
  * in step -- a descriptor it carries closed, an error's words into err --
  * and its record into reply (rlen 0 for none) when it answered 0.  The
- * monitor's status: 0, or its refusal, said in err; -1 when it did not
- * answer, or answered badly, with why in err: the stream is lost then.
+ * monitor's status: 0, or its refusal, said in err (-1 a refusal with
+ * words alone); PRIVSEP_LOST when it did not answer, or answered badly,
+ * with why in err: the stream is lost then.
  */
 static int
 privsep_answer(void *reply, size_t rlen, char *err, size_t errlen)
@@ -147,13 +158,13 @@ privsep_answer(void *reply, size_t rlen, char *err, size_t errlen)
 
 	if (recv_resp(privsep_monitor_fd, &resp, &fd, NULL) != 0) {
 		(void)snprintf(err, errlen, "monitor not answering");
-		return (-1);
+		return (PRIVSEP_LOST);
 	}
 	if (fd >= 0)
 		(void)close(fd);
 	if (resp.magic != HELPER_MAGIC_RESP || resp.errlen > HELPER_ERR_MAX) {
 		(void)snprintf(err, errlen, "bad monitor answer");
-		return (-1);
+		return (PRIVSEP_LOST);
 	}
 	/* Its words or its record cut short: it went away mid-answer. */
 	if ((resp.errlen > 0 &&
@@ -161,7 +172,7 @@ privsep_answer(void *reply, size_t rlen, char *err, size_t errlen)
 	    (resp.status == 0 && resp.errlen == 0 && rlen > 0 &&
 	    read_exact(privsep_monitor_fd, reply, rlen, NULL) != 0)) {
 		(void)snprintf(err, errlen, "monitor not answering");
-		return (-1);
+		return (PRIVSEP_LOST);
 	}
 	if (resp.status == 0 && resp.errlen == 0)
 		return (0);
@@ -172,49 +183,117 @@ privsep_answer(void *reply, size_t rlen, char *err, size_t errlen)
 }
 
 /*
- * One call to the monitor: op with its body (blen 0 for none), every
- * reply still to come for a call not waited on taken first
- * (privsep_async_drain), then its answer (privsep_answer).  Returns the
- * monitor's status: 0, or its refusal, said in err; -1 when it could not
- * be asked, did not answer, or answered badly, with why in err.
+ * The stream to the monitor dead (privsep.h): a reply lost or out of
+ * step, a command half written.  Nothing after it comes whole, so it is
+ * used no more: every call queued fails, every call after is refused,
+ * and the compositor is told once (privsep_async_dead).
+ */
+static int	privsep_dead;
+void		(*privsep_async_dead)(void);
+static void	privsep_fail_queued(const char *);
+
+static void
+privsep_mark_dead(const char *why)
+{
+	if (privsep_dead)
+		return;
+	privsep_dead = 1;
+	warnx("driver-privsep: the stream to the monitor is out of step "
+	    "(%s): used no more", why);
+	privsep_fail_queued("the stream to the monitor is dead");
+	if (privsep_async_dead != NULL)
+		privsep_async_dead();
+}
+
+int
+privsep_stream_dead(void)
+{
+	return (privsep_dead);
+}
+
+/*
+ * A sync call from the compositor's loop (privsep.h): refused once
+ * privsep_sync_refused is set, with no exception.  Each op refused said
+ * once.
+ */
+int		privsep_sync_refused;
+
+static int
+privsep_sync_ok(uint32_t op, char *err, size_t errlen)
+{
+	static uint64_t	said;
+
+	if (privsep_dead) {
+		(void)snprintf(err, errlen, "the stream to the monitor is "
+		    "dead");
+		return (0);
+	}
+	if (!privsep_sync_refused)
+		return (1);
+	if (op < 64 && (said & (1ULL << op)) == 0) {
+		said |= 1ULL << op;
+		warnx("driver-privsep: op %u: a call that waits, from the loop: "
+		    "refused", op);
+	}
+	(void)snprintf(err, errlen, "a call that waits, refused in the loop");
+	return (0);
+}
+
+/*
+ * One call to the monitor, waited on (out of the loop alone): op with
+ * its body (blen 0 for none), every reply still to come for a call not
+ * waited on taken first (privsep_async_drain), then its answer
+ * (privsep_answer).  Returns the monitor's status: 0, or its refusal,
+ * said in err; -1 when it could not be asked (refused in the loop, the
+ * stream dead), did not answer, or answered badly, with why in err.
  */
 static int
 privsep_call(uint32_t op, const void *body, size_t blen, void *reply,
     size_t rlen, char *err, size_t errlen)
 {
+	int	rc;
 
 	if (privsep_monitor_fd < 0) {
 		(void)snprintf(err, errlen, "no monitor");
 		return (-1);
 	}
+	if (!privsep_sync_ok(op, err, errlen))
+		return (-1);
 	privsep_async_drain();
-	if (privsep_send(op, body, blen) != 0) {
+	if (privsep_dead || privsep_send(op, body, blen) != 0) {
 		(void)snprintf(err, errlen, "monitor not answering");
 		return (-1);
 	}
-	return (privsep_answer(reply, rlen, err, errlen));
+	rc = privsep_answer(reply, rlen, err, errlen);
+	if (rc == PRIVSEP_LOST)
+		privsep_mark_dead(err);
+	return (rc == PRIVSEP_LOST ? -1 : rc);
 }
 
 /*
  * GPU_TOP's reply after its head, in t: the engines, the owners and the
  * processes, as many as the head says, each bound first; the names made
- * NUL-terminated.  0, or -1 with *t zeroed.
+ * NUL-terminated.  0, -1 refused, or PRIVSEP_LOST its rest not read or a
+ * count past its bound (so not read: out of step); *t
+ * zeroed but for 0.
  */
 static int
-privsep_gpu_top_rest(struct helper_gpu_top *t)
+privsep_gpu_top_rest(void *out, uint32_t arg, char *err, size_t errlen)
 {
-	uint32_t	i;
+	struct helper_gpu_top	*t = out;
+	uint32_t		 i;
 
+	(void)arg;
 	if (t->neng > HELPER_GPU_ENGINES || t->n > HELPER_GPU_OWNERS ||
 	    t->nc > HELPER_GPU_PROCS)
-		goto bad;
+		goto lost;	/* its rest not read: out of step */
 	if (read_exact(privsep_monitor_fd, t->eng, t->neng * sizeof(t->eng[0]),
 	    NULL) != 0 || read_exact(privsep_monitor_fd, t->o, t->n *
 	    sizeof(t->o[0]), NULL) != 0 || read_exact(privsep_monitor_fd, t->p,
 	    t->nc * sizeof(t->p[0]), NULL) != 0) {
-		warnx("driver-privsep: GPU_TOP: monitor not answering");
+		(void)snprintf(err, errlen, "monitor not answering");
 		memset(t, 0, sizeof(*t));
-		return (-1);
+		return (PRIVSEP_LOST);
 	}
 	for (i = 0; i < t->neng; i++)
 		t->eng[i].name[HELPER_GPU_ENGINE_NAME - 1] = '\0';
@@ -233,66 +312,156 @@ privsep_gpu_top_rest(struct helper_gpu_top *t)
 	}
 	return (0);
 bad:
-	warnx("driver-privsep: bad gpu-top response");
+	(void)snprintf(err, errlen, "bad gpu-top response");
 	memset(t, 0, sizeof(*t));
 	return (-1);
+lost:
+	(void)snprintf(err, errlen, "a gpu-top count past its bound");
+	memset(t, 0, sizeof(*t));
+	return (PRIVSEP_LOST);
 }
 
 /*
  * The calls not waited on (privsep.h): each one sent, then queued, its
  * reply taken in order -- the monitor answers one command at a time --
  * as the monitor's end turns readable (privsep_async_take, from the
- * compositor's loop), its done called then.  privsep_async_watch, set by
- * the compositor, is told when the queue fills from empty (1) and when it
- * empties (0).  A sync call takes every reply still queued first, as its
- * own answer comes after them.
+ * compositor's loop): read into out (rlen of it; osize zeroed first) and
+ * checked (check, with carg), or read whole by reader (CREATE's, which
+ * carries descriptors); then done called with darg.  One that could not
+ * be sent -- no monitor, the stream dead, the queue full, its request
+ * refused here -- fails all the same, later: put on privsep_failq, its
+ * done called from privsep_async_flush, which privsep_async_defer, the
+ * compositor's, runs from an idle source; so a done never runs inside
+ * the handler that asked.  privsep_async_watch, set by the compositor,
+ * is told when the queue fills from empty (1) and when it empties (0).
  */
-#define PRIVSEP_ASYNC_MAX	4
-static struct privsep_async {
+#define PRIVSEP_ASYNC_MAX	16
+typedef int	(*privsep_check_fn)(void *, uint32_t, char *, size_t);
+struct privsep_async {
 	uint32_t	 op;
 	void		*out;
+	size_t		 osize;
+	size_t		 rlen;
+	privsep_check_fn check;
+	privsep_check_fn reader;
+	uint32_t	 carg;
 	privsep_done_fn	 done;
-} privsep_q[PRIVSEP_ASYNC_MAX];
-static int		 privsep_qn;
-void			(*privsep_async_watch)(int);
+	void		*darg;
+	char		 why[64];	/* a failed one's */
+};
+static struct privsep_async	privsep_q[PRIVSEP_ASYNC_MAX];
+static int			privsep_qn;
+static struct privsep_async	privsep_failq[PRIVSEP_ASYNC_MAX * 2];
+static int			privsep_failn;
+void				(*privsep_async_watch)(int);
+void				(*privsep_async_defer)(void);
 
-static int
-privsep_async_call(uint32_t op, const void *body, size_t blen, void *out,
-    privsep_done_fn done)
+/* a, not sent, failed later with why; its out zeroed then. */
+static void
+privsep_async_fail(const struct privsep_async *a, const char *why)
 {
-	if (privsep_monitor_fd < 0 || privsep_qn == PRIVSEP_ASYNC_MAX ||
-	    privsep_send(op, body, blen) != 0)
-		return (-1);
-	privsep_q[privsep_qn].op = op;
-	privsep_q[privsep_qn].out = out;
-	privsep_q[privsep_qn].done = done;
+	struct privsep_async	*f;
+
+	if (privsep_failn == (int)(sizeof(privsep_failq) /
+	    sizeof(privsep_failq[0]))) {
+		/* No room even to fail it later: the queue, at once. */
+		privsep_async_flush();
+	}
+	f = &privsep_failq[privsep_failn++];
+	*f = *a;
+	(void)strlcpy(f->why, why, sizeof(f->why));
+	if (privsep_failn == 1 && privsep_async_defer != NULL)
+		privsep_async_defer();
+}
+
+/* Every call queued, failed later: the stream is dead. */
+static void
+privsep_fail_queued(const char *why)
+{
+	while (privsep_qn > 0) {
+		privsep_async_fail(&privsep_q[0], why);
+		memmove(&privsep_q[0], &privsep_q[1], (size_t)(privsep_qn -
+		    1) * sizeof(privsep_q[0]));
+		privsep_qn--;
+	}
+	if (privsep_async_watch != NULL)
+		privsep_async_watch(0);
+}
+
+void
+privsep_async_flush(void)
+{
+	struct privsep_async	a;
+
+	while (privsep_failn > 0) {
+		a = privsep_failq[0];
+		memmove(&privsep_failq[0], &privsep_failq[1],
+		    (size_t)(privsep_failn - 1) * sizeof(privsep_failq[0]));
+		privsep_failn--;
+		if (a.osize > 0)
+			memset(a.out, 0, a.osize);
+		a.done(-1, a.why, a.darg);
+	}
+}
+
+/* a's op with its body sent and a queued; else failed later with why. */
+static void
+privsep_async_queue(const struct privsep_async *a, const void *body,
+    size_t blen)
+{
+	if (privsep_monitor_fd < 0) {
+		privsep_async_fail(a, "no monitor");
+		return;
+	}
+	if (privsep_dead) {
+		privsep_async_fail(a, "the stream to the monitor is dead");
+		return;
+	}
+	if (privsep_qn == PRIVSEP_ASYNC_MAX) {
+		privsep_async_fail(a, "busy: too many calls out");
+		return;
+	}
+	if (privsep_send(a->op, body, blen) != 0) {
+		privsep_async_fail(a, "monitor not answering");
+		return;
+	}
+	privsep_q[privsep_qn] = *a;
 	if (privsep_qn++ == 0 && privsep_async_watch != NULL)
 		privsep_async_watch(1);
-	return (0);
 }
 
-int
-privsep_async_gpu_top(struct helper_gpu_top *t, uint32_t what,
-    privsep_done_fn done)
+static void
+privsep_async_call(uint32_t op, const void *body, size_t blen, void *out,
+    size_t osize, size_t rlen, privsep_check_fn check, uint32_t carg,
+    privsep_done_fn done, void *darg)
 {
-	struct helper_gpu_top_req	req;
+	struct privsep_async	a;
 
-	memset(&req, 0, sizeof(req));
-	req.what = what;
-	return (privsep_async_call(HELPER_OP_GPU_TOP, &req, sizeof(req), t,
-	    done));
+	memset(&a, 0, sizeof(a));
+	a.op = op;
+	a.out = out;
+	a.osize = osize;
+	a.rlen = rlen;
+	a.check = check;
+	a.carg = carg;
+	a.done = done;
+	a.darg = darg;
+	privsep_async_queue(&a, body, blen);
 }
 
-int
-privsep_async_sensor_status(struct helper_sensor_status *s, uint32_t f8,
-    privsep_done_fn done)
+/* A call refused before it was sent: failed later with why. */
+static void
+privsep_async_refuse(privsep_done_fn done, void *darg, void *out,
+    size_t osize, const char *why)
 {
-	struct helper_sensor_req	req;
+	struct privsep_async	a;
 
-	memset(&req, 0, sizeof(req));
-	req.f8 = f8 != 0;
-	return (privsep_async_call(HELPER_OP_SENSOR_STATUS, &req, sizeof(req),
-	    s, done));
+	memset(&a, 0, sizeof(a));
+	a.out = out;
+	a.osize = osize;
+	a.done = done;
+	a.darg = darg;
+	privsep_async_fail(&a, why);
 }
 
 int
@@ -303,9 +472,18 @@ privsep_async_pending(privsep_done_fn done)
 	for (i = 0; i < privsep_qn; i++)
 		if (privsep_q[i].done == done)
 			return (1);
+	for (i = 0; i < privsep_failn; i++)
+		if (privsep_failq[i].done == done)
+			return (1);
 	return (0);
 }
 
+/*
+ * The head's reply: its answer, then its check (or its reader).  A
+ * stream lost -- no answer, a bad one, a reply's rest not read or out of
+ * its bounds -- kills the stream (privsep_mark_dead): this call and every
+ * one queued after it fail with -1.
+ */
 int
 privsep_async_take(void)
 {
@@ -313,59 +491,47 @@ privsep_async_take(void)
 	char			err[HELPER_ERR_MAX + 1];
 	int			rc;
 
-	err[0] = '\0';	/* none: said already */
-	if (privsep_qn == 0) {
+	privsep_async_flush();
+	if (privsep_qn == 0 || privsep_dead) {
 		if (privsep_async_watch != NULL)
 			privsep_async_watch(0);
-		return (0);
+		return (privsep_dead ? -1 : 0);
 	}
 	a = privsep_q[0];
 	memmove(&privsep_q[0], &privsep_q[1], (size_t)(privsep_qn - 1) *
 	    sizeof(privsep_q[0]));
 	if (--privsep_qn == 0 && privsep_async_watch != NULL)
 		privsep_async_watch(0);
-	if (a.op == HELPER_OP_GPU_TOP) {
-		memset(a.out, 0, sizeof(struct helper_gpu_top));
-		rc = privsep_answer(a.out, HELPER_GPU_TOP_HEAD, err,
-		    sizeof(err));
-		if (rc == 0 && privsep_gpu_top_rest(a.out) != 0)
-			rc = 1;
-	} else {
-		memset(a.out, 0, sizeof(struct helper_sensor_status));
-		rc = privsep_answer(a.out, sizeof(struct helper_sensor_status),
-		    err, sizeof(err));
-		if (rc == 0 && helper_sensor_status_ok(a.out) != 0) {
-			(void)snprintf(err, sizeof(err), "bad sensor-status "
-			    "response");
-			rc = 1;
-		}
+	err[0] = '\0';
+	if (a.osize > 0)
+		memset(a.out, 0, a.osize);
+	if (a.reader != NULL)
+		rc = a.reader(a.out, a.carg, err, sizeof(err));
+	else {
+		rc = privsep_answer(a.out, a.rlen, err, sizeof(err));
+		if (rc == 0 && a.check != NULL)
+			rc = a.check(a.out, a.carg, err, sizeof(err));
 	}
-	if (rc != 0) {
-		if (err[0] != '\0')
-			warnx("driver-privsep: %s: %s", a.op ==
-			    HELPER_OP_GPU_TOP ? "GPU_TOP" : "SENSOR_STATUS", err);
-		memset(a.out, 0, a.op == HELPER_OP_GPU_TOP ?
-		    sizeof(struct helper_gpu_top) :
-		    sizeof(struct helper_sensor_status));
-	}
-	a.done(rc == 0 ? 0 : -1);
-	/* The stream lost: no reply queued after it comes whole. */
-	if (rc == -1 && privsep_qn > 0) {
-		while (privsep_qn > 0) {
-			a = privsep_q[--privsep_qn];
-			a.done(-1);
-		}
-		if (privsep_async_watch != NULL)
-			privsep_async_watch(0);
-	}
-	return (rc == 0 ? 1 : -1);
+	if (rc < 0 && a.osize > 0)
+		memset(a.out, 0, a.osize);
+	if (rc < 0 && err[0] != '\0')
+		warnx("driver-privsep: op %u: %s", a.op, err);
+	if (rc == PRIVSEP_LOST)
+		privsep_mark_dead(err[0] != '\0' ? err : "a reply lost");
+	a.done(rc == PRIVSEP_LOST ? -1 : rc, err, a.darg);
+	if (rc != PRIVSEP_LOST)
+		return (1);
+	privsep_async_flush();
+	return (-1);
 }
 
+/* Out of the loop alone (a sync call): every reply taken, every fail. */
 void
 privsep_async_drain(void)
 {
-	while (privsep_qn > 0)
+	while (privsep_qn > 0 && !privsep_dead)
 		(void)privsep_async_take();
+	privsep_async_flush();
 }
 
 /* ------------------------------------------------------------------ */
@@ -383,162 +549,244 @@ privsep_driver_init(void)
 	return (0);
 }
 
+/*
+ * CREATE's answer, read whole (a privsep_check_fn as a reader): its
+ * status, its words, and with 0 the session's pid and its descriptors --
+ * the bus's, and a VM's frame channel (doc/design-vm-frames.md, decision
+ * 3), kept only for a VM (kind), and only when it is a connected
+ * SOCK_SEQPACKET end that takes descriptors.  The session recorded by
+ * c->name.  0, -1 refused (why in err, nothing open), or PRIVSEP_LOST.
+ */
+static int
+create_reader(void *out, uint32_t kind, char *err, size_t errlen)
+{
+	struct privsep_create_answer	*c = out;
+	struct privsep_entry		*entry;
+	struct helper_resp		 resp;
+	char				 msg[HELPER_ERR_MAX + 1];
+	int				 bus_fd, frame_fd, rv = -1;
+
+	c->pid = -1;
+	c->bus_fd = c->frame_fd = -1;
+	if (recv_resp(privsep_monitor_fd, &resp, &bus_fd, &frame_fd) != 0) {
+		(void)snprintf(err, errlen, "monitor not answering");
+		return (PRIVSEP_LOST);
+	}
+	if (frame_fd >= 0 && (kind != SESSION_KIND_VM ||
+	    !net_sock_ok(frame_fd, 1))) {
+		(void)close(frame_fd);
+		frame_fd = -1;
+	}
+	if (resp.magic != HELPER_MAGIC_RESP || resp.errlen > HELPER_ERR_MAX) {
+		(void)snprintf(err, errlen, "bad monitor answer");
+		rv = PRIVSEP_LOST;
+		goto out;
+	}
+	msg[0] = '\0';
+	if (resp.errlen > 0 &&
+	    read_exact(privsep_monitor_fd, msg, resp.errlen, NULL) != 0) {
+		(void)snprintf(err, errlen, "monitor not answering");
+		rv = PRIVSEP_LOST;
+		goto out;
+	}
+	msg[resp.errlen] = '\0';
+	if (resp.status != 0) {
+		(void)snprintf(err, errlen, "monitor error: %s", msg);
+		goto out;
+	}
+	if (bus_fd < 0) {
+		(void)snprintf(err, errlen, "no bus fd in response");
+		goto out;
+	}
+	/*
+	 * Validate pid -- kill(0) signals the process group, kill(-1)
+	 * signals all processes.  Both are catastrophic if they leak
+	 * through to a later destroy path.
+	 */
+	if (resp.pid <= 0) {
+		(void)snprintf(err, errlen, "invalid pid in response: %d",
+		    (int)resp.pid);
+		goto out;
+	}
+	if ((entry = alloc_entry()) == NULL) {
+		(void)snprintf(err, errlen, "max sessions reached");
+		goto out;
+	}
+	(void)strlcpy(entry->name, c->name, sizeof(entry->name));
+	entry->session_pid = (pid_t)resp.pid;
+	entry->active = 1;
+	c->pid = (pid_t)resp.pid;
+	c->bus_fd = bus_fd;
+	c->frame_fd = frame_fd;
+	return (0);
+out:
+	if (bus_fd >= 0)
+		(void)close(bus_fd);
+	if (frame_fd >= 0)
+		(void)close(frame_fd);
+	return (rv);
+}
+
+/* CREATE's body for cfg: its header and string table, one buffer. */
+static uint8_t *
+create_body(struct session_config *cfg, size_t *len, char *err,
+    size_t errlen)
+{
+	struct helper_req	 hdr;
+	uint8_t			*strtab, *b;
+	size_t			 strtab_len;
+
+	if (cfg->name == NULL || cfg->name[0] == '\0') {
+		(void)snprintf(err, errlen, "session name required");
+		return (NULL);
+	}
+	if (helper_req_serialize(cfg, &hdr, &strtab, &strtab_len) != 0) {
+		(void)snprintf(err, errlen, "serialize failed");
+		return (NULL);
+	}
+	if ((b = malloc(sizeof(hdr) + strtab_len)) == NULL) {
+		free(strtab);
+		(void)snprintf(err, errlen, "out of memory");
+		return (NULL);
+	}
+	memcpy(b, &hdr, sizeof(hdr));
+	if (strtab_len > 0)
+		memcpy(b + sizeof(hdr), strtab, strtab_len);
+	free(strtab);
+	*len = sizeof(hdr) + strtab_len;
+	return (b);
+}
+
+/* The driver's create, waited on: out of the loop alone (privsep_call's). */
 static pid_t
 privsep_create(struct session_config *cfg)
 {
-	struct privsep_entry	*entry;
-	struct helper_cmd	 cmd;
-	struct helper_req	 hdr;
-	struct helper_resp	 resp;
-	uint8_t			*strtab;
-	size_t			 strtab_len;
-	char			 errbuf[HELPER_ERR_MAX + 1];
-	int			 bus_fd, frame_fd;
-
-	if (cfg->name == NULL || cfg->name[0] == '\0') {
-		warnx("driver-privsep: session name required");
-		return (-1);
-	}
+	struct privsep_create_answer	 c;
+	uint8_t				*b;
+	size_t				 len;
+	char				 err[HELPER_ERR_MAX + 1];
+	int				 rc;
 
 	if (privsep_monitor_fd < 0) {
 		warnx("driver-privsep: no monitor connection");
 		return (-1);
 	}
-
-	entry = alloc_entry();
-	if (entry == NULL) {
-		warnx("driver-privsep: max sessions reached");
+	if (!privsep_sync_ok(HELPER_OP_CREATE, err, sizeof(err)) ||
+	    (b = create_body(cfg, &len, err, sizeof(err))) == NULL) {
+		warnx("driver-privsep: create: %s", err);
 		return (-1);
 	}
-
-	/* Serialize config for the wire. */
-	if (helper_req_serialize(cfg, &hdr, &strtab, &strtab_len) != 0) {
-		warnx("driver-privsep: serialize failed");
-		return (-1);
-	}
-
 	privsep_async_drain();	/* their replies come first */
-	/* Send command header + request + string table. */
-	memset(&cmd, 0, sizeof(cmd));
-	cmd.magic = HELPER_MAGIC_REQ;
-	cmd.version = HELPER_VERSION;
-	cmd.op = HELPER_OP_CREATE;
-
-	if (write_exact(privsep_monitor_fd, &cmd, sizeof(cmd), NULL) != 0 ||
-	    write_exact(privsep_monitor_fd, &hdr, sizeof(hdr), NULL) != 0 ||
-	    (strtab_len > 0 &&
-	    write_exact(privsep_monitor_fd, strtab, strtab_len,
-	    NULL) != 0)) {
+	rc = privsep_dead ? -1 : privsep_send(HELPER_OP_CREATE, b, len);
+	free(b);
+	if (rc != 0) {
 		warnx("driver-privsep: failed to send create request");
-		free(strtab);
 		return (-1);
 	}
-	free(strtab);
-
-	/* Receive response with bus_fd via SCM_RIGHTS. */
-	if (recv_resp(privsep_monitor_fd, &resp, &bus_fd, &frame_fd) != 0) {
-		warnx("driver-privsep: failed to receive response");
+	memset(&c, 0, sizeof(c));
+	(void)strlcpy(c.name, cfg->name, sizeof(c.name));
+	rc = create_reader(&c, (uint32_t)cfg->kind, err, sizeof(err));
+	if (rc == PRIVSEP_LOST)
+		privsep_mark_dead(err);
+	if (rc != 0) {
+		warnx("driver-privsep: create: %s", err);
 		return (-1);
 	}
-
-	/*
-	 * The second, a VM's frame channel (doc/design-vm-frames.md,
-	 * its design): kept only for a VM, and only when it is a connected
-	 * SOCK_SEQPACKET end that takes descriptors; otherwise closed.  The
-	 * monitor sends one only for a VM on a 3D path, the path its own
-	 * choice (gpu_vmm_path), which reaches this side no other way.
-	 */
-	if (frame_fd >= 0 && (cfg->kind != SESSION_KIND_VM ||
-	    !net_sock_ok(frame_fd, 1))) {
-		(void)close(frame_fd);
-		frame_fd = -1;
-	}
-
-	if (resp.magic != HELPER_MAGIC_RESP) {
-		warnx("driver-privsep: bad response magic");
-		if (bus_fd >= 0)
-			(void)close(bus_fd);
-		if (frame_fd >= 0)
-			(void)close(frame_fd);
-		return (-1);
-	}
-
-	if (resp.status != 0) {
-		/* Close any spurious fds. */
-		if (bus_fd >= 0)
-			(void)close(bus_fd);
-		if (frame_fd >= 0)
-			(void)close(frame_fd);
-		/* errlen > HELPER_ERR_MAX would desync the stream. */
-		if (resp.errlen > HELPER_ERR_MAX) {
-			warnx("driver-privsep: error response too large: %u",
-			    resp.errlen);
-			return (-1);
-		}
-		errbuf[0] = '\0';
-		if (resp.errlen > 0)
-			(void)read_exact(privsep_monitor_fd, errbuf,
-			    resp.errlen, NULL);
-		errbuf[resp.errlen] = '\0';
-		warnx("driver-privsep: monitor error: %s", errbuf);
-		return (-1);
-	}
-
-	if (bus_fd < 0) {
-		warnx("driver-privsep: no bus fd in response");
-		return (-1);
-	}
-
-	/*
-	 * Validate pid — kill(0) signals the process group,
-	 * kill(-1) signals all processes.  Both are catastrophic
-	 * if they leak through to a later destroy path.
-	 */
-	if (resp.pid <= 0) {
-		warnx("driver-privsep: invalid pid in response: %d",
-		    (int)resp.pid);
-		(void)close(bus_fd);
-		if (frame_fd >= 0)
-			(void)close(frame_fd);
-		return (-1);
-	}
-
-	(void)strlcpy(entry->name, cfg->name, sizeof(entry->name));
-	entry->session_pid = (pid_t)resp.pid;
-	entry->active = 1;
-
-	cfg->bus_fd = bus_fd;
-	cfg->gfx_frame = frame_fd >= 0 ? frame_fd : 0;
-
-	return ((pid_t)resp.pid);
+	cfg->bus_fd = c.bus_fd;
+	cfg->gfx_frame = c.frame_fd >= 0 ? c.frame_fd : 0;
+	return (c.pid);
 }
 
+void
+privsep_async_create(struct session_config *cfg,
+    struct privsep_create_answer *c, privsep_done_fn done, void *arg)
+{
+	struct privsep_async	 a;
+	uint8_t			*b;
+	size_t			 len;
+	char			 err[HELPER_ERR_MAX + 1];
+
+	memset(c, 0, sizeof(*c));
+	c->pid = -1;
+	c->bus_fd = c->frame_fd = -1;
+	if (cfg->name != NULL)
+		(void)strlcpy(c->name, cfg->name, sizeof(c->name));
+	if ((b = create_body(cfg, &len, err, sizeof(err))) == NULL) {
+		privsep_async_refuse(done, arg, NULL, 0, err);
+		return;
+	}
+	memset(&a, 0, sizeof(a));
+	a.op = HELPER_OP_CREATE;
+	a.out = c;
+	a.reader = create_reader;
+	a.carg = (uint32_t)cfg->kind;
+	a.done = done;
+	a.darg = arg;
+	privsep_async_queue(&a, b, len);
+	free(b);
+}
+
+/* DESTROY's body for name: 0, or -1 (no such session). */
+static int
+destroy_body(struct helper_destroy *d, const char *name, int timeout_ms)
+{
+	struct privsep_entry	*entry;
+
+	if ((entry = find_entry(name)) == NULL) {
+		warnx("driver-privsep: unknown session: %s", name);
+		return (-1);
+	}
+	memset(d, 0, sizeof(*d));
+	d->pid = entry->session_pid;
+	d->timeout_ms = timeout_ms;
+	(void)strlcpy(d->name, name, sizeof(d->name));
+	entry->active = 0;
+	return (0);
+}
+
+/* The driver's destroy, waited on: out of the loop alone. */
 static int
 privsep_destroy(pid_t pid, const char *name, int timeout_ms)
 {
-	struct privsep_entry	*entry;
 	struct helper_destroy	 dreq;
 	char			 err[HELPER_ERR_MAX + 1];
 
 	(void)pid;
-
-	entry = find_entry(name);
-	if (entry == NULL) {
-		warnx("driver-privsep: unknown session: %s", name);
+	if (destroy_body(&dreq, name, timeout_ms) != 0)
 		return (-1);
-	}
-
-	memset(&dreq, 0, sizeof(dreq));
-	dreq.pid = entry->session_pid;
-	dreq.timeout_ms = timeout_ms;
-	(void)strlcpy(dreq.name, name, sizeof(dreq.name));
-	entry->active = 0;
 	if (privsep_call(HELPER_OP_DESTROY, &dreq, sizeof(dreq), NULL, 0, err,
 	    sizeof(err)) != 0) {
 		warnx("driver-privsep: destroy: %s", err);
 		return (-1);
 	}
 	return (0);
+}
+
+/* DESTROY's answer, not waited on: a failure said, by its name (arg). */
+static void
+destroy_done(int rc, const char *err, void *arg)
+{
+	char	*name = arg;
+
+	if (rc != 0)
+		warnx("driver-privsep: destroy %s: %s", name, err);
+	free(name);
+}
+
+void
+privsep_async_destroy(const char *name, int timeout_ms)
+{
+	struct helper_destroy	 dreq;
+	char			*n;
+
+	if (destroy_body(&dreq, name, timeout_ms) != 0)
+		return;
+	if ((n = strdup(name)) == NULL) {
+		warn("driver-privsep: destroy %s", name);
+		return;
+	}
+	privsep_async_call(HELPER_OP_DESTROY, &dreq, sizeof(dreq), NULL, 0, 0,
+	    NULL, 0, destroy_done, n);
 }
 
 static int
@@ -565,6 +813,7 @@ privsep_screen_verify(const char *pass)
 	struct helper_screen_verify	body;
 	struct helper_resp		resp;
 	static int			warned_noverif;
+	char				why[64];
 	int				bus_fd, rv = -1;
 
 	if (pass == NULL)
@@ -579,6 +828,10 @@ privsep_screen_verify(const char *pass)
 		return (-1);
 	}
 
+	if (!privsep_sync_ok(HELPER_OP_SCREEN_VERIFY, why, sizeof(why)))
+		return (-1);
+	if (privsep_dead)
+		return (-1);
 	privsep_async_drain();	/* their replies come first */
 	memset(&cmd, 0, sizeof(cmd));
 	cmd.magic = HELPER_MAGIC_REQ;
@@ -596,6 +849,7 @@ privsep_screen_verify(const char *pass)
 	    write_exact(privsep_monitor_fd, &body, sizeof(body),
 	    NULL) != 0) {
 		explicit_bzero(&body, sizeof(body));
+		privsep_mark_dead("a screen-verify not sent whole");
 		warnx("driver-privsep: failed to send screen-verify request");
 		return (-1);
 	}
@@ -604,18 +858,21 @@ privsep_screen_verify(const char *pass)
 	/* Reply carries no fd and no error string, just the status. */
 	if (recv_resp(privsep_monitor_fd, &resp, &bus_fd, NULL) != 0) {
 		warnx("driver-privsep: failed to receive screen-verify response");
+		privsep_mark_dead("no screen-verify answer");
 		return (-1);
 	}
 	if (bus_fd >= 0)
 		(void)close(bus_fd);
 	if (resp.magic != HELPER_MAGIC_RESP) {
 		warnx("driver-privsep: bad screen-verify response magic");
+		privsep_mark_dead("a bad screen-verify answer");
 		return (-1);
 	}
 	/* The reply carries no error text; any is a desynced stream. */
 	if (resp.errlen != 0) {
 		warnx("driver-privsep: screen-verify response has errlen %u",
 		    resp.errlen);
+		privsep_mark_dead("a screen-verify answer with words");
 		return (-1);
 	}
 
@@ -623,38 +880,36 @@ privsep_screen_verify(const char *pass)
 	return (rv);
 }
 
-/*
- * The F3 panel's lines: LOG_TAIL, of boot (0 this one, 1 the one before,
- * up to HELPER_LOG_BOOTS - 1; one past, -1 and nothing sent), the page
- * of user records before end (0: all) that hold match (NULL is ""; cut
- * to fit) and end back before the last, oldest first, into *t.  0, or
- * -1 with *t zeroed (no monitor, a broken reply).  n is capped at
- * HELPER_LOG_LINES and at total - back, and each line is made
- * NUL-terminated here whatever came.
- */
-int
-privsep_log_tail(uint32_t boot, uint64_t end, uint32_t back,
-    const char *match, struct helper_log_tail *t)
-{
-	struct helper_log_req	req;
-	uint32_t		i, max;
-	char			err[HELPER_ERR_MAX + 1];
+static int	tm_session(char out[SESSION_NAME_MAX], const char *);
 
-	memset(t, 0, sizeof(*t));
+/*
+ * Each reply's check, the sync call's and the one not waited on
+ * (privsep_check_fn): out as it came, carg what its request said; its
+ * strings ended; 0, or -1 with out zeroed and why in err.
+ */
+static int
+log_tail_req(struct helper_log_req *req, uint32_t boot, uint64_t end,
+    uint32_t back, const char *match)
+{
 	if (boot >= HELPER_LOG_BOOTS)
 		return (-1);
-	memset(&req, 0, sizeof(req));
-	req.end = end;
-	req.back = back;
-	req.boot = boot;
+	memset(req, 0, sizeof(*req));
+	req->end = end;
+	req->back = back;
+	req->boot = boot;
 	if (match != NULL)
-		(void)strlcpy(req.match, match, sizeof(req.match));
-	if (privsep_call(HELPER_OP_LOG_TAIL, &req, sizeof(req), t, sizeof(*t),
-	    err, sizeof(err)) != 0) {
-		warnx("driver-privsep: LOG_TAIL: %s", err);
-		memset(t, 0, sizeof(*t));
-		return (-1);
-	}
+		(void)strlcpy(req->match, match, sizeof(req->match));
+	return (0);
+}
+
+static int
+log_tail_check(void *out, uint32_t back, char *err, size_t errlen)
+{
+	struct helper_log_tail	*t = out;
+	uint32_t		 i, max;
+
+	(void)err;
+	(void)errlen;
 	if (t->n > HELPER_LOG_LINES)
 		t->n = HELPER_LOG_LINES;
 	max = t->total > back ? t->total - back : 0;
@@ -665,24 +920,13 @@ privsep_log_tail(uint32_t boot, uint64_t end, uint32_t back,
 	return (0);
 }
 
-/*
- * The F5 panel's network: NET_STATUS, into *s.  0, or -1 with *s zeroed
- * (no monitor, a broken reply, a state out of range, a pad not 0, a Wi-Fi
- * reason with no card named).  The names, the
- * ports' too, are made NUL-terminated and ndns capped here whatever came.
- */
-int
-privsep_net_status(struct helper_net_status *s)
+static int
+net_status_check(void *out, uint32_t arg, char *err, size_t errlen)
 {
-	char	err[HELPER_ERR_MAX + 1];
-	int	i, j;
+	struct helper_net_status	*s = out;
+	int				 i, j;
 
-	memset(s, 0, sizeof(*s));
-	if (privsep_call(HELPER_OP_NET_STATUS, NULL, 0, s, sizeof(*s), err,
-	    sizeof(err)) != 0) {
-		warnx("driver-privsep: NET_STATUS: %s", err);
-		return (-1);
-	}
+	(void)arg;
 	if (s->uplink < HELPER_NET_UPLINK_NONE ||
 	    s->uplink > HELPER_NET_UPLINK_MAX ||
 	    s->wifi == HELPER_NET_UPLINK_NONE ||
@@ -698,11 +942,8 @@ privsep_net_status(struct helper_net_status *s)
 	    s->measure_fail > HELPER_NICM_STEP_MAX ||
 	    (s->measure_step == HELPER_NICM_STEP_FAILED) !=
 	    (s->measure_fail != 0) || s->measure_ends > HELPER_DISK_SESSIONS ||
-	    (s->measure_ends != 0 && s->measure_step != HELPER_NICM_STEP_OK)) {
-		warnx("driver-privsep: bad net-status response");
-		memset(s, 0, sizeof(*s));
-		return (-1);
-	}
+	    (s->measure_ends != 0 && s->measure_step != HELPER_NICM_STEP_OK))
+		goto bad;
 	s->up.name[HELPER_NET_NAME - 1] = '\0';
 	s->up.with[HELPER_NET_NAME - 1] = '\0';
 	s->wifi_card.name[HELPER_NET_NAME - 1] = '\0';
@@ -715,37 +956,27 @@ privsep_net_status(struct helper_net_status *s)
 		for (j = 0; j < i && s->nic_at[j] != s->nic_at[i]; j++)
 			;
 		if ((uint32_t)i < s->nnic ? !VFIO_PLACE_OK(s->nic_at[i]) ||
-		    j < i : s->nic_at[i] != 0) {
-			warnx("driver-privsep: bad net-status response");
-			memset(s, 0, sizeof(*s));
-			return (-1);
-		}
+		    j < i : s->nic_at[i] != 0)
+			goto bad;
 	}
 	for (i = 0; i < HELPER_NET_PORTS; i++)
 		s->port_name[i][SESSION_NAME_MAX - 1] = '\0';
 	if (s->ndns > HELPER_NET_DNS)
 		s->ndns = HELPER_NET_DNS;
 	return (0);
+bad:
+	(void)snprintf(err, errlen, "bad net-status response");
+	memset(s, 0, sizeof(*s));
+	return (-1);
 }
 
-/*
- * The F6 panel's sessions' images: DISK_STATUS, into *s.  0, or -1 with
- * *s zeroed (no monitor, a broken reply, an n or an nimg past its bound
- * or the counts apart, a kind out of range).  The names are made
- * NUL-terminated here whatever came.
- */
-int
-privsep_disk_status(struct helper_disk_status *s)
+static int
+disk_status_check(void *out, uint32_t arg, char *err, size_t errlen)
 {
-	uint32_t	i, nimg = 0;
-	char		err[HELPER_ERR_MAX + 1];
+	struct helper_disk_status	*s = out;
+	uint32_t			 i, nimg = 0;
 
-	memset(s, 0, sizeof(*s));
-	if (privsep_call(HELPER_OP_DISK_STATUS, NULL, 0, s, sizeof(*s), err,
-	    sizeof(err)) != 0) {
-		warnx("driver-privsep: DISK_STATUS: %s", err);
-		return (-1);
-	}
+	(void)arg;
 	if (s->n > HELPER_DISK_SESSIONS)
 		goto bad;
 	for (i = 0; i < s->n; i++) {
@@ -762,9 +993,268 @@ privsep_disk_status(struct helper_disk_status *s)
 		goto bad;
 	return (0);
 bad:
-	warnx("driver-privsep: bad disk-status response");
+	(void)snprintf(err, errlen, "bad disk-status response");
 	memset(s, 0, sizeof(*s));
 	return (-1);
+}
+
+static int
+sensor_status_check(void *out, uint32_t arg, char *err, size_t errlen)
+{
+	(void)arg;
+	if (helper_sensor_status_ok(out) == 0)
+		return (0);
+	(void)snprintf(err, errlen, "bad sensor-status response");
+	memset(out, 0, sizeof(struct helper_sensor_status));
+	return (-1);
+}
+
+static int
+gpu_status_reply_check(void *out, uint32_t arg, char *err, size_t errlen)
+{
+	(void)arg;
+	if (gpu_status_check(out) == 0)
+		return (0);
+	(void)snprintf(err, errlen, "a gpu-status reply refused");
+	memset(out, 0, sizeof(struct helper_gpu_status));
+	return (-1);
+}
+
+static int
+gpu_roms_reply_check(void *out, uint32_t arg, char *err, size_t errlen)
+{
+	(void)arg;
+	if (gpu_roms_check(out) == 0)
+		return (0);
+	(void)snprintf(err, errlen, "a gpu-roms reply refused");
+	memset(out, 0, sizeof(struct helper_gpu_roms));
+	return (-1);
+}
+
+static int
+fw_status_check(void *out, uint32_t arg, char *err, size_t errlen)
+{
+	struct helper_fw_status	*s = out;
+	uint32_t		 i;
+
+	(void)arg;
+	if (s->n > HELPER_FWS)
+		goto bad;
+	for (i = 0; i < s->n; i++) {
+		s->f[i].what[HELPER_FW_WHAT - 1] = '\0';
+		s->f[i].ver[HELPER_FW_VER - 1] = '\0';
+		s->f[i].about[HELPER_FW_ABOUT - 1] = '\0';
+		if (s->f[i].what[0] == '\0')
+			goto bad;
+	}
+	return (0);
+bad:
+	(void)snprintf(err, errlen, "bad fw-status response");
+	memset(s, 0, sizeof(*s));
+	return (-1);
+}
+
+/*
+ * SLEEP's line into msg: the monitor's why on a sleep, else its refusal
+ * (already in msg) with "sleep refused: " or "sleep: " cut.
+ */
+static void
+sleep_msg(char *msg, size_t len, char *why)
+{
+	size_t	cut;
+
+	if (why != NULL) {
+		why[HELPER_SLEEP_WHY - 1] = '\0';
+		(void)snprintf(msg, len, "%s", why);
+		return;
+	}
+	cut = strncmp(msg, "sleep refused: ", 15) == 0 ? 6 :
+	    strncmp(msg, "sleep: ", 7) == 0 ? 7 : 0;
+	memmove(msg, msg + cut, strlen(msg + cut) + 1);
+}
+
+static int
+tm_status_check(void *out, uint32_t arg, char *err, size_t errlen)
+{
+	struct helper_tm_status	*s = out;
+	uint32_t		 i;
+
+	(void)arg;
+	if (s->nfree > HELPER_TM_FREES || s->npoints > HELPER_TM_POINTS ||
+	    s->src > HELPER_TM_SRC_F11 || s->place.state >
+	    HELPER_PLACE_ABSENT || s->make > HELPER_TM_MAKE_REFUSED ||
+	    s->ndisks > HELPER_TM_DISKS || s->open > HELPER_TM_OPEN_REFUSED ||
+	    s->nopened > HELPER_TM_OPENED ||
+	    s->look > HELPER_TM_OPEN_REFUSED ||
+	    s->nversions > HELPER_TM_POINTS || s->look_done > s->look_of)
+		goto bad;
+	s->place.last[sizeof(s->place.last) - 1] = '\0';
+	s->make_why[sizeof(s->make_why) - 1] = '\0';
+	s->open_why[sizeof(s->open_why) - 1] = '\0';
+	s->look_why[sizeof(s->look_why) - 1] = '\0';
+	for (i = 0; i < s->nversions; i++)
+		if (s->versions[i].kind > HELPER_TM_KIND_OTHER ||
+		    s->versions[i].what < HELPER_TM_WHAT_CHANGED ||
+		    s->versions[i].what > HELPER_TM_WHAT_OLDEST)
+			goto bad;
+	for (i = 0; i < s->ndisks; i++)
+		s->disks[i].name[sizeof(s->disks[i].name) - 1] = '\0';
+	return (0);
+bad:
+	(void)snprintf(err, errlen, "bad TM_STATUS response");
+	memset(s, 0, sizeof(*s));
+	return (-1);
+}
+
+static int
+tm_list_req(struct helper_tm_list *b, const char *session, int share,
+    const char *path, uint32_t off, char *err, size_t errlen)
+{
+	memset(b, 0, sizeof(*b));
+	if (tm_session(b->session, session) != 0 ||
+	    strlcpy(b->path, path, sizeof(b->path)) >= sizeof(b->path)) {
+		(void)snprintf(err, errlen, "the name or the path is too long");
+		return (-1);
+	}
+	b->off = off;
+	b->share = share != 0;
+	return (0);
+}
+
+/* Being read: nothing in it yet, r->reading kept, asked again the next tick. */
+static int
+tm_list_check(void *out, uint32_t arg, char *err, size_t errlen)
+{
+	struct helper_tm_rows	*r = out;
+	uint32_t		 i;
+
+	(void)arg;
+	if (r->reading != 0) {
+		memset(r, 0, sizeof(*r));
+		r->reading = 1;
+		return (0);
+	}
+	if (r->n > HELPER_TM_ROWS || r->n > r->count) {
+		memset(r, 0, sizeof(*r));
+		(void)snprintf(err, errlen, "bad monitor answer");
+		return (-1);
+	}
+	for (i = 0; i < r->n; i++) {
+		if (r->row[i].kind < HELPER_TM_KIND_FILE ||
+		    r->row[i].kind > HELPER_TM_KIND_OTHER) {
+			memset(r, 0, sizeof(*r));
+			(void)snprintf(err, errlen, "a bad answer from the "
+			    "monitor");
+			return (-1);
+		}
+		r->row[i].name[sizeof(r->row[i].name) - 1] = '\0';
+	}
+	return (0);
+}
+
+/* WIFI's reply: its mode the asked one, its join a good one (CHOOSE). */
+static int
+wifi_check(void *out, uint32_t mode, char *err, size_t errlen)
+{
+	struct helper_wifi	*b = out;
+
+	if (b->mode != mode || b->zero != 0 || (mode == HELPER_WIFI_CHOOSE &&
+	    bus_msg_validate_net_wifi_join(&b->join) != 0)) {
+		explicit_bzero(b, sizeof(*b));
+		(void)snprintf(err, errlen, "bad monitor answer");
+		return (-1);
+	}
+	return (0);
+}
+
+/* SETTINGS' reply: its mode the asked one, its settings good ones. */
+static int
+settings_check(void *out, uint32_t mode, char *err, size_t errlen)
+{
+	struct helper_settings	*b = out;
+
+	if (b->mode != mode || b->zero != 0 || !keys_settings_ok(&b->s)) {
+		memset(b, 0, sizeof(*b));
+		(void)snprintf(err, errlen, "bad monitor answer");
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * The F3 panel's lines: LOG_TAIL, of boot (0 this one, 1 the one before,
+ * up to HELPER_LOG_BOOTS - 1; one past, -1 and nothing sent), the page
+ * of user records before end (0: all) that hold match (NULL is ""; cut
+ * to fit) and end back before the last, oldest first, into *t.  0, or
+ * -1 with *t zeroed (no monitor, a broken reply).  n is capped at
+ * HELPER_LOG_LINES and at total - back, and each line is made
+ * NUL-terminated here whatever came.
+ */
+int
+privsep_log_tail(uint32_t boot, uint64_t end, uint32_t back,
+    const char *match, struct helper_log_tail *t)
+{
+	struct helper_log_req	req;
+	char			err[HELPER_ERR_MAX + 1];
+
+	memset(t, 0, sizeof(*t));
+	if (log_tail_req(&req, boot, end, back, match) != 0)
+		return (-1);
+	if (privsep_call(HELPER_OP_LOG_TAIL, &req, sizeof(req), t, sizeof(*t),
+	    err, sizeof(err)) != 0) {
+		warnx("driver-privsep: LOG_TAIL: %s", err);
+		memset(t, 0, sizeof(*t));
+		return (-1);
+	}
+	return (log_tail_check(t, back, err, sizeof(err)));
+}
+
+/*
+ * The F5 panel's network: NET_STATUS, into *s.  0, or -1 with *s zeroed
+ * (no monitor, a broken reply, a state out of range, a pad not 0, a Wi-Fi
+ * reason with no card named).  The names, the
+ * ports' too, are made NUL-terminated and ndns capped here whatever came.
+ */
+int
+privsep_net_status(struct helper_net_status *s)
+{
+	char	err[HELPER_ERR_MAX + 1];
+
+	memset(s, 0, sizeof(*s));
+	if (privsep_call(HELPER_OP_NET_STATUS, NULL, 0, s, sizeof(*s), err,
+	    sizeof(err)) != 0) {
+		warnx("driver-privsep: NET_STATUS: %s", err);
+		return (-1);
+	}
+	if (net_status_check(s, 0, err, sizeof(err)) != 0) {
+		warnx("driver-privsep: %s", err);
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * The F6 panel's sessions' images: DISK_STATUS, into *s.  0, or -1 with
+ * *s zeroed (no monitor, a broken reply, an n or an nimg past its bound
+ * or the counts apart, a kind out of range).  The names are made
+ * NUL-terminated here whatever came.
+ */
+int
+privsep_disk_status(struct helper_disk_status *s)
+{
+	char		err[HELPER_ERR_MAX + 1];
+
+	memset(s, 0, sizeof(*s));
+	if (privsep_call(HELPER_OP_DISK_STATUS, NULL, 0, s, sizeof(*s), err,
+	    sizeof(err)) != 0) {
+		warnx("driver-privsep: DISK_STATUS: %s", err);
+		return (-1);
+	}
+	if (disk_status_check(s, 0, err, sizeof(err)) != 0) {
+		warnx("driver-privsep: %s", err);
+		return (-1);
+	}
+	return (0);
 }
 
 /*
@@ -787,7 +1277,11 @@ privsep_gpu_top(struct helper_gpu_top *t, uint32_t what)
 		warnx("driver-privsep: GPU_TOP: %s", err);
 		return (-1);
 	}
-	return (privsep_gpu_top_rest(t));
+	if (privsep_gpu_top_rest(t, 0, err, sizeof(err)) != 0) {
+		warnx("driver-privsep: GPU_TOP: %s", err);
+		return (-1);
+	}
+	return (0);
 }
 
 /*
@@ -810,11 +1304,11 @@ privsep_sensor_status(struct helper_sensor_status *s, uint32_t f8)
 		warnx("driver-privsep: SENSOR_STATUS: %s", err);
 		return (-1);
 	}
-	if (helper_sensor_status_ok(s) == 0)
-		return (0);
-	warnx("driver-privsep: bad sensor-status response");
-	memset(s, 0, sizeof(*s));
-	return (-1);
+	if (sensor_status_check(s, 0, err, sizeof(err)) != 0) {
+		warnx("driver-privsep: %s", err);
+		return (-1);
+	}
+	return (0);
 }
 
 /*
@@ -832,9 +1326,8 @@ privsep_gpu_status(struct helper_gpu_status *s)
 		warnx("driver-privsep: GPU_STATUS: %s", err);
 		return (-1);
 	}
-	if (gpu_status_check(s) != 0) {
-		warnx("driver-privsep: a gpu-status reply refused");
-		memset(s, 0, sizeof(*s));
+	if (gpu_status_reply_check(s, 0, err, sizeof(err)) != 0) {
+		warnx("driver-privsep: %s", err);
 		return (-1);
 	}
 	return (0);
@@ -848,7 +1341,6 @@ privsep_gpu_status(struct helper_gpu_status *s)
 int
 privsep_fw_status(struct helper_fw_status *s)
 {
-	uint32_t	i;
 	char		err[HELPER_ERR_MAX + 1];
 
 	memset(s, 0, sizeof(*s));
@@ -857,20 +1349,11 @@ privsep_fw_status(struct helper_fw_status *s)
 		warnx("driver-privsep: FW_STATUS: %s", err);
 		return (-1);
 	}
-	if (s->n > HELPER_FWS)
-		goto bad;
-	for (i = 0; i < s->n; i++) {
-		s->f[i].what[HELPER_FW_WHAT - 1] = '\0';
-		s->f[i].ver[HELPER_FW_VER - 1] = '\0';
-		s->f[i].about[HELPER_FW_ABOUT - 1] = '\0';
-		if (s->f[i].what[0] == '\0')
-			goto bad;
+	if (fw_status_check(s, 0, err, sizeof(err)) != 0) {
+		warnx("driver-privsep: %s", err);
+		return (-1);
 	}
 	return (0);
-bad:
-	warnx("driver-privsep: bad fw-status response");
-	memset(s, 0, sizeof(*s));
-	return (-1);
 }
 
 /*
@@ -884,17 +1367,13 @@ int
 privsep_sleep(char *msg, size_t len)
 {
 	char	why[HELPER_SLEEP_WHY];
-	size_t	cut;
 
 	if (privsep_call(HELPER_OP_SLEEP, NULL, 0, why, sizeof(why), msg,
 	    len) != 0) {
-		cut = strncmp(msg, "sleep refused: ", 15) == 0 ? 6 :
-		    strncmp(msg, "sleep: ", 7) == 0 ? 7 : 0;
-		memmove(msg, msg + cut, strlen(msg + cut) + 1);
+		sleep_msg(msg, len, NULL);
 		return (-1);
 	}
-	why[sizeof(why) - 1] = '\0';
-	(void)snprintf(msg, len, "%s", why);
+	sleep_msg(msg, len, why);
 	return (0);
 }
 
@@ -916,7 +1395,6 @@ int
 privsep_tm_status(const char *session, int share, struct helper_tm_status *s)
 {
 	struct helper_tm_ask	ask;
-	uint32_t		i;
 	char			err[HELPER_ERR_MAX + 1];
 
 	memset(s, 0, sizeof(*s));
@@ -929,31 +1407,10 @@ privsep_tm_status(const char *session, int share, struct helper_tm_status *s)
 		warnx("driver-privsep: TM_STATUS: %s", err);
 		return (-1);
 	}
-	if (s->nfree > HELPER_TM_FREES || s->npoints > HELPER_TM_POINTS ||
-	    s->src > HELPER_TM_SRC_F11 || s->place.state >
-	    HELPER_PLACE_ABSENT || s->make > HELPER_TM_MAKE_REFUSED ||
-	    s->ndisks > HELPER_TM_DISKS || s->open > HELPER_TM_OPEN_REFUSED ||
-	    s->nopened > HELPER_TM_OPENED ||
-	    s->look > HELPER_TM_OPEN_REFUSED ||
-	    s->nversions > HELPER_TM_POINTS || s->look_done > s->look_of) {
-		warnx("driver-privsep: bad TM_STATUS response");
-		memset(s, 0, sizeof(*s));
+	if (tm_status_check(s, 0, err, sizeof(err)) != 0) {
+		warnx("driver-privsep: %s", err);
 		return (-1);
 	}
-	s->place.last[sizeof(s->place.last) - 1] = '\0';
-	s->make_why[sizeof(s->make_why) - 1] = '\0';
-	s->open_why[sizeof(s->open_why) - 1] = '\0';
-	s->look_why[sizeof(s->look_why) - 1] = '\0';
-	for (i = 0; i < s->nversions; i++)
-		if (s->versions[i].kind > HELPER_TM_KIND_OTHER ||
-		    s->versions[i].what < HELPER_TM_WHAT_CHANGED ||
-		    s->versions[i].what > HELPER_TM_WHAT_OLDEST) {
-			warnx("driver-privsep: bad TM_STATUS response");
-			memset(s, 0, sizeof(*s));
-			return (-1);
-		}
-	for (i = 0; i < s->ndisks; i++)
-		s->disks[i].name[sizeof(s->disks[i].name) - 1] = '\0';
 	return (0);
 }
 
@@ -968,42 +1425,16 @@ privsep_tm_list(const char *session, int share, const char *path, uint32_t off,
     struct helper_tm_rows *r, char *err, size_t errlen)
 {
 	static struct helper_tm_list	 b;
-	uint32_t			 i;
 
 	memset(r, 0, sizeof(*r));
-	memset(&b, 0, sizeof(b));
-	if (tm_session(b.session, session) != 0 ||
-	    strlcpy(b.path, path, sizeof(b.path)) >= sizeof(b.path)) {
-		(void)snprintf(err, errlen, "the name or the path is too long");
+	if (tm_list_req(&b, session, share, path, off, err, errlen) != 0)
 		return (-1);
-	}
-	b.off = off;
-	b.share = share != 0;
 	if (privsep_call(HELPER_OP_TM_LIST, &b, sizeof(b), r, sizeof(*r), err,
 	    errlen) != 0)
 		return (-1);
-	/* Being read: nothing in it yet, asked again the next tick. */
-	if (r->reading != 0) {
-		memset(r, 0, sizeof(*r));
-		r->reading = 1;
-		return (1);
-	}
-	if (r->n > HELPER_TM_ROWS || r->n > r->count) {
-		memset(r, 0, sizeof(*r));
-		(void)snprintf(err, errlen, "bad monitor answer");
+	if (tm_list_check(r, 0, err, errlen) != 0)
 		return (-1);
-	}
-	for (i = 0; i < r->n; i++) {
-		if (r->row[i].kind < HELPER_TM_KIND_FILE ||
-		    r->row[i].kind > HELPER_TM_KIND_OTHER) {
-			memset(r, 0, sizeof(*r));
-			(void)snprintf(err, errlen, "a bad answer from the "
-			    "monitor");
-			return (-1);
-		}
-		r->row[i].name[sizeof(r->row[i].name) - 1] = '\0';
-	}
-	return (0);
+	return (r->reading != 0 ? 1 : 0);
 }
 
 /* TM_SET's body b sent and answered: 0 done, or -1 the reason in err. */
@@ -1127,10 +1558,8 @@ privsep_settings(uint32_t mode, struct keys_settings *s, char *err,
 	if (privsep_call(HELPER_OP_SETTINGS, &b, sizeof(b), &b, sizeof(b), err,
 	    errlen) != 0)
 		return (-1);
-	if (b.mode != mode || b.zero != 0 || !keys_settings_ok(&b.s)) {
-		(void)snprintf(err, errlen, "bad monitor answer");
+	if (settings_check(&b, mode, err, errlen) != 0)
 		return (-1);
-	}
 	*s = b.s;
 	return (0);
 }
@@ -1151,13 +1580,7 @@ privsep_wifi(struct helper_wifi *b, char *err, size_t errlen)
 		explicit_bzero(b, sizeof(*b));
 		return (-1);
 	}
-	if (b->mode != mode || b->zero != 0 || (mode == HELPER_WIFI_CHOOSE &&
-	    bus_msg_validate_net_wifi_join(&b->join) != 0)) {
-		explicit_bzero(b, sizeof(*b));
-		(void)snprintf(err, errlen, "bad monitor answer");
-		return (-1);
-	}
-	return (0);
+	return (wifi_check(b, mode, err, errlen));
 }
 
 /*
@@ -1241,9 +1664,8 @@ privsep_gpu_roms(struct helper_gpu_roms *r)
 		memset(r, 0, sizeof(*r));
 		return (-1);
 	}
-	if (gpu_roms_check(r) != 0) {
-		warnx("driver-privsep: a gpu-roms reply refused");
-		memset(r, 0, sizeof(*r));
+	if (gpu_roms_reply_check(r, 0, err, sizeof(err)) != 0) {
+		warnx("driver-privsep: %s", err);
 		return (-1);
 	}
 	return (0);
@@ -1298,3 +1720,362 @@ const struct session_driver session_driver_privsep = {
 	.destroy	= privsep_destroy,
 	.get_bus_fd	= privsep_get_bus_fd,
 };
+
+/* ------------------------------------------------------------------ */
+/* The calls not waited on, each the sync one's request (privsep.h)   */
+/* ------------------------------------------------------------------ */
+
+/* A request refused here: done told later, -1 and why (privsep_async_refuse). */
+#define PRIVSEP_REFUSE(why)	do {					\
+	privsep_async_refuse(done, arg, NULL, 0, (why));		\
+	return;							\
+} while (0)
+
+void
+privsep_async_gpu_top(struct helper_gpu_top *t, uint32_t what,
+    privsep_done_fn done, void *arg)
+{
+	struct helper_gpu_top_req	req;
+
+	memset(&req, 0, sizeof(req));
+	req.what = what;
+	privsep_async_call(HELPER_OP_GPU_TOP, &req, sizeof(req), t,
+	    sizeof(*t), HELPER_GPU_TOP_HEAD, privsep_gpu_top_rest, 0, done,
+	    arg);
+}
+
+void
+privsep_async_sensor_status(struct helper_sensor_status *s, uint32_t f8,
+    privsep_done_fn done, void *arg)
+{
+	struct helper_sensor_req	req;
+
+	memset(&req, 0, sizeof(req));
+	req.f8 = f8 != 0;
+	privsep_async_call(HELPER_OP_SENSOR_STATUS, &req, sizeof(req),
+	    s, sizeof(*s), sizeof(*s), sensor_status_check, 0, done, arg);
+}
+
+void
+privsep_async_disk_status(struct helper_disk_status *s, privsep_done_fn done,
+    void *arg)
+{
+	privsep_async_call(HELPER_OP_DISK_STATUS, NULL, 0, s,
+	    sizeof(*s), sizeof(*s), disk_status_check, 0, done, arg);
+}
+
+void
+privsep_async_fw_status(struct helper_fw_status *s, privsep_done_fn done,
+    void *arg)
+{
+	privsep_async_call(HELPER_OP_FW_STATUS, NULL, 0, s,
+	    sizeof(*s), sizeof(*s), fw_status_check, 0, done, arg);
+}
+
+void
+privsep_async_log_tail(uint32_t boot, uint64_t end, uint32_t back,
+    const char *match, struct helper_log_tail *t, privsep_done_fn done,
+    void *arg)
+{
+	struct helper_log_req	req;
+
+	if (log_tail_req(&req, boot, end, back, match) != 0)
+		PRIVSEP_REFUSE("a name, a path or a password too long");
+	privsep_async_call(HELPER_OP_LOG_TAIL, &req, sizeof(req), t,
+	    sizeof(*t), sizeof(*t), log_tail_check, back, done, arg);
+}
+
+void
+privsep_async_net_status(struct helper_net_status *s, privsep_done_fn done,
+    void *arg)
+{
+	privsep_async_call(HELPER_OP_NET_STATUS, NULL, 0, s,
+	    sizeof(*s), sizeof(*s), net_status_check, 0, done, arg);
+}
+
+void
+privsep_async_gpu_status(struct helper_gpu_status *s, privsep_done_fn done,
+    void *arg)
+{
+	privsep_async_call(HELPER_OP_GPU_STATUS, NULL, 0, s,
+	    sizeof(*s), sizeof(*s), gpu_status_reply_check, 0, done, arg);
+}
+
+void
+privsep_async_gpu_roms(struct helper_gpu_roms *r, privsep_done_fn done,
+    void *arg)
+{
+	privsep_async_call(HELPER_OP_GPU_ROMS, NULL, 0, r,
+	    sizeof(*r), sizeof(*r), gpu_roms_reply_check, 0, done, arg);
+}
+
+void
+privsep_async_tm_status(const char *session, int share,
+    struct helper_tm_status *s, privsep_done_fn done, void *arg)
+{
+	struct helper_tm_ask	ask;
+
+	memset(&ask, 0, sizeof(ask));
+	if (tm_session(ask.session, session) != 0)
+		PRIVSEP_REFUSE("a name, a path or a password too long");
+	ask.share = share != 0;
+	privsep_async_call(HELPER_OP_TM_STATUS, &ask, sizeof(ask), s,
+	    sizeof(*s), sizeof(*s), tm_status_check, 0, done, arg);
+}
+
+void
+privsep_async_tm_list(const char *session, int share, const char *path,
+    uint32_t off, struct helper_tm_rows *r, privsep_done_fn done, void *arg)
+{
+	static struct helper_tm_list	b;
+	char				err[HELPER_ERR_MAX + 1];
+
+	if (tm_list_req(&b, session, share, path, off, err, sizeof(err)) != 0)
+		PRIVSEP_REFUSE("a name, a path or a password too long");
+	privsep_async_call(HELPER_OP_TM_LIST, &b, sizeof(b), r,
+	    sizeof(*r), sizeof(*r), tm_list_check, 0, done, arg);
+}
+
+/* TM_SET's body b, not waited on; b wiped (a place's password) once sent. */
+static void
+tm_send_async(struct helper_tm_set *b, privsep_done_fn done, void *arg)
+{
+	privsep_async_call(HELPER_OP_TM_SET, b, sizeof(*b), NULL, 0, 0, NULL, 0,
+	    done, arg);
+	explicit_bzero(b, sizeof(*b));
+}
+
+void
+privsep_async_tm_set(const char *session, int share, uint32_t mode,
+    uint32_t count, privsep_done_fn done, void *arg)
+{
+	struct helper_tm_set	b;
+
+	memset(&b, 0, sizeof(b));
+	if (tm_session(b.session, session) != 0)
+		PRIVSEP_REFUSE("a name, a path or a password too long");
+	b.mode = mode;
+	b.count = count;
+	b.share = share != 0;
+	tm_send_async(&b, done, arg);
+}
+
+void
+privsep_async_tm_point(const char *session, int share, uint32_t mode,
+    time_t hour, privsep_done_fn done, void *arg)
+{
+	struct helper_tm_set	b;
+
+	memset(&b, 0, sizeof(b));
+	if (tm_session(b.session, session) != 0)
+		PRIVSEP_REFUSE("a name, a path or a password too long");
+	b.mode = mode;
+	b.hour = mode == HELPER_TM_OPEN ? (int64_t)hour : 0;
+	b.share = share != 0;
+	tm_send_async(&b, done, arg);
+}
+
+void
+privsep_async_tm_look(const char *session, int share, const char *path,
+    privsep_done_fn done, void *arg)
+{
+	static struct helper_tm_set	b;
+
+	memset(&b, 0, sizeof(b));
+	if (tm_session(b.session, session) != 0 ||
+	    strlcpy(b.path, path, sizeof(b.path)) >= sizeof(b.path))
+		PRIVSEP_REFUSE("a name, a path or a password too long");
+	b.mode = HELPER_TM_LOOK;
+	b.share = share != 0;
+	tm_send_async(&b, done, arg);
+}
+
+void
+privsep_async_tm_place(const char *session, int share, uint64_t dev,
+    const char *pass, privsep_done_fn done, void *arg)
+{
+	struct helper_tm_set	b;
+	size_t			len = strlen(pass);
+
+	if (len == 0 || len > KEYS_SCREEN_PASS_MAX)
+		PRIVSEP_REFUSE("a name, a path or a password too long");
+	memset(&b, 0, sizeof(b));
+	if (tm_session(b.session, session) != 0)
+		PRIVSEP_REFUSE("a name, a path or a password too long");
+	b.mode = HELPER_TM_PLACE;
+	b.share = share != 0;
+	b.dev = dev;
+	b.passlen = (uint32_t)len;
+	memcpy(b.pass, pass, len);
+	tm_send_async(&b, done, arg);
+}
+
+void
+privsep_async_wifi(struct helper_wifi *b, privsep_done_fn done, void *arg)
+{
+	b->zero = 0;
+	privsep_async_call(HELPER_OP_WIFI, b, sizeof(*b), b,
+	    sizeof(*b), sizeof(*b), wifi_check, b->mode, done, arg);
+}
+
+void
+privsep_async_settings(struct helper_settings *b, privsep_done_fn done,
+    void *arg)
+{
+	b->zero = 0;
+	privsep_async_call(HELPER_OP_SETTINGS, b, sizeof(*b), b,
+	    sizeof(*b), sizeof(*b), settings_check, b->mode, done, arg);
+}
+
+/* SLEEP's reply: its line ended. */
+static int
+sleep_check(void *out, uint32_t arg, char *err, size_t errlen)
+{
+	(void)arg;
+	(void)err;
+	(void)errlen;
+	((char *)out)[HELPER_SLEEP_WHY - 1] = '\0';
+	return (0);
+}
+
+void
+privsep_async_sleep(char *why, privsep_done_fn done,
+    void *arg)
+{
+	privsep_async_call(HELPER_OP_SLEEP, NULL, 0, why,
+	    HELPER_SLEEP_WHY, HELPER_SLEEP_WHY, sleep_check, 0, done, arg);
+}
+
+void
+privsep_sleep_line(char *msg, size_t len, const char *err)
+{
+	(void)snprintf(msg, len, "%s", err);
+	sleep_msg(msg, len, NULL);
+}
+
+void
+privsep_async_device(const char *name, uint32_t mode, uint32_t id,
+    privsep_done_fn done, void *arg)
+{
+	struct helper_device	body;
+
+	memset(&body, 0, sizeof(body));
+	body.mode = mode;
+	body.id = id;
+	if (strlcpy(body.name, name, sizeof(body.name)) >= sizeof(body.name))
+		PRIVSEP_REFUSE("a name, a path or a password too long");
+	privsep_async_call(HELPER_OP_DEVICE, &body, sizeof(body), NULL,
+	    0, 0, NULL, 0, done, arg);
+}
+
+void
+privsep_async_screen_scene(const char *const *names, size_t n,
+    privsep_done_fn done, void *arg)
+{
+	struct helper_screen_scene	*body;
+	size_t				 i;
+
+	if (n > HELPER_SCENE_NAMES || (body = calloc(1, sizeof(*body))) == NULL)
+		PRIVSEP_REFUSE("too many names, or no memory");
+	body->n = (uint32_t)n;
+	for (i = 0; i < n; i++)
+		if (strlcpy(body->name[i], names[i], sizeof(body->name[i])) >=
+		    sizeof(body->name[i])) {
+			free(body);
+			PRIVSEP_REFUSE("a name too long");
+		}
+	privsep_async_call(HELPER_OP_SCREEN_SCENE, body, sizeof(*body), NULL, 0,
+	    0, NULL, 0, done, arg);
+	free(body);
+}
+
+void
+privsep_async_gpu_approve(const char *addr, uint16_t vendor, uint16_t device,
+    privsep_done_fn done, void *arg)
+{
+	struct helper_gpu_approve	body;
+
+	memset(&body, 0, sizeof(body));
+	if (strlcpy(body.addr, addr, sizeof(body.addr)) >= sizeof(body.addr))
+		PRIVSEP_REFUSE("a name, a path or a password too long");
+	body.vendor = vendor;
+	body.device = device;
+	privsep_async_call(HELPER_OP_GPU_APPROVE, &body, sizeof(body),
+	    NULL, 0, 0, NULL, 0, done, arg);
+}
+
+void
+privsep_async_gpu_revoke(const struct helper_gpu_rom *rom,
+    privsep_done_fn done, void *arg)
+{
+	struct helper_gpu_revoke	body;
+
+	memset(&body, 0, sizeof(body));
+	if (strlcpy(body.addr, rom->addr, sizeof(body.addr)) >=
+	    sizeof(body.addr))
+		PRIVSEP_REFUSE("a name, a path or a password too long");
+	body.vendor = rom->vendor;
+	body.device = rom->device;
+	body.subvendor = rom->subvendor;
+	body.subdevice = rom->subdevice;
+	body.kind = rom->kind;
+	privsep_async_call(HELPER_OP_GPU_REVOKE, &body, sizeof(body),
+	    NULL, 0, 0, NULL, 0, done, arg);
+}
+
+void
+privsep_async_nic_measure(uint32_t act, const char *addr, uint16_t vendor,
+    uint16_t device, privsep_done_fn done, void *arg)
+{
+	struct helper_nic_measure	body;
+
+	memset(&body, 0, sizeof(body));
+	if (strlcpy(body.addr, addr, sizeof(body.addr)) >= sizeof(body.addr))
+		PRIVSEP_REFUSE("a name, a path or a password too long");
+	body.act = act;
+	body.vendor = vendor;
+	body.device = device;
+	privsep_async_call(HELPER_OP_NIC_MEASURE, &body, sizeof(body),
+	    NULL, 0, 0, NULL, 0, done, arg);
+}
+
+static int	privsep_noverif_said;
+
+void
+privsep_async_screen_verify(const char *pass, privsep_done_fn done,
+    void *arg)
+{
+	struct helper_screen_verify	body;
+
+	if (privsep_monitor_fd < 0) {
+		/* Fail closed, but say why once: no monitor, no verifier. */
+		if (!privsep_noverif_said)
+			warnx("driver-privsep: no screen verifier "
+			    "(no monitor)");
+		privsep_noverif_said = 1;
+		PRIVSEP_REFUSE("no monitor");
+	}
+	memset(&body, 0, sizeof(body));
+	if (pass == NULL ||
+	    strlcpy(body.pass, pass, sizeof(body.pass)) >= sizeof(body.pass)) {
+		explicit_bzero(&body, sizeof(body));
+		PRIVSEP_REFUSE("no password, or one too long");
+	}
+	privsep_async_call(HELPER_OP_SCREEN_VERIFY, &body, sizeof(body), NULL,
+	    0, 0, NULL, 0, done, arg);
+	explicit_bzero(&body, sizeof(body));
+}
+
+
+/*
+ * The unit tests' alone, between their cases: a dead stream forgotten,
+ * both queues empty.  The compositor never calls it: a dead stream is
+ * never used again.
+ */
+void
+privsep_async_test_revive(void)
+{
+	privsep_dead = 0;
+	privsep_qn = 0;
+	privsep_failn = 0;
+}

@@ -166,6 +166,14 @@
 #define ALERT_CURSOR_PLANE	ALERT_CODE(0, ALERT_S_DOM0, 2, 1)
 
 /*
+ * The compositor's stream to the monitor out of step (driver_privsep.c,
+ * privsep_stream_dead): a reply lost, or a command half written.  It is
+ * used no more: no panel reads the monitor, no session starts or ends
+ * through it, the lock's password is never checked.  The compositor's.
+ */
+#define ALERT_DOM0_MONITOR	ALERT_CODE(0, ALERT_S_DOM0, 3, 1)
+
+/*
  * A held GPU that an allowed row would give a VM failed the gate's check
  * N (doc/gpu.md, the gate), its first: it is given to no VM.  Raised at
  * boot, once each.  Its object is the GPU (alert_gpu_obj), its name ".".

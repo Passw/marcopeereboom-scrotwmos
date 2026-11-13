@@ -284,27 +284,117 @@ struct helper_sensor_status;
 int	privsep_sensor_status(struct helper_sensor_status *, uint32_t f8);
 
 /*
- * The calls each second, never waited on (driver_privsep.c): F2's
- * GPU_TOP and F8's SENSOR_STATUS, sent, their replies taken in order as
- * the monitor's end turns readable, from the compositor's loop
- * (privsep_async_take: 1 one taken, 0 none queued, -1 the stream lost),
- * done called then with 0, or -1 and the record zeroed.  The record is
- * written then, never before.  Each 0, or -1 (no monitor, the queue
- * full, the send failed: done never called).  privsep_async_pending:
- * one of done's is queued, so its caller skips its tick.
- * privsep_async_watch, the compositor's: 1 when a reply is to come, 0
- * when none is.  A sync call takes every queued reply first
- * (privsep_async_drain).
+ * The calls not waited on (driver_privsep.c): each the sync call's
+ * request, sent, its reply taken in order as the monitor's end turns
+ * readable, from the compositor's loop (privsep_async_take: 1 one taken,
+ * 0 none queued, -1 the stream dead), checked as the sync call checks
+ * it, done(rc, err, arg) called then: rc 0, the monitor's status (> 0:
+ * its refusal, or GPU_APPROVE's, GPU_REVOKE's and NIC_MEASURE's answer),
+ * or -1 with the record zeroed and why in err.  The record is written
+ * then, never before, so it outlives the call (static).  done is called
+ * once for each call, never inside the call: one not sent -- no monitor,
+ * the stream dead, the queue full, a request refused here -- fails from
+ * privsep_async_flush, which privsep_async_defer (the compositor's)
+ * runs from an idle source.  privsep_async_pending: one of done's is
+ * out, so a tick skips.  privsep_async_watch, the compositor's: 1 when a
+ * reply is to come, 0 when none is.
+ *
+ * The stream dead (privsep_stream_dead): a reply lost or out of step, a
+ * command half written.  Every call queued fails with -1, every call
+ * after is refused, and privsep_async_dead (the compositor's) is called
+ * once: it is never used again.
+ *
+ * CREATE (privsep_async_create): cfg's request; its answer into *c, the
+ * session's pid and its bus's end and a VM's frame channel, each -1
+ * when none; the session recorded for its DESTROY.  DESTROY
+ * (privsep_async_destroy): told, its failure said; nothing waits.
+ *
+ * privsep_sync_refused, the compositor's once its loop runs: a sync call
+ * then is refused (-1, "a call that waits, refused in the loop", said
+ * once an op), with no exception; so a call that waits cannot come back
+ * into the loop.  privsep_async_drain, a sync call's: out of the loop
+ * alone.
  */
-typedef void	(*privsep_done_fn)(int);
-int	privsep_async_gpu_top(struct helper_gpu_top *, uint32_t what,
-	    privsep_done_fn);
-int	privsep_async_sensor_status(struct helper_sensor_status *,
-	    uint32_t f8, privsep_done_fn);
+typedef void	(*privsep_done_fn)(int rc, const char *err, void *arg);
+struct helper_disk_status;
+struct helper_fw_status;
+struct helper_log_tail;
+struct helper_net_status;
+struct helper_gpu_status;
+struct helper_gpu_roms;
+struct helper_gpu_rom;
+struct helper_tm_status;
+struct helper_tm_rows;
+struct helper_wifi;
+struct helper_settings;
+void	privsep_async_gpu_top(struct helper_gpu_top *, uint32_t what,
+	    privsep_done_fn, void *);
+void	privsep_async_sensor_status(struct helper_sensor_status *,
+	    uint32_t f8, privsep_done_fn, void *);
+void	privsep_async_disk_status(struct helper_disk_status *,
+	    privsep_done_fn, void *);
+void	privsep_async_fw_status(struct helper_fw_status *, privsep_done_fn,
+	    void *);
+void	privsep_async_log_tail(uint32_t boot, uint64_t end, uint32_t back,
+	    const char *match, struct helper_log_tail *, privsep_done_fn,
+	    void *);
+void	privsep_async_net_status(struct helper_net_status *, privsep_done_fn,
+	    void *);
+void	privsep_async_gpu_status(struct helper_gpu_status *, privsep_done_fn,
+	    void *);
+void	privsep_async_gpu_roms(struct helper_gpu_roms *, privsep_done_fn,
+	    void *);
+void	privsep_async_tm_status(const char *session, int share,
+	    struct helper_tm_status *, privsep_done_fn, void *);
+void	privsep_async_tm_list(const char *session, int share,
+	    const char *path, uint32_t off, struct helper_tm_rows *,
+	    privsep_done_fn, void *);
+void	privsep_async_tm_set(const char *session, int share, uint32_t mode,
+	    uint32_t count, privsep_done_fn, void *);
+void	privsep_async_tm_point(const char *session, int share, uint32_t mode,
+	    time_t hour, privsep_done_fn, void *);
+void	privsep_async_tm_look(const char *session, int share,
+	    const char *path, privsep_done_fn, void *);
+void	privsep_async_tm_place(const char *session, int share, uint64_t dev,
+	    const char *pass, privsep_done_fn, void *);
+void	privsep_async_wifi(struct helper_wifi *, privsep_done_fn, void *);
+void	privsep_async_settings(struct helper_settings *, privsep_done_fn,
+	    void *);
+void	privsep_async_sleep(char *why, privsep_done_fn, void *);
+void	privsep_sleep_line(char *msg, size_t len, const char *err);
+void	privsep_async_device(const char *name, uint32_t mode, uint32_t id,
+	    privsep_done_fn, void *);
+void	privsep_async_screen_scene(const char *const *names, size_t n,
+	    privsep_done_fn, void *);
+void	privsep_async_gpu_approve(const char *addr, uint16_t vendor,
+	    uint16_t device, privsep_done_fn, void *);
+void	privsep_async_gpu_revoke(const struct helper_gpu_rom *,
+	    privsep_done_fn, void *);
+void	privsep_async_nic_measure(uint32_t act, const char *addr,
+	    uint16_t vendor, uint16_t device, privsep_done_fn, void *);
+void	privsep_async_screen_verify(const char *pass, privsep_done_fn,
+	    void *);
 int	privsep_async_pending(privsep_done_fn);
 int	privsep_async_take(void);
+void	privsep_async_flush(void);
+int	privsep_stream_dead(void);
+/* Unit tests' alone: a dead stream forgotten (driver_privsep.c). */
+void	privsep_async_test_revive(void);
 void	privsep_async_drain(void);
 extern void	(*privsep_async_watch)(int);
+extern int	privsep_sync_refused;
+extern void	(*privsep_async_defer)(void);
+extern void	(*privsep_async_dead)(void);
+struct session_config;
+struct privsep_create_answer {
+	pid_t	pid;			/* -1 none */
+	int	bus_fd;			/* -1 none */
+	int	frame_fd;		/* -1 none */
+	char	name[SESSION_NAME_MAX];	/* the session's */
+};
+void	privsep_async_create(struct session_config *,
+	    struct privsep_create_answer *, privsep_done_fn, void *);
+void	privsep_async_destroy(const char *name, int timeout_ms);
 
 /* The firmware's versions for F8 and F1, FW_STATUS (helper.h); 0 or -1. */
 struct helper_fw_status;
@@ -499,7 +589,8 @@ int	monitor_sense_ask(int fd, int f8, int fresh);
  * asked.  Their unit test's: monitor_sense_step runs the loop's steps
  * for them for ms under sysroot -- each reaped, the tick (starts, backs
  * off, the battery unread late_ms past its due, 0 the monitor's), each
- * end read, the battery judged on each record -- and shows their state
+ * end read, with policy the battery judged on each record and its
+ * alerts on, as the box's init's -- and shows their state
  * in *v; monitor_sense_stop ends them and forgets it all.
  */
 struct monitor_sense_view {
@@ -520,8 +611,10 @@ struct monitor_sense_view {
 void	monitor_sense_set_f8(int f8);
 void	monitor_sense_uevent(void);
 void	monitor_sense_step(const char *sysroot, int ms, int late_ms,
-	    struct monitor_sense_view *v);
+	    int policy, struct monitor_sense_view *v);
 void	monitor_sense_stop(void);
+/* Its unit test's: each reader started from now fails its cage, or not. */
+void	monitor_sense_cage_fail(int fail);
 
 /*
  * The firmware's versions (FW_STATUS, privsep.c), the monitor's, and its

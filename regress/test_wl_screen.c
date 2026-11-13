@@ -127,13 +127,21 @@ screen_node_session(struct wlr_scene_buffer *sb)
 static int	told_n = -1, told_calls;
 static char	told_name[64];
 
-int
-privsep_screen_scene(const char *const *names, size_t n)
+void
+privsep_async_screen_scene(const char *const *names, size_t n,
+    privsep_done_fn done, void *arg)
 {
 	told_calls++;
 	told_n = (int)n;
 	(void)snprintf(told_name, sizeof(told_name), "%s", n > 0 ? names[0] :
 	    "");
+	done(0, "", arg);	/* the monitor's answer, at once */
+}
+
+int
+privsep_async_pending(privsep_done_fn done)
+{
+	(void)done;
 	return (0);
 }
 

@@ -29,6 +29,7 @@
 #include "lib/libsession/mon_scrub.h"
 #include "lib/libsession/mon_nicm.h"
 #include "lib/libsession/privsep.h"
+#include "lib/libsession/net_rec.h"	/* net_fds_send */
 #include "lib/libsession/session_uid.h"	/* SENSE_UID */
 #include "tally.h"
 
@@ -781,6 +782,7 @@ verify_against(const char *pass, enum fake_reply how, int *wire_ok)
 	}
 	(void)close(sv[1]);
 	privsep_monitor_fd = sv[0];
+	privsep_async_test_revive();	/* a case before may kill it */
 	rv = privsep_screen_verify(pass);
 	privsep_monitor_fd = -1;
 	(void)close(sv[0]);
@@ -858,6 +860,7 @@ test_screen_verify_overlong(void)
 	pass[KEYS_SCREEN_PASS_MAX + 1] = '\0';
 	ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "socketpair");
 	privsep_monitor_fd = sv[0];
+	privsep_async_test_revive();	/* a case before may kill it */
 	rv = privsep_screen_verify(pass);
 	privsep_monitor_fd = -1;
 	n = recv(sv[1], &c, 1, MSG_DONTWAIT);
@@ -965,6 +968,7 @@ test_log_tail(void)
 		}
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
+		privsep_async_test_revive();	/* a case before may kill it */
 		rv = privsep_log_tail((uint32_t)i, (uint64_t)i * 1000,
 		    (uint32_t)i * 120, i == 1 ? NULL : want[i], &t);
 		privsep_monitor_fd = -1;
@@ -993,6 +997,7 @@ test_log_tail(void)
 	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
 		ASSERT(0, "socketpair");
 	privsep_monitor_fd = sv[0];
+	privsep_async_test_revive();	/* a case before may kill it */
 	rv = privsep_log_tail(HELPER_LOG_BOOTS, 0, 0, "", &t);
 	privsep_monitor_fd = -1;
 	ASSERT(rv == -1 && t.n == 0 &&
@@ -1351,6 +1356,7 @@ test_net_status(void)
 		}
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
+		privsep_async_test_revive();	/* a case before may kill it */
 		rv = privsep_net_status(&s);
 		privsep_monitor_fd = -1;
 		(void)close(sv[0]);
@@ -1556,6 +1562,7 @@ test_gpu_top_wire(void)
 		}
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
+		privsep_async_test_revive();	/* a case before may kill it */
 		rv = privsep_gpu_top(&t, HELPER_GPU_TOP_SAMPLE);
 		privsep_monitor_fd = -1;
 		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
@@ -1689,6 +1696,7 @@ test_disk_status(void)
 		}
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
+		privsep_async_test_revive();	/* a case before may kill it */
 		rv = privsep_disk_status(&s);
 		privsep_monitor_fd = -1;
 		(void)close(sv[0]);
@@ -1847,6 +1855,7 @@ test_tm(void)
 		}
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
+		privsep_async_test_revive();	/* a case before may kill it */
 		rv = privsep_tm_status("marco", 0, &s);
 		privsep_monitor_fd = -1;
 		(void)close(sv[0]);
@@ -1897,6 +1906,7 @@ test_tm(void)
 		}
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
+		privsep_async_test_revive();	/* a case before may kill it */
 		rv = privsep_tm_set("marco", 0, HELPER_TM_DELETE, 31, err,
 		    sizeof(err));
 		privsep_monitor_fd = -1;
@@ -1939,6 +1949,7 @@ test_tm(void)
 	}
 	(void)close(sv[1]);
 	privsep_monitor_fd = sv[0];
+	privsep_async_test_revive();	/* a case before may kill it */
 	rv = privsep_tm_place("marco", 0, 0x810, "hunter", err, sizeof(err));
 	privsep_monitor_fd = -1;
 	(void)close(sv[0]);
@@ -1972,6 +1983,7 @@ test_tm(void)
 		}
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
+		privsep_async_test_revive();	/* a case before may kill it */
 		rv = privsep_tm_point("marco", 0, i ? HELPER_TM_CLOSE :
 		    HELPER_TM_OPEN, 1792900800, err, sizeof(err));
 		privsep_monitor_fd = -1;
@@ -2008,6 +2020,7 @@ test_tm(void)
 	}
 	(void)close(sv[1]);
 	privsep_monitor_fd = sv[0];
+	privsep_async_test_revive();	/* a case before may kill it */
 	rv = privsep_tm_look("marco", 1, "Documents/plan.txt", err,
 	    sizeof(err));
 	privsep_monitor_fd = -1;
@@ -2022,6 +2035,7 @@ test_tm(void)
 	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
 		ASSERT(0, "socketpair");
 	privsep_monitor_fd = sv[0];
+	privsep_async_test_revive();	/* a case before may kill it */
 	rv = privsep_tm_status(lng, 0, &s);
 	ASSERT(rv == -1 && privsep_tm_set(lng, 0, HELPER_TM_ON, 0, err,
 	    sizeof(err)) == -1 && privsep_tm_place(lng, 0, 0x810, "hunter", err,
@@ -2111,6 +2125,7 @@ test_tm_list(void)
 		}
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
+		privsep_async_test_revive();	/* a case before may kill it */
 		rv = privsep_tm_list("marco", 0, "Documents/old", 32, &r, err,
 		    sizeof(err));
 		privsep_monitor_fd = -1;
@@ -2139,6 +2154,7 @@ test_tm_list(void)
 	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
 		ASSERT(0, "socketpair");
 	privsep_monitor_fd = sv[0];
+	privsep_async_test_revive();	/* a case before may kill it */
 	rv = privsep_tm_list("marco", 0, lng, 0, &r, err, sizeof(err));
 	z = recv(sv[1], &cmd, sizeof(cmd), MSG_DONTWAIT) <= 0;
 	privsep_monitor_fd = -1;
@@ -2208,6 +2224,7 @@ test_tm_set_refused(void)
 		}
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
+		privsep_async_test_revive();	/* a case before may kill it */
 		rv = privsep_tm_set("marco", 0, HELPER_TM_OFF, 0, err,
 		    sizeof(err));
 		privsep_monitor_fd = -1;
@@ -2225,6 +2242,7 @@ test_tm_set_refused(void)
 	memset(pass, 'p', sizeof(pass) - 1);
 	pass[sizeof(pass) - 1] = '\0';
 	privsep_monitor_fd = sv[0];
+	privsep_async_test_revive();	/* a case before may kill it */
 	rv = privsep_tm_place("marco", 0, 0x810, pass, err, sizeof(err));
 	privsep_monitor_fd = -1;
 	(void)close(sv[0]);
@@ -2311,6 +2329,7 @@ test_settings(void)
 		}
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
+		privsep_async_test_revive();	/* a case before may kill it */
 		s = sent;
 		rv = privsep_settings(rows[i].mode, &s, err, sizeof(err));
 		privsep_monitor_fd = -1;
@@ -2400,6 +2419,7 @@ test_sleep(void)
 	}
 	(void)close(sv[1]);
 	privsep_monitor_fd = sv[0];
+	privsep_async_test_revive();	/* a case before may kill it */
 	for (i = 0; i < 2; i++) {
 		rv[0] = privsep_sleep(err, sizeof(err));
 		ASSERT(rv[0] == -1, "a refusal is -1");
@@ -2472,6 +2492,7 @@ test_device_wire(void)
 	}
 	(void)close(sv[1]);
 	privsep_monitor_fd = sv[0];
+	privsep_async_test_revive();	/* a case before may kill it */
 	memset(big, 'e', sizeof(big) - 1);
 	big[sizeof(big) - 1] = '\0';
 	ASSERT(privsep_device(big, HELPER_DEVICE_TAKE, 0) == -1,
@@ -2536,6 +2557,7 @@ test_screen_scene_wire(void)
 	}
 	(void)close(sv[1]);
 	privsep_monitor_fd = sv[0];
+	privsep_async_test_revive();	/* a case before may kill it */
 	for (i = 0; i <= HELPER_SCENE_NAMES; i++)
 		many[i] = "work";
 	memset(big, 'w', sizeof(big) - 1);
@@ -2876,7 +2898,7 @@ test_device(void)
 int
 main(void)
 {
-	tally_plan(91);
+	tally_plan(95);
 	printf("=== helper_wire round-trip tests ===\n");
 
 	test_bus_mode_minimal();
@@ -2914,7 +2936,6 @@ main(void)
 	test_battery();
 	test_sensors();
 	test_sense();
-	test_async();
 	test_sensor_status();
 	test_boot_log();
 	test_firmware();
@@ -2925,6 +2946,8 @@ main(void)
 	test_screen_scene_wire();
 	test_device();
 	test_gpu_hold();
+
+	test_async();	/* last: its cases kill the stream on purpose */
 
 	return (tally_done());
 }
@@ -3518,8 +3541,8 @@ sense_proc(pid_t pid, const char *key, char *v, size_t len)
  * The reader's cage.  A hwmon whose link points out of the tree: read
  * from the loop, not from the reader -- as root it is chrooted to the
  * tree, else Landlock reads the tree alone.  Its no_new_privs and its
- * filter; as root SENSE_UID with CAP_DAC_READ_SEARCH alone, and a 0400
- * root file read through that; else no capability at all.  A cage that
+ * filter; no capability: as root SENSE_UID, a 0400 root hwmon file not
+ * read, RAPL's 0400 energy_uj read through its fd opened as root.  A cage that
  * fails (its tree not there) exits MONITOR_SENSE_CAGE.
  */
 static void
@@ -3554,15 +3577,12 @@ sense_cage_cases(const char *r, const char *out)
 	    strcmp(v, "1") == 0 && sense_proc(pid, "Seccomp", v,
 	    sizeof(v)) == 0 && strcmp(v, "2") == 0,
 	    "no_new_privs, and its filter");
-	if (root) {
+	ASSERT(sense_proc(pid, "CapEff", v, sizeof(v)) == 0 &&
+	    strtoull(v, NULL, 16) == 0, "no capability");
+	if (root)
 		ASSERT(sense_proc(pid, "Uid", v, sizeof(v)) == 0 &&
-		    (unsigned long)strtoul(v, NULL, 10) == SENSE_UID &&
-		    sense_proc(pid, "CapEff", v, sizeof(v)) == 0 &&
-		    strtoull(v, NULL, 16) == 1ULL << CAP_DAC_READ_SEARCH,
-		    "root: SENSE_UID, CAP_DAC_READ_SEARCH alone");
-	} else
-		ASSERT(sense_proc(pid, "CapEff", v, sizeof(v)) == 0 &&
-		    strtoull(v, NULL, 16) == 0, "no capability");
+		    (unsigned long)strtoul(v, NULL, 10) == SENSE_UID,
+		    "root: SENSE_UID");
 	(void)close(fd);
 	(void)waitpid(pid, &st, 0);
 	if (root) {
@@ -3571,12 +3591,21 @@ sense_cage_cases(const char *r, const char *out)
 		    fake_sys(r, "class/hwmon/hwmon0/temp1_input", "41000") ==
 		    0 && snprintf(link, sizeof(link),
 		    "%s/class/hwmon/hwmon0/temp1_input", r) <
+		    (int)sizeof(link) && chmod(link, 0400) == 0 &&
+		    fake_sys(r, "class/powercap/intel-rapl:0/name", "package-0")
+		    == 0 && fake_sys(r, "class/powercap/intel-rapl:0/energy_uj",
+		    "1000000") == 0 && snprintf(link, sizeof(link),
+		    "%s/class/powercap/intel-rapl:0/energy_uj", r) <
 		    (int)sizeof(link) && chmod(link, 0400) == 0,
-		    "a root file, 0400");
+		    "root files, 0400: a hwmon's, RAPL's energy");
 		pid = monitor_sense_start(r, MONITOR_SENSE_HW, &fd);
-		ASSERT(pid > 0 && sense_wait(fd, &s, 3000) == 1 && s.n == 1 &&
-		    s.s[0].value == 41000,
-		    "root: read through CAP_DAC_READ_SEARCH, as RAPL's");
+		ASSERT(pid > 0 && sense_wait(fd, &s, 3000) == 1 && s.n == 2 &&
+		    s.s[0].value == HELPER_SENSOR_UNREAD,
+		    "root: the hwmon's 0400 file not read: no capability");
+		ASSERT(sense_wait(fd, &s, 8000) == 1 && s.n == 2 &&
+		    s.s[1].hwmon == HELPER_SENSOR_POWERCAP &&
+		    s.s[1].value != HELPER_SENSOR_UNREAD,
+		    "root: RAPL's 0400 energy read, its fd opened as root");
 		(void)close(fd);
 		(void)waitpid(pid, &st, 0);
 	}
@@ -3591,6 +3620,8 @@ sense_cage_cases(const char *r, const char *out)
 	PASS("the reader's cage: its tree alone");
 }
 
+static int	sense_policy = 1;	/* the battery's policy on, the box's init's */
+
 /* Steps until done says so or ms pass: done's last. */
 static int
 sense_until(const char *r, int ms, int late, struct monitor_sense_view *v,
@@ -3599,7 +3630,7 @@ sense_until(const char *r, int ms, int late, struct monitor_sense_view *v,
 	long long	t0 = sense_now();
 
 	do {
-		monitor_sense_step(r, 100, late, v);
+		monitor_sense_step(r, 100, late, sense_policy, v);
 		if (done(v))
 			return (1);
 	} while (sense_now() - t0 < ms);
@@ -3658,10 +3689,11 @@ sense_caged(const struct monitor_sense_view *v)
  * The monitor's side (monitor_sense_step, its loop's steps): both readers
  * started, their records kept; the battery judged on each record, a
  * uevent's fresh read among them; a reader killed: reaped, said once,
- * started again after its wait, which doubled, and back to 5 s on its
- * record; a hwmon stuck in its read never holds the battery's; a battery
- * stuck, unread once past its due (ALERT_BATTERY_UNREAD); a cage that
- * fails, ALERT_BATTERY_CAGE once, and no unread beside it.
+ * started again after its wait, which doubled, kept on one record, back
+ * to 5 s on its second; a hwmon stuck in its read never holds the
+ * battery's; a battery stuck, unread once past its due
+ * (ALERT_BATTERY_UNREAD); a cage that fails, ALERT_BATTERY_CAGE once and
+ * no unread beside it -- none with the policy off or no battery.
  */
 static void
 sense_monitor_cases(const char *r)
@@ -3701,8 +3733,17 @@ sense_monitor_cases(const char *r)
 	sense_want = 16;
 	ASSERT(sense_until(r, 8000, 0, &v, sense_bat_back) &&
 	    v.pid[MONITOR_SENSE_BAT] != pid &&
+	    v.wait[MONITOR_SENSE_BAT] == 10000,
+	    "started again after 5 s; its record: back, said, but one record "
+	    "is no life: its wait kept, so one dying after it never storms");
+	ASSERT(fake_sys(r, "class/power_supply/BAT0/capacity", "17") == 0,
+	    "17%");
+	sense_want = 17;
+	monitor_sense_set_f8(1);	/* each 5 s: a second record soon */
+	ASSERT(sense_until(r, 8000, 0, &v, sense_bat_is) &&
 	    v.wait[MONITOR_SENSE_BAT] == 5000,
-	    "started again after 5 s; its record: back, its wait 5 s again");
+	    "a second record: it lived, its wait 5 s again");
+	monitor_sense_set_f8(0);
 	PASS("the monitor: a reader's end, its restart and backoff");
 
 	sense_old = v.pid[MONITOR_SENSE_HW];
@@ -3729,19 +3770,27 @@ sense_monitor_cases(const char *r)
 	monitor_sense_stop();
 	PASS("the monitor: a battery unread, said");
 
-	if (geteuid() != 0 && syscall(SYS_landlock_create_ruleset, NULL, 0,
-	    LANDLOCK_CREATE_RULESET_VERSION) < 1) {
-		tally_skip_note(1, "a cage that fails: not root and no "
-		    "Landlock here");
-		return;
-	}
-	ASSERT(sense_until("/nonexistent/test_sense", 3000, 1000, &v,
-	    sense_caged) && v.alert == ALERT_BATTERY_CAGE &&
-	    !v.unread_said, "a cage that fails: ALERT_BATTERY_CAGE");
-	monitor_sense_step("/nonexistent/test_sense", 1500, 1000, &v);
+	monitor_sense_cage_fail(1);
+	ASSERT(sense_until(r, 3000, 1000, &v, sense_caged) &&
+	    v.alert == ALERT_BATTERY_CAGE && !v.unread_said,
+	    "a battery, a cage that fails: ALERT_BATTERY_CAGE");
+	monitor_sense_step(r, 1500, 1000, 1, &v);
 	ASSERT(v.alert == ALERT_BATTERY_CAGE && !v.unread_said,
 	    "and no unread beside it");
 	monitor_sense_stop();
+	sense_policy = 0;
+	ASSERT(sense_until(r, 3000, 1000, &v, sense_caged) && v.alert == 0,
+	    "the policy off (byol, before the box's init): no alert");
+	monitor_sense_step(r, 1500, 1000, 0, &v);
+	ASSERT(v.alert == 0 && !v.unread_said, "nor unread");
+	monitor_sense_stop();
+	sense_policy = 1;
+	ASSERT(sense_until("/nonexistent/test_sense", 3000, 1000, &v,
+	    sense_caged) && v.alert == 0, "no battery: no alert");
+	monitor_sense_step("/nonexistent/test_sense", 1500, 1000, 1, &v);
+	ASSERT(v.alert == 0 && !v.unread_said, "nor unread");
+	monitor_sense_stop();
+	monitor_sense_cage_fail(0);
 	PASS("the monitor: a battery reader's cage failed, said once");
 }
 
@@ -3770,6 +3819,16 @@ test_sense(void)
 		tally_fail("test_sense: a temp dir");
 		return;
 	}
+	/* Read by a reader with no capability: anyone's to read, as /sys. */
+	(void)chmod(h, 0755);
+	(void)chmod(z, 0755);
+	(void)chmod(b, 0755);
+	(void)chmod(w, 0755);
+	(void)chmod(e, 0755);
+	(void)chmod(a, 0755);
+	(void)chmod(c, 0755);
+	(void)chmod(o, 0755);
+	(void)chmod(m, 0755);
 	ASSERT(fake_sys(h, "class/hwmon/hwmon0/name", "intel_nuc_ec") == 0,
 	    "the fake EC");
 	sense_kind(h, "class/hwmon/hwmon0/temp1_input", "42000\n",
@@ -3810,18 +3869,23 @@ test_sense(void)
 
 /* --- The calls not waited on (privsep_async_*) ------------------------- */
 
-static int	async_rc[4], async_n;
+static int	async_rc[16], async_n;
+static uint32_t	async_op[16];
 
 static void
-async_done_a(int rc)
+async_done(int rc, const char *err, void *arg)
 {
-	async_rc[async_n++ & 3] = rc;
+	(void)err;
+	async_op[async_n & 15] = (uint32_t)(uintptr_t)arg;
+	async_rc[async_n++ & 15] = rc;
 }
 
 static void
-async_done_b(int rc)
+async_done_b(int rc, const char *err, void *arg)
 {
-	async_rc[async_n++ & 3] = 100 + rc;
+	(void)err;
+	async_op[async_n & 15] = (uint32_t)(uintptr_t)arg;
+	async_rc[async_n++ & 15] = 100 + rc;
 }
 
 static int	async_watched;
@@ -3832,13 +3896,440 @@ async_watch(int on)
 	async_watched = on;
 }
 
+/* An op's request body and its reply record, in bytes, for the fake. */
+static void
+async_sizes(uint32_t op, size_t *body, size_t *rec)
+{
+	*body = *rec = 0;
+	switch (op) {
+	case HELPER_OP_SENSOR_STATUS:
+		*body = sizeof(struct helper_sensor_req);
+		*rec = sizeof(struct helper_sensor_status);
+		break;
+	case HELPER_OP_GPU_TOP:
+		*body = sizeof(struct helper_gpu_top_req);
+		*rec = HELPER_GPU_TOP_HEAD;
+		break;
+	case HELPER_OP_FW_STATUS:
+		*rec = sizeof(struct helper_fw_status);
+		break;
+	case HELPER_OP_NET_STATUS:
+		*rec = sizeof(struct helper_net_status);
+		break;
+	case HELPER_OP_DISK_STATUS:
+		*rec = sizeof(struct helper_disk_status);
+		break;
+	case HELPER_OP_LOG_TAIL:
+		*body = sizeof(struct helper_log_req);
+		*rec = sizeof(struct helper_log_tail);
+		break;
+	case HELPER_OP_WIFI:
+		*body = *rec = sizeof(struct helper_wifi);
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * A fake monitor that answers n commands, the first after ms: each
+ * read whole, its body too, answered 0 with a zeroed record of its size
+ * (WIFI's its body back).  1 for each that matched what was asked: 0.
+ */
+static void
+async_fake(int fd, int n, int ms)
+{
+	static uint8_t		body[65536], rec[262144];
+	struct helper_resp	resp;
+	struct helper_cmd	cmd;
+	size_t			blen, rlen;
+	int			i;
+
+	memset(&resp, 0, sizeof(resp));
+	resp.magic = HELPER_MAGIC_RESP;
+	resp.pid = -1;
+	for (i = 0; i < n; i++) {
+		if (fake_readn(fd, &cmd, sizeof(cmd)) != 0 ||
+		    cmd.magic != HELPER_MAGIC_REQ ||
+		    cmd.version != HELPER_VERSION)
+			_exit(1);
+		async_sizes(cmd.op, &blen, &rlen);
+		if (blen > sizeof(body) || rlen > sizeof(rec) ||
+		    (blen > 0 && fake_readn(fd, body, blen) != 0))
+			_exit(1);
+		if (i == 0)
+			(void)usleep((useconds_t)ms * 1000);
+		memset(rec, 0, rlen);
+		if (cmd.op == HELPER_OP_WIFI)
+			memcpy(rec, body, rlen);
+		if (write(fd, &resp, sizeof(resp)) != (ssize_t)sizeof(resp) ||
+		    (rlen > 0 && write(fd, rec, rlen) != (ssize_t)rlen))
+			_exit(1);
+	}
+}
+
+/*
+ * The panels' calls each second, F2's, F3's, F5's, F6's and F8's, as the
+ * compositor's loop sends them (privsep_sync_refused set), against a
+ * monitor 1 s slow: each returns at once; a sync call in the loop is
+ * refused at once, nothing waited on, nothing taken out of turn; the
+ * replies come in order once the monitor answers, each done called.
+ */
+static int	async_deferred, async_dead;
+
+static void
+async_defer(void)
+{
+	async_deferred++;
+}
+
+static void
+async_dead_said(void)
+{
+	async_dead++;
+}
+
+/*
+ * The panels' calls each second, F2's, F3's, F5's, F6's and F8's, as the
+ * compositor's loop sends them (privsep_sync_refused set), against a
+ * monitor 1 s slow: each returns at once, no done called inside it; a
+ * sync call in the loop is refused at once, nothing waited on, nothing
+ * taken out of turn; the replies come in order once the monitor
+ * answers, each done called from the take alone.
+ */
+static void
+async_panel_cases(void)
+{
+	static struct helper_sensor_status	s;
+	static struct helper_gpu_top		t;
+	static struct helper_fw_status		fw;
+	static struct helper_net_status		ns;
+	static struct helper_disk_status	ds;
+	static struct helper_log_tail		lt;
+	static struct helper_wifi		wb;
+	struct pollfd				pfd;
+	long long				t0, took;
+	pid_t					pid;
+	int					sv[2], st, i;
+	static const uint32_t			ops[] = {
+		HELPER_OP_GPU_TOP, HELPER_OP_SENSOR_STATUS,
+		HELPER_OP_FW_STATUS, HELPER_OP_NET_STATUS, HELPER_OP_WIFI,
+		HELPER_OP_LOG_TAIL, HELPER_OP_DISK_STATUS,
+	};
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		ASSERT(0, "socketpair");
+	if ((pid = fork()) == 0) {
+		(void)close(sv[0]);
+		async_fake(sv[1], 7, SENSE_SLOW_MS);
+		_exit(0);
+	}
+	(void)close(sv[1]);
+	privsep_monitor_fd = sv[0];
+	privsep_async_test_revive();	/* a case before may kill it */
+	privsep_async_watch = async_watch;
+	privsep_sync_refused = 1;
+	async_n = 0;
+	memset(&wb, 0, sizeof(wb));
+	wb.mode = HELPER_WIFI_LIST;
+	t0 = sense_now();
+	privsep_async_gpu_top(&t, HELPER_GPU_TOP_ENGINES, async_done,
+	    (void *)(uintptr_t)HELPER_OP_GPU_TOP);
+	privsep_async_sensor_status(&s, 1, async_done,
+	    (void *)(uintptr_t)HELPER_OP_SENSOR_STATUS);
+	privsep_async_fw_status(&fw, async_done,
+	    (void *)(uintptr_t)HELPER_OP_FW_STATUS);
+	privsep_async_net_status(&ns, async_done,
+	    (void *)(uintptr_t)HELPER_OP_NET_STATUS);
+	privsep_async_wifi(&wb, async_done, (void *)(uintptr_t)HELPER_OP_WIFI);
+	privsep_async_log_tail(0, 0, 0, NULL, &lt, async_done,
+	    (void *)(uintptr_t)HELPER_OP_LOG_TAIL);
+	privsep_async_disk_status(&ds, async_done,
+	    (void *)(uintptr_t)HELPER_OP_DISK_STATUS);
+	ASSERT(async_n == 0 && privsep_async_pending(async_done),
+	    "F2's, F8's, F5's, F3's and F6's calls sent, none answered inside");
+	ASSERT(privsep_fw_status(&fw) == -1 && async_n == 0 &&
+	    privsep_async_pending(async_done),
+	    "a sync call in the loop: refused, the queue left as it was");
+	took = sense_now() - t0;
+	printf("  a monitor 1 s slow, F2, F3, F5, F6 and F8 open: the loop's "
+	    "calls returned in %lld ms\n", took);
+	ASSERT(took <= SENSE_STEP_MS && async_watched == 1,
+	    "the loop never waits on the monitor");
+	pfd.fd = sv[0];
+	pfd.events = POLLIN;
+	while (async_n < 7 && sense_now() - t0 < 5000) {
+		pfd.revents = 0;
+		if (poll(&pfd, 1, 100) == 1)
+			(void)privsep_async_take();
+	}
+	ASSERT(async_n == 7 && sense_now() - t0 >= SENSE_SLOW_MS - 10 &&
+	    async_watched == 0, "each reply taken once it came");
+	for (i = 0; i < 7; i++)
+		ASSERT(async_op[i] == ops[i], "in the order asked");
+	ASSERT(async_rc[0] == 0 && async_rc[1] == 0 && async_rc[2] == 0 &&
+	    async_rc[6] == 0, "and checked as the sync calls check them");
+	privsep_sync_refused = 0;
+	privsep_async_watch = NULL;
+	privsep_monitor_fd = -1;
+	(void)close(sv[0]);
+	ASSERT(waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+	    WEXITSTATUS(st) == 0, "the fake monitor saw each call whole");
+	PASS("the panels' calls: the loop never waits on a slow monitor");
+}
+
+
+/*
+ * A session started and stopped, a device plugged, as the loop does it
+ * (privsep_sync_refused set), against a monitor 1 s slow: CREATE,
+ * DEVICE CHECK and DESTROY each return at once, no done inside them.
+ * CREATE's answer comes with its pid and its bus's end; DEVICE CHECK's
+ * kept (0); DESTROY names the session CREATE recorded, its pid.
+ */
+static void
+async_session_cases(void)
+{
+	static struct privsep_create_answer	c;
+	struct session_config			cfg;
+	struct helper_resp			resp;
+	struct helper_cmd			cmd;
+	struct helper_req			hdr;
+	struct helper_device			dev;
+	struct helper_destroy			d;
+	static uint8_t				body[65536];
+	struct pollfd				pfd;
+	long long				t0, took;
+	pid_t					pid;
+	int					sv[2], bus[2], st, fd;
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0 ||
+	    socketpair(AF_UNIX, SOCK_STREAM, 0, bus) != 0)
+		ASSERT(0, "socketpair");
+	if ((pid = fork()) == 0) {
+		(void)close(sv[0]);
+		memset(&resp, 0, sizeof(resp));
+		resp.magic = HELPER_MAGIC_RESP;
+		/* CREATE: its header, its strings; its pid and bus end. */
+		if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+		    cmd.op != HELPER_OP_CREATE ||
+		    fake_readn(sv[1], &hdr, sizeof(hdr)) != 0 ||
+		    hdr.str_total > sizeof(body) ||
+		    fake_readn(sv[1], body, hdr.str_total) != 0)
+			_exit(1);
+		/* DEVICE CHECK, sent behind it. */
+		if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+		    cmd.op != HELPER_OP_DEVICE ||
+		    fake_readn(sv[1], &dev, sizeof(dev)) != 0 ||
+		    dev.mode != HELPER_DEVICE_CHECK)
+			_exit(1);
+		(void)usleep(SENSE_SLOW_MS * 1000);
+		resp.pid = 4321;
+		fd = bus[1];
+		if (net_fds_send(sv[1], &resp, sizeof(resp), &fd, 1, 0) !=
+		    (ssize_t)sizeof(resp))
+			_exit(1);
+		resp.pid = -1;
+		if (write(sv[1], &resp, sizeof(resp)) != (ssize_t)sizeof(resp))
+			_exit(1);
+		/* DESTROY, of the session CREATE recorded. */
+		if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+		    cmd.op != HELPER_OP_DESTROY ||
+		    fake_readn(sv[1], &d, sizeof(d)) != 0 || d.pid != 4321 ||
+		    strcmp(d.name, "work") != 0)
+			_exit(1);
+		(void)usleep(SENSE_SLOW_MS * 1000);
+		if (write(sv[1], &resp, sizeof(resp)) != (ssize_t)sizeof(resp))
+			_exit(1);
+		_exit(0);
+	}
+	(void)close(sv[1]);
+	(void)close(bus[1]);
+	privsep_monitor_fd = sv[0];
+	privsep_async_test_revive();	/* a case before may kill it */
+	privsep_async_watch = async_watch;
+	privsep_sync_refused = 1;
+	async_n = 0;
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.name = "work";
+	cfg.rootfs = "/";
+	cfg.daemon_path = "/usr/bin/scrotwmd";
+	cfg.kind = SESSION_KIND_CONTAINER;
+	cfg.reach = SESSION_REACH_NONE;
+	t0 = sense_now();
+	privsep_async_create(&cfg, &c, async_done,
+	    (void *)(uintptr_t)HELPER_OP_CREATE);
+	privsep_async_device("1-1", HELPER_DEVICE_CHECK, 0, async_done,
+	    (void *)(uintptr_t)HELPER_OP_DEVICE);
+	took = sense_now() - t0;
+	printf("  a monitor 1 s slow: a session's start and a device's check "
+	    "returned in %lld ms\n", took);
+	ASSERT(took <= SENSE_STEP_MS && async_n == 0,
+	    "CREATE and DEVICE CHECK: the loop never waits, no done inside");
+	pfd.fd = sv[0];
+	pfd.events = POLLIN;
+	while (async_n < 2 && sense_now() - t0 < 5000) {
+		pfd.revents = 0;
+		if (poll(&pfd, 1, 100) == 1)
+			(void)privsep_async_take();
+	}
+	ASSERT(async_n == 2 && async_op[0] == HELPER_OP_CREATE &&
+	    async_rc[0] == 0 && c.pid == 4321 && c.bus_fd >= 0 &&
+	    c.frame_fd == -1 && async_op[1] == HELPER_OP_DEVICE &&
+	    async_rc[1] == 0, "CREATE's pid and bus end; the device kept");
+	(void)close(c.bus_fd);
+	t0 = sense_now();
+	privsep_async_destroy("work", 100);
+	took = sense_now() - t0;
+	ASSERT(took <= SENSE_STEP_MS && privsep_async_pending(NULL) == 0,
+	    "DESTROY: never waited on");
+	while (waitpid(pid, &st, WNOHANG) == 0 && sense_now() - t0 < 5000) {
+		pfd.revents = 0;
+		if (poll(&pfd, 1, 100) == 1)
+			(void)privsep_async_take();
+	}
+	ASSERT(WIFEXITED(st) && WEXITSTATUS(st) == 0,
+	    "the fake monitor saw each call whole, DESTROY by its record");
+	privsep_sync_refused = 0;
+	privsep_async_watch = NULL;
+	privsep_monitor_fd = -1;
+	(void)close(sv[0]);
+	(void)close(bus[0]);
+	PASS("a session started and stopped, a device checked: never waited on");
+}
+/*
+ * A call that cannot be sent -- no monitor, a request refused here --
+ * never calls its done inside it: put by, the compositor told to run it
+ * from an idle source (privsep_async_defer), done there with -1 and why.
+ */
+static void
+async_defer_cases(void)
+{
+	static struct helper_sensor_status	s;
+
+	privsep_monitor_fd = -1;
+	privsep_async_defer = async_defer;
+	async_n = async_deferred = 0;
+	privsep_async_sensor_status(&s, 0, async_done, NULL);
+	privsep_async_tm_set("a-name-far-too-long-for-any-session-at-all-"
+	    "really", 0, HELPER_TM_ON, 0, async_done_b, NULL);
+	ASSERT(async_n == 0 && async_deferred == 1 &&
+	    privsep_async_pending(async_done) &&
+	    privsep_async_pending(async_done_b),
+	    "no monitor, a name too long: no done inside the call, put by");
+	privsep_async_flush();
+	ASSERT(async_n == 2 && async_rc[0] == -1 && async_rc[1] == 99 &&
+	    !privsep_async_pending(async_done) &&
+	    !privsep_async_pending(async_done_b),
+	    "each done from the idle run, -1, in order");
+	privsep_async_defer = NULL;
+	PASS("a call not sent: its done later, never inside it");
+}
+
+/* GPU_TOP's head n engines (n past its bound: out of step), then gone. */
+static pid_t
+async_head_then_gone(int fd, uint32_t neng)
+{
+	static struct helper_gpu_top	head;
+	struct helper_resp		resp;
+	struct helper_cmd		cmd;
+	struct helper_gpu_top_req	greq;
+	struct helper_sensor_req	req;
+	pid_t				pid;
+
+	if ((pid = fork()) != 0)
+		return (pid);
+	memset(&resp, 0, sizeof(resp));
+	resp.magic = HELPER_MAGIC_RESP;
+	resp.pid = -1;
+	memset(&head, 0, sizeof(head));
+	head.neng = neng;
+	if (fake_readn(fd, &cmd, sizeof(cmd)) != 0 ||
+	    fake_readn(fd, &greq, sizeof(greq)) != 0 ||
+	    fake_readn(fd, &cmd, sizeof(cmd)) != 0 ||
+	    fake_readn(fd, &req, sizeof(req)) != 0 ||
+	    write(fd, &resp, sizeof(resp)) != (ssize_t)sizeof(resp) ||
+	    write(fd, &head, HELPER_GPU_TOP_HEAD) !=
+	    (ssize_t)HELPER_GPU_TOP_HEAD)
+		_exit(1);
+	_exit(0);	/* its engines never come */
+}
+
+/*
+ * The stream out of step -- GPU_TOP's rest lost, or a count past its
+ * bound (its rest then never read) -- or a command half written: the
+ * stream dead.  That call and the SENSOR_STATUS queued after it fail
+ * with -1; the compositor told once (privsep_async_dead); every call
+ * after refused, SCREEN_VERIFY's too, the sync one's without a byte
+ * sent: never another call's 0 for a password.
+ */
+static void
+async_lost_cases(void)
+{
+	static struct helper_sensor_status	s;
+	static struct helper_gpu_top		t;
+	pid_t					pid;
+	int					sv[2], st, k;
+
+	(void)signal(SIGPIPE, SIG_IGN);
+	privsep_async_dead = async_dead_said;
+	privsep_async_defer = async_defer;
+	for (k = 0; k < 2; k++) {
+		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+			ASSERT(0, "socketpair");
+		pid = async_head_then_gone(sv[1], k == 0 ? 2 :
+		    HELPER_GPU_ENGINES + 1);
+		(void)close(sv[1]);
+		privsep_monitor_fd = sv[0];
+		privsep_async_test_revive();	/* a case before may kill it */
+		privsep_async_watch = async_watch;
+		async_n = async_dead = 0;
+		privsep_async_gpu_top(&t, HELPER_GPU_TOP_ENGINES, async_done_b,
+		    NULL);
+		privsep_async_sensor_status(&s, 0, async_done, NULL);
+		ASSERT(waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+		    WEXITSTATUS(st) == 0, "GPU_TOP and SENSOR_STATUS queued");
+		ASSERT(privsep_async_take() == -1 && async_n == 2 &&
+		    async_rc[0] == 99 && async_rc[1] == -1 && t.neng == 0 &&
+		    async_watched == 0 && !privsep_async_pending(async_done) &&
+		    privsep_stream_dead() && async_dead == 1, k == 0 ?
+		    "its rest lost: the stream dead, each queued done -1" :
+		    "a count past its bound: the stream dead, each done -1");
+		async_n = 0;
+		privsep_async_screen_verify("hunter2", async_done, NULL);
+		privsep_async_flush();
+		ASSERT(async_n == 1 && async_rc[0] == -1 && async_dead == 1 &&
+		    privsep_screen_verify("hunter2") == -1,
+		    "then a password: refused, the sync one too, said once");
+		privsep_monitor_fd = -1;
+		(void)close(sv[0]);
+		privsep_async_test_revive();
+	}
+	/* A command half written: the peer gone. */
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		ASSERT(0, "socketpair");
+	(void)close(sv[1]);
+	privsep_monitor_fd = sv[0];
+	privsep_async_test_revive();	/* a case before may kill it */
+	async_n = async_dead = 0;
+	privsep_async_sensor_status(&s, 0, async_done, NULL);
+	privsep_async_flush();
+	ASSERT(async_n == 1 && async_rc[0] == -1 && privsep_stream_dead() &&
+	    async_dead == 1, "a command not sent whole: the stream dead");
+	privsep_monitor_fd = -1;
+	(void)close(sv[0]);
+	privsep_async_test_revive();
+	privsep_async_watch = NULL;
+	privsep_async_dead = NULL;
+	privsep_async_defer = NULL;
+	PASS("a stream out of step: dead, every call fails, used no more");
+}
+
 /*
  * A fake monitor slow to answer, as one whose loop is held: the call
  * returns at once, its reply taken once the end is readable, its done
  * called then with the record; one queued skips (pending); two queued
- * come in order, GPU_TOP after SENSOR_STATUS; a sync call takes them
- * first; the stream lost: each queued done with -1.  The loop is told
- * when to watch the end.
+ * come in order, GPU_TOP after SENSOR_STATUS; a sync call out of the loop
+ * takes them first; the stream lost: each queued done with -1.
  */
 static void
 test_async(void)
@@ -3905,14 +4396,15 @@ test_async(void)
 	}
 	(void)close(sv[1]);
 	privsep_monitor_fd = sv[0];
+	privsep_async_test_revive();	/* a case before may kill it */
 	privsep_async_watch = async_watch;
 	async_n = 0;
 	t0 = sense_now();
-	ASSERT(privsep_async_sensor_status(&s, 1, async_done_a) == 0 &&
-	    async_watched == 1 && privsep_async_pending(async_done_a) &&
-	    !privsep_async_pending(async_done_b) &&
-	    privsep_async_gpu_top(&t, HELPER_GPU_TOP_ENGINES,
-	    async_done_b) == 0, "two calls sent, queued, the end watched");
+	privsep_async_sensor_status(&s, 1, async_done, NULL);
+	ASSERT(async_watched == 1 && privsep_async_pending(async_done) &&
+	    !privsep_async_pending(async_done_b),
+	    "a call sent, queued, the end watched");
+	privsep_async_gpu_top(&t, HELPER_GPU_TOP_ENGINES, async_done_b, NULL);
 	took = sense_now() - t0;
 	printf("  a monitor 1 s slow: the calls returned in %lld ms\n", took);
 	ASSERT(took <= SENSE_STEP_MS && async_n == 0,
@@ -3930,25 +4422,28 @@ test_async(void)
 	    async_n == 2 && async_rc[1] == 100 && async_watched == 0 &&
 	    !privsep_async_pending(async_done_b),
 	    "the second in order; none queued: the end not watched");
-	ASSERT(privsep_async_sensor_status(&s, 0, async_done_a) == 0 &&
-	    privsep_sensor_status(&sent, 0) == 0 && async_n == 3 &&
+	privsep_async_sensor_status(&s, 0, async_done, NULL);
+	ASSERT(privsep_sensor_status(&sent, 0) == 0 && async_n == 3 &&
 	    async_rc[2] == 0 && s.s[0].value == 1 && sent.s[0].value == 2,
-	    "a sync call takes the queued reply first, then its own");
-	ASSERT(privsep_async_sensor_status(&s, 0, async_done_a) == 0 &&
-	    privsep_async_gpu_top(&t, HELPER_GPU_TOP_ENGINES,
-	    async_done_b) == 0 && waitpid(pid, &st, 0) == pid &&
-	    WIFEXITED(st) && WEXITSTATUS(st) == 0, "the monitor gone");
+	    "a sync call out of the loop takes the queued reply first");
+	privsep_async_sensor_status(&s, 0, async_done, NULL);
+	privsep_async_gpu_top(&t, HELPER_GPU_TOP_ENGINES, async_done_b, NULL);
+	ASSERT(waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+	    WEXITSTATUS(st) == 0, "the monitor gone");
 	ASSERT(privsep_async_take() == -1 && async_n == 5 &&
-	    async_rc[3] == -1 && async_rc[0] == 99 && async_watched == 0 &&
-	    !privsep_async_pending(async_done_a) &&
+	    async_rc[3] == -1 && async_rc[4] == 99 && async_watched == 0 &&
+	    !privsep_async_pending(async_done) &&
 	    !privsep_async_pending(async_done_b),
 	    "the stream lost: each queued done with -1, none left");
 	privsep_async_watch = NULL;
 	privsep_monitor_fd = -1;
 	(void)close(sv[0]);
-	ASSERT(privsep_async_sensor_status(&s, 0, async_done_a) == -1,
-	    "no monitor: -1");
+	privsep_async_test_revive();
 	PASS("test_async");
+	async_panel_cases();
+	async_defer_cases();
+	async_session_cases();
+	async_lost_cases();
 }
 
 /*
@@ -4030,6 +4525,7 @@ test_sensor_status(void)
 		}
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
+		privsep_async_test_revive();	/* a case before may kill it */
 		rv = privsep_sensor_status(&s, i == 0);
 		privsep_monitor_fd = -1;
 		(void)close(sv[0]);
@@ -4460,6 +4956,7 @@ test_fw_status(void)
 		}
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
+		privsep_async_test_revive();	/* a case before may kill it */
 		rv = privsep_fw_status(&s);
 		privsep_monitor_fd = -1;
 		(void)close(sv[0]);
@@ -6792,6 +7289,7 @@ test_gpu_approve(void)
 		}
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
+		privsep_async_test_revive();	/* a case before may kill it */
 		rv = privsep_gpu_approve("0000:01:00.0", 0x10de, 0x2684);
 		privsep_monitor_fd = -1;
 		(void)close(sv[0]);
@@ -6859,6 +7357,7 @@ test_gpu_revoke(void)
 		}
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
+		privsep_async_test_revive();	/* a case before may kill it */
 		rv = privsep_gpu_revoke(&rom);
 		privsep_monitor_fd = -1;
 		(void)close(sv[0]);
@@ -6924,6 +7423,7 @@ test_nic_measure(void)
 		}
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
+		privsep_async_test_revive();	/* a case before may kill it */
 		rv = privsep_nic_measure(act, "0000:59:00.0", 0x8086, 0x15f3);
 		privsep_monitor_fd = -1;
 		(void)close(sv[0]);
@@ -6979,6 +7479,7 @@ test_nic_f9(void)
 	}
 	(void)close(sv[1]);
 	privsep_monitor_fd = sv[0];
+	privsep_async_test_revive();	/* a case before may kill it */
 	rv = privsep_nic_measure(HELPER_NICM_START, "0000:59:00.0", 0x8086,
 	    0x15f3);
 	privsep_monitor_fd = -1;
@@ -7087,6 +7588,7 @@ test_gpu_roms(void)
 		}
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
+		privsep_async_test_revive();	/* a case before may kill it */
 		rv = privsep_gpu_roms(&r);
 		privsep_monitor_fd = -1;
 		(void)close(sv[0]);
@@ -7256,6 +7758,7 @@ test_gpu_status(void)
 		}
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
+		privsep_async_test_revive();	/* a case before may kill it */
 		rv = privsep_gpu_status(&s);
 		privsep_monitor_fd = -1;
 		(void)close(sv[0]);
