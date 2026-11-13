@@ -1555,9 +1555,8 @@ f7_line(char *raw, size_t len, int idx)
 	else if (idx == 0)
 		(void)snprintf(raw, len, "Up Down mark    Enter opens    "
 		    "d delete    %sEsc "
-		    "closes    a device plugged in now: %s", allow_hotplug ? "" :
-		    "r rescan    ", allow_hotplug ? "taken" :
-		    "refused, once the boot's are in");
+		    "closes    hotplug: %s", allow_hotplug ? "" :
+		    "r rescan    ", allow_hotplug ? "taken" : "refused");
 	else if (idx == 1)
 		(void)snprintf(raw, len, "  %-13s %-8s %9s  %-22s %s", "input",
 		    "kind", "came", "where", "name");

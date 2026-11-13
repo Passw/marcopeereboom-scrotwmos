@@ -1255,9 +1255,8 @@ usb_line_len(int row)
  */
 #define F7_FOOT_Y0	782
 #define F7_FOOT_COL	2
-#define F7_FOOT		"Up Down mark    d delete    r rescan    Esc " \
-			"closes    a device plugged in now: refused, once " \
-			"the boot's are in"
+#define F7_FOOT		"Up Down mark    Enter opens    d delete    " \
+			"r rescan    Esc closes    hotplug: refused"
 
 /*
  * Whether either output's shot shows the panels' green in rows y0..y1
@@ -1296,10 +1295,14 @@ rows(const char *name, int y0, int y1)
  * line i (1..) is at grid row 5 + (i - 1) * 2, one row apart for F3.
  *
  * F5's lines 5 and 6 (the Wi-Fi, the uplink), one row apart since F5
- * is one screen, rows 9 and 10: y 182..218.  Drawn only from
- * the monitor's answer; with none, F5 draws its line 1.
+ * is one screen, rows 9 and 10: y 182..198 and 202..218, a
+ * box each from the text's column.  Drawn only from the monitor's
+ * answer; with none, F5 draws its line 1.  A host with no Wi-Fi card
+ * draws them short ("Uplink  none"): each is looked for alone, any of
+ * its cells, not a part of the panel's width.
  */
-#define F5_ROWS		182, 218
+#define F5_WIFI		F8_TEXT_COL * 10, 182, 1270, 198
+#define F5_UPLINK	F8_TEXT_COL * 10, 202, 1270, 218
 /*
  * F3's lines 3 to 6, rows 7 to 10: y 142..218, below the line F3 draws
  * with no monitor.
@@ -1396,29 +1399,43 @@ wrap_len(const char *s, int w, int k)
 }
 
 /*
+ * This host's IOMMU units, as F9 reads them: dmarN (VT-d) or ivhdN
+ * (AMD-Vi) in /sys/class/iommu; their kind in kind, NULL with none.
+ */
+static int
+iommu_units(const char **kind)
+{
+	struct dirent	*de;
+	DIR		*d;
+	int		 n = 0;
+
+	*kind = NULL;
+	if ((d = opendir("/sys/class/iommu")) == NULL)
+		return (0);
+	while ((de = readdir(d)) != NULL) {
+		if (strncmp(de->d_name, "dmar", 4) == 0)
+			*kind = "VT-d";
+		else if (strncmp(de->d_name, "ivhd", 4) == 0)
+			*kind = "AMD-Vi";
+		else
+			continue;
+		n++;
+	}
+	(void)closedir(d);
+	return (n);
+}
+
+/*
  * The length, in cells, of F9's iommu line on this host: "  iommu    ",
  * then the kind and its units ("VT-d, 2 units"), or none's words.
  */
 static int
 iommu_line_len(void)
 {
-	struct dirent	*de;
-	DIR		*d;
-	const char	*kind = NULL;
-	int		 n = 0;
+	const char	*kind;
+	int		 n;
 
-	if ((d = opendir("/sys/class/iommu")) != NULL) {
-		while ((de = readdir(d)) != NULL) {
-			if (strncmp(de->d_name, "dmar", 4) == 0)
-				kind = "VT-d";
-			else if (strncmp(de->d_name, "ivhd", 4) == 0)
-				kind = "AMD-Vi";
-			else
-				continue;
-			n++;
-		}
-		(void)closedir(d);
-	}
+	n = iommu_units(&kind);
 	if (kind == NULL)
 		return (11 + (int)strlen("none: every device can reach all "
 		    "memory"));
@@ -1953,7 +1970,8 @@ f9keys:
 	    seen(log, "panel 4: closed", 0),
 	    "MOD+F4 takes the boot's alert apart; Esc closes");
 	check(alt("F5") == 0 && seen(log, "panel 5: open", 0) &&
-	    green("p5") == 1 && rows("p5rows", F5_ROWS) == 0 &&
+	    green("p5") == 1 && cells("p5wifi", F5_WIFI) == 0 &&
+	    cells("p5uplink", F5_UPLINK) == 0 &&
 	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 5: closed", 0),
 	    "MOD+F5 draws the network (here: no monitor to ask, one row); "
@@ -2027,8 +2045,8 @@ root_panel_legs(void)
 {
 	char		 log[PATH_MAX + 16], text[4 * PATH_MAX];
 	char		 src[PATH_MAX], cmd[2 * PATH_MAX + 64], note[256];
-	const char	*p;
-	int		 fd, i, me, ok = 1, g = 0, srv;
+	const char	*p, *kind;
+	int		 fd, i, me, n, ok = 1, g = 0, srv;
 
 	srv = root_setup();
 	check(root_start("", root_conf, "P", log, sizeof(log)) == 0,
@@ -2071,7 +2089,8 @@ root_panel_legs(void)
 	    "F3: Esc while a word is typed clears it, the lines back; Esc "
 	    "again closes");
 	check(alt("F5") == 0 && seen(log, "panel 5: open", 0) &&
-	    rows("P5rows", F5_ROWS) == 1 &&
+	    cells("P5wifi", F5_WIFI) == 1 &&
+	    cells("P5uplink", F5_UPLINK) == 1 &&
 	    lines(log, "bad net-status response") == 0 &&
 	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 5: closed", 0),
@@ -2168,8 +2187,13 @@ root_panel_legs(void)
 	ok = run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 8: closed", 0) && alt("F9") == 0 &&
 	    seen(log, "panel 9: open", 0);
-	/* The note two lines under the approval, the line above blank. */
-	me = F9_Y(f9_said(log, "approve line") + 2);
+	/*
+	 * The note two lines under the approval, under the units' table
+	 * when there are units: its header, a line each, a blank
+	 * line; the line above the note blank.
+	 */
+	n = iommu_units(&kind);
+	me = F9_Y(f9_said(log, "approve line") + 2 + (n > 0 ? n + 2 : 0));
 	check(ok && cells("PF9gap", F8_TEXT_COL * 10, me - 20, 1270,
 	    me - 4) == 0 &&
 	    cells("PF9me", (F8_TEXT_COL + i - 3) * 10, me,
