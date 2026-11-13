@@ -52,7 +52,11 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		55	/* v55: GPU_TOP's ENGINES, the
+#define HELPER_VERSION		56	/* v56: GPU_TOP's engine wait and
+					 * sema, the GPU's frequency and
+					 * rc6, each process's clients,
+					 * F2's engine opened;
+					 * v55: GPU_TOP's ENGINES, the
 					 * engines alone, F2 closed;
 					 * v54: NET_STATUS's nic, each
 					 * NIC the trunk has;
@@ -532,23 +536,38 @@ _Static_assert(sizeof(struct helper_disk_status) ==
  * record zeroed.  The PMU's events open on the first and stay open.
  * Another what is refused.  The reply is a helper_resp (status 0) then a
  * helper_gpu_top, zeroed and filled: ns, the monitor's monotonic clock at
- * the read; each engine i915's PMU counts (rcs0, bcs0, vcs0, ...), its busy
- * ns since the open; each owner of a DRM client of i915 or xe -- a
+ * the read; each engine i915's PMU counts (rcs0, bcs0, vcs0, ...), its
+ * busy, wait and sema ns since the open, have the wait and sema read;
+ * the GPU's actual and requested frequency (MHz times seconds) and rc6
+ * (ns), have each read; each owner of a DRM client of i915 or xe -- a
  * session, by its cgroup, a VM's by its vmm-gfx, "" dom0 -- each engine
  * class's busy ns since F2 opened, summed over its clients by the monitor
- * and divided by the class's engines (gpu_top.h).  more: the processes,
- * descriptors and clients the walk's budget left unread.  The compositor
- * takes two samples' difference; it refuses an neng or an n past its
- * bound, or an owner no session name, and makes each name NUL-terminated.
+ * and divided by the class's engines (gpu_top.h); each process with a
+ * client, its owner, pid and comm (its own words), the classes its
+ * clients have and each class's busy ns per engine in the dt since the
+ * last SAMPLE, the busiest first.  more: the processes, descriptors and
+ * clients the walk's budget left unread, and the processes past c.  The
+ * compositor takes two samples' difference; it refuses an neng, an n or
+ * an nc past its bound, or an owner no session name, and makes each name
+ * NUL-terminated.
  */
 #define HELPER_GPU_ENGINES	8	/* PMU engines read */
 #define HELPER_GPU_ENGINE_NAME	8	/* "vecs0" and a NUL */
 #define HELPER_GPU_OWNERS	40	/* MONITOR_MAX_SESSIONS, dom0, spare */
 #define HELPER_GPU_CLASSES	5	/* render, copy, video, enhance, compute */
+#define HELPER_GPU_PROCS	128	/* processes with a client sent */
+#define HELPER_GPU_COMM		16	/* /proc/<pid>/comm's, NUL'd */
 
 #define HELPER_GPU_TOP_SAMPLE	0	/* the engines and the clients */
 #define HELPER_GPU_TOP_END	1	/* F2 closed: the clients forgotten */
 #define HELPER_GPU_TOP_ENGINES	2	/* the engines alone */
+
+/* have: the counters read. */
+#define HELPER_GPU_WAIT		0x01	/* an engine's */
+#define HELPER_GPU_SEMA		0x02
+#define HELPER_GPU_ACT		0x04	/* the GPU's */
+#define HELPER_GPU_REQ		0x08
+#define HELPER_GPU_RC6		0x10
 
 struct helper_gpu_top_req {
 	uint32_t	what;		/* HELPER_GPU_TOP_* */
@@ -559,24 +578,48 @@ _Static_assert(sizeof(struct helper_gpu_top_req) == 4,
 struct helper_gpu_engine {
 	char		name[HELPER_GPU_ENGINE_NAME];
 	uint64_t	busy;		/* ns */
+	uint64_t	wait;		/* ns */
+	uint64_t	sema;		/* ns */
+	uint32_t	have;		/* HELPER_GPU_WAIT, _SEMA */
+	uint32_t	pad;
 };
 struct helper_gpu_owner {
 	char		name[SESSION_NAME_MAX];		/* "" dom0 */
 	uint64_t	busy[HELPER_GPU_CLASSES];	/* ns, per engine */
+};
+struct helper_gpu_proc {
+	char		owner[SESSION_NAME_MAX];	/* "" dom0 */
+	char		comm[HELPER_GPU_COMM];
+	uint32_t	pid;
+	uint32_t	cls;		/* bit k: a client has class k */
+	uint64_t	busy[HELPER_GPU_CLASSES];	/* ns per engine, dt */
 };
 struct helper_gpu_top {
 	uint64_t			ns;
 	uint32_t			neng;	/* <= HELPER_GPU_ENGINES */
 	uint32_t			n;	/* <= HELPER_GPU_OWNERS */
 	uint32_t			more;	/* left unread */
+	uint32_t			have;	/* HELPER_GPU_ACT, _REQ, _RC6 */
+	uint64_t			act;	/* MHz s */
+	uint64_t			req;	/* MHz s */
+	uint64_t			rc6;	/* ns */
+	uint64_t			dt;	/* p's busy's; 0 none */
+	uint32_t			nc;	/* <= HELPER_GPU_PROCS */
 	uint32_t			pad;
 	struct helper_gpu_engine	eng[HELPER_GPU_ENGINES];
 	struct helper_gpu_owner		o[HELPER_GPU_OWNERS];
+	struct helper_gpu_proc		p[HELPER_GPU_PROCS];
 };
+_Static_assert(sizeof(struct helper_gpu_engine) == 40,
+    "helper_gpu_engine is packed");
 _Static_assert(sizeof(struct helper_gpu_owner) == SESSION_NAME_MAX +
     8 * HELPER_GPU_CLASSES, "helper_gpu_owner is packed");
-_Static_assert(sizeof(struct helper_gpu_top) == 24 + 16 * HELPER_GPU_ENGINES +
-    HELPER_GPU_OWNERS * sizeof(struct helper_gpu_owner),
+_Static_assert(sizeof(struct helper_gpu_proc) == SESSION_NAME_MAX +
+    HELPER_GPU_COMM + 8 + 8 * HELPER_GPU_CLASSES,
+    "helper_gpu_proc is packed");
+_Static_assert(sizeof(struct helper_gpu_top) == 64 + 40 * HELPER_GPU_ENGINES +
+    HELPER_GPU_OWNERS * sizeof(struct helper_gpu_owner) +
+    HELPER_GPU_PROCS * sizeof(struct helper_gpu_proc),
     "helper_gpu_top is packed");
 
 /*

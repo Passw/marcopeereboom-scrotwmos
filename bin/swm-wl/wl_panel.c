@@ -34,6 +34,7 @@
 #include "wl.h"
 #include "bin/swm-wl/guru_set.h"
 #include "bin/swm-wl/wl_f11.h"
+#include "bin/swm-wl/wl_f2.h"
 #include "bin/swm-wl/wl_f6.h"
 #include "bin/swm-wl/wl_f7.h"
 #include "bin/swm-wl/wl_f9.h"
@@ -115,18 +116,20 @@ static struct wlr_output *panel_where(void);
 /*
  * F2 top: a row per session the config names, its numbers from the
  * session's cgroup, never a name from inside it.  Sampled on open and
- * once a second while open, never otherwise.  Below them the display
- * GPU's engines, a row each, and dom0's own GPU clients, from the
- * monitor (GPU_TOP): the engines once a second on the rings' tick, F2
+ * once a second while open, never otherwise.  Below them, one line apart,
+ * the display GPU's engines, a row each, and dom0's own GPU clients, from
+ * the monitor (GPU_TOP): the engines once a second on the rings' tick, F2
  * open or not, as the sessions' cpu; the clients while F2 is open alone.
+ * The rows follow each other; Up and Down select a session or an engine,
+ * Enter opens it.
  */
 #define F2_ROWS		5
 #define F2_NONE		(-1)	/* a counter that could not be read */
 #define F2_TICK_MS	1000
 #define PANEL_HIST	60	/* a graph's samples, one a second */
 #define F2_GRAPH_COL	85	/* where F2's graph starts, past its words */
-#define F2_GPU_LINE	8	/* the engines' header; rows below it */
-#define F2_LINES	(F2_GPU_LINE + 1 + HELPER_GPU_ENGINES + 1)
+/* The most lines: keys, header, sessions, more, a line, engines, dom0. */
+#define F2_LINES	(2 + F2_ROWS + 2 + 1 + HELPER_GPU_ENGINES + 1)
 /* The table's columns: the header's and each row's, sessions' and GPU's. */
 #define F2_FMT		"%c %-12.12s %-9s %8s %-5s %6s %6s %8s %6s %10s"
 _Static_assert(GPU_TOP_NONE == F2_NONE, "a busy not known is F2's");
@@ -160,7 +163,8 @@ panel_hist_push(int *hist, int *n, int v)
 }
 
 static struct f2_row		 f2[F2_ROWS];
-static int			 f2_n, f2_more, f2_sel;
+static int			 f2_n, f2_more;
+static int			 f2_sel;	/* a session's, then an engine's */
 /* The session Delete asked to end, by name: rows move on each sample. */
 static char			 f2_ask[SWM_SESSION_NAME_MAX];
 static uint64_t			 f2_ms;		/* when f2 was sampled */
@@ -173,6 +177,49 @@ static struct helper_gpu_top	 f2g_was, f2g_now;
 static bool			 f2g_on;	/* its clients asked, F2 open */
 static struct gpu_top_hist	 f2g_hist;
 _Static_assert(GPU_TOP_HIST == PANEL_HIST, "a GPU graph is F2's minute");
+/* The engine Enter opened, by name, "" none; its processes' first shown. */
+static char			 f2e_open[HELPER_GPU_ENGINE_NAME];
+static int			 f2e_top;
+
+/* The rows Up and Down select: the sessions, then the engines. */
+static int
+f2_rows(void)
+{
+	return (f2_n + (int)f2g_now.neng);
+}
+
+/* The engine opened's processes, and how many the body shows. */
+static int
+f2e_count(void)
+{
+	int	row[HELPER_GPU_PROCS];
+
+	return (f2e_rows(&f2g_now, gpu_top_class(f2e_open), row));
+}
+
+static int
+f2e_shown(void)
+{
+	return (panel_body + 1 - F2E_ROW0 > 0 ? panel_body + 1 - F2E_ROW0 :
+	    0);
+}
+
+/* The first shown, so the last fills the body when the rows shrink. */
+static void
+f2e_clamp(void)
+{
+	int	most = f2e_count() - f2e_shown();
+
+	if (f2e_top > most)
+		f2e_top = most > 0 ? most : 0;
+}
+
+/* The engines' header's line: past the sessions, one line apart. */
+static int
+f2_gpu_head(void)
+{
+	return (2 + (f2_n > 0 ? f2_n : 1) + (f2_more > 0) + 1);
+}
 
 /*
  * One counter of session name's cgroup: the file's first number, or the
@@ -268,8 +315,8 @@ f2_sample(void)
 		panel_hist_push(f2[i].hist, &f2[i].nhist,
 		    f2[i].up ? f2[i].cpu : F2_NONE);
 	}
-	if (f2_sel >= f2_n)
-		f2_sel = f2_n > 0 ? f2_n - 1 : 0;
+	if (f2_sel >= f2_rows())
+		f2_sel = f2_rows() > 0 ? f2_rows() - 1 : 0;
 }
 
 /* A number, or "-" when it could not be read. */
@@ -279,16 +326,6 @@ f2_num(char *buf, size_t len, long long v)
 	if (v == F2_NONE)
 		return ("-");
 	(void)snprintf(buf, len, "%lld", v);
-	return (buf);
-}
-
-/* Tenths of a percent, "12.3", or "-" when not known. */
-static const char *
-f2_tenths(char *buf, size_t len, int v)
-{
-	if (v == F2_NONE)
-		return ("-");
-	(void)snprintf(buf, len, "%d.%d", v / 10, v % 10);
 	return (buf);
 }
 
@@ -326,8 +363,8 @@ f2_gpu_end(void)
 }
 
 /*
- * F2's GPU lines, idx from F2_GPU_LINE: the header, each engine and its
- * busy, dom0's clients'.  None without a GPU: no PMU, no client.
+ * F2's GPU lines, idx from f2_gpu_head(): the header, each engine and
+ * its busy, dom0's clients'.  None without a GPU: no PMU, no client.
  */
 static void
 f2_gpu_line(char *raw, size_t len, int idx)
@@ -337,15 +374,16 @@ f2_gpu_line(char *raw, size_t len, int idx)
 
 	if (f2g_now.neng == 0 && f2g_now.n == 0)
 		return;
-	if (idx == F2_GPU_LINE) {
+	if (idx == f2_gpu_head()) {
 		(void)snprintf(raw, len, F2_FMT "  gpu, last 60 s", ' ',
 		    "engine", "", "", "", "", "gpu %", "", "", "");
 		return;
 	}
-	i = (uint32_t)(idx - F2_GPU_LINE - 1);
+	i = (uint32_t)(idx - f2_gpu_head() - 1);
 	if (i < f2g_now.neng)
-		(void)snprintf(raw, len, F2_FMT, ' ', f2g_now.eng[i].name, "",
-		    "", "", "", f2_tenths(busy, sizeof(busy),
+		(void)snprintf(raw, len, F2_FMT, f2_n + (int)i == f2_sel ?
+		    '>' : ' ', f2g_now.eng[i].name, "", "", "", "",
+		    f2_tenths(busy, sizeof(busy),
 		    gpu_top_engine(&f2g_was, &f2g_now, i)), "", "", "");
 	else if (i == f2g_now.neng)
 		(void)snprintf(raw, len, F2_FMT, ' ', "dom0", "", "", "", "",
@@ -379,7 +417,7 @@ f2_line(char *raw, size_t len, int idx)
 		    "mem MiB", "tasks", "up");
 		return;
 	}
-	if (idx >= F2_GPU_LINE) {
+	if (idx >= f2_gpu_head()) {
 		f2_gpu_line(raw, len, idx);
 		return;
 	}
@@ -4203,7 +4241,7 @@ static const char *const	f1_states[] = {
 static const char *const	f1_panels[] = {
 	"PANELS",
 	"F1   help: this, and about",
-	"F2   top: the sessions; Enter opens one",
+	"F2   top: the sessions, the GPU engines; Enter opens one",
 	"F3   log: this boot's lines, Left the boots before; / filters",
 	"F4   alerts: each taken apart",
 	"F5   network: the uplink, the net VM, the sessions",
@@ -4996,6 +5034,9 @@ panel_words(char *raw, size_t len, int n, int idx)
 	case 2:
 		if (f2_open[0] != '\0')
 			f2_detail_line(raw, len, idx);
+		else if (f2e_open[0] != '\0')
+			f2e_line(raw, len, idx, f2e_open, &f2g_was, &f2g_now,
+			    f2e_top);
 		else
 			f2_line(raw, len, idx);
 		break;
@@ -5209,9 +5250,10 @@ panel_graphs(const struct panel_grid *g, const float fg[4],
 
 	if (panel_open == 2)
 		for (j = 0; j < f2_n; j++) {
-			/* Its line, 2 + j; opened, line 2, one row apart. */
-			r = f2_open[0] != '\0' ? 6 : 5 + (1 + j) * 2;
-			if (!f2[j].up || r > g->rows - 3 || (f2_open[0] != '\0' &&
+			/* Its line, 2 + j; opened, line 2. */
+			r = f2_open[0] != '\0' ? 6 : 6 + j;
+			if (!f2[j].up || r > g->rows - 3 || f2e_open[0] != '\0' ||
+			    (f2_open[0] != '\0' &&
 			    strcmp(f2[j].name, f2_open) != 0))
 				continue;
 			for (i = 0, max = 1000; i < f2[j].nhist; i++)
@@ -5221,19 +5263,26 @@ panel_graphs(const struct panel_grid *g, const float fg[4],
 			    F2_GRAPH_COL, f2[j].hist, f2[j].nhist, max, fg,
 			    dim);
 		}
-	/* The GPU's engines, on their rows of the list; the scale 100 %. */
+	/*
+	 * The GPU's engines, on their rows of the list; an engine opened, on
+	 * its busy's line; the scale 100 %.
+	 */
 	if (panel_open == 2 && f2_open[0] == '\0')
 		for (j = 0; j < (int)f2g_now.neng; j++) {
 			const int	*h;
 			int		 hn;
 
-			r = 5 + (F2_GPU_LINE + 1 + j - 1) * 2;
+			if (f2e_open[0] != '\0' &&
+			    strcmp(f2e_open, f2g_now.eng[j].name) != 0)
+				continue;
+			r = f2e_open[0] != '\0' ? 4 + F2E_GRAPH :
+			    5 + f2_gpu_head() + j;
 			if (r > g->rows - 3)
 				break;
 			if ((h = gpu_top_hist_of(&f2g_hist,
 			    f2g_now.eng[j].name, &hn)) != NULL)
-				panel_graph(g, r, F2_GRAPH_COL, h, hn, 1000,
-				    fg, dim);
+				panel_graph(g, r, f2e_open[0] != '\0' ? 20 :
+				    F2_GRAPH_COL, h, hn, 1000, fg, dim);
 		}
 	/*
 	 * F6's: a disk's reads and writes together on its row of the list,
@@ -5463,9 +5512,9 @@ panel_draw(void)
 	panel_rect(x1, y0, t, y1 - y0 + t, green);
 
 	/*
-	 * The body: the panel's lines from row 5 to g.rows - 3, two rows
-	 * apart (F3, a log, one; F8's firmware one); its line 0, its keys, on the hint line
-	 * at the foot.  F1 and F9 page by the body's height, F3 asks for
+	 * The body: the panel's lines from row 5 to g.rows - 3, one row
+	 * apart (F8, F10 and F12 two; F8's firmware one); its line 0, its
+	 * keys, on the hint line at the foot.  F1 and F9 page by the body's height, F3 asks for
 	 * more than it holds and draws the newest that fit; what each
 	 * scrolls to is marked at the body's foot.
 	 */
@@ -5475,18 +5524,16 @@ panel_draw(void)
 	    panel_open == PANEL_UNICONIFY ? 1 + panel_body :
 	    panel_open == 3 ? F3_LINES :
 	    panel_open == 4 ? F4_LINES :
-	    panel_open == 2 ? (f2_open[0] != '\0' ? F2_DLINES : F2_LINES) :
+	    panel_open == 2 ? (f2_open[0] != '\0' ? F2_DLINES :
+	    f2e_open[0] != '\0' ? F2E_LINES : F2_LINES) :
 	    panel_open == 6 ? (f6_open[0] != '\0' ? F6_DLINES : F6_LINES) :
 	    panel_open == 7 ? (f7d.port[0] != '\0' ? 1 + F7_DLINES :
 	    F7_LINES) : panel_open == 8 ? F8_LINES :
 	    panel_open == 11 ? F11_LINES :
 	    panel_open == 12 ? F12_LINES : panel_open == 5 ? F5_LINES :
 	    PANEL_LINES;
-	step = panel_open == 1 || panel_open == 3 || panel_open == 4 ||
-	    panel_open == 5 ||
-	    (panel_open == 2 && f2_open[0] != '\0') ||
-	    panel_open == 6 || panel_open == 7 || panel_open == 9 ||
-	    panel_open == 11 || panel_open == PANEL_UNICONIFY ? 1 : 2;
+	step = panel_open == 8 || panel_open == 10 || panel_open == 12 ? 2 :
+	    1;
 	skip = panel_open == 3 && f3_ok ? (int)(f3.n - f3_shown()) : 0;
 	for (i = 0; i < nl - skip; i++) {
 		panel_words(raw, sizeof(raw), panel_open, i == 0 ? 0 : i + skip);
@@ -5503,6 +5550,9 @@ panel_draw(void)
 	}
 	if (panel_open == 3 && f3_ok)
 		panel_more(&g, f3_back + f3_shown() < f3.total, f3_back > 0);
+	else if (panel_open == 2 && f2e_open[0] != '\0')
+		panel_more(&g, f2e_top > 0, f2e_top + f2e_shown() <
+		    f2e_count());
 	else if (panel_open == 9) {
 		bool	above, below;
 
@@ -5577,6 +5627,8 @@ f2_tick(void *data)
 	f2_gpu_sample(panel_open == 2);
 	if (panel_open == 2 && f2_open[0] != '\0')
 		f2_proc_sample();
+	if (panel_open == 2 && f2e_open[0] != '\0')
+		f2e_clamp();
 	if (panel_open == 3 && f3_end == 0 && f3_boot == 0)
 		f3_sample();	/* scrolled back, or a boot before: held */
 	else if (panel_open == 6)
@@ -5647,6 +5699,18 @@ f2_key(xkb_keysym_t sym, enum key_trust key)
 		panel_draw();
 		return;
 	}
+	/* An engine opened: Up and Down scroll its processes. */
+	if (f2e_open[0] != '\0') {
+		if (sym == XKB_KEY_Up && f2e_top > 0)
+			f2e_top--;
+		else if (sym == XKB_KEY_Down &&
+		    f2e_top + f2e_shown() < f2e_count())
+			f2e_top++;
+		else
+			return;
+		panel_draw();
+		return;
+	}
 	/* Opened on a session: Up and Down move through its processes. */
 	if (f2_open[0] != '\0') {
 		if (sym == XKB_KEY_Up && f2p_sel > 0)
@@ -5661,7 +5725,14 @@ f2_key(xkb_keysym_t sym, enum key_trust key)
 	switch (sym) {
 	case XKB_KEY_Return:
 	case XKB_KEY_KP_Enter:
-		if (f2_n == 0)
+		if (f2_sel >= f2_n && f2_sel < f2_rows()) {
+			(void)strlcpy(f2e_open, f2g_now.eng[f2_sel - f2_n].name,
+			    sizeof(f2e_open));
+			warnx("panel 2: opening engine %s", f2e_open);
+			f2e_top = 0;
+			break;
+		}
+		if (f2_sel >= f2_n)
 			return;
 		(void)strlcpy(f2_open, f2[f2_sel].name, sizeof(f2_open));
 		warnx("panel 2: opening session %s", f2_open);
@@ -5674,7 +5745,7 @@ f2_key(xkb_keysym_t sym, enum key_trust key)
 			f2_sel--;
 		break;
 	case XKB_KEY_Down:
-		if (f2_sel < f2_n - 1)
+		if (f2_sel < f2_rows() - 1)
 			f2_sel++;
 		break;
 	case XKB_KEY_Delete:
@@ -5688,7 +5759,7 @@ f2_key(xkb_keysym_t sym, enum key_trust key)
 			warnx("panel 2: not drawn; nothing ended");
 			return;
 		}
-		if (f2_n == 0 || !f2[f2_sel].up) {
+		if (f2_sel >= f2_n || !f2[f2_sel].up) {
 			warnx("panel 2: nothing running to end");
 			return;
 		}
@@ -5874,6 +5945,7 @@ panel_drop(void)
 	f2_gpu_end();		/* the GPU's clients, the monitor's */
 	f2_ask[0] = '\0';	/* a question dies with its panel */
 	f2_open[0] = '\0';	/* and a session opened, the list next */
+	f2e_open[0] = '\0';	/* an engine opened too */
 	f6_open[0] = '\0';	/* a disk too */
 	f11_reset(&f11);	/* and F11's question, its password */
 	f5_type_end();		/* and a Wi-Fi passphrase half typed */
@@ -6055,6 +6127,7 @@ panel_toggle(int n, bool real)
 			f2_sel = 0;
 			f2_ask[0] = '\0';
 			f2_open[0] = '\0';
+			f2e_open[0] = '\0';
 		}
 		if (n == 3 && real && !panel_real) {
 			f3_boot = 0;
@@ -6106,6 +6179,7 @@ panel_toggle(int n, bool real)
 		f2_sel = 0;
 		f2_ask[0] = '\0';
 		f2_open[0] = '\0';
+		f2e_open[0] = '\0';
 		f2_sample();
 		f2_gpu_sample(true);
 		break;
@@ -6212,6 +6286,12 @@ panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 		if (panel_open == 2 && f2_open[0] != '\0') {
 			warnx("panel 2: back to the sessions");
 			f2_open[0] = '\0';
+			panel_draw();
+			return;
+		}
+		if (panel_open == 2 && f2e_open[0] != '\0') {
+			warnx("panel 2: back to the engines");
+			f2e_open[0] = '\0';
 			panel_draw();
 			return;
 		}

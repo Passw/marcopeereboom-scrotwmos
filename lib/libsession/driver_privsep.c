@@ -559,8 +559,8 @@ bad:
 
 /*
  * The F2 panel's GPU: GPU_TOP, into *t.  0, or -1 with *t zeroed (no
- * monitor, a broken reply, an neng or an n past its bound, an owner no
- * session name).  The names are made
+ * monitor, a broken reply, an neng, an n or an nc past its bound, an
+ * owner no session name).  The names are made
  * NUL-terminated here whatever came.
  */
 int
@@ -578,7 +578,8 @@ privsep_gpu_top(struct helper_gpu_top *t, uint32_t what)
 		warnx("driver-privsep: GPU_TOP: %s", err);
 		return (-1);
 	}
-	if (t->neng > HELPER_GPU_ENGINES || t->n > HELPER_GPU_OWNERS)
+	if (t->neng > HELPER_GPU_ENGINES || t->n > HELPER_GPU_OWNERS ||
+	    t->nc > HELPER_GPU_PROCS)
 		goto bad;
 	for (i = 0; i < t->neng; i++)
 		t->eng[i].name[HELPER_GPU_ENGINE_NAME - 1] = '\0';
@@ -586,6 +587,13 @@ privsep_gpu_top(struct helper_gpu_top *t, uint32_t what)
 		t->o[i].name[SESSION_NAME_MAX - 1] = '\0';
 		if (t->o[i].name[0] != '\0' &&
 		    !session_name_valid(t->o[i].name))
+			goto bad;
+	}
+	for (i = 0; i < t->nc; i++) {
+		t->p[i].owner[SESSION_NAME_MAX - 1] = '\0';
+		t->p[i].comm[HELPER_GPU_COMM - 1] = '\0';
+		if (t->p[i].owner[0] != '\0' &&
+		    !session_name_valid(t->p[i].owner))
 			goto bad;
 	}
 	return (0);

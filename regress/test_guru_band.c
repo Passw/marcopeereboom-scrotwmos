@@ -1482,8 +1482,8 @@ iommu_rows(int len[], int max, int *bridges)
 
 /*
  * F2 opened on a session, one row apart: its processes' table header,
- * line 4, row 8: y 162..178.  The list's rows are two apart from row 5,
- * so row 8 is blank there.
+ * line 4, row 8: y 162..178.  The list's one session is line 2, row 6,
+ * and with no GPU no engine follows it, so row 8 is blank there.
  */
 #define F2_OPENED	162, 178
 /*
@@ -1499,12 +1499,13 @@ iommu_rows(int len[], int max, int *bridges)
  */
 #define F1_FOOT		742, 758
 /*
- * F2's first session row, row 7, its graph from column 78 (x 780) for
- * 46 cells, on a base at y 157: the box x 790..1230, y 142..158.  Opened,
+ * F2's first session row, line 2, row 6, its graph from column 78 (x
+ * 780) for 46 cells, on a base at y 137: the box x 790..1230, y
+ * 122..138.  Opened,
  * its first process, line 5, row 9: y 182..198, drawn only for a
  * process ("no processes" is on line 4).
  */
-#define F2_LIVE_GRAPH	790, 142, 1230, 158
+#define F2_LIVE_GRAPH	790, 122, 1230, 138
 #define F2_FIRST_PROC	182, 198
 /*
  * F6, one row apart: its first disk, line 2, row 6, its graph from

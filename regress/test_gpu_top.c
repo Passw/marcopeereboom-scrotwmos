@@ -147,12 +147,13 @@ test_owner(void)
 	    "the v2 line alone; no name the rule refuses");
 }
 
-/* The fake perf calls: fd i's counter is busy[i]. */
+/* The fake perf calls: the i'th opened's counter is busy[i]. */
+#define FAKE_FDS	(3 * HELPER_GPU_ENGINES + GPU_TOP_GPU)
 static uint32_t	got_type;
-static uint64_t	got_config[HELPER_GPU_ENGINES];
+static uint64_t	got_config[FAKE_FDS];
 static int	got_cpu, nopen, fail_config = -1;
-static int	fake_fd[HELPER_GPU_ENGINES];
-static uint64_t	busy[HELPER_GPU_ENGINES];
+static int	fake_fd[FAKE_FDS];
+static uint64_t	busy[FAKE_FDS];
 
 static int
 fake_open(uint32_t type, uint64_t config, int cpu)
@@ -216,30 +217,59 @@ test_pmu(void)
 	put("sys/bus/event_source/devices/i915/events/rc6-residency",
 	    "config=0x100002\n");
 	gpu_top_pmu_open(&p, sys, &fake);
-	tally_check(p.n == 4 && nopen == 4 && got_type == 17 && got_cpu == 3 &&
+	/*
+	 * Opened: rcs0's busy and wait, bcs0's, vcs0's, vecs0's busy, then
+	 * the GPU's actual-frequency and rc6-residency; no sema, no
+	 * requested-frequency.
+	 */
+	tally_check(p.n == 4 && nopen == 7 && got_type == 17 && got_cpu == 3 &&
 	    strcmp(p.name[0], "rcs0") == 0 && strcmp(p.name[1], "bcs0") == 0 &&
 	    strcmp(p.name[2], "vcs0") == 0 && strcmp(p.name[3], "vecs0") == 0 &&
-	    got_config[0] == 0 && got_config[1] == 0x1000 &&
-	    got_config[2] == 0x2000 && got_config[3] == 0x3000,
-	    "i915's busy events alone, in class order, on its cpu");
+	    got_config[0] == 0 && got_config[1] == 0x1 &&
+	    got_config[2] == 0x1000 && got_config[3] == 0x2000 &&
+	    got_config[4] == 0x3000 && got_config[5] == 0x100000 &&
+	    got_config[6] == 0x100002 && p.wait[0] >= 0 && p.sema[0] == -1 &&
+	    p.wait[1] == -1 && p.gpu[0] >= 0 && p.gpu[1] == -1 &&
+	    p.gpu[2] >= 0, "i915's engines in class order, each its wait "
+	    "and sema the PMU has, then the GPU's, on its cpu");
 	gpu_top_pmu_open(&p, sys, &fake);
-	tally_check(nopen == 4, "opened once until closed");
+	tally_check(nopen == 7, "opened once until closed");
 
 	memset(&t, 0, sizeof(t));
 	busy[0] = 340000000;
-	busy[2] = 7;
+	busy[1] = 5000;
+	busy[3] = 7;
+	busy[5] = 900;
+	busy[6] = 123;
 	gpu_top_pmu_read(&p, &fake, &t);
 	tally_check(t.neng == 4 && t.eng[0].busy == 340000000 &&
-	    t.eng[1].busy == 0 && t.eng[2].busy == 7 &&
-	    strcmp(t.eng[3].name, "vecs0") == 0, "each engine's counter read");
+	    t.eng[0].wait == 5000 && t.eng[0].have == HELPER_GPU_WAIT &&
+	    t.eng[1].busy == 0 && t.eng[1].have == 0 && t.eng[2].busy == 7 &&
+	    strcmp(t.eng[3].name, "vecs0") == 0 && t.act == 900 &&
+	    t.req == 0 && t.rc6 == 123 &&
+	    t.have == (HELPER_GPU_ACT | HELPER_GPU_RC6),
+	    "each engine's counters read, the GPU's, each in have");
 	gpu_top_pmu_close(&p);
-	tally_check(p.n == 0, "closed: none");
+	tally_check(p.n == 0 && p.wait[0] == -1 && p.gpu[0] == -1,
+	    "closed: none");
 
 	nopen = 0;
 	fail_config = 0x1000;
 	gpu_top_pmu_open(&p, sys, &fake);
 	tally_check(p.n == 3 && strcmp(p.name[1], "vcs0") == 0,
 	    "an event the kernel refuses: left out");
+	gpu_top_pmu_close(&p);
+
+	/* No busy event opened: the GPU's never opened either. */
+	nopen = 0;
+	fail_config = -1;
+	put("sys2/bus/event_source/devices/i915/type", "17\n");
+	put("sys2/bus/event_source/devices/i915/events/rc6-residency",
+	    "config=0x100002\n");
+	(void)snprintf(sys, sizeof(sys), "%s/sys2", root);
+	gpu_top_pmu_open(&p, sys, &fake);
+	tally_check(p.n == 0 && nopen == 0 && p.gpu[2] == -1,
+	    "no engine: no GPU event");
 	gpu_top_pmu_close(&p);
 }
 
@@ -286,6 +316,7 @@ test_clients(void)
 	put("proc/10/fdinfo/9", text);
 	/* A container's process: its render node twice, one client. */
 	put("proc/20/cgroup", "0::/scrotwm/work/app\n");
+	put("proc/20/comm", "app\n");
 	drm_fd(20, 5, 2, 2000);
 	drm_fd(20, 6, 2, 2000);
 	link_to("proc/20/fd/7", "/dev/null");
@@ -320,6 +351,16 @@ test_clients(void)
 	(void)snprintf(text, sizeof(text), "%s/proc/31/fd/4", root);
 	(void)unlink(text);
 	gpu_top_sample(&g, sys, proc, &fake, NULL, NULL, 2000000000ULL, &t);
+	tally_check(t.nc == 2 && t.dt == 1000000000ULL && t.p[0].pid == 20 &&
+	    strcmp(t.p[0].owner, "work") == 0 &&
+	    strcmp(t.p[0].comm, "app") == 0 && t.p[0].cls == 0xf &&
+	    t.p[0].busy[0] == 500000000 && t.p[0].busy[1] == 0 &&
+	    gpu_top_proc_busy(&t, &t.p[0], 0) == 500 &&
+	    gpu_top_proc_busy(&t, &t.p[0], 4) == GPU_TOP_NONE &&
+	    t.p[1].pid == 10 && t.p[1].owner[0] == '\0' &&
+	    t.p[1].comm[0] == '\0' && gpu_top_proc_busy(&t, &t.p[1], 0) == 0,
+	    "each process with a client: its owner, pid, comm, classes and "
+	    "busy in dt, the busiest first");
 	o = rec(&t, "work");
 	tally_check(o != NULL && o->busy[0] == 500000000 &&
 	    gpu_top_owner_busy(&was, &t, "work") == 500 &&
@@ -346,6 +387,14 @@ test_clients(void)
 	tally_check(rec(&t, "greedy") != NULL && rec(&t, "web") != NULL &&
 	    rec(&t, "work") != NULL && t.more == 40 - GPU_TOP_OWNER_CLIENTS,
 	    "one owner's many clients: it keeps its share, no other starved");
+	{
+		uint32_t	i, greedy = 0;
+
+		for (i = 0; i < t.nc; i++)
+			greedy += t.p[i].pid == 50;
+		tally_check(t.nc == 4 && greedy == 1,
+		    "a process's many clients: one row");
+	}
 	gpu_top_end(&g);
 	tally_check(g.pmu.n == 0 && g.ns == 0 && !g.o[0].used &&
 	    g.b.procs == GPU_TOP_PROCS, "the end: the clients forgotten");
@@ -415,14 +464,53 @@ test_dirfd(void)
 	drm_fd(70, 3, 71, 0);
 	gpu_top_init(&g);
 	g.gen = 1;
-	gpu_top_process(&g, dfd, NULL, NULL);
+	gpu_top_process(&g, 70, dfd, NULL, NULL);
 	(void)close(dfd);
 	for (i = 0; i < HELPER_GPU_OWNERS; i++)
 		if (g.o[i].used)
 			break;
 	tally_check(i < HELPER_GPU_OWNERS && strcmp(g.o[i].name, "first") == 0 &&
-	    g.o[i].n == 1 && g.o[i].c[0].id == 70,
+	    g.o[i].n == 1 && g.o[i].c[0].id == 70 && g.o[i].c[0].pid == 70,
 	    "a process read through its directory's descriptor alone");
+}
+
+/*
+ * Past HELPER_GPU_PROCS processes with a client: the busiest sent, the
+ * rest counted.
+ */
+static void
+test_procs(void)
+{
+	static struct gpu_top		g;
+	static struct helper_gpu_top	t;
+	char				proc[PATH_MAX], sys[PATH_MAX];
+	char				path[64], text[1024];
+	int				pid, n = HELPER_GPU_PROCS + 2;
+
+	(void)snprintf(proc, sizeof(proc), "%s/manyproc", root);
+	(void)snprintf(sys, sizeof(sys), "%s/nosys", root);
+	for (pid = 100; pid < 100 + n; pid++) {
+		(void)snprintf(path, sizeof(path), "manyproc/%d/cgroup", pid);
+		(void)snprintf(text, sizeof(text), "0::/scrotwm/s%d\n",
+		    pid % 5);
+		put(path, text);
+		(void)snprintf(path, sizeof(path), "manyproc/%d/fd/3", pid);
+		link_to(path, "/dev/dri/renderD128");
+		(void)snprintf(path, sizeof(path), "manyproc/%d/fdinfo/3", pid);
+		(void)snprintf(text, sizeof(text), i915_fd, pid, 0, 0);
+		put(path, text);
+	}
+	gpu_top_init(&g);
+	gpu_top_sample(&g, sys, proc, &fake, NULL, NULL, 1000000000ULL, &t);
+	/* pid 100 busy, the next a second after. */
+	(void)snprintf(text, sizeof(text), i915_fd, 100, 300000000, 0);
+	put("manyproc/100/fdinfo/3", text);
+	gpu_top_sample(&g, sys, proc, &fake, NULL, NULL, 2000000000ULL, &t);
+	tally_check(t.nc == HELPER_GPU_PROCS && t.more == 2 &&
+	    t.p[0].pid == 100 && t.p[0].busy[0] == 300000000 &&
+	    t.p[1].pid == 101, "past the processes sent: the busiest, "
+	    "the rest counted");
+	gpu_top_end(&g);
 }
 
 static void
@@ -466,6 +554,64 @@ test_busy(void)
 	was.o[1].busy[2] = 700000000;
 	tally_check(gpu_top_owner_busy(&was, &now, "work") == GPU_TOP_NONE,
 	    "a count gone back: none");
+
+	/* wait and sema, read in both alone. */
+	was.eng[0].have = HELPER_GPU_WAIT | HELPER_GPU_SEMA;
+	now.eng[0].have = HELPER_GPU_WAIT;
+	now.eng[0].wait = 100000000;
+	now.eng[0].sema = 5;
+	tally_check(gpu_top_engine_of(&was, &now, 0, HELPER_GPU_WAIT) == 100 &&
+	    gpu_top_engine_of(&was, &now, 0, HELPER_GPU_SEMA) ==
+	    GPU_TOP_NONE && gpu_top_engine_of(&was, &now, 1,
+	    HELPER_GPU_WAIT) == GPU_TOP_NONE &&
+	    gpu_top_engine_of(&was, &now, 5, HELPER_GPU_WAIT) ==
+	    GPU_TOP_NONE, "wait and sema: tenths, read in both alone");
+	was.eng[0].wait = 200000000;
+	tally_check(gpu_top_engine_of(&was, &now, 0, HELPER_GPU_WAIT) ==
+	    GPU_TOP_NONE, "a wait gone back: none");
+
+	/* The GPU's: MHz s over the second, rc6 ns over it. */
+	was.have = now.have = HELPER_GPU_ACT | HELPER_GPU_RC6;
+	was.act = 1000;
+	now.act = 1350;
+	was.rc6 = 0;
+	now.rc6 = 850000000;
+	tally_check(gpu_top_gpu(&was, &now, HELPER_GPU_ACT) == 350 &&
+	    gpu_top_gpu(&was, &now, HELPER_GPU_RC6) == 850 &&
+	    gpu_top_gpu(&was, &now, HELPER_GPU_REQ) == GPU_TOP_NONE,
+	    "the GPU: its MHz, its rc6; one not read none");
+	now.act = 999;
+	tally_check(gpu_top_gpu(&was, &now, HELPER_GPU_ACT) == GPU_TOP_NONE,
+	    "a frequency gone back: none");
+	now.act = UINT64_MAX;
+	tally_check(gpu_top_gpu(&was, &now, HELPER_GPU_ACT) == GPU_TOP_NONE,
+	    "a frequency past an int: none");
+	now.act = 1001 + (uint64_t)INT_MAX;
+	tally_check(gpu_top_gpu(&was, &now, HELPER_GPU_ACT) == GPU_TOP_NONE,
+	    "MHz past an int: none");
+	was.ns = 0;
+	tally_check(gpu_top_gpu(&was, &now, HELPER_GPU_RC6) == GPU_TOP_NONE,
+	    "no earlier sample: none");
+
+	tally_check(gpu_top_class("rcs0") == 0 && gpu_top_class("vecs1") == 3 &&
+	    gpu_top_class("ccs0") == 4 && gpu_top_class("vcs") == -1 &&
+	    gpu_top_class("xyz0") == -1 &&
+	    strcmp(gpu_top_class_name(2), "video") == 0 &&
+	    strcmp(gpu_top_class_name(-1), "-") == 0 &&
+	    strcmp(gpu_top_class_name(HELPER_GPU_CLASSES), "-") == 0,
+	    "an engine's class by its name");
+
+	now.dt = 0;
+	now.p[0].cls = 1;
+	now.p[0].busy[0] = 5;
+	tally_check(gpu_top_proc_busy(&now, &now.p[0], 0) == GPU_TOP_NONE &&
+	    gpu_top_proc_busy(&now, &now.p[0], -1) == GPU_TOP_NONE &&
+	    gpu_top_proc_busy(&now, &now.p[0], HELPER_GPU_CLASSES) ==
+	    GPU_TOP_NONE, "a process: no dt or no class, none");
+	now.dt = 1000;
+	now.p[0].busy[0] = 2000;
+	tally_check(gpu_top_proc_busy(&now, &now.p[0], 0) == 1000,
+	    "a process: at most 100 %%");
 }
 
 /* xe's cycles as a share of the time since, in the monitor's sum. */
@@ -603,7 +749,7 @@ test_always(void)
 		gpu_top_hist_push(&h, &was, &now, ms);
 	}
 	gen = g.gen;
-	tally_check(now.neng == 4 && now.n == 0 && gen == 0 && nopen == 4,
+	tally_check(now.neng == 4 && now.n == 0 && gen == 0 && nopen == 7,
 	    "always: F2 closed, the engines alone: no walk, opened once");
 
 	/* F2 opened: the clients too, onto the same graphs. */
@@ -640,7 +786,7 @@ main(void)
 	const char	*tmp = getenv("TMPDIR");
 	char		 cmd[PATH_MAX + 16];
 
-	tally_plan(37);
+	tally_plan(51);
 	printf("F2's GPU:\n");
 	(void)snprintf(root, sizeof(root), "%s/test_gpu_top.XXXXXX",
 	    tmp != NULL && *tmp != '\0' ? tmp : "/tmp");
@@ -651,6 +797,7 @@ main(void)
 	test_pmu();
 	test_clients();
 	test_budget();
+	test_procs();
 	test_dirfd();
 	test_busy();
 	test_xe();

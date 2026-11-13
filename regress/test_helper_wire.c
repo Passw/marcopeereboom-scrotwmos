@@ -1394,6 +1394,130 @@ test_net_status(void)
 }
 
 /*
+ * GPU_TOP against a fake monitor: the request is the command and its
+ * what; a good reply arrives whole, each engine's wait and sema, the
+ * GPU's counters, each process with its owner, pid and comm; a hostile
+ * one's comm with no NUL is cut; an neng, an n or an nc past its bound,
+ * or an owner or a process's owner no session name, is refused, all
+ * zeroed.
+ */
+static void
+test_gpu_top_wire(void)
+{
+	static struct helper_gpu_top	t, sent;
+	struct helper_gpu_top_req	req;
+	struct helper_resp		resp;
+	struct helper_cmd		cmd;
+	pid_t				pid;
+	int				sv[2], i, status, rv;
+
+	for (i = 0; i < 7; i++) {
+		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+			ASSERT(0, "socketpair");
+		if ((pid = fork()) == 0) {
+			(void)close(sv[0]);
+			if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+			    cmd.magic != HELPER_MAGIC_REQ ||
+			    cmd.version != HELPER_VERSION ||
+			    cmd.op != HELPER_OP_GPU_TOP ||
+			    fake_readn(sv[1], &req, sizeof(req)) != 0 ||
+			    req.what != HELPER_GPU_TOP_SAMPLE)
+				_exit(1);
+			memset(&resp, 0, sizeof(resp));
+			resp.magic = HELPER_MAGIC_RESP;
+			resp.pid = -1;
+			memset(&sent, 0, sizeof(sent));
+			sent.ns = 7;
+			sent.neng = 1;
+			(void)snprintf(sent.eng[0].name, HELPER_GPU_ENGINE_NAME,
+			    "vcs0");
+			sent.eng[0].wait = 11;
+			sent.eng[0].sema = 12;
+			sent.eng[0].have = HELPER_GPU_WAIT | HELPER_GPU_SEMA;
+			sent.have = HELPER_GPU_ACT | HELPER_GPU_RC6;
+			sent.act = 13;
+			sent.rc6 = 14;
+			sent.dt = 15;
+			sent.n = 1;
+			(void)snprintf(sent.o[0].name, SESSION_NAME_MAX, "work");
+			sent.nc = 2;
+			(void)snprintf(sent.p[0].owner, SESSION_NAME_MAX, "work");
+			(void)snprintf(sent.p[0].comm, HELPER_GPU_COMM, "mpv");
+			sent.p[0].pid = 20;
+			sent.p[0].cls = 0x4;
+			sent.p[0].busy[2] = 16;
+			sent.p[1].pid = 10;	/* dom0's */
+			switch (i) {
+			case 1:
+				memset(sent.p[1].comm, 'x', HELPER_GPU_COMM);
+				break;
+			case 2:
+				sent.neng = HELPER_GPU_ENGINES + 1;
+				break;
+			case 3:
+				sent.n = HELPER_GPU_OWNERS + 1;
+				break;
+			case 4:
+				sent.nc = HELPER_GPU_PROCS + 1;
+				break;
+			case 5:
+				(void)snprintf(sent.o[0].name,
+				    SESSION_NAME_MAX, "../x");
+				break;
+			case 6:
+				(void)snprintf(sent.p[0].owner,
+				    SESSION_NAME_MAX, "a b");
+				break;
+			default:
+				break;
+			}
+			if (write(sv[1], &resp, sizeof(resp)) !=
+			    (ssize_t)sizeof(resp) ||
+			    write(sv[1], &sent, sizeof(sent)) !=
+			    (ssize_t)sizeof(sent))
+				_exit(1);
+			_exit(0);
+		}
+		(void)close(sv[1]);
+		privsep_monitor_fd = sv[0];
+		rv = privsep_gpu_top(&t, HELPER_GPU_TOP_SAMPLE);
+		privsep_monitor_fd = -1;
+		(void)close(sv[0]);
+		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+			;
+		ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+		    "the request on the wire was malformed");
+		if (i == 0) {
+			ASSERT(rv == 0, "a good reply is taken");
+			ASSERT(t.ns == 7 && t.neng == 1 && t.eng[0].wait == 11 &&
+			    t.eng[0].sema == 12 && t.eng[0].have ==
+			    (HELPER_GPU_WAIT | HELPER_GPU_SEMA) &&
+			    t.have == (HELPER_GPU_ACT | HELPER_GPU_RC6) &&
+			    t.act == 13 && t.rc6 == 14 && t.dt == 15 &&
+			    t.n == 1 && t.nc == 2 && t.p[0].pid == 20 &&
+			    t.p[0].cls == 0x4 && t.p[0].busy[2] == 16 &&
+			    t.p[1].pid == 10 && t.p[1].owner[0] == '\0',
+			    "the reply arrives whole: engines, the GPU, "
+			    "owners, processes");
+			ASSERT_STR(t.p[0].comm, "mpv", "a process's comm");
+			ASSERT_STR(t.p[0].owner, "work", "a process's owner");
+		} else if (i == 1) {
+			ASSERT(rv == 0, "a reply with a long comm is taken");
+			ASSERT(strlen(t.p[1].comm) == HELPER_GPU_COMM - 1,
+			    "a comm with no NUL is cut, not read past");
+		} else
+			ASSERT(rv == -1 && t.neng == 0 && t.n == 0 &&
+			    t.nc == 0 && t.p[0].pid == 0,
+			    "a count past its bound, an owner no session "
+			    "name: refused, zeroed");
+	}
+	privsep_monitor_fd = -1;
+	ASSERT(privsep_gpu_top(&t, HELPER_GPU_TOP_SAMPLE) == -1 && t.nc == 0,
+	    "no monitor: -1 and nothing");
+	PASS("test_gpu_top_wire");
+}
+
+/*
  * DISK_STATUS against a fake monitor: the request is the bare command,
  * and a good reply arrives whole, each session's place with it; a
  * hostile one's names and hours with no NUL are cut; an n or an nimg
@@ -2661,7 +2785,7 @@ test_device(void)
 int
 main(void)
 {
-	tally_plan(79);
+	tally_plan(80);
 	printf("=== helper_wire round-trip tests ===\n");
 
 	test_bus_mode_minimal();
@@ -2691,6 +2815,7 @@ main(void)
 	test_log_tail_saved();
 	test_net_status();
 	test_disk_status();
+	test_gpu_top_wire();
 	test_tm();
 	test_tm_set_refused();
 	test_tm_list();

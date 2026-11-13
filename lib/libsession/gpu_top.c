@@ -51,7 +51,7 @@
 static const struct {
 	const char	*i915;
 	const char	*xe;
-} gpu_top_class[HELPER_GPU_CLASSES] = {
+} gpu_top_cls[HELPER_GPU_CLASSES] = {
 	{ "render", "rcs" },
 	{ "copy", "bcs" },
 	{ "video", "vcs" },
@@ -66,10 +66,10 @@ class_of(const char *name, size_t len)
 	int	k;
 
 	for (k = 0; k < HELPER_GPU_CLASSES; k++)
-		if ((strlen(gpu_top_class[k].i915) == len &&
-		    strncmp(name, gpu_top_class[k].i915, len) == 0) ||
-		    (strlen(gpu_top_class[k].xe) == len &&
-		    strncmp(name, gpu_top_class[k].xe, len) == 0))
+		if ((strlen(gpu_top_cls[k].i915) == len &&
+		    strncmp(name, gpu_top_cls[k].i915, len) == 0) ||
+		    (strlen(gpu_top_cls[k].xe) == len &&
+		    strncmp(name, gpu_top_cls[k].xe, len) == 0))
 			return (k);
 	return (-1);
 }
@@ -121,6 +121,16 @@ perf_open(uint32_t type, uint64_t config, int cpu)
 
 static const struct gpu_top_ops	gpu_top_kernel = { perf_open, read };
 
+/* The GPU's events, pmu->gpu's order, and the bit each is read in. */
+static const struct {
+	const char	*ev;
+	uint32_t	 have;
+} gpu_top_gpu_ev[GPU_TOP_GPU] = {
+	{ "actual-frequency", HELPER_GPU_ACT },
+	{ "requested-frequency", HELPER_GPU_REQ },
+	{ "rc6-residency", HELPER_GPU_RC6 },
+};
+
 void
 gpu_top_pmu_init(struct gpu_top_pmu *p)
 {
@@ -128,7 +138,23 @@ gpu_top_pmu_init(struct gpu_top_pmu *p)
 
 	memset(p, 0, sizeof(*p));
 	for (i = 0; i < HELPER_GPU_ENGINES; i++)
-		p->fd[i] = -1;
+		p->fd[i] = p->wait[i] = p->sema[i] = -1;
+	for (i = 0; i < GPU_TOP_GPU; i++)
+		p->gpu[i] = -1;
+}
+
+/* The event evdir/ev opened, its config its file's: -1 none. */
+static int
+pmu_event(const char *evdir, const char *ev, uint32_t type, int cpu,
+    const struct gpu_top_ops *ops)
+{
+	char			buf[64];
+	unsigned long long	cfg;
+
+	if (read_text(evdir, ev, buf, sizeof(buf)) <= 0 ||
+	    sscanf(buf, "config=0x%llx", &cfg) != 1)
+		return (-1);
+	return (ops->open(type, cfg, cpu));
 }
 
 /*
@@ -162,7 +188,7 @@ void
 gpu_top_pmu_open(struct gpu_top_pmu *p, const char *sysroot,
     const struct gpu_top_ops *ops)
 {
-	char		 dir[PATH_MAX], evdir[PATH_MAX], buf[64];
+	char		 dir[PATH_MAX], evdir[PATH_MAX], buf[64], ev[32];
 	char		 name[HELPER_GPU_ENGINES][HELPER_GPU_ENGINE_NAME];
 	uint64_t	 config[HELPER_GPU_ENGINES];
 	int		 order[HELPER_GPU_ENGINES], i, j, n = 0, o, cpu;
@@ -212,9 +238,16 @@ gpu_top_pmu_open(struct gpu_top_pmu *p, const char *sysroot,
 	for (i = j = 0; i < n; i++) {
 		if ((p->fd[j] = ops->open((uint32_t)type, config[i], cpu)) < 0)
 			continue;
-		memcpy(p->name[j++], name[i], sizeof(name[i]));
+		memcpy(p->name[j], name[i], sizeof(name[i]));
+		(void)snprintf(ev, sizeof(ev), "%.7s-wait", name[i]);
+		p->wait[j] = pmu_event(evdir, ev, (uint32_t)type, cpu, ops);
+		(void)snprintf(ev, sizeof(ev), "%.7s-sema", name[i]);
+		p->sema[j++] = pmu_event(evdir, ev, (uint32_t)type, cpu, ops);
 	}
 	p->n = j;
+	for (i = 0; j > 0 && i < GPU_TOP_GPU; i++)
+		p->gpu[i] = pmu_event(evdir, gpu_top_gpu_ev[i].ev,
+		    (uint32_t)type, cpu, ops);
 }
 
 void
@@ -222,29 +255,59 @@ gpu_top_pmu_close(struct gpu_top_pmu *p)
 {
 	int	i;
 
-	for (i = 0; i < p->n; i++)
+	for (i = 0; i < HELPER_GPU_ENGINES; i++) {
 		if (p->fd[i] >= 0)
 			(void)close(p->fd[i]);
+		if (p->wait[i] >= 0)
+			(void)close(p->wait[i]);
+		if (p->sema[i] >= 0)
+			(void)close(p->sema[i]);
+	}
+	for (i = 0; i < GPU_TOP_GPU; i++)
+		if (p->gpu[i] >= 0)
+			(void)close(p->gpu[i]);
 	gpu_top_pmu_init(p);
+}
+
+/* Counter fd into *v: 1 read, 0 not (none open, a short read). */
+static int
+pmu_value(const struct gpu_top_ops *ops, int fd, uint64_t *v)
+{
+	return (fd >= 0 && ops->read(fd, v, sizeof(*v)) ==
+	    (ssize_t)sizeof(*v));
 }
 
 void
 gpu_top_pmu_read(const struct gpu_top_pmu *p, const struct gpu_top_ops *ops,
     struct helper_gpu_top *t)
 {
-	uint64_t	v;
-	int		i;
+	struct helper_gpu_engine	*e;
+	uint64_t			 v[GPU_TOP_GPU];
+	int				 i;
 
 	if (ops == NULL)
 		ops = &gpu_top_kernel;
-	t->neng = 0;
+	t->neng = t->have = 0;
 	for (i = 0; i < p->n && t->neng < HELPER_GPU_ENGINES; i++) {
-		if (ops->read(p->fd[i], &v, sizeof(v)) != (ssize_t)sizeof(v))
+		e = &t->eng[t->neng];
+		memset(e, 0, sizeof(*e));
+		if (!pmu_value(ops, p->fd[i], &e->busy))
 			continue;
-		memcpy(t->eng[t->neng].name, p->name[i],
-		    sizeof(t->eng[0].name));
-		t->eng[t->neng++].busy = v;
+		memcpy(e->name, p->name[i], sizeof(e->name));
+		if (pmu_value(ops, p->wait[i], &e->wait))
+			e->have |= HELPER_GPU_WAIT;
+		if (pmu_value(ops, p->sema[i], &e->sema))
+			e->have |= HELPER_GPU_SEMA;
+		t->neng++;
 	}
+	for (i = 0; i < GPU_TOP_GPU; i++)
+		if (pmu_value(ops, p->gpu[i], &v[i]))
+			t->have |= gpu_top_gpu_ev[i].have;
+		else
+			v[i] = 0;
+	t->act = v[0];
+	t->req = v[1];
+	t->rc6 = v[2];
 }
 
 void
@@ -420,13 +483,15 @@ owner_of(struct gpu_top *g, const char *name)
 }
 
 /*
- * Client c, read now, into its owner: its busy since its last read added
- * to the owner's, ns per engine (xe's cycles as a share of the time
- * since); a new one only kept, its busy before this never counted.
+ * Client c, read now in its process, into its owner: its busy since its
+ * last read, ns per engine (xe's cycles as a share of the time since),
+ * kept as its d and added to the owner's; a new one only kept, its busy
+ * before this never counted.  A client in two processes is the first
+ * the walk reads this sample.
  */
 static void
 client_add(struct gpu_top *g, struct gpu_top_owner *o,
-    const struct gpu_top_client *c)
+    struct gpu_top_client *c)
 {
 	struct gpu_top_client	*p;
 	uint64_t		 db, dtot;
@@ -457,17 +522,19 @@ client_add(struct gpu_top *g, struct gpu_top_owner *o,
 			db = db >= dtot ? g->dt :
 			    db * 1000000 / dtot * g->dt / 1000000;
 		}
-		o->busy[k] += db / c->cap[k];
+		c->d[k] = db / c->cap[k];
+		o->busy[k] += c->d[k];
 	}
 	*p = *c;
 	p->gen = g->gen;
 }
 
 void
-gpu_top_process(struct gpu_top *g, int dfd, gpu_top_slot_fn slot,
-    void *arg)
+gpu_top_process(struct gpu_top *g, uint32_t pid, int dfd,
+    gpu_top_slot_fn slot, void *arg)
 {
 	char			 text[GPU_TOP_TEXT], name[SESSION_NAME_MAX];
+	char			 comm[HELPER_GPU_COMM] = "";
 	char			 to[sizeof(GPU_TOP_DRI) + 32], path[32];
 	struct gpu_top_owner	*o;
 	struct gpu_top_client	 c;
@@ -511,13 +578,77 @@ gpu_top_process(struct gpu_top *g, int dfd, gpu_top_slot_fn slot,
 		}
 		g->fdinfos++;
 		o->fdinfos++;
-		if (snprintf(path, sizeof(path), "fdinfo/%s", de->d_name) <
-		    (int)sizeof(path) &&
-		    read_at(dfd, path, text, sizeof(text)) > 0 &&
-		    gpu_top_fdinfo(text, &c))
-			client_add(g, o, &c);
+		if (snprintf(path, sizeof(path), "fdinfo/%s", de->d_name) >=
+		    (int)sizeof(path) ||
+		    read_at(dfd, path, text, sizeof(text)) <= 0 ||
+		    !gpu_top_fdinfo(text, &c))
+			continue;
+		/* Its name, the process's own words, read once. */
+		if (comm[0] == '\0' &&
+		    read_at(dfd, "comm", comm, sizeof(comm)) > 0)
+			comm[strcspn(comm, "\n")] = '\0';
+		c.pid = pid;
+		memcpy(c.comm, comm, sizeof(c.comm));
+		client_add(g, o, &c);
 	}
 	(void)closedir(d);
+}
+
+/*
+ * Client c of owner onto its process's row in g->p, np rows: made when
+ * new; its classes and busy added.  The rows' count.
+ */
+static int
+proc_add(struct gpu_top *g, int np, const char *owner,
+    const struct gpu_top_client *c)
+{
+	struct helper_gpu_proc	*p;
+	int			 i, k;
+
+	for (i = 0; i < np; i++)
+		if (g->p[i].pid == c->pid &&
+		    strcmp(g->p[i].owner, owner) == 0)
+			break;
+	p = &g->p[i];
+	if (i == np) {
+		memset(p, 0, sizeof(*p));
+		(void)strlcpy(p->owner, owner, sizeof(p->owner));
+		memcpy(p->comm, c->comm, sizeof(p->comm));
+		p->comm[sizeof(p->comm) - 1] = '\0';
+		p->pid = c->pid;
+		np++;
+	}
+	for (k = 0; k < HELPER_GPU_CLASSES; k++) {
+		if (c->cap[k] != 0)
+			p->cls |= 1U << k;
+		p->busy[k] += c->d[k];
+	}
+	return (np);
+}
+
+/* A process's busiest class's busy. */
+static uint64_t
+proc_most(const struct helper_gpu_proc *p)
+{
+	uint64_t	m = 0;
+	int		k;
+
+	for (k = 0; k < HELPER_GPU_CLASSES; k++)
+		if (p->busy[k] > m)
+			m = p->busy[k];
+	return (m);
+}
+
+/* The busiest first, then by pid. */
+static int
+proc_cmp(const void *a, const void *b)
+{
+	const struct helper_gpu_proc	*x = a, *y = b;
+	uint64_t			 mx = proc_most(x), my = proc_most(y);
+
+	if (mx != my)
+		return (mx < my ? 1 : -1);
+	return (x->pid < y->pid ? -1 : x->pid > y->pid);
 }
 
 void
@@ -528,7 +659,7 @@ gpu_top_sample(struct gpu_top *g, const char *sysroot, const char *procroot,
 	struct gpu_top_owner	*o;
 	struct dirent		*de;
 	DIR			*d;
-	int			 i, j, dfd;
+	int			 i, j, dfd, np;
 
 	memset(t, 0, sizeof(*t));
 	gpu_top_pmu_open(&g->pmu, sysroot, ops);
@@ -555,12 +686,14 @@ gpu_top_sample(struct gpu_top *g, const char *sysroot, const char *procroot,
 			if ((dfd = openat(dirfd(d), de->d_name, O_RDONLY |
 			    O_DIRECTORY | O_CLOEXEC)) < 0)
 				continue;
-			gpu_top_process(g, dfd, slot, arg);
+			gpu_top_process(g, (uint32_t)strtoul(de->d_name, NULL,
+			    10), dfd, slot, arg);
 			(void)close(dfd);
 		}
 		(void)closedir(d);
 	}
 	/* The clients not seen are gone; an owner with one is sent. */
+	np = 0;
 	for (i = 0; i < HELPER_GPU_OWNERS; i++) {
 		o = &g->o[i];
 		for (j = 0; j < o->n;)
@@ -573,23 +706,99 @@ gpu_top_sample(struct gpu_top *g, const char *sysroot, const char *procroot,
 		(void)strlcpy(t->o[t->n].name, o->name,
 		    sizeof(t->o[t->n].name));
 		memcpy(t->o[t->n++].busy, o->busy, sizeof(o->busy));
+		for (j = 0; j < o->n; j++)
+			np = proc_add(g, np, o->name, &o->c[j]);
 	}
-	t->more = g->more;
+	/* The busiest processes sent, the rest counted. */
+	qsort(g->p, (size_t)np, sizeof(g->p[0]), proc_cmp);
+	t->nc = np < HELPER_GPU_PROCS ? (uint32_t)np : HELPER_GPU_PROCS;
+	memcpy(t->p, g->p, t->nc * sizeof(t->p[0]));
+	t->dt = g->dt;
+	t->more = g->more + (uint32_t)np - t->nc;
+}
+
+/* A count from a to b over dt ns, tenths of a percent, at most 1000. */
+static int
+tenths(uint64_t a, uint64_t b, uint64_t dt)
+{
+	if (b < a)
+		return (GPU_TOP_NONE);
+	return (b - a >= dt ? 1000 : (int)((b - a) * 1000 / dt));
+}
+
+int
+gpu_top_engine_of(const struct helper_gpu_top *was,
+    const struct helper_gpu_top *now, uint32_t i, uint32_t what)
+{
+	const struct helper_gpu_engine	*a, *b;
+
+	if (i >= now->neng || i >= was->neng || was->ns == 0 ||
+	    now->ns <= was->ns || strcmp(was->eng[i].name,
+	    now->eng[i].name) != 0)
+		return (GPU_TOP_NONE);
+	a = &was->eng[i];
+	b = &now->eng[i];
+	if (what == 0)
+		return (tenths(a->busy, b->busy, now->ns - was->ns));
+	if ((a->have & what) == 0 || (b->have & what) == 0)
+		return (GPU_TOP_NONE);
+	return (what == HELPER_GPU_WAIT ? tenths(a->wait, b->wait, now->ns -
+	    was->ns) : tenths(a->sema, b->sema, now->ns - was->ns));
 }
 
 int
 gpu_top_engine(const struct helper_gpu_top *was,
     const struct helper_gpu_top *now, uint32_t i)
 {
-	uint64_t	dt, db;
+	return (gpu_top_engine_of(was, now, i, 0));
+}
 
-	if (i >= now->neng || i >= was->neng || was->ns == 0 ||
-	    now->ns <= was->ns || strcmp(was->eng[i].name,
-	    now->eng[i].name) != 0 || now->eng[i].busy < was->eng[i].busy)
+int
+gpu_top_gpu(const struct helper_gpu_top *was,
+    const struct helper_gpu_top *now, uint32_t what)
+{
+	uint64_t	a, b, dt;
+
+	if (was->ns == 0 || now->ns <= was->ns || (was->have & what) == 0 ||
+	    (now->have & what) == 0)
 		return (GPU_TOP_NONE);
 	dt = now->ns - was->ns;
-	db = now->eng[i].busy - was->eng[i].busy;
-	return (db >= dt ? 1000 : (int)(db * 1000 / dt));
+	if (what == HELPER_GPU_RC6)
+		return (tenths(was->rc6, now->rc6, dt));
+	a = what == HELPER_GPU_ACT ? was->act : was->req;
+	b = what == HELPER_GPU_ACT ? now->act : now->req;
+	/* MHz s over seconds. */
+	if (b < a || b - a > UINT64_MAX / 1000000000 ||
+	    (b - a) * 1000000000 / dt > INT_MAX)
+		return (GPU_TOP_NONE);
+	return ((int)((b - a) * 1000000000 / dt));
+}
+
+int
+gpu_top_class(const char *engine)
+{
+	size_t	n = strspn(engine, "abcdefghijklmnopqrstuvwxyz");
+
+	if (!isdigit((unsigned char)engine[n]))
+		return (-1);
+	return (class_of(engine, n));
+}
+
+const char *
+gpu_top_class_name(int k)
+{
+	return (k >= 0 && k < HELPER_GPU_CLASSES ? gpu_top_cls[k].i915 :
+	    "-");
+}
+
+int
+gpu_top_proc_busy(const struct helper_gpu_top *now,
+    const struct helper_gpu_proc *p, int k)
+{
+	if (k < 0 || k >= HELPER_GPU_CLASSES || now->dt == 0 ||
+	    (p->cls & 1U << k) == 0)
+		return (GPU_TOP_NONE);
+	return (tenths(0, p->busy[k], now->dt));
 }
 
 int

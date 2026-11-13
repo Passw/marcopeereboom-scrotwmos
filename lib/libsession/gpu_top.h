@@ -23,7 +23,10 @@
  * intel_gpu_top opens it, and every process's DRM clients from
  * /proc/<pid>/fdinfo, each its owner by its cgroup, each client's busy
  * since the last sample added to its owner's.  The compositor's half:
- * two samples into percents.  The paths are a root's (sysroot,
+ * two samples into percents.  Beside each engine's busy, its wait and
+ * sema, and the GPU's frequency and rc6, the PMU's events of the same
+ * names; beside each owner's, each process's clients, for an engine
+ * opened (F2's Enter).  The paths are a root's (sysroot,
  * procroot) and the perf calls ops, so a test runs both on fakes.  xe
  * has no PMU here: its clients alone are read.
  *
@@ -56,10 +59,18 @@ struct gpu_top_ops {
 	ssize_t		(*read)(int, void *, size_t);
 };
 
-/* i915's PMU, its engines' busy events open; n 0 none. */
+/*
+ * i915's PMU, its engines' busy events open, each its wait and sema when
+ * the PMU has them, and the GPU's: actual-frequency, requested-frequency,
+ * rc6-residency; n 0 none, a descriptor -1 not open.
+ */
+#define GPU_TOP_GPU	3
 struct gpu_top_pmu {
 	int		fd[HELPER_GPU_ENGINES];
+	int		wait[HELPER_GPU_ENGINES];
+	int		sema[HELPER_GPU_ENGINES];
 	char		name[HELPER_GPU_ENGINES][HELPER_GPU_ENGINE_NAME];
+	int		gpu[GPU_TOP_GPU];
 	int		n;
 	int		opened;		/* tried since the last close */
 };
@@ -71,6 +82,9 @@ struct gpu_top_client {
 	uint64_t	total[HELPER_GPU_CLASSES];	/* xe's; 0 i915 */
 	uint32_t	cap[HELPER_GPU_CLASSES];	/* 0: the class absent */
 	uint32_t	gen;		/* the sample it was last seen in */
+	uint32_t	pid;		/* the process it was first seen in */
+	char		comm[HELPER_GPU_COMM];
+	uint64_t	d[HELPER_GPU_CLASSES];	/* ns per engine, the dt */
 };
 
 /* An owner: its clients and their busy summed, ns per engine. */
@@ -98,6 +112,8 @@ struct gpu_top {
 	struct gpu_top_owner	o[HELPER_GPU_OWNERS];
 	int			procs, fds, fdinfos;
 	uint32_t		more;
+	/* The processes' rows, before the busiest are sent. */
+	struct helper_gpu_proc	p[HELPER_GPU_OWNERS * GPU_TOP_OWNER_CLIENTS];
 };
 
 /* g empty, its budget GPU_TOP_*'s. */
@@ -132,7 +148,10 @@ void	gpu_top_pmu_init(struct gpu_top_pmu *);
 void	gpu_top_pmu_open(struct gpu_top_pmu *, const char *sysroot,
 	    const struct gpu_top_ops *);
 void	gpu_top_pmu_close(struct gpu_top_pmu *);
-/* Each engine's counter into t->eng; one not read is left out. */
+/*
+ * Each engine's counters into t->eng, one whose busy is not read left
+ * out; the GPU's into t, each read in have.
+ */
 void	gpu_top_pmu_read(const struct gpu_top_pmu *,
 	    const struct gpu_top_ops *, struct helper_gpu_top *t);
 
@@ -149,12 +168,12 @@ void	gpu_top_owner(const char *cgroup, gpu_top_slot_fn, void *arg,
 int	gpu_top_fdinfo(const char *text, struct gpu_top_client *c);
 
 /*
- * One process, through its /proc directory's descriptor dfd, so a pid
- * reused mid-read is never another's: its owner, then its DRM clients,
- * within g's budget.  The walk's, and a test's.
+ * One process, pid, through its /proc directory's descriptor dfd, so a
+ * pid reused mid-read is never another's: its owner, then its DRM
+ * clients, within g's budget.  The walk's, and a test's.
  */
-void	gpu_top_process(struct gpu_top *g, int dfd, gpu_top_slot_fn,
-	    void *arg);
+void	gpu_top_process(struct gpu_top *g, uint32_t pid, int dfd,
+	    gpu_top_slot_fn, void *arg);
 
 /*
  * The compositor's: engine i's busy between was and now, tenths of a
@@ -162,6 +181,26 @@ void	gpu_top_process(struct gpu_top *g, int dfd, gpu_top_slot_fn,
  */
 int	gpu_top_engine(const struct helper_gpu_top *was,
 	    const struct helper_gpu_top *now, uint32_t i);
+/* The same of its wait (HELPER_GPU_WAIT) or sema (HELPER_GPU_SEMA). */
+int	gpu_top_engine_of(const struct helper_gpu_top *was,
+	    const struct helper_gpu_top *now, uint32_t i, uint32_t what);
+/*
+ * The GPU's actual (HELPER_GPU_ACT) or requested (HELPER_GPU_REQ)
+ * frequency between was and now, MHz; its rc6 (HELPER_GPU_RC6), tenths
+ * of a percent; GPU_TOP_NONE when not read in both, or it went back.
+ */
+int	gpu_top_gpu(const struct helper_gpu_top *was,
+	    const struct helper_gpu_top *now, uint32_t what);
+/* An engine's class ("vcs0": video's), -1 none; class k's name. */
+int	gpu_top_class(const char *engine);
+const char *gpu_top_class_name(int k);
+/*
+ * Process p of now's busy on class k in now's dt, tenths of a percent of
+ * an engine, at most 1000; GPU_TOP_NONE when its clients have no k or
+ * no dt is known.
+ */
+int	gpu_top_proc_busy(const struct helper_gpu_top *now,
+	    const struct helper_gpu_proc *p, int k);
 /*
  * owner's ("" dom0's) busy between was and now: its busiest engine
  * class's, tenths of a percent, at most 1000; GPU_TOP_NONE when it is not
