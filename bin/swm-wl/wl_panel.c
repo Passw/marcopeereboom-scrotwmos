@@ -461,8 +461,8 @@ f2_line(char *raw, size_t len, int idx)
 	long long		 s;
 
 	if (idx == 0 && f2_ask[0] != '\0') {
-		(void)snprintf(raw, len, "End session %s?  y ends it, "
-		    "any other key keeps it", f2_ask);
+		(void)snprintf(raw, len, "end session %s?   y: yes",
+		    f2_ask);
 		return;
 	}
 	if (idx == 0) {
