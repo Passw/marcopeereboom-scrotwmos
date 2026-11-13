@@ -21,6 +21,7 @@
  */
 
 #include "lib/libbus/bus_msg.h"
+#include "lib/libsession/vfio_place.h"	/* VFIO_SLOT, VFIO_FN_MAX */
 #include "tally.h"
 
 #include <stdio.h>
@@ -753,6 +754,7 @@ static void
 test_net_stats(void)
 {
 	static struct bus_net_stats	s;
+	int				i;
 
 	tally_check(BUS_VERSION_MINOR >= BUS_MINOR_NET_STATS &&
 	    bus_msg_direction(BUS_MSG_NET_STATS) == BUS_DIR_TO_COMPOSITOR &&
@@ -793,6 +795,47 @@ test_net_stats(void)
 	s.port[0].ifindex = 0;
 	tally_check(bus_msg_validate_net_stats(&s) == -1,
 	    "stats: a port held with no ifindex, refused");
+	s.port[0].ifindex = 3;
+
+	/* Each NIC the net VM has, by its function; one not read zeros. */
+	s.nnic = 2;
+	s.nic[0].at = 2 << 3;
+	s.nic[0].c.ifindex = 5;
+	s.nic[0].c.rx_bytes = 9;
+	s.nic[1].at = 2 << 3 | 1;
+	tally_check(bus_msg_validate_net_stats(&s) == 0,
+	    "stats: two NICs, one read, one not");
+	s.nic[1].c.tx_pkts = 1;
+	tally_check(bus_msg_validate_net_stats(&s) == -1,
+	    "stats: a NIC with a count and no ifindex, refused");
+	s.nic[1].c.tx_pkts = 0;
+	s.nic[1].at = 0;
+	tally_check(bus_msg_validate_net_stats(&s) == -1,
+	    "stats: a NIC at 0, refused");
+	s.nic[1].at = 0x100;
+	tally_check(bus_msg_validate_net_stats(&s) == -1,
+	    "stats: a NIC past bus 0's functions, refused");
+	s.nic[1].at = s.nic[0].at;
+	tally_check(bus_msg_validate_net_stats(&s) == -1,
+	    "stats: one function twice, refused");
+	s.nic[1].at = 0xff;
+	s.nic[2].at = 3 << 3;
+	tally_check(bus_msg_validate_net_stats(&s) == -1,
+	    "stats: a function past nnic, refused");
+	s.nic[2].at = 0;
+	s.nic[2].c.ifindex = 6;
+	tally_check(bus_msg_validate_net_stats(&s) == -1,
+	    "stats: a count past nnic, refused");
+	s.nic[2].c.ifindex = 0;
+	s.nnic = BUS_NET_STATS_NICS + 1;
+	tally_check(bus_msg_validate_net_stats(&s) == -1,
+	    "stats: nnic past the NICs, refused");
+	s.nnic = BUS_NET_STATS_NICS;
+	for (i = 0; i < BUS_NET_STATS_NICS; i++)
+		s.nic[i].at = (uint64_t)(VFIO_SLOT + i) << 3;
+	tally_check(BUS_NET_STATS_NICS == VFIO_FN_MAX &&
+	    bus_msg_validate_net_stats(&s) == 0,
+	    "stats: every function the VMM takes listed, the most");
 }
 
 /* NET_UPLINK: the net VM's alone, its state one. */
@@ -2173,7 +2216,7 @@ test_buf_bounds(void)
 int
 main(void)
 {
-	tally_plan(380);
+	tally_plan(389);
 	fprintf(stderr, "--- test_bus_msg ---\n");
 
 	test_payload_len_known();

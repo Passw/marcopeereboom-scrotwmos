@@ -29,6 +29,7 @@
 
 #include <sys/types.h>
 
+#include <net/if.h>			/* IFNAMSIZ */
 #include <stdint.h>
 
 #include "lib/libbus/bus_msg.h"
@@ -131,14 +132,34 @@ int	net_agent_time(struct net_agent *a, const void *buf, ssize_t n,
 	    struct bus_msg *out);
 
 /*
+ * A NIC the net VM was given (net_agent_nics): the device its counters
+ * are read from, "" none, and its PCI function, on bus 0: slot << 3 |
+ * function (vfio_place.h's VFIO_PLACE_AT).
+ */
+struct net_nic {
+	char		name[IFNAMSIZ];
+	uint64_t	at;
+};
+/*
+ * Each network device under sys (class/net) whose device is a PCI
+ * function at a place the VMM gives -A's functions (VFIO_PLACE_OK), by
+ * its place, into nic: at most max, the lowest.  The trunk's virtio
+ * device, on a slot of its own or no PCI function, and a VLAN are none.
+ * Read while the net VM has sysfs (net_sys).  How many.
+ */
+int	net_agent_nics(const char *sys, struct net_nic *nic, int max);
+
+/*
  * PID 1's counters for F5's network top (BUS_MSG_NET_STATS), asked of
  * rtnetlink (nl_link_get): the net VM keeps no sysfs (net_sys), and a
  * netns's devices are its own.  uplink's own, when it is named and has a
- * device, and each port's VLAN on lower that has one (net_port_name),
- * swapped to the session's rx and tx; ms as given.  A device not there
- * is not held.
+ * device, each port's VLAN on lower that has one (net_port_name),
+ * swapped to the session's rx and tx, and each of the nnic NICs in nic,
+ * by its name ("": not read here, zeros); ms as given.  A device not
+ * there is not held.
  */
-void	net_agent_stats(const char *lower, const char *uplink, uint64_t ms,
+void	net_agent_stats(const char *lower, const char *uplink,
+	    const struct net_nic *nic, int nnic, uint64_t ms,
 	    struct bus_net_stats *s);
 /*
  * One link's counters l into *c, rx and tx swapped when swap: 0, or -1

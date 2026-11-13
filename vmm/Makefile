@@ -53,6 +53,8 @@ OBJS += $(B)/digest_sha256.o
 # The seccomp builder likewise, from lib/libsession, the switch the
 # trunk's net device runs (-T) and the descriptor pass under it.
 OBJS += $(B)/seccomp.o $(B)/net_switch.o $(B)/net_rec.o
+# Where -A's functions sit in the guest, as the monitor names them too.
+OBJS += $(B)/vfio_place.o
 # The guest's command-line grammar and the session uid fold: the VMM
 # forwards a user only in the exact form the guest will accept.
 OBJS += $(B)/fb_cmdline.o $(B)/session_uid.o

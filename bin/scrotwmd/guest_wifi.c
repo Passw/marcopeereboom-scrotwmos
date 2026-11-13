@@ -172,6 +172,21 @@ radio_socket(const struct guest_wifi *w, int domain, int type, int proto)
 	return (fd);
 }
 
+int
+guest_wifi_count(const struct guest_wifi *w, struct bus_net_count *c)
+{
+	struct nl_link	l;
+	int		rc;
+
+	memset(c, 0, sizeof(*c));
+	if (w->ns == -1 || setns(w->ns, CLONE_NEWNET) != 0)
+		return (-1);
+	rc = nl_link_get(w->ifname, 0, &l);
+	if (setns(w->home, CLONE_NEWNET) != 0)
+		abort();
+	return (rc != 0 ? -1 : net_agent_count(&l, 0, c));
+}
+
 /*
  * Whether the radio's namespace holds an id of another (RTM_GETNSID):
  * rtnetlink takes a target namespace by id (IFLA_TARGET_NETNSID), and

@@ -99,7 +99,7 @@ net_relay_from_trunk(struct net_relay *r, struct bus_conn *c,
 	out->gen = r->gen;
 	if (!r->ready) {
 		if (bus_conn_hello_take(c, m) != 0 ||
-		    c->peer_minor < BUS_MINOR_NET_MODE)
+		    c->peer_minor < BUS_MINOR_NET_STATS)
 			return (-1);
 		r->ready = 1;
 		out->op = MON_SYNC_READY;
@@ -196,13 +196,19 @@ net_relay_rate(const struct net_relay *r, uint32_t tag,
 	out->rx_pps = out->tx_pps = NET_RATE_NONE;
 	out->drops = NET_RATE_NONE;
 	out->ifindex = 0;
-	if (tag > NET_SWITCH_PORTS || r->nstats < 1)
+	if (tag >= NET_RELAY_KEYS || r->nstats < 1)
 		return (-1);
 	if (tag == 0) {
 		now = &r->stats.up;
 		was = &r->stats_was.up;
 		in_now = r->stats.uplink == 1;
 		in_was = r->stats_was.uplink == 1;
+	} else if (tag >= NET_RELAY_NIC(0)) {
+		tag -= NET_RELAY_NIC(0);
+		now = &r->stats.nic[tag].c;
+		was = &r->stats_was.nic[tag].c;
+		in_now = now->ifindex != 0;
+		in_was = was->ifindex != 0;
 	} else {
 		now = &r->stats.port[tag - 1];
 		was = &r->stats_was.port[tag - 1];
@@ -223,6 +229,17 @@ net_relay_rate(const struct net_relay *r, uint32_t tag,
 	out->rx_pps = net_rate_of(was->rx_pkts, now->rx_pkts, ms, 1);
 	out->tx_pps = net_rate_of(was->tx_pkts, now->tx_pkts, ms, 1);
 	return (0);
+}
+
+int
+net_relay_nic(const struct net_relay *r, uint64_t gen, uint64_t at)
+{
+	uint64_t	i;
+
+	for (i = 0; gen == r->gen && r->nstats > 0 && i < r->stats.nnic; i++)
+		if (r->stats.nic[i].at == at)
+			return ((int)i);
+	return (-1);
 }
 
 void

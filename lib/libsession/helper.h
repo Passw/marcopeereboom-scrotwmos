@@ -43,6 +43,7 @@
 #include "lib/libsession/session.h"
 #include "lib/libkeys/keys.h"		/* KEYS_SCREEN_PASS_MAX */
 #include "lib/libbus/bus_msg.h"		/* the Wi-Fi records */
+#include "lib/libsession/vfio_place.h"	/* VFIO_FN_MAX */
 
 #include <limits.h>			/* NAME_MAX, PATH_MAX */
 #include <stddef.h>
@@ -52,7 +53,11 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		56	/* v56: GPU_TOP's engine wait and
+#define HELPER_VERSION		57	/* v57: NET_STATUS's nic, each
+					 * network function the trunk has,
+					 * and nic_at, where it is in the
+					 * net VM;
+					 * v56: GPU_TOP's engine wait and
 					 * sema, the GPU's frequency and
 					 * rc6, each process's clients,
 					 * F2's engine opened;
@@ -390,7 +395,7 @@ _Static_assert(sizeof(struct helper_log_tail) ==
 #define HELPER_NET_NAME		16	/* IFNAMSIZ */
 #define HELPER_NET_DNS		3	/* NET_DHCP_DNS_MAX */
 #define HELPER_NET_PORTS	33	/* NET_SWITCH_PORTS */
-#define HELPER_NET_NICS		4	/* SESSION_VFIO_GROUPS */
+#define HELPER_NET_NICS		VFIO_FN_MAX	/* the trunk's functions */
 /*
  * A network function F5 names: its address ("" none), ids and class; the
  * function its IOMMU group shares (dev_net_alone), "" none, and its class.
@@ -442,19 +447,23 @@ struct helper_net_status {
 	uint32_t	pad;		/* 0 */
 	struct helper_net_card wifi_card;
 	/*
-	 * Each NIC given to the trunk, in its order, nnic of them: F5's
-	 * network top, a row each (its role: panel_nic_role).
+	 * Each network function given to the trunk, in the VMM's order
+	 * (-A), nnic of them: F5's network top, a row each (its role:
+	 * panel_nic_role); and where each is in the net VM, on bus 0, slot
+	 * << 3 | function (vfio_place), one VFIO_PLACE_OK takes and each its
+	 * own, which NET_STATS names its counters by.  Past nnic, zeros.
 	 */
 	uint32_t	nnic;		/* <= HELPER_NET_NICS */
 	uint32_t	pad2;		/* 0 */
 	struct helper_net_card nic[HELPER_NET_NICS];
+	uint32_t	nic_at[HELPER_NET_NICS];
 };
 _Static_assert(sizeof(struct helper_net_card) == 2 * HELPER_NET_NAME + 12,
     "helper_net_card is packed");
 _Static_assert(sizeof(struct helper_net_status) ==
     32 + 2 * sizeof(struct helper_net_card) + 2 * HELPER_NET_NAME + 16 +
     4 * HELPER_NET_DNS + 12 + 16 + HELPER_NET_PORTS * SESSION_NAME_MAX + 8 +
-    8 + HELPER_NET_NICS * sizeof(struct helper_net_card),
+    8 + HELPER_NET_NICS * (sizeof(struct helper_net_card) + 4),
     "helper_net_status is packed");
 
 /*

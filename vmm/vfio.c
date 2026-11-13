@@ -97,8 +97,6 @@
 #include <time.h>
 #include <unistd.h>
 
-/* 0000:bb:dd.f, as the kernel names a PCI device (dev_name). */
-#define VFIO_ADDR_LEN	sizeof("0000:00:00.0")
 #define VFIO_CFG_MAX	4096		/* a function's config space */
 #define VFIO_ECAP_START	0x100		/* the extended capabilities' */
 /* The most capabilities a walk follows, as Linux's PCI_FIND_CAP_TTL. */
@@ -121,11 +119,6 @@
  * up to Device Status 2 (v2), or Device Status (v1).
  */
 #define VFIO_PCIE_LEN	PCI_CAP_EXP_RC_ENDPOINT_SIZEOF_V2
-/*
- * The guest's first slot: 00:00 is the host bridge's, 00:01 the test
- * build's.  Each device in -A takes the next.
- */
-#define VFIO_SLOT	2
 /* The command bits the device hears: the three the guest may write. */
 #define VFIO_CMD_FWD	(PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER | \
 			 PCI_COMMAND_INTX_DISABLE)
@@ -202,84 +195,26 @@ cfg16(const struct vfio_fn *f, size_t off)
 	return ((uint16_t)(f->cfg[off] | f->cfg[off + 1] << 8));
 }
 
-/*
- * One address, exactly 0000:bb:dd.f in lower-case hex, the device 0 to
- * 31 and the function 0 to 7: the kernel matches the name it is given
- * against its own (drivers/vfio/group.c,
- * vfio_group_ioctl_get_device_fd), so no other spelling of a function
- * is one.
- */
-static int
-addr_parse(const char *s, size_t n, struct vfio_fn *f)
-{
-	unsigned	seg, bus, dev, fn;
-	size_t		i;
-
-	if (n != VFIO_ADDR_LEN - 1)
-		return (-1);
-	for (i = 0; i < n; i++) {
-		if (i == 4 || i == 7) {
-			if (s[i] != ':')
-				return (-1);
-		} else if (i == 10) {
-			if (s[i] != '.')
-				return (-1);
-		} else if (strchr("0123456789abcdef", s[i]) == NULL)
-			return (-1);
-	}
-	memcpy(f->addr, s, n);
-	f->addr[n] = '\0';
-	if (sscanf(f->addr, "%4x:%2x:%2x.%1x", &seg, &bus, &dev, &fn) != 4 ||
-	    dev > 31 || fn > 7)
-		return (-1);
-	f->seg = (uint16_t)seg;
-	f->bus = (uint8_t)bus;
-	f->devfn = (uint8_t)(dev << 3 | fn);
-	return (0);
-}
-
 const char *
 vfio_addrs(const char *list)
 {
-	static char	 many[32];
-	const char	*p = list;
-	size_t		 n;
-	int		 i, j;
+	struct vfio_place	 p[VFIO_FN_MAX];
+	const char		*why;
+	int			 i;
 
-	vf.nfn = 0;
-	for (;;) {
-		n = strcspn(p, ",");
-		if (vf.nfn == VFIO_FN_MAX) {
-			(void)snprintf(many, sizeof(many),
-			    "more than %d functions", VFIO_FN_MAX);
-			return (many);
-		}
-		if (addr_parse(p, n, &vf.fn[vf.nfn]) != 0)
-			return ("not 0000:bb:dd.f, lower-case hex, a list");
-		vf.nfn++;
-		if (p[n] == '\0')
-			break;
-		p += n + 1;
-	}
-	/*
-	 * A device a slot, in -A's order: a function takes the slot of the
-	 * first one named before it on the same host device, or the next.
-	 */
 	vf.nslot = 0;
+	if ((why = vfio_place(list, p, &vf.nfn)) != NULL) {
+		vf.nfn = 0;
+		return (why);
+	}
 	for (i = 0; i < vf.nfn; i++) {
-		for (j = 0; j < i; j++) {
-			if (vf.fn[i].seg != vf.fn[j].seg ||
-			    vf.fn[i].bus != vf.fn[j].bus)
-				continue;
-			if (vf.fn[i].devfn == vf.fn[j].devfn)
-				return ("a function named twice");
-			if (vf.fn[i].devfn >> 3 == vf.fn[j].devfn >> 3)
-				break;
-		}
-		if (j < i)
-			vf.fn[i].slot = vf.fn[j].slot;
-		else
-			vf.fn[i].slot = (uint8_t)(VFIO_SLOT + vf.nslot++);
+		memcpy(vf.fn[i].addr, p[i].addr, sizeof(vf.fn[i].addr));
+		vf.fn[i].seg = p[i].seg;
+		vf.fn[i].bus = p[i].bus;
+		vf.fn[i].devfn = p[i].devfn;
+		vf.fn[i].slot = p[i].slot;
+		if (p[i].slot - VFIO_SLOT + 1 > vf.nslot)
+			vf.nslot = p[i].slot - VFIO_SLOT + 1;
 	}
 	return (NULL);
 }

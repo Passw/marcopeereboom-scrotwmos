@@ -20,7 +20,9 @@
 #include <linux/filter.h>
 #include <linux/seccomp.h>
 
+#include <dirent.h>
 #include <errno.h>
+#include <limits.h>			/* PATH_MAX */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,6 +34,7 @@
 #include "lib/libsession/net_tap.h"
 #include "lib/libsession/seccomp.h"
 #include "lib/libsession/session_caps.h"
+#include "lib/libsession/vfio_place.h"	/* VFIO_FN_MAX */
 
 static int	join_down(struct net_agent *, const struct bus_net_wifi_join *);
 static int	mode_down(struct net_agent *,
@@ -40,6 +43,8 @@ static int	mode_down(struct net_agent *,
 _Static_assert(NET_SWITCH_PORTS <= 64, "held has a bit a tag");
 _Static_assert(NET_SWITCH_PORTS == BUS_NET_STATS_PORTS,
     "NET_STATS has a count a port");
+_Static_assert(BUS_NET_STATS_NICS == VFIO_FN_MAX,
+    "NET_STATS has a count for each function the VMM takes");
 
 static void
 say(struct net_agent *a, const char *what, uint64_t tag)
@@ -353,12 +358,75 @@ count_read(const char *dev, int swap, struct bus_net_count *c)
 	return (net_agent_count(&l, swap, c));
 }
 
+/* The last part of the link path into buf: 0, or -1. */
+static int
+link_base(const char *path, char *buf, size_t len)
+{
+	char	to[PATH_MAX];
+	char	*b;
+	ssize_t	n;
+
+	if ((n = readlink(path, to, sizeof(to) - 1)) < 0)
+		return (-1);
+	to[n] = '\0';
+	b = strrchr(to, '/');
+	return (strlcpy(buf, b != NULL ? b + 1 : to, len) < len ? 0 : -1);
+}
+
+int
+net_agent_nics(const char *sys, struct net_nic *nic, int max)
+{
+	char		 dir[PATH_MAX], path[PATH_MAX], sub[16], addr[16];
+	struct net_nic	 n;
+	struct dirent	*d;
+	DIR		*dp;
+	unsigned	 slot, fn;
+	char		 end;
+	int		 k, i;
+
+	k = 0;
+	if (snprintf(dir, sizeof(dir), "%s/class/net", sys) >=
+	    (int)sizeof(dir) || (dp = opendir(dir)) == NULL)
+		return (0);
+	while ((d = readdir(dp)) != NULL) {
+		if (d->d_name[0] == '.' ||
+		    strlen(d->d_name) >= sizeof(n.name) ||
+		    snprintf(dir, sizeof(dir), "%s/class/net/%s/device", sys,
+		    d->d_name) >= (int)sizeof(dir) ||
+		    snprintf(path, sizeof(path), "%s/subsystem", dir) >=
+		    (int)sizeof(path) ||
+		    link_base(path, sub, sizeof(sub)) != 0 ||
+		    strcmp(sub, "pci") != 0 ||
+		    link_base(dir, addr, sizeof(addr)) != 0 ||
+		    sscanf(addr, "0000:00:%2x.%1u%c", &slot, &fn, &end) != 2 ||
+		    strlen(addr) != 12 || fn > 7 ||
+		    !VFIO_PLACE_OK(slot << 3 | fn))
+			continue;
+		memset(&n, 0, sizeof(n));
+		(void)strlcpy(n.name, d->d_name, sizeof(n.name));
+		n.at = slot << 3 | fn;
+		/* By function, the lowest max kept. */
+		for (i = k; i > 0 && nic[i - 1].at > n.at; i--)
+			if (i < max)
+				nic[i] = nic[i - 1];
+		if (i < max) {
+			nic[i] = n;
+			if (k < max)
+				k++;
+		}
+	}
+	(void)closedir(dp);
+	return (k);
+}
+
 void
-net_agent_stats(const char *lower, const char *uplink, uint64_t ms,
+net_agent_stats(const char *lower, const char *uplink,
+    const struct net_nic *nic, int nnic, uint64_t ms,
     struct bus_net_stats *s)
 {
 	char		name[IFNAMSIZ];
 	uint32_t	tag;
+	int		i;
 
 	memset(s, 0, sizeof(*s));
 	s->ms = ms;
@@ -368,4 +436,10 @@ net_agent_stats(const char *lower, const char *uplink, uint64_t ms,
 		if (net_port_name(name, sizeof(name), lower, tag) == 0 &&
 		    count_read(name, 1, &s->port[tag - 1]) == 0)
 			s->held |= 1ULL << (tag - 1);
+	for (i = 0; i < nnic && i < BUS_NET_STATS_NICS; i++) {
+		s->nic[i].at = nic[i].at;
+		if (nic[i].name[0] != '\0')
+			(void)count_read(nic[i].name, 0, &s->nic[i].c);
+	}
+	s->nnic = (uint64_t)i;
 }

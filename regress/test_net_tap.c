@@ -29,10 +29,13 @@
 
 #include "lib/libbus/bus_msg.h"
 #include "lib/libcompat/strl.h"
+#include "lib/libsession/gpu.h"
+#include "lib/libsession/helper.h"
 #include "lib/libsession/net_agent.h"
 #include "lib/libsession/net_nl.h"
 #include "tally.h"
 #include "lib/libsession/net_switch.h"	/* NET_SWITCH_PORTS */
+#include "lib/libsession/net_relay.h"
 #include "lib/libsession/net_tap.h"
 
 #include <sys/ioctl.h>
@@ -53,6 +56,7 @@
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <ftw.h>
 #include <limits.h>
 #include <poll.h>
 #include <sched.h>
@@ -1014,6 +1018,7 @@ static void
 test_stats_live(const char *lower)
 {
 	struct bus_net_stats	st;
+	struct net_nic		nic[3];
 	char			name[IFNAMSIZ];
 	unsigned int		up, p1, p2;
 
@@ -1022,19 +1027,32 @@ test_stats_live(const char *lower)
 	p1 = if_nametoindex(name);
 	vlan_name(name, lower, 2);
 	p2 = if_nametoindex(name);
-	net_agent_stats(lower, lower, 7, &st);
+	memset(nic, 0, sizeof(nic));
+	(void)strlcpy(nic[0].name, lower, sizeof(nic[0].name));
+	nic[0].at = 2 << 3;
+	(void)strlcpy(nic[1].name, "swmnone", sizeof(nic[1].name));
+	nic[1].at = 3 << 3;
+	nic[2].at = 4 << 3;		/* the radio's, read in its netns */
+	net_agent_stats(lower, lower, nic, 3, 7, &st);
 	tally_check(up != 0 && st.ms == 7 && st.uplink == 1 &&
 	    st.up.ifindex == up,
 	    "stats live: the uplink counted, by its ifindex");
+	tally_check(st.nnic == 3 && st.nic[0].at == (2 << 3) &&
+	    st.nic[0].c.ifindex == up && st.nic[1].at == (3 << 3) &&
+	    st.nic[1].c.ifindex == 0 && st.nic[2].at == (4 << 3) &&
+	    st.nic[2].c.ifindex == 0 && st.nic[3].at == 0,
+	    "stats live: each NIC by its function, one with no device and "
+	    "one unnamed zeros");
 	tally_check(p1 != 0 && p2 != 0 && (st.held & 3) == 3 &&
 	    st.port[0].ifindex == p1 && st.port[1].ifindex == p2,
 	    "stats live: ports 1 and 2 held, each its VLAN's ifindex");
 	tally_check((st.held >> 2) == 0, "stats live: no other port held");
 	tally_check(bus_msg_validate_net_stats(&st) == 0,
 	    "stats live: what PID 1 reads, the bus takes");
-	net_agent_stats(lower, "", 7, &st);
+	net_agent_stats(lower, "", NULL, 0, 7, &st);
 	tally_check(st.uplink == 0 && st.up.ifindex == 0 &&
-	    (st.held & 3) == 3, "stats live: no uplink: none counted");
+	    (st.held & 3) == 3 && st.nnic == 0,
+	    "stats live: no uplink, no NIC: none counted");
 }
 
 /*
@@ -1408,8 +1426,248 @@ test_agent_wifi(void)
  * The counters PID 1 reads (F5's network top), one link's: the uplink's
  * own; a port's VLAN's swapped to the session's rx and tx; a link with no
  * index or no IFLA_STATS64 none.  The live read is test_stats_live's.
- * Then a STATS onto the bus at minor 12, none below.
+ * Then a STATS onto the bus at minor 13, none below.
  */
+/* dir/path made, each part a directory. */
+static void
+mkpath(const char *dir, const char *path)
+{
+	char	p[PATH_MAX], *s;
+
+	(void)snprintf(p, sizeof(p), "%s/%s", dir, path);
+	for (s = p + strlen(dir) + 1; (s = strchr(s, '/')) != NULL; s++) {
+		*s = '\0';
+		if (mkdir(p, 0755) != 0 && errno != EEXIST)
+			err(1, "mkdir %s", p);
+		*s = '/';
+	}
+	if (mkdir(p, 0755) != 0 && errno != EEXIST)
+		err(1, "mkdir %s", p);
+}
+
+/* A link under dir, path, to what. */
+static void
+mklink(const char *dir, const char *path, const char *what)
+{
+	char	p[PATH_MAX];
+
+	(void)snprintf(p, sizeof(p), "%s/%s", dir, path);
+	if (symlink(what, p) != 0)
+		err(1, "%s", p);
+}
+
+/* A network device name under sys, its device dev (NULL: none). */
+static void
+mknet(const char *sys, const char *name, const char *dev)
+{
+	char	p[PATH_MAX], to[PATH_MAX];
+
+	(void)snprintf(p, sizeof(p), "class/net/%s", name);
+	mkpath(sys, p);
+	if (dev == NULL)
+		return;
+	(void)snprintf(p, sizeof(p), "class/net/%s/device", name);
+	(void)snprintf(to, sizeof(to), "../../../devices/%s", dev);
+	mklink(sys, p, to);
+}
+
+/* A device under sys, on bus. */
+static void
+mkdev(const char *sys, const char *dev, const char *bus)
+{
+	char	p[PATH_MAX], to[PATH_MAX];
+
+	(void)snprintf(p, sizeof(p), "devices/%s", dev);
+	mkpath(sys, p);
+	(void)snprintf(p, sizeof(p), "devices/%s/subsystem", dev);
+	(void)snprintf(to, sizeof(to), "../../bus/%s", bus);
+	mklink(sys, p, to);
+}
+
+static int
+rm_one(const char *path, const struct stat *st, int flag, struct FTW *f)
+{
+	return (remove(path));
+}
+
+/* A made sysfs: in the build tree, beside this test; removed by rm_sys. */
+static void
+mk_sys(char *sys, size_t len)
+{
+	char	self[PATH_MAX], *slash;
+	ssize_t	n;
+
+	if ((n = readlink("/proc/self/exe", self, sizeof(self) - 1)) < 0)
+		err(1, "/proc/self/exe");
+	self[n] = '\0';
+	if ((slash = strrchr(self, '/')) != NULL)
+		*slash = '\0';
+	if (snprintf(sys, len, "%s/net-nics.XXXXXX", self) >= (int)len)
+		errx(1, "%s: too long a path", self);
+	if (mkdtemp(sys) == NULL)
+		err(1, "mkdtemp %s", sys);
+}
+
+static void
+rm_sys(const char *sys)
+{
+	if (nftw(sys, rm_one, 16, FTW_DEPTH | FTW_PHYS) != 0)
+		warn("%s: left", sys);
+}
+
+/*
+ * The net VM's NICs as net_sys reads them (net_agent_nics), on a sysfs
+ * made here: the trunk's virtio device, a VLAN, lo, a function off bus 0,
+ * one off domain 0 and one on a slot the VMM gives no -A function (its
+ * own, 01, or past -A's) are no NIC's; each PCI function's netdev by its
+ * function, not its name; at most max, the lowest.
+ */
+static void
+test_agent_nics(void)
+{
+	char		sys[PATH_MAX];
+	struct net_nic	nic[BUS_NET_STATS_NICS];
+	int		n;
+
+	mk_sys(sys, sizeof(sys));
+	tally_check(net_agent_nics(sys, nic, BUS_NET_STATS_NICS) == 0,
+	    "nics: no class/net: none");
+	mkdev(sys, "virtio0", "virtio");
+	mkdev(sys, "0000:00:02.0", "pci");
+	mkdev(sys, "0000:00:02.1", "pci");
+	mkdev(sys, "0000:00:04.0", "pci");
+	mkdev(sys, "0000:01:00.0", "pci");
+	mkdev(sys, "0001:00:05.0", "pci");
+	mkdev(sys, "0000:00:01.0", "pci");	/* a slot the VMM's own */
+	mkdev(sys, "0000:00:0a.0", "pci");	/* past -A's slots */
+	mknet(sys, "eth0", "virtio0");
+	mknet(sys, "eth0.1", NULL);
+	mknet(sys, "lo", NULL);
+	mknet(sys, "wlan0", "0000:00:04.0");
+	mknet(sys, "eth2", "0000:00:02.1");
+	mknet(sys, "eth1", "0000:00:02.0");
+	mknet(sys, "eth3", "0000:01:00.0");
+	mknet(sys, "eth4", "0001:00:05.0");
+	mknet(sys, "eth5", "0000:00:01.0");
+	mknet(sys, "eth6", "0000:00:0a.0");
+	n = net_agent_nics(sys, nic, BUS_NET_STATS_NICS);
+	tally_check(n == 3 && strcmp(nic[0].name, "eth1") == 0 &&
+	    nic[0].at == (2 << 3) && strcmp(nic[1].name, "eth2") == 0 &&
+	    nic[1].at == (2 << 3 | 1) && strcmp(nic[2].name, "wlan0") == 0 &&
+	    nic[2].at == (4 << 3),
+	    "nics: each PCI function's netdev by its function; no trunk, "
+	    "VLAN, lo, other bus or domain, or slot not -A's");
+	n = net_agent_nics(sys, nic, 2);
+	tally_check(n == 2 && strcmp(nic[0].name, "eth1") == 0 &&
+	    strcmp(nic[1].name, "eth2") == 0,
+	    "nics: at most max, the lowest functions");
+	rm_sys(sys);
+}
+
+/*
+ * F5's NIC rows end to end: the monitor's list of the trunk's functions
+ * (dev_net_trunk, from -A), the net VM's devices (net_agent_nics), and
+ * the relay's match (net_relay_nic).  Two identical dual-port cards, the
+ * first one group of two functions, the second's ports two groups; a
+ * Wi-Fi card between; the first card's second port with no netdev, a
+ * duplicate of its ids after it: its row "-", no other row moved.  A
+ * card's other function, not a NIC's, no row.
+ */
+static void
+test_nic_rows(void)
+{
+	static const struct {
+		const char	*addr;
+		unsigned int	 cls;
+	} fn[] = {
+		{ "0000:03:00.0", 0x020000 }, { "0000:03:00.1", 0x020000 },
+		{ "0000:04:00.0", 0x028000 }, { "0000:05:00.0", 0x020000 },
+		{ "0000:05:00.1", 0x020000 }, { "0000:05:00.2", 0x0c0330 },
+	};
+	static const char	*fns = "0000:03:00.0,0000:03:00.1,0000:04:00.0,"
+				    "0000:05:00.0,0000:05:00.1,0000:05:00.2";
+	struct gpu_fn		 f[6], g[VFIO_FN_MAX];
+	struct dev_box		 box, box8;
+	struct helper_net_card	 card[HELPER_NET_NICS];
+	uint32_t		 at[HELPER_NET_NICS];
+	struct net_nic		 nic[BUS_NET_STATS_NICS];
+	struct net_relay	 r;
+	char			 sys[PATH_MAX];
+	uint32_t		 n, i;
+	int			 nn, k[5];
+
+	memset(f, 0, sizeof(f));
+	memset(&box, 0, sizeof(box));
+	memset(&box8, 0, sizeof(box8));
+	for (i = 0; i < 6; i++) {
+		(void)strlcpy(f[i].addr, fn[i].addr, sizeof(f[i].addr));
+		f[i].vendor = 0x8086;
+		f[i].device = fn[i].cls == 0x028000 ? 0x2723 : 0x15f3;
+		f[i].cls = fn[i].cls;
+	}
+	box.fn = f;
+	box.n = 6;
+	n = dev_net_trunk(&box, fns, card, at);
+	tally_check(n == 5 && strcmp(card[0].name, "0000:03:00.0") == 0 &&
+	    at[0] == (2 << 3) && at[1] == (2 << 3 | 1) &&
+	    at[2] == (3 << 3) && card[2].device == 0x2723 &&
+	    at[3] == (4 << 3) && at[4] == (4 << 3 | 1) &&
+	    strcmp(card[4].name, "0000:05:00.1") == 0,
+	    "rows: a function each, where the VMM puts it; the USB "
+	    "function none");
+	tally_check(dev_net_trunk(&box, "0000:03:00.0,0000:03:00.0", card,
+	    at) == 0 && dev_net_trunk(&box, "", card, at) == 0,
+	    "rows: a list the VMM refuses, or none: no row");
+	/* The most the VMM takes, eight one-port cards: a row each. */
+	memset(g, 0, sizeof(g));
+	for (i = 0; i < VFIO_FN_MAX; i++) {
+		(void)snprintf(g[i].addr, sizeof(g[i].addr), "0000:%02x:00.0",
+		    0x10 + i);
+		g[i].cls = 0x020000;
+	}
+	box8.fn = g;
+	box8.n = VFIO_FN_MAX;
+	n = dev_net_trunk(&box8, "0000:10:00.0,0000:11:00.0,0000:12:00.0,"
+	    "0000:13:00.0,0000:14:00.0,0000:15:00.0,0000:16:00.0,"
+	    "0000:17:00.0", card, at);
+	tally_check(n == VFIO_FN_MAX && at[0] == (VFIO_SLOT << 3) &&
+	    at[7] == ((VFIO_SLOT + 7) << 3) &&
+	    strcmp(card[7].name, "0000:17:00.0") == 0,
+	    "rows: the VMM's most functions, a row each");
+	tally_check(dev_net_trunk(&box8, "0000:10:00.0,0000:11:00.0,"
+	    "0000:12:00.0,0000:13:00.0,0000:14:00.0,0000:15:00.0,"
+	    "0000:16:00.0,0000:17:00.0,0000:18:00.0", card, at) == 0,
+	    "rows: past the VMM's most: none");
+	n = dev_net_trunk(&box, fns, card, at);
+
+	mk_sys(sys, sizeof(sys));
+	mkdev(sys, "0000:00:02.0", "pci");
+	mkdev(sys, "0000:00:02.1", "pci");	/* no netdev */
+	mkdev(sys, "0000:00:03.0", "pci");
+	mkdev(sys, "0000:00:04.0", "pci");
+	mkdev(sys, "0000:00:04.1", "pci");
+	mknet(sys, "eth0", "0000:00:02.0");
+	mknet(sys, "wlan0", "0000:00:03.0");
+	mknet(sys, "eth1", "0000:00:04.0");
+	mknet(sys, "eth2", "0000:00:04.1");
+	nn = net_agent_nics(sys, nic, BUS_NET_STATS_NICS);
+	rm_sys(sys);
+	memset(&r, 0, sizeof(r));
+	net_relay_trunk(&r, 7);
+	net_agent_stats("swmnone", "", nic, nn, 1, &r.stats);
+	r.nstats = 1;
+	for (i = 0; i < 5; i++)
+		k[i] = net_relay_nic(&r, 7, at[i]);
+	tally_check(nn == 4 && k[0] >= 0 && strcmp(nic[k[0]].name, "eth0") == 0 &&
+	    k[1] == -1 && k[2] >= 0 && strcmp(nic[k[2]].name, "wlan0") == 0 &&
+	    k[3] >= 0 && strcmp(nic[k[3]].name, "eth1") == 0 &&
+	    k[4] >= 0 && strcmp(nic[k[4]].name, "eth2") == 0,
+	    "rows: each its own function's device; a port with none \"-\", "
+	    "the identical card after it its own");
+	tally_check(net_relay_nic(&r, 6, at[0]) == -1,
+	    "rows: NET_STATUS of another trunk: no counters");
+}
+
 static void
 test_agent_stats(void)
 {
@@ -1447,14 +1705,14 @@ test_agent_stats(void)
 	a.say = agent_say;
 	a.peer_minor = BUS_MINOR_NET_STATS;
 	r.type = BUS_MSG_NET_STATS;
-	net_agent_stats("swmnone", "swmnone", 9, &r.u.stats);
+	net_agent_stats("swmnone", "swmnone", NULL, 0, 9, &r.u.stats);
 	tally_check(net_agent_rec(&a, &r, sizeof(r), &out) == 1 &&
 	    out.hdr.type == BUS_MSG_NET_STATS && out.u.net_stats.ms == 9,
 	    "stats: a STATS from PID 1 onto the bus");
 	a.peer_minor = BUS_MINOR_NET_STATS - 1;
 	said[0] = '\0';
 	tally_check(net_agent_rec(&a, &r, sizeof(r), &out) == 0 &&
-	    said[0] == '\0', "stats: a compositor below minor 12: none "
+	    said[0] == '\0', "stats: a compositor below minor 13: none "
 	    "sent, unsaid");
 	a.peer_minor = BUS_MINOR_NET_STATS;
 	r.u.stats.uplink = 2;
@@ -1509,6 +1767,8 @@ main(void)
 	test_agent_time();
 	test_agent_wifi();
 	test_agent_stats();
+	test_agent_nics();
+	test_nic_rows();
 	test_privileged();
 	test_carrier();
 	if (skips > 0 && getenv("FAIL_ON_SKIP") != NULL &&

@@ -20,6 +20,7 @@
 #include <linux/kvm.h>
 
 #include "lib/libbus/bus_msg.h"
+#include "lib/libsession/vfio_place.h"	/* VFIO_FN_MAX */
 #include "vmm/acpi.h"
 #include "vmm/vmm_exit.h"
 
@@ -657,7 +658,6 @@ int	vbal_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
  * vfio_fds: the device descriptors, for the filter, into fd, at most
  * max; their count.
  */
-#define VFIO_FN_MAX	8
 #define VFIO_GROUP_MAX	4
 const char	*vfio_addrs(const char *list);
 int	vfio_start(struct vm *vm, int container, const int *group,

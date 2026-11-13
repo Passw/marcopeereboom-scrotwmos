@@ -522,12 +522,12 @@ dropped(uint64_t tag)
 	return (m);
 }
 
-/* A relay of generation 3, its handshake taken from a minor-2 peer. */
+/* A relay of generation 3, its handshake taken from a minor 13 peer. */
 static void
 ready(struct net_relay *r, struct bus_conn *c)
 {
 	struct mon_sync_rec	out;
-	struct bus_msg		a = ack(BUS_MINOR_NET_MODE);
+	struct bus_msg		a = ack(BUS_MINOR_NET_STATS);
 
 	bus_conn_init(c, -1, BUS_ROLE_COMPOSITOR);
 	net_relay_trunk(r, 3);
@@ -623,6 +623,12 @@ test_relay(void)
 	    "READY");
 	bus_conn_init(&c, -1, BUS_ROLE_COMPOSITOR);
 	net_relay_trunk(&r, 3);
+	m = ack(BUS_MINOR_NET_STATS - 1);
+	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1 && !r.ready,
+	    "relay: a minor 12 peer, whose NET_STATS has no NICs: close, no "
+	    "READY");
+	bus_conn_init(&c, -1, BUS_ROLE_COMPOSITOR);
+	net_relay_trunk(&r, 3);
 	m = dropped(2);
 	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1,
 	    "relay: a DROPPED before the ACK: close");
@@ -633,9 +639,9 @@ test_relay(void)
 
 	ready(&r, &c);
 	tally_check(r.ready && c.handshake_done &&
-	    c.peer_minor == BUS_MINOR_NET_MODE,
-	    "relay: the ACK of a minor 11 peer: ready");
-	m = ack(BUS_MINOR_NET_MODE);
+	    c.peer_minor == BUS_MINOR_NET_STATS,
+	    "relay: the ACK of a minor 13 peer: ready");
+	m = ack(BUS_MINOR_NET_STATS);
 	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == -1,
 	    "relay: a second ACK: close");
 	in = rec(MON_SYNC_ADD, 3, 2, plan(2));
@@ -734,7 +740,7 @@ test_relay_uplink(void)
 
 	bus_conn_init(&c, -1, BUS_ROLE_COMPOSITOR);
 	net_relay_trunk(&r, 3);
-	m = ack(BUS_MINOR_NET_MODE);
+	m = ack(BUS_MINOR_NET_STATS);
 	(void)net_relay_from_trunk(&r, &c, &m, 0, &out);
 	memset(&m, 0, sizeof(m));
 	m.hdr.type = BUS_MSG_NET_UPLINK;
@@ -778,6 +784,68 @@ nstats(uint64_t ms, uint64_t rx, uint64_t tx, uint64_t ifindex)
 }
 
 /*
+ * Each NIC's counters through the relay, F5's network top, by its
+ * function in the net VM: three, each its own rates, found by function
+ * whatever the list's order; one not read, "-"; a function the net VM
+ * has no device of, none; NET_STATUS of another trunk, none.
+ */
+static void
+test_relay_nics(void)
+{
+	struct net_relay	r;
+	struct bus_conn		c;
+	struct mon_sync_rec	out;
+	struct net_rate		rt;
+	struct bus_msg		m;
+	int			i;
+
+	ready(&r, &c);
+	for (i = 0; i < 2; i++) {
+		m = nstats(1000 + 1000 * (uint64_t)i, 0, 0, 5);
+		m.u.net_stats.nnic = 3;
+		m.u.net_stats.nic[0].at = 2 << 3;
+		m.u.net_stats.nic[0].c.ifindex = 3;
+		m.u.net_stats.nic[0].c.rx_bytes = 1024 * 10 * (uint64_t)i;
+		m.u.net_stats.nic[1].at = 2 << 3 | 1;
+		m.u.net_stats.nic[1].c.ifindex = 4;
+		m.u.net_stats.nic[1].c.tx_bytes = 1024 * 20 * (uint64_t)i;
+		m.u.net_stats.nic[1].c.drops = 2;
+		m.u.net_stats.nic[2].at = 4 << 3;
+		m.u.net_stats.nic[2].c.ifindex = 7;
+		m.u.net_stats.nic[2].c.rx_pkts = 30 * (uint64_t)i;
+		tally_check(net_relay_from_trunk(&r, &c, &m, 1000, &out) == 0,
+		    "nics: a NET_STATS with three NICs kept");
+	}
+	tally_check(net_relay_nic(&r, 3, 2 << 3) == 0 &&
+	    net_relay_nic(&r, 3, 2 << 3 | 1) == 1 &&
+	    net_relay_nic(&r, 3, 4 << 3) == 2 &&
+	    net_relay_nic(&r, 3, 3 << 3) == -1,
+	    "nics: each by its function; one with no device, none");
+	tally_check(net_relay_nic(&r, 2, 2 << 3) == -1 &&
+	    net_relay_nic(&r, 4, 2 << 3) == -1,
+	    "nics: NET_STATUS of another trunk: none");
+	tally_check(net_relay_rate(&r, NET_RELAY_NIC(0), &rt) == 0 &&
+	    rt.rx_kib == 10 && rt.tx_kib == 0 && rt.ifindex == 3,
+	    "nics: the first port's rates");
+	tally_check(net_relay_rate(&r, NET_RELAY_NIC(1), &rt) == 0 &&
+	    rt.tx_kib == 20 && rt.rx_kib == 0 && rt.drops == 2,
+	    "nics: the second port's, its own, its drops");
+	tally_check(net_relay_rate(&r, NET_RELAY_NIC(2), &rt) == 0 &&
+	    rt.rx_pps == 30 && rt.ifindex == 7,
+	    "nics: another card's, its own");
+	tally_check(net_relay_rate(&r, NET_RELAY_NIC(3), &rt) == -1 &&
+	    rt.rx_kib == NET_RATE_NONE, "nics: past nnic: not known");
+	m = nstats(3000, 0, 0, 5);
+	m.u.net_stats.nnic = 1;
+	m.u.net_stats.nic[0].at = 2 << 3;
+	(void)net_relay_from_trunk(&r, &c, &m, 3000, &out);
+	tally_check(net_relay_rate(&r, NET_RELAY_NIC(0), &rt) == -1 &&
+	    rt.rx_kib == NET_RATE_NONE && rt.drops == NET_RATE_NONE &&
+	    net_relay_nic(&r, 3, 2 << 3) == 0,
+	    "nics: one not read: listed, its counts not known");
+}
+
+/*
  * NET_STATS through the relay, F5's network top: kept, never the
  * monitor's; the rates from the last two samples, the net VM's ms
  * apart: KiB and packets a second; a wrap of a counter a small delta;
@@ -795,7 +863,7 @@ test_relay_stats(void)
 
 	bus_conn_init(&c, -1, BUS_ROLE_COMPOSITOR);
 	net_relay_trunk(&r, 3);
-	m = ack(BUS_MINOR_NET_MODE);
+	m = ack(BUS_MINOR_NET_STATS);
 	(void)net_relay_from_trunk(&r, &c, &m, 0, &out);
 	tally_check(net_relay_rate(&r, 0, &rt) == -1 &&
 	    rt.rx_kib == NET_RATE_NONE && rt.drops == NET_RATE_NONE &&
@@ -824,8 +892,11 @@ test_relay_stats(void)
 	tally_check(net_relay_rate(&r, 4, &rt) == -1 &&
 	    rt.rx_kib == NET_RATE_NONE && rt.drops == NET_RATE_NONE,
 	    "stats: a port with no device: not known");
-	tally_check(net_relay_rate(&r, NET_SWITCH_PORTS + 1, &rt) == -1,
-	    "stats: a tag past the ports: not known");
+	tally_check(net_relay_rate(&r, NET_RELAY_NIC(0), &rt) == -1 &&
+	    net_relay_nic(&r, 3, 2 << 3) == -1,
+	    "stats: no NIC: none known");
+	tally_check(net_relay_rate(&r, NET_RELAY_KEYS, &rt) == -1,
+	    "stats: a tag past the NICs: not known");
 
 	/* A counter wraps: modulo 2^64, a small delta. */
 	m = nstats(4000, UINT64_MAX - 1023, 4096, 5);
@@ -870,8 +941,11 @@ test_relay_stats(void)
 	tally_check(net_relay_from_trunk(&r, &c, &m, 9000, &out) == -1,
 	    "stats: one the bus refuses: close");
 	net_relay_trunk(&r, 4);
-	tally_check(r.nstats == 0 && net_relay_rate(&r, 3, &rt) == -1,
-	    "stats: a new trunk: none kept");
+	tally_check(r.nstats == 0 && net_relay_rate(&r, 3, &rt) == -1 &&
+	    net_relay_nic(&r, 4, 2 << 3) == -1,
+	    "stats: a new trunk: none kept, no NIC");
+
+	test_relay_nics();
 
 	tally_check(net_rate_of(0, 1000, 0, 1) == NET_RATE_NONE &&
 	    net_rate_of(10, 5, 1000, 1) == NET_RATE_NONE &&
@@ -916,9 +990,9 @@ test_relay_time(void)
 
 	bus_conn_init(&c, -1, BUS_ROLE_COMPOSITOR);
 	net_relay_trunk(&r, 3);
-	m = ack(BUS_MINOR_NET_MODE);
+	m = ack(BUS_MINOR_NET_STATS);
 	tally_check(net_relay_from_trunk(&r, &c, &m, 0, &out) == 1 && r.ready &&
-	    !r.timed, "relay time: a minor 8 peer is ready, nothing timed");
+	    !r.timed, "relay time: a minor 13 peer is ready, nothing timed");
 	m = ntime(0, 1);
 	tally_check(net_relay_from_trunk(&r, &c, &m, 1000, &out) == -1,
 	    "relay time: op 0: close");
@@ -1075,7 +1149,7 @@ test_pair_refused(void)
 int
 main(void)
 {
-	tally_plan(163);
+	tally_plan(174);
 	fprintf(stderr, "=== mon_sync ===\n");
 	test_pair();
 	test_transport();

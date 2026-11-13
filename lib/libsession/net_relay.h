@@ -51,7 +51,7 @@ struct net_relay {
 	/* The uplink's lease as it last said it (minor 10), for F5. */
 	struct bus_net_uplink		uplink;
 	/*
-	 * Its counters, the last two it said (minor 12), for F5's network
+	 * Its counters, the last two it said (minor 13), for F5's network
 	 * top: nstats of them, 0 to 2, stats the newer.
 	 */
 	struct bus_net_stats		stats;
@@ -84,7 +84,8 @@ int	net_relay_from_mon(struct net_relay *r, const struct mon_sync_rec *in,
 /*
  * A message the trunk's bus received (bus_conn_recv_nb on c): before
  * READY, only a HELLO_ACK that bus_conn_hello_take takes, from a peer at
- * minor 8 (BUS_MINOR_NET_REACH) or more, which gives READY; after, only
+ * minor 13 (BUS_MINOR_NET_STATS: its NET_STATS has the NICs) or more,
+ * which gives READY; after, only
  * a NET_PORT_DROPPED of a tag in dels, which is cleared and gives
  * DROPPED; or a NET_TIME that bus_msg_validate_net_time takes (minor 3,
  * which 8 holds), which gives TIME; or a NET_WIFI_SCAN or NET_WIFI_LINK
@@ -103,14 +104,17 @@ int	net_relay_from_trunk(struct net_relay *r, struct bus_conn *c,
 	    const struct bus_msg *m, uint64_t now, struct mon_sync_rec *out);
 
 /*
- * A port's rates, or the uplink's (tag 0), from the last two NET_STATS:
- * KiB and packets a second each way, as the session sees them, and the
- * drops counted now; each NET_RATE_NONE when not known -- fewer than two
- * samples, the device not in both or not the same device (its ifindex),
- * the time not gone forward, or a counter gone back: a reset, not a
- * wrap, as a uint64_t wraps only past 2^63 of a delta.  0 when the port
- * or uplink is in the newer sample, -1 when not.
+ * A port's rates, the uplink's (tag 0), or NIC n's (NET_RELAY_NIC(n)),
+ * from the last two NET_STATS: KiB and packets a second each way, as the
+ * session sees them, and the drops counted now; each NET_RATE_NONE when
+ * not known -- fewer than two samples, the device not in both or not the
+ * same device (its ifindex), the time not gone forward, or a counter gone
+ * back: a reset, not a wrap, as a uint64_t wraps only past 2^63 of a
+ * delta.  0 when the port, uplink or NIC is counted in the newer sample,
+ * -1 when not.  NET_RELAY_KEYS: every tag and NIC.
  */
+#define NET_RELAY_NIC(n)	(NET_SWITCH_PORTS + 1 + (n))
+#define NET_RELAY_KEYS		NET_RELAY_NIC(BUS_NET_STATS_NICS)
 #define NET_RATE_NONE	(-1)
 struct net_rate {
 	int		rx_kib;
@@ -122,6 +126,14 @@ struct net_rate {
 };
 int	net_relay_rate(const struct net_relay *r, uint32_t tag,
 	    struct net_rate *out);
+
+/*
+ * The NIC of the newer NET_STATS at at, its PCI function in the net VM
+ * (slot << 3 | function), as NET_STATUS of the trunk of generation gen
+ * names each of the trunk's: its index; -1 when the net VM has no device
+ * of it, or the relay's trunk is another's, whose functions sit elsewhere.
+ */
+int	net_relay_nic(const struct net_relay *r, uint64_t gen, uint64_t at);
 
 /*
  * One counter's rate: (now - was) a second over ms, by unit (1024: KiB;

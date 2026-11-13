@@ -70,6 +70,11 @@ struct guest_wifi {
  */
 int	guest_wifi_init(struct guest_wifi *w, const char *ifname, int afd);
 /*
+ * The card's own counters, F5's (net_agent_count), read in the radio's
+ * namespace, PID 1 there for the read alone: 0, or -1 with *c zeros.
+ */
+int	guest_wifi_count(const struct guest_wifi *w, struct bus_net_count *c);
+/*
  * On PID 1's tick, at now (ms): the supplicant started, after a pause
  * past its end of GUEST_WPA_RETRY_MS, doubled for each end since its link
  * was last up, to GUEST_WPA_BACKOFF doublings: a crash in its parsers,

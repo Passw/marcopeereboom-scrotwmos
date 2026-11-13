@@ -595,6 +595,14 @@ struct helper_net_status;
 void	dev_net_card(const struct dev_box *box, size_t g, int with,
 	    struct helper_net_card *c);
 /*
+ * The trunk's NICs as NET_STATUS lists them: each network function of
+ * fns, the VMM's -A list, in its order, its card into c and where the
+ * VMM puts it in the net VM into at (VFIO_PLACE_AT).  How many, at most
+ * VFIO_FN_MAX; none for a list vfio_place refuses.
+ */
+uint32_t	dev_net_trunk(const struct dev_box *box, const char *fns,
+		    struct helper_net_card *c, uint32_t *at);
+/*
  * A network function and why, into buf: "<addr> <vendor>:<device>:
  * <words>", GROUP's with " with <with> <kind>" when it has one.
  */

@@ -2162,10 +2162,18 @@ ptp_link(void)
 }
 
 /*
+ * The NICs the net VM was given, each a row of F5's network top
+ * (stats_say): read from sysfs while net_sys has it; the radio's, in
+ * its own namespace, net_radio, -1 none.
+ */
+static struct net_nic	net_nic[BUS_NET_STATS_NICS];
+static int		net_nnic, net_radio = -1;
+
+/*
  * What the net VM reads of sysfs, mounted for the reads alone (it keeps
  * none): each NIC's netdev waited on, GUEST_NIC_WAIT_MS at most (a card
  * whose driver holds it with no firmware costs that); then the KVM
- * clock, named once every NIC has made its own.
+ * clock, named once every NIC has made its own; and the NICs.
  */
 static void
 net_sys(void)
@@ -2182,6 +2190,7 @@ net_sys(void)
 	if (!nics_named())
 		guest_say("net: a NIC has no netdev after 15 s: without it\n");
 	(void)ptp_link();
+	net_nnic = net_agent_nics("/sys", net_nic, BUS_NET_STATS_NICS);
 	(void)umount("/sys");
 }
 
@@ -2439,20 +2448,24 @@ uplink_lease_say(int afd, const struct net_dhcp *nd, const struct net_dhcp *sb,
 }
 
 /*
- * The counters, F5's network top, to the agent on afd each
- * GUEST_UPLINK_TICK_MS (net_agent_stats, BUS_MSG_NET_STATS): the uplink's
- * and each port's on trunk.  Sent without a wait; one that did not go is
- * the next second's.
+ * The counters, F5's network top, to the agent on wf's socket each
+ * GUEST_UPLINK_TICK_MS (net_agent_stats, BUS_MSG_NET_STATS): the
+ * uplink's, each port's on trunk and each NIC's, the radio's in its
+ * namespace.  Sent without a wait; one that did not go is the next
+ * second's.
  */
 static void
-stats_say(int afd, const char *trunk, const char *uplink)
+stats_say(const struct guest_wifi *wf, const char *trunk, const char *uplink)
 {
 	static struct net_agent_rec	r;
 
 	memset(&r, 0, sizeof(r));
 	r.type = BUS_MSG_NET_STATS;
-	net_agent_stats(trunk, uplink, session_now_ms(), &r.u.stats);
-	(void)send(afd, &r, sizeof(r), MSG_DONTWAIT | MSG_NOSIGNAL);
+	net_agent_stats(trunk, uplink, net_nic, net_nnic, session_now_ms(),
+	    &r.u.stats);
+	if (net_radio >= 0)
+		(void)guest_wifi_count(wf, &r.u.stats.nic[net_radio].c);
+	(void)send(wf->afd, &r, sizeof(r), MSG_DONTWAIT | MSG_NOSIGNAL);
 }
 
 /*
@@ -2706,7 +2719,7 @@ net_watch(pid_t agent, int s, const char *trunk, char *uplink,
 		}
 		if (session_now_ms() >= stick) {
 			stick = session_now_ms() + GUEST_UPLINK_TICK_MS;
-			stats_say(wf->afd, trunk, uplink);
+			stats_say(wf, trunk, uplink);
 		}
 		pfd[1].fd = nd.fd;		/* -1: poll ignores it */
 		pfd[1].events = POLLIN;
@@ -2929,6 +2942,12 @@ guest_net_trunk(const char *cmdline)
 		say_err("net: wifi: the card's namespace; no Wi-Fi", errno);
 		wf.ifname[0] = wifi[0] = '\0';
 	}
+	/* The card's counters are its namespace's (stats_say). */
+	for (i = 0; wifi[0] != '\0' && i < net_nnic; i++)
+		if (strcmp(net_nic[i].name, wifi) == 0) {
+			net_nic[i].name[0] = '\0';
+			net_radio = i;
+		}
 	/* Two uplinks, the wired one first; net_watch picks (uplink_pick). */
 	radio = wifi[0] != '\0' ? GUEST_WPA_UPLINK : "";
 	(void)strlcpy(uplink, wired[0] != '\0' ? wired : radio, IFNAMSIZ);

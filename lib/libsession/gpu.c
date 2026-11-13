@@ -27,6 +27,7 @@
 _Static_assert(DEV_MAX <= ALERT_GPU_INDEX_MAX, "an alert names every GPU kept");
 _Static_assert(DEV_MAX == HELPER_GPUS, "GPU_STATUS carries every GPU kept");
 #include "lib/libsession/sysfs.h"
+#include "lib/libsession/vfio_place.h"
 
 #include <ctype.h>
 #include <endian.h>
@@ -862,17 +863,47 @@ gpu_net_words(uint32_t why)
 	return (why <= HELPER_NET_UPLINK_MAX ? w[why] : NULL);
 }
 
+/* Function f as NET_STATUS carries it: address, ids, class. */
+static void
+net_fn_card(const struct gpu_fn *f, struct helper_net_card *c)
+{
+	memset(c, 0, sizeof(*c));
+	(void)strlcpy(c->name, f->addr, sizeof(c->name));
+	c->vendor = (uint16_t)f->vendor;
+	c->device = (uint16_t)f->device;
+	c->cls = f->cls;
+}
+
+uint32_t
+dev_net_trunk(const struct dev_box *box, const char *fns,
+    struct helper_net_card *c, uint32_t *at)
+{
+	struct vfio_place	p[VFIO_FN_MAX];
+	size_t			k;
+	uint32_t		n = 0;
+	int			np, i;
+
+	if (fns == NULL || fns[0] == '\0' ||
+	    vfio_place(fns, p, &np) != NULL)
+		return (0);
+	for (i = 0; i < np; i++)
+		for (k = 0; k < box->n; k++)
+			if (strcmp(box->fn[k].addr, p[i].addr) == 0 &&
+			    gpu_is_net(&box->fn[k])) {
+				net_fn_card(&box->fn[k], &c[n]);
+				at[n++] = VFIO_PLACE_AT(&p[i]);
+				break;
+			}
+	return (n);
+}
+
 void
 dev_net_card(const struct dev_box *box, size_t g, int with,
     struct helper_net_card *c)
 {
 	const struct gpu_fn	*f = &box->fn[box->g[g].fi];
 
-	memset(c, 0, sizeof(*c));
-	(void)strlcpy(c->name, f->addr, sizeof(c->name));
-	c->vendor = (uint16_t)f->vendor;
-	c->device = (uint16_t)f->device;
-	c->cls = f->cls;
+	net_fn_card(f, c);
 	if (with >= 0) {
 		(void)strlcpy(c->with, box->fn[with].addr, sizeof(c->with));
 		c->with_cls = box->fn[with].cls;

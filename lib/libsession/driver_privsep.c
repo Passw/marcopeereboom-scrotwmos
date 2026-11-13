@@ -473,7 +473,7 @@ int
 privsep_net_status(struct helper_net_status *s)
 {
 	char	err[HELPER_ERR_MAX + 1];
-	int	i;
+	int	i, j;
 
 	memset(s, 0, sizeof(*s));
 	if (privsep_call(HELPER_OP_NET_STATUS, NULL, 0, s, sizeof(*s), err,
@@ -510,6 +510,14 @@ privsep_net_status(struct helper_net_status *s)
 	for (i = 0; i < HELPER_NET_NICS; i++) {
 		s->nic[i].name[HELPER_NET_NAME - 1] = '\0';
 		s->nic[i].with[HELPER_NET_NAME - 1] = '\0';
+		for (j = 0; j < i && s->nic_at[j] != s->nic_at[i]; j++)
+			;
+		if ((uint32_t)i < s->nnic ? !VFIO_PLACE_OK(s->nic_at[i]) ||
+		    j < i : s->nic_at[i] != 0) {
+			warnx("driver-privsep: bad net-status response");
+			memset(s, 0, sizeof(*s));
+			return (-1);
+		}
 	}
 	for (i = 0; i < HELPER_NET_PORTS; i++)
 		s->port_name[i][SESSION_NAME_MAX - 1] = '\0';

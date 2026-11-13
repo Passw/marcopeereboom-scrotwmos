@@ -233,7 +233,8 @@ $(B)/test_guest_nvver: private CFLAGS += -D_GNU_SOURCE $(UBSAN)
 
 # The gate's config reader under UBSan, trapping: no read past its buffer.
 $(B)/test_gpu_cfg: ../lib/libsession/gpu.c ../lib/libsession/sysfs.c \
-    ../lib/libsession/beneath.c $(LIBCOMPAT) ../lib/libsession/gpu.h
+    ../lib/libsession/beneath.c ../lib/libsession/vfio_place.c $(LIBCOMPAT) \
+    ../lib/libsession/gpu.h
 $(B)/test_gpu_cfg: private CFLAGS += $(UBSAN)
 $(B)/test_gpu_cfg: private LDLIBS += -Wl,--wrap=pread
 
@@ -888,7 +889,8 @@ $(TS)/test_pci: $(PCI_SRCS) ../vmm/pci.h ../vmm/vmm.h | $(TS)
 
 # test_vfio's, here for the ThreadSanitizer build too.
 VFIO_SRCS = test_vfio.c ../vmm/vfio.c ../vmm/pci.c ../vmm/kvm.c \
-    ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c tally.c
+    ../vmm/seccomp_vmm.c ../lib/libsession/seccomp.c \
+    ../lib/libsession/vfio_place.c tally.c
 # A whole GPU's function (vfio.c, pci.c) on the fake VFIO and KVM: four
 # vcpus take BAR exits and config writes while a fifth moves a BAR and
 # toggles its decode, and a sixth runs past the budget, whose sleep
@@ -1185,8 +1187,9 @@ $(B)/fuzz_vgfx_import: private FUZZ_CFLAGS += -D_GNU_SOURCE -Ivirgl
 # built in from source on the harness's fake VFIO, takes the same
 # records, its MSI and MSI-X with them.
 $(B)/fuzz_pci: ../vmm/pci.c ../vmm/virtio_pci.c ../vmm/virtqueue.c \
-    ../vmm/vfio.c ../vmm/pci.h ../vmm/vmm.h ../vmm/acpi.h \
-    ../vmm/virtio_pci.h ../vmm/virtqueue.h ../vmm/virtio_mmio.h
+    ../vmm/vfio.c ../lib/libsession/vfio_place.c ../vmm/pci.h ../vmm/vmm.h \
+    ../vmm/acpi.h ../lib/libsession/vfio_place.h ../vmm/virtio_pci.h \
+    ../vmm/virtqueue.h ../vmm/virtio_mmio.h
 $(B)/fuzz_pci: private FUZZ_CFLAGS += -Wall -Wextra -Werror
 
 # The gfx VM's trunk on the VMM's side (doc/design-gfx-vm.md): the

@@ -2592,10 +2592,10 @@ struct f5_net {
 /*
  * The network top's rows: each NIC the trunk has, its role
  * (panel_nic_role), then each port a session has, by tag, f5_nrow of
- * them, scrolled to f5_top.  Each tag's last minute, rx and tx KiB/s,
+ * them, scrolled to f5_top.  Each count's last minute, rx and tx KiB/s,
  * filled as the net VM's counters come (panel_net_sampled), a device's
- * alone: a new ifindex starts it again.  [0] the uplink's: the NIC whose
- * role is uplink has it; another NIC's counters are not sent (-1).
+ * alone: a new ifindex starts it again.  By net_relay_rate's tag: [0]
+ * the uplink's, a port's, a NIC's (NET_RELAY_NIC); -1 none.
  */
 struct f5_trow {
 	const char	*name;
@@ -2609,7 +2609,7 @@ struct f5_ring {
 	uint64_t	ifindex;
 };
 _Static_assert(NET_RATE_NONE == F2_NONE, "a rate not known, a gap");
-static struct f5_ring		 f5_ring[1 + HELPER_NET_PORTS];
+static struct f5_ring		 f5_ring[NET_RELAY_KEYS];
 static struct f5_trow		 f5_row[HELPER_NET_NICS + HELPER_NET_PORTS];
 static int			 f5_nrow, f5_top;
 static struct f5_net		 f5_net[F5_WIFI_ROWS];
@@ -2751,23 +2751,26 @@ f5_wifi_sample(void)
 }
 
 /*
- * The top's rows: each NIC NET_STATUS names, by its address, and its
- * role; with none, the uplink's alone; then each port NET_STATUS names.
+ * The top's rows: each network function NET_STATUS names, by its
+ * address, and its role, its counters the net VM's of the same function
+ * (nic_at) while both are of one trunk (gen), else "-"; with none, the
+ * uplink's alone; then each port NET_STATUS names.
  */
 static void
 f5_top_sample(void)
 {
-	const char	*up;
-	uint32_t	 i, tag;
-	int		 n = 0, role;
+	const struct net_relay	*r = trunk_relay();
+	const char		*up;
+	uint32_t		 i, tag;
+	int			 n = 0, role, k;
 
 	up = f5.uplink == HELPER_NET_UPLINK_HELD ? f5.up.name : "";
 	for (i = 0; f5_ok && i < f5.nnic; i++) {
-		role = panel_nic_role(f5.nic, f5.nnic, i,
-		    &trunk_relay()->uplink, up);
+		role = panel_nic_role(f5.nic, f5.nnic, i, &r->uplink, up);
+		k = net_relay_nic(r, f5.gen, f5.nic_at[i]);
 		f5_row[n].name = f5.nic[i].name;
 		f5_row[n].role = panel_nic_role_name(role);
-		f5_row[n++].tag = role == PANEL_NIC_UPLINK ? 0 : -1;
+		f5_row[n++].tag = k >= 0 ? NET_RELAY_NIC(k) : -1;
 	}
 	if (n == 0) {
 		f5_row[n].name = "uplink";
@@ -2791,7 +2794,7 @@ panel_net_sampled(void)
 	uint32_t	 tag;
 	int		 n;
 
-	for (tag = 0; tag <= HELPER_NET_PORTS; tag++) {
+	for (tag = 0; tag < NET_RELAY_KEYS; tag++) {
 		g = &f5_ring[tag];
 		(void)net_relay_rate(trunk_relay(), tag, &rt);
 		if (rt.ifindex != g->ifindex) {

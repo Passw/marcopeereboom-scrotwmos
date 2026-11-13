@@ -444,7 +444,7 @@ net_count_ok(const struct bus_net_count *c, int held)
 int
 bus_msg_validate_net_stats(const struct bus_net_stats *s)
 {
-	int	i;
+	int	i, j;
 
 	if (s == NULL || s->uplink > 1 ||
 	    (s->held >> BUS_NET_STATS_PORTS) != 0 ||
@@ -453,6 +453,21 @@ bus_msg_validate_net_stats(const struct bus_net_stats *s)
 	for (i = 0; i < BUS_NET_STATS_PORTS; i++)
 		if (!net_count_ok(&s->port[i], (s->held >> i) & 1))
 			return (-1);
+	if (s->nnic > BUS_NET_STATS_NICS)
+		return (-1);
+	for (i = 0; i < BUS_NET_STATS_NICS; i++) {
+		if ((uint64_t)i >= s->nnic) {
+			if (s->nic[i].at != 0 || !net_count_ok(&s->nic[i].c, 0))
+				return (-1);
+			continue;
+		}
+		if (s->nic[i].at == 0 || s->nic[i].at > 0xff ||
+		    !net_count_ok(&s->nic[i].c, s->nic[i].c.ifindex != 0))
+			return (-1);
+		for (j = 0; j < i; j++)
+			if (s->nic[j].at == s->nic[i].at)
+				return (-1);
+	}
 	return (0);
 }
 

@@ -1960,7 +1960,8 @@ handle_log_tail(int ctl_fd)
 _Static_assert(HELPER_NET_NAME == IFNAMSIZ, "an interface's name");
 _Static_assert(HELPER_NET_DNS == NET_DHCP_DNS_MAX, "a lease's name servers");
 _Static_assert(HELPER_NET_PORTS == NET_SWITCH_PORTS, "a name a port");
-_Static_assert(HELPER_NET_NICS == SESSION_VFIO_GROUPS, "a row a trunk NIC");
+_Static_assert(HELPER_NET_NICS == BUS_NET_STATS_NICS,
+    "a row a trunk function, its counters NET_STATS's");
 
 /*
  * NET_STATUS: the network as the monitor holds it -- the uplink, the net
@@ -1995,11 +1996,10 @@ handle_net_status(int ctl_fd)
 	    SESSION_VFIO_GROUPS, &wifi, &with);
 	if (wifi >= 0)
 		dev_net_card(&devs, (size_t)wifi, with, &out.wifi_card);
-	/* Each NIC the trunk has, a row of F5's network top. */
-	for (i = 0; i < SESSION_VFIO_GROUPS && monitor_trunk_nic[i] >= 0;
-	    i++)
-		dev_net_card(&devs, (size_t)monitor_trunk_nic[i], -1,
-		    &out.nic[out.nnic++]);
+	/* Each network function the trunk has, a row of F5's network top. */
+	if (monitor_trunk_nic[0] >= 0)
+		out.nnic = dev_net_trunk(&devs, monitor_trunk_fns, out.nic,
+		    out.nic_at);
 	/* The NIC measured on this box, this boot's last. */
 	if (monitor_nicm.g >= 0) {
 		(void)strlcpy(out.measure_addr, monitor_nicm.id.addr,
