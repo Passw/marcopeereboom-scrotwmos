@@ -2868,7 +2868,7 @@ test_device(void)
 int
 main(void)
 {
-	tally_plan(80);
+	tally_plan(81);
 	printf("=== helper_wire round-trip tests ===\n");
 
 	test_bus_mode_minimal();
@@ -3132,20 +3132,82 @@ sensor_device_cases(const char *r)
 	PASS("test_sensors_device");
 }
 
+/*
+ * The CPU's power, after the hwmons: a power reading each powercap zone,
+ * its name the zone's, the package's then its own, then the next package's;
+ * "intel-rapl" with no number left out.  The first pass is UNREAD; the
+ * next is each zone's uW, its energy since over the time since; a
+ * counter less than it was wrapped at max_energy_range_uj; a zone with no
+ * energy_uj UNREAD, and UNREAD again on the pass it is first read.
+ */
+static void
+sensor_rapl_cases(const char *r)
+{
+	static struct helper_sensor_status	s;
+	int					i, ok;
+
+	ASSERT(fake_sys(r, "class/hwmon/hwmon0/name", "coretemp") == 0 &&
+	    fake_sys(r, "class/hwmon/hwmon0/temp1_input", "61000") == 0 &&
+	    fake_sys(r, "class/powercap/intel-rapl/enabled", "1") == 0 &&
+	    fake_sys(r, "class/powercap/intel-rapl:0/energy_uj", "1000000") ==
+	    0 && fake_sys(r, "class/powercap/intel-rapl:0:0/energy_uj",
+	    "500000") == 0 && fake_sys(r, "class/powercap/intel-rapl:0:1/name",
+	    "uncore") == 0 && fake_sys(r, "class/powercap/intel-rapl:1/"
+	    "energy_uj", "900000") == 0 && fake_sys(r,
+	    "class/powercap/intel-rapl:1/max_energy_range_uj", "1000000") ==
+	    0 && fake_sys(r, "class/powercap/intel-rapl:0/name", "package-0") ==
+	    0 &&
+	    fake_sys(r, "class/powercap/intel-rapl:0:0/name", "core") == 0,
+	    "the fake zones");
+	ASSERT(monitor_sensors(r, 3000000, &s) == 1 && s.n == 5,
+	    "the hwmon's reading, then four zones");
+	for (i = 1, ok = 1; i < 5; i++)
+		ok &= s.s[i].hwmon == HELPER_SENSOR_POWERCAP &&
+		    s.s[i].kind == HELPER_SENSOR_POWER &&
+		    s.s[i].chan == (uint32_t)(i - 1) &&
+		    s.s[i].value == HELPER_SENSOR_UNREAD;
+	ASSERT(ok, "RAPL's zones in order, the first pass unread");
+	ASSERT(strcmp(s.s[1].name, "package-0") == 0 &&
+	    strcmp(s.s[2].name, "core") == 0 &&
+	    strcmp(s.s[3].name, "uncore") == 0 &&
+	    strcmp(s.s[4].name, "zone") == 0,
+	    "each its zone's name; no name file: zone");
+	ASSERT(fake_sys(r, "class/powercap/intel-rapl:0/energy_uj",
+	    "52000000") == 0 && fake_sys(r,
+	    "class/powercap/intel-rapl:0:0/energy_uj", "25500000") == 0 &&
+	    fake_sys(r, "class/powercap/intel-rapl:1/energy_uj", "100000") ==
+	    0 && monitor_sensors(r, 3005000, &s) == 1 && s.n == 5,
+	    "the next pass");
+	ASSERT(s.s[1].value == 10200000 && s.s[2].value == 5000000,
+	    "51 J and 25 J over 5 s: 10.2 W and 5 W");
+	ASSERT(s.s[3].value == HELPER_SENSOR_UNREAD,
+	    "a zone with no energy_uj: unread");
+	ASSERT(s.s[4].value == 40000,
+	    "a counter wrapped at its range: 0.2 J over 5 s, 40 mW");
+	ASSERT(fake_sys(r, "class/powercap/intel-rapl:0:1/energy_uj", "7") ==
+	    0 && monitor_sensors(r, 3010000, &s) == 1 &&
+	    s.s[3].value == HELPER_SENSOR_UNREAD && s.s[1].value == 0,
+	    "a zone first read: unread; a counter not moved: 0 W");
+	PASS("test_sensors_rapl");
+}
+
 static void
 test_sensors(void)
 {
 	char	r[] = "/tmp/test_sensors.XXXXXX";
 	char	d[] = "/tmp/test_sensors.XXXXXX";
+	char	p[] = "/tmp/test_sensors.XXXXXX";
 
-	if (mkdtemp(r) == NULL || mkdtemp(d) == NULL) {
+	if (mkdtemp(r) == NULL || mkdtemp(d) == NULL || mkdtemp(p) == NULL) {
 		tally_fail("test_sensors: a temp dir");
 		return;
 	}
 	sensor_cases(r);
 	sensor_device_cases(d);
+	sensor_rapl_cases(p);
 	(void)nftw(r, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS);
 	(void)nftw(d, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS);
+	(void)nftw(p, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS);
 }
 
 /*

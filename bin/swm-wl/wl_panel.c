@@ -1990,10 +1990,29 @@ f8_reading(char *buf, size_t len, uint32_t kind, int64_t v)
 }
 
 /*
+ * A RAPL zone's name as F8 words it: its client CPU's uncore is its GPU,
+ * psys the whole platform; a name not here as the kernel has it.
+ */
+static const char *
+f8_rapl_word(const char *zone)
+{
+	static const char	*word[][2] = { { "package-0", "package" },
+				    { "uncore", "gpu" }, { "psys", "system" },
+				    { "dram", "memory" } };
+	size_t			 i;
+
+	for (i = 0; i < sizeof(word) / sizeof(word[0]); i++)
+		if (strcmp(zone, word[i][0]) == 0)
+			return (word[i][1]);
+	return (zone);
+}
+
+/*
  * F8's sensor row row (0 the first): a hwmon's name, then each kind it
  * has, its word, its readings and its unit: "nuc_ec  fan 1317 rpm  temp
- * 73 57 C".  A hwmon asleep is that word once; past F8_SENS_ROWS, how
- * many more.
+ * 73 57 C".  RAPL's zones are the row "rapl", each reading its zone's
+ * word: "rapl  package 4.1 core 0.5 gpu 0.0 system 14.0 W".  A hwmon
+ * asleep is that word once; past F8_SENS_ROWS, how many more.
  */
 static void
 f8_sensor_row(char *raw, size_t len, uint32_t row)
@@ -2006,6 +2025,7 @@ f8_sensor_row(char *raw, size_t len, uint32_t row)
 	char				 v[32];
 	size_t				 o;
 	uint32_t			 i, end;
+	int				 rapl;
 
 	if (!f8ss_ok) {
 		(void)snprintf(raw, len, "  sensors   not read: no monitor to "
@@ -2024,8 +2044,9 @@ f8_sensor_row(char *raw, size_t len, uint32_t row)
 	i = f8_srow[row];
 	end = row + 1 < f8_nsrow && row + 1 < F8_SENS_ROWS ?
 	    f8_srow[row + 1] : f8ss.n;
+	rapl = f8ss.s[i].hwmon == HELPER_SENSOR_POWERCAP;
 	o = (size_t)snprintf(raw, len, "  %-9s %-16s", row == 0 ?
-	    "sensors" : "", f8ss.s[i].name);
+	    "sensors" : "", rapl ? "rapl" : f8ss.s[i].name);
 	if (f8ss.s[i].value == HELPER_SENSOR_ASLEEP) {
 		if (o < len)
 			(void)snprintf(raw + o, len - o, " asleep");
@@ -2033,7 +2054,10 @@ f8_sensor_row(char *raw, size_t len, uint32_t row)
 	}
 	for (; i < end && o < len; i++) {
 		r = &f8ss.s[i];
-		if (i == f8_srow[row] || r->kind != r[-1].kind)
+		if (rapl)
+			o += (size_t)snprintf(raw + o, len - o, " %s",
+			    f8_rapl_word(r->name));
+		else if (i == f8_srow[row] || r->kind != r[-1].kind)
 			o += (size_t)snprintf(raw + o, len - o, "%s%s",
 			    i == f8_srow[row] ? " " : "  ", word[r->kind]);
 		f8_reading(v, sizeof(v), r->kind, r->value);

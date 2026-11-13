@@ -3173,6 +3173,76 @@ device_gpu_read(const char *sysroot, const char *iomem, const char *cmdline)
 }
 
 /*
+ * The CPU's power (kernel/host.fragment.x86_64), after the hwmons: a power
+ * reading each powercap zone, intel-rapl:N then its intel-rapl:N:M, its
+ * name the zone's (package-0, core, uncore, psys, dram; "zone" with no
+ * name file), its uW the zone's energy_uj since the last pass over the
+ * time since.  A zone's first pass, or one unread the last, is
+ * UNREAD; a counter less than it was wrapped at max_energy_range_uj.
+ */
+static void
+monitor_sensor_rapl(const char *sysroot, long long now,
+    struct helper_sensor_status *out)
+{
+	static long long	 was[MONITOR_SENSOR_CHANS], wasat;
+	unsigned int		 pk[MONITOR_SENSOR_CHANS];
+	unsigned int		 sub[MONITOR_SENSOR_CHANS];
+	char			 dir[PATH_MAX], zone[PATH_MAX], pre[32], v[32];
+	struct helper_sensor	*r;
+	long long		 e, d, max;
+	int			 np, ns, i, j, c = 0;
+
+	if (snprintf(dir, sizeof(dir), "%s/class/powercap", sysroot) >=
+	    (int)sizeof(dir))
+		np = 0;
+	else
+		np = monitor_sensor_list(dir, "intel-rapl:", "", pk,
+		    MONITOR_SENSOR_CHANS);
+	for (i = 0; i < np; i++) {
+		(void)snprintf(pre, sizeof(pre), "intel-rapl:%u:", pk[i]);
+		ns = monitor_sensor_list(dir, pre, "", sub,
+		    MONITOR_SENSOR_CHANS);
+		/* The package's zone (j -1), then each of its own. */
+		for (j = -1; j < ns && c < MONITOR_SENSOR_CHANS &&
+		    out->n < HELPER_SENSORS; j++, c++) {
+			r = &out->s[out->n++];
+			r->hwmon = HELPER_SENSOR_POWERCAP;
+			r->kind = HELPER_SENSOR_POWER;
+			r->chan = (uint32_t)c;
+			r->value = HELPER_SENSOR_UNREAD;
+			if ((j < 0 ? snprintf(zone, sizeof(zone),
+			    "%s/intel-rapl:%u", dir, pk[i]) :
+			    snprintf(zone, sizeof(zone), "%s/%s%u", dir, pre,
+			    sub[j])) >= (int)sizeof(zone)) {
+				was[c] = -1;
+				continue;
+			}
+			if (sys_line(zone, "name", r->name,
+			    sizeof(r->name)) != 0)
+				(void)strlcpy(r->name, "zone",
+				    sizeof(r->name));
+			if (sys_line(zone, "energy_uj", v, sizeof(v)) != 0 ||
+			    sscanf(v, "%lld", &e) != 1 || e < 0) {
+				was[c] = -1;
+				continue;
+			}
+			d = e - was[c];
+			if (d < 0 && sys_line(zone, "max_energy_range_uj", v,
+			    sizeof(v)) == 0 && sscanf(v, "%lld", &max) == 1 &&
+			    max >= was[c])
+				d += max;
+			if (wasat > 0 && now > wasat && was[c] >= 0 &&
+			    d >= 0 && d <= LLONG_MAX / 1000)
+				r->value = d * 1000 / (now - wasat);
+			was[c] = e;
+		}
+	}
+	for (; c < MONITOR_SENSOR_CHANS; c++)
+		was[c] = -1;
+	wasat = now;
+}
+
+/*
  * One pass under sysroot (/sys) at now, into *out: 0 for not yet its
  * time, 1 for a pass done (privsep.h, its unit test's).  A hwmon's
  * readings of a kind are its own files, or its device's where an old
@@ -3181,7 +3251,7 @@ device_gpu_read(const char *sysroot, const char *iomem, const char *cmdline)
  * device is runtime-suspended is not read, as the read would wake it (an
  * Intel Arc dGPU, i915's fan1_input, never sleeping under a pass each
  * 5 s): each reading is HELPER_SENSOR_ASLEEP ("can we not read the fan
- * selectively?").
+ * selectively?").  The CPU's power last, monitor_sensor_rapl's.
  */
 int
 monitor_sensors(const char *sysroot, long long now,
@@ -3247,6 +3317,7 @@ monitor_sensors(const char *sysroot, long long now,
 			}
 		}
 	}
+	monitor_sensor_rapl(sysroot, now, out);
 	return (1);
 }
 

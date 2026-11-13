@@ -53,7 +53,9 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		58	/* v58: SENSOR_STATUS, every
+#define HELPER_VERSION		59	/* v59: SENSOR_STATUS's rapl
+					 * row, the CPU's power;
+					 * v58: SENSOR_STATUS, every
 					 * hwmon reading, FAN_STATUS's;
 					 * v57: NET_STATUS's nic, each
 					 * network function the trunk has,
@@ -931,9 +933,14 @@ _Static_assert(sizeof(struct helper_device) ==
  * hwmon's fanN_input, tempN_input, inN_input, currN_input and
  * powerN_input, as the monitor read them on its last pass (each
  * MONITOR_SENSOR_MS), in the hwmons' order, then the kinds', then the
- * channels'.  value is the hwmon's own unit (rpm, millidegrees C, mV, mA,
- * uW), HELPER_SENSOR_UNREAD where the read failed, or HELPER_SENSOR_ASLEEP
- * where its device is runtime-suspended and was not read.  The compositor
+ * channels'.  Then the CPU's power, RAPL's: its hwmon
+ * HELPER_SENSOR_POWERCAP, a power reading each powercap zone,
+ * intel-rapl:N then its intel-rapl:N:M, chan their order, name the
+ * zone's (package-0, core, uncore, psys, dram).  value is the
+ * hwmon's own unit (rpm, millidegrees C, mV, mA, uW),
+ * HELPER_SENSOR_UNREAD where the read failed (a rapl zone's first pass),
+ * or HELPER_SENSOR_ASLEEP where its device is runtime-suspended and was
+ * not read.  The compositor
  * refuses an n past HELPER_SENSORS or a kind past the last, and makes
  * each name NUL-terminated.
  */
@@ -941,6 +948,7 @@ _Static_assert(sizeof(struct helper_device) ==
 #define HELPER_SENSOR_NAME	32
 #define HELPER_SENSOR_UNREAD	INT64_MIN	/* value: its read failed */
 #define HELPER_SENSOR_ASLEEP	(INT64_MIN + 1)	/* value: its device asleep */
+#define HELPER_SENSOR_POWERCAP	UINT32_MAX	/* hwmon: a RAPL zone */
 
 #define HELPER_SENSOR_FAN	0	/* fanN_input, rpm */
 #define HELPER_SENSOR_TEMP	1	/* tempN_input, millidegrees C */
@@ -950,8 +958,8 @@ _Static_assert(sizeof(struct helper_device) ==
 #define HELPER_SENSOR_KINDS	5
 
 struct helper_sensor {
-	char		name[HELPER_SENSOR_NAME];	/* its hwmon's name */
-	uint32_t	hwmon;			/* N of hwmonN */
+	char		name[HELPER_SENSOR_NAME];	/* hwmon's, zone's */
+	uint32_t	hwmon;			/* N of hwmonN, or POWERCAP */
 	uint32_t	kind;			/* HELPER_SENSOR_FAN ... */
 	uint32_t	chan;			/* N of its file's name */
 	uint32_t	pad;			/* 0 */
