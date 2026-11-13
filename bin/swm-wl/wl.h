@@ -303,6 +303,7 @@ void	recheck_pointer_focus(void);
 void	border_create(struct wl_win *);
 void	border_update(struct wl_win *, bool);
 void	end_interactive(void);
+void	press_win_gone(struct wl_win *);
 /* A window's surface going: before its listeners are removed, and after. */
 void	wl_win_gone(struct wl_win *);
 void	wl_win_free(struct wl_win *);
@@ -617,7 +618,7 @@ int	bus_session_send_key(struct bus_session *, uint64_t surface_id,
 	    uint32_t keycode, uint32_t state, uint32_t mods);
 int	bus_session_send_pointer(struct bus_session *, uint64_t surface_id,
 	    double x, double y, uint32_t button, uint32_t state);
-void	bus_session_press_outside(struct bus_session *, uint32_t button);
+void	bus_session_press_outside(struct bus_session *);
 int	bus_session_send_enter(struct bus_session *, uint64_t surface_id);
 int	bus_session_send_leave(struct bus_session *, uint64_t surface_id);
 int	bus_session_send_scroll(struct bus_session *, uint64_t surface_id,

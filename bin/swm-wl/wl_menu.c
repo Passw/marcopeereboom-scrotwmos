@@ -47,12 +47,76 @@ static struct wlr_seat		*menu_seat;
  * clears the focus at the first motion off the press's program.
  */
 static unsigned int		 menu_held;
+static int			 menu_open;	/* changed() last said */
+static void			(*menu_changed)(int);
+static struct wl_listener	 menu_grab_begin;
+static struct wl_listener	 menu_grab_end;
+static struct wl_listener	 menu_seat_destroy;
+
+/* Whether grab is a menu's (a popup grab of this shell). */
+static int
+menu_is_grab(struct wlr_seat_pointer_grab *grab)
+{
+	struct wlr_xdg_popup_grab	*g;
+
+	wl_list_for_each(g, &menu_shell->popup_grabs, link)
+		if (&g->pointer_grab == grab)
+			return (1);
+	return (0);
+}
+
+static void
+menu_say(int open)
+{
+	if (open == menu_open)
+		return;
+	menu_open = open;
+	if (menu_changed != NULL)
+		menu_changed(open);
+}
+
+static void
+menu_begin(struct wl_listener *l, void *data)
+{
+	(void)l;
+	if (menu_is_grab(data))
+		menu_say(1);
+}
+
+static void
+menu_end(struct wl_listener *l, void *data)
+{
+	(void)l;
+	if (menu_is_grab(data))
+		menu_say(0);
+}
+
+/* The seat gone: wlroots asserts none listens to it then. */
+static void
+menu_seat_gone(struct wl_listener *l, void *data)
+{
+	(void)l;
+	(void)data;
+	wl_list_remove(&menu_grab_begin.link);
+	wl_list_remove(&menu_grab_end.link);
+	wl_list_remove(&menu_seat_destroy.link);
+	menu_seat = NULL;
+	menu_shell = NULL;
+}
 
 void
-wl_menu_init(struct wlr_xdg_shell *shell, struct wlr_seat *seat)
+wl_menu_init(struct wlr_xdg_shell *shell, struct wlr_seat *seat,
+    void (*changed)(int))
 {
 	menu_shell = shell;
 	menu_seat = seat;
+	menu_changed = changed;
+	menu_grab_begin.notify = menu_begin;
+	wl_signal_add(&seat->events.pointer_grab_begin, &menu_grab_begin);
+	menu_grab_end.notify = menu_end;
+	wl_signal_add(&seat->events.pointer_grab_end, &menu_grab_end);
+	menu_seat_destroy.notify = menu_seat_gone;
+	wl_signal_add(&seat->events.destroy, &menu_seat_destroy);
 }
 
 struct wlr_xdg_popup_grab *
@@ -99,10 +163,10 @@ wl_menu_button(int pressed)
 		menu_held--;
 }
 
-int
+unsigned int
 wl_menu_held(void)
 {
-	return (menu_held > 0);
+	return (menu_held);
 }
 
 void

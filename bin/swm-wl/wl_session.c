@@ -47,6 +47,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <linux/input-event-codes.h>
 #include <poll.h>
 #include <stdlib.h>
 #include <string.h>
@@ -169,6 +170,9 @@ struct bus_session {
 
 	/* First FRAME_DAMAGE seen (diagnostic for black sessions). */
 	bool			 saw_frame;
+
+	/* MENU said a menu of it is open (minor 14). */
+	bool			 menu_open;
 
 	/* Last xkb keymap shipped to the session (identity only). */
 	struct xkb_keymap	*sent_keymap;
@@ -2098,6 +2102,7 @@ bus_surface_teardown(struct wl_win *ww)
 	ww->w.mapped = false;
 	if (grab_win == ww)
 		end_interactive();
+	press_win_gone(ww);
 
 	/* Destroy scene nodes. */
 	if (ww->bus_buffer != NULL) {
@@ -2168,6 +2173,13 @@ bus_session_handle_msg(struct bus_session *bs, struct bus_msg *msg)
 		break;
 	case BUS_MSG_SURFACE_REQUEST:
 		handle_surface_request(bs, msg);
+		break;
+	case BUS_MSG_MENU:
+		if (bus_msg_validate_menu(&msg->u.menu) != 0) {
+			warnx("session %s: invalid MENU", bs->name);
+			break;
+		}
+		bs->menu_open = msg->u.menu.open != 0;
 		break;
 	case BUS_MSG_SURFACE_RESIZE:
 		handle_surface_resize(bs, msg);
@@ -2799,14 +2811,6 @@ bus_session_send_keymap(struct bus_session *bs, struct wlr_keyboard *kb)
 	bs->sent_keymap = xkb_keymap_ref(kb->keymap);
 }
 
-/*
- * The session the user last gave a press or a key, NULL for none.  A
- * press anywhere else is said to it, once (bus_session_press_outside):
- * a menu it has open closes, as a press outside a menu does here.  No
- * other session hears of a press not its own.
- */
-static struct bus_session	*input_bs;
-
 int
 bus_session_send_key(struct bus_session *bs, uint64_t surface_id,
     uint32_t keycode, uint32_t state, uint32_t mods)
@@ -2822,8 +2826,6 @@ bus_session_send_key(struct bus_session *bs, uint64_t surface_id,
 	msg.u.key.state = (state == WL_KEYBOARD_KEY_STATE_PRESSED) ?
 	    BUS_KEY_PRESSED : BUS_KEY_RELEASED;
 	msg.u.key.mods = mods;
-	if (state == WL_KEYBOARD_KEY_STATE_PRESSED)
-		input_bs = bs;
 
 	wlr_log(WLR_DEBUG, "bus tx KEY session=%s surface=%llu "
 	    "keycode=%u state=%s mods=0x%x",
@@ -2853,9 +2855,6 @@ bus_session_send_pointer(struct bus_session *bs, uint64_t surface_id,
 	msg.u.pointer.button = button;
 	msg.u.pointer.state = (state == WL_POINTER_BUTTON_STATE_PRESSED) ?
 	    BUS_BTN_PRESSED : BUS_BTN_RELEASED;
-	if (button != 0 && surface_id != 0 &&
-	    state == WL_POINTER_BUTTON_STATE_PRESSED)
-		input_bs = bs;
 
 	wlr_log(WLR_DEBUG, "bus tx POINTER session=%s surface=%llu "
 	    "pos=%.1f,%.1f btn=%u state=%s",
@@ -2869,21 +2868,33 @@ bus_session_send_pointer(struct bus_session *bs, uint64_t surface_id,
 }
 
 /*
- * A press of button, on a window of target (NULL: none of a session's):
- * the session the user last gave a press or a key, if another, hears a
- * press on surface 0, none of its windows (bus_msg.h).
+ * A press on a window of target, NULL for none of a session's: each
+ * other session with a menu open (MENU) hears a press on surface 0,
+ * none of its windows, and closes it (bus_msg.h).  Only at
+ * BUS_MINOR_MENU or more: below it, scrotwmd took any POINTER as one on
+ * the window with the keys.  No button, place or time of the press
+ * goes with it.  Then one line says who was told, for the test that a
+ * session below the minor is not.
  */
 void
-bus_session_press_outside(struct bus_session *target, uint32_t button)
+bus_session_press_outside(struct bus_session *target)
 {
 	struct bus_session	*bs;
+	int			 n = 0;
 
-	bs = input_bs;
-	input_bs = NULL;
-	if (bs == NULL || bs == target)
-		return;
-	(void)bus_session_send_pointer(bs, 0, 0.0, 0.0, button,
-	    WL_POINTER_BUTTON_STATE_PRESSED);
+	wl_list_for_each(bs, &bus_sessions, link) {
+		if (bs == target || !bs->menu_open)
+			continue;
+		if (bs->conn.peer_minor < BUS_MINOR_MENU)
+			continue;
+		if (bus_session_send_pointer(bs, 0, 0.0, 0.0, BTN_LEFT,
+		    WL_POINTER_BUTTON_STATE_PRESSED) == 0)
+			warnx("session %s: a press outside its menu",
+			    bs->name);
+		n++;
+	}
+	if (n > 0)
+		warnx("a press outside: %d session(s) with a menu told", n);
 }
 
 int
@@ -3382,8 +3393,6 @@ static void
 bus_session_destroy(struct bus_session *bs)
 {
 	warnx("session %s: destroying", bs->name);
-	if (input_bs == bs)
-		input_bs = NULL;
 
 	/* Destroy all surfaces belonging to this session. */
 	bus_session_destroy_surfaces(bs);

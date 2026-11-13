@@ -573,6 +573,27 @@ send_surface_request(struct swd_surface *ss, uint64_t request,
 	return (bus_conn_send(&bus, &msg));
 }
 
+/*
+ * A menu here opened or closed (wl_menu.h): dom0 says a press outside
+ * this session's windows only to a session that said one is open
+ * (BUS_MINOR_MENU).
+ */
+static void
+menu_changed(int open)
+{
+	struct bus_msg	msg;
+
+	if (!bus.handshake_done || bus.peer_minor < BUS_MINOR_MENU)
+		return;
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_MENU;
+	msg.hdr.len = sizeof(msg.u.menu);
+	msg.u.menu.open = open ? 1 : 0;
+	wlr_log(WLR_INFO, "bus tx MENU open=%d", open ? 1 : 0);
+	if (bus_conn_send(&bus, &msg) != 0)
+		wlr_log(WLR_ERROR, "bus tx MENU failed");
+}
+
 static void
 toplevel_handle_request_fullscreen(struct wl_listener *listener, void *data)
 {
@@ -1428,6 +1449,60 @@ pointer_outside(int press)
  * this session's windows: the host's pointer is off them all, a press
  * with it a press outside them (bus_msg.h).
  */
+/*
+ * The surface a held press went to (Wayland's implicit grab): the
+ * drag's motion and the release go to it, wherever the host's pointer
+ * is; NULL with no button held, or with its surface gone.  The host
+ * sends the drag and the release to the press's window (swm-wl
+ * press_to); here, within it, the press's surface keeps them, not the
+ * one under the pointer.
+ */
+static struct wlr_scene_node	*press_node;
+static struct wl_listener	 press_node_gone;
+
+static void
+press_node_clear(void)
+{
+	if (press_node == NULL)
+		return;
+	wl_list_remove(&press_node_gone.link);
+	press_node = NULL;
+}
+
+static void
+press_node_destroyed(struct wl_listener *l, void *data)
+{
+	(void)l;
+	(void)data;
+	press_node_clear();
+}
+
+static void
+press_node_set(struct wlr_scene_node *node)
+{
+	press_node_clear();
+	press_node = node;
+	press_node_gone.notify = press_node_destroyed;
+	wl_signal_add(&node->events.destroy, &press_node_gone);
+}
+
+/* A held press's drag or release, to its surface: 1 if it went. */
+static int
+press_drag(double px, double py, int has_button, uint32_t button,
+    uint32_t state)
+{
+	int	lx, ly;
+
+	if (press_node == NULL || wl_menu_held() == 0 ||
+	    !wlr_scene_node_coords(press_node, &lx, &ly))
+		return (0);
+	wlr_seat_pointer_notify_motion(seat, now_msec(), px - lx, py - ly);
+	if (has_button)
+		wlr_seat_pointer_notify_button(seat, now_msec(), button, state);
+	wlr_seat_pointer_notify_frame(seat);
+	return (1);
+}
+
 static void
 pointer_deliver(uint64_t surface_id, double gx, double gy, int has_button,
     uint32_t button, uint32_t state)
@@ -1451,6 +1526,9 @@ pointer_deliver(uint64_t surface_id, double gx, double gy, int has_button,
 		return;
 	ptr_ss = ss;
 
+	if (press_drag((double)nx + gx, (double)ny + gy, has_button, button,
+	    state))
+		return;
 	node = wlr_scene_node_at(&scene->tree.node,
 	    (double)nx + gx, (double)ny + gy, &sx, &sy);
 	if (node == NULL || node->type != WLR_SCENE_NODE_BUFFER) {
@@ -1469,8 +1547,11 @@ pointer_deliver(uint64_t surface_id, double gx, double gy, int has_button,
 	/* The enter is idempotent; past an open menu's grab (wl_menu.h). */
 	wl_menu_pointer_enter(ssurf->surface, sx, sy);
 	wlr_seat_pointer_notify_motion(seat, now_msec(), sx, sy);
-	if (has_button && state == WL_POINTER_BUTTON_STATE_PRESSED)
+	if (has_button && state == WL_POINTER_BUTTON_STATE_PRESSED) {
 		wl_menu_press(ssurf->surface);
+		if (wl_menu_held() == 0)
+			press_node_set(node);	/* the first button down */
+	}
 	if (has_button)
 		wlr_seat_pointer_notify_button(seat, now_msec(), button, state);
 	wlr_seat_pointer_notify_frame(seat);
@@ -1503,6 +1584,8 @@ bus_handle_pointer(struct bus_msg *msg)
 		if (msg->u.pointer.surface_id != 0)
 			wl_menu_button(
 			    state == WL_POINTER_BUTTON_STATE_PRESSED);
+		if (wl_menu_held() == 0)
+			press_node_clear();
 	}
 }
 
@@ -5168,7 +5251,7 @@ main(int argc, char *argv[])
 
 	/* Seat. */
 	seat = wlr_seat_create(wl_dpy, "seat0");
-	wl_menu_init(xdg_shell, seat);
+	wl_menu_init(xdg_shell, seat, menu_changed);
 	/* The clipboard, this session's alone: approved, and one with the
 	 * primary selection while clip_sync says so.  Data control too:
 	 * xwayland-satellite carries the X11 CLIPBOARD through it, and a

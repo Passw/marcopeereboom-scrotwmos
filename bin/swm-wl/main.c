@@ -5852,6 +5852,40 @@ pointer_focus(struct wl_win *ww)
 		focus_region(r);
 }
 
+/*
+ * Where the held press went (Wayland's implicit grab): the drag's
+ * motion and the release go there, wherever the pointer is.  wlroots
+ * keeps that for a surface of the seat; a session's window is no
+ * surface of it, so the release went to whatever was under the
+ * pointer, and the session never heard its press end.  PRESS_GONE: the
+ * press's window went away, its release goes nowhere.
+ */
+static enum { PRESS_NONE, PRESS_SEAT, PRESS_BUS, PRESS_GONE } press_to;
+static struct wl_win	*press_ww;	/* PRESS_BUS's window */
+
+void
+press_win_gone(struct wl_win *ww)
+{
+	if (press_to == PRESS_BUS && press_ww == ww) {
+		press_to = PRESS_GONE;
+		press_ww = NULL;
+	}
+}
+
+/* A held press's drag, to the session window the press went to: 1. */
+static int
+press_drag(void)
+{
+	struct wl_win	*ww = press_ww;
+
+	if (press_to != PRESS_BUS || ww == NULL || wl_menu_held() == 0 ||
+	    session_locked())
+		return (0);
+	bus_session_send_pointer(ww->bus_session, ww->bus_surface_id,
+	    cursor->x - ww->w.g.x, cursor->y - ww->w.g.y, 0, 0);
+	return (1);
+}
+
 static void
 process_cursor_motion(uint32_t time)
 {
@@ -5862,6 +5896,9 @@ process_cursor_motion(uint32_t time)
 
 	/* The pointer onto another output: its cursor plane (wl_cursor.c). */
 	cursor_tag_refresh();
+
+	if (press_drag())
+		return;
 
 	/* Find the surface under the cursor. */
 	node = wlr_scene_node_at(&scene->tree.node,
@@ -6142,13 +6179,37 @@ passthrough:
 		    cursor->x, cursor->y, &bsx, &bsy);
 		btn_ww = (btn_node != NULL) ?
 		    wl_win_from_node(btn_node) : NULL;
+		if (session_locked() || btn_ww == NULL ||
+		    !wl_win_is_bus(btn_ww))
+			btn_ww = NULL;
 
-		if (!session_locked() && btn_ww != NULL &&
-		    wl_win_is_bus(btn_ww)) {
+		/*
+		 * The first button down picks where the press goes, and
+		 * the release and each button till the last is up go
+		 * there too (press_to).
+		 */
+		if (event->state == WL_POINTER_BUTTON_STATE_PRESSED &&
+		    wl_menu_held() == 1) {
+			press_to = btn_ww != NULL ? PRESS_BUS : PRESS_SEAT;
+			press_ww = btn_ww;
+		} else if (press_to == PRESS_GONE) {
+			if (wl_menu_held() == 0)
+				press_to = PRESS_NONE;
+			return;
+		} else if (press_to == PRESS_BUS)
+			btn_ww = session_locked() ? NULL : press_ww;
+		else if (press_to == PRESS_SEAT)
+			btn_ww = NULL;
+		if (wl_menu_held() == 0) {
+			press_to = PRESS_NONE;
+			press_ww = NULL;
+		}
+
+		if (btn_ww != NULL) {
 			if (event->state == WL_POINTER_BUTTON_STATE_PRESSED) {
 				wl_menu_press(NULL);
 				bus_session_press_outside(
-				    btn_ww->bus_session, event->button);
+				    btn_ww->bus_session);
 			}
 			/* Window-geometry-relative coordinates. */
 			bsx = cursor->x - btn_ww->w.g.x;
@@ -6163,8 +6224,7 @@ passthrough:
 				    seat->pointer_state.focused_surface);
 				/* Locked: no session hears of a press. */
 				if (!session_locked())
-					bus_session_press_outside(NULL,
-					    event->button);
+					bus_session_press_outside(NULL);
 			}
 			wlr_seat_pointer_notify_button(seat,
 			    event->time_msec,
@@ -10763,7 +10823,7 @@ main(int argc, char **argv)
 	seat = wlr_seat_create(wl_dpy, "seat0");
 	if (seat == NULL)
 		errx(1, "wlr_seat_create failed");
-	wl_menu_init(xdg_shell, seat);
+	wl_menu_init(xdg_shell, seat, NULL);
 
 	/*
 	 * Always advertise keyboard capability.  Clients must be able

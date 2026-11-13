@@ -457,6 +457,8 @@ test_direction(void)
 	    "direction SURFACE_DESTROY is TO_COMPOSITOR");
 	tally_check(bus_msg_direction(BUS_MSG_SURFACE_CLOSE) == BUS_DIR_TO_SESSION,
 	    "direction SURFACE_CLOSE is TO_SESSION");
+	tally_check(bus_msg_direction(BUS_MSG_MENU) == BUS_DIR_TO_COMPOSITOR,
+	    "direction MENU is TO_COMPOSITOR");
 
 	/* Input — TO_SESSION */
 	tally_check(bus_msg_direction(BUS_MSG_KEY) == BUS_DIR_TO_SESSION,
@@ -1438,6 +1440,23 @@ test_validate_surface_request(void)
 	    "validate_surface_request NULL");
 }
 
+/* MENU: open 0 or 1, nothing else (minor 14). */
+static void
+test_validate_menu(void)
+{
+	struct bus_menu	m;
+
+	m.open = 0;
+	tally_check(bus_msg_validate_menu(&m) == 0, "validate_menu closed");
+	m.open = 1;
+	tally_check(bus_msg_validate_menu(&m) == 0, "validate_menu open");
+	m.open = 2;
+	tally_check(bus_msg_validate_menu(&m) == -1, "validate_menu 2");
+	tally_check(bus_msg_validate_menu(NULL) == -1, "validate_menu NULL");
+	tally_check(BUS_VERSION_MINOR >= BUS_MINOR_MENU,
+	    "this bus speaks MENU");
+}
+
 static void
 test_validate_output_size(void)
 {
@@ -2216,7 +2235,7 @@ test_buf_bounds(void)
 int
 main(void)
 {
-	tally_plan(389);
+	tally_plan(395);
 	fprintf(stderr, "--- test_bus_msg ---\n");
 
 	test_payload_len_known();
@@ -2231,6 +2250,7 @@ main(void)
 	test_validate_surface_create();
 	test_validate_surface_meta();
 	test_validate_surface_request();
+	test_validate_menu();
 	test_validate_output_size();
 	test_validate_clip_sync();
 	test_validate_keymap();

@@ -36,8 +36,13 @@ struct wlr_surface;
 struct wlr_xdg_shell;
 struct wlr_xdg_popup_grab;
 
-/* The shell whose menus, the seat they grab. */
-void	wl_menu_init(struct wlr_xdg_shell *, struct wlr_seat *);
+/*
+ * The shell whose menus, the seat they grab; changed, if not NULL, is
+ * called with 1 when a menu takes the seat's pointer and 0 when the
+ * last lets it go (scrotwmd tells dom0: BUS_MSG_MENU).
+ */
+void	wl_menu_init(struct wlr_xdg_shell *, struct wlr_seat *,
+	    void (*changed)(int));
 
 /* The open menu's grab of the seat's pointer, NULL with none. */
 struct wlr_xdg_popup_grab *wl_menu_grab(void);
@@ -51,8 +56,8 @@ void	wl_menu_pointer_enter(struct wlr_surface *, double, double);
  */
 void	wl_menu_button(int);
 
-/* Whether a button is held down. */
-int	wl_menu_held(void);
+/* How many buttons are held down. */
+unsigned int	wl_menu_held(void);
 
 /*
  * A press, before it is sent: over surface, NULL for none of this

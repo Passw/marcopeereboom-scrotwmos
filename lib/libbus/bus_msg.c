@@ -55,6 +55,8 @@ static const struct msg_info msg_table[] = {
 	    "SURFACE_META",	BUS_DIR_TO_COMPOSITOR },
 	{ BUS_MSG_SURFACE_REQUEST,	sizeof(struct bus_surface_request),
 	    "SURFACE_REQUEST",	BUS_DIR_TO_COMPOSITOR },
+	{ BUS_MSG_MENU,			sizeof(struct bus_menu),
+	    "MENU",		BUS_DIR_TO_COMPOSITOR },
 	{ BUS_MSG_OUTPUT_SIZE,		sizeof(struct bus_output_size),
 	    "OUTPUT_SIZE",	BUS_DIR_TO_SESSION },
 	{ BUS_MSG_KEYMAP,		sizeof(struct bus_keymap),
@@ -248,6 +250,14 @@ bus_msg_validate_surface_request(const struct bus_surface_request *sr)
 	if (sr->request > BUS_REQ_MINIMIZE)
 		return (-1);
 	if (sr->value > 1)
+		return (-1);
+	return (0);
+}
+
+int
+bus_msg_validate_menu(const struct bus_menu *m)
+{
+	if (m == NULL || m->open > 1)
 		return (-1);
 	return (0);
 }

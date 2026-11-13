@@ -1085,6 +1085,13 @@ $(B)/buf_session: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ buf_session.
 $(B)/buf_session: buf_session.c $(LIBBUS) $(LIBCOMPAT) FORCE | $(B)
 	$(call if_changed,cc)
 
+# A session of a bus minor of its own with a menu open, that says each
+# POINTER it gets (test_compositor_e2e 9w).
+$(B)/menu_session: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ menu_session.c \
+		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
+$(B)/menu_session: menu_session.c $(LIBBUS) $(LIBCOMPAT) FORCE | $(B)
+	$(call if_changed,cc)
+
 # A session whose pid dies while a child keeps the bus open: SIGCHLD
 # with no hangup — the only deterministic driver of the sweep's
 # reaped-pid stamp.
@@ -2938,7 +2945,7 @@ check-e2e: $(E2E_TESTS)
 
 # Full compositor e2e — swm-wl + scrotwmd + test client through bus,
 # including rendered-pixel verification via grim (skipped if absent).
-check-compositor-e2e: $(B)/wl_lock_client $(B)/wl_vkbd $(B)/wl_vptr $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/hup_probe $(B)/ignore_term $(B)/garbage_session $(B)/linger_session $(B)/x11_test_client $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/swm-x11/swm-x11 $(BUILDDIR)/bin/scrotwmd/scrotwmd
+check-compositor-e2e: $(B)/wl_lock_client $(B)/wl_vkbd $(B)/wl_vptr $(B)/menu_session $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/hup_probe $(B)/ignore_term $(B)/garbage_session $(B)/linger_session $(B)/x11_test_client $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/swm-x11/swm-x11 $(BUILDDIR)/bin/scrotwmd/scrotwmd
 	@sh test_log_lines.sh $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrotwmd/scrotwmd
 	@echo "=== Running two-monitor tests ==="
 	@sh test_multihead.sh $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/wl_testapp

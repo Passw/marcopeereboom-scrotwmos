@@ -38,7 +38,7 @@
 
 /* Protocol version.  Bump major on breaking changes. */
 #define BUS_VERSION_MAJOR	3
-#define BUS_VERSION_MINOR	13	/* 1: NET_PORT_ADD, _DEL; 2:
+#define BUS_VERSION_MINOR	14	/* 1: NET_PORT_ADD, _DEL; 2:
 					 * NET_PORT_DROPPED, every DEL
 					 * answered; 3: NET_TIME; 4:
 					 * CLIP_SYNC; 5: BUF_*; 6: frames
@@ -48,7 +48,8 @@
 					 * NET_WIFI_*, NET_UPLINK; 11:
 					 * NET_UPLINK_MODE, NET_UPLINK's
 					 * standby lease; 12: NET_STATS;
-					 * 13: NET_STATS's NICs */
+					 * 13: NET_STATS's NICs;
+					 * 14: MENU, POINTER on surface 0 */
 /* The minor the net VM's Wi-Fi types need, both ways (see below). */
 #define BUS_MINOR_NET_WIFI	10
 /* The minor NET_UPLINK needs from the compositor (see below). */
@@ -60,6 +61,14 @@
  * the net VM (see below).
  */
 #define BUS_MINOR_NET_STATS	13
+/*
+ * The minor of a session's menus: it says when one opens and closes
+ * (MENU), and takes a POINTER press on surface 0 as a press outside
+ * its windows, which closes it.  dom0 sends that only to a session of
+ * this minor or more: below it, scrotwmd took any POINTER as one on the
+ * window with the keys.
+ */
+#define BUS_MINOR_MENU		14
 /* The minor the net VM's port types need, both ways (see below). */
 #define BUS_MINOR_NET_PORT	2
 /*
@@ -131,6 +140,9 @@
  * lay out for whatever screen they first saw.
  */
 #define BUS_MSG_OUTPUT_SIZE	0x0109
+
+/* Session tells compositor a menu of it opened or closed (minor 14). */
+#define BUS_MSG_MENU		0x010a
 
 /* Input channel — compositor → session */
 #define BUS_MSG_KEY		0x0200
@@ -499,7 +511,9 @@ struct bus_key {
 /*
  * BUS_MSG_POINTER.  surface_id 0 is none of the session's windows: a
  * press there is a press outside them all, and closes a menu the
- * session has open.
+ * session has open.  dom0 sends it only at BUS_MINOR_MENU or more, to a
+ * session whose MENU said open, with button BTN_LEFT, x and y 0: no
+ * more of a press elsewhere than that there was one.
  */
 struct bus_pointer {
 	uint64_t	surface_id;
@@ -507,6 +521,11 @@ struct bus_pointer {
 	uint64_t	y;
 	uint64_t	button;
 	uint64_t	state;		/* BUS_BTN_PRESSED/RELEASED */
+};
+
+/* BUS_MSG_MENU: open 1, a menu (a popup with a grab) opened; 0, closed. */
+struct bus_menu {
+	uint64_t	open;
 };
 
 /* BUS_MSG_ENTER / BUS_MSG_LEAVE */
@@ -933,6 +952,7 @@ struct bus_msg {
 		struct bus_surface_resize	surface_resize;
 		struct bus_surface_meta		surface_meta;
 		struct bus_surface_request	surface_request;
+		struct bus_menu			menu;
 		struct bus_surface_configure	surface_configure;
 		struct bus_surface_destroy	surface_destroy;
 		struct bus_surface_close	surface_close;
@@ -1089,6 +1109,7 @@ int		bus_msg_validate_surface_meta(
  * non-zero, request is a known BUS_REQ_*, and value is 0 or 1.
  * Returns 0 if valid, -1 otherwise.
  */
+int		bus_msg_validate_menu(const struct bus_menu *);
 int		bus_msg_validate_surface_request(
 		    const struct bus_surface_request *sr);
 
