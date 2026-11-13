@@ -38,7 +38,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export LC_ALL=C
 . "$ROOT/regress/tally.sh"
 BUILDDIR=${1:-$ROOT/build}
-PLAN=45
+PLAN=47
 
 # The patches, by name: what each keeps dom0's frame from.
 PURGE=0001-i915-no-purge-of-a-shared-object.patch
@@ -78,8 +78,12 @@ ZSTD_LEVEL=0014-kbuild-zstd-at-the-level-ZSTD-says.patch
 # with a colon in a name (xbps's keys), not stopped by the first's
 # dependency file.
 DEP_COLON=0015-kbuild-an-initramfs-list-s-file-names-escaped-in-its-dependencies.patch
+# What it gives F8: an Intel NUC11's fan and board temperatures, which its
+# BIOS gives the OS no other way.
+NUC_EC=0016-hwmon-the-fan-and-temperatures-of-an-Intel-NUC-s-EC.patch
 NAMED="$PURGE $ASYNC $HVCLIST $PANIC $SHUTDOWN $BOOTWAIT $BLAME $PRIO_DRM
-    $PRIO_I915 $PRIO_XE $NVHOOK $ITS_ROX $VFIO_S2IDLE $ZSTD_LEVEL $DEP_COLON"
+    $PRIO_I915 $PRIO_XE $NVHOOK $ITS_ROX $VFIO_S2IDLE $ZSTD_LEVEL $DEP_COLON
+    $NUC_EC"
 
 # The BLAME patch's other three lines, each file and the line it adds:
 # the error state's lookup, the notice ahead of mark_guilty's returns,

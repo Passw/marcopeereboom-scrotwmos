@@ -144,8 +144,10 @@ CONFIG_INTEL_IDLE=y
 # and the ChromeOS EC of a Chromebook or a Framework laptop (a fan is
 # its memory map read: port reads, or an Intel Framework's EMI window
 # under the ACPI mutex ECMT).  msi-ec reads no fan in 7.2 (the
-# battery's charge limits only); it is here for its EC.  Every dependency
-# is the base's.  The laptop drivers bring their hotkeys, LEDs and rfkill
+# battery's charge limits only); it is here for its EC.  An Intel NUC11's
+# fan and board temperatures are its EC's RAM, which its BIOS gives the
+# OS no other way; intel-nuc-ec reads them (kernel/patches/0016).  Every
+# dependency is the base's.  The laptop drivers bring their hotkeys, LEDs and rfkill
 # too; what the dom0 does with those keys is later.  A machine with an
 # ACPI fan alone (PNP0C0B, on or off, no speed: an Acer XC-1660, whose
 # fans the BIOS reads in SMM, behind a WMI method no driver calls) has
@@ -172,6 +174,7 @@ CONFIG_CROS_EC=y
 CONFIG_CROS_EC_LPC=y
 CONFIG_MFD_CROS_EC_DEV=y
 CONFIG_SENSORS_CROS_EC=y
+CONFIG_SENSORS_INTEL_NUC_EC=y
 # What those bring by default and nothing reads, off as the other trims:
 # /dev/cros_ec (any EC host command, flash and reboot among them), the
 # EC's sysfs (its reboot), its lightbar, sensor hub and USB-PD notifier

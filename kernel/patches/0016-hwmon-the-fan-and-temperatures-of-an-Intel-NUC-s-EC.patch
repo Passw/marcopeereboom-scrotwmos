@@ -1,0 +1,217 @@
+hwmon: the fan and temperatures of an Intel NUC's EC
+
+An Intel NUC's BIOS gives the OS neither its fan's speed nor its board's
+temperatures: its ACPI fans (\_TZ.FAN0-2, PNP0C0B) are power resources
+that switch on and off and have no _FST, its WMI (8C5DA44C-...) has the
+LEDs alone, and it has no Super I/O and nothing on its SMBus but the
+RAM's SPD.  Its EC keeps them in its RAM, signed "NUC_EC" at 0: the CPU's
+temperature at 0x0e, three more at 0x11, 0x13 and 0x15 (each after its
+id), and the fan's speed in rpm at 0x32, the high byte first.  Read on a
+NUC11PAHi5 against coretemp under load: 0x0e follows the package's
+temperature, the fan 1210 rpm idle and 1690 loaded.
+
+So a hwmon, nuc_ec, reads them through the ACPI EC: fan1_input,
+temp1_input (the CPU, labelled), temp2-4_input.  The layout is the NUC11
+Panther Canyon's, so the board is matched by its name and the EC's
+signature both.
+
+Check: drivers/hwmon/Makefile obj-$(CONFIG_SENSORS_INTEL_NUC_EC)	+= intel-nuc-ec.o
+
+--- a/drivers/hwmon/Kconfig
++++ b/drivers/hwmon/Kconfig
+@@ -901,6 +901,17 @@
+ 	  This driver can also be built as a module. If so, the module
+ 	  will be called i5500_temp.
+ 
++config SENSORS_INTEL_NUC_EC
++	tristate "Intel NUC embedded controller fan and temperatures"
++	depends on ACPI_EC && DMI && X86
++	help
++	  If you say yes here you get support for the fan speed and the
++	  temperatures an Intel NUC's embedded controller reads, which its
++	  BIOS gives the OS no other way.  The NUC11 Panther Canyon boards.
++
++	  This driver can also be built as a module. If so, the module
++	  will be called intel-nuc-ec.
++
+ config SENSORS_CORETEMP
+ 	tristate "Intel Core/Core2/Atom temperature sensor"
+ 	depends on X86
+--- a/drivers/hwmon/Makefile
++++ b/drivers/hwmon/Makefile
+@@ -108,6 +108,7 @@
+ obj-$(CONFIG_SENSORS_INA238)	+= ina238.o
+ obj-$(CONFIG_SENSORS_INA3221)	+= ina3221.o
+ obj-$(CONFIG_SENSORS_INTEL_M10_BMC_HWMON) += intel-m10-bmc-hwmon.o
++obj-$(CONFIG_SENSORS_INTEL_NUC_EC)	+= intel-nuc-ec.o
+ obj-$(CONFIG_SENSORS_ISL28022)	+= isl28022.o
+ obj-$(CONFIG_SENSORS_IT87)	+= it87.o
+ obj-$(CONFIG_SENSORS_JC42)	+= jc42.o
+--- /dev/null
++++ b/drivers/hwmon/intel-nuc-ec.c
+@@ -0,0 +1,165 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * The fan and the temperatures an Intel NUC's embedded controller reads.
++ *
++ * The BIOS gives neither to the OS: its ACPI fans only switch on and off
++ * and have no _FST, and its WMI has no call for them.  The EC keeps them
++ * in its RAM, read here through the ACPI EC.  The layout is the NUC11
++ * Panther Canyon's, so a board is matched by its name and the EC's
++ * signature both.
++ */
++
++#include <linux/acpi.h>
++#include <linux/dmi.h>
++#include <linux/err.h>
++#include <linux/hwmon.h>
++#include <linux/module.h>
++#include <linux/platform_device.h>
++#include <linux/string.h>
++
++#define NUC_EC_SIG		0x00	/* "NUC_EC" */
++#define NUC_EC_CPU		0x0e	/* degrees C */
++#define NUC_EC_FAN		0x32	/* rpm, the high byte first */
++
++/* The CPU's, then the board's three, each its value after its id. */
++static const u8 nuc_ec_temp[] = { NUC_EC_CPU, 0x11, 0x13, 0x15 };
++
++static int nuc_ec_read(u8 addr, long *val)
++{
++	u8 v;
++	int ret;
++
++	ret = ec_read(addr, &v);
++	if (ret)
++		return ret;
++	*val = v;
++	return 0;
++}
++
++/* The fan's two bytes, read again when its high byte moved between. */
++static int nuc_ec_fan(long *val)
++{
++	long hi, lo, again;
++	int ret;
++
++	ret = nuc_ec_read(NUC_EC_FAN, &hi);
++	if (!ret)
++		ret = nuc_ec_read(NUC_EC_FAN + 1, &lo);
++	if (!ret)
++		ret = nuc_ec_read(NUC_EC_FAN, &again);
++	if (!ret && again != hi) {
++		hi = again;
++		ret = nuc_ec_read(NUC_EC_FAN + 1, &lo);
++	}
++	if (ret)
++		return ret;
++	*val = hi << 8 | lo;
++	return 0;
++}
++
++static int nuc_ec_hwmon_read(struct device *dev, enum hwmon_sensor_types type,
++			     u32 attr, int channel, long *val)
++{
++	int ret;
++
++	if (type == hwmon_fan)
++		return nuc_ec_fan(val);
++	ret = nuc_ec_read(nuc_ec_temp[channel], val);
++	if (!ret)
++		*val *= 1000;
++	return ret;
++}
++
++static int nuc_ec_hwmon_read_string(struct device *dev,
++				    enum hwmon_sensor_types type, u32 attr,
++				    int channel, const char **str)
++{
++	*str = "CPU";
++	return 0;
++}
++
++static umode_t nuc_ec_hwmon_is_visible(const void *data,
++				       enum hwmon_sensor_types type, u32 attr,
++				       int channel)
++{
++	if (type == hwmon_temp && attr == hwmon_temp_label && channel != 0)
++		return 0;
++	return 0444;
++}
++
++static const struct hwmon_channel_info * const nuc_ec_info[] = {
++	HWMON_CHANNEL_INFO(fan, HWMON_F_INPUT),
++	HWMON_CHANNEL_INFO(temp, HWMON_T_INPUT | HWMON_T_LABEL, HWMON_T_INPUT,
++			   HWMON_T_INPUT, HWMON_T_INPUT),
++	NULL
++};
++
++static const struct hwmon_ops nuc_ec_hwmon_ops = {
++	.is_visible = nuc_ec_hwmon_is_visible,
++	.read = nuc_ec_hwmon_read,
++	.read_string = nuc_ec_hwmon_read_string,
++};
++
++static const struct hwmon_chip_info nuc_ec_chip_info = {
++	.ops = &nuc_ec_hwmon_ops,
++	.info = nuc_ec_info,
++};
++
++static int nuc_ec_probe(struct platform_device *pdev)
++{
++	struct device *hwdev;
++
++	hwdev = devm_hwmon_device_register_with_info(&pdev->dev, "nuc_ec",
++						     NULL, &nuc_ec_chip_info,
++						     NULL);
++	return PTR_ERR_OR_ZERO(hwdev);
++}
++
++static struct platform_driver nuc_ec_driver = {
++	.probe = nuc_ec_probe,
++	.driver = {
++		.name = KBUILD_MODNAME,
++	},
++};
++
++static const struct dmi_system_id nuc_ec_dmi[] = {
++	{
++		.matches = {
++			DMI_MATCH(DMI_BOARD_VENDOR, "Intel Corporation"),
++			DMI_MATCH(DMI_BOARD_NAME, "NUC11PAB"),
++		},
++	},
++	{ }
++};
++MODULE_DEVICE_TABLE(dmi, nuc_ec_dmi);
++
++static struct platform_device *nuc_ec_device;
++
++static int __init nuc_ec_init(void)
++{
++	static const char sig[] = "NUC_EC";
++	size_t i;
++	u8 v;
++
++	if (!dmi_check_system(nuc_ec_dmi))
++		return -ENODEV;
++	for (i = 0; i < sizeof(sig) - 1; i++)
++		if (ec_read(NUC_EC_SIG + i, &v) || v != sig[i])
++			return -ENODEV;
++	nuc_ec_device = platform_create_bundle(&nuc_ec_driver, nuc_ec_probe,
++					       NULL, 0, NULL, 0);
++	return PTR_ERR_OR_ZERO(nuc_ec_device);
++}
++
++static void __exit nuc_ec_exit(void)
++{
++	platform_device_unregister(nuc_ec_device);
++	platform_driver_unregister(&nuc_ec_driver);
++}
++
++module_init(nuc_ec_init);
++module_exit(nuc_ec_exit);
++
++MODULE_LICENSE("GPL");
++MODULE_AUTHOR("Marco Peereboom <marco@peereboom.us>");
++MODULE_DESCRIPTION("Intel NUC embedded controller fan and temperatures");
