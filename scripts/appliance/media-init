@@ -223,6 +223,26 @@ ask_address() {
 	tell "network: $_a via $_g, dns $_d"
 }
 
+# <ticks> <command> [args]: true as soon as the command is, asked each
+# 0.2 s; false after <ticks> more tries.
+wait_until() {
+	_wt=$1
+	shift
+	while ! "$@"; do
+		[ "$_wt" -gt 0 ] || return 1
+		sleep 0.2
+		_wt=$((_wt - 1))
+	done
+}
+
+# The supplicant's (wifi_join's $_c): a scan's results there; joined.
+wifi_scanned() {
+	[ -n "$($_c scan_results 2>/dev/null | sed 1d)" ]
+}
+wifi_joined() {
+	$_c status 2>/dev/null | grep -q '^wpa_state=COMPLETED'
+}
+
 # Wi-Fi, in place of the wired cable: the supplicant on the radio, a
 # scan, a network picked by its number and its passphrase typed, not
 # echoed, sent to the supplicant on its stdin -- never an argument, a
@@ -231,7 +251,9 @@ ask_address() {
 # read: a virtual console's settings go back to cooked at its last close
 # (line()), so a stty in its own open would be undone before the read.
 # Nothing of the network is logged but how many were seen and that one
-# was joined, or not.  0 joined, else 1.
+# was joined, or not.  The scan and the join are waited for, each
+# 0.2 s, no longer than 5 s and 20 s: the scan's results, flushed
+# before it, there; the supplicant COMPLETED.  0 joined, else 1.
 wifi_join() {
 	_if=$(wifi_if)
 	_c="wpa_cli -p /run/wpa -i $_if"
@@ -243,8 +265,9 @@ wifi_join() {
 	    > /dev/null 2>&1 || { say "WI-FI: supplicant not started"; \
 	    return 1; }
 	tell "Wi-Fi: scanning"
+	$_c bss_flush 0 > /dev/null 2>&1
 	$_c scan > /dev/null 2>&1
-	sleep 5
+	wait_until 25 wifi_scanned
 	$_c scan_results 2>/dev/null | sed 1d | cut -f5 | grep . |
 	    sort -u | head -20 > /run/wpa/seen
 	_n=$(wc -l < /run/wpa/seen | tr -d ' ')
@@ -286,11 +309,7 @@ wifi_join() {
 	} | $_c > /dev/null 2>&1
 	_p=
 	unset _p
-	for _t in 1 2 3 4 5 6 7 8 9 10; do
-		$_c status 2>/dev/null | grep -q '^wpa_state=COMPLETED' && break
-		sleep 2
-	done
-	if $_c status 2>/dev/null | grep -q '^wpa_state=COMPLETED'; then
+	if wait_until 100 wifi_joined; then
 		tell "Wi-Fi: joined"
 		return 0
 	fi
