@@ -1924,6 +1924,7 @@ SUITES = test_tally \
 	test_byol_conf \
 	test_release_stamp \
 	test_dep_names \
+	test_agent_deps \
 	test_keys \
 	test_keys_place \
 	test_tpm2 \
@@ -2246,6 +2247,12 @@ $(OK)/test_media_done: $(B)/test_media_done | $(OK)
 $(OK)/test_dep_names: test_dep_names.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo "=== Running the dependency file names test (BUILDDIR, -MMD) ==="
 	@sh test_dep_names.sh
+	@echo ""
+	@touch $@
+
+$(OK)/test_agent_deps: test_agent_deps.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
+	@echo "=== Running the agents' dependencies test (-MMD, the prefix) ==="
+	@sh test_agent_deps.sh
 	@echo ""
 	@touch $@
 

@@ -318,7 +318,7 @@ $(VENUS): $(AGENT_PREFIX)/lib/libvulkan_virtio.a $(PREFIX_DONE) \
     ../../mk/part.mk | $(A)/obj
 	$(PART)
 
-$(AGENT_OBJS) $(A)/obj/test_vdrm.o: $(PREFIX_DONE)
+$(AGENT_OBJS) $(SCREEN_AGENT_OBJS) $(A)/obj/test_vdrm.o: $(PREFIX_DONE)
 
 $(AGENT_PROTO_HDR): ../swm-wl/wlr-layer-shell-unstable-v1.xml | $(A)/obj
 	$(AGENT_SCANNER) server-header $< $@.tmp && mv $@.tmp $@
@@ -337,7 +337,8 @@ $(A)/obj/%.o: ../../kernel/%.c FORCE | $(A)/obj
 $(A)/obj/%.o: ../../lib/libsession/%.c FORCE | $(A)/obj
 	$(call if_changed,cc_agent)
 
--include $(AGENT_OBJS:.o=.d) $(A)/obj/test_vdrm.d $(A)/obj/gfxvm_agent_swap.d
+-include $(AGENT_OBJS:.o=.d) $(SCREEN_AGENT_OBJS:.o=.d) $(A)/obj/test_vdrm.d \
+	$(A)/obj/gfxvm_agent_swap.d
 
 $(A)/obj:
 	mkdir -p $@
