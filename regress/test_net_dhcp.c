@@ -1010,6 +1010,12 @@ test_link(void)
 		continue;
 	tally_check(net_dhcp_link(&nd, 10) == -1,
 	    "link: a full socket: -1 at once, never a wait");
+	while (recv(sv[1], b, sizeof(b), MSG_DONTWAIT) > 0)
+		continue;
+	tally_check(nd.link_owed == 1 && net_dhcp_link(&nd, 10) == 0 &&
+	    nd.link_owed == 0 && recv(sv[1], b, sizeof(b), MSG_DONTWAIT) == 1 &&
+	    b[0] == NET_DHCP_LINK_UP,
+	    "link: a LINK_UP not sent: owed, sent at the next call, no edge");
 	/* SIGPIPE at its default and not blocked, as a monitor has it. */
 	(void)signal(SIGPIPE, SIG_DFL);
 	sigemptyset(&sp);
@@ -1054,10 +1060,58 @@ test_pick(void)
 	    "pick: wireless with carrier at a lower index: never");
 }
 
+/*
+ * The dom0's pick again (net_dhcp_repick), each NIC's carrier as
+ * net_if_cands read it with the links brought up: a NIC plugged in late
+ * with carrier taken when the engine's own has none; none sooner than
+ * REPICK_MIN after a start; a NIC with carrier and no lease kept until
+ * ROTATE, then the next with carrier by index, around (a port back from
+ * a blip after the move to one with no server); a NIC that is not
+ * wired, or has no carrier, never.  net_dhcp_moved: an engine with a
+ * lease (an address held) never moves, and no link is read.
+ */
+static void
+test_repick(void)
+{
+	struct net_if_cand	c[4];
+	struct net_dhcp		nd;
+	char			name[IFNAMSIZ];
+	const long long		M = NET_DHCP_REPICK_MIN, R = NET_DHCP_ROTATE;
+
+	memset(c, 0, sizeof(c));
+	c[0] = (struct net_if_cand){ "eth0", 4, 1, 0 };
+	tally_check(net_dhcp_repick(c, 1, "eth0", 0, M, M) == -1,
+	    "repick: no carrier anywhere: stay");
+	c[1] = (struct net_if_cand){ "eth1", 9, 1, 1 };
+	tally_check(net_dhcp_repick(c, 2, "eth0", 0, M, M) == 1,
+	    "repick: no carrier here, a late NIC with it: that one");
+	tally_check(net_dhcp_repick(c, 2, "eth0", 0, M - 1, M - 1) == -1,
+	    "repick: not sooner than REPICK_MIN after the start");
+	c[0].carrier = 1;
+	tally_check(net_dhcp_repick(c, 2, "eth1", 1, R, R - 1) == -1,
+	    "repick: carrier, no lease for less than ROTATE: stay");
+	tally_check(net_dhcp_repick(c, 2, "eth1", 1, R, R) == 0,
+	    "repick: blip: back to eth0, around, after ROTATE");
+	c[2] = (struct net_if_cand){ "eth2", 6, 1, 0 };
+	c[3] = (struct net_if_cand){ "wlan0", 5, 0, 1 };
+	tally_check(net_dhcp_repick(c, 4, "eth0", 1, R, R) == 1,
+	    "repick: the next index with carrier, never wireless or none");
+	c[1].carrier = 0;
+	tally_check(net_dhcp_repick(c, 4, "eth0", 1, R, R) == -1,
+	    "repick: no other NIC with carrier: stay");
+
+	if (net_dhcp_init(&nd, NULL, "test") != 0)
+		err(1, "repick: init");
+	nd.fd = 0;
+	nd.bound = 1;
+	tally_check(net_dhcp_moved(&nd, 0, name, sizeof(name)) == 0,
+	    "moved: a lease held: never");
+}
+
 int
 main(void)
 {
-	tally_plan(142);
+	tally_plan(151);
 	guard_init();
 	test_build();
 	test_parse();
@@ -1069,5 +1123,6 @@ main(void)
 	test_link();
 	test_holds();
 	test_pick();
+	test_repick();
 	return (tally_done());
 }

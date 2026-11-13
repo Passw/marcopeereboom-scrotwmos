@@ -390,21 +390,21 @@ net_if_choose(const struct net_if_cand *c, size_t n)
 	return (best == n ? -1 : (int)best);
 }
 
-int
-net_if_pick(char *name, size_t len, int max, int up)
+size_t
+net_if_cands(struct net_if_cand **out, int max, int up)
 {
 	struct if_nameindex	*ifs, *p;
 	struct net_if_cand	*c;
 	size_t			 n = 0;
-	int			 w;
 
+	*out = NULL;
 	if ((ifs = if_nameindex()) == NULL)
-		return (-1);
+		return (0);
 	for (p = ifs; p->if_index != 0; p++)
 		n++;
 	if ((c = calloc(n + 1, sizeof(*c))) == NULL) {
 		if_freenameindex(ifs);
-		return (-1);
+		return (0);
 	}
 	n = 0;
 	for (p = ifs; p->if_index != 0; p++) {
@@ -418,6 +418,20 @@ net_if_pick(char *name, size_t len, int max, int up)
 		n++;
 	}
 	if_freenameindex(ifs);
+	*out = c;
+	return (n);
+}
+
+int
+net_if_pick(char *name, size_t len, int max, int up)
+{
+	struct net_if_cand	*c;
+	size_t			 n;
+	int			 w;
+
+	n = net_if_cands(&c, max, up);
+	if (c == NULL)
+		return (-1);
 	if ((w = net_if_choose(c, n)) != -1 &&
 	    strlcpy(name, c[w].name, len) >= len)
 		w = -1;

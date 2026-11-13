@@ -77,9 +77,39 @@ static int	tests;
 	}								\
 } while (0)
 
-#define PLAN		33		/* the checks every leg makes */
+#define PLAN		34		/* the checks every leg makes */
 #define MIN_MS		(NET_DHCP_BACKOFF_MIN * 1000)
+/* A DISCOVER's jitter and the poll and the box's load around it. */
+#define JIT_MS		(NET_DHCP_JITTER + 500)
 #define LEASE_ADDR	"10.9.0.50"
+
+/*
+ * The engine's clock near boot: CLOCK_BOOTTIME, through the link's
+ * --wrap=clock_gettime, reads BOOT_MS at a process's first reading of
+ * it -- the engine's, this binary exec'd again -- as the net VM's PID 1
+ * reads it about a second after its boot.  Other clocks as they are.
+ */
+#define BOOT_MS		500
+int	__real_clock_gettime(clockid_t id, struct timespec *ts);
+int	__wrap_clock_gettime(clockid_t id, struct timespec *ts);
+
+int
+__wrap_clock_gettime(clockid_t id, struct timespec *ts)
+{
+	static long long	off = -1;
+	long long		ns;
+	int			rv;
+
+	if ((rv = __real_clock_gettime(id, ts)) != 0 || id != CLOCK_BOOTTIME)
+		return (rv);
+	ns = (long long)ts->tv_sec * 1000000000LL + ts->tv_nsec;
+	if (off == -1)
+		off = ns - BOOT_MS * 1000000LL;
+	ns -= off;
+	ts->tv_sec = (time_t)(ns / 1000000000LL);
+	ts->tv_nsec = (long)(ns % 1000000000LL);
+	return (0);
+}
 
 /* One line of dhcp_serve's: a DISCOVER or a REQUEST it read. */
 struct seen {
@@ -110,6 +140,7 @@ static struct {
 	long long	 edge[16];	/* when net_dhcp_link said an edge */
 	int		 nedge;
 	long long	 quiet_ms;	/* dhcp_serve answers from then; 0 */
+	long long	 start_ms;	/* the engine's start */
 } L;
 
 /* ds0 up (1) or down (0), from S; back in C after. */
@@ -372,6 +403,7 @@ leg_upx(const char *mode, int lease, int quiet, int dark)
 
 	/* As net_watch: a read before the start, the start, a read after. */
 	L.nedge += net_dhcp_link(&L.nd, net_dhcp_ups("dc0")) == 1;
+	L.start_ms = e2e_ms();
 	if (net_dhcp_start(&L.nd, "dc0", 0) != 0)
 		return (-1);
 	L.tick = e2e_ms();
@@ -469,13 +501,16 @@ leg_fail(const char *what)
 /*
  * boot: the link admin down until the start, as the net VM's uplink is:
  * no edge through the start, the baseline taken after it, one DISCOVER
- * xid in the first backoff, no reboot REQUEST.
+ * xid in the first backoff, no reboot REQUEST; and the first DISCOVER
+ * within JIT_MS of the start, though the engine's clock reads BOOT_MS
+ * (the net VM's, a second after its boot).
  */
 static int
 leg_boot(void)
 {
-	uint32_t	xid;
-	int		i, other = 0;
+	const struct seen	*d;
+	uint32_t		 xid;
+	int			 i, other = 0;
 
 	if (leg_up("reboot", 3600) != 0)
 		return (leg_skip("boot"));
@@ -488,6 +523,9 @@ leg_boot(void)
 	CHECK(xid != 0 && other == 0 && count("reboot", 0) == 0 &&
 	    is_bound(),
 	    "boot: one DISCOVER xid in the first backoff, no reboot REQUEST");
+	d = first(NULL, 0);
+	CHECK(d != NULL && d->ms - L.start_ms <= JIT_MS,
+	    "boot: the first DISCOVER at once, the clock near boot");
 	leg_down();
 	return (0);
 }
@@ -682,10 +720,12 @@ leg_long(void)
 
 /*
  * The longest a server that has just become reachable waits for the
- * engine's next DISCOVER: the backoff's cap, 8 s (RFC 2131 4.1's
- * doubling, capped low), and a second for the exchange and a loaded box.
+ * engine's next DISCOVER, by the server's own times: the backoff's cap,
+ * 8 s (RFC 2131 4.1's doubling, capped low), and JIT_MS.  The lease
+ * within LEASE_MS of the DISCOVER the server answers.
  */
-#define FIND_MS		9000
+#define FIND_MS		(NET_DHCP_BACKOFF_MAX * 1000 + JIT_MS)
+#define LEASE_MS	2000
 
 /* The lease's time since ms: printed, for the before and after. */
 static long long
@@ -700,14 +740,16 @@ took(const char *what, long long ms)
 /*
  * carrier: dc0 up with no carrier (ds0 down), its carrier CARRIER_MS
  * later: the first DISCOVER goes at that edge, not before it into a link
- * that drops it, so the lease comes within a tick and a second of the
- * carrier, not at the first backoff.
+ * that drops it -- the server sees it within a carrier read (1 s) and
+ * JIT_MS of the carrier, not at a backoff (the third, 12 s from the
+ * start, before).
  */
-#define CARRIER_MS	1500
+#define CARRIER_MS	5000
 static int
 leg_carrier(void)
 {
-	long long	c, d;
+	const struct seen	*x;
+	long long		 c, d;
 
 	if (leg_upx("ok", 3600, 0, 1) != 0)
 		return (leg_skip("carrier"));
@@ -717,9 +759,13 @@ leg_carrier(void)
 		return (leg_skip("carrier"));
 	if (pump(10000, is_bound))
 		L.bound_ms = e2e_ms();
-	d = took("carrier late, carrier to lease", c);
-	CHECK(d >= 0 && d <= 2000,
-	    "carrier: no carrier at the start: the lease within 2 s of it");
+	(void)took("carrier late, carrier to lease", c);
+	x = first(NULL, c);
+	d = x != NULL ? x->ms - c : -1;
+	fprintf(stderr, "  time: carrier late, carrier to DISCOVER: %lld ms\n",
+	    d);
+	CHECK(d >= 0 && d <= 1000 + JIT_MS && L.nd.bound,
+	    "carrier: no carrier at the start: a DISCOVER at its edge, a lease");
 	leg_down();
 	return (0);
 }
@@ -729,16 +775,17 @@ leg_carrier(void)
  * forwards nothing until spanning tree lets it (about 30 s), or one
  * down longer; PID 1 starts an engine again 5 s after one ends, as
  * net_watch does (GUEST_DHCP_RETRY_MS).  One engine throughout, its
- * DISCOVERs at most the cap apart, and the lease within FIND_MS of the
- * server's first answer.
+ * DISCOVERs at most the cap and the jitter apart: the first the server
+ * answers within FIND_MS of its quiet's end, and the lease within
+ * LEASE_MS of that DISCOVER, by the server's times.
  */
 static int
 leg_stp(int quiet)
 {
 	char		 name[96];
-	long long	 d, again = 0, gap = 0, end;
+	long long	 d, f, again = 0, gap = 0, end;
 	int		 i, ends = 0;
-	const struct seen *p = NULL;
+	const struct seen *p = NULL, *x;
 
 	if (leg_upx("ok", 3600, quiet, 0) != 0)
 		return (leg_skip("stp"));
@@ -767,13 +814,18 @@ leg_stp(int quiet)
 	}
 	(void)snprintf(name, sizeof(name), "quiet %d s, answer to lease",
 	    quiet);
-	d = took(name, L.quiet_ms);
-	(void)snprintf(name, sizeof(name), "stp %d s: the lease within "
-	    "FIND_MS of the server's first answer", quiet);
-	CHECK(d >= 0 && d <= FIND_MS, name);
+	(void)took(name, L.quiet_ms);
+	x = first(NULL, L.quiet_ms);
+	f = x != NULL ? x->ms - L.quiet_ms : -1;
+	d = x != NULL && L.nd.bound ? L.bound_ms - x->ms : -1;
+	fprintf(stderr, "  time: quiet %d s, answer to DISCOVER: %lld ms\n",
+	    quiet, f);
+	(void)snprintf(name, sizeof(name), "stp %d s: a DISCOVER within "
+	    "FIND_MS of the server's answer, the lease LEASE_MS after", quiet);
+	CHECK(f >= 0 && f <= FIND_MS && d >= 0 && d <= LEASE_MS, name);
 	(void)snprintf(name, sizeof(name), "stp %d s: one engine, its "
 	    "DISCOVERs at most the cap apart", quiet);
-	CHECK(ends == 0 && gap <= NET_DHCP_BACKOFF_MAX * 1000 + 500, name);
+	CHECK(ends == 0 && gap <= FIND_MS, name);
 	leg_down();
 	return (0);
 }
@@ -886,8 +938,8 @@ leg_soon(void)
 	CHECK(x != NULL && x->xid != d2->xid &&
 	    x->ms >= d2->ms + MIN_MS - 1000 && x->ms <= d2->ms + MIN_MS + 1000,
 	    "soon: the next DISCOVER at D2 + MIN, a new xid");
-	CHECK(y != NULL && y->ms - x->ms >= MIN_MS - 1000 &&
-	    y->ms - x->ms <= MIN_MS + 1000,
+	CHECK(y != NULL && y->ms - x->ms >= MIN_MS - JIT_MS &&
+	    y->ms - x->ms <= MIN_MS + JIT_MS,
 	    "soon: the one after MIN later (the backoff reset)");
 	leg_down();
 	return (0);
@@ -914,8 +966,8 @@ leg_late(void)
 	y = x != NULL ? first(NULL, x->ms + 1) : NULL;
 	CHECK(x != NULL && x->xid != d2->xid && x->ms <= e + 1000,
 	    "late: a DISCOVER within 1 s of the edge, a new xid");
-	CHECK(y != NULL && y->ms - x->ms >= MIN_MS - 1000 &&
-	    y->ms - x->ms <= MIN_MS + 1000,
+	CHECK(y != NULL && y->ms - x->ms >= MIN_MS - JIT_MS &&
+	    y->ms - x->ms <= MIN_MS + JIT_MS,
 	    "late: the next MIN later");
 	leg_down();
 	return (0);

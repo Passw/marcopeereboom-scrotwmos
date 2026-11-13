@@ -124,6 +124,7 @@
 #define RE_UP_AGAIN	RE_GSAY "net: uplink carrier up again " \
 			"\\([0-9]+, count [0-9]+\\)$"
 #define RE_HOLDS	RE_GWARN "net: dhcp: [^ ]+: the lease holds$"
+#define RE_NOOFFER	RE_GWARN "net: dhcp: [^ ]+: no offer [0-9]+s$"
 /* The probes' lines, and what each field must read. */
 #define RE_PROBE_F	RE_GUEST "\\[compositor %s\\] .*swmprobe nat=[RT]"
 #define RE_PROBE2_F	RE_GUEST "\\[compositor %s\\] .*swmprob2 nat=[RT]"
@@ -353,6 +354,8 @@ static const struct vmsw_re	vmsw_res[] = {
 	    "vmm 7| guest-std net: uplink carrier up" },
 	{ RE_HOLDS, NULL, "vmm 7| scrotwmd: net: dhcp: eth1: the lease holds",
 	    "vmm 7| scrotwmd: net: dhcp: eth1: the lease holds not" },
+	{ RE_NOOFFER, NULL, "vmm 7| scrotwmd: net: dhcp: eth0: no offer 61s",
+	    "vmm 7| scrotwmd: net: dhcp: eth0: no offer" },
 	{ RE_PROBE_F, "vmsw1", "vmm 7| [compositor vmsw1] swmprobe nat=R "
 	    "gw=T124 x=T124 wh=T124 lan=T124",
 	    "vmm 7| [compositor vmsw2] swmprobe nat=R" },

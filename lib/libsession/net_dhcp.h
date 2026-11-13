@@ -60,15 +60,36 @@
 /*
  * The engine's timing (RFC 2131 4.1, capped low: one desk): a DISCOVER's
  * backoff in seconds, doubled from MIN to MAX and from MIN again at each
- * carrier edge; and a REQUEST's and an INIT-REBOOT's tries, a
- * count.  An engine looks for a server for as long as it runs: MAX is
- * the longest a server that becomes reachable (a switch port out of
- * spanning tree, about 30 s after carrier) waits for the next DISCOVER.
+ * carrier edge, each wait JITTER ms more or less at random; and a
+ * REQUEST's and an INIT-REBOOT's tries, a count.  An engine looks
+ * for a server for as long as it runs: MAX and JITTER are the longest a
+ * server that becomes reachable (a switch port out of spanning tree,
+ * about 30 s after carrier) waits for the next DISCOVER.
  */
 #define NET_DHCP_BACKOFF_MIN	4
 #define NET_DHCP_BACKOFF_MAX	8
+#define NET_DHCP_JITTER		1000
 #define NET_DHCP_REQUEST_TRIES	4
 #define NET_DHCP_REBOOT_TRIES	2
+
+/*
+ * The dom0's NIC pick again (net_dhcp_moved), with no lease: not sooner
+ * than REPICK_MIN after an engine starts, so links that flap cannot spin
+ * it; at once to another NIC with carrier when its own has none; and to
+ * the next NIC with carrier by index (around) after ROTATE with no lease
+ * on a NIC that has carrier -- past a switch port's spanning tree (about
+ * 30 s), the cap and the exchange, so a port that is late is not left
+ * before its server can answer.  ms.
+ */
+#define NET_DHCP_REPICK_MIN	5000
+#define NET_DHCP_ROTATE		45000
+
+/*
+ * "no offer" in the log (net_dhcp_link): first after NOOFFER_SAY with
+ * carrier and no lease, then each NOOFFER_AGAIN while that lasts.  ms.
+ */
+#define NET_DHCP_NOOFFER_SAY	60000
+#define NET_DHCP_NOOFFER_AGAIN	600000
 
 /*
  * The one record the monitor sends the engine, one byte: the link
@@ -124,6 +145,19 @@ struct net_dhcp {
 	long			 ups;
 	int			 holds;
 	/*
+	 * LINK_UP owed to the engine: a send that failed, at the start or
+	 * at an edge, sent again at the next net_dhcp_link.
+	 */
+	int			 link_owed;
+	/*
+	 * The engine's start, and when it last had no lease (its start, or
+	 * the net_dhcp_link before the lease went), CLOCK_MONOTONIC ms; and
+	 * when "no offer" was last said, 0: not yet.
+	 */
+	long long		 started_ms;
+	long long		 unbound_ms;
+	long long		 said_ms;
+	/*
 	 * Its default route's metric, set by the caller before the start:
 	 * multihome's two leases, the lower one carries.  0: the kernel's.
 	 */
@@ -159,12 +193,27 @@ int	net_dhcp_start(struct net_dhcp *nd, const char *ifname,
 	    int max_ifindex);
 
 /*
- * Whether a picked NIC (net_dhcp_start with no name) should be picked
- * again: its engine runs and holds no lease, it has no carrier, and the
- * pick names another NIC that has.  An engine looks for a server for as
- * long as it runs, so the caller stops it and starts one again.  Stub: 0.
+ * Whether the dom0's NIC (net_dhcp_start with no name) should be another:
+ * its engine runs and has no lease, and net_dhcp_repick names another
+ * wired NIC, index at most max_ifindex (0: any), each brought up so its
+ * carrier is read (one plugged in late too).  1 and that NIC's name into
+ * name: the caller stops the engine and starts one on it.  An address
+ * held stays (nd->bound): such an engine is never moved.  Stub: 0.
  */
-int	net_dhcp_moved(const struct net_dhcp *nd, int max_ifindex);
+int	net_dhcp_moved(const struct net_dhcp *nd, int max_ifindex,
+	    char *name, size_t len);
+
+/*
+ * The choice net_dhcp_moved makes, from the links c (net_if_cands), the
+ * engine's NIC cur and its carrier (1 up), the engine's age and the time
+ * with no lease (ms): the slot of the NIC to move to, or -1 to stay (the
+ * timing at NET_DHCP_REPICK_MIN and NET_DHCP_ROTATE).  Only a wired NIC
+ * with carrier, never cur.  It reads no link.
+ */
+struct net_if_cand;
+int	net_dhcp_repick(const struct net_if_cand *c, size_t n,
+	    const char *cur, int cur_carrier, long long age_ms,
+	    long long unbound_ms);
 
 /*
  * The highest interface index present now: every NIC that appears later
@@ -207,10 +256,12 @@ int	net_dhcp_edge(long *was, long now);
 
 /*
  * The reading ups (net_dhcp_ups) through net_dhcp_edge on nd->ups; on an
- * edge, with an engine, LINK_UP to it (MSG_DONTWAIT, MSG_NOSIGNAL).  1 an
- * edge (sent, or no engine to send to), 0 none, -1 the send failed: the
- * engine is gone, which dispatch and the reap see, or wedged, and the
- * edge is lost.  Stub: 0.
+ * edge, or with LINK_UP owed (nd->link_owed), with an engine, LINK_UP to
+ * it (MSG_DONTWAIT, MSG_NOSIGNAL).  1 an edge (sent, or no engine to send
+ * to), 0 none, -1 the edge's send failed: the engine is gone, which
+ * dispatch and the reap see, or wedged, and LINK_UP stays owed.  The
+ * caller's tick, about once a second: it also keeps nd's time with no
+ * lease and says "no offer" (NET_DHCP_NOOFFER_SAY).  Stub: 0.
  */
 int	net_dhcp_link(struct net_dhcp *nd, long ups);
 

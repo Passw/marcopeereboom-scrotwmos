@@ -660,7 +660,8 @@ $(B)/test_net_dhcp_wire: $(RO)/e2e.o $(LIBSESSION) $(LIBCOMPAT)
 
 # 4c-2 on a wire, in C (root): the engine told the link came up again,
 # dhcp_serve its server; the monitor side built in, as test_net_dhcp.
-$(B)/test_dhcp_link: private cmd_cc = $(CC) $(CFLAGS) -DSWM_DOM0_DHCP $(LDFLAGS) -o $@ test_dhcp_link.c e2e.c ../lib/libsession/net_dhcp.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+# CLOCK_BOOTTIME wrapped: the engine reads it near boot, as in the net VM.
+$(B)/test_dhcp_link: private cmd_cc = $(CC) $(CFLAGS) -DSWM_DOM0_DHCP $(LDFLAGS) -Wl,--wrap=clock_gettime -o $@ test_dhcp_link.c e2e.c ../lib/libsession/net_dhcp.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 $(B)/test_dhcp_link: test_dhcp_link.c e2e.c e2e.h ../lib/libsession/net_dhcp.c ../lib/libsession/net_dhcp.h $(LIBSESSION) $(LIBCOMPAT) FORCE | $(B)
 	$(call if_changed,cc)
 

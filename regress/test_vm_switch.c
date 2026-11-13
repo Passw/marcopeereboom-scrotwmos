@@ -2417,9 +2417,9 @@ run1(void)
 	 * A bad lease, then none, on a trunk started anew for them -- the
 	 * ports replayed, its engine's first: the server hands out a router
 	 * off its subnet, and PID 1 refuses each record and applies nothing,
-	 * and the trunk lives.  Then no server at all: the engine looks on,
-	 * past its backoff's cap, and the lease comes once a server answers,
-	 * the trunk the same.
+	 * and the trunk lives.  Then no server at all: the engine looks on past
+	 * the minute the old one gave up at -- it says "no offer", none exits
+	 * -- and the lease comes once a server answers, the trunk the same.
 	 */
 	row();
 	(void)dhcp_start("badrouter", V.ups);
@@ -2439,12 +2439,12 @@ run1(void)
 	row();
 	srv_stop(&V.srv);
 	m2 = mark();
-	ok = wait_re(RE_ENGINE_EXIT, m2, 20000) == -1 &&
-	    dhcp_start("ok", V.ups) == 0 &&
+	ok = wait_re(RE_NOOFFER, m2, 80000) != -1 &&
+	    count(RE_ENGINE_EXIT, m2) == 0 && dhcp_start("ok", V.ups) == 0 &&
 	    wait_re(RE_LEASE_ANY, m2, 60000) != -1 && lease_present() &&
 	    trunk_pid(NULL) == tpid && !e2e_exited(tpid);
-	if (!tally_check(ok, "no server: the engine looks on; then a "
-	    "lease"))
+	if (!tally_check(ok, "no server: one engine looks on past a minute, "
+	    "says no offer; then a lease"))
 		show("dhcp", m2, 6);
 	(void)wait_re(RE_UP3, m, 30000);
 	/*

@@ -7187,9 +7187,12 @@ static void	uevent_relay_pump(void) { }
  * opened from outside (net_nat_uplink_close); if it cannot be, there is
  * no address.  Each MONITOR_DHCP_LINK_MS the NIC's carrier_up_count goes
  * to net_dhcp_link, as the net VM's PID 1 does (uplink_tick): an up edge,
- * after a resume or a cable plugged back, has the engine ask again; and
- * a cable moved to another NIC stops the engine, and that NIC is picked
- * at once (net_dhcp_moved).
+ * after a resume or a cable plugged back, has the engine ask again.  An
+ * engine with no lease moves (net_dhcp_moved): at once to a NIC with
+ * carrier when its own has none (a cable moved, a NIC plugged in late),
+ * and to the next NIC with carrier after NET_DHCP_ROTATE with none (a
+ * port that came back while another had no server); one that holds an
+ * address stays.
  */
 #define MONITOR_DHCP_RETRY_MS		5000
 #define MONITOR_DHCP_BACKOFF_MS		60000
@@ -7211,6 +7214,7 @@ static void
 monitor_dhcp_tick(void)
 {
 	long long	now = monitor_now_ms();
+	char		name[IFNAMSIZ];
 
 	if (!monitor_dhcp_on)
 		return;
@@ -7224,14 +7228,16 @@ monitor_dhcp_tick(void)
 		    net_dhcp_ups(monitor_dhcp.ifname)) == -1)
 			warnx("monitor: dhcp: %s: link edge not sent to the "
 			    "engine", monitor_dhcp.ifname);
-		/* The cable on another port: that port, at once. */
-		if (monitor_dhcp.fd >= 0 &&
-		    net_dhcp_moved(&monitor_dhcp, monitor_dhcp_maxidx)) {
-			warnx("monitor: dhcp: %s: no carrier, another NIC "
-			    "has it", monitor_dhcp.ifname);
+		/* No lease here, another NIC with carrier: that one. */
+		if (monitor_dhcp.fd >= 0 && net_dhcp_moved(&monitor_dhcp,
+		    monitor_dhcp_maxidx, name, sizeof(name))) {
+			warnx("monitor: dhcp: %s: no lease; %s next",
+			    monitor_dhcp.ifname, name);
 			net_dhcp_stop(&monitor_dhcp);
 			monitor_dns_drop();
-			monitor_dhcp_next_ms = now;
+			if (net_dhcp_start(&monitor_dhcp, name,
+			    monitor_dhcp_maxidx) != 0)
+				monitor_dhcp_backoff();
 		}
 	}
 	if (monitor_dhcp.fd >= 0 || now < monitor_dhcp_next_ms)
