@@ -78,6 +78,8 @@ static const char place_name_label[] = "swm-place-blob-name";
 static const char copy_name_label[] = "swm-copy-name";
 static const char anchor_name_label[] = "swm-anchor-name";
 static const char fw_master_label[] = "swm-firmware-master";
+static const char phrase_label[] = "swm-phrase-key";
+static const char world_home_label[] = "swm-world-home";
 /* keys_blob_name sizes its buffer by the longest name label. */
 #define NAME_LABEL_MAX	sizeof(config_name_label)
 _Static_assert(sizeof(blob_name_label) <= NAME_LABEL_MAX &&
@@ -93,7 +95,8 @@ _Static_assert(sizeof(blob_name_label) <= NAME_LABEL_MAX &&
     sizeof(point_name_label) <= NAME_LABEL_MAX &&
     sizeof(place_name_label) <= NAME_LABEL_MAX &&
     sizeof(copy_name_label) <= NAME_LABEL_MAX &&
-    sizeof(anchor_name_label) <= NAME_LABEL_MAX,
+    sizeof(anchor_name_label) <= NAME_LABEL_MAX &&
+    sizeof(phrase_label) <= NAME_LABEL_MAX,
     "every name label fits keys_blob_name's buffer");
 static const char blob_key_label[] = "swmstub-blob-key";
 static const char data_key_label[] = "swm-data-key";
@@ -192,8 +195,8 @@ hash_stack_wipe(void)
 }
 
 /* SHA-512 of a message with a secret in it: keys_hash, then the wipe. */
-static void __attribute__((noinline))
-secret_hash(uint8_t dg[KEYS_HASH_LEN], const uint8_t *m, size_t n)
+void __attribute__((noinline))
+keys_secret_hash(uint8_t dg[KEYS_HASH_LEN], const uint8_t *m, size_t n)
 {
 	keys_hash(dg, m, n);
 	hash_stack_wipe();
@@ -235,7 +238,7 @@ name_hash(const uint8_t master[KEYS_MASTER_LEN], const char *label,
 		memcpy(buf + n, user, ulen);
 		n += ulen;
 	}
-	secret_hash(dg, buf, n);
+	keys_secret_hash(dg, buf, n);
 	explicit_bzero(buf, sizeof(buf));	/* held the master */
 	return (0);
 }
@@ -423,7 +426,7 @@ keys_blob_key(const uint8_t master[KEYS_MASTER_LEN], const char *filename,
 	n += flen;
 	memcpy(buf + n, salt, saltlen);
 	n += saltlen;
-	secret_hash(dg, buf, n);
+	keys_secret_hash(dg, buf, n);
 	memcpy(key_out, dg, KEYS_KEK_LEN);
 	explicit_bzero(buf, sizeof(buf));	/* held the master */
 	explicit_bzero(dg, sizeof(dg));		/* held the derived key */
@@ -477,7 +480,7 @@ keys_derive(const uint8_t master[KEYS_MASTER_LEN], const char *label,
 	n += 8;
 	memcpy(buf + n, id, idlen);
 	n += idlen;
-	secret_hash(dg, buf, n);
+	keys_secret_hash(dg, buf, n);
 	memcpy(key_out, dg, outlen);
 	explicit_bzero(buf, sizeof(buf));	/* held the master */
 	explicit_bzero(dg, sizeof(dg));		/* held the derived key */
@@ -498,6 +501,34 @@ keys_tt_master(const uint8_t master[KEYS_MASTER_LEN], const char *dir,
 {
 	return (keys_derive(master, tt_master_label, sizeof(tt_master_label) -
 	    1, dir, out, KEYS_MASTER_LEN));
+}
+
+void
+keys_phrase_key(const uint8_t master[KEYS_MASTER_LEN],
+    uint8_t key[KEYS_PHRASE_KEY_LEN])
+{
+	uint8_t	dg[KEYS_HASH_LEN];
+
+	/* SHA-512(master || label): one key a master, no id. */
+	(void)name_hash(master, phrase_label, NULL, dg);
+	memcpy(key, dg, KEYS_PHRASE_KEY_LEN);
+	explicit_bzero(dg, sizeof(dg));
+}
+
+void
+keys_world_home_key(const uint8_t home[KEYS_HOME_KEY_LEN],
+    uint8_t key[KEYS_MASTER_LEN])
+{
+	uint8_t	buf[sizeof(world_home_label) - 1 + KEYS_HOME_KEY_LEN];
+	uint8_t	dg[KEYS_HASH_LEN];
+
+	/* SHA-512(label || home key): the home key is 64 bytes, not a master. */
+	memcpy(buf, world_home_label, sizeof(world_home_label) - 1);
+	memcpy(buf + sizeof(world_home_label) - 1, home, KEYS_HOME_KEY_LEN);
+	keys_secret_hash(dg, buf, sizeof(buf));
+	memcpy(key, dg, KEYS_MASTER_LEN);
+	explicit_bzero(buf, sizeof(buf));
+	explicit_bzero(dg, sizeof(dg));
 }
 
 int
@@ -549,7 +580,7 @@ keys_screen_hash(const uint8_t master[KEYS_MASTER_LEN], const char *pass,
 		return (-1);
 	memcpy(sbuf, master, KEYS_MASTER_LEN);
 	memcpy(sbuf + KEYS_MASTER_LEN, screen_salt_label, llen);
-	secret_hash(dg, sbuf, KEYS_MASTER_LEN + llen);
+	keys_secret_hash(dg, sbuf, KEYS_MASTER_LEN + llen);
 	memcpy(salt, dg, KEYS_SALT_LEN);
 	rv = bcrypt_pbkdf(pass, plen, salt, KEYS_SALT_LEN, out,
 	    KEYS_SCREEN_HASH_LEN, KEYS_DEFAULT_ROUNDS);
@@ -909,7 +940,7 @@ keys_firmware_master(const uint8_t disk[KEYS_DISK_KEY_LEN],
 	n += sizeof(fw_master_label) - 1;
 	memcpy(buf + n, fw, KEYS_CONFIG_FW_LEN);
 	n += KEYS_CONFIG_FW_LEN;
-	secret_hash(dg, buf, n);
+	keys_secret_hash(dg, buf, n);
 	memcpy(out, dg, KEYS_MASTER_LEN);
 	explicit_bzero(buf, sizeof(buf));	/* held the disk key */
 	explicit_bzero(dg, sizeof(dg));

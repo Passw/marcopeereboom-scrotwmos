@@ -34,4 +34,11 @@ int	bcrypt_pbkdf(const char *, size_t, const uint8_t *, size_t,
 int	keys_slot_kek(const char *user, const char *pass, const uint8_t *salt,
 	    uint32_t rounds, uint8_t kek[KEYS_KEK_LEN]);
 
+/* SHA-512 of a message with a secret in it: keys_hash, then its stack wiped. */
+void	keys_secret_hash(uint8_t dg[KEYS_HASH_LEN], const uint8_t *m, size_t n);
+
+/* The key the home key seals a world file's master under (keys_place.c). */
+void	keys_world_home_key(const uint8_t home[KEYS_HOME_KEY_LEN],
+	    uint8_t key[KEYS_MASTER_LEN]);
+
 #endif /* LIBKEYS_KEYS_INTERNAL_H */

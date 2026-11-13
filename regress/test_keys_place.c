@@ -23,7 +23,9 @@
  * still the old one's; the record in the store, none all zeros, and its
  * refusals; a manifest built, sealed under its copy's name, refused under
  * another, and its parse's refusals; the copies' names and the record's
- * blob name.  Links libkeys.
+ * blob name; the recovery phrase written and read back, and its
+ * refusals; a world's file opened by the home key and by the phrase,
+ * one size whatever it holds, and its refusals.  Links libkeys.
  */
 
 #include "lib/libkeys/keys.h"
@@ -37,6 +39,23 @@
 #include <unistd.h>
 
 #define WATCHDOG_S	60
+/* The zero key's last word: its checksum byte, SHA-512(32 zeros)[0] = 0x50. */
+#define KAT_LAST	"anxiety"
+/*
+ * Master 0x11 x 32: its phrase's key, SHA-512(master || "swm-phrase-key")
+ * cut to 32 bytes, and its words, the key and its checksum byte read 11
+ * bits at a time, first bit first -- both worked out with sha512sum and
+ * the list, apart from this code.
+ */
+static const uint8_t KAT_PHRASE_KEY[KEYS_PHRASE_KEY_LEN] = {
+	0x2c, 0x0b, 0xcf, 0x4a, 0x7c, 0xae, 0xbf, 0x4e,
+	0xad, 0xad, 0x28, 0xfb, 0x4b, 0xbd, 0x7c, 0x52,
+	0xeb, 0xe9, 0x3d, 0x8d, 0x47, 0x71, 0x39, 0x08,
+	0x51, 0xae, 0x3b, 0xef, 0xf2, 0x6c, 0x9f, 0xcd,
+};
+#define KAT_PHRASE	"clown fury spoon welcome typical point repeat pink " \
+			"win fuel gallery place salon paddle crush until " \
+			"decorate dream high jelly you curve left river"
 /* The record's current header: before the settings, its last block. */
 #define REC_HDR		(KEYS_PLACE_REC_V2_LEN - KEYS_SETTINGS_LEN - \
 			    KEYS_PLACE_HDR_LEN)
@@ -902,10 +921,216 @@ test_settings(void)
 	explicit_bzero(&s, sizeof(s));
 }
 
+static void
+test_phrase(void)
+{
+	uint8_t		m[KEYS_MASTER_LEN], m2[KEYS_MASTER_LEN];
+	uint8_t		k[KEYS_PHRASE_KEY_LEN], k2[KEYS_PHRASE_KEY_LEN];
+	uint8_t		dk[KEYS_DATA_KEY_LEN], back[KEYS_PHRASE_KEY_LEN];
+	char		w[KEYS_PHRASE_MAX], t[KEYS_PHRASE_MAX * 2];
+	char		*p, *sp;
+	size_t		i, n;
+	int		bad, rv, words;
+
+	memset(m, 0x11, sizeof(m));
+	memset(m2, 0x12, sizeof(m2));
+	keys_phrase_key(m, k);
+	tally_check(memcmp(k, KAT_PHRASE_KEY, sizeof(k)) == 0,
+	    "phrase: the key of master 0x11..., SHA-512(master || label)");
+	keys_phrase_key(m2, k2);
+	tally_check(memcmp(k, k2, sizeof(k)) != 0, "phrase: another master, "
+	    "another key");
+	tally_check(keys_data_key(m, "swm-phrase-key", dk) == 0 &&
+	    memcmp(k, dk, sizeof(k)) != 0 && memcmp(k, m, sizeof(k)) != 0,
+	    "phrase: not the master, not a data key named as its label");
+
+	keys_phrase_words(k, w);
+	tally_check(strcmp(w, KAT_PHRASE) == 0, "phrase: its words, as "
+	    "worked out apart from this code");
+	for (words = 1, p = w; *p != '\0'; p++)
+		if (*p == ' ')
+			words++;
+	tally_check(words == KEYS_PHRASE_WORDS && strlen(w) <
+	    KEYS_PHRASE_MAX, "phrase: 24 words, inside its room");
+	tally_check(keys_phrase_parse(w, back, &bad) == 0 &&
+	    memcmp(back, k, sizeof(k)) == 0, "phrase: read back to its key");
+
+	/* Upper case, first four letters, tabs and newlines between. */
+	(void)strlcpy(t, w, sizeof(t));
+	n = 0;
+	for (p = strtok_r(t, " ", &sp); p != NULL;
+	    p = strtok_r(NULL, " ", &sp)) {
+		char	*d = w + n;
+
+		for (i = 0; p[i] != '\0' && i < 4; i++)
+			d[i] = (char)(p[i] - 'a' + 'A');
+		d[i++] = n % 2 ? '\t' : '\n';
+		n += i;
+	}
+	w[n] = '\0';
+	tally_check(keys_phrase_parse(w, back, &bad) == 0 &&
+	    memcmp(back, k, sizeof(k)) == 0, "phrase: by four letters, upper "
+	    "case, any space");
+
+	/* The all-zeros key: 23 "abandon"s and its checksum's word. */
+	memset(back, 0, sizeof(back));
+	keys_phrase_words(back, w);
+	tally_check(strncmp(w, "abandon abandon ", 16) == 0 &&
+	    strcmp(w + strlen(w) - strlen(KAT_LAST), KAT_LAST) == 0,
+	    "phrase: the zero key's words");
+
+	keys_phrase_words(k, w);
+	(void)strlcpy(t, w, sizeof(t));
+	memcpy(t + (strchr(t, ' ') - t) + 1, "zzzz", 4);
+	rv = keys_phrase_parse(t, back, &bad);
+	tally_check(rv == -1 && bad == 2 && is_zero(back, sizeof(back)),
+	    "phrase: a word not on the list, named (word %d)", bad);
+	tally_check(keys_phrase_parse("aba abandon", back, &bad) == -1 &&
+	    bad == 1, "phrase: three letters not a whole word refused");
+	(void)strlcpy(t, w, sizeof(t));
+	*strrchr(t, ' ') = '\0';
+	tally_check(keys_phrase_parse(t, back, &bad) == -1 && bad == 0,
+	    "phrase: 23 words refused");
+	(void)snprintf(t, sizeof(t), "%s zoo", w);
+	tally_check(keys_phrase_parse(t, back, &bad) == -1 && bad == 25,
+	    "phrase: 25 words refused");
+	tally_check(keys_phrase_parse("", back, &bad) == -1 && bad == 0,
+	    "phrase: none refused");
+	/* The second word for "zoo", on the list: the checksum's to catch. */
+	(void)strlcpy(t, w, sizeof(t));
+	p = strchr(t, ' ') + 1;
+	memmove(p + 3, p + strcspn(p, " "), strlen(p + strcspn(p, " ")) + 1);
+	memcpy(p, "zoo", 3);
+	rv = keys_phrase_parse(t, back, &bad);
+	tally_check(rv == -2 && is_zero(back, sizeof(back)),
+	    "phrase: a wrong word on the list fails the checksum (%d)", rv);
+	explicit_bzero(k, sizeof(k));
+	explicit_bzero(w, sizeof(w));
+}
+
+static void
+test_world(void)
+{
+	static uint8_t	f[KEYS_WORLD_LEN], g[KEYS_WORLD_LEN];
+	static uint8_t	body[KEYS_WORLD_BODY_LEN], out[KEYS_WORLD_BODY_LEN];
+	uint8_t		m[KEYS_MASTER_LEN], m2[KEYS_MASTER_LEN];
+	uint8_t		got[KEYS_MASTER_LEN], h2[KEYS_HOME_KEY_LEN];
+	uint8_t		k[KEYS_PHRASE_KEY_LEN], k2[KEYS_PHRASE_KEY_LEN];
+	char		w[KEYS_PHRASE_MAX];
+	uint64_t	gen;
+	size_t		n;
+	int		bad;
+
+	memset(home, 0x5a, sizeof(home));
+	memset(h2, 0x5b, sizeof(h2));
+	memset(m, 0x21, sizeof(m));
+	memset(m2, 0x22, sizeof(m2));
+	for (n = 0; n < sizeof(body); n++)
+		body[n] = (uint8_t)(n * 7 + 3);
+	keys_phrase_key(m, k);
+	keys_phrase_key(m2, k2);
+
+	tally_check(keys_world_seal(m, home, 7, body, 100, f, sizeof(f)) ==
+	    KEYS_WORLD_LEN && keys_world_seal(m, home, 8, body, sizeof(body),
+	    g, sizeof(g)) == KEYS_WORLD_LEN, "world: one size, a short body "
+	    "or a full one");
+	tally_check(keys_world_seal(m, home, 9, body, sizeof(body) + 1, g,
+	    sizeof(g)) == 0, "world: a body too long refused");
+	tally_check(keys_world_seal(m, home, 9, body, 100, g, sizeof(g) - 1) ==
+	    0, "world: a buffer too small refused");
+	tally_check(keys_world_open(f, sizeof(f), home, NULL, got, &gen, out,
+	    sizeof(out), &n) == 0 && memcmp(got, m, sizeof(m)) == 0 &&
+	    gen == 7 && n == 100 && memcmp(out, body, n) == 0,
+	    "world: opened by the home key, its master, generation and body");
+	tally_check(keys_world_open(f, sizeof(f), NULL, k, got, &gen, out,
+	    sizeof(out), &n) == 0 && memcmp(got, m, sizeof(m)) == 0 &&
+	    gen == 7 && n == 100 && memcmp(out, body, n) == 0,
+	    "world: opened by the phrase's key, the same");
+	(void)keys_world_seal(m, home, 8, body, sizeof(body), g, sizeof(g));
+	tally_check(keys_world_open(g, sizeof(g), NULL, k, got, &gen, out,
+	    sizeof(out), &n) == 0 && n == sizeof(body) &&
+	    memcmp(out, body, n) == 0, "world: a full body back");
+
+	/* The way back on a new box: the words typed, the file opened. */
+	keys_phrase_words(k, w);
+	tally_check(keys_phrase_parse(w, k2, &bad) == 0 &&
+	    keys_world_open(f, sizeof(f), NULL, k2, got, &gen, out,
+	    sizeof(out), &n) == 0 && memcmp(got, m, sizeof(m)) == 0,
+	    "world: the master's words, typed back, open its file");
+	keys_phrase_key(m2, k2);
+
+	tally_check(keys_world_open(f, sizeof(f), h2, NULL, got, &gen, out,
+	    sizeof(out), &n) == -1 && is_zero(got, sizeof(got)) && n == 0 &&
+	    gen == 0, "world: another home key refused, nothing given");
+	tally_check(keys_world_open(f, sizeof(f), NULL, k2, got, &gen, out,
+	    sizeof(out), &n) == -1 && is_zero(got, sizeof(got)),
+	    "world: another master's phrase refused");
+	tally_check(keys_world_open(f, sizeof(f), NULL, NULL, got, &gen, out,
+	    sizeof(out), &n) == -1, "world: no key refused");
+
+	memcpy(g, f, sizeof(f));
+	g[KEYS_WORLD_HEAD_LEN + 70] ^= 1;	/* the home key's copy */
+	tally_check(keys_world_open(g, sizeof(g), home, NULL, got, &gen, out,
+	    sizeof(out), &n) == -1 && keys_world_open(g, sizeof(g), NULL, k,
+	    got, &gen, out, sizeof(out), &n) == 0, "world: the home key's "
+	    "copy damaged, the phrase's still opens");
+	memcpy(g, f, sizeof(f));
+	g[KEYS_WORLD_HEAD_LEN + KEYS_MASTER_LEN + KEYS_BLOB_OVERHEAD + 70] ^=
+	    1;				/* the phrase's copy */
+	tally_check(keys_world_open(g, sizeof(g), NULL, k, got, &gen, out,
+	    sizeof(out), &n) == -1 && keys_world_open(g, sizeof(g), home,
+	    NULL, got, &gen, out, sizeof(out), &n) == 0, "world: the "
+	    "phrase's copy damaged, the home key's still opens");
+	memcpy(g, f, sizeof(f));
+	g[KEYS_WORLD_LEN - 100] ^= 1;	/* inside the body */
+	memset(out, 0xee, sizeof(out));
+	tally_check(keys_world_open(g, sizeof(g), home, NULL, got, &gen, out,
+	    sizeof(out), &n) == -1 && is_zero(got, sizeof(got)) &&
+	    is_zero(out, sizeof(out)), "world: a body byte changed refused, "
+	    "the master and body zeroed");
+
+	/* Two seals' parts do not open as one file. */
+	(void)keys_world_seal(m, home, 8, body, 100, g, sizeof(g));
+	memcpy(g + KEYS_WORLD_HEAD_LEN + 2 * (KEYS_MASTER_LEN +
+	    KEYS_BLOB_OVERHEAD), f + KEYS_WORLD_HEAD_LEN + 2 *
+	    (KEYS_MASTER_LEN + KEYS_BLOB_OVERHEAD), KEYS_WORLD_LEN -
+	    KEYS_WORLD_HEAD_LEN - 2 * (KEYS_MASTER_LEN + KEYS_BLOB_OVERHEAD));
+	tally_check(keys_world_open(g, sizeof(g), home, NULL, got, &gen, out,
+	    sizeof(out), &n) == -1, "world: another seal's body refused");
+	memcpy(g, f, sizeof(f));
+	g[16] ^= 1;
+	tally_check(keys_world_open(g, sizeof(g), home, NULL, got, &gen, out,
+	    sizeof(out), &n) == -1, "world: its id changed refused");
+
+	memcpy(g, f, sizeof(f));
+	g[0] ^= 1;
+	memset(out, 0xee, sizeof(out));
+	memset(got, 0xee, sizeof(got));
+	tally_check(keys_world_open(g, sizeof(g), home, NULL, got, &gen, out,
+	    sizeof(out), &n) == -1 && is_zero(got, sizeof(got)) &&
+	    is_zero(out, sizeof(out)), "world: another magic refused, the "
+	    "master and body zeroed");
+	memcpy(g, f, sizeof(f));
+	g[8] ^= 2;
+	tally_check(keys_world_open(g, sizeof(g), home, NULL, got, &gen, out,
+	    sizeof(out), &n) == -1, "world: another version refused");
+	memcpy(g, f, sizeof(f));
+	g[12] = 1;
+	tally_check(keys_world_open(g, sizeof(g), home, NULL, got, &gen, out,
+	    sizeof(out), &n) == -1, "world: its zero word not zero refused");
+	tally_check(keys_world_open(f, sizeof(f) - 1, home, NULL, got, &gen,
+	    out, sizeof(out), &n) == -1, "world: a short file refused");
+	tally_check(keys_world_open(f, sizeof(f), home, NULL, got, &gen, out,
+	    sizeof(out) - 1, &n) == -1, "world: a body buffer too small "
+	    "refused");
+	explicit_bzero(k, sizeof(k));
+	explicit_bzero(m, sizeof(m));
+}
+
 int
 main(void)
 {
-	tally_plan(120);
+	tally_plan(154);
 	(void)signal(SIGALRM, SIG_DFL);
 	(void)alarm(WATCHDOG_S);
 	printf("a backup place's keys:\n");
@@ -918,5 +1143,7 @@ main(void)
 	test_walk();
 	test_names();
 	test_anchor_name();
+	test_phrase();
+	test_world();
 	return (tally_done());
 }

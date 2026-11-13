@@ -1076,6 +1076,76 @@ int	keys_place_verify(const uint8_t *hdr, size_t len,
 int	keys_place_hdr_none(const uint8_t h[KEYS_PLACE_HDR_LEN]);
 
 /*
+ * The recovery phrase (keys_phrase.c; doc/design-points-later.md, F): a
+ * 32-byte key derived from the world's master, so the box keeps nothing
+ * for it and can show it again, written as 24 words of the BIP-39
+ * English list (VENDOR/bip39-english.txt): its 256 bits and an 8-bit
+ * checksum, the first byte of the key's SHA-512, 11 bits a word, the
+ * first bit first.  A word is read whole or by its first four letters
+ * or more, in any case, words apart by any white space.
+ */
+#define KEYS_PHRASE_KEY_LEN	32
+#define KEYS_PHRASE_WORDS	24
+#define KEYS_PHRASE_MAX		(KEYS_PHRASE_WORDS * 9)	/* 8 letters, a gap */
+/* The phrase's key from the master. */
+void	keys_phrase_key(const uint8_t master[KEYS_MASTER_LEN],
+	    uint8_t key[KEYS_PHRASE_KEY_LEN]);
+/* The key as words, one space apart, NUL ended, into out. */
+void	keys_phrase_words(const uint8_t key[KEYS_PHRASE_KEY_LEN],
+	    char out[KEYS_PHRASE_MAX]);
+/*
+ * The words typed back to the key.  0; -1 for a word not on the list or
+ * not 24 words, with the first bad word's number (1 to 24, or 25 for
+ * one too many, 0 for too few) in *bad; -2 for a checksum that does not
+ * match: a word wrong but on the list.  key zeroed on a failure.
+ */
+int	keys_phrase_parse(const char *s, uint8_t key[KEYS_PHRASE_KEY_LEN],
+	    int *bad);
+
+/*
+ * A world's file (keys_place.c; doc/design-points-later.md, F): one in
+ * each place directory beside h0 and h1, KEYS_WORLD_LEN bytes whatever
+ * it holds.  It brings the world's master to a new box:
+ *   0 magic "SWMWORLD"  8 version u32  12 zero u32  16 id, 12 random
+ *     bytes made at each seal
+ *  28 the master sealed under the home key (the place's header gives it
+ *     to the password)
+ *     the master sealed under the phrase's key
+ *     the body sealed under the master: its generation u64, its length
+ *     u32, then that many bytes, the rest zeros to KEYS_WORLD_BODY_LEN
+ * Each part is sealed under a name with the id in it, so parts of two
+ * seals do not open as one file.  The generation is the writer's, its
+ * count of seals, so of two files the newer is told.  The home key and
+ * the master never rotate, so a password change leaves the file as it
+ * is.
+ */
+#define KEYS_WORLD_MAGIC	"SWMWORLD"
+#define KEYS_WORLD_VERSION	1
+#define KEYS_WORLD_ID_LEN	12
+#define KEYS_WORLD_HEAD_LEN	(8 + 4 + 4 + KEYS_WORLD_ID_LEN)
+#define KEYS_WORLD_BODY_HDR	(8 + 4)	/* generation, length */
+#define KEYS_WORLD_BODY_LEN	(64 * 1024)
+#define KEYS_WORLD_LEN		(KEYS_WORLD_HEAD_LEN + \
+				    2 * (KEYS_MASTER_LEN + KEYS_BLOB_OVERHEAD) + \
+				    KEYS_WORLD_BODY_HDR + KEYS_WORLD_BODY_LEN + \
+				    KEYS_BLOB_OVERHEAD)
+/* The file of master, home, generation and body into out.  Its length, or 0. */
+size_t	keys_world_seal(const uint8_t master[KEYS_MASTER_LEN],
+	    const uint8_t home[KEYS_HOME_KEY_LEN], uint64_t gen,
+	    const uint8_t *body, size_t bodylen, uint8_t *out, size_t cap);
+/*
+ * The file opened by the home key, or with home NULL by the phrase's
+ * key: the master into master, the generation into *gen, the body into
+ * body (cap at least KEYS_WORLD_BODY_LEN), its length into *bodylen.
+ * 0, or -1 (master, generation and the body's cap bytes zeroed).
+ */
+int	keys_world_open(const uint8_t *in, size_t len,
+	    const uint8_t home[KEYS_HOME_KEY_LEN],
+	    const uint8_t phrase[KEYS_PHRASE_KEY_LEN],
+	    uint8_t master[KEYS_MASTER_LEN], uint64_t *gen, uint8_t *body,
+	    size_t cap, size_t *bodylen);
+
+/*
  * The place record (KEYS_BLOB_PLACE): the place's kind and address, an
  * SMB user and password, the place's keys and generation, and the screen
  * hash its header was last wrapped under.  KEYS_PLACE_PENDING: a password

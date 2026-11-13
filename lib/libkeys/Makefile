@@ -30,8 +30,8 @@ LIB = $(B)/libkeys.a
 # its own SHA-512; the password KDF stays OpenBSD (bcrypt_pbkdf +
 # blowfish -- NaCl has no bcrypt), its crypto_hash_sha512 routed to
 # TweetNaCl's crypto_hash_sha512_tweet.
-OWN_OBJS = $(B)/keys.o $(B)/keys_admin.o $(B)/keys_place.o $(B)/aead.o \
-	$(B)/secretbox.o $(B)/sigfile.o
+OWN_OBJS = $(B)/keys.o $(B)/keys_admin.o $(B)/keys_place.o $(B)/keys_phrase.o \
+	$(B)/aead.o $(B)/secretbox.o $(B)/sigfile.o
 VEND_OBJS = $(B)/bcrypt_pbkdf.o $(B)/blowfish.o $(B)/tweetnacl.o \
 	$(B)/sha512.o $(B)/sha1.o $(B)/pkcs5_pbkdf2.o
 OBJS = $(OWN_OBJS) $(VEND_OBJS)
@@ -56,7 +56,15 @@ $(B)/keys_admin.o: cmd_cc = $(CC) $(OWN_CFLAGS) -c -o $@ keys_admin.c
 $(B)/keys_admin.o: keys_admin.c keys.h keys_internal.h aead.h secretbox.h \
     VENDOR/tweetnacl.h ../libsignify/file.h | $(B)
 $(B)/keys_place.o: cmd_cc = $(CC) $(OWN_CFLAGS) -c -o $@ keys_place.c
-$(B)/keys_place.o: keys_place.c keys.h VENDOR/tweetnacl.h VENDOR/util.h | $(B)
+$(B)/keys_place.o: keys_place.c keys.h keys_internal.h VENDOR/tweetnacl.h \
+    VENDOR/util.h | $(B)
+# The recovery phrase's words: the vendored list, each one a C string.
+$(B)/keys_phrase.o: cmd_cc = $(CC) $(OWN_CFLAGS) -I$(B) -c -o $@ keys_phrase.c
+$(B)/keys_phrase.o: keys_phrase.c keys.h keys_internal.h \
+    $(B)/bip39_english.h | $(B)
+cmd_words = sed 's/.*/"&",/' $< > $@.tmp && mv $@.tmp $@
+$(B)/bip39_english.h: VENDOR/bip39-english.txt FORCE | $(B)
+	$(call if_changed,words)
 $(B)/aead.o: cmd_cc = $(CC) $(OWN_CFLAGS) -c -o $@ aead.c
 $(B)/aead.o: aead.c aead.h VENDOR/tweetnacl.h | $(B)
 $(B)/secretbox.o: cmd_cc = $(CC) $(OWN_CFLAGS) -c -o $@ secretbox.c
@@ -108,7 +116,8 @@ $(B):
 	mkdir -p $@
 
 clean:
-	rm -f $(OBJS) $(LIB) $(OBJS:=.cmd) $(LIB).cmd
+	rm -f $(OBJS) $(LIB) $(OBJS:=.cmd) $(LIB).cmd \
+	    $(B)/bip39_english.h $(B)/bip39_english.h.cmd
 
 .PHONY: all clean
 

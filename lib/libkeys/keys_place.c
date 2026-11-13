@@ -17,16 +17,20 @@
 /*
  * keys_place.c -- a backup place's keys (keys.h, "A backup place";
  * doc/design-timemachine-place.md): its header, the record a world keeps
- * of it in the store, and a copy's manifest.  Built on the container and
- * the sealed blob as they are: a header is a container of one slot, the
- * username empty, over the place master, and a blob sealed under it; a
- * manifest is a blob sealed under the manifest key, named for its copy.
+ * of it in the store, a copy's manifest, and the world's file that
+ * brings the master to a new box (doc/design-points-later.md, F).  Built
+ * on the container and the sealed blob as they are: a header is a
+ * container of one slot, the username empty, over the place master, and
+ * a blob sealed under it; a manifest is a blob sealed under the manifest
+ * key, named for its copy; the world's file is three sealed blobs, the
+ * master twice and the body once.
  * Every buffer that held a key is wiped before it is let go.
  */
 
 #include <string.h>
 
 #include "lib/libkeys/keys.h"
+#include "lib/libkeys/keys_internal.h"
 #include "lib/libcompat/le.h"
 #include "lib/libkeys/VENDOR/tweetnacl.h"
 #include "lib/libkeys/VENDOR/util.h"	/* pkcs5_pbkdf2, OpenBSD's */
@@ -57,6 +61,19 @@ put_str(uint8_t *p, size_t len, const char *s)
 	memset(p, 0, len);
 	memcpy(p, s, n);
 	return (0);
+}
+
+/*
+ * A file's first 16 bytes, the header's and the world file's: its
+ * FILE_MAGIC_LEN-byte magic, its version u32, a zero u32.  1 when they
+ * are these.
+ */
+#define FILE_MAGIC_LEN	8
+static int
+file_head_ok(const uint8_t *p, const char *magic, uint32_t version)
+{
+	return (memcmp(p, magic, FILE_MAGIC_LEN) == 0 && le_get32(p + 8) == version &&
+	    le_get32(p + 12) == 0);
 }
 
 /* A string field back: NUL inside its len, or -1. */
@@ -337,8 +354,7 @@ keys_place_open(const uint8_t *hdr, size_t len, const char *pass,
 	memset(p, 0, sizeof(*p));
 	memset(&kw, 0, sizeof(kw));
 	if (len != KEYS_PLACE_HDR_LEN ||
-	    memcmp(hdr, KEYS_PLACE_MAGIC, 8) != 0 ||
-	    le_get32(hdr + 8) != KEYS_PLACE_VERSION || le_get32(hdr + 12) != 0)
+	    !file_head_ok(hdr, KEYS_PLACE_MAGIC, KEYS_PLACE_VERSION))
 		return (-1);
 	if (pass != NULL) {
 		if (hdr_wrap(hdr, &kw) != 0 ||
@@ -1027,4 +1043,150 @@ keys_wifi_pmk(const struct keys_wifi *w, uint8_t out[KEYS_WIFI_PMK_LEN])
 		return (-1);
 	return (pkcs5_pbkdf2(w->pass, strlen(w->pass), w->ssid, w->ssid_len,
 	    out, KEYS_WIFI_PMK_LEN, 4096) == 0 ? 0 : -1);
+}
+
+/*
+ * A world's file: its parts' names, each 7 letters, so with the id in
+ * hex inside a blob key's name, and where each part sits.
+ */
+#define WORLD_HOME	"world-h"
+#define WORLD_PHRASE	"world-p"
+#define WORLD_BODY	"world-b"
+#define WORLD_NAME_MAX	(sizeof(WORLD_HOME) + 2 * KEYS_WORLD_ID_LEN)
+_Static_assert(sizeof(WORLD_PHRASE) == sizeof(WORLD_HOME) &&
+    sizeof(WORLD_BODY) == sizeof(WORLD_HOME),
+    "every world part's name is WORLD_NAME_MAX long");
+_Static_assert(WORLD_NAME_MAX - 1 <= KEYS_COPY_NAME_LEN,
+    "a world part's name fits keys_blob_key");
+#define WORLD_OFF_ID	16
+#define WORLD_SEALED_M	(KEYS_MASTER_LEN + KEYS_BLOB_OVERHEAD)
+#define WORLD_OFF_HOME	KEYS_WORLD_HEAD_LEN
+#define WORLD_OFF_PHR	(WORLD_OFF_HOME + WORLD_SEALED_M)
+#define WORLD_OFF_BODY	(WORLD_OFF_PHR + WORLD_SEALED_M)
+#define WORLD_BODY_PT	(KEYS_WORLD_BODY_HDR + KEYS_WORLD_BODY_LEN)
+#define WORLD_PT_GEN	0
+#define WORLD_PT_LEN	8
+_Static_assert(WORLD_OFF_ID + KEYS_WORLD_ID_LEN == KEYS_WORLD_HEAD_LEN &&
+    WORLD_PT_LEN + 4 == KEYS_WORLD_BODY_HDR,
+    "the world's file's fields are not its documented layout");
+_Static_assert(WORLD_OFF_BODY + WORLD_BODY_PT + KEYS_BLOB_OVERHEAD ==
+    KEYS_WORLD_LEN, "the world's file is not its documented length");
+_Static_assert(KEYS_PHRASE_KEY_LEN == KEYS_MASTER_LEN,
+    "the phrase's key seals as a master does");
+
+/* A part's name: its own, then the file's id in hex. */
+static void
+world_name(char out[WORLD_NAME_MAX], const char *part, const uint8_t *id)
+{
+	static const char	hex[] = "0123456789abcdef";
+	size_t			n = strlen(part), i;
+
+	memcpy(out, part, n);
+	for (i = 0; i < KEYS_WORLD_ID_LEN; i++) {
+		out[n++] = hex[id[i] >> 4];
+		out[n++] = hex[id[i] & 0xf];
+	}
+	out[n] = '\0';
+}
+
+size_t
+keys_world_seal(const uint8_t master[KEYS_MASTER_LEN],
+    const uint8_t home[KEYS_HOME_KEY_LEN], uint64_t gen,
+    const uint8_t *body, size_t bodylen, uint8_t *out, size_t cap)
+{
+	static uint8_t	pt[WORLD_BODY_PT];
+	uint8_t		hkey[KEYS_MASTER_LEN];
+	uint8_t		pkey[KEYS_PHRASE_KEY_LEN];
+	uint8_t		*id = out + WORLD_OFF_ID;
+	char		nh[WORLD_NAME_MAX], np[WORLD_NAME_MAX];
+	char		nb[WORLD_NAME_MAX];
+	size_t		rv = 0;
+
+	if (cap < KEYS_WORLD_LEN || bodylen > KEYS_WORLD_BODY_LEN)
+		return (0);
+	memset(out, 0, KEYS_WORLD_LEN);
+	if (keys_random(id, KEYS_WORLD_ID_LEN) != 0) {
+		explicit_bzero(out, KEYS_WORLD_LEN);
+		return (0);
+	}
+	memcpy(out, KEYS_WORLD_MAGIC, FILE_MAGIC_LEN);
+	le_put32(out + 8, KEYS_WORLD_VERSION);
+	world_name(nh, WORLD_HOME, id);
+	world_name(np, WORLD_PHRASE, id);
+	world_name(nb, WORLD_BODY, id);
+	memset(pt, 0, sizeof(pt));
+	le_put64(pt + WORLD_PT_GEN, gen);
+	le_put32(pt + WORLD_PT_LEN, (uint32_t)bodylen);
+	if (bodylen > 0)
+		memcpy(pt + KEYS_WORLD_BODY_HDR, body, bodylen);
+	keys_world_home_key(home, hkey);
+	keys_phrase_key(master, pkey);
+	if (keys_blob_seal(hkey, nh, master, KEYS_MASTER_LEN,
+	    out + WORLD_OFF_HOME, WORLD_SEALED_M) == WORLD_SEALED_M &&
+	    keys_blob_seal(pkey, np, master, KEYS_MASTER_LEN,
+	    out + WORLD_OFF_PHR, WORLD_SEALED_M) == WORLD_SEALED_M &&
+	    keys_blob_seal(master, nb, pt, sizeof(pt), out + WORLD_OFF_BODY,
+	    KEYS_WORLD_LEN - WORLD_OFF_BODY) == KEYS_WORLD_LEN - WORLD_OFF_BODY)
+		rv = KEYS_WORLD_LEN;
+	explicit_bzero(pt, sizeof(pt));
+	explicit_bzero(hkey, sizeof(hkey));
+	explicit_bzero(pkey, sizeof(pkey));
+	if (rv == 0)
+		explicit_bzero(out, KEYS_WORLD_LEN);
+	return (rv);
+}
+
+int
+keys_world_open(const uint8_t *in, size_t len,
+    const uint8_t home[KEYS_HOME_KEY_LEN],
+    const uint8_t phrase[KEYS_PHRASE_KEY_LEN],
+    uint8_t master[KEYS_MASTER_LEN], uint64_t *gen, uint8_t *body,
+    size_t cap, size_t *bodylen)
+{
+	static uint8_t	buf[KEYS_WORLD_LEN];
+	uint8_t		key[KEYS_MASTER_LEN], *pt;
+	char		name[WORLD_NAME_MAX];
+	size_t		ptlen, off, n;
+	int		rv = -1;
+
+	explicit_bzero(master, KEYS_MASTER_LEN);
+	explicit_bzero(body, cap);
+	*gen = 0;
+	*bodylen = 0;
+	if ((home == NULL && phrase == NULL) || len != KEYS_WORLD_LEN ||
+	    cap < KEYS_WORLD_BODY_LEN ||
+	    !file_head_ok(in, KEYS_WORLD_MAGIC, KEYS_WORLD_VERSION))
+		return (-1);
+	memcpy(buf, in, KEYS_WORLD_LEN);
+	if (home != NULL) {
+		keys_world_home_key(home, key);
+		world_name(name, WORLD_HOME, buf + WORLD_OFF_ID);
+		off = WORLD_OFF_HOME;
+	} else {
+		memcpy(key, phrase, KEYS_PHRASE_KEY_LEN);
+		world_name(name, WORLD_PHRASE, buf + WORLD_OFF_ID);
+		off = WORLD_OFF_PHR;
+	}
+	if (keys_blob_open(key, name, buf + off, WORLD_SEALED_M, &pt,
+	    &ptlen) != 0 || ptlen != KEYS_MASTER_LEN)
+		goto out;
+	memcpy(master, pt, KEYS_MASTER_LEN);
+	world_name(name, WORLD_BODY, buf + WORLD_OFF_ID);
+	if (keys_blob_open(master, name, buf + WORLD_OFF_BODY,
+	    KEYS_WORLD_LEN - WORLD_OFF_BODY, &pt, &ptlen) != 0 ||
+	    ptlen != WORLD_BODY_PT ||
+	    (n = le_get32(pt + WORLD_PT_LEN)) > KEYS_WORLD_BODY_LEN)
+		goto out;
+	*gen = le_get64(pt + WORLD_PT_GEN);
+	memcpy(body, pt + KEYS_WORLD_BODY_HDR, n);
+	*bodylen = n;
+	rv = 0;
+out:
+	explicit_bzero(buf, sizeof(buf));
+	explicit_bzero(key, sizeof(key));
+	if (rv != 0) {
+		explicit_bzero(master, KEYS_MASTER_LEN);
+		explicit_bzero(body, KEYS_WORLD_BODY_LEN);
+	}
+	return (rv);
 }
