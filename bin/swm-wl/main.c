@@ -5834,7 +5834,8 @@ follow_pointer(unsigned int type)
  * spectrwm's focus_follow, after a situation focus_mode says to follow
  * the pointer in: with the pointer on the focused region (or the root
  * region) and its workspace not mapping on focus, the window under the
- * pointer takes the focus, and one that refuses the pointer
+ * pointer takes the focus (a modal on its workspace instead,
+ * pointer_focus_win), and one that refuses the pointer
  * (NOFOCUSPOINTER, no input) leaves it where it is; with none under
  * it, or the pointer elsewhere, w takes it when it is on the region,
  * else the workspace's own focus does.
@@ -5853,6 +5854,7 @@ focus_follow(struct wl_win *w)
 	rr = region_under(s, (int)cursor->x, (int)cursor->y);
 	if (!ws_maponfocus(r->ws) && rr != NULL && (rr == r || rr == s->r) &&
 	    (pw = win_under_cursor()) != NULL) {
+		pw = WL_WIN(pointer_focus_win(&pw->w));
 		if (!(pw->w.quirks & SWM_Q_NOFOCUSPOINTER) &&
 		    !win_noinput(&pw->w))
 			focus_view(pw);
@@ -5882,6 +5884,8 @@ pointer_focus(struct wl_win *ww)
 	if (ww != NULL) {
 		if (ww->w.ws == NULL || (ww->w.quirks & SWM_Q_NOFOCUSPOINTER))
 			return;
+		/* A modal on its workspace keeps the focus. */
+		ww = WL_WIN(pointer_focus_win(&ww->w));
 		/*
 		 * The focused window again, but from an empty region the
 		 * pointer focused (the keyboard stays where it was): its

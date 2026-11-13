@@ -378,6 +378,9 @@ xwayland_surface_map(struct wl_listener *listener, void *data)
 	/* Determine window type. */
 	ww->w.type = xwayland_win_type(xsurface);
 
+	/* A modal keeps the focus from the pointer (pointer_focus_win). */
+	ww->w.modal = xsurface->modal || xsurface->parent != NULL;
+
 	/*
 	 * Override-redirect windows are unmanaged.
 	 * Show them at their requested position; do not tile.

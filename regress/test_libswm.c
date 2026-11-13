@@ -1251,6 +1251,100 @@ TEST(win_notile_transient)
 	ASSERT(win_notile(&w));
 }
 
+/*
+ * Focus-follows-pointer with a modal (pointer_focus_win): the pointer
+ * on the modal's parent or another window of its workspace gives the
+ * focus to the modal; once it closes the pointer focuses again; a
+ * modal on another workspace does not count.
+ */
+TEST(pointer_focus_modal_keeps_focus)
+{
+	struct swm_win	parent, other, dlg;
+
+	init_test_env();
+	init_test_win(&parent);
+	init_test_win(&other);
+	init_test_win(&dlg);
+	dlg.parent = &parent;
+	TAILQ_INSERT_TAIL(&test_screen.fl, &dlg, focus_entry);
+	TAILQ_INSERT_TAIL(&test_screen.fl, &parent, focus_entry);
+	TAILQ_INSERT_TAIL(&test_screen.fl, &other, focus_entry);
+	test_screen.focus = &dlg;
+
+	ASSERT(win_modal(&dlg));
+	ASSERT(!win_modal(&parent));
+	ASSERT(ws_modal(&test_ws) == &dlg);
+	ASSERT(pointer_focus_win(&parent) == &dlg);
+	ASSERT(pointer_focus_win(&other) == &dlg);
+	ASSERT(pointer_focus_win(&dlg) == &dlg);
+}
+
+TEST(pointer_focus_modal_closed)
+{
+	struct swm_win	parent, other, dlg;
+
+	init_test_env();
+	init_test_win(&parent);
+	init_test_win(&other);
+	init_test_win(&dlg);
+	dlg.parent = &parent;
+	TAILQ_INSERT_TAIL(&test_screen.fl, &dlg, focus_entry);
+	TAILQ_INSERT_TAIL(&test_screen.fl, &parent, focus_entry);
+	TAILQ_INSERT_TAIL(&test_screen.fl, &other, focus_entry);
+
+	/* Unmapped: no modal. */
+	dlg.mapped = false;
+	ASSERT(ws_modal(&test_ws) == NULL);
+	ASSERT(pointer_focus_win(&parent) == &parent);
+	ASSERT(pointer_focus_win(&other) == &other);
+
+	/* Closed: gone from the focus list. */
+	dlg.mapped = true;
+	TAILQ_REMOVE(&test_screen.fl, &dlg, focus_entry);
+	ASSERT(pointer_focus_win(&parent) == &parent);
+	ASSERT(pointer_focus_win(&other) == &other);
+}
+
+TEST(pointer_focus_modal_other_ws)
+{
+	struct swm_workspace	ws2;
+	struct swm_win		parent, dlg, other;
+
+	init_test_env();
+	memset(&ws2, 0, sizeof(ws2));
+	ws2.s = &test_screen;
+	ws2.cur_layout = &test_layout;
+	TAILQ_INIT(&ws2.winlist);
+	init_test_win(&parent);
+	init_test_win(&dlg);
+	init_test_win(&other);
+	parent.ws = dlg.ws = &ws2;
+	dlg.parent = &parent;
+	TAILQ_INSERT_TAIL(&test_screen.fl, &dlg, focus_entry);
+	TAILQ_INSERT_TAIL(&test_screen.fl, &parent, focus_entry);
+	TAILQ_INSERT_TAIL(&test_screen.fl, &other, focus_entry);
+
+	ASSERT(ws_modal(&test_ws) == NULL);
+	ASSERT(pointer_focus_win(&other) == &other);
+	ASSERT(pointer_focus_win(&parent) == &dlg);
+}
+
+TEST(pointer_focus_x11_modal)
+{
+	struct swm_win	top, dlg;
+
+	init_test_env();
+	init_test_win(&top);
+	init_test_win(&dlg);
+	dlg.modal = true;	/* _NET_WM_STATE_MODAL, no parent kept */
+	TAILQ_INSERT_TAIL(&test_screen.fl, &top, focus_entry);
+	TAILQ_INSERT_TAIL(&test_screen.fl, &dlg, focus_entry);
+
+	ASSERT(pointer_focus_win(&top) == &dlg);
+	dlg.ewmh_flags |= SWM_F_HIDDEN;	/* iconified */
+	ASSERT(pointer_focus_win(&top) == &top);
+}
+
 TEST(win_notile_quirk)
 {
 	struct swm_win	w;
@@ -3445,6 +3539,10 @@ main(void)
 	run_win_transient_null_parent();
 	run_win_transient_with_parent();
 	run_win_notile_transient();
+	run_pointer_focus_modal_keeps_focus();
+	run_pointer_focus_modal_closed();
+	run_pointer_focus_modal_other_ws();
+	run_pointer_focus_x11_modal();
 	run_win_notile_quirk();
 	run_win_notile_normal();
 	run_win_main_self();

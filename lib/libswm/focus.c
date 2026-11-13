@@ -126,6 +126,39 @@ get_focus_magic(struct swm_win *win)
 }
 
 /*
+ * The modal shown on ws, the most recently focused first: NULL for
+ * none.  An iconified one is not shown.
+ */
+struct swm_win *
+ws_modal(struct swm_workspace *ws)
+{
+	struct swm_win	*w;
+
+	if (ws == NULL)
+		return (NULL);
+	TAILQ_FOREACH(w, &ws->s->fl, focus_entry)
+		if (w->ws == ws && w->mapped && !HIDDEN(w) && win_modal(w))
+			return (w);
+	return (NULL);
+}
+
+/*
+ * The window focus-follows-pointer focuses, the pointer on w: w, or,
+ * while a modal is shown on w's workspace, that modal.  The pointer
+ * on the modal's parent or on another window there leaves the modal
+ * the focus; a modal on another workspace does not count.
+ */
+struct swm_win *
+pointer_focus_win(struct swm_win *w)
+{
+	struct swm_win	*m;
+
+	if (w == NULL || (m = ws_modal(w->ws)) == NULL)
+		return (w);
+	return (m);
+}
+
+/*
  * Determine which window should get focus when 'win' goes away
  * (unmapped, closed, transferred to another workspace).
  *

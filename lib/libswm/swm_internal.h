@@ -520,6 +520,7 @@ struct swm_win {
 	bool			urgent;		/* ICCCM WM_HINTS urgency (backend-set) */
 	bool			can_delete;
 	bool			take_focus;
+	bool			modal;		/* X11 modal or transient */
 
 	struct swm_workspace	*ws;		/* always valid */
 	struct swm_screen	*s;		/* always valid, never changes */
@@ -662,6 +663,7 @@ struct bar_section {
 
 /* win.c — window predicates */
 bool	win_transient(struct swm_win *);
+bool	win_modal(struct swm_win *);
 bool	win_free(struct swm_win *);
 bool	win_floating(struct swm_win *);
 bool	win_notile(struct swm_win *);
@@ -774,6 +776,8 @@ struct swm_win	*get_ws_focus_prev(struct swm_workspace *);
 struct swm_win	*get_focus_prev(struct swm_screen *);
 struct swm_win	*get_focus_magic(struct swm_win *);
 struct swm_win	*get_focus_other(struct swm_win *);
+struct swm_win	*ws_modal(struct swm_workspace *);
+struct swm_win	*pointer_focus_win(struct swm_win *);
 struct swm_win	*win_cycle(struct swm_workspace *, struct swm_win *, bool);
 struct swm_win	*win_urgent_next(struct swm_screen *, struct swm_win *, int);
 void		 set_focus(struct swm_screen *, struct swm_win *);

@@ -44,6 +44,20 @@ win_transient(struct swm_win *win)
 	return (win->parent != NULL);
 }
 
+/*
+ * A modal: a transient (an xdg toplevel with a parent, a session's
+ * surface with one) or a window its backend marks modal (an X11
+ * _NET_WM_STATE_MODAL or WM_TRANSIENT_FOR window; swm-wl keeps no
+ * parent for an X11 one).  A GTK file chooser is an xdg toplevel
+ * with a parent; xdg-dialog-v1's modal flag is not asked, GTK 3
+ * never sends it.
+ */
+bool
+win_modal(struct swm_win *win)
+{
+	return (win_transient(win) || win->modal);
+}
+
 bool
 win_notile(struct swm_win *win)
 {
